@@ -1,0 +1,21 @@
+open /no/such/file: no such file or directory
+héllo 7 ['a.txt']
+7 false -rw-r--r--
+('', false) ['a', 'b'] abab ['a', 'b']
+"x\"y" 2.5 127 true 5.0
+strconv.Atoi: parsing "zz": invalid syntax
+1m30s 1.5 true 1m35s 90 1.5ms
+2026-12-19 10:30 Monday 2026 true
+[['a=1', 'a', '1'], ['b=22', 'b', '22']] false 1:a
+A=1 B=2
+1 ['1', '2'] 2 ['a', 'b'] a=1&a=2&b=x
+[1, 2, 3]
+['a', 'bb', 'ccc']
+ba7816bf8f01cfea 003.1|[1 2]|s
+[{"age":30,"name":"Ann","tags":["x"]},{"age":4,"name":"Bob","tags":[]}]
+200 hello Zepto yes
+400 {'/hi': 2}
+true
+Hi Eve, 1 tags
+walk: lstat /no/such/dir: no such file or directory
+['1', '300']

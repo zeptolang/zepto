@@ -1,0 +1,21 @@
+[Num(12), Op('+'), Num(3), End] ['big', 'sign', 'small', "Op('*')", 'End'] nothing
+e0.e2!R e0.
+8 [1, 2, 3, 4]
+false 6
+6 Account(id=1, owner='nobody', log=[], limit=6)
+at 1
+none
+none none true
+made 42
+2 [0, 10, 20] 49 3
+2432902008176640000
+1 a [1.0]; 2 b [2.0]; [(2, 'b'), (1, 'a')] 2
+{Red: 1, Green: 2} {1, 2, 3} {2} {1} true
+{1: 1, 3: 9, 4: 16} one [1, 2, 3]
+{'x': [1, 3], 'y': [2]}
+the map or set changed size during the loop (loop over a copy: list(m))
+[[0, 0, 5], [0, 0, 0]] 0
+[9, 5, 3, 1] [9, 5, 3, 1] true 0 true true
+[('bob', 30), ('cy', 30), ('al', 25)] al 8
+4 1 3 [2]
+a	b {x} ok

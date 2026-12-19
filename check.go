@@ -1,0 +1,2254 @@
+package main
+
+import (
+	"fmt"
+	"maps"
+	"math/big"
+	"reflect"
+	"slices"
+	"strings"
+)
+
+// Sym is a variable, parameter or function.
+type Sym struct {
+	Name string
+	Go   string
+	t    *Type
+	fn   *FnDecl
+	pos  Pos
+}
+
+type fnCtx struct {
+	ret   *Type
+	loops int
+	brk   []bool // per loop: has a break
+}
+
+// checker infers types, inserts conversions and resolves names.
+type checker struct {
+	d        *Diags
+	prog     *Program
+	scopes   []map[string]*Sym
+	types    map[string]*Type
+	aliases  map[string]*TypeDecl
+	variants map[string][]*Variant
+	fn       *fnCtx
+	nonNone  map[string]bool // paths known not to be none here; never modified in place
+	n        int
+	pkgs     map[string]*goPkg
+}
+
+func check(prog *Program, d *Diags) {
+	c := &checker{d: d, prog: prog, types: map[string]*Type{}, aliases: map[string]*TypeDecl{}, variants: map[string][]*Variant{}}
+	c.push()
+	c.imports()
+	c.declare()
+	for _, l := range prog.Lets {
+		c.fn = &fnCtx{ret: tyVoid}
+		c.let(l, true)
+	}
+	for _, f := range prog.Fns {
+		c.function(f)
+	}
+	c.routes()
+	for _, s := range prog.Structs {
+		for _, m := range s.Methods {
+			c.function(m)
+		}
+	}
+	for _, e := range prog.Enums {
+		for _, m := range e.Methods {
+			c.function(m)
+		}
+	}
+	for _, s := range prog.Structs {
+		if s.Table {
+			prog.usesTables = true
+		}
+	}
+	if m := c.scopes[0]["main"]; m == nil || m.fn == nil {
+		d.add(Pos{1, 1}, "execution starts at `fn main() { ... }`", "there is no `fn main()`")
+	} else if len(m.fn.Params) > 0 || prune(m.fn.t.Ret).K != kVoid {
+		d.add(m.fn.Pos, "use `exit(code)` to set the exit status", "`main` takes no parameters and returns nothing")
+	}
+}
+
+func (c *checker) err(p Pos, help, format string, args ...any) *Type {
+	c.d.add(p, help, format, args...)
+	return tyErr
+}
+
+// --- scopes ---
+
+func (c *checker) push() { c.scopes = append(c.scopes, map[string]*Sym{}) }
+func (c *checker) pop()  { c.scopes = c.scopes[:len(c.scopes)-1] }
+
+func (c *checker) define(name string, p Pos, t *Type) *Sym {
+	c.n++
+	s := &Sym{Name: name, Go: fmt.Sprintf("v_%s_%d", name, c.n), t: t, pos: p}
+	if name != "_" {
+		c.scopes[len(c.scopes)-1][name] = s
+	}
+	return s
+}
+
+func (c *checker) lookup(name string) *Sym {
+	for i := len(c.scopes) - 1; i >= 0; i-- {
+		if s := c.scopes[i][name]; s != nil {
+			return s
+		}
+	}
+	return nil
+}
+
+// --- declarations ---
+
+func (c *checker) declare() {
+	dup := map[string]Pos{}
+	name := func(n string, p Pos) {
+		if q, ok := dup[n]; ok {
+			c.err(p, "", "`%s` is already declared on line %d", n, q.Line)
+		}
+		dup[n] = p
+	}
+	for _, s := range c.prog.Structs {
+		name(s.Name, s.Pos)
+		s.t = &Type{K: kStruct, Struct: s}
+		c.types[s.Name] = s.t
+	}
+	for _, e := range c.prog.Enums {
+		name(e.Name, e.Pos)
+		e.t = &Type{K: kEnum, Enum: e}
+		c.types[e.Name] = e.t
+		for _, v := range e.Variants {
+			c.variants[v.Name] = append(c.variants[v.Name], v)
+		}
+	}
+	for _, t := range c.prog.Types {
+		name(t.Name, t.Pos)
+		c.aliases[t.Name] = t
+	}
+	params := func(ps []*Param) {
+		for _, q := range ps {
+			q.t = c.typ(q.TE)
+		}
+	}
+	methods := func(t *Type, ms []*FnDecl) {
+		seen := map[string]bool{}
+		for _, m := range ms {
+			if seen[m.Name] {
+				c.err(m.Pos, "", "method `%s` is declared twice", m.Name)
+			}
+			seen[m.Name] = true
+			m.owner = t
+			c.signature(m)
+		}
+	}
+	for _, s := range c.prog.Structs {
+		params(s.Fields)
+		seen := map[string]bool{}
+		for _, f := range s.Fields {
+			if seen[f.Name] {
+				c.err(f.Pos, "", "field `%s` is declared twice", f.Name)
+			}
+			seen[f.Name] = true
+			if f.Def == nil && prune(f.t).K == kOpt {
+				f.Def = &NoneLit{node{pos: f.Pos}}
+			}
+		}
+		for _, m := range s.Methods {
+			if seen[m.Name] {
+				c.err(m.Pos, "", "`%s` is both a field and a method", m.Name)
+			}
+		}
+		methods(s.t, s.Methods)
+	}
+	for _, e := range c.prog.Enums {
+		for _, v := range e.Variants {
+			params(v.Fields)
+		}
+		methods(e.t, e.Methods)
+	}
+	for _, f := range c.prog.Fns {
+		name(f.Name, f.Pos)
+		c.signature(f)
+		f.sym = c.define(f.Name, f.Pos, f.t)
+		f.sym.Go = "f_" + f.Name
+		f.sym.fn = f
+	}
+	for _, l := range c.prog.Lets {
+		if l.Pat.Subs == nil {
+			name(l.Pat.Name, l.Pat.Pos)
+		}
+	}
+	c.fn = &fnCtx{ret: tyVoid}
+	defaults := func(ps []*Param) {
+		for _, q := range ps {
+			if q.Def != nil {
+				c.checkTo(&q.Def, q.t, "the default value")
+			}
+		}
+	}
+	for _, f := range c.prog.Fns {
+		defaults(f.Params)
+	}
+	for _, s := range c.prog.Structs {
+		defaults(s.Fields)
+		for _, m := range s.Methods {
+			defaults(m.Params)
+		}
+	}
+	for _, e := range c.prog.Enums {
+		for _, v := range e.Variants {
+			defaults(v.Fields)
+		}
+		for _, m := range e.Methods {
+			defaults(m.Params)
+		}
+	}
+}
+
+func (c *checker) signature(f *FnDecl) {
+	ret := tyVoid
+	if f.Ret != nil {
+		ret = c.typ(f.Ret)
+	}
+	var ps []*Type
+	for _, q := range f.Params {
+		q.t = c.typ(q.TE)
+		ps = append(ps, q.t)
+	}
+	f.t = fnOf(ret, ps...)
+}
+
+var typeNames = map[string]*Type{"Html": tyHtml, "int": tyInt, "big": tyBig, "float": tyFloat, "bool": tyBool, "str": tyStr}
+
+var typeHints = map[string]string{
+	"string": "str", "String": "str", "char": "str", "boolean": "bool", "Bool": "bool", "Int": "int", "Float": "float", "double": "float",
+	"i64": "int", "i32": "int", "u8": "int", "u32": "int", "u64": "int", "usize": "int", "int64": "int", "byte": "int", "f64": "float", "float64": "float",
+	"BigInt": "big", "bigint": "big", "list": "[T]", "dict": "{K: V}", "map": "{K: V}", "set": "{T}", "tuple": "(A, B)",
+}
+
+func (c *checker) typ(te TypeExpr) *Type {
+	switch te := te.(type) {
+	case *RuleType:
+		return c.typeOfRule(te)
+	case *PartialType:
+		t := prune(c.typ(te.Of))
+		if t.K != kStruct || t.Struct.Table {
+			return c.err(te.pos, "", "`partial` needs a struct, not %s", t)
+		}
+		return &Type{K: kPartial, Args: []*Type{t}}
+	case *NameType:
+		if te.Name == "void" || te.Name == "None" {
+			return tyVoid
+		}
+		if strings.Contains(te.Name, ".") {
+			return c.goTypeName(te.pos, te.Name)
+		}
+		if t := c.types[te.Name]; t != nil {
+			return t
+		}
+		if a := c.aliases[te.Name]; a != nil {
+			delete(c.aliases, te.Name) // an alias that refers to itself ends up unknown
+			t := c.typ(a.TE)
+			c.types[te.Name] = t
+			return t
+		}
+		if t := typeNames[te.Name]; t != nil {
+			return t
+		}
+		help := ""
+		if h := typeHints[te.Name]; h != "" {
+			help = "the Zepto type is `" + h + "`"
+		} else if vs := c.variants[te.Name]; vs != nil {
+			help = fmt.Sprintf("`%s` is a variant; the type is `%s`", te.Name, vs[0].enum.Name)
+		}
+		return c.err(te.pos, help, "unknown type `%s`", te.Name)
+	case *GenType:
+		var ts []*Type
+		for _, a := range te.Args {
+			ts = append(ts, c.typ(a))
+		}
+		switch te.Kind {
+		case "list":
+			return listOf(ts[0])
+		case "set":
+			c.key(te.pos, ts[0])
+			return setOf(ts[0])
+		case "map":
+			c.key(te.pos, ts[0])
+			return mapOf(ts[0], ts[1])
+		case "opt":
+			if prune(ts[0]).K == kOpt {
+				return ts[0]
+			}
+			return optOf(ts[0])
+		}
+		if len(ts) < 2 || len(ts) > 8 {
+			return c.err(te.pos, "", "a tuple has 2 to 8 elements")
+		}
+		return tupleOf(ts...)
+	case *FnType:
+		ret := tyVoid
+		if te.Ret != nil {
+			ret = c.typ(te.Ret)
+		}
+		var ps []*Type
+		for _, a := range te.Params {
+			ps = append(ps, c.typ(a))
+		}
+		return fnOf(ret, ps...)
+	}
+	return tyErr
+}
+
+func (c *checker) key(p Pos, t *Type) {
+	if !hashable(t) {
+		help := "use a tuple of ints, floats, bools and strs"
+		if prune(t).K == kBig {
+			help = "use `str(x)` as the key"
+		}
+		c.err(p, help, "`%s` cannot be a map key or set element", t)
+	}
+}
+
+func (c *checker) function(f *FnDecl) {
+	savedFn, savedNar := c.fn, c.nonNone
+	c.fn = &fnCtx{ret: f.t.Ret}
+	c.push()
+	if f.Self {
+		f.sym = c.define("self", f.Pos, f.owner)
+	}
+	for _, q := range f.Params {
+		q.sym = c.define(q.Name, q.Pos, q.t)
+	}
+	c.body(f.Body, f.t.Ret, "`"+f.Name+"`")
+	c.pop()
+	c.fn, c.nonNone = savedFn, savedNar
+}
+
+// body checks a function body; a final expression is the result.
+func (c *checker) body(b *Block, ret *Type, what string) {
+	if prune(ret).K != kVoid && len(b.Stmts) > 0 {
+		last := len(b.Stmts) - 1
+		if ok, val := tail(b.Stmts[last]); ok && val {
+			b.Stmts[last] = &ReturnStmt{sp{b.Stmts[last].SP()}, b.Stmts[last].(*ExprStmt).X}
+		}
+	}
+	if div := c.stmts(b); !div && prune(ret).K != kVoid && prune(ret).K != kErr {
+		c.err(b.End, "end it with `return value`", "%s must return %s, but its end can be reached without a `return`", what, ret)
+	}
+}
+
+// tail says whether a statement can end a block that has a value: ok if every path ends
+// with a value or leaves the block, val if some path gives a value.
+func tail(s Stmt) (ok, val bool) {
+	block := func(b *Block) (bool, bool) {
+		if b == nil || len(b.Stmts) == 0 {
+			return false, false
+		}
+		return tail(b.Stmts[len(b.Stmts)-1])
+	}
+	switch s := s.(type) {
+	case *ReturnStmt, *BreakStmt, *ContinueStmt:
+		return true, false
+	case *ExprStmt:
+		switch x := s.X.(type) {
+		case *If:
+			ok1, v1 := block(x.Then)
+			ok2, v2 := block(x.Else)
+			return ok1 && ok2, v1 || v2
+		case *Match:
+			ok, val := len(x.Arms) > 0, false
+			for _, a := range x.Arms {
+				o, v := block(a.Body)
+				ok, val = ok && o, val || v
+			}
+			return ok, val
+		case *Call:
+			if id, isID := x.Fn.(*Ident); isID && (id.Name == "fail" || id.Name == "exit") {
+				return true, false
+			}
+		}
+		return true, true
+	}
+	return false, false
+}
+
+// --- none tracking ---
+
+// path names a variable or a field reached from one: "x", "x.next".
+func (c *checker) path(e Expr) string {
+	switch e := e.(type) {
+	case *Ident:
+		if s := c.lookup(e.Name); s != nil {
+			return s.Go
+		}
+	case *Field:
+		if p := c.path(e.X); p != "" {
+			return p + "." + e.Name
+		}
+	}
+	return ""
+}
+
+func (c *checker) know(paths []string) {
+	if len(paths) == 0 {
+		return
+	}
+	m := maps.Clone(c.nonNone)
+	if m == nil {
+		m = map[string]bool{}
+	}
+	for _, p := range paths {
+		m[p] = true
+	}
+	c.nonNone = m
+}
+
+func (c *checker) forget(target Expr) {
+	var gone func(p string) bool
+	switch t := target.(type) {
+	case *Ident:
+		p := c.path(t)
+		gone = func(q string) bool { return p != "" && (q == p || strings.HasPrefix(q, p+".")) }
+	case *Field:
+		gone = func(q string) bool { return strings.Contains(q+".", "."+t.Name+".") }
+	default:
+		return
+	}
+	for p := range c.nonNone {
+		if gone(p) {
+			m := maps.Clone(c.nonNone)
+			maps.DeleteFunc(m, func(k string, _ bool) bool { return gone(k) })
+			c.nonNone = m
+			return
+		}
+	}
+}
+
+// forgetAssigned drops what is known about anything assigned inside node (a loop body).
+func (c *checker) forgetAssigned(node any) {
+	var walk func(v reflect.Value)
+	walk = func(v reflect.Value) {
+		switch v.Kind() {
+		case reflect.Interface, reflect.Pointer:
+			if v.IsNil() {
+				return
+			}
+			if a, ok := v.Interface().(*AssignStmt); ok {
+				for _, t := range a.Targets {
+					c.forget(t)
+				}
+			}
+			switch v.Interface().(type) {
+			case *Sym, *Type, *Variant, *big.Int:
+				return
+			}
+			walk(v.Elem())
+		case reflect.Slice:
+			for i := 0; i < v.Len(); i++ {
+				walk(v.Index(i))
+			}
+		case reflect.Struct:
+			for i := 0; i < v.NumField(); i++ {
+				if v.Type().Field(i).IsExported() {
+					walk(v.Field(i))
+				}
+			}
+		}
+	}
+	walk(reflect.ValueOf(node))
+}
+
+func isNone(e Expr) bool { _, ok := e.(*NoneLit); return ok }
+
+// facts returns the paths that are not none when a condition is true, and when it is false.
+func (c *checker) facts(e Expr) (yes, no []string) {
+	switch e := e.(type) {
+	case *Unary:
+		if e.Op == "not" {
+			no, yes = c.facts(e.X)
+		}
+	case *Call: // if body.has("title") { body.title ... }
+		f, ok := e.Fn.(*Field)
+		if !ok || f.Name != "has" || len(e.Args) != 1 || f.X.Type() == nil || prune(f.X.Type()).K != kPartial {
+			return
+		}
+		l, ok := e.Args[0].(*StrLit)
+		if p := c.path(f.X); ok && p != "" {
+			for _, q := range prune(prune(f.X.Type()).Args[0]).Struct.Fields {
+				if q.Name == l.V && prune(q.t).K != kOpt {
+					return []string{p + "." + l.V}, nil
+				}
+			}
+		}
+	case *Logic:
+		ly, ln := c.facts(e.L)
+		ry, rn := c.facts(e.R)
+		if e.Op == "and" {
+			return append(ly, ry...), nil
+		}
+		return nil, append(ln, rn...)
+	case *Compare:
+		if len(e.Ops) != 1 {
+			return
+		}
+		x := e.Xs[0]
+		if isNone(x) {
+			x = e.Xs[1]
+		} else if !isNone(e.Xs[1]) {
+			return
+		}
+		if p := c.path(x); p != "" {
+			if e.Ops[0] == "!=" {
+				return []string{p}, nil
+			}
+			if e.Ops[0] == "==" {
+				return nil, []string{p}
+			}
+		}
+	}
+	return
+}
+
+// --- statements: each returns true if control never gets past it ---
+
+func (c *checker) stmts(b *Block) bool {
+	div := false
+	for _, s := range b.Stmts {
+		if c.stmt(s) {
+			div = true
+		}
+	}
+	return div
+}
+
+func (c *checker) block(b *Block) bool {
+	c.push()
+	defer c.pop()
+	return c.stmts(b)
+}
+
+// valueBlock checks a block whose last expression is its value.
+func (c *checker) valueBlock(b *Block, want *Type) (t *Type, div bool) {
+	c.push()
+	defer c.pop()
+	if len(b.Stmts) == 0 { // "{}" after => is an empty map
+		b.Stmts = []Stmt{&ExprStmt{sp{b.Pos}, &MapLit{node: node{pos: b.Pos}}}}
+	}
+	last := len(b.Stmts) - 1
+	for _, s := range b.Stmts[:last] {
+		div = c.stmt(s) || div
+	}
+	if es, ok := b.Stmts[last].(*ExprStmt); ok {
+		t := c.check(es.X, want)
+		if t.K == kNever {
+			return tyNever, true
+		}
+		if t.K == kVoid {
+			return c.err(es.X.P(), "", "this block must end with a value"), div
+		}
+		b.val = true
+		return t, div
+	}
+	if c.stmt(b.Stmts[last]) || div {
+		return tyNever, true
+	}
+	return c.err(b.Stmts[last].SP(), "", "this block must end with a value"), false
+}
+
+func (c *checker) convBlock(b *Block, t *Type) {
+	if b.val {
+		c.conv(&b.Stmts[len(b.Stmts)-1].(*ExprStmt).X, t, "this value")
+	}
+}
+
+func (c *checker) stmt(s Stmt) bool {
+	switch s := s.(type) {
+	case *LetStmt:
+		c.let(s, false)
+		return s.X.Type() != nil && prune(s.X.Type()).K == kNever
+	case *AssignStmt:
+		c.assign(s)
+	case *ExprStmt:
+		switch x := s.X.(type) {
+		case *If:
+			_, div := c.ifx(x, nil, false)
+			return div
+		case *Match:
+			_, div := c.match(x, nil, false)
+			return div
+		case *Compare:
+			if len(x.Ops) == 1 && x.Ops[0] == "==" {
+				c.err(x.pos, "use `=` to assign", "this comparison does nothing")
+			}
+		case *Ident:
+			if c.lookup(x.Name) == nil && foreign[x.Name] != "" {
+				c.err(x.pos, foreign[x.Name], "unexpected `%s`", x.Name)
+				return false
+			}
+		}
+		return c.check(s.X, nil).K == kNever
+	case *WhileStmt:
+		c.forgetAssigned(s)
+		c.cond(&s.Cond)
+		yes, no := c.facts(s.Cond)
+		before := c.nonNone
+		c.know(yes)
+		brk := c.loop(s.Body)
+		c.nonNone = before
+		if b, ok := s.Cond.(*BoolLit); ok && b.V && !brk {
+			return true
+		}
+		if !brk {
+			c.know(no)
+		}
+	case *ForStmt:
+		c.forgetAssigned(s.Body)
+		t := c.loopElem(&s.In)
+		before := c.nonNone
+		c.push()
+		c.bind(s.Pat, t)
+		c.loop(s.Body)
+		c.pop()
+		c.nonNone = before
+	case *ReturnStmt:
+		ret := prune(c.fn.ret)
+		if s.X == nil {
+			if ret.K != kVoid && !(ret.K == kVar && unify(ret, tyVoid)) {
+				c.err(s.pos, "", "`return` needs a value of type %s", ret)
+			}
+			return true
+		}
+		if ret.K == kVoid {
+			if t := c.check(s.X, nil); t.K != kVoid && t.K != kNever {
+				c.err(s.X.P(), "declare the result type: `fn name(...) -> "+t.String()+"`", "this function returns nothing")
+			}
+			return true
+		}
+		if t := c.check(s.X, ret); t.K == kVoid && ret.K == kVar { // a function value that ends in a call
+			unify(ret, tyVoid)
+			return true
+		}
+		c.conv(&s.X, ret, "the returned value")
+		return true
+	case *BreakStmt, *ContinueStmt:
+		if c.fn.loops == 0 {
+			c.err(s.SP(), "", "`break` and `continue` only work inside a loop")
+			return true
+		}
+		if _, ok := s.(*BreakStmt); ok {
+			c.fn.brk[len(c.fn.brk)-1] = true
+		}
+		return true
+	case *TryStmt:
+		before := c.nonNone
+		div1 := c.block(s.Body)
+		after := c.nonNone
+		c.nonNone = before
+		c.forgetAssigned(s.Body)
+		c.push()
+		if s.Name != "" {
+			s.sym = c.define(s.Name, s.pos, tyStr)
+		}
+		div2 := c.block(s.Catch)
+		c.pop()
+		c.merge(after, div1, c.nonNone, div2)
+		return div1 && div2
+	case *BlockStmt:
+		return c.block(s.B)
+	case *FnStmt:
+		f := s.F
+		c.signature(f)
+		for _, q := range f.Params {
+			if q.Def != nil {
+				c.checkTo(&q.Def, q.t, "the default value")
+			}
+		}
+		f.sym = c.define(f.Name, f.Pos, f.t)
+		f.sym.fn = f
+		c.function(f)
+	}
+	return false
+}
+
+// merge keeps what is known on both of two paths that meet; a path that ended does not count.
+func (c *checker) merge(a map[string]bool, aEnds bool, b map[string]bool, bEnds bool) {
+	switch {
+	case aEnds:
+		c.nonNone = b
+	case bEnds:
+		c.nonNone = a
+	default:
+		m := map[string]bool{}
+		for k := range a {
+			if b[k] {
+				m[k] = true
+			}
+		}
+		c.nonNone = m
+	}
+}
+
+func (c *checker) loop(b *Block) (hasBreak bool) {
+	c.fn.loops++
+	c.fn.brk = append(c.fn.brk, false)
+	c.block(b)
+	c.fn.loops--
+	hasBreak = c.fn.brk[len(c.fn.brk)-1]
+	c.fn.brk = c.fn.brk[:len(c.fn.brk)-1]
+	return
+}
+
+func (c *checker) cond(e *Expr) {
+	t := c.check(*e, tyBool)
+	if t.K == kBool || t.K == kErr || t.K == kNever || t.K == kVar && unify(t, tyBool) {
+		return
+	}
+	help := ""
+	switch t.K {
+	case kList, kMap, kSet, kStr:
+		help = "write `len(x) > 0`"
+	case kInt, kFloat, kBig:
+		help = "write `x != 0`"
+	case kOpt:
+		help = "write `x != none`"
+	}
+	c.err((*e).P(), help, "a condition must be bool, not %s", t)
+}
+
+func (c *checker) let(s *LetStmt, global bool) {
+	var t *Type
+	if s.TE != nil {
+		t = c.typ(s.TE)
+		c.checkTo(&s.X, t, "the value")
+	} else {
+		t = c.check(s.X, nil)
+		if t.K == kVoid {
+			t = c.err(s.X.P(), "", "this expression has no value")
+		}
+		if t.K == kNever {
+			t = newVar()
+		}
+	}
+	c.bind(s.Pat, t)
+	if s.Pat.sym != nil && prune(t).K == kOpt {
+		if cv, ok := s.X.(*Conv); ok && cv.Kind == "opt" {
+			c.know([]string{s.Pat.sym.Go})
+		}
+	}
+}
+
+// bind declares the names of a pattern for a value of type t.
+func (c *checker) bind(p *LetPat, t *Type) {
+	t = prune(t)
+	p.t = t
+	if p.Subs == nil {
+		p.sym = c.define(p.Name, p.Pos, t)
+		return
+	}
+	var ts []*Type
+	switch t.K {
+	case kTuple:
+		ts = t.Args
+		if len(ts) != len(p.Subs) {
+			c.err(p.Pos, "", "%d names for a tuple of %d values", len(p.Subs), len(ts))
+			ts = nil
+		}
+	case kList: // checked at run time
+		for range p.Subs {
+			ts = append(ts, t.Args[0])
+		}
+	case kVar:
+		for range p.Subs {
+			ts = append(ts, newVar())
+		}
+		unify(t, tupleOf(ts...))
+	case kErr:
+	default:
+		c.err(p.Pos, "", "cannot split %s into %d names", t, len(p.Subs))
+	}
+	for i, q := range p.Subs {
+		if ts != nil {
+			c.bind(q, ts[i])
+		} else {
+			c.bind(q, tyErr)
+		}
+	}
+}
+
+// target checks the left side of an assignment and returns its type.
+func (c *checker) target(e Expr) *Type {
+	switch x := e.(type) {
+	case *Ident:
+		s := c.lookup(x.Name)
+		if s == nil {
+			if x.Name == "_" {
+				return newVar()
+			}
+			c.err(x.pos, "declare it first: `let "+x.Name+" = ...`", "`%s` is not declared", x.Name)
+			return tyErr
+		}
+		if s.fn != nil {
+			return c.err(x.pos, "", "`%s` is a function and cannot be assigned", x.Name)
+		}
+	case *Field:
+		t := c.raw(x, nil)
+		if xt := x.X.Type(); xt != nil && tableOf(xt) != nil && x.Name == "id" || xt != nil && prune(xt).K == kPartial {
+			return c.err(x.pos, "", "`%s` cannot be changed", x.Name)
+		}
+		if x.tuple >= 0 {
+			return c.err(x.pos, "build a new tuple", "tuples cannot be changed")
+		}
+		return t
+	case *Index:
+		t := c.check(x.X, nil)
+		if t.K == kStr || t.K == kTuple {
+			return c.err(x.pos, "build a new one, or use a list", "%s values cannot be changed", t)
+		}
+		return c.check(x, nil)
+	default:
+		return c.err(e.P(), "", "this cannot be assigned to")
+	}
+	return c.raw(e, nil)
+}
+
+func (c *checker) assign(s *AssignStmt) {
+	if s.Op != "=" {
+		t := c.target(s.Targets[0])
+		l := s.Targets[0]
+		if t.K == kOpt && c.nonNone[c.path(l)] {
+			t = t.elem()
+		}
+		raw := &Raw{node: node{pos: l.P(), t: t}}
+		s.bin = &Binary{node: node{pos: s.pos}, Op: s.Op, L: raw, R: s.X}
+		rt := c.check(s.bin, nil)
+		if t.K == kInt && rt.K == kFloat {
+			help := "declare the variable as a float, for example `let x = 0.0`"
+			if s.Op == "/" {
+				help = "use `//=` for integer division"
+			}
+			c.err(s.pos, help, "the result is a float, but the variable is an int")
+			return
+		}
+		var x Expr = s.bin
+		c.conv(&x, t, "the result")
+		s.X = x
+		return
+	}
+	if len(s.Targets) == 1 {
+		t := c.target(s.Targets[0])
+		c.checkTo(&s.X, t, "the value")
+		c.assigned(s.Targets[0], t, s.X)
+		return
+	}
+	var ts []*Type
+	for _, l := range s.Targets {
+		ts = append(ts, c.target(l))
+	}
+	if tu, ok := s.X.(*TupleLit); ok && len(tu.Xs) == len(ts) {
+		for i := range tu.Xs {
+			c.checkTo(&tu.Xs[i], ts[i], "the value")
+		}
+		for i, l := range s.Targets {
+			c.assigned(l, ts[i], tu.Xs[i])
+		}
+		return
+	}
+	t := c.check(s.X, nil)
+	if t.K == kList {
+		for _, u := range ts {
+			c.same(s.X.P(), t.Args[0], u, "the value")
+		}
+	} else if !unify(tupleOf(ts...), t) {
+		c.err(s.X.P(), "", "cannot assign %s to %d targets of type %s", t, len(ts), tupleOf(ts...))
+	}
+	for _, l := range s.Targets {
+		c.forget(l)
+	}
+}
+
+func (c *checker) assigned(target Expr, t *Type, x Expr) {
+	c.forget(target)
+	if prune(t).K == kOpt {
+		if cv, ok := x.(*Conv); ok && cv.Kind == "opt" {
+			if p := c.path(target); p != "" {
+				c.know([]string{p})
+			}
+		}
+	}
+}
+
+// --- conversions ---
+
+func (c *checker) checkTo(e *Expr, to *Type, what string) {
+	c.check(*e, to)
+	c.conv(e, to, what)
+}
+
+func wrap(e *Expr, kind string, t *Type) {
+	*e = &Conv{node: node{(*e).P(), t}, X: *e, Kind: kind}
+}
+
+// conv makes *e a value of type to: it unifies the types or inserts a conversion.
+func (c *checker) conv(e *Expr, to *Type, what string) {
+	from := prune((*e).Type())
+	to = prune(to)
+	if from.K == kErr || to.K == kErr || from.K == kNever {
+		return
+	}
+	switch {
+	case to.K == kGo:
+		c.toGo(e, to.Go, what)
+		return
+	case to.K == kFloat && from.K == kInt:
+		wrap(e, "float", tyFloat)
+		return
+	case to.K == kBig && from.K == kInt:
+		wrap(e, "big", tyBig)
+		return
+	case to.K == kOpt && from.K != kOpt && from.K != kVar:
+		c.conv(e, to.Args[0], what)
+		wrap(e, "opt", to)
+		return
+	}
+	if to.K == kVar && from.K == kVoid {
+		c.err((*e).P(), "", "%s is missing: this expression has no value", what)
+		return
+	}
+	c.same((*e).P(), from, to, what)
+}
+
+func (c *checker) same(p Pos, from, to *Type, what string) {
+	if unify(from, to) {
+		return
+	}
+	from, to = prune(from), prune(to)
+	help := ""
+	switch {
+	case from.K == kOpt && from.elem().K == to.K:
+		help = "it may be none: check `x != none` first, use `x!`, or give a default with `x ?? d`"
+	case from.K == kFloat && to.K == kInt:
+		help = "use `int(x)` to cut off the fraction, or `//` for integer division"
+	case from.K == kBig && to.K == kInt:
+		help = "use `int(x)`"
+	case to.K == kStr && from.K != kVoid:
+		help = "use `str(x)` or an f-string"
+	case from.K == kStr && (to.K == kInt || to.K == kFloat || to.K == kBig):
+		help = fmt.Sprintf("use `%s(x)`", to)
+	}
+	c.err(p, help, "%s should be %s, but it is %s", what, to, from)
+}
+
+// join finds a type both values convert to, or nil.
+func join(a, b *Type) *Type {
+	a, b = prune(a), prune(b)
+	switch {
+	case a.K == kNever || a.K == kErr:
+		return b
+	case b.K == kNever || b.K == kErr:
+		return a
+	case a.K == kInt && (b.K == kFloat || b.K == kBig):
+		return b
+	case b.K == kInt && (a.K == kFloat || a.K == kBig):
+		return a
+	case a.K == kOpt && b.K != kOpt && b.K != kVar:
+		if t := join(a.Args[0], b); t != nil {
+			return optOf(t)
+		}
+		return nil
+	case b.K == kOpt && a.K != kOpt && a.K != kVar:
+		return join(b, a)
+	case a.K == kTuple && b.K == kTuple && len(a.Args) == len(b.Args):
+		if unify(a, b) {
+			return a
+		}
+		return nil
+	}
+	if unify(a, b) {
+		return a
+	}
+	return nil
+}
+
+// joinAll gives several expressions one common type.
+func (c *checker) joinAll(xs []*Expr, want *Type, what string) *Type {
+	var t *Type
+	if want != nil && prune(want).K != kVar {
+		t = want
+	}
+	for _, x := range xs {
+		c.check(*x, t)
+		if want != nil && prune(want).K != kVar {
+			continue
+		}
+		xt := prune((*x).Type())
+		if t == nil {
+			t = xt
+		} else if j := join(t, xt); j != nil {
+			t = j
+		} else {
+			return c.err((*x).P(), "", "%s have different types: %s and %s", what, t, xt)
+		}
+	}
+	if t == nil {
+		t = newVar()
+	}
+	for _, x := range xs {
+		c.conv(x, t, "this value")
+	}
+	return prune(t)
+}
+
+// --- expressions ---
+
+// check infers the type of e. want is a hint; the caller still converts to it.
+func (c *checker) check(e Expr, want *Type) *Type {
+	t := prune(c.raw(e, want))
+	if t.K == kOpt {
+		if p := c.path(e); p != "" && c.nonNone[p] {
+			switch e := e.(type) {
+			case *Ident:
+				e.Unwrap = true
+			case *Field:
+				e.Unwrap = true
+			}
+			t = t.elem()
+		}
+	}
+	e.setType(t)
+	return t
+}
+
+// raw is check without using what is known about none.
+func (c *checker) raw(e Expr, want *Type) *Type {
+	if want != nil {
+		want = prune(want)
+		if want.K == kOpt {
+			if _, ok := e.(*NoneLit); !ok {
+				want = want.elem()
+			}
+		}
+	}
+	t := prune(c.infer(e, want))
+	e.setType(t)
+	return t
+}
+
+func (c *checker) infer(e Expr, want *Type) *Type {
+	switch e := e.(type) {
+	case *Raw:
+		return e.t
+	case *Conv:
+		return e.t
+	case *IntLit:
+		if !e.V.IsInt64() {
+			return tyBig
+		}
+		return tyInt
+	case *FloatLit:
+		return tyFloat
+	case *StrLit:
+		return tyStr
+	case *BoolLit:
+		return tyBool
+	case *NoneLit:
+		if want != nil && want.K == kOpt {
+			return want
+		}
+		return optOf(newVar())
+	case *FStr:
+		if e.Html {
+			return c.html(e)
+		}
+		c.fstr(e.Parts)
+		return tyStr
+	case *Ident:
+		return c.ident(e, want)
+	case *ListLit:
+		var el *Type
+		if want != nil && want.K == kList {
+			el = want.Args[0]
+		}
+		return listOf(c.joinAll(refs(e.Xs), el, "the list elements"))
+	case *SetLit:
+		var el *Type
+		if want != nil && want.K == kSet {
+			el = want.Args[0]
+		}
+		t := c.joinAll(refs(e.Xs), el, "the set elements")
+		c.key(e.pos, t)
+		return setOf(t)
+	case *MapLit:
+		if want != nil && want.K == kSet && len(e.Keys) == 0 {
+			return want
+		}
+		var k, v *Type
+		if want != nil && want.K == kMap {
+			k, v = want.Args[0], want.Args[1]
+		}
+		kt := c.joinAll(refs(e.Keys), k, "the keys")
+		vt := c.joinAll(refs(e.Vals), v, "the values")
+		c.key(e.pos, kt)
+		return mapOf(kt, vt)
+	case *TupleLit:
+		if len(e.Xs) > 8 {
+			return c.err(e.pos, "use a struct", "a tuple has at most 8 elements")
+		}
+		var ts []*Type
+		for i := range e.Xs {
+			var w *Type
+			if want != nil && want.K == kTuple && len(want.Args) == len(e.Xs) {
+				w = want.Args[i]
+				c.checkTo(&e.Xs[i], w, "this value")
+				ts = append(ts, w)
+				continue
+			}
+			t := c.check(e.Xs[i], nil)
+			if t.K == kVoid {
+				t = c.err(e.Xs[i].P(), "", "this expression has no value")
+			}
+			ts = append(ts, t)
+		}
+		return tupleOf(ts...)
+	case *Unary:
+		return c.unary(e)
+	case *Binary:
+		return c.binary(e, want)
+	case *Logic:
+		c.cond(&e.L)
+		yes, no := c.facts(e.L)
+		before := c.nonNone
+		if e.Op == "and" {
+			c.know(yes)
+		} else {
+			c.know(no)
+		}
+		c.cond(&e.R)
+		c.nonNone = before
+		return tyBool
+	case *Compare:
+		return c.compare(e)
+	case *Coalesce:
+		t := c.raw(e.X, nil)
+		if t.K == kErr {
+			c.check(e.D, want)
+			return tyErr
+		}
+		if t.K == kVar {
+			t = optOf(newVar())
+			unify(e.X.Type(), t)
+		}
+		if t.K != kOpt {
+			return c.err(e.pos, "remove `?? ...`", "the left side of `??` is %s, which is never none", t)
+		}
+		d := c.check(e.D, t.Args[0])
+		if d.K == kOpt {
+			c.conv(&e.D, t, "the default")
+			return t
+		}
+		if j := join(t.Args[0], d); j != nil && prune(j).K == t.elem().K {
+			c.conv(&e.D, t.Args[0], "the default")
+			return t.elem()
+		}
+		c.conv(&e.D, t.Args[0], "the default")
+		return t.elem()
+	case *Unwrap:
+		t := c.raw(e.X, nil)
+		if t.K == kOpt {
+			return t.elem()
+		}
+		if t.K != kErr {
+			return c.err(e.pos, "remove the `!`", "this is %s, which is never none", t)
+		}
+		return tyErr
+	case *Index:
+		return c.index(e)
+	case *Slice:
+		t := c.check(e.X, nil)
+		for _, x := range []*Expr{&e.A, &e.B, &e.Stp} {
+			if *x != nil {
+				c.checkTo(x, tyInt, "a slice bound")
+			}
+		}
+		if t.K == kList || t.K == kStr || t.K == kErr {
+			return t
+		}
+		return c.err(e.pos, "", "cannot take a slice of %s", t)
+	case *Field:
+		return c.field(e, want)
+	case *Call:
+		return c.call(e, want)
+	case *Lambda:
+		return c.lambda(e, want)
+	case *If:
+		t, _ := c.ifx(e, want, true)
+		return t
+	case *Match:
+		t, _ := c.match(e, want, true)
+		return t
+	case *Comp:
+		return c.comp(e, want)
+	}
+	panic(fmt.Sprintf("check: %T", e))
+}
+
+func refs(xs []Expr) []*Expr {
+	r := make([]*Expr, len(xs))
+	for i := range xs {
+		r[i] = &xs[i]
+	}
+	return r
+}
+
+func (c *checker) ident(e *Ident, want *Type) *Type {
+	if s := c.lookup(e.Name); s != nil {
+		e.Sym = s
+		return s.t
+	}
+	if vs := c.variants[e.Name]; vs != nil {
+		v := c.pick(vs, want, e.pos, e.Name)
+		if v == nil {
+			return tyErr
+		}
+		if len(v.Fields) == 0 {
+			e.code = variantGo(v)
+			return v.enum.t
+		}
+		e.alt = c.asLambda(e, len(v.Fields))
+		if want == nil || want.K != kFn {
+			return c.err(e.pos, "write `"+e.Name+"(...)`", "variant `%s` needs %d value(s)", e.Name, len(v.Fields))
+		}
+		return c.check(e.alt, want)
+	}
+	switch e.Name {
+	case "pi":
+		e.code = "math.Pi"
+		return tyFloat
+	case "inf":
+		e.code = "math.Inf(1)"
+		return tyFloat
+	}
+	if isBuiltin(e.Name) {
+		if want != nil && want.K == kFn {
+			e.alt = c.asLambda(e, len(want.Args))
+			return c.check(e.alt, want)
+		}
+		return c.err(e.pos, "call it, or wrap it: `x => "+e.Name+"(x)`", "the built-in function `%s` needs arguments here", e.Name)
+	}
+	if t := c.types[e.Name]; t != nil {
+		if tableOf(t) != nil { // a table used as a list
+			e.code = "T_" + e.Name + ".list()"
+			c.prog.usesTables = true
+			return listOf(t)
+		}
+		return c.err(e.pos, "", "`%s` is a type, not a value", e.Name)
+	}
+	help := ""
+	if h := foreign[e.Name]; h != "" {
+		help = h
+	} else if s := c.similar(e.Name); s != "" {
+		help = "did you mean `" + s + "`?"
+	}
+	c.err(e.pos, help, "`%s` is not declared", e.Name)
+	return tyErr
+}
+
+func (c *checker) similar(name string) string {
+	best, dist := "", 3
+	try := func(s string) {
+		if d := distance(name, s); d < dist && d < len(name) {
+			best, dist = s, d
+		}
+	}
+	for _, sc := range c.scopes {
+		for _, k := range slices.Sorted(maps.Keys(sc)) {
+			try(k)
+		}
+	}
+	for _, k := range slices.Sorted(maps.Keys(c.variants)) {
+		try(k)
+	}
+	for _, k := range builtinNames {
+		try(k)
+	}
+	return best
+}
+
+func distance(a, b string) int {
+	row := make([]int, len(b)+1)
+	for j := range row {
+		row[j] = j
+	}
+	for i := 1; i <= len(a); i++ {
+		prev := row[0]
+		row[0] = i
+		for j := 1; j <= len(b); j++ {
+			cost := 1
+			if a[i-1] == b[j-1] {
+				cost = 0
+			}
+			prev, row[j] = row[j], min(row[j]+1, row[j-1]+1, prev+cost)
+		}
+	}
+	return row[len(b)]
+}
+
+// asLambda turns a function name used as a value into (a, b) => name(a, b).
+func (c *checker) asLambda(fn Expr, n int) Expr {
+	l := &Lambda{node: node{pos: fn.P()}}
+	call := &Call{node: node{pos: fn.P()}}
+	switch fn := fn.(type) {
+	case *Ident:
+		call.Fn = &Ident{node: node{pos: fn.pos}, Name: fn.Name}
+	case *Field:
+		call.Fn = &Field{node: node{pos: fn.pos}, X: fn.X, Name: fn.Name, NamePos: fn.NamePos, tuple: -1}
+	}
+	for i := 0; i < n; i++ {
+		name := fmt.Sprintf("arg%d", i)
+		l.Params = append(l.Params, &Param{Name: name, Pos: fn.P()})
+		call.Args = append(call.Args, &Ident{node: node{pos: fn.P()}, Name: name})
+	}
+	l.Body = &Block{Pos: fn.P(), End: fn.P(), Stmts: []Stmt{&ExprStmt{sp{fn.P()}, call}}}
+	return l
+}
+
+func (c *checker) pick(vs []*Variant, want *Type, p Pos, name string) *Variant {
+	if len(vs) == 1 {
+		return vs[0]
+	}
+	if want != nil {
+		w := want
+		if w.K == kFn {
+			w = prune(w.Ret)
+		}
+		for _, v := range vs {
+			if w.K == kEnum && w.Enum == v.enum {
+				return v
+			}
+		}
+	}
+	c.err(p, fmt.Sprintf("write `%s.%s`", vs[0].enum.Name, name), "several enums have a variant `%s`", name)
+	return nil
+}
+
+func (c *checker) unary(e *Unary) *Type {
+	if e.Op == "not" {
+		c.cond(&e.X)
+		return tyBool
+	}
+	t := c.check(e.X, nil)
+	if t.K == kVar {
+		unify(t, tyInt)
+		t = tyInt
+	}
+	if t.K == kErr || t.K == kInt || t.K == kBig || t.K == kFloat && e.Op == "-" {
+		return t
+	}
+	return c.err(e.pos, "", "`%s` does not work on %s", e.Op, t)
+}
+
+func (c *checker) binary(e *Binary, want *Type) *Type {
+	t := c.binaryBase(e, want)
+	if e.goT != nil && goBase(goOf(e.goT)).K == prune(t).K {
+		return goOf(e.goT)
+	}
+	e.goT = nil
+	return t
+}
+
+func (c *checker) binaryBase(e *Binary, want *Type) *Type {
+	var hint *Type
+	if want != nil && (want.K == kFloat || want.K == kList || want.K == kSet) {
+		hint = want
+	}
+	if hint != nil && hint.K == kFloat {
+		hint = nil
+	}
+	a := c.check(e.L, hint)
+	if a.K == kList && e.Op == "+" || a.K == kSet {
+		hint = a
+	}
+	b := c.check(e.R, hint)
+	if ga, gb := goBase(a), goBase(b); ga != nil || gb != nil { // 2 * time.Second
+		if ga != nil && gb != nil && !unify(a, b) {
+			return c.err(e.pos, "", "`%s` does not work on %s and %s", e.Op, a, b)
+		}
+		e.goT = a.Go
+		if ga == nil {
+			e.goT = b.Go
+		}
+		a, b = c.open(&e.L), c.open(&e.R)
+	}
+	if a.K == kErr || b.K == kErr {
+		if a.K == kErr && b.K != kErr && b.K != kInt {
+			return b
+		}
+		return a
+	}
+	if a.K == kVar && b.K == kVar {
+		return c.err(e.pos, "give the variable or parameter a type: `name: int`", "the types of these values are not known yet")
+	}
+	if a.K == kVar || b.K == kVar {
+		if e.Op == "*" && (a.K == kStr || a.K == kList || b.K == kStr || b.K == kList) {
+			unify(a, tyInt)
+			unify(b, tyInt)
+		}
+		unify(a, b)
+		a, b = prune(a), prune(b)
+	}
+	bad := func(help string) *Type {
+		if help == "" && (a.K == kOpt || b.K == kOpt) {
+			help = "a value may be none: check `x != none` first, use `x!`, or give a default with `x ?? d`"
+		}
+		if help == "" && e.Op == "+" && (a.K == kStr || b.K == kStr) {
+			help = "use `str(x)` or an f-string"
+		}
+		return c.err(e.pos, help, "`%s` does not work on %s and %s", e.Op, a, b)
+	}
+	num := func() *Type {
+		if !a.numeric() || !b.numeric() {
+			return bad("")
+		}
+		t := join(a, b)
+		if t == nil {
+			return bad("convert one side with `float(x)` or `big(x)`")
+		}
+		c.conv(&e.L, t, "the left side")
+		c.conv(&e.R, t, "the right side")
+		return t
+	}
+	switch e.Op {
+	case "+":
+		if a.K == kStr && b.K == kStr {
+			return tyStr
+		}
+		if a.K == kHtml && b.K == kHtml {
+			return tyHtml
+		}
+		if a.K == kList && b.K == kList {
+			if !unify(a, b) {
+				return bad("")
+			}
+			return a
+		}
+		return num()
+	case "-":
+		if a.K == kSet && b.K == kSet && unify(a, b) {
+			return a
+		}
+		return num()
+	case "*":
+		if b.K == kStr || b.K == kList {
+			if a.K != kInt {
+				return bad("")
+			}
+			e.L, e.R, a, b = e.R, e.L, b, a
+		}
+		if a.K == kStr && b.K == kInt {
+			return tyStr
+		}
+		if a.K == kList && b.K == kInt {
+			if mutableRef(a.Args[0]) {
+				return c.err(e.pos, "write `[... for _ in range(n)]` to make separate ones", "this would repeat the same %s, not copies of it", a.elem())
+			}
+			return a
+		}
+		return num()
+	case "/":
+		if a.K == kBig || b.K == kBig {
+			return bad("use `//` for integers")
+		}
+		if !a.numeric() || !b.numeric() {
+			return bad("")
+		}
+		c.conv(&e.L, tyFloat, "the left side")
+		c.conv(&e.R, tyFloat, "the right side")
+		return tyFloat
+	case "//":
+		return num()
+	case "%":
+		if a.K == kStr {
+			return bad("use an f-string")
+		}
+		return num()
+	case "**":
+		if l, ok := e.R.(*IntLit); ok && a.K == kInt && l.V.Sign() < 0 {
+			c.conv(&e.L, tyFloat, "")
+			c.conv(&e.R, tyFloat, "")
+			return tyFloat
+		}
+		return num()
+	case "<<", ">>":
+		if (a.K == kInt || a.K == kBig) && b.K == kInt {
+			return a
+		}
+		return bad("")
+	case "&", "|", "^":
+		if a.K == kSet && b.K == kSet && unify(a, b) || a.K == kBool && b.K == kBool {
+			return a
+		}
+		if a.K == kFloat || b.K == kFloat {
+			return bad("")
+		}
+		return num()
+	}
+	return bad("")
+}
+
+func (c *checker) compare(e *Compare) *Type {
+	for i := range e.Xs {
+		// a == none asks about the variable itself, even after it was checked
+		if i > 0 && isNone(e.Xs[i-1]) || i+1 < len(e.Xs) && isNone(e.Xs[i+1]) {
+			c.raw(e.Xs[i], nil)
+			continue
+		}
+		var hint *Type
+		if i > 0 {
+			hint = e.Xs[i-1].Type()
+			if op := e.Ops[i-1]; op == "in" || op == "not in" {
+				if tu, ok := e.Xs[i].(*TupleLit); ok { // x in (1, 2, 3)
+					e.Xs[i] = &ListLit{tu.node, tu.Xs}
+				}
+				hint = nil
+				if t := prune(e.Xs[i-1].Type()); t.K == kEnum {
+					hint = listOf(t)
+				}
+			}
+		}
+		c.check(e.Xs[i], hint)
+	}
+	for i, op := range e.Ops {
+		l, r := &e.Xs[i], &e.Xs[i+1]
+		a, b := prune((*l).Type()), prune((*r).Type())
+		e.ts = append(e.ts, nil)
+		if a.K == kErr || b.K == kErr {
+			continue
+		}
+		if op == "in" || op == "not in" {
+			el := tyStr
+			switch b.K {
+			case kStr:
+			case kList, kSet, kMap:
+				el = b.Args[0]
+			case kOpt:
+				c.err(e.pos, "check `x != none` first, or use `x!`", "the right side of `in` may be none")
+				continue
+			default:
+				c.err(e.pos, "", "`in` does not work on %s", b)
+				continue
+			}
+			c.conv(l, el, "the left side of `in`")
+			e.ts[i] = b
+			continue
+		}
+		if isNone(*l) || isNone(*r) {
+			if op != "==" && op != "!=" {
+				c.err(e.pos, "", "none can only be compared with == and !=")
+			}
+			continue
+		}
+		if goBase(a) != nil && a.K != b.K || goBase(b) != nil && a.K != b.K || goBase(a) != nil && op != "==" && op != "!=" {
+			a, b = c.open(l), c.open(r)
+		}
+		t := join(a, b)
+		if t == nil {
+			help := ""
+			if a.K == kOpt || b.K == kOpt {
+				help = "a value may be none: check `x != none` first, use `x!`, or give a default with `x ?? d`"
+			}
+			c.err(e.pos, help, "cannot compare %s with %s", a, b)
+			continue
+		}
+		if len(e.Xs) == 2 {
+			c.conv(l, t, "")
+			c.conv(r, t, "")
+		} else if !unify(a, b) {
+			c.err(e.pos, "split the chain with `and`", "a chained comparison needs values of one type, not %s and %s", a, b)
+			continue
+		}
+		if op == "==" || op == "!=" {
+			if !comparable_(t) {
+				c.err(e.pos, "", "values of type %s cannot be compared", t)
+			}
+		} else if !ordered(t) {
+			help := ""
+			if prune(t).K == kOpt {
+				help = "a value may be none: check `x != none` first, use `x!`, or give a default with `x ?? d`"
+			}
+			c.err(e.pos, help, "values of type %s have no order", t)
+		}
+		e.ts[i] = t
+	}
+	return tyBool
+}
+
+func (c *checker) index(e *Index) *Type {
+	c.check(e.X, nil)
+	borrow(e.X)
+	t := c.open(&e.X)
+	switch t.K {
+	case kErr:
+		c.check(e.I, nil)
+		return tyErr
+	case kMap:
+		c.checkTo(&e.I, t.Args[0], "the key")
+		return t.Args[1]
+	case kList, kStr:
+		c.checkTo(&e.I, tyInt, "the index")
+		if t.K == kStr {
+			return tyStr
+		}
+		return t.Args[0]
+	case kTuple:
+		l, ok := e.I.(*IntLit)
+		if !ok {
+			return c.err(e.pos, "", "a tuple index must be a number written in the program")
+		}
+		n := int(l.V.Int64())
+		if n < 0 {
+			n += len(t.Args)
+		}
+		if !l.V.IsInt64() || n < 0 || n >= len(t.Args) {
+			return c.err(e.pos, "", "this tuple has %d elements", len(t.Args))
+		}
+		l.V = big.NewInt(int64(n))
+		l.t = tyInt
+		return t.Args[n]
+	case kVar:
+		return c.err(e.X.P(), "give the variable a type when you declare it", "the type of this value is not known yet")
+	case kOpt:
+		return c.err(e.pos, "check `x != none` first, or use `x!`", "this value may be none")
+	}
+	return c.err(e.pos, "", "cannot index %s", t)
+}
+
+// typeName returns the type if e is the bare name of one (and not a variable).
+func (c *checker) typeName(e Expr) *Type {
+	if id, ok := e.(*Ident); ok && c.lookup(id.Name) == nil {
+		if a := c.aliases[id.Name]; a != nil {
+			return c.typ(a.TE)
+		}
+		return c.types[id.Name]
+	}
+	return nil
+}
+
+func (c *checker) field(e *Field, want *Type) *Type {
+	if p := c.pkgOf(e.X); p != nil {
+		return c.goValue(p, e)
+	}
+	if t := c.typeName(e.X); t != nil && t.K == kEnum {
+		for _, v := range t.Enum.Variants {
+			if v.Name == e.Name {
+				if len(v.Fields) == 0 {
+					e.code = variantGo(v)
+					return t
+				}
+				if want != nil && want.K == kFn {
+					e.alt = c.asLambda(e, len(v.Fields))
+					return c.check(e.alt, want)
+				}
+				return c.err(e.NamePos, "write `"+e.Name+"(...)`", "variant `%s` needs %d value(s)", e.Name, len(v.Fields))
+			}
+		}
+		return c.err(e.NamePos, "", "enum `%s` has no variant `%s`", t, e.Name)
+	}
+	t := c.check(e.X, nil)
+	switch t.K {
+	case kErr:
+		return tyErr
+	case kTuple:
+		n := 0
+		if !isDigit(e.Name[0]) {
+			return c.err(e.NamePos, "tuple elements are `t.0`, `t.1`, ...", "a tuple has no field `%s`", e.Name)
+		}
+		fmt.Sscan(e.Name, &n)
+		if n >= len(t.Args) {
+			return c.err(e.NamePos, "", "this tuple has %d elements", len(t.Args))
+		}
+		e.tuple = n
+		return t.Args[n]
+	case kStruct:
+		var names []string
+		for _, f := range t.Struct.Fields {
+			if f.Name == e.Name {
+				return f.t
+			}
+			names = append(names, f.Name)
+		}
+		for _, m := range t.Struct.Methods {
+			if m.Name == e.Name {
+				return c.err(e.NamePos, "call it: `."+e.Name+"(...)`", "`%s` is a method", e.Name)
+			}
+		}
+		return c.err(e.NamePos, "its fields are: "+strings.Join(names, ", "), "struct `%s` has no field `%s`", t, e.Name)
+	case kPartial:
+		return c.partialField(e, t)
+	case kGo:
+		return c.goField(e, t)
+	case kOpt:
+		return c.err(e.NamePos, "check `x != none` first, or use `x!."+e.Name+"`", "this value may be none, so it has no field `%s`", e.Name)
+	case kEnum:
+		return c.err(e.NamePos, "use `match` to get at the values of a variant", "enum `%s` has no fields", t)
+	case kVar:
+		return c.err(e.X.P(), "give the variable or parameter a type", "the type of this value is not known yet")
+	}
+	return c.err(e.NamePos, "", "%s has no field `%s`", t, e.Name)
+}
+
+func (c *checker) ifx(e *If, want *Type, val bool) (*Type, bool) {
+	c.cond(&e.Cond)
+	yes, no := c.facts(e.Cond)
+	before := c.nonNone
+	c.know(yes)
+	if !val {
+		div1 := c.block(e.Then)
+		a := c.nonNone
+		c.nonNone = before
+		c.know(no)
+		div2 := false
+		if e.Else != nil {
+			div2 = c.block(e.Else)
+		}
+		c.merge(a, div1, c.nonNone, div2)
+		e.t = tyVoid
+		return tyVoid, div1 && div2
+	}
+	if e.Else == nil {
+		return c.err(e.pos, "add `else { ... }`", "an `if` used as a value needs an `else`"), false
+	}
+	t1, div1 := c.valueBlock(e.Then, want)
+	a := c.nonNone
+	c.nonNone = before
+	c.know(no)
+	if want == nil && t1.K != kNever {
+		want = t1
+	}
+	t2, div2 := c.valueBlock(e.Else, want)
+	c.merge(a, div1, c.nonNone, div2)
+	t := join(t1, t2)
+	if t == nil {
+		return c.err(e.pos, "", "the branches have different types: %s and %s", t1, t2), false
+	}
+	c.convBlock(e.Then, t)
+	c.convBlock(e.Else, t)
+	return t, div1 && div2
+}
+
+func (c *checker) comp(e *Comp, want *Type) *Type {
+	for _, cl := range e.Clauses {
+		t := c.loopElem(&cl.In)
+		c.push()
+		defer c.pop()
+		c.bind(cl.Names, t)
+		for i := range cl.Ifs {
+			c.cond(&cl.Ifs[i])
+			yes, _ := c.facts(cl.Ifs[i])
+			before := c.nonNone
+			defer func() { c.nonNone = before }()
+			c.know(yes)
+		}
+	}
+	part := func(x *Expr, w *Type) *Type {
+		t := c.check(*x, w)
+		if w != nil && w.K != kVar {
+			c.conv(x, w, "this value")
+			return w
+		}
+		if t.K == kVoid {
+			return c.err((*x).P(), "", "this expression has no value")
+		}
+		return t
+	}
+	arg := func(k Kind, i int) *Type {
+		if want != nil && want.K == k {
+			return prune(want.Args[i])
+		}
+		return nil
+	}
+	switch e.Kind {
+	case 'm':
+		k := part(&e.Key, arg(kMap, 0))
+		v := part(&e.Val, arg(kMap, 1))
+		c.key(e.Key.P(), k)
+		return mapOf(k, v)
+	case 's':
+		t := part(&e.Val, arg(kSet, 0))
+		c.key(e.Val.P(), t)
+		return setOf(t)
+	}
+	return listOf(part(&e.Val, arg(kList, 0)))
+}
+
+// loopElem checks something a loop goes over and returns the element type.
+func (c *checker) loopElem(ep *Expr) *Type {
+	c.check(*ep, nil)
+	borrow(*ep)
+	t := c.open(ep)
+	e := *ep
+	if el := elemOf(t); el != nil {
+		return el
+	}
+	help := ""
+	switch t.K {
+	case kInt:
+		help = "use `range(n)`"
+	case kOpt:
+		help = "check `x != none` first, or use `x!`"
+	case kVar:
+		el := newVar()
+		unify(t, listOf(el))
+		return el
+	case kErr:
+		return tyErr
+	}
+	return c.err(e.P(), help, "cannot loop over %s", t)
+}
+
+func elemOf(t *Type) *Type {
+	switch t = prune(t); t.K {
+	case kList, kSet, kMap:
+		return t.Args[0]
+	case kStr:
+		return tyStr
+	}
+	return nil
+}
+
+// asList checks any iterable argument and converts it to a list.
+func (c *checker) asList(e *Expr, want *Type) *Type {
+	var w *Type
+	if want != nil {
+		w = listOf(want)
+	}
+	if want != nil {
+		c.check(*e, w)
+	}
+	el := want
+	if want == nil {
+		el = c.loopElem(e)
+	} else if x := elemOf((*e).Type()); x != nil {
+		el = x
+	} else {
+		el = c.loopElem(e)
+	}
+	if prune((*e).Type()).K != kList && prune(el).K != kErr {
+		wrap(e, "list", listOf(el))
+	}
+	return el
+}
+
+func (c *checker) lambda(e *Lambda, want *Type) *Type {
+	var ps []*Type
+	ret := newVar()
+	if want != nil && want.K == kFn {
+		if len(want.Args) != len(e.Params) {
+			return c.err(e.pos, "", "this function takes %d parameter(s), but %d are expected here", len(e.Params), len(want.Args))
+		}
+		ret = want.Ret
+	}
+	if e.Ret != nil {
+		ret = c.typ(e.Ret)
+	}
+	savedFn, savedNar := c.fn, c.nonNone
+	c.push()
+	for i, q := range e.Params {
+		q.t = newVar()
+		if q.TE != nil {
+			q.t = c.typ(q.TE)
+		}
+		if want != nil && want.K == kFn {
+			c.same(q.Pos, want.Args[i], q.t, "this parameter")
+		}
+		q.sym = c.define(q.Name, q.Pos, q.t)
+		ps = append(ps, q.t)
+	}
+	c.fn = &fnCtx{ret: ret}
+	if prune(ret).K == kVar { // is there a result?
+		n := len(e.Body.Stmts)
+		if n == 0 {
+			unify(ret, tyVoid)
+		} else if ok, val := tail(e.Body.Stmts[n-1]); !(ok && val) && !returnsValue(e.Body) {
+			unify(ret, tyVoid)
+		}
+	}
+	c.body(e.Body, ret, "this function")
+	c.pop()
+	c.fn, c.nonNone = savedFn, savedNar
+	e.ret = ret
+	return fnOf(ret, ps...)
+}
+
+func returnsValue(b *Block) bool {
+	found := false
+	var walk func(v reflect.Value)
+	walk = func(v reflect.Value) {
+		switch v.Kind() {
+		case reflect.Interface, reflect.Pointer:
+			if v.IsNil() || found {
+				return
+			}
+			switch x := v.Interface().(type) {
+			case *ReturnStmt:
+				found = found || x.X != nil
+			case *Lambda, *FnStmt, *Sym, *Type, *Variant, *big.Int:
+				return
+			}
+			walk(v.Elem())
+		case reflect.Slice:
+			for i := 0; i < v.Len(); i++ {
+				walk(v.Index(i))
+			}
+		case reflect.Struct:
+			for i := 0; i < v.NumField(); i++ {
+				if v.Type().Field(i).IsExported() {
+					walk(v.Field(i))
+				}
+			}
+		}
+	}
+	walk(reflect.ValueOf(b))
+	return found
+}
+
+// --- match ---
+
+func (c *checker) match(e *Match, want *Type, val bool) (*Type, bool) {
+	t := c.raw(e.X, nil)
+	if c.nonNone[c.path(e.X)] {
+		t = c.check(e.X, nil)
+	}
+	before := c.nonNone
+	path := c.path(e.X)
+	noneSeen, covered := false, false
+	var rows [][]*Pattern // the arms without a guard
+	var res *Type
+	div := len(e.Arms) > 0
+	var out map[string]bool
+	outSet := false
+	if val {
+		res = tyNever
+	}
+	for _, a := range e.Arms {
+		c.push()
+		c.nonNone = before
+		if covered {
+			c.err(a.Pos, "", "this arm can never be reached")
+		}
+		nonePat := false
+		for _, q := range a.Pats {
+			c.pattern(q, t, noneSeen)
+			if len(a.Pats) > 1 && bindsNames(q) {
+				c.err(q.Pos, "use separate arms, or `_` for the values", "alternatives cannot bind names")
+			}
+			nonePat = nonePat || q.Kind == "none"
+		}
+		if t.K == kOpt && !nonePat && path != "" {
+			strict := noneSeen
+			for _, q := range a.Pats {
+				strict = strict || q.Kind != "bind" && q.Kind != "wild"
+			}
+			if strict {
+				c.know([]string{path})
+			}
+		}
+		if a.Guard != nil {
+			c.cond(&a.Guard)
+			yes, _ := c.facts(a.Guard)
+			c.know(yes)
+		} else {
+			for _, q := range a.Pats {
+				noneSeen = noneSeen || q.Kind == "none"
+				covered = covered || irrefutable(q)
+				rows = append(rows, []*Pattern{q})
+			}
+		}
+		var armDiv bool
+		if val {
+			var at *Type
+			w := want
+			if w == nil && res.K != kNever {
+				w = res
+			}
+			at, armDiv = c.valueBlock(a.Body, w)
+			if j := join(res, at); j != nil {
+				res = prune(j)
+			} else {
+				c.err(a.Body.Pos, "", "the arms have different types: %s and %s", res, at)
+				res = tyErr
+			}
+		} else {
+			armDiv = c.block(a.Body)
+		}
+		div = div && armDiv
+		if !armDiv {
+			if !outSet {
+				out, outSet = c.nonNone, true
+			} else {
+				c.merge(out, false, c.nonNone, false)
+				out = c.nonNone
+			}
+		}
+		c.pop()
+	}
+	c.nonNone = before
+	if outSet {
+		c.nonNone = out
+	}
+	if !covered && t.K != kErr {
+		if missing := uncovered(rows, []*Type{t}); missing == nil {
+		} else if inner := t; val || inner.K == kEnum || inner.K == kOpt && inner.elem().K == kEnum {
+			c.err(e.pos, "add an arm for it, or `_ => ...`", "this match does not handle `%s`", missing[0])
+		} else {
+			div = false
+		}
+	}
+	if val {
+		for _, a := range e.Arms {
+			c.convBlock(a.Body, res)
+		}
+		e.t = res
+		return res, div
+	}
+	e.t = tyVoid
+	return tyVoid, div
+}
+
+func bindsNames(q *Pattern) bool {
+	for _, s := range q.Subs {
+		if bindsNames(s) {
+			return true
+		}
+	}
+	return q.Kind == "bind"
+}
+
+func irrefutable(q *Pattern) bool {
+	return !q.opt && (q.Kind == "wild" || q.Kind == "bind" || q.Kind == "tuple" && allIrrefutable(q.Subs))
+}
+
+func allIrrefutable(qs []*Pattern) bool {
+	for _, q := range qs {
+		if !irrefutable(q) {
+			return false
+		}
+	}
+	return true
+}
+
+// uncovered returns an example value that no row of patterns matches, as text, or nil.
+func uncovered(rows [][]*Pattern, ts []*Type) []string {
+	if len(ts) == 0 {
+		if len(rows) == 0 {
+			return []string{}
+		}
+		return nil
+	}
+	for i, r := range rows {
+		if r[0].Kind == "or" { // one row for each alternative
+			var more [][]*Pattern
+			for _, s := range r[0].Subs {
+				more = append(more, append([]*Pattern{s}, r[1:]...))
+			}
+			return uncovered(slices.Concat(rows[:i], more, rows[i+1:]), ts)
+		}
+	}
+	// take keeps the rows whose first pattern can match one form of the value, and puts
+	// the patterns for its parts in front.
+	any := &Pattern{Kind: "wild"}
+	take := func(parts []*Type, match func(q *Pattern) ([]*Pattern, bool)) []string {
+		var sub [][]*Pattern
+		for _, r := range rows {
+			q := r[0]
+			ps, ok := []*Pattern(nil), (q.Kind == "wild" || q.Kind == "bind") && !q.some
+			if !ok {
+				ps, ok = match(q)
+			}
+			for ok && len(ps) < len(parts) {
+				ps = append(slices.Clone(ps), any)
+			}
+			if ok {
+				sub = append(sub, append(slices.Clone(ps), r[1:]...))
+			}
+		}
+		return uncovered(sub, append(slices.Clone(parts), ts[1:]...))
+	}
+	form := func(name string, n int, w []string) []string {
+		if n > 0 {
+			name += "(" + strings.Join(w[:n], ", ") + ")"
+		}
+		return append([]string{name}, w[n:]...)
+	}
+	t := prune(ts[0])
+	if !slices.ContainsFunc(rows, func(r []*Pattern) bool { return r[0].some || r[0].Kind != "wild" && r[0].Kind != "bind" }) {
+		// nothing looks inside this value, so don't either (its type may be recursive)
+		t = tyInt
+	}
+	fieldTypes := func(ps []*Param) (r []*Type) {
+		for _, q := range ps {
+			r = append(r, q.t)
+		}
+		return
+	}
+	switch t.K {
+	case kOpt:
+		if w := take(nil, func(q *Pattern) ([]*Pattern, bool) { return nil, q.Kind == "none" }); w != nil {
+			return form("none", 0, w)
+		}
+		return take([]*Type{t.Args[0]}, func(q *Pattern) ([]*Pattern, bool) {
+			inner := *q
+			inner.opt, inner.some = false, false
+			return []*Pattern{&inner}, q.Kind != "none"
+		})
+	case kEnum:
+		for _, v := range t.Enum.Variants {
+			w := take(fieldTypes(v.Fields), func(q *Pattern) ([]*Pattern, bool) { return q.Subs, q.variant == v })
+			if w != nil {
+				return form(v.Name, len(v.Fields), w)
+			}
+		}
+		return nil
+	case kBool:
+		for _, b := range []bool{false, true} {
+			w := take(nil, func(q *Pattern) ([]*Pattern, bool) {
+				l, ok := q.Lit.(*BoolLit)
+				return nil, ok && l.V == b
+			})
+			if w != nil {
+				return form(fmt.Sprint(b), 0, w)
+			}
+		}
+		return nil
+	case kTuple:
+		if w := take(t.Args, func(q *Pattern) ([]*Pattern, bool) { return q.Subs, q.Kind == "tuple" }); w != nil {
+			return form("", len(t.Args), w)
+		}
+		return nil
+	}
+	if w := take(nil, func(*Pattern) ([]*Pattern, bool) { return nil, false }); w != nil {
+		return form("_", 0, w)
+	}
+	return nil
+}
+
+// pattern checks one pattern against a value of type t.
+func (c *checker) pattern(q *Pattern, t *Type, noneSeen bool) {
+	t = prune(t)
+	if q.Kind == "or" {
+		q.t = t
+		for _, s := range q.Subs {
+			c.pattern(s, t, false)
+			if bindsNames(s) {
+				c.err(s.Pos, "use separate arms, or `_` for the values", "alternatives cannot bind names")
+			}
+		}
+		return
+	}
+	if t.K == kOpt && q.Kind != "none" && q.Kind != "wild" {
+		if q.Kind == "bind" && c.patVariant(q, t.elem()) == nil {
+			if q.some = noneSeen; q.some {
+				t = t.elem()
+			}
+			q.t = t
+			q.sym = c.define(q.Name, q.Pos, t)
+			return
+		}
+		q.opt = true
+		t = t.elem()
+	}
+	q.t = t
+	if t.K == kErr {
+		if q.Kind == "bind" {
+			q.sym = c.define(q.Name, q.Pos, tyErr)
+		}
+		for _, s := range q.Subs {
+			c.pattern(s, tyErr, false)
+		}
+		return
+	}
+	switch q.Kind {
+	case "none":
+		if t.K != kOpt {
+			c.err(q.Pos, "", "this value is %s, which is never none", t)
+		}
+	case "lit":
+		c.check(q.Lit, t)
+		if t.K == kVar {
+			unify(t, q.Lit.Type())
+		}
+		c.conv(&q.Lit, t, "this pattern")
+	case "bind":
+		if v := c.patVariant(q, t); v != nil {
+			q.Kind, q.variant = "variant", v
+			return
+		}
+		if q.Name[0] >= 'A' && q.Name[0] <= 'Z' && t.K == kEnum {
+			c.err(q.Pos, "", "enum `%s` has no variant `%s`", t, q.Name)
+		}
+		q.sym = c.define(q.Name, q.Pos, t)
+	case "tuple":
+		if t.K == kVar {
+			var ts []*Type
+			for range q.Subs {
+				ts = append(ts, newVar())
+			}
+			unify(t, tupleOf(ts...))
+			t = prune(t)
+			q.t = t
+		}
+		if t.K != kTuple || len(t.Args) != len(q.Subs) {
+			c.err(q.Pos, "", "a pattern of %d values does not match %s", len(q.Subs), t)
+			t = nil
+		}
+		for i, s := range q.Subs {
+			if t == nil {
+				c.pattern(s, tyErr, false)
+			} else {
+				c.pattern(s, t.Args[i], false)
+			}
+		}
+	case "variant":
+		v := c.patVariant(q, t)
+		if v == nil {
+			if q.Name == "Some" || q.Name == "some" {
+				c.err(q.Pos, "match `none` first; then a plain name `v => ...` is the value", "there is no `%s`", q.Name)
+			} else if t.K == kEnum {
+				c.err(q.Pos, "", "enum `%s` has no variant `%s`", t, q.Name)
+			} else {
+				c.err(q.Pos, "", "`%s(...)` does not match a value of type %s", q.Name, t)
+			}
+			for _, s := range q.Subs {
+				c.pattern(s, tyErr, false)
+			}
+			return
+		}
+		q.variant = v
+		if q.Parens && len(q.Subs) != len(v.Fields) {
+			c.err(q.Pos, "use `_` for values you don't need", "variant `%s` has %d value(s), but the pattern has %d", v.Name, len(v.Fields), len(q.Subs))
+		}
+		for i, s := range q.Subs {
+			if i < len(v.Fields) {
+				c.pattern(s, v.Fields[i].t, false)
+			} else {
+				c.pattern(s, tyErr, false)
+			}
+		}
+	}
+}
+
+func (c *checker) patVariant(q *Pattern, t *Type) *Variant {
+	if t = prune(t); t.K != kEnum || q.Enum != "" && q.Enum != t.Enum.Name {
+		return nil
+	}
+	for _, v := range t.Enum.Variants {
+		if v.Name == q.Name {
+			return v
+		}
+	}
+	return nil
+}
+
+func variantGo(v *Variant) string { return "v_" + v.enum.Name + "_" + v.Name }

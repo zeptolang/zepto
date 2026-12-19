@@ -122,6 +122,10 @@ func compile(src, file string) (code, errors string) {
 
 // build compiles generated code with the Go toolchain.
 func build(code, out string) {
+	if _, err := exec.LookPath("go"); err != nil {
+		fmt.Fprintln(os.Stderr, "zepto: compiling a program needs Go, and the command `go` was not found\n    help: install Go from https://go.dev/dl and make sure it is in your PATH")
+		os.Exit(2)
+	}
 	dir, err := os.MkdirTemp("", "zepto-")
 	if err != nil {
 		fatal(err)

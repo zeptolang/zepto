@@ -31,8 +31,11 @@ You need [Go](https://go.dev/dl/) 1.27 or newer, also for compiling Zepto progra
 git clone https://github.com/zeptolang/zepto
 cd zepto
 go build -o build/zepto .
-build/zepto run examples/polls.zepto
+build/zepto run tests/example.zepto < tests/example.in
+build/zepto run examples/polls.zepto 8000 data
 ```
+
+The last line starts a web service on port 8000 that keeps its tables in the folder `data`.
 
 | command | |
 |---|---|

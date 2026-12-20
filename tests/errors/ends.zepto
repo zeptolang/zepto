@@ -1,0 +1,48 @@
+# Here the end can be reached: `return` is missing.
+fn a(n: int) -> int {
+    if n > 1 {
+        n
+    } else {
+        while true {
+            if n == 0 { break }
+        }
+    }
+}
+
+fn b(n: int) -> int {
+    while true {
+        try {
+            break
+        } catch {
+            return 1
+        }
+    }
+}
+
+fn c(n: int) -> int {
+    if n > 1 {
+        n
+    } else {
+        try {
+            n = int("1")
+        } catch e {
+            fail(e)
+        }
+    }
+}
+
+fn d(n: int) -> int {
+    for i in range(n) {
+        return i
+    }
+}
+
+fn e(n: int) -> int {
+    match n {
+        1 => { return 1 }
+    }
+}
+
+fn main() {
+    print(a(1), b(1), c(1), d(1), e(1))
+}

@@ -968,25 +968,37 @@ func (c *checker) function(f *FnDecl) {
 
 // body checks a function body; a final expression is the result.
 func (c *checker) body(b *Block, ret *Type, what string) {
-	if prune(ret).K != kVoid && len(b.Stmts) > 0 {
-		last := len(b.Stmts) - 1
-		if ok, val := tail(b.Stmts[last]); ok && val {
-			b.Stmts[last] = &ReturnStmt{sp{b.Stmts[last].SP()}, b.Stmts[last].(*ExprStmt).X}
+	div := false
+	for i, s := range b.Stmts {
+		if i == len(b.Stmts)-1 && !div && prune(ret).K != kVoid {
+			if ok, val := c.tail(s); ok && val {
+				s = &ReturnStmt{sp{s.SP()}, s.(*ExprStmt).X}
+				b.Stmts[i] = s
+			}
 		}
+		div = c.stmt(s) || div
 	}
-	if div := c.stmts(b); !div && prune(ret).K != kVoid && prune(ret).K != kErr {
+	if !div && prune(ret).K != kVoid && prune(ret).K != kErr {
 		c.err(b.End, "end it with `return value`", "%s must return %s, but its end can be reached without a `return`", what, ret)
 	}
 }
 
 // tail says whether a statement can end a block that has a value: ok if every path ends
 // with a value or leaves the block, val if some path gives a value.
-func tail(s Stmt) (ok, val bool) {
+func (c *checker) tail(s Stmt) (ok, val bool) {
 	block := func(b *Block) (bool, bool) {
 		if b == nil || len(b.Stmts) == 0 {
 			return false, false
 		}
-		return tail(b.Stmts[len(b.Stmts)-1])
+		return c.tail(b.Stmts[len(b.Stmts)-1])
+	}
+	gone := func(e Expr) bool { // fail(...) or exit(...), unless the program has a function of that name
+		x, ok := e.(*Call)
+		if !ok {
+			return false
+		}
+		id, ok := x.Fn.(*Ident)
+		return ok && (id.Name == "fail" || id.Name == "exit") && c.lookup(id.Name) == nil
 	}
 	switch s := s.(type) {
 	case *ReturnStmt, *BreakStmt, *ContinueStmt:
@@ -1004,14 +1016,77 @@ func tail(s Stmt) (ok, val bool) {
 				ok, val = ok && o, val || v
 			}
 			return ok, val
-		case *Call:
-			if id, isID := x.Fn.(*Ident); isID && (id.Name == "fail" || id.Name == "exit") {
-				return true, false
-			}
 		}
-		return true, true
+		return true, !gone(s.X)
+	case *LetStmt:
+		return gone(s.X), false
+	case *AssignStmt:
+		return gone(s.X), false
+	case *WhileStmt:
+		b, ok := s.Cond.(*BoolLit)
+		return ok && b.V && !breaks(s.Body), false
+	case *TryStmt:
+		ok1, v1 := block(s.Body)
+		ok2, v2 := block(s.Catch)
+		return ok1 && ok2 && !v1 && !v2, false
+	case *BlockStmt:
+		ok, v := block(s.B)
+		return ok && !v, false
 	}
 	return false, false
+}
+
+// breaks reports whether a loop body has a break that ends this loop.
+func breaks(b *Block) (yes bool) {
+	visit(b, func(n any) bool {
+		switch n.(type) {
+		case *BreakStmt:
+			yes = true
+		case *WhileStmt, *ForStmt, *Lambda, *FnStmt:
+			return false
+		}
+		return !yes
+	})
+	return
+}
+
+// silent reports whether every value at the end of a function value (see tail) is a call that surely gives
+// nothing: `() => { if x { print(1) } else { xs.append(2) } }` has no result.
+func (c *checker) silent(s Stmt) bool {
+	block := func(b *Block) bool { return b != nil && len(b.Stmts) > 0 && c.silent(b.Stmts[len(b.Stmts)-1]) }
+	if _, val := c.tail(s); !val {
+		return true
+	}
+	es := s.(*ExprStmt)
+	switch x := es.X.(type) {
+	case *If:
+		return block(x.Then) && block(x.Else)
+	case *Match:
+		return !slices.ContainsFunc(x.Arms, func(a *Arm) bool { return !block(a.Body) })
+	case *Call:
+		switch f := x.Fn.(type) {
+		case *Ident:
+			if s := c.lookup(f.Name); s != nil {
+				return s.fn != nil && prune(s.fn.t.Ret).K == kVoid
+			}
+			return slices.Contains(strings.Fields("print eprint write_file append_file make_dir remove_file make_executable heappush heapify"), f.Name)
+		case *Field:
+			if c.typeName(f.X) != nil || c.pkgOf(f.X) != nil {
+				return false
+			}
+			found := slices.Contains(strings.Fields("append extend insert remove sort reverse clear update add discard"), f.Name)
+			for _, t := range c.types { // the type of f.X is not known yet: every method of that name must give nothing
+				for _, m := range methodsOf(t) {
+					if m.Name == f.Name && prune(m.t.Ret).K != kVoid {
+						return false
+					}
+					found = found || m.Name == f.Name
+				}
+			}
+			return found
+		}
+	}
+	return false
 }
 
 // --- none tracking ---
@@ -1247,6 +1322,7 @@ func (c *checker) stmt(s Stmt) bool {
 		return endsIn(s.X)
 	case *AssignStmt:
 		c.assign(s)
+		return endsIn(s.X)
 	case *ExprStmt:
 		switch x := s.X.(type) {
 		case *If:
@@ -2601,7 +2677,7 @@ func (c *checker) lambda(e *Lambda, want *Type) *Type {
 		n := len(e.Body.Stmts)
 		if n == 0 {
 			unify(ret, tyVoid)
-		} else if ok, val := tail(e.Body.Stmts[n-1]); !(ok && val) && !returnsValue(e.Body) {
+		} else if ok, val := c.tail(e.Body.Stmts[n-1]); !(ok && val && !c.silent(e.Body.Stmts[n-1])) && !returnsValue(e.Body) {
 			unify(ret, tyVoid)
 		}
 	}

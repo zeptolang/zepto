@@ -1,10 +1,7 @@
 # fail(...) and exit(...) never give a value, so they may stand where a value of any type is expected.
 struct P { a: int = 0, s: str = "", xs: [int] = [], o: int? }
 struct Need { name: str = fail("a name is needed") }
-enum Shape {
-    Dot(n: int, label: str)
-    Empty
-}
+enum Shape { Dot(n: int, label: str), Empty }
 
 let calls = 0
 
@@ -13,7 +10,9 @@ fn step(n: int) -> int {
     return n
 }
 
-fn pair(a: int, b: str = fail("no b")) -> str { return f"{a}{b}" }
+fn pair(a: int, b: str = fail("no b")) -> str {
+    return f"{a}{b}"
+}
 
 fn attempt(what: str, f: fn()) {
     try {
@@ -73,8 +72,16 @@ fn main() {
     attempt("and", () => print(yes and fail("x")))
     attempt("or", () => print(yes or fail("x")))
     attempt("if", () => { if fail("x") { print("no") } })
-    attempt("while", () => { while fail("x") { print("no") } })
-    attempt("range", () => { for i in range(0, 5, fail("x")) { print(i) } })
+    attempt("while", () => {
+        while fail("x") {
+            print("no")
+        }
+    })
+    attempt("range", () => {
+        for i in range(0, 5, fail("x")) {
+            print(i)
+        }
+    })
     attempt("assert", () => { assert fail("x") })
     attempt("assert message", () => { assert not yes, fail("x") })
     attempt("match value", () => {

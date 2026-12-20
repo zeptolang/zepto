@@ -335,6 +335,24 @@ static void index_add(Index *x, u64 v, Row r) {
     insert(&s->rows, &s->n, &s->cap, at, r);
 }
 
+// Like index_add, but never allocates: returns false if the index would need a new slot or a bigger list.
+static bool index_try_add(Index *x, u64 v, Row r) {
+    Slot *s = index_find(x, v, false);
+    if (!s) return false;
+    if (s->n == 0) {
+        s->key = v, s->one = r, s->rows = 0, s->n = 1, s->cap = 0;
+        return true;
+    }
+    if (!s->rows) return s->one == r;
+    i64 at = position(s->rows, s->n, (i64)r[0]);
+    if (at < s->n && s->rows[at] == r) return true;
+    if (s->n == s->cap) return false;
+    memmove(s->rows + at + 1, s->rows + at, (s->n - at) * 8);
+    s->rows[at] = r;
+    s->n++;
+    return true;
+}
+
 // Room for one more row with this value, so that index_add allocates nothing.
 static void index_room(Index *x, u64 v) {
     Slot *s = index_find(x, v, true);
@@ -376,6 +394,11 @@ static void link_row(Table *t, Row r) {
         if (t->index[c]) index_add(t->index[c], r[c], r);
 }
 
+static void link_row_noalloc(Table *t, Row r) {
+    for (i64 c = 0; c < t->d->ncols; c++)
+        if (t->index[c] && !index_try_add(t->index[c], r[c], r)) t->index[c] = 0; // rebuilds lazily on next search
+}
+
 static void unlink_row(Table *t, Row r) {
     for (i64 c = 0; c < t->d->ncols; c++)
         if (t->index[c]) index_cut(t->index[c], r[c], r);
@@ -393,6 +416,18 @@ static void put(Table *t, Row r) {
     insert(&t->rows, &t->n, &t->cap, position(t->rows, t->n, id), r);
     if (id > t->last) t->last = id;
     link_row(t, r);
+}
+
+// Re-inserts a row during tx_undo without allocating: t->cap never shrinks during a transaction, so t->n < t->cap holds.
+static void put_noalloc(Table *t, Row r) {
+    i64 id = (i64)r[0], at = position(t->rows, t->n, id);
+    if (at == t->n || t->rows[at] != r) {
+        memmove(t->rows + at + 1, t->rows + at, (t->n - at) * 8);
+        t->rows[at] = r;
+        t->n++;
+    }
+    if (id > t->last) t->last = id;
+    link_row_noalloc(t, r);
 }
 
 static void take(Table *t, Row r) {
@@ -467,8 +502,8 @@ static void clear_tx(void) {
 
 bool tx_changed(void) { return tx.nundo > 0 || tx.nchanges > 0; }
 
-// Every change notes how to undo it before it begins, and every step of it can be undone: a failure anywhere, also of
-// memory, leaves nothing behind once tx_undo has run.
+// Every change notes how to undo it before it begins, and every step of it can be undone without allocating: a failure
+// anywhere, also persistent out-of-memory, leaves nothing behind once tx_undo has run.
 void tx_undo(void) {
     bool arena = rt_arena_on;
     rt_arena_on = false; // what it puts back stays
@@ -480,12 +515,12 @@ void tx_undo(void) {
             u->t->last = u->last;
             break;
         case U_DELETE:
-            put(u->t, u->r);
+            put_noalloc(u->t, u->r);
             break;
         case U_CHANGE:
             unlink_row(u->t, u->r);
             memcpy(u->r, u->old, 8 * u->t->d->ncols);
-            link_row(u->t, u->r);
+            link_row_noalloc(u->t, u->r);
         }
     }
     clear_tx();

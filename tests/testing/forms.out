@@ -1,0 +1,6 @@
+ok    main.zepto:51  log in with a form and use the cookie
+ok    main.zepto:66  a form is checked by the rules of the struct
+ok    main.zepto:78  without the cookie, or after logging out, the session is gone
+ok    main.zepto:85  JSON bodies still work
+4 tests, 0 failed
+exit 0

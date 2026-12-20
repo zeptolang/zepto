@@ -47,6 +47,34 @@ type RouteDecl struct {
 	binds  []string // per parameter: path, body, field, call, req, query
 }
 
+// EveryDecl is `every SECONDS { ... }`: work on a schedule while serve runs.
+type EveryDecl struct {
+	Pos    Pos
+	X      Expr // the period in seconds, computed once at the start of serve
+	Body   *Block
+	fn     *FnDecl
+	period *FnDecl
+}
+
+// atEvery: at the top level no line could start with `every` before 0.2, so the word is free there.
+func (p *parser) atEvery() bool {
+	t := p.peek()
+	return t.Kind == tIdent && t.Text == "every" && p.after(1).Kind != tNL && p.after(1).Kind != tEOF && !p.after(1).is("=")
+}
+
+func (p *parser) everyDecl() *EveryDecl {
+	d := &EveryDecl{Pos: p.next().Pos}
+	if p.at("{") {
+		failAt(p.peek().Pos, "write for example `every 3600 { ... }` for once an hour", "expected the number of seconds after `every`")
+	}
+	d.X = p.expr()
+	if !p.at("{") {
+		failAt(p.peek().Pos, "write for example `every 3600 { ... }` for once an hour", "expected `{` after the seconds of `every`, found %s", describe(p.peek()))
+	}
+	d.Body = p.block("fn")
+	return d
+}
+
 // rule parses "(...)" after a type.
 func (p *parser) rule(te TypeExpr) TypeExpr {
 	p.expect("(", "")
@@ -141,6 +169,146 @@ fn parse_date(s: str) -> Date? {
 }
 `
 
+// fetchPrelude gives fetch its named arguments and their defaults.
+const fetchPrelude = `
+fn fetch(url: str, method: str = "GET", body: str = "", headers: {str: str} = {}, timeout: float = 10.0) -> Response {
+    return __fetch(url, method, body, headers, timeout)
+}
+fn fake_fetch(prefix: str, response: Response) {
+    __fake_fetch(prefix, response.body, response.status, response.type, response.headers)
+}
+`
+
+// servicePrelude adds what a program needs for fetch. Programs that do not mention it get nothing,
+// so their code stays as it was.
+func servicePrelude(prog *Program, src string) {
+	if strings.Contains(src, "fetch") {
+		addPrelude(prog, webPrelude)
+		addPrelude(prog, fetchPrelude)
+	}
+	if len(prog.Everys) > 0 {
+		addPrelude(prog, webPrelude)
+	}
+	if strings.Contains(src, "cookie") {
+		addMethods(prog, cookiePrelude)
+	}
+	if strings.Contains(src, "Upload") {
+		addPrelude(prog, webPrelude)
+		addPrelude(prog, uploadPrelude)
+	}
+}
+
+// cookiePrelude adds methods to Request and Response, for programs that mention cookies.
+const cookiePrelude = `
+struct Request {
+    fn cookie(self, name: str) -> str? { return __cookie(self.headers, name) }
+}
+struct Response {
+    fn set_cookie(self, name: str, value: str, max_age: int? = none) { __set_cookie(self.headers, name, value, max_age) }
+}
+`
+
+// uploadPrelude is the type of a file sent in a multipart form.
+const uploadPrelude = `
+struct Upload { filename: str, type: str, data: str }
+`
+
+// addMethods adds the methods of the structs in text to the structs of the prelude with these names.
+func addMethods(prog *Program, text string) {
+	extra, d := parse(text)
+	if d != nil {
+		panic("prelude: " + d.Msg)
+	}
+	for _, e := range extra.Structs {
+		for _, s := range prog.Structs {
+			if s.Name != e.Name || s.Pos != (Pos{}) { // the program's own struct of that name keeps its methods
+				continue
+			}
+			for _, m := range e.Methods {
+				if !slices.ContainsFunc(s.Methods, func(o *FnDecl) bool { return o.Name == m.Name }) {
+					m.Pos, m.Prelude = Pos{}, true
+					s.Methods = append(s.Methods, m)
+				}
+			}
+		}
+	}
+}
+
+// isUpload tells the Upload of the prelude from a struct of the program with that name.
+func isUpload(t *Type) bool {
+	t = prune(t)
+	return t.K == kStruct && t.Struct.Name == "Upload" && t.Struct.Pos == (Pos{})
+}
+
+// Built-in functions of services that are not called by name in programs: the prelude wraps them.
+func init() {
+	builtinNames = append(builtinNames, "__fetch", "__fake_fetch", "__cookie", "__set_cookie")
+}
+
+// serviceBuiltin checks the built-in functions of this file; ok is false for other names.
+func (c *checker) serviceBuiltin(e *Call, name string) (t *Type, ok bool) {
+	switch name {
+	case "__fetch":
+		resp := c.types["Response"]
+		if !c.count(e, name, 5, 5) || resp == nil {
+			return tyErr, true
+		}
+		for i, at := range []*Type{tyStr, tyStr, tyStr, mapOf(tyStr, tyStr), tyFloat} {
+			c.checkTo(&e.Args[i], at, "an argument of `fetch`")
+		}
+		e.argv = e.Args
+		e.emit = func(g *gen, a []string) string {
+			g.once("fetchAnswer", func() {
+				g.emit("func fetchAnswer(a *webAnswer) *S_Response { return &S_Response{F_body: a.body, F_status: a.status, F_type: a.kind, F_headers: a.headers} }")
+			})
+			return "fetchAnswer(fetch_(" + strings.Join(a, ", ") + "))"
+		}
+		c.releases(e)
+		return resp, true
+	case "__cookie", "__set_cookie":
+		ts := []*Type{mapOf(tyStr, tyStr), tyStr, tyStr, optOf(tyInt)}
+		if name == "__cookie" {
+			ts = ts[:2]
+		}
+		if c.count(e, name, len(ts), len(ts)) {
+			for i, at := range ts {
+				c.checkTo(&e.Args[i], at, "an argument of `"+name[2:]+"`")
+			}
+			e.Impure = name == "__set_cookie"
+			e.argv = e.Args
+			e.emit = func(g *gen, a []string) string { return name[2:] + "_(" + strings.Join(a, ", ") + ")" }
+		}
+		if name == "__cookie" {
+			return optOf(tyStr), true
+		}
+		return tyVoid, true
+	case "__fake_fetch":
+		if c.count(e, name, 5, 5) {
+			for i, at := range []*Type{tyStr, tyStr, tyInt, tyStr, mapOf(tyStr, tyStr)} {
+				c.checkTo(&e.Args[i], at, "an argument of `fake_fetch`")
+			}
+			e.Impure = true
+			e.argv = e.Args
+			e.code("fake_fetch_($0, $1, $2, $3, $4)")
+		}
+		return tyVoid, true
+	}
+	return nil, false
+}
+
+// releases marks a call during which a route may give up the lock (fetch, hashing a password): the
+// route is then never one of those that only read and run side by side, so the lock it gives up is
+// the one that lets it run alone.
+func (c *checker) releases(e *Call) {
+	e.Impure, e.Changes = true, true
+	if emit := e.emit; emit != nil {
+		e.emit = func(g *gen, a []string) string {
+			g.once("releasing", func() { g.emit("func init() { releasing = true }") })
+			return emit(g, a)
+		}
+	}
+}
+
 func addPrelude(prog *Program, text string) {
 	extra, d := parse(text)
 	if d != nil {
@@ -152,6 +320,9 @@ func addPrelude(prog *Program, text string) {
 	}
 	for _, s := range prog.Structs {
 		names[s.Name] = true
+	}
+	for _, l := range prog.Lets { // a program's own `let fetch = ...` keeps the name
+		names[l.Pat.Name] = true
 	}
 	for _, f := range extra.Fns {
 		f.Pos, f.Prelude = Pos{}, true
@@ -356,6 +527,20 @@ func indexable(t *Type) bool {
 }
 
 func (c *checker) routes() {
+	for _, d := range c.prog.Everys {
+		ret := &ReturnStmt{sp{d.X.P()}, d.X}
+		d.period = &FnDecl{Pos: d.Pos, Name: "every", Body: &Block{Pos: d.X.P(), End: d.X.P(), Stmts: []Stmt{ret}}}
+		d.period.t = fnOf(tyFloat)
+		saved := c.fn
+		c.fn = &fnCtx{ret: tyFloat}
+		c.push()
+		c.checkTo(&ret.X, tyFloat, "the seconds of `every`")
+		c.pop()
+		c.fn = saved
+		d.fn = &FnDecl{Pos: d.Pos, Name: "every", Body: d.Body, route: true}
+		d.fn.t = fnOf(tyVoid)
+		c.function(d.fn)
+	}
 	if len(c.prog.Routes) == 0 {
 		return
 	}
@@ -417,6 +602,11 @@ func (c *checker) route(r *RouteDecl) {
 			}
 		case t.K == kStruct && t.Struct.Name == "Request":
 			kind = "req"
+		case isUpload(inner):
+			kind = "upload"
+			if q.Def != nil {
+				c.err(q.Pos, "write `"+q.Name+": Upload?` for a file that may be left out", "a file has no default")
+			}
 		case q.Name == "body":
 			kind = "body"
 			c.readable(q, t)
@@ -550,12 +740,90 @@ func (c *checker) partialMethod(e *Call, f *Field, t *Type) *Type {
 
 // --- html"..." ---
 
-var (
-	urlAttr  = regexp.MustCompile(`(?i)\b(href|src|action|formaction|poster|cite)\s*=\s*["']$`)
-	bareAttr = regexp.MustCompile(`=\s*$`)
-	inTag    = regexp.MustCompile(`<[a-zA-Z!/][^<>]*$`)
-	onAttr   = regexp.MustCompile(`(?i)\s(on\w+|style)\s*=\s*("[^"]*|'[^']*)$`)
-)
+// urlAttrs hold addresses: a value at their start goes through escapeURL.
+var urlAttrs = map[string]bool{"href": true, "src": true, "action": true, "formaction": true, "poster": true, "cite": true,
+	"data": true, "codebase": true, "background": true, "ping": true, "values": true, "to": true, "from": true, "by": true}
+
+var scheme = regexp.MustCompile(`^[\x00-\x20]*([a-zA-Z][a-zA-Z0-9+.-]*):`)
+
+// tagAt describes where text, the part of a page before an inserted value, ends inside a tag: in a tag
+// name, among the attributes, or in the value of attribute attr; value is the part of that value before
+// the inserted one, quoted tells whether it is in quotes. inTag is false outside of tags.
+func tagAt(text string) (inTag, name, quoted bool, attr, value string) {
+	start := -1
+	for i := len(text) - 1; i >= 0; i-- {
+		if text[i] == '>' {
+			break
+		}
+		if text[i] == '<' && (i+1 == len(text) || text[i+1] == '/' || text[i+1] == '!' || isLetter(text[i+1])) {
+			start = i
+			break
+		}
+	}
+	if start < 0 || strings.HasPrefix(text[start:], "<!--") {
+		return
+	}
+	t := text[start+1:]
+	t = strings.TrimPrefix(t, "/")
+	n := 0
+	for n < len(t) && !isSpace(t[n]) && t[n] != '/' {
+		n++
+	}
+	if n == len(t) {
+		return true, true, false, "", ""
+	}
+	inTag = true
+	for i := n; i < len(t); {
+		c := t[i]
+		if isSpace(c) || c == '/' {
+			i++
+			continue
+		}
+		a := i
+		for i < len(t) && !isSpace(t[i]) && t[i] != '/' && t[i] != '=' {
+			i++
+		}
+		attr = strings.ToLower(t[a:i])
+		for i < len(t) && isSpace(t[i]) {
+			i++
+		}
+		if i == len(t) || t[i] != '=' {
+			if i == len(t) && a < i && !isSpace(t[i-1]) { // the value would be part of the name
+				return true, false, false, "", ""
+			}
+			attr = ""
+			continue
+		}
+		i++
+		for i < len(t) && isSpace(t[i]) {
+			i++
+		}
+		if i == len(t) {
+			return true, false, false, attr, ""
+		}
+		if q := t[i]; q == '"' || q == '\'' {
+			end := strings.IndexByte(t[i+1:], q)
+			if end < 0 {
+				return true, false, true, attr, t[i+1:]
+			}
+			i += end + 2
+		} else {
+			v := i
+			for i < len(t) && !isSpace(t[i]) {
+				i++
+			}
+			if i == len(t) {
+				return true, false, false, attr, t[v:]
+			}
+		}
+		attr = ""
+	}
+	return true, false, false, "", ""
+}
+
+func isLetter(c byte) bool { return c|0x20 >= 'a' && c|0x20 <= 'z' }
+
+func isSpace(c byte) bool { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' }
 
 // html checks where values are put into a page, so that escaping them is enough.
 func (c *checker) html(e *FStr) *Type {
@@ -569,18 +837,34 @@ func (c *checker) html(e *FStr) *Type {
 		t := prune(q.X.Type())
 		pos := q.X.P()
 		low := strings.ToLower(text)
-		tag := inTag.FindString(text)
-		switch {
-		case strings.LastIndex(low, "<script") > strings.LastIndex(low, "</script"), strings.LastIndex(low, "<style") > strings.LastIndex(low, "</style"):
-			c.err(pos, "put the value into a `data-...` attribute and read it from there", "values cannot be inserted into a script or style")
-		case tag != "" && onAttr.MatchString(tag):
-			c.err(pos, "put the value into a `data-...` attribute and read it from there", "values cannot be inserted into script and style attributes")
-		case tag != "" && bareAttr.MatchString(text):
-			c.err(pos, "write `=\"{...}\"`", "an attribute value needs quotes")
-		case urlAttr.MatchString(text):
-			q.url = true
+		inTag, name, quoted, attr, value := tagAt(text)
+		if i := strings.IndexByte(attr, ':'); i >= 0 { // xlink:href
+			attr = attr[i+1:]
 		}
-		if t.K == kHtml && tag != "" {
+		css := "a value cannot be inserted into CSS; choose a class instead, from a fixed list of values: `class=\"label-{color}\"`"
+		switch {
+		case strings.LastIndex(low, "<script") > strings.LastIndex(low, "</script"):
+			c.err(pos, "put the value into a `data-...` attribute and read it from there", "values cannot be inserted into a script")
+		case strings.LastIndex(low, "<style") > strings.LastIndex(low, "</style"):
+			c.err(pos, css, "values cannot be inserted into a style sheet")
+		case name:
+			c.err(pos, "write each tag in full: `if c { html\"<b>\" } else { html\"<i>\" }`", "a value cannot be the name of a tag")
+		case inTag && attr == "":
+			c.err(pos, "values go inside the quotes of an attribute: `title=\"{x}\"`; for an attribute that is there or not, write the tag twice: `if on { html\"<input checked>\" } else { html\"<input>\" }`", "a value cannot be put among the attributes of a tag")
+		case inTag && !quoted:
+			c.err(pos, "write `=\"{...}\"`", "an attribute value needs quotes")
+		case inTag && attr == "style":
+			c.err(pos, css, "values cannot be inserted into a style attribute")
+		case inTag && (strings.HasPrefix(attr, "on") || attr == "srcdoc"):
+			c.err(pos, "put the value into a `data-...` attribute and read it from there", "values cannot be inserted into `%s`, whose value is run as code", attr)
+		case inTag && urlAttrs[attr]:
+			if strings.TrimLeft(value, "\x00 \t\n\r\f") == "" {
+				q.url = true
+			} else if m := scheme.FindStringSubmatch(value); m != nil && !slices.Contains([]string{"http", "https", "mailto"}, strings.ToLower(m[1])) {
+				c.err(pos, "insert the whole address: `href=\"{url}\"`; addresses that could run code are then removed", "a value cannot be inserted into a `%s:` address", strings.ToLower(m[1]))
+			}
+		}
+		if t.K == kHtml && inTag {
 			c.err(pos, "", "Html cannot be inserted into a tag")
 		}
 		text += "x"
@@ -782,6 +1066,7 @@ func (g *gen) fromPartial(t *Type) string {
 func (g *gen) routes(rs []*RouteDecl) {
 	var list []string
 	global, constant := globalsOf(g.prog)
+	defaults := fieldDefaults(g.prog)
 	for i, r := range rs {
 		g.function(fmt.Sprintf("route_%d", i), r.fn)
 		g.emit("func bind_%d(q *webRequest) *webAnswer {", i)
@@ -802,6 +1087,15 @@ func (g *gen) routes(rs []*RouteDecl) {
 				g.rules(p.TE, p.t, v, fail)
 			case "req":
 				g.emit("q.checkSize(); %s := q.request()", v)
+			case "upload":
+				g.once("uploadOf", func() {
+					g.emit("func uploadOf(u *Upload) *S_Upload { return &S_Upload{F_filename: u.filename, F_type: u.kind, F_data: u.data} }")
+				})
+				if t.K == kOpt {
+					g.emit("var %s %s; if u := q.upload(%q, true); u != nil { %s = some(uploadOf(u)) }", v, typ, p.Name, v)
+				} else {
+					g.emit("%s := uploadOf(q.upload(%q, false))", v, p.Name)
+				}
 			case "call":
 				g.emit("q.inside = true; %s := %s(q.request()); q.inside = false", v, p.call)
 			case "body":
@@ -840,6 +1134,8 @@ func (g *gen) routes(rs []*RouteDecl) {
 				g.emit("} else {")
 				if p.Def != nil {
 					g.emit("%s = %s", v, g.expr(p.Def))
+				} else if t.K != kOpt && slices.Contains(r.binds, "upload") {
+					g.emit("missingFormParam(%q)", p.Name)
 				} else if t.K != kOpt {
 					g.emit("missingParam(%q)", p.Name)
 				}
@@ -870,7 +1166,12 @@ func (g *gen) routes(rs []*RouteDecl) {
 			g.emit("return &webAnswer{status: %d, kind: \"application/json\", body: writeJSON(%s, %s, 0)}", status, call, g.toJSON(ret))
 		}
 		g.emit("}")
-		list = append(list, fmt.Sprintf("{%q, splitPath(%q), bind_%d, %v}", r.Method, r.Path, i, readOnly(r, global, constant)))
+		list = append(list, fmt.Sprintf("{%q, splitPath(%q), bind_%d, %v, %v}", r.Method, r.Path, i, readOnly(r, global, constant, defaults), mayRepeat(r, global, constant, defaults)))
+	}
+	for i, d := range g.prog.Everys {
+		g.function(fmt.Sprintf("every_%d", i), d.fn)
+		g.function(fmt.Sprintf("everyPeriod_%d", i), d.period)
+		g.emit("func init() { everys = append(everys, everyJob{%q, everyPeriod_%d, every_%d}) }", g.declaredAt(d.Pos), i, i)
 	}
 	g.emit("func init() { routes = []route{%s}", strings.Join(list, ", "))
 	g.emit("makeRequest = func(m, p, u string, h, v *Map[string, string], b string) any { return &S_Request{m, p, u, h, v, b} } }")

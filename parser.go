@@ -82,6 +82,7 @@ func (p *Program) add(q *Program) {
 	p.Drops = append(p.Drops, q.Drops...)
 	p.Migrates = append(p.Migrates, q.Migrates...)
 	p.Tests = append(p.Tests, q.Tests...)
+	p.Everys = append(p.Everys, q.Everys...) // web.go
 }
 
 func newParser(toks []Token) *parser {
@@ -340,6 +341,8 @@ func (p *parser) declaration(prog *Program) (more bool) {
 			prog.Drops = append(prog.Drops, p.dropDecl())
 		case p.atMigrate():
 			prog.Migrates = append(prog.Migrates, p.migrateDecl())
+		case p.atEvery(): // web.go
+			prog.Everys = append(prog.Everys, p.everyDecl())
 		case t.Kind == tIdent && t.Text == "route" && p.after(1).Kind == tIdent && p.after(2).Kind == tStr:
 			prog.Routes = append(prog.Routes, p.routeDecl())
 		case t.Kind == tIdent && t.Text == "test" && (p.after(1).Kind == tStr || p.after(1).Kind == tFStr) && p.after(2).is("{"):

@@ -410,6 +410,7 @@ type Program struct {
 	Routes     []*RouteDecl
 	Drops      []*DropDecl
 	Migrates   []*MigrateDecl
+	Everys     []*EveryDecl // web.go
 	usesTables bool
 	Imports    []*ImportDecl
 	callbacks  bool // Go may call functions of the program

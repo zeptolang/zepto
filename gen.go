@@ -77,7 +77,7 @@ func generate(p *Program) string {
 			g.tableDecl(s)
 		}
 	}
-	if len(p.Routes) > 0 {
+	if len(p.Routes) > 0 || len(p.Everys) > 0 {
 		g.routes(p.Routes)
 	}
 	g.schema(p)
@@ -633,7 +633,7 @@ func (g *gen) try(s *TryStmt) {
 		g.emit("{")
 	}
 	g.emit("%s, %s := func() (code int, caught *string) {", code, err)
-	g.emit("defer func() { if r := recover(); r != nil { m := errorText(r); caught = &m } }()")
+	g.emit("defer func() { if r := recover(); r != nil { notCaught(r); m := errorText(r); caught = &m } }()") // notCaught: runtime/web.go
 	f.tries++
 	g.block(s.Body, "")
 	f.tries--

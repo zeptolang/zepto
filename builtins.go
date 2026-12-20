@@ -427,6 +427,9 @@ func (c *checker) sortArgs(e *Call, list Expr, el *Type, plain, keyed string) {
 // --- built-in functions ---
 
 func (c *checker) builtin(e *Call, name string, want *Type) *Type {
+	if t, ok := c.serviceBuiltin(e, name); ok { // web.go
+		return t
+	}
 	e.argv = e.Args
 	e.Impure = slices.Contains([]string{"read_all", "read_lines", "read_line", "input", "heappop"}, name)
 	e.Changes = slices.Contains([]string{"print", "read_all", "read_lines", "read_line", "input", "write_file", "append_file", "make_dir", "remove_file", "exit", "serve"}, name)
@@ -648,6 +651,9 @@ func (c *checker) builtin(e *Call, name string, want *Type) *Type {
 			}
 			e.argv = e.Args
 			e.emit = func(g *gen, a []string) string { return name + "_(" + strings.Join(a, ", ") + ")" }
+			if name == "hash_password" || name == "check_password" {
+				c.releases(e) // web.go
+			}
 		}
 		return res
 	case "exit":

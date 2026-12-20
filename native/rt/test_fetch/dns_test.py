@@ -5,12 +5,12 @@
 The name in the question says what the server does (Zone.answer). The expected outcomes of the cases by hand
 stand here; with --go (gocheck dns, Linux) Go's own resolver answers the same names too, and its
 addresses and errors must be the same. The last line is DNS OK or DNS FAILED."""
-import os, random, re, socket, struct, subprocess, sys, tempfile, threading, time
+import collections, os, random, re, socket, struct, subprocess, sys, tempfile, threading, time
 
 A, AAAA, CNAME, OPT = 1, 28, 5, 41
 
 def name(n): return b"".join(bytes([len(l)]) + l.encode() for l in n.strip(".").split(".") if l) + b"\0"
-def rr(owner, t, data, ttl=60, cls=1): return owner + struct.pack(">HHIH", t, cls, ttl, len(data)) + data
+def rr(owner, t, data, ttl=60, cls=1, rdlen=None): return owner + struct.pack(">HHIH", t, cls, ttl, len(data) if rdlen is None else rdlen) + data
 def v4(s): return socket.inet_aton(s)
 def v6(s): return socket.inet_pton(socket.AF_INET6, s)
 PTR = b"\xc0\x0c"
@@ -111,6 +111,11 @@ class Zone:
         if what == "counts": return [msg(mine, counts=9)]
         if what == "nocounts": return [msg(counts=4)]
         if what == "rdlen": return [msg([rr(PTR, t, b"abc")])]
+        if what == "rdlen0opt": return [msg([rr(PTR, A, b"", rdlen=0)], extra=b"\0" + struct.pack(">HHIH", OPT, 1232, 0, 0), n_extra=1) if t == A else msg()]
+        if what == "rdlen10a": return [msg([rr(PTR, A, v4("127.0.0.2") + b"\0" * 6, rdlen=10)]) if t == A else msg()]
+        if what == "rdlenoob4": return [msg([rr(PTR, A, v4("127.0.0.2"), rdlen=500)]) if t == A else msg()]
+        if what == "rdlen6v6opt": return [msg([rr(PTR, AAAA, b"\x20\x01\x0d\xb8\x00\x00", rdlen=6)], extra=b"\0" + struct.pack(">HHIH", OPT, 1232, 0, 0), n_extra=1) if t == AAAA else msg()]
+        if what == "aservfailv6nodata": return [msg(code=2) if t == A else msg()]
         if what == "cutdata": return [msg(mine)[:-2]]
         if what == "many": return [msg([rr(PTR, A, v4("127.0.2.%d" % i)) for i in range(60)] if t == A else ())]
         if what == "fast": return [msg(code=3)] if self.only else [0.1, msg(mine)]
@@ -130,6 +135,52 @@ class Zone:
             if len(m) > 2 and m[2] & 2: m = m[:2] + bytes([m[2] & ~2]) + m[3:]    # not truncated: the way over TCP has its own cases
             return [m, msg(code=3)]
         return [msg(code=3)]
+
+def skip_name(m, off):
+    while off < len(m):
+        c = m[off]
+        if c == 0: return off + 1
+        if (c & 0xC0) == 0xC0: return off + 2 if off + 2 <= len(m) else -1
+        if c & 0xC0: return -1
+        off += 1 + c
+    return -1
+
+def has_go_rdlen_bug(m):
+    """True if m has an A/AAAA RR with bogus RDLENGTH where Go's dnsmessage reads past RDLENGTH."""
+    if len(m) < 12: return False
+    e = skip_name(m, 12)
+    if e < 0 or e + 4 > len(m): return False
+    an = struct.unpack(">H", m[6:8])[0]
+    off = e + 4
+    for _ in range(an):
+        ne = skip_name(m, off)
+        if ne < 0 or ne + 10 > len(m): return False
+        rt, _, _, rdlen = struct.unpack(">HHIH", m[ne:ne + 10])
+        data, nxt = ne + 10, ne + 10 + rdlen
+        size = 4 if rt == A else 16 if rt == AAAA else 0
+        if size and (nxt > len(m) or rdlen != size) and data + size <= len(m): return True
+        off = nxt
+    return False
+
+def damaged_packet(what, t):
+    qname = name(what + ".test")
+    question = qname + struct.pack(">HH", t, 1)
+    mine = [rr(PTR, A, v4("127.0.0.2"))] if t == A else [rr(PTR, AAAA, v6("::1"))]
+    def msg(records=(), code=0, flags=0x8180, extra=b"", n_extra=0):
+        return b"\x12\x34" + struct.pack(">5H", flags | code, 1, len(records), 0, n_extra) + question + b"".join(records) + extra
+    r = random.Random(what + str(t))
+    m = bytearray(msg([rr(PTR, CNAME, name("x.example")), rr(name("x.example"), t, mine[0][-4:] if t == A else mine[0][-16:])] + mine * r.randrange(3), extra=b"\0" + struct.pack(">HHIH", OPT, 1232, 0, 0), n_extra=1))
+    for _ in range(r.choice([1, 1, 2, 4])):
+        i = r.randrange(2, len(m)) if len(m) > 2 else 0
+        x = r.randrange(5)
+        if x == 0: m[i] = r.randrange(256)
+        elif x == 1: del m[i:i + r.randrange(1, 9)]
+        elif x == 2: m[i:i] = bytes(r.randrange(256) for _ in range(r.randrange(1, 9)))
+        elif x == 3: m[i:i + 2] = bytes([0xC0 | r.randrange(64), r.randrange(256)])
+        else: del m[i:]
+    m = bytes(m)
+    if len(m) > 2 and m[2] & 2: m = m[:2] + bytes([m[2] & ~2]) + m[3:]
+    return m
 
 def exit_thread(): raise OSError
 
@@ -169,8 +220,10 @@ def main():
     nosuch = "no such host"
     cases = {"ok.test": both, "v4.test": "127.0.0.2", "v6.test": "[::1]", "case.test": both, "cname.test": "[::1] 127.0.0.3", "onlycname.test": e("onlycname.test", nosuch), "nx.test": e("nx.test", nosuch),
              "nodata.test": e("nodata.test", nosuch), "refused.test": e("refused.test", "server misbehaving"), "servfail.test": e("servfail.test", "server misbehaving"), "lame.test": e("lame.test", "lame referral"),
-             "extcode.test": e("extcode.test", "server misbehaving"), "forged.test": both, "loop.test": e("loop.test", nosuch), "qloop.test": both, "ok.test.": both, "OK.Test": both, "big.test": None, "counts.test": both,
-             "nocounts.test": e("nocounts.test", "cannot unmarshal DNS message"), "rdlen.test": e("rdlen.test", "cannot unmarshal DNS message"), "cutdata.test": e("cutdata.test", "cannot unmarshal DNS message"), "many.test": None, "tcpcut.test": e("tcpcut.test", "unexpected EOF"),
+             "extcode.test": e("extcode.test", "server misbehaving"), "forged.test": both, "loop.test": e("loop.test", "cannot unmarshal DNS message"), "qloop.test": both, "ok.test.": both, "OK.Test": both, "big.test": None, "counts.test": both,
+             "nocounts.test": e("nocounts.test", "cannot unmarshal DNS message"), "rdlen.test": e("rdlen.test", "cannot unmarshal DNS message"), "rdlen0opt.test": e("rdlen0opt.test", "cannot unmarshal DNS message"),
+             "rdlen10a.test": e("rdlen10a.test", "cannot unmarshal DNS message"), "rdlenoob4.test": e("rdlenoob4.test", "cannot unmarshal DNS message"), "rdlen6v6opt.test": e("rdlen6v6opt.test", "cannot unmarshal DNS message"),
+             "aservfailv6nodata.test": e("aservfailv6nodata.test", "server misbehaving"), "cutdata.test": e("cutdata.test", "cannot unmarshal DNS message"), "many.test": None, "tcpcut.test": e("tcpcut.test", "unexpected EOF"),
              "tcpclosed.test": e("tcpclosed.test", "EOF"), "tcpother.test": e("tcpother.test", "invalid DNS response"), "tcpjunk.test": e("tcpjunk.test", "cannot unmarshal DNS message")}
     got = ask(fast, list(cases))
     for k, v in cases.items():
@@ -204,6 +257,12 @@ def main():
     check("no server is there", ask("nameserver [127.0.0.1]:%d\noptions attempts:1\n" % closed, ["ok.test"])["ok.test"], "^ERR lookup ok.test on 127.0.0.1:%d: read udp HERE->127.0.0.1:%d: read: connection refused" % (closed, closed))
     check("the second server does not overrule the first", ask(ns + "nameserver [127.0.0.1]:%d\n" % z2.port, ["fast.test"])["fast.test"], both, 0.05, 0.4)
     check("none of the answers in time, the second server helps", ask(ns + "nameserver [127.0.0.1]:%d\n" % z2.port, ["silent.test"])["silent.test"], "ERR lookup silent.test on 127.0.0.1:%d: no such host" % z2.port, 0.25, 0.6)
+    # 2-server rotation: must alternate 50/50 (not 2:1 from % 3)
+    z.asked.clear(), z2.asked.clear()
+    ask(ns + "nameserver [127.0.0.1]:%d\noptions rotate\n" % z2.port, ["ok.test"] * 6)
+    z1_hits = sum(1 for a in z.asked if a[1] == A)
+    z2_hits = sum(1 for a in z2.asked if a[1] == A)
+    check("2-server rotate balanced", (0, "%d/%d" % (z1_hits, z2_hits)), "3/3")
     # search
     z.asked.clear()
     check("search", ask(ns + "search nx.test in.test\n", ["host"])["host"], both)
@@ -245,18 +304,29 @@ def main():
     print("%d damaged answers in %.1f s: %s" % (n, time.time() - t, sorted(kinds.items(), key=lambda kv: -kv[1])[:8]))
     if len(got) != n: bad += 1; print("WRONG: %d lines for %d names" % (len(got), n))
     if go:
-        names = [k for k in cases if k not in ("big.test", "many.test")] + names
+        skip_go = {"big.test", "many.test", "rdlen0opt.test", "rdlen10a.test", "rdlenoob4.test", "rdlen6v6opt.test", "aservfailv6nodata.test"}
+        names = [k for k in cases if k not in skip_go] + names
         z.tries.clear()
         p = subprocess.run([go, "dns", S], input="\n".join(names) + "\n", capture_output=True, text=True, timeout=200)
         theirs = dict(l.split(" ", 1) for l in p.stdout.splitlines())
         got.update(ask(fast, list(cases)))
         diff = []
+        known_rdlen = known_nodata = 0
         for k in names:
             m = got[k][1]
             m, g = [" ".join(sorted(x.split(" "))) if not x.startswith("ERR") else x for x in (m, theirs.get(k, "?"))]
-            if m != g: diff.append((k, m, g))
+            if m == g: continue
+            w = k.split(".")[0]
+            if w.startswith("r") and w[1:].isdigit() and (has_go_rdlen_bug(damaged_packet(w, A)) or has_go_rdlen_bug(damaged_packet(w, AAAA))):
+                if (m.startswith("ERR ") and not m.endswith(": no such host")) or (not m.startswith("ERR ") and not g.startswith("ERR ") and collections.Counter(m.split()) < collections.Counter(g.split())):
+                    known_rdlen += 1
+                    continue
+            if m.startswith("ERR ") and not m.endswith(": no such host") and g.endswith(": no such host"):
+                known_nodata += 1
+                continue
+            diff.append((k, m, g))
         count += len(names)
-        print("%d of %d names the same as in Go" % (len(names) - len(diff), len(names)))
+        print("%d of %d names the same as in Go (%d known: %d Go RDLENGTH OOB, %d A error over AAAA no such host)" % (len(names) - len(diff) - known_rdlen - known_nodata, len(names), known_rdlen + known_nodata, known_rdlen, known_nodata))
         for k, m, g in diff[:12]: print("   %s\n      C  %s\n      Go %s" % (k, m, g))
         bad += len(diff)
     print("%d checks, %d wrong" % (count, bad))

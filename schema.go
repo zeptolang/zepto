@@ -3,8 +3,6 @@ package main
 import (
 	"crypto/sha256"
 	"fmt"
-	"math/big"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -32,7 +30,8 @@ type MigrateDecl struct {
 	Pos      Pos
 	Row, Old *Param // Old is nil if the stored row is not read
 	Body     *Block
-	hash     string
+	src      srcRange
+	hash     string // of the text of the migrate and of the struct it reads, see srcRange.text
 	fn       *FnDecl
 	table    *StructDecl
 }
@@ -51,6 +50,9 @@ func (p *parser) tableDecl() *StructDecl {
 		failAt(p.peek().Pos, "write the struct for the concrete type", "there are no generic structs")
 	}
 	p.members(func(t *Token) {
+		if t.Text == "was" && p.peek().Kind == tIdent {
+			failAt(t.Pos, "write it after the type of its column, on the same line: `name: type was old`", "`was` is on a line of its own")
+		}
 		p.col = true
 		d.Fields = append(d.Fields, p.param(t, true))
 	}, func(f *FnDecl) { d.Methods = append(d.Methods, f) })
@@ -77,23 +79,42 @@ func (p *parser) was(q *Param, col, late bool) {
 	q.Was, q.WasPos = o.Text, o.Pos
 }
 
+// atDrop tells `drop Name` from a call or an assignment of something with that name. It looks at the
+// very next token, not past a line end: `drop` alone on a line is not a declaration.
 func (p *parser) atDrop() bool {
 	t := p.peek()
-	return t.Kind == tIdent && t.Text == "drop" && p.toks[p.i+1].Kind == tIdent
+	if t.Kind != tIdent || t.Text != "drop" {
+		return false
+	}
+	n := &p.toks[p.i+1]
+	return n.Kind == tIdent || n.Kind == tInt || n.Kind == tFloat || n.Kind == tStr || n.Kind == tKeyword
 }
 
 func (p *parser) dropDecl() *DropDecl {
+	const form = "write `drop Table` or `drop Table.column`"
 	d := &DropDecl{Pos: p.next().Pos}
-	n := p.next()
+	n := p.peek()
+	if n.Kind != tIdent {
+		failAt(n.Pos, form, "expected the name of a table, found %s", describe(n))
+	}
+	p.next()
 	d.Table, d.TablePos = n.Text, n.Pos
 	if p.accept(".") {
-		c := p.ident("a column name")
+		c := p.peek()
+		if c.Kind != tIdent {
+			failAt(c.Pos, form, "expected a column name, found %s", describe(c))
+		}
+		p.next()
 		d.Col, d.ColPos = c.Text, c.Pos
+	}
+	if t := p.peek(); t.Kind != tNL && t.Kind != tEOF {
+		failAt(t.Pos, form, "expected the end of the line after `drop`, found %s", describe(t))
 	}
 	return d
 }
 
-// atMigrate tells `migrate (...) {` from a call of a function with that name.
+// atMigrate tells `migrate (...) {` from a call of a function with that name: after the closing
+// bracket comes a block, also when its brace was put on the next line, or a result that it cannot have.
 func (p *parser) atMigrate() bool {
 	t := p.peek()
 	if t.Kind != tIdent || t.Text != "migrate" || !p.toks[p.i+1].is("(") {
@@ -105,7 +126,9 @@ func (p *parser) atMigrate() bool {
 			depth++
 		} else if u.is(")") {
 			if depth--; depth == 0 {
-				return p.toks[j+1].is("{")
+				for j++; p.toks[j].Kind == tNL; j++ {
+				}
+				return p.toks[j].is("{") || p.toks[j].is("->")
 			}
 		}
 	}
@@ -114,6 +137,7 @@ func (p *parser) atMigrate() bool {
 
 func (p *parser) migrateDecl() *MigrateDecl {
 	const form = "write `migrate (row: Table) { ... }` or `migrate (row: Table, old: Struct) { ... }`"
+	lo := p.idx()
 	d := &MigrateDecl{Pos: p.next().Pos}
 	p.lay.spaced[p.idx()] = true
 	p.expect("(", "")
@@ -137,47 +161,86 @@ func (p *parser) migrateDecl() *MigrateDecl {
 	}
 	p.next()
 	p.pop()
+	if p.at("->") {
+		failAt(p.peek().Pos, "remove the result type", "a `migrate` has no result")
+	}
 	d.Body = p.block("fn")
-	d.hash = hashOf(d)
+	d.src = srcRange{p, lo, p.i}
 	return d
 }
 
-// hashOf identifies a migrate by its syntax tree, so that formatting, comments and the choice between
-// two spellings (quotes, elif) do not make it a new one, and every other change does.
-func hashOf(d *MigrateDecl) string {
-	h := sha256.New()
-	var walk func(v reflect.Value)
-	walk = func(v reflect.Value) {
-		switch v.Kind() {
-		case reflect.Interface, reflect.Pointer:
-			if v.IsNil() {
-				h.Write([]byte{0})
-			} else if n, ok := v.Interface().(*big.Int); ok {
-				fmt.Fprintf(h, "%s;", n)
-			} else {
-				walk(v.Elem())
+// srcRange is a declaration as it was written: tokens lo to hi of a file.
+type srcRange struct {
+	p      *parser
+	lo, hi int
+}
+
+// text is the declaration as `zepto fmt` prints it, made independent of everything that does not
+// change its meaning: no comments, any white space is one space, strings are written by their value,
+// a statement after another starts with `;`, and no comma stands before a closing bracket or a new member. A
+// migrate is known by the hash of this text, so it must never depend on how the compiler works inside:
+// tests/web/test_schema_syntax.py pins a value.
+func (r srcRange) text() string {
+	if r.p == nil {
+		return ""
+	}
+	toks := slices.Clone(r.p.toks)
+	var src strings.Builder
+	for i := r.lo; i < r.hi; i++ {
+		if t := &toks[i]; t.Kind != tNL && t.Kind != tEOF {
+			s := tokenText(t)
+			if r.p.lay.starts[i] && i > r.lo {
+				s = ";" + s
 			}
-		case reflect.Slice:
-			fmt.Fprintf(h, "%d[", v.Len())
-			for i := 0; i < v.Len(); i++ {
-				walk(v.Index(i))
-			}
-		case reflect.Struct:
-			if v.Type() == reflect.TypeOf(Pos{}) {
-				return
-			}
-			fmt.Fprintf(h, "%s{", v.Type().Name())
-			for i := 0; i < v.NumField(); i++ {
-				if v.Type().Field(i).IsExported() {
-					walk(v.Field(i))
-				}
-			}
-		default:
-			fmt.Fprintf(h, "%q;", fmt.Sprint(v.Interface()))
+			t.Off = src.Len()
+			src.WriteString(s)
+			t.EndOff = src.Len()
 		}
 	}
-	walk(reflect.ValueOf(d))
-	return fmt.Sprintf("%x", h.Sum(nil)[:8])
+	f := &formatter{src: src.String(), toks: toks, lay: r.p.lay, comments: map[int][]Comment{}}
+	words := strings.Fields(f.statement(r.lo, r.hi, 0))
+	for i := 1; i < len(words); i++ {
+		if strings.HasSuffix(words[i-1], ",") && strings.ContainsAny(words[i][:1], ")]};") {
+			words[i-1] = strings.TrimSuffix(words[i-1], ",")
+		}
+		if strings.HasSuffix(words[i-1], "{") {
+			words[i] = strings.TrimPrefix(words[i], ";") // the first statement of a block needs no mark
+		}
+	}
+	return strings.Join(words, " ")
+}
+
+// tokenText writes a token without white space; a string by its value, whatever its quotes were.
+func tokenText(t *Token) string {
+	var part func(ps []FPart) string
+	part = func(ps []FPart) string {
+		s := ""
+		for _, q := range ps {
+			if q.Toks == nil {
+				s += strconv.QuoteToASCII(q.Lit)
+				continue
+			}
+			s += "{"
+			for i := range q.Toks {
+				if q.Toks[i].Kind != tNL && q.Toks[i].Kind != tEOF {
+					s += tokenText(&q.Toks[i]) + "\x1f"
+				}
+			}
+			if q.HasFmt {
+				s += ":" + part(q.Spec)
+			}
+			s += "}"
+		}
+		return s
+	}
+	s := t.Text
+	switch t.Kind {
+	case tStr:
+		s = strconv.QuoteToASCII(t.Text)
+	case tFStr:
+		s = "f" + t.Text + "(" + part(t.Parts) + ")"
+	}
+	return strings.ReplaceAll(s, " ", `\x20`)
 }
 
 // --- checks ---
@@ -200,9 +263,9 @@ func (c *checker) schema() {
 		}
 		if s.Was != "" {
 			if o := wasTable[s.Was]; tables[s.Was] != nil {
-				c.err(s.WasPos, "`was` names a table that the program no longer has", "table `%s` is still declared", s.Was)
+				c.err(s.WasPos, "remove `was "+s.Was+"`, or remove the table `"+s.Was+"`", "table `%s` is still declared", s.Was)
 			} else if o != nil {
-				c.err(s.WasPos, "", "`%s` and `%s` cannot both have been `%s`", o.Name, s.Name, s.Was)
+				c.err(s.WasPos, "remove `was "+s.Was+"` from one of the two tables", "`%s` and `%s` cannot both have been `%s`", o.Name, s.Name, s.Was)
 			} else {
 				wasTable[s.Was] = s
 			}
@@ -213,9 +276,9 @@ func (c *checker) schema() {
 				continue
 			}
 			if o := was[f.Was]; column(s, f.Was) {
-				c.err(f.WasPos, "`was` names a column that the table no longer has", "column `%s` is still declared in table `%s`", f.Was, s.Name)
+				c.err(f.WasPos, "remove `was "+f.Was+"`, or remove the column `"+f.Was+"`", "column `%s` is still declared in table `%s`", f.Was, s.Name)
 			} else if o != nil {
-				c.err(f.WasPos, "", "`%s` and `%s` cannot both have been `%s`", o.Name, f.Name, f.Was)
+				c.err(f.WasPos, "remove `was "+f.Was+"` from one of the two columns", "`%s` and `%s` cannot both have been `%s`", o.Name, f.Name, f.Was)
 			} else {
 				was[f.Was] = f
 			}
@@ -225,25 +288,25 @@ func (c *checker) schema() {
 	for _, d := range c.prog.Drops {
 		key := d.Table + "." + d.Col
 		if q, ok := seen[key]; ok {
-			c.d.add2(d.Pos, "the other is at", q, "", "the same `drop` is written twice")
+			c.d.add2(d.Pos, "the other is at", q, "remove this line", "the same `drop` is written twice")
 			continue
 		}
 		seen[key] = d.Pos
 		s := tables[d.Table]
 		switch w := wasTable[d.Table]; {
 		case d.Col == "" && s != nil:
-			c.err(d.TablePos, "`drop "+d.Table+"` deletes the stored rows of a table that the program no longer has", "table `%s` is still declared", d.Table)
+			c.err(d.TablePos, "remove this line, or remove the table `"+d.Table+"`", "table `%s` is still declared", d.Table)
 		case d.Col == "" && w != nil:
 			c.err(d.TablePos, "remove one of the two", "`%s` was `%s`, so its rows are kept and cannot be dropped", w.Name, d.Table)
 		case d.Col == "":
 		case s == nil && w != nil:
 			c.err(d.TablePos, "write `drop "+w.Name+"."+d.Col+"`", "the table is now called `%s`", w.Name)
 		case s == nil && c.types[d.Table] != nil:
-			c.err(d.TablePos, "", "`%s` is not a table", d.Table)
+			c.err(d.TablePos, "only tables have stored data: remove this line", "`%s` is not a table", d.Table)
 		case s == nil:
 			c.err(d.TablePos, "to delete the stored rows of a table that is gone, write `drop "+d.Table+"`", "the program has no table `%s`", d.Table)
 		case column(s, d.Col):
-			c.err(d.ColPos, "`drop "+key+"` deletes the stored values of a column that the table no longer has", "column `%s` is still declared in table `%s`", d.Col, s.Name)
+			c.err(d.ColPos, "remove this line, or remove the column `"+d.Col+"`", "column `%s` is still declared in table `%s`", d.Col, s.Name)
 		default:
 			for _, f := range s.Fields {
 				if f.Was == d.Col {
@@ -288,6 +351,21 @@ func (c *checker) schema() {
 		m.fn = &FnDecl{Pos: m.Pos, Name: "migrate", Params: ps, Body: m.Body}
 		m.fn.t = fnOf(tyVoid, ts...)
 		c.function(m.fn)
+		visit(m.Body, func(n any) bool {
+			if a, ok := n.(*AssignStmt); ok {
+				for _, t := range a.Targets {
+					if id, ok := t.(*Ident); ok && id.Sym == m.Row.sym {
+						c.err(id.pos, "assign its columns: `"+id.Name+".column = ...`", "`%s` is the stored row and cannot be replaced", id.Name)
+					}
+				}
+			}
+			return true
+		})
+		text := m.src.text()
+		if m.Old != nil && prune(m.Old.t).K == kStruct {
+			text += "\n" + prune(m.Old.t).Struct.src.text()
+		}
+		m.hash = fmt.Sprintf("%x", sha256.Sum256([]byte(text)))[:16]
 	}
 }
 
@@ -338,7 +416,7 @@ func (g *gen) schema(p *Program) {
 func (g *gen) schemaCols(fs []*Param) string {
 	var cols []string
 	for _, f := range fs {
-		c := fmt.Sprintf("name: %q, typ: %q, line: %d", f.Name, g.schemaType(f.t), f.Pos.Line)
+		c := fmt.Sprintf("name: %q, typ: %q, at: %q", f.Name, g.schemaType(f.t), g.declaredAt(f.Pos))
 		if f.Was != "" {
 			c += fmt.Sprintf(", was: %q", f.Was)
 		}

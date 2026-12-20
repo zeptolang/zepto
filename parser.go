@@ -482,9 +482,11 @@ func (p *parser) members(add func(*Token), method func(*FnDecl)) {
 }
 
 func (p *parser) structDecl() *StructDecl {
+	lo := p.idx()
 	p.next()
 	n := p.ident("a struct name")
 	d := &StructDecl{Pos: n.Pos, Name: n.Text}
+	defer func() { d.src = srcRange{p, lo, p.i} }()
 	if p.at("<") {
 		failAt(p.peek().Pos, "write the struct for the concrete type", "there are no generic structs")
 	}

@@ -21,9 +21,8 @@ import (
 
 // schemaCol is a column of a table, or a field of the struct that a migrate reads stored rows as.
 type schemaCol struct {
-	name, typ, was string // typ as the data file records it; was: the name in stored data, or ""
-	def, unique    bool   // def: it has a default, so a stored row without it can be filled
-	line           int
+	name, typ, was, at string // typ as the data file records it; was: the name in stored data, or ""; at: file:line
+	def, unique        bool   // def: it has a default, so a stored row without it can be filled
 }
 
 type schemaTable struct {
@@ -1108,10 +1107,6 @@ func have(n int) string {
 	return "have"
 }
 
-func colAt(d *schemaTable, c *schemaCol) string {
-	return d.at[:strings.LastIndexByte(d.at, ':')+1] + strconv.Itoa(c.line)
-}
-
 // planSchema compares the schema of the file with the tables of the program. Every stored value is
 // either carried into the new schema, or the author wrote a line that says it may go; where neither
 // holds, a problem says which line to write.
@@ -1211,7 +1206,7 @@ func planSchema(path string, s *storedSchema, pending []*schemaMigrate) *schemaP
 					if !sets(dc.name) {
 						problem("%d of %s have no value for the column `%s` (%s).\n    give it a default:               %s\n"+
 							"    or compute it for every row:     migrate (row: %s) { row.%s = ... }\n%s",
-							st.rows-sc.have, storedRows(st.rows, st.name), dc.name, colAt(d, dc), withDefault(dc), d.name, dc.name, hint())
+							st.rows-sc.have, storedRows(st.rows, st.name), dc.name, dc.at, withDefault(dc), d.name, dc.name, hint())
 					}
 				}
 			} else {
@@ -1249,7 +1244,7 @@ func planSchema(path string, s *storedSchema, pending []*schemaMigrate) *schemaP
 				offer := "NEW_NAME: " + sc.typ + " was " + sc.name
 				if len(new) == 1 {
 					offered[new[0]] = true
-					offer = fmt.Sprintf("%s: %s was %s       (%s, in table %s)", new[0].name, new[0].typ, sc.name, colAt(d, new[0]), d.name)
+					offer = fmt.Sprintf("%s: %s was %s       (%s, in table %s)", new[0].name, new[0].typ, sc.name, new[0].at, d.name)
 				}
 				problem("%s %s a column `%s` that the program no longer has.\n    if it was renamed, write:        %s\n"+
 					"    if the values may be deleted:    drop %s.%s\n%s", storedRows(sc.have, st.name), have(sc.have), sc.name, offer, d.name, sc.name, hint())
@@ -1258,7 +1253,7 @@ func planSchema(path string, s *storedSchema, pending []*schemaMigrate) *schemaP
 				offered[dc] = true
 				msg := fmt.Sprintf("%s %s `%s` as %s, but the program declares it as %s (%s).\n    to convert the values, write:\n"+
 					"        struct Old%s { %s: %s }\n        migrate (row: %s, old: Old%s) { row.%s = ... }\n",
-					storedRows(sc.have, st.name), have(sc.have), sc.name, sc.typ, dc.typ, colAt(d, dc), d.name, sc.name, sc.typ, d.name, d.name, dc.name)
+					storedRows(sc.have, st.name), have(sc.have), sc.name, sc.typ, dc.typ, dc.at, d.name, sc.name, sc.typ, d.name, d.name, dc.name)
 				if m != nil {
 					msg += fmt.Sprintf("    the `migrate` at %s neither reads `%s` from the stored row nor assigns `row.%s`\n", m.at, sc.name, dc.name)
 				}
@@ -1272,9 +1267,9 @@ func planSchema(path string, s *storedSchema, pending []*schemaMigrate) *schemaP
 			}
 			msg := fmt.Sprintf("%s %s no value for the new column `%s` (%s).\n    give it a default:               %s\n"+
 				"    or compute it for every row:     migrate (row: %s) { row.%s = ... }\n",
-				storedRows(st.rows, st.name), have(st.rows), dc.name, colAt(d, dc), withDefault(dc), d.name, dc.name)
+				storedRows(st.rows, st.name), have(st.rows), dc.name, dc.at, withDefault(dc), d.name, dc.name)
 			if m != nil {
-				msg += fmt.Sprintf("    the `migrate` at %s does not assign `row.%s`\n", m.at, dc.name)
+				msg += fmt.Sprintf("    the `migrate` at %s does not assign the whole column: write `row.%s = ...` in it\n", m.at, dc.name)
 			}
 			problem("%s%s", msg, hint())
 		}

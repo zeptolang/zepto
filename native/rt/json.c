@@ -25,6 +25,8 @@ typedef struct JNode {
     Str **keys;
     struct JNode *parent;
     Str *at;
+    bool request; // the root of the body of a request: ints up to 2^53
+    bool form;    // a text field of an HTML form: its type is the one asked for
 } JNode;
 
 typedef struct {
@@ -261,9 +263,15 @@ static Str *path(JNode *n) {
     return s;
 }
 
+static bool from_request(JNode *n) {
+    while (n->parent) n = n->parent;
+    return n->request;
+}
+
 static _Noreturn void bad(JNode *n, Str *want) {
     Str *p = path(n);
     if (p->len == 0) p = S("the value");
+    if (n->form) failf("JSON: %s should be %s, but it is %s", p, want, quote(n->text));
     const char *have = "";
     switch (n->kind) {
     case 'n': have = "null"; break;
@@ -277,7 +285,39 @@ static _Noreturn void bad(JNode *n, Str *want) {
     failf("JSON: %s should be %s, but it is %c", p, want, have);
 }
 
+static int atoi_(Str *s, i64 *out);
+static bool rt_float_text(Str *t, f64 *f);
+
+// retype turns the text of a form field into the kind of value that is asked for, where it can.
+static void retype(JNode *n, i64 kind) {
+    if (!n->form || n->kind != '"') return;
+    Str *t = n->text;
+    i64 v;
+    f64 f;
+    switch (kind) {
+    case 'i':
+        if (atoi_(t, &v) && !(t->len && t->p[0] == '+')) n->kind = 'i';
+        break;
+    case 'f':
+        if (rt_float_text(t, &f) && str_strip(t)->len == t->len && f == f && f - f == f - f) n->kind = 'f', n->text = formatFloat(f, 'g', -1);
+        break;
+    case 'b':
+        if ((t->len == 2 && memcmp(t->p, "on", 2) == 0) || (t->len == 4 && memcmp(t->p, "true", 4) == 0)) n->kind = 'b', n->text = S("true");
+        else if (t->len == 5 && memcmp(t->p, "false", 5) == 0) n->kind = 'b';
+        break;
+    case '[': {
+        JNode *one = rt_alloc(sizeof(JNode), SCAN);
+        *one = *n;
+        one->parent = n, one->at = S("[0]");
+        n->kind = '[', n->text = S(""), n->form = false, n->n = 0, n->cap = 0;
+        push(n, one, 0);
+        break;
+    }
+    }
+}
+
 static void want(JNode *n, i64 kind, const char *what) {
+    retype(n, kind);
     if (n->kind != kind) bad(n, str_c(what));
 }
 
@@ -336,15 +376,21 @@ static _Noreturn void broken(JNode *n, Str *m) { failf("JSON: %s %s", path(n), m
 static u64 conv(JNode *n, Desc *d) {
     switch (d->kind) {
     case K_INT: {
+        retype(n, 'i');
         if (n->kind != 'i') bad(n, S("an int")); // also 5.0 and 1e3: as in Python, they are floats
         i64 v;
         if (!atoi_(n->text, &v)) bad(n, S("an int of at most 64 bits"));
+        if (from_request(n) && (v > ((i64)1 << 53) - 1 || v < -(((i64)1 << 53) - 1))) {
+            Str *p = path(n);
+            failf("JSON: %s is too large: whole numbers in requests must be between -2^53 and 2^53", p->len ? p : S("the value"));
+        }
         return (u64)v;
     }
     case K_BIG:
         want(n, 'i', "an int");
         return (u64)bigLit(n->text);
     case K_FLOAT: {
+        retype(n, 'f');
         if (n->kind != 'i' && n->kind != 'f') bad(n, S("a number"));
         f64 f;
         if (rt_parse_float(n->text->p, n->text->len, &f) != 0) {
@@ -369,7 +415,7 @@ static u64 conv(JNode *n, Desc *d) {
         return (u64)l;
     }
     case K_OPT: {
-        if (n->kind == 'n') return 0;
+        if (n->kind == 'n' || (n->form && n->kind == '"' && n->text->len == 0)) return 0; // an empty field of a form
         u64 v = conv(n, d->args[0]);
         return boxed(d->args[0]) ? (u64)rt_box(v) : v;
     }
@@ -461,6 +507,62 @@ static u64 conv(JNode *n, Desc *d) {
     }
     failc("JSON: a value of this type has no JSON form");
 }
+
+// rt.go's parseFloat: TrimSpace, ParseFloat (inf counts), no _ x X p P
+static bool rt_float_text(Str *s, f64 *f) {
+    Str *t = str_strip(s);
+    if (rt_parse_float(t->p, t->len, f) == 2) return false;
+    for (i64 i = 0; i < t->len; i++)
+        if (t->p[i] == '_' || t->p[i] == 'x' || t->p[i] == 'X' || t->p[i] == 'p' || t->p[i] == 'P') return false;
+    return true;
+}
+
+// --- the body of a request (runtime/web.go's q.json) ---
+
+// json_request: the JSON body as a tree, an object without fields for no body (body 0), or the
+// fields of a form: keys in order, values a list of the values of each.
+void *json_request(Str *body, bool form, List *keys, List *values) {
+    JNode *root = rt_alloc(sizeof(JNode), SCAN);
+    root->kind = '{', root->request = true, root->at = S("");
+    if (form) {
+        for (i64 i = 0; i < keys->len; i++) {
+            Str *k = ((Str **)keys->data)[i];
+            List *vs = ((List **)values->data)[i];
+            if (vs->len == 0) continue;
+            JNode *n = rt_alloc(sizeof(JNode), SCAN);
+            n->parent = root, n->at = rt_cat(S("."), k);
+            if (vs->len == 1) {
+                n->kind = '"', n->text = ((Str **)vs->data)[0], n->form = true;
+            } else {
+                n->kind = '[';
+                for (i64 j = 0; j < vs->len; j++) {
+                    JNode *c = rt_alloc(sizeof(JNode), SCAN);
+                    c->kind = '"', c->text = ((Str **)vs->data)[j], c->form = true, c->parent = n, c->at = rt_sprintf("[%d]", j);
+                    push(n, c, 0);
+                }
+            }
+            push(root, n, k);
+        }
+        return root;
+    }
+    if (!body) return root;
+    Parser p = {body->p, body->len, 0, 0};
+    JNode *n = pvalue(&p, 0, S(""));
+    space(&p);
+    if (p.i < p.n) pfail(&p, "unexpected text after the value", 0);
+    n->request = true;
+    return n;
+}
+
+void *json_object(JNode *n) {
+    want(n, '{', "an object");
+    return n;
+}
+
+void *json_field(JNode *n, Str *name) { return field(n, name); }
+_Noreturn void json_missing(JNode *n, Str *name) { missing(n, name); }
+_Noreturn void json_broken(JNode *n, Str *m) { broken(n, m); }
+u64 json_conv(JNode *n, Desc *d) { return conv(n, d); }
 
 // parse_json(text) as the type d describes: the value as a word.
 u64 json_parse(Str *text, Desc *d) {

@@ -1,0 +1,1431 @@
+// The web server of serve(): HTTP/1.1 as Go's net/http server answers it, and the routes as
+// runtime/web.go runs them. One thread, one loop of events (epoll on Linux, kqueue on macOS); a
+// request is read whole before its route runs, and routes run one after the other, as the Go build
+// runs those that change something. Responses are written as net/http writes them: the headers of
+// the route sorted, then Date, Content-Length or chunks of 2,048 bytes, Connection.
+#include "desc.h"
+#include "rt.h"
+#include "strings.h"
+#include "sys.h"
+
+void *map_new(Desc *kd, i64 kkind, i64 vkind);
+void map_set(void *m, u64 k, u64 v);
+u64 *map_find(void *m, u64 k);
+i64 map_next(void *m, i64 i, i64 n);
+u64 map_key(void *m, i64 j);
+u64 map_val(void *m, i64 j);
+i64 strEq(Str *a, Str *b);
+i64 strCmp(Str *a, Str *b);
+Str *showInt(i64 v);
+Str *rt_http_date(void);
+Str *rt_errno_text(i64 e);
+void flushOut(void);
+void rt_write_all(i64 fd, const u8 *p, i64 n);
+extern bool rt_arena_on;
+
+// --- try, for the routes ---
+
+typedef struct TryFrame {
+    struct TryFrame *prev;
+    u64 sp;
+    u64 x[12];
+    f64 d[8];
+} TryFrame;
+__attribute__((returns_twice)) Str *rt_try_enter(TryFrame *f);
+void rt_try_leave(TryFrame *f);
+extern TryFrame *rt_route_frame; // core.c: fail() keeps the trace of an error that ends a route
+extern Str *rt_route_trace;
+extern i64 rt_fail_status, rt_caught_status, rt_fail_has, rt_caught_has;
+
+// --- system calls ---
+
+#define L (rt_os == 0)
+enum { EAGAIN_L = 11, EAGAIN_D = 35, EINTR_ = 4 };
+static bool again(i64 r) { return r == -(L ? EAGAIN_L : EAGAIN_D); }
+
+static i64 sc(i64 ln, i64 dn, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) { return sys_call(ln, dn, a, b, c, d, e, f); }
+static void sclose(i64 fd) { sc(57, 6, fd, 0, 0, 0, 0, 0); }
+static void nonblock(i64 fd) { L ? sc(25, 0, fd, 4, 0x800, 0, 0, 0) : sc(0, 92, fd, 4, 4, 0, 0, 0); }
+
+// --- the routes the compiler gives ---
+
+typedef struct Req Req;
+typedef struct Answer {
+    i64 status;
+    Str *kind, *body;
+    void *headers; // {str: str} or 0
+} Answer;
+typedef Answer *(*Bind)(Req *);
+
+// {n, n * {method, path, bind, reads}}: the routes in the order of the program
+typedef struct RouteDef {
+    Str *method, *path;
+    Bind bind;
+    i64 reads; // changes nothing that others see: its memory is that of the request (gc.c)
+} RouteDef;
+typedef struct Routes {
+    i64 n;
+    RouteDef r[];
+} Routes;
+
+typedef struct Route {
+    RouteDef *d;
+    List *parts; // of Str *
+} Route;
+
+static Route *routes;
+static i64 nroutes;
+
+// --- a request ---
+
+typedef struct Header {
+    Str *key, *value; // the key as Go canonicalizes it
+} Header;
+
+struct Req {
+    Str *method, *uri, *path, *rawpath, *rawquery, *proto;
+    i64 major, minor;
+    Header *h;
+    i64 nh;
+    Str *host;
+    Str *body;
+    bool big, bodyerr, inside;
+    List *vars;    // names and values of the {parts} of the path
+    List *qkeys, *qvals; // the query string: every key once, with its first value
+    void *node;    // the JSON or form body, read once (json.c)
+    u64 req;       // the Request of the program, made once
+};
+
+static Str *header(Req *q, const char *key) {
+    Str *k = str_c(key);
+    for (i64 i = 0; i < q->nh; i++)
+        if (strEq(q->h[i].key, k)) return q->h[i].value;
+    return 0;
+}
+
+static i64 header_count(Req *q, const char *key) {
+    Str *k = str_c(key);
+    i64 n = 0;
+    for (i64 i = 0; i < q->nh; i++) n += strEq(q->h[i].key, k);
+    return n;
+}
+
+// --- text helpers ---
+
+static u8 lower(u8 c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
+
+static bool eqfold(Str *a, const char *b) {
+    i64 n = 0;
+    while (b[n]) n++;
+    if (a->len != n) return false;
+    for (i64 i = 0; i < n; i++)
+        if (lower(a->p[i]) != lower((u8)b[i])) return false;
+    return true;
+}
+
+// httpguts.headerValueContainsToken for a comma-separated list
+static bool has_token(Str *v, const char *tok) {
+    if (!v) return false;
+    i64 i = 0;
+    while (i <= v->len) {
+        i64 j = i;
+        while (j < v->len && v->p[j] != ',') j++;
+        i64 a = i, b = j;
+        while (a < b && (v->p[a] == ' ' || v->p[a] == '\t')) a++;
+        while (b > a && (v->p[b - 1] == ' ' || v->p[b - 1] == '\t')) b--;
+        if (eqfold(str_new(v->p + a, b - a), tok)) return true;
+        i = j + 1;
+    }
+    return false;
+}
+
+static bool is_tchar(u8 c) {
+    if (c >= 'a' && c <= 'z') return true;
+    if (c >= 'A' && c <= 'Z') return true;
+    if (c >= '0' && c <= '9') return true;
+    const char *t = "!#$%&'*+-.^_`|~";
+    for (; *t; t++)
+        if (*t == c) return true;
+    return false;
+}
+
+static bool token(Str *s) {
+    if (s->len == 0) return false;
+    for (i64 i = 0; i < s->len; i++)
+        if (!is_tchar(s->p[i])) return false;
+    return true;
+}
+
+// textproto.CanonicalMIMEHeaderKey
+static Str *canonical(Str *k) {
+    for (i64 i = 0; i < k->len; i++)
+        if (!is_tchar(k->p[i])) return k;
+    u8 *b;
+    Str *r = str_buf(k->len, &b);
+    bool up = true;
+    for (i64 i = 0; i < k->len; i++) {
+        u8 c = k->p[i];
+        if (up && c >= 'a' && c <= 'z') c -= 32;
+        else if (!up && c >= 'A' && c <= 'Z') c += 32;
+        b[i] = c;
+        up = c == '-';
+    }
+    return r;
+}
+
+static i64 hexval(u8 c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    c = lower(c);
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    return -1;
+}
+
+// url.PathUnescape (plus: false) or url.QueryUnescape (plus: true); 0 on a bad escape
+static Str *unescape(Str *s, bool plus) {
+    u8 *b;
+    Str *r = str_buf(s->len, &b);
+    i64 n = 0;
+    for (i64 i = 0; i < s->len; i++) {
+        u8 c = s->p[i];
+        if (c == '%') {
+            if (i + 2 >= s->len || hexval(s->p[i + 1]) < 0 || hexval(s->p[i + 2]) < 0) return 0;
+            c = (u8)(hexval(s->p[i + 1]) * 16 + hexval(s->p[i + 2]));
+            i += 2;
+        } else if (c == '+' && plus) {
+            c = ' ';
+        }
+        b[n++] = c;
+    }
+    r->len = n;
+    return r;
+}
+
+static bool valid_utf8(Str *s) {
+    for (i64 i = 0; i < s->len;) {
+        u8 c = s->p[i];
+        if (c < 0x80) {
+            i++;
+            continue;
+        }
+        i64 need = c < 0xC2 ? 0 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : c < 0xF5 ? 4 : 0;
+        if (!need || i + need > s->len) return false;
+        u8 lo = c == 0xE0 ? 0xA0 : c == 0xF0 ? 0x90 : 0x80, hi = c == 0xED ? 0x9F : c == 0xF4 ? 0x8F : 0xBF;
+        if (s->p[i + 1] < lo || s->p[i + 1] > hi) return false;
+        for (i64 k = 2; k < need; k++)
+            if (s->p[i + k] < 0x80 || s->p[i + k] > 0xBF) return false;
+        i += need;
+    }
+    return true;
+}
+
+static List *split(Str *s, u8 sep) {
+    List *l = list_new(0, 8, SCAN);
+    i64 a = 0;
+    for (i64 i = 0; i <= s->len; i++)
+        if (i == s->len || s->p[i] == sep) {
+            list_push(l, (u64)str_new(s->p + a, i - a));
+            a = i + 1;
+        }
+    return l;
+}
+
+static Str *item(List *l, i64 i) { return ((Str **)l->data)[i]; }
+
+// url.ParseQuery: false on an error (a bad escape or a semicolon in a key)
+static bool parse_query(Req *q) {
+    q->qkeys = list_new(0, 8, SCAN), q->qvals = list_new(0, 8, SCAN);
+    bool ok = true;
+    List *parts = split(q->rawquery, '&');
+    for (i64 i = 0; i < parts->len; i++) {
+        Str *kv = item(parts, i);
+        if (kv->len == 0) continue;
+        i64 eq = 0;
+        while (eq < kv->len && kv->p[eq] != '=') eq++;
+        Str *k = str_new(kv->p, eq), *v = eq < kv->len ? str_new(kv->p + eq + 1, kv->len - eq - 1) : S("");
+        bool semi = false;
+        for (i64 j = 0; j < k->len; j++) semi = semi || k->p[j] == ';';
+        if (semi) {
+            ok = false;
+            continue;
+        }
+        Str *ku = unescape(k, true), *vu = unescape(v, true);
+        if (!ku || !vu) {
+            ok = false;
+            continue;
+        }
+        bool seen = false;
+        for (i64 j = 0; j < q->qkeys->len && !seen; j++) seen = strEq(item(q->qkeys, j), ku);
+        if (!seen) list_push(q->qkeys, (u64)ku), list_push(q->qvals, (u64)vu);
+    }
+    return ok;
+}
+
+// --- failing with a status (runtime/web.go's failStatus) ---
+
+_Noreturn void failStatus(i64 status, Str *msg) {
+    rt_fail_status = status, rt_fail_has = 1;
+    fail(msg);
+}
+
+static Str *quote_json(Str *s) {
+    Str *json_write(Desc *d, u64 v, i64 indent);
+    static const Desc sd = {K_STR, 0};
+    return json_write((Desc *)&sd, (u64)s, 0);
+}
+
+static Answer *json_error(i64 status, Str *msg) {
+    Answer *a = rt_alloc(sizeof(Answer), SCAN);
+    a->status = status, a->kind = S("application/json");
+    a->body = rt_cat(rt_cat(S("{\"error\": "), quote_json(msg)), S("}"));
+    return a;
+}
+
+Answer *web_answer(i64 status, Str *kind, Str *body, void *headers) {
+    Answer *a = rt_alloc(sizeof(Answer), SCAN);
+    a->status = status, a->kind = kind, a->body = body, a->headers = headers;
+    return a;
+}
+
+static Str *escaped_path(Str *raw, Str *path);
+
+// --- what the code of a route asks (the bind functions of the compiler) ---
+
+void web_check_size(Req *q) {
+    if (q->big) failStatus(413, S("the body is too large"));
+}
+
+Str *web_body(Req *q) {
+    web_check_size(q);
+    return q->body;
+}
+
+void web_inside(Req *q, i64 on) { q->inside = on != 0; }
+
+static Str *var(Req *q, Str *name) {
+    for (i64 i = 0; i < q->vars->len; i += 2)
+        if (strEq(item(q->vars, i), name)) return item(q->vars, i + 1);
+    return S("");
+}
+
+Str *web_path_str(Req *q, Str *name) { return var(q, name); }
+
+#define MAX_SAFE (((i64)1 << 53) - 1)
+
+static bool atoi64(Str *s, i64 *out) { // strconv.Atoi
+    i64 i = 0;
+    bool neg = false;
+    if (s->len && (s->p[0] == '+' || s->p[0] == '-')) neg = s->p[0] == '-', i = 1;
+    if (i == s->len) return false;
+    u64 v = 0;
+    for (; i < s->len; i++) {
+        u8 c = s->p[i];
+        if (c < '0' || c > '9' || v > ((u64)1 << 63) / 10) return false;
+        v = v * 10 + (c - '0');
+        if (v > ((u64)1 << 63)) return false;
+    }
+    if (!neg && v == ((u64)1 << 63)) return false;
+    *out = neg ? (i64)(0 - v) : (i64)v;
+    return true;
+}
+
+i64 web_path_int(Req *q, Str *name) {
+    Str *s = var(q, name);
+    i64 n;
+    if (!atoi64(s, &n) || !strEq(showInt(n), s) || n > MAX_SAFE || n < -MAX_SAFE) failStatus(404, S("not found"));
+    return n;
+}
+
+// q.param: the first value of a query parameter, or 0
+Str *web_param(Req *q, Str *name) {
+    for (i64 i = 0; i < q->qkeys->len; i++)
+        if (strEq(item(q->qkeys, i), name)) {
+            Str *v = item(q->qvals, i);
+            if (!valid_utf8(v)) failStatus(400, rt_cat(name, S(" is not valid text")));
+            return v;
+        }
+    return 0;
+}
+
+i64 web_query_int(Str *name, Str *s) {
+    i64 n;
+    if (!atoi64(s, &n) || (s->len && s->p[0] == '+') || n > MAX_SAFE || n < -MAX_SAFE) failStatus(400, rt_cat(name, S(" must be an int")));
+    return n;
+}
+
+u64 web_query_float(Str *name, Str *s) {
+    f64 f;
+    Str *t = str_strip(s);
+    bool bad = rt_parse_float(t->p, t->len, &f) == 2 || t->len != s->len;
+    for (i64 i = 0; i < t->len; i++)
+        if (t->p[i] == '_' || t->p[i] == 'x' || t->p[i] == 'X' || t->p[i] == 'p' || t->p[i] == 'P') bad = true;
+    if (bad || f != f || f - f != f - f) failStatus(400, rt_cat(name, S(" must be a number")));
+    return float_bits(f);
+}
+
+i64 web_query_bool(Str *name, Str *s) {
+    if (s->len == 4 && memcmp(s->p, "true", 4) == 0) return 1;
+    if (s->len == 5 && memcmp(s->p, "false", 5) == 0) return 0;
+    failStatus(400, rt_cat(name, S(" must be true or false")));
+}
+
+_Noreturn void web_missing_param(Str *name) { failStatus(400, rt_cat(name, S(" is missing"))); }
+_Noreturn void web_bad_param(Str *name, Str *m) { failStatus(400, rt_cat(rt_cat(name, S(" ")), m)); }
+
+// mime.ParseMediaType's media type, lower case, or "" when there is none
+static Str *media_type(Req *q) {
+    Str *ct = header(q, "Content-Type");
+    if (!ct) return S("");
+    i64 e = 0;
+    while (e < ct->len && ct->p[e] != ';') e++;
+    i64 a = 0, b = e;
+    while (a < b && (ct->p[a] == ' ' || ct->p[a] == '\t')) a++;
+    while (b > a && (ct->p[b - 1] == ' ' || ct->p[b - 1] == '\t')) b--;
+    u8 *p;
+    Str *r = str_buf(b - a, &p);
+    for (i64 i = a; i < b; i++) p[i - a] = lower(ct->p[i]);
+    return r;
+}
+
+// json.c
+void *json_request(Str *body, bool form, List *keys, List *values);
+void *json_object(void *n);
+void *json_field(void *n, Str *name);
+
+// q.form for application/x-www-form-urlencoded: keys in the order they were sent, with all their values
+static void *form(Req *q) {
+    Str *mt = media_type(q);
+    if (eqfold(mt, "multipart/form-data")) { // not yet: said loudly, never answered as something else
+        Str *m = S("native: multipart/form-data bodies are not supported yet\n");
+        rt_write_all(2, m->p, m->len);
+        failStatus(501, S("native: multipart/form-data bodies are not supported yet"));
+    }
+    if (!eqfold(mt, "application/x-www-form-urlencoded")) return 0;
+    if (!valid_utf8(q->body)) failStatus(400, S("the body is not valid UTF-8"));
+    List *keys = list_new(0, 8, SCAN), *vals = list_new(0, 8, SCAN); // vals: a list of values per key
+    List *parts = split(q->body, '&');
+    bool bad = false;
+    for (i64 i = 0; i < parts->len; i++) {
+        Str *kv = item(parts, i);
+        if (kv->len == 0) continue;
+        i64 eq = 0;
+        while (eq < kv->len && kv->p[eq] != '=') eq++;
+        Str *k = str_new(kv->p, eq), *v = eq < kv->len ? str_new(kv->p + eq + 1, kv->len - eq - 1) : S("");
+        for (i64 j = 0; j < k->len; j++) bad = bad || k->p[j] == ';';
+        Str *ku = unescape(k, true), *vu = unescape(v, true);
+        if (!ku || !vu) {
+            bad = true;
+            continue;
+        }
+        if (ku->len == 0) continue;
+        i64 j = 0;
+        while (j < keys->len && !strEq(item(keys, j), ku)) j++;
+        if (j == keys->len) list_push(keys, (u64)ku), list_push(vals, (u64)list_new(0, 8, SCAN));
+        list_push(((List **)vals->data)[j], (u64)vu);
+    }
+    if (bad) failStatus(400, S("the form could not be read"));
+    for (i64 j = 0; j < keys->len; j++) {
+        List *vs = ((List **)vals->data)[j];
+        for (i64 i = 0; i < vs->len; i++)
+            if (!valid_utf8(item(vs, i))) failStatus(400, rt_cat(item(keys, j), S(" is not valid text")));
+    }
+    return json_request(0, true, keys, vals);
+}
+
+void *web_json(Req *q) {
+    web_check_size(q);
+    if (!q->node) {
+        void *f = form(q);
+        if (f) return q->node = f;
+        Str *t = str_strip(q->body);
+        if (t->len == 0) return q->node = json_request(0, false, 0, 0);
+        if (!valid_utf8(q->body)) failStatus(400, S("the body is not valid UTF-8"));
+        q->node = json_request(q->body, false, 0, 0);
+    }
+    return q->node;
+}
+
+void *web_object(Req *q) { return json_object(web_json(q)); }
+
+// q.request(): the Request of the program {method, path, url, headers, query, body}
+u64 web_request(Req *q, Desc *sd) {
+    web_check_size(q);
+    if (!q->req) {
+        void *h = map_new(sd, SCAN, SCAN), *v = map_new(sd, SCAN, SCAN);
+        for (i64 i = 0; i < q->nh; i++) {
+            Str *k = q->h[i].key;
+            if (eqfold(k, "host")) continue;
+            u8 *p;
+            Str *lk = str_buf(k->len, &p);
+            for (i64 j = 0; j < k->len; j++) p[j] = lower(k->p[j]);
+            u64 *old = map_find(h, (u64)lk);
+            map_set(h, (u64)lk, (u64)(old ? rt_cat(rt_cat((Str *)*old, S(", ")), q->h[i].value) : q->h[i].value));
+        }
+        map_set(h, (u64)S("host"), (u64)q->host);
+        for (i64 i = 0; i < q->qkeys->len; i++) map_set(v, (u64)item(q->qkeys, i), (u64)item(q->qvals, i));
+        u64 *r = rt_alloc(6 * 8, SCAN);
+        Str *url = escaped_path(q->rawpath, q->path);
+        if (q->rawquery->len) url = rt_cat(rt_cat(url, S("?")), q->rawquery);
+        r[0] = (u64)q->method, r[1] = (u64)q->path, r[2] = (u64)url, r[3] = (u64)h, r[4] = (u64)v, r[5] = (u64)q->body;
+        q->req = (u64)r;
+    }
+    return q->req;
+}
+
+// --- finding the route ---
+
+static void prepare_routes(Routes *rs) {
+    nroutes = rs->n;
+    routes = rt_alloc(sizeof(Route) * (nroutes + 1), SCAN);
+    for (i64 i = 0; i < nroutes; i++) {
+        Str *p = rs->r[i].path;
+        routes[i].d = &rs->r[i];
+        routes[i].parts = split(p->len && p->p[0] == '/' ? str_new(p->p + 1, p->len - 1) : p, '/');
+    }
+}
+
+static Route *find_route(Req *q, List **allow) {
+    Str *p = q->rawpath;
+    List *parts = split(p->len && p->p[0] == '/' ? str_new(p->p + 1, p->len - 1) : p, '/');
+    Route *best = 0;
+    Str *score = S("");
+    *allow = 0;
+    for (i64 i = 0; i < nroutes; i++) {
+        Route *r = &routes[i];
+        if (r->parts->len != parts->len) continue;
+        List *vars = list_new(0, 8, SCAN);
+        Buf s = {0};
+        bool ok = true;
+        for (i64 j = 0; j < parts->len && ok; j++) {
+            Str *pat = item(r->parts, j), *u = unescape(item(parts, j), false);
+            if (pat->len && pat->p[0] == '{') {
+                if (!u || u->len == 0 || !valid_utf8(u)) ok = false;
+                else list_push(vars, (u64)str_new(pat->p + 1, pat->len - 2)), list_push(vars, (u64)u), buf_c(&s, "1");
+            } else if (u && strEq(u, pat)) {
+                buf_c(&s, "2");
+            } else {
+                ok = false;
+            }
+        }
+        if (!ok) continue;
+        Str *m = r->d->method;
+        if (!*allow) *allow = list_new(0, 8, SCAN);
+        bool have = false;
+        for (i64 k = 0; k < (*allow)->len; k++) have = have || strEq(item(*allow, k), m);
+        if (!have) {
+            list_push(*allow, (u64)m);
+            if (eqfold(m, "GET")) list_push(*allow, (u64)S("HEAD"));
+        }
+        Str *sc_ = buf_done(&s);
+        if ((strEq(m, q->method) || (eqfold(m, "GET") && strEq(q->method, S("HEAD")))) && strCmp(sc_, score) > 0) {
+            best = r, score = sc_;
+            q->vars = vars;
+        }
+    }
+    return best;
+}
+
+// --- running a route (attempt in runtime/web.go) ---
+
+extern u64 *rt_trace_stop; // core.c: where the trace of a route ends, below the frames of the server
+
+static Answer *attempt(Route *r, Req *q) {
+    volatile Answer *a = 0;
+    TryFrame f;
+    TryFrame *saved = rt_route_frame;
+    rt_route_frame = &f;
+    rt_trace_stop = __builtin_frame_address(0);
+    rt_route_trace = 0;
+    rt_fail_status = 0;
+    Str *msg = rt_try_enter(&f);
+    if (!msg) {
+        Answer *got = r->d->bind(q);
+        if (got->status < 200 || got->status > 599) {
+            q->inside = true;
+            failf("the status of an answer must be from 200 to 599, not %d", got->status);
+        }
+        a = got;
+        rt_try_leave(&f);
+        rt_route_frame = saved;
+        return (Answer *)a;
+    }
+    rt_route_frame = saved;
+    if (rt_caught_has) return json_error(rt_caught_status, msg);
+    if (!q->inside) { // a parameter could not be read
+        if (msg->len >= 6 && memcmp(msg->p, "JSON: ", 6) == 0) msg = str_new(msg->p + 6, msg->len - 6);
+        if (msg->len >= 1 && msg->p[0] == '.') msg = str_new(msg->p + 1, msg->len - 1);
+        return json_error(400, msg);
+    }
+    Str *line = rt_sprintf("%s %s: %s\n", q->method, q->path, msg);
+    rt_write_all(2, line->p, line->len);
+    if (rt_route_trace) rt_write_all(2, rt_route_trace->p, rt_route_trace->len);
+    return json_error(500, S("internal error"));
+}
+
+// --- connections ---
+
+enum { MAX_HEADER = (1 << 20) + 4096, CHUNK_OUT = 2048 };
+
+typedef struct Conn {
+    i64 fd;
+    Buf in;      // bytes read and not yet used
+    i64 at;      // where the next request starts in in
+    Buf out;     // to be written
+    i64 sent;    // of out
+    bool closing; // close once out is written
+    bool eof;    // the client will send nothing more
+    i64 deadline; // seconds: of the request that is being read, or of idleness
+    bool reading; // a request has begun
+    bool cont;   // 100 Continue was sent for the request being read
+    i64 served;  // requests answered
+} Conn;
+
+static Conn **conns;
+static i64 nconns, capconns;
+static i64 listen_fd = -1, poll_fd, sig_fd = -1;
+static i64 max_body;
+static bool shutting;
+
+static i64 now_s(void) {
+    i64 now_(void);
+    return now_();
+}
+
+// a struct kevent of macOS: ident, filter | flags << 16, data, udata
+static void kev(i64 *e, i64 fd, i64 filter, i64 flags) {
+    e[0] = fd, e[1] = (i64)((u64)(u16)filter | (u64)flags << 16), e[2] = 0, e[3] = 0;
+}
+
+// Watches a connection for reading, and for writing too if write.
+static void poll_add(i64 fd, bool write, bool add) {
+    if (L) {
+        u64 ev[2] = {(u64)(1 | 0x2000 | (write ? 4 : 0)), (u64)fd};
+        sc(21, 0, poll_fd, add ? 1 : 3, fd, (i64)ev, 0, 0);
+    } else {
+        i64 e[8];
+        kev(e, fd, -1, 1);                      // EVFILT_READ, EV_ADD
+        kev(e + 4, fd, -2, write ? 1 | 4 : 1 | 8); // EVFILT_WRITE, EV_ADD and EV_ENABLE or EV_DISABLE
+        sc(0, 363, poll_fd, (i64)e, 2, 0, 0, 0);
+    }
+}
+
+static void conn_close(i64 i) {
+    Conn *c = conns[i];
+    sclose(c->fd);
+    conns[i] = conns[--nconns];
+}
+
+static void out_add(Conn *c, Str *s) { buf_add(&c->out, s->p, s->len); }
+
+// Go's statusText
+static const char *status_text(i64 code) {
+    switch (code) {
+    case 100: return "Continue";
+    case 200: return "OK";
+    case 201: return "Created";
+    case 202: return "Accepted";
+    case 203: return "Non-Authoritative Information";
+    case 204: return "No Content";
+    case 205: return "Reset Content";
+    case 206: return "Partial Content";
+    case 207: return "Multi-Status";
+    case 208: return "Already Reported";
+    case 226: return "IM Used";
+    case 300: return "Multiple Choices";
+    case 301: return "Moved Permanently";
+    case 302: return "Found";
+    case 303: return "See Other";
+    case 304: return "Not Modified";
+    case 305: return "Use Proxy";
+    case 307: return "Temporary Redirect";
+    case 308: return "Permanent Redirect";
+    case 400: return "Bad Request";
+    case 401: return "Unauthorized";
+    case 402: return "Payment Required";
+    case 403: return "Forbidden";
+    case 404: return "Not Found";
+    case 405: return "Method Not Allowed";
+    case 406: return "Not Acceptable";
+    case 407: return "Proxy Authentication Required";
+    case 408: return "Request Timeout";
+    case 409: return "Conflict";
+    case 410: return "Gone";
+    case 411: return "Length Required";
+    case 412: return "Precondition Failed";
+    case 413: return "Request Entity Too Large";
+    case 414: return "Request URI Too Long";
+    case 415: return "Unsupported Media Type";
+    case 416: return "Requested Range Not Satisfiable";
+    case 417: return "Expectation Failed";
+    case 418: return "I'm a teapot";
+    case 421: return "Misdirected Request";
+    case 422: return "Unprocessable Entity";
+    case 423: return "Locked";
+    case 424: return "Failed Dependency";
+    case 425: return "Too Early";
+    case 426: return "Upgrade Required";
+    case 428: return "Precondition Required";
+    case 429: return "Too Many Requests";
+    case 431: return "Request Header Fields Too Large";
+    case 451: return "Unavailable For Legal Reasons";
+    case 500: return "Internal Server Error";
+    case 501: return "Not Implemented";
+    case 502: return "Bad Gateway";
+    case 503: return "Service Unavailable";
+    case 504: return "Gateway Timeout";
+    case 505: return "HTTP Version Not Supported";
+    case 506: return "Variant Also Negotiates";
+    case 507: return "Insufficient Storage";
+    case 508: return "Loop Detected";
+    case 510: return "Not Extended";
+    case 511: return "Network Authentication Required";
+    }
+    return 0;
+}
+
+// The text of an answer to a request that could not be read, and the connection is closed.
+static void bad_request(Conn *c, i64 code, const char *why) {
+    Str *pub = why ? rt_sprintf("%d %c: %c", code, status_text(code), why) : rt_sprintf("%d %c", code, status_text(code));
+    out_add(c, rt_sprintf("HTTP/1.1 %s\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n%s", pub, pub));
+    c->closing = true;
+}
+
+static bool valid_field_value(Str *v) { // httpguts.ValidHeaderFieldValue
+    for (i64 i = 0; i < v->len; i++) {
+        u8 b = v->p[i];
+        if ((b < ' ' && b != '\t') || b == 0x7f) return false;
+    }
+    return true;
+}
+
+// httpguts.ValidHostHeader
+static bool valid_host(Str *h) {
+    for (i64 i = 0; i < h->len; i++) {
+        u8 c = h->p[i];
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) continue;
+        const char *ok = "!$%&'()*+,-.:;=[]_~";
+        bool found = false;
+        for (const char *t = ok; *t; t++) found = found || *t == c;
+        if (!found) return false;
+    }
+    return true;
+}
+
+// url.URL's EscapedPath for a request: the path as it came if it is a valid escaping of the path,
+// else the path escaped (encodePath of net/url)
+static Str *escaped_path(Str *raw, Str *path) {
+    bool valid = true;
+    for (i64 i = 0; i < raw->len && valid; i++) {
+        u8 c = raw->p[i];
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) continue;
+        const char *ok = "-_.~$&+,/:;=@%!'()*";
+        bool f = false;
+        for (const char *t = ok; *t; t++) f = f || *t == c;
+        valid = f;
+    }
+    if (valid) return raw;
+    static const char hx[] = "0123456789ABCDEF";
+    Buf b = {0};
+    for (i64 i = 0; i < path->len; i++) {
+        u8 c = path->p[i];
+        bool keep = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+        for (const char *t = "-_.~$&+,/:;=@"; *t && !keep; t++) keep = *t == c;
+        if (keep) {
+            buf_add(&b, &c, 1);
+        } else {
+            u8 e[3] = {'%', (u8)hx[c >> 4], (u8)hx[c & 15]};
+            buf_add(&b, e, 3);
+        }
+    }
+    return buf_done(&b);
+}
+
+typedef struct Body {
+    Buf b;      // the body, up to max_body + 1 bytes
+    i64 total;  // bytes of the body read in all
+    bool done, err;
+} Body;
+
+// Reads a chunked body from in[from, n): 1 when it is complete (or broken: err), 0 when more bytes are
+// needed. *end is where the request ends.
+static int chunked(const u8 *p, i64 n, i64 from, Body *body, i64 limit, i64 *end) {
+    i64 i = from;
+    for (;;) {
+        i64 j = i;
+        while (j < n && p[j] != '\n') j++;
+        if (j == n) return j - i > 4096 ? (body->err = true, 1) : 0;
+        i64 e = j;
+        if (e > i && p[e - 1] == '\r') e--;
+        while (e > i && (p[e - 1] == ' ' || p[e - 1] == '\t')) e--; // trailing white space
+        i64 k = i;
+        while (k < e && p[k] != ';') k++; // a chunk extension
+        i64 s = i, t = k;
+        while (t > s && (p[t - 1] == ' ' || p[t - 1] == '\t')) t--;
+        if (t == s || t - s > 16) return body->err = true, 1;
+        u64 size = 0;
+        for (i64 x = s; x < t; x++) {
+            i64 h = hexval(p[x]);
+            if (h < 0) return body->err = true, 1;
+            size = size * 16 + (u64)h;
+        }
+        if (size > ((u64)1 << 62)) return body->err = true, 1;
+        i = j + 1;
+        if (size == 0) { // the trailer, up to an empty line
+            for (;;) {
+                i64 m = i;
+                while (m < n && p[m] != '\n') m++;
+                if (m == n) return 0;
+                i64 len = m - i;
+                if (len > 0 && p[m - 1] == '\r') len--;
+                i = m + 1;
+                if (len == 0) {
+                    body->done = true;
+                    *end = i;
+                    return 1;
+                }
+            }
+        }
+        if (n - i < (i64)size + 2) return 0;
+        i64 take = (i64)size;
+        if (body->b.n + take > limit) take = limit - body->b.n > 0 ? limit - body->b.n : 0;
+        if (take > 0) buf_add(&body->b, p + i, take);
+        body->total += size;
+        i += size;
+        if (p[i] != '\r' || p[i + 1] != '\n') return body->err = true, 1;
+        i += 2;
+    }
+}
+
+// The answer to a request, as net/http writes it after the handler.
+static void respond(Conn *c, Req *q, Answer *a, bool close) {
+    if (a->status < 200 || a->status > 599) a = json_error(500, S("internal error"));
+    // the headers of the handler: canonical keys, sorted
+    Str **keys = rt_alloc(8 * 64, SCAN), **vals = rt_alloc(8 * 64, SCAN);
+    i64 nk = 0, capk = 64;
+#define SET(k, v, add)                                                                                \
+    do {                                                                                              \
+        Str *ck = canonical(k);                                                                       \
+        i64 _i = 0;                                                                                   \
+        if (!(add))                                                                                   \
+            for (; _i < nk; _i++)                                                                     \
+                if (strEq(keys[_i], ck)) break;                                                       \
+        if ((add) || _i == nk) {                                                                      \
+            if (nk == capk) {                                                                         \
+                Str **nk2 = rt_alloc(16 * capk, SCAN), **nv2 = rt_alloc(16 * capk, SCAN);             \
+                memcpy(nk2, keys, 8 * nk), memcpy(nv2, vals, 8 * nk);                                 \
+                keys = nk2, vals = nv2, capk *= 2;                                                    \
+            }                                                                                         \
+            keys[nk] = ck, vals[nk] = (v), nk++;                                                      \
+        } else {                                                                                      \
+            vals[_i] = (v);                                                                           \
+            for (i64 _j = _i + 1; _j < nk; _j++)                                                      \
+                if (strEq(keys[_j], ck)) keys[_j] = 0;                                                \
+        }                                                                                             \
+    } while (0)
+    if (a->kind && a->kind->len) SET(S("Content-Type"), a->kind, false);
+    SET(S("X-Content-Type-Options"), S("nosniff"), false);
+    if (a->headers) {
+        i64 n = *(i64 *)a->headers;
+        for (i64 i = 0, j; (j = map_next(a->headers, i, n)) >= 0; i = j + 1) {
+            Str *k = (Str *)map_key(a->headers, j), *v = (Str *)map_val(a->headers, j);
+            if (eqfold(k, "Set-Cookie")) {
+                for (i64 x = 0; x < nk; x++)
+                    if (keys[x] && eqfold(keys[x], "Set-Cookie")) keys[x] = 0;
+                List *lines = split(v, '\n');
+                for (i64 x = 0; x < lines->len; x++) SET(S("Set-Cookie"), item(lines, x), true);
+            } else {
+                SET(k, v, false);
+            }
+        }
+    }
+    // sort by key, stable
+    for (i64 i = 1; i < nk; i++)
+        for (i64 j = i; j > 0; j--) {
+            Str *x = keys[j - 1], *y = keys[j];
+            if (!x || !y || strCmp(x, y) <= 0) break;
+            keys[j - 1] = y, keys[j] = x;
+            Str *t = vals[j - 1];
+            vals[j - 1] = vals[j], vals[j] = t;
+        }
+    bool head = strEq(q->method, S("HEAD"));
+    bool body_ok = a->status != 204 && a->status != 304;
+    Str *body = body_ok && !head ? a->body : S("");
+    bool http10 = q->minor == 0;
+    bool keep10 = http10 && has_token(header(q, "Connection"), "keep-alive");
+    if (http10 && !keep10) close = true;
+    bool chunk = body->len > CHUNK_OUT;
+    if (chunk && http10) close = true, chunk = false;
+    Buf b = {0};
+    const char *st = status_text(a->status);
+    const char *proto = http10 ? "HTTP/1.0" : "HTTP/1.1";
+    buf_str(&b, st ? rt_sprintf("%c %d %c\r\n", proto, a->status, st) : rt_sprintf("%c %d status code %d\r\n", proto, a->status, a->status));
+    for (i64 i = 0; i < nk; i++) {
+        if (!keys[i] || !token(keys[i])) continue;
+        if (eqfold(keys[i], "Content-Length") || eqfold(keys[i], "Connection") || eqfold(keys[i], "Transfer-Encoding") || eqfold(keys[i], "Date")) {
+            // set by the handler: net/http writes them as they are
+        }
+        Str *v = vals[i];
+        u8 *p;
+        Str *w = str_buf(v->len, &p);
+        for (i64 k = 0; k < v->len; k++) p[k] = v->p[k] == '\n' || v->p[k] == '\r' ? ' ' : v->p[k];
+        i64 x = 0, y = w->len;
+        while (x < y && (w->p[x] == ' ' || w->p[x] == '\t')) x++;
+        while (y > x && (w->p[y - 1] == ' ' || w->p[y - 1] == '\t')) y--;
+        buf_str(&b, keys[i]);
+        buf_c(&b, ": ");
+        buf_add(&b, w->p + x, y - x);
+        buf_c(&b, "\r\n");
+    }
+    buf_c(&b, "Date: ");
+    buf_str(&b, rt_http_date());
+    buf_c(&b, "\r\n");
+    if (body_ok && !chunk && (body->len > 0 || !head) && !(http10 && close && false)) buf_str(&b, rt_sprintf("Content-Length: %d\r\n", body->len));
+    if (close && !http10) buf_c(&b, "Connection: close\r\n");
+    else if (keep10 && !close) buf_c(&b, "Connection: keep-alive\r\n");
+    if (chunk) buf_c(&b, "Transfer-Encoding: chunked\r\n");
+    buf_c(&b, "\r\n");
+    if (chunk) {
+        for (i64 at = 0; at < body->len; at += CHUNK_OUT) {
+            i64 n = body->len - at < CHUNK_OUT ? body->len - at : CHUNK_OUT;
+            static const char hx[] = "0123456789abcdef";
+            char h[20];
+            i64 k = 0;
+            for (i64 v = n; v; v >>= 4) h[k++] = hx[v & 15];
+            while (k) buf_add(&b, (const u8 *)&h[--k], 1);
+            buf_c(&b, "\r\n");
+            buf_add(&b, body->p + at, n);
+            buf_c(&b, "\r\n");
+        }
+        buf_c(&b, "0\r\n\r\n");
+    } else {
+        buf_str(&b, body);
+    }
+    Str *all = buf_done(&b);
+    bool was = rt_arena_on;
+    rt_arena_on = false; // the buffer of the connection outlives the request
+    out_add(c, all);
+    rt_arena_on = was;
+    if (close) c->closing = true;
+}
+
+// The request line as http.ReadRequest checks it: METHOD URI HTTP/x.y, a token, a URI of a request.
+static bool line_ok(const u8 *p, i64 n) {
+    i64 s1 = 0;
+    while (s1 < n && p[s1] != ' ') s1++;
+    i64 s2 = s1 + 1;
+    while (s2 < n && p[s2] != ' ') s2++;
+    if (s1 >= n || s2 >= n) return false;
+    const u8 *v = p + s2 + 1;
+    i64 vn = n - s2 - 1;
+    if (vn != 8 || memcmp(v, "HTTP/", 5) || v[6] != '.' || v[5] < '0' || v[5] > '9' || v[7] < '0' || v[7] > '9') return false;
+    if (s1 == 0) return false;
+    for (i64 i = 0; i < s1; i++)
+        if (!is_tchar(p[i])) return false;
+    const u8 *u = p + s1 + 1;
+    i64 un = s2 - s1 - 1;
+    for (i64 i = 0; i < un; i++)
+        if (u[i] < 0x20 || u[i] == 0x7f) return false;
+    return un > 0 && (u[0] == '/' || (un == 1 && u[0] == '*'));
+}
+
+// Reads one request from the connection's bytes and answers it. Returns false if more bytes are needed.
+static bool serve_one(Conn *c) {
+    const u8 *p = c->in.p + c->at;
+    i64 n = c->in.n - c->at;
+    // the request line and the headers end with an empty line
+    i64 end = -1;
+    for (i64 i = 0; i < n; i++)
+        if (p[i] == '\n' && ((i >= 1 && p[i - 1] == '\n') || (i >= 2 && p[i - 1] == '\r' && p[i - 2] == '\n'))) {
+            end = i + 1;
+            break;
+        }
+    if (end < 0) {
+        // net/http reads the request line first and refuses a bad one before the rest has come
+        i64 nl = 0;
+        while (nl < n && p[nl] != '\n') nl++;
+        if (nl < n && !line_ok(p, nl > 0 && p[nl - 1] == '\r' ? nl - 1 : nl)) {
+            bad_request(c, 400, 0);
+            return true;
+        }
+        if (n > MAX_HEADER) {
+            bad_request(c, 431, 0);
+            return true;
+        }
+        if (n > 0) c->reading = true;
+        if (c->eof && n > 0 && c->served > 0 && n < 4) { // net/http waits for 4 bytes of the next request
+            c->closing = true;
+            return false;
+        }
+        if (c->eof && n > 0) { // the client stopped in the middle: Go reads what came as the head, and refuses it
+            bad_request(c, 400, 0);
+            return true;
+        }
+        return false;
+    }
+    if (end > MAX_HEADER) {
+        bad_request(c, 431, 0);
+        return true;
+    }
+    Req *q = rt_alloc(sizeof(Req), SCAN);
+    q->h = rt_alloc(sizeof(Header) * 16, SCAN);
+    i64 caph = 16;
+    // lines
+    bool bad_name = false;
+    i64 i = 0, line = 0;
+    Str *first = 0;
+    while (i < end) {
+        i64 j = i;
+        while (p[j] != '\n') j++;
+        i64 e = j;
+        if (e > i && p[e - 1] == '\r') e--;
+        Str *l = str_new(p + i, e - i);
+        i = j + 1;
+        if (line++ == 0) {
+            first = l;
+            continue;
+        }
+        if (l->len == 0) break;
+        if (l->p[0] == ' ' || l->p[0] == '\t') { // a continued line
+            if (q->nh == 0) return bad_request(c, 400, 0), true;
+            Str *t = str_strip(l);
+            Header *h = &q->h[q->nh - 1];
+            h->value = h->value->len ? rt_cat(rt_cat(h->value, S(" ")), t) : t;
+            continue;
+        }
+        i64 colon = 0;
+        while (colon < l->len && l->p[colon] != ':') colon++;
+        if (colon == l->len) return bad_request(c, 400, 0), true;
+        Str *k = str_new(l->p, colon);
+        bool spaced = false;
+        for (i64 x = 0; x < k->len; x++) {
+            if (k->p[x] == ' ') spaced = true;
+            else if (!is_tchar(k->p[x])) return bad_request(c, 400, 0), true;
+        }
+        if (k->len == 0) return bad_request(c, 400, 0), true;
+        if (spaced) bad_name = true;
+        i64 a = colon + 1, b = l->len;
+        while (a < b && (l->p[a] == ' ' || l->p[a] == '\t')) a++;
+        while (b > a && (l->p[b - 1] == ' ' || l->p[b - 1] == '\t')) b--;
+        Str *v = str_new(l->p + a, b - a);
+        if (!valid_field_value(v)) return bad_request(c, 400, 0), true;
+        if (q->nh == caph) {
+            Header *nh = rt_alloc(sizeof(Header) * caph * 2, SCAN);
+            memcpy(nh, q->h, sizeof(Header) * q->nh);
+            q->h = nh, caph *= 2;
+        }
+        q->h[q->nh].key = spaced ? k : canonical(k), q->h[q->nh].value = v, q->nh++;
+    }
+    // the request line: METHOD URI PROTO
+    i64 s1 = 0;
+    while (s1 < first->len && first->p[s1] != ' ') s1++;
+    i64 s2 = s1 + 1;
+    while (s2 < first->len && first->p[s2] != ' ') s2++;
+    if (s1 >= first->len || s2 >= first->len) return bad_request(c, 400, 0), true;
+    q->method = str_new(first->p, s1);
+    q->uri = str_new(first->p + s1 + 1, s2 - s1 - 1);
+    q->proto = str_new(first->p + s2 + 1, first->len - s2 - 1);
+    q->major = 1;
+    Str *pr = q->proto;
+    if (pr->len == 8 && memcmp(pr->p, "HTTP/1.1", 8) == 0) q->minor = 1;
+    else if (pr->len == 8 && memcmp(pr->p, "HTTP/1.0", 8) == 0) q->minor = 0;
+    else {
+        if (pr->len != 8 || memcmp(pr->p, "HTTP/", 5) || pr->p[6] != '.' || pr->p[5] < '0' || pr->p[5] > '9' || pr->p[7] < '0' || pr->p[7] > '9')
+            return bad_request(c, 400, 0), true;
+        q->major = pr->p[5] - '0';
+        q->minor = pr->p[7] - '0';
+    }
+    if (!token(q->method)) return bad_request(c, 400, 0), true;
+    Str *u = q->uri;
+    for (i64 k = 0; k < u->len; k++)
+        if (u->p[k] < 0x20 || u->p[k] == 0x7f) return bad_request(c, 400, 0), true;
+    if (u->len == 0 || (u->p[0] != '/' && !(u->len == 1 && u->p[0] == '*'))) return bad_request(c, 400, 0), true;
+    i64 qm = 0;
+    while (qm < u->len && u->p[qm] != '?') qm++;
+    q->rawpath = str_new(u->p, qm);
+    q->rawquery = qm < u->len ? str_new(u->p + qm + 1, u->len - qm - 1) : S("");
+    q->path = unescape(q->rawpath, false);
+    if (!q->path) return bad_request(c, 400, 0), true;
+    i64 nhost = header_count(q, "Host");
+    if (nhost > 1) return bad_request(c, 400, 0), true; // http.ReadRequest
+    // the body: chunked or Content-Length
+    bool v11 = q->major > 1 || (q->major == 1 && q->minor >= 1);
+    for (i64 k = 0, f = -1; k < q->nh; k++)
+        if (eqfold(q->h[k].key, "Content-Length")) {
+            if (f < 0) f = k;
+            else if (!strEq(str_strip(q->h[f].value), str_strip(q->h[k].value))) return bad_request(c, 400, 0), true;
+        }
+    i64 nte = v11 ? header_count(q, "Transfer-Encoding") : 0; // HTTP/1.0: ignored
+    bool isch = false;
+    i64 clen = 0;
+    if (nte > 0) {
+        if (nte > 1 || !eqfold(header(q, "Transfer-Encoding"), "chunked")) {
+            out_add(c, S("HTTP/1.1 501 Not Implemented\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nUnsupported transfer encoding"));
+            c->closing = true;
+            return true;
+        }
+        isch = true;
+    } else {
+        Str *first_cl = 0;
+        for (i64 k = 0; k < q->nh; k++)
+            if (eqfold(q->h[k].key, "Content-Length")) {
+                Str *t = q->h[k].value;
+                if (!first_cl) first_cl = t;
+                else if (!strEq(first_cl, t)) return bad_request(c, 400, 0), true;
+            }
+        if (first_cl) {
+            if (first_cl->len == 0) return bad_request(c, 400, 0), true;
+            u64 v = 0;
+            for (i64 k = 0; k < first_cl->len; k++) {
+                u8 d = first_cl->p[k];
+                if (d < '0' || d > '9' || v > ((u64)1 << 63) / 10) return bad_request(c, 400, 0), true;
+                v = v * 10 + (d - '0');
+            }
+            if (v >= ((u64)1 << 63)) return bad_request(c, 400, 0), true;
+            clen = (i64)v;
+        }
+    }
+    // the checks of net/http's server after http.ReadRequest
+    if (q->major != 1) return bad_request(c, 505, "unsupported protocol version"), true;
+    if (v11 && nhost == 0 && !strEq(q->method, S("CONNECT"))) return bad_request(c, 400, "missing required Host header"), true;
+    q->host = nhost ? header(q, "Host") : S("");
+    if (!valid_host(q->host)) return bad_request(c, 400, "malformed Host header"), true;
+    if (bad_name) return bad_request(c, 400, "invalid header name"), true;
+    Str *expect = header(q, "Expect");
+    bool cont = has_token(expect, "100-continue") && v11; // 100 Continue is sent when the route reads the body
+    if (expect && expect->len && !has_token(expect, "100-continue")) { // net/http: 417 for any other expectation
+        out_add(c, rt_sprintf("HTTP/1.1 417 Expectation Failed\r\nConnection: close\r\nDate: %s\r\nContent-Length: 0\r\n\r\n", rt_http_date()));
+        c->closing = true;
+        return true;
+    }
+    List *allow;
+    Route *r = find_route(q, &allow);
+    // the body: all of it for a route (up to max_body + 1 kept), else at most 256 KB are taken in
+    i64 limit = r ? max_body + 1 : 0;
+    Body body = {{0}, 0, false, false};
+    i64 reqend = end;
+    bool close = false;
+    if (r && cont && (isch || clen > 0) && !c->cont) {
+        out_add(c, S("HTTP/1.1 100 Continue\r\n\r\n"));
+        c->cont = true;
+    }
+    if (isch) {
+        if (!r && cont) {
+            close = true; // the body is never read
+        } else {
+            int done = chunked(c->in.p + c->at, n, end, &body, limit, &reqend);
+            if (!done && !c->eof) {
+                c->reading = true;
+                return false;
+            }
+            if (!done) body.err = true, reqend = n; // the body ends early
+            if (body.err && !r) close = true;
+            if (!r && body.total > 256 << 10) close = true;
+        }
+    } else if (clen > 0) {
+        if (!r && (cont || clen > 256 << 10)) {
+            close = true;
+        } else {
+            if (n - end < clen && !c->eof) {
+                c->reading = true;
+                return false;
+            }
+            i64 have = n - end < clen ? n - end : clen;
+            if (have < clen) { // the body ends early: for a route its error, for no route one when it is thrown away
+                if (r) body.err = true;
+                else close = true;
+            }
+            i64 take = have < limit ? have : limit;
+            buf_add(&body.b, p + end, take);
+            body.total = have;
+            reqend = end + have;
+        }
+    }
+    c->at += reqend;
+    c->served++;
+    c->reading = false;
+    c->cont = false;
+    if (has_token(header(q, "Connection"), "close") || shutting) close = true;
+    Answer *a;
+    if (!r) {
+        if (allow) {
+            a = json_error(405, S("this method is not allowed here"));
+            Buf ab = {0};
+            for (i64 k = 0; k < allow->len; k++) {
+                if (k) buf_c(&ab, ", ");
+                buf_str(&ab, item(allow, k));
+            }
+            static const Desc sd = {K_STR, 0};
+            a->headers = map_new((Desc *)&sd, SCAN, SCAN);
+            map_set(a->headers, (u64)S("Allow"), (u64)buf_done(&ab));
+        } else {
+            a = json_error(404, S("not found"));
+        }
+        respond(c, q, a, close);
+        return true;
+    }
+    if (body.err) { // a broken chunked body: what follows is no request
+        respond(c, q, json_error(400, S("the body could not be read")), isch || close);
+        return true;
+    }
+    q->body = buf_done(&body.b);
+    q->big = q->body->len > max_body;
+    if (q->big) q->body = S("");
+    q->vars = q->vars ? q->vars : list_new(0, 8, SCAN);
+    if (!parse_query(q)) {
+        respond(c, q, json_error(400, S("bad query string")), close);
+        return true;
+    }
+    rt_arena_on = r->d->reads != 0;
+    a = attempt(r, q);
+    respond(c, q, a, close);
+    rt_arena_on = false;
+    return true;
+}
+
+// --- the loop ---
+
+static void conn_new(i64 fd) {
+    if (nconns == capconns) {
+        i64 cap = capconns ? capconns * 2 : 64;
+        Conn **nc = rt_alloc(8 * cap, SCAN);
+        if (nconns) memcpy(nc, conns, 8 * nconns);
+        conns = nc, capconns = cap;
+    }
+    Conn *c = rt_alloc(sizeof(Conn), SCAN);
+    c->fd = fd;
+    c->deadline = now_s() + 120;
+    conns[nconns++] = c;
+    nonblock(fd);
+    i64 one = 1;
+    sc(208, 105, fd, 6, 1, (i64)&one, 4, 0); // TCP_NODELAY, as Go sets it
+    poll_add(fd, false, true);
+}
+
+// Writes what can be written; false if the connection is finished and closed.
+static bool flush_conn(i64 idx) {
+    Conn *c = conns[idx];
+    while (c->sent < c->out.n) {
+        i64 w = sys_write(c->fd, c->out.p + c->sent, c->out.n - c->sent);
+        if (w == -EINTR_) continue;
+        if (again(w)) {
+            poll_add(c->fd, true, false);
+            return true;
+        }
+        if (w <= 0) {
+            conn_close(idx);
+            return false;
+        }
+        c->sent += w;
+    }
+    c->out.n = 0, c->sent = 0;
+    if (c->out.cap > 1 << 16) c->out = (Buf){0};
+    poll_add(c->fd, false, false);
+    if (c->closing) {
+        sc(210, 134, c->fd, 1, 0, 0, 0, 0); // shutdown(SHUT_WR), then the client closes
+        conn_close(idx);
+        return false;
+    }
+    return true;
+}
+
+static void work(i64 idx) {
+    Conn *c = conns[idx];
+    while (!c->closing && serve_one(c)) {
+        if (c->out.n - c->sent > 1 << 20) break;
+    }
+    if (c->at > 0 && (c->at == c->in.n || c->at > 1 << 16)) { // drop what was used
+        i64 rest = c->in.n - c->at;
+        Buf nb = {0};
+        if (rest) buf_add(&nb, c->in.p + c->at, rest);
+        c->in = nb, c->at = 0;
+    }
+    c->deadline = now_s() + (c->reading ? 10 : 120);
+    if (shutting && !c->reading && c->out.n == 0) c->closing = true;
+    flush_conn(idx);
+}
+
+static void on_read(i64 idx) {
+    Conn *c = conns[idx];
+    u8 tmp[65536];
+    for (;;) {
+        i64 r = sys_read(c->fd, tmp, sizeof tmp);
+        if (r == -EINTR_) continue;
+        if (again(r)) break;
+        if (r <= 0) {
+            c->eof = true;
+            break;
+        }
+        buf_add(&c->in, tmp, r);
+        if (r < (i64)sizeof tmp) break;
+    }
+    work(idx);
+    if (idx < nconns && conns[idx] == c && c->eof && c->out.n == 0) conn_close(idx);
+}
+
+static i64 find_conn(i64 fd) {
+    for (i64 i = 0; i < nconns; i++)
+        if (conns[i]->fd == fd) return i;
+    return -1;
+}
+
+static void accept_all(void) {
+    for (;;) {
+        i64 fd = L ? sc(242, 0, listen_fd, 0, 0, 0x800 | 0x80000, 0, 0) : sc(0, 30, listen_fd, 0, 0, 0, 0, 0);
+        if (fd == -EINTR_) continue;
+        if (fd < 0) return;
+        conn_new(fd);
+    }
+}
+
+static void sigs(void) {
+    u64 mask = (1 << (2 - 1)) | (1 << (15 - 1)); // SIGINT, SIGTERM
+    if (L) {
+        sc(135, 0, 0, (i64)&mask, 0, 8, 0, 0); // rt_sigprocmask(SIG_BLOCK)
+        sig_fd = sc(74, 0, -1, (i64)&mask, 8, 0x800 | 0x80000, 0, 0);
+        u64 ev[2] = {1, (u64)sig_fd};
+        sc(21, 0, poll_fd, 1, sig_fd, (i64)ev, 0, 0);
+    } else {
+        u32 m = (u32)mask;
+        sc(0, 48, 1, (i64)&m, 0, 0, 0, 0); // sigprocmask(SIG_BLOCK)
+        i64 e[8];
+        kev(e, 2, -6, 1), kev(e + 4, 15, -6, 1); // EVFILT_SIGNAL
+        sc(0, 363, poll_fd, (i64)e, 2, 0, 0, 0);
+    }
+}
+
+// net.Listen("tcp", host:port); fails as Go would: "listen tcp 127.0.0.1:8080: bind: address already in use"
+static void listen_on(i64 port, Str *host) {
+    u8 sa[32] = {0};
+    i64 salen, fam;
+    Str *addr = rt_sprintf("%s:%d", host, port);
+    bool any = host->len == 0, v6 = false;
+    u8 ip[16] = {0};
+    if (eqfold(host, "localhost")) host = S("127.0.0.1");
+    if (!any) {
+        i64 parts = 0, v = 0, k = 0;
+        bool ok = true;
+        for (i64 i = 0; i <= host->len && ok; i++) {
+            if (i == host->len || host->p[i] == '.') {
+                if (k == 0 || v > 255 || parts == 4) ok = false;
+                else ip[parts++] = (u8)v;
+                v = 0, k = 0;
+            } else if (host->p[i] >= '0' && host->p[i] <= '9') {
+                v = v * 10 + (host->p[i] - '0'), k++;
+            } else {
+                ok = false;
+            }
+        }
+        if (!ok || parts != 4) {
+            if (host->len == 2 && host->p[0] == ':' && host->p[1] == ':') any = true, v6 = true;
+            else if (host->len == 3 && memcmp(host->p, "::1", 3) == 0) v6 = true, ip[15] = 1;
+            else failf("listen tcp %s: native: host names and addresses other than IPv4, localhost, :: and ::1 are not supported yet", addr);
+            addr = rt_sprintf("[%s]:%d", host, port);
+        }
+    }
+    if (any) addr = rt_sprintf(":%d", port), v6 = true;
+    if (v6) {
+        fam = L ? 10 : 30;
+        salen = 28;
+        if (L) *(u16 *)sa = (u16)fam;
+        else sa[0] = 28, sa[1] = (u8)fam;
+        sa[2] = (u8)(port >> 8), sa[3] = (u8)port;
+        memcpy(sa + 8, ip, 16);
+    } else {
+        fam = 2;
+        salen = 16;
+        if (L) *(u16 *)sa = 2;
+        else sa[0] = 16, sa[1] = 2;
+        sa[2] = (u8)(port >> 8), sa[3] = (u8)port;
+        memcpy(sa + 4, ip, 4);
+    }
+    listen_fd = L ? sc(198, 0, fam, 1 | 0x800 | 0x80000, 6, 0, 0, 0) : sc(0, 97, fam, 1, 6, 0, 0, 0);
+    if (listen_fd < 0) failf("listen tcp %s: socket: %s", addr, rt_errno_text(-listen_fd));
+    i64 one = 1, zero = 0;
+    sc(208, 105, listen_fd, L ? 1 : 0xffff, L ? 2 : 4, (i64)&one, 4, 0); // SO_REUSEADDR
+    if (v6) sc(208, 105, listen_fd, 41, L ? 26 : 27, (i64)&zero, 4, 0); // IPV6_V6ONLY off: both kinds
+    if (port < 0 || port > 65535) failf("listen tcp %s: address %d: invalid port", addr, port);
+    i64 r = sc(200, 104, listen_fd, (i64)sa, salen, 0, 0, 0);
+    if (r < 0) failf("listen tcp %s: bind: %s", addr, rt_errno_text(-r));
+    r = sc(201, 106, listen_fd, 4096, 0, 0, 0, 0);
+    if (r < 0) failf("listen tcp %s: listen: %s", addr, rt_errno_text(-r));
+    if (!L) nonblock(listen_fd);
+}
+
+i64 file_exists(Str *path);
+void make_dir(Str *path);
+
+// serve_(port, data, max_body, host) with the routes of the program
+void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs) {
+    make_dir(data); // openData makes the folder; the journal of tables comes with the tables
+    flushOut();
+    prepare_routes(rs);
+    max_body = maxBody;
+    poll_fd = L ? sc(20, 0, 0x80000, 0, 0, 0, 0, 0) : sc(0, 362, 0, 0, 0, 0, 0, 0);
+    listen_on(port, host);
+    sigs();
+    if (L) {
+        u64 ev[2] = {1, (u64)listen_fd};
+        sc(21, 0, poll_fd, 1, listen_fd, (i64)ev, 0, 0);
+    } else {
+        i64 e[4];
+        kev(e, listen_fd, -1, 1);
+        sc(0, 363, poll_fd, (i64)e, 1, 0, 0, 0);
+    }
+    i64 stop_at = 0;
+    for (;;) {
+        if (shutting) {
+            bool busy = false;
+            for (i64 i = 0; i < nconns; i++) busy = busy || conns[i]->reading || conns[i]->out.n > 0;
+            if (!busy || now_s() > stop_at) break;
+        }
+        i64 evs[64 * 4];
+        i64 n;
+        if (L) {
+            n = sc(22, 0, poll_fd, (i64)evs, 64, 1000, 0, 8); // epoll_pwait, a second at most
+        } else {
+            i64 ts[2] = {1, 0};
+            n = sc(0, 363, poll_fd, 0, 0, (i64)evs, 64, (i64)ts);
+        }
+        for (i64 k = 0; k < n; k++) {
+            i64 fd;
+            bool wr = false;
+            if (L) {
+                u64 *e = (u64 *)evs + 2 * k;
+                fd = (i64)e[1];
+                wr = (e[0] & 4) != 0;
+            } else {
+                i64 *e = evs + 4 * k;
+                fd = e[0];
+                short filt = (short)(e[1] & 0xffff);
+                if (filt == -6) fd = sig_fd; // a signal
+                wr = filt == -2;
+            }
+            if (fd == sig_fd) {
+                if (L) {
+                    u8 info[128];
+                    sys_read(sig_fd, info, sizeof info);
+                }
+                if (!shutting) {
+                    shutting = true;
+                    stop_at = now_s() + 1;
+                    sclose(listen_fd);
+                    for (i64 i = nconns - 1; i >= 0; i--)
+                        if (!conns[i]->reading && conns[i]->out.n == 0) conn_close(i);
+                }
+                continue;
+            }
+            if (fd == listen_fd && !shutting) {
+                accept_all();
+                continue;
+            }
+            i64 idx = find_conn(fd);
+            if (idx < 0) continue;
+            if (wr) flush_conn(idx);
+            else on_read(idx);
+        }
+        i64 now = now_s();
+        for (i64 i = nconns - 1; i >= 0; i--)
+            if (now > conns[i]->deadline) conn_close(i);
+    }
+    for (i64 i = nconns - 1; i >= 0; i--) conn_close(i);
+    if (!shutting) sclose(listen_fd);
+}

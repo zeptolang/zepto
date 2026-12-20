@@ -23,6 +23,8 @@ static Str *errno_text(i64 e) {
     return str_c(t);
 }
 
+Str *rt_errno_text(i64 e) { return errno_text(e); }
+
 // files.go's check of a *fs.PathError: "path: text".
 static _Noreturn void path_fail(Str *path, i64 e) { failf("%s: %s", path, errno_text(e)); }
 

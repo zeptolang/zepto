@@ -1,4 +1,5 @@
 // Start-up, system calls, errors, output, and the int and float helpers of runtime/rt.go.
+#include "desc.h"
 #include "rt.h"
 #include "sys.h"
 
@@ -167,11 +168,22 @@ _Noreturn void exit_(i64 code) {
     sys_exit(code);
 }
 
-static void trace(void);
+static Str *trace(bool names, u64 *stop);
+
+void rt_write_all(i64 fd, const u8 *p, i64 n) { write_all(fd, p, n); }
+
+// A route runs in a try of the server (web.c): an error that ends it is answered with a status
+// (failStatus), and one that is no error of a parameter is logged with the lines that led to it.
+TryFrame *rt_route_frame;
+Str *rt_route_trace;
+u64 *rt_trace_stop;
+i64 rt_fail_status, rt_caught_status, rt_fail_has, rt_caught_has;
 
 _Noreturn void fail(Str *msg) {
     TryFrame *f = rt_try_top;
+    rt_caught_status = rt_fail_status, rt_caught_has = rt_fail_has, rt_fail_status = rt_fail_has = 0;
     if (f) {
+        if (f == rt_route_frame) rt_route_trace = trace(false, rt_trace_stop);
         rt_try_top = f->prev;
         rt_unwind(f, msg);
     }
@@ -179,7 +191,8 @@ _Noreturn void fail(Str *msg) {
     write_all(2, (const u8 *)"runtime error: ", 15);
     write_all(2, msg->p, msg->len);
     write_all(2, (const u8 *)"\n", 1);
-    trace();
+    Str *t = trace(true, 0);
+    write_all(2, t->p, t->len);
     if (gc_stats) rt_gc_stats();
     sys_exit(1);
 }
@@ -470,16 +483,18 @@ typedef struct ProgInfo {
 static ProgInfo prog;
 static u8 *stack_lo, *stack_hi;
 
-// trace writes "    at file:line in fn" for the calls that lead to the error, innermost first, as
+// trace gives "    at file:line in fn" for the calls that lead to the error, innermost first, as
 // rt.go does: the return addresses on the chain of frame records that the table knows, at most 8.
-static void trace(void) {
-    if (!prog.lines) return;
+// Without names it is runtime/web.go's zeptoTrace ("    at file:line"), up to the frame stop.
+static Str *trace(bool names, u64 *stop) {
+    Buf b = {0};
+    if (!prog.lines) return buf_done(&b);
     u64 n = *(u64 *)prog.lines;
     const u32 *es = (const u32 *)(prog.lines + 8);
-    const char *names = (const char *)(es + 4 * n);
+    const char *strs = (const char *)(es + 4 * n);
     u64 *fp = __builtin_frame_address(0);
     for (int shown = 0, steps = 0; shown < 8 && steps < 100000; steps++) {
-        if ((u8 *)fp < stack_lo || (u8 *)fp >= stack_hi || ((u64)fp & 15)) return;
+        if ((u8 *)fp < stack_lo || (u8 *)fp >= stack_hi || ((u64)fp & 15) || (stop && fp >= stop)) break;
         u64 lr = fp[1];
         if (lr >= (u64)prog.text && (lr - (u64)prog.text) % 4 == 0) {
             u64 at = (lr - (u64)prog.text) / 4;
@@ -490,15 +505,17 @@ static void trace(void) {
                 else hi = m;
             }
             if (lo < n && es[4 * lo] == at) {
-                Str *s = rt_sprintf("    at %c:%d in %c\n", names + es[4 * lo + 2], (i64)es[4 * lo + 1], names + es[4 * lo + 3]);
-                write_all(2, s->p, s->len);
+                const char *file = strs + es[4 * lo + 2], *fn = strs + es[4 * lo + 3];
+                Str *s = names ? rt_sprintf("    at %c:%d in %c\n", file, (i64)es[4 * lo + 1], fn) : rt_sprintf("    at %c:%d\n", file, (i64)es[4 * lo + 1]);
+                buf_str(&b, s);
                 shown++;
             }
         }
         u64 *next = (u64 *)fp[0];
-        if (next <= fp) return;
+        if (next <= fp) break;
         fp = next;
     }
+    return buf_done(&b);
 }
 i64 rt_argc;
 char **rt_argv, **rt_envp;

@@ -383,10 +383,7 @@ func (g *ngen) field(e *Field) nval {
 // --- type descriptions of structs, enums, maps and sets ---
 
 // strSym returns the symbol of a string constant.
-func (g *ngen) strSym(s string) string {
-	g.str(s)
-	return g.strs[s]
-}
+func (g *ngen) strSym(s string) string { return g.strData(s) }
 
 func (g *ngen) descNamed(t *Type, key string) string {
 	rel := func(sym string, off int, to string) {
@@ -767,4 +764,177 @@ func (g *ngen) fnValue(f *FnDecl, name string) native.Reg {
 	g.emit(code)
 	g.store(clo, 0, code.Dst)
 	return clo
+}
+
+// --- routes (runtime/web.go and the code gen.go's routes writes) ---
+
+// routes writes route_N and bind_N for every route, and the table of routes that web_serve takes
+// (native/rt/web.c): {n, n * {method, path, bind_N, reads}}.
+func (g *ngen) routes() string {
+	rs := g.prog.Routes
+	global, constant := globalsOf(g.prog)
+	defaults := fieldDefaults(g.prog)
+	b := make([]byte, 8+32*len(rs))
+	binary.LittleEndian.PutUint64(b, uint64(len(rs)))
+	reads := make([]bool, len(rs))
+	for i, r := range rs {
+		reads[i] = readOnly(r, global, constant, defaults)
+		if reads[i] {
+			binary.LittleEndian.PutUint64(b[8+32*i+24:], 1)
+		}
+	}
+	sym := g.m.AddData(b)
+	for i, r := range rs {
+		name := fmt.Sprintf("route_%d", i)
+		g.fnames[r.fn] = name
+		g.function(name, r.fn)
+		g.bind(i, r)
+		at := g.m.DataSym[sym] + 8 + 32*i
+		g.m.DataRel = append(g.m.DataRel, native.DataRel{Off: at, Sym: g.strSym(r.Method)}, native.DataRel{Off: at + 8, Sym: g.strSym(r.Path)},
+			native.DataRel{Off: at + 16, Sym: fmt.Sprintf("bind_%d", i)})
+	}
+	return sym
+}
+
+// bind reads the parameters of route i from the request, calls the route and makes its answer, as
+// bind_N of the Go build does: in the same order, with the same errors.
+func (g *ngen) bind(i int, r *RouteDecl) {
+	g.captured = map[*Sym]bool{}
+	qs := &Sym{Name: "q", t: tyInt}
+	g.start(fmt.Sprintf("bind_%d", i), []*Param{{sym: qs, t: tyInt}}, tyInt)
+	g.quiet = true // the Go build writes it without lines of the program
+	defer func() { g.quiet = false }()
+	q := g.vars[qs]
+	var args []native.Reg
+	for j, p := range r.Params {
+		t := prune(p.t)
+		name := g.str(p.Name)
+		badParam := func(m native.Reg) { g.rt("web_bad_param", nil, name, m); g.dead() }
+		v := g.reg(t)
+		switch r.binds[j] {
+		case "path":
+			if t.K == kInt {
+				g.mov(v, g.rt("web_path_int", tyInt, q, name))
+			} else {
+				g.mov(v, g.rt("web_path_str", tyStr, q, name))
+			}
+			g.rules(p.TE, t, nval{v, t}, badParam)
+		case "req":
+			g.mov(v, g.rt("web_request", t, q, g.desc(tyStr)))
+		case "call":
+			fn, ok := g.fnames[p.callFn]
+			if !ok {
+				unsupported("the function `%s` of a parameter", p.Name)
+			}
+			g.rt("web_inside", nil, q, g.konst(1))
+			req := g.rt("web_request", tyInt, q, g.desc(tyStr))
+			g.mov(v, g.call(fn, t, req))
+			g.rt("web_inside", nil, q, g.konst(0))
+		case "upload":
+			unsupported("files sent in forms (Upload)")
+		case "body":
+			switch t.K {
+			case kStr:
+				g.mov(v, g.rt("web_body", tyStr, q))
+			case kPartial:
+				unsupported("partial bodies")
+			default:
+				g.jsonType(t, map[string]bool{})
+				node := g.rt("web_json", tyInt, q)
+				g.mov(v, g.unword(g.rt("json_conv", tyInt, node, g.desc(t)), t).r)
+			}
+			g.rules(p.TE, t, nval{v, t}, badParam)
+		case "field":
+			g.jsonType(t, map[string]bool{})
+			obj := g.rt("web_object", tyInt, q)
+			c := g.f.NewReg(native.I)
+			g.mov(c, g.rt("json_field", tyInt, obj, name))
+			has, none, done := g.f.NewBlock(), g.f.NewBlock(), g.f.NewBlock()
+			g.br(c, has, none)
+			g.enter(has)
+			g.mov(v, g.unword(g.rt("json_conv", tyInt, c, g.desc(t)), t).r)
+			g.rules(p.TE, t, nval{v, t}, func(m native.Reg) { g.rt("json_broken", nil, c, m); g.dead() })
+			g.jmp(done)
+			g.enter(none)
+			if t.K != kOpt {
+				g.rt("json_missing", nil, g.rt("web_object", tyInt, q), name)
+				g.dead()
+			} else {
+				g.mov(v, g.konst(0))
+				g.jmp(done)
+			}
+			g.enter(done)
+		default: // the query string
+			inner := t
+			if t.K == kOpt {
+				inner = t.elem()
+			}
+			s := g.f.NewReg(native.I)
+			g.mov(s, g.rt("web_param", tyInt, q, name))
+			has, none, done := g.f.NewBlock(), g.f.NewBlock(), g.f.NewBlock()
+			g.br(s, has, none)
+			g.enter(has)
+			var x nval
+			switch inner.K {
+			case kInt:
+				x = nval{g.rt("web_query_int", tyInt, name, s), inner}
+			case kBool:
+				x = nval{g.rt("web_query_bool", tyBool, name, s), inner}
+			case kFloat:
+				x = g.unword(g.rt("web_query_float", tyInt, name, s), inner)
+			default:
+				x = nval{s, inner}
+			}
+			if t.K == kOpt {
+				x = nval{g.wrapOpt(x), t}
+			}
+			g.mov(v, x.r)
+			g.rules(p.TE, t, nval{v, t}, badParam)
+			g.jmp(done)
+			g.enter(none)
+			switch {
+			case p.Def != nil:
+				if d := g.expr(p.Def); d.r != native.NoReg {
+					g.mov(v, d.r)
+				}
+			case t.K != kOpt:
+				g.rt("web_missing_param", nil, name)
+				g.dead()
+			default:
+				g.mov(v, g.konst(0))
+			}
+			g.jmp(done)
+			g.enter(done)
+		}
+		args = append(args, v)
+	}
+	g.rt("web_inside", nil, q, g.konst(1))
+	ret := prune(r.fn.t.Ret)
+	res := g.call(g.fnames[r.fn], ret, args...)
+	status := int64(r.Status)
+	if status == 0 {
+		status = 200
+		if ret.K == kVoid {
+			status = 204
+		}
+	}
+	var a native.Reg
+	switch {
+	case ret.K == kVoid:
+		a = g.rt("web_answer", tyInt, g.konst(status), g.str(""), g.str(""), g.konst(0))
+	case ret.K == kHtml:
+		a = g.rt("web_answer", tyInt, g.konst(status), g.str("text/html; charset=utf-8"), res, g.konst(0))
+	case ret.K == kStr:
+		a = g.rt("web_answer", tyInt, g.konst(status), g.str("text/plain; charset=utf-8"), res, g.konst(0))
+	case ret.K == kStruct && ret.Struct.Name == "Response" && ret.Struct.Pos.Line == 0:
+		f := func(name string) native.Reg { return g.load(res, int64(8*fieldIndex(ret.Struct, name)), tyInt).r }
+		a = g.rt("web_answer", tyInt, f("status"), f("type"), f("body"), f("headers"))
+	default:
+		body := g.rt("json_write", tyStr, g.desc(ret), g.word(nval{res, ret}), g.konst(0))
+		a = g.rt("web_answer", tyInt, g.konst(status), g.str("application/json"), body, g.konst(0))
+	}
+	i2 := native.NewIns(native.OpRet)
+	i2.A = a
+	g.emit(i2)
+	g.finish()
 }

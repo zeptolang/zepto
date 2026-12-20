@@ -221,8 +221,8 @@ type ngen struct {
 func nativeLower(p *Program) *native.Module {
 	g := &ngen{prog: p, m: &native.Module{Main: "f_main", Init: "init_globals"}, globals: map[*Sym]int64{}, fnames: map[*FnDecl]string{}, strs: map[string]string{}, variants: map[string]*Variant{}}
 	g.tg = &gen{prog: p, tuples: map[int]bool{}, helper: map[string]bool{}, imported: map[string]string{}}
-	if len(p.Routes) > 0 || p.usesTables || len(p.Migrates) > 0 || len(p.Drops) > 0 {
-		unsupported("a web service (routes and tables)")
+	if p.usesTables || len(p.Migrates) > 0 || len(p.Drops) > 0 || p.tables() {
+		unsupported("tables")
 	}
 	if len(p.Everys) > 0 {
 		unsupported("`every`")
@@ -269,7 +269,7 @@ func nativeLower(p *Program) *native.Module {
 	if !hasMain {
 		unsupported("a program without `fn main()`")
 	}
-	g.jsonParse = callsBuiltin(p, "parse_json")
+	g.jsonParse = callsBuiltin(p, "parse_json") || len(p.Routes) > 0
 	g.captured = map[*Sym]bool{}
 	for _, l := range p.Lets {
 		for s := range g.capturedIn(l.X) {
@@ -300,6 +300,8 @@ func nativeLower(p *Program) *native.Module {
 			g.function(g.fnames[m], m)
 		}
 	}
+	routes := g.routes()
+	g.m.DataSym["routes"] = g.m.DataSym[routes] // what serve() passes to web_serve
 	for len(g.later) > 0 {
 		f := g.later[0]
 		g.later = g.later[1:]
@@ -472,6 +474,14 @@ func (g *ngen) brc(c native.Cond, a, b native.Reg, imm int64, t, e *native.Block
 
 // str returns the address of a string constant: a Str header followed by the bytes.
 func (g *ngen) str(s string) native.Reg {
+	i := native.NewIns(native.OpAddr)
+	i.Dst, i.Sym = g.f.NewReg(native.I), g.strData(s)
+	g.emit(i)
+	return i.Dst
+}
+
+// strData returns the symbol of a string constant.
+func (g *ngen) strData(s string) string {
 	sym, ok := g.strs[s]
 	if !ok {
 		b := make([]byte, 16, 16+len(s))
@@ -481,10 +491,7 @@ func (g *ngen) str(s string) native.Reg {
 		g.m.DataRel = append(g.m.DataRel, native.DataRel{Off: g.m.DataSym[sym] + 8, Sym: sym, Add: 16})
 		g.strs[s] = sym
 	}
-	i := native.NewIns(native.OpAddr)
-	i.Dst, i.Sym = g.f.NewReg(native.I), sym
-	g.emit(i)
-	return i.Dst
+	return sym
 }
 
 // --- functions and statements ---
@@ -1357,6 +1364,14 @@ func (g *ngen) callExpr(e *Call) nval {
 		g.jsonType(t, map[string]bool{}) // native/rt/json.c reads JSON by the description of the type
 		x := g.expr(e.argv[0])
 		return g.unword(g.rt("json_parse", tyInt, x.r, g.desc(t)), t)
+	}
+	if id != nil && id.Sym == nil && id.Name == "serve" { // serve_(port, data, max_body, host) and the routes
+		a := g.operands(e.argv...)
+		i := native.NewIns(native.OpAddr)
+		i.Dst, i.Sym = g.f.NewReg(native.I), "routes"
+		g.emit(i)
+		g.rt("web_serve", nil, a[0].r, a[1].r, a[2].r, a[3].r, i.Dst)
+		return nval{native.NoReg, tyVoid}
 	}
 	if id != nil && id.Sym == nil && id.Name == "to_json" {
 		a := g.operands(e.argv...)

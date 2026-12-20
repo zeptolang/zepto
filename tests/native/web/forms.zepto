@@ -1,0 +1,22 @@
+# HTML forms (application/x-www-form-urlencoded) read into structs: text turned into ints, floats
+# and bools, checkboxes, fields sent several times as lists, empty fields as none.
+struct Signup {
+    name: str(1..30)
+    age: int(0..150)
+    height: float?
+    agree: bool = false
+    tags: [str] = []
+    city: str?
+}
+
+route POST "/signup" (body: Signup) -> Signup {
+    return body
+}
+
+route POST "/one" (age: int = body, ok: bool = body) -> str {
+    return f"{age} {ok}"
+}
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1])
+}

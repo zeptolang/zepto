@@ -144,7 +144,29 @@ static void *refill(int c, int kind) {
     return freelist[c][kind] = next;
 }
 
+// --- memory of a request (web.c) ---
+// While a route that changes nothing others see runs, blocks are cut from chunks of 1 MB, one after the
+// other, and never given back one by one: a chunk is a single block of the collector, which frees it
+// when nothing points into it any more. So the garbage of requests is neither marked nor swept
+// object by object, and whatever still points into a chunk keeps all of it: nothing is ever reused
+// while it is in use.
+#define CHUNK ((u64)1 << 20)
+bool rt_arena_on;
+static u8 *ar_p, *ar_end, *ar_chunk; // ar_chunk keeps the chunk in use alive
+
+static void *arena_alloc(u64 size) {
+    size = (size + 15) & ~(u64)15;
+    if (ar_p + size > ar_end || !ar_p) {
+        ar_chunk = large(CHUNK, SCAN);
+        ar_p = ar_chunk, ar_end = ar_chunk + CHUNK;
+    }
+    void *r = ar_p;
+    ar_p += size;
+    return r;
+}
+
 void *rt_alloc(u64 size, int kind) {
+    if (rt_arena_on && size <= CHUNK / 8) return arena_alloc(size);
     if (size > MAX_SMALL) return large(size, kind);
     int c = class_of[(size + 15) >> 4];
     kind = kind != 0;

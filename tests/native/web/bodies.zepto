@@ -1,0 +1,38 @@
+# JSON and form bodies into structs with defaults, rules, nested structs, enums, maps and optionals.
+enum Size { Small, Large(weight: int) }
+
+struct Line {
+    name: str(1..20)
+    qty: int(1..99) = 1
+    price: float(0.0..)
+}
+
+struct Order {
+    customer: str
+    lines: [Line](1..5)
+    size: Size = Small
+    notes: {str: str} = {}
+    gift: bool = false
+    when: str(date)?
+    rush: int?
+}
+
+route POST "/orders" (body: Order) -> 201 Order {
+    return body
+}
+
+route POST "/total" (body: Order) -> float {
+    return sum([float(l.qty) * l.price for l in body.lines])
+}
+
+route POST "/names" (body: [str]) -> {str: int} {
+    return {n: len(n) for n in body}
+}
+
+route PATCH "/flags" (body: {str: bool}) -> [str] {
+    return sorted([k for k, v in body.items() if v])
+}
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1], max_body=4000)
+}

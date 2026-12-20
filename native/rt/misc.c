@@ -129,6 +129,32 @@ static Str *date_text(i64 y, i64 m, i64 d) {
     return buf_done(&b);
 }
 
+// The Date header of net/http: "Sun, 20 Dec 2026 13:24:03 GMT"
+Str *rt_http_date(void) {
+    static const char days[] = "ThuFriSatSunMonTueWed", months[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
+    i64 s, ns, y, mo, d, h, mi, sec;
+    wall(&s, &ns);
+    unix_split(s, &y, &mo, &d, &h, &mi, &sec);
+    i64 wd = floordiv(s, 86400) % 7;
+    if (wd < 0) wd += 7;
+    Buf b = {0};
+    buf_add(&b, (const u8 *)days + 3 * wd, 3);
+    buf_c(&b, ", ");
+    put_num(&b, d, 2);
+    buf_c(&b, " ");
+    buf_add(&b, (const u8 *)months + 3 * (mo - 1), 3);
+    buf_c(&b, " ");
+    put_num(&b, y, 4);
+    buf_c(&b, " ");
+    put_num(&b, h, 2);
+    buf_c(&b, ":");
+    put_num(&b, mi, 2);
+    buf_c(&b, ":");
+    put_num(&b, sec, 2);
+    buf_c(&b, " GMT");
+    return buf_done(&b);
+}
+
 Str *today_(void) {
     i64 s, ns, y, mo, d, h, mi, sec;
     wall(&s, &ns);

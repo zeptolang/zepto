@@ -17,6 +17,8 @@ root=$(cd "$here/../.." && pwd)
 bad=0
 echo "== tests/*.zepto, tests/native and examples"
 python3 "$here/diff.py" "$zepto" "$root/tests" "$root/examples" || bad=1
+echo "== stack overflow (tests/native/overflow.sh)"
+sh "$here/overflow.sh" "$zepto" || bad=1
 echo "== tests/perf (each kernel)"
 for k in sieve lcs matmul map; do
     python3 "$here/diff.py" "$zepto" --args $k "$root/tests/perf/p.zepto" > "$here/../../build/perf.diff" || bad=1

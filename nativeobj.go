@@ -122,17 +122,6 @@ func (g *ngen) closure(params []*Param, body *Block, ret *Type) native.Reg {
 		}
 		g.store(clo, int64(8*(i+1)), g.vars[s])
 	}
-	ints, floats := 1, 0
-	for _, q := range params {
-		if cls(q.t) == native.F {
-			floats++
-		} else {
-			ints++
-		}
-	}
-	if ints > 8 || floats > 8 {
-		unsupported("a function value with more than 7 parameters")
-	}
 	saved := *g
 	self := &Sym{Name: "function", t: tyInt}
 	g.start(name, append([]*Param{{sym: self, t: tyInt}}, params...), ret)
@@ -843,15 +832,6 @@ func (g *ngen) keysOf(l, key nval) (native.Reg, *Type) {
 // first argument and calls the function.
 func (g *ngen) fnValue(f *FnDecl, name string) native.Reg {
 	adapter := name + ".value"
-	ints := 1 // the function value itself
-	for _, q := range f.Params {
-		if cls(q.t) == native.I {
-			ints++
-		}
-	}
-	if ints > 8 {
-		unsupported("a function with more than 7 parameters as a value (`%s`)", f.Name)
-	}
 	if g.strs["adapter "+name] == "" {
 		g.strs["adapter "+name] = adapter
 		fn := &native.Func{Name: adapter}

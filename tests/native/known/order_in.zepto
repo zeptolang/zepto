@@ -1,0 +1,17 @@
+# A known difference (tests/native/diff.py, KNOWN): the Go build evaluates the right side of `in`
+# first; the native build goes left to right, as Python does.
+fn left() -> str {
+    print("left")
+    return "a"
+}
+
+fn right() -> str {
+    print("right")
+    return "abc"
+}
+
+fn main() {
+    let x = 1e300
+    print(left() in right())
+    print(f"{x ** 2.0}" in "  x ".split("")[0])
+}

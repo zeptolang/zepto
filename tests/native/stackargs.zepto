@@ -1,0 +1,92 @@
+# Arguments past the eighth integer or float go on the stack: functions, methods, closures and the
+# wrappers of function values with 9, 12 and 20 parameters, ints and floats mixed.
+fn nine(a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int, i: int) -> int {
+    return a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f + 7 * g + 8 * h + 9 * i
+}
+
+fn eight(a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int) -> int {
+    return a + b + c + d + e + f + g + h - 27
+}
+
+fn mixed(a: int, x: float, b: str, y: float, c: bool, z: float, d: int, w: float, e: int, v: float, f: int, u: float) -> str {
+    return f"{a} {x} {b} {y} {c} {z} {d} {w} {e} {v} {f} {u}"
+}
+
+fn twenty(a1: int, f1: float, a2: int, f2: float, a3: int, f3: float, a4: int, f4: float, a5: int, f5: float, a6: int, f6: float, a7: int, f7: float, a8: int, f8: float, a9: int, f9: float, a10: str, f10: float) -> float {
+    let s = float(a1 - a2 + a3 - a4 + a5 - a6 + a7 - a8 + a9) + float(len(a10))
+    return s + f1 * 1.0 + f2 * 2.0 + f3 * 3.0 + f4 * 4.0 + f5 * 5.0 + f6 * 6.0 + f7 * 7.0 + f8 * 8.0 + f9 * 9.0 + f10 * 10.0
+}
+
+fn floats10(a: float, b: float, c: float, d: float, e: float, f: float, g: float, h: float, i: float, j: float) -> float {
+    return a - b + c - d + e - f + g - h + i * 100.0 + j * 1000.0
+}
+
+fn rec(n: int, a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int, acc: int) -> int {
+    if n == 0 {
+        return acc + a + b + c + d + e + f + g + h
+    }
+    return rec(n - 1, b, c, d, e, f, g, h, a, acc + n * a)
+}
+
+fn checked(a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int, i: int, xs: [int]) -> int {
+    return xs[i] + a + b + c + d + e + f + g + h
+}
+
+struct Acc {
+    total: int = 0
+
+    fn add9(self, a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int, i: float, j: str) -> str {
+        self.total += a + b + c + d + e + f + g + h
+        return f"{self.total} {i} {j}"
+    }
+}
+
+fn apply9(f: fn(int, int, int, int, int, int, int, int, int) -> int, k: int) -> int {
+    return f(k, k + 1, k + 2, k + 3, k + 4, k + 5, k + 6, k + 7, k + 8)
+}
+
+fn main() {
+    print(nine(1, 2, 3, 4, 5, 6, 7, 8, 9), eight(1, 2, 3, 4, 5, 6, 7, 8))
+    print(mixed(1, 1.5, "s", 2.5, true, 3.5, 4, 4.5, 5, 5.5, 6, 6.5))
+    print(twenty(1, 0.5, 2, 0.25, 3, 0.125, 4, 1.0, 5, 2.0, 6, 3.0, 7, 4.0, 8, 5.0, 9, 6.0, "abc", 7.0))
+    print(floats10(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0))
+    print(rec(10, 1, 2, 3, 4, 5, 6, 7, 8, 0), rec(3000, 1, 2, 3, 4, 5, 6, 7, 8, 0))
+    # function values: the wrapper adds a hidden first argument
+    let f = eight
+    let g = nine
+    let fs = [nine, nine]
+    print(f(1, 2, 3, 4, 5, 6, 7, 8), g(9, 8, 7, 6, 5, 4, 3, 2, 1), fs[1](1, 1, 1, 1, 1, 1, 1, 1, 1), apply9(nine, 10))
+    let m = mixed
+    print(m(9, 0.1, "t", 0.2, false, 0.3, 8, 0.4, 7, 0.5, 6, 0.6))
+    # a closure with a capture and 9 parameters
+    let base = 100
+    let total = 0
+    let clo = (a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int, i: int) => {
+        total += 1
+        return base + a * b + c * d + e * f + g * h + i
+    }
+    print(clo(1, 2, 3, 4, 5, 6, 7, 8, 9), apply9(clo, 2), total)
+    let fclo = (a: float, b: float, c: float, d: float, e: float, f: float, g: float, h: float, i: float, s: str, n: int) => f"{s}{n} {a + b + c + d + e + f + g + h + i * float(base)}"
+    print(fclo(0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 2.0, "x", 7))
+    fn inner(a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int, i: int, j: int) -> int {
+        return a + b + c + d + e + f + g + h + i * j + base
+    }
+    print(inner(1, 1, 1, 1, 1, 1, 1, 1, 3, 4))
+    # a method with 8+ parameters, and as a value inside a closure
+    let acc = Acc()
+    print(acc.add9(1, 2, 3, 4, 5, 6, 7, 8, 0.5, "a"), acc.add9(1, 1, 1, 1, 1, 1, 1, 1, 1.5, "b"))
+    # map and sorted(key=) with such functions
+    let xs = [5, 3, 9, 1]
+    print(map(x => nine(x, x, x, x, x, x, x, x, x), xs))
+    print(sorted(xs, key=x => nine(0, 0, 0, 0, 0, 0, 0, 0, -x)))
+    let ws = ["pear", "fig", "banana"]
+    print(sorted(ws, key=w => mixed(len(w), 0.0, w, 0.0, false, 0.0, 0, 0.0, 0, 0.0, 0, 0.0)))
+    # an error inside such a function reports its line
+    print(checked(1, 2, 3, 4, 5, 6, 7, 8, 2, xs))
+    try {
+        print(checked(1, 2, 3, 4, 5, 6, 7, 8, 9, xs))
+    } catch e {
+        print("caught", e)
+    }
+    print(checked(1, 2, 3, 4, 5, 6, 7, 8, 4, xs))
+}

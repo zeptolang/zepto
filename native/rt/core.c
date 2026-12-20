@@ -521,30 +521,255 @@ i64 rt_argc;
 char **rt_argv, **rt_envp;
 void rt_gc_init(u8 *globals, u8 *globals_end, u8 *rtdata, u8 *rtdata_end, void *stack_top);
 
-static void run(void) {
-    prog.init();
-    prog.main();
-    exit_(0);
-}
+// --- stack overflow ---
+//
+// The program runs on a stack of its own (rt_start): a guard of GUARD bytes at the bottom that no one
+// may touch, then a reserve of RESERVE bytes, then the stack proper. Every function of the program
+// that calls something compares sp with rt_stack_limit (the top of the reserve) in its prologue and
+// calls rt_stack_overflow below it (native/arm64.go). That happens at a call, where nothing of the
+// runtime is half done, so it can unwind: the runtime code it calls from then on has the reserve.
+// Only runtime code that recurses by itself (printing a chain of a million enum values) can still
+// reach the guard; the signal handler (overflow_signal, on a stack of its own) reports that case and
+// ends the program, routes included: the runtime may be stopped in the middle of a change.
+//
+// What a program prints: "fatal error: stack overflow ..." and the lines "at file:line in fn" of the
+// innermost TOP and the outermost BOTTOM calls with the number of those between, exit status 2.
+// (The Go build prints Go's own message and goroutine dump, also with status 2; stdout that the Go
+// build has not flushed yet is lost there, here it is written.)
+//
+// In a route (rt_route_frame is set, web.c's attempt) rt_stack_overflow does not end the program. It
+// unwinds to rt_route_frame as fail() does, past every try of the program in between (Go cannot catch
+// a stack overflow either):
+//   - rt_try_enter(rt_route_frame) returns the message "stack overflow";
+//   - rt_try_top is rt_route_frame->prev, rt_caught_has and rt_caught_status are 0 (no fail(status));
+//   - rt_route_trace holds the lines "    at file:line" of the route (innermost TOP and outermost
+//     BOTTOM, up to rt_trace_stop) in a static buffer that the next overflow overwrites;
+//   - rt_stack_overflows counts the overflows so far.
+// The whole stack below rt_route_frame is free again and the guard was never touched, so the server
+// can answer 500 and go on. ZEPTO_ROUTE_TEST=1 runs main three times as such a route (route_test).
 
 #define STACK_SIZE ((u64)1 << 30)
+#define GUARD ((u64)1 << 16)
+#define RESERVE ((u64)1 << 20)
+enum { TOP = 8, BOTTOM = 4 };
+
+u64 rt_stack_limit; // read by the prologues of the program
+i64 rt_stack_overflows;
+static const char overflow_msg[] = "fatal error: stack overflow (the calls are nested deeper than the stack of 1 GB allows)\n";
+static u8 ovf_buf[(TOP + BOTTOM + 1) * 640];
+static Str ovf_str;
+
+static i64 put(u8 *b, i64 n, i64 cap, const char *s, i64 len) {
+    if (len < 0)
+        for (len = 0; s[len]; len++) {}
+    if (n + len > cap) len = cap - n;
+    if (len > 0) memcpy(b + n, s, len);
+    return n + (len > 0 ? len : 0);
+}
+
+static i64 put_line(u8 *b, i64 n, i64 cap, const u32 *e, const char *strs, bool names) {
+    u8 num[24];
+    i64 k = fmt_int(num + 24, (i64)e[1]);
+    n = put(b, n, cap, "    at ", 7);
+    n = put(b, n, cap, strs + e[2], -1);
+    n = put(b, n, cap, ":", 1);
+    n = put(b, n, cap, (const char *)num + 24 - k, k);
+    if (names) {
+        n = put(b, n, cap, " in ", 4);
+        n = put(b, n, cap, strs + e[3], -1);
+    }
+    return put(b, n, cap, "\n", 1);
+}
+
+// The entry of the table of lines for the return address lr, or 0.
+static const u32 *line_of(u64 lr) {
+    if (!prog.lines || lr < (u64)prog.text || (lr - (u64)prog.text) % 4) return 0;
+    u64 n = *(u64 *)prog.lines, at = (lr - (u64)prog.text) / 4, lo = 0, hi = n;
+    const u32 *es = (const u32 *)(prog.lines + 8);
+    while (lo < hi) {
+        u64 m = (lo + hi) / 2;
+        if (es[4 * m] < at) lo = m + 1;
+        else hi = m;
+    }
+    return lo < n && es[4 * lo] == at ? es + 4 * lo : 0;
+}
+
+// overflow_trace writes into ovf_buf the lines of the calls on the chain of frame records from fp
+// (and first, the return address lr when it is not 0), innermost TOP and outermost BOTTOM, and
+// returns their length. It allocates nothing: it may run in a signal handler.
+static i64 overflow_trace(u64 *fp, u64 lr, u64 *stop, bool names) {
+    if (!prog.lines) return 0;
+    const char *strs = (const char *)(prog.lines + 8) + 16 * *(u64 *)prog.lines;
+    const u32 *last[BOTTOM];
+    i64 n = 0, cap = sizeof ovf_buf, count = 0;
+    for (;;) {
+        const u32 *e = lr ? line_of(lr) : 0;
+        if (e) {
+            if (count < TOP) n = put_line(ovf_buf, n, cap, e, strs, names);
+            last[count % BOTTOM] = e;
+            count++;
+        }
+        if ((u8 *)fp < stack_lo || (u8 *)fp >= stack_hi || ((u64)fp & 15) || (stop && fp >= stop)) break;
+        lr = fp[1];
+        u64 *next = (u64 *)fp[0];
+        fp = next > fp ? next : 0;
+    }
+    i64 from = count - BOTTOM > TOP ? count - BOTTOM : TOP;
+    if (from > TOP) {
+        u8 num[24];
+        i64 k = fmt_int(num + 24, from - TOP);
+        n = put(ovf_buf, n, cap, "    ... ", 8);
+        n = put(ovf_buf, n, cap, (const char *)num + 24 - k, k);
+        n = put(ovf_buf, n, cap, " more calls\n", 12);
+    }
+    for (i64 i = from; i < count; i++) n = put_line(ovf_buf, n, cap, last[i % BOTTOM], strs, names);
+    return n;
+}
+
+_Noreturn static void overflow_exit(u64 *fp, u64 lr) {
+    flushOut();
+    write_all(2, (const u8 *)overflow_msg, sizeof overflow_msg - 1);
+    write_all(2, ovf_buf, overflow_trace(fp, lr, 0, true));
+    if (gc_stats) rt_gc_stats();
+    sys_exit(2);
+}
+
+// Called by a prologue of the program when sp is below rt_stack_limit: on the reserve.
+_Noreturn void rt_stack_overflow(void) {
+    u64 *fp = __builtin_frame_address(0);
+    if (rt_route_frame) {
+        TryFrame *f = rt_route_frame;
+        rt_stack_overflows++;
+        ovf_str.p = ovf_buf, ovf_str.len = overflow_trace(fp, 0, rt_trace_stop, false);
+        rt_route_trace = &ovf_str;
+        rt_fail_status = rt_fail_has = rt_caught_status = rt_caught_has = 0;
+        rt_try_top = f->prev;
+        static Str msg; // not initialized here: the image has no relocations (build.sh)
+        msg.len = 14, msg.p = (const u8 *)"stack overflow";
+        rt_unwind(f, &msg);
+    }
+    overflow_exit(fp, 0);
+}
+
+// The signal handler for SIGSEGV and SIGBUS, on the stack of its own. A fault at the guard (or with
+// sp in it) is a stack overflow; any other fault gets the default action back and happens again.
+__attribute__((used)) static void overflow_signal(i64 sig, u8 *info, u8 *uc) {
+    u64 addr, *r; // r: x0..x30, sp, pc of the interrupted code
+    if (rt_os == 0) {
+        addr = *(u64 *)(info + 16);
+        r = (u64 *)(uc + 184);
+    } else {
+        addr = *(u64 *)(info + 24);
+        r = (u64 *)(*(u8 **)(uc + 48) + 16);
+    }
+    u64 lo = (u64)stack_lo, sp = r[31], pc = r[32];
+    if ((addr >= lo - (16 << 20) && addr < lo + GUARD) || (sp >= lo - (16 << 20) && sp < lo + GUARD)) {
+        // A function stopped in "stp x29, x30, [sp, #-n]!" has no frame record yet: its caller's line is in lr.
+        u32 w = *(u32 *)pc;
+        overflow_exit((u64 *)r[29], (w & 0xFFC07FFF) == 0xA9807BFD ? r[30] : 0);
+    }
+    if (rt_os == 0) {
+        u64 act[4] = {0, 0, 0, 0}; // SIG_DFL
+        sys_linux(134, sig, (i64)act, 0, 8, 0, 0);
+    } else {
+        u64 act[3] = {0, 0, 0};
+        sys_darwin(46, sig, (i64)act, 0, 0, 0, 0);
+    }
+}
+
+// Returns from handlers: rt_sigreturn on Linux; on macOS the kernel calls the trampoline with
+// (handler, style, sig, info, uc, token), and sigreturn(uc, style, token) goes back.
+__asm__(".text\n"
+        "linux_restorer:\n  mov x8, #139\n  svc #0\n  brk #1\n"
+        "darwin_tramp:\n  mov x19, x1\n  mov x20, x4\n  mov x21, x5\n  mov x9, x0\n  mov x0, x2\n  mov x1, x3\n  mov x2, x4\n"
+        "  blr x9\n  mov x0, x20\n  mov x1, x19\n  mov x2, x21\n  mov x16, #184\n  svc #0x80\n  brk #1\n");
+
+static void catch_overflow(void) {
+    u8 *alt = sys_mmap(1 << 16);
+    if (!alt) return;
+    u64 handler, ret; // taken with adr: initialized arrays of addresses would need relocations
+    __asm__("adr %0, overflow_signal" : "=r"(handler));
+    if (rt_os == 0) {
+        u64 ss[3] = {(u64)alt, 0, 1 << 16}; // ss_sp, ss_flags, ss_size
+        sys_linux(132, (i64)ss, 0, 0, 0, 0, 0);
+        // handler, SA_SIGINFO | SA_ONSTACK | SA_RESTORER, restorer, mask: a fault in the handler ends the process
+        __asm__("adr %0, linux_restorer" : "=r"(ret));
+        u64 act[4] = {handler, 4 | 0x08000000 | 0x04000000, ret, 0};
+        sys_linux(134, 11, (i64)act, 0, 8, 0, 0);
+        sys_linux(134, 7, (i64)act, 0, 8, 0, 0);
+    } else {
+        u64 ss[3] = {(u64)alt, 1 << 16, 0}; // ss_sp, ss_size, ss_flags
+        sys_darwin(53, (i64)ss, 0, 0, 0, 0, 0);
+        // handler, trampoline, {mask, SA_SIGINFO | SA_ONSTACK}
+        __asm__("adr %0, darwin_tramp" : "=r"(ret));
+        u64 act[3] = {handler, ret, (u64)(0x40 | 0x1) << 32};
+        sys_darwin(46, 11, (i64)act, 0, 0, 0, 0);
+        sys_darwin(46, 10, (i64)act, 0, 0, 0, 0);
+    }
+}
+
+__attribute__((returns_twice)) Str *rt_try_enter(TryFrame *f);
+static bool route_test;
+
+// ZEPTO_ROUTE_TEST=1: main runs three times as a route of web.c runs, in a frame of rt_route_frame,
+// and what comes back to the frame is written as the server would log it (tests/native/overflow.sh).
+static volatile int route_round;
+
+static void route_test_run(void) {
+    for (route_round = 0; route_round < 3; route_round++) {
+        TryFrame f;
+        rt_route_frame = &f;
+        rt_trace_stop = __builtin_frame_address(0);
+        rt_route_trace = 0;
+        Str *msg = rt_try_enter(&f);
+        if (!msg) {
+            prog.main();
+            rt_try_leave(&f);
+            rt_route_frame = 0;
+            flushOut();
+            write_all(2, (const u8 *)"route: returned\n", 16);
+            continue;
+        }
+        rt_route_frame = 0;
+        flushOut();
+        Str *line = rt_sprintf("route: 500 after %s (overflows %d, try %c)\n", msg, rt_stack_overflows, rt_try_top ? "left" : "none");
+        write_all(2, line->p, line->len);
+        if (rt_route_trace) write_all(2, rt_route_trace->p, rt_route_trace->len);
+    }
+}
+
+static void run(void) {
+    prog.init();
+    if (route_test) route_test_run();
+    else prog.main();
+    exit_(0);
+}
 
 _Noreturn void rt_start(i64 argc, char **argv, char **envp, ProgInfo *info) {
     prog = *info;
     rt_os = info->os;
     rt_argc = argc, rt_argv = argv, rt_envp = envp;
-    for (char **e = envp; e && *e; e++)
+    u64 size = STACK_SIZE;
+    for (char **e = envp; e && *e; e++) {
         if (memcmp(*e, "ZEPTO_GC_STATS=1", 17) == 0) gc_stats = true;
+        if (memcmp(*e, "ZEPTO_ROUTE_TEST=1", 19) == 0) route_test = true;
+        if (memcmp(*e, "ZEPTO_STACK_MB=", 15) == 0) { // for tests: a smaller stack (at least 4 MB)
+            u64 mb = 0;
+            for (const char *c = *e + 15; *c >= '0' && *c <= '9'; c++) mb = mb * 10 + (*c - '0');
+            if (mb >= 4 && mb < 1024) size = mb << 20;
+        }
+    }
     // Deep recursion is common in Zepto programs, so they run on a stack of their own; untouched pages cost nothing.
-    u8 *stack = sys_mmap(STACK_SIZE);
+    u8 *stack = sys_mmap(size);
     if (!stack) {
         write_all(2, (const u8 *)"zepto: cannot allocate the stack\n", 33);
         sys_exit(2);
     }
-    // a guard below the stack: an endless recursion stops at it (SIGSEGV) instead of writing into other memory
-    sys_call(226, 74, (i64)stack, 1 << 16, 0, 0, 0, 0); // mprotect(PROT_NONE)
-    stack_lo = stack, stack_hi = stack + STACK_SIZE;
-    rt_gc_init(prog.globals, prog.globals_end, prog.rtdata, prog.rtdata_end, stack + STACK_SIZE);
-    rt_call_on(stack + STACK_SIZE, run);
+    sys_call(226, 74, (i64)stack, GUARD, 0, 0, 0, 0); // the guard: mprotect(PROT_NONE)
+    stack_lo = stack, stack_hi = stack + size;
+    rt_stack_limit = (u64)stack + GUARD + RESERVE;
+    catch_overflow();
+    rt_gc_init(prog.globals, prog.globals_end, prog.rtdata, prog.rtdata_end, stack + size);
+    rt_call_on(stack + size, run);
     __builtin_unreachable();
 }

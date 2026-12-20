@@ -819,6 +819,7 @@ def main():
                 count[kind] += len(ids)
                 if kind == "unsupported": why[detail] += len(ids)
                 if kind == "different": failed.append((ids, detail))
+                if kind == "known": print("KNOWN %s: programs %s of seed %s" % (detail or "difference", ids, seed), flush=True)
             if (done + 1) % 100 == 0:
                 print("... %d programs so far: same %d, different %d, known %d" % ((done + 1) * k, count["same"], count["different"], count["known"]), flush=True)
     os.rmdir(tmp)
@@ -831,7 +832,7 @@ def main():
     if why: print("unsupported because:", ", ".join("%s (%d)" % kv for kv in why.most_common(8)))
     print("random programs %d (seed %s, %d per file): same %d, different %d, unsupported %d, refused %d, reference broken %d" % (
         n, seed, k, count["same"], count["different"], count["unsupported"], count["refused"], count["reference broken"]))
-    if count["known"]: print("known: fused multiply-add in the reference: %d" % count["known"])
+    if count["known"]: print("known differences (see KNOWN in diff.py): %d" % count["known"])
     print("RANDOM OK" if not failed and count["same"] > 0 else "RANDOM FAILED")
     sys.exit(1 if failed or count["same"] == 0 else 0)
 

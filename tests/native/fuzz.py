@@ -152,9 +152,18 @@ def misc_cases(r, n):
 
 # --- running ---
 
+def find_dx():
+    """bin/dx of the night's folder: $ZEPTO_DX, else the nearest bin/dx above this clone, wherever it lies."""
+    if os.environ.get("ZEPTO_DX"): return os.environ["ZEPTO_DX"]
+    d = here
+    while True:
+        if os.path.isfile(os.path.join(d, "bin", "dx")) and not os.path.isfile(os.path.join(d, "go.mod")): return os.path.join(d, "bin", "dx")
+        if os.path.dirname(d) == d: sys.exit("FUZZ FAILED: no bin/dx above %s; set ZEPTO_DX" % here)
+        d = os.path.dirname(d)
+
 def build(cmd, out, env=()):
     if sys.platform == "darwin":  # build in the container, for macOS
-        cmd = [os.path.join(here, "..", "..", "..", "..", "bin", "dx"), "env"] + list(env) + cmd
+        cmd = [find_dx(), "env"] + list(env) + cmd
     p = subprocess.run(cmd + ["-o", out], capture_output=True, text=True, cwd=os.path.dirname(out))
     if p.returncode != 0: sys.exit("FUZZ FAILED: %s\n%s" % (" ".join(cmd), p.stderr))
 

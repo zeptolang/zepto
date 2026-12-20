@@ -10,7 +10,14 @@ The last line is MACOS DIFF OK or MACOS DIFF FAILED."""
 import os, re, shlex, shutil, subprocess, sys, tempfile
 
 here = os.path.dirname(os.path.abspath(__file__))
-dx = os.path.join(here, "..", "..", "..", "..", "bin", "dx")
+def find_dx():
+    """bin/dx of the night's folder: $ZEPTO_DX, else the nearest bin/dx above this clone, wherever it lies."""
+    if os.environ.get("ZEPTO_DX"): return os.environ["ZEPTO_DX"]
+    d = here
+    while os.path.dirname(d) != d:
+        if os.path.isfile(os.path.join(d, "bin", "dx")) and not os.path.isfile(os.path.join(d, "go.mod")): return os.path.join(d, "bin", "dx")
+        d = os.path.dirname(d)
+    sys.exit("no bin/dx above %s; set ZEPTO_DX" % here)
 
 def run(exe, data):
     cwd = tempfile.mkdtemp()
@@ -40,7 +47,7 @@ def main():
             else: src = "p.zepto"; shutil.copy(prog, os.path.join(t, src))
             build = ("cd %s && ZEPTO_TARGET=darwin/arm64 %s build --native " + src + " -o nat; echo native $?; "
                      "GOOS=darwin GOARCH=arm64 %s build " + src + " -o ref >/dev/null 2>&1; echo ref $?") % (shlex.quote(t), shlex.quote(zepto), shlex.quote(ref))
-            out = subprocess.run([dx, "sh", "-c", build], capture_output=True, text=True, cwd=t).stdout
+            out = subprocess.run([find_dx(), "sh", "-c", build], capture_output=True, text=True, cwd=t).stdout
             codes = dict(l.split() for l in out.splitlines() if l.startswith(("native ", "ref ")))
             if codes.get("native") in ("1", "4"):
                 refused += 1

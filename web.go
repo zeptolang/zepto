@@ -914,7 +914,7 @@ func (g *gen) tableDecl(s *StructDecl) {
 			g.emit("c.F_%s = %s(r.F_%s)", f.Name, cl, f.Name)
 		}
 	}
-	g.emit("return c }, write: %s, read: %s, together: [][]int{%s}}", g.toJSON(s.t), g.fromJSON(s.t), g.together(s))
+	g.emit("return c }, write: %s, read: %s, together: [][]int{%s}, refs: []ref{%s}}", g.toJSON(s.t), g.fromJSON(s.t), g.together(s), refCols(s))
 	if slices.ContainsFunc(s.Fields, func(f *Param) bool { return f.TE != nil && g.hasRule(f.TE) }) {
 		g.emit("func init() { T_%s.rules = func(r *%s) (bad string) {", s.Name, row)
 		for _, f := range s.Fields {
@@ -925,6 +925,21 @@ func (g *gen) tableDecl(s *StructDecl) {
 		g.emit("return bad } }")
 	}
 	g.emit("func init() { tables = append(tables, T_%s) }", s.Name)
+}
+
+// refCols lists the columns that refer to other tables, as numbers of columns like together.
+func refCols(s *StructDecl) string {
+	var rs []string
+	n := 0
+	for _, f := range s.Fields {
+		if f.Ref != "" {
+			rs = append(rs, fmt.Sprintf("{col: %d, to: %q, opt: %v, cascade: %v}", n, f.Ref, prune(f.t).K == kOpt, f.Cascade))
+		}
+		if indexable(f.t) {
+			n++
+		}
+	}
+	return strings.Join(rs, ", ")
 }
 
 // together returns unique(a, b) as numbers of columns, in the order in which tableDecl lists them.
@@ -948,9 +963,20 @@ func (g *gen) together(s *StructDecl) string {
 	return strings.Join(sets, ", ")
 }
 
-// uniques checks unique(a, b) in the tables.
+// uniques checks unique(a, b) and the references in the tables.
 func (c *checker) uniques() {
 	for _, s := range c.prog.Structs {
+		for _, f := range s.Fields {
+			if f.Ref != "" && !slices.ContainsFunc(c.prog.Structs, func(o *StructDecl) bool { return o.Table && o.Name == f.Ref }) {
+				var names []string
+				for _, o := range c.prog.Structs {
+					if o.Table {
+						names = append(names, o.Name)
+					}
+				}
+				c.err(f.RefPos, "the tables are: "+strings.Join(names, ", "), "there is no table `%s`", f.Ref)
+			}
+		}
 		for _, u := range s.Uniques {
 			if !s.Table {
 				c.err(u.Pos, "only the rows of a `table` are compared with each other", "`unique(...)` in a struct has no effect")

@@ -1054,6 +1054,9 @@ func (c *checker) typ(te TypeExpr) *Type {
 		if te.Name == "void" || te.Name == "None" {
 			return tyVoid
 		}
+		if t, ok := strings.CutSuffix(te.Name, ".id"); ok {
+			return c.err(te.pos, "write `int` here", "`%s` is a type only for a column of a table, which then refers to a row of `%s`", te.Name, t)
+		}
 		if strings.Contains(te.Name, ".") {
 			return c.goTypeName(te.pos, te.Name)
 		}

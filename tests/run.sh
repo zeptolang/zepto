@@ -45,7 +45,7 @@ tested testing/shop; same testing/shop.out
 tested testing/shop "every test"; same testing/shop.some.out
 tested testing/shop "no such test"; same testing/shop.none.out
 ZEPTO_RUNTIME_TESTS=1 ZEPTO_TEST_SECONDS=1 tested testing/slow; same testing/slow.out
-for t in alias text page same fetch forms answers params rules; do tested testing/$t; same testing/$t.out; done
+for t in alias text page same fetch forms answers params rules refs; do tested testing/$t; same testing/$t.out; done
 "$zepto" emit testing/shop | grep -q "zeptoTests\|func test_\|fails: " && { echo "FAIL tests are in the built program"; bad=1; }
 "$zepto" test ../examples/polls > "$tmp/got" 2>&1 || { echo "FAIL the tests of examples/polls"; cat "$tmp/got"; bad=1; }
 python3 spec_example.py "$zepto" > "$tmp/got" 2>&1 || { echo "FAIL spec_example.py"; cat "$tmp/got"; bad=1; }
@@ -93,7 +93,8 @@ python3 web/test_hooks.py "$zepto" > "$tmp/hooks" 2>&1 || { echo "FAIL web/test_
 python3 web/test_html.py "$zepto" > "$tmp/html" 2>&1 || { echo "FAIL web/test_html.py"; tail -20 "$tmp/html"; bad=1; }
 sh web/found/run.sh "$zepto" 07 10 12 > "$tmp/found" 2>&1 || { echo "FAIL a fixed finding is back"; cat "$tmp/found"; bad=1; }
 python3 web/test_params.py "$zepto" > "$tmp/params" 2>&1 || { echo "FAIL web/test_params.py"; tail -20 "$tmp/params"; bad=1; }
-mark "forms, html, hooks, parameters"
+python3 web/test_refs.py "$zepto" > "$tmp/refs" 2>&1 || { echo "FAIL web/test_refs.py"; tail -20 "$tmp/refs"; bad=1; }
+mark "forms, html, hooks, parameters, references"
 
 fi
 [ $bad = 0 ] && echo "all tests pass"

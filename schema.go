@@ -92,6 +92,31 @@ func (p *parser) was(q *Param, col, late bool) {
 	}
 }
 
+// ref reads what a column says about the table it refers to: `poll_id: Poll.id`, and `cascade` after it. The
+// column is an int, so stored data does not change when a program starts to say this.
+func (p *parser) ref(q *Param) {
+	te := &q.TE
+	if g, ok := q.TE.(*GenType); ok && g.Kind == "opt" {
+		te = &g.Args[0]
+	}
+	if n, ok := (*te).(*NameType); ok {
+		if table, ok := strings.CutSuffix(n.Name, ".id"); ok {
+			q.Ref, q.RefPos = table, n.pos
+			*te = &NameType{n.sp, "int"}
+		}
+	}
+	if w := p.peek(); w.Kind == tIdent && w.Text == "cascade" {
+		p.next()
+		if q.Ref == "" {
+			failAt(w.Pos, "write `"+q.Name+": Poll.id cascade`: the row is then deleted together with its Poll", "`cascade` needs a column that refers to a table")
+		}
+		q.Cascade = true
+		if u := p.peek(); u.Kind == tIdent && u.Text == "unique" {
+			failAt(u.Pos, "the order is `"+q.Name+": "+q.Ref+".id unique cascade`", "`unique` goes before `cascade`")
+		}
+	}
+}
+
 // atDrop tells `drop Name` from a call or an assignment of something with that name. It looks at the
 // very next token, not past a line end: `drop` alone on a line is not a declaration.
 func (p *parser) atDrop() bool {

@@ -514,6 +514,9 @@ func (p *parser) param(t *Token, typed bool) *Param {
 			p.next()
 			q.Unique = true
 		}
+		if col {
+			p.ref(q)
+		}
 		p.was(q, col, false)
 	} else if typed {
 		failAt(t.Pos, "write `"+t.Text+": type`", "`%s` needs a type", t.Text)

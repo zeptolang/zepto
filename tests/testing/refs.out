@@ -1,0 +1,19 @@
+ok    main.zepto:30  references
+    > owner_id: there is no User 9
+    > owner_id: there is no User 0
+    > poll_id: there is no Poll 5
+    > 1 1 2
+    > User 2 cannot be deleted: Vote 1 refers to it
+    > [1, 2] [1, 2] [(1, 1), (2, 2)] [(1, 1, 2), (2, none, 1), (3, none, 2), (4, none, none)]
+    > NOT REFUSED
+    > [2] [] [] [(4, none, none)]
+    > [] [] [] [(4, none, none)]
+ok    main.zepto:54  held by a row deeper down
+    > User 1 cannot be deleted: Vote 2 refers to it
+    > [1, 2] [1, 2] [(1, 1), (2, 2)] []
+    > [2] [2] [] []
+ok    main.zepto:74  over http
+    > 409 {"error": "User 1 cannot be deleted: Vote 1 refers to it"}
+    > 204 [1] [] [] [] 204 [] [] [] []
+3 tests, 0 failed
+exit 0

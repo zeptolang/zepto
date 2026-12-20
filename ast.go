@@ -226,18 +226,21 @@ type Pattern struct {
 }
 
 type Param struct {
-	Unique bool   // table columns only
-	Was    string // table columns only: the name the column had in stored data
-	WasPos Pos
-	call   string // route parameters: the function that computes the value
-	callFn *FnDecl
-	args   []*routeArg // and what fills its parameters
-	Name   string
-	Pos    Pos
-	TE     TypeExpr // nil if inferred
-	Def    Expr
-	sym    *Sym
-	t      *Type
+	Unique  bool   // table columns only
+	Ref     string // table columns only: the table whose rows the column names, in `poll_id: Poll.id`
+	Cascade bool   // and the row goes when that one is deleted
+	RefPos  Pos
+	Was     string // table columns only: the name the column had in stored data
+	WasPos  Pos
+	call    string // route parameters: the function that computes the value
+	callFn  *FnDecl
+	args    []*routeArg // and what fills its parameters
+	Name    string
+	Pos     Pos
+	TE      TypeExpr // nil if inferred
+	Def     Expr
+	sym     *Sym
+	t       *Type
 }
 
 // LetPat is a name or a tuple of patterns on the left of let and for.

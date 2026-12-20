@@ -1,0 +1,83 @@
+table User { name: str unique }
+
+table Poll { owner_id: User.id cascade, title: str }
+
+table Vote {
+    poll_id: Poll.id cascade
+    user_id: User.id
+    unique(poll_id, user_id)
+}
+
+table Comment {
+    poll_id: Poll.id? cascade
+    parent_id: Comment.id? cascade
+    text: str = ""
+}
+
+fn refused(f: fn()) {
+    try {
+        f()
+        print("NOT REFUSED")
+    } catch e {
+        print(e)
+    }
+}
+
+fn state() -> str {
+    return f"{[u.id for u in User]} {[p.id for p in Poll]} {[(v.id, v.poll_id) for v in Vote]} {[(c.id, c.poll_id, c.parent_id) for c in Comment]}"
+}
+
+test "references" {
+    let ann = User.add(name="ann")
+    let bob = User.add(name="bob")
+    refused(() => { Poll.add(owner_id=9, title="x") })
+    let p = Poll.add(owner_id=ann.id, title="tea")
+    let q = Poll.add(owner_id=ann.id, title="cake")
+    refused(() => { p.owner_id = 0 })
+    let v = Vote.add(poll_id=p.id, user_id=bob.id)
+    Vote.add(poll_id=q.id, user_id=ann.id)
+    refused(() => { v.poll_id = 5 })
+    print(p.owner_id, v.poll_id, v.poll_id + 1)
+    refused(() => { bob.delete() })
+    let a = Comment.add(poll_id=p.id)
+    let b = Comment.add(parent_id=a.id)
+    a.parent_id = b.id  # a circle
+    Comment.add(poll_id=none, parent_id=b.id)
+    Comment.add()
+    print(state())
+    refused(() => { ann.delete() })  # a vote of ann under q goes with q, so nothing holds her
+    print(state())
+    bob.delete()
+    print(state())
+}
+
+test "held by a row deeper down" {
+    let ann = User.add(name="ann")
+    let bob = User.add(name="bob")
+    let p = Poll.add(owner_id=ann.id, title="tea")
+    Vote.add(poll_id=p.id, user_id=ann.id)
+    let q = Poll.add(owner_id=bob.id, title="cake")
+    Vote.add(poll_id=q.id, user_id=ann.id)
+    refused(() => { ann.delete() })
+    print(state())
+    for x in Vote.all(user_id=ann.id) {
+        x.delete()
+    }
+    ann.delete()
+    print(state())
+}
+
+route DELETE "/users/{id}" (id: int) {
+    (User.get(id) ?? fail(404, "no such user")).delete()
+}
+
+test "over http" {
+    let ann = User.add(name="ann")
+    let p = Poll.add(owner_id=User.add(name="bob").id, title="tea")
+    let v = Vote.add(poll_id=p.id, user_id=ann.id)
+    let r = call("DELETE", f"/users/{ann.id}")
+    print(r.status, r.body)
+    print(call("DELETE", "/users/2").status, state(), call("DELETE", "/users/1").status, state())
+}
+
+fn main() {}

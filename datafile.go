@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 )
 
 // `zepto backup DATA DEST` and `zepto repair DATA` work on the data file of a service, tables.jsonl,
@@ -145,6 +146,19 @@ func backup(data, dest string) int {
 	from, to := filepath.Join(data, "tables.jsonl"), filepath.Join(dest, "tables.jsonl")
 	if a, _ := filepath.Abs(data); a == func() string { b, _ := filepath.Abs(dest); return b }() {
 		return dataFail("the copy needs a folder of its own, not %s", data)
+	}
+	// Never over data: with the two folders swapped, a copy would put an old state over a running service.
+	if _, err := os.Stat(to); err == nil {
+		fmt.Fprintf(os.Stderr, "zepto: %s already holds data; nothing was copied\n    a copy goes into a new or empty folder: zepto backup %s NEW_FOLDER\n", to, data)
+		return 2
+	}
+	if d, err := os.Open(dest); err == nil {
+		busy := syscall.Flock(int(d.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil
+		d.Close() // the lock, if taken, ends here
+		if busy {
+			fmt.Fprintf(os.Stderr, "zepto: a service is running on %s; nothing was copied\n    a copy goes into a folder of its own\n", dest)
+			return 2
+		}
 	}
 	if err := os.MkdirAll(dest, 0o700); err != nil {
 		return dataFail("%v", err)

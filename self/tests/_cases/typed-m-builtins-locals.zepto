@@ -59,6 +59,8 @@ fn run() {
     print(round(f, 1))
     print(round(i))
     print(round(i, 2))
+    print(round(i, -1))
+    print(round(g, -2))
     print(int(s))
     print(int(f))
     print(int(s, 16))
@@ -67,6 +69,7 @@ fn run() {
     print(int(g))
     print(float(i))
     print(float(s))
+    print(float(f))
     print(float(g))
     print(big(i))
     print(big(s))
@@ -276,183 +279,183 @@ fn run() {
     heappush(xs.copy(), i)
     heapify(xs.copy())
     [(x: int) => x].copy().append((y: int) => y + i)
-    let e249 = [i]
-    e249.append(i)
-    e249.insert(0, i)
-    print(e249.index(i), e249.count(i))
-    e249.remove(i)
-    e249.extend([i])
-    print(e249.pop(), e249.copy())
-    let e250 = {"k": i}
-    print(e250.get("k", i), e250.setdefault("j", i), e250.pop("k", i))
-    let e251 = {i: 1}
-    print(e251.get(i), e251.get(i, 2), i in e251, e251.keys())
-    let e251s = {i}
-    e251s.add(i)
-    print(i in e251s, sorted(e251s))
+    let e252 = [i]
+    e252.append(i)
+    e252.insert(0, i)
+    print(e252.index(i), e252.count(i))
+    e252.remove(i)
+    e252.extend([i])
+    print(e252.pop(), e252.copy())
+    let e253 = {"k": i}
+    print(e253.get("k", i), e253.setdefault("j", i), e253.pop("k", i))
+    let e254 = {i: 1}
+    print(e254.get(i), e254.get(i, 2), i in e254, e254.keys())
+    let e254s = {i}
+    e254s.add(i)
+    print(i in e254s, sorted(e254s))
     print(min(i, i), max([i, i]), sorted([i]), str(i), i == i, [i] + [i])
-    let e254 = [f]
-    e254.append(f)
-    e254.insert(0, f)
-    print(e254.index(f), e254.count(f))
-    e254.remove(f)
-    e254.extend([f])
-    print(e254.pop(), e254.copy())
-    let e255 = {"k": f}
-    print(e255.get("k", f), e255.setdefault("j", f), e255.pop("k", f))
-    let e256 = {f: 1}
-    print(e256.get(f), e256.get(f, 2), f in e256, e256.keys())
-    let e256s = {f}
-    e256s.add(f)
-    print(f in e256s, sorted(e256s))
+    let e257 = [f]
+    e257.append(f)
+    e257.insert(0, f)
+    print(e257.index(f), e257.count(f))
+    e257.remove(f)
+    e257.extend([f])
+    print(e257.pop(), e257.copy())
+    let e258 = {"k": f}
+    print(e258.get("k", f), e258.setdefault("j", f), e258.pop("k", f))
+    let e259 = {f: 1}
+    print(e259.get(f), e259.get(f, 2), f in e259, e259.keys())
+    let e259s = {f}
+    e259s.add(f)
+    print(f in e259s, sorted(e259s))
     print(min(f, f), max([f, f]), sorted([f]), str(f), f == f, [f] + [f])
-    let e259 = [g]
-    e259.append(g)
-    e259.insert(0, g)
-    print(e259.index(g), e259.count(g))
-    e259.remove(g)
-    e259.extend([g])
-    print(e259.pop(), e259.copy())
-    let e260 = {"k": g}
-    print(e260.get("k", g), e260.setdefault("j", g), e260.pop("k", g))
+    let e262 = [g]
+    e262.append(g)
+    e262.insert(0, g)
+    print(e262.index(g), e262.count(g))
+    e262.remove(g)
+    e262.extend([g])
+    print(e262.pop(), e262.copy())
+    let e263 = {"k": g}
+    print(e263.get("k", g), e263.setdefault("j", g), e263.pop("k", g))
     print(min(g, g), max([g, g]), sorted([g]), str(g), g == g, [g] + [g])
-    let e264 = [b]
-    e264.append(b)
-    e264.insert(0, b)
-    print(e264.index(b), e264.count(b))
-    e264.remove(b)
-    e264.extend([b])
-    print(e264.pop(), e264.copy())
-    let e265 = {"k": b}
-    print(e265.get("k", b), e265.setdefault("j", b), e265.pop("k", b))
-    let e266 = {b: 1}
-    print(e266.get(b), e266.get(b, 2), b in e266, e266.keys())
-    let e266s = {b}
-    e266s.add(b)
-    print(b in e266s, sorted(e266s))
+    let e267 = [b]
+    e267.append(b)
+    e267.insert(0, b)
+    print(e267.index(b), e267.count(b))
+    e267.remove(b)
+    e267.extend([b])
+    print(e267.pop(), e267.copy())
+    let e268 = {"k": b}
+    print(e268.get("k", b), e268.setdefault("j", b), e268.pop("k", b))
+    let e269 = {b: 1}
+    print(e269.get(b), e269.get(b, 2), b in e269, e269.keys())
+    let e269s = {b}
+    e269s.add(b)
+    print(b in e269s, sorted(e269s))
     print(min(b, b), max([b, b]), sorted([b]), str(b), b == b, [b] + [b])
-    let e269 = [s]
-    e269.append(s)
-    e269.insert(0, s)
-    print(e269.index(s), e269.count(s))
-    e269.remove(s)
-    e269.extend([s])
-    print(e269.pop(), e269.copy())
-    let e270 = {"k": s}
-    print(e270.get("k", s), e270.setdefault("j", s), e270.pop("k", s))
-    let e271 = {s: 1}
-    print(e271.get(s), e271.get(s, 2), s in e271, e271.keys())
-    let e271s = {s}
-    e271s.add(s)
-    print(s in e271s, sorted(e271s))
+    let e272 = [s]
+    e272.append(s)
+    e272.insert(0, s)
+    print(e272.index(s), e272.count(s))
+    e272.remove(s)
+    e272.extend([s])
+    print(e272.pop(), e272.copy())
+    let e273 = {"k": s}
+    print(e273.get("k", s), e273.setdefault("j", s), e273.pop("k", s))
+    let e274 = {s: 1}
+    print(e274.get(s), e274.get(s, 2), s in e274, e274.keys())
+    let e274s = {s}
+    e274s.add(s)
+    print(s in e274s, sorted(e274s))
     print(min(s, s), max([s, s]), sorted([s]), str(s), s == s, [s] + [s])
-    let e274 = [o]
-    e274.append(o)
-    e274.insert(0, o)
-    print(e274.index(o), e274.count(o))
-    e274.remove(o)
-    e274.extend([o])
-    print(e274.pop(), e274.copy())
-    let e275 = {"k": o}
-    print(e275.get("k", o), e275.setdefault("j", o), e275.pop("k", o))
-    let e279 = [fo]
-    e279.append(fo)
-    e279.insert(0, fo)
-    print(e279.index(fo), e279.count(fo))
-    e279.remove(fo)
-    e279.extend([fo])
-    print(e279.pop(), e279.copy())
-    let e280 = {"k": fo}
-    print(e280.get("k", fo), e280.setdefault("j", fo), e280.pop("k", fo))
-    let e284 = [so]
-    e284.append(so)
-    e284.insert(0, so)
-    print(e284.index(so), e284.count(so))
-    e284.remove(so)
-    e284.extend([so])
-    print(e284.pop(), e284.copy())
-    let e285 = {"k": so}
-    print(e285.get("k", so), e285.setdefault("j", so), e285.pop("k", so))
-    let e289 = [xs]
-    e289.append(xs)
-    e289.insert(0, xs)
-    print(e289.index(xs), e289.count(xs))
-    e289.remove(xs)
-    e289.extend([xs])
-    print(e289.pop(), e289.copy())
-    let e290 = {"k": xs}
-    print(e290.get("k", xs), e290.setdefault("j", xs), e290.pop("k", xs))
+    let e277 = [o]
+    e277.append(o)
+    e277.insert(0, o)
+    print(e277.index(o), e277.count(o))
+    e277.remove(o)
+    e277.extend([o])
+    print(e277.pop(), e277.copy())
+    let e278 = {"k": o}
+    print(e278.get("k", o), e278.setdefault("j", o), e278.pop("k", o))
+    let e282 = [fo]
+    e282.append(fo)
+    e282.insert(0, fo)
+    print(e282.index(fo), e282.count(fo))
+    e282.remove(fo)
+    e282.extend([fo])
+    print(e282.pop(), e282.copy())
+    let e283 = {"k": fo}
+    print(e283.get("k", fo), e283.setdefault("j", fo), e283.pop("k", fo))
+    let e287 = [so]
+    e287.append(so)
+    e287.insert(0, so)
+    print(e287.index(so), e287.count(so))
+    e287.remove(so)
+    e287.extend([so])
+    print(e287.pop(), e287.copy())
+    let e288 = {"k": so}
+    print(e288.get("k", so), e288.setdefault("j", so), e288.pop("k", so))
+    let e292 = [xs]
+    e292.append(xs)
+    e292.insert(0, xs)
+    print(e292.index(xs), e292.count(xs))
+    e292.remove(xs)
+    e292.extend([xs])
+    print(e292.pop(), e292.copy())
+    let e293 = {"k": xs}
+    print(e293.get("k", xs), e293.setdefault("j", xs), e293.pop("k", xs))
     print(min(xs, xs), max([xs, xs]), sorted([xs]), str(xs), xs == xs, [xs] + [xs])
-    let e294 = [fl]
-    e294.append(fl)
-    e294.insert(0, fl)
-    print(e294.index(fl), e294.count(fl))
-    e294.remove(fl)
-    e294.extend([fl])
-    print(e294.pop(), e294.copy())
-    let e295 = {"k": fl}
-    print(e295.get("k", fl), e295.setdefault("j", fl), e295.pop("k", fl))
+    let e297 = [fl]
+    e297.append(fl)
+    e297.insert(0, fl)
+    print(e297.index(fl), e297.count(fl))
+    e297.remove(fl)
+    e297.extend([fl])
+    print(e297.pop(), e297.copy())
+    let e298 = {"k": fl}
+    print(e298.get("k", fl), e298.setdefault("j", fl), e298.pop("k", fl))
     print(min(fl, fl), max([fl, fl]), sorted([fl]), str(fl), fl == fl, [fl] + [fl])
-    let e299 = [st]
-    e299.append(st)
-    e299.insert(0, st)
-    print(e299.index(st), e299.count(st))
-    e299.remove(st)
-    e299.extend([st])
-    print(e299.pop(), e299.copy())
-    let e300 = {"k": st}
-    print(e300.get("k", st), e300.setdefault("j", st), e300.pop("k", st))
-    let e304 = [m]
-    e304.append(m)
-    e304.insert(0, m)
-    print(e304.index(m), e304.count(m))
-    e304.remove(m)
-    e304.extend([m])
-    print(e304.pop(), e304.copy())
-    let e305 = {"k": m}
-    print(e305.get("k", m), e305.setdefault("j", m), e305.pop("k", m))
-    let e309 = [tu]
-    e309.append(tu)
-    e309.insert(0, tu)
-    print(e309.index(tu), e309.count(tu))
-    e309.remove(tu)
-    e309.extend([tu])
-    print(e309.pop(), e309.copy())
-    let e310 = {"k": tu}
-    print(e310.get("k", tu), e310.setdefault("j", tu), e310.pop("k", tu))
-    let e311 = {tu: 1}
-    print(e311.get(tu), e311.get(tu, 2), tu in e311, e311.keys())
-    let e311s = {tu}
-    e311s.add(tu)
-    print(tu in e311s, sorted(e311s))
+    let e302 = [st]
+    e302.append(st)
+    e302.insert(0, st)
+    print(e302.index(st), e302.count(st))
+    e302.remove(st)
+    e302.extend([st])
+    print(e302.pop(), e302.copy())
+    let e303 = {"k": st}
+    print(e303.get("k", st), e303.setdefault("j", st), e303.pop("k", st))
+    let e307 = [m]
+    e307.append(m)
+    e307.insert(0, m)
+    print(e307.index(m), e307.count(m))
+    e307.remove(m)
+    e307.extend([m])
+    print(e307.pop(), e307.copy())
+    let e308 = {"k": m}
+    print(e308.get("k", m), e308.setdefault("j", m), e308.pop("k", m))
+    let e312 = [tu]
+    e312.append(tu)
+    e312.insert(0, tu)
+    print(e312.index(tu), e312.count(tu))
+    e312.remove(tu)
+    e312.extend([tu])
+    print(e312.pop(), e312.copy())
+    let e313 = {"k": tu}
+    print(e313.get("k", tu), e313.setdefault("j", tu), e313.pop("k", tu))
+    let e314 = {tu: 1}
+    print(e314.get(tu), e314.get(tu, 2), tu in e314, e314.keys())
+    let e314s = {tu}
+    e314s.add(tu)
+    print(tu in e314s, sorted(e314s))
     print(min(tu, tu), max([tu, tu]), sorted([tu]), str(tu), tu == tu, [tu] + [tu])
-    let e314 = [pt]
-    e314.append(pt)
-    e314.insert(0, pt)
-    print(e314.index(pt), e314.count(pt))
-    e314.remove(pt)
-    e314.extend([pt])
-    print(e314.pop(), e314.copy())
-    let e315 = {"k": pt}
-    print(e315.get("k", pt), e315.setdefault("j", pt), e315.pop("k", pt))
-    let e319 = [sh]
-    e319.append(sh)
-    e319.insert(0, sh)
-    print(e319.index(sh), e319.count(sh))
-    e319.remove(sh)
-    e319.extend([sh])
-    print(e319.pop(), e319.copy())
-    let e320 = {"k": sh}
-    print(e320.get("k", sh), e320.setdefault("j", sh), e320.pop("k", sh))
-    let e324 = [h]
-    e324.append(h)
-    e324.insert(0, h)
-    print(e324.index(h), e324.count(h))
-    e324.remove(h)
-    e324.extend([h])
-    print(e324.pop(), e324.copy())
-    let e325 = {"k": h}
-    print(e325.get("k", h), e325.setdefault("j", h), e325.pop("k", h))
+    let e317 = [pt]
+    e317.append(pt)
+    e317.insert(0, pt)
+    print(e317.index(pt), e317.count(pt))
+    e317.remove(pt)
+    e317.extend([pt])
+    print(e317.pop(), e317.copy())
+    let e318 = {"k": pt}
+    print(e318.get("k", pt), e318.setdefault("j", pt), e318.pop("k", pt))
+    let e322 = [sh]
+    e322.append(sh)
+    e322.insert(0, sh)
+    print(e322.index(sh), e322.count(sh))
+    e322.remove(sh)
+    e322.extend([sh])
+    print(e322.pop(), e322.copy())
+    let e323 = {"k": sh}
+    print(e323.get("k", sh), e323.setdefault("j", sh), e323.pop("k", sh))
+    let e327 = [h]
+    e327.append(h)
+    e327.insert(0, h)
+    print(e327.index(h), e327.count(h))
+    e327.remove(h)
+    e327.extend([h])
+    print(e327.pop(), e327.copy())
+    let e328 = {"k": h}
+    print(e328.get("k", h), e328.setdefault("j", h), e328.pop("k", h))
     match o {
         none => print(0)
         w => print(w + 1)
@@ -473,64 +476,64 @@ fn run() {
         B(1 | 2) => print(1)
         _ => print(2)
     }
-    let os334 = some_sh()
-    match os334 {
+    let os337 = some_sh()
+    match os337 {
         none => print(0)
         A => print(1)
         B(w) => print(w)
     }
-    let w335 = match s {
+    let w338 = match s {
         "ab" | "cd" => 1
         _ => 2
     }
-    print(w335)
+    print(w338)
     print(pt.copy().x, Pt.origin().x, pt.moved(i).x)
-    let c337 = xs.copy()
-    c337.append(i)
-    let c338 = xs.copy()
-    c338.extend(xs)
-    let c339 = xs.copy()
-    c339.insert(0, i)
     let c340 = xs.copy()
-    c340.pop()
+    c340.append(i)
     let c341 = xs.copy()
-    c341.pop(0)
+    c341.extend(xs)
     let c342 = xs.copy()
-    c342.remove(1)
+    c342.insert(0, i)
     let c343 = xs.copy()
-    c343.sort()
+    c343.pop()
     let c344 = xs.copy()
-    c344.sort(key=x => -x)
+    c344.pop(0)
     let c345 = xs.copy()
-    c345.sort(reverse=true)
+    c345.remove(1)
     let c346 = xs.copy()
-    c346.reverse()
+    c346.sort()
     let c347 = xs.copy()
-    c347.clear()
-    let c348 = m.copy()
-    c348.pop("a")
-    let c349 = m.copy()
-    c349.pop("a", 0)
-    let c350 = m.copy()
-    c350.setdefault("b", i)
+    c347.sort(key=x => -x)
+    let c348 = xs.copy()
+    c348.sort(reverse=true)
+    let c349 = xs.copy()
+    c349.reverse()
+    let c350 = xs.copy()
+    c350.clear()
     let c351 = m.copy()
-    c351.update(m)
+    c351.pop("a")
     let c352 = m.copy()
-    c352.clear()
-    let c353 = st.copy()
-    c353.add(i)
-    let c354 = st.copy()
-    c354.remove(1)
-    let c355 = st.copy()
-    c355.discard(1)
+    c352.pop("a", 0)
+    let c353 = m.copy()
+    c353.setdefault("b", i)
+    let c354 = m.copy()
+    c354.update(m)
+    let c355 = m.copy()
+    c355.clear()
     let c356 = st.copy()
-    c356.pop()
+    c356.add(i)
     let c357 = st.copy()
-    c357.update(xs)
+    c357.remove(1)
     let c358 = st.copy()
-    c358.update(st)
+    c358.discard(1)
     let c359 = st.copy()
-    c359.clear()
+    c359.pop()
+    let c360 = st.copy()
+    c360.update(xs)
+    let c361 = st.copy()
+    c361.update(st)
+    let c362 = st.copy()
+    c362.clear()
     print(s, i, sep=", ", end="\n")
     eprint(f)
     print(end="")

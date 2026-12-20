@@ -128,6 +128,257 @@ fn give10_8() -> [int?] {
 struct Hold10_8 { x: [int?] }
 fn dflt10_8(x: [int?] = [1, 2]) {}
 struct Def10_8 { x: [int?] = [1, 2] }
+fn nv0_0() {
+    let x: float = fail("no")
+}
+fn nv0_1() -> float {
+    return fail("no")
+}
+fn nv0_2() {
+    let x: [float] = [fail("no")]
+}
+fn nv0_3() {
+    let x: {str: float} = {"a": exit(1)}
+}
+fn nv0_4() {
+    let x: (float, int) = (fail("no"), 1)
+}
+fn nv1_0() {
+    let x: big = fail("no")
+}
+fn nv1_1() -> big {
+    return fail("no")
+}
+fn nv1_2() {
+    let x: [big] = [fail("no")]
+}
+fn nv1_3() {
+    let x: {str: big} = {"a": exit(1)}
+}
+fn nv1_4() {
+    let x: (big, int) = (fail("no"), 1)
+}
+fn nv2_0() {
+    let x: float? = fail("no")
+}
+fn nv2_1() -> float? {
+    return fail("no")
+}
+fn nv2_2() {
+    let x: [float?] = [fail("no")]
+}
+fn nv2_3() {
+    let x: {str: float?} = {"a": exit(1)}
+}
+fn nv2_4() {
+    let x: (float?, int) = (fail("no"), 1)
+}
+fn nv3_0() {
+    let x: big? = fail("no")
+}
+fn nv3_1() -> big? {
+    return fail("no")
+}
+fn nv3_2() {
+    let x: [big?] = [fail("no")]
+}
+fn nv3_3() {
+    let x: {str: big?} = {"a": exit(1)}
+}
+fn nv3_4() {
+    let x: (big?, int) = (fail("no"), 1)
+}
+fn nv4_0() {
+    let x: int? = fail("no")
+}
+fn nv4_1() -> int? {
+    return fail("no")
+}
+fn nv4_2() {
+    let x: [int?] = [fail("no")]
+}
+fn nv4_3() {
+    let x: {str: int?} = {"a": exit(1)}
+}
+fn nv4_4() {
+    let x: (int?, int) = (fail("no"), 1)
+}
+fn nv5_0() {
+    let x: str? = fail("no")
+}
+fn nv5_1() -> str? {
+    return fail("no")
+}
+fn nv5_2() {
+    let x: [str?] = [fail("no")]
+}
+fn nv5_3() {
+    let x: {str: str?} = {"a": exit(1)}
+}
+fn nv5_4() {
+    let x: (str?, int) = (fail("no"), 1)
+}
+fn nv6_0() {
+    let x: [float] = fail("no")
+}
+fn nv6_1() -> [float] {
+    return fail("no")
+}
+fn nv6_2() {
+    let x: [[float]] = [fail("no")]
+}
+fn nv6_3() {
+    let x: {str: [float]} = {"a": exit(1)}
+}
+fn nv6_4() {
+    let x: ([float], int) = (fail("no"), 1)
+}
+fn nv7_0() {
+    let x: [int] = fail("no")
+}
+fn nv7_1() -> [int] {
+    return fail("no")
+}
+fn nv7_2() {
+    let x: [[int]] = [fail("no")]
+}
+fn nv7_3() {
+    let x: {str: [int]} = {"a": exit(1)}
+}
+fn nv7_4() {
+    let x: ([int], int) = (fail("no"), 1)
+}
+fn nv8_0() {
+    let x: {str: float} = fail("no")
+}
+fn nv8_1() -> {str: float} {
+    return fail("no")
+}
+fn nv8_2() {
+    let x: [{str: float}] = [fail("no")]
+}
+fn nv8_3() {
+    let x: {str: {str: float}} = {"a": exit(1)}
+}
+fn nv8_4() {
+    let x: ({str: float}, int) = (fail("no"), 1)
+}
+fn nv9_0() {
+    let x: (float, big) = fail("no")
+}
+fn nv9_1() -> (float, big) {
+    return fail("no")
+}
+fn nv9_2() {
+    let x: [(float, big)] = [fail("no")]
+}
+fn nv9_3() {
+    let x: {str: (float, big)} = {"a": exit(1)}
+}
+fn nv9_4() {
+    let x: ((float, big), int) = (fail("no"), 1)
+}
+fn nv10_0() {
+    let x: [int?] = fail("no")
+}
+fn nv10_1() -> [int?] {
+    return fail("no")
+}
+fn nv10_2() {
+    let x: [[int?]] = [fail("no")]
+}
+fn nv10_3() {
+    let x: {str: [int?]} = {"a": exit(1)}
+}
+fn nv10_4() {
+    let x: ([int?], int) = (fail("no"), 1)
+}
+fn nv11_0() {
+    let x: int = fail("no")
+}
+fn nv11_1() -> int {
+    return fail("no")
+}
+fn nv11_2() {
+    let x: [int] = [fail("no")]
+}
+fn nv11_3() {
+    let x: {str: int} = {"a": exit(1)}
+}
+fn nv11_4() {
+    let x: (int, int) = (fail("no"), 1)
+}
+fn nv12_0() {
+    let x: str = fail("no")
+}
+fn nv12_1() -> str {
+    return fail("no")
+}
+fn nv12_2() {
+    let x: [str] = [fail("no")]
+}
+fn nv12_3() {
+    let x: {str: str} = {"a": exit(1)}
+}
+fn nv12_4() {
+    let x: (str, int) = (fail("no"), 1)
+}
+fn nv13_0() {
+    let x: bool = fail("no")
+}
+fn nv13_1() -> bool {
+    return fail("no")
+}
+fn nv13_2() {
+    let x: [bool] = [fail("no")]
+}
+fn nv13_3() {
+    let x: {str: bool} = {"a": exit(1)}
+}
+fn nv13_4() {
+    let x: (bool, int) = (fail("no"), 1)
+}
+fn nv14_0() {
+    let x: Pt = fail("no")
+}
+fn nv14_1() -> Pt {
+    return fail("no")
+}
+fn nv14_2() {
+    let x: [Pt] = [fail("no")]
+}
+fn nv14_3() {
+    let x: {str: Pt} = {"a": exit(1)}
+}
+fn nv14_4() {
+    let x: (Pt, int) = (fail("no"), 1)
+}
+fn nv_cond() {
+    if fail("no") { print(1) }
+}
+fn nv_tuple() {
+    let t = (1, fail("no"))
+}
+fn nv_key() {
+    let m = {fail("no"): 1}
+}
+fn nv_match() {
+    match fail("no") {
+        _ => print(1)
+    }
+}
+fn nv_assign() -> int {
+    let x = 1
+    x = fail("no")
+}
+fn nv_loop() -> int {
+    while true {
+        print(1)
+    }
+}
+fn nv_comp() {
+    print([fail("no") for x in [1]])
+}
 fn run(i: int, f: float, g: big, b: bool, s: str, o: int?, fo: float?, so: str?, xs: [int], fl: [float], st: {int}, m: {str: int}, tu: (int, str), pt: Pt, sh: Sh, h: Html) {
     take0_0(i)
     let a0_0: float = i

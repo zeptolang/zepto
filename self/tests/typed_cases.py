@@ -47,8 +47,8 @@ BUILTIN = [
     "min({i}, {f})", "min({i}, 1)", "min({f}, {f})", "min({xs})", "min({fl})", "min({st})", "min({s})", "max({xs}, key=x => -x)",
     "max([], default={i})", "min({xs}, default=0)", "max({i}, {i}, {i})", "min([{s}, \"b\"], key=x => len(x))", "max({g}, {i})",
     "sum({xs})", "sum({fl})", "sum({st})", "sum({xs}, {f})", "sum([{g}])", "sum({xs}, 10)",
-    "abs({i})", "abs({f})", "abs({g})", "round({f})", "round({f}, 1)", "round({i})", "round({i}, 2)",
-    "int({s})", "int({f})", "int({s}, 16)", "int({s}, base=8)", "int({b})", "int({g})", "float({i})", "float({s})",
+    "abs({i})", "abs({f})", "abs({g})", "round({f})", "round({f}, 1)", "round({i})", "round({i}, 2)", "round({i}, -1)", "round({g}, -2)",
+    "int({s})", "int({f})", "int({s}, 16)", "int({s}, base=8)", "int({b})", "int({g})", "float({i})", "float({s})", "float({f})",
     "float({g})", "big({i})", "big({s})", "str({i})", "str({f})", "str({xs})", "str({m})", "str({tu})", "str({o})",
     "bool({i})", "bool({s})", "bool({xs})", "list({s})", "list({st})", "list({m})", "list(range({i}))", "set({xs})", "set({s})",
     "sorted({xs})", "sorted({st})", "sorted({s})", "sorted({m})", "sorted({xs}, reverse=true)", "sorted({xs}, key=x => -x)",
@@ -146,6 +146,22 @@ def conv_items(v):
             items.append((f"fn dflt{k}(x: {t} = {x}) {{}}\n", [f"dflt{k}()"]))
             items.append((f"struct Def{k} {{ x: {t} = {x} }}\n", [f"print(Def{k}().x == Def{k}().x)"]))
     items.append(("", [f"let page = html\"<p>{{{v['s']}}}</p>\"", "let r = Response(page)", "print(r.status)"]))
+    # fail(...) and exit(...) stand for a value of any type: each in a function of its own, which they end
+    for ti, t in enumerate(TARGETS + ["int", "str", "bool", "Pt"]):
+        for ci, ctx in enumerate([f"let x: {t} = fail(\"no\")", f"return fail(\"no\")", f"let x: [{t}] = [fail(\"no\")]",
+                                  f"let x: {{str: {t}}} = {{\"a\": exit(1)}}", f"let x: ({t}, int) = (fail(\"no\"), 1)",
+                                  f"let x: {t} = if {v['b']} {{ fail(\"no\") }} else {{ exit(2) }}",
+                                  f"let x: {t} = match {v['i']} {{\n        1 => fail(\"one\")\n        _ => exit(3)\n    }}"]):
+            k = f"{ti}_{ci}"
+            ret = f" -> {t}" if ci == 1 else ""
+            items.append((f"fn nv{k}(){ret} {{\n    {ctx}\n}}\n", []))
+    items.append(("fn nv_cond() {\n    if fail(\"no\") { print(1) }\n}\n", []))
+    items.append(("fn nv_tuple() {\n    let t = (1, fail(\"no\"))\n}\n", []))
+    items.append(("fn nv_key() {\n    let m = {fail(\"no\"): 1}\n}\n", []))
+    items.append(("fn nv_match() {\n    match fail(\"no\") {\n        _ => print(1)\n    }\n}\n", []))
+    items.append(("fn nv_assign() -> int {\n    let x = 1\n    x = fail(\"no\")\n}\n", []))
+    items.append(("fn nv_loop() -> int {\n    while true {\n        print(1)\n    }\n}\n", []))
+    items.append(("fn nv_comp() {\n    print([fail(\"no\") for x in [1]])\n}\n", []))
     items.append(("", [f"print(f\"{{{v['i']}:.2f}} {{{v['g']}:e}} {{{v['i']}:>8}}\")"]))
     return items
 
@@ -212,9 +228,24 @@ struct Old{k} {{ title: str, count: float = 0 }}
 
 table Note{k} {{
     title: str
-    count: int = 0
+    count: int(0..) = 0
     tags: [str] = []
+    kind: str = ""
+    unique(title, kind)
 }}
+
+let handlers{k} = {{"one": one{k}}}
+let first{k} = handlers{k}["one"]()
+let later{k} = len("abcde")
+let written{k} = [1, 2]
+
+fn one{k}() -> int {{ return later{k} + len(written{k}) }}
+
+fn score{k}(req: Request, page: float, id: int, n: int?, level: int = 1) -> int {{ return int(page) + id + level + (n ?? 0) }}
+
+fn big_page{k}(page: big, id: str) -> big {{ return page }}
+
+fn now{k}() -> int {{ return {k} }}
 
 struct Edit{k} {{ title: str, tags: [str] = [] }}
 
@@ -224,6 +255,20 @@ fn who{k}(req: Request) -> Who{k} {{ return Who{k}(req.headers.get("x-who", "nob
 
 fn assert(ok: bool, what: str) {{
     if not ok {{ fail(what) }}
+}}
+
+route GET "/health{k}" -> str {{
+    return "ok"
+}}
+
+route GET "/score{k}/{{id}}" (page: int = 1, n: int = 2, s: int = score{k}, b: big = big_page{k}, t: int = now{k}) -> str {{
+    return f"{{s}} {{b}}"
+}}
+
+migrate "all at once {k}" {{
+    for n in Note{k} {{
+        n.count = 0
+    }}
 }}
 
 route GET "/notes{k}/{{id}}" (id: int, page: int = {k}, who: Who{k} = who{k}, req: Request) -> Html {{
@@ -267,6 +312,7 @@ fn main() {{
     print(call("GET", "/notes{k}/2", token="t").status, call("POST", "/notes{k}", token="t", body={{"title": "y"}}).status)
     print(call("PUT", "/notes{k}/1", token="t", body=Edit{k}("y")).status, call("POST", "/notes{k}", body=[1]).status)
     print(call("PUT", "/notes{k}/1", body=Edit{k}("z"), headers={{"a": "b"}}).status, call("POST", "/notes{k}", body=o).status)
+    print(call("POST", "/notes{k}", token="t", body="raw").status, call("POST", "/notes{k}", token="t", body="raw", headers={{"a": "b"}}).status)
     serve(port=8000 + {k}, data="data{k}", host="0.0.0.0")
 }}
 """

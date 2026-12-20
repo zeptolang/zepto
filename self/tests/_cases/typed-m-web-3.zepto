@@ -3,9 +3,24 @@ struct Old3 { title: str, count: float = 0 }
 
 table Note3 {
     title: str
-    count: int = 0
+    count: int(0..) = 0
     tags: [str] = []
+    kind: str = ""
+    unique(title, kind)
 }
+
+let handlers3 = {"one": one3}
+let first3 = handlers3["one"]()
+let later3 = len("abcde")
+let written3 = [1, 2]
+
+fn one3() -> int { return later3 + len(written3) }
+
+fn score3(req: Request, page: float, id: int, n: int?, level: int = 1) -> int { return int(page) + id + level + (n ?? 0) }
+
+fn big_page3(page: big, id: str) -> big { return page }
+
+fn now3() -> int { return 3 }
 
 struct Edit3 { title: str, tags: [str] = [] }
 
@@ -15,6 +30,20 @@ fn who3(req: Request) -> Who3 { return Who3(req.headers.get("x-who", "nobody")) 
 
 fn assert(ok: bool, what: str) {
     if not ok { fail(what) }
+}
+
+route GET "/health3" -> str {
+    return "ok"
+}
+
+route GET "/score3/{id}" (page: int = 1, n: int = 2, s: int = score3, b: big = big_page3, t: int = now3) -> str {
+    return f"{s} {b}"
+}
+
+migrate "all at once 3" {
+    for n in Note3 {
+        n.count = 0
+    }
 }
 
 route GET "/notes3/{id}" (id: int, page: int = 3, who: Who3 = who3, req: Request) -> Html {
@@ -58,5 +87,6 @@ fn main() {
     print(call("GET", "/notes3/2", token="t").status, call("POST", "/notes3", token="t", body={"title": "y"}).status)
     print(call("PUT", "/notes3/1", token="t", body=Edit3("y")).status, call("POST", "/notes3", body=[1]).status)
     print(call("PUT", "/notes3/1", body=Edit3("z"), headers={"a": "b"}).status, call("POST", "/notes3", body=o).status)
+    print(call("POST", "/notes3", token="t", body="raw").status, call("POST", "/notes3", token="t", body="raw", headers={"a": "b"}).status)
     serve(port=8000 + 3, data="data3", host="0.0.0.0")
 }

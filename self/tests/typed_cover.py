@@ -52,11 +52,17 @@ def facts(text):
     for line in text.split("\n"):
         w = line.split(" ")
         if len(w) < 2 or not re.match(r"^(.*:)?\d+:\d+$", w[0]):
-            if line in ("tables", "callbacks") or line.startswith("init ") and line != "init ":
+            if line in ("tables", "callbacks") or line.startswith(("init ", "early ")) and line not in ("init ", "early "):
                 found.add(line.split(" ")[0])
             continue
         what = w[1]
         rest = " ".join(w[2:])
+        if what == "fills":  # what fills the parameters of a function that computes a route parameter
+            for a in (w[3].split(",") if len(w) > 3 and w[3] else ["nothing"]):
+                found.add("fills " + a.split(":")[0])
+                for c in (a.split(":")[2].split("+") if a.count(":") > 1 else []):
+                    found.add("fills c=" + c.split(">")[0])
+            continue
         if what in ("letpat", "param", "field", "pat", "fn", "route", "migrate", "block", "assign", "assert"):
             if what == "pat":
                 found.add("pat " + w[2])
@@ -134,7 +140,8 @@ src = open("self/check.zepto").read()
 names = re.search(r'let builtin_names = """(.*?)"""', src, re.S).group(1).split()
 calls = open("self/calls.zepto").read()
 methods = re.findall(r'(KStr|KList|KMap|KSet): "([^"]*)"', calls[calls.index("let method_names"):calls.index("let str_methods")])
-expected = ["c=" + c for c in "float big bigfloat opt list text".split()] + \
+expected = ["c=" + c for c in "float big bigfloat opt list text never".split()] + ["early"] + \
+    ["fills " + k for k in "req param path default".split()] + ["fills c=" + k for k in "float big opt".split()] + \
     ["n=" + n for n in "local param self global fn const variant table builtin type".split()] + \
     ["route " + b for b in "path query body field call req upload".split()] + ["x=" + x for x in "ICreilsn"] + \
     ["pat " + q for q in "wild bind lit variant tuple none or".split()] + ["builtin " + n for n in names if not n.startswith("__")] + \

@@ -9,10 +9,10 @@ target=$1 out=$2 rt=${3:-$here/../rt}
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
 mkdir -p "$t/native/rt" "$t/o"; cp "$rt"/*.c "$rt"/*.h "$t/native/rt/"
 grep -q CPU_GC_ASM "$t/native/rt/gc.c" || (cd "$t" && patch -s -p1 < "$here/shared.patch")
-if [ "$GC" = often ]; then # at every new page and at every 64th allocation; after 20,000 collections at every MB
-    sed -i.x -e 's/^#define MIN_HEAP .*/#define MIN_HEAP 1ull/' -e 's/threshold = live_bytes > MIN_HEAP ? live_bytes : MIN_HEAP;/threshold = st_collections < 20000 ? MIN_HEAP : 1 << 20;/' \
-        -e 's/^void \*rt_alloc(u64 size, int kind) {/&\n    static u64 every; if (++every % 64 == 0 \&\& st_collections < 20000) rt_gc();/' "$t/native/rt/gc.c"
-    grep -q 'threshold = st_collections < 20000' "$t/native/rt/gc.c" && grep -q 'static u64 every' "$t/native/rt/gc.c"
+if [ "$GC" = often ]; then # at every new page and at every 64th allocation; as usual after 20,000 collections or with 2 MB alive (else hours)
+    sed -i.x -e 's/^#define MIN_HEAP .*/&\n#define OFTEN (st_collections < 20000 \&\& live_bytes < (2ull << 20))/' -e 's/threshold = live_bytes > MIN_HEAP ? live_bytes : MIN_HEAP;/threshold = OFTEN ? 1 : live_bytes > MIN_HEAP ? live_bytes : MIN_HEAP;/' \
+        -e 's/^void \*rt_alloc(u64 size, int kind) {/&\n    static u64 every; if (++every % 64 == 0 \&\& OFTEN) rt_gc();/' "$t/native/rt/gc.c"
+    grep -q 'threshold = OFTEN' "$t/native/rt/gc.c" && grep -q 'static u64 every' "$t/native/rt/gc.c"
 fi
 case $target in *-apple-*) os=-mmacos-version-min=11 ;; *) os=-D__linux__=1 ;; esac
 F="-std=c11 -O2 -ffreestanding -fno-builtin-printf -fPIC -fvisibility=hidden -ffp-contract=off -fno-stack-protector -fno-omit-frame-pointer

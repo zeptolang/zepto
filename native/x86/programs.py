@@ -30,13 +30,16 @@ def run(j):
     return r
 def one(k): # arm64 and x86-64 on one input
     a, b = run(jobs[k]), run(jobs[k + 1])
+    again = 0
+    while b[2] == -11 and not b[0] and not b[1] and again < 3: # the emulator itself fell over: it names a fault of the program on stderr
+        b = run(jobs[k + 1]); again += 1
     what = []
     for s, name in enumerate(("stdout", "stderr")):
         x, y = a[s], b[s]
         if x != y:
             n = next((n for n in range(min(len(x), len(y))) if x[n] != y[n]), min(len(x), len(y)))
             what.append("%s at byte %d: arm64 %r, x86-64 %r" % (name, n, x[max(0, n - 30):n + 60], y[max(0, n - 30):n + 60]))
-    return [a == b, a[2], b[2], what]
+    return [a == b, a[2], b[2], what, again]
 with ThreadPoolExecutor(n) as ex: json.dump(list(ex.map(one, range(0, len(jobs), 2))), open(sys.argv[2], "w"))
 '''
 
@@ -86,18 +89,20 @@ def main():
     if linux: cmd = [os.path.join(root, "..", "bin", "heavy")] + cmd
     subprocess.run(cmd, cwd=root, check=True)
     got = json.load(open(t + "/answers"))
-    names, bad, status = set(), 0, {}
+    names, bad, fell, status = set(), 0, 0, {}
     for k, (name, inp) in enumerate(what):
-        same, a, b, diff = got[k]
+        same, a, b, diff, again = got[k]
+        fell += again
         names.add(name)
         status[str(a)] = status.get(str(a), 0) + 1
         if same and a != "timeout": continue
         bad += 1
         if a == b == "timeout": print("both run longer than 100 s: %s on %s" % (name, inp))
-        elif bad <= 12: print("DIFFERS: %s on %s: status %s and %s" % (name, inp, a, b), *diff, sep="\n   ")
+        elif bad <= 40: print("DIFFERS: %s on %s: status %s and %s" % (name, inp, a, b), *diff, sep="\n   ")
     models = len([n for n in names if n.count("/") == 3])
     print("%s%s: %d programs (%d by models), %d runs, %d differ; exit statuses of arm64 %s"
           % ("Linux" if linux else "macOS", ", collections all the time" if often else "", len(names), models, len(what), bad, status))
+    if fell: print("the emulator itself ended with SIGSEGV %d times and was asked again (a program of six instructions does so too: 7 of 3,000 runs)" % fell)
     print("PROGRAMS OK" if not bad and all(r.returncode == 0 for r in built) else "PROGRAMS FAILED")
 
 main()

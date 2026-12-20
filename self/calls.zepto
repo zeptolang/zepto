@@ -122,6 +122,10 @@ fn call(c: Checker, p: Pos, callee: Expr, args: [Expr], named: [NamedArg], want:
                         }
                     }
                     bind_args(c, e2, s.fields, f"`{s.name}`")
+                    if e2.key == e.key and e2 != e {  # the page itself is evaluated, not the text that stood in for it
+                        let info = call_info(c, e)
+                        info.argv = [page_arg(e, a) for a in info.argv]
+                    }
                     return t
                 }
                 check_args(c, e)
@@ -257,6 +261,16 @@ fn bind_args(c: Checker, e: CallX, ps: [Param], what: str) -> bool {
 }
 
 # call_info is what the checker notes about a call, for the order of globals.
+# page_arg is the Html page of Response(page, ...) in place of the empty text that was bound for it.
+fn page_arg(e: CallX, a: Expr) -> Expr {
+    let body = named_arg(e, "body")
+    let x = if len(e.args) > 0 { e.args[0] } elif body != none { body.x } else { a }
+    return match a {
+        StrLit(p, v) if v == "" and p == x.pos() and expr_key(a) != expr_key(x) => x
+        _ => a
+    }
+}
+
 fn call_info(c: Checker, e: CallX) -> CallInfo {
     return c.calls.setdefault(call_key(e.pos, len(e.args)), CallInfo())
 }
@@ -548,6 +562,7 @@ fn builtin(c: Checker, e: CallX, name: str, want: Type?) -> Type {
             if named_arg(e, "key") == none and (el.k == KInt or el.k == KStr or el.k == KFloat) {
                 return el
             }
+            c.best_calls.add(e.key)
         }
         key_fn(c, e, el)
         let d = named_arg(e, "default")

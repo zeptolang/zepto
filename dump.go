@@ -1301,7 +1301,7 @@ func (t *typer) operand(e *Call, a Expr) string {
 	}
 	a = unconvAll(a)
 	if a == e.Fn || a.P().Line > 0 && a.P() != e.pos {
-		return ps(a.P())
+		return ps(a.P()) + ":" + nodeText(a)
 	}
 	switch x := a.(type) {
 	case *StrLit:
@@ -1322,6 +1322,23 @@ func (t *typer) operand(e *Call, a Expr) string {
 		return "(" + t.operand(e, x.L) + x.Op + t.operand(e, x.R) + ")"
 	}
 	return "?"
+}
+
+// nodeText names a node an operand stands for: its kind, and for a literal its value, so that a value put in
+// its place by the checker would show (`str=""` where the program has an html"..." page).
+func nodeText(e Expr) string {
+	k := typedKinds[strings.TrimPrefix(fmt.Sprintf("%T", e), "*main.")]
+	switch x := e.(type) {
+	case *IntLit:
+		return k + "=" + x.V.String()
+	case *FloatLit:
+		return k + "=" + x.Text
+	case *StrLit:
+		return k + "=" + quote(x.V)
+	case *BoolLit:
+		return k + "=" + fmt.Sprint(x.V)
+	}
+	return k
 }
 
 // free lists the variables of enclosing functions that a function inside another uses (as the native

@@ -78,7 +78,7 @@ struct Scan {
                                     self.printed(a)
                                 }
                             } elif name == "call" or name == "serve" {
-                                self.r.fns.extend(self.c.route_fns)
+                                self.r.fns.extend(self.c.route_fns.values())
                             }
                         }
                     }

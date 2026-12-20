@@ -187,7 +187,11 @@ fn lambda_of(c: Checker, p: Pos, callee: Expr, n: int, want: Type) -> Type {
     c.fn_values.add(expr_key(callee))
     let params = [Param(f"arg{i}", p) for i in range(n)]
     let call_x = Call(p, callee, [Ident(p, f"arg{i}") for i in range(n)], [])
-    return c.check(Lambda(p, params, none, Block(p, p, [ExprS(p, call_x)])), want)
+    let key = pos_key(p)
+    let named = c.ident_syms.get(key)  # what the name means: the arguments of the lambda stand at its place
+    let t = c.check(Lambda(p, params, none, Block(p, p, [ExprS(p, call_x)])), want)
+    if named == none { c.ident_syms.pop(key) } else { c.ident_syms[key] = named! }
+    return t
 }
 
 fn pick(c: Checker, vs: [Variant], want: Type?, p: Pos, name: str) -> Variant? {

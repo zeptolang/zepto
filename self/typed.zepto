@@ -389,7 +389,7 @@ struct Typer {
     fn operands(self, e: Expr, form: str) -> [str] {
         match e {
             Call(p, callee, args, named) => {
-                let at = (x: Expr) => ps(x.pos())
+                let at = (x: Expr) => ps(x.pos()) + ":" + node_text(x)
                 let n = (name: str) => {
                     let found: Expr? = none
                     for a in named {
@@ -744,4 +744,17 @@ fn typed_text(c: Checker, files: [Source], dir: bool) -> str {
 fn first_name(p: LetPat) -> str {
     if len(p.subs) == 0 { return p.name }
     return first_name(p.subs[0])
+}
+
+# node_text names a node an operand stands for: its kind, and for a literal its value, so that a value put in its
+# place by the checker would show (`str=""` where the program has an html"..." page).
+fn node_text(e: Expr) -> str {
+    let k = expr_kind(e)
+    return match e {
+        IntLit(_, v) => k + "=" + str(v)
+        FloatLit(_, text) => k + "=" + text
+        StrLit(_, v) => k + "=" + quote(v)
+        BoolLit(_, v) => k + "=" + str(v).lower()
+        _ => k
+    }
 }

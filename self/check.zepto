@@ -197,7 +197,8 @@ struct Checker {
     noned: {str} = set()  # the variables that are given a value that may be none, by the id of their Sym
     early_globals: {str} = set()  # globals that may be used before they have their first value, by the id of their Sym
     value_calls: {str} = set()  # calls of a function value, by expr_key
-    route_fns: [FnDecl] = []  # the functions of the routes
+    best_calls: {str} = set()  # min and max of several values that the checker made a list of (the type was not known yet)
+    route_fns: {str: FnDecl} = {}  # routes, by place: the function of the body, as checked (for the generator)
     alts: AltNames? = none  # the alternatives of a pattern that are being checked
     fn_values: {str} = set()  # a variant or a built-in used as a function value, by expr_key
     try_syms: {str: Sym} = {}  # the variable of a `catch`, by the place of the try

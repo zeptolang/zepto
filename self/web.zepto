@@ -239,7 +239,7 @@ fn route(c: Checker, r: RouteDecl) {
         if m != "" { c.err(type_pos(r.ret!), "", m) }
     }
     let f = FnDecl(r.pos, r.method + " " + r.path, false, r.params, none, r.body, route=true)
-    c.route_fns.append(f)
+    c.route_fns[pos_key(r.pos)] = f
     f.t = fn_of(ret, [q.t! for q in r.params])
     c.function(f)
 }

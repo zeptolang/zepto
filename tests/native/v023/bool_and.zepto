@@ -1,0 +1,24 @@
+# Zepto 0.2.1: & and | on bool compute both sides, including side effects and errors on the right side.
+fn boom() -> bool {
+    print("right side runs")
+    return true
+}
+
+fn main() {
+    for v1 in [0, 1] {
+        print("and", v1, (v1 == 1) & boom())
+        print("or", v1, (v1 == 1) | boom())
+        try {
+            print("try and", v1, (v1 == 1) & (parse_int("")! == 3))
+        } catch e {
+            print("caught and", v1, e)
+        }
+        try {
+            print("try or", v1, (v1 == 1) | (parse_int("")! == 3))
+        } catch e {
+            print("caught or", v1, e)
+        }
+    }
+    let v1 = 0
+    print((v1 == 1) & (parse_int("")! == 3))
+}

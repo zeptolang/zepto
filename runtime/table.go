@@ -66,6 +66,7 @@ var tx struct {
 	undo    []func()
 	saved   map[any]bool // rows whose old content is in undo
 	was     map[any]any  // rows that are being changed: what they were before
+	open    []any        // the same rows, in the order in which their changes began
 	changed []func(w *jsonWriter)
 	logged  map[any]bool
 }
@@ -335,6 +336,7 @@ func (t *Table[T]) idOf(r any) int { return *t.id(r.(*T)) }
 func (t *Table[T]) removeRow(x any) {
 	r := x.(*T)
 	t.before(r)
+	over(r)
 	t.take(r)
 	tx.undo = append(tx.undo, func() { t.put(r) })
 	t.note(r)
@@ -358,6 +360,7 @@ func (t *Table[T]) before(r *T) {
 	if len(t.cols) > 0 {
 		was := t.copy(r)
 		tx.was[r] = &was
+		tx.open = append(tx.open, r)
 	}
 	t.note(r) // whatever happens to it from here on is stored
 }
@@ -367,7 +370,8 @@ func (t *Table[T]) after(r *T) {
 	if was == nil {
 		return
 	}
-	delete(tx.was, r)
+	*r = t.copy(r) // what was stored into the row, also deep inside it, is its own: `row.tags = xs` shares nothing with xs
+	over(r)
 	id := *t.id(r)
 	less := func(x *T, id int) int { return *t.id(x) - id }
 	move := func(from, to *T) { // in the indexes, from the values of one to those of the other
@@ -396,6 +400,23 @@ func (t *Table[T]) after(r *T) {
 		*r = *was
 		move(&now, r)
 		failStatus(409, m)
+	}
+}
+
+// over ends the change of a row.
+func over(r any) {
+	delete(tx.was, r)
+	if i := slices.Index(tx.open, r); i >= 0 {
+		tx.open = slices.Delete(tx.open, i, i+1)
+	}
+}
+
+// giveUp forgets the changes that a failure has stopped half-way, when a `try` catches it: open is how many
+// were going on when the `try` began.
+func giveUp(open int) {
+	for len(tx.open) > open {
+		delete(tx.was, tx.open[len(tx.open)-1])
+		tx.open = tx.open[:len(tx.open)-1]
 	}
 }
 
@@ -477,7 +498,9 @@ func rollback() {
 	clearTx()
 }
 
-func clearTx() { tx.undo, tx.saved, tx.was, tx.changed, tx.logged = nil, nil, nil, nil, nil }
+func clearTx() {
+	tx.undo, tx.saved, tx.was, tx.open, tx.changed, tx.logged = nil, nil, nil, nil, nil, nil
+}
 
 // commit appends all changes as one line. A line that was not written completely is ignored at
 // the next start, so a transaction is stored completely or not at all.

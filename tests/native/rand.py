@@ -98,14 +98,14 @@ class Gen:
         r = self.r
         S, I, L, F = (lambda: self.expr("str", d)), (lambda: self.expr("int", d)), (lambda: self.expr("[int]", d)), (lambda: self.expr("[float]", d))
         if t == "int":
-            return r.choice([lambda: "len(%s)" % S(), lambda: "len(%s)" % L(), lambda: "%s[%s]" % (L(), self.small()), lambda: "sum(%s)" % L(),
+            return r.choice([lambda: "len(%s)" % S(), lambda: "len(%s)" % L(), lambda: self.item("[int]", "0"), lambda: "sum(%s)" % L(),
                              lambda: "%s(%s)" % (r.choice(["min", "max"]), L()), lambda: "%s.index(%s)" % (L(), I()), lambda: "%s.count(%s)" % (L(), I()),
                              lambda: "%s.find(%s)" % (S(), S()), lambda: "%s.count(%s)" % (S(), S()), lambda: "ord(%s[%s])" % (S(), self.small()),
                              lambda: "int(%s)" % r.choice(['"42"', '"-7"', '" 13 "', S()]), lambda: "(parse_int(%s) ?? %s)" % (S(), I()),
                              lambda: "%s[0]" % self.expr("(int, str)", d), lambda: "len(%s)" % self.expr("[str]", d), lambda: "parse_int(%s)!" % r.choice(['"5"', S()]),
                              lambda: "max(%s, default=%s)" % (L(), I()), lambda: "%s.rfind(%s)" % (S(), S())])()
         if t == "float":
-            return r.choice([lambda: "sum(%s)" % F(), lambda: "%s[%s]" % (F(), self.small()), lambda: "%s(%s)" % (r.choice(["min", "max"]), F()),
+            return r.choice([lambda: "sum(%s)" % F(), lambda: self.item("[float]", "0.5"), lambda: "%s(%s)" % (r.choice(["min", "max"]), F()),
                              lambda: "float(%s)" % r.choice(['"2.5"', '"1e3"', '" 7 "', S()]), lambda: "(parse_float(%s) ?? %s)" % (S(), self.expr("float", d))])()
         return r.choice([lambda: "(%s in %s)" % (r.choice(self.vars("int") or ["3"]), L()), lambda: "(%s %s %s)" % (r.choice(self.vars("str") or ['"a"']), r.choice(["in", "not in"]), S()),
                          lambda: "%s.%s(%s)" % (S(), r.choice(["startswith", "endswith"]), S()), lambda: "(%s == %s)" % (L(), L()),
@@ -113,6 +113,16 @@ class Gen:
                          lambda: "(%s %s none)" % (r.choice(self.vars("int?") or ["parse_int(%s)" % S()]), r.choice(["==", "!="])), lambda: "(%s < %s)" % (L(), L()),
                          lambda: "%s([(x > %s) for x in %s])" % (r.choice(["any", "all"]), I(), L()), lambda: "(%s == %s)" % (self.expr("(int, str)", d), self.expr("(int, str)", d)),
                          lambda: "(%s == %s)" % (self.expr("[str]", d), self.expr("[str]", d)), lambda: "bool(%s)" % r.choice([S(), L()])])()
+
+    def item(self, t, default):
+        # An element of a list inside a larger expression is guarded: Go checks an index after it has made the
+        # calls of the whole expression, so a bad index next to a failing call is reported second by the Go build
+        # (notes/findings/big-interp-go-constant-index.md). Bad indices are tried in statements of their own.
+        vs = self.vars(t)
+        if not vs:
+            return default
+        v = self.r.choice(vs)
+        return "(if len(%s) > 2 { %s[%s] } else { %s })" % (v, v, self.r.choice(["0", "1", "2", "-1", "-2"]), default)
 
     def spec(self, t):
         r = self.r
@@ -319,7 +329,9 @@ class Gen:
         if k < 5:
             return "(%s %s %s)" % (self.expr(t, d), r.choice(["==", "!=", "<", "<=", ">", ">="]), self.expr(t, d))
         if k == 5:
-            return "(%s %s %s %s %s)" % (self.expr(t, d), r.choice(["<", "<=", "=="]), self.expr(t, d), r.choice(["<", "<=", ">", "!="]), self.expr(t, d))
+            # The first operand is a plain name or literal: the Go build evaluates the middle operand of a chain
+            # before the first (notes/findings/native-02-chain-order.md), which shows when both can fail.
+            return "(%s %s %s %s %s)" % (self.expr(t, 9), r.choice(["<", "<=", "=="]), self.expr(t, d), r.choice(["<", "<=", ">", "!="]), self.expr(t, d))
         if k < 8:
             return "(%s %s %s)" % (self.expr("bool", d), r.choice(["and", "or"]), self.expr("bool", d))
         if k == 8:
@@ -441,7 +453,7 @@ class Gen:
                     "%s += %s" % (v, self.expr("[int]"))]
             other = ["print(%s.pop())" % v, "print(%s.pop(%s))" % (v, self.small()), "%s.remove(%s)" % (v, self.expr("int")), "%s.sort()" % v, "%s.sort(reverse=true)" % v,
                      "%s.reverse()" % v, "%s[%s] = %s" % (v, self.small(), self.expr("int")), "%s[%s] %s %s" % (v, self.small(), r.choice(["+=", "-=", "*="]), self.expr("int")),
-                     "%s.clear()" % v]
+                     "%s.clear()" % v, "print(%s[%s])" % (v, self.small()), "print(%s[%s])" % (v, self.expr("int", 3))]
             self.emit(r.choice(other if self.iterating else grow + other))
         elif k < 6 and self.vars("str"):
             self.emit("%s += %s" % (r.choice(self.vars("str")), self.expr("str")))
@@ -595,11 +607,13 @@ def main():
 
     groups = [list(range(a, min(a + k, n))) for a in range(0, n, k)]
     with concurrent.futures.ThreadPoolExecutor(jobs) as ex:
-        for res in ex.map(check, groups):
+        for done, res in enumerate(ex.map(check, groups)):
             for ids, kind, detail in res:
                 count[kind] += len(ids)
                 if kind == "unsupported": why[detail] += len(ids)
                 if kind == "different": failed.append((ids, detail))
+            if (done + 1) % 100 == 0:
+                print("... %d programs so far: same %d, different %d, known %d" % ((done + 1) * k, count["same"], count["different"], count["known"]), flush=True)
     os.rmdir(tmp)
     for ids, detail in failed[:5]:
         print("DIFFERENT: program %s of seed %s (rand.py ZEPTO 0 --seed %s --print %d)\n%s" % (ids if len(ids) > 1 else ids[0], seed, seed, ids[0], detail))

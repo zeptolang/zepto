@@ -188,6 +188,9 @@ func (s *llfacts) step(i *Ins) {
 		}
 		return
 	case OpCall, OpCallR:
+		if i.Sym == "rt_alloc" { // changes no list
+			break
+		}
 		if i.Sym == "splitCheck" && len(i.Args) == 2 { // fails unless the length is the number of names
 			for _, l := range s.lists(i.Args[0]) {
 				for f := range s.set {

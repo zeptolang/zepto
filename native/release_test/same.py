@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Compares release builds with the own generator on a Mac: output, exit status, stderr without the lines "    at ...".
+"""Compares release builds with the own generator on a Mac: output, exit status, stderr with the lines "    at ..." (a
+program whose stderr differs only in these counts as "LINES"; LINES=0 does not look at them).
 usage: RT=DIR same.py zepto WORKDIR tests|models|FILE.zepto... [VARIANT...]      variants: ll lto c (default: ll)
-Every program of tests runs with its .in (or nothing); models are the programs that models wrote, with up to INPUTS (12) inputs.
+Every program runs with its .in (a FILE.zepto also with FILE-*.in) or nothing; models are the programs that models wrote, with up to INPUTS (12) inputs.
 """
 import glob, os, re, subprocess, sys, time
 from collections import Counter
@@ -25,8 +26,8 @@ for a in sys.argv[3:]:
             task = f.split('/code/')[1].split('/')[0]
             jobs.append((task + ' ' + '/'.join(f.split('/')[-4:-1]), f, sorted(glob.glob(f'{bench}/langbench/tasks/{task}/tests/*.in'))[:int(os.environ.get('INPUTS', '12'))]))
     else:
-        i = a[:-6] + '.in'
-        jobs.append((a, os.path.abspath(a), [i if os.path.exists(i) else '/dev/null']))
+        i = [x for x in [a[:-6] + '.in'] + sorted(glob.glob(glob.escape(a[:-6]) + '-*.in')) if os.path.exists(x)]
+        jobs.append((a, os.path.abspath(a), i or ['/dev/null']))
 
 def run(prog, inp):
     cwd = prog + '.cwd'  # a folder of its own: some programs write files
@@ -37,11 +38,14 @@ def run(prog, inp):
         p = subprocess.run([prog], stdin=open(inp), capture_output=True, timeout=20, cwd=cwd, env=env)
     except subprocess.TimeoutExpired:
         return ('TIMEOUT',), 20
-    err = re.sub(rb'(?m)^    (at .*|\.\.\. \d+ more calls)\n', b'', p.stderr)
-    err = re.sub(rb'(?m)^gc: .*\n', b'', err)
+    err = re.sub(rb'(?m)^gc: .*\n', b'', p.stderr)
+    if os.environ.get('LINES') == '0' or '.c' == os.path.splitext(prog)[1]: err = plain(err)
     return (p.stdout, p.returncode, err), time.time() - t
 
+def plain(err): return re.sub(rb'(?m)^    (at .*|\.\.\. \d+ more calls)\n', b'', err)
+
 unproved = Counter()
+traces = Counter()
 
 def one(job):
     n, (name, f, inputs) = job
@@ -58,7 +62,8 @@ def one(job):
         told = [l for l in b.stderr.split('\n') if l.startswith('llcheck:')]  # CHECK=1: what could not be proved
         for l in told[:int(os.environ.get('TOLD', '3'))]: print(v, name, l)
         unproved[v] += len(told)
-        bad, done, slow, own_t, rel_t, d = 0, 0, 0, 0, 0, ''
+        traced = 0
+        bad, lines, done, slow, own_t, rel_t, d = 0, 0, 0, 0, 0, 0, ''
         for i in inputs:
             x, tx = run(out + '.native', i)
             if x == ('TIMEOUT',):  # over 20 s with the own generator: no more inputs of this program
@@ -67,10 +72,15 @@ def one(job):
             y, ty = run(out, i)
             done += 1
             own_t, rel_t = own_t + tx, rel_t + ty
-            if x != y:
+            if v == 'c' and x != ('TIMEOUT',): x = x[:2] + (plain(x[2]),)
+            traced += x != ('TIMEOUT',) and b'    at ' in x[2]
+            if x != y and y != ('TIMEOUT',) and x[:2] == y[:2] and plain(x[2]) == plain(y[2]):
+                lines, d = lines + 1, f'{os.path.basename(i)}:\n{x[2].decode(errors="replace")[:700]}---\n{y[2].decode(errors="replace")[:700]}'
+            elif x != y:
                 bad += 1
                 d = f'{os.path.basename(i)}: own {str(x[1:])[:200]} release {str(y[1:])[:200]}' + ('' if x[0] == y[0] else ' stdout differs')
-        res[v] = ('DIFFERS' if bad else 'too slow' if slow else 'same', d or f'{done} inputs' + (f', the own build runs over 20 s with {os.path.basename(i)}' if slow else ''), took, own_t, rel_t, done)
+        traces[v] += traced
+        res[v] = ('DIFFERS' if bad else 'LINES' if lines else 'too slow' if slow else 'same', d or f'{done} inputs' + (f', the own build runs over 20 s with {os.path.basename(i)}' if slow else ''), took, own_t, rel_t, done)
     return name, res
 
 os.makedirs(work, exist_ok=True)
@@ -79,7 +89,7 @@ for v in variants:  # build the runtime once, not in four processes at the same 
 with ThreadPoolExecutor(int(os.environ.get('JOBS', '4'))) as ex:
     rs = list(ex.map(one, enumerate(jobs)))
 for v in variants:
-    print(v, dict(Counter(r[v][0] for _, r in rs)), 'runs compared:', sum(r[v][5] for _, r in rs))
+    print(v, dict(Counter(r[v][0] for _, r in rs)), 'runs compared:', sum(r[v][5] for _, r in rs), 'of them with lines of an error:', traces[v])
     if os.environ.get('CHECK'): print('   llcheck: not proved', unproved[v])
     for name, r in rs:
         if r[v][0] not in ('same', 'refused') or os.environ.get('SHOW'): print('  ', r[v][0], name, r[v][1])

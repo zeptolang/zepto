@@ -18,7 +18,7 @@ import (
 // NoRegs an error can come back (rt_try_enter returns twice): there every access is volatile, so each value is in
 // its own place in the frame whenever something is called.
 func LL(m *Module, darwin bool) string {
-	g := &llgen{m: m, fns: map[string]*Func{}, obj: map[string]string{}, decl: map[string]string{}, hints: map[string]bool{"const": true, "cold": true}}
+	g := &llgen{m: m, fns: map[string]*Func{}, obj: map[string]string{}, decl: map[string]string{}, places: newPlaces(m, darwin), hints: map[string]bool{"const": true, "cold": true}}
 	for _, h := range strings.FieldsFunc(os.Getenv("ZEPTO_LL_HINTS"), func(c rune) bool { return c == ',' }) { // to measure them: "tbaa,-const"
 		g.hints[strings.TrimPrefix(h, "-")] = h[0] != '-'
 	}
@@ -32,6 +32,7 @@ func LL(m *Module, darwin bool) string {
 		g.function(f, promise)
 	}
 	g.main(darwin)
+	g.places.finish(g)
 	body := g.b.String()
 	g.b.Reset()
 	g.p("; Written by zepto build --release.\n")
@@ -47,6 +48,7 @@ func LL(m *Module, darwin bool) string {
 		g.p("%s\n", g.decl[s])
 	}
 	g.b.WriteString(llTail)
+	g.b.WriteString(g.places.b.String())
 	return g.b.String()
 }
 
@@ -77,7 +79,7 @@ const llTail = `
 attributes #0 = { nounwind "frame-pointer"="non-leaf" "disable-tail-calls"="true" }
 attributes #1 = { nounwind noinline "frame-pointer"="non-leaf" "disable-tail-calls"="true" }
 attributes #2 = { returns_twice nounwind }
-attributes #3 = { nobuiltin }
+attributes #3 = { nobuiltin nomerge }
 !0 = !{!"branch_weights", i32 1, i32 1048575}
 !1 = !{!"zepto"}
 !2 = !{!"header", !1, i64 0}
@@ -121,22 +123,23 @@ func llSigs() map[string]llSig {
 }
 
 type llgen struct {
-	m     *Module
-	b     strings.Builder
-	fns   map[string]*Func
-	obj   map[string]string // symbol of the data -> its LLVM global
-	decl  map[string]string
-	hints map[string]bool // what LLVM is told beyond the meaning of the instructions, see below
-	sigs  map[string]llSig
+	m      *Module
+	b      strings.Builder
+	fns    map[string]*Func
+	obj    map[string]string // symbol of the data -> its LLVM global
+	decl   map[string]string
+	hints  map[string]bool // what LLVM is told beyond the meaning of the instructions, see below
+	sigs   map[string]llSig
+	places llplaces
 	// the function being written
 	check *llcheck // or nil
 	f     *Func
 	valid map[Reg]bool
 	vol   string
 	n     int
-	ovf   bool
-	dead  bool   // the block has its terminator
-	rare  string // the blocks of failures, after the others
+	ovf   map[string]bool // the blocks that call overflow
+	dead  bool            // the block has its terminator
+	rare  string          // the blocks of failures, after the others
 }
 
 func (g *llgen) p(f string, a ...any) { fmt.Fprintf(&g.b, f, a...) }
@@ -315,7 +318,7 @@ func (g *llgen) declare(sym string) (llSig, bool) {
 }
 
 func (g *llgen) function(f *Func, promise *llpromise) {
-	g.f, g.valid, g.n, g.ovf, g.rare = f, promise.valid, 0, false, ""
+	g.f, g.valid, g.n, g.ovf, g.rare = f, promise.valid, 0, map[string]bool{}, ""
 	g.vol = ""
 	attrs := "#0"
 	if f.NoRegs {
@@ -325,7 +328,7 @@ func (g *llgen) function(f *Func, promise *llpromise) {
 	for _, p := range f.Params {
 		ps = append(ps, fmt.Sprintf("%s %%a%d", lltype(f.Class[p]), p))
 	}
-	g.p("\ndefine internal %s %s(%s) %s {\n", lltype(result(f)), llfn(f.Name), strings.Join(ps, ", "), attrs)
+	g.p("\ndefine internal %s %s(%s) %s {\n", lltype(result(f)), llfn(f.Name), strings.Join(ps, ", "), attrs+g.scope(f))
 	g.label("entry")
 	for r, c := range f.Class {
 		g.p("  %%v%d = alloca %s, align 8\n", r, lltype(c))
@@ -366,7 +369,7 @@ func (g *llgen) function(f *Func, promise *llpromise) {
 		// rt_start sets the limit before it calls the program, and nothing changes it later.
 		low := g.tmp("icmp ult i64 %s, %s", at, g.tmp("load i64, ptr @rt_stack_limit, align 8%s", g.hint("inv", ", !invariant.load !9")))
 		g.p("  br i1 %s, label %%low, label %%b%d%s\n", low, f.Blocks[0].ID, g.weights())
-		g.rare += "low:\n  call void @rt_stack_overflow()\n  unreachable\n"
+		g.rare += "low:\n  call void @rt_stack_overflow() #3" + g.at(nil) + "\n  unreachable\n"
 	} else {
 		g.p("  br label %%b%d\n", f.Blocks[0].ID)
 	}
@@ -405,10 +408,6 @@ func (g *llgen) function(f *Func, promise *llpromise) {
 		}
 	}
 	g.b.WriteString(g.rare)
-	if g.ovf {
-		g.declare("overflow")
-		g.p("ovf:\n  call void @overflow()\n  unreachable\n")
-	}
 	g.p("}\n")
 }
 
@@ -462,7 +461,7 @@ func (g *llgen) fits(s llSig, i *Ins) bool {
 func (g *llgen) call(i *Ins) {
 	if i.Sym == "rt_try_enter" {
 		g.declare(i.Sym)
-		g.put(i.Dst, g.convert(g.tmp("call ptr @rt_try_enter(ptr %s) #2", g.convert(g.get(i.Args[0]), "i64", "ptr")), "ptr", "i64"))
+		g.put(i.Dst, g.convert(g.tmp("call ptr @rt_try_enter(ptr %s) #2"+g.at(i), g.convert(g.get(i.Args[0]), "i64", "ptr")), "ptr", "i64"))
 		return
 	}
 	var as []string
@@ -492,13 +491,13 @@ func (g *llgen) call(i *Ins) {
 				arg(a, s.params[k])
 			}
 			if s.ret == "void" {
-				g.p("  call void %s(%s) #3\n", fn, strings.Join(as, ", "))
+				g.p("  call void %s(%s) #3%s\n", fn, strings.Join(as, ", "), g.at(i))
 				return
 			}
 			if s.ret == "ptr" && i.Dst != NoReg && g.valid[i.Dst] {
 				attrs = g.hint("deref", "nonnull dereferenceable(16) ")
 			}
-			v := g.tmp("call %s%s %s(%s) #3", attrs, s.ret, fn, strings.Join(as, ", "))
+			v := g.tmp("call %s%s %s(%s) #3%s", attrs, s.ret, fn, strings.Join(as, ", "), g.at(i))
 			if i.Dst != NoReg {
 				g.put(i.Dst, g.convert(v, s.ret, lltype(g.f.Class[i.Dst])))
 			}
@@ -509,7 +508,7 @@ func (g *llgen) call(i *Ins) {
 	for _, a := range i.Args {
 		arg(a, lltype(g.f.Class[a]))
 	}
-	v := g.tmp("call %s %s(%s) #3", ret, fn, strings.Join(as, ", "))
+	v := g.tmp("call %s %s(%s) #3%s", ret, fn, strings.Join(as, ", "), g.at(i))
 	if i.Dst != NoReg {
 		g.put(i.Dst, g.convert(v, ret, lltype(g.f.Class[i.Dst])))
 	}
@@ -550,8 +549,13 @@ func (g *llgen) ins(i *Ins) {
 		r := g.tmp("call { i64, i1 } %s(i64 %s, i64 %s)", full, x, y)
 		v := g.tmp("extractvalue { i64, i1 } %s, 0", r)
 		o := g.tmp("extractvalue { i64, i1 } %s, 1", r)
-		g.ovf = true
-		g.p("  br i1 %s, label %%ovf, label %%ok%d%s\n", o, g.n, g.weights())
+		to := fmt.Sprintf("ovf.%d.%d", i.File, i.Line) // one block for every place, so that the error names it
+		if !g.ovf[to] {
+			g.ovf[to] = true
+			g.declare("overflow")
+			g.rare += to + ":\n  call void @overflow() #3" + g.at(i) + "\n  unreachable\n"
+		}
+		g.p("  br i1 %s, label %%%s, label %%ok%d%s\n", o, to, g.n, g.weights())
 		g.label(fmt.Sprintf("ok%d", g.n))
 		g.put(i.Dst, v)
 	}
@@ -675,7 +679,7 @@ func (g *llgen) ins(i *Ins) {
 		n := g.n
 		g.p("  br i1 %s, label %%in%d, label %%out%d%s\n", c, n, n, g.hint("cold", ", !prof !12"))
 		g.declare("badIndex")
-		g.rare += fmt.Sprintf("out%d:\n  call void @badIndex(i64 %s, i64 %s)\n  unreachable\n", n, x, y)
+		g.rare += fmt.Sprintf("out%d:\n  call void @badIndex(i64 %s, i64 %s) #3%s\n  unreachable\n", n, x, y, g.at(i))
 		g.label(fmt.Sprintf("in%d", n))
 	case OpCall, OpCallR:
 		g.call(i)
@@ -726,6 +730,13 @@ define i32 @main(i32 %%argc, ptr %%argv, ptr %%envp) #0 {
 `)
 	fields := []string{"ptr " + llfn(g.m.Main), "ptr " + llfn(g.m.Init), "ptr @bss", fmt.Sprintf("ptr getelementptr (i8, ptr @bss, i64 %d)", g.m.BSS),
 		"ptr " + from, "ptr " + to, fmt.Sprintf("i64 %d", os), "ptr null", "ptr null"}
+	if g.places.on { // the table that lltable.go adds after linking
+		text, lines := `@"\01segment$start$__TEXT"`, `@"\01section$start$__ZLINES$__lines"`
+		for _, s := range []string{text, lines} {
+			g.decl[s] = s + " = external global i8"
+		}
+		fields[7], fields[8] = "ptr "+text, "ptr "+lines
+	}
 	for k, v := range fields {
 		g.p("  %%p%d = getelementptr inbounds i8, ptr %%info, i64 %d\n  store %s, ptr %%p%d, align 8\n", k, 8*k, v, k)
 	}

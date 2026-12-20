@@ -39,6 +39,23 @@ change('                *obj = ~(u64)freelist[c][kind];', '                want_
 open(p, 'w').write(s + open(extra).read())
 PY
 fi
+# The lines of runtime errors: the functions of lines.c instead of those of core.c, and calls that fail are never merged,
+# so that each keeps its place when LLVM inlines the function around it.
+python3 - "$out/src" "$here/lines.c" <<'PY'
+import re, sys
+src, new = sys.argv[1:]; s = open(src + '/core.c').read()
+parts = open(new).read().split('//---\n')
+for head, text in (('static Str *trace(bool names, u64 *stop) {', parts[0]), ('static i64 overflow_trace(', parts[1])):
+    assert s.count(head) == 1, head
+    a = s.index(head); b = s.index('\n}\n', a) + 3
+    s = s[:a] + text + s[b:]
+s = re.sub(r'(?s)// The entry of the table of lines for the return address lr.*?\n}\n', '', s)
+open(src + '/core.c', 'w').write(s)
+h = open(src + '/rt.h').read()
+h, n = re.subn(r'(?m)^_Noreturn void (fail|failc|failf)\(', r'__attribute__((nomerge)) _Noreturn void \1(', h)
+assert n == 3
+open(src + '/rt.h', 'w').write(h)
+PY
 F="-O2 -std=gnu11 -w -fno-strict-aliasing -ffp-contract=off -fno-math-errno -fwrapv -ffreestanding -fvisibility=hidden"
 n=0
 for f in "$out"/src/*.c; do

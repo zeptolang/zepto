@@ -115,6 +115,10 @@ class Fn:
         elif k == 16 and self.known('[int]'):
             v = r.choice(self.known('[int]'))
             self.emit(r.choice([f'{v}.append({self.int()})', f'if len({v}) > 1 {{ {v}[1] = {self.int()} }}', f'if len({v}) > 2 {{ {v}.pop() }}']))
+        elif k == 19 and self.known('[int]'):  # an index that changes between two uses; may end the function with an error
+            v, q = r.choice(self.known('[int]')), self.new('q')
+            self.emit(f'let {q} = {r.randint(0, 1)}'); self.emit(f't += {v}[{q}]'); self.emit(f'{q} += {r.choice([1, 1, 2, 7])}')
+            self.emit(r.choice([f't += {v}[{q}]', f'{v}[{q}] = t', f'if {v}[{q}] > 2 {{ t += {v}[{q}] }}'])); self.ints.append(q)
         elif k == 17 and o and self.vars[o] in ('[int]?', 'str?', '[str]?'):
             self.emit(f't += len({o} ?? {GIVE[self.vars[o]][0]})')
         elif k == 18 and self.known('[[int]]'):

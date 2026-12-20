@@ -206,8 +206,8 @@ func runTest(t zeptoTest) (why string) {
 		text := "runtime error: " + errorText(r)
 		if a, ok := r.(assertError); ok {
 			text = a.String()
-		} else if h, ok := r.(httpError); ok {
-			text += fmt.Sprintf(" (fail with status %d)", h.status)
+		} else if h, ok := r.(httpError); ok { // fail(418, "teapot"), or a second equal value in a unique column
+			text = fmt.Sprintf("failed with status %d: %s (nothing caught it)", h.status, h.msg)
 		}
 		at := strings.Split(strings.TrimSuffix(zeptoTrace(), "\n"), "\n") // "    at file:line", innermost first
 		lines := strings.Split(text, "\n")

@@ -51,7 +51,7 @@ FAIL  checks/failing.zepto:58  fails: an assert in a function
 FAIL  checks/failing.zepto:62  fails: a runtime error in the test
     checks/failing.zepto:64: runtime error: index out of range [2] with length 2
 FAIL  checks/failing.zepto:67  fails: an uncaught fail
-    checks/failing.zepto:69: runtime error: this name is already taken (fail with status 409)
+    checks/failing.zepto:69: failed with status 409: this name is already taken (nothing caught it)
 FAIL  checks/failing.zepto:72  fails: a runtime error in a route
     checks/failing.zepto:75: assert call("GET", "/items/1/share?among=0").status == 200
         left:  500

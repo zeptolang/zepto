@@ -786,6 +786,22 @@ func (g *gen) assignPat(p *LetPat, v string, declare bool) {
 	}
 }
 
+// inRow makes a change of a part of a row a change of the row: it is stored, and undone if the route fails.
+func (g *gen) inRow(target Expr, set func(v string)) func(v string) {
+	f := rowField(target)
+	if f == nil {
+		return set
+	}
+	return func(v string) {
+		t := g.tmp()
+		g.emit("%s := %s", t, v)
+		row, table := g.expr(f.X), tableOf(f.X.Type()).Name
+		g.emit("T_%s.before(%s)", table, row)
+		set(t)
+		g.emit("T_%s.after(%s)", table, row)
+	}
+}
+
 // place evaluates the parts of an assignment target and returns code to read and to write it.
 func (g *gen) place(e Expr) (get string, set func(v string)) {
 	hold := func(x string, keep Expr) string {
@@ -869,11 +885,11 @@ func (g *gen) assign(s *AssignStmt) {
 		}
 		t := prune(r.t)
 		if s.Op == "+" && t.K == kList {
-			g.emit("%s.extend(%s)", get, g.expr(s.bin.R))
+			g.inRow(s.Targets[0], func(v string) { g.emit("%s.extend(%s)", get, v) })(g.expr(s.bin.R))
 			return
 		}
 		if s.Op == "|" && t.K == kSet {
-			g.emit("%s.update(setList(%s))", get, g.expr(s.bin.R))
+			g.inRow(s.Targets[0], func(v string) { g.emit("%s.update(setList(%s))", get, v) })(g.expr(s.bin.R))
 			return
 		}
 		r.Code = get

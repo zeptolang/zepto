@@ -21,7 +21,7 @@ route GET "/notes/{id}" (me: User = auth, id: int) -> Note {
 
 The question behind it: **can a model write a language it has never seen, from a description that fits in the prompt?** [SPEC.md](SPEC.md) is that description, the whole language in about 2,700 words. Paste it into the prompt and ask for a program.
 
-**Status: an experiment, version 0.1.** There are no modules, no packages besides Go's standard library and no editor support. The language will change. Don't put data you care about in it yet.
+**Status: an experiment, version 0.2 (not released).** New in 0.2: a program can be a folder of files, tests are part of the language (`zepto test`), tables change without losing data (`was`, `drop`, `migrate`), an answer is sent only after its changes are on the disk, and services can call other services, run blocks on a schedule and read forms, cookies and uploads. There are no packages besides Go's standard library and no editor support. The language will change. What is known to be wrong is listed in the report of the 0.2 work, not here yet.
 
 ## Try it
 
@@ -71,7 +71,7 @@ Requests per second for the same service with 10,000 rows, 32 clients, one lapto
 What to read into it:
 
 - **Django is as cheap and as short.** The difference in cost is within noise (1.04x, 0.88-1.22). Zepto's advantages over it are speed and a single binary, not tokens.
-- **The speed has a price.** Zepto keeps all rows in memory and flushes changes to a file once a second, so a power failure can lose the last second, and the data must fit into memory. The others store in SQLite.
+- **The speed has a price.** Zepto keeps all rows in memory, so the data must fit into memory. The others store in SQLite. The numbers above were measured with 0.1, which flushed changes to its file once a second. Since 0.2 an answer waits until its changes are on the disk (requests that finish together share one `fsync`): with 32 clients, creating a row went from about 86,000 to 37,000-50,000 per second in `tests/web/load.go`, and with one client from 18,000 to 4,100. Reading did not change.
 - **Outside web services the unfamiliar language costs more.** On plain algorithm tasks Haiku needs 1.48x the output tokens of Go and gets 44 of 48 right on the first try (Go 48).
 - It is one model, small programs and one run per comparison. The language was designed by Claude, the family that was then measured.
 
@@ -79,7 +79,7 @@ All tasks, prompts, replies and scripts: [zepto-bench](https://github.com/zeptol
 
 ## Storage
 
-A route runs alone, or together with others that provably change nothing. If it fails, nothing it changed is stored. Changes are appended to `tables.jsonl` in the data folder. `tests/web/test_store.py` compares the storage with a model over random operations, restarts and kills.
+A route runs alone, or together with others that provably change nothing. If it fails, nothing it changed is stored. Changes are appended to `tables.jsonl` in the data folder, and the answer is sent after they are on the disk. The file records the tables it was written with: when the program's tables change, a start either carries every stored value into the new shape or refuses, changes nothing and prints the line to write ([SPEC.md](SPEC.md), "Changing tables"). `zepto backup DATA DEST` copies the data of a running service, `zepto repair DATA` deals with a damaged line ([SPEC-ops.md](SPEC-ops.md)). `tests/web/test_store.py` compares the storage with a model over random operations, restarts and kills; `test_schema.py` does the same for chains of table changes, and `test_crash.py` for a full disk and a failing `fsync`.
 
 ## Speed of plain code
 
@@ -128,6 +128,9 @@ Best of five runs, seconds, the same algorithms in three languages (`build` with
 | `fast.go` | partial sorting, routes that may run in parallel |
 | `golib.go`, `json.go` | Go packages ([SPEC-go.md](SPEC-go.md)), JSON |
 | `web.go`, `runtime/web.go`, `runtime/table.go` | routes, tables, HTML |
+| `schema.go`, `runtime/schema.go`, `datafile.go` | changing tables, the data file, `backup` and `repair` |
+| `runtime/test.go` | `zepto test` |
+| [SPEC-ops.md](SPEC-ops.md), [SPEC-python.md](SPEC-python.md) | running a service; known differences from Python |
 | `tests/run.sh build/zepto` | all tests; needs Go and Python 3.12 |
 
 ## Name

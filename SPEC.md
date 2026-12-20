@@ -1,4 +1,4 @@
-# Zepto 0.1
+# Zepto 0.2
 
 Zepto is a small statically typed language that compiles to a native program. It has braces and `fn` like Rust or Swift, and the everyday library of Python. **Where a name below also exists in Python, it behaves as in Python**, unless this sheet says otherwise. The common functions need no import.
 

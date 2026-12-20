@@ -6,8 +6,9 @@ With --bin 1, for a program built, also the executables of `zc build` and `zepto
 
 The unit is one program. For each: the Go generator writes the text of the module (exit 0), or refuses
 the program (exit 4, `native: ... is not supported yet`), or the checker refuses it (exit 1). zc must do
-the same: the same bytes of text, or the same message and exit status. Programs that zc refuses as web
-services (not ported, BIG-selfgen.md) are counted apart. Prints "SET: совпало N из M" per set, then the
+the same: the same bytes of text, or the same message and exit status. Web services, found by the tokens
+of their source (`route` at the start of a line, a call of `serve`), that zc refuses as such (not ported,
+BIG-selfgen.md) are counted apart; that refusal for any other program is a difference. Prints "SET: совпало N из M" per set, then the
 total; "НЕПОЛНЫЙ ПРОГОН" when a set was missing or cut down. Exit status 1 on any difference, 3 when
 everything matched but the run was incomplete, 0 otherwise."""
 import concurrent.futures, importlib.util, os, shutil, subprocess, sys, tempfile
@@ -22,6 +23,30 @@ def load(name, path):
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+def zepto_files(d):  # the .zepto files of a folder as zepto finds them: no names that start with . or _
+    for r, dirs, names in os.walk(d):
+        dirs[:] = sorted(x for x in dirs if not x.startswith((".", "_")) and not os.path.islink(os.path.join(r, x)))
+        for n in sorted(names):
+            if n.endswith(".zepto") and not n.startswith((".", "_")) and not os.path.islink(os.path.join(r, n)):
+                yield os.path.join(r, n)
+
+
+def is_web(zepto, path):
+    """A web service by the tokens of its source: `route` at the start of a line or a call of `serve`
+    (the words inside strings and comments do not count)."""
+    for f in (zepto_files(path) if os.path.isdir(path) else [path]):
+        out = subprocess.run([zepto, "emit", "--tokens", f], capture_output=True).stdout.decode("utf-8", "replace")
+        toks = [l.split(" ", 5) for l in out.split("\n") if l and not l.startswith((" ", "comment", "error"))]
+        for i, t in enumerate(toks):
+            if len(t) < 6 or t[0] != "ident":
+                continue
+            if t[5] == '"route"' and (i == 0 or toks[i - 1][0] == "nl"):
+                return True
+            if t[5] == '"serve"' and i + 1 < len(toks) and len(toks[i + 1]) == 6 and toks[i + 1][5] == '"("':
+                return True
+    return False
 
 
 def main():
@@ -49,6 +74,8 @@ def main():
     sets = []  # (name, [(label, kind, source)]); kind: "path" or "text"
     corpus = zdiff.programs(os.path.join(root, "tests"), True) + zdiff.programs(os.path.join(root, "examples"), True)
     corpus += sorted(os.path.join(root, "tests", "native", "web", f) for f in os.listdir(os.path.join(root, "tests", "native", "web")) if f.endswith(".zepto"))
+    cases = sorted(os.path.join(here, "_cases", f) for f in os.listdir(os.path.join(here, "_cases")) if f.endswith(".zepto"))
+    sets.append(("selfgen cases", [(os.path.relpath(p, root), "path", p) for p in cases]))
     sets.append(("tests+examples", [(os.path.relpath(p, root), "path", p) for p in corpus]))
     zc_src = os.path.join(root, "build", "zc-src")
     own = [os.path.join(root, "self"), os.path.join(root, "selfnative")] + ([zc_src] if os.path.isdir(zc_src) else [])
@@ -87,7 +114,7 @@ def main():
                 s = subprocess.run([zc, "emit-ir", path, "-o", gb], env=env, capture_output=True, timeout=600)
             except subprocess.TimeoutExpired:
                 return "different", "timeout"
-            if s.returncode == 4 and WEB in s.stderr.decode(errors="replace"):
+            if s.returncode == 4 and WEB in s.stderr.decode(errors="replace") and is_web(zepto, path):
                 return "web", ""
             if s.returncode == 4 and b"`import go`" in s.stderr:
                 return "import go", ""

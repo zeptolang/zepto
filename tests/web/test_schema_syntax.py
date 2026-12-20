@@ -244,7 +244,8 @@ if code != 0 or out != "[6, 1] m false\n1 7 x true 1\n": fail("was, drop and mig
 
 # after a syntax error the parser goes on at the next declaration: `migrate "name"` is one, and so is `drop`
 code, _, err = run("check", 'table Task { title: str }\nfn broken( {\n}\nmigrate "fill" (row: Task) { row.title = "x" }\nfn also( {\n}\ndrop Old\nfn third( {\n}\nfn main() {}\n')
-if code != 1 or [l.split(":")[1] for l in err.split("\n") if "error:" in l] != ["2", "5", "8"]: fail("syntax errors around a migrate and a drop", err)
+# (the same message a third time is only counted: "... and 1 more ... (line 8)")
+if code != 1 or [l.split(":")[1] for l in err.split("\n") if "error:" in l][:2] != ["2", "5"] or not ("p.zepto:8:" in err or "(line 8)" in err): fail("syntax errors around a migrate and a drop", err)
 
 # a program that serves has empty tables until serve() has read the stored rows: using one before is an error
 EARLY = """table Log { text: str }

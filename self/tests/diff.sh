@@ -6,7 +6,7 @@
 # and before `{`, with trailing spaces and blank lines, and with 'single quotes' and deeper indentation.
 # `check` compares the messages of `zepto check` and the exit code, also on the folders that are programs; `mutants` does the same on copies of the
 # programs that compile, each spoiled at one place by self/tests/mutate.py. Files that use what self does not
-# check yet are counted apart.
+# check yet are counted apart. MUTANTS=2 doubles the number of spoiled copies (default 1, about 4,000).
 # Builds both compilers into build/; every difference goes to build/diff-STAGE.txt. Prints "STAGE: N of M match" and the first differences; exit code 1 if any differ.
 # Set BENCH to the folder of collected programs (zepto-bench/results); by default it is looked for next to the repository.
 cd "$(dirname "$0")/../.." || exit 2

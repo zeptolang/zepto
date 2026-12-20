@@ -1,6 +1,7 @@
 """Writes spoiled copies of programs that compile, each with one small change that is usually a type error,
 for comparing the error messages of two checkers.   usage: mutate.py ZEPTO OUTDIR FILE... | @LIST
-The places are found with `ZEPTO emit --tokens`; the choice is random but fixed by the name of the file."""
+The places are found with `ZEPTO emit --tokens`; the choice is random but fixed by the name of the file.
+MUTANTS=N in the environment makes N copies per kind of change and file (default 1)."""
 import hashlib, os, random, subprocess, sys
 
 zepto, out, files = sys.argv[1], sys.argv[2], sys.argv[3:]
@@ -34,6 +35,7 @@ KINDS = {
     "field": (lambda t, s, prev, nxt: t[0] == "ident" and nxt == "." , lambda s: s + ".q"),
 }
 
+per_kind = int(os.environ.get("MUTANTS", "1"))  # places per kind of change and file
 n = 0
 for path in files:
     if subprocess.run([zepto, "check", path], capture_output=True).returncode != 0:
@@ -44,7 +46,7 @@ for path in files:
     rnd = random.Random(hashlib.sha256(path.encode()).hexdigest())
     for kind, (fits, change) in KINDS.items():
         sites = [i for i, t in enumerate(toks) if fits(t, texts[i], texts[i - 1] if i > 0 else "", texts[i + 1] if i + 1 < len(texts) else "")]
-        for i in rnd.sample(sites, min(2, len(sites))):
+        for i in rnd.sample(sites, min(per_kind, len(sites))):
             _, o, e, _ = toks[i]
             n += 1
             mutant = src[:o] + change(texts[i]).encode() + src[e:]

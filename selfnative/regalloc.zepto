@@ -1,0 +1,252 @@
+# The register allocator of native/regalloc.go: linear scan over one live interval per virtual
+# register, from its first to its last live position. A home is a machine register (>= 0) or a frame
+# slot s, written ~s (< 0).
+
+struct Pools {
+    saved: [[int]]  # by class: registers that survive calls
+    scratch: [[int]]  # by class: registers that calls destroy
+    args: [[int]]  # by class: registers that carry arguments; free between calls
+}
+
+struct Interval {
+    r: int
+    start: int
+    end: int
+    call: bool  # a call happens while the value is needed
+    arg: bool  # the value is an argument or the result of a call, or a parameter
+}
+
+struct Alloc {
+    home: [int]
+    nslots: int
+    used: [{int}]  # by class: the machine registers given out
+}
+
+# Sets of registers are lists of 32-bit words (a shift by 63 would overflow an int).
+fn bit_has(s: [int], r: int) -> bool {
+    return (s[r >> 5] >> (r & 31)) & 1 != 0
+}
+
+fn bit_add(s: [int], r: int) {
+    s[r >> 5] = s[r >> 5] | (1 << (r & 31))
+}
+
+# bit_members lists the registers in a set, in increasing order.
+fn bit_members(s: [int]) -> [int] {
+    let out: [int] = []
+    for w in range(len(s)) {
+        let x = s[w]
+        if x == 0 { continue }
+        for k in range(32) {
+            if (x >> k) & 1 != 0 { out.append(w * 32 + k) }
+        }
+    }
+    return out
+}
+
+# bisect_left is the first place in the sorted xs whose value is >= v.
+fn bisect_left(xs: [int], v: int) -> int {
+    let lo = 0
+    let hi = len(xs)
+    while lo < hi {
+        let mid = (lo + hi) // 2
+        if xs[mid] < v {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    return lo
+}
+
+fn allocate(f: Func, pools: Pools) -> Alloc {
+    let n = len(f.cls)
+    let home = [0] * n
+    let used: [{int}] = [set(), set()]
+    if f.noregs {
+        for i in range(n) {
+            home[i] = ~i
+        }
+        return Alloc(home, n, used)
+    }
+    # Positions: every instruction has one; a block covers [first[b], last[b]].
+    let nb = len(f.blocks)
+    let first = [0] * nb
+    let last = [0] * nb
+    let pos = 0
+    let calls: [int] = []
+    for b in f.blocks {
+        first[b.id] = pos
+        for i in range(len(b.ins)) {
+            # A call right before dead does not come back, so it destroys nothing that is used later.
+            let returns = i + 1 >= len(b.ins) or b.ins[i + 1].op != "dead"
+            if returns and is_call(b.ins[i].op) { calls.append(pos) }
+            pos += 1
+        }
+        last[b.id] = pos - 1
+        if len(b.ins) == 0 {
+            last[b.id] = pos
+            pos += 1
+        }
+    }
+    # Liveness of registers at block borders, by the usual backward iteration.
+    let words = (n + 31) // 32
+    let gen: [[int]] = []
+    let kill: [[int]] = []
+    let live_in: [[int]] = []
+    let live_out: [[int]] = []
+    for b in f.blocks {
+        let g = [0] * words
+        let k = [0] * words
+        for ins in b.ins {
+            for r in ins_uses(ins) {
+                if not bit_has(k, r) { bit_add(g, r) }
+            }
+            if ins.dst != -1 { bit_add(k, ins.dst) }
+        }
+        gen.append(g)
+        kill.append(k)
+        live_in.append([0] * words)
+        live_out.append([0] * words)
+    }
+    let changed = true
+    while changed {
+        changed = false
+        for bi in range(nb - 1, -1, -1) {
+            let b = f.blocks[bi]
+            let o = live_out[b.id]
+            if len(b.ins) > 0 {
+                let t = b.ins[-1]
+                for s in [t.t, t.e] {
+                    if s != -1 {
+                        let si = live_in[s]
+                        for w in range(words) {
+                            o[w] = o[w] | si[w]
+                        }
+                    }
+                }
+            }
+            let g = gen[b.id]
+            let k = kill[b.id]
+            let li = live_in[b.id]
+            for w in range(words) {
+                let v = g[w] | (o[w] & ~k[w])
+                if v != li[w] {
+                    li[w] = v
+                    changed = true
+                }
+            }
+        }
+    }
+    let start = [1 << 30] * n
+    let end = [-2] * n
+    let touch = (r: int, p: int) => {
+        if p < start[r] { start[r] = p }
+        if p > end[r] { end[r] = p }
+    }
+    for p in f.params {
+        touch(p, -1)
+    }
+    pos = 0
+    for b in f.blocks {
+        for r in bit_members(live_in[b.id]) {
+            touch(r, first[b.id])
+        }
+        for r in bit_members(live_out[b.id]) {
+            touch(r, last[b.id])
+        }
+        for ins in b.ins {
+            for r in ins_uses(ins) {
+                touch(r, pos)
+            }
+            if ins.dst != -1 { touch(ins.dst, pos) }
+            pos += 1
+        }
+        if len(b.ins) == 0 { pos += 1 }
+    }
+    # Tier 0 are the argument registers: only for values that no call touches, so that moving
+    # arguments into place can never overwrite one. Tier 1 are destroyed by calls, tier 2 survive them.
+    let touched = [false] * n
+    for p in f.params {
+        touched[p] = true
+    }
+    for b in f.blocks {
+        for ins in b.ins {
+            if is_call(ins.op) {
+                for r in ins_uses(ins) {
+                    touched[r] = true
+                }
+                if ins.dst != -1 { touched[ins.dst] = true }
+            }
+        }
+    }
+    let ivs: [Interval] = []
+    for r in range(n) {
+        if end[r] < -1 {
+            home[r] = ~0  # never used
+            continue
+        }
+        let k = bisect_left(calls, start[r] + 1)  # the first call after the start
+        ivs.append(Interval(r, start[r], end[r], k < len(calls) and calls[k] < end[r], touched[r]))
+    }
+    ivs.sort(key=iv => iv.start)
+    let free: [[[int]]] = [[], []]
+    let tier_of: [{int: int}] = [{}, {}]
+    for c in range(2) {
+        for t, l in enumerate([pools.args[c], pools.scratch[c], pools.saved[c]]) {
+            free[c].append(l.copy())
+            for reg in l {
+                tier_of[c][reg] = t
+            }
+        }
+    }
+    let lowest = (iv: Interval) => if iv.call { 2 } elif iv.arg { 1 } else { 0 }
+    let nslots = 0
+    let active: [Interval] = []
+    for iv in ivs {
+        # Give back the registers of intervals that are over.
+        let still: [Interval] = []
+        for a in active {
+            if a.end < iv.start {
+                let c = f.cls[a.r]
+                let reg = home[a.r]
+                free[c][tier_of[c][reg]].append(reg)
+            } else {
+                still.append(a)
+            }
+        }
+        active = still
+        let c = f.cls[iv.r]
+        let got = false
+        let t = lowest(iv)
+        while t < 3 and not got {
+            let l = free[c][t]
+            if len(l) > 0 {
+                home[iv.r] = l.pop()
+                used[c].add(home[iv.r])
+                active.append(iv)
+                got = true
+            }
+            t += 1
+        }
+        if got { continue }
+        # No register: the interval of this class that ends last goes to the frame, if it can give its register.
+        let vi = -1
+        for i, a in enumerate(active) {
+            if f.cls[a.r] == c and a.end > iv.end and (vi < 0 or a.end > active[vi].end) and tier_of[c][home[a.r]] >= lowest(iv) {
+                vi = i
+            }
+        }
+        if vi >= 0 {
+            let victim = active[vi]
+            home[iv.r] = home[victim.r]
+            home[victim.r] = ~nslots
+            nslots += 1
+            active[vi] = iv
+            continue
+        }
+        home[iv.r] = ~nslots
+        nslots += 1
+    }
+    return Alloc(home, nslots, used)
+}

@@ -1,0 +1,32 @@
+# The back half of the native compiler, written in Zepto: from the text of the intermediate
+# representation to the executable file, byte for byte as native.Build in Go writes it.
+#   zepto build --native --emit-ir prog.ir PATH        the text of the module (native/irtext.go)
+#   selfnative prog.ir native/rt/rt_arm64.elf OUT      the executable, for the target the text names
+# Steps: read_ir (ir.zepto), optimize (opt.zepto), allocate (regalloc.zepto), compile_arm64
+# (arm64.zepto, encode.zepto), link and build_elf (link.zepto), build_macho with its signature (macho.zepto).
+
+fn build(m: Module, rt: RtImage) -> [int] {
+    if m.target != "linux/arm64" and m.target != "darwin/arm64" { fail(f"native: target {m.target} is not supported yet") }
+    let darwin = m.target == "darwin/arm64"
+    let p = compile_module(m, start_stub(m, darwin))
+    if darwin { return build_macho(p, rt) }
+    return build_elf(p, rt)
+}
+
+fn main() {
+    let a = args()
+    if len(a) != 3 {
+        eprint("usage: selfnative PROGRAM.ir RUNTIME.elf OUT")
+        exit(2)
+    }
+    try {
+        let m = read_ir(read_file(a[0]))
+        let rt = load_rt(read_file(a[1]).bytes())
+        let out = build(m, rt)
+        write_file(a[2], bytes(out))
+        make_executable(a[2])
+    } catch e {
+        eprint(e)
+        exit(1)
+    }
+}

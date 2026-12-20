@@ -14,7 +14,7 @@ import (
 //
 //	zepto-ir 1
 //	target linux/arm64                    or darwin/arm64
-//	main NAME / init NAME / bss BYTES
+//	main NAME / init NAME / bss BYTES / opt 1|0 (0: ZEPTO_NATIVE_OPT=0, Optimize does nothing)
 //	file NAME                             the files of the program, in order (the rest of the line)
 //	data BYTES, then lines "x HEX" of up to 64 bytes
 //	sym NAME OFFSET                       a symbol of the data, sorted by name
@@ -63,7 +63,11 @@ func Text(m *Module, target string) (string, error) {
 			return "", err
 		}
 	}
-	fmt.Fprintf(&s, "zepto-ir 1\ntarget %s\nmain %s\ninit %s\nbss %d\n", target, m.Main, m.Init, m.BSS)
+	opt := 0
+	if Opt {
+		opt = 1
+	}
+	fmt.Fprintf(&s, "zepto-ir 1\ntarget %s\nmain %s\ninit %s\nbss %d\nopt %d\n", target, m.Main, m.Init, m.BSS, opt)
 	for _, f := range m.Files {
 		if err := line(f); err != nil {
 			return "", err

@@ -651,50 +651,73 @@ func (t *stype) known() *stype {
 }
 
 // emptyValue is the JSON of the empty value of a type: what a column holds until a migrate assigns it.
-func emptyValue(t *stype, e *typeEnv, depth int) string {
-	fields := func(fs []sfield) string {
+// An enum gets its first variant whose fields do not loop back to a type around it.
+func emptyValue(t *stype, e *typeEnv, within []string) (string, bool) {
+	fields := func(fs []sfield, w []string) (string, bool) {
 		var s []string
 		for _, f := range fs {
-			if v := emptyValue(f.t, e, depth+1); f.name == "" {
+			if f.name != "" && f.def {
+				continue
+			}
+			v, ok := emptyValue(f.t, e, w)
+			if !ok {
+				return "", false
+			}
+			if f.name == "" {
 				s = append(s, v)
-			} else if !f.def {
+			} else {
 				s = append(s, quoteJSON(f.name)+": "+v)
 			}
 		}
 		if len(fs) > 0 && fs[0].name == "" {
-			return "[" + strings.Join(s, ", ") + "]"
+			return "[" + strings.Join(s, ", ") + "]", true
 		}
-		return "{" + strings.Join(s, ", ") + "}"
+		return "{" + strings.Join(s, ", ") + "}", true
 	}
 	switch t.k {
 	case 'i', 'f', 'g':
-		return "0"
+		return "0", true
 	case 'b':
-		return "false"
+		return "false", true
 	case 's':
-		return `""`
+		return `""`, true
 	case '[', 'S':
-		return "[]"
+		return "[]", true
 	case '{':
-		return "{}"
+		return "{}", true
 	case '(':
 		var s []string
 		for _, a := range t.args {
-			s = append(s, emptyValue(a, e, depth+1))
+			v, ok := emptyValue(a, e, within)
+			if !ok {
+				return "", false
+			}
+			s = append(s, v)
 		}
-		return "[" + strings.Join(s, ", ") + "]"
+		return "[" + strings.Join(s, ", ") + "]", true
 	case 'N':
-		switch d := e.def(t.name); {
-		case d == nil || d.kind == 'j' || depth > 50:
-		case d.kind == 's':
-			return fields(d.fields)
-		case len(d.variants) > 0 && len(d.variants[0].fields) == 0:
-			return quoteJSON(d.variants[0].name)
-		case len(d.variants) > 0:
-			return "{" + quoteJSON(d.variants[0].name) + ": " + fields(d.variants[0].fields) + "}"
+		d := e.def(t.name)
+		if d == nil || d.kind == 'j' {
+			return "null", true
 		}
+		if slices.Contains(within, t.name) {
+			return "", false
+		}
+		w := append(within[:len(within):len(within)], t.name)
+		if d.kind == 's' {
+			return fields(d.fields, w)
+		}
+		for _, v := range d.variants {
+			if len(v.fields) == 0 {
+				return quoteJSON(v.name), true
+			}
+			if body, ok := fields(v.fields, w); ok {
+				return "{" + quoteJSON(v.name) + ": " + body + "}", true
+			}
+		}
+		return "", false
 	}
-	return "null"
+	return "null", true
 }
 
 // --- the file: one line per transaction ---
@@ -1233,7 +1256,8 @@ type colPlan struct {
 	wider func(v *jsonNode) string // for a column that gets a wider type: the number in a value that would change
 	to    *schemaCol
 	from  string // the stored column whose values it takes, or ""
-	empty string // JSON of what it holds until a migrate assigns it; "" if it has a default
+	empty bool   // it has no default: until a migrate assigns it, a row without a value holds an empty one
+	json  string // JSON of that empty value, computed when rows are carried over
 }
 
 type tablePlan struct {
@@ -1249,16 +1273,24 @@ type tablePlan struct {
 // reading them as the new type widens them.
 func (tp *tablePlan) convert(row *jsonNode) *jsonNode {
 	out := &jsonNode{kind: '{', at: row.at}
-	for _, c := range tp.cols {
+	for i := range tp.cols {
+		c := &tp.cols[i]
 		var v *jsonNode
 		if c.from != "" {
 			v = row.field(c.from)
 		}
 		if v == nil {
-			if c.empty == "" {
+			if !c.empty {
 				continue
 			}
-			v = (&jsonParser{s: c.empty}).value(nil, "")
+			if c.json == "" {
+				s, ok := emptyValue(parseType(c.to.typ), &typeEnv{text: declared.types}, nil)
+				if !ok {
+					fail("a value of this type cannot be made")
+				}
+				c.json = s
+			}
+			v = (&jsonParser{s: c.json}).value(nil, "")
 		}
 		v.parent, v.at = out, "."+c.to.name
 		out.keys, out.list = append(out.keys, c.to.name), append(out.list, v)
@@ -1418,7 +1450,7 @@ func planSchema(path string, s *storedSchema, pending []*schemaMigrate) *schemaP
 					same = false
 				}
 				if sc.have < st.rows && !dc.def && dc.name != "id" { // a file of Zepto 0.1: some rows lack it
-					cp.empty = emptyValue(parseType(dc.typ), env, 0)
+					cp.empty = true
 					if !sets(dc.name) {
 						problem("%d of %s have no value for the column `%s` (%s).\n    give it a default:               %s\n"+
 							"    or compute it for every row:     migrate \"fill %s\" (row: %s) { row.%s = ... }\n%s",
@@ -1429,7 +1461,7 @@ func planSchema(path string, s *storedSchema, pending []*schemaMigrate) *schemaP
 				same = false
 				diff("new %s", dc.name)
 				if !dc.def {
-					cp.empty = emptyValue(parseType(dc.typ), env, 0)
+					cp.empty = true
 					unfilled[dc] = true
 				}
 			}

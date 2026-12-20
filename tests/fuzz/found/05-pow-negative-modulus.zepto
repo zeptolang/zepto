@@ -1,5 +1,0 @@
-# compiler-05: pow(a, b, m) with m < 0 fails; Python gives a result in (m, 0].
-# expect: output (Python)
-fn main() {
-    print(pow(-7, 4, -16), pow(3, 2, -5))
-}

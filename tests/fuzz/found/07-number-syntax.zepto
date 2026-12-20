@@ -1,5 +1,0 @@
-# compiler-07: int(), parse_int() and float() refuse text that Python reads: 1_000, Unicode digits.
-# expect: output (Python)
-fn main() {
-    print(int("1_000"), parse_int("1_000"), float("1_0.5"), int("\u{663}"))
-}

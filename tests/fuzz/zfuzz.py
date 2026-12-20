@@ -141,6 +141,8 @@ def classify(ctx, src, code, err, origin):
             ctx.report("message", "an error without a message", src, "exit status 1, empty stderr")
         elif not DIAG.match(err):
             ctx.report("message", "odd message: " + norm(err), src, err[:2000])
+        elif len(DIAG.findall(err)) > 20:  # several errors at a time, but not a flood
+            ctx.report("message", "more than 20 errors", src, err[:3000])
     return True
 
 
@@ -259,12 +261,7 @@ def fmt_check(ctx, items, jobs):
         if code is None:
             return ("hang", "fmt: " + origin, src, "zepto fmt did not finish")
         if "not stable" in err:
-            # compiler-31: `- -x` and `+ +x`. Known only if the file is stable without the second sign
-            g = ctx.file(re.sub(rb"([-+])(\s*)\1", rb"\1\2", src))
-            sig = "formatting is not stable"
-            if ctx.run("fmt", g, timeout=60)[0] == 0:
-                sig += " (- - or + +)"
-            return ("fmt", sig, src, f"exit {code}\n{err[:3000]}")
+            return ("fmt", "formatting is not stable", src, f"exit {code}\n{err[:3000]}")
         if code == 3 or (code not in (0, 1)) or "panic:" in err:
             return ("fmt", norm(err), src, f"exit {code}\n{err[:3000]}")
         if code == 1:

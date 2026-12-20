@@ -164,6 +164,10 @@ in `notes/findings/compiler-NN-*.md` with the expected and actual result and the
 Fixed in `next` by `core` (b4b8b8b): 01, 02, 14, 21, 22, 25 (their tests are now regular tests: `tests/consts.zepto`,
 `tests/errors/self.zepto`, `tests/errors/limits.zepto`, `tests/fmt/messy.txt`); 20 by task 1. Their tests were removed
 from `found/`, their lines from `known.txt` and `exprgen.KNOWN`.
+Fixed in `next` 2adb783 (`fix-compiler`): 03, 04, 05, 06, 07, 08, 09, 11, 15, 16, 17, 18, 19, 24, 26, 27, 31, and the
+`\r` part of 13; their tests left `found/` and the generators compare those things again. Open: 10, 12, 13 (rest),
+23, 28, 29, 30. Integer and float leaves are also written as `parse_int("5")!` / `parse_float("1.5")!` a quarter of
+the time, so that Go cannot fold them and the run-time code is compared.
 
 14 and 17 were found in generated programs, 18 in the short programs, 21, 22, 25 and 26 in mutated programs of the
 benchmark, 19 and 20 by hand-written probes of odd declarations (cyclic types, `main` with parameters, recursive

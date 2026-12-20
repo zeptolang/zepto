@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -30,8 +31,14 @@ type formatter struct {
 func formatSource(src string) (text string, err *Diag) {
 	toks, comments := lexAll(src, Pos{Line: 1, Col: 1}, false)
 	p := newParser(toks)
-	if p.program(); len(p.errs) > 0 {
+	prog := p.program()
+	if len(p.errs) > 0 {
 		return "", &p.errs[0]
+	}
+	if slices.Contains(prog.names(), "assert") { // the file has its own assert: `assert (x)` is a call of it
+		for i := range p.lay.calls {
+			delete(p.lay.spaced, i)
+		}
 	}
 	f := &formatter{src: src, toks: toks, lay: p.lay, comments: map[int][]Comment{}}
 	for _, c := range comments {

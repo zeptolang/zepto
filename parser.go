@@ -11,6 +11,7 @@ import (
 type parser struct {
 	src      string // what the tokens were read from, if it is a whole file
 	errs     []Diag // one for each declaration of the top level that could not be read
+	asserts  map[int]*assertMemo
 	toks     []Token
 	i        int
 	nl       []bool // top is true where newlines end statements
@@ -27,12 +28,23 @@ type layout struct {
 	spaced map[int]bool // "(" of a route
 	tight  map[int]bool // "=" of a named argument, ":" of a slice
 	conds  map[int]cond // a if c else b, by its first token
+	calls  map[int]bool // "(" or "[" after `assert` where the line may also be a call of the program's own assert
+}
+
+// add takes over what another layout says about its tokens.
+func (l *layout) add(m *layout) {
+	for _, x := range [][2]map[int]bool{{l.starts, m.starts}, {l.spaced, m.spaced}, {l.tight, m.tight}, {l.calls, m.calls}} {
+		maps.Copy(x[0], x[1])
+	}
+	maps.Copy(l.blocks, m.blocks)
+	maps.Copy(l.kinds, m.kinds)
+	maps.Copy(l.conds, m.conds)
 }
 
 type cond struct{ ifTok, elseTok, end int }
 
 func newLayout() *layout {
-	return &layout{starts: map[int]bool{}, blocks: map[int]int{}, kinds: map[int]string{}, spaced: map[int]bool{}, tight: map[int]bool{}, conds: map[int]cond{}}
+	return &layout{starts: map[int]bool{}, blocks: map[int]int{}, kinds: map[int]string{}, spaced: map[int]bool{}, tight: map[int]bool{}, conds: map[int]cond{}, calls: map[int]bool{}}
 }
 
 // at number of the next token, for the layout.
@@ -670,43 +682,58 @@ func (p *parser) assertStmt() Stmt {
 	case n.Kind == tOp && !strings.Contains("( [ { - ~", n.Text), n.Kind == tKeyword && strings.Contains("and or in else", n.Text), n.Kind == tNL, n.Kind == tEOF:
 		return nil
 	}
-	s := &AssertStmt{sp: sp{p.toks[start].Pos}}
-	end, lay, err := p.attempt(start+1, func() {
-		s.X = p.expr()
-		if p.accept(",") {
-			s.Msg = p.expr()
+	m := p.asserts[start] // a statement inside one that is read twice is still read once
+	if m == nil {
+		m = &assertMemo{stmt: &AssertStmt{sp: sp{p.toks[start].Pos}}}
+		if p.asserts == nil {
+			p.asserts = map[int]*assertMemo{}
 		}
-	})
-	if n.is("(") || n.is("[") {
-		if endCall, layCall, _ := p.attempt(start, func() { s.Call = p.simple() }); endCall >= end && endCall >= 0 {
-			if endCall > end { // assert [0] = 5
-				s.X, s.Msg = nil, nil
+		p.asserts[start] = m
+		s := m.stmt
+		m.end, m.lay, m.err = p.attempt(start+1, func() {
+			s.X = p.expr()
+			if p.accept(",") {
+				s.Msg = p.expr()
 			}
-			end, lay, err = endCall, layCall, nil
-		} else {
-			s.Call = nil
+		})
+		if n.is("(") || n.is("[") {
+			if endCall, layCall, _ := p.attempt(start, func() { s.Call = p.simple() }); endCall >= m.end && endCall >= 0 {
+				if endCall > m.end { // assert [0] = 5
+					s.X, s.Msg = nil, nil
+				}
+				m.end, m.lay, m.err = endCall, layCall, nil
+			} else {
+				s.Call = nil
+			}
+		}
+		if m.err == nil {
+			m.lay.spaced[start+1] = s.X != nil && (s.Call == nil || n.Pos != p.toks[start].End) // as written, if it may be a call
+			m.lay.calls[start+1] = s.X != nil && s.Call != nil
+			if last := p.toks[m.end-1]; p.src != "" {
+				lines := strings.Split(p.src[p.toks[start].Off:last.EndOff], "\n")
+				for i := range lines {
+					lines[i] = strings.TrimSpace(lines[i])
+				}
+				s.Text = strings.Join(lines, " ")
+			} else { // inside an f-string
+				s.Text = "assert"
+			}
 		}
 	}
-	if err != nil {
-		panic(*err)
+	if m.err != nil {
+		panic(*m.err)
 	}
-	for _, m := range [][2]map[int]bool{{p.lay.starts, lay.starts}, {p.lay.spaced, lay.spaced}, {p.lay.tight, lay.tight}} {
-		maps.Copy(m[0], m[1])
-	}
-	maps.Copy(p.lay.blocks, lay.blocks)
-	maps.Copy(p.lay.kinds, lay.kinds)
-	maps.Copy(p.lay.conds, lay.conds)
-	p.i, p.lay.spaced[start+1] = end, s.X != nil && (s.Call == nil || n.Pos != p.toks[start].End) // as written, if it may be a call
-	if last := p.toks[p.i-1]; p.src != "" {
-		lines := strings.Split(p.src[p.toks[start].Off:last.EndOff], "\n")
-		for i := range lines {
-			lines[i] = strings.TrimSpace(lines[i])
-		}
-		s.Text = strings.Join(lines, " ")
-	} else { // inside an f-string
-		s.Text = "assert"
-	}
-	return s
+	p.lay.add(m.lay)
+	p.i = m.end
+	return m.stmt
+}
+
+// assertMemo is what assertStmt found at a token.
+type assertMemo struct {
+	stmt *AssertStmt
+	end  int
+	lay  *layout
+	err  *syntaxError
 }
 
 func (p *parser) stmt() Stmt {

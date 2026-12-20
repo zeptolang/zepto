@@ -835,7 +835,15 @@ func (p *perID) set(id int, v int64) {
 	case id >= 0 && id < len(p.dense):
 		p.dense[id] = v
 	case id >= 0 && id <= 2*len(p.dense)+1<<16:
-		p.dense = append(p.dense, make([]int64, id+1-len(p.dense))...)
+		d := make([]int64, max(2*len(p.dense), id+1))
+		copy(d, p.dense)
+		p.dense = d
+		for k, sv := range p.sparse {
+			if k >= 0 && k < len(p.dense) {
+				p.dense[k] = sv
+				delete(p.sparse, k)
+			}
+		}
 		p.dense[id] = v
 	default:
 		if p.sparse == nil {

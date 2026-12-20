@@ -1,7 +1,7 @@
 # A Zepto compiler front end written in Zepto: lexer, parser, formatter and type checker.
-#   self tokens FILE   the tokens and comments, as `zepto emit --tokens FILE` prints them
-#   self ast FILE      the syntax tree, as `zepto emit --ast FILE`
-#   self fmt FILE      the file in the standard style, as `zepto emit --fmt FILE`
+# self tokens FILE: the tokens and comments, as `zepto emit --tokens FILE` prints them
+# self ast FILE: the syntax tree, as `zepto emit --ast FILE`
+# self fmt FILE: the file in the standard style, as `zepto emit --fmt FILE`
 
 fn usage() {
     eprint("usage: self tokens|ast|fmt FILE")

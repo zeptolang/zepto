@@ -49,7 +49,9 @@ let ops = "**= //= <<= >>= ... ** // << >> == != <= >= => -> ?? && || += -= *= /
 # Unicode spaces that may stand between tokens, besides the ASCII ones.
 let wide_spaces = {0x85, 0xA0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200A, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000, 0xFEFF}
 
-fn is_digit(c: int) -> bool { return 48 <= c <= 57 }
+fn is_digit(c: int) -> bool {
+    return 48 <= c <= 57
+}
 
 fn is_ident(c: int) -> bool {
     return c == 95 or 97 <= c <= 122 or 65 <= c <= 90 or is_digit(c)
@@ -88,14 +90,18 @@ struct Lexer {
     start: int = 0  # where the current token starts
     comments: [Comment] = []
 
-    fn pos(self) -> Pos { return Pos(self.line, self.col) }
+    fn pos(self) -> Pos {
+        return Pos(self.line, self.col)
+    }
 
     fn peek(self, n: int) -> int {
         if self.i + n < len(self.b) { return self.b[self.i + n] }
         return 0
     }
 
-    fn at(self, s: str) -> bool { return self.src[self.i:self.i + len(s)] == s }
+    fn at(self, s: str) -> bool {
+        return self.src[self.i:self.i + len(s)] == s
+    }
 
     fn advance(self, n: int) {
         let k = n
@@ -370,7 +376,9 @@ struct Lexer {
             if c == 34 or c == 39 {  # a nested string literal
                 self.advance(1)
                 while self.peek(0) != c {
-                    if self.peek(0) == 0 or self.peek(0) == 10 { fail(syntax(open, "", "this { is not closed")) }
+                    if self.peek(0) == 0 or self.peek(0) == 10 {
+                        fail(syntax(open, "", "this { is not closed"))
+                    }
                     if self.peek(0) == 92 { self.advance(1) }
                     self.advance(1)
                 }
@@ -383,7 +391,9 @@ struct Lexer {
             self.advance(1)
         }
         let part = FPart(true, pos=at, toks=lex(self.src[start:self.i], at).toks)
-        if len(part.toks) == 1 { fail(syntax(open, "write {{ for a literal brace", "empty {} in an f-string")) }
+        if len(part.toks) == 1 {
+            fail(syntax(open, "write {{ for a literal brace", "empty {} in an f-string"))
+        }
         if self.peek(0) == 58 {
             self.advance(1)
             part.has_fmt = true
@@ -397,8 +407,7 @@ struct Lexer {
 # lex reads all tokens of src, which starts at position at. A syntax error fails, with syntax_error set.
 fn lex(src: str, at: Pos) -> Lexer {
     let lx = Lexer(src, src.bytes(), line=at.line, col=at.col)
-    while lx.next() {
-    }
+    while lx.next() {}
     lx.start = lx.i
     lx.emit(TEOF, "", lx.pos())
     return lx

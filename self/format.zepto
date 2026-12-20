@@ -1,17 +1,21 @@
 # The formatter gives every program one look; it writes the tokens again, with the layout the parser
 # recorded. No options:
-#   - four spaces, one statement per line, blocks opened on the same line;
-#   - an `if` without `else` around one simple statement stays on one line if it fits, and so do
-#     short values and function values; every other block is spread out;
-#   - where a construct has two spellings, one is used: elif, "double quotes", # comments,
-#     and if c { a } else { b } for a conditional value.
+# - four spaces, one statement per line, blocks opened on the same line;
+# - an `if` without `else` around one simple statement stays on one line if it fits, and so do
+# short values and function values; every other block is spread out;
+# - where a construct has two spellings, one is used: elif, "double quotes", # comments,
+# and if c { a } else { b } for a conditional value.
 # Line breaks inside brackets are the author's.
 
 let max_line = 100
 
-fn indent(n: int) -> str { return "    " * n }
+fn indent(n: int) -> str {
+    return "    " * n
+}
 
-fn comment_text(c: Comment) -> str { return ("# " + c.text).rstrip(" ") }
+fn comment_text(c: Comment) -> str {
+    return ("# " + c.text).rstrip(" ")
+}
 
 fn chars(s: str) -> int {
     let n = 0
@@ -53,7 +57,9 @@ struct Formatter {
         return i
     }
 
-    fn comments_at(self, i: int) -> [Comment] { return self.comments.get(i, []) }
+    fn comments_at(self, i: int) -> [Comment] {
+        return self.comments.get(i, [])
+    }
 
     # body writes the statements between tokens lo and hi, each on its own line. hi is the closing
     # brace, or the end of the file.
@@ -63,7 +69,9 @@ struct Formatter {
         let prev_end = 0  # line of the previous statement's end
         let prev_big = false  # it was several lines long
         let blank = (line: int, big: bool) => {
-            if len(b) > 0 and prev_end != 0 and (big or prev_big or line > prev_end + 1) { b.append("\n") }
+            if len(b) > 0 and prev_end != 0 and (big or prev_big or line > prev_end + 1) {
+                b.append("\n")
+            }
         }
         while true {
             let last = i >= hi
@@ -305,7 +313,11 @@ struct Formatter {
     # conditional writes a if c else b as if c { a } else { b }.
     fn conditional(self, i: int, c: Cond, ind: int, inside: bool) -> str {
         let one_line = self.short or inside
-        let part = (x: str) => if one_line { "{ " + x + " }" } else { "{\n" + indent(ind + 1) + x + "\n" + indent(ind) + "}" }
+        let part = (x: str) => if one_line {
+            "{ " + x + " }"
+        } else {
+            "{\n" + indent(ind + 1) + x + "\n" + indent(ind) + "}"
+        }
         let inner = if one_line { ind } else { ind + 1 }
         self.lay.conds.pop(i)  # take the entry out while its own first part is written
         let a = self.run(i, c.if_tok, inner)
@@ -313,7 +325,9 @@ struct Formatter {
         let s = "if " + self.run(c.if_tok + 1, c.else_tok, ind) + " " + part(a)
         let e = self.skip(c.else_tok + 1)
         let c2 = self.lay.conds.get(e)
-        if c2 != none and c2.end == c.end { return s + " el" + self.conditional(e, c2, ind, inside) }
+        if c2 != none and c2.end == c.end {
+            return s + " el" + self.conditional(e, c2, ind, inside)
+        }
         return s + " else " + part(self.run(c.else_tok + 1, c.end, inner))
     }
 
@@ -348,7 +362,9 @@ struct Formatter {
         if i in self.lay.spaced { return true }
         if p in self.lay.blocks or i in self.lay.blocks { return true }
         if a.is("(") or a.is("[") or a.is("{") or a.is(".") or a.is("~") { return false }
-        if b.is(")") or b.is("]") or b.is("}") or b.is(",") or b.is(".") or b.is(":") or b.is("!") or b.is("?") { return false }
+        if b.is(")") or b.is("]") or b.is("}") or b.is(",") or b.is(".") or b.is(":") or b.is("!") or b.is("?") {
+            return false
+        }
         if b.is("(") or b.is("[") { return not self.operand(p) and not a.is("fn") }
         if a.is("-") or a.is("+") {  # a sign is written without a space
             let q = p - 1

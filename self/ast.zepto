@@ -61,7 +61,12 @@ enum Expr {
 
 struct NamedArg { name: str, pos: Pos, x: Expr }
 
-struct FmtPart { lit: str = "", x: Expr? = none, spec: [FmtPart] = [], fmt: bool = false }
+struct FmtPart {
+    lit: str = ""
+    x: Expr? = none
+    spec: [FmtPart] = []
+    fmt: bool = false
+}
 
 struct CompClause { names: LetPat, source: Expr, ifs: [Expr] }
 
@@ -151,7 +156,12 @@ struct StructDecl {
 
 struct Variant { pos: Pos, name: str, fields: [Param] = [] }
 
-struct EnumDecl { pos: Pos, name: str, variants: [Variant] = [], methods: [FnDecl] = [] }
+struct EnumDecl {
+    pos: Pos
+    name: str
+    variants: [Variant] = []
+    methods: [FnDecl] = []
+}
 
 struct TypeDecl { pos: Pos, name: str, te: TypeExpr }
 
@@ -167,7 +177,13 @@ struct RouteDecl {
     body: Block
 }
 
-struct DropDecl { pos: Pos, table: str, table_pos: Pos, col: str = "", col_pos: Pos = Pos(0, 0) }
+struct DropDecl {
+    pos: Pos
+    table: str
+    table_pos: Pos
+    col: str = ""
+    col_pos: Pos = Pos(0, 0)
+}
 
 struct MigrateDecl { pos: Pos, row: Param, old: Param?, body: Block }
 

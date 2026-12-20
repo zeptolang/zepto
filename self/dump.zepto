@@ -7,7 +7,21 @@ fn quote(s: str) -> str {
     let b = s.bytes()
     for i in range(len(b)) {
         let c = b[i]
-        let e = if c == 92 { "\\\\" } elif c == 34 { "\\\"" } elif c == 10 { "\\n" } elif c == 9 { "\\t" } elif c == 13 { "\\r" } elif c < 32 or c == 127 { f"\\x{c:02x}" } else { "" }
+        let e = if c == 92 {
+            "\\\\"
+        } elif c == 34 {
+            "\\\""
+        } elif c == 10 {
+            "\\n"
+        } elif c == 9 {
+            "\\t"
+        } elif c == 13 {
+            "\\r"
+        } elif c < 32 or c == 127 {
+            f"\\x{c:02x}"
+        } else {
+            ""
+        }
         if e != "" {
             out.append(s[plain:i])
             out.append(e)
@@ -19,7 +33,9 @@ fn quote(s: str) -> str {
     return "".join(out)
 }
 
-fn ps(p: Pos) -> str { return f"{p.line}:{p.col}" }
+fn ps(p: Pos) -> str {
+    return f"{p.line}:{p.col}"
+}
 
 fn kind_name(k: TokKind) -> str {
     return match k {

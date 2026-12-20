@@ -28,7 +28,9 @@ let foreign = {
 
 let levels = [["|"], ["^"], ["&"], ["<<", ">>"], ["+", "-"], ["*", "/", "//", "%"]]
 
-fn same_pos(a: Pos, b: Pos) -> bool { return a.line == b.line and a.col == b.col }
+fn same_pos(a: Pos, b: Pos) -> bool {
+    return a.line == b.line and a.col == b.col
+}
 
 fn describe(t: Token) -> str {
     return match t.kind {
@@ -88,11 +90,17 @@ struct Parser {
 
     # --- token helpers ---
 
-    fn significant(self) -> bool { return self.nl[-1] }
+    fn significant(self) -> bool {
+        return self.nl[-1]
+    }
 
-    fn push(self, nl: bool) { self.nl.append(nl) }
+    fn push(self, nl: bool) {
+        self.nl.append(nl)
+    }
 
-    fn pop(self) { self.nl.pop() }
+    fn pop(self) {
+        self.nl.pop()
+    }
 
     fn skip_nl(self) {
         while self.toks[self.i].kind == TNL {
@@ -117,7 +125,9 @@ struct Parser {
         return self.i
     }
 
-    fn begin(self) { self.lay.starts.add(self.idx()) }
+    fn begin(self) {
+        self.lay.starts.add(self.idx())
+    }
 
     # after returns the k-th token after the current one, ignoring newlines.
     fn after(self, k: int) -> Token {
@@ -134,7 +144,9 @@ struct Parser {
         return self.toks[j]
     }
 
-    fn at(self, s: str) -> bool { return self.peek().is(s) }
+    fn at(self, s: str) -> bool {
+        return self.peek().is(s)
+    }
 
     fn accept(self, s: str) -> bool {
         if self.at(s) {
@@ -147,7 +159,11 @@ struct Parser {
     fn expect(self, s: str, where: str) -> Token {
         let t = self.peek()
         if not t.is(s) {
-            let help = if s == "{" and t.kind == TOp and t.text == ":" { "blocks use braces: { ... }" } else { "" }
+            let help = if s == "{" and t.kind == TOp and t.text == ":" {
+                "blocks use braces: { ... }"
+            } else {
+                ""
+            }
             fail(syntax(t.pos, help, f"expected `{s}` {where}, found {describe(t)}"))
         }
         return self.next()
@@ -156,7 +172,11 @@ struct Parser {
     fn ident(self, what: str) -> Token {
         let t = self.peek()
         if t.kind != TIdent {
-            let help = if t.kind == TKeyword { f"`{t.text}` is a keyword; pick another name" } else { "" }
+            let help = if t.kind == TKeyword {
+                f"`{t.text}` is a keyword; pick another name"
+            } else {
+                ""
+            }
             fail(syntax(t.pos, help, f"expected {what}, found {describe(t)}"))
         }
         return self.next()
@@ -309,7 +329,9 @@ struct Parser {
             if t.kind == TInt {
                 self.next()
                 status = status_value(t.text)
-                if status < 100 or status > 599 { fail(syntax(t.pos, "", f"`{t.text}` is not an HTTP status")) }
+                if status < 100 or status > 599 {
+                    fail(syntax(t.pos, "", f"`{t.text}` is not an HTTP status"))
+                }
             }
             if not self.at("{") or self.looks_like_type() { ret = self.type_expr() }
         }
@@ -394,7 +416,11 @@ struct Parser {
         if self.at("<") {
             fail(syntax(self.peek().pos, "write the struct for the concrete type", "there are no generic structs"))
         }
-        self.members((t: Token) => { d.fields.append(self.param(t, true)) }, (f: FnDecl) => { d.methods.append(f) })
+        self.members((t: Token) => {
+            d.fields.append(self.param(t, true))
+        }, (f: FnDecl) => {
+            d.methods.append(f)
+        })
         return d
     }
 
@@ -402,7 +428,11 @@ struct Parser {
         self.next()
         let n = self.ident("an enum name")
         let d = EnumDecl(n.pos, n.text)
-        self.members((t: Token) => { d.variants.append(self.variant(t)) }, (f: FnDecl) => { d.methods.append(f) })
+        self.members((t: Token) => {
+            d.variants.append(self.variant(t))
+        }, (f: FnDecl) => {
+            d.methods.append(f)
+        })
         return d
     }
 
@@ -489,7 +519,9 @@ struct Parser {
     # at_migrate tells `migrate (...) {` from a call of a function with that name.
     fn at_migrate(self) -> bool {
         let t = self.peek()
-        if t.kind != TIdent or t.text != "migrate" or not self.toks[self.i + 1].is("(") { return false }
+        if t.kind != TIdent or t.text != "migrate" or not self.toks[self.i + 1].is("(") {
+            return false
+        }
         let depth = 0
         let j = self.i + 1
         while self.toks[j].kind != TEOF {
@@ -564,7 +596,11 @@ struct Parser {
             self.next()
             self.push(false)
             let k = self.type_expr()
-            te = if self.accept(":") { GenT(t.pos, "map", [k, self.type_expr()]) } else { GenT(t.pos, "set", [k]) }
+            te = if self.accept(":") {
+                GenT(t.pos, "map", [k, self.type_expr()])
+            } else {
+                GenT(t.pos, "set", [k])
+            }
             self.expect("}", "after the type")
             self.pop()
         } elif t.is("(") {
@@ -597,7 +633,11 @@ struct Parser {
             }
             te = NameT(t.pos, name)
         } else {
-            let help = if t.is("&") or t.is("*") { "there are no pointers: structs, lists, maps and sets are references already" } else { "" }
+            let help = if t.is("&") or t.is("*") {
+                "there are no pointers: structs, lists, maps and sets are references already"
+            } else {
+                ""
+            }
             fail(syntax(t.pos, help, f"expected a type, found {describe(t)}"))
         }
         if self.toks[self.i].is("(") and same_pos(self.toks[self.i - 1].end, self.toks[self.i].pos) {  # str(1..200)
@@ -643,7 +683,9 @@ struct Parser {
         } elif f.kind == TStr {
             while true {
                 let v = self.peek()
-                if v.kind != TStr { fail(syntax(v.pos, "", f"expected a string, found {describe(v)}")) }
+                if v.kind != TStr {
+                    fail(syntax(v.pos, "", f"expected a string, found {describe(v)}"))
+                }
                 values.append(self.next().text)
                 if not self.accept("|") and not self.accept(",") { break }
             }
@@ -656,7 +698,9 @@ struct Parser {
             self.next()
             hi = self.rule_number()
             if self.accept(",") {
-                if self.peek().kind != TStr { fail(syntax(self.peek().pos, "", "expected a regular expression in quotes")) }
+                if self.peek().kind != TStr {
+                    fail(syntax(self.peek().pos, "", "expected a regular expression in quotes"))
+                }
                 let re = self.next()
                 pattern = re.text
                 let bad = ""
@@ -736,7 +780,9 @@ struct Parser {
             let body = self.block("try")
             self.continue_line(["catch"])
             self.expect("catch", "after the try block")
-            if self.at("(") { fail(syntax(self.peek().pos, "write `catch e { ... }`", "unexpected `(`")) }
+            if self.at("(") {
+                fail(syntax(self.peek().pos, "write `catch e { ... }`", "unexpected `(`"))
+            }
             let name = if self.peek().kind == TIdent { self.next().text } else { "" }
             return TryS(s, body, name, self.block("try"))
         } elif t.is("fn") and self.after(1).kind == TIdent {
@@ -1010,7 +1056,9 @@ struct Parser {
             if t.text == "-" {
                 match x {
                     IntLit(_, v) => { return IntLit(t.pos, -v) }
-                    FloatLit(_, text) if not text.startswith("-") => { return FloatLit(t.pos, "-" + text) }
+                    FloatLit(_, text) if not text.startswith("-") => {
+                        return FloatLit(t.pos, "-" + text)
+                    }
                     _ => {}
                 }
             }
@@ -1036,7 +1084,9 @@ struct Parser {
         while not self.at(")") {
             let t = self.peek()
             if t.kind == TIdent and (self.after(1).is("=") or self.after(1).is(":")) {
-                if self.after(1).is(":") { fail(syntax(self.after(1).pos, f"write `{t.text}=value`", "unexpected `:`")) }
+                if self.after(1).is(":") {
+                    fail(syntax(self.after(1).pos, f"write `{t.text}=value`", "unexpected `:`"))
+                }
                 self.next()
                 self.lay.tight.add(self.idx())
                 self.next()
@@ -1044,7 +1094,9 @@ struct Parser {
             } else {
                 let x = self.expr()
                 if self.at("for") { x = self.comp("l", none, x) }
-                if len(named) > 0 { fail(syntax(x.pos(), "", "plain arguments must come before named ones")) }
+                if len(named) > 0 {
+                    fail(syntax(x.pos(), "", "plain arguments must come before named ones"))
+                }
                 args.append(x)
             }
             if not self.accept(",") { break }
@@ -1068,7 +1120,9 @@ struct Parser {
                 self.next()
                 self.skip_nl()
                 let n = self.peek()
-                if n.kind != TIdent and n.kind != TInt { fail(syntax(n.pos, "", f"expected a name after `.`, found {describe(n)}")) }
+                if n.kind != TIdent and n.kind != TInt {
+                    fail(syntax(n.pos, "", f"expected a name after `.`, found {describe(n)}"))
+                }
                 self.next()
                 x = Field(t.pos, x, n.text, n.pos)
             } elif t.is("!") {
@@ -1099,7 +1153,9 @@ struct Parser {
                 if n > 2 { fail(syntax(t.pos, "", "too many `:` in a slice")) }
                 continue
             }
-            if part[n] != none { fail(syntax(self.peek().pos, "", f"expected `]`, found {describe(self.peek())}")) }
+            if part[n] != none {
+                fail(syntax(self.peek().pos, "", f"expected `]`, found {describe(self.peek())}"))
+            }
             part[n] = self.expr_or_tuple()
         }
         self.expect("]", "after the index")
@@ -1134,7 +1190,9 @@ struct Parser {
             return FStr(at, t.text == "html", self.fparts(t.parts))
         } elif t.kind == TIdent {
             let h = foreign.get(t.text, "")
-            if h != "" and self.toks[self.i + 1].kind == TIdent { fail(syntax(t.pos, h, f"unexpected `{t.text}`")) }
+            if h != "" and self.toks[self.i + 1].kind == TIdent {
+                fail(syntax(t.pos, h, f"unexpected `{t.text}`"))
+            }
             self.next()
             return Ident(at, t.text)
         } elif t.is("true") or t.is("false") {
@@ -1155,7 +1213,9 @@ struct Parser {
             return self.brace_lit()
         }
         let help = if t.is("*") { "there is no unpacking with `*`" } else { "" }
-        if t.is("//") or self.i > 0 and self.toks[self.i - 1].is("//") { help = "comments start with #" }
+        if t.is("//") or self.i > 0 and self.toks[self.i - 1].is("//") {
+            help = "comments start with #"
+        }
         if t.is("fn") { help = "write function values as `(a, b) => { ... }`" }
         fail(syntax(t.pos, help, f"expected an expression, found {describe(t)}"))
     }
@@ -1194,7 +1254,9 @@ struct Parser {
             let sub = Parser(q.toks, nl=[false])
             let x = sub.expr_or_tuple()
             let t = sub.peek()
-            if t.kind != TEOF { fail(syntax(t.pos, "", f"unexpected {describe(t)} in an f-string expression")) }
+            if t.kind != TEOF {
+                fail(syntax(t.pos, "", f"unexpected {describe(t)} in an f-string expression"))
+            }
             out.append(FmtPart(x=x, spec=self.fparts(q.spec), fmt=q.has_fmt))
         }
         return out
@@ -1248,7 +1310,9 @@ struct Parser {
                 }
                 elems.append(k)
             }
-            if len(elems) > 0 and len(keys) > 0 { fail(syntax(k.pos(), "", "this literal mixes a map and a set")) }
+            if len(elems) > 0 and len(keys) > 0 {
+                fail(syntax(k.pos(), "", "this literal mixes a map and a set"))
+            }
             if not self.accept(",") { break }
         }
         self.expect("}", "after the literal")
@@ -1343,7 +1407,9 @@ struct Parser {
                 self.no_lambda = saved
             }
             let n = self.peek()
-            if n.is(":") or n.is("->") { fail(syntax(n.pos, "write `pattern => result`", f"expected `=>`, found {describe(n)}")) }
+            if n.is(":") or n.is("->") {
+                fail(syntax(n.pos, "write `pattern => result`", f"expected `=>`, found {describe(n)}"))
+            }
             if n.is(",") {
                 fail(syntax(n.pos, "separate alternatives with `|`; write a tuple pattern as `(a, b)`", "expected `=>`, found `,`"))
             }
@@ -1351,7 +1417,9 @@ struct Parser {
             self.skip_nl()
             arms.append(Arm(pats, guard, self.arm_body(), pos))
             let e = self.peek()
-            if e.kind != TNL and not e.is(",") and not e.is("}") { self.end_stmt(" after a match arm") }
+            if e.kind != TNL and not e.is(",") and not e.is("}") {
+                self.end_stmt(" after a match arm")
+            }
         }
         self.pop()
         self.close_block(open_tok, "match")
@@ -1368,7 +1436,9 @@ struct Parser {
             if n.kind == TNL or n.is(",") or n.is("}") { return ReturnS(t.pos, none) }
             return ReturnS(t.pos, self.expr())
         }
-        if t.kind == TKeyword and t.text not in ["if", "match", "not", "true", "false", "none"] { return self.stmt() }
+        if t.kind == TKeyword and t.text not in ["if", "match", "not", "true", "false", "none"] {
+            return self.stmt()
+        }
         let x = self.expr()
         let n = self.peek()
         if n.kind == TOp and n.text.endswith("=") and n.text not in ["==", "!=", "<=", ">="] {

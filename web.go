@@ -144,6 +144,9 @@ const fetchPrelude = `
 fn fetch(url: str, method: str = "GET", body: str = "", headers: {str: str} = {}, timeout: float = 10.0) -> Response {
     return __fetch(url, method, body, headers, timeout)
 }
+fn fake_fetch(prefix: str, response: Response) {
+    __fake_fetch(prefix, response.body, response.status, response.type, response.headers)
+}
 `
 
 // servicePrelude adds what a program needs for fetch. Programs that do not mention it get nothing,
@@ -156,7 +159,7 @@ func servicePrelude(prog *Program, src string) {
 }
 
 // Built-in functions of services that are not called by name in programs: the prelude wraps them.
-func init() { builtinNames = append(builtinNames, "__fetch") }
+func init() { builtinNames = append(builtinNames, "__fetch", "__fake_fetch") }
 
 // serviceBuiltin checks the built-in functions of this file; ok is false for other names.
 func (c *checker) serviceBuiltin(e *Call, name string) (t *Type, ok bool) {
@@ -178,6 +181,16 @@ func (c *checker) serviceBuiltin(e *Call, name string) (t *Type, ok bool) {
 		}
 		c.releases(e)
 		return resp, true
+	case "__fake_fetch":
+		if c.count(e, name, 5, 5) {
+			for i, at := range []*Type{tyStr, tyStr, tyInt, tyStr, mapOf(tyStr, tyStr)} {
+				c.checkTo(&e.Args[i], at, "an argument of `fake_fetch`")
+			}
+			e.Impure = true
+			e.argv = e.Args
+			e.code("fake_fetch_($0, $1, $2, $3, $4)")
+		}
+		return tyVoid, true
 	}
 	return nil, false
 }

@@ -36,6 +36,7 @@ tested testing/shop; same testing/shop.out
 tested testing/shop "every test"; same testing/shop.some.out
 tested testing/shop "no such test"; same testing/shop.none.out
 ZEPTO_TEST_SECONDS=1 tested testing/slow; same testing/slow.out
+tested testing/fetch; same testing/fetch.out
 "$zepto" emit testing/shop | grep -q "zeptoTests\|func test_\|fails: " && { echo "FAIL tests are in the built program"; bad=1; }
 "$zepto" test ../examples/polls > "$tmp/got" 2>&1 || { echo "FAIL the tests of examples/polls"; cat "$tmp/got"; bad=1; }
 python3 diff_python.py > "$tmp/diff.zepto"

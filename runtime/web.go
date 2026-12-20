@@ -503,6 +503,9 @@ func fetch_(address, method, body string, headers *Map[string, string], timeout 
 	if !(timeout > 0) {
 		fail("fetch: the timeout must be more than 0 seconds")
 	}
+	if inTest {
+		return fakeAnswer(address)
+	}
 	// what Go needs is copied while the lock is held: the program may change the map meanwhile
 	h := http.Header{}
 	typed := false
@@ -542,6 +545,49 @@ func fetch_(address, method, body string, headers *Map[string, string], timeout 
 		fail(why)
 	}
 	return a.copy()
+}
+
+// In `zepto test` there is no network: fetch answers with what the test gave to fake_fetch for the
+// longest prefix of the address. runTest forgets the fakes before every test.
+type fetchFake struct {
+	prefix string
+	a      *webAnswer
+}
+
+var fetchFakes []fetchFake
+
+func fake_fetch_(prefix, body string, status int, kind string, headers *Map[string, string]) {
+	if !inTest {
+		fail("fake_fetch works only in `zepto test`")
+	}
+	a := &webAnswer{status: status, kind: kind, body: body, headers: &Map[string, string]{}}
+	for it := headers.iter(); it.next(); { // as a real answer has them
+		a.headers.set(strings.ToLower(it.k), it.v)
+	}
+	for i := range fetchFakes {
+		if fetchFakes[i].prefix == prefix {
+			fetchFakes[i].a = a
+			return
+		}
+	}
+	fetchFakes = append(fetchFakes, fetchFake{prefix, a})
+}
+
+func fakeAnswer(address string) *webAnswer {
+	var best *fetchFake
+	for i, f := range fetchFakes {
+		if strings.HasPrefix(address, f.prefix) && (best == nil || len(f.prefix) > len(best.prefix)) {
+			best = &fetchFakes[i]
+		}
+	}
+	if best == nil {
+		base := address
+		if u, err := url.Parse(address); err == nil && u.Scheme != "" && u.Host != "" {
+			base = u.Scheme + "://" + u.Host + "/"
+		}
+		failf("fetch in a test: no fake_fetch for %s\n    help: add `fake_fetch(%q, Response(...))` to the test", address, base)
+	}
+	return best.a.copy()
 }
 
 // fetchNow runs without the lock: it touches nothing of the program.

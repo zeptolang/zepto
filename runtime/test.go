@@ -232,6 +232,7 @@ func runTest(t zeptoTest) (why string) {
 		t.(interface{ reset() }).reset()
 	}
 	clearTx()
+	fetchFakes = nil // web.go
 	initGlobals()
 	t.run()
 	return ""

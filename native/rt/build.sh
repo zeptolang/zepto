@@ -9,7 +9,7 @@ cd "$(dirname "$0")"
 t=$(mktemp -d)
 trap 'rm -rf "$t"' EXIT
 CFLAGS="-std=c11 -O2 -ffreestanding -fno-builtin-printf -fPIC -fvisibility=hidden -ffixed-x18 -ffp-contract=off
-    -fno-stack-protector -fno-math-errno -fno-asynchronous-unwind-tables -fno-unwind-tables -fno-ident -Wall -Wextra -Werror"
+    -fno-stack-protector -fno-omit-frame-pointer -fno-math-errno -fno-asynchronous-unwind-tables -fno-unwind-tables -fno-ident -Wall -Wextra -Werror"
 objs=""
 for f in *.c; do
     gcc $CFLAGS -c "$f" -o "$t/${f%.c}.o"

@@ -20,8 +20,7 @@ Counted separately, not as differences:
                     Go build of ZEPTO itself. The two Go builds differ in one thing: ZEPTO writes float
                     products so that Go does not fuse x*y + z into one rounding on ARM64 (gen.go); the
                     reference fuses, the native backend never does. See native/DECISION.md.
-The trace lines ("    at file:line in name") of the reference are not compared: the native runtime
-prints only the first line. Answers of the reference are cached by the generated Go code in native-ref/
+The message of a runtime error is compared with its lines "    at file:line in fn". Answers of the reference are cached by the generated Go code in native-ref/
 next to the compiler; Go's own build cache for these builds is native-gocache/ there, kept small.
 The last line is DIFF OK or DIFF FAILED; the exit status is 1 if any program differs."""
 import concurrent.futures, hashlib, json, os, re, shutil, subprocess, sys, tempfile, threading, time, collections
@@ -146,7 +145,7 @@ def run(cmd, stdin, timeout=20):
     finally:
         shutil.rmtree(cwd, ignore_errors=True)
     err = p.stderr.decode("utf-8", "surrogateescape")
-    m = re.search(r"^runtime error: .*$", err, re.M)
+    m = re.search(r"^runtime error: .*", err, re.M | re.S)  # the message and its "at file:line in fn" lines
     msg = m.group(0) if m else ""
     # Go reports a wrong index when it folds the index into the code (see notes/findings/big-interp-go-constant-index.md).
     msg = re.sub(r"index out of range \[-?\d+\]", "index out of range [N]", msg)
@@ -165,7 +164,7 @@ def one(prog, ctx):
 def go_answers(compiler, compid, src, t, datas, ctx):
     """What the program built through Go by this compiler prints for every input (cached), or None."""
     emit = subprocess.run([compiler, "emit", src], capture_output=True, timeout=60)
-    key = hashlib.sha256(b"surrogateescape" + emit.stdout + compid.encode() + " ".join(ctx["args"]).encode())
+    key = hashlib.sha256(b"surrogateescape, at lines" + emit.stdout + compid.encode() + " ".join(ctx["args"]).encode())
     for d in datas: key.update(hashlib.sha256(d).digest())
     cached = os.path.join(ctx["cache"], key.hexdigest())
     if os.path.exists(cached): return json.load(open(cached))

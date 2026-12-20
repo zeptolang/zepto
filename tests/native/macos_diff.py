@@ -21,7 +21,7 @@ def run(exe, data):
     finally:
         shutil.rmtree(cwd, ignore_errors=True)
     err = p.stderr.decode("utf-8", "replace")
-    m = re.search(r"^runtime error: .*$", err, re.M)
+    m = re.search(r"^runtime error: .*", err, re.M | re.S)
     return [p.stdout.decode("utf-8", "replace"), p.returncode, m.group(0) if m else ""]
 
 def main():

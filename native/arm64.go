@@ -39,6 +39,14 @@ type boundStub struct {
 	at   int // the b.hs to patch
 	a, b int // registers with the index and the length; b < 0 means the constant imm
 	imm  int64
+	pos  [2]int32 // line, file
+}
+
+// LineAt is the place in the program of a call: At is the word after it (the return address) in
+// the function's code.
+type LineAt struct {
+	At         int
+	Line, File int32
 }
 
 type a64 struct {
@@ -51,8 +59,21 @@ type a64 struct {
 	blockAt []int
 	jumps   []jump
 	rels    []Rel
-	ovf     []int
+	ovf     []ovfAt
 	bounds  []boundStub
+	lines   []LineAt
+}
+
+type ovfAt struct {
+	at  int
+	pos [2]int32
+}
+
+// where records the place of the call just written.
+func (c *a64) where(pos [2]int32) {
+	if pos[0] > 0 {
+		c.lines = append(c.lines, LineAt{len(c.w), pos[0], pos[1]})
+	}
 }
 
 type jump struct {
@@ -221,7 +242,7 @@ func (c *a64) branch(cond uint32, t, e *Block, next *Block) {
 	}
 }
 
-func compileARM64(f *Func) ([]uint32, []Rel) {
+func compileARM64(f *Func) ([]uint32, []Rel, []LineAt) {
 	c := &a64{f: f}
 	var used [2]map[int]bool
 	c.home, c.nslots, used = allocate(f, arm64Pools)
@@ -286,12 +307,16 @@ func compileARM64(f *Func) ([]uint32, []Rel) {
 		}
 	}
 	// Out-of-line failures.
-	if len(c.ovf) > 0 {
-		at := len(c.w)
-		c.call("overflow")
-		for _, p := range c.ovf {
-			c.w[p] |= uint32(at-p) & 0x7ffff << 5
+	stubs := map[[2]int32]int{} // one call of overflow for every place, so that the error names it
+	for _, o := range c.ovf {
+		at, ok := stubs[o.pos]
+		if !ok {
+			at = len(c.w)
+			stubs[o.pos] = at
+			c.call("overflow")
+			c.where(o.pos)
 		}
+		c.w[o.at] |= uint32(at-o.at) & 0x7ffff << 5
 	}
 	for _, s := range c.bounds {
 		at := len(c.w)
@@ -303,6 +328,7 @@ func compileARM64(f *Func) ([]uint32, []Rel) {
 			c.movImm(1, s.imm)
 		}
 		c.call("badIndex")
+		c.where(s.pos)
 	}
 	for _, j := range c.jumps {
 		if j.to.ID < 0 {
@@ -319,7 +345,7 @@ func compileARM64(f *Func) ([]uint32, []Rel) {
 			c.w[j.at] |= uint32(d) & 0x7ffff << 5
 		}
 	}
-	return c.w, c.rels
+	return c.w, c.rels, c.lines
 }
 
 func (c *a64) epilogue(saveAt int64) {
@@ -402,7 +428,7 @@ func (c *a64) ins(i *Ins, next *Block, saveAt int64) {
 			c.emit(a64bin[i.Op] | uint32(b)<<16 | uint32(a)<<5 | uint32(d))
 		}
 		if i.Op == OpAddV || i.Op == OpSubV {
-			c.ovf = append(c.ovf, len(c.w))
+			c.ovf = append(c.ovf, ovfAt{len(c.w), [2]int32{i.Line, i.File}})
 			c.emit(0x54000006) // b.vs
 		}
 		c.wd(i.Dst, d)
@@ -440,7 +466,7 @@ func (c *a64) ins(i *Ins, next *Block, saveAt int64) {
 		c.emit(0x9B007C00 | uint32(b)<<16 | uint32(a)<<5 | 8) // mul x8, a, b
 		c.emit(0x9B407C00 | uint32(b)<<16 | uint32(a)<<5 | 9) // smulh x9, a, b
 		c.emit(0xEB80FD3F | 8<<16)                            // cmp x9, x8, asr #63
-		c.ovf = append(c.ovf, len(c.w))
+		c.ovf = append(c.ovf, ovfAt{len(c.w), [2]int32{i.Line, i.File}})
 		c.emit(0x54000001) // b.ne
 		if h := c.home[i.Dst]; h >= 0 {
 			c.mov(int(h), 8)
@@ -465,7 +491,7 @@ func (c *a64) ins(i *Ins, next *Block, saveAt int64) {
 			c.emit(0xCB0003E0 | uint32(a)<<16 | uint32(d))
 		case OpNegV:
 			c.emit(0xEB0003E0 | uint32(a)<<16 | uint32(d))
-			c.ovf = append(c.ovf, len(c.w))
+			c.ovf = append(c.ovf, ovfAt{len(c.w), [2]int32{i.Line, i.File}})
 			c.emit(0x54000006)
 		default:
 			c.emit(0xAA2003E0 | uint32(a)<<16 | uint32(d)) // mvn
@@ -634,7 +660,7 @@ func (c *a64) ins(i *Ins, next *Block, saveAt int64) {
 			b = 17
 		}
 		c.cmp(a, b, i.Imm)
-		c.bounds = append(c.bounds, boundStub{len(c.w), a, b, i.Imm})
+		c.bounds = append(c.bounds, boundStub{len(c.w), a, b, i.Imm, [2]int32{i.Line, i.File}})
 		c.emit(0x54000002) // b.hs
 	case OpCall, OpCallR:
 		ni, nf := 0, 0
@@ -665,6 +691,7 @@ func (c *a64) ins(i *Ins, next *Block, saveAt int64) {
 			t := c.ru(i.A, 16)
 			c.emit(0xD63F0000 | uint32(t)<<5) // blr
 		}
+		c.where([2]int32{i.Line, i.File})
 		if i.Dst != NoReg {
 			if h := c.home[i.Dst]; c.f.Class[i.Dst] == F {
 				if h >= 0 {

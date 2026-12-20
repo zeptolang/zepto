@@ -119,6 +119,9 @@ type Ins struct {
 	Args         []Reg
 	T, E         *Block
 	Hdr          bool // OpLoad of a list's or string's length or data pointer, see Optimize
+	// The place in the program that a runtime error here reports (calls, checks): a line and the
+	// number of the file in Module.Files; Line is 0 where there is none.
+	Line, File int32
 }
 
 type Block struct {
@@ -141,6 +144,7 @@ type Func struct {
 	Class      []Class // of every virtual register
 	FrameWords int     // words of memory in the stack frame, addressed with OpFrame
 	NoRegs     bool    // keep every value in the frame: needed when an error can come back into the function (try)
+	Where      string  // the name a runtime error reports for the function ("at file:line in Where"), or "" for none
 }
 
 func (f *Func) NewReg(c Class) Reg {
@@ -174,6 +178,7 @@ type Module struct {
 	BSS     int // bytes of zeroed memory for global variables, addressed as "bss" + offset
 	Main    string
 	Init    string
+	Files   []string // the names of the files of the program, as the lines of runtime errors give them
 }
 
 // AddData appends an object to the data, aligned to 8 bytes, and returns its symbol.

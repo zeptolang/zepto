@@ -167,6 +167,8 @@ _Noreturn void exit_(i64 code) {
     sys_exit(code);
 }
 
+static void trace(void);
+
 _Noreturn void fail(Str *msg) {
     TryFrame *f = rt_try_top;
     if (f) {
@@ -177,6 +179,7 @@ _Noreturn void fail(Str *msg) {
     write_all(2, (const u8 *)"runtime error: ", 15);
     write_all(2, msg->p, msg->len);
     write_all(2, (const u8 *)"\n", 1);
+    trace();
     if (gc_stats) rt_gc_stats();
     sys_exit(1);
 }
@@ -460,9 +463,43 @@ typedef struct ProgInfo {
     u8 *globals, *globals_end;
     u8 *rtdata, *rtdata_end;
     i64 os;
+    u8 *text;  // the code of the program
+    u8 *lines; // the table of places of calls (native/link.go, lineTable)
 } ProgInfo;
 
 static ProgInfo prog;
+static u8 *stack_lo, *stack_hi;
+
+// trace writes "    at file:line in fn" for the calls that lead to the error, innermost first, as
+// rt.go does: the return addresses on the chain of frame records that the table knows, at most 8.
+static void trace(void) {
+    if (!prog.lines) return;
+    u64 n = *(u64 *)prog.lines;
+    const u32 *es = (const u32 *)(prog.lines + 8);
+    const char *names = (const char *)(es + 4 * n);
+    u64 *fp = __builtin_frame_address(0);
+    for (int shown = 0, steps = 0; shown < 8 && steps < 100000; steps++) {
+        if ((u8 *)fp < stack_lo || (u8 *)fp >= stack_hi || ((u64)fp & 15)) return;
+        u64 lr = fp[1];
+        if (lr >= (u64)prog.text && (lr - (u64)prog.text) % 4 == 0) {
+            u64 at = (lr - (u64)prog.text) / 4;
+            u64 lo = 0, hi = n;
+            while (lo < hi) {
+                u64 m = (lo + hi) / 2;
+                if (es[4 * m] < at) lo = m + 1;
+                else hi = m;
+            }
+            if (lo < n && es[4 * lo] == at) {
+                Str *s = rt_sprintf("    at %c:%d in %c\n", names + es[4 * lo + 2], (i64)es[4 * lo + 1], names + es[4 * lo + 3]);
+                write_all(2, s->p, s->len);
+                shown++;
+            }
+        }
+        u64 *next = (u64 *)fp[0];
+        if (next <= fp) return;
+        fp = next;
+    }
+}
 i64 rt_argc;
 char **rt_argv, **rt_envp;
 void rt_gc_init(u8 *globals, u8 *globals_end, u8 *rtdata, u8 *rtdata_end, void *stack_top);
@@ -487,6 +524,7 @@ _Noreturn void rt_start(i64 argc, char **argv, char **envp, ProgInfo *info) {
         write_all(2, (const u8 *)"zepto: cannot allocate the stack\n", 33);
         sys_exit(2);
     }
+    stack_lo = stack, stack_hi = stack + STACK_SIZE;
     rt_gc_init(prog.globals, prog.globals_end, prog.rtdata, prog.rtdata_end, stack + STACK_SIZE);
     rt_call_on(stack + STACK_SIZE, run);
     __builtin_unreachable();

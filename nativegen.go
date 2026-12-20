@@ -213,6 +213,9 @@ type ngen struct {
 	// JSON
 	jsonParse bool     // the program calls parse_json: descriptions of structs name the defaults of fields
 	later     []func() // functions to write after those of the program
+	// the place that runtime errors report, as gen.go's g.at sets it; none in prelude functions
+	pos   Pos
+	quiet bool
 }
 
 func nativeLower(p *Program) *native.Module {
@@ -273,10 +276,16 @@ func nativeLower(p *Program) *native.Module {
 			g.captured[s] = true
 		}
 	}
+	for _, f := range p.Files {
+		g.m.Files = append(g.m.Files, f.Name)
+	}
 	g.start("init_globals", nil, tyVoid)
+	g.f.Where = "initGlobals"
 	for _, l := range p.Lets {
+		g.at(l.pos)
 		g.assignPat(l.Pat, g.expr(l.X), true)
 	}
+	g.at(Pos{})
 	g.finish()
 	for _, f := range p.Fns {
 		g.function(g.fnames[f], f)
@@ -341,7 +350,22 @@ func (g *ngen) emit(i native.Ins) {
 	if g.b.Done() {
 		g.enter(g.f.NewBlock()) // code after return or break: kept, never reached
 	}
+	if !g.quiet && g.pos.Line > 0 {
+		i.Line, i.File = int32(g.pos.Line), int32(g.pos.File)
+	}
 	g.b.Ins = append(g.b.Ins, i)
+}
+
+// at is gen.go's g.at: what is emitted from here on belongs to the line of p.
+func (g *ngen) at(p Pos) { g.pos = p }
+
+// where is the name rt.go's trace gives a function of the Go build: f_name, m_Type_name and
+// initGlobals with their prefix cut off; a function value has the name of the function it is in.
+func where(goName string) string {
+	if i := strings.IndexByte(goName, '_'); i >= 0 && i < 3 {
+		return goName[i+1:]
+	}
+	return goName
 }
 
 func cls(t *Type) native.Class {
@@ -548,6 +572,12 @@ func (g *ngen) function(name string, f *FnDecl) {
 	}
 	g.captured = g.capturedIn(f.Body)
 	g.start(name, params, f.t.Ret)
+	g.quiet = f.Prelude // its lines are not lines of the program
+	if !f.Prelude {
+		g.f.Where = where(name)
+	}
+	g.at(f.Pos)
+	defer func() { g.quiet, g.pos = false, Pos{} }()
 	g.noRegsIfTry(f.Body)
 	var syms []*Sym
 	for _, q := range params {
@@ -560,8 +590,11 @@ func (g *ngen) function(name string, f *FnDecl) {
 
 // block translates the statements; a value block stores its last expression in target.
 func (g *ngen) block(b *Block, target native.Reg) {
+	outer := g.pos
+	defer g.at(outer) // what follows the block belongs to the statement around it
 	for i, s := range b.Stmts {
 		if b.val && i == len(b.Stmts)-1 {
+			g.at(s.SP())
 			v := g.expr(s.(*ExprStmt).X)
 			if v.r != native.NoReg && target != native.NoReg {
 				g.mov(target, v.r)
@@ -573,6 +606,7 @@ func (g *ngen) block(b *Block, target native.Reg) {
 }
 
 func (g *ngen) stmt(s Stmt) {
+	g.at(s.SP())
 	switch s := s.(type) {
 	case *LetStmt:
 		g.assignPat(s.Pat, g.expr(s.X), true)

@@ -135,6 +135,7 @@ func (g *ngen) closure(params []*Param, body *Block, ret *Type) native.Reg {
 	saved := *g
 	self := &Sym{Name: "function", t: tyInt}
 	g.start(name, append([]*Param{{sym: self, t: tyInt}}, params...), ret)
+	g.f.Where = saved.f.Where // Go names a function value after the function it is in
 	g.noRegsIfTry(body)
 	me := g.vars[self]
 	for i, s := range free {

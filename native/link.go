@@ -133,8 +133,11 @@ func startStub(m *Module, darwin bool) *a64 {
 		stub.emit(0x91000402) // add x2, x0, #1
 		stub.emit(0x8B020C22) // add x2, x1, x2, lsl #3   envp
 	}
-	stub.emit(0xD10103FF) // sub sp, sp, #64
-	for i, s := range []string{m.Main, m.Init, "$bss", "$bss_end", "$rtdata", "$rtdata_end"} {
+	stub.emit(0xD10143FF) // sub sp, sp, #80
+	for i, s := range []string{m.Main, m.Init, "$bss", "$bss_end", "$rtdata", "$rtdata_end", "", "$text", "$lines"} {
+		if s == "" {
+			continue // the system, below
+		}
 		stub.rel(RelPage, s, 0)
 		stub.emit(0x90000000 | 9)
 		stub.rel(RelLo12, s, 0)
@@ -154,17 +157,62 @@ func startStub(m *Module, darwin bool) *a64 {
 
 func compile(m *Module, stub *a64) *program {
 	p := &program{m: m, text: stub.w, all: []placed{{0, stub.rels}}, fnAt: map[string]int{}}
+	var lines []lineEntry
 	for _, f := range m.Funcs {
 		Optimize(f)
 		if Debug != nil {
 			Debug(f.String())
 		}
-		w, rels := compileARM64(f)
+		w, rels, ls := compileARM64(f)
 		p.fnAt[f.Name] = len(p.text)
+		if f.Where != "" {
+			for _, l := range ls {
+				lines = append(lines, lineEntry{len(p.text) + l.At, l.Line, l.File, f.Where})
+			}
+		}
 		p.all = append(p.all, placed{len(p.text), rels})
 		p.text = append(p.text, w...)
 	}
+	m.lineTable(lines)
 	return p
+}
+
+type lineEntry struct {
+	at         int // word index in the text of the return address
+	line, file int32
+	fn         string
+}
+
+// lineTable adds the data "$lines" that the runtime reads for the "at file:line in fn" lines of
+// an error nothing catches: {n, n entries {return address in words from $text, line, offset of the
+// file name, offset of the function name}, the names}, sorted by address, names ending in a NUL.
+func (m *Module) lineTable(es []lineEntry) {
+	names := map[string]uint32{}
+	var pool []byte
+	name := func(s string) uint32 {
+		if off, ok := names[s]; ok {
+			return off
+		}
+		names[s] = uint32(len(pool))
+		pool = append(append(pool, s...), 0)
+		return names[s]
+	}
+	b := binary.LittleEndian.AppendUint64(nil, uint64(len(es)))
+	for _, e := range es { // already in order of the code
+		file := ""
+		if int(e.file) < len(m.Files) {
+			file = m.Files[e.file]
+		}
+		b = binary.LittleEndian.AppendUint32(b, uint32(e.at))
+		b = binary.LittleEndian.AppendUint32(b, uint32(e.line))
+		b = binary.LittleEndian.AppendUint32(b, name(file))
+		b = binary.LittleEndian.AppendUint32(b, name(e.fn))
+	}
+	sym := m.AddData(append(b, pool...))
+	if m.DataSym == nil {
+		m.DataSym = map[string]int{}
+	}
+	m.DataSym["$lines"] = m.DataSym[sym]
 }
 
 // link fills in the calls and addresses of the code, and returns the data with its absolute addresses
@@ -181,6 +229,8 @@ func (p *program) link(rt *rtImage, l layout) ([]byte, error) {
 			return l.rt + rt.data, nil
 		case "$rtdata_end":
 			return l.rt + rt.dataEnd, nil
+		case "$text":
+			return l.text, nil
 		}
 		if at, ok := p.fnAt[sym]; ok {
 			return l.text + uint64(at)*4, nil

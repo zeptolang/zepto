@@ -1,3 +1,26 @@
+What x86-64 needs in core.c, gc.c and web.c, for their owners to put in by hand. The line numbers are those of commit
+deedbc6. Every name that starts with CPU_, cpu_ or CODE_, and EpollEvent, is in sys_arm64.h and in sys_x86.h. On ARM64
+nothing changes: rt_try_enter, rt_unwind, rt_call_on and rt_gc are the same instructions as before.
+
+core.c  139-156  rt_try_enter, rt_unwind, rt_call_on: the assembly becomes __asm__(CPU_TRY_ASM);
+core.c  499,500  trace: "% 4" and "/ 4" become CODE_UNIT (instructions of x86-64 have no fixed length: the table of
+                 lines counts bytes there, not words)
+core.c  586,587  line_of: the same
+core.c  657-669  overflow_signal: the registers of the interrupted code through cpu_fp, cpu_sp, cpu_lr(uc), because
+                 ucontext_t is laid out in another way; r, pc and w go away
+core.c  682-685  linux_restorer, darwin_tramp: the assembly becomes __asm__(CPU_SIGNAL_ASM);
+core.c  690-704  catch_overflow: "adr" becomes CPU_ADDR(variable, function);
+gc.c    297      rt_gc_from: __attribute__((used)), only assembly calls it
+gc.c    312-319  rt_gc: the assembly becomes __asm__(CPU_GC_ASM);
+web.c   648-649  poll_add: u64 ev[2] becomes EpollEvent ev: struct epoll_event has 12 bytes on x86-64, 16 on ARM64
+web.c   1498-1499 sigs: the same
+web.c   1580-1581 web_serve: the same
+web.c   1608-1610 web_serve: the events that epoll_pwait gives are read as EpollEvent (evs is large enough for both)
+
+For new code in these files: a second stack is entered with rt_call_on (it keeps rsp aligned as a call does); a signal
+handler reads registers with cpu_fp, cpu_sp, cpu_pc and cpu_lr only; a system call of Linux is written with its ARM64
+number, and when it is a new one, added to SYS_X86_LIST in sys_x86.h (native/x86/abi.sh names a missing one).
+
 diff --git a/native/rt/core.c b/native/rt/core.c
 index 41c5eea..4127501 100644
 --- a/native/rt/core.c

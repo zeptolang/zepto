@@ -1,0 +1,36 @@
+# A route parameter that a function computes is a copy where a variable would be one: `tags` here is a
+# copy of a column, but `poll` is the row itself.
+table Poll { title: str, tags: [str] }
+
+fn poll_of(id: int) -> Poll {
+    return Poll.get(id) ?? fail(404, "no such poll")
+}
+
+fn tags_of(poll: Poll) -> [str] {
+    return poll.tags
+}
+
+fn size_of(tags: [str]) -> int {
+    return len(tags)
+}
+
+route POST "/lost/{id}" (poll: Poll = poll_of, tags: [str] = tags_of, tag: str = body) {
+    tags.append(tag)
+}
+
+route POST "/used/{id}" (poll: Poll = poll_of, tags: [str] = tags_of, tag: str = body) -> [str] {
+    tags.append(tag)
+    return tags
+}
+
+route POST "/row/{id}" (poll: Poll = poll_of, tag: str = body) {
+    poll.tags.append(tag)
+}
+
+route POST "/given/{id}" (poll: Poll = poll_of, tags: [str] = tags_of, size: int = size_of) -> int {
+    return size + len(tags)
+}
+
+fn main() {
+    serve(port=8000, data="data")
+}

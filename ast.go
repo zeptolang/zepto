@@ -231,6 +231,7 @@ type Param struct {
 	WasPos Pos
 	call   string // route parameters: the function that computes the value
 	callFn *FnDecl
+	args   []*routeArg // and what fills its parameters
 	Name   string
 	Pos    Pos
 	TE     TypeExpr // nil if inferred
@@ -368,8 +369,15 @@ type StructDecl struct {
 	Pos     Pos
 	Name    string
 	Fields  []*Param
+	Uniques []*UniqueDecl // tables only: unique(a, b)
 	Methods []*FnDecl
 	t       *Type
+}
+
+// UniqueDecl is `unique(poll_id, user_id)` in a table: no two rows have all of these values in common.
+type UniqueDecl struct {
+	Pos  Pos
+	Cols []*Ident
 }
 
 type Variant struct {
@@ -420,4 +428,5 @@ type Program struct {
 	Enums      []*EnumDecl
 	Types      []*TypeDecl
 	Lets       []*LetStmt
+	early      map[*Sym]bool // globals that may be used before they have their first value: see checker.order
 }

@@ -1,0 +1,19 @@
+unique_columns.zepto:1:20: error: `unique(...)` in a struct has no effect
+    struct S { a: int, unique(a, b) }
+                       ^
+    help: only the rows of a `table` are compared with each other
+unique_columns.zepto:2:37: error: `unique(...)` needs at least two columns
+    table T { a: int, l: [int], b: int, unique(a), unique(a, c), unique(a, a), unique(a, l) }
+                                        ^
+    help: for one column write `name: type unique`
+unique_columns.zepto:2:58: error: table `T` has no column `c`
+    table T { a: int, l: [int], b: int, unique(a), unique(a, c), unique(a, a), unique(a, l) }
+                                                             ^
+    help: its columns are: id, a, l, b
+unique_columns.zepto:2:72: error: `a` stands twice in `unique(...)`
+    table T { a: int, l: [int], b: int, unique(a), unique(a, c), unique(a, a), unique(a, l) }
+                                                                           ^
+    help: name each column once
+unique_columns.zepto:2:86: error: a column of type [int] cannot be `unique`
+    table T { a: int, l: [int], b: int, unique(a), unique(a, c), unique(a, a), unique(a, l) }
+                                                                                         ^

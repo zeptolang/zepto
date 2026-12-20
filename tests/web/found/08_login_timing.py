@@ -8,7 +8,7 @@ from found import Checks, compile_or_fixed, start, verdict
 
 spec = (Path(__file__).resolve().parents[3] / "SPEC.md").read_text()
 web = spec[spec.index("## Web services"):]
-example = re.search(r"```\n(.*?)```", web, re.S).group(1)
+example = "\n".join(re.findall(r"^`\w+\.zepto`:\n```\n(.*?)^```$", web, re.S | re.M))  # its files as one
 prog = compile_or_fixed(example)
 c, s = Checks("08"), start(prog)
 c(s.post("/register", json={"username": "alice", "password": "password1"}).status == 201, "register alice")

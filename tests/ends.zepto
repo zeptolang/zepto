@@ -1,0 +1,127 @@
+# Ends of functions and branches that are never reached need no `return` and no value.
+struct Box { n: int = 0 }
+
+fn loop_in_else(n: int) -> int {
+    if n > 1 {
+        n
+    } else {
+        while true {
+            n += 10
+            if n > 35 { return n }
+        }
+    }
+}
+
+fn loop_in_match(n: int) -> int {
+    match n {
+        1 => 100
+        _ => {
+            while true {
+                for i in range(9) {
+                    if i == 2 { break }
+                }
+                n += 1
+                if n > 5 { return n }
+            }
+        }
+    }
+}
+
+fn try_in_else(s: str) -> int {
+    if s == "" {
+        0
+    } else {
+        try {
+            return int(s)
+        } catch {
+            return -1
+        }
+    }
+}
+
+fn block_in_else(n: int) -> int {
+    if n > 1 {
+        n
+    } else {
+        {
+            return 7
+        }
+    }
+}
+
+fn assigned(b: Box) -> int {
+    b.n = fail("assigned")
+}
+
+fn declared(n: int) -> int {
+    if n > 0 {
+        n
+    } else {
+        let x: int = fail("declared")
+    }
+}
+
+fn after_the_end() -> int {
+    return 3
+    print("never")
+}
+
+# the program's own `exit` gives a value
+fn exit(n: int) -> int {
+    return n + 1
+}
+
+fn own(n: int) -> int {
+    exit(n)
+}
+
+fn own_parameter(fail: fn(str) -> int) -> int {
+    if true {
+        fail("abc")
+    } else {
+        0
+    }
+}
+
+fn own_variable(n: int) -> int {
+    let fail = (a: int) => a * 2
+    fail(n)
+}
+
+fn main() {
+    print(loop_in_else(5), loop_in_else(0), loop_in_match(1), loop_in_match(3))
+    print(try_in_else(""), try_in_else("12"), try_in_else("x"), block_in_else(0))
+    for f in [() => assigned(Box()), () => declared(0)] {
+        try {
+            print(f())
+        } catch e {
+            print(e)
+        }
+    }
+    print(after_the_end(), own(1), own_parameter(s => len(s)), own_variable(4))
+    # a function value whose branches all give nothing has no result
+    let xs = [1]
+    let show = (n: int) => {
+        if n > 1 {
+            print("big")
+        } else {
+            xs.append(n)
+        }
+    }
+    show(2)
+    show(0)
+    let check = (n: int) => {
+        match n {
+            1 => print("one")
+            2 => { return }
+            _ => fail("what?")
+        }
+    }
+    check(1)
+    check(2)
+    try {
+        check(3)
+    } catch e {
+        print(e, xs)
+    }
+}

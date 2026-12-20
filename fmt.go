@@ -333,6 +333,9 @@ func (f *formatter) run(lo, hi, ind int) string {
 			continue
 		}
 		b.WriteString(f.text(t))
+		if f.lay.noParams[i] {
+			b.WriteString(" ()")
+		}
 		if t.is("(") || t.is("[") || t.is("{") {
 			open = append(open, bracket{})
 		}

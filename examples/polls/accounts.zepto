@@ -1,0 +1,22 @@
+struct Login { username: str(3..20, "[a-z0-9]+"), password: str(8..100) }
+
+fn auth(req: Request) -> User {
+    let s = Session.find(hash=sha256(req.bearer()))
+    if s == none { fail(401, "log in first") }
+    return User.get(s.user_id)!
+}
+
+route POST "/register" (body: Login) -> 201 {str: int} {
+    if User.find(username=body.username) != none { fail(409, "this name is taken") }
+    return {"id": User.add(username=body.username, password=hash_password(body.password)).id}
+}
+
+route POST "/login" (body: Login) -> {str: str} {
+    let u = User.find(username=body.username)
+    if u == none or not check_password(body.password, u.password) {
+        fail(401, "wrong name or password")
+    }
+    let token = random_token()
+    Session.add(hash=sha256(token), user_id=u.id)
+    return {"token": token}
+}

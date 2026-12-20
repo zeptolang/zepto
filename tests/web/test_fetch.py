@@ -432,7 +432,8 @@ def check(c, s, race):
         c(max(took) < 10, "no signup starves while others write", round(max(took), 2))
     c(busy == ["1"] * 8, "a route that changes a global hashes under the lock: no 409, each counted once" + tag, busy)
     c(pays == [200] * 6 and COUNT[0] - start_count == 6, "a fetch before a hash is sent once per request" + tag, (pays, COUNT[0] - start_count))
-    c(s.post("/salts").text == "5", "five hashes of one password in a route have five salts" + tag, s.post("/salts").text)
+    r = s.post("/salts", timeout=120)
+    c(r.text == "5", "five hashes of one password in a route have five salts" + tag, (r.status, r.text))
 
     r = s.get("/redirect")
     c(r.text == "307 http://example.invalid/", "fetch does not follow a redirect: the 3xx is the answer" + tag, r.text)

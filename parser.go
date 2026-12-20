@@ -29,7 +29,9 @@ type layout struct {
 	spaced map[int]bool // "(" of a route
 	tight  map[int]bool // "=" of a named argument, ":" of a slice
 	conds  map[int]cond // a if c else b, by its first token
-	calls  map[int]bool // "(" or "[" after `assert` where the line may also be a call of the program's own assert
+
+	noParams map[int]bool // the path of a route that is written without ()
+	calls    map[int]bool // "(" or "[" after `assert` where the line may also be a call of the program's own assert
 }
 
 // add takes over what another layout says about its tokens.
@@ -45,7 +47,7 @@ func (l *layout) add(m *layout) {
 type cond struct{ ifTok, elseTok, end int }
 
 func newLayout() *layout {
-	return &layout{starts: map[int]bool{}, blocks: map[int]int{}, kinds: map[int]string{}, spaced: map[int]bool{}, tight: map[int]bool{}, conds: map[int]cond{}, calls: map[int]bool{}}
+	return &layout{starts: map[int]bool{}, blocks: map[int]int{}, kinds: map[int]string{}, spaced: map[int]bool{}, tight: map[int]bool{}, conds: map[int]cond{}, noParams: map[int]bool{}, calls: map[int]bool{}}
 }
 
 // at number of the next token, for the layout.
@@ -451,17 +453,21 @@ func (p *parser) fnDecl() *FnDecl {
 func (p *parser) routeDecl() *RouteDecl {
 	r := &RouteDecl{Pos: p.next().Pos}
 	r.Method, r.Path = p.next().Text, p.next().Text
-	p.lay.spaced[p.idx()] = true
-	p.expect("(", "after the path (write `()` if there are no parameters)")
-	p.push(false)
-	for !p.at(")") {
-		r.Params = append(r.Params, p.param(p.ident("a parameter name"), true))
-		if !p.accept(",") {
-			break
+	if path := p.i - 1; p.at("->") || p.at("{") { // the same as (), which the formatter writes
+		p.lay.noParams[path] = true
+	} else {
+		p.lay.spaced[p.idx()] = true
+		p.expect("(", "after the path (write `()` if there are no parameters)")
+		p.push(false)
+		for !p.at(")") {
+			r.Params = append(r.Params, p.param(p.ident("a parameter name"), true))
+			if !p.accept(",") {
+				break
+			}
 		}
+		p.expect(")", "after the parameters")
+		p.pop()
 	}
-	p.expect(")", "after the parameters")
-	p.pop()
 	if p.accept("->") {
 		if t := p.peek(); t.Kind == tInt {
 			p.next()
@@ -555,9 +561,30 @@ func (p *parser) structDecl() *StructDecl {
 	if p.at("<") {
 		failAt(p.peek().Pos, "write the struct for the concrete type", "there are no generic structs")
 	}
-	p.members(func(t *Token) { d.Fields = append(d.Fields, p.param(t, true)) },
-		func(f *FnDecl) { d.Methods = append(d.Methods, f) })
+	p.members(func(t *Token) {
+		if t.Text == "unique" && p.at("(") {
+			d.Uniques = append(d.Uniques, p.uniqueDecl(t))
+		} else {
+			d.Fields = append(d.Fields, p.param(t, true))
+		}
+	}, func(f *FnDecl) { d.Methods = append(d.Methods, f) })
 	return d
+}
+
+func (p *parser) uniqueDecl(t *Token) *UniqueDecl {
+	u := &UniqueDecl{Pos: t.Pos}
+	p.next()
+	p.push(false)
+	for !p.at(")") {
+		n := p.ident("a column")
+		u.Cols = append(u.Cols, &Ident{node: node{pos: n.Pos}, Name: n.Text})
+		if !p.accept(",") {
+			break
+		}
+	}
+	p.expect(")", "after the columns")
+	p.pop()
+	return u
 }
 
 func (p *parser) enumDecl() *EnumDecl {

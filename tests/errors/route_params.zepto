@@ -1,0 +1,100 @@
+# Functions that compute route parameters: every parameter of the function must be filled by something
+# to the left, by a part of the path, or by its default, and the types must fit.
+table User { name: str }
+
+table Poll { owner_id: int, title: str, tags: [str] }
+
+struct NewPoll { title: str }
+
+fn auth(req: Request) -> User {
+    return User.find(name=req.bearer()) ?? fail(401, "log in first")
+}
+
+fn own_poll(me: User, id: int) -> Poll {
+    return Poll.find(id=id, owner_id=me.id) ?? fail(404, "no such poll")
+}
+
+fn named(title: str, limit: int) -> str {
+    return title * limit
+}
+
+fn half(id: float) -> float {
+    return id / 2
+}
+
+fn maybe(me: User?) -> User? {
+    return me
+}
+
+fn tags_of(poll: Poll) -> [str] {
+    return poll.tags
+}
+
+route GET "/a/{id}" (poll: Poll = own_poll, me: User = auth) -> Poll {
+    return poll
+}
+
+route GET "/b/{id}" (user: User = auth, poll: Poll = own_poll) -> Poll {
+    return poll
+}
+
+route GET "/c/{poll_id}" (me: User = auth, poll: Poll = own_poll) -> Poll {
+    return poll
+}
+
+route GET "/d/{id}" (me: str, poll: Poll = own_poll) -> Poll {
+    return poll
+}
+
+route GET "/e/{id}" (x: float = half) -> float {
+    return x
+}
+
+route POST "/f" (title: str = body, text: str = named) -> str {
+    return text
+}
+
+route GET "/g" (text: str = named) -> str {
+    return text
+}
+
+route GET "/h/{id}" (me: User = auth, poll: User = own_poll) -> User {
+    return poll
+}
+
+route GET "/i/{id}" (me: User = auth) -> User {
+    return me
+}
+
+route GET "/j" (me: User? = maybe) -> User? {
+    return me
+}
+
+route GET "/k/{id}" (me: User = auth, poll: Poll = own_poll, tags: [str] = tags_of) -> Poll {
+    return poll
+}
+
+route DELETE "/l/{id}" (a: int, b: int, poll: Poll = own_poll) {
+    print(a, b, poll)
+}
+
+route GET "/m/{id}" (me: User = auth, poll: Poll = own_poll(me, id)) -> Poll {
+    return poll
+}
+
+route GET "/n/{id}" (me: User = auth, poll: Poll = own_pol) -> Poll {
+    return poll
+}
+
+route GET "/o/{id}" (id: int, n: int, m: float = half(n)) -> float {
+    return m
+}
+
+# a call that only gives a default value is fine
+route GET "/p" (x: float = half(3.0)) -> float {
+    return x
+}
+
+fn main() {
+    serve(port=8000, data="data")
+}

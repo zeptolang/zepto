@@ -1,0 +1,4 @@
+the global `size` is used before it has its first value
+-2 1 ['bump'] 0 -1 2 two
+42 42
+43

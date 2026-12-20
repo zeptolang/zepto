@@ -1,0 +1,4 @@
+present.zepto:10:18: error: `+` does not work on int? and int
+        return count + 1
+                     ^
+    help: a value may be none: check `x != none` first, use `x!`, or give a default with `x ?? d`

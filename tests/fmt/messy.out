@@ -107,3 +107,9 @@ fn dots() {
 fn signs(x: int) {
     print(- -x, - - -x, + +x, - (-x), +x - -x, ~~x)
 }
+
+route GET "/short" () -> str {
+    return "x"
+}
+
+route DELETE "/short" () {}

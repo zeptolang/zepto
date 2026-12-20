@@ -1,8 +1,0 @@
-# compiler-35: `=` alignment with the 0 flag pads with spaces; Python pads with zeros (the rest of compiler-09).
-# expect: output (Python)
-fn main() {
-    let x = parse_float("0.3")!
-    let n = parse_int("-11")!
-    print(f"[{x:= 06.2g}|{-x:= 09,.1e}|{n:=#012b}|{n:=06d}|{n:0=8}|{x:=+8.2f}]")
-    print(f"[{n:0=7_d}|{-n:08,d}]")
-}

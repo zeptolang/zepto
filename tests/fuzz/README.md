@@ -155,17 +155,17 @@ Each one has a test in `found/` (it fails while the bug is there; `found/run.sh`
 | 25 | `zepto fmt` fails | "formatting is not stable" (exit 3) for a block inside a block: `fn main() {{{}}}` |
 | 26 | `zepto fmt` changes meaning | `2. 0` (field of an int, an error) becomes `2.0` (a float) |
 | 27 | wrong result | a comparison chain evaluates its operands out of order (found by review-f) |
-| 28 | wrong result | `round(1250, -2)` is `1200.0`, Python `1200` (review-f) |
+| 28 | wrong result | `round(1250, -2)` is `1200.0`, Python `1200` (review-f) (fixed: `tests/like_python.zepto`) |
 | 29 | bad message | `f"{1:99999999999999999999d}"`: Go's "makeslice: len out of range" (review-f) |
 | 30 | valid program refused | `if c { {1, 2} } else { {3} }`: `{3}` is read as a block (review-f) |
 | 31 | `zepto fmt` fails | "formatting is not stable" for `- -x` and `+ +x` (fixed) |
 | 32 | wrong result | a change to a copy of a row part is lost without an error: `p.bump()`, `for p in b.parts`, `o` narrowed (fixed: `lost.go`) |
 | 33 | `zepto fmt` fails | "not stable" on `int? ?`, which the checker accepts (it refuses `int??`) |
-| 34 | wrong result | `#` with precision 0 drops the point: `f"{x:#.0f}"` is `100`, Python `100.` |
-| 35 | wrong result | `=` alignment with the 0 flag pads with spaces; zeros are not grouped with `0=` |
-| 36 | wrong result | `%` format of 1e308 prints Go's `+Inf%` |
-| 37 | Go does not build | `d.e = fail("x")`, `xs[0] = fail("x")` |
-| 38 | Go does not build | `1e308 * float(7)` still folded; `-float(0)` prints `0.0` |
+| 34 | wrong result | `#` with precision 0 drops the point: `f"{x:#.0f}"` is `100`, Python `100.` (fixed: `tests/like_python.zepto`) |
+| 35 | wrong result | `=` alignment with the 0 flag pads with spaces; zeros are not grouped with `0=` (fixed: `tests/like_python.zepto`) |
+| 36 | wrong result | `%` format of 1e308 prints Go's `+Inf%` (fixed: `tests/like_python.zepto`) |
+| 37 | Go does not build | `d.e = fail("x")`, `xs[0] = fail("x")` (fixed: `tests/never.zepto`) |
+| 38 | Go does not build | `1e308 * float(7)` still folded; `-float(0)` prints `0.0` (fixed: `tests/consts.zepto`) |
 | 39 | bad message | `import go "\x00"`: "cannot ask the go command" (exit 2) |
 
 Fixed in `next` by `core` (b4b8b8b): 01, 02, 14, 21, 22, 25 (their tests are now regular tests: `tests/consts.zepto`,

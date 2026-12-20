@@ -72,6 +72,7 @@ fn infer(c: Checker, e: Expr, want: Type?) -> Type {
         Coalesce(p, x, d) => coalesce(c, p, x, d, want)
         Unwrap(p, x) => {
             let t = c.raw(x, none)
+            c.borrow(x)
             if t.k == KOpt {
                 t.elem()
             } elif t.k != KErr {
@@ -245,7 +246,14 @@ fn binary(c: Checker, p: Pos, op: str, l: Expr, r: Expr, want: Type?, left: Type
         if not a.numeric() or not b.numeric() { return bad("") }
         let t = join(a, b)
         if t == none { return bad("convert one side with `float(x)` or `big(x)`") }
+        if left == none { c.conv(l, a, t, "the left side") }  # x op= y: the left side is the variable
+        c.conv(r, b, t, "the right side")
         return t
+    }
+    let to_float = () => {
+        if left == none { c.conv(l, a, ty_float, "the left side") }
+        c.conv(r, b, ty_float, "the right side")
+        return ty_float
     }
     if op == "+" {
         if a.k == KStr and b.k == KStr { return ty_str }
@@ -279,7 +287,7 @@ fn binary(c: Checker, p: Pos, op: str, l: Expr, r: Expr, want: Type?, left: Type
     if op == "/" {
         if a.k == KBig or b.k == KBig { return bad("use `//` for integers") }
         if not a.numeric() or not b.numeric() { return bad("") }
-        return ty_float
+        return to_float()
     }
     if op == "//" { return num() }
     if op == "%" {
@@ -291,7 +299,7 @@ fn binary(c: Checker, p: Pos, op: str, l: Expr, r: Expr, want: Type?, left: Type
             IntLit(_, v) => v < 0
             _ => false
         }
-        if negative and a.k == KInt { return ty_float }
+        if negative and a.k == KInt { return to_float() }
         return num()
     }
     if op == "<<" or op == ">>" {
@@ -330,7 +338,10 @@ fn compare(c: Checker, p: Pos, xs: [Expr], ops: [str]) -> Type {
         }
         ts.append(c.check(xs[i], hint))
     }
+    let cts: [Type?] = []
+    c.cmp_ts[expr_key(Compare(p, xs, ops))] = cts
     for i, op in enumerate(ops) {
+        cts.append(none)
         let a = prune(ts[i])
         let b = prune(ts[i + 1])
         if a.k == KErr or b.k == KErr { continue }
@@ -346,6 +357,7 @@ fn compare(c: Checker, p: Pos, xs: [Expr], ops: [str]) -> Type {
                 continue
             }
             c.conv(xs[i], a, el, "the left side of `in`")
+            cts[i] = b
             continue
         }
         if is_none(xs[i]) or is_none(xs[i + 1]) {
@@ -373,6 +385,7 @@ fn compare(c: Checker, p: Pos, xs: [Expr], ops: [str]) -> Type {
             let help = if prune(t).k == KOpt { maybe_none } else { "" }
             c.err(p, help, f"values of type {t.str()} have no order")
         }
+        cts[i] = t
     }
     return ty_bool
 }
@@ -402,6 +415,7 @@ fn coalesce(c: Checker, p: Pos, x: Expr, d: Expr, want: Type?) -> Type {
 
 fn index(c: Checker, p: Pos, x: Expr, i: Expr) -> Type {
     let t = c.check(x, none)
+    c.borrow(x)
     return match t.k {
         KErr => {
             c.check(i, none)
@@ -431,6 +445,8 @@ fn index(c: Checker, p: Pos, x: Expr, i: Expr) -> Type {
                 if n < 0 or n >= len(t.args) {
                     c.err(p, "", f"this tuple has {len(t.args)} elements")
                 } else {
+                    c.types_at[expr_key(i)] = ty_int
+                    c.tuple_fields[expr_key(Index(p, x, i))] = n
                     t.args[n]
                 }
             }
@@ -471,6 +487,7 @@ fn field(c: Checker, p: Pos, x: Expr, name: str, np: Pos, want: Type?) -> Type {
         return c.err(np, "", f"enum `{tn.str()}` has no variant `{name}`")
     }
     let t = c.check(x, none)
+    c.borrow(x)
     c.last_field_owner = t
     return match t.k {
         KErr => ty_err
@@ -483,6 +500,7 @@ fn field(c: Checker, p: Pos, x: Expr, name: str, np: Pos, want: Type?) -> Type {
                 if n >= len(t.args) {
                     c.err(np, "", f"this tuple has {len(t.args)} elements")
                 } else {
+                    c.tuple_fields[expr_key(Field(p, x, name, np))] = n
                     t.args[n]
                 }
             }
@@ -501,7 +519,11 @@ fn field(c: Checker, p: Pos, x: Expr, name: str, np: Pos, want: Type?) -> Type {
                 c.err(np, "its fields are: " + ", ".join([f.name for f in s.fields]), f"struct `{t.str()}` has no field `{name}`")
             }
         }
-        KPartial => partial_field(c, t, name, np)
+        KPartial => {
+            let ft = partial_field(c, t, name, np)
+            if ft.k != KErr { c.partial_fields[expr_key(Field(p, x, name, np))] = true }
+            ft
+        }
         KOpt => c.err(np, f"check `x != none` first, or use `x!.{name}`", f"this value may be none, so it has no field `{name}`")
         KEnum => c.err(np, "use `match` to get at the values of a variant", f"enum `{t.str()}` has no fields")
         KVar => c.err(x.pos(), "give the variable or parameter a type", "the type of this value is not known yet")
@@ -593,6 +615,7 @@ fn comp(c: Checker, kind: str, key: Expr?, val: Expr, clauses: [CompClause], wan
 # loop_elem checks something a loop goes over and returns the element type.
 fn loop_elem(c: Checker, e: Expr) -> Type {
     let t = c.check(e, none)
+    c.borrow(e)
     let el = elem_of(t)
     if el != none { return el }
     let help = match t.k {
@@ -611,6 +634,13 @@ fn loop_elem(c: Checker, e: Expr) -> Type {
 
 # as_list checks any iterable argument, which becomes a list, and returns the element type.
 fn as_list(c: Checker, e: Expr, want: Type?) -> Type {
+    let el = as_list_elem(c, e, want)
+    let t = c.types_at.get(expr_key(e))
+    if t != none and prune(t).k != KList and prune(el).k != KErr { c.note_conv(e, "list", list_of(el)) }
+    return el
+}
+
+fn as_list_elem(c: Checker, e: Expr, want: Type?) -> Type {
     if want == none { return loop_elem(c, e) }
     let t = c.check(e, list_of(want))
     let el = elem_of(t)

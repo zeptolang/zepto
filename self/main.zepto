@@ -6,7 +6,7 @@
 # 3 if the file uses something this checker does not handle yet
 
 fn usage() {
-    eprint("usage: self tokens|ast|fmt FILE, or self check [--json] PATH")
+    eprint("usage: self tokens|ast|fmt FILE, self typed PATH, or self check [--json] PATH")
     exit(2)
 }
 
@@ -70,6 +70,10 @@ fn check_command(a: [str]) {
 fn main() {
     let a = args()
     if len(a) > 0 and a[0] == "check" { check_command(a) }
+    if len(a) == 2 and a[0] == "typed" {
+        typed_command(a[1])
+        return
+    }
     if len(a) != 2 { usage() }
     let cmd = a[0]
     let src = ""
@@ -106,8 +110,66 @@ fn main() {
     print("".join(out), end="")
 }
 
+# typed_command prints what the checker found in a program, as `zepto emit --typed` does.
+fn typed_command(path: str) {
+    let files, dir = load_files(path)
+    let prog = Program()
+    let src: [str] = []
+    for i, f in enumerate(files) {
+        let one, errs = parse_file(f.text, i)
+        if len(errs) > 0 {
+            print("errors")
+            return
+        }
+        add_program(prog, one)
+        src.append(f.text + "\n")
+    }
+    if len(prog.imports) > 0 {
+        print("not compared: import go")
+        return
+    }
+    let c = checked(prog, files, dir, "".join(src), (name: str) => "")
+    if len(c.d.list) > 0 {
+        print("errors")
+        return
+    }
+    print(typed_text(c, files, dir), end="")
+}
+
 # check_file checks a program: one file, or every .zepto file of a folder and its subfolders.
 fn check_file(path: str, as_json: bool) -> int {
+    let files, dir = load_files(path)
+    let d = Diags()
+    try {
+        let prog = Program()
+        let src: [str] = []
+        for i, f in enumerate(files) {
+            let one, errs = parse_file(f.text, i)
+            add_program(prog, one)
+            src.append(f.text + "\n")
+            for s in errs {
+                d.list.append(Report(s.pos, s.msg, s.help))
+            }
+        }
+        if len(d.list) == 0 {
+            let hint = if dir { (name: str) => "" } else { elsewhere(path) }
+            d = check_program(prog, files, dir, "".join(src), hint)
+        }
+    } catch e {
+        if unsupported == "" { fail(e) }
+        eprint(f"self: not supported yet: {unsupported}")
+        return 3
+    }
+    if as_json {  # for agents and editors: one list and nothing else
+        print(d.json(files))
+    } else {
+        eprint(d.render(files), end="")
+    }
+    if len(d.list) == 0 { return 0 }
+    return 1
+}
+# load_files reads a program as zepto does: one file, or the .zepto files of a folder and its subfolders.
+fn load_files(path: str) -> ([Source], bool) {
     let dir = is_dir(path)
     if not dir and not file_exists(path) {
         let why = "no such file or directory"
@@ -148,32 +210,5 @@ fn check_file(path: str, as_json: bool) -> int {
         }
         if "\n" in n or "\r" in n { fatal(f"the file name {go_quote(n)} has a line break in it") }
     }
-    let d = Diags()
-    try {
-        let prog = Program()
-        let src: [str] = []
-        for i, f in enumerate(files) {
-            let one, errs = parse_file(f.text, i)
-            add_program(prog, one)
-            src.append(f.text + "\n")
-            for s in errs {
-                d.list.append(Report(s.pos, s.msg, s.help))
-            }
-        }
-        if len(d.list) == 0 {
-            let hint = if dir { (name: str) => "" } else { elsewhere(path) }
-            d = check_program(prog, files, dir, "".join(src), hint)
-        }
-    } catch e {
-        if unsupported == "" { fail(e) }
-        eprint(f"self: not supported yet: {unsupported}")
-        return 3
-    }
-    if as_json {  # for agents and editors: one list and nothing else
-        print(d.json(files))
-    } else {
-        eprint(d.render(files), end="")
-    }
-    if len(d.list) == 0 { return 0 }
-    return 1
+    return (files, dir)
 }

@@ -1,0 +1,495 @@
+# What the checker found, one line per node: the same text as `zepto emit --typed` (see dump.go of the
+# compiler), so that the two checkers can be compared on everything a code generator reads: the types,
+# what each name means, the conversions, the forms of calls, the arguments in the order of the
+# parameters, what is known not to be none, and the order of the global variables.
+
+struct TLine { pos: Pos, text: str }
+
+struct Typer {
+    c: Checker
+    syms: {str: str} = {}  # what each variable is, by the id of its Sym
+    lines: [TLine] = []
+
+    fn add(self, p: Pos, text: str) {
+        if p.line == 0 { return }
+        self.lines.append(TLine(p, text))
+    }
+
+    fn type_at(self, e: Expr) -> Type? {
+        return self.c.types_at.get(expr_key(e))
+    }
+
+    # value_type is the type of e after its conversions, as a parent sees it.
+    fn value_type(self, e: Expr) -> Type? {
+        let cs = self.c.convs.get(expr_key(e))
+        if cs != none and len(cs) > 0 { return cs[-1][1] }
+        return self.type_at(e)
+    }
+
+    fn program(self) {
+        let p = self.c.prog
+        for l in p.lets {
+            for q in pat_names(let_pat(l)) {
+                if q.sym != none { self.syms[q.sym.id] = "global" }
+            }
+        }
+        for l in p.lets {
+            self.stmt(l)
+        }
+        for f in p.fns {
+            if not f.prelude { self.fn_decl(f) }
+        }
+        for s in p.structs {
+            if s.pos.line == 0 { continue }
+            for q in s.fields {
+                if q.pos.line > 0 and not (s.table and q.name == "id" and q.pos.line == s.pos.line and q.pos.col == s.pos.col) {
+                    self.add(q.pos, f"field {q.name} t={tstr(q.t)}")
+                }
+                if q.def != none { self.expr(q.def) }
+            }
+            for m in s.methods {
+                if not m.prelude { self.fn_decl(m) }
+            }
+        }
+        for e in p.enums {
+            if e.builtin { continue }
+            for v in e.variants {
+                for q in v.fields {
+                    self.add(q.pos, f"field {q.name} t={tstr(q.t)}")
+                    if q.def != none { self.expr(q.def) }
+                }
+            }
+            for m in e.methods {
+                self.fn_decl(m)
+            }
+        }
+        for r in p.routes {
+            self.add(r.pos, "route binds=" + ",".join(self.c.route_binds.get(pos_key(r.pos), [])))
+            for q in r.params {
+                self.param(q)
+            }
+            self.block(r.body)
+        }
+        for m in p.migrates {
+            self.add(m.pos, f"migrate name={quote(m.name)} hash={self.c.migrate_hashes.get(pos_key(m.pos), "-")}")
+            self.param(m.row)
+            if m.old != none { self.param(m.old) }
+            self.block(m.body)
+        }
+        for e in p.everys {
+            self.expr(e.x)
+            self.block(e.body)
+        }
+        for t in p.tests {
+            self.block(t.body)
+        }
+    }
+
+    fn fn_decl(self, f: FnDecl) {
+        if f.has_self and f.self_sym != none { self.syms[f.self_sym.id] = "self" }
+        for q in f.params {
+            self.param(q)
+        }
+        self.block(f.body)
+    }
+
+    fn param(self, q: Param) {
+        if q.sym != none { self.syms[q.sym.id] = "param" }
+        self.add(q.pos, f"param {q.name} t={tstr(q.t)}")
+        if q.def != none { self.expr(q.def) }
+    }
+
+    fn let_pat(self, p: LetPat) {
+        if len(p.subs) == 0 {
+            if p.sym != none {
+                if p.sym.id not in self.syms { self.syms[p.sym.id] = "local" }
+                let looks = if self.c.looks.get(pos_key(p.pos), false) { " looks" } else { "" }
+                self.add(p.pos, f"letpat {p.name} t={tstr(p.t)}{looks}")
+            }
+            return
+        }
+        for q in p.subs {
+            self.let_pat(q)
+        }
+    }
+
+    fn block(self, b: Block?) {
+        if b == none { return }
+        if b.val_t != none { self.add(b.pos, "block val") }
+        for s in b.stmts {
+            self.stmt(s)
+        }
+    }
+
+    fn stmt(self, s: Stmt) {
+        match s {
+            LetS(_, pat, _, x) => {
+                self.let_pat(pat)
+                self.expr(x)
+            }
+            AssignS(p, targets, op, x) => {
+                for t in targets {
+                    self.expr(t)
+                }
+                if op != "=" { self.add(p, "assign t=" + tstr(self.c.assign_ts.get(pos_key(p)))) }
+                self.expr(x)
+            }
+            ExprS(_, x) => self.expr(x)
+            WhileS(_, cond, body) => {
+                self.expr(cond)
+                self.block(body)
+            }
+            ForS(_, pat, source, body) => {
+                self.let_pat(pat)
+                self.expr(source)
+                self.block(body)
+            }
+            ReturnS(_, x) => {
+                if x != none { self.expr(x) }
+            }
+            TryS(_, body, _, handler) => {
+                self.block(body)
+                self.block(handler)
+            }
+            BlockS(_, b) => self.block(b)
+            FnS(_, f) => self.fn_decl(f)
+            AssertS(p, x, msg, call, _) => {
+                if self.c.own_asserts.get(pos_key(p), false) {
+                    self.add(p, "assert own")
+                    self.stmt(call!)
+                } else {
+                    if x != none { self.expr(x) }
+                    if msg != none { self.expr(msg) }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn pattern(self, q: Pattern) {
+        if q.sym != none { self.syms[q.sym.id] = "local" }
+        let extra = ""
+        if q.variant != none { extra += f" v={q.variant.edecl!.name}.{q.variant.name}" }
+        if q.opt { extra += " opt" }
+        if q.some { extra += " some" }
+        self.add(q.pos, f"pat {q.kind} t={tstr(q.t)}{extra}")
+        for s in q.subs {
+            self.pattern(s)
+        }
+        if q.lit != none { self.expr(q.lit) }
+    }
+
+    fn expr(self, x: Expr) {
+        let k = expr_key(x)
+        let line = expr_kind(x) + " t=" + tstr(self.type_at(x))
+        let flag = (on: bool, s: str) => if on { " " + s } else { "" }
+        match x {
+            Ident(p, name) => {
+                line += " n=" + self.meaning(p, name) + flag(self.c.unwraps.get(k, false), "u")
+            }
+            Field(_, _, _, _) => {
+                line += flag(self.c.unwraps.get(k, false), "u") + flag(self.c.borrowed.get(k, false), "b")
+                let n = self.c.tuple_fields.get(k)
+                if n != none { line += f" tuple={n}" }
+                line += flag(self.c.partial_fields.get(k, false), "partial")
+            }
+            Index(_, _, _) => {
+                line += flag(self.c.borrowed.get(k, false), "b")
+                let n = self.c.tuple_fields.get(k)
+                if n != none { line += f" tuple={n}" }
+            }
+            Unwrap(_, _) => { line += flag(self.c.borrowed.get(k, false), "b") }
+            Compare(_, _, _) => {
+                line += " ts=" + ";".join([tstr(t) for t in self.c.cmp_ts.get(k, [])])
+            }
+            Lambda(_, _, _, _) => {
+                let t = self.type_at(x)
+                line += " r=" + if t != none and prune(t).k == KFn { tstr(prune(t).ret) } else { "-" }
+            }
+            FStr(_, html, parts) => {
+                line += " specs=" + ";".join([q.fs for q in parts if q.x != none])
+                if html { line += " urls=" + ";".join(self.c.html_urls.get(k, [])) }
+            }
+            Call(p, callee, args, named) => {
+                let form = self.form(x)
+                line += " f=" + form
+                let info = self.c.calls.get(call_key(p, len(args)))
+                if info != none and argv_form(form) {
+                    let argv = if info.recv != none { [info.recv!] + info.argv } else { info.argv }
+                    if len(argv) > 0 { line += " a=" + ",".join([ps(a.pos()) for a in argv]) }
+                }
+                let fl = self.c.call_flags.get(k, "")
+                if fl != "" { line += " x=" + "".join([ch for ch in "ICreilsn" if ch in fl]) }
+            }
+            _ => {}
+        }
+        let cs = self.c.convs.get(k)
+        if cs != none and len(cs) > 0 {
+            line += " c=" + ",".join([kind + ">" + t.str() for kind, t in cs])
+        }
+        self.add(x.pos(), line)
+        self.parts(x)
+    }
+
+    fn parts(self, x: Expr) {
+        match x {
+            FStr(_, _, parts) => self.fmt_parts(parts)
+            ListLit(_, xs) => self.exprs(xs)
+            TupleLit(_, xs) => self.exprs(xs)
+            SetLit(_, xs) => self.exprs(xs)
+            MapLit(_, keys, vals) => {
+                self.exprs(keys)
+                self.exprs(vals)
+            }
+            Unary(_, _, a) => self.expr(a)
+            Binary(_, _, l, r) => {
+                self.expr(l)
+                self.expr(r)
+            }
+            Logic(_, _, l, r) => {
+                self.expr(l)
+                self.expr(r)
+            }
+            Compare(_, xs, _) => self.exprs(xs)
+            Coalesce(_, a, d) => {
+                self.expr(a)
+                self.expr(d)
+            }
+            Unwrap(_, a) => self.expr(a)
+            Index(_, a, i) => {
+                self.expr(a)
+                self.expr(i)
+            }
+            Slice(_, a, lo, hi, step) => {
+                self.expr(a)
+                for b in [lo, hi, step] {
+                    if b != none { self.expr(b) }
+                }
+            }
+            Field(_, a, _, _) => self.expr(a)
+            Call(_, callee, args, named) => {
+                self.expr(callee)
+                self.exprs(args)
+                for n in named {
+                    self.expr(n.x)
+                }
+            }
+            Lambda(_, params, _, body) => {
+                for q in params {
+                    self.param(q)
+                }
+                self.block(body)
+            }
+            If(_, cond, then, els) => {
+                self.expr(cond)
+                self.block(then)
+                self.block(els)
+            }
+            Match(_, a, arms) => {
+                self.expr(a)
+                for arm in arms {
+                    for q in arm.pats {
+                        self.pattern(q)
+                    }
+                    if arm.guard != none { self.expr(arm.guard) }
+                    self.block(arm.body)
+                }
+            }
+            Comp(_, _, key, val, clauses) => {
+                for cl in clauses {
+                    self.let_pat(cl.names)
+                    self.expr(cl.source)
+                    self.exprs(cl.ifs)
+                }
+                if key != none { self.expr(key) }
+                self.expr(val)
+            }
+            _ => {}
+        }
+    }
+
+    fn fmt_parts(self, parts: [FmtPart]) {
+        for q in parts {
+            if q.x != none { self.expr(q.x) }
+            self.fmt_parts(q.spec)
+        }
+    }
+
+    fn exprs(self, xs: [Expr]) {
+        for x in xs {
+            self.expr(x)
+        }
+    }
+
+    # meaning tells what a name stands for.
+    fn meaning(self, p: Pos, name: str) -> str {
+        let s = self.c.ident_syms.get(pos_key(p))
+        if s != none and s.name == name {
+            if s.decl != none { return "fn" }
+            return self.syms.get(s.id, "local")
+        }
+        if name == "pi" or name == "inf" { return "const" }
+        let t = self.c.types.get(name)
+        if t != none and prune(t).k == KStruct and prune(t).sdecl!.table and self.table_used(p) { return "table" }
+        if self.is_variant(name) { return "variant" }
+        if is_builtin(name) { return "builtin" }
+        if self.struct_named(name) != none { return "type" }
+        return "?"
+    }
+
+    # table_used tells whether the name of a table at p was checked as a value: the list of its rows.
+    fn table_used(self, p: Pos) -> bool {
+        let t = self.c.types_at.get("i" + pos_key(p))
+        return t != none and prune(t).k == KList
+    }
+
+    fn is_variant(self, name: str) -> bool {
+        for e in self.c.prog.enums {
+            for v in e.variants {
+                if v.name == name { return true }
+            }
+        }
+        return false
+    }
+
+    fn struct_named(self, name: str) -> StructDecl? {
+        for s in self.c.prog.structs {
+            if s.name == name { return s }
+        }
+        return none
+    }
+
+    # form tells what kind of call it is, and for a built-in the types of its arguments.
+    fn form(self, e: Expr) -> str {
+        match e {
+            Call(p, callee, args, named) => {
+                let arg_types = () => {
+                    let ts = [tstr(self.value_type(a)) for a in args]
+                    for n in named {
+                        let plain = match callee {  # the checker reads random_token(length=n) as random_token(n)
+                            Ident(_, cn) => cn == "random_token" and n.name == "length"
+                            _ => false
+                        }
+                        ts.append(if plain { "" } else { n.name + "=" } + tstr(self.value_type(n.x)))
+                    }
+                    return "(" + ",".join(ts) + ")"
+                }
+                let info = self.c.calls.get(call_key(p, len(args)))
+                if info != none and info.method != none {
+                    let m = info.method!
+                    let owner = tstr(m.owner)
+                    return if m.has_self { "method " } else { "static " } + owner + "." + m.name
+                }
+                match callee {
+                    Ident(fp, name) => {
+                        let s = self.c.ident_syms.get(pos_key(fp))
+                        if s != none and s.name == name {
+                            return if s.decl != none { "fn " + name } else { "value" }
+                        }
+                        if self.is_variant(name) and self.struct_named(name) == none {
+                            return "variant " + tstr(self.type_at(e)) + "." + name
+                        }
+                        if self.struct_named(name) != none { return "struct " + name }
+                        if is_builtin(name) { return "builtin " + name + arg_types() }
+                    }
+                    Field(_, x, name, _) => {
+                        match x {
+                            Ident(xp, xname) => {
+                                let s = self.c.ident_syms.get(pos_key(xp))
+                                if s == none or s.name != xname {
+                                    let sd = self.struct_named(xname)
+                                    if sd != none and sd.table { return "table " + xname + "." + name }
+                                    for en in self.c.prog.enums {
+                                        if en.name == xname { return "variant " + xname + "." + name }
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                        let xt = self.value_type(x)
+                        if xt != none {
+                            let r = prune(xt)
+                            if r.k == KPartial { return "partial " + name }
+                            if r.k == KStr { return "builtin str." + name + arg_types() }
+                            if r.k == KList { return "builtin list." + name + arg_types() }
+                            if r.k == KMap { return "builtin map." + name + arg_types() }
+                            if r.k == KSet { return "builtin set." + name + arg_types() }
+                            if r.k == KStruct {
+                                if r.sdecl!.table and name == "delete" { return "row delete" }
+                                if name == "copy" and not any([q.name == "copy" for q in r.sdecl!.fields]) { return "copy" }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                return "value"
+            }
+            _ => return "value"
+        }
+    }
+}
+
+fn argv_form(f: str) -> bool {
+    return any([f.startswith(w) for w in ["fn ", "method ", "static ", "struct ", "variant ", "table "]])
+}
+
+fn tstr(t: Type?) -> str {
+    if t == none { return "-" }
+    return t.str()
+}
+
+fn expr_kind(e: Expr) -> str {
+    return match e {
+        IntLit(_, _) => "int"
+        FloatLit(_, _) => "float"
+        StrLit(_, _) => "str"
+        BoolLit(_, _) => "bool"
+        NoneLit(_) => "none"
+        FStr(_, _, _) => "fstr"
+        Ident(_, _) => "name"
+        ListLit(_, _) => "list"
+        TupleLit(_, _) => "tuple"
+        SetLit(_, _) => "set"
+        MapLit(_, _, _) => "map"
+        Unary(_, _, _) => "unary"
+        Binary(_, _, _, _) => "binary"
+        Logic(_, _, _, _) => "logic"
+        Compare(_, _, _) => "compare"
+        Coalesce(_, _, _) => "coalesce"
+        Unwrap(_, _) => "unwrap"
+        Index(_, _, _) => "index"
+        Slice(_, _, _, _, _) => "slice"
+        Field(_, _, _, _) => "field"
+        Call(_, _, _, _) => "call"
+        Lambda(_, _, _, _) => "lambda"
+        If(_, _, _, _) => "if"
+        Match(_, _, _) => "match"
+        Comp(_, _, _, _, _) => "comp"
+    }
+}
+
+# typed_text is the whole text for a checked program without errors.
+fn typed_text(c: Checker, files: [Source], dir: bool) -> str {
+    let t = Typer(c)
+    t.program()
+    let keyed = [((l.pos.file, l.pos.line, l.pos.col, l.text), l) for l in t.lines]
+    keyed.sort(key=(e: ((int, int, int, str), TLine)) => e[0])
+    let out: [str] = []
+    let last = ""
+    for _, l in keyed {
+        let s = f"{l.pos.line}:{l.pos.col} {l.text}"
+        if dir { s = files[l.pos.file].name + ":" + s }
+        if s != last { out.append(s + "\n") }
+        last = s
+    }
+    let lets = c.init_order ?? c.prog.lets
+    out.append("init " + ",".join([first_name(let_pat(l)) for l in lets]) + "\n")
+    if c.uses_tables or any([s.table for s in c.prog.structs]) { out.append("tables\n") }
+    if c.callbacks { out.append("callbacks\n") }
+    return "".join(out)
+}
+
+fn first_name(p: LetPat) -> str {
+    if len(p.subs) == 0 { return p.name }
+    return first_name(p.subs[0])
+}

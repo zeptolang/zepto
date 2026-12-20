@@ -128,3 +128,23 @@ test "a match on an enum must cover every variant" {
     let src = "enum E { A, B(n: int) }\nfn f(e: E) -> int {\n    return match e {\n        A => 1\n    }\n}\nfn main() {}"
     assert errors(src) == ["3:12 this match does not handle `B(_)`"]
 }
+
+fn typed_lines(src: str) -> [str] {
+    let files = [Source("t.zepto", src)]
+    let c = checked(parse(src), files, false, src, (name: str) => "")
+    assert c.d.list == [], "the program has errors"
+    return typed_text(c, files, false).split("\n")
+}
+
+test "the typed tree keeps two calls at one place apart" {
+    let ls = typed_lines("fn add(a: int) -> fn(int) -> int {\n    return (b: int) => a + b\n}\nfn main() {\n    print(add(1)(2))\n}")
+    assert "5:11 call t=fn(int) -> int f=fn add a=5:15 x=I" in ls
+    assert "5:11 call t=int f=value x=I" in ls
+}
+
+test "the typed tree has the conversions and the unwrapped optionals" {
+    let ls = typed_lines("fn f(x: int?) -> float {\n    if x == none { return 0 }\n    return x / 2\n}\nfn main() {\n    print(f(3))\n}")
+    assert "2:27 int t=int c=float>float" in ls
+    assert "3:12 name t=int n=param u c=float>float" in ls
+    assert "6:13 int t=int c=opt>int?" in ls
+}

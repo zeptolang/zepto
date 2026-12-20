@@ -227,6 +227,11 @@ fn add_methods(prog: Program, text: str) {
 # check_program checks a parsed program and returns its errors. dir says that a folder was given;
 # hint helps with names that the one file given does not declare.
 fn check_program(prog: Program, files: [Source], dir: bool, src: str, hint: fn(str) -> str) -> Diags {
+    return checked(prog, files, dir, src, hint).d
+}
+
+# checked checks a program and returns the checker, with all it found.
+fn checked(prog: Program, files: [Source], dir: bool, src: str, hint: fn(str) -> str) -> Checker {
     if ("Json" in src or "parse_json" in src) and not any([e.name == "Json" for e in prog.enums]) and not any([s.name == "Json" for s in prog.structs]) {
         let j = parse(json_enum).enums[0]
         j.builtin = true
@@ -273,7 +278,7 @@ fn check_program(prog: Program, files: [Source], dir: bool, src: str, hint: fn(s
     } elif len(m.decl.params) > 0 or prune(m.decl.t!.ret!).k != KVoid {
         c.d.add(m.decl.pos, "use `exit(code)` to set the exit status", "`main` takes no parameters and returns nothing")
     }
-    return c.d
+    return c
 }
 
 # --- other files of the folder, for the help with names that one file does not declare ---

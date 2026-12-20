@@ -1,11 +1,12 @@
 #!/bin/sh
 # Compares the compiler in self/ (written in Zepto) with the compiler in Go, stage by stage, on every
 # program we have: the tests, the examples, self/ itself, self/tests/_cases and the collected model programs.
-#   usage: self/tests/diff.sh [STAGE...]      stages: tokens ast fmt mangled check json env mutants (default: all)
+#   usage: self/tests/diff.sh [STAGE...]      stages: tokens ast fmt mangled check json typed env mutants (default: all)
 # `mangled` formats four spoiled copies of each file: without indentation, without spaces around `,` `=` `+`
 # and before `{`, with trailing spaces and blank lines, and with 'single quotes' and deeper indentation.
 # `check` compares the messages of `zepto check` and the exit code, also on the folders that are programs;
-# `json` the same for `zepto check --json`; `env` runs self/tests/env.sh (bad command lines, paths that cannot be read); `mutants` does the same on copies of the
+# `json` the same for `zepto check --json`; `typed` compares `zepto emit --typed` with `self typed`: what the
+# checker writes into the tree for a code generator, node by node (programs with errors print only `errors`); `env` runs self/tests/env.sh (bad command lines, paths that cannot be read); `mutants` does the same on copies of the
 # programs that compile, each spoiled at one place by self/tests/mutate.py. Programs whose source declares
 # `import go` are counted apart (self does not read Go's types); every other file must give the same.
 # MUTANTS=2 doubles the number of spoiled copies (default 1, about 4,600). Every stage compares the exit code too.
@@ -15,7 +16,7 @@
 # SAMPLE=N compares only about N of the files (spread over the whole list), for a quick look.
 # Set BENCH to the folder of collected programs (zepto-bench/results); by default it is looked for next to the repository.
 cd "$(dirname "$0")/../.." || exit 2
-stages=${*:-tokens ast fmt mangled check json env mutants}
+stages=${*:-tokens ast fmt mangled check json typed env mutants}
 mkdir -p build
 CGO_ENABLED=0 go build -trimpath -o build/zepto . || exit 2
 build/zepto build self -o build/self || exit 2
@@ -59,11 +60,11 @@ for stage in $stages; do
         self/tests/env.sh build/zepto build/self || bad=1
         continue
     fi
-    n=0 same=0 shown=0 skipped=0
+    n=0 same=0 shown=0 skipped=0 errors=0
     rm -f "build/diff-$stage.txt"
     list=$tmp/files
     [ $stage = mangled ] && list=$tmp/mangled
-    if [ $stage = check ] || [ $stage = json ]; then cat "$tmp/files" "$tmp/folders" > "$tmp/checked"; list=$tmp/checked; fi
+    if [ $stage = check ] || [ $stage = json ] || [ $stage = typed ]; then cat "$tmp/files" "$tmp/folders" > "$tmp/checked"; list=$tmp/checked; fi
     if [ $stage = mutants ]; then
         python3 self/tests/mutate.py build/zepto "$tmp/mut" "@$tmp/files" > /dev/null || { echo "mutate.py failed"; exit 2; }
         ls "$tmp"/mut/*.zepto > "$tmp/mutants"
@@ -73,6 +74,11 @@ for stage in $stages; do
     while IFS= read -r f; do
         n=$((n + 1))
         case $stage in
+        typed) # what the checker found, by node; a program with errors gives only `errors`
+            if has_go "$f"; then skipped=$((skipped + 1)); continue; fi
+            build/zepto emit --typed "$f" > "$tmp/want" 2>&1; echo "exit $?" >> "$tmp/want"
+            build/self typed "$f" > "$tmp/got" 2>&1; echo "exit $?" >> "$tmp/got"
+            [ "$(head -1 "$tmp/want")" = errors ] && errors=$((errors + 1)) ;;
         check|mutants|json) # the messages of `zepto check` (or `check --json`), and its exit code
             j=; [ $stage = json ] && j=--json
             if has_go "$f"; then skipped=$((skipped + 1)); continue; fi
@@ -98,7 +104,9 @@ for stage in $stages; do
             { echo "--- $name"; diff "$tmp/want" "$tmp/got" | head -8; } >> "build/diff-$stage.txt"
         fi
     done < "$list"
-    if [ $stage = check ] || [ $stage = json ] || [ $stage = mutants ]; then
+    if [ $stage = typed ]; then
+        echo "$stage: $same of $((n - skipped)) match ($errors of them have errors, so only that is compared); $skipped of $n declare \`import go\` and are counted apart$partial"
+    elif [ $stage = check ] || [ $stage = json ] || [ $stage = mutants ]; then
         echo "$stage: $same of $((n - skipped)) match; $skipped of $n declare \`import go\` and are counted apart$partial"
     else
         echo "$stage: $same of $n match$partial"

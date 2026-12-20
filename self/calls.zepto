@@ -39,7 +39,7 @@ let str_methods = {
 }
 
 # A call as the checker sees it; the arguments may be changed while it is checked.
-struct CallX { pos: Pos, callee: Expr, args: [Expr], named: [NamedArg] }
+struct CallX { pos: Pos, callee: Expr, args: [Expr], named: [NamedArg], key: str = "" }  # key: expr_key of the call
 
 fn named_arg(e: CallX, n: str) -> NamedArg? {
     for a in e.named {
@@ -56,7 +56,8 @@ fn is_lambda(e: Expr) -> bool {
 }
 
 fn call(c: Checker, p: Pos, callee: Expr, args: [Expr], named: [NamedArg], want: Type?) -> Type {
-    let e = CallX(p, callee, args.copy(), named)
+    let e = CallX(p, callee, args.copy(), named, key=expr_key(Call(p, callee, args, named)))
+    c.call_flags[e.key] = "I"  # impure, unless it turns out to be a built-in that only reads
     match callee {
         Ident(fp, name) => {
             let s = c.lookup(name)
@@ -68,6 +69,7 @@ fn call(c: Checker, p: Pos, callee: Expr, args: [Expr], named: [NamedArg], want:
                         check_args(c, e)
                         return s.t.ret!
                     }
+                    c.types_at[expr_key(callee)] = s.t
                     bind_args(c, e, s.decl.params, f"`{name}`")
                     return s.t.ret!
                 }
@@ -107,11 +109,15 @@ fn call(c: Checker, p: Pos, callee: Expr, args: [Expr], named: [NamedArg], want:
                             NoneLit(e.pos)
                         }
                         if not is_none(x) and c.check(x, none).k == KHtml {
+                            c.note_conv(x, "text", ty_str)
                             let text = StrLit(x.pos(), "")
                             if len(e.args) > 0 {
-                                e2 = CallX(e.pos, e.callee, [text] + e.args[1:], e.named)
+                                e2 = CallX(e.pos, e.callee, [text] + e.args[1:], e.named, key=e.key)
                             } else {
-                                e2 = CallX(e.pos, e.callee, e.args, [if n.name == "body" { NamedArg(n.name, n.pos, text) } else { n } for n in e.named])
+                                e2 = CallX(e.pos, e.callee, e.args, [if n.name == "body" { NamedArg(n.name, n.pos, text) } else { n } for n in e.named], key=e.key)
+                            }
+                            if len(e.args) < 3 and named_arg(e, "type") == none {  # and its type is that of a page
+                                e2.named = e2.named + [NamedArg("type", Pos(0, 0), StrLit(x.pos(), "text/html; charset=utf-8"))]
                             }
                         }
                     }
@@ -121,7 +127,18 @@ fn call(c: Checker, p: Pos, callee: Expr, args: [Expr], named: [NamedArg], want:
                 check_args(c, e)
                 return c.err(fp, "create a value with one of its variants", f"`{name}` is an enum")
             }
-            if is_builtin(name) { return builtin(c, e, name, want) }
+            if is_builtin(name) {
+                let t = builtin(c, e, name, want)
+                # sorted(row.parts), enumerate, zip, min and the like hand on what is in the list they get, and a
+                # function they are given may change it: then they get a copy of the part of the row.
+                let given = e.args + [n.x for n in e.named]
+                if carries(t) or any([fn_typed(c, a) for a in given]) {
+                    for a in given {
+                        if row_field(c, a) and holds_parts(c.types_at.get(expr_key(a))) { c.borrowed.pop(expr_key(a)) }
+                    }
+                }
+                return t
+            }
             check_args(c, e)
             let help = call_hints.get(name, "")
             let h = c.hint(name)
@@ -145,7 +162,7 @@ fn call(c: Checker, p: Pos, callee: Expr, args: [Expr], named: [NamedArg], want:
                     }
                 }
                 for m in methods_of(t) {
-                    if m.name == name and not m.has_self { return user_method(c, e, m) }
+                    if m.name == name and not m.has_self { return user_method(c, e, m, none) }
                 }
                 check_args(c, e)
                 if t.k == KStruct and (name == "new" or name == "init") {
@@ -259,9 +276,10 @@ fn methods_of(t: Type) -> [FnDecl] {
     return []
 }
 
-fn user_method(c: Checker, e: CallX, m: FnDecl) -> Type {
+fn user_method(c: Checker, e: CallX, m: FnDecl, recv: Expr?) -> Type {
     call_info(c, e).method = m
     bind_args(c, e, m.params, f"`{m.name}`")
+    call_info(c, e).recv = recv
     return m.t!.ret!
 }
 
@@ -320,15 +338,28 @@ fn num(c: Checker, e: Expr) -> Type {
 }
 
 fn sort_args(c: Checker, e: CallX, el: Type) {
+    if "s" not in c.call_flags.get(e.key, "") { c.call_flags[e.key] = c.call_flags.get(e.key, "") + "s" }
     key_fn(c, e, el)
     let n = named_arg(e, "reverse")
     if n != none { c.check_to(n.x, ty_bool, "`reverse`") }
 }
 
+fn fn_typed(c: Checker, a: Expr) -> bool {
+    let t = c.types_at.get(expr_key(a))
+    return t != none and prune(t).k == KFn
+}
+
+# What the generator needs to know about the calls of built-in functions (see typed.zepto).
+let impure_builtins = set("read_all read_lines read_line input heappop args env read_file write_file append_file file_exists is_dir list_dir make_dir remove_file make_executable call hash_password check_password".split())
+let changing_builtins = set("print read_all read_lines read_line input write_file append_file make_dir remove_file make_executable exit serve call hash_password check_password".split())
+let builtin_flags = {"range": "r", "enumerate": "e", "len": "l", "sorted": "sn", "list": "n", "reversed": "n"}
+
 fn builtin(c: Checker, e: CallX, name: str, want: Type?) -> Type {
     let a = e.args
     let st = service_builtin(c, e, name)  # web.zepto
     if st != none { return st }
+    c.call_flags[e.key] = if name in impure_builtins { "I" } else { "" } + if name in changing_builtins { "C" } else { "" } + builtin_flags.get(name, "")
+    if name == "serve" { c.callbacks = true }
     if name == "print" or name == "eprint" {
         if not count(c, e, name, 0, -1, ["sep", "end"]) { return ty_void }
         for x in a {
@@ -434,7 +465,7 @@ fn builtin(c: Checker, e: CallX, name: str, want: Type?) -> Type {
         let e2 = e
         if name == "random_token" and len(a) == 0 {
             let n = named_arg(e, "length")
-            e2 = CallX(e.pos, e.callee, [if n != none { n.x } else { IntLit(e.pos, 32) }], [])
+            e2 = CallX(e.pos, e.callee, [if n != none { n.x } else { IntLit(e.pos, 32) }], [], key=e.key)
         }
         if count(c, e2, name, len(sig), len(sig), []) {
             for i, x in enumerate(e2.args) {
@@ -459,6 +490,7 @@ fn builtin(c: Checker, e: CallX, name: str, want: Type?) -> Type {
     if name == "len" {
         if not count(c, e, name, 1, 1, []) { return ty_int }
         let t = c.check(a[0], none)
+        c.borrow(a[0])
         if t.k == KOpt {
             c.err(a[0].pos(), "check `x != none` first, or use `x!`", "this value may be none, so it has no length")
         } elif t.k != KStr and t.k != KList and t.k != KMap and t.k != KSet and t.k != KErr {
@@ -576,12 +608,21 @@ fn builtin(c: Checker, e: CallX, name: str, want: Type?) -> Type {
         if t == none or t.k == KFloat {
             return c.err(e.pos, "", f"`{name}` needs two integers, not {x.str()} and {y.str()}")
         }
+        c.conv(a[0], x, t, "")
+        c.conv(a[1], y, t, "")
         if name == "divmod" { return tuple_of([t, t]) }
         return t
     }
     if name == "pow" {
         if not count(c, e, name, 2, 3, []) { return ty_err }
-        if len(a) == 2 { return binary(c, e.pos, "**", a[0], a[1], want, none) }
+        if len(a) == 2 {  # a ** b: the conversions belong to that expression, which the checker of Go keeps apart
+            let saved = [(c.convs.get(expr_key(x)) ?? []).copy() for x in a]
+            let t = binary(c, e.pos, "**", a[0], a[1], want, none)
+            for i, x in enumerate(a) {
+                c.convs[expr_key(x)] = saved[i]
+            }
+            return t
+        }
         let t = ty_int
         let ts = [num(c, x) for x in a]
         for u in ts {
@@ -733,15 +774,18 @@ fn method(c: Checker, e: CallX, x: Expr, name: str, np: Pos, want: Type?) -> Typ
             if not m.has_self {
                 return c.err(np, f"call it as `{t.str()}.{name}(...)`", f"`{name}` has no `self` parameter")
             }
-            return user_method(c, e, m)
+            return user_method(c, e, m, x)
         }
     }
     if t.k == KStruct {
         let s = t.sdecl!
         if any([q.name == name for q in s.fields]) {
-            return call_value(c, CallX(e.pos, Field(np, x, name, np), e.args, e.named))
+            return call_value(c, e)
         }
-        if s.table and name == "delete" and count(c, e, name, 0, 0, []) { return ty_void }
+        if s.table and name == "delete" and count(c, e, name, 0, 0, []) {
+            c.call_flags[e.key] = "IC"
+            return ty_void
+        }
         if s.table and name == "copy" {
             return c.err(np, "use a struct for changed copies", "a table row cannot be copied")
         }
@@ -761,7 +805,12 @@ fn method(c: Checker, e: CallX, x: Expr, name: str, np: Pos, want: Type?) -> Typ
         }
         return c.err(np, help, f"this value may be none, so it has no method `{name}`")
     }
-    if t.k in [KStr, KList, KMap, KSet] { call_info(c, e).builtin = true }
+    if t.k in [KStr, KList, KMap, KSet] {
+        call_info(c, e).builtin = true
+        c.call_flags[e.key] = if name == "pop" or name == "setdefault" { "I" } else { "" } + if t.k == KMap and name == "items" { "i" } else { "" }
+        c.borrow(x)
+        if row_field(c, x) and name in changing { c.call_flags[e.key] = "IC" + c.call_flags[e.key].replace("I", "") }  # row.tags.append(x) changes the row
+    }
     if t.k == KStr {
         r = str_method(c, e, name)
     } elif t.k == KList {
@@ -942,23 +991,28 @@ fn spec(c: Checker, q: FmtPart, x: Expr, t: Type) {
     let i = 0
     let peek = (k: int) => if i + k < len(r) { r[i + k] } else { "" }
     let align_char = (s: str) => s in ["<", ">", "^", "="]
-    let number = () => {  # true if there was one
+    let number = () => {  # the digits, {} for a hole, or "" if there is no number
         if peek(0) == "\x00" {
             i += 1
-            return true
+            return "{}"
         }
+        let n = 0
         let found = false
         while peek(0) != "" and "0" <= peek(0) <= "9" {
+            n = n * 10 + int(peek(0))
             found = true
             i += 1
         }
-        return found
+        return if found { str(n) } else { "" }
     }
+    let fill = " "
     let align = ""
     let sign = ""
     let comma = ""
     let typ = ""
-    if len(r) > 1 and align_char(r[1]) {
+    let filled = len(r) > 1 and align_char(r[1])
+    if filled {
+        fill = r[0]
         align = r[1]
         i = 2
     } elif align_char(peek(0)) {
@@ -969,19 +1023,25 @@ fn spec(c: Checker, q: FmtPart, x: Expr, t: Type) {
         sign = peek(0)
         i += 1
     }
-    if peek(0) == "#" { i += 1 }
-    if peek(0) == "0" { i += 1 }
-    number()
+    let alt = peek(0) == "#"
+    if alt { i += 1 }
+    let zero = false
+    if peek(0) == "0" {
+        zero = not filled  # a fill that is written wins over the 0
+        i += 1
+    }
+    let width = number()
     if peek(0) == "," or peek(0) == "_" {
         comma = peek(0)
         i += 1
     }
-    let prec = false
+    let prec_text = ""
     if peek(0) == "." {
         i += 1
-        prec = number()
-        if not prec { c.err(x.pos(), "", "the format spec has no digits after `.`") }
+        prec_text = number()
+        if prec_text == "" { c.err(x.pos(), "", "the format spec has no digits after `.`") }
     }
+    let prec = prec_text != ""
     if i < len(r) {
         typ = r[i]
         i += 1
@@ -990,13 +1050,16 @@ fn spec(c: Checker, q: FmtPart, x: Expr, t: Type) {
         c.err(x.pos(), "the form is [fill][align][sign][0][width][,][.digits][type]", "bad format spec `" + "".join(text).replace("\x00", "{}") + "`")
         return
     }
+    q.fs = f"{quote(fill)}|{align}|{sign}|{int(alt)}|{int(zero)}|{width}|{comma}|{prec_text}|{typ}"
     let is_int = typ != "" and typ in "dxXobcn"
     let is_float = typ != "" and typ in "fFeEgG%"
     let bad = ""
     if t.k == KInt {
         if typ == "s" { bad = "leave out the `s`" }
+        if is_float { c.note_conv(x, "float", ty_float) }
         if not is_float and prec { bad = "add `f` to print decimals" }
     } elif t.k == KBig {
+        if is_float { c.note_conv(x, "bigfloat", ty_float) }
         if not is_float and (typ == "s" or prec) { bad = "add `f` to print decimals" }  # a float format works as for int
     } elif t.k == KFloat {
         if typ == "s" or is_int { bad = "use `int(x)` or `round(x)`, or the type `f`" }

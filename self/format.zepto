@@ -389,3 +389,111 @@ struct Formatter {
         return true
     }
 }
+
+# --- the text of a declaration, for the hash of a migrate ---
+
+# src_text is the declaration as `zepto fmt` prints it, made independent of everything that does not change
+# its meaning: no comments, any white space is one space, strings are written by their value, a statement
+# after another starts with `;`, and no comma stands before a closing bracket or a new member. A migrate is
+# known by the hash of this text, which must be the one the compiler in Go computes (schema.go, srcRange.text).
+fn src_text(r: SrcRange?) -> str {
+    if r == none { return "" }
+    let p = r.p
+    let toks = [Token(t.kind, t.text, t.pos, t.end, t.off, t.end_off, t.parts, t.err) for t in p.toks]
+    let src: [str] = []
+    let n = 0
+    for i in range(r.lo, r.hi) {
+        let t = toks[i]
+        if t.kind != TNL and t.kind != TEOF {
+            let s = token_text(t)
+            if i in p.lay.starts and i > r.lo { s = ";" + s }
+            t.off = n
+            src.append(s)
+            n += len(s)
+            t.end_off = n
+        }
+    }
+    let f = Formatter("".join(src), toks, p.lay)
+    let words = f.statement(r.lo, r.hi, 0).split()
+    for i in range(1, len(words)) {
+        if words[i - 1].endswith(",") and words[i][:1] in [")", "]", "}", ";"] { words[i - 1] = words[i - 1].removesuffix(",") }
+        if words[i - 1].endswith("{") { words[i] = words[i].removeprefix(";") }  # the first statement of a block needs no mark
+    }
+    return " ".join(words)
+}
+
+# token_text writes a token without white space; a string by its value, whatever its quotes were.
+fn token_text(t: Token) -> str {
+    let s = t.text
+    if t.kind == TStr {
+        s = quote_ascii(t.text)
+    } elif t.kind == TFStr {
+        s = "f" + t.text + "(" + fparts_text(t.parts) + ")"
+    }
+    return s.replace(" ", "\\x20")
+}
+
+fn fparts_text(ps: [FPart]) -> str {
+    let s = ""
+    for q in ps {
+        if not q.hole {
+            s += quote_ascii(q.lit)
+            continue
+        }
+        s += "{"
+        for t in q.toks {
+            if t.kind != TNL and t.kind != TEOF { s += token_text(t) + "\x1f" }
+        }
+        if q.has_fmt { s += ":" + fparts_text(q.spec) }
+        s += "}"
+    }
+    return s
+}
+
+# quote_ascii quotes a string as Go's strconv.QuoteToASCII does.
+fn quote_ascii(s: str) -> str {
+    let named = {7: "\\a", 8: "\\b", 12: "\\f", 10: "\\n", 13: "\\r", 9: "\\t", 11: "\\v", 34: "\\\"", 92: "\\\\"}
+    let out = ["\""]
+    let b = s.bytes()
+    let i = 0
+    while i < len(b) {
+        let c = b[i]
+        if c < 128 {
+            if c in named {
+                out.append(named[c])
+            } elif c < 32 or c == 127 {
+                out.append(f"\\x{c:02x}")
+            } else {
+                out.append(chr(c))
+            }
+            i += 1
+            continue
+        }
+        let r, w = decode_rune(b, i)
+        if r < 0 {
+            out.append(f"\\x{c:02x}")
+        } elif r < 65536 {
+            out.append(f"\\u{r:04x}")
+        } else {
+            out.append(f"\\U{r:08x}")
+        }
+        i += w
+    }
+    out.append("\"")
+    return "".join(out)
+}
+
+# decode_rune reads the UTF-8 sequence at b[i]: the code point and its length, or -1 and 1 for a bad one.
+fn decode_rune(b: [int], i: int) -> (int, int) {
+    let c = b[i]
+    let n = if c >= 240 and c < 245 { 4 } elif c >= 224 and c < 240 { 3 } elif c >= 194 and c < 224 { 2 } else { 0 }
+    if n == 0 or i + n > len(b) { return (-1, 1) }
+    let r = c & (if n == 2 { 31 } elif n == 3 { 15 } else { 7 })
+    for k in range(1, n) {
+        let d = b[i + k]
+        if d < 128 or d > 191 { return (-1, 1) }
+        r = r * 64 + (d & 63)
+    }
+    if n == 3 and (r < 2048 or 55296 <= r and r < 57344) or n == 4 and (r < 65536 or r > 1114111) { return (-1, 1) }
+    return (r, n)
+}

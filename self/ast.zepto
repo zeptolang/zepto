@@ -66,6 +66,7 @@ struct FmtPart {
     x: Expr? = none
     spec: [FmtPart] = []
     fmt: bool = false
+    fs: str = "-"  # the format spec as the checker read it (see typed.zepto)
 }
 
 struct CompClause { names: LetPat, source: Expr, ifs: [Expr] }
@@ -166,6 +167,9 @@ struct FnDecl {
     self_sym: Sym? = none
 }
 
+# SrcRange is a declaration as it was written: tokens lo to hi of the file the parser read.
+struct SrcRange { p: Parser, lo: int, hi: int }
+
 struct StructDecl {
     pos: Pos
     name: str
@@ -175,6 +179,7 @@ struct StructDecl {
     fields: [Param] = []
     methods: [FnDecl] = []
     t: Type? = none
+    src: SrcRange? = none  # structs only, for the hash of a migrate
 }
 
 struct Variant { pos: Pos, name: str, fields: [Param] = [], edecl: EnumDecl? = none }
@@ -219,6 +224,7 @@ struct MigrateDecl {
     row: Param
     old: Param?
     body: Block
+    src: SrcRange? = none
 }
 
 # `every SECONDS { ... }`: work on a schedule while serve runs.

@@ -1,0 +1,60 @@
+# Routes, tables and pages: what the checker writes into the tree for a code generator.
+struct Part {
+    name: str
+    qty: int = 0
+
+    fn label(self) -> str { return f"{self.name} x{self.qty}" }
+
+    fn bump(self) { self.qty += 1 }
+}
+
+table Shelf {
+    title: str
+    parts: [Part] = []
+    tags: [str] = []
+}
+
+struct Me { name: str }
+
+struct Edit { title: str, tags: [str] = [] }
+
+fn me(req: Request) -> Me { return Me(req.headers.get("x-user", "nobody")) }
+
+route GET "/shelves/{id}" (id: int, page: int = 1, me: Me = me, req: Request) -> Html {
+    let s = Shelf.get(id) ?? fail(404, "no shelf")
+    let names = [p.label() for p in s.parts]
+    for p in s.parts {
+        print(p.name, page, me.name, req.path)
+    }
+    for t in s.tags {
+        print(t)
+    }
+    return html"<a href=\"/shelves/{id}?page={page + 1}\">{s.title}</a><animate values=\"/a/{id};/b/{page}\"/><p>{names}</p>"
+}
+
+route POST "/shelves" (title: str = body, photo: Upload?) -> 201 Shelf {
+    let s = Shelf.add(title=title)
+    s.parts.append(Part("first"))
+    s.parts[0].bump()
+    s.tags.append(if photo != none { photo.filename } else { "none" })
+    return s
+}
+
+route PATCH "/shelves/{id}" (id: int, body: partial Edit) -> Shelf {
+    let s = Shelf.get(id) ?? fail(404, "no shelf")
+    body.apply(s)
+    return s
+}
+
+route DELETE "/shelves/{id}" (id: int) {
+    let s = Shelf.get(id) ?? fail(404, "no shelf")
+    s.delete()
+}
+
+fn main() {
+    let p = Part("x", 2)
+    let q = p.copy()
+    let n: big = 10
+    print(q.label(), f"{n:.2f}", len(Shelf.all()), Shelf.count(title="a"), Shelf.find(title="b") == none)
+    serve(port=8080, data="data")
+}

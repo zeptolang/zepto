@@ -5,6 +5,7 @@ struct CallInfo {
     builtin: bool = false  # a built-in function, or a method of a list, map, set or str
     method: FnDecl? = none  # the method of the program that is called
     argv: [Expr] = []  # the arguments in the order of the parameters, with the default values used
+    recv: Expr? = none  # the value a method of the program is called on
 }
 
 fn pos_key(p: Pos) -> str {
@@ -224,6 +225,7 @@ fn order(c: Checker) {
     if not found { return }
     let done: {int} = set()
     let ready = (i: int) => i not in done and all([m in done for m in deps[i]])
+    let sorted: [Stmt] = []
     while true {
         let next = -1
         for i in range(len(lets)) {
@@ -231,8 +233,12 @@ fn order(c: Checker) {
         }
         if next < 0 { break }
         done.add(next)
+        sorted.append(lets[next])
     }
-    if len(done) == len(lets) { return }
+    if len(done) == len(lets) {
+        c.init_order = sorted
+        return
+    }
     # what is left waits for itself: follow the earliest of them to a circle
     let first = (of: {int: Use}) => {
         let best = -1

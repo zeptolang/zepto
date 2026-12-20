@@ -55,15 +55,22 @@ fn jsonable(x: Type, read: bool, seen: [Type]) -> str {
 # table_call is Note.add(...), Note.get(id), Note.find(...) and so on.
 fn table_call(c: Checker, e: CallX, name: str, np: Pos, t: Type) -> Type {
     let s = t.sdecl!
+    c.uses_tables = true
     if name == "add" {
+        c.call_flags[e.key] = "IC"
         bind_args(c, e, s.fields[1:], f"`{s.name}.add`")
         return t
     }
     if name == "get" {
-        if count(c, e, s.name + ".get", 1, 1, []) { c.check_to(e.args[0], ty_int, "the id") }
+        if count(c, e, s.name + ".get", 1, 1, []) {
+            c.check_to(e.args[0], ty_int, "the id")
+            call_info(c, e).argv = e.args
+        }
         return opt_of(t)
     }
     if name == "find" or name == "all" or name == "count" {
+        if name == "all" { c.call_flags[e.key] = "In" }
+        call_info(c, e).argv = []
         if len(e.args) > 0 {
             check_args(c, e)
             c.err(e.args[0].pos(), f"write for example `{s.name}.{name}(id=1)`; for other conditions use `[r for r in {s.name} if ...]`", f"`{s.name}.{name}` takes columns by name")
@@ -83,6 +90,7 @@ fn table_call(c: Checker, e: CallX, name: str, np: Pos, t: Type) -> Type {
                 continue
             }
             c.check_to(n.x, ct, f"`{n.name}`")
+            call_info(c, e).argv.append(n.x)
         }
         return {"find": opt_of(t), "all": list_of(t), "count": ty_int}[name]
     }
@@ -158,9 +166,26 @@ fn route(c: Checker, r: RouteDecl) {
     }
     if not r.path.startswith("/") { c.err(r.pos, "", "a path starts with `/`") }
     let used: {str} = set()
+    let binds: [str] = []  # where each parameter comes from
+    c.route_binds[pos_key(r.pos)] = binds
     for q in r.params {
         let t = c.typ(q.te)
         q.t = t
+        binds.append(if q.name in in_path {
+            "path"
+        } elif is_param_ident(q.def) == "body" and c.lookup("body") == none {
+            "field"
+        } elif is_param_ident(q.def) != "" and c.lookup(is_param_ident(q.def)) != none and c.lookup(is_param_ident(q.def))!.decl != none {
+            "call"
+        } elif t.k == KStruct and t.sdecl!.name == "Request" {
+            "req"
+        } elif is_upload(if t.k == KOpt { t.elem() } else { t }) {
+            "upload"
+        } elif q.name == "body" {
+            "body"
+        } else {
+            "query"
+        })
         let inner = if t.k == KOpt { t.elem() } else { t }
         let simple = inner.k in [KInt, KStr, KBool, KFloat, KErr]
         let id = is_param_ident(q.def)
@@ -258,6 +283,7 @@ fn partial_method(c: Checker, e: CallX, t: Type, name: str, np: Pos) -> Type {
     if name == "apply" {
         if not count(c, e, "apply", 1, 1, []) { return ty_void }
         let to = c.check(e.args[0], none)
+        if to.k == KStruct and to.sdecl!.table { c.call_flags[e.key] = "IC" }
         if to.k != KStruct {
             if to.k != KErr {
                 c.err(e.args[0].pos(), "", f"`apply` needs a row or a struct, not {to.str()}")
@@ -340,6 +366,9 @@ struct HtmlScan {
     values: int = 0
     scheme: str = ""  # the fixed text begins with a scheme that a value must not follow
     before: str = ""  # all of the attribute so far, with an x for every value
+    at: (int, int) = (0, 0)  # where the byte that is read stands: the number of the part, the offset in its text
+    start: (int, int) = (0, 0)  # where the address begins
+    spans: [str] = []  # the addresses with values, from one place to another (L: several of them)
 
     # attr_key is the name of the attribute without a prefix such as xlink:.
     fn attr_key(self) -> str {
@@ -417,6 +446,7 @@ struct HtmlScan {
                 self.before = ""
                 self.values = 0
                 self.scheme = ""
+                self.start = (self.at[0], self.at[1] + 1)
                 self.open = self.attr_key() in url_attrs
             } elif c == 62 {
                 self.tag_end(false)
@@ -425,7 +455,7 @@ struct HtmlScan {
             }
         } elif s == HQuoted {
             if c == self.quote {
-                self.open = false
+                self.address_end(self.at)
                 self.state = HAfterQuote
                 return
             }
@@ -516,6 +546,14 @@ struct HtmlScan {
         if self.values == 0 and t[i] == ":" {
             let name = "".join([ch for ch in t[:i] if ord(ch) > 32]).lower()
             if name not in ["http", "https", "mailto", "tel", "sms"] { self.scheme = name }
+        }
+        self.address_end((self.at[0], self.at[1] + 1))
+    }
+
+    fn address_end(self, end: (int, int)) {
+        if self.open and self.values > 0 {
+            let several = if self.attr_key() == "values" { "L" } else { "" }
+            self.spans.append(f"{self.start[0]}.{self.start[1]}-{end[0]}.{end[1]}{several}")
         }
         self.open = false
     }
@@ -633,11 +671,13 @@ fn own_address(s: str) -> bool {
 fn html_text(c: Checker, at: Pos, parts: [FmtPart]) -> Type {
     let types = fstr(c, parts)
     let h = HtmlScan()
+    c.html_urls["fstr" + pos_key(at)] = h.spans
     let k = 0
-    for q in parts {
+    for i, q in enumerate(parts) {
         let x = q.x
         if x == none {
-            for ch in q.lit.bytes() {
+            for j, ch in enumerate(q.lit.bytes()) {
+                h.at = (i, j)
                 h.read(ch)
             }
             continue
@@ -800,6 +840,9 @@ fn schema(c: Checker) {
         let f = FnDecl(m.pos, "migrate", false, ps, none, m.body)
         f.t = fn_of(ty_void, [q.t! for q in ps])
         c.function(f)
+        let text = src_text(m.src)
+        if old != none and prune(old.t!).k == KStruct { text += "\n" + src_text(prune(old.t!).sdecl!.src) }
+        c.migrate_hashes[pos_key(m.pos)] = sha256(text)[:16]
         let row = m.row.sym
         Walk((s: Stmt) => {
             match s {

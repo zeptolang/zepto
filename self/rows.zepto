@@ -261,13 +261,47 @@ fn changes_plainly(c: Checker, code: fn(Walk), s: Sym?) -> bool {
 
 fn rows(c: Checker) {
     if not any([s.table for s in c.prog.structs]) { return }
+    let looks: {str: bool} = {}  # methods that surely only look at self, by fn_key
+    let method_looks = (m: FnDecl) => false
+    method_looks = (m: FnDecl) => {
+        let k = fn_key(m)
+        let v = looks.get(k)
+        if v != none { return v }
+        looks[k] = false  # while it is looked at: a method that calls itself is not trusted
+        looks[k] = m.self_sym != none and looks_only(c, (w: Walk) => w.block(m.body), m.self_sym, method_looks, true)
+        return looks[k]
+    }
+    # a loop over a list of a row that only looks at its elements needs no copies of them
+    let loop_looks = (source: Expr, pat: LetPat, body: fn(Walk)) => {
+        let t = c.types_at.get(expr_key(source))
+        if row_field(c, source) and pat.sym != none and len(pat.subs) == 0 and t != none and prune(t).k == KList {
+            c.looks[pos_key(pat.pos)] = looks_only(c, body, pat.sym, method_looks, false)
+        }
+    }
+    let seen: {str} = set()
     # a function gets a copy: if it plainly changes it and gives nothing back, the change would be lost
     let dropped: {str} = set()  # calls whose result is not used
     let check_call = (e: Expr) => {
         match e {
+            Comp(_, _, _, _, clauses) => {
+                for cl in clauses {
+                    loop_looks(cl.source, cl.names, (w: Walk) => w.expr(e))
+                }
+            }
+            _ => {}
+        }
+        match e {
             Call(p, callee, args, _) => {
                 let info = c.calls.get(call_key(p, len(args)))
                 if info == none { return true }
+                # a method of a part of a row works on the part itself: if it may change it, that is a change of the row
+                let recv = info.recv
+                let k = expr_key(e)
+                if recv != none and info.method != none and k not in seen and row_field(c, recv) {
+                    seen.add(k)
+                    c.borrow(recv)
+                    if not method_looks(info.method!) { c.call_flags[k] = "IC" + c.call_flags.get(k, "").replace("I", "").replace("C", "") }
+                }
                 let f: FnDecl? = info.method
                 match callee {
                     Ident(fp, _) => {
@@ -293,6 +327,7 @@ fn rows(c: Checker) {
     let w = Walk((s: Stmt) => {
         match s {
             ExprS(_, Call(p, _, args, _)) => { dropped.add(call_key(p, len(args))) }
+            ForS(_, pat, source, body) => loop_looks(source, pat, (w: Walk) => w.block(body))
             _ => {}
         }
         return true
@@ -463,5 +498,102 @@ fn rules_unchecked(c: Checker) {
     walk_program(c, w)
     for m in methods_of_program(c) {
         w.fn_decl(m)
+    }
+}
+
+# looks_only reports whether code surely only looks at what the variable s holds: it changes no part of it,
+# and every mention of it that could be changed is only looked at where it is (see the Go checker's looksOnly).
+# method tells the same about a method of the program; returned: what a return gives back counts as looked at.
+fn looks_only(c: Checker, code: fn(Walk), s: Sym, method: fn(FnDecl) -> bool, returned: bool) -> bool {
+    let ok = true
+    let fine: {str} = set()
+    let called: {str} = set()  # x.name of x.name(...): whether x is only looked at depends on the method
+    let mark = (e: Expr) => {
+        fine.add(expr_key(e))
+    }
+    let ty = (e: Expr) => c.types_at.get(expr_key(e))
+    let loop = (source: Expr, pat: LetPat, body: fn(Walk)) => {  # the loop variable is another name for the elements
+        if not same_sym(root_sym(c, source), s) { return }
+        let st = ty(source)
+        let el = if st != none { elem_of(st) } else { none }
+        if el == none or not clonable(el) or pat.sym != none and looks_only(c, body, pat.sym, method, returned) { mark(source) }
+    }
+    let w = Walk((st: Stmt) => {
+        match st {
+            AssignS(_, targets, _, _) => {
+                for t in targets {
+                    ok = ok and not same_sym(root_sym(c, t), s)
+                }
+            }
+            ReturnS(_, x) => {
+                if x != none and returned { mark(x) }
+            }
+            ForS(_, pat, source, body) => loop(source, pat, (v: Walk) => v.block(body))
+            _ => {}
+        }
+        return ok
+    }, (e: Expr) => {
+        match e {
+            Field(_, x, _, _) => {
+                if expr_key(e) not in called { mark(x) }
+            }
+            Index(_, x, _) => mark(x)
+            Unwrap(_, x) => mark(x)
+            FStr(_, _, parts) => mark_parts(fine, parts)
+            Compare(_, xs, _) => {
+                for x in xs {
+                    mark(x)
+                }
+            }
+            Comp(_, _, _, _, clauses) => {
+                for cl in clauses {
+                    loop(cl.source, cl.names, (v: Walk) => v.expr(e))
+                }
+            }
+            Call(p, callee, args, named) => {
+                let info = c.calls.get(call_key(p, len(args))) ?? CallInfo()
+                let given = info.argv + args + [n.x for n in named]
+                let plain = not clonable(ty(e)) and not any([fn_typed(c, a) for a in given])
+                match callee {
+                    Field(_, x, name, _) => {
+                        called.add(expr_key(callee))
+                        let m = info.method
+                        if not same_sym(root_sym(c, x), s) or plain and (m != none and method(m!) or m == none and name not in changing) { mark(x) }
+                    }
+                    Ident(fp, name) => {
+                        let sym = c.ident_syms.get(pos_key(fp))
+                        if (sym == none or sym.name != name) and is_builtin(name) and plain and not name.startswith("heap") {
+                            for a in args + [n.x for n in named] {
+                                mark(a)
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        return ok
+    })
+    code(w)
+    # every mention of s that could be changed must be one of the fine ones
+    let w2 = Walk((st: Stmt) => ok, (e: Expr) => {
+        match e {
+            Ident(_, _) | Field(_, _, _, _) | Index(_, _, _) | Unwrap(_, _) => {
+                let t = ty(e)
+                if ok and expr_key(e) not in fine and t != none and clonable(t) and same_sym(root_sym(c, e), s) { ok = false }
+            }
+            _ => {}
+        }
+        return ok
+    })
+    code(w2)
+    return ok
+}
+
+fn mark_parts(fine: {str}, ps: [FmtPart]) {
+    for q in ps {
+        if q.x != none { fine.add(expr_key(q.x!)) }
+        mark_parts(fine, q.spec)
     }
 }

@@ -190,6 +190,23 @@ struct Checker {
     types_at: {str: Type} = {}  # the types of names, fields, indexes, ! and calls, by expr_key
     ident_syms: {str: Sym} = {}  # what each name in the program means, by its place (for the order of globals)
     calls: {str: CallInfo} = {}  # what each call turned out to be, by its place and number of arguments
+    # For the generator (see typed.zepto), by expr_key:
+    convs: {str: [(str, Type)]} = {}  # the conversions the value of an expression goes through, innermost first
+    unwraps: {str: bool} = {}  # names and fields of an optional value that is known not to be none there
+    cmp_ts: {str: [Type?]} = {}  # comparisons: the type the operands are compared as, for each operator
+    assign_ts: {str: Type} = {}  # x op= y: the type of the result, by the place of the statement
+    own_asserts: {str: bool} = {}  # `assert(...)` that calls the program's own `assert`, by place
+    init_order: [Stmt]? = none  # the global variables in the order their first values are computed, if not as written
+    tuple_fields: {str: int} = {}  # t.0, t.1: the number of the element
+    partial_fields: {str: bool} = {}  # fields of a partial value
+    borrowed: {str: bool} = {}  # parts of a row that are only looked at in place, so need no copy
+    looks: {str: bool} = {}  # loop variables over the elements of a row's list that are only looked at, by place
+    call_flags: {str: str} = {}  # calls: what the generator needs to know about them (see typed.zepto)
+    html_urls: {str: [str]} = {}  # html"...": where addresses with values begin and end
+    route_binds: {str: [str]} = {}  # routes, by place: where each parameter comes from
+    migrate_hashes: {str: str} = {}  # migrates, by place: the hash of their text and of the struct they read
+    uses_tables: bool = false
+    callbacks: bool = false  # Go may call functions of the program
 
     # place names a position in a message: file and line.
     fn place(self, p: Pos) -> str {
@@ -774,7 +791,10 @@ struct Checker {
 
     # assert_stmt checks `assert x` and `assert x, "message"`.
     fn assert_stmt(self, p: Pos, x: Expr?, msg: Expr?, call: Stmt?) -> bool {
-        if call != none and (x == none or self.lookup("assert") != none) { return self.stmt(call) }  # the program's own `assert`
+        if call != none and (x == none or self.lookup("assert") != none) {  # the program's own `assert`
+            self.own_asserts[pos_key(p)] = true
+            return self.stmt(call)
+        }
         let cond = x!
         match cond {
             TupleLit(_, _) if msg == none => {  # assert(x, "message") is a tuple, which Python takes for true
@@ -815,10 +835,12 @@ struct Checker {
                 match x {
                     If(p, c, then, els) => {
                         let _, div = if_expr(self, p, c, then, els, none, false)
+                        self.types_at[expr_key(x)] = ty_void
                         return div
                     }
                     Match(p, mx, arms) => {
                         let _, div = match_expr(self, p, mx, arms, none, false)
+                        self.types_at[expr_key(x)] = ty_void
                         return div
                     }
                     Compare(p, _, ops) => {
@@ -1061,6 +1083,7 @@ struct Checker {
             let t = self.target(l)
             if t.k == KOpt and self.non_none.get(self.path(l), false) { t = t.elem() }
             let rt = binary(self, p, op, l, x, none, t)
+            self.assign_ts[pos_key(p)] = rt
             if t.k == KInt and rt.k == KFloat {
                 let help = if op == "/" {
                     "use `//=` for integer division"
@@ -1125,10 +1148,17 @@ struct Checker {
         let from = prune(f)
         let to = prune(t)
         if from.k == KErr or to.k == KErr or from.k == KNever { return "" }
-        if to.k == KFloat and from.k == KInt { return "float" }
-        if to.k == KBig and from.k == KInt { return "big" }
+        if to.k == KFloat and from.k == KInt {
+            self.note_conv(e, "float", ty_float)
+            return "float"
+        }
+        if to.k == KBig and from.k == KInt {
+            self.note_conv(e, "big", ty_big)
+            return "big"
+        }
         if to.k == KOpt and from.k != KOpt and from.k != KVar {
             self.conv(e, from, to.args[0], what)
+            self.note_conv(e, "opt", to)
             return "opt"
         }
         if to.k == KVar and from.k == KVoid {
@@ -1137,6 +1167,26 @@ struct Checker {
         }
         self.same(e.pos(), from, to, what)
         return ""
+    }
+
+    # borrow marks a value that is only looked at where it is. If it is a part of a row, such as row.tags
+    # or row.parts[0], reading it then needs no copy; every other reading of such a part gives a copy.
+    fn borrow(self, e: Expr) {
+        match e {
+            Field(_, _, _, _) | Index(_, _, _) | Unwrap(_, _) => { self.borrowed[expr_key(e)] = true }
+            _ => {}
+        }
+    }
+
+    # note_conv notes that the value of e is converted (Raw0 stands for no expression of the program).
+    fn note_conv(self, e: Expr, kind: str, t: Type) {
+        match e {
+            Ident(_, name) if name == " raw" => return
+            _ => {}
+        }
+        let k = expr_key(e)
+        if k not in self.convs { self.convs[k] = [] }
+        self.convs[k].append((kind, t))
     }
 
     fn same(self, p: Pos, f: Type, t: Type, what: str) {
@@ -1191,7 +1241,13 @@ struct Checker {
         let t = prune(self.raw(e, want))
         if t.k == KOpt {
             let p = self.path(e)
-            if p != "" and self.non_none.get(p, false) { t = t.elem() }
+            if p != "" and self.non_none.get(p, false) {
+                t = t.elem()
+                match e {
+                    Ident(_, _) | Field(_, _, _, _) => { self.unwraps[expr_key(e)] = true }
+                    _ => {}
+                }
+            }
         }
         let k = expr_key(e)
         if k != "" { self.types_at[k] = t }
@@ -1316,12 +1372,12 @@ fn expr_key(e: Expr) -> str {
         Field(p, _, _, _) => "f" + pos_key(p)
         Index(p, _, _) => "x" + pos_key(p)
         Unwrap(p, _) => "u" + pos_key(p)
-        Call(p, _, args, _) => "c" + call_key(p, len(args))
+        Call(p, callee, args, _) => "c" + call_key(p, len(args)) + "/" + expr_key(callee)  # f(x)(y) is two calls at one place
         Coalesce(p, _, _) => "q" + pos_key(p)
         Slice(p, _, _, _, _) => "s" + pos_key(p)
         Binary(p, _, _, _) => "b" + pos_key(p)
         If(p, _, _, _) => "if" + pos_key(p)
-        Comp(p, _, _, _, _) => "comp" + pos_key(p)
+        Comp(p, _, _, val, _) => "comp" + pos_key(p) + "/" + expr_key(val)  # it stands where its value does
         ListLit(p, _) => "l" + pos_key(p)
         SetLit(p, _) => "set" + pos_key(p)
         MapLit(p, _, _) => "m" + pos_key(p)

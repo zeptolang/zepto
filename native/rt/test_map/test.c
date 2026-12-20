@@ -170,6 +170,7 @@ static void compare(int t, Map *m, Model *w, bool set) {
 static void lists(int t, Map *m, Model *w, bool set) {
     List *k = map_keys(m), *v = set ? 0 : map_values(m), *it = set ? 0 : mapItems(m);
     CHECK(k->len == w->count && (set || (v->len == w->count && it->len == w->count)));
+    CHECK(k->esz == (t == BOOL ? 1 : 8));
     CHECK(k->kind == (scalar(t) ? ATOMIC : SCAN) && (set || v->kind == (strs ? SCAN : ATOMIC)));
     i64 n = 0;
     for (i64 j = m_next(w, 0); j >= 0; j = m_next(w, j + 1), n++) {
@@ -516,6 +517,159 @@ static void corners(void) {
             map_set(m, (u64)str_new(x, n), 1);
             CHECK(map_has(m, (u64)str_new(x, n)) && !map_has(m, (u64)str_new(y, n)) && !map_has(m, (u64)str_new(x, n - 1)));
         }
+
+    // LIFO shrink from indexed (>= 9) to < SMALL (0..7) then tombstone churn: maps and sets, without and with dead entries
+    for (int is_set = 0; is_set < 2; is_set++) {
+        for (i64 target = 0; target < 8; target++) {
+            static const i64 starts[2] = {9, 20};
+            for (int si = 0; si < 2; si++) {
+                i64 start = starts[si];
+                Map *x = map_new(&D_int, ATOMIC, ATOMIC);
+                for (i64 i = 0; i < start; i++) {
+                    if (is_set) set_add(x, (u64)i);
+                    else map_set(x, (u64)i, (u64)(i * 10 + 1));
+                }
+                for (i64 i = start - 1; i >= target; i--) {
+                    if (is_set) set_remove(x, (u64)i);
+                    else CHECK(map_pop(x, (u64)i) == (u64)(i * 10 + 1));
+                }
+                // also test a copy taken while indexed with n < SMALL and tombstones
+                Map *copies[2] = {x, map_copy(x)};
+                for (int ci = 0; ci < 2; ci++) {
+                    Map *c = copies[ci];
+                    for (i64 k = 0; k < 100; k++) {
+                        u64 ck = (u64)(1000 + k);
+                        if (is_set) set_add(c, ck);
+                        else map_set(c, ck, (u64)(k + 7));
+                        CHECK(map_len(c) == target + 1 && map_has(c, ck));
+                        if (!is_set) CHECK(map_at(c, ck) == (u64)(k + 7));
+                        for (i64 j = 0; j < target; j++) {
+                            CHECK(map_has(c, (u64)j));
+                            if (!is_set) CHECK(map_at(c, (u64)j) == (u64)(j * 10 + 1));
+                        }
+                        if (is_set) set_remove(c, ck);
+                        else CHECK(map_pop(c, ck) == (u64)(k + 7));
+                        CHECK(!map_has(c, ck) && map_len(c) == target);
+                    }
+                    // grow back past SMALL after dropping to small mode
+                    for (i64 k = 0; k < 12; k++) {
+                        u64 ck = (u64)(2000 + k);
+                        if (is_set) set_add(c, ck);
+                        else map_set(c, ck, (u64)(k + 100));
+                    }
+                    CHECK(map_len(c) == target + 12);
+                    for (i64 j = 0; j < target; j++) CHECK(map_has(c, (u64)j));
+                    for (i64 k = 0; k < 12; k++) CHECK(map_has(c, (u64)(2000 + k)));
+                }
+            }
+            // with dead entries in the middle (n == target, even indices < target removed so 0 is dead when target >= 1)
+            if (target > 0) {
+                Map *x = map_new(&D_int, ATOMIC, ATOMIC);
+                for (i64 i = 0; i < 16; i++) {
+                    if (is_set) set_add(x, (u64)i);
+                    else map_set(x, (u64)i, (u64)(i * 10 + 3));
+                }
+                i64 live_n = target;
+                for (i64 j = 0; j < target; j += 2) {
+                    if (is_set) set_remove(x, (u64)j);
+                    else CHECK(map_pop(x, (u64)j) == (u64)(j * 10 + 3));
+                    live_n--;
+                }
+                for (i64 i = 15; i >= target; i--) {
+                    if (is_set) set_remove(x, (u64)i);
+                    else CHECK(map_pop(x, (u64)i) == (u64)(i * 10 + 3));
+                }
+                for (i64 k = 0; k < 100; k++) {
+                    u64 ck = (u64)(1000 + k);
+                    if (is_set) set_add(x, ck);
+                    else map_set(x, ck, (u64)(k + 5));
+                    CHECK(map_len(x) == live_n + 1 && map_has(x, ck) && !map_has(x, 0));
+                    if (!is_set) CHECK(map_at(x, ck) == (u64)(k + 5));
+                    for (i64 j = 0; j < target; j++) {
+                        CHECK(map_has(x, (u64)j) == (j % 2 == 1));
+                        if (!is_set && j % 2 == 1) CHECK(map_at(x, (u64)j) == (u64)(j * 10 + 3));
+                    }
+                    if (is_set) set_remove(x, ck);
+                    else CHECK(map_pop(x, ck) == (u64)(k + 5));
+                    CHECK(!map_has(x, ck) && !map_has(x, 0) && map_len(x) == live_n);
+                }
+                // verify iteration order in small mode with dead entries, then grow back to indexed
+                i64 idx = 0, seen = 0;
+                for (i64 j = 1; j < target; j += 2) {
+                    idx = map_next(x, idx, live_n);
+                    CHECK(idx == j && map_key(x, idx) == (u64)j);
+                    idx++, seen++;
+                }
+                CHECK(seen == live_n && map_next(x, idx, live_n) == -1);
+                for (i64 k = 0; k < 10; k++) {
+                    u64 ck = (u64)(3000 + k);
+                    if (is_set) set_add(x, ck);
+                    else map_set(x, ck, (u64)k);
+                }
+                CHECK(map_len(x) == live_n + 10 && !map_has(x, 0));
+                for (i64 j = 0; j < target; j++) CHECK(map_has(x, (u64)j) == (j % 2 == 1));
+                for (i64 k = 0; k < 10; k++) CHECK(map_has(x, (u64)(3000 + k)));
+            }
+        }
+    }
+    // string keys: LIFO shrink with middle dead entries + churn (catches any false SWAR hit on NULL dead key)
+    {
+        Map *x = map_new(&D_str, SCAN, ATOMIC);
+        for (i64 i = 0; i < 12; i++) map_set(x, (u64)rt_sprintf("k%d", i), (u64)i);
+        map_pop(x, (u64)rt_sprintf("k%d", 0));
+        map_pop(x, (u64)rt_sprintf("k%d", 2));
+        for (i64 i = 11; i >= 4; i--) map_pop(x, (u64)rt_sprintf("k%d", i));
+        for (i64 k = 0; k < 100; k++) {
+            Str *sk = rt_sprintf("c%d", k);
+            map_set(x, (u64)sk, (u64)k);
+            CHECK(map_len(x) == 3 && map_at(x, (u64)sk) == (u64)k);
+            CHECK(map_at(x, (u64)rt_sprintf("k%d", 1)) == 1 && map_at(x, (u64)rt_sprintf("k%d", 3)) == 3);
+            CHECK(!map_has(x, (u64)rt_sprintf("k%d", 0)) && !map_has(x, (u64)rt_sprintf("k%d", 2)));
+            CHECK(map_pop(x, (u64)sk) == (u64)k);
+        }
+    }
+
+    // map_keys on K_BOOL: must allocate esz == 1 with exact byte contents
+    {
+        extern void list_extend(List *l, List *m);
+        Map *bm = map_new(&D_bool, ATOMIC, ATOMIC);
+        List *ks = map_keys(bm);
+        CHECK(ks->esz == 1 && ks->len == 0 && ks->kind == ATOMIC);
+        map_set(bm, 0, 45), map_set(bm, 1, 74);
+        ks = map_keys(bm);
+        CHECK(ks->esz == 1 && ks->len == 2 && ks->kind == ATOMIC);
+        CHECK(((u8 *)ks->data)[0] == 0 && ((u8 *)ks->data)[1] == 1);
+        List *extra = list_new(4, 1, ATOMIC);
+        ((u8 *)extra->data)[0] = 1, ((u8 *)extra->data)[1] = 0, ((u8 *)extra->data)[2] = 1, ((u8 *)extra->data)[3] = 0;
+        list_extend(ks, extra);
+        CHECK(ks->len == 6 && ((u8 *)ks->data)[0] == 0 && ((u8 *)ks->data)[1] == 1 && ((u8 *)ks->data)[2] == 1 && ((u8 *)ks->data)[3] == 0 && ((u8 *)ks->data)[4] == 1 && ((u8 *)ks->data)[5] == 0);
+        map_pop(bm, 0); // dead entry at 0, only true remains
+        ks = map_keys(bm);
+        CHECK(ks->esz == 1 && ks->len == 1 && ((u8 *)ks->data)[0] == 1);
+        Map *bs = map_new(&D_bool, ATOMIC, ATOMIC);
+        set_add(bs, 1), set_add(bs, 0);
+        ks = map_keys(bs);
+        CHECK(ks->esz == 1 && ks->len == 2 && ks->kind == ATOMIC);
+        CHECK(((u8 *)ks->data)[0] == 1 && ((u8 *)ks->data)[1] == 0);
+    }
+
+    // map_clear must reset m->last to NONE (offset 88 in Map)
+    {
+        Map *cm = map_new(&D_int, ATOMIC, ATOMIC);
+        u32 *last_p = (u32 *)((u8 *)cm + 88);
+        CHECK(*last_p == 0xffffffffu);
+        map_set(cm, 10, 100), map_set(cm, 20, 200);
+        CHECK(map_find(cm, 10) != 0 && *last_p == 0);
+        map_clear(cm);
+        CHECK(*last_p == 0xffffffffu && map_len(cm) == 0);
+        map_set(cm, 30, 300), map_set(cm, 40, 400);
+        CHECK(map_len(cm) == 2 && map_at(cm, 30) == 300 && map_at(cm, 40) == 400);
+        CHECK(map_getOr(cm, 40, 0) == 400 && *last_p == 1);
+        map_clear(cm);
+        CHECK(*last_p == 0xffffffffu);
+        map_set(cm, 30, 301);
+        CHECK(map_len(cm) == 1 && map_at(cm, 30) == 301);
+    }
 }
 
 int main(int argc, char **argv) {

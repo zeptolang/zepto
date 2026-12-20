@@ -1004,14 +1004,13 @@ fn spec(c: Checker, q: FmtPart, x: Expr, t: Type) {
             i += 1
             return "{}"
         }
-        let n = 0
-        let found = false
+        let digits = ""  # a width that does not fit wraps around, as the int of the Go checker does
         while peek(0) != "" and "0" <= peek(0) <= "9" {
-            n = n * 10 + int(peek(0))
-            found = true
+            digits += peek(0)
             i += 1
         }
-        return if found { str(n) } else { "" }
+        if digits == "" { return "" }
+        return str(wrap64(big(digits)))
     }
     let fill = " "
     let align = ""

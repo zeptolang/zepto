@@ -1,5 +1,5 @@
-# A known difference (tests/native/diff.py, KNOWN): the Go build evaluates the right side of `in`
-# first; the native build goes left to right, as Python does.
+# Once a known difference: the Go build evaluated the right side of `in` first. Since Zepto 0.2.1 both
+# builds go left to right, as Python does, and must agree.
 fn left() -> str {
     print("left")
     return "a"

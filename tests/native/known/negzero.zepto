@@ -1,6 +1,0 @@
-# A known difference (tests/native/diff.py, KNOWN): Go folds the constant expression and loses the
-# sign of the zero; the native build prints -0.0 as Python does.
-fn main() {
-    let v = (0.7 - 0.7) * min(-1.0, 0.001)
-    print(v, f"{v:g}", [v])
-}

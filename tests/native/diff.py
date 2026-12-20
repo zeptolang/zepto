@@ -31,24 +31,18 @@ import concurrent.futures, hashlib, json, os, re, shutil, subprocess, sys, tempf
 
 # The known differences between the native build and the Go build, with an example and the reason.
 # Each has a test in known(): it must hold for every input on which the two differ.
+# Gone since Zepto 0.2.1-0.2.3, where the Go build was fixed, so that the two must agree again: the order of
+# `in`, `not in`, map and filter (tests/native/order_in.zepto), the negative zero of constants
+# (tests/native/negzero.zepto), the right side of a bool & or | (both sides always run now:
+# tests/native/bool_and.zepto).
 KNOWN = {
-    "order of in, not in, map, filter": (
-        'print(left() in right()); print(f"{x ** 2.0}" in "  x ".split("")[0]) with x = 1e300',
-        "The Go build evaluates the right operand of `a in b` and `a not in b`, and the list before the function "
-        "of map and filter (gen.go, strHas(haystack, needle)); the native build evaluates left to right, as "
-        "Python does. They differ only when both sides print or fail: here `left` and `right` come out in the "
-        "other order, and the error is `1e+300 ** 2.0 is too large for a float` natively and `empty separator` "
-        "through Go. The Go build is to be fixed in the next batch. Recognized: (1) the same stdout and status, "
-        "both end with a runtime error at the same lines, and the line of the error has `in`, `map(` or "
-        "`filter(`; or (2) the same status and stderr, the same lines of stdout in another order, and a line "
-        "of the program calls something on both sides of `in` or in both arguments of map or filter "
-        "(tests/native/known/order_in.zepto)."),
     "left index, right call": (
         'xs[9] + str(int("x")), and the same with ==, |, .get, .append, .join',
         "When the left operand indexes out of range and the right one calls something that fails too, the Go "
         "build reports the error of the call (Go evaluates the calls of an expression before its index "
         "operations); the native build reports the index, left to right, which is the order of the language. "
-        "A known difference of the Go build, not to be copied. Recognized: the same stdout and status, both end "
+        "A known difference of the Go build, not to be copied; since 0.2.1 its owners say so too (KNOWN-ISSUES.md "
+        "of Zepto 0.2.3: \"the error is sometimes that of the right side\"). Recognized: the same stdout and status, both end "
         "with a runtime error at the same lines, and the native one is `index out of range` "
         "(tests/native/known/index_call.zepto)."),
     "stack overflow": (
@@ -58,22 +52,6 @@ KNOWN = {
         "with bounded lines `at file:line in fn` (native/rt/core.c). Both end with status 2. Recognized: status 2 "
         "in both, Go's stderr has `fatal error: stack overflow`, the native one starts with its message after "
         "the same eprint output, and the native stdout begins with the Go one (tests/native/overflow/)."),
-    "negative zero of constants": (
-        "let v = (0.7 - 0.7) * min(-1.0, 0.001); print(v)",
-        "Python and the native build print -0.0. gen.go writes the expression as Go constants, which Go folds "
-        "exactly at compile time, and Go's constants have no negative zero: the Go build prints 0.0. A fault "
-        "of the Go build (found by rand.py, seed 1001, program 3634; tests/native/known/negzero.zepto). "
-        "Recognized: the same status and stderr, and stdout is the same once a zero printed with a minus "
-        "sign natively is printed without it."),
-    "right side of a bool & or | run by Go": (
-        "if false & (-[51, 22, -7].index(3) < len(Rec(2).tags)) { ... }",
-        "SPEC-python.md: `&` and `|` on bool do not evaluate their right side when the left side decides. The "
-        "Go build writes && and ||, but when the right side needs statements of its own (a struct built, a "
-        "call inside a comprehension) gen.go hoists part of it before the `if`, so it runs and may fail or "
-        "print; the native build does not run it. A fault of the Go build (rand.py seed 1004, programs 357 "
-        "and 4863; tests/native/known/bool_and.zepto). Recognized: the Go build ends with a runtime error, "
-        "a line of its trace has `&` or `|` between operands, and the native build does not end there (it ends "
-        "with another status or with an error at other lines)."),
     "constant index, Go's wrong index": (
         "let G: [int] = []; print(G[999]); and let xs = sorted([3, 1]); print(xs[999]) or xs[-9]",
         "The native build says `index out of range [999] with length 0` (and `[-7]` for -9 on a list of 2, "
@@ -267,15 +245,6 @@ def known(src, w, g):
     if g[1] == 2 and w[1] == 2 and "\nfatal error: stack overflow\n" in "\n" + w[2] and g[0].startswith(w[0]):
         before = g[2].split(OVERFLOW)[0]
         if OVERFLOW in g[2] and w[2].startswith(before): return "stack overflow"
-    if w[0] != g[0] and w[1:] == g[1:] and re.sub(r"(?<![\w.])-(0(\.0*)?(e[+-]?0+)?)(?![\w.])", r"\1", g[0]) == w[0]:
-        return "negative zero of constants"
-    if w[0] != g[0] and w[1:] == g[1:] and sorted(w[0].split("\n")) == sorted(g[0].split("\n")):
-        # the same lines in another order, and a line of the program where both sides of `in` call something
-        for f in ([os.path.join(d, x) for d, _, fs in os.walk(src) for x in fs] if os.path.isdir(src) else [src]):
-            for line in open(f, errors="replace").read().split("\n"):
-                m = re.search(r"\(.*\b(not )?in\b.*\(|\b(map|filter)\(.*\(.*,.*\(", line)
-                if m and not re.match(r"\s*for\b", line): return "order of in, not in, map, filter"
-        return None
     we, ge = error_of(w[2]), error_of(g[2])
     def source(at):  # the lines of the program that the lines "    at file:line" name
         out = []
@@ -283,8 +252,6 @@ def known(src, w, g):
             try: out.append(open(os.path.join(src if os.path.isdir(src) else os.path.dirname(src), f)).read().split("\n")[int(n) - 1])
             except (OSError, IndexError): pass
         return out
-    if w[1] == 1 and we and (g[1] != 1 or not ge or ge[2] != we[2]) and any(re.search(r"\S\s+[&|]\s+\S", l) for l in source(we[2])):
-        return "right side of a bool & or | run by Go"
     if w[0] != g[0] or w[1] != g[1] or w[1] == 0: return None
     if not we or not ge or we[0] != ge[0] or we[2] != ge[2] or we[1] == ge[1]: return None
     lines = source(ge[2])
@@ -292,7 +259,6 @@ def known(src, w, g):
     line = lines[0]
     oor = "runtime error: index out of range"
     if ge[1].startswith(oor) and not we[1].startswith(oor) and "[" in line: return "left index, right call"
-    if re.search(r"\b(not )?in\b|\bmap\(|\bfilter\(", line): return "order of in, not in, map, filter"
     return None
 
 def norm(res):

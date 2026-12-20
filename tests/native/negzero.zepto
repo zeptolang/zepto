@@ -1,0 +1,6 @@
+# Once a known difference: Go folded the constant expression and lost the sign of the zero. Since
+# Zepto 0.2.1 the Go build computes it when the program runs (fmul), and both print -0.0 as Python does.
+fn main() {
+    let v = (0.7 - 0.7) * min(-1.0, 0.001)
+    print(v, f"{v:g}", [v])
+}

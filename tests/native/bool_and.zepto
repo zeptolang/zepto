@@ -1,0 +1,13 @@
+# Once a known difference: the Go build ran a hoisted part of the right side of `&`. Since Zepto 0.2.1
+# & and | on bool compute both sides in both builds, so the error of the right side comes in both.
+struct Rec {
+    id: int
+    tags: [int] = []
+}
+
+fn main() {
+    if (false & ((-[51, 22, -7].index(3)) < len(Rec(2).tags))) {
+        print(1)
+    }
+    print("end")
+}

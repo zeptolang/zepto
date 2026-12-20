@@ -5,7 +5,7 @@ meanwhile, so a check before the hash still holds. Run with the race detector to
 
     python3 tests/web/test_fetch.py path/to/zepto
 """
-import json, os, sys, threading, time
+import json, os, subprocess, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 from hunt_lib import Checks, args, build, log_text, races, start
@@ -194,6 +194,84 @@ def tickets(c, s, tag):
     c(sorted(got) == list(range(start + 7, start + 27)), "a GET whose default changes a global runs alone" + tag, sorted(got))
 
 
+# Every place of the language with a default value, each alone in a program: a default that changes a
+# global makes both routes neither repeat nor read alongside others.
+DEFAULTS = {
+    "field of a struct": ("struct D { no: int = next_no() }", "D().no"),
+    "field of an enum variant": ("enum D {\n    Numbered(no: int = next_no())\n    Plain\n}\n\nfn no_of(d: D) -> int {\n    return match d {\n        Numbered(n) => n\n        Plain => 0\n    }\n}", "no_of(Numbered())"),
+    "parameter of a function": ("fn g(n: int = next_no()) -> int { return n }", "g()"),
+    "parameter of a method": ("struct D {\n    x: int\n    fn m(self, n: int = next_no()) -> int { return n }\n}", "D(1).m()"),
+    "field of a partial body": ("struct D { no: int = next_no(), x: int = 0 }", "PARTIAL"),
+}
+
+
+def defaults_program(decl, use):
+    write, read = f"let n = {use}", f"return {use}"
+    params = ""
+    if use == "PARTIAL":
+        write, read, params = "let n = 1", "return 1", "body: partial D"
+    return f"""table Note {{ text: str }}
+
+let counter = 0
+
+fn next_no() -> int {{
+    counter += 1
+    return counter
+}}
+
+{decl}
+
+route POST "/w" ({params}) -> int {{
+    {write}
+    let h = hash_password("password1")
+    Note.add(text="x")
+    return 1
+}}
+
+route GET "/r" ({params}) -> int {{
+    {read}
+}}
+
+route GET "/q" (limit: int = next_no()) -> int {{ return limit }}
+
+fn main() {{
+    serve(port=8000, data="d")
+}}
+"""
+
+
+def defaults(c, zepto):
+    import re, tempfile
+    for what, (decl, use) in DEFAULTS.items():
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "p.zepto")
+            open(p, "w").write(defaults_program(decl, use))
+            r = subprocess.run([zepto, "emit", p], capture_output=True, text=True, timeout=300)
+            flags = re.findall(r'splitPath\("(/\w)"\), bind_\d+, (\w+), (\w+)\}', r.stdout)
+            c(r.returncode == 0 and flags == [("/w", "false", "false"), ("/r", "false", "false"), ("/q", "false", "false")],
+              f"a {what} that changes a global: no repeat, no reading alongside", (r.stderr[-300:], flags))
+
+
+ENUM = defaults_program(*DEFAULTS["field of an enum variant"])
+
+
+def enum(c, s, tag):
+    start_n = s.get("/r").text
+    stop = [False]
+    def writer():
+        while not stop[0]:
+            s.get("/health")
+            s.post("/w", timeout=120)
+    W = threading.Thread(target=writer)
+    W.start()
+    seq = [int(s.get("/r", timeout=120).text) for _ in range(4)]
+    stop[0] = True
+    W.join()
+    c(all(b - a >= 1 for a, b in zip(seq, seq[1:])) and int(start_n) >= 1, "the enum default runs alone" + tag, seq)
+    got = s.parallel([lambda: int(s.get("/r").text) for _ in range(20)])
+    c(len(set(got)) == 20, "a GET whose enum default changes a global runs alone" + tag, sorted(got))
+
+
 class Upstream(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
 
@@ -255,6 +333,15 @@ def main():
             if race:
                 c(races(s) == 0, "the race detector finds nothing (tickets)", log_text(s)[-2000:])
             s.close()
+        s = start(build(zepto, ENUM.replace('serve(port=8000, data="d")', "serve(port=int(args()[0]), data=args()[1])")
+                        .replace('route GET "/q"', 'route GET "/health" () -> str { return "ok" }\n\nroute GET "/q"'), race=race))
+        try:
+            enum(c, s, " (race detector)" if race else "")
+        finally:
+            if race:
+                c(races(s) == 0, "the race detector finds nothing (enum)", log_text(s)[-2000:])
+            s.close()
+    defaults(c, os.path.abspath(zepto))
     up.shutdown()
     c.done()
 

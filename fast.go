@@ -442,14 +442,23 @@ func mayRepeat(r *RouteDecl, global map[*Sym]bool, constant map[*Sym]bool, defau
 	return ok
 }
 
-// fieldDefaults are the default values of the fields of all structs and tables. Any route may run them
-// (a constructor, a body read from JSON, parse_json), so readOnly and mayRepeat look at all of them.
+// fieldDefaults are the default values of the fields of all structs, tables and enum variants. Any
+// route may run them (a constructor, a body read from JSON, parse_json), so readOnly and mayRepeat look
+// at all of them. Defaults of parameters are seen with the functions and routes they belong to.
 func fieldDefaults(p *Program) (ds []Expr) {
-	for _, s := range p.Structs {
-		for _, f := range s.Fields {
+	add := func(fs []*Param) {
+		for _, f := range fs {
 			if f.Def != nil {
 				ds = append(ds, f.Def)
 			}
+		}
+	}
+	for _, s := range p.Structs {
+		add(s.Fields)
+	}
+	for _, e := range p.Enums {
+		for _, v := range e.Variants {
+			add(v.Fields)
 		}
 	}
 	return

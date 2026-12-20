@@ -149,7 +149,8 @@ def go_answers(compiler, compid, src, t, datas, ctx):
     exe = os.path.join(t, "ref" + compid[:8])
     ref = ctx["go"].build([compiler, "build", src, "-o", exe], 300)
     want = None if ref.returncode != 0 else [run([exe] + ctx["args"], d) for d in datas]
-    tmp = cached + ".%d.%d" % (os.getpid(), threading.get_ident()); json.dump(want, open(tmp, "w")); os.replace(tmp, cached)
+    if want is not None and None not in want:  # a failed build or a run out of time may be the machine's fault: try again next time
+        tmp = cached + ".%d.%d" % (os.getpid(), threading.get_ident()); json.dump(want, open(tmp, "w")); os.replace(tmp, cached)
     return want
 
 def one_(prog, ctx):

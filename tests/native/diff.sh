@@ -19,7 +19,7 @@ echo "== tests/*.zepto, tests/native and examples"
 python3 "$here/diff.py" "$zepto" "$root/tests" "$root/examples" || bad=1
 echo "== tests/perf (each kernel)"
 for k in sieve lcs matmul map; do
-    python3 "$here/diff.py" "$zepto" --args $k "$root/tests/perf/p.zepto" "$here/perf.zepto" > "$here/../../build/perf.diff" || bad=1
+    python3 "$here/diff.py" "$zepto" --args $k "$root/tests/perf/p.zepto" > "$here/../../build/perf.diff" || bad=1
     echo "$k: $(tail -3 "$here/../../build/perf.diff" | head -2 | tr '\n' ' ')"
 done
 bench=${ZEPTO_BENCH:-$root/../../zepto-bench}

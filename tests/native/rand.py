@@ -201,7 +201,8 @@ class Gen:
         if k < 2 and recs:
             v = r.choice(recs)
             self.emit(r.choice(["%s.id = %s" % (v, self.expr("int")), "%s.id += %s" % (v, self.expr("int")), "%s.tags.append(%s)" % (v, self.expr("int")),
-                                "%s.name += %s" % (v, self.expr("str")), "%s.score *= %s" % (v, self.expr("float")), "print(%s, %s.total(2))" % (v, v)]))
+                                "%s.name += %s" % (v, self.expr("str") if self.loops == 0 else r.choice(STRS)), "%s.score *= %s" % (v, self.expr("float")),
+                                "print(%s, %s.total(2))" % (v, v)]))
         elif k < 5 and maps:
             v = r.choice(maps)
             grow = ["%s[%s] = %s" % (v, key(), self.expr("int")), "%s.update(%s)" % (v, self.expr("{str: int}")), "print(%s.setdefault(%s, %s))" % (v, key(), self.expr("int"))]
@@ -629,14 +630,15 @@ class Gen:
         ls = self.vars("[int]")
         if k < 4 and ls:
             v = r.choice(ls)
-            grow = ["%s.append(%s)" % (v, self.expr("int")), "%s.extend(%s)" % (v, self.expr("[int]")), "%s.insert(%s, %s)" % (v, self.small(), self.expr("int")),
-                    "%s += %s" % (v, self.expr("[int]"))]
+            grow = ["%s.append(%s)" % (v, self.expr("int")), "%s.insert(%s, %s)" % (v, self.small(), self.expr("int"))]
+            if self.loops == 0:  # in a loop these could double the list every time round
+                grow += ["%s.extend(%s)" % (v, self.expr("[int]")), "%s += %s" % (v, self.expr("[int]"))]
             other = ["print(%s.pop())" % v, "print(%s.pop(%s))" % (v, self.small()), "%s.remove(%s)" % (v, self.expr("int")), "%s.sort()" % v, "%s.sort(reverse=true)" % v,
                      "%s.reverse()" % v, "%s[%s] = %s" % (v, self.small(), self.expr("int")), "%s[%s] %s %s" % (v, self.small(), r.choice(["+=", "-=", "*="]), self.expr("int")),
                      "%s.clear()" % v, "print(%s[%s])" % (v, self.small()), "print(%s[%s])" % (v, self.expr("int", 3))]
             self.emit(r.choice(other if self.iterating else grow + other))
         elif k < 6 and self.vars("str"):
-            self.emit("%s += %s" % (r.choice(self.vars("str")), self.expr("str")))
+            self.emit("%s += %s" % (r.choice(self.vars("str")), self.expr("str") if self.loops == 0 else r.choice(STRS)))
         elif k == 6 and self.vars("[str]"):
             v = r.choice(self.vars("[str]"))
             self.emit(r.choice(["%s.sort()" % v, "print(%s.pop())" % v, "%s[%s] = %s" % (v, self.small(), self.expr("str"))] +

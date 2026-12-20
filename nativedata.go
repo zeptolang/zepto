@@ -574,12 +574,15 @@ func (g *ngen) place(e Expr) nplace {
 		if off, ok := g.globals[e.Sym]; ok {
 			return nplace{func() nval { return g.expr(e) }, func(v nval) { g.storeGlobal(off, v.r) }}
 		}
-		r := g.vars[e.Sym]
+		sym := e.Sym
 		return nplace{func() nval {
-			t := g.reg(e.Sym.t)
-			g.mov(t, r)
-			return nval{t, e.Sym.t}
-		}, func(v nval) { g.mov(r, v.r) }}
+			if g.cell[sym] {
+				return g.load(g.vars[sym], 0, sym.t)
+			}
+			t := g.reg(sym.t)
+			g.mov(t, g.vars[sym])
+			return nval{t, sym.t}
+		}, func(v nval) { g.setVar(sym, v.r) }}
 	case *Field:
 		st := prune(e.X.Type())
 		if st.K != kStruct || e.goVar != nil || e.partial != nil || e.tuple >= 0 {

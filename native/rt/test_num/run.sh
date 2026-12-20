@@ -18,7 +18,7 @@ failed() {
 }
 
 # The flags of the real runtime build.
-CFLAGS="-std=c11 -O2 -ffreestanding -fno-builtin-printf -fPIC -fvisibility=hidden -ffixed-x18 -ffp-contract=off -fno-stack-protector"
+CFLAGS="-std=c11 -O2 -ffreestanding -fno-builtin-printf -fPIC -fvisibility=hidden -ffixed-x18 -ffp-contract=off -fno-stack-protector -DZEPTO_RT_VISIBLE"
 WARN="-Wall -Wextra -Werror"
 for f in big float; do
     gcc $CFLAGS $WARN -c ../$f.c -o "$t/$f.o" || failed "cannot compile $f.c"
@@ -53,7 +53,7 @@ else
 fi
 
 # 3. The hosted harness and the Go reference.
-gcc -std=c11 -O2 -Wall -Wextra -Werror -c harness.c -o "$t/harness.o" &&
+gcc -std=c11 -O2 -Wall -Wextra -Werror -DZEPTO_RT_VISIBLE -c harness.c -o "$t/harness.o" &&
     gcc -o "$t/harness" "$t/harness.o" "$t/big.o" "$t/float.o" -lm || failed "cannot build the harness"
 go build -o "$t/gen" gen.go || failed "cannot build gen.go"
 
@@ -80,7 +80,7 @@ if [ $status -eq 0 ]; then
     for f in big float; do
         gcc $CFLAGS $WARN $SAN -c ../$f.c -o "$t/san-$f.o" || failed "cannot compile $f.c with sanitizers"
     done
-    gcc -std=c11 -O1 $SAN -DNUM_ASAN -Wall -Wextra -c harness.c -o "$t/san-harness.o" &&
+    gcc -std=c11 -O1 $SAN -DNUM_ASAN -DZEPTO_RT_VISIBLE -Wall -Wextra -c harness.c -o "$t/san-harness.o" &&
         gcc $SAN -o "$t/san-harness" "$t/san-harness.o" "$t/san-big.o" "$t/san-float.o" -lm ||
         failed "cannot build the sanitizer harness"
     if [ $status -eq 0 ]; then
@@ -97,7 +97,7 @@ if [ "${NUM_COVER:-0}" = 1 ] && [ $status -eq 0 ]; then
     for f in big float; do
         gcc $(echo $CFLAGS | sed 's/-O2/-O0/') --coverage -c "$src/$f.c" -o "$t/cov/$f.o" || failed "coverage build"
     done
-    gcc -std=c11 -O2 -c harness.c -o "$t/cov/harness.o" &&
+    gcc -std=c11 -O2 -DZEPTO_RT_VISIBLE -c harness.c -o "$t/cov/harness.o" &&
         gcc --coverage -o "$t/cov/harness" "$t/cov/harness.o" "$t/cov/big.o" "$t/cov/float.o" -lm || failed "coverage build"
     "$t/gen" -seed "$seed" -scale "$scale" | "$t/cov/harness" >/dev/null
     (cd "$t/cov" && gcov -o . "$src/big.c" "$src/float.c" >/dev/null 2>&1)

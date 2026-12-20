@@ -12,7 +12,10 @@
 #include <stdint.h>
 
 // Nothing is exported: with hidden visibility the code refers to its data directly, without a GOT.
+// (ZEPTO_RT_VISIBLE is for test harnesses that link parts of the runtime with libc.)
+#ifndef ZEPTO_RT_VISIBLE
 #pragma GCC visibility push(hidden)
+#endif
 
 typedef int64_t i64;
 typedef uint64_t u64;

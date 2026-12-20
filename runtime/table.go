@@ -2,6 +2,7 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"os"
@@ -101,8 +102,10 @@ func (t *Table[T]) list() *List[*T] { t.ready(); return &List[*T]{slices.Clone(t
 
 func (t *Table[T]) get(id int) Opt[*T] { t.ready(); r := t.byID[id]; return Opt[*T]{r, r != nil} }
 
+func (t *Table[T]) cmpID(r *T, id int) int { return cmp.Compare(*t.id(r), id) }
+
 func (t *Table[T]) position(id int) (int, bool) {
-	return slices.BinarySearchFunc(t.rows, id, func(r *T, id int) int { return *t.id(r) - id })
+	return slices.BinarySearchFunc(t.rows, id, t.cmpID)
 }
 
 func (t *Table[T]) indexOf(col int) map[any][]*T {
@@ -126,12 +129,11 @@ func (t *Table[T]) indexOf(col int) map[any][]*T {
 
 func (t *Table[T]) link(r *T) {
 	id := *t.id(r)
-	less := func(x *T, id int) int { return *t.id(x) - id }
 	for i := range t.cols {
 		c := &t.cols[i]
 		if m := t.index[c.name]; m != nil {
 			k := c.get(r)
-			if at, ok := slices.BinarySearchFunc(m[k], id, less); !ok { // an index made just now has it already
+			if at, ok := slices.BinarySearchFunc(m[k], id, t.cmpID); !ok { // an index made just now has it already
 				m[k] = slices.Insert(m[k], at, r)
 			}
 		}
@@ -144,7 +146,7 @@ func (t *Table[T]) unlink(r *T) {
 		c := &t.cols[i]
 		if m := t.index[c.name]; m != nil {
 			k := c.get(r)
-			if at, ok := slices.BinarySearchFunc(m[k], id, func(x *T, id int) int { return *t.id(x) - id }); ok {
+			if at, ok := slices.BinarySearchFunc(m[k], id, t.cmpID); ok {
 				if m[k] = slices.Delete(m[k], at, at+1); len(m[k]) == 0 {
 					delete(m, k)
 				}
@@ -391,7 +393,6 @@ func (t *Table[T]) after(r *T) {
 	*r = t.copy(r) // what was stored into the row, also deep inside it, is its own: `row.tags = xs` shares nothing with xs
 	over(r)
 	id := *t.id(r)
-	less := func(x *T, id int) int { return *t.id(x) - id }
 	move := func(from, to *T) { // in the indexes, from the values of one to those of the other
 		for i := range t.cols {
 			c := &t.cols[i]
@@ -399,12 +400,12 @@ func (t *Table[T]) after(r *T) {
 			if m == nil || k == k0 {
 				continue
 			}
-			if at, ok := slices.BinarySearchFunc(m[k0], id, less); ok {
+			if at, ok := slices.BinarySearchFunc(m[k0], id, t.cmpID); ok {
 				if m[k0] = slices.Delete(m[k0], at, at+1); len(m[k0]) == 0 {
 					delete(m, k0)
 				}
 			}
-			if at, ok := slices.BinarySearchFunc(m[k], id, less); !ok {
+			if at, ok := slices.BinarySearchFunc(m[k], id, t.cmpID); !ok {
 				m[k] = slices.Insert(m[k], at, r)
 			}
 		}

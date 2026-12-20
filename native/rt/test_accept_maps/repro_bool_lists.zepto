@@ -1,0 +1,28 @@
+# Minimal reproducer: map_keys / map_values / list(m) on bool maps/sets return esz=8 lists while native code indexes [bool] with stride 1.
+fn main() {
+    let m: {bool: int} = {false: 45, true: 74}
+    let ks = list(m)
+    print("list(m):", ks, "ks[0]:", ks[0], "ks[1]:", ks[1])
+    let ks2 = m.keys()
+    print("m.keys():", ks2, "ks2[0]:", ks2[0], "ks2[1]:", ks2[1])
+    let out: [bool] = []
+    for k in ks2 { out.append(k) }
+    print("loop ks2:", out)
+    let ext: [bool] = [true]
+    ext.extend(ks2)
+    print("extend:", ext)
+    let ks3 = m.keys()
+    ks3.extend([true, false, true, false])
+    print("ks3.extend:", ks3, "ks3[2]:", ks3[2], "ks3[3]:", ks3[3])
+
+    let mv: {int: bool} = {1: false, 2: true, 3: true}
+    let vs = mv.values()
+    print("values:", vs, "vs[0]:", vs[0], "vs[1]:", vs[1], "vs[2]:", vs[2])
+    let vout: [bool] = []
+    for v in vs { vout.append(v) }
+    print("loop vs:", vout)
+
+    let s: {bool} = {false, true}
+    let sl = list(s)
+    print("list(set):", sl, "sl[0]:", sl[0], "sl[1]:", sl[1])
+}

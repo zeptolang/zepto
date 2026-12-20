@@ -1,0 +1,195 @@
+# Comprehensive differential acceptance tests for Zepto maps and sets (native vs Go 0.2.5).
+enum Suit { Clubs, Diamonds, Hearts, Spades }
+
+fn attempt(label: str, f: fn()) {
+    try {
+        f()
+        print(label, "NO_ERROR")
+    } catch e {
+        print(label, "ERR:", e)
+    }
+}
+
+fn main() {
+    # 1. Insertion order: insert, overwrite, delete first/middle/last, re-insert, clear, copy, update, setdefault, pop, keys, values, items
+    let m: {int: str} = {}
+    for i in range(1, 21) { m[i] = f"v{i}" }
+    m[1] = "first!"
+    m[10] = "mid!"
+    m[20] = "last!"
+    print("pop1:", m.pop(1), "pop10:", m.pop(10), "pop20:", m.pop(20))
+    m[10] = "re10"
+    m[1] = "re1"
+    print("setdefault existing:", m.setdefault(1, "nope"), "new:", m.setdefault(99, "added"))
+    print("get:", m.get(99), m.get(1234), m.get(99, "d"), m.get(1234, "d"))
+    print("popOr:", m.pop(1234, "missing"), m.pop(99, "missing"))
+    print("keys:", m.keys())
+    print("values:", m.values())
+    print("items:", m.items())
+    let mc = m.copy()
+    mc[2] = "changed"
+    mc.pop(3)
+    print("orig!=copy:", m == mc, "orig==orig.copy:", m == m.copy(), "m[2]:", m[2], "mc[2]:", mc[2])
+    m.update({2: "upd2", 500: "upd500"})
+    print("after update:", len(m), m[2], m[500])
+    m.clear()
+    print("after clear:", len(m), m)
+    m[7] = "seven"
+    print("after repop:", len(m), m)
+
+    # 2. Mutating size during loop (exact error message and equal-size pop+add behavior)
+    let ml: {int: int} = {i: i * 10 for i in range(20)}
+    attempt("loop_add", () => { for k in ml { ml[k + 100] = 1 } })
+    attempt("loop_pop", () => { for k in ml { ml.pop(k) } })
+    attempt("loop_clear", () => { for k in ml { ml.clear() } })
+    for sz in [5, 8, 16, 17, 18] {
+        let eqm: {int: int} = {i: i for i in range(sz)}
+        let visited: [int] = []
+        for k in eqm {
+            visited.append(k)
+            if len(visited) >= 25 { break }
+            eqm.pop(k)
+            eqm[k + 1000] = k
+        }
+        print("eqsize", sz, visited, len(eqm))
+    }
+
+    # 3. Float keys: 0.0 / -0.0 (both orders), NaN, +inf, -inf, subnormals, tuples & sets with floats
+    let z = 0.0
+    let nz = -z
+    let nan = float("nan")
+    let sub = 5e-324
+    let nsub = -5e-324
+
+    let f1: {float: str} = {z: "first"}
+    f1[nz] = "overwritten"
+    print("f1:", f1, len(f1), z in f1, nz in f1)
+
+    let f2: {float: str} = {nz: "neg_first"}
+    f2[z] = "overwritten"
+    print("f2:", f2, len(f2), z in f2, nz in f2, "f1==f2:", f1 == f2)
+
+    let fnan: {float: int} = {nan: 1}
+    fnan[nan] = 2
+    fnan[0.0] = 3
+    print("fnan:", fnan, len(fnan), nan in fnan, fnan.get(nan), fnan.get(nan, -1), fnan.pop(nan, -2))
+    print("fnan==fnan:", fnan == fnan, "fnan==copy:", fnan == fnan.copy())
+    fnan.update(fnan)
+    print("fnan self-update:", len(fnan), fnan)
+
+    let fspec: {float: str} = {inf: "pinf", -inf: "ninf", sub: "sub", nsub: "nsub", 1.5: "one5"}
+    print("fspec:", len(fspec), fspec[inf], fspec[-inf], fspec[sub], fspec[nsub])
+
+    let snan: {float} = {nan, 1.0}
+    snan.add(nan)
+    print("snan:", snan, len(snan), nan in snan, snan == snan)
+    snan.discard(nan)
+    print("snan after discard:", len(snan))
+    attempt("snan_remove", () => snan.remove(nan))
+    attempt("snan_pop", () => { let _ = snan.pop() })
+    print("snan ops:", len(snan | snan), len(snan & snan), len(snan - snan), len(snan ^ snan))
+
+    let ftup: {(int, float): str} = {(1, z): "a"}
+    ftup[(1, nz)] = "b"
+    ftup[(1, nan)] = "c"
+    ftup[(1, nan)] = "d"
+    print("ftup:", ftup, len(ftup), (1, z) in ftup, (1, nz) in ftup, (1, nan) in ftup)
+
+    # 4. Every key type + missing-key error messages
+    let im: {int: int} = {0: 1, -1: 2, 9223372036854775807: 3, -9223372036854775807 - 1: 4}
+    print("int_ext:", im[0], im[-1], im[9223372036854775807], im[-9223372036854775807 - 1])
+    im.pop(0)
+    print("0 in im:", 0 in im)
+
+    let bm: {bool: int} = {false: 45, true: 74}
+    print("bm:", bm, bm[false], bm[true], bm.items(), bm == {true: 74, false: 45})
+
+    # str keys: empty, 1..40 bytes, NUL bytes, non-UTF-8 bytes, long strings
+    let sm: {str: int} = {}
+    sm[""] = 0
+    sm["\0"] = 1
+    sm["\0\0"] = 2
+    sm["a\0b"] = 3
+    sm["a\0c"] = 4
+    let raw1 = bytes([255, 254, 128, 0, 1])
+    let raw2 = bytes([255, 254, 128, 0, 2])
+    sm[raw1] = 5
+    sm[raw2] = 6
+    let base = "abcdefghijklmnopqrstuvwxyz0123456789ABCD"
+    for n in range(1, 41) { sm[base[:n]] = n + 10 }
+    let long1 = "x" * 2048 + "A"
+    let long2 = "x" * 2048 + "B"
+    sm[long1] = 9001
+    sm[long2] = 9002
+    print("sm:", len(sm), sm[""], sm["\0"], sm["\0\0"], sm["a\0b"], sm["a\0c"], sm[raw1], sm[raw2], sm[long1], sm[long2])
+
+    # Enum keys
+    let em: {Suit: int} = {Clubs: 1, Spades: 4}
+    em[Hearts] = 3
+    print("em:", em, em[Clubs], em[Hearts], Diamonds in em)
+
+    # Tuples: word-only, mixed, nested
+    let wt: {(int, bool, Suit): int} = {}
+    for i in range(12) {
+        let s = if i % 4 == 0 { Clubs } elif i % 4 == 1 { Diamonds } elif i % 4 == 2 { Hearts } else { Spades }
+        wt[(i, i % 2 == 0, s)] = i * 5
+    }
+    print("wt:", len(wt), wt[(0, true, Clubs)], wt[(11, false, Spades)], (12, true, Clubs) in wt)
+
+    let nt: {((int, int), int): str} = {((1, 2), 3): "a", ((1, 2), 4): "b", ((1, 3), 3): "c"}
+    print("nt:", len(nt), nt[((1, 2), 3)], nt[((1, 2), 4)], ((2, 2), 3) in nt)
+
+    let mt: {((str, float), (bool, Suit)): int} = {}
+    mt[(("k", z), (true, Hearts))] = 10
+    mt[(("k", nz), (true, Hearts))] = 20
+    mt[(("k", 1.5), (false, Clubs))] = 30
+    print("mt:", len(mt), mt[(("k", nz), (true, Hearts))], mt[(("k", 1.5), (false, Clubs))])
+
+    # Missing-key error messages for every key type
+    attempt("err_int", () => { let _ = im[42] })
+    attempt("err_bool", () => { let _ = ({true: 1})[false] })
+    attempt("err_str", () => { let _ = sm["missing 'q'"] })
+    attempt("err_float_15", () => { let _ = f1[1.5] })
+    attempt("err_float_nan", () => { let _ = f1[nan] })
+    attempt("err_float_pinf", () => { let _ = f1[inf] })
+    attempt("err_float_ninf", () => { let _ = f1[-inf] })
+    attempt("err_float_nz", () => { let _ = ({1.0: 1})[nz] })
+    attempt("err_enum_0", () => { let _ = ({Spades: 1})[Clubs] })
+    attempt("err_enum_2", () => { let _ = ({Spades: 1})[Hearts] })
+    attempt("err_tup_is", () => { let _ = ({(1, "a"): 1})[(2, "b c")] })
+    attempt("err_tup_nest", () => { let _ = nt[((9, 8), 7)] })
+    attempt("err_set_int", () => { ({1, 2}).remove(3) })
+    attempt("err_set_str", () => { ({"a"}).remove("b") })
+    attempt("err_set_empty_pop", () => { let e: {int} = set(); let _ = e.pop() })
+
+    # 5. Sets: full operations, empty -> populated -> cleared -> populated
+    let sa: {int} = set()
+    print("empty set:", sa, len(sa))
+    for i in range(25) { sa.add(i) }
+    let sb = set([i for i in range(15, 35)])
+    print("set ops:", sa | sb, sa & sb, sa - sb, sa ^ sb, sep="\n")
+    print("sub/sup/eq:", (sa & sb).issubset(sa), (sa | sb).issuperset(sb), sa == sa.copy(), sa == sb)
+    sa.discard(999)
+    sa.remove(0)
+    print("pop:", sa.pop(), len(sa))
+    sa.clear()
+    print("cleared set:", sa, len(sa))
+    sa.add(42)
+    sa.add(7)
+    print("repop set:", sa, len(sa))
+
+    # 6. Boundary sizes & hostile strided ints & FIFO churn
+    for n in [0, 1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65] {
+        let bm2: {int: int} = {}
+        for i in range(n) { bm2[i * 1048576] = i }
+        for i in range(0, n, 2) { bm2.pop(i * 1048576) }
+        for i in range(0, n, 3) { bm2[i * 1048576] = -i }
+        print("b", n, len(bm2), bm2 == bm2.copy())
+    }
+    let fifo: {int: int} = {}
+    for i in range(5000) {
+        fifo[i * 4096] = i
+        if len(fifo) > 17 { fifo.pop((i - 17) * 4096) }
+    }
+    print("fifo:", len(fifo), fifo)
+}

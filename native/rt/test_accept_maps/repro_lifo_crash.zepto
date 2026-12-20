@@ -1,0 +1,21 @@
+# Minimal reproducer: LIFO shrink from indexed (>=9) to < SMALL (<=7) then tombstone churn crashes native-maps with SIGSEGV.
+# Root cause: map.c:320-322 calls reindex(m) (which drops m->isize=0, m->idx=NULL when m->n < SMALL) and then calls put_slot(m, h, i) which dereferences NULL.
+fn main() {
+    let m: {int: int} = {}
+    for i in range(9) { m[i] = i }
+    for i in range(8, -1, -1) { m.pop(i) }
+    for i in range(100) {
+        m[1000 + i] = i
+        m.pop(1000 + i)
+    }
+    print("map ok", len(m))
+
+    let s: {int} = set()
+    for i in range(9) { s.add(i) }
+    for i in range(8, -1, -1) { s.remove(i) }
+    for i in range(100) {
+        s.add(1000 + i)
+        s.remove(1000 + i)
+    }
+    print("set ok", len(s))
+}

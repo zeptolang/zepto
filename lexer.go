@@ -64,7 +64,11 @@ func (d *Diags) Render(files []*Source) string {
 	var b strings.Builder
 	for i, e := range d.list {
 		if i == limit {
-			fmt.Fprintf(&b, "... and %d more errors\n", len(d.list)-limit)
+			if n := len(d.list) - limit; n == 1 {
+				b.WriteString("... and 1 more error\n")
+			} else {
+				fmt.Fprintf(&b, "... and %d more errors\n", n)
+			}
 			break
 		}
 		if e.NoPos {
@@ -363,7 +367,21 @@ func (lx *lexer) next() bool {
 				return true
 			}
 		}
-		failAt(p, "", "unexpected character %q", c)
+		help := "this character means nothing here: remove it"
+		switch c {
+		case '`':
+			help = "text is written between \" or ', and a text of several lines between \"\"\" and \"\"\""
+		case '$':
+			help = "names have no `$`; a value is put into a text with f\"...{name}...\""
+		case '@':
+			help = "there are no decorators; a route is declared with `route GET \"/path\" () -> T { ... }`"
+		case '\\':
+			help = "a line goes on by itself inside brackets or after an operator: remove the `\\`"
+		}
+		if c == '\\' { // %q would double it
+			failAt(p, help, `unexpected character '\'`)
+		}
+		failAt(p, help, "unexpected character %q", c)
 	}
 	return true
 }
@@ -540,13 +558,13 @@ func (lx *lexer) hole() FPart {
 	for {
 		c := lx.peek(0)
 		if c == 0 {
-			failAt(open, "", "this { is not closed")
+			failAt(open, "close it with `}` on this line; a brace itself is written `{{`", "this { is not closed")
 		}
 		if c == '"' || c == '\'' { // a nested string literal
 			lx.advance(1)
 			for lx.peek(0) != c {
 				if lx.peek(0) == 0 || lx.peek(0) == '\n' {
-					failAt(open, "", "this { is not closed")
+					failAt(open, "close it with `}` on this line; a brace itself is written `{{`", "this { is not closed")
 				}
 				if lx.peek(0) == '\\' {
 					lx.advance(1)

@@ -244,6 +244,9 @@ func (p *parser) declaration(prog *Program) (more bool) {
 			p.nl, p.noLambda, more = p.nl[:1], false, true
 			for p.i = start + 1; p.toks[p.i].Kind != tEOF; p.i++ {
 				t := &p.toks[p.i]
+				if t.Kind == tErr && t.Pos.Col == 1 && t.Pos.Line > d.Pos.Line { // `@decorator` above a declaration is no part of the one before
+					break
+				}
 				if t.Pos.Col != 1 || t.Kind != tIdent && t.Kind != tKeyword || !slices.Contains(declWords, t.Text) && !slices.Contains(otherDecls, t.Text) {
 					continue
 				}
@@ -288,7 +291,7 @@ func (p *parser) declaration(prog *Program) (more bool) {
 		case t.Kind == tIdent && t.Text == "test" && (p.after(1).Kind == tStr || p.after(1).Kind == tFStr) && p.after(2).is("{"):
 			p.next()
 			if n := p.next(); n.Kind == tFStr {
-				failAt(n.Pos, "", "the name of a test is a plain string")
+				failAt(n.Pos, "write the name without `f` and without `{...}`: test \"name\" { ... }", "the name of a test is a plain string")
 			} else {
 				prog.Tests = append(prog.Tests, &TestDecl{Pos: t.Pos, Name: n.Text, Body: p.block("fn")})
 			}
@@ -340,6 +343,8 @@ func (p *parser) endStmt(where string) {
 		help = "a conditional is written `if c { a } else { b }`"
 	case t.is("::"):
 		help = "use `.` instead of `::`"
+	default:
+		help = "the statement is complete before " + describe(t) + ": an operator is missing there, or what follows belongs on a new line"
 	}
 	failAt(t.Pos, help, "expected the end of the statement%s, found %s", where, describe(t))
 }
@@ -397,7 +402,7 @@ func (p *parser) routeDecl() *RouteDecl {
 			p.next()
 			fmt.Sscan(t.Text, &r.Status)
 			if r.Status < 100 || r.Status > 599 {
-				failAt(t.Pos, "", "`%s` is not an HTTP status", t.Text)
+				failAt(t.Pos, "a status is a number from 100 to 599, such as 201", "`%s` is not an HTTP status", t.Text)
 			}
 		}
 		if !p.at("{") || p.looksLikeType() {
@@ -468,7 +473,7 @@ func (p *parser) members(add func(*Token), method func(*FnDecl)) {
 			add(p.ident("a name"))
 		}
 		if t := p.peek(); t.Kind != tNL && !t.is(",") && !t.is("}") {
-			failAt(t.Pos, "", "expected a comma or a new line, found %s", describe(t))
+			failAt(t.Pos, "put a comma between the names, or each on its own line", "expected a comma or a new line, found %s", describe(t))
 		}
 	}
 	p.pop()
@@ -1123,7 +1128,7 @@ func (p *parser) args(c *Call) {
 				x = p.comp('l', nil, x)
 			}
 			if len(c.Named) > 0 {
-				failAt(x.P(), "", "plain arguments must come before named ones")
+				failAt(x.P(), "move it before the first `name=value`, or give it a name too", "plain arguments must come before named ones")
 			}
 			c.Args = append(c.Args, x)
 		}
@@ -1152,7 +1157,7 @@ func (p *parser) postfix(x Expr) Expr {
 			p.skipNL()
 			n := p.peek()
 			if n.Kind != tIdent && n.Kind != tInt {
-				failAt(n.Pos, "", "expected a name after `.`, found %s", describe(n))
+				failAt(n.Pos, "after `.` stands the name of a field or method, or the number of a tuple element: `p.name`, `t.0`", "expected a name after `.`, found %s", describe(n))
 			}
 			p.next()
 			x = &Field{node: node{pos: t.Pos}, X: x, Name: n.Text, NamePos: n.Pos, tuple: -1}
@@ -1182,7 +1187,7 @@ func (p *parser) index(x Expr) Expr {
 			p.next()
 			colon = true
 			if n++; n > 2 {
-				failAt(t.Pos, "", "too many `:` in a slice")
+				failAt(t.Pos, "a slice is `x[start:end]` or `x[start:end:step]`", "too many `:` in a slice")
 			}
 			continue
 		}
@@ -1191,12 +1196,12 @@ func (p *parser) index(x Expr) Expr {
 			p.next()
 			colon = true
 			if n += 2; n > 2 {
-				failAt(t.Pos, "", "too many `:` in a slice")
+				failAt(t.Pos, "a slice is `x[start:end]` or `x[start:end:step]`", "too many `:` in a slice")
 			}
 			continue
 		}
 		if part[n] != nil {
-			failAt(p.peek().Pos, "", "expected `]`, found %s", describe(p.peek()))
+			failAt(p.peek().Pos, "close the index with `]` before "+describe(p.peek()), "expected `]`, found %s", describe(p.peek()))
 		}
 		part[n] = p.exprOrTuple()
 	}
@@ -1206,7 +1211,7 @@ func (p *parser) index(x Expr) Expr {
 		return &Slice{node{pos: t.Pos}, x, part[0], part[1], part[2]}
 	}
 	if part[0] == nil {
-		failAt(t.Pos, "", "the index is missing")
+		failAt(t.Pos, "write an index or a slice between the brackets: `x[0]`, `x[1:]`", "the index is missing")
 	}
 	return &Index{node: node{pos: t.Pos}, X: x, I: part[0]}
 }
@@ -1220,7 +1225,7 @@ func (p *parser) primary() Expr {
 		v, ok := new(big.Int).SetString(t.Text, 0)
 		if !ok { // a leading zero: 007
 			if v, ok = new(big.Int).SetString(t.Text, 10); !ok {
-				failAt(t.Pos, "", "bad number `%s`", t.Text)
+				failAt(t.Pos, "numbers are written like 42, 1_000, 0xff, 0b101, 0o17, 3.5 and 1e9", "bad number `%s`", t.Text)
 			}
 		}
 		if len(t.Text) > 1 && t.Text[0] == '0' && isDigit(t.Text[1]) {
@@ -1268,7 +1273,7 @@ func (p *parser) primary() Expr {
 			p.noLambda = false
 			var x Expr
 			if p.at(")") {
-				failAt(t.Pos, "", "empty parentheses are not a value")
+				failAt(t.Pos, "there is no empty tuple: write `none` for no value, `[]` for an empty list", "empty parentheses are not a value")
 			}
 			x = p.expr()
 			if p.at("for") {
@@ -1282,7 +1287,7 @@ func (p *parser) primary() Expr {
 					tu.Xs = append(tu.Xs, p.expr())
 				}
 				if len(tu.Xs) == 1 {
-					failAt(t.Pos, "", "a tuple needs at least two elements")
+					failAt(t.Pos, "remove the comma: `(x)` is x itself, and a list of one element is `[x]`", "a tuple needs at least two elements")
 				}
 				x = tu
 			}
@@ -1314,6 +1319,9 @@ func (p *parser) primary() Expr {
 			break
 		}
 	}
+	if help == "" {
+		help = "a value is missing here: write it before " + describe(t)
+	}
 	failAt(t.Pos, help, "expected an expression, found %s", describe(t))
 	return nil
 }
@@ -1328,7 +1336,7 @@ func (p *parser) fparts(parts []FPart) []*FmtPart {
 		sub := &parser{toks: q.Toks, nl: []bool{false}, lay: newLayout()}
 		x := sub.exprOrTuple()
 		if t := sub.peek(); t.Kind != tEOF {
-			failAt(t.Pos, "", "unexpected %s in an f-string expression", describe(t))
+			failAt(t.Pos, "between `{` and `}` stands one expression, and `:format` after it if needed; a brace itself is written `{{` or `}}`", "unexpected %s in an f-string expression", describe(t))
 		}
 		out = append(out, &FmtPart{X: x, Spec: p.fparts(q.Spec), Fmt: q.HasFmt})
 	}
@@ -1385,7 +1393,7 @@ func (p *parser) braceLit() Expr {
 			x = s
 		}
 		if len(s.Xs) > 0 && len(m.Keys) > 0 {
-			failAt(k.P(), "", "this literal mixes a map and a set")
+			failAt(k.P(), "in a map every element is `key: value`; in a set none is", "this literal mixes a map and a set")
 		}
 		if !p.accept(",") {
 			break
@@ -1593,7 +1601,7 @@ func (p *parser) pattern() *Pattern {
 			q.Kind = "wild"
 		}
 	default:
-		failAt(t.Pos, "", "expected a pattern, found %s", describe(t))
+		failAt(t.Pos, "a pattern is a value, a variant such as `Circle(r)`, a name, or `_` for everything else", "expected a pattern, found %s", describe(t))
 	}
 	return q
 }

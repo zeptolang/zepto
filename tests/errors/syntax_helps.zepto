@@ -1,0 +1,52 @@
+# Every syntax error says how to fix it. One broken declaration for each message.
+fn a() {
+    let x = `text`
+}
+
+fn b() {
+    let y = )
+}
+
+fn c(xs: [int]) {
+    print(xs[])
+}
+
+fn c2(xs: [int]) {
+    print(xs[1:2:3:4])
+}
+
+fn c3(xs: [int]) {
+    print(xs[1 2])
+}
+
+fn d() {
+    let t = (1,)
+}
+
+fn d2() {
+    let u = ()
+}
+
+fn e() {
+    f(a=1, 2)
+}
+
+fn g(p: P) {
+    print(p.(x))
+}
+
+fn h() {
+    print(f"{1 2}")
+}
+
+fn i() {
+    let m = {1: 2, 3}
+}
+
+fn j(n: int) {
+    match n {
+        ) => print(1)
+    }
+}
+
+enum Color { Red Green }

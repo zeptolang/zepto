@@ -21,7 +21,7 @@ route GET "/notes/{id}" (me: User = auth, id: int) -> Note {
 
 The question behind it: **can a model write a language it has never seen, from a description that fits in the prompt?** [SPEC.md](SPEC.md) is that description, the whole language in about 3,500 words. Paste it into the prompt and ask for a program.
 
-**Status: an experiment, version 0.2.** New in 0.2: a program can be a folder of files, tests are part of the language (`zepto test`), tables change without losing data (`was`, `drop`, `migrate`), an answer is sent only after its changes are on the disk, and services can call other services, run blocks on a schedule and read forms, cookies and uploads. There are no packages besides Go's standard library and no editor support. The language will change. What is known to be wrong is in [KNOWN-ISSUES.md](KNOWN-ISSUES.md).
+**Status: an experiment, version 0.2.1.** New in 0.2.1: tables enforce rules (`stock: int(0..)`, `unique(poll_id, user_id)`), route parameters can be computed from the ones before them, so access checks stand in one place, and a `migrate` without a row sees all tables. New in 0.2: programs of several files, tests in the language, tables that change without losing data, answers only after the changes are on the disk, `fetch`, `every`, forms, cookies and uploads. There are no packages besides Go's standard library and no editor support. The language will change. What is known to be wrong is in [KNOWN-ISSUES.md](KNOWN-ISSUES.md).
 
 ## Try it
 

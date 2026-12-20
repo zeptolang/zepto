@@ -803,7 +803,28 @@ func (p *parser) stmt() Stmt {
 // looksLikeLiteral tells a map or set literal from a block at "{".
 func (p *parser) looksLikeLiteral() bool {
 	a, b := p.after(1), p.after(2)
-	return a.is("}") || (a.Kind == tStr || a.Kind == tInt || a.Kind == tIdent) && (b.is(":") || b.is(","))
+	if a.is("-") && (b.Kind == tInt || b.Kind == tFloat) { // {-7: "x"}
+		a, b = b, p.after(3)
+	}
+	if a.is("}") || (a.Kind == tStr || a.Kind == tInt || a.Kind == tFloat || a.Kind == tIdent) && b.is(":") {
+		return true
+	}
+	if a.Kind != tStr && a.Kind != tInt && a.Kind != tFloat && a.Kind != tIdent || !b.is(",") {
+		return false
+	}
+	depth := 0
+	for j := p.idx() + 1; ; j++ { // { a, b = b, a } is a block: there is an assignment on its first line
+		switch t := &p.toks[j]; {
+		case t.Kind == tEOF, t.Kind == tNL && depth == 0 && p.toks[j-1].Kind != tOp, t.is("}") && depth == 0:
+			return true
+		case t.is("(") || t.is("[") || t.is("{"):
+			depth++
+		case t.is(")") || t.is("]") || t.is("}"):
+			depth--
+		case depth == 0 && t.Kind == tOp && strings.HasSuffix(t.Text, "=") && !slices.Contains([]string{"==", "!=", "<=", ">="}, t.Text):
+			return false
+		}
+	}
 }
 
 func (p *parser) simple() Stmt {

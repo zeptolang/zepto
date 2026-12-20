@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -144,7 +145,7 @@ func queryInt(name, s string) int {
 
 func queryFloat(name, s string) float64 {
 	f, ok := parseFloat(s)
-	if !ok || s != strings.TrimSpace(s) {
+	if !ok || s != strings.TrimSpace(s) || math.IsInf(f, 0) || math.IsNaN(f) { // JSON has no inf and nan
 		failStatus(400, name+" must be a number")
 	}
 	return f

@@ -1552,7 +1552,8 @@ static bool serve_one(Conn *c) {
         unread(c, waits);
         return true;
     }
-    if (body.err) { // a broken chunked body: what follows is no request
+    if (body.err) { // a broken chunked body: what follows is no request (body.Close sets earlyClose -> closeWriteAndWait)
+        if (isch) c->waitclose = true;
         respond(c, q, json_error(400, S("the body could not be read")), isch || close);
         return true;
     }

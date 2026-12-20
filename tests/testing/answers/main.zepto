@@ -28,6 +28,10 @@ route POST "/note" (note: str? = body) -> str {
     return note ?? "none"
 }
 
+route POST "/rate" (rate: float = body) -> float {
+    return rate
+}
+
 route POST "/needs" (body: Change) -> str {
     return body.title
 }
@@ -49,6 +53,8 @@ test "no body is an empty object" {
     assert r.status == 400 and r.body == "{\"error\": \"title is missing\"}", r.body
     let n = call("POST", "/search", body="null", headers={"Content-Type": "application/json"})
     assert n.status == 400, n.body
+    let big = call("POST", "/rate", body="{\"rate\": 1e400}", headers={"Content-Type": "application/json"})
+    assert big.body == "{\"error\": \"rate is too large for a float\"}", big.body
 }
 
 fn main() {

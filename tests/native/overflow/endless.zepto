@@ -1,0 +1,11 @@
+# Endless recursion: "fatal error: stack overflow", the innermost and outermost lines, exit status 2
+# (tests/native/overflow.sh; the Go build prints its own message, diff.py counts it as known).
+fn inf(n: int) -> int {
+    return inf(n + 1) + 1
+}
+
+fn main() {
+    print("start")
+    eprint("to stderr first")
+    print(inf(0))
+}

@@ -1,0 +1,13 @@
+# Float expressions that Go folds when it compiles (no negative zero) and those it computes when the
+# program runs (found by tests/native/rand.py, seed 1, program 2245).
+fn main() {
+    let a = float(-5) * 0.0
+    let b = float(-(5)) * 0.0
+    let c = float(-5.0) * 0.0
+    let d = float(3 - 8) * 0.0
+    let e = -float(5) * 0.0
+    let f = float(-5) * 0.0 + 1.0 - 1.0
+    let g = 0.0 * float(-2)
+    let h = abs(-0.0) * -1.0
+    print(a, b, c, d, e, f, g, h)
+}

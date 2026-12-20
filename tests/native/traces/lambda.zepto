@@ -1,0 +1,28 @@
+# An error in a function value declared in a function, called from an if-expression in a match arm.
+enum Op { Div(int), Neg }
+
+fn run(ops: [Op], x: int) -> int {
+    fn apply(op: Op, v: int) -> int {
+        return match op {
+            Div(d) => {
+                let q = v // d
+                q
+            }
+            Neg => -v
+        }
+    }
+    let r = x
+    for op in ops {
+        r = if r > 0 {
+            apply(op, r)
+        } else {
+            apply(Neg, r)
+        }
+    }
+    return r
+}
+
+fn main() {
+    print(run([Div(2), Neg], 10))
+    print(run([Div(0)], 10))
+}

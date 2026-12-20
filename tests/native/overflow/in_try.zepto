@@ -1,0 +1,17 @@
+# A stack overflow is not an error that try catches (nor in Go): the program ends.
+fn down(n: int, s: str) -> int {
+    if n < 0 {
+        return len(s)
+    }
+    return down(n + 1, s) + 1
+}
+
+fn main() {
+    print("before")
+    try {
+        print(down(0, "x"))
+    } catch e {
+        print("caught", e)
+    }
+    print("after")
+}

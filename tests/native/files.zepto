@@ -1,0 +1,51 @@
+# Files and the environment: every built-in, and the errors Go reports (tests/native/diff.py runs it
+# in an empty folder of its own, so the paths are relative).
+fn attempt(what: str, f: fn() -> str) {
+    try {
+        print(what, "->", f())
+    } catch e {
+        print(what, "fails:", e)
+    }
+}
+
+fn main() {
+    print(args(), env("ZEPTO_NOPE"), env(""), env("A=B"), env("PATH") != none)
+    make_dir("d/e/f")
+    make_dir("d/e/f")  # already there
+    make_dir("d//g/")
+    write_file("d/a.txt", "one\n")
+    append_file("d/a.txt", "two\r\nthree")
+    append_file("d/new.txt", "")
+    print(read_file("d/a.txt").splitlines(), file_exists("d/a.txt"), file_exists("d"), is_dir("d"), is_dir("d/a.txt"), is_dir("nothing"))
+    print(list_dir("d"), list_dir("d/e"), list_dir("."))
+    write_file("f", "a file")
+    make_executable("f")
+    print(read_file("f"), len(read_file("d/new.txt")))
+    for i in range(300) {
+        write_file(f"d/e/f/{i:03}-{'x' * (i % 40)}", str(i))
+    }
+    write_file("d/e/f/é", "")
+    write_file("d/e/f/Z", "")
+    let names = list_dir("d/e/f")
+    print(len(names), names[:3], names[-3:])
+    let long = "n" * 300
+    let bad = ["missing.txt", "d", "", "nodir/x", "f/x", "a\x00b", long, "d/e/f/../../a.txt/x"]
+    for p in bad {
+        attempt(f"read {p[:20]}", () => read_file(p))
+        attempt(f"write {p[:20]}", () => { write_file(p, "x"); return "ok" })
+        attempt(f"append {p[:20]}", () => { append_file(p, "x"); return "ok" })
+        attempt(f"list {p[:20]}", () => str(len(list_dir(p))))
+        attempt(f"exists {p[:20]}", () => f"{file_exists(p)} {is_dir(p)}")
+        attempt(f"chmod {p[:20]}", () => { make_executable(p); return "ok" })
+    }
+    for p in ["f", "f/sub", "f/sub/more", "a\x00b", "d/a.txt", long, "x/" + long + "/y"] {
+        attempt(f"make_dir {p[:20]}", () => { make_dir(p); return "ok" })
+    }
+    for p in ["d", "missing", "d/e/f/Z", "d/e/f/Z", "d/g", "f/x", "", "a\x00b", "."] {
+        attempt(f"remove {p}", () => { remove_file(p); return "ok" })
+    }
+    print(list_dir("d"), file_exists("d/g"))
+    eprint("to stderr", 1, [2])
+    print("last line before exit")
+    exit(3)
+}

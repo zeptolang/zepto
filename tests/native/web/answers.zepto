@@ -1,0 +1,61 @@
+# Answers of every kind: status codes, Response with headers, redirect, fail(status, ...), errors that
+# end a route (500, logged on stderr), print and eprint, and a global that routes change.
+let hits: [int] = []
+
+route GET "/status/{code}" (code: int) -> Response {
+    return Response(f"code {code}", code, headers={"X-Code": str(code), "x-lower": "a\nb"})
+}
+
+route GET "/go" (to: str = "/") -> Response {
+    return redirect(to)
+}
+
+route POST "/hit" () -> 201 int {
+    hits.append(len(hits))
+    print("hit", len(hits))
+    return len(hits)
+}
+
+route GET "/hits" () -> [int] {
+    return hits
+}
+
+route DELETE "/hits" () {
+    hits.clear()
+    eprint("cleared")
+}
+
+route GET "/fail/{code}" (code: int) -> str {
+    fail(code, f"failed with {code}")
+}
+
+route GET "/crash/{n}" (n: int(0..50)) -> int {
+    let xs = [1, 2, 3]
+    return deep(n, xs)
+}
+
+fn deep(n: int, xs: [int]) -> int {
+    if n == 0 { return xs[7] }
+    return deep(n - 1, xs) + 1
+}
+
+route GET "/div" (a: int, b: int) -> int { return a // b }
+
+route GET "/big/{n}" (n: int(..100000)) -> str { return "y" * n }
+
+route GET "/json" () -> {str: [float?]} { return {"a": [1.5, none], "b": []} }
+
+route GET "/caught" () -> str {
+    try {
+        fail(418, "teapot")
+    } catch e {
+        return "caught " + e
+    }
+}
+
+route GET "/empty" () -> Response { return Response("", 200, type="") }
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1])
+    print("after serve", hits)
+}

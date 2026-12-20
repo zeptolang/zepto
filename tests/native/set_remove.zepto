@@ -1,0 +1,18 @@
+# set.remove of elements that are not numbers or strings, and its error (keyText: fmt.Sprint of the Go value).
+fn main() {
+    let ts = {(1, "a"), (2, "b")}
+    ts.remove((1, "a"))
+    print(ts)
+    let fs = {1.5, 1e20}
+    fs.remove(1.5)
+    print(fs)
+    let ns = {((1, 2.5), true)}
+    let bs = {true}
+    for bad in [() => ts.remove((9, "z")), () => fs.remove(2.5e-7), () => fs.remove(1e21), () => ns.remove(((1, 3.0), false)), () => bs.remove(false)] {
+        try {
+            bad()
+        } catch e {
+            print(e)
+        }
+    }
+}

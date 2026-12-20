@@ -1,0 +1,56 @@
+# Field rules checked by parse_json, and the other built-ins of misc.go: CSV, sha256, quote_url, time.
+type Role = str("admin" | "member")
+
+struct Item { name: str(1..5), qty: int(1..) = 1 }
+
+struct User {
+    name: str(2..10)
+    age: int(0..150)
+    score: float(0.5..9.75)?
+    role: Role
+    tags: [str(..3)](..2) = []
+    items: [Item] = []
+    limits: {str: int(..9)} = {}
+    born: str(date)?
+    seen: str(datetime) = "2026-01-01T00:00"
+    big: big(-5..100000000000000000000) = 0
+    status: str("open" | "closed")?
+}
+
+fn main() {
+    let docs = [
+        "{\"name\": \"ann\", \"age\": 30, \"role\": \"admin\"}",
+        "{\"name\": \"a\", \"age\": 30, \"role\": \"admin\"}",
+        "{\"name\": \"ann\", \"age\": 151, \"role\": \"admin\"}",
+        "{\"name\": \"ann\", \"age\": -1, \"role\": \"boss\"}",
+        "{\"name\": \"ann\", \"age\": 3, \"role\": \"boss\"}",
+        "{\"name\": \"ann\", \"age\": 3, \"role\": \"member\", \"score\": 0.25}",
+        "{\"name\": \"ann\", \"age\": 3, \"role\": \"member\", \"score\": 10}",
+        "{\"name\": \"ann\", \"age\": 3, \"role\": \"member\", \"tags\": [\"a\", \"bcde\"]}",
+        "{\"name\": \"ann\", \"age\": 3, \"role\": \"member\", \"tags\": [\"a\", \"b\", \"c\"]}",
+        "{\"name\": \"ann\", \"age\": 3, \"role\": \"member\", \"items\": [{\"name\": \"xy\"}, {\"name\": \"toolong\"}]}",
+        "{\"name\": \"ann\", \"age\": 3, \"role\": \"member\", \"items\": [{\"name\": \"xy\", \"qty\": 0}]}",
+        "{\"name\": \"ann\", \"age\": 3, \"role\": \"member\", \"limits\": {\"a\": 1, \"b\": 10}}",
+        "{\"name\": \"ann\", \"age\": 3, \"role\": \"member\", \"born\": \"2026-02-29\"}",
+        "{\"name\": \"ann\", \"age\": 3, \"role\": \"member\", \"born\": \"2024-02-29\", \"seen\": \"2026-05-01T25:00\"}",
+        "{\"name\": \"ann\", \"age\": 3, \"role\": \"member\", \"big\": 100000000000000000001}",
+        "{\"name\": \"ann\", \"age\": 3, \"role\": \"member\", \"big\": -6}",
+        "{\"name\": \"ann\", \"age\": 3, \"role\": \"member\", \"status\": \"done\"}",
+        "{\"name\": \"ann\", \"age\": 3, \"role\": \"member\", \"status\": \"open\", \"score\": 9.75}",
+    ]
+    for d in docs {
+        try {
+            let u: User = parse_json(d)
+            print(u)
+        } catch e {
+            print(e)
+        }
+    }
+    let rows = csv_rows("a,\"b,c\",\"say \"\"hi\"\"\"\r\n=1+2,-5,@x\n\"open")
+    print(rows, csv_text(rows))
+    print(sha256(""), sha256("abc"), quote_url("a b+c/é?&="))
+    let t = random_token()
+    let u = random_token(100)
+    print(len(t), len(u), all([c.isalnum() for c in t + u]), t != random_token())
+    print(len(today()), today() == iso_time(now())[:10], now_ms() // 1000 - now() <= 1, iso_time(0), iso_time(-1), iso_time(253402300799))
+}

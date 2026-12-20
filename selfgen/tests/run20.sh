@@ -12,6 +12,7 @@ t=$(mktemp -d)
 same=0; n=0; bad=0
 for p in $progs; do
     n=$((n + 1))
+    rm -f "$t/a" "$t/b"  # macOS kills a signed executable that was rewritten in place (its pages are cached by file)
     "$zc" build "$p" -o "$t/a" || { echo "BUILD FAILED $p"; bad=1; continue; }
     in=/dev/null; [ -f "${p%.zepto}.in" ] && in="$PWD/${p%.zepto}.in"
     (cd "$t" && ./a < "$in" > out.a 2> err.a; echo $? > code.a)

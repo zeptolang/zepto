@@ -1884,6 +1884,18 @@ func str_bytes(s string) *List[int] {
 	return l
 }
 
+// bytes_ is the reverse of str_bytes: a str of exactly these bytes, which need not be UTF-8.
+func bytes_(xs *List[int]) string {
+	b := make([]byte, len(xs.a))
+	for i, x := range xs.a {
+		if x < 0 || x > 255 {
+			failf("bytes: %d is not a byte (0..255)", x)
+		}
+		b[i] = byte(x)
+	}
+	return string(b)
+}
+
 func allBytes(s string, f func(c byte) bool) bool {
 	for i := 0; i < len(s); i++ {
 		if !f(s[i]) {

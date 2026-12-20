@@ -1,0 +1,50 @@
+# Reads documents from stdin, one per line in hex (tests/native/fuzz.py json makes them), and prints
+# what parse_json and to_json make of each, into several types, or the error.
+struct Rec {
+    id: int
+    name: str = "none"
+    tags: [str] = []
+    score: float?
+    parts: {str: int} = {}
+    next: Rec?
+}
+
+enum Shape { Circle(r: float), Pair(int, str), Dot, Box(w: int, h: int) }
+
+fn unhex(h: str) -> str {
+    return bytes([int(h[i:i + 2], 16) for i in range(0, len(h), 2)])
+}
+
+fn show(what: str, f: fn() -> str) {
+    try {
+        print(what, f())
+    } catch e {
+        print(what, "error:", e)
+    }
+}
+
+fn main() {
+    let n = 0
+    for line in read_lines() {
+        n += 1
+        let kind = line[0]
+        let text = unhex(line[1:])
+        print(f"#{n}")
+        if kind == "S" {  # a string to write
+            print(to_json(text), to_json([text, text], indent=1), [text])
+            continue
+        }
+        show("json", () => { let j: Json = parse_json(text); return f"{to_json(j)} {to_json(j, indent=2)} {j}" })
+        show("ints", () => { let x: [int] = parse_json(text); return to_json(x) })
+        show("floats", () => { let x: {str: float} = parse_json(text); return f"{to_json(x)} {x}" })
+        show("strs", () => { let x: [str] = parse_json(text); return f"{x} {to_json(x)}" })
+        show("rec", () => { let x: Rec = parse_json(text); return f"{x} {to_json(x)}" })
+        show("shapes", () => { let x: [Shape] = parse_json(text); return f"{x} {to_json(x, indent=-1)}" })
+        show("pair", () => { let x: (int, str) = parse_json(text); return f"{x} {to_json(x)}" })
+        show("bykey", () => { let x: {int: [bool?]} = parse_json(text); return f"{x} {to_json(x, indent=1)}" })
+        show("big", () => { let x: big = parse_json(text); return f"{x} {to_json(x)}" })
+        show("float", () => { let x: float = parse_json(text); return f"{x} {to_json(x)}" })
+        show("set", () => { let x: {str} = parse_json(text); return f"{x} {to_json(x)}" })
+        show("opt", () => { let x: int? = parse_json(text); return f"{x} {to_json(x)}" })
+    }
+}

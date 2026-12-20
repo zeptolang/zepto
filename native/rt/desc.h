@@ -12,13 +12,16 @@ typedef struct Desc {
     struct Desc *args[];
 } Desc;
 
-// A struct is described as {K_STRUCT, n, name, (field name, field description) * n}; an enum as
-// {K_ENUM, n, name, variant * n} with the variants below. The value of an enum is a pointer to
-// {number of the variant, values...}; variants without values are single objects in the data.
+// A struct is described as {K_STRUCT, n, name, (field name, field description) * n, default * n},
+// where a default is 0 or a function of the program that returns the default value of the field
+// (only in programs that call parse_json); an enum as {K_ENUM, n, name, variant * n, flags} with
+// the variants below, flags 1 for the Json enum. The value of an enum is a pointer to {number of
+// the variant, values...}; variants without values are single objects in the data.
 typedef struct Variant {
     i64 n;
     Str *name;
-    Desc *args[];
+    Desc *args[]; // the descriptions of the n values, the names of their fields ("" if they have
+                  // none), and for a variant without values its single object
 } Variant;
 
 i64 rt_eq(Desc *d, u64 a, u64 b);  // a == b

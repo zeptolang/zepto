@@ -210,6 +210,9 @@ type ngen struct {
 	captured map[*Sym]bool       // variables that a function value uses: they live in cells on the heap
 	cell     map[*Sym]bool       // in the current function, the register of the variable holds its cell
 	lambdas  int
+	// JSON
+	jsonParse bool     // the program calls parse_json: descriptions of structs name the defaults of fields
+	later     []func() // functions to write after those of the program
 }
 
 func nativeLower(p *Program) *native.Module {
@@ -263,6 +266,7 @@ func nativeLower(p *Program) *native.Module {
 	if !hasMain {
 		unsupported("a program without `fn main()`")
 	}
+	g.jsonParse = callsBuiltin(p, "parse_json")
 	g.captured = map[*Sym]bool{}
 	for _, l := range p.Lets {
 		for s := range g.capturedIn(l.X) {
@@ -287,7 +291,42 @@ func nativeLower(p *Program) *native.Module {
 			g.function(g.fnames[m], m)
 		}
 	}
+	for len(g.later) > 0 {
+		f := g.later[0]
+		g.later = g.later[1:]
+		f()
+	}
 	return g.m
+}
+
+// callsBuiltin reports whether the program calls the built-in function of this name.
+func callsBuiltin(p *Program, name string) bool {
+	found := false
+	look := func(v any) {
+		visit(v, func(n any) bool {
+			if c, ok := n.(*Call); ok {
+				if id, ok := c.Fn.(*Ident); ok && id.Sym == nil && id.Name == name {
+					found = true
+				}
+			}
+			return !found
+		})
+	}
+	for _, f := range p.Fns {
+		look(f.Body)
+	}
+	visitMethods(p, func(f *FnDecl) { look(f.Body) })
+	for _, l := range p.Lets {
+		look(l.X)
+	}
+	for _, s := range p.Structs {
+		for _, f := range s.Fields {
+			if f.Def != nil {
+				look(f.Def)
+			}
+		}
+	}
+	return found
 }
 
 // --- emitting ---
@@ -1245,6 +1284,19 @@ func (g *ngen) callExpr(e *Call) nval {
 		return g.callValue(a[0].r, a[1:], t)
 	}
 	id, _ := e.Fn.(*Ident)
+	if id != nil && id.Sym == nil && id.Name == "parse_json" { // also into a struct: not its constructor
+		g.jsonType(t, map[string]bool{}) // native/rt/json.c reads JSON by the description of the type
+		x := g.expr(e.argv[0])
+		return g.unword(g.rt("json_parse", tyInt, x.r, g.desc(t)), t)
+	}
+	if id != nil && id.Sym == nil && id.Name == "to_json" {
+		a := g.operands(e.argv...)
+		indent := g.konst(0)
+		if len(a) > 1 {
+			indent = a[1].r
+		}
+		return nval{g.rt("json_write", tyStr, g.desc(e.argv[0].Type()), g.word(a[0]), indent), t}
+	}
 	switch {
 	case id != nil && id.Sym != nil && id.Sym.fn != nil:
 		if name, top := g.fnames[id.Sym.fn]; top {
@@ -1252,7 +1304,8 @@ func (g *ngen) callExpr(e *Call) nval {
 		}
 		a := g.operands(e.argv...) // a function declared inside a function
 		return g.callValue(g.expr(id).r, a, t)
-	case id != nil && id.Sym == nil && isBuiltin(id.Name) && g.variantOf(e) == nil && t.K != kStruct:
+	case id != nil && id.Sym == nil && isBuiltin(id.Name) && g.variantOf(e) == nil && !(t.K == kStruct && t.Struct.Name == id.Name):
+		// (max(points, key=...) is a struct too, but not made by a constructor)
 		switch id.Name {
 		case "print", "eprint":
 			return g.print(e, id.Name)

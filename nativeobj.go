@@ -145,9 +145,9 @@ func (g *ngen) closure(params []*Param, body *Block, ret *Type) native.Reg {
 	g.boxParams(syms)
 	g.block(body, native.NoReg)
 	g.finish()
-	m, lambdas := g.m, g.lambdas
+	m, lambdas, later := g.m, g.lambdas, g.later
 	*g = saved
-	g.m, g.lambdas = m, lambdas
+	g.m, g.lambdas, g.later = m, lambdas, later
 	return clo
 }
 
@@ -186,6 +186,13 @@ func variantIndex(v *Variant) int {
 
 // variant returns the single object of a variant without values.
 func (g *ngen) variant(v *Variant) native.Reg {
+	i := native.NewIns(native.OpAddr)
+	i.Dst, i.Sym = g.f.NewReg(native.I), g.variantSym(v)
+	g.emit(i)
+	return i.Dst
+}
+
+func (g *ngen) variantSym(v *Variant) string {
 	key := "variant " + variantGo(v)
 	sym, ok := g.strs[key]
 	if !ok {
@@ -194,10 +201,7 @@ func (g *ngen) variant(v *Variant) native.Reg {
 		sym = g.m.AddData(b)
 		g.strs[key] = sym
 	}
-	i := native.NewIns(native.OpAddr)
-	i.Dst, i.Sym = g.f.NewReg(native.I), sym
-	g.emit(i)
-	return i.Dst
+	return sym
 }
 
 // variantOf reports which variant with values a call makes: Circle(2.0) or Shape.Circle(2.0).
@@ -387,7 +391,7 @@ func (g *ngen) descNamed(t *Type, key string) string {
 	}
 	if t.K == kStruct {
 		fs := t.Struct.Fields
-		b := make([]byte, 16+8*(1+2*len(fs)))
+		b := make([]byte, 16+8*(1+3*len(fs)))
 		binary.LittleEndian.PutUint64(b, descKinds[kStruct])
 		binary.LittleEndian.PutUint64(b[8:], uint64(len(fs)))
 		sym := g.m.AddData(b)
@@ -397,26 +401,92 @@ func (g *ngen) descNamed(t *Type, key string) string {
 			rel(sym, 24+16*i, g.strSym(f.Name))
 			rel(sym, 32+16*i, g.descSym(f.t))
 		}
+		if g.jsonParse { // parse_json runs the defaults of fields that the JSON leaves out
+			for i, f := range fs {
+				if f.Def != nil {
+					rel(sym, 24+16*len(fs)+8*i, g.defaultFn(t.Struct, f))
+				}
+			}
+		}
 		return sym
 	}
 	vs := t.Enum.Variants
-	b := make([]byte, 16+8*(1+len(vs)))
+	b := make([]byte, 16+8*(2+len(vs)))
 	binary.LittleEndian.PutUint64(b, descKinds[kEnum])
 	binary.LittleEndian.PutUint64(b[8:], uint64(len(vs)))
+	if t.Enum.Builtin { // the Json enum: JSON values themselves
+		binary.LittleEndian.PutUint64(b[24+8*len(vs):], 1)
+	}
 	sym := g.m.AddData(b)
 	g.strs[key] = sym
 	rel(sym, 16, g.strSym(t.Enum.Name))
 	for i, v := range vs {
-		vb := make([]byte, 16+8*len(v.Fields))
+		vb := make([]byte, 16+8*(2*len(v.Fields)+1)) // types, names of the fields, the single object
 		binary.LittleEndian.PutUint64(vb, uint64(len(v.Fields)))
 		vsym := g.m.AddData(vb)
 		rel(vsym, 8, g.strSym(v.Name))
 		for j, f := range v.Fields {
 			rel(vsym, 16+8*j, g.descSym(f.t))
+			rel(vsym, 16+8*(len(v.Fields)+j), g.strSym(f.Name))
+		}
+		if len(v.Fields) == 0 {
+			rel(vsym, 16, g.variantSym(v))
 		}
 		rel(sym, 24+8*i, vsym)
 	}
 	return sym
+}
+
+// defaultFn is a function without arguments that returns the default value of a struct field as a
+// word, for parse_json (native/rt/json.c). It is written after the functions of the program.
+func (g *ngen) defaultFn(s *StructDecl, f *Param) string {
+	name := "default." + s.Name + "." + f.Name
+	if g.strs["fn "+name] == "" {
+		g.strs["fn "+name] = name
+		g.later = append(g.later, func() {
+			g.captured = g.capturedIn(f.Def)
+			g.start(name, nil, tyInt)
+			v := g.expr(f.Def)
+			if v.r == native.NoReg { // fail(...)
+				g.rt("rt_unreachable", nil)
+				g.dead()
+				return
+			}
+			ret := native.NewIns(native.OpRet)
+			ret.A = g.word(v)
+			g.emit(ret)
+		})
+	}
+	return name
+}
+
+// jsonType refuses parse_json into a type with rules on its fields (`age: int(0..150)`), which
+// json.go checks while it reads.
+func (g *ngen) jsonType(t *Type, seen map[string]bool) {
+	t = prune(t)
+	if seen[t.String()] {
+		return
+	}
+	seen[t.String()] = true
+	switch t.K {
+	case kStruct:
+		for _, f := range t.Struct.Fields {
+			if f.TE != nil && g.tg.hasRule(f.TE) {
+				unsupported("parse_json into %s, whose field `%s` has a rule", t.Struct.Name, f.Name)
+			}
+			g.jsonType(f.t, seen)
+		}
+	case kEnum:
+		for _, v := range t.Enum.Variants {
+			for _, f := range v.Fields {
+				g.jsonType(f.t, seen)
+			}
+		}
+	default:
+		for _, a := range t.Args {
+			g.jsonType(a, seen)
+		}
+	}
 }
 
 // --- maps and sets ---

@@ -1,0 +1,16 @@
+# Built-ins whose result is a struct or an enum (max with key=, heappop, parse_json) are not constructors.
+struct P { x: int, y: int }
+
+enum E { A(n: int), B }
+
+fn main() {
+    let ps = [P(1, 2), P(5, 0), P(3, 3)]
+    print(max(ps, key=p => p.x), min(ps, key=p => p.y))
+    print(heappop([3, 1, 2]))
+    let es = [A(3), B, A(1)]
+    print(max(es, key=e => match e { A(n) => n, B => 0 }))
+    print(min([A(2), A(1)], key=e => match e { A(n) => n, B => 0 }))
+    let q: P = parse_json("{\"x\": 1, \"y\": 2}")
+    let byx: {int: P} = {1: P(1, 1)}
+    print(q, byx.get(1), byx.pop(1), sorted(ps, key=p => -p.y)[0], [p for p in ps if p.x > 2][-1])
+}

@@ -145,12 +145,12 @@ def run(cmd, stdin, timeout=20):
         return None
     finally:
         shutil.rmtree(cwd, ignore_errors=True)
-    err = p.stderr.decode("utf-8", "replace")
+    err = p.stderr.decode("utf-8", "surrogateescape")
     m = re.search(r"^runtime error: .*$", err, re.M)
     msg = m.group(0) if m else ""
     # Go reports a wrong index when it folds the index into the code (see notes/findings/big-interp-go-constant-index.md).
     msg = re.sub(r"index out of range \[-?\d+\]", "index out of range [N]", msg)
-    return [p.stdout.decode("utf-8", "replace"), p.returncode, msg]
+    return [p.stdout.decode("utf-8", "surrogateescape"), p.returncode, msg]
 
 def norm(res):
     """The index of a caught and printed "index out of range" is not compared either (answers in the cache are raw)."""
@@ -165,7 +165,7 @@ def one(prog, ctx):
 def go_answers(compiler, compid, src, t, datas, ctx):
     """What the program built through Go by this compiler prints for every input (cached), or None."""
     emit = subprocess.run([compiler, "emit", src], capture_output=True, timeout=60)
-    key = hashlib.sha256(emit.stdout + compid.encode() + " ".join(ctx["args"]).encode())
+    key = hashlib.sha256(b"surrogateescape" + emit.stdout + compid.encode() + " ".join(ctx["args"]).encode())
     for d in datas: key.update(hashlib.sha256(d).digest())
     cached = os.path.join(ctx["cache"], key.hexdigest())
     if os.path.exists(cached): return json.load(open(cached))
@@ -190,7 +190,7 @@ def one_(prog, ctx):
         if nat.returncode != 0:
             ref = subprocess.run([ctx["ref"], "build", src, "-o", t + "/ref"], capture_output=True, timeout=300)
             if (ref.returncode, ref.stderr) == (nat.returncode, nat.stderr): return prog, "refused", "", None  # refused the same way
-            return prog, "different", "the native build failed:\n" + nat.stderr.decode("utf-8", "replace")[:2000], None
+            return prog, "different", "the native build failed:\n" + nat.stderr.decode("utf-8", "surrogateescape")[:2000], None
         ins = inputs_of(prog, ctx)
         datas = [open(f, "rb").read() if f else b"" for f in ins]
         own = ctx["ref"] == zepto

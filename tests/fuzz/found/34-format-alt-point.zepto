@@ -1,0 +1,6 @@
+# compiler-34: the # flag with precision 0 keeps the decimal point in Python (f, e, %); Zepto drops it.
+# expect: output (Python)
+fn main() {
+    let x = parse_float("99.995")!
+    print(f"{x:#.0f}|{x:-#14_.0f}|{1e16:#_.0f}|{x:#.0e}|{x:#.0%}|{5:#.0f}")
+}

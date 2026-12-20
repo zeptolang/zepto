@@ -2,7 +2,8 @@
 
     python3 compare.py GO_PROGRAM HARNESS [--random N] [--seed S]
 
-GO_PROGRAM is prog.zepto built through Go, HARNESS is harness.c. Both get the same requests. A server in
+GO_PROGRAM is prog.zepto built through Go, HARNESS is harness.c (or, with --native, prog.zepto
+compiled by `zepto build --native`, once the generator calls fetch_). Both get the same requests. A server in
 this file records the bytes of every request and gives the answer that the case prescribes, in pieces and
 slowly where the case says so. What must be the same: status, type, headers, body, the text of an error
 and the request as it was received. Ports of this side differ by nature and are written as PORT.
@@ -242,7 +243,8 @@ def cases():
     H = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
     for b in [b"", b"3", b"3\r\n", b"3\r\nab", b"3\r\nabc", b"3\r\nabcd\r\n", b"3\nabc\r\n0\r\n\r\n", b"3;x=y\r\nabc\r\n0\r\n\r\n", b"3 \r\nabc\r\n0\r\n\r\n", b" 3\r\nabc\r\n0\r\n\r\n", b"0x3\r\nabc\r\n0\r\n\r\n", b"-3\r\nabc\r\n", b"g\r\n", b"\r\n",
               b"FFFFFFFFFFFFFFFF\r\nabc", b"7FFFFFFFFFFFFFFF\r\nabc", b"10000000000000000\r\nabc", b"00000000000000003\r\nabc\r\n", b"3\r\nabc\r\n0\r\n", b"3\r\nabc\r\n0\r\n\r", b"3\r\nabc\r\n0\r\nX", b"1;" + b"x" * 5000 + b"\r\na\r\n0\r\n\r\n",
-              (b"1;" + b"x" * 4000 + b"\r\na\r\n") * 5 + b"0\r\n\r\n"]: c("chunks %r" % b[:60], answer=H + b)
+              (b"1;" + b"x" * 4000 + b"\r\na\r\n") * 5 + b"0\r\n\r\n", (b"1;" + b"x" * 4000 + b"\r\na\r\n") * 4 + b"1;" + b"x" * 600 + b"\r\na\r\n0\r\n\r\n",
+              (b"1;" + b"x" * 4000 + b"\r\na\r\n") * 4 + b"1;" + b"x" * 440 + b"\r\na\r\n0\r\n\r\n"]: c("chunks %r (%d bytes)" % (b[:60], len(b)), answer=H + b)
     # gzip
     z = gzip.compress(b"hello " * 50, mtime=0)
     G = b"Content-Encoding: gzip"
@@ -324,7 +326,8 @@ def main():
         dead = R.randrange(20000, 30000)
         with socket.socket() as t, socket.socket(socket.AF_INET6) as t6:
             if t.connect_ex(("127.0.0.1", dead)) and t6.connect_ex(("::1", dead)): break
-    clients = [Client([go], True), Client([harness, "cases"], False)]
+    native = "--native" in sys.argv    # HARNESS is prog.zepto too, compiled to machine code
+    clients = [Client([go], True), Client([harness] + ([] if native else ["cases"]), native)]
     bad = count = known = 0
     names = "--names" in sys.argv
     only = sys.argv[sys.argv.index("--only") + 1] if "--only" in sys.argv else ""

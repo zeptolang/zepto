@@ -60,10 +60,10 @@ type anyTable interface {
 	lastID() int
 	setLast(id int)
 	size() int
-	writeAll(f func(line string))      // every row as one line of the file, by id
-	row(id int) any                    // the row a migrate works on, or nil
-	collision() (col string, a, b int) // two rows with the same value in a unique column
-	reset()                            // forget all rows
+	writeAll(f func(line string))             // every row as one line of the file, by id
+	row(id int) any                           // the row a migrate works on, or nil
+	collision() (col, value string, a, b int) // two rows with the same value in a unique column
+	reset()                                   // forget all rows
 }
 
 var tables []anyTable
@@ -1367,10 +1367,10 @@ func uniqueOrRefuse(path string) {
 			if t.tableName() != d.name {
 				continue
 			}
-			if col, a, b := t.collision(); col != "" {
-				refuse(fmt.Sprintf("%s: rows %d and %d of `%s` have the same `%s`, and the column is `unique` (%s).\n"+
+			if col, value, a, b := t.collision(); col != "" {
+				refuse(fmt.Sprintf("%s: rows %d and %d of `%s` have the same `%s` (%s), and the column is `unique` (%s).\n"+
 					"    change or delete one of them, for example:    migrate (row: %s) { if row.id == %d { row.delete() } }\n",
-					path, a, b, d.name, col, d.at, d.name, b))
+					path, a, b, d.name, col, value, d.at, d.name, b))
 			}
 		}
 	}
@@ -1607,6 +1607,8 @@ var journal struct {
 	gen      int        // counts the files that took the place of this one
 	lost     [][2]int64 // lines after [0] up to [1] were lost by an fsync that failed
 	broken   bool       // an fsync failed, and no write has reached the disk since
+	syncs    int        // how often the file was synced, and how long that took in all
+	syncTime time.Duration
 }
 
 var (
@@ -1640,10 +1642,14 @@ func stopJournal() {
 	f := j.f
 	j.f = nil
 	j.gen++
+	syncs, spent, lines := j.syncs, j.syncTime, j.seq
 	j.Unlock()
 	if f != nil {
 		f.Sync()
 		f.Close()
+	}
+	if os.Getenv("ZEPTO_TEST_STATS") != "" && syncs > 0 { // for tests/web/load.go
+		fmt.Fprintf(os.Stderr, "data file: %d lines in %d fsyncs (%.1f lines per fsync), %v per fsync\n", lines, syncs, float64(lines)/float64(syncs), (spent / time.Duration(syncs)).Round(time.Microsecond))
 	}
 }
 
@@ -1736,8 +1742,11 @@ func journalSyncer() {
 		}
 		f, target, size, gen := j.f, j.seq, j.size, j.gen
 		j.Unlock()
+		start := time.Now()
 		err := syncFile(f)
 		j.Lock()
+		j.syncs++
+		j.syncTime += time.Since(start)
 		if gen != j.gen { // another file took the place, and it holds everything
 			j.Unlock()
 			continue

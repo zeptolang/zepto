@@ -5,7 +5,8 @@
 //	go run tests/web/load.go SERVICE [clients=32] [seconds=5]      SERVICE: a compiled tests/web/store.zepto
 //
 // Starts the service on a new data folder, lets every client POST /items over one connection, and
-// prints the rate of answers, the slowest answers and how often the file was synced per request.
+// prints the rate of answers and how long they took. The service adds what an fsync cost and how many
+// requests shared one. The data folder is made in $TMPDIR: the kind of disk decides the numbers.
 package main
 
 import (
@@ -20,6 +21,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -38,11 +40,15 @@ func main() {
 	defer os.RemoveAll(dir)
 	srv := exec.Command(os.Args[1], strconv.Itoa(port), dir)
 	srv.Stderr = os.Stderr
+	srv.Env = append(os.Environ(), "ZEPTO_TEST_STATS=1")
 	if err := srv.Start(); err != nil {
 		fmt.Println(err)
 		os.Exit(2)
 	}
-	defer srv.Process.Kill()
+	defer func() { // let it say what the fsyncs cost
+		srv.Process.Signal(syscall.SIGTERM)
+		srv.Wait()
+	}()
 	url := fmt.Sprintf("http://127.0.0.1:%d", port)
 	for i := 0; ; i++ {
 		if r, err := http.Get(url + "/health"); err == nil {

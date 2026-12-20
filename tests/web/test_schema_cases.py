@@ -176,6 +176,17 @@ never = "table Task {\n    title: str\n}\nmigrate (row: Task) {\n    fail(\"must
 serves(never, d, {"/tasks": [], "/tasks?": ({"title": "a"}, {"id": 1, "title": "a"})})
 serves(never, d, {"/tasks": [{"id": 1, "title": "a"}]})
 
+# --- a column becomes unique while rows share a value ---
+d = data([["Item", {"id": 1, "name": "first", "hours": 7}]], [["Item", {"id": 3, "name": "first", "hours": 9}]], [["Item", {"id": 4, "name": "other", "hours": 1}]])
+items = 'route GET "/tasks" () -> [Item] { return [t for t in Item] }\nroute POST "/tasks" (id: int = body) -> Item {\n    let it = Item.get(id)!\n    it.hours += 1\n    return it\n}\n'
+serves("table Item {\n    name: str\n    hours: int\n}\n" + items, d, {"/tasks?": ({"id": 1}, {"id": 1, "name": "first", "hours": 8})})
+uniq = "table Item {\n    name: str unique\n    hours: int\n}\n" + items
+refused(uniq, d, """FILE: rows 1 and 3 of `Item` have the same `name` ("first"), and the column is `unique` (p.zepto:4).
+    change or delete one of them, for example:    migrate (row: Item) { if row.id == 3 { row.delete() } }
+""")
+serves(uniq + 'migrate (row: Item) {\n    if row.id == 3 { row.name = "second" }\n}\n', d,
+       {"/tasks?": ({"id": 3}, {"id": 3, "name": "second", "hours": 10}), "/tasks": [{"id": 1, "name": "first", "hours": 8}, {"id": 3, "name": "second", "hours": 10}, {"id": 4, "name": "other", "hours": 1}]})
+
 # --- wider types carry over, narrower ones need an answer ---
 d = data([["Task", {"id": 1, "n": 5, "where": {"city": "Riga"}, "kind": "Bug", "tags": [1, 2], "opt": 4}]], [["Task", {"id": 2, "n": -1, "where": {"city": "Oslo"}, "kind": {"Feature": {"points": 3}}, "tags": [], "opt": 0}]])
 wide = "table Task {\n    n: int\n    where: Addr\n    kind: Kind\n    tags: [int]\n    opt: int\n}\nstruct Addr { city: str }\nenum Kind { Bug, Feature(points: int) }\n"

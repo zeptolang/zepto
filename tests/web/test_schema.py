@@ -64,7 +64,7 @@ COMPUTED = {  # a value for a new column, from the id: Zepto code and the same i
     "bool": ("row.id % 2 == 0", lambda i: i % 2 == 0), "[int]": ("[row.id, 1]", lambda i: [i, 1]), "{str: int}": ('{"id": row.id}', lambda i: {"id": i}),
 }
 CONVERT = {  # another type for a column: the new type, Zepto code that reads old.NAME, the same in Python
-    "str": ("int", "len(old.NAME)", len), "int": ("str", 'f"n{old.NAME}"', lambda v: f"n{v}"),
+    "str": ("int", "len(old.NAME)", lambda v: len(v.encode())),    # len counts bytes "int": ("str", 'f"n{old.NAME}"', lambda v: f"n{v}"),
     "float": ("int", "int(old.NAME)", int), "bool": ("str", 'if old.NAME { "yes" } else { "no" }', lambda v: "yes" if v else "no"),
     "[int]": ("int", "sum(old.NAME)", sum), "{str: int}": ("[int]", "sorted(old.NAME.values())", lambda v: sorted(v.values())),
 }
@@ -212,6 +212,8 @@ def step():
         before = folder(d)
         refused(build(st.source()), d, *wanted); refusals += 1
     answer()
+    # a migrate is known by its text and runs once: one with the text of an earlier one would do nothing
+    st.extra = [x.replace("{", "{\n    let step = %d\n   " % st.fresh(), 1) if x.startswith("migrate") else x for x in st.extra]
     rows = new_rows
     olds = len(list(Path(d).glob("tables.jsonl.before-*")))
     restart(build(st.source()), kind)

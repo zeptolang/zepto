@@ -2,6 +2,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -360,20 +361,23 @@ func (t *Table[T]) row(id int) any {
 	return nil
 }
 
-func (t *Table[T]) collision() (string, int, int) {
+func (t *Table[T]) collision() (col, value string, a, b int) {
 	for i := range t.cols {
 		if c := &t.cols[i]; c.unique {
 			seen := map[any]int{}
 			for _, r := range t.rows {
 				k, id := c.get(r), *t.id(r)
 				if o, ok := seen[k]; ok {
-					return c.name, o, id
+					if s, ok := k.(string); ok {
+						return c.name, quoteJSON(s), o, id
+					}
+					return c.name, fmt.Sprint(k), o, id
 				}
 				seen[k] = id
 			}
 		}
 	}
-	return "", 0, 0
+	return "", "", 0, 0
 }
 
 // openData reads the tables from a directory and keeps its file open for changes.

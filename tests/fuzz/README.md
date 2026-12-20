@@ -69,14 +69,25 @@ whose findings are fixed, so that a regression shows up again.
 
 ## What has been run
 
-| part | quick (seed 1) | long run (seeds 1000-...) and the runs while writing it |
+| part | quick (seed 1, ~25 s) | long run, seeds 1000-1014 (43 min) |
 |---|---|---|
-| mutated real programs (emit + gocheck) | 500 | LONG_MUTANTS |
-| generated programs (emit + gocheck) | 120 | LONG_PROGRAMS |
-| generated programs built and run | 4 | LONG_RUNS |
-| `zepto fmt` checks | 310 | LONG_FMT |
-| expressions compared with Python | ~2 000 | LONG_EXPRS |
-| short programs compared with Python | ~130 | LONG_SHORTS |
+| mutated real programs (emit + gocheck) | 500 | 60 000 |
+| generated programs (emit + gocheck) | 120 | 9 000 (8 990 accepted by `zepto check`) |
+| generated programs built and run | 4 | 300 |
+| `zepto fmt` checks | ~310 | 33 750 |
+| Go programs type-checked by gocheck | ~170 | 14 928 different |
+| expressions compared with Python | ~2 000 | 89 861 |
+| short programs compared with Python | ~130 | 7 960 |
+| Go standard library calls compiled (`gocalls`) | - | 559 (51 packages) |
+
+A control run with the final tools (seeds 2000-2002, 10 min, own Go cache) added 13 800 compiled programs,
+18 000 expressions, 1 567 short programs and 559 Go calls, and found nothing that `known.txt` and `exprgen.KNOWN`
+do not cover (two leftovers were covered afterwards). A long run uses its own `GOCACHE` in its temporary folder and
+empties it after every round (about 600 MB at most); built programs are deleted right after they run.
+
+Plus the runs while the tools were written (about 30 000 more expressions and 4 000 short programs). The long run
+was made before some false alarms of the harness were fixed (newline translation of `\r`, comment matching); the
+findings it gave were checked by hand.
 
 ## Differences from Python that are not compared
 

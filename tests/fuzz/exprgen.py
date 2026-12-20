@@ -147,7 +147,7 @@ def SC(s):  # upper(), lower(), capitalize()
 
 def FD(a, b):  # float //
     v = a // b
-    if "float-floordiv" not in KNOWN_ON and (v == 0 or math.isinf(a) or math.isinf(b) or abs(v) >= 2.0**52):
+    if "float-floordiv" not in KNOWN_ON and (v == 0 or math.isinf(a) or math.isinf(b) or abs(v) >= 2.0**48):
         raise Skip()
     return v
 

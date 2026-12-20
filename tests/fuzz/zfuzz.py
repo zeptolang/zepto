@@ -668,6 +668,10 @@ def round_(ctx, seed, sizes, only, jobs):
     if "gocalls" in only and not ctx.stats["rounds"]:  # the same every round
         gocalls_part(ctx)
     ctx.stats["rounds"] += 1
+    if ctx.env:  # keep the disk use of a long run to one round's worth (~600 MB)
+        shutil.rmtree(ctx.env["GOCACHE"], ignore_errors=True)
+        for d in ctx.tmp.glob("f*"):
+            shutil.rmtree(d, ignore_errors=True)
     print(f"round {seed}: {time.time() - t0:.1f} s", file=sys.stderr)
 
 

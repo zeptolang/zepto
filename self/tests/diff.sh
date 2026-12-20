@@ -1,11 +1,11 @@
 #!/bin/sh
 # Compares the compiler in self/ (written in Zepto) with the compiler in Go, stage by stage, on every
 # program we have: the tests, the examples, self/ itself, self/tests/_cases and the collected model programs.
-#   usage: self/tests/diff.sh [STAGE...]      stages: tokens ast fmt mangled check json mutants (default: all)
+#   usage: self/tests/diff.sh [STAGE...]      stages: tokens ast fmt mangled check json env mutants (default: all)
 # `mangled` formats four spoiled copies of each file: without indentation, without spaces around `,` `=` `+`
 # and before `{`, with trailing spaces and blank lines, and with 'single quotes' and deeper indentation.
 # `check` compares the messages of `zepto check` and the exit code, also on the folders that are programs;
-# `json` the same for `zepto check --json`; `mutants` does the same on copies of the
+# `json` the same for `zepto check --json`; `env` runs self/tests/env.sh (bad command lines, paths that cannot be read); `mutants` does the same on copies of the
 # programs that compile, each spoiled at one place by self/tests/mutate.py. Programs whose source declares
 # `import go` are counted apart (self does not read Go's types); every other file must give the same.
 # MUTANTS=2 doubles the number of spoiled copies (default 1, about 4,600). Every stage compares the exit code too.
@@ -15,7 +15,7 @@
 # SAMPLE=N compares only about N of the files (spread over the whole list), for a quick look.
 # Set BENCH to the folder of collected programs (zepto-bench/results); by default it is looked for next to the repository.
 cd "$(dirname "$0")/../.." || exit 2
-stages=${*:-tokens ast fmt mangled check json mutants}
+stages=${*:-tokens ast fmt mangled check json env mutants}
 mkdir -p build
 CGO_ENABLED=0 go build -trimpath -o build/zepto . || exit 2
 build/zepto build self -o build/self || exit 2
@@ -61,6 +61,10 @@ ls "$tmp"/m/*.zepto > "$tmp/mangled"
 for d in tests/files/*/ tests/files/errors/*/ tests/testing/*/ examples/*/ self/; do echo "${d%/}"; done | grep -v '^tests/files/errors$' > "$tmp/folders"
 bad=0
 for stage in $stages; do
+    if [ $stage = env ]; then
+        self/tests/env.sh build/zepto build/self || bad=1
+        continue
+    fi
     n=0 same=0 shown=0 skipped=0
     rm -f "build/diff-$stage.txt"
     list=$tmp/files

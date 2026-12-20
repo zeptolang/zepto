@@ -14,3 +14,4 @@ inf true 3.0 inf
 none none none none
 0.300000|12345.0|INF|-INF|inf%|  ff  |3.00|00005|    5|00ff00
 ['a', 'b', 'c', '', 'd'] ['one line'] []
+['a', 'b=c'] ['k', 'v: w']

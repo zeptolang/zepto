@@ -1278,6 +1278,13 @@ func (c *checker) strMethod(e *Call, name string) *Type {
 	}
 	need, opt, _ := strings.Cut(m[0], "?")
 	res := map[string]*Type{"s": tyStr, "i": tyInt, "b": tyBool, "l": listOf(tyStr), "n": listOf(tyInt), "t": tupleOf(tyStr, tyStr, tyStr)}[m[1]]
+	if n := e.named("maxsplit"); n != nil && name == "split" && len(e.Args) == 1 && len(e.Named) == 1 { // s.split(",", maxsplit=1)
+		e.Args, e.argv, e.Named = append(slices.Clone(e.Args), n.X), append(slices.Clone(e.argv), n.X), nil
+	} else if n != nil && name == "split" && len(e.Args) == 0 {
+		c.args(e)
+		c.err(n.Pos, "give the separator too: `s.split(\" \", maxsplit=1)`", "`split` at any whitespace has no `maxsplit`")
+		return res
+	}
 	if !c.count(e, name, len(need), len(need)+len(opt)) {
 		return res
 	}

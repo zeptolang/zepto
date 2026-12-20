@@ -2,11 +2,13 @@
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicBool, Ordering};
 
-use rustls::client::UnbufferedClientConnection;
+use rustls::client::{ResolvesClientCert, UnbufferedClientConnection};
 use rustls::pki_types::{DnsName, IpAddr, ServerName};
+use rustls::sign::CertifiedKey;
 use rustls::unbuffered::{ConnectionState, EncodeError, EncryptError, UnbufferedStatus};
-use rustls::{ClientConfig, Error};
+use rustls::{ClientConfig, Error, SignatureScheme};
 
 use crate::errors;
 
@@ -35,6 +37,7 @@ pub struct Conn {
     flags: u32,
     code: u32,
     text: String,
+    asked: bool, // the server has asked for a certificate of the client
 }
 
 impl Conn {
@@ -57,6 +60,7 @@ impl Conn {
             flags: 0,
             code: 0,
             text: String::new(),
+            asked: false,
         })
     }
 
@@ -142,7 +146,7 @@ impl Conn {
     fn fail(&mut self, e: &Error) {
         if self.flags & FAILED == 0 {
             self.flags |= FAILED;
-            (self.code, self.text) = errors::explain(e);
+            (self.code, self.text) = errors::explain(e, self.flags & READY != 0, self.asked);
         }
     }
 
@@ -207,6 +211,7 @@ impl Conn {
                 Ok(_) => error = Some(Error::HandshakeNotComplete),
             }
             drop_front(inb, used, discard);
+            self.asked |= ASKED.swap(false, Ordering::Relaxed);
             if let Some(e) = error {
                 self.fail(&e);
                 errors += 1;
@@ -216,6 +221,23 @@ impl Conn {
                 return took;
             }
         }
+    }
+}
+
+/// Programs have no certificate to show. This stands where rustls would look for one, only to notice that
+/// the server asked: if it then breaks off, that is the likely reason.
+#[derive(Debug)]
+pub struct NoCertificate;
+
+static ASKED: AtomicBool = AtomicBool::new(false); // set and read within one call of process_tls_records
+
+impl ResolvesClientCert for NoCertificate {
+    fn resolve(&self, _: &[&[u8]], _: &[SignatureScheme]) -> Option<Arc<CertifiedKey>> {
+        ASKED.store(true, Ordering::Relaxed);
+        None
+    }
+    fn has_certs(&self) -> bool {
+        false
     }
 }
 

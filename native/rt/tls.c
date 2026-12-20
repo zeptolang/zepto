@@ -308,6 +308,7 @@ static Str *explain(Wire *w, Tls *t) {
     case TLS_BAD_SIGNATURE: return S("a signature does not fit: the certificate is forged or damaged, or its RSA key has fewer than 2048 bits");
     case TLS_BAD_CERTIFICATE: return S("the certificate cannot be read");
     case TLS_CA_AS_SERVER: return S("the certificate belongs to an authority, not to a server");
+    case TLS_REVOKED: return S("the certificate has been revoked");
     case TLS_SYSTEM: return rt_sprintf("macOS does not trust the certificate (error %d)", roots_system_status());
     case TLS_NOT_TLS: return S("the server does not speak TLS on this port: is it http:// instead of https://?");
     case TLS_OLD_VERSION: return S("the server offers neither TLS 1.2 nor TLS 1.3");

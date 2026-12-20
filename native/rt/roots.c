@@ -136,20 +136,21 @@ static i64 pem(u8 *p, i64 n, bool (*add)(const u8 *der, i64 n)) {
     return count;
 }
 
+// One buffer for all files of one reading: a folder has hundreds.
+static u8 *file_buf;
+
 // The certificates in one file: how many, or -1 if it cannot be read.
 static i64 read_one(const char *path, bool (*add)(const u8 *der, i64 n)) {
     i64 fd = open_(path);
     if (fd < 0) return -1;
-    u8 *b = sys_mmap(FILE_MAX); // only what is read takes memory
-    i64 n = 0, r = b ? 1 : -1;
+    u8 *b = file_buf;
+    i64 n = 0, r = 1;
     while (r > 0 && n < FILE_MAX) {
         r = again(63, 3, fd, (i64)(b + n), FILE_MAX - n, 0);
         if (r > 0) n += r;
     }
     close_(fd);
-    i64 count = r < 0 ? -1 : pem(b, n, add);
-    if (b) sys_munmap(b, FILE_MAX);
-    return count;
+    return r < 0 ? -1 : pem(b, n, add);
 }
 
 // --- folders ---
@@ -218,6 +219,8 @@ i64 roots_read(bool (*add)(const u8 *der, i64 n), Str **why) {
     const char *p;
     char b[PATH];
     i64 count = 0;
+    file_buf = sys_mmap(FILE_MAX); // only what is read takes memory
+    if (!file_buf) return *why = S("out of memory"), -1;
     for (i64 i = 0; (p = file_at(i)); i++) {
         i64 k = read_one(p, add);
         if (k < 0) continue;
@@ -226,6 +229,7 @@ i64 roots_read(bool (*add)(const u8 *der, i64 n), Str **why) {
     }
     for (i64 i = 0; (p = dir_at(i, b)); i++)
         if (*p) count += read_dir(p, add);
+    sys_munmap(file_buf, FILE_MAX);
     if (count > 0) return count;
     if ((p = variable("SSL_CERT_FILE"))) *why = rt_sprintf("no root certificates found in SSL_CERT_FILE (%c)", p);
     else if ((p = variable("SSL_CERT_DIR"))) *why = rt_sprintf("no root certificates found in SSL_CERT_DIR (%c)", p);
@@ -316,7 +320,7 @@ static u32 mac_reason(i64 e) {
     case -67602: return TLS_WRONG_NAME;     // errSecHostNameMismatch
     case -67843: return TLS_UNKNOWN_ISSUER; // errSecNotTrusted
     case -25318: return TLS_UNKNOWN_ISSUER; // errSecCreateChainFailed
-    case -67820: return TLS_BLOCKED;        // errSecCertificateRevoked
+    case -67820: return TLS_REVOKED;        // errSecCertificateRevoked
     }
     return TLS_SYSTEM;
 }

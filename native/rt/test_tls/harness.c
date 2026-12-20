@@ -84,10 +84,9 @@ static f64 cpu(void) {
 }
 
 static void loop(const char *url, int n) {
-    i64 after_first = 0, heaps = 0;
-    f64 c0 = 0;
-    i64 t0 = 0;
-    for (int i = 0; i < n + 1; i++) {
+    static i64 after_first, heaps, t0; // static: they outlive a longjmp
+    static f64 c0;
+    for (volatile int i = 0; i < n + 1; i++) {
         if (i == 1) c0 = cpu(), t0 = rt_now(); // the first one reads the roots
         Arena *volatile a = cur = arena_take();
         rt_arena_on = true;
@@ -119,7 +118,7 @@ static void raw(const char *ip, const char *name, int port) {
     u8 b[5000];
     i64 total = 0, r, state = 0;
     for (;;) {
-        r = state == 0 ? h->w.start(&h->w) : state == 1 ? h->w.write(&h->w, (const u8 *)"hello\n", 6) : h->w.read(&h->w, b, sizeof b);
+        r = state == 0 ? h->w.start(&h->w) : state == 1 ? h->w.write(&h->w, (const u8 *)"hello\n\n", 7) : h->w.read(&h->w, b, sizeof b);
         if (r == WIRE_WANT_READ || r == WIRE_WANT_WRITE) {
             FdWait w = {h->w.fd, r == WIRE_WANT_READ ? WAIT_READ : WAIT_WRITE, 0};
             if (net_wait(&w, 1, h->until) == 0 && rt_now() >= h->until) {

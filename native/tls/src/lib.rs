@@ -20,7 +20,7 @@ use core::slice;
 use rustls::ClientConfig;
 
 use certs::{Roots, Verifier};
-use conn::Conn;
+use conn::{Conn, NoCertificate};
 use host::{Clock, Host};
 
 /// Bytes from C. A length of 0 may come with any pointer.
@@ -76,7 +76,7 @@ pub unsafe extern "C" fn ztls_config_new(
     let built = ClientConfig::builder_with_details(provider, Arc::new(Clock)).with_safe_default_protocol_versions();
     let Ok(builder) = built else { host::die("no cipher suites") };
     // "dangerous" is the name rustls gives to any verifier that is not its own; ours is certs.rs.
-    let mut config = builder.dangerous().with_custom_certificate_verifier(verifier).with_no_client_auth();
+    let mut config = builder.dangerous().with_custom_certificate_verifier(verifier).with_client_cert_resolver(Arc::new(NoCertificate));
     // The client speaks HTTP/1.1 only. Saying so makes a server that could also speak h2 choose right,
     // and one that speaks something else (mail, ftp) refuse at once.
     config.alpn_protocols.push(b"http/1.1".to_vec());

@@ -118,9 +118,6 @@ impl Verifier {
         now: UnixTime,
     ) -> Result<(), webpki::Error> {
         let cert = EndEntityCert::try_from(server)?;
-        if let Some(verify) = self.system {
-            return self.ask_system(verify, &cert, server, others, name);
-        }
         let hash = sha256(server);
         if let Some(root) = self.roots.more.iter().find(|r| r.hash == hash) {
             in_time(root, now)?;
@@ -137,11 +134,12 @@ impl Verifier {
     fn ask_system(
         &self,
         verify: SystemVerify,
-        cert: &EndEntityCert<'_>,
         server: &CertificateDer<'_>,
         others: &[CertificateDer<'_>],
         name: &ServerName<'_>,
-    ) -> Result<(), webpki::Error> {
+    ) -> Result<(), CertificateError> {
+        let refuse = |e| reason(e, server);
+        let cert = EndEntityCert::try_from(server).map_err(refuse)?;
         let mut chain = Vec::with_capacity(1 + others.len());
         for c in core::iter::once(server).chain(others) {
             // The system does not say which way it went, so a blocked key anywhere is refused.
@@ -150,23 +148,31 @@ impl Verifier {
                 Err(_) => continue, // junk beside the chain: the system shall not see it either
             };
             if self.is_blocked(spki.as_ref()) {
-                return Err(webpki::Error::CertDistrusted);
+                return Err(refuse(webpki::Error::CertDistrusted));
             }
             chain.push(Piece { p: c.as_ptr(), n: c.len() });
         }
         // SAFETY: chain, and the certificates it points to, live until the call is over.
         let code = unsafe { verify(chain.as_ptr(), chain.len()) };
-        if code != 0 && code != errors::WRONG_NAME {
-            found(code);
-            return Err(webpki::Error::UnknownIssuer);
+        // The name is checked by us in any case (it must not hang on the settings of a policy), and first
+        // when that is what the system says, because we know the names.
+        if code == 0 || code == errors::WRONG_NAME {
+            cert.verify_is_valid_for_subject_name(name).map_err(refuse)?;
         }
-        // The name is checked by us in any case: it must not hang on one line of C.
-        cert.verify_is_valid_for_subject_name(name)?;
-        if code != 0 {
-            found(code);
-            return Err(webpki::Error::UnknownIssuer);
+        if code == 0 {
+            return Ok(());
         }
-        Ok(())
+        if code == errors::UNKNOWN_ISSUER {
+            return Err(refuse(webpki::Error::UnknownIssuer)); // it looks whether the certificate signs itself
+        }
+        found(code);
+        Err(match code {
+            errors::EXPIRED => CertificateError::Expired,
+            errors::NOT_YET => CertificateError::NotValidYet,
+            errors::WRONG_NAME => CertificateError::NotValidForName,
+            errors::REVOKED => CertificateError::Revoked,
+            _ => CertificateError::UnknownIssuer,
+        })
     }
 }
 
@@ -215,10 +221,11 @@ impl ServerCertVerifier for Verifier {
         now: UnixTime,
     ) -> Result<ServerCertVerified, Error> {
         found(0);
-        match self.check(server, others, name, now) {
-            Ok(()) => Ok(ServerCertVerified::assertion()),
-            Err(e) => Err(reason(e, server).into()),
+        match self.system {
+            Some(verify) => self.ask_system(verify, server, others, name)?,
+            None => self.check(server, others, name, now).map_err(|e| reason(e, server))?,
         }
+        Ok(ServerCertVerified::assertion())
     }
 
     // The signature over the handshake proves that the server has the key of its certificate.

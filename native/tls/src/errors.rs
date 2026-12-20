@@ -21,6 +21,8 @@ pub const WEAK: u32 = 10;
 pub const BAD_SIGNATURE: u32 = 11;
 pub const BAD_CERTIFICATE: u32 = 12;
 pub const CA_AS_SERVER: u32 = 13;
+// 14 is a number of the system, see tls.h
+pub const REVOKED: u32 = 15;
 pub const NOT_TLS: u32 = 20;
 pub const OLD_VERSION: u32 = 21;
 pub const NOTHING_IN_COMMON: u32 = 22;
@@ -38,7 +40,8 @@ pub fn found(code: u32) {
     FOUND.store(code, Ordering::Relaxed);
 }
 
-pub fn explain(e: &Error) -> (u32, String) {
+/// ready: the handshake was done; asked: the server has asked for a certificate of the client.
+pub fn explain(e: &Error, ready: bool, asked: bool) -> (u32, String) {
     let found = FOUND.swap(0, Ordering::Relaxed);
     if let Error::InvalidCertificate(why) = e {
         let text = match why {
@@ -64,11 +67,14 @@ pub fn explain(e: &Error) -> (u32, String) {
             PeerIncompatible::ServerDoesNotSupportTls12Or13 | PeerIncompatible::ServerTlsVersionIsDisabledByOurConfig,
         ) => OLD_VERSION,
         Error::PeerIncompatible(_) => NOTHING_IN_COMMON,
+        Error::AlertReceived(AlertDescription::CertificateRequired) => CLIENT_CERTIFICATE,
+        Error::AlertReceived(a) if ready => return (ALERT, format!("{a:?}")),
         Error::AlertReceived(a) => match a {
+            // TLS 1.2 has no alert of its own for this
+            AlertDescription::HandshakeFailure | AlertDescription::BadCertificate if asked => CLIENT_CERTIFICATE,
             AlertDescription::ProtocolVersion => OLD_VERSION,
             AlertDescription::HandshakeFailure | AlertDescription::InsufficientSecurity => NOTHING_IN_COMMON,
             AlertDescription::NoApplicationProtocol => NO_HTTP11,
-            AlertDescription::CertificateRequired => CLIENT_CERTIFICATE,
             _ => return (ALERT, format!("{a:?}")),
         },
         _ => return (PROTOCOL, format!("{e:?}")),

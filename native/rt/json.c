@@ -325,6 +325,13 @@ static bool enum_builtin(Desc *d) { return (i64)d->args[1 + d->n] == 1; }
 // function of the program that returns the default value of the field (as a word), or 0.
 typedef u64 (*Default)(void);
 static Default struct_default(Desc *d, i64 i) { return (Default)d->args[1 + 2 * d->n + i]; }
+// ... check * n: 0, or a function of the program that returns the message of the first rule of the
+// field that its value breaks, or 0.
+typedef Str *(*Check)(u64);
+static Check struct_check(Desc *d, i64 i) { return (Check)d->args[1 + 3 * d->n + i]; }
+
+// json.go's broken: a value that does not follow a rule such as str(1..200)
+static _Noreturn void broken(JNode *n, Str *m) { failf("JSON: %s %s", path(n), m); }
 
 static u64 conv(JNode *n, Desc *d) {
     switch (d->kind) {
@@ -397,8 +404,11 @@ static u64 conv(JNode *n, Desc *d) {
         for (i64 i = 0; i < d->n; i++) {
             Str *name = (Str *)d->args[1 + 2 * i];
             JNode *c = field(n, name);
-            if (c) x[i] = conv(c, d->args[2 + 2 * i]);
-            else if (struct_default(d, i)) x[i] = struct_default(d, i)();
+            if (c) {
+                x[i] = conv(c, d->args[2 + 2 * i]);
+                Str *m = struct_check(d, i) ? struct_check(d, i)(x[i]) : 0;
+                if (m) broken(c, m);
+            } else if (struct_default(d, i)) x[i] = struct_default(d, i)();
             else missing(n, name);
         }
         return (u64)x;
@@ -657,3 +667,54 @@ Str *json_write(Desc *d, u64 v, i64 indent) {
     wvalue(&w, d, v);
     return buf_done(&w.b);
 }
+
+// --- the rules of fields (runtime/web.go): a message, or 0 when the value follows the rule ---
+
+static Str *plural(i64 n, Str *what) { return n == 1 ? rt_sprintf("1 %s", what) : rt_sprintf("%d %ss", n, what); }
+
+Str *rule_size(i64 n, i64 lo, i64 hi, Str *what) {
+    if (n >= lo && (hi < 0 || n <= hi)) return 0;
+    if (hi < 0) return rt_sprintf("must have at least %s", plural(lo, what));
+    if (lo == 0) return rt_sprintf("must have at most %s", plural(hi, what));
+    return rt_sprintf("must have %d to %s", lo, plural(hi, what));
+}
+
+static Str *range_msg(bool haslo, Str *lo, bool hashi, Str *hi) {
+    if (!hashi) return rt_sprintf("must be at least %s", lo);
+    if (!haslo) return rt_sprintf("must be at most %s", hi);
+    return rt_sprintf("must be from %s to %s", lo, hi);
+}
+
+Str *rule_range_int(i64 x, i64 haslo, i64 lo, i64 hashi, i64 hi) {
+    if ((!haslo || x >= lo) && (!hashi || x <= hi)) return 0;
+    return range_msg(haslo, showInt(lo), hashi, showInt(hi));
+}
+
+Str *rule_range_float(u64 xw, i64 haslo, u64 low, i64 hashi, u64 hiw) {
+    f64 x = bits_float(xw), lo = bits_float(low), hi = bits_float(hiw);
+    if ((!haslo || x >= lo) && (!hashi || x <= hi)) return 0;
+    return range_msg(haslo, formatFloat(lo, 'g', -1), hashi, formatFloat(hi, 'g', -1)); // %v
+}
+
+Str *rule_big(Big *x, Big *lo, Big *hi) {
+    if ((lo && cmpBig(x, lo) < 0) || (hi && cmpBig(x, hi) > 0)) return S("is out of range");
+    return 0;
+}
+
+Str *rule_one_of(Str *s, List *vs) {
+    for (i64 i = 0; i < vs->len; i++)
+        if (strEq(s, ((Str **)vs->data)[i])) return 0;
+    Buf b = {0};
+    buf_c(&b, "must be one of: ");
+    for (i64 i = 0; i < vs->len; i++) {
+        if (i > 0) buf_c(&b, ", ");
+        buf_str(&b, ((Str **)vs->data)[i]);
+    }
+    return buf_done(&b);
+}
+
+Str *at_index(i64 i, Str *m) { return rt_sprintf("[%d] %s", i, m); }
+
+i64 rt_is_time(Str *s, i64 datetime); // misc.c
+
+Str *rule_time(Str *s, i64 datetime, Str *msg) { return rt_is_time(s, datetime) ? 0 : msg; }

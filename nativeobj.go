@@ -11,7 +11,9 @@ package main
 import (
 	"encoding/binary"
 	"fmt"
+	"math"
 	"sort"
+	"strconv"
 
 	"github.com/zeptolang/zepto/native"
 )
@@ -391,7 +393,7 @@ func (g *ngen) descNamed(t *Type, key string) string {
 	}
 	if t.K == kStruct {
 		fs := t.Struct.Fields
-		b := make([]byte, 16+8*(1+3*len(fs)))
+		b := make([]byte, 16+8*(1+4*len(fs)))
 		binary.LittleEndian.PutUint64(b, descKinds[kStruct])
 		binary.LittleEndian.PutUint64(b[8:], uint64(len(fs)))
 		sym := g.m.AddData(b)
@@ -405,6 +407,9 @@ func (g *ngen) descNamed(t *Type, key string) string {
 			for i, f := range fs {
 				if f.Def != nil {
 					rel(sym, 24+16*len(fs)+8*i, g.defaultFn(t.Struct, f))
+				}
+				if f.TE != nil && g.tg.hasRule(f.TE) && !t.Struct.Table { // and checks the rules of fields
+					rel(sym, 24+24*len(fs)+8*i, g.checkFn(t.Struct, f))
 				}
 			}
 		}
@@ -460,8 +465,159 @@ func (g *ngen) defaultFn(s *StructDecl, f *Param) string {
 	return name
 }
 
-// jsonType refuses parse_json into a type with rules on its fields (`age: int(0..150)`), which
-// json.go checks while it reads.
+// checkFn is a function of one word, the value of a struct field that parse_json has read, that
+// returns the message of the first rule of the field (`age: int(0..150)`) the value breaks, or 0:
+// the checks that gen.rules (web.go) writes into jsonTo_ functions.
+func (g *ngen) checkFn(s *StructDecl, f *Param) string {
+	name := "check." + s.Name + "." + f.Name
+	if g.strs["fn "+name] == "" {
+		g.strs["fn "+name] = name
+		g.later = append(g.later, func() {
+			g.captured = map[*Sym]bool{}
+			x := &Sym{Name: "x", t: tyInt}
+			g.start(name, []*Param{{sym: x, t: tyInt}}, tyInt)
+			ret := func(m native.Reg) {
+				i := native.NewIns(native.OpRet)
+				i.A = m
+				g.emit(i)
+			}
+			g.rules(f.TE, prune(f.t), g.unword(g.vars[x], prune(f.t)), ret)
+			ret(g.konst(0))
+		})
+	}
+	return name
+}
+
+// ruleInt and ruleFloat read a bound of a rule as gen.rules writes it into Go code.
+func ruleInt(s string) int64 {
+	v, err := strconv.ParseInt(s, 0, 64)
+	if err != nil {
+		unsupported("the bound %s of a rule", s)
+	}
+	return v
+}
+
+func ruleFloat(s string) float64 {
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil {
+		unsupported("the bound %s of a rule", s)
+	}
+	return v
+}
+
+// rules is gen.rules: fail gets the message of a broken rule.
+func (g *ngen) rules(te TypeExpr, t *Type, x nval, fail func(m native.Reg)) {
+	t = prune(t)
+	check := func(m native.Reg) { // m is a message or 0
+		bad, ok := g.f.NewBlock(), g.f.NewBlock()
+		g.br(m, bad, ok)
+		g.enter(bad)
+		fail(m)
+		g.jmp(ok)
+		g.enter(ok)
+	}
+	bound := func(s, open string) native.Reg {
+		if s == "" {
+			s = open
+		}
+		return g.konst(ruleInt(s))
+	}
+	switch te := te.(type) {
+	case *NameType:
+		if a := g.tg.alias(te); a != nil {
+			g.rules(a, t, x, fail)
+		}
+	case *RuleType:
+		g.rules(te.Base, t, x, fail)
+		switch {
+		case te.Values != nil:
+			l := g.newList(tyStr, 0)
+			for _, v := range te.Values {
+				g.rt("list_push", nil, l, g.str(v))
+			}
+			check(g.rt("rule_one_of", tyInt, x.r, l))
+		case te.Format != "":
+			msg := map[string]string{"date": "must be a date like 2026-05-01", "datetime": "must be a time like 2026-05-01T12:30"}[te.Format]
+			check(g.rt("rule_time", tyInt, x.r, g.konst(map[bool]int64{true: 1}[te.Format == "datetime"]), g.str(msg)))
+		case t.K == kStr:
+			check(g.rt("rule_size", tyInt, g.rt("rt_runecount", tyInt, x.r), bound(te.Min, "0"), bound(te.Max, "-1"), g.str("character")))
+			if te.Pattern != "" {
+				unsupported("the pattern of a rule (regular expressions)")
+			}
+		case t.K == kInt || t.K == kFloat:
+			lo, hi := []native.Reg{g.konst(0), g.konst(0)}, []native.Reg{g.konst(0), g.konst(0)}
+			for i, s := range []string{te.Min, te.Max} {
+				if s == "" {
+					continue
+				}
+				r := []native.Reg{g.konst(1), g.konst(0)}
+				if t.K == kInt {
+					r[1] = g.konst(ruleInt(s))
+				} else {
+					r[1] = g.konst(int64(math.Float64bits(ruleFloat(s))))
+				}
+				if i == 0 {
+					lo = r
+				} else {
+					hi = r
+				}
+			}
+			fn := map[bool]string{true: "rule_range_int", false: "rule_range_float"}[t.K == kInt]
+			check(g.rt(fn, tyInt, g.word(x), lo[0], lo[1], hi[0], hi[1]))
+		case t.K == kBig:
+			lo, hi := g.konst(0), g.konst(0)
+			if te.Min != "" {
+				lo = g.rt("bigLit", tyBig, g.str(te.Min))
+			}
+			if te.Max != "" {
+				hi = g.rt("bigLit", tyBig, g.str(te.Max))
+			}
+			check(g.rt("rule_big", tyInt, x.r, lo, hi))
+		default: // the number of elements of a list, map or set
+			n := g.load(x.r, 0, tyInt).r
+			if t.K == kList {
+				n = g.listLen(x.r)
+			}
+			check(g.rt("rule_size", tyInt, n, bound(te.Min, "0"), bound(te.Max, "-1"), g.str("element")))
+		}
+	case *GenType:
+		if !g.tg.hasRule(te) {
+			return
+		}
+		switch t.K {
+		case kOpt:
+			some, done := g.f.NewBlock(), g.f.NewBlock()
+			g.br(x.r, some, done)
+			g.enter(some)
+			g.rules(te.Args[0], t.Args[0], g.unbox(x.r, prune(t.Args[0])), fail)
+			g.jmp(done)
+			g.enter(done)
+		case kList:
+			l := g.reg(t)
+			g.mov(l, x.r)
+			i := g.f.NewReg(native.I)
+			g.mov(i, g.konst(0))
+			head, body, after := g.f.NewBlock(), g.f.NewBlock(), g.f.NewBlock()
+			g.jmp(head)
+			g.enter(head)
+			g.brc(native.LT, i, g.listLen(l), 0, body, after)
+			g.enter(body)
+			g.rules(te.Args[0], t.Args[0], g.elemLoad(l, i, prune(t.Args[0])), func(m native.Reg) { fail(g.rt("at_index", tyInt, i, m)) })
+			ins := native.NewIns(native.OpAdd)
+			ins.Dst, ins.A, ins.Imm = i, i, 1
+			g.emit(ins)
+			g.jmp(head)
+			g.enter(after)
+		case kMap:
+			g.mapLoop(x.r, func(m, j native.Reg) {
+				g.rules(te.Args[0], t.Args[0], g.mapKey(m, j, t), fail)
+				g.rules(te.Args[1], t.Args[1], g.mapVal(m, j, t), fail)
+			}, func() {})
+		}
+	}
+}
+
+// jsonType refuses parse_json into a type that json.go reads in a way native/rt/json.c does not.
 func (g *ngen) jsonType(t *Type, seen map[string]bool) {
 	t = prune(t)
 	if seen[t.String()] {
@@ -471,9 +627,6 @@ func (g *ngen) jsonType(t *Type, seen map[string]bool) {
 	switch t.K {
 	case kStruct:
 		for _, f := range t.Struct.Fields {
-			if f.TE != nil && g.tg.hasRule(f.TE) {
-				unsupported("parse_json into %s, whose field `%s` has a rule", t.Struct.Name, f.Name)
-			}
 			g.jsonType(f.t, seen)
 		}
 	case kEnum:

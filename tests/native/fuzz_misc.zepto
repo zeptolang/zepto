@@ -1,0 +1,29 @@
+# Reads cases from stdin, one per line: a kind and its argument in hex (tests/native/fuzz.py misc
+# makes them), and prints what the built-in for dates, CSV, sha256 or quote_url gives, or the error.
+fn unhex(h: str) -> str {
+    return bytes([int(h[i:i + 2], 16) for i in range(0, len(h), 2)])
+}
+
+fn main() {
+    let n = 0
+    let today = "2026-12-20"
+    let first = "0001-01-01"
+    for line in read_lines() {
+        n += 1
+        let f = line.split(" ")
+        let a = unhex(f[1])
+        try {
+            let r = match f[0] {
+                "date" => f"{unix_time(a)} {weekday(a)} {add_days(a, 1)} {add_days(a, -400)} {days_between(a, today)} {days_between(first, a)}"
+                "add" => add_days("2026-12-20T10:00", int(a))
+                "iso" => iso_time(int(a))
+                "csv" => { let rows = csv_rows(a); f"{rows} {to_json(csv_text(rows))}" }
+                "sha" => sha256(a)
+                _ => quote_url(a)
+            }
+            print(n, r)
+        } catch e {
+            print(n, "error:", e)
+        }
+    }
+}

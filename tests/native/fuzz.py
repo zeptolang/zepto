@@ -1,8 +1,9 @@
-"""Random differential test of JSON and files: random input for a Zepto program that runs every
-case it reads (fuzz_json.zepto, fuzz_files.zepto), built through Go and natively; both outputs
+"""Random differential test of JSON, files, and dates, CSV, sha256 and quote_url: random input for a
+Zepto program that runs every case it reads (fuzz_json.zepto, fuzz_files.zepto, fuzz_misc.zepto),
+built through Go and natively; both outputs
 must be the same, line by line. In the dev container from the working copy:
 
-    python3 tests/native/fuzz.py ZEPTO json|files [N [SEED]]
+    python3 tests/native/fuzz.py ZEPTO json|files|misc [N [SEED]]
 
 N cases (default 20000). The reference is the Go build of build/zepto-next if it exists (see
 ref.sh), else of ZEPTO. On a Mac (python3 tests/native/fuzz.py build/zepto json) both programs are
@@ -121,6 +122,34 @@ def file_cases(r, n):
         out.append("%s %s %s" % (op, path.encode().hex() or "-", data.hex() or "-"))
     return out
 
+# --- dates, CSV, sha256, quote_url ---
+
+def date_text(r):
+    k = r.randrange(6)
+    y = r.choice(["%04d" % r.randrange(0, 10000), "0000", "0001", "9999", "+999", "-999", "20 6", "1970"])
+    m = "%02d" % r.randrange(1, 13) if r.random() < 0.7 else r.choice(["%02d" % r.randrange(0, 14), "1", "02", "12"])
+    d = "%02d" % r.randrange(1, 29) if r.random() < 0.6 else r.choice(["%02d" % r.randrange(0, 33), "29", "28", "31", "5"])
+    s = "%s-%s-%s" % (y, m, d)
+    if k >= 2: s += "T%02d:%02d" % (r.randrange(26 if r.random() < 0.2 else 24), r.randrange(62 if r.random() < 0.2 else 60))
+    if k >= 3: s += ":%02d" % r.randrange(62 if r.random() < 0.2 else 60)
+    if k >= 4: s += r.choice(["Z", "ZZ", "", ".5", "x"])
+    if k == 5: s = s[:r.randrange(len(s) + 1)]
+    return s
+
+def misc_cases(r, n):
+    out = []
+    for _ in range(n):
+        k = r.randrange(6)
+        if k == 0: kind, a = "date", date_text(r)
+        elif k == 1: kind, a = "add", str(r.choice([r.randrange(-4000001, 4000002), r.randrange(-3000000, 3000000), r.randrange(-1000, 1000)]))
+        elif k == 2: kind, a = "iso", str(r.choice([r.randrange(-2**63, 2**63), r.randrange(-10**11, 10**12), r.randrange(0, 2**31), -62135596801, 253402300800]))
+        elif k == 3: kind, a = "csv", "".join(r.choice(['a', 'b,', '"', '""', ',', '\n', '\r\n', '\r', '=1+2', '-5', '+x', '@', ' ', '\t', 'é', '\ufeff']) for _ in range(r.randrange(12))).encode().decode("unicode_escape").encode("utf-8", "surrogatepass")
+        elif k == 4: kind, a = "sha", bytes(r.randrange(256) for _ in range(r.choice([0, 1, 55, 56, 63, 64, 65, 119, 120, r.randrange(300)])))
+        else: kind, a = "url", "".join(r.choice(["a", " ", "+", "%", "&", "=", "é", "~", "-", "_", ".", "/", "?", "#", "\x00"]) for _ in range(r.randrange(10))).encode().decode("unicode_escape").encode("utf-8")
+        if isinstance(a, str): a = a.encode()
+        out.append("%s %s" % (kind, a.hex()))
+    return out
+
 # --- running ---
 
 def build(cmd, out, env=()):
@@ -136,14 +165,14 @@ def run(exe, data, cwd):
 
 def main():
     a = sys.argv[1:]
-    if len(a) < 2 or a[1] not in ("json", "files"): sys.exit(__doc__)
+    if len(a) < 2 or a[1] not in ("json", "files", "misc"): sys.exit(__doc__)
     zepto = os.path.abspath(a[0])
     n = int(a[2]) if len(a) > 2 else 20000
     seed = int(a[3]) if len(a) > 3 else 1
     ref = os.path.join(os.path.dirname(zepto), "zepto-next")
     if not os.path.exists(ref): ref = zepto
     r = random.Random(seed)
-    cases = json_cases(r, n) if a[1] == "json" else file_cases(r, n)
+    cases = {"json": json_cases, "files": file_cases, "misc": misc_cases}[a[1]](r, n)
     data = ("\n".join(cases) + "\n").encode()
     prog = os.path.join(here, "fuzz_%s.zepto" % a[1])
     t = tempfile.mkdtemp(dir=os.path.dirname(zepto))

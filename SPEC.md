@@ -50,7 +50,7 @@ fn main() {
 ```
 
 ## Program
-- A file holds `fn`, `struct`, `enum`, `type Name = T` and global `let` declarations, in any order. Execution starts at `fn main()`.
+- A program is one file, or a folder: all `.zepto` files in it and its subfolders are one program. Names are shared, order does not matter, there are no imports. `zepto run .`, `build`, `check` and `fmt` take the folder. Files hold `fn`, `struct`, `enum`, `type Name = T` and global `let` declarations. Execution starts at `fn main()`.
 - A newline ends a statement, except inside `()` and `[]`, after a binary operator or comma, and before a line that starts with `.`, `and`, `or`.
 - Blocks always have braces. Conditions need no parentheses and must be `bool`: write `len(xs) > 0`, `x != none`.
 - There is one standard style, written by `zepto fmt`: four spaces, one statement per line, and `if c { return }` on one line when it is short.

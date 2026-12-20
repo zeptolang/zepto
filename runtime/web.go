@@ -366,7 +366,7 @@ func zeptoTrace() string {
 	for {
 		f, more := frames.Next()
 		if strings.HasSuffix(f.File, ".zepto") && shown < 8 {
-			s += fmt.Sprintf("    at %s:%d\n", f.File[strings.LastIndexByte(f.File, '/')+1:], f.Line)
+			s += fmt.Sprintf("    at %s:%d\n", zeptoFile(f.File), f.Line)
 			shown++
 		}
 		if !more {

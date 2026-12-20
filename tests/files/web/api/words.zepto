@@ -1,0 +1,3 @@
+fn word(note: Note, n: int) -> str {
+    return note.text.split()[n]
+}

@@ -69,7 +69,7 @@ func main() {
 					if i := strings.Index(name, ".func"); i >= 0 {
 						name = name[:i]
 					}
-					fmt.Fprintf(os.Stderr, "    at %s:%d in %s\n", f.File[strings.LastIndexByte(f.File, '/')+1:], f.Line, name)
+					fmt.Fprintf(os.Stderr, "    at %s:%d in %s\n", zeptoFile(f.File), f.Line, name)
 					shown++
 				}
 				if !more {
@@ -83,6 +83,15 @@ func main() {
 	f_main()
 	out.Flush()
 }
+
+// zeptoFile is the name of a Zepto file as the compiler was given it: its path inside the program's
+// folder. Go reports it below the folder in which this file was compiled.
+func zeptoFile(path string) string { return strings.TrimPrefix(path, buildDir) }
+
+var buildDir = func() string {
+	_, here, _, _ := runtime.Caller(0)
+	return here[:strings.LastIndexByte(here, '/')+1]
+}()
 
 // --- the border to Go packages ---
 

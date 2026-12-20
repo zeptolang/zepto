@@ -225,6 +225,8 @@ type Pattern struct {
 
 type Param struct {
 	Unique bool   // table columns only
+	Was    string // table columns only: the name the column had in stored data
+	WasPos Pos
 	call   string // route parameters: the function that computes the value
 	callFn *FnDecl
 	Name   string
@@ -346,7 +348,9 @@ type FnDecl struct {
 }
 
 type StructDecl struct {
-	Table   bool // rows are stored; the first field is the id
+	Table   bool   // rows are stored; the first field is the id
+	Was     string // tables only: the name the table had in stored data
+	WasPos  Pos
 	Pos     Pos
 	Name    string
 	Fields  []*Param
@@ -377,7 +381,12 @@ type TypeDecl struct {
 }
 
 type Program struct {
+	Files      []*Source                // in the order of their numbers in Pos
+	Dir        bool                     // a folder was given, not one file
+	hint       func(name string) string // help for a name that is not declared, or ""
 	Routes     []*RouteDecl
+	Drops      []*DropDecl
+	Migrates   []*MigrateDecl
 	usesTables bool
 	Imports    []*ImportDecl
 	callbacks  bool // Go may call functions of the program

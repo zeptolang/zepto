@@ -94,6 +94,7 @@ func (c *checker) imports() {
 		paths = append(paths, i.Path)
 	}
 	pkgs, bad := loadGo(paths)
+	first := map[string]Pos{}
 	for _, i := range c.prog.Imports {
 		if m := bad[i.Path]; m != "" {
 			c.err(i.Pos, "", "%s", m)
@@ -103,10 +104,12 @@ func (c *checker) imports() {
 		if name == "" {
 			name = pkgs[i.Path].Name()
 		}
-		if c.pkgs[name] != nil {
-			c.err(i.Pos, "give one of them another name: `import go \"...\" as name`", "two packages are called `%s`", name)
+		if p := c.pkgs[name]; p != nil && p.path == i.Path && first[name].File != i.Pos.File {
+			continue // an import holds for the whole program, and every file may state it
+		} else if p != nil {
+			c.d.add2(i.Pos, "the other is imported at", first[name], "give one of them another name: `import go \"...\" as name`", "two packages are called `%s`", name)
 		}
-		c.pkgs[name] = &goPkg{i.Path, pkgs[i.Path]}
+		c.pkgs[name], first[name] = &goPkg{i.Path, pkgs[i.Path]}, i.Pos
 	}
 }
 

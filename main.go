@@ -4,9 +4,11 @@ package main
 import (
 	"embed"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 )
 
@@ -16,13 +18,14 @@ const version = "0.1.0"
 var runtimeFiles embed.FS
 
 const usage = `usage:
-  zepto build FILE.zepto [-o PROGRAM]   compile to a native program
-  zepto run FILE.zepto [ARGS]           compile and run
-  zepto check FILE.zepto                only report errors
-  zepto fmt FILE.zepto ...              rewrite files in the standard style
-  zepto fmt --check FILE.zepto ...      list files that are not in the standard style
-  zepto emit FILE.zepto                 print the generated Go code
+  zepto build PATH [-o PROGRAM]   compile to a native program
+  zepto run PATH [ARGS]           compile and run
+  zepto check PATH                only report errors
+  zepto fmt PATH ...              rewrite files in the standard style
+  zepto fmt --check PATH ...      list files that are not in the standard style
+  zepto emit PATH                 print the generated Go code
   zepto version
+PATH is a file FILE.zepto, or a folder: all .zepto files in it and its subfolders are one program.
 `
 
 func main() {
@@ -55,11 +58,12 @@ func main() {
 			file = args[i]
 		}
 	}
-	src, err := os.ReadFile(file)
-	if err != nil {
-		fatal(err)
+	files, dir := load(file)
+	var hint func(string) string
+	if !dir {
+		hint = elsewhere(cmd, file)
 	}
-	code, errors := compile(string(src), filepath.Base(file))
+	code, errors := compile(files, dir, hint)
 	if errors != "" {
 		fmt.Fprint(os.Stderr, errors)
 		os.Exit(1)
@@ -69,7 +73,10 @@ func main() {
 	case "emit":
 		fmt.Print(code)
 	case "build":
-		if out == "" {
+		if out == "" && dir { // shop/shop
+			abs, _ := filepath.Abs(file)
+			out = filepath.Join(file, filepath.Base(abs))
+		} else if out == "" {
 			out = strings.TrimSuffix(file, filepath.Ext(file))
 		}
 		build(code, out)
@@ -100,13 +107,161 @@ func fatal(err error) {
 	os.Exit(2)
 }
 
-// compile translates a program to Go, or returns the rendered errors.
-func compile(src, file string) (code, errors string) {
+// load reads the program at path: one file, or every .zepto file of a folder.
+func load(path string) (files []*Source, dir bool) {
+	info, err := os.Stat(path)
+	if err != nil {
+		fatal(err)
+	}
+	names := []string{filepath.Base(path)}
+	if dir = info.IsDir(); dir {
+		if names, err = zeptoFiles(path, 0); err != nil {
+			fatal(err)
+		}
+		if len(names) == 0 {
+			fatal(fmt.Errorf("there are no .zepto files in %s", path))
+		}
+	}
+	for _, n := range names {
+		p := path
+		if dir {
+			p = filepath.Join(path, filepath.FromSlash(n))
+		}
+		src, err := os.ReadFile(p)
+		if err != nil {
+			fatal(err)
+		}
+		if strings.ContainsAny(n, "\n\r") { // the name is written into the generated code
+			fatal(fmt.Errorf("the file name %q has a line break in it", n))
+		}
+		files = append(files, &Source{Name: n, Text: string(src)})
+	}
+	return files, dir
+}
+
+// zeptoFiles lists the .zepto files in a folder and its subfolders by their path inside it, sorted.
+// Names that start with "." or "_" are skipped, and links are not followed. A limit above 0 ends
+// the search after so many files and folders were looked at.
+func zeptoFiles(dir string, limit int) (names []string, err error) {
+	root, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return nil, err
+	}
+	seen := 0
+	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || p == root {
+			return err
+		}
+		if seen++; seen == limit {
+			return fs.SkipAll
+		}
+		if n := d.Name(); n[0] == '.' || n[0] == '_' {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.Type().IsRegular() && strings.HasSuffix(d.Name(), ".zepto") {
+			rel, err := filepath.Rel(root, p)
+			if err != nil {
+				return err
+			}
+			names = append(names, filepath.ToSlash(rel))
+		}
+		return nil
+	})
+	sort.Strings(names)
+	return names, err
+}
+
+// elsewhere answers, for a name that a single file does not declare, whether another file of its
+// folder declares it: then the folder is the program. The other files are only read when asked.
+// A folder with more than one `fn main` holds separate programs, and gives no answers.
+func elsewhere(cmd, path string) func(name string) string {
+	var where map[string]string
+	return func(name string) string {
+		dir := filepath.Dir(path)
+		if where == nil {
+			where = map[string]string{}
+			mains := 0
+			names, _ := zeptoFiles(dir, 5000) // the folder may be anything, even the home folder
+			for _, n := range names {
+				src, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(n)))
+				prog, _ := parse(string(src))
+				if err != nil || prog == nil {
+					continue
+				}
+				for _, d := range prog.names() {
+					if d == "main" {
+						mains++
+					}
+					if where[d] == "" && n != filepath.Base(path) {
+						where[d] = n
+					}
+				}
+			}
+			if mains > 1 {
+				clear(where)
+			}
+		}
+		if where[name] == "" {
+			return ""
+		}
+		return fmt.Sprintf("`%s` is declared in %s; build the folder: zepto %s %s", name, where[name], cmd, dir)
+	}
+}
+
+// names lists what the top level of a program declares.
+func (p *Program) names() (names []string) {
+	for _, f := range p.Fns {
+		names = append(names, f.Name)
+	}
+	for _, s := range p.Structs {
+		names = append(names, s.Name)
+	}
+	for _, e := range p.Enums {
+		names = append(names, e.Name)
+	}
+	for _, t := range p.Types {
+		names = append(names, t.Name)
+	}
+	var pat func(q *LetPat)
+	pat = func(q *LetPat) {
+		if q.Subs == nil {
+			names = append(names, q.Name)
+		}
+		for _, s := range q.Subs {
+			pat(s)
+		}
+	}
+	for _, l := range p.Lets {
+		pat(l.Pat)
+	}
+	for _, e := range p.Enums {
+		for _, v := range e.Variants {
+			names = append(names, v.Name)
+		}
+	}
+	return names
+}
+
+// compile translates a program to Go, or returns the rendered errors. hint, if not nil, is asked
+// about names that are not declared.
+func compile(files []*Source, dir bool, hint func(name string) string) (code, errors string) {
 	d := &Diags{}
-	prog, perr := parse(src)
-	if perr != nil {
-		d.list = append(d.list, *perr)
-		return "", d.Render(file, src)
+	prog := &Program{Files: files, Dir: dir, hint: hint}
+	src := ""
+	for i, f := range files {
+		one, perr := parseFile(f.Text, i)
+		if perr != nil {
+			d.list = append(d.list, *perr)
+			continue
+		}
+		prog.add(one)
+		src += f.Text + "\n"
+	}
+	if len(d.list) > 0 {
+		return "", d.Render(files)
 	}
 	prelude(prog, src)
 	if len(prog.Routes) > 0 || strings.Contains(src, "Response") || strings.Contains(src, "Request") {
@@ -117,10 +272,10 @@ func compile(src, file string) (code, errors string) {
 	}
 	check(prog, d)
 	if len(d.list) > 0 {
-		return "", d.Render(file, src)
+		return "", d.Render(files)
 	}
 	optimize(prog)
-	return generate(prog, file), ""
+	return generate(prog), ""
 }
 
 // build compiles generated code with the Go toolchain.
@@ -137,6 +292,10 @@ func build(code, out string) {
 	abs, err := filepath.Abs(out)
 	if err != nil {
 		fatal(err)
+	}
+	if info, err := os.Stat(abs); err == nil && info.IsDir() {
+		fmt.Fprintf(os.Stderr, "zepto: cannot write the program to %s: it is a folder\n    help: choose another name with -o\n", out)
+		os.Exit(2)
 	}
 	files := map[string]string{"go.mod": "module prog\n\ngo 1.24\n", "prog.go": code}
 	names, _ := runtimeFiles.ReadDir("runtime")

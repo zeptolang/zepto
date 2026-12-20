@@ -79,10 +79,10 @@ func (c *checker) call(e *Call, want *Type) *Type {
 			"trunc": "use `int(x)`", "copy": "use `x.copy()`", "open": "use `read_all()` for input", "string": "use `str(x)`", "tuple": "write `(a, b)`", "iter": "use a `for` loop",
 			"mod": "use `%`", "frozenset": "use a tuple, or a string key",
 		}[f.Name]
-		if help == "" {
-			if s := c.similar(f.Name); s != "" {
-				help = "did you mean `" + s + "`?"
-			}
+		if h := c.elsewhere(f.Name); h != "" {
+			help = h
+		} else if s := c.similar(f.Name); help == "" && s != "" {
+			help = "did you mean `" + s + "`?"
 		}
 		return c.err(f.pos, help, "there is no function `%s`", f.Name)
 	case *Field:

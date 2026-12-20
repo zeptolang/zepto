@@ -1,0 +1,17 @@
+fn report(orders: [Order]) {
+    for o in orders {
+        print(" ", describe(o))
+    }
+}
+
+# The ways a program stops; each must name this file and its line.
+fn stop(how: str, o: Order) {
+    if how == "index" { print(o.lines[len(o.lines)].what) }
+    if how == "none" { print(cheapest([])!.what) }
+    if how == "fail" { part_price(Line("air", 0, 1)) }
+    print("not stopped")
+}
+
+fn cheapest(lines: [Line]) -> Line? {
+    return if len(lines) > 0 { min(lines, key=l => l.price) } else { none }
+}

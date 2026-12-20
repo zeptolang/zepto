@@ -1,0 +1,11 @@
+route GET "/health" () -> str {
+    return "ok"
+}
+
+route POST "/notes" (text: str = body) -> 201 Note {
+    return Note.add(text=text)
+}
+
+route GET "/notes/{id}/word/{n}" (id: int, n: int) -> str {
+    return word(Note.get(id) ?? fail(404, "no such note"), n)
+}

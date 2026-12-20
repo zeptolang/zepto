@@ -1,0 +1,10 @@
+# A function value that is handed to a built-in function runs while the first value is computed.
+let ranked = sorted(["bb", "a"], key=s => rank(s))
+
+fn rank(s: str) -> int {
+    return len(ranked) + len(s)
+}
+
+fn main() {
+    print(ranked)
+}

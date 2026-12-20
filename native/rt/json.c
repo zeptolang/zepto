@@ -2,6 +2,7 @@
 // conversion into the type that is asked for, by its type description, and the same writer.
 // Where json.go generates a function per type (json.go of the compiler), this walks the description.
 #include "desc.h"
+#include "json.h"
 #include "rt.h"
 #include "strings.h"
 
@@ -16,23 +17,6 @@ Str *showInt(i64 v);
 i64 strEq(Str *a, Str *b);
 
 // --- the tree ---
-
-typedef struct JNode {
-    i64 kind; // n b i f " [ {
-    Str *text;
-    i64 n, cap;
-    struct JNode **list;
-    Str **keys;
-    struct JNode *parent;
-    Str *at;
-    bool request; // the root of the body of a request: ints up to 2^53
-    bool form;    // a text field of an HTML form: its type is the one asked for
-} JNode;
-
-typedef struct {
-    const u8 *s;
-    i64 n, i, depth;
-} Parser;
 
 static _Noreturn void pfail(Parser *p, const char *what, Str *more) {
     i64 line = 1, last = -1;
@@ -579,7 +563,10 @@ typedef struct {
     Buf b;
     i64 indent, level;
     bool empty;
+    bool stored; // for the data file, which keeps text only
 } Writer;
+
+_Noreturn void failStatus(i64 status, Str *msg);
 
 static void line(Writer *w) {
     if (w->indent <= 0) return;
@@ -642,6 +629,7 @@ static void wstr(Writer *w, Str *s) {
         }
         i64 k = rune_width(s->p + i, s->len - i);
         if (k == 1) { // not UTF-8: Go 1.27 writes U+FFFD in its place
+            if (w->stored) failStatus(400, S("a table keeps only text, and this str is not UTF-8: save bytes with `write_file`"));
             buf_add(b, s->p + start, i - start);
             buf_c(b, "\xEF\xBF\xBD");
             start = ++i;
@@ -765,9 +753,38 @@ static void wvalue(Writer *w, Desc *d, u64 v) {
 
 // to_json(v, indent) for a value of the type d describes.
 Str *json_write(Desc *d, u64 v, i64 indent) {
-    Writer w = {{0}, indent, 0, false};
+    Writer w = {{0}, indent, 0, false, false};
     wvalue(&w, d, v);
     return buf_done(&w.b);
+}
+
+// --- for the data file (json.h) ---
+
+u8 json_peek(Parser *p) { return peek(p); }
+void json_space(Parser *p) { space(p); }
+_Noreturn void json_fail(Parser *p, const char *what) { pfail(p, what, 0); }
+JNode *json_value(Parser *p, Str *at) { return pvalue(p, 0, at); }
+
+i64 json_int(JNode *n) {
+    static const Desc d = {K_INT, 0};
+    return (i64)conv(n, (Desc *)&d);
+}
+
+Str *json_str(JNode *n) {
+    want(n, '"', "a string");
+    return n->text;
+}
+
+void json_add(Buf *b, Desc *d, u64 v, bool stored) {
+    Writer w = {*b, 0, 0, false, stored};
+    wvalue(&w, d, v);
+    *b = w.b;
+}
+
+void json_add_str(Buf *b, Str *s) {
+    Writer w = {*b, 0, 0, false, false};
+    wstr(&w, s);
+    *b = w.b;
 }
 
 // --- the rules of fields (runtime/web.go): a message, or 0 when the value follows the rule ---

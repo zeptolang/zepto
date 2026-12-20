@@ -179,8 +179,13 @@ Str *rt_route_trace;
 u64 *rt_trace_stop;
 i64 rt_fail_status, rt_caught_status, rt_fail_has, rt_caught_has;
 
+// While data_open reads stored rows, a failure that would leave it is first shown to this function (journal.c).
+void (*rt_fail_hook)(Str *msg);
+TryFrame *rt_fail_hook_frame; // the innermost frame when data_open was called
+
 _Noreturn void fail(Str *msg) {
     TryFrame *f = rt_try_top;
+    if (rt_fail_hook && f == rt_fail_hook_frame && !rt_fail_has) rt_fail_hook(msg);
     rt_caught_status = rt_fail_status, rt_caught_has = rt_fail_has, rt_fail_status = rt_fail_has = 0;
     if (f) {
         if (f == rt_route_frame) rt_route_trace = trace(false, rt_trace_stop);

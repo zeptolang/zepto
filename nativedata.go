@@ -198,6 +198,8 @@ func (g *ngen) unbox(r native.Reg, inner *Type) nval {
 func (g *ngen) convData(e *Conv, x nval) nval {
 	t := prune(e.t)
 	switch e.Kind {
+	case "text": // Html as the body of a Response: the same string
+		return nval{x.r, t}
 	case "opt":
 		if x.r == native.NoReg || ptrLike(x.t) {
 			return nval{x.r, t}
@@ -396,7 +398,7 @@ func (g *ngen) exprData(e Expr) nval {
 // fstr translates an f-string: the values first, then their texts in order, then one joined string.
 func (g *ngen) fstr(e *FStr) nval {
 	if e.Html {
-		unsupported("html strings")
+		return g.htmlStr(e)
 	}
 	var xs []Expr
 	for _, q := range e.Parts {
@@ -449,11 +451,16 @@ func (g *ngen) fstr(e *FStr) nval {
 		}
 		parts = append(parts, g.rt(fn, tyStr, v.r, g.str(f.fill), g.konst(flags), w, p))
 	}
+	return nval{g.concat(parts), tyStr}
+}
+
+// concat joins strings into one.
+func (g *ngen) concat(parts []native.Reg) native.Reg {
 	switch len(parts) {
 	case 0:
-		return nval{g.str(""), tyStr}
+		return g.str("")
 	case 1:
-		return nval{parts[0], tyStr}
+		return parts[0]
 	}
 	at := int64(g.f.FrameWords)
 	g.f.FrameWords += len(parts)
@@ -463,7 +470,7 @@ func (g *ngen) fstr(e *FStr) nval {
 	for k, p := range parts {
 		g.store(i.Dst, int64(8*k), p)
 	}
-	return nval{g.rt("strConcatN", tyStr, i.Dst, g.konst(int64(len(parts)))), tyStr}
+	return g.rt("strConcatN", tyStr, i.Dst, g.konst(int64(len(parts))))
 }
 
 // loopData is a loop over a list or the characters of a string.

@@ -1139,10 +1139,10 @@ struct NG {
     }
 
     fn unbox(self, r: int, inner: Type) -> NVal {
-        if ptr_like(inner) {
-            let t = self.reg(inner)
-            self.mov(t, r)
-            return NVal(t, inner)
+        if ptr_like(inner) {  # a register of its own, marked: this one is never 0, the optional's may be
+            let i = Ins("mov", self.reg(inner), r, hdr=true)
+            self.emit(i)
+            return NVal(i.dst, inner)
         }
         return self.load(r, 0, inner)
     }

@@ -76,6 +76,9 @@ func (c *checker) call(e *Call, want *Type) *Type {
 					}
 					if x != nil && c.check(*x, nil).K == kHtml {
 						*x = &Conv{node: node{(*x).P(), tyStr}, X: *x, Kind: "text"}
+						if len(e.Args) < 3 && e.named("type") == nil { // and its type is that of a page
+							e.Named = append(e.Named, &NamedArg{Name: "type", X: &StrLit{node{(*x).P(), tyStr}, "text/html; charset=utf-8"}})
+						}
 					}
 				}
 				if c.bindArgs(e, s.Fields, "`"+s.Name+"`", nil) {

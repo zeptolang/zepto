@@ -1,0 +1,45 @@
+# Answers and bodies: a Response with an Html body is a page, and a request without a body is an empty
+# object for a body whose fields all have defaults.
+struct Filter { q: str = "", limit: int = 20, tags: [str] = [] }
+
+struct Change { title: str, done: bool = false }
+
+route GET "/page" () -> Response {
+    return Response(html"<p>{"a < b"}</p>", status=404)
+}
+
+route GET "/page-typed" () -> Response {
+    return Response(html"<p>x</p>", type="text/plain")
+}
+
+route GET "/text" () -> Response {
+    return Response("plain")
+}
+
+route POST "/search" (body: Filter) -> str {
+    return f"{body.q}|{body.limit}|{len(body.tags)}"
+}
+
+route PATCH "/change" (body: partial Change) -> bool {
+    return body.has("title")
+}
+
+route POST "/note" (note: str? = body) -> str {
+    return note ?? "none"
+}
+
+route POST "/needs" (body: Change) -> str {
+    return body.title
+}
+
+test "an Html body is a page" {
+    let r = call("GET", "/page")
+    assert r.status == 404 and r.type == "text/html; charset=utf-8", r.type
+    assert r.body == "<p>a &lt; b</p>"
+    assert call("GET", "/page-typed").type == "text/plain"
+    assert call("GET", "/text").type == "text/plain; charset=utf-8"
+}
+
+fn main() {
+    serve(port=8000, data="data")
+}

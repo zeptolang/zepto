@@ -1,0 +1,253 @@
+// Files, as runtime/files.go: the same results and the same messages ("notes.txt: no such file or
+// directory"), which Go builds from the path and the text of the errno (errno.h). Each function
+// takes the steps of Go's os package in the same order, so that the error it reports is the same.
+#include "desc.h"
+#include "errno.h"
+#include "rt.h"
+#include "strings.h"
+#include "sys.h"
+
+enum { E_INTR = 4, E_INVAL = 22, E_NOTDIR = 20 }; // the same numbers on both systems
+
+// open flags and stat layout differ between the systems
+enum { L_WRONLY = 1, L_CREAT = 0x40, L_TRUNC = 0x200, L_APPEND = 0x400, L_CLOEXEC = 0x80000 };
+enum { D_WRONLY = 1, D_CREAT = 0x200, D_TRUNC = 0x400, D_APPEND = 0x8, D_CLOEXEC = 0x1000000 };
+enum { S_IFMT_ = 0xF000, S_IFDIR_ = 0x4000 };
+
+// The text of an errno as Go's syscall.Errno.Error gives it.
+static Str *errno_text(i64 e) {
+    const char *t = "";
+    if (rt_os == 0 && e > 0 && e < (i64)(sizeof errno_linux / sizeof errno_linux[0])) t = errno_linux[e];
+    if (rt_os != 0 && e > 0 && e < (i64)(sizeof errno_darwin / sizeof errno_darwin[0])) t = errno_darwin[e];
+    if (!*t) return rt_sprintf("errno %d", e);
+    return str_c(t);
+}
+
+// files.go's check of a *fs.PathError: "path: text".
+static _Noreturn void path_fail(Str *path, i64 e) { failf("%s: %s", path, errno_text(e)); }
+
+// A copy of the path with a NUL at the end, or 0 if the path holds a NUL (Go: EINVAL).
+static const char *cpath(Str *p) {
+    for (i64 i = 0; i < p->len; i++)
+        if (p->p[i] == 0) return 0;
+    char *c = rt_alloc(p->len + 1, ATOMIC);
+    memcpy(c, p->p, p->len);
+    return c;
+}
+
+static i64 sys_open(const char *p, i64 flags, i64 mode) {
+    i64 r;
+    do {
+        if (rt_os == 0) r = sys_call(56, 0, -100, (i64)p, flags, mode, 0, 0);
+        else r = sys_call(0, 5, (i64)p, flags, mode, 0, 0, 0);
+    } while (r == -E_INTR);
+    return r;
+}
+
+static void sys_close(i64 fd) { sys_call(57, 6, fd, 0, 0, 0, 0, 0); }
+
+// stat (follow) or lstat: 0 and the file type bits in *mode, or a negative errno.
+static i64 sys_stat(const char *p, bool follow, u32 *mode) {
+    u64 buf[32]; // struct stat is 128 bytes on Linux arm64, 144 on macOS (stat64)
+    i64 r;
+    do {
+        if (rt_os == 0) r = sys_call(79, 0, -100, (i64)p, (i64)buf, follow ? 0 : 0x100, 0, 0); // newfstatat, AT_SYMLINK_NOFOLLOW
+        else r = sys_call(0, follow ? 338 : 340, (i64)p, (i64)buf, 0, 0, 0, 0);       // stat64, lstat64
+    } while (r == -E_INTR);
+    if (r < 0) return r;
+    u8 *b = (u8 *)buf;
+    *mode = rt_os == 0 ? *(u32 *)(b + 16) : *(u16 *)(b + 4);
+    return 0;
+}
+
+static i64 retry(i64 linux_n, i64 darwin_n, i64 a, i64 b, i64 c, i64 d) {
+    i64 r;
+    do r = sys_call(linux_n, darwin_n, a, b, c, d, 0, 0);
+    while (r == -E_INTR);
+    return r;
+}
+
+static i64 sys_mkdir(const char *p, i64 mode) { return rt_os == 0 ? retry(34, 0, -100, (i64)p, mode, 0) : retry(0, 136, (i64)p, mode, 0, 0); }
+static i64 sys_unlink(const char *p) { return rt_os == 0 ? retry(35, 0, -100, (i64)p, 0, 0) : retry(0, 10, (i64)p, 0, 0, 0); }
+static i64 sys_rmdir(const char *p) { return rt_os == 0 ? retry(35, 0, -100, (i64)p, 0x200, 0) : retry(0, 137, (i64)p, 0, 0, 0); }
+static i64 sys_chmod(const char *p, i64 mode) { return rt_os == 0 ? retry(53, 0, -100, (i64)p, mode, 0) : retry(0, 15, (i64)p, mode, 0, 0); }
+
+static i64 oflags(i64 l, i64 d) { return rt_os == 0 ? l : d; }
+
+// --- reading and writing ---
+
+Str *read_file(Str *path) {
+    const char *p = cpath(path);
+    if (!p) path_fail(path, E_INVAL);
+    i64 fd = sys_open(p, oflags(L_CLOEXEC, D_CLOEXEC), 0);
+    if (fd < 0) path_fail(path, -fd);
+    i64 cap = 512, n = 0;
+    u8 *b = rt_alloc(cap, ATOMIC);
+    for (;;) {
+        if (n == cap) {
+            u8 *nb = rt_alloc(cap * 2, ATOMIC);
+            memcpy(nb, b, n);
+            b = nb, cap *= 2;
+        }
+        i64 r = sys_read(fd, b + n, cap - n);
+        if (r == -E_INTR) continue;
+        if (r < 0) {
+            sys_close(fd);
+            path_fail(path, -r);
+        }
+        if (r == 0) break;
+        n += r;
+    }
+    sys_close(fd);
+    return str_new(b, n);
+}
+
+static void write_to(Str *path, Str *text, i64 flags) {
+    const char *p = cpath(path);
+    if (!p) path_fail(path, E_INVAL);
+    i64 fd = sys_open(p, flags, 0644);
+    if (fd < 0) path_fail(path, -fd);
+    const u8 *q = text->p;
+    i64 n = text->len;
+    while (n > 0) {
+        i64 w = sys_write(fd, q, n);
+        if (w == -E_INTR) continue;
+        if (w < 0) {
+            sys_close(fd);
+            path_fail(path, -w);
+        }
+        q += w, n -= w;
+    }
+    sys_close(fd);
+}
+
+void write_file(Str *path, Str *text) {
+    write_to(path, text, oflags(L_WRONLY | L_CREAT | L_TRUNC | L_CLOEXEC, D_WRONLY | D_CREAT | D_TRUNC | D_CLOEXEC));
+}
+
+void append_file(Str *path, Str *text) {
+    write_to(path, text, oflags(L_WRONLY | L_CREAT | L_APPEND | L_CLOEXEC, D_WRONLY | D_CREAT | D_APPEND | D_CLOEXEC));
+}
+
+// --- asking ---
+
+i64 file_exists(Str *path) {
+    const char *p = cpath(path);
+    u32 mode;
+    return p && sys_stat(p, true, &mode) == 0;
+}
+
+i64 is_dir(Str *path) {
+    const char *p = cpath(path);
+    u32 mode;
+    return p && sys_stat(p, true, &mode) == 0 && (mode & S_IFMT_) == S_IFDIR_;
+}
+
+// os.ReadDir: the names without . and .., sorted by their bytes.
+void sortList(List *l, Desc *d, i64 rev);
+
+List *list_dir(Str *path) {
+    const char *p = cpath(path);
+    if (!p) path_fail(path, E_INVAL);
+    i64 fd = sys_open(p, oflags(L_CLOEXEC, D_CLOEXEC), 0);
+    if (fd < 0) path_fail(path, -fd);
+    if (rt_os != 0) { // Go reads a folder on macOS through fdopendir, which refuses a file first
+        u64 st[32];
+        if (sys_call(0, 339, fd, (i64)st, 0, 0, 0, 0) == 0 && (*(u16 *)((u8 *)st + 4) & S_IFMT_) != S_IFDIR_) {
+            sys_close(fd);
+            path_fail(path, E_NOTDIR);
+        }
+    }
+    List *l = list_new(0, 8, SCAN);
+    i64 cap = 8192;
+    u8 *buf = rt_alloc(cap, ATOMIC);
+    for (;;) {
+        i64 r;
+        i64 base = 0;
+        if (rt_os == 0) r = sys_call(61, 0, fd, (i64)buf, cap, 0, 0, 0); // getdents64
+        else r = sys_call(0, 344, fd, (i64)buf, cap, (i64)&base, 0, 0); // getdirentries64
+        if (r == -E_INTR) continue;
+        if (r < 0) {
+            sys_close(fd);
+            path_fail(path, -r);
+        }
+        if (r == 0) break;
+        for (i64 at = 0; at < r;) {
+            u8 *e = buf + at;
+            const char *name;
+            i64 len, reclen;
+            if (rt_os == 0) { // struct linux_dirent64: ino 8, off 8, reclen 2, type 1, name
+                reclen = *(u16 *)(e + 16);
+                name = (const char *)e + 19;
+                len = 0;
+                while (len < reclen - 19 && name[len]) len++;
+            } else { // struct direntry: ino 8, seekoff 8, reclen 2, namlen 2, type 1, name
+                reclen = *(u16 *)(e + 16);
+                len = *(u16 *)(e + 18);
+                name = (const char *)e + 21;
+            }
+            if (reclen <= 0) break;
+            at += reclen;
+            if ((len == 1 && name[0] == '.') || (len == 2 && name[0] == '.' && name[1] == '.')) continue;
+            list_push(l, (u64)str_new((const u8 *)name, len));
+        }
+    }
+    sys_close(fd);
+    static const Desc str_desc = {K_STR, 0};
+    sortList(l, (Desc *)&str_desc, 0);
+    return l;
+}
+
+// --- changing ---
+
+// os.MkdirAll, step by step.
+static i64 mkdir_all(Str *path, Str **bad) {
+    const char *p = cpath(path);
+    u32 mode;
+    if (p && sys_stat(p, true, &mode) == 0) {
+        if ((mode & S_IFMT_) == S_IFDIR_) return 0;
+        *bad = path;
+        return E_NOTDIR;
+    }
+    i64 i = path->len - 1;
+    while (i >= 0 && path->p[i] == '/') i--;
+    while (i >= 0 && path->p[i] != '/') i--;
+    if (i < 0) i = 0;
+    if (i > 0) {
+        Str *parent = str_new(path->p, i);
+        i64 e = mkdir_all(parent, bad);
+        if (e) return e;
+    }
+    i64 r = p ? sys_mkdir(p, 0755) : -E_INVAL;
+    if (r < 0) {
+        if (p && sys_stat(p, false, &mode) == 0 && (mode & S_IFMT_) == S_IFDIR_) return 0;
+        *bad = path;
+        return -r;
+    }
+    return 0;
+}
+
+void make_dir(Str *path) {
+    Str *bad = path;
+    i64 e = mkdir_all(path, &bad);
+    if (e) path_fail(bad, e);
+}
+
+// os.Remove: unlink, else rmdir, and the error of rmdir unless it is ENOTDIR.
+void remove_file(Str *path) {
+    const char *p = cpath(path);
+    if (!p) path_fail(path, E_INVAL);
+    i64 e = sys_unlink(p);
+    if (e == 0) return;
+    i64 e1 = sys_rmdir(p);
+    if (e1 == 0) return;
+    if (-e1 != E_NOTDIR) e = e1;
+    path_fail(path, -e);
+}
+
+void make_executable(Str *path) {
+    const char *p = cpath(path);
+    if (!p) path_fail(path, E_INVAL);
+    i64 r = sys_chmod(p, 0755);
+    if (r < 0) path_fail(path, -r);
+}

@@ -119,8 +119,9 @@ fn main() {
 - For data of unknown shape there is `enum Json { JNull, JBool(value: bool), JInt(value: int), JFloat(value: float), JStr(value: str), JList(items: [Json]), JMap(items: {str: Json}) }`.
 
 ## Web services
-A service is a set of tables and routes. Here is a complete one: polls in which users vote.
+A service is a set of tables and routes, split by topic into short files in one folder. Here is a complete one: polls in which users vote.
 
+`main.zepto`:
 ```
 table User { username: str unique, password: str }
 table Session { hash: str unique, user_id: int }
@@ -135,32 +136,23 @@ table Poll {
 
 table Vote { poll_id: int, user_id: int, option: int }
 
+route GET "/health" () -> str {
+    return "ok"
+}
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1])
+}
+```
+
+`accounts.zepto`:
+```
 struct Login { username: str(3..20, "[a-z0-9]+"), password: str(8..100) }
-struct NewPoll { question: str(1..200), options: [str(1..80)](2..10) }
-struct PollOut { id: int, question: str, options: [str], open: bool, votes: [int] }
 
 fn auth(req: Request) -> User {
     let s = Session.find(hash=sha256(req.bearer()))
     if s == none { fail(401, "log in first") }
     return User.get(s.user_id)!
-}
-
-fn own_poll(me: User, id: int) -> Poll {
-    let p = Poll.get(id) ?? fail(404, "no such poll")
-    if p.owner_id != me.id { fail(403, "this is not your poll") }
-    return p
-}
-
-fn show(p: Poll) -> PollOut {
-    let votes = [0] * len(p.options)
-    for v in Vote.all(poll_id=p.id) {
-        votes[v.option] += 1
-    }
-    return PollOut(p.id, p.question, p.options, p.open, votes)
-}
-
-route GET "/health" () -> str {
-    return "ok"
 }
 
 route POST "/register" (body: Login) -> 201 {str: int} {
@@ -177,6 +169,30 @@ route POST "/login" (body: Login) -> {str: str} {
     Session.add(hash=sha256(token), user_id=u.id)
     return {"token": token}
 }
+```
+
+`polls.zepto`:
+```
+struct NewPoll { question: str(1..200), options: [str(1..80)](2..10) }
+struct PollOut { id: int, question: str, options: [str], open: bool, votes: [int] }
+
+fn find_poll(id: int) -> Poll {
+    return Poll.get(id) ?? fail(404, "no such poll")
+}
+
+fn own_poll(me: User, id: int) -> Poll {
+    let p = find_poll(id)
+    if p.owner_id != me.id { fail(403, "this is not your poll") }
+    return p
+}
+
+fn show(p: Poll) -> PollOut {
+    let votes = [0] * len(p.options)
+    for v in Vote.all(poll_id=p.id) {
+        votes[v.option] += 1
+    }
+    return PollOut(p.id, p.question, p.options, p.open, votes)
+}
 
 route POST "/polls" (me: User = auth, body: NewPoll) -> 201 PollOut {
     return show(Poll.add(owner_id=me.id, question=body.question, options=body.options, created_at=now_ms()))
@@ -188,55 +204,52 @@ route GET "/polls" (q: str = "", sort: str("new" | "question") = "new", limit: i
     return [show(p) for p in found[:limit]]
 }
 
-route POST "/polls/{id}/votes" (me: User = auth, id: int, option: int = body) {
-    let p = Poll.get(id) ?? fail(404, "no such poll")
-    if not p.open or Vote.find(poll_id=id, user_id=me.id) != none {
-        fail(409, "you can't vote here any more")
-    }
-    if not 0 <= option < len(p.options) { fail(400, "no such option") }
-    Vote.add(poll_id=id, user_id=me.id, option=option)
+route PATCH "/polls/{id}" (me: User = auth, poll: Poll = own_poll, open: bool = body) {
+    poll.open = open
 }
 
-route DELETE "/polls/{id}" (me: User = auth, id: int) {
-    let p = own_poll(me, id)
-    for v in Vote.all(poll_id=id) {
+route DELETE "/polls/{id}" (me: User = auth, poll: Poll = own_poll) {
+    for v in Vote.all(poll_id=poll.id) {
         v.delete()
     }
-    p.delete()
+    poll.delete()
 }
 
-route GET "/polls/{id}/page" (id: int) -> Html {
-    let p = Poll.get(id) ?? fail(404, "no such poll")
-    let rows = [html"<li>{o}: {n}</li>" for o, n in zip(p.options, show(p).votes)]
-    return html"<!doctype html><title>{p.question}</title><h1>{p.question}</h1><ul>{rows}</ul>"
+route POST "/polls/{id}/votes" (me: User = auth, poll: Poll = find_poll, option: int = body) {
+    if not 0 <= option < len(poll.options) { fail(400, "no such option") }
+    if not poll.open or Vote.find(poll_id=poll.id, user_id=me.id) != none {
+        fail(409, "you can't vote here any more")
+    }
+    Vote.add(poll_id=poll.id, user_id=me.id, option=option)
 }
 
-fn main() {
-    serve(port=int(args()[0]), data=args()[1])
+route GET "/polls/{id}/page" (poll: Poll = find_poll) -> Html {
+    let rows = [html"<li>{o}: {n}</li>" for o, n in zip(poll.options, show(poll).votes)]
+    return html"<!doctype html><title>{poll.question}</title><h1>{poll.question}</h1><ul>{rows}</ul>"
 }
 ```
 
-**Field rules.** In a struct that is read from a request, `str(1..200)` limits the length in characters, `str(3..20, "[a-z0-9]+")` also demands that the whole text matches a regular expression, `str("a" | "b")` lists the allowed values, `str(date)` and `str(datetime)` accept only real dates (`2026-05-01`) and times (`2026-05-01T12:30`, optionally with `:SS` and `Z`), `int(0..100)` and `float(0.0..1.0)` limit the value, and `[T](1..50)` the number of elements. One side may be left out: `str(..500)`, `int(1..)`. Rules can also be given for route parameters. An optional filter with fixed values is `status: str("open" | "closed")?`: other values are refused, and without it `status` is `none`. A rule may have a name: `type Role = str("admin" | "member")` is checked wherever a `Role` is read from a request or from JSON.
+**Field rules.** In a struct that is read from a request, `str(1..200)` limits the length in characters, `str(3..20, "[a-z0-9]+")` also demands that the whole text matches a regular expression, `str("a" | "b")` lists the allowed values, `str(date)` and `str(datetime)` accept only real dates (`2026-05-01`) and times (`2026-05-01T12:30`, optionally `:SS` and `Z`), `int(0..100)` and `float(0.0..1.0)` limit the value, and `[T](1..50)` the number of elements. One side may be left out: `str(..500)`, `int(1..)`. Rules can also be given for route parameters. An optional filter with fixed values is `status: str("open" | "closed")?`; without it `status` is `none`. A rule may have a name: `type Role = str("admin" | "member")` is checked wherever a `Role` is read from a request or from JSON.
 
-**Routes.** `route METHOD "/path/{name}" (parameters) -> STATUS Type { ... }`. The status is 200 if it is left out; a route without a result answers 204. The result becomes JSON (`Html` a page, `str` plain text). Parameters are filled from left to right:
-- a name that occurs in the path: that part of the path (404 if it is not an `int` although it should be one);
+**Routes.** `route METHOD "/path/{name}" (parameters) -> STATUS Type { ... }`. The status is 200 if it is left out; a route without a result answers 204. The result becomes JSON (`Html` a page, `str` plain text). Parameters are filled from left to right, and each is read and checked only when those to its left are done:
+- a name that occurs in the path: that part of the path (404 if it should be an `int` but is not);
 - `body: SomeStruct`: the JSON body or an HTML form (give a checkbox the default `false`); `name: T = body` takes a single field of the body. Unknown fields are ignored;
-- `name: T = some_function`: the result of calling it with the `Request`;
+- `name: T = some_function`: the result of calling it. A parameter of the function is the `Request`, or the route parameter to the left or part of the path with its name (`own_poll` gets `me` and `id`). So PATCH above answers with the first that applies of 401, 404, 403, 400;
 - `req: Request`: the request itself: `req.header("X-Key") -> str?`, `req.bearer() -> str` (the token from `Authorization: Bearer`, or `""`), `req.text() -> str` (the raw body), `req.url`, `req.cookie(name) -> str?`;
 - `photo: Upload`: a file sent in a `multipart/form-data` form, with `photo.filename`, `photo.type` and `photo.data` (the bytes, in a `str`; save them with `write_file`, a table keeps only text);
 - everything else: a query parameter, optional if it has a default.
 
 Whole numbers in requests are limited to 2^53. A missing, mistyped (`5.0` is not an `int`) or forbidden value is answered with 400, a body over 1 MB with 413 (`serve(..., max_body=...)`), an unknown path with 404. `fail(status, message)` answers with that status. All errors have the body `{"error": message}`.
 
-**A route runs alone and completely.** Requests behave as if they ran one after the other, and when a route fails, all its changes to tables are undone. So checks followed by changes are safe without locks or transactions. The exception is `fetch(url, method="GET", body="", headers={}, timeout=10.0) -> Response`: while it waits, other requests run. Call it before the first change to a table (after one it is an error), and read rows again after it. A network error or timeout is a `fail`, an answer with any status is not. `every 3600 { ... }` runs a block every hour while `serve` runs, like a route.
+**A route runs alone and completely.** Requests behave as if they ran one after the other, and when a route fails, all its changes to tables are undone. So a check followed by a change needs no lock or transaction. The exception is `fetch(url, method="GET", body="", headers={}, timeout=10.0) -> Response`: while it waits, other requests run. Call it before the first change to a table (after one it is an error), and read rows again after it. A network error or timeout is a `fail`, an answer with any status is not. `every 3600 { ... }` runs a block every hour while `serve` runs, like a route.
 
-In a struct, a `T?` field that was not sent is `none`, like one that was sent as `null`.
+In a struct, a `T?` field that was not sent or is `null` is `none`.
 
 **Partial updates.** `body: partial Changes` makes every field optional: `body.has("title")` tells whether a field was sent (then `body.title` is a plain value), and `body.apply(note)` copies the sent fields to a row or struct.
 
-**Tables.** A `table` is a struct whose rows are stored in the data directory and survive a restart. An answer is sent only after its changes are on the disk. Each row has an `id: int` that is never used again. Column types are the same as for JSON.
+**Tables.** A `table` is a struct whose rows are stored in the data directory. An answer is sent only after its changes are on the disk. Each row has an `id: int` that is never used again. Column types are the same as for JSON.
 - `T.add(field=value, ...) -> T` stores a new row, `row.delete()` removes it, and changing a field (`row.title = "x"`) is saved.
-- `T.get(id) -> T?`, `T.find(a=x, b=y) -> T?` (the first row with these values) and `T.all(a=x) -> [T]` are fast, also for large tables.
+- `T.get(id) -> T?`, `T.find(a=x, b=y) -> T?` (the first row with these values) and `T.all(a=x) -> [T]` are fast.
 - A table can be used like a list in order of `id`: `for r in T`, `[r for r in T if ...]`, `len(T)`.
 - `unique` columns: a second equal value fails with 409.
 - A list, map, set or struct in a row is changed through the row: `row.tags.append(x)`, `row.parts[0].qty += 1`. Everything else that is read out of a row is a copy: `let t = row.tags`, `for p in row.parts`, an argument of a function.
@@ -252,7 +265,7 @@ migrate "minutes to seconds" (row: Task, old: OldTask) { row.seconds = round(old
 
 **Answers.** `html"..."` is an f-string that escapes every inserted value; inserted `Html` and lists of `Html` stay as they are. In links, addresses that are not `http`, `https`, `mailto`, `tel`, `sms` or relative are removed. Values cannot be inserted into scripts, CSS, `on...` attributes, tag names, or outside the quotes of an attribute. A tag must end in the text in which it begins. `redirect(url, status=302)` and `Response(body, status=200, type="text/csv", headers={...})` can be returned from a route with the result type `Response`. `Response(body)` also takes `Html`. `r.set_cookie(name, value, max_age=none)` adds a cookie to a `Response` (`HttpOnly`, `SameSite=Lax`, `Secure`, for the whole site; `max_age=0` deletes it).
 
-**Helpers.** `hash_password(p)`, `check_password(p, hash)`, `random_token(length=32)` (letters and digits), `sha256(s) -> str` (hexadecimal; store tokens this way), `now_ms()`, `now()` (Unix seconds), `iso_time(seconds) -> str` (`2026-05-01T12:00:00Z`), `csv_rows(text) -> [[str]]`, `csv_text(rows) -> str` (cells that a spreadsheet would run as a formula are made harmless), `quote_url(s)`.
+**Helpers.** `hash_password(p)`, `check_password(p, hash)`, `random_token(length=32)` (letters and digits), `sha256(s) -> str` (hexadecimal; store tokens this way), `now_ms()`, `now()` (Unix seconds), `iso_time(seconds) -> str` (`2026-05-01T12:00:00Z`), `csv_rows(text) -> [[str]]`, `csv_text(rows) -> str` (formulas in cells are made harmless), `quote_url(s)`.
 
 **Dates and times** are plain text in the forms above, in UTC, so `<` and `sort` work. `today() -> str`, `add_days("2026-02-27", 2) == "2026-03-01"` (a time of day stays), `days_between(a, b) -> int`, `weekday(d) -> int` (0 is Monday), `unix_time(d) -> int` (seconds); the parts are `int(d[:4])`, `int(d[5:7])`, `int(d[8:10])`.
 

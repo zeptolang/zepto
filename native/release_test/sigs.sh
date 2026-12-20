@@ -3,7 +3,7 @@
 # clang found by itself. To be run on a Mac after every change of native/rt.   usage: sigs.sh
 set -e
 here=$(cd "$(dirname "$0")" && pwd); t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
-sh "$here/rtmac.sh" "$t" -S -emit-llvm
+sh "$here/rt.sh" "$t" -S -emit-llvm
 python3 - "$t" > "$here/sigs.txt" <<'PY'
 import glob, re, sys
 keep = {'cold', 'nofree', 'norecurse', 'noreturn', 'nosync', 'nounwind', 'willreturn'}

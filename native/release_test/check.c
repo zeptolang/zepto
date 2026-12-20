@@ -1,4 +1,4 @@
-// Added to the end of gc.c for the check mode of llgen.go (rtmac.sh with CHECK=1). The block at i of page pg of an arena
+// Added to the end of gc.c for the check mode of llgen.go (rt.sh with CHECK=1). The block at i of page pg of an arena
 // knows how many bytes were asked for: want[pg * 1024 + i], 0 for a free one.
 #define WANT(a) (*(u16 **)((u8 *)(a) + HEAD_PAGES * PAGE - 8))
 
@@ -18,7 +18,11 @@ static void want_clear(Arena *a, u64 pg, i64 i) {
     else memset(WANT(a) + pg * 1024, 0, 2048);
 }
 
+#ifdef __APPLE__
 extern char image_start[] __asm("segment$start$__TEXT"), data_start[] __asm("segment$start$__DATA"), data_end[] __asm("segment$end$__DATA");
+#else
+extern char image_start[] __asm("__ehdr_start"), data_start[] __asm("__data_start"), data_end[] __asm("_end");
+#endif
 
 // rt_check is 0 if the size bytes at p lie in one living block, in the program itself or on its stack.
 i64 rt_check(u64 p, u64 size, i64 store) {

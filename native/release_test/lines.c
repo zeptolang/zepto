@@ -1,6 +1,6 @@
 // The two functions of core.c that write the lines "    at file:line in fn", for the table of the release build
 // (native/lllines.go): an entry holds for all addresses up to the next one, and code that was inlined has several
-// entries for one address, the innermost function first. rtmac.sh puts them in place of those of core.c.
+// entries for one address, the innermost function first. rt.sh puts them in place of those of core.c.
 
 // places finds the entries for the return address lr: the call is the instruction before it.
 static const u32 *places(u64 lr, i64 *count) {

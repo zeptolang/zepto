@@ -732,6 +732,9 @@ define i32 @main(i32 %%argc, ptr %%argv, ptr %%envp) #0 {
 		"ptr " + from, "ptr " + to, fmt.Sprintf("i64 %d", os), "ptr null", "ptr null"}
 	if g.places.on { // the table that lltable.go adds after linking
 		text, lines := `@"\01segment$start$__TEXT"`, `@"\01section$start$__ZLINES$__lines"`
+		if !darwin { // the linker defines the first, ll.sh the second
+			text, lines = "@__ehdr_start", "@zepto_lines"
+		}
 		for _, s := range []string{text, lines} {
 			g.decl[s] = s + " = external global i8"
 		}

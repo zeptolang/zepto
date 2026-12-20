@@ -1,36 +1,37 @@
 #!/bin/sh
-# The runtime for the release build on a Mac: rtmac.sh OUTDIR [clang flags] compiles native/rt/*.c with Apple clang into
-# OUTDIR/*.o. The sources stay as they are: the assembly in core.c and gc.c, written for ELF, is translated in a copy.
-#   rtmac.sh DIR               objects            rtmac.sh DIR -flto          bitcode for link-time optimization
-#   rtmac.sh DIR -emit-llvm    (with -S) text, for sigs.sh
+# The runtime for the release build: TARGET=T rt.sh OUTDIR [clang flags] compiles native/rt/*.c with clang into OUTDIR/*.o
+# for T: darwin/arm64 (the default), darwin/amd64, linux/arm64 or linux/amd64. The sources stay as they are: the lines
+# of native/x86/shared.patch, which belong in core.c, gc.c and web.c, are put into a copy, as the x86-64 runtime does.
+# For Linux there is also start.o (native/x86/start.c: _start and __data_start).
+#   rt.sh DIR               objects            rt.sh DIR -flto          bitcode for link-time optimization
+#   rt.sh DIR -emit-llvm    (with -S) text, for sigs.sh
 set -e
-here=$(cd "$(dirname "$0")" && pwd)
+here=$(cd "$(dirname "$0")" && pwd); x86=$here/../x86
+target=${TARGET:-darwin/arm64}
+case $target in
+darwin/arm64) triple=arm64-apple-macos11 ;; darwin/amd64) triple=x86_64-apple-macos11 ;;
+linux/arm64) triple=aarch64-linux-gnu ;; linux/amd64) triple=x86_64-linux-gnu ;;
+*) echo "rt.sh: no target $target" >&2; exit 1 ;;
+esac
 # The stamp of a runtime: of its sources, of this script and of the flags. ll.sh refuses a folder with another one.
-stamp() { cat "$here/rtmac.sh" "$here/lines.c" "$here/check.c" "$here"/../rt/*.[ch] | { shasum; echo "$* STRESS=$STRESS CHECK=$CHECK"; } | shasum | cut -c1-16; }
+stamp() { cat "$here/rt.sh" "$here/lines.c" "$here/check.c" "$here"/../rt/*.[ch] "$x86/shared.patch" "$x86/start.c" | { shasum; echo "$target $* STRESS=$STRESS CHECK=$CHECK"; } | shasum | cut -c1-16; }
 if [ "$1" = --stamp ]; then shift; stamp "$@"; exit; fi
 out=$1; shift
-mkdir -p "$out/src"; cp "$here"/../rt/*.[ch] "$out/src"
-# Mach-O: a C name has a _ in front, a page address is written sym@PAGE, sym@PAGEOFF, there is no .type, and .hidden is
-# called .private_extern. adr reaches only its own object file, so addresses of code are made with adrp and add.
-sed -i '' -E \
-    -e '/^ *"/ s/\.hidden ([a-z_]+)/.private_extern _\1/g' -e '/^ *"|__asm__/ s/\\n\.type [a-z_]+,%function//g' \
-    -e '/^ *"|__asm__/ s/\.globl ([a-z_]+)/.globl _\1/g' -e 's/\.hidden ([a-z_]+)/.private_extern _\1/g' \
-    -e 's/^( *")([a-z_]+):\\n/\1_\2:\\n/' \
-    -e 's/adrp x9, rt_try_top/adrp x9, _rt_try_top@PAGE/; s/:lo12:rt_try_top/_rt_try_top@PAGEOFF/' \
-    -e 's/bl rt_gc_from/bl _rt_gc_from/' \
-    -e 's/"adr %0, ([a-z_]+)"/"adrp %0, _\1@PAGE\\n add %0, %0, _\1@PAGEOFF"/' "$out/src/core.c" "$out/src/gc.c"
-# The assembly uses these from outside of C: without the mark, link-time optimization would drop or rename them.
-sed -i '' -E -e 's/^TryFrame \*rt_try_top;/__attribute__((used)) &/' "$out/src/core.c"
-sed -i '' -E -e 's/^void rt_gc_from\(/__attribute__((used)) &/' "$out/src/gc.c"
+mkdir -p "$out/native/rt"; cp "$here"/../rt/*.[ch] "$out/native/rt"
+grep -q CPU_GC_ASM "$out/native/rt/gc.c" || (cd "$out" && patch -s -p1 < "$x86/shared.patch")
+src=$out/native/rt
+# The assembly uses rt_try_top from outside of C: without the mark, link-time optimization would drop or rename it.
+sed -i '' -E -e 's/^TryFrame \*rt_try_top;/__attribute__((used)) &/' "$src/core.c"
+grep -q '^__attribute__((used)) void rt_gc_from(' "$src/gc.c"
 # STRESS=N (a test): a collection at every Nth call of rt_alloc, on top of the usual ones. (Before CHECK, which renames it.)
 if [ -n "$STRESS" ]; then
     sed -i '' -E -e 's/^void \*rt_alloc\(u64 size, int kind\) \{/&\
-    static u64 calls; if (++calls % STRESS == 0) rt_gc();/' "$out/src/gc.c"
+    static u64 calls; if (++calls % STRESS == 0) rt_gc();/' "$src/gc.c"
     set -- "$@" "-DSTRESS=$STRESS"
 fi
 # CHECK=1: the collector can tell whether an address lies in a living block (check.c), for ZEPTO_LL_CHECK=1.
 if [ -n "$CHECK" ]; then
-    python3 - "$out/src/gc.c" "$here/check.c" <<'PY'
+    python3 - "$src/gc.c" "$here/check.c" <<'PY'
 import sys
 p, extra = sys.argv[1:]; s = open(p).read()
 def change(a, b, n=1):
@@ -45,7 +46,7 @@ PY
 fi
 # The lines of runtime errors: the functions of lines.c instead of those of core.c, and calls that fail are never merged,
 # so that each keeps its place when LLVM inlines the function around it.
-python3 - "$out/src" "$here/lines.c" <<'PY'
+python3 - "$src" "$here/lines.c" <<'PY'
 import re, sys
 src, new = sys.argv[1:]; s = open(src + '/core.c').read()
 parts = open(new).read().split('//---\n')
@@ -60,12 +61,14 @@ h, n = re.subn(r'(?m)^_Noreturn void (fail|failc|failf)\(', r'__attribute__((nom
 assert n == 3
 open(src + '/rt.h', 'w').write(h)
 PY
-F="-O2 -std=gnu11 -w -fno-strict-aliasing -ffp-contract=off -fno-math-errno -fwrapv -ffreestanding -fvisibility=hidden"
+F="-target $triple -O2 -std=gnu11 -w -fno-strict-aliasing -ffp-contract=off -fno-math-errno -fwrapv -ffreestanding -fvisibility=hidden
+   -fno-stack-protector -fno-omit-frame-pointer -fno-asynchronous-unwind-tables"
+[ "${target%/*}" = darwin ] || cp "$x86/start.c" "$src/start.c"
 n=0
-for f in "$out"/src/*.c; do
+for f in "$src"/*.c; do
     clang $F "$@" -c "$f" -o "$out/$(basename "$f" .c).o" &
     n=$((n + 1)); [ $((n % 4)) != 0 ] || wait
 done
 wait
-for f in "$out"/src/*.c; do [ -f "$out/$(basename "$f" .c).o" ] || exit 1; done
+for f in "$src"/*.c; do [ -f "$out/$(basename "$f" .c).o" ] || exit 1; done
 stamp "$@" > "$out/stamp"

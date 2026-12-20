@@ -2,6 +2,7 @@ package native
 
 import (
 	"debug/dwarf"
+	"debug/elf"
 	"debug/macho"
 	"encoding/binary"
 	"fmt"
@@ -32,7 +33,7 @@ type llplaces struct {
 const llFirstNode = 100 // the nodes before are those of llTail
 
 func newPlaces(m *Module, darwin bool) llplaces {
-	return llplaces{on: darwin && os.Getenv("ZEPTO_LL_LINES") != "0", m: m, n: llFirstNode, files: map[int32]int{}, locs: map[[3]int]int{}}
+	return llplaces{on: os.Getenv("ZEPTO_LL_LINES") != "0", m: m, n: llFirstNode, files: map[int32]int{}, locs: map[[3]int]int{}}
 }
 
 func (p *llplaces) node(format string, a ...any) int {
@@ -130,7 +131,8 @@ func (p *llplaces) finish(g *llgen) {
 	fmt.Fprintf(&p.b, "!llvm.dbg.cu = !{!%d}\n!llvm.module.flags = !{!%d, !%d}\n", p.unit, a, b)
 }
 
-// LineTable makes the table of places from the debug information that dsymutil has linked (a flat dSYM file):
+// LineTable makes the table of places from the debug information of a program: an ELF executable, or for macOS the flat
+// dSYM file that dsymutil linked:
 //
 //	{n as 8 bytes, n entries {address, line, file name, function name}, the names}
 //
@@ -138,18 +140,31 @@ func (p *llplaces) finish(g *llgen) {
 // the next address, so that nothing here knows how long the instruction of a call is. A range whose code was inlined
 // has an entry for every function, the innermost first; one without a place has a single entry with line 0.
 func LineTable(dsym string) ([]byte, error) {
-	f, err := macho.Open(dsym)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	d, err := f.DWARF()
-	if err != nil {
-		return nil, err
-	}
-	var base uint64
-	if t := f.Segment("__TEXT"); t != nil {
-		base = t.Addr
+	var d *dwarf.Data
+	var base uint64 // where the image starts in memory
+	if f, err := elf.Open(dsym); err == nil {
+		defer f.Close()
+		if d, err = f.DWARF(); err != nil {
+			return nil, err
+		}
+		base = ^uint64(0)
+		for _, p := range f.Progs {
+			if p.Type == elf.PT_LOAD && p.Vaddr-p.Off < base {
+				base = p.Vaddr - p.Off
+			}
+		}
+	} else {
+		f, err := macho.Open(dsym)
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		if d, err = f.DWARF(); err != nil {
+			return nil, err
+		}
+		if t := f.Segment("__TEXT"); t != nil {
+			base = t.Addr
+		}
 	}
 	type call struct {
 		file string

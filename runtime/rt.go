@@ -1331,10 +1331,23 @@ func sumInt(l *List[int]) int {
 	return s
 }
 
-func sumFloat(l *List[float64]) float64 {
-	s := 0.0
+func sumFloat(l *List[float64]) float64 { return sumFloatFrom(l, 0) }
+
+// sumFloatFrom adds floats as Python's sum does: what each addition loses is collected and added at the
+// end (Neumaier), so sum([0.1, 0.2, 0.3]) is 0.6 and sum([1e100, 1.0, -1e100]) is 1.0.
+func sumFloatFrom(l *List[float64], s float64) float64 {
+	lost := 0.0
 	for _, x := range l.a {
-		s += x
+		t := s + x
+		if math.Abs(s) >= math.Abs(x) {
+			lost += (s - t) + x
+		} else {
+			lost += (x - t) + s
+		}
+		s = t
+	}
+	if lost != 0 && !math.IsInf(lost, 0) && !math.IsNaN(lost) {
+		s += lost
 	}
 	return s
 }

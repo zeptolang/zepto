@@ -762,7 +762,7 @@ func (c *checker) builtin(e *Call, name string, want *Type) *Type {
 		e.code(f + "($0)")
 		if len(e.Args) == 2 {
 			c.checkTo(&e.Args[1], el, "the start value")
-			e.code(map[Kind]string{kInt: "iadd(sumInt($0), $1)", kFloat: "(sumFloat($0) + $1)", kBig: "bigAdd(sumBig($0), $1)"}[el.K])
+			e.code(map[Kind]string{kInt: "iadd(sumInt($0), $1)", kFloat: "sumFloatFrom($0, $1)", kBig: "bigAdd(sumBig($0), $1)"}[el.K])
 		}
 		return el
 	case "any", "all":

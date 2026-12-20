@@ -87,7 +87,10 @@ fn argv_of(g: NG, e: Expr) -> [Expr] {
                 let d = n("default")
                 return [first] + if d != none { [d!] } else { [] } + if key != none { [key!] } else { [] }
             }
-            if name == "pow" and len(a) == 2 { return [g.mk(Binary(g.syn_pos(), "**", a[0], a[1]), g.tyof(e))] }
+            if name == "pow" and len(a) == 2 {
+                pow_convs(g, a, g.tyof(e))
+                return [g.mk(Binary(g.syn_pos(), "**", a[0], a[1]), g.tyof(e))]
+            }
             return a
         }
         _ => return []
@@ -182,7 +185,8 @@ fn call_expr(g: NG, e: Expr, t: Type) -> NVal {
             if is_id and id_sym == none and id_name == "serve" { fail(refuse("web services in the generator written in Zepto")) }
             if is_id and id_sym == none and id_name == "to_json" {
                 let a = g.operands(argv)
-                let indent = if len(a) > 1 { a[1].r } else { g.konst(0) }
+                let indent = g.konst(0)  # made also when indent is given, as in Go
+                if len(a) > 1 { indent = a[1].r }
                 return NVal(g.rt("json_write", ty_str, [g.desc(g.vty(argv[0])), g.word(a[0]), indent]), t)
             }
             if is_id and id_sym != none and id_sym.decl != none {
@@ -301,4 +305,21 @@ fn fn_sym_id(g: NG, f: FnDecl) -> str {
     let s = g.fn_syms.get(fn_key(f))
     if s != none { return s.id }
     return "fn " + fn_key(f)
+}
+
+# pow_convs notes the conversions that the checker of Go puts on the operands of pow(a, b), which it
+# checks as a ** b (self/calls.zepto keeps them apart from the conversions of the call).
+fn pow_convs(g: NG, a: [Expr], t: Type) {
+    for x in a {
+        let k = expr_key(x)
+        if k in g.conv_over { continue }
+        let from = g.vty(x)
+        let cs = (g.c.convs.get(k) ?? []).copy()
+        if from.k == KInt and t.k == KFloat {
+            cs.append(("float", ty_float))
+        } elif from.k == KInt and t.k == KBig {
+            cs.append(("big", ty_big))
+        }
+        g.conv_over[k] = cs
+    }
 }

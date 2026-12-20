@@ -748,7 +748,7 @@ fn fmt_spec(g: NG, q: FmtPart) -> FSpec? {
             hole += 1
             return x
         }
-        return g.syn_int(int(s))
+        return g.mk(IntLit(g.syn_pos(), big(s)), ty_int)
     }
     let width = num(p[4])
     let prec = num(p[6])

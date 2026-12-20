@@ -592,7 +592,8 @@ fn rules(g: NG, te: TypeExpr, t0: Type, x: NVal, fail_fn: fn(int)) {
                 check(g.rt("rule_big", ty_int, [x.r, lo, hi]))
             } else {
                 let n = no_reg
-                if t.k == KList { n = g.list_len(x.r) } else { n = g.load(x.r, 0, ty_int).r }
+                n = g.load(x.r, 0, ty_int).r  # loaded also for a list, as in Go
+                if t.k == KList { n = g.list_len(x.r) }
                 check(g.rt("rule_size", ty_int, [n, bound(lo_s, "0"), bound(hi_s, "-1"), g.str("element")]))
             }
         }

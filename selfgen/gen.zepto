@@ -44,6 +44,7 @@ struct NG {
     quiet: bool = false
     syn: {str: Type} = {}  # the types of nodes the generator makes itself, by expr_key
     nsyn: int = 0
+    conv_over: {str: [(str, Type)]} = {}  # conversions that self/ does not keep: of the operands of pow(a, b)
     tops: {str} = set()  # functions and methods at the top, by fn_key
     gids: {str} = set()  # the ids of global variables
     fn_syms: {str: Sym} = {}  # the Sym of a function declared inside another, by fn_key
@@ -61,15 +62,23 @@ struct NG {
 
     # vty is the type of e as the expression around it sees it: after its conversions.
     fn vty(self, e: Expr) -> Type {
-        let cs = self.c.convs.get(expr_key(e))
+        let cs = self.convs_of(e)
         if cs != none and len(cs) > 0 { return prune(cs[-1][1]) }
         return self.tyof(e)
     }
 
     # bare tells whether e is itself the node the Go checker leaves there, not a conversion of it.
     fn bare(self, e: Expr) -> bool {
-        let cs = self.c.convs.get(expr_key(e))
+        let cs = self.convs_of(e)
         return cs == none or len(cs) == 0
+    }
+
+    # convs_of are the conversions of the value of e, innermost first.
+    fn convs_of(self, e: Expr) -> [(str, Type)]? {
+        let k = expr_key(e)
+        let o = self.conv_over.get(k)
+        if o != none { return o }
+        return self.c.convs.get(k)
     }
 
     fn syn_pos(self) -> Pos {
@@ -649,7 +658,7 @@ struct NG {
     }
 
     fn expr(self, e: Expr) -> NVal {
-        let cs = self.c.convs.get(expr_key(e))
+        let cs = self.convs_of(e)
         if cs == none or len(cs) == 0 { return self.expr0(e) }
         return self.conv_at(e, cs, len(cs))
     }
@@ -673,7 +682,7 @@ struct NG {
     # constant that Go folds, 2 a value that gen.go writes as a call (inf, NaN, -0.0).
     fn gck(self, e: Expr, n: int) -> (float, int) {
         if n > 0 {
-            let cs = self.c.convs[expr_key(e)]
+            let cs = self.convs_of(e)!
             let kind, ct = cs[n - 1]
             if n == 1 and kind == "float" {
                 match e {
@@ -755,7 +764,7 @@ struct NG {
 
     fn cf(self, e: Expr, n: int) -> float? {
         if n > 0 {
-            let kind, _ = self.c.convs[expr_key(e)][n - 1]
+            let kind, _ = self.convs_of(e)![n - 1]
             if kind == "float" { return self.cf(e, n - 1) }
             return none
         }
@@ -784,7 +793,7 @@ struct NG {
     }
 
     fn nconv(self, e: Expr) -> int {
-        let cs = self.c.convs.get(expr_key(e))
+        let cs = self.convs_of(e)
         if cs == none { return 0 }
         return len(cs)
     }
@@ -798,7 +807,7 @@ struct NG {
         match e {
             IntLit(_, v) => {
                 if t.k == KBig { return NVal(self.rt("bigLit", ty_big, [self.str(str(v))]), t) }
-                return NVal(self.konst(int(v)), t)
+                return NVal(self.konst(wrap64(v)), t)  # big.Int.Int64: the low 64 bits
             }
             FloatLit(_, text) => fail(refuse(f"the number {text}"))
             StrLit(_, v) => return NVal(self.str(v), t)

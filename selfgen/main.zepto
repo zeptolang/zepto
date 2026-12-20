@@ -69,7 +69,8 @@ fn main() {
     }
     if cmd == "emit-ir" and out == "" { zc_usage() }
     let files, dir = load_files(path)
-    let hint = if dir { (name: str) => "" } else { elsewhere(path) }
+    let found = elsewhere(path)  # its help names `zepto check`; the Go compiler names the command it runs
+    let hint = if dir { (name: str) => "" } else { (name: str) => found(name).replace("; build the folder: zepto check ", "; build the folder: zepto build ") }
     let res = NCompiled()
     try {
         res = compile_source(files, dir, hint, rt.syms)

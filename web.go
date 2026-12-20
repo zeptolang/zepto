@@ -552,12 +552,90 @@ func (c *checker) partialMethod(e *Call, f *Field, t *Type) *Type {
 
 // --- html"..." ---
 
-var (
-	urlAttr  = regexp.MustCompile(`(?i)\b(href|src|action|formaction|poster|cite)\s*=\s*["']$`)
-	bareAttr = regexp.MustCompile(`=\s*$`)
-	inTag    = regexp.MustCompile(`<[a-zA-Z!/][^<>]*$`)
-	onAttr   = regexp.MustCompile(`(?i)\s(on\w+|style)\s*=\s*("[^"]*|'[^']*)$`)
-)
+// urlAttrs hold addresses: a value at their start goes through escapeURL.
+var urlAttrs = map[string]bool{"href": true, "src": true, "action": true, "formaction": true, "poster": true, "cite": true,
+	"data": true, "codebase": true, "background": true, "ping": true, "values": true, "to": true, "from": true, "by": true}
+
+var scheme = regexp.MustCompile(`^[\x00-\x20]*([a-zA-Z][a-zA-Z0-9+.-]*):`)
+
+// tagAt describes where text, the part of a page before an inserted value, ends inside a tag: in a tag
+// name, among the attributes, or in the value of attribute attr; value is the part of that value before
+// the inserted one, quoted tells whether it is in quotes. inTag is false outside of tags.
+func tagAt(text string) (inTag, name, quoted bool, attr, value string) {
+	start := -1
+	for i := len(text) - 1; i >= 0; i-- {
+		if text[i] == '>' {
+			break
+		}
+		if text[i] == '<' && (i+1 == len(text) || text[i+1] == '/' || text[i+1] == '!' || isLetter(text[i+1])) {
+			start = i
+			break
+		}
+	}
+	if start < 0 || strings.HasPrefix(text[start:], "<!--") {
+		return
+	}
+	t := text[start+1:]
+	t = strings.TrimPrefix(t, "/")
+	n := 0
+	for n < len(t) && !isSpace(t[n]) && t[n] != '/' {
+		n++
+	}
+	if n == len(t) {
+		return true, true, false, "", ""
+	}
+	inTag = true
+	for i := n; i < len(t); {
+		c := t[i]
+		if isSpace(c) || c == '/' {
+			i++
+			continue
+		}
+		a := i
+		for i < len(t) && !isSpace(t[i]) && t[i] != '/' && t[i] != '=' {
+			i++
+		}
+		attr = strings.ToLower(t[a:i])
+		for i < len(t) && isSpace(t[i]) {
+			i++
+		}
+		if i == len(t) || t[i] != '=' {
+			if i == len(t) && a < i && !isSpace(t[i-1]) { // the value would be part of the name
+				return true, false, false, "", ""
+			}
+			attr = ""
+			continue
+		}
+		i++
+		for i < len(t) && isSpace(t[i]) {
+			i++
+		}
+		if i == len(t) {
+			return true, false, false, attr, ""
+		}
+		if q := t[i]; q == '"' || q == '\'' {
+			end := strings.IndexByte(t[i+1:], q)
+			if end < 0 {
+				return true, false, true, attr, t[i+1:]
+			}
+			i += end + 2
+		} else {
+			v := i
+			for i < len(t) && !isSpace(t[i]) {
+				i++
+			}
+			if i == len(t) {
+				return true, false, false, attr, t[v:]
+			}
+		}
+		attr = ""
+	}
+	return true, false, false, "", ""
+}
+
+func isLetter(c byte) bool { return c|0x20 >= 'a' && c|0x20 <= 'z' }
+
+func isSpace(c byte) bool { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' }
 
 // html checks where values are put into a page, so that escaping them is enough.
 func (c *checker) html(e *FStr) *Type {
@@ -571,18 +649,34 @@ func (c *checker) html(e *FStr) *Type {
 		t := prune(q.X.Type())
 		pos := q.X.P()
 		low := strings.ToLower(text)
-		tag := inTag.FindString(text)
-		switch {
-		case strings.LastIndex(low, "<script") > strings.LastIndex(low, "</script"), strings.LastIndex(low, "<style") > strings.LastIndex(low, "</style"):
-			c.err(pos, "put the value into a `data-...` attribute and read it from there", "values cannot be inserted into a script or style")
-		case tag != "" && onAttr.MatchString(tag):
-			c.err(pos, "put the value into a `data-...` attribute and read it from there", "values cannot be inserted into script and style attributes")
-		case tag != "" && bareAttr.MatchString(text):
-			c.err(pos, "write `=\"{...}\"`", "an attribute value needs quotes")
-		case urlAttr.MatchString(text):
-			q.url = true
+		inTag, name, quoted, attr, value := tagAt(text)
+		if i := strings.IndexByte(attr, ':'); i >= 0 { // xlink:href
+			attr = attr[i+1:]
 		}
-		if t.K == kHtml && tag != "" {
+		css := "a value cannot be inserted into CSS; choose a class instead, from a fixed list of values: `class=\"label-{color}\"`"
+		switch {
+		case strings.LastIndex(low, "<script") > strings.LastIndex(low, "</script"):
+			c.err(pos, "put the value into a `data-...` attribute and read it from there", "values cannot be inserted into a script")
+		case strings.LastIndex(low, "<style") > strings.LastIndex(low, "</style"):
+			c.err(pos, css, "values cannot be inserted into a style sheet")
+		case name:
+			c.err(pos, "write each tag in full: `if c { html\"<b>\" } else { html\"<i>\" }`", "a value cannot be the name of a tag")
+		case inTag && attr == "":
+			c.err(pos, "values go inside the quotes of an attribute: `title=\"{x}\"`; for an attribute that is there or not, write the tag twice: `if on { html\"<input checked>\" } else { html\"<input>\" }`", "a value cannot be put among the attributes of a tag")
+		case inTag && !quoted:
+			c.err(pos, "write `=\"{...}\"`", "an attribute value needs quotes")
+		case inTag && attr == "style":
+			c.err(pos, css, "values cannot be inserted into a style attribute")
+		case inTag && (strings.HasPrefix(attr, "on") || attr == "srcdoc"):
+			c.err(pos, "put the value into a `data-...` attribute and read it from there", "values cannot be inserted into `%s`, whose value is run as code", attr)
+		case inTag && urlAttrs[attr]:
+			if strings.TrimLeft(value, "\x00 \t\n\r\f") == "" {
+				q.url = true
+			} else if m := scheme.FindStringSubmatch(value); m != nil && !slices.Contains([]string{"http", "https", "mailto"}, strings.ToLower(m[1])) {
+				c.err(pos, "insert the whole address: `href=\"{url}\"`; addresses that could run code are then removed", "a value cannot be inserted into a `%s:` address", strings.ToLower(m[1]))
+			}
+		}
+		if t.K == kHtml && inTag {
 			c.err(pos, "", "Html cannot be inserted into a tag")
 		}
 		text += "x"

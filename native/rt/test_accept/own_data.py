@@ -1,5 +1,6 @@
 """Data that a program stores and gets confirmed must be readable at the next start.   own_data.py REAL     in the container"""
-import json, shutil, subprocess, sys, tempfile
+import json, resource, shutil, subprocess, sys, tempfile
+resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 P = {"email": "a", "team": 1, "boss": None, "nick": None, "age": 1, "score": 0, "level": "Low", "tags": [], "by": {}, "addr": {"city": "x"}, "shape": "Dot", "js": None, "pos": [0, ""]}
 first = [[{"k": "add", "t": "Team", "v": {"name": "t"}}, {"k": "add", "t": "Person", "v": P}]]
 cases = {"a rule of a struct broken by row.addr.floor = 99": {"k": "nest", "t": "Person", "id": 1, "f": "floor", "x": 99}}

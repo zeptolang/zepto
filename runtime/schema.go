@@ -1633,6 +1633,20 @@ func startJournal(path string, size int64) {
 	}
 }
 
+// stopJournal ends the work on the file when the service stops; every answer has been sent by then.
+func stopJournal() {
+	j := &journal
+	j.Lock()
+	f := j.f
+	j.f = nil
+	j.gen++
+	j.Unlock()
+	if f != nil {
+		f.Sync()
+		f.Close()
+	}
+}
+
 // syncFile makes the file last. The tests can make it fail: while the file named by ZEPTO_TEST_FSYNC exists.
 func syncFile(f *os.File) error {
 	if p := os.Getenv("ZEPTO_TEST_FSYNC"); p != "" {

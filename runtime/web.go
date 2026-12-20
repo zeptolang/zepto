@@ -432,11 +432,7 @@ func serve_(port int, data string, maxBody int, host string) {
 		err = nil
 	}
 	goLeave()
-	if journal.f != nil {
-		journal.f.Sync()
-		journal.f.Close()
-		journal.f = nil
-	}
+	stopJournal()
 	if err != nil {
 		fail(err.Error())
 	}

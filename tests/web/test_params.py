@@ -105,7 +105,7 @@ def flags(zepto):
         p.write_text(PROGRAM)
         out = subprocess.run([zepto, "emit", str(p)], capture_output=True, text=True, check=True).stdout
     return {f"{m} {path}": (reads == "true", repeat == "true")
-            for m, path, reads, repeat in re.findall(r'\{"([A-Z]+)", splitPath\("([^"]*)"\), bind_\d+, (true|false), (true|false)\}', out)}
+            for m, path, reads, repeat in re.findall(r'\{method: "([A-Z]+)", path: splitPath\("([^"]*)"\), run: bind_\d+, reads: (true|false), repeat: (true|false)\}', out)}
 
 
 def check(c, s, tag):

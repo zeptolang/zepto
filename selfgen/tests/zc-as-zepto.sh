@@ -3,7 +3,8 @@
 # `build/zc build SVC -o OUT --target $ZEPTO_TARGET` (default linux/arm64) with the runtime of this
 # working copy; any other command goes to build/zepto. Give the Go build as the reference:
 #   python3 tests/native/webdiff.py selfgen/tests/zc-as-zepto.sh tests/native/web/kinds.zepto --ref build/zepto
-root=$(cd "$(dirname "$0")/../.." && pwd)
+#   ln -s ../selfgen/tests/zc-as-zepto.sh build/zcz; python3 tests/native/diff.py build/zcz --ref build/zepto tests/native
+root=$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)  # also through a link (tests/native/diff.py keeps its caches next to it)
 if [ "$1" = build ] && [ "$2" = --native ]; then
     shift 2
     src="" out=""

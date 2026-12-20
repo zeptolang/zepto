@@ -1,0 +1,9 @@
+# `assert` is a statement, as in Python.
+fn main() {
+    let x = 1
+    assert(x == 1, "x is one")
+    assert x
+    assert x == 1, 5
+    let ok = assert(x == 1)
+    print(ok)
+}

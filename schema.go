@@ -225,7 +225,7 @@ func (c *checker) schema() {
 	for _, d := range c.prog.Drops {
 		key := d.Table + "." + d.Col
 		if q, ok := seen[key]; ok {
-			c.d.add2(d.Pos, "the other is at", q, "", "the same `drop` is already written on line %d", q.Line)
+			c.d.add2(d.Pos, "the other is at", q, "", "the same `drop` is written twice")
 			continue
 		}
 		seen[key] = d.Pos
@@ -261,7 +261,7 @@ func (c *checker) schema() {
 				c.err(m.Row.TE.TP(), "write `migrate (row: SomeTable) { ... }`", "`migrate` changes the stored rows of a table, and %s is not a table", m.Row.t)
 			}
 		} else if o := first[m.table]; o != nil {
-			c.d.add2(m.Pos, "the other is at", o.Pos, "put both into one `migrate`", "table `%s` already has a `migrate` on line %d", m.table.Name, o.Pos.Line)
+			c.d.add2(m.Pos, "the other is at", o.Pos, "put both into one `migrate`", "table `%s` has two `migrate`s", m.table.Name)
 		} else {
 			first[m.table] = m
 		}

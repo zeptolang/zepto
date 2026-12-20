@@ -25,8 +25,19 @@ same files/shop.out
 for d in files/errors/*/; do "$zepto" check "${d%/}" > "$tmp/got" 2>&1; same "${d%/}.out"; done
 (cd files/shop && "$zepto" check main.zepto; "$zepto" check users.zepto) > "$tmp/got" 2>&1 # one file of a program
 same files/alone.out
+cp -R files/shop "$tmp/two words" && "$zepto" check "$tmp/two words/users.zepto" 2>&1 | grep -q "build the folder: zepto check '.*/two words'$" || { echo "FAIL the folder in the help is not quoted"; bad=1; }
 "$zepto" fmt --check files/shop files/web > "$tmp/got" 2>&1 || { echo "FAIL fmt of a folder"; cat "$tmp/got"; bad=1; }
 "$zepto" build files/web -o "$tmp/fweb" && python3 files/test_web.py "$tmp/fweb" > "$tmp/web" || { echo "FAIL files/web"; cat "$tmp/web"; bad=1; }
+# programs that must be refused, each with exactly this message
+for f in errors/*.zepto; do "$zepto" check "$f" > "$tmp/got" 2>&1; same "${f%.zepto}.out"; done
+# tests in the language: testing/shop has tests that pass and tests that fail in every way, testing/slow one that never ends
+tested() { "$zepto" test "$@" > "$tmp/got" 2>&1; echo "exit $?" >> "$tmp/got"; }
+tested testing/shop; same testing/shop.out
+tested testing/shop "every test"; same testing/shop.some.out
+tested testing/shop "no such test"; same testing/shop.none.out
+ZEPTO_TEST_SECONDS=1 tested testing/slow; same testing/slow.out
+"$zepto" emit testing/shop | grep -q "zeptoTests\|func test_\|fails: " && { echo "FAIL tests are in the built program"; bad=1; }
+"$zepto" test ../examples/polls > "$tmp/got" 2>&1 || { echo "FAIL the tests of examples/polls"; cat "$tmp/got"; bad=1; }
 python3 diff_python.py > "$tmp/diff.zepto"
 python3 diff_python.py --expected > "$tmp/want"
 "$zepto" run "$tmp/diff.zepto" > "$tmp/got" 2>&1

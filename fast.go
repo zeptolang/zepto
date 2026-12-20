@@ -312,6 +312,9 @@ func optimize(p *Program) {
 	for _, r := range p.Routes {
 		each(r.fn)
 	}
+	for _, t := range p.Tests {
+		each(t.fn)
+	}
 	visitMethods(p, each)
 }
 

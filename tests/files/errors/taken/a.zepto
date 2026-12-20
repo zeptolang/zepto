@@ -1,0 +1,6 @@
+# A global takes the name of a built-in function in every other file, and below its declaration.
+let top = max(1, 2)
+
+fn main() {
+    print(top, min, min(3, 4))
+}

@@ -32,6 +32,7 @@ import exprgen  # noqa: E402
 import mutate  # noqa: E402
 import progen  # noqa: E402
 import stmtgen  # noqa: E402
+import gocalls  # noqa: E402
 
 DIAG = re.compile(r"^\S+?:\d+:\d+: error: ", re.M)
 
@@ -508,6 +509,54 @@ def pyprog(ctx, seed, n):
         ctx.report("runtime", norm(r3.stderr.decode(errors="replace")), src, r3.stderr.decode(errors="replace")[:2000])
 
 
+def gocalls_part(ctx):
+    """Every function of some Go packages, called with arguments made from its signature: only compiled."""
+    progs = gocalls.programs(lambda src: ctx.run("check", ctx.file(src), timeout=120)[2])
+
+    def program(pkg, calls, alive):
+        # a call marked with # returns nothing: a statement, not a value
+        body = "".join(f"    try {{\n        {calls[i][1:] if calls[i][0] == '#' else f'let r{i} = ' + calls[i]}\n"
+                       f"    }} catch e {{\n        print(e)\n    }}\n" for i in alive)
+        return f'import go "{pkg}"\nfn main() {{\n{body}}}\n'
+
+    for pkg, _, calls in progs:
+        alive = list(range(len(calls)))
+        for _ in range(100):
+            src = program(pkg, calls, alive)
+            code, out, err = ctx.run("check", ctx.file(src), timeout=120)
+            if code == 0 or not alive or not classify(ctx, src, code, err, "gocalls " + pkg):
+                break
+            bad = {alive[(int(m.group(1)) - 3) // 5]: m.group(2) for m in re.finditer(r"(?m)^\S+?:(\d+):\d+: error: (.*)$", err)
+                   if 0 <= (int(m.group(1)) - 3) // 5 < len(alive)}
+            if not bad:
+                break
+            with open(ctx.out / "gocalls-refused.txt", "a") as fh:
+                fh.writelines(f"{calls[i]}\n    {msg}\n" for i, msg in bad.items())
+            ctx.stats["go calls refused by zepto check"] += len(bad)
+            alive = [i for i in alive if i not in bad]
+        for _ in range(50):
+            src = program(pkg, calls, alive)
+            f = ctx.file(src)
+            code, go, err = ctx.run("emit", f, timeout=120)
+            if code != 0 or not classify(ctx, src, code, err, "gocalls " + pkg):
+                break
+            g = f.with_suffix(".go")
+            g.write_text(go)
+            r = subprocess.run([str(build_gocheck(ctx)), str(REPO / ctx.a.runtime), str(g)], capture_output=True, text=True)
+            if r.returncode == 0:
+                ctx.stats["go calls compiled"] += len(alive)
+                break
+            lines = {int(m.group(1)): m.group(2) for m in re.finditer(r"\.zepto:(\d+)(?::\d+)?: (.*)", r.stdout)}
+            bad = {alive[(l - 3) // 5]: msg for l, msg in lines.items() if 0 <= (l - 3) // 5 < len(alive)}
+            if not bad:
+                ctx.report("ice", norm(r.stdout.split(": ", 2)[-1], True), src, r.stdout[:3000])
+                break
+            for i, msg in bad.items():
+                one = program(pkg, calls, [i])
+                ctx.report("ice", "go call: " + norm(msg, True), one, f"{calls[i]}\n{msg}")
+            alive = [i for i in alive if i not in bad]
+
+
 def bad_go(ctx, exprs):
     """The first Go error for a program that prints exprs, or ""."""
     src = "fn main() {\n" + "".join(f'    try {{ print({z}) }} catch e {{ print("ERR") }}\n' for z in exprs) + "}\n"
@@ -606,6 +655,8 @@ def round_(ctx, seed, sizes, only, jobs):
         pydiff(ctx, seed, sizes["exprs"])
     if "pyprog" in only:
         pyprog(ctx, seed, sizes["shorts"])
+    if "gocalls" in only and not ctx.stats["rounds"]:  # the same every round
+        gocalls_part(ctx)
     ctx.stats["rounds"] += 1
     print(f"round {seed}: {time.time() - t0:.1f} s", file=sys.stderr)
 
@@ -618,7 +669,7 @@ def main():
     ap.add_argument("--seed", type=int, default=None)
     ap.add_argument("--rounds", type=int, default=None)
     ap.add_argument("--seconds", type=int, default=1800)
-    ap.add_argument("--only", default="mutate,gen,fmt,pydiff,pyprog")
+    ap.add_argument("--only", default="mutate,gen,fmt,pydiff,pyprog", help="also: gocalls (Go packages, slow)")
     ap.add_argument("--jobs", type=int, default=3)
     ap.add_argument("--mutants", type=int)
     ap.add_argument("--programs", type=int)
@@ -649,6 +700,8 @@ def main():
     ctx = Ctx(a)
     ctx.out.mkdir(parents=True, exist_ok=True)
     only = set(a.only.split(","))
+    if a.long and a.only == ap.get_default("only"):
+        only.add("gocalls")
     ctx.corpus = corpus(ctx) if only & {"mutate", "fmt"} else []
     ctx.stats["corpus programs"] = len(ctx.corpus)
     t0 = time.time()

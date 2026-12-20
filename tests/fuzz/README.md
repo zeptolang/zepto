@@ -36,6 +36,10 @@ Everything depends only on the seed, so every result can be repeated with one co
   `append insert pop remove sort(key=, reverse=) reverse extend +=`, item assignment, `pop/setdefault/update` on maps,
   `add/discard/remove` on sets, augmented assignment, `if` and `for` loops; the same program in Python is run with `exec`.
 
+- `gocalls.py` (SPEC-go.md): every exported function of about 50 Go standard packages (`go doc -short`), called
+  with arguments made from its Go signature (which the compiler's own error message gives). Only compiled, never
+  run. In the long run only (about 80 s); `--only gocalls` alone.
+
 Expressions are compiled in batches (150 per function, a few thousand per program; each in `try { print(e) } catch`)
 so that one `go build` serves thousands of them. What `zepto check` refuses is dropped by the line number of the error
 and listed in `refused.txt`; what makes Go that does not build is found by the `//line` positions (or by halving)
@@ -51,7 +55,8 @@ container.
     python3 tests/fuzz/zfuzz.py build/zepto --seed 1007 --rounds 1 --only pydiff --exprs 6000   # repeat one part
     tests/fuzz/found/run.sh build/zepto                        # the findings: "N of M reproduce"
 
-Parts (`--only`, comma-separated): `mutate`, `gen`, `fmt`, `pydiff` (expressions), `pyprog` (short programs).
+Parts (`--only`, comma-separated): `mutate`, `gen`, `fmt`, `pydiff` (expressions), `pyprog` (short programs),
+`gocalls` (Go packages; added by itself to `--long`).
 Sizes: `--mutants --programs --runs --fmt --exprs --shorts`. `--all-known` also generates what the known differences
 below are about (to check whether they are fixed). Findings go to `--out` (default `build/fuzz-out/`): one folder per
 kind (`crash`, `hang`, `ice`, `fmt`, `message`, `runtime`, `pydiff`, `pyprog`) with the program and a `.txt` with the

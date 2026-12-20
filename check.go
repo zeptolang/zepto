@@ -184,8 +184,8 @@ func (c *checker) global(l *LetStmt, lazy bool) {
 	}
 }
 
-// order puts the global variables in the order in which they get their first values, as Go does:
-// each after the globals its value uses, directly or through functions; otherwise as declared.
+// order puts the global variables in the order in which they get their first values: each after the
+// globals its value uses, directly or through the functions it calls; otherwise as declared.
 func (c *checker) order() {
 	type use struct {
 		name string
@@ -195,38 +195,69 @@ func (c *checker) order() {
 		lets map[*LetStmt]use
 		fns  []*FnDecl
 	}
-	scan := func(root any) *refs {
-		r, seen := &refs{lets: map[*LetStmt]use{}}, map[any]bool{}
-		var walk func(v any)
-		walk = func(v any) {
+	// scan lists the globals that code uses while it runs, and the functions it calls. A function that is
+	// only named (`{"help": help}`) and the body of a function value run later or never, so they do not
+	// count, unless they are handed to a built-in function or method, which calls them at once. In a first
+	// value itself (own) every global that is named counts, because its type is needed.
+	scan := func(root any, own bool) *refs {
+		r := &refs{lets: map[*LetStmt]use{}}
+		seen, now := map[any]bool{}, map[any]bool{} // now: functions and function values that are called here
+		var walk func(v any, runs bool)
+		walk = func(v any, runs bool) {
 			visit(v, func(n any) bool {
 				if seen[n] {
 					return false
 				}
 				seen[n] = true
 				switch n := n.(type) {
+				case *Lambda:
+					if runs && !now[n] {
+						if own {
+							walk(n.Body, false)
+						}
+						return false
+					}
+				case *FnStmt, *Param:
+					return false
 				case *Ident:
 					if l := c.letOf[n.Sym]; l != nil && r.lets[l].name == "" {
 						r.lets[l] = use{n.Name, n.pos}
 					}
-					if n.Sym != nil && n.Sym.fn != nil {
+					if runs && now[n] && n.Sym != nil && n.Sym.fn != nil {
 						r.fns = append(r.fns, n.Sym.fn)
 					}
-					walk(n.alt)
+					walk(n.alt, runs)
 				case *Field:
-					walk(n.alt)
-				case *Call: // argv has the default values that the call uses
-					if n.method != nil {
+					walk(n.alt, runs)
+				case *Call:
+					builtin := false
+					switch f := n.Fn.(type) {
+					case *Ident:
+						now[f], builtin = true, f.Sym == nil && isBuiltin(f.Name)
+					case *Field:
+						builtin = n.method == nil && f.X.Type() != nil && slices.Contains([]Kind{kList, kMap, kSet, kStr}, prune(f.X.Type()).K)
+					}
+					if runs && n.method != nil {
 						r.fns = append(r.fns, n.method)
 					}
+					args := slices.Concat(n.Args, n.argv) // argv has the default values that the call uses
+					for _, a := range n.Named {
+						args = append(args, a.X)
+					}
+					for _, a := range args {
+						for cv, ok := a.(*Conv); ok && builtin; cv, ok = a.(*Conv) {
+							a = cv.X
+						}
+						now[a] = now[a] || builtin
+					}
 					for _, a := range n.argv {
-						walk(a)
+						walk(a, runs)
 					}
 				}
 				return true
 			})
 		}
-		walk(root)
+		walk(root, true)
 		return r
 	}
 	lets := c.prog.Lets
@@ -234,7 +265,7 @@ func (c *checker) order() {
 	deps := map[*LetStmt]map[*LetStmt]use{}
 	found := false
 	for _, l := range lets {
-		r := scan(l.X)
+		r := scan(l.X, true)
 		deps[l] = r.lets
 		seen := map[*FnDecl]bool{}
 		for todo := r.fns; len(todo) > 0; {
@@ -245,7 +276,7 @@ func (c *checker) order() {
 			}
 			seen[f] = true
 			if fns[f] == nil {
-				fns[f] = scan(f)
+				fns[f] = scan(f, false)
 			}
 			for m, u := range fns[f].lets {
 				if deps[l][m].name == "" {

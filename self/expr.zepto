@@ -9,9 +9,12 @@ fn infer(c: Checker, e: Expr, want: Type?) -> Type {
         BoolLit(_, _) => ty_bool
         NoneLit(_) => if want != none and want.k == KOpt { want } else { opt_of(new_var()) }
         FStr(p, html, parts) => {
-            if html { fail(not_yet("html strings")) }
-            fstr(c, parts)
-            ty_str
+            if html {
+                html_text(c, parts)
+            } else {
+                fstr(c, parts)
+                ty_str
+            }
         }
         Ident(p, name) => ident(c, p, name, want)
         ListLit(_, xs) => {
@@ -133,7 +136,7 @@ fn ident(c: Checker, p: Pos, name: str, want: Type?) -> Type {
     }
     let t = c.types.get(name)
     if t != none {
-        if prune(t).k == KStruct and prune(t).sdecl!.table { fail(not_yet("tables")) }
+        if prune(t).k == KStruct and prune(t).sdecl!.table { return list_of(t) }  # a table used as a list
         return c.err(p, "", f"`{name}` is a type, not a value")
     }
     let help = c.hint(name)
@@ -495,7 +498,7 @@ fn field(c: Checker, p: Pos, x: Expr, name: str, np: Pos, want: Type?) -> Type {
                 c.err(np, "its fields are: " + ", ".join([f.name for f in s.fields]), f"struct `{t.str()}` has no field `{name}`")
             }
         }
-        KPartial => { fail(not_yet("partial types")) }
+        KPartial => partial_field(c, t, name, np)
         KOpt => c.err(np, f"check `x != none` first, or use `x!.{name}`", f"this value may be none, so it has no field `{name}`")
         KEnum => c.err(np, "use `match` to get at the values of a variant", f"enum `{t.str()}` has no fields")
         KVar => c.err(x.pos(), "give the variable or parameter a type", "the type of this value is not known yet")
@@ -632,7 +635,7 @@ fn lambda(c: Checker, p: Pos, params: [Param], rt: TypeExpr?, body: Block, want:
         c.define(q.name, q.pos, t)
         ps.append(t)
     }
-    c.fn_ctx = FnCtx(ret)
+    c.fn_ctx = FnCtx(ret, route=saved.route)
     if prune(ret).k == KVar {  # is there a result?
         let n = len(body.stmts)
         if n == 0 {

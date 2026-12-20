@@ -5,7 +5,7 @@
 # A variable, parameter or function.
 struct Sym { name: str, id: str, t: Type, decl: FnDecl? = none, pos: Pos }
 
-struct FnCtx { ret: Type, loops: int = 0, brk: [bool] = [] }
+struct FnCtx { ret: Type, loops: int = 0, brk: [bool] = [], route: bool = false }  # route: inside the body of a route
 
 # Raised when the program uses something this checker does not handle yet.
 let unsupported = ""
@@ -389,7 +389,14 @@ struct Checker {
         if te == none { return ty_err }
         return match te {
             RuleT(p, base, lo, hi, pattern, format, values) => self.rule_type(p, base, lo, hi, pattern, format, values)
-            PartialT(_, _) => { fail(not_yet("partial types")) }
+            PartialT(p, of) => {
+                let t = prune(self.typ(of))
+                if t.k != KStruct or t.sdecl!.table {
+                    self.err(p, "", f"`partial` needs a struct, not {t.str()}")
+                } else {
+                    Type(KPartial, [t])
+                }
+            }
             NameT(p, name) => self.name_type(p, name)
             GenT(p, kind, args) => {
                 let ts = [self.typ(a) for a in args]
@@ -472,7 +479,7 @@ struct Checker {
         let saved = self.fn_ctx
         let nn = self.non_none
         let ft = f.t!
-        self.fn_ctx = FnCtx(ft.ret!)
+        self.fn_ctx = FnCtx(ft.ret!, route=f.route or saved.route)
         self.push()
         if f.has_self { self.define("self", f.pos, f.owner!) }
         for q in f.params {
@@ -626,6 +633,24 @@ struct Checker {
             Unary(_, "not", x) => {
                 let yes, no = self.facts(x)
                 (no, yes)
+            }
+            Call(_, Field(_, fx, "has", _), args, _) => {  # if body.has("title") { body.title ... }
+                if len(args) != 1 {
+                    nothing
+                } else {
+                    let yes: [str] = []
+                    let t = prune(self.check(fx, none))
+                    let p = self.path(fx)
+                    match args[0] {
+                        StrLit(_, v) if t.k == KPartial and p != "" => {
+                            for q in prune(t.args[0]).sdecl!.fields {
+                                if q.name == v and prune(q.t!).k != KOpt { yes = [p + "." + v] }
+                            }
+                        }
+                        _ => {}
+                    }
+                    (yes, [])
+                }
             }
             Logic(_, op, l, r) => {
                 let ly, ln = self.facts(l)
@@ -980,7 +1005,7 @@ struct Checker {
             Field(p, x, name, _) => {
                 let t = self.raw(e, none)
                 let xt = self.last_field_owner
-                if xt != none and prune(xt).k == KStruct and prune(xt).sdecl!.table and name == "id" {
+                if xt != none and (table_of(xt) != none and name == "id" or prune(xt).k == KPartial) {
                     return self.err(p, "", f"`{name}` cannot be changed")
                 }
                 if self.last_field_tuple {

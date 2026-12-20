@@ -160,6 +160,7 @@ struct FnDecl {
     t: Type? = none
     owner: Type? = none
     prelude: bool = false
+    route: bool = false  # the body of a route
 }
 
 struct StructDecl {

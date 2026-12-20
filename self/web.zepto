@@ -1,0 +1,433 @@
+# The checker, continued: tables, routes, partial values, html strings, JSON and changing stored tables.
+
+import go "regexp"
+
+fn table_of(x: Type) -> StructDecl? {
+    let t = prune(x)
+    if t.k == KStruct and t.sdecl!.table { return t.sdecl }
+    return none
+}
+
+fn field_names(s: StructDecl) -> str {
+    return ", ".join([f.name for f in s.fields])
+}
+
+fn indexable(x: Type) -> bool {
+    let t = prune(x)
+    if t.k == KOpt { t = prune(t.args[0]) }
+    return hashable(t)
+}
+
+# jsonable says what keeps a type out of JSON, or "".
+fn jsonable(x: Type, read: bool, seen: [Type]) -> str {
+    let t = prune(x)
+    if t.k in [KInt, KFloat, KBig, KStr, KBool, KVar, KErr] { return "" }
+    if t.k in [KList, KOpt, KSet, KTuple] {
+        for a in t.args {
+            let s = jsonable(a, read, seen)
+            if s != "" { return s }
+        }
+        return ""
+    }
+    if t.k == KMap {
+        let k = prune(t.args[0]).k
+        if k != KStr and k != KInt and k != KVar {
+            return "maps in JSON need str or int keys, not " + t.args[0].str()
+        }
+        return jsonable(t.args[1], read, seen)
+    }
+    if t.k == KStruct or t.k == KEnum {
+        let decl = if t.k == KStruct { t.sdecl!.t! } else { t.edecl!.t! }
+        if any([s == decl for s in seen]) { return "" }
+        seen.append(decl)
+        let fields = if t.k == KStruct {
+            t.sdecl!.fields
+        } else {
+            [f for v in t.edecl!.variants for f in v.fields]
+        }
+        for f in fields {
+            let s = jsonable(f.t!, read, seen)
+            if s != "" { return s }
+        }
+        return ""
+    }
+    return "a value of type " + t.str() + " has no JSON form"
+}
+
+# table_call is Note.add(...), Note.get(id), Note.find(...) and so on.
+fn table_call(c: Checker, e: CallX, name: str, np: Pos, t: Type) -> Type {
+    let s = t.sdecl!
+    if name == "add" {
+        bind_args(c, e, s.fields[1:], f"`{s.name}.add`")
+        return t
+    }
+    if name == "get" {
+        if count(c, e, s.name + ".get", 1, 1, []) { c.check_to(e.args[0], ty_int, "the id") }
+        return opt_of(t)
+    }
+    if name == "find" or name == "all" or name == "count" {
+        if len(e.args) > 0 {
+            check_args(c, e)
+            c.err(e.args[0].pos(), f"write for example `{s.name}.{name}(id=1)`; for other conditions use `[r for r in {s.name} if ...]`", f"`{s.name}.{name}` takes columns by name")
+        }
+        for n in e.named {
+            let col: Param? = none
+            for f in s.fields {
+                if f.name == n.name and col == none { col = f }
+            }
+            if col == none {
+                c.err(n.pos, "its columns are: " + field_names(s), f"table `{s.name}` has no column `{n.name}`")
+                continue
+            }
+            let ct = col.t!
+            if not indexable(ct) {
+                c.err(n.pos, f"use `[r for r in {s.name} if ...]`", f"a column of type {ct.str()} cannot be searched this way")
+                continue
+            }
+            c.check_to(n.x, ct, f"`{n.name}`")
+        }
+        return {"find": opt_of(t), "all": list_of(t), "count": ty_int}[name]
+    }
+    check_args(c, e)
+    return c.err(np, "a table has: add, get, find, all, count; a row has: delete", f"table `{s.name}` has no `{name}`")
+}
+
+fn is_param_ident(x: Expr?) -> str {
+    if x == none { return "" }
+    return match x {
+        Ident(_, name) => name
+        _ => ""
+    }
+}
+
+fn ident_pos(x: Expr?) -> Pos {
+    if x == none { return Pos(0, 0) }
+    return x.pos()
+}
+
+let path_holes = regexp.MustCompile("\\{[^}]*\\}")
+
+fn routes(c: Checker) {
+    let seen: {str: Pos} = {}
+    for r in c.prog.routes {
+        route(c, r)
+        let shape = r.method + " " + path_holes.ReplaceAllString(r.path, "{}")
+        let q = seen.get(shape)
+        if q != none {
+            c.d.add2(r.pos, "also declared at", q, "", "the same route is declared twice")
+        }
+        seen[shape] = r.pos
+    }
+}
+
+fn route(c: Checker, r: RouteDecl) {
+    if r.method not in ["GET", "POST", "PUT", "PATCH", "DELETE"] {
+        c.err(r.pos, "", f"the method must be GET, POST, PUT, PATCH or DELETE, not `{r.method}`")
+    }
+    let in_path: {str: bool} = {}
+    for seg in r.path.removeprefix("/").split("/") {
+        if seg.startswith("{") and seg.endswith("}") {
+            in_path[seg[1:len(seg) - 1]] = true
+        } elif "{" in seg or "}" in seg or "?" in seg or "#" in seg {
+            c.err(r.pos, "a part of the path is either plain text or one `{name}`", f"bad path `{r.path}`")
+        }
+    }
+    if not r.path.startswith("/") { c.err(r.pos, "", "a path starts with `/`") }
+    let used: {str} = set()
+    for q in r.params {
+        let t = c.typ(q.te)
+        q.t = t
+        let inner = if t.k == KOpt { t.elem() } else { t }
+        let simple = inner.k in [KInt, KStr, KBool, KFloat, KErr]
+        let id = is_param_ident(q.def)
+        let fs = if id != "" { c.lookup(id) } else { none }
+        if q.name in in_path {
+            used.add(q.name)
+            if t.k != KInt and t.k != KStr and t.k != KErr {
+                c.err(q.pos, "", f"a part of the path must be int or str, not {t.str()}")
+            }
+        } elif id == "body" and c.lookup("body") == none {
+            q.def = none
+            readable(c, q, t)
+        } elif fs != none and fs.decl != none {
+            let f = fs.decl!
+            let ok = len(f.params) == 1 and prune(f.params[0].t!).k == KStruct and prune(f.params[0].t!).sdecl!.name == "Request"
+            if not ok {
+                c.err(ident_pos(q.def), f"write `fn {id}(req: Request) -> {t.str()}`", f"`{id}` must take one Request")
+            } elif not unify(f.t!.ret!, t) {
+                c.err(q.pos, "", f"`{q.name}` should be {t.str()}, but `{id}` returns {f.t!.ret!.str()}")
+            }
+        } elif t.k == KStruct and t.sdecl!.name == "Request" {} elif q.name == "body" {
+            readable(c, q, t)
+        } elif simple {
+            let d = q.def
+            if d != none { c.check_to(d, t, "the default value") }
+        } else {
+            c.err(q.pos, "name it `body` to read it from the JSON body, or write `= body` for one field of the body", f"a query parameter cannot be {t.str()}")
+        }
+    }
+    for n in in_path {
+        if n not in used {
+            c.err(r.pos, f"add it to the parameters, for example `{n}: int`", f"the path has `\{{n}\}`, but the route has no parameter `{n}`")
+        }
+    }
+    let ret = if r.ret == none { ty_void } else { c.typ(r.ret) }
+    let k = prune(ret)
+    if k.k != KVoid and k.k != KHtml and not (k.k == KStruct and k.sdecl!.name == "Response") {
+        let m = jsonable(ret, false, [])
+        if m != "" { c.err(type_pos(r.ret!), "", m) }
+    }
+    let f = FnDecl(r.pos, r.method + " " + r.path, false, r.params, none, r.body, route=true)
+    f.t = fn_of(ret, [q.t! for q in r.params])
+    c.function(f)
+}
+
+fn type_pos(te: TypeExpr) -> Pos {
+    return match te {
+        NameT(p, _) => p
+        GenT(p, _, _) => p
+        FnT(p, _, _) => p
+        RuleT(p, _, _, _, _, _, _) => p
+        PartialT(p, _) => p
+    }
+}
+
+fn readable(c: Checker, q: Param, x: Type) {
+    let t = if x.k == KPartial { prune(x.args[0]) } else { x }
+    if table_of(t) != none {
+        c.err(q.pos, "declare a struct with the fields a client may send", "a table row cannot be read from a request, because the client could set every column")
+        return
+    }
+    let m = jsonable(t, true, [])
+    if m != "" { c.err(q.pos, "", m) }
+}
+
+# partial_field is body.title for body: partial T: an optional.
+fn partial_field(c: Checker, t: Type, name: str, np: Pos) -> Type {
+    let s = prune(t.args[0]).sdecl!
+    for f in s.fields {
+        if f.name == name { return if prune(f.t!).k == KOpt { f.t! } else { opt_of(f.t!) } }
+    }
+    return c.err(np, "its fields are: " + field_names(s), f"struct `{s.name}` has no field `{name}`")
+}
+
+fn partial_method(c: Checker, e: CallX, t: Type, name: str, np: Pos) -> Type {
+    let s = prune(t.args[0]).sdecl!
+    if name == "has" {
+        if count(c, e, "has", 1, 1, []) {
+            c.check_to(e.args[0], ty_str, "the field name")
+            match e.args[0] {
+                StrLit(lp, v) => {
+                    if not any([f.name == v for f in s.fields]) {
+                        c.err(lp, "its fields are: " + field_names(s), f"struct `{s.name}` has no field `{v}`")
+                    }
+                }
+                _ => {}
+            }
+        }
+        return ty_bool
+    }
+    if name == "apply" {
+        if not count(c, e, "apply", 1, 1, []) { return ty_void }
+        let to = c.check(e.args[0], none)
+        if to.k != KStruct {
+            if to.k != KErr {
+                c.err(e.args[0].pos(), "", f"`apply` needs a row or a struct, not {to.str()}")
+            }
+            return ty_void
+        }
+        for a in s.fields {
+            let b: Param? = none
+            for f in to.sdecl!.fields {
+                if f.name == a.name and b == none { b = f }
+            }
+            if b == none {
+                c.err(e.pos, "set the fields one by one with `if body.has(...)`", f"`{to.str()}` has no field `{a.name}`")
+                return ty_void
+            }
+            let at = prune(a.t!)
+            let bt = prune(b.t!)
+            let wraps = bt.k == KOpt and at.k != KOpt
+            if wraps and not unify(bt.args[0], at) or not wraps and not unify(at, bt) {
+                c.err(e.pos, "set this field yourself", f"field `{a.name}` is {at.str()} in `{s.name}`, but {bt.str()} in `{to.str()}`")
+                return ty_void
+            }
+        }
+        return ty_void
+    }
+    check_args(c, e)
+    return c.err(np, f"it has: has, apply, and the fields of `{s.name}`", f"a partial value has no method `{name}`")
+}
+
+let url_attr = regexp.MustCompile("(?i)\\b(href|src|action|formaction|poster|cite)\\s*=\\s*[\"']$")
+let bare_attr = regexp.MustCompile("=\\s*$")
+let in_tag = regexp.MustCompile("<[a-zA-Z!/][^<>]*$")
+let on_attr = regexp.MustCompile("(?i)\\s(on\\w+|style)\\s*=\\s*(\"[^\"]*|'[^']*)$")
+
+# html checks where values are put into a page, so that escaping them is enough.
+fn html_text(c: Checker, parts: [FmtPart]) -> Type {
+    let types = fstr(c, parts)
+    let text = ""
+    let k = 0
+    for q in parts {
+        let x = q.x
+        if x == none {
+            text += q.lit
+            continue
+        }
+        let t = prune(types[k])
+        k += 1
+        let p = x.pos()
+        let low = text.lower()
+        let tag = in_tag.FindString(text)
+        if low.rfind("<script") > low.rfind("</script") or low.rfind("<style") > low.rfind("</style") {
+            c.err(p, "put the value into a `data-...` attribute and read it from there", "values cannot be inserted into a script or style")
+        } elif tag != "" and on_attr.MatchString(tag) {
+            c.err(p, "put the value into a `data-...` attribute and read it from there", "values cannot be inserted into script and style attributes")
+        } elif tag != "" and bare_attr.MatchString(text) {
+            c.err(p, "write `=\"{...}\"`", "an attribute value needs quotes")
+        }
+        if t.k == KHtml and tag != "" { c.err(p, "", "Html cannot be inserted into a tag") }
+        text += "x"
+    }
+    return ty_html
+}
+
+# --- changing stored tables: was, drop, migrate ---
+
+fn schema(c: Checker) {
+    let tables: {str: StructDecl} = {}
+    let was_table: {str: StructDecl} = {}
+    for s in c.prog.structs {
+        if s.table { tables[s.name] = s }
+    }
+    let column = (s: StructDecl, name: str) => any([q.name == name for q in s.fields])
+    for s in c.prog.structs {
+        if not s.table { continue }
+        if s.was != "" {
+            let o = was_table.get(s.was)
+            if s.was in tables {
+                c.err(s.was_pos, "`was` names a table that the program no longer has", f"table `{s.was}` is still declared")
+            } elif o != none {
+                c.err(s.was_pos, "", f"`{o.name}` and `{s.name}` cannot both have been `{s.was}`")
+            } else {
+                was_table[s.was] = s
+            }
+        }
+        let was: {str: Param} = {}
+        for f in s.fields {
+            if f.was == "" { continue }
+            let o = was.get(f.was)
+            if column(s, f.was) {
+                c.err(f.was_pos, "`was` names a column that the table no longer has", f"column `{f.was}` is still declared in table `{s.name}`")
+            } elif o != none {
+                c.err(f.was_pos, "", f"`{o.name}` and `{f.name}` cannot both have been `{f.was}`")
+            } else {
+                was[f.was] = f
+            }
+        }
+    }
+    let seen: {str: Pos} = {}
+    for d in c.prog.drops {
+        let key = d.table + "." + d.col
+        let q = seen.get(key)
+        if q != none {
+            c.d.add2(d.pos, "the other is at", q, "", "the same `drop` is written twice")
+            continue
+        }
+        seen[key] = d.pos
+        let s = tables.get(d.table)
+        let w = was_table.get(d.table)
+        if d.col == "" and s != none {
+            c.err(d.table_pos, f"`drop {d.table}` deletes the stored rows of a table that the program no longer has", f"table `{d.table}` is still declared")
+        } elif d.col == "" and w != none {
+            c.err(d.table_pos, "remove one of the two", f"`{w.name}` was `{d.table}`, so its rows are kept and cannot be dropped")
+        } elif d.col == "" {} elif s == none and w != none {
+            c.err(d.table_pos, f"write `drop {w.name}.{d.col}`", f"the table is now called `{w.name}`")
+        } elif s == none and d.table in c.types {
+            c.err(d.table_pos, "", f"`{d.table}` is not a table")
+        } elif s == none {
+            c.err(d.table_pos, f"to delete the stored rows of a table that is gone, write `drop {d.table}`", f"the program has no table `{d.table}`")
+        } elif column(s, d.col) {
+            c.err(d.col_pos, f"`drop {key}` deletes the stored values of a column that the table no longer has", f"column `{d.col}` is still declared in table `{s.name}`")
+        } else {
+            for f in s.fields {
+                if f.was == d.col {
+                    c.err(d.col_pos, "remove one of the two", f"`{f.name}` was `{d.col}`, so its values are kept and cannot be dropped")
+                }
+            }
+        }
+    }
+    let first: {str: MigrateDecl} = {}
+    for m in c.prog.migrates {
+        m.row.t = c.typ(m.row.te)
+        let ps = [m.row]
+        let table = table_of(m.row.t!)
+        if table == none {
+            if prune(m.row.t!).k != KErr {
+                c.err(type_pos(m.row.te!), "write `migrate (row: SomeTable) { ... }`", f"`migrate` changes the stored rows of a table, and {m.row.t!.str()} is not a table")
+            }
+        } else {
+            let o = first.get(table.name)
+            if o != none {
+                c.d.add2(m.pos, "the other is at", o.pos, "put both into one `migrate`", f"table `{table.name}` has two `migrate`s")
+            } else {
+                first[table.name] = m
+            }
+        }
+        let old = m.old
+        if old != none {
+            old.t = c.typ(old.te)
+            let help = "declare a struct with the stored columns that the code needs, for example `struct OldRow { minutes: float }`"
+            let t = prune(old.t!)
+            let at = type_pos(old.te!)
+            if table_of(t) != none {
+                c.err(at, help, f"the stored row is read as an ordinary struct, not as a row of the table `{t.str()}`")
+            } elif t.k != KStruct and t.k != KErr {
+                c.err(at, help, f"the stored row is read as a struct, not as {t.str()}")
+            } else {
+                let msg = jsonable(t, true, [])
+                if msg != "" { c.err(at, "", msg) }
+            }
+            ps.append(old)
+        }
+        for x in value_returns(m.body) {
+            c.err(x, "write `return` alone to leave early", "a `migrate` has no result")
+        }
+        let f = FnDecl(m.pos, "migrate", false, ps, none, m.body)
+        f.t = fn_of(ty_void, [q.t! for q in ps])
+        c.function(f)
+    }
+}
+
+# value_returns lists the places of the values of `return`s in a block, outside the functions inside it.
+fn value_returns(b: Block) -> [Pos] {
+    let out: [Pos] = []
+    for s in b.stmts {
+        match s {
+            ReturnS(_, x) => { if x != none { out.append(x.pos()) } }
+            WhileS(_, _, body) => out.extend(value_returns(body))
+            ForS(_, _, _, body) => out.extend(value_returns(body))
+            TryS(_, body, _, handler) => {
+                out.extend(value_returns(body))
+                out.extend(value_returns(handler))
+            }
+            BlockS(_, inner) => out.extend(value_returns(inner))
+            ExprS(_, x) => out.extend(expr_value_returns(x))
+            _ => {}
+        }
+    }
+    return out
+}
+
+fn expr_value_returns(e: Expr) -> [Pos] {
+    return match e {
+        If(_, _, then, els) => value_returns(then) + if els != none {
+            value_returns(els)
+        } else {
+            []
+        }
+        Match(_, _, arms) => [p for a in arms for p in value_returns(a.body)]
+        _ => []
+    }
+}

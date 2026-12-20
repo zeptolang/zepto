@@ -118,9 +118,6 @@ fn check_program(prog: Program, name: str, src: str, hint: fn(str) -> str) -> Di
     }
     if "parse_date" in src or "Date" in src { add_prelude(prog, date_prelude) }
     if len(prog.imports) > 0 { fail(not_yet("Go packages")) }
-    if len(prog.routes) > 0 or len(prog.drops) > 0 or len(prog.migrates) > 0 or any([s.table for s in prog.structs]) {
-        fail(not_yet("tables and routes"))
-    }
     let c = Checker(Diags(), prog, hint=hint, file=name)
     c.early = true
     c.declare()
@@ -131,6 +128,8 @@ fn check_program(prog: Program, name: str, src: str, hint: fn(str) -> str) -> Di
     for f in prog.fns {
         c.function(f)
     }
+    routes(c)
+    schema(c)
     c.tests()
     for s in prog.structs {
         for m in s.methods {

@@ -270,6 +270,11 @@ func (t *stype) String() string {
 	return t.name
 }
 
+// named reports whether a struct or enum occurs in the type.
+func (t *stype) named() bool {
+	return t.k == 'N' || slices.ContainsFunc(t.args, (*stype).named)
+}
+
 func fieldOf(fs []sfield, name string) *sfield {
 	for i := range fs {
 		if fs[i].name == name {
@@ -1333,7 +1338,9 @@ func planSchema(path string, s *storedSchema, pending []*schemaMigrate) *schemaP
 			}
 			if sc != nil && fit(sc.typ, parseType(dc.typ)) {
 				cp.from, taken[sc] = sc.name, true
-				if a, b := parseType(sc.typ), parseType(dc.typ); sc.typ != dc.typ {
+				// The same name may stand for another struct or enum now, at any depth: wherever a type
+				// has a name, the stored values are looked through for an int that becomes a float.
+				if a, b := parseType(sc.typ), parseType(dc.typ); sc.typ != dc.typ || a.named() {
 					cp.wider = func(v *jsonNode) string { return inexact(v, a, b, &s.types, env, 0) }
 				}
 				same = same && sc.name == dc.name && sc.typ == dc.typ

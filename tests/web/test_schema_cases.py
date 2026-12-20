@@ -289,6 +289,21 @@ refused("table Task {\n    n: float\n    more: [int]\n}\n" + ROWS, d, """FILE: r
 """)
 serves("table Task {\n    n: int\n    more: [float]\n}\n" + ROWS, d, {"/tasks": [{"id": 1, "n": 5, "more": [1.0, 2.0]}, {"id": 2, "n": 9007199254740993, "more": [3.0]}]})
 
+# the same where the int is inside a struct or an enum whose name stays: in a column, a struct in a struct, a list, a map
+B = 1152921504606846977                       # 2**60 + 1, which no float is
+types = {"W": "struct W { n: int }", "K": "enum K { F(p: int), G }", "WL": "struct WL { n: int }", "Outer": "struct Outer { inner: W2 }", "W2": "struct W2 { m: int }",
+         "KM": "enum KM { F(int), G }", "Small": "struct Small { n: int }"}
+def deep(**changed): return "table Task {\n    w: W\n    k: K\n    ws: [WL]\n    deep: Outer\n    ks: {str: KM}\n    s: Small\n}\n" + "\n".join({**types, **changed}.values()) + "\n" + ROWS
+row1 = {"id": 1, "w": {"n": 1}, "k": "G", "ws": [{"n": 2}], "deep": {"inner": {"m": 3}}, "ks": {"a": "G", "b": {"F": [4]}}, "s": {"n": 5}}
+row2 = {"id": 2, "w": {"n": B}, "k": {"F": {"p": B}}, "ws": [{"n": 2}, {"n": B}], "deep": {"inner": {"m": B}}, "ks": {"a": "G", "b": {"F": [B]}}, "s": {"n": 6}}
+d = data([["Task", row1]], [["Task", row2]])
+serves(deep(), d, {"/tasks": [row1, row2]})
+before = folder(d)
+for col, name, new in [("w", "W", "struct W { n: float }"), ("k", "K", "enum K { F(p: float), G }"), ("ws", "WL", "struct WL { n: float }"), ("deep", "W2", "struct W2 { m: float }"), ("ks", "KM", "enum KM { F(float), G }")]:
+    refused(deep(**{name: new}), d, has=[f"row 2 of `Task` holds {B} in `{col}`, which a float cannot hold exactly"])
+if folder(d) != before: stop("a refused int -> float inside a named type changed the data")
+serves(deep(Small="struct Small { n: float }"), d, {"/tasks": [{**row1, "s": {"n": 5.0}}, {**row2, "s": {"n": 6.0}}]})       # small numbers stay the same numbers
+
 # --- wider types carry over, narrower ones need an answer ---
 d = data([["Task", {"id": 1, "n": 5, "where": {"city": "Riga"}, "kind": "Bug", "tags": [1, 2], "opt": 4}]], [["Task", {"id": 2, "n": -1, "where": {"city": "Oslo"}, "kind": {"Feature": {"points": 3}}, "tags": [], "opt": 0}]])
 wide = "table Task {\n    n: int\n    where: Addr\n    kind: Kind\n    tags: [int]\n    opt: int\n}\nstruct Addr { city: str }\nenum Kind { Bug, Feature(points: int) }\n"

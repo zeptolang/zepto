@@ -644,6 +644,179 @@ func (g *ngen) rules(te TypeExpr, t *Type, x nval, fail func(m native.Reg)) {
 	}
 }
 
+// deepRules returns the name of a function of one word (a value of type t) that checks the rules of
+// struct fields inside it and returns the first message (as ".floor must be ..." or "[2].floor must
+// be ..."), or 0 when every rule holds. It returns "" when t has none (web.go's deepRules).
+func (g *ngen) deepRules(t *Type) string {
+	var needs func(t *Type, seen map[any]bool) bool
+	needs = func(t *Type, seen map[any]bool) bool {
+		t = prune(t)
+		switch t.K {
+		case kStruct:
+			s := t.Struct
+			if s.Table || seen[s] {
+				return false
+			}
+			seen[s] = true
+			for _, f := range s.Fields {
+				if f.TE != nil && g.tg.hasRule(f.TE) || needs(f.t, seen) {
+					return true
+				}
+			}
+		case kEnum:
+			if seen[t.Enum] {
+				return false
+			}
+			seen[t.Enum] = true
+			for _, v := range t.Enum.Variants {
+				for _, f := range v.Fields {
+					if needs(f.t, seen) {
+						return true
+					}
+				}
+			}
+		case kList, kOpt, kTuple:
+			for _, a := range t.Args {
+				if needs(a, seen) {
+					return true
+				}
+			}
+		case kMap:
+			return needs(t.Args[1], seen)
+		}
+		return false
+	}
+	t = prune(t)
+	if !needs(t, map[any]bool{}) {
+		return ""
+	}
+	key := t.String()
+	if g.deep == nil {
+		g.deep = map[string]string{}
+	}
+	if name, ok := g.deep[key]; ok {
+		return name
+	}
+	name := fmt.Sprintf("rulesIn%d", len(g.deep))
+	g.deep[key] = name
+	g.later = append(g.later, func() {
+		g.captured = map[*Sym]bool{}
+		x := &Sym{Name: "x", t: tyInt}
+		g.start(name, []*Param{{sym: x, t: tyInt}}, tyInt)
+		g.quiet = true
+		defer func() { g.quiet = false }()
+		xv := g.vars[x]
+		ret := func(m native.Reg) {
+			i := native.NewIns(native.OpRet)
+			i.A = m
+			g.emit(i)
+		}
+		inner := func(ft *Type, v native.Reg, wrap func(m native.Reg) native.Reg) {
+			if d := g.deepRules(ft); d != "" {
+				m := g.call(d, tyInt, v)
+				bad, ok := g.f.NewBlock(), g.f.NewBlock()
+				g.br(m, bad, ok)
+				g.enter(bad)
+				ret(wrap(m))
+				g.enter(ok)
+			}
+		}
+		switch t.K {
+		case kStruct:
+			for i, f := range t.Struct.Fields {
+				ft := prune(f.t)
+				has := f.TE != nil && g.tg.hasRule(f.TE)
+				d := g.deepRules(ft)
+				if !has && d == "" {
+					continue
+				}
+				fv := g.load(xv, int64(8*i), ft)
+				if has {
+					prefix := "." + f.Name + " "
+					g.rules(f.TE, ft, fv, func(m native.Reg) { ret(g.rt("rt_cat", tyStr, g.str(prefix), m)) })
+				}
+				if d != "" {
+					prefix := "." + f.Name
+					inner(ft, fv.r, func(m native.Reg) native.Reg { return g.rt("rt_cat", tyStr, g.str(prefix), m) })
+				}
+			}
+		case kEnum:
+			tag := g.load(xv, 0, tyInt).r
+			for vi, v := range t.Enum.Variants {
+				anyDeep := false
+				for _, f := range v.Fields {
+					if g.deepRules(f.t) != "" {
+						anyDeep = true
+						break
+					}
+				}
+				if !anyDeep {
+					continue
+				}
+				hit, next := g.f.NewBlock(), g.f.NewBlock()
+				g.brc(native.EQ, tag, native.NoReg, int64(vi), hit, next)
+				g.enter(hit)
+				for fi, f := range v.Fields {
+					ft := prune(f.t)
+					if g.deepRules(ft) != "" {
+						fv := g.load(xv, int64(8*(fi+1)), ft)
+						prefix := fmt.Sprintf("(%s).%d", v.Name, fi)
+						inner(ft, fv.r, func(m native.Reg) native.Reg { return g.rt("rt_cat", tyStr, g.str(prefix), m) })
+					}
+				}
+				ret(g.konst(0))
+				g.enter(next)
+			}
+		case kList:
+			l := g.reg(t)
+			g.mov(l, xv)
+			i := g.f.NewReg(native.I)
+			g.mov(i, g.konst(0))
+			head, body, after := g.f.NewBlock(), g.f.NewBlock(), g.f.NewBlock()
+			g.jmp(head)
+			g.enter(head)
+			g.brc(native.LT, i, g.listLen(l), 0, body, after)
+			g.enter(body)
+			et := prune(t.Args[0])
+			el := g.elemLoad(l, i, et)
+			inner(et, el.r, func(m native.Reg) native.Reg { return g.rt("rule_at", tyStr, i, m) })
+			ins := native.NewIns(native.OpAdd)
+			ins.Dst, ins.A, ins.Imm = i, i, 1
+			g.emit(ins)
+			g.jmp(head)
+			g.enter(after)
+		case kOpt:
+			some, done := g.f.NewBlock(), g.f.NewBlock()
+			g.br(xv, some, done)
+			g.enter(some)
+			et := prune(t.Args[0])
+			v := g.unbox(xv, et)
+			ret(g.call(g.deepRules(et), tyInt, v.r))
+			g.enter(done)
+		case kTuple:
+			for i, a := range t.Args {
+				at := prune(a)
+				if g.deepRules(at) != "" {
+					v := g.load(xv, int64(8*i), at)
+					prefix := fmt.Sprintf("[%d]", i)
+					inner(at, v.r, func(m native.Reg) native.Reg { return g.rt("rt_cat", tyStr, g.str(prefix), m) })
+				}
+			}
+		case kMap:
+			vt := prune(t.Args[1])
+			g.mapLoop(xv, func(mreg, j native.Reg) {
+				v := g.mapVal(mreg, j, t)
+				inner(vt, v.r, func(m native.Reg) native.Reg {
+					k := g.mapKey(mreg, j, t)
+					return g.rt("rule_key", tyStr, g.toStr(k), m)
+				})
+			}, func() {})
+		}
+		ret(g.konst(0))
+	})
+	return name
+}
+
 // jsonType refuses parse_json into a type that json.go reads in a way native/rt/json.c does not.
 func (g *ngen) jsonType(t *Type, seen map[string]bool) {
 	t = prune(t)

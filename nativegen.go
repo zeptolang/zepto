@@ -224,16 +224,17 @@ type ngen struct {
 	captured map[*Sym]bool       // variables that a function value uses: they live in cells on the heap
 	cell     map[*Sym]bool       // in the current function, the register of the variable holds its cell
 	lambdas  int
-	// JSON
-	jsonParse bool     // the program calls parse_json: descriptions of structs name the defaults of fields
-	later     []func() // functions to write after those of the program
+	// JSON and rules
+	jsonParse bool              // the program calls parse_json: descriptions of structs name the defaults of fields
+	deep      map[string]string // the functions of deepRules, by type string
+	later     []func()          // functions to write after those of the program
 	// the place that runtime errors report, as gen.go's g.at sets it; none in prelude functions
 	pos   Pos
 	quiet bool
 }
 
 func nativeLower(p *Program) *native.Module {
-	g := &ngen{prog: p, m: &native.Module{Main: "f_main", Init: "init_globals"}, globals: map[*Sym]int64{}, has: map[*Sym]int64{}, fnames: map[*FnDecl]string{}, strs: map[string]string{}, variants: map[string]*Variant{}}
+	g := &ngen{prog: p, m: &native.Module{Main: "f_main", Init: "init_globals"}, globals: map[*Sym]int64{}, has: map[*Sym]int64{}, fnames: map[*FnDecl]string{}, strs: map[string]string{}, variants: map[string]*Variant{}, deep: map[string]string{}}
 	g.tg = &gen{prog: p, tuples: map[int]bool{}, helper: map[string]bool{}, imported: map[string]string{}}
 	if p.usesTables || len(p.Migrates) > 0 || len(p.Drops) > 0 || p.tables() {
 		unsupported("tables")

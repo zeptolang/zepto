@@ -189,11 +189,13 @@ static i64 rune_width(const u8 *s, i64 n) { // the width of the first rune, as u
     return need;
 }
 
+enum { JSON_DEPTH = 10000 }; // runtime/json.go's jsonDepth
+
 static JNode *pvalue(Parser *p, JNode *parent, Str *at) {
     JNode *n = rt_alloc(sizeof(JNode), SCAN);
     n->parent = parent, n->at = at;
     u8 c = peek(p);
-    if (++p->depth > 10000) pfail(p, "nested too deeply", 0);
+    if (++p->depth > JSON_DEPTH) pfail(p, "nested too deeply", 0);
     if (c == '{' || c == '[') {
         n->kind = c;
         p->i++;
@@ -818,6 +820,8 @@ Str *rule_one_of(Str *s, List *vs) {
 }
 
 Str *at_index(i64 i, Str *m) { return rt_sprintf("[%d] %s", i, m); }
+Str *rule_at(i64 i, Str *m) { return rt_sprintf("[%d]%s", i, m); }
+Str *rule_key(Str *k, Str *m) { return rt_sprintf("[%s]%s", k, m); }
 
 i64 rt_is_time(Str *s, i64 datetime); // misc.c
 

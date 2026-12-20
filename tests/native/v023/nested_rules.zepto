@@ -1,0 +1,56 @@
+# Zepto 0.2.5: rules of struct fields nested inside structs, lists, maps, optionals, tuples and enums
+# when parsed from JSON (including type aliases and outer + inner rules).
+type Rate = float(0.0..1.0)
+type Tag = str(1..5)
+
+struct Addr {
+    street: str
+    floor: int(0..50)
+}
+
+struct Room {
+    name: str(1..)
+    size: int(1..)
+    rate: Rate = 0.5
+    tags: [Tag](1..2) = ["ok"]
+}
+
+enum Place {
+    Empty
+    One(Addr)
+    Named(r: Room, a: Addr)
+}
+
+struct Home {
+    addr: Addr
+    rooms: [Room](1..2) = []
+    spare: Addr? = none
+    pair: (int, Addr) = (0, Addr(street="d", floor=1))
+    by_str: {str: Addr} = {}
+    by_int: {int: Room} = {}
+    place: Place = Empty
+}
+
+fn check_home(text: str) {
+    try {
+        let h: Home = parse_json(text)
+        print("ok", h.addr.floor, len(h.rooms), h.spare != none)
+    } catch e {
+        print("err", e)
+    }
+}
+
+fn main() {
+    check_home("""{"addr": {"street": "a", "floor": 3}, "rooms": [{"name": "k", "size": 4}]}""")
+    check_home("""{"addr": {"street": "a", "floor": 99}, "rooms": [{"name": "k", "size": 4}]}""")
+    check_home("""{"addr": {"street": "a", "floor": 3}, "rooms": [{"name": "k", "size": 4}, {"name": "", "size": 2}]}""")
+    check_home("""{"addr": {"street": "a", "floor": 3}, "rooms": [{"name": "k", "size": 4, "rate": 1.5}]}""")
+    check_home("""{"addr": {"street": "a", "floor": 3}, "rooms": [{"name": "k", "size": 4, "tags": [""]}]}""")
+    check_home("""{"addr": {"street": "a", "floor": 3}, "rooms": []}""")
+    check_home("""{"addr": {"street": "a", "floor": 3}, "rooms": [{"name": "k", "size": 4}], "spare": {"street": "b", "floor": -1}}""")
+    check_home("""{"addr": {"street": "a", "floor": 3}, "rooms": [{"name": "k", "size": 4}], "pair": [7, {"street": "b", "floor": 51}]}""")
+    check_home("""{"addr": {"street": "a", "floor": 3}, "rooms": [{"name": "k", "size": 4}], "by_str": {"home": {"street": "b", "floor": -5}}}""")
+    check_home("""{"addr": {"street": "a", "floor": 3}, "rooms": [{"name": "k", "size": 4}], "by_int": {"10": {"name": "a", "size": 0}}}""")
+    check_home("""{"addr": {"street": "a", "floor": 3}, "rooms": [{"name": "k", "size": 4}], "place": {"One": [{"street": "b", "floor": 60}]}}""")
+    check_home("""{"addr": {"street": "a", "floor": 3}, "rooms": [{"name": "k", "size": 4}], "place": {"Named": {"r": {"name": "a", "size": 1}, "a": {"street": "b", "floor": -2}}}}""")
+}

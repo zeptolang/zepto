@@ -329,6 +329,8 @@ func (p *parser) endStmt(where string) {
 	switch {
 	case prev.Kind == tIdent && foreign[prev.Text] != "":
 		failAt(prev.Pos, foreign[prev.Text], "unexpected `%s`", prev.Text)
+	case prev.Kind == tIdent && prev.Text == "every" && (t.Kind == tInt || t.Kind == tStr || t.Kind == tIdent):
+		help = "`every` stands at the top level, beside the functions, not inside one"
 	case t.is(":") && prev.Kind == tIdent:
 		help = "declare variables with `let name: type = value`"
 	case t.is("++"):

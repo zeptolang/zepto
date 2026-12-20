@@ -1270,8 +1270,8 @@ func (g *gen) expr(e Expr) string {
 				}
 				return !computed
 			})
-			if !computed { // xs[max(-9, -3)], xs[~1]: Go would refuse a negative constant when it compiles
-				a[1] = "notConst(" + a[1] + ")"
+			if !computed { // xs[max(-9, -3)], xs[0 - 1]: Go would refuse a bad one when it compiles, or name another number
+				return g.own(e, e.borrowed, "listAt("+a[0]+", "+a[1]+")")
 			}
 		}
 		switch prune(e.X.Type()).K {

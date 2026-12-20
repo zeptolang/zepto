@@ -326,8 +326,14 @@ func imulSlow(a, b int) int {
 	return c
 }
 
-// notConst hides from Go that an index is known when it compiles: a bad one must be a runtime error.
-func notConst(i int) int { return i }
+// listAt is xs[i] for an index that Go can compute when it compiles, such as xs[0 - 1] or xs[~1]: Go
+// refuses a bad one of these, or reports another number, where it must be an ordinary runtime error.
+func listAt[T any](l *List[T], i int) T {
+	if i < 0 || i >= len(l.a) {
+		failf("index out of range [%d] with length %d", i, len(l.a))
+	}
+	return l.a[i]
+}
 
 func ineg(a int) int {
 	if a == math.MinInt {
@@ -1463,10 +1469,15 @@ func setOf[T comparable](xs ...T) *Set[T] {
 func setFrom[T comparable](l *List[T]) *Set[T] { return setOf(l.a...) }
 func setList[T comparable](s *Set[T]) *List[T] { return s.m.keys() }
 
-func (s *Set[T]) len() int      { return s.m.len() }
-func (s *Set[T]) has(x T) bool  { return s.m.has(x) }
-func (s *Set[T]) add(x T)       { s.m.set(x, struct{}{}) }
-func (s *Set[T]) remove(x T)    { s.m.pop(x) }
+func (s *Set[T]) len() int     { return s.m.len() }
+func (s *Set[T]) has(x T) bool { return s.m.has(x) }
+func (s *Set[T]) add(x T)      { s.m.set(x, struct{}{}) }
+func (s *Set[T]) remove(x T) {
+	if !s.m.has(x) {
+		failf("%v is not in the set", keyText(x))
+	}
+	s.m.pop(x)
+}
 func (s *Set[T]) discard(x T)   { s.m.popOr(x, struct{}{}) }
 func (s *Set[T]) clear()        { s.m.clear() }
 func (s *Set[T]) copy() *Set[T] { return setOf(setList(s).a...) }

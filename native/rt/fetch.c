@@ -3,7 +3,17 @@
 // texts. The steps of a call: address_parse, build_request, a connection (pool_take or net_dial), then
 // read_head and read_body, which also write the request (fill). Waiting: net_wait (dns.c), nothing else.
 //
-// Where it leaves Go on purpose, because Go is wrong or wasteful there: native/rt/test_fetch/README.md.
+// Where it leaves Go on purpose:
+//   - a 3xx answer whose Location cannot be read is an answer like any other (Go: an error, although fetch
+//     follows no redirect);
+//   - a space in the query is sent as %20 (Go sends it as it is, which breaks the first line of the request);
+//   - "no answer within N seconds" only when N seconds have gone by; a connection or a DNS server that gives up
+//     earlier is named (Go says N seconds for every time limit, its own 30 s for a connection included);
+//   - the headers of the answer are in the order in which they came (Go: in a new random order each time);
+//   - the answer counts when the server sent one and closed before it had taken the whole body of the request;
+//   - which connections are kept, and for which requests they are used again (see pool).
+// Not here, but in Go: names with other letters than a-z (refused), fe80::1%en0 with the name of an interface
+// (refused), and HTTP_PROXY (ignored: the connection is made directly).
 #include "desc.h"
 #include "fetch.h"
 #include "rt.h"

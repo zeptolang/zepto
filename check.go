@@ -138,6 +138,9 @@ func (c *checker) lookup(name string) *Sym {
 	return s
 }
 
+// place names a position in a message: file and line.
+func (c *checker) place(p Pos) string { return fmt.Sprintf("%s:%d", c.prog.Files[p.File].Name, p.Line) }
+
 // globalOf returns the declaration of a global variable.
 func (c *checker) globalOf(name string) *LetStmt {
 	if l := c.later[name]; l != nil {
@@ -335,7 +338,7 @@ func (c *checker) order() {
 		}
 	}
 	path = append(path[i:], path[:i]...)
-	where := func(p Pos) string { return fmt.Sprintf("%s:%d", c.prog.Files[p.File].Name, p.Line) }
+	where := c.place
 	a := path[0]
 	if len(path) == 1 {
 		u := deps[a][a]

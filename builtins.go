@@ -42,6 +42,10 @@ func (c *checker) call(e *Call, want *Type) *Type {
 				}
 				return s.t.Ret
 			}
+			if l, t := c.letOf[s], prune(s.t); l != nil && isBuiltin(f.Name) && t.K != kFn && t.K != kVar && t.K != kErr {
+				c.args(e) // let max = 10 somewhere, and max(a, b) here
+				return c.err(f.pos, fmt.Sprintf("`%s` is the global variable declared at %s, which takes the name from the built-in function: rename the variable", f.Name, c.place(l.Pat.Pos)), "%s is not a function", t)
+			}
 			return c.callValue(e)
 		}
 		if vs := c.variants[f.Name]; vs != nil {

@@ -520,8 +520,10 @@ def turns(base, arena=False):
     got = turn(DUMP, b'[{"k": "fail"}]', key(b"a1"), DUMP, key(b"a2"), b'[{"k": "fail"}]', b'[{"k": "name", "id": 1, "s": "a1"}]')
     check(got[:2] == [rows, (418, b"undone")] and {a for a in got[2:]} == {(500, b"internal error")}, "answers that could know of lost lines are 500, the others are sent", got)
     check(data(d) == base and n.run(DUMP) == rows, "the lost lines are gone", data(d)[len(base):])
+    check(n.run(b"@losses") == (200, b"1"), "the tables were read back once")
     check(turn(DUMP, key(b"a3"), DUMP, b'[{"k": "fail"}]') == [rows, (503, b"the data cannot be stored at the moment"), rows, (418, b"undone")], "503 while the disk does not work, and reading goes on")
     os.remove(FLAG)
+    check(n.run(b"@losses") == (200, b"1"), "and not again while the disk does not work")
     got = turn(key(b"a4"), key(b"a5"), DUMP); check([a[0] for a in got] == [200] * 3 and b"a4" in got[2][1] and b"a1" not in got[2][1], "the disk works again", got)
     ids = got[:2]; now = n.run(DUMP); n.kill(); n.start(); check(n.run(DUMP) == now and ids == [(200, b"4"), (200, b"5")], "after a restart", ids)
     # the disk takes neither the line nor the cut: the rows are still those that the disk has confirmed

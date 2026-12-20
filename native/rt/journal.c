@@ -40,6 +40,7 @@ static struct {
     i64 done_size;  // the length of the file at that fsync
     i64 lost_from, lost_to; // lines after the first up to the second were lost by the last fsync that failed
     bool broken;    // an fsync failed, and no write has reached the disk since
+    i64 losses;     // the tables were read back so often
     Str *why;       // the last line could not be written
     RanList migrated;
 } journal;
@@ -856,10 +857,13 @@ i64 data_sync(void) {
     journal.lost_from = journal.done, journal.lost_to = journal.seq;
     journal.seq++; // what is read from here on is what the disk holds
     journal.done = journal.seq, journal.broken = true;
+    journal.losses++;
     reload_tables();
     rt_arena_on = arena;
     return -1;
 }
+
+i64 data_losses(void) { return journal.losses; }
 
 bool data_lost(i64 no) { return no > journal.lost_from && no <= journal.lost_to; }
 

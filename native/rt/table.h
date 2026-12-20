@@ -175,6 +175,16 @@ bool tx_changed(void);
 // change something; those that read go on. -1 comes once for a failure, not again on the next call.
 i64 data_sync(void);
 bool data_lost(i64 no); // among the lines that the last -1 was about
+
+// A route that pauses (send and sleep of `-> Events`, and any later pause in which other routes run) does as Go's
+// eventStream.step: it may not pause in the middle of a change of a row (tables_changing() > 0: it fails, "`send` cannot
+// run in the middle of a change to a row: compute the value first"); it calls tx_commit and keeps the number, and also
+// data_losses(). What it sends at the pause waits for data_sync like an answer; if data_lost(the number), it is not sent
+// and the route ends there (Go: the stream ends). When the route goes on after the pause and data_losses() is not what it
+// kept, the route must end without running any more code of the program (the stream ends; an answer that is still to
+// come becomes 500): the tables were read back meanwhile, the rows that it holds are objects of before (they may hold
+// changes that were lost), and ids that it has seen may be given to other rows. Go goes on there.
+i64 data_losses(void); // how often the tables were read back from the disk
 void data_close(void); // at the end of serve, after the last data_sync; tables live only in memory from here on
 
 // For `zepto test`: all tables empty, ids from 1.

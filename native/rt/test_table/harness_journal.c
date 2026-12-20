@@ -389,6 +389,7 @@ void serve_lines(void) {
             if (line->p[0] == '@') {
                 if (strEq(line, S("@close"))) data_close(), rt_err_str(rt_sprintf("wiped %d\n", wiped)), exit_(0);
                 if (strEq(line, S("@dump"))) answer(200, dump()), flushOut();
+                if (strEq(line, S("@losses"))) answer(200, showInt(data_losses())), flushOut();
                 if (str_startswith(line, S("@jail "))) jail(strToInt(str_removeprefix(line, S("@jail "))));
                 continue;
             }

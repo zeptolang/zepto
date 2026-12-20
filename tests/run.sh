@@ -18,6 +18,8 @@ python3 fmt_check.py "$zepto" *.zepto > "$tmp/fmt" || { echo "FAIL fmt_check"; c
 "$zepto" build web/store.zepto -o "$tmp/store" && python3 web/test_compact.py "$tmp/store" > "$tmp/web" && python3 web/test_store.py "$tmp/store" 7 400 >> "$tmp/web" ||
     { echo "FAIL web"; cat "$tmp/web"; bad=1; }
 python3 web/test_schema_syntax.py "$zepto" > "$tmp/schema" || { echo "FAIL schema syntax"; cat "$tmp/schema"; bad=1; }
+"$zepto" build web/rows.zepto -o "$tmp/rows" && python3 web/test_rows.py "$tmp/rows" > "$tmp/web" || { echo "FAIL web/test_rows.py"; cat "$tmp/web"; bad=1; }
+for t in web/fixed/[0-9]*.py; do python3 "$t" "$zepto" > "$tmp/fixed" 2>&1 || { echo "FAIL $t (a finding that was fixed is back)"; tail -5 "$tmp/fixed"; bad=1; }; done
 # a folder is one program: files/shop and files/web have several files each, files/errors holds broken ones
 same() { cmp -s "$tmp/got" "$1" || { echo "FAIL $1"; diff "$tmp/got" "$1" | head -10; bad=1; }; }
 cp -R files/shop "$tmp/shop" && "$zepto" build "$tmp/shop" && for how in index none fail; do "$tmp/shop/shop" $how; done > "$tmp/got" 2>&1
@@ -30,14 +32,16 @@ cp -R files/shop "$tmp/two words" && "$zepto" check "$tmp/two words/users.zepto"
 "$zepto" build files/web -o "$tmp/fweb" && python3 files/test_web.py "$tmp/fweb" > "$tmp/web" || { echo "FAIL files/web"; cat "$tmp/web"; bad=1; }
 # programs that must be refused, each with exactly this message
 for f in errors/*.zepto; do "$zepto" check "$f" > "$tmp/got" 2>&1; same "${f%.zepto}.out"; done
+for f in errors/*.json; do "$zepto" check --json "${f%.json}.zepto" > "$tmp/got"; echo "exit $?" >> "$tmp/got"; same "$f"; done
+"$zepto" check files/errors/twice --json > "$tmp/got"; same files/errors/twice.json
+"$zepto" check --json example.zepto > "$tmp/got"; echo "exit $?" >> "$tmp/got"; same errors/none.json.out
 # tests in the language: testing/shop has tests that pass and tests that fail in every way, testing/slow one that never ends
 tested() { "$zepto" test "$@" > "$tmp/got" 2>&1; echo "exit $?" >> "$tmp/got"; }
 tested testing/shop; same testing/shop.out
 tested testing/shop "every test"; same testing/shop.some.out
 tested testing/shop "no such test"; same testing/shop.none.out
 ZEPTO_TEST_SECONDS=1 tested testing/slow; same testing/slow.out
-tested testing/fetch; same testing/fetch.out
-tested testing/forms; same testing/forms.out
+for t in alias text page same fetch forms; do tested testing/$t; same testing/$t.out; done
 "$zepto" emit testing/shop | grep -q "zeptoTests\|func test_\|fails: " && { echo "FAIL tests are in the built program"; bad=1; }
 "$zepto" test ../examples/polls > "$tmp/got" 2>&1 || { echo "FAIL the tests of examples/polls"; cat "$tmp/got"; bad=1; }
 python3 diff_python.py > "$tmp/diff.zepto"

@@ -8,7 +8,6 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	hexenc "encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"html"
@@ -363,17 +362,6 @@ func (a *webAnswer) forLoopback(r *http.Request) {
 
 // --- HTML forms ---
 
-// callBody is the body that call(..., body=x) sends: a str as text (text/plain unless headers say
-// otherwise, so a test can send a form), anything else as JSON. The code of call has already written
-// x as JSON, so a str is the JSON string that it became.
-func callBody(body string) (string, string) {
-	var text string
-	if strings.HasPrefix(body, `"`) && json.Unmarshal([]byte(body), &text) == nil {
-		return text, "text/plain; charset=utf-8"
-	}
-	return body, "application/json"
-}
-
 // form reads the body of an HTML form as an object of text fields, or gives nil if the body is not
 // a form. A field sent several times is a list. Files are kept for Upload parameters.
 func (q *webRequest) form() *jsonNode {
@@ -563,6 +551,8 @@ func answer(r *http.Request, maxBody int) (a *webAnswer) {
 	if q.query, err = url.ParseQuery(r.URL.RawQuery); err != nil {
 		return jsonError(400, "bad query string")
 	}
+	inRoutes.Add(1) // call() must know that a route is running
+	defer inRoutes.Add(-1)
 	if found.reads {
 		lock.RLock()
 		defer lock.RUnlock()

@@ -34,6 +34,10 @@ func (c *checker) call(e *Call, want *Type) *Type {
 	switch f := e.Fn.(type) {
 	case *Ident:
 		if s := c.lookup(f.Name); s != nil {
+			if s.fn != nil && s.fn.Self && s.fn.owner == nil { // reported where it is declared
+				c.args(e)
+				return s.t.Ret
+			}
 			if s.fn != nil {
 				f.Sym, f.t = s, s.t
 				if c.bindArgs(e, s.fn.Params, "`"+f.Name+"`", nil) {
@@ -63,6 +67,17 @@ func (c *checker) call(e *Call, want *Type) *Type {
 			}
 			if t.K == kStruct {
 				s := t.Struct
+				if s.Name == "Response" && s.Pos.Line == 0 { // Response(page(...)): a page is the text of an answer
+					x := (*Expr)(nil)
+					if body := e.named("body"); len(e.Args) > 0 {
+						x = &e.Args[0]
+					} else if body != nil {
+						x = &body.X
+					}
+					if x != nil && c.check(*x, nil).K == kHtml {
+						*x = &Conv{node: node{(*x).P(), tyStr}, X: *x, Kind: "text"}
+					}
+				}
 				if c.bindArgs(e, s.Fields, "`"+s.Name+"`", nil) {
 					e.emit = func(g *gen, a []string) string { return "(&S_" + s.Name + "{" + strings.Join(a, ", ") + "})" }
 				}
@@ -72,7 +87,20 @@ func (c *checker) call(e *Call, want *Type) *Type {
 			return c.err(f.pos, "create a value with one of its variants", "`%s` is an enum", f.Name)
 		}
 		if isBuiltin(f.Name) {
-			return c.builtin(e, f.Name, want)
+			t := c.builtin(e, f.Name, want)
+			// sorted(row.parts), enumerate, zip, min and the like hand on what is in the list they get, and a
+			// function they are given may change it: then they get a copy of the part of the row.
+			if hands := carries(t) || slices.ContainsFunc(e.argv, func(a Expr) bool { return a != nil && a.Type() != nil && prune(a.Type()).K == kFn }); hands {
+				for _, a := range e.argv {
+					for cv, ok := a.(*Conv); ok; cv, ok = a.(*Conv) {
+						a = cv.X
+					}
+					if a != nil && rowField(a) != nil && a.Type() != nil && holdsParts(a.Type()) {
+						unborrow(a)
+					}
+				}
+			}
+			return t
 		}
 		c.args(e)
 		help := map[string]string{
@@ -251,6 +279,47 @@ func (c *checker) userMethod(e *Call, t *Type, m *FnDecl, recv Expr) *Type {
 }
 
 func methodGo(m *FnDecl) string { return "m_" + m.owner.String() + "_" + m.Name }
+
+// inRow is for a method that is called on a part of a row, such as row.tags.append(x) or row.by.get(k).
+// If it changes the part, that is a change of the row: stored, and undone if the route fails. What
+// it returns is a copy, like everything that is read out of a row.
+func (e *Call) inRow(row *Field, changes bool) {
+	inner, table := e.emit, tableOf(row.X.Type()).Name
+	if changes {
+		e.Changes, e.Impure = true, true
+	}
+	e.emit = func(g *gen, a []string) string {
+		r := ""
+		if changes {
+			r = g.expr(row.X)
+			g.emit("T_%s.before(%s)", table, r)
+		}
+		s := inner(g, a)
+		if k := prune(e.t).K; k == kVoid || k == kErr || k == kNever {
+			if changes {
+				g.emit("%s", s)
+				s = ""
+			}
+		} else {
+			cl, t := g.clone(e.t), prune(e.t)
+			if e.method == nil && slices.Contains([]Kind{kList, kMap, kSet}, t.K) && g.clone(t.Args[len(t.Args)-1]) == "" {
+				cl = "" // a built-in method makes a new list, map or set, and what is in this one cannot change
+			}
+			if cl != "" {
+				s = cl + "(" + s + ")"
+			}
+			if changes {
+				t := g.tmp()
+				g.emit("%s := %s", t, s)
+				s = t
+			}
+		}
+		if changes {
+			g.emit("T_%s.after(%s)", table, r)
+		}
+		return s
+	}
+}
 
 // --- helpers for built-ins ---
 
@@ -486,6 +555,7 @@ func (c *checker) builtin(e *Call, name string, want *Type) *Type {
 		e.code("serve_($0, $1, $2, $3)")
 		return tyVoid
 	case "call": // call(method, path, body=none, token="", headers={}) runs a route of the program, without a network
+		// (body: a str is the text of the request, as a form or a file would be; any other value is sent as JSON)
 		e.Impure, e.Changes = true, true
 		res := c.types["Response"]
 		if !c.count(e, name, 2, 5, "body", "token", "headers") {
@@ -536,13 +606,16 @@ func (c *checker) builtin(e *Call, name string, want *Type) *Type {
 			if !g.helper["call_"] {
 				g.helper["call_"] = true
 				g.queue = append(g.queue, func() {
-					g.emit("func call_(m, p, body string, has bool, token string, h *Map[string, string]) *S_Response { a := callRoute(m, p, body, has, token, h); return &S_Response{F_body: a.body, F_status: a.status, F_type: a.kind, F_headers: a.headers} }")
+					g.emit("func call_(m, p, body, kind, token string, h *Map[string, string]) *S_Response { a := callRoute(m, p, body, kind, token, h); return &S_Response{F_body: a.body, F_status: a.status, F_type: a.kind, F_headers: a.headers} }")
 				})
 			}
-			if body != nil {
-				a[2] = "writeJSON(" + a[2] + ", " + g.toJSON(body) + ", 0)"
+			kind := "" // of the body: a str is sent as it is, every other value as JSON
+			if body != nil && prune(body).K == kStr {
+				kind = "text/plain; charset=utf-8"
+			} else if body != nil {
+				a[2], kind = "writeJSON("+a[2]+", "+g.toJSON(body)+", 0)", "application/json"
 			}
-			return fmt.Sprintf("call_(%s, %s, %s, %v, %s, %s)", a[0], a[1], a[2], body != nil, a[3], a[4])
+			return fmt.Sprintf("call_(%s, %s, %s, %q, %s, %s)", a[0], a[1], a[2], kind, a[3], a[4])
 		}
 		return res
 	case "sha256", "today", "add_days", "days_between", "weekday", "unix_time", "hash_password", "check_password", "random_token", "now", "now_ms", "iso_time", "csv_rows", "csv_text", "quote_url":
@@ -901,6 +974,10 @@ func (c *checker) builtin(e *Call, name string, want *Type) *Type {
 		if !unify(t, listOf(el)) {
 			return c.err(e.Args[0].P(), "", "`%s` works on a list, not on %s", name, t)
 		}
+		if rowField(e.Args[0]) != nil { // the argument would be a copy, and the change lost
+			c.err(e.Args[0].P(), "take it out, change it and put it back: `let h = row.heap`, `"+name+"(h, ...)`, `row.heap = h`",
+				"`%s` changes its list, but a list of a row is changed through the row", name)
+		}
 		if n == 2 {
 			c.checkTo(&e.Args[1], el, "the new element")
 		}
@@ -1084,25 +1161,8 @@ func (c *checker) method(e *Call, f *Field, want *Type) *Type {
 	row := rowField(f.X)
 	borrow(f.X)
 	defer func() {
-		if row != nil && changing[name] && e.emit != nil { // row.tags.append(x) changes the row
-			e.Changes = true
-			inner, table := e.emit, tableOf(row.X.Type()).Name
-			e.Impure = true
-			e.emit = func(g *gen, a []string) string {
-				r := g.expr(row.X)
-				g.emit("T_%s.before(%s)", table, r)
-				s := inner(g, a)
-				if k := prune(e.t).K; k == kVoid || k == kErr {
-					g.emit("%s", s)
-					s = ""
-				} else {
-					t := g.tmp()
-					g.emit("%s := %s", t, s)
-					s = t
-				}
-				g.emit("T_%s.after(%s)", table, r)
-				return s
-			}
+		if row != nil && e.emit != nil { // row.tags.append(x) changes the row
+			e.inRow(row, changing[name])
 		}
 	}()
 	var r *Type

@@ -3,15 +3,17 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"os/exec"
-	"runtime"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -31,12 +33,41 @@ func (e assertError) String() string {
 		s += "\n    message: " + e.msg
 	}
 	if e.sides {
-		s += "\n    left:  " + e.left + "\n    right: " + e.right
+		l, r, where := nearDifference(e.left, e.right)
+		s += "\n    left:  " + l + "\n    right: " + r + where
 	}
 	if e.structs && e.left == e.right {
 		s += "\n    help: `==` on structs asks whether both are the same object; compare `to_json(a) == to_json(b)`"
 	}
 	return s
+}
+
+// nearDifference cuts two long texts down to what is around the place where they first differ.
+func nearDifference(left, right string) (l, r, where string) {
+	const most = 200
+	a, b := []rune(left), []rune(right)
+	if len(a) <= most && len(b) <= most || left == right {
+		return left, right, ""
+	}
+	d := 0
+	for d < len(a) && d < len(b) && a[d] == b[d] {
+		d++
+	}
+	from := max(0, d-most/4)
+	cut := func(x []rune) string {
+		s, end := "", min(len(x), from+most)
+		if from > 0 {
+			s = "..."
+		}
+		if from < len(x) {
+			s += string(x[from:end])
+		}
+		if end < len(x) {
+			s += "..."
+		}
+		return s
+	}
+	return cut(a), cut(b), fmt.Sprintf("\n    first difference at character %d", d+1)
 }
 
 // errLog gets the traces of routes that fail. `zepto test` keeps them for the report of the test.
@@ -47,38 +78,22 @@ const defaultMaxBody = 1000000
 
 var lastCall string // for the report of a failed test
 
-// inRoute reports whether the code that asks is running inside a route.
-func inRoute() bool {
-	pcs := make([]uintptr, 256)
-	for skip := 2; ; skip += len(pcs) {
-		n := runtime.Callers(skip, pcs)
-		for frames := runtime.CallersFrames(pcs[:n]); ; {
-			f, more := frames.Next()
-			if f.Function == "main.answer" {
-				return true
-			}
-			if !more {
-				break
-			}
-		}
-		if n < len(pcs) {
-			return false
-		}
-	}
-}
+const noAnswer = " (no answer yet)"
+
+// inRoutes counts the routes that are running: answer() keeps it.
+var inRoutes atomic.Int32
 
 // callRoute answers one request the way the server does, without a network: the same reading of
 // parameters, the same answers to bad input, and a route that fails changes nothing.
-func callRoute(method, path, body string, hasBody bool, token string, headers *Map[string, string]) *webAnswer {
-	if inRoute() {
+func callRoute(method, path, body, kind, token string, headers *Map[string, string]) *webAnswer {
+	if inRoutes.Load() > 0 { // tests run one at a time, and a program that serves runs no other code
 		fail("`call` cannot run a route while a route runs; call the function that both need")
 	}
-	body, kind := callBody(body) // web.go
 	r, err := http.NewRequest(method, "http://localhost"+path, strings.NewReader(body))
 	if err != nil || !strings.HasPrefix(path, "/") {
 		fail("call: " + strconv.Quote(method+" "+path) + " is not a method and a path that starts with `/`")
 	}
-	if hasBody {
+	if kind != "" { // of the body; headers may say otherwise
 		r.Header.Set("Content-Type", kind)
 	}
 	if token != "" {
@@ -88,6 +103,7 @@ func callRoute(method, path, body string, hasBody bool, token string, headers *M
 		r.Header.Set(it.k, it.v)
 	}
 	commit() // what the caller has changed stays, whatever the route does
+	lastCall = method + " " + path + noAnswer
 	if goCallsBack {
 		lock.Unlock()
 	}
@@ -101,9 +117,13 @@ func callRoute(method, path, body string, hasBody bool, token string, headers *M
 	if a.status == 204 || a.status == 304 || method == "HEAD" {
 		a.body = ""
 	}
-	if a.headers == nil {
-		a.headers = &Map[string, string]{}
+	sent := &Map[string, string]{} // as a client sees them: x-total is X-Total
+	if a.headers != nil {
+		for it := a.headers.iter(); it.next(); {
+			sent.set(http.CanonicalHeaderKey(it.k), it.v)
+		}
 	}
+	a.headers = sent
 	shown := "(no body)"
 	if a.body != "" {
 		if shown = a.body; len(shown) > 300 {
@@ -116,6 +136,24 @@ func callRoute(method, path, body string, hasBody bool, token string, headers *M
 
 // reset empties a table.
 func (t *Table[T]) reset() { t.rows, t.byID, t.last, t.index = nil, nil, 0, nil }
+
+// testOutput collects what a test prints. The test may still be running when it is read.
+type testOutput struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (o *testOutput) Write(p []byte) (int, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.b.Write(p)
+}
+
+func (o *testOutput) text() string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.b.String()
+}
 
 type zeptoTest struct {
 	name, at string
@@ -148,8 +186,25 @@ func runTests() {
 	}
 	from, failed := 0, 0
 	fmt.Sscan(os.Getenv("ZEPTO_TEST_RESUME"), &from, &failed) // after a test that did not end
+	say := func(format string, a ...any) { fmt.Fprintf(os.Stdout, format, a...) }
+	// One broken function fails many tests in the same way: from five in a row on, the failure is shown
+	// in full once, and the others name the first.
+	type result struct{ line, name, same, rest string }
+	var row []result
+	flush := func() {
+		for i, r := range row {
+			if say("%s", r.line); len(row) >= 5 && i > 0 {
+				say("    same failure as %q\n", row[0].name)
+			} else {
+				say("%s%s", r.same, r.rest)
+			}
+		}
+		row = nil
+	}
 	for i := from; i < len(tests); i++ {
 		t := tests[i]
+		printed := &testOutput{} // what the test prints is shown below its line
+		out = bufio.NewWriter(printed)
 		done := make(chan string, 1)
 		go func() { done <- runTest(t) }()
 		why, stuck := "", false
@@ -157,15 +212,40 @@ func runTests() {
 		case why = <-done:
 		case <-time.After(time.Duration(limit) * time.Second):
 			why, stuck = "    still running after "+plural(limit, "second")+"\n", true
+			if strings.HasSuffix(lastCall, noAnswer) {
+				why += "    waiting for: " + lastCall + "\n"
+			} else if lastCall != "" {
+				why += "    last call: " + lastCall + "\n"
+			}
 		}
 		word := "ok  "
 		if why != "" {
 			word = "FAIL"
 			failed++
 		}
-		fmt.Fprintf(out, "%s  %-*s  %s\n%s", word, width, t.at, t.name, why)
-		out.Flush()
-		if stuck && i+1 < len(tests) { // its code cannot be stopped: another process runs the rest
+		func() {
+			defer func() { recover() }() // the test may be printing at this moment, if it still runs
+			out.Flush()
+		}()
+		out = bufio.NewWriter(io.Discard) // its code cannot be stopped, but what it still prints goes nowhere
+		r := result{line: fmt.Sprintf("%s  %-*s  %s\n", word, width, t.at, t.name), name: t.name}
+		for j, l := range strings.SplitAfter(why, "\n") { // the same failure: the same place, text and values
+			if j > 0 && (!strings.HasPrefix(l, "        ") || strings.HasPrefix(l, "        at ")) {
+				r.rest = why[len(r.same):]
+				break
+			}
+			r.same += l
+		}
+		if text := strings.TrimSuffix(printed.text(), "\n"); text != "" {
+			r.rest += "    > " + strings.ReplaceAll(text, "\n", "\n    > ") + "\n"
+		}
+		if len(row) > 0 && (r.same == "" || r.same != row[0].same) {
+			flush()
+		}
+		if row = append(row, r); r.same == "" || stuck {
+			flush()
+		}
+		if stuck && i+1 < len(tests) { // another process runs the rest
 			c := exec.Command(os.Args[0], os.Args[1:]...)
 			c.Env = append(os.Environ(), fmt.Sprintf("ZEPTO_TEST_RESUME=%d %d", i+1, failed))
 			c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
@@ -175,16 +255,16 @@ func runTests() {
 			os.Exit(1)
 		}
 	}
+	flush()
 	switch {
 	case len(zeptoTests) == 0:
-		fmt.Fprintln(out, "0 tests: the program has no `test \"name\" { ... }`")
+		say("0 tests: the program has no `test \"name\" { ... }`\n")
 	case len(tests) == 0:
-		fmt.Fprintf(out, "0 tests: no test has %q in its name\n", filter)
+		say("0 tests: no test has %q in its name%s\n", filter, os.Getenv("ZEPTO_TEST_NOTE"))
 		failed++
 	default:
-		fmt.Fprintf(out, "%s, %d failed\n", plural(len(tests), "test"), failed)
+		say("%s, %d failed\n", plural(len(tests), "test"), failed)
 	}
-	out.Flush()
 	if failed > 0 {
 		os.Exit(1)
 	}
@@ -207,8 +287,8 @@ func runTest(t zeptoTest) (why string) {
 		text := "runtime error: " + errorText(r)
 		if a, ok := r.(assertError); ok {
 			text = a.String()
-		} else if h, ok := r.(httpError); ok {
-			text += fmt.Sprintf(" (fail with status %d)", h.status)
+		} else if h, ok := r.(httpError); ok { // fail(418, "teapot"), or a second equal value in a unique column
+			text = fmt.Sprintf("failed with status %d: %s (nothing caught it)", h.status, h.msg)
 		}
 		at := strings.Split(strings.TrimSuffix(zeptoTrace(), "\n"), "\n") // "    at file:line", innermost first
 		lines := strings.Split(text, "\n")
@@ -235,6 +315,8 @@ func runTest(t zeptoTest) (why string) {
 	clearTx()
 	fetchFakes = nil // web.go
 	initGlobals()
+	log.Reset() // what the first values of the globals did is not what the test did
+	lastCall = ""
 	t.run()
 	return ""
 }

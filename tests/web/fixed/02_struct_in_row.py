@@ -1,5 +1,8 @@
 """Changing a field of a struct that sits in a list of a row (`row.parts[0].qty += 1`) changes memory
 only: it is not undone when the route fails, and not stored, so a restart loses it."""
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "found"))
 from found import Checks, compile_or_fixed, service, start, verdict
 
 prog = compile_or_fixed(service('''

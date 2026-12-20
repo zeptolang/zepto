@@ -1,0 +1,8 @@
+page.zepto:8:17: error: `s` should be str, but it is Html
+        print(count(h), Response(h).body, Response("x", type=h).type)
+                    ^
+    help: use `str(x)` or an f-string
+page.zepto:8:58: error: `type` should be str, but it is Html
+        print(count(h), Response(h).body, Response("x", type=h).type)
+                                                             ^
+    help: use `str(x)` or an f-string

@@ -114,16 +114,18 @@ def check(c, s, tag):
 
     # cookies
     c(form("/register", [("name", "ann"), ("password", "password1")]).status == 201, "register with a form" + tag)
-    r = form("/login", [("name", "ann"), ("password", "password1")])
-    sc = r.headers.get("set-cookie", "")
-    c(r.status == 302 and "session=" in sc and "HttpOnly" in sc and "SameSite=Lax" in sc and "Max-Age=3600" in sc,
-      "login sets the session cookie" + tag, sc)
-    c("Secure" not in sc, "no Secure on plain http to 127.0.0.1" + tag, sc)
-    token = sc.split("session=")[1].split(";")[0]
-    raw = s.raw(b"POST /login HTTP/1.1\r\nHost: shop.example\r\nContent-Type: application/x-www-form-urlencoded\r\n"
-                b"Content-Length: 27\r\nConnection: close\r\n\r\nname=ann&password=password1")
-    lines = [l for l in raw.split(b"\r\n") if l.lower().startswith(b"set-cookie:")]
-    c(len(lines) == 2 and all(l.endswith(b"; Secure") for l in lines), "two cookies, each with Secure for another host" + tag, lines)
+    def login(host):
+        raw = s.raw(b"POST /login HTTP/1.1\r\nHost: " + host + b"\r\nContent-Type: application/x-www-form-urlencoded\r\n"
+                    b"Content-Length: 27\r\nConnection: close\r\n\r\nname=ann&password=password1")
+        return raw, [l.decode() for l in raw.split(b"\r\n") if l.lower().startswith(b"set-cookie:")]
+    raw, lines = login(f"127.0.0.1:{s.port}".encode())
+    sc = lines[0] if lines else ""
+    c(raw.startswith(b"HTTP/1.1 302") and len(lines) == 2 and sc.startswith("Set-Cookie: session=") and "HttpOnly" in sc
+      and "SameSite=Lax" in sc and "Max-Age=3600" in sc and lines[1].startswith("Set-Cookie: seen=1"), "login sets two cookies" + tag, lines)
+    c(not any("Secure" in l for l in lines), "no Secure on plain http to 127.0.0.1" + tag, lines)
+    token = sc.split("session=")[1].split(";")[0] if sc else ""
+    _, other = login(b"shop.example")
+    c(len(other) == 2 and all(l.endswith("; Secure") for l in other), "Secure for another host" + tag, other)
     r = s.get("/me", headers={"Cookie": f'theme=dark; bad cookie=1; session="{token}"'})
     c(r.status == 200 and r.text == "ann", "the session cookie is read back, also in quotes and next to a bad one" + tag, (r.status, r.text))
     c(s.get("/me").status == 401 and s.get("/me", headers={"Cookie": "session=nothing"}).status == 401, "no or a wrong cookie: 401" + tag)

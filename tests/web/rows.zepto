@@ -1,0 +1,159 @@
+# Parts of rows: a list, map, set or struct in a row is changed through the row, which stores the
+# change and undoes it if the route fails. Everything that is read out of a row is a copy.
+# tests/web/test_rows.py checks it from outside, also across a restart.
+struct Part {
+    name: str
+    qty: int
+    tags: [str] = []
+
+    fn bump(self) {
+        self.qty += 1
+    }
+
+    fn twice(self) {
+        self.bump()
+        self.bump()
+    }
+
+    fn tag(self, t: str) {
+        self.tags.append(t)
+    }
+
+    fn label(self) -> str {
+        return f"{self.name} x{self.qty}"
+    }
+
+    fn all_tags(self) -> [str] {
+        return self.tags
+    }
+}
+
+table Box {
+    parts: [Part] = []
+    by: {str: Part} = {}
+    one: Part?
+    grid: [[int]] = []
+    tags: [str] = []
+    seen: {str} = set()
+}
+
+fn box(id: int) -> Box {
+    return Box.get(id) ?? fail(404, "no such box")
+}
+
+route GET "/health" () -> str {
+    return "ok"
+}
+
+route POST "/boxes" () -> 201 Box {
+    return Box.add(parts=[Part("a", 0), Part("b", 0)], by={"a": Part("a", 0)}, one=Part("one", 0), grid=[[0]])
+}
+
+route GET "/boxes/{id}" (id: int) -> Box {
+    return box(id)
+}
+
+# Every way to change a part through the row.
+route POST "/boxes/{id}/change" (id: int, undo: bool = false) -> Box {
+    let b = box(id)
+    b.parts[0].qty += 1
+    b.parts[1].tags.append("x")
+    b.by["a"].qty = b.by["a"].qty + 1
+    b.one!.qty += 1
+    b.grid[0] += [1]
+    b.grid[0][0] = 7
+    b.tags += ["t"]
+    b.seen |= {"s"}
+    b.parts[0].bump()
+    if undo { fail(418, "undo") }
+    return b
+}
+
+# What is read out of a row is a copy: changing it changes nothing in the row.
+route POST "/boxes/{id}/copies" (id: int) -> [str] {
+    let b = box(id)
+    let p = b.parts[0]
+    p.qty += 100
+    let seen: [str] = []
+    for q in b.parts {
+        q.name = q.name.upper()
+        seen.append(q.label())
+    }
+    let got = b.by.get("a")!
+    got.qty = 100
+    let tags = b.parts[1].all_tags()
+    tags.append("copy")
+    let inner = b.grid[0]
+    inner.append(100)
+    return seen + [p.label(), got.label()] + tags + [str(len(inner))]
+}
+
+# A copy that is changed and put back.
+route POST "/boxes/{id}/back" (id: int) -> Box {
+    let b = box(id)
+    let p = b.parts[1]
+    p.qty += 5
+    b.parts[1] = p
+    let ps = b.parts
+    ps.append(Part("c", 1))
+    b.parts = ps
+    return b
+}
+
+# A method that changes its struct through another method, or through a list in it, changes the row.
+route POST "/boxes/{id}/methods" (id: int, undo: bool = false) -> Box {
+    let b = box(id)
+    b.parts[0].twice()
+    b.parts[1].tag("m")
+    if undo { fail(418, "undo") }
+    return b
+}
+
+# What a built-in function makes of a part of a row holds copies, too.
+route POST "/boxes/{id}/handed" (id: int) -> int {
+    let b = box(id)
+    let n = 0
+    for i, p in enumerate(b.parts) {
+        p.qty += 100
+        n += p.qty + i
+    }
+    for p, k in zip(b.parts, [1, 2, 3]) {
+        p.qty += k
+        n += p.qty
+    }
+    let by_qty = sorted(b.parts, key=p => p.qty)
+    by_qty[0].qty += 100
+    let back = reversed(b.parts)
+    back[0].tags.append("r")
+    let all = list(b.parts)
+    all[0].qty = 100
+    let least = min(b.parts, key=p => p.qty)
+    least.qty = 100
+    let pairs = b.by.items()
+    pairs[0][1].qty += 100
+    let rows = sorted(b.grid)
+    rows[0].append(100)
+    return n + by_qty[0].qty + len(back[0].tags) + all[0].qty + least.qty + pairs[0][1].qty + len(rows[0])
+}
+
+fn with_tag(xs: [str], t: str) -> [str] {
+    xs.append(t)
+    return xs
+}
+
+# A function gets a copy of a part, and what it gives back can be put into the row.
+route POST "/boxes/{id}/given" (id: int) -> Box {
+    let b = box(id)
+    b.tags = with_tag(b.tags, "w")
+    return b
+}
+
+# A method that only looks changes nothing, so this route may run next to others like it.
+route GET "/boxes/{id}/labels" (id: int) -> [str] {
+    let b = box(id)
+    return [b.parts[0].label(), b.one!.label()] + b.parts[1].all_tags()
+}
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1])
+}

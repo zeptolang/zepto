@@ -1,0 +1,5 @@
+ok    main.zepto:34  a role that is not in the list is refused, and nothing is stored
+ok    main.zepto:43  the rules of names hold in a body, also inside lists and for optional fields
+ok    main.zepto:53  and in the parameters of a route, and in parse_json
+3 tests, 0 failed
+exit 0

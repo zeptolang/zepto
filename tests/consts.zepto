@@ -1,0 +1,19 @@
+# Expressions made of literals only: they give what the same values give at run time.
+# (Go computes them when it compiles: it refuses a float out of range and has no negative zero.)
+fn main() {
+    let big = 1e308
+    print(1e308 * 10.0, 1e308 + 1e308, 1e309, -1e309, 1e308 * 10, -1e308 * 10.0 - 1e308)
+    print(1e308 * 10.0 - 1e308 * 10.0, round(1234.5 * 1e+308, 5), big * 10.0, 2.0 * 3.5, 1e-400)
+    print(-0.0, 0.0 * -1.0, [-0.0], f"{-0.0}", 0.0 - 0.0, - (0.0), 1 - 1.0, -0.0 + 0.0)
+    print(1e309 == 1e309, 1e308 * 10.0 > 1e308, - (1e308 * 10.0) < 0.0)
+    # an index that Go can compute when it compiles is still checked when the program runs
+    let xs = [1, 2, 3]
+    print(xs[min(1, 2)], xs[1 | 2], xs[~-1])
+    for bad in [() => xs[max(-9, -3)], () => xs[~1], () => xs[2 | -20], () => xs[min(7, 9)]] {
+        try {
+            print(bad())
+        } catch e {
+            print("error")
+        }
+    }
+}

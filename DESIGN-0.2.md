@@ -158,7 +158,22 @@ The example moves to a folder: `examples/polls/polls.zepto` (the program, unchan
   `[{"file": "users.zepto", "line": 12, "col": 4, "severity": "error", "message": "...", "help": "..."}]`
   (`help` may be `""`; exit code 1 if the list is not empty). Lines and columns start at 1; columns count bytes.
 
-`SPEC.md`: nothing.
+As built (decisions of `core`, accepted by the review): the parser also resynchronises at `def class func
+function impl interface trait pub static const var` in column 1, so that a foreign declaration after a broken
+one is reported instead of swallowed; a rule in a type alias (`type Role = str("admin" | "member")`) is
+applied wherever the alias is the type (before, it was accepted and silently ignored); in `call`, a `str`
+body is sent as text and everything else as JSON; `Response(body)` takes `Html`; five or more equal test
+failures in a row are printed once.
+
+**Rows (findings 01-04 of the runtime hunt).** A list, map, set or struct in a row is changed through the
+row, at any depth, also through a method of the part that changes `self`. Everything else that is read out
+of a row is a copy. A change to such a copy that nobody reads afterwards is a compile error ("this change is
+lost"), and so is handing a part of a row to a function that changes its argument and returns nothing.
+Known gaps (after the merge): a change to a part of a temporary value (`sorted(row.parts)[0].qty += 1`,
+`row.meta.setdefault(k, {})[x] = 1`) silently changes the copy; a change through a second name of the copy
+is not seen by the "lost" check.
+
+`SPEC.md`: one sentence each for named rules and `Response(Html)`; the last bullet of Tables is rewritten.
 
 ## 4. Tables and data
 

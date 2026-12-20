@@ -1,0 +1,65 @@
+# A rule that is written in a `type` declaration holds wherever the name is used for a value from
+# outside: the fields of a body, the parameters of a route, parse_json.
+type Role = str("admin" | "member" | "viewer")
+type Short = str(1..3)
+type Roles = [Role](1..2)
+type Level = int(1..5)
+
+table User { name: str, role: str = "viewer" }
+
+struct NewUser { name: Short, role: Role, more: Roles = ["viewer"], level: Level? }
+
+route POST "/users" (body: NewUser) -> 201 User {
+    return User.add(name=body.name, role=body.role)
+}
+
+route PUT "/users/{id}/role" (id: int, role: Role = body) -> User {
+    let u = User.get(id) ?? fail(404, "no such user")
+    u.role = role
+    return u
+}
+
+route GET "/users" (role: Role = "viewer", level: Level = 1) -> [User] {
+    return User.all(role=role)
+}
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1])
+}
+
+fn post(json: str) -> str {
+    return call("POST", "/users", body=json).body
+}
+
+test "a role that is not in the list is refused, and nothing is stored" {
+    assert call("POST", "/users", body={"name": "ann", "role": "admin"}).status == 201
+    let r = call("PUT", "/users/1/role", body={"role": "boss"})
+    assert r.status == 400 and r.body == "{\"error\": \"role must be one of: admin, member, viewer\"}"
+    assert User.get(1)!.role == "admin"
+    assert call("PUT", "/users/1/role", body={"role": "member"}).status == 200
+    assert User.get(1)!.role == "member"
+}
+
+test "the rules of names hold in a body, also inside lists and for optional fields" {
+    assert post("{\"name\": \"ann\", \"role\": \"boss\"}") == "{\"error\": \"role must be one of: admin, member, viewer\"}"
+    assert post("{\"name\": \"annabel\", \"role\": \"admin\"}") == "{\"error\": \"name must have 1 to 3 characters\"}"
+    assert post("{\"name\": \"ann\", \"role\": \"admin\", \"more\": [\"admin\", \"boss\"]}") == "{\"error\": \"more [1] must be one of: admin, member, viewer\"}"
+    assert post("{\"name\": \"ann\", \"role\": \"admin\", \"more\": []}") == "{\"error\": \"more must have 1 to 2 elements\"}"
+    assert post("{\"name\": \"ann\", \"role\": \"admin\", \"level\": 9}") == "{\"error\": \"level must be from 1 to 5\"}"
+    assert User.count() == 0
+    assert call("POST", "/users", body="{\"name\": \"ann\", \"role\": \"admin\", \"more\": [\"member\"], \"level\": 5}").status == 201
+}
+
+test "and in the parameters of a route, and in parse_json" {
+    assert call("GET", "/users?role=boss").status == 400
+    assert call("GET", "/users?level=7").body == "{\"error\": \"level must be from 1 to 5\"}"
+    assert call("GET", "/users?role=admin&level=2").status == 200
+    let caught = ""
+    try {
+        let u: NewUser = parse_json("{\"name\": \"ann\", \"role\": \"boss\"}")
+        print(u.role)
+    } catch e {
+        caught = e
+    }
+    assert caught == "JSON: .role must be one of: admin, member, viewer"
+}

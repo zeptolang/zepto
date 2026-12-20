@@ -6,6 +6,7 @@ struct Point { x: int, y: int }
 
 let served = 0
 let names: [str] = []
+let healthy = status_of_health() == 200
 
 fn item(id: int) -> Item {
     return Item.get(id) ?? fail(404, "no such item")
@@ -46,6 +47,10 @@ route GET "/whoami" (req: Request) -> {str: str} {
 
 route GET "/moved" () -> Response {
     return redirect("/items")
+}
+
+route GET "/total" () -> Response {
+    return Response(str(len(Item)), headers={"x-total": str(len(Item))})
 }
 
 route GET "/nested" () -> int {

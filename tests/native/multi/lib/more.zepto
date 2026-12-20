@@ -1,0 +1,5 @@
+let factor = 21
+
+fn describe(c: Counter) -> str {
+    return f"{c.name}: {c.total}"
+}

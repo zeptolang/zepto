@@ -1,0 +1,12 @@
+# A program of several files (the folder is the program): globals, structs and functions of the other
+# files, and an error whose lines name the files.
+let start = scale(2)
+
+fn main() {
+    let c = Counter("c", 0)
+    for w in words("a bb ccc") {
+        c.add(len(w))
+    }
+    print(start, c, describe(c))
+    print(average([]))
+}

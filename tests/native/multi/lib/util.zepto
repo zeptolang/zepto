@@ -1,0 +1,20 @@
+struct Counter {
+    name: str
+    total: int
+
+    fn add(self, n: int) {
+        self.total += n
+    }
+}
+
+fn scale(n: int) -> int {
+    return n * factor
+}
+
+fn words(s: str) -> [str] {
+    return s.split()
+}
+
+fn average(xs: [int]) -> int {
+    return sum(xs) // len(xs)
+}

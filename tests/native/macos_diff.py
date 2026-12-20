@@ -35,10 +35,11 @@ def main():
             # and kills a new program written over it
             t = os.path.join(top, str(k))
             os.mkdir(t)
-            src = os.path.join(t, "p.zepto")
-            shutil.copy(prog, src)
-            build = ("cd %s && ZEPTO_TARGET=darwin/arm64 %s build --native p.zepto -o nat; echo native $?; "
-                     "GOOS=darwin GOARCH=arm64 %s build p.zepto -o ref >/dev/null 2>&1; echo ref $?") % (shlex.quote(t), shlex.quote(zepto), shlex.quote(ref))
+            src = "p"  # a folder is one program, as for zepto build DIR
+            if os.path.isdir(prog): shutil.copytree(prog, os.path.join(t, src))
+            else: src = "p.zepto"; shutil.copy(prog, os.path.join(t, src))
+            build = ("cd %s && ZEPTO_TARGET=darwin/arm64 %s build --native " + src + " -o nat; echo native $?; "
+                     "GOOS=darwin GOARCH=arm64 %s build " + src + " -o ref >/dev/null 2>&1; echo ref $?") % (shlex.quote(t), shlex.quote(zepto), shlex.quote(ref))
             out = subprocess.run([dx, "sh", "-c", build], capture_output=True, text=True, cwd=t).stdout
             codes = dict(l.split() for l in out.splitlines() if l.startswith(("native ", "ref ")))
             if codes.get("native") in ("1", "4"):

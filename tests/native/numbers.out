@@ -18,5 +18,5 @@ error: integer overflow (use big for larger values)
 error: my own error
 in try 0
 a-b-1-2.0!
-stderr: runtime error: division by zero
+stderr:     at numbers.zepto:103 in main
 exit status: 1

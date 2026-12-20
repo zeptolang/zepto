@@ -4,7 +4,11 @@
 #   rtmac.sh DIR               objects            rtmac.sh DIR -flto          bitcode for link-time optimization
 #   rtmac.sh DIR -emit-llvm    (with -S) text, for sigs.sh
 set -e
-here=$(cd "$(dirname "$0")" && pwd); out=$1; shift
+here=$(cd "$(dirname "$0")" && pwd)
+# The stamp of a runtime: of its sources, of this script and of the flags. ll.sh refuses a folder with another one.
+stamp() { cat "$here/rtmac.sh" "$here/lines.c" "$here/check.c" "$here"/../rt/*.[ch] | { shasum; echo "$* STRESS=$STRESS CHECK=$CHECK"; } | shasum | cut -c1-16; }
+if [ "$1" = --stamp ]; then shift; stamp "$@"; exit; fi
+out=$1; shift
 mkdir -p "$out/src"; cp "$here"/../rt/*.[ch] "$out/src"
 # Mach-O: a C name has a _ in front, a page address is written sym@PAGE, sym@PAGEOFF, there is no .type, and .hidden is
 # called .private_extern. adr reaches only its own object file, so addresses of code are made with adrp and add.
@@ -64,3 +68,4 @@ for f in "$out"/src/*.c; do
 done
 wait
 for f in "$out"/src/*.c; do [ -f "$out/$(basename "$f" .c).o" ] || exit 1; done
+stamp "$@" > "$out/stamp"

@@ -13,7 +13,13 @@ here=$(cd "$(dirname "$0")" && pwd) z=$1 src=$2 out=$3
 rt=${RT:?}; lto=
 [ -z "$LTO" ] || { rt=$rt-lto; lto=-flto; }
 [ -z "$CHECK" ] || { rt=$rt-check; export ZEPTO_LL_CHECK=1; }
-[ -f "$rt/web.o" ] || sh "$here/rtmac.sh" "$rt" $lto $RT_FLAGS
+want=$(sh "$here/rtmac.sh" --stamp $lto $RT_FLAGS)
+if [ ! -f "$rt/web.o" ]; then
+    sh "$here/rtmac.sh" "$rt" $lto $RT_FLAGS
+elif [ "$(cat "$rt/stamp" 2> /dev/null)" != "$want" ]; then
+    echo "ll.sh: the runtime in $rt was made from other sources or flags (stamp $(cat "$rt/stamp" 2> /dev/null || echo none), now $want): use another RT" >&2
+    exit 1
+fi
 export ZEPTO_TARGET=darwin/arm64
 if [ "$VIA" = c ]; then
     ZEPTO_C=$out.c "$z" build --native "$src" -o "$out.native"
@@ -43,8 +49,10 @@ fi
 # own behind the others, so it moves nothing: the addresses of the first program hold for the second. -S leaves out the
 # notes for the debugger.
 table=${LLTABLE:-$(dirname "$z")/lltable}
+[ -x "$table" ] || { echo "ll.sh: no program for the table of lines: $table (LLTABLE, or ZEPTO_LL_LINES=0)" >&2; exit 1; }
 echo > "$out.lines"
 clang -Wl,-dead_strip -sectcreate __ZLINES __lines "$out.lines" "$@" -o "$out"
 dsymutil -f "$out" -o "$out.dwarf" 2> /dev/null
 "$table" "$out.dwarf" "$out.lines"
+[ "$(od -An -tu8 -N8 "$out.lines" | tr -d ' ')" -gt 0 ] || { echo "ll.sh: the table of lines is empty" >&2; exit 1; }
 clang -Wl,-dead_strip -Wl,-S -sectcreate __ZLINES __lines "$out.lines" "$@" -o "$out"

@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"maps"
 	"math/big"
-	"reflect"
 	"strings"
 )
 
@@ -57,14 +56,19 @@ func parseFile(src string, file int) (prog *Program, err *Diag) {
 	return p.program(), nil
 }
 
-// add appends the declarations of another file: every list of the program, whatever kinds there are.
+// add appends the declarations of another file. Every kind of declaration of the top level is listed
+// here, and nowhere else.
 func (p *Program) add(q *Program) {
-	a, b := reflect.ValueOf(p).Elem(), reflect.ValueOf(q).Elem()
-	for i := 0; i < a.NumField(); i++ {
-		if f := a.Field(i); f.Kind() == reflect.Slice && f.CanSet() {
-			f.Set(reflect.AppendSlice(f, b.Field(i)))
-		}
-	}
+	p.Imports = append(p.Imports, q.Imports...)
+	p.Fns = append(p.Fns, q.Fns...)
+	p.Structs = append(p.Structs, q.Structs...)
+	p.Enums = append(p.Enums, q.Enums...)
+	p.Types = append(p.Types, q.Types...)
+	p.Lets = append(p.Lets, q.Lets...)
+	p.Routes = append(p.Routes, q.Routes...)
+	p.Drops = append(p.Drops, q.Drops...)
+	p.Migrates = append(p.Migrates, q.Migrates...)
+	p.Tests = append(p.Tests, q.Tests...)
 }
 
 func newParser(toks []Token) *parser {

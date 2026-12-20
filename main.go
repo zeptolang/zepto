@@ -36,7 +36,7 @@ func main() {
 		fmt.Println("Zepto " + version)
 		return
 	}
-	if len(args) < 2 && !(len(args) == 1 && args[0] == "test") || args[0] == "test" && len(args) > 3 {
+	if test := len(args) > 0 && args[0] == "test"; test && len(args) > 3 || !test && len(args) < 2 {
 		fmt.Fprint(os.Stderr, usage)
 		os.Exit(2)
 	}

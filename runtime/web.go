@@ -331,6 +331,8 @@ func answer(r *http.Request, maxBody int) (a *webAnswer) {
 		lock.Lock()
 		defer lock.Unlock()
 	}
+	inRoutes.Add(1) // call() must know that a route is running
+	defer inRoutes.Add(-1)
 	defer func() {
 		x := recover()
 		if x == nil {

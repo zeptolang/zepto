@@ -10,9 +10,9 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -79,30 +79,13 @@ var lastCall string // for the report of a failed test
 
 const noAnswer = " (no answer yet)"
 
-// inRoute reports whether the code that asks is running inside a route.
-func inRoute() bool {
-	pcs := make([]uintptr, 256)
-	for skip := 2; ; skip += len(pcs) {
-		n := runtime.Callers(skip, pcs)
-		for frames := runtime.CallersFrames(pcs[:n]); ; {
-			f, more := frames.Next()
-			if f.Function == "main.answer" {
-				return true
-			}
-			if !more {
-				break
-			}
-		}
-		if n < len(pcs) {
-			return false
-		}
-	}
-}
+// inRoutes counts the routes that are running: answer() keeps it.
+var inRoutes atomic.Int32
 
 // callRoute answers one request the way the server does, without a network: the same reading of
 // parameters, the same answers to bad input, and a route that fails changes nothing.
 func callRoute(method, path, body string, hasBody bool, token string, headers *Map[string, string]) *webAnswer {
-	if inRoute() {
+	if inRoutes.Load() > 0 { // tests run one at a time, and a program that serves runs no other code
 		fail("`call` cannot run a route while a route runs; call the function that both need")
 	}
 	r, err := http.NewRequest(method, "http://localhost"+path, strings.NewReader(body))

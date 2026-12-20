@@ -1,6 +1,26 @@
 # Types of the checker. A type that is not known yet (KVar) points to what it turned out to be (ref).
 
-enum Kind { KErr, KVar, KNever, KVoid, KInt, KBig, KFloat, KBool, KStr, KList, KMap, KSet, KTuple, KOpt, KFn, KStruct, KEnum, KHtml, KPartial }
+enum Kind {
+    KErr
+    KVar
+    KNever
+    KVoid
+    KInt
+    KBig
+    KFloat
+    KBool
+    KStr
+    KList
+    KMap
+    KSet
+    KTuple
+    KOpt
+    KFn
+    KStruct
+    KEnum
+    KHtml
+    KPartial
+}
 
 struct Type {
     k: Kind
@@ -113,7 +133,9 @@ fn unify(x: Type, y: Type) -> bool {
         return true
     }
     if b.k == KVar { return unify(b, a) }
-    if a.k != b.k or len(a.args) != len(b.args) or a.sdecl != b.sdecl or a.edecl != b.edecl { return false }
+    if a.k != b.k or len(a.args) != len(b.args) or a.sdecl != b.sdecl or a.edecl != b.edecl {
+        return false
+    }
     for i in range(len(a.args)) {
         if not unify(a.args[i], b.args[i]) { return false }
     }

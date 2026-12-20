@@ -45,7 +45,7 @@ fn check_file(path: str, src: str) -> int {
     let d = Diags()
     try {
         let prog = parse(src)
-        d = check_program(prog, src, elsewhere(path))
+        d = check_program(prog, name, src, elsewhere(path))
     } catch e {
         let s = syntax_error
         if s != none {

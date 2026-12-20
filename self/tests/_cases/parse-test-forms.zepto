@@ -1,0 +1,7 @@
+fn main() {}
+test "one" {
+    assert 1 == 1
+}
+test "two" { }
+fn test(x: int) {}
+let test = 3

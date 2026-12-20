@@ -3,7 +3,7 @@
 let call_hints = {
     "println": "use `print(...)`", "printf": "use `print(f\"...\")`", "append": "use `xs.append(x)`", "panic": "use `fail(\"message\")`",
     "dict": "write `{}` or `{k: v}`", "format": "use an f-string", "Some": "a plain value converts to an optional by itself", "Ok": "return the value itself",
-    "Err": "use `fail(\"message\")`", "type": "use `match`", "isinstance": "use `match`", "assert": "use `if not c { fail(\"...\") }`", "next": "use a `for` loop",
+    "Err": "use `fail(\"message\")`", "type": "use `match`", "isinstance": "use `match`", "assert": "`assert` is a statement: write `assert condition` or `assert condition, \"message\"`", "next": "use a `for` loop",
     "deque": "a list is also a queue: `append` and `pop(0)`", "defaultdict": "use `m.get(k, default)` or `m.setdefault(k, default)`", "Counter": "use `m[k] = m.get(k, 0) + 1`",
     "trunc": "use `int(x)`", "copy": "use `x.copy()`", "open": "use `read_all()` for input", "string": "use `str(x)`", "tuple": "write `(a, b)`", "iter": "use a `for` loop",
     "mod": "use `%`", "frozenset": "use a tuple, or a string key",
@@ -64,6 +64,12 @@ fn call(c: Checker, p: Pos, callee: Expr, args: [Expr], named: [NamedArg], want:
                 if s.decl != none {
                     bind_args(c, e, s.decl.params, f"`{name}`")
                     return s.t.ret!
+                }
+                let l = c.let_of.get(s.id)
+                let st = prune(s.t)
+                if l != none and is_builtin(name) and st.k != KFn and st.k != KVar and st.k != KErr {  # let max = 10 somewhere, and max(a, b) here
+                    check_args(c, e)
+                    return c.err(fp, f"`{name}` is the global variable declared at {c.file}:{let_pat(l).pos.line}, which takes the name from the built-in function: rename the variable", f"{st.str()} is not a function")
                 }
                 return call_value(c, e)
             }
@@ -147,7 +153,9 @@ fn call_value(c: Checker, e: CallX) -> Type {
         if t.k == KErr { return ty_err }
         return c.err(e.pos, "", f"{t.str()} is not a function")
     }
-    if len(e.named) > 0 { return c.err(e.named[0].pos, "", "a function value takes no named arguments") }
+    if len(e.named) > 0 {
+        return c.err(e.named[0].pos, "", "a function value takes no named arguments")
+    }
     if len(e.args) != len(t.args) {
         check_args(c, e)
         return c.err(e.pos, "", f"this function takes {len(t.args)} argument(s), not {len(e.args)}")
@@ -256,7 +264,9 @@ fn key_fn(c: Checker, e: CallX, el: Type) {
 }
 
 fn need_order(c: Checker, p: Pos, t: Type) {
-    if not ordered(t) { c.err(p, "give `key=x => ...` with a number, a string, or a tuple of these", f"values of type {t.str()} have no order") }
+    if not ordered(t) {
+        c.err(p, "give `key=x => ...` with a number, a string, or a tuple of these", f"values of type {t.str()} have no order")
+    }
 }
 
 fn num(c: Checker, e: Expr) -> Type {
@@ -266,7 +276,11 @@ fn num(c: Checker, e: Expr) -> Type {
         return ty_int
     }
     if not t.numeric() and t.k != KErr {
-        let help = if t.k == KOpt { "it may be none: check `x != none` first, or use `x!`" } else { "" }
+        let help = if t.k == KOpt {
+            "it may be none: check `x != none` first, or use `x!`"
+        } else {
+            ""
+        }
         return c.err(e.pos(), help, f"this must be a number, not {t.str()}")
     }
     return t
@@ -284,7 +298,9 @@ fn builtin(c: Checker, e: CallX, name: str, want: Type?) -> Type {
         if not count(c, e, name, 0, -1, ["sep", "end"]) { return ty_void }
         for x in a {
             let t = c.check(x, none)
-            if t.k == KVoid or t.k == KFn { c.err(x.pos(), "", "this expression has no printable value") }
+            if t.k == KVoid or t.k == KFn {
+                c.err(x.pos(), "", "this expression has no printable value")
+            }
         }
         for n in e.named {
             c.check_to(n.x, ty_str, f"`{n.name}`")
@@ -292,7 +308,9 @@ fn builtin(c: Checker, e: CallX, name: str, want: Type?) -> Type {
         return ty_void
     }
     if name in ["read_all", "read_lines", "read_line", "input"] {
-        if name == "input" and len(a) == 1 { return c.err(e.pos, "use `read_line()`", "`input` takes no prompt here") }
+        if name == "input" and len(a) == 1 {
+            return c.err(e.pos, "use `read_line()`", "`input` takes no prompt here")
+        }
         count(c, e, name, 0, 0, [])
         return {"read_all": ty_str, "read_lines": list_of(ty_str), "read_line": opt_of(ty_str), "input": ty_str}[name]
     }
@@ -306,7 +324,16 @@ fn builtin(c: Checker, e: CallX, name: str, want: Type?) -> Type {
         }
         return res
     }
-    if name == "parse_json" or name == "to_json" or name == "serve" { fail(not_yet(name)) }
+    if name == "call" {
+        if not count(c, e, name, 2, 5, ["body", "token", "headers"]) { return ty_err }
+        if len(c.prog.routes) == 0 {
+            check_args(c, e)
+            return c.err(e.pos, "", "`call` runs a route, and the program has none")
+        }
+    }
+    if name == "parse_json" or name == "to_json" or name == "serve" or name == "call" {
+        fail(not_yet(name))
+    }
     if name in ["sha256", "today", "add_days", "days_between", "weekday", "unix_time", "hash_password", "check_password", "random_token", "now", "now_ms", "iso_time", "csv_rows", "csv_text", "quote_url"] {
         let sig = {"hash_password": [ty_str], "check_password": [ty_str, ty_str], "iso_time": [ty_int], "csv_rows": [ty_str], "csv_text": [list_of(list_of(ty_str))], "quote_url": [ty_str], "sha256": [ty_str], "random_token": [ty_int], "add_days": [ty_str, ty_int], "days_between": [ty_str, ty_str], "weekday": [ty_str], "unix_time": [ty_str]}.get(name, [])
         let res = {"check_password": ty_bool, "days_between": ty_int, "weekday": ty_int, "unix_time": ty_int, "now": ty_int, "now_ms": ty_int, "csv_rows": list_of(list_of(ty_str))}.get(name, ty_str)
@@ -373,7 +400,9 @@ fn builtin(c: Checker, e: CallX, name: str, want: Type?) -> Type {
         return list_of(if name == "map" { r } else { el })
     }
     if name == "sorted" or name == "reversed" {
-        if not count(c, e, name, 1, 1, if name == "sorted" { ["key", "reverse"] } else { [] }) { return list_of(ty_err) }
+        if not count(c, e, name, 1, 1, if name == "sorted" { ["key", "reverse"] } else { [] }) {
+            return list_of(ty_err)
+        }
         let el = as_list(c, a[0], none)
         if name == "sorted" { sort_args(c, e, el) }
         return list_of(el)
@@ -386,7 +415,9 @@ fn builtin(c: Checker, e: CallX, name: str, want: Type?) -> Type {
         } else {
             el = c.join_all(a, none, "the arguments")
             if el.k == KErr { return ty_err }
-            if named_arg(e, "key") == none and (el.k == KInt or el.k == KStr or el.k == KFloat) { return el }
+            if named_arg(e, "key") == none and (el.k == KInt or el.k == KStr or el.k == KFloat) {
+                return el
+            }
         }
         key_fn(c, e, el)
         let d = named_arg(e, "default")
@@ -402,7 +433,13 @@ fn builtin(c: Checker, e: CallX, name: str, want: Type?) -> Type {
         }
         if el.k == KErr { return ty_err }
         if not el.numeric() {
-            let help = if el.k == KStr { "use `\"\".join(xs)`" } elif el.k == KBool { "use `len([x for x in xs if ...])` or `sum([1 for ...])`" } else { "" }
+            let help = if el.k == KStr {
+                "use `\"\".join(xs)`"
+            } elif el.k == KBool {
+                "use `len([x for x in xs if ...])` or `sum([1 for ...])`"
+            } else {
+                ""
+            }
             return c.err(e.pos, help, f"`sum` needs numbers, not {el.str()}")
         }
         if len(a) == 2 { c.check_to(a[1], el, "the start value") }
@@ -411,7 +448,9 @@ fn builtin(c: Checker, e: CallX, name: str, want: Type?) -> Type {
     if name == "any" or name == "all" {
         if count(c, e, name, 1, 1, []) {
             let el = as_list(c, a[0], none)
-            if not unify(el, ty_bool) { c.err(e.pos, f"write `{name}([condition for x in xs])`", f"`{name}` needs bools, not {el.str()}") }
+            if not unify(el, ty_bool) {
+                c.err(e.pos, f"write `{name}([condition for x in xs])`", f"`{name}` needs bools, not {el.str()}")
+            }
         }
         return ty_bool
     }
@@ -440,7 +479,9 @@ fn builtin(c: Checker, e: CallX, name: str, want: Type?) -> Type {
         let y = num(c, a[1])
         let t = join(x, y)
         if x.k == KErr or y.k == KErr { return ty_err }
-        if t == none or t.k == KFloat { return c.err(e.pos, "", f"`{name}` needs two integers, not {x.str()} and {y.str()}") }
+        if t == none or t.k == KFloat {
+            return c.err(e.pos, "", f"`{name}` needs two integers, not {x.str()} and {y.str()}")
+        }
         if name == "divmod" { return tuple_of([t, t]) }
         return t
     }
@@ -487,7 +528,9 @@ fn builtin(c: Checker, e: CallX, name: str, want: Type?) -> Type {
     if name == "str" {
         if count(c, e, name, 1, 1, []) {
             let t = c.check(a[0], none)
-            if t.k == KVoid or t.k == KFn { c.err(e.pos, "", "this expression has no printable value") }
+            if t.k == KVoid or t.k == KFn {
+                c.err(e.pos, "", "this expression has no printable value")
+            }
         }
         return ty_str
     }
@@ -536,7 +579,9 @@ fn builtin(c: Checker, e: CallX, name: str, want: Type?) -> Type {
         if not count(c, e, name, n, n, []) { return ty_err }
         let t = c.check(a[0], none)
         let el = new_var()
-        if not unify(t, list_of(el)) { return c.err(a[0].pos(), "", f"`{name}` works on a list, not on {t.str()}") }
+        if not unify(t, list_of(el)) {
+            return c.err(a[0].pos(), "", f"`{name}` works on a list, not on {t.str()}")
+        }
         if n == 2 { c.check_to(a[1], el, "the new element") }
         need_order(c, e.pos, el)
         if name == "heappop" { return el }
@@ -564,7 +609,11 @@ fn number(c: Checker, e: CallX, name: str) -> Type {
     }
     let ok = t.k in [KInt, KFloat, KBig, KBool, KStr]
     if not ok and t.k != KErr {
-        let help = if t.k == KOpt { "it may be none: check `x != none` first, or use `x!`" } else { "" }
+        let help = if t.k == KOpt {
+            "it may be none: check `x != none` first, or use `x!`"
+        } else {
+            ""
+        }
         c.err(e.pos, help, f"cannot convert {t.str()} to {name}")
     }
     return res
@@ -580,13 +629,17 @@ fn method(c: Checker, e: CallX, x: Expr, name: str, np: Pos, want: Type?) -> Typ
     }
     for m in methods_of(t) {
         if m.name == name {
-            if not m.has_self { return c.err(np, f"call it as `{t.str()}.{name}(...)`", f"`{name}` has no `self` parameter") }
+            if not m.has_self {
+                return c.err(np, f"call it as `{t.str()}.{name}(...)`", f"`{name}` has no `self` parameter")
+            }
             return user_method(c, e, m)
         }
     }
     if t.k == KStruct {
         let s = t.sdecl!
-        if any([q.name == name for q in s.fields]) { return call_value(c, CallX(e.pos, Field(np, x, name, np), e.args, e.named)) }
+        if any([q.name == name for q in s.fields]) {
+            return call_value(c, CallX(e.pos, Field(np, x, name, np), e.args, e.named))
+        }
         if s.table { fail(not_yet("tables")) }
         if name == "copy" and count(c, e, name, 0, 0, []) { return t }
     }
@@ -597,7 +650,11 @@ fn method(c: Checker, e: CallX, x: Expr, name: str, np: Pos, want: Type?) -> Typ
         return ty_err
     } elif t.k == KOpt {
         check_args(c, e)
-        let help = if name.startswith("unwrap") { method_hints.get(name, "") } else { f"check `x != none` first, or use `x!.{name}(...)`" }
+        let help = if name.startswith("unwrap") {
+            method_hints.get(name, "")
+        } else {
+            f"check `x != none` first, or use `x!.{name}(...)`"
+        }
         return c.err(np, help, f"this value may be none, so it has no method `{name}`")
     } elif t.k == KStr {
         r = str_method(c, e, name)
@@ -636,7 +693,9 @@ fn str_method(c: Checker, e: CallX, name: str) -> Type? {
             c.check_to(a, ty_int, f"argument {i + 1} of `{name}`")
         } elif k == "l" {
             let el = as_list(c, a, none)
-            if not unify(el, ty_str) { c.err(a.pos(), "write `sep.join([str(x) for x in xs])`", f"`join` needs strings, not {el.str()}") }
+            if not unify(el, ty_str) {
+                c.err(a.pos(), "write `sep.join([str(x) for x in xs])`", f"`join` needs strings, not {el.str()}")
+            }
         }
     }
     return res
@@ -647,14 +706,18 @@ fn list_method(c: Checker, e: CallX, t: Type, name: str) -> Type? {
     let arity = {"append": (1, 1), "extend": (1, 1), "insert": (2, 2), "pop": (0, 1), "remove": (1, 1), "index": (1, 1), "count": (1, 1), "sort": (0, 0), "reverse": (0, 0), "copy": (0, 0), "clear": (0, 0)}
     let n = arity.get(name)
     if n == none { return none }
-    if not count(c, e, name, n.0, n.1, if name == "sort" { ["key", "reverse"] } else { [] }) { return ty_err }
+    if not count(c, e, name, n.0, n.1, if name == "sort" { ["key", "reverse"] } else { [] }) {
+        return ty_err
+    }
     let a = e.args
     if name == "append" {
         c.check_to(a[0], el, "the new element")
     } elif name == "extend" {
         let w: Type? = if prune(el).k == KVar { none } else { el }
         let got = as_list(c, a[0], w)
-        if not unify(got, el) { c.err(a[0].pos(), "", f"cannot extend {t.str()} with elements of type {got.str()}") }
+        if not unify(got, el) {
+            c.err(a[0].pos(), "", f"cannot extend {t.str()} with elements of type {got.str()}")
+        }
     } elif name == "insert" {
         c.check_to(a[0], ty_int, "the position")
         c.check_to(a[1], el, "the new element")
@@ -717,7 +780,9 @@ fn set_method(c: Checker, e: CallX, t: Type, name: str) -> Type? {
     if name == "update" {
         if count(c, e, name, 1, 1, []) {
             let got = as_list(c, a[0], none)
-            if not unify(got, el) { c.err(e.pos, "", f"cannot add elements of type {got.str()} to {t.str()}") }
+            if not unify(got, el) {
+                c.err(e.pos, "", f"cannot add elements of type {got.str()} to {t.str()}")
+            }
         }
         return ty_void
     }
@@ -826,7 +891,9 @@ fn spec(c: Checker, q: FmtPart, x: Expr, t: Type) {
     } elif t.k == KFloat {
         if typ == "s" or is_int { bad = "use `int(x)` or `round(x)`, or the type `f`" }
     } elif t.k == KStr {
-        if is_int or is_float or sign != "" or comma != "" or align == "=" { bad = "this value is a str; convert it first" }
+        if is_int or is_float or sign != "" or comma != "" or align == "=" {
+            bad = "this value is a str; convert it first"
+        }
     } elif t.k == KBool {
         if is_int or is_float { bad = "use `int(x)`" }
     } elif t.k == KOpt {

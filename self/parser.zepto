@@ -82,6 +82,7 @@ fn status_value(text: str) -> int {
 
 struct Parser {
     toks: [Token]
+    src: str = ""  # what the tokens were read from, if it is a whole file
     i: int = 0
     nl: [bool] = [true]  # top is true where newlines end statements
     no_lambda: bool = false  # inside a match guard, where "=>" belongs to the arm
@@ -227,6 +228,13 @@ struct Parser {
                 prog.migrates.append(self.migrate_decl())
             } elif t.kind == TIdent and t.text == "route" and self.after(1).kind == TIdent and self.after(2).kind == TStr {
                 prog.routes.append(self.route_decl())
+            } elif t.kind == TIdent and t.text == "test" and (self.after(1).kind == TStr or self.after(1).kind == TFStr) and self.after(2).is("{") {
+                self.next()
+                let n = self.next()
+                if n.kind == TFStr {
+                    fail(syntax(n.pos, "", "the name of a test is a plain string"))
+                }
+                prog.tests.append(TestDecl(t.pos, n.text, self.block("fn")))
             } elif t.is("struct") {
                 prog.structs.append(self.struct_decl())
             } elif t.is("enum") {
@@ -749,9 +757,95 @@ struct Parser {
         return Block(t.pos, end, stmts)
     }
 
+    # attempt parses with f from token i, with a layout of its own, and puts the parser back as it was.
+    # It returns the token at which f stopped and the layout it made, or -1 and the syntax error.
+    fn attempt(self, i: int, f: fn()) -> (int, Layout, Diag?) {
+        let at = self.i
+        let saved = self.lay
+        let depth = len(self.nl)
+        let no_lambda = self.no_lambda
+        self.i = i
+        self.lay = Layout()
+        let end = -1
+        let err: Diag? = none
+        try {
+            f()
+            end = self.i
+        } catch e {
+            err = syntax_error
+            if err == none { fail(e) }
+            syntax_error = none
+        }
+        let lay = self.lay
+        self.i = at
+        self.lay = saved
+        self.nl = self.nl[:depth]
+        self.no_lambda = no_lambda
+        return (end, lay, err)
+    }
+
+    # assert_stmt reads `assert x` and `assert x, "message"`, as in Python. `assert` is not a keyword: a
+    # line where it can only be a name is left alone (none). Before `(` or `[` it may be a function or a
+    # variable of the program, so the line is read both ways: the reading that gets further is taken, and
+    # if both get to the same place, the checker knows whether the program has its own `assert`.
+    fn assert_stmt(self) -> Stmt? {
+        let start = self.i
+        let n = self.toks[start + 1]
+        if n.kind == TOp and n.text not in "( [ { - ~" or n.kind == TKeyword and n.text in "and or in else" or n.kind == TNL or n.kind == TEOF {
+            return none
+        }
+        let x: Expr? = none
+        let msg: Expr? = none
+        let call: Stmt? = none
+        let end, lay, err = self.attempt(start + 1, () => {
+            x = self.expr()
+            if self.accept(",") { msg = self.expr() }
+        })
+        if n.is("(") or n.is("[") {
+            let end_call, lay_call, _ = self.attempt(start, () => { call = self.simple() })
+            if end_call >= end and end_call >= 0 {
+                if end_call > end {  # assert [0] = 5
+                    x = none
+                    msg = none
+                }
+                end = end_call
+                lay = lay_call
+                err = none
+            } else {
+                call = none
+            }
+        }
+        if err != none {
+            syntax_error = err
+            fail(err.msg)
+        }
+        self.lay.starts.update(lay.starts)
+        self.lay.spaced.update(lay.spaced)
+        self.lay.tight.update(lay.tight)
+        self.lay.blocks.update(lay.blocks)
+        self.lay.kinds.update(lay.kinds)
+        self.lay.conds.update(lay.conds)
+        self.i = end
+        if x != none and (call == none or not same_pos(n.pos, self.toks[start].end)) {  # as written, if it may be a call
+            self.lay.spaced.add(start + 1)
+        } else {
+            self.lay.spaced.discard(start + 1)
+        }
+        let text = "assert"  # inside an f-string
+        if self.src != "" {
+            let lines = self.src[self.toks[start].off:self.toks[self.i - 1].end_off].split("\n")
+            text = " ".join([l.strip() for l in lines])
+        }
+        return AssertS(self.toks[start].pos, x, msg, call, text)
+    }
+
     fn stmt(self) -> Stmt {
         let t = self.peek()
         let s = t.pos
+        if t.kind == TIdent and t.text == "assert" {
+            let a = self.assert_stmt()
+            if a != none { return a }
+        }
         if t.is("let") {
             return self.let_stmt()
         } elif t.is("while") {
@@ -1517,7 +1611,9 @@ struct Parser {
 
 # parse reads one file. A syntax error fails, with syntax_error set.
 fn parse(src: str) -> Program {
-    return parse_tokens(lex(src, Pos(1, 1)).toks).program()
+    let p = parse_tokens(lex(src, Pos(1, 1)).toks)
+    p.src = src
+    return p.program()
 }
 
 fn parse_tokens(toks: [Token]) -> Parser {

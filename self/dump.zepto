@@ -123,6 +123,10 @@ fn dump_program(out: [str], p: Program) {
     for d in p.drops {
         line(out, 0, f"drop {ps(d.pos)} {d.table} {ps(d.table_pos)} {quote(d.col)} {ps(d.col_pos)}")
     }
+    for t in p.tests {
+        line(out, 0, f"test {ps(t.pos)} {quote(t.name)}")
+        dump_block(out, t.body, 1)
+    }
     for m in p.migrates {
         line(out, 0, f"migrate {ps(m.pos)}")
         dump_param(out, m.row, 1)
@@ -249,6 +253,16 @@ fn dump_stmt(out: [str], s: Stmt, depth: int) {
         FnS(p, f) => {
             line(out, depth, f"local {ps(p)}")
             dump_fn(out, f, d)
+        }
+        AssertS(p, x, msg, call, text) => {
+            line(out, depth, f"assert {ps(p)} {quote(text)}")
+            dump_expr(out, x, d)
+            dump_expr(out, msg, d)
+            if call == none {
+                line(out, d, "-")
+            } else {
+                dump_stmt(out, call, d)
+            }
         }
     }
 }

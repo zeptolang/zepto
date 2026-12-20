@@ -1,7 +1,13 @@
 # Checking a whole program: the declarations the compiler adds, the order of the checks, and the errors
 # printed the way `zepto check` prints them.
 
-struct Report { pos: Pos, msg: str, help: str, also: str = "", also_pos: Pos = Pos(0, 0) }
+struct Report {
+    pos: Pos
+    msg: str
+    help: str
+    also: str = ""
+    also_pos: Pos = Pos(0, 0)
+}
 
 struct Diags {
     list: [Report] = []
@@ -33,9 +39,13 @@ struct Diags {
             if 1 <= e.pos.line <= len(lines) {
                 let l = lines[e.pos.line - 1].rstrip("\r").replace("\t", " ")
                 out.append(f"    {l}\n")
-                if e.pos.col - 1 <= len(l) { out.append("    " + " " * chars(l[:e.pos.col - 1]) + "^\n") }
+                if e.pos.col - 1 <= len(l) {
+                    out.append("    " + " " * chars(l[:e.pos.col - 1]) + "^\n")
+                }
             }
-            if e.also != "" { out.append(f"    {e.also} {name}:{e.also_pos.line}:{e.also_pos.col}\n") }
+            if e.also != "" {
+                out.append(f"    {e.also} {name}:{e.also_pos.line}:{e.also_pos.col}\n")
+            }
             if e.help != "" { out.append(f"    help: {e.help}\n") }
         }
         return "".join(out)
@@ -97,17 +107,21 @@ fn add_prelude(prog: Program, text: str) {
 }
 
 # check_program checks one parsed file and returns its errors; hint helps with names it does not declare.
-fn check_program(prog: Program, src: str, hint: fn(str) -> str) -> Diags {
+fn check_program(prog: Program, name: str, src: str, hint: fn(str) -> str) -> Diags {
     if ("Json" in src or "parse_json" in src) and not any([e.name == "Json" for e in prog.enums]) and not any([s.name == "Json" for s in prog.structs]) {
         let j = parse(json_enum).enums[0]
         j.builtin = true
         prog.enums.append(j)
     }
-    if len(prog.routes) > 0 or "Response" in src or "Request" in src { add_prelude(prog, web_prelude) }
+    if len(prog.routes) > 0 or "Response" in src or "Request" in src {
+        add_prelude(prog, web_prelude)
+    }
     if "parse_date" in src or "Date" in src { add_prelude(prog, date_prelude) }
     if len(prog.imports) > 0 { fail(not_yet("Go packages")) }
-    if len(prog.routes) > 0 or len(prog.drops) > 0 or len(prog.migrates) > 0 or any([s.table for s in prog.structs]) { fail(not_yet("tables and routes")) }
-    let c = Checker(Diags(), prog, hint=hint)
+    if len(prog.routes) > 0 or len(prog.drops) > 0 or len(prog.migrates) > 0 or any([s.table for s in prog.structs]) {
+        fail(not_yet("tables and routes"))
+    }
+    let c = Checker(Diags(), prog, hint=hint, file=name)
     c.early = true
     c.declare()
     for l in prog.lets {
@@ -117,6 +131,7 @@ fn check_program(prog: Program, src: str, hint: fn(str) -> str) -> Diags {
     for f in prog.fns {
         c.function(f)
     }
+    c.tests()
     for s in prog.structs {
         for m in s.methods {
             c.function(m)

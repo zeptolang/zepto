@@ -98,7 +98,13 @@ struct Param {
 }
 
 # A name or a tuple of patterns on the left of let and for.
-struct LetPat { pos: Pos, name: str = "", subs: [LetPat] = [], t: Type? = none, sym: Sym? = none }
+struct LetPat {
+    pos: Pos
+    name: str = ""
+    subs: [LetPat] = []
+    t: Type? = none
+    sym: Sym? = none
+}
 
 struct Block { pos: Pos, end: Pos, stmts: [Stmt], val_t: Type? = none }  # val_t: the type of its value, set by the checker
 
@@ -114,6 +120,9 @@ enum Stmt {
     TryS(pos: Pos, body: Block, name: str, handler: Block)
     BlockS(pos: Pos, b: Block)
     FnS(pos: Pos, f: FnDecl)
+    # `assert x, "message"`. Before `(` it may also be a call of the program's own `assert`: then call is
+    # that statement (and x is none if only the call makes sense), and the checker decides.
+    AssertS(pos: Pos, x: Expr?, msg: Expr?, call: Stmt?, text: str)
 
     fn pos(self) -> Pos {
         return match self {
@@ -128,6 +137,7 @@ enum Stmt {
             TryS(p, _, _, _) => p
             BlockS(p, _) => p
             FnS(p, _) => p
+            AssertS(p, _, _, _, _) => p
         }
     }
 }
@@ -174,6 +184,8 @@ struct EnumDecl {
     builtin: bool = false
 }
 
+struct TestDecl { pos: Pos, name: str, body: Block }
+
 struct TypeDecl { pos: Pos, name: str, te: TypeExpr }
 
 struct ImportDecl { pos: Pos, path: str, name: str }
@@ -208,4 +220,5 @@ struct Program {
     routes: [RouteDecl] = []
     drops: [DropDecl] = []
     migrates: [MigrateDecl] = []
+    tests: [TestDecl] = []
 }

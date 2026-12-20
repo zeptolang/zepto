@@ -348,7 +348,8 @@ struct Formatter {
     fn operand(self, i: int) -> bool {
         let t = self.toks[i]
         return match t.kind {
-            TIdent | TInt | TFloat | TStr | TFStr => true
+            TIdent => not (t.text == "assert" and i + 1 in self.lay.spaced)  # the word of the statement is no value
+            TInt | TFloat | TStr | TFStr => true
             TKeyword => t.text == "true" or t.text == "false" or t.text == "none"
             _ => self.closer(i) or t.is("!") or t.is("?")
         }

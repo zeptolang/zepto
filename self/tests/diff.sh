@@ -19,8 +19,8 @@ if [ -z "$BENCH" ]; then
 fi
 tmp=$(mktemp -d) && trap 'rm -rf "$tmp"' EXIT
 {
-    ls tests/*.zepto examples/*.zepto tests/fmt/messy.txt
-    find tests/files tests/web tests/perf self -name '*.zepto' | sort
+    ls tests/*.zepto tests/fmt/messy.txt
+    find examples tests/files tests/testing tests/web tests/perf self -name '*.zepto' | sort
     [ -n "$BENCH" ] && find "$BENCH" -name '*.pith' | sort
 } > "$tmp/files"
 [ -n "$BENCH" ] || echo "note: no collected programs found (set BENCH)"

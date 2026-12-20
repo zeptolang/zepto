@@ -1,0 +1,6 @@
+fn main() {
+    let assert = [1, 2]
+    assert[0] = 5
+    assert [1] = 6
+    assert[0] == 5
+}

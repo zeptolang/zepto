@@ -184,6 +184,10 @@ func (d *dumper) program(p *Program) {
 	for _, x := range p.Drops {
 		d.line(0, "drop %s %s %s %s %s", ps(x.Pos), x.Table, ps(x.TablePos), quote(x.Col), ps(x.ColPos))
 	}
+	for _, t := range p.Tests {
+		d.line(0, "test %s %s", ps(t.Pos), quote(t.Name))
+		d.block(t.Body, 1)
+	}
 	for _, m := range p.Migrates {
 		d.line(0, "migrate %s", ps(m.Pos))
 		d.param(m.Row, 1)
@@ -303,6 +307,15 @@ func (d *dumper) stmt(s Stmt, depth int) {
 	case *FnStmt:
 		d.line(depth, "local %s", ps(s.pos))
 		d.fn(s.F, depth+1)
+	case *AssertStmt:
+		d.line(depth, "assert %s %s", ps(s.pos), quote(s.Text))
+		d.expr(s.X, depth+1)
+		d.expr(s.Msg, depth+1)
+		if s.Call == nil {
+			d.line(depth+1, "-")
+		} else {
+			d.stmt(s.Call, depth+1)
+		}
 	default:
 		panic(fmt.Sprintf("dump: statement %T", s))
 	}

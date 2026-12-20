@@ -20,7 +20,7 @@ len range enumerate zip sorted reversed min max sum any all abs round divmod pow
 parse_int parse_float sqrt floor ceil sin cos tan asin acos atan atan2 exp log log2 log10 isqrt gcd lcm hex bin oct
 heappush heappop heapify trunc_div trunc_mod wrap64
 args env read_file write_file append_file file_exists is_dir list_dir make_dir remove_file parse_json to_json
-serve hash_password check_password random_token now now_ms iso_time csv_rows csv_text quote_url today add_days days_between weekday unix_time sha256""".split()
+serve call hash_password check_password random_token now now_ms iso_time csv_rows csv_text quote_url today add_days days_between weekday unix_time sha256""".split()
 
 let builtin_set = set(builtin_names)
 
@@ -48,7 +48,11 @@ fn is_none(e: Expr) -> bool {
 # tail says whether a statement can end a block that has a value: ok if every path ends
 # with a value or leaves the block, val if some path gives a value.
 fn tail(s: Stmt) -> (bool, bool) {
-    let block = (b: Block?) => if b == none or len(b.stmts) == 0 { (false, false) } else { tail(b.stmts[-1]) }
+    let block = (b: Block?) => if b == none or len(b.stmts) == 0 {
+        (false, false)
+    } else {
+        tail(b.stmts[-1])
+    }
     return match s {
         ReturnS(_, _) | BreakS(_) | ContinueS(_) => (true, false)
         ExprS(_, x) => match x {
@@ -181,6 +185,7 @@ struct Checker {
     hint: fn(str) -> str = (name: str) => ""
     last_field_owner: Type? = none  # the type of x in the last x.name that was checked
     last_field_tuple: bool = false  # it was an element of a tuple
+    file: str = ""  # the name of the file, for messages
 
     fn err(self, p: Pos, help: str, msg: str) -> Type {
         self.d.add(p, help, msg)
@@ -319,7 +324,9 @@ struct Checker {
                 if f.def == none and prune(f.t!).k == KOpt { f.def = NoneLit(f.pos) }
             }
             for m in s.methods {
-                if m.name in seen { self.err(m.pos, "", f"`{m.name}` is both a field and a method") }
+                if m.name in seen {
+                    self.err(m.pos, "", f"`{m.name}` is both a field and a method")
+                }
             }
             methods(s.t!, s.methods)
         }
@@ -382,9 +389,7 @@ struct Checker {
         if te == none { return ty_err }
         return match te {
             RuleT(p, base, lo, hi, pattern, format, values) => self.rule_type(p, base, lo, hi, pattern, format, values)
-            PartialT(_, _) => {
-                fail(not_yet("partial types"))
-            }
+            PartialT(_, _) => { fail(not_yet("partial types")) }
             NameT(p, name) => self.name_type(p, name)
             GenT(p, kind, args) => {
                 let ts = [self.typ(a) for a in args]
@@ -397,7 +402,11 @@ struct Checker {
                     self.key(p, ts[0])
                     map_of(ts[0], ts[1])
                 } elif kind == "opt" {
-                    if prune(ts[0]).k == KOpt { ts[0] } else { opt_of(ts[0]) }
+                    if prune(ts[0]).k == KOpt {
+                        ts[0]
+                    } else {
+                        opt_of(ts[0])
+                    }
                 } elif len(ts) < 2 or len(ts) > 8 {
                     self.err(p, "", "a tuple has 2 to 8 elements")
                 } else {
@@ -414,9 +423,10 @@ struct Checker {
     fn rule_type(self, p: Pos, base: TypeExpr, lo: str, hi: str, pattern: str, format: str, values: [str]) -> Type {
         let t = prune(self.typ(base))
         let k = t.k
-        if k == KStr or k == KErr {
-        } elif k == KInt or k == KFloat or k == KBig or k == KList or k == KSet or k == KMap {
-            if pattern != "" or len(values) > 0 or format != "" { self.err(p, "", "only str can have a pattern, a format or a list of values") }
+        if k == KStr or k == KErr {} elif k == KInt or k == KFloat or k == KBig or k == KList or k == KSet or k == KMap {
+            if pattern != "" or len(values) > 0 or format != "" {
+                self.err(p, "", "only str can have a pattern, a format or a list of values")
+            }
         } else {
             self.err(p, "", "a rule does not fit the type " + t.str())
         }
@@ -439,8 +449,7 @@ struct Checker {
         let b = type_names.get(name)
         if b != none { return b }
         let help = self.hint(name)
-        if help != "" {
-        } elif name in type_hints {
+        if help != "" {} elif name in type_hints {
             help = f"the Zepto type is `{type_hints[name]}`"
         } elif name in self.variants {
             help = f"`{name}` is a variant; the type is `{self.variants[name][0].edecl!.name}`"
@@ -450,7 +459,11 @@ struct Checker {
 
     fn key(self, p: Pos, t: Type) {
         if not hashable(t) {
-            let help = if prune(t).k == KBig { "use `str(x)` as the key" } else { "use a tuple of ints, floats, bools and strs" }
+            let help = if prune(t).k == KBig {
+                "use `str(x)` as the key"
+            } else {
+                "use a tuple of ints, floats, bools and strs"
+            }
             self.err(p, help, f"`{t.str()}` cannot be a map key or set element")
         }
     }
@@ -496,11 +509,19 @@ struct Checker {
         return match e {
             Ident(_, name) => {
                 let s = self.lookup(name)
-                if s != none { s.id } else { "" }
+                if s != none {
+                    s.id
+                } else {
+                    ""
+                }
             }
             Field(_, x, name, _) => {
                 let p = self.path(x)
-                if p != "" { p + "." + name } else { "" }
+                if p != "" {
+                    p + "." + name
+                } else {
+                    ""
+                }
             }
             _ => ""
         }
@@ -525,7 +546,11 @@ struct Checker {
             _ => ""
         }
         if p == "" and field == "" { return }
-        let gone = (q: str) => if field != "" { "." + field + "." in q + "." } else { q == p or q.startswith(p + ".") }
+        let gone = (q: str) => if field != "" {
+            "." + field + "." in q + "."
+        } else {
+            q == p or q.startswith(p + ".")
+        }
         if any([gone(q) for q in self.non_none]) {
             self.non_none = {q: true for q in self.non_none if not gone(q)}
         }
@@ -556,9 +581,7 @@ struct Checker {
                 self.forget_in_expr(x)
                 self.forget_assigned(body)
             }
-            ReturnS(_, x) => {
-                if x != none { self.forget_in_expr(x) }
-            }
+            ReturnS(_, x) => { if x != none { self.forget_in_expr(x) } }
             TryS(_, body, _, handler) => {
                 self.forget_assigned(body)
                 self.forget_assigned(handler)
@@ -607,7 +630,11 @@ struct Checker {
             Logic(_, op, l, r) => {
                 let ly, ln = self.facts(l)
                 let ry, rn = self.facts(r)
-                if op == "and" { (ly + ry, []) } else { ([], ln + rn) }
+                if op == "and" {
+                    (ly + ry, [])
+                } else {
+                    ([], ln + rn)
+                }
             }
             Compare(_, xs, ops) => {
                 if len(ops) != 1 {
@@ -671,12 +698,15 @@ struct Checker {
                     (t, div)
                 }
             }
-            s => if self.stmt(s) or div { (ty_never, true) } else { (self.err(s.pos(), "", "this block must end with a value"), false) }
+            s => if self.stmt(s) or div {
+                (ty_never, true)
+            } else {
+                (self.err(s.pos(), "", "this block must end with a value"), false)
+            }
         }
         self.pop()
         return res
     }
-
 
     # conv_block converts the value of a block to t.
     fn conv_block(self, b: Block, t: Type) {
@@ -688,8 +718,43 @@ struct Checker {
         }
     }
 
+    # assert_stmt checks `assert x` and `assert x, "message"`.
+    fn assert_stmt(self, p: Pos, x: Expr?, msg: Expr?, call: Stmt?) -> bool {
+        if call != none and (x == none or self.lookup("assert") != none) { return self.stmt(call) }  # the program's own `assert`
+        let cond = x!
+        match cond {
+            TupleLit(_, _) if msg == none => {  # assert(x, "message") is a tuple, which Python takes for true
+                self.check(cond, none)
+                self.err(p, "write it without the parentheses: `assert condition, \"message\"`", "`assert` is not a function: this would check a tuple, not the condition")
+                return false
+            }
+            _ => {}
+        }
+        self.cond(cond)
+        if msg != none { self.check_to(msg, ty_str, "the message of `assert`") }
+        let yes, _ = self.facts(cond)
+        self.know(yes)
+        return false
+    }
+
+    # tests checks the test blocks, which every build does, so that they keep up with the program.
+    fn tests(self) {
+        let seen: {str: Pos} = {}
+        for t in self.prog.tests {
+            let q = seen.get(t.name)
+            if q != none {
+                self.d.add2(t.pos, "also declared at", q, "", f"two tests are called {go_quote(t.name)}")
+            }
+            seen[t.name] = t.pos
+            let f = FnDecl(t.pos, "test", false, [], none, t.body)
+            f.t = fn_of(ty_void, [])
+            self.function(f)
+        }
+    }
+
     fn stmt(self, s: Stmt) -> bool {
         match s {
+            AssertS(p, x, msg, call, _) => return self.assert_stmt(p, x, msg, call)
             LetS(_, _, _, _) => return self.let_stmt(s)
             AssignS(p, targets, op, x) => self.assign(p, targets, op, x)
             ExprS(_, x) => {
@@ -703,7 +768,9 @@ struct Checker {
                         return div
                     }
                     Compare(p, _, ops) => {
-                        if len(ops) == 1 and ops[0] == "==" { self.err(p, "use `=` to assign", "this comparison does nothing") }
+                        if len(ops) == 1 and ops[0] == "==" {
+                            self.err(p, "use `=` to assign", "this comparison does nothing")
+                        }
                     }
                     Ident(p, name) => {
                         if self.lookup(name) == none and foreign.get(name, "") != "" {
@@ -744,12 +811,16 @@ struct Checker {
             ReturnS(p, x) => {
                 let ret = prune(self.fn_ctx.ret)
                 if x == none {
-                    if ret.k != KVoid and not (ret.k == KVar and unify(ret, ty_void)) { self.err(p, "", f"`return` needs a value of type {ret.str()}") }
+                    if ret.k != KVoid and not (ret.k == KVar and unify(ret, ty_void)) {
+                        self.err(p, "", f"`return` needs a value of type {ret.str()}")
+                    }
                     return true
                 }
                 if ret.k == KVoid {
                     let t = self.check(x, none)
-                    if t.k != KVoid and t.k != KNever { self.err(x.pos(), f"declare the result type: `fn name(...) -> {t.str()}`", "this function returns nothing") }
+                    if t.k != KVoid and t.k != KNever {
+                        self.err(x.pos(), f"declare the result type: `fn name(...) -> {t.str()}`", "this function returns nothing")
+                    }
                     return true
                 }
                 let t = self.check(x, ret)
@@ -769,7 +840,9 @@ struct Checker {
                 return true
             }
             ContinueS(p) => {
-                if self.fn_ctx.loops == 0 { self.err(p, "", "`break` and `continue` only work inside a loop") }
+                if self.fn_ctx.loops == 0 {
+                    self.err(p, "", "`break` and `continue` only work inside a loop")
+                }
                 return true
             }
             TryS(p, body, name, handler) => {
@@ -821,7 +894,9 @@ struct Checker {
 
     fn cond(self, e: Expr) {
         let t = self.check(e, ty_bool)
-        if t.k == KBool or t.k == KErr or t.k == KNever or t.k == KVar and unify(t, ty_bool) { return }
+        if t.k == KBool or t.k == KErr or t.k == KNever or t.k == KVar and unify(t, ty_bool) {
+            return
+        }
         let help = match t.k {
             KList | KMap | KSet | KStr => "write `len(x) > 0`"
             KInt | KFloat | KBig => "write `x != 0`"
@@ -898,18 +973,26 @@ struct Checker {
                     self.err(p, help, f"`{name}` is not declared")
                     return ty_err
                 }
-                if s.decl != none { return self.err(p, "", f"`{name}` is a function and cannot be assigned") }
+                if s.decl != none {
+                    return self.err(p, "", f"`{name}` is a function and cannot be assigned")
+                }
             }
             Field(p, x, name, _) => {
                 let t = self.raw(e, none)
                 let xt = self.last_field_owner
-                if xt != none and prune(xt).k == KStruct and prune(xt).sdecl!.table and name == "id" { return self.err(p, "", f"`{name}` cannot be changed") }
-                if self.last_field_tuple { return self.err(p, "build a new tuple", "tuples cannot be changed") }
+                if xt != none and prune(xt).k == KStruct and prune(xt).sdecl!.table and name == "id" {
+                    return self.err(p, "", f"`{name}` cannot be changed")
+                }
+                if self.last_field_tuple {
+                    return self.err(p, "build a new tuple", "tuples cannot be changed")
+                }
                 return t
             }
             Index(p, x, _) => {
                 let t = self.check(x, none)
-                if t.k == KStr or t.k == KTuple { return self.err(p, "build a new one, or use a list", f"{t.str()} values cannot be changed") }
+                if t.k == KStr or t.k == KTuple {
+                    return self.err(p, "build a new one, or use a list", f"{t.str()} values cannot be changed")
+                }
                 return self.check(e, none)
             }
             _ => return self.err(e.pos(), "", "this cannot be assigned to")
@@ -924,7 +1007,11 @@ struct Checker {
             if t.k == KOpt and self.non_none.get(self.path(l), false) { t = t.elem() }
             let rt = binary(self, p, op, l, x, none, t)
             if t.k == KInt and rt.k == KFloat {
-                let help = if op == "/" { "use `//=` for integer division" } else { "declare the variable as a float, for example `let x = 0.0`" }
+                let help = if op == "/" {
+                    "use `//=` for integer division"
+                } else {
+                    "declare the variable as a float, for example `let x = 0.0`"
+                }
                 self.err(p, help, "the result is a float, but the variable is an int")
                 return
             }
@@ -976,7 +1063,6 @@ struct Checker {
         let t = self.check(e, to)
         return self.conv(e, t, to, what)
     }
-
 
     # conv makes e (of type from) a value of type to: it unifies the types, or reports the conversion
     # the generated code needs: "float", "big", "opt", or "" for none.
@@ -1030,7 +1116,9 @@ struct Checker {
                 t = xt
             } else {
                 let j = join(t, xt)
-                if j == none { return self.err(x.pos(), "", f"{what} have different types: {t.str()} and {xt.str()}") }
+                if j == none {
+                    return self.err(x.pos(), "", f"{what} have different types: {t.str()} and {xt.str()}")
+                }
                 t = j
             }
         }
@@ -1091,4 +1179,23 @@ fn pat_names(p: LetPat) -> [LetPat] {
 
 fn before(a: Pos, b: Pos) -> bool {
     return a.line < b.line or a.line == b.line and a.col < b.col
+}
+
+# go_quote writes a string as Go's %q does, for ASCII control characters at least.
+fn go_quote(s: str) -> str {
+    let named = {7: "\\a", 8: "\\b", 12: "\\f", 10: "\\n", 13: "\\r", 9: "\\t", 11: "\\v", 34: "\\\"", 92: "\\\\"}
+    let out = ["\""]
+    let plain = 0
+    let b = s.bytes()
+    for i in range(len(b)) {
+        let c = b[i]
+        if c in named or c < 32 or c == 127 {
+            out.append(s[plain:i])
+            out.append(named.get(c, f"\\x{c:02x}"))
+            plain = i + 1
+        }
+    }
+    out.append(s[plain:])
+    out.append("\"")
+    return "".join(out)
 }

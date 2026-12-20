@@ -1,6 +1,0 @@
-# compiler-09: format details that differ from Python: # with g, inf with E/G/%, explicit fill with 0.
-# expect: output (Python)
-fn main() {
-    let x = inf
-    print(f"{0.3:#g}|{12345:#g}|{x:E}|{-x:G}|{x:%}|{"ff": ^06s}|{3.0:#.3}")
-}

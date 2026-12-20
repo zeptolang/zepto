@@ -1,6 +1,0 @@
-# compiler-19: removing a missing element from a set says "is not in the map".
-# expect: stderr-not map
-fn main() {
-    let s = {1, 2}
-    s.remove(5)
-}

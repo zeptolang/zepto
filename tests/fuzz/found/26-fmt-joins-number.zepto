@@ -1,6 +1,0 @@
-# compiler-26: zepto fmt turns `2. 0` (field 0 of an int, an error) into `2.0` (a float): it changes the meaning.
-# expect: fmt-same-check (zepto check gives the same result before and after zepto fmt)
-fn main() {
-    let k = 1
-    if k <= 2. 0 { return }
-}

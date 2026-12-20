@@ -17,24 +17,17 @@ INT_MIN, INT_MAX = -2**63, 2**63 - 1
 # Intentional differences from Python, and known findings that are left out so that a long run finds
 # new things. Each entry names the reason; see README.md. Turn them on with KNOWN_ON.
 KNOWN = {
-    "float-pow-overflow": "compiler-03",  # 10.0 ** 400 is inf in Zepto, OverflowError in Python
-    "big-float-format": "compiler-04",  # f"{b:e}" and the other float formats are refused for big
-    "math-errors": "compiler-03",       # exp(1000.0), log(0.0), log(-1.0): inf/nan instead of an error
-    "neg-modulus": "compiler-05",       # pow(a, b, m) with m < 0 fails; Python gives a result <= 0
-    "repr-nonprintable": "compiler-06",  # repr of "\x85", "\u2028", "\u3000" ... does not escape them
-    "number-syntax": "compiler-07",     # int("1_000"), int("٣"), float("1_0.5") fail in Zepto
-    "float-sum": "compiler-08",         # sum() of floats is not Python 3.12's compensated sum
-    "inf-format-case": "compiler-09",   # f"{inf:E}" gives inf, Python INF; f"{inf:%}" gives inf, Python inf%
     "float-pow-ulp": "compiler-10",     # x ** y for floats can differ from Python in the last digit
-    "g-alt-form": "compiler-09",        # f"{0.3:#g}": Python keeps the zeros (0.300000), Zepto does not
-    "format-zero-pad": "compiler-09",   # "=" alignment and the 0 flag with an alignment, a fill or grouping
     "round-negative": "compiler-23",    # round(2.304e+29, -1) is inexact
-    "chain-eager": "compiler-24",       # a < b < c < d evaluates b and c before it knows a < b
-    "float-floordiv": "compiler-11",    # -1.0 // -10 gives -0.0 (Python 0.0); 0.5 // -inf gives nan (Python -1.0)
     "unicode-case": "compiler-12",      # "ß".upper(), "ﬁ".upper(), "ŉ".upper() keep the letter; Python: SS, FI, ʼN
-    "unicode-space": "compiler-13",     # split()/strip() miss \x1c-\x1f; splitlines() splits only at \n
+    "unicode-space": "compiler-13",     # split()/strip() miss \x1c-\x1f; splitlines() splits only at \n, \r\n, \r
 }
 KNOWN_ON = set()
+
+
+def off(key):
+    """Is this difference left out? Yes while it is in KNOWN (an open finding), unless --all-known."""
+    return key in KNOWN and key not in KNOWN_ON
 
 
 class ZErr(Exception):
@@ -79,7 +72,7 @@ def S(v, top=True):
     if v is None:
         return "none"
     if isinstance(v, str):
-        if not top and "repr-nonprintable" not in KNOWN_ON and any(ord(c) > 127 and not c.isprintable() for c in v):
+        if not top and off("repr-nonprintable") and any(ord(c) > 127 and not c.isprintable() for c in v):
             raise Skip()
         return v if top else repr(v)
     if isinstance(v, float):
@@ -111,31 +104,31 @@ def MATH(f, *a):
     try:
         return f(*a)
     except (ValueError, OverflowError):
-        if "math-errors" in KNOWN_ON:
+        if not off("math-errors"):
             raise
         raise Skip()
 
 
 def POW(a, b, m):
-    if m < 0 and "neg-modulus" not in KNOWN_ON:
+    if m < 0 and off("neg-modulus"):
         raise Skip()
     return pow(a, b, m)
 
 
 def WS(s):  # split(), strip() without arguments
-    if "unicode-space" not in KNOWN_ON and any("\x1c" <= c <= "\x1f" for c in s):
+    if off("unicode-space") and any("\x1c" <= c <= "\x1f" for c in s):
         raise Skip()
     return s
 
 
 def WSL(s):  # splitlines()
-    if "unicode-space" not in KNOWN_ON and any(c in "\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029" for c in s):
+    if off("unicode-space") and any(c in "\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029" for c in s):
         raise Skip()
     return s
 
 
 def SC(s):  # upper(), lower(), capitalize()
-    if "unicode-case" not in KNOWN_ON and any(len(c.upper()) != 1 or len(c.lower()) != 1 or c.title() != c.upper()
+    if off("unicode-case") and any(len(c.upper()) != 1 or len(c.lower()) != 1 or c.title() != c.upper()
                                               for c in s if not c.isascii()):
         raise Skip()
     return s
@@ -143,19 +136,19 @@ def SC(s):  # upper(), lower(), capitalize()
 
 def FD(a, b):  # float //
     v = a // b
-    if "float-floordiv" not in KNOWN_ON and (v == 0 or math.isinf(a) or math.isinf(b) or abs(v) >= 2.0**48):
+    if off("float-floordiv") and (v == 0 or math.isinf(a) or math.isinf(b) or abs(v) >= 2.0**48):
         raise Skip()
     return v
 
 
 def FMT(v, spec):
-    if "format-zero-pad" not in KNOWN_ON and ("=" in spec or re.match(r"^(.?[<>^])?[-+ ]?#?0", spec) and (
+    if off("format-zero-pad") and ("=" in spec or re.match(r"^(.?[<>^])?[-+ ]?#?0", spec) and (
             re.match(r"^.?[<>^=]", spec) or "," in spec or "_" in spec)):
         raise Skip()
-    if "#" in spec and "g-alt-form" not in KNOWN_ON and (spec[-1] in "gGeEfF%" or isinstance(v, float)):
+    if "#" in spec and off("g-alt-form") and (spec[-1] in "gGeEfF%" or isinstance(v, float)):
         raise Skip()
     if isinstance(v, float) and (math.isinf(v) or math.isnan(v)) and spec[-1:] in "EFG%" and spec \
-            and "inf-format-case" not in KNOWN_ON:
+            and off("inf-format-case"):
         raise Skip()
     return format(v, spec)
 
@@ -178,7 +171,7 @@ def BANG(o):
 
 
 def SUM(xs):
-    if xs and type(xs[0]) is float and "float-sum" not in KNOWN_ON:
+    if xs and type(xs[0]) is float and off("float-sum"):
         t = 0.0
         for x in xs:
             t += x
@@ -213,7 +206,7 @@ def BPW(a, b):  # big ** int
 
 
 def FPW(a, b):
-    if "float-pow-overflow" not in KNOWN_ON:
+    if off("float-pow-overflow"):
         try:
             v = a ** b
         except OverflowError:
@@ -248,7 +241,7 @@ def TD(a, b):  # trunc_div
 
 
 def RND(x, n=None):
-    if n is not None and n < 0 and "round-negative" not in KNOWN_ON:
+    if n is not None and n < 0 and off("round-negative"):
         raise Skip()
     return round(x) if n is None else round(x, n)
 
@@ -269,7 +262,7 @@ def CHAIN(fs, ops, lazy):
 
 def FM(a, b):  # float %
     v = a % b
-    if v == 0 and "float-floordiv" not in KNOWN_ON:
+    if v == 0 and off("float-floordiv"):
         raise Skip()  # the sign of a zero remainder (compiler-11)
     return v
 
@@ -385,6 +378,12 @@ def zfloat(v):
 
 
 def lit(r, t):
+    if t in (INT, FLT) and r.random() < 0.25:
+        # a value known only at run time: Go cannot fold it, so the run-time paths are compared (FMA, -0.0, ...)
+        v = (r.choice(INTS) if r.random() < 0.6 else r.randint(-20, 20)) if t == INT else \
+            (r.choice(FLTS) if r.random() < 0.7 else r.randint(-40, 40) / 8)
+        fn = "parse_int" if t == INT else "parse_float"
+        return Node(f'{fn}("{v!r}")!', f"({v!r})")
     if t == INT:
         v = r.choice(INTS) if r.random() < 0.6 else r.randint(-20, 20)
         return Node(str(v), str(v), 11 if v < 0 else ATOM, True)
@@ -764,7 +763,7 @@ class Gen:
 
     def fpow(self, d, env):
         a, b = self.gen(FLT, d, env), self.gen(FLT, 1, env)
-        if "float-pow-ulp" not in KNOWN_ON:
+        if off("float-pow-ulp"):
             k = self.r.choice([0.0, 1.0, 2.0, 0.5, -1.0])
             b = Node(repr(k), repr(k), 11 if k < 0 else ATOM, True)
         az, ap = par(a, ATOM, self.r)
@@ -818,7 +817,7 @@ class Gen:
                 op = r.choice(["<", "<=", ">", ">=", "==", "!="])
                 zs.append(op), ps.append(op), ops.append(op)
             zs.append(z), ps.append(p)
-        if "chain-eager" not in KNOWN_ON:  # Zepto evaluates every operand (compiler-24)
+        if off("chain-eager"):  # Zepto evaluates every operand (compiler-24)
             fs = ", ".join(f"lambda: {p}" for p in ps[::2])
             return Node(" ".join(zs), f"CHAIN([{fs}], {ops!r}, lambda: {' '.join(ps)})", 4)
         return Node(" ".join(zs), " ".join(ps), 4)
@@ -904,7 +903,7 @@ class Gen:
             width = str(r.randint(1, 14)) if r.random() < 0.5 else ""
             group = r.choice(["", "", "", ",", "_"]) if t != STR else ""
             prec = ("." + str(r.randint(0, 8))) if r.random() < (0.5 if t == FLT else 0.15) else ""
-            if t == INT or t == BIG and "big-float-format" in KNOWN_ON:
+            if t == INT or t == BIG and not off("big-float-format"):
                 ty = r.choice(["", "d", "d", "x", "X", "o", "b", "e", "f", "g", "%", "E"])
             elif t == BIG:
                 ty = r.choice(["", "d", "d", "x", "X", "o", "b"])
@@ -931,7 +930,7 @@ class Gen:
             zs.append(txt), ps.append(txt)
             t = r.choice([INT, INT, FLT, FLT, STR, BIG, BOOL, L(INT), O(INT)])
             e = self.gen(t, max(d - 1, 0), env)
-            ez = e.z if e.prec == ATOM and r.random() < 0.5 and ":" not in e.z and "{" not in e.z else f"({e.z})"
+            ez = e.z if e.prec == ATOM and r.random() < 0.5 and ":" not in e.z and "{" not in e.z and "!" not in e.z else f"({e.z})"
             if t in (INT, FLT, STR, BIG) and r.random() < 0.8:
                 sp = self.spec(t)
                 zs.append(f"{{{ez}:{sp}}}" if sp else f"{{{ez}}}")

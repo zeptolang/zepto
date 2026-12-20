@@ -1,6 +1,0 @@
-# compiler-31: zepto fmt gives up ("formatting ... is not stable") on a double unary minus: - -x.
-# expect: stderr-not internal error
-fn main() {
-    let x = 1
-    print(- -x)
-}

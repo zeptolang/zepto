@@ -1,0 +1,6 @@
+# compiler-33: zepto fmt gives up ("not stable") on `int? ?`; the checker accepts `int? ?` but refuses `int??`.
+# expect: stderr-not internal error
+fn main() {
+    let x: int? ? = none
+    print(x)
+}

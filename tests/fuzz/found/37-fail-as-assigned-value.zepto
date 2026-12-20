@@ -1,0 +1,10 @@
+# compiler-37: `fail(...)` as the value of an assignment to a field or an item makes Go that does not build.
+# expect: output (`let x: int = fail("deep")` already works: the failure is caught)
+struct D { e: int = 0 }
+
+fn main() {
+    let d = D()
+    let xs = [1]
+    try { d.e = fail("deep") } catch e { print(e) }
+    try { xs[0] = fail("deeper") } catch e { print(e) }
+}

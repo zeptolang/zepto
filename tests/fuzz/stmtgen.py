@@ -32,7 +32,8 @@ def program(r, name):
     def stmt(ind, depth, inloop=False):
         k = r.choice(LOOPSAFE if inloop else ["append", "insert", "pop", "popi", "remove", "sort", "sortkey", "reverse", "extend", "pluseq",
                       "setitem", "mset", "mpop", "msetdefault", "mupdate", "maug", "sadd", "sdiscard", "sremove",
-                      "naug", "faug", "taug", "yappend", "ysort", "if", "for", "formap", "print", "clear"])
+                      "naug", "faug", "taug", "yappend", "ysort", "if", "for", "formap", "print", "clear",
+                      "psum", "psorted", "psum", "psorted"])
         if depth <= 0 and k in ("if", "for", "formap"):
             k = "append"
         if k == "append":
@@ -112,6 +113,13 @@ def program(r, name):
         elif k == "taug":
             x = e(STR)
             add(ind, f"t += {x.z}", f"t += {x.p}")
+        elif k == "psum":  # parts of the list, then the whole: sorting a part must not change the list
+            a, b = r.randint(0, 3), r.randint(0, 5)
+            add(ind, f"print(sum(xs[{a}:{b}]), sum(xs))", f"print(S(SUM(xs[{a}:{b}])), S(SUM(xs)))")
+        elif k == "psorted":
+            a = r.randint(0, 3)
+            add(ind, f"print(sorted(xs[{a}:]), sorted(xs), min(xs[{a}:] + [0]), xs)",
+                f"print(S(sorted(xs[{a}:])), S(sorted(xs)), S(min(xs[{a}:] + [0])), S(xs))")
         elif k == "print":
             v, t = r.choice(VARS)
             add(ind, f"print({'sorted(s)' if v == 's' else v})", f"print(S({'sorted(s)' if v == 's' else v}))")

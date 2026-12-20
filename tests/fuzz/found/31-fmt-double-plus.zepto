@@ -1,6 +1,0 @@
-# compiler-31: also + +x.
-# expect: stderr-not internal error
-fn main() {
-    let x = 1
-    print(+ +x)
-}

@@ -1,7 +1,7 @@
-"""Turns off, one by one, each rule that came with Zepto 0.2.1 in a copy of self/, and finds a program of the
+"""Turns off, one by one, each rule that came with Zepto 0.2.1 and 0.2.2 in a copy of self/, and finds a program of the
 corpus on which that copy differs from the compiler in Go (tokens, ast, fmt, check or typed). A rule that no
 program catches is printed as `NOT CAUGHT`; the exit code is then 1.
-    usage: rules021.py ZEPTO LIST      LIST: the programs to try, one path a line, the likely ones first (none
+    usage: rules_off.py ZEPTO LIST      LIST: the programs to try, one path a line, the likely ones first (none
     that imports Go packages: self does not check them, so they always differ)
 Prints a Markdown table: rule, the program that catches it, and the stage."""
 import os, shutil, subprocess, sys, tempfile
@@ -131,6 +131,56 @@ RULES = [
     # the prelude
     ("the prelude has files of its own", "program.zepto", '''    prelude_file -= 1''', ''),
 ]
+V022 = len(RULES)  # the rules of 0.2.2 follow
+RULES += [
+    # the built-in texts are chosen by the names that stand in a program
+    ("names inside f-strings count", "parser.zepto", '''        mention_parts(words, t.parts)''', ''),
+    ("words in strings and comments do not count", "parser.zepto", '''        if t.kind == TIdent { words.add(t.text) }''', '''        if t.kind == TIdent or t.kind == TStr { words.add(t.text) }'''),
+    ("fake_fetch alone brings the prelude of fetch", "program.zepto", '''    if uses(prog, ["fetch", "fake_fetch"]) {''', '''    if uses(prog, ["fetch"]) {'''),
+    ("set_cookie alone brings the cookie methods", "program.zepto", '''    if uses(prog, ["cookie", "set_cookie"]) {''', '''    if uses(prog, ["cookie"]) {'''),
+    ("the names of all files count", "program.zepto", '''    p.words.update(q.words)''', ''),
+    # declared twice first
+    ("`declared twice` is shown first", "program.zepto", '''key=r => (not r.cause, r.pos.file, r.pos.line, r.pos.col)''', '''key=r => (r.pos.file, r.pos.line, r.pos.col)'''),
+    ("`declared twice` is a cause", "check.zepto", '''                self.d.cause(a)''', ''),
+    # alternatives bind names
+    ("alternatives bind the names of the first", "expr.zepto", '''        a.bound.add(name)
+        return s
+    }''', '''        a.bound.add(name)
+        return c.define(name, p, t)
+    }'''),
+    ("this alternative does not bind a name", "expr.zepto", '''                c.err(q.pos, alt_help, f"this alternative does not bind `{n}`")''', '''                print()'''),
+    ("the first alternative does not bind a name", "expr.zepto", '''            c.err(p, alt_help, f"the first alternative does not bind `{name}`")''', ''),
+    ("a name has one type in all alternatives", "expr.zepto", '''            c.err(p, "use separate arms", f"`{name}` is {t.str()} here, but {s.t.str()} in the first alternative")''', '''            print()'''),
+    ("alternatives inside alternatives", "expr.zepto", '''    c.alts = a.outer
+    let s = bind_name(c, name, p, t)
+    c.alts = a''', '''    let s = c.define(name, p, t)'''),
+    ("an error type does not need to be bound again", "expr.zepto", '''            if n not in a.bound and prune(a.names[n].t).k != KErr {''', '''            if n not in a.bound {'''),
+    # references between tables
+    ("a column `x: Poll.id` refers to a table", "parser.zepto", '''            if col { self.ref(q) }''', ''),
+    ("`Poll.id?` refers too", "parser.zepto", '''            GenT(_, kind, args) => if kind == "opt" { args[0] } else { te }''', '''            GenT(_, kind, args) => te'''),
+    ("`cascade` needs a reference", "parser.zepto", '''"`cascade` needs a column that refers to a table"''', '''"`cascade` needs a reference"'''),
+    ("`unique` goes before `cascade`", "parser.zepto", '''"`unique` goes before `cascade`"''', '''"`unique` goes first"'''),
+    ("`Poll.id` is a type only for a column", "check.zepto", '''        if name.endswith(".id") {''', '''        if false {'''),
+    ("there is no table", "web.zepto", '''            if f.ref != "" and not any([o.table and o.name == f.ref for o in c.prog.structs]) {''', '''            if false {'''),
+    # events
+    ("a route `-> Events`", "web.zepto", '''        NameT(_, name) => name == "Events" and "Events" not in c.types and "Events" not in c.aliases''', '''        NameT(_, name) => false'''),
+    ("a program's own type Events", "web.zepto", ''' and "Events" not in c.types and "Events" not in c.aliases''', ''),
+    ("a route that sends events has no status", "web.zepto", '''        if r.status != 0 { c.err(r.pos, "leave out the status", "a route that sends events always answers with 200") }''', ''),
+    ("`send` needs a route with Events", "web.zepto", '''        if not any([sends(c, r) for r in c.prog.routes]) {''', '''        if false {'''),
+    ("what is sent has a JSON form", "web.zepto", '''        if t.k == KVoid or bad != "" { c.err(a[0].pos(), "", if bad != "" { bad } else { "this expression has no value" }) }''', ''),
+    ("the event is a str", "web.zepto", '''        if n != none { c.check_to(n.x, ty_str, "`event`") }''', ''),
+    ("sleep takes seconds", "web.zepto", '''            c.check_to(a[0], ty_float, "the seconds")''', ''),
+    ("send and sleep give up the lock", "web.zepto", '''        c.call_flags[e.key] = "IC"  # it may give up the lock, as fetch does''', ''),
+    ("the hint for the type Events", "check.zepto", '''        if help != "" {} elif name == "Events" {''', '''        if help != "" {} elif false {'''),
+    ("`send` and `sleep` are built-in", "check.zepto", '''send sleep __fetch''', '''__fetch'''),
+    # split
+    ("`s.split(sep, maxsplit=n)`", "calls.zepto", '''    if ms != none and name == "split" and len(e.args) == 1 and len(e.named) == 1 {  # s.split(",", maxsplit=1)''', '''    if false {'''),
+    ("`split` at any whitespace has no maxsplit", "calls.zepto", '''    } elif ms != none and name == "split" and len(e.args) == 0 {''', '''    } elif false {'''),
+    # the typed tree
+    ("a route that sends events (typed)", "typed.zepto", ''' + if r.events { " events" } else { "" })''', ''')'''),
+    ("the declaration a pattern binds (typed)", "typed.zepto", '''        let extra = if q.sym != none { " d=" + self.where(q.sym.pos) } else { "" }''', '''        let extra = ""'''),
+    ("what send evaluates (typed)", "typed.zepto", '''                if name == "send" { return [a[0], given(n("event"), quote(""))] }''', ''),
+]
 
 
 def run(cmd):
@@ -177,7 +227,8 @@ with tempfile.TemporaryDirectory() as d:
         bad += found[0] == "NOT CAUGHT"
         rows.append((rule, found[0], found[1]))
         print(f"{rule}: {found[0]} {found[1]}", file=sys.stderr, flush=True)
-print("| rule of 0.2.1 turned off | first program that differs | stage |\n|---|---|---|")
-for r in rows:
-    print(f"| {r[0]} | `{r[1]}` | {r[2]} |" if not r[1].startswith("(") else f"| {r[0]} | {r[1]} | {r[2]} |")
+print("| version | rule turned off | first program that differs | stage |\n|---|---|---|---|")
+for i, r in enumerate(rows):
+    v = "0.2.1" if i < V022 else "0.2.2"
+    print(f"| {v} | {r[0]} | `{r[1]}` | {r[2]} |" if not r[1].startswith("(") else f"| {v} | {r[0]} | {r[1]} | {r[2]} |")
 sys.exit(1 if bad else 0)

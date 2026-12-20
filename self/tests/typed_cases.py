@@ -14,7 +14,7 @@ VARS = [("i", "int", "2"), ("f", "float", "2.5"), ("g", "big", "big(3)"), ("b", 
         ("o", "int?", "maybe_int(4)"), ("fo", "float?", "maybe_float(1.5)"), ("so", "str?", 'maybe_str("q")'), ("xs", "[int]", "[1, 2]"),
         ("fl", "[float]", "[1.5]"), ("st", "{int}", "{1, 2}"), ("m", "{str: int}", '{"a": 1}'), ("tu", "(int, str)", '(1, "a")'),
         ("pt", "Pt", "Pt(1)"), ("sh", "Sh", "Sh.B(2)"), ("h", "Html", 'html"<b>x</b>"')]
-TYPES = "struct Pt { x: int }\nenum Sh { A, B(n: int) }\nfn maybe_int(x: int) -> int? { return x }\nfn maybe_float(x: float) -> float? { return x }\nfn maybe_str(x: str) -> str? { return x }\nfn some_sh() -> Sh? { return Sh.A }\n"
+TYPES = "struct Pt { x: int }\nenum Sh { A, B(n: int) }\nenum Sh2 { C(n: int), D(n: int, m: str), E(f: float) }\nfn some_sh2() -> Sh2 { return Sh2.D(1, \"a\") }\nfn maybe_int(x: int) -> int? { return x }\nfn maybe_float(x: float) -> float? { return x }\nfn maybe_str(x: str) -> str? { return x }\nfn some_sh() -> Sh? { return Sh.A }\n"
 LITS = ["7", "0.5", '"z"', "none"]
 
 
@@ -64,6 +64,7 @@ BUILTIN = [
     "read_line()", "read_lines()", "read_all()", "input()", "read_file({s})", "list_dir({s})", "parse_json({s})",
     "hash_password({s})", "check_password({s}, {s})", "heappop([{i}])",
     "str({b})", "str({s})", "str({g})", "str({pt})", "str({sh})", "str({h})", "str({fo})", "str({st})", "str({fl})",
+    "{s}.split(\",\", maxsplit=1)", "{s}.split(\",\", maxsplit={i})", "ord(\"{{\")", "ord(\"é\")", "ord({s})",
     "to_json({pt})", "to_json({f})", "to_json({o})", "to_json({tu})", "isqrt({g})", "max({f}, {f})", "max({s}, \"b\")",
     "min({i}, {i}, 1)", "{s}.center(5, \"-\")", "{s}.lstrip(\"a\")", "sum({fl}, {f})", "{{{i}: [{i}]}}.get({i}, [])",
     "{{{i}: [{i}]}}.copy().setdefault({i}, [])", "{{{tu}: {st}}}.copy().setdefault({tu}, set())", "to_json({sh}, indent={i})", "to_json({fo})", "{h} + {h}",
@@ -114,6 +115,11 @@ def builtin_items(v):
     items.append(("", [f"match {v['i']} {{", "    1 | 2 => print(1)", "    _ => print(2)", "}"]))
     items.append(("", [f"match {v['sh']} {{", "    A => print(0)", "    B(w) => print(w)", "}"]))
     items.append(("", [f"match {v['sh']} {{", "    B(1 | 2) => print(1)", "    _ => print(2)", "}"]))
+    # alternatives that bind the same names, also inside other patterns
+    items.append(("", [f"match some_sh2() {{", "    C(n) | D(n, _) => print(n)", "    E(_) => print(0)", "}"]))
+    items.append(("", [f"match (some_sh2(), {v['i']}) {{", "    (C(n), k) | (D(n, _), k) => print(n + k)", "    (E(w), k) => print(w, k)", "}"]))
+    items.append(("", [f"match some_sh2() {{", "    D(n, \"a\" | \"b\") | C(n) => print(n)", "    _ => print(0)", "}"]))
+    items.append(("", [f"let w{len(items)} = match ({v['i']}, {v['s']}) {{", "    (1, t) | (2, t) => t", "    (_, t) => t + \"!\"", "}", f"print(w{len(items)})"]))
     items.append(("", [f"let os{len(items)} = some_sh()", f"match os{len(items)} {{", "    none => print(0)", "    A => print(1)",
                        "    B(w) => print(w)", "}"]))
     items.append(("", [f"let w{len(items)} = match {v['s']} {{", "    \"ab\" | \"cd\" => 1", "    _ => 2", "}", f"print(w{len(items)})"]))
@@ -234,6 +240,20 @@ table Note{k} {{
     unique(title, kind)
 }}
 
+table Vote{k} {{
+    note_id: Note{k}.id cascade
+    other_id: Note{k}.id?
+    weight: int = 1
+}}
+
+route GET "/live{k}" -> Events {{
+    send({k})
+    send("x", event="tick")
+    send(Edit{k}("t"))
+    sleep(0.5)
+    sleep({k})
+}}
+
 let handlers{k} = {{"one": one{k}}}
 let first{k} = handlers{k}["one"]()
 let later{k} = len("abcde")
@@ -301,7 +321,7 @@ migrate "count {k}" (row: Note{k}, old: Old{k}) {{
 }}
 
 every {k}0 {{
-    print(len(Note{k}.all()), Note{k}.count(title="x"))
+    print(len(Note{k}.all()), Note{k}.count(title="x"), len(Vote{k}.all()))
 }}
 
 fn main() {{

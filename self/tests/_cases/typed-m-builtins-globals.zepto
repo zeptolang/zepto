@@ -8,6 +8,8 @@ struct Pt {
     fn moved(self, d: int) -> Pt { return Pt(self.x + d) }
 }
 enum Sh { A, B(n: int) }
+enum Sh2 { C(n: int), D(n: int, m: str), E(f: float) }
+fn some_sh2() -> Sh2 { return Sh2.D(1, "a") }
 fn maybe_int(x: int) -> int? { return x }
 fn maybe_float(x: float) -> float? { return x }
 fn maybe_str(x: str) -> str? { return x }
@@ -172,6 +174,11 @@ fn run() {
     print(str(Gfo))
     print(str(Gst))
     print(str(Gfl))
+    print(Gs.split(",", maxsplit=1))
+    print(Gs.split(",", maxsplit=Gi))
+    print(ord("{"))
+    print(ord("é"))
+    print(ord(Gs))
     print(to_json(Gpt))
     print(to_json(Gf))
     print(to_json(Go))
@@ -280,183 +287,183 @@ fn run() {
     heappush(Gxs.copy(), Gi)
     heapify(Gxs.copy())
     [(x: int) => x].copy().append((y: int) => y + Gi)
-    let e252 = [Gi]
-    e252.append(Gi)
-    e252.insert(0, Gi)
-    print(e252.index(Gi), e252.count(Gi))
-    e252.remove(Gi)
-    e252.extend([Gi])
-    print(e252.pop(), e252.copy())
-    let e253 = {"k": Gi}
-    print(e253.get("k", Gi), e253.setdefault("j", Gi), e253.pop("k", Gi))
-    let e254 = {Gi: 1}
-    print(e254.get(Gi), e254.get(Gi, 2), Gi in e254, e254.keys())
-    let e254s = {Gi}
-    e254s.add(Gi)
-    print(Gi in e254s, sorted(e254s))
-    print(min(Gi, Gi), max([Gi, Gi]), sorted([Gi]), str(Gi), Gi == Gi, [Gi] + [Gi])
-    let e257 = [Gf]
-    e257.append(Gf)
-    e257.insert(0, Gf)
-    print(e257.index(Gf), e257.count(Gf))
-    e257.remove(Gf)
-    e257.extend([Gf])
+    let e257 = [Gi]
+    e257.append(Gi)
+    e257.insert(0, Gi)
+    print(e257.index(Gi), e257.count(Gi))
+    e257.remove(Gi)
+    e257.extend([Gi])
     print(e257.pop(), e257.copy())
-    let e258 = {"k": Gf}
-    print(e258.get("k", Gf), e258.setdefault("j", Gf), e258.pop("k", Gf))
-    let e259 = {Gf: 1}
-    print(e259.get(Gf), e259.get(Gf, 2), Gf in e259, e259.keys())
-    let e259s = {Gf}
-    e259s.add(Gf)
-    print(Gf in e259s, sorted(e259s))
-    print(min(Gf, Gf), max([Gf, Gf]), sorted([Gf]), str(Gf), Gf == Gf, [Gf] + [Gf])
-    let e262 = [Gg]
-    e262.append(Gg)
-    e262.insert(0, Gg)
-    print(e262.index(Gg), e262.count(Gg))
-    e262.remove(Gg)
-    e262.extend([Gg])
+    let e258 = {"k": Gi}
+    print(e258.get("k", Gi), e258.setdefault("j", Gi), e258.pop("k", Gi))
+    let e259 = {Gi: 1}
+    print(e259.get(Gi), e259.get(Gi, 2), Gi in e259, e259.keys())
+    let e259s = {Gi}
+    e259s.add(Gi)
+    print(Gi in e259s, sorted(e259s))
+    print(min(Gi, Gi), max([Gi, Gi]), sorted([Gi]), str(Gi), Gi == Gi, [Gi] + [Gi])
+    let e262 = [Gf]
+    e262.append(Gf)
+    e262.insert(0, Gf)
+    print(e262.index(Gf), e262.count(Gf))
+    e262.remove(Gf)
+    e262.extend([Gf])
     print(e262.pop(), e262.copy())
-    let e263 = {"k": Gg}
-    print(e263.get("k", Gg), e263.setdefault("j", Gg), e263.pop("k", Gg))
-    print(min(Gg, Gg), max([Gg, Gg]), sorted([Gg]), str(Gg), Gg == Gg, [Gg] + [Gg])
-    let e267 = [Gb]
-    e267.append(Gb)
-    e267.insert(0, Gb)
-    print(e267.index(Gb), e267.count(Gb))
-    e267.remove(Gb)
-    e267.extend([Gb])
+    let e263 = {"k": Gf}
+    print(e263.get("k", Gf), e263.setdefault("j", Gf), e263.pop("k", Gf))
+    let e264 = {Gf: 1}
+    print(e264.get(Gf), e264.get(Gf, 2), Gf in e264, e264.keys())
+    let e264s = {Gf}
+    e264s.add(Gf)
+    print(Gf in e264s, sorted(e264s))
+    print(min(Gf, Gf), max([Gf, Gf]), sorted([Gf]), str(Gf), Gf == Gf, [Gf] + [Gf])
+    let e267 = [Gg]
+    e267.append(Gg)
+    e267.insert(0, Gg)
+    print(e267.index(Gg), e267.count(Gg))
+    e267.remove(Gg)
+    e267.extend([Gg])
     print(e267.pop(), e267.copy())
-    let e268 = {"k": Gb}
-    print(e268.get("k", Gb), e268.setdefault("j", Gb), e268.pop("k", Gb))
-    let e269 = {Gb: 1}
-    print(e269.get(Gb), e269.get(Gb, 2), Gb in e269, e269.keys())
-    let e269s = {Gb}
-    e269s.add(Gb)
-    print(Gb in e269s, sorted(e269s))
-    print(min(Gb, Gb), max([Gb, Gb]), sorted([Gb]), str(Gb), Gb == Gb, [Gb] + [Gb])
-    let e272 = [Gs]
-    e272.append(Gs)
-    e272.insert(0, Gs)
-    print(e272.index(Gs), e272.count(Gs))
-    e272.remove(Gs)
-    e272.extend([Gs])
+    let e268 = {"k": Gg}
+    print(e268.get("k", Gg), e268.setdefault("j", Gg), e268.pop("k", Gg))
+    print(min(Gg, Gg), max([Gg, Gg]), sorted([Gg]), str(Gg), Gg == Gg, [Gg] + [Gg])
+    let e272 = [Gb]
+    e272.append(Gb)
+    e272.insert(0, Gb)
+    print(e272.index(Gb), e272.count(Gb))
+    e272.remove(Gb)
+    e272.extend([Gb])
     print(e272.pop(), e272.copy())
-    let e273 = {"k": Gs}
-    print(e273.get("k", Gs), e273.setdefault("j", Gs), e273.pop("k", Gs))
-    let e274 = {Gs: 1}
-    print(e274.get(Gs), e274.get(Gs, 2), Gs in e274, e274.keys())
-    let e274s = {Gs}
-    e274s.add(Gs)
-    print(Gs in e274s, sorted(e274s))
-    print(min(Gs, Gs), max([Gs, Gs]), sorted([Gs]), str(Gs), Gs == Gs, [Gs] + [Gs])
-    let e277 = [Go]
-    e277.append(Go)
-    e277.insert(0, Go)
-    print(e277.index(Go), e277.count(Go))
-    e277.remove(Go)
-    e277.extend([Go])
+    let e273 = {"k": Gb}
+    print(e273.get("k", Gb), e273.setdefault("j", Gb), e273.pop("k", Gb))
+    let e274 = {Gb: 1}
+    print(e274.get(Gb), e274.get(Gb, 2), Gb in e274, e274.keys())
+    let e274s = {Gb}
+    e274s.add(Gb)
+    print(Gb in e274s, sorted(e274s))
+    print(min(Gb, Gb), max([Gb, Gb]), sorted([Gb]), str(Gb), Gb == Gb, [Gb] + [Gb])
+    let e277 = [Gs]
+    e277.append(Gs)
+    e277.insert(0, Gs)
+    print(e277.index(Gs), e277.count(Gs))
+    e277.remove(Gs)
+    e277.extend([Gs])
     print(e277.pop(), e277.copy())
-    let e278 = {"k": Go}
-    print(e278.get("k", Go), e278.setdefault("j", Go), e278.pop("k", Go))
-    let e282 = [Gfo]
-    e282.append(Gfo)
-    e282.insert(0, Gfo)
-    print(e282.index(Gfo), e282.count(Gfo))
-    e282.remove(Gfo)
-    e282.extend([Gfo])
+    let e278 = {"k": Gs}
+    print(e278.get("k", Gs), e278.setdefault("j", Gs), e278.pop("k", Gs))
+    let e279 = {Gs: 1}
+    print(e279.get(Gs), e279.get(Gs, 2), Gs in e279, e279.keys())
+    let e279s = {Gs}
+    e279s.add(Gs)
+    print(Gs in e279s, sorted(e279s))
+    print(min(Gs, Gs), max([Gs, Gs]), sorted([Gs]), str(Gs), Gs == Gs, [Gs] + [Gs])
+    let e282 = [Go]
+    e282.append(Go)
+    e282.insert(0, Go)
+    print(e282.index(Go), e282.count(Go))
+    e282.remove(Go)
+    e282.extend([Go])
     print(e282.pop(), e282.copy())
-    let e283 = {"k": Gfo}
-    print(e283.get("k", Gfo), e283.setdefault("j", Gfo), e283.pop("k", Gfo))
-    let e287 = [Gso]
-    e287.append(Gso)
-    e287.insert(0, Gso)
-    print(e287.index(Gso), e287.count(Gso))
-    e287.remove(Gso)
-    e287.extend([Gso])
+    let e283 = {"k": Go}
+    print(e283.get("k", Go), e283.setdefault("j", Go), e283.pop("k", Go))
+    let e287 = [Gfo]
+    e287.append(Gfo)
+    e287.insert(0, Gfo)
+    print(e287.index(Gfo), e287.count(Gfo))
+    e287.remove(Gfo)
+    e287.extend([Gfo])
     print(e287.pop(), e287.copy())
-    let e288 = {"k": Gso}
-    print(e288.get("k", Gso), e288.setdefault("j", Gso), e288.pop("k", Gso))
-    let e292 = [Gxs]
-    e292.append(Gxs)
-    e292.insert(0, Gxs)
-    print(e292.index(Gxs), e292.count(Gxs))
-    e292.remove(Gxs)
-    e292.extend([Gxs])
+    let e288 = {"k": Gfo}
+    print(e288.get("k", Gfo), e288.setdefault("j", Gfo), e288.pop("k", Gfo))
+    let e292 = [Gso]
+    e292.append(Gso)
+    e292.insert(0, Gso)
+    print(e292.index(Gso), e292.count(Gso))
+    e292.remove(Gso)
+    e292.extend([Gso])
     print(e292.pop(), e292.copy())
-    let e293 = {"k": Gxs}
-    print(e293.get("k", Gxs), e293.setdefault("j", Gxs), e293.pop("k", Gxs))
-    print(min(Gxs, Gxs), max([Gxs, Gxs]), sorted([Gxs]), str(Gxs), Gxs == Gxs, [Gxs] + [Gxs])
-    let e297 = [Gfl]
-    e297.append(Gfl)
-    e297.insert(0, Gfl)
-    print(e297.index(Gfl), e297.count(Gfl))
-    e297.remove(Gfl)
-    e297.extend([Gfl])
+    let e293 = {"k": Gso}
+    print(e293.get("k", Gso), e293.setdefault("j", Gso), e293.pop("k", Gso))
+    let e297 = [Gxs]
+    e297.append(Gxs)
+    e297.insert(0, Gxs)
+    print(e297.index(Gxs), e297.count(Gxs))
+    e297.remove(Gxs)
+    e297.extend([Gxs])
     print(e297.pop(), e297.copy())
-    let e298 = {"k": Gfl}
-    print(e298.get("k", Gfl), e298.setdefault("j", Gfl), e298.pop("k", Gfl))
-    print(min(Gfl, Gfl), max([Gfl, Gfl]), sorted([Gfl]), str(Gfl), Gfl == Gfl, [Gfl] + [Gfl])
-    let e302 = [Gst]
-    e302.append(Gst)
-    e302.insert(0, Gst)
-    print(e302.index(Gst), e302.count(Gst))
-    e302.remove(Gst)
-    e302.extend([Gst])
+    let e298 = {"k": Gxs}
+    print(e298.get("k", Gxs), e298.setdefault("j", Gxs), e298.pop("k", Gxs))
+    print(min(Gxs, Gxs), max([Gxs, Gxs]), sorted([Gxs]), str(Gxs), Gxs == Gxs, [Gxs] + [Gxs])
+    let e302 = [Gfl]
+    e302.append(Gfl)
+    e302.insert(0, Gfl)
+    print(e302.index(Gfl), e302.count(Gfl))
+    e302.remove(Gfl)
+    e302.extend([Gfl])
     print(e302.pop(), e302.copy())
-    let e303 = {"k": Gst}
-    print(e303.get("k", Gst), e303.setdefault("j", Gst), e303.pop("k", Gst))
-    let e307 = [Gm]
-    e307.append(Gm)
-    e307.insert(0, Gm)
-    print(e307.index(Gm), e307.count(Gm))
-    e307.remove(Gm)
-    e307.extend([Gm])
+    let e303 = {"k": Gfl}
+    print(e303.get("k", Gfl), e303.setdefault("j", Gfl), e303.pop("k", Gfl))
+    print(min(Gfl, Gfl), max([Gfl, Gfl]), sorted([Gfl]), str(Gfl), Gfl == Gfl, [Gfl] + [Gfl])
+    let e307 = [Gst]
+    e307.append(Gst)
+    e307.insert(0, Gst)
+    print(e307.index(Gst), e307.count(Gst))
+    e307.remove(Gst)
+    e307.extend([Gst])
     print(e307.pop(), e307.copy())
-    let e308 = {"k": Gm}
-    print(e308.get("k", Gm), e308.setdefault("j", Gm), e308.pop("k", Gm))
-    let e312 = [Gtu]
-    e312.append(Gtu)
-    e312.insert(0, Gtu)
-    print(e312.index(Gtu), e312.count(Gtu))
-    e312.remove(Gtu)
-    e312.extend([Gtu])
+    let e308 = {"k": Gst}
+    print(e308.get("k", Gst), e308.setdefault("j", Gst), e308.pop("k", Gst))
+    let e312 = [Gm]
+    e312.append(Gm)
+    e312.insert(0, Gm)
+    print(e312.index(Gm), e312.count(Gm))
+    e312.remove(Gm)
+    e312.extend([Gm])
     print(e312.pop(), e312.copy())
-    let e313 = {"k": Gtu}
-    print(e313.get("k", Gtu), e313.setdefault("j", Gtu), e313.pop("k", Gtu))
-    let e314 = {Gtu: 1}
-    print(e314.get(Gtu), e314.get(Gtu, 2), Gtu in e314, e314.keys())
-    let e314s = {Gtu}
-    e314s.add(Gtu)
-    print(Gtu in e314s, sorted(e314s))
-    print(min(Gtu, Gtu), max([Gtu, Gtu]), sorted([Gtu]), str(Gtu), Gtu == Gtu, [Gtu] + [Gtu])
-    let e317 = [Gpt]
-    e317.append(Gpt)
-    e317.insert(0, Gpt)
-    print(e317.index(Gpt), e317.count(Gpt))
-    e317.remove(Gpt)
-    e317.extend([Gpt])
+    let e313 = {"k": Gm}
+    print(e313.get("k", Gm), e313.setdefault("j", Gm), e313.pop("k", Gm))
+    let e317 = [Gtu]
+    e317.append(Gtu)
+    e317.insert(0, Gtu)
+    print(e317.index(Gtu), e317.count(Gtu))
+    e317.remove(Gtu)
+    e317.extend([Gtu])
     print(e317.pop(), e317.copy())
-    let e318 = {"k": Gpt}
-    print(e318.get("k", Gpt), e318.setdefault("j", Gpt), e318.pop("k", Gpt))
-    let e322 = [Gsh]
-    e322.append(Gsh)
-    e322.insert(0, Gsh)
-    print(e322.index(Gsh), e322.count(Gsh))
-    e322.remove(Gsh)
-    e322.extend([Gsh])
+    let e318 = {"k": Gtu}
+    print(e318.get("k", Gtu), e318.setdefault("j", Gtu), e318.pop("k", Gtu))
+    let e319 = {Gtu: 1}
+    print(e319.get(Gtu), e319.get(Gtu, 2), Gtu in e319, e319.keys())
+    let e319s = {Gtu}
+    e319s.add(Gtu)
+    print(Gtu in e319s, sorted(e319s))
+    print(min(Gtu, Gtu), max([Gtu, Gtu]), sorted([Gtu]), str(Gtu), Gtu == Gtu, [Gtu] + [Gtu])
+    let e322 = [Gpt]
+    e322.append(Gpt)
+    e322.insert(0, Gpt)
+    print(e322.index(Gpt), e322.count(Gpt))
+    e322.remove(Gpt)
+    e322.extend([Gpt])
     print(e322.pop(), e322.copy())
-    let e323 = {"k": Gsh}
-    print(e323.get("k", Gsh), e323.setdefault("j", Gsh), e323.pop("k", Gsh))
-    let e327 = [Gh]
-    e327.append(Gh)
-    e327.insert(0, Gh)
-    print(e327.index(Gh), e327.count(Gh))
-    e327.remove(Gh)
-    e327.extend([Gh])
+    let e323 = {"k": Gpt}
+    print(e323.get("k", Gpt), e323.setdefault("j", Gpt), e323.pop("k", Gpt))
+    let e327 = [Gsh]
+    e327.append(Gsh)
+    e327.insert(0, Gsh)
+    print(e327.index(Gsh), e327.count(Gsh))
+    e327.remove(Gsh)
+    e327.extend([Gsh])
     print(e327.pop(), e327.copy())
-    let e328 = {"k": Gh}
-    print(e328.get("k", Gh), e328.setdefault("j", Gh), e328.pop("k", Gh))
+    let e328 = {"k": Gsh}
+    print(e328.get("k", Gsh), e328.setdefault("j", Gsh), e328.pop("k", Gsh))
+    let e332 = [Gh]
+    e332.append(Gh)
+    e332.insert(0, Gh)
+    print(e332.index(Gh), e332.count(Gh))
+    e332.remove(Gh)
+    e332.extend([Gh])
+    print(e332.pop(), e332.copy())
+    let e333 = {"k": Gh}
+    print(e333.get("k", Gh), e333.setdefault("j", Gh), e333.pop("k", Gh))
     match Go {
         none => print(0)
         w => print(w + 1)
@@ -477,64 +484,81 @@ fn run() {
         B(1 | 2) => print(1)
         _ => print(2)
     }
-    let os337 = some_sh()
-    match os337 {
+    match some_sh2() {
+        C(n) | D(n, _) => print(n)
+        E(_) => print(0)
+    }
+    match (some_sh2(), Gi) {
+        (C(n), k) | (D(n, _), k) => print(n + k)
+        (E(w), k) => print(w, k)
+    }
+    match some_sh2() {
+        D(n, "a" | "b") | C(n) => print(n)
+        _ => print(0)
+    }
+    let w345 = match (Gi, Gs) {
+        (1, t) | (2, t) => t
+        (_, t) => t + "!"
+    }
+    print(w345)
+    let os346 = some_sh()
+    match os346 {
         none => print(0)
         A => print(1)
         B(w) => print(w)
     }
-    let w338 = match Gs {
+    let w347 = match Gs {
         "ab" | "cd" => 1
         _ => 2
     }
-    print(w338)
+    print(w347)
     print(Gpt.copy().x, Pt.origin().x, Gpt.moved(Gi).x)
-    let c340 = Gxs.copy()
-    c340.append(Gi)
-    let c341 = Gxs.copy()
-    c341.extend(Gxs)
-    let c342 = Gxs.copy()
-    c342.insert(0, Gi)
-    let c343 = Gxs.copy()
-    c343.pop()
-    let c344 = Gxs.copy()
-    c344.pop(0)
-    let c345 = Gxs.copy()
-    c345.remove(1)
-    let c346 = Gxs.copy()
-    c346.sort()
-    let c347 = Gxs.copy()
-    c347.sort(key=x => -x)
-    let c348 = Gxs.copy()
-    c348.sort(reverse=true)
     let c349 = Gxs.copy()
-    c349.reverse()
+    c349.append(Gi)
     let c350 = Gxs.copy()
-    c350.clear()
-    let c351 = Gm.copy()
-    c351.pop("a")
-    let c352 = Gm.copy()
-    c352.pop("a", 0)
-    let c353 = Gm.copy()
-    c353.setdefault("b", Gi)
-    let c354 = Gm.copy()
-    c354.update(Gm)
-    let c355 = Gm.copy()
-    c355.clear()
-    let c356 = Gst.copy()
-    c356.add(Gi)
-    let c357 = Gst.copy()
-    c357.remove(1)
-    let c358 = Gst.copy()
-    c358.discard(1)
-    let c359 = Gst.copy()
-    c359.pop()
-    let c360 = Gst.copy()
-    c360.update(Gxs)
-    let c361 = Gst.copy()
-    c361.update(Gst)
-    let c362 = Gst.copy()
-    c362.clear()
+    c350.extend(Gxs)
+    let c351 = Gxs.copy()
+    c351.insert(0, Gi)
+    let c352 = Gxs.copy()
+    c352.pop()
+    let c353 = Gxs.copy()
+    c353.pop(0)
+    let c354 = Gxs.copy()
+    c354.remove(1)
+    let c355 = Gxs.copy()
+    c355.sort()
+    let c356 = Gxs.copy()
+    c356.sort(key=x => -x)
+    let c357 = Gxs.copy()
+    c357.sort(reverse=true)
+    let c358 = Gxs.copy()
+    c358.reverse()
+    let c359 = Gxs.copy()
+    c359.clear()
+    let c360 = Gm.copy()
+    c360.pop("a")
+    let c361 = Gm.copy()
+    c361.pop("a", 0)
+    let c362 = Gm.copy()
+    c362.setdefault("b", Gi)
+    let c363 = Gm.copy()
+    c363.update(Gm)
+    let c364 = Gm.copy()
+    c364.clear()
+    let c365 = Gst.copy()
+    c365.add(Gi)
+    let c366 = Gst.copy()
+    c366.remove(1)
+    let c367 = Gst.copy()
+    c367.discard(1)
+    let c368 = Gst.copy()
+    c368.pop()
+    let c369 = Gst.copy()
+    c369.update(Gxs)
+    let c370 = Gst.copy()
+    c370.update(Gst)
+    let c371 = Gst.copy()
+    c371.clear()
     print(Gs, Gi, sep=", ", end="\n")
     eprint(Gf)
     print(end="")

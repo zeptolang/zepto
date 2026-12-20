@@ -9,6 +9,20 @@ table Note2 {
     unique(title, kind)
 }
 
+table Vote2 {
+    note_id: Note2.id cascade
+    other_id: Note2.id?
+    weight: int = 1
+}
+
+route GET "/live2" -> Events {
+    send(2)
+    send("x", event="tick")
+    send(Edit2("t"))
+    sleep(0.5)
+    sleep(2)
+}
+
 let handlers2 = {"one": one2}
 let first2 = handlers2["one"]()
 let later2 = len("abcde")
@@ -76,7 +90,7 @@ migrate "count 2" (row: Note2, old: Old2) {
 }
 
 every 20 {
-    print(len(Note2.all()), Note2.count(title="x"))
+    print(len(Note2.all()), Note2.count(title="x"), len(Vote2.all()))
 }
 
 fn main() {

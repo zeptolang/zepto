@@ -8,6 +8,8 @@ struct Pt {
     fn moved(self, d: int) -> Pt { return Pt(self.x + d) }
 }
 enum Sh { A, B(n: int) }
+enum Sh2 { C(n: int), D(n: int, m: str), E(f: float) }
+fn some_sh2() -> Sh2 { return Sh2.D(1, "a") }
 fn maybe_int(x: int) -> int? { return x }
 fn maybe_float(x: float) -> float? { return x }
 fn maybe_str(x: str) -> str? { return x }

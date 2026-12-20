@@ -164,6 +164,7 @@ static void words(i64 distinct, const char *name) { // the words of a text, each
 
 static __attribute__((noinline)) void clean_stack(void) { // no old pointers for the collector to find
     volatile u64 w[4096];
+    (void)w;
     for (int i = 0; i < 4096; i++) w[i] = 0;
 }
 

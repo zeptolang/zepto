@@ -13,7 +13,6 @@ BREAKS = [  # what is wrong then, the text, its replacement
     ('a removed small entry keeps its tag', 'else m->used &= ~(i64)((u64)0xff << 8 * i);', ''),
     ('a removed slot ends a search', 'if (m->isize) m->idx[slot] = 1;', 'if (m->isize) m->idx[slot] = 0;'),
     ('the last entry found outlives its removal', 'm->count--, m->last = NONE;', 'm->count--;'),
-    ('the last entry found outlives a clear', 'm->dead = 0, m->last = NONE;', 'm->dead = 0;'),
     ('no squeezing', 'm->count < m->n / 2) squeeze(m);', 'false) squeeze(m);'),
     ('squeezing too early', 'if (m->n > 16 && m->count', 'if (m->n > 12 && m->count'),
     ('squeezing one later', 'm->count < m->n / 2) squeeze', 'm->count < m->n / 2 - 1) squeeze'),
@@ -27,13 +26,17 @@ BREAKS = [  # what is wrong then, the text, its replacement
     ('entries with pointers are not scanned', '(i64)0', None),
     ('one size for a loop that changes it', 'if (m->count != n) failc(', 'if (m->count < n) failc('),
     ('the index is never made larger', '> m->isize) {\n        reindex(m);', '> m->isize * 4) {\n        reindex(m);'),
-    ('the number of an entry is one off', '(u32)(i + 2);', '(u32)(i + 3);'),
+    ('the number of an entry is one off', '    m->idx[p] = ((u32)(h >> 32) & ~mask) | (u32)(i + 2);', '    m->idx[p] = ((u32)(h >> 32) & ~mask) | (u32)(i + 3);'),
     ('the tag overlaps the number', 'tag = (u32)(h >> 32) & ~mask;', 'tag = (u32)(h >> 32) & ~(mask >> 1);'),
     ('a new entry has no slot after reindexing', 'reindex(m);\n        put_slot(m, h, i);', 'reindex(m);'),
     ('a reused index keeps old slots', 'memset(idx = m->idx, 0, size * 4);', 'idx = m->idx;'),
-    ('a hash without random numbers', 'if (!seed[1]) make_seed();\n    Map *m', 'seed[1] = 1;\n    Map *m'),
+    ('a hash without random numbers', 'seed[0] = s[0] ^ 0x9e3779b97f4a7c15ull, seed[1] = s[1] ^ 0xbf58476d1ce4e5b9ull;', 'seed[0] = 0x9e3779b97f4a7c15ull, seed[1] = 0xbf58476d1ce4e5b9ull;'),
+    ('a key that a loop of get and set did not find', 'm->last = (u32)i;\n    return i < 0 ? d', 'm->last = 0;\n    return i < 0 ? d'),
+    ('set trusts the entry found last', 'if (m->pair && same_key(m, m->last, k, m->how)) {', 'if (m->pair) {'),
     ('one product for an int', 'return mum(mum(x ^ seed[0], seed[1]), seed[1]);', 'return mum(x ^ seed[0], seed[1]);'),
-    ('a set makes pairs', 'if (s->cap == 0) s->pair = 0;', 'if (s->cap == 0) s->pair = 2;'),
+    ('a set makes pairs', 'if (s->cap == 0) s->pair = 0;', 'if (s->cap == 0) s->pair = 1;'),
+    ('a map without values', 'if (m->cap == 0) m->pair = 1;', ''),
+    ('nans in one place', 'hash_word(++nans)', 'hash_word(1)'),
     ('difference is intersection', 'return pick(s, o, false); }\nMap *set_symmetric', 'return pick(s, o, true); }\nMap *set_symmetric'),
     ('issubset looks the wrong way', 'return set_issubset(o, s); }', 'return set_issubset(s, o); }'),
 ]
@@ -45,13 +48,15 @@ def run(a):
     m, p = f'{d}/m{i}.c', f'{d}/m{i}'
     open(m, 'w').write(src.replace(old, new))
     r = []
-    for flags in ('', '-DPLAIN_ALLOC -fsanitize=address,undefined -fno-sanitize-recover=all'):
+    for flags, ops in (('', '60000'), ('', '6000 1 weak'), ('-DPLAIN_ALLOC -fsanitize=address,undefined -fno-sanitize-recover=all', '20000')):
         c = subprocess.run(['sh', 'build.sh', p, 'test.c', m] + flags.split(), capture_output=True, text=True)
         if c.returncode: return f'?? {name}: {c.stderr[:300]}'
-        try: q = subprocess.run([p, '60000' if not flags else '20000'], capture_output=True, text=True, timeout=60, env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0'))
+        try: q = subprocess.run([p] + ops.split(), capture_output=True, text=True, timeout=60, env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0'))
         except subprocess.TimeoutExpired: r.append('never ends'); continue
         out = (q.stdout + q.stderr).strip().split('\n')
         r.append('-' if q.returncode == 0 else next((l for l in out if 'WRONG' in l or 'ERROR: Addr' in l or 'runtime error' in l), f'exit {q.returncode}')[:110])
+    subprocess.run(['sh', 'build.sh', p, 'test.c', m], capture_output=True)
+    if len({subprocess.run([p, '0'], capture_output=True, text=True).stdout for _ in range(2)}) == 1: r.append('the same hash in two processes')
     return ('noticed ' if any(x != '-' for x in r) else 'MISSED  ') + name + ': ' + ' | '.join(r)
 with ThreadPoolExecutor(5) as ex: res = list(ex.map(run, enumerate(BREAKS)))
 print('\n'.join(res))

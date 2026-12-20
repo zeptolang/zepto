@@ -22,7 +22,7 @@ typedef struct Map { // table.c reads the fields up to vkind
     Desc *kd;
     i64 kkind, vkind; // SCAN or ATOMIC, for the lists that keys() and values() make
     u64 *dead;        // a bit for every removed entry, or 0 while there are none between the others
-    u32 last;         // the entry found last, for m[k] = m.get(k, 0) + 1
+    u32 last;         // the entry that get found last, or NONE: for m[k] = m.get(k, 0) + 1
     u8 how;           // how keys are hashed and compared
     u8 pair;          // 1 if entries have values (decided by the first one)
 } Map;
@@ -217,9 +217,8 @@ i64 map_has(Map *m, u64 k) { return lookup(m, k) >= 0; }
 // map_find returns the address of the value of the key, or 0.
 u64 *map_find(Map *m, u64 k) {
     i64 i = lookup(m, k);
-    if (i < 0) return 0;
-    m->last = (u32)i;
-    return entry(m, i) + m->pair;
+    m->last = (u32)i; // NONE if there is none
+    return i < 0 ? 0 : entry(m, i) + m->pair;
 }
 
 static Str *key_text(Desc *d, u64 k, bool top) { // as fmt.Sprint of the Go value, strings quoted at the top
@@ -326,9 +325,12 @@ static inline void set_any(Map *m, u64 k, u64 v) {
 }
 
 void map_set(Map *m, u64 k, u64 v) {
-    if (m->last < m->n && *entry(m, m->last) == k && m->pair) { // found a moment ago
-        entry(m, m->last)[1] = v;
-        return;
+    if (m->last < m->n) { // the entry of the same key, as a rule; if not, it is not tried again
+        if (m->pair && same_key(m, m->last, k, m->how)) {
+            entry(m, m->last)[1] = v;
+            return;
+        }
+        m->last = NONE;
     }
     if (m->cap == 0) m->pair = 1;
     set_any(m, k, v);
@@ -336,9 +338,8 @@ void map_set(Map *m, u64 k, u64 v) {
 
 u64 map_getOr(Map *m, u64 k, u64 d) {
     i64 i = lookup(m, k);
-    if (i < 0) return d;
     m->last = (u32)i;
-    return entry(m, i)[m->pair];
+    return i < 0 ? d : entry(m, i)[m->pair];
 }
 
 u64 map_setdefault(Map *m, u64 k, u64 d) {
@@ -400,7 +401,7 @@ u64 map_popOr(Map *m, u64 k, u64 d) {
 
 void map_clear(Map *m) {
     m->count = m->n = m->cap = m->isize = m->used = 0;
-    m->es = 0, m->idx = 0, m->dead = 0, m->last = NONE;
+    m->es = 0, m->idx = 0, m->dead = 0;
 }
 
 // --- going over all entries ---

@@ -9,6 +9,9 @@ FLAGS="-std=gnu11 -D_FORTIFY_SOURCE=0 -O2 -DZEPTO_RT_VISIBLE -ffp-contract=off -
 [ "$(uname)" = Darwin ] && sed '/^__asm__(/,/);$/d' "$here/../gc.c" > "$t/gc.c" || cp "$here/../gc.c" "$t/gc.c"
 echo 'u64 rt_live(void) { rt_gc(); return live_bytes; }' >> "$t/gc.c"   # for the test programs
 cp "$map" "$t/map.c"
+# map_weak gives every key the same hash (for x > 0 the two halves of x * (2^64-1) are each other's complement)
+grep -q 'static u64 seed\[2\]' "$map" && w='seed[0] = 0, seed[1] = ~(u64)0;' || w=
+echo "void map_weak(void) { $w }" >> "$t/map.c"
 gc="$t/gc.c"
 case " $* " in *PLAIN_ALLOC*) gc= ;; esac
 for f in desc str list strings fmt float big math; do files="$files|$here/../$f.c"; done

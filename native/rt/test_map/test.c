@@ -16,6 +16,8 @@ static u64 rnd(void) {
 static i64 below(i64 n) { return (i64)(rnd() % (u64)n); }
 
 static const char *what = "";
+void map_weak(void);
+static bool weak; // every key has the same hash: only comparing tells them apart
 static i64 step;
 static _Noreturn void wrong(int line, const char *cond) {
     printf("WRONG at line %d: %s (keys: %s, step %lld)\n", line, cond, what, (long long)step);
@@ -212,7 +214,7 @@ static void maps(int t, i64 ops) {
     for (i64 s = 0; s < ops; s++, step++) {
         if (s % 5000 == 0) { // another size and another mix of adding and removing
             static const i64 r[] = {3, 6, 9, 12, 20, 40, 200, 2000, POOL};
-            range = r[below(9)];
+            range = r[below(weak ? 7 : 9)];
             if (range > pool(t)) range = pool(t);
             grow = 10 + below(81);
         }
@@ -286,6 +288,7 @@ static void maps(int t, i64 ops) {
                 }
                 i++, j++;
             }
+            CHECK(TRY(map_next(a, 0, map_len(a) - 1)));
             CHECK(TRY(map_next(a, 0, map_len(a) + 1)));
             CHECK(strcmp(caught, "the map or set changed size during the loop (loop over a copy: list(m))") == 0);
         }
@@ -327,7 +330,7 @@ static void sets(int t, i64 ops) {
     for (i64 s = 0; s < ops; s++, step++) {
         if (s % 3000 == 0) {
             static const i64 r[] = {3, 6, 9, 12, 20, 40, 200, 2000, POOL};
-            range = r[below(9)];
+            range = r[below(weak ? 7 : 9)];
             if (range > pool(t)) range = pool(t);
             grow = 10 + below(81);
             Map *m = a;
@@ -461,6 +464,10 @@ static void kinds(void) {
     host_scan = 0;
     for (i64 i = 0; i < 1000; i++) set_add(s, (u64)rt_sprintf("%d", i));
     CHECK(host_scan >= 8000);
+    s = map_new(&D_int, ATOMIC, ATOMIC);
+    host_atomic = 0;
+    for (i64 i = 0; i < 1000; i++) set_add(s, (u64)i);
+    CHECK(host_atomic < 40000); // 8 bytes for an element, 4 for a slot, and what was thrown away while it grew
 }
 #endif
 
@@ -486,6 +493,29 @@ static void big(i64 n) {
     CHECK(f[1] <= 64 && f[2] <= 128 && f[5] <= 256);
 }
 
+static void corners(void) {
+    what = "corners";
+    Map *m = map_new(&D_float, ATOMIC, ATOMIC);
+    u64 nan = float_bits((f64)NAN);
+    map_set(m, float_bits(1), 1), map_find(m, float_bits(1)); // entry 0 is the one found last
+    map_clear(m);
+    map_set(m, nan, 1), map_set(m, nan, 2);
+    CHECK(map_len(m) == 2 && map_val(m, 0) == 1 && map_val(m, 1) == 2);
+    double a = now();
+    i64 n = weak ? 100 : 100000;
+    for (i64 i = 0; i < n; i++) map_set(m, nan, 3); // each has a place of its own, or this takes minutes
+    CHECK(map_len(m) == n + 2 && now() - a < 10);
+    // texts alike but for one byte, with the same hash; runs with random keys seldom compare such
+    for (i64 n = 1; n < 40; n++)
+        for (i64 i = 0; i < n; i++) {
+            u8 x[40], y[40];
+            memset(x, 'a', 40), memset(y, 'a', 40), y[i] = 'b';
+            m = map_new(&D_str, SCAN, ATOMIC);
+            map_set(m, (u64)str_new(x, n), 1);
+            CHECK(map_has(m, (u64)str_new(x, n)) && !map_has(m, (u64)str_new(y, n)) && !map_has(m, (u64)str_new(x, n - 1)));
+        }
+}
+
 int main(int argc, char **argv) {
     host_init(__builtin_frame_address(0));
     i64 ops = argc > 1 ? atoll(argv[1]) : 1000000;
@@ -499,11 +529,13 @@ int main(int argc, char **argv) {
     for (u64 i = 0; i < 64; i++) variant[i] = i;
     D_set.kind = K_SET, D_map.kind = K_MAP;
     hashes();
+    if (argc > 3) map_weak(), weak = true; // a third argument
+    corners();
 #ifdef PLAIN_ALLOC
     kinds();
-    big(20000);
+    if (!weak) big(20000);
 #else
-    big(1000000);
+    if (!weak) big(1000000);
 #endif
     for (int t = 0; t < KINDS; t++) {
         what = kind_name[t], step = 0;

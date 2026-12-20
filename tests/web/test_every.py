@@ -101,6 +101,12 @@ def main():
         r = subprocess.run([b, "0", d], capture_output=True, text=True, timeout=30)
         c(r.returncode != 0 and "the period must be more than 0 seconds, not 0" in r.stderr, "a period of 0 stops the start", r.stderr)
 
+    with tempfile.TemporaryDirectory() as d:   # a program of several files keeps its blocks
+        open(os.path.join(d, "jobs.zepto"), "w").write("every 1 {\n    print(1)\n}\n")
+        open(os.path.join(d, "main.zepto"), "w").write('fn main() {\n    serve(port=8000, data="d")\n}\n')
+        r = subprocess.run([zepto, "emit", d], capture_output=True, text=True, timeout=300)
+        c(r.returncode == 0 and "everyJob{" in r.stdout, "every in another file of a folder", r.stderr[-300:])
+
     code, out, text = run(zepto, "fmt", src="every   60*60   {\n  print(1)\n}\nfn main() {\n}\n")
     c(code == 0 and text.startswith("every 60 * 60 {\n    print(1)\n}\n"), "zepto fmt writes every in the standard style", text)
     c.done()

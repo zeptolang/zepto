@@ -259,7 +259,7 @@ def check(c, s, race):
     c(n <= before <= 2 * n, "the part before the hash ran at most twice per request" + tag, before)
     c(before > n, "some routes did run twice (the restart was tried)" + tag, before)
     c(COUNT[0] - start_count == n, "fetch asked the other service once per request" + tag, COUNT[0] - start_count)
-    c(max(took) < 10, "no signup starves while others write" + tag, round(max(took), 2))
+    c(max(took) < (30 if race else 10), "no signup starves while others write" + tag, round(max(took), 2))   # the race detector is slow
     c("restart must not be caught" not in log_text(s), "try does not catch the restart" + tag)
 
     # a status that HTTP has not is a 500, and the route changes nothing

@@ -81,6 +81,7 @@ func (p *Program) add(q *Program) {
 	p.Drops = append(p.Drops, q.Drops...)
 	p.Migrates = append(p.Migrates, q.Migrates...)
 	p.Tests = append(p.Tests, q.Tests...)
+	p.Everys = append(p.Everys, q.Everys...) // web.go
 }
 
 func newParser(toks []Token) *parser {

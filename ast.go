@@ -43,6 +43,7 @@ type (
 		node
 		Html  bool
 		Parts []*FmtPart
+		urls  []urlSpan // html: where addresses with values begin
 	}
 	Ident struct {
 		node
@@ -189,7 +190,6 @@ type NamedArg struct {
 }
 
 type FmtPart struct {
-	url  bool // html: the value is an address
 	Lit  string
 	X    Expr // nil for literal text
 	Spec []*FmtPart

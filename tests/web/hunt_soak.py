@@ -1,5 +1,5 @@
 """Long mixed load on hunt.zepto, with memory, threads, descriptors and goroutines measured over time.
-Run it through bin/heavy: it keeps several cores busy for many minutes.
+It keeps several cores busy for many minutes.
 
     python3 tests/web/hunt_soak.py path/to/zepto [--minutes=15] [--clients=16] [--every=15] [--quick]
 

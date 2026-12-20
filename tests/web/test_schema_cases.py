@@ -79,7 +79,7 @@ def header(d): return json.loads(Path(d, "tables.jsonl").read_text().split("\n")
 
 ROWS = 'route GET "/tasks" () -> [Task] { return [t for t in Task] }\n'
 
-# --- the message of DESIGN-0.2.md, to the letter ---
+# --- the message, to the letter ---
 d = data([["Task", {"id": 1, "title": "a", "notes": "x"}]], [["Task", {"id": 2, "title": "b", "notes": "y"}]])
 v1 = "table Task {\n    title: str\n    notes: str\n}\n" + ROWS
 serves(v1, d, {"/tasks": [{"id": 1, "title": "a", "notes": "x"}, {"id": 2, "title": "b", "notes": "y"}]})

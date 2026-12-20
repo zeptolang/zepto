@@ -22,7 +22,7 @@ Everything depends only on the seed, so every result can be repeated with one co
   lists, strings, maps, `enumerate`, `zip`, `try`/`catch`/`fail`, optionals with narrowing, tuple unpacking,
   list/map/set methods. About 97% of them pass `zepto check`; the rest are listed in `gen-refused.txt`.
 - `mutate.py`: mutations of real programs: `tests/**/*.zepto`, `examples/`, `tests/fmt/messy.txt` and all programs
-  written by models in `../zepto-bench/results` (`.pith`/`.zepto`, about 520 different files together): delete,
+  written by models in `../zepto-bench/results` (about 520 different files together): delete,
   duplicate, swap and insert tokens; delete, duplicate, swap and move lines; cut the file at any byte; insert bad bytes
   (invalid UTF-8, NUL, BOM, U+2028); replace types, names, numbers, strings and operators; rename a name everywhere;
   splice in lines of another program. 1 to 3 mutations each.
@@ -47,11 +47,11 @@ and reported on its own.
 
 ## How to run
 
-The compiler is built from the working copy (`go build -o build/zepto .`, see notes/RULES.md); everything runs in the
+The compiler is built from the working copy (`go build -o build/zepto .`); everything runs in the
 container.
 
     python3 tests/fuzz/zfuzz.py build/zepto --quick            # seed 1, ~30 s (~45 s the first time); tests/run.sh
-    bin/heavy python3 tests/fuzz/zfuzz.py build/zepto --long --seconds 1800   # seeds 1000, 1001, ... for 30 min
+    python3 tests/fuzz/zfuzz.py build/zepto --long --seconds 1800   # seeds 1000, 1001, ... for 30 min
     python3 tests/fuzz/zfuzz.py build/zepto --seed 1007 --rounds 1 --only pydiff --exprs 6000   # repeat one part
     tests/fuzz/found/run.sh build/zepto                        # the findings: "N of M reproduce"
 
@@ -67,7 +67,7 @@ To repeat everything on the branch `next`: build `build/zepto` there, then run `
 (what is fixed shows as `fixed`) and the long run; delete lines of `known.txt` and the `KNOWN` entries in `exprgen.py`
 whose findings are fixed, so that a regression shows up again.
 
-The quick run mutates only the fixed copy in `corpus/` (the tests and examples of the night's start), so new tests
+The quick run mutates only the fixed copy in `corpus/` (tests and examples of 0.1), so new tests
 and a missing `zepto-bench` do not change it; the long run takes all `tests/**/*.zepto`, `examples/` and
 `../zepto-bench/results`. No run builds with the shared Go cache (it would grow by several MB for each different
 program): the quick run keeps `build/fuzz-gocache` in the working copy (emptied when over 300 MB, so the standard
@@ -124,8 +124,7 @@ negative modulus), 06 (repr of non-printable characters), 07 (`1_000` and Unicod
 
 ## Findings
 
-Each one has a test in `found/` (it fails while the bug is there; `found/run.sh` says "N of M reproduce") and a card
-in `notes/findings/compiler-NN-*.md` with the expected and actual result and the probable place in the compiler.
+Each one has a test in `found/` (it fails while the bug is there; `found/run.sh` says "N of M reproduce").
 
 | NN | importance | what |
 |---|---|---|
@@ -160,7 +159,7 @@ in `notes/findings/compiler-NN-*.md` with the expected and actual result and the
 | 29 | bad message | `f"{1:99999999999999999999d}"`: Go's "makeslice: len out of range" (review-f) |
 | 30 | valid program refused | `if c { {1, 2} } else { {3} }`: `{3}` is read as a block (review-f) |
 | 31 | `zepto fmt` fails | "formatting is not stable" for `- -x` and `+ +x` (fixed) |
-| 32 | wrong result | a change to a copy of a row part is lost without an error: `p.bump()`, `for p in b.parts`, `o` narrowed |
+| 32 | wrong result | a change to a copy of a row part is lost without an error: `p.bump()`, `for p in b.parts`, `o` narrowed (fixed: `lost.go`) |
 | 33 | `zepto fmt` fails | "not stable" on `int? ?`, which the checker accepts (it refuses `int??`) |
 | 34 | wrong result | `#` with precision 0 drops the point: `f"{x:#.0f}"` is `100`, Python `100.` |
 | 35 | wrong result | `=` alignment with the 0 flag pads with spaces; zeros are not grouped with `0=` |

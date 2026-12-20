@@ -139,7 +139,7 @@ c(st["sold"] - stats0["sold"] == sum(bought.values()), "every confirmed purchase
 ctr = s.get("/counters").json()
 c(all(ctr.get(n, 0) == v for n, v in counted.items()), "every counter equals its confirmed increments", (ctr, counted))
 # the same new unique value at the same moment
-got = s.parallel([lambda: s.post("/register", json={"name": "samename", "password": "password1"}).status for _ in range(20)])
+got = s.parallel([lambda: s.post("/register", json={"name": "samename", "password": "password1"}, timeout=60).status for _ in range(20)])
 c(sorted(got) == [201] + [409] * 19, "20 registrations of one name at once: one 201, nineteen 409", got)
 got = s.parallel([lambda: s.post("/counters/fresh").text for _ in range(30)])
 c(sorted(got, key=int) == [str(i) for i in range(1, 31)], "30 increments of a new counter at once give 1..30", got)

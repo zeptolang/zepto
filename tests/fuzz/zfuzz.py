@@ -620,7 +620,7 @@ def corpus(ctx):
                 bench = c
                 break
     if bench and Path(bench).is_dir():
-        files += sorted(p for p in Path(bench).rglob("*") if p.suffix in (".pith", ".zepto"))
+        files += sorted(p for p in Path(bench).rglob("*") if p.suffix == ".zepto")
     seen, out = set(), []
     for f in files:
         try:

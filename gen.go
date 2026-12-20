@@ -1344,6 +1344,8 @@ func (g *gen) conv(e *Conv) string {
 	switch e.Kind {
 	case "float":
 		return "float64(" + x + ")"
+	case "text": // Html as the body of a Response
+		return "string(" + x + ")"
 	case "big":
 		return "bigOf(" + x + ")"
 	case "opt":

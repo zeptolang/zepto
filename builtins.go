@@ -67,6 +67,17 @@ func (c *checker) call(e *Call, want *Type) *Type {
 			}
 			if t.K == kStruct {
 				s := t.Struct
+				if s.Name == "Response" && s.Pos.Line == 0 { // Response(page(...)): a page is the text of an answer
+					x := (*Expr)(nil)
+					if body := e.named("body"); len(e.Args) > 0 {
+						x = &e.Args[0]
+					} else if body != nil {
+						x = &body.X
+					}
+					if x != nil && c.check(*x, nil).K == kHtml {
+						*x = &Conv{node: node{(*x).P(), tyStr}, X: *x, Kind: "text"}
+					}
+				}
 				if c.bindArgs(e, s.Fields, "`"+s.Name+"`", nil) {
 					e.emit = func(g *gen, a []string) string { return "(&S_" + s.Name + "{" + strings.Join(a, ", ") + "})" }
 				}

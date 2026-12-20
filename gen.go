@@ -22,7 +22,6 @@ type gen struct {
 	prog      *Program
 	lines     []string
 	n         int
-	file      string
 	line      int
 	tuples    map[int]bool
 	helper    map[string]bool // enum and struct helpers already written or queued
@@ -45,8 +44,8 @@ type fnGen struct {
 	tries int
 }
 
-func generate(p *Program, file string) string {
-	g := &gen{prog: p, file: file, tuples: map[int]bool{}, helper: map[string]bool{}, imported: map[string]string{}, callbacks: p.callbacks}
+func generate(p *Program) string {
+	g := &gen{prog: p, tuples: map[int]bool{}, helper: map[string]bool{}, imported: map[string]string{}, callbacks: p.callbacks}
 	for _, s := range p.Structs {
 		g.emit("type S_%s struct {", s.Name)
 		for _, f := range s.Fields {
@@ -132,7 +131,7 @@ func (g *gen) tmp() string { g.n++; return fmt.Sprintf("t%d", g.n) }
 // at makes Go report positions in the Zepto file.
 func (g *gen) at(p Pos) {
 	if p.Line > 0 {
-		g.lines = append(g.lines, fmt.Sprintf("//line %s:%d", g.file, p.Line))
+		g.lines = append(g.lines, fmt.Sprintf("//line %s:%d", g.prog.Files[p.File].Name, p.Line))
 	}
 }
 

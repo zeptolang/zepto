@@ -381,6 +381,9 @@ type TypeDecl struct {
 }
 
 type Program struct {
+	Files      []*Source                // in the order of their numbers in Pos
+	Dir        bool                     // a folder was given, not one file
+	hint       func(name string) string // help for a name that is not declared, or ""
 	Routes     []*RouteDecl
 	Drops      []*DropDecl
 	Migrates   []*MigrateDecl

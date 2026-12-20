@@ -452,8 +452,9 @@ func (g *ngen) mapGet(m, k nval, flat bool) nval {
 	return nval{res, optOf(vt)}
 }
 
-// mapLoop runs body for every entry of a map or set; key and val give the entry's parts.
-func (g *ngen) mapLoop(m native.Reg, bind func(entry native.Reg), body func()) {
+// mapLoop runs body for every entry of a map or set. bind gets the map the loop started with (the
+// variable may get another one in the body) and the number of the entry.
+func (g *ngen) mapLoop(m native.Reg, bind func(m, entry native.Reg), body func()) {
 	hold := g.f.NewReg(native.I)
 	g.mov(hold, m)
 	n := g.load(hold, 0, tyInt).r
@@ -468,13 +469,12 @@ func (g *ngen) mapLoop(m native.Reg, bind func(entry native.Reg), body func()) {
 	ins := native.NewIns(native.OpAdd)
 	ins.Dst, ins.A, ins.Imm = i, j, 1
 	g.emit(ins)
-	bind(j)
+	bind(hold, j)
 	g.loops = append(g.loops, &nloop{after, head, len(g.tries)})
 	body()
 	g.loops = g.loops[:len(g.loops)-1]
 	g.jmp(head)
 	g.enter(after)
-	_ = hold
 }
 
 func (g *ngen) mapKey(m, j native.Reg, t *Type) nval {

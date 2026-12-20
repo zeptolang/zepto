@@ -504,9 +504,9 @@ func (g *ngen) loopData(e Expr, pat *LetPat, body func()) {
 	case c != nil && c.items && split:
 		m := g.expr(c.argv[0])
 		mt := prune(m.t)
-		g.mapLoop(m.r, func(j native.Reg) {
-			g.assignPat(pat.Subs[0], g.mapKey(m.r, j, mt), true)
-			g.assignPat(pat.Subs[1], g.mapVal(m.r, j, mt), true)
+		g.mapLoop(m.r, func(held, j native.Reg) {
+			g.assignPat(pat.Subs[0], g.mapKey(held, j, mt), true)
+			g.assignPat(pat.Subs[1], g.mapVal(held, j, mt), true)
 		}, body)
 	case prune(e.Type()).K == kList:
 		l := hold(g.expr(e))
@@ -535,7 +535,7 @@ func (g *ngen) loopData(e Expr, pat *LetPat, body func()) {
 		})
 	case prune(e.Type()).K == kMap || prune(e.Type()).K == kSet:
 		m := g.expr(e)
-		g.mapLoop(m.r, func(j native.Reg) { g.assignPat(pat, g.mapKey(m.r, j, prune(m.t)), true) }, body)
+		g.mapLoop(m.r, func(held, j native.Reg) { g.assignPat(pat, g.mapKey(held, j, prune(m.t)), true) }, body)
 	default:
 		unsupported("a loop over %s", e.Type())
 	}

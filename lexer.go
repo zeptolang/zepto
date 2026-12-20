@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -60,11 +61,35 @@ func before(a, b Pos) bool {
 func (d *Diags) Render(files []*Source) string {
 	const limit = 20
 	sort.SliceStable(d.list, func(i, j int) bool { return before(d.list[i].Pos, d.list[j].Pos) })
+	// The same message three times or more in a row (a file full of `def`) is shown twice, and then
+	// only the lines of the others.
+	type shown struct {
+		Diag
+		again []int // lines where the same message follows at once
+	}
+	var list []shown
+	run := 0
+	for i, e := range d.list {
+		if p := d.list[max(i-1, 0)]; i > 0 && !e.NoPos && !p.NoPos && e.Msg == p.Msg && e.Help == p.Help && e.Pos.File == p.Pos.File && e.Also == "" {
+			run++
+		} else {
+			run = 1
+		}
+		if run > 2 {
+			list[len(list)-1].again = append(list[len(list)-1].again, e.Pos.Line)
+		} else {
+			list = append(list, shown{Diag: e})
+		}
+	}
 	lines := map[int][]string{}
 	var b strings.Builder
-	for i, e := range d.list {
+	for i, e := range list {
 		if i == limit {
-			if n := len(d.list) - limit; n == 1 {
+			n := 0
+			for _, r := range list[limit:] {
+				n += 1 + len(r.again)
+			}
+			if n == 1 {
 				b.WriteString("... and 1 more error\n")
 			} else {
 				fmt.Fprintf(&b, "... and %d more errors\n", n)
@@ -92,6 +117,16 @@ func (d *Diags) Render(files []*Source) string {
 		}
 		if e.Help != "" {
 			fmt.Fprintf(&b, "    help: %s\n", e.Help)
+		}
+		if n := len(e.again); n > 0 {
+			var at []string
+			for _, l := range e.again[:min(n, 12)] {
+				at = append(at, strconv.Itoa(l))
+			}
+			if n > 12 {
+				at = append(at, "...")
+			}
+			fmt.Fprintf(&b, "... and %d more %q (%s %s)\n", n, e.Msg, map[bool]string{true: "line", false: "lines"}[n == 1], strings.Join(at, ", "))
 		}
 	}
 	return b.String()

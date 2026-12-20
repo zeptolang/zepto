@@ -1,0 +1,7 @@
+fn main() {
+    let x = 1
+    print(f"{x} {x:>8} {x:{x}d} {{lit}} {'a' + "}"} {[1, 2][0]} {x:.2f}")
+    print(html"<b>{x}</b>", f'{x}', f"""{x}
+{x}""")
+    print(f"a" "b" 'c')
+}

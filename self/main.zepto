@@ -1,0 +1,38 @@
+# A Zepto compiler front end written in Zepto: lexer, parser, formatter and type checker.
+#   self tokens FILE   the tokens and comments, as `zepto emit --tokens FILE` prints them
+#   self ast FILE      the syntax tree, as `zepto emit --ast FILE`
+#   self fmt FILE      the file in the standard style, as `zepto emit --fmt FILE`
+
+fn usage() {
+    eprint("usage: self tokens|ast|fmt FILE")
+    exit(2)
+}
+
+fn main() {
+    let a = args()
+    if len(a) != 2 { usage() }
+    let cmd = a[0]
+    let src = read_file(a[1])
+    let out: [str] = []
+    try {
+        if cmd == "tokens" {
+            let lx = lex(src, Pos(1, 1))
+            dump_tokens(out, lx.toks, 0)
+            for c in lx.comments {
+                out.append(f"comment {c.tok} {int(c.own_line)} {c.line} {quote(c.text)}\n")
+            }
+        } elif cmd == "ast" {
+            dump_program(out, parse(src))
+        } elif cmd == "fmt" {
+            out.append(format_source(src))
+        } else {
+            usage()
+        }
+    } catch e {
+        let d = syntax_error
+        if d == none { fail(e) }
+        out.clear()
+        out.append(f"error {d.pos.line}:{d.pos.col} {quote(d.msg)} {quote(d.help)}\n")
+    }
+    print("".join(out), end="")
+}

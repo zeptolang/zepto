@@ -1,0 +1,3 @@
+fn parse(src: str) -> int { return 0 }
+fn dump_program(out: [str], p: int) {}
+fn format_source(src: str) -> str { return src }

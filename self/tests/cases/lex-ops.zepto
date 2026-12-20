@@ -1,0 +1,8 @@
+fn main() {
+    let a = 1; let b = 2
+    a **= 2; a //= 2; a <<= 1; a >>= 1; a += 1; a -= 1; a *= 1; a /= 1; a %= 1; a &= 1; a |= 1; a ^= 1
+    let c = a ?? b
+    let f = x => x + 1
+    print(a <= b, a >= b, a != b, a == b, ~a, a << 1, a >> 1, a ** 2, -a)
+}
+// a C comment at the start of a line

@@ -1,0 +1,48 @@
+#!/bin/sh
+# Compares the compiler in self/ (written in Zepto) with the compiler in Go, stage by stage, on every
+# program we have: the tests, the examples, self/ itself, self/tests/cases and the collected model programs.
+#   usage: self/tests/diff.sh [STAGE...]      stages: tokens ast fmt check (default: all)
+# Builds both compilers into build/. Prints "STAGE: N of M match" and the first differences; exit code 1 if any differ.
+# Set BENCH to the folder of collected programs (zepto-bench/results); by default it is looked for next to the repository.
+cd "$(dirname "$0")/../.." || exit 2
+stages=${*:-tokens ast fmt check}
+mkdir -p build
+CGO_ENABLED=0 go build -trimpath -o build/zepto . || exit 2
+build/zepto build self -o build/self || exit 2
+if [ -z "$BENCH" ]; then
+    for b in ../zepto-bench/results ../../zepto-bench/results; do [ -d "$b" ] && BENCH=$b && break; done
+fi
+tmp=$(mktemp -d) && trap 'rm -rf "$tmp"' EXIT
+{
+    ls tests/*.zepto examples/*.zepto tests/fmt/messy.txt
+    find tests/files tests/web tests/perf self -name '*.zepto' | sort
+    [ -n "$BENCH" ] && find "$BENCH" -name '*.pith' | sort
+} > "$tmp/files"
+[ -n "$BENCH" ] || echo "note: no collected programs found (set BENCH)"
+bad=0
+for stage in $stages; do
+    n=0 same=0 shown=0
+    while IFS= read -r f; do
+        n=$((n + 1))
+        case $stage in
+        check) # the messages of `zepto check`, and its exit code
+            build/zepto check "$f" > "$tmp/want" 2>&1; echo "exit $?" >> "$tmp/want"
+            build/self check "$f" > "$tmp/got" 2>&1; echo "exit $?" >> "$tmp/got" ;;
+        *)
+            build/zepto emit --$stage "$f" > "$tmp/want" 2>&1
+            build/self $stage "$f" > "$tmp/got" 2>&1 ;;
+        esac
+        if cmp -s "$tmp/want" "$tmp/got"; then
+            same=$((same + 1))
+        else
+            if [ $shown -lt 3 ]; then
+                echo "--- $stage differs: $f (< go, > self)"
+                diff "$tmp/want" "$tmp/got" | head -8
+            fi
+            shown=$((shown + 1))
+        fi
+    done < "$tmp/files"
+    echo "$stage: $same of $n match"
+    [ $same = $n ] || bad=1
+done
+exit $bad

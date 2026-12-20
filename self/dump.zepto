@@ -1,0 +1,62 @@
+# Text forms of tokens and trees, the same as `zepto emit --tokens` and `zepto emit --ast` print.
+
+# quote writes a string in double quotes with \\ \" \n \t \r and \xHH for other control bytes.
+fn quote(s: str) -> str {
+    let out = ["\""]
+    let plain = 0
+    let b = s.bytes()
+    for i in range(len(b)) {
+        let c = b[i]
+        let e = if c == 92 { "\\\\" } elif c == 34 { "\\\"" } elif c == 10 { "\\n" } elif c == 9 { "\\t" } elif c == 13 { "\\r" } elif c < 32 or c == 127 { f"\\x{c:02x}" } else { "" }
+        if e != "" {
+            out.append(s[plain:i])
+            out.append(e)
+            plain = i + 1
+        }
+    }
+    out.append(s[plain:])
+    out.append("\"")
+    return "".join(out)
+}
+
+fn ps(p: Pos) -> str { return f"{p.line}:{p.col}" }
+
+fn kind_name(k: TokKind) -> str {
+    return match k {
+        TEOF => "eof"
+        TNL => "nl"
+        TIdent => "ident"
+        TKeyword => "keyword"
+        TInt => "int"
+        TFloat => "float"
+        TStr => "str"
+        TFStr => "fstr"
+        TOp => "op"
+    }
+}
+
+fn line(out: [str], depth: int, text: str) {
+    out.append("  " * depth + text + "\n")
+}
+
+fn dump_tokens(out: [str], toks: [Token], depth: int) {
+    for t in toks {
+        line(out, depth, f"{kind_name(t.kind)} {ps(t.pos)} {ps(t.end)} {t.off} {t.end_off} {quote(t.text)}")
+        if t.kind == TFStr { dump_fparts(out, t.parts, depth + 1) }
+    }
+}
+
+fn dump_fparts(out: [str], parts: [FPart], depth: int) {
+    for p in parts {
+        if not p.hole {
+            line(out, depth, f"lit {quote(p.lit)}")
+            continue
+        }
+        line(out, depth, f"hole {ps(p.pos)} {int(p.has_fmt)}")
+        dump_tokens(out, p.toks, depth + 1)
+        if p.has_fmt {
+            line(out, depth + 1, "spec")
+            dump_fparts(out, p.spec, depth + 2)
+        }
+    }
+}

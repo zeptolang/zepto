@@ -528,6 +528,7 @@ func (c *checker) builtin(e *Call, name string, want *Type) *Type {
 		e.code("serve_($0, $1, $2, $3)")
 		return tyVoid
 	case "call": // call(method, path, body=none, token="", headers={}) runs a route of the program, without a network
+		// (body: a str is the text of the request, as a form or a file would be; any other value is sent as JSON)
 		e.Impure, e.Changes = true, true
 		res := c.types["Response"]
 		if !c.count(e, name, 2, 5, "body", "token", "headers") {
@@ -578,13 +579,16 @@ func (c *checker) builtin(e *Call, name string, want *Type) *Type {
 			if !g.helper["call_"] {
 				g.helper["call_"] = true
 				g.queue = append(g.queue, func() {
-					g.emit("func call_(m, p, body string, has bool, token string, h *Map[string, string]) *S_Response { a := callRoute(m, p, body, has, token, h); return &S_Response{F_body: a.body, F_status: a.status, F_type: a.kind, F_headers: a.headers} }")
+					g.emit("func call_(m, p, body, kind, token string, h *Map[string, string]) *S_Response { a := callRoute(m, p, body, kind, token, h); return &S_Response{F_body: a.body, F_status: a.status, F_type: a.kind, F_headers: a.headers} }")
 				})
 			}
-			if body != nil {
-				a[2] = "writeJSON(" + a[2] + ", " + g.toJSON(body) + ", 0)"
+			kind := "" // of the body: a str is sent as it is, every other value as JSON
+			if body != nil && prune(body).K == kStr {
+				kind = "text/plain; charset=utf-8"
+			} else if body != nil {
+				a[2], kind = "writeJSON("+a[2]+", "+g.toJSON(body)+", 0)", "application/json"
 			}
-			return fmt.Sprintf("call_(%s, %s, %s, %v, %s, %s)", a[0], a[1], a[2], body != nil, a[3], a[4])
+			return fmt.Sprintf("call_(%s, %s, %s, %q, %s, %s)", a[0], a[1], a[2], kind, a[3], a[4])
 		}
 		return res
 	case "sha256", "today", "add_days", "days_between", "weekday", "unix_time", "hash_password", "check_password", "random_token", "now", "now_ms", "iso_time", "csv_rows", "csv_text", "quote_url":

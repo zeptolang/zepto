@@ -85,7 +85,7 @@ var inRoutes atomic.Int32
 
 // callRoute answers one request the way the server does, without a network: the same reading of
 // parameters, the same answers to bad input, and a route that fails changes nothing.
-func callRoute(method, path, body string, hasBody bool, token string, headers *Map[string, string]) *webAnswer {
+func callRoute(method, path, body, kind, token string, headers *Map[string, string]) *webAnswer {
 	if inRoutes.Load() > 0 { // tests run one at a time, and a program that serves runs no other code
 		fail("`call` cannot run a route while a route runs; call the function that both need")
 	}
@@ -93,8 +93,8 @@ func callRoute(method, path, body string, hasBody bool, token string, headers *M
 	if err != nil || !strings.HasPrefix(path, "/") {
 		fail("call: " + strconv.Quote(method+" "+path) + " is not a method and a path that starts with `/`")
 	}
-	if hasBody {
-		r.Header.Set("Content-Type", "application/json")
+	if kind != "" { // of the body; headers may say otherwise
+		r.Header.Set("Content-Type", kind)
 	}
 	if token != "" {
 		r.Header.Set("Authorization", "Bearer "+token)

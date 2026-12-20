@@ -1,6 +1,7 @@
 """schema.c against the Go build: changes of tables on folders of data (see schema_twin.py for how two builds are compared).
 
     test_schema.py cases                       the cases of this file
+    test_schema.py mix [pairs=3000] [seed=1]   programs of the cases on the files of other cases
     test_schema.py cross [seeds=1] [first=1]   random programs on the data of one another: every program on every file
     test_schema.py kills [random moments=200]  a kill at every point and at any moment
     test_schema.py order                       (Linux) what is on the disk when a file gets its name
@@ -13,7 +14,7 @@ from pathlib import Path
 import schema_twin as twin
 
 bad, counts = [], {}
-WORK = tempfile.mkdtemp(prefix="schema-")
+WORK = tempfile.tempdir = tempfile.mkdtemp(prefix="schema-") # everything is in there
 JOBS = max(2, (os.cpu_count() or 4) - 3)
 MAIN = '\nroute GET "/health" () -> str { return "ok" }\nfn main() { serve(port=int(args()[0]), data=args()[1]) }\n'
 
@@ -281,6 +282,20 @@ def run_cases():
 
 
 
+def run_mix(n, seed): # programs of the cases on the files of other cases
+    r = random.Random(seed); cs = cases(); programs = sorted({p for _, _, ps in cs for p in ps}); files = [(name, d) for name, d, _ in cs]
+    if os.environ.get("BUILT"): programs = [p for p in programs if (twin.TWIN / twin.key_of({"p.zepto": p}) / "decl.json").exists()]
+    built = twin.build_all([{"p.zepto": p} for p in programs])
+    for name, d, ps in cs: # and on what the first program makes of them
+        p = twin.TWIN / twin.key_of({"p.zepto": ps[0]})
+        if (p / "decl.json").exists():
+            x = twin.run_go(p, d)
+            if x[0] == 0: files.append((name + ", after a start", x[4] + "/d"))
+    kinds = parallel(lambda j: (check_pair(f"{files[j[1]][0]}, with {built[j[0]].name}", built[j[0]], files[j[1]][1]), classify(twin.run_go(built[j[0]], files[j[1]][1])))[1],
+                     [(r.randrange(len(built)), r.randrange(len(files))) for _ in range(n)])
+    for k in kinds: count(k)
+
+
 # --- random programs ---
 
 TYPES = ["int", "int", "float", "big", "bool", "str", "str", "int?", "float?", "str?", "[int]", "[float]", "{str: int}", "{str: float}", "{int}", "(int, str)", "(float, str)", "Addr", "Addr?", "[Addr]", "Kind", "Kind?", "Json"]
@@ -489,5 +504,5 @@ def run_order():
 
 if __name__ == "__main__":
     what, more = sys.argv[1], [int(x) for x in sys.argv[2:]]
-    {"cases": run_cases, "cross": lambda: run_cross((more + [1])[0], (more + [1, 1])[1]), "kills": lambda: run_kills((more + [200])[0]), "order": run_order, "large": lambda: run_large((more + [1000000])[0])}[what]()
+    {"cases": run_cases, "cross": lambda: run_cross((more + [1])[0], (more + [1, 1])[1]), "mix": lambda: run_mix((more + [3000])[0], (more + [1, 1])[1]), "kills": lambda: run_kills((more + [200])[0]), "order": run_order, "large": lambda: run_large((more + [1000000])[0])}[what]()
     finish()

@@ -194,15 +194,28 @@ def inputs_of(prog, ctx):
         break
     return [None]
 
+OUT_LIMIT = 256 << 20  # bytes a program may write to stdout or stderr (or any file): then SIGXFSZ ends it
+
+def big(b):
+    """Output over 1 MB is compared by its length and hash, so that the cache of answers stays small."""
+    return b if len(b) <= 1 << 20 else b"<%d bytes, sha256 %s>" % (len(b), hashlib.sha256(b).hexdigest().encode())
+
 def run(cmd, stdin, timeout=20):
-    """Runs the program in an empty working directory of its own, so that files it writes do not meet."""
+    """Runs the program in an empty working directory of its own, so that files it writes do not meet.
+    stdout and stderr go to files, at most OUT_LIMIT bytes each: a program that prints forever (rand.py
+    makes some) must not fill the memory of the test."""
     cwd = tempfile.mkdtemp(dir=os.path.dirname(cmd[0]))
+    io = tempfile.mkdtemp(dir=os.path.dirname(cmd[0]))
+    limit = lambda: __import__("resource").setrlimit(__import__("resource").RLIMIT_FSIZE, (OUT_LIMIT, OUT_LIMIT))
     try:
-        p = subprocess.run(cmd, input=stdin, capture_output=True, timeout=timeout, cwd=cwd)
+        with open(io + "/out", "wb") as o, open(io + "/err", "wb") as e:
+            p = subprocess.run(cmd, input=stdin, stdout=o, stderr=e, timeout=timeout, cwd=cwd, preexec_fn=limit)
+        p.stdout, p.stderr = (big(open(io + "/" + f, "rb").read(OUT_LIMIT)) for f in ("out", "err"))
     except subprocess.TimeoutExpired:
         return None
     finally:
         shutil.rmtree(cwd, ignore_errors=True)
+        shutil.rmtree(io, ignore_errors=True)
     # all of stderr; Go reports a wrong index when it folds the index into the code (see
     # notes/findings/big-interp-go-constant-index.md), so the index itself is not compared
     err = p.stderr.decode("utf-8", "surrogateescape")
@@ -252,7 +265,7 @@ def one(prog, ctx):
 def go_answers(compiler, compid, src, t, datas, ctx):
     """What the program built through Go by this compiler prints for every input (cached), or None."""
     emit = subprocess.run([compiler, "emit", src], capture_output=True, timeout=60)
-    key = hashlib.sha256(b"surrogateescape, all of stderr" + emit.stdout + compid.encode() + " ".join(ctx["args"]).encode())
+    key = hashlib.sha256(b"surrogateescape, all of stderr, big output hashed" + emit.stdout + compid.encode() + " ".join(ctx["args"]).encode())
     for d in datas: key.update(hashlib.sha256(d).digest())
     cached = os.path.join(ctx["cache"], key.hexdigest())
     if os.path.exists(cached): return json.load(open(cached))

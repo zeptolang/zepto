@@ -2038,6 +2038,7 @@ func journalSyncer() {
 			journalDone.Store(j.done)
 			j.Unlock()
 			reloadTables()
+			writes++ // every row is a new object now: a route that hashed meanwhile must run again (web.go)
 		} else {
 			j.Unlock()
 		}

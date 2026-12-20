@@ -247,6 +247,7 @@ def comments(s):  # `#` comments, and `//` comments at the start of a line (fmt 
 def strip_lines(go):
     # positions that the generated code carries (tables: at: "m.zepto:6", line: 6; tests: "m.zepto:14") move with fmt
     go = re.sub(r"\.zepto:\d+", ".zepto:N", re.sub(r"\bline: \d+", "line: N", go))
+    go = re.sub(r'assertFail\("(\\.|[^"\\])*"', 'assertFail("..."', go)  # the text of the assert, as written
     return [l for l in go.split("\n") if not l.startswith("//line")]
 
 

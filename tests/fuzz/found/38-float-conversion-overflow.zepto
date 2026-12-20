@@ -1,0 +1,6 @@
+# compiler-38: a float constant that overflows still makes Go that does not build when float(...) of a literal is in it
+# (the rest of compiler-01).
+# expect: output (Python: inf inf -0.0)
+fn main() {
+    print(1e308 * float(7), float(1) * 1e308 * 10.0, -float(0))
+}

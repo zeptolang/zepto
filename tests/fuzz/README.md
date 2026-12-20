@@ -159,14 +159,23 @@ in `notes/findings/compiler-NN-*.md` with the expected and actual result and the
 | 28 | wrong result | `round(1250, -2)` is `1200.0`, Python `1200` (review-f) |
 | 29 | bad message | `f"{1:99999999999999999999d}"`: Go's "makeslice: len out of range" (review-f) |
 | 30 | valid program refused | `if c { {1, 2} } else { {3} }`: `{3}` is read as a block (review-f) |
-| 31 | `zepto fmt` fails | "formatting is not stable" for `- -x` and `+ +x`; known only if the file is stable without the second sign |
+| 31 | `zepto fmt` fails | "formatting is not stable" for `- -x` and `+ +x` (fixed) |
+| 32 | wrong result | a change to a copy of a row part is lost without an error: `p.bump()`, `for p in b.parts`, `o` narrowed |
+| 33 | `zepto fmt` fails | "not stable" on `int? ?`, which the checker accepts (it refuses `int??`) |
+| 34 | wrong result | `#` with precision 0 drops the point: `f"{x:#.0f}"` is `100`, Python `100.` |
+| 35 | wrong result | `=` alignment with the 0 flag pads with spaces; zeros are not grouped with `0=` |
+| 36 | wrong result | `%` format of 1e308 prints Go's `+Inf%` |
+| 37 | Go does not build | `d.e = fail("x")`, `xs[0] = fail("x")` |
+| 38 | Go does not build | `1e308 * float(7)` still folded; `-float(0)` prints `0.0` |
+| 39 | bad message | `import go "\x00"`: "cannot ask the go command" (exit 2) |
 
 Fixed in `next` by `core` (b4b8b8b): 01, 02, 14, 21, 22, 25 (their tests are now regular tests: `tests/consts.zepto`,
 `tests/errors/self.zepto`, `tests/errors/limits.zepto`, `tests/fmt/messy.txt`); 20 by task 1. Their tests were removed
 from `found/`, their lines from `known.txt` and `exprgen.KNOWN`.
 Fixed in `next` 2adb783 (`fix-compiler`): 03, 04, 05, 06, 07, 08, 09, 11, 15, 16, 17, 18, 19, 24, 26, 27, 31, and the
 `\r` part of 13; their tests left `found/` and the generators compare those things again. Open: 10, 12, 13 (rest),
-23, 28, 29, 30. Integer and float leaves are also written as `parse_int("5")!` / `parse_float("1.5")!` a quarter of
+23, 28, 29, 30. The long run on `next` 2adb783 (seeds 5000-5010, 16 min: 66 000 expressions, 6 144 short programs,
+50 600 compiled programs, 24 750 fmt checks, 220 runs, 559 Go calls) found 32-39. Integer and float leaves are also written as `parse_int("5")!` / `parse_float("1.5")!` a quarter of
 the time, so that Go cannot fold them and the run-time code is compared.
 
 14 and 17 were found in generated programs, 18 in the short programs, 21, 22, 25 and 26 in mutated programs of the

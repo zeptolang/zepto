@@ -26,12 +26,13 @@ static _Noreturn void wrong(int line, const char *cond) {
 #define CHECK(x) ((x) ? (void)0 : wrong(__LINE__, #x))
 
 // --- keys ---
-enum { INT, NEAR, BOOL, FLOAT, ENUM, STRING, TUPLE, NESTED, KINDS };
-static const char *kind_name[] = {"int", "int in steps", "bool", "float", "enum", "str", "tuple", "nested tuple"};
+enum { INT, NEAR, BOOL, FLOAT, ENUM, STRING, TUPLE, NESTED, WORDS3, KINDS };
+static const char *kind_name[] = {"int", "int in steps", "bool", "float", "enum", "str", "tuple", "nested tuple", "tuple of words"};
 #define POOL 17000
 #define NAN_ID 7 // of the kinds with floats: not equal to itself
 static Desc D_int = {K_INT, 0}, D_bool = {K_BOOL, 0}, D_float = {K_FLOAT, 0}, D_str = {K_STR, 0}, D_enum = {K_ENUM, 0};
 static struct { i64 kind, n; Desc *a[2]; } D_is, D_tf;
+static struct { i64 kind, n; Desc *a[3]; } D_ibe;
 static struct { i64 kind, n; Desc *a[1]; } D_set;
 static struct { i64 kind, n; Desc *a[2]; } D_map;
 static u64 variant[64];
@@ -80,13 +81,14 @@ static u64 key(int t, i64 id) {
     case STRING: return (u64)text_of(id);
     }
     u64 *p = rt_alloc(16, SCAN);
-    if (t == TUPLE) p[0] = int_of(id % 100), p[1] = (u64)text_of(id / 100);
+    if (t == WORDS3) p = rt_alloc(24, SCAN), p[0] = int_of(id / 8), p[1] = (u64)id & 1, p[2] = (u64)&variant[id >> 1 & 3];
+    else if (t == TUPLE) p[0] = int_of(id % 100), p[1] = (u64)text_of(id / 100);
     else p[0] = key(TUPLE, id == NAN_ID ? 0 : id / 10), p[1] = float_bits(id == NAN_ID ? (f64)NAN : (f64)(id % 10)); // ids that differ
     return (u64)p;
 }
 
 static Desc *desc(int t) {
-    return t <= NEAR ? &D_int : t == BOOL ? &D_bool : t == FLOAT ? &D_float : t == ENUM ? &D_enum : t == STRING ? &D_str : t == TUPLE ? (Desc *)&D_is : (Desc *)&D_tf;
+    return t <= NEAR ? &D_int : t == BOOL ? &D_bool : t == FLOAT ? &D_float : t == ENUM ? &D_enum : t == STRING ? &D_str : t == TUPLE ? (Desc *)&D_is : t == NESTED ? (Desc *)&D_tf : (Desc *)&D_ibe;
 }
 
 // id 0..9 of NESTED without the nan is {tuple 0, id}; NAN_ID must not be found as {tuple 0, 7.0}, which no other id is.
@@ -196,7 +198,7 @@ static void lists(int t, Map *m, Model *w, bool set) {
 }
 
 static void expect(int t, i64 id, const char *where) { // the error names the key
-    if (t == FLOAT || t == ENUM || t == NESTED) return;
+    if (t == FLOAT || t == ENUM || t >= NESTED) return;
     Str *k = t == TUPLE ? rt_sprintf("{%d %s}", int_of(id % 100), text_of(id / 100)) : rt_show(desc(t), key(t, id));
     Str *s = rt_sprintf(strcmp(where, "map") == 0 ? "key %s is not in the map" : "%s is not in the set", k);
     char b[4096];
@@ -537,14 +539,15 @@ int main(int argc, char **argv) {
 #else
     if (!weak) big(1000000);
 #endif
+    static struct { i64 n; Str *name; } one; // every variant of the enum is called V
+    Desc *e = calloc(1, sizeof(Desc) + 70 * 8);
+    one.name = calloc(1, sizeof(Str)), one.name->len = 1, one.name->p = (const u8 *)"V";
+    e->kind = K_ENUM, e->n = 60;
+    for (int i = 0; i < 60; i++) e->args[1 + i] = (Desc *)&one;
+    D_ibe.kind = K_TUPLE, D_ibe.n = 3, D_ibe.a[0] = &D_int, D_ibe.a[1] = &D_bool, D_ibe.a[2] = e;
     for (int t = 0; t < KINDS; t++) {
         what = kind_name[t], step = 0;
-        static struct { i64 n; Str *name; } one;
-        if (t == ENUM) { // every variant is called V
-            Desc *e = calloc(1, sizeof(Desc) + 70 * 8);
-            one.name = calloc(1, sizeof(Str)), one.name->len = 1, one.name->p = (const u8 *)"V";
-            e->kind = K_ENUM, e->n = 60;
-            for (int i = 0; i < 60; i++) e->args[1 + i] = (Desc *)&one;
+        if (t == ENUM) {
             D_set.a[0] = D_map.a[0] = e;
         } else D_set.a[0] = D_map.a[0] = desc(t);
         for (int s = 0; s < 2; s++) {

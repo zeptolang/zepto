@@ -27,7 +27,7 @@ typedef struct Map { // table.c reads the fields up to vkind
     u8 pair;          // 1 if entries have values (decided by the first one)
 } Map;
 
-enum { WORD, STR, OTHER }; // how: an int, bool or enum by its word, a str, all others by their description
+enum { WORD, STR, WORDS, OTHER }; // how: an int, bool or enum by its word, a str, a tuple of such words, all others by their description
 enum { SMALL = 8 };
 #define NONE 0xffffffffu
 
@@ -111,8 +111,19 @@ u64 rt_hash(Desc *d, u64 v) {
     return hash_value(d, v);
 }
 
+static inline u64 hash_words(u64 *p, i64 n) {
+    u64 h = seed[0];
+    for (i64 i = 0; i < n; i++) h = mum(p[i] ^ h, seed[1]);
+    return mum(h, seed[1]);
+}
+
 static inline u64 hash_key(Map *m, u64 k, int how) {
-    return how == WORD ? hash_word(k) : how == STR ? hash_str((Str *)k) : hash_value(m->kd, k);
+    return how == WORD ? hash_word(k) : how == STR ? hash_str((Str *)k) : how == WORDS ? hash_words((u64 *)k, m->kd->n) : hash_value(m->kd, k);
+}
+
+static inline bool same_words(u64 *a, u64 *b, i64 n) {
+    while (n > 0 && a[n - 1] == b[n - 1]) n--;
+    return n == 0;
 }
 
 static inline bool same_str(Str *a, Str *b) {
@@ -147,7 +158,10 @@ static inline u64 *entry(Map *m, i64 i) { return m->es + (i << m->pair); }
 
 static inline bool same_key(Map *m, i64 i, u64 k, int how) {
     u64 e = *entry(m, i);
-    return how == WORD ? e == k : how == STR ? same_str((Str *)e, (Str *)k) : same_value(m->kd, e, k); // a NaN equals nothing, as in Go
+    if (how == WORD) return e == k;
+    if (how == STR) return same_str((Str *)e, (Str *)k);
+    if (how == WORDS) return same_words((u64 *)e, (u64 *)k, m->kd->n);
+    return same_value(m->kd, e, k); // a NaN equals nothing, as in Go
 }
 
 // live returns the number of the first entry from i on that is not removed, or n or more at the end.
@@ -162,12 +176,20 @@ static inline i64 live(Map *m, i64 i) {
 }
 #define EACH(m, i) for (i64 i = live(m, 0); i < (m)->n; i = live(m, i + 1))
 
+static int how_of(Desc *d) {
+    i64 k = d->kind;
+    if (k == K_STR) return STR;
+    if (k != K_TUPLE) return k == K_INT || k == K_BOOL || k == K_ENUM ? WORD : OTHER; // (an enum key is one object per variant)
+    for (i64 i = 0; i < d->n; i++)
+        if (how_of(d->args[i]) != WORD) return OTHER;
+    return WORDS;
+}
+
 Map *map_new(Desc *kd, i64 kkind, i64 vkind) {
     if (!seed[1]) make_seed();
     Map *m = rt_alloc(sizeof(Map), SCAN);
     m->kd = kd, m->kkind = kkind, m->vkind = vkind, m->last = NONE;
-    i64 k = kd->kind;
-    m->how = k == K_INT || k == K_BOOL || k == K_ENUM ? WORD : k == K_STR ? STR : OTHER; // (an enum key is one object per variant)
+    m->how = how_of(kd);
     return m;
 }
 
@@ -202,6 +224,7 @@ static inline i64 find(Map *m, u64 k, u64 h, int how, u64 *slot) {
 
 static __attribute__((noinline)) i64 lookup_other(Map *m, u64 k) {
     u64 slot;
+    if (m->how == WORDS) return find(m, k, hash_key(m, k, WORDS), WORDS, &slot);
     return find(m, k, hash_value(m->kd, k), OTHER, &slot);
 }
 
@@ -316,7 +339,10 @@ static inline void set(Map *m, u64 k, u64 v, int how) {
     if (m->pair) e[1] = v;
 }
 
-static __attribute__((noinline)) void set_other(Map *m, u64 k, u64 v) { set(m, k, v, OTHER); }
+static __attribute__((noinline)) void set_other(Map *m, u64 k, u64 v) {
+    if (m->how == WORDS) set(m, k, v, WORDS);
+    else set(m, k, v, OTHER);
+}
 
 static inline void set_any(Map *m, u64 k, u64 v) {
     if (m->how == WORD) set(m, k, v, WORD);

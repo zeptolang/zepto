@@ -10,6 +10,8 @@ BREAKS = [  # what is wrong then, the text, its replacement
     ('the last bytes of a text are not compared', 'return load8(p + n - 8) == load8(q + n - 8);', 'return true;'),
     ('the middle of a text of 4 to 7 bytes', 'return load4(p) == load4(q) && load4(p + n - 4) == load4(q + n - 4);', 'return load4(p) == load4(q);'),
     ('the bytes of a text of 1 to 3', 'if (p[i] != q[i]) return false;', 'if (i == 0 && p[i] != q[i]) return false;'),
+    ('the first word of a tuple is not compared', 'while (n > 0 && a[n - 1]', 'while (n > 1 && a[n - 1]'),
+    ('a tuple of a str is compared by words', 'if (how_of(d->args[i]) != WORD) return OTHER;', 'if (how_of(d->args[i]) == OTHER) return OTHER;'),
     ('a removed small entry keeps its tag', 'else m->used &= ~(i64)((u64)0xff << 8 * i);', ''),
     ('a removed slot ends a search', 'if (m->isize) m->idx[slot] = 1;', 'if (m->isize) m->idx[slot] = 0;'),
     ('the last entry found outlives its removal', 'm->count--, m->last = NONE;', 'm->count--;'),

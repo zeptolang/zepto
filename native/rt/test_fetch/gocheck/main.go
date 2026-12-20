@@ -2,6 +2,7 @@
 //
 //	gocheck answers < FILE     METHOD end bytes: an HTTP answer through a connection in memory
 //	gocheck urls < FILE        an address
+//	gocheck dns SERVER < FILE  a name, asked of one DNS server with a timeout of 1 s (Go's own resolver)
 //
 // The client is set up and read as in runtime/web.go, fetchNow.
 package main
@@ -94,8 +95,6 @@ func answer(line string) string {
 	return "ERR " + hx(err.Error())
 }
 
-type sink struct{ bytes.Buffer }
-
 func address(line string) string {
 	u, err := url.Parse(un(line))
 	if err != nil || u.Scheme == "" || u.Host == "" {
@@ -118,6 +117,31 @@ func address(line string) string {
 	return strings.Join([]string{hx(u.Scheme), hx(head), hx(u.Hostname()), hx(u.Port()), user}, " ")
 }
 
+func lookup(name, server string) string {
+	r := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, server)
+	}}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	as, err := r.LookupIPAddr(ctx, name)
+	if err != nil { // the resolver names the server of /etc/resolv.conf
+		var de *net.DNSError
+		if errors.As(err, &de) && de.Server != "" {
+			de.Server = server
+		}
+		return name + " ERR " + err.Error()
+	}
+	out := name
+	for _, a := range as {
+		if a.IP.To4() == nil {
+			out += " [" + a.String() + "]"
+		} else {
+			out += " " + a.String()
+		}
+	}
+	return out
+}
+
 func main() {
 	log.SetOutput(io.Discard)
 	in := bufio.NewReaderSize(os.Stdin, 1<<20)
@@ -129,7 +153,9 @@ func main() {
 			return
 		}
 		line = strings.TrimSuffix(line, "\n")
-		if os.Args[1] == "urls" {
+		if os.Args[1] == "dns" {
+			fmt.Fprintln(out, lookup(line, os.Args[2]))
+		} else if os.Args[1] == "urls" {
 			fmt.Fprintln(out, address(line))
 		} else {
 			fmt.Fprintln(out, answer(line))

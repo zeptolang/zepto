@@ -170,6 +170,7 @@ i64 net_parse_ip(const u8 *p, i64 n, NetAddr *a) {
 }
 
 Str *net_show(NetAddr *a, i64 port) {
+    if (a->none) return rt_sprintf(":%d", port);
     if (!a->v6) return rt_sprintf("%d.%d.%d.%d:%d", (i64)a->ip[0], (i64)a->ip[1], (i64)a->ip[2], (i64)a->ip[3], port);
     i64 best = -1, len = 1, at = -1, run = 0; // the longest run of zeros, if it is two fields or more
     for (i64 k = 0; k < 8; k++) {

@@ -1,4 +1,5 @@
 # The Go build's side of compare.py: the same lines in and out as `harness cases`.
+# They come from a server of compare.py (args()[0]), not from stdin: the Go build reads stdin to its end.
 # In:  url method body timeout (name value)*      every text in hex, - for an empty one
 # Out: OK status type body (name value)*          names sorted; or ERR message
 fn text(h: str) -> str {
@@ -11,21 +12,24 @@ fn hexed(s: str) -> str {
 }
 
 fn main() {
-    for line in read_lines() {
+    while true {
+        let line = fetch(args()[0] + "/next", timeout=10000.0).body
+        if line == "" { break }
         let p = line.split(" ")
         let h: {str: str} = {}
         for i in range(4, len(p), 2) {
             h[text(p[i])] = text(p[i + 1])
         }
+        let out: [str] = []
         try {
             let r = fetch(text(p[0]), text(p[1]), text(p[2]), h, float(p[3]))
-            let out = ["OK", str(r.status), hexed(r.type), hexed(r.body)]
+            out = ["OK", str(r.status), hexed(r.type), hexed(r.body)]
             for k in sorted(r.headers.keys()) {
                 out += [hexed(k), hexed(r.headers[k])]
             }
-            print(" ".join(out))
         } catch e {
-            print("ERR", hexed(e))
+            out = ["ERR", hexed(e)]
         }
+        fetch(args()[0] + "/done", method="POST", body=" ".join(out), timeout=100.0)
     }
 }

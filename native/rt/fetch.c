@@ -244,7 +244,7 @@ static i64 last_of(const u8 *p, i64 n, u8 c) {
 }
 
 // parseHost: the host with its port, or 0
-static Str *parse_host(const u8 *p, i64 n, bool http) {
+static Str *parse_host(const u8 *p, i64 n) {
     i64 open = last_of(p, n, '[');
     if (open > 0) return 0;
     if (open == 0) {
@@ -260,9 +260,8 @@ static Str *parse_host(const u8 *p, i64 n, bool http) {
         if (!colon || net_parse_ip(ip->p, ip->len, &addr) == 0) return 0;
         return rt_sprintf("[%s]%s", ip, part(p, close + 1, n));
     }
-    i64 first = 0, last = last_of(p, n, ':');
-    while (first < n && p[first] != ':') first++;
-    if (last >= 0 && !port_ok(p + (http ? first : last), n - (http ? first : last))) return 0;
+    i64 c = last_of(p, n, ':'); // more than one is let through (and fails as a name): urlstrictcolons=0 in Go builds
+    if (c >= 0 && !port_ok(p + c, n - c)) return 0;
     return unescape(p, n, IN_HOST);
 }
 
@@ -286,8 +285,7 @@ static Address *address_parse(Str *s) {
     i64 slash = from;
     while (slash < q && p[slash] != '/') slash++;
     i64 at = last_of(p + from, slash - from, '@') + from; // from - 1 without one
-    bool http = is(a->scheme, "http") || is(a->scheme, "https");
-    a->host = parse_host(p + at + 1, slash - at - 1, http);
+    a->host = parse_host(p + at + 1, slash - at - 1);
     if (!a->host || a->host->len == 0) return 0;
     if (at >= from) {
         i64 colon = from;
@@ -418,7 +416,7 @@ static i64 read_line(Http *h, i64 *from, i64 *len) {
         if (!full) {
             i64 r = fill(h);
             if (r > 0) continue;
-            if (at == 0) return r ? r : R_EOF;
+            if (at == 0 || r == NET_TIMEOUT || r == NET_STOP) return r ? r : R_EOF;
         }
         *from = h->a, *len = at;
         h->a += at + full;
@@ -1313,7 +1311,8 @@ static Response *fetch_now(Str *url, Str *method, Str *body, void *headers, f64 
     if (port > 65535) failf("fetch %s: dial tcp: address %s: invalid port", url, a->port);
     NetAddr *as = rt_alloc(DNS_MAX * sizeof(NetAddr), ATOMIC);
     i64 n = 1, r;
-    if (a->name->len) { // an empty name is 0.0.0.0: this computer
+    as->none = !a->name->len;
+    if (a->name->len) {
         r = net_parse_ip(a->name->p, a->name->len, as);
         if (r < 0) failf("fetch %s: native: the name of an interface in an address is not supported yet: write its number", url);
         if (r == 0) {

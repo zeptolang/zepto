@@ -283,6 +283,7 @@ static void scan(u8 *from, u8 *to) {
 static void sweep(void) {
     for (int c = 0; c < NCLS; c++) freelist[c][0] = freelist[c][1] = 0;
     live_bytes = 0;
+    i64 free_arenas = 0;
     for (i64 k = 0; k < narenas; k++) {
         Arena *a = arenas[k];
         if (a->npages != ARENA_PAGES) { // one large block
@@ -297,6 +298,7 @@ static void sweep(void) {
             narenas--, k--;
             continue;
         }
+        bool used = false;
         for (u64 pg = HEAD_PAGES; pg < ARENA_PAGES; pg++) {
             u8 *page = a->base + pg * PAGE;
             if (a->state[pg] == P_LARGE) {
@@ -304,6 +306,7 @@ static void sweep(void) {
                 if (a->mark[pg][0]) {
                     a->mark[pg][0] = 0;
                     live_bytes += a->lsize[pg];
+                    used = true;
                 } else {
                     memset(page, 0, n * PAGE);
                     for (u64 q = pg; q < pg + n; q++) a->state[q] = P_FREE;
@@ -320,6 +323,7 @@ static void sweep(void) {
                 a->state[pg] = P_FREE;
                 continue;
             }
+            used = true;
             live_bytes += alive * size;
             for (u64 i = 0; i < n; i++) {
                 u64 *obj = (u64 *)(page + i * size);
@@ -330,7 +334,19 @@ static void sweep(void) {
             }
             memset(a->mark[pg], 0, sizeof a->mark[pg]);
         }
+        if (!used) {
+            if (free_arenas < 4) {
+                free_arenas++;
+            } else {
+                st_mapped -= a->npages * PAGE;
+                sys_munmap(a, a->npages * PAGE);
+                for (i64 j = k; j + 1 < narenas; j++) arenas[j] = arenas[j + 1];
+                narenas--, k--;
+            }
+        }
     }
+    heap_lo = narenas ? (u64)arenas[0]->base : 0;
+    heap_hi = narenas ? (u64)arenas[narenas - 1]->base + arenas[narenas - 1]->npages * PAGE : 0;
     hint = 0;
 }
 
@@ -344,6 +360,10 @@ void rt_gc_from(u8 *sp) {
     while (stack_n > 0) {
         Item it = stack[--stack_n];
         scan(it.p, it.p + it.size);
+    }
+    if (stack_cap > (1 << 16)) {
+        sys_munmap(stack, stack_cap * sizeof(Item));
+        stack = 0, stack_cap = 0;
     }
     sweep();
     if (live_bytes > st_max_live) st_max_live = live_bytes;

@@ -296,7 +296,7 @@ fn zepto_files(dir: str, rel: str, out: [str], seen: [int]) {
 # declares it. A folder with more than one `fn main` holds separate programs, and gives no answers.
 fn elsewhere(path: str) -> fn(str) -> str {
     let cut = path.rfind("/")
-    let dir = if cut < 0 { "." } else { path[:cut] }
+    let dir = go_clean(path[:cut + 1])  # as Go's filepath.Dir
     let base = path[cut + 1:]
     let where: {str: str}? = none
     return (name: str) => {
@@ -304,9 +304,17 @@ fn elsewhere(path: str) -> fn(str) -> str {
             let w: {str: str} = {}
             let mains = 0
             let files: [str] = []
-            zepto_files(dir + "/", "", files, [0])
+            try {
+                zepto_files(dir + "/", "", files, [0])
+            } catch e {}  # what could be listed
             for f in sorted(files) {
-                let prog, _ = parse_file(read_file(dir + "/" + f), 0)  # what could be read of it
+                let text = ""
+                try {
+                    text = read_file(dir + "/" + f)
+                } catch e {
+                    continue
+                }
+                let prog, _ = parse_file(text, 0)  # what could be read of it
                 for d in declared_names(prog) {
                     if d == "main" { mains += 1 }
                     if d not in w and f != base { w[d] = f }
@@ -317,8 +325,34 @@ fn elsewhere(path: str) -> fn(str) -> str {
         }
         let found = where!.get(name, "")
         if found == "" { return "" }
-        return f"`{name}` is declared in {found}; build the folder: zepto check {dir}"
+        let shown = dir
+        if any([not (ch.isalnum() and ord(ch) < 128 or ch in "/._-+,:@%") for ch in dir]) {
+            shown = "'" + dir.replace("'", "'\\''") + "'"  # as a shell takes it
+        }
+        return f"`{name}` is declared in {found}; build the folder: zepto check {shown}"
     }
+}
+
+# go_clean is Go's filepath.Clean: the shortest path that names the same file.
+fn go_clean(path: str) -> str {
+    let rooted = path.startswith("/")
+    let parts: [str] = []
+    for p in path.split("/") {
+        if p == "" or p == "." {
+            continue
+        } elif p == ".." {
+            if len(parts) > 0 and parts[-1] != ".." {
+                parts.pop()
+            } elif not rooted {
+                parts.append("..")
+            }
+        } else {
+            parts.append(p)
+        }
+    }
+    let s = "/".join(parts)
+    if rooted { return "/" + s }
+    return if s == "" { "." } else { s }
 }
 
 fn declared_names(p: Program) -> [str] {
@@ -364,4 +398,12 @@ fn json_text(s: str) -> str {
     }
     out.append("\"")
     return "".join(out)
+}
+
+# go_base is Go's filepath.Base: the last element of a path.
+fn go_base(path: str) -> str {
+    if path == "" { return "." }
+    let p = path.rstrip("/")
+    if p == "" { return "/" }
+    return p[p.rfind("/") + 1:]
 }

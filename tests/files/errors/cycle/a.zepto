@@ -1,0 +1,6 @@
+let first = second + 1
+let third = fourth()
+
+fn main() {
+    print(first, second, third)
+}

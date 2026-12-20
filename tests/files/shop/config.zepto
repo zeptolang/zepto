@@ -1,0 +1,6 @@
+# Globals get their first values in the order of what they use, wherever they stand.
+let greeting = f"shop of {limit}"
+let limit = base + 1
+let rate = 5
+let started = first_count()
+let log: [str] = []

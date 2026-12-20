@@ -1,0 +1,28 @@
+import go "strings"
+
+struct User {
+    name: str
+    level: Level
+
+    fn label(self) -> str {
+        return f"{self.name}/{self.level}/{base}"
+    }
+}
+
+enum Level {
+    Guest
+    Admin
+
+    fn rank(self) -> int {
+        match self {
+            Guest => { return 0 }
+            Admin => { return rate * 2 }
+        }
+    }
+}
+
+let base = rate * 2
+
+fn shout(s: str) -> str {
+    return strings.Repeat(s, 2) + "!"
+}

@@ -1,0 +1,7 @@
+route GET "/users/{name}" (name: str) -> str {
+    return "another"
+}
+
+fn main() {}
+
+type Id = str

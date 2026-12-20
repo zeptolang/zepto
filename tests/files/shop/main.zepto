@@ -1,0 +1,14 @@
+# A program of several files: every .zepto file in this folder and below is part of it.
+# Names are shared, and neither the order of the files nor that of the declarations matters.
+import go "strings"
+
+fn main() {
+    print(greeting, limit, base, rate, started)
+    let ann = User("ann", Level.Admin)
+    print(ann.label(), ann.level.rank(), strings.ToUpper(ann.name), shout("ok"))
+    let o = Order(ann, [Line("tea", 2, 250), Line("cup", 1, 990)])
+    print(o.total(), describe(o), counter)
+    report([o, Order(User("bob", Level.Guest), [])])
+    print(counter, log)
+    stop(args()[0], o)
+}

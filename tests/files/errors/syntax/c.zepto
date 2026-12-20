@@ -1,0 +1,4 @@
+# types are not checked while a file does not parse: this name is not reported
+fn other() -> int {
+    return no_such_name
+}

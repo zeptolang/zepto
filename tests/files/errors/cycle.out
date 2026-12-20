@@ -1,0 +1,5 @@
+a.zepto:1:5: error: these global variables need each other for their first values: `first` needs `second` (a.zepto:1), `second` needs `third` (b.zepto:1), `third` needs `first` (b.zepto:4)
+    let first = second + 1
+        ^
+    `second` is declared at b.zepto:1:5
+    help: give one of them a first value that does not use the others

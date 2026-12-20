@@ -1,0 +1,2 @@
+error: there is no `fn main()` in any file
+    help: execution starts at `fn main() { ... }`

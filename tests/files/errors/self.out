@@ -1,0 +1,5 @@
+main.zepto:1:5: error: global `seen` needs its own value for its first value
+    let seen = count()
+        ^
+    it is used at lib.zepto:6:12
+    help: give it a first value that does not use `seen`

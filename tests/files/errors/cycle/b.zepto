@@ -1,0 +1,6 @@
+let second = third * 2
+
+fn fourth() -> int {
+    if first > 0 { return 1 }
+    return 2
+}

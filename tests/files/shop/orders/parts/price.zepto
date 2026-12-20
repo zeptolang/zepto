@@ -1,0 +1,4 @@
+fn part_price(l: Line) -> Cents {
+    if l.n <= 0 { fail(f"{l.what}: nothing ordered") }
+    return l.n * l.price
+}

@@ -1,0 +1,28 @@
+shop of 11 11 10 5 101
+ann/Admin/10 10 ANN okok!
+1490 ann/Admin/10 ordered 2 lines for 1490 101
+  ann/Admin/10 ordered 2 lines for 1490
+  bob/Guest/10 ordered 0 lines for 0
+103 ['ann', 'ann', 'bob']
+runtime error: index out of range [2] with length 2
+    at orders/report.zepto:9 in stop
+    at main.zepto:13 in main
+shop of 11 11 10 5 101
+ann/Admin/10 10 ANN okok!
+1490 ann/Admin/10 ordered 2 lines for 1490 101
+  ann/Admin/10 ordered 2 lines for 1490
+  bob/Guest/10 ordered 0 lines for 0
+103 ['ann', 'ann', 'bob']
+runtime error: the value is none
+    at orders/report.zepto:10 in stop
+    at main.zepto:13 in main
+shop of 11 11 10 5 101
+ann/Admin/10 10 ANN okok!
+1490 ann/Admin/10 ordered 2 lines for 1490 101
+  ann/Admin/10 ordered 2 lines for 1490
+  bob/Guest/10 ordered 0 lines for 0
+103 ['ann', 'ann', 'bob']
+runtime error: air: nothing ordered
+    at orders/parts/price.zepto:2 in part_price
+    at orders/report.zepto:11 in stop
+    at main.zepto:13 in main

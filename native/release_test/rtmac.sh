@@ -1,0 +1,28 @@
+#!/bin/sh
+# The runtime for the release build on a Mac: rtmac.sh OUTDIR [clang flags] compiles native/rt/*.c with Apple clang into
+# OUTDIR/*.o. The sources stay as they are: the assembly in core.c and gc.c, written for ELF, is translated in a copy.
+#   rtmac.sh DIR               objects            rtmac.sh DIR -flto          bitcode for link-time optimization
+#   rtmac.sh DIR -emit-llvm    (with -S) text, for sigs.sh
+set -e
+here=$(cd "$(dirname "$0")" && pwd); out=$1; shift
+mkdir -p "$out/src"; cp "$here"/../rt/*.[ch] "$out/src"
+# Mach-O: a C name has a _ in front, a page address is written sym@PAGE, sym@PAGEOFF, there is no .type, and .hidden is
+# called .private_extern. adr reaches only its own object file, so addresses of code are made with adrp and add.
+sed -i '' -E \
+    -e '/^ *"/ s/\.hidden ([a-z_]+)/.private_extern _\1/g' -e '/^ *"|__asm__/ s/\\n\.type [a-z_]+,%function//g' \
+    -e '/^ *"|__asm__/ s/\.globl ([a-z_]+)/.globl _\1/g' -e 's/\.hidden ([a-z_]+)/.private_extern _\1/g' \
+    -e 's/^( *")([a-z_]+):\\n/\1_\2:\\n/' \
+    -e 's/adrp x9, rt_try_top/adrp x9, _rt_try_top@PAGE/; s/:lo12:rt_try_top/_rt_try_top@PAGEOFF/' \
+    -e 's/bl rt_gc_from/bl _rt_gc_from/' \
+    -e 's/"adr %0, ([a-z_]+)"/"adrp %0, _\1@PAGE\\n add %0, %0, _\1@PAGEOFF"/' "$out/src/core.c" "$out/src/gc.c"
+# The assembly uses these from outside of C: without the mark, link-time optimization would drop or rename them.
+sed -i '' -E -e 's/^TryFrame \*rt_try_top;/__attribute__((used)) &/' "$out/src/core.c"
+sed -i '' -E -e 's/^void rt_gc_from\(/__attribute__((used)) &/' "$out/src/gc.c"
+F="-O2 -std=gnu11 -w -fno-strict-aliasing -ffp-contract=off -fno-math-errno -fwrapv -ffreestanding -fvisibility=hidden"
+n=0
+for f in "$out"/src/*.c; do
+    clang $F "$@" -c "$f" -o "$out/$(basename "$f" .c).o" &
+    n=$((n + 1)); [ $((n % 4)) != 0 ] || wait
+done
+wait
+for f in "$out"/src/*.c; do [ -f "$out/$(basename "$f" .c).o" ] || exit 1; done

@@ -168,6 +168,11 @@ func nativeCompile(files []*Source, dir bool, hint func(name string) string) (bi
 			return nil, err.Error() + "\n"
 		}
 	}
+	if out := os.Getenv("ZEPTO_LL"); out != "" { // the same trial straight to LLVM IR
+		if err := os.WriteFile(out, []byte(native.LL(m, strings.HasPrefix(nativeTarget(), "darwin/"))), 0o644); err != nil {
+			return nil, err.Error() + "\n"
+		}
+	}
 	bin, err := native.Build(m, nativeTarget())
 	if err != nil {
 		return nil, err.Error() + "\n"

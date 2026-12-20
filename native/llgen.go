@@ -1,0 +1,684 @@
+package native
+
+import (
+	_ "embed"
+	"encoding/binary"
+	"fmt"
+	"os"
+	"sort"
+	"strings"
+)
+
+// LL writes the module as LLVM IR text, which clang builds together with the runtime in native/rt: the release
+// build without C in between. It says what the machine code of Build does, instruction by instruction (cgen.go is
+// the same through C). Nothing here depends on the processor; darwin only picks the names that the linker gives to
+// the start and the end of the writable data.
+//
+// Virtual registers are allocas of the entry block, which LLVM turns into SSA values at once. In a function with
+// NoRegs an error can come back (rt_try_enter returns twice): there every access is volatile, so each value is in
+// its own place in the frame whenever something is called.
+func LL(m *Module, darwin bool) string {
+	g := &llgen{m: m, fns: map[string]*Func{}, obj: map[string]string{}, decl: map[string]string{}, off: map[string]bool{}}
+	for _, h := range strings.Split(os.Getenv("ZEPTO_LL_OFF"), ",") { // to measure one hint at a time
+		g.off[h] = true
+	}
+	for _, f := range m.Funcs {
+		g.fns[f.Name] = f
+	}
+	g.objects()
+	for _, f := range m.Funcs {
+		valid := hdrBases(f)
+		Optimize(f)
+		g.function(f, valid)
+	}
+	g.main(darwin)
+	body := g.b.String()
+	g.b.Reset()
+	g.p("; Written by zepto build --release.\n")
+	g.data()
+	g.b.WriteString(body)
+	var names []string
+	for s := range g.decl {
+		names = append(names, s)
+	}
+	sort.Strings(names)
+	g.p("\n")
+	for _, s := range names {
+		g.p("%s\n", g.decl[s])
+	}
+	g.b.WriteString(llTail)
+	return g.b.String()
+}
+
+// The three kinds of memory that a program sees. They never overlap, and only calls (which carry no such mark, so
+// they may touch everything) write words of the first kind:
+//
+//	header: the length and the data pointer of a list or string, as OpLoad.Hdr marks them (ngen.hdr)
+//	global: the words of bss
+//	memory: elements, fields, boxes, cells and the frame
+//
+// Elements and fields are not told apart: a list literal writes its elements like fields.
+const llTail = `
+attributes #0 = { nounwind "frame-pointer"="non-leaf" "disable-tail-calls"="true" }
+attributes #1 = { nounwind noinline "frame-pointer"="non-leaf" "disable-tail-calls"="true" }
+attributes #2 = { returns_twice nounwind }
+!0 = !{!"branch_weights", i32 1, i32 1048575}
+!1 = !{!"zepto"}
+!2 = !{!"header", !1, i64 0}
+!3 = !{!"global", !1, i64 0}
+!4 = !{!"memory", !1, i64 0}
+!5 = !{!2, !2, i64 0}
+!6 = !{!3, !3, i64 0}
+!7 = !{!4, !4, i64 0}
+!8 = !{i64 0, i64 1152921504606846976}
+!9 = !{}
+!10 = !{i64 16}
+!11 = !{i64 8}
+!12 = !{!"branch_weights", i32 1048575, i32 1}
+`
+
+// The functions of the runtime with their LLVM types and the attributes that clang found by itself when it compiled
+// them (release_test/sigs.sh): name, result, parameters, attributes, separated by tabs.
+//
+//go:embed release_test/sigs.txt
+var llSigText string
+
+type llSig struct {
+	ret, attrs string
+	params     []string
+}
+
+func llSigs() map[string]llSig {
+	out := map[string]llSig{}
+	for _, l := range strings.Split(llSigText, "\n") {
+		p := strings.Split(l, "\t")
+		if len(p) != 4 {
+			continue
+		}
+		s := llSig{ret: p[1], attrs: p[3]}
+		if p[2] != "" {
+			s.params = strings.Split(p[2], ",")
+		}
+		out[p[0]] = s
+	}
+	return out
+}
+
+type llgen struct {
+	m    *Module
+	b    strings.Builder
+	fns  map[string]*Func
+	obj  map[string]string // symbol of the data -> its LLVM global
+	decl map[string]string
+	off  map[string]bool // hints that are switched off
+	sigs map[string]llSig
+	// the function being written
+	f     *Func
+	valid map[Reg]bool
+	vol   string
+	n     int
+	ovf   bool
+	dead  bool   // the block has its terminator
+	rare  string // the blocks of failures, after the others
+}
+
+func (g *llgen) p(f string, a ...any) { fmt.Fprintf(&g.b, f, a...) }
+
+func (g *llgen) hint(name, text string) string {
+	if g.off[name] {
+		return ""
+	}
+	return text
+}
+
+func lltype(c Class) string { return [...]string{"i64", "double"}[c] }
+
+func llfn(name string) string { return `@"z.` + name + `"` }
+
+// tmp writes an instruction with a result and returns the name of the result.
+func (g *llgen) tmp(f string, a ...any) string {
+	g.n++
+	g.p("  %%t%d = %s\n", g.n, fmt.Sprintf(f, a...))
+	return fmt.Sprintf("%%t%d", g.n)
+}
+
+func (g *llgen) label(l string) {
+	g.p("%s:\n", l)
+	g.dead = false
+}
+
+// hdrBases are the registers that the translator uses as a list or string in this function. It guarantees that they
+// hold a valid pointer wherever they are defined (ngen.hdr). To be asked before Optimize: it replaces copies by their
+// source, for which this need not be true (an optional that was found not to be none).
+func hdrBases(f *Func) map[Reg]bool {
+	valid := map[Reg]bool{}
+	for _, b := range f.Blocks {
+		for i := range b.Ins {
+			if b.Ins[i].Op == OpLoad && b.Ins[i].Hdr {
+				valid[b.Ins[i].A] = true
+			}
+		}
+	}
+	return valid
+}
+
+// objects gives every object of the data an LLVM global of its own; two symbols may name the same object.
+func (g *llgen) objects() {
+	at := map[int]string{}
+	for s, off := range g.m.DataSym {
+		if o, ok := at[off]; !ok || s < o {
+			at[off] = s
+		}
+	}
+	for s, off := range g.m.DataSym {
+		g.obj[s] = `@"` + at[off] + `"`
+	}
+}
+
+// addr is the address of a symbol as a constant pointer.
+func (g *llgen) addr(sym string, imm int64) string {
+	var p string
+	if sym == "bss" {
+		p = "@bss"
+	} else if o, ok := g.obj[sym]; ok {
+		p = o
+	} else if g.fns[sym] != nil {
+		p = llfn(sym)
+	} else {
+		g.declare(sym)
+		p = `@"` + sym + `"`
+	}
+	if imm != 0 {
+		return fmt.Sprintf("getelementptr (i8, ptr %s, i64 %d)", p, imm)
+	}
+	return p
+}
+
+// data writes the objects. Nothing ever writes to them, so they are constants: LLVM knows the length of a literal.
+func (g *llgen) data() {
+	g.p("@bss = internal global [%d x i64] zeroinitializer, align 16\n", g.m.BSS/8+1)
+	kind := "constant"
+	if g.off["const"] {
+		kind = "global"
+	}
+	rel := map[int]string{}
+	for _, r := range g.m.DataRel {
+		rel[r.Off] = g.addr(r.Sym, r.Add)
+	}
+	starts := map[int]string{}
+	for s, off := range g.m.DataSym {
+		starts[off] = g.obj[s]
+	}
+	var offs []int
+	for off := range starts {
+		offs = append(offs, off)
+	}
+	sort.Ints(offs)
+	d := append([]byte(nil), g.m.Data...)
+	for len(d)%8 != 0 {
+		d = append(d, 0)
+	}
+	for k, off := range offs {
+		end := len(d)
+		if k+1 < len(offs) {
+			end = offs[k+1]
+		}
+		var ts, vs []string
+		var run []string
+		flush := func() {
+			if len(run) == 1 {
+				ts, vs = append(ts, "i64"), append(vs, run[0])
+			} else if run != nil {
+				t := fmt.Sprintf("[%d x i64]", len(run))
+				ts, vs = append(ts, t), append(vs, t+" ["+strings.Join(run, ", ")+"]")
+			}
+			run = nil
+		}
+		for i := off; i < end; i += 8 {
+			if s, ok := rel[i]; ok {
+				flush()
+				ts, vs = append(ts, "ptr"), append(vs, "ptr "+s)
+			} else {
+				run = append(run, fmt.Sprintf("i64 %d", int64(binary.LittleEndian.Uint64(d[i:]))))
+			}
+		}
+		flush()
+		g.p("%s = internal %s <{ %s }> <{ %s }>, align 8\n", starts[off], kind, strings.Join(ts, ", "), strings.Join(vs, ", "))
+	}
+}
+
+// declare adds the declaration of a function (or a variable) of the runtime.
+func (g *llgen) declare(sym string) (llSig, bool) {
+	if g.sigs == nil {
+		g.sigs = llSigs()
+	}
+	s, ok := g.sigs[sym]
+	if _, done := g.decl[sym]; done {
+		return s, ok
+	}
+	if !ok {
+		g.decl[sym] = fmt.Sprintf(`declare i64 @"%s"(...)`, sym)
+		return s, false
+	}
+	ext := func(t string) string {
+		if t == "i1" || t == "i8" || t == "i16" {
+			return t + " zeroext"
+		}
+		return t
+	}
+	var ps []string
+	for _, p := range s.params {
+		ps = append(ps, ext(p))
+	}
+	ret := s.ret
+	if x := ext(ret); x != ret {
+		ret = "zeroext " + ret
+	}
+	if sym == "rt_alloc" || sym == "list_new" { // a block that nothing else points to
+		ret = g.hint("alloc", "noalias nonnull ") + ret
+	}
+	attrs := s.attrs
+	if g.off["attrs"] {
+		attrs = ""
+		if strings.Contains(s.attrs, "noreturn") {
+			attrs = "noreturn"
+		}
+	}
+	if !strings.Contains(attrs, "nounwind") {
+		attrs = strings.TrimSpace(attrs + " nounwind") // the runtime has no C++ exceptions; rt_unwind is no unwinding for LLVM
+	}
+	if strings.Contains(attrs, "noreturn") && !strings.Contains(attrs, "cold") {
+		attrs += g.hint("cold", " cold")
+	}
+	if sym == "rt_try_enter" {
+		attrs = "returns_twice nounwind"
+	}
+	g.decl[sym] = fmt.Sprintf(`declare %s @"%s"(%s) %s`, ret, sym, strings.Join(ps, ", "), attrs)
+	return s, true
+}
+
+func (g *llgen) function(f *Func, valid map[Reg]bool) {
+	g.f, g.valid, g.n, g.ovf, g.rare = f, valid, 0, false, ""
+	g.vol = ""
+	attrs := "#0"
+	if f.NoRegs {
+		g.vol, attrs = "volatile ", "#1"
+	}
+	var ps []string
+	for _, p := range f.Params {
+		ps = append(ps, fmt.Sprintf("%s %%a%d", lltype(f.Class[p]), p))
+	}
+	g.p("\ndefine internal %s %s(%s) %s {\n", lltype(result(f)), llfn(f.Name), strings.Join(ps, ", "), attrs)
+	g.label("entry")
+	for r, c := range f.Class {
+		g.p("  %%v%d = alloca %s, align 8\n", r, lltype(c))
+	}
+	if f.FrameWords > 0 {
+		g.p("  %%frame = alloca [%d x i64], align 16\n", f.FrameWords)
+	}
+	param := map[Reg]bool{}
+	for _, p := range f.Params {
+		param[p] = true
+		g.p("  store %s%s %%a%d, ptr %%v%d, align 8\n", g.vol, lltype(f.Class[p]), p, p)
+	}
+	for r, c := range f.Class {
+		if !param[Reg(r)] {
+			g.p("  store %s%s %s, ptr %%v%d, align 8\n", g.vol, lltype(c), [...]string{"0", "0.0"}[c], r)
+		}
+	}
+	calls := false
+	for _, b := range f.Blocks {
+		for i := range b.Ins {
+			calls = calls || b.Ins[i].Op == OpCall || b.Ins[i].Op == OpCallR
+		}
+	}
+	if calls { // core.c, "stack overflow"
+		g.decl["rt_stack_limit"] = "@rt_stack_limit = external hidden global i64, align 8"
+		g.decl["llvm.frameaddress"] = "declare ptr @llvm.frameaddress.p0(i32 immarg)"
+		g.declare("rt_stack_overflow")
+		at := g.tmp("ptrtoint ptr %s to i64", g.tmp("call ptr @llvm.frameaddress.p0(i32 0)"))
+		// rt_start sets the limit before it calls the program, and nothing changes it later.
+		low := g.tmp("icmp ult i64 %s, %s", at, g.tmp("load i64, ptr @rt_stack_limit, align 8%s", g.hint("inv", ", !invariant.load !9")))
+		g.p("  br i1 %s, label %%low, label %%b%d%s\n", low, f.Blocks[0].ID, g.weights())
+		g.rare += "low:\n  call void @rt_stack_overflow()\n  unreachable\n"
+	} else {
+		g.p("  br label %%b%d\n", f.Blocks[0].ID)
+	}
+	for n, b := range f.Blocks {
+		g.label(fmt.Sprintf("b%d", b.ID))
+		for k := range b.Ins {
+			if !g.dead {
+				g.ins(&b.Ins[k])
+			}
+		}
+		if !g.dead && n+1 < len(f.Blocks) {
+			g.p("  br label %%b%d\n", f.Blocks[n+1].ID)
+		} else if !g.dead {
+			g.p("  ret %s %s\n", lltype(result(f)), [...]string{"0", "0.0"}[result(f)])
+		}
+	}
+	g.b.WriteString(g.rare)
+	if g.ovf {
+		g.declare("overflow")
+		g.p("ovf:\n  call void @overflow()\n  unreachable\n")
+	}
+	g.p("}\n")
+}
+
+func (g *llgen) weights() string { return g.hint("cold", ", !prof !0") }
+
+func (g *llgen) get(r Reg) string {
+	return g.tmp("load %s%s, ptr %%v%d, align 8", g.vol, lltype(g.f.Class[r]), r)
+}
+
+func (g *llgen) put(r Reg, v string) {
+	g.p("  store %s%s %s, ptr %%v%d, align 8\n", g.vol, lltype(g.f.Class[r]), v, r)
+}
+
+// convert makes a value of LLVM type from into one of type to; every type here has at most 64 bits.
+func (g *llgen) convert(v, from, to string) string {
+	switch {
+	case from == to:
+		return v
+	case to == "ptr" && from == "i64":
+		return g.tmp("inttoptr i64 %s to ptr", v)
+	case from == "ptr" && to == "i64":
+		return g.tmp("ptrtoint ptr %s to i64", v)
+	case from == "double" || to == "double":
+		if from == "double" {
+			return g.convert(g.tmp("bitcast double %s to i64", v), "i64", to)
+		}
+		return g.tmp("bitcast i64 %s to double", g.convert(v, from, "i64"))
+	case from == "i64":
+		return g.tmp("trunc i64 %s to %s", v, to)
+	case to == "i64":
+		return g.tmp("zext %s %s to i64", from, v)
+	}
+	panic("llgen: " + from + " to " + to)
+}
+
+// fits reports whether a runtime function can be called through its real type with these arguments.
+func (g *llgen) fits(s llSig, i *Ins) bool {
+	if len(s.params) != len(i.Args) || i.Dst != NoReg && (s.ret == "void" || (s.ret == "double") != (g.f.Class[i.Dst] == F)) {
+		return false
+	}
+	for k, a := range i.Args {
+		if (s.params[k] == "double") != (g.f.Class[a] == F) {
+			return false
+		}
+	}
+	return true
+}
+
+func (g *llgen) call(i *Ins) {
+	if i.Sym == "rt_try_enter" {
+		g.declare(i.Sym)
+		g.put(i.Dst, g.convert(g.tmp("call ptr @rt_try_enter(ptr %s) #2", g.convert(g.get(i.Args[0]), "i64", "ptr")), "ptr", "i64"))
+		return
+	}
+	var as []string
+	ret := "i64"
+	if i.Dst != NoReg {
+		ret = lltype(g.f.Class[i.Dst])
+	}
+	arg := func(a Reg, t string) {
+		v := g.convert(g.get(a), lltype(g.f.Class[a]), t)
+		if t == "i1" || t == "i8" || t == "i16" {
+			t += " zeroext"
+		}
+		as = append(as, t+" "+v)
+	}
+	fn, attrs := "", ""
+	if i.Op == OpCallR {
+		fn = g.convert(g.get(i.A), "i64", "ptr")
+	} else if f := g.fns[i.Sym]; f != nil {
+		fn, ret = llfn(i.Sym), lltype(result(f))
+	} else if _, data := g.obj[i.Sym]; data {
+		fn = g.addr(i.Sym, 0)
+	} else {
+		s, known := g.declare(i.Sym)
+		fn = `@"` + i.Sym + `"`
+		if known && g.fits(s, i) {
+			for k, a := range i.Args {
+				arg(a, s.params[k])
+			}
+			if s.ret == "void" {
+				g.p("  call void %s(%s)\n", fn, strings.Join(as, ", "))
+				return
+			}
+			if s.ret == "ptr" && i.Dst != NoReg && g.valid[i.Dst] {
+				attrs = g.hint("deref", "nonnull dereferenceable(16) ")
+			}
+			v := g.tmp("call %s%s %s(%s)", attrs, s.ret, fn, strings.Join(as, ", "))
+			if i.Dst != NoReg {
+				g.put(i.Dst, g.convert(v, s.ret, lltype(g.f.Class[i.Dst])))
+			}
+			return
+		}
+		g.p("  ; %s: not called through its own type\n", i.Sym)
+	}
+	for _, a := range i.Args {
+		arg(a, lltype(g.f.Class[a]))
+	}
+	v := g.tmp("call %s %s(%s)", ret, fn, strings.Join(as, ", "))
+	if i.Dst != NoReg {
+		g.put(i.Dst, g.convert(v, ret, lltype(g.f.Class[i.Dst])))
+	}
+}
+
+var llbin = map[Op]string{OpAdd: "add", OpSub: "sub", OpMul: "mul", OpAnd: "and", OpOr: "or", OpXor: "xor", OpShl: "shl", OpShr: "lshr", OpSar: "ashr",
+	OpFAdd: "fadd", OpFSub: "fsub", OpFMul: "fmul", OpFDiv: "fdiv"}
+
+// minimum and maximum are those of IEEE 754-2019, as the instructions of ARM64: NaN wins, and -0 is less than 0.
+var llfun = map[Op]string{OpFMin: "minimum", OpFMax: "maximum", OpFAbs: "fabs", OpFSqrt: "sqrt", OpFFloor: "floor", OpFCeil: "ceil"}
+
+var llcond = [...]string{"eq", "ne", "slt", "sle", "sgt", "sge", "ult", "uge"}
+var llfcond = [...]string{"oeq", "une", "olt", "ole", "ogt", "oge"}
+
+func (g *llgen) ins(i *Ins) {
+	b := func() string { // B, or Imm in its place
+		if i.B != NoReg {
+			return g.get(i.B)
+		}
+		return fmt.Sprint(i.Imm)
+	}
+	cond := func() string {
+		if i.Op == OpFSet || i.Op == OpFBr {
+			x := g.get(i.A)
+			return g.tmp("fcmp %s double %s, %s", llfcond[i.Cond], x, g.get(i.B))
+		}
+		x := g.get(i.A)
+		return g.tmp("icmp %s i64 %s, %s", llcond[i.Cond], x, b())
+	}
+	intrinsic := func(name, t string, n int) string {
+		full := "@llvm." + name
+		g.decl[full] = fmt.Sprintf("declare %s %s(%s)", t, full, strings.TrimSuffix(strings.Repeat("double, ", n), ", "))
+		return full
+	}
+	checked := func(name, x, y string) {
+		full := "@llvm." + name + ".with.overflow.i64"
+		g.decl[full] = "declare { i64, i1 } " + full + "(i64, i64)"
+		r := g.tmp("call { i64, i1 } %s(i64 %s, i64 %s)", full, x, y)
+		v := g.tmp("extractvalue { i64, i1 } %s, 0", r)
+		o := g.tmp("extractvalue { i64, i1 } %s, 1", r)
+		g.ovf = true
+		g.p("  br i1 %s, label %%ovf, label %%ok%d%s\n", o, g.n, g.weights())
+		g.label(fmt.Sprintf("ok%d", g.n))
+		g.put(i.Dst, v)
+	}
+	mem := func() string { // the address of a load or store: always inside the block that A points into
+		p := g.tmp("inttoptr i64 %s to ptr", g.get(i.A))
+		in := g.hint("inbounds", "inbounds ")
+		if i.B != NoReg {
+			t := "i64"
+			if i.Size == 1 {
+				t = "i8"
+			}
+			return g.tmp("getelementptr %s%s, ptr %s, i64 %s", in, t, p, g.get(i.B))
+		} else if i.Imm != 0 {
+			return g.tmp("getelementptr %si8, ptr %s, i64 %d", in, p, i.Imm)
+		}
+		return p
+	}
+	memory := g.hint("tbaa", ", !tbaa !7")
+	switch i.Op {
+	case OpNop:
+	case OpConst:
+		g.put(i.Dst, fmt.Sprint(i.Imm))
+	case OpFConst:
+		g.put(i.Dst, fmt.Sprintf("0x%016X", uint64(i.Imm)))
+	case OpAddr:
+		g.put(i.Dst, g.tmp("ptrtoint ptr %s to i64", g.addr(i.Sym, i.Imm)))
+	case OpMov:
+		g.put(i.Dst, g.get(i.A))
+	case OpAdd, OpSub, OpMul, OpAnd, OpOr, OpXor:
+		x := g.get(i.A)
+		g.put(i.Dst, g.tmp("%s i64 %s, %s", llbin[i.Op], x, b()))
+	case OpShl, OpShr, OpSar: // the processor uses the low six bits of the count
+		x, n := g.get(i.A), fmt.Sprint(i.Imm&63)
+		if i.B != NoReg {
+			n = g.tmp("and i64 %s, 63", g.get(i.B))
+		}
+		g.put(i.Dst, g.tmp("%s i64 %s, %s", llbin[i.Op], x, n))
+	case OpSDiv: // 0 for a division by 0, and the smallest integer divided by -1 is itself
+		x := g.get(i.A)
+		if i.B == NoReg && i.Imm != 0 && i.Imm != -1 {
+			g.put(i.Dst, g.tmp("sdiv i64 %s, %d", x, i.Imm))
+			return
+		}
+		y := b()
+		zero, minus := g.tmp("icmp eq i64 %s, 0", y), g.tmp("icmp eq i64 %s, -1", y)
+		bad := g.tmp("or i1 %s, %s", zero, minus)
+		q := g.tmp("sdiv i64 %s, %s", x, g.tmp("select i1 %s, i64 1, i64 %s", bad, y))
+		q = g.tmp("select i1 %s, i64 %s, i64 %s", minus, g.tmp("sub i64 0, %s", x), q)
+		g.put(i.Dst, g.tmp("select i1 %s, i64 0, i64 %s", zero, q))
+	case OpAddV, OpSubV, OpMulV:
+		x := g.get(i.A)
+		checked(map[Op]string{OpAddV: "sadd", OpSubV: "ssub", OpMulV: "smul"}[i.Op], x, b())
+	case OpNegV:
+		checked("ssub", "0", g.get(i.A))
+	case OpNeg:
+		g.put(i.Dst, g.tmp("sub i64 0, %s", g.get(i.A)))
+	case OpNot:
+		g.put(i.Dst, g.tmp("xor i64 %s, -1", g.get(i.A)))
+	case OpMin, OpMax:
+		x, y := g.get(i.A), b()
+		c := g.tmp("icmp %s i64 %s, %s", map[Op]string{OpMin: "slt", OpMax: "sgt"}[i.Op], x, y)
+		g.put(i.Dst, g.tmp("select i1 %s, i64 %s, i64 %s", c, x, y))
+	case OpSet, OpFSet:
+		g.put(i.Dst, g.tmp("zext i1 %s to i64", cond()))
+	case OpFAdd, OpFSub, OpFMul, OpFDiv:
+		x := g.get(i.A)
+		g.put(i.Dst, g.tmp("%s double %s, %s", llbin[i.Op], x, g.get(i.B)))
+	case OpFMin, OpFMax:
+		x := g.get(i.A)
+		g.put(i.Dst, g.tmp("call double %s(double %s, double %s)", intrinsic(llfun[i.Op]+".f64", "double", 2), x, g.get(i.B)))
+	case OpFAbs, OpFSqrt, OpFFloor, OpFCeil:
+		g.put(i.Dst, g.tmp("call double %s(double %s)", intrinsic(llfun[i.Op]+".f64", "double", 1), g.get(i.A)))
+	case OpFNeg:
+		g.put(i.Dst, g.tmp("fneg double %s", g.get(i.A)))
+	case OpFMAdd, OpFMSub, OpFNMSub, OpFNMAdd:
+		x, y, z := g.get(i.A), g.get(i.B), g.get(i.C)
+		if i.Op == OpFMSub || i.Op == OpFNMAdd {
+			x = g.tmp("fneg double %s", x)
+		}
+		if i.Op == OpFNMSub || i.Op == OpFNMAdd {
+			z = g.tmp("fneg double %s", z)
+		}
+		g.put(i.Dst, g.tmp("call double %s(double %s, double %s, double %s)", intrinsic("fma.f64", "double", 3), x, y, z))
+	case OpIToF:
+		g.put(i.Dst, g.tmp("sitofp i64 %s to double", g.get(i.A)))
+	case OpFToI: // saturating, as the instruction of ARM64: never undefined, whoever checks the range
+		g.put(i.Dst, g.tmp("call i64 %s(double %s)", intrinsic("fptosi.sat.i64.f64", "i64", 1), g.get(i.A)))
+	case OpFBits:
+		g.put(i.Dst, g.tmp("bitcast double %s to i64", g.get(i.A)))
+	case OpBitsF:
+		g.put(i.Dst, g.tmp("bitcast i64 %s to double", g.get(i.A)))
+	case OpLoad:
+		p, c := mem(), g.f.Class[i.Dst]
+		switch {
+		case i.Size == 1:
+			g.put(i.Dst, g.tmp("zext i8 %s to i64", g.tmp("load i8, ptr %s, align 1%s", p, memory)))
+		case i.Hdr && i.Imm == 0: // a length is never negative and far below 2^60
+			g.put(i.Dst, g.tmp("load i64, ptr %s, align 8%s%s", p, g.hint("tbaa", ", !tbaa !5"), g.hint("range", ", !range !8")))
+		case i.Hdr: // the data pointer
+			g.put(i.Dst, g.convert(g.tmp("load ptr, ptr %s, align 8%s", p, g.hint("tbaa", ", !tbaa !5")), "ptr", "i64"))
+		case c == I && g.valid[i.Dst]: // a list or string out of a list or an object
+			g.put(i.Dst, g.convert(g.tmp("load ptr, ptr %s, align 8%s%s", p, memory, g.hint("deref", ", !nonnull !9, !dereferenceable !10, !align !11")), "ptr", "i64"))
+		default:
+			g.put(i.Dst, g.tmp("load %s, ptr %s, align 8%s", lltype(c), p, memory))
+		}
+	case OpStore:
+		p, c := mem(), lltype(g.f.Class[i.C])
+		v := g.get(i.C)
+		if i.Size == 1 {
+			g.p("  store i8 %s, ptr %s, align 1%s\n", g.tmp("trunc i64 %s to i8", v), p, memory)
+		} else {
+			g.p("  store %s %s, ptr %s, align 8%s\n", c, v, p, memory)
+		}
+	case OpLoadG:
+		g.put(i.Dst, g.tmp("load %s, ptr %s, align 8%s", lltype(g.f.Class[i.Dst]), g.addr(i.Sym, i.Imm), g.global(i)))
+	case OpStoreG:
+		g.p("  store %s %s, ptr %s, align 8%s\n", lltype(g.f.Class[i.A]), g.get(i.A), g.addr(i.Sym, i.Imm), g.global(i))
+	case OpBound:
+		x, y := g.get(i.A), b()
+		c := g.tmp("icmp ult i64 %s, %s", x, y)
+		n := g.n
+		g.p("  br i1 %s, label %%in%d, label %%out%d%s\n", c, n, n, g.hint("cold", ", !prof !12"))
+		g.declare("badIndex")
+		g.rare += fmt.Sprintf("out%d:\n  call void @badIndex(i64 %s, i64 %s)\n  unreachable\n", n, x, y)
+		g.label(fmt.Sprintf("in%d", n))
+	case OpCall, OpCallR:
+		g.call(i)
+	case OpFrame:
+		g.put(i.Dst, g.tmp("ptrtoint ptr %s to i64", g.tmp("getelementptr i64, ptr %%frame, i64 %d", i.Imm)))
+	case OpJmp:
+		g.p("  br label %%b%d\n", i.T.ID)
+	case OpBr, OpFBr:
+		g.p("  br i1 %s, label %%b%d, label %%b%d\n", cond(), i.T.ID, i.E.ID)
+	case OpRet:
+		t := result(g.f)
+		if i.A == NoReg {
+			g.p("  ret %s %s\n", lltype(t), [...]string{"0", "0.0"}[t])
+		} else {
+			g.p("  ret %s %s\n", lltype(t), g.get(i.A))
+		}
+	case OpDead:
+		g.p("  unreachable\n")
+	default:
+		panic("llgen: " + opNames[i.Op])
+	}
+	g.dead = i.Op >= OpJmp
+}
+
+// global marks an access to bss; other symbols (there are none today) get no mark.
+func (g *llgen) global(i *Ins) string {
+	if i.Sym != "bss" {
+		return ""
+	}
+	return g.hint("tbaa", ", !tbaa !6")
+}
+
+// main fills in the ProgInfo of core.c. The collector gets the whole writable data of the executable, which holds the
+// globals of the program and the static variables of the runtime: the linker defines the names of its ends.
+func (g *llgen) main(darwin bool) {
+	from, to, os := `@"\01segment$start$__DATA"`, `@"\01segment$end$__DATA"`, 1
+	if !darwin {
+		from, to, os = "@__data_start", "@_end", 0
+	}
+	for _, s := range []string{from, to} {
+		g.decl[s] = s + " = external global i8"
+	}
+	g.decl["rt_start"] = "declare void @rt_start(i64, ptr, ptr, ptr) noreturn nounwind"
+	g.p(`
+define i32 @main(i32 %%argc, ptr %%argv, ptr %%envp) #0 {
+  %%info = alloca { ptr, ptr, ptr, ptr, ptr, ptr, i64, ptr, ptr }, align 8
+  %%n = sext i32 %%argc to i64
+`)
+	fields := []string{"ptr " + llfn(g.m.Main), "ptr " + llfn(g.m.Init), "ptr @bss", fmt.Sprintf("ptr getelementptr (i8, ptr @bss, i64 %d)", g.m.BSS),
+		"ptr " + from, "ptr " + to, fmt.Sprintf("i64 %d", os), "ptr null", "ptr null"}
+	for k, v := range fields {
+		g.p("  %%p%d = getelementptr inbounds i8, ptr %%info, i64 %d\n  store %s, ptr %%p%d, align 8\n", k, 8*k, v, k)
+	}
+	g.p("  call void @rt_start(i64 %%n, ptr %%argv, ptr %%envp, ptr %%info)\n  unreachable\n}\n")
+}

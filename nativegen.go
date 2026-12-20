@@ -423,6 +423,17 @@ func (g *ngen) function(name string, f *FnDecl) {
 	if f.Self {
 		unsupported("methods")
 	}
+	ints, floats := 0, 0
+	for _, q := range f.Params {
+		if cls(q.t) == native.F {
+			floats++
+		} else {
+			ints++
+		}
+	}
+	if ints > 8 || floats > 8 {
+		unsupported("a function with more than 8 parameters (`%s`)", f.Name)
+	}
 	g.start(name, f.Params, f.t.Ret)
 	visit(f.Body, func(n any) bool {
 		if _, ok := n.(*TryStmt); ok {

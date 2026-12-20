@@ -86,6 +86,11 @@ func check(prog *Program, d *Diags, absent map[string]bool) {
 	for _, s := range prog.Structs {
 		if s.Table {
 			prog.usesTables = true
+			for _, f := range s.Fields {
+				if bad := jsonable(f.t, true, nil); bad != "" {
+					c.err(f.Pos, "", "the column `%s` cannot be stored: %s", f.Name, bad)
+				}
+			}
 		}
 	}
 	for s := range c.present {

@@ -1,0 +1,12 @@
+# A type with a rule may stand in a tuple in ordinary code: nothing is read from outside there.
+type Role = str("admin" | "member")
+
+fn pick(r: Role) -> (Role, int) {
+    return (r, 1)
+}
+
+fn main() {
+    let t: (Role, int) = ("admin", 2)
+    let pairs: [(str, Role)] = [("x", "admin")]
+    print(t, pick("member"), pairs)
+}

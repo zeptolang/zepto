@@ -1,0 +1,10 @@
+# compiler-18: on arm64 Go fuses x + y * z into one instruction (FMA), so the result is rounded once,
+# unlike Python. Go keeps them apart only when the product is converted explicitly: float64(y * z).
+# expect: output (Python)
+fn main() {
+    let n = parse_int("4294967307")!
+    let f = parse_float("8.14159")!
+    print(f + n * f)
+    f += n * f
+    print(f)
+}

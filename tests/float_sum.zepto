@@ -1,0 +1,6 @@
+# sum of floats as in Python 3.12: what each addition loses is added at the end.
+fn main() {
+    print(sum([0.1, 0.2, 0.3]), sum([1e100, 1.0, -1e100]), sum([0.1] * 10), sum([0.1, 0.2], 0.3), sum([1.5, 2.5]), sum([inf, 1.0]), sum([1e308, 1e308]))
+    let empty: [float] = []
+    print(sum(empty), sum(x * 0.1 for x in [1.0, 2.0, 3.0]))
+}

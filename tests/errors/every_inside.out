@@ -1,0 +1,4 @@
+every_inside.zepto:2:11: error: expected the end of the statement, found `5`
+        every 5 minutes {
+              ^
+    help: `every` stands at the top level, beside the functions, not inside one

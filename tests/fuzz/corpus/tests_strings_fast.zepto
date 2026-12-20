@@ -1,0 +1,13 @@
+# s += x must not copy the whole string every time, and must not change other strings.
+fn main() {
+    let s = ""
+    let t = "-" * 300
+    for i in range(1000000) { s += chr(97 + i % 26); if i % 4 == 0 { t = t + "zz" } }
+    print(len(s), len(t), s[999998:], t[-3:])
+    let a = "x" * 400
+    let b = a + "1"
+    let c = b + "2"
+    let d = b + "3"
+    let e = c + "4"
+    print(b[399:], c[399:], d[399:], e[399:], a == "x" * 400)
+}

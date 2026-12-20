@@ -201,6 +201,8 @@ func (c *checker) typeOfRule(te *RuleType) *Type {
 		case t.K == kFloat && err != nil:
 			bad("the limit " + l + " is too large for a float")
 		case t.K == kFloat || whole && t.K == kBig:
+		case err != nil && t.K != kBig: // 1e309
+			bad("the limit " + l + " is too large")
 		case !whole && (t.K == kBig || err != nil || f != math.Trunc(f)):
 			bad("the limits must be whole numbers: write " + l + " without an exponent")
 		case math.Abs(f) >= 1<<63:

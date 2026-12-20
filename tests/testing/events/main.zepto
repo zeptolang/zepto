@@ -93,6 +93,32 @@ route GET "/beats" () -> int {
     return beats
 }
 
+table Box { tags: [int] = [], n: int = 0 }
+
+fn careful(b: Box) -> int {
+    try {
+        b.tags[9] = 1
+    } catch e {
+        return 7
+    }
+    return 0
+}
+
+route GET "/after-failure" () -> Events {
+    let b = Box.add()
+    try {
+        b.tags[9] = 1
+    } catch e {
+        send(e)
+    }  # a change that failed is over
+    b.n = careful(b)
+    send(b.n)
+    b.tags.append(b.n)
+    send(b.tags)
+    b.delete()
+    send("after a delete")
+}
+
 route GET "/endless" () -> Events {
     while true {
         try {
@@ -124,6 +150,7 @@ test "events in a test" {
     print(call("GET", "/polls/1/live").body, call("GET", "/polls/9/live").status)
     print(call("GET", "/bad").status, call("GET", "/wait").status)
     print(len(call("GET", "/endless").body.split("\n\n")), "events of an endless route")
+    print(call("GET", "/after-failure").body)
     sleep(1000.0)  # a test does not wait
 }
 

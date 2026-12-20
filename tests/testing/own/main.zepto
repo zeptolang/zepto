@@ -1,0 +1,65 @@
+struct Part { n: int }
+
+table T {
+    tags: [int] = []
+    parts: [Part] = []
+    by: {str: [int]} = {}
+    p: Part?
+}
+
+fn show() -> str {
+    return f"{[(t.tags, [q.n for q in t.parts], t.by, if t.p != none { t.p.n } else { 0 }) for t in T]}"
+}
+
+test "what is stored in a row is the row's own" {
+    let xs = [1]
+    let q = Part(1)
+    let t = T.add(tags=xs, parts=[q], p=q)
+    xs.append(2)
+    q.n = 5
+    print("add      ", show())
+    t.tags = xs
+    xs.append(3)
+    print("assign   ", show())
+    t.parts = [q]
+    q.n = 6
+    print("struct   ", show())
+    t.p = q
+    q.n = 7
+    print("optional ", show())
+    t.parts.append(q)
+    q.n = 8
+    print("append   ", show())
+    t.by["a"] = xs
+    xs.append(4)
+    print("key      ", show())
+    t.parts[0] = q
+    q.n = 9
+    print("index    ", show())
+    let u = T.add()
+    u.tags = t.tags
+    t.tags.append(100)
+    print("other row", show())
+    t.tags, u.tags = u.tags, t.tags
+    t.tags.append(7)
+    print("swap     ", show())
+    t.tags += xs
+    xs.append(5)
+    print("plus     ", show())
+    t.parts.extend([q])
+    t.parts.insert(0, q)
+    q.n = 10
+    print("extend   ", show())
+    t.by.setdefault("b", xs)
+    xs.append(6)
+    print("default  ", show())
+}
+
+struct Change { tags: [int], parts: [Part] }
+
+route PATCH "/t" (body: partial Change) {
+    let t = T.get(1)!
+    body.apply(t)
+}
+
+fn main() {}

@@ -58,7 +58,7 @@ func runEvents(q *webRequest, body func()) *webAnswer {
 
 // step stores what the route has changed, then does f while other requests run.
 func (s *eventStream) step(run *routeRun, what string, f func() bool) {
-	if len(tx.was) > 0 {
+	if len(tx.open) > 0 {
 		fail("`" + what + "` cannot run in the middle of a change to a row: compute the value first")
 	}
 	if changed() {

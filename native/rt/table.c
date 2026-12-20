@@ -1120,14 +1120,16 @@ void table_after(TableDecl *d, Row r) {
     bool arena = rt_arena_on;
     rt_arena_on = false;
     volatile bool moved = false;
-    i64 status = 409;
-    Str *m = 0;
+    i64 status;
+    Str *m;
     TryFrame f;
     Str *err = rt_try_enter(&f);
     if (err) {
         status = rt_caught_has ? rt_caught_status : -1;
         m = err;
     } else {
+        status = 409;
+        m = 0;
         own(t, r, arena); // may OOM; indexes still hold r under `was`
         move(t, was, r, r); // reserves room before cutting; may OOM before any index changes
         moved = true;

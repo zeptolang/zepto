@@ -229,7 +229,7 @@ func (lx *lexer) step() (more bool) {
 			for more = lx.i < len(lx.src); lx.i < len(lx.src); {
 				if nl := strings.IndexByte(lx.src[lx.i:], '\n'); nl < 0 {
 					lx.advance(len(lx.src) - lx.i)
-				} else if lx.advance(nl + 1); slices.ContainsFunc(declWords, func(w string) bool {
+				} else if lx.advance(nl + 1); slices.ContainsFunc(slices.Concat(declWords, otherDecls), func(w string) bool {
 					rest := lx.src[lx.i:]
 					return strings.HasPrefix(rest, w) && (len(rest) == len(w) || !isIdent(rest[len(w)]))
 				}) {

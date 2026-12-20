@@ -5,6 +5,7 @@ import (
 	"maps"
 	"math/big"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -242,19 +243,50 @@ func (p *parser) declaration(prog *Program) (more bool) {
 			}
 			d, first := se.d, &p.toks[start]
 			p.nl, p.noLambda, more = p.nl[:1], false, true
+			// How the text is laid out says where the declaration ends: a `}` in the first column closes it,
+			// and a word in the first column then starts something new. A body that is itself written in
+			// the first column says nothing until its `}`.
+			flat, closed := false, false
+			for j := start + 1; p.toks[j].Kind != tEOF; j++ {
+				if t := &p.toks[j]; t.Pos.Line > first.Pos.Line && t.Kind != tNL {
+					flat = t.Pos.Col == 1 && !t.is("}") && p.toks[j-1].Kind == tNL && j >= 2 && p.toks[j-2].is("{")
+					break
+				}
+			}
 			for p.i = start + 1; p.toks[p.i].Kind != tEOF; p.i++ {
 				t := &p.toks[p.i]
-				if t.Kind == tErr && t.Pos.Col == 1 && t.Pos.Line > d.Pos.Line { // `@decorator` above a declaration is no part of the one before
-					break
-				}
-				if t.Pos.Col != 1 || t.Kind != tIdent && t.Kind != tKeyword || !slices.Contains(declWords, t.Text) && !slices.Contains(otherDecls, t.Text) {
+				after := t.Pos.Line > d.Pos.Line
+				if t.Pos.Col != 1 {
 					continue
 				}
-				if before(t.Pos, d.Pos) && slices.Contains(declWords, first.Text) { // the error is in what was taken for the rest of the declaration
-					d = Diag{Pos: t.Pos, Msg: fmt.Sprintf("`%s %s` on line %d is not finished, but this line starts a new declaration", first.Text, p.toks[start+1].Text, first.Pos.Line),
+				if t.is("}") {
+					closed = true
+					continue
+				}
+				if t.Kind == tErr && after { // `@decorator` above a declaration is no part of the one before
+					break
+				}
+				if t.Kind != tIdent && t.Kind != tKeyword {
+					continue
+				}
+				decl := slices.Contains(declWords, t.Text) || slices.Contains(otherDecls, t.Text)
+				if flat {
+					if after && closed {
+						break
+					}
+					continue
+				}
+				// the error is at a line that starts a new declaration, or beyond one: the one above has no end
+				if !before(d.Pos, t.Pos) && decl && (closed || t.Text != "let") && slices.Contains(declWords, first.Text) {
+					name := p.toks[start+1].Text
+					if p.toks[start+1].Kind == tStr {
+						name = strconv.Quote(name)
+					}
+					d = Diag{Pos: t.Pos, Msg: fmt.Sprintf("`%s %s` on line %d is not finished, but this line starts a new declaration", first.Text, name, first.Pos.Line),
 						Help: "a `}` or `)` is missing above this line"}
 					break
-				} else if t.Pos.Line > d.Pos.Line {
+				}
+				if after && (decl || closed) {
 					break
 				}
 			}

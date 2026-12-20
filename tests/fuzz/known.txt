@@ -1,0 +1,5 @@
+# Findings that are reported already (notes/findings/compiler-NN-*.md). A finding whose "kind: signature"
+# matches one of these regular expressions does not make zfuzz.py fail. Remove a line when it is fixed.
+# Differences from Python that are known are left out by the generator instead (exprgen.KNOWN).
+compiler-26 ^fmt: fmt changes the meaning \(exit 1 -> 0\)
+compiler-31 ^fmt: formatting is not stable

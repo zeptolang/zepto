@@ -1,0 +1,7 @@
+# compiler-15: a computed negative index is reported as [1] instead of [-1] in some places.
+# expect: stderr \[-1\]
+fn main() {
+    let xs = [1, 2, 3]
+    try { print(xs[0 - 1]) } catch e { print(e) }
+    print(xs[-1 + 0])
+}

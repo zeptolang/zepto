@@ -1,0 +1,253 @@
+# Small shop: customers order products, the shop manager maintains products and coupons.
+
+table Customer { username: str unique, password: str }
+table Session { token: str unique, user_id: int }
+table Product { name: str, description: str, price: int, stock: int }
+table Coupon { code: str unique, percent: int, single_use: bool, uses: int = 0 }
+
+table Order {
+    customer_id: int
+    subtotal: int
+    discount: int
+    total: int
+    coupon: str?
+    note: str
+    status: str
+    created_at: int
+}
+
+table OrderItem {
+    order_id: int
+    product_id: int
+    name: str
+    quantity: int
+    price: int
+}
+
+struct RegisterIn { username: str(3..30, "[A-Za-z0-9_-]+"), password: str(8..100) }
+struct Credentials { username: str, password: str }
+struct RegisterOut { id: int, username: str }
+
+struct NewProduct {
+    name: str(1..100)
+    description: str(..2000) = ""
+    price: int(1..10000000)
+    stock: int(0..1000000)
+}
+
+struct ProductPatch {
+    name: str(1..100)
+    description: str(..2000)
+    price: int(1..10000000)
+    stock: int(0..1000000)
+}
+
+struct NewCoupon {
+    code: str(3..30, "[A-Za-z0-9-]+")
+    percent: int(1..100)
+    single_use: bool = false
+}
+
+struct CouponOut { code: str, percent: int, single_use: bool }
+struct OrderLine { product_id: int, quantity: int(1..1000) }
+struct NewOrder { items: [OrderLine](1..50), coupon: str?, note: str(..500) = "" }
+struct ItemOut { product_id: int, name: str, quantity: int, price: int }
+
+struct OrderOut {
+    id: int
+    items: [ItemOut]
+    subtotal: int
+    discount: int
+    total: int
+    coupon: str?
+    note: str
+    status: str
+    created_at: int
+}
+
+fn check_admin(req: Request) -> bool {
+    let key = env("ADMIN_KEY") ?? ""
+    let given = req.header("X-Admin-Key") ?? ""
+    if key == "" or given != key { fail(403, "admin key required") }
+    return true
+}
+
+fn auth(req: Request) -> Customer {
+    let s = Session.find(token=req.bearer())
+    if s == none { fail(401, "log in first") }
+    return Customer.get(s.user_id) ?? fail(401, "log in first")
+}
+
+fn money(cents: int) -> str {
+    return f"{cents // 100}.{cents % 100:02d}"
+}
+
+fn matching(q: str) -> [Product] {
+    let needle = q.lower()
+    return [p for p in Product if needle in p.name.lower()]
+}
+
+fn order_out(o: Order) -> OrderOut {
+    let items: [ItemOut] = []
+    for item in OrderItem.all(order_id=o.id) {
+        items.append(ItemOut(product_id=item.product_id, name=item.name, quantity=item.quantity, price=item.price))
+    }
+    return OrderOut(id=o.id, items=items, subtotal=o.subtotal, discount=o.discount, total=o.total, coupon=o.coupon, note=o.note, status=o.status, created_at=o.created_at)
+}
+
+fn username_of(id: int) -> str {
+    let c = Customer.get(id)
+    if c == none { return "?" }
+    return c.username
+}
+
+fn order_row(o: Order) -> Html {
+    let names: [str] = []
+    for item in OrderItem.all(order_id=o.id) {
+        names.append(f"{item.name} x{item.quantity}")
+    }
+    let names_text = ", ".join(names)
+    let coupon = o.coupon ?? "-"
+    let who = username_of(o.customer_id)
+    return html"<tr><td>{o.id}</td><td>{who}</td><td>{names_text}</td><td>{money(o.total)}</td><td>{coupon}</td><td>{o.note}</td><td>{o.status}</td></tr>"
+}
+
+route GET "/health" () -> str {
+    return "ok"
+}
+
+route POST "/register" (body: RegisterIn) -> 201 RegisterOut {
+    if Customer.find(username=body.username) != none { fail(409, "this name is taken") }
+    let u = Customer.add(username=body.username, password=hash_password(body.password))
+    return RegisterOut(id=u.id, username=u.username)
+}
+
+route POST "/login" (body: Credentials) -> {str: str} {
+    let u = Customer.find(username=body.username)
+    if u == none or not check_password(body.password, u.password) {
+        fail(401, "wrong name or password")
+    }
+    let s = Session.add(token=random_token(), user_id=u.id)
+    return {"token": s.token}
+}
+
+route POST "/products" (ok: bool = check_admin, body: NewProduct) -> 201 Product {
+    return Product.add(name=body.name, description=body.description, price=body.price, stock=body.stock)
+}
+
+route PATCH "/products/{id}" (ok: bool = check_admin, id: int, body: partial ProductPatch) -> Product {
+    let p = Product.get(id) ?? fail(404, "no such product")
+    body.apply(p)
+    return p
+}
+
+route GET "/products/{id}" (id: int) -> Product {
+    return Product.get(id) ?? fail(404, "no such product")
+}
+
+route GET "/products" (q: str = "", sort: str = "") -> [Product] {
+    if sort not in ["", "name", "price", "-price"] {
+        fail(400, "sort must be name, price or -price")
+    }
+    let found = matching(q)
+    if sort == "name" { found.sort(key=p => p.name) }
+    if sort == "price" { found.sort(key=p => p.price) }
+    if sort == "-price" { found.sort(key=p => -p.price) }
+    return found
+}
+
+route GET "/shop" (q: str = "") -> Html {
+    let rows = [html"<tr><td>{p.name}</td><td>{p.description}</td><td>{money(p.price)}</td></tr>" for p in matching(q)]
+    return html"<!doctype html><title>Shop</title><h1>Shop</h1><form method='get' action='/shop'><input name='q' value='{q}'><button>Search</button></form><table><tr><th>Name</th><th>Description</th><th>Price</th></tr>{rows}</table>"
+}
+
+route POST "/coupons" (ok: bool = check_admin, body: NewCoupon) -> 201 CouponOut {
+    if Coupon.find(code=body.code) != none { fail(409, "this code exists") }
+    let c = Coupon.add(code=body.code, percent=body.percent, single_use=body.single_use)
+    return CouponOut(code=c.code, percent=c.percent, single_use=c.single_use)
+}
+
+route POST "/orders" (me: Customer = auth, body: NewOrder) -> 201 OrderOut {
+    let products: {int: Product} = {}
+    let need: {int: int} = {}
+    for line in body.items {
+        if line.product_id not in products {
+            products[line.product_id] = Product.get(line.product_id) ?? fail(400, "unknown product")
+        }
+        need[line.product_id] = need.get(line.product_id, 0) + line.quantity
+    }
+
+    let coupon: Coupon? = none
+    let code = body.coupon
+    if code != none { coupon = Coupon.find(code=code) ?? fail(400, "unknown coupon") }
+
+    let pct = 0
+    if coupon != none {
+        let c = coupon!
+        if c.single_use and c.uses > 0 { fail(409, "this coupon was already used") }
+        pct = c.percent
+    }
+
+    for pid in need.keys() {
+        let p = products[pid]
+        if p.stock < need[pid] { fail(409, f"not enough {p.name} in stock") }
+    }
+
+    let subtotal = 0
+    for line in body.items {
+        subtotal += products[line.product_id].price * line.quantity
+    }
+    let discount = subtotal * pct // 100
+    let total = subtotal - discount
+
+    for pid in need.keys() {
+        let p = products[pid]
+        p.stock -= need[pid]
+    }
+    if coupon != none {
+        let c = coupon!
+        c.uses += 1
+    }
+
+    let o = Order.add(customer_id=me.id, subtotal=subtotal, discount=discount, total=total, coupon=body.coupon, note=body.note, status="placed", created_at=now())
+    for line in body.items {
+        let p = products[line.product_id]
+        OrderItem.add(order_id=o.id, product_id=p.id, name=p.name, quantity=line.quantity, price=p.price)
+    }
+    return order_out(o)
+}
+
+route GET "/orders" (me: Customer = auth) -> [OrderOut] {
+    let mine = Order.all(customer_id=me.id)
+    mine.reverse()
+    return [order_out(o) for o in mine]
+}
+
+route GET "/orders/{id}" (me: Customer = auth, id: int) -> OrderOut {
+    let o = Order.get(id)
+    if o == none or o.customer_id != me.id { fail(404, "no such order") }
+    return order_out(o)
+}
+
+route POST "/orders/{id}/cancel" (me: Customer = auth, id: int) -> OrderOut {
+    let o = Order.get(id)
+    if o == none or o.customer_id != me.id { fail(404, "no such order") }
+    if o.status == "cancelled" { fail(409, "this order is already cancelled") }
+    for item in OrderItem.all(order_id=o.id) {
+        let p = Product.get(item.product_id)
+        if p != none { p.stock += item.quantity }
+    }
+    o.status = "cancelled"
+    return order_out(o)
+}
+
+route GET "/admin/orders" (ok: bool = check_admin) -> Html {
+    let all_orders = [o for o in Order]
+    all_orders.reverse()
+    let rows = [order_row(o) for o in all_orders]
+    return html"<!doctype html><title>Orders</title><h1>Orders</h1><table><tr><th>ID</th><th>Customer</th><th>Products</th><th>Total</th><th>Coupon</th><th>Note</th><th>Status</th></tr>{rows}</table>"
+}
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1])
+}

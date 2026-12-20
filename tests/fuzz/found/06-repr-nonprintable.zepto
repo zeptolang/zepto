@@ -1,0 +1,5 @@
+# compiler-06: strings inside lists print with repr; Python escapes non-printable characters.
+# expect: output (Python)
+fn main() {
+    print(["\x85", "\u{2028}", "\u{3000}", "\u{ad}"])
+}

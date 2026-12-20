@@ -1,0 +1,5 @@
+# compiler-08: sum() of floats: Python 3.12 adds with compensation (Neumaier), Zepto does not.
+# expect: output (Python 3.12)
+fn main() {
+    print(sum([0.1, 0.2, 0.3]), sum([1e100, 1.0, -1e100]))
+}

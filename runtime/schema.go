@@ -1504,6 +1504,14 @@ func withDefault(c *schemaCol) string {
 
 // --- opening the data ---
 
+// firstLine is the place where a migrate failed: the rest of the trace is the runtime calling it.
+func firstLine(trace string) string {
+	if i := strings.IndexByte(trace, '\n'); i >= 0 {
+		return trace[:i+1]
+	}
+	return trace
+}
+
 // testKill lets the tests kill the program at a named point of a change of tables.
 func testKill(point string) {
 	if testHooks && os.Getenv("ZEPTO_TEST_KILL") == point {
@@ -1733,7 +1741,7 @@ func runMigrates(path string, plan *schemaPlan, pending []*schemaMigrate, engine
 				}
 				defer func() {
 					if r := recover(); r != nil {
-						refuse(fmt.Sprintf("%s: the migrate %s (%s) failed for row %d of `%s`: %s\n%s", path, quoteJSON(m.name), m.at, id, m.table, errorText(r), zeptoTrace()))
+						refuse(fmt.Sprintf("%s: the migrate %s (%s) failed for row %d of `%s`: %s\n%s", path, quoteJSON(m.name), m.at, id, m.table, errorText(r), firstLine(zeptoTrace())))
 					}
 				}()
 				var old *jsonNode

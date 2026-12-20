@@ -135,7 +135,7 @@ FILE: the migrate "seconds" (p.zepto:9) reads the stored rows of `Task` as `OldT
     remove `more` from `OldTask`: a migrate reads what is stored now
 """)
 refused(v2 + m2.replace("round(old.minutes * 60)", 'if row.id == 3 { fail("no seconds for c") } else { 1 }') + ROWS, d,
-        "FILE: the migrate \"seconds\" (p.zepto:9) is new for this data and runs now, for the 2 stored rows of `Task`\nFILE: the migrate \"seconds\" (p.zepto:9) failed for row 3 of `Task`: no seconds for c\n")
+        "FILE: the migrate \"seconds\" (p.zepto:9) is new for this data and runs now, for the 2 stored rows of `Task`\nFILE: the migrate \"seconds\" (p.zepto:9) failed for row 3 of `Task`: no seconds for c\n    at p.zepto:10\n")   # the line where it failed is new
 serves(v2 + m2 + ROWS, d, {"/tasks": [{"id": 1, "title": "a", "seconds": 90}, {"id": 3, "title": "c", "seconds": 120}]})
 if len(header(d)[2]["migrated"]) != 1: stop("the migrate was not recorded", header(d))
 # it has run: it stays, it does nothing, and it cannot answer a new question

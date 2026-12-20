@@ -319,7 +319,8 @@ static __attribute__((noinline)) u64 *add(Map *m, u64 k, u64 h, u64 slot) {
         m->used |= (i64)(small_tag(h) << 8 * i);
     } else if (m->isize == 0 || ((m->used > i ? m->used : i) + 1) * 2 > m->isize) {
         reindex(m);
-        put_slot(m, h, i);
+        if (m->isize) put_slot(m, h, i);
+        else m->used |= (i64)(small_tag(h) << 8 * i);
     } else if (m->used > m->count) { // there are slots of removed entries: take the first
         put_slot(m, h, i);
     } else {
@@ -427,7 +428,7 @@ u64 map_popOr(Map *m, u64 k, u64 d) {
 
 void map_clear(Map *m) {
     m->count = m->n = m->cap = m->isize = m->used = 0;
-    m->es = 0, m->idx = 0, m->dead = 0;
+    m->es = 0, m->idx = 0, m->dead = 0, m->last = NONE;
 }
 
 // --- going over all entries ---
@@ -443,12 +444,19 @@ u64 map_key(Map *m, i64 i) { return *entry(m, i); }
 u64 map_val(Map *m, i64 i) { return entry(m, i)[m->pair]; }
 
 List *map_keys(Map *m) {
+    if (m->kd->kind == K_BOOL) {
+        List *l = list_new(m->count, 1, m->kkind);
+        u8 *d = l->data;
+        EACH(m, i) *d++ = (u8)*entry(m, i);
+        return l;
+    }
     List *l = list_new(m->count, 8, m->kkind);
     u64 *d = l->data;
     EACH(m, i) *d++ = *entry(m, i);
     return l;
 }
 
+// When merged with big/native (26b1b09), map_values(Map *m, i64 esz) will take esz and handle esz == 1 like map_keys.
 List *map_values(Map *m) {
     List *l = list_new(m->count, 8, m->vkind);
     u64 *d = l->data;

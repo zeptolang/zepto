@@ -136,6 +136,16 @@ static i64 col(TableDecl *t, Str *name) {
 
 static void dflt(Desc *d, i64 i, u64 (*f)(void)) { d->args[1 + 2 * d->n + i] = (Desc *)f; }
 
+static void all_n(u64 n) { // for r in Key { r.n = n }
+    List *l = table_list(Key);
+    for (i64 i = 0; i < l->len; i++) {
+        Row r = (Row)list_get(l, i);
+        table_before(Key, r), r[2] = n, table_after(Key, r);
+    }
+}
+static void all_one(Row row, u64 old) { (void)row, (void)old, all_n(1); }
+static void all_two(Row row, u64 old) { (void)row, (void)old, all_n(2); }
+
 static void declare(void) {
     static TypeDecl types[3];
     types[0] = (TypeDecl){S("Side"), S("enum{Left, Right}")};
@@ -169,7 +179,12 @@ static void declare(void) {
         List *h = str_split(hashes);
         ms[0].name = S("first \"one\""), ms[0].at = S("main.zepto:1"), ms[1].name = S("second"), ms[1].at = S("main.zepto:2");
         p->nmigrates = 2, p->migrates = rt_alloc(16, SCAN);
-        for (i64 i = 0; i < 2; i++) ms[i].hash = (Str *)list_get(h, i), p->migrates[i] = &ms[i];
+        for (i64 i = 0; i < 2; i++) {
+            ms[i].hash = (Str *)list_get(h, i), p->migrates[i] = &ms[i];
+            ms[i].nsets = ms[i].nnames = ms[i].nchanges = 1;
+            ms[i].sets = rt_alloc(8, SCAN), ms[i].names = rt_alloc(8, SCAN), ms[i].changes = ms[i].sets;
+            ms[i].sets[0] = S("Key.n"), ms[i].names[0] = S("Key"), ms[i].run = i == 0 ? all_one : all_two;
+        }
     }
     tables_init(p);
 }

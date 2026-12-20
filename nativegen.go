@@ -549,7 +549,8 @@ func (g *ngen) try(s *TryStmt) {
 func (g *ngen) loop(e Expr, pat *LetPat, body func()) {
 	c, _ := e.(*Call)
 	if c == nil || !c.rng {
-		unsupported("a loop over %s", e.Type())
+		g.loopData(e, pat, body)
+		return
 	}
 	a := g.operands(c.argv...)
 	var lo, hi, step native.Reg
@@ -618,7 +619,8 @@ func (g *ngen) loop(e Expr, pat *LetPat, body func()) {
 // assignPat stores a value in the names of a pattern, declaring them if asked.
 func (g *ngen) assignPat(p *LetPat, v nval, declare bool) {
 	if p.Subs != nil {
-		unsupported("unpacking into several names")
+		g.unpack(p, v, declare)
+		return
 	}
 	if p.Name == "_" {
 		return
@@ -646,11 +648,13 @@ func (g *ngen) storeGlobal(off int64, v native.Reg) {
 
 func (g *ngen) assign(s *AssignStmt) {
 	if len(s.Targets) != 1 {
-		unsupported("assignment to several targets")
+		g.assignMany(s)
+		return
 	}
 	id, ok := s.Targets[0].(*Ident)
 	if !ok {
-		unsupported("assignment to %T", s.Targets[0])
+		g.assignPlace(s)
+		return
 	}
 	if s.Op != "=" {
 		raw := s.bin.L
@@ -800,20 +804,26 @@ func (g *ngen) expr(e Expr) nval {
 			return nval{g.fconst(math.Inf(1)), t}
 		case e.code != "":
 			unsupported("`%s`", e.Name)
-		case e.Unwrap:
-			unsupported("optional values")
 		}
+		vt := t
+		if e.Unwrap {
+			vt = prune(e.Sym.t)
+		}
+		var v nval
 		if off, ok := g.globals[e.Sym]; ok {
 			i := native.NewIns(native.OpLoadG)
-			i.Dst, i.Sym, i.Imm = g.reg(t), "bss", off
+			i.Dst, i.Sym, i.Imm = g.reg(vt), "bss", off
 			g.emit(i)
-			return nval{i.Dst, t}
-		}
-		r, ok := g.vars[e.Sym]
-		if !ok {
+			v = nval{i.Dst, vt}
+		} else if r, ok := g.vars[e.Sym]; ok {
+			v = nval{r, vt}
+		} else {
 			unsupported("the name `%s` here", e.Name)
 		}
-		return nval{r, t}
+		if e.Unwrap {
+			return g.unwrap(v)
+		}
+		return v
 	case *Unary:
 		x := g.expr(e.X)
 		xt := prune(e.X.Type())
@@ -878,10 +888,9 @@ func (g *ngen) expr(e Expr) nval {
 		case "big":
 			return nval{g.rt("bigOf", t, x.r), t}
 		}
-		unsupported("the conversion to %s", t)
+		return g.convData(e, x)
 	}
-	unsupported("%s", nativeWhat(e))
-	panic("unreachable")
+	return g.exprData(e)
 }
 
 func nativeWhat(e Expr) string {
@@ -1004,10 +1013,30 @@ func (g *ngen) compare(e *Compare) nval {
 
 func (g *ngen) compare1(e *Compare, i int, op string, l, r nval) native.Reg {
 	if op == "in" || op == "not in" {
-		unsupported("`in` on %s", e.Xs[i+1].Type())
+		return g.inData(e, i, op, l, r)
 	}
-	if isNone(e.Xs[i]) || isNone(e.Xs[i+1]) {
-		unsupported("optional values")
+	if isNone(e.Xs[i]) || isNone(e.Xs[i+1]) { // x == none asks whether there is a value
+		x, xv := e.Xs[i], l
+		if isNone(x) {
+			x, xv = e.Xs[i+1], r
+		}
+		yes := int64(0)
+		if op == "==" {
+			yes = 1
+		}
+		if isNone(x) {
+			return g.konst(yes)
+		}
+		if prune(x.Type()).K != kOpt {
+			return g.konst(1 - yes)
+		}
+		ins := native.NewIns(native.OpSet)
+		ins.Dst, ins.A, ins.Cond = g.f.NewReg(native.I), xv.r, native.NE
+		if op == "==" {
+			ins.Cond = native.EQ
+		}
+		g.emit(ins)
+		return ins.Dst
 	}
 	t := prune(e.ts[i])
 	c := condOf[op]
@@ -1028,8 +1057,17 @@ func (g *ngen) compare1(e *Compare, i int, op string, l, r nval) native.Reg {
 	case kBig:
 		return g.set(c, false, g.rt("cmpBig", tyInt, l.r, r.r), g.konst(0))
 	}
-	unsupported("comparing %s", t)
-	panic("unreachable")
+	if op == "==" || op == "!=" {
+		if direct(t) && t.K != kTuple { // the same object, or the same enum value
+			return g.set(c, false, l.r, r.r)
+		}
+		eq := g.rt("rt_eq", tyBool, g.desc(t), g.word(l), g.word(r))
+		if op == "!=" {
+			return g.opi(native.OpXor, eq, 1)
+		}
+		return eq
+	}
+	return g.set(c, false, g.rt("rt_cmp", tyInt, g.desc(t), g.word(l), g.word(r)), g.konst(0))
 }
 
 // --- calls ---
@@ -1060,12 +1098,16 @@ func (g *ngen) callExpr(e *Call) nval {
 			case "str":
 				a := g.expr(e.argv[0])
 				return nval{g.toStr(a), t}
+			case "list", "set":
+				if len(e.argv) == 0 {
+					return g.emptyOf(t)
+				}
 			}
 			return g.template(e, id.Name)
 		}
 	}
 	if f, ok := e.Fn.(*Field); ok {
-		unsupported("the method `%s`", f.Name)
+		return g.template(e, f.Name)
 	}
 	unsupported("this call")
 	panic("unreachable")
@@ -1085,8 +1127,10 @@ func (g *ngen) toStr(v nval) native.Reg {
 	case kBig:
 		return g.rt("showBig", tyStr, v.r)
 	}
-	unsupported("printing %s", v.t)
-	panic("unreachable")
+	if t := prune(v.t); t.K == kOpt && t.elem().K == kStr {
+		return g.rt("rt_show_optstr", tyStr, v.r)
+	}
+	return g.rt("rt_show", tyStr, g.desc(v.t), g.word(v))
 }
 
 func (g *ngen) print(e *Call, name string) nval {
@@ -1243,10 +1287,21 @@ func (p *tparser) term() *tnode {
 			n.kind = "float"
 		}
 		p.i = j
+	case c == '-' && p.i+1 < len(p.s) && p.s[p.i+1] >= '0' && p.s[p.i+1] <= '9':
+		j := p.i + 1
+		for j < len(p.s) && p.s[j] >= '0' && p.s[j] <= '9' {
+			j++
+		}
+		n, p.i = &tnode{kind: "int", name: p.s[p.i:j]}, j
 	case isIdent(c):
 		j := p.i
-		for j < len(p.s) && (isIdent(p.s[j]) || p.s[j] == '.') {
-			j++
+		for depth := 0; j < len(p.s) && (isIdent(p.s[j]) || p.s[j] == '.' && j+1 < len(p.s) && isIdent(p.s[j+1]) || p.s[j] == '[' || depth > 0); j++ {
+			switch p.s[j] { // eqv[int], cmpTup2[int, string]: the type arguments belong to the name
+			case '[':
+				depth++
+			case ']':
+				depth--
+			}
 		}
 		n, p.i = &tnode{kind: "name", name: p.s[p.i:j]}, j
 		if p.i < len(p.s) && p.s[p.i] == '(' {
@@ -1325,7 +1380,12 @@ func (g *ngen) tnode(n *tnode, a []nval, name string, want *Type) nval {
 		}
 		op := map[string]native.Op{"+": native.OpFAdd, "-": native.OpFSub, "*": native.OpFMul, "/": native.OpFDiv}[n.name]
 		return nval{g.op(op, native.F, l.r, r.r), tyFloat}
+	case "method", "sel":
+		return g.tmethod(n, a, name)
 	case "call":
+		if v, ok := g.tcall(n, a, name); ok {
+			return v
+		}
 		var args []nval
 		for _, x := range n.args {
 			args = append(args, g.tnode(x, a, name, nil))

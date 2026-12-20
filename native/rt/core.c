@@ -158,8 +158,12 @@ void rt_call_on(void *stack_top, void (*f)(void));
 
 void rt_try_leave(TryFrame *f) { rt_try_top = f->prev; }
 
+static bool gc_stats;
+void rt_gc_stats(void);
+
 _Noreturn void exit_(i64 code) {
     flushOut();
+    if (gc_stats) rt_gc_stats();
     sys_exit(code);
 }
 
@@ -173,6 +177,7 @@ _Noreturn void fail(Str *msg) {
     write_all(2, (const u8 *)"runtime error: ", 15);
     write_all(2, msg->p, msg->len);
     write_all(2, (const u8 *)"\n", 1);
+    if (gc_stats) rt_gc_stats();
     sys_exit(1);
 }
 
@@ -231,7 +236,11 @@ _Noreturn void failf(const char *fmt, ...) {
 }
 
 _Noreturn void overflow(void) { failc("integer overflow (use big for larger values)"); }
-_Noreturn void badIndex(i64 i, i64 n) { failf("index out of range [%d] with length %d", i, n); }
+// The text of Go's own index failure: a negative index is reported without the length.
+_Noreturn void badIndex(i64 i, i64 n) {
+    if (i < 0) failf("index out of range [%d]", i);
+    failf("index out of range [%d] with length %d", i, n);
+}
 _Noreturn void rt_none(void) { failc("the value is none"); }
 _Noreturn void rt_unreachable(void) { failc("unreachable"); }
 
@@ -425,6 +434,8 @@ _Noreturn void rt_start(i64 argc, char **argv, char **envp, ProgInfo *info) {
     prog = *info;
     rt_os = info->os;
     rt_argc = argc, rt_argv = argv, rt_envp = envp;
+    for (char **e = envp; e && *e; e++)
+        if (memcmp(*e, "ZEPTO_GC_STATS=1", 17) == 0) gc_stats = true;
     // Deep recursion is common in Zepto programs, so they run on a stack of their own; untouched pages cost nothing.
     u8 *stack = sys_mmap(STACK_SIZE);
     if (!stack) {

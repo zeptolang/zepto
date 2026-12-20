@@ -526,10 +526,19 @@ func (c *a64) ins(i *Ins, next *Block, saveAt int64) {
 		d := c.rd(i.Dst, 31)
 		c.emit(0x9E620000 | uint32(a)<<5 | uint32(d))
 		c.wd(i.Dst, d)
-	case OpFToI:
+	case OpFToI, OpFBits:
 		a := c.ru(i.A, 29)
 		d := c.rd(i.Dst, 8)
-		c.emit(0x9E780000 | uint32(a)<<5 | uint32(d))
+		if i.Op == OpFToI {
+			c.emit(0x9E780000 | uint32(a)<<5 | uint32(d)) // fcvtzs
+		} else {
+			c.emit(0x9E660000 | uint32(a)<<5 | uint32(d)) // fmov x, d
+		}
+		c.wd(i.Dst, d)
+	case OpBitsF:
+		a := c.ru(i.A, 16)
+		d := c.rd(i.Dst, 31)
+		c.emit(0x9E670000 | uint32(a)<<5 | uint32(d)) // fmov d, x
 		c.wd(i.Dst, d)
 	case OpLoad, OpStore:
 		base := c.ru(i.A, 16)

@@ -1,24 +1,303 @@
-// Memory. For now a bump allocator that never frees; the collector replaces it in the next stage.
+// Memory: a mark-and-sweep collector for ordinary programs.
+//
+// Blocks of up to 4 KB come from 16 KB pages that hold one size each; larger blocks take whole pages.
+// Nothing is moved. The collector is conservative: every word of the stack, of the saved registers,
+// of the global variables and of every SCAN block that looks like an address inside a block keeps
+// that block alive, so compiled code needs no bookkeeping at all. ATOMIC blocks (text, numbers) are
+// not read. A collection runs when as much has been allocated as was alive after the last one (at
+// least 16 MB), so its cost is proportional to the allocation it follows.
+//
+// ZEPTO_GC_STATS=1 prints the totals to stderr when the program ends (tests/native/leak.sh).
 #include "rt.h"
 #include "sys.h"
 
-static u8 *cur, *lim;
+#define PAGE 16384ull
+#define ARENA_PAGES 256
+#define HEAD_PAGES 3 // the arena's own table lives in its first pages
+#define MAX_ARENAS 8192
+#define NCLS 14
+#define MAX_SMALL 4096
+#define MIN_HEAP (16ull << 20)
 
-void rt_gc_init(u8 *globals, u8 *globals_end, u8 *rtdata, u8 *rtdata_end, void *stack_top) {
-    (void)globals, (void)globals_end, (void)rtdata, (void)rtdata_end, (void)stack_top;
+enum { P_FREE, P_SMALL, P_LARGE, P_CONT, P_HEAD };
+
+typedef struct Arena {
+    u8 *base;
+    u64 npages;
+    u8 state[ARENA_PAGES];
+    u8 cls[ARENA_PAGES];
+    u8 atomic[ARENA_PAGES];
+    u16 back[ARENA_PAGES];  // P_CONT: pages back to the first page of the block
+    u64 lsize[ARENA_PAGES]; // P_LARGE: bytes
+    u64 mark[ARENA_PAGES][16];
+} Arena;
+
+static const u16 class_size[NCLS] = {16, 32, 48, 64, 96, 128, 192, 256, 384, 512, 768, 1024, 2048, 4096};
+static u8 class_of[MAX_SMALL / 16 + 1];
+static Arena *arenas[MAX_ARENAS]; // sorted by address
+static i64 narenas;
+static u64 heap_lo, heap_hi;
+static void *freelist[NCLS][2];
+static u64 since_gc, threshold = MIN_HEAP, live_bytes;
+static u64 st_collections, st_allocated, st_mapped, st_max_live;
+static u8 *roots[3][2];
+static u8 *stack_top;
+static i64 hint; // where the search for a free page starts
+
+typedef struct Item {
+    u8 *p;
+    u64 size;
+} Item;
+static Item *stack;
+static u64 stack_n, stack_cap;
+
+void rt_gc_init(u8 *globals, u8 *globals_end, u8 *rtdata, u8 *rtdata_end, void *top) {
+    roots[0][0] = globals, roots[0][1] = globals_end;
+    roots[1][0] = rtdata, roots[1][1] = rtdata_end;
+    stack_top = top;
+    int c = 0;
+    for (int i = 0; i <= MAX_SMALL / 16; i++) {
+        if ((u64)i * 16 > class_size[c]) c++;
+        class_of[i] = c;
+    }
+}
+
+static _Noreturn void oom(void) { failc("out of memory"); }
+
+static Arena *new_arena(u64 npages) {
+    if (narenas == MAX_ARENAS) oom();
+    Arena *a = sys_mmap(npages * PAGE);
+    if (!a) oom();
+    st_mapped += npages * PAGE;
+    a->base = (u8 *)a;
+    a->npages = npages;
+    for (int i = 0; i < HEAD_PAGES; i++) a->state[i] = P_HEAD;
+    i64 i = narenas++;
+    for (; i > 0 && arenas[i - 1]->base > a->base; i--) arenas[i] = arenas[i - 1];
+    arenas[i] = a;
+    if (!heap_lo || (u64)a->base < heap_lo) heap_lo = (u64)a->base;
+    if ((u64)a->base + npages * PAGE > heap_hi) heap_hi = (u64)a->base + npages * PAGE;
+    return a;
+}
+
+// take finds n free pages in a row and returns the first.
+static u8 *take(u64 n, int state, int cls, int kind, Arena **out, u64 *page) {
+    for (i64 k = 0; k <= narenas; k++) {
+        Arena *a;
+        if (k == narenas) {
+            a = new_arena(ARENA_PAGES);
+        } else {
+            a = arenas[(hint + k) % narenas];
+            if (a->npages != ARENA_PAGES) continue;
+        }
+        u64 run = 0;
+        for (u64 p = HEAD_PAGES; p < ARENA_PAGES; p++) {
+            run = a->state[p] == P_FREE ? run + 1 : 0;
+            if (run == n) {
+                u64 first = p + 1 - n;
+                for (u64 q = first; q <= p; q++) {
+                    a->state[q] = q == first ? state : P_CONT;
+                    a->back[q] = q - first;
+                    a->cls[q] = cls, a->atomic[q] = kind;
+                }
+                if (k < narenas) hint = (hint + k) % narenas;
+                *out = a, *page = first;
+                return a->base + first * PAGE;
+            }
+        }
+    }
+    oom();
+}
+
+void rt_gc(void);
+
+static void *large(u64 size, int kind) {
+    if (since_gc + size >= threshold) rt_gc();
+    since_gc += size, st_allocated += size;
+    u64 n = (size + PAGE - 1) / PAGE;
+    Arena *a;
+    u64 page;
+    if (n <= ARENA_PAGES / 2) {
+        u8 *p = take(n, P_LARGE, 0, kind, &a, &page);
+        a->lsize[page] = size;
+        return p;
+    }
+    a = new_arena(n + HEAD_PAGES + (n + HEAD_PAGES == ARENA_PAGES)); // a mapping of its own, given back when the block dies
+    a->state[HEAD_PAGES] = P_LARGE, a->atomic[HEAD_PAGES] = kind, a->lsize[HEAD_PAGES] = size;
+    return a->base + HEAD_PAGES * PAGE;
+}
+
+static void *refill(int c, int kind) {
+    if (since_gc >= threshold) {
+        rt_gc();
+        if (freelist[c][kind]) return freelist[c][kind];
+    }
+    Arena *a;
+    u64 page;
+    u8 *p = take(1, P_SMALL, c, kind, &a, &page);
+    u64 size = class_size[c];
+    void *next = 0;
+    for (i64 off = (PAGE / size - 1) * size; off >= 0; off -= size) { // a free block holds the inverted address of the next
+        *(u64 *)(p + off) = ~(u64)next;
+        next = p + off;
+    }
+    return freelist[c][kind] = next;
 }
 
 void *rt_alloc(u64 size, int kind) {
-    (void)kind;
-    size = (size + 15) & ~(u64)15;
-    if (size == 0) size = 16;
-    if ((u64)(lim - cur) < size) {
-        u64 chunk = size > (1 << 22) ? size : (1 << 22);
-        cur = sys_mmap(chunk);
-        if (!cur) failc("out of memory");
-        lim = cur + chunk;
-    }
-    void *p = cur;
-    cur += size;
+    if (size > MAX_SMALL) return large(size, kind);
+    int c = class_of[(size + 15) >> 4];
+    kind = kind != 0;
+    u64 *p = freelist[c][kind];
+    if (!p) p = refill(c, kind);
+    freelist[c][kind] = (void *)~*p;
+    *p = 0;
+    since_gc += class_size[c], st_allocated += class_size[c];
     return p;
+}
+
+// --- collection ---
+
+static void push(u8 *p, u64 size) {
+    if (stack_n == stack_cap) {
+        u64 cap = stack_cap ? stack_cap * 2 : 1 << 16;
+        Item *s = sys_mmap(cap * sizeof(Item));
+        if (!s) oom();
+        memcpy(s, stack, stack_n * sizeof(Item));
+        if (stack) sys_munmap(stack, stack_cap * sizeof(Item));
+        stack = s, stack_cap = cap;
+    }
+    stack[stack_n].p = p, stack[stack_n].size = size;
+    stack_n++;
+}
+
+static void mark(u64 w) {
+    if (w - heap_lo >= heap_hi - heap_lo) return;
+    i64 lo = 0, hi = narenas - 1;
+    while (lo < hi) { // the last arena that starts at or before w
+        i64 mid = (lo + hi + 1) / 2;
+        if ((u64)arenas[mid]->base <= w) lo = mid;
+        else hi = mid - 1;
+    }
+    Arena *a = arenas[lo];
+    u64 off = w - (u64)a->base;
+    if (off >= a->npages * PAGE) return;
+    u64 pg = off / PAGE, i = 0, size;
+    u8 *obj;
+    if (a->npages != ARENA_PAGES) { // one large block after the table
+        if (pg < HEAD_PAGES) return;
+        pg = HEAD_PAGES;
+        size = a->lsize[pg];
+        obj = a->base + pg * PAGE;
+    } else {
+        switch (a->state[pg]) {
+        case P_SMALL:
+            size = class_size[a->cls[pg]];
+            i = (off % PAGE) / size;
+            if ((i + 1) * size > PAGE) return;
+            obj = a->base + pg * PAGE + i * size;
+            break;
+        case P_CONT:
+            pg -= a->back[pg];
+            // fall through
+        case P_LARGE:
+            size = a->lsize[pg];
+            obj = a->base + pg * PAGE;
+            break;
+        default:
+            return;
+        }
+    }
+    u64 bit = 1ull << (i & 63);
+    if (a->mark[pg][i >> 6] & bit) return;
+    a->mark[pg][i >> 6] |= bit;
+    if (!a->atomic[pg]) push(obj, size);
+}
+
+static void scan(u8 *from, u8 *to) {
+    for (u64 *p = (u64 *)((u64)from & ~7ull); (u8 *)p + 8 <= to; p++) mark(*p);
+}
+
+static void sweep(void) {
+    for (int c = 0; c < NCLS; c++) freelist[c][0] = freelist[c][1] = 0;
+    live_bytes = 0;
+    for (i64 k = 0; k < narenas; k++) {
+        Arena *a = arenas[k];
+        if (a->npages != ARENA_PAGES) { // one large block
+            if (a->mark[HEAD_PAGES][0]) {
+                a->mark[HEAD_PAGES][0] = 0;
+                live_bytes += a->lsize[HEAD_PAGES];
+                continue;
+            }
+            st_mapped -= a->npages * PAGE;
+            sys_munmap(a, a->npages * PAGE);
+            for (i64 j = k; j + 1 < narenas; j++) arenas[j] = arenas[j + 1];
+            narenas--, k--;
+            continue;
+        }
+        for (u64 pg = HEAD_PAGES; pg < ARENA_PAGES; pg++) {
+            u8 *page = a->base + pg * PAGE;
+            if (a->state[pg] == P_LARGE) {
+                u64 n = (a->lsize[pg] + PAGE - 1) / PAGE;
+                if (a->mark[pg][0]) {
+                    a->mark[pg][0] = 0;
+                    live_bytes += a->lsize[pg];
+                } else {
+                    memset(page, 0, n * PAGE);
+                    for (u64 q = pg; q < pg + n; q++) a->state[q] = P_FREE;
+                }
+                pg += n - 1;
+                continue;
+            }
+            if (a->state[pg] != P_SMALL) continue;
+            int c = a->cls[pg], kind = a->atomic[pg];
+            u64 size = class_size[c], n = PAGE / size, alive = 0;
+            for (u64 w = 0; w < 16; w++) alive += __builtin_popcountll(a->mark[pg][w]);
+            if (alive == 0) {
+                memset(page, 0, PAGE);
+                a->state[pg] = P_FREE;
+                continue;
+            }
+            live_bytes += alive * size;
+            for (u64 i = 0; i < n; i++) {
+                u64 *obj = (u64 *)(page + i * size);
+                if (a->mark[pg][i >> 6] >> (i & 63) & 1) continue;
+                if (size > 8) memset(obj + 1, 0, size - 8);
+                *obj = ~(u64)freelist[c][kind];
+                freelist[c][kind] = obj;
+            }
+            memset(a->mark[pg], 0, sizeof a->mark[pg]);
+        }
+    }
+    hint = 0;
+}
+
+// rt_gc_from is called by rt_gc with the callee-saved registers stored at sp.
+void rt_gc_from(u8 *sp) {
+    st_collections++;
+    scan(sp, stack_top);
+    for (int i = 0; i < 2; i++) scan(roots[i][0], roots[i][1]);
+    while (stack_n > 0) {
+        Item it = stack[--stack_n];
+        scan(it.p, it.p + it.size);
+    }
+    sweep();
+    if (live_bytes > st_max_live) st_max_live = live_bytes;
+    threshold = live_bytes > MIN_HEAP ? live_bytes : MIN_HEAP;
+    since_gc = 0;
+}
+
+__asm__(".text\n.globl rt_gc\n.hidden rt_gc\n.type rt_gc,%function\n"
+        "rt_gc:\n"
+        "  stp x29, x30, [sp, #-96]!\n  mov x29, sp\n"
+        "  stp x19, x20, [sp, #16]\n  stp x21, x22, [sp, #32]\n  stp x23, x24, [sp, #48]\n"
+        "  stp x25, x26, [sp, #64]\n  stp x27, x28, [sp, #80]\n"
+        "  mov x0, sp\n  bl rt_gc_from\n"
+        "  ldp x29, x30, [sp], #96\n  ret\n");
+
+void rt_gc_stats(void) {
+    rt_gc();
+    Str *s = rt_sprintf("gc: %d collections, %d bytes allocated, %d bytes alive at most after a collection, %d bytes alive at the end, %d bytes mapped\n",
+                        (i64)st_collections, (i64)st_allocated, (i64)st_max_live, (i64)live_bytes, (i64)st_mapped);
+    sys_write(2, s->p, s->len);
 }

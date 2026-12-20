@@ -69,6 +69,8 @@ const (
 	OpFNMAdd // Dst = -C - A*B
 	OpIToF   // Dst (float) = A (int)
 	OpFToI   // Dst (int) = A (float) truncated; the caller has checked the range
+	OpFBits  // Dst (int) = the bits of A (float)
+	OpBitsF  // Dst (float) = the float with the bits A
 	// Memory. The address is A + Imm, or A + B*Size when B is a register. Size is 8 or 1 (a byte, zero-extended).
 	OpLoad   // Dst = memory
 	OpStore  // memory = C
@@ -200,7 +202,7 @@ var opNames = map[Op]string{OpNop: "nop", OpConst: "const", OpFConst: "fconst", 
 	OpAnd: "and", OpOr: "or", OpXor: "xor", OpShl: "shl", OpShr: "shr", OpSar: "sar", OpSDiv: "sdiv", OpAddV: "addv", OpSubV: "subv", OpMulV: "mulv",
 	OpNeg: "neg", OpNot: "not", OpNegV: "negv", OpSet: "set", OpFSet: "fset", OpFAdd: "fadd", OpFSub: "fsub", OpFMul: "fmul", OpFDiv: "fdiv",
 	OpFMin: "fmin", OpFMax: "fmax", OpFNeg: "fneg", OpFAbs: "fabs", OpFSqrt: "fsqrt", OpFFloor: "ffloor", OpFCeil: "fceil", OpFMAdd: "fmadd",
-	OpFMSub: "fmsub", OpFNMSub: "fnmsub", OpFNMAdd: "fnmadd", OpIToF: "itof", OpFToI: "ftoi", OpLoad: "load", OpStore: "store", OpLoadG: "loadg",
+	OpFMSub: "fmsub", OpFNMSub: "fnmsub", OpFNMAdd: "fnmadd", OpIToF: "itof", OpFToI: "ftoi", OpFBits: "fbits", OpBitsF: "bitsf", OpLoad: "load", OpStore: "store", OpLoadG: "loadg",
 	OpStoreG: "storeg", OpBound: "bound", OpCall: "call", OpCallR: "callr", OpFrame: "frame", OpJmp: "jmp", OpBr: "br", OpFBr: "fbr", OpRet: "ret", OpDead: "dead"}
 
 // String writes the function as text, for debugging (ZEPTO_NATIVE_IR=1).

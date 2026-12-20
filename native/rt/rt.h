@@ -19,6 +19,7 @@ typedef uint64_t u64;
 typedef int32_t i32;
 typedef uint32_t u32;
 typedef uint8_t u8;
+typedef uint16_t u16;
 typedef double f64;
 typedef __int128 i128;
 typedef unsigned __int128 u128;
@@ -33,7 +34,8 @@ typedef struct Str {
 typedef struct List {
     i64 len, cap;
     void *data;
-    i64 esz; // bytes per element: 8, or 1 for bool
+    i64 esz;  // bytes per element: 8, or 1 for bool
+    i64 kind; // of the data: SCAN or ATOMIC
 } List;
 
 // A big integer: sign and magnitude, least significant limb first, no leading zero limbs; zero has n == 0.

@@ -1,0 +1,45 @@
+// Type descriptions. The compiler writes one for every type whose values the runtime has to compare,
+// order or print without knowing the type at compile time: {kind, n, args...}.
+#ifndef ZEPTO_DESC_H
+#define ZEPTO_DESC_H
+#include "rt.h"
+
+enum { K_INT = 1, K_FLOAT, K_BOOL, K_STR, K_BIG, K_LIST, K_SET, K_MAP, K_TUPLE, K_OPT, K_STRUCT, K_ENUM, K_FN };
+
+typedef struct Desc {
+    i64 kind;
+    i64 n;
+    struct Desc *args[];
+} Desc;
+
+i64 rt_eq(Desc *d, u64 a, u64 b);  // a == b
+i64 rt_cmp(Desc *d, u64 a, u64 b); // -1, 0, 1
+Str *rt_show(Desc *d, u64 v);      // as inside a list: strings in quotes
+Str *rt_show_optstr(Str *s);       // str(x) of a str?: the text itself, or none
+
+// A text under construction.
+typedef struct Buf {
+    u8 *p;
+    i64 n, cap;
+} Buf;
+void buf_add(Buf *b, const u8 *p, i64 n);
+void buf_str(Buf *b, Str *s);
+void buf_c(Buf *b, const char *s);
+Str *buf_done(Buf *b);
+
+static inline u64 list_get(List *l, i64 i) { return l->esz == 8 ? ((u64 *)l->data)[i] : ((u8 *)l->data)[i]; }
+static inline void list_set(List *l, i64 i, u64 w) {
+    if (l->esz == 8) ((u64 *)l->data)[i] = w;
+    else ((u8 *)l->data)[i] = (u8)w;
+}
+static inline f64 bits_float(u64 w) {
+    f64 f;
+    __builtin_memcpy(&f, &w, 8);
+    return f;
+}
+static inline u64 float_bits(f64 f) {
+    u64 w;
+    __builtin_memcpy(&w, &f, 8);
+    return w;
+}
+#endif

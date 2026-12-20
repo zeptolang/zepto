@@ -30,7 +30,8 @@ class Server:
         self.port = free_port()
         self.cwd = work
         os.makedirs(work)
-        self.p = subprocess.Popen([exe, str(self.port), "data"], cwd=work, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.out, self.err = open(work + "/.out", "wb+"), open(work + "/.err", "wb+")  # not pipes: a full pipe would stop the server
+        self.p = subprocess.Popen([exe, str(self.port), "data"], cwd=work, stdout=self.out, stderr=self.err)
         for _ in range(200):
             try:
                 socket.create_connection(("127.0.0.1", self.port), timeout=1).close()
@@ -41,8 +42,13 @@ class Server:
 
     def stop(self):
         self.p.send_signal(signal.SIGTERM)
-        out, err = self.p.communicate(timeout=30)
-        return out, err, self.p.returncode
+        try:
+            self.p.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            self.p.kill()
+            self.p.wait()
+        self.out.seek(0), self.err.seek(0)
+        return self.out.read(), self.err.read(), self.p.returncode
 
 def exchange(port, parts, slow=0.0, cut=False):
     """Sends the parts (bytes), closes the writing side and reads the answer to the end."""
@@ -255,7 +261,10 @@ def one(zepto, ref, svc, t, n, seed):
             except OSError as e:
                 for name, s in zip(["reference", "native"], servers):
                     if s.p.poll() is not None:
-                        print("DIFFERENT %s: the %s server ended (status %s) at request %d: %r\n  stderr: %r" % (svc, name, s.p.returncode, i, parts[0][:300], s.p.stderr.read()[-2000:]))
+                        s.err.seek(0)
+                        print("DIFFERENT %s: the %s server ended (status %s) at request %d: %r\n  stderr: %r" % (svc, name, s.p.returncode, i, parts[0][:300], s.err.read()[-2000:]))
+                for s in servers:
+                    s.p.kill()
                 return diffs + 1
             if got[0] != got[1]:
                 diffs += 1

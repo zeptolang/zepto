@@ -769,7 +769,13 @@ static int chunked(const u8 *p, i64 n, i64 from, Body *body, i64 limit, i64 *end
         }
         if (size > ((u64)1 << 62)) return body->err = true, 1;
         i = j + 1;
-        if (size == 0) { // the trailer, up to an empty line
+        if (size == 0) { // the trailer: \r\n, or header lines up to an empty one (net/http peeks at 2 bytes first)
+            if (n - i < 2) return 0;
+            if (p[i] == '\r' && p[i + 1] == '\n') {
+                body->done = true;
+                *end = i + 2;
+                return 1;
+            }
             for (;;) {
                 i64 m = i;
                 while (m < n && p[m] != '\n') m++;

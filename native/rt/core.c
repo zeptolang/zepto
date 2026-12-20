@@ -541,6 +541,8 @@ _Noreturn void rt_start(i64 argc, char **argv, char **envp, ProgInfo *info) {
         write_all(2, (const u8 *)"zepto: cannot allocate the stack\n", 33);
         sys_exit(2);
     }
+    // a guard below the stack: an endless recursion stops at it (SIGSEGV) instead of writing into other memory
+    sys_call(226, 74, (i64)stack, 1 << 16, 0, 0, 0, 0); // mprotect(PROT_NONE)
     stack_lo = stack, stack_hi = stack + STACK_SIZE;
     rt_gc_init(prog.globals, prog.globals_end, prog.rtdata, prog.rtdata_end, stack + STACK_SIZE);
     rt_call_on(stack + STACK_SIZE, run);

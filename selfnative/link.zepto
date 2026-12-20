@@ -83,8 +83,8 @@ struct Placed {
     rels: [Rel]
 }
 
-# Program is the machine code of a module before its addresses are known.
-struct Program {
+# MachProgram is the machine code of a module before its addresses are known.
+struct MachProgram {
     m: Module
     text: [int]  # the start stub, then the functions
     all: [Placed]
@@ -128,8 +128,8 @@ struct LineEntry {
     fn_name: str
 }
 
-fn compile_module(m: Module, stub: Code) -> Program {
-    let p = Program(m, stub.w, [Placed(0, stub.rels)], {})
+fn compile_module(m: Module, stub: Code) -> MachProgram {
+    let p = MachProgram(m, stub.w, [Placed(0, stub.rels)], {})
     let lines: [LineEntry] = []
     for f in m.funcs {
         if m.opt { optimize(f) }
@@ -183,8 +183,8 @@ fn line_table(m: Module, es: [LineEntry]) {
     m.data_sym["$lines"] = m.data_sym[sym]
 }
 
-# Layout says where the pieces of a program are in memory.
-struct Layout {
+# MemLayout says where the pieces of a program are in memory.
+struct MemLayout {
     rt: int  # offset 0 of the runtime image
     text: int
     data: int
@@ -194,7 +194,7 @@ struct Layout {
 
 # link fills in the calls and addresses of the code, and returns the data with its absolute addresses
 # for the program loaded at l.
-fn link(p: Program, rt: RtImage, l: Layout) -> [int] {
+fn link(p: MachProgram, rt: RtImage, l: MemLayout) -> [int] {
     let m = p.m
     let resolve = (sym: str) => {
         if sym == "bss" or sym == "$bss" { return l.bss }
@@ -239,7 +239,7 @@ let page_size = 0x10000  # the largest page size of ARM64 systems
 
 # build_elf writes the executable for Linux: the runtime image at the start of the file (its unused
 # ELF header becomes ours), then code, then data, at a fixed address.
-fn build_elf(p: Program, rt: RtImage) -> [int] {
+fn build_elf(p: MachProgram, rt: RtImage) -> [int] {
     let base = 0x400000
     let text_off = align_up(len(rt.file), 16)
     let text_addr = align_up(base + rt.data_end, page_size) + text_off % page_size
@@ -248,7 +248,7 @@ fn build_elf(p: Program, rt: RtImage) -> [int] {
     let data_addr = align_up(text_addr + text_size, page_size) + data_off % page_size
     let bss_addr = align_up(data_addr + len(p.m.data), 16)
     let bss_end = bss_addr + align_up(p.m.bss, 16)
-    let data = link(p, rt, Layout(base, text_addr, data_addr, bss_addr, bss_end))
+    let data = link(p, rt, MemLayout(base, text_addr, data_addr, bss_addr, bss_end))
     let out = [0] * data_off
     copy_into(out, 0, rt.file, 0, len(rt.file))
     for i, w in enumerate(p.text) {

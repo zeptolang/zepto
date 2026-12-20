@@ -1,0 +1,651 @@
+# Built-ins: the Go code each one becomes (the templates of builtins.go, $0, $1, ... for the operands),
+# parsed as nativegen.go parses it, and translated to calls of the runtime (tnode, tmethod, tcall).
+
+let math_titles = {"sqrt": "Sqrt", "sin": "Sin", "cos": "Cos", "tan": "Tan", "asin": "Asin", "acos": "Acos", "atan": "Atan", "exp": "Exp", "log2": "Log2", "log10": "Log10", "atan2": "Atan2", "floor": "Floor", "ceil": "Ceil"}
+
+let str_method_sigs = {"split": "?si", "strip": "?s", "lstrip": "?s", "rstrip": "?s", "splitlines": "", "join": "l", "replace": "ss?i", "find": "s?i", "rfind": "s",
+    "count": "s", "startswith": "s", "endswith": "s", "removeprefix": "s", "removesuffix": "s", "upper": "", "lower": "", "capitalize": "", "isdigit": "",
+    "isalpha": "", "isalnum": "", "isspace": "", "isupper": "", "islower": "", "ljust": "i?s", "rjust": "i?s", "center": "i?s", "zfill": "i", "partition": "s",
+    "bytes": ""}
+
+fn dollars(n: int, from: int) -> str {
+    return ", ".join([f"${i}" for i in range(from, from + n)])
+}
+
+# builtin_code is the code template of a built-in function or method, "" if it has none.
+fn builtin_code(g: NG, e: Expr, name: str, argv: [Expr], t: Type) -> str {
+    match e {
+        Call(_, callee, args, named) => {
+            let a = plain_args(g, e)
+            let n = len(a)
+            let all_ops = dollars(len(argv), 0)
+            match callee {
+                Field(_, x, _, _) => return method_code(g, g.vty(x), name, a, named)
+                _ => {}
+            }
+            let at = (i: int) => g.vty(argv[i])
+            if name == "read_all" or name == "read_lines" or name == "read_line" or name == "input" { return name + "_()" }
+            if name in ["args", "env", "read_file", "write_file", "append_file", "file_exists", "is_dir", "list_dir", "make_dir", "remove_file", "make_executable"] {
+                let fname = if name == "args" or name == "env" { name + "_" } else { name }
+                return fname + "(" + all_ops + ")"
+            }
+            if name in ["sha256", "today", "add_days", "days_between", "weekday", "unix_time", "hash_password", "check_password", "random_token", "now", "now_ms", "iso_time", "csv_rows", "csv_text", "quote_url"] {
+                return name + "_(" + all_ops + ")"
+            }
+            if name == "call" { return "call_($0, $1, $2, \"\", $3, $4)" }
+            if name == "__cookie" or name == "__set_cookie" { return name[2:] + "_(" + all_ops + ")" }
+            if name == "__fake_fetch" { return "fake_fetch_($0, $1, $2, $3, $4)" }
+            if name == "__fetch" { return "fetchAnswer(fetch_(" + all_ops + "))" }
+            if name == "exit" { return if n == 1 { "exit_($0)" } else { "exit_(0)" } }
+            if name == "fail" { return if n == 2 { "failStatus($0, $1)" } else { "fail($0)" } }
+            if name == "len" { return if at(0).k == KStr { "len($0)" } else { "$0.len()" } }
+            if name == "range" { return ["rangeList(0, $0, 1)", "rangeList($0, $1, 1)", "rangeList($0, $1, $2)"][n - 1] }
+            if name == "enumerate" { return "enumerate($0, $1)" }
+            if name == "zip" { return if n == 2 { "zip2($0, $1)" } else { "zip3($0, $1, $2)" } }
+            if name == "map" or name == "filter" { return name + "List($1, $0)" }
+            if name == "reversed" { return "reversed($0)" }
+            if name == "sorted" {
+                if len(argv) == 3 { return "sortedBy($0, $2, cmp, $1)" }
+                return "sorted($0, cmp, $1)"
+            }
+            if name == "min" or name == "max" {
+                let key = named_x(named, "key")
+                let el = g.tyof(e)
+                if n > 1 and key == none and (el.k == KInt or el.k == KStr or el.k == KFloat) { return name + "(" + all_ops + ")" }
+                let want = if name == "min" { "-1" } else { "1" }
+                let def = if named_x(named, "default") != none { ", $1" } else { "" }
+                if key == none { return "best($0, " + want + ", cmp" + def + ")" }
+                return "bestBy($0, " + want + f", ${len(argv) - 1}, cmp" + def + ")"
+            }
+            if name == "sum" {
+                let el = at(0).elem()
+                if n == 2 { return {KInt: "iadd(sumInt($0), $1)", KFloat: "sumFloatFrom($0, $1)", KBig: "bigAdd(sumBig($0), $1)"}.get(el.k, "") }
+                return {KInt: "sumInt", KFloat: "sumFloat", KBig: "sumBig"}.get(el.k, "") + "($0)"
+            }
+            if name == "any" or name == "all" { return name + "Of($0)" }
+            if name == "abs" { return {KInt: "iabs($0)", KFloat: "math.Abs($0)", KBig: "bigAbs($0)"}.get(at(0).k, "") }
+            if name == "round" {
+                if n == 2 { return "roundTo($0, $1)" }
+                if at(0).k == KFloat { return "roundInt($0)" }
+                return "$0"
+            }
+            if name == "floor" or name == "ceil" { return "floatToInt(math." + math_titles[name] + "($0))" }
+            if name in ["divmod", "trunc_div", "trunc_mod", "gcd", "lcm"] {
+                let pre = if at(0).k == KBig { "big" } else { "i" }
+                return pre + {"divmod": "DivMod", "trunc_div": "Quo", "trunc_mod": "Rem", "gcd": "GCD", "lcm": "LCM"}[name] + "($0, $1)"
+            }
+            if name == "pow" {
+                if n == 2 { return "$0" }
+                return if t.k == KBig { "bigPowMod($0, $1, $2)" } else { "ipowMod($0, $1, $2)" }
+            }
+            if name == "ord" or name == "chr" or name == "hex" or name == "bin" or name == "oct" or name == "parse_int" or name == "parse_float" { return name + "($0)" }
+            if name == "bytes" { return "bytes_($0)" }
+            if name == "list" { return "$0.copy()" }
+            if name == "set" { return "setFrom($0)" }
+            if name == "bool" {
+                return {KInt: "($0 != 0)", KFloat: "($0 != 0)", KBig: "($0.Sign() != 0)", KBool: "$0", KStr: "($0 != \"\")", KList: "($0.len() > 0)", KMap: "($0.len() > 0)", KSet: "($0.len() > 0)", KOpt: "$0.ok"}.get(at(0).k, "")
+            }
+            if name == "int" or name == "float" or name == "big" {
+                if len(argv) == 2 { return name + "Base($0, $1)" }
+                let k = at(0).k
+                if name == "int" { return {KInt: "$0", KFloat: "floatToInt($0)", KBig: "bigToInt($0)", KBool: "boolInt($0)", KStr: "strToInt($0)"}.get(k, "") }
+                if name == "float" { return {KInt: "float64($0)", KFloat: "$0", KBig: "bigToFloat($0)", KBool: "float64(boolInt($0))", KStr: "strToFloat($0)"}.get(k, "") }
+                return {KInt: "bigOf($0)", KFloat: "floatToBig($0)", KBig: "$0", KBool: "bigOf(boolInt($0))", KStr: "strToBig($0)"}.get(k, "")
+            }
+            if name == "wrap64" { return "wrap64($0)" }
+            if name == "isqrt" { return {KInt: "isqrt($0)", KBig: "bigSqrt($0)"}.get(at(0).k, "") }
+            if name == "sqrt" { return "fsqrt($0)" }
+            if name == "atan2" { return "math2(\"atan2\", math.Atan2, $0, $1)" }
+            if name in ["sin", "cos", "tan", "asin", "acos", "atan", "exp", "log2", "log10"] { return f"math1(\"{name}\", math.{math_titles[name]}, $0)" }
+            if name == "log" {
+                if n == 1 { return "math1(\"log\", math.Log, $0)" }
+                return "fdiv(math1(\"log\", math.Log, $0), math1(\"log\", math.Log, $1))"
+            }
+            if name == "heappush" { return "heappush($0, $1, cmp)" }
+            if name == "heappop" or name == "heapify" { return name + "($0, cmp)" }
+            return ""
+        }
+        _ => return ""
+    }
+}
+
+fn method_code(g: NG, rt: Type, name: str, a: [Expr], named: [NamedArg]) -> str {
+    let n = len(a)
+    if rt.k == KStr {
+        let sig = str_method_sigs.get(name)
+        if sig == none { return "" }
+        let need = sig.split("?")[0]
+        let code = "str_" + name
+        for i in range(n) {
+            if i >= len(need) { code += "_" }
+        }
+        return code + "(" + dollars(n + 1, 0) + ")"
+    }
+    if rt.k == KList {
+        if name == "append" { return "$0.append($1)" }
+        if name == "extend" { return "$0.extend($1)" }
+        if name == "insert" { return "$0.insert($1, $2)" }
+        if name == "pop" {
+            if n == 1 {
+                let v = g.int_lit(a[0])
+                if v != none and v! == 0 { return "$0.popFront()" }
+                if v != none and v! == -1 { return "$0.pop()" }
+                return "$0.popAt($1)"
+            }
+            return "$0.pop()"
+        }
+        if name == "remove" or name == "index" or name == "count" {
+            return {"remove": "listRemove", "index": "listIndex", "count": "listCount"}[name] + "($0, $1, eq)"
+        }
+        if name == "sort" {
+            if named_x(named, "key") != none { return "sortListBy($0, $2, cmp, $1)" }
+            return "sortList($0, cmp, $1)"
+        }
+        if name == "copy" { return "$0.copy()" }
+        if name == "reverse" or name == "clear" { return "$0." + name + "()" }
+        return ""
+    }
+    if rt.k == KMap {
+        if name == "items" { return "mapItems($0)" }
+        if name == "get" {
+            if n == 2 { return "$0.getOr($1, $2)" }
+            if prune(rt.args[1]).k == KOpt { return "flat($0.get($1))" }
+            return "$0.get($1)"
+        }
+        if name == "pop" {
+            if n == 2 { return "$0.popOr($1, $2)" }
+            return "$0.pop($1)"
+        }
+        if name == "remove" { return "$0.pop($1)" }
+        if name in ["keys", "values", "setdefault", "update", "copy", "clear"] { return "$0." + name + "(" + dollars(n, 1) + ")" }
+        return ""
+    }
+    if rt.k == KSet {
+        if name in ["add", "remove", "discard", "update", "union", "intersection", "difference", "issubset", "issuperset"] { return "$0." + name + "($1)" }
+        if name in ["copy", "clear", "pop"] { return "$0." + name + "()" }
+        return ""
+    }
+    if rt.k == KStruct and name == "copy" { return "copyStruct($0)" }
+    return ""
+}
+
+fn template(g: NG, e: Expr, name: str, argv: [Expr], t: Type) -> NVal {
+    let code = builtin_code(g, e, name, argv, t)
+    if code == "" { fail(refuse(f"`{name}`")) }
+    let p = TParser(code)
+    let n = p.expr()
+    if p.bad or p.i != len(p.s) { fail(refuse(f"`{name}`")) }
+    let a = g.operands(argv)
+    let v = tnode(g, n, a, name, t)
+    let r = v.r
+    if t.k == KNever {
+        g.dead()
+        r = no_reg
+    }
+    return NVal(r, t)
+}
+
+struct TNode {
+    kind: str  # arg call op int float str name sel method
+    name: str = ""
+    i: int = 0
+    args: [TNode] = []
+}
+
+fn is_ident_byte(c: str) -> bool {
+    return c == "_" or "a" <= c <= "z" or "A" <= c <= "Z" or "0" <= c <= "9"
+}
+
+fn t_digit(c: str) -> bool {
+    return "0" <= c <= "9"
+}
+
+let t_ops = ["!=", "==", ">=", "<=", "+", "-", "*", "/", ">", "<"]
+
+struct TParser {
+    s: str
+    i: int = 0
+    bad: bool = false
+
+    fn skip(self) {
+        while self.i < len(self.s) and self.s[self.i] == " " {
+            self.i += 1
+        }
+    }
+
+    fn expr(self) -> TNode {
+        let l = self.term()
+        while true {
+            self.skip()
+            let op = ""
+            for o in t_ops {
+                if self.s[self.i:].startswith(o) {
+                    op = o
+                    break
+                }
+            }
+            if op == "" or self.bad { return l }
+            self.i += len(op)
+            l = TNode("op", op, args=[l, self.term()])
+        }
+        return l
+    }
+
+    fn term(self) -> TNode {
+        self.skip()
+        if self.i >= len(self.s) {
+            self.bad = true
+            return TNode("")
+        }
+        let s = self.s
+        let n = TNode("")
+        let c = s[self.i]
+        if c == "$" {
+            let j = self.i + 1
+            while j < len(s) and t_digit(s[j]) {
+                j += 1
+            }
+            n = TNode("arg", i=int(s[self.i + 1:j]))
+            self.i = j
+        } elif c == "(" {
+            self.i += 1
+            n = self.expr()
+            self.skip()
+            if self.i >= len(s) or s[self.i] != ")" {
+                self.bad = true
+                return n
+            }
+            self.i += 1
+        } elif c == "\"" {
+            let j = self.i + 1
+            while j < len(s) and s[j] != "\"" {
+                if s[j] == "\\" { j += 1 }
+                j += 1
+            }
+            if j >= len(s) {
+                self.bad = true
+                return TNode("")
+            }
+            n = TNode("str", s[self.i + 1:j])  # the templates hold no escapes
+            self.i = j + 1
+        } elif t_digit(c) {
+            let j = self.i
+            while j < len(s) and (t_digit(s[j]) or s[j] == ".") {
+                j += 1
+            }
+            n = TNode("int", s[self.i:j])
+            if "." in n.name { n.kind = "float" }
+            self.i = j
+        } elif c == "-" and self.i + 1 < len(s) and t_digit(s[self.i + 1]) {
+            let j = self.i + 1
+            while j < len(s) and t_digit(s[j]) {
+                j += 1
+            }
+            n = TNode("int", s[self.i:j])
+            self.i = j
+        } elif is_ident_byte(c) {
+            let j = self.i
+            let depth = 0
+            while j < len(s) and (is_ident_byte(s[j]) or s[j] == "." and j + 1 < len(s) and is_ident_byte(s[j + 1]) or s[j] == "[" or depth > 0) {
+                if s[j] == "[" { depth += 1 }
+                if s[j] == "]" { depth -= 1 }
+                j += 1
+            }
+            n = TNode("name", s[self.i:j])
+            self.i = j
+            if self.i < len(s) and s[self.i] == "(" {
+                n.kind = "call"
+                n.args = self.args()
+            }
+        } else {
+            self.bad = true
+            return TNode("")
+        }
+        while self.i < len(s) and s[self.i] == "." and not self.bad {
+            let j = self.i + 1
+            while j < len(s) and is_ident_byte(s[j]) {
+                j += 1
+            }
+            let sel = TNode("sel", s[self.i + 1:j], args=[n])
+            self.i = j
+            if self.i < len(s) and s[self.i] == "(" {
+                sel.kind = "method"
+                sel.args.extend(self.args())
+            }
+            n = sel
+        }
+        return n
+    }
+
+    fn args(self) -> [TNode] {
+        self.i += 1
+        let out: [TNode] = []
+        while true {
+            self.skip()
+            if self.i < len(self.s) and self.s[self.i] == ")" {
+                self.i += 1
+                return out
+            }
+            out.append(self.expr())
+            self.skip()
+            if self.i < len(self.s) and self.s[self.i] == "," {
+                self.i += 1
+            } elif self.i >= len(self.s) or self.s[self.i] != ")" or self.bad {
+                self.bad = true
+                return out
+            }
+        }
+        return out
+    }
+}
+
+let float_result = set(["fsqrt", "roundTo", "float64", "bigToFloat", "strToFloat", "sumFloat", "sumFloatFrom", "fdiv", "mathResult"])
+
+fn tnode(g: NG, n: TNode, a: [NVal], name: str, want: Type?) -> NVal {
+    if n.kind == "arg" { return a[n.i] }
+    if n.kind == "int" { return NVal(g.konst(int(n.name)), ty_int) }
+    if n.kind == "float" { return NVal(g.fconst(float(n.name)), ty_float) }
+    if n.kind == "str" { return NVal(g.str(n.name), ty_str) }
+    if n.kind == "op" {
+        let l = tnode(g, n.args[0], a, name, none)
+        let r = tnode(g, n.args[1], a, name, none)
+        if n.args[1].kind == "int" and prune(l.t).k == KFloat { r = NVal(g.fconst(0.0), ty_float) }
+        let float = prune(l.t).k == KFloat
+        let c = cond_of(n.name)
+        if c >= 0 {
+            if prune(l.t).k == KStr and n.args[1].kind == "str" and n.args[1].name == "" {
+                return NVal(g.set(c, false, g.load(l.r, 0, ty_int).r, g.konst(0)), ty_bool)
+            }
+            let k = prune(l.t).k
+            if k != KInt and k != KFloat and k != KBool { fail(refuse(f"`{name}`")) }
+            return NVal(g.set(c, float, l.r, r.r), ty_bool)
+        }
+        if not float { fail(refuse(f"`{name}`")) }
+        let op = {"+": "fadd", "-": "fsub", "*": "fmul", "/": "fdiv"}[n.name]
+        return NVal(g.op(op, 1, l.r, r.r), ty_float)
+    }
+    if n.kind == "method" or n.kind == "sel" { return tmethod(g, n, a, name) }
+    if n.kind == "call" {
+        let tc = tcall(g, n, a, name)
+        if tc != none { return tc! }
+        let args = [tnode(g, x, a, name, none) for x in n.args]
+        let regs = [x.r for x in args]
+        let one = (op: str, c: int, t: Type) => NVal(g.op(op, c, regs[0], no_reg), t)
+        if n.name == "float64" {
+            if prune(args[0].t).k == KFloat { return args[0] }
+            return one("itof", 1, ty_float)
+        }
+        if n.name == "boolInt" { return NVal(regs[0], ty_int) }
+        if n.name == "math.Abs" { return one("fabs", 1, ty_float) }
+        if n.name == "math.Floor" { return one("ffloor", 1, ty_float) }
+        if n.name == "math.Ceil" { return one("fceil", 1, ty_float) }
+        if n.name == "min" or n.name == "max" { return minmax(g, n.name, args) }
+        let ret = ty_int
+        if n.name in float_result or n.name.startswith("math.") {
+            ret = ty_float
+        } elif want != none {
+            ret = want!
+        }
+        return NVal(g.rt(n.name, ret, regs), ret)
+    }
+    fail(refuse(f"`{name}`"))
+}
+
+fn minmax(g: NG, name: str, args: [NVal]) -> NVal {
+    let t = prune(args[0].t)
+    let res = g.reg(t)
+    g.mov(res, args[0].r)
+    for x in args[1:] {
+        if t.k == KFloat {
+            g.emit(Ins(if name == "max" { "fmax" } else { "fmin" }, res, res, x.r))
+        } elif t.k == KInt {
+            g.emit(Ins(if name == "max" { "max" } else { "min" }, res, x.r, res))
+        } elif t.k == KStr {
+            let take = g.new_block()
+            let dn = g.new_block()
+            let c = if name == "max" { 4 } else { 2 }
+            g.brc(c, g.rt("strCmp", ty_int, [x.r, res]), no_reg, 0, take, dn)
+            g.enter(take)
+            g.mov(res, x.r)
+            g.jmp(dn)
+            g.enter(dn)
+        } else {
+            fail(refuse(f"`{name}` of {t.str()}"))
+        }
+    }
+    return NVal(res, t)
+}
+
+# tmethod translates $0.name(args) and $0.name of a code template by the type of $0.
+fn tmethod(g: NG, n: TNode, a: [NVal], name: str) -> NVal {
+    let recv = tnode(g, n.args[0], a, name, none)
+    let args = [tnode(g, x, a, name, none) for x in n.args[1:]]
+    let rt = prune(recv.t)
+    let void = NVal(no_reg, ty_void)
+    let m = n.name
+    if rt.k == KList {
+        let et = rt.elem()
+        if m == "len" { return NVal(g.list_len(recv.r), ty_int) }
+        if m == "append" {
+            g.rt("list_push", none, [recv.r, g.word(args[0])])
+            return void
+        }
+        if m == "extend" {
+            g.rt("list_extend", none, [recv.r, args[0].r])
+            return void
+        }
+        if m == "insert" {
+            g.rt("list_insert", none, [recv.r, args[0].r, g.word(args[1])])
+            return void
+        }
+        if m == "pop" or m == "popFront" { return g.unword(g.rt("list_" + m, ty_int, [recv.r]), et) }
+        if m == "popAt" { return g.unword(g.rt("list_popAt", ty_int, [recv.r, args[0].r]), et) }
+        if m == "reverse" or m == "clear" {
+            g.rt("list_" + m, none, [recv.r])
+            return void
+        }
+        if m == "copy" { return NVal(g.rt("list_copy", rt, [recv.r]), rt) }
+    } elif rt.k == KMap {
+        let kt = prune(rt.args[0])
+        let vt = prune(rt.args[1])
+        if m == "len" { return NVal(g.load(recv.r, 0, ty_int).r, ty_int) }
+        if m == "get" { return map_get(g, recv, args[0], false) }
+        if m == "getOr" or m == "setdefault" or m == "popOr" { return g.unword(g.rt("map_" + m, ty_int, [recv.r, g.word(args[0]), g.word(args[1])]), vt) }
+        if m == "pop" { return g.unword(g.rt("map_pop", ty_int, [recv.r, g.word(args[0])]), vt) }
+        if m == "keys" { return NVal(g.rt("map_keys", ty_int, [recv.r]), list_of(kt)) }
+        if m == "values" { return NVal(g.rt("map_values", ty_int, [recv.r]), list_of(vt)) }
+        if m == "update" {
+            g.rt("map_update", none, [recv.r, args[0].r])
+            return void
+        }
+        if m == "copy" { return NVal(g.rt("map_copy", rt, [recv.r]), rt) }
+        if m == "clear" {
+            g.rt("map_clear", none, [recv.r])
+            return void
+        }
+    } elif rt.k == KSet {
+        let et = prune(rt.args[0])
+        if m == "len" { return NVal(g.load(recv.r, 0, ty_int).r, ty_int) }
+        if m == "add" or m == "remove" or m == "discard" {
+            g.rt("set_" + m, none, [recv.r, g.word(args[0])])
+            return void
+        }
+        if m == "update" {
+            g.rt("set_update", none, [recv.r, args[0].r])
+            return void
+        }
+        if m == "union" or m == "intersection" or m == "difference" or m == "symmetric" { return NVal(g.rt("set_" + m, rt, [recv.r, args[0].r]), rt) }
+        if m == "issubset" or m == "issuperset" { return NVal(g.rt("set_" + m, ty_bool, [recv.r, args[0].r]), ty_bool) }
+        if m == "copy" { return NVal(g.rt("set_copy", rt, [recv.r]), rt) }
+        if m == "clear" {
+            g.rt("map_clear", none, [recv.r])
+            return void
+        }
+        if m == "pop" { return g.unword(g.rt("set_pop", ty_int, [recv.r]), et) }
+    } elif rt.k == KOpt {
+        if m == "ok" {
+            let i = Ins("set", new_reg(g.f, 0), recv.r, cond=1)
+            g.emit(i)
+            return NVal(i.dst, ty_bool)
+        }
+    } elif rt.k == KBig {
+        if m == "Sign" { return NVal(g.rt("bigSign", ty_int, [recv.r]), ty_int) }
+    }
+    fail(refuse(f"`{name}` of {rt.str()}"))
+}
+
+# tcall translates the runtime functions that take a comparison or equality function in Go: here they
+# take the description of the element type.
+fn tcall(g: NG, n: TNode, a: [NVal], name: str) -> NVal? {
+    let arg = (i: int) => tnode(g, n.args[i], a, name, none)
+    let void = NVal(no_reg, ty_void)
+    let f = n.name
+    if f == "math1" or f == "math2" {
+        if len(n.args) < 3 or n.args[0].kind != "str" or n.args[1].kind != "name" or not n.args[1].name.startswith("math.") { fail(refuse(f"`{name}`")) }
+        let xs = [arg(2 + i).r for i in range(len(n.args) - 2)]
+        let r = g.rt(n.args[1].name.replace(".", "_"), ty_float, xs)
+        let y = g.fconst(0.0)  # made also when it is not used, as in Go
+        if len(xs) == 2 { y = xs[1] }
+        return NVal(g.rt("mathResult", ty_float, [r, g.str(n.args[0].name), g.konst(len(xs)), xs[0], y]), ty_float)
+    }
+    if f == "len" { return NVal(g.load(arg(0).r, 0, ty_int).r, ty_int) }
+    if f == "listIndex" or f == "listCount" or f == "listRemove" {
+        let l = arg(0)
+        let x = arg(1)
+        let et = prune(l.t).elem()
+        if f == "listRemove" {
+            g.rt(f, none, [l.r, g.word(x), g.desc(et)])
+            return void
+        }
+        return NVal(g.rt(f, ty_int, [l.r, g.word(x), g.desc(et)]), ty_int)
+    }
+    if f == "sortList" or f == "sortListTop" or f == "sorted" or f == "sortedTop" {
+        let l = arg(0)
+        let rev = arg(2)
+        let lt = prune(l.t)
+        if f == "sortList" or f == "sortListTop" {
+            g.rt("sortList", none, [l.r, g.desc(lt.elem()), rev.r])
+            return void
+        }
+        return NVal(g.rt("sorted", lt, [l.r, g.desc(lt.elem()), rev.r]), lt)
+    }
+    if f == "best" {
+        let l = arg(0)
+        let sign = arg(1)
+        let et = prune(l.t).elem()
+        if len(n.args) == 4 {
+            let def = arg(3)
+            return g.unword(g.rt("bestOr", ty_int, [l.r, sign.r, g.desc(et), g.word(def)]), et)
+        }
+        return g.unword(g.rt("best", ty_int, [l.r, sign.r, g.desc(et)]), et)
+    }
+    if f == "heappush" {
+        let h = arg(0)
+        let x = arg(1)
+        g.rt("heappush", none, [h.r, g.word(x), g.desc(prune(h.t).elem())])
+        return void
+    }
+    if f == "heappop" {
+        let h = arg(0)
+        let et = prune(h.t).elem()
+        return g.unword(g.rt("heappop", ty_int, [h.r, g.desc(et)]), et)
+    }
+    if f == "heapify" {
+        let h = arg(0)
+        g.rt("heapify", none, [h.r, g.desc(prune(h.t).elem())])
+        return void
+    }
+    if f == "flat" {
+        let inner = n.args[0]
+        if inner.kind == "method" and inner.name == "get" {
+            return map_get(g, tnode(g, inner.args[0], a, name, none), tnode(g, inner.args[1], a, name, none), true)
+        }
+    }
+    if f == "setFrom" {
+        let l = arg(0)
+        let et = prune(l.t).elem()
+        return NVal(g.rt("setFrom", ty_int, [l.r, g.desc(et), g.konst(kind_of(scalar(et)))]), set_of(et))
+    }
+    if f == "copyStruct" {
+        let x = arg(0)
+        let st = prune(x.t)
+        let all_scalar = all([scalar(q.t!) for q in st.sdecl!.fields])
+        return NVal(g.rt("copyWords", st, [x.r, g.konst(8 * max(len(st.sdecl!.fields), 1)), g.konst(kind_of(all_scalar))]), st)
+    }
+    if f == "sortListBy" or f == "sortListByTop" or f == "sortedBy" or f == "sortedByTop" {
+        let l = arg(0)
+        let key = arg(1)
+        let rev = arg(3)
+        let lt = prune(l.t)
+        let copy = f == "sortedBy" or f == "sortedByTop"
+        if copy { l = NVal(g.rt("list_copy", lt, [l.r]), lt) }
+        let keys, kt = keys_of(g, l, key)
+        g.rt("sortByKeys", none, [l.r, keys, g.desc(kt), rev.r])
+        if copy { return l }
+        return void
+    }
+    if f == "bestBy" {
+        let l = arg(0)
+        let sign = arg(1)
+        let key = arg(2)
+        let et = prune(l.t).elem()
+        let res = g.reg(et)
+        let empty = g.new_block()
+        let some = g.new_block()
+        let dn = g.new_block()
+        g.brc(0, g.load(l.r, list_len_off, ty_int).r, no_reg, 0, empty, some)
+        g.enter(empty)
+        if len(n.args) == 5 {
+            g.mov(res, arg(4).r)
+            g.jmp(dn)
+        } else {
+            g.rt("fail", none, [g.str("min or max of an empty list")])
+            g.dead()
+        }
+        g.enter(some)
+        let keys, kt = keys_of(g, l, key)
+        let i = g.rt("bestByKeys", ty_int, [keys, sign.r, g.desc(kt)])
+        g.bound(i, g.load(l.r, list_len_off, ty_int).r)
+        g.mov(res, g.elem_load(l.r, i, et).r)
+        g.jmp(dn)
+        g.enter(dn)
+        return NVal(res, et)
+    }
+    if f == "mapList" or f == "filterList" {
+        let l = arg(0)
+        let fv = arg(1)
+        let et = prune(l.t).elem()
+        let rt = if f == "mapList" { prune(prune(fv.t).ret!) } else { et }
+        let res = g.new_list(rt, 0)
+        let cnt = g.load(l.r, list_len_off, ty_int).r
+        let i = new_reg(g.f, 0)
+        g.mov(i, g.konst(0))
+        let head = g.new_block()
+        let bd = g.new_block()
+        let next = g.new_block()
+        let after = g.new_block()
+        g.jmp(head)
+        g.enter(head)
+        g.brc(2, i, cnt, 0, bd, after)
+        g.enter(bd)
+        g.bound(i, g.load(l.r, list_len_off, ty_int).r)
+        let x = g.elem_load(l.r, i, et)
+        if x.r in g.is_var { fail(refuse(f"`{name}`")) }
+        let y = call_fnval(g, fv.r, [x], prune(prune(fv.t).ret!))
+        if f == "mapList" {
+            g.rt("list_push", none, [res, g.word(y)])
+        } else {
+            let keep = g.new_block()
+            g.br(y.r, keep, next)
+            g.enter(keep)
+            g.rt("list_push", none, [res, g.word(x)])
+        }
+        g.jmp(next)
+        g.enter(next)
+        g.emit(Ins("add", i, i, imm=1))
+        g.jmp(head)
+        g.enter(after)
+        return NVal(res, list_of(rt))
+    }
+    return none
+}

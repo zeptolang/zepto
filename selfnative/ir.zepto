@@ -19,7 +19,7 @@ struct Ins {
     args: [int] = []
 }
 
-struct Block {
+struct IrBlock {
     id: int
     ins: [Ins] = []
 }
@@ -27,7 +27,7 @@ struct Block {
 struct Func {
     name: str
     params: [int] = []
-    blocks: [Block] = []
+    blocks: [IrBlock] = []
     cls: [int] = []  # of every virtual register: 0 an integer register, 1 a float register
     frame_words: int = 0
     noregs: bool = false
@@ -98,7 +98,7 @@ fn read_ir(text: str) -> Module {
     let m = Module()
     let lines = text.split("\n")
     let f: Func? = none
-    let b: Block? = none
+    let b: IrBlock? = none
     for n, line in enumerate(lines) {
         if line == "" { continue }
         let sp = line.find(" ")
@@ -110,7 +110,7 @@ fn read_ir(text: str) -> Module {
                 f = none
                 b = none
             } elif key == "block" {
-                let nb = Block(int(rest))
+                let nb = IrBlock(int(rest))
                 f.blocks.append(nb)
                 b = nb
             } elif b != none {

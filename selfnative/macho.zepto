@@ -101,7 +101,7 @@ fn chained_fixups(nseg: int, seg: int, seg_off: int, starts: [int]) -> [int] {
     return b
 }
 
-fn build_macho(p: Program, rt: RtImage) -> [int] {
+fn build_macho(p: MachProgram, rt: RtImage) -> [int] {
     let m = p.m
     let text_size = len(p.text) * 4
     # The runtime's adrp instructions need it at the same offset in a 4 KB page as in its image.
@@ -113,7 +113,7 @@ fn build_macho(p: Program, rt: RtImage) -> [int] {
     let bss = align_up(data + len(m.data), 16)
     let bss_end = bss + align_up(m.bss, 16)
     let linkedit = max(align_up(bss_end, macho_page), data + macho_page)  # __DATA is never empty
-    let d = link(p, rt, Layout(macho_base + rt_at, macho_base + macho_head, macho_base + data, macho_base + bss, macho_base + bss_end))
+    let d = link(p, rt, MemLayout(macho_base + rt_at, macho_base + macho_head, macho_base + data, macho_base + bss, macho_base + bss_end))
 
     # Every address in the data becomes a DYLD_CHAINED_PTR_64 rebase: the address before the slide in
     # the low 36 bits, and in bits 51-62 the distance to the next one in the same page, in 4-byte steps.

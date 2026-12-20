@@ -15,7 +15,7 @@ fn is_call(op: str) -> bool {
     return op == "call" or op == "callr"
 }
 
-fn local_cse(b: Block) {
+fn local_cse(b: IrBlock) {
     let avail: {(int, int): int} = {}
     let alias: {int: int} = {}  # the register holds the same value as another one
     let checked: {(int, int)} = set()

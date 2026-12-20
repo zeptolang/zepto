@@ -1,7 +1,9 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
+	"maps"
 	"math"
 	"math/big"
 	"regexp"
@@ -36,6 +38,7 @@ func (t *RuleType) TP() Pos    { return t.pos }
 func (t *PartialType) TP() Pos { return t.pos }
 
 type RouteDecl struct {
+	events bool // the result is Events: the answer is sent bit by bit
 	Pos    Pos
 	Method string
 	Path   string
@@ -181,18 +184,18 @@ fn fake_fetch(prefix: str, response: Response) {
 
 // servicePrelude adds what a program needs for fetch. Programs that do not mention it get nothing,
 // so their code stays as it was.
-func servicePrelude(prog *Program, src string) {
-	if strings.Contains(src, "fetch") {
+func servicePrelude(prog *Program) {
+	if prog.uses("fetch", "fake_fetch") {
 		addPrelude(prog, webPrelude)
 		addPrelude(prog, fetchPrelude)
 	}
 	if len(prog.Everys) > 0 {
 		addPrelude(prog, webPrelude)
 	}
-	if strings.Contains(src, "cookie") {
+	if prog.uses("cookie", "set_cookie") {
 		addMethods(prog, cookiePrelude)
 	}
-	if strings.Contains(src, "Upload") {
+	if prog.uses("Upload") {
 		addPrelude(prog, webPrelude)
 		addPrelude(prog, uploadPrelude)
 	}
@@ -242,12 +245,45 @@ func isUpload(t *Type) bool {
 
 // Built-in functions of services that are not called by name in programs: the prelude wraps them.
 func init() {
-	builtinNames = append(builtinNames, "__fetch", "__fake_fetch", "__cookie", "__set_cookie")
+	builtinNames = append(builtinNames, "send", "sleep", "__fetch", "__fake_fetch", "__cookie", "__set_cookie")
 }
 
 // serviceBuiltin checks the built-in functions of this file; ok is false for other names.
 func (c *checker) serviceBuiltin(e *Call, name string) (t *Type, ok bool) {
 	switch name {
+	case "send":
+		if !c.count(e, name, 1, 1, "event") {
+			return tyVoid, true
+		}
+		if !slices.ContainsFunc(c.prog.Routes, c.sends) {
+			c.err(e.pos, "declare one: `route GET \"/live\" () -> Events { ... }`", "`send` works only in a route with the result `Events`, and the program has none")
+		}
+		t := prune(c.check(e.Args[0], nil))
+		if bad := jsonable(t, false, nil); t.K == kVoid || bad != "" {
+			c.err(e.Args[0].P(), "", "%s", cmp.Or(bad, "this expression has no value"))
+		}
+		event := Expr(&StrLit{node{t: tyStr}, ""})
+		if n := e.named("event"); n != nil {
+			c.checkTo(&n.X, tyStr, "`event`")
+			event = n.X
+		}
+		e.argv = []Expr{e.Args[0], event}
+		e.emit = func(g *gen, a []string) string {
+			if t := prune(e.Args[0].Type()); t.K != kStr && t.K != kHtml {
+				a[0] = "writeJSON(" + a[0] + ", " + g.toJSON(t) + ", 0)"
+			}
+			return "send_(string(" + a[0] + "), " + a[1] + ")"
+		}
+		c.releases(e)
+		return tyVoid, true
+	case "sleep":
+		if c.count(e, name, 1, 1) {
+			c.checkTo(&e.Args[0], tyFloat, "the seconds")
+			e.argv = e.Args
+			e.code("sleep_($0)")
+			c.releases(e)
+		}
+		return tyVoid, true
 	case "__fetch":
 		resp := c.types["Response"]
 		if !c.count(e, name, 5, 5) || resp == nil {
@@ -555,6 +591,13 @@ func (c *checker) routes() {
 	}
 }
 
+// sends tells a route with the result Events, which sends its answer with `send`. A program may have a type of
+// its own with that name.
+func (c *checker) sends(r *RouteDecl) bool {
+	n, ok := r.Ret.(*NameType)
+	return ok && n.Name == "Events" && c.types["Events"] == nil && c.aliases["Events"] == nil
+}
+
 func (c *checker) route(r *RouteDecl) {
 	if !slices.Contains([]string{"GET", "POST", "PUT", "PATCH", "DELETE"}, r.Method) {
 		c.err(r.Pos, "", "the method must be GET, POST, PUT, PATCH or DELETE, not `%s`", r.Method)
@@ -571,7 +614,7 @@ func (c *checker) route(r *RouteDecl) {
 		c.err(r.Pos, "", "a path starts with `/`")
 	}
 	used := map[string]bool{}
-	for _, q := range r.Params {
+	for i, q := range r.Params {
 		q.t = c.typ(q.TE)
 		t := q.t
 		inner := t
@@ -594,13 +637,10 @@ func (c *checker) route(r *RouteDecl) {
 		case id != nil && c.lookup(id.Name) != nil && c.lookup(id.Name).fn != nil:
 			kind = "call"
 			q.call, q.callFn = c.lookup(id.Name).Go, c.lookup(id.Name).fn
-			f := c.lookup(id.Name).fn
-			if len(f.Params) != 1 || prune(f.Params[0].t).K != kStruct || prune(f.Params[0].t).Struct.Name != "Request" {
-				c.err(id.pos, "write `fn "+id.Name+"(req: Request) -> "+t.String()+"`", "`%s` must take one Request", id.Name)
-			} else if !unify(f.t.Ret, t) {
-				c.err(q.Pos, "", "`%s` should be %s, but `%s` returns %s", q.Name, t, id.Name, f.t.Ret)
+			if c.fill(r, i, id.pos, inPath, used) && !unify(q.callFn.t.Ret, t) {
+				c.err(q.Pos, "", "`%s` should be %s, but `%s` returns %s", q.Name, t, id.Name, q.callFn.t.Ret)
 			}
-		case t.K == kStruct && t.Struct.Name == "Request":
+		case isRequest(t):
 			kind = "req"
 		case isUpload(inner):
 			kind = "upload"
@@ -610,6 +650,10 @@ func (c *checker) route(r *RouteDecl) {
 		case q.Name == "body":
 			kind = "body"
 			c.readable(q, t)
+		case c.calledInRoute(r, q, inPath, simple):
+			for n := range inPath { // the function may be meant to use them
+				used[n] = true
+			}
 		case simple:
 			if q.Def != nil {
 				c.checkTo(&q.Def, t, "the default value")
@@ -625,7 +669,11 @@ func (c *checker) route(r *RouteDecl) {
 		}
 	}
 	ret := tyVoid
-	if r.Ret != nil {
+	if r.events = c.sends(r); r.events {
+		if r.Status != 0 {
+			c.err(r.Pos, "leave out the status", "a route that sends events always answers with 200")
+		}
+	} else if r.Ret != nil {
 		ret = c.typ(r.Ret)
 	}
 	if k := prune(ret); k.K != kVoid && k.K != kHtml && !(k.K == kStruct && k.Struct.Name == "Response") {
@@ -640,6 +688,160 @@ func (c *checker) route(r *RouteDecl) {
 	}
 	r.fn.t = fnOf(ret, ps...)
 	c.function(r.fn)
+}
+
+// routeArg is what fills one parameter of a function that computes a route parameter: the request, an
+// earlier parameter of the route, a part of the path, or the default value.
+type routeArg struct {
+	p    *Param // of the function
+	kind string // req, param, path or default
+	x    Expr   // param: the value, converted to the type of p
+}
+
+func isRequest(t *Type) bool {
+	t = prune(t)
+	return t.K == kStruct && t.Struct.Name == "Request"
+}
+
+// fits reports whether a value of one type can be given where the other is expected (see conv).
+func fits(from, to *Type) bool {
+	from, to = prune(from), prune(to)
+	switch {
+	case from.K == kInt && (to.K == kFloat || to.K == kBig):
+		return true
+	case to.K == kOpt && from.K != kOpt:
+		return fits(from, to.Args[0])
+	}
+	return unify(from, to)
+}
+
+// fill finds a value for each parameter of the function that computes parameter i of the route: a
+// Request by its type, everything else by its name, first from the parameters to the left, then from
+// the path. Nothing to the right is used: it is read only after the function has returned.
+func (c *checker) fill(r *RouteDecl, i int, pos Pos, inPath, used map[string]bool) bool {
+	q := r.Params[i]
+	ok := true
+	for _, p := range q.callFn.Params {
+		t := prune(p.t)
+		left := slices.IndexFunc(r.Params[:i], func(o *Param) bool { return o.Name == p.Name })
+		a := &routeArg{p: p}
+		switch {
+		case isRequest(t):
+			a.kind = "req"
+		case left >= 0:
+			a.kind = "param"
+			from := r.Params[left].t
+			a.x = &Raw{node: node{pos: pos, t: from}, Code: fmt.Sprintf("p%d", left)}
+			if ok = fits(from, t) && ok; !fits(from, t) {
+				c.err(pos, "a parameter is filled by its name: give one of the two another name or type",
+					"parameter `%s` of `%s` is %s, but `%s` of the route is %s", p.Name, q.callFn.Name, t, p.Name, from)
+			} else {
+				c.conv(&a.x, t, "`"+p.Name+"`")
+			}
+		case inPath[p.Name]:
+			a.kind, used[p.Name] = "path", true
+			if t.K != kInt && t.K != kStr && t.K != kErr {
+				ok = false
+				c.err(pos, "", "parameter `%s` of `%s` is a part of the path, so it must be int or str, not %s", p.Name, q.callFn.Name, t)
+			}
+		case p.Def != nil:
+			a.kind = "default"
+		default:
+			ok = false
+			for n := range inPath { // one message is enough if a part of the path is what is missing
+				used[n] = true
+			}
+			c.err(pos, c.unfilled(r, i, p, inPath), "nothing fills parameter `%s` of `%s`", p.Name, q.callFn.Name)
+		}
+		q.args = append(q.args, a)
+	}
+	return ok
+}
+
+// calledInRoute reports `= own_poll(me, id)`, which is meant as `= own_poll`, and names of functions that
+// do not exist. A call that gives an ordinary default value, such as `= first_page()`, is fine.
+func (c *checker) calledInRoute(r *RouteDecl, q *Param, inPath map[string]bool, simple bool) bool {
+	if id, ok := q.Def.(*Ident); ok && !simple && c.lookup(id.Name) == nil {
+		return c.check(q.Def, nil).K == kErr
+	}
+	call, ok := q.Def.(*Call)
+	if !ok {
+		return false
+	}
+	id, ok := call.Fn.(*Ident)
+	if !ok || c.lookup(id.Name) == nil || c.lookup(id.Name).fn == nil {
+		return false
+	}
+	if simple && !slices.ContainsFunc(call.Args, func(a Expr) bool { // a name that only the route has
+		n, ok := a.(*Ident)
+		return ok && c.lookup(n.Name) == nil && (inPath[n.Name] || slices.ContainsFunc(r.Params, func(o *Param) bool { return o.Name == n.Name }))
+	}) {
+		return false
+	}
+	c.err(id.pos, "write `"+q.Name+": "+q.t.String()+" = "+id.Name+"`: its parameters are filled by their names", "the function that computes `%s` is named here, not called", q.Name)
+	return true
+}
+
+// unfilled says what could fill parameter p of the function that computes parameter i of the route.
+func (c *checker) unfilled(r *RouteDecl, i int, p *Param, inPath map[string]bool) string {
+	name := r.Params[i].Name
+	if slices.ContainsFunc(r.Params[i+1:], func(o *Param) bool { return o.Name == p.Name }) {
+		return "parameters are filled from left to right: move `" + p.Name + "` to the left of `" + name + "`"
+	}
+	if p.Name == name {
+		return "`" + name + "` is what `" + r.Params[i].callFn.Name + "` computes: give the parameter of the function another name"
+	}
+	var same []string // what is there with the type of the parameter
+	for _, o := range r.Params[:i] {
+		if o.t.String() == p.t.String() {
+			same = append(same, "`"+o.Name+"`")
+		}
+	}
+	for _, n := range slices.Sorted(maps.Keys(inPath)) {
+		if k := prune(p.t).K; (k == kInt || k == kStr) && !slices.Contains(same, "`"+n+"`") {
+			same = append(same, "`"+n+"`")
+		}
+	}
+	if len(same) == 1 {
+		return "it is filled by its name, and " + same[0] + " has its type: give both the same name"
+	}
+	how := p.t.String()
+	if k := prune(p.t).K; p.Name != "body" && (k == kStruct || k == kList || k == kMap || k == kSet || k == kEnum || k == kTuple) {
+		how += " = some_function"
+	}
+	help := "it is filled by its name: add `" + p.Name + ": " + how + "` to the route, to the left of `" + name + "`"
+	if len(same) > 1 {
+		help += ", or use a name that is there: " + strings.Join(same, ", ")
+	}
+	return help
+}
+
+// readsBody reports whether a function may look at the body of the request. It then needs the whole
+// body: a body that is too large is answered with 413 before the function is called.
+func readsBody(f *FnDecl) (yes bool) {
+	seen := map[*FnDecl]bool{}
+	var fn func(f *FnDecl)
+	fn = func(f *FnDecl) {
+		if f == nil || seen[f] {
+			return
+		}
+		seen[f] = true
+		visit(f.Body, func(n any) bool {
+			switch n := n.(type) {
+			case *Ident:
+				if n.Sym != nil {
+					fn(n.Sym.fn)
+				}
+			case *Call:
+				fn(n.method)
+			case *Field:
+				yes = yes || n.Name == "body" && n.X.Type() != nil && isRequest(n.X.Type())
+			}
+			return !yes
+		})
+	}
+	fn(f)
+	return
 }
 
 func (c *checker) readable(q *Param, t *Type) {
@@ -758,8 +960,92 @@ func (g *gen) tableDecl(s *StructDecl) {
 			g.emit("c.F_%s = %s(r.F_%s)", f.Name, cl, f.Name)
 		}
 	}
-	g.emit("return c }, write: %s, read: %s}", g.toJSON(s.t), g.fromJSON(s.t))
+	g.emit("return c }, write: %s, read: %s, together: [][]int{%s}, refs: []ref{%s}}", g.toJSON(s.t), g.fromJSON(s.t), g.together(s), refCols(s))
+	if slices.ContainsFunc(s.Fields, func(f *Param) bool { return f.TE != nil && g.hasRule(f.TE) }) {
+		g.emit("func init() { T_%s.rules = func(r *%s) (bad string) {", s.Name, row)
+		for _, f := range s.Fields {
+			if f.TE != nil && g.hasRule(f.TE) {
+				g.rules(f.TE, f.t, "r.F_"+f.Name, fmt.Sprintf("func(m string) { if bad == \"\" { bad = %q + m } }", f.Name+" "))
+			}
+		}
+		g.emit("return bad } }")
+	}
 	g.emit("func init() { tables = append(tables, T_%s) }", s.Name)
+}
+
+// refCols lists the columns that refer to other tables, as numbers of columns like together.
+func refCols(s *StructDecl) string {
+	var rs []string
+	n := 0
+	for _, f := range s.Fields {
+		if f.Ref != "" {
+			rs = append(rs, fmt.Sprintf("{col: %d, to: %q, opt: %v, cascade: %v}", n, f.Ref, prune(f.t).K == kOpt, f.Cascade))
+		}
+		if indexable(f.t) {
+			n++
+		}
+	}
+	return strings.Join(rs, ", ")
+}
+
+// together returns unique(a, b) as numbers of columns, in the order in which tableDecl lists them.
+func (g *gen) together(s *StructDecl) string {
+	var sets []string
+	for _, u := range s.Uniques {
+		var ns []string
+		for _, c := range u.Cols {
+			n := 0
+			for _, f := range s.Fields {
+				if f.Name == c.Name {
+					break
+				} else if indexable(f.t) {
+					n++
+				}
+			}
+			ns = append(ns, strconv.Itoa(n))
+		}
+		sets = append(sets, "{"+strings.Join(ns, ", ")+"}")
+	}
+	return strings.Join(sets, ", ")
+}
+
+// uniques checks unique(a, b) and the references in the tables.
+func (c *checker) uniques() {
+	for _, s := range c.prog.Structs {
+		for _, f := range s.Fields {
+			if f.Ref != "" && !slices.ContainsFunc(c.prog.Structs, func(o *StructDecl) bool { return o.Table && o.Name == f.Ref }) {
+				var names []string
+				for _, o := range c.prog.Structs {
+					if o.Table {
+						names = append(names, o.Name)
+					}
+				}
+				c.err(f.RefPos, "the tables are: "+strings.Join(names, ", "), "there is no table `%s`", f.Ref)
+			}
+		}
+		for _, u := range s.Uniques {
+			if !s.Table {
+				c.err(u.Pos, "only the rows of a `table` are compared with each other", "`unique(...)` in a struct has no effect")
+				continue
+			}
+			if len(u.Cols) < 2 {
+				c.err(u.Pos, "for one column write `name: type unique`", "`unique(...)` needs at least two columns")
+			}
+			seen := map[string]bool{}
+			for _, id := range u.Cols {
+				i := slices.IndexFunc(s.Fields, func(f *Param) bool { return f.Name == id.Name })
+				switch {
+				case i < 0:
+					c.err(id.pos, "its columns are: "+strings.Join(fieldNames(s), ", "), "table `%s` has no column `%s`", s.Name, id.Name)
+				case seen[id.Name]:
+					c.err(id.pos, "name each column once", "`%s` stands twice in `unique(...)`", id.Name)
+				case !indexable(s.Fields[i].t):
+					c.err(id.pos, "", "a column of type %s cannot be `unique`", s.Fields[i].t)
+				}
+				seen[id.Name] = true
+			}
+		}
+	}
 }
 
 // clone returns Go code of a function that copies a value deeply, or "" if it cannot change.
@@ -929,6 +1215,16 @@ func (g *gen) fromPartial(t *Type) string {
 	return name
 }
 
+// pathPart reads the part of the path that fills a parameter into a new variable v.
+func (g *gen) pathPart(v string, p *Param) {
+	if prune(p.t).K == kInt {
+		g.emit("%s := q.pathInt(%q)", v, p.Name)
+	} else {
+		g.emit("%s := q.vars[%q]", v, p.Name)
+	}
+	g.rules(p.TE, p.t, v, fmt.Sprintf("badParam(%q)", p.Name))
+}
+
 func (g *gen) routes(rs []*RouteDecl) {
 	var list []string
 	global, constant := globalsOf(g.prog)
@@ -945,12 +1241,7 @@ func (g *gen) routes(rs []*RouteDecl) {
 			fail := fmt.Sprintf("badParam(%q)", p.Name)
 			switch r.binds[j] {
 			case "path":
-				if t.K == kInt {
-					g.emit("%s := q.pathInt(%q)", v, p.Name)
-				} else {
-					g.emit("%s := q.vars[%q]", v, p.Name)
-				}
-				g.rules(p.TE, p.t, v, fail)
+				g.pathPart(v, p)
 			case "req":
 				g.emit("q.checkSize(); %s := q.request()", v)
 			case "upload":
@@ -963,7 +1254,24 @@ func (g *gen) routes(rs []*RouteDecl) {
 					g.emit("%s := uploadOf(q.upload(%q, false))", v, p.Name)
 				}
 			case "call":
-				g.emit("q.inside = true; %s := %s(q.request()); q.inside = false", v, p.call)
+				var xs []string
+				for k, a := range p.args {
+					x := "q.request()"
+					switch a.kind {
+					case "param":
+						x = g.expr(a.x)
+					case "path":
+						x = fmt.Sprintf("%s_%d", v, k)
+						g.pathPart(x, a.p)
+					case "default":
+						x = g.expr(a.p.Def)
+					}
+					xs = append(xs, x)
+				}
+				if readsBody(p.callFn) {
+					g.emit("q.checkSize()")
+				}
+				g.emit("q.inside = true; %s := %s(%s); q.inside = false", v, p.call, strings.Join(xs, ", "))
 			case "body":
 				switch t.K {
 				case kStr:
@@ -1009,7 +1317,7 @@ func (g *gen) routes(rs []*RouteDecl) {
 			}
 			g.emit("_ = %s", v)
 		}
-		g.emit("q.inside = true")
+		g.emit("q.checkQuery(); q.inside = true")
 		call := fmt.Sprintf("route_%d(%s)", i, strings.Join(as, ", "))
 		ret := prune(r.fn.t.Ret)
 		status := r.Status
@@ -1020,6 +1328,10 @@ func (g *gen) routes(rs []*RouteDecl) {
 			}
 		}
 		switch {
+		case r.events:
+			g.once("releasing", func() { g.emit("func init() { releasing = true }") })
+			g.once("streams", func() { g.emit("func init() { streams = true }") })
+			g.emit("return runEvents(q, func() { %s })", call)
 		case ret.K == kVoid:
 			g.emit("%s; return &webAnswer{status: %d}", call, status)
 		case ret.K == kHtml:
@@ -1032,7 +1344,7 @@ func (g *gen) routes(rs []*RouteDecl) {
 			g.emit("return &webAnswer{status: %d, kind: \"application/json\", body: writeJSON(%s, %s, 0)}", status, call, g.toJSON(ret))
 		}
 		g.emit("}")
-		list = append(list, fmt.Sprintf("{%q, splitPath(%q), bind_%d, %v, %v}", r.Method, r.Path, i, readOnly(r, global, constant, defaults), mayRepeat(r, global, constant, defaults)))
+		list = append(list, fmt.Sprintf("{method: %q, path: splitPath(%q), run: bind_%d, reads: %v, repeat: %v}", r.Method, r.Path, i, !r.events && readOnly(r, global, constant, defaults), !r.events && mayRepeat(r, global, constant, defaults)))
 	}
 	for i, d := range g.prog.Everys {
 		g.function(fmt.Sprintf("every_%d", i), d.fn)

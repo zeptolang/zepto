@@ -1,0 +1,212 @@
+# Route parameters that are computed from parameters to their left: `name: T = some_function`.
+table User { name: str unique }
+
+table Poll { owner_id: int, title: str, tags: [str] = [] }
+
+table Seen { poll_id: int, by: str }
+
+struct Changes { title: str(1..20), tags: [str] }
+
+struct ToSee { poll_id: int, by: str }
+
+struct Line { text: str(1..10) }
+
+let calls: [str] = []
+
+fn auth(req: Request) -> User {
+    calls.append("auth")
+    return User.find(name=req.bearer()) ?? fail(401, "log in first")
+}
+
+fn own_poll(me: User, id: int) -> Poll {
+    calls.append("own_poll")
+    let p = Poll.get(id) ?? fail(404, "no such poll")
+    if p.owner_id != me.id { fail(403, "this is not your poll") }
+    return p
+}
+
+route PATCH "/polls/{id}" (me: User = auth, poll: Poll = own_poll, body: partial Changes) -> Poll {
+    body.apply(poll)
+    return poll
+}
+
+# the row itself arrives: what changes it, and what deletes it, changes the table
+route POST "/polls/{id}/tags" (me: User = auth, poll: Poll = own_poll, tag: str(1..5) = body) -> int {
+    poll.tags.append(tag)
+    poll.title += "!"
+    return len(poll.tags)
+}
+
+route DELETE "/polls/{id}" (me: User = auth, poll: Poll = own_poll) {
+    poll.delete()
+}
+
+# a name is first that of a parameter to the left, then a part of the path; int becomes float or T?
+fn mixed(limit: float, me: User?, req: Request, name: str, step: int = 7, n: int? = none) -> str {
+    let who = if me == none { "nobody" } else { me.name }
+    return f"{limit} {who} {req.method} {name} {step} {n}"
+}
+
+route GET "/mixed/{name}/{limit}" (me: User = auth, limit: int(..5), n: int = 1, text: str = mixed) -> str {
+    return text
+}
+
+fn nothing() -> str {
+    return "no parameters"
+}
+
+route GET "/nothing" (text: str = nothing) -> str {
+    return text
+}
+
+# a part of the path is checked by the type of the function's parameter
+type Size = int(1..9)
+
+fn twice(size: Size) -> int {
+    return size * 2
+}
+
+route GET "/twice/{size}" (n: int = twice) -> int {
+    return n
+}
+
+# functions follow each other, and may use a field of the body or a query parameter to their left
+fn poll_of(poll_id: int) -> Poll {
+    return Poll.get(poll_id) ?? fail(404, "no such poll in the body")
+}
+
+fn owner_of(poll: Poll) -> User {
+    return User.get(poll.owner_id)!
+}
+
+route POST "/seen" (me: User = auth, poll_id: int = body, poll: Poll = poll_of, owner: User = owner_of, by: str = body) -> 201 str {
+    Seen.add(poll_id=poll.id, by=by)
+    return owner.name
+}
+
+# what such a function changes is undone when a parameter to the right is refused
+fn count_visit(id: int) -> int {
+    Seen.add(poll_id=id, by="visit")
+    return Seen.count()
+}
+
+route POST "/visits/{id}" (visits: int = count_visit, n: int(1..5)) -> int {
+    return visits + n
+}
+
+# fetch before the first change
+fn rate(req: Request) -> float {
+    return float(fetch("http://rates/" + req.query.get("c", "eur")).body)
+}
+
+fn price(rate: float, id: int) -> float {
+    return rate * id
+}
+
+route GET "/price/{id}" (rate: float = rate, price: float = price) -> float {
+    return price
+}
+
+fn signed(req: Request) -> bool {
+    if req.header("X-Sum") != sha256(req.text()) { fail(401, "bad signature") }
+    return true
+}
+
+route POST "/hook" (ok: bool = signed, body: Line) -> str {
+    return body.text
+}
+
+fn setup() {
+    User.add(name="ann")
+    User.add(name="bob")
+    Poll.add(owner_id=1, title="Tea")
+}
+
+test "the answer that stands furthest to the left wins: 401, 404, 403, 400" {
+    setup()
+    let bad = {"title": ""}
+    assert call("PATCH", "/polls/9", body=bad).status == 401
+    assert call("PATCH", "/polls/x", body=bad).status == 401
+    assert calls == ["auth", "auth"], "own_poll must not run without a login"
+    assert call("PATCH", "/polls/9", token="bob", body=bad).status == 404
+    assert call("PATCH", "/polls/x", token="bob", body=bad).status == 404
+    assert call("PATCH", "/polls/01", token="bob", body=bad).status == 404
+    assert call("PATCH", "/polls/1", token="bob", body=bad).status == 403
+    assert call("PATCH", "/polls/1", token="bob", body="{not JSON").status == 403
+    assert call("PATCH", "/polls/1", token="ann", body=bad).status == 400
+    assert call("PATCH", "/polls/1", token="ann", body="{not JSON").status == 400
+    assert Poll.get(1)!.title == "Tea"
+    let r = call("PATCH", "/polls/1", token="ann", body={"title": "Coffee"})
+    assert r.status == 200 and "Coffee" in r.body
+    assert Poll.get(1)!.title == "Coffee"
+}
+
+test "the row itself is given to the route" {
+    setup()
+    assert call("POST", "/polls/1/tags", token="ann", body={"tag": "hot"}).body == "1"
+    assert call("POST", "/polls/1/tags", token="ann", body={"tag": "iced"}).body == "2"
+    let p = Poll.get(1)!
+    assert p.tags == ["hot", "iced"] and p.title == "Tea!!"
+    assert call("POST", "/polls/1/tags", token="ann", body={"tag": "much too long"}).status == 400
+    assert call("POST", "/polls/1/tags", token="bob", body={"tag": "much too long"}).status == 403
+    assert call("DELETE", "/polls/1", token="bob").status == 403
+    assert call("DELETE", "/polls/1", token="ann").status == 204
+    assert Poll.count() == 0
+}
+
+test "what fills a parameter" {
+    setup()
+    assert call("GET", "/mixed/x%20y/3?n=2", token="ann").body == "3.0 ann GET x y 7 2"
+    assert call("GET", "/mixed/x/6?n=2", token="ann").status == 400
+    assert call("GET", "/nothing").body == "no parameters"
+    assert call("GET", "/twice/4").body == "8"
+    let r = call("GET", "/twice/10")
+    assert r.status == 400 and "size must be from 1 to 9" in r.body
+    assert call("GET", "/twice/many").status == 404
+}
+
+test "functions that use what other functions and the body gave" {
+    setup()
+    assert call("POST", "/seen", body={"poll_id": 1}).status == 401
+    assert call("POST", "/seen", token="bob", body={"poll_id": "1"}).status == 400
+    assert call("POST", "/seen", token="bob", body={"poll_id": 2}).status == 404
+    assert call("POST", "/seen", token="bob", body={"poll_id": 1}).status == 400
+    let r = call("POST", "/seen", token="bob", body=ToSee(1, "x"))
+    assert r.status == 201 and r.body == "ann"
+    let form = {"Content-Type": "application/x-www-form-urlencoded"}
+    assert call("POST", "/seen", token="bob", body="poll_id=2", headers=form).status == 404
+    assert call("POST", "/seen", token="bob", body="poll_id=1&by=form", headers=form).status == 201
+    assert [s.by for s in Seen] == ["x", "form"]
+}
+
+test "a refused parameter undoes what functions to its left changed" {
+    assert call("POST", "/visits/4?n=2").body == "3"
+    assert call("POST", "/visits/4?n=9").status == 400
+    assert call("POST", "/visits/4").status == 400
+    assert Seen.count() == 1
+}
+
+test "a broken query string and a body that is too large are refused where they are read" {
+    setup()
+    assert call("GET", "/mixed/x/6?n=%zz").status == 401
+    assert call("GET", "/mixed/x/3?n=%zz", token="ann").status == 400
+    assert call("DELETE", "/polls/1?n=%zz", token="bob").status == 403
+    assert call("DELETE", "/polls/1?n=%zz", token="ann").status == 400
+    assert Poll.count() == 1
+    let big = "x" * 1000001
+    assert call("PATCH", "/polls/1", body=big).status == 401
+    assert call("PATCH", "/polls/9", token="bob", body=big).status == 404
+    assert call("PATCH", "/polls/1", token="bob", body=big).status == 403
+    assert call("PATCH", "/polls/1", token="ann", body=big).status == 413
+    assert call("POST", "/hook", body=big).status == 413, "a function that reads the body needs all of it"
+    let line = "{\"text\": \"hi\"}"
+    assert call("POST", "/hook", body=line).status == 401
+    assert call("POST", "/hook", body=line, headers={"X-Sum": sha256(line)}).body == "hi"
+}
+
+test "fetch in such a function" {
+    fake_fetch("http://rates/usd", Response("1.5"))
+    assert call("GET", "/price/4?c=usd").body == "6.0"
+}
+
+fn main() {}

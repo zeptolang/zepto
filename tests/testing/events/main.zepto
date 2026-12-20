@@ -1,0 +1,159 @@
+table Poll { title: str }
+
+table Vote { poll_id: Poll.id cascade, option: int }
+
+struct Count { votes: int, last: int? }
+
+fn count(p: Poll) -> Count {
+    let vs = Vote.all(poll_id=p.id)
+    return Count(len(vs), if len(vs) > 0 { vs[-1].option } else { none })
+}
+
+fn find_poll(id: int) -> Poll {
+    return Poll.get(id) ?? fail(404, "no such poll")
+}
+
+route GET "/health" () -> str {
+    return "ok"
+}
+
+route POST "/polls" () -> int {
+    return Poll.add(title="tea").id
+}
+
+route DELETE "/polls/{id}" (id: int) {
+    find_poll(id).delete()
+}
+
+route POST "/polls/{id}/votes" (poll: Poll = find_poll, option: int) {
+    Vote.add(poll_id=poll.id, option=option)
+}
+
+route GET "/polls/{id}/live" (poll: Poll = find_poll) -> Events {
+    let seen = -1
+    let id = poll.id
+    while true {
+        let p = Poll.get(id)
+        if p == none {
+            send("gone", event="end")
+            return
+        }
+        let c = count(p)
+        if c.votes != seen {
+            send(c)
+            seen = c.votes
+        }
+        sleep(0.05)
+    }
+}
+
+route GET "/lines" () -> Events {
+    send("one\ntwo\r\nthree")
+    send("")
+    send([1, 2])
+    send(5)
+}
+
+route GET "/steps" () -> Events {
+    let p = Poll.add(title="first")
+    send(p.id)
+    try {
+        p.title = "second"
+        fail("caught")
+    } catch e {
+        send(e)
+    }
+    Poll.add(title="lost")
+    fail("after the beginning")
+}
+
+route GET "/early" (n: int = 0) -> Events {
+    Poll.add(title="undone")
+    if n == 0 { fail(409, "before the beginning") }
+    send("x")
+}
+
+route GET "/bad" () -> str {
+    send("x")
+    return ""
+}
+
+route GET "/wait" () -> str {
+    sleep(1.0)
+    return ""
+}
+
+route GET "/titles" () -> [str] {
+    return [p.title for p in Poll]
+}
+
+let beats = 0
+
+route GET "/beats" () -> int {
+    return beats
+}
+
+table Box { tags: [int] = [], n: int = 0 }
+
+fn careful(b: Box) -> int {
+    try {
+        b.tags[9] = 1
+    } catch e {
+        return 7
+    }
+    return 0
+}
+
+route GET "/after-failure" () -> Events {
+    let b = Box.add()
+    try {
+        b.tags[9] = 1
+    } catch e {
+        send(e)
+    }  # a change that failed is over
+    b.n = careful(b)
+    send(b.n)
+    b.tags.append(b.n)
+    send(b.tags)
+    b.delete()
+    send("after a delete")
+}
+
+route GET "/endless" () -> Events {
+    while true {
+        try {
+            beats += 1
+            send(beats)
+            sleep(0.01)
+        } catch e {
+            eprint("a try caught the end of the stream:", e)
+        }
+    }
+}
+
+route GET "/count" () -> Events {
+    let n = 0
+    while true {
+        Poll.add(title="counted")
+        n += 1
+        send(n)
+    }
+}
+
+test "events in a test" {
+    print(call("GET", "/lines").body)
+    let a = call("GET", "/steps")
+    print(a.status, a.type, a.body)
+    print([p.title for p in Poll])
+    print(call("GET", "/early").status, call("GET", "/early?n=1").body, len(Poll))
+    call("POST", "/polls/1/votes?option=1")
+    print(call("GET", "/polls/1/live").body, call("GET", "/polls/9/live").status)
+    print(call("GET", "/bad").status, call("GET", "/wait").status)
+    print(len(call("GET", "/endless").body.split("\n\n")), "events of an endless route")
+    print(call("GET", "/after-failure").body)
+    sleep(1000.0)  # a test does not wait
+}
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1])
+}

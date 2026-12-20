@@ -431,7 +431,8 @@ func jsonFloat(f float64, w *jsonWriter) {
 
 func jsonStr(s string, w *jsonWriter) {
 	if w.stored && !utf8.ValidString(s) { // JSON would store something else in its place, without a word
-		fail("a table keeps only text, and this str is not UTF-8: save bytes with `write_file`")
+		// such a str came with a request: in a header, in the raw body or in an upload
+		failStatus(400, "a table keeps only text, and this str is not UTF-8: save bytes with `write_file`")
 	}
 	var b bytes.Buffer
 	e := json.NewEncoder(&b)

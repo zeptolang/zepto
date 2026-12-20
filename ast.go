@@ -226,17 +226,21 @@ type Pattern struct {
 }
 
 type Param struct {
-	Unique bool   // table columns only
-	Was    string // table columns only: the name the column had in stored data
-	WasPos Pos
-	call   string // route parameters: the function that computes the value
-	callFn *FnDecl
-	Name   string
-	Pos    Pos
-	TE     TypeExpr // nil if inferred
-	Def    Expr
-	sym    *Sym
-	t      *Type
+	Unique  bool   // table columns only
+	Ref     string // table columns only: the table whose rows the column names, in `poll_id: Poll.id`
+	Cascade bool   // and the row goes when that one is deleted
+	RefPos  Pos
+	Was     string // table columns only: the name the column had in stored data
+	WasPos  Pos
+	call    string // route parameters: the function that computes the value
+	callFn  *FnDecl
+	args    []*routeArg // and what fills its parameters
+	Name    string
+	Pos     Pos
+	TE      TypeExpr // nil if inferred
+	Def     Expr
+	sym     *Sym
+	t       *Type
 }
 
 // LetPat is a name or a tuple of patterns on the left of let and for.
@@ -368,8 +372,15 @@ type StructDecl struct {
 	Pos     Pos
 	Name    string
 	Fields  []*Param
+	Uniques []*UniqueDecl // tables only: unique(a, b)
 	Methods []*FnDecl
 	t       *Type
+}
+
+// UniqueDecl is `unique(poll_id, user_id)` in a table: no two rows have all of these values in common.
+type UniqueDecl struct {
+	Pos  Pos
+	Cols []*Ident
 }
 
 type Variant struct {
@@ -403,6 +414,7 @@ type TestDecl struct {
 }
 
 type Program struct {
+	words      map[string]bool          // the names that stand in it: they decide which built-in text it gets
 	Files      []*Source                // in the order of their numbers in Pos
 	Dir        bool                     // a folder was given, not one file
 	hint       func(name string) string // help for a name that is not declared, or ""
@@ -420,4 +432,5 @@ type Program struct {
 	Enums      []*EnumDecl
 	Types      []*TypeDecl
 	Lets       []*LetStmt
+	early      map[*Sym]bool // globals that may be used before they have their first value: see checker.order
 }

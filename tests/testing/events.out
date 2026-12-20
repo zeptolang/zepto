@@ -1,0 +1,37 @@
+ok    main.zepto:143  events in a test
+    > data: one
+    > data: two
+    > data: three
+    > 
+    > data: 
+    > 
+    > data: [1, 2]
+    > 
+    > data: 5
+    > 
+    > 
+    > 200 text/event-stream data: 1
+    > 
+    > data: caught
+    > 
+    > 
+    > ['second']
+    > 409 data: x
+    > 
+    >  2
+    > data: {"votes": 1, "last": 1}
+    > 
+    >  404
+    > 500 500
+    > 51 events of an endless route
+    > data: index out of range [9] with length 0
+    > 
+    > data: 7
+    > 
+    > data: [7]
+    > 
+    > data: after a delete
+    > 
+    > 
+1 test, 0 failed
+exit 0

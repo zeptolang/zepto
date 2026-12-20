@@ -36,7 +36,9 @@ test "a poll needs a login, and only its owner deletes it" {
     assert call("DELETE", f"/polls/{p.id}", token=bob).status == 403
     assert call("DELETE", f"/polls/{p.id}").status == 401
     assert Poll.count() == 1
+    assert call("POST", f"/polls/{p.id}/votes", token=bob, body={"option": 1}).status == 204
     assert call("DELETE", f"/polls/{p.id}", token=ann).status == 204
+    assert Vote.count() == 0, "the votes go with their poll"
     assert call("DELETE", f"/polls/{p.id}", token=ann).status == 404
     assert Poll.count() == 0
 }
@@ -53,6 +55,20 @@ test "a second vote is refused" {
     assert len(Vote.all(poll_id=p.id)) == 2
     let found: [PollOut] = parse_json(call("GET", "/polls?q=tea").body)
     assert [q.votes for q in found] == [[0, 2]]
+}
+
+test "what is wrong first is answered first, and a closed poll takes no votes" {
+    let ann = token_of("ann")
+    let bob = token_of("bob")
+    let p = new_poll(ann, "Tea?")
+    let wrong = {"open": "maybe"}
+    assert call("PATCH", f"/polls/{p.id}", body=wrong).status == 401
+    assert call("PATCH", "/polls/99", token=bob, body=wrong).status == 404
+    assert call("PATCH", f"/polls/{p.id}", token=bob, body=wrong).status == 403
+    assert call("PATCH", f"/polls/{p.id}", token=ann, body=wrong).status == 400
+    assert call("PATCH", f"/polls/{p.id}", token=ann, body={"open": false}).status == 204
+    assert call("POST", f"/polls/{p.id}/votes", token=bob, body={"option": 1}).status == 409
+    assert Vote.count() == 0
 }
 
 test "deleting a poll deletes its votes" {

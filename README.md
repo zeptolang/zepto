@@ -17,11 +17,11 @@ route GET "/notes/{id}" (me: User = auth, id: int) -> Note {
 }
 ```
 
-(`auth` is an ordinary function of the program; [examples/polls](examples/polls/polls.zepto) is a complete service with its tests.)
+(`auth` is an ordinary function of the program; [examples/polls](examples/polls) is a complete service with its tests.)
 
-The question behind it: **can a model write a language it has never seen, from a description that fits in the prompt?** [SPEC.md](SPEC.md) is that description, the whole language in about 3,400 words. Paste it into the prompt and ask for a program.
+The question behind it: **can a model write a language it has never seen, from a description that fits in the prompt?** [SPEC.md](SPEC.md) is that description, the whole language in about 3,500 words. Paste it into the prompt and ask for a program.
 
-**Status: an experiment, version 0.2.** New in 0.2: a program can be a folder of files, tests are part of the language (`zepto test`), tables change without losing data (`was`, `drop`, `migrate`), an answer is sent only after its changes are on the disk, and services can call other services, run blocks on a schedule and read forms, cookies and uploads. There are no packages besides Go's standard library and no editor support. The language will change. What is known to be wrong is in [KNOWN-ISSUES.md](KNOWN-ISSUES.md).
+**Status: an experiment, version 0.2.3.** New in 0.2.3: what is stored into a row is the row's own (`row.tags = xs` shared the list with `xs` before). New in 0.2.2: columns refer to rows of other tables (`poll_id: Poll.id cascade`), routes can send events bit by bit (`-> Events`), and a long report no longer holds up the other requests. New in 0.2.1: tables enforce rules (`stock: int(0..)`, `unique(poll_id, user_id)`), and access checks stand in one place. New in 0.2: programs of several files, tests in the language, tables that change without losing data, answers only after the changes are on the disk, `fetch`, `every`, forms, cookies and uploads. There are no packages besides Go's standard library and no editor support. The language will change. What is known to be wrong is in [KNOWN-ISSUES.md](KNOWN-ISSUES.md).
 
 ## Try it
 
@@ -98,7 +98,7 @@ Best of five runs, seconds, the same algorithms in three languages (`build` with
 
 | | written by | lines |
 |---|---|---|
-| [polls](examples/polls/polls.zepto) a service with accounts, polls and pages, and [its tests](examples/polls/tests.zepto) | Claude, with the language; the example in SPEC.md | 94 |
+| [polls](examples/polls) a service of three files with accounts, polls and pages, and [its tests](examples/polls/tests.zepto) | Claude, with the language; the example in SPEC.md | 96 |
 | [shop.zepto](examples/shop.zepto) a shop with stock, coupons, orders and pages | Haiku 5.5 | 253 |
 | [notes.zepto](examples/notes.zepto) a notes service on Go's `net/http` | Haiku 5.5 | 130 |
 | [logstat.zepto](examples/logstat.zepto) a log analyser | Haiku 5.5 | 212 |

@@ -25,6 +25,10 @@ type Table[T any] struct {
 	write func(*T, *jsonWriter)
 	read  func(*jsonNode) *T
 
+	together [][]int         // unique(a, b): numbers of columns
+	refs     []ref           // poll_id: Poll.id
+	rules    func(*T) string // what is wrong with the values of a row, or ""
+
 	rows   []*T
 	byID   map[int]*T
 	last   int // the highest id ever used
@@ -32,11 +36,37 @@ type Table[T any] struct {
 	making sync.Mutex // requests that only read may need the same new index
 }
 
+// ref is a column that holds the id of a row of another table, or of the same one.
+type ref struct {
+	col     int    // its number
+	to      string // the table
+	opt     bool   // it may be none
+	cascade bool   // the row is deleted with the one it refers to
+}
+
+// refersTo finds, for the name of a table, the columns that refer to it. Tables are declared once, at the start.
+var refersTo = sync.OnceValue(func() map[string][]pointer {
+	m := map[string][]pointer{}
+	for _, t := range tables {
+		for i, r := range t.references() {
+			m[r.to] = append(m[r.to], pointer{t, i, r.cascade})
+		}
+	}
+	return m
+})
+
+type pointer struct {
+	from    anyTable
+	ref     int
+	cascade bool
+}
+
 // tx collects what a route has changed: how to undo it and what to store.
 var tx struct {
 	undo    []func()
 	saved   map[any]bool // rows whose old content is in undo
 	was     map[any]any  // rows that are being changed: what they were before
+	open    []any        // the same rows, in the order in which their changes began
 	changed []func(w *jsonWriter)
 	logged  map[any]bool
 }
@@ -140,7 +170,101 @@ func (t *Table[T]) conflict(r *T) string {
 			}
 		}
 	}
+	for _, set := range t.together {
+		var few []*T // the shortest list of rows that have one of the values
+		for n, i := range set {
+			if l := t.indexOf(i)[t.cols[i].get(r)]; n == 0 || len(l) < len(few) {
+				few = l
+			}
+		}
+		for _, o := range few {
+			if o != r && !slices.ContainsFunc(set, func(i int) bool { return t.cols[i].get(o) != t.cols[i].get(r) }) {
+				return "this " + strings.ReplaceAll(t.names(set, " and "), "_", " ") + " are already taken together"
+			}
+		}
+	}
 	return ""
+}
+
+func (t *Table[T]) names(set []int, sep string) string {
+	s := ""
+	for n, i := range set {
+		if n > 0 {
+			s += sep
+		}
+		s += t.cols[i].name
+	}
+	return s
+}
+
+func (t *Table[T]) references() []ref { return t.refs }
+
+func (t *Table[T]) pointing(i, id int) (rs []any) {
+	var k any = id
+	if t.refs[i].opt {
+		k = Opt[int]{id, true}
+	}
+	for _, r := range t.indexOf(t.refs[i].col)[k] {
+		rs = append(rs, r)
+	}
+	return rs
+}
+
+// dangling returns what is wrong if a row refers to a row that does not exist, or "", and the reference.
+func (t *Table[T]) dangling(r *T) (string, ref) {
+	for _, f := range t.refs {
+		id := 0
+		switch v := t.cols[f.col].get(r).(type) {
+		case int:
+			id = v
+		case Opt[int]:
+			if !v.ok {
+				continue
+			}
+			id = v.v
+		}
+		for _, o := range tables {
+			if o.tableName() == f.to && o.row(id) == nil {
+				return fmt.Sprintf("%s: there is no %s %d", t.cols[f.col].name, f.to, id), f
+			}
+		}
+	}
+	return "", ref{}
+}
+
+// wrong returns why a row must not be stored like this, or "".
+func (t *Table[T]) wrong(r *T) string {
+	if m, _ := t.dangling(r); m != "" {
+		return m
+	}
+	if t.rules != nil {
+		if m := t.rules(r); m != "" {
+			return m
+		}
+	}
+	return t.conflict(r)
+}
+
+// broken returns a row that breaks a rule of a column, how, and a line that would change that.
+func (t *Table[T]) broken() (id int, why, fix string) {
+	for _, r := range t.rows {
+		if t.rules == nil && t.refs == nil {
+			break
+		}
+		if why, f := t.dangling(r); why != "" {
+			c := "row." + t.cols[f.col].name
+			if f.opt {
+				return *t.id(r), why, fmt.Sprintf("migrate \"no lost %s\" (row: %s) { if %s != none and %s.get(%s!) == none { %s = none } }", t.cols[f.col].name, t.name, c, f.to, c, c)
+			}
+			return *t.id(r), why, fmt.Sprintf("migrate \"no lost %s\" (row: %s) { if %s.get(%s) == none { row.delete() } }", t.cols[f.col].name, t.name, f.to, c)
+		}
+		if t.rules != nil {
+			if why = t.rules(r); why != "" {
+				return *t.id(r), why, fmt.Sprintf("migrate \"fit the rule\" (row: %s) { ... }", t.name)
+			}
+		}
+	}
+	return 0, "", ""
 }
 
 func (t *Table[T]) add(r *T) *T {
@@ -148,7 +272,8 @@ func (t *Table[T]) add(r *T) *T {
 	last := t.last
 	*t.id(r) = last + 1
 	*r = t.copy(r) // lists in the new row are its own
-	if m := t.conflict(r); m != "" && !migrating {
+	if migrating {
+	} else if m := t.wrong(r); m != "" {
 		failStatus(409, m)
 	}
 	t.put(r)
@@ -163,9 +288,55 @@ func (t *Table[T]) alive(r *T) {
 	}
 }
 
+// remove deletes a row, and the rows that go with it because they refer to it with `cascade`. It fails, and
+// nothing is deleted, if any other row refers to one of them.
 func (t *Table[T]) remove(r *T) {
 	t.alive(r)
+	if len(refersTo()[t.name]) == 0 {
+		t.removeRow(r)
+		return
+	}
+	type item struct {
+		t  anyTable
+		r  any
+		id int
+	}
+	gone, seen := []item{{t, r, *t.id(r)}}, map[any]bool{r: true}
+	var holds []func() string
+	for i := 0; i < len(gone); i++ {
+		x := gone[i]
+		for _, p := range refersTo()[x.t.tableName()] {
+			for _, o := range p.from.pointing(p.ref, x.id) {
+				if !p.cascade {
+					holds = append(holds, func() string {
+						if seen[o] {
+							return ""
+						}
+						return fmt.Sprintf("%s %d cannot be deleted: %s %d refers to it", x.t.tableName(), x.id, p.from.tableName(), p.from.idOf(o))
+					})
+				} else if !seen[o] {
+					seen[o] = true
+					gone = append(gone, item{p.from, o, p.from.idOf(o)})
+				}
+			}
+		}
+	}
+	for _, f := range holds {
+		if m := f(); m != "" && !migrating {
+			failStatus(409, m)
+		}
+	}
+	for i := len(gone) - 1; i >= 0; i-- { // first those that refer
+		gone[i].t.removeRow(gone[i].r)
+	}
+}
+
+func (t *Table[T]) idOf(r any) int { return *t.id(r.(*T)) }
+
+func (t *Table[T]) removeRow(x any) {
+	r := x.(*T)
 	t.before(r)
+	over(r)
 	t.take(r)
 	tx.undo = append(tx.undo, func() { t.put(r) })
 	t.note(r)
@@ -189,6 +360,7 @@ func (t *Table[T]) before(r *T) {
 	if len(t.cols) > 0 {
 		was := t.copy(r)
 		tx.was[r] = &was
+		tx.open = append(tx.open, r)
 	}
 	t.note(r) // whatever happens to it from here on is stored
 }
@@ -198,7 +370,8 @@ func (t *Table[T]) after(r *T) {
 	if was == nil {
 		return
 	}
-	delete(tx.was, r)
+	*r = t.copy(r) // what was stored into the row, also deep inside it, is its own: `row.tags = xs` shares nothing with xs
+	over(r)
 	id := *t.id(r)
 	less := func(x *T, id int) int { return *t.id(x) - id }
 	move := func(from, to *T) { // in the indexes, from the values of one to those of the other
@@ -222,11 +395,28 @@ func (t *Table[T]) after(r *T) {
 	if migrating {
 		return
 	}
-	if m := t.conflict(r); m != "" { // the change did not happen, also for a program that catches the failure
+	if m := t.wrong(r); m != "" { // the change did not happen, also for a program that catches the failure
 		now := *r
 		*r = *was
 		move(&now, r)
 		failStatus(409, m)
+	}
+}
+
+// over ends the change of a row.
+func over(r any) {
+	delete(tx.was, r)
+	if i := slices.Index(tx.open, r); i >= 0 {
+		tx.open = slices.Delete(tx.open, i, i+1)
+	}
+}
+
+// giveUp forgets the changes that a failure has stopped half-way, when a `try` catches it: open is how many
+// were going on when the `try` began.
+func giveUp(open int) {
+	for len(tx.open) > open {
+		delete(tx.was, tx.open[len(tx.open)-1])
+		tx.open = tx.open[:len(tx.open)-1]
 	}
 }
 
@@ -308,7 +498,9 @@ func rollback() {
 	clearTx()
 }
 
-func clearTx() { tx.undo, tx.saved, tx.was, tx.changed, tx.logged = nil, nil, nil, nil, nil }
+func clearTx() {
+	tx.undo, tx.saved, tx.was, tx.open, tx.changed, tx.logged = nil, nil, nil, nil, nil, nil
+}
 
 // commit appends all changes as one line. A line that was not written completely is ignored at
 // the next start, so a transaction is stored completely or not at all.
@@ -392,6 +584,28 @@ func (t *Table[T]) collisions() (cs []clash) {
 					}
 					cs = append(cs, clash{c.name, v, o, id})
 				}
+			}
+		}
+	}
+	for _, set := range t.together {
+		seen := map[string]int{}
+		for _, r := range t.rows {
+			k, id := "", *t.id(r)
+			for n, i := range set {
+				v := t.cols[i].get(r)
+				if n > 0 {
+					k += ", "
+				}
+				if s, ok := v.(string); ok {
+					k += quoteJSON(s)
+				} else {
+					k += fmt.Sprint(v)
+				}
+			}
+			if o, ok := seen[k]; !ok {
+				seen[k] = id
+			} else if len(cs) < 10 {
+				cs = append(cs, clash{t.names(set, ", "), k, o, id})
 			}
 		}
 	}

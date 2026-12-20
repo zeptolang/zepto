@@ -100,7 +100,7 @@ var buildDir = func() string {
 
 // While Zepto code runs it holds this lock; it is given up during calls into Go. So functions that
 // Go calls from several threads, such as web request handlers, take turns.
-var lock sync.RWMutex
+var lock gate
 
 func goEnter() { lock.Unlock() }
 func goLeave() { lock.Lock() }
@@ -284,6 +284,14 @@ func flat[T any](o Opt[Opt[T]]) Opt[T] { return o.v }
 func is[V any](x any) bool { _, ok := x.(V); return ok }
 
 func copyStruct[T any](p *T) *T { c := *p; return &c }
+
+// hasValue checks the use of a global variable that a first value above it may reach through a function value.
+func hasValue[T any](ok bool, v T, name string) T {
+	if !ok {
+		failf("the global `%s` is used before it has its first value", name)
+	}
+	return v
+}
 
 func splitCheck(have, want int) {
 	if have != want {
@@ -481,6 +489,9 @@ func isqrt(a int) int {
 	return r
 }
 
+func both(a, b bool) bool   { return a && b }
+func either(a, b bool) bool { return a || b }
+
 func boolInt(b bool) int {
 	if b {
 		return 1
@@ -596,6 +607,13 @@ func floatToBig(f float64) *Big {
 
 // --- float ---
 
+// fadd, fsub, fmul and fneg are for numbers that are written in the program: Go would compute them when it
+// compiles, and refuse a result that is too large.
+func fadd(a, b float64) float64 { return a + b }
+func fsub(a, b float64) float64 { return a - b }
+func fmul(a, b float64) float64 { return float64(a * b) }
+func fneg(a float64) float64    { return -a }
+
 func fdiv(a, b float64) float64 {
 	if b == 0 {
 		fail("division by zero")
@@ -696,6 +714,33 @@ func floatToInt(f float64) int {
 }
 
 func roundInt(f float64) int { return floatToInt(math.RoundToEven(f)) }
+
+// roundIntTo rounds to tens, hundreds, ... if n is negative; halves go to the even side.
+func roundIntTo(a, n int) int {
+	if n >= 0 {
+		return a
+	}
+	r := bigRoundTo(bigOf(a), n)
+	if !r.IsInt64() {
+		overflow()
+	}
+	return int(r.Int64())
+}
+
+func bigRoundTo(a *Big, n int) *Big {
+	if n >= 0 {
+		return a
+	}
+	if n < -a.BitLen()/3-2 { // more digits than a has
+		return new(Big)
+	}
+	p := new(Big).Exp(big.NewInt(10), big.NewInt(int64(-n)), nil)
+	q, r := new(Big).DivMod(a, p, new(Big))
+	if c := r.Lsh(r, 1).Cmp(p); c > 0 || c == 0 && q.Bit(0) == 1 {
+		q.Add(q, big.NewInt(1))
+	}
+	return q.Mul(q, p)
+}
 
 func roundTo(f float64, n int) float64 {
 	if math.IsNaN(f) || math.IsInf(f, 0) || n > 300 {
@@ -1108,30 +1153,35 @@ func listSlice[T any](l *List[T], a, ka, b, kb, step int) *List[T] {
 	return r
 }
 
-type rangeIter struct {
-	v, hi, step int
-	started     bool
-}
-
-func newRange(lo, hi, step int) *rangeIter {
-	if step == 0 {
+// rangeOf starts a range: its first number, how many numbers it has, and its step. Counting them ends it
+// also next to the largest and the smallest int.
+func rangeOf(lo, hi, step int) (first int, n uint, by int) {
+	switch {
+	case step > 0 && lo < hi:
+		n = (uint(hi)-uint(lo)-1)/uint(step) + 1
+	case step < 0 && lo > hi:
+		n = (uint(lo)-uint(hi)-1)/-uint(step) + 1
+	case step == 0:
 		fail("the step of range cannot be 0")
 	}
-	return &rangeIter{v: lo, hi: hi, step: step}
+	return lo, n, step
 }
 
-func (r *rangeIter) next() bool {
-	if r.started {
-		r.v += r.step
+// after is the next number of a range with a fixed step, or the last int if there is none.
+func after(i, step int) int {
+	if j := i + step; (j > i) == (step > 0) {
+		return j
 	}
-	r.started = true
-	return r.step > 0 && r.v < r.hi || r.step < 0 && r.v > r.hi
+	if step > 0 {
+		return math.MaxInt
+	}
+	return math.MinInt
 }
 
 func rangeList(lo, hi, step int) *List[int] {
 	l := &List[int]{}
-	for r := newRange(lo, hi, step); r.next(); {
-		l.a = append(l.a, r.v)
+	for i, n, by := rangeOf(lo, hi, step); n > 0; i, n = i+by, n-1 {
+		l.a = append(l.a, i)
 	}
 	return l
 }
@@ -1160,7 +1210,7 @@ func zip3[A, B, C any](a *List[A], b *List[B], c *List[C]) *List[Tup3[A, B, C]] 
 	return &List[Tup3[A, B, C]]{r}
 }
 
-func mapList[A, B any](l *List[A], f func(A) B) *List[B] {
+func mapList[A, B any](f func(A) B, l *List[A]) *List[B] {
 	r := make([]B, len(l.a))
 	for i, x := range l.a {
 		r[i] = f(x)
@@ -1168,7 +1218,7 @@ func mapList[A, B any](l *List[A], f func(A) B) *List[B] {
 	return &List[B]{r}
 }
 
-func filterList[A any](l *List[A], f func(A) bool) *List[A] {
+func filterList[A any](f func(A) bool, l *List[A]) *List[A] {
 	r := &List[A]{}
 	for _, x := range l.a {
 		if f(x) {
@@ -1990,7 +2040,7 @@ func (f spec) number(neg bool, prefix, digits string) string {
 			return d
 		}
 		end := 0
-		for end < len(d) && isAlnum(d[end]) && d[end] != 'e' {
+		for end < len(d) && isAlnum(d[end]) && d[end] != 'e' && d[end] != 'E' {
 			end++
 		}
 		step := 3
@@ -2009,9 +2059,8 @@ func (f spec) number(neg bool, prefix, digits string) string {
 	sign += prefix
 	body := group(digits)
 	if f.zero && f.align == 0 || f.align == '=' {
-		fill := f.fill
-		if f.zero && f.align == 0 {
-			fill = "0"
+		fill := f.padFill()
+		if fill == "0" {
 			for f.comma != 0 && len(sign)+len(group(digits)) < f.width {
 				digits = "0" + digits
 			}
@@ -2062,7 +2111,7 @@ func fmtFloat(x float64, f spec) string {
 	neg := math.Signbit(x) && !math.IsNaN(x)
 	a := math.Abs(x)
 	if math.IsNaN(x) || math.IsInf(x, 0) {
-		f.zero = false
+		f.comma = 0
 		d := showFloat(a)
 		if f.typ == 'E' || f.typ == 'F' || f.typ == 'G' {
 			d = strings.ToUpper(d)
@@ -2071,9 +2120,23 @@ func fmtFloat(x float64, f spec) string {
 		}
 		return f.number(neg, "", d)
 	}
+	if f.typ == '%' && math.IsInf(a*100, 0) {
+		f.comma = 0
+		return f.number(neg, "", "inf%")
+	}
 	prec := f.prec
 	if prec < 0 {
 		prec = 6
+	}
+	point := func(d string) string { // the flag # keeps the point even if no digit follows it
+		i := len(d)
+		if j := strings.IndexAny(d, "eE%"); j >= 0 {
+			i = j
+		}
+		if f.alt && !strings.Contains(d, ".") {
+			return d[:i] + "." + d[i:]
+		}
+		return d
 	}
 	var d string
 	switch f.typ {
@@ -2095,7 +2158,7 @@ func fmtFloat(x float64, f spec) string {
 			d = general(a, max(prec, 1), true, f.alt)
 		}
 	}
-	return f.number(neg, "", d)
+	return f.number(neg, "", point(d))
 }
 
 // general is the format g. all keeps the zeros at the end (the flag #).

@@ -1,0 +1,9 @@
+# A call that gives nothing is no element of a list, nothing to match, and nothing for map(f, xs).
+fn main() {
+    let xs = [print(1)]
+    let m = {"a": 1, "b": print(2)}
+    match print(3) {
+        _ => print("?")
+    }
+    print(map(x => print(x), [1, 2]))
+}

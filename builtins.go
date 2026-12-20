@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 // A built-in is described once: how its arguments are checked, its result type,
@@ -449,26 +450,39 @@ func (c *checker) builtin(e *Call, name string, want *Type) *Type {
 			}
 		}
 		sep, end := Expr(&StrLit{node{t: tyStr}, " "}), Expr(&StrLit{node{t: tyStr}, "\n"})
-		for _, a := range e.Named {
+		endFirst := false // they are computed in the order in which they are written
+		for i, a := range e.Named {
 			c.checkTo(&a.X, tyStr, "`"+a.Name+"`")
 			if a.Name == "sep" {
 				sep = a.X
 			} else {
-				end = a.X
+				end, endFirst = a.X, i == 0
 			}
 		}
 		args := e.Args
 		e.argv = append(slices.Clone(args), sep, end)
+		if endFirst {
+			e.argv = append(slices.Clone(args), end, sep)
+		}
 		fn := map[string]string{"print": "printOut", "eprint": "printErr"}[name]
 		e.emit = func(g *gen, a []string) string {
-			if impure(sep) || impure(end) { // they stand last, but Go would compute them first
-				for i := 0; i < n; i++ {
-					if !simple(a[i]) {
-						t := g.tmp()
-						g.emit("%s := %s", t, a[i])
-						a[i] = t
-					}
+			keep := func(i int) {
+				if !simple(a[i]) {
+					t := g.tmp()
+					g.emit("%s := %s", t, a[i])
+					a[i] = t
 				}
+			}
+			if !simple(a[n]) || !simple(a[n+1]) { // they stand last, but Go would compute them first
+				for i := 0; i < n; i++ {
+					keep(i)
+				}
+			}
+			if endFirst {
+				if !simple(a[n+1]) {
+					keep(n)
+				}
+				a[n], a[n+1] = a[n+1], a[n]
 			}
 			s := fn + "(" + a[n] + ", " + a[n+1]
 			for i := 0; i < n; i++ {
@@ -729,7 +743,10 @@ func (c *checker) builtin(e *Call, name string, want *Type) *Type {
 			r = newVar()
 		}
 		c.checkTo(&e.Args[0], fnOf(r, el), "the function")
-		e.code(name + "List($1, $0)")
+		e.code(name + "List($0, $1)")
+		if name == "map" && prune(r).K == kVoid {
+			return listOf(c.err(e.Args[0].P(), "use a `for` loop", "this function returns nothing"))
+		}
 		if name == "map" {
 			return listOf(r)
 		}
@@ -807,6 +824,11 @@ func (c *checker) builtin(e *Call, name string, want *Type) *Type {
 			return tyErr
 		}
 		t := c.num(&e.Args[0])
+		if len(e.Args) == 2 && (t.K == kInt || t.K == kBig) { // round(1250, -2) is 1200
+			c.checkTo(&e.Args[1], tyInt, "the number of digits")
+			e.code(map[Kind]string{kInt: "roundIntTo($0, $1)", kBig: "bigRoundTo($0, $1)"}[t.K])
+			return t
+		}
 		if len(e.Args) == 2 {
 			c.conv(&e.Args[0], tyFloat, "the number")
 			c.checkTo(&e.Args[1], tyInt, "the number of digits")
@@ -878,6 +900,10 @@ func (c *checker) builtin(e *Call, name string, want *Type) *Type {
 		e.code(name + "($0)")
 		if name == "ord" {
 			c.checkTo(&e.Args[0], tyStr, "the character")
+			if l, ok := e.Args[0].(*StrLit); ok && utf8.RuneCountInString(l.V) == 1 && utf8.ValidString(l.V) {
+				r, _ := utf8.DecodeRuneInString(l.V) // ord("{") is a constant
+				e.emit = func(*gen, []string) string { return fmt.Sprintf("int(%d)", r) }
+			}
 			return tyInt
 		}
 		c.checkTo(&e.Args[0], tyInt, "the code point")
@@ -1257,6 +1283,13 @@ func (c *checker) strMethod(e *Call, name string) *Type {
 	}
 	need, opt, _ := strings.Cut(m[0], "?")
 	res := map[string]*Type{"s": tyStr, "i": tyInt, "b": tyBool, "l": listOf(tyStr), "n": listOf(tyInt), "t": tupleOf(tyStr, tyStr, tyStr)}[m[1]]
+	if n := e.named("maxsplit"); n != nil && name == "split" && len(e.Args) == 1 && len(e.Named) == 1 { // s.split(",", maxsplit=1)
+		e.Args, e.argv, e.Named = append(slices.Clone(e.Args), n.X), append(slices.Clone(e.argv), n.X), nil
+	} else if n != nil && name == "split" && len(e.Args) == 0 {
+		c.args(e)
+		c.err(n.Pos, "give the separator too: `s.split(\" \", maxsplit=1)`", "`split` at any whitespace has no `maxsplit`")
+		return res
+	}
 	if !c.count(e, name, len(need), len(need)+len(opt)) {
 		return res
 	}

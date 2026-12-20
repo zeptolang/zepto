@@ -247,7 +247,7 @@ def defaults(c, zepto):
             p = os.path.join(d, "p.zepto")
             open(p, "w").write(defaults_program(decl, use))
             r = subprocess.run([zepto, "emit", p], capture_output=True, text=True, timeout=300)
-            flags = re.findall(r'splitPath\("(/\w)"\), bind_\d+, (\w+), (\w+)\}', r.stdout)
+            flags = re.findall(r'splitPath\("(/\w)"\), run: bind_\d+, reads: (\w+), repeat: (\w+)\}', r.stdout)
             c(r.returncode == 0 and flags == [("/w", "false", "false"), ("/r", "false", "false"), ("/q", "false", "false")],
               f"a {what} that changes a global: no repeat, no reading alongside", (r.stderr[-300:], flags))
 
@@ -432,7 +432,8 @@ def check(c, s, race):
         c(max(took) < 10, "no signup starves while others write", round(max(took), 2))
     c(busy == ["1"] * 8, "a route that changes a global hashes under the lock: no 409, each counted once" + tag, busy)
     c(pays == [200] * 6 and COUNT[0] - start_count == 6, "a fetch before a hash is sent once per request" + tag, (pays, COUNT[0] - start_count))
-    c(s.post("/salts").text == "5", "five hashes of one password in a route have five salts" + tag, s.post("/salts").text)
+    r = s.post("/salts", timeout=120)
+    c(r.text == "5", "five hashes of one password in a route have five salts" + tag, (r.status, r.text))
 
     r = s.get("/redirect")
     c(r.text == "307 http://example.invalid/", "fetch does not follow a redirect: the 3xx is the answer" + tag, r.text)

@@ -13,7 +13,7 @@ import (
 	"unicode"
 )
 
-const version = "0.2.0"
+const version = "0.2.3"
 
 //go:embed runtime/*.go
 var runtimeFiles embed.FS
@@ -299,27 +299,40 @@ func (p *Program) names() (names []string) {
 // about names that are not declared. The tests are always checked, but only a build for `zepto test`
 // contains them.
 func compile(files []*Source, dir bool, hint func(name string) string, test bool) (code string, d *Diags) {
+	for absent := map[string]bool{}; ; {
+		n := len(absent)
+		if code, d = compileOnce(files, dir, hint, test, absent); len(absent) == n {
+			return code, d
+		}
+	}
+}
+
+// compileOnce is compile with a set of global variables that may be none later (see checker.absent). If it
+// finds more of them, it adds them, and its result does not count.
+func compileOnce(files []*Source, dir bool, hint func(name string) string, test bool, absent map[string]bool) (code string, d *Diags) {
 	d = &Diags{}
 	prog := &Program{Files: files, Dir: dir, hint: hint, testing: test}
-	src := ""
 	for i, f := range files {
 		one, errs := parseFile(f.Text, i)
 		d.list = append(d.list, errs...)
 		prog.add(one)
-		src += f.Text + "\n"
 	}
 	if len(d.list) > 0 {
 		return "", d
 	}
-	prelude(prog, src)
-	if len(prog.Routes) > 0 || strings.Contains(src, "Response") || strings.Contains(src, "Request") {
+	prelude(prog)
+	if len(prog.Routes) > 0 || prog.uses("Response", "Request") {
 		addPrelude(prog, webPrelude)
 	}
-	servicePrelude(prog, src) // web.go
-	if strings.Contains(src, "parse_date") || strings.Contains(src, "Date") {
+	servicePrelude(prog) // web.go
+	if prog.uses("parse_date", "Date") {
 		addPrelude(prog, datePrelude)
 	}
-	check(prog, d)
+	known := len(absent)
+	check(prog, d, absent)
+	if len(absent) > known {
+		return "", d
+	}
 	if len(d.list) > 0 {
 		return "", d
 	}

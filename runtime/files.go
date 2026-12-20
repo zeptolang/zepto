@@ -5,12 +5,21 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"strings"
+	"syscall"
 )
 
 // check turns a Go error about a file into a short message: "notes.txt: no such file or directory".
 func check(err error) {
 	var p *fs.PathError
 	if errors.As(err, &p) {
+		if inRoutes.Load() > 0 { // a name that no file can have came with the request
+			if errors.Is(err, syscall.ENAMETOOLONG) {
+				failStatus(400, "the file name is too long")
+			} else if strings.Contains(p.Path, "\x00") {
+				failStatus(400, "the file name has a character with the code 0")
+			}
+		}
 		fail(p.Path + ": " + p.Err.Error())
 	}
 	if err != nil {

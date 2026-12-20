@@ -1,6 +1,6 @@
 # Zepto 0.2
 
-Zepto is a small statically typed language that compiles to a native program. It has braces and `fn` like Rust or Swift, and the everyday library of Python. **Where a name below also exists in Python, it behaves as in Python**, unless this sheet says otherwise. The common functions need no import.
+Zepto is a small statically typed language that compiles to a native program. It has braces like Rust and the everyday library of Python. **Where a name below also exists in Python, it behaves as in Python**, unless this sheet says otherwise.
 
 ```
 # Comments start with a hash. This program reads a playlist, one "title;seconds;rating" per line.
@@ -50,14 +50,15 @@ fn main() {
 ```
 
 ## Program
-- A program is one file, or a folder: all `.zepto` files in it and its subfolders are one program (names starting with `.` or `_` are skipped). Names are shared, order does not matter, there are no imports. `zepto run .`, `build`, `check`, `fmt` and `test` take the folder. Files hold `fn`, `struct`, `enum`, `type Name = T` and global `let` declarations. Execution starts at `fn main()`.
+- A program is one file, or a folder: all `.zepto` files in it and its subfolders are one program. Names are shared, order does not matter, there are no imports. `zepto run .`, `build`, `check`, `fmt` and `test` take the folder. Files hold `fn`, `struct`, `enum`, `type Name = T` and global `let` declarations. Execution starts at `fn main()`.
 - A newline ends a statement, except inside `()` and `[]`, after a binary operator or comma, and before a line that starts with `.`, `and`, `or`.
 - Blocks always have braces. Conditions need no parentheses and must be `bool`: write `len(xs) > 0`, `x != none`.
-- There is one standard style, written by `zepto fmt`: four spaces, one statement per line, and `if c { return }` on one line when it is short.
+- Reserved words: `fn struct enum let if elif else while for in match return break continue try catch and or not true false none`. All other names are free.
+- `zepto fmt` writes the one standard style.
 
 ## Types
 `int` (64-bit, overflow is a runtime error, never wraps), `big` (integer of any size), `float`, `bool`, `str`, list `[T]`, map `{K: V}`, set `{T}`, tuple `(A, B)`, optional `T?`, function `fn(A, B) -> R`, structs and enums.
-- `int` converts to `float` or `big` by itself where one is needed. Every other conversion is explicit: `int(x)`, `float(x)`, `big(x)`, `str(x)`. `int(big)` fails if the value does not fit, and `wrap64(x)` turns a `big` into an `int` modulo 2^64, like C.
+- `int` converts to `float` or `big` by itself where one is needed. Every other conversion is explicit: `int(x)`, `float(x)`, `big(x)`, `str(x)`. `int(big)` fails if the value does not fit, and `wrap64(x)` turns a `big` into an `int` modulo 2^64.
 - Every integer operator, format and function (`trunc_div`, `gcd`, `pow`, ...) also works on `big`. A literal too large for `int` is a `big`.
 - Lists, maps, sets and structs are references, as in Python: assigning or passing one does not copy it. Use `.copy()`. `str`, tuples and enum values are immutable.
 - Map keys and set elements: `int`, `float`, `bool`, `str`, enums without payloads, and tuples of these.
@@ -65,10 +66,10 @@ fn main() {
 - `==` compares contents, except for structs, where it means "the same object". `<` works on numbers, strings (by byte), bools, lists and tuples.
 
 ## Variables and functions
-- `let x = 1` declares a variable, and `x = 2` changes it. Every variable can be changed. `let xs: [int] = []` gives the type when it is not clear. `let a, b = pair`, `let x, y = line.split()` and `a, b = b, a` work.
+- `let x = 1` declares a variable, and `x = 2` changes it. `let xs: [int] = []` gives the type when it is not clear. `let a, b = pair`, `let x, y = line.split()` and `a, b = b, a` work.
 - `fn add(a: int, b: int = 0) -> int { return a + b }`. Parameter types are required. Leave out `-> T` when nothing is returned.
 - Function values: `x => x + 1`, `(a, b) => a + b`, `(a: int) => { ...; return a }`. They can read and change the variables around them. So can an `fn` declared inside another `fn`.
-- There are no user-defined generics, classes, inheritance, operator overloading or modules.
+- There are no generics, classes or modules.
 
 ## Structs and enums
 - Create structs like function calls: `Item("pen", qty=3)`. Fields without a default are required, but a `T?` field defaults to `none`. A default such as `[]` or `{}` is made anew for each struct.
@@ -87,12 +88,12 @@ fn main() {
 `fail("message")` stops the program with that message, unless a surrounding `try { ... } catch e { ... }` handles it. `e` is the message, a `str`. Runtime errors (bad index, missing key, overflow, division by zero, `int("x")`) can be caught in the same way.
 
 ## Operators
-`+ - * / // % **`, `== != < <= > >=`, `and or not`, `in`, `not in`, `& | ^ ~ << >>`, `??`, and `+=` and the like, with Python's precedence. Chains such as `a <= x < b` work.
-- `/` always gives a `float`. `//` and `%` on integers round down, as in Python: `-7 // 2 == -4`, `-7 % 2 == 1`. For rounding toward zero, as in C, use `trunc_div(a, b)` and `trunc_mod(a, b)`.
-- `+` joins strings and lists. `"ab" * 3` and `[0] * n` repeat. For nested lists write `[[0] * w for _ in range(h)]`.
+`+ - * / // % **`, `== != < <= > >=`, `and or not`, `in`, `not in`, `& | ^ ~ << >>`, `??`, and `+=` and the like, with Python's precedence.
+- `/` always gives a `float`. `//` and `%` on integers round down, as in Python: `-7 // 2 == -4`, `-7 % 2 == 1`. Toward zero: `trunc_div(a, b)` and `trunc_mod(a, b)`.
+- `+` joins strings and lists. `"ab" * 3` and `[0] * n` repeat.
 
 ## Strings
-- `"..."` or `'...'` with escapes `\n \t \\ \" \' \0 \xHH \u{1F600}`. Multi-line: `"""..."""`. There is no separate character type.
+- `"..."` or `'...'` with escapes `\n \t \\ \" \' \0 \xHH \u{1F600}`. Multi-line: `"""..."""`.
 - `f"{x} {y:>8} {z:.2f} {n:05d} {m:+d} {h:x}"` uses Python's format rules. Write `{{` for a literal brace. Plain strings do not interpolate.
 - A `str` is UTF-8 bytes. `len(s)`, `s[i]` and `s[a:b]` count **bytes**, and `s[i]` is a one-byte `str`. `for c in s` and `list(s)` go over whole characters. `ord(c)` gives the code point, `chr(n)` the character, `s.bytes()` a `[int]`, and `bytes(xs)` turns it back into a `str` (each 0..255).
 - Methods: `split strip lstrip rstrip splitlines join replace find rfind count startswith endswith removeprefix removesuffix upper lower isdigit isalpha isalnum isspace isupper islower ljust rjust center zfill`. The `is...` methods look only at ASCII.
@@ -106,61 +107,58 @@ fn main() {
 
 ## Built-in functions
 - Input: `read_all() -> str`, `read_lines() -> [str]` (without line ends), `read_line() -> str?` (`none` at the end of input).
-- Output: `print(a, b, sep=" ", end="\n")`. Values print as in Python, except `true`, `false` and `none`. Output is buffered, so `print` is fast. `eprint` writes to stderr. `exit(code)`.
-- `len range enumerate zip sorted reversed min max sum any all abs round divmod pow ord chr list set str int float big bool`. `sorted`, `sort`, `min` and `max` take `key=`, and the sorts take `reverse=true`. Sorting is stable.
+- Output: `print(a, b, sep=" ", end="\n")`. Values print as in Python, except `true`, `false` and `none`. Output is buffered. `eprint` writes to stderr. `exit(code)`.
+- `len range enumerate zip sorted reversed min max sum any all abs round divmod pow ord chr list set str int float big bool`. `sorted`, `sort`, `min` and `max` take `key=`, and the sorts take `reverse=true`. 
 - `parse_int(s) -> int?` and `parse_float(s) -> float?` give `none` for bad input, where `int(s)` fails. `int(s, 16)` reads another base.
 - `sqrt floor ceil sin cos tan atan2 exp log isqrt gcd`, and the constants `pi` and `inf`. `floor` and `ceil` return `int`.
-- Files: `read_file(path) -> str`, `write_file(path, text)`, `append_file(path, text)`, `file_exists(path)`, `is_dir(path)`, `list_dir(path) -> [str]`, `make_dir(path)`, `remove_file(path)`, `make_executable(path)` (lets the file run). `args() -> [str]` are the command-line arguments, `env(name) -> str?` an environment variable (`none` if it is missing or empty).
+- Files: `read_file(path) -> str`, `write_file(path, text)`, `append_file(path, text)`, `file_exists(path)`, `is_dir(path)`, `list_dir(path) -> [str]`, `make_dir(path)`, `remove_file(path)`, `make_executable(path)`. `args() -> [str]` are the command-line arguments, `env(name) -> str?` an environment variable (`none` if it is missing or empty).
 - Priority queue on a list, smallest first: `heappush(h, x)`, `heappop(h)`. Use tuples to set the order.
 
 ## JSON
-- `let cfg: Config = parse_json(text)` reads JSON into the expected type: structs by field name (a missing field takes its default, unknown keys are ignored), lists, maps with `str` or `int` keys, tuples, optionals, enums. Wrong data fails with the place: `JSON: .items[2].price should be a number, but it is a string`.
+- `let cfg: Config = parse_json(text)` reads JSON into the expected type: structs by field name (a missing field takes its default, unknown keys are ignored), lists, maps with `str` or `int` keys, tuples, optionals, enums. Wrong data fails, and the message names the place.
 - `to_json(value)` writes any such value, `to_json(value, indent=2)` on several lines.
 - For data of unknown shape there is `enum Json { JNull, JBool(value: bool), JInt(value: int), JFloat(value: float), JStr(value: str), JList(items: [Json]), JMap(items: {str: Json}) }`.
 
 ## Web services
-A service is a set of tables and routes. Here is a complete one: polls in which users vote.
+A service is tables and routes, split by topic into short files. Here is one: polls in which users vote.
 
+`main.zepto`:
 ```
 table User { username: str unique, password: str }
-table Session { hash: str unique, user_id: int }
+table Session { hash: str unique, user_id: User.id cascade }
 
 table Poll {
-    owner_id: int
+    owner_id: User.id cascade
     question: str
     options: [str]
     open: bool = true
     created_at: int
 }
 
-table Vote { poll_id: int, user_id: int, option: int }
+table Vote {
+    poll_id: Poll.id cascade
+    user_id: User.id cascade
+    option: int
+    unique(poll_id, user_id)
+}
 
+route GET "/health" () -> str {
+    return "ok"
+}
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1])
+}
+```
+
+`accounts.zepto`:
+```
 struct Login { username: str(3..20, "[a-z0-9]+"), password: str(8..100) }
-struct NewPoll { question: str(1..200), options: [str(1..80)](2..10) }
-struct PollOut { id: int, question: str, options: [str], open: bool, votes: [int] }
 
 fn auth(req: Request) -> User {
     let s = Session.find(hash=sha256(req.bearer()))
     if s == none { fail(401, "log in first") }
     return User.get(s.user_id)!
-}
-
-fn own_poll(me: User, id: int) -> Poll {
-    let p = Poll.get(id) ?? fail(404, "no such poll")
-    if p.owner_id != me.id { fail(403, "this is not your poll") }
-    return p
-}
-
-fn show(p: Poll) -> PollOut {
-    let votes = [0] * len(p.options)
-    for v in Vote.all(poll_id=p.id) {
-        votes[v.option] += 1
-    }
-    return PollOut(p.id, p.question, p.options, p.open, votes)
-}
-
-route GET "/health" () -> str {
-    return "ok"
 }
 
 route POST "/register" (body: Login) -> 201 {str: int} {
@@ -177,6 +175,30 @@ route POST "/login" (body: Login) -> {str: str} {
     Session.add(hash=sha256(token), user_id=u.id)
     return {"token": token}
 }
+```
+
+`polls.zepto`:
+```
+struct NewPoll { question: str(1..200), options: [str(1..80)](2..10) }
+struct PollOut { id: int, question: str, options: [str], open: bool, votes: [int] }
+
+fn find_poll(id: int) -> Poll {
+    return Poll.get(id) ?? fail(404, "no such poll")
+}
+
+fn own_poll(me: User, id: int) -> Poll {
+    let p = find_poll(id)
+    if p.owner_id != me.id { fail(403, "this is not your poll") }
+    return p
+}
+
+fn show(p: Poll) -> PollOut {
+    let votes = [0] * len(p.options)
+    for v in Vote.all(poll_id=p.id) {
+        votes[v.option] += 1
+    }
+    return PollOut(p.id, p.question, p.options, p.open, votes)
+}
 
 route POST "/polls" (me: User = auth, body: NewPoll) -> 201 PollOut {
     return show(Poll.add(owner_id=me.id, question=body.question, options=body.options, created_at=now_ms()))
@@ -188,76 +210,75 @@ route GET "/polls" (q: str = "", sort: str("new" | "question") = "new", limit: i
     return [show(p) for p in found[:limit]]
 }
 
-route POST "/polls/{id}/votes" (me: User = auth, id: int, option: int = body) {
-    let p = Poll.get(id) ?? fail(404, "no such poll")
-    if not p.open or Vote.find(poll_id=id, user_id=me.id) != none {
-        fail(409, "you can't vote here any more")
-    }
-    if not 0 <= option < len(p.options) { fail(400, "no such option") }
-    Vote.add(poll_id=id, user_id=me.id, option=option)
+route PATCH "/polls/{id}" (me: User = auth, poll: Poll = own_poll, open: bool = body) {
+    poll.open = open
 }
 
-route DELETE "/polls/{id}" (me: User = auth, id: int) {
-    let p = own_poll(me, id)
-    for v in Vote.all(poll_id=id) {
-        v.delete()
-    }
-    p.delete()
+route DELETE "/polls/{id}" (me: User = auth, poll: Poll = own_poll) {
+    poll.delete()
 }
 
-route GET "/polls/{id}/page" (id: int) -> Html {
-    let p = Poll.get(id) ?? fail(404, "no such poll")
-    let rows = [html"<li>{o}: {n}</li>" for o, n in zip(p.options, show(p).votes)]
-    return html"<!doctype html><title>{p.question}</title><h1>{p.question}</h1><ul>{rows}</ul>"
+route POST "/polls/{id}/votes" (me: User = auth, poll: Poll = find_poll, option: int = body) {
+    if not 0 <= option < len(poll.options) { fail(400, "no such option") }
+    if not poll.open { fail(409, "this poll is closed") }
+    Vote.add(poll_id=poll.id, user_id=me.id, option=option)
 }
 
-fn main() {
-    serve(port=int(args()[0]), data=args()[1])
+route GET "/polls/{id}/page" (poll: Poll = find_poll) -> Html {
+    let rows = [html"<li>{o}: {n}</li>" for o, n in zip(poll.options, show(poll).votes)]
+    return html"<!doctype html><title>{poll.question}</title><h1>{poll.question}</h1><ul>{rows}</ul>"
 }
 ```
 
-**Field rules.** In a struct that is read from a request, `str(1..200)` limits the length in characters, `str(3..20, "[a-z0-9]+")` also demands that the whole text matches a regular expression, `str("a" | "b")` lists the allowed values, `str(date)` and `str(datetime)` accept only real dates (`2026-05-01`) and times (`2026-05-01T12:30`, optionally with `:SS` and `Z`), `int(0..100)` and `float(0.0..1.0)` limit the value, and `[T](1..50)` the number of elements. One side may be left out: `str(..500)`, `int(1..)`. Rules can also be given for route parameters. An optional filter with fixed values is `status: str("open" | "closed")?`: other values are refused, and without it `status` is `none`. A rule may have a name: `type Role = str("admin" | "member")` is checked wherever a `Role` is read from a request or from JSON.
+**Field rules.** In a struct that is read from a request, `str(1..200)` limits the length in characters, `str(3..20, "[a-z0-9]+")` also demands that the whole text matches a regular expression, `str("a" | "b")` lists the allowed values, `str(date)` and `str(datetime)` accept only real dates (`2026-05-01`) and times (`2026-05-01T12:30`, optionally `:SS` and `Z`), `int(0..100)` and `float(0.0..1.0)` limit the value, and `[T](1..50)` the number of elements. One side may be left out: `str(..500)`, `int(1..)`. Rules can also be given for route parameters. An optional filter with fixed values is `status: str("open" | "closed")?`. A rule may have a name: `type Role = str("admin" | "member")` is checked wherever a `Role` is read from a request or from JSON.
 
-**Routes.** `route METHOD "/path/{name}" (parameters) -> STATUS Type { ... }`. The status is 200 if it is left out; a route without a result answers 204. The result becomes JSON (`Html` a page, `str` plain text). Parameters are filled from left to right:
-- a name that occurs in the path: that part of the path (404 if it is not an `int` although it should be one);
+**Routes.** `route METHOD "/path/{name}" (parameters) -> STATUS Type { ... }`. The status is 200 if it is left out; a route without a result answers 204. The result becomes JSON (`Html` a page, `str` plain text). Parameters are filled from left to right, and each is read and checked only when those to its left are done:
+- a name that occurs in the path: that part of the path (404 if it should be an `int` but is not);
 - `body: SomeStruct`: the JSON body or an HTML form (give a checkbox the default `false`); `name: T = body` takes a single field of the body. Unknown fields are ignored;
-- `name: T = some_function`: the result of calling it with the `Request`;
+- `name: T = some_function`: the result of calling it. A parameter of the function is the `Request`, or the route parameter to the left or part of the path with its name (`own_poll` gets `me` and `id`). So PATCH above answers with the first that applies of 401, 404, 403, 400;
 - `req: Request`: the request itself: `req.header("X-Key") -> str?`, `req.bearer() -> str` (the token from `Authorization: Bearer`, or `""`), `req.text() -> str` (the raw body), `req.url`, `req.cookie(name) -> str?`;
 - `photo: Upload`: a file sent in a `multipart/form-data` form, with `photo.filename`, `photo.type` and `photo.data` (the bytes, in a `str`; save them with `write_file`, a table keeps only text);
 - everything else: a query parameter, optional if it has a default.
 
-Whole numbers in requests are limited to 2^53. A missing, mistyped (`5.0` is not an `int`) or forbidden value is answered with 400, a body over 1 MB with 413 (`serve(..., max_body=...)`), an unknown path with 404. `fail(status, message)` answers with that status. All errors have the body `{"error": message}`.
+Whole numbers in requests are limited to 2^53. A missing, mistyped or forbidden value is answered with 400, a body over 1 MB with 413 (`serve(..., max_body=...)`), an unknown path with 404. `fail(status, message)` answers with that status. All errors have the body `{"error": message}`.
 
-**A route runs alone and completely.** Requests behave as if they ran one after the other, and when a route fails, all its changes to tables are undone. So checks followed by changes are safe without locks or transactions. The exception is `fetch(url, method="GET", body="", headers={}, timeout=10.0) -> Response`: while it waits, other requests run. Call it before the first change to a table (after one it is an error), and read rows again after it. A network error or timeout is a `fail`, an answer with any status is not. `every 3600 { ... }` runs a block every hour while `serve` runs, like a route.
+**A route runs alone and completely.** Requests behave as if they ran one after the other, and when a route fails, all its changes to tables are undone. So no locks or transactions are needed. The exception is `fetch(url, method="GET", body="", headers={}, timeout=10.0) -> Response`: while it waits, other requests run. Call it before the first change to a table (after one it is an error), and read rows again after it. A network error or timeout is a `fail`, an answer with any status is not. `every 3600 { ... }` runs a block every hour while `serve` runs, like a route.
 
-In a struct, a `T?` field that was not sent is `none`, like one that was sent as `null`.
+In a struct, a `T?` field that was not sent or is `null` is `none`.
+
+**Events.** A route with the result `Events` answers bit by bit (server-sent events), for live pages: `send(value, event="name")` sends a `str` or JSON at once, and `sleep(1.0)` waits. Both store what the route has changed and let other requests run, so read rows again after them. The route ends when the client has gone.
 
 **Partial updates.** `body: partial Changes` makes every field optional: `body.has("title")` tells whether a field was sent (then `body.title` is a plain value), and `body.apply(note)` copies the sent fields to a row or struct.
 
-**Tables.** A `table` is a struct whose rows are stored in the data directory and survive a restart. An answer is sent only after its changes are on the disk. Each row has an `id: int` that is never used again. Column types are the same as for JSON.
+**Tables.** A `table` is a struct whose rows are stored in the data directory. An answer is sent only after its changes are on the disk. Each row has an `id: int` that is never used again. Column types are the same as for JSON.
 - `T.add(field=value, ...) -> T` stores a new row, `row.delete()` removes it, and changing a field (`row.title = "x"`) is saved.
-- `T.get(id) -> T?`, `T.find(a=x, b=y) -> T?` (the first row with these values) and `T.all(a=x) -> [T]` are fast, also for large tables.
+- `T.get(id) -> T?`, `T.find(a=x, b=y) -> T?` (the first row with these values) and `T.all(a=x) -> [T]` are fast.
 - A table can be used like a list in order of `id`: `for r in T`, `[r for r in T if ...]`, `len(T)`.
-- `unique` columns: a second equal value fails with 409.
+- A `unique` column holds no value twice, and the line `unique(poll_id, user_id)` in a table forbids equal pairs. Rules hold for columns too: `stock: int(0..)`. A change that breaks one of these fails with 409.
+- `poll_id: Poll.id` is an `int` that must be the `id` of a row of `Poll` (`Poll.id?` may be `none`). A row cannot be deleted while others refer to it (409). Those with `cascade` after the type are deleted with it: above, the votes with their poll.
 - A list, map, set or struct in a row is changed through the row: `row.tags.append(x)`, `row.parts[0].qty += 1`. Everything else that is read out of a row is a copy: `let t = row.tags`, `for p in row.parts`, an argument of a function.
 
-**Changing tables.** The data file records the tables it was written with, and at start the program compares them with its own. A new column needs a default, `T?`, or a `migrate` that assigns it. A renamed column says `title: str was name` (`unique` stands before `was`, a default after it); a renamed table, `table Task was Todo { ... }`. Data that may be deleted needs `drop Task.notes` or `drop Todo` at top level. `int` may become `float` or `big`, `T` may become `T?`, enums may get variants. Any other change is a `migrate`, which runs once for its name on a data folder, for every stored row:
+**Changing tables.** The data file records the tables it was written with, and at start the program compares them with its own. A new column needs a default, `T?`, or a `migrate` that assigns it. A renamed column says `title: str was name` (`unique` and `cascade` stand before `was`, a default after it); a renamed table, `table Task was Todo { ... }`. Data that may be deleted needs `drop Task.notes` or `drop Todo` at top level. `int` may become `float` or `big`, `T` may become `T?`, enums may get variants. Any other change is a `migrate`, which runs once for its name on a data folder, in source order:
 
 ```
 struct OldTask { minutes: float }
 migrate "minutes to seconds" (row: Task, old: OldTask) { row.seconds = round(old.minutes * 60) }
+
+migrate "number the tasks" {
+    for i, t in enumerate(Task) { t.number = i + 1 }
+}
 ```
 
-`row` already holds what carries over; `old` reads columns that are stored now (they need no `drop`) and may be left out. The body may also call `row.delete()` and add rows to other tables. Migrates run in source order; one that has run does nothing: delete it when it no longer compiles or its table changes again. Otherwise the program does not start, changes nothing, and prints the line to write. In a program that calls `serve`, tables hold their stored rows only from then on: using one earlier is a runtime error.
+With `row` it runs for every stored row: `row` already holds what carries over, and `old`, which may be left out, reads columns that are stored now (they need no `drop`). Without parameters it runs one time with all tables: for changes that depend on other rows, or turn rows of one table into rows of another. One that has run does nothing: delete it when it no longer compiles. If something is missing, the program does not start and prints the line to write. In a program that calls `serve`, using a table before that is a runtime error.
 
-**Answers.** `html"..."` is an f-string that escapes every inserted value; inserted `Html` and lists of `Html` stay as they are. In links, addresses that are not `http`, `https`, `mailto`, `tel`, `sms` or relative are removed. Values cannot be inserted into scripts, CSS, `on...` attributes, tag names, or outside the quotes of an attribute. A tag must end in the text in which it begins. `redirect(url, status=302)` and `Response(body, status=200, type="text/csv", headers={...})` can be returned from a route with the result type `Response`. `Response(body)` also takes `Html`. `r.set_cookie(name, value, max_age=none)` adds a cookie to a `Response` (`HttpOnly`, `SameSite=Lax`, `Secure`, for the whole site; `max_age=0` deletes it).
+**Answers.** `html"..."` is an f-string that escapes every inserted value; inserted `Html` and lists of `Html` stay as they are. Links that could run code become `#`. Values belong in text and in quoted attributes. `redirect(url, status=302)` and `Response(body, status=200, type="text/csv", headers={...})` can be returned from a route with the result type `Response`. `Response(body)` also takes `Html`. `r.set_cookie(name, value, max_age=none)` adds a cookie to a `Response` (`HttpOnly`, `SameSite=Lax`, `Secure`, for the whole site; `max_age=0` deletes it).
 
-**Helpers.** `hash_password(p)`, `check_password(p, hash)`, `random_token(length=32)` (letters and digits), `sha256(s) -> str` (hexadecimal; store tokens this way), `now_ms()`, `now()` (Unix seconds), `iso_time(seconds) -> str` (`2026-05-01T12:00:00Z`), `csv_rows(text) -> [[str]]`, `csv_text(rows) -> str` (cells that a spreadsheet would run as a formula are made harmless), `quote_url(s)`.
+**Helpers.** `hash_password(p)`, `check_password(p, hash)`, `random_token(length=32)` (letters and digits), `sha256(s) -> str` (hexadecimal; store tokens this way), `now_ms()`, `now()` (Unix seconds), `iso_time(seconds) -> str` (`2026-05-01T12:00:00Z`), `csv_rows(text) -> [[str]]`, `csv_text(rows) -> str` (formulas in cells are made harmless), `quote_url(s)`.
 
 **Dates and times** are plain text in the forms above, in UTC, so `<` and `sort` work. `today() -> str`, `add_days("2026-02-27", 2) == "2026-03-01"` (a time of day stays), `days_between(a, b) -> int`, `weekday(d) -> int` (0 is Monday), `unix_time(d) -> int` (seconds); the parts are `int(d[:4])`, `int(d[5:7])`, `int(d[8:10])`.
 
 ## Tests
-`test "name" { ... }` stands at the top level of any file. `zepto test` runs all tests, `zepto test . vote` those with `vote` in the name. Each starts with empty tables and fresh globals; nothing is stored. Other builds only check them.
+`test "name" { ... }` stands at the top level of any file. `zepto test .` runs all tests, `zepto test . vote` those with `vote` in the name. Each starts with empty tables and fresh globals.
 - `assert x` or `assert x, "message"`, in any code; a failed comparison shows both sides.
 - `call(method, path, body=none, token="", headers={})` runs a route without a network and returns a `Response` (`status`, `body`, `type`, `headers`); `body` is sent as JSON, but a `str` as it is, as `text/plain` unless `headers` names another `Content-Type`. Routes cannot use it.
 - In tests, `fetch` reaches no network: `fake_fetch(prefix, Response(...))` answers every URL starting with `prefix`.

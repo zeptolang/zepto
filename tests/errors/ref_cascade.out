@@ -1,0 +1,4 @@
+ref_cascade.zepto:5:44: error: `cascade` needs a column that refers to a table
+    table Poll { title: str, x: Pol.id, y: int cascade }
+                                               ^
+    help: write `y: Poll.id cascade`: the row is then deleted together with its Poll

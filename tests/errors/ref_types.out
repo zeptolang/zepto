@@ -1,0 +1,20 @@
+ref_types.zepto:1:15: error: `Poll.id` is a type only for a column of a table, which then refers to a row of `Poll`
+    struct S { a: Poll.id }
+                  ^
+    help: write `int` here
+ref_types.zepto:3:9: error: `Poll.id` is a type only for a column of a table, which then refers to a row of `Poll`
+    fn f(x: Poll.id) {}
+            ^
+    help: write `int` here
+ref_types.zepto:5:29: error: there is no table `Pol`
+    table Poll { title: str, x: Pol.id, y: S.id, z: [Poll.id] }
+                                ^
+    help: the tables are: Poll
+ref_types.zepto:5:40: error: there is no table `S`
+    table Poll { title: str, x: Pol.id, y: S.id, z: [Poll.id] }
+                                           ^
+    help: the tables are: Poll
+ref_types.zepto:5:50: error: `Poll.id` is a type only for a column of a table, which then refers to a row of `Poll`
+    table Poll { title: str, x: Pol.id, y: S.id, z: [Poll.id] }
+                                                     ^
+    help: write `int` here

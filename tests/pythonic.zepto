@@ -26,4 +26,5 @@ fn main() {
     print(f"{0.3:#g}|{12345:#g}|{x:E}|{-x:G}|{x:%}|{"ff": ^06s}|{3.0:#.3}|{5:>05}|{5: >05}|{"ff":^06s}")
     # a line ends with \n, \r\n or \r
     print("a\rb\r\nc\n\nd\r".splitlines(), "one line".splitlines(), "".splitlines())
+    print("a=b=c".split("=", maxsplit=1), "k: v: w".split(": ", maxsplit=len("a")))
 }

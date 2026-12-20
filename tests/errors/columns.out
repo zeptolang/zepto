@@ -1,0 +1,12 @@
+columns.zepto:5:5: error: the column `html` cannot be stored: a value of type Html has no JSON form
+        html: Html
+        ^
+columns.zepto:6:5: error: the column `run` cannot be stored: a value of type fn() has no JSON form
+        run: fn()
+        ^
+columns.zepto:7:5: error: the column `inside` cannot be stored: a value of type fn() has no JSON form
+        inside: [Run]
+        ^
+columns.zepto:8:5: error: the column `by_price` cannot be stored: maps in JSON need str or int keys, not float
+        by_price: {float: int}
+        ^

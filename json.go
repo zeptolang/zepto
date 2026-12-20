@@ -14,8 +14,8 @@ import (
 const jsonEnum = `enum Json { JNull, JBool(value: bool), JInt(value: int), JFloat(value: float), JStr(value: str), JList(items: [Json]), JMap(items: {str: Json}) }`
 
 // prelude adds the Json enum to a program that uses the name without declaring it.
-func prelude(prog *Program, src string) {
-	if !strings.Contains(src, "Json") && !strings.Contains(src, "parse_json") {
+func prelude(prog *Program) {
+	if !prog.uses("Json", "parse_json") {
 		return
 	}
 	for _, e := range prog.Enums {

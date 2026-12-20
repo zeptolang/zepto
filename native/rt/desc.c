@@ -148,3 +148,21 @@ Str *rt_show(Desc *d, u64 v) {
 }
 
 Str *rt_show_optstr(Str *s) { return s ? s : S("none"); }
+
+// assertFail is a failed assert: the text of the statement, the message and both sides (runtime/test.go).
+_Noreturn void assertFail(Str *text, Str *msg, i64 sides, Str *left, Str *right, i64 structs) {
+    Buf b = {0};
+    buf_str(&b, text);
+    if (msg->len > 0) {
+        buf_c(&b, "\n    message: ");
+        buf_str(&b, msg);
+    }
+    if (sides) {
+        buf_c(&b, "\n    left:  ");
+        buf_str(&b, left);
+        buf_c(&b, "\n    right: ");
+        buf_str(&b, right);
+    }
+    if (structs && strEq(left, right)) buf_c(&b, "\n    help: `==` on structs asks whether both are the same object; compare `to_json(a) == to_json(b)`");
+    fail(buf_done(&b));
+}

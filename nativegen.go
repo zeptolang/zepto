@@ -504,7 +504,11 @@ func (g *ngen) stmt(s Stmt) {
 	case *FnStmt:
 		unsupported("a function inside a function")
 	case *AssertStmt:
-		unsupported("`assert`")
+		if s.own {
+			g.stmt(s.Call)
+		} else {
+			g.assert(s)
+		}
 	default:
 		unsupported("%T", s)
 	}

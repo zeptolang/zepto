@@ -1,0 +1,28 @@
+# The collector frees what is no longer used: this program allocates almost 3 GB of strings, lists
+# and tuples, and never holds more than a few MB. tests/native/leak.sh checks the totals.
+fn churn(n: int) -> int {
+    let total = 0
+    let keep: [str] = []
+    for i in range(n) {
+        let s = f"item {i} of {n}"
+        let parts = s.split(" ")
+        let pair = (i, parts[1])
+        let xs = [i, i + 1, i + 2, len(parts), len(pair[1])]
+        total += sum(xs) % 7
+        if i % 1000 == 0 {
+            keep.append(s.upper())
+            if len(keep) > 50 { keep.pop(0) }
+        }
+    }
+    return total + len(keep)
+}
+
+fn main() {
+    print(churn(6000000))
+    let big = 0
+    for round in range(40) {
+        let block = [round] * 2000000
+        big += block[round] + len(block)
+    }
+    print(big)
+}

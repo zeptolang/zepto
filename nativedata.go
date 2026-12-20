@@ -715,3 +715,51 @@ func (g *ngen) tcall(n *tnode, a []nval, name string) (nval, bool) {
 	}
 	return nval{}, false
 }
+
+// assert fails with the text of the statement and, for a comparison, both sides (gen.assert).
+func (g *ngen) assert(s *AssertStmt) {
+	var cond native.Reg
+	var a []nval
+	c, sides := s.X.(*Compare)
+	if sides = sides && len(c.Ops) == 1 && !(c.Ops[0] == "!=" && (isNone(c.Xs[0]) || isNone(c.Xs[1]))); sides {
+		a = g.operands(c.Xs...)
+		for i := range a {
+			if g.isVar[a[i].r] {
+				t := g.reg(a[i].t)
+				g.mov(t, a[i].r)
+				a[i].r = t
+			}
+		}
+		cond = g.compare1(c, 0, c.Ops[0], a[0], a[1])
+	} else {
+		cond = g.expr(s.X).r
+	}
+	bad, ok := g.f.NewBlock(), g.f.NewBlock()
+	g.br(cond, ok, bad)
+	g.enter(bad)
+	msg := g.str("")
+	if _, lit := s.Msg.(*StrLit); s.Msg != nil && !lit { // a literal message is in the text already
+		msg = g.expr(s.Msg).r
+	}
+	shown := [2]native.Reg{msg, msg}
+	structs := int64(0)
+	if sides {
+		for i, x := range c.Xs {
+			if isNone(x) {
+				shown[i] = g.str("none")
+			} else {
+				shown[i] = g.rt("rt_show", tyStr, g.desc(x.Type()), g.word(a[i]))
+			}
+		}
+		if c.Ops[0] == "==" && c.ts[0] != nil && prune(c.ts[0]).K == kStruct {
+			structs = 1
+		}
+	}
+	flag := int64(0)
+	if sides {
+		flag = 1
+	}
+	g.rt("assertFail", nil, g.str(s.Text), msg, g.konst(flag), shown[0], shown[1], g.konst(structs))
+	g.dead()
+	g.enter(ok)
+}

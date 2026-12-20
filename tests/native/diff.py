@@ -2,7 +2,11 @@
 and with --native, both are run on the same input, and stdout, the exit status and the message of a
 runtime error must be the same.
 
-usage: diff.py ZEPTO [--jobs N] [--inputs K] [--args "A B"] [--tasks DIR]... [--show N] [--cache DIR] PATH...
+usage: diff.py ZEPTO [--ref ZEPTO2] [--jobs N] [--inputs K] [--args "A B"] [--tasks DIR]... [--show N] [--cache DIR] PATH...
+
+ZEPTO builds the native program. The reference is the Go build of ZEPTO2 (--ref, or the environment
+variable ZEPTO_REF, default ZEPTO itself): tests/native/ref.sh builds the compiler of branch `next`
+for this as build/zepto-next.
 
 PATH is a program (.zepto, .pith) or a directory that is searched for programs. The input of a
 program is the .in file next to it, or the first K (default 2) tests/*.in of the task directory with
@@ -12,6 +16,10 @@ Counted separately, not as differences:
   unsupported       the native backend refuses the program ("native: X is not supported yet")
   refused           the checker refuses the program (the same message in both builds)
   reference broken  the Go build fails (an internal compiler error of the reference) or times out
+  known             only with --ref: the native program differs from the reference but agrees with the
+                    Go build of ZEPTO itself. The two Go builds differ in one thing: ZEPTO writes float
+                    products so that Go does not fuse x*y + z into one rounding on ARM64 (gen.go); the
+                    reference fuses, the native backend never does. See native/DECISION.md.
 The trace lines ("    at file:line in name") of the reference are not compared: the native runtime
 prints only the first line. Answers of the reference are cached by the generated Go code in native-ref/
 next to the compiler; Go's own build cache for these builds is native-gocache/ there, kept small.
@@ -22,6 +30,7 @@ def main():
     a = sys.argv[1:]
     if not a: sys.exit(__doc__)
     zepto = os.path.abspath(a[0]); jobs = 3; inputs = 2; args = []; tasks = []; show = 10; paths = []
+    ref = os.environ.get("ZEPTO_REF")
     cache = None
     i = 1
     while i < len(a):
@@ -31,6 +40,7 @@ def main():
         elif a[i] == "--tasks": tasks.append(a[i + 1]); i += 2
         elif a[i] == "--show": show = int(a[i + 1]); i += 2
         elif a[i] == "--cache": cache = a[i + 1]; i += 2
+        elif a[i] == "--ref": ref = a[i + 1]; i += 2
         else: paths.append(a[i]); i += 1
     progs = []
     for p in paths:
@@ -38,10 +48,10 @@ def main():
             for d, _, fs in sorted(os.walk(p)):
                 progs += [os.path.join(d, f) for f in sorted(fs) if f.endswith((".zepto", ".pith"))]
         else: progs.append(p)
-    ctx = context(zepto, inputs, args, tasks, cache, jobs)
+    ctx = context(zepto, inputs, args, tasks, cache, jobs, ref)
     count = collections.Counter(); why = collections.Counter(); bad = []
     with concurrent.futures.ThreadPoolExecutor(jobs) as ex:
-        for prog, kind, detail in ex.map(lambda p: one(p, ctx), progs):
+        for prog, kind, detail, _ in ex.map(lambda p: one(p, ctx), progs):
             count[kind] += 1
             if kind == "unsupported": why[detail] += 1
             if kind == "different": bad.append((prog, detail))
@@ -50,6 +60,7 @@ def main():
     if why: print("unsupported because:", ", ".join("%s (%d)" % kv for kv in why.most_common(12)))
     print("programs %d: same %d, different %d, unsupported %d, refused %d, reference broken %d" % (
         len(progs), count["same"], count["different"], count["unsupported"], count["refused"], count["reference broken"]))
+    if count["known"]: print("known: fused multiply-add in the reference: %d" % count["known"])
     print("DIFF OK" if not bad else "DIFF FAILED")
     sys.exit(1 if bad else 0)
 
@@ -86,7 +97,7 @@ class GoCache:
         finally:
             for _ in range(self.jobs): self.sem.release()
 
-def context(zepto, inputs, args, tasks, cache, jobs=3):
+def context(zepto, inputs, args, tasks, cache, jobs=3, ref=None):
     cache = cache or os.path.join(os.path.dirname(zepto), "native-ref")
     os.makedirs(cache, exist_ok=True)
     taskdirs = {}
@@ -96,8 +107,11 @@ def context(zepto, inputs, args, tasks, cache, jobs=3):
     rt = hashlib.sha256()
     rtdir = os.path.join(os.path.dirname(zepto), "..", "runtime")
     for f in sorted(os.listdir(rtdir)): rt.update(open(os.path.join(rtdir, f), "rb").read())
+    ref = os.path.abspath(ref) if ref else zepto
+    refid = ""
+    if ref != zepto: refid = hashlib.sha256(open(ref, "rb").read()).hexdigest()
     return dict(zepto=zepto, inputs=inputs, args=args, taskdirs=taskdirs, cache=cache, rt=rt.hexdigest(), go=GoCache(zepto, jobs),
-                tmp=os.path.dirname(zepto))
+                tmp=os.path.dirname(zepto), ref=ref, refid=refid)
 
 def inputs_of(prog, ctx):
     base = os.path.splitext(prog)[0]
@@ -123,7 +137,20 @@ def one(prog, ctx):
     try:
         return one_(prog, ctx)
     except Exception as e:
-        return prog, "different", "the test itself failed: %r" % e
+        return prog, "different", "the test itself failed: %r" % e, None
+
+def go_answers(compiler, compid, src, t, datas, ctx):
+    """What the program built through Go by this compiler prints for every input (cached), or None."""
+    emit = subprocess.run([compiler, "emit", src], capture_output=True, timeout=60)
+    key = hashlib.sha256(emit.stdout + compid.encode() + " ".join(ctx["args"]).encode())
+    for d in datas: key.update(hashlib.sha256(d).digest())
+    cached = os.path.join(ctx["cache"], key.hexdigest())
+    if os.path.exists(cached): return json.load(open(cached))
+    exe = os.path.join(t, "ref" + compid[:8])
+    ref = ctx["go"].build([compiler, "build", src, "-o", exe], 300)
+    want = None if ref.returncode != 0 else [run([exe] + ctx["args"], d) for d in datas]
+    tmp = cached + ".%d.%d" % (os.getpid(), threading.get_ident()); json.dump(want, open(tmp, "w")); os.replace(tmp, cached)
+    return want
 
 def one_(prog, ctx):
     zepto = ctx["zepto"]
@@ -131,26 +158,23 @@ def one_(prog, ctx):
         src = os.path.join(t, "p.zepto"); open(src, "wb").write(open(prog, "rb").read())
         nat = subprocess.run([zepto, "build", "--native", src, "-o", t + "/nat"], capture_output=True, timeout=60)
         if nat.returncode == 4:
-            return prog, "unsupported", nat.stderr.decode().strip().removeprefix("native: ").removesuffix(" is not supported yet")
-        if nat.returncode == 1: return prog, "refused", ""
-        if nat.returncode != 0: return prog, "different", "the native build failed:\n" + nat.stderr.decode("utf-8", "replace")[:2000]
-        emit = subprocess.run([zepto, "emit", src], capture_output=True, timeout=60)
-        key = hashlib.sha256(emit.stdout + ctx["rt"].encode() + " ".join(ctx["args"]).encode())
+            return prog, "unsupported", nat.stderr.decode().strip().removeprefix("native: ").removesuffix(" is not supported yet"), None
+        if nat.returncode == 1: return prog, "refused", "", None
+        if nat.returncode != 0: return prog, "different", "the native build failed:\n" + nat.stderr.decode("utf-8", "replace")[:2000], None
         ins = inputs_of(prog, ctx)
         datas = [open(f, "rb").read() if f else b"" for f in ins]
-        for d in datas: key.update(hashlib.sha256(d).digest())
-        cached = os.path.join(ctx["cache"], key.hexdigest())
-        if os.path.exists(cached): want = json.load(open(cached))
-        else:
-            ref = ctx["go"].build([zepto, "build", src, "-o", t + "/ref"], 300)
-            want = None if ref.returncode != 0 else [run([t + "/ref"] + ctx["args"], d) for d in datas]
-            tmp = cached + ".%d" % os.getpid(); json.dump(want, open(tmp, "w")); os.replace(tmp, cached)
-        if want is None or None in want: return prog, "reference broken", ""
-        for f, d, w in zip(ins, datas, want):
-            got = run([t + "/nat"] + ctx["args"], d)
-            if got != w:
-                return prog, "different", "  input %s\n%s" % (f, explain(w, got))
-        return prog, "same", ""
+        own = ctx["ref"] == zepto
+        want = go_answers(ctx["ref"], ctx["rt"] if own else ctx["refid"], src, t, datas, ctx)
+        if want is None or None in want: return prog, "reference broken", "", None
+        got = [run([t + "/nat"] + ctx["args"], d) for d in datas]
+        if got == want: return prog, "same", "", None
+        detail = ""
+        for f, w, g in zip(ins, want, got):
+            if g != w: detail = "  input %s\n%s" % (f, explain(w, g)); break
+        if not own:
+            want2 = go_answers(zepto, ctx["rt"], src, t, datas, ctx)
+            if want2 == got: return prog, "known", detail, (want, got)
+        return prog, "different", detail, (want, got)
 
 def explain(w, got):
     if got is None: return "  the native program ran out of time"

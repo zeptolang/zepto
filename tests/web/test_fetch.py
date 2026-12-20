@@ -88,6 +88,8 @@ route POST "/bad-status" (n: int) -> Response {
     return Response("x", status=n)
 }
 
+route POST "/hours" (hours: int = body) -> int { return hours }
+
 route GET "/health" () -> str { return "ok" }
 
 fn main() {
@@ -213,6 +215,11 @@ def check(c, s, race):
         r = s.post(f"/bad-status?n={n}")
         c(r.status == 500, f"Response(status={n}) is a 500" + tag, r.status)
     c(s.get("/notes/count").text == before, "and its change is undone" + tag, s.get("/notes/count").text)
+
+    # a whole number that is too large says so
+    r = s.post("/hours", json={"hours": 2 ** 60})
+    c(r.status == 400 and r.json().get("error") == "hours is too large: whole numbers in requests must be between -2^53 and 2^53",
+      "a too large number says so" + tag, r.text)
 
     # 405 names the allowed methods
     r = s.request("DELETE", "/notes")

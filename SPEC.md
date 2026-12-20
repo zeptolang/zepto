@@ -94,7 +94,7 @@ fn main() {
 ## Strings
 - `"..."` or `'...'` with escapes `\n \t \\ \" \' \0 \xHH \u{1F600}`. Multi-line: `"""..."""`. There is no separate character type.
 - `f"{x} {y:>8} {z:.2f} {n:05d} {m:+d} {h:x}"` uses Python's format rules. Write `{{` for a literal brace. Plain strings do not interpolate.
-- A `str` is UTF-8 bytes. `len(s)`, `s[i]` and `s[a:b]` count **bytes**, and `s[i]` is a one-byte `str`. `for c in s` and `list(s)` go over whole characters. `ord(c)` gives the code point, `chr(n)` the character, `s.bytes()` a `[int]`.
+- A `str` is UTF-8 bytes. `len(s)`, `s[i]` and `s[a:b]` count **bytes**, and `s[i]` is a one-byte `str`. `for c in s` and `list(s)` go over whole characters. `ord(c)` gives the code point, `chr(n)` the character, `s.bytes()` a `[int]`, and `bytes(xs)` turns it back into a `str` (each 0..255).
 - Methods: `split strip lstrip rstrip splitlines join replace find rfind count startswith endswith removeprefix removesuffix upper lower isdigit isalpha isalnum isspace isupper islower ljust rjust center zfill`. The `is...` methods look only at ASCII.
 
 ## Lists, maps, sets
@@ -110,7 +110,7 @@ fn main() {
 - `len range enumerate zip sorted reversed min max sum any all abs round divmod pow ord chr list set str int float big bool`. `sorted`, `sort`, `min` and `max` take `key=`, and the sorts take `reverse=true`. Sorting is stable.
 - `parse_int(s) -> int?` and `parse_float(s) -> float?` give `none` for bad input, where `int(s)` fails. `int(s, 16)` reads another base.
 - `sqrt floor ceil sin cos tan atan2 exp log isqrt gcd`, and the constants `pi` and `inf`. `floor` and `ceil` return `int`.
-- Files: `read_file(path) -> str`, `write_file(path, text)`, `append_file(path, text)`, `file_exists(path)`, `is_dir(path)`, `list_dir(path) -> [str]`, `make_dir(path)`, `remove_file(path)`. `args() -> [str]` are the command-line arguments, `env(name) -> str?` an environment variable (`none` if it is missing or empty).
+- Files: `read_file(path) -> str`, `write_file(path, text)`, `append_file(path, text)`, `file_exists(path)`, `is_dir(path)`, `list_dir(path) -> [str]`, `make_dir(path)`, `remove_file(path)`, `make_executable(path)` (lets the file run). `args() -> [str]` are the command-line arguments, `env(name) -> str?` an environment variable (`none` if it is missing or empty).
 - Priority queue on a list, smallest first: `heappush(h, x)`, `heappop(h)`. Use tuples to set the order.
 
 ## JSON

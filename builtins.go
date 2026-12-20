@@ -21,10 +21,10 @@ func (e *Call) code(format string) {
 }
 
 var builtinNames = strings.Fields(`print eprint read_all read_lines read_line input exit fail
-len range enumerate zip sorted reversed min max sum any all abs round divmod pow ord chr list set str int float big bool map filter
+len range enumerate zip sorted reversed min max sum any all abs round divmod pow ord chr bytes list set str int float big bool map filter
 parse_int parse_float sqrt floor ceil sin cos tan asin acos atan atan2 exp log log2 log10 isqrt gcd lcm hex bin oct
 heappush heappop heapify trunc_div trunc_mod wrap64
-args env read_file write_file append_file file_exists is_dir list_dir make_dir remove_file parse_json to_json
+args env read_file write_file append_file file_exists is_dir list_dir make_dir remove_file make_executable parse_json to_json
 serve call hash_password check_password random_token now now_ms iso_time csv_rows csv_text quote_url today add_days days_between weekday unix_time sha256`)
 
 func isBuiltin(n string) bool { return slices.Contains(builtinNames, n) }
@@ -435,7 +435,7 @@ func (c *checker) builtin(e *Call, name string, want *Type) *Type {
 	}
 	e.argv = e.Args
 	e.Impure = slices.Contains([]string{"read_all", "read_lines", "read_line", "input", "heappop"}, name)
-	e.Changes = slices.Contains([]string{"print", "read_all", "read_lines", "read_line", "input", "write_file", "append_file", "make_dir", "remove_file", "exit", "serve"}, name)
+	e.Changes = slices.Contains([]string{"print", "read_all", "read_lines", "read_line", "input", "write_file", "append_file", "make_dir", "remove_file", "make_executable", "exit", "serve"}, name)
 	e.freshList = slices.Contains([]string{"sorted", "list", "reversed"}, name)
 	switch name {
 	case "print", "eprint":
@@ -484,7 +484,7 @@ func (c *checker) builtin(e *Call, name string, want *Type) *Type {
 		c.count(e, name, 0, 0)
 		e.code(name + "_()")
 		return map[string]*Type{"read_all": tyStr, "read_lines": listOf(tyStr), "read_line": optOf(tyStr), "input": tyStr}[name]
-	case "args", "env", "read_file", "write_file", "append_file", "file_exists", "is_dir", "list_dir", "make_dir", "remove_file":
+	case "args", "env", "read_file", "write_file", "append_file", "file_exists", "is_dir", "list_dir", "make_dir", "remove_file", "make_executable":
 		n := map[string]int{"args": 0, "write_file": 2, "append_file": 2}
 		k, ok := n[name]
 		if !ok {
@@ -881,6 +881,12 @@ func (c *checker) builtin(e *Call, name string, want *Type) *Type {
 			return tyInt
 		}
 		c.checkTo(&e.Args[0], tyInt, "the code point")
+		return tyStr
+	case "bytes":
+		if c.count(e, name, 1, 1) {
+			c.checkTo(&e.Args[0], listOf(tyInt), "the bytes")
+			e.code("bytes_($0)")
+		}
 		return tyStr
 	case "hex", "bin", "oct":
 		if c.count(e, name, 1, 1) {

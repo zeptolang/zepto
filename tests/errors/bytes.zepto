@@ -1,0 +1,8 @@
+# bytes takes a list of ints, make_executable a path
+fn main() {
+    print(bytes("x"))
+    print(bytes([1.5]))
+    print(bytes([1], [2]))
+    make_executable(1)
+    let s: str = make_executable("f")
+}

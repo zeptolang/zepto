@@ -15,6 +15,7 @@ them showed up in the collected programs. Each has a card in the findings of the
 - **`&` and `|` on `bool`** do not evaluate their right side when the left side decides the result.
 - **`parse_float("-nan")`** gives `none`.
 - **`range(a, b, step)`** right below the largest `int` does not stop (the counter overflows).
+- **`bytes([...])`** gives a `str`, not a `bytes` object: in Zepto bytes live in a `str`.
 - A format with `#` and precision 0 loses its point (`f"{x:#.0f}"`), and `=` alignment with a `0` flag pads
   with spaces.
 

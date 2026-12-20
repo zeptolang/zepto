@@ -49,6 +49,7 @@ python3 diff_python.py > "$tmp/diff.zepto"
 python3 diff_python.py --expected > "$tmp/want"
 "$zepto" run "$tmp/diff.zepto" > "$tmp/got" 2>&1
 cmp -s "$tmp/got" "$tmp/want" || { echo "FAIL diff_python"; diff "$tmp/got" "$tmp/want" | head -10; bad=1; }
+python3 test_bytes.py "$zepto" > "$tmp/bytes" 2>&1 || { echo "FAIL test_bytes.py"; tail -5 "$tmp/bytes"; bad=1; }
 for seed in 1 2; do python3 top_sort.py "$zepto" $seed > "$tmp/sort" || { echo "FAIL top_sort $seed"; cat "$tmp/sort"; bad=1; }; done
 for t in http json escape atomic kill; do python3 web/hunt_$t.py "$zepto" --quick > "$tmp/hunt" 2>&1 || { echo "FAIL web/hunt_$t.py"; tail -5 "$tmp/hunt"; bad=1; }; done
 python3 web/test_fetch.py "$zepto" > "$tmp/fetch" 2>&1 || { echo "FAIL web/test_fetch.py"; tail -20 "$tmp/fetch"; bad=1; }

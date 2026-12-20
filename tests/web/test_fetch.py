@@ -83,23 +83,34 @@ route POST "/register" (name: str = body, password: str = body) -> 201 str {
 
 route GET "/users/count" (name: str) -> int { return len(User.all(name=name)) }
 
-let before_hash = 0
-let after_hash = 0
-
 route POST "/signup" (name: str = body) -> 201 str {
-    before_hash += 1
-    let seen = fetch(up("/count")).body
-    try {
-        let h = hash_password("password1")
-        after_hash += 1
-        User.add(name=name, password=h)
-    } catch e {
-        fail(500, "the restart must not be caught: " + e)
-    }
-    return seen
+    User.add(name=name, password=hash_password("password1"))
+    return "ok"
 }
 
-route GET "/signup/stats" () -> {str: int} { return {"before": before_hash, "after": after_hash, "users": len(User)} }
+route GET "/signup/stats" () -> {str: int} { return {"users": len(User)} }
+
+let busy = false
+let attempts: {str: int} = {}
+
+route POST "/busy" (name: str = body) -> str {
+    if busy { fail(409, "busy") }
+    busy = true
+    attempts[name] = attempts.get(name, 0) + 1
+    let h = hash_password("password1")
+    busy = false
+    return str(attempts[name])
+}
+
+route POST "/salts" () -> int {
+    return len(set([hash_password("welcome1") for _ in range(5)]))
+}
+
+route POST "/pay-then-hash" () -> str {
+    let r = fetch(up("/count"), method="POST", body="{}")
+    User.add(name="payer" + r.body, password=hash_password("password1"))
+    return r.body
+}
 
 route POST "/bad-status" (n: int) -> Response {
     Note.add(text="bad status")
@@ -234,9 +245,9 @@ def check(c, s, race):
     c(sorted(got) == [201] + [409] * 11, "of 12 registrations of one name one succeeds" + tag, sorted(got))
     c(s.get(f"/users/count?name={name}").text == "1", "one user is stored" + tag, s.get(f"/users/count?name={name}").text)
 
-    # a route that hashes while others write: the part before the hash may run twice, the rest once,
-    # never a third time, try does not catch the restart, and fetch does not ask twice
-    start_stats, start_count = s.get("/signup/stats").json(), COUNT[0]
+    # a route that hashes while others write: all succeed, a check before the hash holds (above), no
+    # one starves; a route that touches more than tables hashes under the lock and runs once
+    start_users, start_count = s.get("/signup/stats").json()["users"], COUNT[0]
     stop = time.time() + 1e9
     def writer():
         while time.time() < stop:
@@ -250,17 +261,16 @@ def check(c, s, race):
         took.append(t)
         return r.status
     got = s.parallel([lambda i=i: signup(i) for i in range(n)])
+    busy = s.parallel([lambda i=i: s.post("/busy", json={"name": f"b{i}"}).text for i in range(8)])
+    pays = s.parallel([lambda: s.post("/pay-then-hash").status for _ in range(6)])
     stop = 0
     [w.join() for w in W]
-    st = s.get("/signup/stats").json()
-    before, after, users = (st[k] - start_stats[k] for k in ("before", "after", "users"))
-    c(got == [201] * n, "every signup succeeds while others write" + tag, got)
-    c(after == n and users == n, "the part after the hash ran once per request" + tag, (after, users))
-    c(n <= before <= 2 * n, "the part before the hash ran at most twice per request" + tag, before)
-    c(before > n, "some routes did run twice (the restart was tried)" + tag, before)
-    c(COUNT[0] - start_count == n, "fetch asked the other service once per request" + tag, COUNT[0] - start_count)
-    c(max(took) < (30 if race else 10), "no signup starves while others write" + tag, round(max(took), 2))   # the race detector is slow
-    c("restart must not be caught" not in log_text(s), "try does not catch the restart" + tag)
+    c(got == [201] * n and s.get("/signup/stats").json()["users"] - start_users == n, "every signup succeeds while others write" + tag, got)
+    if not race:   # the race detector is too slow under load to time anything
+        c(max(took) < 10, "no signup starves while others write", round(max(took), 2))
+    c(busy == ["1"] * 8, "a route that changes a global hashes under the lock: no 409, each counted once" + tag, busy)
+    c(pays == [200] * 6 and COUNT[0] - start_count == 6, "a fetch before a hash is sent once per request" + tag, (pays, COUNT[0] - start_count))
+    c(s.post("/salts").text == "5", "five hashes of one password in a route have five salts" + tag, s.post("/salts").text)
 
     # a status that HTTP has not is a 500, and the route changes nothing
     before = s.get("/notes/count").text

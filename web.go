@@ -1163,7 +1163,7 @@ func (g *gen) routes(rs []*RouteDecl) {
 			g.emit("return &webAnswer{status: %d, kind: \"application/json\", body: writeJSON(%s, %s, 0)}", status, call, g.toJSON(ret))
 		}
 		g.emit("}")
-		list = append(list, fmt.Sprintf("{%q, splitPath(%q), bind_%d, %v}", r.Method, r.Path, i, readOnly(r, global, constant)))
+		list = append(list, fmt.Sprintf("{%q, splitPath(%q), bind_%d, %v, %v}", r.Method, r.Path, i, readOnly(r, global, constant), mayRepeat(r, global, constant)))
 	}
 	for i, d := range g.prog.Everys {
 		g.function(fmt.Sprintf("every_%d", i), d.fn)

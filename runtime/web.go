@@ -182,6 +182,7 @@ type route struct {
 	path   []string
 	run    func(*webRequest) *webAnswer
 	reads  bool // it changes nothing, so it may run together with others that only read
+	repeat bool // it touches nothing but tables, so it may run twice (see routeRun)
 }
 
 var (
@@ -560,14 +561,13 @@ func answer(r *http.Request, maxBody int) (a *webAnswer) {
 	}
 	lock.Lock()
 	defer lock.Unlock()
-	defer func() { writes++ }()
 	var run *routeRun
 	if releasing {
-		run = enterRun()
+		run = enterRun(found.repeat)
 		defer leaveRun()
 	}
 	if a = attempt(found, q, run); a == nil { // others wrote while a password was hashed: once more, alone
-		run.rerun, run.next, q.inside = true, 0, false
+		run.rerun, run.calls, q.inside = true, 0, false
 		a = attempt(found, q, run)
 	}
 	return a
@@ -605,6 +605,9 @@ func attempt(found *route, q *webRequest, run *routeRun) (a *webAnswer) {
 		failf("the status of an answer must be from 200 to 599, not %d", a.status)
 	}
 	if !found.reads {
+		if changed() {
+			writes++
+		}
 		commit()
 	}
 	return a
@@ -619,12 +622,18 @@ func attempt(found *route, q *webRequest, run *routeRun) (a *webAnswer) {
 // is undone, and runs once more from the start, alone throughout: the hashes and the answers of fetch
 // from the first run are used again, so the second run is quick and asks no other service twice. So
 // the part before the first hash may run twice, the rest runs once, and there is never a third run.
+//
+// Only routes that touch nothing but tables may run twice (repeat, found by the compiler: mayRepeat in
+// fast.go); others, every block, and a route after its first fetch hash under the lock.
 type routeRun struct {
-	rerun   bool // the second run: nothing gives up the lock for a hash
-	hashes  map[string]string
-	fetches []fetchRecord
-	next    int // the next fetch of the run
+	repeat bool       // the route may run twice
+	rerun  bool       // the second run: nothing gives up the lock for a hash
+	hashes []hashMemo // of the first run, in the order of the calls
+	calls  int        // hashes of this run so far
+	waited bool       // the route has waited in fetch
 }
+
+type hashMemo struct{ key, hash string }
 
 // hashWithoutLock switches the above off: false hashes under the lock, as 0.1 did (finding
 // runtime-09 is then open again).
@@ -640,20 +649,14 @@ func notCaught(r any) {
 	}
 }
 
-type fetchRecord struct {
-	key string
-	a   *webAnswer
-	err string
-}
-
 var (
 	releasing bool                    // the program calls fetch or hashes passwords
 	writes    int                     // routes that could have changed something; under the lock
 	runs      = map[int64]*routeRun{} // of the goroutines that run a route; under the lock
 )
 
-func enterRun() *routeRun {
-	run := &routeRun{hashes: map[string]string{}}
+func enterRun(repeat bool) *routeRun {
+	run := &routeRun{repeat: repeat}
 	runs[goid()] = run
 	return run
 }
@@ -694,11 +697,13 @@ func hashed(key string, f func() string) string {
 	if run == nil {
 		return f()
 	}
-	if h, ok := run.hashes[key]; ok {
-		return h
+	i := run.calls
+	run.calls++
+	if i < len(run.hashes) && run.hashes[i].key == key { // the second run: the same call gets the same hash
+		return run.hashes[i].hash
 	}
 	var h string
-	if !hashWithoutLock || run.rerun || changed() { // others must not see what this route has changed so far
+	if !hashWithoutLock || !run.repeat || run.rerun || run.waited || changed() { // changed: others must not see it
 		h = f()
 	} else {
 		before := writes
@@ -709,11 +714,15 @@ func hashed(key string, f func() string) string {
 			defer func() { <-hashSlots }()
 			h = f()
 		}()
-		if run.hashes[key] = h; writes != before {
+		run.hashes = append(run.hashes, hashMemo{key, h})
+		if writes != before {
 			panic(restartRun{})
 		}
+		return h
 	}
-	run.hashes[key] = h
+	if !run.rerun {
+		run.hashes = append(run.hashes, hashMemo{key, h})
+	}
 	return h
 }
 
@@ -745,28 +754,13 @@ func fetch_(address, method, body string, headers *Map[string, string], timeout 
 	if body != "" && !typed {
 		h.Set("Content-Type", "application/json")
 	}
-	key := ""
-	if run != nil { // a second run answers from what the first one got
-		key = method + " " + address + "\x00" + body + "\x00" + fmt.Sprint(h)
-		if run.next < len(run.fetches) && run.fetches[run.next].key == key {
-			f := run.fetches[run.next]
-			run.next++
-			if f.err != "" {
-				fail(f.err)
-			}
-			return f.a.copy()
-		}
-	}
 	var a *webAnswer
 	why := ""
 	if run != nil {
+		run.waited = true // from now on hashes stay under the lock: the route never runs twice
 		goEnter()
 		a, why = fetchNow(address, method, body, h, timeout)
 		goLeave()
-		if !run.rerun {
-			run.fetches = append(run.fetches, fetchRecord{key, a, why})
-			run.next++
-		}
 	} else {
 		a, why = fetchNow(address, method, body, h, timeout)
 	}
@@ -918,16 +912,12 @@ func (job everyJob) once() bool {
 	if stopping {
 		return false
 	}
-	defer func() { writes++ }()
 	var run *routeRun
 	if releasing {
-		run = enterRun()
+		run = enterRun(false)
 		defer leaveRun()
 	}
-	if !job.attempt(run) {
-		run.rerun, run.next = true, 0
-		job.attempt(run)
-	}
+	job.attempt(run)
 	return true
 }
 
@@ -947,6 +937,9 @@ func (job everyJob) attempt(run *routeRun) (done bool) {
 		fmt.Fprintf(errLog, "every (%s): %s\n%s", job.at, errorText(x), zeptoTrace())
 	}()
 	job.run()
+	if changed() {
+		writes++
+	}
 	commit()
 	return true
 }

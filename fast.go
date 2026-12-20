@@ -381,6 +381,61 @@ func readOnly(r *RouteDecl, global map[*Sym]bool, constant map[*Sym]bool) bool {
 	return ok
 }
 
+// mayRepeat reports whether a route touches nothing but tables: no global variable that can change, no
+// output, files, Go or fetch, in all code it can reach. Only such a route may run a second time after
+// a password hash (runtime/web.go, routeRun). When in doubt it says no.
+func mayRepeat(r *RouteDecl, global map[*Sym]bool, constant map[*Sym]bool) bool {
+	ok := true
+	outside := []string{"print", "eprint", "write_file", "append_file", "make_dir", "remove_file", "exit", "serve",
+		"read_all", "read_lines", "read_line", "input", "__fetch"}
+	seen := map[*FnDecl]bool{}
+	var fn func(f *FnDecl)
+	check := func(v any) {
+		visit(v, func(n any) bool {
+			switch n := n.(type) {
+			case *Ident:
+				if n.Sym != nil && global[n.Sym] && n.Sym.fn == nil && !constant[n.Sym] || n.alt != nil {
+					ok = false
+				}
+				if n.Sym != nil && n.Sym.fn != nil {
+					fn(n.Sym.fn)
+				}
+			case *Call:
+				if id, is := n.Fn.(*Ident); is && id.Sym == nil && slices.Contains(outside, id.Name) {
+					ok = false
+				}
+				if n.method != nil {
+					fn(n.method)
+				}
+				visitAll(n.argv, func(e Expr) { fnCheck(e, &ok, global, constant, fn) })
+			case *Field:
+				if n.goCode != nil || n.goVar != nil || n.alt != nil {
+					ok = false
+				}
+			}
+			return ok
+		})
+	}
+	fn = func(f *FnDecl) {
+		if !seen[f] && ok {
+			seen[f] = true
+			check(f.Body)
+			for _, p := range f.Params {
+				if p.Def != nil {
+					check(p.Def)
+				}
+			}
+		}
+	}
+	fn(r.fn)
+	for _, p := range r.Params {
+		if p.callFn != nil {
+			fn(p.callFn)
+		}
+	}
+	return ok
+}
+
 func visitAll(es []Expr, f func(Expr)) {
 	for _, e := range es {
 		f(e)

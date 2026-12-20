@@ -510,7 +510,10 @@ class Gen:
         if k == 5:
             # The first operand is a plain name or literal: the Go build evaluates the middle operand of a chain
             # before the first (notes/findings/native-02-chain-order.md), which shows when both can fail.
-            return "(%s %s %s %s %s)" % (self.expr(t, 9), r.choice(["<", "<=", "=="]), self.expr(t, d), r.choice(["<", "<=", ">", "!="]), self.expr(t, d))
+            # The last operand may fail but calls nothing with arguments: Python does not evaluate it when the first
+            # comparison is false, and the Go build agrees only for the parts it does not move into temporaries.
+            last = "(%s %s %s)" % (self.expr(t, 9), r.choice(["//", "%", "+", "*"] if t == "int" else ["/", "+", "*"]), self.expr(t, 9))
+            return "(%s %s %s %s %s)" % (self.expr(t, 9), r.choice(["<", "<=", "=="]), self.expr(t, d), r.choice(["<", "<=", ">", "!="]), last)
         if k < 8:
             return "(%s %s %s)" % (self.expr("bool", d), r.choice(["and", "or"]), self.expr("bool", d))
         if k == 8:

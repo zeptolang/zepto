@@ -13,9 +13,10 @@ Counted separately, not as differences:
   refused           the checker refuses the program (the same message in both builds)
   reference broken  the Go build fails (an internal compiler error of the reference) or times out
 The trace lines ("    at file:line in name") of the reference are not compared: the native runtime
-prints only the first line. Answers of the reference are cached by the generated Go code.
+prints only the first line. Answers of the reference are cached by the generated Go code in native-ref/
+next to the compiler; Go's own build cache for these builds is native-gocache/ there, kept small.
 The last line is DIFF OK or DIFF FAILED; the exit status is 1 if any program differs."""
-import concurrent.futures, hashlib, json, os, re, subprocess, sys, tempfile, collections
+import concurrent.futures, hashlib, json, os, re, shutil, subprocess, sys, tempfile, threading, time, collections
 
 def main():
     a = sys.argv[1:]
@@ -37,7 +38,7 @@ def main():
             for d, _, fs in sorted(os.walk(p)):
                 progs += [os.path.join(d, f) for f in sorted(fs) if f.endswith((".zepto", ".pith"))]
         else: progs.append(p)
-    ctx = context(zepto, inputs, args, tasks, cache)
+    ctx = context(zepto, inputs, args, tasks, cache, jobs)
     count = collections.Counter(); why = collections.Counter(); bad = []
     with concurrent.futures.ThreadPoolExecutor(jobs) as ex:
         for prog, kind, detail in ex.map(lambda p: one(p, ctx), progs):
@@ -52,8 +53,41 @@ def main():
     print("DIFF OK" if not bad else "DIFF FAILED")
     sys.exit(1 if bad else 0)
 
-def context(zepto, inputs, args, tasks, cache):
-    cache = cache or os.path.join(tempfile.gettempdir(), "zepto-native-ref-%d" % os.getuid())
+class GoCache:
+    """A Go build cache of our own, next to the compiler. Every program built through Go leaves a few MB
+    in the cache, so what is newer than the standard library is deleted after every 40 builds."""
+    def __init__(self, zepto, jobs):
+        self.dir = os.path.join(os.path.dirname(zepto), "native-gocache"); self.jobs = jobs
+        self.sem = threading.BoundedSemaphore(jobs); self.lock = threading.Lock(); self.n = 0; self.mark = None
+        self.env = dict(os.environ, GOCACHE=self.dir)
+    def build(self, cmd, timeout):
+        with self.lock:
+            if self.mark is None:  # warm up: the standard library, kept
+                os.makedirs(self.dir, exist_ok=True)
+                with tempfile.TemporaryDirectory(dir=os.path.dirname(self.dir)) as t:
+                    open(t + "/w.zepto", "w").write("fn main() {\n    print(1)\n}\n")
+                    subprocess.run([cmd[0], "build", t + "/w.zepto", "-o", t + "/w"], capture_output=True, env=self.env, timeout=600)
+                time.sleep(1.1); self.mark = time.time(); time.sleep(0.1)
+        with self.sem:
+            r = subprocess.run(cmd, capture_output=True, timeout=timeout, env=self.env)
+        with self.lock:
+            self.n += 1
+            if self.n % 40 == 0: self.trim()
+        return r
+    def trim(self):
+        for _ in range(self.jobs): self.sem.acquire()
+        try:
+            for d, _, fs in os.walk(self.dir):
+                for f in fs:
+                    p = os.path.join(d, f)
+                    try:
+                        if os.path.getmtime(p) > self.mark: os.remove(p)
+                    except OSError: pass
+        finally:
+            for _ in range(self.jobs): self.sem.release()
+
+def context(zepto, inputs, args, tasks, cache, jobs=3):
+    cache = cache or os.path.join(os.path.dirname(zepto), "native-ref")
     os.makedirs(cache, exist_ok=True)
     taskdirs = {}
     for t in tasks:
@@ -62,7 +96,8 @@ def context(zepto, inputs, args, tasks, cache):
     rt = hashlib.sha256()
     rtdir = os.path.join(os.path.dirname(zepto), "..", "runtime")
     for f in sorted(os.listdir(rtdir)): rt.update(open(os.path.join(rtdir, f), "rb").read())
-    return dict(zepto=zepto, inputs=inputs, args=args, taskdirs=taskdirs, cache=cache, rt=rt.hexdigest())
+    return dict(zepto=zepto, inputs=inputs, args=args, taskdirs=taskdirs, cache=cache, rt=rt.hexdigest(), go=GoCache(zepto, jobs),
+                tmp=os.path.dirname(zepto))
 
 def inputs_of(prog, ctx):
     base = os.path.splitext(prog)[0]
@@ -92,7 +127,7 @@ def one(prog, ctx):
 
 def one_(prog, ctx):
     zepto = ctx["zepto"]
-    with tempfile.TemporaryDirectory() as t:
+    with tempfile.TemporaryDirectory(dir=ctx["tmp"]) as t:
         src = os.path.join(t, "p.zepto"); open(src, "wb").write(open(prog, "rb").read())
         nat = subprocess.run([zepto, "build", "--native", src, "-o", t + "/nat"], capture_output=True, timeout=60)
         if nat.returncode == 4:
@@ -107,7 +142,7 @@ def one_(prog, ctx):
         cached = os.path.join(ctx["cache"], key.hexdigest())
         if os.path.exists(cached): want = json.load(open(cached))
         else:
-            ref = subprocess.run([zepto, "build", src, "-o", t + "/ref"], capture_output=True, timeout=120)
+            ref = ctx["go"].build([zepto, "build", src, "-o", t + "/ref"], 300)
             want = None if ref.returncode != 0 else [run([t + "/ref"] + ctx["args"], d) for d in datas]
             tmp = cached + ".%d" % os.getpid(); json.dump(want, open(tmp, "w")); os.replace(tmp, cached)
         if want is None or None in want: return prog, "reference broken", ""

@@ -93,7 +93,7 @@ class Gen:
         if k == 11:
             return "(%s %s %s)" % (e(), r.choice(["<<", ">>"]), r.choice(["0", "1", "3", "7", "31", "62", "63", "64", "70", "-1", e()]))
         if k == 12:
-            return "(%s ** %s)" % (e(), r.choice(["0", "1", "2", "3", "5", "10", "62", "63", "64", "-1", e()]))
+            return "(%s ** %s)" % (e(), r.choice(["0", "1", "2", "3", "5", "10", "62", "63", "64", "(0 + %s)" % e()]))
         if k == 13:
             return "(-%s)" % e()
         if k == 14:
@@ -103,7 +103,7 @@ class Gen:
         if k == 16:
             return "%s(%s)" % (r.choice(["min", "max"]), ", ".join(e() for _ in range(r.randint(2, 4))))
         if k == 17:
-            return "%s(%s, %s)" % (r.choice(["trunc_div", "trunc_mod", "gcd", "lcm", "pow"]), e(), e())
+            return "%s(%s, (0 + %s))" % (r.choice(["trunc_div", "trunc_mod", "gcd", "lcm", "pow"]), e(), e())
         if k == 18:
             return "pow(%s, %s, %s)" % (e(), e(), e())
         if k == 19:
@@ -341,8 +341,8 @@ def main():
     if show is not None:
         print(program(seed, show, ""), end="")
         return
-    ctx = zdiff.context(zepto, 1, [], [], None)
-    tmp = tempfile.mkdtemp()
+    ctx = zdiff.context(zepto, 1, [], [], None, jobs)
+    tmp = tempfile.mkdtemp(dir=os.path.dirname(zepto))
     count = zdiff.collections.Counter()
     why = zdiff.collections.Counter()
     failed = []

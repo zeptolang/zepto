@@ -82,26 +82,54 @@ func alignUp(n, a uint64) uint64 { return (n + a - 1) &^ (a - 1) }
 
 const pageSize = 0x10000 // the largest page size of ARM64 systems
 
-// Build compiles the module for Linux on ARM64 and returns the executable file.
-func Build(m *Module) ([]byte, error) {
+// Build compiles the module for a target, "linux/arm64" or "darwin/arm64", and returns the executable file.
+func Build(m *Module, target string) ([]byte, error) {
+	if target != "linux/arm64" && target != "darwin/arm64" {
+		return nil, fmt.Errorf("native: target %s is not supported yet", target)
+	}
 	rt := loadRT()
 	if rt.err != nil {
 		return nil, rt.err
 	}
-	const base = 0x400000
-	// Code: the start stub, then the functions.
-	type placed struct {
-		at   int // word index in the text
-		rels []Rel
+	darwin := target == "darwin/arm64"
+	p := compile(m, startStub(m, darwin))
+	if darwin {
+		return buildMachO(p, rt)
 	}
-	var text []uint32
-	var all []placed
-	fnAt := map[string]int{}
+	return buildELF(p, rt)
+}
+
+type placed struct {
+	at   int // word index in the text
+	rels []Rel
+}
+
+// program is the machine code of a module before its addresses are known.
+type program struct {
+	m    *Module
+	text []uint32 // the start stub, then the functions
+	all  []placed
+	fnAt map[string]int
+}
+
+// layout says where the pieces of a program are in memory.
+type layout struct {
+	rt          uint64 // offset 0 of the runtime image
+	text        uint64
+	data        uint64
+	bss, bssEnd uint64 // the zeroed globals
+}
+
+// startStub is the entry point: it calls rt_start(argc, argv, envp, &info) with a ProgInfo on the stack.
+// Linux leaves argc and argv on the stack; dyld calls the entry like a C main, with them in x0-x2.
+func startStub(m *Module, darwin bool) *a64 {
 	stub := &a64{}
-	stub.emit(0xF94003E0) // ldr x0, [sp]             argc
-	stub.emit(0x910023E1) // add x1, sp, #8           argv
-	stub.emit(0x91000402) // add x2, x0, #1
-	stub.emit(0x8B020C22) // add x2, x1, x2, lsl #3   envp
+	if !darwin {
+		stub.emit(0xF94003E0) // ldr x0, [sp]             argc
+		stub.emit(0x910023E1) // add x1, sp, #8           argv
+		stub.emit(0x91000402) // add x2, x0, #1
+		stub.emit(0x8B020C22) // add x2, x1, x2, lsl #3   envp
+	}
 	stub.emit(0xD10103FF) // sub sp, sp, #64
 	for i, s := range []string{m.Main, m.Init, "$bss", "$bss_end", "$rtdata", "$rtdata_end"} {
 		stub.rel(RelPage, s, 0)
@@ -110,57 +138,64 @@ func Build(m *Module) ([]byte, error) {
 		stub.emit(0x91000000 | 9<<5 | 9)
 		stub.mem(strX, 9, sp, int64(i)*8, 8)
 	}
-	stub.emit(0xF9001BFF) // str xzr, [sp, #48]      os = Linux
+	if darwin {
+		stub.emit(0xD2800029) // mov x9, #1
+		stub.emit(0xF9001BE9) // str x9, [sp, #48]        os = macOS
+	} else {
+		stub.emit(0xF9001BFF) // str xzr, [sp, #48]       os = Linux
+	}
 	stub.emit(0x910003E3) // mov x3, sp
 	stub.call("rt_start")
-	text = append(text, stub.w...)
-	all = append(all, placed{0, stub.rels})
+	return stub
+}
+
+func compile(m *Module, stub *a64) *program {
+	p := &program{m: m, text: stub.w, all: []placed{{0, stub.rels}}, fnAt: map[string]int{}}
 	for _, f := range m.Funcs {
 		w, rels := compileARM64(f)
-		fnAt[f.Name] = len(text)
-		all = append(all, placed{len(text), rels})
-		text = append(text, w...)
+		p.fnAt[f.Name] = len(p.text)
+		p.all = append(p.all, placed{len(p.text), rels})
+		p.text = append(p.text, w...)
 	}
-	// Layout: the runtime image at the start of the file (its unused ELF header becomes ours), then code, then data.
-	textOff := alignUp(uint64(len(rt.file)), 16)
-	textAddr := alignUp(base+rt.dataEnd, pageSize) + textOff%pageSize
-	textSize := uint64(len(text)) * 4
-	dataOff := alignUp(textOff+textSize, 16)
-	dataAddr := alignUp(textAddr+textSize, pageSize) + dataOff%pageSize
-	data := append([]byte(nil), m.Data...)
-	bssAddr := alignUp(dataAddr+uint64(len(data)), 16)
-	bssEnd := bssAddr + alignUp(uint64(m.BSS), 16)
+	return p
+}
+
+// link fills in the calls and addresses of the code, and returns the data with its absolute addresses
+// for the program loaded at l.
+func (p *program) link(rt *rtImage, l layout) ([]byte, error) {
+	m := p.m
 	resolve := func(sym string) (uint64, error) {
 		switch sym {
 		case "bss", "$bss":
-			return bssAddr, nil
+			return l.bss, nil
 		case "$bss_end":
-			return bssEnd, nil
+			return l.bssEnd, nil
 		case "$rtdata":
-			return base + rt.data, nil
+			return l.rt + rt.data, nil
 		case "$rtdata_end":
-			return base + rt.dataEnd, nil
+			return l.rt + rt.dataEnd, nil
 		}
-		if at, ok := fnAt[sym]; ok {
-			return textAddr + uint64(at)*4, nil
+		if at, ok := p.fnAt[sym]; ok {
+			return l.text + uint64(at)*4, nil
 		}
 		if off, ok := m.DataSym[sym]; ok {
-			return dataAddr + uint64(off), nil
+			return l.data + uint64(off), nil
 		}
 		if v, ok := rt.syms[sym]; ok {
-			return base + v, nil
+			return l.rt + v, nil
 		}
 		return 0, fmt.Errorf("native: the runtime has no `%s`", sym)
 	}
-	for _, p := range all {
-		for _, r := range p.rels {
+	text := p.text
+	for _, pl := range p.all {
+		for _, r := range pl.rels {
 			target, err := resolve(r.Sym)
 			if err != nil {
 				return nil, err
 			}
 			target += uint64(r.Add)
-			at := p.at + r.At
-			pc := textAddr + uint64(at)*4
+			at := pl.at + r.At
+			pc := l.text + uint64(at)*4
 			switch r.Kind {
 			case RelCall:
 				d := (int64(target) - int64(pc)) >> 2
@@ -181,6 +216,7 @@ func Build(m *Module) ([]byte, error) {
 			}
 		}
 	}
+	data := append([]byte(nil), m.Data...)
 	for _, r := range m.DataRel {
 		target, err := resolve(r.Sym)
 		if err != nil {
@@ -188,9 +224,27 @@ func Build(m *Module) ([]byte, error) {
 		}
 		binary.LittleEndian.PutUint64(data[r.Off:], target+uint64(r.Add))
 	}
+	return data, nil
+}
+
+// buildELF writes the executable for Linux: the runtime image at the start of the file (its unused
+// ELF header becomes ours), then code, then data, at a fixed address.
+func buildELF(p *program, rt *rtImage) ([]byte, error) {
+	const base = 0x400000
+	textOff := alignUp(uint64(len(rt.file)), 16)
+	textAddr := alignUp(base+rt.dataEnd, pageSize) + textOff%pageSize
+	textSize := uint64(len(p.text)) * 4
+	dataOff := alignUp(textOff+textSize, 16)
+	dataAddr := alignUp(textAddr+textSize, pageSize) + dataOff%pageSize
+	bssAddr := alignUp(dataAddr+uint64(len(p.m.Data)), 16)
+	bssEnd := bssAddr + alignUp(uint64(p.m.BSS), 16)
+	data, err := p.link(rt, layout{base, textAddr, dataAddr, bssAddr, bssEnd})
+	if err != nil {
+		return nil, err
+	}
 	out := make([]byte, dataOff, dataOff+uint64(len(data)))
 	copy(out, rt.file)
-	for i, w := range text {
+	for i, w := range p.text {
 		binary.LittleEndian.PutUint32(out[textOff+uint64(i)*4:], w)
 	}
 	out = append(out, data...)

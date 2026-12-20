@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 
@@ -164,11 +165,20 @@ func nativeCompile(files []*Source, dir bool, hint func(name string) string) (bi
 			fmt.Fprint(os.Stderr, f)
 		}
 	}
-	bin, err := native.Build(m)
+	bin, err := native.Build(m, nativeTarget())
 	if err != nil {
 		return nil, err.Error() + "\n"
 	}
 	return bin, ""
+}
+
+// nativeTarget is the system to write the executable for: the one the compiler runs on, or
+// ZEPTO_TARGET ("linux/arm64", "darwin/arm64"), so that one machine can build for the other.
+func nativeTarget() string {
+	if t := os.Getenv("ZEPTO_TARGET"); t != "" {
+		return t
+	}
+	return runtime.GOOS + "/" + runtime.GOARCH
 }
 
 type nval struct {
@@ -710,7 +720,7 @@ func assigns(xs []Expr) bool {
 }
 
 // goConst reports whether gen.go writes e as a Go constant expression of type float64, and its
-// value. Go folds such expressions itself: no fused multiply-add, and no negative zero.
+// value. Go folds such expressions itself, and its constants have no negative zero.
 func goConst(e Expr) (float64, bool) {
 	fix := func(v float64) (float64, bool) {
 		if v == 0 {
@@ -756,26 +766,6 @@ func goConst(e Expr) (float64, bool) {
 		return fix(l * r)
 	}
 	return 0, false
-}
-
-// product reports whether e is a float multiplication that Go on ARM64 fuses into a neighbouring
-// addition or subtraction (it does so for every product that is not a constant).
-func product(e Expr) (x, y Expr, neg, ok bool) {
-	if u, isU := e.(*Unary); isU && u.Op == "-" {
-		x, y, _, ok = product(u.X)
-		if _, isB := u.X.(*Binary); ok && isB {
-			return x, y, true, true
-		}
-		return nil, nil, false, false
-	}
-	b, isB := e.(*Binary)
-	if !isB || b.Op != "*" || prune(b.L.Type()).K != kFloat {
-		return nil, nil, false, false
-	}
-	if _, c := goConst(b); c {
-		return nil, nil, false, false
-	}
-	return b.L, b.R, false, true
 }
 
 func (g *ngen) expr(e Expr) nval {
@@ -921,54 +911,6 @@ func nativeWhat(e Expr) string {
 func (g *ngen) binary(e *Binary) nval {
 	t := prune(e.Type())
 	lt := prune(e.L.Type())
-	if lt.K == kFloat && (e.Op == "+" || e.Op == "-") {
-		// Go fuses a product with the addition: the right operand first, then the left; a plain
-		// product before a negated one.
-		type cand struct {
-			x, y  Expr
-			neg   bool
-			right bool
-		}
-		var cs []cand
-		for _, right := range []bool{true, false} {
-			side := e.L
-			if right {
-				side = e.R
-			}
-			if x, y, neg, ok := product(side); ok {
-				cs = append(cs, cand{x, y, neg, right})
-			}
-		}
-		if len(cs) == 2 && cs[0].neg && !cs[1].neg {
-			cs[0] = cs[1]
-		}
-		if len(cs) > 0 {
-			c := cs[0]
-			var a []nval
-			if c.right {
-				a = g.operands(e.L, c.x, c.y)
-			} else {
-				a = g.operands(c.x, c.y, e.R)
-				a = []nval{a[2], a[0], a[1]}
-			}
-			minus := (e.Op == "-") != c.neg // the product is subtracted
-			op := native.OpFMAdd
-			switch {
-			case c.right && minus:
-				op = native.OpFMSub
-			case !c.right && e.Op == "-" && !c.neg:
-				op = native.OpFNMSub
-			case !c.right && e.Op == "-":
-				op = native.OpFNMAdd
-			case !c.right && c.neg: // -(x*y) + a
-				op = native.OpFMSub
-			}
-			i := native.NewIns(op)
-			i.Dst, i.C, i.A, i.B = g.f.NewReg(native.F), a[0].r, a[1].r, a[2].r
-			g.emit(i)
-			return nval{i.Dst, t}
-		}
-	}
 	a := g.operands(e.L, e.R)
 	l, r := a[0].r, a[1].r
 	switch lt.K {
@@ -1028,17 +970,35 @@ func (g *ngen) binary(e *Binary) nval {
 
 var condOf = map[string]native.Cond{"==": native.EQ, "!=": native.NE, "<": native.LT, "<=": native.LE, ">": native.GT, ">=": native.GE}
 
+// compare translates a chain a < b < c as Python does: c is evaluated only if a < b holds.
 func (g *ngen) compare(e *Compare) nval {
-	a := g.operands(e.Xs...)
-	res := native.NoReg
-	for i, op := range e.Ops {
-		c := g.compare1(e, i, op, a[i], a[i+1])
-		if res == native.NoReg {
-			res = c
-		} else {
-			res = g.op(native.OpAnd, native.I, res, c)
-		}
+	if len(e.Ops) == 1 {
+		a := g.operands(e.Xs...)
+		return nval{g.compare1(e, 0, e.Ops[0], a[0], a[1]), tyBool}
 	}
+	hold := func(v nval, rest []Expr) nval {
+		if g.isVar[v.r] && assigns(rest) {
+			t := g.reg(v.t)
+			g.mov(t, v.r)
+			v.r = t
+		}
+		return v
+	}
+	res := g.f.NewReg(native.I)
+	done := g.f.NewBlock()
+	prev := hold(g.expr(e.Xs[0]), e.Xs[1:])
+	for i, op := range e.Ops {
+		cur := hold(g.expr(e.Xs[i+1]), e.Xs[i+2:])
+		g.mov(res, g.compare1(e, i, op, prev, cur))
+		if i+1 < len(e.Ops) {
+			next := g.f.NewBlock()
+			g.br(res, next, done)
+			g.enter(next)
+		}
+		prev = cur
+	}
+	g.jmp(done)
+	g.enter(done)
 	return nval{res, tyBool}
 }
 
@@ -1389,8 +1349,6 @@ func (g *ngen) tnode(n *tnode, a []nval, name string, want *Type) nval {
 			return one(native.OpFFloor, native.F, tyFloat)
 		case "math.Ceil":
 			return one(native.OpFCeil, native.F, tyFloat)
-		case "math.Log10": // Go inlines it, so its product can fuse with an addition around it; not modelled here
-			return nval{g.op(native.OpFMul, native.F, g.rt("math.Log", tyFloat, regs[0]), g.fconst(1/math.Ln10)), tyFloat}
 		case "min", "max":
 			return g.minmax(n.name, args)
 		}

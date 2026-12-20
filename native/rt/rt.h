@@ -56,6 +56,15 @@ Str *str_buf(i64 len, u8 **p);             // a new string whose bytes the calle
 Str *str_c(const char *s);                 // from a NUL-terminated C string
 #define S(lit) str_new((const u8 *)(lit), sizeof(lit) - 1)
 
+// --- lists, tuples, optionals (list.c) ---
+// A list of strings, lists and other pointers has SCAN data; a list of ints, floats or bools ATOMIC data.
+List *list_new(i64 len, i64 esz, int kind); // len zeroed elements
+void list_push(List *l, u64 word);          // append to a list with esz 8; the data keeps the kind it was made with
+// A tuple is a block of words, one per element, in order (a float as its bits): rt_alloc(8 * n, SCAN or ATOMIC).
+// An optional is 0 for none. Otherwise, if its type is always a non-zero pointer (str, list, map, set,
+// tuple, struct, enum, big, function), it is that pointer; an int?, float?, bool? or T?? is a box:
+void *rt_box(u64 word); // a pointer to one word
+
 // --- errors (core.c) ---
 // fail raises a Zepto runtime error: caught by the nearest try, or printed as "runtime error: ..." with exit code 1.
 _Noreturn void fail(Str *msg);

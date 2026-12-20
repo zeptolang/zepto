@@ -151,11 +151,11 @@ func nativeCompile(files []*Source, dir bool, hint func(name string) string) (bi
 	optimize(prog)
 	defer func() {
 		if r := recover(); r != nil {
-			n, ok := r.(notYet)
-			if !ok {
-				panic(r)
+			if n, ok := r.(notYet); ok {
+				bin, errors = nil, "native: "+n.what+" is not supported yet\n"
+			} else { // a mistake of the generator is a refusal too, never a crash
+				bin, errors = nil, fmt.Sprintf("native: internal error: %v\n", r)
 			}
-			bin, errors = nil, "native: "+n.what+" is not supported yet\n"
 		}
 	}()
 	m := nativeLower(prog)

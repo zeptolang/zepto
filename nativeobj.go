@@ -737,6 +737,15 @@ func (g *ngen) keysOf(l, key nval) (native.Reg, *Type) {
 // first argument and calls the function.
 func (g *ngen) fnValue(f *FnDecl, name string) native.Reg {
 	adapter := name + ".value"
+	ints := 1 // the function value itself
+	for _, q := range f.Params {
+		if cls(q.t) == native.I {
+			ints++
+		}
+	}
+	if ints > 8 {
+		unsupported("a function with more than 7 parameters as a value (`%s`)", f.Name)
+	}
 	if g.strs["adapter "+name] == "" {
 		g.strs["adapter "+name] = adapter
 		fn := &native.Func{Name: adapter}

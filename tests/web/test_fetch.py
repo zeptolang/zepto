@@ -119,6 +119,11 @@ route POST "/bad-status" (n: int) -> Response {
 
 route POST "/hours" (hours: int = body) -> int { return hours }
 
+route GET "/redirect" () -> str {
+    let r = fetch(up("/moved"), method="POST", body="{}")
+    return f"{r.status} {r.headers.get("location", "")}"
+}
+
 route GET "/health" () -> str { return "ok" }
 
 fn main() {
@@ -128,6 +133,65 @@ fn main() {
 
 
 LOCK, COUNT = threading.Lock(), [0]
+
+
+# A default value of a field that changes a global: every route of such a program neither runs twice nor
+# reads alongside others (readOnly and mayRepeat look at all defaults).
+TICKETS = r'''
+table Note { text: str }
+
+let tickets = 0
+
+fn next_no() -> int {
+    tickets += 1
+    return tickets
+}
+
+struct Ticket { no: int = next_no(), who: str = "" }
+
+route POST "/ticket" (password: str = body) -> int {
+    let t = Ticket(who="x")
+    let h = hash_password(password)
+    Note.add(text=str(t.no))
+    return t.no
+}
+
+route POST "/ticket-body" (body: Ticket) -> int {
+    let h = hash_password("password1")
+    Note.add(text=str(body.no))
+    return body.no
+}
+
+route GET "/t" () -> int { return Ticket().no }
+
+route POST "/notes" () -> 201 str {
+    Note.add(text="busy")
+    return "ok"
+}
+
+route GET "/health" () -> str { return "ok" }
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1])
+}
+'''
+
+
+def tickets(c, s, tag):
+    start = int(s.get("/t").text)
+    stop = [False]
+    def writer():
+        while not stop[0]:
+            s.post("/notes")
+    W = threading.Thread(target=writer)
+    W.start()
+    seq = [int(s.post("/ticket", json={"password": "password1"}, timeout=120).text) for _ in range(4)]
+    seq += [int(s.post("/ticket-body", json={"who": "y"}, timeout=120).text) for _ in range(2)]
+    stop[0] = True
+    W.join()
+    c(seq == list(range(start + 1, start + 7)), "a default that counts runs once per request" + tag, (start, seq))
+    got = s.parallel([lambda: int(s.get("/t").text) for _ in range(20)])
+    c(sorted(got) == list(range(start + 7, start + 27)), "a GET whose default changes a global runs alone" + tag, sorted(got))
 
 
 class Upstream(BaseHTTPRequestHandler):
@@ -152,6 +216,9 @@ class Upstream(BaseHTTPRequestHandler):
         if u.path == "/sleep":
             time.sleep(float(parse_qs(u.query)["secs"][0]))
             return self.answer(200, "slept")
+        if u.path == "/moved":
+            self.send_response(307); self.send_header("Location", "http://example.invalid/"); self.send_header("Content-Length", "0"); self.end_headers()
+            return
         if u.path == "/count":
             with LOCK:
                 COUNT[0] += 1
@@ -180,6 +247,13 @@ def main():
         finally:
             if race:
                 c(races(s) == 0, "the race detector finds nothing", log_text(s)[-2000:])
+            s.close()
+        s = start(build(zepto, TICKETS, race=race))
+        try:
+            tickets(c, s, " (race detector)" if race else "")
+        finally:
+            if race:
+                c(races(s) == 0, "the race detector finds nothing (tickets)", log_text(s)[-2000:])
             s.close()
     up.shutdown()
     c.done()
@@ -272,6 +346,9 @@ def check(c, s, race):
     c(busy == ["1"] * 8, "a route that changes a global hashes under the lock: no 409, each counted once" + tag, busy)
     c(pays == [200] * 6 and COUNT[0] - start_count == 6, "a fetch before a hash is sent once per request" + tag, (pays, COUNT[0] - start_count))
     c(s.post("/salts").text == "5", "five hashes of one password in a route have five salts" + tag, s.post("/salts").text)
+
+    r = s.get("/redirect")
+    c(r.text == "307 http://example.invalid/", "fetch does not follow a redirect: the 3xx is the answer" + tag, r.text)
 
     # a status that HTTP has not is a 500, and the route changes nothing
     before = s.get("/notes/count").text

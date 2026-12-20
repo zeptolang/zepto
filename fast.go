@@ -322,7 +322,7 @@ func optimize(p *Program) {
 
 // readOnly reports whether a route can't change anything that other requests see, so that it may run at
 // the same time as others of its kind. When in doubt it says no.
-func readOnly(r *RouteDecl, global map[*Sym]bool, constant map[*Sym]bool) bool {
+func readOnly(r *RouteDecl, global map[*Sym]bool, constant map[*Sym]bool, defaults []Expr) bool {
 	ok := true
 	seen := map[*FnDecl]bool{}
 	var fn func(f *FnDecl)
@@ -378,13 +378,16 @@ func readOnly(r *RouteDecl, global map[*Sym]bool, constant map[*Sym]bool) bool {
 			fn(p.callFn)
 		}
 	}
+	for _, d := range defaults { // a struct made by the route, or read from its body, runs them
+		check(d)
+	}
 	return ok
 }
 
 // mayRepeat reports whether a route touches nothing but tables: no global variable that can change, no
 // output, files, Go or fetch, in all code it can reach. Only such a route may run a second time after
 // a password hash (runtime/web.go, routeRun). When in doubt it says no.
-func mayRepeat(r *RouteDecl, global map[*Sym]bool, constant map[*Sym]bool) bool {
+func mayRepeat(r *RouteDecl, global map[*Sym]bool, constant map[*Sym]bool, defaults []Expr) bool {
 	ok := true
 	outside := []string{"print", "eprint", "write_file", "append_file", "make_dir", "remove_file", "exit", "serve",
 		"read_all", "read_lines", "read_line", "input", "__fetch"}
@@ -433,7 +436,23 @@ func mayRepeat(r *RouteDecl, global map[*Sym]bool, constant map[*Sym]bool) bool 
 			fn(p.callFn)
 		}
 	}
+	for _, d := range defaults { // a struct made by the route, or read from its body, runs them
+		check(d)
+	}
 	return ok
+}
+
+// fieldDefaults are the default values of the fields of all structs and tables. Any route may run them
+// (a constructor, a body read from JSON, parse_json), so readOnly and mayRepeat look at all of them.
+func fieldDefaults(p *Program) (ds []Expr) {
+	for _, s := range p.Structs {
+		for _, f := range s.Fields {
+			if f.Def != nil {
+				ds = append(ds, f.Def)
+			}
+		}
+	}
+	return
 }
 
 func visitAll(es []Expr, f func(Expr)) {

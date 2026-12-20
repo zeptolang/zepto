@@ -223,7 +223,7 @@ func (q *webRequest) upload(name string, optional bool) *Upload {
 	if u := q.files[name]; u != nil {
 		return u
 	}
-	if q.node.field(name) != nil {
+	if n := q.node.field(name); n != nil && !(n.kind == '"' && n.text == "") { // a file field left empty is sent so
 		failStatus(400, name+" must be a file")
 	}
 	if !optional {
@@ -340,25 +340,6 @@ func set_cookie_(headers *Map[string, string], name, value string, maxAge Opt[in
 		line = old.v + "\n" + line
 	}
 	headers.set("Set-Cookie", line)
-}
-
-// forLoopback drops Secure from the cookies of an answer to plain HTTP on this computer: browsers
-// would not send such cookies back while the program is being developed.
-func (a *webAnswer) forLoopback(r *http.Request) {
-	if a == nil || a.headers == nil || r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
-		return
-	}
-	host := r.Host
-	if h, _, err := net.SplitHostPort(host); err == nil {
-		host = h
-	}
-	host = strings.Trim(strings.ToLower(host), "[]")
-	if host != "localhost" && host != "127.0.0.1" && host != "::1" && !strings.HasSuffix(host, ".localhost") {
-		return
-	}
-	if c := a.headers.get("Set-Cookie"); c.ok {
-		a.headers.set("Set-Cookie", strings.ReplaceAll(c.v, "; Secure", ""))
-	}
 }
 
 // --- HTML forms ---
@@ -527,7 +508,6 @@ func jsonError(status int, msg string) *webAnswer {
 
 // answer runs a route: alone, and either completely or without any effect.
 func answer(r *http.Request, maxBody int) (a *webAnswer) {
-	defer func() { a.forLoopback(r) }()
 	q := &webRequest{r: r}
 	found, vars, allow := findRoute(r.Method, splitPath(r.URL.EscapedPath()))
 	if found == nil {
@@ -826,7 +806,9 @@ func fetchNow(address, method, body string, h http.Header, timeout float64) (*we
 	}
 	r.Header = h
 	limit := time.Duration(min(timeout, 1e6) * float64(time.Second))
-	c := &http.Client{Timeout: limit}
+	c := &http.Client{Timeout: limit, CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse // a redirect is an answer: following it could send the body to another host
+	}}
 	res, err := c.Do(r)
 	if err == nil {
 		var b []byte

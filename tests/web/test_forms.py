@@ -122,7 +122,7 @@ def check(c, s, tag):
     sc = lines[0] if lines else ""
     c(raw.startswith(b"HTTP/1.1 302") and len(lines) == 2 and sc.startswith("Set-Cookie: session=") and "HttpOnly" in sc
       and "SameSite=Lax" in sc and "Max-Age=3600" in sc and lines[1].startswith("Set-Cookie: seen=1"), "login sets two cookies" + tag, lines)
-    c(not any("Secure" in l for l in lines), "no Secure on plain http to 127.0.0.1" + tag, lines)
+    c(all(l.endswith("; Secure") for l in lines), "Secure also on plain http to 127.0.0.1" + tag, lines)
     token = sc.split("session=")[1].split(";")[0] if sc else ""
     _, other = login(b"shop.example")
     c(len(other) == 2 and all(l.endswith("; Secure") for l in other), "Secure for another host" + tag, other)
@@ -156,6 +156,9 @@ def check(c, s, tag):
     r = s.post("/photos", data=body, headers={**h, **auth})
     c(r.status == 413, "a file over max_body: 413" + tag, r.status)
     c(s.post("/maybe?note=n").text == "none n", "Upload? without a file" + tag)
+    body, h = multipart([], [("photo", "", "application/octet-stream", b"")])
+    r = s.post("/maybe?note=n", data=body, headers=h)
+    c(r.text == "none n", "Upload? with a file field left empty, as a browser sends it" + tag, r.text)
     body, h = multipart([], [("photo", "a.txt", "text/plain", b"hi")])
     c(s.post("/maybe?note=n", data=body, headers=h).text == "a.txt n", "Upload? with a file" + tag)
     r = s.post("/maybe", data=body, headers=h)

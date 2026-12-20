@@ -53,7 +53,7 @@ test "log in with a form and use the cookie" {
     let r = call("POST", "/login", body="name=ann&password=password1", headers=FORM)
     assert r.status == 302 and r.headers["Location"] == "/tasks"
     assert "Max-Age=2592000" in r.headers["Set-Cookie"]
-    assert "Secure" not in r.headers["Set-Cookie"], "no Secure on plain http://localhost"
+    assert r.headers["Set-Cookie"].endswith("; Secure"), "Secure, also on http://localhost"
     let cookie = {"Cookie": "theme=dark; session=" + session_of(r), "Content-Type": FORM["Content-Type"]}
     let t = call("POST", "/tasks", body="title=Tea+%C3%BC&hours=3&urgent=on&tags=a&tags=b", headers=cookie)
     assert t.status == 201, t.body
@@ -78,7 +78,7 @@ test "a form is checked by the rules of the struct" {
 test "without the cookie, or after logging out, the session is gone" {
     assert call("POST", "/tasks", body=NewTask("x")).status == 401
     let out = call("POST", "/logout")
-    assert out.headers["Set-Cookie"] == "session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax"
+    assert out.headers["Set-Cookie"] == "session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure"
     assert call("POST", "/tasks", body="title=x", headers={"Cookie": "session=nothing", "Content-Type": FORM["Content-Type"]}).status == 401
 }
 

@@ -30,13 +30,13 @@ struct Diags {
 
     # render prints the errors the way compilers usually do, with the source line and a caret.
     fn render(self, files: [Source]) -> str {
-        let limit = 10
+        let limit = 20
         let rs = sorted(self.list, key=r => (r.pos.file, r.pos.line, r.pos.col))
         let lines = [f.text.split("\n") for f in files]
         let out: [str] = []
         for i, e in enumerate(rs) {
             if i == limit {
-                out.append(f"... and {len(rs) - limit} more errors\n")
+                out.append(if len(rs) - limit == 1 { "... and 1 more error\n" } else { f"... and {len(rs) - limit} more errors\n" })
                 break
             }
             if e.no_pos {
@@ -166,6 +166,7 @@ fn check_program(prog: Program, files: [Source], dir: bool, src: str, hint: fn(s
         }
     }
     order(c)
+    rows(c)
     let m = c.scopes[0].get("main")
     if (m == none or m.decl == none) and dir {
         c.d.list.append(Report(Pos(0, 0), "there is no `fn main()` in any file", "execution starts at `fn main() { ... }`", no_pos=true))
@@ -208,13 +209,7 @@ fn elsewhere(path: str) -> fn(str) -> str {
             let files: [str] = []
             zepto_files(dir + "/", "", files, [0])
             for f in sorted(files) {
-                let prog: Program? = none
-                try {
-                    prog = parse(read_file(dir + "/" + f))
-                } catch e {
-                    syntax_error = none
-                }
-                if prog == none { continue }
+                let prog, _ = parse_file(read_file(dir + "/" + f), 0)  # what could be read of it
                 for d in declared_names(prog) {
                     if d == "main" { mains += 1 }
                     if d not in w and f != base { w[d] = f }

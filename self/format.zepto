@@ -29,7 +29,16 @@ fn chars(s: str) -> int {
 fn format_source(src: str) -> str {
     let lx = lex(src, Pos(1, 1))
     let p = parse_tokens(lx.toks)
-    p.program()
+    let prog = p.program()
+    if len(p.errs) > 0 {
+        syntax_error = p.errs[0]
+        fail(p.errs[0].msg)
+    }
+    if "assert" in declared_names(prog) {  # the file has its own assert: `assert (x)` is a call of it
+        for i in p.lay.calls {
+            p.lay.spaced.discard(i)
+        }
+    }
     let f = Formatter(src, lx.toks, p.lay)
     for c in lx.comments {
         let i = c.tok  # a comment belongs to the next token that is not a line end
@@ -90,6 +99,7 @@ struct Formatter {
             let big = false
             if not last {
                 end = i + 1
+                if i in self.lay.blocks { end = self.lay.blocks[i] + 1 }  # a block that is a statement by itself: { ... }
                 while end < hi and end not in self.lay.starts {
                     if end in self.lay.blocks { end = self.lay.blocks[end] }
                     end += 1

@@ -95,6 +95,7 @@ struct Param {
     was: str = ""  # table columns only: the name the column had in stored data
     was_pos: Pos = Pos(0, 0)
     t: Type? = none
+    sym: Sym? = none
 }
 
 # A name or a tuple of patterns on the left of let and for.

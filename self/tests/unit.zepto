@@ -50,13 +50,25 @@ test "the lexer keeps comments and where they stand" {
     assert [(c.text, c.own_line, c.line) for c in lx.comments] == [("after", false, 1), ("alone", true, 2)]
 }
 
-test "lexer errors name the place and the fix" {
-    assert error_of(() => { lex("let a = b && c", Pos(1, 1)) }) == "1:11 unexpected `&&`"
-    assert error_of(() => {
-        lex("let s = \"open\nlet t = 1", Pos(1, 1))
-    }) == "1:9 this string is not closed"
-    assert syntax_error == none, "error_of takes the error away"
-    assert error_of(() => { lex("f\"{}\"", Pos(1, 1)) }) == "1:3 empty {} in an f-string"
+# lex_errors lists the text that the lexer could not read, as "line:col message".
+fn lex_errors(src: str) -> [str] {
+    return [f"{t.err!.pos.line}:{t.err!.pos.col} {t.err!.msg}" for t in lex(src, Pos(1, 1)).toks if t.kind == TErr]
+}
+
+test "lexer errors become tokens, and reading goes on at the next declaration" {
+    assert lex_errors("let a = b && c") == ["1:11 unexpected `&&`"]
+    assert lex_errors("let s = \"open\nlet t = `x`\nfn f() {}") == ["1:9 this string is not closed", "2:9 unexpected character '`'"]
+    assert lex_errors("let s = \"open\n    more text $\nlet t = 1") == ["1:9 this string is not closed"], "the rest of a broken declaration is skipped"
+    assert lex_errors("f\"{}\"") == ["1:3 empty {} in an f-string"]
+}
+
+test "one error for each broken declaration" {
+    let src = "fn a() {\n    let x = \n}\nfn b() { }\ndef c():\n    pass\nfn d() {\n    print(1\nfn e() {}\n"
+    let prog, errs = parse_file(src, 0)
+    assert [f"{d.pos.line}:{d.pos.col} {d.msg}" for d in errs] == ["3:1 expected an expression, found `}`", "5:1 unexpected `def`", "9:1 expected `)` after the arguments, found `fn`"]
+    assert [f.name for f in prog.fns] == ["b"], "what could be read is kept; `fn e` stands where the error is"
+    let _, more = parse_file("fn f(xs: [int]) -> int {\n    for x in xs {\n        if x > 2 { return x\n    }\n    return 0\n}\n\nlet limit = 10\n\ndef third():\n", 0)
+    assert [f"{d.pos.line}:{d.pos.col} {d.msg}" for d in more] == ["8:1 `fn f` on line 1 is not finished, but this line starts a new declaration", "10:1 unexpected `def`"]
 }
 
 test "operators bind as in Python" {

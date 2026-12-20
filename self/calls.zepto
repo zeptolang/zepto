@@ -64,6 +64,10 @@ fn call(c: Checker, p: Pos, callee: Expr, args: [Expr], named: [NamedArg], want:
             if s == none and is_builtin(name) { call_info(c, e).builtin = true }
             if s != none {
                 if s.decl != none {
+                    if s.decl.has_self and s.decl.owner == none {  # reported where it is declared
+                        check_args(c, e)
+                        return s.t.ret!
+                    }
                     bind_args(c, e, s.decl.params, f"`{name}`")
                     return s.t.ret!
                 }
@@ -91,7 +95,27 @@ fn call(c: Checker, p: Pos, callee: Expr, args: [Expr], named: [NamedArg], want:
                     return c.err(fp, f"use `{name}.add(...)`", f"`{name}` is a table; its rows are made with `add`")
                 }
                 if t.k == KStruct {
-                    bind_args(c, e, t.sdecl!.fields, f"`{t.sdecl!.name}`")
+                    let s = t.sdecl!
+                    let e2 = e
+                    if s.name == "Response" and s.pos.line == 0 {  # Response(page(...)): a page is the text of an answer
+                        let body = named_arg(e, "body")
+                        let x = if len(e.args) > 0 {
+                            e.args[0]
+                        } elif body != none {
+                            body.x
+                        } else {
+                            NoneLit(e.pos)
+                        }
+                        if not is_none(x) and c.check(x, none).k == KHtml {
+                            let text = StrLit(x.pos(), "")
+                            if len(e.args) > 0 {
+                                e2 = CallX(e.pos, e.callee, [text] + e.args[1:], e.named)
+                            } else {
+                                e2 = CallX(e.pos, e.callee, e.args, [if n.name == "body" { NamedArg(n.name, n.pos, text) } else { n } for n in e.named])
+                            }
+                        }
+                    }
+                    bind_args(c, e2, s.fields, f"`{s.name}`")
                     return t
                 }
                 check_args(c, e)
@@ -649,6 +673,9 @@ fn builtin(c: Checker, e: CallX, name: str, want: Type?) -> Type {
         let el = new_var()
         if not unify(t, list_of(el)) {
             return c.err(a[0].pos(), "", f"`{name}` works on a list, not on {t.str()}")
+        }
+        if row_field(c, a[0]) {  # the argument would be a copy, and the change lost
+            c.err(a[0].pos(), f"take it out, change it and put it back: `let h = row.heap`, `{name}(h, ...)`, `row.heap = h`", f"`{name}` changes its list, but a list of a row is changed through the row")
         }
         if n == 2 { c.check_to(a[1], el, "the new element") }
         need_order(c, e.pos, el)

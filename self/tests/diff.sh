@@ -8,6 +8,7 @@
 # programs that compile, each spoiled at one place by self/tests/mutate.py. Files that use what self does not
 # check yet are counted apart. MUTANTS=2 doubles the number of spoiled copies (default 1, about 4,000).
 # Builds both compilers into build/; every difference goes to build/diff-STAGE.txt. Prints "STAGE: N of M match" and the first differences; exit code 1 if any differ.
+# SAMPLE=N compares only about N of the files (spread over the whole list), for a quick look.
 # Set BENCH to the folder of collected programs (zepto-bench/results); by default it is looked for next to the repository.
 cd "$(dirname "$0")/../.." || exit 2
 stages=${*:-tokens ast fmt mangled check mutants}
@@ -20,9 +21,14 @@ fi
 tmp=$(mktemp -d) && trap 'rm -rf "$tmp"' EXIT
 {
     ls tests/*.zepto tests/fmt/messy.txt
-    find examples tests/files tests/testing tests/web tests/perf self -name '*.zepto' | sort
+    find examples tests/errors tests/files tests/testing tests/web tests/perf self -name '*.zepto' | sort
     [ -n "$BENCH" ] && find "$BENCH" -name '*.pith' | sort
-} > "$tmp/files"
+} > "$tmp/all"
+if [ -n "$SAMPLE" ]; then # every k-th file, so that about SAMPLE of them are compared
+    awk -v n="$SAMPLE" -v t="$(wc -l < "$tmp/all")" 'BEGIN { k = int(t / n); if (k < 1) k = 1 } NR % k == 0' "$tmp/all" > "$tmp/files"
+else
+    cp "$tmp/all" "$tmp/files"
+fi
 [ -n "$BENCH" ] || echo "note: no collected programs found (set BENCH)"
 mkdir "$tmp/m"
 i=0

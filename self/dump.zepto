@@ -48,6 +48,7 @@ fn kind_name(k: TokKind) -> str {
         TStr => "str"
         TFStr => "fstr"
         TOp => "op"
+        TErr => "err"
     }
 }
 
@@ -57,6 +58,11 @@ fn line(out: [str], depth: int, text: str) {
 
 fn dump_tokens(out: [str], toks: [Token], depth: int) {
     for t in toks {
+        let e = t.err
+        if e != none {
+            line(out, depth, f"error {ps(e.pos)} {quote(e.msg)} {quote(e.help)}")
+            continue
+        }
         line(out, depth, f"{kind_name(t.kind)} {ps(t.pos)} {ps(t.end)} {t.off} {t.end_off} {quote(t.text)}")
         if t.kind == TFStr { dump_fparts(out, t.parts, depth + 1) }
     }

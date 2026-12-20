@@ -2,7 +2,7 @@
 
 struct Pos { line: int, col: int, file: int = 0 }  # file: the number of the file in the program
 
-enum TokKind { TEOF, TNL, TIdent, TKeyword, TInt, TFloat, TStr, TFStr, TOp }
+enum TokKind { TEOF, TNL, TIdent, TKeyword, TInt, TFloat, TStr, TFStr, TOp, TErr }  # TErr: text that could not be read
 
 struct Token {
     kind: TokKind
@@ -12,6 +12,7 @@ struct Token {
     off: int  # the text is src[off:end_off]
     end_off: int
     parts: [FPart] = []  # f-strings only
+    err: Diag? = none  # TErr only: why
 
     fn is(self, s: str) -> bool {
         return (self.kind == TOp or self.kind == TKeyword) and self.text == s
@@ -142,6 +143,33 @@ struct Lexer {
         self.comments.append(Comment(text, len(self.toks), own, line))
     }
 
+    # step reads one token, or turns text that cannot be read into a TErr token and skips to the next
+    # line that starts a declaration.
+    fn step(self) -> bool {
+        try {
+            return self.next()
+        } catch e {
+            let d = syntax_error
+            if d == none { fail(e) }
+            syntax_error = none
+            self.toks.append(Token(TErr, "", d.pos, d.pos, 0, 0, err=d))
+            let more = self.i < len(self.b)
+            while self.i < len(self.b) {
+                let nl = self.src.find("\n", self.i)
+                if nl < 0 {
+                    self.advance(len(self.b) - self.i)
+                } else {
+                    self.advance(nl - self.i + 1)
+                    if starts_declaration(self.src[self.i:self.i + 10]) { break }
+                }
+            }
+            self.start = self.i
+            self.emit(TNL, "\n", self.pos())
+            return more
+        }
+        return false
+    }
+
     fn next(self) -> bool {
         if self.i >= len(self.b) { return false }
         let c = self.b[self.i]
@@ -203,7 +231,14 @@ struct Lexer {
                     return true
                 }
             }
-            fail(syntax(p, "", f"unexpected character {quote_char(c)}"))
+            let help = {
+                96: "text is written between \" or ', and a text of several lines between \"\"\" and \"\"\"",
+                36: "names have no `$`; a value is put into a text with f\"...{name}...\"",
+                64: "there are no decorators; a route is declared with `route GET \"/path\" () -> T { ... }`",
+                92: "a line goes on by itself inside brackets or after an operator: remove the `\\`",
+            }.get(c, "this character means nothing here: remove it")
+            if c == 92 { fail(syntax(p, help, "unexpected character '\\'")) }  # Go's %q would double it
+            fail(syntax(p, help, f"unexpected character {quote_char(c)}"))
         }
         return true
     }
@@ -282,7 +317,7 @@ struct Lexer {
         let plain = -1  # where a run of plain bytes started
         while not self.ends(quotes, q) {
             if self.i >= len(self.b) or self.peek(0) == 10 and not multiline {
-                fail(syntax(p, "", "this string is not closed"))
+                fail(syntax(p, "close it with the same quote on this line; a text of several lines stands between \"\"\" and \"\"\"", "this string is not closed"))
             }
             let c = self.b[self.i]
             let special = c == 92 and not raw or is_f and (c == 123 or c == 125)
@@ -373,12 +408,12 @@ struct Lexer {
         let depth = 0
         while true {
             let c = self.peek(0)
-            if c == 0 { fail(syntax(open, "", "this { is not closed")) }
+            if c == 0 { fail(syntax(open, unclosed_brace, "this { is not closed")) }
             if c == 34 or c == 39 {  # a nested string literal
                 self.advance(1)
                 while self.peek(0) != c {
                     if self.peek(0) == 0 or self.peek(0) == 10 {
-                        fail(syntax(open, "", "this { is not closed"))
+                        fail(syntax(open, unclosed_brace, "this { is not closed"))
                     }
                     if self.peek(0) == 92 { self.advance(1) }
                     self.advance(1)
@@ -391,7 +426,7 @@ struct Lexer {
             if c == 41 or c == 93 or c == 125 { depth -= 1 }
             self.advance(1)
         }
-        let part = FPart(true, pos=at, toks=lex(self.src[start:self.i], at).toks)
+        let part = FPart(true, pos=at, toks=lex_inner(self.src[start:self.i], at).toks)
         if len(part.toks) == 1 {
             fail(syntax(open, "write {{ for a literal brace", "empty {} in an f-string"))
         }
@@ -406,10 +441,37 @@ struct Lexer {
 }
 
 # lex reads all tokens of src, which starts at position at. A syntax error fails, with syntax_error set.
+let unclosed_brace = "close it with `}` on this line; a brace itself is written `{{`"
+
+# decl_words start a declaration of the top level. After a syntax error, reading goes on at the next line
+# that starts with one of them in its first column.
+let decl_words = "fn struct enum table route type let test import migrate drop every".split()
+
+# lex reads all tokens of a file, which starts at position at. Text that cannot be read becomes a TErr
+# token, which the parser reports as the error of the declaration it is in; reading goes on at the next
+# line that starts a declaration.
 fn lex(src: str, at: Pos) -> Lexer {
+    let lx = Lexer(src, src.bytes(), line=at.line, col=at.col, file=at.file)
+    while lx.step() {}
+    lx.start = lx.i
+    lx.emit(TEOF, "", lx.pos())
+    return lx
+}
+
+# lex_inner reads the inside of an f-string, where an error fails: the string around it reports it.
+fn lex_inner(src: str, at: Pos) -> Lexer {
     let lx = Lexer(src, src.bytes(), line=at.line, col=at.col, file=at.file)
     while lx.next() {}
     lx.start = lx.i
     lx.emit(TEOF, "", lx.pos())
     return lx
+}
+
+fn starts_declaration(rest: str) -> bool {
+    for w in decl_words {
+        if rest.startswith(w) and (len(rest) == len(w) or not is_ident(rest.bytes()[len(w)])) {
+            return true
+        }
+    }
+    return false
 }

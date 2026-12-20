@@ -10,10 +10,11 @@ import (
 // (self/ is one, written in Zepto):
 //
 //	zepto emit --tokens FILE   one token per line, then the comments
-//	zepto emit --ast FILE      the syntax tree, one node per line, children indented
+//	zepto emit --ast FILE      the syntax tree, one node per line, children indented; then the syntax errors
 //	zepto emit --fmt FILE      the file in the standard style, printed instead of written
 //
-// A syntax error prints `error LINE:COL "message" "help"` instead. Strings are quoted with \\ \" \n
+// A syntax error prints `error LINE:COL "message" "help"`: instead of the text for --fmt, after what could
+// be read for --ast (one for each declaration that is broken), and in place of the token for --tokens. Strings are quoted with \\ \" \n
 // \t \r and \xHH for other control bytes; all other bytes are written as they are.
 
 func dumpMain(mode, name string) int {
@@ -35,10 +36,10 @@ func dumpMain(mode, name string) int {
 			}
 		})
 	case "--ast":
-		var prog *Program
-		prog, diag = parse(string(src))
-		if diag == nil {
-			d.program(prog)
+		prog, errs := parseFile(string(src), 0)
+		d.program(prog)
+		for _, e := range errs {
+			d.line(0, "error %s %s %s", ps(e.Pos), quote(e.Msg), quote(e.Help))
 		}
 	case "--fmt":
 		var text string
@@ -112,10 +113,14 @@ func (d *dumper) line(depth int, format string, args ...any) {
 
 func ps(p Pos) string { return fmt.Sprintf("%d:%d", p.Line, p.Col) }
 
-var kindNames = []string{"eof", "nl", "ident", "keyword", "int", "float", "str", "fstr", "op"}
+var kindNames = []string{"eof", "nl", "ident", "keyword", "int", "float", "str", "fstr", "op", "err"}
 
 func (d *dumper) tokens(toks []Token, depth int) {
 	for _, t := range toks {
+		if t.Kind == tErr {
+			d.line(depth, "error %s %s %s", ps(t.Pos), quote(t.Err.Msg), quote(t.Err.Help))
+			continue
+		}
 		d.line(depth, "%s %s %s %d %d %s", kindNames[t.Kind], ps(t.Pos), ps(t.End), t.Off, t.EndOff, quote(t.Text))
 		if t.Kind == tFStr {
 			d.fparts(t.Parts, depth+1)

@@ -10,9 +10,24 @@ struct Layout {
     spaced: {int} = set()  # "(" of a route
     tight: {int} = set()  # "=" of a named argument, ":" of a slice
     conds: {int: Cond} = {}  # a if c else b, by its first token
+    calls: {int} = set()  # "(" or "[" after `assert` where the line may also be a call of the program's own assert
+
+    # add takes over what another layout says about its tokens.
+    fn add(self, m: Layout) {
+        self.starts.update(m.starts)
+        self.spaced.update(m.spaced)
+        self.tight.update(m.tight)
+        self.calls.update(m.calls)
+        self.blocks.update(m.blocks)
+        self.kinds.update(m.kinds)
+        self.conds.update(m.conds)
+    }
 }
 
 struct Cond { if_tok: int, else_tok: int, end: int }
+
+# AssertMemo is what assert_stmt found at a token.
+struct AssertMemo { stmt: Stmt, end: int, lay: Layout, err: Diag? }
 
 let foreign = {
     "def": "functions are declared with `fn`", "func": "functions are declared with `fn`", "function": "functions are declared with `fn`",
@@ -25,6 +40,9 @@ let foreign = {
     "interface": "there are no interfaces; use an enum", "trait": "there are no traits; use an enum", "lambda": "write `x => expression`",
     "global": "global variables can be changed directly", "nonlocal": "outer variables can be changed directly",
 }
+
+# other_decls start a declaration in other languages. Each is an error of its own.
+let other_decls = "def func function class impl interface trait pub static const var".split()
 
 let levels = [["|"], ["^"], ["&"], ["<<", ">>"], ["+", "-"], ["*", "/", "//", "%"]]
 
@@ -83,6 +101,8 @@ fn status_value(text: str) -> int {
 struct Parser {
     toks: [Token]
     src: str = ""  # what the tokens were read from, if it is a whole file
+    errs: [Diag] = []  # one for each declaration of the top level that could not be read
+    asserts: {int: AssertMemo} = {}  # what assert_stmt found at a token
     i: int = 0
     nl: [bool] = [true]  # top is true where newlines end statements
     no_lambda: bool = false  # inside a match guard, where "=>" belongs to the arm
@@ -111,7 +131,12 @@ struct Parser {
 
     fn peek(self) -> Token {
         if not self.significant() { self.skip_nl() }
-        return self.toks[self.i]
+        let t = self.toks[self.i]
+        if t.kind == TErr {
+            syntax_error = t.err
+            fail(t.err!.msg)
+        }
+        return t
     }
 
     fn next(self) -> Token {
@@ -160,12 +185,17 @@ struct Parser {
     fn expect(self, s: str, where: str) -> Token {
         let t = self.peek()
         if not t.is(s) {
-            let help = if s == "{" and t.kind == TOp and t.text == ":" {
-                "blocks use braces: { ... }"
-            } else {
-                ""
+            let w = where
+            let help = f"write `{s}` before {describe(t)}"
+            if s == "{" and t.kind == TOp and t.text == ":" {
+                help = "blocks use braces: { ... }"
+            } elif s == "{" and (t.kind == TNL or t.kind == TEOF) {
+                help = "the `{` stands on the same line, and nothing is declared without its body: `fn name() -> T { ... }`"
+            } elif where == "" and s in ") ] }" {  # the bracket that it closes was read some time ago
+                w = "to close the `" + {")": "(", "]": "[", "}": "{"}[s] + "` before it"
+                help = "close the bracket, or remove what stands in its way"
             }
-            fail(syntax(t.pos, help, f"expected `{s}` {where}, found {describe(t)}"))
+            fail(syntax(t.pos, help, (f"expected `{s}` " + w).strip() + f", found {describe(t)}"))
         }
         return self.next()
     }
@@ -202,61 +232,99 @@ struct Parser {
 
     fn program(self) -> Program {
         let prog = Program()
-        while true {
-            self.skip_nl()
-            self.begin()
-            let t = self.peek()
-            if t.kind == TEOF {
-                return prog
-            } elif t.kind == TIdent and t.text == "import" and self.after(1).text == "go" and self.after(2).kind == TStr {
-                self.next()
-                self.next()
-                let path = self.next().text
-                let name = ""
-                if self.peek().text == "as" {
-                    self.next()
-                    name = self.ident("a name for the package").text
-                }
-                prog.imports.append(ImportDecl(t.pos, path, name))
-            } elif t.is("fn") {
-                prog.fns.append(self.fn_decl())
-            } elif t.kind == TIdent and t.text == "table" and self.after(1).kind == TIdent {
-                prog.structs.append(self.table_decl())
-            } elif self.at_drop() {
-                prog.drops.append(self.drop_decl())
-            } elif self.at_migrate() {
-                prog.migrates.append(self.migrate_decl())
-            } elif t.kind == TIdent and t.text == "route" and self.after(1).kind == TIdent and self.after(2).kind == TStr {
-                prog.routes.append(self.route_decl())
-            } elif t.kind == TIdent and t.text == "test" and (self.after(1).kind == TStr or self.after(1).kind == TFStr) and self.after(2).is("{") {
-                self.next()
-                let n = self.next()
-                if n.kind == TFStr {
-                    fail(syntax(n.pos, "", "the name of a test is a plain string"))
-                }
-                prog.tests.append(TestDecl(t.pos, n.text, self.block("fn")))
-            } elif t.is("struct") {
-                prog.structs.append(self.struct_decl())
-            } elif t.is("enum") {
-                prog.enums.append(self.enum_decl())
-            } elif t.kind == TIdent and t.text == "type" and self.after(1).kind == TIdent {
-                self.next()
-                let n = self.ident("a type name")
-                self.expect("=", "after the type name")
-                prog.types.append(TypeDecl(n.pos, n.text, self.type_expr()))
-            } elif t.is("let") {
-                prog.lets.append(self.let_stmt())
-            } else {
-                let h = foreign.get(t.text, "")
-                if t.kind == TIdent and h != "" { fail(syntax(t.pos, h, f"unexpected `{t.text}`")) }
-                if t.text == "main" {
-                    fail(syntax(t.pos, "`fn main()` is called automatically; remove this line", "statements must be inside a function"))
-                }
-                fail(syntax(t.pos, "put it inside `fn main() { ... }`", "statements must be inside a function"))
-            }
-            self.end_stmt("")
-        }
+        while self.declaration(prog) {}
         return prog
+    }
+
+    # declaration reads declarations of the top level into prog until the end of the file (false) or a
+    # syntax error. After an error it goes on at the next line that starts a declaration in its first
+    # column (true): there is one error for each declaration that is broken, and none for what follows.
+    fn declaration(self, prog: Program) -> bool {
+        let start = self.i
+        try {
+            while true {
+                self.skip_nl()
+                self.begin()
+                let t = self.peek()
+                start = self.i
+                if t.kind == TEOF {
+                    return false
+                } elif t.kind == TIdent and t.text == "import" and self.after(1).text == "go" and self.after(2).kind == TStr {
+                    self.next()
+                    self.next()
+                    let path = self.next().text
+                    let name = ""
+                    if self.peek().text == "as" {
+                        self.next()
+                        name = self.ident("a name for the package").text
+                    }
+                    prog.imports.append(ImportDecl(t.pos, path, name))
+                } elif t.is("fn") {
+                    prog.fns.append(self.fn_decl())
+                } elif t.kind == TIdent and t.text == "table" and self.after(1).kind == TIdent {
+                    prog.structs.append(self.table_decl())
+                } elif self.at_drop() {
+                    prog.drops.append(self.drop_decl())
+                } elif self.at_migrate() {
+                    prog.migrates.append(self.migrate_decl())
+                } elif t.kind == TIdent and t.text == "route" and self.after(1).kind == TIdent and self.after(2).kind == TStr {
+                    prog.routes.append(self.route_decl())
+                } elif t.kind == TIdent and t.text == "test" and (self.after(1).kind == TStr or self.after(1).kind == TFStr) and self.after(2).is("{") {
+                    self.next()
+                    let n = self.next()
+                    if n.kind == TFStr {
+                        fail(syntax(n.pos, "write the name without `f` and without `{...}`: test \"name\" { ... }", "the name of a test is a plain string"))
+                    }
+                    prog.tests.append(TestDecl(t.pos, n.text, self.block("fn")))
+                } elif t.is("struct") {
+                    prog.structs.append(self.struct_decl())
+                } elif t.is("enum") {
+                    prog.enums.append(self.enum_decl())
+                } elif t.kind == TIdent and t.text == "type" and self.after(1).kind == TIdent {
+                    self.next()
+                    let n = self.ident("a type name")
+                    self.expect("=", "after the type name")
+                    prog.types.append(TypeDecl(n.pos, n.text, self.type_expr()))
+                } elif t.is("let") {
+                    prog.lets.append(self.let_stmt())
+                } else {
+                    let h = foreign.get(t.text, "")
+                    if t.kind == TIdent and h != "" {
+                        fail(syntax(t.pos, h, f"unexpected `{t.text}`"))
+                    }
+                    if t.text == "main" {
+                        fail(syntax(t.pos, "`fn main()` is called automatically; remove this line", "statements must be inside a function"))
+                    }
+                    fail(syntax(t.pos, "put it inside `fn main() { ... }`", "statements must be inside a function"))
+                }
+                self.end_stmt("")
+            }
+        } catch e {
+            let err = syntax_error
+            if err == none { fail(e) }
+            syntax_error = none
+            let d = err!
+            let first = self.toks[start]
+            self.nl = [true]
+            self.no_lambda = false
+            self.i = start + 1
+            while self.toks[self.i].kind != TEOF {
+                let t = self.toks[self.i]
+                if t.kind == TErr and t.pos.col == 1 and t.pos.line > d.pos.line { break }  # `@decorator` above a declaration is no part of the one before
+                if t.pos.col == 1 and (t.kind == TIdent or t.kind == TKeyword) and (t.text in decl_words or t.text in other_decls) {
+                    if before(t.pos, d.pos) and first.text in decl_words {  # the error is in what was taken for the rest of the declaration
+                        d = Diag(t.pos, f"`{first.text} {self.toks[start + 1].text}` on line {first.pos.line} is not finished, but this line starts a new declaration", "a `}` or `)` is missing above this line")
+                        break
+                    } elif t.pos.line > d.pos.line {
+                        break
+                    }
+                }
+                self.i += 1
+            }
+            self.errs.append(d)
+            return true
+        }
+        return false
     }
 
     fn end_stmt(self, where: str) {
@@ -281,6 +349,8 @@ struct Parser {
             help = "a conditional is written `if c { a } else { b }`"
         } elif t.is("::") {
             help = "use `.` instead of `::`"
+        } else {
+            help = f"the statement is complete before {describe(t)}: an operator is missing there, or what follows belongs on a new line"
         }
         fail(syntax(t.pos, help, f"expected the end of the statement{where}, found {describe(t)}"))
     }
@@ -338,7 +408,7 @@ struct Parser {
                 self.next()
                 status = status_value(t.text)
                 if status < 100 or status > 599 {
-                    fail(syntax(t.pos, "", f"`{t.text}` is not an HTTP status"))
+                    fail(syntax(t.pos, "a status is a number from 100 to 599, such as 201", f"`{t.text}` is not an HTTP status"))
                 }
             }
             if not self.at("{") or self.looks_like_type() { ret = self.type_expr() }
@@ -409,7 +479,7 @@ struct Parser {
             }
             let t = self.peek()
             if t.kind != TNL and not t.is(",") and not t.is("}") {
-                fail(syntax(t.pos, "", f"expected a comma or a new line, found {describe(t)}"))
+                fail(syntax(t.pos, "put a comma between the names, or each on its own line", f"expected a comma or a new line, found {describe(t)}"))
             }
         }
         self.pop()
@@ -745,7 +815,9 @@ struct Parser {
         while true {
             self.skip_nl()
             if self.at("}") { break }
-            if self.peek().kind == TEOF { fail(syntax(t.pos, "", "this { is not closed")) }
+            if self.peek().kind == TEOF {
+                fail(syntax(t.pos, "the file ends before its `}`", "this { is not closed"))
+            }
             self.begin()
             stmts.append(self.stmt())
             self.end_stmt("")
@@ -794,49 +866,55 @@ struct Parser {
         if n.kind == TOp and n.text not in "( [ { - ~" or n.kind == TKeyword and n.text in "and or in else" or n.kind == TNL or n.kind == TEOF {
             return none
         }
-        let x: Expr? = none
-        let msg: Expr? = none
-        let call: Stmt? = none
-        let end, lay, err = self.attempt(start + 1, () => {
-            x = self.expr()
-            if self.accept(",") { msg = self.expr() }
-        })
-        if n.is("(") or n.is("[") {
-            let end_call, lay_call, _ = self.attempt(start, () => { call = self.simple() })
-            if end_call >= end and end_call >= 0 {
-                if end_call > end {  # assert [0] = 5
-                    x = none
-                    msg = none
+        let m = self.asserts.get(start)  # a statement inside one that is read twice is still read once
+        if m == none {
+            let x: Expr? = none
+            let msg: Expr? = none
+            let call: Stmt? = none
+            let end, lay, err = self.attempt(start + 1, () => {
+                x = self.expr()
+                if self.accept(",") { msg = self.expr() }
+            })
+            if n.is("(") or n.is("[") {
+                let end_call, lay_call, _ = self.attempt(start, () => { call = self.simple() })
+                if end_call >= end and end_call >= 0 {
+                    if end_call > end {  # assert [0] = 5
+                        x = none
+                        msg = none
+                    }
+                    end = end_call
+                    lay = lay_call
+                    err = none
+                } else {
+                    call = none
                 }
-                end = end_call
-                lay = lay_call
-                err = none
-            } else {
-                call = none
             }
+            let text = ""
+            if err == none {
+                if x != none and (call == none or not same_pos(n.pos, self.toks[start].end)) {  # as written, if it may be a call
+                    lay.spaced.add(start + 1)
+                } else {
+                    lay.spaced.discard(start + 1)
+                }
+                if x != none and call != none { lay.calls.add(start + 1) }
+                text = "assert"  # inside an f-string
+                if self.src != "" {
+                    let lines = self.src[self.toks[start].off:self.toks[end - 1].end_off].split("\n")
+                    text = " ".join([l.strip() for l in lines])
+                }
+            }
+            m = AssertMemo(AssertS(self.toks[start].pos, x, msg, call, text), end, lay, err)
+            self.asserts[start] = m
         }
-        if err != none {
-            syntax_error = err
-            fail(err.msg)
+        let e = m.err
+        if e != none {
+            syntax_error = e
+            fail(e.msg)
         }
-        self.lay.starts.update(lay.starts)
-        self.lay.spaced.update(lay.spaced)
-        self.lay.tight.update(lay.tight)
-        self.lay.blocks.update(lay.blocks)
-        self.lay.kinds.update(lay.kinds)
-        self.lay.conds.update(lay.conds)
-        self.i = end
-        if x != none and (call == none or not same_pos(n.pos, self.toks[start].end)) {  # as written, if it may be a call
-            self.lay.spaced.add(start + 1)
-        } else {
-            self.lay.spaced.discard(start + 1)
-        }
-        let text = "assert"  # inside an f-string
-        if self.src != "" {
-            let lines = self.src[self.toks[start].off:self.toks[self.i - 1].end_off].split("\n")
-            text = " ".join([l.strip() for l in lines])
-        }
-        return AssertS(self.toks[start].pos, x, msg, call, text)
+        self.lay.add(m.lay)
+        if start + 1 not in m.lay.spaced { self.lay.spaced.discard(start + 1) }
+        self.i = m.end
+        return m.stmt
     }
 
     fn stmt(self) -> Stmt {
@@ -1189,7 +1267,7 @@ struct Parser {
                 let x = self.expr()
                 if self.at("for") { x = self.comp("l", none, x) }
                 if len(named) > 0 {
-                    fail(syntax(x.pos(), "", "plain arguments must come before named ones"))
+                    fail(syntax(x.pos(), "move it before the first `name=value`, or give it a name too", "plain arguments must come before named ones"))
                 }
                 args.append(x)
             }
@@ -1215,7 +1293,7 @@ struct Parser {
                 self.skip_nl()
                 let n = self.peek()
                 if n.kind != TIdent and n.kind != TInt {
-                    fail(syntax(n.pos, "", f"expected a name after `.`, found {describe(n)}"))
+                    fail(syntax(n.pos, "after `.` stands the name of a field or method, or the number of a tuple element: `p.name`, `t.0`", f"expected a name after `.`, found {describe(n)}"))
                 }
                 self.next()
                 x = Field(t.pos, x, n.text, n.pos)
@@ -1244,11 +1322,13 @@ struct Parser {
                 self.lay.tight.add(self.i)
                 n += if self.next().text == ":" { 1 } else { 2 }
                 colon = true
-                if n > 2 { fail(syntax(t.pos, "", "too many `:` in a slice")) }
+                if n > 2 {
+                    fail(syntax(t.pos, "a slice is `x[start:end]` or `x[start:end:step]`", "too many `:` in a slice"))
+                }
                 continue
             }
             if part[n] != none {
-                fail(syntax(self.peek().pos, "", f"expected `]`, found {describe(self.peek())}"))
+                fail(syntax(self.peek().pos, f"close the index with `]` before {describe(self.peek())}", f"expected `]`, found {describe(self.peek())}"))
             }
             part[n] = self.expr_or_tuple()
         }
@@ -1257,7 +1337,9 @@ struct Parser {
         self.no_lambda = saved
         if colon { return Slice(t.pos, x, part[0], part[1], part[2]) }
         let i = part[0]
-        if i == none { fail(syntax(t.pos, "", "the index is missing")) }
+        if i == none {
+            fail(syntax(t.pos, "write an index or a slice between the brackets: `x[0]`, `x[1:]`", "the index is missing"))
+        }
         return Index(t.pos, x, i)
     }
 
@@ -1267,7 +1349,9 @@ struct Parser {
         if t.kind == TInt {
             self.next()
             let v = int_value(t.text)  # a leading zero is decimal: 007
-            if v == none { fail(syntax(t.pos, "", f"bad number `{t.text}`")) }
+            if v == none {
+                fail(syntax(t.pos, "numbers are written like 42, 1_000, 0xff, 0b101, 0o17, 3.5 and 1e9", f"bad number `{t.text}`"))
+            }
             return IntLit(at, v)
         } elif t.kind == TFloat {
             self.next()
@@ -1311,6 +1395,18 @@ struct Parser {
             help = "comments start with #"
         }
         if t.is("fn") { help = "write function values as `(a, b) => { ... }`" }
+        let j = self.i - 1
+        while j >= 0 and help == "" {  # let a = b +   and then a new line
+            let last = self.toks[j]
+            if last.kind != TNL {
+                if (last.kind == TOp or last.kind == TKeyword) and last.pos.line < t.pos.line {
+                    help = f"line {last.pos.line} ends with `{last.text}`, so it goes on here: finish it there, or remove the `{last.text}`"
+                }
+                break
+            }
+            j -= 1
+        }
+        if help == "" { help = f"a value is missing here: write it before {describe(t)}" }
         fail(syntax(t.pos, help, f"expected an expression, found {describe(t)}"))
     }
 
@@ -1319,7 +1415,9 @@ struct Parser {
         self.push(false)
         let saved = self.no_lambda
         self.no_lambda = false
-        if self.at(")") { fail(syntax(t.pos, "", "empty parentheses are not a value")) }
+        if self.at(")") {
+            fail(syntax(t.pos, "there is no empty tuple: write `none` for no value, `[]` for an empty list", "empty parentheses are not a value"))
+        }
         let x = self.expr()
         if self.at("for") {
             x = self.comp("l", none, x)
@@ -1329,7 +1427,9 @@ struct Parser {
                 if self.at(")") { break }
                 xs.append(self.expr())
             }
-            if len(xs) == 1 { fail(syntax(t.pos, "", "a tuple needs at least two elements")) }
+            if len(xs) == 1 {
+                fail(syntax(t.pos, "remove the comma: `(x)` is x itself, and a list of one element is `[x]`", "a tuple needs at least two elements"))
+            }
             x = TupleLit(t.pos, xs)
         }
         self.expect(")", "")
@@ -1349,7 +1449,7 @@ struct Parser {
             let x = sub.expr_or_tuple()
             let t = sub.peek()
             if t.kind != TEOF {
-                fail(syntax(t.pos, "", f"unexpected {describe(t)} in an f-string expression"))
+                fail(syntax(t.pos, "between `{` and `}` stands one expression, and `:format` after it if needed; a brace itself is written `{{` or `}}`", f"unexpected {describe(t)} in an f-string expression"))
             }
             out.append(FmtPart(x=x, spec=self.fparts(q.spec), fmt=q.has_fmt))
         }
@@ -1405,7 +1505,7 @@ struct Parser {
                 elems.append(k)
             }
             if len(elems) > 0 and len(keys) > 0 {
-                fail(syntax(k.pos(), "", "this literal mixes a map and a set"))
+                fail(syntax(k.pos(), "in a map every element is `key: value`; in a set none is", "this literal mixes a map and a set"))
             }
             if not self.accept(",") { break }
         }
@@ -1480,7 +1580,9 @@ struct Parser {
                 self.skip_nl()
             }
             if self.at("}") { break }
-            if self.peek().kind == TEOF { fail(syntax(open.pos, "", "this { is not closed")) }
+            if self.peek().kind == TEOF {
+                fail(syntax(open.pos, "the file ends before its `}`", "this { is not closed"))
+            }
             if self.peek().kind == TIdent and self.peek().text == "case" and self.after(1).kind != TOp {
                 fail(syntax(self.peek().pos, "write `pattern => result`", "unexpected `case`"))
             }
@@ -1603,22 +1705,30 @@ struct Parser {
             }
             if q.name == "_" { q.kind = "wild" }
         } else {
-            fail(syntax(t.pos, "", f"expected a pattern, found {describe(t)}"))
+            fail(syntax(t.pos, "a pattern is a value, a variant such as `Circle(r)`, a name, or `_` for everything else", f"expected a pattern, found {describe(t)}"))
         }
         return q
     }
 }
 
 # parse reads one file. A syntax error fails, with syntax_error set.
+# parse reads one file. A syntax error fails, with syntax_error set to the first one.
 fn parse(src: str) -> Program {
-    return parse_file(src, 0)
+    let prog, errs = parse_file(src, 0)
+    if len(errs) > 0 {
+        syntax_error = errs[0]
+        fail(errs[0].msg)
+    }
+    return prog
 }
 
-# parse_file reads one file of a program; its positions carry the number of the file.
-fn parse_file(src: str, file: int) -> Program {
+# parse_file reads one file of a program; its positions carry the number of the file. A declaration that
+# cannot be read gives one error and is left out of the program.
+fn parse_file(src: str, file: int) -> (Program, [Diag]) {
     let p = parse_tokens(lex(src, Pos(1, 1, file)).toks)
     p.src = src
-    return p.program()
+    let prog = p.program()
+    return (prog, p.errs)
 }
 
 fn parse_tokens(toks: [Token]) -> Parser {

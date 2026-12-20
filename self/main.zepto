@@ -25,7 +25,11 @@ fn main() {
                 out.append(f"comment {c.tok} {int(c.own_line)} {c.line} {quote(c.text)}\n")
             }
         } elif cmd == "ast" {
-            dump_program(out, parse(src))
+            let prog, errs = parse_file(src, 0)
+            dump_program(out, prog)
+            for d in errs {
+                out.append(f"error {d.pos.line}:{d.pos.col} {quote(d.msg)} {quote(d.help)}\n")
+            }
         } elif cmd == "fmt" {
             out.append(format_source(src))
         } else {
@@ -56,13 +60,10 @@ fn check_file(path: str) -> int {
         let prog = Program()
         let src: [str] = []
         for i, f in enumerate(files) {
-            try {
-                add_program(prog, parse_file(f.text, i))
-                src.append(f.text + "\n")
-            } catch e {
-                let s = syntax_error
-                if s == none { fail(e) }
-                syntax_error = none
+            let one, errs = parse_file(f.text, i)
+            add_program(prog, one)
+            src.append(f.text + "\n")
+            for s in errs {
                 d.list.append(Report(s.pos, s.msg, s.help))
             }
         }

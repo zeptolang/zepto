@@ -186,6 +186,7 @@ struct Checker {
     last_field_owner: Type? = none  # the type of x in the last x.name that was checked
     last_field_tuple: bool = false  # it was an element of a tuple
     files: [str] = []  # the names of the files, for messages
+    types_at: {str: Type} = {}  # the types of names, fields, indexes, ! and calls, by expr_key
     ident_syms: {str: Sym} = {}  # what each name in the program means, by its place (for the order of globals)
     calls: {str: CallInfo} = {}  # what each call turned out to be, by its place and number of arguments
 
@@ -445,6 +446,17 @@ struct Checker {
             self.err(p, "", "a rule does not fit the type " + t.str())
         }
         if k != KFloat and "." in lo + hi { self.err(p, "", "the limits must be whole numbers") }
+        for l in [lo, hi] {  # a limit is written into the generated code as a number of the type
+            let f = go_parse_float(l)
+            let whole = go_int_ok(l)
+            if l == "" or "." in l and k != KFloat {} elif k == KFloat and f == none {
+                self.err(p, "", f"the limit {l} is too large for a float")
+            } elif k == KFloat or whole and k == KBig {} elif not whole and (k == KBig or f == none or f != float(floor(f))) {
+                self.err(p, "", f"the limits must be whole numbers: write {l} without an exponent")
+            } elif abs(f!) >= 2.0 ** 63 {
+                self.err(p, "", f"the limit {l} is too large")
+            }
+        }
         return t
     }
 
@@ -488,9 +500,14 @@ struct Checker {
         let ft = f.t!
         self.fn_ctx = FnCtx(ft.ret!, route=f.route or saved.route)
         self.push()
-        if f.has_self { self.define("self", f.pos, f.owner!) }
+        if f.has_self and f.owner == none {  # fn show(self) outside a struct or enum: often a misplaced brace
+            self.err(f.pos, "move the function into the body of its struct or enum, or give the parameter another name and a type", f"`self` is the first parameter of a method, but `{f.name}` is not inside a struct or enum")
+            self.define("self", f.pos, ty_err)
+        } elif f.has_self {
+            self.define("self", f.pos, f.owner!)
+        }
         for q in f.params {
-            self.define(q.name, q.pos, q.t!)
+            q.sym = self.define(q.name, q.pos, q.t!)
         }
         self.body(f.body, ft.ret!, f"`{f.name}`")
         self.pop()
@@ -1171,6 +1188,8 @@ struct Checker {
             let p = self.path(e)
             if p != "" and self.non_none.get(p, false) { t = t.elem() }
         }
+        let k = expr_key(e)
+        if k != "" { self.types_at[k] = t }
         return t
     }
 
@@ -1181,7 +1200,10 @@ struct Checker {
             w = prune(w)
             if w.k == KOpt and not is_none(e) { w = w.elem() }
         }
-        return prune(infer(self, e, w))
+        let t = prune(infer(self, e, w))
+        let k = expr_key(e)
+        if k != "" { self.types_at[k] = t }
+        return t
     }
 }
 
@@ -1231,4 +1253,37 @@ fn go_quote(s: str) -> str {
     out.append(s[plain:])
     out.append("\"")
     return "".join(out)
+}
+
+# go_parse_float reads a limit as Go's strconv.ParseFloat does: none for bad text or a number out of range.
+fn go_parse_float(s: str) -> float? {
+    if not float_text.MatchString(s) { return none }
+    let f = float(s)
+    if f == inf or f == -inf { return none }
+    return f
+}
+
+let float_text = regexp.MustCompile("^[-+]?([0-9]+[.]?[0-9]*|[.][0-9]+)([eE][-+]?[0-9]+)?$")
+
+# go_int_ok tells whether Go's big.Int.SetString(s, 0) reads s: a sign, then 0x, 0b, 0o or a leading 0 for octal.
+fn go_int_ok(s: str) -> bool {
+    let t = s.removeprefix("-").removeprefix("+")
+    let p = t[:2].lower()
+    let base = {"0x": 16, "0b": 2, "0o": 8}.get(p, 0)
+    let digits = if base != 0 { t[2:] } else { t }
+    if base == 0 { base = if len(t) > 1 and t[0] == "0" { 8 } else { 10 } }
+    if digits == "" { return false }
+    return all(["0123456789abcdef"[:base].find(ch) >= 0 for ch in digits.lower()])
+}
+
+# expr_key names an expression by its kind and place, for what the checker notes about it.
+fn expr_key(e: Expr) -> str {
+    return match e {
+        Ident(p, _) => "i" + pos_key(p)
+        Field(p, _, _, _) => "f" + pos_key(p)
+        Index(p, _, _) => "x" + pos_key(p)
+        Unwrap(p, _) => "u" + pos_key(p)
+        Call(p, _, args, _) => "c" + call_key(p, len(args))
+        _ => ""
+    }
 }

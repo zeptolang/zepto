@@ -14,7 +14,7 @@ typedef struct FdWait {
     i64 ready; // written by rt_wait: which of them came; an error or a hang-up of fd counts as all of `want`
 } FdWait;
 
-enum { WAIT_MAX = 4 }; // descriptors in one call, at most
+enum { WAIT_MAX = 8 }; // descriptors in one call, at most (a DNS lookup waits for two questions to three servers)
 
 // rt_wait: "give up control until one of these n descriptors is ready, or ms milliseconds have gone by".
 // n may be 0 (then w is not looked at): only the time counts, and ms = 0 lets the others have a turn.

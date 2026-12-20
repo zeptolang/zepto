@@ -80,11 +80,16 @@ extern i64 (*rt_fetch_changed)(void);
 //
 // All functions are non-blocking and never wait. What cannot go on says what it needs, and fetch waits
 // for that on w->fd and calls the same function again with the same arguments. TLS may need to write in
-// order to read and the other way round, so any function may give either of them.
+// order to read and the other way round, so start, read and write may give either of them at any moment.
+// A library without sockets of its own (rustls as a state machine) reads and writes fd inside these
+// functions and keeps its buffers in `state`. https:// never falls back to http.
 enum {
     WIRE_WANT_READ = -100001,  // call again when fd can be read
     WIRE_WANT_WRITE = -100002, // call again when fd can be written
     WIRE_FAILED = -100003,     // the error is the text in w->why
+    WIRE_CUT = -100004,        // read: the other side ended without saying so (TLS: no close_notify). Not an
+                               // orderly end: a body that has no length of its own may have been cut off, and
+                               // fetch fails with "unexpected EOF" instead of giving half an answer
     // any other negative value is an errno (-ECONNRESET ...), as sys.h gives it
 };
 
@@ -92,12 +97,44 @@ typedef struct Wire Wire;
 struct Wire {
     i64 fd;      // connected, non-blocking; closed by close()
     Str *host;   // the name in the address, without brackets and port: for SNI and the check of the certificate
-    void *state; // of the library; must come from rt_alloc, or be freed in close()
+    void *state; // of the library; from rt_alloc, or outside the collector and freed in close(), which fetch calls exactly once
     Str *why;    // see WIRE_FAILED
     i64 (*start)(Wire *w);                          // after connect: the handshake. 0 when done
-    i64 (*read)(Wire *w, u8 *p, i64 n);             // bytes read (n > 0), 0 at an orderly end (TLS: only after close_notify)
+    i64 (*read)(Wire *w, u8 *p, i64 n);             // bytes read (n > 0), 0 at an orderly end (TLS: only after close_notify, else WIRE_CUT)
     i64 (*write)(Wire *w, const u8 *p, i64 n);      // bytes taken, 1 to n; the rest is given again
     void (*close)(Wire *w);                         // once, also after an error; may try to send close_notify, must not wait
 };
+
+// ---------------------------------------------------------------------------------------------
+// Between fetch.c and dns.c
+// ---------------------------------------------------------------------------------------------
+
+typedef struct NetAddr {
+    u8 ip[16]; // IPv4 in the first four bytes; an IPv4 address written as IPv6 (::ffff:1.2.3.4) counts as IPv4
+    i64 v6;
+    i64 scope; // 3 in fe80::1%3
+} NetAddr;
+
+enum { NET_TIMEOUT = -200001, NET_STOP = -200002 }; // the time is over; rt_wait said to give up
+
+i64 net_wait(FdWait *w, i64 n, i64 until); // rt_wait up to the time until (of rt_now): as rt_wait, or NET_STOP
+i64 net_socket(i64 v6, bool udp);          // non-blocking, closed on exec, without SIGPIPE; or a negative errno
+void net_close(i64 fd);
+i64 net_connect(i64 fd, NetAddr *a, i64 port); // 0, or a negative errno; see net_pending
+bool net_pending(i64 r);                       // the connection is being made (EINPROGRESS)
+i64 net_connected(i64 fd);                     // 1 when connect() has done its work, 0 not yet, or a negative errno
+i64 net_send(i64 fd, const u8 *p, i64 n);
+bool net_would_block(i64 r);
+Str *net_local(i64 fd);                           // "127.0.0.1:51234": the address of this side
+i64 net_parse_ip(const u8 *p, i64 n, NetAddr *a); // 1, 0: no address, -1: one with the name of an interface (fe80::1%en0)
+Str *net_show(NetAddr *a, i64 port);              // "127.0.0.1:80", "[::1]:80"
+
+// The addresses of a name, best first (at most DNS_MAX): their number, or 0 and the reason in *why
+// ("lookup x.test on 127.0.0.1:53: no such host"), or NET_TIMEOUT or NET_STOP.
+enum { DNS_MAX = 32 };
+i64 dns_lookup(Str *name, i64 until, NetAddr *out, Str **why);
+
+// For tests: other files than /etc/resolv.conf and /etc/hosts (0: the usual ones).
+extern const char *dns_resolv_conf, *dns_hosts;
 
 #endif

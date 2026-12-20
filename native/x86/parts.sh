@@ -19,6 +19,11 @@ F="-target x86_64-apple-macos11"
 clang $F $R -mno-sse4.1 -c "$rt/math.c" -o "$t/math-calls.o" || exit 1 # roundings as calls, as on Linux
 clang $F $W -DZEPTO_RT_VISIBLE -c "$rt/test_math/harness.c" -o "$t/hm.o" && clang $F "$t/hm.o" "$t"/x86_64/{math,x86}.o -o "$t/math" &&
     clang $F "$t/hm.o" "$t/math-calls.o" "$t/x86_64/x86.o" -o "$t/math-calls" || exit 1
+echo "== fma and the roundings of x86.c (in software, then with the instruction) against the instructions of ARM64: three equal lines"
+clang -O2 -ffp-contract=off -fno-builtin "$here/fma_test.c" -o "$t/fa" && clang $F $R -mno-sse4.1 -c "$rt/x86.c" -o "$t/xc.o" &&
+    clang $F -O2 -ffp-contract=off -fno-builtin "$here/fma_test.c" "$t/xc.o" -o "$t/fx" || exit 1
+{ "$t/fa" 30000000 "$seed"; "$t/fx" 30000000 "$seed"; ROSETTA_ADVERTISE_AVX=1 "$t/fx" 30000000 "$seed"; } | tee "$t/0"
+[ "$(wc -l < "$t/0")" -eq 3 ] && [ "$(sort -u "$t/0" | wc -l)" -eq 1 ] || bad=1
 echo "== math.c on x86-64 against Go on arm64 (fma in software)"
 "$t/gen-math-arm64" -n "$n" -seed "$seed" | "$t/math" > "$t/1"; cat "$t/1"; check "$t/1" "MATH OK"
 echo "== the same, the roundings as calls of x86.c and fma as an instruction"

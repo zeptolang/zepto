@@ -1,5 +1,5 @@
 // The functions of native/rt/x86.c against the instructions of ARM64: the same inputs on both processors, a hash of
-// all results. Run by test.sh: the same file built for arm64 (the instructions) and for x86-64 (x86.c).
+// all results. Run by parts.sh: the same file built for arm64 (the instructions) and for x86-64 (x86.c).
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>

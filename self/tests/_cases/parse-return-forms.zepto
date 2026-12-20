@@ -1,0 +1,5 @@
+fn f() {
+    return
+}
+fn g() -> int { return 1 }
+fn h() { if x { return } }

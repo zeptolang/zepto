@@ -1,0 +1,9 @@
+table Task was Todo { title: str was name, n: int unique, d: int was old = 3 }
+drop Task.notes
+drop Old
+struct OldTask { minutes: float }
+migrate (row: Task, old: OldTask) {
+    row.n = 1
+}
+migrate (row: Task,) { }
+fn main() { migrate(1) }

@@ -1,0 +1,9 @@
+fn main() {
+    a, b = b, a
+    x[0] += 1
+    s.f **= 2
+    a //= 3
+    a <<= 1
+    let t = 1, 2
+    return 1, 2
+}

@@ -1,0 +1,1 @@
+migrate (row: T, old: S, x: U) { }

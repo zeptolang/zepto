@@ -1336,7 +1336,7 @@ func refuse(text string) {
 }
 
 func refuseDamaged(path, dir string, err any) {
-	refuse(fmt.Sprintf("%s: %v\n    `zepto repair %s` writes a repaired copy next to the file and says what it left out.\n", path, err, dir))
+	refuse(fmt.Sprintf("%s: %v\n    `zepto repair %s` writes a copy without the lines that cannot be read and says what it left out.\n", path, err, dir))
 }
 
 // lockData makes this program the only one that works on the data folder: a second one would not see
@@ -1384,8 +1384,8 @@ func openJournal(dir string) (path string, end int64) {
 	lockData(dir)
 	defer func() {
 		if r := recover(); r != nil {
-			if e, ok := r.(zeptoError); ok && strings.HasPrefix(string(e), "JSON: ") {
-				refuseDamaged(path, dir, strings.TrimPrefix(string(e), "JSON: "+path+" "))
+			if e, ok := r.(zeptoError); ok && strings.HasPrefix(string(e), "JSON: ") { // a row that is not what its table holds
+				refuse(fmt.Sprintf("%s: %s\n    the line can be read, but not as a row of its table: correct it or remove it by hand.\n", path, strings.TrimPrefix(string(e), "JSON: "+path+" ")))
 			}
 			panic(r)
 		}
@@ -1611,7 +1611,8 @@ var journal struct {
 
 var (
 	journalSeq  atomic.Int64 // journal.seq, for routes that only read
-	journalDone atomic.Int64 // journal.done, or -1 once lines were lost
+	journalDone atomic.Int64 // journal.done
+	journalLost atomic.Int64 // the last line that a failed fsync lost
 	errBroken   = errors.New("the disk does not hold data")
 	// compactOnTheFly lets the file be written anew while the program runs, once it is mostly history.
 	compactOnTheFly = true
@@ -1684,6 +1685,7 @@ func journalAppend(line []byte) (seq int64, off int64, err error) {
 	journalSeq.Store(j.seq)
 	if was {
 		j.broken, j.done, j.doneSize = false, j.seq, j.size
+		journalDone.Store(j.done)
 	}
 	j.wake.Broadcast()
 	return j.seq, off, nil
@@ -1691,7 +1693,7 @@ func journalAppend(line []byte) (seq int64, off int64, err error) {
 
 // journalWait returns when line seq and all before it are on the disk; false if they were lost.
 func journalWait(seq int64) bool {
-	if seq <= journalDone.Load() {
+	if seq <= journalDone.Load() && seq > journalLost.Load() {
 		return true // the usual case for requests that only read
 	}
 	j := &journal
@@ -1728,9 +1730,7 @@ func journalSyncer() {
 		}
 		if err == nil {
 			j.done, j.doneSize = target, size
-			if len(j.lost) == 0 {
-				journalDone.Store(target)
-			}
+			journalDone.Store(target)
 			j.Unlock()
 			j.wake.Broadcast()
 			continue
@@ -1745,8 +1745,11 @@ func journalSyncer() {
 			cutJournal(j.doneSize)
 			j.size = j.doneSize
 			j.lost = append(j.lost, [2]int64{j.done, j.seq})
+			journalLost.Store(j.seq)
+			j.seq++ // what is read from here on is what the disk holds
 			j.done, j.broken = j.seq, true
-			journalDone.Store(-1)
+			journalSeq.Store(j.seq)
+			journalDone.Store(j.done)
 			j.Unlock()
 			reloadTables()
 		} else {
@@ -1814,9 +1817,7 @@ func journalCompact() {
 	old := j.f
 	j.f, j.size, j.doneSize, j.done = f, n, n, j.seq
 	j.gen++
-	if len(j.lost) == 0 {
-		journalDone.Store(j.done)
-	}
+	journalDone.Store(j.done)
 	j.Unlock()
 	j.wake.Broadcast()
 	old.Close()

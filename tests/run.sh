@@ -15,8 +15,8 @@ cp fmt/messy.txt "$tmp/messy.zepto"; "$zepto" fmt "$tmp/messy.zepto"
 cmp -s "$tmp/messy.zepto" fmt/messy.out || { echo "FAIL fmt"; diff "$tmp/messy.zepto" fmt/messy.out | head -10; bad=1; }
 python3 fmt_check.py "$zepto" *.zepto > "$tmp/fmt" || { echo "FAIL fmt_check"; cat "$tmp/fmt"; bad=1; }
 "$zepto" fmt --check example.zepto || { echo "FAIL the example in SPEC.md is not in the standard style"; bad=1; }
-"$zepto" build web/store.zepto -o "$tmp/store" && python3 web/test_compact.py "$tmp/store" > "$tmp/web" && python3 web/test_store.py "$tmp/store" 7 400 >> "$tmp/web" ||
-    { echo "FAIL web"; cat "$tmp/web"; bad=1; }
+"$zepto" build web/store.zepto -o "$tmp/store" && python3 web/test_compact.py "$tmp/store" > "$tmp/web" && python3 web/test_store.py "$tmp/store" 7 400 >> "$tmp/web" &&
+    python3 web/test_crash.py "$tmp/store" >> "$tmp/web" && python3 web/test_backup.py "$zepto" >> "$tmp/web" || { echo "FAIL web"; cat "$tmp/web"; bad=1; }
 python3 web/test_schema_syntax.py "$zepto" > "$tmp/schema" || { echo "FAIL schema syntax"; cat "$tmp/schema"; bad=1; }
 "$zepto" build web/rows.zepto -o "$tmp/rows" && python3 web/test_rows.py "$tmp/rows" > "$tmp/web" || { echo "FAIL web/test_rows.py"; cat "$tmp/web"; bad=1; }
 for t in web/fixed/[0-9]*.py; do python3 "$t" "$zepto" > "$tmp/fixed" 2>&1 || { echo "FAIL $t (a finding that was fixed is back)"; tail -5 "$tmp/fixed"; bad=1; }; done

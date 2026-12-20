@@ -211,9 +211,9 @@ f.write_bytes(good + b'[["Task", {"id": 2, "title": "b"}]]\n[["Task", {"id": 3, 
 after = serves("table Task {\n    title: str\n}\n" + ROWS, d, {"/tasks": [{"id": 1, "title": "a"}, {"id": 2, "title": "b"}]})
 if after["tables.jsonl"] != good + b'[["Task", {"id": 2, "title": "b"}]]\n': stop("the half-written line was not cut off")
 f.write_bytes(good + b'[["Task", {"id": 2, "title": "b"}]\n[["Task", {"id": 3, "title": "c"}]]\n')
-refused("table Task {\n    title: str\n}\n" + ROWS, d, "FILE: line 4 is damaged: column 35: the line ends too early\n    `zepto repair " + d + "` writes a repaired copy next to the file and says what it left out.\n")
+refused("table Task {\n    title: str\n}\n" + ROWS, d, "FILE: line 4 is damaged: column 35: the line ends too early\n    `zepto repair " + d + "` writes a copy without the lines that cannot be read and says what it left out.\n")
 f.write_bytes(good + b'[["Task", {"id": 2, "title": 7}]]\n[["Task", {"id": 3, "title": "c"}]]\n')
-refused("table Task {\n    title: str\n}\n" + ROWS, d, has=["line 4 .title should be a string, but it is an int", "zepto repair"])
+refused("table Task {\n    title: str\n}\n" + ROWS, d, has=["line 4 .title should be a string, but it is an int", "correct it or remove it by hand"])
 
 # --- a kill at every point of a change: afterwards the data is the old or the new, never a mix ---
 old_src = "table Todo {\n    name: str\n    minutes: float\n    notes: str\n}\n" + 'route GET "/tasks" () -> [Todo] { return [t for t in Todo] }\n'

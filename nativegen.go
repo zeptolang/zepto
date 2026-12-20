@@ -566,17 +566,6 @@ func (g *ngen) function(name string, f *FnDecl) {
 	if f.Self {
 		params = append([]*Param{{Name: "self", sym: f.sym, t: f.owner}}, params...)
 	}
-	ints, floats := 0, 0
-	for _, q := range params {
-		if cls(q.t) == native.F {
-			floats++
-		} else {
-			ints++
-		}
-	}
-	if ints > 8 || floats > 8 {
-		unsupported("a function with more than 8 parameters (`%s`)", f.Name)
-	}
 	g.captured = g.capturedIn(f.Body)
 	g.start(name, params, f.t.Ret)
 	g.quiet = f.Prelude // its lines are not lines of the program

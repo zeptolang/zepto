@@ -4,7 +4,8 @@ import "fmt"
 
 // Code generation for ARM64 (AArch64), the same for Linux and macOS.
 //
-// Registers: x0-x7 and d0-d7 carry arguments and results, and x1-x7 and d1-d7 also hold values that
+// Registers: x0-x7 and d0-d7 carry the first 8 arguments of each kind (the others go on the stack,
+// see stackArgs) and results, and x1-x7 and d1-d7 also hold values that
 // no call touches; x8, x9, x16, x17 and d29-d31 are scratch for single instructions; x10-x15 and
 // d16-d28 hold values that no call interrupts; x19-x28 and d8-d15 hold values that live across
 // calls. x18 is never touched (macOS reserves it).
@@ -54,6 +55,7 @@ type a64 struct {
 	w       []uint32
 	home    []int32
 	nslots  int
+	out     int // words at the bottom of the frame for the arguments of calls that go on the stack
 	frame   int
 	saved   []int // callee-saved registers to keep: 0..31 ints, 32..63 floats
 	blockAt []int
@@ -165,7 +167,7 @@ const (
 	strBr = 0x38206800
 )
 
-func (c *a64) slot(h int32) int64 { return int64(^h) * 8 }
+func (c *a64) slot(h int32) int64 { return int64(c.out+int(^h)) * 8 }
 
 // ru returns the machine register that holds r, loading it into the scratch register s if r lives in the frame.
 func (c *a64) ru(r Reg, s int) int {
@@ -256,8 +258,17 @@ func compileARM64(f *Func) ([]uint32, []Rel, []LineAt) {
 			c.saved = append(c.saved, 32+r)
 		}
 	}
-	c.frame = (c.nslots + f.FrameWords + len(c.saved) + 1) &^ 1 * 8
-	saveAt := int64(c.nslots+f.FrameWords) * 8
+	for _, b := range f.Blocks {
+		for i := range b.Ins {
+			if ins := &b.Ins[i]; ins.Op == OpCall || ins.Op == OpCallR {
+				if n := len(stackArgs(f, ins.Args)); n > c.out {
+					c.out = n
+				}
+			}
+		}
+	}
+	c.frame = (c.out + c.nslots + f.FrameWords + len(c.saved) + 1) &^ 1 * 8
+	saveAt := int64(c.out+c.nslots+f.FrameWords) * 8
 	// Prologue.
 	c.emit(0xA9BF7BFD) // stp x29, x30, [sp, #-16]!
 	c.emit(0x910003FD) // mov x29, sp
@@ -271,26 +282,47 @@ func compileARM64(f *Func) ([]uint32, []Rel, []LineAt) {
 			c.mem(strD, r-32, sp, saveAt+int64(i)*8, 8)
 		}
 	}
+	// Parameters: the first 8 of each class come in x0-x7 and d0-d7, the others on the stack of the
+	// caller, 8 bytes each in the order of the parameters, from the caller's sp (here x29 + 16) up.
+	// The homes of parameters are never argument registers (see allocate), so no move overwrites another.
+	onStack := map[int]int{}
+	for k, at := range stackArgs(f, f.Params) {
+		onStack[at] = k
+	}
 	ni, nf := 0, 0
-	for _, p := range f.Params {
+	for at, p := range f.Params {
+		h := c.home[p]
+		if k, ok := onStack[at]; ok {
+			off := 16 + int64(k)*8
+			switch {
+			case f.Class[p] == F && h >= 0:
+				c.mem(ldrD, int(h), 29, off, 8)
+			case f.Class[p] == F:
+				c.mem(ldrD, 29, 29, off, 8) // d29: a scratch register
+				c.wd(p, 29)
+			case h >= 0:
+				c.mem(ldrX, int(h), 29, off, 8)
+			default:
+				c.mem(ldrX, 8, 29, off, 8)
+				c.wd(p, 8)
+			}
+			continue
+		}
 		if f.Class[p] == F {
-			if h := c.home[p]; h >= 0 {
+			if h >= 0 {
 				c.fmov(int(h), nf)
 			} else {
 				c.wd(p, nf)
 			}
 			nf++
 		} else {
-			if h := c.home[p]; h >= 0 {
+			if h >= 0 {
 				c.mov(int(h), ni)
 			} else {
 				c.wd(p, ni)
 			}
 			ni++
 		}
-	}
-	if ni > 8 || nf > 8 {
-		panic("native: more than 8 parameters of one kind")
 	}
 	c.blockAt = make([]int, len(f.Blocks))
 	for bi, b := range f.Blocks {
@@ -346,6 +378,23 @@ func compileARM64(f *Func) ([]uint32, []Rel, []LineAt) {
 		}
 	}
 	return c.w, c.rels, c.lines
+}
+
+// stackArgs gives the places in args (or parameters) of the values that go on the stack: those after
+// the eighth integer or the eighth float, as AAPCS64 passes them (every value here is 8 bytes).
+func stackArgs(f *Func, args []Reg) []int {
+	var at []int
+	ni, nf := 0, 0
+	for k, r := range args {
+		if f.Class[r] == F {
+			if nf++; nf > 8 {
+				at = append(at, k)
+			}
+		} else if ni++; ni > 8 {
+			at = append(at, k)
+		}
+	}
+	return at
 }
 
 func (c *a64) epilogue(saveAt int64) {
@@ -663,9 +712,23 @@ func (c *a64) ins(i *Ins, next *Block, saveAt int64) {
 		c.bounds = append(c.bounds, boundStub{len(c.w), a, b, i.Imm, [2]int32{i.Line, i.File}})
 		c.emit(0x54000002) // b.hs
 	case OpCall, OpCallR:
+		// Arguments past the eighth of a class go to the bottom of the frame (see the parameters in
+		// compileARM64); their sources are never argument registers, so the order of the moves is free.
+		onStack := map[int]int{}
+		for k, at := range stackArgs(c.f, i.Args) {
+			onStack[at] = k
+		}
 		ni, nf := 0, 0
-		for _, r := range i.Args {
+		for at, r := range i.Args {
 			h := c.home[r]
+			if k, ok := onStack[at]; ok {
+				if c.f.Class[r] == F {
+					c.mem(strD, c.ru(r, 29), sp, int64(k)*8, 8)
+				} else {
+					c.mem(strX, c.ru(r, 8), sp, int64(k)*8, 8)
+				}
+				continue
+			}
 			if c.f.Class[r] == F {
 				if h >= 0 {
 					c.fmov(nf, int(h))
@@ -681,9 +744,6 @@ func (c *a64) ins(i *Ins, next *Block, saveAt int64) {
 				}
 				ni++
 			}
-		}
-		if ni > 8 || nf > 8 {
-			panic("native: more than 8 arguments of one kind")
 		}
 		if i.Op == OpCall {
 			c.call(i.Sym)
@@ -707,7 +767,7 @@ func (c *a64) ins(i *Ins, next *Block, saveAt int64) {
 		}
 	case OpFrame:
 		d := c.rd(i.Dst, 8)
-		c.addImm(d, sp, (int64(c.nslots)+i.Imm)*8)
+		c.addImm(d, sp, (int64(c.out+c.nslots)+i.Imm)*8)
 		c.wd(i.Dst, d)
 	case OpJmp:
 		if i.T != next {

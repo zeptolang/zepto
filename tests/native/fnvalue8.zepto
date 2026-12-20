@@ -1,5 +1,5 @@
-# A function of 8 parameters taken as a value needs a ninth argument: refused (or later passed on the
-# stack), never a crash of the compiler.
+# A function of 8 parameters taken as a value needs a ninth argument (the function value itself):
+# it goes on the stack.
 fn eight(a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int) -> int {
     return a + b + c + d + e + f + g + h - 27
 }

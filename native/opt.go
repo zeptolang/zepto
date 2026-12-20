@@ -212,22 +212,13 @@ func simplify(f *Func) {
 		return
 	}
 	defs, _ := count()
-	header := map[Reg]bool{} // registers whose list or string header is loaded: they are never none
-	for _, b := range f.Blocks {
-		for i := range b.Ins {
-			if b.Ins[i].Op == OpLoad && b.Ins[i].Hdr {
-				header[b.Ins[i].A] = true
-			}
-		}
-	}
 	repl := map[Reg]Reg{}
 	konst := map[Reg]int64{}
 	for _, b := range f.Blocks {
 		for i := range b.Ins {
 			ins := &b.Ins[i]
 			switch {
-			case ins.Op == OpMov && defs[ins.Dst] == 1 && defs[ins.A] == 1 && ins.Dst != ins.A && f.Class[ins.Dst] == f.Class[ins.A] &&
-				(!header[ins.Dst] || header[ins.A]): // the source may be an optional that is none on another path, and hoist would load its header there
+			case ins.Op == OpMov && !ins.Hdr && defs[ins.Dst] == 1 && defs[ins.A] == 1 && ins.Dst != ins.A && f.Class[ins.Dst] == f.Class[ins.A]:
 				repl[ins.Dst] = ins.A
 			case ins.Op == OpConst && defs[ins.Dst] == 1:
 				konst[ins.Dst] = ins.Imm

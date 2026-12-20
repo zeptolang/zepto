@@ -188,9 +188,10 @@ func (g *ngen) unwrap(v nval) nval {
 // unbox reads the value of an optional that is known not to be none.
 func (g *ngen) unbox(r native.Reg, inner *Type) nval {
 	if ptrLike(inner) { // a register of its own: this one is never 0, the optional's may be
-		t := g.reg(inner)
-		g.mov(t, r)
-		return nval{t, inner}
+		i := native.NewIns(native.OpMov)
+		i.Dst, i.A, i.Hdr = g.reg(inner), r, true
+		g.emit(i)
+		return nval{i.Dst, inner}
 	}
 	return g.load(r, 0, inner)
 }

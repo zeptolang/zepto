@@ -79,6 +79,7 @@ func generate(p *Program, file string) string {
 	if len(p.Routes) > 0 {
 		g.routes(p.Routes)
 	}
+	g.schema(p)
 	for _, l := range p.Lets {
 		g.globals(l.Pat)
 	}

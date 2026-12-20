@@ -11,6 +11,7 @@ type parser struct {
 	i        int
 	nl       []bool // top is true where newlines end statements
 	noLambda bool   // inside a match guard, where "=>" belongs to the arm
+	col      bool   // the next param is a table column, which may say `was old`
 	lay      *layout
 }
 
@@ -195,10 +196,11 @@ func (p *parser) program() *Program {
 		case t.is("fn"):
 			prog.Fns = append(prog.Fns, p.fnDecl())
 		case t.Kind == tIdent && t.Text == "table" && p.after(1).Kind == tIdent:
-			d := p.structDecl()
-			d.Table = true
-			d.Fields = append([]*Param{{Name: "id", Pos: d.Pos, TE: &NameType{sp{d.Pos}, "int"}}}, d.Fields...)
-			prog.Structs = append(prog.Structs, d)
+			prog.Structs = append(prog.Structs, p.tableDecl())
+		case p.atDrop():
+			prog.Drops = append(prog.Drops, p.dropDecl())
+		case p.atMigrate():
+			prog.Migrates = append(prog.Migrates, p.migrateDecl())
 		case t.Kind == tIdent && t.Text == "route" && p.after(1).Kind == tIdent && p.after(2).Kind == tStr:
 			prog.Routes = append(prog.Routes, p.routeDecl())
 		case t.is("struct"):
@@ -339,17 +341,21 @@ func (p *parser) looksLikeType() bool {
 
 func (p *parser) param(t *Token, typed bool) *Param {
 	q := &Param{Name: t.Text, Pos: t.Pos}
+	col := p.col
+	p.col = false
 	if p.accept(":") {
 		q.TE = p.typeExpr()
 		if u := p.peek(); u.Kind == tIdent && u.Text == "unique" {
 			p.next()
 			q.Unique = true
 		}
+		p.was(q, col, false)
 	} else if typed {
 		failAt(t.Pos, "write `"+t.Text+": type`", "`%s` needs a type", t.Text)
 	}
 	if typed && p.accept("=") {
 		q.Def = p.expr()
+		p.was(q, col, true)
 	}
 	return q
 }

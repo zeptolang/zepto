@@ -51,6 +51,7 @@ func check(prog *Program, d *Diags) {
 		c.function(f)
 	}
 	c.routes()
+	c.schema()
 	for _, s := range prog.Structs {
 		for _, m := range s.Methods {
 			c.function(m)

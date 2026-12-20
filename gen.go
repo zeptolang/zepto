@@ -1258,6 +1258,19 @@ func (g *gen) expr(e Expr) string {
 		neg := false
 		if l, ok := e.I.(*IntLit); ok {
 			neg = l.V.Sign() < 0
+		} else if computed := false; prune(e.X.Type()).K == kList {
+			visit(e.I, func(n any) bool {
+				switch n := n.(type) {
+				case *Ident:
+					computed = computed || n.Sym != nil
+				case *Field, *Index:
+					computed = true
+				}
+				return !computed
+			})
+			if !computed { // xs[max(-9, -3)], xs[~1]: Go would refuse a negative constant when it compiles
+				a[1] = "notConst(" + a[1] + ")"
+			}
 		}
 		switch prune(e.X.Type()).K {
 		case kMap:

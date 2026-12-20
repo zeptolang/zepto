@@ -76,6 +76,7 @@ _Noreturn void fail(Str *msg);
 _Noreturn void failc(const char *msg);
 // failf understands %d (i64), %s (Str *), %c (const char *) and %%.
 _Noreturn void failf(const char *fmt, ...);
+_Noreturn void overflow(void); // "integer overflow (use big for larger values)"
 Str *rt_sprintf(const char *fmt, ...);     // the same directives
 
 // --- libc stand-ins (core.c); the compiler may also call them by itself ---
@@ -115,6 +116,8 @@ Big *bigBase(Str *s, i64 base);
 Big *strToBig(Str *s);
 i64 cmpBig(Big *a, Big *b);   // -1, 0, 1
 i64 bigSign(Big *a);
+Big *bigRoundTo(Big *a, i64 n);
+i64 roundIntTo(i64 a, i64 n);
 Str *showBig(Big *a);
 Str *bigText(Big *a, i64 base); // digits of |a| in lower case, like new(Big).Abs(a).Text(base)
 

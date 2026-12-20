@@ -140,6 +140,8 @@ func nativeCompile(files []*Source, dir bool, hint func(name string) string) (bi
 		if r := recover(); r != nil {
 			if n, ok := r.(notYet); ok {
 				bin, errors = nil, "native: "+n.what+" is not supported yet\n"
+			} else if os.Getenv("ZEPTO_NATIVE_PANIC") != "" { // to see where the generator went wrong
+				panic(r)
 			} else { // a mistake of the generator is a refusal too, never a crash
 				bin, errors = nil, fmt.Sprintf("native: internal error: %v\n", r)
 			}
@@ -205,6 +207,7 @@ type ngen struct {
 	m       *native.Module
 	tg      *gen // only to ask built-ins for their code templates
 	globals map[*Sym]int64
+	has     map[*Sym]int64 // globals that may be used before their first value (prog.early): a word that says it is there
 	fnames  map[*FnDecl]string
 	strs    map[string]string
 	// the function being translated
@@ -230,7 +233,7 @@ type ngen struct {
 }
 
 func nativeLower(p *Program) *native.Module {
-	g := &ngen{prog: p, m: &native.Module{Main: "f_main", Init: "init_globals"}, globals: map[*Sym]int64{}, fnames: map[*FnDecl]string{}, strs: map[string]string{}, variants: map[string]*Variant{}}
+	g := &ngen{prog: p, m: &native.Module{Main: "f_main", Init: "init_globals"}, globals: map[*Sym]int64{}, has: map[*Sym]int64{}, fnames: map[*FnDecl]string{}, strs: map[string]string{}, variants: map[string]*Variant{}}
 	g.tg = &gen{prog: p, tuples: map[int]bool{}, helper: map[string]bool{}, imported: map[string]string{}}
 	if p.usesTables || len(p.Migrates) > 0 || len(p.Drops) > 0 || p.tables() {
 		unsupported("tables")
@@ -264,6 +267,10 @@ func nativeLower(p *Program) *native.Module {
 		if q.Subs == nil && q.Name != "_" {
 			g.globals[q.sym] = int64(g.m.BSS)
 			g.m.BSS += 8
+			if p.early[q.sym] {
+				g.has[q.sym] = int64(g.m.BSS)
+				g.m.BSS += 8
+			}
 		}
 		for _, s := range q.Subs {
 			global(s)
@@ -295,6 +302,11 @@ func nativeLower(p *Program) *native.Module {
 	for _, l := range p.Lets {
 		g.at(l.pos)
 		g.assignPat(l.Pat, g.expr(l.X), true)
+		eachName(l.Pat, func(s *Sym) {
+			if off, ok := g.has[s]; ok {
+				g.storeGlobal(off, g.konst(1))
+			}
+		})
 	}
 	g.at(Pos{})
 	g.finish()
@@ -738,32 +750,30 @@ func (g *ngen) loop(e Expr, pat *LetPat, body func()) {
 	}
 	i, end := g.f.NewReg(native.I), g.f.NewReg(native.I)
 	g.mov(i, lo)
-	g.mov(end, hi)
 	head, bodyB, next, after := g.f.NewBlock(), g.f.NewBlock(), g.f.NewBlock(), g.f.NewBlock()
-	if !isConst { // as newRange in the Go runtime
-		zero, ok := g.f.NewBlock(), g.f.NewBlock()
-		g.brc(native.EQ, step, native.NoReg, 0, zero, ok)
-		g.enter(zero)
-		g.rt("fail", nil, g.str("the step of range cannot be 0"))
-		g.dead()
-		g.enter(ok)
+	// A step of 1 or -1 stops at hi before i could pass the largest or the smallest int. Any other
+	// step counts the numbers first, as rangeOf in the Go runtime (native/rt/list.c, rangeCount): the
+	// range then ends next to the largest and the smallest int too.
+	counted := !isConst || stepConst != 1 && stepConst != -1
+	if counted {
+		if isConst {
+			step = g.konst(stepConst)
+		}
+		g.mov(end, g.rt("rangeCount", tyInt, lo, hi, step))
 		st := g.f.NewReg(native.I)
 		g.mov(st, step)
 		step = st
+	} else {
+		g.mov(end, hi)
 	}
 	g.jmp(head)
 	g.enter(head)
 	switch {
-	case isConst && stepConst > 0:
+	case counted:
+		g.brc(native.NE, end, native.NoReg, 0, bodyB, after)
+	case stepConst > 0:
 		g.brc(native.LT, i, end, 0, bodyB, after)
-	case isConst:
-		g.brc(native.GT, i, end, 0, bodyB, after)
 	default:
-		up, down := g.f.NewBlock(), g.f.NewBlock()
-		g.brc(native.GT, step, native.NoReg, 0, up, down)
-		g.enter(up)
-		g.brc(native.LT, i, end, 0, bodyB, after)
-		g.enter(down)
 		g.brc(native.GT, i, end, 0, bodyB, after)
 	}
 	g.enter(bodyB)
@@ -773,14 +783,18 @@ func (g *ngen) loop(e Expr, pat *LetPat, body func()) {
 	g.loops = g.loops[:len(g.loops)-1]
 	g.jmp(next)
 	g.enter(next)
-	ins := native.NewIns(native.OpAdd) // wraps like Go's i += step
+	ins := native.NewIns(native.OpAdd) // wraps like Go's i += step, past the last number only
 	ins.Dst, ins.A = i, i
-	if isConst {
-		ins.Imm = stepConst
-	} else {
+	if counted {
 		ins.B = step
+		g.emit(ins)
+		dec := native.NewIns(native.OpAdd)
+		dec.Dst, dec.A, dec.Imm = end, end, -1
+		g.emit(dec)
+	} else {
+		ins.Imm = stepConst
+		g.emit(ins)
 	}
-	g.emit(ins)
 	g.jmp(head)
 	g.enter(after)
 }
@@ -805,6 +819,24 @@ func (g *ngen) assignPat(p *LetPat, v nval, declare bool) {
 	}
 }
 
+// hasValue checks the use of a global that a first value above it may reach through a function value
+// (prog.early; hasValue in the Go runtime).
+func (g *ngen) hasValue(s *Sym) {
+	off, ok := g.has[s]
+	if !ok {
+		return
+	}
+	i := native.NewIns(native.OpLoadG)
+	i.Dst, i.Sym, i.Imm = g.f.NewReg(native.I), "bss", off
+	g.emit(i)
+	no, yes := g.f.NewBlock(), g.f.NewBlock()
+	g.brc(native.EQ, i.Dst, native.NoReg, 0, no, yes)
+	g.enter(no)
+	g.rt("fail", nil, g.str("the global `"+s.Name+"` is used before it has its first value"))
+	g.dead()
+	g.enter(yes)
+}
+
 func (g *ngen) storeGlobal(off int64, v native.Reg) {
 	i := native.NewIns(native.OpStoreG)
 	i.A, i.Sym, i.Imm = v, "bss", off
@@ -812,6 +844,10 @@ func (g *ngen) storeGlobal(off int64, v native.Reg) {
 }
 
 func (g *ngen) assign(s *AssignStmt) {
+	if s.Op == "=" && endsIn(s.X) { // x, y = fail(...): only the value runs, as in gen.assign
+		g.expr(bare(s.X))
+		return
+	}
 	if len(s.Targets) != 1 {
 		g.assignMany(s)
 		return
@@ -866,6 +902,7 @@ func (g *ngen) assign(s *AssignStmt) {
 		return
 	}
 	if off, ok := g.globals[id.Sym]; ok {
+		g.hasValue(id.Sym) // as gen.place: also a global that is assigned
 		g.storeGlobal(off, v.r)
 		return
 	}
@@ -880,6 +917,9 @@ func (g *ngen) operands(xs ...Expr) []nval {
 	out := make([]nval, len(xs))
 	for i, x := range xs {
 		out[i] = g.expr(x)
+		if out[i].r == native.NoReg && prune(x.Type()).K == kNever { // print(fail("x")): what follows never runs
+			out[i] = nval{g.konst(0), tyInt}
+		}
 		if i+1 < len(xs) && g.isVar[out[i].r] && assigns(xs[i+1:]) {
 			t := g.reg(out[i].t)
 			g.mov(t, out[i].r)
@@ -908,7 +948,9 @@ func assigns(xs []Expr) bool {
 // and what it is. gen.go writes an expression of literals whose value constFloat computes to inf,
 // NaN or -0.0 as a call that gives exactly that value (math.Inf, math.Copysign); other expressions
 // of literals, conversions of int literals (float(5)) and math.Pi become Go constant expressions,
-// which Go folds itself: rounded like float64 at every step, and without a negative zero.
+// which Go folds itself: rounded like float64 at every step, and without a negative zero. An operation
+// that constFloat does not compute (on float(7) or pi) is written as fneg, fadd, fsub or fmul of the
+// Go runtime and done when the program runs, as here.
 func goConst(e Expr) (float64, bool) {
 	v, k := goConstKind(e)
 	return v, k != notConst
@@ -963,6 +1005,9 @@ func goConstKind(e Expr) (float64, int) {
 			}
 		}
 	case *Unary:
+		if _, ok := constFloat(e); !ok { // -float(0), -pi: gen.go writes fneg(...), computed when the program runs
+			return 0, notConst
+		}
 		if e.Op == "-" && isFloat {
 			if v, k := goConstKind(e.X); k == goFolded {
 				return fix(-v), goFolded
@@ -972,6 +1017,9 @@ func goConstKind(e Expr) (float64, int) {
 		}
 	case *Binary:
 		if !isFloat || prune(e.L.Type()).K != kFloat || e.Op != "+" && e.Op != "-" && e.Op != "*" {
+			return 0, notConst
+		}
+		if _, ok := constFloat(e); !ok { // 1e308 * float(7), pi * 2.0: fmul(...) and the like in gen.go, IEEE arithmetic when it runs
 			return 0, notConst
 		}
 		l, kl := goConstKind(e.L)
@@ -1037,6 +1085,7 @@ func (g *ngen) expr(e Expr) nval {
 		}
 		var v nval
 		if off, ok := g.globals[e.Sym]; ok {
+			g.hasValue(e.Sym)
 			i := native.NewIns(native.OpLoadG)
 			i.Dst, i.Sym, i.Imm = g.reg(vt), "bss", off
 			g.emit(i)
@@ -1111,6 +1160,13 @@ func (g *ngen) expr(e Expr) nval {
 		g.enter(done)
 		return nval{res, t}
 	case *Conv:
+		if e.Kind == "never" { // fail(...) or exit(...) where a value of any type stands: it never gets there
+			g.expr(e.X)
+			if cls(t) == native.F {
+				return nval{g.fconst(0), t}
+			}
+			return nval{g.konst(0), t}
+		}
 		x := g.expr(e.X)
 		switch e.Kind {
 		case "float":
@@ -1152,23 +1208,6 @@ func nativeWhat(e Expr) string {
 func (g *ngen) binary(e *Binary) nval {
 	t := prune(e.Type())
 	lt := prune(e.L.Type())
-	if lt.K == kBool && (e.Op == "&" || e.Op == "|") { // the Go build writes && and ||: the right side runs only if needed
-		res := g.f.NewReg(native.I)
-		g.mov(res, g.expr(e.L).r)
-		more, done := g.f.NewBlock(), g.f.NewBlock()
-		if e.Op == "&" {
-			g.br(res, more, done)
-		} else {
-			g.br(res, done, more)
-		}
-		g.enter(more)
-		if r := g.expr(e.R); r.r != native.NoReg {
-			g.mov(res, r.r)
-		}
-		g.jmp(done)
-		g.enter(done)
-		return nval{res, t}
-	}
 	a := g.operands(e.L, e.R)
 	l, r := a[0].r, a[1].r
 	switch lt.K {
@@ -1218,7 +1257,7 @@ func (g *ngen) binary(e *Binary) nval {
 			return nval{g.op(native.OpFMul, native.F, l, r), t}
 		}
 		return nval{g.rt(map[string]string{"/": "fdiv", "//": "ffloorDiv", "%": "fmod", "**": "fpow"}[e.Op], t, l, r), t}
-	case kBool:
+	case kBool: // & and | compute both sides, as the Go build's both() and either()
 		op := map[string]native.Op{"&": native.OpAnd, "|": native.OpOr, "^": native.OpXor}[e.Op]
 		return nval{g.op(op, native.I, l, r), t}
 	case kStr:
@@ -1463,7 +1502,11 @@ func (g *ngen) toStr(v nval) native.Reg {
 
 func (g *ngen) print(e *Call, name string) nval {
 	n := len(e.argv) - 2
+	// the arguments, then sep and end in the order they are written: builtins.go puts end before sep in argv then
 	a := g.operands(e.argv...)
+	if len(e.Named) > 0 && e.Named[0].Name == "end" {
+		a[n], a[n+1] = a[n+1], a[n]
+	}
 	for i := 0; i < n; i++ { // texts are made before anything is written, as in the Go runtime
 		if k := prune(a[i].t).K; name == "eprint" || k != kStr && k != kInt && k != kFloat && k != kBool {
 			a[i] = nval{g.toStr(a[i]), tyStr}
@@ -1734,6 +1777,10 @@ func (g *ngen) tnode(n *tnode, a []nval, name string, want *Type) nval {
 			return one(native.OpIToF, native.F, tyFloat)
 		case "boolInt":
 			return nval{regs[0], tyInt}
+		case "int": // int(123): ord("{") of a literal, which builtins.go computes
+			if len(n.args) == 1 && n.args[0].kind == "int" {
+				return nval{regs[0], tyInt}
+			}
 		case "math.Abs":
 			return one(native.OpFAbs, native.F, tyFloat)
 		case "math.Floor":

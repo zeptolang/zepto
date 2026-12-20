@@ -951,6 +951,25 @@ i64 cmpBig(Big *a, Big *b) {
 
 i64 bigSign(Big *a) { return a->n == 0 ? 0 : a->neg ? -1 : 1; }
 
+// bigRoundTo is rt.go's: round(a, n) for n < 0 rounds to tens, hundreds, ...; halves go to the even side.
+Big *bigRoundTo(Big *a, i64 n) {
+    if (n >= 0) return a;
+    i64 bits = a->n == 0 ? 0 : (a->n - 1) * 64 + (64 - __builtin_clzll(a->d[a->n - 1]));
+    if (n < -bits / 3 - 2) return bigOf(0); // more digits than a has
+    Big *p = bigPow(bigOf(10), bigOf(-n));
+    Big *q = bigDiv(a, p), *r = bigMod(a, p); // floor division: 0 <= r < p, as big.Int's DivMod for p > 0
+    i64 c = cmpBig(bigShl(r, 1), p);
+    if (c > 0 || (c == 0 && q->n > 0 && (q->d[0] & 1))) q = bigAdd(q, bigOf(1));
+    return bigMul(q, p);
+}
+
+i64 roundIntTo(i64 a, i64 n) {
+    if (n >= 0) return a;
+    Big *r = bigRoundTo(bigOf(a), n);
+    if (r->n > 1 || (r->n == 1 && r->d[0] > (r->neg ? (u64)1 << 63 : (u64)INT64_MAX))) overflow();
+    return wrap64(r);
+}
+
 static u64 mix64(u64 x) {
     x ^= x >> 30;
     x *= 0xbf58476d1ce4e5b9ULL;

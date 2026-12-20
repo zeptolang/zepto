@@ -1,0 +1,47 @@
+# Zepto 0.2.1: a global that a first value reaches through a function value is checked when it is used:
+# "the global `x` is used before it has its first value" (reading, assigning, x += 1, a field of it).
+struct Box { n: int }
+
+let readers = {"size": read_size, "set": set_size, "add": add_size, "box": box_n}
+let a = tried("size")
+let b = tried("set")
+let c = tried("add")
+let d = tried("box")
+let size = compute()
+let box = Box(compute())
+
+fn read_size() -> int {
+    return size
+}
+
+fn set_size() -> int {
+    size = 5
+    return 1
+}
+
+fn add_size() -> int {
+    size += 1
+    return 2
+}
+
+fn box_n() -> int {
+    box.n = 3
+    return box.n
+}
+
+fn compute() -> int {
+    return 42
+}
+
+fn tried(name: str) -> int {
+    try {
+        return readers[name]()
+    } catch e {
+        print(name, e)
+        return 0
+    }
+}
+
+fn main() {
+    print(a, b, c, d, size, box.n, tried("size"), tried("set"), tried("add"), tried("box"), size)
+}

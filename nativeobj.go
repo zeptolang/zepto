@@ -236,14 +236,19 @@ func (g *ngen) match(e *Match) nval {
 	done := g.f.NewBlock()
 	for _, a := range e.Arms {
 		next := g.f.NewBlock()
+		shared := len(a.Pats) > 1 || bindsInAlternatives(a.Pats[0])
+		if shared { // alternatives that bind names share their variables (gen.bindArm): declared first
+			g.pdeclare(a.Pats[0])
+		}
 		if len(a.Pats) == 1 {
 			g.ptest(a.Pats[0], v, next)
-			g.pbind(a.Pats[0], v)
+			g.pbind(a.Pats[0], v, shared)
 		} else {
 			body := g.f.NewBlock()
 			for _, q := range a.Pats {
 				alt := g.f.NewBlock()
 				g.ptest(q, v, alt)
+				g.pbind(q, v, true)
 				g.jmp(body)
 				g.enter(alt)
 			}
@@ -319,8 +324,21 @@ func (g *ngen) ptest(q *Pattern, v nval, fail *native.Block) {
 	}
 }
 
-// pbind gives the names of a pattern their values, after the pattern matched.
-func (g *ngen) pbind(q *Pattern, v nval) {
+// pdeclare declares the names that a pattern binds, without values.
+func (g *ngen) pdeclare(q *Pattern) {
+	if q.Kind == "bind" {
+		g.declare(q.sym, q.sym.t, native.NoReg)
+	}
+	for i, s := range q.Subs {
+		if q.Kind != "or" || i == 0 { // the other alternatives bind the same names
+			g.pdeclare(s)
+		}
+	}
+}
+
+// pbind gives the names of a pattern their values, after the pattern matched. If set, they are
+// declared already (pdeclare) and only assigned.
+func (g *ngen) pbind(q *Pattern, v nval, set bool) {
 	if q.opt {
 		v = g.unbox(v.r, prune(v.t).elem())
 	}
@@ -329,16 +347,38 @@ func (g *ngen) pbind(q *Pattern, v nval) {
 		if q.some {
 			v = g.unbox(v.r, prune(v.t).elem())
 		}
-		g.declare(q.sym, v.t, v.r)
+		if set {
+			g.setVar(q.sym, v.r)
+		} else {
+			g.declare(q.sym, v.t, v.r)
+		}
+	case "or": // the first alternative that matches binds the names (gen.bindOne)
+		if !bindsNames(q) {
+			return
+		}
+		done := g.f.NewBlock()
+		for i, sub := range q.Subs {
+			if i < len(q.Subs)-1 {
+				other := g.f.NewBlock()
+				g.ptest(sub, v, other)
+				g.pbind(sub, v, set)
+				g.jmp(done)
+				g.enter(other)
+			} else {
+				g.pbind(sub, v, set)
+				g.jmp(done)
+			}
+		}
+		g.enter(done)
 	case "variant":
 		for i, sub := range q.Subs {
 			if i < len(q.variant.Fields) {
-				g.pbind(sub, g.load(v.r, int64(8*(i+1)), prune(q.variant.Fields[i].t)))
+				g.pbind(sub, g.load(v.r, int64(8*(i+1)), prune(q.variant.Fields[i].t)), set)
 			}
 		}
 	case "tuple":
 		for i, sub := range q.Subs {
-			g.pbind(sub, g.load(v.r, int64(8*i), prune(prune(q.t).Args[i])))
+			g.pbind(sub, g.load(v.r, int64(8*i), prune(prune(q.t).Args[i])), set)
 		}
 	}
 }

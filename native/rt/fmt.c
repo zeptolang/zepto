@@ -29,7 +29,7 @@ static int is_alnum(u8 c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= '
 // The digits end where grouping stops, and the group size.
 static i64 group_end(Spec *f, Str *d, i64 *step) {
     i64 end = 0;
-    while (end < d->len && is_alnum(d->p[end]) && d->p[end] != 'e') end++;
+    while (end < d->len && is_alnum(d->p[end]) && d->p[end] != 'e' && d->p[end] != 'E') end++;
     *step = 3;
     if (f->typ == 'x' || f->typ == 'X' || f->typ == 'b' || f->typ == 'o') {
         *step = 4;
@@ -79,9 +79,8 @@ static Str *number(Spec *f, int neg, const char *prefix, i64 plen, Str *digits) 
     for (i64 i = 0; i < plen; i++) sb[sl++] = prefix[i];
     Str *sign = lit(sb, sl);
     if ((f->zero && f->align == 0) || f->align == '=') {
-        Str *fill = f->fill, *body;
-        if (f->zero && f->align == 0) {
-            fill = lit("0", 1);
+        Str *fill = pad_fill(f), *body;
+        if (fill->len == 1 && fill->p[0] == '0') { // also {x:0=10} and {x:=010}
             i64 k = 0;
             while (f->comma != 0 && sl + group_len(f, digits, k) < f->width) k++;
             body = group(f, digits, k);
@@ -156,11 +155,18 @@ Str *fmtFloat(f64 x, Str *fill, i64 flags, i64 width, i64 prec) {
     f64 a;
     memcpy(&a, &u, 8);
     if (nan || inf) {
-        f.zero = 0;
+        f.comma = 0;
         Str *d = showFloat(a);
         if (f.typ == 'E' || f.typ == 'F' || f.typ == 'G') d = str_upper(d);
         else if (f.typ == '%') d = rt_cat(d, lit("%", 1));
         return number(&f, neg, "", 0, d);
+    }
+    f64 pc = a * 100;
+    u64 pu;
+    memcpy(&pu, &pc, 8);
+    if (f.typ == '%' && pu == 0x7ff0000000000000) { // a * 100 is too large
+        f.comma = 0;
+        return number(&f, neg, "", 0, lit("inf%", 4));
     }
     i64 p = f.prec < 0 ? 6 : f.prec;
     Str *d;
@@ -183,6 +189,11 @@ Str *fmtFloat(f64 x, Str *fill, i64 flags, i64 width, i64 prec) {
         break;
     default:
         d = f.prec < 0 ? showFloat(a) : general(a, p > 1 ? p : 1, 1, (int)f.alt);
+    }
+    if (f.alt && index_byte(d, '.') < 0) { // the flag # keeps the point even if no digit follows it
+        i64 i = 0;
+        while (i < d->len && d->p[i] != 'e' && d->p[i] != 'E' && d->p[i] != '%') i++;
+        d = rt_cat(rt_cat(str_new(d->p, i), lit(".", 1)), str_new(d->p + i, d->len - i));
     }
     return number(&f, neg, "", 0, d);
 }

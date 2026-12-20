@@ -1,0 +1,38 @@
+# Zepto 0.2.2: alternatives of a pattern may bind names when each binds the same names with the same types.
+enum Lit { IntLit(p: int, s: str), FloatLit(p: int, s: str), Other }
+
+fn place(l: Lit) -> int {
+    return match l {
+        IntLit(p, _) | FloatLit(p, _) => p
+        Other => -1
+    }
+}
+
+fn main() {
+    print(place(IntLit(3, "a")), place(FloatLit(7, "b")), place(Other))
+    let xs: [(int, int)] = [(1, 0), (3, 0), (0, 4), (5, 6), (0, 1)]
+    for x in xs {
+        let d = match x {
+            (a, 0) | (0, a) if a > 2 => f"big {a}"
+            (a, _) => f"small {a}"
+        }
+        print(d)
+    }
+    let fs: [fn() -> str] = []
+    for l in [IntLit(1, "one"), FloatLit(2, "two")] {
+        match l {
+            IntLit(_, s) | FloatLit(_, s) => fs.append(() => s)
+            Other => print("other")
+        }
+    }
+    print([f() for f in fs])
+    let o: Lit? = FloatLit(9, "nine")
+    match o {
+        IntLit(p, s) | FloatLit(p, s) => print(p, s)
+        _ => print("none")
+    }
+    match (1, FloatLit(4, "four")) {
+        (n, IntLit(p, _) | FloatLit(p, _)) => print(n + p)
+        _ => print("no")
+    }
+}

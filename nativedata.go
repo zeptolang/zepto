@@ -573,6 +573,7 @@ func (g *ngen) place(e Expr) nplace {
 			return nplace{nil, func(nval) {}}
 		}
 		if off, ok := g.globals[e.Sym]; ok {
+			g.hasValue(e.Sym)
 			return nplace{func() nval { return g.expr(e) }, func(v nval) { g.storeGlobal(off, v.r) }}
 		}
 		sym := e.Sym
@@ -933,8 +934,8 @@ func (g *ngen) tcall(n *tnode, a []nval, name string) (nval, bool) {
 		g.jmp(done)
 		g.enter(done)
 		return nval{res, et}, true
-	case "mapList", "filterList":
-		l, f := arg(0), arg(1)
+	case "mapList", "filterList": // mapList(f, xs): the function first, as it is written
+		f, l := arg(0), arg(1)
 		et := prune(l.t).elem()
 		rt := et
 		if n.name == "mapList" {

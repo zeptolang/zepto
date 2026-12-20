@@ -1,0 +1,12 @@
+# Zepto 0.2.1: comparing with none what can never be none still computes it.
+let calls = 0
+
+fn step(n: int) -> int {
+    calls += 1
+    print("step", n)
+    return n
+}
+
+fn main() {
+    print(step(1) == none, step(2) != none, calls)
+}

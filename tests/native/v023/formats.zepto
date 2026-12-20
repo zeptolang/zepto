@@ -1,0 +1,18 @@
+# Zepto 0.2.1: the flag # keeps the point, 0 with = pads with zeros, % near 1e308 is inf%, grouping of G and E,
+# inf and nan with 0.
+fn main() {
+    let x = parse_float("99.995")!
+    print(f"{x:#.0f}|{x:-#14_.0f}|{1e16:#_.0f}|{x:#.0e}|{x:#.0%}|{5:#.0f}|{x:#.0g}|{x:#.0G}|{x:#}")
+    let y = parse_float("6.02e23")!
+    print(f"[{y:>#13.0}]")
+    let p = parse_float("0.3")!
+    let n = parse_int("-11")!
+    print(f"[{p:= 06.2g}|{-p:= 09,.1e}|{n:=#012b}|{n:=06d}|{n:0=8}|{p:=+8.2f}]")
+    print(f"[{n:0=7_d}|{-n:08,d}|{n:x=8}|{n:0=12,}]")
+    let h = parse_float("1e308")!
+    print(f"[{h:%}|{h: 9,%}|{h:.1%}|{-h:%}|{h:,.0%}|{h / 10.0:%}]")
+    let inf = h * 10.0
+    print(f"[{inf:06}|{-inf:07}|{inf - inf:05G}|{inf:+08,}|{inf:=+8}]")
+    let g = parse_float("1234567.891")!
+    print(f"[{g:,G}|{g:_.3E}|{g * 1e20:,G}|{g:015,.2E}|{g:,.10G}]")
+}

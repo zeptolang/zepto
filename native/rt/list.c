@@ -156,10 +156,19 @@ List *listSlice(List *l, i64 a, i64 ka, i64 b, i64 kb, i64 step) {
     return r;
 }
 
-List *rangeList(i64 lo, i64 hi, i64 step) {
+// rangeCount is how many numbers range(lo, hi, step) has (rt.go's rangeOf): counting them ends it also
+// next to the largest and the smallest int.
+u64 rangeCount(i64 lo, i64 hi, i64 step) {
+    if (step > 0 && lo < hi) return ((u64)hi - (u64)lo - 1) / (u64)step + 1;
+    if (step < 0 && lo > hi) return ((u64)lo - (u64)hi - 1) / (0 - (u64)step) + 1;
     if (step == 0) failc("the step of range cannot be 0");
+    return 0;
+}
+
+List *rangeList(i64 lo, i64 hi, i64 step) {
+    u64 n = rangeCount(lo, hi, step);
     List *l = list_new(0, 8, ATOMIC);
-    for (i64 v = lo; (step > 0 && v < hi) || (step < 0 && v > hi); v = (i64)((u64)v + (u64)step)) list_push(l, (u64)v);
+    for (i64 v = lo; n > 0; v = (i64)((u64)v + (u64)step), n--) list_push(l, (u64)v);
     return l;
 }
 

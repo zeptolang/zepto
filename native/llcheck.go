@@ -82,7 +82,7 @@ type llfact struct {
 // The facts, beside the registers that are assigned:
 //
 //	'E' a and b hold the same value
-//	'H' a holds the word at n of b
+//	'H' a holds the word at n of the header of b; 'h' the same, loaded like a field, so that a store may change it
 //	'B' a is below the length of b as an unsigned number; 'S' as a signed one (the counter of a loop)
 //	'T' a holds the first word of b
 //	'V' the first word of b is n
@@ -158,7 +158,7 @@ func (s *llfacts) assign(r Reg) {
 func (s *llfacts) lists(r Reg) []Reg {
 	var out []Reg
 	for f := range s.set {
-		if f.kind == 'H' && f.a == r && f.n == 0 {
+		if (f.kind == 'H' || f.kind == 'h') && f.a == r && f.n == 0 {
 			out = append(out, f.b)
 		}
 	}
@@ -203,14 +203,14 @@ func (s *llfacts) step(i *Ins) {
 		for f := range s.set {
 			// A call can change every list, but neither registers nor the variant of an enum. rt_try_enter comes
 			// back a second time, with everything assigned since.
-			if f.kind == 'H' || f.kind == 'B' || f.kind == 'S' || f.kind == 'L' && i.Sym != "splitCheck" || i.Sym == "rt_try_enter" {
+			if f.kind == 'H' || f.kind == 'h' || f.kind == 'B' || f.kind == 'S' || f.kind == 'L' && i.Sym != "splitCheck" || i.Sym == "rt_try_enter" {
 				delete(s.set, f)
 			}
 		}
-	case OpStore: // of a field: never the header of a list, but this may be another object than the one of the fact
+	case OpStore: // of a field, perhaps of the object of the fact; the header of a list is only written by calls
 		if i.B == NoReg {
 			for f := range s.set {
-				if (f.kind == 'H' || f.kind == 'V' || f.kind == 'T') && f.n == i.Imm {
+				if f.kind == 'h' && f.n == i.Imm || (f.kind == 'V' || f.kind == 'T') && i.Imm == 0 {
 					delete(s.set, f)
 				}
 			}
@@ -236,8 +236,10 @@ func (s *llfacts) step(i *Ins) {
 	if i.Op != OpLoad || i.Dst == a {
 		return
 	}
-	if i.B == NoReg && i.Size == 8 {
+	if i.Hdr {
 		s.add(llfact{'H', i.Dst, a, i.Imm})
+	} else if i.B == NoReg && i.Size == 8 {
+		s.add(llfact{'h', i.Dst, a, i.Imm})
 	}
 	if i.B == NoReg && i.Imm == 0 && i.Size == 8 && !i.Hdr {
 		s.add(llfact{'T', i.Dst, a, 0})
@@ -424,7 +426,7 @@ func (c *llcheck) before(i *Ins, b *Block, k int) {
 		x := g.get(i.B)
 		fresh, checked := false, false
 		for f := range s.set {
-			if f.kind == 'H' && f.a == i.A && f.n != 0 {
+			if (f.kind == 'H' || f.kind == 'h') && f.a == i.A && f.n != 0 {
 				fresh = true
 				l := g.tmp("inttoptr i64 %s to ptr", g.get(f.b))
 				data := g.tmp("load i64, ptr %s, align 8", g.tmp("getelementptr i8, ptr %s, i64 %d", l, f.n))

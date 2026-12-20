@@ -1,0 +1,13 @@
+# compiler-24: in a comparison chain, an operand in the middle is evaluated even when an earlier
+# comparison is already false; Python stops there (a < b < c means a < b and b < c, b evaluated once).
+# expect: output (Python)
+fn boom() -> int {
+    print("evaluated")
+    return 1
+}
+
+fn main() {
+    print(2 < 1 < boom() < 5)
+    let xs: [int] = []
+    print(1 > 2 > xs[0] > 3)
+}

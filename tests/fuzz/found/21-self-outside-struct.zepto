@@ -1,0 +1,9 @@
+# compiler-21: a function outside a struct or enum with a parameter `self` crashes the compiler.
+# expect: stderr ^21-self-outside-struct.zepto:[0-9]+:[0-9]+: error:
+fn show(self) {
+    print(self)
+}
+
+fn main() {
+    show(1)
+}

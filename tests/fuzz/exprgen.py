@@ -10,6 +10,7 @@ where Zepto differs on purpose, so that evaluating `p` gives what Zepto must pri
 Evaluate with expected(p): the printed text, "ERR" for a runtime error, or None to leave it out.
 """
 import math
+import re
 
 INT_MIN, INT_MAX = -2**63, 2**63 - 1
 
@@ -28,6 +29,9 @@ KNOWN = {
     "inf-format-case": "compiler-09",   # f"{inf:E}" gives inf, Python INF; f"{inf:%}" gives inf, Python inf%
     "float-pow-ulp": "compiler-10",     # x ** y for floats can differ from Python in the last digit
     "g-alt-form": "compiler-09",        # f"{0.3:#g}": Python keeps the zeros (0.300000), Zepto does not
+    "format-zero-pad": "compiler-09",   # "=" alignment and the 0 flag with an alignment, a fill or grouping
+    "round-negative": "compiler-23",    # round(2.304e+29, -1) is inexact
+    "chain-eager": "compiler-24",       # a < b < c < d evaluates b and c before it knows a < b
     "float-floordiv": "compiler-11",    # -1.0 // -10 gives -0.0 (Python 0.0); 0.5 // -inf gives nan (Python -1.0)
     "unicode-case": "compiler-12",      # "ß".upper(), "ﬁ".upper(), "ŉ".upper() keep the letter; Python: SS, FI, ʼN
     "unicode-space": "compiler-13",     # split()/strip() miss \x1c-\x1f; splitlines() splits only at \n
@@ -149,6 +153,9 @@ def FD(a, b):  # float //
 
 
 def FMT(v, spec):
+    if "format-zero-pad" not in KNOWN_ON and ("=" in spec or re.match(r"^(.?[<>^])?[-+ ]?#?0", spec) and (
+            re.match(r"^.?[<>^=]", spec) or "," in spec or "_" in spec)):
+        raise Skip()
     if "#" in spec and "g-alt-form" not in KNOWN_ON and (spec[-1] in "gG" or isinstance(v, float) and spec[-1] not in "eEfF%"):
         raise Skip()
     if isinstance(v, float) and (math.isinf(v) or math.isnan(v)) and spec[-1:] in "EFG%" and spec \
@@ -245,10 +252,33 @@ def TD(a, b):  # trunc_div
 
 
 def RND(x, n=None):
+    if n is not None and n < 0 and "round-negative" not in KNOWN_ON:
+        raise Skip()
     return round(x) if n is None else round(x, n)
 
 
-ENV = {k: v for k, v in globals().items() if k in "WS WSL SC FD C I A R S PI PF NC BANG SUM SUMF PW BPW FPW SH RND RG TD Skip MATH POW FMT".split()}
+def CHAIN(fs, ops, lazy):
+    """a < b < c: Python's value, left out when only evaluating every operand fails."""
+    try:
+        v = lazy()
+    except ERRORS:
+        raise
+    try:
+        for f in fs:
+            f()
+    except ERRORS:
+        raise Skip()
+    return v
+
+
+def FM(a, b):  # float %
+    v = a % b
+    if v == 0 and "float-floordiv" not in KNOWN_ON:
+        raise Skip()  # the sign of a zero remainder (compiler-11)
+    return v
+
+
+ENV = {k: v for k, v in globals().items() if k in "CHAIN FM WS WSL SC FD C I A R S PI PF NC BANG SUM SUMF PW BPW FPW SH RND RG TD Skip MATH POW FMT".split()}
 ENV.update(sqrt=math.sqrt, floor=math.floor, ceil=math.ceil, isqrt=math.isqrt, gcd=math.gcd, inf=math.inf,
            pi=math.pi, exp=lambda x: MATH(math.exp, x), log=lambda x: MATH(math.log, x), sin=math.sin, cos=math.cos,
            atan2=math.atan2)
@@ -706,7 +736,7 @@ class Gen:
             (2, lambda: self.bin(r.choice("+-*"), 9, g(INT, d, env), g(FLT, d, env))),
             (3, lambda: self.bin("/", 10, fi(), fi())),
             (1, lambda: self.bin("/", 10, g(INT, d, env), g(INT, d, env))),
-            (2, lambda: self.bin("%", 10, g(FLT, d, env), fi())),
+            (2, lambda: self.fmod(g(FLT, d, env), fi())),
             (2, lambda: self.fdiv(g(FLT, d, env), fi())),
             (1, lambda: self.fpow(d, env)),
             (1, lambda: self.unary("-", g(FLT, d, env))),
@@ -725,6 +755,11 @@ class Gen:
             (1, lambda: Node("pi", "pi")),
         ]
         return self.pick(ops)()
+
+    def fmod(self, a, b):
+        az, ap = par(a, 10, self.r)
+        bz, bp = par(b, 11, self.r)
+        return Node(f"{az} % {bz}", f"FM({ap}, {bp})", 10)
 
     def fdiv(self, a, b):
         az, ap = par(a, 10, self.r)
@@ -780,13 +815,16 @@ class Gen:
         r = self.r
         n = r.randint(3, 4)
         items = [self.gen(t, d - 1, env) for _ in range(n)]
-        zs, ps = [], []
+        zs, ps, ops = [], [], []
         for i, it in enumerate(items):
             z, p = par(it, 5, r)
             if i:
                 op = r.choice(["<", "<=", ">", ">=", "==", "!="])
-                zs.append(op), ps.append(op)
+                zs.append(op), ps.append(op), ops.append(op)
             zs.append(z), ps.append(p)
+        if "chain-eager" not in KNOWN_ON:  # Zepto evaluates every operand (compiler-24)
+            fs = ", ".join(f"lambda: {p}" for p in ps[::2])
+            return Node(" ".join(zs), f"CHAIN([{fs}], {ops!r}, lambda: {' '.join(ps)})", 4)
         return Node(" ".join(zs), " ".join(ps), 4)
 
     def andor(self, d, env):

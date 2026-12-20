@@ -3,3 +3,6 @@
 # Differences from Python that are known are left out by the generator instead (exprgen.KNOWN).
 compiler-01 ^ice: .*of type E overflows NAME
 compiler-14 ^ice: invalid argument: index .*must not be negative
+compiler-01 ^ice: cannot convert N E float constant E to type NAME
+compiler-22 ^ice: constant N overflows int
+compiler-22 ^ice: cannot use N E float constant E as int value in argument to ruleSize

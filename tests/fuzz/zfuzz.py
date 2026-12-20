@@ -221,6 +221,10 @@ def run_programs(ctx, progs, n):
 
 # --- zepto fmt ---
 
+def comments(s):  # as tests/fmt_check.py: `//` comments become `#` comments
+    return sorted(m.strip("#/ ") for m in re.findall(r"(?m)^\s*(?:#|//).*$|  +#.*$", s) for m in [m.strip()])
+
+
 def strip_lines(go):
     return [l for l in go.split("\n") if not l.startswith("//line")]
 
@@ -241,7 +245,7 @@ def fmt_check(ctx, items, jobs):
             if code0 == 0:
                 return ("fmt", "fmt refuses a program that compiles", src, err[:2000])
             return None
-        text = f.read_text(errors="surrogateescape")
+        text = f.read_bytes().decode("utf-8", "surrogateescape")  # no newline translation: \r matters
         code1, go1, err1 = ctx.run("emit", f, timeout=60)
         if code0 in (0, 1) and (code1 != code0 or (code0 == 0 and strip_lines(go1) != strip_lines(go0))):
             if code0 == 1 and code1 == 1 and DIAG.sub("", err0) == DIAG.sub("", err1):
@@ -252,13 +256,12 @@ def fmt_check(ctx, items, jobs):
                 if m0 == m1:
                     return None
             return ("fmt", "fmt changes the meaning", src, f"before: exit {code0}\n{err0[:500]}\nafter: exit {code1}\n{err1[:500]}\n--- formatted:\n{text[:3000]}")
-        c0 = sorted(l.strip() for l in re.findall(r"(?m)#.*$", src.decode("utf-8", "replace")))
-        c1 = sorted(l.strip() for l in re.findall(r"(?m)#.*$", text))
+        c0, c1 = comments(src.decode("utf-8", "surrogateescape")), comments(text)
         if code0 == 0 and c0 != c1 and not any('"' in c or "'" in c for c in c0 + c1):
             return ("fmt", "fmt changes comments", src, f"{sorted(set(c0) ^ set(c1))[:5]}")
         g = ctx.file(text.encode("utf-8", "surrogateescape"))
         code2, _, err2 = ctx.run("fmt", g, timeout=60)
-        if code2 != 0 or g.read_text(errors="surrogateescape") != text:
+        if code2 != 0 or g.read_bytes().decode("utf-8", "surrogateescape") != text:
             return ("fmt", "fmt is not idempotent", src, f"exit {code2}\n{err2[:1000]}")
         return None
     with cf.ThreadPoolExecutor(jobs) as ex:
@@ -530,7 +533,8 @@ def bisect(alive, ok):
 # --- the corpus ---
 
 def corpus(ctx):
-    files = sorted(REPO.glob("tests/**/*.zepto")) + sorted(REPO.glob("examples/*.zepto")) + [REPO / "tests/fmt/messy.txt"]
+    files = [p for p in sorted(REPO.glob("tests/**/*.zepto")) if "fuzz" not in p.parts]  # not the findings
+    files += sorted(REPO.glob("examples/*.zepto")) + [REPO / "tests/fmt/messy.txt"]
     bench = ctx.a.bench or os.environ.get("ZEPTO_BENCH")
     if not bench:
         for c in (REPO.parent / "zepto-bench/results", REPO.parent.parent / "zepto-bench/results"):

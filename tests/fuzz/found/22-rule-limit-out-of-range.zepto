@@ -1,0 +1,15 @@
+# compiler-22: a field rule limit that is too large for int (a big literal, or 1e309) makes Go that does not build.
+# expect: stderr-not internal compiler error
+struct In { name: str(..1e309) }
+
+route GET "/a" (limit: int(99999999999999999999999..100) = 50) -> str {
+    return "x"
+}
+
+route POST "/b" (body: In) -> str {
+    return body.name
+}
+
+fn main() {
+    print("ok")
+}

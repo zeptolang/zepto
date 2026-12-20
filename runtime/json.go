@@ -205,7 +205,7 @@ func (n *jsonNode) fromRequest() bool {
 	return n.request
 }
 
-func (n *jsonNode) bad(want string) {
+func (n *jsonNode) path() string {
 	path := ""
 	for m := n; m != nil; m = m.parent {
 		path = m.at + path
@@ -213,6 +213,11 @@ func (n *jsonNode) bad(want string) {
 	if path == "" {
 		path = "the value"
 	}
+	return path
+}
+
+func (n *jsonNode) bad(want string) {
+	path := n.path()
 	have := map[byte]string{'n': "null", 'b': "a bool", 'i': "an int", 'f': "a float", '"': "a string", '[': "a list", '{': "an object"}[n.kind]
 	failf("JSON: %s should be %s, but it is %s", path, want, have)
 }
@@ -273,7 +278,7 @@ func jsonToInt(n *jsonNode) int {
 			n.bad("an int of at most 64 bits")
 		}
 		if n.fromRequest() && (v > maxSafe || v < -maxSafe) {
-			n.bad("an int between -2^53 and 2^53")
+			failf("JSON: %s is too large: whole numbers in requests must be between -2^53 and 2^53", n.path())
 		}
 		return v
 	}

@@ -948,7 +948,13 @@ func (g *gen) tableDecl(s *StructDecl) {
 	deep := false
 	for _, f := range s.Fields {
 		if indexable(f.t) {
-			cols = append(cols, fmt.Sprintf("{%q, %v, func(r *%s) any { return r.F_%s }}", f.Name, f.Unique, row, f.Name))
+			show := "nil"
+			if k := prune(f.t).K; (k == kEnum || k == kOpt || k == kTuple) && (f.Unique || slices.ContainsFunc(s.Uniques, func(u *UniqueDecl) bool {
+				return slices.ContainsFunc(u.Cols, func(c *Ident) bool { return c.Name == f.Name })
+			})) {
+				show = fmt.Sprintf("func(r *%s) string { return %s(r.F_%s) }", row, g.show(f.t), f.Name)
+			}
+			cols = append(cols, fmt.Sprintf("{%q, %v, func(r *%s) any { return r.F_%s }, %s}", f.Name, f.Unique, row, f.Name, show))
 		}
 		deep = deep || g.clone(f.t) != ""
 	}

@@ -312,8 +312,7 @@ func fieldOf(fs []sfield, name string) *sfield {
 }
 
 func isJSON(t *stype, e *typeEnv) bool {
-	d := e.def(t.name)
-	return t.k == 'N' && d != nil && d.kind == 'j'
+	return t.k == 'N' && e.text[t.name] == "json"
 }
 
 // carries reports whether every value stored as type a reads as type b without a change of meaning:
@@ -775,6 +774,11 @@ func journalLine(line string, off int64, where string) (recs []journalRec, hdr *
 // without its line end was never written completely and is ignored: whole is the length of what counts.
 // A line that cannot be read is an error that names it. A file that does not exist is empty.
 func readJournal(path string, from int64, fn func(line int, recs []journalRec)) (hdr *jsonNode, whole int64, err error) {
+	return readJournalTo(path, from, 1<<62, fn)
+}
+
+// readJournalTo reads no further than the byte to.
+func readJournalTo(path string, from, to int64, fn func(line int, recs []journalRec)) (hdr *jsonNode, whole int64, err error) {
 	f, err := os.Open(path)
 	if os.IsNotExist(err) {
 		return nil, 0, nil
@@ -786,7 +790,7 @@ func readJournal(path string, from int64, fn func(line int, recs []journalRec)) 
 	if err != nil {
 		return nil, 0, err
 	}
-	r := bufio.NewReaderSize(f, 1<<20)
+	r := bufio.NewReaderSize(io.LimitReader(f, to-from), 1<<20)
 	whole = from
 	for line := 1; ; line++ {
 		b, e := r.ReadBytes('\n')
@@ -1612,7 +1616,7 @@ func uniqueOrRefuse(path string) {
 					"    change or delete one of them, for example:    migrate \"one %s\" (row: %s) { if row.id == %d { row.delete() } }\n",
 					path, c.a, c.b, d.name, c.col, c.value, d.at, also, c.col, d.name, c.b))
 			}
-			if id, why, fix := t.broken(); id != 0 {
+			if id, why, fix := t.broken(); why != "" {
 				refuse(fmt.Sprintf("%s: row %d of `%s` breaks a rule of the table (%s): %s.\n"+
 					"    change the rule, or the rows, for example:    %s\n", path, id, d.name, d.at, why, fix))
 			}
@@ -2045,7 +2049,7 @@ func syncFile(f *os.File) error {
 // would be glued to it.
 func cutJournal(size int64) bool {
 	j := &journal
-	if j.f.Truncate(size) != nil {
+	if testHooks && os.Getenv("ZEPTO_TEST_CUT") != "" || j.f.Truncate(size) != nil {
 		j.broken = true
 	} else if _, err := j.f.Seek(size, 0); err != nil {
 		j.broken = true
@@ -2176,7 +2180,8 @@ func reloadTables() {
 		engine[t.tableName()] = t
 	}
 	lines := 0
-	_, _, err := readJournal(journal.path, 0, func(line int, recs []journalRec) {
+	// If the lost lines could not be cut off, they still stand behind the part that counts.
+	_, _, err := readJournalTo(journal.path, 0, journal.size, func(line int, recs []journalRec) {
 		lines++
 		for _, r := range recs {
 			if t := engine[r.table]; t == nil {

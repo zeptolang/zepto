@@ -226,7 +226,13 @@ fn route(c: Checker, r: RouteDecl) {
             c.err(r.pos, f"add it to the parameters, for example `{n}: int`", f"the path has `\{{n}\}`, but the route has no parameter `{n}`")
         }
     }
-    let ret = if r.ret == none { ty_void } else { c.typ(r.ret) }
+    let ret = ty_void
+    r.events = sends(c, r)
+    if r.events {
+        if r.status != 0 { c.err(r.pos, "leave out the status", "a route that sends events always answers with 200") }
+    } elif r.ret != none {
+        ret = c.typ(r.ret)
+    }
     let k = prune(ret)
     if k.k != KVoid and k.k != KHtml and not (k.k == KStruct and k.sdecl!.name == "Response") {
         let m = jsonable(ret, false, [])
@@ -917,28 +923,48 @@ fn is_upload(x: Type) -> bool {
 # service_builtin checks the built-in functions behind outgoing requests, their fakes and browser state; none for other names.
 fn service_builtin(c: Checker, e: CallX, name: str) -> Type? {
     let a = e.args
-    if name == "__f\x65tch" {
+    if name == "send" {
+        c.call_flags[e.key] = "IC"  # it may give up the lock, as fetch does
+        if not count(c, e, name, 1, 1, ["event"]) { return ty_void }
+        if not any([sends(c, r) for r in c.prog.routes]) {
+            c.err(e.pos, "declare one: `route GET \"/live\" () -> Events { ... }`", "`send` works only in a route with the result `Events`, and the program has none")
+        }
+        let t = prune(c.check(a[0], none))
+        let bad = jsonable(t, false, [])
+        if t.k == KVoid or bad != "" { c.err(a[0].pos(), "", if bad != "" { bad } else { "this expression has no value" }) }
+        let n = named_arg(e, "event")
+        if n != none { c.check_to(n.x, ty_str, "`event`") }
+        return ty_void
+    }
+    if name == "sleep" {
+        if count(c, e, name, 1, 1, []) {
+            c.check_to(a[0], ty_float, "the seconds")
+            c.call_flags[e.key] = "IC"
+        }
+        return ty_void
+    }
+    if name == "__fetch" {
         let resp = c.types.get("Response")
         if not count(c, e, name, 5, 5, []) or resp == none { return ty_err }
         for i, at in enumerate([ty_str, ty_str, ty_str, map_of(ty_str, ty_str), ty_float]) {
-            c.check_to(a[i], at, "an argument of `f\x65tch`")
+            c.check_to(a[i], at, "an argument of `fetch`")
         }
         return resp
     }
-    if name == "__c\x6fokie" or name == "__set_c\x6fokie" {
+    if name == "__cookie" or name == "__set_cookie" {
         let ts = [map_of(ty_str, ty_str), ty_str, ty_str, opt_of(ty_int)]
-        if name == "__c\x6fokie" { ts = ts[:2] }
+        if name == "__cookie" { ts = ts[:2] }
         if count(c, e, name, len(ts), len(ts), []) {
             for i, at in enumerate(ts) {
                 c.check_to(a[i], at, f"an argument of `{name[2:]}`")
             }
         }
-        return if name == "__c\x6fokie" { opt_of(ty_str) } else { ty_void }
+        return if name == "__cookie" { opt_of(ty_str) } else { ty_void }
     }
-    if name == "__fake_f\x65tch" {
+    if name == "__fake_fetch" {
         if count(c, e, name, 5, 5, []) {
             for i, at in enumerate([ty_str, ty_str, ty_int, ty_str, map_of(ty_str, ty_str)]) {
-                c.check_to(a[i], at, "an argument of `fake_f\x65tch`")
+                c.check_to(a[i], at, "an argument of `fake_fetch`")
             }
         }
         return ty_void
@@ -949,6 +975,11 @@ fn service_builtin(c: Checker, e: CallX, name: str) -> Type? {
 # uniques checks unique(a, b) in the tables.
 fn uniques(c: Checker) {
     for s in c.prog.structs {
+        for f in s.fields {
+            if f.ref != "" and not any([o.table and o.name == f.ref for o in c.prog.structs]) {
+                c.err(f.ref_pos, "the tables are: " + ", ".join([o.name for o in c.prog.structs if o.table]), f"there is no table `{f.ref}`")
+            }
+        }
         for u in s.uniques {
             if not s.table {
                 c.err(u.pos, "only the rows of a `table` are compared with each other", "`unique(...)` in a struct has no effect")
@@ -1095,4 +1126,15 @@ fn unfilled(r: RouteDecl, i: int, p: Param, in_path: {str: bool}) -> str {
     let help = f"it is filled by its name: add `{p.name}: {how}` to the route, to the left of `{name}`"
     if len(same) > 1 { help += ", or use a name that is there: " + ", ".join(same) }
     return help
+}
+
+# sends tells a route with the result Events, which sends its answer with `send`. A program may have a type of its
+# own with that name.
+fn sends(c: Checker, r: RouteDecl) -> bool {
+    let te = r.ret
+    if te == none { return false }
+    return match te {
+        NameT(_, name) => name == "Events" and "Events" not in c.types and "Events" not in c.aliases
+        _ => false
+    }
 }

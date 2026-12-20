@@ -241,7 +241,7 @@ func (d *dumper) fn(f *FnDecl, depth int) {
 }
 
 func (d *dumper) param(q *Param, depth int) {
-	d.line(depth, "param %s %s unique=%d was=%s %s", ps(q.Pos), quote(q.Name), b2i(q.Unique), quote(q.Was), ps(q.WasPos))
+	d.line(depth, "param %s %s unique=%d was=%s %s ref=%s %s cascade=%d", ps(q.Pos), quote(q.Name), b2i(q.Unique), quote(q.Was), ps(q.WasPos), quote(q.Ref), ps(q.RefPos), b2i(q.Cascade))
 	d.typ(q.TE, depth+1)
 	d.expr(q.Def, depth+1)
 }
@@ -526,12 +526,10 @@ func typed(b *strings.Builder, path string) {
 	for absent := map[string]bool{}; ; { // as compile does: again while more globals turn out to be none later
 		n := len(absent)
 		prog, d = &Program{Files: files, Dir: dir}, &Diags{}
-		src := ""
 		for i, f := range files {
 			one, errs := parseFile(f.Text, i)
 			d.list = append(d.list, errs...)
 			prog.add(one)
-			src += f.Text + "\n"
 		}
 		if len(d.list) > 0 {
 			b.WriteString("errors\n")
@@ -541,12 +539,12 @@ func typed(b *strings.Builder, path string) {
 			b.WriteString("not compared: import go\n")
 			return
 		}
-		prelude(prog, src)
-		if len(prog.Routes) > 0 || strings.Contains(src, "Response") || strings.Contains(src, "Request") {
+		prelude(prog)
+		if len(prog.Routes) > 0 || prog.uses("Response", "Request") {
 			addPrelude(prog, webPrelude)
 		}
-		servicePrelude(prog, src)
-		if strings.Contains(src, "parse_date") || strings.Contains(src, "Date") {
+		servicePrelude(prog)
+		if prog.uses("parse_date", "Date") {
 			addPrelude(prog, datePrelude)
 		}
 		check(prog, d, absent)
@@ -730,7 +728,11 @@ func (t *typer) program() {
 		}
 	}
 	for _, r := range p.Routes {
-		t.add(r.Pos, "route binds=%s", strings.Join(r.binds, ","))
+		events := ""
+		if r.events {
+			events = " events" // the answer is sent bit by bit
+		}
+		t.add(r.Pos, "route binds=%s%s", strings.Join(r.binds, ","), events)
 		for _, q := range r.Params {
 			t.param(q)
 			if q.callFn != nil { // what fills the parameters of the function that computes it
@@ -890,6 +892,9 @@ func (t *typer) pattern(q *Pattern) {
 		t.syms[q.sym] = "local"
 	}
 	extra := ""
+	if q.sym != nil {
+		extra += " d=" + t.where(q.sym.pos) // the declaration: the first alternative's, for the others
+	}
 	if q.variant != nil {
 		extra += " v=" + q.variant.enum.Name + "." + q.variant.Name
 	}

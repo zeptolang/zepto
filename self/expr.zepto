@@ -720,13 +720,10 @@ fn match_expr(c: Checker, p: Pos, x: Expr, arms: [Arm], want: Type?, val: bool) 
         c.non_none = saved
         if covered { c.err(a.pos, "", "this arm can never be reached") }
         let none_pat = false
-        for q in a.pats {
+        alternatives(c, a.pats, (q: Pattern) => {
             pattern(c, q, t, none_seen)
-            if len(a.pats) > 1 and binds_names(q) {
-                c.err(q.pos, "use separate arms, or `_` for the values", "alternatives cannot bind names")
-            }
             none_pat = none_pat or q.kind == "none"
-        }
+        })
         if t.k == KOpt and not none_pat and path != "" {
             let strict = none_seen or any([q.kind != "bind" and q.kind != "wild" for q in a.pats])
             if strict { c.know([path]) }
@@ -864,17 +861,62 @@ fn uncovered(rows: [[Pattern]], ts: [Type]) -> [str]? {
     return none
 }
 
+# AltNames are the names that the alternatives of a pattern bind: `Circle(r) | Ball(r)`. The first one declares
+# them, and each of the others binds the same names with the same types.
+struct AltNames { names: {str: Sym} = {}, first: bool = false, bound: {str} = set(), outer: AltNames? = none }
+
+let alt_help = "every alternative must bind the same names: use separate arms, or `_` for values you don't need"
+
+fn alternatives(c: Checker, qs: [Pattern], check: fn(Pattern)) {
+    if len(qs) == 1 {
+        check(qs[0])
+        return
+    }
+    let a = AltNames(outer=c.alts)
+    c.alts = a
+    for i, q in enumerate(qs) {
+        a.first = i == 0
+        a.bound = set()
+        check(q)
+        for n in sorted(a.names.keys()) {
+            if n not in a.bound and prune(a.names[n].t).k != KErr {
+                c.err(q.pos, alt_help, f"this alternative does not bind `{n}`")
+            }
+        }
+    }
+    c.alts = a.outer
+}
+
+# bind_name declares a name of a pattern, or finds it if an alternative before this one has declared it.
+fn bind_name(c: Checker, name: str, p: Pos, t: Type) -> Sym {
+    let a = c.alts
+    if a == none { return c.define(name, p, t) }
+    if not a.first {
+        let s = a.names.get(name)
+        if s == none {
+            c.err(p, alt_help, f"the first alternative does not bind `{name}`")
+            return c.define(name, p, ty_err)
+        }
+        if not unify(s.t, t) {
+            c.err(p, "use separate arms", f"`{name}` is {t.str()} here, but {s.t.str()} in the first alternative")
+        }
+        a.bound.add(name)
+        return s
+    }
+    c.alts = a.outer
+    let s = bind_name(c, name, p, t)
+    c.alts = a
+    a.names[name] = s
+    a.bound.add(name)
+    return s
+}
+
 # pattern checks one pattern against a value of type t.
 fn pattern(c: Checker, q: Pattern, x: Type, none_seen: bool) {
     let t = prune(x)
     if q.kind == "or" {
         q.t = t
-        for s in q.subs {
-            pattern(c, s, t, false)
-            if binds_names(s) {
-                c.err(s.pos, "use separate arms, or `_` for the values", "alternatives cannot bind names")
-            }
-        }
+        alternatives(c, q.subs, (s: Pattern) => pattern(c, s, t, false))
         return
     }
     if t.k == KOpt and q.kind != "none" and q.kind != "wild" {
@@ -882,7 +924,7 @@ fn pattern(c: Checker, q: Pattern, x: Type, none_seen: bool) {
             q.some = none_seen
             if q.some { t = t.elem() }
             q.t = t
-            q.sym = c.define(q.name, q.pos, t)
+            q.sym = bind_name(c, q.name, q.pos, t)
             return
         }
         q.opt = true
@@ -890,7 +932,7 @@ fn pattern(c: Checker, q: Pattern, x: Type, none_seen: bool) {
     }
     q.t = t
     if t.k == KErr {
-        if q.kind == "bind" { q.sym = c.define(q.name, q.pos, ty_err) }
+        if q.kind == "bind" { q.sym = bind_name(c, q.name, q.pos, ty_err) }
         for s in q.subs {
             pattern(c, s, ty_err, false)
         }
@@ -912,7 +954,7 @@ fn pattern(c: Checker, q: Pattern, x: Type, none_seen: bool) {
         if "A" <= q.name[0] <= "Z" and t.k == KEnum {
             c.err(q.pos, "", f"enum `{t.str()}` has no variant `{q.name}`")
         }
-        q.sym = c.define(q.name, q.pos, t)
+        q.sym = bind_name(c, q.name, q.pos, t)
     } elif q.kind == "tuple" {
         if t.k == KVar {
             unify(t, tuple_of([new_var() for _ in q.subs]))

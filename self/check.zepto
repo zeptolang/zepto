@@ -21,7 +21,7 @@ parse_int parse_float sqrt floor ceil sin cos tan asin acos atan atan2 exp log l
 heappush heappop heapify trunc_div trunc_mod wrap64
 args env read_file write_file append_file file_exists is_dir list_dir make_dir remove_file make_executable parse_json to_json
 serve call hash_password check_password random_token now now_ms iso_time csv_rows csv_text quote_url today add_days days_between weekday unix_time sha256
-__f\x65tch __fake_f\x65tch __c\x6fokie __set_c\x6fokie""".split()
+send sleep __fetch __fake_fetch __cookie __set_cookie""".split()
 
 let builtin_set = set(builtin_names)
 
@@ -198,6 +198,7 @@ struct Checker {
     early_globals: {str} = set()  # globals that may be used before they have their first value, by the id of their Sym
     value_calls: {str} = set()  # calls of a function value, by expr_key
     route_fns: [FnDecl] = []  # the functions of the routes
+    alts: AltNames? = none  # the alternatives of a pattern that are being checked
     fn_values: {str} = set()  # a variant or a built-in used as a function value, by expr_key
     try_syms: {str: Sym} = {}  # the variable of a `catch`, by the place of the try
     uses_tables: bool = false
@@ -303,6 +304,7 @@ struct Checker {
                 let a = if before(p, q) { q } else { p }
                 let b = if before(p, q) { p } else { q }
                 self.d.add2(a, "also declared at", b, "", f"`{n}` is declared twice")
+                self.d.cause(a)
                 p = b
             }
             dup[n] = p
@@ -477,6 +479,9 @@ struct Checker {
 
     fn name_type(self, p: Pos, name: str) -> Type {
         if name == "void" or name == "None" { return ty_void }
+        if name.endswith(".id") {
+            return self.err(p, "write `int` here", f"`{name}` is a type only for a column of a table, which then refers to a row of `{name.removesuffix(".id")}`")
+        }
         if "." in name {  # a type of a Go package; the program has no `import go` (or it would not be checked here)
             return self.err(p, "import it first: `import go \"...\"`", f"there is no package `{name.partition(".")[0]}`")
         }
@@ -492,7 +497,9 @@ struct Checker {
         let b = type_names.get(name)
         if b != none { return b }
         let help = self.hint(name)
-        if help != "" {} elif name in type_hints {
+        if help != "" {} elif name == "Events" {
+            help = "it is only the result of a route that sends events: `route GET \"/live\" () -> Events { ... }`"
+        } elif name in type_hints {
             help = f"the Zepto type is `{type_hints[name]}`"
         } elif name in self.variants {
             help = f"`{name}` is a variant; the type is `{self.variants[name][0].edecl!.name}`"

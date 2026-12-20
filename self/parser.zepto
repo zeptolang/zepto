@@ -526,6 +526,7 @@ struct Parser {
                 self.next()
                 q.unique = true
             }
+            if col { self.ref(q) }
             self.was(q, col, false)
         } elif typed {
             fail(syntax(t.pos, f"write `{t.text}: type`", f"`{t.text}` needs a type"))
@@ -667,6 +668,44 @@ struct Parser {
     }
 
     # was reads `was old` after the type of a column; late says that the default was already read.
+    # ref reads what a column says about the table it refers to: `poll_id: Poll.id`, and `cascade` after it. The
+    # column is an int, so stored data does not change when a program starts to say this.
+    fn ref(self, q: Param) {
+        let te = q.te!
+        let inner = match te {
+            GenT(_, kind, args) => if kind == "opt" { args[0] } else { te }
+            _ => te
+        }
+        match inner {
+            NameT(np, name) => {
+                if name.endswith(".id") {
+                    q.ref = name.removesuffix(".id")
+                    q.ref_pos = np
+                    let int_t = NameT(np, "int")
+                    match te {
+                        GenT(_, kind, args) => {
+                            if kind == "opt" { args[0] = int_t } else { q.te = int_t }
+                        }
+                        _ => { q.te = int_t }
+                    }
+                }
+            }
+            _ => {}
+        }
+        let w = self.peek()
+        if w.kind == TIdent and w.text == "cascade" {
+            self.next()
+            if q.ref == "" {
+                fail(syntax(w.pos, f"write `{q.name}: Poll.id cascade`: the row is then deleted together with its Poll", "`cascade` needs a column that refers to a table"))
+            }
+            q.cascade = true
+            let u = self.peek()
+            if u.kind == TIdent and u.text == "unique" {
+                fail(syntax(u.pos, f"the order is `{q.name}: {q.ref}.id unique cascade`", "`unique` goes before `cascade`"))
+            }
+        }
+    }
+
     fn was(self, q: Param, col: bool, late: bool) {
         let w = self.peek()
         let order = f"the order is `{q.name}: type unique was old = value` (each part may be left out)"
@@ -1935,7 +1974,28 @@ fn parse_file(src: str, file: int) -> (Program, [Diag]) {
     let p = parse_tokens(lex(src, Pos(1, 1, file)).toks)
     p.src = src
     let prog = p.program()
+    mention(prog.words, p.toks)
     return (prog, p.errs)
+}
+
+# mention notes the names that stand in a program, also inside f-strings, but not words in comments and texts.
+fn mention(words: {str}, toks: [Token]) {
+    for t in toks {
+        if t.kind == TIdent { words.add(t.text) }
+        mention_parts(words, t.parts)
+    }
+}
+
+fn mention_parts(words: {str}, parts: [FPart]) {
+    for q in parts {
+        mention(words, q.toks)
+        mention_parts(words, q.spec)
+    }
+}
+
+# uses reports whether one of the names stands in the program.
+fn uses(p: Program, names: [str]) -> bool {
+    return any([n in p.words for n in names])
 }
 
 fn parse_tokens(toks: [Token]) -> Parser {

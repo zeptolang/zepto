@@ -110,7 +110,7 @@ struct Typer {
             }
         }
         for r in p.routes {
-            self.add(r.pos, "route binds=" + ",".join(self.c.route_binds.get(pos_key(r.pos), [])))
+            self.add(r.pos, "route binds=" + ",".join(self.c.route_binds.get(pos_key(r.pos), [])) + if r.events { " events" } else { "" })
             for q in r.params {
                 self.param(q)
                 if q.call_fn != none {  # what fills the parameters of the function that computes it
@@ -222,7 +222,7 @@ struct Typer {
 
     fn pattern(self, q: Pattern) {
         if q.sym != none { self.syms[q.sym.id] = "local" }
-        let extra = ""
+        let extra = if q.sym != none { " d=" + self.where(q.sym.pos) } else { "" }
         if q.variant != none { extra += f" v={q.variant.edecl!.name}.{q.variant.name}" }
         if q.opt { extra += " opt" }
         if q.some { extra += " some" }
@@ -412,6 +412,9 @@ struct Typer {
                 if form == "value" { return [at(callee)] + a }
                 if form == "copy" or form == "row delete" { return recv }
                 if form.startswith("partial ") { return recv + a }
+                if form.startswith("builtin str.split(") and len(args) == 1 and len(named) == 1 and named[0].name == "maxsplit" {
+                    return recv + a + [at(named[0].x)]
+                }
                 if form.startswith("builtin str.") or form.startswith("builtin map.") or form.startswith("builtin set.") { return recv + a }
                 if form.startswith("builtin list.") {
                     if form.startswith("builtin list.sort(") {
@@ -442,6 +445,7 @@ struct Typer {
                     }
                     return a[:2] + opt
                 }
+                if name == "send" { return [a[0], given(n("event"), quote(""))] }
                 if name == "random_token" { return [if len(a) > 0 { a[0] } else { given(n("length"), "32") }] }
                 if name == "len" { return a[:1] }
                 if name == "enumerate" { return [a[0], if len(a) > 1 { a[1] } else { given(n("start"), "0") }] }
@@ -462,6 +466,11 @@ struct Typer {
             }
             _ => return []
         }
+    }
+
+    fn is_str(self, x: Expr) -> bool {
+        let t = self.value_type(x)
+        return t != none and prune(t).k == KStr
     }
 
     # plain_args are the plain arguments of a call as the checker of Go keeps them: m.get(k, none) is m.get(k).
@@ -595,6 +604,7 @@ struct Typer {
                     for n in named {
                         let plain = match callee {  # the checker reads random_token(length=n) as random_token(n)
                             Ident(_, cn) => cn == "random_token" and n.name == "length"
+                            Field(_, sx, cn, _) => cn == "split" and n.name == "maxsplit" and len(args) == 1 and len(named) == 1 and self.is_str(sx)
                             _ => false
                         }
                         ts.append(if plain { "" } else { n.name + "=" } + tstr(self.value_type(n.x)))

@@ -167,7 +167,7 @@ fn dump_fn(out: [str], f: FnDecl, depth: int) {
 }
 
 fn dump_param(out: [str], q: Param, depth: int) {
-    line(out, depth, f"param {ps(q.pos)} {quote(q.name)} unique={int(q.unique)} was={quote(q.was)} {ps(q.was_pos)}")
+    line(out, depth, f"param {ps(q.pos)} {quote(q.name)} unique={int(q.unique)} was={quote(q.was)} {ps(q.was_pos)} ref={quote(q.ref)} {ps(q.ref_pos)} cascade={int(q.cascade)}")
     dump_type(out, q.te, depth + 1)
     dump_expr(out, q.def, depth + 1)
 }

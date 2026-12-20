@@ -846,6 +846,15 @@ fn str_method(c: Checker, e: CallX, name: str) -> Type? {
     if m == none { return none }
     let need, opt = m.0 .partition("?")[0], m.0 .partition("?")[2]
     let res = {"s": ty_str, "i": ty_int, "b": ty_bool, "l": list_of(ty_str), "n": list_of(ty_int), "t": tuple_of([ty_str, ty_str, ty_str])}[m.1]
+    let ms = named_arg(e, "maxsplit")
+    if ms != none and name == "split" and len(e.args) == 1 and len(e.named) == 1 {  # s.split(",", maxsplit=1)
+        e.args = e.args + [ms.x]
+        e.named = []
+    } elif ms != none and name == "split" and len(e.args) == 0 {
+        check_args(c, e)
+        c.err(ms.pos, "give the separator too: `s.split(\" \", maxsplit=1)`", "`split` at any whitespace has no `maxsplit`")
+        return res
+    }
     if not count(c, e, name, len(need), len(need) + len(opt), []) { return res }
     let kinds = need + opt
     for i, a in enumerate(e.args) {

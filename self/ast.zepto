@@ -105,6 +105,9 @@ struct Param {
     sym: Sym? = none
     call_fn: FnDecl? = none  # route parameters: the function that computes the value
     fills: [RouteArg] = []  # and what fills its parameters
+    ref: str = ""  # table columns only: the table whose rows the column names, in `poll_id: Poll.id`
+    cascade: bool = false  # and the row goes when that one is deleted
+    ref_pos: Pos = Pos(0, 0)
 }
 
 # A name or a tuple of patterns on the left of let and for.
@@ -218,6 +221,7 @@ struct RouteDecl {
     status: int  # 0: 200, or 204 without a result
     ret: TypeExpr?
     body: Block
+    events: bool = false  # the result is Events: the answer is sent bit by bit (set by the checker)
 }
 
 struct DropDecl {
@@ -242,6 +246,7 @@ struct MigrateDecl {
 struct EveryDecl { pos: Pos, x: Expr, body: Block }
 
 struct Program {
+    words: {str} = set()  # the names that stand in it: they decide which built-in text it gets
     imports: [ImportDecl] = []
     fns: [FnDecl] = []
     structs: [StructDecl] = []

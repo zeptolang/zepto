@@ -442,6 +442,8 @@ func (f *formatter) space(p, i int) bool {
 		return false
 	case b.is("(") || b.is("["):
 		return !f.operand(p) && !a.is("fn")
+	case (a.is("-") || a.is("+")) && b.Kind == tOp && b.Text == a.Text: // - -x must not become --x
+		return true
 	case a.is("-") || a.is("+"): // a sign is written without a space
 		q := p - 1
 		for q >= 0 && f.toks[q].Kind == tNL {

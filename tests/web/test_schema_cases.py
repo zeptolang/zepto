@@ -502,7 +502,7 @@ blob = 'table Blob {\n    data: str\n}\nroute POST "/blob" (req: Request) -> int
 s = Server([build(blob)]).start()
 bad, good = s.post("/blob", data=b"\xff\xfe\x00binary" * 100), s.post("/blob", data="text \u00e9")
 said = s.output()
-if bad.status != 500 or good.status != 200 or s.get("/tasks").json() != [7] or "a table keeps only text, and this str is not UTF-8: save bytes with `write_file`" not in said:
+if bad.status != 400 or good.status != 200 or s.get("/tasks").json() != [7] or "a table keeps only text, and this str is not UTF-8: save bytes with `write_file`" not in bad.text:
     stop("bytes in a table:", bad.status, good.status, s.get("/tasks").text, said)
 s.restart()
 if s.get("/tasks").json() != [7]: stop("bytes in a table, after a restart:", s.get("/tasks").text)

@@ -916,6 +916,7 @@ i64 dns_lookup(Str *name, i64 until, NetAddr *out, Str **why) {
         if (!is_onion(s) && is_domain(s)) names[nn++] = s;
     }
     if (!first && asis) names[nn++] = full;
+    if (nn == 0) *why = rt_sprintf("address %s: no suitable address found", name); // x.onion
     Str *err = 0;
     for (i64 i = 0; i < nn && l->n == 0; i++) {
         i64 r = ask(l, names[i], 0, c->single ? 0 : 1);

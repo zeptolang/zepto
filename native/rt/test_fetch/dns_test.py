@@ -180,8 +180,9 @@ def main():
     check("over TCP", (0, str(("big.test", A, True) in z.asked)), "True")
     # wrong names are not asked for
     before = len(z.asked)
-    for k in ["a..b", ".", "-a.test", "a-.test", "a b.test", "1.2.3", "a" * 64 + ".test", "a." * 127 + "bb", "x.onion", "x.onion.", "\xe9.test"]:
+    for k in ["a..b", ".", "-a.test", "a-.test", "a b.test", "1.2.3", "a" * 64 + ".test", "a." * 127 + "bb", "\xe9.test"]:
         check("not asked: " + k[:20], ask(fast, [k]).get(k, (0, "ERR lookup %s: no such host" % k)), "ERR lookup %s: no such host" % k) if " " not in k and k != "." else None
+    check("not asked: x.onion", ask(fast, ["x.onion"])["x.onion"], "ERR address x.onion: no suitable address found")
     check("no question went out", (0, str(len(z.asked) - before)), "0")
     # time
     check("late", ask(fast, ["late.test"])["late.test"], both, 0.45, 0.8)

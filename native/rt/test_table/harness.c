@@ -55,15 +55,18 @@ static void table(TableDecl *t, const char *name, Col *cs, i64 n) {
 }
 
 static TableDecl *A, *B, *C;
+static Desc *P;
 static Desc *Int, *Text, *Float, *Ints, *OptInt, *ByText;
 
 static void declare(void) {
     Int = scalar(K_INT), Text = scalar(K_STR), Float = scalar(K_FLOAT), Ints = of(K_LIST, Int, 0), OptInt = of(K_OPT, Int, 0), ByText = of(K_MAP, Text, Ints);
+    P = rt_alloc(16 + 8 * (1 + 4 * 2), SCAN);
+    P->kind = K_STRUCT, P->n = 2, P->args[0] = (Desc *)S("P"), P->args[1] = (Desc *)S("k"), P->args[2] = Text, P->args[3] = (Desc *)S("xs"), P->args[4] = Ints;
     A = rt_alloc(sizeof *A, SCAN), B = rt_alloc(sizeof *B, SCAN), C = rt_alloc(sizeof *C, SCAN);
     Col a[] = {{"id", Int, 0, 0, 0}, {"name", Text, COL_UNIQUE, 0, 0}, {"n", Int, 0, 0, check_n}, {"tags", Ints, 0, 0, 0}, {"opt", OptInt, 0, 0, 0}};
     Col b[] = {{"id", Int, 0, 0, 0}, {"a", Int, COL_CASCADE, A, 0}, {"b", OptInt, COL_CASCADE, B, 0}, {"k", Text, 0, 0, check_k}, {"f", Float, 0, 0, 0}};
-    Col c[] = {{"id", Int, 0, 0, 0}, {"b", Int, 0, B, 0}, {"s", ByText, 0, 0, 0}};
-    table(A, "A", a, 5), table(B, "B", b, 5), table(C, "C", c, 3);
+    Col c[] = {{"id", Int, 0, 0, 0}, {"b", Int, 0, B, 0}, {"s", ByText, 0, 0, 0}, {"p", P, 0, 0, 0}};
+    table(A, "A", a, 5), table(B, "B", b, 5), table(C, "C", c, 4);
     static i64 sets[] = {2, 1, 3};
     B->nsets = 1, B->sets = sets;
     ProgramDecl *p = rt_alloc(sizeof *p, SCAN);
@@ -95,7 +98,8 @@ static void show_rows(Buf *b, TableDecl *t) {
         buf_c(b, pos > 1 ? ", (" : "(");
         for (i64 c = 0; c < t->ncols; c++) {
             if (c) buf_c(b, ", ");
-            buf_str(b, rt_show(t->row->args[2 + 2 * c], r[c]));
+            if (t->row->args[2 + 2 * c] == P) buf_str(b, rt_show(Text, *(u64 *)r[c]));
+            else buf_str(b, rt_show(t->row->args[2 + 2 * c], r[c]));
         }
         buf_c(b, ")");
     }
@@ -106,7 +110,7 @@ static Str *op(Words *w) {
     Str *k = w->w[0], **a = w->w;
     if (is(k, "a")) { u64 r[5] = {0, (u64)a[1], (u64)num(a[2]), (u64)list_new(0, 8, ATOMIC), 0}; return showInt((i64)table_add(A, r)[0]); }
     if (is(k, "b")) { u64 r[5] = {0, (u64)num(a[1]), opt(a[2]), (u64)a[3], flt(a[4])}; return showInt((i64)table_add(B, r)[0]); }
-    if (is(k, "c")) { u64 r[3] = {0, (u64)num(a[1]), (u64)map_new(Text, SCAN, SCAN)}; return showInt((i64)table_add(C, r)[0]); }
+    if (is(k, "c")) { u64 p[2] = {(u64)S(""), (u64)list_new(0, 8, ATOMIC)}, r[4] = {0, (u64)num(a[1]), (u64)map_new(Text, SCAN, SCAN), (u64)p}; return showInt((i64)table_add(C, r)[0]); }
     if (is(k, "dela")) table_delete(A, need(A, a[1]));
     else if (is(k, "delb")) table_delete(B, need(B, a[1]));
     else if (is(k, "delc")) table_delete(C, need(C, a[1]));
@@ -114,6 +118,12 @@ static Str *op(Words *w) {
     else if (is(k, "n")) set(A, a[1], 2, (u64)num(a[2]));
     else if (is(k, "tag")) { Row r = need(A, a[1]); i64 v = num(a[2]); table_before(A, r); list_push((List *)r[3], (u64)v); table_after(A, r); }
     else if (is(k, "tags")) set(A, a[1], 3, (u64)some(w, 2));
+    else if (is(k, "half")) {
+        Row r = need(C, a[1]);
+        table_before(C, r);
+        ((u64 *)r[3])[0] = (u64)rt_sprintf("%s%s", a[2], a[2]);
+        failf("index out of range [%d] with length 0", num(a[3]));
+    }
     else if (is(k, "share")) {
         List *xs = some(w, 2);
         Row r = need(A, a[1]);
@@ -178,24 +188,39 @@ static Str *route(const u8 *p, i64 n) {
     return buf_done(&out);
 }
 
+extern bool rt_arena_on;
+static bool arena_mode; // routes run in the memory of a request
+static i64 wiped;
 static void line(const u8 *p, i64 n) {
+    static u8 *from;
+    if (arena_mode) rt_arena_on = true, from = rt_alloc(8, SCAN), rt_arena_on = false;
     TryFrame f;
     Str *e = rt_try_enter(&f);
     i64 status = 200;
     if (e) {
+        rt_arena_on = false;
         status = rt_caught_has ? rt_caught_status : 500;
         if (!rt_caught_has) e = S("internal error");
         tx_undo();
     } else {
+        rt_arena_on = arena_mode;
         e = route(p, n);
+        rt_arena_on = false;
         tx_commit();
         rt_try_leave(&f);
     }
     printf("    > %ld %.*s\n", (long)status, (int)e->len, (const char *)e->p);
+    if (arena_mode) { // the memory of the request is gone after the answer
+        rt_arena_on = true;
+        u8 *to = rt_alloc(8, SCAN);
+        rt_arena_on = false;
+        // more than this may reach into another chunk, and what lies between two chunks is not ours
+        if (to > from && to - from < 1 << 15) memset(from, 0xEE, to - from), wiped++;
+    }
 }
 
 int main(int argc, char **argv) {
-    (void)argc;
+    arena_mode = argc > 2;
     rt_gc_init(0, 0, __data_start, _end, __builtin_frame_address(0));
     declare();
     Str *s = read_file(str_c(argv[1]));
@@ -204,6 +229,7 @@ int main(int argc, char **argv) {
         line(s->p + i, j - i);
         if (k % 64 == 0) rt_gc(); // often, to find what the collector cannot see
     }
+    if (arena_mode && wiped < 100) printf("the memory of only %ld requests was wiped\n", (long)wiped);
     fflush(0);
     exit(0);
 }

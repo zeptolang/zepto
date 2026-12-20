@@ -15,6 +15,8 @@ for s in $(seq "$seeds"); do
     python3 gen.py "$s" "$lines" > "$t/ref/script.txt"
     (cd "$t/ref" && "$zepto" test . 2>&1 | grep '^    > ') > "$t/want"
     "$t/harness" "$t/ref/script.txt" > "$t/got" || { echo "seed $s: the harness stopped"; bad=1; }
+    "$t/harness" "$t/ref/script.txt" arena > "$t/arena" || { echo "seed $s: the harness stopped with arenas"; bad=1; }
+    cmp -s "$t/got" "$t/arena" || { echo "seed $s DIFFERS with arenas"; diff "$t/got" "$t/arena" | head -4 | cut -c1-300; bad=1; }
     if cmp -s "$t/want" "$t/got"; then echo "seed $s: $(wc -l < "$t/got") routes agree, $(grep -c ' 409 ' "$t/got") refused"; else
         echo "seed $s DIFFERS"; diff "$t/want" "$t/got" | head -6 | cut -c1-400; bad=1; fi
 done

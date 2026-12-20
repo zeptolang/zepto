@@ -19,6 +19,15 @@ u64 rt_hash(Desc *d, u64 v);
 i64 strEq(Str *a, Str *b);
 List *list_copy(List *l);
 void *map_copy(void *m);
+typedef struct Map { // the beginning of the struct in map.c
+    i64 count, n, cap;
+    void *es;
+    i64 *idx;
+    i64 isize, used;
+    Desc *kd;
+    i64 kkind, vkind;
+} Map;
+void *map_new(Desc *kd, i64 kkind, i64 vkind);
 i64 map_next(void *m, i64 i, i64 n);
 u64 map_key(void *m, i64 i);
 u64 map_val(void *m, i64 i);
@@ -78,6 +87,58 @@ u64 value_copy(Desc *d, u64 v) {
         u64 *s = rt_alloc(8 * (d->n ? d->n : 1), SCAN);
         for (i64 i = 0; i < d->n; i++) s[i] = value_copy(field_desc(d, i), ((u64 *)v)[i]);
         return (u64)s;
+    }
+    }
+    return v;
+}
+
+// value_keep is value_copy for a value that comes from the memory of a request, which is gone after the answer: nothing of
+// the copy lies there, texts and other values that cannot change included. rt_arena_on is off while it runs.
+static u64 value_keep(Desc *d, u64 v) {
+    switch (d->kind) {
+    case K_STR: {
+        Str *s = (Str *)v;
+        return (u64)str_new(s->p, s->len);
+    }
+    case K_BIG: {
+        Big *b = (Big *)v, *c = rt_alloc(sizeof(Big) + 8 * b->n, ATOMIC);
+        memcpy(c, b, sizeof(Big) + 8 * b->n);
+        return (u64)c;
+    }
+    case K_LIST: {
+        List *l = list_copy((List *)v);
+        if (l->kind == SCAN)
+            for (i64 i = 0; i < l->len; i++) list_set(l, i, value_keep(d->args[0], list_get(l, i)));
+        return (u64)l;
+    }
+    case K_SET: case K_MAP: { // the keys too, so it is built anew, in the same order
+        void *m = (void *)v;
+        Map *from = m, *to = map_new(from->kd, from->kkind, from->vkind);
+        for (i64 i = map_next(m, 0, from->count); i >= 0; i = map_next(m, i + 1, from->count))
+            map_set(to, value_keep(d->args[0], map_key(m, i)), d->kind == K_MAP ? value_keep(d->args[1], map_val(m, i)) : 0);
+        return (u64)to;
+    }
+    case K_OPT:
+        if (v == 0) return 0;
+        return boxed(d->args[0]) ? (u64)rt_box(value_keep(d->args[0], *(u64 *)v)) : value_keep(d->args[0], v);
+    case K_TUPLE: {
+        u64 *t = rt_alloc(8 * (d->n ? d->n : 1), SCAN);
+        for (i64 i = 0; i < d->n; i++) t[i] = value_keep(d->args[i], ((u64 *)v)[i]);
+        return (u64)t;
+    }
+    case K_STRUCT: {
+        u64 *s = rt_alloc(8 * (d->n ? d->n : 1), SCAN);
+        for (i64 i = 0; i < d->n; i++) s[i] = value_keep(field_desc(d, i), ((u64 *)v)[i]);
+        return (u64)s;
+    }
+    case K_ENUM: {
+        u64 *e = (u64 *)v;
+        Variant *k = (Variant *)d->args[1 + e[0]];
+        if (k->n == 0) return v; // the one object of this variant, in the data of the program
+        u64 *c = rt_alloc(8 * (1 + k->n), SCAN);
+        c[0] = e[0];
+        for (i64 i = 0; i < k->n; i++) c[1 + i] = value_keep(k->args[i], e[1 + i]);
+        return (u64)c;
     }
     }
     return v;
@@ -270,6 +331,11 @@ typedef struct Undo {
     i64 last;
 } Undo;
 
+typedef struct Open {
+    Table *t;
+    Row r;
+} Open;
+
 typedef struct Change {
     Table *t;
     i64 id;
@@ -282,7 +348,7 @@ static struct {
     i64 nundo, capundo;
     Change *changes; // the rows to store, once each, in the order in which they were first touched
     i64 nchanges, capchanges;
-    Row *open; // rows whose change goes on
+    Open *open; // rows whose change goes on
     i64 nopen, capopen;
 } tx;
 
@@ -313,7 +379,7 @@ static void clear_tx(void) {
     else if (tx.nundo) memset(tx.undo, 0, tx.nundo * sizeof(Undo));
     if (tx.capchanges > 64) tx.changes = 0, tx.capchanges = 0;
     else if (tx.nchanges) memset(tx.changes, 0, tx.nchanges * sizeof(Change));
-    for (i64 i = 0; i < tx.nopen; i++) HEADER(tx.open[i])[H_WAS] = 0;
+    for (i64 i = 0; i < tx.nopen; i++) HEADER(tx.open[i].r)[H_WAS] = 0;
     tx.nundo = tx.nchanges = tx.nopen = 0;
     tx.no++;
 }
@@ -342,8 +408,17 @@ void tx_undo(void) {
 
 i64 tables_changing(void) { return tx.nopen; }
 
+static void own(Table *t, Row r, bool arena);
+
 void table_give_up(i64 changing) {
-    while (tx.nopen > changing) HEADER(tx.open[--tx.nopen])[H_WAS] = 0;
+    bool arena = rt_arena_on;
+    rt_arena_on = false;
+    while (tx.nopen > changing) {
+        Open o = tx.open[--tx.nopen];
+        HEADER(o.r)[H_WAS] = 0;
+        own(o.t, o.r, arena); // what the change has stored before it failed stays, as in the Go build
+    }
+    rt_arena_on = arena;
 }
 
 i64 tx_commit(void) {
@@ -477,7 +552,13 @@ static Table *alive(TableDecl *d, Row r) {
     return t;
 }
 
-static void own(Table *t, Row r) { // nothing in the row is shared with anything else
+// own makes everything in the row its own: nothing is shared with a variable, and if a request has its own memory
+// (arena), nothing lies in it.
+static void own(Table *t, Row r, bool arena) {
+    if (arena) {
+        for (i64 c = 1; c < t->d->ncols; c++) r[c] = value_keep(field_desc(t->d->row, c), r[c]);
+        return;
+    }
     if (!t->deep) return;
     for (i64 c = 0; c < t->d->ncols; c++) r[c] = value_copy(field_desc(t->d->row, c), r[c]);
 }
@@ -490,7 +571,7 @@ Row table_add(TableDecl *d, Row fresh) {
     memcpy(r, fresh, 8 * d->ncols);
     i64 last = t->last, status;
     r[0] = (u64)(last + 1);
-    own(t, r);
+    own(t, r, was);
     Str *m = tables_migrating ? 0 : wrong(t, r, &status);
     if (m) {
         rt_arena_on = was;
@@ -506,7 +587,7 @@ Row table_add(TableDecl *d, Row fresh) {
 static Row copy_of(Table *t, Row r) {
     Row c = row_new(t->d->ncols);
     memcpy(c, r, 8 * t->d->ncols);
-    own(t, c);
+    own(t, c, false); // what stands in a row is kept already
     return c;
 }
 
@@ -521,8 +602,8 @@ void table_before(TableDecl *d, Row r) {
         undo_later(U_CHANGE, t, r, was, 0); // nobody changes was: table_after gives the row copies
     }
     if (!h[H_WAS]) {
-        tx.open = grown(tx.open, tx.nopen, &tx.capopen, 8);
-        tx.open[tx.nopen++] = r;
+        tx.open = grown(tx.open, tx.nopen, &tx.capopen, sizeof(Open));
+        tx.open[tx.nopen++] = (Open){t, r};
     }
     h[H_WAS] = (u64)was;
     note(t, r); // whatever happens to it from here on is stored
@@ -532,8 +613,8 @@ void table_before(TableDecl *d, Row r) {
 static void change_over(Row r) {
     HEADER(r)[H_WAS] = 0;
     for (i64 i = tx.nopen - 1; i >= 0; i--)
-        if (tx.open[i] == r) {
-            memmove(tx.open + i, tx.open + i + 1, (tx.nopen - i - 1) * 8);
+        if (tx.open[i].r == r) {
+            memmove(tx.open + i, tx.open + i + 1, (tx.nopen - i - 1) * sizeof(Open));
             tx.nopen--;
             return;
         }
@@ -554,7 +635,7 @@ void table_after(TableDecl *d, Row r) {
     bool arena = rt_arena_on;
     rt_arena_on = false;
     change_over(r);
-    own(t, r);
+    own(t, r, arena);
     move(t, was, r, r);
     i64 status;
     Str *m = tables_migrating ? 0 : wrong(t, r, &status);

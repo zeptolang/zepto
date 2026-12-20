@@ -95,6 +95,9 @@ func (f *formatter) body(lo, hi, ind int, kind string) string {
 		end, text, big := hi, "", false
 		if !last {
 			end = i + 1
+			if c, ok := f.lay.blocks[i]; ok { // a block that is a statement by itself: { ... }
+				end = c + 1
+			}
 			for end < hi && !f.lay.starts[end] {
 				if c, ok := f.lay.blocks[end]; ok {
 					end = c

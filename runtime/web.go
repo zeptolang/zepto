@@ -186,6 +186,7 @@ type route struct {
 	run    func(*webRequest) *webAnswer
 	reads  bool // it changes nothing, so it may run together with others that only read
 	repeat bool // it touches nothing but tables, so it may run twice (see routeRun)
+	pace   pace // of a route that only reads
 }
 
 var (
@@ -557,8 +558,11 @@ func answer(r *http.Request, maxBody int) (a *webAnswer) {
 		}
 	}()
 	if found.reads {
-		lock.RLock()
-		defer lock.RUnlock()
+		long := found.pace.long()
+		lock.startReading(long)
+		defer lock.stopReading(long)
+		start := time.Now()
+		defer func() { found.pace.took(time.Since(start)) }()
 		return attempt(found, q, nil)
 	}
 	lock.Lock()

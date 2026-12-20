@@ -71,7 +71,8 @@ if [ "$part" != language ]; then
 
 ZEPTO_RUNTIME_TESTS=1 "$zepto" build web/store.zepto -o "$tmp/store" && python3 web/test_compact.py "$tmp/store" > "$tmp/web" && python3 web/test_store.py "$tmp/store" 7 400 >> "$tmp/web" &&
     python3 web/test_crash.py "$tmp/store" >> "$tmp/web" && python3 web/test_backup.py "$zepto" >> "$tmp/web" || { echo "FAIL web"; cat "$tmp/web"; bad=1; }
-mark "storage, crashes, backup"
+sh lock/run.sh > "$tmp/lock" 2>&1 || { echo "FAIL lock/run.sh"; tail -20 "$tmp/lock"; bad=1; }
+mark "storage, crashes, backup, lock"
 python3 web/test_schema_syntax.py "$zepto" > "$tmp/schema" || { echo "FAIL schema syntax"; cat "$tmp/schema"; bad=1; }
 "$zepto" build web/rows.zepto -o "$tmp/rows" && python3 web/test_rows.py "$tmp/rows" > "$tmp/web" || { echo "FAIL web/test_rows.py"; cat "$tmp/web"; bad=1; }
 mark "rows"

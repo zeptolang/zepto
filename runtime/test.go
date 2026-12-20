@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"fmt"
 	"io"
@@ -47,6 +48,8 @@ const defaultMaxBody = 1000000
 
 var lastCall string // for the report of a failed test
 
+const noAnswer = " (no answer yet)"
+
 // inRoute reports whether the code that asks is running inside a route.
 func inRoute() bool {
 	pcs := make([]uintptr, 256)
@@ -87,6 +90,7 @@ func callRoute(method, path, body string, hasBody bool, token string, headers *M
 		r.Header.Set(it.k, it.v)
 	}
 	commit() // what the caller has changed stays, whatever the route does
+	lastCall = method + " " + path + noAnswer
 	if goCallsBack {
 		lock.Unlock()
 	}
@@ -147,6 +151,10 @@ func runTests() {
 	}
 	from, failed := 0, 0
 	fmt.Sscan(os.Getenv("ZEPTO_TEST_RESUME"), &from, &failed) // after a test that did not end
+	say := func(format string, a ...any) {                    // after what the test has printed
+		out.Flush()
+		fmt.Fprintf(os.Stdout, format, a...)
+	}
 	for i := from; i < len(tests); i++ {
 		t := tests[i]
 		done := make(chan string, 1)
@@ -156,15 +164,22 @@ func runTests() {
 		case why = <-done:
 		case <-time.After(time.Duration(limit) * time.Second):
 			why, stuck = "    still running after "+plural(limit, "second")+"\n", true
+			if strings.HasSuffix(lastCall, noAnswer) {
+				why += "    waiting for: " + lastCall + "\n"
+			} else if lastCall != "" {
+				why += "    last call: " + lastCall + "\n"
+			}
 		}
 		word := "ok  "
 		if why != "" {
 			word = "FAIL"
 			failed++
 		}
-		fmt.Fprintf(out, "%s  %-*s  %s\n%s", word, width, t.at, t.name, why)
-		out.Flush()
-		if stuck && i+1 < len(tests) { // its code cannot be stopped: another process runs the rest
+		say("%s  %-*s  %s\n%s", word, width, t.at, t.name, why)
+		if stuck { // its code cannot be stopped, but what it still prints goes nowhere
+			out = bufio.NewWriter(io.Discard)
+		}
+		if stuck && i+1 < len(tests) { // another process runs the rest
 			c := exec.Command(os.Args[0], os.Args[1:]...)
 			c.Env = append(os.Environ(), fmt.Sprintf("ZEPTO_TEST_RESUME=%d %d", i+1, failed))
 			c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
@@ -176,14 +191,13 @@ func runTests() {
 	}
 	switch {
 	case len(zeptoTests) == 0:
-		fmt.Fprintln(out, "0 tests: the program has no `test \"name\" { ... }`")
+		say("0 tests: the program has no `test \"name\" { ... }`\n")
 	case len(tests) == 0:
-		fmt.Fprintf(out, "0 tests: no test has %q in its name\n", filter)
+		say("0 tests: no test has %q in its name%s\n", filter, os.Getenv("ZEPTO_TEST_NOTE"))
 		failed++
 	default:
-		fmt.Fprintf(out, "%s, %d failed\n", plural(len(tests), "test"), failed)
+		say("%s, %d failed\n", plural(len(tests), "test"), failed)
 	}
-	out.Flush()
 	if failed > 0 {
 		os.Exit(1)
 	}

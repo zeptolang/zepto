@@ -2,10 +2,13 @@ ok    main.zepto:4   before
 started
 FAIL  main.zepto:8   this one never ends
     still running after 1 second
-ok    main.zepto:15  after
-FAIL  main.zepto:19  the last one fails
-    main.zepto:20: assert rounds == 1
+FAIL  main.zepto:15  nor does this one, inside a route
+    still running after 1 second
+    waiting for: POST /spin (no answer yet)
+ok    main.zepto:20  after
+FAIL  main.zepto:24  the last one fails
+    main.zepto:25: assert rounds == 1
         left:  0
         right: 1
-4 tests, 2 failed
+5 tests, 3 failed
 exit 1

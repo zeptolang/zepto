@@ -88,9 +88,11 @@ KNOWN = {
     "out of memory": (
         "a list that doubles in a loop until the memory is gone",
         "Programs run with RLIMIT_AS of 3 GB (MEM_LIMIT; 8 GB are shared by every agent in the container). "
-        "Go ends with `fatal error: runtime: out of memory`, a dump and status 2; the native runtime says "
-        "`runtime error: out of memory` with status 1, or is killed (-9) when the system runs out first. "
-        "Recognized: so, and the native stdout begins with the Go one (rand.py seed 1019, program 2539)."),
+        "Go ends with `fatal error: (runtime: )out of memory`, a dump and status 2; the native runtime says "
+        "`runtime error: out of memory` with status 1, or is killed (-9) when the system runs out first, or "
+        "runs out of time: near the limit its collector runs again and again (9 s for rand.py seed 1021, "
+        "program 3188, where Go stops after 2 s). Recognized: so, and the native stdout begins with the Go "
+        "one (rand.py seed 1019, program 2539)."),
     "fused multiply-add in the reference": (
         "x * y + z with floats",
         "Only with --ref: the native program differs from the reference but agrees with the Go build of ZEPTO "
@@ -256,10 +258,11 @@ def error_of(err):
 
 def known(src, w, g):
     """The name of the difference of KNOWN that explains reference answer w and native answer g, or None."""
-    if go_index(w, g): return "constant index, Go's wrong index"
-    if w[1] == 2 and "fatal error: runtime: out of memory" in w[2] and g[0].startswith(w[0]) and (
-            g[1] == -9 or (g[1] == 1 and "runtime error: out of memory" in g[2])):
+    if w[1] == 2 and re.search(r"^fatal error: .*out of memory", w[2], re.M) and (g is None or g[0].startswith(w[0]) and (
+            g[1] == -9 or (g[1] == 1 and "runtime error: out of memory" in g[2]))):
         return "out of memory"
+    if g is None: return None
+    if go_index(w, g): return "constant index, Go's wrong index"
     if g[1] == 2 and w[1] == 2 and "\nfatal error: stack overflow\n" in "\n" + w[2] and g[0].startswith(w[0]):
         before = g[2].split(OVERFLOW)[0]
         if OVERFLOW in g[2] and w[2].startswith(before): return "stack overflow"
@@ -358,8 +361,8 @@ def one_(prog, ctx):
         detail = ""
         for f, w, g in zip(ins, want, got):
             if g != w: detail = "  input %s\n%s" % (f, explain(w, g)); break
-        kinds = {known(src, w, g) for w, g in zip(want, got) if w != g and g is not None}
-        if len(kinds) == 1 and None not in kinds and None not in got: return prog, "known", kinds.pop(), (want, got)
+        kinds = {known(src, w, g) for w, g in zip(want, got) if w != g}
+        if len(kinds) == 1 and None not in kinds: return prog, "known", kinds.pop(), (want, got)
         if not own:
             want2 = go_answers(zepto, ctx["rt"], src, t, datas, ctx)
             if want2 is not None and [norm(w) for w in want2] == got: return prog, "known", "fused multiply-add in the reference", (want, got)

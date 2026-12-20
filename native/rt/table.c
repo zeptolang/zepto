@@ -792,6 +792,7 @@ static void own(Table *t, Row r, bool arena) {
 
 Row table_add(TableDecl *d, Row fresh) {
     Table *t = ready(d);
+    if (t->last == INT64_MAX) failf("`%s` has used every id up to %d", d->name, t->last);
     bool was = rt_arena_on;
     rt_arena_on = false;
     Row r = row_new(d->ncols);

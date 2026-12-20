@@ -326,7 +326,10 @@ def damaged(b):
         "unique is gone": h(b', "unique"]', b']'), "unique is another word": h(b'"unique"', b'0'), "an unknown table": b + b'[["Nope", 1]]\n', "an unknown table, then damage": b + b'[["Nope", {"id": 1}]]\n[x\n',
         "an unknown table and another schema": h(b'["f", "float"]', b'["f", "int"]') + b'[["Nope", 1]]\n', "damage and another schema": h(b'["f", "float"]', b'["f", "int"]') + b'[["Nope", 1]]\nx\n',
         "no list": b + b"5\n", "a list of numbers": b + b"[5]\n", "a name alone": b + b'[["Key"]]\n', "a number as the name": b + b"[[1, 2]]\n", "a text as the row": b + b'[["Key", "x"]]\n', "a list as the row": b + b'[["Key", [1]]]\n', "a list with an id as the row": b + b'[["Key", [{"id": 1}]]]\n', "a row without id": b + b'[["Key", {"name": "x"}]]\n',
-        "an id of text": b + b'[["Key", {"id": "1"}]]\n', "an id of null": b + b'[["Key", null]]\n', "a float id": b + b'[["Key", 1.0]]\n', "a huge id": b + b'[["Key", 9999999999999999999]]\n', "a huge id in a row": b + b'[["Key", {"id": 9999999999999999999}]]\n',
+        "an id of text": b + b'[["Key", {"id": "1"}]]\n', "an id of null": b + b'[["Key", null]]\n', "a float id": b + b'[["Key", 1.0]]\n', "a float id in a row": b + key.replace(b'"id": 9', b'"id": 9.0'), "an exp id": b + b'[["Key", 1e3]]\n',
+        "a huge id": b + b'[["Key", 9999999999999999999]]\n', "a huge id in a row": b + b'[["Key", {"id": 9999999999999999999}]]\n',
+        "id 2^63": b + b'[["Key", 9223372036854775808]]\n', "id 2^63 in a row": b + KEY % (2**63, b"zed", 3, b"z"),
+        "id -2^63-1": b + b'[["Key", -9223372036854775809]]\n', "id -2^63-1 in a row": b + KEY % (-2**63 - 1, b"zed", 3, b"z"),
         "three in a change": b + b'[["Key", 1, 2]]\n', "no comma": b + b'[["Key", 1] ["Key", 2]]\n', "a comma at the end": b + b'[["Key", 1],]\n', "not closed": b + b'[["Key", 1]\n', "text after the end": b + b'[["Key", 1]] x\n',
         "a bad number": b + b'[["Key", 01]]\n', "a bad word": b + b'[["Key", nul]]\n', "a bad escape": b + b'[["Key", {"id": 1, "name": "\\x"}]]\n', "half a character": b + b'[["Key", {"id": 1, "name": "\\ud800"}]]\n', "a tab in a text": b + b'[["Key", {"id": 1, "name": "\t"}]]\n',
         "two lines in one": b[:-1] + key, "a line break in a line": b + key.replace(b", ", b",\n", 1), "bytes that are no text": b + key.replace(b"zed", b"\xff\xfe"), "nested deeply": b + b'[["Key", ' + b"[" * 10001 + b"]" * 10001 + b"]]\n",
@@ -335,7 +338,8 @@ def damaged(b):
         "null for an int": b + key.replace(b'"n": 3', b'"n": null'), "a bad variant": b.replace(b'"side": "Left"', b'"side": "Up"').replace(b'"side": "Right"', b'"side": "Up"'), "a bad map key": b.replace(b'"mi": {', b'"mi": {"x": [], '),
         "a map key with a sign": b.replace(b'"mi": {', b'"mi": {"+5": [], '), "a short tuple": re.sub(rb'"tu": \[[^]]*\]', b'"tu": [1]', b), "a rule inside a struct": re.sub(rb'"zip": \d+', b'"zip": 100000', b), "defaults of a struct": re.sub(rb', "zip": \d+, "tags": \[[^]]*\]', b"", b),
         "rows out of order": head + b"".join(reversed(ls[1:])), "the same row twice": b + key + key, "an id used twice": b + key + key.replace(b"zed", b"zoe"), "deleted twice": b + b'[["Key", 1], ["Key", 1]]\n'.replace(b"1]", b"7]"),
-        "a high id": b + key.replace(b'"id": 9', b'"id": 900000000000'), "id 0": b + key.replace(b'"id": 9', b'"id": 0'), "id -3": b + key.replace(b'"id": 9', b'"id": -3') * 2, "ids -3 and 0 go": b + (key.replace(b'"id": 9', b'"id": -3') + b'[["Key", -3]]\n'),
+        "a high id": b + key.replace(b'"id": 9', b'"id": 900000000000'), "a low id": b + key.replace(b'"id": 9', b'"id": -900000000000'), "id 2^63-1": b + KEY % (2**63 - 1, b"zed", 3, b"z"), "drop 2^63-1": b + b'[["Key", 9223372036854775807]]\n', "id 2^63-2": b + KEY % (2**63 - 2, b"zed", 3, b"z"), "drop -2^63": b + b'[["Key", -9223372036854775808]]\n', "id -2^63 deleted": head + KEY % (-2**63, b"zed", 3, b"z") + b'[["Key", -9223372036854775808]]\n', "id 0": b + key.replace(b'"id": 9', b'"id": 0'), "id -3": b + key.replace(b'"id": 9', b'"id": -3') * 2, "ids -3 and 0 go": b + (key.replace(b'"id": 9', b'"id": -3') + b'[["Key", -3]]\n'),
+        "id 0 breaks a rule": b + KEY % (0, b"zed", 10, b"z"), "id -3 breaks a rule": b + KEY % (-3, b"zed", 10, b"z"),
         # rows that break what the tables say
         "a name twice": b + KEY % (9, b"ann", 3, b"z"), "names twice": b + b"".join(KEY % (i, b"ann", i % 10, b"u%d" % i) for i in range(10, 25)), "a pair twice": b + KEY % (9, b"zed", 1, b"a"), "pairs twice": b + b"".join(KEY % (i, b"u%d" % i, 1, b'\\"\\u00e9') for i in range(10, 13)),
         "a name and a pair twice": b + KEY % (9, b"ann", 1, b"a"), "a number out of range": b + KEY % (9, b"zed", 10, b"z"), "a text that is too long": b + KEY % (9, b"zed", 1, b"zzzz"), "two rules broken": b + KEY % (9, b"zed", -1, b"zzzz"),
@@ -534,7 +538,7 @@ def turns(base, arena=False):
 
 
 def votes():
-    """Only here, because Go 0.2.3 compares and shows such values as it stores them (`&{0}`) and refuses rows that differ."""
+    """Unique clashes on enums, optionals, and floats (matches Go 0.2.5 g.show/fmt.Sprint)."""
     env = dict(ENV, VOTES="1"); d = folder("d"); n = Native(d, env=env); n.start(); n.stop(); new = data(d)
     def rows(*rs): return new + b"".join(b'[["Vote", {"id": %d, "user": %s, "side": "%s", "to": %s, "name": %s, "w": %s}]]\n' % (i + 1, *r) for i, r in enumerate(rs))
     for what, want, raw in (
@@ -618,8 +622,37 @@ def deep_json():
         g.stop(); n.stop()
 
 
+def max_id(base):
+    """Reaching INT64_MAX stops assigning ids with the exact Go 0.2.5 message, without corrupting the table or file."""
+    for arena in (False, True):
+        raw = base + KEY % (2**63 - 2, b"zed", 3, b"z")
+        dg, dn = folder("id_go"), folder("id_native")
+        put(dg, raw); put(dn, raw)
+        g, n = Go(dg), Native(dn); n.arena = arena
+        check(g.start() is None and n.start() is None, f"max_id start (arena={arena})")
+        for what, line, want in (
+            ("add 2^63-1", b'[{"k": "key", "s": "last", "n": 4, "x": "l"}]', (200, b"9223372036854775807")),
+            ("add past max", b'[{"k": "key", "s": "over", "n": 5, "x": "o"}]', (500, b"internal error")),
+            ("caught past max", b'[{"k": "key", "s": "over", "n": 5, "x": "o", "try_": true}]', (200, b"caught `Key` has used every id up to 9223372036854775807")),
+        ):
+            a, b = g.run(line), n.run(line)
+            check(a == b == want, f"max_id {what} (arena={arena})", want, a, b)
+        check(g.run(DUMP) == n.run(DUMP), f"max_id dump (arena={arena})")
+        check(same_file(data(dg)) == same_file(data(dn)), f"max_id file (arena={arena})")
+        g.stop(); n.stop()
+        gerr = [l for l in g.stderr().splitlines() if "has used every id" in l]
+        nerr = [l for l in n.stderr().splitlines() if "has used every id" in l]
+        check(gerr == nerr and len(gerr) == 1, f"max_id stderr (arena={arena})", gerr, nerr)
+    # C orders INT64_MIN before positive ids without subtraction overflow (unlike Go 0.2.5's *t.id(r) - id).
+    dn = folder("id_min"); put(dn, base + KEY % (-2**63, b"zed", 3, b"z")); n = Native(dn)
+    check(n.start() is None, "min_id start")
+    ks = rows_of(n.run(DUMP)[1])[1]
+    check([k["id"] for k in ks] == [-2**63, 1, 2], "min_id sorted before positive ids", [k["id"] for k in ks])
+    n.stop()
+
+
 base = base_file()
-migrates(); votes(); nested_rules(); deep_json(); disk(base); calls(base); turns(base); turns(base, True); cut_lines(base); damaged(base)
+migrates(); votes(); nested_rules(); deep_json(); max_id(base); disk(base); calls(base); turns(base); turns(base, True); cut_lines(base); damaged(base)
 for seed in range(2):
     for w, r in ((Native, Go), (Go, Native), (Native, Native)): kills(w, r, seed)
 for seed in range(1, SEEDS + 1): scripts(seed, seed % 2 == 0)

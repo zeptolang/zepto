@@ -73,7 +73,9 @@ func localCSE(b *Block) {
 				alias[dst] = canon(prev)
 			} else {
 				kill(dst)
-				avail[k] = dst
+				if k.base != dst {
+					avail[k] = dst
+				}
 			}
 			continue
 		case ins.Op == OpMov:
@@ -139,8 +141,8 @@ func hoist(f *Func) {
 			if len(b.Ins) == 0 {
 				continue
 			}
-			t := &b.Ins[len(b.Ins)-1]
 			if !inside {
+				t := &b.Ins[len(b.Ins)-1]
 				for _, to := range [...]*Block{t.T, t.E} {
 					if to != nil && to.ID >= l.head && to.ID < l.end && !(j == l.head-1 && to.ID == l.head) {
 						ok = false // entered from somewhere else, or a block of the loop lies outside its range
@@ -150,7 +152,7 @@ func hoist(f *Func) {
 			}
 			for i := range b.Ins {
 				ins := &b.Ins[i]
-				if (ins.Op == OpCall || ins.Op == OpCallR) && t.Op != OpDead {
+				if (ins.Op == OpCall || ins.Op == OpCallR) && (i+1 >= len(b.Ins) || b.Ins[i+1].Op != OpDead) {
 					ok = false // a call that returns may change any list
 				}
 				if ins.Dst != NoReg {

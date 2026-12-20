@@ -259,6 +259,9 @@ func (f *Func) String() string {
 			if i.Size != 0 {
 				fmt.Fprintf(&s, " size %d", i.Size)
 			}
+			if i.Hdr {
+				s.WriteString(" hdr")
+			}
 			if i.T != nil {
 				fmt.Fprintf(&s, " -> b%d", i.T.ID)
 			}

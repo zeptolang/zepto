@@ -52,7 +52,11 @@ Str *journal_why(void) { return journal.why; }
 
 // --- system calls; the texts are those of Go's *PathError: "write d/tables.jsonl: no space left on device" ---
 
-static Str *path_error(const char *op, Str *path, i64 e) { return rt_sprintf("%c %s: %s", op, path, rt_errno_text(-e)); }
+enum { MAX_RW = 1 << 30, E_SHORT = -1000 }; // Go reads and writes at most 1 GB in one call; E_SHORT: write wrote nothing
+
+static Str *path_error(const char *op, Str *path, i64 e) {
+    return rt_sprintf("%c %s: %s", op, path, e == E_SHORT ? S("unexpected EOF") : rt_errno_text(-e));
+}
 
 static i64 open_file(Str *path, i64 flags) {
     const char *p = cpath(path);
@@ -70,9 +74,10 @@ static i64 sys_truncate(i64 fd, i64 size) { // and goes to the end
 
 static i64 write_fully(i64 fd, const u8 *p, i64 n) {
     while (n > 0) {
-        i64 w = sys_write(fd, p, n);
+        i64 w = sys_write(fd, p, n < MAX_RW ? n : MAX_RW);
         if (w == -E_INTR) continue;
         if (w < 0) return w;
+        if (w == 0) return E_SHORT;
         p += w, n -= w;
     }
     return 0;
@@ -543,6 +548,7 @@ static i64 next_line(Input *in, const u8 **line) {
         }
         i64 room = in->cap - in->to, r;
         if (room > in->left) room = in->left;
+        if (room > MAX_RW) room = MAX_RW;
         if (room == 0) return 0;
         do r = sys_read(in->fd, in->b + in->to, room);
         while (r == -E_INTR);
@@ -886,7 +892,7 @@ static i64 rewriting = -1; // the new file, while it is written
 
 static void put_out(Output *o) {
     i64 r = write_fully(o->fd, o->b.p, o->b.n);
-    if (r < 0) failf("%s: %s", o->path, rt_errno_text(-r));
+    if (r < 0) fail(str_removeprefix(path_error("write", o->path, r), S("write "))); // check() of runtime/files.go
     o->n += o->b.n, o->b.n = 0;
 }
 
@@ -921,7 +927,7 @@ i64 journal_rewrite(Str *path, RanList migrated, void (*keep)(Str *path)) {
     if (r < 0) failf("rename %s %s: %s", o.path, path, rt_errno_text(-r));
     journal_kill("renamed");
     i64 d = open_file(folder_of(path), oflags(L_CLOEXEC, D_CLOEXEC));
-    if (d >= 0) sys_fsync(d), sys_close(d); // make the new name last
+    if (d >= 0) sys_fsync(d), sys_close(d); // make the new name last; as in Go, nothing is said if that fails
     return o.n;
 }
 

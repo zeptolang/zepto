@@ -230,7 +230,11 @@ def SH(a, n):  # a << n
 
 
 def RG(r):
-    if len(r) > 60:
+    try:
+        n = len(r)
+    except OverflowError:
+        raise Skip()
+    if n > 60:
         raise Skip()
     return list(r)
 

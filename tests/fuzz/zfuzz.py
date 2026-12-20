@@ -31,6 +31,7 @@ sys.path.insert(0, str(HERE))
 import exprgen  # noqa: E402
 import mutate  # noqa: E402
 import progen  # noqa: E402
+import stmtgen  # noqa: E402
 
 DIAG = re.compile(r"^\S+?:\d+:\d+: error: ", re.M)
 
@@ -272,7 +273,6 @@ def pydiff(ctx, seed, n):
     """n random expressions: Zepto must print what Python prints (see exprgen.py)."""
     r = random.Random(f"pydiff-{seed}")
     items, bugs = [], collections.Counter()
-    signal.signal(signal.SIGALRM, lambda *a: (_ for _ in ()).throw(TimeoutError()))
     while len(items) < n:
         z, p, t = exprgen.one(r)
         ctx.stats["exprs generated"] += 1
@@ -399,6 +399,110 @@ def pydiff(ctx, seed, n):
         alive = alive[len(got) + 1:]
 
 
+def pyprog(ctx, seed, n):
+    """n short programs with statements: Zepto must print what Python prints."""
+    import contextlib
+    import io
+    r = random.Random(f"pyprog-{seed}")
+    progs = []
+    for _ in range(n):
+        k = len(progs)
+        z, p = stmtgen.program(r, f"sp{k}")
+        env = dict(exprgen.ENV)
+        buf = io.StringIO()
+        try:
+            exec(p, env)
+            signal.setitimer(signal.ITIMER_REAL, 2)
+            with contextlib.redirect_stdout(buf):
+                try:
+                    env[f"sp{k}"]()
+                except exprgen.ERRORS:
+                    print("ERR")
+        except exprgen.Skip:
+            ctx.stats["programs left out"] += 1
+            continue
+        except Exception as e:  # noqa: BLE001  a bug of the generator: leave it out
+            ctx.stats["programs generator bugs"] += 1
+            if ctx.stats["programs generator bugs"] < 4:
+                print(f"  stmtgen: {type(e).__name__}: {e}", file=sys.stderr)
+            continue
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+        want = buf.getvalue()
+        if len(want) > 20000 or "\x01" in want or "\r" in want:
+            continue
+        progs.append((z, p, want))
+    ctx.stats["short programs generated"] += len(progs)
+
+    def program(alive):
+        lines, where = [], {}
+        for i in alive:
+            for l in progs[i][0].split("\n"):
+                lines.append(l)
+                where[len(lines)] = i
+        lines.append("fn main() {")
+        for i in alive:
+            lines.append(f'    print("\\x01{i}")')
+            lines.append(f'    try {{ sp{i}() }} catch e {{ print("ERR") }}')
+        lines.append("}")
+        return "\n".join(lines) + "\n", where
+
+    alive = list(range(len(progs)))
+    for _ in range(300):
+        src, where = program(alive)
+        code, out, err = ctx.run("check", ctx.file(src), timeout=120)
+        if code == 0 or not alive:
+            break
+        if not classify(ctx, src, code, err, "pyprog"):
+            return
+        bad = {where[int(m.group(1))]: m.group(2) for m in re.finditer(r"(?m)^\S+?:(\d+):\d+: error: (.*)$", err)
+               if int(m.group(1)) in where}
+        if not bad:
+            print("  pyprog: cannot place", err[:300], file=sys.stderr)
+            return
+        for i, msg in bad.items():
+            ctx.stats["short programs refused by zepto check"] += 1
+            with open(ctx.out / "refused.txt", "a") as fh:
+                fh.write(f"{progs[i][0]}\n    {msg}\n")
+        alive = [i for i in alive if i not in bad]
+    for _ in range(20):
+        src, where = program(alive)
+        f = ctx.file(src)
+        exe = f.with_suffix(".bin")
+        code, out, err = ctx.run("build", f, "-o", exe, timeout=600)
+        if code == 0:
+            break
+        lines = {int(m.group(1)) for m in re.finditer(r"\.zepto:(\d+)", err)}
+        bad = {where[l] for l in lines if l in where}
+        if code != 3 or not bad:
+            classify(ctx, src, code, err, "pyprog")
+            return
+        for i in bad:
+            ctx.report("ice", norm(err.split("\n", 2)[-1], True), progs[i][0] + "\nfn main() {\n    sp%d()\n}\n" % i, err[:2000])
+        alive = [i for i in alive if i not in bad]
+    try:
+        r3 = subprocess.run([str(exe)], capture_output=True, timeout=300, stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        print("  the short programs hang", file=sys.stderr)
+        return
+    got = r3.stdout.decode("utf-8", "surrogateescape")
+    parts = re.split(r"\x01(\d+)\n", got)
+    res = {int(parts[j]): parts[j + 1] for j in range(1, len(parts) - 1, 2)}
+    for i in alive:
+        z, p, want = progs[i]
+        if i not in res:
+            break
+        ctx.stats["short programs compared"] += 1
+        if res[i] != want:
+            ctx.stats["short programs differ"] += 1
+            with open(ctx.out / "pyprog.txt", "a") as fh:
+                fh.write(f"{z}\n--- python:\n{p}\n--- want:\n{want}--- got:\n{res[i]}\n\n")
+            ctx.report("pyprog", hashlib.sha1(z.encode()).hexdigest()[:8], z + "\nfn main() {\n    sp%d()\n}\n" % i,
+                       f"python:\n{p}\nwant:\n{want}\ngot:\n{res[i]}")
+    if r3.returncode not in (0, 1) or "panic:" in r3.stderr.decode(errors="replace"):
+        ctx.report("runtime", norm(r3.stderr.decode(errors="replace")), src, r3.stderr.decode(errors="replace")[:2000])
+
+
 def bad_go(ctx, exprs):
     """The first Go error for a program that prints exprs, or ""."""
     src = "fn main() {\n" + "".join(f'    try {{ print({z}) }} catch e {{ print("ERR") }}\n' for z in exprs) + "}\n"
@@ -481,6 +585,8 @@ def round_(ctx, seed, sizes, only, jobs):
         fmt_check(ctx, items, jobs)
     if "pydiff" in only:
         pydiff(ctx, seed, sizes["exprs"])
+    if "pyprog" in only:
+        pyprog(ctx, seed, sizes["shorts"])
     ctx.stats["rounds"] += 1
     print(f"round {seed}: {time.time() - t0:.1f} s", file=sys.stderr)
 
@@ -493,13 +599,14 @@ def main():
     ap.add_argument("--seed", type=int, default=None)
     ap.add_argument("--rounds", type=int, default=None)
     ap.add_argument("--seconds", type=int, default=1800)
-    ap.add_argument("--only", default="mutate,gen,fmt,pydiff")
+    ap.add_argument("--only", default="mutate,gen,fmt,pydiff,pyprog")
     ap.add_argument("--jobs", type=int, default=3)
     ap.add_argument("--mutants", type=int)
     ap.add_argument("--programs", type=int)
     ap.add_argument("--runs", type=int)
     ap.add_argument("--fmt", type=int)
     ap.add_argument("--exprs", type=int)
+    ap.add_argument("--shorts", type=int, help="short programs compared with Python")
     ap.add_argument("--out", default=str(REPO / "build/fuzz-out"))
     ap.add_argument("--bench", help="folder with more programs to mutate (default: ../zepto-bench/results)")
     ap.add_argument("--runtime", default="runtime", help="runtime folder of the compiler, relative to the repository")
@@ -508,17 +615,18 @@ def main():
     if a.all_known:
         exprgen.KNOWN_ON.update(exprgen.KNOWN)
     if a.quick:
-        sizes = dict(mutants=500, programs=120, runs=4, fmt=250, exprs=2000)
+        sizes = dict(mutants=500, programs=120, runs=4, fmt=250, exprs=2000, shorts=150)
         seed, rounds = 1 if a.seed is None else a.seed, a.rounds or 1
     elif a.long:
-        sizes = dict(mutants=4000, programs=600, runs=20, fmt=1500, exprs=6000)
+        sizes = dict(mutants=4000, programs=600, runs=20, fmt=1500, exprs=6000, shorts=600)
         seed, rounds = 1000 if a.seed is None else a.seed, a.rounds or 10**9
     else:
-        sizes = dict(mutants=1000, programs=200, runs=6, fmt=400, exprs=3000)
+        sizes = dict(mutants=1000, programs=200, runs=6, fmt=400, exprs=3000, shorts=300)
         seed, rounds = 1 if a.seed is None else a.seed, a.rounds or 1
     for k in sizes:
         if getattr(a, k) is not None:
             sizes[k] = getattr(a, k)
+    signal.signal(signal.SIGALRM, lambda *_: (_ for _ in ()).throw(TimeoutError()))
     ctx = Ctx(a)
     ctx.out.mkdir(parents=True, exist_ok=True)
     only = set(a.only.split(","))

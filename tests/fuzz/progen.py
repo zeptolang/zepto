@@ -79,7 +79,8 @@ class Prog:
         for v, fs in vs:
             if fs:
                 env = {a: t for a, t in fs}
-                self.emit(3, f"{v}({', '.join(a for a, _ in fs)}) => {self.e(STR, env)}")
+                x = self.e(STR, env)
+                self.emit(3, f"{v}({', '.join(a for a, _ in fs)}) => {'(' + x + ')' if x.startswith('{') else x}")
             else:
                 self.emit(3, f"{v} => {self.e(STR, {}, 0)}")
         self.emit(2, "}")
@@ -108,6 +109,7 @@ class Prog:
 
     # --- statements ---
     def block(self, ind, env, objs, rt, loop, depth):
+        objs = dict(objs)  # what a block declares is not seen after it
         for _ in range(self.r.randint(1, 4)):
             self.stmt(ind, env, objs, rt, loop, depth)
 
@@ -132,12 +134,12 @@ class Prog:
                 self.emit(ind, f"let {v} = {e(t)}")
             env[v] = t
         elif k == "assign":
-            vs = list(env)
+            vs = [v for v in env if not v.startswith("o")]  # assigning an optional ends its narrowing
             if vs:
                 v = r.choice(vs)
                 self.emit(ind, f"{v} = {e(env[v])}")
         elif k == "aug":
-            vs = [v for v, t in env.items() if t in (INT, FLT, STR, L(INT), BIG)]
+            vs = [v for v, t in env.items() if t in (INT, FLT, STR, L(INT), BIG) and not v.startswith("o")]
             if vs:
                 v = r.choice(vs)
                 t = env[v]
@@ -290,7 +292,7 @@ class Prog:
                 self.emit(ind, f"let {a}, {b} = {e(T2(INT, STR))}")
                 env[a], env[b] = INT, STR
             else:
-                vs = [v for v, t in env.items() if t == INT and "." not in v]
+                vs = [v for v, t in env.items() if t == INT and "." not in v and not v.startswith("o")]
                 if len(vs) >= 2:
                     p, q = r.sample(vs, 2)
                     self.emit(ind, f"{p}, {q} = {q}, {p}")
@@ -308,7 +310,8 @@ class Prog:
                 self.emit(ind, f"if {o} == none {{")
                 self.emit(ind + 1, f"{o} = {e(INT, 0)}")
                 self.emit(ind, "}")
-                self.emit(ind, f"print({o} ?? 0)")
+                env[o] = INT  # SPEC: after the check it is a plain int
+                self.emit(ind, f"print({o} + 1)")
 
     def match(self, ind, env, objs, rt, loop, depth):
         r = self.r
@@ -333,6 +336,7 @@ class Prog:
                             env2[nn] = t
                     pat = f"{vn}({', '.join(names)})"
                 self.emit(ind + 1, f"{pat} => {{")
+                self.emit(ind + 2, 'print("arm")')  # `{ a, b = b, a` would be a set literal (compiler-17)
                 self.block(ind + 2, env2, objs, rt, loop, depth - 1)
                 self.emit(ind + 1, "}")
             if len(arms) < len(vs) or r.random() < 0.2:
@@ -360,6 +364,7 @@ class Prog:
                 env2[n] = INT
                 pat = f"{n} if {self.e(BOOL, env2, 1)}"
             self.emit(ind + 1, f"{pat} => {{")
+            self.emit(ind + 2, 'print("arm")')
             self.block(ind + 2, env2, objs, rt, loop, depth - 1)
             self.emit(ind + 1, "}")
         n = self.name("m")
@@ -375,13 +380,17 @@ class Prog:
             s = r.choice(sorted(self.structs))
             fields = self.structs[s]
             v = self.name("s")
-            args = []
+            args, named = [], False
             for f, t, dflt in fields:
                 if isinstance(t, tuple) and t[0] == "opt":
                     if r.random() < 0.5:
                         args.append(f"{f}={e(t[1])}")
+                    named = True
                 elif not dflt or r.random() < 0.3:
-                    args.append(f"{f}={e(t)}" if r.random() < 0.5 or args and "=" in args[-1] else e(t))
+                    named = named or dflt or r.random() < 0.4
+                    args.append(f"{f}={e(t)}" if named else e(t))
+                else:
+                    named = True
             self.emit(ind, f"let {v} = {s}({', '.join(args)})")
             objs[v] = s
             for f, t, _ in fields:

@@ -37,9 +37,9 @@ func allocate(f *Func, pools regPools) (home []int32, nslots int, used [2]map[in
 	var calls []int
 	for _, b := range f.Blocks {
 		first[b.ID] = pos
-		// A call in a block that ends with OpDead does not come back, so it destroys nothing that is used later.
-		returns := len(b.Ins) == 0 || b.Ins[len(b.Ins)-1].Op != OpDead
 		for i := range b.Ins {
+			// A call right before OpDead does not come back, so it destroys nothing that is used later.
+			returns := i+1 >= len(b.Ins) || b.Ins[i+1].Op != OpDead
 			if op := b.Ins[i].Op; returns && (op == OpCall || op == OpCallR) {
 				calls = append(calls, pos)
 			}

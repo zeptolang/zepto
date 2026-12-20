@@ -769,6 +769,13 @@ func (g *ngen) assign(s *AssignStmt) {
 			cur.r = t
 		}
 		g.raw[r] = nval{cur.r, r.t}
+		if ot := prune(id.Type()); ot.K == kOpt { // x += 1 for an optional x: the value inside, and an optional again
+			g.raw[r] = g.unwrap(nval{cur.r, ot})
+			if v := g.expr(s.X); v.r != native.NoReg {
+				g.place(id).set(nval{g.wrapOpt(v), ot})
+			}
+			return
+		}
 	}
 	v := g.expr(s.X)
 	if id.Sym == nil { // _

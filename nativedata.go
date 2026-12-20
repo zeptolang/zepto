@@ -655,13 +655,25 @@ func (g *ngen) assignPlace(s *AssignStmt) {
 		g.rt("map_update", nil, pl.get().r, g.expr(s.bin.R).r)
 		return
 	}
-	if prune(target.Type()).K == kOpt {
-		unsupported("this assignment with an operator")
+	if ot := prune(target.Type()); ot.K == kOpt { // the value inside, and an optional again
+		g.raw[r] = g.unwrap(nval{pl.get().r, ot})
+		if v := g.expr(s.X); v.r != native.NoReg {
+			pl.set(nval{g.wrapOpt(v), ot})
+		}
+		return
 	}
 	g.raw[r] = nval{pl.get().r, r.t}
 	if v := g.expr(s.X); v.r != native.NoReg {
 		pl.set(v)
 	}
+}
+
+// wrapOpt makes an optional of a value.
+func (g *ngen) wrapOpt(v nval) native.Reg {
+	if ptrLike(v.t) {
+		return v.r
+	}
+	return g.rt("rt_box", tyInt, g.word(v))
 }
 
 // assignMany is a, b = x, y or a, b = pair.

@@ -1467,24 +1467,58 @@ func (g *gen) binaryBase(e *Binary) string {
 }
 
 func (g *gen) compare(e *Compare) string {
-	a := g.exprs(e.Xs...)
-	if len(e.Xs) > 2 { // the middle values are used twice
-		for i := 1; i < len(e.Xs)-1; i++ {
+	// a < b < c is a < b and b < c, as in Python: c is only computed if a < b. When computing the later
+	// values can neither fail nor do anything, they may as well be computed first, which is plainer code.
+	var later func(x Expr) bool
+	later = func(x Expr) bool {
+		switch x := x.(type) {
+		case *IntLit, *FloatLit, *StrLit, *BoolLit:
+			return true
+		case *Ident:
+			return !x.Unwrap && x.alt == nil
+		case *Conv:
+			return x.Kind == "float" && later(x.X)
+		case *Call:
+			return x.isLen && len(x.argv) == 1 && later(x.argv[0])
+		}
+		return false
+	}
+	if len(e.Xs) == 2 || !slices.ContainsFunc(e.Xs[2:], func(x Expr) bool { return !later(x) }) {
+		a := g.exprs(e.Xs...)
+		for i := 1; i < len(e.Xs)-1; i++ { // the middle values are used twice
 			if !simple(a[i]) {
 				t := g.tmp()
 				g.emit("var %s %s = %s", t, g.typ(e.Xs[i].Type()), a[i])
 				a[i] = t
 			}
 		}
+		var out []string
+		for i, op := range e.Ops {
+			out = append(out, g.compare1(e, i, op, a[i], a[i+1]))
+		}
+		if len(out) == 1 {
+			return out[0]
+		}
+		return "(" + strings.Join(out, " && ") + ")"
 	}
-	var out []string
+	res, depth := g.tmp(), 0
+	g.emit("%s := false", res)
+	g.emit("{")
+	a := g.exprs(e.Xs[0], e.Xs[1])
+	l, r := a[0], g.tmp()
+	g.emit("var %s %s = %s", r, g.typ(e.Xs[1].Type()), a[1])
 	for i, op := range e.Ops {
-		out = append(out, g.compare1(e, i, op, a[i], a[i+1]))
+		if i == len(e.Ops)-1 {
+			g.emit("%s = %s", res, g.compare1(e, i, op, l, r))
+			break
+		}
+		g.emit("if %s {", g.compare1(e, i, op, l, r))
+		depth++
+		l, r = r, g.tmp()
+		g.emit("var %s %s = %s", r, g.typ(e.Xs[i+2].Type()), g.expr(e.Xs[i+2]))
 	}
-	if len(out) == 1 {
-		return out[0]
-	}
-	return "(" + strings.Join(out, " && ") + ")"
+	g.emit("%s", strings.Repeat("}", depth+1))
+	return res
 }
 
 func (g *gen) compare1(e *Compare, i int, op, l, r string) string {

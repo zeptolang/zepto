@@ -12,7 +12,7 @@ of the first half.
 At the end the clients leave; descriptors and goroutines must go back to about where they started.
 Linux only (it reads /proc).
 """
-import http.client, json, os, random, signal, statistics, threading, time
+import http.client, json, os, random, re, signal, statistics, threading, time
 from pathlib import Path
 from hunt_lib import Checks, args, build, log_text, start
 
@@ -23,6 +23,7 @@ clients = int(opt.get("clients", 16))
 every = float(opt.get("every", 3 if quick else 15))
 c = Checks("hunt_soak")
 os.environ["GOTRACEBACK"] = "all"            # so that SIGQUIT at the end lists every goroutine
+os.environ["GODEBUG"] = "gctrace=1"          # the live heap after each collection, in the log
 s = start(build(zepto, "hunt.zepto"))
 pid = s.proc.pid
 
@@ -30,6 +31,15 @@ pid = s.proc.pid
 def proc():
     st = {l.split(":")[0]: l.split(":")[1].strip() for l in open(f"/proc/{pid}/status")}
     return int(st["VmRSS"].split()[0]) / 1024, int(st["Threads"]), len(os.listdir(f"/proc/{pid}/fd"))
+
+
+def heap():
+    """The live heap after the last garbage collection, from the gctrace lines in the log (MB)."""
+    s.log.flush()
+    with open(s.log.name, "rb") as f:
+        f.seek(max(0, os.path.getsize(s.log.name) - 20000))
+        found = re.findall(rb"\d+->\d+->(\d+) MB", f.read())
+    return int(found[-1]) if found else 0
 
 
 def disk():
@@ -112,10 +122,10 @@ def sample(t0):
     rows = st["products"] + st["orders"] + st["accounts"] * 2 + len(st["counters"])
     now = time.time()
     recent = [d for t, d in lat if t > now - every]
-    samples.append(dict(t=now - t0, phase=phase[0], rss=rss, threads=threads, fds=fds, disk=disk(), rows=rows, req=counts["requests"],
+    samples.append(dict(t=now - t0, phase=phase[0], rss=rss, heap=heap(), threads=threads, fds=fds, disk=disk(), rows=rows, req=counts["requests"],
                         p50=statistics.median(recent) * 1000 if recent else 0, p99=sorted(recent)[int(len(recent) * .99)] * 1000 if recent else 0))
     x = samples[-1]
-    print(f"{x['t']:6.0f}s {x['phase']:6} rss {x['rss']:7.1f} MB  threads {x['threads']:3}  fds {x['fds']:4}  file {x['disk']:8.1f} MB  "
+    print(f"{x['t']:6.0f}s {x['phase']:6} rss {x['rss']:7.1f} MB  heap {x['heap']:5} MB  threads {x['threads']:3}  fds {x['fds']:4}  file {x['disk']:8.1f} MB  "
           f"rows {x['rows']:7}  requests {x['req']:9}  p50 {x['p50']:6.2f} ms  p99 {x['p99']:7.2f} ms", flush=True)
 
 
@@ -152,6 +162,8 @@ if len(grow) >= 4:
     half = len(grow) // 2
     def cost(a, b): return (b["rss"] - a["rss"]) * 2**20 / max(1, b["rows"] - a["rows"])
     c1, c2 = cost(grow[0], grow[half]), cost(grow[half], grow[-1])
+    live = (grow[-1]["heap"] - grow[0]["heap"]) * 2**20 / max(1, grow[-1]["rows"] - grow[0]["rows"])
+    print(f"growth phase: live heap {grow[0]['heap']} -> {grow[-1]['heap']} MB, {live:.0f} bytes of live heap per new row")
     print(f"growth phase: rows {grow[0]['rows']} -> {grow[-1]['rows']}, RSS {grow[0]['rss']:.1f} -> {grow[-1]['rss']:.1f} MB; "
           f"{c1:.0f} then {c2:.0f} bytes of RSS per new row; file {grow[-1]['disk']:.1f} MB")
     c(c2 <= 3 * max(c1, 200), "memory grows about linearly with the rows (GC steps allowed: at most 3 times)", (c1, c2))

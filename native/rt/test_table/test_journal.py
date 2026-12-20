@@ -606,7 +606,7 @@ def deep_json():
         check(g.start() is None and n.start() is None, f"deep_json start (arena={arena})")
         check(g.run(b'[{"k": "all"}]') == n.run(b'[{"k": "all"}]') == (200, b"1"), "deep_json init")
         for kind, depth, want in (("list", 9994, 200), ("list", 9995, 200), ("list", 9996, 500), ("list", 9997, 500), ("list", 10000, 500),
-                                  ("map", 9995, 200), ("map", 9996, 500)):
+                                  ("map", 9995, 200), ("map", 9996, 500), ("rec", 50000, 500)):
             line = json.dumps([{"k": "deep", "id": 1, "t": kind, "n": depth}]).encode()
             a, b = g.run(line), n.run(line)
             check(a == b and a[0] == want, f"deep_json {kind} {depth} (arena={arena})", a, b)
@@ -615,7 +615,7 @@ def deep_json():
         g.stop(); n.stop()
         gerr = [l for l in g.stderr().splitlines() if "cannot be stored" in l]
         nerr = [l for l in n.stderr().splitlines() if "cannot be stored" in l]
-        check(gerr == nerr and len(gerr) == 4 and all("a value nested more than 9990 deep cannot be stored" in l for l in gerr),
+        check(gerr == nerr and len(gerr) == 5 and all("a value nested more than 9990 deep cannot be stored" in l for l in gerr),
               f"deep_json stderr (arena={arena})", gerr, nerr)
         check(g.start() is None and n.start() is None, f"deep_json restart (arena={arena})")
         check(g.run(DUMP) == n.run(DUMP), f"deep_json dump after restart (arena={arena})")

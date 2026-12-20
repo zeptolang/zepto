@@ -5,6 +5,7 @@
 //   sim crash FILE STEP [arena]        crashes and failures at every STEP-th system call
 //   sim alloc FILE [arena]             every allocation of every transaction fails once
 //   sim damage DATA                    every bit of a data file turned, and every cut: opened, refused, never a crash
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -12,6 +13,9 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include "acc.h"
+#include "desc.h"
+#include "files.h"
+Str *rule_range_int(i64 x, i64 haslo, i64 lo, i64 hashi, i64 hi);
 void __asan_handle_no_return(void);
 _Noreturn void sim_exit(i64 code);
 
@@ -74,10 +78,12 @@ Str *env_(Str *name) { (void)name; return 0; }
 i64 valid_utf8_str(Str *s) { (void)s; abort(); }
 
 static i64 allocs, alloc_fails_at = -1;
+static bool alloc_fails_always, write_returns_zero;
 static void **request;
 static i64 nrequest, caprequest;
 void *rt_alloc(u64 size, int kind) {
     (void)kind;
+    if (alloc_fails_always) failc("out of memory");
     if (rt_try_top && ++allocs == alloc_fails_at) { alloc_fails_at = -1; failc("out of memory"); }
     void *p = calloc(1, size ? size : 1);
     if (rt_arena_on) {
@@ -194,6 +200,7 @@ i64 sim_call(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f_) {
         break;
     }
     case 64: {
+        if (write_returns_zero) { r = 0; break; }
         i64 k = half >= 0 ? half : c;
         do_write(&D->f[fds[a].file], fds[a].pos, (const u8 *)b, k, true), fds[a].pos += k, r = k;
         if (half >= 0 && fault == F_KILL) _exit(99);
@@ -492,8 +499,255 @@ static void damage_all(const char *path) {
     printf("%lld bytes: %lld opened with the same rows, %lld with other rows, %lld refused, %lld need a schema change\n", (long long)n, (long long)same, (long long)other, (long long)refused, (long long)schema);
 }
 
+// Regression checks for OOM-in-try atomicity, zero-alloc tx_undo, iterative deep rules_inside, mutable enum copies,
+// arena-safe tables_init, write_file w==0 guard, and json_conv struct defaults.
+static Str *reg_nonneg(u64 v) { return rule_range_int((i64)v, 1, 0, 0, 0); }
+static Str *reg_zip(u64 v) { return rule_range_int((i64)v, 1, 0, 1, 99999); }
+static List *reg_def_list;
+static u64 reg_def_fn(void) { return (u64)reg_def_list; }
+
+static Desc *reg_desc(i64 kind, i64 n, i64 words) {
+    Desc *d = rt_alloc(16 + 8 * (words ? words : 1), SCAN);
+    d->kind = kind, d->n = n;
+    return d;
+}
+
+typedef struct DeepArg { TableDecl *td; i64 pairs; i64 bad_n; Str *err; } DeepArg;
+static void *deep_rules_thread(void *arg) {
+    DeepArg *da = (DeepArg *)arg;
+    u64 a = 0;
+    for (i64 i = 0; i < da->pairs; i++) {
+        u64 *pb = rt_alloc(8, SCAN); pb[0] = a;
+        u64 *pa = rt_alloc(16, SCAN); pa[0] = (u64)pb, pa[1] = (u64)(i == 0 ? da->bad_n : 1);
+        a = (u64)pa;
+    }
+    TryFrame f;
+    Str *e = rt_try_enter(&f);
+    if (!e) {
+        u64 row[2] = {0, a};
+        table_add(da->td, row);
+        rt_try_leave(&f);
+    } else da->err = e;
+    return 0;
+}
+
+static void regress_all(void) {
+    // 1. OOM inside `try` on table_add, table_after (rule/unique/fk), and cascade table_delete.
+    acc_declare();
+    for (int mode = 0; mode < 5; mode++) {
+        for (i64 at = 1; at <= 120; at++) {
+            data_close();
+            reset_disk();
+            tables_reset();
+            data_open(S("d"));
+            Answer a;
+            acc_route(S("[{\"k\":\"add\",\"t\":\"Team\",\"v\":{\"name\":\"t1\"}},{\"k\":\"add\",\"t\":\"Team\",\"v\":{\"name\":\"t2\"}},"
+                        "{\"k\":\"add\",\"t\":\"Person\",\"v\":{\"email\":\"a@x\",\"team\":1,\"nick\":\"n1\",\"age\":10,\"score\":1.0,\"level\":\"Low\",\"tags\":[],\"by\":{},\"addr\":{\"city\":\"c\"},\"shape\":\"Dot\",\"js\":null,\"pos\":[1,\"a\"]}},"
+                        "{\"k\":\"add\",\"t\":\"Person\",\"v\":{\"email\":\"b@x\",\"team\":1,\"nick\":\"n2\",\"age\":20,\"score\":2.0,\"level\":\"Low\",\"tags\":[],\"by\":{},\"addr\":{\"city\":\"c\"},\"shape\":\"Dot\",\"js\":null,\"pos\":[2,\"b\"]}},"
+                        "{\"k\":\"add\",\"t\":\"Pair\",\"v\":{\"a\":1,\"b\":1}}]"), &a);
+            if (a.status != 200) { printf("FOUND: regress setup failed (%lld): %s\n", (long long)a.status, cpath(a.text)); bad++; return; }
+            TableDecl *team = acc_table(0), *person = acc_table(1);
+            // Warm indexes before OOM sweep.
+            u64 cond[2] = {1, (u64)S("t1")};
+            table_find(team, 1, cond);
+            u64 pcond[2] = {1, (u64)S("a@x")};
+            Row p1 = table_find(person, 1, pcond);
+            Row t1 = table_get(team, 1);
+            i64 prev_teams = table_size(team), prev_persons = table_size(person), prev_pairs = table_size(acc_table(2));
+            bool caught = false;
+            TryFrame f;
+            allocs = 0, alloc_fails_at = at;
+            Str *err = rt_try_enter(&f);
+            if (!err) {
+                if (mode == 0) { // table_add
+                    u64 fresh[3] = {0, (u64)S("t3"), 0};
+                    table_add(team, fresh);
+                } else if (mode == 1) { // table_after rule violation (age=999)
+                    table_before(person, p1), p1[5] = 999, table_after(person, p1);
+                } else if (mode == 2) { // table_after unique clash (email="b@x")
+                    table_before(person, p1), p1[1] = (u64)S("b@x"), table_after(person, p1);
+                } else if (mode == 3) { // table_after dangling FK (team=9999)
+                    table_before(person, p1), p1[2] = 9999, table_after(person, p1);
+                } else { // cascade table_delete of Team 1 (deletes Team 1 + 2 Persons + 1 Pair)
+                    table_delete(team, t1);
+                }
+                rt_try_leave(&f);
+            } else caught = true;
+            bool hit = alloc_fails_at < 0;
+            alloc_fails_at = -1;
+            Str *ix = acc_check_indexes();
+            if (ix) { printf("FOUND: regress mode %d at %lld: %s\n", mode, (long long)at, cpath(ix)); bad++; return; }
+            if (mode >= 1 && mode <= 3 && !caught) { printf("FOUND: regress mode %d at %lld allowed invalid row\n", mode, (long long)at); bad++; return; }
+            if (mode == 4) {
+                i64 nt = table_size(team), np = table_size(person), nr = table_size(acc_table(2));
+                bool all_gone = nt == prev_teams - 1 && np == 0 && nr == 0;
+                bool none_gone = nt == prev_teams && np == prev_persons && nr == prev_pairs;
+                if (!all_gone && !none_gone) { printf("FOUND: regress cascade partial delete at %lld: %lld/%lld/%lld\n", (long long)at, (long long)nt, (long long)np, (long long)nr); bad++; return; }
+            }
+            // Commit & reopen: disk must match memory and never brick!
+            tx_commit();
+            data_sync();
+            Str *mem = acc_dump();
+            power_off(1, &(u64){1});
+            int rc = run_child(open_only);
+            if (rc != 0) { printf("FOUND: regress mode %d at %lld bricked reopen (%d): %s\n", mode, (long long)at, rc, D->said); bad++; return; }
+            if (strcmp(cpath(mem), D->opened)) { printf("FOUND: regress mode %d at %lld disk diverged from memory\n", mode, (long long)at); bad++; return; }
+            if (!hit) break;
+        }
+    }
+
+    // 2. Persistent OOM during tx_undo (zero allocations, including open row mid-change & lazy index).
+    {
+        data_close();
+        reset_disk();
+        tables_reset();
+        data_open(S("d"));
+        Answer a;
+        acc_route(S("[{\"k\":\"add\",\"t\":\"Team\",\"v\":{\"name\":\"t1\"}},{\"k\":\"add\",\"t\":\"Team\",\"v\":{\"name\":\"t2\"}}]"), &a);
+        Str *before = acc_dump();
+        TableDecl *team = acc_table(0);
+        Row t1 = table_get(team, 1), t2 = table_get(team, 2);
+        u64 fresh[3] = {0, (u64)S("t3"), 0};
+        table_add(team, fresh);
+        table_before(team, t1), t1[1] = (u64)S("t1b"), table_after(team, t1);
+        table_before(team, t1), t1[1] = (u64)S("t1c"); // open mid-change without table_after!
+        u64 cond[2] = {1, (u64)S("t1b")};
+        table_find(team, 1, cond); // build index mid-tx
+        table_delete(team, t2);
+        alloc_fails_always = true;
+        tx_undo(); // must not call rt_alloc once!
+        alloc_fails_always = false;
+        if (tx_changed()) { printf("FOUND: regress tx_undo left tx_changed!=0\n"); bad++; return; }
+        Str *after = acc_dump(), *ix = acc_check_indexes();
+        if (!strEq(before, after)) { printf("FOUND: regress tx_undo state mismatch\n"); bad++; return; }
+        if (ix) { printf("FOUND: regress tx_undo index mismatch: %s\n", cpath(ix)); bad++; return; }
+        data_close();
+    }
+
+    // 3. Iterative rules_inside on 100,000-deep RecA<->RecB on a tiny 256 KB thread stack.
+    {
+        Desc *d_int = reg_desc(K_INT, 0, 0);
+        Desc *ra = reg_desc(K_STRUCT, 2, 1 + 4 * 2), *rb = reg_desc(K_STRUCT, 1, 1 + 4 * 1);
+        Desc *ora = reg_desc(K_OPT, 1, 1), *orb = reg_desc(K_OPT, 1, 1);
+        ora->args[0] = ra, orb->args[0] = rb;
+        ra->args[0] = (Desc *)S("RecA");
+        ra->args[1] = (Desc *)S("b"), ra->args[2] = orb;
+        ra->args[3] = (Desc *)S("n"), ra->args[4] = d_int;
+        ra->args[1 + 3 * 2 + 1] = (Desc *)reg_nonneg;
+        rb->args[0] = (Desc *)S("RecB");
+        rb->args[1] = (Desc *)S("a"), rb->args[2] = ora;
+        TableDecl *td = rt_alloc(sizeof(TableDecl), SCAN);
+        td->name = S("TR"), td->at = S("t:1"), td->ncols = 2;
+        td->cols = rt_alloc(2 * sizeof(ColumnDecl), SCAN);
+        td->cols[0].name = S("id"), td->cols[1].name = S("ra");
+        td->row = reg_desc(K_STRUCT, 2, 1 + 4 * 2);
+        td->row->args[0] = (Desc *)S("TR");
+        td->row->args[1] = (Desc *)S("id"), td->row->args[2] = d_int;
+        td->row->args[3] = (Desc *)S("ra"), td->row->args[4] = ora;
+        ProgramDecl p = {1, 0, 0, 0, &td, 0, 0, 0, 0};
+        // Also verify tables_init with rt_arena_on=true (Remark 1).
+        rt_arena_on = true;
+        tables_init(&p);
+        rt_arena_on = false;
+        request_over(); // frees any leaked arena allocs -> ASan catches if tables_init used arena!
+        pthread_attr_t attr;
+        pthread_attr_init(&attr);
+        pthread_attr_setstacksize(&attr, 256 * 1024);
+        pthread_t th;
+        DeepArg da1 = {td, 50000, 1, 0};
+        pthread_create(&th, &attr, deep_rules_thread, &da1);
+        pthread_join(th, 0);
+        if (da1.err) { printf("FOUND: regress deep valid RecA failed: %s\n", cpath(da1.err)); bad++; return; }
+        DeepArg da2 = {td, 500, -1, 0};
+        pthread_create(&th, &attr, deep_rules_thread, &da2);
+        pthread_join(th, 0);
+        if (!da2.err || da2.err->len < 20 || memcmp(da2.err->p, "ra.b.a.b.a", 10) ||
+            memcmp(da2.err->p + da2.err->len - 20, ".n must be at least 0" + 1, 20)) {
+            printf("FOUND: regress deep broken RecA wrong error: %s\n", da2.err ? cpath(da2.err) : "(null)");
+            bad++; return;
+        }
+        pthread_attr_destroy(&attr);
+    }
+
+    // 4. Mutable enum payload isolation (arena vs non-arena, 409 rollback, tx_undo).
+    {
+        Desc *d_int = reg_desc(K_INT, 0, 0), *d_str = reg_desc(K_STR, 0, 0);
+        Desc *d_addr = reg_desc(K_STRUCT, 2, 1 + 4 * 2);
+        d_addr->args[0] = (Desc *)S("Addr");
+        d_addr->args[1] = (Desc *)S("city"), d_addr->args[2] = d_str;
+        d_addr->args[3] = (Desc *)S("zip"), d_addr->args[4] = d_int;
+        d_addr->args[1 + 3 * 2 + 1] = (Desc *)reg_zip;
+        Desc *d_sh = reg_desc(K_ENUM, 2, 4);
+        d_sh->args[0] = (Desc *)S("Sh"), d_sh->args[3] = 0;
+        Variant *v0 = rt_alloc(16 + 8, SCAN); v0->n = 0, v0->name = S("Dot");
+        u64 *s0 = rt_alloc(8, ATOMIC); *s0 = 0; v0->args[0] = (Desc *)s0;
+        Variant *v1 = rt_alloc(16 + 24, SCAN); v1->n = 1, v1->name = S("At");
+        v1->args[0] = d_addr, v1->args[1] = (Desc *)S("a");
+        u64 *s1 = rt_alloc(8, ATOMIC); *s1 = 1; v1->args[2] = (Desc *)s1;
+        d_sh->args[1] = (Desc *)v0, d_sh->args[2] = (Desc *)v1;
+        TableDecl *td = rt_alloc(sizeof(TableDecl), SCAN);
+        td->name = S("E"), td->at = S("t:1"), td->ncols = 2;
+        td->cols = rt_alloc(2 * sizeof(ColumnDecl), SCAN);
+        td->cols[0].name = S("id"), td->cols[1].name = S("sh");
+        td->row = reg_desc(K_STRUCT, 2, 1 + 4 * 2);
+        td->row->args[0] = (Desc *)S("E");
+        td->row->args[1] = (Desc *)S("id"), td->row->args[2] = d_int;
+        td->row->args[3] = (Desc *)S("sh"), td->row->args[4] = d_sh;
+        ProgramDecl p = {1, 0, 0, 0, &td, 0, 0, 0, 0};
+        tables_init(&p);
+        for (int ar = 0; ar < 2; ar++) {
+            tables_reset();
+            rt_arena_on = ar != 0;
+            u64 *a = rt_alloc(16, SCAN); a[0] = (u64)S("nyc"), a[1] = 100;
+            u64 *e = rt_alloc(16, SCAN); e[0] = 1, e[1] = (u64)a;
+            u64 row[2] = {0, (u64)e};
+            Row r = table_add(td, row);
+            a[1] = 999999;
+            rt_arena_on = false;
+            request_over();
+            if ((i64)((u64 *)((u64 *)r[1])[1])[1] != 100) { printf("FOUND: regress enum add leak (arena=%d)\n", ar); bad++; return; }
+            TryFrame f;
+            if (!rt_try_enter(&f)) {
+                table_before(td, r);
+                ((u64 *)((u64 *)r[1])[1])[1] = 999999;
+                table_after(td, r);
+                rt_try_leave(&f);
+                printf("FOUND: regress enum invalid rule accepted\n"); bad++; return;
+            }
+            if ((i64)((u64 *)((u64 *)r[1])[1])[1] != 100) { printf("FOUND: regress enum 409 rollback failed\n"); bad++; return; }
+            tx_undo();
+            if ((i64)((u64 *)((u64 *)r[1])[1])[1] != 100) { printf("FOUND: regress enum tx_undo failed\n"); bad++; return; }
+        }
+    }
+
+    // 5. files.c write_to w==0 unexpected EOF guard & json.c struct default deep copy.
+    {
+        reset_disk();
+        write_returns_zero = true;
+        TryFrame f;
+        Str *e = rt_try_enter(&f);
+        if (!e) { write_file(S("d/z"), S("abc")); rt_try_leave(&f); }
+        write_returns_zero = false;
+        if (!e || !strstr(cpath(e), "unexpected EOF")) { printf("FOUND: regress write_file w==0: %s\n", e ? cpath(e) : "(none)"); bad++; return; }
+
+        reg_def_list = list_new(0, 8, ATOMIC);
+        list_push(reg_def_list, 7);
+        Desc *d_int = reg_desc(K_INT, 0, 0), *d_li = reg_desc(K_LIST, 1, 1);
+        d_li->args[0] = d_int;
+        Desc *d_s = reg_desc(K_STRUCT, 1, 1 + 4 * 1);
+        d_s->args[0] = (Desc *)S("DefS"), d_s->args[1] = (Desc *)S("xs"), d_s->args[2] = d_li;
+        d_s->args[1 + 2 * 1 + 0] = (Desc *)reg_def_fn;
+        Parser ps = {(const u8 *)"{}", 2, 0, 0};
+        u64 *got = (u64 *)json_conv(json_value(&ps, S("")), d_s);
+        list_push((List *)got[0], 99);
+        if (reg_def_list->len != 1) { printf("FOUND: regress json_conv shared mutable struct default\n"); bad++; return; }
+    }
+    printf("regress: all 5 checks ok\n");
+}
+
 int main(int argc, char **argv) {
     D = mmap(0, sizeof(Disk), PROT_READ | PROT_WRITE, MAP_ANON | MAP_SHARED, -1, 0);
+    if (!strcmp(argv[1], "regress")) { regress_all(); printf(bad ? "SIM FAILED: %lld\n" : "SIM OK\n", (long long)bad); return bad != 0; }
     if (!strcmp(argv[1], "damage")) { damage_all(argv[2]); printf(bad ? "SIM FAILED: %lld\n" : "SIM OK\n", (long long)bad); return bad != 0; }
     read_script(argv[2]);
     for (int i = 3; i < argc; i++) if (!strcmp(argv[i], "arena")) acc_arena = true;

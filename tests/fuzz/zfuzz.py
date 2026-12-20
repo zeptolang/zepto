@@ -49,9 +49,9 @@ class Ctx:
         self.n = 0
         self.lock = threading.Lock()
         self.gocheck = None
-        # a long run builds hundreds of different programs: their objects go to a cache of its own, which is
-        # deleted with the rest at the end, not to the shared Go build cache (the quick run is the same every time)
-        self.env = dict(os.environ, GOCACHE=str(self.tmp / "gocache")) if a.long else None
+        # programs are built with a Go cache of their own, deleted with the rest at the end, not with the shared
+        # cache (each different program leaves several MB there)
+        self.env = dict(os.environ, GOCACHE=str(self.tmp / "gocache"))
 
     def file(self, data, ext=".zepto"):
         with self.lock:
@@ -126,8 +126,8 @@ def classify(ctx, src, code, err, origin):
             ctx.report("ice", norm(err.split("\n", 2)[-1] if "# prog" in err else err, True), src, err[:3000])
         else:
             first = next((l for l in err.split("\n") if l.startswith("panic:") or "error" in l), err[:200])
-            top = re.search(r"(?m)^main\.(\S+?)\(", err)  # the function that crashed
-            ctx.report("crash", norm(first) + (f" in {top.group(1)}" if top else ""), src, f"exit status {code}\n{err[:3000]}")
+            top = re.findall(r"(?m)^main\.(\S+?)\(", err)[:2]  # the function that crashed and its caller
+            ctx.report("crash", norm(first) + (" in " + " < ".join(top) if top else ""), src, f"exit status {code}\n{err[:3000]}")
         return False
     if code == 1:
         if not err.strip():
@@ -236,6 +236,8 @@ def comments(s):  # `#` comments, and `//` comments at the start of a line (fmt 
 
 
 def strip_lines(go):
+    # positions that the generated code carries (tables: at: "m.zepto:6", line: 6; tests: "m.zepto:14") move with fmt
+    go = re.sub(r"\.zepto:\d+", ".zepto:N", re.sub(r"\bline: \d+", "line: N", go))
     return [l for l in go.split("\n") if not l.startswith("//line")]
 
 
@@ -594,6 +596,9 @@ def bisect(alive, ok):
 # --- the corpus ---
 
 def corpus(ctx):
+    if ctx.a.quick:  # a fixed copy: new tests and a missing zepto-bench must not change the quick run
+        files = sorted((HERE / "corpus").glob("*.zepto"))
+        return [f.read_text() for f in files]
     files = [p for p in sorted(REPO.glob("tests/**/*.zepto")) if "fuzz" not in p.parts]  # not the findings
     files += sorted(REPO.glob("examples/*.zepto")) + [REPO / "tests/fmt/messy.txt"]
     bench = ctx.a.bench or os.environ.get("ZEPTO_BENCH")
@@ -668,7 +673,7 @@ def round_(ctx, seed, sizes, only, jobs):
     if "gocalls" in only and not ctx.stats["rounds"]:  # the same every round
         gocalls_part(ctx)
     ctx.stats["rounds"] += 1
-    if ctx.env:  # keep the disk use of a long run to one round's worth (~600 MB)
+    if ctx.a.long:  # keep the disk use of a long run to one round's worth (~600 MB)
         shutil.rmtree(ctx.env["GOCACHE"], ignore_errors=True)
         for d in ctx.tmp.glob("f*"):
             shutil.rmtree(d, ignore_errors=True)

@@ -1,0 +1,142 @@
+# Corners that are easy to get wrong in the compiler.
+enum Tok { Num(v: int), Op(c: str), End }
+enum Color { Red, Green }
+struct Account {
+    id: int
+    owner: str = "nobody"
+    log: [str] = []
+    limit: int?
+    fn add(self, s: str) { self.log.append(s) }
+    fn make(id: int) -> Account { return Account(id, owner="made") }
+}
+type Grid = [[int]]
+let LIMIT = 10
+let names: {int: str} = {1: "one"}
+
+fn lex(s: str) -> [Tok] {
+    let out: [Tok] = []
+    let i = 0
+    while i < len(s) {
+        let c = s[i]
+        if c.isdigit() {
+            let j = i
+            while j < len(s) and s[j].isdigit() { j += 1 }
+            out.append(Num(int(s[i:j])))
+            i = j
+            continue
+        } elif c != " " {
+            out.append(Op(c))
+        }
+        i += 1
+    }
+    out.append(End)
+    return out
+}
+
+# return, break and continue from inside try, nested
+fn nested(n: int) -> str {
+    let trace = ""
+    for i in range(n) {
+        try {
+            try {
+                if i == 1 { continue }
+                if i == 3 { return trace + "R" }
+                fail(f"e{i}")
+            } catch e {
+                trace += e
+                if i == 2 { fail("again") }
+            }
+            trace += "."
+        } catch e2 { trace += "!" }
+    }
+    return trace
+}
+
+fn side(xs: [int], v: int) -> int { xs.append(v); return v }
+
+fn describe(t: Tok?) -> str {
+    return match t {
+        none => "nothing"
+        Num(v) if v > 9 => "big"
+        Num(_) => "small"
+        Op("+" | "-") => "sign"
+        tok => str(tok)
+    }
+}
+
+fn find(xs: [int], v: int) -> int? {
+    for i, x in enumerate(xs) { if x == v { return i } }
+    return none
+}
+
+fn apply(f: fn(int) -> int, n: int) -> int { return f(n) }
+
+fn main() {
+    print(lex("12+3"), [describe(t) for t in lex("12 + 3 *")], describe(none))
+    print(nested(5), nested(1))
+
+    # evaluation order when a later operand needs statements
+    let log: [int] = []
+    let r = side(log, 1) + (if side(log, 2) > 1 { side(log, 3) } else { 0 }) + side(log, 4)
+    print(r, log)
+    let ok = len(log) > 100 and [x for x in log if 1 // 0 > 0] == []
+    print(ok, 5 if ok else 6)
+
+    # none tracking
+    let a = Account(1)
+    if a.limit == none { a.limit = 5 }
+    a.limit += 1
+    print(a.limit, a)
+    let p = find([4, 5], 5)
+    if p == none or p < 0 { print("no") } else { print("at", p) }
+    while p != none { p = if p > 0 { p - 1 } else { none } }
+    print(p)
+    let m: {str: int?} = {"a": none}
+    print(m.get("a"), m.get("b"), "a" in m)
+    print(Account.make(7).owner, (find([1], 2) ?? 40) + 2)
+
+    # closures share variables
+    let count = 0
+    let bump = () => { count += 1 }
+    bump(); bump()
+    let fs = [(x: int) => x * k for k in range(3)]
+    print(count, [f(10) for f in fs], apply(x => x * x, 7), apply(abs, -3))
+    fn fact(n: int) -> int { return 1 if n <= 1 else n * fact(n - 1) }
+    print(fact(20))
+
+    # maps and sets
+    let d = {(1, "a"): [1.0], (2, "b"): []}
+    d[(2, "b")].append(2)
+    for (n, s), v in d.items() { print(n, s, v, end="; ") }
+    d.pop((1, "a"))
+    d[(1, "a")] = [3]
+    print(list(d), len(d))
+    let cs = {Red: 1}
+    cs[Green] = 2
+    print(cs, {1, 2} | {3}, {1, 2} & {2, 3}, {1, 2} - {2}, {2, 1} == {1, 2})
+    let q = {x: x * x for x in range(5) if x != 2}
+    q.pop(0)
+    print(q, names[1], sorted({3, 1, 2}))
+    let groups: {str: [int]} = {}
+    for w, n in [("x", 1), ("y", 2), ("x", 3)] { groups.setdefault(w, []).append(n) }
+    print(groups)
+    try { for k in q { q.pop(k) } } catch e { print(e) }
+
+    # lists
+    let g: Grid = [[0] * 3 for _ in range(2)]
+    g[1][2] = 5
+    g[0], g[1] = g[1], g[0]
+    print(g, g[-1][-1])
+    let xs = [5, 3, 9]
+    let ys = xs
+    ys.sort(reverse=true)
+    xs += [1]
+    print(xs, ys, xs.copy() == ys, xs.index(9), 9 in xs, 4 not in xs)
+    let people = [("bob", 30), ("al", 25), ("cy", 30)]
+    people.sort(key=(p) => (-p.1, p.0))
+    print(people, min(people, key=p => p.1).0, max([2, 8, 8], default=0))
+    let st = [1, 2, 3, 4]
+    print(st.pop(), st.pop(0), st.pop(1), st)
+    let t = "a\tb {x}"
+    print(t, f"{{x}} {t}" if false else "ok")
+}

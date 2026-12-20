@@ -8,5 +8,5 @@ compiler-22 ^ice: constant N overflows int
 compiler-22 ^ice: cannot use N E float constant E as int value in argument to ruleSize
 compiler-25 ^fmt: formatting is not stable
 compiler-26 ^fmt: fmt changes the meaning \(exit 1 -> 0\)
-compiler-21 ^crash: panic: runtime error: invalid memory address or nil pointer dereference in \(\*checker\)\.check$
+compiler-21 ^crash: panic: runtime error: invalid memory address or nil pointer dereference in \(\*checker\)\.check < \(\*checker\)\.(field|builtin)$
 compiler-22 ^ice: cannot convert N E float constant E to type int$

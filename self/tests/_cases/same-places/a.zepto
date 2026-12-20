@@ -1,0 +1,5 @@
+fn main() {
+    let a = one(1)
+    print(a + 1)
+}
+fn one(x: int) -> int { return x + 1 }

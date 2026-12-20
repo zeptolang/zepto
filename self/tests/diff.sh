@@ -51,7 +51,7 @@ while IFS= read -r f; do
 done < "$tmp/files"
 ls "$tmp"/m/*.zepto > "$tmp/mangled"
 # programs of several files, for check: every folder of tests/files, tests/testing, examples, and self
-for d in tests/files/*/ tests/files/errors/*/ tests/testing/*/ examples/*/ self/; do echo "${d%/}"; done | grep -v '^tests/files/errors$' > "$tmp/folders"
+for d in tests/files/*/ tests/files/errors/*/ tests/testing/*/ examples/*/ self/tests/_cases/*/ self/; do echo "${d%/}"; done | grep -v '^tests/files/errors$' > "$tmp/folders"
 cat "$tmp/files" "$tmp/folders" > "$tmp/both"
 python3 self/tests/has_go.py build/zepto "@$tmp/both" > "$tmp/go" || { echo "has_go.py failed"; exit 2; }
 bad=0

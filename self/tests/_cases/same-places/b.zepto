@@ -1,0 +1,5 @@
+fn moo() {
+    let a = two("s")
+    print(a + "!")
+}
+fn two(x: str) -> str { return x + "1" }

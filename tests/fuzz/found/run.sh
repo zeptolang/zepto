@@ -6,6 +6,7 @@
 #   # expect: stderr RE        the error message matches the regular expression RE
 #   # expect: stderr-not RE    the error message does not match RE
 # A crash, a hang or an internal compiler error (exit status 2 or more) always counts as reproduced.
+# Files named NN-fmt-*.zepto are given to `zepto fmt` (on a copy) instead of `zepto run`.
 [ -x "$1" ] || { echo "usage: tests/fuzz/found/run.sh path/to/zepto"; exit 2; }
 zepto=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 cd "$(dirname "$0")" || exit 2
@@ -14,7 +15,10 @@ n=0 bad=0
 for f in [0-9]*.zepto; do
     n=$((n + 1))
     expect=$(sed -n 's/^# expect: //p' "$f" | head -1)
-    timeout 300 "$zepto" run "$f" > "$tmp/out" 2> "$tmp/err" < /dev/null
+    case "$f" in
+    *-fmt-*) cp "$f" "$tmp/fmt.zepto"; timeout 300 "$zepto" fmt "$tmp/fmt.zepto" > "$tmp/out" 2> "$tmp/err" < /dev/null ;;
+    *) timeout 300 "$zepto" run "$f" > "$tmp/out" 2> "$tmp/err" < /dev/null ;;
+    esac
     code=$?
     why=""
     case "$expect" in

@@ -96,7 +96,8 @@ Known findings, left out by the generator until they are fixed (`exprgen.KNOWN`,
 compiler-02 (`-0.0` in constants), 03 (math overflow and domain errors), 04 (float formats for big), 05 (`pow` with
 negative modulus), 06 (repr of non-printable characters), 07 (`1_000` and Unicode digits), 08 (float `sum`),
 09 (format details), 10 (last digit of float `**`), 11 (sign of float `//` and `%`), 12 (Unicode special casing),
-13 (`\x1c`-`\x1f` and line ends). compiler-01 and 14 (Go that does not build) are matched in `known.txt` instead.
+13 (`\x1c`-`\x1f` and line ends), 23 (`round` with negative digits), 24 (eager comparison chains). compiler-01, 14,
+22 (Go that does not build) and 25 (`zepto fmt`) are matched in `known.txt` instead.
 
 ## Findings
 
@@ -125,10 +126,16 @@ in `notes/findings/compiler-NN-*.md` with the expected and actual result and the
 | 18 | wrong result | `x + y * z` on floats is fused (FMA) on arm64 and differs from Python |
 | 19 | bad message | `set.remove` of a missing element says "is not in the map" |
 | 20 | wrong result | a global set by a function that reads a later global sees 0 / nil (SPEC: "in any order") |
+| 21 | crash | `fn f(self) { ... }` outside a struct or enum: nil pointer in check.go |
+| 22 | Go does not build | field rule limits out of range: `int(99999999999999999999999..100)`, `str(..1e309)` |
+| 23 | wrong result | `round(2.304e+29, -1)` is `2.3039999999999995e+29` |
+| 24 | wrong result | `a < b < c < d` evaluates b and c even when `a < b` is false (side effects, errors) |
+| 25 | `zepto fmt` fails | "formatting is not stable" (exit 3) for a block inside a block: `fn main() {{{}}}` |
 
-17 was found in generated programs, 18 in the short programs, 19 and 20 by hand-written probes of odd declarations
-(cyclic types, `main` with parameters, recursive defaults, initialisation order); the rest by the expressions.
-No crash, hang or Go panic of the compiler and no unstable or meaning-changing `zepto fmt` was found.
+14 and 17 were found in generated programs, 18 in the short programs, 21, 22 and 25 in mutated programs of the
+benchmark, 19 and 20 by hand-written probes of odd declarations (cyclic types, `main` with parameters, recursive
+defaults, initialisation order); the rest by the expressions. `tests/fuzz/reduce.py` makes a failing program small
+(lines, then tokens). No hang of the compiler and no meaning-changing `zepto fmt` was found.
 
 Seen, not filed: compile time grows fast with nesting (a list literal nested 300 deep takes 4 s, 2 000 deep over
 2 minutes); a fatal Go error (out of memory) loses the buffered output printed before it.

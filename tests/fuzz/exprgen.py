@@ -280,7 +280,7 @@ def FM(a, b):  # float %
 
 ENV = {k: v for k, v in globals().items() if k in "CHAIN FM WS WSL SC FD C I A R S PI PF NC BANG SUM SUMF PW BPW FPW SH RND RG TD Skip MATH POW FMT".split()}
 ENV.update(sqrt=math.sqrt, floor=math.floor, ceil=math.ceil, isqrt=math.isqrt, gcd=math.gcd, inf=math.inf,
-           pi=math.pi, exp=lambda x: MATH(math.exp, x), log=lambda x: MATH(math.log, x), sin=math.sin, cos=math.cos,
+           pi=math.pi, exp=lambda x: MATH(math.exp, x), log=lambda x: MATH(math.log, x), sin=lambda x: MATH(math.sin, x), cos=lambda x: MATH(math.cos, x),
            atan2=math.atan2)
 
 ERRORS = (ZErr, ZeroDivisionError, IndexError, KeyError, ValueError, OverflowError)

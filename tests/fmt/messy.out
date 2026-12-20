@@ -96,3 +96,9 @@ fn blocks() {
         }
     }
 }
+
+# a number, a dot and a number are not always one number
+fn dots() {
+    let t = (1, 2)
+    print(t.0, t.1, 2 .0, 1 .x, 2.5 .y)
+}

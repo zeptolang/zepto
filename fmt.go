@@ -436,6 +436,8 @@ func (f *formatter) space(p, i int) bool {
 		return true
 	case a.is("(") || a.is("[") || a.is("{") || a.is(".") || a.is("~"):
 		return false
+	case b.is(".") && (a.Kind == tInt || a.Kind == tFloat): // 2 .0 is a field of 2, and must not become 2.0
+		return true
 	case b.is(")") || b.is("]") || b.is("}") || b.is(",") || b.is(".") || b.is(":") || b.is("!") || b.is("?"):
 		return false
 	case b.is("(") || b.is("["):

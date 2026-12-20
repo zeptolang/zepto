@@ -1,0 +1,16 @@
+brackets.zepto:4:5: error: unexpected `if`
+        if total > 2 { print(total) }
+        ^
+    help: the `(` on line 3, column 17 is not closed
+brackets.zepto:9:5: error: expected an expression, found `let`
+        let y = 3
+        ^
+    help: the `[` on line 8, column 14 is not closed
+brackets.zepto:14:5: error: expected `)` after the arguments, found `let`
+        let z = 1
+        ^
+    help: the `(` on line 13, column 17 is not closed
+brackets.zepto:18:23: error: expected an expression, found the `}` that ends the f-string expression
+        return f"item {n +}"
+                          ^
+    help: finish the expression before the `}`, or remove what is left of it

@@ -172,9 +172,29 @@ func (p *parser) expect(s, where string) *Token {
 		default:
 			help = "write `" + s + "` before " + describe(t)
 		}
+		if o := p.open(); o != nil && (s == ")" && o.is("(") || s == "]" && o.is("[")) {
+			help = fmt.Sprintf("the `%s` on line %d, column %d is not closed", o.Text, o.Pos.Line, o.Pos.Col)
+		}
 		failAt(t.Pos, help, "%s, found %s", strings.TrimSpace("expected `"+s+"` "+where), describe(t))
 	}
 	return p.next()
+}
+
+// open returns the bracket that is still open where the parser stands, if there is one.
+func (p *parser) open() *Token {
+	depth := 0
+	for j := p.i - 1; j >= 0; j-- {
+		switch t := &p.toks[j]; {
+		case t.is(")") || t.is("]") || t.is("}"):
+			depth++
+		case t.is("(") || t.is("[") || t.is("{"):
+			if depth == 0 {
+				return t
+			}
+			depth--
+		}
+	}
+	return nil
 }
 
 func (p *parser) ident(what string) *Token {
@@ -962,6 +982,10 @@ func (p *parser) expr() Expr {
 		p.next()
 		c := p.or()
 		if !p.at("else") {
+			p.i = ifTok
+			if o := p.open(); o != nil && (o.is("(") || o.is("[")) && o.Pos.Line < t.Pos.Line { // (1 + 2  and then a line with if
+				failAt(t.Pos, fmt.Sprintf("the `%s` on line %d, column %d is not closed", o.Text, o.Pos.Line, o.Pos.Col), "unexpected `if`")
+			}
 			failAt(t.Pos, "a conditional value is written `if c { a } else { b }`", "unexpected `if`")
 		}
 		elseTok := p.i
@@ -1376,9 +1400,15 @@ func (p *parser) primary() Expr {
 		if last := &p.toks[j]; last.Kind != tNL {
 			if (last.Kind == tOp || last.Kind == tKeyword) && last.Pos.Line < t.Pos.Line {
 				help = fmt.Sprintf("line %d ends with `%s`, so it goes on here: finish it there, or remove the `%s`", last.Pos.Line, last.Text, last.Text)
+				if o := p.open(); last.is(",") && o != nil && (o.is("(") || o.is("[")) { // [1, 2,  and no ]
+					help = fmt.Sprintf("the `%s` on line %d, column %d is not closed", o.Text, o.Pos.Line, o.Pos.Col)
+				}
 			}
 			break
 		}
+	}
+	if t.Kind == tEOF && p.src == "" { // the tokens are those between { and } of an f-string
+		failAt(t.Pos, "finish the expression before the `}`, or remove what is left of it", "expected an expression, found the `}` that ends the f-string expression")
 	}
 	if help == "" {
 		help = "a value is missing here: write it before " + describe(t)

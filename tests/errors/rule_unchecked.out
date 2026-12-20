@@ -1,0 +1,21 @@
+rule_unchecked.zepto:6:11: error: a rule on a column of a table is never checked
+        role: Role
+              ^
+    help: a rule is checked where a value comes in: put it on the field of the struct that the route reads, or on the parameter of the route
+rule_unchecked.zepto:7:12: error: a rule on a column of a table is never checked
+        level: int(1..5) = 1
+               ^
+    help: a rule is checked where a value comes in: put it on the field of the struct that the route reads, or on the parameter of the route
+... and 1 more "a rule on a column of a table is never checked" (line 8)
+rule_unchecked.zepto:11:32: error: a rule inside a tuple is never checked
+    struct Grant { who: str, what: (Role, int) }
+                                   ^
+    help: use a struct with a field for it
+rule_unchecked.zepto:16:12: error: `parse_json` does not check the rule of this type
+        let r: Role = parse_json("\"boss\"")
+               ^
+    help: read it into a struct that has a field of this type
+rule_unchecked.zepto:17:13: error: `parse_json` does not check the rule of this type
+        let rs: [Role] = parse_json("[\"boss\"]")
+                ^
+    help: read it into a struct that has a field of this type

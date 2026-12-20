@@ -76,6 +76,7 @@ func check(prog *Program, d *Diags) {
 			prog.usesTables = true
 		}
 	}
+	c.rulesUnchecked()
 	c.order()
 	c.rows()
 	if m := c.scopes[0]["main"]; (m == nil || m.fn == nil) && prog.Dir {
@@ -353,6 +354,61 @@ func (c *checker) order() {
 	}
 	c.d.add2(a.Pat.Pos, "`"+next(0).name+"` is declared at", path[1].Pat.Pos, "give one of them a first value that does not use the others",
 		"these global variables need each other for their first values: %s", strings.Join(parts, ", "))
+}
+
+// rulesUnchecked refuses a rule where it would be accepted and never checked. A rule is checked when a
+// value comes from outside into a field of a struct or a parameter of a route.
+func (c *checker) rulesUnchecked() {
+	var has func(te TypeExpr, depth int) bool
+	has = func(te TypeExpr, depth int) bool {
+		switch te := te.(type) {
+		case *RuleType:
+			return true
+		case *GenType:
+			return slices.ContainsFunc(te.Args, func(a TypeExpr) bool { return has(a, depth) })
+		case *NameType:
+			for _, d := range c.prog.Types {
+				if d.Name == te.Name && depth < 20 {
+					return has(d.TE, depth+1)
+				}
+			}
+		}
+		return false
+	}
+	tuple := func(n any) bool {
+		if g, ok := n.(*GenType); ok && g.Kind == "tuple" && has(g, 0) {
+			c.err(g.pos, "use a struct with a field for it", "a rule inside a tuple is never checked")
+			return false
+		}
+		return true
+	}
+	for _, s := range c.prog.Structs {
+		for _, f := range s.Fields {
+			if f.TE == nil {
+				continue
+			}
+			if s.Table && has(f.TE, 0) {
+				c.err(f.TE.TP(), "a rule is checked where a value comes in: put it on the field of the struct that the route reads, or on the parameter of the route",
+					"a rule on a column of a table is never checked")
+			} else {
+				visit(f.TE, tuple)
+			}
+		}
+	}
+	visit(c.prog, func(n any) bool {
+		if l, ok := n.(*LetStmt); ok && l.TE != nil && has(l.TE, 0) {
+			x := l.X
+			for cv, ok := x.(*Conv); ok; cv, ok = x.(*Conv) {
+				x = cv.X
+			}
+			if call, ok := x.(*Call); ok {
+				if id, ok := call.Fn.(*Ident); ok && id.Sym == nil && id.Name == "parse_json" {
+					c.err(l.TE.TP(), "read it into a struct that has a field of this type", "`parse_json` does not check the rule of this type")
+				}
+			}
+		}
+		return tuple(n)
+	})
 }
 
 // --- parts of rows ---

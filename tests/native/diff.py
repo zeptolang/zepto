@@ -89,7 +89,7 @@ KNOWN = {
         "a list that doubles in a loop until the memory is gone",
         "Programs run with RLIMIT_AS of 3 GB (MEM_LIMIT; 8 GB are shared by every agent in the container). "
         "Go ends with `fatal error: (runtime: )out of memory`, a dump and status 2; the native runtime says "
-        "`runtime error: out of memory` with status 1, or is killed (-9) when the system runs out first, or "
+        "`runtime error: out of memory` with status 1, or either is killed (-9) when the container runs out first, or "
         "runs out of time: near the limit its collector runs again and again (9 s for rand.py seed 1021, "
         "program 3188, where Go stops after 2 s). Recognized: so, and the native stdout begins with the Go "
         "one (rand.py seed 1019, program 2539)."),
@@ -258,8 +258,9 @@ def error_of(err):
 
 def known(src, w, g):
     """The name of the difference of KNOWN that explains reference answer w and native answer g, or None."""
-    if w[1] == 2 and re.search(r"^fatal error: .*out of memory", w[2], re.M) and (g is None or g[0].startswith(w[0]) and (
-            g[1] == -9 or (g[1] == 1 and "runtime error: out of memory" in g[2]))):
+    oom_w = w[1] == -9 or (w[1] == 2 and re.search(r"^fatal error: .*out of memory", w[2], re.M))
+    oom_g = g is None or g[1] == -9 or (g[1] == 1 and "runtime error: out of memory" in g[2])
+    if oom_w and oom_g and (g is None or g[0].startswith(w[0])):
         return "out of memory"
     if g is None: return None
     if go_index(w, g): return "constant index, Go's wrong index"

@@ -1435,6 +1435,14 @@ bool table_broken(TableDecl *d, i64 *id, Str **why, Str **fix) {
 // --- the start ---
 
 void tables_init(ProgramDecl *p) {
+    bool arena = rt_arena_on;
+    rt_arena_on = false;
+    TryFrame f;
+    Str *err = rt_try_enter(&f);
+    if (err) {
+        rt_arena_on = arena;
+        refuse(rt_caught_has ? rt_caught_status : -1, err);
+    }
     program = p;
     journal_init(p);
     tx.no = 1;
@@ -1466,6 +1474,8 @@ void tables_init(ProgramDecl *p) {
             }
         }
     }
+    rt_try_leave(&f);
+    rt_arena_on = arena;
 }
 
 void tables_reset(void) {

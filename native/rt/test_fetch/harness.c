@@ -5,7 +5,7 @@
 //   harness answers < FILE           HTTP answers as bytes, through a connection in memory (answers.go)
 //   harness urls < FILE              what is made of addresses (answers.go urls)
 //   harness dns RESOLV HOSTS NAME..  the addresses of names; -t SECONDS before the names
-//   harness many HOST:PORT SLOW QUICK  routes as a service runs them: a stack and an arena each, one loop
+//   harness many PORT,.. SLOW QUICK    routes as a service runs them: a stack and an arena each, one loop
 //   harness loop URL COUNT           the time of COUNT fetches one after the other
 //
 // Memory: every case or route has an arena. Built with -DASAN each block is a malloc of its own that is
@@ -327,7 +327,7 @@ typedef struct Route {
 static Route *routes, *now_running;
 static void *loop_sp;
 static int nroutes, alive, poller;
-static char *host;
+static i64 ports[64], nports;
 static i64 max_stack, waits;
 
 void switch_to(void **save, void *to);
@@ -424,7 +424,7 @@ static void body_of_route(Route *r) { // like a route of a program: values befor
     i64 size = 10 + r->id * 37 % 9000;
     bool ok = true;
     for (int round = 0; round < (r->quick ? 1 : 2); round++) {
-        url = rt_sprintf("http://%c/%d/%d/%d/%d", host, (i64)r->id, (i64)round, size, r->quick ? (i64)(r->id % 20) : (i64)1200);
+        url = rt_sprintf("http://%s:%d/%d/%d/%d/%d", S("127.0.0.1"), ports[r->id % nports], (i64)r->id, (i64)round, size, r->quick ? (i64)(r->id % 20) : (i64)1200);
         void *h = new_headers();
         map_set(h, (u64)S("X-Check"), (u64)before);
         Response *a = fetch_(url, S("POST"), before, h, 30);
@@ -495,12 +495,16 @@ int main(int argc, char **argv) {
     getrlimit(RLIMIT_NOFILE, &rl);
     rl.rlim_cur = rl.rlim_max < 10240 ? rl.rlim_max : 10240;
     setrlimit(RLIMIT_NOFILE, &rl);
+    dns_resolv_conf = getenv("FETCH_RESOLV");
     const char *what = argc > 1 ? argv[1] : "";
     if (!strcmp(what, "cases")) cases();
     else if (!strcmp(what, "answers")) answers();
     else if (!strcmp(what, "urls")) urls();
     else if (!strcmp(what, "dns") && argc > 4) names(argc - 2, argv + 2);
-    else if (!strcmp(what, "many") && argc == 5) host = argv[2], many(atoi(argv[3]), atoi(argv[4]));
+    else if (!strcmp(what, "many") && argc == 5) {
+        for (char *p = argv[2], *s; (s = strsep(&p, ",")) && nports < 64;) ports[nports++] = atoi(s);
+        many(atoi(argv[3]), atoi(argv[4]));
+    }
     else if (!strcmp(what, "loop") && argc == 4) {
         i64 t = rt_now();
         int n = atoi(argv[3]);

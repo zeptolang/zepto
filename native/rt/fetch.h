@@ -113,6 +113,7 @@ typedef struct NetAddr {
     u8 ip[16]; // IPv4 in the first four bytes; an IPv4 address written as IPv6 (::ffff:1.2.3.4) counts as IPv4
     i64 v6;
     i64 scope; // 3 in fe80::1%3
+    i64 none;  // there was no address, as in http://:80/: this computer (0.0.0.0), shown as ":80"
 } NetAddr;
 
 enum { NET_TIMEOUT = -200001, NET_STOP = -200002 }; // the time is over; rt_wait said to give up

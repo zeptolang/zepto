@@ -74,7 +74,7 @@ for stage in $stages; do
         fi
     done < "$list"
     if [ $stage = check ] || [ $stage = mutants ]; then
-        echo "$stage: $same of $((n - skipped)) match; $skipped of $n use what self does not check yet (Go packages, tables, routes, JSON, html)"
+        echo "$stage: $same of $((n - skipped)) match; $skipped of $n use what self does not check yet (Go packages)"
     else
         echo "$stage: $same of $n match"
     fi

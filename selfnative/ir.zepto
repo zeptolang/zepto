@@ -64,8 +64,9 @@ fn new_ins(op: str) -> Ins {
     return Ins(op)
 }
 
+# copy_ins is a copy of the instruction (its arguments are shared, as in Go's `load := *ins`).
 fn copy_ins(i: Ins) -> Ins {
-    return Ins(i.op, i.dst, i.a, i.b, i.c, i.imm, i.cond, i.size, i.hdr, i.line, i.file, i.sym, i.t, i.e, i.args.copy())
+    return i.copy()
 }
 
 fn new_reg(f: Func, cls: int) -> int {

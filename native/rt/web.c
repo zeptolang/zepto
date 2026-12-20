@@ -665,6 +665,9 @@ typedef struct Conn {
     bool last_post; // the last request was a POST (net/http's lastMethod)
     bool rst;    // closed as net/http closes after a bad request while bytes are still unread: a reset
     i64 drain;   // bytes of a body still to be read away before the connection is closed
+    bool chd;    // a chunked body is read away
+    i64 hold_at; // where the answer that waits for it begins in out
+    i64 ch_left, ch_budget; // a chunked body read away: bytes left of its chunk (-1, -2 as Body.left), of the 100 MB
     bool hold;   // the answer waits until they are
     bool waitclose; // closeWriteAndWait of net/http: the writing side is shut, the socket closed 500 ms later
     i64 linger;  // the time in ms to close it, while it waits so (unread, out of the loop of events)
@@ -883,6 +886,7 @@ typedef struct Body {
     Buf b;      // the body, up to max_body + 1 bytes
     i64 total;  // bytes of the body read in all
     bool done, err;
+    i64 resume, left; // when more bytes are needed: where, and the bytes left of a chunk (-1: its size line, -2: the trailer)
 } Body;
 
 // Reads a chunked body from in[from, n): 1 when it is complete (or broken: err), 0 when more bytes are
@@ -892,7 +896,7 @@ static int chunked(const u8 *p, i64 n, i64 from, Body *body, i64 limit, i64 *end
     for (;;) {
         i64 j = i;
         while (j < n && p[j] != '\n') j++;
-        if (j == n) return j - i > 4096 ? (body->err = true, *end = i + 4096, 1) : 0;
+        if (j == n) return j - i > 4096 ? (body->err = true, *end = i + 4096, 1) : (body->resume = i, body->left = -1, 0);
         i64 e = j;
         if (e > i && p[e - 1] == '\r') e--;
         while (e > i && (p[e - 1] == ' ' || p[e - 1] == '\t')) e--; // trailing white space
@@ -910,7 +914,7 @@ static int chunked(const u8 *p, i64 n, i64 from, Body *body, i64 limit, i64 *end
         if (size > ((u64)1 << 62)) return body->err = true, *end = i, 1;
         i = j + 1;
         if (size == 0) { // the trailer: \r\n, or header lines up to an empty one (net/http peeks at 2 bytes first)
-            if (n - i < 2) return 0;
+            if (n - i < 2) return body->resume = i, body->left = -2, 0;
             if (p[i] == '\r' && p[i + 1] == '\n') {
                 body->done = true;
                 *end = i + 2;
@@ -919,7 +923,7 @@ static int chunked(const u8 *p, i64 n, i64 from, Body *body, i64 limit, i64 *end
             for (;;) {
                 i64 m = i;
                 while (m < n && p[m] != '\n') m++;
-                if (m == n) return 0;
+                if (m == n) return body->resume = i, body->left = -2, 0;
                 i64 len = m - i;
                 if (len > 0 && p[m - 1] == '\r') len--;
                 i = m + 1;
@@ -934,7 +938,8 @@ static int chunked(const u8 *p, i64 n, i64 from, Body *body, i64 limit, i64 *end
             i64 part = n - i < (i64)size ? n - i : (i64)size;
             if (body->b.n + part > limit) part = limit - body->b.n > 0 ? limit - body->b.n : 0;
             if (part > 0) buf_add(&body->b, p + i, part);
-            return 0;
+            body->total += n - i < (i64)size ? n - i : (i64)size;
+            return body->resume = i, body->left = (i64)size, 0;
         }
         i64 take = (i64)size;
         if (body->b.n + take > limit) take = limit - body->b.n > 0 ? limit - body->b.n : 0;
@@ -1398,7 +1403,7 @@ static bool serve_one(Conn *c) {
     Route *r = find_route(q, &allow);
     // the body: all of it for a route (up to max_body + 1 kept), else at most 256 KB are taken in
     i64 limit = r ? max_body + 1 : 0;
-    Body body = {{0}, 0, false, false};
+    Body body = {{0}, 0, false, false, 0, 0};
     i64 reqend = end;
     bool close = false;
     if (r && cont && (isch || clen > 0) && !c->cont) {
@@ -1414,9 +1419,10 @@ static bool serve_one(Conn *c) {
                 c->reading = c->body_wait = true;
                 return false;
             }
-            if (!done && !c->eof) { // more than 1 MB past max_body has come: 413 now, the rest is read away, then closed
-                reqend = n;
-                c->drain = 100 << 20, close = true, c->waitclose = true;
+            if (!done && !c->eof) { // past the limit: as answer() of runtime/web.go, up to 100 MB more are read away, then 413
+                reqend = body.resume;
+                c->ch_left = body.left, c->ch_budget = (i64)(100 << 20) - (body.total - (max_body + 1)) + (body.left > 0 ? body.left : 0);
+                c->drain = 1, c->hold = c->chd = true; // until the chunks end (keep-alive), break (close) or 100 MB are read
             } else
             if (!done) body.err = true, reqend = n; // the body ends early
             if (body.err && r && body.b.n > max_body) body.err = false, close = true; // io.ReadAll stopped at the limit first
@@ -1478,7 +1484,8 @@ static bool serve_one(Conn *c) {
     c->t0 = 0, c->idle_at = now_s(), c->body_wait = false;
     c->reading = false;
     c->cont = false;
-    if (wants_close(q) || shutting) close = true;
+    // HTTP/1.0: keep-alive as wantsHttp10KeepAlive says (hasToken of the first line), close tokens or not (respond)
+    if ((q->minor != 0 && wants_close(q)) || shutting) close = true;
     Answer *a;
     if (!r) {
         if (allow) {
@@ -1514,6 +1521,7 @@ static bool serve_one(Conn *c) {
     i64 arena = r->d->reads ? rt_arena_begin() : -1; // the memory of this request
     rt_arena_on = arena >= 0;
     a = attempt(r, q);
+    c->hold_at = c->out.n; // where this answer begins, should it have to say Connection: close later
     respond(c, q, a, close);
     rt_arena_on = false;
     rt_arena_end(arena); // nothing of the request is used from here on
@@ -1591,7 +1599,58 @@ static bool flush_conn(i64 idx) {
 
 static void work(i64 idx) {
     Conn *c = conns[idx];
-    if (c->drain) {
+    while (c->chd && c->ch_left != 0 && c->ch_budget > 0 && c->ch_left > -3) { // a chunked body (see serve_one)
+        i64 avail = c->in.n - c->at;
+        if (c->ch_left > 0) {
+            i64 k = avail < c->ch_left ? avail : c->ch_left;
+            if (k > c->ch_budget) k = c->ch_budget;
+            c->at += k, c->ch_left -= k, c->ch_budget -= k;
+            if (c->ch_left > 0) break;
+            c->ch_left = -4; // the CR LF after the chunk
+        }
+        if (c->ch_left == -4) {
+            if (c->in.n - c->at < 2) break;
+            bool crlf = c->in.p[c->at] == '\r' && c->in.p[c->at + 1] == '\n';
+            c->at += 2;
+            if (!crlf) { c->ch_left = -3; break; } // broken: closed
+            c->ch_left = -1;
+        }
+        Body b = {{0}, 0, false, false, 0, 0};
+        const u8 *q0 = c->ch_left == -2 ? (const u8 *)"0\r\n" : 0;
+        i64 end = 0;
+        if (q0) { // the trailer: parsed after a size line of 0
+            Buf t = {0};
+            buf_c(&t, "0\r\n");
+            buf_add(&t, c->in.p + c->at, c->in.n - c->at);
+            int r = chunked(t.p, t.n, 0, &b, 0, &end);
+            if (!r) break;
+            c->at += end - 3, c->ch_left = b.err ? -3 : 0;
+            break;
+        }
+        int r = chunked(c->in.p + c->at, c->in.n - c->at, 0, &b, 0, &end);
+        c->ch_budget -= b.total;
+        if (r) { c->at += end, c->ch_left = b.err ? -3 : 0; break; }
+        c->at += b.resume, c->ch_left = b.left;
+        if (b.left == -1 && b.resume == 0) break; // a size line still to come
+    }
+    if (c->chd && c->ch_left != 0 && c->ch_budget > 0 && c->ch_left > -3 && !c->eof) {
+        c->reading = c->body_wait = true, c->t0 = c->t0 ? c->t0 : now_s();
+    } else if (c->chd) { // the chunked body is read away: the answer goes
+        if (c->ch_left != 0) { // 100 MB (tooBig: closeWriteAndWait) or broken: the answer says Connection: close
+            c->closing = true, c->waitclose = c->ch_left > -3;
+            for (i64 i = c->hold_at; i + 4 <= c->out.n; i++)
+                if (memcmp(c->out.p + i, "\r\n\r\n", 4) == 0) {
+                    Buf nb = {0};
+                    buf_add(&nb, c->out.p, i + 2);
+                    buf_c(&nb, "Connection: close\r\n");
+                    buf_add(&nb, c->out.p + i + 2, c->out.n - i - 2);
+                    c->out = nb;
+                    break;
+                }
+        }
+        c->drain = 0, c->chd = false, c->ch_left = 0;
+    }
+    if (c->drain && !c->chd) {
         i64 k = c->in.n - c->at < c->drain ? c->in.n - c->at : c->drain;
         c->at += k, c->drain -= k;
         go_reads(c, -1, c->base + c->at);

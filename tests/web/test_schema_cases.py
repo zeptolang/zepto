@@ -284,7 +284,7 @@ big01 = folder(d)
 refused("table Task {\n    n: float\n    more: [int]\n}\n" + ROWS, d, has=["row 2 of `Task` holds 9007199254740993 in `n`, which a float cannot hold exactly"])     # a file of 0.1
 if folder(d) != big01: stop("the file of 0.1 with the large number changed")
 serves("table Task {\n    n: int\n    more: [int]\n}\n" + ROWS, d, {})
-refused("table Task {\n    n: float\n    more: [int]\n}\n" + ROWS, d, """FILE: row 2 of `Task` holds 9007199254740993 in `n`, which a float cannot hold exactly; the column changes from int to float (p.zepto:5).
+refused("table Task {\n    n: float\n    more: [int]\n}\n" + ROWS, d, """FILE: row 2 of `Task` holds 9007199254740993 in `n`, which a float cannot hold exactly; `n` changes from int to float (p.zepto:5).
     keep the type, or convert the values in a migrate that reads the stored column
 """)
 serves("table Task {\n    n: int\n    more: [float]\n}\n" + ROWS, d, {"/tasks": [{"id": 1, "n": 5, "more": [1.0, 2.0]}, {"id": 2, "n": 9007199254740993, "more": [3.0]}]})
@@ -299,8 +299,9 @@ row2 = {"id": 2, "w": {"n": B}, "k": {"F": {"p": B}}, "ws": [{"n": 2}, {"n": B}]
 d = data([["Task", row1]], [["Task", row2]])
 serves(deep(), d, {"/tasks": [row1, row2]})
 before = folder(d)
-for col, name, new in [("w", "W", "struct W { n: float }"), ("k", "K", "enum K { F(p: float), G }"), ("ws", "WL", "struct WL { n: float }"), ("deep", "W2", "struct W2 { m: float }"), ("ks", "KM", "enum KM { F(float), G }")]:
-    refused(deep(**{name: new}), d, has=[f"row 2 of `Task` holds {B} in `{col}`, which a float cannot hold exactly"])
+for col, name, new, where in [("w", "W", "struct W { n: float }", "w.n"), ("k", "K", "enum K { F(p: float), G }", "k.F.p"), ("ws", "WL", "struct WL { n: float }", "ws[1].n"),
+                              ("deep", "W2", "struct W2 { m: float }", "deep.inner.m"), ("ks", "KM", "enum KM { F(float), G }", "ks.b.F[0]")]:
+    refused(deep(**{name: new}), d, has=[f"row 2 of `Task` holds {B} in `{col}`, which a float cannot hold exactly; `{where}` changes from int to float"])
 if folder(d) != before: stop("a refused int -> float inside a named type changed the data")
 serves(deep(Small="struct Small { n: float }"), d, {"/tasks": [{**row1, "s": {"n": 5.0}}, {**row2, "s": {"n": 6.0}}]})       # small numbers stay the same numbers
 
@@ -408,6 +409,17 @@ refused("folder2", d, """FILE: the migrate "seconds" (tasks/changes.zepto:2) rea
 """)
 built[("folder3", None)] = program({**parts, "tasks/changes.zepto": parts["tasks/changes.zepto"].replace("* 60)", "* 60)\n    row.rank = row.id")})
 serves("folder3", d, {"/tasks": [{"id": 1, "title": "a", "seconds": 90, "rank": 1}]})
+
+# --- a table keeps text: a str that is not UTF-8 (the bytes of an upload) is refused, not stored as something else ---
+blob = 'table Blob {\n    data: str\n}\nroute POST "/blob" (req: Request) -> int { return Blob.add(data=req.body).id }\nroute GET "/tasks" () -> [int] { return [len(b.data) for b in Blob] }\n'
+s = Server([build(blob)]).start()
+bad, good = s.post("/blob", data=b"\xff\xfe\x00binary" * 100), s.post("/blob", data="text \u00e9")
+said = s.output()
+if bad.status != 500 or good.status != 200 or s.get("/tasks").json() != [7] or "a table keeps only text, and this str is not UTF-8: save bytes with `write_file`" not in said:
+    stop("bytes in a table:", bad.status, good.status, s.get("/tasks").text, said)
+s.restart()
+if s.get("/tasks").json() != [7]: stop("bytes in a table, after a restart:", s.get("/tasks").text)
+s.close(); done += 1
 
 # --- Zepto 0.1 and 0.2 on each other's files ---
 if zepto01:

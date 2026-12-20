@@ -312,6 +312,7 @@ func runTest(t zeptoTest) (why string) {
 		t.(interface{ reset() }).reset()
 	}
 	clearTx()
+	fetchFakes = nil // web.go
 	initGlobals()
 	log.Reset() // what the first values of the globals did is not what the test did
 	lastCall = ""

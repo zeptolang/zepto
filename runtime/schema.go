@@ -367,7 +367,8 @@ func carriesDef(a, b *sdef, ea, eb *typeEnv, seen map[string]bool) bool {
 }
 
 // inexact finds a stored whole number that a float cannot hold exactly, where an int becomes a float.
-// It returns the number as it is written, or "".
+// It returns the way to it inside the value (".n", "[1].n"), a zero byte and the number as it is
+// written, or "".
 func inexact(n *jsonNode, a, b *stype, ea, eb *typeEnv, depth int) string {
 	if b.k == '?' {
 		if a.k == '?' {
@@ -378,11 +379,14 @@ func inexact(n *jsonNode, a, b *stype, ea, eb *typeEnv, depth int) string {
 	if n.kind == 'n' || depth > 100 {
 		return ""
 	}
-	each := func(ns []*jsonNode, ta, tb func(i int) *stype) string {
-		for i, c := range ns {
+	each := func(p *jsonNode, ta, tb func(i int) *stype) string {
+		for i, c := range p.list {
 			if x, y := ta(i), tb(i); x != nil && y != nil {
 				if bad := inexact(c, x, y, ea, eb, depth+1); bad != "" {
-					return bad
+					if p.kind == '{' {
+						return "." + p.keys[i] + bad
+					}
+					return "[" + strconv.Itoa(i) + "]" + bad
 				}
 			}
 		}
@@ -399,15 +403,15 @@ func inexact(n *jsonNode, a, b *stype, ea, eb *typeEnv, depth int) string {
 	switch {
 	case a.k == 'i' && b.k == 'f':
 		if n.kind == 'i' && !exactFloat(n.text) {
-			return n.text
+			return "\x00" + n.text
 		}
 	case a.k != b.k:
 	case a.k == '[' || a.k == 'S':
-		return each(n.list, one(a, 0), one(b, 0))
+		return each(n, one(a, 0), one(b, 0))
 	case a.k == '{':
-		return each(n.list, one(a, 1), one(b, 1))
+		return each(n, one(a, 1), one(b, 1))
 	case a.k == '(':
-		return each(n.list, func(i int) *stype { return one(a, i)(0) }, func(i int) *stype { return one(b, i)(0) })
+		return each(n, func(i int) *stype { return one(a, i)(0) }, func(i int) *stype { return one(b, i)(0) })
 	case a.k == 'N':
 		da, db := ea.def(a.name), eb.def(b.name)
 		if da == nil || db == nil || da.kind != db.kind {
@@ -435,7 +439,12 @@ func inexact(n *jsonNode, a, b *stype, ea, eb *typeEnv, depth int) string {
 				return nil
 			}
 		}
-		return each(c.list, typeOf(fa), typeOf(fb))
+		bad := each(c, typeOf(fa), typeOf(fb))
+		if da.kind == 'e' && bad != "" {
+			name, _ := n.variant()
+			bad = "." + name + bad
+		}
+		return bad
 	}
 	return ""
 }
@@ -1665,8 +1674,9 @@ func openJournal(dir string) (path string, end int64) {
 				for _, c := range tp.cols {
 					if v := r.row.field(c.from); c.wider != nil && v != nil {
 						if bad := c.wider(v); bad != "" {
-							refuse(fmt.Sprintf("%s: row %d of `%s` holds %s in `%s`, which a float cannot hold exactly; the column changes from %s to %s (%s).\n"+
-								"    keep the type, or convert the values in a migrate that reads the stored column\n", path, r.id, r.table, bad, c.from, tp.from.col(c.from).typ, c.to.typ, c.to.at))
+							where, number, _ := strings.Cut(bad, "\x00")
+							refuse(fmt.Sprintf("%s: row %d of `%s` holds %s in `%s`, which a float cannot hold exactly; `%s%s` changes from int to float (%s).\n"+
+								"    keep the type, or convert the values in a migrate that reads the stored column\n", path, r.id, r.table, number, c.from, c.to.name, where, c.to.at))
 						}
 					}
 				}

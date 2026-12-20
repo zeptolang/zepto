@@ -317,7 +317,7 @@ func commit() {
 		clearTx()
 		return
 	}
-	w := &jsonWriter{}
+	w := &jsonWriter{stored: true}
 	w.open('[')
 	for _, f := range tx.changed {
 		f(w)
@@ -359,7 +359,7 @@ func (t *Table[T]) drop(id int) {
 
 func (t *Table[T]) writeAll(f func(string)) {
 	for _, r := range t.rows {
-		w := &jsonWriter{}
+		w := &jsonWriter{stored: true}
 		w.raw("[[")
 		jsonStr(t.name, w)
 		w.raw(", ")

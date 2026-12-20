@@ -1,0 +1,52 @@
+syntax_helps.zepto:3:13: error: unexpected character '`'
+        let x = `text`
+                ^
+    help: text is written between " or ', and a text of several lines between """ and """
+syntax_helps.zepto:7:13: error: expected an expression, found `)`
+        let y = )
+                ^
+    help: a value is missing here: write it before `)`
+syntax_helps.zepto:11:13: error: the index is missing
+        print(xs[])
+                ^
+    help: write an index or a slice between the brackets: `x[0]`, `x[1:]`
+syntax_helps.zepto:15:13: error: too many `:` in a slice
+        print(xs[1:2:3:4])
+                ^
+    help: a slice is `x[start:end]` or `x[start:end:step]`
+syntax_helps.zepto:19:16: error: expected `]`, found `2`
+        print(xs[1 2])
+                   ^
+    help: close the index with `]` before `2`
+syntax_helps.zepto:23:13: error: a tuple needs at least two elements
+        let t = (1,)
+                ^
+    help: remove the comma: `(x)` is x itself, and a list of one element is `[x]`
+syntax_helps.zepto:27:13: error: empty parentheses are not a value
+        let u = ()
+                ^
+    help: there is no empty tuple: write `none` for no value, `[]` for an empty list
+syntax_helps.zepto:31:12: error: plain arguments must come before named ones
+        f(a=1, 2)
+               ^
+    help: move it before the first `name=value`, or give it a name too
+syntax_helps.zepto:35:13: error: expected a name after `.`, found `(`
+        print(p.(x))
+                ^
+    help: after `.` stands the name of a field or method, or the number of a tuple element: `p.name`, `t.0`
+syntax_helps.zepto:39:16: error: unexpected `2` in an f-string expression
+        print(f"{1 2}")
+                   ^
+    help: between `{` and `}` stands one expression, and `:format` after it if needed; a brace itself is written `{{` or `}}`
+syntax_helps.zepto:43:20: error: this literal mixes a map and a set
+        let m = {1: 2, 3}
+                       ^
+    help: in a map every element is `key: value`; in a set none is
+syntax_helps.zepto:48:9: error: expected a pattern, found `)`
+            ) => print(1)
+            ^
+    help: a pattern is a value, a variant such as `Circle(r)`, a name, or `_` for everything else
+syntax_helps.zepto:52:18: error: expected a comma or a new line, found `Green`
+    enum Color { Red Green }
+                     ^
+    help: put a comma between the names, or each on its own line

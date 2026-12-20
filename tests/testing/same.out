@@ -1,0 +1,25 @@
+FAIL  main.zepto:9   one
+    main.zepto:4: runtime error: index out of range [3] with length 1
+        at main.zepto:11
+    > from one
+FAIL  main.zepto:14  two
+    same failure as "one"
+FAIL  main.zepto:18  three
+    same failure as "one"
+FAIL  main.zepto:22  four
+    same failure as "one"
+FAIL  main.zepto:26  five
+    same failure as "one"
+FAIL  main.zepto:30  six
+    same failure as "one"
+ok    main.zepto:35  fine
+FAIL  main.zepto:39  another
+    main.zepto:40: assert helper([1, 2, 3, 4]) == 5
+        left:  4
+        right: 5
+FAIL  main.zepto:43  another two
+    main.zepto:44: assert helper([1, 2, 3, 4]) == 5
+        left:  4
+        right: 5
+9 tests, 8 failed
+exit 1

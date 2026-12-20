@@ -23,7 +23,7 @@ test "tables are empty at the start of every test" {
 }
 
 test "globals have their first values in every test" {
-    assert served == 0
+    assert served == 0 and healthy
     assert names == []
     served = 100
 }
@@ -48,6 +48,7 @@ test "query strings, tokens and headers reach the route" {
     assert who == {"token": "secret", "agent": "test"}
     let moved = call("GET", "/moved")
     assert moved.status == 302 and moved.headers["Location"] == "/items"
+    assert call("GET", "/total").headers == {"X-Total": "2"}, "the names of headers are as a client sees them"
 }
 
 test "a route that fails changes nothing, and what the test did stays" {

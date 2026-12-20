@@ -1,0 +1,32 @@
+syntax_helps2.zepto:3:13: error: bad number `0x`
+        let n = 0x
+                ^
+    help: numbers are written like 42, 1_000, 0xff, 0b101, 0o17, 3.5 and 1e9
+syntax_helps2.zepto:7:15: error: unexpected character '$'
+        let c = a $ b
+                  ^
+    help: names have no `$`; a value is put into a text with f"...{name}..."
+syntax_helps2.zepto:11:15: error: this { is not closed
+        let s = f"{a"
+                  ^
+    help: close it with `}` on this line; a brace itself is written `{{`
+syntax_helps2.zepto:15:20: error: unexpected character '\'
+        let long = 1 + \
+                       ^
+    help: a line goes on by itself inside brackets or after an operator: remove the `\`
+syntax_helps2.zepto:20:17: error: expected the end of the statement, found `~`
+        let odd = 1 ~~ 2
+                    ^
+    help: the statement is complete before `~`: an operator is missing there, or what follows belongs on a new line
+syntax_helps2.zepto:23:1: error: unexpected character '@'
+    @decorated
+    ^
+    help: there are no decorators; a route is declared with `route GET "/path" () -> T { ... }`
+syntax_helps2.zepto:27:6: error: the name of a test is a plain string
+    test f"name {1}" {
+         ^
+    help: write the name without `f` and without `{...}`: test "name" { ... }
+syntax_helps2.zepto:30:22: error: `700` is not an HTTP status
+    route GET "/x" () -> 700 str {
+                         ^
+    help: a status is a number from 100 to 599, such as 201

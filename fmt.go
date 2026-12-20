@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -28,18 +29,17 @@ type formatter struct {
 }
 
 func formatSource(src string) (text string, err *Diag) {
-	defer func() {
-		if r := recover(); r != nil {
-			se, ok := r.(syntaxError)
-			if !ok {
-				panic(r)
-			}
-			err = &se.d
-		}
-	}()
 	toks, comments := lexAll(src, Pos{Line: 1, Col: 1}, false)
 	p := newParser(toks)
-	p.program()
+	prog := p.program()
+	if len(p.errs) > 0 {
+		return "", &p.errs[0]
+	}
+	if slices.Contains(prog.names(), "assert") { // the file has its own assert: `assert (x)` is a call of it
+		for i := range p.lay.calls {
+			delete(p.lay.spaced, i)
+		}
+	}
 	f := &formatter{src: src, toks: toks, lay: p.lay, comments: map[int][]Comment{}}
 	for _, c := range comments {
 		// a comment belongs to the next token that is not a line end
@@ -95,6 +95,9 @@ func (f *formatter) body(lo, hi, ind int, kind string) string {
 		end, text, big := hi, "", false
 		if !last {
 			end = i + 1
+			if c, ok := f.lay.blocks[i]; ok { // a block that is a statement by itself: { ... }
+				end = c + 1
+			}
 			for end < hi && !f.lay.starts[end] {
 				if c, ok := f.lay.blocks[end]; ok {
 					end = c

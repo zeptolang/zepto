@@ -34,48 +34,58 @@ FAIL  checks/failing.zepto:41  fails: none
     checks/failing.zepto:42: assert Item.get(7) != none
 FAIL  checks/failing.zepto:45  fails: no comparison
     checks/failing.zepto:47: assert done or len(names) > 0
-FAIL  checks/failing.zepto:50  fails: a message that is computed
-    checks/failing.zepto:51: assert served == 1, f"{served} requests were served"
+FAIL  checks/failing.zepto:50  fails: long values
+    checks/failing.zepto:51: assert list(range(200)) == list(range(201))
+        left:  ..., 190, 191, 192, 193, 194, 195, 196, 197, 198, 199]
+        right: ..., 190, 191, 192, 193, 194, 195, 196, 197, 198, 199, 200]
+        first difference at character 890
+FAIL  checks/failing.zepto:54  fails: long text
+    checks/failing.zepto:55: assert "ab" * 400 + "c" == "ab" * 401
+        left:  ...abababababababababababababababababababababababababc'
+        right: ...abababababababababababababababababababababababababab'
+        first difference at character 802
+FAIL  checks/failing.zepto:58  fails: a message that is computed
+    checks/failing.zepto:59: assert served == 1, f"{served} requests were served"
         message: 0 requests were served
         left:  0
         right: 1
-FAIL  checks/failing.zepto:54  fails: structs with the same content
-    checks/failing.zepto:55: assert Point(1, 2) == Point(1, 2)
+FAIL  checks/failing.zepto:62  fails: structs with the same content
+    checks/failing.zepto:63: assert Point(1, 2) == Point(1, 2)
         left:  Point(x=1, y=2)
         right: Point(x=1, y=2)
         help: `==` on structs asks whether both are the same object; compare `to_json(a) == to_json(b)`
-FAIL  checks/failing.zepto:58  fails: an assert in a function
+FAIL  checks/failing.zepto:66  fails: an assert in a function
     checks/failing.zepto:4: assert i != none, f"no item {id}"
         message: no item 3
-        at checks/failing.zepto:59
-FAIL  checks/failing.zepto:62  fails: a runtime error in the test
-    checks/failing.zepto:64: runtime error: index out of range [2] with length 2
-FAIL  checks/failing.zepto:67  fails: an uncaught fail
-    checks/failing.zepto:69: runtime error: this name is already taken (fail with status 409)
-FAIL  checks/failing.zepto:72  fails: a runtime error in a route
-    checks/failing.zepto:75: assert call("GET", "/items/1/share?among=0").status == 200
+        at checks/failing.zepto:67
+FAIL  checks/failing.zepto:70  fails: a runtime error in the test
+    checks/failing.zepto:72: runtime error: index out of range [2] with length 2
+FAIL  checks/failing.zepto:75  fails: an uncaught fail
+    checks/failing.zepto:77: failed with status 409: this name is already taken (nothing caught it)
+FAIL  checks/failing.zepto:80  fails: a runtime error in a route
+    checks/failing.zepto:83: assert call("GET", "/items/1/share?among=0").status == 200
         left:  500
         right: 200
     last call: GET /items/1/share?among=0 -> 500 {"error": "internal error"}
     GET /items/1/share: division by zero
-        at main.zepto:56
-        at main.zepto:40
-        at checks/failing.zepto:75
-FAIL  checks/failing.zepto:78  fails: exit
-    checks/failing.zepto:79: runtime error: exit(0) was called in a test
-FAIL  checks/failing.zepto:82  fails: serve
-    checks/failing.zepto:83: runtime error: serve() does not run in a test: reach the routes with call(method, path)
-FAIL  checks/failing.zepto:86  fails: call inside a route
-    checks/failing.zepto:87: assert call("GET", "/nested").status == 200
+        at main.zepto:61
+        at main.zepto:41
+        at checks/failing.zepto:83
+FAIL  checks/failing.zepto:86  fails: exit
+    checks/failing.zepto:87: runtime error: exit(0) was called in a test
+FAIL  checks/failing.zepto:90  fails: serve
+    checks/failing.zepto:91: runtime error: serve() does not run in a test: reach the routes with call(method, path)
+FAIL  checks/failing.zepto:94  fails: call inside a route
+    checks/failing.zepto:95: assert call("GET", "/nested").status == 200
         left:  500
         right: 200
     last call: GET /nested -> 500 {"error": "internal error"}
     GET /nested: `call` cannot run a route while a route runs; call the function that both need
-        at main.zepto:60
-        at main.zepto:52
-        at checks/failing.zepto:87
-FAIL  checks/failing.zepto:90  fails: after a call with a long answer
-    checks/failing.zepto:94: assert call("GET", "/items").status == 201
+        at main.zepto:65
+        at main.zepto:57
+        at checks/failing.zepto:95
+FAIL  checks/failing.zepto:98  fails: after a call with a long answer
+    checks/failing.zepto:102: assert call("GET", "/items").status == 201
         left:  200
         right: 201
     last call: GET /items -> 200 [{"id": 1, "name": "item number 0", "stock": 0}, {"id": 2, "name": "item number 1", "stock": 1}, {"id": 3, "name": "item number 2", "stock": 2}, {"id": 4, "name": "item number 3", "stock": 3}, {"id": 5, "name": "item number 4", "stock": 4}, {"id": 6, "name": "item number 5", "stock": 5}, {"id": 7, "...
@@ -84,8 +94,8 @@ ok    tests.zepto:20           tables are empty at the start of every test
 ok    tests.zepto:25           globals have their first values in every test
 ok    tests.zepto:31           answers to bad requests are those of the server
 ok    tests.zepto:42           query strings, tokens and headers reach the route
-ok    tests.zepto:53           a route that fails changes nothing, and what the test did stays
-printed by a test
-ok    tests.zepto:64           a failed assert can be caught like any failure
-27 tests, 20 failed
+ok    tests.zepto:54           a route that fails changes nothing, and what the test did stays
+ok    tests.zepto:65           a failed assert can be caught like any failure
+    > printed by a test
+29 tests, 22 failed
 exit 1

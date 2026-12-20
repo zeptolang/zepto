@@ -30,3 +30,17 @@ struct P{x:int,y:int=0
  z:int?}
 fn g(p:P)->int?{return p.z}
 fn quotes()->str{return "'"+'"'+'\''+f'{1}'+''}
+# blocks that are statements by themselves, also inside each other
+fn blocks() {
+    {
+        {
+        }
+    }
+    { let a = 1
+      { let b = a + 1; print(b) }
+      { { print(a) } }
+    }
+    {{{}}}
+    if true {{{}
+    if false {}}}
+}

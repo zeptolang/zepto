@@ -521,61 +521,92 @@ struct HtmlScan {
     }
 }
 
-# unescape_html decodes character references the way Go's html.UnescapeString does, for the ones that matter in
-# the scheme of an address: numeric ones and the common named ones.
+# unescape_html decodes character references as Go's html.UnescapeString does: named ones by the table of
+# html_entities.zepto, with the longest name that is known when there is no `;`, and numeric ones with the
+# Windows-1252 characters for 0x80 to 0x9F and U+FFFD for 0, surrogates and numbers beyond Unicode (which
+# Go computes in 32 bits, so a long number wraps around).
 fn unescape_html(s: str) -> str {
     if "&" not in s { return s }
-    let named = {"colon": ":", "sol": "/", "quest": "?", "num": "#", "amp": "&", "lt": "<", "gt": ">", "quot": "\"", "apos": "'", "Tab": "\t", "NewLine": "\n", "nbsp": "\u{a0}", "period": ".", "plus": "+", "hyphen": "-", "dash": "-"}
     let out: [str] = []
     let i = 0
     while i < len(s) {
-        if s[i] != "&" {
-            let j = s.find("&", i)
-            if j < 0 { j = len(s) }
-            out.append(s[i:j])
-            i = j
-            continue
+        let amp = s.find("&", i)
+        if amp < 0 {
+            out.append(s[i:])
+            break
         }
-        let j = i + 1
-        if j < len(s) and s[j] == "#" {
-            let k = j + 1
-            let base = 10
-            if k < len(s) and (s[k] == "x" or s[k] == "X") {
-                base = 16
-                k += 1
-            }
-            let a = k
-            while k < len(s) and "0123456789abcdef"[:base].find(s[k].lower()) >= 0 {
-                k += 1
-            }
-            if k == a {
-                out.append("&")
-                i += 1
-                continue
-            }
-            let n = int(s[a:k], base)
-            if k < len(s) and s[k] == ";" { k += 1 }
-            out.append(if n == 0 or n > 0x10FFFF or 0xD800 <= n <= 0xDFFF { "\u{FFFD}" } else { chr(n) })
-            i = k
-            continue
-        }
-        let k = j
-        while k < len(s) and (s[k].isalnum()) {
-            k += 1
-        }
-        let name = s[j:k]
-        if name in named and k < len(s) and s[k] == ";" {
-            out.append(named[name])
-            i = k + 1
-        } elif name in ["amp", "lt", "gt", "quot"] {  # also without a semicolon
-            out.append(named[name])
-            i = k
-        } else {
-            out.append("&")
-            i += 1
-        }
+        out.append(s[i:amp])
+        let text, used = unescape_entity(s[amp:])
+        out.append(text)
+        i = amp + used
     }
     return "".join(out)
+}
+
+let windows_1252 = [0x20AC, 0x81, 0x201A, 0x192, 0x201E, 0x2026, 0x2020, 0x2021, 0x2C6, 0x2030, 0x160, 0x2039, 0x152, 0x8D, 0x17D, 0x8F, 0x90, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x2DC, 0x2122, 0x161, 0x203A, 0x153, 0x9D, 0x17E, 0x178]
+
+fn int32(x: int) -> int {
+    let u = x & 0xFFFFFFFF
+    return if u >= 0x80000000 { u - 0x100000000 } else { u }
+}
+
+# unescape_entity reads the reference at the start of s (which starts with &): its text and how many bytes it takes.
+fn unescape_entity(s: str) -> (str, int) {
+    let b = s.bytes()
+    if len(b) <= 1 { return ("&", 1) }
+    let i = 1
+    if b[i] == 35 {  # #
+        if len(b) <= 3 { return ("&", 1) }  # at least "&#."
+        i += 1
+        let hex = b[i] == 120 or b[i] == 88
+        if hex { i += 1 }
+        let x = 0
+        while i < len(b) {
+            let c = b[i]
+            i += 1
+            if hex and 48 <= c <= 57 {
+                x = int32(16 * x + c - 48)
+                continue
+            } elif hex and 97 <= c <= 102 {
+                x = int32(16 * x + c - 87)
+                continue
+            } elif hex and 65 <= c <= 70 {
+                x = int32(16 * x + c - 55)
+                continue
+            } elif not hex and 48 <= c <= 57 {
+                x = int32(10 * x + c - 48)
+                continue
+            }
+            if c != 59 { i -= 1 }
+            break
+        }
+        if i <= 3 { return ("&", 1) }  # no characters matched
+        if 0x80 <= x <= 0x9F {
+            x = windows_1252[x - 0x80]
+        } elif x <= 0 or 0xD800 <= x <= 0xDFFF or x > 0x10FFFF {
+            x = 0xFFFD
+        }
+        return (chr(x), i)
+    }
+    while i < len(b) {  # the longest run of letters and digits, and a `;` after it
+        let c = b[i]
+        i += 1
+        if 97 <= c <= 122 or 65 <= c <= 90 or 48 <= c <= 57 { continue }
+        if c != 59 { i -= 1 }
+        break
+    }
+    let name = s[1:i]
+    if name != "" {
+        let one = html_entity.get(name)
+        if one != none { return (one, i) }
+        let two = html_entity2.get(name)
+        if two != none { return (two, i) }
+        for j in range(min(len(name) - 1, 6), 1, -1) {
+            let prefix = html_entity.get(name[:j])
+            if prefix != none { return (prefix, j + 1) }
+        }
+    }
+    return (s[:i], i)
 }
 
 # own_address tells an address whose server is fixed: ^(/[\w.-]+/|https?://[\w.:-]+/).

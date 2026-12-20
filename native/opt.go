@@ -218,7 +218,7 @@ func simplify(f *Func) {
 		for i := range b.Ins {
 			ins := &b.Ins[i]
 			switch {
-			case ins.Op == OpMov && defs[ins.Dst] == 1 && defs[ins.A] == 1 && ins.Dst != ins.A && f.Class[ins.Dst] == f.Class[ins.A]:
+			case ins.Op == OpMov && !ins.Hdr && defs[ins.Dst] == 1 && defs[ins.A] == 1 && ins.Dst != ins.A && f.Class[ins.Dst] == f.Class[ins.A]:
 				repl[ins.Dst] = ins.A
 			case ins.Op == OpConst && defs[ins.Dst] == 1:
 				konst[ins.Dst] = ins.Imm

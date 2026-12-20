@@ -717,10 +717,9 @@ static Str *first_line(Str *trace) { // where it failed: the rest of the trace i
 }
 
 // Runs the code of the program: 0 or the message of a failure that it did not catch, and where it happened.
-static __attribute__((noinline)) Str *run_one(MigrateDecl *m, Row row, Str *stored, Str **place) {
+static Str *run_one(MigrateDecl *m, Row row, Str *stored, Str **place) {
     TryFrame f;
-    rt_route_trace = 0; // as for a route: fail writes down where it happened, and a stack overflow comes back too
-    rt_trace_stop = __builtin_frame_address(0);
+    rt_route_trace = 0, rt_trace_stop = 0; // as for a route: fail writes down where it happened, and a stack overflow comes back too
     Str *e = rt_try_enter(&f);
     if (e) {
         rt_route_frame = 0;

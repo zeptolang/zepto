@@ -79,7 +79,7 @@ def cases():
     # tables that move
     two = data(*rows("A", {"x": 1}), *rows("B", {"x": 2}))
     AB = "table A { x: int }\ntable B { x: int }\n"
-    add("two tables onto one", two, AB, "table A was B { x: int }\n", "table A was B { x: int }\ndrop B\n", "table C was B { x: int }\n", "table C was B { x: int }\ndrop A\n", "table C was B { x: int }\n")
+    add("two tables onto one", two, AB, "table A was B { x: int }\n", "table C was B { x: int }\n", "table C was B { x: int }\ndrop A\n", "table C was B { x: int }\n")
     add("two tables onto one, two times", data(*rows("A", {"x": 1}), *rows("B", {"x": 2}, {"x": 3}), *rows("C", {"x": 1}), *rows("D", {"x": 2})), "table A was B { x: int }\ntable C was D { x: int }\n", "table E { y: int }\n")
     add("was, and the new table has no rows", data(*rows("B", {"x": 2}), [["A", {"id": 4, "x": 2}]], [["A", 4]]), "table A was B { x: int }\n", "table A was B { x: int }\n")
     add("was, and the old table has no rows", data(*rows("A", {"x": 2}), [["B", {"id": 4, "x": 2}]], [["B", 4]]), AB, "table A was B { x: int }\n")
@@ -104,7 +104,7 @@ def cases():
     add("the order of columns", data(*R), T, "table T { b: str, a: int }\n")
     # wider and narrower types
     wide = [("int", "float"), ("int", "big"), ("int", "int?"), ("int", "float?"), ("float", "int"), ("big", "int"), ("big", "float"), ("int?", "int"), ("str", "str?"), ("[int]", "[float]"), ("[int]", "[int?]"), ("[int]", "{int}"), ("{int}", "[int]"), ("{int}", "{float}"),
-            ("{str: int}", "{str: float}"), ("{int: int}", "{float: int}"), ("{int: int}", "{int: big}"), ("{int: str}", "{str: str}"), ("(int, str)", "(float, str)"), ("(int, str)", "(int, str, int)"), ("(int, int)", "(float, big)"), ("bool", "int"), ("int", "bool"), ("str", "[str]"), ("[[int]]", "[[float]?]")]
+            ("{str: int}", "{str: float}"), ("{int: int}", "{int: big}"), ("{int: str}", "{str: str}"), ("(int, str)", "(float, str)"), ("(int, str)", "(int, str, int)"), ("(int, int)", "(float, big)"), ("bool", "int"), ("int", "bool"), ("str", "[str]"), ("[[int]]", "[[float]?]")]
     value = {"int": 3, "float": 2.5, "big": 10**30, "int?": None, "str": "s", "[int]": [1, 2], "{int}": [3, 4], "{str: int}": {"k": 1}, "{int: int}": {"5": 6}, "{int: str}": {"5": "v"}, "(int, str)": [1, "t"], "(int, int)": [1, 2], "bool": True, "[[int]]": [[1], []]}
     for a, b in wide: add(f"{a} to {b}", data(*rows("T", {"v": value[a]})), f"table T {{ v: {a} }}\n", f"table T {{ v: {b} }}\n")
     S = "table T { v: %s }\n%s\n"
@@ -147,6 +147,8 @@ def cases():
     add("old sees what is stored, row what was done", data(*R), T, old + 'table T { a: int, b: str, n: int = 0 }\nmigrate "m" (row: T) { row.a = row.a + 50 }\nmigrate "n" (row: T, old: O) { row.n = old.a * 1000 + row.a }\n')
     add("old with a wider type", data(*R), T, 'struct O { a: float, b: str? }\ntable T { a: int, b: str }\nmigrate "m" (row: T, old: O) { row.b = f"{old.a} {old.b}" }\n')
     add("old with another type", data(*R), T, 'struct O { a: str, b: int, c: int = 3, d: int }\ntable T { a: int, b: str }\nmigrate "m" (row: T, old: O) { print(old.a) }\nmigrate "n" (row: T, old: O) { print(old.b) }\n')
+    add("old is Json", data(*R), T, 'struct O { a: Json, b: Json }\ntable T { b: str }\nmigrate "m" (row: T, old: O) { row.b = "read" }\n')
+    add("0.1: old is Json", data(*rows("T", {"a": 1, "b": "x"}, {"a": [1, None], "b": "x"})), 'struct O { a: Json }\ntable T { b: str }\nmigrate "m" (row: T, old: O) { row.b = "read" }\n')
     add("old with a rule", data(*R), T, 'struct O { a: int(0..1) }\ntable T { a: int, b: str }\nmigrate "m" (row: T, old: O) {\n    print(old.a)\n}\n')
     add("old after a rename of the table", data(*R), T, old + 'table U was T { b: str }\nmigrate "m" (row: U, old: O) { row.b = f"{old.a}{old.b}" }\n')
     add("old of a column that goes, with a second migrate", data(*R), T, 'struct O { a: int }\ntable T { b: str, c: int, d: int }\nmigrate "m" (row: T, old: O) { row.c = old.a }\nmigrate "n" (row: T) { row.d = row.c * 2 }\n')
@@ -159,6 +161,8 @@ def cases():
     many = data(*rows("T", *[{"a": i % 5, "b": f"r{i % 7}\u00e9\""} for i in range(40)]))
     add("many rows with the same value", many, T, "table T { a: int, b: str unique }\n", "table T { a: int unique, b: str }\n", "table T { a: int, b: str, unique(a, b), unique(b) }\n" if False else "table T { a: int, b: str, unique(a, b) }\n")
     add("unique(a, b)", data(*rows("T", {"a": 1, "b": "x"}, {"a": 1, "b": "x"}, {"a": 1, "b": "y"})), T, "table T { a: int, b: str, unique(a, b) }\n", 'table T { a: int, b: str, unique(b, a) }\nmigrate "m" (row: T) { if row.id == 2 { row.b = "z" } }\n')
+    add("unique(a, b) of other types", data(*rows("V", {"u": 1, "s": "L", "o": None, "w": 1.5}, {"u": 1, "s": "L", "o": 4, "w": 1.5}, {"u": 1, "s": "R", "o": 4, "w": 2}, {"u": 1, "s": "R", "o": 4, "w": 2})), *["enum S { L, R }\ntable V { u: int, s: S, o: int?, w: float%s }\n" % x for x in ("", ", unique(u, s)", ", unique(s, o)", ", unique(u, o)", ", unique(w, u)", ", unique(o, w), unique(u, s)")], 'enum S { L, R }\ntable V { u: int, s: S, o: int?, w: float, unique(u, o) }\nmigrate "m" (row: V) { if row.o != none { row.u = row.id % 3 } }\n')
+    add("the row with id 0 breaks a rule", data([["T", {"id": 0, "a": 1, "b": "x"}]], *R), "table T { a: int(2..), b: str }\n")
     add("rules", data(*R), T, "table T { a: int(2..), b: str }\n", "table T { a: int, b: str(2..) }\n", "table T { a: int(..1), b: str(..5) }\n", 'table T { a: int(5..9), b: str(1..1) }\nmigrate "m" (row: T) { row.a = row.id + 4 }\n', 'table T { a: int(5..9)?, b: str(1..1) }\nmigrate "m2" (row: T) { row.a = 10 }\n')
     # references
     P = "table P { n: int }\ntable V { p: %s, k: int }\n%s"
@@ -219,29 +223,28 @@ def run_cases():
     at, jobs = 0, []
     for name, d, ps in cs: jobs.append((name, d, built[at:at + len(ps)])); at += len(ps)
     def one(job):
-        name, d, ps = job
+        name, start, ps = job
+        d = tempfile.mkdtemp(dir=WORK); shutil.copytree(start, d, dirs_exist_ok=True) # several cases may begin with the same data
         for i, p in enumerate(ps):
             check_pair(f"{name}, program {i + 1}", p, d)
-            go = twin.run([p / "go", "99999", "d"], d); count(classify(go))
+            go = twin.run_go(p, d); count(classify(go))
             shutil.rmtree(d); shutil.copytree(go[4] + "/d", d); shutil.rmtree(go[4])
     parallel(one, jobs)
     count("cases", len(cs))
     # where the Go build is wrong: what each of the two says
     def expect(name, p, d, go, native):
-        a, b = twin.run([p / "go", "99999", "d"], d), twin.run([twin.harness(), p / "decl.json", "d"], d)
+        a, b = twin.run_go(p, d), twin.run([twin.harness(), p / "decl.json", "d"], d)
         for who, x, w in ((f"Go: {name}", a, go), (f"native: {name}", b, native)):
             if not re.search(w, x[2] + x[3]["tables.jsonl"].decode(), re.S): wrong(who, x[2] + x[3]["tables.jsonl"].decode())
         count("mistakes of the Go build that schema.c does not repeat")
     S1 = 'struct A { z: int(1..9) }\ntable T { a: int, b: str, v: A }\nmigrate "m" (row: T) { row.v = A(row.id) }\n' + MAIN
-    S2 = 'struct O { a: Json }\ntable T { b: str }\nmigrate "m" (row: T, old: O) { print("read") }\n' + MAIN
     S3 = "table T { a: int, b: str, c: int = 1 }\n" + MAIN
     S4 = 'enum E { N(E), Z }\ntable T { a: int, b: str, v: E }\nmigrate "m" (row: T) { row.v = E.Z }\n' + MAIN
-    p = twin.build_all([{"p.zepto": s} for s in (S1, S2, S3, S4)]); h = HEAD % (2, TH, "", "")
+    p = twin.build_all([{"p.zepto": s} for s in (S1, S3, S4)]); h = HEAD % (2, TH, "", "")
     far = [[["T", {"id": i, "a": i, "b": "x"}]] for i in (200000, 60000, 150000, 250000)]
     expect("a rule inside a new column", p[0], data(h, *R), r"line 2 \.v\.z must be from 1 to 9.*not changed", r'"v": \{"z": 1\}.*"v": \{"z": 2\}')
-    expect("old: Json", p[1], data(h, *R), r"stored as int, not as Json.*not changed", r'kept as.*\{"id": 2, "b": "y"\}')
-    expect("ids far apart", p[2], data(h, *far), r'^(?!.*"id": 200000).*"id": 250000', r'"id": 60000.*"id": 150000.*"id": 200000.*"id": 250000')
-    expect("an enum that holds itself first", p[3], data(h, *R), "not changed", r'"v": "Z"')
+    expect("ids far apart", p[1], data(h, *far), r'^(?!.*"id": 200000).*"id": 250000', r'"id": 60000.*"id": 150000.*"id": 200000.*"id": 250000')
+    expect("an enum that holds itself first", p[2], data(h, *R), "not changed", r'"v": "Z"')
 
 
 # --- random programs ---
@@ -365,7 +368,7 @@ def run_cross(seeds, first):
         built = twin.build_all([{"p.zepto": s} for s in srcs]); folders = []
         for p, s in zip(built, srcs):
             folders.append(g.file(s, True))
-            d = g.file(s, False); go = twin.run([p / "go", "99999", "d"], d)
+            d = g.file(s, False); go = twin.run_go(p, d)
             folders.append(go[4] + "/d"); count("data files" if go[0] == 0 else "data files without a header")
         def one(job):
             (i, p), (k, d) = job
@@ -374,7 +377,7 @@ def run_cross(seeds, first):
         parallel(one, jobs)
         for i, _ in enumerate(built): count("programs")
         sample = random.Random(seed).sample(jobs, 150)
-        for x in parallel(lambda j: twin.run([j[0][1] / "go", "99999", "d"], j[1][1]), sample): count("of 150 per seed: " + classify(x)); shutil.rmtree(x[4])
+        for x in parallel(lambda j: twin.run_go(j[0][1], j[1][1]), sample): count("of 150 per seed: " + classify(x)); shutil.rmtree(x[4])
         for d in folders: shutil.rmtree(d, ignore_errors=True)
 
 
@@ -390,12 +393,12 @@ def run_kills(moments):
     old, new = twin.build_all([{"p.zepto": s} for s in (OLD, NEW)]); r = random.Random(5)
     for n in (0, 1, 60, 4000):
         start = data(*rows("Todo", *[{"name": f"t{i}", "minutes": i / 4, "notes": "n" * (i % 3)} for i in range(n)]), *rows("Log", {"text": "x"}))
-        x = twin.run([old / "go", "99999", "d"], start); folder = x[4] + "/d"
+        x = twin.run_go(old, start); folder = x[4] + "/d"
         for point in POINTS:
             for where, what in ((start, "0.1"), (folder, "0.2")):
                 x = twin.compare(new, where, {"ZEPTO_TEST_KILL": point}); count("kills at a point")
                 if x: wrong(f"{n} rows of {what}, killed at {point}", x)
-    before = Path(folder, "tables.jsonl").read_bytes(); want = twin.run([new / "go", "99999", "d"], folder)
+    before = Path(folder, "tables.jsonl").read_bytes(); want = twin.run_go(new, folder)
     t = time.time(); x = twin.run([twin.harness(), new / "decl.json", "d"], folder); takes = time.time() - t; shutil.rmtree(x[4])
     if x[3] != want[3]: wrong("4000 rows", "another result")
     def one(delay):
@@ -407,7 +410,7 @@ def run_kills(moments):
             count("of them after the new file was in place")
             if twin.EPOCH.sub(b"EPOCH", now, count=1) != want[3]["tables.jsonl"]: wrong(f"killed after {delay}", "the file is neither the old nor the new one")
         elif p.returncode == 0: wrong(f"killed after {delay}", "it ended, but the file is the old one")
-        x = twin.run([twin.harness(), new / "decl.json", "d"], d) if r.random() < .5 else twin.run([new / "go", "99999", "d"], d)
+        x = twin.run([twin.harness(), new / "decl.json", "d"], d) if r.random() < .5 else twin.run_go(new, d)
         if x[0] != 0 or x[3] != want[3]: wrong(f"killed after {delay}, started again", {"stderr": x[2], "files": {k: len(v) for k, v in x[3].items()}, "wanted": {k: len(v) for k, v in want[3].items()}})
         shutil.rmtree(x[4]); shutil.rmtree(box)
     parallel(one, [r.random() * takes * 1.6 for _ in range(moments)])

@@ -9,7 +9,7 @@ The program that it builds first compares the two on copies of the folder, adds 
 program. ZEPTO_HOME is the folder of the compiler (with build/zepto for the container and, on macOS, build/zepto-mac).
 The folder $TWIN holds the programs by the hash of their source and lies inside the folder that the container sees.
 """
-import fcntl, hashlib, json, os, re, shutil, signal, subprocess, sys, tempfile, time
+import fcntl, hashlib, json, os, pickle, re, shutil, subprocess, sys, tempfile, threading
 from pathlib import Path
 from schema_decl import declarations, source_parts
 
@@ -31,6 +31,8 @@ def build_all(programs, heavy=True):
     for files in programs:
         d = TWIN / key_of(files); out.append(d)
         if (d / "decl.json").exists() or d in missing: continue
+        if (d / "go").exists(): # a build that was stopped later
+            declare(d); continue
         shutil.rmtree(d, ignore_errors=True); missing.append(d)
         for name, text in files.items():
             p = d / "src" / name; p.parent.mkdir(parents=True, exist_ok=True); p.write_text(text)
@@ -52,6 +54,7 @@ def declare(d):
     go = subprocess.run([str(CHECKER), "emit", str(path)], capture_output=True, text=True, check=True).stdout
     decl = declarations([f.read_text() for f in files], go)
     decl["file"] = files[0].name
+    decl["serve"] = next(i for i, l in enumerate(files[0].read_text().split("\n"), 1) if "serve(" in l) if len(files) == 1 else 1
     (d / "decl.tmp").write_text(json.dumps(decl)); (d / "decl.tmp").rename(d / "decl.json")
 
 
@@ -84,12 +87,26 @@ def run(cmd, d, env=None, timeout=120):
     return code, out, err, folder(box + "/d"), box
 
 
+def run_go(d, data, env=None):
+    """What the Go program does with a folder. It is kept in $TWIN/cache: the same files give the same result."""
+    h = hashlib.sha1(repr((d.name, env, sorted(folder(data).items()))).encode()).hexdigest(); c = TWIN / "cache" / h[:2] / h
+    def epoch(): p = Path(data, "tables.jsonl"); m = p.exists() and EPOCH.match(p.read_bytes()); return m[1] if m else b"none"
+    if c.exists(): # only the epoch of the file may be another one: it is in the copy that is kept
+        *x, files, old = pickle.loads(c.read_bytes()); box = tempfile.mkdtemp(prefix="twin-"); os.mkdir(box + "/d")
+        for n, b in files.items(): Path(box, "d", n).write_bytes(b.replace(old, epoch()))
+        return (*x, folder(box + "/d"), box)
+    x = run([d / "go", "99999", "d"], data, env)
+    c.parent.mkdir(parents=True, exist_ok=True); tmp = c.with_suffix(f".{os.getpid()}-{threading.get_ident()}")
+    tmp.write_bytes(pickle.dumps((*x[:3], {p.name: p.read_bytes() for p in Path(x[4], "d").iterdir()}, epoch()))); tmp.rename(c)
+    return x
+
+
 def harness(): return os.environ.get("HARNESS", str(TWIN / "harness"))
 
 
 def compare(d, data, env=None, again=True):
     """None if both builds do the same with a folder, or what differs. again: they are started a second time."""
-    a, b = run([d / "go", "99999", "d"], data, env), run([harness(), d / "decl.json", "d"], data, env)
+    a, b = run_go(d, data, env), run([harness(), d / "decl.json", "d"], data, env)
     try:
         for what, x, y in zip(("exit status", "stdout", "stderr", "files"), a, b):
             if x != y:

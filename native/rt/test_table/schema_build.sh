@@ -1,6 +1,7 @@
 #!/bin/sh
-# Builds harness_schema from the runtime:  schema_build.sh OUT [plain|gc|asan]      CC=clang (macOS) or gcc (Linux)
+# Builds harness_schema from the runtime:  schema_build.sh OUT [plain|gc|asan|cov]      CC=clang (macOS) or gcc (Linux)
 #   gc:    collects every few KB, to find what the collector cannot see
+#   cov:   counts the lines of schema.c and schema_types.c that ran (clang; LLVM_PROFILE_FILE)
 #   asan:  AddressSanitizer and UndefinedBehaviorSanitizer; every block is a malloc of its own and the stack is the one of the system
 # On macOS the few lines of assembly are rewritten for Mach-O; nothing else of the runtime changes.
 set -e
@@ -29,11 +30,17 @@ if kind == "asan":
     edit("gc.c", (r"void \*rt_alloc\(u64 size, int kind\) \{", "void *calloc(size_t, size_t);\nvoid *rt_alloc(u64 size, int kind) { return calloc(1, size); }\nvoid *unused_alloc(u64 size, int kind) {"))
     edit("core.c", (r"stack_lo = stack, stack_hi = stack \+ size;", "stack_hi = (u8 *)__builtin_frame_address(0) + 4096, stack_lo = stack_hi - (7 << 20);"), (r"    catch_overflow\(\);\n", "    (void)catch_overflow;\n"),
          (r"rt_call_on\(stack \+ size, run\);", "run();"), (r"(?s)void \*memcpy\(void \*d, const void \*s, size_t n\) \{.*?\n(?=// --- output)", ""))
+if kind == "cov": edit("sys.h", (r"static inline _Noreturn void sys_exit\(i64 code\) \{", "int __llvm_profile_write_file(void);\nstatic inline _Noreturn void sys_exit(i64 code) {\n    __llvm_profile_write_file();"))
 PY
 flags="-std=c11 -O2 -g -ffreestanding -fno-builtin-printf -fPIC -fvisibility=hidden -ffixed-x18 -ffp-contract=off -fno-stack-protector -fno-omit-frame-pointer -fno-math-errno -DZEPTO_RUNTIME_TESTS -Wall -Wextra -Werror"
 [ "$kind" = asan ] && flags="$flags -O1 -fsanitize=address,undefined -fno-sanitize-recover=address -Wno-unused-parameter"
+[ "$kind" = cov ] && cov="-fprofile-instr-generate -fcoverage-mapping -O0"
 [ "$(uname -s)" = Darwin ] && flags="$flags -Wno-unused-command-line-argument"
-for f in "$t"/rt/*.c "$t"/rt/test_table/harness_schema.c; do ${CC:-cc} $flags -c "$f" -o "$f.o" & pids="$pids $!"; done
+for f in "$t"/rt/*.c "$t"/rt/test_table/harness_schema.c; do
+    case $f in */schema*.c) more=$cov ;; *) more= ;; esac
+    ${CC:-cc} $flags $more -c "$f" -o "$f.o" & pids="$pids $!"
+done
 for p in $pids; do wait $p; done
 [ "$kind" = asan ] && link="-fsanitize=address,undefined"
+[ "$kind" = cov ] && link="-fprofile-instr-generate"
 ${CC:-cc} $link -o "$out" "$t"/rt/*.o "$t"/rt/test_table/*.o

@@ -532,6 +532,7 @@ static JNode *eval(Frame *f, JNode *x) {
     Str *op = x->list[0]->text;
     JNode *a = x->n > 1 ? x->list[1] : 0, *b = x->n > 2 ? x->list[2] : 0, *c = x->n > 3 ? x->list[3] : 0, *none = node('n', S("null"));
     if (IS(op, "st")) return step(f, x);
+    if (IS(op, "serve")) { data_open(str_c(rt_argv[2])); return x; }
     if (IS(op, "lit")) return a;
     if (IS(op, "float")) { f64 v; rt_parse_float(a->text->p, a->text->len, &v); return of_float(v); }
     if (IS(op, "do")) {
@@ -633,7 +634,6 @@ static void run_migrate(i64 k, Row row, u64 old) {
         for (i64 i = 0; i < m->old->n; i++) push(o, of_word(m->old->args[2 + 2 * i], ((u64 *)old)[i]), (Str *)m->old->args[1 + 2 * i]);
         let(&f, ps->list[1]->text, o);
     }
-    place.n = 1; // not while an expression outside of a migrate runs
     eval(&f, part(x, "body"));
 }
 
@@ -647,7 +647,8 @@ static void open_folder(void) {
     Str *file = text(decl, "file");
     memcpy(place.strs, file->p, file->len);
     declare();
-    data_open(str_c(rt_argv[2]));
+    place.line = (u32)num(part(decl, "serve")); // the line of main that opens the data
+    step_in(0, push(node('[', 0), of_str(S("serve")), 0));
     rt_out_str(S("opened\n"));
     data_close();
 }

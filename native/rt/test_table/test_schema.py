@@ -3,6 +3,7 @@
     test_schema.py cases                       the cases of this file
     test_schema.py cross [seeds=1] [first=1]   random programs on the data of one another: every program on every file
     test_schema.py kills [random moments=200]  a kill at every point and at any moment
+    test_schema.py order                       (Linux) what is on the disk when a file gets its name
     test_schema.py large [rows=1000000]        ids far apart; many rows: time and memory
 
 The harness is $HARNESS or $TWIN/harness. Ends with SCHEMA OK or SCHEMA FAILED.
@@ -80,6 +81,7 @@ def cases():
     two = data(*rows("A", {"x": 1}), *rows("B", {"x": 2}))
     AB = "table A { x: int }\ntable B { x: int }\n"
     add("two tables onto one", two, AB, "table A was B { x: int }\n", "table C was B { x: int }\n", "table C was B { x: int }\ndrop A\n", "table C was B { x: int }\n")
+    add("two tables onto one, and columns that differ", two, AB, "table A was B { y: str }\n")
     add("two tables onto one, two times", data(*rows("A", {"x": 1}), *rows("B", {"x": 2}, {"x": 3}), *rows("C", {"x": 1}), *rows("D", {"x": 2})), "table A was B { x: int }\ntable C was D { x: int }\n", "table E { y: int }\n")
     add("was, and the new table has no rows", data(*rows("B", {"x": 2}), [["A", {"id": 4, "x": 2}]], [["A", 4]]), "table A was B { x: int }\n", "table A was B { x: int }\n")
     add("was, and the old table has no rows", data(*rows("A", {"x": 2}), [["B", {"id": 4, "x": 2}]], [["B", 4]]), AB, "table A was B { x: int }\n")
@@ -140,6 +142,7 @@ def cases():
     for what, body in [("index", "let l = [1]\n    row.a = l[row.id + 3]"), ("none", "row.a = T.get(99)!.a"), ("fail", 'fail("stop it")'), ("status", 'fail(418, "teapot")'), ("division", "row.a = 5 // (row.id - 2)"), ("overflow", "row.a = row.a * 9223372036854775807 * 3"), ("int", 'row.a = int("x1")'), ("in a function", "row.a = deep(row.id)")]:
         add(f"a migrate that fails: {what}", data(*R), M % "", M % f'fn deep(n: int) -> int {{\n    if n > 1 {{ fail("too deep") }}\n    return n\n}}\nmigrate "m" (row: T) {{\n    if row.id == 1 {{ row.a = 77 }}\n    {body}\n}}', M % f'fn deep(n: int) -> int {{\n    if n > 1 {{ fail("too deep") }}\n    return n\n}}\nmigrate "m" {{\n    let row = T.get(2)!\n    {body}\n}}')
     add("a failure that is caught", data(*R), M % 'migrate "m" (row: T) {\n    try { row.a = 5 // (row.id - 1) } catch e { row.b = e }\n}')
+    add("names that begin alike", data(*R), T, 'table T { a: int, b: str, c: int, cc: int }\nmigrate "m" (row: T) { row.cc = 5 }\n', 'struct O { a: int }\ntable T { aa: int, b: str }\ndrop T.aaa\nmigrate "m" (row: T, old: O) { row.aa = old.a }\n')
     add("a migrate that exits", data(*R), M % 'migrate "m" (row: T) {\n    print("bye")\n    exit(3)\n}')
     add("a migrate that prints", data(*R), M % 'migrate "m" (row: T) { print(row.id, row.b) }\nmigrate "n" { print("once", len(T)) }')
     add("rows that are deleted", data(*R), M % 'migrate "m" (row: T) { if row.id == 1 { row.delete() } }\nmigrate "n" (row: T) { row.a = 100 + row.id }')
@@ -215,7 +218,7 @@ def cases():
         add("a header: " + name, data(h, *R), T, "table T { a: int, b: str, c: int }\n", "table T { a: str, b: str }\n", 'struct A { x: int }\ntable T { a: A, b: str }\n', 'table T { a: int, b: str }\nmigrate "m" (row: T) { row.a = 4 }\n')
     add("a row that lacks a column", data(HEAD % (2, TH, "", ""), [["T", {"id": 1, "a": 1}]]), "table T { a: int, b: str, c: int = 1 }\n", 'table T { a: int, b: str = "d", c: int = 1 }\n')
     add("a row with a column too many", data(HEAD % (2, TH, "", ""), [["T", {"id": 1, "a": 1, "b": "x", "q": 5}]]), "table T { a: int, b: str, c: int = 1 }\n")
-    add("a row of another type", data(HEAD % (2, TH, "", ""), [["T", {"id": 1, "a": "s", "b": "x"}]]), "table T { a: int, b: str, c: int = 1 }\n", 'struct O { a: int }\ntable T { b: str }\nmigrate "m" (row: T, old: O) {\n    row.b = str(old.a)\n}\n')
+    add("a row of another type", data(HEAD % (2, TH, "", ""), [["T", {"id": 1, "a": "s", "b": "x"}]]), "table T { a: int, b: str, c: int = 1 }\n", "table T { c: int was a, b: str }\n", 'struct O { a: int }\ntable T { b: str }\nmigrate "m" (row: T, old: O) {\n    row.b = str(old.a)\n}\n')
     add("kept files", kept_folder(), "table T { a: float, b: str }\n")
     return c
 
@@ -471,7 +474,20 @@ def run_large(n):
         if res["Go"] != res["native"]: wrong(f"{n} rows", "another file")
 
 
+def run_order():
+    """Linux: the old file is copied and the copy is on the disk before it gets its name, and the new file before it takes the place."""
+    d = Path(WORK, "order"); (d / "src").mkdir(parents=True); (d / "src/p.zepto").write_text(NEW); twin.declare(d)
+    subprocess.run(["gcc", "-include", "signal.h", "-o", WORK + "/trace", str(twin.HERE / "trace.c")], check=True)
+    start = data(*rows("Todo", *[{"name": "n", "minutes": 1.5, "notes": ""}] * 3000))
+    subprocess.run([WORK + "/trace", WORK + "/log", twin.harness(), str(d / "decl.json"), start], check=True, capture_output=True)
+    seen = [l for l in Path(WORK, "log").read_text().splitlines() if l.split()[-1].startswith(("tables", "order", "rename", os.path.basename(start)))]
+    short = [l for i, l in enumerate(seen) if i == 0 or l != seen[i - 1]]
+    want = ["write tables.jsonl.new", "fsync tables.jsonl.new", "write tables.jsonl.keep", "fsync tables.jsonl.keep", "rename", "fsync " + os.path.basename(start), "cut tables.jsonl"]
+    count("system calls in order", len(short))
+    if [l.strip() for l in short][:len(want)] != want: wrong("the order of system calls", {"seen": short, "wanted": want})
+
+
 if __name__ == "__main__":
     what, more = sys.argv[1], [int(x) for x in sys.argv[2:]]
-    {"cases": run_cases, "cross": lambda: run_cross((more + [1])[0], (more + [1, 1])[1]), "kills": lambda: run_kills((more + [200])[0]), "large": lambda: run_large((more + [1000000])[0])}[what]()
+    {"cases": run_cases, "cross": lambda: run_cross((more + [1])[0], (more + [1, 1])[1]), "kills": lambda: run_kills((more + [200])[0]), "order": run_order, "large": lambda: run_large((more + [1000000])[0])}[what]()
     finish()

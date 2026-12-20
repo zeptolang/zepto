@@ -8,7 +8,7 @@ makes a dozen changes and then fails in one of eleven ways. They test promises, 
 runtime, so they also run on a new one. `found/` holds the broken promises: each test there fails
 until the problem is fixed.
 
-All commands run in the container, the heavy ones through `bin/heavy`; `zepto` is the compiler:
+`zepto` is the compiler:
 
 | command | what | time |
 |---|---|---|
@@ -40,13 +40,13 @@ needs `--lose-ms=1000`.
 | `hunt_atomic.py` (full, race detector) | 52 checks pass; 25,798 consistent reads during 15 s of 16 clients, 0 data races |
 | `hunt_kill.py` (full) | 983 checks pass: 25 kills under load, 90 kills during starts that rewrite 9.4 MB to 4.0 MB, damaged files; 171 MB of data: start 0.2 s, peak memory 351 MB |
 | `hunt_soak.py`, 15 min | 5 checks pass, numbers below |
-| `hunt_bench.py` | 24 of 60 services (the run `web-pith-tokens`, w1-w8, 3 samples each; stopped to free the shared heavy slot): 23 build, 0 data races, about 66,000 malformed requests without a 5xx or a dead service; the task attacks find the known 500s of the programs (file name too long for the disk, an own int parser that overflows) |
+| `hunt_bench.py` | 24 of 60 services (the run `web-zepto-tokens`, w1-w8, 3 samples each; stopped to free the shared heavy slot): 23 build, 0 data races, about 66,000 malformed requests without a 5xx or a dead service; the task attacks find the known 500s of the programs (file name too long for the disk, an own int parser that overflows) |
 | `found/run.sh` | 14 of 14 reproduce |
 
 ## Long load
 
 16 clients on persistent connections, 15 minutes (`hunt_soak.py --minutes=15`), 6.11 million
-requests, 0 unexpected answers. In the same container as the other agents, so latencies are rough.
+requests, 0 unexpected answers. On a busy machine, so latencies are rough.
 
 | | steady phase (9 min, ~283 rows) | growth phase (6 min) |
 |---|---|---|
@@ -64,7 +64,7 @@ the data file.
 
 ## Findings
 
-Each has a test in `found/` and a card in the notes of the night (`notes/findings/runtime-NN-*.md`).
+Each has a test in `found/`.
 
 | # | importance | what | owner |
 |---|---|---|---|

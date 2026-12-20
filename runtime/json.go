@@ -292,12 +292,7 @@ func jsonToInt(n *jsonNode) int {
 		}
 		return v
 	}
-	if n.kind == 'f' {
-		if f, err := strconv.ParseFloat(n.text, 64); err == nil && f == math.Trunc(f) && math.Abs(f) < 1<<53 {
-			return int(f) // 1.0 and 1e3 are whole numbers
-		}
-	}
-	n.bad("an int")
+	n.bad("an int") // also 5.0 and 1e3: as in Python, they are floats
 	return 0
 }
 

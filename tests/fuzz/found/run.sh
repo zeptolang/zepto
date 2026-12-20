@@ -11,6 +11,7 @@
 [ -x "$1" ] || { echo "usage: tests/fuzz/found/run.sh path/to/zepto"; exit 2; }
 zepto=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 cd "$(dirname "$0")" || exit 2
+command -v timeout > /dev/null || timeout() { shift; "$@"; } # macOS has none
 tmp=$(mktemp -d) && trap 'rm -rf "$tmp"' EXIT
 n=0 bad=0
 for f in [0-9]*.zepto; do

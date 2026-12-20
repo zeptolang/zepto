@@ -32,8 +32,8 @@ webtest.Server.close = close
 
 services = []
 for run in sorted(bench.glob("results/*web*")):
-    for sample in sorted(run.glob("code/*/pith/s*")):
-        tries = sorted(sample.glob("a*/main.pith"))
+    for sample in sorted(run.glob("code/*/zepto/s*")):
+        tries = sorted(sample.glob("a*/main.zepto"))
         if tries and (not only or sample.parts[-3].split("-")[0] in only):
             services.append((run.name, sample.parts[-3], sample.name, tries[-1]))
 tasks = {d.name: d for d in bench.glob("tasks/web-*/*") if (d / "tests.py").exists()}

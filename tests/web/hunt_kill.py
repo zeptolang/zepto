@@ -242,7 +242,8 @@ t0 = time.time(); ok = starts(x); took = time.time() - t0
 c(ok, f"a data directory of {size >> 20} MB: the service starts", getattr(x, "why", ""))
 if ok:
     c(x.get("/blobs").json() == want, "with all data", "")
-    rss = int([l for l in open(f"/proc/{x.proc.pid}/status") if l.startswith("VmHWM")][0].split()[1]) // 1024
+    status = f"/proc/{x.proc.pid}/status" # only on Linux
+    rss = int([l for l in open(status) if l.startswith("VmHWM")][0].split()[1]) // 1024 if os.path.exists(status) else "?"
     print(f"data {size >> 20} MB (rows {min(mb, 50) * len(blob) >> 20} MB): start {took:.1f} s, peak memory {rss} MB")
     c(took < 30, "it starts within 30 seconds", took)
 x.close()

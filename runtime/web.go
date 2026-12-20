@@ -45,22 +45,25 @@ type Html string
 
 func escapeHTML(s string) string { return html.EscapeString(strings.ToValidUTF8(s, "\uFFFD")) }
 
-// escapeURL is used for links: addresses that could run code are removed.
-func escapeURL(s string) string {
-	t := strings.Map(func(r rune) rune {
+// address is the beginning of a link, already escaped: "#" takes its place if a browser could run it as
+// code. list means several addresses, separated by semicolons.
+func address(list bool, s string) string {
+	t := strings.Map(func(r rune) rune { // what a browser ignores
 		if r <= ' ' || r == 0x7f {
 			return -1
 		}
 		return r
-	}, s)
-	if i := strings.IndexAny(t, ":/?#"); i >= 0 && t[i] == ':' {
-		switch strings.ToLower(t[:i]) {
-		case "http", "https", "mailto":
-		default:
-			return "#"
+	}, html.UnescapeString(s))
+	for _, t := range strings.Split(t, map[bool]string{true: ";", false: "\x00"}[list]) {
+		if i := strings.IndexAny(t, ":/?#"); i >= 0 && t[i] == ':' {
+			switch strings.ToLower(t[:i]) {
+			case "http", "https", "mailto", "tel", "sms":
+			default:
+				return "#"
+			}
 		}
 	}
-	return escapeHTML(s)
+	return s
 }
 
 func joinHtml(l *List[Html]) string {

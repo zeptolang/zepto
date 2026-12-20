@@ -605,9 +605,9 @@ func attempt(found *route, q *webRequest, run *routeRun) (a *webAnswer) {
 // password is hashed. While fetch waits others may change rows: SPEC says to read them again. A hash,
 // though, often stands between a check and the change it allows (register: find, then add), so if
 // another route wrote meanwhile, the route stops right there (restartRun, which `try` does not catch),
-// is undone, and runs once more from the start, alone throughout: the hashes and the answers of fetch
-// from the first run are used again, so the second run is quick and asks no other service twice. So
-// the part before the first hash may run twice, the rest runs once, and there is never a third run.
+// is undone, and runs once more from the start, alone throughout: the hashes of the first run are used
+// again, call by call, so the second run is quick. So the part before the first hash may run twice, the
+// rest runs once, and there is never a third run.
 //
 // Only routes that touch nothing but tables may run twice (repeat, found by the compiler: mayRepeat in
 // fast.go); others, every block, and a route after its first fetch hash under the lock.
@@ -911,27 +911,19 @@ func (job everyJob) once() bool {
 	return true
 }
 
-// attempt reports false if the block has to run again (see routeRun).
-func (job everyJob) attempt(run *routeRun) (done bool) {
+// attempt runs the block once; it never runs twice, since it hashes under the lock (see routeRun).
+func (job everyJob) attempt(run *routeRun) {
 	defer func() {
-		x := recover()
-		if x == nil {
-			return
+		if x := recover(); x != nil {
+			rollback()
+			fmt.Fprintf(errLog, "every (%s): %s\n%s", job.at, errorText(x), zeptoTrace())
 		}
-		rollback()
-		if _, ok := x.(restartRun); ok {
-			done = false
-			return
-		}
-		done = true
-		fmt.Fprintf(errLog, "every (%s): %s\n%s", job.at, errorText(x), zeptoTrace())
 	}()
 	job.run()
 	if changed() {
 		writes++
 	}
 	commit()
-	return true
 }
 
 // zeptoTrace lists the places in the Zepto program that led to the current failure.

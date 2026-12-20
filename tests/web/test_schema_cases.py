@@ -253,14 +253,40 @@ for point in ["planned", "migrating", "half-written", "written", "kept", "rename
 r, new = random.Random(1), 0
 for i in range(12): new += killed(delay=r.random() * .03)
 
+# --- a program of several files: every message names the file by its path inside the folder ---
+def program(files):
+    d = tempfile.mkdtemp(prefix="f", dir=work)
+    for name, text in files.items():
+        Path(d, name).parent.mkdir(parents=True, exist_ok=True); Path(d, name).write_text(text)
+    p = subprocess.run([zepto, "build", d, "-o", os.path.join(d, "p")], capture_output=True, text=True)
+    if p.returncode: stop("the folder does not compile:", p.stderr)
+    return os.path.join(d, "p")
+parts = {"main.zepto": TAIL + ROWS, "tasks/models.zepto": "# the tables\n\ntable Task {\n    title: str\n    seconds: int\n    rank: int\n}\n",
+         "tasks/old/shapes.zepto": "struct OldTask { minutes: float }\n", "tasks/changes.zepto": "\nmigrate (row: Task, old: OldTask) {\n    row.seconds = round(old.minutes * 60)\n}\n"}
+d = data([["Task", {"id": 1, "title": "a", "minutes": 1.5}]])
+serves("table Task {\n    title: str\n    minutes: float\n}\n" + ROWS, d, {"/tasks": [{"id": 1, "title": "a", "minutes": 1.5}]})
+built[("folder", None)] = program(parts)
+refused("folder", d, """FILE: 1 stored row of `Task` has no value for the new column `rank` (tasks/models.zepto:6).
+    give it a default:               rank: int = 0
+    or compute it for every row:     migrate (row: Task) { row.rank = ... }
+    the `migrate` at tasks/changes.zepto:2 does not assign the whole column: write `row.rank = ...` in it
+""")
+built[("folder2", None)] = program({**parts, "tasks/old/shapes.zepto": "struct OldTask { minutes: str }\n", "tasks/changes.zepto": parts["tasks/changes.zepto"].replace("round(old.minutes * 60)", "len(old.minutes)\n    row.rank = 1")})
+refused("folder2", d, """FILE: the `migrate` at tasks/changes.zepto:2 reads the 1 stored row of `Task` as `OldTask`, but `minutes` is stored as float, not as str.
+    the stored columns are: id: int, title: str, minutes: float
+    a field that is not stored needs a default; a field of type Json reads any value
+""")
+built[("folder3", None)] = program({**parts, "tasks/changes.zepto": parts["tasks/changes.zepto"].replace("* 60)", "* 60)\n    row.rank = row.id")})
+serves("folder3", d, {"/tasks": [{"id": 1, "title": "a", "seconds": 90, "rank": 1}]})
+
 # --- Zepto 0.1 and 0.2 on each other's files ---
 if zepto01:
     store = (Path(__file__).resolve().parent / "store.zepto").read_text()
-    def program(compiler):
+    def store_of(compiler):
         d = os.path.join(work, "store" + str(compiler == zepto)); os.mkdir(d); Path(d, "store.zepto").write_text(store)
         subprocess.run([compiler, "build", "store.zepto", "-o", "store"], cwd=d, check=True)
         return os.path.join(d, "store")
-    store01, store02 = program(zepto01), program(zepto)
+    store01, store02 = store_of(zepto01), store_of(zepto)
     s = Server([store01]).start()
     for i in range(40): s.post("/items", json={"name": f"n{i}", "group": i % 3 or None, "tags": ["x"] * (i % 3)})
     for i in range(1, 40, 4): s.delete(f"/items/{i}")

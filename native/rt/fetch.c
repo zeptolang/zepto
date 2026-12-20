@@ -342,6 +342,7 @@ typedef struct Http {
     i64 seg;             // 0, 1, or 2 when all has been written
     i64 hold;            // Expect: 100-continue: the body waits for an answer or for this time; 0: no
     i64 werr;            // writing failed with this; the answer may have come before that
+    i64 rerr;            // reading ended with this (R_EOF or < 0); never read or wait again
     u8 *in;
     i64 a, b, cap;       // in[a..b) has not been used yet
     i64 limit;           // bytes that may still be read
@@ -385,13 +386,14 @@ static Str *wire_error(Http *h, i64 r, const char *op) {
 // Reads more, and writes what is left of the request meanwhile. The number of new bytes, 0 at the end of
 // the connection, or what went wrong.
 static i64 fill(Http *h) {
+    if (h->rerr) return h->rerr == R_EOF ? 0 : h->rerr;
     if (h->limit <= 0) return R_TOO_LONG;
     if (h->b == h->cap) {
         if (h->a > h->cap / 2) {
-            memmove(h->in, h->in + h->a, h->b - h->a);
+            if (h->b > h->a) memmove(h->in, h->in + h->a, h->b - h->a);
         } else {
             u8 *n = rt_alloc(h->cap * 2, ATOMIC);
-            memcpy(n, h->in + h->a, h->b - h->a);
+            if (h->b > h->a) memcpy(n, h->in + h->a, h->b - h->a);
             h->in = n, h->cap *= 2;
         }
         h->b -= h->a, h->a = 0;
@@ -407,14 +409,14 @@ static i64 fill(Http *h) {
             h->b += r, h->limit -= r, h->any = true;
             return r;
         }
-        if (r != WIRE_WANT_READ && r != WIRE_WANT_WRITE) return r;
+        if (r != WIRE_WANT_READ && r != WIRE_WANT_WRITE) return h->rerr = r ? r : R_EOF, r;
         want |= r == WIRE_WANT_READ ? WAIT_READ : WAIT_WRITE;
         bool held = h->seg == 1 && h->hold;
         FdWait w = {h->w.fd, want, 0};
         r = net_wait(&w, 1, held && h->hold < h->until ? h->hold : h->until);
-        if (r == NET_STOP) return r;
+        if (r == NET_STOP) return h->rerr = r;
         i64 now = rt_now();
-        if (now >= h->until) return NET_TIMEOUT;
+        if (now >= h->until) return h->rerr = NET_TIMEOUT;
         if (held && now >= h->hold) h->hold = 0; // a second without 100 Continue: the body goes out
     }
 }
@@ -514,7 +516,11 @@ static i64 read_fields(Http *h, Head *d) {
         for (;;) {
             i64 skipped = 0;
             for (;;) {
-                if (h->a == h->b && fill(h) <= 0) break; // the error comes again with the next line
+                if (h->a == h->b) {
+                    r = fill(h);
+                    if (r == NET_STOP || r == NET_TIMEOUT) return r;
+                    if (r <= 0) break;
+                }
                 if (!space(h->in[h->a])) break;
                 h->a++, skipped++;
             }

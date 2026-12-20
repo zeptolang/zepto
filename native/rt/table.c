@@ -34,22 +34,104 @@ u64 map_val(void *m, i64 i);
 Str *showInt(i64 v);
 void map_set(void *m, u64 k, u64 v);
 
+static _Noreturn void refuse(i64 status, Str *m) {
+    if (status < 0) fail(m);
+    failStatus(status, m);
+}
+
+static void *reserve(void *p, i64 n, i64 *cap, i64 size, i64 need) {
+    if (n + need <= *cap) return p;
+    i64 c = *cap ? *cap * 2 : 8;
+    while (c < n + need) c *= 2;
+    void *b = rt_alloc(c * size, SCAN);
+    if (n) memcpy(b, p, n * size);
+    *cap = c;
+    return b;
+}
+
+static void *grown(void *p, i64 n, i64 *cap, i64 size) { return reserve(p, n, cap, size, 1); }
+
+typedef struct DescSet {
+    Desc **p;
+    i64 n, cap;
+    Desc *init[64];
+} DescSet;
+
+static bool set_add(DescSet *s, Desc *d) {
+    for (i64 i = 0; i < s->n; i++)
+        if (s->p[i] == d) return false;
+    if (s->n == s->cap) {
+        i64 c = s->cap * 2;
+        Desc **b = rt_alloc(c * sizeof(Desc *), SCAN);
+        memcpy(b, s->p, s->n * sizeof(Desc *));
+        s->p = b, s->cap = c;
+    }
+    s->p[s->n++] = d;
+    return true;
+}
+
+typedef struct DescCache {
+    Desc *d;
+    bool has;
+} DescCache;
+
+static DescCache *copy_cache;
+static i64 ncopy_cache, capcopy_cache;
+
 // --- values ---
 
 static bool boxed(Desc *d) { return d->kind == K_INT || d->kind == K_FLOAT || d->kind == K_BOOL || d->kind == K_OPT; }
 
-// copies reports whether a value holds anything that could be changed (clone in web.go of the compiler).
-static bool copies(Desc *d) {
+static bool needs_copy(Desc *d, DescSet *seen) {
     switch (d->kind) {
     case K_LIST: case K_SET: case K_MAP: case K_STRUCT:
         return true;
     case K_OPT:
-        return copies(d->args[0]);
+        return needs_copy(d->args[0], seen);
     case K_TUPLE:
         for (i64 i = 0; i < d->n; i++)
-            if (copies(d->args[i])) return true;
+            if (needs_copy(d->args[i], seen)) return true;
+        return false;
+    case K_ENUM:
+        if (!set_add(seen, d)) return false;
+        for (i64 v = 0; v < d->n; v++) {
+            Variant *k = (Variant *)d->args[1 + v];
+            for (i64 i = 0; i < k->n; i++)
+                if (needs_copy(k->args[i], seen)) return true;
+        }
+        return false;
     }
     return false;
+}
+
+// copies reports whether a value holds anything that could be changed (including mutable payloads inside enums).
+static bool copies(Desc *d) {
+    switch (d->kind) {
+    case K_LIST: case K_SET: case K_MAP: case K_STRUCT:
+        return true;
+    case K_OPT: case K_TUPLE: case K_ENUM:
+        break;
+    default:
+        return false;
+    }
+    for (i64 i = 0; i < ncopy_cache; i++)
+        if (copy_cache[i].d == d) return copy_cache[i].has;
+    bool was = rt_arena_on;
+    rt_arena_on = false;
+    TryFrame f;
+    Str *err = rt_try_enter(&f);
+    if (err) {
+        rt_arena_on = was;
+        refuse(rt_caught_has ? rt_caught_status : -1, err);
+    }
+    DescSet seen = {0, 0, 64, {0}};
+    seen.p = seen.init;
+    bool has = needs_copy(d, &seen);
+    copy_cache = grown(copy_cache, ncopy_cache, &capcopy_cache, sizeof(DescCache));
+    copy_cache[ncopy_cache++] = (DescCache){d, has};
+    rt_try_leave(&f);
+    rt_arena_on = was;
+    return has;
 }
 
 static Desc *field_desc(Desc *d, i64 i) { return d->args[2 + 2 * i]; }
@@ -130,7 +212,7 @@ static u64 copy_val(Desc *root_d, u64 root_v, bool keep) {
         case K_SET:
         case K_MAP: {
             Map *from = (Map *)v;
-            if (!keep) {
+            if (!keep && !copies(d->args[0])) {
                 Map *m = map_copy(from);
                 *w.dst = (u64)m;
                 if (d->kind == K_MAP && copies(d->args[1]) && m->count > 0) {
@@ -187,6 +269,14 @@ static u64 copy_val(Desc *root_d, u64 root_v, bool keep) {
             if (k->n == 0) {
                 *w.dst = v;
                 break;
+            }
+            if (!keep) {
+                bool mut = false;
+                for (i64 i = 0; i < k->n && !mut; i++) mut = copies(k->args[i]);
+                if (!mut) {
+                    *w.dst = v;
+                    break;
+                }
             }
             u64 *c = rt_alloc(8 * (1 + k->n), SCAN);
             c[0] = e[0];
@@ -256,11 +346,6 @@ static u64 hash_of(Desc *d, u64 v) {
         return hash_of(d->args[0], boxed(d->args[0]) ? *(u64 *)v : v);
     }
     return rt_hash(d, v) | TOP;
-}
-
-static _Noreturn void refuse(i64 status, Str *m) {
-    if (status < 0) fail(m);
-    failStatus(status, m);
 }
 
 // A value that is there is found without allocating: undoing and moving a row that has room (index_room) never fail.
@@ -480,18 +565,6 @@ static struct {
     i64 nopen, capopen;
 } tx;
 
-static void *reserve(void *p, i64 n, i64 *cap, i64 size, i64 need) {
-    if (n + need <= *cap) return p;
-    i64 c = *cap ? *cap * 2 : 8;
-    while (c < n + need) c *= 2;
-    void *b = rt_alloc(c * size, SCAN);
-    if (n) memcpy(b, p, n * size);
-    *cap = c;
-    return b;
-}
-
-static void *grown(void *p, i64 n, i64 *cap, i64 size) { return reserve(p, n, cap, size, 1); }
-
 static void rows_room(Table *t, i64 need) {
     if (t->n + need <= t->cap) return;
     i64 c = t->cap ? t->cap * 2 : 4;
@@ -626,25 +699,6 @@ Str *table_dangling(Table *t, Row r, i64 *col) {
 // The rules of the fields of structs inside a value (row.addr.floor = 99), which loading the row checks too.
 // rules_in matches deepRules in web.go: each top-level type uses a fresh seen set so mutual recursion is never
 // mis-cached, and only top-level results are cached in rule_cache.
-typedef struct DescSet {
-    Desc **p;
-    i64 n, cap;
-    Desc *init[64];
-} DescSet;
-
-static bool set_add(DescSet *s, Desc *d) {
-    for (i64 i = 0; i < s->n; i++)
-        if (s->p[i] == d) return false;
-    if (s->n == s->cap) {
-        i64 c = s->cap * 2;
-        Desc **b = rt_alloc(c * sizeof(Desc *), SCAN);
-        memcpy(b, s->p, s->n * sizeof(Desc *));
-        s->p = b, s->cap = c;
-    }
-    s->p[s->n++] = d;
-    return true;
-}
-
 static bool needs_rules(Desc *d, DescSet *seen) {
     switch (d->kind) {
     case K_STRUCT:
@@ -673,12 +727,7 @@ static bool needs_rules(Desc *d, DescSet *seen) {
     return false;
 }
 
-typedef struct RuleCache {
-    Desc *d;
-    bool has;
-} RuleCache;
-
-static RuleCache *rule_cache;
+static DescCache *rule_cache;
 static i64 nrule_cache, caprule_cache;
 
 static bool rules_in(Desc *d) {
@@ -696,32 +745,34 @@ static bool rules_in(Desc *d) {
     DescSet seen = {0, 0, 64, {0}};
     seen.p = seen.init;
     bool has = needs_rules(d, &seen);
-    rule_cache = grown(rule_cache, nrule_cache, &caprule_cache, sizeof(RuleCache));
-    rule_cache[nrule_cache++] = (RuleCache){d, has};
+    rule_cache = grown(rule_cache, nrule_cache, &caprule_cache, sizeof(DescCache));
+    rule_cache[nrule_cache++] = (DescCache){d, has};
     rt_try_leave(&f);
     rt_arena_on = was;
     return has;
 }
 
-static void warm_rules(Desc *d, DescSet *seen) {
-    if (d->kind != K_STRUCT && d->kind != K_ENUM && d->kind != K_LIST && d->kind != K_OPT && d->kind != K_TUPLE && d->kind != K_MAP) return;
+static void warm_types(Desc *d, DescSet *seen) {
+    if (d->kind != K_STRUCT && d->kind != K_ENUM && d->kind != K_LIST && d->kind != K_SET && d->kind != K_OPT && d->kind != K_TUPLE && d->kind != K_MAP) return;
     if (!set_add(seen, d)) return;
+    copies(d);
     rules_in(d);
     switch (d->kind) {
     case K_STRUCT:
-        for (i64 i = 0; i < d->n; i++) warm_rules(d->args[2 + 2 * i], seen);
+        for (i64 i = 0; i < d->n; i++) warm_types(d->args[2 + 2 * i], seen);
         break;
     case K_ENUM:
         for (i64 v = 0; v < d->n; v++) {
             Variant *k = (Variant *)d->args[1 + v];
-            for (i64 i = 0; i < k->n; i++) warm_rules(k->args[i], seen);
+            for (i64 i = 0; i < k->n; i++) warm_types(k->args[i], seen);
         }
         break;
     case K_MAP:
-        warm_rules(d->args[1], seen);
+        warm_types(d->args[0], seen);
+        warm_types(d->args[1], seen);
         break;
     default:
-        for (i64 i = 0; i < (d->kind == K_TUPLE ? d->n : 1); i++) warm_rules(d->args[i], seen);
+        for (i64 i = 0; i < (d->kind == K_TUPLE ? d->n : 1); i++) warm_types(d->args[i], seen);
     }
 }
 
@@ -1387,6 +1438,7 @@ void tables_init(ProgramDecl *p) {
     program = p;
     journal_init(p);
     tx.no = 1;
+    copy_cache = 0, ncopy_cache = capcopy_cache = 0;
     rule_cache = 0, nrule_cache = caprule_cache = 0;
     DescSet seen = {0, 0, 64, {0}};
     seen.p = seen.init;
@@ -1397,7 +1449,7 @@ void tables_init(ProgramDecl *p) {
         for (i64 c = 0; c < t->d->ncols; c++) {
             Desc *fd = field_desc(t->d->row, c);
             t->deep = t->deep || copies(fd);
-            warm_rules(fd, &seen);
+            warm_types(fd, &seen);
         }
         p->tables[i]->table = t;
     }

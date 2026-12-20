@@ -21,6 +21,7 @@ type jsonNode struct {
 	parent  *jsonNode
 	request bool
 	at      string
+	form    bool // a text field of an HTML form: its type is the one asked for (web.go)
 }
 
 type jsonParser struct {
@@ -205,7 +206,7 @@ func (n *jsonNode) fromRequest() bool {
 	return n.request
 }
 
-func (n *jsonNode) bad(want string) {
+func (n *jsonNode) path() string {
 	path := ""
 	for m := n; m != nil; m = m.parent {
 		path = m.at + path
@@ -213,11 +214,22 @@ func (n *jsonNode) bad(want string) {
 	if path == "" {
 		path = "the value"
 	}
+	return path
+}
+
+func (n *jsonNode) bad(want string) {
+	path := n.path()
 	have := map[byte]string{'n': "null", 'b': "a bool", 'i': "an int", 'f': "a float", '"': "a string", '[': "a list", '{': "an object"}[n.kind]
+	if n.form {
+		have = quote(n.text)
+	}
 	failf("JSON: %s should be %s, but it is %s", path, want, have)
 }
 
 func (n *jsonNode) want(kind byte, what string) {
+	if n.form {
+		n.retype(kind)
+	}
 	if n.kind != kind {
 		n.bad(what)
 	}
@@ -267,22 +279,20 @@ func (n *jsonNode) variant() (string, *jsonNode) {
 }
 
 func jsonToInt(n *jsonNode) int {
+	if n.form {
+		n.retype('i')
+	}
 	if n.kind == 'i' {
 		v, err := strconv.Atoi(n.text)
 		if err != nil {
 			n.bad("an int of at most 64 bits")
 		}
 		if n.fromRequest() && (v > maxSafe || v < -maxSafe) {
-			n.bad("an int between -2^53 and 2^53")
+			failf("JSON: %s is too large: whole numbers in requests must be between -2^53 and 2^53", n.path())
 		}
 		return v
 	}
-	if n.kind == 'f' {
-		if f, err := strconv.ParseFloat(n.text, 64); err == nil && f == math.Trunc(f) && math.Abs(f) < 1<<53 {
-			return int(f) // 1.0 and 1e3 are whole numbers
-		}
-	}
-	n.bad("an int")
+	n.bad("an int") // also 5.0 and 1e3: as in Python, they are floats
 	return 0
 }
 
@@ -292,12 +302,15 @@ func jsonToBig(n *jsonNode) *Big {
 }
 
 func jsonToFloat(n *jsonNode) float64 {
+	if n.form {
+		n.retype('f')
+	}
 	if n.kind != 'i' && n.kind != 'f' {
 		n.bad("a number")
 	}
 	f, err := strconv.ParseFloat(n.text, 64)
 	if err != nil {
-		n.bad("a number in the range of a float")
+		failf("JSON: %s is too large for a float", n.path())
 	}
 	return f
 }
@@ -322,7 +335,7 @@ func jsonToSet[T comparable](f func(*jsonNode) T) func(*jsonNode) *Set[T] {
 
 func jsonToOpt[T any](f func(*jsonNode) T) func(*jsonNode) Opt[T] {
 	return func(n *jsonNode) Opt[T] {
-		if n.kind == 'n' {
+		if n.kind == 'n' || n.form && n.kind == '"' && n.text == "" { // an empty field of a form
 			return Opt[T]{}
 		}
 		return Opt[T]{f(n), true}
@@ -356,6 +369,7 @@ type jsonWriter struct {
 	indent int
 	level  int
 	empty  bool
+	stored bool // the JSON goes into the data file, which keeps text only
 }
 
 func writeJSON[T any](x T, f func(T, *jsonWriter), indent int) string {
@@ -416,6 +430,9 @@ func jsonFloat(f float64, w *jsonWriter) {
 }
 
 func jsonStr(s string, w *jsonWriter) {
+	if w.stored && !utf8.ValidString(s) { // JSON would store something else in its place, without a word
+		fail("a table keeps only text, and this str is not UTF-8: save bytes with `write_file`")
+	}
 	var b bytes.Buffer
 	e := json.NewEncoder(&b)
 	e.SetEscapeHTML(false)

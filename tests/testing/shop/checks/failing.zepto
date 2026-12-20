@@ -1,0 +1,103 @@
+# Tests that fail, one for each thing that the report must show.
+fn stock_of(id: int) -> int {
+    let i = Item.get(id)
+    assert i != none, f"no item {id}"
+    return i.stock
+}
+
+test "fails: ==" {
+    assert len("tea") == 4
+}
+
+test "fails: !=" {
+    let name = "tea"
+    assert name != "tea", "the name must change"
+}
+
+test "fails: <" {
+    assert 2.5 < 1
+}
+
+test "fails: <=" {
+    assert [1, 2, 3] <= [1, 2]
+}
+
+test "fails: >" {
+    assert "a" > "b"
+}
+
+test "fails: >=" {
+    assert (1, "x") >= (1, "y")
+}
+
+test "fails: in" {
+    assert "milk" in ["tea", "cup"]
+}
+
+test "fails: not in" {
+    assert 2 not in {1: "a", 2: "b"}
+}
+
+test "fails: none" {
+    assert Item.get(7) != none
+}
+
+test "fails: no comparison" {
+    let done = false
+    assert done or len(names) > 0
+}
+
+test "fails: long values" {
+    assert list(range(200)) == list(range(201))
+}
+
+test "fails: long text" {
+    assert "ab" * 400 + "c" == "ab" * 401
+}
+
+test "fails: a message that is computed" {
+    assert served == 1, f"{served} requests were served"
+}
+
+test "fails: structs with the same content" {
+    assert Point(1, 2) == Point(1, 2)
+}
+
+test "fails: an assert in a function" {
+    print(stock_of(3))
+}
+
+test "fails: a runtime error in the test" {
+    let xs = [1, 2]
+    print(xs[len(xs)])
+}
+
+test "fails: an uncaught fail" {
+    Item.add(name="tea")
+    Item.add(name="tea")
+}
+
+test "fails: a runtime error in a route" {
+    Item.add(name="tea", stock=6)
+    assert call("GET", "/items/1/share?among=3").body == "2"
+    assert call("GET", "/items/1/share?among=0").status == 200
+}
+
+test "fails: exit" {
+    exit(0)
+}
+
+test "fails: serve" {
+    serve(port=8000, data="data")
+}
+
+test "fails: call inside a route" {
+    assert call("GET", "/nested").status == 200
+}
+
+test "fails: after a call with a long answer" {
+    for n in range(30) {
+        Item.add(name=f"item number {n}", stock=n)
+    }
+    assert call("GET", "/items").status == 201
+}

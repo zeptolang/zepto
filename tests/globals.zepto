@@ -1,0 +1,72 @@
+# Global variables get their first values in the order of what they use, directly or through
+# functions, and not in the order in which they stand.
+let report = describe()
+let (lo, hi) = (low - 1, high + 1)
+let low = 10
+let high = low * 2
+let names: [str] = []
+let size = Size()
+let steps = [counted(), counted(), counted()]
+let count = 100
+
+# A built-in name still means the built-in above the global that takes the name, and in its own
+# first value.
+let widest = max(lo, hi)
+let max = 1000
+let min = min(3, 4)
+
+# A function that is only named, and the body of a function value, run later or never: they are
+# no use of the globals they read. So a table of commands may hold functions that read the table.
+let commands = {"help": help, "menu": () => len(menu)}
+let menu = [Cmd("help", help), Cmd("length", length)]
+let later = {"all": () => count_all()}
+
+# But a function value that is handed to a built-in function is called at once.
+let ranked = sorted(["bb", "a", "ccc"], key=s => rank(s))
+let long = list(filter(wanted, ["a", "bb", "ccc"]))
+let weights = {"a": 3, "bb": 1, "ccc": 2}
+let wanted_size = 2
+
+struct Cmd { name: str, run: fn() -> int }
+
+fn help() -> int {
+    return len(commands) + len(menu)
+}
+
+fn length() -> int {
+    return len(menu)
+}
+
+fn count_all() -> int {
+    return len(later) + len(commands)
+}
+
+fn rank(s: str) -> int {
+    return weights[s]
+}
+
+fn wanted(s: str) -> bool {
+    return len(s) >= wanted_size
+}
+
+struct Size { w: int = high, h: int = low }
+
+fn describe() -> str {
+    names.append("described")
+    return f"{low}..{high}"
+}
+
+fn counted() -> int {
+    count += 1
+    return count
+}
+
+fn clamp(x: int, top: int = high) -> int {
+    return if x > top { top } else { x }
+}
+
+fn main() {
+    print(report, lo, hi, names, size, steps, count)
+    print(widest, max, min, clamp(5000), clamp(5000, max))
+    print(commands["help"](), commands["menu"](), [c.run() for c in menu], later["all"](), ranked, long)
+}

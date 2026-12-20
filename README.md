@@ -17,11 +17,11 @@ route GET "/notes/{id}" (me: User = auth, id: int) -> Note {
 }
 ```
 
-(`auth` is an ordinary function of the program; [examples/polls.zepto](examples/polls.zepto) is a complete service.)
+(`auth` is an ordinary function of the program; [examples/polls](examples/polls/polls.zepto) is a complete service with its tests.)
 
-The question behind it: **can a model write a language it has never seen, from a description that fits in the prompt?** [SPEC.md](SPEC.md) is that description, the whole language in about 2,700 words. Paste it into the prompt and ask for a program.
+The question behind it: **can a model write a language it has never seen, from a description that fits in the prompt?** [SPEC.md](SPEC.md) is that description, the whole language in about 3,400 words. Paste it into the prompt and ask for a program.
 
-**Status: an experiment, version 0.1.** There are no modules, no packages besides Go's standard library and no editor support. The language will change. Don't put data you care about in it yet.
+**Status: an experiment, version 0.2.** New in 0.2: a program can be a folder of files, tests are part of the language (`zepto test`), tables change without losing data (`was`, `drop`, `migrate`), an answer is sent only after its changes are on the disk, and services can call other services, run blocks on a schedule and read forms, cookies and uploads. There are no packages besides Go's standard library and no editor support. The language will change. What is known to be wrong is in [KNOWN-ISSUES.md](KNOWN-ISSUES.md).
 
 ## Try it
 
@@ -32,18 +32,20 @@ git clone https://github.com/zeptolang/zepto
 cd zepto
 go build -o build/zepto .
 build/zepto run tests/example.zepto < tests/example.in
-build/zepto run examples/polls.zepto 8000 data
+build/zepto run examples/polls 8000 data
+build/zepto test examples/polls
 ```
 
 The last line starts a web service on port 8000 that keeps its tables in the folder `data`.
 
 | command | |
 |---|---|
-| `zepto run FILE` | compile and run |
-| `zepto build FILE -o PROGRAM` | compile to a native program |
-| `zepto check FILE` | only report errors |
-| `zepto fmt FILE` | rewrite in the standard style, which has no options |
-| `zepto emit FILE` | print the generated Go |
+| `zepto run PATH` | compile and run; `PATH` is a file, or a folder whose `.zepto` files are one program |
+| `zepto build PATH -o PROGRAM` | compile to a native program |
+| `zepto check PATH` | only report errors |
+| `zepto test PATH` | run the `test` blocks of the program |
+| `zepto fmt PATH` | rewrite in the standard style, which has no options |
+| `zepto emit PATH` | print the generated Go |
 
 ## What the measurements say
 
@@ -61,23 +63,23 @@ Requests per second for the same service with 10,000 rows, 32 clients, one lapto
 | | Zepto | Go + SQLite | Django | SQLModel |
 |---|---|---|---|---|
 | list the newest 20 | 9,300 | 22,300 | 480 | 460 |
-| search in all rows | 24,900 | 1,070 | 16 | 19 |
-| HTML page of one row | 198,000 | 63,700 | 780 | 1,300 |
-| create a row | 80,300 | 12,500 | 970 | 920 |
-| memory, MB | 342 | 30 | 81 | 117 |
+| search in all rows | 26,000 | 1,070 | 16 | 19 |
+| HTML page of one row | 202,000 | 63,700 | 780 | 1,300 |
+| create a row | 39,000 | 12,500 | 970 | 920 |
+| memory, MB | 180 | 30 | 81 | 117 |
 
 What to read into it:
 
 - **Django is as cheap and as short.** The difference in cost is within noise (1.04x, 0.88-1.22). Zepto's advantages over it are speed and a single binary, not tokens.
-- **The speed has a price.** Zepto keeps all rows in memory and flushes changes to a file once a second, so a power failure can lose the last second, and the data must fit into memory. The others store in SQLite.
+- **The speed has a price.** Zepto keeps all rows in memory, so the data must fit into memory. The others store in SQLite. An answer waits until its changes are on the disk; requests that finish together share one `fsync`, so with a single client only about 4,100 rows per second are created.
 - **Outside web services the unfamiliar language costs more.** On plain algorithm tasks Haiku needs 1.48x the output tokens of Go and gets 44 of 48 right on the first try (Go 48).
-- It is one model, small programs and one run per comparison. The language was designed by Claude, the family that was then measured.
+- It is one model, small programs and one run per comparison, made with version 0.1 and its description of 2,700 words. The language was designed by Claude, the family that was then measured.
 
 All tasks, prompts, replies and scripts: [zepto-bench](https://github.com/zeptolang/zepto-bench).
 
 ## Storage
 
-A route runs alone, or together with others that provably change nothing. If it fails, nothing it changed is stored. Changes are appended to `tables.jsonl` in the data folder. `tests/web/test_store.py` compares the storage with a model over random operations, restarts and kills.
+A route runs alone, or together with others that provably change nothing. If it fails, nothing it changed is stored. Changes are appended to `tables.jsonl` in the data folder, and the answer is sent after they are on the disk. The file records the tables it was written with: when the program's tables change, a start either carries every stored value into the new shape or refuses, changes nothing and prints the line to write ([SPEC.md](SPEC.md), "Changing tables"). `zepto backup DATA DEST` copies the data of a running service, `zepto repair DATA` deals with a damaged line ([SPEC-ops.md](SPEC-ops.md)). `tests/web/test_store.py` compares the storage with a model over random operations, restarts and kills; `test_schema.py` does the same for chains of table changes, and `test_crash.py` for a full disk and a failing `fsync`.
 
 ## Speed of plain code
 
@@ -96,7 +98,7 @@ Best of five runs, seconds, the same algorithms in three languages (`build` with
 
 | | written by | lines |
 |---|---|---|
-| [polls.zepto](examples/polls.zepto) a service with accounts, polls and pages | Claude, with the language; the example in SPEC.md | 94 |
+| [polls](examples/polls/polls.zepto) a service with accounts, polls and pages, and [its tests](examples/polls/tests.zepto) | Claude, with the language; the example in SPEC.md | 94 |
 | [shop.zepto](examples/shop.zepto) a shop with stock, coupons, orders and pages | Haiku 5.5 | 253 |
 | [notes.zepto](examples/notes.zepto) a notes service on Go's `net/http` | Haiku 5.5 | 130 |
 | [logstat.zepto](examples/logstat.zepto) a log analyser | Haiku 5.5 | 212 |
@@ -124,8 +126,12 @@ Best of five runs, seconds, the same algorithms in three languages (`build` with
 | `gen.go`, `runtime/rt.go` | Go output and its runtime |
 | `fmt.go` | the formatter |
 | `fast.go` | partial sorting, routes that may run in parallel |
+| `lost.go` | refuses changes of a copy of a part of a row that nobody would see |
 | `golib.go`, `json.go` | Go packages ([SPEC-go.md](SPEC-go.md)), JSON |
 | `web.go`, `runtime/web.go`, `runtime/table.go` | routes, tables, HTML |
+| `schema.go`, `runtime/schema.go`, `datafile.go` | changing tables, the data file, `backup` and `repair` |
+| `runtime/test.go` | `zepto test` |
+| [SPEC-ops.md](SPEC-ops.md), [SPEC-python.md](SPEC-python.md) | running a service; known differences from Python |
 | `tests/run.sh build/zepto` | all tests; needs Go and Python 3.12 |
 
 ## Name

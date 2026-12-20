@@ -30,7 +30,7 @@ jobs:
       - run: tests/run.sh build/zepto
       - name: Examples compile and are formatted
         run: |
-          for f in examples/*.zepto; do build/zepto check "$f" && build/zepto fmt --check "$f" || exit 1; done
+          for f in examples/*.zepto examples/polls; do build/zepto check "$f" && build/zepto fmt --check "$f" || exit 1; done
       - name: Parallel requests under the race detector
         run: |
           ZEPTO_RACE=1 build/zepto build tests/web/store.zepto -o build/store_race

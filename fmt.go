@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -27,18 +29,17 @@ type formatter struct {
 }
 
 func formatSource(src string) (text string, err *Diag) {
-	defer func() {
-		if r := recover(); r != nil {
-			se, ok := r.(syntaxError)
-			if !ok {
-				panic(r)
-			}
-			err = &se.d
-		}
-	}()
-	toks, comments := lexAll(src, Pos{1, 1}, false)
+	toks, comments := lexAll(src, Pos{Line: 1, Col: 1}, false)
 	p := newParser(toks)
-	p.program()
+	prog := p.program()
+	if len(p.errs) > 0 {
+		return "", &p.errs[0]
+	}
+	if slices.Contains(prog.names(), "assert") { // the file has its own assert: `assert (x)` is a call of it
+		for i := range p.lay.calls {
+			delete(p.lay.spaced, i)
+		}
+	}
 	f := &formatter{src: src, toks: toks, lay: p.lay, comments: map[int][]Comment{}}
 	for _, c := range comments {
 		// a comment belongs to the next token that is not a line end
@@ -94,6 +95,9 @@ func (f *formatter) body(lo, hi, ind int, kind string) string {
 		end, text, big := hi, "", false
 		if !last {
 			end = i + 1
+			if c, ok := f.lay.blocks[i]; ok { // a block that is a statement by itself: { ... }
+				end = c + 1
+			}
 			for end < hi && !f.lay.starts[end] {
 				if c, ok := f.lay.blocks[end]; ok {
 					end = c
@@ -406,7 +410,9 @@ func (f *formatter) text(t *Token) string {
 func (f *formatter) operand(i int) bool {
 	t := &f.toks[i]
 	switch t.Kind {
-	case tIdent, tInt, tFloat, tStr, tFStr:
+	case tIdent:
+		return !(t.Text == "assert" && f.lay.spaced[i+1]) // the word of the statement is no value
+	case tInt, tFloat, tStr, tFStr:
 		return true
 	case tKeyword:
 		return t.Text == "true" || t.Text == "false" || t.Text == "none"
@@ -430,10 +436,14 @@ func (f *formatter) space(p, i int) bool {
 		return true
 	case a.is("(") || a.is("[") || a.is("{") || a.is(".") || a.is("~"):
 		return false
+	case b.is(".") && (a.Kind == tInt || a.Kind == tFloat): // 2 .0 is a field of 2, and must not become 2.0
+		return true
 	case b.is(")") || b.is("]") || b.is("}") || b.is(",") || b.is(".") || b.is(":") || b.is("!") || b.is("?"):
 		return false
 	case b.is("(") || b.is("["):
 		return !f.operand(p) && !a.is("fn")
+	case (a.is("-") || a.is("+")) && b.Kind == tOp && b.Text == a.Text: // - -x must not become --x
+		return true
 	case a.is("-") || a.is("+"): // a sign is written without a space
 		q := p - 1
 		for q >= 0 && f.toks[q].Kind == tNL {
@@ -446,11 +456,24 @@ func (f *formatter) space(p, i int) bool {
 
 func fmtFiles(args []string) int {
 	check, status := false, 0
+	var names []string
 	for _, name := range args {
 		if name == "--check" {
 			check = true
-			continue
+		} else if info, err := os.Stat(name); err == nil && info.IsDir() { // every file of the folder, each by itself
+			inside, err := zeptoFiles(name, 0)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "zepto:", err)
+				status = 2
+			}
+			for _, n := range inside {
+				names = append(names, filepath.Join(name, filepath.FromSlash(n)))
+			}
+		} else {
+			names = append(names, name)
 		}
+	}
+	for _, name := range names {
 		src, err := os.ReadFile(name)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "zepto:", err)
@@ -460,8 +483,8 @@ func fmtFiles(args []string) int {
 		text, d := formatSource(string(src))
 		if d != nil {
 			ds := &Diags{list: []Diag{*d}}
-			fmt.Fprint(os.Stderr, ds.Render(name, string(src)))
-			status = 1
+			fmt.Fprint(os.Stderr, ds.Render([]*Source{{Name: name, Text: string(src)}}))
+			status = max(status, 1)
 			continue
 		}
 		if again, d := formatSource(text); d != nil || again != text {
@@ -474,7 +497,7 @@ func fmtFiles(args []string) int {
 		}
 		if check {
 			fmt.Println(name)
-			status = 1
+			status = max(status, 1)
 		} else if err := os.WriteFile(name, []byte(text), 0o644); err != nil {
 			fmt.Fprintln(os.Stderr, "zepto:", err)
 			status = 2

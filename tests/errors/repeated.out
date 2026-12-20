@@ -1,0 +1,22 @@
+repeated.zepto:2:1: error: unexpected `import`
+    import os
+    ^
+    help: the common functions are built in; Go packages are imported with `import go "net/http"`
+repeated.zepto:4:1: error: unexpected `def`
+    def f0(a, b):
+    ^
+    help: functions are declared with `fn`
+repeated.zepto:7:1: error: unexpected `def`
+    def f1(a, b):
+    ^
+    help: functions are declared with `fn`
+... and 4 more "unexpected `def`" (lines 10, 13, 16, 19)
+repeated.zepto:22:1: error: unexpected `class`
+    class A:
+    ^
+    help: use `struct Name { field: type ... }`
+repeated.zepto:25:1: error: unexpected `class`
+    class B:
+    ^
+    help: use `struct Name { field: type ... }`
+... and 1 more "unexpected `class`" (line 28)

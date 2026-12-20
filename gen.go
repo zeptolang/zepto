@@ -3,7 +3,9 @@ package main
 import (
 	"fmt"
 	"maps"
+	"math"
 	"math/big"
+	"os"
 	"reflect"
 	"slices"
 	"strconv"
@@ -11,6 +13,13 @@ import (
 )
 
 var bigZero = big.NewInt(0)
+
+// runtimeTests: the program is built for the tests of the runtime, which may kill it at a named point,
+// make fsync fail or shorten the time of a test by environment variables (testHooks). Any other
+// program ignores those variables.
+func runtimeTests() bool {
+	return os.Getenv("ZEPTO_RUNTIME_TESTS") != "" || os.Getenv("ZEPTO_RACE") != ""
+}
 
 func intLit(n int64) Expr { return &IntLit{node{t: tyInt}, big.NewInt(n)} }
 
@@ -22,8 +31,8 @@ type gen struct {
 	prog      *Program
 	lines     []string
 	n         int
-	file      string
-	line      int
+	pos       Pos // the Zepto line of the code being written; none for what the compiler adds
+	quiet     bool
 	tuples    map[int]bool
 	helper    map[string]bool // enum and struct helpers already written or queued
 	queue     []func()
@@ -45,8 +54,8 @@ type fnGen struct {
 	tries int
 }
 
-func generate(p *Program, file string) string {
-	g := &gen{prog: p, file: file, tuples: map[int]bool{}, helper: map[string]bool{}, imported: map[string]string{}, callbacks: p.callbacks}
+func generate(p *Program) string {
+	g := &gen{prog: p, tuples: map[int]bool{}, helper: map[string]bool{}, imported: map[string]string{}, callbacks: p.callbacks}
 	for _, s := range p.Structs {
 		g.emit("type S_%s struct {", s.Name)
 		for _, f := range s.Fields {
@@ -76,9 +85,10 @@ func generate(p *Program, file string) string {
 			g.tableDecl(s)
 		}
 	}
-	if len(p.Routes) > 0 {
+	if len(p.Routes) > 0 || len(p.Everys) > 0 {
 		g.routes(p.Routes)
 	}
+	g.schema(p)
 	for _, l := range p.Lets {
 		g.globals(l.Pat)
 	}
@@ -88,6 +98,7 @@ func generate(p *Program, file string) string {
 		g.assignPat(l.Pat, g.expr(l.X), false)
 	}
 	g.emit("}")
+	g.at(Pos{})
 	for _, f := range p.Fns {
 		g.function("f_"+f.Name, f)
 	}
@@ -100,6 +111,14 @@ func generate(p *Program, file string) string {
 		for _, m := range e.Methods {
 			g.function(methodGo(m), m)
 		}
+	}
+	if p.testing { // `zepto test` runs these instead of main
+		var list []string
+		for i, t := range p.Tests {
+			g.function(fmt.Sprintf("test_%d", i), t.fn)
+			list = append(list, fmt.Sprintf("{%q, %q, test_%d}", t.Name, fmt.Sprintf("%s:%d", p.Files[t.Pos.File].Name, t.Pos.Line), i))
+		}
+		g.emit("func init() { inTest, zeptoTests = true, []zeptoTest{%s} }", strings.Join(list, ", "))
 	}
 	for len(g.queue) > 0 {
 		f := g.queue[0]
@@ -115,8 +134,8 @@ func generate(p *Program, file string) string {
 	for _, path := range slices.Sorted(maps.Keys(g.imported)) {
 		head += "import " + g.imported[path] + " " + strconv.Quote(path) + "\n"
 	}
-	head += fmt.Sprintf("\nvar _ = math.Pi\n\nconst goCallsBack = %v\n\n", p.callbacks)
-	return head + strings.Join(g.lines, "\n") + "\n"
+	head += fmt.Sprintf("\nvar _ = math.Pi\n\nconst goCallsBack = %v\n\nconst testHooks = %v\n\n", p.callbacks, runtimeTests())
+	return head + lineComments(strings.Join(g.lines, "\n"), strings.Count(head, "\n")) + "\n"
 }
 
 func (g *gen) emit(format string, args ...any) {
@@ -128,11 +147,42 @@ func (g *gen) emit(format string, args ...any) {
 
 func (g *gen) tmp() string { g.n++; return fmt.Sprintf("t%d", g.n) }
 
-// at makes Go report positions in the Zepto file.
+// at makes Go report what is written from here on as the Zepto line at p; without a line, as generated code.
 func (g *gen) at(p Pos) {
-	if p.Line > 0 {
-		g.lines = append(g.lines, fmt.Sprintf("//line %s:%d", g.file, p.Line))
+	if g.quiet || p == g.pos {
+		return
 	}
+	g.pos = p
+	if p.Line > 0 {
+		g.lines = append(g.lines, fmt.Sprintf("//line %s:%d", g.prog.Files[p.File].Name, p.Line))
+	} else {
+		g.lines = append(g.lines, lineOff)
+	}
+}
+
+const lineOff = "//line off"
+
+// lineComments finishes the //line comments. Go counts on from such a comment, but all the code that was
+// written for a Zepto line belongs to that line: the comment is repeated before every line of it.
+// Code that the compiler added gets back its place in the generated file, which has `before` lines above.
+func lineComments(code string, before int) string {
+	var out []string
+	cur, zepto := "", false
+	for _, l := range strings.Split(code, "\n") {
+		switch {
+		case l == lineOff:
+			cur = ""
+		case strings.HasPrefix(l, "//line "):
+			cur = l
+		case cur != "":
+			out, zepto = append(out, cur, l), true
+		case zepto:
+			out, zepto = append(out, fmt.Sprintf("//line prog.go:%d", before+len(out)+2), l), false
+		default:
+			out = append(out, l)
+		}
+	}
+	return strings.Join(out, "\n")
 }
 
 // --- types ---
@@ -399,10 +449,15 @@ func (g *gen) function(name string, f *FnDecl) {
 	if f.Self {
 		ps = strings.TrimSuffix(f.sym.Go+" "+g.typ(f.owner)+", "+ps, ", ")
 	}
-	g.at(f.Pos)
+	if g.at(f.Pos); f.Prelude { // its lines are not lines of the program
+		g.at(Pos{})
+	}
+	g.quiet = f.Prelude
 	g.emit("func %s(%s) %s {", name, ps, g.result(f.t.Ret))
 	g.body(f.Body, f.t.Ret)
 	g.emit("}")
+	g.quiet = false
+	g.at(Pos{})
 }
 
 func (g *gen) result(t *Type) string {
@@ -426,6 +481,7 @@ func (g *gen) body(b *Block, ret *Type) {
 
 // block writes the statements; a value block stores its last expression in target.
 func (g *gen) block(b *Block, target string) {
+	outer := g.pos
 	for i, s := range b.Stmts {
 		if b.val && i == len(b.Stmts)-1 {
 			x := s.(*ExprStmt).X
@@ -436,17 +492,51 @@ func (g *gen) block(b *Block, target string) {
 			} else {
 				g.emit("%s = %s", target, v)
 			}
-			return
+			break
 		}
 		g.stmt(s)
 	}
+	g.at(outer) // what follows the block belongs to the statement around it
 }
 
 func (g *gen) fn() *fnGen { return g.fns[len(g.fns)-1] }
 
+// assert writes `assert x`. If x is one comparison, a failure shows both sides.
+func (g *gen) assert(s *AssertStmt) {
+	cond, sides := "", `false, "", "", false`
+	if c, ok := s.X.(*Compare); ok && len(c.Ops) == 1 && !(c.Ops[0] == "!=" && (isNone(c.Xs[0]) || isNone(c.Xs[1]))) {
+		a := g.exprs(c.Xs...)
+		shown := [2]string{`"none"`, `"none"`}
+		for i, x := range c.Xs {
+			if !isNone(x) {
+				t := g.tmp()
+				g.emit("var %s %s = %s", t, g.typ(x.Type()), a[i])
+				a[i], shown[i] = t, g.show(x.Type())+"("+t+")"
+			}
+		}
+		cond = g.compare1(c, 0, c.Ops[0], a[0], a[1])
+		sides = fmt.Sprintf("true, %s, %s, %v", shown[0], shown[1], c.Ops[0] == "==" && c.ts[0] != nil && prune(c.ts[0]).K == kStruct)
+	} else {
+		cond = g.expr(s.X)
+	}
+	g.emit("if !(%s) {", cond)
+	msg := `""`
+	if _, lit := s.Msg.(*StrLit); s.Msg != nil && !lit { // a literal message is in the text already
+		msg = g.expr(s.Msg)
+	}
+	g.emit("assertFail(%q, %s, %s)", s.Text, msg, sides)
+	g.emit("}")
+}
+
 func (g *gen) stmt(s Stmt) {
 	g.at(s.SP())
 	switch s := s.(type) {
+	case *AssertStmt:
+		if s.own {
+			g.stmt(s.Call)
+		} else {
+			g.assert(s)
+		}
 	case *LetStmt:
 		v := g.expr(s.X)
 		if prune(s.X.Type()).K == kNever {
@@ -551,7 +641,7 @@ func (g *gen) try(s *TryStmt) {
 		g.emit("{")
 	}
 	g.emit("%s, %s := func() (code int, caught *string) {", code, err)
-	g.emit("defer func() { if r := recover(); r != nil { m := errorText(r); caught = &m } }()")
+	g.emit("defer func() { if r := recover(); r != nil { notCaught(r); m := errorText(r); caught = &m } }()") // notCaught: runtime/web.go
 	f.tries++
 	g.block(s.Body, "")
 	f.tries--
@@ -635,14 +725,16 @@ func (g *gen) loop(e Expr, pat *LetPat, body func()) {
 	case c != nil && c.items && split:
 		a := g.exprs(c.argv...)
 		pre = fmt.Sprintf("for %s := %s.iter(); %s.next(); {", i, a[0], i)
-		parts = []string{i + ".k", i + ".v"}
+		parts = []string{i + ".k", g.ownElem(c.argv[0], 1, i+".v")}
 	default:
 		x := g.expr(e)
 		switch prune(e.Type()).K {
 		case kList:
 			l := g.tmp()
 			pre = fmt.Sprintf("for %s, %s := 0, %s; %s < len(%s.a); %s++ {", i, l, x, i, l, i)
-			elem = l + ".a[" + i + "]"
+			if elem = l + ".a[" + i + "]"; !pat.looks {
+				elem = g.ownElem(e, 0, elem)
+			}
 		case kStr:
 			pre = fmt.Sprintf("for %s := (strIter{s: %s}); %s.next(); {", i, x, i)
 			elem = i + ".c"
@@ -705,6 +797,43 @@ func (g *gen) assignPat(p *LetPat, v string, declare bool) {
 	}
 }
 
+// own copies a value that is read out of a row, unless it is only looked at where it is: a list, map,
+// set or struct in a row is changed through the row, and everything else that comes from a row is a copy.
+func (g *gen) own(e Expr, borrowed bool, code string) string {
+	if !borrowed && rowField(e) != nil {
+		if cl := g.clone(e.Type()); cl != "" {
+			return cl + "(" + code + ")"
+		}
+	}
+	return code
+}
+
+// ownElem is own for an element that a loop takes out of a list or map of a row.
+func (g *gen) ownElem(of Expr, arg int, code string) string {
+	if rowField(of) != nil {
+		if cl := g.clone(prune(of.Type()).Args[arg]); cl != "" {
+			return cl + "(" + code + ")"
+		}
+	}
+	return code
+}
+
+// inRow makes a change of a part of a row a change of the row: it is stored, and undone if the route fails.
+func (g *gen) inRow(target Expr, set func(v string)) func(v string) {
+	f := rowField(target)
+	if f == nil {
+		return set
+	}
+	return func(v string) {
+		t := g.tmp()
+		g.emit("%s := %s", t, v)
+		row, table := g.expr(f.X), tableOf(f.X.Type()).Name
+		g.emit("T_%s.before(%s)", table, row)
+		set(t)
+		g.emit("T_%s.after(%s)", table, row)
+	}
+}
+
 // place evaluates the parts of an assignment target and returns code to read and to write it.
 func (g *gen) place(e Expr) (get string, set func(v string)) {
 	hold := func(x string, keep Expr) string {
@@ -736,7 +865,8 @@ func (g *gen) place(e Expr) (get string, set func(v string)) {
 				g.emit("T_%s.before(%s); %s.F_%s = %s; T_%s.after(%s)", s.Name, x, x, e.Name, t, s.Name, x)
 			}
 		}
-		return x + ".F_" + e.Name, func(v string) { g.emit("%s.F_%s = %s", x, e.Name, v) }
+		// row.parts[0].qty = 1 changes the row too
+		return x + ".F_" + e.Name, g.inRow(e, func(v string) { g.emit("%s.F_%s = %s", x, e.Name, v) })
 	case *Index:
 		a := g.exprs(e.X, e.I)
 		x, i := hold(a[0], e.X), hold(a[1], e.I)
@@ -788,11 +918,11 @@ func (g *gen) assign(s *AssignStmt) {
 		}
 		t := prune(r.t)
 		if s.Op == "+" && t.K == kList {
-			g.emit("%s.extend(%s)", get, g.expr(s.bin.R))
+			g.inRow(s.Targets[0], func(v string) { g.emit("%s.extend(%s)", get, v) })(g.expr(s.bin.R))
 			return
 		}
 		if s.Op == "|" && t.K == kSet {
-			g.emit("%s.update(setList(%s))", get, g.expr(s.bin.R))
+			g.inRow(s.Targets[0], func(v string) { g.emit("%s.update(setList(%s))", get, v) })(g.expr(s.bin.R))
 			return
 		}
 		r.Code = get
@@ -940,7 +1070,56 @@ func literal(e Expr) bool {
 	return false
 }
 
+// constFloat computes a float expression that is made of literals only. Go computes such an expression
+// when it compiles, but refuses a result that is out of range and has no negative zero, where the
+// program must get inf and -0.0 as it would from the same values at run time.
+func constFloat(e Expr) (v float64, ok bool) {
+	switch e := e.(type) {
+	case *FloatLit:
+		v, err := strconv.ParseFloat(e.Text, 64)
+		return v, err == nil || math.IsInf(v, 0)
+	case *IntLit:
+		f, _ := new(big.Float).SetInt(e.V).Float64()
+		return f, true
+	case *Conv:
+		if e.Kind == "float" {
+			return constFloat(e.X)
+		}
+	case *Unary:
+		if v, ok := constFloat(e.X); ok && e.Op == "-" {
+			return -v, true
+		}
+	case *Binary:
+		l, ok1 := constFloat(e.L)
+		r, ok2 := constFloat(e.R)
+		if ok1 && ok2 && e.Type() != nil && prune(e.Type()).K == kFloat {
+			switch e.Op {
+			case "+":
+				return l + r, true
+			case "-":
+				return l - r, true
+			case "*":
+				return l * r, true
+			}
+		}
+	}
+	return 0, false
+}
+
 func (g *gen) expr(e Expr) string {
+	switch e.(type) {
+	case *FloatLit, *Unary, *Binary:
+		if v, ok := constFloat(e); ok && e.Type() != nil && prune(e.Type()).K == kFloat {
+			switch {
+			case math.IsInf(v, 0):
+				return fmt.Sprintf("math.Inf(%d)", int(math.Copysign(1, v)))
+			case math.IsNaN(v):
+				return "math.NaN()"
+			case v == 0 && math.Signbit(v):
+				return "math.Copysign(0, -1)"
+			}
+		}
+	}
 	switch e := e.(type) {
 	case *Raw:
 		return e.Code
@@ -997,19 +1176,10 @@ func (g *gen) expr(e Expr) string {
 		} else {
 			s += ".F_" + e.Name
 		}
-		if t := prune(e.X.Type()); !e.borrowed && t.K == kStruct && t.Struct.Table && e.tuple < 0 {
-			for _, f := range t.Struct.Fields { // a list in a row can only be changed through the row
-				if f.Name == e.Name {
-					if cl := g.clone(f.t); cl != "" {
-						s = cl + "(" + s + ")"
-					}
-				}
-			}
-		}
 		if e.Unwrap {
 			s += ".get()"
 		}
-		return s
+		return g.own(e, e.borrowed, s)
 	case *ListLit:
 		return "(&" + g.typ(e.t)[1:] + "{a: []" + g.typ(prune(e.t).Args[0]) + "{" + strings.Join(g.exprs(e.Xs...), ", ") + "}})"
 	case *SetLit:
@@ -1089,7 +1259,7 @@ func (g *gen) expr(e Expr) string {
 		g.emit("}")
 		return res
 	case *Unwrap:
-		return g.expr(e.X) + ".get()"
+		return g.own(e, e.borrowed, g.expr(e.X)+".get()")
 	case *Index:
 		if t := prune(e.X.Type()); t.K == kTuple {
 			return g.expr(e.X) + ".F" + e.I.(*IntLit).V.String()
@@ -1098,10 +1268,23 @@ func (g *gen) expr(e Expr) string {
 		neg := false
 		if l, ok := e.I.(*IntLit); ok {
 			neg = l.V.Sign() < 0
+		} else if computed := false; prune(e.X.Type()).K == kList {
+			visit(e.I, func(n any) bool {
+				switch n := n.(type) {
+				case *Ident:
+					computed = computed || n.Sym != nil
+				case *Field, *Index:
+					computed = true
+				}
+				return !computed
+			})
+			if !computed { // xs[max(-9, -3)], xs[0 - 1]: Go would refuse a bad one when it compiles, or name another number
+				return g.own(e, e.borrowed, "listAt("+a[0]+", "+a[1]+")")
+			}
 		}
 		switch prune(e.X.Type()).K {
 		case kMap:
-			return a[0] + ".at(" + a[1] + ")"
+			return g.own(e, e.borrowed, a[0]+".at("+a[1]+")")
 		case kStr:
 			if neg {
 				return "strBack(" + a[0] + ", " + a[1] + ")"
@@ -1109,16 +1292,20 @@ func (g *gen) expr(e Expr) string {
 			return "strAt(" + a[0] + ", " + a[1] + ")"
 		}
 		if neg {
-			return a[0] + ".back(" + a[1] + ")"
+			return g.own(e, e.borrowed, a[0]+".back("+a[1]+")")
 		}
-		return a[0] + ".a[" + a[1] + "]"
+		return g.own(e, e.borrowed, a[0]+".a["+a[1]+"]")
 	case *Slice:
 		return g.slice(e)
 	case *Call:
 		if e.emit == nil {
 			panic("call without code: " + fmt.Sprint(e.pos))
 		}
-		return e.emit(g, g.exprs(e.argv...))
+		if s := e.emit(g, g.exprs(e.argv...)); prune(e.t).K == kFloat {
+			return "float64(" + s + ")" // a product at the end of a function that Go inlines must not fuse either
+		} else {
+			return s
+		}
 	case *Lambda:
 		saved := g.lines
 		g.lines = nil
@@ -1171,6 +1358,10 @@ func (g *gen) conv(e *Conv) string {
 	switch e.Kind {
 	case "float":
 		return "float64(" + x + ")"
+	case "text": // Html as the body of a Response
+		return "string(" + x + ")"
+	case "bigfloat":
+		return "bigToFloat(" + x + ")"
 	case "big":
 		return "bigOf(" + x + ")"
 	case "opt":
@@ -1265,8 +1456,13 @@ func (g *gen) binaryBase(e *Binary) string {
 		return f(map[string]string{"+": "bigAdd", "-": "bigSub", "*": "bigMul", "//": "bigDiv", "%": "bigMod", "**": "bigPow", "<<": "bigShl", ">>": "bigShr", "&": "bigAnd", "|": "bigOr", "^": "bigXor"}[e.Op])
 	case kFloat:
 		switch e.Op {
-		case "+", "-", "*":
+		case "+", "-":
 			return "(" + l + " " + e.Op + " " + r + ")"
+		case "*":
+			// Go may fuse x*y + z into one operation with one rounding, and does so on ARM64 but not on
+			// x86-64: results would depend on the machine and differ from Python's. The conversion makes Go
+			// round the product by itself.
+			return "float64(" + l + " * " + r + ")"
 		}
 		return f(map[string]string{"/": "fdiv", "//": "ffloorDiv", "%": "fmod", "**": "fpow"}[e.Op])
 	case kStr:
@@ -1290,24 +1486,64 @@ func (g *gen) binaryBase(e *Binary) string {
 }
 
 func (g *gen) compare(e *Compare) string {
-	a := g.exprs(e.Xs...)
-	if len(e.Xs) > 2 { // the middle values are used twice
-		for i := 1; i < len(e.Xs)-1; i++ {
-			if !simple(a[i]) {
-				t := g.tmp()
-				g.emit("var %s %s = %s", t, g.typ(e.Xs[i].Type()), a[i])
-				a[i] = t
+	// a < b < c is a < b and b < c, as in Python: c is only computed if a < b. When computing the later
+	// values can neither fail nor do anything, they may as well be computed first, which is plainer code.
+	var later func(x Expr) bool
+	later = func(x Expr) bool {
+		switch x := x.(type) {
+		case *IntLit, *FloatLit, *StrLit, *BoolLit:
+			return true
+		case *Ident:
+			return !x.Unwrap && x.alt == nil
+		case *Conv:
+			return x.Kind == "float" && later(x.X)
+		case *Call:
+			return x.isLen && len(x.argv) == 1 && later(x.argv[0])
+		}
+		return false
+	}
+	if len(e.Xs) == 2 || !slices.ContainsFunc(e.Xs[2:], func(x Expr) bool { return !later(x) }) {
+		a := g.exprs(e.Xs...)
+		for i := 1; i < len(e.Xs)-1; i++ { // the middle values are used twice
+			for j := 0; j <= i && !simple(a[i]); j++ { // and what stands before one that is kept is computed before it
+				if !simple(a[j]) {
+					t := g.tmp()
+					g.emit("var %s %s = %s", t, g.typ(e.Xs[j].Type()), a[j])
+					a[j] = t
+				}
 			}
 		}
+		var out []string
+		for i, op := range e.Ops {
+			out = append(out, g.compare1(e, i, op, a[i], a[i+1]))
+		}
+		if len(out) == 1 {
+			return out[0]
+		}
+		return "(" + strings.Join(out, " && ") + ")"
 	}
-	var out []string
+	res, depth := g.tmp(), 0
+	g.emit("%s := false", res)
+	g.emit("{")
+	a := g.exprs(e.Xs[0], e.Xs[1])
+	l, r := a[0], g.tmp()
+	if !simple(l) { // the first value is computed before the second
+		l = g.tmp()
+		g.emit("var %s %s = %s", l, g.typ(e.Xs[0].Type()), a[0])
+	}
+	g.emit("var %s %s = %s", r, g.typ(e.Xs[1].Type()), a[1])
 	for i, op := range e.Ops {
-		out = append(out, g.compare1(e, i, op, a[i], a[i+1]))
+		if i == len(e.Ops)-1 {
+			g.emit("%s = %s", res, g.compare1(e, i, op, l, r))
+			break
+		}
+		g.emit("if %s {", g.compare1(e, i, op, l, r))
+		depth++
+		l, r = r, g.tmp()
+		g.emit("var %s %s = %s", r, g.typ(e.Xs[i+2].Type()), g.expr(e.Xs[i+2]))
 	}
-	if len(out) == 1 {
-		return out[0]
-	}
-	return "(" + strings.Join(out, " && ") + ")"
+	g.emit("%s", strings.Repeat("}", depth+1))
+	return res
 }
 
 func (g *gen) compare1(e *Compare, i int, op, l, r string) string {
@@ -1316,6 +1552,11 @@ func (g *gen) compare1(e *Compare, i int, op, l, r string) string {
 		not := ""
 		if op == "not in" {
 			not = "!"
+		}
+		if !simple(l) && !simple(r) && (impure(x) || impure(y)) { // the helpers take the right side first, and Go computes it first
+			t := g.tmp()
+			g.emit("var %s %s = %s", t, g.typ(x.Type()), l)
+			l = t
 		}
 		t := prune(y.Type())
 		switch t.K {

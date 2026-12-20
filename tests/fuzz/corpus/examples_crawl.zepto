@@ -1,0 +1,122 @@
+import go "net/http"
+import go "net/url"
+import go "regexp"
+import go "html"
+import go "io"
+import go "time"
+
+struct Broken { status: str, url: str, page: str }
+
+let client = http.Client(Timeout=5 * time.Second)
+let href_re = regexp.MustCompile("(?is)<a\\s[^>]*?href\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))")
+let seen: {str} = set()
+let broken: [Broken] = []
+let queue: [(str, str)] = []
+let host = ""
+let maxpages = 50
+let scheduled = 0
+let pages = 0
+
+fn usage() {
+    eprint("usage: crawl URL [MAXPAGES]")
+    exit(2)
+}
+
+# fetch makes one request. It returns the status (0 if the request failed),
+# the Content-Type and the body (or the error message).
+fn fetch(link: str, method: str) -> (int, str, str) {
+    let status = 0
+    let ctype = ""
+    let body = ""
+    try {
+        if method == "HEAD" {
+            let resp = client.Head(link)
+            status = resp.StatusCode
+            ctype = resp.Header.Get("Content-Type")
+            resp.Body.Close()
+        } else {
+            let resp = client.Get(link)
+            status = resp.StatusCode
+            ctype = resp.Header.Get("Content-Type")
+            body = io.ReadAll(resp.Body)
+            resp.Body.Close()
+        }
+    } catch e {
+        status = 0
+        body = e
+    }
+    return (status, ctype, body)
+}
+
+# resolve turns an href found on page into an absolute http(s) URL without
+# its fragment. Anything else (mailto:, javascript:, bad syntax) gives none.
+fn resolve(page: str, href: str) -> str? {
+    let out: str? = none
+    try {
+        let target = url.Parse(page).Parse(href.strip())
+        if target.Scheme == "http" or target.Scheme == "https" {
+            out = target.String().split("#")[0]
+        }
+    } catch e {
+        out = none
+    }
+    return out
+}
+
+# check fetches a link once. Same-host pages are read with GET and, if they
+# are HTML, queued for scanning. Other hosts only get a HEAD request.
+fn check(link: str, page: str) {
+    let same = url.Parse(link).Host == host
+    let method = "HEAD"
+    if same { method = "GET" }
+    let status, ctype, body = fetch(link, method)
+    if status == 0 or status >= 400 {
+        let label = "ERROR"
+        if status > 0 { label = str(status) }
+        broken.append(Broken(label, link, page))
+        return
+    }
+    if same and "text/html" in ctype and scheduled < maxpages {
+        scheduled += 1
+        queue.append((link, body))
+    }
+}
+
+# scan looks at every <a href> of a page and checks the links not seen yet.
+fn scan(page: str, text: str) {
+    for m in href_re.FindAllStringSubmatch(text, -1) {
+        let target = resolve(page, html.UnescapeString(m[1] + m[2] + m[3]))
+        if target == none { continue }
+        let link = target!
+        if link in seen { continue }
+        seen.add(link)
+        check(link, page)
+    }
+}
+
+fn main() {
+    let argv = args()
+    if len(argv) < 1 or len(argv) > 2 { usage() }
+    let root = url.Parse(argv[0])
+    if root.Scheme != "http" and root.Scheme != "https" { usage() }
+    if len(argv) == 2 {
+        let m = parse_int(argv[1]) ?? 0
+        if m < 1 { usage() }
+        maxpages = m
+    }
+    host = root.Host
+    let start = root.String().split("#")[0]
+    seen.add(start)
+    check(start, "(start)")
+    while len(queue) > 0 {
+        let page, text = queue.pop(0)
+        pages += 1
+        scan(page, text)
+    }
+    broken.sort(key=b => b.url)
+    for b in broken {
+        print(f"{b.status} {b.url} (found on {b.page})")
+    }
+    print(f"checked {len(seen)} links on {pages} pages, {len(broken)} broken")
+    if len(broken) > 0 { exit(1) }
+}

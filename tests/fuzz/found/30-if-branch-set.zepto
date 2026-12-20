@@ -1,0 +1,7 @@
+# compiler-30: a set literal of one element as the value of an if branch, {3}, is read as a block.
+# expect: output (the other branch {1, 2} is a set; so should {3} be)
+fn main() {
+    let c = len("ab") > 5
+    let s = if c { {1, 2} } else { {3} }
+    print(sorted(s))
+}

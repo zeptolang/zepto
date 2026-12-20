@@ -1,0 +1,12 @@
+# A global may be used above its declaration, unless its name is also a built-in one.
+let area = floor * floor
+let floor = 4
+let round = 2
+
+fn scale(x: float, digits: int = round) -> float {
+    return x
+}
+
+fn main() {
+    print(area, scale(1.5))
+}

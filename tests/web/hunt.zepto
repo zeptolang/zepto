@@ -1,0 +1,303 @@
+# A richer service for the attacks in tests/web (hunt_*.py): several tables, unique columns, nested
+# lists and maps in rows, partial updates, pages, CSV, redirects, and failures in the middle of a route.
+table Account {
+    name: str unique
+    password: str
+    balance: int = 0
+    roles: [str] = []
+    prefs: {str: [int]} = {}
+}
+
+table Session { hash: str unique, account_id: int }
+
+table Product {
+    sku: str unique
+    title: str
+    stock: int
+    start: int
+    tags: [str] = []
+    grid: [[int]] = []
+    meta: {str: {str: int}} = {}
+    link: str = ""
+}
+
+table Order { account_id: int, product_id: int, qty: int }
+
+table Counter { name: str unique, value: int = 0 }
+
+table Blob { name: str unique, data: str, version: int = 0 }
+
+struct Login { name: str(3..20, "[a-z0-9]+"), password: str(8..100) }
+struct NewProduct { sku: str(1..20, "[A-Za-z0-9-]+"), title: str(1..200), stock: int(0..1000000), tags: [str(1..10)](..5) = [], link: str(..500) = "" }
+struct ProductPatch { sku: str(1..20, "[A-Za-z0-9-]+"), title: str(1..200), tags: [str(1..10)](..5), link: str(..500) }
+struct Transfer { to: int, amount: int(1..) }
+struct AccountOut { id: int, name: str, balance: int, roles: [str] }
+
+struct Limits {
+    small: int(-5..5)
+    big: int
+    ratio: float(0.0..1.0)
+    day: str(date)
+    at: str(datetime)
+    word: str("a" | "b")
+    name: str(2..4)
+    many: [int](1..3)
+    maybe: int?
+}
+
+struct Stats {
+    products: int
+    orders: int
+    stock: int
+    start: int
+    sold: int
+    money: int
+    accounts: int
+    grid: int
+    counters: {str: int}
+}
+
+fn auth(req: Request) -> Account {
+    let s = Session.find(hash=sha256(req.bearer())) ?? fail(401, "log in first")
+    return Account.get(s.account_id) ?? fail(401, "log in first")
+}
+
+fn product(id: int) -> Product {
+    return Product.get(id) ?? fail(404, "no such product")
+}
+
+fn deep(n: int) -> int {
+    if n <= 0 { return 0 }
+    return 1 + deep(n - 1)
+}
+
+route GET "/health" () -> str {
+    return "ok"
+}
+
+route POST "/register" (body: Login) -> 201 {str: int} {
+    if Account.find(name=body.name) != none { fail(409, "this name is taken") }
+    return {"id": Account.add(name=body.name, password=hash_password(body.password), balance=1000).id}
+}
+
+route POST "/login" (body: Login) -> {str: str} {
+    let a = Account.find(name=body.name)
+    if a == none or not check_password(body.password, a.password) {
+        fail(401, "wrong name or password")
+    }
+    let token = random_token()
+    Session.add(hash=sha256(token), account_id=a.id)
+    return {"token": token}
+}
+
+route GET "/me" (me: Account = auth) -> AccountOut {
+    return AccountOut(me.id, me.name, me.balance, me.roles)
+}
+
+route GET "/accounts" () -> [AccountOut] {
+    return [AccountOut(a.id, a.name, a.balance, a.roles) for a in Account]
+}
+
+route POST "/transfer" (me: Account = auth, body: Transfer) -> {str: int} {
+    let to = Account.get(body.to) ?? fail(404, "no such account")
+    if me.balance < body.amount { fail(409, "not enough money") }
+    me.balance -= body.amount
+    to.balance += body.amount
+    to.prefs.setdefault("got", []).append(body.amount)
+    return {"balance": me.balance}
+}
+
+route POST "/products" (body: NewProduct) -> 201 Product {
+    return Product.add(sku=body.sku, title=body.title, stock=body.stock, start=body.stock, tags=body.tags, link=body.link)
+}
+
+route GET "/products" (tag: str = "", q: str = "", limit: int(1..100000) = 100000) -> [Product] {
+    let found = if tag != "" { [p for p in Product if tag in p.tags] } else { Product.all() }
+    return [p for p in found if q.lower() in p.title.lower()][:limit]
+}
+
+route GET "/products/{id}" (id: int) -> Product {
+    return product(id)
+}
+
+route GET "/by-sku/{sku}" (sku: str) -> Product {
+    return Product.find(sku=sku) ?? fail(404, "no such sku")
+}
+
+route PATCH "/products/{id}" (id: int, body: partial ProductPatch) -> Product {
+    let p = product(id)
+    body.apply(p)
+    if body.has("tags") { p.meta["patched"] = {"tags": len(body.tags)} }
+    return p
+}
+
+route DELETE "/products/{id}" (id: int) {
+    let p = product(id)
+    if len(Order.all(product_id=id)) > 0 { fail(409, "this product was sold") }
+    p.delete()
+}
+
+# Checks, then changes four things. Under many clients at once the stock must never go below 0.
+route POST "/products/{id}/buy" (me: Account = auth, id: int, qty: int(1..100) = body) -> 201 Order {
+    let p = product(id)
+    if p.stock < qty { fail(409, "not enough stock") }
+    if me.balance < qty * 10 { fail(402, "not enough money") }
+    p.stock -= qty
+    me.balance -= qty * 10
+    p.grid.append([me.id, qty])
+    let m = p.meta.get("sold") ?? {}
+    m[me.name] = m.get(me.name, 0) + qty
+    p.meta["sold"] = m
+    return Order.add(account_id=me.id, product_id=id, qty=qty)
+}
+
+route POST "/counters/{name}" (name: str(1..20)) -> int {
+    let c = Counter.find(name=name) ?? Counter.add(name=name)
+    c.value += 1
+    return c.value
+}
+
+route GET "/counters" () -> {str: int} {
+    return {c.name: c.value for c in Counter}
+}
+
+# Changes many things, then fails in the way that `how` asks for. Nothing of it may stay.
+route POST "/mess/{id}" (id: int, how: str = "", n: int = 10) -> {str: int} {
+    let p = product(id)
+    p.stock += 1000
+    p.start += 1000
+    p.tags.append("mess")
+    p.grid.append([1, 2, 3])
+    p.grid[0].append(99)
+    p.grid[0][0] = -1
+    p.meta["mess"] = {"x": 1}
+    p.meta["mess"]["y"] = 2
+    let old = p.sku
+    p.sku = old + "-m"
+    let q = Product.add(sku=old, title="clone", stock=1, start=1)
+    q.tags.append("clone")
+    for o in Order.all(product_id=id) {
+        o.delete()
+    }
+    let c = Counter.find(name="mess") ?? Counter.add(name="mess")
+    c.value += 1
+    let a = Account.add(name=f"mess{q.id}", password="x")
+    a.roles.append("admin")
+    a.prefs["k"] = [1]
+    if how == "fail" { fail(418, "undo all of it") }
+    if how == "index" { print([1, 2][n]) }
+    if how == "key" { print(p.meta["nothing"]) }
+    if how == "div" { print(1 // (n - n)) }
+    if how == "overflow" { print(9223372036854775807 + n) }
+    if how == "unique" { q.sku = p.sku }
+    if how == "unwrap" {
+        let x: int? = none
+        print(x!)
+    }
+    if how == "json" {
+        let j: Limits = parse_json("{\"small\": 99}")
+        print(j.small)
+    }
+    if how == "deleted" {
+        q.delete()
+        q.title = "gone"
+    }
+    if how == "deep" { print(deep(n)) }
+    if how == "int" { print(int("x")) }
+    return {"stock": p.stock, "counter": c.value, "products": len(Product)}
+}
+
+route GET "/stats" () -> Stats {
+    let counters = {c.name: c.value for c in Counter}
+    let sold = sum([o.qty for o in Order])
+    let money = sum([a.balance for a in Account]) + 10 * sold
+    return Stats(len(Product), len(Order), sum([p.stock for p in Product]), sum([p.start for p in Product]), sold, money, len(Account), sum([len(p.grid) for p in Product]), counters)
+}
+
+route POST "/limits" (body: Limits) -> Limits {
+    return body
+}
+
+route GET "/query" (n: int(1..10) = 5, f: float = 0.5, b: bool = false, s: str(..5) = "", pick: str("x" | "y")?, day: str(date) = "2026-01-01") -> {str: str} {
+    return {"n": str(n), "f": str(f), "b": str(b), "s": s, "pick": pick ?? "-", "day": day}
+}
+
+route POST "/json" (req: Request) -> Response {
+    let out = ""
+    try {
+        let j: Json = parse_json(req.text())
+        out = to_json(j)
+    } catch e {
+        fail(400, e)
+    }
+    return Response(out, type="application/json")
+}
+
+route POST "/text" (req: Request) -> {str: int} {
+    return {"bytes": len(req.text()), "chars": len(list(req.text()))}
+}
+
+route GET "/products/{id}/page" (id: int) -> Html {
+    let p = product(id)
+    let tags = [html"<li class=\"tag\">{t}</li>" for t in p.tags]
+    let nested = [[html"<b>{t}</b>" for t in p.tags]]
+    return html"<!doctype html><title>{p.title}</title><h1 title=\"{p.title}\" data-x='{p.title}'>{p.title}</h1><a href=\"{p.link}\">a</a><img src='{p.link}'><form action=\"{p.link}\"></form><ul>{tags}</ul>{nested[0]}<!-- {p.title} --><textarea>{p.title}</textarea>"
+}
+
+route GET "/echo" (s: str = "") -> Html {
+    let inner = html"<i>{s}</i>"
+    return html"<p>{s}</p><p title=\"{s}\">x</p><a href=\"{s}\">y</a><a href='{s}'>z</a><iframe src=\"{s}\"></iframe>{inner}"
+}
+
+route GET "/export.csv" () -> Response {
+    let rows = [["sku", "title", "stock"]] + [[p.sku, p.title, str(p.stock)] for p in Product]
+    return Response(csv_text(rows), type="text/csv")
+}
+
+route POST "/csv" (req: Request) -> Response {
+    return Response(csv_text(csv_rows(req.text())), type="text/csv")
+}
+
+route GET "/go" (to: str) -> Response {
+    return redirect(to)
+}
+
+route GET "/header" (name: str = "X-Echo", value: str = "") -> Response {
+    return Response("ok", headers={name: value})
+}
+
+route GET "/type" (t: str) -> Response {
+    return Response("ok", type=t)
+}
+
+route GET "/hash" (p: str) -> {str: str} {
+    return {"hash": hash_password(p)}
+}
+
+route POST "/check" (p: str = body, hash: str = body) -> {str: bool} {
+    return {"ok": check_password(p, hash)}
+}
+
+route GET "/token" (n: int(1..10000) = 32) -> str {
+    return random_token(n)
+}
+
+route GET "/bearer" (req: Request) -> {str: str} {
+    return {"token": req.bearer(), "sha": sha256(req.bearer())}
+}
+
+# Big rows, for tests of large data files.
+route PUT "/blobs/{name}" (name: str(1..50), req: Request) -> {str: int} {
+    let b = Blob.find(name=name) ?? Blob.add(name=name, data="")
+    b.data = req.text()
+    b.version += 1
+    return {"id": b.id, "version": b.version, "bytes": len(b.data)}
+}
+
+route GET "/blobs" () -> {str: int} {
+    return {b.name: b.version * 1000000000 + len(b.data) for b in Blob}
+}
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1])
+}

@@ -1,0 +1,4 @@
+# A service of several files: tables, routes and functions are shared like all names.
+fn main() {
+    serve(port=int(args()[0]), data=args()[1])
+}

@@ -47,7 +47,7 @@ route POST "/items/{id}/tags" (id: int, tag: str(1..5) = body) -> Item {
     i.counts[tag] = i.counts.get(tag, 0) + 1
     let copy = i.tags
     copy.append("not stored")
-    if len(i.tags) > 5 { fail(409, "too many tags") }
+    if len(i.tags) > 5 or len(copy) != len(i.tags) + 1 { fail(409, "too many tags") }
     return i
 }
 

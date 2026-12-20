@@ -1,0 +1,33 @@
+# Running Zepto services
+
+An addition to [SPEC.md](SPEC.md): details that most programs do not need.
+
+## Data
+
+**The data folder** (`serve(data="DIR")`) holds `tables.jsonl`: a header line with the tables, then one line per request that changed something. One program at a time works on a folder; a second one does not start.
+
+**Durability.** An answer is sent only after its changes are on the disk (`fsync`; on macOS `F_FULLFSYNC`). Requests that finish at the same time share one `fsync`. If the disk refuses a write, the request is undone and answers 500. If an `fsync` fails, the service goes back to what the disk holds, the requests that waited answer 500, and requests that change something answer 503 until the disk takes a write again; requests that only read keep working.
+
+**The file is written anew** when it is mostly history, also while the service runs: a complete new file takes the place of the old one in one step.
+
+**Changed tables.** When a start changes stored rows, the file as it was is kept as `tables.jsonl.before-<unix time>`; delete these files when you no longer need them. An older build of the program does not start on data of a newer one unless it says what to do with the new columns. A program of Zepto 0.1 stops at a file of 0.2; a file of 0.1 is converted at the first start of 0.2.
+
+**`zepto backup DIR DEST`** copies the data of a service to a new or empty folder, also while the service runs. The copy is a state the service was in: whole requests only. It refuses, with exit code 2 and without touching anything, when `DEST` already holds a `tables.jsonl` or a service runs on it: to put a copy back, stop the service and move the file by hand.
+
+**`zepto repair DIR`** is for a file with a line that cannot be read (the service refuses to start and names the line). It writes `tables.jsonl.repaired` without such lines, says which rows each one was about, and prints the two `mv` commands that put the copy in place. It never changes the file itself. Exit code 0 when the copy is written or nothing needs repair, 1 when it cannot be done.
+
+**Text only.** A column of type `str` keeps text: a change that would store bytes that are not UTF-8 is refused with 500 and a message that says so. Keep the bytes of an upload in a file.
+
+## Services
+
+**`fetch`.** A `body` without a `Content-Type` in `headers` is sent as `application/json`. Redirects are not followed: a 3xx is an answer like any other (following it could send the body to another host); read `headers["Location"]` if you mean to go on. `timeout` covers the whole request, the body included. An answer over 10 MB, an address that is not `http://` or `https://`, a network error and a timeout fail with a message that starts with `fetch URL:`. The `headers` of the answer have canonical names (`Content-Type`, `Set-Cookie`, `Location`), as those of `call`, several values joined with `, `.
+
+**`every`.** The seconds are computed once, when `serve` starts, so they may name a global. The first run comes one period after the start, the next one a period after the previous run started; a run that takes longer is followed right away by the next, never by two at once, and missed runs are not made up. A failing run is undone, written to the log with its place, and the next run comes as planned. A run that is going on when the service is stopped finishes first.
+
+**Passwords.** `hash_password` uses PBKDF2-SHA256 with 600,000 rounds (OWASP's advice of 2023): one hash or check costs about 35 to 60 ms of one processor. Other requests go on meanwhile, and at most all processors but one hash at once, so a service on 4 processors checks about 50 to 85 logins a second and stays responsive while doing so. Other requests run during the hash only in a route that touches nothing but tables (no globals that change, no output, files, Go or `fetch`); such a route runs once more from its start if another one changed tables meanwhile, which no one can see. Every other route, and every `every` block, hashes while it holds the lock, as before. Hashes made by Zepto 0.1 (120,000 rounds) still check. Known: a login whose name does not exist answers faster than one with a wrong password, so the time tells whether a name is taken.
+
+**Cookies.** `set_cookie` always writes `Path=/; HttpOnly; SameSite=Lax; Secure`. Chrome and Firefox keep such cookies on `http://localhost` too; Safari may not, so develop with them, or behind `https`. `SameSite=Lax` means that a form posted from another site arrives without the cookie, so a POST, PUT, PATCH or DELETE route that logs in by cookie cannot be triggered from elsewhere; a GET route still can, so a GET route must never change data. A name must be letters, digits and `-` `_` and the like; a value may not hold spaces, quotes, commas, semicolons, backslashes or other characters than ASCII (`random_token` is always safe, other text goes through `quote_url`). Several cookies of one `Response` are kept in `headers["Set-Cookie"]`, one per line, and sent as one header each. In a test, `call(..., headers={"Cookie": "session=" + token})` sends them back.
+
+**Forms.** `body: SomeStruct` reads `application/x-www-form-urlencoded` and `multipart/form-data` as well as JSON. Each field is text that becomes the type of the struct's field; a field sent several times fills a list; an empty field of a `T?` is `none`. An unticked checkbox is not sent, so give a `bool` field the default `false`. In a test, a form is sent with `call(..., body="title=Tea&hours=2", headers={"Content-Type": "application/x-www-form-urlencoded"})`.
+
+**Uploads.** An `Upload` is kept in memory; the whole form counts against `serve(max_body=...)` (1 MB unless set). `filename` is the name without folders, `""` if none was sent; `type` is `application/octet-stream` when the browser did not say. Keep `data` in a file (see "Text only").

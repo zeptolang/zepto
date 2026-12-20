@@ -1,0 +1,13 @@
+test "the sum" {
+    assert 1 + 1 == 2
+}
+
+test "the sum" {
+    assert 2 + 2 == 4
+}
+
+test "types are checked in every build" {
+    assert "1" + 1 == 2
+}
+
+fn main() {}

@@ -1,0 +1,540 @@
+package main
+
+import (
+	"crypto/sha256"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// Changing tables whose rows are already stored: `title: str was name`, `table Task was Todo`,
+// `drop Task.notes`, `drop Todo` and `migrate (row: Task, old: OldTask) { ... }`. The words are not
+// keywords: they are recognised only in these places. This file holds the syntax, the checks that need
+// no stored data, and the description of the tables that the generated program hands to
+// runtime/schema.go, which compares it with the data file when the program starts.
+
+// --- syntax ---
+
+// DropDecl is `drop Table` or `drop Table.column`: stored data that may be deleted.
+type DropDecl struct {
+	Pos      Pos
+	Table    string
+	TablePos Pos
+	Col      string // "": the whole table
+	ColPos   Pos
+}
+
+// MigrateDecl is code that runs once for every stored row of a table.
+type MigrateDecl struct {
+	Pos      Pos
+	Name     string // a migrate runs once for its name on a data folder
+	NamePos  Pos
+	Row, Old *Param // Old is nil if the stored row is not read
+	Body     *Block
+	src      srcRange
+	hash     string // of the text of the migrate and of the struct it reads, see srcRange.text
+	fn       *FnDecl
+	table    *StructDecl
+}
+
+func (p *parser) tableDecl() *StructDecl {
+	p.next()
+	n := p.ident("a table name")
+	d := &StructDecl{Table: true, Pos: n.Pos, Name: n.Text}
+	d.Fields = []*Param{{Name: "id", Pos: d.Pos, TE: &NameType{sp{d.Pos}, "int"}}}
+	if w := p.peek(); w.Kind == tIdent && w.Text == "was" {
+		p.next()
+		o := p.ident("the name the table had")
+		d.Was, d.WasPos = o.Text, o.Pos
+	}
+	if p.at("<") {
+		failAt(p.peek().Pos, "write the struct for the concrete type", "there are no generic structs")
+	}
+	p.members(func(t *Token) {
+		if t.Text == "was" && p.peek().Kind == tIdent {
+			failAt(t.Pos, "write it after the type of its column, on the same line: `name: type was old`", "`was` is on a line of its own")
+		}
+		p.col = true
+		d.Fields = append(d.Fields, p.param(t, true))
+	}, func(f *FnDecl) { d.Methods = append(d.Methods, f) })
+	return d
+}
+
+// was reads `was old` after the type of a column; late says that the default was already read.
+func (p *parser) was(q *Param, col, late bool) {
+	w := p.peek()
+	if col && late && w.Kind == tIdent && w.Text == "unique" {
+		failAt(w.Pos, "the order is `"+q.Name+": type unique was old = value` (each part may be left out)", "`unique` goes before the default value")
+	}
+	if w.Kind != tIdent || w.Text != "was" {
+		return
+	}
+	if !col {
+		if p.after(1).Kind != tIdent {
+			return
+		}
+		failAt(w.Pos, "only stored data has old names: `was` follows the type of a table column or the name of a table", "`was` cannot be used here")
+	}
+	if late {
+		failAt(w.Pos, "the order is `"+q.Name+": type unique was old = value` (each part may be left out)", "`was` goes before the default value")
+	}
+	p.next()
+	o := p.ident("the name the column had")
+	q.Was, q.WasPos = o.Text, o.Pos
+	if u := p.peek(); u.Kind == tIdent && u.Text == "unique" {
+		failAt(u.Pos, "the order is `"+q.Name+": type unique was old = value` (each part may be left out)", "`unique` goes before `was`")
+	}
+}
+
+// atDrop tells `drop Name` from a call or an assignment of something with that name. It looks at the
+// very next token, not past a line end: `drop` alone on a line is not a declaration.
+func (p *parser) atDrop() bool {
+	t := p.peek()
+	if t.Kind != tIdent || t.Text != "drop" {
+		return false
+	}
+	n := &p.toks[p.i+1]
+	return n.Kind == tIdent || n.Kind == tInt || n.Kind == tFloat || n.Kind == tStr || n.Kind == tKeyword
+}
+
+func (p *parser) dropDecl() *DropDecl {
+	const form = "write `drop Table` or `drop Table.column`"
+	d := &DropDecl{Pos: p.next().Pos}
+	n := p.peek()
+	if n.Kind != tIdent {
+		failAt(n.Pos, form, "expected the name of a table, found %s", describe(n))
+	}
+	p.next()
+	d.Table, d.TablePos = n.Text, n.Pos
+	if p.accept(".") {
+		c := p.peek()
+		if c.Kind != tIdent {
+			failAt(c.Pos, form, "expected a column name, found %s", describe(c))
+		}
+		p.next()
+		d.Col, d.ColPos = c.Text, c.Pos
+	}
+	if t := p.peek(); t.Kind != tNL && t.Kind != tEOF {
+		failAt(t.Pos, form, "expected the end of the line after `drop`, found %s", describe(t))
+	}
+	return d
+}
+
+// atMigrate tells `migrate (...) {` from a call of a function with that name: after the closing
+// bracket comes a block, also when its brace was put on the next line, or a result that it cannot have.
+func (p *parser) atMigrate() bool {
+	t := p.peek()
+	if t.Kind == tIdent && t.Text == "migrate" && p.toks[p.i+1].Kind == tStr {
+		return true
+	}
+	if t.Kind != tIdent || t.Text != "migrate" || !p.toks[p.i+1].is("(") {
+		return false
+	}
+	depth := 0
+	for j := p.i + 1; p.toks[j].Kind != tEOF; j++ {
+		if u := &p.toks[j]; u.is("(") {
+			depth++
+		} else if u.is(")") {
+			if depth--; depth == 0 {
+				for j++; p.toks[j].Kind == tNL; j++ {
+				}
+				return p.toks[j].is("{") || p.toks[j].is("->")
+			}
+		}
+	}
+	return false
+}
+
+func (p *parser) migrateDecl() *MigrateDecl {
+	const form = "write `migrate \"what it does\" (row: Table) { ... }` or `migrate \"what it does\" (row: Table, old: Struct) { ... }`"
+	lo := p.idx()
+	d := &MigrateDecl{Pos: p.next().Pos}
+	n := p.peek()
+	if n.Kind != tStr {
+		failAt(n.Pos, form, "a `migrate` needs a name: it runs once for its name on every data folder")
+	}
+	p.next()
+	if d.Name, d.NamePos = n.Text, n.Pos; strings.TrimSpace(d.Name) == "" {
+		failAt(n.Pos, form, "the name of a `migrate` is empty")
+	}
+	p.lay.spaced[p.idx()] = true
+	if !p.at("(") {
+		failAt(p.peek().Pos, form, "expected `(` after the name of the `migrate`, found %s", describe(p.peek()))
+	}
+	p.next()
+	p.push(false)
+	one := func(what string) *Param {
+		t := p.peek()
+		if t.Kind != tIdent || !p.after(1).is(":") {
+			failAt(t.Pos, form, "expected %s and its type, found %s", what, describe(t))
+		}
+		p.next()
+		p.next()
+		return &Param{Name: t.Text, Pos: t.Pos, TE: p.typeExpr()}
+	}
+	d.Row = one("a name for the row")
+	if p.accept(",") && !p.at(")") {
+		d.Old = one("a name for the stored row")
+		p.accept(",")
+	}
+	if !p.at(")") {
+		failAt(p.peek().Pos, form, "expected `)` after the parameters of `migrate`, found %s", describe(p.peek()))
+	}
+	p.next()
+	p.pop()
+	if p.at("->") {
+		failAt(p.peek().Pos, "remove the result type", "a `migrate` has no result")
+	}
+	d.Body = p.block("fn")
+	d.src = srcRange{p, lo, p.i}
+	return d
+}
+
+// srcRange is a declaration as it was written: tokens lo to hi of a file.
+type srcRange struct {
+	p      *parser
+	lo, hi int
+}
+
+// text is the declaration as `zepto fmt` prints it, made independent of everything that does not
+// change its meaning: no comments, any white space is one space, strings are written by their value,
+// a statement after another starts with `;`, and no comma stands before a closing bracket or a new member. A
+// migrate is known by the hash of this text, so it must never depend on how the compiler works inside:
+// tests/web/test_schema_syntax.py pins a value.
+func (r srcRange) text() string {
+	if r.p == nil {
+		return ""
+	}
+	toks := slices.Clone(r.p.toks)
+	var src strings.Builder
+	for i := r.lo; i < r.hi; i++ {
+		if t := &toks[i]; t.Kind != tNL && t.Kind != tEOF {
+			s := tokenText(t)
+			if r.p.lay.starts[i] && i > r.lo {
+				s = ";" + s
+			}
+			t.Off = src.Len()
+			src.WriteString(s)
+			t.EndOff = src.Len()
+		}
+	}
+	f := &formatter{src: src.String(), toks: toks, lay: r.p.lay, comments: map[int][]Comment{}}
+	words := strings.Fields(f.statement(r.lo, r.hi, 0))
+	for i := 1; i < len(words); i++ {
+		if strings.HasSuffix(words[i-1], ",") && strings.ContainsAny(words[i][:1], ")]};") {
+			words[i-1] = strings.TrimSuffix(words[i-1], ",")
+		}
+		if strings.HasSuffix(words[i-1], "{") {
+			words[i] = strings.TrimPrefix(words[i], ";") // the first statement of a block needs no mark
+		}
+	}
+	return strings.Join(words, " ")
+}
+
+// tokenText writes a token without white space; a string by its value, whatever its quotes were.
+func tokenText(t *Token) string {
+	var part func(ps []FPart) string
+	part = func(ps []FPart) string {
+		s := ""
+		for _, q := range ps {
+			if q.Toks == nil {
+				s += strconv.QuoteToASCII(q.Lit)
+				continue
+			}
+			s += "{"
+			for i := range q.Toks {
+				if q.Toks[i].Kind != tNL && q.Toks[i].Kind != tEOF {
+					s += tokenText(&q.Toks[i]) + "\x1f"
+				}
+			}
+			if q.HasFmt {
+				s += ":" + part(q.Spec)
+			}
+			s += "}"
+		}
+		return s
+	}
+	s := t.Text
+	switch t.Kind {
+	case tStr:
+		s = strconv.QuoteToASCII(t.Text)
+	case tFStr:
+		s = "f" + t.Text + "(" + part(t.Parts) + ")"
+	}
+	return strings.ReplaceAll(s, " ", `\x20`)
+}
+
+// --- checks ---
+
+// schema checks `was`, `drop` and `migrate` against the tables of the program. What they mean for
+// stored data is decided when the program starts.
+func (c *checker) schema() {
+	tables, wasTable := map[string]*StructDecl{}, map[string]*StructDecl{}
+	for _, s := range c.prog.Structs {
+		if s.Table {
+			tables[s.Name] = s
+		}
+	}
+	column := func(s *StructDecl, name string) bool {
+		return slices.ContainsFunc(s.Fields, func(q *Param) bool { return q.Name == name })
+	}
+	for _, s := range c.prog.Structs {
+		if !s.Table {
+			continue
+		}
+		if s.Was != "" {
+			if o := wasTable[s.Was]; tables[s.Was] != nil {
+				c.err(s.WasPos, "remove `was "+s.Was+"`, or remove the table `"+s.Was+"`", "table `%s` is still declared", s.Was)
+			} else if o != nil {
+				c.err(s.WasPos, "remove `was "+s.Was+"` from one of the two tables", "`%s` and `%s` cannot both have been `%s`", o.Name, s.Name, s.Was)
+			} else {
+				wasTable[s.Was] = s
+			}
+		}
+		was := map[string]*Param{}
+		for _, f := range s.Fields {
+			if f.Was == "" {
+				continue
+			}
+			if o := was[f.Was]; column(s, f.Was) {
+				c.err(f.WasPos, "remove `was "+f.Was+"`, or remove the column `"+f.Was+"`", "column `%s` is still declared in table `%s`", f.Was, s.Name)
+			} else if o != nil {
+				c.err(f.WasPos, "remove `was "+f.Was+"` from one of the two columns", "`%s` and `%s` cannot both have been `%s`", o.Name, f.Name, f.Was)
+			} else {
+				was[f.Was] = f
+			}
+		}
+	}
+	seen := map[string]Pos{}
+	for _, d := range c.prog.Drops {
+		key := d.Table + "." + d.Col
+		if q, ok := seen[key]; ok {
+			c.d.add2(d.Pos, "the other is at", q, "remove this line", "the same `drop` is written twice")
+			continue
+		}
+		seen[key] = d.Pos
+		s := tables[d.Table]
+		switch w := wasTable[d.Table]; {
+		case d.Col == "" && s != nil:
+			c.err(d.TablePos, "remove this line, or remove the table `"+d.Table+"`", "table `%s` is still declared", d.Table)
+		case d.Col == "" && w != nil:
+			c.err(d.TablePos, "remove one of the two", "`%s` was `%s`, so its rows are kept and cannot be dropped", w.Name, d.Table)
+		case d.Col == "":
+		case s == nil && w != nil:
+			c.err(d.TablePos, "write `drop "+w.Name+"."+d.Col+"`", "the table is now called `%s`", w.Name)
+		case s == nil && c.types[d.Table] != nil:
+			c.err(d.TablePos, "only tables have stored data: remove this line", "`%s` is not a table", d.Table)
+		case s == nil:
+			c.err(d.TablePos, "to delete the stored rows of a table that is gone, write `drop "+d.Table+"`", "the program has no table `%s`", d.Table)
+		case column(s, d.Col):
+			c.err(d.ColPos, "remove this line, or remove the column `"+d.Col+"`", "column `%s` is still declared in table `%s`", d.Col, s.Name)
+		default:
+			for _, f := range s.Fields {
+				if f.Was == d.Col {
+					c.err(d.ColPos, "remove one of the two", "`%s` was `%s`, so its values are kept and cannot be dropped", f.Name, d.Col)
+				}
+			}
+		}
+	}
+	named := map[string]*MigrateDecl{}
+	for _, m := range c.prog.Migrates {
+		if o := named[m.Name]; o != nil {
+			c.d.add2(m.NamePos, "the other is at", o.NamePos, "give this one another name", "two `migrate`s are called %s", strconv.Quote(m.Name))
+		} else {
+			named[m.Name] = m
+		}
+		m.Row.t = c.typ(m.Row.TE)
+		ps, ts := []*Param{m.Row}, []*Type{m.Row.t}
+		if m.table = tableOf(m.Row.t); m.table == nil && prune(m.Row.t).K != kErr {
+			c.err(m.Row.TE.TP(), "write `migrate \"what it does\" (row: SomeTable) { ... }`", "`migrate` changes the stored rows of a table, and %s is not a table", m.Row.t)
+		}
+		if m.Old != nil {
+			m.Old.t = c.typ(m.Old.TE)
+			const help = "declare a struct with the stored columns that the code needs, for example `struct OldRow { minutes: float }`"
+			if t := prune(m.Old.t); tableOf(t) != nil {
+				c.err(m.Old.TE.TP(), help, "the stored row is read as an ordinary struct, not as a row of the table `%s`", t)
+			} else if t.K != kStruct && t.K != kErr {
+				c.err(m.Old.TE.TP(), help, "the stored row is read as a struct, not as %s", t)
+			} else if msg := jsonable(t, true, nil); msg != "" {
+				c.err(m.Old.TE.TP(), "", "%s", msg)
+			}
+			ps, ts = append(ps, m.Old), append(ts, m.Old.t)
+		}
+		visit(m.Body, func(n any) bool {
+			if r, ok := n.(*ReturnStmt); ok && r.X != nil {
+				c.err(r.X.P(), "write `return` alone to leave early", "a `migrate` has no result")
+			}
+			_, lambda := n.(*Lambda)
+			_, fn := n.(*FnStmt)
+			return !lambda && !fn
+		})
+		m.fn = &FnDecl{Pos: m.Pos, Name: "migrate", Params: ps, Body: m.Body}
+		m.fn.t = fnOf(tyVoid, ts...)
+		c.function(m.fn)
+		visit(m.Body, func(n any) bool {
+			if a, ok := n.(*AssignStmt); ok {
+				for _, t := range a.Targets {
+					if id, ok := t.(*Ident); ok && id.Sym == m.Row.sym {
+						c.err(id.pos, "assign its columns: `"+id.Name+".column = ...`", "`%s` is the stored row and cannot be replaced", id.Name)
+					}
+				}
+			}
+			return true
+		})
+		text := m.src.text()
+		if m.Old != nil && prune(m.Old.t).K == kStruct {
+			text += "\n" + prune(m.Old.t).Struct.src.text()
+		}
+		m.hash = fmt.Sprintf("%x", sha256.Sum256([]byte(text)))[:16]
+	}
+}
+
+// --- generated code ---
+
+// declaredAt is where a declaration stands, for messages of the running program.
+func (g *gen) declaredAt(p Pos) string { return g.prog.Files[p.File].Name + ":" + strconv.Itoa(p.Line) }
+
+// schema declares the tables with everything that decides how stored rows are read: columns, types
+// all the way down, `was`, `drop` and the migrates. Each declaration is one line of Go.
+func (g *gen) schema(p *Program) {
+	serves := false // the program calls serve(), which reads the stored rows: before that its tables are empty
+	look := func(f *FnDecl) {
+		visit(f.Body, func(n any) bool {
+			if c, ok := n.(*Call); ok {
+				id, _ := c.Fn.(*Ident)
+				serves = serves || id != nil && id.Name == "serve" && id.Sym == nil
+			}
+			return true
+		})
+	}
+	for _, f := range p.Fns {
+		look(f)
+	}
+	visitMethods(p, look)
+	if serves && p.tables() {
+		g.emit("func init() { declared.serves = true }")
+	}
+	for _, s := range p.Structs {
+		if s.Table {
+			g.emit("func init() { declared.tables = append(declared.tables, &schemaTable{name: %q, was: %q, at: %q, cols: []schemaCol{%s}}) }",
+				s.Name, s.Was, g.declaredAt(s.Pos), g.schemaCols(s.Fields))
+		}
+	}
+	for _, d := range p.Drops {
+		g.emit("func init() { declared.drops = append(declared.drops, schemaDrop{table: %q, col: %q, at: %q}) }", d.Table, d.Col, g.declaredAt(d.Pos))
+	}
+	for i, m := range p.Migrates {
+		g.function(fmt.Sprintf("migrate_%d", i), m.fn)
+		row, old, cols, call := "S_"+m.table.Name, "", "", ""
+		if m.Old != nil {
+			s := prune(m.Old.t).Struct
+			old, cols, call = s.Name, g.schemaCols(s.Fields), ", "+g.fromJSON(m.Old.t)+"(old)"
+		}
+		var sets []string
+		visit(m.Body, func(n any) bool {
+			if a, ok := n.(*AssignStmt); ok {
+				for _, t := range a.Targets {
+					f, _ := t.(*Field)
+					if f == nil {
+						continue
+					}
+					if id, _ := f.X.(*Ident); id != nil && id.Sym == m.Row.sym && !slices.Contains(sets, strconv.Quote(f.Name)) {
+						sets = append(sets, strconv.Quote(f.Name))
+					}
+				}
+			}
+			return true
+		})
+		var names []string // the tables that the code names
+		visit(m.Body, func(n any) bool {
+			if id, ok := n.(*Ident); ok && id.Sym == nil && !slices.Contains(names, strconv.Quote(id.Name)) &&
+				slices.ContainsFunc(p.Structs, func(s *StructDecl) bool { return s.Table && s.Name == id.Name }) {
+				names = append(names, strconv.Quote(id.Name))
+			}
+			return true
+		})
+		g.emit("func init() { declared.migrates = append(declared.migrates, &schemaMigrate{name: %q, table: %q, old: %q, hash: %q, at: %q, sets: []string{%s}, names: []string{%s}, oldCols: []schemaCol{%s}, run: func(row any, old *jsonNode) { migrate_%d(row.(*%s)%s) }}) }",
+			m.Name, m.table.Name, old, m.hash, g.declaredAt(m.Pos), strings.Join(sets, ", "), strings.Join(names, ", "), cols, i, row, call)
+	}
+}
+
+func (g *gen) schemaCols(fs []*Param) string {
+	var cols []string
+	for _, f := range fs {
+		c := fmt.Sprintf("name: %q, typ: %q, at: %q", f.Name, g.schemaType(f.t), g.declaredAt(f.Pos))
+		if f.Was != "" {
+			c += fmt.Sprintf(", was: %q", f.Was)
+		}
+		if f.Def != nil {
+			c += ", def: true"
+		}
+		if f.Unique {
+			c += ", unique: true"
+		}
+		cols = append(cols, "{"+c+"}")
+	}
+	return strings.Join(cols, ", ")
+}
+
+// schemaType writes a type the way the data file records it. Structs and enums are named, and their
+// definitions are declared once: `struct{city: str, zip: str =}` (the `=` marks a field with a default),
+// `enum{Dot, Circle(r: float), Pair(int, int)}`.
+func (g *gen) schemaType(t *Type) string {
+	t = prune(t)
+	list := func(ts []*Type) string {
+		var s []string
+		for _, a := range ts {
+			s = append(s, g.schemaType(a))
+		}
+		return strings.Join(s, ", ")
+	}
+	define := func(name string, def func() string) string {
+		g.once("schemaOf_"+name, func() { g.emit("func init() { declared.types[%q] = %q }", name, def()) })
+		return name
+	}
+	fields := func(fs []*Param) string {
+		var s []string
+		for _, f := range fs {
+			x := g.schemaType(f.t)
+			if f.Name != "" {
+				x = f.Name + ": " + x
+			}
+			if f.Def != nil {
+				x += " ="
+			}
+			s = append(s, x)
+		}
+		return strings.Join(s, ", ")
+	}
+	switch t.K {
+	case kList:
+		return "[" + g.schemaType(t.Args[0]) + "]"
+	case kSet:
+		return "{" + g.schemaType(t.Args[0]) + "}"
+	case kMap:
+		return "{" + g.schemaType(t.Args[0]) + ": " + g.schemaType(t.Args[1]) + "}"
+	case kTuple:
+		return "(" + list(t.Args) + ")"
+	case kOpt:
+		return g.schemaType(t.Args[0]) + "?"
+	case kStruct:
+		return define(t.Struct.Name, func() string { return "struct{" + fields(t.Struct.Fields) + "}" })
+	case kEnum:
+		return define(t.Enum.Name, func() string {
+			if t.Enum.Builtin {
+				return "json"
+			}
+			var vs []string
+			for _, v := range t.Enum.Variants {
+				if len(v.Fields) > 0 {
+					vs = append(vs, v.Name+"("+fields(v.Fields)+")")
+				} else {
+					vs = append(vs, v.Name)
+				}
+			}
+			return "enum{" + strings.Join(vs, ", ") + "}"
+		})
+	}
+	return t.String()
+}

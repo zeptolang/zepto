@@ -1,0 +1,8 @@
+a.zepto:2:11: error: int is not a function
+    let top = max(1, 2)
+              ^
+    help: `max` is the global variable declared at b.zepto:1, which takes the name from the built-in function: rename the variable
+a.zepto:5:21: error: int is not a function
+        print(top, min, min(3, 4))
+                        ^
+    help: `min` is the global variable declared at b.zepto:2, which takes the name from the built-in function: rename the variable

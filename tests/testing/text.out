@@ -1,0 +1,5 @@
+ok    main.zepto:14  a str is the text of the request
+ok    main.zepto:21  a str? is the text if there is one, and no body if it is none
+ok    main.zepto:29  any other value is sent as JSON, and so is a str through to_json
+3 tests, 0 failed
+exit 0

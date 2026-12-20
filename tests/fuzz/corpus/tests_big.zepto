@@ -1,0 +1,17 @@
+struct S { xs: [int] = [] }
+fn main() {
+    let a = big(2) ** 64
+    print(wrap64(a - 1), wrap64(a + 5), wrap64(big(2) ** 63), wrap64(-a - 1), wrap64(7))
+    print(trunc_div(-a, 3), trunc_mod(-a, 3), -a // 3, -a % 3, divmod(a, 7), gcd(a, 48), pow(a, 2, 1000007))
+    print(f"{a - 1:x} {a:,} {-a:>25} {a:b}", a & 255, (a - 1) >> 60, a << 2, ~a, a ^ 1, a | 3)
+    print(a == 18446744073709551616, a > 5, 5 < a, max(a, 3), sorted([a, big(1)]), abs(-a), isqrt(a), int(a // 4), str(a))
+    let total: big = 0
+    total += 3; total = total * 2 - 1
+    print(total, [big(1), 2], {"k": big(2)}, sum([a, a]), min([a, 1]), float(a), hash("abc"))
+    let p = S(); let q = S(); p.xs.append(1); print(p.xs, q.xs)
+}
+fn hash(s: str) -> int {
+    let h = 1469598103934665603
+    for b in s.bytes() { h = wrap64(big(h ^ b) * 1099511628211) }
+    return h
+}

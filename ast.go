@@ -103,11 +103,13 @@ type (
 	}
 	Unwrap struct {
 		node
-		X Expr
+		X        Expr
+		borrowed bool // see Field
 	}
 	Index struct {
 		node
-		X, I Expr
+		X, I     Expr
+		borrowed bool // see Field
 	}
 	Slice struct {
 		node
@@ -121,7 +123,7 @@ type (
 		NamePos  Pos
 		goCode   func(g *gen) string // a member of a Go package
 		goVar    types.Type          // the type of a field of a Go struct
-		borrowed bool                // a table column that is only looked at
+		borrowed bool                // a part of a row that is only looked at in place: no copy is made
 		partial  *Type               // a field of a partial value: the type of the field
 		Unwrap   bool
 		tuple    int // >= 0: tuple element
@@ -225,6 +227,8 @@ type Pattern struct {
 
 type Param struct {
 	Unique bool   // table columns only
+	Was    string // table columns only: the name the column had in stored data
+	WasPos Pos
 	call   string // route parameters: the function that computes the value
 	callFn *FnDecl
 	Name   string
@@ -237,11 +241,12 @@ type Param struct {
 
 // LetPat is a name or a tuple of patterns on the left of let and for.
 type LetPat struct {
-	Pos  Pos
-	Name string
-	Subs []*LetPat
-	sym  *Sym
-	t    *Type
+	Pos   Pos
+	Name  string
+	Subs  []*LetPat
+	sym   *Sym
+	t     *Type
+	looks bool // a loop variable over a list of a row that is only looked at: the elements are not copied
 }
 
 type Block struct {
@@ -307,6 +312,15 @@ type (
 		sp
 		F *FnDecl
 	}
+	// AssertStmt is `assert x` or `assert x, "message"`. `assert(...)` could also be a call of a function
+	// that the program declares itself: then Call is that statement, and the checker decides.
+	AssertStmt struct {
+		sp
+		X, Msg Expr // X is nil if only the call makes sense
+		Call   Stmt
+		Text   string // as written, for the message
+		own    bool   // it is the call
+	}
 )
 
 type TypeExpr interface{ TP() Pos }
@@ -343,10 +357,14 @@ type FnDecl struct {
 	sym     *Sym
 	t       *Type
 	owner   *Type
+	route   bool // the body of a route
 }
 
 type StructDecl struct {
-	Table   bool // rows are stored; the first field is the id
+	Table   bool   // rows are stored; the first field is the id
+	Was     string // tables only: the name the table had in stored data
+	WasPos  Pos
+	src     srcRange // the tokens of the declaration
 	Pos     Pos
 	Name    string
 	Fields  []*Param
@@ -376,8 +394,24 @@ type TypeDecl struct {
 	TE   TypeExpr
 }
 
+// TestDecl is `test "name" { ... }`.
+type TestDecl struct {
+	Pos  Pos
+	Name string
+	Body *Block
+	fn   *FnDecl
+}
+
 type Program struct {
+	Files      []*Source                // in the order of their numbers in Pos
+	Dir        bool                     // a folder was given, not one file
+	hint       func(name string) string // help for a name that is not declared, or ""
+	Tests      []*TestDecl              // only checked, unless the program is built by `zepto test`
+	testing    bool                     // it is
 	Routes     []*RouteDecl
+	Drops      []*DropDecl
+	Migrates   []*MigrateDecl
+	Everys     []*EveryDecl // web.go
 	usesTables bool
 	Imports    []*ImportDecl
 	callbacks  bool // Go may call functions of the program

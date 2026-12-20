@@ -1,4 +1,4 @@
-# Zepto 0.1
+# Zepto 0.2
 
 Zepto is a small statically typed language that compiles to a native program. It has braces and `fn` like Rust or Swift, and the everyday library of Python. **Where a name below also exists in Python, it behaves as in Python**, unless this sheet says otherwise. The common functions need no import.
 
@@ -50,7 +50,7 @@ fn main() {
 ```
 
 ## Program
-- A file holds `fn`, `struct`, `enum`, `type Name = T` and global `let` declarations, in any order. Execution starts at `fn main()`.
+- A program is one file, or a folder: all `.zepto` files in it and its subfolders are one program (names starting with `.` or `_` are skipped). Names are shared, order does not matter, there are no imports. `zepto run .`, `build`, `check`, `fmt` and `test` take the folder. Files hold `fn`, `struct`, `enum`, `type Name = T` and global `let` declarations. Execution starts at `fn main()`.
 - A newline ends a statement, except inside `()` and `[]`, after a binary operator or comma, and before a line that starts with `.`, `and`, `or`.
 - Blocks always have braces. Conditions need no parentheses and must be `bool`: write `len(xs) > 0`, `x != none`.
 - There is one standard style, written by `zepto fmt`: four spaces, one statement per line, and `if c { return }` on one line when it is short.
@@ -216,32 +216,59 @@ fn main() {
 }
 ```
 
-**Field rules.** In a struct that is read from a request, `str(1..200)` limits the length in characters, `str(3..20, "[a-z0-9]+")` also demands that the whole text matches a regular expression, `str("a" | "b")` lists the allowed values, `str(date)` and `str(datetime)` accept only real dates (`2026-05-01`) and times (`2026-05-01T12:30`, optionally with `:SS` and `Z`), `int(0..100)` and `float(0.0..1.0)` limit the value, and `[T](1..50)` the number of elements. One side may be left out: `str(..500)`, `int(1..)`. Rules can also be given for route parameters. An optional filter with fixed values is `status: str("open" | "closed")?`: other values are refused, and without it `status` is `none`.
+**Field rules.** In a struct that is read from a request, `str(1..200)` limits the length in characters, `str(3..20, "[a-z0-9]+")` also demands that the whole text matches a regular expression, `str("a" | "b")` lists the allowed values, `str(date)` and `str(datetime)` accept only real dates (`2026-05-01`) and times (`2026-05-01T12:30`, optionally with `:SS` and `Z`), `int(0..100)` and `float(0.0..1.0)` limit the value, and `[T](1..50)` the number of elements. One side may be left out: `str(..500)`, `int(1..)`. Rules can also be given for route parameters. An optional filter with fixed values is `status: str("open" | "closed")?`: other values are refused, and without it `status` is `none`. A rule may have a name: `type Role = str("admin" | "member")` is checked wherever a `Role` is read from a request or from JSON.
 
 **Routes.** `route METHOD "/path/{name}" (parameters) -> STATUS Type { ... }`. The status is 200 if it is left out; a route without a result answers 204. The result becomes JSON (`Html` a page, `str` plain text). Parameters are filled from left to right:
 - a name that occurs in the path: that part of the path (404 if it is not an `int` although it should be one);
-- `body: SomeStruct`: the JSON body; `name: T = body` takes a single field of the body. Unknown fields are ignored;
+- `body: SomeStruct`: the JSON body or an HTML form (give a checkbox the default `false`); `name: T = body` takes a single field of the body. Unknown fields are ignored;
 - `name: T = some_function`: the result of calling it with the `Request`;
-- `req: Request`: the request itself: `req.header("X-Key") -> str?`, `req.bearer() -> str` (the token from `Authorization: Bearer`, or `""`), `req.text() -> str` (the raw body), `req.url`;
+- `req: Request`: the request itself: `req.header("X-Key") -> str?`, `req.bearer() -> str` (the token from `Authorization: Bearer`, or `""`), `req.text() -> str` (the raw body), `req.url`, `req.cookie(name) -> str?`;
+- `photo: Upload`: a file sent in a `multipart/form-data` form, with `photo.filename`, `photo.type` and `photo.data` (the bytes, in a `str`; save them with `write_file`, a table keeps only text);
 - everything else: a query parameter, optional if it has a default.
 
-Whole numbers in requests are limited to 2^53. A missing, mistyped or forbidden value is answered with 400, a body over 1 MB with 413 (`serve(..., max_body=...)`), an unknown path with 404. `fail(status, message)` answers with that status. All errors have the body `{"error": message}`.
+Whole numbers in requests are limited to 2^53. A missing, mistyped (`5.0` is not an `int`) or forbidden value is answered with 400, a body over 1 MB with 413 (`serve(..., max_body=...)`), an unknown path with 404. `fail(status, message)` answers with that status. All errors have the body `{"error": message}`.
 
-**A route runs alone and completely.** Requests behave as if they ran one after the other, and when a route fails, all its changes to tables are undone. So checks followed by changes are safe without locks or transactions.
+**A route runs alone and completely.** Requests behave as if they ran one after the other, and when a route fails, all its changes to tables are undone. So checks followed by changes are safe without locks or transactions. The exception is `fetch(url, method="GET", body="", headers={}, timeout=10.0) -> Response`: while it waits, other requests run. Call it before the first change to a table (after one it is an error), and read rows again after it. A network error or timeout is a `fail`, an answer with any status is not. `every 3600 { ... }` runs a block every hour while `serve` runs, like a route.
 
 In a struct, a `T?` field that was not sent is `none`, like one that was sent as `null`.
 
 **Partial updates.** `body: partial Changes` makes every field optional: `body.has("title")` tells whether a field was sent (then `body.title` is a plain value), and `body.apply(note)` copies the sent fields to a row or struct.
 
-**Tables.** A `table` is a struct whose rows are stored in the data directory and survive a restart. Each row has an `id: int` that is never used again. Column types are the same as for JSON.
+**Tables.** A `table` is a struct whose rows are stored in the data directory and survive a restart. An answer is sent only after its changes are on the disk. Each row has an `id: int` that is never used again. Column types are the same as for JSON.
 - `T.add(field=value, ...) -> T` stores a new row, `row.delete()` removes it, and changing a field (`row.title = "x"`) is saved.
 - `T.get(id) -> T?`, `T.find(a=x, b=y) -> T?` (the first row with these values) and `T.all(a=x) -> [T]` are fast, also for large tables.
 - A table can be used like a list in order of `id`: `for r in T`, `[r for r in T if ...]`, `len(T)`.
 - `unique` columns: a second equal value fails with 409.
-- A list, map or set in a row is changed through the row: `row.tags.append(x)`. `let t = row.tags` is a copy.
+- A list, map, set or struct in a row is changed through the row: `row.tags.append(x)`, `row.parts[0].qty += 1`. Everything else that is read out of a row is a copy: `let t = row.tags`, `for p in row.parts`, an argument of a function.
 
-**Answers.** `html"..."` is an f-string that escapes every inserted value; inserted `Html` and lists of `Html` stay as they are. In links, addresses that are not `http`, `https`, `mailto` or relative are removed. `redirect(url, status=302)` and `Response(body, status=200, type="text/csv", headers={...})` can be returned from a route with the result type `Response`.
+**Changing tables.** The data file records the tables it was written with, and at start the program compares them with its own. A new column needs a default, `T?`, or a `migrate` that assigns it. A renamed column says `title: str was name` (`unique` stands before `was`, a default after it); a renamed table, `table Task was Todo { ... }`. Data that may be deleted needs `drop Task.notes` or `drop Todo` at top level. `int` may become `float` or `big`, `T` may become `T?`, enums may get variants. Any other change is a `migrate`, which runs once for its name on a data folder, for every stored row:
+
+```
+struct OldTask { minutes: float }
+migrate "minutes to seconds" (row: Task, old: OldTask) { row.seconds = round(old.minutes * 60) }
+```
+
+`row` already holds what carries over; `old` reads columns that are stored now (they need no `drop`) and may be left out. The body may also call `row.delete()` and add rows to other tables. Migrates run in source order; one that has run does nothing: delete it when it no longer compiles or its table changes again. Otherwise the program does not start, changes nothing, and prints the line to write. In a program that calls `serve`, tables hold their stored rows only from then on: using one earlier is a runtime error.
+
+**Answers.** `html"..."` is an f-string that escapes every inserted value; inserted `Html` and lists of `Html` stay as they are. In links, addresses that are not `http`, `https`, `mailto` or relative are removed. Values cannot be inserted into scripts, CSS, `on...` attributes, tag names, or outside the quotes of an attribute. `redirect(url, status=302)` and `Response(body, status=200, type="text/csv", headers={...})` can be returned from a route with the result type `Response`. `Response(body)` also takes `Html`. `r.set_cookie(name, value, max_age=none)` adds a cookie to a `Response` (`HttpOnly`, `SameSite=Lax`, `Secure`, for the whole site; `max_age=0` deletes it).
 
 **Helpers.** `hash_password(p)`, `check_password(p, hash)`, `random_token(length=32)` (letters and digits), `sha256(s) -> str` (hexadecimal; store tokens this way), `now_ms()`, `now()` (Unix seconds), `iso_time(seconds) -> str` (`2026-05-01T12:00:00Z`), `csv_rows(text) -> [[str]]`, `csv_text(rows) -> str` (cells that a spreadsheet would run as a formula are made harmless), `quote_url(s)`.
 
 **Dates and times** are plain text in the forms above, in UTC, so `<` and `sort` work. `today() -> str`, `add_days("2026-02-27", 2) == "2026-03-01"` (a time of day stays), `days_between(a, b) -> int`, `weekday(d) -> int` (0 is Monday), `unix_time(d) -> int` (seconds); the parts are `int(d[:4])`, `int(d[5:7])`, `int(d[8:10])`.
+
+## Tests
+`test "name" { ... }` stands at the top level of any file. `zepto test` runs all tests, `zepto test . vote` those with `vote` in the name. Each starts with empty tables and fresh globals; nothing is stored. Other builds only check them.
+- `assert x` or `assert x, "message"`, in any code; a failed comparison shows both sides.
+- `call(method, path, body=none, token="", headers={})` runs a route without a network and returns a `Response` (`status`, `body`, `type`, `headers`); `body` is sent as JSON, but a `str` as it is, as `text/plain` unless `headers` names another `Content-Type`. Routes cannot use it.
+- In tests, `fetch` reaches no network: `fake_fetch(prefix, Response(...))` answers every URL starting with `prefix`.
+
+```
+test "a second vote is refused" {
+    call("POST", "/register", body=Login("ann", "secret123"))
+    let login: {str: str} = parse_json(call("POST", "/login", body=Login("ann", "secret123")).body)
+    let ann = login["token"]
+    let p: PollOut = parse_json(call("POST", "/polls", token=ann, body=NewPoll("Tea?", ["yes", "no"])).body)
+    assert call("POST", f"/polls/{p.id}/votes", token=ann, body={"option": 1}).status == 204
+    assert call("POST", f"/polls/{p.id}/votes", token=ann, body={"option": 0}).status == 409, "voted twice"
+}
+```

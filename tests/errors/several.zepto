@@ -1,0 +1,48 @@
+# Several broken declarations: each gives one error, and reading goes on at the next line that starts
+# a declaration in its first column. While there are syntax errors, names and types are not checked.
+import sys
+
+struct Point { x: int, y: int }
+
+fn first(p: Point) -> int {
+    let a = p.x +
+    return a
+}
+
+fn second(xs: [int]) -> int {
+    for x in xs {
+        if x > 2 { return x
+    }
+    return 0
+}
+
+let limit = 10
+
+def third(a, b):
+    return a + b
+
+fn fourth() -> str {
+    let s = "not closed
+    return s
+}
+
+fn fifth(n: int) -> int
+{
+    return n * 2
+}
+
+class Sixth:
+    pass
+
+fn main() {
+    print(first(Point(1, 2)), no_such_name, limit + "text")
+}
+
+fn seventh() {
+    let t = (1 + 2
+    print(t ++ 1)
+}
+
+fn eighth(a: int, b: int {
+    return a
+}

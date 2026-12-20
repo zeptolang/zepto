@@ -1,27 +1,30 @@
-# Operands are evaluated left to right even when a later one changes what an earlier one read.
-struct Box { n: int = 0, xs: [int] = [1, 2, 3]
-    fn bump(self) -> int { self.n += 1; return self.n }
+# The values of a comparison are computed from left to right, as in Python: also in a chain, and for `in`.
+fn show(n: int) -> int {
+    print("eval", n)
+    return n
 }
-let g = 10
-fn inc() -> int { g += 1; return g }
+
+fn items(n: int) -> [int] {
+    print("items", n)
+    return [1, 2, 3]
+}
+
+fn text(s: str) -> str {
+    print("text", s)
+    return s
+}
+
 fn main() {
-    let b = Box()
-    print(b.n + b.bump(), b.n, b.bump(), b.n)
-    print(g, inc(), g, f"{g} {inc()} {g}")
-    print(b.xs[0] + b.xs.pop(0) * 100 + b.xs[0], (g, inc(), g), [g, inc()])
-    let h = [5]
-    print(h[0], heappop(h), len(h))
-    let q = [4, 2, 9, 1, 7]
-    heapify(q)
-    print([heappop(q) for _ in range(5)])
-    let k = 0
-    let f = () => { k += 5; return k }
-    print(k + f() + k, k < f() and k == 10, k)
-    let m = {"a": 1}
-    while m["a"] + inc() < 20 { m["a"] += 1 }
-    print(m, g)
-    let xs = [0, 0, 0]
-    let i = 0
-    xs[i] = inc()
-    print(xs)
+    print(show(1) + 0 < show(2) + 0 < show(3) + 0)
+    print(show(1) + 0 < show(2) + 0 < 9)
+    print(show(5) < show(2) < show(3))
+    print(show(2) in items(1), show(7) not in items(2))
+    print(text("a") in text("abc"), show(1) in {show(1): "x"}, show(2) in {show(3), show(2)})
+    let xs = [1]
+    let n = -1
+    try {
+        print(xs[5] <= 2 ** n < 9)
+    } catch e {
+        print(e)
+    }
 }

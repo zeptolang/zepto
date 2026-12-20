@@ -897,61 +897,96 @@ func assigns(xs []Expr) bool {
 	return found
 }
 
-// goConst reports whether gen.go writes e as a Go constant expression of type float64, and its
-// value. An expression of literals that gen.go's constFloat computes has the value it computes (inf,
-// NaN and -0.0 included); for the others Go folds the constant itself, and its constants have no
-// negative zero.
+// goConst reports whether the value of a float expression is known when the program is compiled,
+// and what it is. gen.go writes an expression of literals whose value constFloat computes to inf,
+// NaN or -0.0 as a call that gives exactly that value (math.Inf, math.Copysign); other expressions
+// of literals, conversions of int literals (float(5)) and math.Pi become Go constant expressions,
+// which Go folds itself: rounded like float64 at every step, and without a negative zero.
 func goConst(e Expr) (float64, bool) {
+	v, k := goConstKind(e)
+	return v, k != notConst
+}
+
+const (
+	notConst  = iota
+	goFolded  // a Go constant expression
+	goExactly // a value that gen.go writes as a call, or an operation on such values
+)
+
+func goConstKind(e Expr) (float64, int) {
+	fix := func(v float64) float64 { // Go's constants have no negative zero
+		if v == 0 {
+			return 0
+		}
+		return v
+	}
+	isFloat := e.Type() != nil && prune(e.Type()).K == kFloat
 	switch e.(type) {
 	case *FloatLit, *Unary, *Binary:
-		if v, ok := constFloat(e); ok && e.Type() != nil && prune(e.Type()).K == kFloat {
-			return v, true
+		if v, ok := constFloat(e); ok && isFloat && (math.IsInf(v, 0) || math.IsNaN(v) || v == 0 && math.Signbit(v)) {
+			return v, goExactly
 		}
-	}
-	fix := func(v float64) (float64, bool) {
-		if v == 0 {
-			v = 0
-		}
-		return v, true
 	}
 	switch e := e.(type) {
 	case *FloatLit:
 		v, err := strconv.ParseFloat(strings.ReplaceAll(e.Text, "_", ""), 64)
-		if err != nil && !math.IsInf(v, 0) {
-			return 0, false
+		if err != nil {
+			return 0, notConst
 		}
-		return fix(v)
+		return fix(v), goFolded
 	case *Ident:
 		if e.code == "math.Pi" {
-			return math.Pi, true
+			return math.Pi, goFolded
 		}
 	case *Conv:
 		if l, ok := e.X.(*IntLit); ok && e.Kind == "float" && prune(l.t).K == kInt {
 			f, _ := new(big.Float).SetInt(l.V).Float64()
-			return fix(f)
+			return f, goFolded
+		}
+	case *Call: // float(5) is float64(5) in Go, float(x) of a float x is x
+		if id, ok := e.Fn.(*Ident); ok && id.Sym == nil && id.Name == "float" && len(e.argv) == 1 && isFloat {
+			switch x := e.argv[0]; prune(x.Type()).K {
+			case kInt:
+				if l, ok := x.(*IntLit); ok {
+					f, _ := new(big.Float).SetInt(l.V).Float64()
+					return f, goFolded
+				}
+			case kFloat:
+				return goConstKind(x)
+			}
 		}
 	case *Unary:
-		if v, ok := goConst(e.X); ok && e.Op == "-" && prune(e.t).K == kFloat {
-			return fix(-v)
+		if e.Op == "-" && isFloat {
+			if v, k := goConstKind(e.X); k == goFolded {
+				return fix(-v), goFolded
+			} else if k == goExactly {
+				return -v, goExactly
+			}
 		}
 	case *Binary:
-		if prune(e.L.Type()).K != kFloat || e.Op != "+" && e.Op != "-" && e.Op != "*" {
-			return 0, false
+		if !isFloat || prune(e.L.Type()).K != kFloat || e.Op != "+" && e.Op != "-" && e.Op != "*" {
+			return 0, notConst
 		}
-		l, ok1 := goConst(e.L)
-		r, ok2 := goConst(e.R)
-		if !ok1 || !ok2 {
-			return 0, false
+		l, kl := goConstKind(e.L)
+		r, kr := goConstKind(e.R)
+		if kl == notConst || kr == notConst {
+			return 0, notConst
 		}
+		var v float64
 		switch e.Op {
 		case "+":
-			return fix(l + r)
+			v = l + r
 		case "-":
-			return fix(l - r)
+			v = l - r
+		default:
+			v = l * r
 		}
-		return fix(l * r)
+		if kl == goFolded && kr == goFolded {
+			return fix(v), goFolded
+		}
+		return v, goExactly // computed when the program runs, from values that are known
 	}
-	return 0, false
+	return 0, notConst
 }
 
 func (g *ngen) expr(e Expr) nval {

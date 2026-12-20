@@ -1,5 +1,6 @@
 #!/bin/sh
-# Compile and run every tests/*.zepto, compare with the .out file next to it; then compare with Python.
+# Compile and run every tests/*.zepto, compare with the .out file next to it; then the formatter, a web
+# service, programs of several files (tests/files), and a comparison with Python.
 # usage: tests/run.sh path/to/zepto
 [ -x "$1" ] || { echo "usage: tests/run.sh path/to/zepto"; exit 2; }
 zepto=$(cd "$(dirname "$1")" && pwd)/$(basename "$1") bad=0
@@ -17,6 +18,15 @@ python3 fmt_check.py "$zepto" *.zepto > "$tmp/fmt" || { echo "FAIL fmt_check"; c
 "$zepto" build web/store.zepto -o "$tmp/store" && python3 web/test_compact.py "$tmp/store" > "$tmp/web" && python3 web/test_store.py "$tmp/store" 7 400 >> "$tmp/web" ||
     { echo "FAIL web"; cat "$tmp/web"; bad=1; }
 python3 web/test_schema_syntax.py "$zepto" > "$tmp/schema" || { echo "FAIL schema syntax"; cat "$tmp/schema"; bad=1; }
+# a folder is one program: files/shop and files/web have several files each, files/errors holds broken ones
+same() { cmp -s "$tmp/got" "$1" || { echo "FAIL $1"; diff "$tmp/got" "$1" | head -10; bad=1; }; }
+cp -R files/shop "$tmp/shop" && "$zepto" build "$tmp/shop" && for how in index none fail; do "$tmp/shop/shop" $how; done > "$tmp/got" 2>&1
+same files/shop.out
+for d in files/errors/*/; do "$zepto" check "${d%/}" > "$tmp/got" 2>&1; same "${d%/}.out"; done
+(cd files/shop && "$zepto" check main.zepto; "$zepto" check users.zepto) > "$tmp/got" 2>&1 # one file of a program
+same files/alone.out
+"$zepto" fmt --check files/shop files/web > "$tmp/got" 2>&1 || { echo "FAIL fmt of a folder"; cat "$tmp/got"; bad=1; }
+"$zepto" build files/web -o "$tmp/fweb" && python3 files/test_web.py "$tmp/fweb" > "$tmp/web" || { echo "FAIL files/web"; cat "$tmp/web"; bad=1; }
 python3 diff_python.py > "$tmp/diff.zepto"
 python3 diff_python.py --expected > "$tmp/want"
 "$zepto" run "$tmp/diff.zepto" > "$tmp/got" 2>&1

@@ -22,8 +22,8 @@ type gen struct {
 	prog      *Program
 	lines     []string
 	n         int
-	file      string
-	line      int
+	pos       Pos // the Zepto line of the code being written; none for what the compiler adds
+	quiet     bool
 	tuples    map[int]bool
 	helper    map[string]bool // enum and struct helpers already written or queued
 	queue     []func()
@@ -45,8 +45,8 @@ type fnGen struct {
 	tries int
 }
 
-func generate(p *Program, file string) string {
-	g := &gen{prog: p, file: file, tuples: map[int]bool{}, helper: map[string]bool{}, imported: map[string]string{}, callbacks: p.callbacks}
+func generate(p *Program) string {
+	g := &gen{prog: p, tuples: map[int]bool{}, helper: map[string]bool{}, imported: map[string]string{}, callbacks: p.callbacks}
 	for _, s := range p.Structs {
 		g.emit("type S_%s struct {", s.Name)
 		for _, f := range s.Fields {
@@ -89,6 +89,7 @@ func generate(p *Program, file string) string {
 		g.assignPat(l.Pat, g.expr(l.X), false)
 	}
 	g.emit("}")
+	g.at(Pos{})
 	for _, f := range p.Fns {
 		g.function("f_"+f.Name, f)
 	}
@@ -117,7 +118,7 @@ func generate(p *Program, file string) string {
 		head += "import " + g.imported[path] + " " + strconv.Quote(path) + "\n"
 	}
 	head += fmt.Sprintf("\nvar _ = math.Pi\n\nconst goCallsBack = %v\n\n", p.callbacks)
-	return head + strings.Join(g.lines, "\n") + "\n"
+	return head + lineComments(strings.Join(g.lines, "\n"), strings.Count(head, "\n")) + "\n"
 }
 
 func (g *gen) emit(format string, args ...any) {
@@ -129,11 +130,42 @@ func (g *gen) emit(format string, args ...any) {
 
 func (g *gen) tmp() string { g.n++; return fmt.Sprintf("t%d", g.n) }
 
-// at makes Go report positions in the Zepto file.
+// at makes Go report what is written from here on as the Zepto line at p; without a line, as generated code.
 func (g *gen) at(p Pos) {
-	if p.Line > 0 {
-		g.lines = append(g.lines, fmt.Sprintf("//line %s:%d", g.file, p.Line))
+	if g.quiet || p == g.pos {
+		return
 	}
+	g.pos = p
+	if p.Line > 0 {
+		g.lines = append(g.lines, fmt.Sprintf("//line %s:%d", g.prog.Files[p.File].Name, p.Line))
+	} else {
+		g.lines = append(g.lines, lineOff)
+	}
+}
+
+const lineOff = "//line off"
+
+// lineComments finishes the //line comments. Go counts on from such a comment, but all the code that was
+// written for a Zepto line belongs to that line: the comment is repeated before every line of it.
+// Code that the compiler added gets back its place in the generated file, which has `before` lines above.
+func lineComments(code string, before int) string {
+	var out []string
+	cur, zepto := "", false
+	for _, l := range strings.Split(code, "\n") {
+		switch {
+		case l == lineOff:
+			cur = ""
+		case strings.HasPrefix(l, "//line "):
+			cur = l
+		case cur != "":
+			out, zepto = append(out, cur, l), true
+		case zepto:
+			out, zepto = append(out, fmt.Sprintf("//line prog.go:%d", before+len(out)+2), l), false
+		default:
+			out = append(out, l)
+		}
+	}
+	return strings.Join(out, "\n")
 }
 
 // --- types ---
@@ -400,10 +432,15 @@ func (g *gen) function(name string, f *FnDecl) {
 	if f.Self {
 		ps = strings.TrimSuffix(f.sym.Go+" "+g.typ(f.owner)+", "+ps, ", ")
 	}
-	g.at(f.Pos)
+	if g.at(f.Pos); f.Prelude { // its lines are not lines of the program
+		g.at(Pos{})
+	}
+	g.quiet = f.Prelude
 	g.emit("func %s(%s) %s {", name, ps, g.result(f.t.Ret))
 	g.body(f.Body, f.t.Ret)
 	g.emit("}")
+	g.quiet = false
+	g.at(Pos{})
 }
 
 func (g *gen) result(t *Type) string {
@@ -427,6 +464,7 @@ func (g *gen) body(b *Block, ret *Type) {
 
 // block writes the statements; a value block stores its last expression in target.
 func (g *gen) block(b *Block, target string) {
+	outer := g.pos
 	for i, s := range b.Stmts {
 		if b.val && i == len(b.Stmts)-1 {
 			x := s.(*ExprStmt).X
@@ -437,10 +475,11 @@ func (g *gen) block(b *Block, target string) {
 			} else {
 				g.emit("%s = %s", target, v)
 			}
-			return
+			break
 		}
 		g.stmt(s)
 	}
+	g.at(outer) // what follows the block belongs to the statement around it
 }
 
 func (g *gen) fn() *fnGen { return g.fns[len(g.fns)-1] }

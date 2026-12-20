@@ -36,7 +36,10 @@ func (p *parser) idx() int { p.peek(); return p.i }
 
 func (p *parser) begin() { p.lay.starts[p.idx()] = true }
 
-func parse(src string) (prog *Program, err *Diag) {
+func parse(src string) (prog *Program, err *Diag) { return parseFile(src, 0) }
+
+// parseFile parses one file of a program; its positions carry the number of the file.
+func parseFile(src string, file int) (prog *Program, err *Diag) {
 	defer func() {
 		if r := recover(); r != nil {
 			se, ok := r.(syntaxError)
@@ -46,8 +49,21 @@ func parse(src string) (prog *Program, err *Diag) {
 			err = &se.d
 		}
 	}()
-	p := newParser(lex(src, Pos{1, 1}, false))
+	p := newParser(lex(src, Pos{1, 1, file}, false))
 	return p.program(), nil
+}
+
+// add appends the declarations of another file.
+func (p *Program) add(q *Program) {
+	p.Imports = append(p.Imports, q.Imports...)
+	p.Fns = append(p.Fns, q.Fns...)
+	p.Structs = append(p.Structs, q.Structs...)
+	p.Enums = append(p.Enums, q.Enums...)
+	p.Types = append(p.Types, q.Types...)
+	p.Lets = append(p.Lets, q.Lets...)
+	p.Routes = append(p.Routes, q.Routes...)
+	p.Drops = append(p.Drops, q.Drops...)
+	p.Migrates = append(p.Migrates, q.Migrates...)
 }
 
 func newParser(toks []Token) *parser {

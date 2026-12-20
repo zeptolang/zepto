@@ -1,0 +1,5 @@
+let seen = count()
+
+fn main() {
+    print(seen)
+}

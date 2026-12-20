@@ -1,0 +1,49 @@
+# Where a program stops: the trace names the line of each statement, also when one statement
+# becomes many lines of generated code, and inside function values, conditions and loops.
+fn pick(m: {str: [int]}, k: str, i: int) -> int {
+    return (m.get(k) ?? [0])[i]
+}
+
+fn halves(xs: [int]) -> [int] {
+    return [
+        100 // x
+        for x in xs
+        if x >= 0
+    ]
+}
+
+fn deep(n: int) -> int {
+    let f = (k: int) => {
+        let d = 10 // k
+        return d + 1
+    }
+    let m = {"a": [1, 2]}
+    let x = if n > 0 { pick(m, "a", n) } else { f(n) }
+    return x
+}
+
+fn main() {
+    for n in [1, 0, 5] {
+        try {
+            print(deep(n))
+        } catch e {
+            print(e)
+        }
+    }
+    try {
+        print(halves([4, 0]))
+    } catch e {
+        print(e)
+    }
+    let total = 0
+    for step in [1, 2] {
+        match step {
+            1 => { total += deep(1) }
+            _ => {
+                total += 1
+                total += deep(step + 7)
+            }
+        }
+    }
+    print(total)
+}

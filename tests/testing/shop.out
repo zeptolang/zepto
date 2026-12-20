@@ -95,7 +95,7 @@ ok    tests.zepto:25           globals have their first values in every test
 ok    tests.zepto:31           answers to bad requests are those of the server
 ok    tests.zepto:42           query strings, tokens and headers reach the route
 ok    tests.zepto:54           a route that fails changes nothing, and what the test did stays
-printed by a test
 ok    tests.zepto:65           a failed assert can be caught like any failure
+    > printed by a test
 29 tests, 22 failed
 exit 1

@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -136,6 +137,24 @@ func callRoute(method, path, body string, hasBody bool, token string, headers *M
 // reset empties a table.
 func (t *Table[T]) reset() { t.rows, t.byID, t.last, t.index = nil, nil, 0, nil }
 
+// testOutput collects what a test prints. The test may still be running when it is read.
+type testOutput struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (o *testOutput) Write(p []byte) (int, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.b.Write(p)
+}
+
+func (o *testOutput) text() string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.b.String()
+}
+
 type zeptoTest struct {
 	name, at string
 	run      func()
@@ -167,12 +186,11 @@ func runTests() {
 	}
 	from, failed := 0, 0
 	fmt.Sscan(os.Getenv("ZEPTO_TEST_RESUME"), &from, &failed) // after a test that did not end
-	say := func(format string, a ...any) {                    // after what the test has printed
-		out.Flush()
-		fmt.Fprintf(os.Stdout, format, a...)
-	}
+	say := func(format string, a ...any) { fmt.Fprintf(os.Stdout, format, a...) }
 	for i := from; i < len(tests); i++ {
 		t := tests[i]
+		printed := &testOutput{} // what the test prints is shown below its line
+		out = bufio.NewWriter(printed)
 		done := make(chan string, 1)
 		go func() { done <- runTest(t) }()
 		why, stuck := "", false
@@ -191,9 +209,14 @@ func runTests() {
 			word = "FAIL"
 			failed++
 		}
+		func() {
+			defer func() { recover() }() // the test may be printing at this moment, if it still runs
+			out.Flush()
+		}()
+		out = bufio.NewWriter(io.Discard) // its code cannot be stopped, but what it still prints goes nowhere
 		say("%s  %-*s  %s\n%s", word, width, t.at, t.name, why)
-		if stuck { // its code cannot be stopped, but what it still prints goes nowhere
-			out = bufio.NewWriter(io.Discard)
+		if text := strings.TrimSuffix(printed.text(), "\n"); text != "" {
+			say("    > %s\n", strings.ReplaceAll(text, "\n", "\n    > "))
 		}
 		if stuck && i+1 < len(tests) { // another process runs the rest
 			c := exec.Command(os.Args[0], os.Args[1:]...)

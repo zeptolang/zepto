@@ -1,7 +1,7 @@
 ok    main.zepto:4   before
-started
 FAIL  main.zepto:8   this one never ends
     still running after 1 second
+    > started
 FAIL  main.zepto:15  nor does this one, inside a route
     still running after 1 second
     waiting for: POST /spin (no answer yet)

@@ -73,9 +73,10 @@ class Go(Build):
 class Native(Build):
     name = "native"
     arena = False
+    trace = None
 
     def start(self, program="ref"):
-        self.spawn([f"{T}/harness", self.d] + ["arena"] * self.arena, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.spawn(([f"{T}/trace", self.trace] if self.trace else []) + [f"{T}/harness", self.d] + ["arena"] * self.arena, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         if self.answer() != (0, b"ready"): self.p.stdin.close(); return self.ended()
 
     def answer(self):
@@ -87,7 +88,10 @@ class Native(Build):
 
     def run(self, line): self.send(line); return self.answer()
 
-    def stop(self): self.send(b"@close"); self.p.stdin.close(); return self.ended()
+    def stop(self):
+        self.send(b"@close"); self.p.stdin.close(); e = self.ended()
+        if self.arena: count("turns whose memory was wiped", int(e[1].split("wiped ")[-1]))
+        return e
 
 
 def folder(name="d"): d = os.path.join(BOX, name); shutil.rmtree(d, ignore_errors=True); return d
@@ -111,6 +115,12 @@ def same_file(b): return EPOCH.sub(b'EPOCH', b, count=1)
 def epoch(b): m = EPOCH.match(b); return m and m[1]
 
 
+def rows_of(dump):
+    text, at, lists = dump.decode(), 0, []
+    for _ in range(3): l, at = json.JSONDecoder().raw_decode(text, at); lists.append(l)
+    return lists
+
+
 # --- random operations ---
 
 DUMP = b'[{"k": "dump"}]'
@@ -124,7 +134,7 @@ class Raw(str): pass
 
 
 class Script:
-    def __init__(self, r): self.r, self.top = r, {"All": 0, "Key": 0, "Ref": 0}; self.calm = False # calm: few new rows
+    def __init__(self, r): self.r, self.live = r, {"All": [], "Key": [], "Ref": []}; self.calm = False # calm: few new rows
 
     def text(self): r = self.r; return "".join(r.choice(NASTY) for _ in range(r.choice([0, 1, 1, 2, 5])))
     def int(self): r = self.r; return r.choice(INTS) if r.random() < .5 else r.randint(-99, 99)
@@ -156,26 +166,27 @@ class Script:
 
     COLS = "i f g b s li ls lb lf si ss ms mi tu to oi os ol ad oa la sh oh side j mj".split()
 
-    def id(self, t): n = self.top[t]; return self.r.randint(0, n + 1) if self.r.random() < .1 else max(1, n - int(self.r.expovariate(.2)))
+    def id(self, t): l, r = self.live[t], self.r; return r.randint(0, 99) if r.random() < .05 or not l else r.choice(l[-20:])
+    def look(self, text): self.live = {t: [x["id"] for x in l] for t, l in zip(self.live, rows_of(text))}
 
     def op(self):
         r = self.r
         k = r.choice(["all"] * 2 + ["set"] * 6 + ["app", "appi", "put", "city"] + ["key"] * 4 + ["name", "n", "f", "ref", "ref", "ref", "up", "note"] + ["del"] * 3 + ["nan"] * (r.random() < .2))
         if self.calm and k in ("all", "key", "ref") and r.random() < .9: k = r.choice(["set", "name", "note", "del"])
         o = {"k": k}
-        if k == "all": self.top["All"] += 1; o["v"] = {c: self.column(c) for c in self.COLS if r.random() < .5}
+        if k == "all": o["v"] = {c: self.column(c) for c in self.COLS if r.random() < .5}
         if k == "set": c = r.choice(self.COLS); o.update(id=self.id("All"), t=c, v={c: self.column(c)})
         if k in ("app", "appi", "put", "city"): o.update(id=self.id("All"), s=self.text(), n=self.int())
-        if k == "key": self.top["Key"] += 1; o.update(s=r.choice("abcdefgh") + str(r.randint(0, 99)) + self.text(), n=r.randint(0, 10 if r.random() < .1 else 9), x=r.choice(["a", "b", "漢", "é\n", "\"x", "long", ""]))
+        if k == "key": o.update(s=r.choice("abcdefgh") + str(r.randint(0, 99)) + self.text(), n=r.randint(0, 10 if r.random() < .1 else 9), x=r.choice(["a", "b", "漢", "é\n", "\"x", "long", ""]))
         if k == "name": o.update(id=self.id("Key"), s=r.choice("abcdefgh") + str(r.randint(0, 99)))
         if k == "n": o.update(id=self.id("Key"), n=r.randint(-1, 10))
         if k == "f": o.update(id=self.id("Key"), v={"f": self.float()})
         if k == "nan": o.update(id=self.id("Key"))
-        if k == "ref": self.top["Ref"] += 1; o.update(id=self.id("Key"), up=self.opt(lambda: self.id("Ref")), s=self.text())
+        if k == "ref": o.update(id=self.id("Key"), up=self.opt(lambda: self.id("Ref")), s=self.text())
         if k == "up": o.update(id=self.id("Ref"), up=self.opt(lambda: self.id("Ref")))
         if k == "note": o.update(id=self.id("Ref"), s=self.text() + ("\ue000" if r.random() < .1 else ""))
         if k == "del": t = r.choice(["All", "Key", "Ref"]); o.update(t=t, id=self.id(t))
-        if r.random() < .8: o["try_"] = True
+        if r.random() < .9: o["try_"] = True
         return o
 
     def line(self):
@@ -210,12 +221,12 @@ def scripts(seed, arena):
     if s.calm: # a file that is nearly mostly history
         check(g.start() is None and g.stop(), f"{name}: a new folder")
         b = data(g.d) + b'[["Key", {"id": 1, "name": "a", "n": 1, "x": "b", "f": 0.5}]]\n' * r.randint(960, 1010)
-        put(g.d, b); put(n.d, b); s.top["Key"] = 1
+        put(g.d, b); put(n.d, b)
     def start():
         a, b = g.start(), n.start()
         if not check(a is None and b is None, f"{name}: both start", a, b): finish()
         x, y = g.run(DUMP), n.run(DUMP)
-        check(x == y, f"{name}: the rows after a start", x, y)
+        check(x == y, f"{name}: the rows after a start", x, y); s.look(y[1])
     def compare(where):
         a, b = same_file(data(g.d)), same_file(data(n.d))
         if a != b:
@@ -227,6 +238,7 @@ def scripts(seed, arena):
     for i in range(LINES):
         if r.random() < .02: open(FLAG, "w").close()
         elif r.random() < .2 and os.path.exists(FLAG): os.remove(FLAG)
+        if i % 4 == 0: s.look(n.run(DUMP)[1])
         line = s.line()
         a, b = g.run(line), n.run(line)
         count("transactions"); count(f"answers {a[0]}")
@@ -281,6 +293,7 @@ def base_file():
     g.stop(); return data(g.d)
 
 
+HISTORY = b'[["Key", {"id": 1, "name": "ann", "n": 1, "x": "a", "f": 0.5}]]\n'
 KEY = b'[["Key", {"id": %d, "name": "%s", "n": %d, "x": "%s", "f": 1.5}]]\n'
 
 
@@ -301,7 +314,7 @@ def damaged(b):
         "an empty column": h(b'["id", "int"]', b'[]'), "a column without a type": h(b'["id", "int"]', b'["id"]'), "a column of numbers": h(b'["id", "int"]', b'[1, 2]'),
         "types is a list": b'["zepto-data", 2, {"file": "a", "tables": {}, "types": ["x"], "migrated": []}]\n', "a type is a number": b'["zepto-data", 2, {"file": "a", "tables": {}, "types": {"x": 1}, "migrated": []}]\n',
         "migrated of numbers": h(b'"migrated": []', b'"migrated": [1]'), "migrated of short lists": h(b'"migrated": []', b'"migrated": [["a"]]'), "a migrate of another program": h(b'"migrated": []', b'"migrated": [["gone", "0"]]'),
-        "a migrate without a name": h(b'"migrated": []', b'"migrated": ["0"]'), "another type": h(b'["f", "float"]', b'["f", "int"]'), "a type twice": h(b'"types": {', b'"types": {"Side": "x", '),
+        "a migrate without a name": h(b'"migrated": []', b'"migrated": ["0"]'), "another type of the same length": h(b'["n", "int"]', b'["n", "big"]'), "another type": h(b'["f", "float"]', b'["f", "int"]'), "a type twice": h(b'"types": {', b'"types": {"Side": "x", '),
         "types in another order": h(b'"types": {', b'"types": {"Side": "enum{Left, Right}", '), "the epoch is any text": re.sub(rb'"file": "\w+"', lambda m: b'"file": "x\\u00e9"', head) + body, "spaces in the header": h(b'"tables"', b'  "tables"'),
         "unique is gone": h(b', "unique"]', b']'), "unique is another word": h(b'"unique"', b'0'), "an unknown table": b + b'[["Nope", 1]]\n', "an unknown table, then damage": b + b'[["Nope", {"id": 1}]]\n[x\n',
         "an unknown table and another schema": h(b'["f", "float"]', b'["f", "int"]') + b'[["Nope", 1]]\n', "damage and another schema": h(b'["f", "float"]', b'["f", "int"]') + b'[["Nope", 1]]\nx\n',
@@ -364,8 +377,7 @@ def kills(writer, reader, seed):
         t = threading.Thread(target=work); t.start(); time.sleep(r.random() * .3); w.p.kill(); t.join(); w.kill(); count("kills in the middle")
         x = reader(w.d)
         if not check(x.start() is None, f"{x.name} opens what {w.name} left after kill -9", x.err and x.stderr()): return
-        rows = json.JSONDecoder(); text = x.run(DUMP)[1].decode(); at = 0; lists = []
-        for _ in range(3): l, at = rows.raw_decode(text, at); lists.append(l)
+        lists = rows_of(x.run(DUMP)[1])
         n = len(lists[1])
         check(len(done) <= n <= len(done) + 1 and len(lists[2]) == n and [k["id"] for k in lists[1]] == list(range(1, n + 1)), "what was answered is there, and whole transactions only", len(done), n, len(lists[2]))
         done[:] = range(n); x.stop()
@@ -406,6 +418,12 @@ def disk(base):
     def put_history(d):
         with open(d + "/tables.jsonl", "ab") as f: f.write(KEY % (9, b"zed", 3, b"z") * 1100)
     both("the file cannot be written anew at the start", nothing_at_all)
+    # bytes that are no text reach a row only through the program
+    got = []
+    for b in (Go, Native):
+        put(d, base); p = b(d); p.start(); a = [p.run(b'[{"k": "note", "id": 1, "s": "%s"}]' % x) for x in (b"\xff", b"a\xc3", b"\xed\xa0\x80", b"\xf4\x90\x80\x80", b"\xc0\x80", b"\xe2\x80\xa8")]
+        a += [p.run(b'[{"k": "app", "id": 1, "s": "\xfe"}]'), p.run(b'[{"k": "name", "id": 1, "s": "\xfe"}]'), p.run(b'[{"k": "nan", "id": 1}]'), p.run(DUMP), data(d)]; p.kill(); got.append(a)
+    check(got[0] == got[1] and [a[0] for a in got[0][:9]] == [400] * 5 + [200, 400, 400, 500], "a text that is not UTF-8", *got)
     # no room for a line; no room for a second file
     got = []
     for b in (Go, Native):
@@ -430,10 +448,34 @@ def disk(base):
         a = [p.run(b'[{"k": "key", "s": "one", "n": 0, "x": "f"}]'), p.run(b'[{"k": "key", "s": "two", "n": 0, "x": "f"}]'), p.run(DUMP), data(d) == base]
         e = log(p); p.kill(); got.append(a + [e])
     check(len(got) == 2 and got[0] == got[1] and got[0][0][0] == 500 and got[0][1][0] == 503 and "sync DIR/tables.jsonl: input/output error" in got[0][4][0], "an fsync that fails", *got)
+    got = []
+    for b in (Go, Native): # neither can the file be written anew then, at the start or while it runs
+        a = []
+        for raw in (base + HISTORY * 1010, b""): put(d, raw); p = b(d, jail=82); e = p.start(); a += [e and (e[0], e[1].split("\n")[0]), sorted(os.listdir(d)), data(d) == raw]; p.kill()
+        n = Go(d); put(d, base); n.start(); rows = n.run(DUMP)[1].count(b'{"id": '); n.kill() # the first change goes over the limit
+        put(d, base + HISTORY * (2 * rows + 1000 - base.count(b"\n") + 1)); p = b(d, jail=82); p.start(); check(len(data(d)) > 50000, "not yet written anew"); fds = len(os.listdir(f"/proc/{p.p.pid}/fd"))
+        for i in range(2): a += [p.run(b'[{"k": "name", "id": 1, "s": "n%d"}]' % i), p.run(DUMP), len(data(d)), sorted(os.listdir(d))]
+        if b is Native: check(len(os.listdir(f"/proc/{p.p.pid}/fd")) == fds, "no file stays open when the file cannot be written anew")
+        a += [log(p)]; p.kill(); got.append(a)
+    check(got[0] == got[1] and "tables.jsonl.new: input/output error" in got[0][0][1], "a new file that cannot be synced", *got)
+    # when the file is written anew: after the start of a new folder, after lines were lost, and with a disk that fails at that moment
+    for what, raw, steps in (("a new folder", None, 1010), ("lost lines", base + HISTORY * 980, 40), ("a disk that fails then", base + HISTORY * 980, 80)):
+        got = []
+        for b in (Go, Native):
+            put(d, raw or b""); p = b(d); p.start(); a = []
+            if raw is None: a += [p.run(b'[{"k": "key", "s": "ann", "n": 1, "x": "a"}]')]
+            for i in range(steps):
+                if raw and (i in (5, 6, 9) if "lost" in what else i % 2): open(FLAG, "w").close()
+                a += [p.run(b'[{"k": "name", "id": 1, "s": "n%d"}]' % i), len(data(d))]
+                if os.path.exists(FLAG): os.remove(FLAG)
+            a += [same_file(data(d))]; p.kill(); got.append(a)
+        check(got[0] == got[1], f"when the file is written anew: {what}", *got); sizes = [x for x in got[0] if isinstance(x, int)]
+        check(any(y < x - 20000 for x, y in zip(sizes, sizes[1:])), f"it is written anew: {what}", sizes)
     # the new epoch
     for b in (Go, Native):
-        put(d, base + KEY % (9, b"zed", 3, b"z") * 1010); p = b(d); p.start(); x = epoch(data(d)); p.kill()
-        check(x and x != epoch(base) and len(data(d)) < 10000, f"{p.name}: the file is written anew at the start, with another epoch", x)
+        put(d, base + KEY % (9, b"zed", 3, b"z") * 1010); p = b(d); p.start(); x = epoch(data(d)); small = len(data(d)); p.kill()
+        p.start(); p.kill(); put(d, b""); p.start(); p.kill(); check(x != epoch(data(d)), f"{p.name}: every new file has another epoch", x)
+        check(x and x != epoch(base) and small < 10000, f"{p.name}: the file is written anew at the start, with another epoch", x)
     # killed while the file is written anew
     for point in ("half-written", "written", "kept", "renamed", "planned"):
         got = []
@@ -444,10 +486,26 @@ def disk(base):
         check(got[0] == got[1] and (got[0][0][0] == (-9, "")) == (point != "planned"), f"killed at {point}", *got)
 
 
-def turns(base):
+def calls(base):
+    """Only here: the order of writing, making it last, and answering, as the system sees it."""
+    d = folder("d"); put(d, base + HISTORY * 998); n = Native(d); n.trace = BOX + "/log"; n.start(); opened = len(open(n.trace).readlines())
+    name = lambda i: b'[{"k": "name", "id": 1, "s": "n%d"}]' % i
+    n.run(name(1)); n.run(DUMP); n.send(b"~" + name(2)); n.send(b"~" + DUMP); n.run(name(3)); n.answer(); n.answer()
+    seen = open(n.trace).read().splitlines()[opened:]
+    line = ["write tables.jsonl", "fsync tables.jsonl", "write answer"]
+    check(seen[:8] == line + ["write answer"] + line[:1] * 2 + line[1:], "the calls of a transaction, of a reader, and of three in one turn", seen)
+    at = len(seen) + opened; put_to = [n.run(name(i)) for i in range(4, 12)]
+    seen = open(n.trace).read().splitlines()[at:]; i = seen.index("rename ") if "rename " in seen else 0
+    new = [x for x in seen if x.endswith("tables.jsonl.new")]
+    check(i and seen[i - 1] == "fsync tables.jsonl.new" and seen[i + 1:i + 2] == ["fsync d"] and new.index("fsync tables.jsonl.new") == len(new) - 1 and
+          seen[i + 2:i + 4] == ["cut tables.jsonl", "write answer"], "the calls when the file is written anew", seen)
+    n.kill(); count("system calls read", at + len(seen))
+
+
+def turns(base, arena=False):
     """Only here: several answers wait for one fsync."""
     key = lambda s: b'[{"k": "key", "s": "%s", "n": 0, "x": "%s"}]' % (s, s)
-    d = folder("d"); put(d, base); n = Native(d); n.start(); rows = n.run(DUMP)
+    d = folder("d"); put(d, base); n = Native(d); n.arena = arena; n.start(); rows = n.run(DUMP)
     def turn(*lines):
         for l in lines[:-1]: n.send(b"~" + l)
         n.send(lines[-1]); return [n.answer() for _ in lines]
@@ -494,7 +552,7 @@ def migrates():
 
 
 base = base_file()
-migrates(); votes(); disk(base); turns(base); cut_lines(base); damaged(base)
+migrates(); votes(); disk(base); calls(base); turns(base); turns(base, True); cut_lines(base); damaged(base)
 for seed in range(2):
     for w, r in ((Native, Go), (Go, Native), (Native, Native)): kills(w, r, seed)
 for seed in range(1, SEEDS + 1): scripts(seed, seed % 2 == 0)

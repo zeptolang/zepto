@@ -293,10 +293,35 @@ typedef struct Answer { i64 status, wait; Str *text; } Answer;
 static Answer waiting[64];
 static i64 nwaiting;
 static bool arena_mode;
+static i64 wiped;
+
+// The memory of requests (gc.c) is cut from chunks of 1 MB, one block after the other. What the requests of one turn have
+// used is wiped when the answers are out, if it lies in one chunk: between two chunks there is memory of others.
+static u8 *chunk, *from;
+
+static u8 *request_memory(void) {
+    rt_arena_on = true;
+    u8 *p = rt_alloc(8, SCAN);
+    rt_arena_on = false;
+    return p;
+}
+
+static void turn_begins(void) {
+    from = request_memory();
+    while (!chunk || from < chunk || from >= chunk + (1 << 20)) { // the next chunk: the first block that does not follow the last one
+        u8 *last = from;
+        from = request_memory();
+        if (from != last + 16) chunk = from;
+    }
+}
+
+static void turn_ends(void) {
+    u8 *to = request_memory();
+    if (to > from && to < chunk + (1 << 20)) memset(from, 0xEE, to - from), wiped++;
+}
 
 static void run(Str *line) {
-    static u8 *from;
-    if (arena_mode) rt_arena_on = true, from = rt_alloc(8, SCAN), rt_arena_on = false;
+    if (arena_mode && nwaiting == 0) turn_begins();
     Answer *a = &waiting[nwaiting++];
     TryFrame f;
     Str *e = rt_try_enter(&f);
@@ -315,12 +340,6 @@ static void run(Str *line) {
         rt_try_leave(&f);
     }
     a->text = str_new(e->p, e->len);
-    if (arena_mode) { // the memory of the request is gone after the answer
-        rt_arena_on = true;
-        u8 *to = rt_alloc(8, SCAN);
-        rt_arena_on = false;
-        if (to > from && to - from < 1 << 16) memset(from, 0xEE, to - from);
-    }
 }
 
 static void answer(i64 status, Str *text) {
@@ -329,7 +348,9 @@ static void answer(i64 status, Str *text) {
 }
 
 static void turn(void) { // what the server does at the end of a turn of its loop
+    rt_arena_on = arena_mode; // journal.c must not rely on the caller here
     i64 n = data_sync();
+    rt_arena_on = false;
     for (i64 i = 0; i < nwaiting; i++) {
         Answer *a = &waiting[i];
         if (n >= 0 ? a->wait > n : data_lost(a->wait)) answer(500, n >= 0 ? S("data_sync did not reach the line") : S("internal error"));
@@ -338,6 +359,7 @@ static void turn(void) { // what the server does at the end of a turn of its loo
     }
     nwaiting = 0;
     flushOut();
+    if (arena_mode) turn_ends();
 }
 
 static void jail(i64 call) {
@@ -365,7 +387,7 @@ void serve_lines(void) {
             at = i + 1;
             bool later = line->p[0] == '~';
             if (line->p[0] == '@') {
-                if (strEq(line, S("@close"))) data_close(), exit_(0);
+                if (strEq(line, S("@close"))) data_close(), rt_err_str(rt_sprintf("wiped %d\n", wiped)), exit_(0);
                 if (strEq(line, S("@dump"))) answer(200, dump()), flushOut();
                 if (str_startswith(line, S("@jail "))) jail(strToInt(str_removeprefix(line, S("@jail "))));
                 continue;

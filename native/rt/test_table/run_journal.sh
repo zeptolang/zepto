@@ -18,5 +18,5 @@ for f in ../*.c harness_journal.c; do
     gcc $CFLAGS -DZEPTO_RUNTIME_TESTS -DAT_ALL="$(at All)" -DAT_KEY="$(at Key)" -DAT_REF="$(at Ref)" -c "$f" -o "$t/o/$(basename "$f" .c).o" &
 done
 wait
-gcc -o "$t/harness" "$t"/o/*.o || exit 1
+gcc -o "$t/harness" "$t"/o/*.o && gcc -O1 -Wall -include signal.h -o "$t/trace" trace.c || exit 1
 python3 test_journal.py "$t" "$@"

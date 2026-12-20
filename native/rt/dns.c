@@ -490,22 +490,41 @@ static bool is_answer(Question *q) {
     return e > 0 && e + 4 <= q->len && be16(m + e) == q->type && be16(m + e + 2) == 1 && same_question(m, q->len, b);
 }
 
+// Can the name at off be read to its end? At most ten pointers are followed, so it ends.
+static bool name_ok(const u8 *m, i64 len, i64 off) {
+    for (i64 jumps = 0, total = 0; off < len;) {
+        u8 c = m[off++];
+        if (c == 0) return total <= 255;
+        if ((c & 0xC0) == 0xC0) {
+            if (off >= len || ++jumps > 10) return false;
+            off = (c & 0x3F) << 8 | m[off];
+            continue;
+        }
+        if ((c & 0xC0) || off + c > len) return false;
+        for (i64 i = 0; i < c; i++)
+            if (m[off + i] == '.') return false;
+        off += c, total += c + 1;
+    }
+    return false;
+}
+
 typedef struct Record {
-    i64 type, cls, ttl, data, len, next;
+    i64 type, ttl, data, next;
 } Record;
 
-static bool record(const u8 *m, i64 len, i64 off, Record *r) {
-    off = skip_name(m, len, off);
-    if (off < 0 || off + 10 > len) return false;
-    r->type = be16(m + off), r->cls = be16(m + off + 2), r->ttl = be16(m + off + 4) << 16 | be16(m + off + 6);
-    r->len = be16(m + off + 8), r->data = off + 10, r->next = r->data + r->len;
-    return r->next <= len;
+// The record at off, without its data: next may lie behind the end. check: its name counts too.
+static bool record(const u8 *m, i64 len, i64 off, Record *r, bool check) {
+    i64 e = skip_name(m, len, off);
+    if (e < 0 || e + 10 > len || (check && !name_ok(m, len, off))) return false;
+    r->type = be16(m + e), r->ttl = be16(m + e + 4) << 16 | be16(m + e + 6);
+    r->data = e + 10, r->next = r->data + be16(m + e + 8);
+    return true;
 }
 
 enum { A_FOUND, A_NONE, A_LAME, A_MISBEHAVES, A_BROKEN, A_INVALID };
 
 // What an answer says: A_FOUND when its addresses have been put into out, or why not. The checks come in
-// the order of exchange, checkHeader and skipToAnswer in Go.
+// the order of exchange, checkHeader, skipToAnswer and goLookupIPCNAMEOrder in Go.
 static int read_answer(Question *q, NetAddr *out, i64 *n) {
     const u8 *m = q->msg;
     i64 len = q->len, start = skip_name(m, len, 12) + 4, code = m[3] & 15;
@@ -513,33 +532,41 @@ static int read_answer(Question *q, NetAddr *out, i64 *n) {
     if (be16(m + 4) != 1) return A_INVALID;
     Record r;
     bool extra = false;
-    i64 off = start;
-    for (i64 i = 0; i < an + ns + ar && record(m, len, off, &r); i++, off = r.next) {
-        if (i < an + ns) continue;
-        extra = true;
-        if (r.type == T_OPT) { // has the upper bits of the code
-            code |= (r.ttl >> 24 & 255) << 4;
+    i64 off = start, i = 0;
+    for (; i < an + ns + ar; i++, off = r.next) {
+        if (!record(m, len, off, &r, i >= an + ns)) break;
+        extra = extra || i >= an + ns;
+        if (i >= an + ns && r.type == T_OPT) { // version 0 has the upper bits of the code
+            if (!(r.ttl >> 16 & 255)) code |= (r.ttl >> 24 & 255) << 4;
             break;
         }
+        if (r.next > len) break;
     }
     if (code == 3) return A_NONE;
-    if (an > 0 && !record(m, len, start, &r)) return A_BROKEN;
+    if (an > 0 && !record(m, len, start, &r, true)) return A_BROKEN;
     if (code == 0 && !(m[2] & 4) && !(m[3] & 0x80) && an == 0 && !extra) return A_LAME;
     if (code != 0) return A_MISBEHAVES;
-    bool any = false;
-    i64 want = q->type == T_A ? 4 : 16;
-    off = start;
-    for (i64 i = 0; i < an; i++, off = r.next) {
-        if (!record(m, len, off, &r) || (r.type == q->type && r.len != want)) return any ? A_FOUND : A_BROKEN;
-        if (r.type != q->type || r.cls != 1) continue; // a CNAME on the way
-        any = true;
-        if (*n == DNS_MAX) continue;
+    for (i = 0, off = start;; i++, off = r.next) { // past the CNAMEs to the first record of the type
+        if (i == an) return A_NONE;
+        if (!record(m, len, off, &r, true)) return A_BROKEN;
+        if (r.type == q->type) break;
+        if (r.next > len) return A_BROKEN;
+    }
+    i64 before = *n;
+    bool broken = false;
+    for (; i < an; i++, off = r.next) {
+        broken = !record(m, len, off, &r, true);
+        if (broken) break;
+        i64 size = r.type == T_A ? 4 : r.type == T_AAAA ? 16 : 0;
+        broken = size ? r.data + size > len : r.next > len;
+        if (broken) break;
+        if (!size || *n == DNS_MAX) continue;
         NetAddr *a = &out[(*n)++];
         memset(a, 0, sizeof *a);
-        memcpy(a->ip, m + r.data, want);
-        a->v6 = want == 16;
+        memcpy(a->ip, m + r.data, size);
+        a->v6 = size == 16;
     }
-    return any ? A_FOUND : A_NONE;
+    return *n > before || !broken ? A_FOUND : A_BROKEN;
 }
 
 static void q_close(Question *q) {

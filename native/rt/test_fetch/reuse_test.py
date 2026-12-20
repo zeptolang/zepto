@@ -1,4 +1,4 @@
-"""Connections that are kept for later requests (the pool of fetch.c).   python3 reuse_test.py HARNESS
+"""Connections that are kept for later requests (the pool of fetch.c), and the second address of a name.   python3 reuse_test.py HARNESS
 The last line is REUSE OK or REUSE FAILED."""
 import socket, struct, subprocess, sys, threading, time
 
@@ -97,7 +97,28 @@ def main():
         if got != answers or [k for k, _ in s.log] != conns:
             bad += 1
             print("WRONG: %s\n   answers %s, not %s\n   connections %s, not %s" % (name, got, answers, s.log, conns))
-    print("%d tests, %d wrong" % (len(tests), bad))
+    # localhost is ::1 and 127.0.0.1. Where ::1 says nothing at all, 127.0.0.1 is asked 0.3 s later
+    s = Server(many)
+    port = s.l.getsockname()[1]
+    dead = socket.socket(socket.AF_INET6)
+    dead.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+    dead.bind(("::1", port))
+    hold = []
+    if sys.platform != "darwin":    # macOS is silent for a port that is bound only; Linux for a listener whose queue is full
+        dead.listen(0)
+        for _ in range(4):
+            hold.append(socket.socket(socket.AF_INET6))
+            hold[-1].setblocking(False)
+            hold[-1].connect_ex(("::1", port))
+        time.sleep(0.05)
+    for name, want, least, most in (("localhost", "200", 0.28, 0.6), ("[::1]", "no answer within 1 seconds", 0.95, 1.3), ("127.0.0.1", "200", 0.0, 0.25)):
+        line = " ".join(x.encode().hex() for x in ("http://%s:%d/" % (name, port), "GET", "")) + "- 1\n"
+        t = time.time()
+        f = subprocess.run([harness, "cases"], input=line.encode(), capture_output=True).stdout.decode().split()
+        t = time.time() - t
+        got = f[1] if f[0] == "OK" else bytes.fromhex(f[1]).decode().split("/: ")[1]
+        if got != want or not least < t < most: bad += 1; print("WRONG: a silent address, %s: %s after %.2f s" % (name, got, t))
+    print("%d tests, %d wrong" % (len(tests) + 3, bad))
     print("REUSE FAILED" if bad else "REUSE OK")
     sys.exit(bool(bad))
 

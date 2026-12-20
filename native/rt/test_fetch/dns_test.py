@@ -38,6 +38,7 @@ class Zone:
             threading.Thread(target=self.reply_udp, args=(q, who), daemon=True).start()
 
     def reply_udp(self, q, who):
+        if q[-15:-13] == b"\0\x1c": time.sleep(0.015)    # AAAA after A: Go shows the error that came last, fetch.c that of AAAA
         for step in self.answer(q, False):
             if isinstance(step, float): time.sleep(step)
             else: self.udp.sendto(step, who)
@@ -110,6 +111,7 @@ class Zone:
         if what == "counts": return [msg(mine, counts=9)]
         if what == "nocounts": return [msg(counts=4)]
         if what == "rdlen": return [msg([rr(PTR, t, b"abc")])]
+        if what == "cutdata": return [msg(mine)[:-2]]
         if what == "many": return [msg([rr(PTR, A, v4("127.0.2.%d" % i)) for i in range(60)] if t == A else ())]
         if what == "fast": return [msg(code=3)] if self.only else [0.1, msg(mine)]
         if what == "host" and labels[1:2] == ["in"]: return [msg(mine)]
@@ -167,8 +169,8 @@ def main():
     nosuch = "no such host"
     cases = {"ok.test": both, "v4.test": "127.0.0.2", "v6.test": "[::1]", "case.test": both, "cname.test": "[::1] 127.0.0.3", "onlycname.test": e("onlycname.test", nosuch), "nx.test": e("nx.test", nosuch),
              "nodata.test": e("nodata.test", nosuch), "refused.test": e("refused.test", "server misbehaving"), "servfail.test": e("servfail.test", "server misbehaving"), "lame.test": e("lame.test", "lame referral"),
-             "extcode.test": e("extcode.test", "server misbehaving"), "forged.test": both, "loop.test": "127.0.0.2", "qloop.test": both, "ok.test.": both, "OK.Test": both, "big.test": None, "counts.test": both,
-             "nocounts.test": e("nocounts.test", "cannot unmarshal DNS message"), "rdlen.test": e("rdlen.test", "cannot unmarshal DNS message"), "many.test": None, "tcpcut.test": e("tcpcut.test", "unexpected EOF"),
+             "extcode.test": e("extcode.test", "server misbehaving"), "forged.test": both, "loop.test": e("loop.test", nosuch), "qloop.test": both, "ok.test.": both, "OK.Test": both, "big.test": None, "counts.test": both,
+             "nocounts.test": e("nocounts.test", "cannot unmarshal DNS message"), "rdlen.test": e("rdlen.test", "cannot unmarshal DNS message"), "cutdata.test": e("cutdata.test", "cannot unmarshal DNS message"), "many.test": None, "tcpcut.test": e("tcpcut.test", "unexpected EOF"),
              "tcpclosed.test": e("tcpclosed.test", "EOF"), "tcpother.test": e("tcpother.test", "invalid DNS response"), "tcpjunk.test": e("tcpjunk.test", "cannot unmarshal DNS message")}
     got = ask(fast, list(cases))
     for k, v in cases.items():

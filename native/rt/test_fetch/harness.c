@@ -36,6 +36,10 @@ i64 rt_os = 1;
 i64 rt_os = 0;
 #endif
 
+#ifdef ASAN
+const char *__asan_default_options(void) { return "detect_leaks=0"; } // what outlives a request is the collector's
+#endif
+
 // --- memory ---
 
 typedef struct Arena {

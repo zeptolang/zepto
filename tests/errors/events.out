@@ -1,0 +1,19 @@
+events.zepto:5:1: error: a route that sends events always answers with 200
+    route GET "/b" () -> 201 Events { send(print("x"), event=5) }
+    ^
+    help: leave out the status
+events.zepto:5:40: error: a value of type nothing has no JSON form
+    route GET "/b" () -> 201 Events { send(print("x"), event=5) }
+                                           ^
+events.zepto:5:58: error: `event` should be str, but it is int
+    route GET "/b" () -> 201 Events { send(print("x"), event=5) }
+                                                             ^
+    help: use `str(x)` or an f-string
+events.zepto:8:11: error: the seconds should be float, but it is str
+        sleep("x")
+              ^
+    help: use `float(x)`
+events.zepto:9:12: error: unknown type `Events`
+        let e: Events = 1
+               ^
+    help: it is only the result of a route that sends events: `route GET "/live" () -> Events { ... }`

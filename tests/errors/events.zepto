@@ -1,0 +1,10 @@
+fn f() { send("x") }
+
+route GET "/a" () -> str { return "" }
+
+route GET "/b" () -> 201 Events { send(print("x"), event=5) }
+
+fn main() {
+    sleep("x")
+    let e: Events = 1
+}

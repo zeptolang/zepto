@@ -1,0 +1,77 @@
+struct Pos { line: int, col: int }
+
+enum Node {
+    Num(p: Pos, v: int)
+    Text(p: Pos, v: str)
+    Add(p: Pos, l: Node, r: Node)
+    Mul(p: Pos, l: Node, r: Node)
+    Wrap(n: Node)
+    Nothing
+
+    fn pos(self) -> Pos {
+        return match self {
+            Num(p, _) | Text(p, _) | Add(p, _, _) | Mul(p, _, _) => p
+            Wrap(n) => n.pos()
+            Nothing => Pos(0, 0)
+        }
+    }
+}
+
+enum Shape {
+    Circle(r: float)
+    Ball(size: float)
+    Box(w: int, h: int)
+    Line(len: int)
+}
+
+fn count(n: Node) -> int {
+    match n {
+        Add(_, l, r) | Mul(_, r, l) => { return count(l) * 10 + count(r) }
+        Wrap(Num(_, v)) | Num(_, v) if v > 5 => { return v }
+        Wrap(x) => { return count(x) + 100 }
+        _ => { return 1 }
+    }
+}
+
+fn pair(t: (int, (str, int))) -> str {
+    return match t {
+        (1, (s, n)) | (n, (s, 1)) => f"{s} {n}"
+        (2, ("a" | "b", n)) => f"a or b, {n}"
+        (k, _) => str(k)
+    }
+}
+
+fn maybe(x: Shape?) -> float {
+    return match x {
+        none => -1.0
+        Circle(r) | Ball(r) if r > 1.0 => r * 2.0
+        Circle(r) | Ball(r) => r
+        Box(a, _) | Line(a) | Box(_, a) => float(a)
+    }
+}
+
+# the names of inner alternatives
+fn inner(t: (int, Shape)) -> float {
+    return match t {
+        (1, Circle(x) | Ball(x)) => x
+        (n, Box(a, _) | Line(a)) | (a, Box(n, _)) if n != a => float(n * 100 + a)
+        _ => 0.0
+    }
+}
+
+fn main() {
+    let p = Pos(3, 4)
+    let one = Num(p, 1)
+    let big = Num(p, 7)
+    print(Num(p, 1).pos().line, Text(Pos(5, 6), "x").pos().col, Wrap(Mul(p, one, one)).pos().line, Nothing.pos().line)
+    print(count(Add(p, big, one)), count(Mul(p, big, one)), count(Wrap(big)), count(Wrap(one)), count(Wrap(Nothing)))
+    print(pair((1, ("x", 9))), pair((8, ("y", 1))), pair((2, ("b", 5))), pair((7, ("z", 3))))
+    print(maybe(none), maybe(Circle(0.5)), maybe(Ball(4.0)), maybe(Box(2, 3)), maybe(Line(8)))
+    print(inner((1, Ball(2.5))), inner((2, Line(3))), inner((2, Box(2, 9))), inner((5, Box(4, 9))))
+    let fs = [match s {
+        Circle(r) | Ball(r) => () => r
+        _ => () => 0.0
+    } for s in [Circle(1.0), Ball(2.0), Line(1)]]
+    print([f() for f in fs])
+    print(ord("{"), ord("é"), ord("\\") == 92, [c for c in "a{b}".bytes() if c == ord("{") or c == ord("}")])
+}

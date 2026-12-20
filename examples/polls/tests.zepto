@@ -36,7 +36,9 @@ test "a poll needs a login, and only its owner deletes it" {
     assert call("DELETE", f"/polls/{p.id}", token=bob).status == 403
     assert call("DELETE", f"/polls/{p.id}").status == 401
     assert Poll.count() == 1
+    assert call("POST", f"/polls/{p.id}/votes", token=bob, body={"option": 1}).status == 204
     assert call("DELETE", f"/polls/{p.id}", token=ann).status == 204
+    assert Vote.count() == 0, "the votes go with their poll"
     assert call("DELETE", f"/polls/{p.id}", token=ann).status == 404
     assert Poll.count() == 0
 }

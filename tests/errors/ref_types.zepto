@@ -1,0 +1,7 @@
+struct S { a: Poll.id }
+
+fn f(x: Poll.id) {}
+
+table Poll { title: str, x: Pol.id, y: S.id, z: [Poll.id] }
+
+fn main() {}

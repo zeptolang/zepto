@@ -26,6 +26,7 @@ type Table[T any] struct {
 	read  func(*jsonNode) *T
 
 	together [][]int         // unique(a, b): numbers of columns
+	refs     []ref           // poll_id: Poll.id
 	rules    func(*T) string // what is wrong with the values of a row, or ""
 
 	rows   []*T
@@ -33,6 +34,31 @@ type Table[T any] struct {
 	last   int // the highest id ever used
 	index  map[string]map[any][]*T
 	making sync.Mutex // requests that only read may need the same new index
+}
+
+// ref is a column that holds the id of a row of another table, or of the same one.
+type ref struct {
+	col     int    // its number
+	to      string // the table
+	opt     bool   // it may be none
+	cascade bool   // the row is deleted with the one it refers to
+}
+
+// refersTo finds, for the name of a table, the columns that refer to it. Tables are declared once, at the start.
+var refersTo = sync.OnceValue(func() map[string][]pointer {
+	m := map[string][]pointer{}
+	for _, t := range tables {
+		for i, r := range t.references() {
+			m[r.to] = append(m[r.to], pointer{t, i, r.cascade})
+		}
+	}
+	return m
+})
+
+type pointer struct {
+	from    anyTable
+	ref     int
+	cascade bool
 }
 
 // tx collects what a route has changed: how to undo it and what to store.
@@ -170,8 +196,46 @@ func (t *Table[T]) names(set []int, sep string) string {
 	return s
 }
 
+func (t *Table[T]) references() []ref { return t.refs }
+
+func (t *Table[T]) pointing(i, id int) (rs []any) {
+	var k any = id
+	if t.refs[i].opt {
+		k = Opt[int]{id, true}
+	}
+	for _, r := range t.indexOf(t.refs[i].col)[k] {
+		rs = append(rs, r)
+	}
+	return rs
+}
+
+// dangling returns what is wrong if a row refers to a row that does not exist, or "", and the reference.
+func (t *Table[T]) dangling(r *T) (string, ref) {
+	for _, f := range t.refs {
+		id := 0
+		switch v := t.cols[f.col].get(r).(type) {
+		case int:
+			id = v
+		case Opt[int]:
+			if !v.ok {
+				continue
+			}
+			id = v.v
+		}
+		for _, o := range tables {
+			if o.tableName() == f.to && o.row(id) == nil {
+				return fmt.Sprintf("%s: there is no %s %d", t.cols[f.col].name, f.to, id), f
+			}
+		}
+	}
+	return "", ref{}
+}
+
 // wrong returns why a row must not be stored like this, or "".
 func (t *Table[T]) wrong(r *T) string {
+	if m, _ := t.dangling(r); m != "" {
+		return m
+	}
 	if t.rules != nil {
 		if m := t.rules(r); m != "" {
 			return m
@@ -180,17 +244,26 @@ func (t *Table[T]) wrong(r *T) string {
 	return t.conflict(r)
 }
 
-// broken returns a row that breaks a rule of a column, and how.
-func (t *Table[T]) broken() (id int, why string) {
+// broken returns a row that breaks a rule of a column, how, and a line that would change that.
+func (t *Table[T]) broken() (id int, why, fix string) {
 	for _, r := range t.rows {
-		if t.rules == nil {
+		if t.rules == nil && t.refs == nil {
 			break
 		}
-		if why = t.rules(r); why != "" {
-			return *t.id(r), why
+		if why, f := t.dangling(r); why != "" {
+			c := "row." + t.cols[f.col].name
+			if f.opt {
+				return *t.id(r), why, fmt.Sprintf("migrate \"no lost %s\" (row: %s) { if %s != none and %s.get(%s!) == none { %s = none } }", t.cols[f.col].name, t.name, c, f.to, c, c)
+			}
+			return *t.id(r), why, fmt.Sprintf("migrate \"no lost %s\" (row: %s) { if %s.get(%s) == none { row.delete() } }", t.cols[f.col].name, t.name, f.to, c)
+		}
+		if t.rules != nil {
+			if why = t.rules(r); why != "" {
+				return *t.id(r), why, fmt.Sprintf("migrate \"fit the rule\" (row: %s) { ... }", t.name)
+			}
 		}
 	}
-	return 0, ""
+	return 0, "", ""
 }
 
 func (t *Table[T]) add(r *T) *T {
@@ -214,8 +287,53 @@ func (t *Table[T]) alive(r *T) {
 	}
 }
 
+// remove deletes a row, and the rows that go with it because they refer to it with `cascade`. It fails, and
+// nothing is deleted, if any other row refers to one of them.
 func (t *Table[T]) remove(r *T) {
 	t.alive(r)
+	if len(refersTo()[t.name]) == 0 {
+		t.removeRow(r)
+		return
+	}
+	type item struct {
+		t  anyTable
+		r  any
+		id int
+	}
+	gone, seen := []item{{t, r, *t.id(r)}}, map[any]bool{r: true}
+	var holds []func() string
+	for i := 0; i < len(gone); i++ {
+		x := gone[i]
+		for _, p := range refersTo()[x.t.tableName()] {
+			for _, o := range p.from.pointing(p.ref, x.id) {
+				if !p.cascade {
+					holds = append(holds, func() string {
+						if seen[o] {
+							return ""
+						}
+						return fmt.Sprintf("%s %d cannot be deleted: %s %d refers to it", x.t.tableName(), x.id, p.from.tableName(), p.from.idOf(o))
+					})
+				} else if !seen[o] {
+					seen[o] = true
+					gone = append(gone, item{p.from, o, p.from.idOf(o)})
+				}
+			}
+		}
+	}
+	for _, f := range holds {
+		if m := f(); m != "" && !migrating {
+			failStatus(409, m)
+		}
+	}
+	for i := len(gone) - 1; i >= 0; i-- { // first those that refer
+		gone[i].t.removeRow(gone[i].r)
+	}
+}
+
+func (t *Table[T]) idOf(r any) int { return *t.id(r.(*T)) }
+
+func (t *Table[T]) removeRow(x any) {
+	r := x.(*T)
 	t.before(r)
 	t.take(r)
 	tx.undo = append(tx.undo, func() { t.put(r) })

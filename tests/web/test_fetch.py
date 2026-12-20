@@ -247,7 +247,7 @@ def defaults(c, zepto):
             p = os.path.join(d, "p.zepto")
             open(p, "w").write(defaults_program(decl, use))
             r = subprocess.run([zepto, "emit", p], capture_output=True, text=True, timeout=300)
-            flags = re.findall(r'splitPath\("(/\w)"\), bind_\d+, (\w+), (\w+)\}', r.stdout)
+            flags = re.findall(r'splitPath\("(/\w)"\), run: bind_\d+, reads: (\w+), repeat: (\w+)\}', r.stdout)
             c(r.returncode == 0 and flags == [("/w", "false", "false"), ("/r", "false", "false"), ("/q", "false", "false")],
               f"a {what} that changes a global: no repeat, no reading alongside", (r.stderr[-300:], flags))
 

@@ -24,6 +24,7 @@ cp fmt/messy.txt "$tmp/messy.zepto"; "$zepto" fmt "$tmp/messy.zepto"
 cmp -s "$tmp/messy.zepto" fmt/messy.out || { echo "FAIL fmt"; diff "$tmp/messy.zepto" fmt/messy.out | head -10; bad=1; }
 python3 fmt_check.py "$zepto" *.zepto > "$tmp/fmt" || { echo "FAIL fmt_check"; cat "$tmp/fmt"; bad=1; }
 "$zepto" fmt --check example.zepto || { echo "FAIL the example in SPEC.md is not in the standard style"; bad=1; }
+"$zepto" emit words.zepto | grep -Eq "fetchAnswer|S_(Response|Request|Upload|Date|Json)|E_Json" && { echo "FAIL words.zepto: a word in a comment or a text added built-in text to the program"; bad=1; }
 mark "programs and formatter"
 # a folder is one program: files/shop and files/web have several files each, files/errors holds broken ones
 cp -R files/shop "$tmp/shop" && "$zepto" build "$tmp/shop" && for how in index none fail; do "$tmp/shop/shop" $how; done > "$tmp/got" 2>&1
@@ -45,7 +46,7 @@ tested testing/shop; same testing/shop.out
 tested testing/shop "every test"; same testing/shop.some.out
 tested testing/shop "no such test"; same testing/shop.none.out
 ZEPTO_RUNTIME_TESTS=1 ZEPTO_TEST_SECONDS=1 tested testing/slow; same testing/slow.out
-for t in alias text page same fetch forms answers params rules; do tested testing/$t; same testing/$t.out; done
+for t in alias text page same fetch forms answers params rules refs events; do tested testing/$t; same testing/$t.out; done
 "$zepto" emit testing/shop | grep -q "zeptoTests\|func test_\|fails: " && { echo "FAIL tests are in the built program"; bad=1; }
 "$zepto" test ../examples/polls > "$tmp/got" 2>&1 || { echo "FAIL the tests of examples/polls"; cat "$tmp/got"; bad=1; }
 python3 spec_example.py "$zepto" > "$tmp/got" 2>&1 || { echo "FAIL spec_example.py"; cat "$tmp/got"; bad=1; }
@@ -71,7 +72,8 @@ if [ "$part" != language ]; then
 
 ZEPTO_RUNTIME_TESTS=1 "$zepto" build web/store.zepto -o "$tmp/store" && python3 web/test_compact.py "$tmp/store" > "$tmp/web" && python3 web/test_store.py "$tmp/store" 7 400 >> "$tmp/web" &&
     python3 web/test_crash.py "$tmp/store" >> "$tmp/web" && python3 web/test_backup.py "$zepto" >> "$tmp/web" || { echo "FAIL web"; cat "$tmp/web"; bad=1; }
-mark "storage, crashes, backup"
+sh lock/run.sh > "$tmp/lock" 2>&1 || { echo "FAIL lock/run.sh"; tail -20 "$tmp/lock"; bad=1; }
+mark "storage, crashes, backup, lock"
 python3 web/test_schema_syntax.py "$zepto" > "$tmp/schema" || { echo "FAIL schema syntax"; cat "$tmp/schema"; bad=1; }
 "$zepto" build web/rows.zepto -o "$tmp/rows" && python3 web/test_rows.py "$tmp/rows" > "$tmp/web" || { echo "FAIL web/test_rows.py"; cat "$tmp/web"; bad=1; }
 mark "rows"
@@ -93,7 +95,9 @@ python3 web/test_hooks.py "$zepto" > "$tmp/hooks" 2>&1 || { echo "FAIL web/test_
 python3 web/test_html.py "$zepto" > "$tmp/html" 2>&1 || { echo "FAIL web/test_html.py"; tail -20 "$tmp/html"; bad=1; }
 sh web/found/run.sh "$zepto" 07 10 12 > "$tmp/found" 2>&1 || { echo "FAIL a fixed finding is back"; cat "$tmp/found"; bad=1; }
 python3 web/test_params.py "$zepto" > "$tmp/params" 2>&1 || { echo "FAIL web/test_params.py"; tail -20 "$tmp/params"; bad=1; }
-mark "forms, html, hooks, parameters"
+python3 web/test_refs.py "$zepto" > "$tmp/refs" 2>&1 || { echo "FAIL web/test_refs.py"; tail -20 "$tmp/refs"; bad=1; }
+python3 web/test_events.py "$zepto" > "$tmp/events" 2>&1 || { echo "FAIL web/test_events.py"; tail -20 "$tmp/events"; bad=1; }
+mark "forms, html, hooks, parameters, references, events"
 
 fi
 [ $bad = 0 ] && echo "all tests pass"

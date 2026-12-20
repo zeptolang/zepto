@@ -2,20 +2,6 @@ main.zepto:4:1: error: `main` is declared twice
     fn main() {
     ^
     also declared at api/routes.zepto:5:1
-main.zepto:16:1: error: the same route is declared twice
-    route GET "/users/{id}" (id: int) -> str {
-    ^
-    also declared at api/routes.zepto:1:1
-main.zepto:20:1: error: the same `drop` is written twice
-    drop Basket
-    ^
-    the other is at api/routes.zepto:9:1
-    help: remove this line
-users.zepto:2:1: error: two packages are called `web`
-    import go "path" as web
-    ^
-    the other is imported at main.zepto:2:1
-    help: give one of them another name: `import go "..." as name`
 users.zepto:4:5: error: `limit` is declared twice
     let limit = 4
         ^
@@ -32,3 +18,17 @@ users.zepto:12:6: error: `Id` is declared twice
     type Id = int
          ^
     also declared at api/routes.zepto:7:6
+main.zepto:16:1: error: the same route is declared twice
+    route GET "/users/{id}" (id: int) -> str {
+    ^
+    also declared at api/routes.zepto:1:1
+main.zepto:20:1: error: the same `drop` is written twice
+    drop Basket
+    ^
+    the other is at api/routes.zepto:9:1
+    help: remove this line
+users.zepto:2:1: error: two packages are called `web`
+    import go "path" as web
+    ^
+    the other is imported at main.zepto:2:1
+    help: give one of them another name: `import go "..." as name`

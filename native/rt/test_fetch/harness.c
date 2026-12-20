@@ -547,6 +547,125 @@ static void test_fakes(void) {
     arena_give(cur);
 }
 
+static int open_fds(void) {
+    int n = 0;
+    for (int fd = 0; fd < 4096; fd++)
+        if (fcntl(fd, F_GETFD) != -1) n++;
+    return n;
+}
+
+static void drain_pool(void) {
+    while (pooled > 0) pool_remove(pooled - 1, true);
+}
+
+static int stop_after_calls;
+static bool stop_fired;
+static i64 stop_delay_ms, stop_t0;
+
+static i64 stop_wait(FdWait *w, i64 n, i64 ms) {
+    if (stop_fired) {
+        stop_after_calls++;
+        rt_wait_why = S("the service stops");
+        return -1;
+    }
+    i64 elapsed = (rt_now() - stop_t0) / 1000000;
+    if (elapsed >= stop_delay_ms) {
+        stop_fired = true;
+        rt_wait_why = S("the service stops");
+        return -1;
+    }
+    i64 rem = stop_delay_ms - elapsed;
+    if (ms > rem) ms = rem;
+    i64 r = rt_wait_poll(w, n, ms);
+    if ((rt_now() - stop_t0) / 1000000 >= stop_delay_ms && r == 0) {
+        stop_fired = true;
+        rt_wait_why = S("the service stops");
+        return -1;
+    }
+    return r;
+}
+
+static void test_netstop(i64 delay_ms, const char *url, f64 timeout) {
+    int base = open_fds();
+    cur = arena_take(), rt_arena_on = true;
+    stop_delay_ms = delay_ms, stop_t0 = rt_now(), stop_fired = false, stop_after_calls = 0;
+    rt_wait_loop = stop_wait;
+    jmp_buf jb;
+    try_top = &jb;
+    if (setjmp(jb)) {
+        drain_pool();
+        printf("ERR fd_delta=%d calls_after_stop=%d msg=%.*s\n", open_fds() - base, stop_after_calls, (int)caught->len, caught->p);
+    } else {
+        Response *r = fetch_(str_c(url), S("GET"), S(""), new_headers(), timeout);
+        drain_pool();
+        printf("OK %lld fd_delta=%d calls_after_stop=%d\n", (long long)r->status, open_fds() - base, stop_after_calls);
+    }
+    try_top = 0;
+    arena_give(cur);
+}
+
+static void test_fakeerr(const char *url) {
+    cur = arena_take(), rt_arena_on = true;
+    rt_fetch_test();
+    jmp_buf jb;
+    try_top = &jb;
+    if (setjmp(jb)) printf("%.*s\n", (int)caught->len, caught->p);
+    else fetch_(str_c(url), S("GET"), S(""), new_headers(), 1), printf("OK\n");
+    try_top = 0;
+    arena_give(cur);
+}
+
+static i64 fast_start(Wire *w) { (void)w; return 0; }
+static i64 fast_write(Wire *w, const u8 *p, i64 n) { (void)w; (void)p; return n; }
+static i64 fast_read(Wire *w, u8 *p, i64 n) {
+    Memory *m = w->state;
+    i64 k = m->n - m->at;
+    if (k > n) k = n;
+    if (k > 0) memcpy(p, m->p + m->at, (size_t)k), m->at += k;
+    return k;
+}
+
+static void test_wire(void) {
+    while (next_input()) {
+        char *p = line, *method = field_of(&p);
+        Str *bytes = unhex(field_of(&p));
+        cur = arena_take(), rt_arena_on = true;
+        Memory m = {bytes->p, bytes->len, 0, 1, 0};
+        Http *h = rt_alloc(sizeof(Http), SCAN);
+        h->until = rt_now() + 20 * SECOND, h->local = S("L"), h->remote = S("R");
+        h->w = (Wire){.fd = -1, .state = &m, .start = fast_start, .read = fast_read, .write = fast_write, .close = mem_close};
+        Response *a = 0;
+        Str *why = 0;
+        i64 r = converse(h, S("GET / HTTP/1.1\r\n\r\n"), S(""), !strcmp(method, "HEAD"), false, strcmp(method, "HEAD") != 0, &a, &why);
+        if (r == 1) printf("OK %lld body=%lld alloc=%llu\n", (long long)a->status, (long long)a->body->len, (unsigned long long)cur->used);
+        else printf("ERR alloc=%llu %.*s\n", (unsigned long long)cur->used, (int)why->len, why->p);
+        fflush(stdout);
+        arena_give(cur);
+    }
+}
+
+static void test_safeurl(void) {
+    while (next_input()) {
+        cur = arena_take(), rt_arena_on = true;
+        Str *s = safe_url(unhex(line));
+        hex_out(s), putchar('\n');
+        fflush(stdout);
+        arena_give(cur);
+    }
+}
+
+static void test_waitbounds(void) {
+    i64 t0 = rt_now();
+    FdWait w[WAIT_MAX + 4];
+    memset(w, 0, sizeof w);
+    for (int i = 0; i < WAIT_MAX + 4; i++) w[i].fd = -1, w[i].want = WAIT_READ;
+    i64 r1 = rt_wait_poll(0, -1, -5);
+    i64 r2 = rt_wait_poll(0, 0, -100);
+    i64 r3 = rt_wait_poll(w, WAIT_MAX + 4, -1);
+    i64 ms = (rt_now() - t0) / 1000000;
+    printf("WAITBOUNDS r1=%lld r2=%lld r3=%lld ms=%lld\n", (long long)r1, (long long)r2, (long long)r3, (long long)ms);
+}
+
 int main(int argc, char **argv) {
     struct rlimit rl;
     getrlimit(RLIMIT_NOFILE, &rl);
@@ -558,6 +677,11 @@ int main(int argc, char **argv) {
     else if (!strcmp(what, "answers")) answers();
     else if (!strcmp(what, "urls")) urls();
     else if (!strcmp(what, "fakes")) test_fakes();
+    else if (!strcmp(what, "netstop") && argc == 5) test_netstop(atoll(argv[2]), argv[3], strtod(argv[4], 0));
+    else if (!strcmp(what, "fakeerr") && argc == 3) test_fakeerr(argv[2]);
+    else if (!strcmp(what, "wire")) test_wire();
+    else if (!strcmp(what, "safeurl")) test_safeurl();
+    else if (!strcmp(what, "waitbounds")) test_waitbounds();
     else if (!strcmp(what, "dns") && argc > 4) names(argc - 2, argv + 2);
     else if (!strcmp(what, "many") && argc == 5) {
         for (char *p = argv[2], *s; (s = strsep(&p, ",")) && nports < 64;) ports[nports++] = atoi(s);

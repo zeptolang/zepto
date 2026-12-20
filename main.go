@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"unicode"
 )
 
 const version = "0.1.0"
@@ -211,6 +212,12 @@ func elsewhere(cmd, path string) func(name string) string {
 		}
 		if where[name] == "" {
 			return ""
+		}
+		special := func(r rune) bool {
+			return r > 127 || !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("/._-+,:@%", r)
+		}
+		if strings.ContainsFunc(dir, special) {
+			dir = "'" + strings.ReplaceAll(dir, "'", `'\''`) + "'" // as a shell takes it
 		}
 		return fmt.Sprintf("`%s` is declared in %s; build the folder: zepto %s %s", name, where[name], cmd, dir)
 	}

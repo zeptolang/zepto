@@ -240,6 +240,9 @@ def request(r, routes):
     headers = ["Host: example"]
     if r.random() < 0.3: headers.append("Authorization: Bearer " + r.choice(["Tok", "", "a b", "XYZ"]))
     if r.random() < 0.2: headers.append("X-A: " + r.choice(["1", "two", ""]))
+    if r.random() < 0.06:  # the variants of Connection that net/http reads in two ways
+        headers += r.choice([["Connection: a close"], ["Connection: a", "Connection: close"], ["Connection: keep-alive, close"], ["Connection: a keep-alive"],
+                             ["Connection: keep-alive"], ["Connection: Close"], ["Connection: closed"], ["Connection: x,close"]])
     for _ in range(r.choice([0, 0, 0, 1, 1, 2])): headers.append("Cookie: " + r.choice(COOKIES))
     body, kind = body_for(r, params)
     if body is None and r.random() < 0.05: body, kind = b"stray", "text/plain"
@@ -269,6 +272,7 @@ def broken(r, raw):
     if k == 6: return raw.replace(b"Host: example\r\n", b"")
     if k == 7: return raw.replace(b" HTTP/1.", b" HTTP/" + r.choice([b"2.", b"1.", b"x.", b"0."]))
     if k == 8: return raw.replace(b"\r\n\r\n", b"\r\nContent-Length: 3\r\nContent-Length: 4\r\n\r\n", 1)
+    if r.random() < 0.5: return raw + r.choice([b"\r\n", b"\n", b"\r\n\r\n", b"\r", b" ", b"x"]) + raw  # bytes between two requests
     return raw + raw  # two requests in one go
 
 HAND = [
@@ -304,6 +308,14 @@ HAND = [
     [b"GET /nope HTTP/1.1\r\nHost: a\r\n\r\n" * 20],
     [b"GET /nope HTTP/1.1\r\nHost: a\r\n", b"\r\n"],
     [b""],
+    [b"GET /nope HTTP/1.1\r\nHost: a\r\nConnection: a close\r\n\r\nGET /nope HTTP/1.1\r\nHost: a\r\n\r\n"],
+    [b"GET /nope HTTP/1.1\r\nHost: a\r\nConnection: a\r\nConnection: close\r\n\r\nGET /nope HTTP/1.1\r\nHost: a\r\n\r\n"],
+    [b"GET /nope HTTP/1.0\r\nConnection: a keep-alive\r\n\r\nGET /nope HTTP/1.0\r\n\r\n"],
+    [b"POST /nope HTTP/1.1\r\nHost: a\r\nContent-Length: 3\r\n\r\nv=1\r\nGET /nope HTTP/1.1\r\nHost: a\r\n\r\n"],
+    [b"PUT /nope HTTP/1.1\r\nHost: a\r\nContent-Length: 3\r\n\r\nv=1\r\nGET /nope HTTP/1.1\r\nHost: a\r\n\r\n"],
+    [b"POST /nope HTTP/1.1\r\nHost: a\r\nContent-Length: 2000001\r\n\r\nabc"],
+    [b"POST /nope HTTP/1.1\r\nHost: a\r\nContent-Length: 10\r\n\r\nabc"],
+    [b"POST /nope HTTP/1.1\r\nHost: a\r\nContent-Length: 2\r\n\r\nabcdefGET /nope HTTP/1.1\r\nHost: a\r\n\r\n"],
 ]
 
 ONLY = None
@@ -395,7 +407,29 @@ def one(zepto, ref, svc, t, n, seed):
     if got[0] != got[1]:
         diffs += 1
         print("DIFFERENT %s: the answers to 1,000 connections at once" % svc)
+    # a request that has only begun when SIGTERM comes: net/http closes it without an answer within 1 s
+    partial = []
+    for s in servers:
+        c = connect(s.port, 15)
+        c.sendall(b"GET /nope HTTP/1.1\r\nHost: a\r\nX-Slow: ")
+        partial.append(c)
+    time.sleep(0.2)
     ends = [s.stop() for s in servers]
+    late = []
+    for c in partial:
+        try:
+            c.settimeout(5)
+            b, got = True, b""
+            while b:
+                b = c.recv(65536)
+                got += b
+        except OSError as e:
+            got = b"(%s)" % type(e).__name__.encode()
+        late.append(got)
+        c.close()
+    if late[0] != late[1]:
+        diffs += 1
+        print("DIFFERENT %s: a request begun before SIGTERM: reference %r, native %r" % (svc, late[0][:200], late[1][:200]))
     if ends[0] != ends[1]:
         diffs += 1
         for name, w, g in zip(["stdout", "stderr", "exit status"], ends[0], ends[1]):

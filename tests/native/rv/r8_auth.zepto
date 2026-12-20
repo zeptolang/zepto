@@ -1,0 +1,28 @@
+# reviewer: parameters from functions of the Request, partial bodies
+struct Profile { nick: str(1..10), bio: str(..40) = "", age: int(0..200) = 0 }
+
+let profile = Profile("anon")
+
+fn user(req: Request) -> str {
+    let t = req.bearer()
+    if t == "" { fail(401, "log in") }
+    if t == "banned" { fail(403, "go away") }
+    return t
+}
+
+fn lang(req: Request) -> str { return req.header("Accept-Language") ?? "en" }
+
+route GET "/me" (u: str = user, l: str = lang) -> str { return u + "/" + l }
+
+route PATCH "/profile" (u: str = user, body: partial Profile) -> Profile {
+    body.apply(profile)
+    return profile
+}
+
+route POST "/has" (body: partial Profile) -> [bool] {
+    return [body.has("nick"), body.has("bio"), body.has("age")]
+}
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1])
+}

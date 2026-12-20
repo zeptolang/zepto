@@ -63,6 +63,14 @@ route GET "/gone/{n}" (n: int) -> str {
 
 route GET "/tuple" () -> (int, str) { return (1, "a") }
 
+# statuses without a body, empty and set types, and bodies whose type net/http finds by sniffing
+route GET "/sniff/{k}" (k: int, t: str = "") -> Response {
+    let codes = [200, 204, 304, 201, 200, 404]
+    let bodies = ["", "plain text", "<!DOCTYPE html><p>x</p>", "  <p>indented", "<?xml version=\"1.0\"?><a/>", "%PDF-1.4", "GIF89a....", "{\"a\": 1}", "\u0001\u0002 not text", "PK\u0003\u0004zip", "<b>bold</b>", "\u00ef\u00bb\u00bfbom", "<!-- c -->", "<TABLE>", "<ax"]
+    let i = abs(k)
+    return Response(bodies[i % len(bodies)], codes[i % len(codes)], type=t)
+}
+
 fn main() {
     serve(port=int(args()[0]), data=args()[1])
 }

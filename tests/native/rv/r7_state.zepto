@@ -1,0 +1,31 @@
+# reviewer: global state changed by routes
+struct Item { name: str(1..20), qty: int(0..99) = 1 }
+
+let items: [Item] = []
+let counts: {str: int} = {}
+
+route POST "/items" (body: Item) -> 201 int {
+    items.append(body)
+    counts[body.name] = counts.get(body.name, 0) + body.qty
+    return len(items)
+}
+
+route GET "/items" (from: int(0..) = 0) -> [Item] { return items[from:] }
+
+route GET "/counts" () -> {str: int} { return counts }
+
+route DELETE "/items/{i}" (i: int) {
+    if i < 0 or i >= len(items) { fail(404, "no such item") }
+    let it = items.pop(i)
+    counts[it.name] = counts[it.name] - it.qty
+}
+
+route PUT "/items/{i}/qty" (i: int, q: int(0..99) = body) -> Item {
+    if i < 0 or i >= len(items) { fail(404, "no") }
+    items[i].qty = q
+    return items[i]
+}
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1])
+}

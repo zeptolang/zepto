@@ -1,0 +1,39 @@
+# reviewer: fail with status, runtime errors in routes, try/catch, overflow, none!
+let log: [str] = []
+
+route GET "/fail/{s}" (s: int, m: str = "bad") -> str { fail(s, m) }
+
+route GET "/idx/{i}" (i: int) -> int {
+    let xs = [10, 20, 30]
+    return xs[i]
+}
+
+route GET "/key" (k: str) -> int {
+    let m = {"a": 1}
+    return m[k]
+}
+
+route GET "/none" (v: int?) -> int { return v! + 1 }
+
+route GET "/ovf" (a: int) -> int { return a * a * a * a }
+
+route GET "/conv" (s: str) -> int { return int(s) }
+
+route GET "/catch" (s: str) -> str {
+    try {
+        let n = int(s)
+        if n > 5 { fail(409, "big") }
+        return "n " + str(n)
+    } catch e {
+        log.append(e)
+        return "caught " + e
+    }
+}
+
+route GET "/log" () -> [str] { return log }
+
+route GET "/plain" () -> str { fail("plain failure") }
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1])
+}

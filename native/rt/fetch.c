@@ -4,6 +4,7 @@
 // read_head and read_body, which also write the request (fill). Waiting: net_wait (dns.c), nothing else.
 //
 // Where it leaves Go on purpose:
+//   - a password in the address (http://u:p@h) is replaced by xxxxx in error messages (Go shows it);
 //   - a 3xx answer whose Location cannot be read is an answer like any other (Go: an error, although fetch
 //     follows no redirect);
 //   - a space in the query is sent as %20 (Go sends it as it is, which breaks the first line of the request);
@@ -1296,7 +1297,33 @@ static Str *build_request(Address *a, Str *method, Str *body, void *m, Str **key
     return buf_done(&b);
 }
 
+// Replaces any password in scheme://user:password@authority with xxxxx so errors never leak secrets.
+static Str *safe_url(Str *url) {
+    const u8 *p = url->p;
+    i64 n = url->len, from = -1;
+    for (i64 i = 0; i < n; i++) {
+        if (p[i] == '/' || p[i] == '?' || p[i] == '#') {
+            if (p[i] == '/' && i + 1 < n && p[i + 1] == '/' && (i == 0 || p[i - 1] == ':')) from = i + 2;
+            break;
+        }
+    }
+    if (from < 0) return url;
+    i64 end = from;
+    while (end < n && p[end] != '/' && p[end] != '?' && p[end] != '#') end++;
+    i64 at = last_of(p + from, end - from, '@') + from;
+    if (at < from) return url;
+    i64 colon = from;
+    while (colon < at && p[colon] != ':') colon++;
+    if (colon >= at) return url;
+    Buf b = {0};
+    buf_add(&b, p, colon + 1);
+    buf_c(&b, "xxxxx");
+    buf_add(&b, p + at, n - at);
+    return buf_done(&b);
+}
+
 static _Noreturn void fetch_fail(Str *url, f64 timeout, i64 r, Str *why) {
+    url = safe_url(url);
     if (r == NET_TIMEOUT) failf("fetch %s: no answer within %s seconds", url, float_g(timeout));
     if (r == NET_STOP) failf("fetch %s: %s", url, rt_wait_why ? rt_wait_why : S("the service stops"));
     failf("fetch %s: %s", url, why);
@@ -1368,20 +1395,20 @@ static i64 converse(Http *h, Str *head, Str *body, bool head_method, bool expect
 
 static void connect_to(Http *h, Str *url, Str *name, i64 port, f64 timeout) {
     NetAddr *as = rt_alloc(DNS_MAX * sizeof(NetAddr), ATOMIC);
-    Str *why = 0;
+    Str *why = 0, *shown = safe_url(url);
     i64 n = 1, r;
     as->none = !name->len;
     if (name->len) {
         r = net_parse_ip(name->p, name->len, as);
-        if (r < 0) failf("fetch %s: native: the name of an interface in an address is not supported yet: write its number", url);
+        if (r < 0) failf("fetch %s: native: the name of an interface in an address is not supported yet: write its number", shown);
         if (r == 0) {
             n = dns_lookup(name, h->until, as, &why);
-            if (n < 0) fetch_fail(url, timeout, n, 0);
-            if (n == 0) failf("fetch %s: dial tcp: %s", url, why);
+            if (n < 0) fetch_fail(shown, timeout, n, 0);
+            if (n == 0) failf("fetch %s: dial tcp: %s", shown, why);
         }
     }
     r = net_dial(as, n, port, h->until, &why);
-    if (r < 0) fetch_fail(url, timeout, r, why);
+    if (r < 0) fetch_fail(shown, timeout, r, why);
     h->w.fd = r;
     i64 one = 1;
     sys_call(208, 105, r, 6, 1, (i64)&one, 4, 0); // TCP_NODELAY, as Go sets it
@@ -1390,15 +1417,16 @@ static void connect_to(Http *h, Str *url, Str *name, i64 port, f64 timeout) {
 
 static Response *fetch_now(Str *url, Str *method, Str *body, void *headers, f64 timeout) {
     i64 until = rt_now() + (i64)((timeout < 1e6 ? timeout : 1e6) * 1e9);
+    Str *shown = safe_url(url);
     Address *a = address_parse(url);
-    if (!a || (!is(a->scheme, "http") && !is(a->scheme, "https"))) failf("fetch %s: the address must start with http:// or https://", url);
+    if (!a || (!is(a->scheme, "http") && !is(a->scheme, "https"))) failf("fetch %s: the address must start with http:// or https://", shown);
     if (method->len == 0) method = S("GET");
-    if (!is_token(method)) failf("fetch %s: `%s` is not a method", url, method);
+    if (!is_token(method)) failf("fetch %s: `%s` is not a method", shown, method);
     Str *why = 0;
     i64 nkeys = 0;
     Str **keys = rt_alloc((*(i64 *)headers + 2) * 8, SCAN); // and Content-Type, Authorization
     void *m = request_headers(headers, body, keys, &nkeys, &why);
-    if (why) failf("fetch %s: %s", url, why);
+    if (why) failf("fetch %s: %s", shown, why);
     if (a->user && get(m, "Authorization")->len == 0) {
         if (!map_find(m, (u64)S("Authorization"))) {
             i64 j = nkeys++;
@@ -1413,11 +1441,11 @@ static Response *fetch_now(Str *url, Str *method, Str *body, void *headers, f64 
     wire.fd = -1, wire.host = a->name;
     wire_choose(&wire, https);
     for (i64 i = 0; i < a->name->len; i++)
-        if (a->name->p[i] >= 0x80) failf("fetch %s: native: a name with letters outside a-z is not supported yet: write it as the browser sends it, with xn--", url);
+        if (a->name->p[i] >= 0x80) failf("fetch %s: native: a name with letters outside a-z is not supported yet: write it as the browser sends it, with xn--", shown);
     Str *head = build_request(a, method, body, m, keys, nkeys, &gzip);
     i64 port = a->port->len ? 0 : https ? 443 : 80;
     for (i64 i = 0; i < a->port->len; i++) port = port > 65535 ? port : port * 10 + (a->port->p[i] - '0');
-    if (port > 65535) failf("fetch %s: dial tcp: address %s: invalid port", url, a->port);
+    if (port > 65535) failf("fetch %s: dial tcp: address %s: invalid port", shown, a->port);
     bool repeatable = is(method, "GET") || is(method, "HEAD") || is(method, "OPTIONS") || is(method, "TRACE");
     bool last = is(method, "CONNECT") || has_token(get(m, "Connection"), "close"), expects = has_token(get(m, "Expect"), "100-continue");
     Str *key = rt_sprintf("%s://%s:%d", a->scheme, a->name, port);
@@ -1427,7 +1455,7 @@ static Response *fetch_now(Str *url, Str *method, Str *body, void *headers, f64 
         h->until = until;
         if (last || again || !pool_take(h, key, repeatable)) {
             h->w = wire;
-            connect_to(h, url, a->name, port, timeout);
+            connect_to(h, shown, a->name, port, timeout);
         }
         i64 r = converse(h, head, body, is(method, "HEAD"), expects, gzip, &res, &why);
         if (r == 1 && h->keep && !last) pool_put(h, key);
@@ -1436,7 +1464,7 @@ static Response *fetch_now(Str *url, Str *method, Str *body, void *headers, f64 
         bool untouched = !h->any && r != NET_TIMEOUT && r != NET_STOP;
         if (h->reused && untouched && (repeatable || (h->seg == 0 && h->sent == 0))) continue;
         if (h->reused && untouched && r == R_EOF) why = S("http: server closed idle connection");
-        fetch_fail(url, timeout, r, why);
+        fetch_fail(shown, timeout, r, why);
     }
 }
 
@@ -1478,11 +1506,12 @@ static Response *fake_answer(Str *url) {
     for (Fake *f = fakes; f; f = f->next)
         if (url->len >= f->prefix->len && memcmp(url->p, f->prefix->p, f->prefix->len) == 0 && (!best || f->prefix->len > best->prefix->len)) best = f;
     if (!best) {
+        Str *shown = safe_url(url);
         Address *a = address_parse(url);
-        Str *base = a ? rt_sprintf("%s://%s/", a->scheme, a->full) : url;
+        Str *base = a ? rt_sprintf("%s://%s/", a->scheme, a->full) : shown;
         Buf q = {0};
         buf_quote(&q, base->p, base->len);
-        failf("fetch in a test: no fake_fetch for %s\n    help: add `fake_fetch(%s, Response(...))` to the test", url, buf_done(&q));
+        failf("fetch in a test: no fake_fetch for %s\n    help: add `fake_fetch(%s, Response(...))` to the test", shown, buf_done(&q));
     }
     Response *r = rt_alloc(sizeof(Response), SCAN);
     *r = best->a;

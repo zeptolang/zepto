@@ -176,8 +176,9 @@ def cases():
               "http ://127.0.0.1/", "http://127.0.0.1:x/", "http://127.0.0.1:80x/", "http://127.0.0.1:-1/", "http://127.0.0.1: 80/", "http://127.0.0.1:1:2/", "http://a b/", "http://127.0.0.1 /", "http://[::1", "http://::1/",
               "http://[::1]x/", "http://[::1]:x/", "http://[127.0.0.1]/", "http://[::g]/", "http://[]/", "http://[1:2]/", "http://x[::1]/", "http://%41/", "http://127.0.0.1/%", "http://127.0.0.1/%4", "http://127.0.0.1/%zz",
               "http://127.0.0.1/a\nb", "http://127.0.0.1/a\r\nX-Evil: 1", "http://127.0.0.1/a\tb", "http://127.0.0.1/\x00", "http://127.0.0.1/?a\r\nX-Evil: 1", "http://127.0.0.1/?\x7f", "http://127.0.0.1\r\nX-Evil: 1/",
-              "http://127.0.0.1/#\n%", "http://127.0.0.1/#%zz", "http://@/", "http://a:b@/", "http://{{a}}/", "http://a\\b/", "httpss://127.0.0.1/", "ws://127.0.0.1/", "mailto:a@b", "javascript:alert(1)"]:
+              "http://127.0.0.1/#\n%", "http://127.0.0.1/#%zz", "http://@/", "http://{{a}}/", "http://a\\b/", "httpss://127.0.0.1/", "ws://127.0.0.1/", "mailto:a@b", "javascript:alert(1)"]:
         c("refused address " + repr(u), url=u, names=True)
+    c("refused address with password", url="http://a:b@/", names=True, differs="redacted")
     for u in ["http://127.0.0.1:{dead}/", "http://[::1]:{dead}/", "http://localhost:{dead}/", "http://127.0.0.1:99999/", "http://127.0.0.1:65536/", "http://127.0.0.1:4294967297/", "http://127.0.0.1:99999999999999999999/",
               "http://:{dead}/"]:
         c("no connection " + u[:40], url=u, timeout="3")
@@ -315,6 +316,7 @@ KNOWN = {   # what the Go build gives, what fetch.c gives, for the cases where t
     "https": lambda g, c, gr, cr: c == ("ERR", "native: fetch with https is not supported yet") and "connection refused" in g[1],
     "unread location": lambda g, c, gr, cr: gr == cr,    # fetch.c reads the body, whatever comes of it
     "location": lambda g, c, gr, cr: "failed to parse Location header" in g[1] and c[1] == "302" and gr == cr,
+    "redacted": lambda g, c, gr, cr: g[0] == "ERR" and c[0] == "ERR" and g[1].replace("a:b@", "a:xxxxx@") == c[1] and gr == cr,
 }
 
 def main():

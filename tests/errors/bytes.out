@@ -1,0 +1,17 @@
+bytes.zepto:3:17: error: the bytes should be [int], but it is str
+        print(bytes("x"))
+                    ^
+bytes.zepto:4:18: error: this value should be int, but it is float
+        print(bytes([1.5]))
+                     ^
+    help: use `int(x)` to cut off the fraction, or `//` for integer division
+bytes.zepto:5:11: error: `bytes` takes 1 argument(s), not 2
+        print(bytes([1], [2]))
+              ^
+bytes.zepto:6:21: error: the name should be str, but it is int
+        make_executable(1)
+                        ^
+    help: use `str(x)` or an f-string
+bytes.zepto:7:18: error: the value should be str, but it is nothing
+        let s: str = make_executable("f")
+                     ^

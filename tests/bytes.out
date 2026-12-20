@@ -1,0 +1,11 @@
+true 15 true 1 [200]
+hi false 2
+256 true true
+[7, 8] [97, 98]
+bytes: 256 is not a byte (0..255)
+bytes: -1 is not a byte (0..255)
+bytes: 1000 is not a byte (0..255)
+/no/such/zepto/file: no such file or directory
+runtime error: bytes: -1 is not a byte (0..255)
+    at bytes.zepto:26 in bytes_of
+    at bytes.zepto:22 in main

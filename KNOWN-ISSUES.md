@@ -11,7 +11,7 @@ Tests for most of them are in `tests/fuzz/found` and `tests/web/found`. Differen
 ## Services
 
 - Route parameters and the body are checked before the code of the route runs. So a wrong body is answered with 400 even if the route would have said 404 or 403. Where the order matters, take `req: Request` and read the body in the route.
-- There are no streaming answers.
+- `fetch` reads an answer completely, so a service cannot pass on the events of another one as they come.
 - A route that changes something waits for the reports that run, for example one that goes over a million rows. Short reads go on meanwhile. Routes that change something run one after the other.
 - A body without a `Content-Type` is read as a form, and the message "... is missing" does not say so.
 - `every` may run once more after SIGTERM, and does nothing, without a message, in a program that never calls `serve`.

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"math"
@@ -37,6 +38,7 @@ func (t *RuleType) TP() Pos    { return t.pos }
 func (t *PartialType) TP() Pos { return t.pos }
 
 type RouteDecl struct {
+	events bool // the result is Events: the answer is sent bit by bit
 	Pos    Pos
 	Method string
 	Path   string
@@ -243,12 +245,45 @@ func isUpload(t *Type) bool {
 
 // Built-in functions of services that are not called by name in programs: the prelude wraps them.
 func init() {
-	builtinNames = append(builtinNames, "__fetch", "__fake_fetch", "__cookie", "__set_cookie")
+	builtinNames = append(builtinNames, "send", "sleep", "__fetch", "__fake_fetch", "__cookie", "__set_cookie")
 }
 
 // serviceBuiltin checks the built-in functions of this file; ok is false for other names.
 func (c *checker) serviceBuiltin(e *Call, name string) (t *Type, ok bool) {
 	switch name {
+	case "send":
+		if !c.count(e, name, 1, 1, "event") {
+			return tyVoid, true
+		}
+		if !slices.ContainsFunc(c.prog.Routes, c.sends) {
+			c.err(e.pos, "declare one: `route GET \"/live\" () -> Events { ... }`", "`send` works only in a route with the result `Events`, and the program has none")
+		}
+		t := prune(c.check(e.Args[0], nil))
+		if bad := jsonable(t, false, nil); t.K == kVoid || bad != "" {
+			c.err(e.Args[0].P(), "", "%s", cmp.Or(bad, "this expression has no value"))
+		}
+		event := Expr(&StrLit{node{t: tyStr}, ""})
+		if n := e.named("event"); n != nil {
+			c.checkTo(&n.X, tyStr, "`event`")
+			event = n.X
+		}
+		e.argv = []Expr{e.Args[0], event}
+		e.emit = func(g *gen, a []string) string {
+			if t := prune(e.Args[0].Type()); t.K != kStr && t.K != kHtml {
+				a[0] = "writeJSON(" + a[0] + ", " + g.toJSON(t) + ", 0)"
+			}
+			return "send_(string(" + a[0] + "), " + a[1] + ")"
+		}
+		c.releases(e)
+		return tyVoid, true
+	case "sleep":
+		if c.count(e, name, 1, 1) {
+			c.checkTo(&e.Args[0], tyFloat, "the seconds")
+			e.argv = e.Args
+			e.code("sleep_($0)")
+			c.releases(e)
+		}
+		return tyVoid, true
 	case "__fetch":
 		resp := c.types["Response"]
 		if !c.count(e, name, 5, 5) || resp == nil {
@@ -556,6 +591,13 @@ func (c *checker) routes() {
 	}
 }
 
+// sends tells a route with the result Events, which sends its answer with `send`. A program may have a type of
+// its own with that name.
+func (c *checker) sends(r *RouteDecl) bool {
+	n, ok := r.Ret.(*NameType)
+	return ok && n.Name == "Events" && c.types["Events"] == nil && c.aliases["Events"] == nil
+}
+
 func (c *checker) route(r *RouteDecl) {
 	if !slices.Contains([]string{"GET", "POST", "PUT", "PATCH", "DELETE"}, r.Method) {
 		c.err(r.Pos, "", "the method must be GET, POST, PUT, PATCH or DELETE, not `%s`", r.Method)
@@ -627,7 +669,11 @@ func (c *checker) route(r *RouteDecl) {
 		}
 	}
 	ret := tyVoid
-	if r.Ret != nil {
+	if r.events = c.sends(r); r.events {
+		if r.Status != 0 {
+			c.err(r.Pos, "leave out the status", "a route that sends events always answers with 200")
+		}
+	} else if r.Ret != nil {
 		ret = c.typ(r.Ret)
 	}
 	if k := prune(ret); k.K != kVoid && k.K != kHtml && !(k.K == kStruct && k.Struct.Name == "Response") {
@@ -1282,6 +1328,10 @@ func (g *gen) routes(rs []*RouteDecl) {
 			}
 		}
 		switch {
+		case r.events:
+			g.once("releasing", func() { g.emit("func init() { releasing = true }") })
+			g.once("streams", func() { g.emit("func init() { streams = true }") })
+			g.emit("return runEvents(q, func() { %s })", call)
 		case ret.K == kVoid:
 			g.emit("%s; return &webAnswer{status: %d}", call, status)
 		case ret.K == kHtml:
@@ -1294,7 +1344,7 @@ func (g *gen) routes(rs []*RouteDecl) {
 			g.emit("return &webAnswer{status: %d, kind: \"application/json\", body: writeJSON(%s, %s, 0)}", status, call, g.toJSON(ret))
 		}
 		g.emit("}")
-		list = append(list, fmt.Sprintf("{method: %q, path: splitPath(%q), run: bind_%d, reads: %v, repeat: %v}", r.Method, r.Path, i, readOnly(r, global, constant, defaults), mayRepeat(r, global, constant, defaults)))
+		list = append(list, fmt.Sprintf("{method: %q, path: splitPath(%q), run: bind_%d, reads: %v, repeat: %v}", r.Method, r.Path, i, !r.events && readOnly(r, global, constant, defaults), !r.events && mayRepeat(r, global, constant, defaults)))
 	}
 	for i, d := range g.prog.Everys {
 		g.function(fmt.Sprintf("every_%d", i), d.fn)

@@ -69,7 +69,7 @@ fn main() {
 - `let x = 1` declares a variable, and `x = 2` changes it. `let xs: [int] = []` gives the type when it is not clear. `let a, b = pair`, `let x, y = line.split()` and `a, b = b, a` work.
 - `fn add(a: int, b: int = 0) -> int { return a + b }`. Parameter types are required. Leave out `-> T` when nothing is returned.
 - Function values: `x => x + 1`, `(a, b) => a + b`, `(a: int) => { ...; return a }`. They can read and change the variables around them. So can an `fn` declared inside another `fn`.
-- There are no user-defined generics, classes, inheritance, operator overloading or modules.
+- There are no generics, classes or modules.
 
 ## Structs and enums
 - Create structs like function calls: `Item("pen", qty=3)`. Fields without a default are required, but a `T?` field defaults to `none`. A default such as `[]` or `{}` is made anew for each struct.
@@ -88,9 +88,9 @@ fn main() {
 `fail("message")` stops the program with that message, unless a surrounding `try { ... } catch e { ... }` handles it. `e` is the message, a `str`. Runtime errors (bad index, missing key, overflow, division by zero, `int("x")`) can be caught in the same way.
 
 ## Operators
-`+ - * / // % **`, `== != < <= > >=`, `and or not`, `in`, `not in`, `& | ^ ~ << >>`, `??`, and `+=` and the like, with Python's precedence. Chains such as `a <= x < b` work.
+`+ - * / // % **`, `== != < <= > >=`, `and or not`, `in`, `not in`, `& | ^ ~ << >>`, `??`, and `+=` and the like, with Python's precedence.
 - `/` always gives a `float`. `//` and `%` on integers round down, as in Python: `-7 // 2 == -4`, `-7 % 2 == 1`. Toward zero: `trunc_div(a, b)` and `trunc_mod(a, b)`.
-- `+` joins strings and lists. `"ab" * 3` and `[0] * n` repeat. For nested lists write `[[0] * w for _ in range(h)]`.
+- `+` joins strings and lists. `"ab" * 3` and `[0] * n` repeat.
 
 ## Strings
 - `"..."` or `'...'` with escapes `\n \t \\ \" \' \0 \xHH \u{1F600}`. Multi-line: `"""..."""`.
@@ -240,11 +240,13 @@ route GET "/polls/{id}/page" (poll: Poll = find_poll) -> Html {
 - `photo: Upload`: a file sent in a `multipart/form-data` form, with `photo.filename`, `photo.type` and `photo.data` (the bytes, in a `str`; save them with `write_file`, a table keeps only text);
 - everything else: a query parameter, optional if it has a default.
 
-Whole numbers in requests are limited to 2^53. A missing, mistyped (`5.0` is not an `int`) or forbidden value is answered with 400, a body over 1 MB with 413 (`serve(..., max_body=...)`), an unknown path with 404. `fail(status, message)` answers with that status. All errors have the body `{"error": message}`.
+Whole numbers in requests are limited to 2^53. A missing, mistyped or forbidden value is answered with 400, a body over 1 MB with 413 (`serve(..., max_body=...)`), an unknown path with 404. `fail(status, message)` answers with that status. All errors have the body `{"error": message}`.
 
 **A route runs alone and completely.** Requests behave as if they ran one after the other, and when a route fails, all its changes to tables are undone. So no locks or transactions are needed. The exception is `fetch(url, method="GET", body="", headers={}, timeout=10.0) -> Response`: while it waits, other requests run. Call it before the first change to a table (after one it is an error), and read rows again after it. A network error or timeout is a `fail`, an answer with any status is not. `every 3600 { ... }` runs a block every hour while `serve` runs, like a route.
 
 In a struct, a `T?` field that was not sent or is `null` is `none`.
+
+**Events.** A route with the result `Events` answers bit by bit (server-sent events), for live pages: `send(value, event="name")` sends a `str` or JSON at once, and `sleep(1.0)` waits. Both store what the route has changed and let other requests run, so read rows again after them. The route ends when the client has gone.
 
 **Partial updates.** `body: partial Changes` makes every field optional: `body.has("title")` tells whether a field was sent (then `body.title` is a plain value), and `body.apply(note)` copies the sent fields to a row or struct.
 
@@ -267,9 +269,9 @@ migrate "number the tasks" {
 }
 ```
 
-With `row` it runs for every stored row: `row` already holds what carries over, and `old`, which may be left out, reads columns that are stored now (they need no `drop`). Without parameters it runs one time with all tables: for changes that depend on other rows, or turn rows of one table into rows of another. One that has run does nothing: delete it when it no longer compiles. If something is missing, the program does not start, changes nothing, and prints the line to write. In a program that calls `serve`, using a table before that is a runtime error.
+With `row` it runs for every stored row: `row` already holds what carries over, and `old`, which may be left out, reads columns that are stored now (they need no `drop`). Without parameters it runs one time with all tables: for changes that depend on other rows, or turn rows of one table into rows of another. One that has run does nothing: delete it when it no longer compiles. If something is missing, the program does not start and prints the line to write. In a program that calls `serve`, using a table before that is a runtime error.
 
-**Answers.** `html"..."` is an f-string that escapes every inserted value; inserted `Html` and lists of `Html` stay as they are. Links that could run code become `#`. Values stand in text and inside the quotes of attributes; a tag must end in the text in which it begins. `redirect(url, status=302)` and `Response(body, status=200, type="text/csv", headers={...})` can be returned from a route with the result type `Response`. `Response(body)` also takes `Html`. `r.set_cookie(name, value, max_age=none)` adds a cookie to a `Response` (`HttpOnly`, `SameSite=Lax`, `Secure`, for the whole site; `max_age=0` deletes it).
+**Answers.** `html"..."` is an f-string that escapes every inserted value; inserted `Html` and lists of `Html` stay as they are. Links that could run code become `#`. Values belong in text and in quoted attributes. `redirect(url, status=302)` and `Response(body, status=200, type="text/csv", headers={...})` can be returned from a route with the result type `Response`. `Response(body)` also takes `Html`. `r.set_cookie(name, value, max_age=none)` adds a cookie to a `Response` (`HttpOnly`, `SameSite=Lax`, `Secure`, for the whole site; `max_age=0` deletes it).
 
 **Helpers.** `hash_password(p)`, `check_password(p, hash)`, `random_token(length=32)` (letters and digits), `sha256(s) -> str` (hexadecimal; store tokens this way), `now_ms()`, `now()` (Unix seconds), `iso_time(seconds) -> str` (`2026-05-01T12:00:00Z`), `csv_rows(text) -> [[str]]`, `csv_text(rows) -> str` (formulas in cells are made harmless), `quote_url(s)`.
 

@@ -1074,6 +1074,8 @@ func (c *checker) typ(te TypeExpr) *Type {
 		}
 		help := c.elsewhere(te.Name)
 		if help != "" {
+		} else if te.Name == "Events" {
+			help = "it is only the result of a route that sends events: `route GET \"/live\" () -> Events { ... }`"
 		} else if h := typeHints[te.Name]; h != "" {
 			help = "the Zepto type is `" + h + "`"
 		} else if vs := c.variants[te.Name]; vs != nil {

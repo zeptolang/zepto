@@ -263,6 +263,7 @@ type webAnswer struct {
 	body    string
 	headers *Map[string, string]
 	wait    int64 // the line of the data file that must be on the disk before this is sent
+	sent    bool  // as events, by the route itself
 }
 
 func (q *webRequest) checkSize() {
@@ -576,6 +577,7 @@ func answer(r *http.Request, maxBody int) (a *webAnswer) {
 		run.rerun, run.calls, q.inside = true, 0, false
 		a = attempt(found, q, run)
 	}
+	a.sent = run != nil && run.stream != nil && run.stream.begun
 	return a
 }
 
@@ -594,7 +596,11 @@ func attempt(found *route, q *webRequest, run *routeRun) (a *webAnswer) {
 			a = nil
 			return
 		}
-		if h, ok := x.(httpError); ok {
+		if _, ok := x.(streamEnds); ok {
+			a = &webAnswer{status: 200, kind: "text/event-stream", body: run.stream.text.String()}
+			return
+		}
+		if h, ok := x.(httpError); ok && (run == nil || run.stream == nil || !run.stream.begun) {
 			a = jsonError(h.status, h.msg)
 			return
 		}
@@ -604,6 +610,10 @@ func attempt(found *route, q *webRequest, run *routeRun) (a *webAnswer) {
 			return
 		}
 		fmt.Fprintf(errLog, "%s %s: %s\n%s", r.Method, r.URL.Path, msg, zeptoTrace())
+		if run != nil && run.stream != nil && run.stream.begun { // the client has the status already
+			a = &webAnswer{status: 200, kind: "text/event-stream", body: run.stream.text.String()}
+			return
+		}
 		a = jsonError(500, "internal error")
 	}()
 	a = found.run(q)
@@ -632,11 +642,12 @@ func attempt(found *route, q *webRequest, run *routeRun) (a *webAnswer) {
 // Only routes that touch nothing but tables may run twice (repeat, found by the compiler: mayRepeat in
 // fast.go); others, every block, and a route after its first fetch hash under the lock.
 type routeRun struct {
-	repeat bool       // the route may run twice
-	rerun  bool       // the second run: nothing gives up the lock for a hash
-	hashes []hashMemo // of the first run, in the order of the calls
-	calls  int        // hashes of this run so far
-	waited bool       // the route has waited in fetch
+	repeat bool         // the route may run twice
+	rerun  bool         // the second run: nothing gives up the lock for a hash
+	hashes []hashMemo   // of the first run, in the order of the calls
+	calls  int          // hashes of this run so far
+	waited bool         // the route has waited in fetch
+	stream *eventStream // of a route with `-> Events`
 }
 
 type hashMemo struct{ key, hash string }
@@ -650,13 +661,15 @@ type restartRun struct{}
 
 // notCaught lets restartRun through a `try` of the program.
 func notCaught(r any) {
-	if _, ok := r.(restartRun); ok {
+	switch r.(type) {
+	case restartRun, streamEnds:
 		panic(r)
 	}
 }
 
 var (
-	releasing bool                    // the program calls fetch or hashes passwords
+	releasing bool                    // the program calls fetch or hashes passwords, or sends events
+	streams   bool                    // it has a route with `-> Events`
 	writes    int                     // routes that could have changed something; under the lock
 	runs      = map[int64]*routeRun{} // of the goroutines that run a route; under the lock
 )
@@ -973,7 +986,13 @@ func serve_(port int, data string, maxBody int, host string) {
 	srv := &http.Server{
 		ReadHeaderTimeout: 10 * time.Second, ReadTimeout: time.Minute, WriteTimeout: time.Minute, IdleTimeout: 2 * time.Minute,
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if streams {
+				r = r.WithContext(context.WithValue(r.Context(), writerKey{}, w))
+			}
 			a := answer(r, maxBody)
+			if a.sent {
+				return
+			}
 			if !journalWait(a.wait) { // nothing is said about a change that is not on the disk
 				a = jsonError(500, "internal error")
 			}
@@ -1011,6 +1030,7 @@ func serve_(port int, data string, maxBody int, host string) {
 	done := make(chan bool)
 	go func() {
 		<-stop
+		closeStream()
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
 		srv.Shutdown(ctx)

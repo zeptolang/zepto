@@ -398,27 +398,24 @@ func (g *ngen) fstr(e *FStr) nval {
 	if e.Html {
 		unsupported("html strings")
 	}
-	var xs []Expr
-	for _, q := range e.Parts {
-		if q.X != nil {
-			xs = append(xs, q.X)
-			if q.fs != nil {
-				for _, w := range []Expr{q.fs.width, q.fs.prec} {
-					if w != nil {
-						xs = append(xs, w)
-					}
-				}
-			}
-		}
-	}
-	a := g.operands(xs...)
-	take := func() nval { v := a[0]; a = a[1:]; return v }
+	// Each field is evaluated and formatted before the next one is evaluated, as Python does:
+	// f"{-12:c}{pow(1000, -15, 6)}" fails in the format of the first field.
 	var parts []native.Reg
 	for _, q := range e.Parts {
 		if q.X == nil {
 			parts = append(parts, g.str(q.Lit))
 			continue
 		}
+		xs := []Expr{q.X}
+		if q.fs != nil {
+			for _, w := range []Expr{q.fs.width, q.fs.prec} {
+				if w != nil {
+					xs = append(xs, w)
+				}
+			}
+		}
+		a := g.operands(xs...)
+		take := func() nval { v := a[0]; a = a[1:]; return v }
 		v := take()
 		f := q.fs
 		if f == nil {

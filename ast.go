@@ -414,6 +414,7 @@ type TestDecl struct {
 }
 
 type Program struct {
+	words      map[string]bool          // the names that stand in it: they decide which built-in text it gets
 	Files      []*Source                // in the order of their numbers in Pos
 	Dir        bool                     // a folder was given, not one file
 	hint       func(name string) string // help for a name that is not declared, or ""

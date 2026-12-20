@@ -24,6 +24,7 @@ cp fmt/messy.txt "$tmp/messy.zepto"; "$zepto" fmt "$tmp/messy.zepto"
 cmp -s "$tmp/messy.zepto" fmt/messy.out || { echo "FAIL fmt"; diff "$tmp/messy.zepto" fmt/messy.out | head -10; bad=1; }
 python3 fmt_check.py "$zepto" *.zepto > "$tmp/fmt" || { echo "FAIL fmt_check"; cat "$tmp/fmt"; bad=1; }
 "$zepto" fmt --check example.zepto || { echo "FAIL the example in SPEC.md is not in the standard style"; bad=1; }
+"$zepto" emit words.zepto | grep -Eq "fetchAnswer|S_(Response|Request|Upload|Date|Json)|E_Json" && { echo "FAIL words.zepto: a word in a comment or a text added built-in text to the program"; bad=1; }
 mark "programs and formatter"
 # a folder is one program: files/shop and files/web have several files each, files/errors holds broken ones
 cp -R files/shop "$tmp/shop" && "$zepto" build "$tmp/shop" && for how in index none fail; do "$tmp/shop/shop" $how; done > "$tmp/got" 2>&1

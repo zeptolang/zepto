@@ -184,18 +184,18 @@ fn fake_fetch(prefix: str, response: Response) {
 
 // servicePrelude adds what a program needs for fetch. Programs that do not mention it get nothing,
 // so their code stays as it was.
-func servicePrelude(prog *Program, src string) {
-	if strings.Contains(src, "fetch") {
+func servicePrelude(prog *Program) {
+	if prog.uses("fetch", "fake_fetch") {
 		addPrelude(prog, webPrelude)
 		addPrelude(prog, fetchPrelude)
 	}
 	if len(prog.Everys) > 0 {
 		addPrelude(prog, webPrelude)
 	}
-	if strings.Contains(src, "cookie") {
+	if prog.uses("cookie", "set_cookie") {
 		addMethods(prog, cookiePrelude)
 	}
-	if strings.Contains(src, "Upload") {
+	if prog.uses("Upload") {
 		addPrelude(prog, webPrelude)
 		addPrelude(prog, uploadPrelude)
 	}

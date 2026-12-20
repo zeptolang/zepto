@@ -4,11 +4,13 @@ import (
 	"fmt"
 	"maps"
 	"math/big"
+	"slices"
 	"strings"
 )
 
 type parser struct {
 	src      string // what the tokens were read from, if it is a whole file
+	errs     []Diag // one for each declaration of the top level that could not be read
 	toks     []Token
 	i        int
 	nl       []bool // top is true where newlines end statements
@@ -38,22 +40,20 @@ func (p *parser) idx() int { p.peek(); return p.i }
 
 func (p *parser) begin() { p.lay.starts[p.idx()] = true }
 
-func parse(src string) (prog *Program, err *Diag) { return parseFile(src, 0) }
+func parse(src string) (*Program, *Diag) {
+	prog, errs := parseFile(src, 0)
+	if len(errs) > 0 {
+		return nil, &errs[0]
+	}
+	return prog, nil
+}
 
-// parseFile parses one file of a program; its positions carry the number of the file.
-func parseFile(src string, file int) (prog *Program, err *Diag) {
-	defer func() {
-		if r := recover(); r != nil {
-			se, ok := r.(syntaxError)
-			if !ok {
-				panic(r)
-			}
-			err = &se.d
-		}
-	}()
+// parseFile parses one file of a program; its positions carry the number of the file. A declaration
+// that cannot be read gives one error and is left out of the program.
+func parseFile(src string, file int) (*Program, []Diag) {
 	p := newParser(lex(src, Pos{1, 1, file}, false))
 	p.src = src
-	return p.program(), nil
+	return p.program(), p.errs
 }
 
 // add appends the declarations of another file. Every kind of declaration of the top level is listed
@@ -84,6 +84,9 @@ func (p *parser) pop()              { p.nl = p.nl[:len(p.nl)-1] }
 func (p *parser) peek() *Token {
 	if !p.significant() {
 		p.skipNL()
+	}
+	if t := &p.toks[p.i]; t.Kind == tErr {
+		panic(syntaxError{*t.Err})
 	}
 	return &p.toks[p.i]
 }
@@ -145,10 +148,18 @@ func (p *parser) expect(s, where string) *Token {
 	t := p.peek()
 	if !t.is(s) {
 		help := ""
-		if s == "{" && t.Kind == tOp && t.Text == ":" {
+		switch {
+		case s == "{" && t.Kind == tOp && t.Text == ":":
 			help = "blocks use braces: { ... }"
+		case s == "{" && (t.Kind == tNL || t.Kind == tEOF):
+			help = "the `{` stands on the same line, and nothing is declared without its body: `fn name() -> T { ... }`"
+		case where == "" && strings.Contains(") ] }", s): // the bracket that it closes was read some time ago
+			where = "to close the `" + map[string]string{")": "(", "]": "[", "}": "{"}[s] + "` before it"
+			help = "close the bracket, or remove what stands in its way"
+		default:
+			help = "write `" + s + "` before " + describe(t)
 		}
-		failAt(t.Pos, help, "expected `%s` %s, found %s", s, where, describe(t))
+		failAt(t.Pos, help, "%s, found %s", strings.TrimSpace("expected `"+s+"` "+where), describe(t))
 	}
 	return p.next()
 }
@@ -198,13 +209,51 @@ var foreign = map[string]string{
 
 func (p *parser) program() *Program {
 	prog := &Program{}
+	for p.declaration(prog) {
+	}
+	return prog
+}
+
+// otherDecls start a declaration in other languages. Each is an error of its own.
+var otherDecls = strings.Fields("def func function class impl interface trait pub static const var")
+
+// declaration reads one declaration of the top level into prog; false at the end of the file. After a
+// syntax error it goes on at the next line that starts a declaration in its first column: there is
+// one error for each declaration that is broken, and none for what follows from it.
+func (p *parser) declaration(prog *Program) (more bool) {
+	start := p.i
+	defer func() {
+		if r := recover(); r != nil {
+			se, ok := r.(syntaxError)
+			if !ok {
+				panic(r)
+			}
+			d, first := se.d, &p.toks[start]
+			p.nl, p.noLambda, more = p.nl[:1], false, true
+			for p.i = start + 1; p.toks[p.i].Kind != tEOF; p.i++ {
+				t := &p.toks[p.i]
+				if t.Pos.Col != 1 || t.Kind != tIdent && t.Kind != tKeyword || !slices.Contains(declWords, t.Text) && !slices.Contains(otherDecls, t.Text) {
+					continue
+				}
+				if before(t.Pos, d.Pos) && slices.Contains(declWords, first.Text) { // the error is in what was taken for the rest of the declaration
+					d = Diag{Pos: t.Pos, Msg: fmt.Sprintf("`%s %s` on line %d is not finished, but this line starts a new declaration", first.Text, p.toks[start+1].Text, first.Pos.Line),
+						Help: "a `}` or `)` is missing above this line"}
+					break
+				} else if t.Pos.Line > d.Pos.Line {
+					break
+				}
+			}
+			p.errs = append(p.errs, d)
+		}
+	}()
 	for {
 		p.skipNL()
 		p.begin()
 		t := p.peek()
+		start = p.i
 		switch {
 		case t.Kind == tEOF:
-			return prog
+			return false
 		case t.Kind == tIdent && t.Text == "import" && p.after(1).Text == "go" && p.after(2).Kind == tStr:
 			p.next()
 			p.next()
@@ -578,7 +627,7 @@ func (p *parser) block(kind string) *Block {
 			break
 		}
 		if p.peek().Kind == tEOF {
-			failAt(t.Pos, "", "this { is not closed")
+			failAt(t.Pos, "the file ends before its `}`", "this { is not closed")
 		}
 		p.begin()
 		b.Stmts = append(b.Stmts, p.stmt())
@@ -1230,6 +1279,14 @@ func (p *parser) primary() Expr {
 	if t.is("fn") {
 		help = "write function values as `(a, b) => { ... }`"
 	}
+	for j := p.i - 1; j >= 0 && help == ""; j-- { // let a = b +   and then a new line
+		if last := &p.toks[j]; last.Kind != tNL {
+			if (last.Kind == tOp || last.Kind == tKeyword) && last.Pos.Line < t.Pos.Line {
+				help = fmt.Sprintf("line %d ends with `%s`, so it goes on here: finish it there, or remove the `%s`", last.Pos.Line, last.Text, last.Text)
+			}
+			break
+		}
+	}
 	failAt(t.Pos, help, "expected an expression, found %s", describe(t))
 	return nil
 }
@@ -1369,7 +1426,7 @@ func (p *parser) matchExpr() Expr {
 			break
 		}
 		if p.peek().Kind == tEOF {
-			failAt(open.Pos, "", "this { is not closed")
+			failAt(open.Pos, "the file ends before its `}`", "this { is not closed")
 		}
 		if p.peek().Kind == tIdent && p.peek().Text == "case" && p.after(1).Kind != tOp {
 			failAt(p.peek().Pos, "write `pattern => result`", "unexpected `case`")

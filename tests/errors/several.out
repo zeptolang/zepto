@@ -1,0 +1,36 @@
+several.zepto:3:1: error: unexpected `import`
+    import sys
+    ^
+    help: the common functions are built in; Go packages are imported with `import go "net/http"`
+several.zepto:9:5: error: expected an expression, found `return`
+        return a
+        ^
+    help: line 8 ends with `+`, so it goes on here: finish it there, or remove the `+`
+several.zepto:19:1: error: `fn second` on line 12 is not finished, but this line starts a new declaration
+    let limit = 10
+    ^
+    help: a `}` or `)` is missing above this line
+several.zepto:21:1: error: unexpected `def`
+    def third(a, b):
+    ^
+    help: functions are declared with `fn`
+several.zepto:25:13: error: this string is not closed
+        let s = "not closed
+                ^
+    help: close it with the same quote on this line; a text of several lines stands between """ and """
+several.zepto:29:24: error: expected `{` to open a block, found the end of the line
+    fn fifth(n: int) -> int
+                           ^
+    help: the `{` stands on the same line, and nothing is declared without its body: `fn name() -> T { ... }`
+several.zepto:34:1: error: unexpected `class`
+    class Sixth:
+    ^
+    help: use `struct Name { field: type ... }`
+several.zepto:43:5: error: expected `)` to close the `(` before it, found `print`
+        print(t ++ 1)
+        ^
+    help: close the bracket, or remove what stands in its way
+several.zepto:46:26: error: expected `)` after the parameters, found `{`
+    fn eighth(a: int, b: int {
+                             ^
+    help: write `)` before `{`

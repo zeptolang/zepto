@@ -1,0 +1,527 @@
+// map.c against a model, with random operations.   usage: test [operations of each kind of key=1000000] [seed=1]
+//
+// The model is the code of runtime/rt.go without its hash table: the keys of a test are numbered, and pos says
+// where the entry of each number is. So it also knows the number of every entry, which a loop that removes
+// and adds keys can see. Every key and every string value is a new object each time it is used, and every answer
+// is compared: values, order, entry numbers, errors, texts.
+#include "host.h"
+#include <math.h>
+
+static u64 rnd_s;
+static u64 rnd(void) {
+    u64 z = (rnd_s += 0x9e3779b97f4a7c15ull);
+    z = (z ^ z >> 30) * 0xbf58476d1ce4e5b9ull, z = (z ^ z >> 27) * 0x94d049bb133111ebull;
+    return z ^ z >> 31;
+}
+static i64 below(i64 n) { return (i64)(rnd() % (u64)n); }
+
+static const char *what = "";
+static i64 step;
+static _Noreturn void wrong(int line, const char *cond) {
+    printf("WRONG at line %d: %s (keys: %s, step %lld)\n", line, cond, what, (long long)step);
+    exit(1);
+}
+#define CHECK(x) ((x) ? (void)0 : wrong(__LINE__, #x))
+
+// --- keys ---
+enum { INT, NEAR, BOOL, FLOAT, ENUM, STRING, TUPLE, NESTED, KINDS };
+static const char *kind_name[] = {"int", "int in steps", "bool", "float", "enum", "str", "tuple", "nested tuple"};
+#define POOL 17000
+#define NAN_ID 7 // of the kinds with floats: not equal to itself
+static Desc D_int = {K_INT, 0}, D_bool = {K_BOOL, 0}, D_float = {K_FLOAT, 0}, D_str = {K_STR, 0}, D_enum = {K_ENUM, 0};
+static struct { i64 kind, n; Desc *a[2]; } D_is, D_tf;
+static struct { i64 kind, n; Desc *a[1]; } D_set;
+static struct { i64 kind, n; Desc *a[2]; } D_map;
+static u64 variant[64];
+
+static i64 pool(int t) { return t == BOOL ? 2 : t == ENUM ? 60 : POOL; }
+static bool has_nan(int t, i64 id) { return (t == FLOAT || t == NESTED) && id == NAN_ID; }
+static bool scalar(int t) { return t < ENUM; }
+
+static Str *text_of(i64 id) { // texts of 0 to 70 bytes; many differ in one byte only, at any place
+    u8 b[80];
+    i64 n = id % 71;
+    memset(b, 'a', sizeof b);
+    i64 v = id / 71; // 0 to 239: which byte is another one
+    if (n > 0 && v > 0) b[v % n] = (u8)('b' + v / n);
+    else if (v > 0) n = 71 + v % 9, b[v % n] = (u8)('b' + v / 9);
+    u8 room[96];
+    i64 off = below(8); // at any alignment, with other bytes around it
+    memset(room, (int)below(256), sizeof room);
+    memcpy(room + off, b, (size_t)n);
+    Str *whole = str_new(room, 96), *s = rt_alloc(sizeof(Str), SCAN);
+    s->len = n, s->p = whole->p + off;
+    return s;
+}
+
+static f64 float_of(i64 id) {
+    if (id == 0) return below(2) ? 0.0 : -0.0;
+    if (id == NAN_ID) return (f64)NAN;
+    if (id == 8) return (f64)INFINITY;
+    if (id == 9) return -(f64)INFINITY;
+    return id == 100 ? 1e300 : (f64)(id - 100) / 4;
+}
+
+static u64 int_of(i64 id) {
+    if (id == 1) return (u64)INT64_MIN;
+    if (id == 2) return INT64_MAX;
+    return (u64)(id - 1000);
+}
+
+static u64 key(int t, i64 id) {
+    switch (t) {
+    case INT: return int_of(id);
+    case NEAR: return (u64)id << 32; // the lower half is the same
+    case BOOL: return (u64)id;
+    case FLOAT: return float_bits(float_of(id));
+    case ENUM: return (u64)&variant[id];
+    case STRING: return (u64)text_of(id);
+    }
+    u64 *p = rt_alloc(16, SCAN);
+    if (t == TUPLE) p[0] = int_of(id % 100), p[1] = (u64)text_of(id / 100);
+    else p[0] = key(TUPLE, id == NAN_ID ? 0 : id / 10), p[1] = float_bits(id == NAN_ID ? (f64)NAN : (f64)(id % 10)); // ids that differ
+    return (u64)p;
+}
+
+static Desc *desc(int t) {
+    return t <= NEAR ? &D_int : t == BOOL ? &D_bool : t == FLOAT ? &D_float : t == ENUM ? &D_enum : t == STRING ? &D_str : t == TUPLE ? (Desc *)&D_is : (Desc *)&D_tf;
+}
+
+// id 0..9 of NESTED without the nan is {tuple 0, id}; NAN_ID must not be found as {tuple 0, 7.0}, which no other id is.
+
+// --- values: ints, or strings that the collector has to find through the map ---
+static bool strs;
+static u64 value(i64 v) { return strs ? (u64)rt_sprintf("v%d", v) : (u64)v; }
+static bool is_value(u64 w, i64 v) {
+    if (!strs) return w == (u64)v;
+    char b[32];
+    int n = snprintf(b, sizeof b, "v%lld", (long long)v);
+    Str *s = (Str *)w;
+    return s->len == n && memcmp(s->p, b, (size_t)n) == 0;
+}
+
+// --- the model ---
+typedef struct Ent { i64 id, v; bool dead; } Ent;
+typedef struct Model {
+    Ent *es;
+    i64 n, cap, count;
+    i64 pos[POOL]; // entry + 1
+} Model;
+
+static void m_clear(Model *m) { m->n = m->count = 0, memset(m->pos, 0, sizeof m->pos); }
+static void m_set(int t, Model *m, i64 id, i64 v) {
+    if (m->pos[id]) {
+        m->es[m->pos[id] - 1].v = v;
+        return;
+    }
+    if (m->n == m->cap) m->cap = m->cap ? 2 * m->cap : 8, m->es = realloc(m->es, (size_t)m->cap * sizeof(Ent));
+    m->es[m->n++] = (Ent){id, v, false}, m->count++;
+    if (!has_nan(t, id)) m->pos[id] = m->n;
+}
+static void m_pop(Model *m, i64 id) {
+    i64 i = m->pos[id] - 1;
+    m->pos[id] = 0, m->count--, m->es[i].dead = true;
+    if (i == m->n - 1) {
+        m->n--;
+    } else if (m->n > 16 && m->count < m->n / 2) {
+        i64 n = 0;
+        for (i64 j = 0; j < m->n; j++)
+            if (!m->es[j].dead) {
+                m->es[n] = m->es[j];
+                if (m->pos[m->es[n].id]) m->pos[m->es[n].id] = n + 1; // (not a nan)
+                n++;
+            }
+        m->n = n;
+    }
+}
+static void m_update(int t, Model *m, Model *o) {
+    for (i64 i = 0, n = o->n; i < n; i++)
+        if (!o->es[i].dead) m_set(t, m, o->es[i].id, o->es[i].v);
+}
+static void m_copy(int t, Model *to, Model *from) { m_clear(to), m_update(t, to, from); }
+static i64 m_next(Model *m, i64 i) {
+    while (i < m->n && m->es[i].dead) i++;
+    return i < m->n ? i : -1;
+}
+
+// --- comparing ---
+static bool same(int t, u64 a, i64 id) {
+    u64 b = key(t, id);
+    if (t == FLOAT) return id == 0 ? bits_float(a) == 0 : a == b || (id == NAN_ID && isnan(bits_float(a)));
+    if (has_nan(t, id)) return isnan(bits_float(((u64 *)a)[1]));
+    return rt_eq(desc(t), a, b) != 0;
+}
+
+static void compare(int t, Map *m, Model *w, bool set) {
+    CHECK(map_len(m) == w->count);
+    i64 i = map_next(m, 0, w->count), j = m_next(w, 0);
+    for (; j >= 0; i = map_next(m, i + 1, w->count), j = m_next(w, j + 1)) {
+        CHECK(i == j);
+        CHECK(same(t, map_key(m, i), w->es[j].id));
+        CHECK(set || is_value(map_val(m, i), w->es[j].v));
+    }
+    CHECK(i < 0);
+}
+
+static void lists(int t, Map *m, Model *w, bool set) {
+    List *k = map_keys(m), *v = set ? 0 : map_values(m), *it = set ? 0 : mapItems(m);
+    CHECK(k->len == w->count && (set || (v->len == w->count && it->len == w->count)));
+    CHECK(k->kind == (scalar(t) ? ATOMIC : SCAN) && (set || v->kind == (strs ? SCAN : ATOMIC)));
+    i64 n = 0;
+    for (i64 j = m_next(w, 0); j >= 0; j = m_next(w, j + 1), n++) {
+        CHECK(same(t, list_get(k, n), w->es[j].id));
+        if (set) continue;
+        CHECK(is_value(list_get(v, n), w->es[j].v));
+        u64 *p = (u64 *)list_get(it, n);
+        CHECK(same(t, p[0], w->es[j].id) && is_value(p[1], w->es[j].v));
+    }
+    Buf b = {0}; // the text, put together from the parts
+    buf_c(&b, set && w->count == 0 ? "set()" : "{");
+    for (i64 j = m_next(w, 0), first = 1; j >= 0; j = m_next(w, j + 1), first = 0) {
+        if (!first) buf_c(&b, ", ");
+        // 0.0 and -0.0 are one key but two texts: the first one stays in the map
+        u64 shown = t == FLOAT && w->es[j].id == 0 ? list_get(k, 0) : key(t, w->es[j].id);
+        if (t == FLOAT && w->es[j].id == 0)
+            for (i64 q = 0; q < k->len; q++)
+                if (bits_float(list_get(k, q)) == 0) shown = list_get(k, q);
+        if (t == ENUM) buf_c(&b, "V");
+        else buf_str(&b, rt_show(desc(t), shown));
+        if (!set) buf_c(&b, ": "), buf_str(&b, rt_show(strs ? &D_str : &D_int, value(w->es[j].v)));
+    }
+    if (!(set && w->count == 0)) buf_c(&b, "}");
+    Str *a = rt_show(set ? (Desc *)&D_set : (Desc *)&D_map, (u64)m), *c = buf_done(&b);
+    CHECK(a->len == c->len && memcmp(a->p, c->p, (size_t)a->len) == 0);
+}
+
+static void expect(int t, i64 id, const char *where) { // the error names the key
+    if (t == FLOAT || t == ENUM || t == NESTED) return;
+    Str *k = t == TUPLE ? rt_sprintf("{%d %s}", int_of(id % 100), text_of(id / 100)) : rt_show(desc(t), key(t, id));
+    Str *s = rt_sprintf(strcmp(where, "map") == 0 ? "key %s is not in the map" : "%s is not in the set", k);
+    char b[4096];
+    snprintf(b, sizeof b, "%.*s", (int)s->len, s->p);
+    CHECK(strcmp(caught, b) == 0);
+}
+
+// --- one run ---
+static Model MA, MB, MC;
+
+static void maps(int t, i64 ops) {
+    Map *a = map_new(desc(t), scalar(t), !strs), *b = map_new(desc(t), scalar(t), !strs);
+    m_clear(&MA), m_clear(&MB);
+    i64 range = pool(t), grow = 50;
+    for (i64 s = 0; s < ops; s++, step++) {
+        if (s % 5000 == 0) { // another size and another mix of adding and removing
+            static const i64 r[] = {3, 6, 9, 12, 20, 40, 200, 2000, POOL};
+            range = r[below(9)];
+            if (range > pool(t)) range = pool(t);
+            grow = 10 + below(81);
+        }
+        i64 id = below(range), v = below(1000000);
+        bool there = MA.pos[id] != 0;
+        i64 old = there ? MA.es[MA.pos[id] - 1].v : 0;
+        u64 k = key(t, id), x = value(v), *p;
+        switch (below(100) < grow ? below(4) : 4 + below(5)) {
+        case 0: case 1:
+            map_set(a, k, x), m_set(t, &MA, id, v);
+            break;
+        case 2: // m[k] = m.get(k, 0) + 1 and the same with another key in between
+            CHECK(there ? is_value(map_getOr(a, k, x), old) : map_getOr(a, k, x) == x);
+            if (below(4) == 0) {
+                i64 id2 = below(range);
+                map_set(a, key(t, id2), x), m_set(t, &MA, id2, v);
+            }
+            map_set(a, k, x), m_set(t, &MA, id, v);
+            break;
+        case 3:
+            CHECK(there ? is_value(map_setdefault(a, k, x), old) : map_setdefault(a, k, x) == x);
+            if (!there) m_set(t, &MA, id, v);
+            break;
+        case 4:
+            if (!there) {
+                CHECK(TRY(map_pop(a, k)));
+                expect(t, id, "map");
+                break;
+            }
+            if (below(2)) map_find(a, k); // the entry found last is the one that goes
+            CHECK(is_value(map_pop(a, k), old)), m_pop(&MA, id);
+            CHECK(!map_has(a, k));
+            break;
+        case 5:
+            if (below(3) == 0 && m_next(&MA, 0) >= 0 && !has_nan(t, MA.es[m_next(&MA, 0)].id)) { // the oldest, as in a queue
+                id = MA.es[m_next(&MA, 0)].id, k = key(t, id), old = MA.es[MA.pos[id] - 1].v, there = true;
+            }
+            CHECK(there ? is_value(map_popOr(a, k, x), old) : map_popOr(a, k, x) == x);
+            if (there) m_pop(&MA, id);
+            break;
+        case 6:
+            p = map_find(a, k);
+            CHECK(there == (p != 0) && (!p || is_value(*p, old)));
+            CHECK(map_has(a, k) == there);
+            break;
+        case 7:
+            if (there) CHECK(is_value(map_at(a, k), old));
+            else {
+                CHECK(TRY(map_at(a, k)));
+                expect(t, id, "map");
+            }
+            break;
+        case 8: // the word 0, which a removed entry has as its key
+            if (scalar(t)) CHECK(map_has(a, 0) == (MA.pos[t == INT ? 1000 : 0] != 0));
+            break;
+        }
+        if (s % 97 == 0 && below(1 + MA.n / 50) == 0) compare(t, a, &MA, false);
+        if (MA.count > 2 * POOL) map_clear(a), m_clear(&MA); // many nans
+        if (s % 4999 == 0) rt_gc();
+        if (s % 211 == 0) { // a loop that overwrites, and removes the key and adds it again: the size is the same
+            i64 n = MA.count, i = 0, j = 0, turns = 0;
+            while (turns++ < 30 && (j = m_next(&MA, j)) >= 0) {
+                i = map_next(a, i, n);
+                CHECK(i == j);
+                i64 e = MA.es[j].id;
+                CHECK(same(t, map_key(a, i), e) && is_value(map_val(a, i), MA.es[j].v));
+                if (!has_nan(t, e)) {
+                    u64 y = value(turns);
+                    if (below(3) == 0) map_pop(a, key(t, e)), m_pop(&MA, e);
+                    map_set(a, key(t, e), y), m_set(t, &MA, e, turns);
+                }
+                i++, j++;
+            }
+            CHECK(TRY(map_next(a, 0, map_len(a) + 1)));
+            CHECK(strcmp(caught, "the map or set changed size during the loop (loop over a copy: list(m))") == 0);
+        }
+        if (s % 1009 == 0 && below(1 + MA.n / 500) == 0) lists(t, a, &MA, false);
+        if (s % 1511 == 0) { // copies: both go on by themselves
+            i64 how = below(6);
+            if (how == 0) b = map_copy(a), m_copy(t, &MB, &MA);
+            if (how == 1) a = map_copy(b), m_copy(t, &MA, &MB);
+            if (how == 2) map_update(a, b), m_update(t, &MA, &MB);
+            if (how == 3) map_update(a, a), m_update(t, &MA, &MA);
+            if (how == 4) map_clear(a), m_clear(&MA);
+            if (how == 5) b = map_copy(a), m_copy(t, &MB, &MA), map_set(b, k, x), m_set(t, &MB, id, v);
+            compare(t, a, &MA, false), compare(t, b, &MB, false);
+            bool nan = false, equal = MA.count == MB.count;
+            for (i64 i = 0; i < MA.n; i++) {
+                Ent *e = &MA.es[i];
+                if (e->dead) continue;
+                nan |= has_nan(t, e->id);
+                if (equal && (!MB.pos[e->id] || MB.es[MB.pos[e->id] - 1].v != e->v)) equal = false;
+            }
+            CHECK(eqMap(a, b, strs ? &D_str : &D_int) == (equal && !nan));
+            CHECK(eqMap(a, a, strs ? &D_str : &D_int) == !nan);
+        }
+    }
+    compare(t, a, &MA, false);
+}
+
+static void m_pick(int t, Model *r, Model *s, Model *o, bool want) {
+    m_clear(r);
+    for (i64 i = 0; i < s->n; i++)
+        if (!s->es[i].dead && (o->pos[s->es[i].id] != 0) == want) m_set(t, r, s->es[i].id, 0);
+}
+
+static void sets(int t, i64 ops) {
+    static Model T;
+    Map *a = map_new(desc(t), scalar(t), ATOMIC), *b = map_new(desc(t), scalar(t), ATOMIC), *c;
+    m_clear(&MA), m_clear(&MB);
+    i64 range = pool(t), grow = 50;
+    for (i64 s = 0; s < ops; s++, step++) {
+        if (s % 3000 == 0) {
+            static const i64 r[] = {3, 6, 9, 12, 20, 40, 200, 2000, POOL};
+            range = r[below(9)];
+            if (range > pool(t)) range = pool(t);
+            grow = 10 + below(81);
+            Map *m = a;
+            a = b, b = m;
+            T = MA, MA = MB, MB = T;
+        }
+        i64 id = below(range);
+        bool there = MA.pos[id] != 0;
+        u64 k = key(t, id);
+        switch (below(100) < grow ? 0 : 1 + below(4)) {
+        case 0:
+            if (below(50) == 0) map_set(a, k, 0); // as json.c and table.c fill a set
+            else set_add(a, k);
+            m_set(t, &MA, id, 0);
+            break;
+        case 1:
+            if (there) set_remove(a, k), m_pop(&MA, id);
+            else {
+                CHECK(TRY(set_remove(a, k)));
+                expect(t, id, "set");
+            }
+            break;
+        case 2:
+            set_discard(a, k);
+            if (there) m_pop(&MA, id);
+            break;
+        case 3:
+            CHECK(map_has(a, k) == there);
+            break;
+        case 4: {
+            i64 f = m_next(&MA, 0);
+            if (f < 0) {
+                CHECK(TRY(set_pop(a)));
+                CHECK(strcmp(caught, "pop from an empty set") == 0);
+            } else if (has_nan(t, MA.es[f].id)) {
+                CHECK(TRY(set_pop(a)));
+            } else {
+                i64 e = MA.es[f].id;
+                CHECK(same(t, set_pop(a), e)), m_pop(&MA, e);
+            }
+        }
+        }
+        if (s % 97 == 0 && below(1 + MA.n / 50) == 0) compare(t, a, &MA, true);
+        if (MA.count > 2 * POOL) map_clear(a), m_clear(&MA);
+        if (s % 4999 == 0) rt_gc();
+        if (s % 1009 == 0 && below(1 + MA.n / 500) == 0) lists(t, a, &MA, true);
+        if (s % 503 == 0) {
+            switch (below(7)) {
+            case 0: c = set_union(a, b), m_copy(t, &MC, &MA), m_update(t, &MC, &MB); break;
+            case 1: c = set_intersection(a, b), m_pick(t, &MC, &MA, &MB, true); break;
+            case 2: c = set_difference(a, b), m_pick(t, &MC, &MA, &MB, false); break;
+            case 3: {
+                static Model D;
+                c = set_symmetric(a, b), m_pick(t, &MC, &MA, &MB, false), m_pick(t, &D, &MB, &MA, false), m_update(t, &MC, &D);
+                break;
+            }
+            case 4: c = set_copy(a), m_copy(t, &MC, &MA); break;
+            case 5: c = setFrom(map_keys(a), desc(t), scalar(t)), m_copy(t, &MC, &MA); break;
+            default: c = set_copy(a), set_update(c, map_keys(b)), m_copy(t, &MC, &MA), m_update(t, &MC, &MB); break;
+            }
+            compare(t, c, &MC, true);
+            for (int i = 0; i < 5; i++) { // the result goes on by itself
+                i64 e = below(range);
+                set_add(c, key(t, e)), m_set(t, &MC, e, 0);
+            }
+            compare(t, c, &MC, true), compare(t, a, &MA, true), compare(t, b, &MB, true);
+            static Model D;
+            m_pick(t, &D, &MA, &MB, true);
+            CHECK(set_issubset(a, b) == (D.count == MA.count));
+            CHECK(eqSet(a, b) == (D.count == MA.count && MA.count == MB.count));
+            m_pick(t, &D, &MB, &MA, true);
+            CHECK(set_issuperset(a, b) == (D.count == MB.count));
+            c = set_copy(a), m_copy(t, &MC, &MA), m_pick(t, &D, &MC, &MA, true);
+            CHECK(eqSet(c, a) == (D.count == MC.count)); // (not with a nan in it)
+        }
+    }
+    compare(t, a, &MA, true);
+}
+
+// --- the hash ---
+u64 rt_hash(Desc *d, u64 v);
+static u64 pattern(int p, i64 i) {
+    switch (p) {
+    case 0: return (u64)i;
+    case 1: return (u64)i << 20;
+    case 2: return (u64)i << 44;
+    case 3: return (u64)-i * 1000;
+    case 4: return float_bits((f64)i);
+    case 5: return float_bits((f64)i / 8);
+    case 6: return (u64)i * 7919 % 500009;
+    case 7: return (u64)rt_sprintf("%d", i);
+    case 8: return (u64)rt_sprintf("/users/%d/orders?page=1&sort=name", i * 64);
+    }
+    u64 *t = rt_alloc(16, ATOMIC);
+    t[0] = (u64)i & 255, t[1] = (u64)i >> 8;
+    return (u64)t;
+}
+static void hashes(void) {
+    static struct { i64 kind, n; Desc *a[2]; } ii;
+    ii.kind = K_TUPLE, ii.n = 2, ii.a[0] = ii.a[1] = &D_int;
+    static u8 low[1 << 17], high[1 << 17], tag[1 << 16];
+    what = "the hash";
+    for (int p = 0; p < 10; p++) {
+        Desc *d = p < 4 || p == 6 ? &D_int : p < 6 ? &D_float : p < 9 ? &D_str : (Desc *)&ii;
+        i64 n = 1 << 16, a = 0, b = 0, c = 0;
+        memset(low, 0, sizeof low), memset(high, 0, sizeof high), memset(tag, 0, sizeof tag);
+        for (i64 i = 0; i < n; i++) {
+            u64 h = rt_hash(d, pattern(p, i));
+            a += !low[h & 0x1ffff], low[h & 0x1ffff] = 1;
+            b += !high[h >> 47], high[h >> 47] = 1;
+            c += !tag[(h & 0x1ff) << 7 | h >> 57], tag[(h & 0x1ff) << 7 | h >> 57] = 1;
+        }
+        step = p; // random numbers would take 51,573 of 131,072 places, and 41,427 of 65,536
+        CHECK(a > 47000 && b > 47000 && c > 37000);
+    }
+}
+
+// --- what the collector reads ---
+#ifdef PLAIN_ALLOC
+static void kinds(void) {
+    what = "the collector";
+    for (int vals = 0; vals < 2; vals++) {
+        Map *m = map_new(&D_int, ATOMIC, vals ? SCAN : ATOMIC);
+        host_scan = 0, host_atomic = 0;
+        for (i64 i = 0; i < 1000; i++) map_set(m, (u64)i, 0);
+        for (i64 i = 0; i < 900; i++) map_pop(m, (u64)i);
+        map_copy(m);
+        CHECK(host_atomic > 0 && (vals ? host_scan >= 16000 : host_scan <= 200)); // only the copy itself
+    }
+    Map *s = map_new(&D_str, SCAN, ATOMIC);
+    host_scan = 0;
+    for (i64 i = 0; i < 1000; i++) set_add(s, (u64)rt_sprintf("%d", i));
+    CHECK(host_scan >= 8000);
+}
+#endif
+
+// A map with far more entries than the others, and one that lives long with few.
+static void big(i64 n) {
+    what = "many ints";
+    Map *m = map_new(&D_int, ATOMIC, ATOMIC);
+    for (step = 0; step < n; step++) map_set(m, (u64)step * 3, (u64)step);
+    for (step = 0; step < n; step++) CHECK(map_getOr(m, (u64)step * 3, 1) == (u64)step && !map_has(m, (u64)step * 3 + 1));
+    for (step = 0; step < n; step += 2) CHECK(map_pop(m, (u64)step * 3) == (u64)step);
+    i64 e = 1;
+    for (i64 i = 0; (i = map_next(m, i, n / 2)) >= 0; i++, e += 2) CHECK(map_key(m, i) == (u64)e * 3 && map_val(m, i) == (u64)e);
+    CHECK(e == n + 1);
+    what = "a stack and a queue";
+    m = map_new(&D_int, ATOMIC, ATOMIC);
+    for (i64 i = 0; i < 20; i++) map_set(m, (u64)i, 0);
+    for (step = 0; step < n; step++) {
+        map_set(m, (u64)step + 100, 1), map_pop(m, (u64)step + 100); // removed at the end
+        map_set(m, (u64)-1 - (u64)step, 1), map_pop(m, step < 20 ? (u64)step : (u64)-1 - (u64)(step - 20)); // and at the beginning
+    }
+    CHECK(map_len(m) == 20);
+    i64 *f = (i64 *)m; // count, n, cap, es, idx, isize
+    CHECK(f[1] <= 64 && f[2] <= 128 && f[5] <= 256);
+}
+
+int main(int argc, char **argv) {
+    host_init(__builtin_frame_address(0));
+    i64 ops = argc > 1 ? atoll(argv[1]) : 1000000;
+    rnd_s = argc > 2 ? (u64)atoll(argv[2]) : 1;
+    if (ops == 0) { // a number that must be another one in every process
+        printf("%llx\n", (unsigned long long)rt_hash(&D_int, 1));
+        return 0;
+    }
+    D_is.kind = D_tf.kind = K_TUPLE, D_is.n = D_tf.n = 2;
+    D_is.a[0] = &D_int, D_is.a[1] = &D_str, D_tf.a[0] = (Desc *)&D_is, D_tf.a[1] = &D_float;
+    for (u64 i = 0; i < 64; i++) variant[i] = i;
+    D_set.kind = K_SET, D_map.kind = K_MAP;
+    hashes();
+#ifdef PLAIN_ALLOC
+    kinds();
+    big(20000);
+#else
+    big(1000000);
+#endif
+    for (int t = 0; t < KINDS; t++) {
+        what = kind_name[t], step = 0;
+        static struct { i64 n; Str *name; } one;
+        if (t == ENUM) { // every variant is called V
+            Desc *e = calloc(1, sizeof(Desc) + 70 * 8);
+            one.name = calloc(1, sizeof(Str)), one.name->len = 1, one.name->p = (const u8 *)"V";
+            e->kind = K_ENUM, e->n = 60;
+            for (int i = 0; i < 60; i++) e->args[1 + i] = (Desc *)&one;
+            D_set.a[0] = D_map.a[0] = e;
+        } else D_set.a[0] = D_map.a[0] = desc(t);
+        for (int s = 0; s < 2; s++) {
+            strs = s, D_map.a[1] = strs ? &D_str : &D_int;
+            maps(t, ops / 2);
+        }
+        sets(t, ops);
+        printf("%s: ok\n", what);
+    }
+    printf("MAP OK\n");
+    return 0;
+}

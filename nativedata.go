@@ -795,9 +795,6 @@ func (g *ngen) tmethod(n *tnode, a []nval, name string) nval {
 		case "len":
 			return nval{g.load(recv.r, 0, tyInt).r, tyInt}
 		case "add", "remove", "discard":
-			if k := et.K; n.name == "remove" && k != kInt && k != kStr && k != kBool && k != kFloat {
-				unsupported("`remove` on a set of %s", et) // its error names the element as fmt.Sprint would
-			}
 			g.rt("set_"+n.name, nil, recv.r, g.word(args[0]))
 			return void
 		case "update":

@@ -3,7 +3,8 @@
 //
 //   harness BLOB cases               as there: requests from stdin, one answer per line
 //   harness BLOB many PORT SLOW QUICK   as there, over https
-//   harness BLOB loop URL COUNT      COUNT fetches: time, memory of the library and of the process
+//   harness BLOB loop URL COUNT 1|0  COUNT fetches: time, memory of the library and of the process; 1: each on a
+//                                    connection of its own, 0: on one that is kept
 //   harness BLOB raw HOST NAME PORT  what the server sends until it closes, without HTTP
 //   harness BLOB echo IP NAME PORT MB   sends that much to a server that sends it back, both at once
 //   harness BLOB push IP NAME PORT N    a body of N bytes through a small socket, then the answer
@@ -86,7 +87,7 @@ static f64 cpu(void) {
     return t.tv_sec * 1e3 + t.tv_nsec / 1e6;
 }
 
-static void loop(const char *url, int n) {
+static void loop(const char *url, int n, bool close_it) {
     static i64 after_first, heaps, t0; // static: they outlive a longjmp
     static f64 c0;
     for (volatile int i = 0; i < n + 1; i++) {
@@ -97,7 +98,11 @@ static void loop(const char *url, int n) {
         try_top = &jb;
         if (setjmp(jb)) {
             if (i == 0) printf("the first answer: %.*s\n", (int)caught->len, caught->p);
-        } else fetch_(str_c(url), S("GET"), S(""), new_headers(), 10);
+        } else {
+            void *m = new_headers();
+            if (close_it) map_set(m, (u64)S("Connection"), (u64)S("close"));
+            fetch_(str_c(url), S("GET"), S(""), m, 10);
+        }
         try_top = 0;
         arena_give(a);
         if (i == 0 || i == n / 10 || i == n) {
@@ -287,7 +292,7 @@ int main(int argc, char **argv) {
     load_blob(argv[1]);
     if (getenv("ZTLS_HOSTS")) dns_hosts = getenv("ZTLS_HOSTS");
     argv++, argc--;
-    if (!strcmp(argv[1], "loop") && argc == 4) return loop(argv[2], atoi(argv[3])), 0;
+    if (!strcmp(argv[1], "loop") && argc == 5) return loop(argv[2], atoi(argv[3]), atoi(argv[4])), 0;
     if (!strcmp(argv[1], "raw") && argc == 5) return raw(argv[2], argv[3], atoi(argv[4])), 0;
     if (!strcmp(argv[1], "pem") && argc == 5) return damaged_files(argv[2], argv[3], atoi(argv[4])), 0;
     if (!strcmp(argv[1], "push") && argc == 6) return push(argv[2], argv[3], atoi(argv[4]), atoi(argv[5])), 0;

@@ -48,8 +48,9 @@ class Server:
         subprocess.run(["rm", "-rf", self.dir])
 
 
-def request(url, method="GET", body="", timeout="10"):
-    return " ".join([hx(url), hx(method), hx(body), timeout])
+def request(url, method="GET", body="", timeout="10", close=False):
+    """close: a connection of its own, which is not kept for the next request."""
+    return " ".join([hx(url), hx(method), hx(body), timeout] + ([hx("Connection"), hx("close")] if close else []))
 
 
 def ask(command, lines, env):

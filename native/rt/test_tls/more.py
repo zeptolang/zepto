@@ -25,7 +25,7 @@ def damage():
     n = int(opts.get("damage", 20000))
     body = b"0123456789abcdef" * 20
     t = time.time()
-    line = request("https://localhost:%d/" % s.port("=damage"), timeout="5")
+    line = request("https://localhost:%d/" % s.port("=damage"), timeout="5", close=True)
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
         parts = pool.map(lambda i: ask([harness, blob, "cases"], [line] * (n // 8), s.env), range(8))
         got = [a for part in parts for a in part]
@@ -75,9 +75,9 @@ def hold():
 
 def loop():
     n = int(opts.get("loop", 10000))
-    for name in ("good", "expired"): # a connection that works, and one that is refused
-        code, text = run("loop", "https://localhost:%d/" % s.port(name), n)
-        check("loop " + name, code == 0 and "LOOP OK" in text, "")
+    for name, close in (("good", 1), ("expired", 1), ("good", 0)): # a connection that works, one that is refused, one that is kept
+        code, text = run("loop", "https://localhost:%d/" % s.port(name), n, close)
+        check("loop " + name + ("" if close else " kept"), code == 0 and "LOOP OK" in text, "")
         print("      " + text.replace("\n", "\n      "))
 
 
@@ -172,7 +172,7 @@ def roots():
     port = s.port("good")
     d = s.dir
     none = dict(s.env, SSL_CERT_FILE=d + "/nothing", SSL_CERT_DIR=d + "/none")
-    line = request("https://localhost:%d/" % port)
+    line = request("https://localhost:%d/" % port, close=True)
     a = ask([harness, blob, "cases"], [line], none)[0]
     check("roots", a[0] == "ERR" and "no root certificates found in SSL_CERT_FILE" in a[1], "no file: " + a[1])
     open(d + "/empty.pem", "w").write("nothing here\n")

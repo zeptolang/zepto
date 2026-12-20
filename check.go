@@ -494,14 +494,52 @@ func (c *checker) lostChanges(code any) {
 			e = cv.X
 		}
 		if call, ok := e.(*Call); ok {
+			if _, copied := copyOfRow(call); copied {
+				return true
+			}
 			f, isField := call.Fn.(*Field)
 			return isField && rowField(f.X) != nil && f.X.Type() != nil && tableOf(f.X.Type()) == nil
 		}
 		return rowField(e) != nil
 	}
+	// sorted(b.parts)[0].qty += 1 and b.by.get("a")!.qty = 5 change a copy that nobody keeps.
+	temp := func(e Expr, at Pos) {
+		for {
+			switch x := e.(type) {
+			case *Conv:
+				e = x.X
+			case *Field:
+				e = x.X
+			case *Index:
+				e = x.X
+			case *Unwrap:
+				e = x.X
+			case *Call:
+				if name, copied := copyOfRow(x); copied {
+					c.err(at, "change the part through the row, as in `row.parts[i].qty += 1`, or keep the copy in a variable, change it and put it back",
+						"`%s` gives a copy of what is in the row, so this change is lost", name)
+				}
+				return
+			default:
+				return
+			}
+		}
+	}
 	copies := map[*Sym]bool{}
 	visit(code, func(n any) bool {
 		switch n := n.(type) {
+		case *AssignStmt:
+			for _, t := range n.Targets {
+				if _, plain := t.(*Ident); !plain {
+					temp(t, n.pos)
+				}
+			}
+		case *ExprStmt:
+			if call, ok := n.X.(*Call); ok {
+				if f, ok := call.Fn.(*Field); ok && call.method == nil && changing[f.Name] {
+					temp(f.X, n.pos)
+				}
+			}
 		case *LetStmt:
 			if n.Pat.sym != nil && clonable(n.Pat.t) && fromRow(n.X) {
 				copies[n.Pat.sym] = true
@@ -573,6 +611,40 @@ func (c *checker) lostChanges(code any) {
 				"`%s` is a copy of a part of a row, so this change is lost", s.Name)
 		}
 	}
+}
+
+// copyOfRow reports whether a call gives back a copy of something in a row, and names what was called:
+// a built-in function that was handed a part (sorted(row.parts)), or a method of a part whose result
+// is copied (row.by.get(k), row.parts.copy()). A list, map or set of plain values that a built-in
+// method gives back is not copied: row.prefs.setdefault(k, []) is the list in the row.
+func copyOfRow(x *Call) (string, bool) {
+	if x.t == nil {
+		return "", false
+	}
+	switch f := x.Fn.(type) {
+	case *Field:
+		if rowField(f.X) == nil || f.X.Type() == nil || tableOf(f.X.Type()) != nil {
+			return "", false
+		}
+		t := prune(x.t)
+		if x.method == nil && slices.Contains([]Kind{kList, kMap, kSet}, t.K) && !carries(t.Args[len(t.Args)-1]) {
+			return "", false
+		}
+		return f.Name, carries(t)
+	case *Ident:
+		if f.Sym != nil || !carries(x.t) {
+			return "", false
+		}
+		for _, a := range x.argv {
+			for cv, ok := a.(*Conv); ok; cv, ok = a.(*Conv) {
+				a = cv.X
+			}
+			if a != nil && rowField(a) != nil && a.Type() != nil && holdsParts(a.Type()) {
+				return f.Name, true
+			}
+		}
+	}
+	return "", false
 }
 
 // clonable reports whether values of a type can be changed in place, so that a row hands out copies.

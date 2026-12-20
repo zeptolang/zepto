@@ -1,0 +1,79 @@
+# The reference for harness.c: the same operations on the same tables, through the Go build. One line of the script is one
+# route: its operations stand between ";", and "!" at the end makes it fail, so that everything is undone.
+table A { name: str unique, n: int(0..9), tags: [int] = [], opt: int? }
+
+table B { a: A.id cascade, b: B.id? cascade, k: str(1..3), f: float = 0.0, unique(a, k) }
+
+table C { b: B.id, s: {str: [int]} = {} }
+
+fn num(s: str) -> int { return int(s) }
+
+fn op(w: [str]) -> str {
+    match w[0] {
+        "a" => { return str(A.add(name=w[1], n=num(w[2])).id) }
+        "b" => { return str(B.add(a=num(w[1]), b=if w[2] == "-" { none } else { num(w[2]) }, k=w[3], f=float(w[4])).id) }
+        "c" => { return str(C.add(b=num(w[1])).id) }
+        "dela" => { A.get(num(w[1]))!.delete() }
+        "delb" => { B.get(num(w[1]))!.delete() }
+        "delc" => { C.get(num(w[1]))!.delete() }
+        "name" => { A.get(num(w[1]))!.name = w[2] }
+        "n" => { A.get(num(w[1]))!.n = num(w[2]) }
+        "tag" => { A.get(num(w[1]))!.tags.append(num(w[2])) }
+        "tags" => { A.get(num(w[1]))!.tags = [num(x) for x in w[2:]] }
+        "share" => { # what is stored shares nothing with the variable
+            let xs = [num(x) for x in w[2:]]
+            let r = A.get(num(w[1]))!
+            r.tags = xs
+            xs.append(77)
+            r.tags.append(88)
+            return str(xs)
+        }
+        "opt" => { A.get(num(w[1]))!.opt = if w[2] == "-" { none } else { num(w[2]) } }
+        "move" => { B.get(num(w[1]))!.a = num(w[2]) }
+        "up" => { B.get(num(w[1]))!.b = if w[2] == "-" { none } else { num(w[2]) } }
+        "key" => { B.get(num(w[1]))!.k = w[2] }
+        "put" => { C.get(num(w[1]))!.s[w[2]] = [num(w[3])] }
+        "byname" => { return str([r.id for r in A.all(name=w[1])]) }
+        "byn" => { return str([r.id for r in A.all(n=num(w[1]))]) + str(A.count(n=num(w[1]))) }
+        "byopt" => { return str([r.id for r in A.all(opt=if w[1] == "-" { none } else { num(w[1]) })]) }
+        "bya" => { return str([r.id for r in B.all(a=num(w[1]))]) }
+        "byak" => { return str([r.id for r in B.all(a=num(w[1]), k=w[2])]) + str(if B.find(a=num(w[1]), k=w[2]) != none { 1 } else { 0 }) }
+        "byf" => { return str([r.id for r in B.all(f=float(w[1]))]) }
+        "all" => {
+            return f"{[(r.id, r.name, r.n, r.tags, r.opt) for r in A]} {[(r.id, r.a, r.b, r.k, r.f) for r in B]} {[(r.id, r.b, r.s) for r in C]}"
+        }
+        _ => { fail("unknown " + w[0]) }
+    }
+    return "ok"
+}
+
+route POST "/run" (req: Request) -> str {
+    let line = req.text()
+    let out: [str] = []
+    let bad = line.endswith("!")
+    for o in line.strip("!").split(";") {
+        let w = o.split()
+        if len(w) == 0 { continue }
+        if w[0] == "try" {
+            try { out.append(op(w[1:])) } catch e { out.append("caught " + e) }
+        } else {
+            out.append(op(w))
+        }
+    }
+    if bad { fail(418, " | ".join(out)) }
+    return " | ".join(out)
+}
+
+test "script" {
+    for line in read_file("script.txt").splitlines() {
+        let r = call("POST", "/run", body=line)
+        let text = r.body
+        if r.status != 200 {
+            let e: {str: str} = parse_json(r.body)
+            text = e["error"]
+        }
+        print(r.status, text)
+    }
+}
+
+fn main() {}

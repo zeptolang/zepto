@@ -1,0 +1,745 @@
+// Tables in memory: rows ordered by id, an index from values to rows for every column that is searched, the checks of
+// a change, and undoing. It behaves as runtime/table.go. What is written to the disk is in journal.c.
+#include "table.h"
+#include "journal.h"
+#include "strings.h"
+
+typedef struct TryFrame {
+    struct TryFrame *prev;
+    u64 sp;
+    u64 x[12];
+    f64 d[8];
+} TryFrame;
+__attribute__((returns_twice)) Str *rt_try_enter(TryFrame *f);
+void rt_try_leave(TryFrame *f);
+extern i64 rt_caught_status, rt_caught_has;
+extern bool rt_arena_on;
+_Noreturn void failStatus(i64 status, Str *msg);
+u64 rt_hash(Desc *d, u64 v);
+i64 strEq(Str *a, Str *b);
+List *list_copy(List *l);
+void *map_copy(void *m);
+i64 map_next(void *m, i64 i, i64 n);
+u64 map_key(void *m, i64 i);
+u64 map_val(void *m, i64 i);
+void map_set(void *m, u64 k, u64 v);
+
+// --- values ---
+
+static bool boxed(Desc *d) { return d->kind == K_INT || d->kind == K_FLOAT || d->kind == K_BOOL || d->kind == K_OPT; }
+
+// copies reports whether a value holds anything that could be changed (clone in web.go of the compiler).
+static bool copies(Desc *d) {
+    switch (d->kind) {
+    case K_LIST: case K_SET: case K_MAP: case K_STRUCT:
+        return true;
+    case K_OPT:
+        return copies(d->args[0]);
+    case K_TUPLE:
+        for (i64 i = 0; i < d->n; i++)
+            if (copies(d->args[i])) return true;
+    }
+    return false;
+}
+
+static Desc *field_desc(Desc *d, i64 i) { return d->args[2 + 2 * i]; }
+
+u64 value_copy(Desc *d, u64 v) {
+    switch (d->kind) {
+    case K_LIST: {
+        List *l = list_copy((List *)v);
+        if (copies(d->args[0]))
+            for (i64 i = 0; i < l->len; i++) list_set(l, i, value_copy(d->args[0], list_get(l, i)));
+        return (u64)l;
+    }
+    case K_SET:
+        return (u64)map_copy((void *)v);
+    case K_MAP: {
+        void *m = map_copy((void *)v);
+        if (copies(d->args[1])) {
+            i64 n = *(i64 *)m; // the number of entries, which does not change here
+            for (i64 i = map_next(m, 0, n); i >= 0; i = map_next(m, i + 1, n)) {
+                map_set(m, map_key(m, i), value_copy(d->args[1], map_val(m, i)));
+            }
+        }
+        return (u64)m;
+    }
+    case K_OPT:
+        if (v == 0 || !copies(d->args[0])) return v;
+        if (boxed(d->args[0])) return (u64)rt_box(value_copy(d->args[0], *(u64 *)v)); // T??
+        return value_copy(d->args[0], v);
+    case K_TUPLE: {
+        if (!copies(d)) return v;
+        u64 *t = rt_alloc(8 * d->n, SCAN);
+        for (i64 i = 0; i < d->n; i++) t[i] = value_copy(d->args[i], ((u64 *)v)[i]);
+        return (u64)t;
+    }
+    case K_STRUCT: {
+        u64 *s = rt_alloc(8 * (d->n ? d->n : 1), SCAN);
+        for (i64 i = 0; i < d->n; i++) s[i] = value_copy(field_desc(d, i), ((u64 *)v)[i]);
+        return (u64)s;
+    }
+    }
+    return v;
+}
+
+// --- a row and what is kept about it ---
+
+// A row is allocated with a few words in front of the columns.
+enum { H_SAVED, H_NOTED, H_WAS, HEAD }; // the transaction that has saved and noted it; what it was before the change that goes on
+#define HEADER(r) ((r) - HEAD)
+
+static Row row_new(i64 ncols) { return (u64 *)rt_alloc(8 * (HEAD + ncols), SCAN) + HEAD; }
+
+// --- indexes ---
+
+// The rows with one value in a column, in the order of ids.
+typedef struct Slot {
+    u64 h; // the hash with the top bit set, or 0 for a slot that was never used
+    u64 key;
+    Row *rows; // 0 while there is only one
+    Row one;
+    i64 n, cap;
+} Slot;
+
+typedef struct Index {
+    Desc *d;
+    Slot *s;
+    i64 size, used;
+} Index;
+
+typedef struct Table {
+    TableDecl *d;
+    Row *rows;
+    i64 n, cap;
+    i64 last; // the highest id ever used
+    Index **index; // per column, 0 until it is first searched
+    bool deep;     // a column holds something that could be changed
+    i64 npointers; // columns of any table that refer to this one
+    struct Pointer { struct Table *from; i64 col; bool cascade; } *pointers;
+} Table;
+
+static ProgramDecl *program;
+static bool data_is_open;
+bool tables_migrating; // rules are not checked while migrates run (schema.c)
+bool tables_in_test;
+
+#define TOP ((u64)1 << 63)
+
+static u64 hash_of(Desc *d, u64 v) {
+    if (d->kind == K_OPT) {
+        if (v == 0) return TOP | 1;
+        return hash_of(d->args[0], boxed(d->args[0]) ? *(u64 *)v : v);
+    }
+    return rt_hash(d, v) | TOP;
+}
+
+static Slot *index_find(Index *x, u64 v, bool make) {
+    u64 h = hash_of(x->d, v);
+    if (make && (x->used + 1) * 2 > x->size) {
+        Index big = {x->d, 0, 16, 0};
+        i64 live = 0;
+        for (i64 i = 0; i < x->size; i++) live += x->s[i].n > 0;
+        while (big.size < live * 4) big.size *= 2;
+        big.s = rt_alloc(big.size * sizeof(Slot), SCAN);
+        for (i64 i = 0; i < x->size; i++) {
+            if (x->s[i].n == 0) continue; // a value that no row has any more
+            i64 at = x->s[i].h & (big.size - 1);
+            while (big.s[at].h) at = (at + 1) & (big.size - 1);
+            big.s[at] = x->s[i], big.used++;
+        }
+        *x = big;
+    }
+    if (x->size == 0) return 0;
+    for (i64 at = h & (x->size - 1);; at = (at + 1) & (x->size - 1)) {
+        Slot *s = &x->s[at];
+        if (s->h == 0) {
+            if (!make) return 0;
+            s->h = h, s->key = v, x->used++;
+            return s;
+        }
+        if (s->h == h && rt_eq(x->d, s->key, v)) return s;
+    }
+}
+
+static Row *slot_rows(Slot *s) { return s->rows ? s->rows : &s->one; }
+
+static i64 position(Row *rows, i64 n, i64 id) { // of the first row whose id is not below
+    if (n > 0 && (i64)rows[n - 1][0] < id) return n;
+    i64 lo = 0, hi = n;
+    while (lo < hi) {
+        i64 m = lo + (hi - lo) / 2;
+        if ((i64)rows[m][0] < id) lo = m + 1;
+        else hi = m;
+    }
+    return lo;
+}
+
+static void insert(Row **rows, i64 *n, i64 *cap, i64 at, Row r) {
+    if (*n == *cap) {
+        i64 c = *cap ? *cap * 2 : 4;
+        Row *b = rt_alloc(c * 8, SCAN);
+        if (*n) memcpy(b, *rows, *n * 8);
+        *rows = b, *cap = c;
+    }
+    memmove(*rows + at + 1, *rows + at, (*n - at) * 8);
+    (*rows)[at] = r;
+    ++*n;
+}
+
+static void cut(Row *rows, i64 *n, i64 at) {
+    memmove(rows + at, rows + at + 1, (*n - at - 1) * 8);
+    rows[--*n] = 0;
+}
+
+static void index_add(Index *x, u64 v, Row r) {
+    Slot *s = index_find(x, v, true);
+    if (s->n == 0) {
+        s->key = v, s->one = r, s->rows = 0, s->n = 1, s->cap = 0; // the key is a value that a row holds now
+        return;
+    }
+    if (!s->rows) {
+        if (s->one == r) return;
+        s->cap = 4, s->rows = rt_alloc(4 * 8, SCAN), s->rows[0] = s->one, s->one = 0;
+    }
+    i64 at = position(s->rows, s->n, (i64)r[0]);
+    if (at < s->n && s->rows[at] == r) return;
+    insert(&s->rows, &s->n, &s->cap, at, r);
+}
+
+static void index_cut(Index *x, u64 v, Row r) {
+    Slot *s = index_find(x, v, false);
+    if (!s || s->n == 0) return;
+    Row *rows = slot_rows(s);
+    i64 at = position(rows, s->n, (i64)r[0]);
+    if (at == s->n || rows[at] != r) return;
+    cut(rows, &s->n, at); // the key stays: values are never changed in place
+}
+
+// index_of makes the index of a column when it is first searched.
+static Index *index_of(Table *t, i64 col) {
+    if (t->index[col]) return t->index[col];
+    bool was = rt_arena_on;
+    rt_arena_on = false; // it stays when the request that first needed it is over
+    Index *x = rt_alloc(sizeof(Index), SCAN);
+    x->d = field_desc(t->d->row, col);
+    for (i64 i = 0; i < t->n; i++) index_add(x, t->rows[i][col], t->rows[i]);
+    t->index[col] = x;
+    rt_arena_on = was;
+    return x;
+}
+
+static void link_row(Table *t, Row r) {
+    for (i64 c = 0; c < t->d->ncols; c++)
+        if (t->index[c]) index_add(t->index[c], r[c], r);
+}
+
+static void unlink_row(Table *t, Row r) {
+    for (i64 c = 0; c < t->d->ncols; c++)
+        if (t->index[c]) index_cut(t->index[c], r[c], r);
+}
+
+static Row by_id(Table *t, i64 id) {
+    if (id < 1 || id > t->last) return 0;
+    if (id <= t->n && (i64)t->rows[id - 1][0] == id) return t->rows[id - 1]; // nothing was deleted before it
+    i64 at = position(t->rows, t->n, id);
+    return at < t->n && (i64)t->rows[at][0] == id ? t->rows[at] : 0;
+}
+
+static void put(Table *t, Row r) {
+    i64 id = (i64)r[0];
+    insert(&t->rows, &t->n, &t->cap, position(t->rows, t->n, id), r);
+    if (id > t->last) t->last = id;
+    link_row(t, r);
+}
+
+static void take(Table *t, Row r) {
+    i64 at = position(t->rows, t->n, (i64)r[0]);
+    if (at < t->n && t->rows[at] == r) cut(t->rows, &t->n, at);
+    unlink_row(t, r);
+}
+
+// --- the transaction ---
+
+enum { U_ADD, U_DELETE, U_CHANGE };
+
+typedef struct Undo {
+    i64 kind;
+    Table *t;
+    Row r, old;
+    i64 last;
+} Undo;
+
+typedef struct Change {
+    Table *t;
+    i64 id;
+    Row r;
+} Change;
+
+static struct {
+    u64 no; // the number of this transaction; rows remember the last one that touched them
+    Undo *undo;
+    i64 nundo, capundo;
+    Change *changes; // the rows to store, once each, in the order in which they were first touched
+    i64 nchanges, capchanges;
+    Row *open; // rows whose change goes on
+    i64 nopen, capopen;
+} tx;
+
+static void *grown(void *p, i64 n, i64 *cap, i64 size) {
+    if (n < *cap) return p;
+    i64 c = *cap ? *cap * 2 : 8;
+    void *b = rt_alloc(c * size, SCAN);
+    if (n) memcpy(b, p, n * size);
+    *cap = c;
+    return b;
+}
+
+static void undo_later(i64 kind, Table *t, Row r, Row old, i64 last) {
+    tx.undo = grown(tx.undo, tx.nundo, &tx.capundo, sizeof(Undo));
+    tx.undo[tx.nundo++] = (Undo){kind, t, r, old, last};
+}
+
+static void note(Table *t, Row r) {
+    if (HEADER(r)[H_NOTED] == tx.no) return;
+    HEADER(r)[H_NOTED] = tx.no;
+    tx.changes = grown(tx.changes, tx.nchanges, &tx.capchanges, sizeof(Change));
+    tx.changes[tx.nchanges++] = (Change){t, (i64)r[0], r};
+}
+
+static void clear_tx(void) {
+    // the arrays are dropped, not reused: a large transaction would keep its rows otherwise
+    if (tx.capundo > 64) tx.undo = 0, tx.capundo = 0;
+    else if (tx.nundo) memset(tx.undo, 0, tx.nundo * sizeof(Undo));
+    if (tx.capchanges > 64) tx.changes = 0, tx.capchanges = 0;
+    else if (tx.nchanges) memset(tx.changes, 0, tx.nchanges * sizeof(Change));
+    for (i64 i = 0; i < tx.nopen; i++) HEADER(tx.open[i])[H_WAS] = 0;
+    tx.nundo = tx.nchanges = tx.nopen = 0;
+    tx.no++;
+}
+
+bool tx_changed(void) { return tx.nundo > 0 || tx.nchanges > 0; }
+
+void tx_undo(void) {
+    for (i64 i = tx.nundo - 1; i >= 0; i--) {
+        Undo *u = &tx.undo[i];
+        switch (u->kind) {
+        case U_ADD: // nobody has seen this id
+            take(u->t, u->r);
+            u->t->last = u->last;
+            break;
+        case U_DELETE:
+            put(u->t, u->r);
+            break;
+        case U_CHANGE:
+            unlink_row(u->t, u->r);
+            memcpy(u->r, u->old, 8 * u->t->d->ncols);
+            link_row(u->t, u->r);
+        }
+    }
+    clear_tx();
+}
+
+i64 tables_changing(void) { return tx.nopen; }
+
+void table_give_up(i64 changing) {
+    while (tx.nopen > changing) HEADER(tx.open[--tx.nopen])[H_WAS] = 0;
+}
+
+i64 tx_commit(void) {
+    if (tx.nchanges == 0 || !journal_open()) {
+        clear_tx();
+        return journal_last();
+    }
+    JournalLine l = {0};
+    for (i64 i = 0; i < tx.nchanges; i++) {
+        Change *c = &tx.changes[i];
+        Row now = by_id(c->t, c->id);
+        journal_row(&l, c->t->d, c->id, now == c->r ? now : 0);
+    }
+    i64 no = journal_write(&l); // fails with a status of its own
+    if (no < 0) {
+        tx_undo();
+        if (no == -2) failStatus(503, S("the data cannot be stored at the moment"));
+        fail(journal_why());
+    }
+    clear_tx();
+    return no;
+}
+
+// --- what a row must be like ---
+
+static Str *spaced(Str *name) {
+    u8 *p;
+    Str *s = str_buf(name->len, &p);
+    for (i64 i = 0; i < name->len; i++) p[i] = name->p[i] == '_' ? ' ' : name->p[i];
+    return s;
+}
+
+// The id that a column refers to, or 0 for none.
+static i64 referred(Table *t, Row r, i64 c) {
+    if (field_desc(t->d->row, c)->kind == K_OPT) return r[c] ? *(i64 *)r[c] : 0;
+    return (i64)r[c];
+}
+
+Str *table_dangling(Table *t, Row r, i64 *col) {
+    for (i64 c = 0; c < t->d->ncols; c++) {
+        TableDecl *to = t->d->cols[c].ref;
+        if (!to || (field_desc(t->d->row, c)->kind == K_OPT && r[c] == 0)) continue;
+        i64 id = referred(t, r, c);
+        if (!by_id(to->table, id)) {
+            *col = c;
+            return rt_sprintf("%s: there is no %s %d", t->d->cols[c].name, to->name, id);
+        }
+    }
+    return 0;
+}
+
+Str *table_rule(Table *t, Row r) {
+    for (i64 c = 0; c < t->d->ncols; c++) {
+        if (!t->d->cols[c].check) continue;
+        Str *m = t->d->cols[c].check(r[c]);
+        if (m) return rt_sprintf("%s %s", t->d->cols[c].name, m);
+    }
+    return 0;
+}
+
+static bool same_value(Table *t, Row a, Row b, i64 c) { return rt_eq(field_desc(t->d->row, c), a[c], b[c]); }
+
+static Str *conflict(Table *t, Row r) {
+    for (i64 c = 0; c < t->d->ncols; c++) {
+        if (!(t->d->cols[c].flags & COL_UNIQUE)) continue;
+        Slot *s = index_find(index_of(t, c), r[c], false);
+        for (i64 i = 0; s && i < s->n; i++)
+            if (slot_rows(s)[i] != r) return rt_sprintf("this %s is already taken", spaced(t->d->cols[c].name));
+    }
+    i64 *set = t->d->sets;
+    for (i64 k = 0; k < t->d->nsets; k++, set += 1 + set[0]) {
+        Slot *few = 0; // the shortest list of rows that have one of the values
+        bool none = false;
+        for (i64 i = 1; i <= set[0] && !none; i++) {
+            Slot *s = index_find(index_of(t, set[i]), r[set[i]], false);
+            if (!s || s->n == 0) none = true;
+            else if (!few || s->n < few->n) few = s;
+        }
+        for (i64 i = 0; !none && few && i < few->n; i++) {
+            Row o = slot_rows(few)[i];
+            bool same = o != r;
+            for (i64 j = 1; j <= set[0] && same; j++) same = same_value(t, o, r, set[j]);
+            if (!same) continue;
+            Buf b = {0};
+            buf_c(&b, "this ");
+            for (i64 j = 1; j <= set[0]; j++) {
+                if (j > 1) buf_c(&b, " and ");
+                buf_str(&b, spaced(t->d->cols[set[j]].name));
+            }
+            buf_c(&b, " are already taken together");
+            return buf_done(&b);
+        }
+    }
+    return 0;
+}
+
+// wrong returns why a row must not be stored like this, or 0. The rules are code of the program: what fails in them
+// comes back as the message, and *status says which status it had, or -1 for an ordinary failure.
+static Str *wrong(Table *t, Row r, i64 *status) {
+    i64 col;
+    *status = 409;
+    Str *m = table_dangling(t, r, &col);
+    if (m) return m;
+    TryFrame f;
+    Str *why = rt_try_enter(&f);
+    if (why) {
+        *status = rt_caught_has ? rt_caught_status : -1;
+        return why;
+    }
+    m = table_rule(t, r);
+    rt_try_leave(&f);
+    return m ? m : conflict(t, r);
+}
+
+static _Noreturn void refuse(i64 status, Str *m) {
+    if (status < 0) fail(m);
+    failStatus(status, m);
+}
+
+// --- what programs call ---
+
+static Table *ready(TableDecl *d) {
+    if (program->serves && !data_is_open && !tables_in_test)
+        failf("table `%s` is used before serve() has read the stored rows, so it would look empty: use tables in routes, and write a `migrate` to change stored rows at the start", d->name);
+    return d->table;
+}
+
+static Table *alive(TableDecl *d, Row r) {
+    Table *t = d->table;
+    if (by_id(t, (i64)r[0]) != r) failf("this row of %s was deleted", d->name);
+    return t;
+}
+
+static void own(Table *t, Row r) { // nothing in the row is shared with anything else
+    if (!t->deep) return;
+    for (i64 c = 0; c < t->d->ncols; c++) r[c] = value_copy(field_desc(t->d->row, c), r[c]);
+}
+
+Row table_add(TableDecl *d, Row fresh) {
+    Table *t = ready(d);
+    bool was = rt_arena_on;
+    rt_arena_on = false;
+    Row r = row_new(d->ncols);
+    memcpy(r, fresh, 8 * d->ncols);
+    i64 last = t->last, status;
+    r[0] = (u64)(last + 1);
+    own(t, r);
+    Str *m = tables_migrating ? 0 : wrong(t, r, &status);
+    if (m) {
+        rt_arena_on = was;
+        refuse(status, m);
+    }
+    put(t, r);
+    undo_later(U_ADD, t, r, 0, last);
+    note(t, r);
+    rt_arena_on = was;
+    return r;
+}
+
+static Row copy_of(Table *t, Row r) {
+    Row c = row_new(t->d->ncols);
+    memcpy(c, r, 8 * t->d->ncols);
+    own(t, c);
+    return c;
+}
+
+void table_before(TableDecl *d, Row r) {
+    Table *t = alive(d, r);
+    bool arena = rt_arena_on;
+    rt_arena_on = false;
+    u64 *h = HEADER(r);
+    Row was = copy_of(t, r);
+    if (h[H_SAVED] != tx.no) {
+        h[H_SAVED] = tx.no;
+        undo_later(U_CHANGE, t, r, was, 0); // nobody changes was: table_after gives the row copies
+    }
+    if (!h[H_WAS]) {
+        tx.open = grown(tx.open, tx.nopen, &tx.capopen, 8);
+        tx.open[tx.nopen++] = r;
+    }
+    h[H_WAS] = (u64)was;
+    note(t, r); // whatever happens to it from here on is stored
+    rt_arena_on = arena;
+}
+
+static void change_over(Row r) {
+    HEADER(r)[H_WAS] = 0;
+    for (i64 i = tx.nopen - 1; i >= 0; i--)
+        if (tx.open[i] == r) {
+            memmove(tx.open + i, tx.open + i + 1, (tx.nopen - i - 1) * 8);
+            tx.nopen--;
+            return;
+        }
+}
+
+static void move(Table *t, Row from, Row to, Row r) { // in the indexes, from the values of one to those of the other
+    for (i64 c = 0; c < t->d->ncols; c++) {
+        if (!t->index[c] || same_value(t, from, to, c)) continue;
+        index_cut(t->index[c], from[c], r);
+        index_add(t->index[c], to[c], r);
+    }
+}
+
+void table_after(TableDecl *d, Row r) {
+    Table *t = d->table;
+    Row was = (Row)HEADER(r)[H_WAS];
+    if (!was) return;
+    bool arena = rt_arena_on;
+    rt_arena_on = false;
+    change_over(r);
+    own(t, r);
+    move(t, was, r, r);
+    i64 status;
+    Str *m = tables_migrating ? 0 : wrong(t, r, &status);
+    if (m) { // the change did not happen, also for a program that catches the failure
+        Row now = row_new(d->ncols);
+        memcpy(now, r, 8 * d->ncols);
+        move(t, now, was, r);
+        Row back = copy_of(t, was); // was may serve an undo
+        memcpy(r, back, 8 * d->ncols);
+        rt_arena_on = arena;
+        refuse(status, m);
+    }
+    rt_arena_on = arena;
+}
+
+static void delete_row(Table *t, Row r) {
+    table_before(t->d, r);
+    change_over(r);
+    take(t, r);
+    undo_later(U_DELETE, t, r, 0, 0);
+}
+
+typedef struct Gone {
+    Table *t;
+    Row r;
+} Gone;
+
+void table_delete(TableDecl *d, Row r) {
+    Table *t = alive(d, r);
+    bool arena = rt_arena_on;
+    rt_arena_on = false;
+    if (t->npointers == 0) {
+        delete_row(t, r);
+        rt_arena_on = arena;
+        return;
+    }
+    // Everything that goes with it, found before anything is deleted.
+    i64 n = 1, cap = 0;
+    Gone *gone = grown(0, 0, &cap, sizeof(Gone));
+    gone[0] = (Gone){t, r};
+    Index seen = {0};
+    static const Desc word = {K_INT, 0};
+    seen.d = (Desc *)&word;
+    index_add(&seen, (u64)r, r);
+    for (i64 i = 0; i < n; i++) {
+        Table *x = gone[i].t;
+        for (i64 p = 0; p < x->npointers; p++) {
+            if (!x->pointers[p].cascade) continue;
+            Table *from = x->pointers[p].from;
+            i64 c = x->pointers[p].col;
+            u64 id = gone[i].r[0];
+            Slot *s = index_find(index_of(from, c), field_desc(from->d->row, c)->kind == K_OPT ? (u64)&id : id, false);
+            for (i64 k = 0; s && k < s->n; k++) {
+                Row o = slot_rows(s)[k];
+                Slot *q = index_find(&seen, (u64)o, false);
+                if (q && q->n) continue;
+                index_add(&seen, (u64)o, o);
+                gone = grown(gone, n, &cap, sizeof(Gone));
+                gone[n++] = (Gone){from, o};
+            }
+        }
+    }
+    for (i64 i = 0; i < n && !tables_migrating; i++) { // who stays and refers to one that goes
+        Table *x = gone[i].t;
+        for (i64 p = 0; p < x->npointers; p++) {
+            if (x->pointers[p].cascade) continue;
+            Table *from = x->pointers[p].from;
+            i64 c = x->pointers[p].col;
+            u64 id = gone[i].r[0];
+            Slot *s = index_find(index_of(from, c), field_desc(from->d->row, c)->kind == K_OPT ? (u64)&id : id, false);
+            for (i64 k = 0; s && k < s->n; k++) {
+                Row o = slot_rows(s)[k];
+                Slot *q = index_find(&seen, (u64)o, false);
+                if (q && q->n) continue;
+                rt_arena_on = arena;
+                failStatus(409, rt_sprintf("%s %d cannot be deleted: %s %d refers to it", x->d->name, (i64)id, from->d->name, (i64)o[0]));
+            }
+        }
+    }
+    for (i64 i = n - 1; i >= 0; i--) delete_row(gone[i].t, gone[i].r); // first those that refer
+    rt_arena_on = arena;
+}
+
+Row table_get(TableDecl *d, i64 id) { return by_id(ready(d), id); }
+
+static bool matches(Table *t, Row r, i64 n, const u64 *conds) {
+    for (i64 i = 0; i < n; i++)
+        if (!rt_eq(field_desc(t->d->row, (i64)conds[2 * i]), r[conds[2 * i]], conds[2 * i + 1])) return false;
+    return true;
+}
+
+// The shortest list of rows that meet one of the conditions; n > 0.
+static Row *candidates(Table *t, i64 n, const u64 *conds, i64 *len) {
+    Row *best = 0;
+    for (i64 i = 0; i < n; i++) {
+        Slot *s = index_find(index_of(t, (i64)conds[2 * i]), conds[2 * i + 1], false);
+        if (!s || s->n == 0) {
+            *len = 0;
+            return 0;
+        }
+        if (i == 0 || s->n < *len) best = slot_rows(s), *len = s->n;
+    }
+    return best;
+}
+
+Row table_find(TableDecl *d, i64 n, const u64 *conds) {
+    Table *t = ready(d);
+    if (n == 0) return t->n ? t->rows[0] : 0;
+    i64 len;
+    Row *rows = candidates(t, n, conds, &len);
+    for (i64 i = 0; i < len; i++)
+        if (n == 1 || matches(t, rows[i], n, conds)) return rows[i];
+    return 0;
+}
+
+List *table_all(TableDecl *d, i64 n, const u64 *conds) {
+    if (n == 0) return table_list(d);
+    Table *t = ready(d);
+    i64 len;
+    Row *rows = candidates(t, n, conds, &len);
+    if (n == 1) {
+        List *l = list_new(len, 8, SCAN);
+        if (len) memcpy(l->data, rows, len * 8);
+        return l;
+    }
+    List *l = list_new(0, 8, SCAN);
+    for (i64 i = 0; i < len; i++)
+        if (matches(t, rows[i], n, conds)) list_push(l, (u64)rows[i]);
+    return l;
+}
+
+i64 table_count(TableDecl *d, i64 n, const u64 *conds) {
+    Table *t = ready(d);
+    if (n == 0) return t->n;
+    i64 len, c = 0;
+    Row *rows = candidates(t, n, conds, &len);
+    if (n == 1) return len;
+    for (i64 i = 0; i < len; i++) c += matches(t, rows[i], n, conds);
+    return c;
+}
+
+List *table_list(TableDecl *d) {
+    Table *t = ready(d);
+    List *l = list_new(t->n, 8, SCAN);
+    if (t->n) memcpy(l->data, t->rows, t->n * 8);
+    return l;
+}
+
+Row table_next(TableDecl *d, i64 *pos) {
+    Table *t = ready(d);
+    return *pos < t->n ? t->rows[(*pos)++] : 0;
+}
+
+// --- the start ---
+
+void tables_init(ProgramDecl *p) {
+    program = p;
+    tx.no = 1;
+    for (i64 i = 0; i < p->ntables; i++) {
+        Table *t = rt_alloc(sizeof(Table), SCAN);
+        t->d = p->tables[i];
+        t->index = rt_alloc(8 * t->d->ncols, SCAN);
+        for (i64 c = 0; c < t->d->ncols; c++) t->deep = t->deep || copies(field_desc(t->d->row, c));
+        p->tables[i]->table = t;
+    }
+    for (i64 pass = 0; pass < 2; pass++) { // who refers to whom, in the order of the declarations
+        for (i64 i = 0; i < p->ntables; i++) {
+            TableDecl *d = p->tables[i];
+            for (i64 c = 0; c < d->ncols; c++) {
+                if (!d->cols[c].ref) continue;
+                Table *to = d->cols[c].ref->table;
+                if (pass == 1) {
+                    if (!to->pointers) to->pointers = rt_alloc(to->npointers * sizeof *to->pointers, SCAN), to->npointers = 0;
+                    to->pointers[to->npointers++] = (struct Pointer){d->table, c, (d->cols[c].flags & COL_CASCADE) != 0};
+                } else to->npointers++;
+            }
+        }
+    }
+}
+
+void tables_reset(void) {
+    for (i64 i = 0; i < program->ntables; i++) {
+        Table *t = program->tables[i]->table;
+        t->rows = 0, t->n = t->cap = t->last = 0;
+        memset(t->index, 0, 8 * t->d->ncols);
+    }
+    clear_tx();
+}

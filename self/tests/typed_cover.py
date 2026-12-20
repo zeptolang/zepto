@@ -80,9 +80,9 @@ def facts(text):
                 found.add(what)
             continue
         found.add("expr " + what)
-        for m in re.finditer(r" c=([^ ]+)", line):
-            for c in m.group(1).split(","):
-                found.add("c=" + c.split(">")[0])
+        if " c=" in line:  # the conversions are the last thing on a line; their types may have spaces
+            for m in re.finditer(r"(?:c=|,)(\w+)>", line[line.index(" c="):]):
+                found.add("c=" + m.group(1))
         for m in re.finditer(r" n=(\S+)", line):
             found.add("n=" + m.group(1))
         for f in (" u", " b", " fv", " partial", " d="):

@@ -66,6 +66,26 @@ s.stop()
 p = tool("backup", s.dir, work + "/last")
 check(p.returncode == 0 and state(work + "/last")[0] == final, "a copy of the stopped service is its data")
 check(tool("backup", s.dir, s.dir).returncode == 1, "the copy needs a folder of its own")
+# never over data: with the folders swapped, the old copy would replace the live file (a review found it)
+s.start()
+live = Path(s.dir, "tables.jsonl").read_bytes()
+p = tool("backup", work + "/last", s.dir)
+check(p.returncode == 2 and "already holds data; nothing was copied" in p.stderr and Path(s.dir, "tables.jsonl").read_bytes() == live,
+      "a copy onto the folder of a running service is refused and changes nothing", p.returncode, p.stderr)
+check(s.post("/items", json={"name": "after"}).status == 201, "the service goes on")
+s.stop()
+check(Path(s.dir, "tables.jsonl").read_bytes().startswith(live) and len(Path(s.dir, "tables.jsonl").read_bytes()) > len(live), "and keeps what it wrote")
+p = tool("backup", s.dir, work + "/last")
+check(p.returncode == 2 and "already holds data" in p.stderr, "a copy onto an earlier copy is refused", p.returncode, p.stderr)
+empty = Path(work, "empty-but-served"); empty.mkdir()
+other = Server([work + "/store"]); shutil.rmtree(other.dir); other.dir = str(empty)
+def busy():
+    other.start()
+    Path(empty, "tables.jsonl").rename(Path(empty, "moved.jsonl"))   # only the lock is left to tell
+    p = tool("backup", work + "/last", str(empty))
+    check(p.returncode == 2 and "a service is running on" in p.stderr, "a copy into a folder that a service holds is refused", p.returncode, p.stderr)
+    Path(empty, "moved.jsonl").rename(Path(empty, "tables.jsonl")); other.stop()
+t = threading.Thread(target=busy); t.start(); t.join()
 
 # --- a damaged file ---
 f = Path(s.dir, "tables.jsonl")
@@ -76,11 +96,11 @@ lines[row] = lines[row][:len(lines[row]) // 2]
 damaged = b"\n".join(lines) + b'[["Item", {"id": 7, "na'
 f.write_bytes(damaged)
 last = Path(work, "last", "tables.jsonl").read_bytes()
-p = tool("backup", s.dir, work + "/last")
+p = tool("backup", s.dir, work + "/last-damaged")   # a folder of its own: "last" holds a copy already
 check(p.returncode == 1 and f"line {row + 1} cannot be read" in p.stderr and "zepto repair" in p.stderr, "a file with a line that cannot be read is not copied", p.stderr)
 check(Path(work, "last", "tables.jsonl").read_bytes() == last and os.listdir(work + "/last") == ["tables.jsonl"], "and the copy that was there stays")
 p = tool("repair", s.dir)
-check(p.returncode == 1 and f"left out line {row + 1}: " in p.stdout and f"it seems to change: Item {lost['id']}" in p.stdout and "was not written completely" in p.stdout, "repair says what it leaves out", p.stdout, p.stderr)
+check(p.returncode == 0 and f"left out line {row + 1}: " in p.stdout and f"it seems to change: Item {lost['id']}" in p.stdout and "was not written completely" in p.stdout, "repair says what it leaves out", p.stdout, p.stderr)
 check(f.read_bytes() == damaged, "repair does not touch the file")
 fixed = Path(s.dir, "tables.jsonl.repaired").read_bytes().split(b"\n")
 check(fixed[1:] == lines[1:row] + lines[row + 1:] and fixed[0] != lines[0] and json.loads(fixed[0])[2]["tables"] == json.loads(lines[0])[2]["tables"],

@@ -62,7 +62,7 @@ route GET "/bad-address" (url: str) -> str {
 
 route GET "/status/{n}" (n: int) -> {str: str} {
     let r = fetch(up(f"/status/{n}"))
-    return {"status": str(r.status), "body": r.body, "type": r.type, "x": r.headers.get("x-upstream", "?")}
+    return {"status": str(r.status), "body": r.body, "type": r.type, "x": r.headers.get("X-Upstream", "?")}
 }
 
 route POST "/echo" (how: str) -> str {
@@ -121,7 +121,7 @@ route POST "/hours" (hours: int = body) -> int { return hours }
 
 route GET "/redirect" () -> str {
     let r = fetch(up("/moved"), method="POST", body="{}")
-    return f"{r.status} {r.headers.get("location", "")}"
+    return f"{r.status} {r.headers.get("Location", "")}"
 }
 
 route GET "/health" () -> str { return "ok" }

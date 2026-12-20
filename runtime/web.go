@@ -288,6 +288,10 @@ func (q *webRequest) json() *jsonNode {
 			q.node = n
 			return n
 		}
+		if strings.TrimSpace(q.body) == "" { // no body: an object without fields, so fields with defaults work
+			q.node = &jsonNode{kind: '{', request: true}
+			return q.node
+		}
 		if !utf8.ValidString(q.body) {
 			failStatus(400, "the body is not valid UTF-8")
 		}
@@ -605,9 +609,9 @@ func attempt(found *route, q *webRequest, run *routeRun) (a *webAnswer) {
 // password is hashed. While fetch waits others may change rows: SPEC says to read them again. A hash,
 // though, often stands between a check and the change it allows (register: find, then add), so if
 // another route wrote meanwhile, the route stops right there (restartRun, which `try` does not catch),
-// is undone, and runs once more from the start, alone throughout: the hashes and the answers of fetch
-// from the first run are used again, so the second run is quick and asks no other service twice. So
-// the part before the first hash may run twice, the rest runs once, and there is never a third run.
+// is undone, and runs once more from the start, alone throughout: the hashes of the first run are used
+// again, call by call, so the second run is quick. So the part before the first hash may run twice, the
+// rest runs once, and there is never a third run.
 //
 // Only routes that touch nothing but tables may run twice (repeat, found by the compiler: mayRepeat in
 // fast.go); others, every block, and a route after its first fetch hash under the lock.
@@ -745,8 +749,10 @@ func fetch_(address, method, body string, headers *Map[string, string], timeout 
 	if run != nil {
 		run.waited = true // from now on hashes stay under the lock: the route never runs twice
 		goEnter()
-		a, why = fetchNow(address, method, body, h, timeout)
-		goLeave()
+		func() {
+			defer goLeave() // also if fetchNow panics: the lock must be held again when the panic arrives
+			a, why = fetchNow(address, method, body, h, timeout)
+		}()
 	} else {
 		a, why = fetchNow(address, method, body, h, timeout)
 	}
@@ -771,7 +777,7 @@ func fake_fetch_(prefix, body string, status int, kind string, headers *Map[stri
 	}
 	a := &webAnswer{status: status, kind: kind, body: body, headers: &Map[string, string]{}}
 	for it := headers.iter(); it.next(); { // as a real answer has them
-		a.headers.set(strings.ToLower(it.k), it.v)
+		a.headers.set(http.CanonicalHeaderKey(it.k), it.v)
 	}
 	for i := range fetchFakes {
 		if fetchFakes[i].prefix == prefix {
@@ -826,7 +832,7 @@ func fetchNow(address, method, body string, h http.Header, timeout float64) (*we
 		if err == nil {
 			a := &webAnswer{status: res.StatusCode, kind: res.Header.Get("Content-Type"), body: string(b), headers: &Map[string, string]{}}
 			for k, v := range res.Header {
-				a.headers.set(strings.ToLower(k), strings.Join(v, ", "))
+				a.headers.set(k, strings.Join(v, ", ")) // canonical, as in call: Content-Type, Set-Cookie
 			}
 			return a, ""
 		}
@@ -909,27 +915,19 @@ func (job everyJob) once() bool {
 	return true
 }
 
-// attempt reports false if the block has to run again (see routeRun).
-func (job everyJob) attempt(run *routeRun) (done bool) {
+// attempt runs the block once; it never runs twice, since it hashes under the lock (see routeRun).
+func (job everyJob) attempt(run *routeRun) {
 	defer func() {
-		x := recover()
-		if x == nil {
-			return
+		if x := recover(); x != nil {
+			rollback()
+			fmt.Fprintf(errLog, "every (%s): %s\n%s", job.at, errorText(x), zeptoTrace())
 		}
-		rollback()
-		if _, ok := x.(restartRun); ok {
-			done = false
-			return
-		}
-		done = true
-		fmt.Fprintf(errLog, "every (%s): %s\n%s", job.at, errorText(x), zeptoTrace())
 	}()
 	job.run()
 	if changed() {
 		writes++
 	}
 	commit()
-	return true
 }
 
 // zeptoTrace lists the places in the Zepto program that led to the current failure.

@@ -5,6 +5,7 @@ import (
 	"maps"
 	"math"
 	"math/big"
+	"os"
 	"reflect"
 	"slices"
 	"strconv"
@@ -12,6 +13,13 @@ import (
 )
 
 var bigZero = big.NewInt(0)
+
+// runtimeTests: the program is built for the tests of the runtime, which may kill it at a named point,
+// make fsync fail or shorten the time of a test by environment variables (testHooks). Any other
+// program ignores those variables.
+func runtimeTests() bool {
+	return os.Getenv("ZEPTO_RUNTIME_TESTS") != "" || os.Getenv("ZEPTO_RACE") != ""
+}
 
 func intLit(n int64) Expr { return &IntLit{node{t: tyInt}, big.NewInt(n)} }
 
@@ -126,7 +134,7 @@ func generate(p *Program) string {
 	for _, path := range slices.Sorted(maps.Keys(g.imported)) {
 		head += "import " + g.imported[path] + " " + strconv.Quote(path) + "\n"
 	}
-	head += fmt.Sprintf("\nvar _ = math.Pi\n\nconst goCallsBack = %v\n\n", p.callbacks)
+	head += fmt.Sprintf("\nvar _ = math.Pi\n\nconst goCallsBack = %v\n\nconst testHooks = %v\n\n", p.callbacks, runtimeTests())
 	return head + lineComments(strings.Join(g.lines, "\n"), strings.Count(head, "\n")) + "\n"
 }
 

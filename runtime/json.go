@@ -315,7 +315,7 @@ func jsonToFloat(n *jsonNode) float64 {
 	}
 	f, err := strconv.ParseFloat(n.text, 64)
 	if err != nil {
-		n.bad("a number in the range of a float")
+		failf("JSON: %s is too large for a float", n.path())
 	}
 	return f
 }

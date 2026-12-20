@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 )
 
 // `zepto backup DATA DEST` and `zepto repair DATA` work on the data file of a service, tables.jsonl,
@@ -146,6 +147,19 @@ func backup(data, dest string) int {
 	if a, _ := filepath.Abs(data); a == func() string { b, _ := filepath.Abs(dest); return b }() {
 		return dataFail("the copy needs a folder of its own, not %s", data)
 	}
+	// Never over data: with the two folders swapped, a copy would put an old state over a running service.
+	if _, err := os.Stat(to); err == nil {
+		fmt.Fprintf(os.Stderr, "zepto: %s already holds data; nothing was copied\n    a copy goes into a new or empty folder: zepto backup %s NEW_FOLDER\n", to, data)
+		return 2
+	}
+	if d, err := os.Open(dest); err == nil {
+		busy := syscall.Flock(int(d.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil
+		d.Close() // the lock, if taken, ends here
+		if busy {
+			fmt.Fprintf(os.Stderr, "zepto: a service is running on %s; nothing was copied\n    a copy goes into a folder of its own\n", dest)
+			return 2
+		}
+	}
 	if err := os.MkdirAll(dest, 0o700); err != nil {
 		return dataFail("%v", err)
 	}
@@ -177,7 +191,8 @@ func backup(data, dest string) int {
 var errCut = fmt.Errorf("the file got shorter")
 
 // repair writes tables.jsonl.repaired without the lines that cannot be read, and says for each what
-// is lost with it. It never changes the file itself.
+// is lost with it. It never changes the file itself. Exit code 0 when the copy is written or nothing
+// needs repair, 1 when it cannot be done.
 func repair(data string) int {
 	from := filepath.Join(data, "tables.jsonl")
 	src, err := os.Open(from)
@@ -220,7 +235,7 @@ func repair(data string) int {
 	}
 	fmt.Printf("%s.repaired has the other %d lines. A line is one request: the rows named above keep what earlier lines say about them.\n"+
 		"To use it, stop the service and put the copy in place:\n    mv %s %s.damaged && mv %s.repaired %s\n", from, lines, from, from, from, from)
-	return 1
+	return 0 // the repaired copy is written: 1 only when it could not be
 }
 
 var errFine = fmt.Errorf("nothing to repair")

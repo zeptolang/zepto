@@ -1413,7 +1413,11 @@ func planSchema(path string, s *storedSchema, pending []*schemaMigrate) *schemaP
 					d.name, sc.name, sc.typ, sc.name, d.name, d.name, sc.name)
 				if len(new) == 1 {
 					offered[new[0]] = true
-					offer = fmt.Sprintf("    if it was renamed, write:        %s: %s was %s       (%s, in table %s)\n", new[0].name, new[0].typ, sc.name, new[0].at, d.name)
+					unique := ""
+					if sc.unique { // the line to write keeps what the column was
+						unique = " unique"
+					}
+					offer = fmt.Sprintf("    if it was renamed, write:        %s: %s%s was %s       (%s, in table %s)\n", new[0].name, new[0].typ, unique, sc.name, new[0].at, d.name)
 				} else if len(new) > 1 {
 					offer = fmt.Sprintf("    if it was renamed, write `was %s` after the type of the column that it is now\n", sc.name) + offer
 				}
@@ -1500,9 +1504,17 @@ func withDefault(c *schemaCol) string {
 
 // --- opening the data ---
 
+// firstLine is the place where a migrate failed: the rest of the trace is the runtime calling it.
+func firstLine(trace string) string {
+	if i := strings.IndexByte(trace, '\n'); i >= 0 {
+		return trace[:i+1]
+	}
+	return trace
+}
+
 // testKill lets the tests kill the program at a named point of a change of tables.
 func testKill(point string) {
-	if os.Getenv("ZEPTO_TEST_KILL") == point {
+	if testHooks && os.Getenv("ZEPTO_TEST_KILL") == point {
 		syscall.Kill(os.Getpid(), syscall.SIGKILL)
 		select {}
 	}
@@ -1729,7 +1741,7 @@ func runMigrates(path string, plan *schemaPlan, pending []*schemaMigrate, engine
 				}
 				defer func() {
 					if r := recover(); r != nil {
-						refuse(fmt.Sprintf("%s: the migrate %s (%s) failed for row %d of `%s`: %s\n", path, quoteJSON(m.name), m.at, id, m.table, errorText(r)))
+						refuse(fmt.Sprintf("%s: the migrate %s (%s) failed for row %d of `%s`: %s\n%s", path, quoteJSON(m.name), m.at, id, m.table, errorText(r), firstLine(zeptoTrace())))
 					}
 				}()
 				var old *jsonNode
@@ -1918,7 +1930,7 @@ func stopJournal() {
 
 // syncFile makes the file last. The tests can make it fail: while the file named by ZEPTO_TEST_FSYNC exists.
 func syncFile(f *os.File) error {
-	if p := os.Getenv("ZEPTO_TEST_FSYNC"); p != "" {
+	if p := os.Getenv("ZEPTO_TEST_FSYNC"); testHooks && p != "" {
 		if _, err := os.Stat(p); err == nil {
 			return errors.New("fsync failed (test)")
 		}
@@ -2038,6 +2050,7 @@ func journalSyncer() {
 			journalDone.Store(j.done)
 			j.Unlock()
 			reloadTables()
+			writes++ // every row is a new object now: a route that hashed meanwhile must run again (web.go)
 		} else {
 			j.Unlock()
 		}

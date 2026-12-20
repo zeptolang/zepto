@@ -69,14 +69,25 @@ func main() {
 			rest = args[i:] // arguments of the program
 			break
 		}
-		if args[i] == "-o" && i+1 < len(args) {
+		switch a := args[i]; {
+		case a == "-o" && cmd == "build":
+			if i+1 == len(args) || strings.HasPrefix(args[i+1], "-") {
+				badArgs("`-o` needs the name of the program: zepto build PATH -o PROGRAM")
+			}
 			i++
 			out = args[i]
-		} else if args[i] == "--json" && cmd == "check" {
+		case a == "--json" && cmd == "check":
 			asJSON = true
-		} else if file == "" {
-			file = args[i]
+		case strings.HasPrefix(a, "-") && a != "-":
+			badArgs(fmt.Sprintf("`zepto %s` has no option %s", cmd, a))
+		case file == "":
+			file = a
+		default:
+			badArgs(fmt.Sprintf("`zepto %s` takes one PATH (a file or a folder), not also %s", cmd, a))
 		}
+	}
+	if file == "" {
+		badArgs(fmt.Sprintf("`zepto %s` needs a PATH: a file FILE.zepto or a folder", cmd))
 	}
 	files, dir := load(file)
 	var hint func(string) string
@@ -124,6 +135,12 @@ func main() {
 		fmt.Fprint(os.Stderr, usage)
 		os.Exit(2)
 	}
+}
+
+// badArgs is a command line that cannot be meant: what is wrong, the usage, and exit code 2.
+func badArgs(what string) {
+	fmt.Fprintf(os.Stderr, "zepto: %s\n\n%s", what, usage)
+	os.Exit(2)
 }
 
 func fatal(err error) {

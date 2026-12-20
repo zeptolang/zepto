@@ -74,16 +74,23 @@ KNOWN = {
         "and 4863; tests/native/known/bool_and.zepto). Recognized: the Go build ends with a runtime error, "
         "a line of its trace has `&` or `|` between operands, and the native build does not end there (it ends "
         "with another status or with an error at other lines)."),
-    "constant index, Go's index 0": (
+    "constant index, Go's wrong index": (
         "let G: [int] = []; print(G[999]); and let xs = sorted([3, 1]); print(xs[999]) or xs[-9]",
         "The native build says `index out of range [999] with length 0` (and `[-7]` for -9 on a list of 2, "
         "as the Go build says elsewhere). Go 1.27 itself folds a constant index on a slice reached through a "
-        "pointer and reports `[0] with length 0` (notes/findings/big-interp-go-constant-index.md): the Go "
+        "pointer and reports a wrong index, `[0] with length 0`, or `[1] with length 1` for 2**63 - 1 (notes/findings/big-interp-go-constant-index.md): the Go "
         "build says so for a global list, a list from sorted() and some others, while a local list literal, a "
         "list in a struct and a variable index are right. A fault of Go, for the owners of the Go build "
         "(tests/native/known/const_index*.zepto). Recognized: stdout, status and stderr are the same once "
-        "every index of `index out of range` is left out, and where they differ Go's index is 0 with a "
-        "length (the native one has the same length or, for a negative index, none)."),
+        "every index of `index out of range` is left out, and where they differ Go's index lies from 0 to its "
+        "length, the native one is out of range for that length and has the same length or, for a negative "
+        "index, none)."),
+    "out of memory": (
+        "a list that doubles in a loop until the memory is gone",
+        "Programs run with RLIMIT_AS of 3 GB (MEM_LIMIT; 8 GB are shared by every agent in the container). "
+        "Go ends with `fatal error: runtime: out of memory`, a dump and status 2; the native runtime says "
+        "`runtime error: out of memory` with status 1, or is killed (-9) when the system runs out first. "
+        "Recognized: so, and the native stdout begins with the Go one (rand.py seed 1019, program 2539)."),
     "fused multiply-add in the reference": (
         "x * y + z with floats",
         "Only with --ref: the native program differs from the reference but agrees with the Go build of ZEPTO "
@@ -214,6 +221,7 @@ def inputs_of(prog, ctx):
     return [None]
 
 OUT_LIMIT = 256 << 20  # bytes a program may write to stdout or stderr (or any file): then SIGXFSZ ends it
+MEM_LIMIT = 3 << 30  # bytes of address space a program may have: the container is shared (see KNOWN, out of memory)
 
 def big(b):
     """Output over 1 MB is compared by its length and hash, so that the cache of answers stays small."""
@@ -225,7 +233,10 @@ def run(cmd, stdin, timeout=20):
     makes some) must not fill the memory of the test."""
     cwd = tempfile.mkdtemp(dir=os.path.dirname(cmd[0]))
     io = tempfile.mkdtemp(dir=os.path.dirname(cmd[0]))
-    limit = lambda: __import__("resource").setrlimit(__import__("resource").RLIMIT_FSIZE, (OUT_LIMIT, OUT_LIMIT))
+    def limit():
+        import resource
+        resource.setrlimit(resource.RLIMIT_FSIZE, (OUT_LIMIT, OUT_LIMIT))
+        resource.setrlimit(resource.RLIMIT_AS, (MEM_LIMIT, MEM_LIMIT))
     try:
         with open(io + "/out", "wb") as o, open(io + "/err", "wb") as e:
             p = subprocess.run(cmd, input=stdin, stdout=o, stderr=e, timeout=timeout, cwd=cwd, preexec_fn=limit)
@@ -245,7 +256,10 @@ def error_of(err):
 
 def known(src, w, g):
     """The name of the difference of KNOWN that explains reference answer w and native answer g, or None."""
-    if go_index(w, g): return "constant index, Go's index 0"
+    if go_index(w, g): return "constant index, Go's wrong index"
+    if w[1] == 2 and "fatal error: runtime: out of memory" in w[2] and g[0].startswith(w[0]) and (
+            g[1] == -9 or (g[1] == 1 and "runtime error: out of memory" in g[2])):
+        return "out of memory"
     if g[1] == 2 and w[1] == 2 and "\nfatal error: stack overflow\n" in "\n" + w[2] and g[0].startswith(w[0]):
         before = g[2].split(OVERFLOW)[0]
         if OVERFLOW in g[2] and w[2].startswith(before): return "stack overflow"
@@ -288,7 +302,7 @@ def go_index(w, g):
     sub = lambda x: INDEX.sub("index out of range [N]", x)
     if [sub(w[0]), w[1], sub(w[2])] != [sub(g[0]), g[1], sub(g[2])] or [len(x) for x in a] != [len(x) for x in b]: return False
     for x, y in zip(a[0] + a[1], b[0] + b[1]):
-        if x != y and not (x[0] == "0" and x[1] and (y[2] in ("", x[2]))): return False
+        if x != y and not (x[1] and 0 <= int(x[0]) <= int(x[2]) and y[2] in ("", x[2]) and not 0 <= int(y[0]) < int(x[2])): return False
     return True
 
 def one(prog, ctx):

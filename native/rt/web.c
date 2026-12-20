@@ -1468,7 +1468,8 @@ static bool serve_one(Conn *c) {
             }
             if (!done && !c->eof) { // past the limit: as answer() of runtime/web.go, up to 100 MB more are read away, then 413
                 reqend = body.resume;
-                c->ch_left = body.left, c->ch_budget = (i64)(100 << 20) - (body.total - (max_body + 1)) + (body.left > 0 ? body.left : 0);
+                i64 partial = body.left > 0 ? (n - body.resume < body.left ? n - body.resume : body.left) : 0;
+                c->ch_left = body.left, c->ch_budget = (i64)(100 << 20) - (body.total - partial - (max_body + 1));
                 c->drain = 1, c->hold = c->chd = true; // until the chunks end (keep-alive), break (close) or 100 MB are read
             } else
             if (!done) body.err = true, reqend = n; // the body ends early
@@ -1642,7 +1643,7 @@ static bool flush_conn(i64 idx) {
 
 static void work(i64 idx) {
     Conn *c = conns[idx];
-    while (c->chd && c->ch_left != 0 && c->ch_budget > 0 && c->ch_left > -3) { // a chunked body (see serve_one)
+    while (c->chd && c->ch_left != 0 && c->ch_budget > 0 && c->ch_left != -3) { // a chunked body (see serve_one)
         i64 avail = c->in.n - c->at;
         if (c->ch_left > 0) {
             i64 k = avail < c->ch_left ? avail : c->ch_left;
@@ -1671,16 +1672,17 @@ static void work(i64 idx) {
             break;
         }
         int r = chunked(c->in.p + c->at, c->in.n - c->at, 0, &b, 0, &end);
-        c->ch_budget -= b.total;
-        if (r) { c->at += end, c->ch_left = b.err ? -3 : 0; break; }
+        if (r) { c->ch_budget -= b.total, c->at += end, c->ch_left = b.err ? -3 : 0; break; }
+        i64 partial = b.left > 0 ? (c->in.n - c->at - b.resume < b.left ? c->in.n - c->at - b.resume : b.left) : 0;
+        c->ch_budget -= b.total - partial;
         c->at += b.resume, c->ch_left = b.left;
         if (b.left == -1 && b.resume == 0) break; // a size line still to come
     }
-    if (c->chd && c->ch_left != 0 && c->ch_budget > 0 && c->ch_left > -3 && !c->eof) {
+    if (c->chd && c->ch_left != 0 && c->ch_budget > 0 && c->ch_left != -3 && !c->eof) {
         c->reading = c->body_wait = true, c->t0 = c->t0 ? c->t0 : now_s();
     } else if (c->chd) { // the chunked body is read away: the answer goes
         if (c->ch_left != 0) { // 100 MB (tooBig: closeWriteAndWait) or broken: the answer says Connection: close
-            c->closing = true, c->waitclose = c->ch_left > -3;
+            c->closing = true, c->waitclose = c->ch_left != -3;
             for (i64 i = c->hold_at; i + 4 <= c->out.n; i++)
                 if (memcmp(c->out.p + i, "\r\n\r\n", 4) == 0) {
                     Buf nb = {0};
@@ -1729,7 +1731,7 @@ static void on_read(i64 idx) {
             else want = (i64)sizeof tmp;
         } else if (c->chd) {
             if (c->ch_left > 0) {
-                i64 lim = c->ch_left < c->ch_budget ? c->ch_left : c->ch_budget;
+                i64 lim = c->ch_left < c->ch_budget ? c->ch_left + 2 : c->ch_budget;
                 want = lim < (i64)sizeof tmp ? lim : (i64)sizeof tmp;
                 if (want <= 0) want = 1;
             } else {
@@ -1767,7 +1769,7 @@ static void on_read(i64 idx) {
                 if (r < want || total_read >= MAX_HEADER + (4 << 20)) break;
                 continue;
             }
-        } else if (c->body_wait && !c->isch_wait) {
+        } else if (!c->chd && c->body_wait && !c->isch_wait) {
             buf_add(&c->in, tmp, r);
             c->body_need -= r;
             if (c->body_need > 0) {

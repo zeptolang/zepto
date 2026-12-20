@@ -511,3 +511,36 @@ func (g *ngen) keysOf(l, key nval) (native.Reg, *Type) {
 	g.enter(after)
 	return keys, kt
 }
+
+// fnValue makes a function value of a top-level function: an object whose code drops the hidden
+// first argument and calls the function.
+func (g *ngen) fnValue(f *FnDecl, name string) native.Reg {
+	adapter := name + ".value"
+	if g.strs["adapter "+name] == "" {
+		g.strs["adapter "+name] = adapter
+		fn := &native.Func{Name: adapter}
+		g.m.Funcs = append(g.m.Funcs, fn)
+		b := fn.NewBlock()
+		fn.Place(b)
+		call := native.NewIns(native.OpCall)
+		call.Sym = name
+		fn.Params = append(fn.Params, fn.NewReg(native.I))
+		for _, q := range f.Params {
+			r := fn.NewReg(cls(q.t))
+			fn.Params = append(fn.Params, r)
+			call.Args = append(call.Args, r)
+		}
+		ret := native.NewIns(native.OpRet)
+		if k := prune(f.t.Ret).K; k != kVoid && k != kNever {
+			call.Dst = fn.NewReg(cls(f.t.Ret))
+			ret.A = call.Dst
+		}
+		b.Ins = append(b.Ins, call, ret)
+	}
+	clo := g.rt("rt_alloc", tyInt, g.konst(8), g.konst(0))
+	code := native.NewIns(native.OpAddr)
+	code.Dst, code.Sym = g.f.NewReg(native.I), adapter
+	g.emit(code)
+	g.store(clo, 0, code.Dst)
+	return clo
+}

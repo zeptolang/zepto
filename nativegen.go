@@ -921,6 +921,8 @@ func (g *ngen) expr(e Expr) nval {
 			v = g.load(r, 0, vt)
 		} else if ok {
 			v = nval{r, vt}
+		} else if name, top := g.fnames[e.Sym.fn]; e.Sym.fn != nil && top {
+			v = nval{g.fnValue(e.Sym.fn, name), vt} // a function of the program as a value
 		} else {
 			unsupported("the name `%s` here", e.Name)
 		}

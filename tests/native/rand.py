@@ -23,6 +23,7 @@ INTS = ["0", "1", "2", "3", "5", "7", "10", "63", "64", "100", "255", "1000", "6
         "4611686018427387904", "9223372036854775807", "-1", "-2", "-7", "-100", "-9223372036854775807"]
 STRS = ['""', '"a"', '"abc"', '"Hello, World"', '"  x y  "', '"42"', '"-7"', '"3.5"', '"a,b,,c"', '"héllo"', '"日本"', '"UPPER lower"', '"tab\\there"',
         '"line\\nbreak"', '"it\'s"', '"q\\"q"', '"ab" ', '"aaa"', '"x"', '" "']
+KEYS = ['"a"', '"b"', '"abc"', '"x"', '"key"']
 FLOATS = ["0.0", "0.5", "1.0", "1.5", "2.0", "0.1", "0.2", "0.3", "3.7", "2.675", "1e-3", "1e3", "123.456", "0.001", "7.0", "1e10", "3.14159",
           "1e-9", "33.33", "0.7", "9.99", "1e15", "-0.5", "-2.5", "-1.0"]
 
@@ -53,7 +54,14 @@ class Gen:
         return [n for sc in self.scopes for n, vt in sc if vt == t] + [n for n, vt in self.globals if vt == t]
 
     def typ(self):
-        return self.r.choice(["int", "int", "int", "float", "float", "bool", "str", "str", "[int]", "[int]", "[str]", "[float]", "(int, str)", "int?"])
+        return self.r.choice(["int", "int", "int", "float", "float", "bool", "str", "str", "[int]", "[int]", "[str]", "[float]", "(int, str)", "int?",
+                              "Rec", "Kind", "{str: int}", "{int}", "fn(int) -> int"])
+
+    def shown(self):  # a type whose values can be printed
+        while True:
+            t = self.typ()
+            if not t.startswith("fn"):
+                return t
 
     # --- expressions ---
     def expr(self, t, d=0):
@@ -65,10 +73,15 @@ class Gen:
             if vs and r.random() < 0.7:
                 return r.choice(vs)
             return self.lit(t)
+        if t in ("int", "float", "bool", "str", "[int]") and r.random() < 0.2:
+            e = self.from_objects(t, d + 1)
+            if e:
+                return e
         if t in ("int", "float", "bool") and r.random() < 0.3:
             return self.from_data(t, d + 1)
         return {"int": self.e_int, "float": self.e_float, "bool": self.e_bool, "str": self.e_str, "[int]": self.e_ints, "[str]": self.e_strs,
-                "[float]": self.e_floats, "(int, str)": self.e_pair, "int?": self.e_opt}[t](d + 1)
+                "[float]": self.e_floats, "(int, str)": self.e_pair, "int?": self.e_opt, "Rec": self.e_rec, "Kind": self.e_kind,
+                "{str: int}": self.e_map, "{int}": self.e_set, "fn(int) -> int": self.e_fn}[t](d + 1)
 
     def lit(self, t):
         r = self.r
@@ -88,7 +101,172 @@ class Gen:
             return "(%d, %s)" % (r.randint(-5, 50), r.choice(STRS))
         if t == "int?":
             return r.choice(["none", str(r.randint(-5, 50)), 'parse_int("12")', 'parse_int("x")'])
+        if t == "Rec":
+            return "%sRec(%d, %s)" % (self.p, r.randint(-3, 30), r.choice(KEYS))
+        if t == "Kind":
+            return r.choice(["%sA" % self.p, "%sB(%d)" % (self.p, r.randint(-3, 30)), "%sC(%s, %s)" % (self.p, r.choice(KEYS), r.choice(FLOATS))])
+        if t == "{str: int}":
+            return "{%s}" % ", ".join("%s: %d" % (k, r.randint(-5, 50)) for k in r.sample(KEYS, r.randint(1, 3)))
+        if t == "{int}":
+            return "{%s}" % ", ".join(str(r.randint(-3, 9)) for _ in range(r.randint(1, 4)))
+        if t == "fn(int) -> int":
+            return "(x => x * %d + %d)" % (r.randint(-3, 3), r.randint(-9, 9))
         return r.choice(["true", "false"])
+
+    # --- structs, enums, maps, sets, function values ---
+    def from_objects(self, t, d):
+        r = self.r
+        R, K, M, S, F = (lambda: self.expr("Rec", d)), (lambda: self.expr("Kind", d)), (lambda: self.expr("{str: int}", d)), (lambda: self.expr("{int}", d)), (lambda: self.expr("fn(int) -> int", d))
+        I, key = (lambda: self.expr("int", d)), (lambda: r.choice(KEYS + (self.vars("str") or KEYS)))
+        A, B, C = self.p + "A", self.p + "B", self.p + "C"
+        if t == "int":
+            return r.choice([lambda: "%s.id" % R(), lambda: "%s.total(%s)" % (R(), I()), lambda: "len(%s.tags)" % R(), lambda: "%s.rank()" % K(),
+                             lambda: "%s[%s]" % (M(), key()), lambda: "%s.get(%s, %s)" % (M(), key(), I()), lambda: "len(%s)" % M(), lambda: "len(%s)" % S(),
+                             lambda: "%s(%s)" % (F(), I()), lambda: "(%s.get(%s) ?? %s)" % (M(), key(), I()), lambda: "sum(%s.values())" % M(),
+                             lambda: "(match %s { %s => 1, %s(n) => n, %s(s, _) => len(s) })" % (K(), A, B, C),
+                             lambda: "(match %s { 0 => 10, 1 | 2 => 20, n if n < 0 => (0 - n), _ => 30 })" % I(),
+                             lambda: "max(%s, key=x => (x %% 5, x), default=0)" % self.expr("[int]", d), lambda: "len(%s | %s)" % (S(), S())])()
+        if t == "float":
+            return r.choice([lambda: "%s.score" % R(), lambda: "(match %s { %s(_, f) => f, _ => 0.5 })" % (K(), C)])()
+        if t == "str":
+            return r.choice([lambda: "%s.name" % R(), lambda: "str(%s)" % R(), lambda: "str(%s)" % K(), lambda: "str(%s)" % M(), lambda: "str(%s)" % S(),
+                             lambda: "(match %s { %s => \"a\", %s(n) => str(n), %s(s, _) => s })" % (K(), A, B, C), lambda: "\",\".join(%s.keys())" % M()])()
+        if t == "bool":
+            return r.choice([lambda: "(%s in %s)" % (key(), M()), lambda: "(%s in %s)" % (r.choice(self.vars("int") or ["3"]), S()), lambda: "(%s == %s)" % (K(), K()),
+                             lambda: "(%s == %s)" % (S(), S()), lambda: "(%s == %s)" % (M(), M()), lambda: "%s.issubset(%s)" % (S(), S()),
+                             lambda: "(%s != %s)" % (K(), A), lambda: "(%s.name < %s)" % (R(), key())])()
+        if t == "[int]":
+            return r.choice([lambda: "sorted(%s.values())" % M(), lambda: "list(%s)" % S(), lambda: "%s.tags" % R(), lambda: "sorted(%s, key=x => (0 - x))" % self.expr("[int]", d),
+                             lambda: "map(%s, %s)" % (F(), self.expr("[int]", d)), lambda: "filter(x => (x %% 2 == 0), %s)" % self.expr("[int]", d),
+                             lambda: "sorted(%s, key=x => (x %% 3, x), reverse=true)" % self.expr("[int]", d)])()
+        return None
+
+    def e_rec(self, d):
+        r = self.r
+        k = r.randint(0, 3)
+        if k == 0:
+            return "%sRec(%s, %s)" % (self.p, self.expr("int", d), self.expr("str", d))
+        if k == 1:
+            return "%sRec(%s, score=%s, tags=%s)" % (self.p, self.expr("int", d), self.expr("float", d), self.expr("[int]", d))
+        if k == 2:
+            return "%s.copy()" % self.expr("Rec", d)
+        return "%sRec(%s)" % (self.p, self.expr("int", d))
+
+    def e_kind(self, d):
+        r = self.r
+        return r.choice([lambda: self.p + "A", lambda: "%sB(%s)" % (self.p, self.expr("int", d)), lambda: "%sC(%s, %s)" % (self.p, self.expr("str", d), self.expr("float", d)),
+                         lambda: "(if %s { %sA } else { %sB(%s) })" % (self.expr("bool", d), self.p, self.p, self.expr("int", d))])()
+
+    def e_map(self, d):
+        r = self.r
+        k = r.randint(0, 3)
+        if k == 0:
+            return "{%s}" % ", ".join("%s: %s" % (key, self.expr("int", d)) for key in r.sample(KEYS, r.randint(1, 3)))
+        if k == 1:
+            v = self.name("c")
+            self.scopes.append([(v, "int")])
+            e = "{str(%s): %s for %s in range(%d)}" % (v, self.expr("int", d), v, r.randint(0, 4))
+            self.scopes.pop()
+            return e
+        if k == 2:
+            return "%s.copy()" % self.expr("{str: int}", d)
+        return "{x: len(x) for x in %s}" % self.expr("[str]", d)
+
+    def e_set(self, d):
+        r = self.r
+        k = r.randint(0, 4)
+        if k == 0:
+            return "{%s}" % ", ".join(self.expr("int", d) for _ in range(r.randint(1, 3)))
+        if k == 1:
+            return "set(%s)" % self.expr("[int]", d)
+        if k == 2:
+            return "(%s %s %s)" % (self.expr("{int}", d), r.choice(["|", "&", "-", "^"]), self.expr("{int}", d))
+        if k == 3:
+            return "{(x %% %d) for x in %s}" % (r.randint(2, 5), self.expr("[int]", d))
+        return "%s.copy()" % self.expr("{int}", d)
+
+    def e_fn(self, d):
+        r = self.r
+        v = self.name("q")
+        self.scopes.append([(v, "int")])
+        body = self.expr("int", d + 1)
+        self.scopes.pop()
+        return "(%s => %s)" % (v, body)
+
+    def object_stmt(self, nest):
+        r = self.r
+        k = r.randint(0, 13)
+        recs, maps, sets, kinds, ints = self.vars("Rec"), self.vars("{str: int}"), self.vars("{int}"), self.vars("Kind"), self.vars("int")
+        key = lambda: r.choice(KEYS + (self.vars("str") or KEYS))
+        if k < 2 and recs:
+            v = r.choice(recs)
+            self.emit(r.choice(["%s.id = %s" % (v, self.expr("int")), "%s.id += %s" % (v, self.expr("int")), "%s.tags.append(%s)" % (v, self.expr("int")),
+                                "%s.name += %s" % (v, self.expr("str")), "%s.score *= %s" % (v, self.expr("float")), "print(%s, %s.total(2))" % (v, v)]))
+        elif k < 5 and maps:
+            v = r.choice(maps)
+            grow = ["%s[%s] = %s" % (v, key(), self.expr("int")), "%s.update(%s)" % (v, self.expr("{str: int}")), "print(%s.setdefault(%s, %s))" % (v, key(), self.expr("int"))]
+            other = ["%s[%s] += %s" % (v, key(), self.expr("int")), "print(%s.pop(%s))" % (v, key()), "print(%s.pop(%s, %s))" % (v, key(), self.expr("int")),
+                     "print(%s.keys(), %s.values(), %s.items())" % (v, v, v), "print(%s[%s])" % (v, key()), "print(%s.get(%s))" % (v, key())]
+            self.emit(r.choice(other if self.iterating else grow + other))
+        elif k < 7 and sets:
+            v = r.choice(sets)
+            grow = ["%s.add(%s)" % (v, self.expr("int")), "%s.update(%s)" % (v, self.expr("[int]")), "%s |= %s" % (v, self.expr("{int}"))]
+            other = ["%s.discard(%s)" % (v, self.expr("int")), "%s.remove(%s)" % (v, self.expr("int")), "print(sorted(list(%s)), %s)" % (v, v)]
+            self.emit(r.choice(other if self.iterating else grow + other))
+        elif k < 10 and nest and self.loops < 2 and (maps or sets):
+            x = self.name("x")
+            if maps and r.random() < 0.6:
+                m = r.choice(maps)
+                if r.random() < 0.5:
+                    y = self.name("y")
+                    head, binds = "%s, %s in %s.items()" % (x, y, m), [(x, "str"), (y, "int")]
+                else:
+                    head, binds = "%s in %s" % (x, m), [(x, "str")]
+            else:
+                head, binds = "%s in %s" % (x, r.choice(sets or ["{1, 2}"])), [(x, "int")]
+            self.emit("for %s {" % head)
+            self.scopes.append(binds)
+            self.loops += 1
+            self.iterating += 1
+            self.block(r.randint(1, 3))
+            self.iterating -= 1
+            self.loops -= 1
+            self.scopes.pop()
+            self.emit("}")
+        elif k == 10 and kinds and nest:
+            v = r.choice(kinds)
+            n, t, f = self.name("n"), self.name("t"), self.name("f")
+            self.emit("match %s {" % v)
+            self.depth += 1
+            self.emit("%sA => print(\"A\")" % self.p)
+            self.emit("%sB(%s) if %s > 3 => print(\"big\", %s)" % (self.p, n, n, n))
+            self.emit("%sB(%s) => print(%s + 1)" % (self.p, n, n))
+            self.emit("%sC(%s, %s) => {" % (self.p, t, f))
+            self.scopes.append([(t, "str"), (f, "float")])
+            self.block(r.randint(1, 2))
+            self.scopes.pop()
+            self.emit("}")
+            self.depth -= 1
+            self.emit("}")
+        elif k == 11 and ints:
+            v, f, a = r.choice(ints), self.name("h"), self.name("a")
+            if self.is_local(v):
+                self.emit("let %s = (%s: int) => {" % (f, a))
+                self.depth += 1
+                self.emit("%s += %s" % (v, a))
+                self.emit("return %s * 2" % v)
+                self.depth -= 1
+                self.emit("}")
+                self.emit("print(%s(%s), %s(1), %s)" % (f, self.expr("int", 3), f, v))
+                self.scopes[-1].append((f, "fn(int) -> int"))
+        elif k == 12 and self.vars("[int]"):
+            v = r.choice(self.vars("[int]"))
+            self.emit(r.choice(["%s.sort(key=x => (x %% 4, x))" % v, "%s.sort(key=x => (0 - x), reverse=true)" % v, "print(min(%s, key=x => abs(x - 3), default=-1))" % v]))
+        else:
+            self.emit("print(%s)" % ", ".join(self.expr(r.choice(["Rec", "Kind", "{str: int}", "{int}"])) for _ in range(r.randint(1, 2))))
+
+    def is_local(self, v):
+        return any(v == n for sc in self.scopes for n, _ in sc)
 
     # --- strings, lists, tuples, optionals ---
     def small(self):
@@ -355,21 +533,23 @@ class Gen:
     def stmt(self):
         r = self.r
         self.fuel = 12
-        k = r.randint(0, 30)
+        k = r.randint(0, 33)
         nest = self.depth < 5
+        if k > 27:
+            return self.object_stmt(nest)
         if k > 22:
             return self.data_stmt(nest)
         if k < 5:
             t = self.typ()
             e = self.expr(t)
             v = self.name()
-            self.emit("let %s%s = %s" % (v, ": int?" if t == "int?" else "", e))
+            self.emit("let %s%s = %s" % (v, ": " + t if t in ("int?", "fn(int) -> int") else "", e))
             self.scopes[-1].append((v, t))
         elif k < 9:
             t = self.typ()
             vs = self.vars(t)
             if not vs:
-                return self.emit("print(%s)" % self.expr(t))
+                return self.emit("print(%s)" % self.expr(self.shown()))
             v = r.choice(vs)
             if t not in ("int", "float") or r.random() < 0.4:
                 self.emit("%s = %s" % (v, self.expr(t)))
@@ -378,7 +558,7 @@ class Gen:
             else:
                 self.emit("%s %s %s" % (v, r.choice(["+=", "-=", "*=", "/=", "+=", "+="]), r.choice([self.expr(t), "%s * %s" % (self.expr(t), self.expr(t))])))
         elif k < 13:
-            self.emit("print(%s)" % ", ".join(self.expr(self.typ()) for _ in range(r.randint(1, 3))))
+            self.emit("print(%s)" % ", ".join(self.expr(self.shown()) for _ in range(r.randint(1, 3))))
         elif k < 15 and nest:
             self.emit("if %s {" % self.expr("bool"))
             self.block(r.randint(1, 3))
@@ -499,8 +679,9 @@ class Gen:
         r = self.r
         name = self.name("f")
         ps = [(self.name("a"), self.typ()) for _ in range(r.randint(0, 4))]
-        ret = r.choice(["int", "float", "bool", "void", "str", "[int]", "int?"])
-        self.emit("fn %s(%s)%s {" % (name, ", ".join("%s: %s" % q for q in ps), "" if ret == "void" else " -> " + ret))
+        ret = r.choice(["int", "float", "bool", "void", "str", "[int]", "int?", "Rec", "Kind", "{str: int}"])
+        tn = lambda t: self.p + t if t in ("Rec", "Kind") else t
+        self.emit("fn %s(%s)%s {" % (name, ", ".join("%s: %s" % (n, tn(t)) for n, t in ps), "" if ret == "void" else " -> " + tn(ret)))
         self.scopes = [list(ps)]
         self.ret = ret
         self.depth = 1
@@ -521,10 +702,30 @@ class Gen:
 
     def program(self):
         r = self.r
+        p = self.p
+        self.emit("struct %sRec {" % p)
+        self.emit("    id: int")
+        self.emit("    name: str = \"n\"")
+        self.emit("    score: float = 0.5")
+        self.emit("    tags: [int] = []")
+        self.emit("    fn total(self, k: int) -> int { return self.id * k + len(self.tags) }")
+        self.emit("}")
+        self.emit("enum %sKind {" % p)
+        self.emit("    %sA" % p)
+        self.emit("    %sB(n: int)" % p)
+        self.emit("    %sC(s: str, f: float)" % p)
+        self.emit("    fn rank(self) -> int {")
+        self.emit("        return match self {")
+        self.emit("            %sA => 0" % p)
+        self.emit("            %sB(n) => n" % p)
+        self.emit("            %sC(s, _) => len(s)" % p)
+        self.emit("        }")
+        self.emit("    }")
+        self.emit("}")
         for _ in range(r.randint(0, 3)):
             t = self.typ()
             g = self.name("g")
-            self.emit("let %s%s = %s" % (g, ": int?" if t == "int?" else "", self.lit(t)))
+            self.emit("let %s%s = %s" % (g, ": " + t if t in ("int?", "fn(int) -> int") else "", self.lit(t)))
             self.globals.append((g, t))
         for _ in range(r.randint(0, 3)):
             self.function()
@@ -535,7 +736,8 @@ class Gen:
         for _ in range(r.randint(3, 10)):
             self.stmt()
         for n, t in self.scopes[0] + self.globals:
-            self.emit("print(%s)" % n)
+            if not t.startswith("fn"):
+                self.emit("print(%s)" % n)
         self.depth = 0
         self.emit("}")
         return "\n".join(self.lines) + "\n"

@@ -1,0 +1,203 @@
+# The tables of acc.c and the operations of model.py (mode go) as a service: POST /run is one transaction.
+enum Level { Low, Mid, High }
+
+enum Shape { Dot, Circle(r: float), Many([int]), Tree(kids: [Shape]) }
+
+struct Address { city: str, zips: [int] = [], floor: int(0..50) = 0 }
+
+table Team { name: str unique, note: str? }
+
+table Person {
+    email: str unique
+    team: Team.id cascade
+    boss: Person.id?
+    nick: str?
+    age: int(0..150)
+    score: float
+    level: Level
+    tags: [str]
+    by: {str: [int]}
+    addr: Address
+    shape: Shape
+    js: Json
+    pos: (int, str)
+    unique(team, nick)
+    unique(level, age, pos)
+}
+
+table Pair { a: Team.id, b: Person.id? cascade, unique(a, b) }
+
+table Wide {
+    f: float unique
+    g: big
+    b: bool
+    lb: [bool]
+    si: {int}
+    of: float?
+    tt: (float, bool)?
+    mi: {int: str}
+    oo: [int?]
+    os: {str}?
+    ls: [[str]]
+    mj: {str: Json}
+}
+
+struct Vals {
+    name: str = ""
+    note: str? = none
+    email: str = ""
+    team: int = 0
+    boss: int? = none
+    nick: str? = none
+    age: int = 0
+    score: float = 0.0
+    level: Level = Level.Low
+    tags: [str] = []
+    by: {str: [int]} = {}
+    addr: Address = Address("")
+    shape: Shape = Shape.Dot
+    js: Json = Json.JNull
+    pos: (int, str) = (0, "")
+    a: int = 0
+    b: Json = Json.JNull
+    f: float = 0.0
+    g: big = 0
+    lb: [bool] = []
+    si: {int} = {}
+    of: float? = none
+    tt: (float, bool)? = none
+    mi: {int: str} = {}
+    oo: [int?] = []
+    os: {str}? = none
+    ls: [[str]] = []
+    mj: {str: Json} = {}
+}
+
+struct Op { k: str, t: str = "", id: int = 0, id2: int = 0, c: str = "", f: str = "", x: Json = Json.JNull, v: Vals = Vals(), tr: bool = false }
+
+fn text(j: Json) -> str { return match j { JStr(s) => s, _ => fail("no text") } }
+
+fn number(j: Json) -> int { return match j { JInt(n) => n, _ => fail("no number") } }
+
+fn ref(j: Json) -> int? {
+    match j {
+        JInt(n) => { return n }
+        _ => { return none }
+    }
+}
+
+fn set_team(r: Team, c: str, v: Vals) { if c == "name" { r.name = v.name } else { r.note = v.note } }
+
+fn set_person(r: Person, c: str, v: Vals) {
+    match c {
+        "email" => { r.email = v.email }
+        "team" => { r.team = v.team }
+        "boss" => { r.boss = v.boss }
+        "nick" => { r.nick = v.nick }
+        "age" => { r.age = v.age }
+        "score" => { r.score = v.score }
+        "level" => { r.level = v.level }
+        "tags" => { r.tags = v.tags }
+        "by" => { r.by = v.by }
+        "addr" => { r.addr = v.addr }
+        "shape" => { r.shape = v.shape }
+        "js" => { r.js = v.js }
+        "pos" => { r.pos = v.pos }
+        _ => { fail("no column") }
+    }
+}
+
+fn set_wide(r: Wide, c: str, v: Vals) {
+    match c {
+        "f" => { r.f = v.f }
+        "g" => { r.g = v.g }
+        "b" => { r.b = v.b == Json.JBool(true) }
+        "lb" => { r.lb = v.lb }
+        "si" => { r.si = v.si }
+        "of" => { r.of = v.of }
+        "tt" => { r.tt = v.tt }
+        "mi" => { r.mi = v.mi }
+        "oo" => { r.oo = v.oo }
+        "os" => { r.os = v.os }
+        "ls" => { r.ls = v.ls }
+        "mj" => { r.mj = v.mj }
+        _ => { fail("no column") }
+    }
+}
+
+fn op(o: Op) -> str {
+    let v = o.v
+    match o.k {
+        "add" => {
+            if o.t == "Team" { return str(Team.add(name=v.name, note=v.note).id) }
+            if o.t == "Person" {
+                return str(Person.add(email=v.email, team=v.team, boss=v.boss, nick=v.nick, age=v.age, score=v.score, level=v.level, tags=v.tags, by=v.by,
+                    addr=v.addr, shape=v.shape, js=v.js, pos=v.pos).id)
+            }
+            if o.t == "Pair" { return str(Pair.add(a=v.a, b=ref(v.b)).id) }
+            return str(Wide.add(f=v.f, g=v.g, b=v.b == Json.JBool(true), lb=v.lb, si=v.si, of=v.of, tt=v.tt, mi=v.mi, oo=v.oo, os=v.os, ls=v.ls, mj=v.mj).id)
+        }
+        "set" => {
+            if o.t == "Team" { set_team(Team.get(o.id)!, o.c, v) }
+            if o.t == "Person" { set_person(Person.get(o.id)!, o.c, v) }
+            if o.t == "Pair" { if o.c == "a" { Pair.get(o.id)!.a = v.a } else { Pair.get(o.id)!.b = ref(v.b) } }
+            if o.t == "Wide" { set_wide(Wide.get(o.id)!, o.c, v) }
+        }
+        "nest" => {
+            let r = Person.get(o.id)!
+            if o.f == "tags" { r.tags.append(text(o.x)) }
+            if o.f == "tag0" { r.tags[0] = text(o.x) }
+            if o.f == "by" {
+                if text(o.x) not in r.by { r.by[text(o.x)] = [] }
+                r.by[text(o.x)].append(1)
+            }
+            if o.f == "city" { r.addr.city = text(o.x) }
+            if o.f == "zips" { r.addr.zips.append(number(o.x)) }
+        }
+        "share" => {
+            let r = Person.get(o.id)!
+            let q = Person.get(o.id2)!
+            let xs = [text(o.x)]
+            r.tags = xs
+            q.tags = xs
+            xs.append(text(o.x))
+        }
+        "del" => {
+            if o.t == "Team" { Team.get(o.id)!.delete() }
+            if o.t == "Person" { Person.get(o.id)!.delete() }
+            if o.t == "Pair" { Pair.get(o.id)!.delete() }
+            if o.t == "Wide" { Wide.get(o.id)!.delete() }
+        }
+        "fail" => { fail(418, "undone") }
+        "boom" => { fail("boom") }
+        _ => { fail("unknown operation") }
+    }
+    return "ok"
+}
+
+fn dump() -> str { return to_json([r for r in Team]) + "\n" + to_json([r for r in Person]) + "\n" + to_json([r for r in Pair]) + "\n" + to_json([r for r in Wide]) }
+
+route POST "/run" (req: Request) -> str {
+    let ops: [Op] = parse_json(req.text())
+    let out: [str] = []
+    for o in ops {
+        if o.tr {
+            try { out.append(op(o)) } catch e { out.append("caught " + e) }
+        } else {
+            out.append(op(o))
+        }
+    }
+    return " | ".join(out)
+}
+
+route GET "/dump" () -> str { return dump() }
+
+# ACC_ONCE: print what the folder holds and stop, without a network (for damaged files)
+every 0.001 {
+    if (env("ACC_ONCE") ?? "") != "" {
+        print(dump())
+        exit(0)
+    }
+}
+
+fn main() { serve(port=int(args()[0]), data=args()[1]) }

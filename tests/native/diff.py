@@ -58,6 +58,13 @@ KNOWN = {
         "with bounded lines `at file:line in fn` (native/rt/core.c). Both end with status 2. Recognized: status 2 "
         "in both, Go's stderr has `fatal error: stack overflow`, the native one starts with its message after "
         "the same eprint output, and the native stdout begins with the Go one (tests/native/overflow/)."),
+    "negative zero of constants": (
+        "let v = (0.7 - 0.7) * min(-1.0, 0.001); print(v)",
+        "Python and the native build print -0.0. gen.go writes the expression as Go constants, which Go folds "
+        "exactly at compile time, and Go's constants have no negative zero: the Go build prints 0.0. A fault "
+        "of the Go build (found by rand.py, seed 1001, program 3634; tests/native/known/negzero.zepto). "
+        "Recognized: the same status and stderr, and stdout is the same once a zero printed with a minus "
+        "sign natively is printed without it."),
     "fused multiply-add in the reference": (
         "x * y + z with floats",
         "Only with --ref: the native program differs from the reference but agrees with the Go build of ZEPTO "
@@ -212,6 +219,8 @@ def known(src, w, g):
     if g[1] == 2 and w[1] == 2 and "\nfatal error: stack overflow\n" in "\n" + w[2] and g[0].startswith(w[0]):
         before = g[2].split(OVERFLOW)[0]
         if OVERFLOW in g[2] and w[2].startswith(before): return "stack overflow"
+    if w[0] != g[0] and w[1:] == g[1:] and re.sub(r"(?<![\w.])-(0(\.0*)?(e[+-]?0+)?)(?![\w.])", r"\1", g[0]) == w[0]:
+        return "negative zero of constants"
     if w[0] != g[0] and w[1:] == g[1:] and sorted(w[0].split("\n")) == sorted(g[0].split("\n")):
         # the same lines in another order, and a line of the program where both sides of `in` call something
         for f in ([os.path.join(d, x) for d, _, fs in os.walk(src) for x in fs] if os.path.isdir(src) else [src]):

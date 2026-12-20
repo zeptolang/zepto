@@ -40,6 +40,7 @@ part python3 same.py "$work/a.txt" "$work/a.go" "$work/a.c"
 part python3 same.py "$work/u.txt" "$work/u.go" "$work/u.c"
 part python3 compare.py "$work/$prog" "$work/ha" --random 600 --seed "$seed" $names 2>/dev/null
 part python3 reuse_test.py "$work/ha"
+part python3 regress_test.py "$work/ha" "$work/h"
 if [ "$names" ]; then part python3 dns_test.py "$work/ha" --go "$work/gocheck"; else part python3 dns_test.py "$work/ha"; fi
 part python3 many.py "$work/ha"
 part python3 many.py "$work/h"

@@ -1348,6 +1348,8 @@ func (g *gen) conv(e *Conv) string {
 		return "float64(" + x + ")"
 	case "text": // Html as the body of a Response
 		return "string(" + x + ")"
+	case "bigfloat":
+		return "bigToFloat(" + x + ")"
 	case "big":
 		return "bigOf(" + x + ")"
 	case "opt":

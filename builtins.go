@@ -941,10 +941,14 @@ func (c *checker) builtin(e *Call, name string, want *Type) *Type {
 				c.checkTo(&e.Args[i], tyFloat, "the argument")
 			}
 			fn := "math." + strings.Title(name)
-			if name == "sqrt" {
-				fn = "fsqrt"
+			switch {
+			case name == "sqrt":
+				e.code("fsqrt($0)")
+			case n == 2:
+				e.code(fmt.Sprintf("math2(%q, %s, $0, $1)", name, fn))
+			default: // a result that is not a number, or too large, is an error as in Python
+				e.code(fmt.Sprintf("math1(%q, %s, $0)", name, fn))
 			}
-			e.code(fn + map[int]string{1: "($0)", 2: "($0, $1)"}[n])
 		}
 		return tyFloat
 	case "log":
@@ -952,7 +956,7 @@ func (c *checker) builtin(e *Call, name string, want *Type) *Type {
 			for i := range e.Args {
 				c.checkTo(&e.Args[i], tyFloat, "the argument")
 			}
-			e.code([]string{"math.Log($0)", "(math.Log($0) / math.Log($1))"}[len(e.Args)-1])
+			e.code([]string{`math1("log", math.Log, $0)`, `fdiv(math1("log", math.Log, $0), math1("log", math.Log, $1))`}[len(e.Args)-1])
 		}
 		return tyFloat
 	case "heappush", "heappop", "heapify":
@@ -1490,7 +1494,8 @@ func (c *checker) spec(q *FmtPart, t *Type) *fmtSpec {
 		return intLit(n)
 	}
 	s := &fmtSpec{fill: " "}
-	if len(r) > 1 && isAlign(r[1]) {
+	filled := len(r) > 1 && isAlign(r[1])
+	if filled {
 		s.fill, s.align = string(r[0]), byte(r[1])
 		i = 2
 	} else if isAlign(peek(0)) {
@@ -1506,7 +1511,7 @@ func (c *checker) spec(q *FmtPart, t *Type) *fmtSpec {
 		i++
 	}
 	if peek(0) == '0' {
-		s.zero = true
+		s.zero = !filled // a fill that is written wins over the 0
 		i++
 	}
 	s.width = num()
@@ -1542,8 +1547,10 @@ func (c *checker) spec(q *FmtPart, t *Type) *fmtSpec {
 			bad = "add `f` to print decimals"
 		}
 	case kBig:
-		if s.typ == 's' || isFloat || s.prec != nil {
-			bad = "use `float(x)`"
+		if isFloat { // as for int
+			wrap(&q.X, "bigfloat", tyFloat)
+		} else if s.typ == 's' || s.prec != nil {
+			bad = "add `f` to print decimals"
 		}
 	case kFloat:
 		if s.typ == 's' || isInt {

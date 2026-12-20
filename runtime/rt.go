@@ -409,8 +409,14 @@ func ipow(a, b int) int {
 }
 
 func ipowMod(a, b, m int) int {
-	if b < 0 || m <= 0 {
-		fail("pow(a, b, m) needs b >= 0 and m > 0")
+	if b < 0 || m == 0 {
+		fail("pow(a, b, m) needs b >= 0 and m != 0")
+	}
+	if m < 0 { // the result has the sign of m, as in Python
+		if r := ipowMod(a, b, ineg(m)); r != 0 {
+			return r + m
+		}
+		return 0
 	}
 	mul := func(x, y uint) uint {
 		hi, lo := bits.Mul(x, y)
@@ -527,10 +533,14 @@ func bigPow(a, b *Big) *Big {
 }
 
 func bigPowMod(a, b, m *Big) *Big {
-	if b.Sign() < 0 || m.Sign() <= 0 {
-		fail("pow(a, b, m) needs b >= 0 and m > 0")
+	if b.Sign() < 0 || m.Sign() == 0 {
+		fail("pow(a, b, m) needs b >= 0 and m != 0")
 	}
-	return new(Big).Exp(a, b, m)
+	r := new(Big).Exp(a, b, new(Big).Abs(m))
+	if m.Sign() < 0 && r.Sign() != 0 { // the result has the sign of m, as in Python
+		r.Add(r, m)
+	}
+	return r
 }
 
 func bigShift(n int) uint {
@@ -621,6 +631,37 @@ func fpow(a, b float64) float64 {
 	if math.IsNaN(r) && !math.IsNaN(a) && !math.IsNaN(b) {
 		fail("a negative number to a fractional power")
 	}
+	if math.IsInf(r, 0) && !math.IsInf(a, 0) && !math.IsInf(b, 0) {
+		failf("%s ** %s is too large for a float", showFloat(a), showFloat(b))
+	}
+	return r
+}
+
+// math1 and math2 call a function of Go's math package the way Python's math module does: a result
+// that is not a number, or infinite, is an error unless an argument already was.
+func math1(name string, f func(float64) float64, x float64) float64 {
+	return mathResult(f(x), name, x)
+}
+
+func math2(name string, f func(a, b float64) float64, x, y float64) float64 {
+	return mathResult(f(x, y), name, x, y)
+}
+
+func mathResult(r float64, name string, xs ...float64) float64 {
+	if !math.IsNaN(r) && !math.IsInf(r, 0) {
+		return r
+	}
+	var shown []string
+	for _, x := range xs {
+		if math.IsNaN(x) || math.IsInf(x, 0) && !math.IsNaN(r) {
+			return r
+		}
+		shown = append(shown, showFloat(x))
+	}
+	if math.IsNaN(r) || name != "exp" { // log(0.0) is -inf for Go
+		failf("%s(%s) is not defined", name, strings.Join(shown, ", "))
+	}
+	failf("%s(%s) is too large for a float", name, strings.Join(shown, ", "))
 	return r
 }
 
@@ -654,8 +695,42 @@ func roundTo(f float64, n int) float64 {
 
 // --- text to numbers ---
 
+// plainDigits rewrites a number the way Python reads it: a single _ may stand between two digits, and
+// the decimal digits of other scripts count as digits.
+func plainDigits(s string) string {
+	if strings.IndexFunc(s, func(r rune) bool { return r == '_' || r >= utf8.RuneSelf }) < 0 {
+		return s
+	}
+	rs := []rune(s)
+	digit := func(i int) bool { return i >= 0 && i < len(rs) && unicode.IsDigit(rs[i]) }
+	var b []rune
+	for i, r := range rs {
+		switch {
+		case r == '_' && digit(i-1) && digit(i+1):
+		case r >= utf8.RuneSelf && unicode.IsDigit(r):
+			for _, t := range unicode.Nd.R16 {
+				if r >= rune(t.Lo) && r <= rune(t.Hi) {
+					r = '0' + (r-rune(t.Lo))%10
+				}
+			}
+			for _, t := range unicode.Nd.R32 {
+				if r >= rune(t.Lo) && r <= rune(t.Hi) {
+					r = '0' + (r-rune(t.Lo))%10
+				}
+			}
+			b = append(b, r)
+		default:
+			b = append(b, r)
+		}
+	}
+	return string(b)
+}
+
 func parseInt(s string, base int) (int, bool) {
-	s = strings.TrimSpace(s)
+	s = plainDigits(strings.TrimSpace(s))
+	if strings.Contains(s, "_") {
+		return 0, false
+	}
 	if base < 2 || base > 36 {
 		fail("the base must be from 2 to 36")
 	}
@@ -684,7 +759,7 @@ func strToInt(s string) int {
 func intBase(s string, base int) int {
 	n, ok := parseInt(s, base)
 	if !ok {
-		if _, isBig := new(Big).SetString(strings.TrimSpace(s), base); isBig {
+		if _, isBig := new(Big).SetString(plainDigits(strings.TrimSpace(s)), base); isBig && !strings.Contains(plainDigits(s), "_") {
 			failf("%s does not fit in an int (use big)", strings.TrimSpace(s))
 		}
 		failf("invalid number for int: %s", quote(s))
@@ -693,7 +768,7 @@ func intBase(s string, base int) int {
 }
 
 func bigBase(s string, base int) *Big {
-	t := strings.TrimSpace(s)
+	t := plainDigits(strings.TrimSpace(s))
 	b, ok := new(Big).SetString(t, base)
 	if !ok || strings.Contains(t, "_") {
 		failf("invalid number for big: %s", quote(s))
@@ -704,7 +779,7 @@ func bigBase(s string, base int) *Big {
 func strToBig(s string) *Big { return bigBase(s, 10) }
 
 func parseFloat(s string) (float64, bool) {
-	s = strings.TrimSpace(s)
+	s = plainDigits(strings.TrimSpace(s))
 	f, err := strconv.ParseFloat(s, 64)
 	if err != nil && !math.IsInf(f, 0) || strings.ContainsAny(s, "_xXpP") {
 		return 0, false
@@ -780,6 +855,12 @@ func quote(s string) string {
 			b = append(b, `\r`...)
 		case r < 32 || r == 127 || r == utf8.RuneError && n == 1:
 			b = fmt.Appendf(b, `\x%02x`, s[i])
+		case !unicode.IsPrint(r) && r < 0x100: // as Python's repr: a separator or an invisible character is written out
+			b = fmt.Appendf(b, `\x%02x`, r)
+		case !unicode.IsPrint(r) && r < 0x10000:
+			b = fmt.Appendf(b, `\u%04x`, r)
+		case !unicode.IsPrint(r):
+			b = fmt.Appendf(b, `\U%08x`, r)
 		default:
 			b = append(b, s[i:i+n]...)
 		}
@@ -1702,13 +1783,16 @@ func str_split__(s, sep string, n int) *List[string] {
 
 func str_splitlines(s string) *List[string] {
 	l := &List[string]{}
-	for s != "" {
-		i := strings.IndexByte(s, '\n')
+	for s != "" { // a line ends with \n, \r\n or \r
+		i := strings.IndexAny(s, "\r\n")
 		if i < 0 {
-			l.a = append(l.a, strings.TrimSuffix(s, "\r"))
+			l.a = append(l.a, s)
 			break
 		}
-		l.a = append(l.a, strings.TrimSuffix(s[:i], "\r"))
+		l.a = append(l.a, s[:i])
+		if strings.HasPrefix(s[i:], "\r\n") {
+			i++
+		}
 		s = s[i+1:]
 	}
 	return l
@@ -1940,7 +2024,13 @@ func fmtFloat(x float64, f spec) string {
 	a := math.Abs(x)
 	if math.IsNaN(x) || math.IsInf(x, 0) {
 		f.zero = false
-		return f.number(neg, "", showFloat(a))
+		d := showFloat(a)
+		if f.typ == 'E' || f.typ == 'F' || f.typ == 'G' {
+			d = strings.ToUpper(d)
+		} else if f.typ == '%' {
+			d += "%"
+		}
+		return f.number(neg, "", d)
 	}
 	prec := f.prec
 	if prec < 0 {
@@ -1955,7 +2045,7 @@ func fmtFloat(x float64, f spec) string {
 	case '%':
 		d = strconv.FormatFloat(a*100, 'f', prec, 64) + "%"
 	case 'g', 'G':
-		d = general(a, max(prec, 1), false)
+		d = general(a, max(prec, 1), false, f.alt)
 		if f.typ == 'G' {
 			d = strings.ToUpper(d)
 		}
@@ -1963,13 +2053,14 @@ func fmtFloat(x float64, f spec) string {
 		if f.prec < 0 {
 			d = showFloat(a)
 		} else {
-			d = general(a, max(prec, 1), true)
+			d = general(a, max(prec, 1), true, f.alt)
 		}
 	}
 	return f.number(neg, "", d)
 }
 
-func general(a float64, prec int, point bool) string {
+// general is the format g. all keeps the zeros at the end (the flag #).
+func general(a float64, prec int, point, all bool) string {
 	s := strconv.FormatFloat(a, 'e', prec-1, 64)
 	exp, _ := strconv.Atoi(s[strings.IndexByte(s, 'e')+1:])
 	limit := prec
@@ -1977,7 +2068,7 @@ func general(a float64, prec int, point bool) string {
 		limit = prec - 1
 	}
 	trim := func(m string) string {
-		if strings.Contains(m, ".") {
+		if strings.Contains(m, ".") && !all {
 			m = strings.TrimRight(strings.TrimRight(m, "0"), ".")
 		}
 		return m

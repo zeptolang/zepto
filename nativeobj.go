@@ -801,6 +801,11 @@ func (g *ngen) fnValue(f *FnDecl, name string) native.Reg {
 // (native/rt/web.c): {n, n * {method, path, bind_N, reads}}.
 func (g *ngen) routes() string {
 	rs := g.prog.Routes
+	for _, r := range rs {
+		if r.events {
+			unsupported("routes that send events (`-> Events`)")
+		}
+	}
 	global, constant := globalsOf(g.prog)
 	defaults := fieldDefaults(g.prog)
 	b := make([]byte, 8+32*len(rs))
@@ -854,6 +859,9 @@ func (g *ngen) bind(i int, r *RouteDecl) {
 			fn, ok := g.fnames[p.callFn]
 			if !ok {
 				unsupported("the function `%s` of a parameter", p.Name)
+			}
+			if len(p.args) != 1 || p.args[0].kind != "req" { // Zepto 0.2.1: filled from other parameters, the path, defaults
+				unsupported("a route parameter `= %s` whose function takes more than the Request", p.callFn.Name)
 			}
 			g.rt("web_inside", nil, q, g.konst(1))
 			req := g.rt("web_request", tyInt, q, g.desc(tyStr))

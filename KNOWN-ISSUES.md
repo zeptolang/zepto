@@ -5,7 +5,7 @@ Tests for most of them are in `tests/fuzz/found` and `tests/web/found`. Differen
 ## Security
 
 - The example login answers faster for a name that does not exist, so names can be guessed by measuring time.
-- Endless recursion ends the whole service, not only the request.
+- Endless recursion ends the whole service, not only the request: Go cannot recover from a full stack. A check in every recursive function was measured and left out: the cheapest one makes a small function such as `fib` 8 to 20% slower.
 - `fetch` with an address from a request reaches whatever the server can reach (see [SPEC-ops.md](SPEC-ops.md)).
 
 ## Services

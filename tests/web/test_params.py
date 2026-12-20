@@ -112,7 +112,7 @@ def check(c, s, tag):
     bearer = lambda name: {"Authorization": "Bearer " + name}
     ann, bob = bearer("ann"), bearer("bob")
     for name in ("ann", "bob"):
-        c(s.post("/register", json={"name": name, "password": "password1"}).status == 201, "register" + tag)
+        c(s.post("/register", json={"name": name, "password": "password1"}, timeout=60).status == 201, "register" + tag)
     c(s.post("/polls", json={"title": "Tea"}, headers=ann).text == "1", "a poll" + tag)
 
     # the order of the answers, with everything wrong at once
@@ -145,11 +145,12 @@ def check(c, s, tag):
     p = s.get("/polls/1", headers=ann).json()
     c(n == 40 and p["n"] == n and p["m"] == n, "each change counts once, failed ones not at all" + tag, (n, p))
 
+    # (under the race detector a busy machine needs more than 10 seconds for the hashes)
     # a password hash in such a function gives up the lock, and the route runs again if others wrote meanwhile
-    regs = [lambda i=i: s.post("/register", json={"name": f"user{i % 4}", "password": "password1"}).status for i in range(16)]
-    got = s.parallel(regs + [lambda: s.post("/polls/1/count", headers=ann).status] * 8)
+    regs = [lambda i=i: s.post("/register", json={"name": f"user{i % 4}", "password": "password1"}, timeout=60).status for i in range(16)]
+    got = s.parallel(regs + [lambda: s.post("/polls/1/count", headers=ann, timeout=60).status] * 8)
     c(got.count(201) == 4 and got.count(409) == 12 and got.count(200) == 8, "a name is taken once" + tag, got)
-    got = s.parallel([lambda i=i: s.post("/login", json={"name": f"user{i % 4}", "password": "password" + str(i % 2)}) for i in range(8)])
+    got = s.parallel([lambda i=i: s.post("/login", json={"name": f"user{i % 4}", "password": "password" + str(i % 2)}, timeout=60) for i in range(8)])
     c([r.status for r in got] == [401, 200] * 4 and got[1].text == "user1", "log in" + tag, [r.status for r in got])
 
     # fetch in such a function lets other requests run

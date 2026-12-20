@@ -7,6 +7,14 @@
 // Who keeps rows, and how, is not said here. Everything a program can ask for is one of: the row with an id, the rows
 // with a value in a column, all rows in the order of their ids, and "this row has changed". A later engine that reads
 // rows from the disk replaces table.c and nothing else.
+//
+// Code of the program that runs inside these functions (defaults, checks, migrates) may fail or overflow the stack.
+// table.c calls it only within a try frame of its own: it first puts the row and the tables back as they were, and
+// then passes the failure on, with its status. Nothing is ever unwound through a change that is half done. In data_open
+// a failure is printed as the Go build prints it, and the program ends.
+//
+// What lives longer than a request (rows, indexes, the buffer of the journal) is allocated with rt_arena_on switched
+// off, here and not by the caller. Globals are not put back when a route fails; tables are.
 #ifndef ZEPTO_TABLE_H
 #define ZEPTO_TABLE_H
 #include "desc.h"
@@ -16,6 +24,7 @@
 // word 0 is the id. A row that table_add, table_get, ... gave is the row itself, not a copy: the same row is always the
 // same pointer while it exists, so == is a comparison of pointers.
 typedef u64 *Row;
+// A row may be kept in a global after it was deleted: changing or deleting it then fails with "this row of T was deleted".
 
 // --- what the compiler writes ---
 
@@ -41,7 +50,8 @@ typedef struct TableDecl {
     Str *name;
     Str *was;  // or 0
     Str *at;
-    Desc *row; // K_STRUCT of all columns, id first, with the functions for defaults (also in programs without parse_json)
+    Desc *row; // K_STRUCT of all columns, id first, with the functions for defaults (also in programs without parse_json):
+               // they fill stored rows that lack a column, in data_open, after the globals have their first values
     i64 ncols; // with id
     ColumnDecl *cols;
     i64 nsets;  // unique(a, b): numbers of columns, each set as its length and then the numbers
@@ -51,7 +61,7 @@ typedef struct TableDecl {
 typedef struct MigrateDecl {
     Str *name;
     TableDecl *table; // of (row: T), or 0 if it runs one time with all tables
-    Desc *old;        // the struct of (row: T, old: Old), or 0
+    Desc *old;        // the struct of (row: T, old: Old) with its defaults and checks, as for parse_json; or 0
     ColumnDecl *oldcols; // its fields: name, type, at and COL_DEFAULT are used
     i64 noldcols;
     Str *hash, *at;
@@ -89,14 +99,24 @@ Row table_add(TableDecl *t, Row fresh);
 void table_delete(TableDecl *t, Row r);
 
 // Every change of a row stands between the two: row.n = v, row.tags.append(x), row.by[k] += 1, body.apply(row).
-// The new value is computed before table_before; a value that is stored into a row is a copy (value_copy), as today in
-// the Go build. table_after checks rules, references and unique, and puts the row back if one of them fails.
+// The new value is computed before table_before. Nothing has to be copied for a store: table_after makes everything in
+// the row its own, so `row.tags = xs` shares nothing with xs (in the Go build from 0.2.3 on; before, it did share).
+// Then it checks references, rules and unique. If one fails, the row is as it was before table_before, and the failure
+// has the status 409; a `try` of the program sees the row unchanged. If the change itself fails half-way (an index out
+// of range), table_after does not run; a `try` that catches that calls table_give_up.
 void table_before(TableDecl *t, Row r);
 void table_after(TableDecl *t, Row r);
 
+// A `try` takes tables_changing() before its body and gives it to table_give_up when it catches a failure: changes that
+// were stopped half-way are over then. (Without it `send` of an `-> Events` route would refuse to run.)
+i64 tables_changing(void);
+void table_give_up(i64 changing);
+
 Row table_get(TableDecl *t, i64 id); // or 0: an optional row is the row or 0
 
-// find, all, count: conds is a block of n pairs {number of the column, value as a word}. n may be 0.
+// find, all, count: conds is a block of n pairs {number of the column (id is 0), value as a word}; it may lie on the
+// stack. n may be 0. A value is equal as == of the language says for the type of the column: text by content, 0.0 and
+// -0.0 are equal, nan equals nothing, optionals by what is in them, tuples and enums by content.
 Row table_find(TableDecl *t, i64 n, const u64 *conds);
 List *table_all(TableDecl *t, i64 n, const u64 *conds); // a new list, in the order of ids
 i64 table_count(TableDecl *t, i64 n, const u64 *conds); // len(T) with n == 0
@@ -116,13 +136,17 @@ u64 value_copy(Desc *d, u64 v);
 
 // --- what the server calls ---
 
+// Only serve calls it: the tables of other programs and of `zepto test` live in memory, and tx_commit writes nothing.
+//
 // serve(data=...): locks the folder, reads tables.jsonl, changes it to fit the program, runs migrates, and keeps the
 // file open. Prints why and ends the program if it must refuse.
 void data_open(Str *dir);
 
 // Around every run of a route and of an `every` block, and after main of a program without serve has changed tables.
 // tx_commit writes all changes as one line of the file and returns its number, or the number of the last line if nothing
-// changed. If the line cannot be written it undoes everything and fails. tx_undo undoes everything since the last one.
+// changed, so a route that only reads waits for what it may have seen. If the line cannot be written it undoes everything
+// and fails with the status 503, "the data cannot be stored at the moment", as the Go build does. tx_undo undoes
+// everything since the last tx_commit.
 i64 tx_commit(void);
 void tx_undo(void);
 bool tx_changed(void);

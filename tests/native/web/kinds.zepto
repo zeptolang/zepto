@@ -1,0 +1,68 @@
+# Answers of every type: str, int, float, bool, optionals, lists, maps, nested structs, enums, Html,
+# Response with status, headers and type (also an Html body), redirect, no answer (204), and fail.
+enum Shape { Dot, Circle(r: float), Box(w: int, h: int) }
+
+struct Point {
+    x: int
+    y: int
+}
+
+struct Drawing {
+    name: str
+    shapes: [Shape]
+    origin: Point
+    meta: {str: str}
+    hidden: bool = false
+    note: str?
+}
+
+route GET "/int/{n}" (n: int) -> int { return n * 3 }
+
+route GET "/float/{n}" (n: int) -> float { return float(n) / 7.0 }
+
+route GET "/bool/{n}" (n: int) -> bool { return n % 2 == 0 }
+
+route GET "/opt/{n}" (n: int) -> int? {
+    if n < 0 { return none }
+    return n
+}
+
+route GET "/drawing/{n}" (n: int(0..20)) -> Drawing {
+    let shapes: [Shape] = []
+    for i in range(n) {
+        shapes.append(if i % 3 == 0 { Dot } else if i % 3 == 1 { Circle(float(i) / 2.0) } else { Box(i, i + 1) })
+    }
+    return Drawing(f"d{n}", shapes, Point(n, -n), {"k": "v\"\n"}, note=if n > 5 { "big" } else { none })
+}
+
+route GET "/shape/{k}" (k: str) -> Shape {
+    if k == "dot" { return Dot }
+    if k == "box" { return Box(1, 2) }
+    return Circle(0.25)
+}
+
+route GET "/page/{t}" (t: str) -> 202 Html { return html"<h1>{t}</h1>" }
+
+route GET "/csv" (rows: int(0..5) = 2) -> Response {
+    let text = "\n".join([f"{i},{i * i}" for i in range(rows)])
+    return Response(text, 200, type="text/csv; charset=utf-8", headers={"Content-Disposition": "attachment; filename=\"a.csv\"", "Cache-Control": "no-store", "X-Rows": str(rows)})
+}
+
+route GET "/resp/{code}" (code: int) -> Response {
+    return Response(html"<p>{code}</p>", code, headers={"x-multi": "a", "X-Multi": "b"})
+}
+
+route GET "/redirect" (to: str = "/x", code: int = 302) -> Response { return redirect(to, code) }
+
+route POST "/nothing" () {}
+
+route GET "/gone/{n}" (n: int) -> str {
+    if n > 0 { fail(410, f"gone {n}") }
+    fail(n + 500, "server")
+}
+
+route GET "/tuple" () -> (int, str) { return (1, "a") }
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1])
+}

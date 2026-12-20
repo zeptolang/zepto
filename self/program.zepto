@@ -285,6 +285,13 @@ fn zepto_files(dir: str, rel: str, out: [str], seen: [int]) {
         if n[0] == "." or n[0] == "_" { continue }
         let path = rel + n
         if is_dir(dir + path) {
+            # zepto does not follow links. Zepto cannot tell a link from what it leads to, but the folder
+            # above a link to a folder elsewhere is not this one (a link to a folder in this one is followed).
+            let away = false
+            try {
+                away = sorted(list_dir(dir + path + "/..")) != sorted(list_dir(dir + rel))
+            } catch e {}  # a folder that cannot be read is reported below, as by zepto
+            if away { continue }
             zepto_files(dir, path + "/", out, seen)
         } elif n.endswith(".zepto") and file_exists(dir + path) {  # a link that leads nowhere is no file
             out.append(path)

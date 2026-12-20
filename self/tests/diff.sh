@@ -35,16 +35,8 @@ else
 fi
 partial=; [ -n "$BENCH" ] || partial=" (WITHOUT the collected programs: set BENCH)"
 [ -n "$BENCH" ] || echo "note: no collected programs found (set BENCH); the corpus is not complete"
-# has_go tells a program whose source declares `import go`: a file, or the .zepto files of a folder that count
-has_go() {
-    if [ -d "$1" ]; then
-        find "$1" \( -name '.*' -o -name '_*' \) -prune -o -name '*.zepto' -type f -print | while IFS= read -r z; do
-            grep -qE '^import[[:space:]]+go[[:space:]]' "$z" && echo yes && break
-        done | grep -q yes
-    else
-        grep -qE '^import[[:space:]]+go[[:space:]]' "$1"
-    fi
-}
+# the programs whose source declares `import go`, found by their tokens
+has_go() { grep -qxF -- "$1" "$tmp/go"; }
 mkdir "$tmp/m"
 : > "$tmp/m/names"
 i=0
@@ -59,6 +51,8 @@ done < "$tmp/files"
 ls "$tmp"/m/*.zepto > "$tmp/mangled"
 # programs of several files, for check: every folder of tests/files, tests/testing, examples, and self
 for d in tests/files/*/ tests/files/errors/*/ tests/testing/*/ examples/*/ self/; do echo "${d%/}"; done | grep -v '^tests/files/errors$' > "$tmp/folders"
+cat "$tmp/files" "$tmp/folders" > "$tmp/both"
+python3 self/tests/has_go.py build/zepto "@$tmp/both" > "$tmp/go" || { echo "has_go.py failed"; exit 2; }
 bad=0
 for stage in $stages; do
     if [ $stage = env ]; then
@@ -73,6 +67,7 @@ for stage in $stages; do
     if [ $stage = mutants ]; then
         python3 self/tests/mutate.py build/zepto "$tmp/mut" "@$tmp/files" > /dev/null || { echo "mutate.py failed"; exit 2; }
         ls "$tmp"/mut/*.zepto > "$tmp/mutants"
+        python3 self/tests/has_go.py build/zepto "@$tmp/mutants" >> "$tmp/go" || { echo "has_go.py failed"; exit 2; }
         list=$tmp/mutants
     fi
     while IFS= read -r f; do

@@ -1,0 +1,17 @@
+2026-03-01 2028-02-29T09:30 2025-12-31 2 -2
+6 0 86400 1777638605 2026-05-01T12:30:00Z
+not a date or time: '2026-02-30'
+not a date or time: '2026-2-3'
+not a date or time: ''
+not a date or time: '2026-13-01'
+not a date or time: '2026-01-01x'
+not a date or time: '0000-01-01'
+the date is out of range
+ok 2026-05-01T12:30 none
+ok 2026-05-01T12:30:59Z none
+JSON: .t must be a time like 2026-05-01T12:30
+JSON: .t must be a time like 2026-05-01T12:30
+JSON: .t must be a time like 2026-05-01T12:30
+ok 2026-05-01T12:30Z none
+JSON: .d must be a date like 2026-05-01
+10 true

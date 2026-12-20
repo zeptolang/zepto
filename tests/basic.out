@@ -1,0 +1,33 @@
+a    |    3|
+b    |    2|
+c    |    1|
+12.566370614359172 0.0 6.0
+-3 Add(Num(1), Num(2)) true
+zero;small;neg -4;big;
+6
+-7 4
+caught: invalid number for int: 'x'
+caught: invalid number for int: 'x'
+-1 12
+30 1
+1
+[1, 9, 25, 49, 81] [81, 49, 25, 9, 1] [9, 25] 81 [1, 9, 25, 49] 165 81 2
+4 3 1.3333333333333333 1 -4 1 -3 -1 1024
+1267650600228229401496703205376 17636684144620811271604938270 100,000,000,000,000,000,000
+12586269025
+.x...
+..#.
+(1, 'a') b 1
+{'h', 'e', 'l', 'o'} true true true true
+Item(name='pen', qty=5, tags=['x']) true
+{'k': [1, 2, 3], 'z': [9]} none [9]
+1 É 2 ['n', 'é'] 233 é é
+3.14|00005|-5|ff|    ab|1,234,567.89|50%|   3|
+5 gt [1.5, 2.0] 1e+20 0.30000000000000004 5.0 2 2.67 -2
+6 [(1, 'a'), (2, 'b')] ['a', 'a', 'a', 'b', 'n', 'n'] [1, 2]
+0 a 1 b 1 2 q
+index out of range [5] with length 1
+integer overflow (use big for larger values)
+key 'b' is not in the map
+runtime error: index out of range [7] with length 3
+    at basic.zepto:121 in main

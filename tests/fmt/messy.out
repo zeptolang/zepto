@@ -1,0 +1,67 @@
+# A comment in another style
+fn main() {
+    let xs: [int] = [1, 2, 3]  # trailing note
+    let t = (-1, +2, xs[0], xs[:2], -xs[1])
+    if xs[0] == 1 { print("single", sep="") }
+    if t.0 < 0 {
+        print("a")
+    } elif t.1 > 5 {
+        print("b")
+    } else {
+        print("c")
+    }
+
+    let name = if len(xs) > 3 {
+        "long enough to matter"
+    } elif len(xs) > 2 {
+        "another long value that goes on"
+    } else {
+        "short"
+    }
+    let v = if len(xs) > 3 { 1 } elif len(xs) > 2 { 2 } else { 3 }
+    let f = (a: int, b: int) => {
+        let c = a * b
+        return c + 1
+    }
+    print(f(2, 3), v, name)
+    print(
+        1, 2,  # inside
+        [x * 2 for x in xs
+            if x > 1],
+    )
+    let m = {"a": 1, "it's": 2}
+    match m.get("a") {
+        none => {}
+        n if n > 5 => { print("big") }
+        n => {
+            let k = n
+            print(k)
+        }
+    }
+    # before the loop
+
+    for i in range(3) {
+        if i == 1 { continue }  # why
+        while true {
+            break
+        }
+    }
+    # last
+}
+
+struct Empty {}
+
+struct P {
+    x: int
+    y: int = 0
+    # about z
+    z: int?
+}
+
+fn g(p: P) -> int? {
+    return p.z
+}
+
+fn quotes() -> str {
+    return "'" + '"' + '\'' + f"{1}" + ""
+}

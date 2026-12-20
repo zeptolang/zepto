@@ -1,0 +1,25 @@
+#!/bin/sh
+# Compile and run every tests/*.zepto, compare with the .out file next to it; then compare with Python.
+# usage: tests/run.sh path/to/zepto
+[ -x "$1" ] || { echo "usage: tests/run.sh path/to/zepto"; exit 2; }
+zepto=$(cd "$(dirname "$1")" && pwd)/$(basename "$1") bad=0
+cd "$(dirname "$0")" || exit 1
+tmp=$(mktemp -d) && trap 'rm -rf "$tmp"' EXIT
+for f in *.zepto; do
+    in=/dev/null; [ -f "${f%.zepto}.in" ] && in=${f%.zepto}.in
+    "$zepto" run "$f" > "$tmp/got" 2>&1 < "$in"
+    cmp -s "$tmp/got" "${f%.zepto}.out" || { echo "FAIL $f"; diff "$tmp/got" "${f%.zepto}.out" | head -10; bad=1; }
+done
+cp fmt/messy.txt "$tmp/messy.zepto"; "$zepto" fmt "$tmp/messy.zepto"
+cmp -s "$tmp/messy.zepto" fmt/messy.out || { echo "FAIL fmt"; diff "$tmp/messy.zepto" fmt/messy.out | head -10; bad=1; }
+python3 fmt_check.py "$zepto" *.zepto > "$tmp/fmt" || { echo "FAIL fmt_check"; cat "$tmp/fmt"; bad=1; }
+"$zepto" fmt --check example.zepto || { echo "FAIL the example in SPEC.md is not in the standard style"; bad=1; }
+"$zepto" build web/store.zepto -o "$tmp/store" && python3 web/test_compact.py "$tmp/store" > "$tmp/web" && python3 web/test_store.py "$tmp/store" 7 400 >> "$tmp/web" ||
+    { echo "FAIL web"; cat "$tmp/web"; bad=1; }
+python3 diff_python.py > "$tmp/diff.zepto"
+python3 diff_python.py --expected > "$tmp/want"
+"$zepto" run "$tmp/diff.zepto" > "$tmp/got" 2>&1
+cmp -s "$tmp/got" "$tmp/want" || { echo "FAIL diff_python"; diff "$tmp/got" "$tmp/want" | head -10; bad=1; }
+for seed in 1 2; do python3 top_sort.py "$zepto" $seed > "$tmp/sort" || { echo "FAIL top_sort $seed"; cat "$tmp/sort"; bad=1; }; done
+[ $bad = 0 ] && echo "all tests pass"
+exit $bad

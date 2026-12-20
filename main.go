@@ -31,6 +31,9 @@ func main() {
 		fmt.Println("Zepto " + version)
 		return
 	}
+	if rest, native := nativeFlag(args); native {
+		os.Exit(nativeMain(rest))
+	}
 	if len(args) < 2 {
 		fmt.Fprint(os.Stderr, usage)
 		os.Exit(2)

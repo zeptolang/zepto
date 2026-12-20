@@ -1,0 +1,1427 @@
+package main
+
+// The native backend: the checked program becomes the intermediate representation of package
+// native, which writes machine code and the executable itself (`zepto build --native`, or
+// ZEPTO_NATIVE=1). The Go toolchain is not needed to compile a program this way.
+//
+// This file mirrors gen.go: what gen.go writes as Go, it writes as three-address code, and calls
+// the C runtime in native/rt, whose functions carry the names of those in runtime/rt.go. What is not
+// translated yet is refused with "native: X is not supported yet" instead of being compiled wrongly.
+
+import (
+	"encoding/binary"
+	"fmt"
+	"math"
+	"math/big"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"github.com/zeptolang/zepto/native"
+)
+
+type notYet struct{ what string }
+
+func unsupported(format string, a ...any) { panic(notYet{fmt.Sprintf(format, a...)}) }
+
+// nativeFlag takes --native out of the arguments of build, run and check; ZEPTO_NATIVE=1 means the same.
+func nativeFlag(args []string) ([]string, bool) {
+	if len(args) == 0 || args[0] != "build" && args[0] != "run" && args[0] != "check" {
+		return args, false
+	}
+	on := os.Getenv("ZEPTO_NATIVE") != "" && os.Getenv("ZEPTO_NATIVE") != "0"
+	var rest []string
+	file := false
+	for i, a := range args {
+		if a == "--native" && !(args[0] == "run" && file) {
+			on = true
+			continue
+		}
+		if i > 0 && !strings.HasPrefix(a, "-") {
+			file = true
+		}
+		rest = append(rest, a)
+	}
+	return rest, on
+}
+
+// nativeMain is `zepto build|run|check --native FILE ...`. It returns the exit status.
+func nativeMain(args []string) int {
+	if len(args) < 2 {
+		fmt.Fprint(os.Stderr, usage)
+		return 2
+	}
+	cmd, file, out := args[0], "", ""
+	var rest []string
+	for i := 1; i < len(args); i++ {
+		if cmd == "run" && file != "" {
+			rest = args[i:]
+			break
+		}
+		if args[i] == "-o" && i+1 < len(args) {
+			i++
+			out = args[i]
+		} else if file == "" {
+			file = args[i]
+		}
+	}
+	if cmd != "build" && cmd != "run" && cmd != "check" {
+		fmt.Fprintln(os.Stderr, "zepto: --native works with build, run and check")
+		return 2
+	}
+	src, err := os.ReadFile(file)
+	if err != nil {
+		fatal(err)
+	}
+	bin, errors := nativeCompile(string(src), filepath.Base(file))
+	if errors != "" {
+		fmt.Fprint(os.Stderr, errors)
+		if strings.HasPrefix(errors, "native: ") {
+			return 4
+		}
+		return 1
+	}
+	switch cmd {
+	case "check":
+		return 0
+	case "build":
+		if out == "" {
+			out = strings.TrimSuffix(file, filepath.Ext(file))
+		}
+		if err := os.WriteFile(out, bin, 0o755); err != nil {
+			fatal(err)
+		}
+		return 0
+	}
+	dir, err := os.MkdirTemp("", "zepto-run-")
+	if err != nil {
+		fatal(err)
+	}
+	prog := filepath.Join(dir, "prog")
+	if err := os.WriteFile(prog, bin, 0o755); err != nil {
+		fatal(err)
+	}
+	p := exec.Command(prog, rest...)
+	p.Stdin, p.Stdout, p.Stderr = os.Stdin, os.Stdout, os.Stderr
+	err = p.Run()
+	os.RemoveAll(dir)
+	if e, ok := err.(*exec.ExitError); ok {
+		return e.ExitCode()
+	} else if err != nil {
+		fatal(err)
+	}
+	return 0
+}
+
+// nativeCompile translates a program to an executable file, or returns the errors: those of the
+// checker, or one line "native: ... is not supported yet".
+func nativeCompile(src, file string) (bin []byte, errors string) {
+	d := &Diags{}
+	prog, perr := parse(src)
+	if perr != nil {
+		d.list = append(d.list, *perr)
+		return nil, d.Render(file, src)
+	}
+	prelude(prog, src)
+	if len(prog.Routes) > 0 || strings.Contains(src, "Response") || strings.Contains(src, "Request") {
+		addPrelude(prog, webPrelude)
+	}
+	if strings.Contains(src, "parse_date") || strings.Contains(src, "Date") {
+		addPrelude(prog, datePrelude)
+	}
+	check(prog, d)
+	if len(d.list) > 0 {
+		return nil, d.Render(file, src)
+	}
+	optimize(prog)
+	defer func() {
+		if r := recover(); r != nil {
+			n, ok := r.(notYet)
+			if !ok {
+				panic(r)
+			}
+			bin, errors = nil, "native: "+n.what+" is not supported yet\n"
+		}
+	}()
+	m := nativeLower(prog, file)
+	if os.Getenv("ZEPTO_NATIVE_IR") != "" {
+		for _, f := range m.Funcs {
+			fmt.Fprint(os.Stderr, f)
+		}
+	}
+	bin, err := native.Build(m)
+	if err != nil {
+		return nil, err.Error() + "\n"
+	}
+	return bin, ""
+}
+
+type nval struct {
+	r native.Reg // NoReg when there is no value
+	t *Type
+}
+
+type nloop struct {
+	brk, cont *native.Block
+	tries     int // try depth where the loop started
+}
+
+type ngen struct {
+	prog    *Program
+	m       *native.Module
+	tg      *gen // only to ask built-ins for their code templates
+	globals map[*Sym]int64
+	fnames  map[*FnDecl]string
+	strs    map[string]string
+	// the function being translated
+	f     *native.Func
+	b     *native.Block
+	vars  map[*Sym]native.Reg
+	isVar map[native.Reg]bool
+	raw   map[*Raw]nval
+	loops []*nloop
+	tries []int64 // frame offsets of the try statements around the current place
+	ret   *Type
+}
+
+func nativeLower(p *Program, file string) *native.Module {
+	g := &ngen{prog: p, m: &native.Module{Main: "f_main", Init: "init_globals"}, globals: map[*Sym]int64{}, fnames: map[*FnDecl]string{}, strs: map[string]string{}}
+	g.tg = &gen{prog: p, file: file, tuples: map[int]bool{}, helper: map[string]bool{}, imported: map[string]string{}}
+	if len(p.Routes) > 0 || p.usesTables {
+		unsupported("a web service (routes and tables)")
+	}
+	if len(p.Imports) > 0 {
+		unsupported("`import go`")
+	}
+	for _, s := range p.Structs {
+		unsupported("struct %s", s.Name)
+	}
+	for _, e := range p.Enums {
+		if !e.Builtin {
+			unsupported("enum %s", e.Name)
+		}
+	}
+	var global func(q *LetPat)
+	global = func(q *LetPat) {
+		if q.Subs == nil && q.Name != "_" {
+			g.globals[q.sym] = int64(g.m.BSS)
+			g.m.BSS += 8
+		}
+		for _, s := range q.Subs {
+			global(s)
+		}
+	}
+	for _, l := range p.Lets {
+		global(l.Pat)
+	}
+	hasMain := false
+	for _, f := range p.Fns {
+		g.fnames[f] = "f_" + f.Name
+		hasMain = hasMain || f.Name == "main"
+	}
+	if !hasMain {
+		unsupported("a program without `fn main()`")
+	}
+	g.start("init_globals", nil, tyVoid)
+	for _, l := range p.Lets {
+		g.assignPat(l.Pat, g.expr(l.X), true)
+	}
+	g.finish()
+	for _, f := range p.Fns {
+		g.function(g.fnames[f], f)
+	}
+	return g.m
+}
+
+// --- emitting ---
+
+// enter continues in block b, which comes next in the code.
+func (g *ngen) enter(b *native.Block) {
+	g.f.Place(b)
+	g.b = b
+}
+
+func (g *ngen) emit(i native.Ins) {
+	if g.b.Done() {
+		g.enter(g.f.NewBlock()) // code after return or break: kept, never reached
+	}
+	g.b.Ins = append(g.b.Ins, i)
+}
+
+func cls(t *Type) native.Class {
+	if prune(t).K == kFloat {
+		return native.F
+	}
+	return native.I
+}
+
+func (g *ngen) reg(t *Type) native.Reg { return g.f.NewReg(cls(t)) }
+
+func (g *ngen) op(op native.Op, c native.Class, a, b native.Reg) native.Reg {
+	i := native.NewIns(op)
+	i.Dst, i.A, i.B = g.f.NewReg(c), a, b
+	g.emit(i)
+	return i.Dst
+}
+
+func (g *ngen) opi(op native.Op, a native.Reg, imm int64) native.Reg {
+	i := native.NewIns(op)
+	i.Dst, i.A, i.Imm = g.f.NewReg(native.I), a, imm
+	g.emit(i)
+	return i.Dst
+}
+
+func (g *ngen) konst(v int64) native.Reg {
+	i := native.NewIns(native.OpConst)
+	i.Dst, i.Imm = g.f.NewReg(native.I), v
+	g.emit(i)
+	return i.Dst
+}
+
+func (g *ngen) fconst(v float64) native.Reg {
+	i := native.NewIns(native.OpFConst)
+	i.Dst, i.Imm = g.f.NewReg(native.F), int64(math.Float64bits(v))
+	g.emit(i)
+	return i.Dst
+}
+
+func (g *ngen) mov(dst, src native.Reg) {
+	if dst == src {
+		return
+	}
+	i := native.NewIns(native.OpMov)
+	i.Dst, i.A = dst, src
+	g.emit(i)
+}
+
+func (g *ngen) set(c native.Cond, float bool, a, b native.Reg) native.Reg {
+	i := native.NewIns(native.OpSet)
+	if float {
+		i.Op = native.OpFSet
+	}
+	i.Dst, i.A, i.B, i.Cond = g.f.NewReg(native.I), a, b, c
+	g.emit(i)
+	return i.Dst
+}
+
+// call calls a function of the runtime or of the program. ret is nil when the result is not wanted.
+func (g *ngen) call(sym string, ret *Type, args ...native.Reg) native.Reg {
+	i := native.NewIns(native.OpCall)
+	i.Sym, i.Args = sym, args
+	if ret != nil && prune(ret).K != kVoid && prune(ret).K != kNever {
+		i.Dst = g.reg(ret)
+	}
+	g.emit(i)
+	return i.Dst
+}
+
+// rt calls a runtime function and refuses the program if the runtime does not have it yet.
+func (g *ngen) rt(name string, ret *Type, args ...native.Reg) native.Reg {
+	sym := strings.ReplaceAll(name, ".", "_")
+	if !native.HasRuntime(sym) {
+		unsupported("`%s`", name)
+	}
+	return g.call(sym, ret, args...)
+}
+
+func (g *ngen) dead() {
+	g.emit(native.NewIns(native.OpDead))
+}
+
+func (g *ngen) jmp(to *native.Block) {
+	if g.b.Done() {
+		return
+	}
+	i := native.NewIns(native.OpJmp)
+	i.T = to
+	g.emit(i)
+}
+
+// br ends the block: to t if a is not zero, else to e.
+func (g *ngen) br(a native.Reg, t, e *native.Block) {
+	i := native.NewIns(native.OpBr)
+	i.A, i.Cond, i.T, i.E = a, native.NE, t, e
+	g.emit(i)
+}
+
+func (g *ngen) brc(c native.Cond, a, b native.Reg, imm int64, t, e *native.Block) {
+	i := native.NewIns(native.OpBr)
+	i.A, i.B, i.Imm, i.Cond, i.T, i.E = a, b, imm, c, t, e
+	g.emit(i)
+}
+
+// str returns the address of a string constant: a Str header followed by the bytes.
+func (g *ngen) str(s string) native.Reg {
+	sym, ok := g.strs[s]
+	if !ok {
+		b := make([]byte, 16, 16+len(s))
+		binary.LittleEndian.PutUint64(b, uint64(len(s)))
+		b = append(b, s...)
+		sym = g.m.AddData(b)
+		g.m.DataRel = append(g.m.DataRel, native.DataRel{Off: g.m.DataSym[sym] + 8, Sym: sym, Add: 16})
+		g.strs[s] = sym
+	}
+	i := native.NewIns(native.OpAddr)
+	i.Dst, i.Sym = g.f.NewReg(native.I), sym
+	g.emit(i)
+	return i.Dst
+}
+
+// --- functions and statements ---
+
+func (g *ngen) start(name string, params []*Param, ret *Type) {
+	g.f = &native.Func{Name: name}
+	g.m.Funcs = append(g.m.Funcs, g.f)
+	g.enter(g.f.NewBlock())
+	g.vars, g.isVar, g.raw = map[*Sym]native.Reg{}, map[native.Reg]bool{}, map[*Raw]nval{}
+	g.loops, g.tries, g.ret = nil, nil, prune(ret)
+	for _, q := range params {
+		r := g.reg(q.t)
+		g.f.Params = append(g.f.Params, r)
+		g.vars[q.sym], g.isVar[r] = r, true
+	}
+}
+
+func (g *ngen) finish() {
+	if g.b.Done() {
+		return
+	}
+	if g.ret.K == kVoid {
+		g.emit(native.NewIns(native.OpRet))
+		return
+	}
+	g.rt("rt_unreachable", nil)
+	g.dead()
+}
+
+func (g *ngen) function(name string, f *FnDecl) {
+	if f.Self {
+		unsupported("methods")
+	}
+	g.start(name, f.Params, f.t.Ret)
+	visit(f.Body, func(n any) bool {
+		if _, ok := n.(*TryStmt); ok {
+			g.f.NoRegs = true
+		}
+		return true
+	})
+	g.block(f.Body, native.NoReg)
+	g.finish()
+}
+
+// block translates the statements; a value block stores its last expression in target.
+func (g *ngen) block(b *Block, target native.Reg) {
+	for i, s := range b.Stmts {
+		if b.val && i == len(b.Stmts)-1 {
+			v := g.expr(s.(*ExprStmt).X)
+			if v.r != native.NoReg && target != native.NoReg {
+				g.mov(target, v.r)
+			}
+			return
+		}
+		g.stmt(s)
+	}
+}
+
+func (g *ngen) stmt(s Stmt) {
+	switch s := s.(type) {
+	case *LetStmt:
+		g.assignPat(s.Pat, g.expr(s.X), true)
+	case *AssignStmt:
+		g.assign(s)
+	case *ExprStmt:
+		g.expr(s.X)
+	case *WhileStmt:
+		head, body, after := g.f.NewBlock(), g.f.NewBlock(), g.f.NewBlock()
+		g.jmp(head)
+		g.enter(head)
+		g.br(g.expr(s.Cond).r, body, after)
+		g.enter(body)
+		g.loops = append(g.loops, &nloop{after, head, len(g.tries)})
+		g.block(s.Body, native.NoReg)
+		g.loops = g.loops[:len(g.loops)-1]
+		g.jmp(head)
+		g.enter(after)
+	case *ForStmt:
+		g.loop(s.In, s.Pat, func() { g.block(s.Body, native.NoReg) })
+	case *ReturnStmt:
+		var v nval
+		if s.X != nil {
+			v = g.expr(s.X)
+		}
+		if len(g.tries) > 0 {
+			g.leaveTries(0)
+		}
+		i := native.NewIns(native.OpRet)
+		if g.ret.K != kVoid && v.r != native.NoReg {
+			i.A = v.r
+		} else if g.ret.K != kVoid { // return fail(...)
+			g.rt("rt_unreachable", nil)
+			i.Op = native.OpDead
+		}
+		g.emit(i)
+	case *BreakStmt, *ContinueStmt:
+		l := g.loops[len(g.loops)-1]
+		if len(g.tries) > l.tries {
+			g.leaveTries(l.tries)
+		}
+		if _, ok := s.(*BreakStmt); ok {
+			g.jmp(l.brk)
+		} else {
+			g.jmp(l.cont)
+		}
+		g.enter(g.f.NewBlock())
+	case *TryStmt:
+		g.try(s)
+	case *BlockStmt:
+		g.block(s.B, native.NoReg)
+	case *FnStmt:
+		unsupported("a function inside a function")
+	default:
+		unsupported("%T", s)
+	}
+}
+
+const tryFrameWords = 22
+
+// leaveTries ends the try statements deeper than depth, before a jump out of them.
+func (g *ngen) leaveTries(depth int) {
+	i := native.NewIns(native.OpFrame)
+	i.Dst, i.Imm = g.f.NewReg(native.I), g.tries[depth]
+	g.emit(i)
+	g.rt("rt_try_leave", nil, i.Dst)
+}
+
+func (g *ngen) try(s *TryStmt) {
+	at := int64(g.f.FrameWords)
+	g.f.FrameWords += tryFrameWords
+	i := native.NewIns(native.OpFrame)
+	i.Dst, i.Imm = g.f.NewReg(native.I), at
+	g.emit(i)
+	msg := g.rt("rt_try_enter", tyStr, i.Dst)
+	body, catch, after := g.f.NewBlock(), g.f.NewBlock(), g.f.NewBlock()
+	g.br(msg, catch, body)
+	g.enter(body)
+	g.tries = append(g.tries, at)
+	g.block(s.Body, native.NoReg)
+	if !g.b.Done() {
+		g.leaveTries(len(g.tries) - 1)
+	}
+	g.tries = g.tries[:len(g.tries)-1]
+	g.jmp(after)
+	g.enter(catch)
+	if s.sym != nil {
+		r := g.reg(tyStr)
+		g.mov(r, msg)
+		g.vars[s.sym], g.isVar[r] = r, true
+	}
+	g.block(s.Catch, native.NoReg)
+	g.jmp(after)
+	g.enter(after)
+}
+
+// loop translates a loop over e that binds pat for each element.
+func (g *ngen) loop(e Expr, pat *LetPat, body func()) {
+	c, _ := e.(*Call)
+	if c == nil || !c.rng {
+		unsupported("a loop over %s", e.Type())
+	}
+	a := g.operands(c.argv...)
+	var lo, hi, step native.Reg
+	stepConst, isConst := int64(1), true
+	switch len(a) {
+	case 1:
+		lo, hi = g.konst(0), a[0].r
+	case 2:
+		lo, hi = a[0].r, a[1].r
+	default:
+		lo, hi, step = a[0].r, a[1].r, a[2].r
+		l, ok := c.argv[2].(*IntLit)
+		if isConst = ok && l.V.IsInt64() && l.V.Sign() != 0; isConst {
+			stepConst = l.V.Int64()
+		}
+	}
+	i, end := g.f.NewReg(native.I), g.f.NewReg(native.I)
+	g.mov(i, lo)
+	g.mov(end, hi)
+	head, bodyB, next, after := g.f.NewBlock(), g.f.NewBlock(), g.f.NewBlock(), g.f.NewBlock()
+	if !isConst { // as newRange in the Go runtime
+		zero, ok := g.f.NewBlock(), g.f.NewBlock()
+		g.brc(native.EQ, step, native.NoReg, 0, zero, ok)
+		g.enter(zero)
+		g.rt("fail", nil, g.str("the step of range cannot be 0"))
+		g.dead()
+		g.enter(ok)
+		st := g.f.NewReg(native.I)
+		g.mov(st, step)
+		step = st
+	}
+	g.jmp(head)
+	g.enter(head)
+	switch {
+	case isConst && stepConst > 0:
+		g.brc(native.LT, i, end, 0, bodyB, after)
+	case isConst:
+		g.brc(native.GT, i, end, 0, bodyB, after)
+	default:
+		up, down := g.f.NewBlock(), g.f.NewBlock()
+		g.brc(native.GT, step, native.NoReg, 0, up, down)
+		g.enter(up)
+		g.brc(native.LT, i, end, 0, bodyB, after)
+		g.enter(down)
+		g.brc(native.GT, i, end, 0, bodyB, after)
+	}
+	g.enter(bodyB)
+	g.assignPat(pat, nval{i, tyInt}, true)
+	g.loops = append(g.loops, &nloop{after, next, len(g.tries)})
+	body()
+	g.loops = g.loops[:len(g.loops)-1]
+	g.jmp(next)
+	g.enter(next)
+	ins := native.NewIns(native.OpAdd) // wraps like Go's i += step
+	ins.Dst, ins.A = i, i
+	if isConst {
+		ins.Imm = stepConst
+	} else {
+		ins.B = step
+	}
+	g.emit(ins)
+	g.jmp(head)
+	g.enter(after)
+}
+
+// assignPat stores a value in the names of a pattern, declaring them if asked.
+func (g *ngen) assignPat(p *LetPat, v nval, declare bool) {
+	if p.Subs != nil {
+		unsupported("unpacking into several names")
+	}
+	if p.Name == "_" {
+		return
+	}
+	if off, ok := g.globals[p.sym]; ok {
+		g.storeGlobal(off, v.r)
+		return
+	}
+	r, ok := g.vars[p.sym]
+	if !ok {
+		r = g.reg(p.t)
+		g.vars[p.sym], g.isVar[r] = r, true
+	}
+	if v.r == native.NoReg { // let x = fail(...)
+		return
+	}
+	g.mov(r, v.r)
+}
+
+func (g *ngen) storeGlobal(off int64, v native.Reg) {
+	i := native.NewIns(native.OpStoreG)
+	i.A, i.Sym, i.Imm = v, "bss", off
+	g.emit(i)
+}
+
+func (g *ngen) assign(s *AssignStmt) {
+	if len(s.Targets) != 1 {
+		unsupported("assignment to several targets")
+	}
+	id, ok := s.Targets[0].(*Ident)
+	if !ok {
+		unsupported("assignment to %T", s.Targets[0])
+	}
+	if s.Op != "=" {
+		raw := s.bin.L
+		for {
+			if cv, ok := raw.(*Conv); ok {
+				raw = cv.X
+				continue
+			}
+			break
+		}
+		r, ok := raw.(*Raw)
+		if !ok {
+			unsupported("this assignment with an operator")
+		}
+		cur := g.expr(id)
+		if g.isVar[cur.r] { // the old value, even if the right side changes the variable
+			t := g.reg(cur.t)
+			g.mov(t, cur.r)
+			cur.r = t
+		}
+		g.raw[r] = nval{cur.r, r.t}
+	}
+	v := g.expr(s.X)
+	if id.Sym == nil { // _
+		return
+	}
+	if v.r == native.NoReg {
+		return
+	}
+	if off, ok := g.globals[id.Sym]; ok {
+		g.storeGlobal(off, v.r)
+		return
+	}
+	g.mov(g.vars[id.Sym], v.r)
+}
+
+// --- expressions ---
+
+// operands evaluates expressions in order. A variable read by an earlier operand is copied if a
+// later operand could assign it.
+func (g *ngen) operands(xs ...Expr) []nval {
+	out := make([]nval, len(xs))
+	for i, x := range xs {
+		out[i] = g.expr(x)
+		if i+1 < len(xs) && g.isVar[out[i].r] && assigns(xs[i+1:]) {
+			t := g.reg(out[i].t)
+			g.mov(t, out[i].r)
+			out[i].r = t
+		}
+	}
+	return out
+}
+
+// assigns reports whether evaluating one of the expressions may assign a local variable.
+func assigns(xs []Expr) bool {
+	found := false
+	for _, x := range xs {
+		visit(x, func(n any) bool {
+			switch n.(type) {
+			case *AssignStmt, *LetStmt, *ForStmt:
+				found = true
+			}
+			return !found
+		})
+	}
+	return found
+}
+
+// goConst reports whether gen.go writes e as a Go constant expression of type float64, and its
+// value. Go folds such expressions itself: no fused multiply-add, and no negative zero.
+func goConst(e Expr) (float64, bool) {
+	fix := func(v float64) (float64, bool) {
+		if v == 0 {
+			v = 0
+		}
+		return v, true
+	}
+	switch e := e.(type) {
+	case *FloatLit:
+		v, err := strconv.ParseFloat(strings.ReplaceAll(e.Text, "_", ""), 64)
+		if err != nil && !math.IsInf(v, 0) {
+			return 0, false
+		}
+		return fix(v)
+	case *Ident:
+		if e.code == "math.Pi" {
+			return math.Pi, true
+		}
+	case *Conv:
+		if l, ok := e.X.(*IntLit); ok && e.Kind == "float" && prune(l.t).K == kInt {
+			f, _ := new(big.Float).SetInt(l.V).Float64()
+			return fix(f)
+		}
+	case *Unary:
+		if v, ok := goConst(e.X); ok && e.Op == "-" && prune(e.t).K == kFloat {
+			return fix(-v)
+		}
+	case *Binary:
+		if prune(e.L.Type()).K != kFloat || e.Op != "+" && e.Op != "-" && e.Op != "*" {
+			return 0, false
+		}
+		l, ok1 := goConst(e.L)
+		r, ok2 := goConst(e.R)
+		if !ok1 || !ok2 {
+			return 0, false
+		}
+		switch e.Op {
+		case "+":
+			return fix(l + r)
+		case "-":
+			return fix(l - r)
+		}
+		return fix(l * r)
+	}
+	return 0, false
+}
+
+// product reports whether e is a float multiplication that Go on ARM64 fuses into a neighbouring
+// addition or subtraction (it does so for every product that is not a constant).
+func product(e Expr) (x, y Expr, neg, ok bool) {
+	if u, isU := e.(*Unary); isU && u.Op == "-" {
+		x, y, _, ok = product(u.X)
+		if _, isB := u.X.(*Binary); ok && isB {
+			return x, y, true, true
+		}
+		return nil, nil, false, false
+	}
+	b, isB := e.(*Binary)
+	if !isB || b.Op != "*" || prune(b.L.Type()).K != kFloat {
+		return nil, nil, false, false
+	}
+	if _, c := goConst(b); c {
+		return nil, nil, false, false
+	}
+	return b.L, b.R, false, true
+}
+
+func (g *ngen) expr(e Expr) nval {
+	t := prune(e.Type())
+	if t.K == kFloat {
+		if v, ok := goConst(e); ok {
+			return nval{g.fconst(v), t}
+		}
+	}
+	switch e := e.(type) {
+	case *Raw:
+		return g.raw[e]
+	case *IntLit:
+		if t.K == kBig {
+			return nval{g.rt("bigLit", tyBig, g.str(e.V.String())), t}
+		}
+		return nval{g.konst(e.V.Int64()), t}
+	case *FloatLit:
+		unsupported("the number %s", e.Text)
+	case *StrLit:
+		return nval{g.str(e.V), t}
+	case *BoolLit:
+		if e.V {
+			return nval{g.konst(1), t}
+		}
+		return nval{g.konst(0), t}
+	case *Ident:
+		switch {
+		case e.alt != nil:
+			return g.expr(e.alt)
+		case e.code == "math.Inf(1)":
+			return nval{g.fconst(math.Inf(1)), t}
+		case e.code != "":
+			unsupported("`%s`", e.Name)
+		case e.Unwrap:
+			unsupported("optional values")
+		}
+		if off, ok := g.globals[e.Sym]; ok {
+			i := native.NewIns(native.OpLoadG)
+			i.Dst, i.Sym, i.Imm = g.reg(t), "bss", off
+			g.emit(i)
+			return nval{i.Dst, t}
+		}
+		r, ok := g.vars[e.Sym]
+		if !ok {
+			unsupported("the name `%s` here", e.Name)
+		}
+		return nval{r, t}
+	case *Unary:
+		x := g.expr(e.X)
+		xt := prune(e.X.Type())
+		switch {
+		case e.Op == "not":
+			return nval{g.opi(native.OpXor, x.r, 1), t}
+		case xt.K == kBig && e.Op == "~":
+			return nval{g.rt("bigNot", t, x.r), t}
+		case xt.K == kBig:
+			return nval{g.rt("bigNeg", t, x.r), t}
+		case e.Op == "~":
+			return nval{g.op(native.OpNot, native.I, x.r, native.NoReg), t}
+		case xt.K == kInt:
+			return nval{g.op(native.OpNegV, native.I, x.r, native.NoReg), t}
+		}
+		return nval{g.op(native.OpFNeg, native.F, x.r, native.NoReg), t}
+	case *Binary:
+		return g.binary(e)
+	case *Logic:
+		res := g.f.NewReg(native.I)
+		l := g.expr(e.L)
+		g.mov(res, l.r)
+		more, done := g.f.NewBlock(), g.f.NewBlock()
+		if e.Op == "and" {
+			g.br(res, more, done)
+		} else {
+			g.br(res, done, more)
+		}
+		g.enter(more)
+		if r := g.expr(e.R); r.r != native.NoReg {
+			g.mov(res, r.r)
+		}
+		g.jmp(done)
+		g.enter(done)
+		return nval{res, t}
+	case *Compare:
+		return g.compare(e)
+	case *Call:
+		return g.callExpr(e)
+	case *If:
+		res := native.NoReg
+		if t.K != kVoid && t.K != kNever {
+			res = g.reg(t)
+		}
+		then, els, done := g.f.NewBlock(), g.f.NewBlock(), g.f.NewBlock()
+		g.br(g.expr(e.Cond).r, then, els)
+		g.enter(then)
+		g.block(e.Then, res)
+		g.jmp(done)
+		g.enter(els)
+		if e.Else != nil {
+			g.block(e.Else, res)
+		}
+		g.jmp(done)
+		g.enter(done)
+		return nval{res, t}
+	case *Conv:
+		x := g.expr(e.X)
+		switch e.Kind {
+		case "float":
+			return nval{g.op(native.OpIToF, native.F, x.r, native.NoReg), t}
+		case "big":
+			return nval{g.rt("bigOf", t, x.r), t}
+		}
+		unsupported("the conversion to %s", t)
+	}
+	unsupported("%s", nativeWhat(e))
+	panic("unreachable")
+}
+
+func nativeWhat(e Expr) string {
+	switch e.(type) {
+	case *ListLit, *Index, *Slice, *Comp:
+		return "lists"
+	case *MapLit:
+		return "maps"
+	case *SetLit:
+		return "sets"
+	case *TupleLit:
+		return "tuples"
+	case *FStr:
+		return "f-strings"
+	case *Lambda:
+		return "function values"
+	case *Match:
+		return "`match`"
+	case *Field:
+		return "fields"
+	case *Coalesce, *Unwrap, *NoneLit:
+		return "optional values"
+	}
+	return fmt.Sprintf("%T", e)
+}
+
+func (g *ngen) binary(e *Binary) nval {
+	t := prune(e.Type())
+	lt := prune(e.L.Type())
+	if lt.K == kFloat && (e.Op == "+" || e.Op == "-") {
+		// Go fuses a product with the addition: the right operand first, then the left; a plain
+		// product before a negated one.
+		type cand struct {
+			x, y  Expr
+			neg   bool
+			right bool
+		}
+		var cs []cand
+		for _, right := range []bool{true, false} {
+			side := e.L
+			if right {
+				side = e.R
+			}
+			if x, y, neg, ok := product(side); ok {
+				cs = append(cs, cand{x, y, neg, right})
+			}
+		}
+		if len(cs) == 2 && cs[0].neg && !cs[1].neg {
+			cs[0] = cs[1]
+		}
+		if len(cs) > 0 {
+			c := cs[0]
+			var a []nval
+			if c.right {
+				a = g.operands(e.L, c.x, c.y)
+			} else {
+				a = g.operands(c.x, c.y, e.R)
+				a = []nval{a[2], a[0], a[1]}
+			}
+			minus := (e.Op == "-") != c.neg // the product is subtracted
+			op := native.OpFMAdd
+			switch {
+			case c.right && minus:
+				op = native.OpFMSub
+			case !c.right && e.Op == "-" && !c.neg:
+				op = native.OpFNMSub
+			case !c.right && e.Op == "-":
+				op = native.OpFNMAdd
+			case !c.right && c.neg: // -(x*y) + a
+				op = native.OpFMSub
+			}
+			i := native.NewIns(op)
+			i.Dst, i.C, i.A, i.B = g.f.NewReg(native.F), a[0].r, a[1].r, a[2].r
+			g.emit(i)
+			return nval{i.Dst, t}
+		}
+	}
+	a := g.operands(e.L, e.R)
+	l, r := a[0].r, a[1].r
+	switch lt.K {
+	case kInt:
+		switch e.Op {
+		case "+":
+			return nval{g.op(native.OpAddV, native.I, l, r), t}
+		case "-":
+			return nval{g.op(native.OpSubV, native.I, l, r), t}
+		case "*":
+			return nval{g.op(native.OpMulV, native.I, l, r), t}
+		case "&":
+			return nval{g.op(native.OpAnd, native.I, l, r), t}
+		case "|":
+			return nval{g.op(native.OpOr, native.I, l, r), t}
+		case "^":
+			return nval{g.op(native.OpXor, native.I, l, r), t}
+		case "//", "%":
+			if d, ok := e.R.(*IntLit); ok && d.V.Sign() > 0 && d.V.IsInt64() { // as idivPos and imodPos
+				c := d.V.Int64()
+				q := g.opi(native.OpSDiv, l, c)
+				rem := g.op(native.OpSub, native.I, l, g.opi(native.OpMul, q, c))
+				sign := g.opi(native.OpSar, rem, 63) // -1 if the remainder is negative
+				if e.Op == "//" {
+					return nval{g.op(native.OpAdd, native.I, q, sign), t}
+				}
+				return nval{g.op(native.OpAdd, native.I, rem, g.opi(native.OpAnd, sign, c)), t}
+			}
+			return nval{g.rt(map[string]string{"//": "idiv", "%": "imod"}[e.Op], t, l, r), t}
+		case "**":
+			return nval{g.rt("ipow", t, l, r), t}
+		case "<<":
+			return nval{g.rt("ishl", t, l, r), t}
+		case ">>":
+			return nval{g.rt("ishr", t, l, r), t}
+		}
+	case kBig:
+		fn := map[string]string{"+": "bigAdd", "-": "bigSub", "*": "bigMul", "//": "bigDiv", "%": "bigMod", "**": "bigPow", "<<": "bigShl", ">>": "bigShr", "&": "bigAnd", "|": "bigOr", "^": "bigXor"}[e.Op]
+		return nval{g.rt(fn, t, l, r), t}
+	case kFloat:
+		switch e.Op {
+		case "+":
+			return nval{g.op(native.OpFAdd, native.F, l, r), t}
+		case "-":
+			return nval{g.op(native.OpFSub, native.F, l, r), t}
+		case "*":
+			return nval{g.op(native.OpFMul, native.F, l, r), t}
+		}
+		return nval{g.rt(map[string]string{"/": "fdiv", "//": "ffloorDiv", "%": "fmod", "**": "fpow"}[e.Op], t, l, r), t}
+	case kBool:
+		op := map[string]native.Op{"&": native.OpAnd, "|": native.OpOr, "^": native.OpXor}[e.Op]
+		return nval{g.op(op, native.I, l, r), t}
+	}
+	unsupported("`%s` on %s", e.Op, lt)
+	panic("unreachable")
+}
+
+var condOf = map[string]native.Cond{"==": native.EQ, "!=": native.NE, "<": native.LT, "<=": native.LE, ">": native.GT, ">=": native.GE}
+
+func (g *ngen) compare(e *Compare) nval {
+	a := g.operands(e.Xs...)
+	res := native.NoReg
+	for i, op := range e.Ops {
+		c := g.compare1(e, i, op, a[i], a[i+1])
+		if res == native.NoReg {
+			res = c
+		} else {
+			res = g.op(native.OpAnd, native.I, res, c)
+		}
+	}
+	return nval{res, tyBool}
+}
+
+func (g *ngen) compare1(e *Compare, i int, op string, l, r nval) native.Reg {
+	if op == "in" || op == "not in" {
+		unsupported("`in` on %s", e.Xs[i+1].Type())
+	}
+	if isNone(e.Xs[i]) || isNone(e.Xs[i+1]) {
+		unsupported("optional values")
+	}
+	t := prune(e.ts[i])
+	c := condOf[op]
+	switch t.K {
+	case kInt, kBool:
+		return g.set(c, false, l.r, r.r)
+	case kFloat:
+		return g.set(c, true, l.r, r.r)
+	case kStr:
+		if op == "==" || op == "!=" {
+			eq := g.rt("strEq", tyBool, l.r, r.r)
+			if op == "!=" {
+				return g.opi(native.OpXor, eq, 1)
+			}
+			return eq
+		}
+		return g.set(c, false, g.rt("strCmp", tyInt, l.r, r.r), g.konst(0))
+	case kBig:
+		return g.set(c, false, g.rt("cmpBig", tyInt, l.r, r.r), g.konst(0))
+	}
+	unsupported("comparing %s", t)
+	panic("unreachable")
+}
+
+// --- calls ---
+
+func (g *ngen) callExpr(e *Call) nval {
+	t := prune(e.Type())
+	if id, ok := e.Fn.(*Ident); ok {
+		if id.Sym != nil && id.Sym.fn != nil {
+			name, top := g.fnames[id.Sym.fn]
+			if !top {
+				unsupported("a function inside a function")
+			}
+			a := g.operands(e.argv...)
+			regs := make([]native.Reg, len(a))
+			for i := range a {
+				regs[i] = a[i].r
+			}
+			r := g.call(name, id.Sym.fn.t.Ret, regs...)
+			if t.K == kNever {
+				g.dead()
+			}
+			return nval{r, t}
+		}
+		if id.Sym == nil && isBuiltin(id.Name) {
+			switch id.Name {
+			case "print", "eprint":
+				return g.print(e, id.Name)
+			case "str":
+				a := g.expr(e.argv[0])
+				return nval{g.toStr(a), t}
+			}
+			return g.template(e, id.Name)
+		}
+	}
+	if f, ok := e.Fn.(*Field); ok {
+		unsupported("the method `%s`", f.Name)
+	}
+	unsupported("this call")
+	panic("unreachable")
+}
+
+// toStr converts a value to text the way print does (gen.str).
+func (g *ngen) toStr(v nval) native.Reg {
+	switch prune(v.t).K {
+	case kStr:
+		return v.r
+	case kInt:
+		return g.rt("showInt", tyStr, v.r)
+	case kFloat:
+		return g.rt("showFloat", tyStr, v.r)
+	case kBool:
+		return g.rt("showBool", tyStr, v.r)
+	case kBig:
+		return g.rt("showBig", tyStr, v.r)
+	}
+	unsupported("printing %s", v.t)
+	panic("unreachable")
+}
+
+func (g *ngen) print(e *Call, name string) nval {
+	n := len(e.argv) - 2
+	a := g.operands(e.argv...)
+	for i := 0; i < n; i++ { // texts are made before anything is written, as in the Go runtime
+		if k := prune(a[i].t).K; name == "eprint" || k != kStr && k != kInt && k != kFloat && k != kBool {
+			a[i] = nval{g.toStr(a[i]), tyStr}
+		}
+	}
+	if name == "eprint" {
+		for i := 0; i < n; i++ {
+			if i > 0 {
+				g.rt("rt_err_str", nil, a[n].r)
+			}
+			g.rt("rt_err_str", nil, a[i].r)
+		}
+		g.rt("rt_err_str", nil, a[n+1].r)
+		return nval{native.NoReg, tyVoid}
+	}
+	for i := 0; i < n; i++ {
+		if i > 0 {
+			g.rt("rt_out_str", nil, a[n].r)
+		}
+		fn := map[Kind]string{kStr: "rt_out_str", kInt: "rt_out_int", kFloat: "rt_out_float", kBool: "rt_out_bool"}[prune(a[i].t).K]
+		g.rt(fn, nil, a[i].r)
+	}
+	g.rt("rt_out_str", nil, a[n+1].r)
+	return nval{native.NoReg, tyVoid}
+}
+
+// A built-in is defined by the Go code it becomes (builtins.go). The template names the function of
+// the runtime, so it is parsed and translated instead of describing every built-in a second time.
+type tnode struct {
+	kind string // "arg", "call", "op", "int", "float", "str", "sel"
+	name string
+	i    int
+	args []*tnode
+}
+
+func (g *ngen) template(e *Call, name string) (v nval) {
+	ph := make([]string, len(e.argv))
+	for i := range ph {
+		ph[i] = "$" + strconv.Itoa(i)
+	}
+	code := func() (s string) {
+		defer func() {
+			if r := recover(); r != nil {
+				if _, ok := r.(notYet); ok {
+					panic(r)
+				}
+				unsupported("`%s`", name)
+			}
+		}()
+		if e.emit == nil {
+			unsupported("`%s`", name)
+		}
+		return e.emit(g.tg, ph)
+	}()
+	p := &tparser{s: code}
+	n := p.expr()
+	if p.bad || p.i != len(p.s) {
+		unsupported("`%s`", name)
+	}
+	a := g.operands(e.argv...)
+	t := prune(e.Type())
+	v = g.tnode(n, a, name, t)
+	v.t = t
+	if t.K == kNever {
+		g.dead()
+		v.r = native.NoReg
+	}
+	return v
+}
+
+type tparser struct {
+	s   string
+	i   int
+	bad bool
+}
+
+func (p *tparser) skip() {
+	for p.i < len(p.s) && p.s[p.i] == ' ' {
+		p.i++
+	}
+}
+
+func (p *tparser) expr() *tnode {
+	l := p.term()
+	for {
+		p.skip()
+		var op string
+		for _, o := range []string{"!=", "==", ">=", "<=", "+", "-", "*", "/", ">", "<"} {
+			if strings.HasPrefix(p.s[p.i:], o) {
+				op = o
+				break
+			}
+		}
+		if op == "" || p.bad {
+			return l
+		}
+		p.i += len(op)
+		l = &tnode{kind: "op", name: op, args: []*tnode{l, p.term()}}
+	}
+}
+
+func (p *tparser) term() *tnode {
+	p.skip()
+	if p.i >= len(p.s) {
+		p.bad = true
+		return &tnode{}
+	}
+	var n *tnode
+	c := p.s[p.i]
+	switch {
+	case c == '$':
+		j := p.i + 1
+		for j < len(p.s) && p.s[j] >= '0' && p.s[j] <= '9' {
+			j++
+		}
+		k, _ := strconv.Atoi(p.s[p.i+1 : j])
+		n, p.i = &tnode{kind: "arg", i: k}, j
+	case c == '(':
+		p.i++
+		n = p.expr()
+		p.skip()
+		if p.i >= len(p.s) || p.s[p.i] != ')' {
+			p.bad = true
+			return n
+		}
+		p.i++
+	case c == '"':
+		j := p.i + 1
+		for j < len(p.s) && p.s[j] != '"' {
+			if p.s[j] == '\\' {
+				j++
+			}
+			j++
+		}
+		if j >= len(p.s) {
+			p.bad = true
+			return &tnode{}
+		}
+		s, err := strconv.Unquote(p.s[p.i : j+1])
+		p.bad = p.bad || err != nil
+		n, p.i = &tnode{kind: "str", name: s}, j+1
+	case c >= '0' && c <= '9':
+		j := p.i
+		for j < len(p.s) && (p.s[j] >= '0' && p.s[j] <= '9' || p.s[j] == '.') {
+			j++
+		}
+		n = &tnode{kind: "int", name: p.s[p.i:j]}
+		if strings.Contains(n.name, ".") {
+			n.kind = "float"
+		}
+		p.i = j
+	case isIdent(c):
+		j := p.i
+		for j < len(p.s) && (isIdent(p.s[j]) || p.s[j] == '.') {
+			j++
+		}
+		n, p.i = &tnode{kind: "name", name: p.s[p.i:j]}, j
+		if p.i < len(p.s) && p.s[p.i] == '(' {
+			n.kind = "call"
+			n.args = p.args()
+		}
+	default:
+		p.bad = true
+		return &tnode{}
+	}
+	for p.i < len(p.s) && p.s[p.i] == '.' && !p.bad { // $0.len(), $0.ok
+		j := p.i + 1
+		for j < len(p.s) && isIdent(p.s[j]) {
+			j++
+		}
+		sel := &tnode{kind: "sel", name: p.s[p.i+1 : j], args: []*tnode{n}}
+		p.i = j
+		if p.i < len(p.s) && p.s[p.i] == '(' {
+			sel.kind = "method"
+			sel.args = append(sel.args, p.args()...)
+		}
+		n = sel
+	}
+	return n
+}
+
+func (p *tparser) args() []*tnode {
+	p.i++ // (
+	var out []*tnode
+	for {
+		p.skip()
+		if p.i < len(p.s) && p.s[p.i] == ')' {
+			p.i++
+			return out
+		}
+		out = append(out, p.expr())
+		p.skip()
+		if p.i < len(p.s) && p.s[p.i] == ',' {
+			p.i++
+		} else if p.i >= len(p.s) || p.s[p.i] != ')' || p.bad {
+			p.bad = true
+			return out
+		}
+	}
+}
+
+// floatResult lists the runtime functions that return a float.
+var floatResult = map[string]bool{"fsqrt": true, "roundTo": true, "float64": true, "bigToFloat": true, "strToFloat": true, "sumFloat": true}
+
+func (g *ngen) tnode(n *tnode, a []nval, name string, want *Type) nval {
+	switch n.kind {
+	case "arg":
+		return a[n.i]
+	case "int":
+		v, _ := strconv.ParseInt(n.name, 10, 64)
+		return nval{g.konst(v), tyInt}
+	case "float":
+		v, _ := strconv.ParseFloat(n.name, 64)
+		return nval{g.fconst(v), tyFloat}
+	case "str":
+		return nval{g.str(n.name), tyStr}
+	case "op":
+		l, r := g.tnode(n.args[0], a, name, nil), g.tnode(n.args[1], a, name, nil)
+		if n.args[1].kind == "int" && prune(l.t).K == kFloat { // ($0 != 0) on a float
+			r = nval{g.fconst(0), tyFloat}
+		}
+		float := prune(l.t).K == kFloat
+		if c, ok := condOf[n.name]; ok {
+			if k := prune(l.t).K; k != kInt && k != kFloat && k != kBool {
+				unsupported("`%s`", name)
+			}
+			return nval{g.set(c, float, l.r, r.r), tyBool}
+		}
+		if !float {
+			unsupported("`%s`", name)
+		}
+		op := map[string]native.Op{"+": native.OpFAdd, "-": native.OpFSub, "*": native.OpFMul, "/": native.OpFDiv}[n.name]
+		return nval{g.op(op, native.F, l.r, r.r), tyFloat}
+	case "call":
+		var args []nval
+		for _, x := range n.args {
+			args = append(args, g.tnode(x, a, name, nil))
+		}
+		regs := make([]native.Reg, len(args))
+		for i := range args {
+			regs[i] = args[i].r
+		}
+		one := func(op native.Op, c native.Class, t *Type) nval { return nval{g.op(op, c, regs[0], native.NoReg), t} }
+		switch n.name {
+		case "float64":
+			if prune(args[0].t).K == kFloat {
+				return args[0]
+			}
+			return one(native.OpIToF, native.F, tyFloat)
+		case "boolInt":
+			return nval{regs[0], tyInt}
+		case "math.Abs":
+			return one(native.OpFAbs, native.F, tyFloat)
+		case "math.Floor":
+			return one(native.OpFFloor, native.F, tyFloat)
+		case "math.Ceil":
+			return one(native.OpFCeil, native.F, tyFloat)
+		case "math.Log10": // Go inlines it, so its product can fuse with an addition around it; not modelled here
+			return nval{g.op(native.OpFMul, native.F, g.rt("math.Log", tyFloat, regs[0]), g.fconst(1/math.Ln10)), tyFloat}
+		case "min", "max":
+			return g.minmax(n.name, args)
+		}
+		ret := tyInt
+		switch {
+		case floatResult[n.name] || strings.HasPrefix(n.name, "math."):
+			ret = tyFloat
+		case want != nil:
+			ret = want
+		}
+		return nval{g.rt(n.name, ret, regs...), ret}
+	}
+	unsupported("`%s`", name)
+	panic("unreachable")
+}
+
+// minmax is Go's built-in min and max of two or more ints, floats or strings.
+func (g *ngen) minmax(name string, args []nval) nval {
+	t := prune(args[0].t)
+	res := g.reg(t)
+	g.mov(res, args[0].r)
+	for _, x := range args[1:] {
+		switch t.K {
+		case kFloat:
+			op := native.NewIns(native.OpFMin)
+			if name == "max" {
+				op.Op = native.OpFMax
+			}
+			op.Dst, op.A, op.B = res, res, x.r
+			g.emit(op)
+		case kInt:
+			take, done := g.f.NewBlock(), g.f.NewBlock()
+			c := native.LT
+			if name == "max" {
+				c = native.GT
+			}
+			g.brc(c, x.r, res, 0, take, done)
+			g.enter(take)
+			g.mov(res, x.r)
+			g.jmp(done)
+			g.enter(done)
+		default:
+			unsupported("`%s` of %s", name, t)
+		}
+	}
+	return nval{res, t}
+}

@@ -12,6 +12,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 
@@ -366,8 +367,113 @@ func fieldIndex(s *StructDecl, name string) int {
 	return 0
 }
 
+// --- partial bodies (fromPartial of web.go): {the struct, a word 0 or 1 per field: was it sent} ---
+
+func (g *ngen) partialBody(q native.Reg, t *Type) native.Reg {
+	s := prune(t.Args[0]).Struct
+	obj := g.rt("json_object", tyInt, g.rt("web_json", tyInt, q))
+	n := int64(8 * max(1, len(s.Fields)))
+	val, has := g.rt("rt_alloc", tyInt, g.konst(n), g.konst(0)), g.rt("rt_alloc", tyInt, g.konst(n), g.konst(1))
+	for i, f := range s.Fields {
+		g.jsonType(f.t, map[string]bool{})
+		c := g.f.NewReg(native.I)
+		g.mov(c, g.rt("json_field", tyInt, obj, g.str(f.Name)))
+		sent, done := g.f.NewBlock(), g.f.NewBlock()
+		g.br(c, sent, done)
+		g.enter(sent)
+		g.store(has, int64(8*i), g.konst(1))
+		x := g.unword(g.rt("json_conv", tyInt, c, g.desc(f.t)), f.t)
+		g.rules(f.TE, f.t, x, func(m native.Reg) { g.rt("json_broken", nil, c, m); g.dead() })
+		g.store(val, int64(8*i), x.r)
+		g.jmp(done)
+		g.enter(done)
+	}
+	p := g.rt("rt_alloc", tyInt, g.konst(16), g.konst(0))
+	g.store(p, 0, val)
+	g.store(p, 8, has)
+	return p
+}
+
+// partialField is body.title: the value if it was sent, else none.
+func (g *ngen) partialField(e *Field) nval {
+	s := prune(prune(e.X.Type()).Args[0]).Struct
+	i := fieldIndex(s, e.Name)
+	ft := prune(s.Fields[i].t)
+	p := g.expr(e.X).r
+	res := g.f.NewReg(native.I)
+	sent, none, done := g.f.NewBlock(), g.f.NewBlock(), g.f.NewBlock()
+	g.br(g.load(g.load(p, 8, tyInt).r, int64(8*i), tyInt).r, sent, none)
+	g.enter(sent)
+	x := g.load(g.load(p, 0, tyInt).r, int64(8*i), ft)
+	if ft.K == kOpt {
+		g.mov(res, x.r)
+	} else {
+		g.mov(res, g.wrapOpt(x))
+	}
+	g.jmp(done)
+	g.enter(none)
+	g.mov(res, g.konst(0))
+	g.jmp(done)
+	g.enter(done)
+	v := nval{res, optOf(ft)}
+	if ft.K == kOpt {
+		v.t = ft
+	}
+	if e.Unwrap {
+		return g.unwrap(v)
+	}
+	return v
+}
+
+// partialCall is body.has(name) or body.apply(target).
+func (g *ngen) partialCall(e *Call, f *Field) nval {
+	s := prune(prune(f.X.Type()).Args[0]).Struct
+	a := g.operands(e.argv...)
+	val, has := g.load(a[0].r, 0, tyInt).r, g.load(a[0].r, 8, tyInt).r
+	switch f.Name {
+	case "has":
+		res := g.f.NewReg(native.I)
+		g.mov(res, g.konst(0))
+		done := g.f.NewBlock()
+		for i, fd := range s.Fields {
+			yes, next := g.f.NewBlock(), g.f.NewBlock()
+			g.br(g.rt("strEq", tyBool, a[1].r, g.str(fd.Name)), yes, next)
+			g.enter(yes)
+			g.mov(res, g.load(has, int64(8*i), tyInt).r)
+			g.jmp(done)
+			g.enter(next)
+		}
+		g.jmp(done)
+		g.enter(done)
+		return nval{res, tyBool}
+	case "apply":
+		to := prune(e.argv[1].Type()).Struct
+		for i, fd := range s.Fields {
+			j := fieldIndex(to, fd.Name)
+			at, bt := prune(fd.t), prune(to.Fields[j].t)
+			yes, next := g.f.NewBlock(), g.f.NewBlock()
+			g.br(g.load(has, int64(8*i), tyInt).r, yes, next)
+			g.enter(yes)
+			x := g.load(val, int64(8*i), at)
+			if bt.K == kOpt && at.K != kOpt {
+				g.store(a[1].r, int64(8*j), g.wrapOpt(x))
+			} else {
+				g.store(a[1].r, int64(8*j), x.r)
+			}
+			g.jmp(next)
+			g.enter(next)
+		}
+		return nval{native.NoReg, tyVoid}
+	}
+	unsupported("`.%s` of a partial value", f.Name)
+	panic("unreachable")
+}
+
 // field reads x.name of a struct.
 func (g *ngen) field(e *Field) nval {
+	if e.partial != nil {
+		return g.partialField(e)
+	}
 	st := prune(e.X.Type())
 	if st.K != kStruct || e.goCode != nil || e.goVar != nil || e.partial != nil || e.code != "" {
 		unsupported("`.%s` of %s", e.Name, st)
@@ -840,19 +946,25 @@ func (g *ngen) bind(i int, r *RouteDecl) {
 			g.mov(v, g.call(fn, t, req))
 			g.rt("web_inside", nil, q, g.konst(0))
 		case "upload":
-			unsupported("files sent in forms (Upload)")
+			opt := int64(0)
+			if t.K == kOpt {
+				opt = 1
+			}
+			g.mov(v, g.rt("web_upload", t, q, name, g.konst(opt)))
 		case "body":
 			switch t.K {
 			case kStr:
 				g.mov(v, g.rt("web_body", tyStr, q))
 			case kPartial:
-				unsupported("partial bodies")
+				g.mov(v, g.partialBody(q, t))
 			default:
 				g.jsonType(t, map[string]bool{})
 				node := g.rt("web_json", tyInt, q)
 				g.mov(v, g.unword(g.rt("json_conv", tyInt, node, g.desc(t)), t).r)
 			}
-			g.rules(p.TE, t, nval{v, t}, badParam)
+			if t.K != kPartial {
+				g.rules(p.TE, t, nval{v, t}, badParam)
+			}
 		case "field":
 			g.jsonType(t, map[string]bool{})
 			obj := g.rt("web_object", tyInt, q)
@@ -906,6 +1018,9 @@ func (g *ngen) bind(i int, r *RouteDecl) {
 				if d := g.expr(p.Def); d.r != native.NoReg {
 					g.mov(v, d.r)
 				}
+			case t.K != kOpt && slices.Contains(r.binds, "upload"):
+				g.rt("web_missing_form_param", nil, name)
+				g.dead()
 			case t.K != kOpt:
 				g.rt("web_missing_param", nil, name)
 				g.dead()
@@ -946,4 +1061,72 @@ func (g *ngen) bind(i int, r *RouteDecl) {
 	i2.A = a
 	g.emit(i2)
 	g.finish()
+}
+
+// --- html"..." (htmlCode of html.go) ---
+
+// htmlStr makes the text of an html string: values escaped unless they are Html, addresses with values
+// checked as a whole by address().
+func (g *ngen) htmlStr(e *FStr) nval {
+	isHtml := func(t *Type) bool { return t.K == kHtml || t.K == kList && prune(t.Args[0]).K == kHtml }
+	var xs []Expr
+	for _, q := range e.Parts {
+		if q.X == nil {
+		} else if isHtml(prune(q.X.Type())) {
+			xs = append(xs, q.X)
+		} else {
+			xs = append(xs, &FStr{node: node{e.pos, tyStr}, Parts: []*FmtPart{q}})
+		}
+	}
+	a := g.operands(xs...)
+	var out, addr []native.Reg
+	spans, inside := e.urls, false
+	put := func(r native.Reg) {
+		if inside {
+			addr = append(addr, r)
+		} else {
+			out = append(out, r)
+		}
+	}
+	for i, q := range e.Parts {
+		if q.X != nil {
+			v := a[0]
+			a = a[1:]
+			switch t := prune(q.X.Type()); {
+			case t.K == kHtml:
+				put(v.r)
+			case isHtml(t):
+				put(g.rt("joinHtml", tyStr, v.r))
+			default:
+				put(g.rt("escapeHTML", tyStr, v.r))
+			}
+			continue
+		}
+		done := 0
+		upTo := func(to int) {
+			if to > done {
+				put(g.str(q.Lit[done:to]))
+				done = to
+			}
+		}
+		for {
+			if !inside && len(spans) > 0 && spans[0].from[0] == i {
+				upTo(spans[0].from[1])
+				inside = true
+			} else if inside && spans[0].to[0] == i {
+				upTo(spans[0].to[1])
+				inside = false
+				list := int64(0)
+				if spans[0].list {
+					list = 1
+				}
+				out = append(out, g.rt("address", tyStr, g.konst(list), g.concat(addr)))
+				addr, spans = nil, spans[1:]
+			} else {
+				upTo(len(q.Lit))
+				break
+			}
+		}
+	}
+	return nval{g.concat(out), tyHtml}
 }

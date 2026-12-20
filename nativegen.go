@@ -1429,6 +1429,9 @@ func (g *ngen) callExpr(e *Call) nval {
 		return nval{p, t}
 	}
 	if f, ok := e.Fn.(*Field); ok {
+		if xt := f.X.Type(); xt != nil && prune(xt).K == kPartial { // body.has(...), body.apply(...)
+			return g.partialCall(e, f)
+		}
 		return g.template(e, f.Name)
 	}
 	unsupported("this call")

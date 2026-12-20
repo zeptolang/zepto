@@ -10,6 +10,8 @@ fn call(x: int) -> int {
 fn main() {
     assert(1 == 2, "the first")
     assert(call(1) == 2)
+    assert (1 == 2)
     let assert = [3, 4]
+    assert [0] = 5
     print(assert[0], assert.pop(), assert)
 }

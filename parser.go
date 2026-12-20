@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"maps"
 	"math/big"
 	"reflect"
 	"strings"
@@ -586,8 +587,29 @@ func (p *parser) block(kind string) *Block {
 	return b
 }
 
+// attempt parses with f from token i, with a layout of its own, and puts the parser back as it was.
+// It returns the token at which f stopped, or -1 and the syntax error that stopped it.
+func (p *parser) attempt(i int, f func()) (end int, lay *layout, err *syntaxError) {
+	at, saved, depth, noLambda := p.i, p.lay, len(p.nl), p.noLambda
+	p.i, p.lay = i, newLayout()
+	defer func() {
+		if r := recover(); r != nil {
+			se, ok := r.(syntaxError)
+			if !ok {
+				panic(r)
+			}
+			end, err = -1, &se
+		}
+		lay, p.i, p.lay, p.nl, p.noLambda = p.lay, at, saved, p.nl[:depth], noLambda
+	}()
+	f()
+	return p.i, nil, nil
+}
+
 // assertStmt reads `assert x` and `assert x, "message"`, as in Python. `assert` is not a keyword: a
-// line where it can only be a name is left alone, and `assert(...)` is read both ways.
+// line where it can only be a name is left alone. Before `(` or `[` it may be a function or a variable
+// of the program, so the line is read both ways: the reading that gets further is taken, and if both
+// get to the same place, the checker knows whether the program has its own `assert`.
 func (p *parser) assertStmt() Stmt {
 	start := p.i
 	n := &p.toks[p.i+1]
@@ -596,35 +618,32 @@ func (p *parser) assertStmt() Stmt {
 		return nil
 	}
 	s := &AssertStmt{sp: sp{p.toks[start].Pos}}
-	if (n.is("(") || n.is("[")) && n.Pos == p.toks[start].End { // assert(x): perhaps a function of the program
-		s.Call = p.simple()
-	}
-	end, lay, depth, noLambda := p.i, p.lay, len(p.nl), p.noLambda
-	func() {
-		defer func() {
-			if r := recover(); r != nil {
-				if _, ok := r.(syntaxError); !ok || s.Call == nil {
-					panic(r)
-				}
-				s.X, s.Msg, p.nl, p.noLambda = nil, nil, p.nl[:depth], noLambda
-			}
-		}()
-		if s.Call != nil {
-			p.lay = newLayout() // the call has described these tokens already
-		}
-		p.i = start + 1
-		p.lay.spaced[p.i] = s.Call == nil
+	end, lay, err := p.attempt(start+1, func() {
 		s.X = p.expr()
 		if p.accept(",") {
 			s.Msg = p.expr()
 		}
-		if s.Call != nil && p.i != end {
-			s.X, s.Msg = nil, nil
+	})
+	if n.is("(") || n.is("[") {
+		if endCall, layCall, _ := p.attempt(start, func() { s.Call = p.simple() }); endCall >= end && endCall >= 0 {
+			if endCall > end { // assert [0] = 5
+				s.X, s.Msg = nil, nil
+			}
+			end, lay, err = endCall, layCall, nil
+		} else {
+			s.Call = nil
 		}
-	}()
-	if s.Call != nil {
-		p.i, p.lay = end, lay
 	}
+	if err != nil {
+		panic(*err)
+	}
+	for _, m := range [][2]map[int]bool{{p.lay.starts, lay.starts}, {p.lay.spaced, lay.spaced}, {p.lay.tight, lay.tight}} {
+		maps.Copy(m[0], m[1])
+	}
+	maps.Copy(p.lay.blocks, lay.blocks)
+	maps.Copy(p.lay.kinds, lay.kinds)
+	maps.Copy(p.lay.conds, lay.conds)
+	p.i, p.lay.spaced[start+1] = end, s.X != nil && (s.Call == nil || n.Pos != p.toks[start].End) // as written, if it may be a call
 	if last := p.toks[p.i-1]; p.src != "" {
 		lines := strings.Split(p.src[p.toks[start].Off:last.EndOff], "\n")
 		for i := range lines {

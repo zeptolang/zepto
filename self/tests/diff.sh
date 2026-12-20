@@ -6,9 +6,12 @@
 # and before `{`, with trailing spaces and blank lines, and with 'single quotes' and deeper indentation.
 # `check` compares the messages of `zepto check` and the exit code, also on the folders that are programs;
 # `json` the same for `zepto check --json`; `mutants` does the same on copies of the
-# programs that compile, each spoiled at one place by self/tests/mutate.py. Files that use what self does not
-# check yet are counted apart. MUTANTS=2 doubles the number of spoiled copies (default 1, about 4,000).
-# Builds both compilers into build/; every difference goes to build/diff-STAGE.txt. Prints "STAGE: N of M match" and the first differences; exit code 1 if any differ.
+# programs that compile, each spoiled at one place by self/tests/mutate.py. Programs whose source declares
+# `import go` are counted apart (self does not read Go's types); every other file must give the same.
+# MUTANTS=2 doubles the number of spoiled copies (default 1, about 4,600). Every stage compares the exit code too.
+# Builds both compilers into build/; every difference goes to build/diff-STAGE.txt. Prints "STAGE: N of M match"
+# and the first differences. Exit code 1 if any differ; 3 if all are the same but the collected programs were
+# not found, so the corpus was not complete (the last line says so).
 # SAMPLE=N compares only about N of the files (spread over the whole list), for a quick look.
 # Set BENCH to the folder of collected programs (zepto-bench/results); by default it is looked for next to the repository.
 cd "$(dirname "$0")/../.." || exit 2
@@ -30,11 +33,24 @@ if [ -n "$SAMPLE" ]; then # every k-th file, so that about SAMPLE of them are co
 else
     cp "$tmp/all" "$tmp/files"
 fi
-[ -n "$BENCH" ] || echo "note: no collected programs found (set BENCH)"
+partial=; [ -n "$BENCH" ] || partial=" (WITHOUT the collected programs: set BENCH)"
+[ -n "$BENCH" ] || echo "note: no collected programs found (set BENCH); the corpus is not complete"
+# has_go tells a program whose source declares `import go`: a file, or the .zepto files of a folder that count
+has_go() {
+    if [ -d "$1" ]; then
+        find "$1" \( -name '.*' -o -name '_*' \) -prune -o -name '*.zepto' -type f -print | while IFS= read -r z; do
+            grep -qE '^import[[:space:]]+go[[:space:]]' "$z" && echo yes && break
+        done | grep -q yes
+    else
+        grep -qE '^import[[:space:]]+go[[:space:]]' "$1"
+    fi
+}
 mkdir "$tmp/m"
+: > "$tmp/m/names"
 i=0
 while IFS= read -r f; do
     i=$((i + 1))
+    for k in a b c d; do printf '%s\t%s (spoiled copy %s)\n' "$tmp/m/$i-$k.zepto" "$f" "$k" >> "$tmp/m/names"; done
     sed 's/^[ 	]*//' "$f" > "$tmp/m/$i-a.zepto"
     sed 's/, /,/g; s/ = /=/g; s/ + /+/g; s/ {$/{/; s/) {/){/g' "$f" > "$tmp/m/$i-b.zepto"
     sed 's/$/   /; s/^\(.*\)$/\1\n/' "$f" > "$tmp/m/$i-c.zepto"
@@ -60,32 +76,38 @@ for stage in $stages; do
         case $stage in
         check|mutants|json) # the messages of `zepto check` (or `check --json`), and its exit code
             j=; [ $stage = json ] && j=--json
+            if has_go "$f"; then skipped=$((skipped + 1)); continue; fi
             build/zepto check $j "$f" > "$tmp/want" 2>&1; echo "exit $?" >> "$tmp/want"
-            build/self check $j "$f" > "$tmp/got" 2>&1; echo "exit $?" >> "$tmp/got"
-            if grep -q "^self: not supported yet" "$tmp/got"; then skipped=$((skipped + 1)); continue; fi ;;
+            build/self check $j "$f" > "$tmp/got" 2>&1; echo "exit $?" >> "$tmp/got" ;;
         mangled)
-            build/zepto emit --fmt "$f" > "$tmp/want" 2>&1
-            build/self fmt "$f" > "$tmp/got" 2>&1 ;;
+            build/zepto emit --fmt "$f" > "$tmp/want" 2>&1; echo "exit $?" >> "$tmp/want"
+            build/self fmt "$f" > "$tmp/got" 2>&1; echo "exit $?" >> "$tmp/got" ;;
         *)
-            build/zepto emit --$stage "$f" > "$tmp/want" 2>&1
-            build/self $stage "$f" > "$tmp/got" 2>&1 ;;
+            build/zepto emit --$stage "$f" > "$tmp/want" 2>&1; echo "exit $?" >> "$tmp/want"
+            build/self $stage "$f" > "$tmp/got" 2>&1; echo "exit $?" >> "$tmp/got" ;;
         esac
+        name=$f
+        [ $stage = mangled ] && name=$(awk -F '\t' -v f="$f" '$1 == f { print $2 }' "$tmp/m/names")
         if cmp -s "$tmp/want" "$tmp/got"; then
             same=$((same + 1))
         else
             if [ $shown -lt 3 ]; then
-                echo "--- $stage differs: $f (< go, > self)"
+                echo "--- $stage differs: $name (< go, > self)"
                 diff "$tmp/want" "$tmp/got" | head -8
             fi
             shown=$((shown + 1))
-            { echo "--- $f"; diff "$tmp/want" "$tmp/got" | head -8; } >> "build/diff-$stage.txt"
+            { echo "--- $name"; diff "$tmp/want" "$tmp/got" | head -8; } >> "build/diff-$stage.txt"
         fi
     done < "$list"
     if [ $stage = check ] || [ $stage = json ] || [ $stage = mutants ]; then
-        echo "$stage: $same of $((n - skipped)) match; $skipped of $n use what self does not check yet (Go packages)"
+        echo "$stage: $same of $((n - skipped)) match; $skipped of $n declare \`import go\` and are counted apart$partial"
     else
-        echo "$stage: $same of $n match"
+        echo "$stage: $same of $n match$partial"
     fi
     [ $same = $((n - skipped)) ] || bad=1
 done
+if [ $bad = 0 ] && [ -n "$partial" ]; then
+    echo "INCOMPLETE: all the same, but zepto-bench/results was not found, so the collected programs were not compared"
+    exit 3
+fi
 exit $bad

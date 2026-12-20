@@ -465,7 +465,9 @@ struct Checker {
 
     fn name_type(self, p: Pos, name: str) -> Type {
         if name == "void" or name == "None" { return ty_void }
-        if "." in name { fail(not_yet("Go packages")) }
+        if "." in name {  # a type of a Go package; the program has no `import go` (or it would not be checked here)
+            return self.err(p, "import it first: `import go \"...\"`", f"there is no package `{name.partition(".")[0]}`")
+        }
         let t = self.types.get(name)
         if t != none { return t }
         let a = self.aliases.get(name)

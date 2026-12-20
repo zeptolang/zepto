@@ -62,14 +62,15 @@ link() {
         "$lld" -flavor gnu -static -z noexecstack --gc-sections ${lto:+--lto-O2 -mllvm -hot-cold-split=false} $strip -o "$o" "$rt/start.o" "$@"
     fi
 }
-objs="$out.o"
-for f in "$rt"/*.o; do [ "$f" = "$rt/start.o" ] || objs="$objs $f"; done
+# the objects, as the arguments of the script (the paths may have spaces)
+set -- "$out.o"
+for f in "$rt"/*.o; do [ "$f" = "$rt/start.o" ] || set -- "$@" "$f"; done
 if [ -n "$LTO" ] && [ "$os" = darwin ]; then # the first link of LTO is only there for the object file that it makes of everything
-    clang -target $triple -O2 -flto -Wl,-mllvm,-hot-cold-split=false -Wl,-dead_strip -Wl,-object_path_lto,"$out.lto.o" $objs -o "$out"
-    objs=$out.lto.o
+    clang -target $triple -O2 -flto -Wl,-mllvm,-hot-cold-split=false -Wl,-dead_strip -Wl,-object_path_lto,"$out.lto.o" "$@" -o "$out"
+    set -- "$out.lto.o"
 fi
 if [ -z "$lines" ]; then
-    link "$out" /dev/null $objs
+    link "$out" /dev/null "$@"
     exit
 fi
 # Link, read the debug information (on macOS after dsymutil has linked it), make the table, and link again with it:
@@ -77,7 +78,7 @@ fi
 table=${LLTABLE:-$(dirname "$z")/lltable}
 [ -x "$table" ] || { echo "ll.sh: no program for the table of lines: $table (LLTABLE, or ZEPTO_LL_LINES=0)" >&2; exit 1; }
 echo > "$out.lines"
-link "$out" "$out.lines" $objs
+link "$out" "$out.lines" "$@"
 if [ "$os" = darwin ]; then
     dsymutil -f "$out" -o "$out.dwarf" 2> /dev/null
     "$table" "$out.dwarf" "$out.lines"
@@ -87,7 +88,7 @@ fi
 [ "$(wc -c < "$out.lines")" -ge 24 ] && [ "$(od -An -tu8 -N8 "$out.lines" | tr -d ' ')" -gt 0 ] || { echo "ll.sh: the table of lines is empty" >&2; exit 1; }
 cp "$out" "$out.first"
 strip=--strip-debug
-link "$out" "$out.lines" $objs
+link "$out" "$out.lines" "$@"
 if [ "$os" = darwin ]; then strip -S "$out" 2> /dev/null || true; fi
 # The code must not have moved.
 code() { "$table" -code "$1"; }

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Compares release builds with the own generator on a Mac: output, exit status, stderr with the lines "    at ..." (a
 program whose stderr differs only in these counts as "LINES"; LINES=0 does not look at them).
-usage: RT=DIR same.py zepto WORKDIR tests|models|FILE.zepto... [VARIANT...]      variants: ll lto c (default: ll)
+usage: [TARGET=linux/amd64] RT=DIR same.py zepto WORKDIR tests|models|FILE.zepto... [VARIANT...]      variants: ll lto c (default: ll)
 Every program runs with its .in (a FILE.zepto also with FILE-*.in) or nothing; models are the programs that models wrote, with up to INPUTS (12) inputs.
 """
-import glob, os, re, subprocess, sys, time
+import argparse, base64, glob, json, os, re, subprocess, sys, threading, time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 
@@ -29,15 +29,49 @@ for a in sys.argv[3:]:
         i = [x for x in [a[:-6] + '.in'] + sorted(glob.glob(glob.escape(a[:-6]) + '-*.in')) if os.path.exists(x)]
         jobs.append((a, os.path.abspath(a), i or ['/dev/null']))
 
+TARGET = os.environ.get('TARGET', 'darwin/arm64')
+# Programs for Linux run in the container (bin/dx), x86-64 there through the emulator of its kernel: each thread keeps a
+# runner there that takes one program at a time.
+RUNNER = r'''
+import base64, json, subprocess, sys
+for line in sys.stdin:
+    j = json.loads(line)
+    try:
+        p = subprocess.run([j["exe"]], stdin=open(j["inp"], "rb"), capture_output=True, timeout=j["timeout"], cwd=j["cwd"], env={"PATH": "/usr/bin:/bin"})
+        r = [base64.b64encode(p.stdout).decode(), base64.b64encode(p.stderr).decode(), p.returncode]
+    except subprocess.TimeoutExpired:
+        r = None
+    print(json.dumps(r), flush=True)
+'''
+local = threading.local()
+emulator_again = Counter()
+
+def execute(prog, inp, cwd, timeout):
+    if not TARGET.startswith('linux'):
+        try:
+            p = subprocess.run([prog], stdin=open(inp), capture_output=True, timeout=timeout, cwd=cwd, env={k: v for k, v in os.environ.items() if k != 'RT'})
+        except subprocess.TimeoutExpired:
+            return None
+        return p.stdout, p.stderr, p.returncode
+    if not hasattr(local, 'runner'):
+        local.runner = subprocess.Popen([os.path.join(bench, 'wt', 'bin', 'dx'), 'python3', '-u', '-c', RUNNER], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, cwd=root)
+    local.runner.stdin.write(json.dumps({'exe': prog, 'inp': inp, 'cwd': cwd, 'timeout': timeout}) + '\n'); local.runner.stdin.flush()
+    r = json.loads(local.runner.stdout.readline())
+    return None if r is None else (base64.b64decode(r[0]), base64.b64decode(r[1]), r[2])
+
 def run(prog, inp):
     cwd = prog + '.cwd'  # a folder of its own: some programs write files
     os.makedirs(cwd, exist_ok=True)
-    env = {k: v for k, v in os.environ.items() if k != 'RT'}
     t = time.time()
-    try:
-        p = subprocess.run([prog], stdin=open(inp), capture_output=True, timeout=20, cwd=cwd, env=env)
-    except subprocess.TimeoutExpired:
-        return ('TIMEOUT',), 20
+    own = prog.endswith('.native')
+    timeout = 20 if own or TARGET != 'linux/amd64' else 60
+    r = execute(prog, inp, cwd, timeout)
+    if r and r[2] == -11 and not r[1] and not own and TARGET == 'linux/amd64':  # the emulator itself fell over: once more
+        emulator_again[prog] += 1
+        r = execute(prog, inp, cwd, timeout)
+    if r is None:
+        return ('TIMEOUT',), timeout
+    p = argparse.Namespace(stdout=r[0], stderr=r[1], returncode=r[2])
     err = re.sub(rb'(?m)^gc: .*\n', b'', p.stderr)
     if os.environ.get('LINES') == '0' or '.c' == os.path.splitext(prog)[1]: err = plain(err)
     return (p.stdout, p.returncode, err), time.time() - t
@@ -95,4 +129,5 @@ for v in variants:
         if r[v][0] not in ('same', 'refused') or os.environ.get('SHOW'): print('  ', r[v][0], name, r[v][1])
     ok = sorted(r[v][2] for _, r in rs if r[v][0] == 'same')
     if ok: print(f'   build: median {ok[len(ok) // 2]:.2f} s, worst {ok[-1]:.2f} s; running: own {sum(r[v][3] for _, r in rs):.1f} s, release {sum(r[v][4] for _, r in rs):.1f} s')
+if emulator_again: print('runs repeated because the emulator fell over (SIGSEGV, empty stderr):', sum(emulator_again.values()))
 print('load', os.getloadavg())

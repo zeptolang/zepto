@@ -286,7 +286,7 @@ fn zepto_files(dir: str, rel: str, out: [str], seen: [int]) {
         let path = rel + n
         if is_dir(dir + path) {
             zepto_files(dir, path + "/", out, seen)
-        } elif n.endswith(".zepto") {
+        } elif n.endswith(".zepto") and file_exists(dir + path) {  # a link that leads nowhere is no file
             out.append(path)
         }
     }

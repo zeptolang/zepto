@@ -35,7 +35,7 @@ def main():
         why = ""
         if known and (a[0], b[0]) == known[:2]:
             why = "known: " + known[2]
-        elif a[0] != b[0] or (a[0] == "OK" and (a[1:3] != b[1:3])):
+        elif a[0] != b[0] or (a[0] == "OK" and (a[1:3] != b[1:3] or a[3].get("X-Tls") != b[3].get("X-Tls"))):
             why = "DIFFERENT"
         elif want == "ok" and a[0] != "OK" or want in ("no", "time") and a[0] != "ERR":
             why = "NOT AS MEANT (%s)" % want

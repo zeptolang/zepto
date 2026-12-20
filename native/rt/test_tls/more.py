@@ -1,5 +1,5 @@
 """more.py SERVER BLOB HARNESS [only=NAME,..] [damage=N] [loop=N]: what a list of cases cannot show."""
-import collections, concurrent.futures, os, subprocess, sys, time
+import collections, concurrent.futures, os, socket, subprocess, sys, time
 from common import Server, ask, request
 
 opts = dict(a.split("=") for a in sys.argv[4:])
@@ -46,6 +46,11 @@ def many():
 def echo():
     code, text = run("echo", "127.0.0.1", "localhost", s.port("=echo"), 20)
     check("echo", code == 0 and "ECHO OK" in text, text.replace("\n", " "))
+
+
+def hold():
+    code, text = run("hold", "127.0.0.1", "localhost", s.port("good"), 200)
+    check("hold", code == 0 and "HOLD OK" in text and "after closing 256 KB" in text, text.replace("\n", " "))
 
 
 def loop():
@@ -99,10 +104,40 @@ def openssl():
         check("openssl", ok, "%s: sent %d, client got %s" % (what, sent, text))
 
 
+def variant(**env):
+    """A harness built from changed sources (build.sh)."""
+    out = s.dir + "/variant"
+    subprocess.run(["sh", os.path.dirname(os.path.abspath(__file__)) + "/build.sh", out], check=True, stderr=subprocess.DEVNULL, env=dict(os.environ, **env))
+    return out
+
+
+def fresh():
+    """The first message of every connection has random numbers of its own."""
+    l = socket.create_server(("127.0.0.1", 0))
+    p = subprocess.Popen([harness, blob, "cases"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True, env=s.env)
+    p.stdin.write((request("https://localhost:%d/" % l.getsockname()[1]) + "\n") * 20)
+    p.stdin.close()
+    seen = set()
+    for _ in range(20):
+        c = l.accept()[0]
+        m = c.recv(5000)
+        c.close()
+        at = m.index(b"\x00\x33", 100) + 4 # the extension key_share
+        seen |= {m[11:43], m[44:76], m[-32:] if b"\x00\x1d\x00\x20" not in m[at:] else m[m.index(b"\x00\x1d\x00\x20", at) + 4:][:32]}
+    l.close()
+    p.wait()
+    weak = [x for x in seen if len(set(x)) < 16]
+    check("fresh", len(seen) == 60 and not weak, "20 connections: %d different random numbers of 60 (client random, session, key)" % len(seen))
+
+
+def norandom():
+    r = subprocess.run([variant(NORANDOM="1"), blob, "cases"], input=request("https://localhost:%d/" % s.port("good")) + "\n", capture_output=True, text=True, env=s.env)
+    check("norandom", r.returncode == 2 and r.stdout == "" and "no random numbers" in r.stderr, "exit %d, %s" % (r.returncode, r.stderr.strip()))
+
+
 def blocked():
-    """A build with one key more in the list (build.sh: BLOCK)."""
-    out = s.dir + "/harness-blocked"
-    subprocess.run(["sh", os.path.dirname(os.path.abspath(__file__)) + "/build.sh", out], check=True, stderr=subprocess.DEVNULL, env=dict(os.environ, BLOCK=open(s.dir + "/blocked").read()))
+    """One key more in the list."""
+    out = variant(BLOCK=open(s.dir + "/blocked").read())
     a = ask([out, blob, "cases"], [request("https://localhost:%d/" % s.port(n)) for n in ("blocked-issuer", "good-intermediate")], s.env)
     check("blocked", a[0][0] == "ERR" and "blocked" in a[0][1] and a[1][0] == "OK", str(a[0][1]))
 
@@ -147,7 +182,7 @@ def roots():
     check("roots", said == ["ERR", "OK", "OK", "ERR"], "unknown, then added, then broken (the old ones stay), then taken out: " + " ".join(said))
 
 
-for f in (blocked, roots, raw, openssl, echo, many, damage, loop):
+for f in (fresh, norandom, blocked, roots, raw, openssl, echo, hold, many, damage, loop):
     if not only or f.__name__ in only:
         f()
 s.stop()

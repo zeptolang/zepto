@@ -15,7 +15,7 @@
 void tls_wire(Wire *w);
 
 // ---------------------------------------------------------------------------------------------
-// What the linker of the compiler gives (native/tls/LINKING.md)
+// What the linker of the compiler gives (native/tls/README.md, "For the linker")
 // ---------------------------------------------------------------------------------------------
 
 typedef struct TlsLink {

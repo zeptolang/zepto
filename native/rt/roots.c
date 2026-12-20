@@ -85,8 +85,8 @@ static i64 again(i64 linux_n, i64 darwin_n, i64 a, i64 b, i64 c, i64 d) {
     return r;
 }
 
-static i64 open_(const char *p) { // for reading, closed on exec
-    return LINUX ? again(56, 0, -100, (i64)p, 0x80000, 0) : again(0, 5, (i64)p, 0x1000000, 0, 0);
+static i64 open_(const char *p) { // for reading, closed on exec, and without waiting should it be a pipe
+    return LINUX ? again(56, 0, -100, (i64)p, 0x80800, 0) : again(0, 5, (i64)p, 0x1000004, 0, 0);
 }
 
 static void close_(i64 fd) { sys_call(57, 6, fd, 0, 0, 0, 0, 0); }

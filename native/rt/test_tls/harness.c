@@ -6,6 +6,7 @@
 //   harness BLOB loop URL COUNT      COUNT fetches: time, memory of the library and of the process
 //   harness BLOB raw HOST NAME PORT  what the server sends until it closes, without HTTP
 //   harness BLOB echo IP NAME PORT MB   sends that much to a server that sends it back, both at once
+//   harness BLOB hold IP NAME PORT N    the memory of N connections at once
 //   harness BLOB roots               how many roots the system has, and how long reading them takes
 //
 // Variables, only here and not in the runtime: ZTLS_NOW: the time (seconds since 1970) for the library,
@@ -137,6 +138,31 @@ static void raw(const char *ip, const char *name, int port) {
     printf("library: %lld heaps\n", (long long)tls_live_heaps);
 }
 
+// Memory of a connection: N of them open at once, idle after the handshake.
+static void hold(const char *ip, const char *name, int port, int n) {
+    cur = arena_take(), rt_arena_on = true;
+    NetAddr a;
+    net_parse_ip((const u8 *)ip, (i64)strlen(ip), &a);
+    Wire *w = rt_alloc(sizeof(Wire) * (u64)(n + 1), SCAN);
+    i64 before = 0, top = 0;
+    for (int i = 0; i <= n; i++) {
+        if (i == 1) before = resident(); // the first one has read the roots
+        Str *why = 0;
+        i64 until = rt_now() + 10 * SECOND, r;
+        w[i].fd = net_dial(&a, 1, port, until, &why), w[i].host = str_c(name);
+        wire_choose(&w[i], true);
+        while ((r = w[i].start(&w[i])) != 0) {
+            if (r != WIRE_WANT_READ && r != WIRE_WANT_WRITE) printf("no handshake\n"), exit(1);
+            FdWait f = {w[i].fd, r == WIRE_WANT_READ ? WAIT_READ : WAIT_WRITE, 0};
+            net_wait(&f, 1, until);
+        }
+    }
+    i64 now = resident();
+    top = tls_live_bytes;
+    for (int i = 0; i <= n; i++) w[i].close(&w[i]);
+    printf("%d connections: %.0f KB each in memory, %lld KB reserved; after closing %lld KB\nHOLD OK\n", n, (f64)(now - before) / n, (long long)top / 1024, (long long)tls_live_bytes / 1024);
+}
+
 static u8 pattern(i64 i) { return (u8)((u64)i * 0x9E3779B97F4A7C15 >> 56); }
 
 static void echo(const char *ip, const char *name, int port, int mb) {
@@ -193,6 +219,7 @@ int main(int argc, char **argv) {
     argv++, argc--;
     if (!strcmp(argv[1], "loop") && argc == 4) return loop(argv[2], atoi(argv[3])), 0;
     if (!strcmp(argv[1], "raw") && argc == 5) return raw(argv[2], argv[3], atoi(argv[4])), 0;
+    if (!strcmp(argv[1], "hold") && argc == 6) return hold(argv[2], argv[3], atoi(argv[4]), atoi(argv[5])), 0;
     if (!strcmp(argv[1], "echo") && argc == 6) return echo(argv[2], argv[3], atoi(argv[4]), atoi(argv[5])), 0;
     if (!strcmp(argv[1], "roots")) {
         Str *why = S("");

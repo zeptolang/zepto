@@ -74,13 +74,16 @@ KNOWN = {
         "and 4863; tests/native/known/bool_and.zepto). Recognized: the Go build ends with a runtime error, "
         "a line of its trace has `&` or `|` between operands, and the native build does not end there (it ends "
         "with another status or with an error at other lines)."),
-    "negative index out of range, Go's text": (
-        "let xs = sorted(list(range(1, 4, -1)), key=x => -x); print(xs[-9])",
-        "For a negative index out of range the runtime says `index out of range [-9]`; on a list made by sorted() "
-        "with a key the Go build indexes otherwise and says `index out of range [0] with length 0`, the index "
-        "wrong too. A fault of the Go build (rand.py seed 1004, program 4204; tests/native/known/neg_index.zepto). "
-        "Recognized: the same stdout and status, both end with a runtime error at the same lines, both are "
-        "`index out of range`, only Go's has `with length`."),
+    "constant index, Go's index 0": (
+        "let G: [int] = []; print(G[999]); and let xs = sorted([3, 1]); print(xs[999]) or xs[-9]",
+        "The native build says `index out of range [999] with length 0` (and `[-7]` for -9 on a list of 2, "
+        "as the Go build says elsewhere). Go 1.27 itself folds a constant index on a slice reached through a "
+        "pointer and reports `[0] with length 0` (notes/findings/big-interp-go-constant-index.md): the Go "
+        "build says so for a global list, a list from sorted() and some others, while a local list literal, a "
+        "list in a struct and a variable index are right. A fault of Go, for the owners of the Go build "
+        "(tests/native/known/const_index*.zepto). Recognized: stdout, status and stderr are the same once "
+        "every index of `index out of range` is left out, and where they differ Go's index is 0 with a "
+        "length (the native one has the same length or, for a negative index, none)."),
     "fused multiply-add in the reference": (
         "x * y + z with floats",
         "Only with --ref: the native program differs from the reference but agrees with the Go build of ZEPTO "
@@ -232,10 +235,7 @@ def run(cmd, stdin, timeout=20):
     finally:
         shutil.rmtree(cwd, ignore_errors=True)
         shutil.rmtree(io, ignore_errors=True)
-    # all of stderr; Go reports a wrong index when it folds the index into the code (see
-    # notes/findings/big-interp-go-constant-index.md), so the index itself is not compared
-    err = p.stderr.decode("utf-8", "surrogateescape")
-    err = re.sub(r"index out of range \[-?\d+\]", "index out of range [N]", err)
+    err = p.stderr.decode("utf-8", "surrogateescape")  # all of it, the index of an error included (KNOWN)
     return [p.stdout.decode("utf-8", "surrogateescape"), p.returncode, err]
 
 def error_of(err):
@@ -245,6 +245,7 @@ def error_of(err):
 
 def known(src, w, g):
     """The name of the difference of KNOWN that explains reference answer w and native answer g, or None."""
+    if go_index(w, g): return "constant index, Go's index 0"
     if g[1] == 2 and w[1] == 2 and "\nfatal error: stack overflow\n" in "\n" + w[2] and g[0].startswith(w[0]):
         before = g[2].split(OVERFLOW)[0]
         if OVERFLOW in g[2] and w[2].startswith(before): return "stack overflow"
@@ -272,15 +273,23 @@ def known(src, w, g):
     if not lines: return None
     line = lines[0]
     oor = "runtime error: index out of range"
-    if ge[1].startswith(oor) and we[1].startswith(oor) and "with length" in we[1] and "with length" not in ge[1]:
-        return "negative index out of range, Go's text"
     if ge[1].startswith(oor) and not we[1].startswith(oor) and "[" in line: return "left index, right call"
     if re.search(r"\b(not )?in\b|\bmap\(|\bfilter\(", line): return "order of in, not in, map, filter"
     return None
 
 def norm(res):
-    """The index of a caught and printed "index out of range" is not compared either (answers in the cache are raw)."""
-    return res and [re.sub(r"index out of range \[-?\d+\]", "index out of range [N]", res[0]), res[1], res[2]]
+    return res  # nothing is left out of the comparison: see KNOWN, "constant index"
+
+INDEX = re.compile(r"index out of range \[(-?\d+)\]( with length (\d+))?")
+
+def go_index(w, g):
+    """Whether w and g differ only in errors "index out of range" where Go names index 0 (see KNOWN)."""
+    a, b = [INDEX.findall(x) for x in (w[0], w[2])], [INDEX.findall(x) for x in (g[0], g[2])]
+    sub = lambda x: INDEX.sub("index out of range [N]", x)
+    if [sub(w[0]), w[1], sub(w[2])] != [sub(g[0]), g[1], sub(g[2])] or [len(x) for x in a] != [len(x) for x in b]: return False
+    for x, y in zip(a[0] + a[1], b[0] + b[1]):
+        if x != y and not (x[0] == "0" and x[1] and (y[2] in ("", x[2]))): return False
+    return True
 
 def one(prog, ctx):
     try:
@@ -291,7 +300,7 @@ def one(prog, ctx):
 def go_answers(compiler, compid, src, t, datas, ctx):
     """What the program built through Go by this compiler prints for every input (cached), or None."""
     emit = subprocess.run([compiler, "emit", src], capture_output=True, timeout=60)
-    key = hashlib.sha256(b"surrogateescape, all of stderr, big output hashed" + emit.stdout + compid.encode() + " ".join(ctx["args"]).encode())
+    key = hashlib.sha256(b"surrogateescape, all of stderr and the index, big output hashed" + emit.stdout + compid.encode() + " ".join(ctx["args"]).encode())
     for d in datas: key.update(hashlib.sha256(d).digest())
     cached = os.path.join(ctx["cache"], key.hexdigest())
     if os.path.exists(cached): return json.load(open(cached))

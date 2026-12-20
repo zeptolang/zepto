@@ -638,7 +638,10 @@ class Gen:
                 grow += ["%s.extend(%s)" % (v, self.expr("[int]")), "%s += %s" % (v, self.expr("[int]"))]
             other = ["print(%s.pop())" % v, "print(%s.pop(%s))" % (v, self.small()), "%s.remove(%s)" % (v, self.expr("int")), "%s.sort()" % v, "%s.sort(reverse=true)" % v,
                      "%s.reverse()" % v, "%s[%s] = %s" % (v, self.small(), self.expr("int")), "%s[%s] %s %s" % (v, self.small(), r.choice(["+=", "-=", "*="]), self.expr("int")),
-                     "%s.clear()" % v, "print(%s[%s])" % (v, self.small()), "print(%s[%s])" % (v, self.expr("int", 3))]
+                     "%s.clear()" % v, "print(%s[%s])" % (v, self.small()), "print(%s[%s])" % (v, self.expr("int", 3)),
+                     # indices far from the length, constant or not, on the list and on a copy from sorted()
+                     "print(%s[%s])" % (v, r.choice(["999", "-99", "7", "-8"])), "print(sorted(%s)[%s])" % (v, r.choice(["999", "-99", "4"])),
+                     "%s[%s] = %s" % (v, r.choice(["999", "-99"]), self.expr("int"))]
             self.emit(r.choice(other if self.iterating else grow + other))
         elif k < 6 and self.vars("str"):
             self.emit("%s += %s" % (r.choice(self.vars("str")), self.expr("str") if self.loops == 0 else r.choice(STRS)))

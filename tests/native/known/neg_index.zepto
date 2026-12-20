@@ -1,7 +1,0 @@
-# A known difference (tests/native/diff.py, KNOWN): the text of a negative index out of range on a
-# list made by sorted() with a key is not the usual one in the Go build.
-fn main() {
-    let xs = sorted(list(range(1, 4, -1)), key=x => (0 - x))
-    let i = -9
-    print(xs[i])
-}

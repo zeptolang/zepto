@@ -1,0 +1,7 @@
+# m.get(k, none) is m.get(k) for the Go checker (plain_args).
+fn main() {
+    let m = {"a": 1}
+    let x = m.get("a", none)
+    let y = m.get("b", none)
+    print(x, y, m.get("a", 5))
+}

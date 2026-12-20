@@ -522,16 +522,8 @@ fn alias_of(g: NG, name: str) -> TypeExpr? {
 }
 
 fn rule_int(s: str) -> int {
-    let v = parse_int(s)
-    if v == none {
-        # strconv.ParseInt with base 0: also 0x.., 0o.., 0b..
-        try {
-            if s.startswith("0x") or s.startswith("0X") { return int(s[2:], 16) }
-            if s.startswith("0o") or s.startswith("0O") { return int(s[2:], 8) }
-            if s.startswith("0b") or s.startswith("0B") { return int(s[2:], 2) }
-        } catch e {}
-        fail(refuse(f"the bound {s} of a rule"))
-    }
+    let v = parse_int(s)  # the checker takes only decimal bounds (0x10 is "too large")
+    if v == none { fail(refuse(f"the bound {s} of a rule")) }
     return v!
 }
 

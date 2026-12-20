@@ -196,23 +196,17 @@ def body(zepto, part, n, seed, models, nrand, jobs, only, log, zdiff, zrand, rt,
         except subprocess.TimeoutExpired:
             return False
 
-    built = next(x for x in ref if x[1]["linux/arm64"][0] == 0)
+    cli = load("cli", os.path.join(here, "cli.py"))
 
     def cli_ok(zc):
-        """The checks of the command line in diff.py: wrong ones give the usage and 2, link works."""
-        p, out = built
+        """The checks of the command line of diff.py (cli.py)."""
+        d = tempfile.mkdtemp(dir=work)
         try:
-            for args in [[], ["build"], ["emit-ir", p], ["frob", p], ["link", out["linux/arm64"][2]], ["emit-ir", p, "-o"], ["build", p, p]]:
-                r = subprocess.run([zc] + args, capture_output=True, timeout=30, cwd=root)
-                if r.returncode != 2 or not r.stderr.startswith(b"usage: zc "):
-                    return False
-            d = tempfile.mkdtemp(dir=work)
-            r = subprocess.run([zc, "link", out["linux/arm64"][2], "-o", os.path.join(d, "x")], capture_output=True, timeout=30, cwd=root)
-            same = r.returncode == 0 and open(os.path.join(d, "x"), "rb").read() == open(out["linux/arm64"][3], "rb").read()
-            shutil.rmtree(d)
-            return same
-        except (subprocess.TimeoutExpired, FileNotFoundError):
+            return not cli.check(zepto, zc, d)[1]
+        except Exception:
             return False
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
 
     # the programs zc itself gets right (not web services, not `import go`: see diff.py)
     zc0 = os.path.join(work, "zc0")

@@ -170,32 +170,16 @@ def main():
         go_total += count["import go"]
         notes = ", ".join(f"{k} {v}" for k, v in sorted(why.items()))
         print(f"{name}: совпало {count['same']} из {m} ({notes}); веб, не перенесено: {count['web']}; import go, не сравнивается: {count['import go']}", flush=True)
-    # the command line of zc itself: wrong ones end with its usage and status 2, and `zc link` of a text of
-    # the Go generator writes what `zepto build --native` writes
+    # the command line of zc itself (cli.py)
     with tempfile.TemporaryDirectory() as t:
-        prog = os.path.join(here, "_cases", "json-defaults.zepto")
-        ir, ga, gb = os.path.join(t, "p.ir"), os.path.join(t, "a.out"), os.path.join(t, "b.out")
-        cli = 0
-        wrong = [[], ["build"], ["emit-ir", prog], ["frob", prog], ["link", ir], ["emit-ir", prog, "-o"], ["build", prog, prog]]
-        for args in wrong:
-            r = subprocess.run([zc] + args, capture_output=True, timeout=60)
-            if r.returncode == 2 and r.stderr.startswith(b"usage: zc "):
-                cli += 1
-            else:
-                bad = True
-                print(f"DIFFERENT zc {' '.join(args)}: exit {r.returncode} {r.stderr[:200]!r}", flush=True)
-        for target in ["linux/arm64", "darwin/arm64"]:
-            env = dict(os.environ, ZEPTO_TARGET=target)
-            subprocess.run([zepto, "build", "--native", "--emit-ir", ir, "-o", ga, prog], env=env, capture_output=True, timeout=600)
-            r = subprocess.run([zc, "link", ir, "-o", gb], capture_output=True, timeout=600)
-            if r.returncode == 0 and open(ga, "rb").read() == open(gb, "rb").read():
-                cli += 1
-            else:
-                bad = True
-                print(f"DIFFERENT zc link for {target}: exit {r.returncode} {r.stderr[:200]!r}", flush=True)
-        print(f"zc command line: совпало {cli} из {len(wrong) + 2}", flush=True)
-        total_same += cli
-        total += len(wrong) + 2
+        cli = load("cli", os.path.join(here, "cli.py"))
+        n, failures = cli.check(zepto, zc, t)
+        for f in failures:
+            bad = True
+            print(f"DIFFERENT {f}", flush=True)
+        print(f"zc command line: совпало {n} из {n + len(failures)}", flush=True)
+        total_same += n
+        total += n + len(failures)
     print(f"всего: совпало {total_same} из {total}; веб, не перенесено: {web_total}; import go, не сравнивается: {go_total}")
     if incomplete:
         print("НЕПОЛНЫЙ ПРОГОН: " + "; ".join(incomplete))

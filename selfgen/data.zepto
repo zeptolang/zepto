@@ -716,13 +716,7 @@ fn unquote_fill(s: str) -> (str, int) {
             } elif c == "x" {
                 out.append(bytes([int(s[i + 2:i + 4], 16)]))
                 i += 2
-            } elif c == "u" {
-                out.append(chr(int(s[i + 2:i + 6], 16)))
-                i += 4
-            } elif c == "U" {
-                out.append(chr(int(s[i + 2:i + 10], 16)))
-                i += 8
-            } else {
+            } else {  # quote of self/dump.zepto writes no \u: other characters stand as they are
                 out.append(c)
             }
             i += 2

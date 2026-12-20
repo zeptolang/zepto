@@ -54,15 +54,12 @@ fn ir_text(m: Module, target: str) -> str {
     return "".join(out)
 }
 
-# put_le writes n bytes of v, little-endian, at b[at:].
+# put_word writes n bytes of v, little-endian, at b[at:]; v is never negative here (sizes, kinds, numbers
+# of variants).
 fn put_word(b: [int], at: int, n: int, v: int) {
     let x = v
-    let neg = x < 0
-    if neg { x = x + 9223372036854775807 + 1 }  # the bits below the sign
     for k in range(n) {
-        let byte = x % 256
-        if k == 7 and neg { byte += 128 }
-        b[at + k] = byte
+        b[at + k] = x % 256
         x = x // 256
     }
 }

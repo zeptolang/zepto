@@ -1,0 +1,15 @@
+# Only `fn str(self) -> str` decides how a value prints, not another method that returns a str.
+struct Point {
+    x: int
+    y: int
+    fn label(self) -> str { return "P" }
+}
+enum Mark {
+    Dot
+    fn str(self) -> str { return "." }
+    fn name(self) -> str { return "dot" }
+}
+
+fn main() {
+    print(Point(1, 2), Dot, [Point(3, 4)], f"{Point(5, 6)}")
+}

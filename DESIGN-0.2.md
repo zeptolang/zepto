@@ -41,11 +41,18 @@ zepto fmt shop                zepto test shop                   zepto emit shop
   through functions it calls) comes after it, wherever they are declared; otherwise by path, then line. A
   cycle is a compile error that names both places. (Today the order is the order of declaration, and a use
   before the declaration is an error or, through a function, a silent zero value; so this changes no program
-  that worked.)
+  that worked.) Only what runs while the first value is computed counts: globals named in the value, and
+  globals in the bodies of functions it calls, including a function handed to a built-in such as
+  `sorted(xs, key=f)`. A function that is only named (`{"help": help}`), the body of a function value, and
+  a function handed to a function of the program are not dependencies; there the old order and the old
+  silent zero remain (known gap, found by the review). A built-in name used in the first value of a global
+  that stands above a global of the same name in the same file still means the built-in
+  (`let max = max(3, 4)` compiled in 0.1).
 - `import go "..."` holds for the whole program; the same import in several files is not an error.
 - Exactly one `fn main()`. `zepto fmt DIR` formats each file by itself.
 
-Errors:
+Errors (the texts of existing messages stay as they are in 0.1, for example `` `x` is not declared ``;
+only the file and the `help` are new):
 
 ```
 orders/routes.zepto:14:9: error: unknown name `chekout`          (the path is relative to the folder given)

@@ -1,12 +1,23 @@
 """The command line of zc, checked by diff.py and mutate.py: wrong command lines end with the usage and
 status 2; --target, --rt and the default names of the output give what `zepto build --native` gives;
 `zc link` of a text of the Go generator writes the same executable. check() returns (passed, failures)."""
-import os, resource, shutil, subprocess
+import os, resource, shutil, subprocess, tempfile
 
 
-def limited():  # a mutant may allocate without end: 4 GB of address space and no core files
+def limited():  # a mutant may allocate or write without end: 4 GB of memory, 256 MB a file, no core files
     resource.setrlimit(resource.RLIMIT_AS, (4 << 30, 4 << 30))
+    resource.setrlimit(resource.RLIMIT_FSIZE, (256 << 20, 256 << 20))
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+
+
+def bounded_run(args, timeout, **kw):
+    """subprocess.run with the limits above, and its output through files, of which the first MB is kept
+    (a mutant that prints its usage in a loop must not fill the memory of the test)."""
+    with tempfile.TemporaryFile() as o, tempfile.TemporaryFile() as e:
+        r = subprocess.run(args, stdout=o, stderr=e, timeout=timeout, preexec_fn=limited, **kw)
+        o.seek(0)
+        e.seek(0)
+        return subprocess.CompletedProcess(args, r.returncode, o.read(1 << 20), e.read(1 << 20))
 
 here = os.path.dirname(os.path.abspath(__file__))
 root = os.path.abspath(os.path.join(here, "..", ".."))
@@ -24,7 +35,7 @@ def check(zepto, zc, work):
     ok, bad = 0, []
 
     def run(args, env=None):
-        return subprocess.run(args, capture_output=True, timeout=60, cwd=root, env=env, preexec_fn=limited)
+        return bounded_run(args, 60, cwd=root, env=env)
 
     out = os.path.join(d, "out")
     for args in [[], ["build"], ["emit-ir", prog], ["frob", prog], ["link", prog], ["emit-ir", prog, "-o"], ["build", prog, prog],

@@ -133,6 +133,10 @@ def run(cmd, stdin, timeout=20):
     msg = re.sub(r"index out of range \[-?\d+\]", "index out of range [N]", msg)
     return [p.stdout.decode("utf-8", "replace"), p.returncode, msg]
 
+def norm(res):
+    """The index of a caught and printed "index out of range" is not compared either (answers in the cache are raw)."""
+    return res and [re.sub(r"index out of range \[-?\d+\]", "index out of range [N]", res[0]), res[1], res[2]]
+
 def one(prog, ctx):
     try:
         return one_(prog, ctx)
@@ -167,14 +171,15 @@ def one_(prog, ctx):
         own = ctx["ref"] == zepto
         want = go_answers(ctx["ref"], ctx["rt"] if own else ctx["refid"], src, t, datas, ctx)
         if want is None or None in want: return prog, "reference broken", "", None
-        got = [run([t + "/nat"] + ctx["args"], d) for d in datas]
+        want = [norm(w) for w in want]
+        got = [norm(run([t + "/nat"] + ctx["args"], d)) for d in datas]
         if got == want: return prog, "same", "", None
         detail = ""
         for f, w, g in zip(ins, want, got):
             if g != w: detail = "  input %s\n%s" % (f, explain(w, g)); break
         if not own:
             want2 = go_answers(zepto, ctx["rt"], src, t, datas, ctx)
-            if want2 == got: return prog, "known", detail, (want, got)
+            if want2 is not None and [norm(w) for w in want2] == got: return prog, "known", detail, (want, got)
         return prog, "different", detail, (want, got)
 
 def explain(w, got):

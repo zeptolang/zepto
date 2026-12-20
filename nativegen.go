@@ -1026,6 +1026,23 @@ func nativeWhat(e Expr) string {
 func (g *ngen) binary(e *Binary) nval {
 	t := prune(e.Type())
 	lt := prune(e.L.Type())
+	if lt.K == kBool && (e.Op == "&" || e.Op == "|") { // the Go build writes && and ||: the right side runs only if needed
+		res := g.f.NewReg(native.I)
+		g.mov(res, g.expr(e.L).r)
+		more, done := g.f.NewBlock(), g.f.NewBlock()
+		if e.Op == "&" {
+			g.br(res, more, done)
+		} else {
+			g.br(res, done, more)
+		}
+		g.enter(more)
+		if r := g.expr(e.R); r.r != native.NoReg {
+			g.mov(res, r.r)
+		}
+		g.jmp(done)
+		g.enter(done)
+		return nval{res, t}
+	}
 	a := g.operands(e.L, e.R)
 	l, r := a[0].r, a[1].r
 	switch lt.K {

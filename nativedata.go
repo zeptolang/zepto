@@ -501,6 +501,13 @@ func (g *ngen) loopData(e Expr, pat *LetPat, body func()) {
 		g.assignPat(pat.Subs[0], nval{g.op(native.OpAdd, native.I, i, off), tyInt}, true)
 		g.assignPat(pat.Subs[1], g.elemLoad(l, i, et), true)
 		run(inc)
+	case c != nil && c.items && split:
+		m := g.expr(c.argv[0])
+		mt := prune(m.t)
+		g.mapLoop(m.r, func(j native.Reg) {
+			g.assignPat(pat.Subs[0], g.mapKey(m.r, j, mt), true)
+			g.assignPat(pat.Subs[1], g.mapVal(m.r, j, mt), true)
+		}, body)
 	case prune(e.Type()).K == kList:
 		l := hold(g.expr(e))
 		g.mov(i, g.konst(0))
@@ -526,13 +533,6 @@ func (g *ngen) loopData(e Expr, pat *LetPat, body func()) {
 			ins.Dst, ins.A, ins.B = i, i, k
 			g.emit(ins)
 		})
-	case c != nil && c.items && split:
-		m := g.expr(c.argv[0])
-		mt := prune(m.t)
-		g.mapLoop(m.r, func(j native.Reg) {
-			g.assignPat(pat.Subs[0], g.mapKey(m.r, j, mt), true)
-			g.assignPat(pat.Subs[1], g.mapVal(m.r, j, mt), true)
-		}, body)
 	case prune(e.Type()).K == kMap || prune(e.Type()).K == kSet:
 		m := g.expr(e)
 		g.mapLoop(m.r, func(j native.Reg) { g.assignPat(pat, g.mapKey(m.r, j, prune(m.t)), true) }, body)

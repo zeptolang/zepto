@@ -1,0 +1,39 @@
+# Rules of every kind on path and query parameters and in bodies: lengths, ranges of ints and floats,
+# fixed values, dates and times, sizes of lists, named rules (type X = ...) and optionals with rules.
+type Role = str("admin" | "member" | "guest")
+type Score = int(0..100)
+
+struct Member {
+    name: str(2..12)
+    role: Role = "guest"
+    born: str(date)
+    seen: str(datetime)?
+    score: Score = 0
+    weight: float(0.5..300.0)?
+    tags: [str(1..5)](..3) = []
+    level: int(1..)
+}
+
+route GET "/day/{d}" (d: str(date), at: str(datetime)?) -> str {
+    return d + " " + (at ?? "-")
+}
+
+route GET "/range/{n}" (n: int(-5..5), f: float(0.0..1.0) = 0.5, g: float(..10.0)?, h: int(3..)?) -> str {
+    return f"{n} {f} {g} {h}"
+}
+
+route GET "/role/{r}" (r: Role, s: Score = 50, word: str(3..)?) -> [str] {
+    return [r, str(s), word ?? "none"]
+}
+
+route POST "/members" (body: Member) -> Member {
+    return body
+}
+
+route POST "/scores" (xs: [Score](1..4) = body, who: Role = body) -> int {
+    return sum(xs) + len(who)
+}
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1])
+}

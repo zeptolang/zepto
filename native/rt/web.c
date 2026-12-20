@@ -93,6 +93,7 @@ struct Req {
     List *vars;    // names and values of the {parts} of the path
     List *qkeys, *qvals; // the query string: every key once, with its first value
     void *node;    // the JSON or form body, read once (json.c)
+    List *fnames, *files; // of a multipart form: names and the first Upload of each
     u64 req;       // the Request of the program, made once
 };
 
@@ -242,8 +243,8 @@ static bool parse_query(Req *q) {
         i64 eq = 0;
         while (eq < kv->len && kv->p[eq] != '=') eq++;
         Str *k = str_new(kv->p, eq), *v = eq < kv->len ? str_new(kv->p + eq + 1, kv->len - eq - 1) : S("");
-        bool semi = false;
-        for (i64 j = 0; j < k->len; j++) semi = semi || k->p[j] == ';';
+        bool semi = false; // url.ParseQuery refuses a semicolon anywhere in key=value
+        for (i64 j = 0; j < kv->len; j++) semi = semi || kv->p[j] == ';';
         if (semi) {
             ok = false;
             continue;
@@ -371,35 +372,50 @@ i64 web_query_bool(Str *name, Str *s) {
 _Noreturn void web_missing_param(Str *name) { failStatus(400, rt_cat(name, S(" is missing"))); }
 _Noreturn void web_bad_param(Str *name, Str *m) { failStatus(400, rt_cat(rt_cat(name, S(" ")), m)); }
 
-// mime.ParseMediaType's media type, lower case, or "" when there is none
-static Str *media_type(Req *q) {
-    Str *ct = header(q, "Content-Type");
-    if (!ct) return S("");
-    i64 e = 0;
-    while (e < ct->len && ct->p[e] != ';') e++;
-    i64 a = 0, b = e;
-    while (a < b && (ct->p[a] == ' ' || ct->p[a] == '\t')) a++;
-    while (b > a && (ct->p[b - 1] == ' ' || ct->p[b - 1] == '\t')) b--;
-    u8 *p;
-    Str *r = str_buf(b - a, &p);
-    for (i64 i = a; i < b; i++) p[i - a] = lower(ct->p[i]);
-    return r;
+Str *media_type_of(Str *v, Str **boundary); // form.c
+bool multipart_form(Str *body, Str *boundary, i64 maxMemory, List *keys, List *vals, List *fnames, List *files);
+
+// mime.ParseMediaType of the Content-Type: the media type, or "" when there is none or it is broken
+static Str *media_type(Req *q, Str **boundary) {
+    Str *ct = header(q, "Content-Type"), *b;
+    Str *mt = media_type_of(ct ? ct : S(""), &b);
+    if (boundary) *boundary = b;
+    return mt;
 }
+
+bool valid_utf8_str(Str *s) { return valid_utf8(s); }
 
 // json.c
 void *json_request(Str *body, bool form, List *keys, List *values);
 void *json_object(void *n);
 void *json_field(void *n, Str *name);
 
+// a field of the form that is not a file, other than an empty text (a file field left empty is sent
+// so); the first two words of a JNode of json.c are its kind and its text
+static bool json_field_is_value(void *n, Str *name) {
+    struct {
+        i64 kind;
+        Str *text;
+    } *c = json_field(n, name);
+    return c && !(c->kind == '"' && c->text->len == 0);
+}
+
 // q.form for application/x-www-form-urlencoded: keys in the order they were sent, with all their values
 static void *form(Req *q) {
-    Str *mt = media_type(q);
-    if (eqfold(mt, "multipart/form-data")) { // not yet: said loudly, never answered as something else
-        Str *m = S("native: multipart/form-data bodies are not supported yet\n");
-        rt_write_all(2, m->p, m->len);
-        failStatus(501, S("native: multipart/form-data bodies are not supported yet"));
+    Str *boundary;
+    Str *mt = media_type(q, &boundary);
+    if (strEq(mt, S("multipart/form-data"))) { // values by sorted key, and the first file of each name
+        List *keys = list_new(0, 8, SCAN), *vals = list_new(0, 8, SCAN);
+        q->fnames = list_new(0, 8, SCAN), q->files = list_new(0, 8, SCAN);
+        if (!multipart_form(q->body, boundary, q->body->len + (1 << 20), keys, vals, q->fnames, q->files)) failStatus(400, S("the form could not be read"));
+        for (i64 j = 0; j < keys->len; j++) {
+            List *vs = ((List **)vals->data)[j];
+            for (i64 i = 0; i < vs->len; i++)
+                if (!valid_utf8(item(vs, i))) failStatus(400, rt_cat(item(keys, j), S(" is not valid text")));
+        }
+        return json_request(0, true, keys, vals);
     }
-    if (!eqfold(mt, "application/x-www-form-urlencoded")) return 0;
+    if (!strEq(mt, S("application/x-www-form-urlencoded"))) return 0;
     if (!valid_utf8(q->body)) failStatus(400, S("the body is not valid UTF-8"));
     List *keys = list_new(0, 8, SCAN), *vals = list_new(0, 8, SCAN); // vals: a list of values per key
     List *parts = split(q->body, '&');
@@ -410,7 +426,7 @@ static void *form(Req *q) {
         i64 eq = 0;
         while (eq < kv->len && kv->p[eq] != '=') eq++;
         Str *k = str_new(kv->p, eq), *v = eq < kv->len ? str_new(kv->p + eq + 1, kv->len - eq - 1) : S("");
-        for (i64 j = 0; j < k->len; j++) bad = bad || k->p[j] == ';';
+        for (i64 j = 0; j < kv->len; j++) bad = bad || kv->p[j] == ';';
         Str *ku = unescape(k, true), *vu = unescape(v, true);
         if (!ku || !vu) {
             bad = true;
@@ -445,6 +461,25 @@ void *web_json(Req *q) {
 }
 
 void *web_object(Req *q) { return json_object(web_json(q)); }
+
+// q.upload(name, optional): the Upload {filename, type, data} of a file of a multipart form, or 0
+u64 web_upload(Req *q, Str *name, i64 optional) {
+    web_check_size(q);
+    if (!strEq(media_type(q, 0), S("multipart/form-data"))) {
+        if (optional) return 0;
+        failStatus(400, rt_cat(name, S(" must be sent as multipart/form-data")));
+    }
+    void *n = web_json(q);
+    for (i64 i = 0; i < q->fnames->len; i++)
+        if (strEq(item(q->fnames, i), name)) return ((u64 *)q->files->data)[i];
+    if (json_field_is_value(n, name)) failStatus(400, rt_cat(name, S(" must be a file")));
+    if (!optional) failStatus(400, rt_cat(name, S(" is missing")));
+    return 0;
+}
+
+_Noreturn void web_missing_form_param(Str *name) {
+    failStatus(400, rt_cat(name, rt_cat(S(" is missing in the query string (a field of the form is read with `"), rt_cat(name, S(": T = body`)")))));
+}
 
 // q.request(): the Request of the program {method, path, url, headers, query, body}
 u64 web_request(Req *q, Desc *sd) {
@@ -577,6 +612,16 @@ typedef struct Conn {
     bool reading; // a request has begun
     bool cont;   // 100 Continue was sent for the request being read
     i64 served;  // requests answered
+    i64 t0;      // when the request being read began (0: none yet), for net/http's read timeouts
+    i64 idle_at; // when the last answer was made
+    bool body_wait; // the head has come, the body not yet
+    i64 base;    // bytes of the connection dropped before in
+    i64 goR;     // bytes of the connection that net/http would have read from it (go_reads)
+    i64 goread;  // of the request being read: the bytes net/http has read when it refuses it
+    bool rst;    // closed as net/http closes after a bad request while bytes are still unread: a reset
+    i64 drain;   // bytes of a body still to be read away before the connection is closed
+    bool waitclose; // closeWriteAndWait of net/http: the writing side is shut, the socket closed 500 ms later
+    i64 linger;  // the time in ms to close it, while it waits so (unread, out of the loop of events)
 } Conn;
 
 static Conn **conns;
@@ -584,6 +629,8 @@ static i64 nconns, capconns;
 static i64 listen_fd = -1, poll_fd, sig_fd = -1;
 static i64 max_body;
 static bool shutting;
+
+i64 now_ms_(void);
 
 static i64 now_s(void) {
     i64 now_(void);
@@ -682,8 +729,55 @@ static const char *status_text(i64 code) {
     return 0;
 }
 
+// net/http answers a request it cannot read and closes the connection at once (c.close, not
+// closeWriteAndWait). Bytes the client sent beyond what its bufio.Reader of 4,096 bytes took in are
+// still unread then, and Linux resets such a connection, so that the client may never see the answer.
+// This server has read them already: it resets the connection itself (SO_LINGER 0) in that case.
+// How far net/http's bufio.Reader of 4,096 bytes has read from the connection (c->goR, counted from its
+// first byte) when it needs the bytes up to x: a line it reads (from line on, -1 for a body) is moved to
+// the front of the buffer and the rest filled, and a line longer than the buffer takes it 4,096 at a time.
+static void go_reads(Conn *c, i64 line, i64 x) {
+    if (x <= c->goR) return;
+    i64 from = line >= 0 && line < c->goR ? line : c->goR, r = from + 4096;
+    while (r < x) r += 4096;
+    c->goR = r < c->base + c->in.n ? r : c->base + c->in.n;
+}
+
+// the start of the line of the request (at c->at) in which net/http's buffer ends, or -1
+static i64 go_line(Conn *c) {
+    i64 g = c->goR - c->base;
+    if (g <= c->at || g > c->in.n) return -1;
+    while (g > c->at && c->in.p[g - 1] != '\n') g--;
+    return c->base + g;
+}
+
+static void abrupt(Conn *c) {
+    go_reads(c, go_line(c), c->base + c->at + c->goread);
+    c->rst = c->base + c->in.n > c->goR;
+}
+
+// After an answer that closes the connection (HTTP/1.0, Connection: close): net/http closes it at once,
+// and resets it if bytes that came after the request are unread (beyond its buffer), as abrupt says.
+static void unread(Conn *c, i64 start, i64 len, bool waits) {
+    (void)start, (void)len;
+    if (c->drain) return; // decided when the body has been read away (work)
+    if (c->closing && waits) c->waitclose = true;
+    if (!c->closing || waits) return;
+    c->rst = c->base + c->in.n > c->goR;
+}
+
 // The text of an answer to a request that could not be read, and the connection is closed.
+// An error of http.ReadRequest is 431 if net/http has read 1 MB + 4 KB of the request by then
+// (hitReadLimit: its buffer reads ahead).
+static bool read_limit(Conn *c) {
+    abrupt(c);
+    return c->goR - (c->base + c->at) >= MAX_HEADER;
+}
+
 static void bad_request(Conn *c, i64 code, const char *why) {
+    if (code == 400 && !why && read_limit(c)) code = 431;
+    if (code != 431) abrupt(c);
+    else c->waitclose = true, c->rst = false; // closeWriteAndWait
     Str *pub = why ? rt_sprintf("%d %c: %c", code, status_text(code), why) : rt_sprintf("%d %c", code, status_text(code));
     out_add(c, rt_sprintf("HTTP/1.1 %s\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n%s", pub, pub));
     c->closing = true;
@@ -746,13 +840,13 @@ typedef struct Body {
 } Body;
 
 // Reads a chunked body from in[from, n): 1 when it is complete (or broken: err), 0 when more bytes are
-// needed. *end is where the request ends.
+// needed. *end is where the request ends, or where the body broke.
 static int chunked(const u8 *p, i64 n, i64 from, Body *body, i64 limit, i64 *end) {
     i64 i = from;
     for (;;) {
         i64 j = i;
         while (j < n && p[j] != '\n') j++;
-        if (j == n) return j - i > 4096 ? (body->err = true, 1) : 0;
+        if (j == n) return j - i > 4096 ? (body->err = true, *end = i + 4096, 1) : 0;
         i64 e = j;
         if (e > i && p[e - 1] == '\r') e--;
         while (e > i && (p[e - 1] == ' ' || p[e - 1] == '\t')) e--; // trailing white space
@@ -760,14 +854,14 @@ static int chunked(const u8 *p, i64 n, i64 from, Body *body, i64 limit, i64 *end
         while (k < e && p[k] != ';') k++; // a chunk extension
         i64 s = i, t = k;
         while (t > s && (p[t - 1] == ' ' || p[t - 1] == '\t')) t--;
-        if (t == s || t - s > 16) return body->err = true, 1;
+        if (t == s || t - s > 16) return body->err = true, *end = i, 1;
         u64 size = 0;
         for (i64 x = s; x < t; x++) {
             i64 h = hexval(p[x]);
-            if (h < 0) return body->err = true, 1;
+            if (h < 0) return body->err = true, *end = i, 1;
             size = size * 16 + (u64)h;
         }
-        if (size > ((u64)1 << 62)) return body->err = true, 1;
+        if (size > ((u64)1 << 62)) return body->err = true, *end = i, 1;
         i = j + 1;
         if (size == 0) { // the trailer: \r\n, or header lines up to an empty one (net/http peeks at 2 bytes first)
             if (n - i < 2) return 0;
@@ -790,13 +884,18 @@ static int chunked(const u8 *p, i64 n, i64 from, Body *body, i64 limit, i64 *end
                 }
             }
         }
-        if (n - i < (i64)size + 2) return 0;
+        if (n - i < (i64)size + 2) { // what has come of this chunk counts for the limit (io.ReadAll stops there)
+            i64 part = n - i < (i64)size ? n - i : (i64)size;
+            if (body->b.n + part > limit) part = limit - body->b.n > 0 ? limit - body->b.n : 0;
+            if (part > 0) buf_add(&body->b, p + i, part);
+            return 0;
+        }
         i64 take = (i64)size;
         if (body->b.n + take > limit) take = limit - body->b.n > 0 ? limit - body->b.n : 0;
         if (take > 0) buf_add(&body->b, p + i, take);
         body->total += size;
         i += size;
-        if (p[i] != '\r' || p[i + 1] != '\n') return body->err = true, 1;
+        if (p[i] != '\r' || p[i + 1] != '\n') return body->err = true, *end = i, 1;
         i += 2;
     }
 }
@@ -884,7 +983,9 @@ static void respond(Conn *c, Req *q, Answer *a, bool close) {
     buf_c(&b, "Date: ");
     buf_str(&b, rt_http_date());
     buf_c(&b, "\r\n");
-    if (body_ok && !chunk && (body->len > 0 || !head) && !(http10 && close && false)) buf_str(&b, rt_sprintf("Content-Length: %d\r\n", body->len));
+    // HTTP/1.0 and more than 2,048 bytes: net/http writes them before the handler ends, without a length
+    bool nolen = http10 && body->len > CHUNK_OUT;
+    if (body_ok && !chunk && !nolen && (body->len > 0 || !head)) buf_str(&b, rt_sprintf("Content-Length: %d\r\n", body->len));
     if (close && !http10) buf_c(&b, "Connection: close\r\n");
     else if (keep10 && !close) buf_c(&b, "Connection: keep-alive\r\n");
     if (chunk) buf_c(&b, "Transfer-Encoding: chunked\r\n");
@@ -930,13 +1031,55 @@ static bool line_ok(const u8 *p, i64 n) {
     i64 un = s2 - s1 - 1;
     for (i64 i = 0; i < un; i++)
         if (u[i] < 0x20 || u[i] == 0x7f) return false;
-    return un > 0 && (u[0] == '/' || (un == 1 && u[0] == '*'));
+    if (!(un > 0 && (u[0] == '/' || (un == 1 && u[0] == '*')))) return false;
+    for (i64 i = 0; i < un && u[i] != '?'; i++) // url.ParseRequestURI: the escapes of the path
+        if (u[i] == '%' && (i + 2 >= un || hexval(u[i + 1]) < 0 || hexval(u[i + 2]) < 0)) return false;
+    return true;
+}
+
+// textproto reads the header lines one by one and refuses a bad one as soon as the byte after it has
+// come (it looks for a continued line first): true if a line that has come so is bad. c->goread is
+// set to where net/http stops.
+static bool bad_lines(Conn *c, const u8 *p, i64 n, i64 i) {
+    if (i < n && (p[i] == ' ' || p[i] == '\t')) return c->goread = i + 1, true;
+    while (i < n) {
+        i64 j = i;
+        while (j < n && p[j] != '\n') j++;
+        if (j == n) return false;
+        i64 e = j > i && p[j - 1] == '\r' ? j - 1 : j, colon = i;
+        while (colon < e && p[colon] != ':') colon++;
+        if (colon == e || colon == i) return c->goread = j + 1, true;
+        i64 k = j + 1;
+        while (k < n && (p[k] == ' ' || p[k] == '\t')) { // continued lines
+            i64 m = k;
+            while (m < n && p[m] != '\n') m++;
+            if (m == n) return false;
+            k = m + 1;
+        }
+        if (k >= n) return false;
+        for (i64 x = i; x < colon; x++)
+            if (!is_tchar(p[x]) && p[x] != ' ') return c->goread = k, true;
+        for (i64 a = colon + 1; a < k;) { // the values of the line and of its continued lines
+            i64 b = a;
+            while (p[b] != '\n') b++;
+            i64 f = b > a && p[b - 1] == '\r' ? b - 1 : b;
+            for (i64 x = a; x < f; x++)
+                if ((p[x] < ' ' && p[x] != '\t') || p[x] == 0x7f) return c->goread = k, true;
+            a = b + 1;
+        }
+        i = k;
+    }
+    return false;
 }
 
 // Reads one request from the connection's bytes and answers it. Returns false if more bytes are needed.
 static bool serve_one(Conn *c) {
     const u8 *p = c->in.p + c->at;
     i64 n = c->in.n - c->at;
+    if (c->served > 0 && n < 4) { // net/http waits for 4 bytes of a next request before it reads one
+        if (c->eof && n > 0) c->closing = true;
+        return false;
+    }
     // the request line and the headers end with an empty line
     i64 end = -1;
     for (i64 i = 0; i < n; i++)
@@ -948,7 +1091,12 @@ static bool serve_one(Conn *c) {
         // net/http reads the request line first and refuses a bad one before the rest has come
         i64 nl = 0;
         while (nl < n && p[nl] != '\n') nl++;
+        c->goread = nl + 1;
         if (nl < n && !line_ok(p, nl > 0 && p[nl - 1] == '\r' ? nl - 1 : nl)) {
+            bad_request(c, 400, 0);
+            return true;
+        }
+        if (nl < n && bad_lines(c, p, n, nl + 1)) {
             bad_request(c, 400, 0);
             return true;
         }
@@ -957,10 +1105,6 @@ static bool serve_one(Conn *c) {
             return true;
         }
         if (n > 0) c->reading = true;
-        if (c->eof && n > 0 && c->served > 0 && n < 4) { // net/http waits for 4 bytes of the next request
-            c->closing = true;
-            return false;
-        }
         if (c->eof && n > 0) { // the client stopped in the middle: Go reads what came as the head, and refuses it
             bad_request(c, 400, 0);
             return true;
@@ -971,6 +1115,11 @@ static bool serve_one(Conn *c) {
         bad_request(c, 431, 0);
         return true;
     }
+    // net/http reads the request line and refuses a bad one, then the header lines one by one
+    i64 firstEnd = 0;
+    while (p[firstEnd] != '\n') firstEnd++;
+    bool lineBad = !line_ok(p, firstEnd > 0 && p[firstEnd - 1] == '\r' ? firstEnd - 1 : firstEnd);
+    firstEnd++;
     Req *q = rt_alloc(sizeof(Req), SCAN);
     q->h = rt_alloc(sizeof(Header) * 16, SCAN);
     i64 caph = 16;
@@ -985,6 +1134,7 @@ static bool serve_one(Conn *c) {
         if (e > i && p[e - 1] == '\r') e--;
         Str *l = str_new(p + i, e - i);
         i = j + 1;
+        c->goread = lineBad ? firstEnd : i;
         if (line++ == 0) {
             first = l;
             continue;
@@ -1020,6 +1170,7 @@ static bool serve_one(Conn *c) {
         }
         q->h[q->nh].key = spaced ? k : canonical(k), q->h[q->nh].value = v, q->nh++;
     }
+    c->goread = lineBad ? firstEnd : end;
     // the request line: METHOD URI PROTO
     i64 s1 = 0;
     while (s1 < first->len && first->p[s1] != ' ') s1++;
@@ -1064,8 +1215,10 @@ static bool serve_one(Conn *c) {
     i64 clen = 0;
     if (nte > 0) {
         if (nte > 1 || !eqfold(header(q, "Transfer-Encoding"), "chunked")) {
+            if (read_limit(c)) return bad_request(c, 431, 0), true;
             out_add(c, S("HTTP/1.1 501 Not Implemented\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nUnsupported transfer encoding"));
             c->closing = true;
+            abrupt(c);
             return true;
         }
         isch = true;
@@ -1098,8 +1251,10 @@ static bool serve_one(Conn *c) {
     Str *expect = header(q, "Expect");
     bool cont = has_token(expect, "100-continue") && v11; // 100 Continue is sent when the route reads the body
     if (expect && expect->len && !has_token(expect, "100-continue")) { // net/http: 417 for any other expectation
-        out_add(c, rt_sprintf("HTTP/1.%d 417 Expectation Failed\r\nConnection: close\r\nDate: %s\r\nContent-Length: 0\r\n\r\n", (i64)(v11 ? 1 : 0), rt_http_date()));
+        bool head = strEq(q->method, S("HEAD")); // an answer to HEAD without a body has no length in net/http
+        out_add(c, rt_sprintf("HTTP/1.%d 417 Expectation Failed\r\nConnection: close\r\nDate: %s\r\n%c\r\n", (i64)(v11 ? 1 : 0), rt_http_date(), head ? "" : "Content-Length: 0\r\n"));
         c->closing = true;
+        abrupt(c);
         return true;
     }
     List *allow;
@@ -1119,24 +1274,35 @@ static bool serve_one(Conn *c) {
         } else {
             int done = chunked(c->in.p + c->at, n, end, &body, limit, &reqend);
             if (!done && !c->eof) {
-                c->reading = true;
+                c->reading = c->body_wait = true;
                 return false;
             }
             if (!done) body.err = true, reqend = n; // the body ends early
+            if (body.err && r && body.b.n > max_body) body.err = false, close = true; // io.ReadAll stopped at the limit first
             if (body.err && !r) close = true;
             if (!r && body.total > 256 << 10) close = true;
         }
     } else if (clen > 0) {
-        if (!r && (cont || clen > 256 << 10)) {
+        // net/http's body.Close reads nothing of a body of known length when the connection closes after
+        // the answer (HTTP/1.0 without keep-alive, Connection: close), and no handler read it either
+        bool closes = has_token(header(q, "Connection"), "close") || (q->major == 1 && q->minor == 0 && !has_token(header(q, "Connection"), "keep-alive"));
+        if (!r && closes) {
+            close = true; // what came of the body is unread when the connection closes (see unread)
+        } else if (!r && clen > 256 << 10) {
+            close = true;
+        } else if (!r && cont) { // 100 Continue never sent: net/http answers, then reads the body away and closes
+            i64 have = n - end < clen ? n - end : clen;
+            reqend = end + have;
+            c->drain = clen - have;
             close = true;
         } else {
             if (n - end < clen && !c->eof) {
-                c->reading = true;
+                c->reading = c->body_wait = true;
                 return false;
             }
             i64 have = n - end < clen ? n - end : clen;
-            if (have < clen) { // the body ends early: for a route its error, for no route one when it is thrown away
-                if (r) body.err = true;
+            if (have < clen) { // the body ends early: for a route its error (unless the limit came first), for no route one when it is thrown away
+                if (r) body.err = have <= max_body;
                 else close = true;
             }
             i64 take = have < limit ? have : limit;
@@ -1145,8 +1311,15 @@ static bool serve_one(Conn *c) {
             reqend = end + have;
         }
     }
+    i64 start = c->at;
+    go_reads(c, go_line(c), c->base + c->at + end); // the head, then what was read of the body
+    go_reads(c, -1, c->base + c->at + reqend);
+    bool waits = !r && close && !c->drain && !(cont && !isch); // closeWriteAndWait of net/http after a large body that no route takes
+    if (!r && clen > 0 && !isch && (has_token(header(q, "Connection"), "close") || (q->major == 1 && q->minor == 0 && !has_token(header(q, "Connection"), "keep-alive"))))
+        waits = false;
     c->at += reqend;
     c->served++;
+    c->t0 = 0, c->idle_at = now_s(), c->body_wait = false;
     c->reading = false;
     c->cont = false;
     if (has_token(header(q, "Connection"), "close") || shutting) close = true;
@@ -1166,10 +1339,11 @@ static bool serve_one(Conn *c) {
             a = json_error(404, S("not found"));
         }
         respond(c, q, a, close);
+        unread(c, start, reqend, waits);
         return true;
     }
     if (body.err) { // a broken chunked body: what follows is no request
-        respond(c, q, json_error(400, S("the body could not be read")), isch || close);
+        respond(c, q, json_error(400, S("the body could not be read")), isch || close); // no reset, as before
         return true;
     }
     q->body = buf_done(&body.b);
@@ -1178,12 +1352,14 @@ static bool serve_one(Conn *c) {
     q->vars = q->vars ? q->vars : list_new(0, 8, SCAN);
     if (!parse_query(q)) {
         respond(c, q, json_error(400, S("bad query string")), close);
+        unread(c, start, reqend, waits);
         return true;
     }
     rt_arena_on = r->d->reads != 0;
     a = attempt(r, q);
     respond(c, q, a, close);
     rt_arena_on = false;
+    unread(c, start, reqend, waits);
     return true;
 }
 
@@ -1198,7 +1374,7 @@ static void conn_new(i64 fd) {
     }
     Conn *c = rt_alloc(sizeof(Conn), SCAN);
     c->fd = fd;
-    c->deadline = now_s() + 120;
+    c->t0 = now_s(), c->deadline = c->t0 + 10;
     conns[nconns++] = c;
     nonblock(fd);
     i64 one = 1;
@@ -1227,6 +1403,24 @@ static bool flush_conn(i64 idx) {
     c->out.n = 0, c->sent = 0;
     if (c->out.cap > 1 << 16) c->out = (Buf){0};
     poll_add(c->fd, false, false);
+    if (c->closing && c->drain && !c->eof) return true; // the rest of the body first
+    if (c->closing && c->rst) {
+        i32 lg[2] = {1, 0};
+        sc(208, 105, c->fd, L ? 1 : 0xffff, L ? 13 : 0x80, (i64)lg, 8, 0); // SO_LINGER 0: a reset
+        conn_close(idx);
+        return false;
+    }
+    if (c->closing && c->waitclose) { // shut the writing side, read nothing more, close after 500 ms
+        sc(210, 134, c->fd, 1, 0, 0, 0, 0);
+        if (L) sc(21, 0, poll_fd, 2, c->fd, 0, 0, 0); // EPOLL_CTL_DEL
+        else {
+            i64 e[8];
+            kev(e, c->fd, -1, 2), kev(e + 4, c->fd, -2, 2); // EV_DELETE
+            sc(0, 363, poll_fd, (i64)e, 2, 0, 0, 0);
+        }
+        c->linger = now_ms_() + 500, c->reading = false;
+        return false;
+    }
     if (c->closing) {
         sc(210, 134, c->fd, 1, 0, 0, 0, 0); // shutdown(SHUT_WR), then the client closes
         conn_close(idx);
@@ -1237,6 +1431,13 @@ static bool flush_conn(i64 idx) {
 
 static void work(i64 idx) {
     Conn *c = conns[idx];
+    if (c->drain) {
+        i64 k = c->in.n - c->at < c->drain ? c->in.n - c->at : c->drain;
+        c->at += k, c->drain -= k;
+        go_reads(c, -1, c->base + c->at);
+        if (!c->drain) c->rst = c->base + c->in.n > c->goR; // what came after the body: unread by net/http if past its buffer
+        else c->reading = c->body_wait = true, c->t0 = c->t0 ? c->t0 : now_s();
+    }
     while (!c->closing && serve_one(c)) {
         if (c->out.n - c->sent > 1 << 20) break;
     }
@@ -1244,9 +1445,14 @@ static void work(i64 idx) {
         i64 rest = c->in.n - c->at;
         Buf nb = {0};
         if (rest) buf_add(&nb, c->in.p + c->at, rest);
+        c->base += c->at;
         c->in = nb, c->at = 0;
     }
-    c->deadline = now_s() + (c->reading ? 10 : 120);
+    // net/http: ReadHeaderTimeout 10 s and ReadTimeout 1 min from the start of a request (the first one
+    // at the accept, later ones when 4 bytes of them have come), IdleTimeout 2 min in between
+    i64 now = now_s();
+    if (!c->t0 && c->in.n - c->at >= 4) c->t0 = now;
+    c->deadline = c->t0 ? c->t0 + (c->body_wait ? 60 : 10) : c->idle_at + 120;
     if (shutting && !c->reading && c->out.n == 0) c->closing = true;
     flush_conn(idx);
 }
@@ -1266,7 +1472,7 @@ static void on_read(i64 idx) {
         if (r < (i64)sizeof tmp) break;
     }
     work(idx);
-    if (idx < nconns && conns[idx] == c && c->eof && c->out.n == 0) conn_close(idx);
+    if (idx < nconns && conns[idx] == c && c->eof && c->out.n == 0 && !c->linger) conn_close(idx);
 }
 
 static i64 find_conn(i64 fd) {
@@ -1387,10 +1593,12 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs) {
         }
         i64 evs[64 * 4];
         i64 n;
+        bool lingering = false;
+        for (i64 i = 0; i < nconns; i++) lingering = lingering || conns[i]->linger;
         if (L) {
-            n = sc(22, 0, poll_fd, (i64)evs, 64, 1000, 0, 8); // epoll_pwait, a second at most
+            n = sc(22, 0, poll_fd, (i64)evs, 64, lingering ? 50 : 1000, 0, 8); // epoll_pwait, a second at most
         } else {
-            i64 ts[2] = {1, 0};
+            i64 ts[2] = {lingering ? 0 : 1, lingering ? 50000000 : 0};
             n = sc(0, 363, poll_fd, 0, 0, (i64)evs, 64, (i64)ts);
         }
         for (i64 k = 0; k < n; k++) {
@@ -1430,9 +1638,9 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs) {
             if (wr) flush_conn(idx);
             else on_read(idx);
         }
-        i64 now = now_s();
+        i64 now = now_s(), ms = now_ms_();
         for (i64 i = nconns - 1; i >= 0; i--)
-            if (now > conns[i]->deadline) conn_close(i);
+            if (conns[i]->linger ? ms >= conns[i]->linger : now > conns[i]->deadline) conn_close(i);
     }
     for (i64 i = nconns - 1; i >= 0; i--) conn_close(i);
     if (!shutting) sclose(listen_fd);

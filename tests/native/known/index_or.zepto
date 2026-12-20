@@ -1,7 +1,7 @@
 # A known difference (tests/native/diff.py, KNOWN): the left side indexes out of range and the
 # right side fails too. The Go build reports the call, the native build the index (left to right).
 fn main() {
-    let xs = [true]
+    let xs = [{1}]
     print("start")
-    print(xs[9] | (int("x") > 0))
+    print(xs[9] | {int("x")})
 }

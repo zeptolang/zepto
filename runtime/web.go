@@ -88,7 +88,18 @@ func some[T any](v T) Opt[T] { return Opt[T]{v, true} }
 
 func utf8len(s string) int { return utf8.RuneCountInString(s) }
 
-func compilePattern(p string) *regexp.Regexp { return regexp.MustCompile(`\A(?:` + p + `)\z`) }
+// compilePattern makes a rule's pattern match the whole text. A \Q that is not closed quotes to the end of the
+// pattern, as it does in the pattern alone: it is closed before the end is added.
+func compilePattern(p string) *regexp.Regexp {
+	re, err := regexp.Compile(`\A(?:` + p + `)\z`)
+	if _, alone := regexp.Compile(p); err != nil && alone == nil {
+		re, err = regexp.Compile(`\A(?:` + p + `\E)\z`)
+	}
+	if err != nil {
+		panic(err)
+	}
+	return re
+}
 
 func plural(n int, what string) string {
 	if n == 1 {
@@ -127,6 +138,10 @@ func ruleBig(x, lo, hi *Big) string {
 	}
 	return ""
 }
+
+// ruleAt and ruleKey name an element of a list or a map in the message of a broken rule.
+func ruleAt(i int) string  { return "[" + strconv.Itoa(i) + "]" }
+func ruleKey(k any) string { return "[" + fmt.Sprint(k) + "]" }
 
 func atIndex(i int, m string) string { return "[" + strconv.Itoa(i) + "] " + m }
 

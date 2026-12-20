@@ -64,6 +64,38 @@ migrate "count" (row: P, old: OldP) {
 route GET "/see" -> str { return str(P.get(1)!.count) }
 '''
 RULE = 'table R { n: int(1..9) }\nroute GET "/fill" -> str {\n    R.add(n=5)\n    return "ok"\n}\n'
+NESTED = '''struct Addr { street: str, floor: int(0..50) }
+struct Room { name: str(1..), size: int(1..) }
+table Home { name: str, addr: Addr, rooms: [Room] = [], spare: Addr? = none, data: Json = JNull }
+route GET "/add" -> str {
+    Home.add(name="a", addr=Addr(street="x", floor=3), rooms=[Room(name="k", size=4)])
+    return "ok"
+}
+route GET "/floor" -> str {
+    Home.get(1)!.addr.floor = 99
+    return "changed"
+}
+route GET "/room" -> str {
+    Home.get(1)!.rooms.append(Room(name="", size=2))
+    return "changed"
+}
+route GET "/spare" -> str {
+    Home.get(1)!.spare = Addr(street="y", floor=-1)
+    return "changed"
+}
+route GET "/new" -> str {
+    Home.add(name="b", addr=Addr(street="x", floor=51))
+    return "changed"
+}
+route POST "/data" (body: Json) -> str {
+    Home.get(1)!.data = body
+    return "stored"
+}
+route GET "/see" -> str {
+    let h = Home.get(1)!
+    return f"{len(Home.all())} {h.addr.floor} {len(h.rooms)} {h.spare == none}"
+}
+'''
 LOST = 'table L { name: str }\nroute GET "/add/{name}" (name: str) -> str {\n    L.add(name=name)\n    return "ok"\n}\nroute GET "/see" -> str { return ",".join([l.name for l in L.all()]) }\n'
 
 
@@ -142,6 +174,19 @@ def main():
             open(p, "w").write("\n".join(lines[:at] + [bad]) + "\n")
             code, err = refused(rule, s.dir)
             c(code != 0 and f"row {id_} of `R` breaks a rule" in err, f"row {id_} that breaks a rule is refused", (code, err, bad))
+
+        nested = build("nested", NESTED)
+        s = Server([nested]).start()
+        s.get("/add")
+        for path, field in (("/floor", "addr.floor"), ("/room", "rooms[1].name"), ("/spare", "spare.floor"), ("/new", "addr.floor")):
+            r = s.get(path)
+            c(r.status == 409 and field in r.text, f"a broken rule inside a column is refused: {path}", (r.status, r.text))
+        for depth, want in ((9990, 200), (10500, 400)):
+            r = s.post("/data", data=("[" * depth + "]" * depth).encode(), headers={"Content-Type": "application/json"})
+            c(r.status == want, f"Json nested {depth} deep", (r.status, r.text[:200]))
+        s, got = again(s, nested, "/see")
+        c(got == "1 3 1 true", "the service starts again on what it stored", got)
+        s.stop()
 
         os.environ["ZEPTO_TEST_CUT"] = "1"
         s = Server([build("lost", LOST)]).start()

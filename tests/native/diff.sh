@@ -8,13 +8,20 @@
 here=$(cd "$(dirname "$0")" && pwd)
 zepto=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 shift
+# The reference is the Go build of branch next (tests/native/ref.sh makes build/zepto-next), else of this compiler.
+ref=$(dirname "$zepto")/zepto-next
+[ -n "$ZEPTO_REF" ] || { [ -x "$ref" ] && export ZEPTO_REF="$ref"; }
+echo "reference: Go build of ${ZEPTO_REF:-$zepto}"
 if [ $# -gt 0 ]; then exec python3 "$here/diff.py" "$zepto" "$@"; fi
 root=$(cd "$here/../.." && pwd)
 bad=0
-echo "== tests/*.zepto and examples"
+echo "== tests/*.zepto, tests/native and examples"
 python3 "$here/diff.py" "$zepto" "$root/tests" "$root/examples" || bad=1
 echo "== tests/perf (each kernel)"
-for k in sieve lcs matmul map; do python3 "$here/diff.py" "$zepto" --args $k "$root/tests/perf/p.zepto" | tail -2 | head -1 || bad=1; done
+for k in sieve lcs matmul map; do
+    python3 "$here/diff.py" "$zepto" --args $k "$root/tests/perf/p.zepto" "$here/perf.zepto" > "$here/../../build/perf.diff" || bad=1
+    echo "$k: $(tail -3 "$here/../../build/perf.diff" | head -2 | tr '\n' ' ')"
+done
 bench=${ZEPTO_BENCH:-$root/../../zepto-bench}
 if [ -d "$bench/results" ]; then
     echo "== programs written by models ($bench/results)"

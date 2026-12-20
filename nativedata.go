@@ -763,3 +763,34 @@ func (g *ngen) assert(s *AssertStmt) {
 	g.dead()
 	g.enter(ok)
 }
+
+// oneByteExpr reports whether e is a str of one byte whose byte can be read directly: an ASCII
+// literal of one character, or s[i] with an index that is not a negative literal (gen.oneByte).
+func oneByteExpr(e Expr) bool {
+	switch e := e.(type) {
+	case *StrLit:
+		return len(e.V) == 1 && e.V[0] < 128
+	case *Index:
+		lit, isLit := e.I.(*IntLit)
+		return prune(e.X.Type()).K == kStr && !(isLit && lit.V.Sign() < 0)
+	}
+	return false
+}
+
+func (g *ngen) byteOf(e Expr) native.Reg {
+	if l, ok := e.(*StrLit); ok {
+		return g.konst(int64(l.V[0]))
+	}
+	ix := e.(*Index)
+	a := g.operands(ix.X, ix.I)
+	bad, ok := g.f.NewBlock(), g.f.NewBlock()
+	g.brc(native.ULT, a[1].r, g.load(a[0].r, 0, tyInt).r, 0, ok, bad)
+	g.enter(bad)
+	g.rt("strAt", nil, a[0].r, a[1].r) // fails with the message of the runtime
+	g.dead()
+	g.enter(ok)
+	i := native.NewIns(native.OpLoad)
+	i.Dst, i.A, i.B, i.Size = g.f.NewReg(native.I), g.load(a[0].r, 8, tyInt).r, a[1].r, 1
+	g.emit(i)
+	return i.Dst
+}

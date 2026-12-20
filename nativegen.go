@@ -999,6 +999,15 @@ var condOf = map[string]native.Cond{"==": native.EQ, "!=": native.NE, "<": nativ
 // compare translates a chain a < b < c as Python does: c is evaluated only if a < b holds.
 func (g *ngen) compare(e *Compare) nval {
 	if len(e.Ops) == 1 {
+		if c, ok := condOf[e.Ops[0]]; ok && e.ts[0] != nil && prune(e.ts[0]).K == kStr && oneByteExpr(e.Xs[0]) && oneByteExpr(e.Xs[1]) {
+			l := g.byteOf(e.Xs[0]) // s[i] == "a" compares bytes, without making strings
+			if g.isVar[l] && assigns(e.Xs[1:]) {
+				t := g.f.NewReg(native.I)
+				g.mov(t, l)
+				l = t
+			}
+			return nval{g.set(c, false, l, g.byteOf(e.Xs[1])), tyBool}
+		}
 		a := g.operands(e.Xs...)
 		return nval{g.compare1(e, 0, e.Ops[0], a[0], a[1]), tyBool}
 	}
@@ -1387,6 +1396,9 @@ func (g *ngen) tnode(n *tnode, a []nval, name string, want *Type) nval {
 		}
 		float := prune(l.t).K == kFloat
 		if c, ok := condOf[n.name]; ok {
+			if prune(l.t).K == kStr && n.args[1].kind == "str" && n.args[1].name == "" { // ($0 != "")
+				return nval{g.set(c, false, g.load(l.r, 0, tyInt).r, g.konst(0)), tyBool}
+			}
 			if k := prune(l.t).K; k != kInt && k != kFloat && k != kBool {
 				unsupported("`%s`", name)
 			}

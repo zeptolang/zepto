@@ -13,6 +13,19 @@ type column[T any] struct {
 	name   string
 	unique bool
 	get    func(*T) any
+	show   func(*T) string // the value as a program prints it; nil for plain values
+}
+
+// shown is the value of a column for a message.
+func (c *column[T]) shown(r *T) string {
+	if c.show != nil {
+		return c.show(r)
+	}
+	v := c.get(r)
+	if s, ok := v.(string); ok {
+		return quoteJSON(s)
+	}
+	return fmt.Sprint(v)
 }
 
 // Table keeps the rows ordered by id. An index from value to rows is made for a column when it is
@@ -246,7 +259,7 @@ func (t *Table[T]) wrong(r *T) string {
 }
 
 // broken returns a row that breaks a rule of a column, how, and a line that would change that.
-func (t *Table[T]) broken() (id int, why, fix string) {
+func (t *Table[T]) broken() (id int, why, fix string) { // why is "" when there is none
 	for _, r := range t.rows {
 		if t.rules == nil && t.refs == nil {
 			break
@@ -578,34 +591,42 @@ func (t *Table[T]) collisions() (cs []clash) {
 				if o, ok := seen[k]; !ok {
 					seen[k] = id
 				} else if len(cs) < 10 {
-					v := fmt.Sprint(k)
-					if s, ok := k.(string); ok {
-						v = quoteJSON(s)
-					}
-					cs = append(cs, clash{c.name, v, o, id})
+					cs = append(cs, clash{c.name, c.shown(r), o, id})
 				}
 			}
 		}
 	}
 	for _, set := range t.together {
-		seen := map[string]int{}
+		// Values are compared as values, never as text: two variants of an enum can look the same there.
+		// A row has the number of its first values, then the number of those with the next value, and so on.
+		type step struct {
+			before int
+			v      any
+		}
+		num := make([]map[step]int, len(set))
+		for n := range num {
+			num[n] = map[step]int{}
+		}
+		seen := map[int]int{}
 		for _, r := range t.rows {
-			k, id := "", *t.id(r)
+			k, id := 0, *t.id(r)
 			for n, i := range set {
-				v := t.cols[i].get(r)
-				if n > 0 {
-					k += ", "
+				s := step{k, t.cols[i].get(r)}
+				d, ok := num[n][s]
+				if !ok {
+					d = len(num[n])
+					num[n][s] = d
 				}
-				if s, ok := v.(string); ok {
-					k += quoteJSON(s)
-				} else {
-					k += fmt.Sprint(v)
-				}
+				k = d
 			}
 			if o, ok := seen[k]; !ok {
 				seen[k] = id
 			} else if len(cs) < 10 {
-				cs = append(cs, clash{t.names(set, ", "), k, o, id})
+				var vs []string
+				for _, i := range set {
+					vs = append(vs, t.cols[i].shown(r))
+				}
+				cs = append(cs, clash{t.names(set, ", "), strings.Join(vs, ", "), o, id})
 			}
 		}
 	}

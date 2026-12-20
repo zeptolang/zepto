@@ -13,7 +13,7 @@ import (
 	"unicode"
 )
 
-const version = "0.2.3"
+const version = "0.2.4"
 
 //go:embed runtime/*.go
 var runtimeFiles embed.FS

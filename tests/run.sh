@@ -96,6 +96,7 @@ python3 web/test_html.py "$zepto" > "$tmp/html" 2>&1 || { echo "FAIL web/test_ht
 sh web/found/run.sh "$zepto" 07 10 12 > "$tmp/found" 2>&1 || { echo "FAIL a fixed finding is back"; cat "$tmp/found"; bad=1; }
 python3 web/test_params.py "$zepto" > "$tmp/params" 2>&1 || { echo "FAIL web/test_params.py"; tail -20 "$tmp/params"; bad=1; }
 python3 web/test_refs.py "$zepto" > "$tmp/refs" 2>&1 || { echo "FAIL web/test_refs.py"; tail -20 "$tmp/refs"; bad=1; }
+python3 web/test_own_data.py "$zepto" > "$tmp/own_data" 2>&1 || { echo "FAIL web/test_own_data.py"; tail -20 "$tmp/own_data"; bad=1; }
 python3 web/test_events.py "$zepto" > "$tmp/events" 2>&1 || { echo "FAIL web/test_events.py"; tail -20 "$tmp/events"; bad=1; }
 mark "forms, html, hooks, parameters, references, events"
 

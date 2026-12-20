@@ -195,7 +195,11 @@ func (g *gen) fromJSON(t *Type) string {
 				}
 				g.emit("} else {")
 				if f.Def != nil {
-					g.emit("x.F_%s = %s", f.Name, g.expr(f.Def))
+					def := g.expr(f.Def)
+					if cl := g.clone(f.t); cl != "" { // every value has a list of its own, also when the default is a global
+						def = cl + "(" + def + ")"
+					}
+					g.emit("x.F_%s = %s", f.Name, def)
 				} else {
 					g.emit("n.missing(%q)", f.Name)
 				}

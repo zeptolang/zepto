@@ -288,6 +288,10 @@ func (q *webRequest) json() *jsonNode {
 			q.node = n
 			return n
 		}
+		if strings.TrimSpace(q.body) == "" { // no body: an object without fields, so fields with defaults work
+			q.node = &jsonNode{kind: '{', request: true}
+			return q.node
+		}
 		if !utf8.ValidString(q.body) {
 			failStatus(400, "the body is not valid UTF-8")
 		}

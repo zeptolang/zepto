@@ -40,6 +40,17 @@ test "an Html body is a page" {
     assert call("GET", "/text").type == "text/plain; charset=utf-8"
 }
 
+test "no body is an empty object" {
+    assert call("POST", "/search").body == "|20|0"
+    assert call("POST", "/search", body=" \n ", headers={"Content-Type": "application/json"}).body == "|20|0"
+    assert call("PATCH", "/change").body == "false"
+    assert call("POST", "/note").body == "none"
+    let r = call("POST", "/needs")
+    assert r.status == 400 and r.body == "{\"error\": \"title is missing\"}", r.body
+    let n = call("POST", "/search", body="null", headers={"Content-Type": "application/json"})
+    assert n.status == 400, n.body
+}
+
 fn main() {
     serve(port=8000, data="data")
 }

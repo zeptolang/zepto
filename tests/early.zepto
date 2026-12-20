@@ -1,0 +1,56 @@
+# A first value that calls a function value may reach a global that has no value yet. That is an error, never
+# a silent 0; what is only written down, such as `hits`, is there from the start.
+struct Unit {
+    n: int
+
+    fn str(self) -> str {
+        return f"{self.n} {words[self.n - 1]}"
+    }
+}
+
+let handlers = {"bump": bump, "read": read_size}
+let first = handlers["bump"]()
+let size_now = tried(read_size)
+let size_later = tried(() => -1)
+
+# `str` of a struct decides how it is printed, so `words` comes before `label`
+let label = f"{Unit(2)}"
+let words = make_words()
+let size = compute()
+let hits = 0
+let log: [str] = []
+let offset = -3
+
+fn bump() -> int {
+    hits += 1
+    log.append("bump")
+    return hits + offset
+}
+
+fn read_size() -> int {
+    return size
+}
+
+fn compute() -> int {
+    return 42
+}
+
+fn make_words() -> [str] {
+    return ["one", "two"]
+}
+
+fn tried(f: fn() -> int) -> int {
+    try {
+        return f()
+    } catch e {
+        print(e)
+        return 0
+    }
+}
+
+fn main() {
+    print(first, hits, log, size_now, size_later, label)
+    print(handlers["read"](), tried(read_size))
+    size += 1
+    print(size)
+}

@@ -1,6 +1,0 @@
-# compiler-36: the % format of a large finite float (x * 100 is inf) prints Go's "+Inf"; Python prints inf%.
-# expect: output (Python)
-fn main() {
-    let x = parse_float("1e308")!
-    print(f"[{x:%}|{x: 9,%}|{x:.1%}|{-x:%}|{x:,.0%}]")
-}

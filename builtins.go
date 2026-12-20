@@ -449,26 +449,39 @@ func (c *checker) builtin(e *Call, name string, want *Type) *Type {
 			}
 		}
 		sep, end := Expr(&StrLit{node{t: tyStr}, " "}), Expr(&StrLit{node{t: tyStr}, "\n"})
-		for _, a := range e.Named {
+		endFirst := false // they are computed in the order in which they are written
+		for i, a := range e.Named {
 			c.checkTo(&a.X, tyStr, "`"+a.Name+"`")
 			if a.Name == "sep" {
 				sep = a.X
 			} else {
-				end = a.X
+				end, endFirst = a.X, i == 0
 			}
 		}
 		args := e.Args
 		e.argv = append(slices.Clone(args), sep, end)
+		if endFirst {
+			e.argv = append(slices.Clone(args), end, sep)
+		}
 		fn := map[string]string{"print": "printOut", "eprint": "printErr"}[name]
 		e.emit = func(g *gen, a []string) string {
-			if impure(sep) || impure(end) { // they stand last, but Go would compute them first
-				for i := 0; i < n; i++ {
-					if !simple(a[i]) {
-						t := g.tmp()
-						g.emit("%s := %s", t, a[i])
-						a[i] = t
-					}
+			keep := func(i int) {
+				if !simple(a[i]) {
+					t := g.tmp()
+					g.emit("%s := %s", t, a[i])
+					a[i] = t
 				}
+			}
+			if !simple(a[n]) || !simple(a[n+1]) { // they stand last, but Go would compute them first
+				for i := 0; i < n; i++ {
+					keep(i)
+				}
+			}
+			if endFirst {
+				if !simple(a[n+1]) {
+					keep(n)
+				}
+				a[n], a[n+1] = a[n+1], a[n]
 			}
 			s := fn + "(" + a[n] + ", " + a[n+1]
 			for i := 0; i < n; i++ {
@@ -730,6 +743,9 @@ func (c *checker) builtin(e *Call, name string, want *Type) *Type {
 		}
 		c.checkTo(&e.Args[0], fnOf(r, el), "the function")
 		e.code(name + "List($1, $0)")
+		if name == "map" && prune(r).K == kVoid {
+			return listOf(c.err(e.Args[0].P(), "use a `for` loop", "this function returns nothing"))
+		}
 		if name == "map" {
 			return listOf(r)
 		}
@@ -807,6 +823,11 @@ func (c *checker) builtin(e *Call, name string, want *Type) *Type {
 			return tyErr
 		}
 		t := c.num(&e.Args[0])
+		if len(e.Args) == 2 && (t.K == kInt || t.K == kBig) { // round(1250, -2) is 1200
+			c.checkTo(&e.Args[1], tyInt, "the number of digits")
+			e.code(map[Kind]string{kInt: "roundIntTo($0, $1)", kBig: "bigRoundTo($0, $1)"}[t.K])
+			return t
+		}
 		if len(e.Args) == 2 {
 			c.conv(&e.Args[0], tyFloat, "the number")
 			c.checkTo(&e.Args[1], tyInt, "the number of digits")

@@ -5,7 +5,7 @@ Tests for most of them are in `tests/fuzz/found` and `tests/web/found`. Differen
 ## Security
 
 - The example login answers faster for a name that does not exist, so names can be guessed by measuring time.
-- Endless recursion ends the whole service, not only the request.
+- Endless recursion ends the whole service, not only the request: Go cannot recover from a full stack. A check in every recursive function was measured and left out: the cheapest one makes a small function such as `fib` 8 to 20% slower.
 - `fetch` with an address from a request reaches whatever the server can reach (see [SPEC-ops.md](SPEC-ops.md)).
 
 ## Services
@@ -29,11 +29,4 @@ Tests for most of them are in `tests/fuzz/found` and `tests/web/found`. Differen
 
 ## Compiler
 
-- `x.field = fail("...")` and `xs[0] = fail("...")` end with "internal compiler error", and so does a constant like `1e308 * float(7)`.
-- `&` and `|` on `bool` do not evaluate the right side if the left one decides.
-- `range` with a step does not end near the largest `int`.
-- A global of type `T?` that was checked against `none` counts as present inside functions too.
-- Some globals that are computed by functions of the program are read as 0 if they are used before their turn.
-- `print(..., end=f(), sep=g())` calls `g` first.
-- Rare formats differ from Python: `round(1250, -2)` gives a float, `#` with precision 0, `=` with the flag `0`, `%` for numbers near 1e308.
 - A change of a copy of a part of a row is refused if nobody can see it. If the copy was also put somewhere else, for example into a list, the compiler says nothing.

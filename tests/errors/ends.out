@@ -1,0 +1,20 @@
+ends.zepto:10:1: error: `a` must return int, but its end can be reached without a `return`
+    }
+    ^
+    help: end it with `return value`
+ends.zepto:20:1: error: `b` must return int, but its end can be reached without a `return`
+    }
+    ^
+    help: end it with `return value`
+ends.zepto:32:1: error: `c` must return int, but its end can be reached without a `return`
+    }
+    ^
+    help: end it with `return value`
+ends.zepto:38:1: error: `d` must return int, but its end can be reached without a `return`
+    }
+    ^
+    help: end it with `return value`
+ends.zepto:44:1: error: `e` must return int, but its end can be reached without a `return`
+    }
+    ^
+    help: end it with `return value`

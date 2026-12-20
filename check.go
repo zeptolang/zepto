@@ -42,11 +42,17 @@ type checker struct {
 	cur      *LetStmt            // the innermost of them
 	early    bool                // functions are not checked yet
 	letOf    map[*Sym]*LetStmt   // the declaration of each global variable
+	// A global `let x: int? = 5` counts as present in functions too, unless one of them may make it none.
+	// That is only known when all are checked: then its name is put into absent, and the program is
+	// checked again.
+	absent  map[string]bool
+	present map[*Sym]bool // the globals that count as present in functions
+	noned   map[*Sym]bool // the globals that are given a value that may be none
 }
 
-func check(prog *Program, d *Diags) {
+func check(prog *Program, d *Diags, absent map[string]bool) {
 	c := &checker{d: d, prog: prog, types: map[string]*Type{}, aliases: map[string]*TypeDecl{}, variants: map[string][]*Variant{},
-		later: map[string]*LetStmt{}, busy: map[*LetStmt]bool{}, letOf: map[*Sym]*LetStmt{}}
+		later: map[string]*LetStmt{}, busy: map[*LetStmt]bool{}, letOf: map[*Sym]*LetStmt{}, absent: absent, present: map[*Sym]bool{}, noned: map[*Sym]bool{}}
 	c.push()
 	c.imports()
 	c.early = true
@@ -55,6 +61,12 @@ func check(prog *Program, d *Diags) {
 		c.global(l, false)
 	}
 	c.early = false
+	c.forgetAbsent()
+	for s := range c.letOf {
+		if s != nil && c.nonNone[s.Go] {
+			c.present[s] = true
+		}
+	}
 	for _, f := range prog.Fns {
 		c.function(f)
 	}
@@ -74,6 +86,16 @@ func check(prog *Program, d *Diags) {
 	for _, s := range prog.Structs {
 		if s.Table {
 			prog.usesTables = true
+			for _, f := range s.Fields {
+				if bad := jsonable(f.t, true, nil); bad != "" {
+					c.err(f.Pos, "", "the column `%s` cannot be stored: %s", f.Name, bad)
+				}
+			}
+		}
+	}
+	for s := range c.present {
+		if c.noned[s] {
+			absent[s.Name] = true
 		}
 	}
 	c.rulesUnchecked()
@@ -193,21 +215,42 @@ func (c *checker) global(l *LetStmt, lazy bool) {
 
 // order puts the global variables in the order in which they get their first values: each after the
 // globals its value uses, directly or through the functions it calls; otherwise as declared.
+// Which function a function value stands for is not known. So if a first value calls one, every global that
+// some function value uses and that comes later may be used too early: prog.early lists them, and the
+// program checks each use of them when it runs.
 func (c *checker) order() {
 	type use struct {
 		name string
 		pos  Pos
 	}
 	type refs struct {
-		lets map[*LetStmt]use
-		fns  []*FnDecl
+		lets  map[*LetStmt]use
+		fns   []*FnDecl
+		strs  []*FnDecl // methods `str` that decide how a value is printed
+		value bool      // calls a function value
 	}
 	// scan lists the globals that code uses while it runs, and the functions it calls. A function that is
 	// only named (`{"help": help}`) and the body of a function value run later or never, so they do not
 	// count, unless they are handed to a built-in function or method, which calls them at once. In a first
 	// value itself (own) every global that is named counts, because its type is needed.
+	plain := func(e Expr) Expr {
+		for cv, ok := e.(*Conv); ok; cv, ok = e.(*Conv) {
+			e = cv.X
+		}
+		return e
+	}
 	scan := func(root any, own bool) *refs {
 		r := &refs{lets: map[*LetStmt]use{}}
+		printed := func(e Expr) {
+			if e == nil || e.Type() == nil {
+				return
+			}
+			for _, m := range methodsOf(prune(e.Type())) {
+				if m.Name == "str" && m.Self && len(m.Params) == 0 {
+					r.strs = append(r.strs, m)
+				}
+			}
+		}
 		seen, now := map[any]bool{}, map[any]bool{} // now: functions and function values that are called here
 		var walk func(v any, runs bool)
 		walk = func(v any, runs bool) {
@@ -236,7 +279,24 @@ func (c *checker) order() {
 					walk(n.alt, runs)
 				case *Field:
 					walk(n.alt, runs)
+				case *FmtPart:
+					if runs {
+						printed(n.X)
+					}
 				case *Call:
+					if id, ok := n.Fn.(*Ident); ok && runs && id.Sym == nil {
+						switch id.Name {
+						case "print", "eprint", "str":
+							for _, a := range n.Args {
+								printed(a)
+							}
+						case "call", "serve":
+							for _, rt := range c.prog.Routes {
+								r.fns = append(r.fns, rt.fn)
+							}
+						}
+					}
+					r.value = r.value || runs && len(n.argv) > 0 && n.argv[0] == n.Fn
 					builtin := false
 					switch f := n.Fn.(type) {
 					case *Ident:
@@ -251,11 +311,17 @@ func (c *checker) order() {
 					for _, a := range n.Named {
 						args = append(args, a.X)
 					}
+					_, goes := n.Fn.(*Field) // to a Go package, or to a method of a Go value
 					for _, a := range args {
-						for cv, ok := a.(*Conv); ok && builtin; cv, ok = a.(*Conv) {
-							a = cv.X
+						if builtin {
+							a = plain(a)
 						}
 						now[a] = now[a] || builtin
+						if x := plain(a); runs && (builtin || goes && n.method == nil) && x != nil && x.Type() != nil && prune(x.Type()).K == kFn {
+							id, named := x.(*Ident)
+							_, written := x.(*Lambda)
+							r.value = r.value || !(builtin && (written || named && id.Sym != nil && id.Sym.fn != nil))
+						}
 					}
 					for _, a := range n.argv {
 						walk(a, runs)
@@ -269,16 +335,17 @@ func (c *checker) order() {
 	}
 	lets := c.prog.Lets
 	fns := map[*FnDecl]*refs{}
-	deps := map[*LetStmt]map[*LetStmt]use{}
-	found := false
-	for _, l := range lets {
-		r := scan(l.X, true)
-		deps[l] = r.lets
+	// reach adds to r what the functions use that are called from there.
+	reach := func(r *refs, strs bool) {
 		seen := map[*FnDecl]bool{}
-		for todo := r.fns; len(todo) > 0; {
+		todo := r.fns
+		if strs {
+			todo = slices.Concat(todo, r.strs)
+		}
+		for len(todo) > 0 {
 			f := todo[0]
 			todo = todo[1:]
-			if seen[f] {
+			if f == nil || seen[f] {
 				continue
 			}
 			seen[f] = true
@@ -286,32 +353,116 @@ func (c *checker) order() {
 				fns[f] = scan(f, false)
 			}
 			for m, u := range fns[f].lets {
-				if deps[l][m].name == "" {
-					deps[l][m] = u
+				if r.lets[m].name == "" {
+					r.lets[m] = u
 				}
 			}
+			r.value = r.value || fns[f].value
 			todo = append(todo, fns[f].fns...)
+			if strs {
+				todo = append(todo, fns[f].strs...)
+			}
 		}
-		found = found || len(deps[l]) > 0
+	}
+	deps := map[*LetStmt]map[*LetStmt]use{}
+	wish := map[*LetStmt]map[*LetStmt]use{} // deps, and what the methods use that print a value
+	value := map[*LetStmt]bool{}
+	found := false
+	for _, l := range lets {
+		r := scan(l.X, true)
+		all := &refs{lets: maps.Clone(r.lets), fns: r.fns, strs: r.strs, value: r.value}
+		reach(r, false)
+		reach(all, true)
+		deps[l], wish[l], value[l] = r.lets, all.lets, all.value
+		found = found || len(wish[l]) > 0 || value[l]
 	}
 	if !found {
 		return
 	}
-	var sorted []*LetStmt
-	done := map[*LetStmt]bool{}
-	ready := func(l *LetStmt) bool {
-		for m := range deps[l] {
-			if !done[m] {
-				return false
+	// early finds, when the order is known, what may still be used too early.
+	early := func(sorted []*LetStmt) {
+		c.prog.early = map[*Sym]bool{}
+		at := map[*LetStmt]int{}
+		for i, l := range sorted {
+			at[l] = i
+		}
+		mark := func(m *LetStmt) {
+			for s, l := range c.letOf {
+				if l == m && s != nil {
+					c.prog.early[s] = true
+				}
 			}
 		}
-		return !done[l]
+		first := len(sorted) // the first one that calls a function value
+		for i, l := range sorted {
+			for m := range wish[l] {
+				if at[m] >= i {
+					mark(m)
+				}
+			}
+			if value[l] && first > i {
+				first = i
+			}
+		}
+		if first == len(sorted) {
+			return
+		}
+		values := &refs{lets: map[*LetStmt]use{}} // what function values use
+		called := map[any]bool{}
+		each := func(n any) bool {
+			switch n := n.(type) {
+			case *Call:
+				called[n.Fn] = true
+			case *Lambda:
+				r := scan(n.Body, false)
+				maps.Copy(values.lets, r.lets)
+				values.fns, values.strs = append(values.fns, r.fns...), append(values.strs, r.strs...)
+			case *Ident:
+				if !called[n] && n.Sym != nil && n.Sym.fn != nil {
+					values.fns = append(values.fns, n.Sym.fn)
+				}
+			}
+			return true
+		}
+		visit(c.prog, each)
+		visitMethods(c.prog, func(m *FnDecl) { visit(m, each) })
+		reach(values, true)
+		for m := range values.lets {
+			if at[m] >= first {
+				mark(m)
+			}
+		}
 	}
-	for i := slices.IndexFunc(lets, ready); i >= 0; i = slices.IndexFunc(lets, ready) {
+	var sorted []*LetStmt
+	done := map[*LetStmt]bool{}
+	ready := func(of map[*LetStmt]map[*LetStmt]use) int {
+		return slices.IndexFunc(lets, func(l *LetStmt) bool {
+			for m := range of[l] {
+				if !done[m] {
+					return false
+				}
+			}
+			return !done[l]
+		})
+	}
+	for {
+		i := ready(wish)
+		if i < 0 {
+			i = ready(deps)
+		}
+		if i < 0 {
+			break
+		}
 		done[lets[i]] = true
 		sorted = append(sorted, lets[i])
 	}
 	if len(sorted) == len(lets) {
+		early(sorted)
+		if len(c.prog.early) > 0 { // values that are only written down can as well be there from the start
+			late := func(l *LetStmt) bool { return len(deps[l]) > 0 || !written(l.X) }
+			sorted = slices.Concat(slices.DeleteFunc(slices.Clone(sorted), late), slices.DeleteFunc(sorted, func(l *LetStmt) bool { return !late(l) }))
+			early(sorted)
+		}
 		c.prog.Lets = sorted
 		return
 	}
@@ -354,6 +505,32 @@ func (c *checker) order() {
 	}
 	c.d.add2(a.Pat.Pos, "`"+next(0).name+"` is declared at", path[1].Pat.Pos, "give one of them a first value that does not use the others",
 		"these global variables need each other for their first values: %s", strings.Join(parts, ", "))
+}
+
+// written reports whether computing e only builds a value that is written there: it can neither fail nor
+// do anything.
+func written(e Expr) bool {
+	all := func(xs []Expr) bool { return !slices.ContainsFunc(xs, func(x Expr) bool { return !written(x) }) }
+	switch e := e.(type) {
+	case *IntLit, *FloatLit, *StrLit, *BoolLit, *NoneLit, *Lambda:
+		return true
+	case *Unary:
+		x := bare(e.X)
+		_, i := x.(*IntLit)
+		_, f := x.(*FloatLit)
+		return e.Op == "-" && (i || f)
+	case *Conv:
+		return (e.Kind == "opt" || e.Kind == "float" || e.Kind == "big") && written(e.X)
+	case *ListLit:
+		return all(e.Xs)
+	case *SetLit:
+		return all(e.Xs)
+	case *TupleLit:
+		return all(e.Xs)
+	case *MapLit:
+		return all(e.Keys) && all(e.Vals)
+	}
+	return false
 }
 
 // rulesUnchecked refuses a rule where it would be accepted and never checked. A rule is checked when a
@@ -968,25 +1145,37 @@ func (c *checker) function(f *FnDecl) {
 
 // body checks a function body; a final expression is the result.
 func (c *checker) body(b *Block, ret *Type, what string) {
-	if prune(ret).K != kVoid && len(b.Stmts) > 0 {
-		last := len(b.Stmts) - 1
-		if ok, val := tail(b.Stmts[last]); ok && val {
-			b.Stmts[last] = &ReturnStmt{sp{b.Stmts[last].SP()}, b.Stmts[last].(*ExprStmt).X}
+	div := false
+	for i, s := range b.Stmts {
+		if i == len(b.Stmts)-1 && !div && prune(ret).K != kVoid {
+			if ok, val := c.tail(s); ok && val {
+				s = &ReturnStmt{sp{s.SP()}, s.(*ExprStmt).X}
+				b.Stmts[i] = s
+			}
 		}
+		div = c.stmt(s) || div
 	}
-	if div := c.stmts(b); !div && prune(ret).K != kVoid && prune(ret).K != kErr {
+	if !div && prune(ret).K != kVoid && prune(ret).K != kErr {
 		c.err(b.End, "end it with `return value`", "%s must return %s, but its end can be reached without a `return`", what, ret)
 	}
 }
 
 // tail says whether a statement can end a block that has a value: ok if every path ends
 // with a value or leaves the block, val if some path gives a value.
-func tail(s Stmt) (ok, val bool) {
+func (c *checker) tail(s Stmt) (ok, val bool) {
 	block := func(b *Block) (bool, bool) {
 		if b == nil || len(b.Stmts) == 0 {
 			return false, false
 		}
-		return tail(b.Stmts[len(b.Stmts)-1])
+		return c.tail(b.Stmts[len(b.Stmts)-1])
+	}
+	gone := func(e Expr) bool { // fail(...) or exit(...), unless the program has a function of that name
+		x, ok := e.(*Call)
+		if !ok {
+			return false
+		}
+		id, ok := x.Fn.(*Ident)
+		return ok && (id.Name == "fail" || id.Name == "exit") && c.lookup(id.Name) == nil
 	}
 	switch s := s.(type) {
 	case *ReturnStmt, *BreakStmt, *ContinueStmt:
@@ -1004,14 +1193,77 @@ func tail(s Stmt) (ok, val bool) {
 				ok, val = ok && o, val || v
 			}
 			return ok, val
-		case *Call:
-			if id, isID := x.Fn.(*Ident); isID && (id.Name == "fail" || id.Name == "exit") {
-				return true, false
-			}
 		}
-		return true, true
+		return true, !gone(s.X)
+	case *LetStmt:
+		return gone(s.X), false
+	case *AssignStmt:
+		return gone(s.X), false
+	case *WhileStmt:
+		b, ok := s.Cond.(*BoolLit)
+		return ok && b.V && !breaks(s.Body), false
+	case *TryStmt:
+		ok1, v1 := block(s.Body)
+		ok2, v2 := block(s.Catch)
+		return ok1 && ok2 && !v1 && !v2, false
+	case *BlockStmt:
+		ok, v := block(s.B)
+		return ok && !v, false
 	}
 	return false, false
+}
+
+// breaks reports whether a loop body has a break that ends this loop.
+func breaks(b *Block) (yes bool) {
+	visit(b, func(n any) bool {
+		switch n.(type) {
+		case *BreakStmt:
+			yes = true
+		case *WhileStmt, *ForStmt, *Lambda, *FnStmt:
+			return false
+		}
+		return !yes
+	})
+	return
+}
+
+// silent reports whether every value at the end of a function value (see tail) is a call that surely gives
+// nothing: `() => { if x { print(1) } else { xs.append(2) } }` has no result.
+func (c *checker) silent(s Stmt) bool {
+	block := func(b *Block) bool { return b != nil && len(b.Stmts) > 0 && c.silent(b.Stmts[len(b.Stmts)-1]) }
+	if _, val := c.tail(s); !val {
+		return true
+	}
+	es := s.(*ExprStmt)
+	switch x := es.X.(type) {
+	case *If:
+		return block(x.Then) && block(x.Else)
+	case *Match:
+		return !slices.ContainsFunc(x.Arms, func(a *Arm) bool { return !block(a.Body) })
+	case *Call:
+		switch f := x.Fn.(type) {
+		case *Ident:
+			if s := c.lookup(f.Name); s != nil {
+				return s.fn != nil && prune(s.fn.t.Ret).K == kVoid
+			}
+			return slices.Contains(strings.Fields("print eprint write_file append_file make_dir remove_file make_executable heappush heapify"), f.Name)
+		case *Field:
+			if c.typeName(f.X) != nil || c.pkgOf(f.X) != nil {
+				return false
+			}
+			found := slices.Contains(strings.Fields("append extend insert remove sort reverse clear update add discard"), f.Name)
+			for _, t := range c.types { // the type of f.X is not known yet: every method of that name must give nothing
+				for _, m := range methodsOf(t) {
+					if m.Name == f.Name && prune(m.t.Ret).K != kVoid {
+						return false
+					}
+					found = found || m.Name == f.Name
+				}
+			}
+			return found
+		}
+	}
+	return false
 }
 
 // --- none tracking ---
@@ -1062,6 +1314,15 @@ func (c *checker) forget(target Expr) {
 			maps.DeleteFunc(m, func(k string, _ bool) bool { return gone(k) })
 			c.nonNone = m
 			return
+		}
+	}
+}
+
+// forgetAbsent drops what is known at the start about the globals that may be none later.
+func (c *checker) forgetAbsent() {
+	for s := range c.letOf {
+		if s != nil && c.absent[s.Name] && c.nonNone[s.Go] {
+			c.forget(&Ident{Name: s.Name})
 		}
 	}
 }
@@ -1244,9 +1505,10 @@ func (c *checker) stmt(s Stmt) bool {
 		return c.assert(s)
 	case *LetStmt:
 		c.let(s, false)
-		return s.X.Type() != nil && prune(s.X.Type()).K == kNever
+		return endsIn(s.X)
 	case *AssignStmt:
 		c.assign(s)
+		return endsIn(s.X)
 	case *ExprStmt:
 		switch x := s.X.(type) {
 		case *If:
@@ -1379,7 +1641,11 @@ func (c *checker) loop(b *Block) (hasBreak bool) {
 
 func (c *checker) cond(e *Expr) {
 	t := c.check(*e, tyBool)
-	if t.K == kBool || t.K == kErr || t.K == kNever || t.K == kVar && unify(t, tyBool) {
+	if t.K == kNever {
+		c.conv(e, tyBool, "")
+		return
+	}
+	if t.K == kBool || t.K == kErr || t.K == kVar && unify(t, tyBool) {
 		return
 	}
 	help := ""
@@ -1541,17 +1807,22 @@ func (c *checker) assign(s *AssignStmt) {
 		for _, u := range ts {
 			c.same(s.X.P(), t.Args[0], u, "the value")
 		}
-	} else if !unify(tupleOf(ts...), t) {
+	} else if t.K != kNever && !unify(tupleOf(ts...), t) {
 		c.err(s.X.P(), "", "cannot assign %s to %d targets of type %s", t, len(ts), tupleOf(ts...))
 	}
-	for _, l := range s.Targets {
-		c.forget(l)
+	for i, l := range s.Targets {
+		c.assigned(l, ts[i], s.X)
 	}
 }
 
 func (c *checker) assigned(target Expr, t *Type, x Expr) {
 	c.forget(target)
 	if prune(t).K == kOpt {
+		if id, ok := target.(*Ident); ok && !endsIn(x) {
+			if cv, ok := x.(*Conv); !ok || cv.Kind != "opt" {
+				c.noned[c.lookup(id.Name)] = true
+			}
+		}
 		if cv, ok := x.(*Conv); ok && cv.Kind == "opt" {
 			if p := c.path(target); p != "" {
 				c.know([]string{p})
@@ -1567,6 +1838,21 @@ func (c *checker) checkTo(e *Expr, to *Type, what string) {
 	c.conv(e, to, what)
 }
 
+// bare takes off the conversion that gives an expression that never returns, such as fail(...), the type
+// that is needed in its place.
+func bare(e Expr) Expr {
+	if cv, ok := e.(*Conv); ok && cv.Kind == "never" {
+		return cv.X
+	}
+	return e
+}
+
+// endsIn reports whether evaluating e ends the program or the block: its value is never there.
+func endsIn(e Expr) bool {
+	t := bare(e).Type()
+	return t != nil && prune(t).K == kNever
+}
+
 func wrap(e *Expr, kind string, t *Type) {
 	*e = &Conv{node: node{(*e).P(), t}, X: *e, Kind: kind}
 }
@@ -1575,10 +1861,13 @@ func wrap(e *Expr, kind string, t *Type) {
 func (c *checker) conv(e *Expr, to *Type, what string) {
 	from := prune((*e).Type())
 	to = prune(to)
-	if from.K == kErr || to.K == kErr || from.K == kNever {
+	if from.K == kErr || to.K == kErr {
 		return
 	}
 	switch {
+	case from.K == kNever: // fail(...) stands for a value of any type
+		wrap(e, "never", to)
+		return
 	case to.K == kGo:
 		c.toGo(e, to.Go, what)
 		return
@@ -1664,6 +1953,9 @@ func (c *checker) joinAll(xs []*Expr, want *Type, what string) *Type {
 			continue
 		}
 		xt := prune((*x).Type())
+		if xt.K == kVoid {
+			return c.err((*x).P(), "", "this expression has no value")
+		}
 		if t == nil {
 			t = xt
 		} else if j := join(t, xt); j != nil {
@@ -1672,7 +1964,7 @@ func (c *checker) joinAll(xs []*Expr, want *Type, what string) *Type {
 			return c.err((*x).P(), "", "%s have different types: %s and %s", what, t, xt)
 		}
 	}
-	if t == nil {
+	if t == nil || prune(t).K == kNever {
 		t = newVar()
 	}
 	for _, x := range xs {
@@ -1788,6 +2080,10 @@ func (c *checker) infer(e Expr, want *Type) *Type {
 			t := c.check(e.Xs[i], nil)
 			if t.K == kVoid {
 				t = c.err(e.Xs[i].P(), "", "this expression has no value")
+			}
+			if t.K == kNever {
+				t = newVar()
+				c.conv(&e.Xs[i], t, "this value")
 			}
 			ts = append(ts, t)
 		}
@@ -2458,6 +2754,10 @@ func (c *checker) comp(e *Comp, want *Type) *Type {
 		if t.K == kVoid {
 			return c.err((*x).P(), "", "this expression has no value")
 		}
+		if t.K == kNever {
+			t = newVar()
+			c.conv(x, t, "this value")
+		}
 		return t
 	}
 	arg := func(k Kind, i int) *Type {
@@ -2551,6 +2851,9 @@ func (c *checker) lambda(e *Lambda, want *Type) *Type {
 		ret = c.typ(e.Ret)
 	}
 	savedFn, savedNar := c.fn, c.nonNone
+	if c.early { // a function value in a global runs when the program may have changed them
+		c.forgetAbsent()
+	}
 	c.push()
 	for i, q := range e.Params {
 		q.t = newVar()
@@ -2568,7 +2871,7 @@ func (c *checker) lambda(e *Lambda, want *Type) *Type {
 		n := len(e.Body.Stmts)
 		if n == 0 {
 			unify(ret, tyVoid)
-		} else if ok, val := tail(e.Body.Stmts[n-1]); !(ok && val) && !returnsValue(e.Body) {
+		} else if ok, val := c.tail(e.Body.Stmts[n-1]); !(ok && val && !c.silent(e.Body.Stmts[n-1])) && !returnsValue(e.Body) {
 			unify(ret, tyVoid)
 		}
 	}
@@ -2617,6 +2920,12 @@ func (c *checker) match(e *Match, want *Type, val bool) (*Type, bool) {
 	t := c.raw(e.X, nil)
 	if c.nonNone[c.path(e.X)] {
 		t = c.check(e.X, nil)
+	}
+	if t.K == kNever {
+		t = newVar()
+		c.conv(&e.X, t, "")
+	} else if t.K == kVoid {
+		t = c.err(e.X.P(), "", "this expression has no value")
 	}
 	before := c.nonNone
 	path := c.path(e.X)

@@ -125,6 +125,36 @@ fn d_6(xs: [int]?, n: int) -> int {
     return t
 }
 
+fn pops_7(xs: [int]) -> int {
+    let t = 0
+    for i in range(5) {
+        if len(xs) > 0 {
+            t += xs[len(xs) - 1]
+            xs.pop()
+        }
+    }
+    return t
+}
+
+fn zero_7(xs: [int]?, n: int) -> int {
+    let t = 0
+    for i in range(n) {
+        t += len(xs ?? [1, 2, 3])
+    }
+    if xs != none {
+        for i in range(n) {
+            t += len(xs)
+        }
+    }
+    return t
+}
+
+fn after_call_7(xs: [int], i: int) -> int {
+    let a = xs[i]
+    xs.clear()
+    return a + xs[i]
+}
+
 fn main() {
     print(total_1([1, 2], 4))
     print(total_1(none, 4))
@@ -138,4 +168,6 @@ fn main() {
     print(b_6([1, 2], 3), b_6(none, 3))
     print(c_6("abc", 4), c_6(none, 4))
     print(d_6([5], 3), d_6(none, 3))
+    print(pops_7([1, 2, 3]), zero_7(none, 0), zero_7(none, 3), zero_7([1], 3))
+    print(after_call_7([4, 5], 1))
 }

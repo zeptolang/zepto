@@ -141,8 +141,10 @@ func hoist(f *Func) {
 			}
 			t := &b.Ins[len(b.Ins)-1]
 			if !inside {
-				if j != l.head-1 && (t.T == f.Blocks[l.head] || t.E == f.Blocks[l.head]) {
-					ok = false // entered from somewhere else
+				for _, to := range [...]*Block{t.T, t.E} {
+					if to != nil && to.ID >= l.head && to.ID < l.end && !(j == l.head-1 && to.ID == l.head) {
+						ok = false // entered from somewhere else, or a block of the loop lies outside its range
+					}
 				}
 				continue
 			}

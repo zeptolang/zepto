@@ -29,6 +29,9 @@ if [ -d "$bench/results" ]; then
     echo "== programs written by models ($bench/results)"
     python3 "$here/diff.py" "$zepto" --tasks "$bench/tasks" --tasks "$bench/../langbench" "$bench/results" || bad=1
 fi
+echo "== without native/opt.go (ZEPTO_NATIVE_OPT=0): tests/native and 1,000 random programs"
+python3 "$here/diff.py" "$zepto" --noopt "$root/tests/native" || bad=1
+python3 "$here/rand.py" "$zepto" 1000 --noopt --seed 5 || bad=1
 echo "== random programs (tests/native/rand.py, ${ZEPTO_RANDOM:-100000} of them)"
 python3 "$here/rand.py" "$zepto" "${ZEPTO_RANDOM:-100000}" || bad=1
 [ $bad = 0 ] && echo "DIFF OK" || echo "DIFF FAILED"

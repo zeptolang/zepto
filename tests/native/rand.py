@@ -1,6 +1,6 @@
 """Random programs for the differential test of the native backend.
 
-usage: rand.py ZEPTO N [--ref ZEPTO2] [--seed S] [--bundle K] [--jobs J] [--keep DIR] [--print I]
+usage: rand.py ZEPTO N [--noopt] [--ref ZEPTO2] [--seed S] [--bundle K] [--jobs J] [--keep DIR] [--print I]
 
 Makes N random programs from the seed, built only from what the finished stages of the native backend
 translate, and compares the Go build with the native build of each (stdout, exit status, error message).
@@ -776,6 +776,7 @@ def main():
         elif argv[i] == "--keep": keep = argv[i + 1]
         elif argv[i] == "--print": show = int(argv[i + 1])
         elif argv[i] == "--ref": ref = argv[i + 1]
+        elif argv[i] == "--noopt": zdiff.NOOPT = True; i -= 1
         i += 2
     if show is not None:
         print(program(seed, show, ""), end="")

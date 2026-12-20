@@ -195,9 +195,16 @@ static u64 hash_of(Desc *d, u64 v) {
     return rt_hash(d, v) | TOP;
 }
 
+// A value that is there is found without allocating: undoing and moving a row that has room (index_room) never fail.
 static Slot *index_find(Index *x, u64 v, bool make) {
     u64 h = hash_of(x->d, v);
-    if (make && (x->used + 1) * 2 > x->size) {
+    for (i64 at = h & (x->size - 1); x->size; at = (at + 1) & (x->size - 1)) {
+        Slot *s = &x->s[at];
+        if (s->h == 0) break;
+        if (s->h == h && rt_eq(x->d, s->key, v)) return s;
+    }
+    if (!make) return 0;
+    if ((x->used + 1) * 2 > x->size) {
         Index big = {x->d, 0, 16, 0};
         i64 live = 0;
         for (i64 i = 0; i < x->size; i++) live += x->s[i].n > 0;
@@ -211,15 +218,12 @@ static Slot *index_find(Index *x, u64 v, bool make) {
         }
         *x = big;
     }
-    if (x->size == 0) return 0;
     for (i64 at = h & (x->size - 1);; at = (at + 1) & (x->size - 1)) {
         Slot *s = &x->s[at];
         if (s->h == 0) {
-            if (!make) return 0;
             s->h = h, s->key = v, x->used++;
             return s;
         }
-        if (s->h == h && rt_eq(x->d, s->key, v)) return s;
     }
 }
 
@@ -266,6 +270,20 @@ static void index_add(Index *x, u64 v, Row r) {
     i64 at = position(s->rows, s->n, (i64)r[0]);
     if (at < s->n && s->rows[at] == r) return;
     insert(&s->rows, &s->n, &s->cap, at, r);
+}
+
+// Room for one more row with this value, so that index_add allocates nothing.
+static void index_room(Index *x, u64 v) {
+    Slot *s = index_find(x, v, true);
+    if (s->n == 0) return; // the row goes into one
+    if (!s->rows) {
+        Row *b = rt_alloc(4 * 8, SCAN);
+        b[0] = s->one, s->rows = b, s->cap = 4, s->one = 0;
+    } else if (s->n == s->cap) {
+        Row *b = rt_alloc(2 * s->cap * 8, SCAN);
+        memcpy(b, s->rows, s->n * 8);
+        s->rows = b, s->cap *= 2;
+    }
 }
 
 static void index_cut(Index *x, u64 v, Row r) {
@@ -368,8 +386,8 @@ static void undo_later(i64 kind, Table *t, Row r, Row old, i64 last) {
 
 static void note(Table *t, Row r) {
     if (HEADER(r)[H_NOTED] == tx.no) return;
-    HEADER(r)[H_NOTED] = tx.no;
     tx.changes = grown(tx.changes, tx.nchanges, &tx.capchanges, sizeof(Change));
+    HEADER(r)[H_NOTED] = tx.no;
     tx.changes[tx.nchanges++] = (Change){t, (i64)r[0], r};
 }
 
@@ -386,7 +404,11 @@ static void clear_tx(void) {
 
 bool tx_changed(void) { return tx.nundo > 0 || tx.nchanges > 0; }
 
+// Every change notes how to undo it before it begins, and every step of it can be undone: a failure anywhere, also of
+// memory, leaves nothing behind once tx_undo has run.
 void tx_undo(void) {
+    bool arena = rt_arena_on;
+    rt_arena_on = false; // what it puts back stays
     for (i64 i = tx.nundo - 1; i >= 0; i--) {
         Undo *u = &tx.undo[i];
         switch (u->kind) {
@@ -404,25 +426,28 @@ void tx_undo(void) {
         }
     }
     clear_tx();
+    rt_arena_on = arena;
 }
 
 i64 tables_changing(void) { return tx.nopen; }
 
 static void own(Table *t, Row r, bool arena);
+static void move(Table *t, Row from, Row to, Row r);
 
 void table_give_up(i64 changing) {
     bool arena = rt_arena_on;
     rt_arena_on = false;
     while (tx.nopen > changing) {
-        Open o = tx.open[--tx.nopen];
-        HEADER(o.r)[H_WAS] = 0;
+        Open o = tx.open[tx.nopen - 1];
         own(o.t, o.r, arena); // what the change has stored before it failed stays, as in the Go build
+        move(o.t, (Row)HEADER(o.r)[H_WAS], o.r, o.r); // and the row is found under what it holds now
+        HEADER(o.r)[H_WAS] = 0, tx.nopen--;
     }
     rt_arena_on = arena;
 }
 
 i64 tx_commit(void) {
-    if (tx.nchanges == 0 || !journal_open()) {
+    if (tx.nchanges == 0 || !journal_open()) { // clear_tx allocates nothing
         clear_tx();
         return journal_last();
     }
@@ -578,8 +603,8 @@ Row table_add(TableDecl *d, Row fresh) {
         rt_arena_on = was;
         refuse(status, m);
     }
+    undo_later(U_ADD, t, r, 0, last); // first: put may fail half-way
     put(t, r);
-    undo_later(U_ADD, t, r, 0, last);
     note(t, r);
     rt_arena_on = was;
     return r;
@@ -599,8 +624,8 @@ void table_before(TableDecl *d, Row r) {
     u64 *h = HEADER(r);
     Row was = copy_of(t, r);
     if (h[H_SAVED] != tx.no) {
-        h[H_SAVED] = tx.no;
         undo_later(U_CHANGE, t, r, was, 0); // nobody changes was: table_after gives the row copies
+        h[H_SAVED] = tx.no;
     }
     if (!h[H_WAS]) {
         tx.open = grown(tx.open, tx.nopen, &tx.capopen, sizeof(Open));
@@ -622,6 +647,8 @@ static void change_over(Row r) {
 }
 
 static void move(Table *t, Row from, Row to, Row r) { // in the indexes, from the values of one to those of the other
+    for (i64 c = 0; c < t->d->ncols; c++) // what may fail, before anything has moved
+        if (t->index[c] && !same_value(t, from, to, c)) index_room(t->index[c], to[c]);
     for (i64 c = 0; c < t->d->ncols; c++) {
         if (!t->index[c] || same_value(t, from, to, c)) continue;
         index_cut(t->index[c], from[c], r);
@@ -635,16 +662,15 @@ void table_after(TableDecl *d, Row r) {
     if (!was) return;
     bool arena = rt_arena_on;
     rt_arena_on = false;
-    change_over(r);
-    own(t, r, arena);
+    own(t, r, arena); // copies with the same values: if it fails half-way, nothing that the indexes see has changed
     move(t, was, r, r);
+    change_over(r);
     i64 status;
     Str *m = tables_migrating ? 0 : wrong(t, r, &status);
     if (m) { // the change did not happen, also for a program that catches the failure
-        Row now = row_new(d->ncols);
+        Row now = row_new(d->ncols), back = copy_of(t, was); // was may serve an undo
         memcpy(now, r, 8 * d->ncols);
         move(t, now, was, r);
-        Row back = copy_of(t, was); // was may serve an undo
         memcpy(r, back, 8 * d->ncols);
         rt_arena_on = arena;
         refuse(status, m);
@@ -655,8 +681,8 @@ void table_after(TableDecl *d, Row r) {
 static void delete_row(Table *t, Row r) {
     table_before(t->d, r);
     change_over(r);
-    take(t, r);
     undo_later(U_DELETE, t, r, 0, 0);
+    take(t, r);
 }
 
 typedef struct Gone {

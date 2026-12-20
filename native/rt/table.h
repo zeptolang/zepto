@@ -14,7 +14,8 @@
 // a failure is printed as the Go build prints it, and the program ends.
 //
 // What lives longer than a request (rows, indexes, the buffer of the journal) is allocated with rt_arena_on switched
-// off, here and not by the caller. Globals are not put back when a route fails; tables are.
+// off, here and not by the caller: every function below may be called with it on or off. Globals are not put back when a
+// route fails; tables are, also when the failure is one of memory: every change notes its undo before it begins.
 #ifndef ZEPTO_TABLE_H
 #define ZEPTO_TABLE_H
 #include "desc.h"
@@ -104,6 +105,12 @@ void table_delete(TableDecl *t, Row r);
 // Then it checks references, rules and unique. If one fails, the row is as it was before table_before, and the failure
 // has the status 409; a `try` of the program sees the row unchanged. If the change itself fails half-way (an index out
 // of range), table_after does not run; a `try` that catches that calls table_give_up.
+//
+// A column that can be searched (find, all, count, unique, a reference) holds a value that cannot change in itself (int,
+// float, bool, str, an enum without values, tuples and optionals of those). Code changes it only between table_before and
+// table_after, and only as a whole: one store of a new value. The indexes still have the row under its old values
+// meanwhile. table_give_up keeps what a failed change has stored, as the Go build does, and files the row under those
+// values; unique and references are not checked for them (in Go the row stays filed under the old values).
 void table_before(TableDecl *t, Row r);
 void table_after(TableDecl *t, Row r);
 

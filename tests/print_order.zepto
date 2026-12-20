@@ -1,0 +1,10 @@
+# The values that print gets are computed from left to right, as in Python: sep= and end= last.
+fn say(s: str) -> str {
+    print("<", s, ">")
+    return s
+}
+
+fn main() {
+    print(say("a"), say("b"), sep=say("-"), end=say("!\n"))
+    print(say("c"), 1, end=say(".\n"))
+}

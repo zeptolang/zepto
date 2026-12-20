@@ -455,6 +455,15 @@ func (c *checker) builtin(e *Call, name string, want *Type) *Type {
 		e.argv = append(slices.Clone(args), sep, end)
 		fn := map[string]string{"print": "printOut", "eprint": "printErr"}[name]
 		e.emit = func(g *gen, a []string) string {
+			if impure(sep) || impure(end) { // they stand last, but Go would compute them first
+				for i := 0; i < n; i++ {
+					if !simple(a[i]) {
+						t := g.tmp()
+						g.emit("%s := %s", t, a[i])
+						a[i] = t
+					}
+				}
+			}
 			s := fn + "(" + a[n] + ", " + a[n+1]
 			for i := 0; i < n; i++ {
 				s += ", " + g.str(args[i].Type(), a[i])

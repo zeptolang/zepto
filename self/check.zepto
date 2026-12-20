@@ -185,7 +185,14 @@ struct Checker {
     hint: fn(str) -> str = (name: str) => ""
     last_field_owner: Type? = none  # the type of x in the last x.name that was checked
     last_field_tuple: bool = false  # it was an element of a tuple
-    file: str = ""  # the name of the file, for messages
+    files: [str] = []  # the names of the files, for messages
+    ident_syms: {str: Sym} = {}  # what each name in the program means, by its place (for the order of globals)
+    calls: {str: CallInfo} = {}  # what each call turned out to be, by its place and number of arguments
+
+    # place names a position in a message: file and line.
+    fn place(self, p: Pos) -> str {
+        return f"{self.files[p.file]}:{p.line}"
+    }
 
     fn err(self, p: Pos, help: str, msg: str) -> Type {
         self.d.add(p, help, msg)
@@ -223,7 +230,7 @@ struct Checker {
         let lp = let_pos(l)
         let other = is_builtin(name) or name in self.variants or name in self.types or name in self.aliases or name == "pi" or name == "inf"
         let cur = self.cur
-        if other and (cur == none or not before(lp, cur)) { return none }
+        if other and (cur == none or cur.file == lp.file and not before(lp, cur)) { return none }
         if s == none {
             self.global(l, true)
             return self.scopes[0].get(name)
@@ -991,6 +998,7 @@ struct Checker {
         match e {
             Ident(p, name) => {
                 let s = self.lookup(name)
+                if s != none { self.ident_syms[pos_key(p)] = s }
                 if s == none {
                     if name == "_" { return new_var() }
                     let help = self.hint(name)
@@ -1203,7 +1211,7 @@ fn pat_names(p: LetPat) -> [LetPat] {
 }
 
 fn before(a: Pos, b: Pos) -> bool {
-    return a.line < b.line or a.line == b.line and a.col < b.col
+    return a.file < b.file or a.file == b.file and (a.line < b.line or a.line == b.line and a.col < b.col)
 }
 
 # go_quote writes a string as Go's %q does, for ASCII control characters at least.

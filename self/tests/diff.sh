@@ -4,7 +4,7 @@
 #   usage: self/tests/diff.sh [STAGE...]      stages: tokens ast fmt mangled check mutants (default: all)
 # `mangled` formats four spoiled copies of each file: without indentation, without spaces around `,` `=` `+`
 # and before `{`, with trailing spaces and blank lines, and with 'single quotes' and deeper indentation.
-# `check` compares the messages of `zepto check` and the exit code; `mutants` does the same on copies of the
+# `check` compares the messages of `zepto check` and the exit code, also on the folders that are programs; `mutants` does the same on copies of the
 # programs that compile, each spoiled at one place by self/tests/mutate.py. Files that use what self does not
 # check yet are counted apart.
 # Builds both compilers into build/; every difference goes to build/diff-STAGE.txt. Prints "STAGE: N of M match" and the first differences; exit code 1 if any differ.
@@ -34,12 +34,15 @@ while IFS= read -r f; do
     sed 's/"\([^"\\'"'"'{}]*\)"/'"'"'\1'"'"'/g; s/^\(    \)\(.*\)$/\1\1\2/' "$f" > "$tmp/m/$i-d.zepto"
 done < "$tmp/files"
 ls "$tmp"/m/*.zepto > "$tmp/mangled"
+# programs of several files, for check: every folder of tests/files, tests/testing, examples, and self
+for d in tests/files/*/ tests/files/errors/*/ tests/testing/*/ examples/*/ self/; do echo "${d%/}"; done | grep -v '^tests/files/errors$' > "$tmp/folders"
 bad=0
 for stage in $stages; do
     n=0 same=0 shown=0 skipped=0
     rm -f "build/diff-$stage.txt"
     list=$tmp/files
     [ $stage = mangled ] && list=$tmp/mangled
+    if [ $stage = check ]; then cat "$tmp/files" "$tmp/folders" > "$tmp/checked"; list=$tmp/checked; fi
     if [ $stage = mutants ]; then
         python3 self/tests/mutate.py build/zepto "$tmp/mut" "@$tmp/files" > /dev/null
         ls "$tmp"/mut/*.zepto > "$tmp/mutants"

@@ -2,7 +2,7 @@
 # self tokens FILE: the tokens and comments, as `zepto emit --tokens FILE` prints them
 # self ast FILE: the syntax tree, as `zepto emit --ast FILE`
 # self fmt FILE: the file in the standard style, as `zepto emit --fmt FILE`
-# self check FILE: the errors that `zepto check FILE` prints, on stderr; exit code 1 if there are any,
+# self check PATH: the errors that `zepto check PATH` prints (PATH is a file or a folder), on stderr; exit code 1 if there are any,
 # 3 if the file uses something this checker does not handle yet
 
 fn usage() {
@@ -14,8 +14,8 @@ fn main() {
     let a = args()
     if len(a) != 2 { usage() }
     let cmd = a[0]
+    if cmd == "check" { exit(check_file(a[1])) }
     let src = read_file(a[1])
-    if cmd == "check" { exit(check_file(a[1], src)) }
     let out: [str] = []
     try {
         if cmd == "tokens" {
@@ -40,24 +40,42 @@ fn main() {
     print("".join(out), end="")
 }
 
-fn check_file(path: str, src: str) -> int {
-    let name = path[path.rfind("/") + 1:]
+# check_file checks a program: one file, or every .zepto file of a folder and its subfolders.
+fn check_file(path: str) -> int {
+    let dir = is_dir(path)
+    let files: [Source] = []
+    if dir {
+        let names: [str] = []
+        zepto_files(path.rstrip("/") + "/", "", names, [0])
+        files = [Source(n, read_file(path.rstrip("/") + "/" + n)) for n in sorted(names)]
+    } else {
+        files = [Source(path[path.rfind("/") + 1:], read_file(path))]
+    }
     let d = Diags()
     try {
-        let prog = parse(src)
-        d = check_program(prog, name, src, elsewhere(path))
-    } catch e {
-        let s = syntax_error
-        if s != none {
-            d.add(s.pos, s.help, s.msg)
-        } elif unsupported != "" {
-            eprint(f"self: not supported yet: {unsupported}")
-            return 3
-        } else {
-            fail(e)
+        let prog = Program()
+        let src: [str] = []
+        for i, f in enumerate(files) {
+            try {
+                add_program(prog, parse_file(f.text, i))
+                src.append(f.text + "\n")
+            } catch e {
+                let s = syntax_error
+                if s == none { fail(e) }
+                syntax_error = none
+                d.list.append(Report(s.pos, s.msg, s.help))
+            }
         }
+        if len(d.list) == 0 {
+            let hint = if dir { (name: str) => "" } else { elsewhere(path) }
+            d = check_program(prog, files, dir, "".join(src), hint)
+        }
+    } catch e {
+        if unsupported == "" { fail(e) }
+        eprint(f"self: not supported yet: {unsupported}")
+        return 3
     }
     if len(d.list) == 0 { return 0 }
-    eprint(d.render(name, src), end="")
+    eprint(d.render(files), end="")
     return 1
 }

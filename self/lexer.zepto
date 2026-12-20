@@ -1,6 +1,6 @@
 # The lexer: source text to tokens. Comments are kept aside for the formatter.
 
-struct Pos { line: int, col: int }
+struct Pos { line: int, col: int, file: int = 0 }  # file: the number of the file in the program
 
 enum TokKind { TEOF, TNL, TIdent, TKeyword, TInt, TFloat, TStr, TFStr, TOp }
 
@@ -89,9 +89,10 @@ struct Lexer {
     toks: [Token] = []
     start: int = 0  # where the current token starts
     comments: [Comment] = []
+    file: int = 0
 
     fn pos(self) -> Pos {
-        return Pos(self.line, self.col)
+        return Pos(self.line, self.col, self.file)
     }
 
     fn peek(self, n: int) -> int {
@@ -406,7 +407,7 @@ struct Lexer {
 
 # lex reads all tokens of src, which starts at position at. A syntax error fails, with syntax_error set.
 fn lex(src: str, at: Pos) -> Lexer {
-    let lx = Lexer(src, src.bytes(), line=at.line, col=at.col)
+    let lx = Lexer(src, src.bytes(), line=at.line, col=at.col, file=at.file)
     while lx.next() {}
     lx.start = lx.i
     lx.emit(TEOF, "", lx.pos())

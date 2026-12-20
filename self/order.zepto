@@ -1,0 +1,272 @@
+# The order in which global variables get their first values: each after the globals its value uses,
+# directly or through the functions it calls. Here it only matters for the error when they need each other.
+
+struct CallInfo {
+    builtin: bool = false  # a built-in function, or a method of a list, map, set or str
+    method: FnDecl? = none  # the method of the program that is called
+    argv: [Expr] = []  # the arguments in the order of the parameters, with the default values used
+}
+
+fn pos_key(p: Pos) -> str {
+    return f"{p.file}:{p.line}:{p.col}"
+}
+
+fn call_key(p: Pos, n: int) -> str {
+    return f"{p.file}:{p.line}:{p.col}/{n}"
+}
+
+fn fn_key(f: FnDecl) -> str {
+    return pos_key(f.pos) + " " + f.name
+}
+
+struct Use { name: str, pos: Pos }
+
+# Refs is what code uses while it runs: globals (by their number in prog.lets) and functions.
+struct Refs { lets: {int: Use} = {}, fns: [FnDecl] = [] }
+
+# Scan lists the globals and functions a piece of code uses. A function that is only named and the body of
+# a function value run later or never, so they do not count, unless they are handed to a built-in function
+# or method, which calls them at once. In a first value itself (own) every global that is named counts,
+# because its type is needed.
+struct Scan {
+    c: Checker
+    let_index: {str: int}  # the number of the global that each Sym of a global belongs to
+    own: bool
+    r: Refs = Refs()
+
+    fn ident(self, p: Pos, runs: bool, now: bool) {
+        let s = self.c.ident_syms.get(pos_key(p))
+        if s == none { return }
+        let l = self.let_index.get(s.id)
+        if l != none and l not in self.r.lets { self.r.lets[l] = Use(s.name, p) }
+        if runs and now and s.decl != none { self.r.fns.append(s.decl) }
+    }
+
+    fn expr(self, x: Expr?, runs: bool, now: bool) {
+        if x == none { return }
+        match x {
+            Lambda(_, _, _, body) => {
+                if runs and not now {
+                    if self.own { self.block(body, false) }
+                    return
+                }
+                self.block(body, runs)
+            }
+            Ident(p, _) => self.ident(p, runs, now)
+            Call(p, callee, args, named) => {
+                let info = self.c.calls.get(call_key(p, len(args))) ?? CallInfo()
+                if runs and info.method != none { self.r.fns.append(info.method) }
+                let b = info.builtin
+                match callee {
+                    Field(_, recv, _, _) => self.expr(recv, runs, false)
+                    _ => {}
+                }
+                for a in info.argv {
+                    self.expr(a, runs, b)
+                }
+                for a in args {
+                    self.expr(a, runs, b)
+                }
+                for n in named {
+                    self.expr(n.x, runs, b)
+                }
+                match callee {
+                    Ident(fp, _) => self.ident(fp, runs, true)
+                    _ => self.expr(callee, runs, false)
+                }
+            }
+            FStr(_, _, parts) => self.parts(parts, runs)
+            ListLit(_, xs) => self.exprs(xs, runs)
+            TupleLit(_, xs) => self.exprs(xs, runs)
+            SetLit(_, xs) => self.exprs(xs, runs)
+            Compare(_, xs, _) => self.exprs(xs, runs)
+            MapLit(_, keys, vals) => {
+                self.exprs(keys, runs)
+                self.exprs(vals, runs)
+            }
+            Unary(_, _, a) => self.expr(a, runs, false)
+            Unwrap(_, a) => self.expr(a, runs, false)
+            Field(_, a, _, _) => self.expr(a, runs, false)
+            Binary(_, _, l, r) => self.exprs([l, r], runs)
+            Logic(_, _, l, r) => self.exprs([l, r], runs)
+            Coalesce(_, a, d) => self.exprs([a, d], runs)
+            Index(_, a, i) => self.exprs([a, i], runs)
+            Slice(_, a, lo, hi, step) => {
+                self.expr(a, runs, false)
+                self.expr(lo, runs, false)
+                self.expr(hi, runs, false)
+                self.expr(step, runs, false)
+            }
+            If(_, cond, then, els) => {
+                self.expr(cond, runs, false)
+                self.block(then, runs)
+                if els != none { self.block(els, runs) }
+            }
+            Match(_, mx, arms) => {
+                self.expr(mx, runs, false)
+                for a in arms {
+                    for q in a.pats {
+                        self.pattern(q, runs)
+                    }
+                    self.expr(a.guard, runs, false)
+                    self.block(a.body, runs)
+                }
+            }
+            Comp(_, _, key, val, clauses) => {
+                self.expr(key, runs, false)
+                self.expr(val, runs, false)
+                for cl in clauses {
+                    self.expr(cl.source, runs, false)
+                    self.exprs(cl.ifs, runs)
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn exprs(self, xs: [Expr], runs: bool) {
+        for x in xs {
+            self.expr(x, runs, false)
+        }
+    }
+
+    fn parts(self, ps: [FmtPart], runs: bool) {
+        for q in ps {
+            self.expr(q.x, runs, false)
+            self.parts(q.spec, runs)
+        }
+    }
+
+    fn pattern(self, q: Pattern, runs: bool) {
+        for s in q.subs {
+            self.pattern(s, runs)
+        }
+        self.expr(q.lit, runs, false)
+    }
+
+    fn block(self, b: Block, runs: bool) {
+        for s in b.stmts {
+            self.stmt(s, runs)
+        }
+    }
+
+    fn stmt(self, s: Stmt, runs: bool) {
+        match s {
+            LetS(_, _, _, x) => self.expr(x, runs, false)
+            AssignS(_, targets, _, x) => {
+                self.exprs(targets, runs)
+                self.expr(x, runs, false)
+            }
+            ExprS(_, x) => self.expr(x, runs, false)
+            WhileS(_, cond, body) => {
+                self.expr(cond, runs, false)
+                self.block(body, runs)
+            }
+            ForS(_, _, x, body) => {
+                self.expr(x, runs, false)
+                self.block(body, runs)
+            }
+            ReturnS(_, x) => self.expr(x, runs, false)
+            TryS(_, body, _, handler) => {
+                self.block(body, runs)
+                self.block(handler, runs)
+            }
+            BlockS(_, b) => self.block(b, runs)
+            AssertS(_, x, msg, call, _) => {
+                self.expr(x, runs, false)
+                self.expr(msg, runs, false)
+                if call != none { self.stmt(call, runs) }
+            }
+            _ => {}
+        }
+    }
+}
+
+# order reports global variables that need each other for their first values.
+fn order(c: Checker) {
+    let lets = c.prog.lets
+    let let_index: {str: int} = {}
+    for i, l in enumerate(lets) {
+        for q in pat_names(let_pat(l)) {
+            if q.sym != none { let_index[q.sym.id] = i }
+        }
+    }
+    let fns: {str: Refs} = {}
+    let deps: [{int: Use}] = []
+    let found = false
+    for l in lets {
+        let sc = Scan(c, let_index, true)
+        match l {
+            LetS(_, _, _, x) => sc.expr(x, true, false)
+            _ => {}
+        }
+        let d = sc.r.lets
+        let seen: {str} = set()
+        let todo = sc.r.fns.copy()
+        while len(todo) > 0 {
+            let f = todo.pop(0)
+            let k = fn_key(f)
+            if k in seen { continue }
+            seen.add(k)
+            if k not in fns {
+                let fs = Scan(c, let_index, false)
+                fs.block(f.body, true)
+                fns[k] = fs.r
+            }
+            for m, u in fns[k].lets.items() {
+                if m not in d { d[m] = u }
+            }
+            todo.extend(fns[k].fns)
+        }
+        deps.append(d)
+        found = found or len(d) > 0
+    }
+    if not found { return }
+    let done: {int} = set()
+    let ready = (i: int) => i not in done and all([m in done for m in deps[i]])
+    while true {
+        let next = -1
+        for i in range(len(lets)) {
+            if next < 0 and ready(i) { next = i }
+        }
+        if next < 0 { break }
+        done.add(next)
+    }
+    if len(done) == len(lets) { return }
+    # what is left waits for itself: follow the earliest of them to a circle
+    let first = (of: {int: Use}) => {
+        let best = -1
+        for m in of {
+            if m not in done and (best < 0 or before(let_pos(lets[m]), let_pos(lets[best]))) {
+                best = m
+            }
+        }
+        return best
+    }
+    let path: [int] = []
+    let l = [i for i in range(len(lets)) if i not in done][0]
+    while true {
+        if l in path {
+            path = path[path.index(l):]
+            break
+        }
+        path.append(l)
+        l = first(deps[l])
+    }
+    let at = 0
+    for j, m in enumerate(path) {
+        if before(let_pos(lets[m]), let_pos(lets[path[at]])) { at = j }
+    }
+    path = path[at:] + path[:at]
+    let a = path[0]
+    let apos = let_pat(lets[a]).pos
+    if len(path) == 1 {
+        let u = deps[a][a]
+        c.d.add2(apos, "it is used at", u.pos, f"give it a first value that does not use `{u.name}`", f"global `{u.name}` needs its own value for its first value")
+        return
+    }
+    let n = len(path)
+    let next = (i: int) => deps[path[i]][path[(i + 1) % n]]  # how one uses the next
+    let parts = [f"`{next((i + n - 1) % n).name}` needs `{next(i).name}` ({c.place(next(i).pos)})" for i in range(n)]
+    c.d.add2(apos, f"`{next(0).name}` is declared at", let_pat(lets[path[1]]).pos, "give one of them a first value that does not use the others", "these global variables need each other for their first values: " + ", ".join(parts))
+}

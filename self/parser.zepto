@@ -1611,7 +1611,12 @@ struct Parser {
 
 # parse reads one file. A syntax error fails, with syntax_error set.
 fn parse(src: str) -> Program {
-    let p = parse_tokens(lex(src, Pos(1, 1)).toks)
+    return parse_file(src, 0)
+}
+
+# parse_file reads one file of a program; its positions carry the number of the file.
+fn parse_file(src: str, file: int) -> Program {
+    let p = parse_tokens(lex(src, Pos(1, 1, file)).toks)
     p.src = src
     return p.program()
 }

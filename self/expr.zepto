@@ -109,7 +109,10 @@ fn infer(c: Checker, e: Expr, want: Type?) -> Type {
 
 fn ident(c: Checker, p: Pos, name: str, want: Type?) -> Type {
     let s = c.lookup(name)
-    if s != none { return s.t }
+    if s != none {
+        c.ident_syms[pos_key(p)] = s
+        return s.t
+    }
     let vs = c.variants.get(name)
     if vs != none {
         let v = pick(c, vs, want, p, name)

@@ -60,6 +60,8 @@ fn call(c: Checker, p: Pos, callee: Expr, args: [Expr], named: [NamedArg], want:
     match callee {
         Ident(fp, name) => {
             let s = c.lookup(name)
+            if s != none { c.ident_syms[pos_key(fp)] = s }
+            if s == none and is_builtin(name) { call_info(c, e).builtin = true }
             if s != none {
                 if s.decl != none {
                     bind_args(c, e, s.decl.params, f"`{name}`")
@@ -69,7 +71,7 @@ fn call(c: Checker, p: Pos, callee: Expr, args: [Expr], named: [NamedArg], want:
                 let st = prune(s.t)
                 if l != none and is_builtin(name) and st.k != KFn and st.k != KVar and st.k != KErr {  # let max = 10 somewhere, and max(a, b) here
                     check_args(c, e)
-                    return c.err(fp, f"`{name}` is the global variable declared at {c.file}:{let_pat(l).pos.line}, which takes the name from the built-in function: rename the variable", f"{st.str()} is not a function")
+                    return c.err(fp, f"`{name}` is the global variable declared at {c.place(let_pat(l).pos)}, which takes the name from the built-in function: rename the variable", f"{st.str()} is not a function")
                 }
                 return call_value(c, e)
             }
@@ -208,7 +210,13 @@ fn bind_args(c: Checker, e: CallX, ps: [Param], what: str) -> bool {
         c.err(e.pos, sig, "missing argument(s): " + ", ".join(missing))
         return false
     }
+    call_info(c, e).argv = [x ?? ps[i].def! for i, x in enumerate(out)]
     return ok
+}
+
+# call_info is what the checker notes about a call, for the order of globals.
+fn call_info(c: Checker, e: CallX) -> CallInfo {
+    return c.calls.setdefault(call_key(e.pos, len(e.args)), CallInfo())
 }
 
 fn construct(c: Checker, e: CallX, v: Variant) -> Type {
@@ -228,6 +236,7 @@ fn methods_of(t: Type) -> [FnDecl] {
 }
 
 fn user_method(c: Checker, e: CallX, m: FnDecl) -> Type {
+    call_info(c, e).method = m
     bind_args(c, e, m.params, f"`{m.name}`")
     return m.t!.ret!
 }
@@ -718,7 +727,9 @@ fn method(c: Checker, e: CallX, x: Expr, name: str, np: Pos, want: Type?) -> Typ
             f"check `x != none` first, or use `x!.{name}(...)`"
         }
         return c.err(np, help, f"this value may be none, so it has no method `{name}`")
-    } elif t.k == KStr {
+    }
+    if t.k in [KStr, KList, KMap, KSet] { call_info(c, e).builtin = true }
+    if t.k == KStr {
         r = str_method(c, e, name)
     } elif t.k == KList {
         r = list_method(c, e, t, name)

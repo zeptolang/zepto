@@ -195,7 +195,9 @@ def one_(prog, ctx):
         datas = [open(f, "rb").read() if f else b"" for f in ins]
         own = ctx["ref"] == zepto
         want = go_answers(ctx["ref"], ctx["rt"] if own else ctx["refid"], src, t, datas, ctx)
-        if want is None or None in want: return prog, "reference broken", "", None
+        if want is None or None in want:
+            if os.environ.get("DIFF_LIST"): print("REFERENCE BROKEN %s" % prog, flush=True)
+            return prog, "reference broken", "", None
         want = [norm(w) for w in want]
         got = [norm(run([t + "/nat"] + ctx["args"], d)) for d in datas]
         if got == want: return prog, "same", "", None

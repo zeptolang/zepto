@@ -1,5 +1,5 @@
 # What is read out of a row is a copy. A change of such a copy that nothing ever looks at was meant
-# for the row.
+# for the row, and so was a change by a function that got the copy.
 struct Part { name: str, qty: int }
 
 table Box {
@@ -7,6 +7,14 @@ table Box {
     meta: {str: {str: int}} = {}
     heap: [int] = []
     tags: [str] = []
+}
+
+fn tag(xs: [str], t: str) {
+    xs.append(t)
+}
+
+fn count(xs: [str]) -> int {
+    return len(xs)
 }
 
 route POST "/boxes/{id}" (id: int) -> Box {
@@ -18,6 +26,9 @@ route POST "/boxes/{id}" (id: int) -> Box {
     first.name = "first"
     let m = b.meta.setdefault("sold", {})
     m["x"] = m.get("x", 0) + 1
+    heappush(b.heap, 5)
+    tag(b.tags, "t")
+    print(count(b.tags))
     let sorted_tags = b.tags
     sorted_tags.sort()
     print(sorted_tags[0])

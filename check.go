@@ -359,8 +359,9 @@ func (c *checker) order() {
 
 // A list, map, set or struct in a row is changed through the row (row.tags.append(x),
 // row.parts[0].qty = 1), which stores the change and can undo it. Everything else that is read out
-// of a row is a copy. rows looks at the calls that need to know what the callee does: a method of a
-// struct inside a row works on the part itself, so if it may change it, the call is a change of the row.
+// of a row is a copy. rows looks at the two kinds of calls that need to know what the callee does:
+// a method of a struct inside a row works on the part itself, so if it may change it, the call is
+// a change of the row; a function gets a copy, so if it plainly changes it, the change would be lost.
 func (c *checker) rows() {
 	if !c.prog.tables() {
 		return
@@ -382,10 +383,23 @@ func (c *checker) rows() {
 			return true
 		}
 		seen[call] = true
-		if f := call.method; f != nil && f.Self {
-			if row := rowField(call.argv[0]); row != nil { // row.parts[0].bump()
-				borrow(call.argv[0])
+		f, args := call.method, call.argv
+		if id, ok := call.Fn.(*Ident); ok && id.Sym != nil {
+			f = id.Sym.fn
+		} else if f != nil && f.Self {
+			if row := rowField(args[0]); row != nil { // row.parts[0].bump()
+				borrow(args[0])
 				call.inRow(row, !method(f))
+			}
+			args = args[1:]
+		}
+		for i, a := range args {
+			for cv, ok := a.(*Conv); ok; cv, ok = a.(*Conv) {
+				a = cv.X
+			}
+			if f != nil && i < len(f.Params) && rowField(a) != nil && clonable(a.Type()) && changesPlainly(f.Body, f.Params[i].sym) {
+				c.err(a.P(), "take it out, change it and put it back: `let x = row.part`, `"+f.Name+"(x)`, `row.part = x`",
+					"`%s` changes its `%s`, but it gets a copy: a part of a row is changed through the row", f.Name, f.Params[i].Name)
 			}
 		}
 		return true

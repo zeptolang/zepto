@@ -932,7 +932,10 @@ func (c *checker) builtin(e *Call, name string, want *Type) *Type {
 		if !unify(t, listOf(el)) {
 			return c.err(e.Args[0].P(), "", "`%s` works on a list, not on %s", name, t)
 		}
-
+		if rowField(e.Args[0]) != nil { // the argument would be a copy, and the change lost
+			c.err(e.Args[0].P(), "take it out, change it and put it back: `let h = row.heap`, `"+name+"(h, ...)`, `row.heap = h`",
+				"`%s` changes its list, but a list of a row is changed through the row", name)
+		}
 		if n == 2 {
 			c.checkTo(&e.Args[1], el, "the new element")
 		}

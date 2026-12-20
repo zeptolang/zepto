@@ -34,6 +34,10 @@ func (c *checker) call(e *Call, want *Type) *Type {
 	switch f := e.Fn.(type) {
 	case *Ident:
 		if s := c.lookup(f.Name); s != nil {
+			if s.fn != nil && s.fn.Self && s.fn.owner == nil { // reported where it is declared
+				c.args(e)
+				return s.t.Ret
+			}
 			if s.fn != nil {
 				f.Sym, f.t = s, s.t
 				if c.bindArgs(e, s.fn.Params, "`"+f.Name+"`", nil) {

@@ -872,7 +872,11 @@ func (c *checker) function(f *FnDecl) {
 	savedFn, savedNar := c.fn, c.nonNone
 	c.fn = &fnCtx{ret: f.t.Ret, route: f.route || savedFn != nil && savedFn.route}
 	c.push()
-	if f.Self {
+	if f.Self && f.owner == nil { // fn show(self) outside a struct or enum: often a misplaced brace
+		c.err(f.Pos, "move the function into the body of its struct or enum, or give the parameter another name and a type",
+			"`self` is the first parameter of a method, but `%s` is not inside a struct or enum", f.Name)
+		c.define("self", f.Pos, tyErr)
+	} else if f.Self {
 		f.sym = c.define("self", f.Pos, f.owner)
 	}
 	for _, q := range f.Params {

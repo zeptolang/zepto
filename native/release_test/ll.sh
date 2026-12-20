@@ -54,5 +54,5 @@ echo > "$out.lines"
 clang -Wl,-dead_strip -sectcreate __ZLINES __lines "$out.lines" "$@" -o "$out"
 dsymutil -f "$out" -o "$out.dwarf" 2> /dev/null
 "$table" "$out.dwarf" "$out.lines"
-[ "$(od -An -tu8 -N8 "$out.lines" | tr -d ' ')" -gt 0 ] || { echo "ll.sh: the table of lines is empty" >&2; exit 1; }
+[ "$(wc -c < "$out.lines")" -ge 24 ] && [ "$(od -An -tu8 -N8 "$out.lines" | tr -d ' ')" -gt 0 ] || { echo "ll.sh: the table of lines is empty" >&2; exit 1; }
 clang -Wl,-dead_strip -Wl,-S -sectcreate __ZLINES __lines "$out.lines" "$@" -o "$out"

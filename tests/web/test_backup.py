@@ -100,7 +100,7 @@ p = tool("backup", s.dir, work + "/last-damaged")   # a folder of its own: "last
 check(p.returncode == 1 and f"line {row + 1} cannot be read" in p.stderr and "zepto repair" in p.stderr, "a file with a line that cannot be read is not copied", p.stderr)
 check(Path(work, "last", "tables.jsonl").read_bytes() == last and os.listdir(work + "/last") == ["tables.jsonl"], "and the copy that was there stays")
 p = tool("repair", s.dir)
-check(p.returncode == 1 and f"left out line {row + 1}: " in p.stdout and f"it seems to change: Item {lost['id']}" in p.stdout and "was not written completely" in p.stdout, "repair says what it leaves out", p.stdout, p.stderr)
+check(p.returncode == 0 and f"left out line {row + 1}: " in p.stdout and f"it seems to change: Item {lost['id']}" in p.stdout and "was not written completely" in p.stdout, "repair says what it leaves out", p.stdout, p.stderr)
 check(f.read_bytes() == damaged, "repair does not touch the file")
 fixed = Path(s.dir, "tables.jsonl.repaired").read_bytes().split(b"\n")
 check(fixed[1:] == lines[1:row] + lines[row + 1:] and fixed[0] != lines[0] and json.loads(fixed[0])[2]["tables"] == json.loads(lines[0])[2]["tables"],

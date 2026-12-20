@@ -191,7 +191,8 @@ func backup(data, dest string) int {
 var errCut = fmt.Errorf("the file got shorter")
 
 // repair writes tables.jsonl.repaired without the lines that cannot be read, and says for each what
-// is lost with it. It never changes the file itself.
+// is lost with it. It never changes the file itself. Exit code 0 when the copy is written or nothing
+// needs repair, 1 when it cannot be done.
 func repair(data string) int {
 	from := filepath.Join(data, "tables.jsonl")
 	src, err := os.Open(from)
@@ -234,7 +235,7 @@ func repair(data string) int {
 	}
 	fmt.Printf("%s.repaired has the other %d lines. A line is one request: the rows named above keep what earlier lines say about them.\n"+
 		"To use it, stop the service and put the copy in place:\n    mv %s %s.damaged && mv %s.repaired %s\n", from, lines, from, from, from, from)
-	return 1
+	return 0 // the repaired copy is written: 1 only when it could not be
 }
 
 var errFine = fmt.Errorf("nothing to repair")

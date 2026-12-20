@@ -68,7 +68,7 @@ def programs(d, root):
     otherwise each file is a program of its own and subdirectories are searched the same way."""
     names = sorted(os.listdir(d))
     files = [os.path.join(d, f) for f in names if f.endswith((".zepto", ".pith")) and os.path.isfile(os.path.join(d, f))]
-    if not root and files and not any(f.endswith(".out") for f in names):
+    if not root and any(f.endswith(".zepto") for f in files) and not any(f.endswith((".out", ".pith")) for f in names):
         mains = 0
         for sd, _, fs in os.walk(d):
             for f in fs:

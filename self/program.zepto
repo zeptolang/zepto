@@ -28,6 +28,23 @@ struct Diags {
         self.list.append(Report(p, msg, help, also, also_pos))
     }
 
+    # json writes all errors as one JSON list, in the same order, as `zepto check --json` does. An error
+    # about the program as a whole has no file and line 0.
+    fn json(self, files: [Source]) -> str {
+        let out: [str] = []
+        for e in sorted(self.list, key=r => (r.pos.file, r.pos.line, r.pos.col)) {
+            let file = if e.no_pos { "" } else { files[e.pos.file].name }
+            let line = if e.no_pos { 0 } else { e.pos.line }
+            let col = if e.no_pos { 0 } else { e.pos.col }
+            let msg = e.msg
+            if e.also != "" {
+                msg += f" ({e.also} {files[e.also_pos.file].name}:{e.also_pos.line}:{e.also_pos.col})"
+            }
+            out.append(f"{{\"file\":{json_text(file)},\"line\":{line},\"col\":{col},\"severity\":\"error\",\"message\":{json_text(msg)},\"help\":{json_text(e.help)}}}")
+        }
+        return "[" + ",".join(out) + "]"
+    }
+
     # render prints the errors the way compilers usually do, with the source line and a caret.
     fn render(self, files: [Source]) -> str {
         let limit = 20
@@ -242,4 +259,29 @@ fn all_pat_names(p: LetPat) -> [LetPat] {
         out.extend(all_pat_names(q))
     }
     return out
+}
+
+# json_text writes a string as Go's encoding/json does without escaping HTML.
+fn json_text(s: str) -> str {
+    let out = ["\""]
+    for ch in s {
+        let n = ord(ch)
+        if ch == "\"" {
+            out.append("\\\"")
+        } elif ch == "\\" {
+            out.append("\\\\")
+        } elif ch == "\n" {
+            out.append("\\n")
+        } elif ch == "\r" {
+            out.append("\\r")
+        } elif ch == "\t" {
+            out.append("\\t")
+        } elif n < 32 or n == 0x2028 or n == 0x2029 {
+            out.append(f"\\u{n:04x}")
+        } else {
+            out.append(ch)
+        }
+    }
+    out.append("\"")
+    return "".join(out)
 }

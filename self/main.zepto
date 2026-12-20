@@ -2,19 +2,20 @@
 # self tokens FILE: the tokens and comments, as `zepto emit --tokens FILE` prints them
 # self ast FILE: the syntax tree, as `zepto emit --ast FILE`
 # self fmt FILE: the file in the standard style, as `zepto emit --fmt FILE`
-# self check PATH: the errors that `zepto check PATH` prints (PATH is a file or a folder), on stderr; exit code 1 if there are any,
+# self check [--json] PATH: the errors that `zepto check [--json] PATH` prints (PATH is a file or a folder), on stderr; exit code 1 if there are any,
 # 3 if the file uses something this checker does not handle yet
 
 fn usage() {
-    eprint("usage: self tokens|ast|fmt|check FILE")
+    eprint("usage: self tokens|ast|fmt FILE, or self check [--json] PATH")
     exit(2)
 }
 
 fn main() {
     let a = args()
+    if len(a) == 3 and a[0] == "check" and a[1] == "--json" { exit(check_file(a[2], true)) }
     if len(a) != 2 { usage() }
     let cmd = a[0]
-    if cmd == "check" { exit(check_file(a[1])) }
+    if cmd == "check" { exit(check_file(a[1], false)) }
     let src = read_file(a[1])
     let out: [str] = []
     try {
@@ -45,7 +46,7 @@ fn main() {
 }
 
 # check_file checks a program: one file, or every .zepto file of a folder and its subfolders.
-fn check_file(path: str) -> int {
+fn check_file(path: str, as_json: bool) -> int {
     let dir = is_dir(path)
     let files: [Source] = []
     if dir {
@@ -76,7 +77,11 @@ fn check_file(path: str) -> int {
         eprint(f"self: not supported yet: {unsupported}")
         return 3
     }
+    if as_json {  # for agents and editors: one list and nothing else
+        print(d.json(files))
+    } else {
+        eprint(d.render(files), end="")
+    }
     if len(d.list) == 0 { return 0 }
-    eprint(d.render(files), end="")
     return 1
 }

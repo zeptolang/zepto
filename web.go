@@ -620,6 +620,10 @@ func (g *gen) clone(t *Type) string {
 func (g *gen) rules(te TypeExpr, t *Type, x, fail string) {
 	t = prune(t)
 	switch te := te.(type) {
+	case *NameType: // type Role = str("admin" | "member"): the rule belongs to every value of the type
+		if a := g.alias(te); a != nil {
+			g.rules(a, t, x, fail)
+		}
 	case *RuleType:
 		g.rules(te.Base, t, x, fail)
 		num := func(s, open string) string {
@@ -668,7 +672,7 @@ func (g *gen) rules(te TypeExpr, t *Type, x, fail string) {
 			g.emit("if m := ruleSize(%s.len(), %s, %s, \"element\"); m != \"\" { %s(m) }", x, num(te.Min, "0"), num(te.Max, "-1"), fail)
 		}
 	case *GenType:
-		if !hasRule(te) {
+		if !g.hasRule(te) {
 			return
 		}
 		switch t.K {
@@ -691,14 +695,28 @@ func (g *gen) rules(te TypeExpr, t *Type, x, fail string) {
 	}
 }
 
-func hasRule(te TypeExpr) bool {
+func (g *gen) hasRule(te TypeExpr) bool {
 	switch te := te.(type) {
 	case *RuleType:
 		return true
 	case *GenType:
-		return slices.ContainsFunc(te.Args, hasRule)
+		return slices.ContainsFunc(te.Args, g.hasRule)
+	case *NameType:
+		if a := g.alias(te); a != nil {
+			return g.hasRule(a)
+		}
 	}
 	return false
+}
+
+// alias returns what a name stands for that is declared as `type Name = ...`, or nil.
+func (g *gen) alias(te *NameType) TypeExpr {
+	for _, d := range g.prog.Types {
+		if d.Name == te.Name {
+			return d.TE
+		}
+	}
+	return nil
 }
 
 func (g *gen) fromPartial(t *Type) string {

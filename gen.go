@@ -735,8 +735,8 @@ func (g *gen) loop(e Expr, pat *LetPat, body func()) {
 			}
 			pre = fmt.Sprintf("for %s, %s := %s, %s; %s %s %s; %s {", i, end, lo, hi, i, op, end, next)
 		} else {
-			pre = fmt.Sprintf("for %s := newRange(%s, %s, %s); %s.next(); {", i, lo, hi, step, i)
-			elem = i + ".v"
+			n, by := g.tmp(), g.tmp()
+			pre = fmt.Sprintf("for %s, %s, %s := rangeOf(%s, %s, %s); %s > 0; %s, %s = %s+%s, %s-1 {", i, n, by, lo, hi, step, n, i, n, i, by, n)
 		}
 	case c != nil && c.enum && split:
 		a := g.exprs(c.argv...)

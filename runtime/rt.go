@@ -1153,31 +1153,18 @@ func listSlice[T any](l *List[T], a, ka, b, kb, step int) *List[T] {
 	return r
 }
 
-type rangeIter struct {
-	v, step int
-	n       uint // how many numbers are still to come
-}
-
-func newRange(lo, hi, step int) *rangeIter {
-	if step == 0 {
+// rangeOf starts a range: its first number, how many numbers it has, and its step. Counting them ends it
+// also next to the largest and the smallest int.
+func rangeOf(lo, hi, step int) (first int, n uint, by int) {
+	switch {
+	case step > 0 && lo < hi:
+		n = (uint(hi)-uint(lo)-1)/uint(step) + 1
+	case step < 0 && lo > hi:
+		n = (uint(lo)-uint(hi)-1)/-uint(step) + 1
+	case step == 0:
 		fail("the step of range cannot be 0")
 	}
-	n := uint(0)
-	if step > 0 && lo < hi {
-		n = (uint(hi)-uint(lo)-1)/uint(step) + 1
-	} else if step < 0 && lo > hi {
-		n = (uint(lo)-uint(hi)-1)/-uint(step) + 1
-	}
-	return &rangeIter{v: lo - step, step: step, n: n}
-}
-
-func (r *rangeIter) next() bool {
-	if r.n == 0 {
-		return false
-	}
-	r.n--
-	r.v += r.step
-	return true
+	return lo, n, step
 }
 
 // after is the next number of a range with a fixed step, or the last int if there is none.
@@ -1193,8 +1180,8 @@ func after(i, step int) int {
 
 func rangeList(lo, hi, step int) *List[int] {
 	l := &List[int]{}
-	for r := newRange(lo, hi, step); r.next(); {
-		l.a = append(l.a, r.v)
+	for i, n, by := rangeOf(lo, hi, step); n > 0; i, n = i+by, n-1 {
+		l.a = append(l.a, i)
 	}
 	return l
 }

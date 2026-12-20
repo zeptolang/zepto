@@ -260,6 +260,20 @@ other, so an old build on new data refuses to start instead of dropping columns.
 three-line example and "runs once, at the first start after it was added", and "Otherwise the program
 refuses to start and names the line to add."
 
+**As built (this replaces what is said above about how a `migrate` is recognised).** The night showed that
+recognising a `migrate` by a hash of its text loses data: an edited old one ran a second time, and two merged
+into one wiped a column. Now: `migrate "name" (row: T, old: S) { ... }` has a required name and runs once for
+that name on a data folder; a table may have any number, they run in source order, and one that has run does
+nothing. Every field of `S` must be a column that is stored now. A stored column that is not carried by itself
+is answered only by a field of `old` in a migrate of this start or by a `drop`; assigning the new column is
+not an answer. If a migrate that has run was changed and its table (or a table its code names) changes in
+this start, the program refuses to start; without a change of the table it only warns. `int` to `float` is
+carried only if no stored value loses digits, at any depth. In a 0.1 file a key of a struct that the program
+does not have needs an answer like any other. `unique` inside a migrate is checked after the pass. Any
+start that changes stored rows keeps a copy of the file as it was. A second process on the same data folder
+does not start. Text that is not UTF-8 cannot be stored in a table. The file is also written anew while the
+service runs when it is mostly history (requests wait about 0.35 s at 190 MB).
+
 ### 4.2 Writing to disk before the answer
 
 - A route's changes are appended to the journal while it still runs alone, as today. It then releases the

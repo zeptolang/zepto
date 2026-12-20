@@ -234,12 +234,21 @@ In a struct, a `T?` field that was not sent is `none`, like one that was sent as
 
 **Partial updates.** `body: partial Changes` makes every field optional: `body.has("title")` tells whether a field was sent (then `body.title` is a plain value), and `body.apply(note)` copies the sent fields to a row or struct.
 
-**Tables.** A `table` is a struct whose rows are stored in the data directory and survive a restart. Each row has an `id: int` that is never used again. Column types are the same as for JSON.
+**Tables.** A `table` is a struct whose rows are stored in the data directory and survive a restart. An answer is sent only after its changes are on the disk. Each row has an `id: int` that is never used again. Column types are the same as for JSON.
 - `T.add(field=value, ...) -> T` stores a new row, `row.delete()` removes it, and changing a field (`row.title = "x"`) is saved.
 - `T.get(id) -> T?`, `T.find(a=x, b=y) -> T?` (the first row with these values) and `T.all(a=x) -> [T]` are fast, also for large tables.
 - A table can be used like a list in order of `id`: `for r in T`, `[r for r in T if ...]`, `len(T)`.
 - `unique` columns: a second equal value fails with 409.
 - A list, map, set or struct in a row is changed through the row: `row.tags.append(x)`, `row.parts[0].qty += 1`. Everything else that is read out of a row is a copy: `let t = row.tags`, `for p in row.parts`, an argument of a function.
+
+**Changing tables.** The data file records the tables it was written with, and at start the program compares them with its own. A new column needs a default or `T?`. A renamed column says `title: str was name`; a renamed table, `table Task was Todo { ... }`. Data that may be deleted needs `drop Task.notes` or `drop Todo` at top level. `int` may become `float` or `big`, `T` may become `T?`, enums may get variants. Any other change is a `migrate`, which runs once for its name on a data folder, for every stored row:
+
+```
+struct OldTask { minutes: float }
+migrate "minutes to seconds" (row: Task, old: OldTask) { row.seconds = round(old.minutes * 60) }
+```
+
+`row` already holds what carries over; `old` reads columns that are stored now. The body may also call `row.delete()` and add rows to other tables. A table may have several migrates; one that has run does nothing and may stay or go. Otherwise the program does not start, changes nothing, and prints the line to write. In a program that calls `serve`, tables hold their stored rows only from then on: using one earlier is a runtime error.
 
 **Answers.** `html"..."` is an f-string that escapes every inserted value; inserted `Html` and lists of `Html` stay as they are. In links, addresses that are not `http`, `https`, `mailto` or relative are removed. Values cannot be inserted into scripts, CSS, `on...` attributes, tag names, or outside the quotes of an attribute. `redirect(url, status=302)` and `Response(body, status=200, type="text/csv", headers={...})` can be returned from a route with the result type `Response`. `Response(body)` also takes `Html`. `r.set_cookie(name, value, max_age=none)` adds a cookie to a `Response` (`HttpOnly`, `SameSite=Lax`, `Secure`, for the whole site; `max_age=0` deletes it).
 

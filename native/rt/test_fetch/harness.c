@@ -6,6 +6,7 @@
 //   harness urls < FILE              what is made of addresses (answers.go urls)
 //   harness dns RESOLV HOSTS NAME..  the addresses of names; -t SECONDS before the names
 //   harness many PORT,.. SLOW QUICK    routes as a service runs them: a stack and an arena each, one loop
+//   harness fakes                    fake_fetch: the lines of fakes.zepto
 //   harness loop URL COUNT           the time of COUNT fetches one after the other
 //
 // Memory: every case or route has an arena. Built with -DASAN each block is a malloc of its own that is
@@ -33,6 +34,10 @@
 i64 rt_os = 1;
 #else
 i64 rt_os = 0;
+#endif
+
+#ifdef ASAN
+const char *__asan_default_options(void) { return "detect_leaks=0"; } // what outlives a request is the collector's
 #endif
 
 // --- memory ---
@@ -490,6 +495,58 @@ static void many(int slow, int quick) {
     exit(good != nroutes);
 }
 
+static i64 changed_now(void) { return 1; }
+
+// --- fakes: the lines of fakes.zepto ---
+
+static void show(const char *url) {
+    jmp_buf jb;
+    try_top = &jb;
+    if (setjmp(jb)) printf("%.*s\n", (int)caught->len, caught->p);
+    else {
+        Response *r = fetch_(str_c(url), S("GET"), S(""), new_headers(), 1);
+        static const struct { i64 kind, n; const Desc *a[2]; } d = {K_MAP, 2, {&str_desc, &str_desc}};
+        Str *h = rt_show((Desc *)&d, (u64)r->headers);
+        printf("%lld %.*s %.*s %.*s\n", (long long)r->status, (int)r->type->len, r->type->p, (int)r->body->len, r->body->p, (int)h->len, h->p);
+    }
+    try_top = 0;
+}
+
+static void fake(const char *prefix, const char *body, i64 status, const char *type, void *h) { fake_fetch_(str_c(prefix), str_c(body), status, str_c(type), h ? h : new_headers()); }
+
+static void test_fakes(void) {
+    const char *text = "text/plain; charset=utf-8";
+    cur = arena_take(), rt_arena_on = true;
+    jmp_buf jb;
+    try_top = &jb;
+    if (setjmp(jb)) printf("%.*s\n", (int)caught->len, caught->p);
+    else fake("x", "x", 200, text, 0);
+    rt_fetch_test();
+    fake("https://a.test/", "a", 200, text, 0);
+    void *h = new_headers();
+    map_set(h, (u64)S("x-a"), (u64)S("1")), map_set(h, (u64)S("content-TYPE"), (u64)S("z")), map_set(h, (u64)S("X A"), (u64)S("2")), map_set(h, (u64)S("X-A"), (u64)S("3"));
+    fake("https://a.test/long", "long", 503, "x/y", h);
+    fake("http", "any", 200, text, 0);
+    arena_give(cur), cur = arena_take(); // the fakes outlive the request that gave them
+    show("https://a.test/"), show("https://a.test/lon"), show("https://a.test/long"), show("https://a.test/longer?q=1"), show("https://b.test/");
+    show("ftp://u:p@B.test:81/x?y#z"), show("nonsense"), show(""), show("x://a b/"), show("x://h:/\"");
+    fake("https://a.test/", "again", 200, text, 0);
+    show("https://a.test/");
+    fake("", "", 204, text, 0);
+    show("nonsense");
+    Response *r = fetch_(S("https://a.test/long"), S("GET"), S(""), new_headers(), 1);
+    map_set(r->headers, (u64)S("X-A"), (u64)S("changed")), r->body = S("changed");
+    show("https://a.test/long");
+    try_top = &jb;
+    if (setjmp(jb)) printf("%.*s\n", (int)caught->len, caught->p);
+    else fetch_(S("https://a.test/"), S("GET"), S(""), new_headers(), 0);
+    rt_fetch_test();
+    show("https://a.test/");
+    rt_fetch_changed = changed_now;
+    show("https://a.test/");
+    arena_give(cur);
+}
+
 int main(int argc, char **argv) {
     struct rlimit rl;
     getrlimit(RLIMIT_NOFILE, &rl);
@@ -500,6 +557,7 @@ int main(int argc, char **argv) {
     if (!strcmp(what, "cases")) cases();
     else if (!strcmp(what, "answers")) answers();
     else if (!strcmp(what, "urls")) urls();
+    else if (!strcmp(what, "fakes")) test_fakes();
     else if (!strcmp(what, "dns") && argc > 4) names(argc - 2, argv + 2);
     else if (!strcmp(what, "many") && argc == 5) {
         for (char *p = argv[2], *s; (s = strsep(&p, ",")) && nports < 64;) ports[nports++] = atoi(s);

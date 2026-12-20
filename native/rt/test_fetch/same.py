@@ -22,7 +22,7 @@ if "xn--" in "".join(bytes.fromhex(x).decode("latin1") for l in a[:2000] for x i
         elif a[k].startswith("WRITE idna") and len(g) == 5: a[k] = b[k]; skip += 1
     print("%d lines with a known difference" % skip)
 redirects = [k for k in range(min(len(a), len(b))) if a[k] != b[k] and bytes.fromhex(a[k][4:] if a[k][:4] == "ERR " else "").startswith(b"failed to parse Location header")]
-if redirects: print("%d answers refused by Go for their Location header (a mistake of Go, see README.md)" % len(redirects))
+if redirects: print("%d answers refused by Go for their Location header (a mistake of Go, see fetch.c)" % len(redirects))
 for k in redirects: a[k] = b[k]
 bad = [k for k in range(max(len(a), len(b), len(i))) if k >= len(a) or k >= len(b) or a[k] != b[k]]
 n = int(sys.argv[4]) if len(sys.argv) > 4 else 8

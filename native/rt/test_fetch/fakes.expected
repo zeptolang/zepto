@@ -1,0 +1,23 @@
+fake_fetch works only in `zepto test`
+200 text/plain; charset=utf-8 a {}
+200 text/plain; charset=utf-8 a {}
+503 x/y long {'X-A': '3', 'Content-Type': 'z', 'X A': '2'}
+503 x/y long {'X-A': '3', 'Content-Type': 'z', 'X A': '2'}
+200 text/plain; charset=utf-8 any {}
+fetch in a test: no fake_fetch for ftp://u:p@B.test:81/x?y#z
+    help: add `fake_fetch("ftp://B.test:81/", Response(...))` to the test
+fetch in a test: no fake_fetch for nonsense
+    help: add `fake_fetch("nonsense", Response(...))` to the test
+fetch in a test: no fake_fetch for 
+    help: add `fake_fetch("", Response(...))` to the test
+fetch in a test: no fake_fetch for x://a b/
+    help: add `fake_fetch("x://a b/", Response(...))` to the test
+fetch in a test: no fake_fetch for x://h:/"
+    help: add `fake_fetch("x://h:/", Response(...))` to the test
+200 text/plain; charset=utf-8 again {}
+204 text/plain; charset=utf-8  {}
+503 x/y long {'X-A': '3', 'Content-Type': 'z', 'X A': '2'}
+fetch: the timeout must be more than 0 seconds
+fetch in a test: no fake_fetch for https://a.test/
+    help: add `fake_fetch("https://a.test/", Response(...))` to the test
+fetch must come before the first change to a table: call fetch first, then change rows

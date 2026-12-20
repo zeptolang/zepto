@@ -19,20 +19,23 @@ def text(i, part, n):
     return CACHE[k]
 
 async def serve(r, w):
+    keep = True
     try:
-        head = await r.readuntil(b"\r\n\r\n")
-        n = int(head.split(b"Content-Length: ")[1].split(b"\r\n")[0])
-        sent = await r.readexactly(n)
-        check = head.split(b"X-Check: ")[1].split(b"\r\n")[0]
-        i, part, size, ms = [int(x) for x in head.split(b" ")[1].split(b"/")[1:]]
-        assert sent == check == text(i, 7, 300)
-        b = text(i, part, size)
-        a = b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nX-Echo: " + check + (b"\r\nContent-Length: %d\r\n\r\n" % size + b if i % 2 else b"\r\nTransfer-Encoding: chunked\r\n\r\n%x\r\n" % size + b + b"\r\n0\r\n\r\n")
-        cuts = [0, 40, 200, len(a) - size // 2 - 8, len(a)] if ms >= 1000 else [0, len(a)]
-        for s, e in zip(cuts, cuts[1:]):
-            await asyncio.sleep(ms / 1000 / (len(cuts) - 1))
-            w.write(a[s:e])
-            await w.drain()
+        while keep:    # two of three connections go on, the others are closed without a word
+            head = await r.readuntil(b"\r\n\r\n")
+            n = int(head.split(b"Content-Length: ")[1].split(b"\r\n")[0])
+            sent = await r.readexactly(n)
+            check = head.split(b"X-Check: ")[1].split(b"\r\n")[0]
+            i, part, size, ms = [int(x) for x in head.split(b" ")[1].split(b"/")[1:]]
+            assert sent == check == text(i, 7, 300)
+            keep = i % 3 > 0
+            b = text(i, part, size)
+            a = b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nX-Echo: " + check + (b"\r\nContent-Length: %d\r\n\r\n" % size + b if i % 2 else b"\r\nTransfer-Encoding: chunked\r\n\r\n%x\r\n" % size + b + b"\r\n0\r\n\r\n")
+            cuts = [0, 40, 200, len(a) - size // 2 - 8, len(a)] if ms >= 1000 else [0, len(a)]
+            for s, e in zip(cuts, cuts[1:]):
+                await asyncio.sleep(ms / 1000 / (len(cuts) - 1))
+                w.write(a[s:e])
+                await w.drain()
     except (ConnectionError, asyncio.IncompleteReadError): pass
     finally: w.close()
 

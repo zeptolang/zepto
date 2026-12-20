@@ -57,8 +57,8 @@ extern i64 (*rt_fetch_changed)(void);
 //
 // MEMORY. fetch allocates with rt_alloc as it finds it, in the arena of the request when that is on: it
 // relies on the requirement in wait.h that every unfinished request has an arena of its own, saved and
-// restored with its stack. What outlives the request (the fakes, the text of /etc/hosts and
-// /etc/resolv.conf) is allocated with rt_arena_on switched off.
+// restored with its stack. What outlives the request (the fakes, kept connections, the text of
+// /etc/hosts and /etc/resolv.conf) is allocated with rt_arena_on switched off.
 //
 // WHEN THE CLIENT OF THE ROUTE GOES AWAY: nothing. As in the Go build the fetch goes on, the route runs
 // to its end and its changes are stored; only the answer is thrown away (the other service may have
@@ -97,7 +97,9 @@ typedef struct Wire Wire;
 struct Wire {
     i64 fd;      // connected, non-blocking; closed by close()
     Str *host;   // the name in the address, without brackets and port: for SNI and the check of the certificate
-    void *state; // of the library; from rt_alloc, or outside the collector and freed in close(), which fetch calls exactly once
+    void *state; // of the library, freed in close(), which fetch calls exactly once. The connection may be kept for a
+                 // later request of another route (fetch.c, pool), and the struct is copied then: so state is either
+                 // outside the collector or allocated with rt_arena_on switched off
     Str *why;    // see WIRE_FAILED
     i64 (*start)(Wire *w);                          // after connect: the handshake. 0 when done
     i64 (*read)(Wire *w, u8 *p, i64 n);             // bytes read (n > 0), 0 at an orderly end (TLS: only after close_notify, else WIRE_CUT)

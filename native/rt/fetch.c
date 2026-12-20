@@ -318,7 +318,7 @@ static Address *address_parse(Str *s) {
     a->path = path;
     if (q < n) { // Go sends a space in the query as it is, which breaks the line of the request: %20
         Buf o = {0};
-        buf_str(&o, path);
+        if (path->len > 0) buf_str(&o, path);
         if (path->len == 0) buf_c(&o, "/");
         for (i64 k = q; k < n; k++) {
             if (p[k] == ' ') buf_c(&o, "%20");
@@ -738,18 +738,18 @@ static i64 read_answer(Http *h, Head *d, bool head_method) {
 
 // --- the body ---
 
-// Takes up to n bytes of what comes into out; at most LIMIT + 1 in all. The number, or an error; 0 at the end.
-static i64 take(Http *h, Buf *out, i64 n) {
+// Takes up to n bytes of what comes into out; at most cap + 1 in all. The number, or an error; 0 at the end.
+static i64 take(Http *h, Buf *out, i64 n, i64 cap) {
     if (h->a == h->b) {
         h->a = h->b = 0;
         if (h->cap < 1 << 16 && n > h->cap) h->in = rt_alloc(1 << 16, ATOMIC), h->cap = 1 << 16;
         i64 r = fill(h);
         if (r <= 0) return r;
     }
-    i64 have = h->b - h->a, left = LIMIT + 1 - out->n;
+    i64 have = h->b - h->a, left = cap + 1 - out->n;
     if (n > have) n = have;
     if (n > left) n = left;
-    buf_add(out, h->in + h->a, n);
+    if (n > 0) buf_add(out, h->in + h->a, n);
     h->a += n;
     return n;
 }
@@ -764,7 +764,7 @@ static i64 peek(Http *h, i64 k) {
     return k;
 }
 
-static i64 read_chunks(Http *h, Buf *out) {
+static i64 read_chunks(Http *h, Buf *out, i64 cap) {
     i64 excess = 0, r;
     for (;;) {
         i64 n = 0; // the line with the size: at most 4,096 bytes, ended by CR LF
@@ -798,9 +798,9 @@ static i64 read_chunks(Http *h, Buf *out) {
         if (excess < 0) excess = 0;
         if (excess > 16 << 10) return text_error(h, S("chunked encoding contains too much non-data"));
         while (size > 0) {
-            r = take(h, out, size > (u64)1 << 40 ? (i64)1 << 40 : (i64)size);
+            r = take(h, out, size > (u64)1 << 40 ? (i64)1 << 40 : (i64)size, cap);
             if (r < 0) return r;
-            if (out->n > LIMIT) return 1;
+            if (out->n > cap) return 1;
             if (r == 0) return text_error(h, S("unexpected EOF"));
             size -= (u64)r;
         }
@@ -831,19 +831,19 @@ static i64 read_trailer(Http *h) {
     return r == R_EOF ? text_error(h, S("http: unexpected EOF reading trailer")) : r;
 }
 
-static i64 read_body(Http *h, Head *d, Buf *out) {
+static i64 read_body(Http *h, Head *d, Buf *out, i64 cap) {
     i64 r;
     if (d->chunked) {
-        if ((r = read_chunks(h, out)) < 0) return r;
-        return out->n > LIMIT ? 1 : read_trailer(h);
+        if ((r = read_chunks(h, out, cap)) < 0) return r;
+        return out->n > cap ? 1 : read_trailer(h);
     }
     if (d->unsized || d->raw) {
-        while (out->n <= LIMIT && (r = take(h, out, LIMIT + 1)) != 0)
+        while (out->n <= cap && (r = take(h, out, cap + 1, cap)) != 0)
             if (r < 0) return r;
         return 1;
     }
-    for (i64 left = d->length; left > 0 && out->n <= LIMIT; left -= r) {
-        r = take(h, out, left);
+    for (i64 left = d->length; left > 0 && out->n <= cap; left -= r) {
+        r = take(h, out, left, cap);
         if (r < 0) return r;
         if (r == 0) return text_error(h, S("unexpected EOF"));
     }
@@ -991,7 +991,7 @@ static i64 inflate(Inflate *z) {
             z->at += 4;
             if ((n ^ 0xffff) != (p[2] | p[3] << 8)) return Z_BAD;
             i64 have = z->n - z->at < n ? z->n - z->at : n;
-            buf_add(z->out, z->p + z->at, have);
+            if (have > 0) buf_add(z->out, z->p + z->at, have);
             z->at += have;
             if (z->out->n > LIMIT) return 0;
             if (have < n) return Z_END;
@@ -1103,7 +1103,8 @@ static i64 gunzip(Http *h, Buf *in, Buf *out) {
         if (r == Z_BAD) return text_error(h, rt_sprintf("flate: corrupt input before offset %d", z->at - z->start));
         at = z->at;
         if (n - at < 8) return R_EOF;
-        if (le32(p + at) != crc32(0, out->p + from, out->n - from) || le32(p + at + 4) != (u32)(out->n - from)) return text_error(h, S("gzip: invalid checksum"));
+        u32 crc = out->n > from ? crc32(0, out->p + from, out->n - from) : 0;
+        if (le32(p + at) != crc || le32(p + at + 4) != (u32)(out->n - from)) return text_error(h, S("gzip: invalid checksum"));
         at += 8;
     }
     return 0;
@@ -1432,16 +1433,19 @@ static i64 converse(Http *h, Str *head, Str *body, bool head_method, bool expect
     }
     Buf raw = {0}, *out = &raw;
     if (r == 1) {
-        r = read_body(h, d, &raw);
         Field *f = field(d, "Content-Encoding");
         bool has = d->chunked || d->unsized || d->length > 0;
-        if (gzip && has && !d->raw && f && is_fold(f->first->p, f->first->len, "gzip") && raw.n <= LIMIT && r != NET_TIMEOUT && r != NET_STOP) {
+        bool unpack = gzip && has && !d->raw && f && is_fold(f->first->p, f->first->len, "gzip");
+        i64 cap = unpack ? LIMIT + (128 << 10) : LIMIT;
+        r = read_body(h, d, &raw, cap);
+        if (unpack && r != NET_TIMEOUT && r != NET_STOP) {
             f->gone = true;
             drop(d, "Content-Length");
             Buf *plain = rt_alloc(sizeof(Buf), SCAN);
             Str *kept = h->why;
             i64 g = gunzip(h, &raw, plain);
             if (g == R_TEXT || plain->n > LIMIT) r = g == 0 ? 1 : g;
+            else if (raw.n > cap) r = text_error(h, S("the answer is larger than 10 MB"));
             else if (g == R_EOF && r == 1) r = text_error(h, S("unexpected EOF"));
             else if (r == R_TEXT) h->why = kept;
             out = plain;

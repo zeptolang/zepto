@@ -50,7 +50,7 @@ fn main() {
 ```
 
 ## Program
-- A file holds `fn`, `struct`, `enum`, `type Name = T` and global `let` declarations, in any order. Execution starts at `fn main()`.
+- A program is one file, or a folder: all `.zepto` files in it and its subfolders are one program. Names are shared, order does not matter, there are no imports. `zepto run .`, `build`, `check`, `fmt` and `test` take the folder. Files hold `fn`, `struct`, `enum`, `type Name = T` and global `let` declarations. Execution starts at `fn main()`.
 - A newline ends a statement, except inside `()` and `[]`, after a binary operator or comma, and before a line that starts with `.`, `and`, `or`.
 - Blocks always have braces. Conditions need no parentheses and must be `bool`: write `len(xs) > 0`, `x != none`.
 - There is one standard style, written by `zepto fmt`: four spaces, one statement per line, and `if c { return }` on one line when it is short.
@@ -245,3 +245,16 @@ In a struct, a `T?` field that was not sent is `none`, like one that was sent as
 **Helpers.** `hash_password(p)`, `check_password(p, hash)`, `random_token(length=32)` (letters and digits), `sha256(s) -> str` (hexadecimal; store tokens this way), `now_ms()`, `now()` (Unix seconds), `iso_time(seconds) -> str` (`2026-05-01T12:00:00Z`), `csv_rows(text) -> [[str]]`, `csv_text(rows) -> str` (cells that a spreadsheet would run as a formula are made harmless), `quote_url(s)`.
 
 **Dates and times** are plain text in the forms above, in UTC, so `<` and `sort` work. `today() -> str`, `add_days("2026-02-27", 2) == "2026-03-01"` (a time of day stays), `days_between(a, b) -> int`, `weekday(d) -> int` (0 is Monday), `unix_time(d) -> int` (seconds); the parts are `int(d[:4])`, `int(d[5:7])`, `int(d[8:10])`.
+
+## Tests
+`test "name" { ... }` stands at the top level of any file. `zepto test` runs all tests, `zepto test . vote` those with `vote` in the name. Each starts with empty tables and fresh globals; nothing is stored. Other builds only check them.
+- `assert x` or `assert x, "message"`, in any code; a failed comparison shows both sides.
+- `call(method, path, body=none, token="", headers={})` runs a route without a network and returns a `Response`; `body` is sent as JSON. Routes cannot use it.
+
+```
+test "a second vote is refused" {
+    let p: PollOut = parse_json(call("POST", "/polls", token=ann, body=NewPoll("Tea?", ["yes", "no"])).body)
+    assert call("POST", f"/polls/{p.id}/votes", token=ann, body={"option": 1}).status == 204
+    assert call("POST", f"/polls/{p.id}/votes", token=ann, body={"option": 0}).status == 409, "voted twice"
+}
+```

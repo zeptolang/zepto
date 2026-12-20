@@ -22,6 +22,7 @@ type fnCtx struct {
 	ret   *Type
 	loops int
 	brk   []bool // per loop: has a break
+	route bool   // inside the body of a route
 }
 
 // checker infers types, inserts conversions and resolves names.
@@ -36,21 +37,30 @@ type checker struct {
 	nonNone  map[string]bool // paths known not to be none here; never modified in place
 	n        int
 	pkgs     map[string]*goPkg
+	later    map[string]*LetStmt // global variables that are not checked yet, by name
+	busy     map[*LetStmt]bool   // global variables whose first value is being checked
+	cur      *LetStmt            // the innermost of them
+	early    bool                // functions are not checked yet
+	letOf    map[*Sym]*LetStmt   // the declaration of each global variable
 }
 
 func check(prog *Program, d *Diags) {
-	c := &checker{d: d, prog: prog, types: map[string]*Type{}, aliases: map[string]*TypeDecl{}, variants: map[string][]*Variant{}}
+	c := &checker{d: d, prog: prog, types: map[string]*Type{}, aliases: map[string]*TypeDecl{}, variants: map[string][]*Variant{},
+		later: map[string]*LetStmt{}, busy: map[*LetStmt]bool{}, letOf: map[*Sym]*LetStmt{}}
 	c.push()
 	c.imports()
+	c.early = true
 	c.declare()
 	for _, l := range prog.Lets {
-		c.fn = &fnCtx{ret: tyVoid}
-		c.let(l, true)
+		c.global(l, false)
 	}
+	c.early = false
 	for _, f := range prog.Fns {
 		c.function(f)
 	}
 	c.routes()
+	c.schema()
+	c.tests()
 	for _, s := range prog.Structs {
 		for _, m := range s.Methods {
 			c.function(m)
@@ -66,8 +76,15 @@ func check(prog *Program, d *Diags) {
 			prog.usesTables = true
 		}
 	}
-	if m := c.scopes[0]["main"]; m == nil || m.fn == nil {
-		d.add(Pos{1, 1}, "execution starts at `fn main() { ... }`", "there is no `fn main()`")
+	c.order()
+	if m := c.scopes[0]["main"]; (m == nil || m.fn == nil) && prog.Dir {
+		d.list = append(d.list, Diag{NoPos: true, Msg: "there is no `fn main()` in any file", Help: "execution starts at `fn main() { ... }`"})
+	} else if m == nil || m.fn == nil {
+		help := c.elsewhere("main")
+		if help == "" {
+			help = "execution starts at `fn main() { ... }`"
+		}
+		d.add(Pos{Line: 1, Col: 1}, help, "there is no `fn main()`")
 	} else if len(m.fn.Params) > 0 || prune(m.fn.t.Ret).K != kVoid {
 		d.add(m.fn.Pos, "use `exit(code)` to set the exit status", "`main` takes no parameters and returns nothing")
 	}
@@ -93,12 +110,248 @@ func (c *checker) define(name string, p Pos, t *Type) *Sym {
 }
 
 func (c *checker) lookup(name string) *Sym {
-	for i := len(c.scopes) - 1; i >= 0; i-- {
+	for i := len(c.scopes) - 1; i > 0; i-- {
 		if s := c.scopes[i][name]; s != nil {
 			return s
 		}
 	}
-	return nil
+	s := c.scopes[0][name]
+	if !c.early {
+		return s
+	}
+	// While the first values of globals and the default values are checked, a global variable may be one
+	// that is declared further down or in another file, and not checked yet.
+	l := c.globalOf(name)
+	if l == nil {
+		return s
+	}
+	// A name that also means something built in keeps that meaning in the first values of globals above
+	// its declaration, in its own, and in default values, as before 0.2: `let top = max(a, b)` above `let max = 0`.
+	if other := isBuiltin(name) || c.variants[name] != nil || c.types[name] != nil || c.aliases[name] != nil || name == "pi" || name == "inf"; other &&
+		(c.cur == nil || c.cur.pos.File == l.pos.File && !before(l.pos, c.cur.pos)) {
+		return nil
+	}
+	if s == nil {
+		c.global(l, true)
+		s = c.scopes[0][name]
+	}
+	return s
+}
+
+// place names a position in a message: file and line.
+func (c *checker) place(p Pos) string { return fmt.Sprintf("%s:%d", c.prog.Files[p.File].Name, p.Line) }
+
+// globalOf returns the declaration of a global variable.
+func (c *checker) globalOf(name string) *LetStmt {
+	if l := c.later[name]; l != nil {
+		return l
+	}
+	return c.letOf[c.scopes[0][name]]
+}
+
+// global checks a global variable, unless that is done. Its first value may use globals that are
+// declared further down or in another file: those are checked when they are first looked up (lazy).
+func (c *checker) global(l *LetStmt, lazy bool) {
+	if l.Pat.t != nil {
+		return
+	}
+	var names func(p *LetPat, f func(*LetPat))
+	names = func(p *LetPat, f func(*LetPat)) {
+		if p.Subs == nil && p.Name != "_" {
+			f(p)
+		}
+		for _, q := range p.Subs {
+			names(q, f)
+		}
+	}
+	record := func() { names(l.Pat, func(p *LetPat) { c.letOf[p.sym] = l }) }
+	scopes, fn, nonNone, cur := c.scopes, c.fn, c.nonNone, c.cur
+	c.scopes, c.fn, c.cur = []map[string]*Sym{scopes[0]}, &fnCtx{ret: tyVoid}, l
+	if lazy {
+		c.nonNone = nil
+	}
+	if c.busy[l] { // its first value needs itself: order reports that
+		c.bind(l.Pat, tyErr)
+		l.Pat.t = nil
+	} else {
+		c.busy[l] = true
+		c.let(l, true)
+		names(l.Pat, func(p *LetPat) {
+			if c.later[p.Name] == l {
+				delete(c.later, p.Name)
+			}
+		})
+	}
+	record()
+	c.scopes, c.fn, c.cur = scopes, fn, cur
+	if lazy {
+		c.nonNone = nonNone
+	}
+}
+
+// order puts the global variables in the order in which they get their first values: each after the
+// globals its value uses, directly or through the functions it calls; otherwise as declared.
+func (c *checker) order() {
+	type use struct {
+		name string
+		pos  Pos
+	}
+	type refs struct {
+		lets map[*LetStmt]use
+		fns  []*FnDecl
+	}
+	// scan lists the globals that code uses while it runs, and the functions it calls. A function that is
+	// only named (`{"help": help}`) and the body of a function value run later or never, so they do not
+	// count, unless they are handed to a built-in function or method, which calls them at once. In a first
+	// value itself (own) every global that is named counts, because its type is needed.
+	scan := func(root any, own bool) *refs {
+		r := &refs{lets: map[*LetStmt]use{}}
+		seen, now := map[any]bool{}, map[any]bool{} // now: functions and function values that are called here
+		var walk func(v any, runs bool)
+		walk = func(v any, runs bool) {
+			visit(v, func(n any) bool {
+				if seen[n] {
+					return false
+				}
+				seen[n] = true
+				switch n := n.(type) {
+				case *Lambda:
+					if runs && !now[n] {
+						if own {
+							walk(n.Body, false)
+						}
+						return false
+					}
+				case *FnStmt, *Param:
+					return false
+				case *Ident:
+					if l := c.letOf[n.Sym]; l != nil && r.lets[l].name == "" {
+						r.lets[l] = use{n.Name, n.pos}
+					}
+					if runs && now[n] && n.Sym != nil && n.Sym.fn != nil {
+						r.fns = append(r.fns, n.Sym.fn)
+					}
+					walk(n.alt, runs)
+				case *Field:
+					walk(n.alt, runs)
+				case *Call:
+					builtin := false
+					switch f := n.Fn.(type) {
+					case *Ident:
+						now[f], builtin = true, f.Sym == nil && isBuiltin(f.Name)
+					case *Field:
+						builtin = n.method == nil && f.X.Type() != nil && slices.Contains([]Kind{kList, kMap, kSet, kStr}, prune(f.X.Type()).K)
+					}
+					if runs && n.method != nil {
+						r.fns = append(r.fns, n.method)
+					}
+					args := slices.Concat(n.Args, n.argv) // argv has the default values that the call uses
+					for _, a := range n.Named {
+						args = append(args, a.X)
+					}
+					for _, a := range args {
+						for cv, ok := a.(*Conv); ok && builtin; cv, ok = a.(*Conv) {
+							a = cv.X
+						}
+						now[a] = now[a] || builtin
+					}
+					for _, a := range n.argv {
+						walk(a, runs)
+					}
+				}
+				return true
+			})
+		}
+		walk(root, true)
+		return r
+	}
+	lets := c.prog.Lets
+	fns := map[*FnDecl]*refs{}
+	deps := map[*LetStmt]map[*LetStmt]use{}
+	found := false
+	for _, l := range lets {
+		r := scan(l.X, true)
+		deps[l] = r.lets
+		seen := map[*FnDecl]bool{}
+		for todo := r.fns; len(todo) > 0; {
+			f := todo[0]
+			todo = todo[1:]
+			if seen[f] {
+				continue
+			}
+			seen[f] = true
+			if fns[f] == nil {
+				fns[f] = scan(f, false)
+			}
+			for m, u := range fns[f].lets {
+				if deps[l][m].name == "" {
+					deps[l][m] = u
+				}
+			}
+			todo = append(todo, fns[f].fns...)
+		}
+		found = found || len(deps[l]) > 0
+	}
+	if !found {
+		return
+	}
+	var sorted []*LetStmt
+	done := map[*LetStmt]bool{}
+	ready := func(l *LetStmt) bool {
+		for m := range deps[l] {
+			if !done[m] {
+				return false
+			}
+		}
+		return !done[l]
+	}
+	for i := slices.IndexFunc(lets, ready); i >= 0; i = slices.IndexFunc(lets, ready) {
+		done[lets[i]] = true
+		sorted = append(sorted, lets[i])
+	}
+	if len(sorted) == len(lets) {
+		c.prog.Lets = sorted
+		return
+	}
+	// what is left waits for itself: follow the earliest of them to a circle
+	first := func(of map[*LetStmt]use) (l *LetStmt) {
+		for m := range of {
+			if !done[m] && (l == nil || before(m.pos, l.pos)) {
+				l = m
+			}
+		}
+		return
+	}
+	var path []*LetStmt
+	at := slices.IndexFunc(lets, func(l *LetStmt) bool { return !done[l] })
+	for l := lets[at]; ; l = first(deps[l]) {
+		if i := slices.Index(path, l); i >= 0 {
+			path = path[i:]
+			break
+		}
+		path = append(path, l)
+	}
+	i := 0
+	for j, l := range path {
+		if before(l.pos, path[i].pos) {
+			i = j
+		}
+	}
+	path = append(path[i:], path[:i]...)
+	where := c.place
+	a := path[0]
+	if len(path) == 1 {
+		u := deps[a][a]
+		c.d.add2(a.Pat.Pos, "it is used at", u.pos, "give it a first value that does not use `"+u.name+"`", "global `%s` needs its own value for its first value", u.name)
+		return
+	}
+	var parts []string
+	next := func(i int) use { return deps[path[i]][path[(i+1)%len(path)]] } // how one uses the next
+	for i := range path {
+		parts = append(parts, fmt.Sprintf("`%s` needs `%s` (%s)", next((i+len(path)-1)%len(path)).name, next(i).name, where(next(i).pos)))
+	}
+	c.d.add2(a.Pat.Pos, "`"+next(0).name+"` is declared at", path[1].Pat.Pos, "give one of them a first value that does not use the others",
+		"these global variables need each other for their first values: %s", strings.Join(parts, ", "))
 }
 
 // --- declarations ---
@@ -107,7 +360,11 @@ func (c *checker) declare() {
 	dup := map[string]Pos{}
 	name := func(n string, p Pos) {
 		if q, ok := dup[n]; ok {
-			c.err(p, "", "`%s` is already declared on line %d", n, q.Line)
+			if before(p, q) {
+				p, q = q, p
+			}
+			c.d.add2(p, "also declared at", q, "", "`%s` is declared twice", n)
+			p = q
 		}
 		dup[n] = p
 	}
@@ -180,6 +437,16 @@ func (c *checker) declare() {
 		if l.Pat.Subs == nil {
 			name(l.Pat.Name, l.Pat.Pos)
 		}
+		var names func(p *LetPat)
+		names = func(p *LetPat) {
+			if p.Subs == nil && p.Name != "_" && c.later[p.Name] == nil {
+				c.later[p.Name] = l
+			}
+			for _, q := range p.Subs {
+				names(q)
+			}
+		}
+		names(l.Pat)
 	}
 	c.fn = &fnCtx{ret: tyVoid}
 	defaults := func(ps []*Param) {
@@ -258,8 +525,9 @@ func (c *checker) typ(te TypeExpr) *Type {
 		if t := typeNames[te.Name]; t != nil {
 			return t
 		}
-		help := ""
-		if h := typeHints[te.Name]; h != "" {
+		help := c.elsewhere(te.Name)
+		if help != "" {
+		} else if h := typeHints[te.Name]; h != "" {
 			help = "the Zepto type is `" + h + "`"
 		} else if vs := c.variants[te.Name]; vs != nil {
 			help = fmt.Sprintf("`%s` is a variant; the type is `%s`", te.Name, vs[0].enum.Name)
@@ -315,7 +583,7 @@ func (c *checker) key(p Pos, t *Type) {
 
 func (c *checker) function(f *FnDecl) {
 	savedFn, savedNar := c.fn, c.nonNone
-	c.fn = &fnCtx{ret: f.t.Ret}
+	c.fn = &fnCtx{ret: f.t.Ret, route: f.route || savedFn != nil && savedFn.route}
 	c.push()
 	if f.Self {
 		f.sym = c.define("self", f.Pos, f.owner)
@@ -565,8 +833,45 @@ func (c *checker) convBlock(b *Block, t *Type) {
 	}
 }
 
+// tests checks the test blocks, which every build does, so that they keep up with the program.
+func (c *checker) tests() {
+	seen := map[string]Pos{}
+	for _, t := range c.prog.Tests {
+		if q, ok := seen[t.Name]; ok {
+			c.d.add2(t.Pos, "also declared at", q, "", "two tests are called %q", t.Name)
+		}
+		seen[t.Name] = t.Pos
+		t.fn = &FnDecl{Pos: t.Pos, Name: "test", Body: t.Body}
+		t.fn.t = fnOf(tyVoid)
+		c.function(t.fn)
+	}
+}
+
+// assert checks `assert x` and `assert x, "message"`.
+func (c *checker) assert(s *AssertStmt) bool {
+	if s.Call != nil && (s.X == nil || c.lookup("assert") != nil) { // the program's own `assert`
+		s.own, s.X, s.Msg = true, nil, nil
+		return c.stmt(s.Call)
+	}
+	s.Call = nil
+	if tu, ok := s.X.(*TupleLit); ok && s.Msg == nil { // assert(x, "message") is a tuple, which Python takes for true
+		c.check(tu, nil)
+		c.err(s.pos, "write it without the parentheses: `assert condition, \"message\"`", "`assert` is not a function: this would check a tuple, not the condition")
+		return false
+	}
+	c.cond(&s.X)
+	if s.Msg != nil {
+		c.checkTo(&s.Msg, tyStr, "the message of `assert`")
+	}
+	yes, _ := c.facts(s.X)
+	c.know(yes)
+	return false
+}
+
 func (c *checker) stmt(s Stmt) bool {
 	switch s := s.(type) {
+	case *AssertStmt:
+		return c.assert(s)
 	case *LetStmt:
 		c.let(s, false)
 		return s.X.Type() != nil && prune(s.X.Type()).K == kNever
@@ -788,7 +1093,11 @@ func (c *checker) target(e Expr) *Type {
 			if x.Name == "_" {
 				return newVar()
 			}
-			c.err(x.pos, "declare it first: `let "+x.Name+" = ...`", "`%s` is not declared", x.Name)
+			help := c.elsewhere(x.Name)
+			if help == "" {
+				help = "declare it first: `let " + x.Name + " = ...`"
+			}
+			c.err(x.pos, help, "`%s` is not declared", x.Name)
 			return tyErr
 		}
 		if s.fn != nil {
@@ -1236,7 +1545,13 @@ func (c *checker) ident(e *Ident, want *Type) *Type {
 			e.alt = c.asLambda(e, len(want.Args))
 			return c.check(e.alt, want)
 		}
-		return c.err(e.pos, "call it, or wrap it: `x => "+e.Name+"(x)`", "the built-in function `%s` needs arguments here", e.Name)
+		help := "call it, or wrap it: `x => " + e.Name + "(x)`"
+		if l := c.globalOf(e.Name); l != nil && c.cur != nil {
+			help = fmt.Sprintf("above the global `%s` (line %d) the name means the built-in function: move that declaration up, or rename it", e.Name, l.pos.Line)
+		} else if l != nil && c.early {
+			help = fmt.Sprintf("in a default value the name means the built-in function, not the global `%s`: rename the global", e.Name)
+		}
+		return c.err(e.pos, help, "the built-in function `%s` needs arguments here", e.Name)
 	}
 	if t := c.types[e.Name]; t != nil {
 		if tableOf(t) != nil { // a table used as a list
@@ -1246,14 +1561,24 @@ func (c *checker) ident(e *Ident, want *Type) *Type {
 		}
 		return c.err(e.pos, "", "`%s` is a type, not a value", e.Name)
 	}
-	help := ""
-	if h := foreign[e.Name]; h != "" {
+	help := c.elsewhere(e.Name)
+	if help != "" {
+	} else if h := foreign[e.Name]; h != "" {
 		help = h
 	} else if s := c.similar(e.Name); s != "" {
 		help = "did you mean `" + s + "`?"
 	}
 	c.err(e.pos, help, "`%s` is not declared", e.Name)
 	return tyErr
+}
+
+// elsewhere is the help for a name that is not declared in the one file that was given, if another
+// file of its folder declares it.
+func (c *checker) elsewhere(name string) string {
+	if c.prog.hint == nil {
+		return ""
+	}
+	return c.prog.hint(name)
 }
 
 func (c *checker) similar(name string) string {
@@ -1866,7 +2191,7 @@ func (c *checker) lambda(e *Lambda, want *Type) *Type {
 		q.sym = c.define(q.Name, q.Pos, q.t)
 		ps = append(ps, q.t)
 	}
-	c.fn = &fnCtx{ret: ret}
+	c.fn = &fnCtx{ret: ret, route: savedFn != nil && savedFn.route}
 	if prune(ret).K == kVar { // is there a result?
 		n := len(e.Body.Stmts)
 		if n == 0 {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"unicode/utf8"
 )
@@ -36,7 +37,7 @@ func formatSource(src string) (text string, err *Diag) {
 			err = &se.d
 		}
 	}()
-	toks, comments := lexAll(src, Pos{1, 1}, false)
+	toks, comments := lexAll(src, Pos{Line: 1, Col: 1}, false)
 	p := newParser(toks)
 	p.program()
 	f := &formatter{src: src, toks: toks, lay: p.lay, comments: map[int][]Comment{}}
@@ -406,7 +407,9 @@ func (f *formatter) text(t *Token) string {
 func (f *formatter) operand(i int) bool {
 	t := &f.toks[i]
 	switch t.Kind {
-	case tIdent, tInt, tFloat, tStr, tFStr:
+	case tIdent:
+		return !(t.Text == "assert" && f.lay.spaced[i+1]) // the word of the statement is no value
+	case tInt, tFloat, tStr, tFStr:
 		return true
 	case tKeyword:
 		return t.Text == "true" || t.Text == "false" || t.Text == "none"
@@ -446,11 +449,24 @@ func (f *formatter) space(p, i int) bool {
 
 func fmtFiles(args []string) int {
 	check, status := false, 0
+	var names []string
 	for _, name := range args {
 		if name == "--check" {
 			check = true
-			continue
+		} else if info, err := os.Stat(name); err == nil && info.IsDir() { // every file of the folder, each by itself
+			inside, err := zeptoFiles(name, 0)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "zepto:", err)
+				status = 2
+			}
+			for _, n := range inside {
+				names = append(names, filepath.Join(name, filepath.FromSlash(n)))
+			}
+		} else {
+			names = append(names, name)
 		}
+	}
+	for _, name := range names {
 		src, err := os.ReadFile(name)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "zepto:", err)
@@ -460,8 +476,8 @@ func fmtFiles(args []string) int {
 		text, d := formatSource(string(src))
 		if d != nil {
 			ds := &Diags{list: []Diag{*d}}
-			fmt.Fprint(os.Stderr, ds.Render(name, string(src)))
-			status = 1
+			fmt.Fprint(os.Stderr, ds.Render([]*Source{{Name: name, Text: string(src)}}))
+			status = max(status, 1)
 			continue
 		}
 		if again, d := formatSource(text); d != nil || again != text {
@@ -474,7 +490,7 @@ func fmtFiles(args []string) int {
 		}
 		if check {
 			fmt.Println(name)
-			status = 1
+			status = max(status, 1)
 		} else if err := os.WriteFile(name, []byte(text), 0o644); err != nil {
 			fmt.Fprintln(os.Stderr, "zepto:", err)
 			status = 2

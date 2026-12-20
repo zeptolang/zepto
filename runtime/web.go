@@ -348,7 +348,7 @@ func answer(r *http.Request, maxBody int) (a *webAnswer) {
 			a = jsonError(400, strings.TrimPrefix(strings.TrimPrefix(msg, "JSON: "), "."))
 			return
 		}
-		fmt.Fprintf(os.Stderr, "%s %s: %s\n%s", r.Method, r.URL.Path, msg, zeptoTrace())
+		fmt.Fprintf(errLog, "%s %s: %s\n%s", r.Method, r.URL.Path, msg, zeptoTrace())
 		a = jsonError(500, "internal error")
 	}()
 	a = found.run(q)
@@ -366,7 +366,7 @@ func zeptoTrace() string {
 	for {
 		f, more := frames.Next()
 		if strings.HasSuffix(f.File, ".zepto") && shown < 8 {
-			s += fmt.Sprintf("    at %s:%d\n", f.File[strings.LastIndexByte(f.File, '/')+1:], f.Line)
+			s += fmt.Sprintf("    at %s:%d\n", zeptoFile(f.File), f.Line)
 			shown++
 		}
 		if !more {
@@ -376,6 +376,9 @@ func zeptoTrace() string {
 }
 
 func serve_(port int, data string, maxBody int, host string) {
+	if inTest {
+		fail("serve() does not run in a test: reach the routes with call(method, path)")
+	}
 	openData(data)
 	flushOut()
 	srv := &http.Server{

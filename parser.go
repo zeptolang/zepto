@@ -2,15 +2,19 @@ package main
 
 import (
 	"fmt"
+	"maps"
 	"math/big"
+	"reflect"
 	"strings"
 )
 
 type parser struct {
+	src      string // what the tokens were read from, if it is a whole file
 	toks     []Token
 	i        int
 	nl       []bool // top is true where newlines end statements
 	noLambda bool   // inside a match guard, where "=>" belongs to the arm
+	col      bool   // the next param is a table column, which may say `was old`
 	lay      *layout
 }
 
@@ -35,7 +39,10 @@ func (p *parser) idx() int { p.peek(); return p.i }
 
 func (p *parser) begin() { p.lay.starts[p.idx()] = true }
 
-func parse(src string) (prog *Program, err *Diag) {
+func parse(src string) (prog *Program, err *Diag) { return parseFile(src, 0) }
+
+// parseFile parses one file of a program; its positions carry the number of the file.
+func parseFile(src string, file int) (prog *Program, err *Diag) {
 	defer func() {
 		if r := recover(); r != nil {
 			se, ok := r.(syntaxError)
@@ -45,8 +52,19 @@ func parse(src string) (prog *Program, err *Diag) {
 			err = &se.d
 		}
 	}()
-	p := newParser(lex(src, Pos{1, 1}, false))
+	p := newParser(lex(src, Pos{1, 1, file}, false))
+	p.src = src
 	return p.program(), nil
+}
+
+// add appends the declarations of another file: every list of the program, whatever kinds there are.
+func (p *Program) add(q *Program) {
+	a, b := reflect.ValueOf(p).Elem(), reflect.ValueOf(q).Elem()
+	for i := 0; i < a.NumField(); i++ {
+		if f := a.Field(i); f.Kind() == reflect.Slice && f.CanSet() {
+			f.Set(reflect.AppendSlice(f, b.Field(i)))
+		}
+	}
 }
 
 func newParser(toks []Token) *parser {
@@ -195,12 +213,20 @@ func (p *parser) program() *Program {
 		case t.is("fn"):
 			prog.Fns = append(prog.Fns, p.fnDecl())
 		case t.Kind == tIdent && t.Text == "table" && p.after(1).Kind == tIdent:
-			d := p.structDecl()
-			d.Table = true
-			d.Fields = append([]*Param{{Name: "id", Pos: d.Pos, TE: &NameType{sp{d.Pos}, "int"}}}, d.Fields...)
-			prog.Structs = append(prog.Structs, d)
+			prog.Structs = append(prog.Structs, p.tableDecl())
+		case p.atDrop():
+			prog.Drops = append(prog.Drops, p.dropDecl())
+		case p.atMigrate():
+			prog.Migrates = append(prog.Migrates, p.migrateDecl())
 		case t.Kind == tIdent && t.Text == "route" && p.after(1).Kind == tIdent && p.after(2).Kind == tStr:
 			prog.Routes = append(prog.Routes, p.routeDecl())
+		case t.Kind == tIdent && t.Text == "test" && (p.after(1).Kind == tStr || p.after(1).Kind == tFStr) && p.after(2).is("{"):
+			p.next()
+			if n := p.next(); n.Kind == tFStr {
+				failAt(n.Pos, "", "the name of a test is a plain string")
+			} else {
+				prog.Tests = append(prog.Tests, &TestDecl{Pos: t.Pos, Name: n.Text, Body: p.block("fn")})
+			}
 		case t.is("struct"):
 			prog.Structs = append(prog.Structs, p.structDecl())
 		case t.is("enum"):
@@ -339,17 +365,21 @@ func (p *parser) looksLikeType() bool {
 
 func (p *parser) param(t *Token, typed bool) *Param {
 	q := &Param{Name: t.Text, Pos: t.Pos}
+	col := p.col
+	p.col = false
 	if p.accept(":") {
 		q.TE = p.typeExpr()
 		if u := p.peek(); u.Kind == tIdent && u.Text == "unique" {
 			p.next()
 			q.Unique = true
 		}
+		p.was(q, col, false)
 	} else if typed {
 		failAt(t.Pos, "write `"+t.Text+": type`", "`%s` needs a type", t.Text)
 	}
 	if typed && p.accept("=") {
 		q.Def = p.expr()
+		p.was(q, col, true)
 	}
 	return q
 }
@@ -557,10 +587,83 @@ func (p *parser) block(kind string) *Block {
 	return b
 }
 
+// attempt parses with f from token i, with a layout of its own, and puts the parser back as it was.
+// It returns the token at which f stopped, or -1 and the syntax error that stopped it.
+func (p *parser) attempt(i int, f func()) (end int, lay *layout, err *syntaxError) {
+	at, saved, depth, noLambda := p.i, p.lay, len(p.nl), p.noLambda
+	p.i, p.lay = i, newLayout()
+	defer func() {
+		if r := recover(); r != nil {
+			se, ok := r.(syntaxError)
+			if !ok {
+				panic(r)
+			}
+			end, err = -1, &se
+		}
+		lay, p.i, p.lay, p.nl, p.noLambda = p.lay, at, saved, p.nl[:depth], noLambda
+	}()
+	f()
+	return p.i, nil, nil
+}
+
+// assertStmt reads `assert x` and `assert x, "message"`, as in Python. `assert` is not a keyword: a
+// line where it can only be a name is left alone. Before `(` or `[` it may be a function or a variable
+// of the program, so the line is read both ways: the reading that gets further is taken, and if both
+// get to the same place, the checker knows whether the program has its own `assert`.
+func (p *parser) assertStmt() Stmt {
+	start := p.i
+	n := &p.toks[p.i+1]
+	switch {
+	case n.Kind == tOp && !strings.Contains("( [ { - ~", n.Text), n.Kind == tKeyword && strings.Contains("and or in else", n.Text), n.Kind == tNL, n.Kind == tEOF:
+		return nil
+	}
+	s := &AssertStmt{sp: sp{p.toks[start].Pos}}
+	end, lay, err := p.attempt(start+1, func() {
+		s.X = p.expr()
+		if p.accept(",") {
+			s.Msg = p.expr()
+		}
+	})
+	if n.is("(") || n.is("[") {
+		if endCall, layCall, _ := p.attempt(start, func() { s.Call = p.simple() }); endCall >= end && endCall >= 0 {
+			if endCall > end { // assert [0] = 5
+				s.X, s.Msg = nil, nil
+			}
+			end, lay, err = endCall, layCall, nil
+		} else {
+			s.Call = nil
+		}
+	}
+	if err != nil {
+		panic(*err)
+	}
+	for _, m := range [][2]map[int]bool{{p.lay.starts, lay.starts}, {p.lay.spaced, lay.spaced}, {p.lay.tight, lay.tight}} {
+		maps.Copy(m[0], m[1])
+	}
+	maps.Copy(p.lay.blocks, lay.blocks)
+	maps.Copy(p.lay.kinds, lay.kinds)
+	maps.Copy(p.lay.conds, lay.conds)
+	p.i, p.lay.spaced[start+1] = end, s.X != nil && (s.Call == nil || n.Pos != p.toks[start].End) // as written, if it may be a call
+	if last := p.toks[p.i-1]; p.src != "" {
+		lines := strings.Split(p.src[p.toks[start].Off:last.EndOff], "\n")
+		for i := range lines {
+			lines[i] = strings.TrimSpace(lines[i])
+		}
+		s.Text = strings.Join(lines, " ")
+	} else { // inside an f-string
+		s.Text = "assert"
+	}
+	return s
+}
+
 func (p *parser) stmt() Stmt {
 	t := p.peek()
 	s := sp{t.Pos}
 	switch {
+	case t.Kind == tIdent && t.Text == "assert":
+		if a := p.assertStmt(); a != nil {
+			return a
+		}
 	case t.is("let"):
 		return p.letStmt()
 	case t.is("while"):

@@ -1,0 +1,25 @@
+type Cents = int
+
+struct Line { what: str, n: int, price: Cents }
+
+struct Order {
+    by: User
+    lines: [Line]
+
+    fn total(self) -> Cents {
+        return sum(part_price(l) for l in self.lines)
+    }
+}
+
+let counter = 100
+
+# used by a global of another file, and uses one itself
+fn first_count() -> int {
+    return counter + 1
+}
+
+fn describe(o: Order) -> str {
+    counter += 1
+    log.append(o.by.name)
+    return f"{o.by.label()} ordered {len(o.lines)} lines for {o.total()}"
+}

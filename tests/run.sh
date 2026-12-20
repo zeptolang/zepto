@@ -1,5 +1,6 @@
 #!/bin/sh
-# Compile and run every tests/*.zepto, compare with the .out file next to it; then compare with Python.
+# Compile and run every tests/*.zepto, compare with the .out file next to it; then the formatter, a web
+# service, programs of several files (tests/files), and a comparison with Python.
 # usage: tests/run.sh path/to/zepto
 [ -x "$1" ] || { echo "usage: tests/run.sh path/to/zepto"; exit 2; }
 zepto=$(cd "$(dirname "$1")" && pwd)/$(basename "$1") bad=0
@@ -16,11 +17,33 @@ python3 fmt_check.py "$zepto" *.zepto > "$tmp/fmt" || { echo "FAIL fmt_check"; c
 "$zepto" fmt --check example.zepto || { echo "FAIL the example in SPEC.md is not in the standard style"; bad=1; }
 "$zepto" build web/store.zepto -o "$tmp/store" && python3 web/test_compact.py "$tmp/store" > "$tmp/web" && python3 web/test_store.py "$tmp/store" 7 400 >> "$tmp/web" ||
     { echo "FAIL web"; cat "$tmp/web"; bad=1; }
+python3 web/test_schema_syntax.py "$zepto" > "$tmp/schema" || { echo "FAIL schema syntax"; cat "$tmp/schema"; bad=1; }
+# a folder is one program: files/shop and files/web have several files each, files/errors holds broken ones
+same() { cmp -s "$tmp/got" "$1" || { echo "FAIL $1"; diff "$tmp/got" "$1" | head -10; bad=1; }; }
+cp -R files/shop "$tmp/shop" && "$zepto" build "$tmp/shop" && for how in index none fail; do "$tmp/shop/shop" $how; done > "$tmp/got" 2>&1
+same files/shop.out
+for d in files/errors/*/; do "$zepto" check "${d%/}" > "$tmp/got" 2>&1; same "${d%/}.out"; done
+(cd files/shop && "$zepto" check main.zepto; "$zepto" check users.zepto) > "$tmp/got" 2>&1 # one file of a program
+same files/alone.out
+cp -R files/shop "$tmp/two words" && "$zepto" check "$tmp/two words/users.zepto" 2>&1 | grep -q "build the folder: zepto check '.*/two words'$" || { echo "FAIL the folder in the help is not quoted"; bad=1; }
+"$zepto" fmt --check files/shop files/web > "$tmp/got" 2>&1 || { echo "FAIL fmt of a folder"; cat "$tmp/got"; bad=1; }
+"$zepto" build files/web -o "$tmp/fweb" && python3 files/test_web.py "$tmp/fweb" > "$tmp/web" || { echo "FAIL files/web"; cat "$tmp/web"; bad=1; }
+# programs that must be refused, each with exactly this message
+for f in errors/*.zepto; do "$zepto" check "$f" > "$tmp/got" 2>&1; same "${f%.zepto}.out"; done
+# tests in the language: testing/shop has tests that pass and tests that fail in every way, testing/slow one that never ends
+tested() { "$zepto" test "$@" > "$tmp/got" 2>&1; echo "exit $?" >> "$tmp/got"; }
+tested testing/shop; same testing/shop.out
+tested testing/shop "every test"; same testing/shop.some.out
+tested testing/shop "no such test"; same testing/shop.none.out
+ZEPTO_TEST_SECONDS=1 tested testing/slow; same testing/slow.out
+"$zepto" emit testing/shop | grep -q "zeptoTests\|func test_\|fails: " && { echo "FAIL tests are in the built program"; bad=1; }
+"$zepto" test ../examples/polls > "$tmp/got" 2>&1 || { echo "FAIL the tests of examples/polls"; cat "$tmp/got"; bad=1; }
 python3 diff_python.py > "$tmp/diff.zepto"
 python3 diff_python.py --expected > "$tmp/want"
 "$zepto" run "$tmp/diff.zepto" > "$tmp/got" 2>&1
 cmp -s "$tmp/got" "$tmp/want" || { echo "FAIL diff_python"; diff "$tmp/got" "$tmp/want" | head -10; bad=1; }
 for seed in 1 2; do python3 top_sort.py "$zepto" $seed > "$tmp/sort" || { echo "FAIL top_sort $seed"; cat "$tmp/sort"; bad=1; }; done
-python3 fuzz/zfuzz.py "$zepto" --quick --out "$tmp/fuzz" > "$tmp/fuzz.log" 2>&1 || { echo "FAIL fuzz (see tests/fuzz/README.md)"; tail -15 "$tmp/fuzz.log"; bad=1; }
+for t in http json escape atomic kill; do python3 web/hunt_$t.py "$zepto" --quick > "$tmp/hunt" 2>&1 || { echo "FAIL web/hunt_$t.py"; tail -5 "$tmp/hunt"; bad=1; }; done
+python3 fuzz/zfuzz.py "$zepto" --quick --out "$tmp/fuzz" > "$tmp/fuzz.log" 2>&1 || { echo "FAIL fuzz: the programs are kept in tests/fuzz/last-failure (see tests/fuzz/README.md)"; rm -rf fuzz/last-failure; cp -r "$tmp/fuzz" fuzz/last-failure; cp "$tmp/fuzz.log" fuzz/last-failure/; tail -15 "$tmp/fuzz.log"; bad=1; }
 [ $bad = 0 ] && echo "all tests pass"
 exit $bad

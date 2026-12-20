@@ -307,7 +307,7 @@ func (c *checker) routes() {
 		c.route(r)
 		shape := r.Method + " " + regexp.MustCompile(`\{[^}]*\}`).ReplaceAllString(r.Path, "{}")
 		if q, ok := seen[shape]; ok {
-			c.err(r.Pos, "", "the same route is already declared on line %d", q.Line)
+			c.d.add2(r.Pos, "also declared at", q, "", "the same route is declared twice")
 		}
 		seen[shape] = r.Pos
 	}
@@ -386,7 +386,7 @@ func (c *checker) route(r *RouteDecl) {
 			c.err(r.Ret.TP(), "", "%s", m)
 		}
 	}
-	r.fn = &FnDecl{Pos: r.Pos, Name: r.Method + " " + r.Path, Params: r.Params, Body: r.Body}
+	r.fn = &FnDecl{Pos: r.Pos, Name: r.Method + " " + r.Path, Params: r.Params, Body: r.Body, route: true}
 	var ps []*Type
 	for _, q := range r.Params {
 		ps = append(ps, q.t)

@@ -1,0 +1,7 @@
+fn count() -> int {
+    return helper() + 1
+}
+
+fn helper() -> int {
+    return seen
+}

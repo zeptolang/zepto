@@ -1,0 +1,5 @@
+main.zepto:2:5: error: global `ranked` needs its own value for its first value
+    let ranked = sorted(["bb", "a"], key=s => rank(s))
+        ^
+    it is used at main.zepto:5:16
+    help: give it a first value that does not use `ranked`

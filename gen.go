@@ -22,8 +22,8 @@ type gen struct {
 	prog      *Program
 	lines     []string
 	n         int
-	file      string
-	line      int
+	pos       Pos // the Zepto line of the code being written; none for what the compiler adds
+	quiet     bool
 	tuples    map[int]bool
 	helper    map[string]bool // enum and struct helpers already written or queued
 	queue     []func()
@@ -45,8 +45,8 @@ type fnGen struct {
 	tries int
 }
 
-func generate(p *Program, file string) string {
-	g := &gen{prog: p, file: file, tuples: map[int]bool{}, helper: map[string]bool{}, imported: map[string]string{}, callbacks: p.callbacks}
+func generate(p *Program) string {
+	g := &gen{prog: p, tuples: map[int]bool{}, helper: map[string]bool{}, imported: map[string]string{}, callbacks: p.callbacks}
 	for _, s := range p.Structs {
 		g.emit("type S_%s struct {", s.Name)
 		for _, f := range s.Fields {
@@ -79,6 +79,7 @@ func generate(p *Program, file string) string {
 	if len(p.Routes) > 0 {
 		g.routes(p.Routes)
 	}
+	g.schema(p)
 	for _, l := range p.Lets {
 		g.globals(l.Pat)
 	}
@@ -88,6 +89,7 @@ func generate(p *Program, file string) string {
 		g.assignPat(l.Pat, g.expr(l.X), false)
 	}
 	g.emit("}")
+	g.at(Pos{})
 	for _, f := range p.Fns {
 		g.function("f_"+f.Name, f)
 	}
@@ -100,6 +102,14 @@ func generate(p *Program, file string) string {
 		for _, m := range e.Methods {
 			g.function(methodGo(m), m)
 		}
+	}
+	if p.testing { // `zepto test` runs these instead of main
+		var list []string
+		for i, t := range p.Tests {
+			g.function(fmt.Sprintf("test_%d", i), t.fn)
+			list = append(list, fmt.Sprintf("{%q, %q, test_%d}", t.Name, fmt.Sprintf("%s:%d", p.Files[t.Pos.File].Name, t.Pos.Line), i))
+		}
+		g.emit("func init() { inTest, zeptoTests = true, []zeptoTest{%s} }", strings.Join(list, ", "))
 	}
 	for len(g.queue) > 0 {
 		f := g.queue[0]
@@ -116,7 +126,7 @@ func generate(p *Program, file string) string {
 		head += "import " + g.imported[path] + " " + strconv.Quote(path) + "\n"
 	}
 	head += fmt.Sprintf("\nvar _ = math.Pi\n\nconst goCallsBack = %v\n\n", p.callbacks)
-	return head + strings.Join(g.lines, "\n") + "\n"
+	return head + lineComments(strings.Join(g.lines, "\n"), strings.Count(head, "\n")) + "\n"
 }
 
 func (g *gen) emit(format string, args ...any) {
@@ -128,11 +138,42 @@ func (g *gen) emit(format string, args ...any) {
 
 func (g *gen) tmp() string { g.n++; return fmt.Sprintf("t%d", g.n) }
 
-// at makes Go report positions in the Zepto file.
+// at makes Go report what is written from here on as the Zepto line at p; without a line, as generated code.
 func (g *gen) at(p Pos) {
-	if p.Line > 0 {
-		g.lines = append(g.lines, fmt.Sprintf("//line %s:%d", g.file, p.Line))
+	if g.quiet || p == g.pos {
+		return
 	}
+	g.pos = p
+	if p.Line > 0 {
+		g.lines = append(g.lines, fmt.Sprintf("//line %s:%d", g.prog.Files[p.File].Name, p.Line))
+	} else {
+		g.lines = append(g.lines, lineOff)
+	}
+}
+
+const lineOff = "//line off"
+
+// lineComments finishes the //line comments. Go counts on from such a comment, but all the code that was
+// written for a Zepto line belongs to that line: the comment is repeated before every line of it.
+// Code that the compiler added gets back its place in the generated file, which has `before` lines above.
+func lineComments(code string, before int) string {
+	var out []string
+	cur, zepto := "", false
+	for _, l := range strings.Split(code, "\n") {
+		switch {
+		case l == lineOff:
+			cur = ""
+		case strings.HasPrefix(l, "//line "):
+			cur = l
+		case cur != "":
+			out, zepto = append(out, cur, l), true
+		case zepto:
+			out, zepto = append(out, fmt.Sprintf("//line prog.go:%d", before+len(out)+2), l), false
+		default:
+			out = append(out, l)
+		}
+	}
+	return strings.Join(out, "\n")
 }
 
 // --- types ---
@@ -399,10 +440,15 @@ func (g *gen) function(name string, f *FnDecl) {
 	if f.Self {
 		ps = strings.TrimSuffix(f.sym.Go+" "+g.typ(f.owner)+", "+ps, ", ")
 	}
-	g.at(f.Pos)
+	if g.at(f.Pos); f.Prelude { // its lines are not lines of the program
+		g.at(Pos{})
+	}
+	g.quiet = f.Prelude
 	g.emit("func %s(%s) %s {", name, ps, g.result(f.t.Ret))
 	g.body(f.Body, f.t.Ret)
 	g.emit("}")
+	g.quiet = false
+	g.at(Pos{})
 }
 
 func (g *gen) result(t *Type) string {
@@ -426,6 +472,7 @@ func (g *gen) body(b *Block, ret *Type) {
 
 // block writes the statements; a value block stores its last expression in target.
 func (g *gen) block(b *Block, target string) {
+	outer := g.pos
 	for i, s := range b.Stmts {
 		if b.val && i == len(b.Stmts)-1 {
 			x := s.(*ExprStmt).X
@@ -436,17 +483,51 @@ func (g *gen) block(b *Block, target string) {
 			} else {
 				g.emit("%s = %s", target, v)
 			}
-			return
+			break
 		}
 		g.stmt(s)
 	}
+	g.at(outer) // what follows the block belongs to the statement around it
 }
 
 func (g *gen) fn() *fnGen { return g.fns[len(g.fns)-1] }
 
+// assert writes `assert x`. If x is one comparison, a failure shows both sides.
+func (g *gen) assert(s *AssertStmt) {
+	cond, sides := "", `false, "", "", false`
+	if c, ok := s.X.(*Compare); ok && len(c.Ops) == 1 && !(c.Ops[0] == "!=" && (isNone(c.Xs[0]) || isNone(c.Xs[1]))) {
+		a := g.exprs(c.Xs...)
+		shown := [2]string{`"none"`, `"none"`}
+		for i, x := range c.Xs {
+			if !isNone(x) {
+				t := g.tmp()
+				g.emit("var %s %s = %s", t, g.typ(x.Type()), a[i])
+				a[i], shown[i] = t, g.show(x.Type())+"("+t+")"
+			}
+		}
+		cond = g.compare1(c, 0, c.Ops[0], a[0], a[1])
+		sides = fmt.Sprintf("true, %s, %s, %v", shown[0], shown[1], c.Ops[0] == "==" && c.ts[0] != nil && prune(c.ts[0]).K == kStruct)
+	} else {
+		cond = g.expr(s.X)
+	}
+	g.emit("if !(%s) {", cond)
+	msg := `""`
+	if _, lit := s.Msg.(*StrLit); s.Msg != nil && !lit { // a literal message is in the text already
+		msg = g.expr(s.Msg)
+	}
+	g.emit("assertFail(%q, %s, %s)", s.Text, msg, sides)
+	g.emit("}")
+}
+
 func (g *gen) stmt(s Stmt) {
 	g.at(s.SP())
 	switch s := s.(type) {
+	case *AssertStmt:
+		if s.own {
+			g.stmt(s.Call)
+		} else {
+			g.assert(s)
+		}
 	case *LetStmt:
 		v := g.expr(s.X)
 		if prune(s.X.Type()).K == kNever {

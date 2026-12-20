@@ -1,0 +1,67 @@
+# Tests of the polls service: `zepto test examples/polls`. Every test starts with empty tables.
+
+# token_of registers a user and logs in.
+fn token_of(name: str) -> str {
+    let who = Login(name, "correct horse")
+    assert call("POST", "/register", body=who).status == 201
+    let answer: {str: str} = parse_json(call("POST", "/login", body=who).body)
+    return answer["token"]
+}
+
+fn new_poll(token: str, question: str) -> PollOut {
+    let r = call("POST", "/polls", token=token, body=NewPoll(question, ["yes", "no"]))
+    assert r.status == 201, r.body
+    let p: PollOut = parse_json(r.body)
+    return p
+}
+
+test "register and log in" {
+    let ann = token_of("ann")
+    assert len(ann) == 32
+    assert call("POST", "/register", body=Login("ann", "another password")).status == 409
+    assert call("POST", "/login", body=Login("ann", "a wrong password")).status == 401
+    assert call("POST", "/login", body=Login("bob", "correct horse")).status == 401
+    assert call("POST", "/register", body={"username": "Bad Name", "password": "long enough"}).status == 400
+    let stored = User.find(username="ann")!
+    assert stored.password != "correct horse", "the password itself must not be stored"
+    assert Session.count() == 1
+}
+
+test "a poll needs a login, and only its owner deletes it" {
+    let ann = token_of("ann")
+    let bob = token_of("bob")
+    assert call("POST", "/polls", body=NewPoll("Tea?", ["yes", "no"])).status == 401
+    assert call("POST", "/polls", token="not a token", body=NewPoll("Tea?", ["yes", "no"])).status == 401
+    let p = new_poll(ann, "Tea?")
+    assert call("DELETE", f"/polls/{p.id}", token=bob).status == 403
+    assert call("DELETE", f"/polls/{p.id}").status == 401
+    assert Poll.count() == 1
+    assert call("DELETE", f"/polls/{p.id}", token=ann).status == 204
+    assert call("DELETE", f"/polls/{p.id}", token=ann).status == 404
+    assert Poll.count() == 0
+}
+
+test "a second vote is refused" {
+    let ann = token_of("ann")
+    let bob = token_of("bob")
+    let p = new_poll(ann, "Tea?")
+    assert call("POST", f"/polls/{p.id}/votes", token=ann, body={"option": 1}).status == 204
+    let again = call("POST", f"/polls/{p.id}/votes", token=ann, body={"option": 0})
+    assert again.status == 409, "voting twice must be refused"
+    assert call("POST", f"/polls/{p.id}/votes", token=bob, body={"option": 2}).status == 400
+    assert call("POST", f"/polls/{p.id}/votes", token=bob, body={"option": 1}).status == 204
+    assert len(Vote.all(poll_id=p.id)) == 2
+    let found: [PollOut] = parse_json(call("GET", "/polls?q=tea").body)
+    assert [q.votes for q in found] == [[0, 2]]
+}
+
+test "deleting a poll deletes its votes" {
+    let ann = token_of("ann")
+    let p = new_poll(ann, "Tea?")
+    let other = new_poll(ann, "Coffee?")
+    call("POST", f"/polls/{p.id}/votes", token=ann, body={"option": 0})
+    call("POST", f"/polls/{other.id}/votes", token=ann, body={"option": 1})
+    assert call("DELETE", f"/polls/{p.id}", token=ann).status == 204
+    assert [v.poll_id for v in Vote] == [other.id]
+    assert "Coffee?" in call("GET", f"/polls/{other.id}/page").body
+}

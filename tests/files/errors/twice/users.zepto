@@ -1,0 +1,12 @@
+import go "strings"
+import go "path" as web
+
+let limit = 4
+
+fn auth() -> int {
+    return 2
+}
+
+enum User { Guest, Admin }
+
+type Id = int

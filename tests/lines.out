@@ -1,0 +1,8 @@
+2
+division by zero
+index out of range [5] with length 2
+division by zero
+runtime error: index out of range [9] with length 2
+    at lines.zepto:4 in pick
+    at lines.zepto:21 in deep
+    at lines.zepto:44 in main

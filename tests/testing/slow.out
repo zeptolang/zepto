@@ -1,0 +1,11 @@
+ok    main.zepto:4   before
+started
+FAIL  main.zepto:8   this one never ends
+    still running after 1 second
+ok    main.zepto:15  after
+FAIL  main.zepto:19  the last one fails
+    main.zepto:20: assert rounds == 1
+        left:  0
+        right: 1
+4 tests, 2 failed
+exit 1

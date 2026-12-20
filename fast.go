@@ -189,8 +189,6 @@ func topSorts(f *FnDecl) {
 // fills are methods that change a list without giving it to anybody else.
 var fills = map[string]bool{"append": true, "extend": true, "insert": true, "clear": true}
 
-func before(a, b Pos) bool { return a.Line < b.Line || a.Line == b.Line && a.Col < b.Col }
-
 // bound accepts sums of numbers and parameters that never change, which can be computed early.
 func bound(e Expr, params, assigned map[*Sym]bool) bool {
 	switch e := e.(type) {
@@ -313,6 +311,9 @@ func optimize(p *Program) {
 	}
 	for _, r := range p.Routes {
 		each(r.fn)
+	}
+	for _, t := range p.Tests {
+		each(t.fn)
 	}
 	visitMethods(p, each)
 }

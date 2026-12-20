@@ -8,14 +8,26 @@ import (
 	"unicode/utf8"
 )
 
-// Pos is a 1-based source position.
-type Pos struct{ Line, Col int }
+// Pos is a 1-based source position. File is the number of the file in the program.
+type Pos struct {
+	Line, Col int
+	File      int
+}
+
+// Source is one file of a program. Name is what messages call it: its path inside the folder that was given.
+type Source struct {
+	Name string
+	Text string
+}
 
 // Diag is one compile error, with an optional hint that says how to fix it.
 type Diag struct {
-	Pos  Pos
-	Msg  string
-	Help string
+	Pos     Pos
+	Msg     string
+	Help    string
+	Also    string // what is at AlsoPos, such as "also declared at"
+	AlsoPos Pos
+	NoPos   bool // about the program as a whole
 }
 
 // Diags collects errors. The parser stops at the first one; the checker keeps going.
@@ -24,7 +36,12 @@ type Diags struct {
 }
 
 func (d *Diags) add(p Pos, help, format string, args ...any) {
-	m := Diag{p, fmt.Sprintf(format, args...), help}
+	d.add2(p, "", Pos{}, help, format, args...)
+}
+
+// add2 reports an error that has a second place.
+func (d *Diags) add2(p Pos, also string, alsoPos Pos, help, format string, args ...any) {
+	m := Diag{Pos: p, Msg: fmt.Sprintf(format, args...), Help: help, Also: also, AlsoPos: alsoPos}
 	for _, x := range d.list {
 		if x.Pos == m.Pos {
 			return // one error per place: later ones are usually consequences
@@ -33,28 +50,39 @@ func (d *Diags) add(p Pos, help, format string, args ...any) {
 	d.list = append(d.list, m)
 }
 
+func before(a, b Pos) bool {
+	return a.File < b.File || a.File == b.File && (a.Line < b.Line || a.Line == b.Line && a.Col < b.Col)
+}
+
 // Render prints the errors the way compilers usually do, with the source line and a caret.
-func (d *Diags) Render(file, src string) string {
+func (d *Diags) Render(files []*Source) string {
 	const limit = 10
-	sort.SliceStable(d.list, func(i, j int) bool {
-		a, b := d.list[i].Pos, d.list[j].Pos
-		return a.Line < b.Line || a.Line == b.Line && a.Col < b.Col
-	})
-	lines := strings.Split(src, "\n")
+	sort.SliceStable(d.list, func(i, j int) bool { return before(d.list[i].Pos, d.list[j].Pos) })
+	lines := map[int][]string{}
 	var b strings.Builder
 	for i, e := range d.list {
 		if i == limit {
 			fmt.Fprintf(&b, "... and %d more errors\n", len(d.list)-limit)
 			break
 		}
-		fmt.Fprintf(&b, "%s:%d:%d: error: %s\n", file, e.Pos.Line, e.Pos.Col, e.Msg)
-		if e.Pos.Line >= 1 && e.Pos.Line <= len(lines) {
-			line := strings.ReplaceAll(strings.TrimRight(lines[e.Pos.Line-1], "\r"), "\t", " ")
-			fmt.Fprintf(&b, "    %s\n", line)
-			if e.Pos.Col-1 <= len(line) {
-				pad := utf8.RuneCountInString(line[:e.Pos.Col-1])
-				fmt.Fprintf(&b, "    %s^\n", strings.Repeat(" ", pad))
+		if e.NoPos {
+			fmt.Fprintf(&b, "error: %s\n", e.Msg)
+		} else {
+			fmt.Fprintf(&b, "%s:%d:%d: error: %s\n", files[e.Pos.File].Name, e.Pos.Line, e.Pos.Col, e.Msg)
+			if lines[e.Pos.File] == nil {
+				lines[e.Pos.File] = strings.Split(files[e.Pos.File].Text, "\n")
 			}
+			if ls := lines[e.Pos.File]; e.Pos.Line >= 1 && e.Pos.Line <= len(ls) {
+				line := strings.ReplaceAll(strings.TrimRight(ls[e.Pos.Line-1], "\r"), "\t", " ")
+				fmt.Fprintf(&b, "    %s\n", line)
+				if e.Pos.Col-1 <= len(line) {
+					pad := utf8.RuneCountInString(line[:e.Pos.Col-1])
+					fmt.Fprintf(&b, "    %s^\n", strings.Repeat(" ", pad))
+				}
+			}
+		}
+		if e.Also != "" {
+			fmt.Fprintf(&b, "    %s %s:%d:%d\n", e.Also, files[e.AlsoPos.File].Name, e.AlsoPos.Line, e.AlsoPos.Col)
 		}
 		if e.Help != "" {
 			fmt.Fprintf(&b, "    help: %s\n", e.Help)
@@ -107,7 +135,7 @@ func init() {
 type syntaxError struct{ d Diag }
 
 func failAt(p Pos, help, format string, args ...any) {
-	panic(syntaxError{Diag{p, fmt.Sprintf(format, args...), help}})
+	panic(syntaxError{Diag{Pos: p, Msg: fmt.Sprintf(format, args...), Help: help}})
 }
 
 type lexer struct {
@@ -115,6 +143,7 @@ type lexer struct {
 	i         int
 	line, col int
 	toks      []Token
+	file      int
 	inner     bool // lexing the inside of an f-string
 	start     int  // where the current token starts
 	comments  []Comment
@@ -134,7 +163,7 @@ func lex(src string, at Pos, inner bool) []Token {
 }
 
 func lexAll(src string, at Pos, inner bool) ([]Token, []Comment) {
-	lx := &lexer{src: src, line: at.Line, col: at.Col, inner: inner}
+	lx := &lexer{src: src, line: at.Line, col: at.Col, file: at.File, inner: inner}
 	for lx.next() {
 	}
 	lx.start = lx.i
@@ -162,7 +191,7 @@ func (lx *lexer) comment(own bool) {
 	lx.comments = append(lx.comments, Comment{text, len(lx.toks), own, line})
 }
 
-func (lx *lexer) pos() Pos { return Pos{lx.line, lx.col} }
+func (lx *lexer) pos() Pos { return Pos{lx.line, lx.col, lx.file} }
 
 func (lx *lexer) emit(k TokKind, text string, p Pos) {
 	lx.toks = append(lx.toks, Token{Kind: k, Text: text, Pos: p, End: lx.pos(), Off: lx.start, EndOff: lx.i})

@@ -1,0 +1,73 @@
+# Tests that pass: what `call` does, and that every test starts from nothing.
+fn add(name: str, stock: int) -> Item {
+    let r = call("POST", "/items", body=NewItem(name, stock))
+    assert r.status == 201, r.body
+    let i: Item = parse_json(r.body)
+    return i
+}
+
+test "a new item is stored and read back" {
+    let tea = add("tea", 5)
+    assert tea.id == 1 and tea.stock == 5
+    let r = call("GET", "/items/1")
+    assert r.status == 200
+    assert r.type == "application/json"
+    assert r.body == "{\"id\": 1, \"name\": \"tea\", \"stock\": 5}"
+    assert Item.get(1)!.name == "tea"
+    assert served == 1 and names == ["tea"]
+}
+
+test "tables are empty at the start of every test" {
+    assert Item.count() == 0
+    assert add("cup", 1).id == 1
+}
+
+test "globals have their first values in every test" {
+    assert served == 0
+    assert names == []
+    served = 100
+}
+
+test "answers to bad requests are those of the server" {
+    assert call("GET", "/nowhere").status == 404
+    assert call("DELETE", "/items").status == 405
+    assert call("POST", "/items", body={"name": ""}).body == "{\"error\": \"name must have 1 to 20 characters\"}"
+    assert call("POST", "/items").status == 400
+    assert call("GET", "/items/x").status == 404
+    assert call("GET", "/items?min_stock=many").status == 400
+    assert call("HEAD", "/health").body == ""
+    assert call("GET", "/health").body == "ok"
+}
+
+test "query strings, tokens and headers reach the route" {
+    add("tea", 5)
+    add("cup", 1)
+    let found: [Item] = parse_json(call("GET", "/items?min_stock=2").body)
+    assert [i.name for i in found] == ["tea"]
+    let who: {str: str} = parse_json(call("GET", "/whoami", token="secret", headers={"X-Agent": "test"}).body)
+    assert who == {"token": "secret", "agent": "test"}
+    let moved = call("GET", "/moved")
+    assert moved.status == 302 and moved.headers["Location"] == "/items"
+}
+
+test "a route that fails changes nothing, and what the test did stays" {
+    let tea = Item.add(name="tea", stock=2)
+    tea.stock = 3
+    assert call("POST", "/items/1/take", body={"n": 5}).status == 409
+    assert tea.stock == 3
+    assert call("POST", "/items/1/take", body={"n": 2}).status == 200
+    assert Item.get(1)!.stock == 1
+    assert call("POST", "/items", body=NewItem("tea")).status == 409
+    assert Item.count() == 1
+}
+
+test "a failed assert can be caught like any failure" {
+    let seen = ""
+    try {
+        assert 1 + 1 == 3, "arithmetic"
+    } catch e {
+        seen = e
+    }
+    assert seen == "assert 1 + 1 == 3, \"arithmetic\"\n    left:  2\n    right: 3"
+    print("printed by a test")
+}

@@ -120,7 +120,7 @@ func topSorts(f *FnDecl) {
 					return false
 				}
 			case *Call:
-				if n.sortsList {
+				if _, inPlace := n.Fn.(*Field); n.sortsList && inPlace { // xs.sort(); sorted(xs) reads all of xs
 					if s := local(n.argv[0]); s != nil {
 						u := of(s)
 						u.sorts = append(u.sorts, n)

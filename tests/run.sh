@@ -46,6 +46,7 @@ cmp -s "$tmp/got" "$tmp/want" || { echo "FAIL diff_python"; diff "$tmp/got" "$tm
 for seed in 1 2; do python3 top_sort.py "$zepto" $seed > "$tmp/sort" || { echo "FAIL top_sort $seed"; cat "$tmp/sort"; bad=1; }; done
 for t in http json escape atomic kill; do python3 web/hunt_$t.py "$zepto" --quick > "$tmp/hunt" 2>&1 || { echo "FAIL web/hunt_$t.py"; tail -5 "$tmp/hunt"; bad=1; }; done
 python3 web/test_fetch.py "$zepto" > "$tmp/fetch" 2>&1 || { echo "FAIL web/test_fetch.py"; tail -20 "$tmp/fetch"; bad=1; }
+python3 web/test_every.py "$zepto" > "$tmp/every" 2>&1 || { echo "FAIL web/test_every.py"; tail -20 "$tmp/every"; bad=1; }
 # findings of tests/web/found that are fixed must stay fixed
 python3 web/test_html.py "$zepto" > "$tmp/html" 2>&1 || { echo "FAIL web/test_html.py"; tail -20 "$tmp/html"; bad=1; }
 sh web/found/run.sh "$zepto" 07 10 12 > "$tmp/found" 2>&1 || { echo "FAIL a fixed finding is back"; cat "$tmp/found"; bad=1; }

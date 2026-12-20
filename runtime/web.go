@@ -349,7 +349,7 @@ func answer(r *http.Request, maxBody int) (a *webAnswer) {
 		defer leaveRun()
 	}
 	if a = attempt(found, q, run); a == nil { // others wrote while a password was hashed: once more, alone
-		run.rerun, q.inside = true, false
+		run.rerun, run.next, q.inside = true, 0, false
 		a = attempt(found, q, run)
 	}
 	return a
@@ -366,7 +366,7 @@ func attempt(found *route, q *webRequest, run *routeRun) (a *webAnswer) {
 		if !found.reads {
 			rollback()
 		}
-		if run.again() {
+		if _, ok := x.(restartRun); ok {
 			a = nil
 			return
 		}
@@ -386,10 +386,6 @@ func attempt(found *route, q *webRequest, run *routeRun) (a *webAnswer) {
 	if a.status < 200 || a.status > 599 { // before the changes are stored
 		failf("the status of an answer must be from 200 to 599, not %d", a.status)
 	}
-	if run.again() {
-		rollback()
-		return nil
-	}
 	if !found.reads {
 		commit()
 	}
@@ -401,14 +397,29 @@ func attempt(found *route, q *webRequest, run *routeRun) (a *webAnswer) {
 // A route that changes tables holds the lock for its whole run, except while fetch waits and while a
 // password is hashed. While fetch waits others may change rows: SPEC says to read them again. A hash,
 // though, often stands between a check and the change it allows (register: find, then add), so if
-// another route wrote meanwhile, the route is undone and runs once more, from the start and alone
-// throughout; the hashes and the answers of fetch from the first run are used again, so the second
-// run is quick and asks no other service twice.
+// another route wrote meanwhile, the route stops right there (restartRun, which `try` does not catch),
+// is undone, and runs once more from the start, alone throughout: the hashes and the answers of fetch
+// from the first run are used again, so the second run is quick and asks no other service twice. So
+// the part before the first hash may run twice, the rest runs once, and there is never a third run.
 type routeRun struct {
-	stale, rerun bool
-	hashes       map[string]string
-	fetches      []fetchRecord
-	next         int // the next fetch of the run
+	rerun   bool // the second run: nothing gives up the lock for a hash
+	hashes  map[string]string
+	fetches []fetchRecord
+	next    int // the next fetch of the run
+}
+
+// hashWithoutLock switches the above off: false hashes under the lock, as 0.1 did (finding
+// runtime-09 is then open again).
+const hashWithoutLock = true
+
+// restartRun stops a route whose reads may be stale after a hash.
+type restartRun struct{}
+
+// notCaught lets restartRun through a `try` of the program.
+func notCaught(r any) {
+	if _, ok := r.(restartRun); ok {
+		panic(r)
+	}
 }
 
 type fetchRecord struct {
@@ -422,8 +433,6 @@ var (
 	writes    int                     // routes that could have changed something; under the lock
 	runs      = map[int64]*routeRun{} // of the goroutines that run a route; under the lock
 )
-
-func (run *routeRun) again() bool { return run != nil && run.stale && !run.rerun }
 
 func enterRun() *routeRun {
 	run := &routeRun{hashes: map[string]string{}}
@@ -471,7 +480,7 @@ func hashed(key string, f func() string) string {
 		return h
 	}
 	var h string
-	if run.rerun || changed() { // others must not see what this route has changed so far
+	if !hashWithoutLock || run.rerun || changed() { // others must not see what this route has changed so far
 		h = f()
 	} else {
 		before := writes
@@ -482,7 +491,9 @@ func hashed(key string, f func() string) string {
 			defer func() { <-hashSlots }()
 			h = f()
 		}()
-		run.stale = run.stale || writes != before
+		if run.hashes[key] = h; writes != before {
+			panic(restartRun{})
+		}
 	}
 	run.hashes[key] = h
 	return h
@@ -643,6 +654,85 @@ func (a *webAnswer) copy() *webAnswer {
 	return &c
 }
 
+// --- every ---
+
+type everyJob struct {
+	at     string // file:line
+	period func() float64
+	run    func()
+}
+
+var (
+	everys   []everyJob
+	stopping bool // serve is ending; under the lock
+)
+
+// startEverys computes the periods (main holds the lock) and starts one goroutine per block.
+func startEverys() {
+	for _, job := range everys {
+		secs := job.period()
+		if !(secs > 0) || secs > 1e9 {
+			failf("every (%s): the period must be more than 0 seconds, not %s", job.at, strconv.FormatFloat(secs, 'g', -1, 64))
+		}
+		go job.loop(time.Duration(secs * float64(time.Second)))
+	}
+}
+
+// loop runs the block one period after the start, then a period after each run started; a run that
+// takes longer is followed right away by the next one, never by two.
+func (job everyJob) loop(period time.Duration) {
+	next := time.Now().Add(period)
+	for {
+		time.Sleep(time.Until(next))
+		started := time.Now()
+		if !job.once() {
+			return
+		}
+		next = started.Add(period)
+	}
+}
+
+// once runs the block like a route that changes tables: alone, undone if it fails. It reports false
+// when serve is ending.
+func (job everyJob) once() bool {
+	lock.Lock()
+	defer lock.Unlock()
+	if stopping {
+		return false
+	}
+	defer func() { writes++ }()
+	var run *routeRun
+	if releasing {
+		run = enterRun()
+		defer leaveRun()
+	}
+	if !job.attempt(run) {
+		run.rerun, run.next = true, 0
+		job.attempt(run)
+	}
+	return true
+}
+
+// attempt reports false if the block has to run again (see routeRun).
+func (job everyJob) attempt(run *routeRun) (done bool) {
+	defer func() {
+		x := recover()
+		if x == nil {
+			return
+		}
+		rollback()
+		if _, ok := x.(restartRun); ok {
+			done = false
+			return
+		}
+		done = true
+		fmt.Fprintf(errLog, "every (%s): %s\n%s", job.at, errorText(x), zeptoTrace())
+	}()
+	job.run()
+	commit()
+	return true
+}
+
 // zeptoTrace lists the places in the Zepto program that led to the current failure.
 func zeptoTrace() string {
 	pcs := make([]uintptr, 64)
@@ -665,6 +755,7 @@ func serve_(port int, data string, maxBody int, host string) {
 		fail("serve() does not run in a test: reach the routes with call(method, path)")
 	}
 	openData(data)
+	startEverys()
 	flushOut()
 	srv := &http.Server{
 		ReadHeaderTimeout: 10 * time.Second, ReadTimeout: time.Minute, WriteTimeout: time.Minute, IdleTimeout: 2 * time.Minute,
@@ -710,6 +801,7 @@ func serve_(port int, data string, maxBody int, host string) {
 		err = nil
 	}
 	goLeave()
+	stopping = true // a block of `every` that runs now has finished: this goroutine holds the lock again
 	if journal.f != nil {
 		journal.f.Sync()
 		journal.f.Close()

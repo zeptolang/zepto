@@ -45,6 +45,34 @@ type RouteDecl struct {
 	binds  []string // per parameter: path, body, field, call, req, query
 }
 
+// EveryDecl is `every SECONDS { ... }`: work on a schedule while serve runs.
+type EveryDecl struct {
+	Pos    Pos
+	X      Expr // the period in seconds, computed once at the start of serve
+	Body   *Block
+	fn     *FnDecl
+	period *FnDecl
+}
+
+// atEvery: at the top level no line could start with `every` before 0.2, so the word is free there.
+func (p *parser) atEvery() bool {
+	t := p.peek()
+	return t.Kind == tIdent && t.Text == "every" && p.after(1).Kind != tNL && p.after(1).Kind != tEOF && !p.after(1).is("=")
+}
+
+func (p *parser) everyDecl() *EveryDecl {
+	d := &EveryDecl{Pos: p.next().Pos}
+	if p.at("{") {
+		failAt(p.peek().Pos, "write for example `every 3600 { ... }` for once an hour", "expected the number of seconds after `every`")
+	}
+	d.X = p.expr()
+	if !p.at("{") {
+		failAt(p.peek().Pos, "write for example `every 3600 { ... }` for once an hour", "expected `{` after the seconds of `every`, found %s", describe(p.peek()))
+	}
+	d.Body = p.block("fn")
+	return d
+}
+
 // rule parses "(...)" after a type.
 func (p *parser) rule(te TypeExpr) TypeExpr {
 	p.expect("(", "")
@@ -156,10 +184,15 @@ func servicePrelude(prog *Program, src string) {
 		addPrelude(prog, webPrelude)
 		addPrelude(prog, fetchPrelude)
 	}
+	if len(prog.Everys) > 0 {
+		addPrelude(prog, webPrelude)
+	}
 }
 
 // Built-in functions of services that are not called by name in programs: the prelude wraps them.
-func init() { builtinNames = append(builtinNames, "__fetch", "__fake_fetch") }
+func init() {
+	builtinNames = append(builtinNames, "__fetch", "__fake_fetch")
+}
 
 // serviceBuiltin checks the built-in functions of this file; ok is false for other names.
 func (c *checker) serviceBuiltin(e *Call, name string) (t *Type, ok bool) {
@@ -371,6 +404,20 @@ func indexable(t *Type) bool {
 }
 
 func (c *checker) routes() {
+	for _, d := range c.prog.Everys {
+		ret := &ReturnStmt{sp{d.X.P()}, d.X}
+		d.period = &FnDecl{Pos: d.Pos, Name: "every", Body: &Block{Pos: d.X.P(), End: d.X.P(), Stmts: []Stmt{ret}}}
+		d.period.t = fnOf(tyFloat)
+		saved := c.fn
+		c.fn = &fnCtx{ret: tyFloat}
+		c.push()
+		c.checkTo(&ret.X, tyFloat, "the seconds of `every`")
+		c.pop()
+		c.fn = saved
+		d.fn = &FnDecl{Pos: d.Pos, Name: "every", Body: d.Body, route: true}
+		d.fn.t = fnOf(tyVoid)
+		c.function(d.fn)
+	}
 	if len(c.prog.Routes) == 0 {
 		return
 	}
@@ -952,6 +999,11 @@ func (g *gen) routes(rs []*RouteDecl) {
 		}
 		g.emit("}")
 		list = append(list, fmt.Sprintf("{%q, splitPath(%q), bind_%d, %v}", r.Method, r.Path, i, readOnly(r, global, constant)))
+	}
+	for i, d := range g.prog.Everys {
+		g.function(fmt.Sprintf("every_%d", i), d.fn)
+		g.function(fmt.Sprintf("everyPeriod_%d", i), d.period)
+		g.emit("func init() { everys = append(everys, everyJob{%q, everyPeriod_%d, every_%d}) }", g.declaredAt(d.Pos), i, i)
 	}
 	g.emit("func init() { routes = []route{%s}", strings.Join(list, ", "))
 	g.emit("makeRequest = func(m, p, u string, h, v *Map[string, string], b string) any { return &S_Request{m, p, u, h, v, b} } }")

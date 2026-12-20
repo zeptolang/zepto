@@ -83,6 +83,24 @@ route POST "/register" (name: str = body, password: str = body) -> 201 str {
 
 route GET "/users/count" (name: str) -> int { return len(User.all(name=name)) }
 
+let before_hash = 0
+let after_hash = 0
+
+route POST "/signup" (name: str = body) -> 201 str {
+    before_hash += 1
+    let seen = fetch(up("/count")).body
+    try {
+        let h = hash_password("password1")
+        after_hash += 1
+        User.add(name=name, password=h)
+    } catch e {
+        fail(500, "the restart must not be caught: " + e)
+    }
+    return seen
+}
+
+route GET "/signup/stats" () -> {str: int} { return {"before": before_hash, "after": after_hash, "users": len(User)} }
+
 route POST "/bad-status" (n: int) -> Response {
     Note.add(text="bad status")
     return Response("x", status=n)
@@ -96,6 +114,9 @@ fn main() {
     serve(port=int(args()[0]), data=args()[1])
 }
 '''
+
+
+LOCK, COUNT = threading.Lock(), [0]
 
 
 class Upstream(BaseHTTPRequestHandler):
@@ -120,6 +141,10 @@ class Upstream(BaseHTTPRequestHandler):
         if u.path == "/sleep":
             time.sleep(float(parse_qs(u.query)["secs"][0]))
             return self.answer(200, "slept")
+        if u.path == "/count":
+            with LOCK:
+                COUNT[0] += 1
+            return self.answer(200, str(COUNT[0]))
         if u.path.startswith("/status/"):
             return self.answer(int(u.path.split("/")[2]), "from upstream", "application/json")
         if u.path == "/echo":
@@ -208,6 +233,34 @@ def check(c, s, race):
     got = s.parallel([lambda: s.post("/register", json={"name": name, "password": "password1"}).status for _ in range(12)])
     c(sorted(got) == [201] + [409] * 11, "of 12 registrations of one name one succeeds" + tag, sorted(got))
     c(s.get(f"/users/count?name={name}").text == "1", "one user is stored" + tag, s.get(f"/users/count?name={name}").text)
+
+    # a route that hashes while others write: the part before the hash may run twice, the rest once,
+    # never a third time, try does not catch the restart, and fetch does not ask twice
+    start_stats, start_count = s.get("/signup/stats").json(), COUNT[0]
+    stop = time.time() + 1e9
+    def writer():
+        while time.time() < stop:
+            s.post("/notes", json={"text": "busy"})
+    W = [threading.Thread(target=writer) for _ in range(4)]
+    [w.start() for w in W]
+    n = 24
+    took = []
+    def signup(i):
+        r, t = timed(lambda: s.post("/signup", json={"name": f"su{i}{tag}"}, timeout=60))
+        took.append(t)
+        return r.status
+    got = s.parallel([lambda i=i: signup(i) for i in range(n)])
+    stop = 0
+    [w.join() for w in W]
+    st = s.get("/signup/stats").json()
+    before, after, users = (st[k] - start_stats[k] for k in ("before", "after", "users"))
+    c(got == [201] * n, "every signup succeeds while others write" + tag, got)
+    c(after == n and users == n, "the part after the hash ran once per request" + tag, (after, users))
+    c(n <= before <= 2 * n, "the part before the hash ran at most twice per request" + tag, before)
+    c(before > n, "some routes did run twice (the restart was tried)" + tag, before)
+    c(COUNT[0] - start_count == n, "fetch asked the other service once per request" + tag, COUNT[0] - start_count)
+    c(max(took) < 10, "no signup starves while others write" + tag, round(max(took), 2))
+    c("restart must not be caught" not in log_text(s), "try does not catch the restart" + tag)
 
     # a status that HTTP has not is a 500, and the route changes nothing
     before = s.get("/notes/count").text

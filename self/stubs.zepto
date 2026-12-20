@@ -1,1 +1,0 @@
-fn format_source(src: str) -> str { return src }

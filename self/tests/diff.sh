@@ -1,11 +1,13 @@
 #!/bin/sh
 # Compares the compiler in self/ (written in Zepto) with the compiler in Go, stage by stage, on every
-# program we have: the tests, the examples, self/ itself, self/tests/cases and the collected model programs.
-#   usage: self/tests/diff.sh [STAGE...]      stages: tokens ast fmt check (default: all)
+# program we have: the tests, the examples, self/ itself, self/tests/_cases and the collected model programs.
+#   usage: self/tests/diff.sh [STAGE...]      stages: tokens ast fmt mangled check (default: all but check)
+# `mangled` formats four spoiled copies of each file: without indentation, without spaces around `,` `=` `+`
+# and before `{`, with trailing spaces and blank lines, and with 'single quotes' and deeper indentation.
 # Builds both compilers into build/. Prints "STAGE: N of M match" and the first differences; exit code 1 if any differ.
 # Set BENCH to the folder of collected programs (zepto-bench/results); by default it is looked for next to the repository.
 cd "$(dirname "$0")/../.." || exit 2
-stages=${*:-tokens ast fmt check}
+stages=${*:-tokens ast fmt mangled}
 mkdir -p build
 CGO_ENABLED=0 go build -trimpath -o build/zepto . || exit 2
 build/zepto build self -o build/self || exit 2
@@ -19,15 +21,30 @@ tmp=$(mktemp -d) && trap 'rm -rf "$tmp"' EXIT
     [ -n "$BENCH" ] && find "$BENCH" -name '*.pith' | sort
 } > "$tmp/files"
 [ -n "$BENCH" ] || echo "note: no collected programs found (set BENCH)"
+mkdir "$tmp/m"
+i=0
+while IFS= read -r f; do
+    i=$((i + 1))
+    sed 's/^[ 	]*//' "$f" > "$tmp/m/$i-a.zepto"
+    sed 's/, /,/g; s/ = /=/g; s/ + /+/g; s/ {$/{/; s/) {/){/g' "$f" > "$tmp/m/$i-b.zepto"
+    sed 's/$/   /; s/^\(.*\)$/\1\n/' "$f" > "$tmp/m/$i-c.zepto"
+    sed 's/"\([^"\\'"'"'{}]*\)"/'"'"'\1'"'"'/g; s/^\(    \)\(.*\)$/\1\1\2/' "$f" > "$tmp/m/$i-d.zepto"
+done < "$tmp/files"
+ls "$tmp"/m/*.zepto > "$tmp/mangled"
 bad=0
 for stage in $stages; do
     n=0 same=0 shown=0
+    list=$tmp/files
+    [ $stage = mangled ] && list=$tmp/mangled
     while IFS= read -r f; do
         n=$((n + 1))
         case $stage in
         check) # the messages of `zepto check`, and its exit code
             build/zepto check "$f" > "$tmp/want" 2>&1; echo "exit $?" >> "$tmp/want"
             build/self check "$f" > "$tmp/got" 2>&1; echo "exit $?" >> "$tmp/got" ;;
+        mangled)
+            build/zepto emit --fmt "$f" > "$tmp/want" 2>&1
+            build/self fmt "$f" > "$tmp/got" 2>&1 ;;
         *)
             build/zepto emit --$stage "$f" > "$tmp/want" 2>&1
             build/self $stage "$f" > "$tmp/got" 2>&1 ;;
@@ -41,7 +58,7 @@ for stage in $stages; do
             fi
             shown=$((shown + 1))
         fi
-    done < "$tmp/files"
+    done < "$list"
     echo "$stage: $same of $n match"
     [ $same = $n ] || bad=1
 done

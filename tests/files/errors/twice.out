@@ -6,6 +6,10 @@ main.zepto:16:1: error: the same route is declared twice
     route GET "/users/{id}" (id: int) -> str {
     ^
     also declared at api/routes.zepto:1:1
+main.zepto:20:1: error: the same `drop` is already written on line 9
+    drop Basket
+    ^
+    the other is at api/routes.zepto:9:1
 users.zepto:2:1: error: two packages are called `web`
     import go "path" as web
     ^

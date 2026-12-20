@@ -225,7 +225,7 @@ func (c *checker) schema() {
 	for _, d := range c.prog.Drops {
 		key := d.Table + "." + d.Col
 		if q, ok := seen[key]; ok {
-			c.err(d.Pos, "", "the same `drop` is already written on line %d", q.Line)
+			c.d.add2(d.Pos, "the other is at", q, "", "the same `drop` is already written on line %d", q.Line)
 			continue
 		}
 		seen[key] = d.Pos
@@ -261,7 +261,7 @@ func (c *checker) schema() {
 				c.err(m.Row.TE.TP(), "write `migrate (row: SomeTable) { ... }`", "`migrate` changes the stored rows of a table, and %s is not a table", m.Row.t)
 			}
 		} else if o := first[m.table]; o != nil {
-			c.err(m.Pos, "put both into one `migrate`", "table `%s` already has a `migrate` on line %d", m.table.Name, o.Pos.Line)
+			c.d.add2(m.Pos, "the other is at", o.Pos, "put both into one `migrate`", "table `%s` already has a `migrate` on line %d", m.table.Name, o.Pos.Line)
 		} else {
 			first[m.table] = m
 		}
@@ -294,7 +294,7 @@ func (c *checker) schema() {
 // --- generated code ---
 
 // declaredAt is where a declaration stands, for messages of the running program.
-func (g *gen) declaredAt(p Pos) string { return g.file + ":" + strconv.Itoa(p.Line) }
+func (g *gen) declaredAt(p Pos) string { return g.prog.Files[p.File].Name + ":" + strconv.Itoa(p.Line) }
 
 // schema declares the tables with everything that decides how stored rows are read: columns, types
 // all the way down, `was`, `drop` and the migrates. Each declaration is one line of Go.

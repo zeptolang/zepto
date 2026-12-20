@@ -16,3 +16,5 @@ struct User { name: str }
 route GET "/users/{id}" (id: int) -> str {
     return "one"
 }
+
+drop Basket

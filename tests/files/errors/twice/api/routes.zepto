@@ -5,3 +5,5 @@ route GET "/users/{name}" (name: str) -> str {
 fn main() {}
 
 type Id = str
+
+drop Basket

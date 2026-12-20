@@ -62,6 +62,8 @@ func (p *Program) add(q *Program) {
 	p.Types = append(p.Types, q.Types...)
 	p.Lets = append(p.Lets, q.Lets...)
 	p.Routes = append(p.Routes, q.Routes...)
+	p.Drops = append(p.Drops, q.Drops...)
+	p.Migrates = append(p.Migrates, q.Migrates...)
 }
 
 func newParser(toks []Token) *parser {

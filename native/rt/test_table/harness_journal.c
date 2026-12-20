@@ -40,10 +40,11 @@ void rt_err_str(Str *s);
 
 static const char all_cols[] = "id: int, i: int, f: float, g: big, b: bool, s: str, li: [int], ls: [str], lb: [bool], lf: [float], "
     "si: {int}, ss: {str}, ms: {str: float}, mi: {int: [str]}, tu: (int, str), to: (float, bool)?, oi: int?, os: str?, ol: [big]?, "
-    "ad: Addr, oa: Addr?, la: [Addr], sh: Shape, oh: Shape?, side: Side, j: Json, mj: {str: Json}";
+    "ad: Addr, oa: Addr?, la: [Addr], sh: Shape, oh: Shape?, side: Side, j: Json, mj: {str: Json}, "
+    "ta: (int, Addr), ma: {str: Addr}, mia: {int: Addr}, ra: RecA?, rb: RecB?";
 static const char key_cols[] = "id: int, name: str, n: int, x: str, f: float", ref_cols[] = "id: int, key: int, up: int?, note: str";
 
-static struct { Str *name; Desc *d; } named[8]; // the types that have a name
+static struct { Str *name; Desc *d; } named[16]; // the types that have a name
 static i64 nnamed;
 static TypeEnv env;
 static TableDecl *All, *Key, *Ref;
@@ -95,6 +96,7 @@ static Desc *desc_of(SType *t) {
 }
 
 static Str *check_zip(u64 v) { return rule_range_int((i64)v, 1, 0, 1, 99999); }
+static Str *check_reca_x(u64 v) { return rule_range_int((i64)v, 1, 0, 1, 5); }
 static Str *check_n(u64 v) { return rule_range_int((i64)v, 1, 0, 1, 9); }
 static Str *check_x(u64 v) { return rule_size(rt_runecount((Str *)v), 1, 3, S("character")); }
 static u64 def_0(void) { return 0; }
@@ -137,17 +139,21 @@ static i64 col(TableDecl *t, Str *name) {
 static void dflt(Desc *d, i64 i, u64 (*f)(void)) { d->args[1 + 2 * d->n + i] = (Desc *)f; }
 
 static void declare(void) {
-    static TypeDecl types[3];
+    static TypeDecl types[5];
     types[0] = (TypeDecl){S("Side"), S("enum{Left, Right}")};
-    types[1] = (TypeDecl){S("Shape"), S("enum{Dot, Circle(r: float), Pair(int, int), At(a: Addr, note: str?)}")};
+    types[1] = (TypeDecl){S("Shape"), S("enum{Dot, Circle(r: float), Pair(int, int), At(a: Addr, note: str?), Wrap(Addr)}")};
     types[2] = (TypeDecl){S("Addr"), S("struct{city: str, zip: int =, tags: [str] =}")};
+    types[3] = (TypeDecl){S("RecA"), S("struct{b: RecB? =, x: int =}")};
+    types[4] = (TypeDecl){S("RecB"), S("struct{a: RecA? =}")};
     ProgramDecl *p = rt_alloc(sizeof *p, SCAN);
-    p->types = rt_alloc(4 * sizeof(TypeDecl), SCAN), p->ntypes = 4, p->serves = 1;
-    for (i64 i = 0; i < 3; i++) p->types[i] = types[i], env_add(&env, types[i].name, types[i].text);
-    p->types[3] = (TypeDecl){S("Json"), S("json")};
+    p->types = rt_alloc(6 * sizeof(TypeDecl), SCAN), p->ntypes = 6, p->serves = 1;
+    for (i64 i = 0; i < 5; i++) p->types[i] = types[i], env_add(&env, types[i].name, types[i].text);
+    p->types[5] = (TypeDecl){S("Json"), S("json")};
     All = table("All", AT_ALL, all_cols), Key = table("Key", AT_KEY, key_cols), Ref = table("Ref", AT_REF, ref_cols);
-    Desc *addr = named_desc(S("Addr"));
+    Desc *addr = named_desc(S("Addr")), *reca = named_desc(S("RecA")), *recb = named_desc(S("RecB"));
     dflt(addr, 1, def_0), dflt(addr, 2, def_list), addr->args[1 + 3 * 3 + 1] = (Desc *)check_zip;
+    dflt(reca, 0, def_0), dflt(reca, 1, def_0), reca->args[1 + 3 * 2 + 1] = (Desc *)check_reca_x;
+    dflt(recb, 0, def_0);
     dflt(All->row, 1, def_7), dflt(All->row, 5, def_dflt), dflt(All->row, 6, def_ints);
     Key->cols[1].flags |= COL_UNIQUE, Key->cols[2].check = check_n, Key->cols[3].check = check_x, dflt(Key->row, 4, def_half);
     Key->nsets = 1, Key->sets = rt_alloc(24, ATOMIC), Key->sets[0] = 2, Key->sets[1] = 2, Key->sets[2] = 3;
@@ -231,7 +237,7 @@ static Str *op(JNode *o) {
     JNode *up = json_field(o, S("up"));
 #define IS(t) strEq(k, S(t))
     if (IS("all")) {
-        u64 r[32] = {0};
+        u64 r[64] = {0};
         for (i64 c = 1; c < All->ncols; c++) r[c] = value(o, All, c);
         return showInt((i64)table_add(All, r)[0]);
     }
@@ -245,6 +251,57 @@ static Str *op(JNode *o) {
         table_before(All, r), map_set((void *)r[13], (u64)num(o, "n"), (u64)l), table_after(All, r);
     }
     else if (IS("city")) { Row r = need(All, o); table_before(All, r), *(u64 *)r[19] = (u64)str(o, "s"), table_after(All, r); }
+    else if (IS("nest")) {
+        Str *t = str(o, "t");
+        u64 *a = rt_alloc(24, SCAN);
+        a[0] = (u64)str(o, "s"), a[1] = (u64)num(o, "n"), a[2] = (u64)list_new(0, 8, SCAN);
+        if (strEq(t, S("add"))) {
+            u64 r[64] = {0};
+            for (i64 c = 1; c < All->ncols; c++) r[c] = value(o, All, c);
+            r[19] = (u64)a;
+            return showInt((i64)table_add(All, r)[0]);
+        }
+        Row r = need(All, o);
+        if (strEq(t, S("ad"))) { table_before(All, r), ((u64 *)r[19])[1] = (u64)num(o, "n"), table_after(All, r); }
+        else if (strEq(t, S("oa"))) { table_before(All, r), r[20] = (u64)a, table_after(All, r); }
+        else if (strEq(t, S("la"))) {
+            u64 *ok = rt_alloc(24, SCAN);
+            ok[0] = (u64)S("ok"), ok[1] = 1, ok[2] = (u64)list_new(0, 8, SCAN);
+            List *l = list_new(0, 8, SCAN);
+            list_push(l, (u64)ok), list_push(l, (u64)a);
+            table_before(All, r), r[21] = (u64)l, table_after(All, r);
+        }
+        else if (strEq(t, S("sh_at"))) {
+            u64 *e = rt_alloc(24, SCAN);
+            e[0] = 3, e[1] = (u64)a, e[2] = 0;
+            table_before(All, r), r[22] = (u64)e, table_after(All, r);
+        }
+        else if (strEq(t, S("sh_wrap")) || strEq(t, S("oh"))) {
+            u64 *e = rt_alloc(16, SCAN);
+            e[0] = 4, e[1] = (u64)a;
+            table_before(All, r), r[strEq(t, S("oh")) ? 23 : 22] = (u64)e, table_after(All, r);
+        }
+        else if (strEq(t, S("ta"))) {
+            u64 *tu = rt_alloc(16, SCAN);
+            tu[0] = 7, tu[1] = (u64)a;
+            table_before(All, r), r[27] = (u64)tu, table_after(All, r);
+        }
+        else if (strEq(t, S("ma"))) {
+            void *m = map_new(Text, SCAN, SCAN);
+            map_set(m, (u64)str(o, "x"), (u64)a);
+            table_before(All, r), r[28] = (u64)m, table_after(All, r);
+        }
+        else if (strEq(t, S("mia"))) {
+            void *m = map_new(All->row->args[2], ATOMIC, SCAN);
+            map_set(m, (u64)(i64)-5, (u64)a);
+            table_before(All, r), r[29] = (u64)m, table_after(All, r);
+        }
+        else if (strEq(t, S("rb"))) {
+            u64 *ra = rt_alloc(16, SCAN), *rb = rt_alloc(8, SCAN);
+            ra[0] = 0, ra[1] = (u64)num(o, "n"), rb[0] = (u64)ra;
+            table_before(All, r), r[31] = (u64)rb, table_after(All, r);
+        }
+    }
     else if (IS("key")) { u64 r[5] = {0, (u64)str(o, "s"), (u64)num(o, "n"), (u64)str(o, "x"), def_half()}; return showInt((i64)table_add(Key, r)[0]); }
     else if (IS("name")) set(Key, o, 1, (u64)str(o, "s"));
     else if (IS("n")) set(Key, o, 2, (u64)num(o, "n"));

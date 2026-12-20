@@ -31,6 +31,7 @@ void *map_new(Desc *kd, i64 kkind, i64 vkind);
 i64 map_next(void *m, i64 i, i64 n);
 u64 map_key(void *m, i64 i);
 u64 map_val(void *m, i64 i);
+Str *showInt(i64 v);
 void map_set(void *m, u64 k, u64 v);
 
 // --- values ---
@@ -496,11 +497,149 @@ Str *table_dangling(Table *t, Row r, i64 *col) {
     return 0;
 }
 
+// The rules of the fields of structs inside a value (row.addr.floor = 99), which loading the row checks too.
+// rules_in matches deepRules in web.go: each top-level type uses a fresh seen set so mutual recursion is never
+// mis-cached, and only top-level results are cached in rule_cache.
+typedef struct DescSet {
+    Desc **p;
+    i64 n, cap;
+    Desc *init[64];
+} DescSet;
+
+static bool set_add(DescSet *s, Desc *d) {
+    for (i64 i = 0; i < s->n; i++)
+        if (s->p[i] == d) return false;
+    if (s->n == s->cap) {
+        i64 c = s->cap * 2;
+        Desc **b = rt_alloc(c * sizeof(Desc *), SCAN);
+        memcpy(b, s->p, s->n * sizeof(Desc *));
+        s->p = b, s->cap = c;
+    }
+    s->p[s->n++] = d;
+    return true;
+}
+
+static bool needs_rules(Desc *d, DescSet *seen) {
+    switch (d->kind) {
+    case K_STRUCT:
+        if (!set_add(seen, d)) return false;
+        for (i64 i = 0; i < d->n; i++)
+            if (d->args[1 + 3 * d->n + i] || needs_rules(d->args[2 + 2 * i], seen)) return true;
+        return false;
+    case K_ENUM:
+        if (!set_add(seen, d)) return false;
+        for (i64 v = 0; v < d->n; v++) {
+            Variant *k = (Variant *)d->args[1 + v];
+            for (i64 i = 0; i < k->n; i++)
+                if (needs_rules(k->args[i], seen)) return true;
+        }
+        return false;
+    case K_LIST:
+    case K_OPT:
+        return needs_rules(d->args[0], seen);
+    case K_TUPLE:
+        for (i64 i = 0; i < d->n; i++)
+            if (needs_rules(d->args[i], seen)) return true;
+        return false;
+    case K_MAP:
+        return needs_rules(d->args[1], seen);
+    }
+    return false;
+}
+
+typedef struct RuleCache {
+    Desc *d;
+    bool has;
+} RuleCache;
+
+static RuleCache *rule_cache;
+static i64 nrule_cache, caprule_cache;
+
+static bool rules_in(Desc *d) {
+    if (d->kind != K_STRUCT && d->kind != K_ENUM && d->kind != K_LIST && d->kind != K_OPT && d->kind != K_TUPLE && d->kind != K_MAP) return false;
+    for (i64 i = 0; i < nrule_cache; i++)
+        if (rule_cache[i].d == d) return rule_cache[i].has;
+    bool was = rt_arena_on;
+    rt_arena_on = false;
+    DescSet seen = {0, 0, 64, {0}};
+    seen.p = seen.init;
+    bool has = needs_rules(d, &seen);
+    rule_cache = grown(rule_cache, nrule_cache, &caprule_cache, sizeof(RuleCache));
+    rule_cache[nrule_cache++] = (RuleCache){d, has};
+    rt_arena_on = was;
+    return has;
+}
+
+static void warm_rules(Desc *d, DescSet *seen) {
+    if (d->kind != K_STRUCT && d->kind != K_ENUM && d->kind != K_LIST && d->kind != K_OPT && d->kind != K_TUPLE && d->kind != K_MAP) return;
+    if (!set_add(seen, d)) return;
+    rules_in(d);
+    switch (d->kind) {
+    case K_STRUCT:
+        for (i64 i = 0; i < d->n; i++) warm_rules(d->args[2 + 2 * i], seen);
+        break;
+    case K_ENUM:
+        for (i64 v = 0; v < d->n; v++) {
+            Variant *k = (Variant *)d->args[1 + v];
+            for (i64 i = 0; i < k->n; i++) warm_rules(k->args[i], seen);
+        }
+        break;
+    case K_MAP:
+        warm_rules(d->args[1], seen);
+        break;
+    default:
+        for (i64 i = 0; i < (d->kind == K_TUPLE ? d->n : 1); i++) warm_rules(d->args[i], seen);
+    }
+}
+
+// The first broken rule inside v, as ".floor must be at most 50" or "[2].floor ...", or 0.
+static Str *rules_inside(Desc *d, u64 v) {
+    if (!rules_in(d)) return 0;
+    Str *m;
+    switch (d->kind) {
+    case K_STRUCT:
+        for (i64 i = 0; i < d->n; i++) {
+            Str *(*check)(u64) = (Str * (*)(u64)) d->args[1 + 3 * d->n + i], *name = (Str *)d->args[1 + 2 * i];
+            u64 x = ((u64 *)v)[i];
+            if (check && (m = check(x))) return rt_sprintf(".%s %s", name, m);
+            if ((m = rules_inside(d->args[2 + 2 * i], x))) return rt_sprintf(".%s%s", name, m);
+        }
+        return 0;
+    case K_ENUM: {
+        Variant *k = (Variant *)d->args[1 + ((u64 *)v)[0]];
+        for (i64 i = 0; i < k->n; i++)
+            if ((m = rules_inside(k->args[i], ((u64 *)v)[1 + i]))) return rt_sprintf("(%s).%d%s", k->name, i, m);
+        return 0;
+    }
+    case K_LIST:
+        for (i64 i = 0; i < ((List *)v)->len; i++)
+            if ((m = rules_inside(d->args[0], list_get((List *)v, i)))) return rt_sprintf("[%d]%s", i, m);
+        return 0;
+    case K_OPT:
+        return v ? rules_inside(d->args[0], boxed(d->args[0]) ? *(u64 *)v : v) : 0;
+    case K_TUPLE:
+        for (i64 i = 0; i < d->n; i++)
+            if ((m = rules_inside(d->args[i], ((u64 *)v)[i]))) return rt_sprintf("[%d]%s", i, m);
+        return 0;
+    case K_MAP: {
+        void *x = (void *)v;
+        i64 n = *(i64 *)x;
+        for (i64 i = map_next(x, 0, n); i >= 0; i = map_next(x, i + 1, n))
+            if ((m = rules_inside(d->args[1], map_val(x, i)))) {
+                u64 key = map_key(x, i);
+                return rt_sprintf("[%s]%s", d->args[0]->kind == K_STR ? (Str *)key : showInt((i64)key), m);
+            }
+        return 0;
+    }
+    }
+    return 0;
+}
+
 Str *table_rule(Table *t, Row r) {
     for (i64 c = 0; c < t->d->ncols; c++) {
-        if (!t->d->cols[c].check) continue;
-        Str *m = t->d->cols[c].check(r[c]);
+        Str *m = t->d->cols[c].check ? t->d->cols[c].check(r[c]) : 0;
         if (m) return rt_sprintf("%s %s", t->d->cols[c].name, m);
+        if ((m = rules_inside(field_desc(t->d->row, c), r[c]))) return rt_sprintf("%s%s", t->d->cols[c].name, m);
     }
     return 0;
 }
@@ -933,11 +1072,18 @@ void tables_init(ProgramDecl *p) {
     program = p;
     journal_init(p);
     tx.no = 1;
+    rule_cache = 0, nrule_cache = caprule_cache = 0;
+    DescSet seen = {0, 0, 64, {0}};
+    seen.p = seen.init;
     for (i64 i = 0; i < p->ntables; i++) {
         Table *t = rt_alloc(sizeof(Table), SCAN);
         t->d = p->tables[i];
         t->index = rt_alloc(8 * t->d->ncols, SCAN);
-        for (i64 c = 0; c < t->d->ncols; c++) t->deep = t->deep || copies(field_desc(t->d->row, c));
+        for (i64 c = 0; c < t->d->ncols; c++) {
+            Desc *fd = field_desc(t->d->row, c);
+            t->deep = t->deep || copies(fd);
+            warm_rules(fd, &seen);
+        }
         p->tables[i]->table = t;
     }
     for (i64 pass = 0; pass < 2; pass++) { // who refers to whom, in the order of the declarations

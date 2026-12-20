@@ -560,8 +560,43 @@ def migrates():
                       "the names are not recorded": re.sub(rb'"migrated": .*?\]\]', b'"migrated": ["x", "y"]', fresh) + line}.items(): compare_file(what, raw, "refm", env)
 
 
+def nested_rules():
+    """Rules of fields of structs inside a column (struct, optional, list, tuple, enum, map, mutual recursion): Go vs C."""
+    for arena in (False, True):
+        g, n = Go(folder("nr_go")), Native(folder("nr_native")); n.arena = arena
+        check(g.start() is None and n.start() is None, f"nested_rules start (arena={arena})")
+        check(g.run(b'[{"k": "all"}]') == n.run(b'[{"k": "all"}]') == (200, b"1"), "nested_rules init")
+        cases = [
+            ("add", {"k": "nest", "t": "add", "s": "x", "n": 100000}),
+            ("ad", {"k": "nest", "t": "ad", "id": 1, "n": 100000}),
+            ("oa", {"k": "nest", "t": "oa", "id": 1, "s": "x", "n": -1}),
+            ("la", {"k": "nest", "t": "la", "id": 1, "s": "x", "n": 100000}),
+            ("sh_at", {"k": "nest", "t": "sh_at", "id": 1, "s": "x", "n": 100000}),
+            ("sh_wrap", {"k": "nest", "t": "sh_wrap", "id": 1, "s": "x", "n": 100000}),
+            ("oh", {"k": "nest", "t": "oh", "id": 1, "s": "x", "n": 100000}),
+            ("ta", {"k": "nest", "t": "ta", "id": 1, "s": "x", "n": 100000}),
+            ("ma", {"k": "nest", "t": "ma", "id": 1, "s": "x", "x": "home", "n": 100000}),
+            ("mia", {"k": "nest", "t": "mia", "id": 1, "s": "x", "n": 100000}),
+            ("rb", {"k": "nest", "t": "rb", "id": 1, "n": 9}),
+            ("ok_rb", {"k": "nest", "t": "rb", "id": 1, "n": 5}),
+            ("ok_ad", {"k": "nest", "t": "ad", "id": 1, "n": 12345}),
+        ]
+        for what, op in cases:
+            line = json.dumps([op]).encode()
+            a, b = g.run(line), n.run(line)
+            want_status = 200 if what.startswith("ok_") else 409
+            check(a == b and a[0] == want_status, f"nested_rules {what} (arena={arena})", a, b)
+        check(g.run(DUMP) == n.run(DUMP), f"nested_rules dump (arena={arena})")
+        check(same_file(data(g.d)) == same_file(data(n.d)), f"nested_rules file (arena={arena})")
+        g.stop(); n.stop()
+        # Both must restart cleanly on what was written.
+        check(g.start() is None and n.start() is None, f"nested_rules restart (arena={arena})")
+        check(g.run(DUMP) == n.run(DUMP), f"nested_rules dump after restart (arena={arena})")
+        g.stop(); n.stop()
+
+
 base = base_file()
-migrates(); votes(); disk(base); calls(base); turns(base); turns(base, True); cut_lines(base); damaged(base)
+migrates(); votes(); nested_rules(); disk(base); calls(base); turns(base); turns(base, True); cut_lines(base); damaged(base)
 for seed in range(2):
     for w, r in ((Native, Go), (Go, Native), (Native, Native)): kills(w, r, seed)
 for seed in range(1, SEEDS + 1): scripts(seed, seed % 2 == 0)

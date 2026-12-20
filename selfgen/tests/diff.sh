@@ -8,6 +8,7 @@
 #   bin/heavy selfgen/tests/diff.sh              everything (in the dev container)
 #   SAMPLE=10 selfgen/tests/diff.sh              about 10 programs of each set
 #   ONLY=tests selfgen/tests/diff.sh             one set
+#   PART=K/N ...                                 every N-th program of each set, from the K-th (short runs)
 #   BIN=1 ...                                    also cmp the executables of zc build and zepto build --native, both targets
 # Exit status 1 on any difference (KEEP=DIR keeps the sources and both texts), 3 if all matched but the run
 # was not complete (the last line says НЕПОЛНЫЙ ПРОГОН and why), 0 if complete and all the same.
@@ -24,4 +25,5 @@ set -- build/zepto build/zc --random "${RANDOM_N:-3000}" --seed "${SEED:-7}" --j
 [ -n "$KEEP" ] && set -- "$@" --keep "$KEEP"
 [ -n "$ONLY" ] && set -- "$@" --only "$ONLY"
 [ -n "$BIN" ] && set -- "$@" --bin "$BIN"
+[ -n "$PART" ] && set -- "$@" --part "$PART"
 exec python3 selfgen/tests/diff.py "$@"

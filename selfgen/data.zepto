@@ -79,6 +79,7 @@ fn empty_of(g: NG, t: Type) -> NVal {
 }
 
 fn conv_data(g: NG, kind: str, t: Type, x: NVal) -> NVal {
+    if kind == "text" { return NVal(x.r, t) }  # Html as the body of a Response: the same string
     if kind == "opt" {
         if x.r == no_reg or ptr_like(x.t) { return NVal(x.r, t) }
         return NVal(g.rt("rt_box", t, [g.word(x)]), t)
@@ -224,7 +225,10 @@ fn expr_data(g: NG, e: Expr, t: Type) -> NVal {
             g.enter(dn)
             return NVal(res, t)
         }
-        FStr(_, html, parts) => return gen_fstr(g, html, parts)
+        FStr(fp, html, parts) => {
+            if html { return html_str(g, fp, parts) }
+            return gen_fstr(g, html, parts)
+        }
         Comp(_, kind, key, val, clauses) => {
             let res = if kind == "l" { g.new_list(t.elem(), 0) } else { new_map(g, t) }
             comp_level(g, kind, key, val, clauses, 0, res)
@@ -263,7 +267,6 @@ fn comp_level(g: NG, kind: str, key: Expr?, val: Expr, clauses: [CompClause], i:
 
 # fstr translates an f-string: the values first, then their texts in order, then one joined string.
 fn gen_fstr(g: NG, html: bool, parts: [FmtPart]) -> NVal {
-    if html { fail(refuse("html strings")) }
     let xs: [Expr] = []
     let specs: [FSpec?] = []
     for q in parts {
@@ -319,8 +322,13 @@ fn gen_fstr(g: NG, html: bool, parts: [FmtPart]) -> NVal {
         if fs.zero { flags = flags | 1 << 33 }
         out.append(g.rt(fname, ty_str, [v.r, g.str(fs.fill), g.konst(flags), w, p]))
     }
-    if len(out) == 0 { return NVal(g.str(""), ty_str) }
-    if len(out) == 1 { return NVal(out[0], ty_str) }
+    return NVal(concat(g, out), ty_str)
+}
+
+# concat joins strings into one.
+fn concat(g: NG, out: [int]) -> int {
+    if len(out) == 0 { return g.str("") }
+    if len(out) == 1 { return out[0] }
     let fat = g.f.frame_words
     g.f.frame_words += len(out)
     let i = Ins("frame", new_reg(g.f, 0), imm=fat)
@@ -328,7 +336,7 @@ fn gen_fstr(g: NG, html: bool, parts: [FmtPart]) -> NVal {
     for n, p in enumerate(out) {
         g.store(i.dst, 8 * n, p)
     }
-    return NVal(g.rt("strConcatN", ty_str, [i.dst, g.konst(len(out))]), ty_str)
+    return g.rt("strConcatN", ty_str, [i.dst, g.konst(len(out))])
 }
 
 # loop_data is a loop over a list, the characters of a string, a map or a set.

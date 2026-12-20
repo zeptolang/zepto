@@ -51,7 +51,7 @@ fn builtin_code(g: NG, e: Expr, name: str, argv: [Expr], t: Type) -> str {
             if name == "min" or name == "max" {
                 let key = named_x(named, "key")
                 let el = g.tyof(e)
-                if n > 1 and key == none and (el.k == KInt or el.k == KStr or el.k == KFloat) { return name + "(" + all_ops + ")" }
+                if n > 1 and expr_key(e) not in g.c.best_calls { return name + "(" + all_ops + ")" }
                 let want = if name == "min" { "-1" } else { "1" }
                 let def = if named_x(named, "default") != none { ", $1" } else { "" }
                 if key == none { return "best($0, " + want + ", cmp" + def + ")" }

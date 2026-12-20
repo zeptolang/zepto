@@ -204,6 +204,8 @@ struct Checker {
     call_flags: {str: str} = {}  # calls: what the generator needs to know about them (see typed.zepto)
     html_urls: {str: [str]} = {}  # html"...": where addresses with values begin and end
     route_binds: {str: [str]} = {}  # routes, by place: where each parameter comes from
+    best_calls: {str} = set()  # min and max of several values that the checker made a list of (the type was not known yet)
+    route_fns: {str: FnDecl} = {}  # routes, by place: the function of the body, as checked (for the generator)
     migrate_hashes: {str: str} = {}  # migrates, by place: the hash of their text and of the struct they read
     fn_values: {str} = set()  # a variant or a built-in used as a function value, by expr_key
     try_syms: {str: Sym} = {}  # the variable of a `catch`, by the place of the try

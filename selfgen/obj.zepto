@@ -382,6 +382,7 @@ fn field_index(s: StructDecl, name: str) -> int {
 
 fn field_expr(g: NG, e: Expr, x: Expr, name: str, t: Type) -> NVal {
     let k = expr_key(e)
+    if g.c.partial_fields.get(k, false) { return n_partial_field(g, e, x, name) }
     if k in g.c.fn_values { return alt_value(g, e, t) }
     let n = g.c.tuple_fields.get(k)
     match x {
@@ -747,11 +748,4 @@ fn fn_value(g: NG, f: FnDecl, name: str) -> int {
     g.emit(code)
     g.store(clo, 0, code.dst)
     return clo
-}
-
-# routes writes the table of routes that web_serve takes: {n, n * {method, path, bind_N, reads}}. The
-# routes themselves are not translated here (BIG-selfgen.md).
-fn routes_table(g: NG) -> str {
-    if len(g.c.prog.routes) > 0 { fail(refuse("web services in the generator written in Zepto")) }
-    return g.add_data([0] * 8)
 }

@@ -72,6 +72,7 @@ fn argv_of(g: NG, e: Expr) -> [Expr] {
                 let extra = n(if name == "to_json" { "indent" } else { "base" })
                 return a + if extra != none { [extra!] } else { [] }
             }
+            if name == "serve" { return [given(n("port"), g.syn_int(0)), given(n("data"), g.syn_str("")), given(n("max_body"), g.syn_int(1000000)), given(n("host"), g.syn_str("127.0.0.1"))] }
             if name == "random_token" { return [if len(a) > 0 { a[0] } else { given(n("length"), g.syn_int(32)) }] }
             if name == "len" { return a[:1] }
             if name == "enumerate" { return [a[0], if len(a) > 1 { a[1] } else { given(n("start"), g.syn_int(0)) }] }
@@ -82,7 +83,7 @@ fn argv_of(g: NG, e: Expr) -> [Expr] {
             if name == "min" or name == "max" {
                 let key = n("key")
                 let el = g.tyof(e)
-                if len(a) > 1 and key == none and (el.k == KInt or el.k == KStr or el.k == KFloat) { return a }
+                if len(a) > 1 and expr_key(e) not in g.c.best_calls { return a }
                 let first = if len(a) == 1 { a[0] } else { g.mk(ListLit(g.syn_pos(), a), list_of(el)) }
                 let d = n("default")
                 return [first] + if d != none { [d!] } else { [] } + if key != none { [key!] } else { [] }
@@ -162,6 +163,12 @@ fn call_expr(g: NG, e: Expr, t: Type) -> NVal {
                 let m = info.method!
                 return NVal(g.call(g.fnames[fn_key(m)], prune(m.t!).ret!, regs()), t)
             }
+            match callee {
+                Field(_, px, pname, _) => {
+                    if is_partial(g, px) { return partial_call(g, px, pname, args) }  # body.has(...), body.apply(...)
+                }
+                _ => {}
+            }
             let form = call_form(g, e)
             if form == "value" {
                 let a = g.operands(argv)
@@ -182,7 +189,13 @@ fn call_expr(g: NG, e: Expr, t: Type) -> NVal {
                 let x = g.expr(argv[0])
                 return g.unword(g.rt("json_parse", ty_int, [x.r, g.desc(t)]), t)
             }
-            if is_id and id_sym == none and id_name == "serve" { fail(refuse("web services in the generator written in Zepto")) }
+            if is_id and id_sym == none and id_name == "serve" {  # serve_(port, data, max_body, host) and the routes
+                let a = g.operands(argv)
+                let i = Ins("addr", new_reg(g.f, 0), sym="routes")
+                g.emit(i)
+                g.rt("web_serve", none, [a[0].r, a[1].r, a[2].r, a[3].r, i.dst])
+                return NVal(no_reg, ty_void)
+            }
             if is_id and id_sym == none and id_name == "to_json" {
                 let a = g.operands(argv)
                 let indent = g.konst(0)  # made also when indent is given, as in Go

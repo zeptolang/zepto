@@ -7,15 +7,14 @@ With --bin 1, for a program built, also the executables of `zc build` and `zepto
 The unit is one program. For each: the Go generator writes the text of the module (exit 0), or refuses
 the program (exit 4, `native: ... is not supported yet`), or the checker refuses it (exit 1). zc must do
 the same: the same bytes of text, or the same message and exit status. Web services, found by the tokens
-of their source (`route` at the start of a line, a call of `serve`), that zc refuses as such (not ported,
-BIG-selfgen.md) are counted apart; that refusal for any other program is a difference. Prints "SET: совпало N из M" per set, then the
-total; "НЕПОЛНЫЙ ПРОГОН" when a set was missing or cut down. Exit status 1 on any difference, 3 when
+of their source (`route` at the start of a line, a call of `serve`), are compared like every other program
+and counted in the notes as "web: ...". Prints "SET: совпало N из M" per set, then the total;
+"НЕПОЛНЫЙ ПРОГОН" when a set was missing or cut down. Exit status 1 on any difference, 3 when
 everything matched but the run was incomplete, 0 otherwise."""
 import concurrent.futures, importlib.util, os, shutil, subprocess, sys, tempfile
 
 here = os.path.dirname(os.path.abspath(__file__))
 root = os.path.abspath(os.path.join(here, "..", ".."))
-WEB = "web services in the generator written in Zepto"
 
 
 def load(name, path):
@@ -34,7 +33,7 @@ def zepto_files(d):  # the .zepto files of a folder as zepto finds them: no name
 
 
 def is_web(zepto, path):
-    """A web service by the tokens of its source: `route` at the start of a line or a call of `serve`
+    """A web service by the tokens of its source: `route` at the start of a line before a method or a call of `serve`
     (the words inside strings and comments do not count)."""
     for f in (zepto_files(path) if os.path.isdir(path) else [path]):
         out = subprocess.run([zepto, "emit", "--tokens", f], capture_output=True).stdout.decode("utf-8", "replace")
@@ -42,7 +41,8 @@ def is_web(zepto, path):
         for i, t in enumerate(toks):
             if len(t) < 6 or t[0] != "ident":
                 continue
-            if t[5] == '"route"' and (i == 0 or toks[i - 1][0] == "nl"):
+            nxt = toks[i + 1][0] if i + 1 < len(toks) else ""
+            if t[5] == '"route"' and (i == 0 or toks[i - 1][0] == "nl") and nxt in ("ident", "str"):  # route GET "/x", not route(c, r) or route: bool
                 return True
             if t[5] == '"serve"' and i + 1 < len(toks) and len(toks[i + 1]) == 6 and toks[i + 1][5] == '"("':
                 return True
@@ -54,7 +54,7 @@ def main():
     if len(a) < 2:
         sys.exit(__doc__)
     zepto, zc = (os.path.abspath(x) for x in a[:2])
-    bench, nrand, seed, sample, jobs, keep, only, bins = None, 3000, "1", None, 3, None, None, False
+    bench, nrand, seed, sample, jobs, keep, only, bins, part = None, 3000, "1", None, 3, None, None, False, None
     i = 2
     while i < len(a):
         if a[i] == "--bench": bench = a[i + 1]
@@ -65,6 +65,7 @@ def main():
         elif a[i] == "--keep": keep = os.path.abspath(a[i + 1])
         elif a[i] == "--only": only = a[i + 1]
         elif a[i] == "--bin": bins = a[i + 1] == "1"
+        elif a[i] == "--part": part = [int(x) for x in a[i + 1].split("/")]  # K/N: every N-th program from the K-th
         else: sys.exit(__doc__)
         i += 2
     sys.argv = [sys.argv[0]]
@@ -73,7 +74,7 @@ def main():
     incomplete = []
     sets = []  # (name, [(label, kind, source)]); kind: "path" or "text"
     corpus = zdiff.programs(os.path.join(root, "tests"), True) + zdiff.programs(os.path.join(root, "examples"), True)
-    corpus += sorted(os.path.join(root, "tests", "native", "web", f) for f in os.listdir(os.path.join(root, "tests", "native", "web")) if f.endswith(".zepto"))
+    corpus += sorted(os.path.join(root, "tests", "native", "web", f) for f in os.listdir(os.path.join(root, "tests", "native", "web")) if f.endswith(".zepto"))  # overflow/ is a folder program of the corpus
     cases = sorted(os.path.join(here, "_cases", f) for f in os.listdir(os.path.join(here, "_cases")) if f.endswith(".zepto"))
     sets.append(("selfgen cases", [(os.path.relpath(p, root), "path", p) for p in cases]))
     sets.append(("tests+examples", [(os.path.relpath(p, root), "path", p) for p in corpus]))
@@ -93,10 +94,19 @@ def main():
     if sample:
         sets = [(n, items[::max(1, len(items) // sample)]) for n, items in sets]
         incomplete.append(f"a sample of about {sample} per set")
+    if part:
+        sets = [(n, items[part[0]::part[1]]) for n, items in sets]
+        incomplete.append(f"part {part[0]}/{part[1]}")
     if keep:
         os.makedirs(keep, exist_ok=True)
 
     def one(item):
+        res, detail = one0(item)
+        if res == "same" and item[1] == "path" and is_web(zepto, item[2]):
+            detail = "web: " + detail
+        return res, detail
+
+    def one0(item):
         label, kind, src = item
         with tempfile.TemporaryDirectory() as t:
             if kind == "text":
@@ -114,8 +124,6 @@ def main():
                 s = subprocess.run([zc, "emit-ir", path, "-o", gb], env=env, capture_output=True, timeout=600)
             except subprocess.TimeoutExpired:
                 return "different", "timeout"
-            if s.returncode == 4 and WEB in s.stderr.decode(errors="replace") and is_web(zepto, path):
-                return "web", ""
             if s.returncode == 4 and b"`import go`" in s.stderr:
                 return "import go", ""
             if r.returncode == 0:
@@ -153,7 +161,7 @@ def main():
     web_total = go_total = 0
     bad = False
     for name, items in sets:
-        count = {"same": 0, "different": 0, "web": 0, "import go": 0}
+        count = {"same": 0, "different": 0, "import go": 0}
         why = {}
         with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
             for item, (res, detail) in zip(items, pool.map(one, items)):
@@ -166,10 +174,10 @@ def main():
         m = count["same"] + count["different"]
         total_same += count["same"]
         total += m
-        web_total += count["web"]
+        web_total += sum(v for k, v in why.items() if k.startswith("web: "))
         go_total += count["import go"]
         notes = ", ".join(f"{k} {v}" for k, v in sorted(why.items()))
-        print(f"{name}: совпало {count['same']} из {m} ({notes}); веб, не перенесено: {count['web']}; import go, не сравнивается: {count['import go']}", flush=True)
+        print(f"{name}: совпало {count['same']} из {m} ({notes}); import go, не сравнивается: {count['import go']}", flush=True)
     # the command line of zc itself (cli.py)
     with tempfile.TemporaryDirectory() as t:
         cli = load("cli", os.path.join(here, "cli.py"))
@@ -180,7 +188,7 @@ def main():
         print(f"zc command line: совпало {n} из {n + len(failures)}", flush=True)
         total_same += n
         total += n + len(failures)
-    print(f"всего: совпало {total_same} из {total}; веб, не перенесено: {web_total}; import go, не сравнивается: {go_total}")
+    print(f"всего: совпало {total_same} из {total}; из них веб-сервисов: {web_total}; import go, не сравнивается: {go_total}")
     if incomplete:
         print("НЕПОЛНЫЙ ПРОГОН: " + "; ".join(incomplete))
     if bad:

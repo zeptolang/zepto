@@ -345,6 +345,12 @@ func (p *parser) declaration(prog *Program) (more bool) {
 			if t.Text == "main" {
 				failAt(t.Pos, "`fn main()` is called automatically; remove this line", "statements must be inside a function")
 			}
+			if n := p.after(1); t.Kind == tIdent && (n.is("=") || n.is(":")) { // MAX = 100
+				failAt(t.Pos, "a global is declared with `let "+t.Text+" = value`", "statements must be inside a function")
+			}
+			if t.Kind == tIdent && t.Text == "route" && p.after(1).Kind == tStr { // route "/z" () -> ...
+				failAt(t.Pos, "write the method: `route GET \""+p.after(1).Text+"\" ...`", "a route needs its method")
+			}
 			failAt(t.Pos, "put it inside `fn main() { ... }`", "statements must be inside a function")
 		}
 		p.endStmt("")

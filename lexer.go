@@ -507,6 +507,9 @@ func (lx *lexer) strBody(p Pos, isF, raw bool, end func() bool, multiline bool) 
 	}
 	for !end() {
 		if lx.i >= len(lx.src) || lx.peek(0) == '\n' && !multiline {
+			if multiline {
+				failAt(p, "add `\"\"\"` where the text ends", "this `\"\"\"` is not closed before the end of the file")
+			}
 			failAt(p, "close it with the same quote on this line; a text of several lines stands between \"\"\" and \"\"\"", "this string is not closed")
 		}
 		c := lx.src[lx.i]

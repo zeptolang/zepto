@@ -18,7 +18,7 @@ KNOWN = {  # name: (ours, theirs, why)
 
 
 def short(a):
-    if a[0] == "ERR" and a[1].endswith("connection reset by peer"): # a matter of luck when a server closes at once
+    if a[0] == "ERR" and (a[1].endswith("connection reset by peer") or "closed the connection before" in a[1]): # a matter of luck when a server closes at once
         return ("ERR", a[1].split(": ")[0] + ": EOF", "")
     return (a[0], a[1] if a[0] == "OK" else re.sub("current time.*|127.0.0.1:[0-9]+->", "", a[1]), a[2] if a[0] == "OK" else "")
 

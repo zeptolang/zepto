@@ -247,6 +247,24 @@ func (s slow) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// late reads slowly, through a small buffer.
+type late struct{ net.Listener }
+type lateConn struct{ net.Conn }
+
+func (l late) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	c.(*net.TCPConn).SetReadBuffer(8192)
+	return lateConn{c}, nil
+}
+
+func (c lateConn) Read(p []byte) (int, error) {
+	time.Sleep(200 * time.Microsecond)
+	return c.Conn.Read(p)
+}
+
 // damaged changes what the server sends, once, at a random place of the first `span` bytes.
 type damaged struct {
 	net.Conn
@@ -527,6 +545,9 @@ func serve(dir string) {
 
 	// For the harness only: not in the comparison.
 	serveHTTP(testCase{"=sum", "localhost", "/sum", "-"}, chain(lh))
+	sl, slport := listen()
+	go (&http.Server{Handler: http.HandlerFunc(handle), ErrorLog: silent, TLSNextProto: map[string]func(*http.Server, *tls.Conn, http.Handler){}}).Serve(tls.NewListener(late{sl}, chain(lh)))
+	list(testCase{"=slow-sum", "localhost", "/sum", "-"}, slport)
 	serveHTTP(testCase{"=many", "localhost", "/", "-"}, chain(lh))
 	serveRaw(testCase{"=echo", "localhost", "/", "-"}, func(n net.Conn) {
 		t := tls.Server(n, chain(lh))

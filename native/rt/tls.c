@@ -351,13 +351,11 @@ static i64 feed(Wire *w, Tls *t) {
     return r < 0 ? r : (i64)CALL(fed, u32, void *, u64)(t->conn, (u64)r);
 }
 
-// The name as certificates have it: without the dot at the end of a full name, and without the interface
-// of an IPv6 address.
+// The name as certificates have it: without the interface of an IPv6 address (fe80::1%3). The dot at the end
+// of a full name (example.com.) is the business of the library.
 static Str *plain_name(Str *s) {
-    i64 n = s->len;
-    for (i64 i = 0; i < n; i++)
-        if (s->p[i] == '%') n = i;
-    if (n > 1 && s->p[n - 1] == '.') n--;
+    i64 n = 0;
+    while (n < s->len && s->p[n] != '%') n++;
     return str_new(s->p, n);
 }
 

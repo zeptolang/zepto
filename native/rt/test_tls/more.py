@@ -1,5 +1,5 @@
 """more.py SERVER BLOB HARNESS [only=NAME,..] [damage=N] [loop=N]: what a list of cases cannot show."""
-import collections, concurrent.futures, os, socket, subprocess, sys, time
+import collections, concurrent.futures, hashlib, os, socket, subprocess, sys, time
 from common import Server, ask, request
 
 opts = dict(a.split("=") for a in sys.argv[4:])
@@ -41,6 +41,24 @@ def damage():
 def many():
     code, text = run("many", "localhost:%d" % s.port("=many"), 100, 900)
     check("many", code == 0 and "MANY OK" in text, text.replace("\n", " "))
+
+
+def upload():
+    """Bodies of many sizes; the second server has small buffers and starts to read late, so the client has to wait in
+    the middle of a record."""
+    sizes = [1, 16383, 16384, 16385, 100000] + [3000000]
+    for name in ("=sum", "=slow-sum"):
+        bodies = ["".join(chr(97 + (i * i + n) % 26) for i in range(1000)) * (n // 1000 + 1) for n in sizes]
+        bodies = [b[:n] for b, n in zip(bodies, sizes)]
+        got = ask([harness, blob, "cases"], [request("https://localhost:%d/sum" % s.port(name), "POST", b, "10") for b in bodies], s.env)
+        good = [a[0] == "OK" and a[2].decode() == "%d %s" % (len(b), hashlib.sha256(b.encode()).hexdigest()) for a, b in zip(got, bodies)]
+        check("upload", all(good) and len(good) == len(sizes), "%s: %d of %d bodies arrived whole%s" % (name[1:], sum(good), len(sizes), "" if all(good) else ", " + str([a[1] for a in got if a[0] == "ERR"])[:200]))
+
+
+def push():
+    got = [run("push", "127.0.0.1", "localhost", s.port("=slow-sum"), 200000 + 1500 * i) for i in range(12)]
+    good = sum(c == 0 and t == "HTTP/1.1 200 OK" for c, t in got)
+    check("push", good == 12, "%d of 12 bodies through a small socket are answered" % good)
 
 
 def echo():
@@ -135,6 +153,11 @@ def norandom():
     check("norandom", r.returncode == 2 and r.stdout == "" and "no random numbers" in r.stderr, "exit %d, %s" % (r.returncode, r.stderr.strip()))
 
 
+def pem():
+    code, text = run("pem", s.dir + "/ca.pem", s.dir + "/damaged.pem", 3000)
+    check("pem", code == 0 and "PEM OK" in text, text[-300:].replace("\n", " "))
+
+
 def blocked():
     """One key more in the list."""
     out = variant(BLOCK=open(s.dir + "/blocked").read())
@@ -182,7 +205,7 @@ def roots():
     check("roots", said == ["ERR", "OK", "OK", "ERR"], "unknown, then added, then broken (the old ones stay), then taken out: " + " ".join(said))
 
 
-for f in (fresh, norandom, blocked, roots, raw, openssl, echo, hold, many, damage, loop):
+for f in (fresh, norandom, blocked, roots, pem, raw, openssl, upload, push, echo, hold, many, damage, loop):
     if not only or f.__name__ in only:
         f()
 s.stop()

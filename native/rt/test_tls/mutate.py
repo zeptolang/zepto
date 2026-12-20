@@ -25,8 +25,7 @@ BREAKS = [  # name, file, text, instead
     ("failure counts as done", TLS, "        if (state & TLS_FAILED) return failed(w, t);\n        if (r < 0) return r;", "        if (r < 0) return r;"),
     ("heap of a connection kept", TLS, "        tls_free(t, sizeof *t, 16);\n        heap_close(h);\n        w->state = 0;", "        w->state = 0;"),
     ("connection not freed", TLS, "        CALL(free, void, void *)(t->conn);\n", ""),
-    ("written before it is sent", TLS, "    i64 r = flush(w, t);\n    if (r <= 0) return r == 0 ? WIRE_WANT_WRITE : r;\n    r = t->taken", "    i64 r = t->taken"),
-    ("dot at the end of a name", TLS, "    if (n > 1 && s->p[n - 1] == '.') n--;\n", ""),
+    ("written before it is sent", TLS, "    i64 r = flush(w, t);\n    if (r <= 0) return r == 0 ? WIRE_WANT_WRITE : r;\n    r = t->taken", "    i64 r = 1;\n    r = t->taken"),
     ("no ALPN", "tls/src/lib.rs", '    config.alpn_protocols.push(b"http/1.1".to_vec());\n', ""),
     ("leaf in the list only if it is no CA", CERTS, "self.roots.more.iter().find(|r| r.hash == hash)", "self.roots.more.iter().find(|r| r.hash == hash && r.hash[0] == 0 && r.hash[1] == 0)"),
     ("PEM: one broken block ends it", ROOTS, "            p = q - 1; // the next line may begin another one\n            continue;", "            break;"),
@@ -56,14 +55,14 @@ for name, path, old, new in BREAKS:
             sys.exit(name + ": " + r.stderr[-2000:] + r.stdout[-500:])
     subprocess.run(["sh", t + "/rt/test_tls/build.sh", t + "/h"], check=True, stderr=subprocess.DEVNULL)
     seen = []
-    for script, args in [("compare.py", ["-q"]), ("more.py", ["only=fresh,norandom,blocked,roots,raw,echo,loop", "loop=200"])]:
+    for script, args in [("compare.py", ["-q"]), ("more.py", ["only=fresh,norandom,blocked,roots,raw,push,echo,loop", "loop=200"])]:
         try:
             out = subprocess.run([sys.executable, t + "/rt/test_tls/" + script, server, blob, t + "/h", *args], capture_output=True, text=True, timeout=90).stdout
         except subprocess.TimeoutExpired:
             seen.append("a test hangs")
             continue
         seen += re.findall(r"^(\S+) +(?:DIFFERENT|NOT)", out, re.M) + re.findall(r"^(\w+(?: \w+)?) +FAILED ", out, re.M)
-        if "OK" not in out.splitlines()[-1] and not seen:
+        if "OK" not in (out.splitlines() or ["nothing"])[-1] and not seen:
             seen.append("the program crashes")
     print("%-40s %s" % (name, "noticed by " + ", ".join(sorted(set(seen))[:6]) if seen else "NOT NOTICED"), flush=True)
     if not seen:

@@ -6,7 +6,9 @@
 //   harness BLOB loop URL COUNT      COUNT fetches: time, memory of the library and of the process
 //   harness BLOB raw HOST NAME PORT  what the server sends until it closes, without HTTP
 //   harness BLOB echo IP NAME PORT MB   sends that much to a server that sends it back, both at once
+//   harness BLOB push IP NAME PORT N    a body of N bytes through a small socket, then the answer
 //   harness BLOB hold IP NAME PORT N    the memory of N connections at once
+//   harness BLOB pem FROM TO N       N damaged copies of a file with certificates are read
 //   harness BLOB roots               how many roots the system has, and how long reading them takes
 //
 // Variables, only here and not in the runtime: ZTLS_NOW: the time (seconds since 1970) for the library,
@@ -16,7 +18,7 @@
 #undef main
 #include "../tls.h"
 #include <dlfcn.h>
-#include <errno.h>
+#include <sys/socket.h>
 
 extern char **environ;
 char **rt_envp;
@@ -163,6 +165,39 @@ static void hold(const char *ip, const char *name, int port, int n) {
     printf("%d connections: %.0f KB each in memory, %lld KB reserved; after closing %lld KB\nHOLD OK\n", n, (f64)(now - before) / n, (long long)top / 1024, (long long)tls_live_bytes / 1024);
 }
 
+// Calls one function of w until it has done something, and waits only for what it asks.
+static i64 until_done(Wire *w, int what, u8 *p, i64 n, i64 until) {
+    for (;;) {
+        i64 r = what == 0 ? w->start(w) : what == 1 ? w->write(w, p, n) : w->read(w, p, n);
+        if (r != WIRE_WANT_READ && r != WIRE_WANT_WRITE) return r;
+        FdWait f = {w->fd, r == WIRE_WANT_READ ? WAIT_READ : WAIT_WRITE, 0};
+        if (net_wait(&f, 1, until) == 0 && rt_now() >= until) printf("silence\n"), exit(1);
+    }
+}
+
+// A request with a body through a socket that takes little at a time: what write() has taken must be on its way
+// when nobody calls it again.
+static void push(const char *ip, const char *name, int port, int n) {
+    cur = arena_take(), rt_arena_on = true;
+    NetAddr a;
+    net_parse_ip((const u8 *)ip, (i64)strlen(ip), &a);
+    Str *why = 0;
+    i64 until = rt_now() + 5 * SECOND;
+    Wire w = {.fd = net_dial(&a, 1, port, until, &why), .host = str_c(name)};
+    int small = 4096;
+    setsockopt((int)w.fd, SOL_SOCKET, SO_SNDBUF, &small, sizeof small);
+    wire_choose(&w, true);
+    if (until_done(&w, 0, 0, 0, until)) printf("no handshake\n"), exit(1);
+    Str *head = rt_sprintf("POST /sum HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: %d\r\n\r\n", (i64)n);
+    u8 *all = malloc((size_t)(head->len + n)), b[2000];
+    memcpy(all, head->p, (size_t)head->len), memset(all + head->len, 'x', (size_t)n);
+    for (i64 at = 0, r; at < head->len + n; at += r)
+        if ((r = until_done(&w, 1, all + at, head->len + n - at, until)) <= 0) printf("write failed\n"), exit(1);
+    i64 r = until_done(&w, 2, b, sizeof b, until);
+    printf("%.*s\n", r < 15 ? 0 : 15, b);
+    w.close(&w);
+}
+
 static u8 pattern(i64 i) { return (u8)((u64)i * 0x9E3779B97F4A7C15 >> 56); }
 
 static void echo(const char *ip, const char *name, int port, int mb) {
@@ -211,6 +246,41 @@ static void echo(const char *ip, const char *name, int port, int mb) {
 static i64 seen_bytes;
 static bool count_root(const u8 *der, i64 n) { return seen_bytes += n, der[0] == 0x30; }
 
+// Files with certificates, damaged at random: N times.
+static void damaged_files(const char *from, const char *to, int n) {
+    static char text[1 << 20], b[1 << 20];
+    FILE *f = fopen(from, "r");
+    size_t size = fread(text, 1, sizeof text - 100, f);
+    fclose(f);
+    setenv("SSL_CERT_FILE", to, 1);
+    rt_envp = environ;
+    srand(1);
+    i64 most = 0, none = 0;
+    for (int i = 0; i < n; i++) {
+        memcpy(b, text, size);
+        size_t k = size;
+        for (int j = rand() % 20; j >= 0; j--) {
+            size_t at = (size_t)rand() % k;
+            switch (rand() % 4) {
+            case 0: b[at] = (char)rand(); break;
+            case 1: b[at] = "-=\n\r A/+"[rand() % 8]; break;
+            case 2: k = at + 1; break; // cut
+            case 3: memmove(b + at, b + at / 2, k - at); break;
+            }
+        }
+        f = fopen(to, "w");
+        fwrite(b, 1, k, f);
+        fclose(f);
+        cur = arena_take(), rt_arena_on = true;
+        Str *why;
+        i64 r = roots_read(count_root, &why);
+        if (r > most) most = r;
+        none += r < 0;
+        arena_give(cur);
+    }
+    printf("%d files, at most %lld certificates, none in %lld\nPEM OK\n", n, (long long)most, (long long)none);
+}
+
 int main(int argc, char **argv) {
     rt_envp = environ;
     if (argc < 3) return fprintf(stderr, "harness BLOB what ..\n"), 2;
@@ -219,6 +289,8 @@ int main(int argc, char **argv) {
     argv++, argc--;
     if (!strcmp(argv[1], "loop") && argc == 4) return loop(argv[2], atoi(argv[3])), 0;
     if (!strcmp(argv[1], "raw") && argc == 5) return raw(argv[2], argv[3], atoi(argv[4])), 0;
+    if (!strcmp(argv[1], "pem") && argc == 5) return damaged_files(argv[2], argv[3], atoi(argv[4])), 0;
+    if (!strcmp(argv[1], "push") && argc == 6) return push(argv[2], argv[3], atoi(argv[4]), atoi(argv[5])), 0;
     if (!strcmp(argv[1], "hold") && argc == 6) return hold(argv[2], argv[3], atoi(argv[4]), atoi(argv[5])), 0;
     if (!strcmp(argv[1], "echo") && argc == 6) return echo(argv[2], argv[3], atoi(argv[4]), atoi(argv[5])), 0;
     if (!strcmp(argv[1], "roots")) {

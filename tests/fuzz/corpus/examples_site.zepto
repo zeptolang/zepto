@@ -1,0 +1,276 @@
+# Static site generator: `site SRC OUT`
+# Every .md file becomes an .html page, other files are copied,
+# and OUT/index.html lists the pages, newest first.
+
+struct Page {
+    rel: str
+    title: str
+    date_key: str
+    date_show: str
+    draft: bool
+    body: str
+}
+
+let MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+let STYLE = "body { font-family: Georgia, serif; max-width: 42em; margin: 2em auto; padding: 0 1em; line-height: 1.5; } pre { background: #f4f4f4; padding: 0.75em; overflow-x: auto; } code { font-family: monospace; } time { color: #777; margin-left: 0.5em; } nav { margin-bottom: 1em; }"
+
+fn esc(s: str) -> str {
+    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+}
+
+fn path_join(a: str, b: str) -> str {
+    return a + "/" + b
+}
+
+fn html_rel(rel: str) -> str {
+    return rel[:-3] + ".html"
+}
+
+# Creates every directory on the way to the file rel, below out.
+fn ensure_dirs(out: str, rel: str) {
+    let parts = rel.split("/")
+    let cur = out
+    for part in parts[:-1] {
+        cur = path_join(cur, part)
+        if not is_dir(cur) { make_dir(cur) }
+    }
+}
+
+# Index of the first occurrence of sub at or after start, or -1.
+fn find_from(s: str, sub: str, start: int) -> int {
+    let k = s[start:].find(sub)
+    if k < 0 { return -1 }
+    return start + k
+}
+
+# Inline Markdown: `code`, **bold**, *italic*, [text](url). The text is already escaped.
+fn inline(s: str) -> str {
+    let out: [str] = []
+    let i = 0
+    let n = len(s)
+    while i < n {
+        let c = s[i]
+        if c == "`" {
+            let j = find_from(s, "`", i + 1)
+            if j > 0 {
+                out.append("<code>" + s[i + 1:j] + "</code>")
+                i = j + 1
+                continue
+            }
+        }
+        if s[i:i + 2] == "**" {
+            let j = find_from(s, "**", i + 2)
+            if j > 0 {
+                out.append("<strong>" + inline(s[i + 2:j]) + "</strong>")
+                i = j + 2
+                continue
+            }
+        }
+        if c == "*" {
+            let j = find_from(s, "*", i + 1)
+            if j > i + 1 {
+                out.append("<em>" + inline(s[i + 1:j]) + "</em>")
+                i = j + 1
+                continue
+            }
+        }
+        if c == "[" {
+            let j = find_from(s, "]", i + 1)
+            if j > 0 and j + 1 < n and s[j + 1] == "(" {
+                let k = find_from(s, ")", j + 2)
+                if k > 0 {
+                    let url = s[j + 2:k]
+                    out.append("<a href=\"" + url + "\">" + inline(s[i + 1:j]) + "</a>")
+                    i = k + 1
+                    continue
+                }
+            }
+        }
+        out.append(c)
+        i += 1
+    }
+    return "".join(out)
+}
+
+# 1, 2 or 3 for a heading line (t is stripped), 0 otherwise.
+fn heading_level(t: str) -> int {
+    if t.startswith("### ") { return 3 }
+    if t.startswith("## ") { return 2 }
+    if t.startswith("# ") { return 1 }
+    return 0
+}
+
+fn flush_para(out: [str], para: [str]) {
+    if len(para) == 0 { return }
+    out.append("<p>" + inline(esc(" ".join(para))) + "</p>")
+    para.clear()
+}
+
+fn end_list(out: [str], in_list: bool) -> bool {
+    if in_list { out.append("</ul>") }
+    return false
+}
+
+fn markdown(lines: [str]) -> str {
+    let out: [str] = []
+    let para: [str] = []
+    let in_list = false
+    let i = 0
+    while i < len(lines) {
+        let t = lines[i].strip()
+        let level = heading_level(t)
+        if t.startswith("```") {
+            flush_para(out, para)
+            in_list = end_list(out, in_list)
+            let code: [str] = []
+            i += 1
+            while i < len(lines) and not lines[i].strip().startswith("```") {
+                code.append(esc(lines[i]))
+                i += 1
+            }
+            out.append("<pre><code>" + "\n".join(code) + "</code></pre>")
+        } elif t == "" {
+            flush_para(out, para)
+            in_list = end_list(out, in_list)
+        } elif level > 0 {
+            flush_para(out, para)
+            in_list = end_list(out, in_list)
+            let tag = "h" + str(level)
+            out.append("<" + tag + ">" + inline(esc(t[level + 1:])) + "</" + tag + ">")
+        } elif t.startswith("- ") or t.startswith("* ") {
+            flush_para(out, para)
+            if not in_list {
+                out.append("<ul>")
+                in_list = true
+            }
+            out.append("<li>" + inline(esc(t[2:])) + "</li>")
+        } else {
+            in_list = end_list(out, in_list)
+            para.append(t)
+        }
+        i += 1
+    }
+    flush_para(out, para)
+    end_list(out, in_list)
+    return "\n".join(out)
+}
+
+# "2026-12-19" -> ("2026-12-19", "19 Dec 2026"), fails on a bad date.
+fn parse_date(s: str, rel: str) -> (str, str) {
+    let parts = s.split("-")
+    if len(parts) != 3 { fail(f"{rel}: date must look like 2026-12-19, got {s}") }
+    let y = parse_int(parts[0]) ?? 0
+    let m = parse_int(parts[1]) ?? 0
+    let d = parse_int(parts[2]) ?? 0
+    if y < 1 or m < 1 or m > 12 or d < 1 or d > 31 {
+        fail(f"{rel}: date must look like 2026-12-19, got {s}")
+    }
+    return (f"{y:04d}-{m:02d}-{d:02d}", f"{d} {MONTHS[m - 1]} {y}")
+}
+
+fn load_page(path: str, rel: str) -> Page {
+    let lines = read_file(path).splitlines()
+    let meta: {str: str} = {}
+    let start = 0
+    if len(lines) > 0 and lines[0].strip() == "---" {
+        let i = 1
+        while i < len(lines) and lines[i].strip() != "---" {
+            let k = lines[i].find(":")
+            if k > 0 { meta[lines[i][:k].strip()] = lines[i][k + 1:].strip() }
+            i += 1
+        }
+        start = i + 1
+    }
+    let name = rel.split("/")[-1]
+    let stem = name[:-3]
+    let raw = meta.get("date", "")
+    let date_key = ""
+    let date_show = ""
+    if raw != "" { date_key, date_show = parse_date(raw, rel) }
+    let draft = meta.get("draft", "false").strip().lower() == "true"
+    return Page(rel=rel, title=meta.get("title", stem), date_key=date_key, date_show=date_show, draft=draft, body=markdown(lines[start:]))
+}
+
+# Walks dir. Markdown pages are loaded into pages, other files are listed in files.
+fn scan(dir: str, rel: str, pages: [Page], files: [str]) {
+    let names = list_dir(dir)
+    names.sort()
+    for raw in names {
+        let name = raw.split("/")[-1]
+        let path = path_join(dir, name)
+        let r = if rel == "" { name } else { rel + "/" + name }
+        if is_dir(path) {
+            scan(path, r, pages, files)
+        } elif name.endswith(".md") {
+            pages.append(load_page(path, r))
+        } else {
+            files.append(r)
+        }
+    }
+}
+
+fn layout(title: str, root: str, body: str) -> str {
+    let head = "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n"
+    head += "<title>" + esc(title) + "</title>\n<style>" + STYLE + "</style>\n</head>\n"
+    head += "<body>\n<nav><a href=\"" + root + "\">Home</a></nav>\n<main>\n"
+    head += "<h1>" + esc(title) + "</h1>\n"
+    return head + body + "\n</main>\n</body>\n</html>\n"
+}
+
+fn page_html(p: Page) -> str {
+    let depth = len(p.rel.split("/")) - 1
+    let root = "../" * depth + "index.html"
+    let when = ""
+    if p.date_show != "" { when = "<p><time>" + p.date_show + "</time></p>\n" }
+    return layout(p.title, root, when + p.body)
+}
+
+fn index_html(pages: [Page]) -> str {
+    let items: [str] = []
+    for p in pages {
+        let when = ""
+        if p.date_show != "" { when = " <time>" + p.date_show + "</time>" }
+        items.append("<li><a href=\"" + esc(html_rel(p.rel)) + "\">" + esc(p.title) + "</a>" + when + "</li>")
+    }
+    let body = "<ul>\n" + "\n".join(items) + "\n</ul>"
+    if len(pages) == 0 { body = "<p>No pages yet.</p>" }
+    return layout("Pages", "index.html", body)
+}
+
+fn main() {
+    let argv = args()
+    if len(argv) < 2 { fail("usage: site SRC OUT") }
+    let src = argv[len(argv) - 2]
+    let out = argv[len(argv) - 1]
+    if not is_dir(src) { fail(f"not a folder: {src}") }
+    if not is_dir(out) { make_dir(out) }
+
+    let pages: [Page] = []
+    let files: [str] = []
+    scan(src, "", pages, files)
+    pages.sort(key=p => p.date_key, reverse=true)
+
+    let shown: [Page] = []
+    let drafts = 0
+    for p in pages {
+        if p.draft {
+            drafts += 1
+        } else {
+            ensure_dirs(out, p.rel)
+            write_file(path_join(out, html_rel(p.rel)), page_html(p))
+            shown.append(p)
+        }
+    }
+
+    for f in files {
+        ensure_dirs(out, f)
+        write_file(path_join(out, f), read_file(path_join(src, f)))
+    }
+
+    write_file(path_join(out, "index.html"), index_html(shown))
+
+    print(f"pages:   {len(shown)} written")
+    print(f"drafts:  {drafts} skipped")
+    print(f"copied:  {len(files)} files")
+}

@@ -1,0 +1,44 @@
+# Comments start with a hash. This program reads a playlist, one "title;seconds;rating" per line.
+enum Rating {
+    Stars(n: int)
+    Unrated
+
+    fn text(self) -> str {
+        return match self {
+            Stars(5) => "best"
+            Stars(n) => "*" * n
+            Unrated => "-"
+        }
+    }
+}
+
+struct Song { title: str, secs: int, rating: Rating = Unrated, tags: [str] = [] }
+
+fn parse(line: str) -> Song {
+    let parts = line.split(";")
+    if len(parts) != 3 { fail(f"bad line: {line}") }
+    let song = Song(parts[0].strip(), int(parts[1]))
+    let n = parse_int(parts[2])  # int?: none if it is not a number
+    if n != none { song.rating = Stars(n) }
+    return song
+}
+
+fn main() {
+    let songs: [Song] = []
+    let skipped = 0
+    for i, line in enumerate(read_lines()) {
+        try {
+            songs.append(parse(line))
+        } catch e {
+            print(f"line {i + 1}: {e}")
+            skipped += 1
+        }
+    }
+    songs.sort(key=s => (-s.secs, s.title))
+    for s in songs {
+        print(f"{s.title:<12}{s.secs // 60:>3}:{s.secs % 60:02d} {s.rating.text()}")
+    }
+    let total = sum([s.secs for s in songs])
+    let longest = if len(songs) > 0 { songs[0].title } else { "nothing" }
+    print(total, longest, skipped)
+}

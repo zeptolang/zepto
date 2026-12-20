@@ -22,7 +22,8 @@ const usage = `usage:
   zepto build PATH [-o PROGRAM]   compile to a native program
   zepto run PATH [ARGS]           compile and run
   zepto check PATH                only report errors
-  zepto check --json PATH         report them as one JSON list: file, line, col, severity, message, help
+  zepto check --json PATH         report them as one JSON list: file (from the folder of the program), line, col,
+                                  severity, message, help
   zepto test [PATH] [FILTER]      run the tests of the program whose name contains FILTER
   zepto fmt PATH ...              rewrite files in the standard style
   zepto fmt --check PATH ...      list files that are not in the standard style

@@ -12,6 +12,7 @@ FAIL  main.zepto:26  five
     same failure as "one"
 FAIL  main.zepto:30  six
     same failure as "one"
+    > from six
 ok    main.zepto:35  fine
 FAIL  main.zepto:39  another
     main.zepto:40: assert helper([1, 2, 3, 4]) == 5

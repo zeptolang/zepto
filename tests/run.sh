@@ -56,5 +56,6 @@ python3 web/test_forms.py "$zepto" > "$tmp/forms" 2>&1 || { echo "FAIL web/test_
 # findings of tests/web/found that are fixed must stay fixed
 python3 web/test_html.py "$zepto" > "$tmp/html" 2>&1 || { echo "FAIL web/test_html.py"; tail -20 "$tmp/html"; bad=1; }
 sh web/found/run.sh "$zepto" 07 10 12 > "$tmp/found" 2>&1 || { echo "FAIL a fixed finding is back"; cat "$tmp/found"; bad=1; }
+python3 fuzz/zfuzz.py "$zepto" --quick --out "$tmp/fuzz" > "$tmp/fuzz.log" 2>&1 || { echo "FAIL fuzz: the programs are kept in tests/fuzz/last-failure (see tests/fuzz/README.md)"; rm -rf fuzz/last-failure; cp -r "$tmp/fuzz" fuzz/last-failure; cp "$tmp/fuzz.log" fuzz/last-failure/; tail -15 "$tmp/fuzz.log"; bad=1; }
 [ $bad = 0 ] && echo "all tests pass"
 exit $bad

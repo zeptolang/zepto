@@ -1,0 +1,46 @@
+enum Level { Low, High }
+enum Shape { Circle(r: float), Pair(int, str), Dot }
+struct Item { name: str, price: float, count: int = 1, note: str? }
+struct Shop { title: str, items: [Item], level: Level = Low, sizes: {str: int} = {}, where: (int, int)?, shape: Shape = Dot, ids: {int} = {}, next: Shop?, total: big = 0 }
+
+fn load(text: str) -> Shop { return parse_json(text) }
+
+fn size(j: Json) -> int {
+    return match j {
+        JList(xs) => sum([size(x) for x in xs]) + 1
+        JMap(m) => sum([size(x) for x in m.values()]) + 1
+        _ => 1
+    }
+}
+
+fn main() {
+    print(args(), env("ZEPTO_NOPE"))
+    let dir = "/tmp/zepto-test-dir/sub"
+    make_dir(dir)
+    let f = dir + "/a.txt"
+    write_file(f, "one\n")
+    append_file(f, "two\n")
+    print(read_file(f).splitlines(), file_exists(f), is_dir(dir), list_dir(dir))
+    remove_file(f)
+    print(file_exists(f), list_dir(dir))
+    for bad in ["/no/file", dir] { try { read_file(bad) } catch e { print(e) } }
+
+    let s = load("""{"title": "A \\u00e9\\ud83d\\ude00\\n", "items": [{"name": "x", "price": 2}, {"name": "y", "price": 1.5, "count": 3, "note": "hi", "other": [1]}],
+        "level": "High", "sizes": {"b": 1, "a": 2}, "where": [3, 4], "shape": {"Circle": {"r": 2}}, "ids": [1, 1, 2], "next": {"title": "n", "items": []}, "total": 123456789012345678901234567890}""")
+    print(s)
+    let text = to_json(s)
+    print(text)
+    print(to_json(load(text)) == text, to_json(load(to_json(s, indent=2))) == text)
+    print(to_json({"a": [1, 2], "b": []}, indent=2), to_json([Circle(1), Pair(1, "q\"<"), Dot]), to_json({1: none, 2: 5}), to_json((1, "x", 2.0)))
+    let back: [Shape] = parse_json("""[{"Pair": [1, "z"]}, "Dot"]""")
+    print(back)
+    for t in ["{", "[1,]", "{\"title\": 5}", "{\"title\": \"a\"}", "{\"title\": \"a\", \"items\": [{\"name\": \"b\", \"price\": \"c\"}]}", "{\"title\": \"a\", \"items\": [], \"level\": \"Mid\"}", "nul", "[1] 2", "{\"title\": \"\\q\"}", "01", ""] {
+        try { print(load(t).title) } catch e { print(e) }
+    }
+    let j: Json = parse_json("[1, 2.5, \"x\", null, true, {\"k\": [0]}]")
+    print(size(j), j, to_json(j))
+    let big_one: [int] = parse_json("[1e3, 5.0]")
+    print(big_one)
+    let m: {int: [str?]} = parse_json("{\"1\": [null, \"a\"]}")
+    print(m)
+}

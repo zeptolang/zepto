@@ -1,0 +1,5 @@
+# compiler-16: an argument that is none is described as type `??` in the message.
+# expect: stderr-not it is \?\?
+fn main() {
+    print("a b".split(none))
+}

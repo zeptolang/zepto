@@ -1,8 +1,24 @@
-1 1 2 2
-10 11 11 11 12 12
-103 (12, 13, 13) [13, 14]
-5 5 0
-[1, 2, 4, 7, 9]
-10 true 10
-{'a': 3} 17
-[18, 0, 0]
+eval 1
+eval 2
+eval 3
+true
+eval 1
+eval 2
+true
+eval 5
+eval 2
+false
+eval 2
+items 1
+eval 7
+items 2
+true true
+text a
+text abc
+eval 1
+eval 1
+eval 2
+eval 3
+eval 2
+true true true
+index out of range [5] with length 1

@@ -1,0 +1,22 @@
+# A bracket that is not closed is named with its place, whatever the parser met instead of its end.
+fn a() {
+    let total = (1 + 2
+    if total > 2 { print(total) }
+}
+
+fn b() {
+    let xs = [1, 2,
+    let y = 3
+}
+
+fn c(n: int) {
+    print(n, max(n, 2
+    let z = 1
+}
+
+fn d(n: int) -> str {
+    return f"item {n +}"
+}
+
+fn main() {
+}

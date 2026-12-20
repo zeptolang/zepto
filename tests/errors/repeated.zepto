@@ -1,0 +1,32 @@
+# The same message many times in a row is shown twice, then only the lines of the others.
+import os
+
+def f0(a, b):
+    return a + b
+
+def f1(a, b):
+    return a + b
+
+def f2(a, b):
+    return a + b
+
+def f3(a, b):
+    return a + b
+
+def f4(a, b):
+    return a + b
+
+def f5(a, b):
+    return a + b
+
+class A:
+    pass
+
+class B:
+    pass
+
+class C:
+    pass
+
+fn main() {
+}

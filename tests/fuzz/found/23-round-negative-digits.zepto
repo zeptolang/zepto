@@ -1,0 +1,6 @@
+# compiler-23: round(x, n) with n < 0 is inexact for large x; Python rounds the exact decimal value.
+# expect: output (Python)
+fn main() {
+    let x = parse_float("2.304e+29")!
+    print(round(x, -1), round(x, -3), round(parse_float("1e22")!, -5))
+}

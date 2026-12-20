@@ -1,0 +1,31 @@
+# What a built-in function makes of a part of a row, and what a method of a part gives back, is a copy:
+# a change of it that nobody keeps would be lost without a word.
+struct Part { name: str, qty: int, tags: [str] = [] }
+
+table Box {
+    parts: [Part] = []
+    by: {str: Part} = {}
+    prefs: {str: [int]} = {}
+    meta: {str: {str: int}} = {}
+}
+
+route POST "/a" () -> Box {
+    let b = Box.get(1)!
+    sorted(b.parts, key=p => p.qty)[0].qty += 1
+    min(b.parts, key=p => p.qty).qty += 10
+    b.by.get("a")!.qty = 5
+    b.by.get("a")!.tags.append("t")
+    b.by.values()[0].qty = 1
+    for i, p in enumerate(b.parts) {
+        p.qty += i
+    }
+    # these change the row
+    b.by["a"].qty = 5
+    b.prefs.setdefault("got", []).append(1)
+    b.meta.setdefault("sold", {})["x"] = 1
+    return b
+}
+
+fn main() {
+    serve(port=8000, data="data")
+}

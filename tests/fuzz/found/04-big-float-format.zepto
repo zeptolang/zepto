@@ -1,0 +1,6 @@
+# compiler-04: SPEC says every integer format also works on big; e, f, g and % are refused.
+# expect: output (Python)
+fn main() {
+    let b = big(10) ** 20
+    print(f"{b:e} {big(7):.2f} {big(5):%} {big(2) ** 70:g}")
+}

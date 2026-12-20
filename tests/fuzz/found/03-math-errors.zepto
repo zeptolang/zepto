@@ -1,0 +1,10 @@
+# compiler-03: float overflow and math domain errors give inf/nan; Python raises an error.
+# expect: output (Python: OverflowError, ValueError)
+fn main() {
+    let e400 = 400.0
+    let zero = 0.0
+    try { print(10.0 ** e400) } catch e { print("error") }
+    try { print(exp(1000.0)) } catch e { print("error") }
+    try { print(log(zero)) } catch e { print("error") }
+    try { print(log(-1.0)) } catch e { print("error") }
+}

@@ -1,0 +1,9 @@
+# compiler-11: float // and % give -0.0 where Python gives 0.0, // by -inf gives nan, and large quotients differ.
+# expect: output (Python)
+fn main() {
+    let a = -1.0
+    let b = -3.25
+    let c = -1e100
+    let d = parse_float("1e16")!
+    print(a // -10.0, b // -5.0, c % 2.0, 0.5 // -inf, d // -3.0)
+}

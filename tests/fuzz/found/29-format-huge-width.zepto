@@ -1,0 +1,5 @@
+# compiler-29: a format width that does not fit gives a Go error text ("makeslice: len out of range").
+# expect: stderr-not makeslice
+fn main() {
+    print(f"{1:99999999999999999999d}")
+}

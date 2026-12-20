@@ -1,0 +1,20 @@
+# Runtime errors say what is wrong with the numbers and words of the program.
+fn main() {
+    let xs = [1, 2, 3]
+    let s = {1, 2}
+    let i = len(xs) - 3
+    for bad in [() => xs[0 - 1], () => xs[-1 + 0], () => xs[i - 1], () => xs[i + 7]] {
+        try {
+            print(bad())
+        } catch e {
+            print(e)
+        }
+    }
+    try {
+        s.remove(5)
+    } catch e {
+        print(e)
+    }
+    s.remove(1)
+    print(s)
+}

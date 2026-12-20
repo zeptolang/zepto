@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compares release builds with the own generator on a Mac: output, exit status, stderr without the lines "    at ...".
 usage: RT=DIR same.py zepto WORKDIR tests|models|FILE.zepto... [VARIANT...]      variants: ll lto c (default: ll)
-Every program of tests runs with its .in (or nothing); models are the programs that models wrote, with up to 12 inputs.
+Every program of tests runs with its .in (or nothing); models are the programs that models wrote, with up to INPUTS (12) inputs.
 """
 import glob, os, re, subprocess, sys, time
 from collections import Counter
@@ -23,7 +23,7 @@ for a in sys.argv[3:]:
     elif a == 'models':
         for f in sorted(glob.glob(f'{bench}/zepto-bench/results/*-main-0.2.1/code/*/zepto/claude-*/s*/a1/main.zepto')):
             task = f.split('/code/')[1].split('/')[0]
-            jobs.append((task + ' ' + '/'.join(f.split('/')[-4:-1]), f, sorted(glob.glob(f'{bench}/langbench/tasks/{task}/tests/*.in'))[:12]))
+            jobs.append((task + ' ' + '/'.join(f.split('/')[-4:-1]), f, sorted(glob.glob(f'{bench}/langbench/tasks/{task}/tests/*.in'))[:int(os.environ.get('INPUTS', '12'))]))
     else:
         i = a[:-6] + '.in'
         jobs.append((a, os.path.abspath(a), [i if os.path.exists(i) else '/dev/null']))
@@ -34,9 +34,9 @@ def run(prog, inp):
     env = {k: v for k, v in os.environ.items() if k != 'RT'}
     t = time.time()
     try:
-        p = subprocess.run([prog], stdin=open(inp), capture_output=True, timeout=60, cwd=cwd, env=env)
+        p = subprocess.run([prog], stdin=open(inp), capture_output=True, timeout=20, cwd=cwd, env=env)
     except subprocess.TimeoutExpired:
-        return ('TIMEOUT',), 60
+        return ('TIMEOUT',), 20
     err = re.sub(rb'(?m)^    (at .*|\.\.\. \d+ more calls)\n', b'', p.stderr)
     err = re.sub(rb'(?m)^gc: .*\n', b'', err)
     return (p.stdout, p.returncode, err), time.time() - t
@@ -51,17 +51,21 @@ def one(job):
         took = time.time() - t
         if b.returncode:
             refused = 'native:' in b.stderr or not os.path.exists(out + '.native')
-            res[v] = ('refused' if refused else 'NOT BUILT', b.stderr.strip()[-300:], took, 0, 0)
+            res[v] = ('refused' if refused else 'NOT BUILT', b.stderr.strip()[-300:], took, 0, 0, 0)
             continue
-        bad, own_t, rel_t, d = 0, 0, 0, ''
+        bad, done, slow, own_t, rel_t, d = 0, 0, 0, 0, 0, ''
         for i in inputs:
             x, tx = run(out + '.native', i)
+            if x == ('TIMEOUT',):  # over 20 s with the own generator: no more inputs of this program
+                slow += 1
+                break
             y, ty = run(out, i)
+            done += 1
             own_t, rel_t = own_t + tx, rel_t + ty
             if x != y:
                 bad += 1
                 d = f'{os.path.basename(i)}: own {str(x[1:])[:200]} release {str(y[1:])[:200]}' + ('' if x[0] == y[0] else ' stdout differs')
-        res[v] = ('DIFFERS' if bad else 'same', d or f'{len(inputs)} inputs', took, own_t, rel_t)
+        res[v] = ('DIFFERS' if bad else 'too slow' if slow else 'same', d or f'{done} inputs' + (f', the own build runs over 20 s with {os.path.basename(i)}' if slow else ''), took, own_t, rel_t, done)
     return name, res
 
 os.makedirs(work, exist_ok=True)
@@ -70,7 +74,7 @@ for v in variants:  # build the runtime once, not in four processes at the same 
 with ThreadPoolExecutor(int(os.environ.get('JOBS', '4'))) as ex:
     rs = list(ex.map(one, enumerate(jobs)))
 for v in variants:
-    print(v, dict(Counter(r[v][0] for _, r in rs)), 'runs compared:', sum(len(j[2]) for j, (_, r) in zip(jobs, rs) if r[v][0] in ('same', 'DIFFERS')))
+    print(v, dict(Counter(r[v][0] for _, r in rs)), 'runs compared:', sum(r[v][5] for _, r in rs))
     for name, r in rs:
         if r[v][0] not in ('same', 'refused') or os.environ.get('SHOW'): print('  ', r[v][0], name, r[v][1])
     ok = sorted(r[v][2] for _, r in rs if r[v][0] == 'same')

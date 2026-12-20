@@ -1,0 +1,125 @@
+struct Body { x: float, y: float, vx: float, vy: float, m: float }
+
+let cells = 0
+
+fn grid(n: int) -> int {
+    let g = [[(i * 31 + j * 17) % 100 for j in range(n)] for i in range(n)]
+    let best = [[0] * n for i in range(n)]
+    let t = 0
+    for round in range(20) {
+        for i in range(n) {
+            for j in range(n) {
+                let b = 0
+                if i > 0 and j > 0 { b = min(best[i - 1][j], best[i][j - 1]) }
+                best[i][j] = (b + g[i][j]) % 1000003
+                cells += 1
+            }
+        }
+        t += best[n - 1][n - 1]
+    }
+    return t + cells
+}
+
+fn nbody(n: int) -> int {
+    let bs: [Body] = []
+    for i in range(5) { bs.append(Body(float(i), float(i * i), 0.0, 0.1 * float(i), 1.0 + float(i))) }
+    for step in range(n) {
+        for i in range(len(bs)) {
+            let a = bs[i]
+            for j in range(len(bs)) {
+                if i != j {
+                    let b = bs[j]
+                    let dx = a.x - b.x
+                    let dy = a.y - b.y
+                    let d = dx * dx + dy * dy + 0.01
+                    let f = 0.001 * b.m / d
+                    a.vx -= dx * f
+                    a.vy -= dy * f
+                }
+            }
+        }
+        for b in bs {
+            b.x += 0.001 * b.vx
+            b.y += 0.001 * b.vy
+        }
+    }
+    return int(1000.0 * (bs[0].x + bs[1].y))
+}
+
+fn fib(n: int) -> int {
+    if n < 2 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+
+fn words(n: int) -> int {
+    let count: {str: int} = {}
+    let out: [str] = []
+    for i in range(n) {
+        let w = "w" + str(i * 7919 % 20011)
+        count[w] = count.get(w, 0) + 1
+        if count[w] == 1 { out.append(w) }
+    }
+    out = sorted(out)
+    let t = 0
+    for i, w in enumerate(out) { t = (t * 7 + count[w] * i + len(w)) % 1000003 }
+    return t
+}
+
+fn queue(n: int) -> int {
+    let heap: [int] = []
+    let x = 1
+    let t = 0
+    for i in range(n) {
+        x = x * 48271 % 2147483647
+        heap.append(x)
+        let k = len(heap) - 1
+        while k > 0 and heap[(k - 1) // 2] > heap[k] {
+            let p = (k - 1) // 2
+            let v = heap[p]
+            heap[p] = heap[k]
+            heap[k] = v
+            k = p
+        }
+        if len(heap) > 1000 {
+            t += heap[0]
+            heap[0] = heap[-1]
+            heap.pop()
+            k = 0
+            while true {
+                let c = 2 * k + 1
+                if c >= len(heap) { break }
+                if c + 1 < len(heap) and heap[c + 1] < heap[c] { c += 1 }
+                if heap[k] <= heap[c] { break }
+                let v = heap[k]
+                heap[k] = heap[c]
+                heap[c] = v
+                k = c
+            }
+        }
+    }
+    return t
+}
+
+fn find(xs: [str], w: str) -> int {
+    let c = 0
+    for i in range(len(xs)) {
+        if xs[i] == w { c += 1 }
+    }
+    return c
+}
+
+fn main() {
+    let k = args()[0]
+    if k == "grid" { print(grid(1000)) }
+    if k == "nbody" { print(nbody(600000)) }
+    if k == "fib" { print(fib(37)) }
+    if k == "words" { print(words(1500000)) }
+    if k == "queue" { print(queue(2000000)) }
+    if k == "find" {
+        let xs: [str] = []
+        for i in range(1000) { xs.append("word" + str(i % 100)) }
+        let t = 0
+        for i in range(100000) { t += find(xs, "word77") }
+        print(t)
+    }
+}

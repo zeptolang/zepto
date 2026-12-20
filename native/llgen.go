@@ -18,9 +18,9 @@ import (
 // NoRegs an error can come back (rt_try_enter returns twice): there every access is volatile, so each value is in
 // its own place in the frame whenever something is called.
 func LL(m *Module, darwin bool) string {
-	g := &llgen{m: m, fns: map[string]*Func{}, obj: map[string]string{}, decl: map[string]string{}, off: map[string]bool{}}
-	for _, h := range strings.Split(os.Getenv("ZEPTO_LL_OFF"), ",") { // to measure one hint at a time
-		g.off[h] = true
+	g := &llgen{m: m, fns: map[string]*Func{}, obj: map[string]string{}, decl: map[string]string{}, hints: map[string]bool{"const": true, "cold": true}}
+	for _, h := range strings.FieldsFunc(os.Getenv("ZEPTO_LL_HINTS"), func(c rune) bool { return c == ',' }) { // to measure them: "tbaa,-const"
+		g.hints[strings.TrimPrefix(h, "-")] = h[0] != '-'
 	}
 	for _, f := range m.Funcs {
 		g.fns[f.Name] = f
@@ -50,7 +50,22 @@ func LL(m *Module, darwin bool) string {
 	return g.b.String()
 }
 
-// The three kinds of memory that a program sees. They never overlap, and only calls (which carry no such mark, so
+// The hints. On are the two that helped or were free on the ten kernels of release_test/macperf.py; the others, all
+// true too, changed nothing there, because Optimize has already moved the header loads, which is what they are about
+// (tbaa and range even made one kernel slower each, by the order in which the passes of LLVM 21 then find things):
+//
+//	const     the data is constant: nothing ever writes to a literal or a description, the pages are read-only.
+//	          With LTO, len of a literal becomes a number in functions that LLVM inlines.
+//	cold      overflow, badIndex and all that do not return are rare: they end the program or reach a try.
+//	tbaa      the kinds of memory below do not overlap.
+//	range     a length is at least 0 and below 2^60: rt_alloc could not give more.
+//	alloc     rt_alloc and list_new return a block that nothing else points to.
+//	attrs     what clang found out about a function of the runtime (reads only, returns always).
+//	inv       rt_stack_limit does not change while the program runs: rt_start sets it before.
+//	inbounds  an element is inside its block, because OpBound or the runtime checked the index before.
+//	deref     a list or string from a field or a call is a valid pointer to at least 16 bytes: see hdrBases.
+//
+// The three kinds of memory that a program sees (tbaa). They never overlap, and only calls (which carry no such mark, so
 // they may touch everything) write words of the first kind:
 //
 //	header: the length and the data pointer of a list or string, as OpLoad.Hdr marks them (ngen.hdr)
@@ -106,13 +121,13 @@ func llSigs() map[string]llSig {
 }
 
 type llgen struct {
-	m    *Module
-	b    strings.Builder
-	fns  map[string]*Func
-	obj  map[string]string // symbol of the data -> its LLVM global
-	decl map[string]string
-	off  map[string]bool // hints that are switched off
-	sigs map[string]llSig
+	m     *Module
+	b     strings.Builder
+	fns   map[string]*Func
+	obj   map[string]string // symbol of the data -> its LLVM global
+	decl  map[string]string
+	hints map[string]bool // what LLVM is told beyond the meaning of the instructions, see below
+	sigs  map[string]llSig
 	// the function being written
 	f     *Func
 	valid map[Reg]bool
@@ -126,10 +141,10 @@ type llgen struct {
 func (g *llgen) p(f string, a ...any) { fmt.Fprintf(&g.b, f, a...) }
 
 func (g *llgen) hint(name, text string) string {
-	if g.off[name] {
-		return ""
+	if g.hints[name] {
+		return text
 	}
-	return text
+	return ""
 }
 
 func lltype(c Class) string { return [...]string{"i64", "double"}[c] }
@@ -198,9 +213,9 @@ func (g *llgen) addr(sym string, imm int64) string {
 // data writes the objects. Nothing ever writes to them, so they are constants: LLVM knows the length of a literal.
 func (g *llgen) data() {
 	g.p("@bss = internal global [%d x i64] zeroinitializer, align 16\n", g.m.BSS/8+1)
-	kind := "constant"
-	if g.off["const"] {
-		kind = "global"
+	kind := "global"
+	if g.hints["const"] {
+		kind = "constant"
 	}
 	rel := map[int]string{}
 	for _, r := range g.m.DataRel {
@@ -279,7 +294,7 @@ func (g *llgen) declare(sym string) (llSig, bool) {
 		ret = g.hint("alloc", "noalias nonnull ") + ret
 	}
 	attrs := s.attrs
-	if g.off["attrs"] {
+	if !g.hints["attrs"] {
 		attrs = ""
 		if strings.Contains(s.attrs, "noreturn") {
 			attrs = "noreturn"

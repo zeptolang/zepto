@@ -3,7 +3,7 @@
 #   RT      where the compiled runtime is kept between builds (DIR, and DIR-lto for LTO); RT_FLAGS go to its compilation
 #   VIA=ll  (default) straight to LLVM IR; VIA=c through C with the same clang and the same objects of the runtime
 #   LTO=1   link-time optimization with the bitcode of the runtime
-#   ZEPTO_LL_OFF=tbaa,range,...  leaves hints out (llgen.go)
+#   ZEPTO_LL_HINTS=tbaa,-const,...  switches hints on and off (llgen.go)
 # What lies between stays beside OUT: OUT.ll (or OUT.c), OUT.o, and OUT.native, the program of the own generator.
 set -e
 here=$(cd "$(dirname "$0")" && pwd) z=$1 src=$2 out=$3

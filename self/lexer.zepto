@@ -160,7 +160,7 @@ struct Lexer {
                     self.advance(len(self.b) - self.i)
                 } else {
                     self.advance(nl - self.i + 1)
-                    if starts_declaration(self.src[self.i:self.i + 10]) { break }
+                    if starts_declaration(self.src[self.i:self.i + 12]) { break }
                 }
             }
             self.start = self.i
@@ -317,6 +317,9 @@ struct Lexer {
         let plain = -1  # where a run of plain bytes started
         while not self.ends(quotes, q) {
             if self.i >= len(self.b) or self.peek(0) == 10 and not multiline {
+                if multiline {
+                    fail(syntax(p, "add `\"\"\"` where the text ends", "this `\"\"\"` is not closed before the end of the file"))
+                }
                 fail(syntax(p, "close it with the same quote on this line; a text of several lines stands between \"\"\" and \"\"\"", "this string is not closed"))
             }
             let c = self.b[self.i]
@@ -468,7 +471,7 @@ fn lex_inner(src: str, at: Pos) -> Lexer {
 }
 
 fn starts_declaration(rest: str) -> bool {
-    for w in decl_words {
+    for w in decl_words + other_decls {
         if rest.startswith(w) and (len(rest) == len(w) or not is_ident(rest.bytes()[len(w)])) {
             return true
         }

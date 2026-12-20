@@ -65,8 +65,8 @@ test "lexer errors become tokens, and reading goes on at the next declaration" {
 test "one error for each broken declaration" {
     let src = "fn a() {\n    let x = \n}\nfn b() { }\ndef c():\n    pass\nfn d() {\n    print(1\nfn e() {}\n"
     let prog, errs = parse_file(src, 0)
-    assert [f"{d.pos.line}:{d.pos.col} {d.msg}" for d in errs] == ["3:1 expected an expression, found `}`", "5:1 unexpected `def`", "9:1 expected `)` after the arguments, found `fn`"]
-    assert [f.name for f in prog.fns] == ["b"], "what could be read is kept; `fn e` stands where the error is"
+    assert [f"{d.pos.line}:{d.pos.col} {d.msg}" for d in errs] == ["3:1 expected an expression, found `}`", "5:1 unexpected `def`", "9:1 `fn d` on line 7 is not finished, but this line starts a new declaration"]
+    assert [f.name for f in prog.fns] == ["b", "e"], "what could be read is kept"
     let _, more = parse_file("fn f(xs: [int]) -> int {\n    for x in xs {\n        if x > 2 { return x\n    }\n    return 0\n}\n\nlet limit = 10\n\ndef third():\n", 0)
     assert [f"{d.pos.line}:{d.pos.col} {d.msg}" for d in more] == ["8:1 `fn f` on line 1 is not finished, but this line starts a new declaration", "10:1 unexpected `def`"]
 }

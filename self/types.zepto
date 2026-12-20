@@ -53,7 +53,7 @@ struct Type {
             KSet => "{" + t.args[0].str() + "}"
             KMap => "{" + t.args[0].str() + ": " + t.args[1].str() + "}"
             KTuple => "(" + list(t.args) + ")"
-            KOpt => t.args[0].str() + "?"
+            KOpt => if prune(t.args[0]).k == KVar { "none" } else { t.args[0].str() + "?" }  # the type of a plain `none`
             KFn => {
                 let r = prune(t.ret!)
                 "fn(" + list(t.args) + ")" + if r.k != KVoid { " -> " + r.str() } else { "" }

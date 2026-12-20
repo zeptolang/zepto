@@ -781,7 +781,7 @@ fn method(c: Checker, e: CallX, x: Expr, name: str, np: Pos, want: Type?) -> Typ
 fn str_method(c: Checker, e: CallX, name: str) -> Type? {
     let m = str_methods.get(name)
     if m == none { return none }
-    let need, opt = m.0.partition("?")[0], m.0.partition("?")[2]
+    let need, opt = m.0 .partition("?")[0], m.0 .partition("?")[2]
     let res = {"s": ty_str, "i": ty_int, "b": ty_bool, "l": list_of(ty_str), "n": list_of(ty_int), "t": tuple_of([ty_str, ty_str, ty_str])}[m.1]
     if not count(c, e, name, len(need), len(need) + len(opt), []) { return res }
     let kinds = need + opt

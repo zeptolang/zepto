@@ -373,10 +373,12 @@ struct Formatter {
         if i in self.lay.spaced { return true }
         if p in self.lay.blocks or i in self.lay.blocks { return true }
         if a.is("(") or a.is("[") or a.is("{") or a.is(".") or a.is("~") { return false }
+        if b.is(".") and (a.kind == TInt or a.kind == TFloat) { return true }  # 2 .0 is a field of 2, and must not become 2.0
         if b.is(")") or b.is("]") or b.is("}") or b.is(",") or b.is(".") or b.is(":") or b.is("!") or b.is("?") {
             return false
         }
         if b.is("(") or b.is("[") { return not self.operand(p) and not a.is("fn") }
+        if (a.is("-") or a.is("+")) and b.kind == TOp and b.text == a.text { return true }  # - -x must not become --x
         if a.is("-") or a.is("+") {  # a sign is written without a space
             let q = p - 1
             while q >= 0 and self.toks[q].kind == TNL {

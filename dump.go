@@ -189,12 +189,17 @@ func (d *dumper) program(p *Program) {
 	for _, x := range p.Drops {
 		d.line(0, "drop %s %s %s %s %s", ps(x.Pos), x.Table, ps(x.TablePos), quote(x.Col), ps(x.ColPos))
 	}
+	for _, e := range p.Everys {
+		d.line(0, "every %s", ps(e.Pos))
+		d.expr(e.X, 1)
+		d.block(e.Body, 1)
+	}
 	for _, t := range p.Tests {
 		d.line(0, "test %s %s", ps(t.Pos), quote(t.Name))
 		d.block(t.Body, 1)
 	}
 	for _, m := range p.Migrates {
-		d.line(0, "migrate %s", ps(m.Pos))
+		d.line(0, "migrate %s %s %s", ps(m.Pos), quote(m.Name), ps(m.NamePos))
 		d.param(m.Row, 1)
 		if m.Old == nil {
 			d.line(1, "-")

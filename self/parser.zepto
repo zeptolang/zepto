@@ -44,6 +44,8 @@ let foreign = {
 # other_decls start a declaration in other languages. Each is an error of its own.
 let other_decls = "def func function class impl interface trait pub static const var".split()
 
+let migrate_form = "write `migrate \"what it does\" (row: Table) { ... }` or `migrate \"what it does\" (row: Table, old: Struct) { ... }`"
+
 let levels = [["|"], ["^"], ["&"], ["<<", ">>"], ["+", "-"], ["*", "/", "//", "%"]]
 
 fn same_pos(a: Pos, b: Pos) -> bool {
@@ -195,9 +197,28 @@ struct Parser {
                 w = "to close the `" + {")": "(", "]": "[", "}": "{"}[s] + "` before it"
                 help = "close the bracket, or remove what stands in its way"
             }
+            let o = self.open()
+            if o != none and (s == ")" and o.is("(") or s == "]" and o.is("[")) {
+                help = f"the `{o.text}` on line {o.pos.line}, column {o.pos.col} is not closed"
+            }
             fail(syntax(t.pos, help, (f"expected `{s}` " + w).strip() + f", found {describe(t)}"))
         }
         return self.next()
+    }
+
+    # open returns the bracket that is still open where the parser stands, if there is one.
+    fn open(self) -> Token? {
+        let depth = 0
+        for j in range(self.i - 1, -1, -1) {
+            let t = self.toks[j]
+            if t.is(")") or t.is("]") or t.is("}") {
+                depth += 1
+            } elif t.is("(") or t.is("[") or t.is("{") {
+                if depth == 0 { return t }
+                depth -= 1
+            }
+        }
+        return none
     }
 
     fn ident(self, what: str) -> Token {
@@ -267,6 +288,8 @@ struct Parser {
                     prog.drops.append(self.drop_decl())
                 } elif self.at_migrate() {
                     prog.migrates.append(self.migrate_decl())
+                } elif self.at_every() {
+                    prog.everys.append(self.every_decl())
                 } elif t.kind == TIdent and t.text == "route" and self.after(1).kind == TIdent and self.after(2).kind == TStr {
                     prog.routes.append(self.route_decl())
                 } elif t.kind == TIdent and t.text == "test" and (self.after(1).kind == TStr or self.after(1).kind == TFStr) and self.after(2).is("{") {
@@ -295,6 +318,13 @@ struct Parser {
                     if t.text == "main" {
                         fail(syntax(t.pos, "`fn main()` is called automatically; remove this line", "statements must be inside a function"))
                     }
+                    let n = self.after(1)
+                    if t.kind == TIdent and (n.is("=") or n.is(":")) {  # MAX = 100
+                        fail(syntax(t.pos, f"a global is declared with `let {t.text} = value`", "statements must be inside a function"))
+                    }
+                    if t.kind == TIdent and t.text == "route" and n.kind == TStr {  # route "/z" () -> ...
+                        fail(syntax(t.pos, f"write the method: `route GET {go_quote(n.text)} ...`", "a route needs its method"))
+                    }
                     fail(syntax(t.pos, "put it inside `fn main() { ... }`", "statements must be inside a function"))
                 }
                 self.end_stmt("")
@@ -307,19 +337,60 @@ struct Parser {
             let first = self.toks[start]
             self.nl = [true]
             self.no_lambda = false
+            # How the text is laid out says where the declaration ends: a `}` in the first column closes it, and a
+            # word in the first column then starts something new. A body that is itself written in the first
+            # column says nothing until its `}`.
+            let flat = false
+            let closed = false
+            let j = start + 1
+            while self.toks[j].kind != TEOF {
+                let t = self.toks[j]
+                if t.pos.line > first.pos.line and t.kind != TNL {
+                    flat = t.pos.col == 1 and not t.is("}") and self.toks[j - 1].kind == TNL and j >= 2 and self.toks[j - 2].is("{")
+                    break
+                }
+                j += 1
+            }
             self.i = start + 1
             while self.toks[self.i].kind != TEOF {
                 let t = self.toks[self.i]
-                if t.kind == TErr and t.pos.col == 1 and t.pos.line > d.pos.line { break }  # `@decorator` above a declaration is no part of the one before
-                if t.pos.col == 1 and (t.kind == TIdent or t.kind == TKeyword) and (t.text in decl_words or t.text in other_decls) {
-                    if before(t.pos, d.pos) and first.text in decl_words {  # the error is in what was taken for the rest of the declaration
-                        d = Diag(t.pos, f"`{first.text} {self.toks[start + 1].text}` on line {first.pos.line} is not finished, but this line starts a new declaration", "a `}` or `)` is missing above this line")
-                        break
-                    } elif t.pos.line > d.pos.line {
+                let after = t.pos.line > d.pos.line
+                self.i += 1
+                if t.pos.col != 1 { continue }
+                if t.is("}") {
+                    closed = true
+                    continue
+                }
+                if t.kind == TErr and after {  # `@decorator` above a declaration is no part of the one before
+                    self.i -= 1
+                    break
+                }
+                if t.kind != TIdent and t.kind != TKeyword { continue }
+                let decl = t.text in decl_words or t.text in other_decls
+                if flat {
+                    if after and closed {
+                        self.i -= 1
                         break
                     }
+                    continue
                 }
-                self.i += 1
+                # the error is at a line that starts a new declaration, or beyond one: the one above has no end
+                if not before(d.pos, t.pos) and decl and (closed or t.text != "let") and first.text in decl_words {
+                    let second = self.toks[start + 1]
+                    let name = second.text
+                    if second.kind == TStr {
+                        name = go_quote(name)
+                    } elif first.text == "route" and self.toks[start + 2].kind == TStr {
+                        name += " " + go_quote(self.toks[start + 2].text)
+                    }
+                    d = Diag(t.pos, f"`{first.text} {name}` on line {first.pos.line} is not finished, but this line starts a new declaration", "a `}` or `)` is missing above this line")
+                    self.i -= 1
+                    break
+                }
+                if after and (decl or closed) {
+                    self.i -= 1
+                    break
+                }
             }
             self.errs.append(d)
             return true
@@ -335,7 +406,9 @@ struct Parser {
             fail(syntax(prev.pos, foreign[prev.text], f"unexpected `{prev.text}`"))
         }
         let help = ""
-        if t.is(":") and prev.kind == TIdent {
+        if prev.kind == TIdent and prev.text == "every" and (t.kind == TInt or t.kind == TStr or t.kind == TIdent) {
+            help = "`every` stands at the top level, beside the functions, not inside one"
+        } elif t.is(":") and prev.kind == TIdent {
             help = "declare variables with `let name: type = value`"
         } elif t.is("++") {
             help = "use `+= 1`"
@@ -554,42 +627,70 @@ struct Parser {
             fail(syntax(self.peek().pos, "write the struct for the concrete type", "there are no generic structs"))
         }
         self.members((t: Token) => {
+            if t.text == "was" and self.peek().kind == TIdent {
+                fail(syntax(t.pos, "write it after the type of its column, on the same line: `name: type was old`", "`was` is on a line of its own"))
+            }
             self.col = true
             d.fields.append(self.param(t, true))
-        }, (f: FnDecl) => { d.methods.append(f) })
+        }, (f: FnDecl) => {
+            d.methods.append(f)
+        })
         return d
     }
 
     # was reads `was old` after the type of a column; late says that the default was already read.
     fn was(self, q: Param, col: bool, late: bool) {
         let w = self.peek()
+        let order = f"the order is `{q.name}: type unique was old = value` (each part may be left out)"
+        if col and late and w.kind == TIdent and w.text == "unique" {
+            fail(syntax(w.pos, order, "`unique` goes before the default value"))
+        }
         if w.kind != TIdent or w.text != "was" { return }
         if not col {
             if self.after(1).kind != TIdent { return }
             fail(syntax(w.pos, "only stored data has old names: `was` follows the type of a table column or the name of a table", "`was` cannot be used here"))
         }
-        if late {
-            fail(syntax(w.pos, f"write `{q.name}: type was old = value`", "`was` goes before the default value"))
-        }
+        if late { fail(syntax(w.pos, order, "`was` goes before the default value")) }
         self.next()
         let o = self.ident("the name the column had")
         q.was = o.text
         q.was_pos = o.pos
+        let u = self.peek()
+        if u.kind == TIdent and u.text == "unique" {
+            fail(syntax(u.pos, order, "`unique` goes before `was`"))
+        }
     }
 
+    # at_drop tells `drop Name` from a call or an assignment of something with that name. It looks at the
+    # very next token, not past a line end: `drop` alone on a line is not a declaration.
     fn at_drop(self) -> bool {
         let t = self.peek()
-        return t.kind == TIdent and t.text == "drop" and self.toks[self.i + 1].kind == TIdent
+        if t.kind != TIdent or t.text != "drop" { return false }
+        let n = self.toks[self.i + 1]
+        return n.kind == TIdent or n.kind == TInt or n.kind == TFloat or n.kind == TStr or n.kind == TKeyword
     }
 
     fn drop_decl(self) -> DropDecl {
+        let form = "write `drop Table` or `drop Table.column`"
         let pos = self.next().pos
-        let n = self.next()
+        let n = self.peek()
+        if n.kind != TIdent {
+            fail(syntax(n.pos, form, f"expected the name of a table, found {describe(n)}"))
+        }
+        self.next()
         let d = DropDecl(pos, n.text, n.pos)
         if self.accept(".") {
-            let c = self.ident("a column name")
+            let c = self.peek()
+            if c.kind != TIdent {
+                fail(syntax(c.pos, form, f"expected a column name, found {describe(c)}"))
+            }
+            self.next()
             d.col = c.text
             d.col_pos = c.pos
+        }
+        let t = self.peek()
+        if t.kind != TNL and t.kind != TEOF {
+            fail(syntax(t.pos, form, f"expected the end of the line after `drop`, found {describe(t)}"))
         }
         return d
     }
@@ -597,6 +698,9 @@ struct Parser {
     # at_migrate tells `migrate (...) {` from a call of a function with that name.
     fn at_migrate(self) -> bool {
         let t = self.peek()
+        if t.kind == TIdent and t.text == "migrate" and self.toks[self.i + 1].kind == TStr {
+            return true
+        }
         if t.kind != TIdent or t.text != "migrate" or not self.toks[self.i + 1].is("(") {
             return false
         }
@@ -608,17 +712,41 @@ struct Parser {
                 depth += 1
             } elif u.is(")") {
                 depth -= 1
-                if depth == 0 { return self.toks[j + 1].is("{") }
+                if depth == 0 {
+                    let k = j + 1
+                    while self.toks[k].kind == TNL {
+                        k += 1
+                    }
+                    return self.toks[k].is("{") or self.toks[k].is("->")
+                }
             }
             j += 1
         }
         return false
     }
 
+    # at_every: at the top level no line could start with `every` before 0.2, so the word is free there.
+    fn at_every(self) -> bool {
+        let t = self.peek()
+        return t.kind == TIdent and t.text == "every" and self.after(1).kind != TNL and self.after(1).kind != TEOF and not self.after(1).is("=")
+    }
+
+    fn every_decl(self) -> EveryDecl {
+        let pos = self.next().pos
+        if self.at("{") {
+            fail(syntax(self.peek().pos, "write for example `every 3600 { ... }` for once an hour", "expected the number of seconds after `every`"))
+        }
+        let x = self.expr()
+        if not self.at("{") {
+            fail(syntax(self.peek().pos, "write for example `every 3600 { ... }` for once an hour", f"expected `{{` after the seconds of `every`, found {describe(self.peek())}"))
+        }
+        return EveryDecl(pos, x, self.block("fn"))
+    }
+
     fn migrate_param(self, what: str) -> Param {
         let t = self.peek()
         if t.kind != TIdent or not self.after(1).is(":") {
-            fail(syntax(t.pos, "write `migrate (row: Table) { ... }` or `migrate (row: Table, old: Struct) { ... }`", f"expected {what} and its type, found {describe(t)}"))
+            fail(syntax(t.pos, migrate_form, f"expected {what} and its type, found {describe(t)}"))
         }
         self.next()
         self.next()
@@ -627,8 +755,19 @@ struct Parser {
 
     fn migrate_decl(self) -> MigrateDecl {
         let pos = self.next().pos
+        let n = self.peek()
+        if n.kind != TStr {
+            fail(syntax(n.pos, migrate_form, "a `migrate` needs a name: it runs once for its name on every data folder"))
+        }
+        self.next()
+        if n.text.strip() == "" {
+            fail(syntax(n.pos, migrate_form, "the name of a `migrate` is empty"))
+        }
         self.lay.spaced.add(self.idx())
-        self.expect("(", "")
+        if not self.at("(") {
+            fail(syntax(self.peek().pos, migrate_form, f"expected `(` after the name of the `migrate`, found {describe(self.peek())}"))
+        }
+        self.next()
         self.push(false)
         let row = self.migrate_param("a name for the row")
         let old: Param? = none
@@ -637,11 +776,14 @@ struct Parser {
             self.accept(",")
         }
         if not self.at(")") {
-            fail(syntax(self.peek().pos, "write `migrate (row: Table) { ... }` or `migrate (row: Table, old: Struct) { ... }`", f"expected `)` after the parameters of `migrate`, found {describe(self.peek())}"))
+            fail(syntax(self.peek().pos, migrate_form, f"expected `)` after the parameters of `migrate`, found {describe(self.peek())}"))
         }
         self.next()
         self.pop()
-        return MigrateDecl(pos, row, old, self.block("fn"))
+        if self.at("->") {
+            fail(syntax(self.peek().pos, "remove the result type", "a `migrate` has no result"))
+        }
+        return MigrateDecl(pos, n.text, n.pos, row, old, self.block("fn"))
     }
 
     # --- types ---
@@ -975,7 +1117,29 @@ struct Parser {
     fn looks_like_literal(self) -> bool {
         let a = self.after(1)
         let b = self.after(2)
-        return a.is("}") or (a.kind == TStr or a.kind == TInt or a.kind == TIdent) and (b.is(":") or b.is(","))
+        if a.is("-") and (b.kind == TInt or b.kind == TFloat) {  # {-7: "x"}
+            a = b
+            b = self.after(3)
+        }
+        let atom = a.kind == TStr or a.kind == TInt or a.kind == TFloat or a.kind == TIdent
+        if a.is("}") or atom and b.is(":") { return true }
+        if not atom or not b.is(",") { return false }
+        let depth = 0
+        let j = self.idx() + 1
+        while true {  # { a, b = b, a } is a block: there is an assignment on its first line
+            let t = self.toks[j]
+            if t.kind == TEOF or t.kind == TNL and depth == 0 and self.toks[j - 1].kind != TOp or t.is("}") and depth == 0 {
+                return true
+            } elif t.is("(") or t.is("[") or t.is("{") {
+                depth += 1
+            } elif t.is(")") or t.is("]") or t.is("}") {
+                depth -= 1
+            } elif depth == 0 and t.kind == TOp and t.text.endswith("=") and t.text not in ["==", "!=", "<=", ">="] {
+                return false
+            }
+            j += 1
+        }
+        return false
     }
 
     fn simple(self) -> Stmt {
@@ -1071,6 +1235,11 @@ struct Parser {
             self.next()
             let c = self.or_expr()
             if not self.at("else") {
+                self.i = if_tok
+                let o = self.open()
+                if o != none and (o.is("(") or o.is("[")) and o.pos.line < t.pos.line {  # (1 + 2  and then a line with if
+                    fail(syntax(t.pos, f"the `{o.text}` on line {o.pos.line}, column {o.pos.col} is not closed", "unexpected `if`"))
+                }
                 fail(syntax(t.pos, "a conditional value is written `if c { a } else { b }`", "unexpected `if`"))
             }
             let else_tok = self.i
@@ -1401,10 +1570,17 @@ struct Parser {
             if last.kind != TNL {
                 if (last.kind == TOp or last.kind == TKeyword) and last.pos.line < t.pos.line {
                     help = f"line {last.pos.line} ends with `{last.text}`, so it goes on here: finish it there, or remove the `{last.text}`"
+                    let o = self.open()
+                    if last.is(",") and o != none and (o.is("(") or o.is("[")) {  # [1, 2,  and no ]
+                        help = f"the `{o.text}` on line {o.pos.line}, column {o.pos.col} is not closed"
+                    }
                 }
                 break
             }
             j -= 1
+        }
+        if t.kind == TEOF and self.src == "" {  # the tokens are those between { and } of an f-string
+            fail(syntax(t.pos, "finish the expression before the `}`, or remove what is left of it", "expected an expression, found the `}` that ends the f-string expression"))
         }
         if help == "" { help = f"a value is missing here: write it before {describe(t)}" }
         fail(syntax(t.pos, help, f"expected an expression, found {describe(t)}"))

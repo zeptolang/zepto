@@ -210,7 +210,17 @@ struct DropDecl {
     col_pos: Pos = Pos(0, 0)
 }
 
-struct MigrateDecl { pos: Pos, row: Param, old: Param?, body: Block }
+struct MigrateDecl {
+    pos: Pos
+    name: str
+    name_pos: Pos
+    row: Param
+    old: Param?
+    body: Block
+}
+
+# `every SECONDS { ... }`: work on a schedule while serve runs.
+struct EveryDecl { pos: Pos, x: Expr, body: Block }
 
 struct Program {
     imports: [ImportDecl] = []
@@ -223,4 +233,5 @@ struct Program {
     drops: [DropDecl] = []
     migrates: [MigrateDecl] = []
     tests: [TestDecl] = []
+    everys: [EveryDecl] = []
 }

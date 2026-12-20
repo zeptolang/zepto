@@ -1,0 +1,39 @@
+# Tests of regex_error, which must say what Go's regexp.Compile says. The comparison with Go on many patterns
+# was a throwaway: a Go program and a probe that print the message for each pattern of a list.
+
+test "regex_error accepts what Go accepts" {
+    for p in ["", "a|b", "(?i)k+", "(?P<name>a)(?<n2>b)", "[[:alpha:]\\d-]", "\\p{Greek}\\PL\\p{^Lu}", "\\Qa*\\E{2}", "a{2,3}?", "(a{10}){100}", "a(?i)*", "\\x{1F600}"] {
+        assert regex_error(p) == "", p
+    }
+}
+
+test "regex_error gives Go's message and the part of the pattern it names" {
+    assert regex_error("(a") == "missing closing ): `(a`"
+    assert regex_error("a)") == "unexpected ): `a)`"
+    assert regex_error("[a") == "missing closing ]: `[a`"
+    assert regex_error("[z-a]") == "invalid character class range: `z-a`"
+    assert regex_error("[a-\\d]") == "invalid escape sequence: `\\d`"
+    assert regex_error("[[:foo:]]") == "invalid character class range: `[:foo:]`"
+    assert regex_error("\\p{Foo}x") == "invalid character class range: `\\p{Foo}`"
+    assert regex_error("\\8") == "invalid escape sequence: `\\8`"
+    assert regex_error("\\x{110000}") == "invalid escape sequence: `\\x{110000`"
+    assert regex_error("a\\") == "trailing backslash at end of expression: ``"
+    assert regex_error("(?=a)") == "invalid or unsupported Perl syntax: `(?=`"
+    assert regex_error("(?<=a)") == "invalid named capture: `(?<=a)`"
+    assert regex_error("(?P<a-b>x)") == "invalid named capture: `(?P<a-b>`"
+    assert regex_error("a**") == "invalid nested repetition operator: `**`"
+    assert regex_error("x{2}{3}") == "invalid nested repetition operator: `{2}{3}`"
+    assert regex_error("(*)") == "missing argument to repetition operator: `*`"
+    assert regex_error("a{1001}") == "invalid repeat count: `{1001}`"
+    assert regex_error("((a{10}){10}){11}") == "invalid repeat count: `{11}`"
+}
+
+test "regex_error knows the limits on depth and size" {
+    assert regex_error("(" * 999 + "a" + ")" * 999) == ""
+    let deep = "(" * 1000 + "a" + ")" * 1000
+    assert regex_error(deep) == f"expression nests too deeply: `{deep}`"
+    assert regex_error("(?:" * 2000 + "a" + ")" * 2000) == ""
+    let large = "a{1000}" * 3356
+    assert regex_error(large) == f"expression too large: `{large}`"
+    assert regex_error("a{1000}" * 3354) == ""
+}

@@ -129,12 +129,17 @@ fn dump_program(out: [str], p: Program) {
     for d in p.drops {
         line(out, 0, f"drop {ps(d.pos)} {d.table} {ps(d.table_pos)} {quote(d.col)} {ps(d.col_pos)}")
     }
+    for e in p.everys {
+        line(out, 0, f"every {ps(e.pos)}")
+        dump_expr(out, e.x, 1)
+        dump_block(out, e.body, 1)
+    }
     for t in p.tests {
         line(out, 0, f"test {ps(t.pos)} {quote(t.name)}")
         dump_block(out, t.body, 1)
     }
     for m in p.migrates {
-        line(out, 0, f"migrate {ps(m.pos)}")
+        line(out, 0, f"migrate {ps(m.pos)} {quote(m.name)} {ps(m.name_pos)}")
         dump_param(out, m.row, 1)
         if m.old == none {
             line(out, 1, "-")

@@ -15,7 +15,12 @@ A mutant is caught when zc is not built, or a program differs (also by a crash o
 sample: selfgen/tests/_cases, tests/ and examples/, K programs of models (zepto-bench/results), R random
 programs of tests/native/rand.py. Prints one line per mutant and a table per file; --only reruns some
 (their IDs are stable for the same seed), --log keeps the lines."""
-import concurrent.futures, importlib.util, os, random, re, shutil, subprocess, sys, tempfile, threading
+import concurrent.futures, importlib.util, os, random, re, resource, shutil, subprocess, sys, tempfile, threading
+
+
+def limited():  # a mutant may allocate without end: 4 GB of address space and no core files
+    resource.setrlimit(resource.RLIMIT_AS, (4 << 30, 4 << 30))
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
 here = os.path.dirname(os.path.abspath(__file__))
 root = os.path.abspath(os.path.join(here, "..", ".."))
@@ -177,7 +182,7 @@ def body(zepto, part, n, seed, models, nrand, jobs, only, log, zdiff, zrand, rt,
             if part == "selfgen":
                 code, err, ir, _ = out["linux/arm64"]
                 mine = os.path.join(d, f"m{threading.get_ident()}.ir")
-                s = subprocess.run([zc, "emit-ir", p, "-o", mine], env=dict(os.environ, ZEPTO_TARGET="linux/arm64"), capture_output=True, timeout=30)
+                s = subprocess.run([zc, "emit-ir", p, "-o", mine], env=dict(os.environ, ZEPTO_TARGET="linux/arm64"), capture_output=True, timeout=30, preexec_fn=limited)
                 if code == 0:
                     same = s.returncode == 0 and os.path.exists(mine) and open(mine, "rb").read() == open(ir, "rb").read()
                 else:
@@ -187,7 +192,7 @@ def body(zepto, part, n, seed, models, nrand, jobs, only, log, zdiff, zrand, rt,
             for target in ["linux/arm64", "darwin/arm64"]:
                 _, _, ir, exe = out[target]
                 mine = os.path.join(d, f"m{threading.get_ident()}.bin")
-                s = subprocess.run([zc, "link", ir, "-o", mine, "--rt", rt], capture_output=True, timeout=30)
+                s = subprocess.run([zc, "link", ir, "-o", mine, "--rt", rt], capture_output=True, timeout=30, preexec_fn=limited)
                 same = s.returncode == 0 and os.path.exists(mine) and open(mine, "rb").read() == open(exe, "rb").read()
                 if os.path.exists(mine): os.remove(mine)
                 if not same:

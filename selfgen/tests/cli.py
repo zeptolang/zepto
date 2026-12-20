@@ -1,7 +1,12 @@
 """The command line of zc, checked by diff.py and mutate.py: wrong command lines end with the usage and
 status 2; --target, --rt and the default names of the output give what `zepto build --native` gives;
 `zc link` of a text of the Go generator writes the same executable. check() returns (passed, failures)."""
-import os, shutil, subprocess
+import os, resource, shutil, subprocess
+
+
+def limited():  # a mutant may allocate without end: 4 GB of address space and no core files
+    resource.setrlimit(resource.RLIMIT_AS, (4 << 30, 4 << 30))
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
 here = os.path.dirname(os.path.abspath(__file__))
 root = os.path.abspath(os.path.join(here, "..", ".."))
@@ -19,7 +24,7 @@ def check(zepto, zc, work):
     ok, bad = 0, []
 
     def run(args, env=None):
-        return subprocess.run(args, capture_output=True, timeout=60, cwd=root, env=env)
+        return subprocess.run(args, capture_output=True, timeout=60, cwd=root, env=env, preexec_fn=limited)
 
     out = os.path.join(d, "out")
     for args in [[], ["build"], ["emit-ir", prog], ["frob", prog], ["link", prog], ["emit-ir", prog, "-o"], ["build", prog, prog],

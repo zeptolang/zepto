@@ -767,9 +767,17 @@ static void unread(Conn *c, i64 start, i64 len, bool waits) {
 }
 
 // The text of an answer to a request that could not be read, and the connection is closed.
+// An error of http.ReadRequest is 431 if net/http has read 1 MB + 4 KB of the request by then
+// (hitReadLimit: its buffer reads ahead).
+static bool read_limit(Conn *c) {
+    abrupt(c);
+    return c->goR - (c->base + c->at) >= MAX_HEADER;
+}
+
 static void bad_request(Conn *c, i64 code, const char *why) {
+    if (code == 400 && !why && read_limit(c)) code = 431;
     if (code != 431) abrupt(c);
-    else c->waitclose = true; // closeWriteAndWait
+    else c->waitclose = true, c->rst = false; // closeWriteAndWait
     Str *pub = why ? rt_sprintf("%d %c: %c", code, status_text(code), why) : rt_sprintf("%d %c", code, status_text(code));
     out_add(c, rt_sprintf("HTTP/1.1 %s\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n%s", pub, pub));
     c->closing = true;
@@ -876,7 +884,12 @@ static int chunked(const u8 *p, i64 n, i64 from, Body *body, i64 limit, i64 *end
                 }
             }
         }
-        if (n - i < (i64)size + 2) return 0;
+        if (n - i < (i64)size + 2) { // what has come of this chunk counts for the limit (io.ReadAll stops there)
+            i64 part = n - i < (i64)size ? n - i : (i64)size;
+            if (body->b.n + part > limit) part = limit - body->b.n > 0 ? limit - body->b.n : 0;
+            if (part > 0) buf_add(&body->b, p + i, part);
+            return 0;
+        }
         i64 take = (i64)size;
         if (body->b.n + take > limit) take = limit - body->b.n > 0 ? limit - body->b.n : 0;
         if (take > 0) buf_add(&body->b, p + i, take);
@@ -1202,6 +1215,7 @@ static bool serve_one(Conn *c) {
     i64 clen = 0;
     if (nte > 0) {
         if (nte > 1 || !eqfold(header(q, "Transfer-Encoding"), "chunked")) {
+            if (read_limit(c)) return bad_request(c, 431, 0), true;
             out_add(c, S("HTTP/1.1 501 Not Implemented\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nUnsupported transfer encoding"));
             c->closing = true;
             abrupt(c);

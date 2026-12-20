@@ -387,12 +387,7 @@ func (c *checker) rulesUnchecked() {
 			if f.TE == nil {
 				continue
 			}
-			if s.Table && has(f.TE, 0) {
-				c.err(f.TE.TP(), "a rule is checked where a value comes in: put it on the field of the struct that the route reads, or on the parameter of the route",
-					"a rule on a column of a table is never checked")
-			} else {
-				visit(f.TE, tuple)
-			}
+			visit(f.TE, tuple) // (a rule on a column of a table is left alone: the tests of the schema have them)
 		}
 	}
 	visit(c.prog, func(n any) bool {

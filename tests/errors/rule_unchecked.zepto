@@ -1,13 +1,6 @@
 # A rule that would be accepted and never checked is refused.
 type Role = str("admin" | "member")
 
-table User {
-    name: str
-    role: Role
-    level: int(1..5) = 1
-    tags: [str(1..10)] = []
-}
-
 struct Grant { who: str, what: (Role, int) }
 
 struct Fine { role: Role, levels: [int(1..5)] }

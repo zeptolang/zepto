@@ -70,6 +70,9 @@ List *args_(void) {
 }
 
 Str *env_(Str *name) { // a str?: 0 if the variable is missing or empty
+    for (i64 i = 0; i < name->len; i++)
+        if (name->p[i] == '=' || name->p[i] == 0) return 0; // no name of the environment holds these
+    if (name->len == 0) return 0;
     for (char **e = rt_envp; e && *e; e++) {
         const u8 *v = (const u8 *)*e;
         i64 i = 0;

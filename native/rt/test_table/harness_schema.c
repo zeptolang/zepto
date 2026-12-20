@@ -649,6 +649,7 @@ static void open_folder(void) {
     declare();
     place.line = (u32)num(part(decl, "serve")); // the line of main that opens the data
     step_in(0, push(node('[', 0), of_str(S("serve")), 0));
+    if (tx_changed()) failc("the first route would store what the migrates did");
     rt_out_str(S("opened\n"));
     data_close();
 }

@@ -29,11 +29,12 @@ if kind == "gc": edit("gc.c", (r"#define MIN_HEAP \(16ull << 20\)", "#define MIN
 if kind == "asan":
     edit("gc.c", (r"void \*rt_alloc\(u64 size, int kind\) \{", "void *calloc(size_t, size_t);\nvoid *rt_alloc(u64 size, int kind) { return calloc(1, size); }\nvoid *unused_alloc(u64 size, int kind) {"))
     edit("core.c", (r"stack_lo = stack, stack_hi = stack \+ size;", "stack_hi = (u8 *)__builtin_frame_address(0) + 4096, stack_lo = stack_hi - (7 << 20);"), (r"    catch_overflow\(\);\n", "    (void)catch_overflow;\n"),
-         (r"rt_call_on\(stack \+ size, run\);", "run();"), (r"(?s)void \*memcpy\(void \*d, const void \*s, size_t n\) \{.*?\n(?=// --- output)", ""))
+         (r"rt_call_on\(stack \+ size, run\);", "run();"), (r"\(\(i64\)1 << 63\)", "INT64_MIN"), (r"(?s)void \*memcpy\(void \*d, const void \*s, size_t n\) \{.*?\n(?=// --- output)", ""))
 if kind == "cov": edit("sys.h", (r"static inline _Noreturn void sys_exit\(i64 code\) \{", "int __llvm_profile_write_file(void);\nstatic inline _Noreturn void sys_exit(i64 code) {\n    __llvm_profile_write_file();"))
 PY
 flags="-std=c11 -O2 -g -ffreestanding -fno-builtin-printf -fPIC -fvisibility=hidden -ffixed-x18 -ffp-contract=off -fno-stack-protector -fno-omit-frame-pointer -fno-math-errno -DZEPTO_RUNTIME_TESTS -Wall -Wextra -Werror"
 [ "$kind" = asan ] && flags="$flags -O1 -fsanitize=address,undefined -fno-sanitize-recover=address -Wno-unused-parameter"
+flags="$flags $MORE"
 [ "$kind" = cov ] && cov="-fprofile-instr-generate -fcoverage-mapping -O0"
 [ "$(uname -s)" = Darwin ] && flags="$flags -Wno-unused-command-line-argument"
 for f in "$t"/rt/*.c "$t"/rt/test_table/harness_schema.c; do

@@ -96,6 +96,7 @@ def cases():
     add("empty values until they are assigned", data(*R), T, 'struct Addr { c: str, n: int, z: str = "z" }\nenum Kind { A, B }\nenum W { C(x: int, y: str), D }\nenum V { E(int, [str]) }\ntable T { a: int, b: str, c: int, d: float, e: str, f: bool, g: [int], h: {str: int}, i: (int, str), j: {str}, k: big, l: Addr, m: Kind, n: W, o: V, p: int?, q: Json }\n'
         'migrate "m" {\n    for t in T {\n        t.c = 1\n        t.d = 1.5\n        t.e = t.e + "e"\n        t.f = true\n        if t.id == 1 { t.g = [7] } else { t.g.append(1) }\n        if t.id == 1 { t.h = {"a": 1} }\n        if t.id == 1 { t.i = (1, "i") }\n        if t.id == 1 { t.j = {"a"} }\n        if t.id == 1 { t.k = big(4) }\n        if t.id == 1 { t.l = Addr("x", 1) }\n        if t.id == 1 { t.m = Kind.B }\n        if t.id == 1 { t.n = W.D }\n        if t.id == 1 { t.o = V.E(1, ["y"]) }\n        if t.id == 1 { t.q = Json.JInt(1) }\n    }\n}\n')
     add("renamed, and the old name is new", data(*R), T, 'table T { old: int was a, a: str = "n", b: str }\n', 'table T { old: int was a, a: str = "n", b: str }\n', 'table T { a: str, b: str, c: int was old }\n')
+    add("renamed, and the old name is new with the same type", data(*R), T, 'table T { a: int = 9, old: int was a, b: str }\n', 'table T { a: int = 9, old: int was a, b: str }\n')
     add("renamed and another type", data(*R), T, 'table T { c: str was a, b: str }\n', 'struct O { a: int }\ntable T { c: str was a, b: str }\nmigrate "m" (row: T, old: O) { row.c = f"<{old.a}>" }\n')
     add("renamed and wider", data(*R), T, "table T { c: float was a, b: str }\n", "table T { c: float?, d: str? was b }\n")
     add("both the old and the new name are stored", data(*R), T, "table T { b: str was a }\n", "table T { a: int was b }\n", "table T { b: str was a }\ndrop T.a\n" if False else "table T { b: str }\ndrop T.a\n")
@@ -118,12 +119,14 @@ def cases():
         ("types in types", "[A]", [{"b": {"c": 1}}], ["struct A { b: B }\nstruct B { c: int }", "struct A { b: B }\nstruct B { c: float }", "struct A { b: B? }\nstruct B { c: float, d: [A] = [] }", "struct A { b: B? }\nstruct B { c: int }"]),
     ]: add(name, data(*rows("T", {"v": v})), *[S % (t, d) for d in defs])
     add("the same type under another name", data(*rows("T", {"v": {"x": 1}})), S % ("A", "struct A { x: int }"), S % ("B", "struct B { x: int }"), S % ("C?", "struct C { x: float }"))
+    add("one type becomes two", data(*rows("T", {"v": [{"x": 1}, {"x": 2}]})), S % ("(A, A)", "struct A { x: int }"), S % ("(A, B)", "struct A { x: int }\nstruct B { z: int }"), S % ("(A, B)", "struct A { x: int }\nstruct B { x: float }"))
     add("Json", data(*rows("T", {"v": [1, {"a": None}]})), S % ("Json", ""), S % ("Json?", ""), S % ("[Json]", ""), S % ("A", "struct A { x: int = 1 }"))
     # an int that no float is
     B = 2**60 + 1
     for t, u, v, defs in [("int", "float", B, ("", "")), ("int?", "float?", B, ("", "")), ("[int?]", "[float?]", [1, None, B], ("", "")), ("{int}", "{float}", [B], ("", "")), ("{str: [int]}", "{str: [float]}", {"k": [1, -B]}, ("", "")), ("(str, int)", "(str, float)", ["s", B], ("", "")),
                           ("A", "A", {"s": 1, "n": B}, ("struct A { s: int, n: int }", "struct A { s: int, n: float }")), ("{str: A}", "{str: A}", {"k": {"P": [1, B]}}, ("enum A { P(int, int), Q }", "enum A { P(float, float), Q }")), ("A", "A", {"P": {"n": B}}, ("enum A { P(n: int) }", "enum A { P(n: float) }"))]:
         add(f"too large for a float in {t}", data(*rows("T", {"v": v})), S % (t, defs[0]), S % (u, defs[1]))
+    add("too large for a float, deep inside", data(*rows("T", {"v": [[[[{"k": [1, B]}]]]]})), S % ("[[[[{str: [int]}]]]]", ""), S % ("[[[[{str: [float]}]]]]", ""))
     for n in (2**53, 2**53 + 1, -2**53, -2**53 - 1, 2**53 + 2, 2**62, 2**63 - 1, -2**63, 9200000000000000000, 9199999999999999999, 9199999999999998976, -9200000000000000000):
         add(f"{n} as a float", data(*rows("T", {"v": n})), S % ("int", ""), S % ("float", ""))
     add("too large, but the migrate reads it", data(*rows("T", {"v": B})), S % ("int", ""), "struct O { v: int }\n" + S % ("float", "") + 'migrate "m" (row: T, old: O) { row.v = float(old.v) }\n', "struct O { v: int }\n" + S % ("str", "") + 'migrate "m" (row: T, old: O) { row.v = str(old.v) }\n')
@@ -144,6 +147,7 @@ def cases():
     add("rows that are added", data(*R), M % 'migrate "m" (row: T) { T.add(a=row.a * 5, b="new") }\nmigrate "n" (row: T) { row.a += 1000 }', M % "")
     add("all rows are deleted", data(*R), M % 'migrate "m" { for t in T { t.delete() } }', "table N { z: int }\n")
     old = "struct O { a: int, b: str }\n"
+    add("in the order of the ids", data(*[[["T", {"id": i, "a": 0, "b": "x"}]] for i in (3, 900000, -5, 100000, 1, 5 * 10**11, 2, -70000)]), M % 'migrate "m" (row: T) {\n    row.a = len(T.all(b="seen"))\n    row.b = "seen"\n}')
     add("old sees what is stored, row what was done", data(*R), T, old + 'table T { a: int, b: str, n: int = 0 }\nmigrate "m" (row: T) { row.a = row.a + 50 }\nmigrate "n" (row: T, old: O) { row.n = old.a * 1000 + row.a }\n')
     add("old with a wider type", data(*R), T, 'struct O { a: float, b: str? }\ntable T { a: int, b: str }\nmigrate "m" (row: T, old: O) { row.b = f"{old.a} {old.b}" }\n')
     add("old with another type", data(*R), T, 'struct O { a: str, b: int, c: int = 3, d: int }\ntable T { a: int, b: str }\nmigrate "m" (row: T, old: O) { print(old.a) }\nmigrate "n" (row: T, old: O) { print(old.b) }\n')
@@ -182,6 +186,12 @@ def cases():
         add(f"an edited migrate: {what}", data(*R), E1, p)
     add("an edited migrate and a struct", data(*rows("T", {"v": {"x": 1}, "w": 1})), 'struct A { x: int }\ntable T { v: A, w: int }\nmigrate "m" (row: T) { row.w = 2 }\n', 'struct A { x: int }\ntable T { v: A, z: int was w }\nmigrate "m" (row: T) { row.v = A(5) }\n', 'struct A { x: float }\ntable T { v: A, w: int }\nmigrate "m" (row: T) { row.v = A(5.0) }\n')
     add("two tables and an edited migrate", data(*R, *rows("V", {"k": 1})), T + 'table V { k: int }\nmigrate "m" { for t in T { t.a = 1 } }\n', 'table T { c: int was a, b: str }\ntable V { l: int was k }\nmigrate "m" {\n    for t in T { t.c = 1 }\n    for v in V { v.l = 1 }\n}\n')
+    add("two tables, the edited migrate works on the other one", data(*R, *rows("V", {"k": 1})), T + 'table V { k: int }\nmigrate "m" (row: V) { row.k = 2 }\n', 'table T { c: int was a, b: str }\ntable V { k: int }\nmigrate "m" (row: V) { row.k = 3 }\n')
+    add("an edited migrate and a table that is there under its old name", data(*R, *rows("V", {"k": 1})), T + 'table V { k: int }\nmigrate "m" (row: T) { row.a = 1 }\n', 'table T { c: int was a, b: str }\ntable W was V { k: int }\nmigrate "m" (row: T) { W.add(k=1) }\n')
+    add("a migrate breaks unique(a, b)", data(*R), T, 'table T { a: int, b: str, unique(a, b) }\nmigrate "m" (row: T) {\n    row.a = 1\n    row.b = "é"\n}\n')
+    for name, t, vs in [("a list", "[int]", [[1], "s", {"k": 1}, [1, "x"], None]), ("a map", "{str: int}", [{"k": 1}, [1], {"k": "v"}]), ("a tuple", "(int, str)", [[1, "a"], [1], ["a", 1], "s"]), ("a set", "{str}", [["a"], [1]]), ("a bool", "bool", [True, 1]), ("a big", "big", [1, 10**30, 1.5]), ("a float", "float", [1, 2.5, B, "s"]),
+                        ("an optional", "int?", [None, 3, "s"]), ("an enum", "E", ["Q", {"P": {"n": 1}}, "X", {"P": {"n": "s"}}, "P", {"P": {}, "Q": {}}, 4]), ("a struct", "A", [{"x": 1}, {}, [1], {"x": 1, "z": 1}, {"x": "s"}]), ("an unnamed variant", "F", [{"P": [1, "s"]}, {"P": [1]}, {"P": {"n": 1}}, {"P": ["s", 1]}])]:
+        for i, v in enumerate(vs[1:]): add(f"0.1: {name}, value {i + 2}", data(*rows("T", {"v": vs[0]}, {"v": v})), S % (t, "enum E { Q, P(n: int) }\nstruct A { x: int }\nenum F { Q, P(int, str) }"), S % ("Json", ""))
     # files of Zepto 0.1
     for name, lines in {
         "a column is missing in one row": rows("T", {"a": 1, "b": "x"}, {"b": "y"}), "a column is missing in all": rows("T", {"a": 1}, {"a": 2}), "a column too many": rows("T", {"a": 1, "b": "x", "z": 1.5}, {"a": 2, "b": "y", "z": 1}),
@@ -219,6 +229,9 @@ def kept_folder(): # an equal copy that is there already, and others
 
 def run_cases():
     cs = cases()
+    if os.environ.get("BUILT"): # only with programs that are built already
+        there = lambda p: (twin.TWIN / twin.key_of({"p.zepto": p}) / "decl.json").exists()
+        cs = [(n, d, ps[:next((i for i, p in enumerate(ps) if not there(p)), len(ps))]) for n, d, ps in cs]
     built = twin.build_all([{"p.zepto": p} for _, _, ps in cs for p in ps])
     at, jobs = 0, []
     for name, d, ps in cs: jobs.append((name, d, built[at:at + len(ps)])); at += len(ps)
@@ -240,11 +253,29 @@ def run_cases():
     S1 = 'struct A { z: int(1..9) }\ntable T { a: int, b: str, v: A }\nmigrate "m" (row: T) { row.v = A(row.id) }\n' + MAIN
     S3 = "table T { a: int, b: str, c: int = 1 }\n" + MAIN
     S4 = 'enum E { N(E), Z }\ntable T { a: int, b: str, v: E }\nmigrate "m" (row: T) { row.v = E.Z }\n' + MAIN
-    p = twin.build_all([{"p.zepto": s} for s in (S1, S3, S4)]); h = HEAD % (2, TH, "", "")
+    if os.environ.get("BUILT"): return
+    S5 = 'struct O { a: int }\ntable T { c: str was a, b: str }\nmigrate "m" (row: T, old: O) { print(old.a) }\n' + MAIN
+    p = twin.build_all([{"p.zepto": s} for s in (S1, S3, S4, S5)]); h = HEAD % (2, TH, "", "")
     far = [[["T", {"id": i, "a": i, "b": "x"}]] for i in (200000, 60000, 150000, 250000)]
     expect("a rule inside a new column", p[0], data(h, *R), r"line 2 \.v\.z must be from 1 to 9.*not changed", r'"v": \{"z": 1\}.*"v": \{"z": 2\}')
     expect("ids far apart", p[1], data(h, *far), r'^(?!.*"id": 200000).*"id": 250000', r'"id": 60000.*"id": 150000.*"id": 200000.*"id": 250000')
     expect("an enum that holds itself first", p[2], data(h, *R), "not changed", r'"v": "Z"')
+
+    expect("a renamed column whose old values are read, but nobody assigns it", p[3], data(h, *R), r'kept as.*"c": "", "b": "x"', r"no value for the new column `c`.*not changed")
+    # the disk refuses, and names that are taken
+    wide = twin.build("table T { a: float, b: str }\n" + MAIN)
+    for name, prepare in [("the folder cannot be written", lambda d: os.chmod(d, 0o555)), (".keep is a folder", lambda d: (os.makedirs(d + "/tables.jsonl.keep/x"))), (".new is a folder", lambda d: (os.makedirs(d + "/tables.jsonl.new/x"))),
+                          ("a kept file cannot be read", lambda d: (Path(d, "tables.jsonl.before-1").write_bytes(b""), os.chmod(d + "/tables.jsonl.before-1", 0))), ("the file cannot be read", lambda d: os.chmod(d + "/tables.jsonl", 0)),
+                          ("names that are taken", lambda d: [Path(d, f"tables.jsonl.before-{int(time.time()) + i}{x}").write_bytes(b"other") for i in range(20) for x in ("", "-2", "-4")])]:
+        got = []
+        for cmd in ([wide / "go", "99999", "d"], [twin.harness(), wide / "decl.json", "d"]):
+            box = tempfile.mkdtemp(dir=WORK); d = box + "/d"; shutil.copytree(data(h, *R), d); prepare(d)
+            r = subprocess.run([str(c) for c in cmd], cwd=box, capture_output=True, text=True); os.chmod(d, 0o755)
+            names = sorted(re.sub(r"\d{6,}", "TIME", n) for n in os.listdir(d)) # Go says where in the program, the harness cannot
+            got.append((re.sub(r"\d{6,}", "TIME", re.sub(r"runtime error: listen.*|    at .*\n", "", r.stderr, flags=re.S if "listen" in r.stderr else 0)), names))
+        count("folders that refuse")
+        if got[0] != got[1]: wrong(name, {"go": got[0], "native": got[1]})
+
 
 
 # --- random programs ---

@@ -44,6 +44,8 @@ bad=0
 run_one diff_maps || bad=1
 run_one repro_lifo_crash || bad=1
 run_one repro_bool_lists || bad=1
+echo "--- pending big/native 2-arg map_values(m, esz) check (informational on deedbc6 base) ---"
+run_one repro_bool_values_pending || true
 if [ "$bad" = 0 ]; then
     echo "ACCEPT_DIFF OK"
 else

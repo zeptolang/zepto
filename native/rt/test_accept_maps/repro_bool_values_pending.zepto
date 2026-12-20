@@ -1,0 +1,10 @@
+# Pending big/native merge (26b1b09): 1-arg map_values(Map *m) on deedbc6 base returns esz=8 for {K: bool}.
+# Once merged onto big/native where nativedata.go passes 2-arg map_values(m, esz), this must match Go 0.2.5.
+fn main() {
+    let mv: {int: bool} = {1: false, 2: true, 3: true}
+    let vs = mv.values()
+    print("values:", vs, "vs[0]:", vs[0], "vs[1]:", vs[1], "vs[2]:", vs[2])
+    let vout: [bool] = []
+    for v in vs { vout.append(v) }
+    print("loop vs:", vout)
+}

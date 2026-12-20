@@ -1,5 +1,8 @@
-# Minimal reproducer: map_keys / map_values / list(m) on bool maps/sets return esz=8 lists while native code indexes [bool] with stride 1.
+# Regression test for map_keys / list(m) / list(set) on bool keys (must use 1-byte stride esz=1).
 fn main() {
+    let empty_m: {bool: int} = {}
+    print("empty keys:", list(empty_m), empty_m.keys())
+
     let m: {bool: int} = {false: 45, true: 74}
     let ks = list(m)
     print("list(m):", ks, "ks[0]:", ks[0], "ks[1]:", ks[1])
@@ -14,15 +17,19 @@ fn main() {
     let ks3 = m.keys()
     ks3.extend([true, false, true, false])
     print("ks3.extend:", ks3, "ks3[2]:", ks3[2], "ks3[3]:", ks3[3])
+    print("sorted:", sorted(ks2), sorted(ks2)[0], sorted(ks2)[1])
+    print("concat:", ks2 + [false, true], (ks2 + [false, true])[3])
 
-    let mv: {int: bool} = {1: false, 2: true, 3: true}
-    let vs = mv.values()
-    print("values:", vs, "vs[0]:", vs[0], "vs[1]:", vs[1], "vs[2]:", vs[2])
-    let vout: [bool] = []
-    for v in vs { vout.append(v) }
-    print("loop vs:", vout)
+    # Pop middle (false) then take keys()
+    m.pop(false)
+    let ks_after = m.keys()
+    print("after pop:", ks_after, ks_after[0])
 
+    # Bool set
     let s: {bool} = {false, true}
     let sl = list(s)
     print("list(set):", sl, "sl[0]:", sl[0], "sl[1]:", sl[1])
+    s.remove(false)
+    let sl2 = list(s)
+    print("list(set) after remove:", sl2, sl2[0])
 }

@@ -59,7 +59,10 @@ if [ "$s1" = "$s2" ]; then
 fi
 
 echo "== build & run: ASan + UBSan (PLAIN_ALLOC) =="
-cc $FLAGS $SAN -I.. -I. -o "$t/test_san" test_c.c "$t/map.c" $RT -lm
+# Compile map.c and test_c.c with full ASan+UBSan; suppress only pre-existing nonnull-attribute in desc.c:18 (memcpy(q, NULL, 0))
+cc $FLAGS $SAN -fno-sanitize=nonnull-attribute -I.. -I. -c ../desc.c -o "$t/desc_san.o"
+RT_NO_DESC="../str.c ../list.c ../strings.c ../fmt.c ../float.c ../big.c ../math.c"
+cc $FLAGS $SAN -I.. -I. -o "$t/test_san" test_c.c "$t/map.c" "$t/desc_san.o" $RT_NO_DESC -lm
 ASAN_OPTIONS=detect_leaks=0 "$t/test_san" || bad=1
 ASAN_OPTIONS=detect_leaks=0 "$t/test_san" weak || bad=1
 

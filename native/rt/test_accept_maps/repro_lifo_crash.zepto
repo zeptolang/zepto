@@ -1,6 +1,7 @@
-# Minimal reproducer: LIFO shrink from indexed (>=9) to < SMALL (<=7) then tombstone churn crashes native-maps with SIGSEGV.
-# Root cause: map.c:320-322 calls reindex(m) (which drops m->isize=0, m->idx=NULL when m->n < SMALL) and then calls put_slot(m, h, i) which dereferences NULL.
+# Regression & adversarial test: LIFO shrink from indexed (>=9) to < SMALL (<=7) with and without middle dead entries,
+# followed by tombstone churn that forces reindex() back to small mode, then re-growth.
 fn main() {
+    # 1. Pure LIFO shrink to 0 (map)
     let m: {int: int} = {}
     for i in range(9) { m[i] = i }
     for i in range(8, -1, -1) { m.pop(i) }
@@ -10,6 +11,7 @@ fn main() {
     }
     print("map ok", len(m))
 
+    # 2. Pure LIFO shrink to 0 (set)
     let s: {int} = set()
     for i in range(9) { s.add(i) }
     for i in range(8, -1, -1) { s.remove(i) }
@@ -18,4 +20,36 @@ fn main() {
         s.remove(1000 + i)
     }
     print("set ok", len(s))
+
+    # 3. LIFO shrink with middle dead entries (str keys) + re-growth past SMALL
+    let sm: {str: int} = {}
+    for i in range(10) { sm[f"k{i}"] = i }
+    sm.pop("k0")
+    sm.pop("k2")
+    sm.pop("k4")
+    sm.pop("k9")
+    sm.pop("k8")
+    sm.pop("k7")
+    for i in range(100) {
+        let k = f"c{i}"
+        sm[k] = i + 100
+        if sm[k] != i + 100 { fail("wrong churn value") }
+        sm.pop(k)
+    }
+    for i in range(12) { sm[f"g{i}"] = i }
+    print("str dead lifo ok", len(sm), "k0" in sm, sm["k1"], sm["k6"], sm["g11"])
+
+    # 4. Same for {str} set with middle dead entries
+    let ss: {str} = set()
+    for i in range(9) { ss.add(f"s{i}") }
+    ss.remove("s1")
+    ss.remove("s3")
+    ss.remove("s8")
+    ss.remove("s7")
+    for i in range(100) {
+        let k = f"sc{i}"
+        ss.add(k)
+        ss.remove(k)
+    }
+    print("str set dead lifo ok", len(ss), ss)
 }

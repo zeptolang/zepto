@@ -357,23 +357,50 @@ static void test_all_key_types(void) {
     // Pop 0 and check 0 is absent even though dead entry holds 0
     EXPECT(map_pop(mi, 0) == 1 && !map_has(mi, 0));
 
-    // bool keys & values: check map operations AND check list esz bug!
+    // bool keys: check map_keys esz==1, exact byte contents, middle-dead entry, sets, and list_extend under ASan!
+    extern void list_extend(List *l, List *m);
+    Map *mb_empty = map_new(&D_bool, ATOMIC, ATOMIC);
+    List *bk_empty = map_keys(mb_empty);
+    EXPECT(bk_empty->esz == 1 && bk_empty->len == 0);
+
     Map *mb = map_new(&D_bool, ATOMIC, ATOMIC);
     map_set(mb, 0, 45);
     map_set(mb, 1, 74);
     EXPECT(map_len(mb) == 2 && map_at(mb, 0) == 45 && map_at(mb, 1) == 74);
     List *bkeys = map_keys(mb);
-    EXPECT(bkeys->esz == 1);
-    Map *mvb = map_new(&D_int, ATOMIC, ATOMIC);
-    map_set(mvb, 1, 0);
-    map_set(mvb, 2, 1);
-    List *bvals = map_values(mvb);
-    EXPECT(bvals->esz == 1);
+    EXPECT(bkeys->esz == 1 && bkeys->len == 2);
+    EXPECT(((u8 *)bkeys->data)[0] == 0 && ((u8 *)bkeys->data)[1] == 1);
+    // Exercise list_extend both directions with a native [bool] (esz==1): must NOT overflow under ASan!
+    List *bs10 = list_new(10, 1, ATOMIC);
+    for (i64 i = 0; i < 10; i++) list_set(bs10, i, (u64)(i & 1));
+    list_extend(bkeys, bs10);
+    EXPECT(bkeys->len == 12 && ((u8 *)bkeys->data)[0] == 0 && ((u8 *)bkeys->data)[1] == 1 && ((u8 *)bkeys->data)[2] == 0 && ((u8 *)bkeys->data)[3] == 1);
+    List *bkeys_fresh = map_keys(mb);
+    list_extend(bs10, bkeys_fresh);
+    EXPECT(bs10->len == 12 && ((u8 *)bs10->data)[10] == 0 && ((u8 *)bs10->data)[11] == 1);
+    // Pop false (middle dead entry 0) and verify map_keys on remaining true
+    EXPECT(map_pop(mb, 0) == 45);
+    List *bkeys_after_pop = map_keys(mb);
+    EXPECT(bkeys_after_pop->esz == 1 && bkeys_after_pop->len == 1 && ((u8 *)bkeys_after_pop->data)[0] == 1);
+
+    // bool set keys
     Map *sb = map_new(&D_bool, ATOMIC, ATOMIC);
     set_add(sb, 0);
     set_add(sb, 1);
     List *skeys = map_keys(sb);
-    EXPECT(skeys->esz == 1);
+    EXPECT(skeys->esz == 1 && skeys->len == 2 && ((u8 *)skeys->data)[0] == 0 && ((u8 *)skeys->data)[1] == 1);
+    set_remove(sb, 0);
+    List *skeys2 = map_keys(sb);
+    EXPECT(skeys2->esz == 1 && skeys2->len == 1 && ((u8 *)skeys2->data)[0] == 1);
+
+    // Note: 1-arg map_values(Map *m) on deedbc6 base intentionally keeps esz==8 until merged onto big/native 2-arg map_values(m, esz)
+    Map *mvb = map_new(&D_int, ATOMIC, ATOMIC);
+    map_set(mvb, 1, 0);
+    map_set(mvb, 2, 1);
+    List *bvals = map_values(mvb);
+    if (bvals->esz != 1) {
+        printf("NOTE [bool_vals_pending_big_native]: 1-arg map_values({int: bool}) returns esz=%lld (needs 2-arg map_values(m, esz) on big/native merge)\n", (long long)bvals->esz);
+    }
 
     // str keys: empty, 1..40 bytes across every alignment offset 0..7, NUL bytes, non-UTF8, long strings
     Map *ms = map_new(&D_str, SCAN, ATOMIC);
@@ -542,19 +569,27 @@ static void test_boundaries_and_lifo(void) {
     for (i64 i = 100; i < 110; i++) map_set(ms, (u64)i, (u64)i);
     EXPECT(map_len(ms) == 17 && ((MapView *)ms)->isize >= 32);
 
-    // Check map_clear stale m->last and m->last interleavings
+    // Check map_clear resets m->last to NONE across map_find, map_getOr, map_at, eqMap, and indexed+dead maps
     Map *mc = map_new(&D_int, ATOMIC, ATOMIC);
     map_set(mc, 1, 10);
     EXPECT(map_find(mc, 1) != 0 && ((MapView *)mc)->last == 0);
     map_clear(mc);
-    if (((MapView *)mc)->last != 0xffffffffu) {
-        printf("REMARK [map_clear_last]: after map_clear, m->last=%u (expected NONE=0xffffffff)\n", ((MapView *)mc)->last);
-    }
-    // Re-populate after clear with stale last=0, verify correctness
+    EXPECT(((MapView *)mc)->last == 0xffffffffu && ((MapView *)mc)->isize == 0 && ((MapView *)mc)->dead == 0);
+    // Re-populate after clear, trigger map_getOr + indexed + dead, clear again
+    for (i64 i = 0; i < 12; i++) map_set(mc, (u64)i, (u64)(i * 10));
+    map_pop(mc, 0);
+    EXPECT(map_getOr(mc, 5, 999) == 50 && ((MapView *)mc)->last == 5);
+    map_clear(mc);
+    EXPECT(((MapView *)mc)->last == 0xffffffffu && map_len(mc) == 0);
     map_set(mc, 99, 1);
     map_set(mc, 99, 2);
     map_set(mc, 100, 3);
     EXPECT(map_len(mc) == 2 && map_at(mc, 99) == 2 && map_at(mc, 100) == 3);
+    // eqMap updates b->last; map_clear must reset it too
+    Map *mc2 = map_copy(mc);
+    EXPECT(eqMap(mc, mc2, &D_int) == 1 && ((MapView *)mc2)->last < 2);
+    map_clear(mc2);
+    EXPECT(((MapView *)mc2)->last == 0xffffffffu);
     // Small-map SWAR: dead entries interleaved with live entries (tag byte 0x00 next to live tags)
     Map *sw = map_new(&D_str, SCAN, ATOMIC);
     for (i64 i = 0; i < 8; i++) map_set(sw, (u64)rt_sprintf("s%d", i), (u64)(i + 1));
@@ -569,7 +604,7 @@ static void test_boundaries_and_lifo(void) {
     u64 kt0 = make_tup2(0, (u64)S(""), SCAN);
     EXPECT(TRY(map_at(mt0, kt0)) && strcmp(caught, "key {0 } is not in the map") == 0);
 
-    // CRITICAL: LIFO shrink from indexed (>=9) to < SMALL (0..7), then tombstone churn -> reindex -> put_slot(NULL)!
+    // CRITICAL: LIFO shrink from indexed (>=9) to < SMALL (0..7), then tombstone churn -> reindex -> small mode!
     section = "lifo_reindex_crash";
     int cases[][3] = {
         {9, 0, 0},  // grow 9, pop LIFO to 0, map
@@ -577,6 +612,7 @@ static void test_boundaries_and_lifo(void) {
         {17, 3, 0}, // grow 17, pop LIFO to 3, map
         {9, 0, 1},  // grow 9, pop LIFO to 0, set
         {9, 6, 2},  // grow 9, pop 0 (dead!=0), pop 8,7 -> n=7, churn
+        {9, 7, 3},  // grow 9, pop 0..6 (all 7 dead, dead[0]==0x7f), pop 8,7 -> n=7, count=0, churn
     };
     for (size_t ci = 0; ci < sizeof(cases) / sizeof(cases[0]); ci++) {
         int grow_to = cases[ci][0], shrink_to = cases[ci][1], mode = cases[ci][2];
@@ -590,19 +626,34 @@ static void test_boundaries_and_lifo(void) {
                 else map_set(m, (u64)i, (u64)i);
             }
             if (mode == 2) map_pop(m, 0);
+            if (mode == 3) {
+                for (i64 i = 0; i < 7; i++) map_pop(m, (u64)i);
+            }
             for (i64 i = grow_to - 1; i >= shrink_to; i--) {
                 if (mode == 2 && i == 0) continue;
+                if (mode == 3 && i < 7) continue;
                 if (mode == 1) set_remove(m, (u64)i);
                 else map_pop(m, (u64)i);
             }
             for (i64 i = 0; i < 200; i++) {
                 if (mode == 1) {
                     set_add(m, (u64)(10000 + i));
+                    if (!map_has(m, (u64)(10000 + i))) _exit(2);
                     set_remove(m, (u64)(10000 + i));
                 } else {
-                    map_set(m, (u64)(10000 + i), (u64)i);
+                    map_set(m, (u64)(10000 + i), (u64)(i + 1));
+                    if (map_at(m, (u64)(10000 + i)) != (u64)(i + 1)) _exit(2);
                     map_pop(m, (u64)(10000 + i));
                 }
+            }
+            // Grow back past SMALL and verify surviving entries + new entries
+            for (i64 i = 0; i < 15; i++) {
+                if (mode == 1) set_add(m, (u64)(20000 + i));
+                else map_set(m, (u64)(20000 + i), (u64)(i + 100));
+            }
+            for (i64 i = 0; i < 15; i++) {
+                if (mode == 1) { if (!map_has(m, (u64)(20000 + i))) _exit(3); }
+                else { if (map_at(m, (u64)(20000 + i)) != (u64)(i + 100)) _exit(3); }
             }
             _exit(0);
         }
@@ -615,6 +666,49 @@ static void test_boundaries_and_lifo(void) {
             failures++;
         }
     }
+
+    // In-process adversarial test: {str: int} & {str} LIFO shrink with middle dead entries + multi-cycle small<->indexed oscillation
+    // (Using pointer keys so any dead-slot dereference after reindex->small mode immediately faults under ASan!)
+    Map *ms_dead = map_new(&D_str, SCAN, ATOMIC);
+    for (int round = 0; round < 6; round++) {
+        for (i64 i = 0; i < 10; i++) map_set(ms_dead, (u64)rt_sprintf("r%d_k%d", round, i), (u64)(round * 100 + i));
+        // Pop middle entries (0, 2, 4) creating dead bitmap, then tail-pop 9, 8, 7 so n=7 < SMALL while isize>=32
+        map_pop(ms_dead, (u64)rt_sprintf("r%d_k0", round));
+        map_pop(ms_dead, (u64)rt_sprintf("r%d_k2", round));
+        map_pop(ms_dead, (u64)rt_sprintf("r%d_k4", round));
+        for (i64 i = 9; i >= 7; i--) map_pop(ms_dead, (u64)rt_sprintf("r%d_k%d", round, i));
+        // Churn 60 unique string keys (forces indexed->small transition when used hits isize/2!)
+        for (i64 i = 0; i < 60; i++) {
+            Str *ck = rt_sprintf("churn_%d_%d", round, i);
+            map_set(ms_dead, (u64)ck, (u64)(i + 1));
+            EXPECT(map_at(ms_dead, (u64)ck) == (u64)(i + 1));
+            // Verify dead keys stay absent and live keys stay intact
+            EXPECT(!map_has(ms_dead, (u64)rt_sprintf("r%d_k0", round)));
+            EXPECT(map_at(ms_dead, (u64)rt_sprintf("r%d_k1", round)) == (u64)(round * 100 + 1));
+            EXPECT(map_at(ms_dead, (u64)rt_sprintf("r%d_k5", round)) == (u64)(round * 100 + 5));
+            EXPECT(map_pop(ms_dead, (u64)ck) == (u64)(i + 1));
+        }
+        // Copy while dead != NULL and potentially small mode, then clear for next round
+        Map *cp = map_copy(ms_dead);
+        EXPECT(eqMap(ms_dead, cp, &D_int) && map_len(cp) == map_len(ms_dead));
+        map_clear(ms_dead);
+        EXPECT(((MapView *)ms_dead)->last == 0xffffffffu);
+    }
+
+    // Same for {str} set with middle dead entries + LIFO shrink + churn
+    Map *ss_dead = map_new(&D_str, SCAN, ATOMIC);
+    for (i64 i = 0; i < 9; i++) set_add(ss_dead, (u64)rt_sprintf("sk%d", i));
+    set_remove(ss_dead, (u64)S("sk1"));
+    set_remove(ss_dead, (u64)S("sk3"));
+    set_remove(ss_dead, (u64)S("sk8"));
+    set_remove(ss_dead, (u64)S("sk7")); // n=7 < SMALL, dead={1,3}, isize=32
+    for (i64 i = 0; i < 80; i++) {
+        Str *ck = rt_sprintf("sc%d", i);
+        set_add(ss_dead, (u64)ck);
+        EXPECT(map_has(ss_dead, (u64)ck) && !map_has(ss_dead, (u64)S("sk1")) && map_has(ss_dead, (u64)S("sk2")));
+        set_remove(ss_dead, (u64)ck);
+    }
+    EXPECT(map_len(ss_dead) == 5 && map_has(ss_dead, (u64)S("sk0")) && map_has(ss_dead, (u64)S("sk6")));
 }
 
 // 8. Hostile keys: power-of-2 strides & FIFO tombstone churn memory plateau

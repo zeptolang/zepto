@@ -51,7 +51,7 @@ for stage in $stages; do
     [ $stage = mangled ] && list=$tmp/mangled
     if [ $stage = check ] || [ $stage = json ]; then cat "$tmp/files" "$tmp/folders" > "$tmp/checked"; list=$tmp/checked; fi
     if [ $stage = mutants ]; then
-        python3 self/tests/mutate.py build/zepto "$tmp/mut" "@$tmp/files" > /dev/null
+        python3 self/tests/mutate.py build/zepto "$tmp/mut" "@$tmp/files" > /dev/null || { echo "mutate.py failed"; exit 2; }
         ls "$tmp"/mut/*.zepto > "$tmp/mutants"
         list=$tmp/mutants
     fi

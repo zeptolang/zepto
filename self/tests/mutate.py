@@ -13,8 +13,8 @@ os.makedirs(out, exist_ok=True)
 def tokens(path):
     text = subprocess.run([zepto, "emit", "--tokens", path], capture_output=True).stdout.decode("utf-8", "replace")
     toks = []
-    for line in text.splitlines():
-        if line.startswith(" ") or line.startswith("comment") or line.startswith("error"):
+    for line in text.split("\n"):  # not splitlines: a token may hold \x0c or \u2028 as it is
+        if line == "" or line.startswith(" ") or line.startswith("comment") or line.startswith("error"):
             continue
         kind, _, _, off, end, _ = line.split(" ", 5)
         toks.append((kind, int(off), int(end), None))

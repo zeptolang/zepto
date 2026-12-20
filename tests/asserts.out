@@ -1,0 +1,14 @@
+7
+assert n < 3, f"{n} is too large"
+    message: 5 is too large
+    left:  5
+    right: 3
+assert 0 <= n, "n must not be negative"
+    left:  0
+    right: -1
+assert len(b.items) > 0
+    left:  0
+    right: 0
+runtime error: assert b != none
+    at asserts.zepto:11 in first
+    at asserts.zepto:36 in main

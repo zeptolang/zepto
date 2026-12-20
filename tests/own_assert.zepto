@@ -1,0 +1,15 @@
+# A program that declares its own `assert` and `call` keeps them: the declaration wins.
+fn assert(ok: bool, what: str = "it") {
+    print(what, if ok { "holds" } else { "does not hold" })
+}
+
+fn call(x: int) -> int {
+    return x + 1
+}
+
+fn main() {
+    assert(1 == 2, "the first")
+    assert(call(1) == 2)
+    let assert = [3, 4]
+    print(assert[0], assert.pop(), assert)
+}

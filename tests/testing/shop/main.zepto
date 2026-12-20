@@ -1,0 +1,65 @@
+# A small service for the tests of `zepto test`: see tests.zepto and checks/.
+table Item { name: str unique, stock: int = 0 }
+
+struct NewItem { name: str(1..20), stock: int(0..1000) = 0 }
+struct Point { x: int, y: int }
+
+let served = 0
+let names: [str] = []
+
+fn item(id: int) -> Item {
+    return Item.get(id) ?? fail(404, "no such item")
+}
+
+route GET "/health" () -> str {
+    return "ok"
+}
+
+route POST "/items" (body: NewItem) -> 201 Item {
+    served += 1
+    names.append(body.name)
+    return Item.add(name=body.name, stock=body.stock)
+}
+
+route GET "/items" (min_stock: int = 0) -> [Item] {
+    return [i for i in Item if i.stock >= min_stock]
+}
+
+route GET "/items/{id}" (id: int) -> Item {
+    return item(id)
+}
+
+route POST "/items/{id}/take" (id: int, n: int(1..100) = body) -> Item {
+    let i = item(id)
+    i.stock -= n
+    if i.stock < 0 { fail(409, "not enough in stock") }
+    return i
+}
+
+route GET "/items/{id}/share" (id: int, among: int) -> int {
+    return share(item(id), among)
+}
+
+route GET "/whoami" (req: Request) -> {str: str} {
+    return {"token": req.bearer(), "agent": req.header("x-agent") ?? "none"}
+}
+
+route GET "/moved" () -> Response {
+    return redirect("/items")
+}
+
+route GET "/nested" () -> int {
+    return status_of_health()
+}
+
+fn share(i: Item, among: int) -> int {
+    return i.stock // among
+}
+
+fn status_of_health() -> int {
+    return call("GET", "/health").status
+}
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1])
+}

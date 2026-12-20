@@ -3,6 +3,7 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"slices"
 	"strings"
@@ -283,6 +284,9 @@ func (t *Table[T]) broken() (id int, why, fix string) { // why is "" when there 
 func (t *Table[T]) add(r *T) *T {
 	t.ready()
 	last := t.last
+	if last == math.MaxInt {
+		failf("`%s` has used every id up to %d", t.name, last)
+	}
 	*t.id(r) = last + 1
 	*r = t.copy(r) // lists in the new row are its own
 	if migrating {

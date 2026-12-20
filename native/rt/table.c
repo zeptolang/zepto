@@ -258,6 +258,11 @@ static u64 hash_of(Desc *d, u64 v) {
     return rt_hash(d, v) | TOP;
 }
 
+static _Noreturn void refuse(i64 status, Str *m) {
+    if (status < 0) fail(m);
+    failStatus(status, m);
+}
+
 // A value that is there is found without allocating: undoing and moving a row that has room (index_room) never fail.
 static Slot *index_find(Index *x, u64 v, bool make) {
     u64 h = hash_of(x->d, v);
@@ -385,8 +390,7 @@ static Index *index_of(Table *t, i64 col) {
     Str *err = rt_try_enter(&f);
     if (err) {
         rt_arena_on = was;
-        if (rt_caught_has) failStatus(rt_caught_status, err);
-        fail(err);
+        refuse(rt_caught_has ? rt_caught_status : -1, err);
     }
     Index *x = rt_alloc(sizeof(Index), SCAN);
     x->d = field_desc(t->d->row, col);
@@ -683,11 +687,18 @@ static bool rules_in(Desc *d) {
         if (rule_cache[i].d == d) return rule_cache[i].has;
     bool was = rt_arena_on;
     rt_arena_on = false;
+    TryFrame f;
+    Str *err = rt_try_enter(&f);
+    if (err) {
+        rt_arena_on = was;
+        refuse(rt_caught_has ? rt_caught_status : -1, err);
+    }
     DescSet seen = {0, 0, 64, {0}};
     seen.p = seen.init;
     bool has = needs_rules(d, &seen);
     rule_cache = grown(rule_cache, nrule_cache, &caprule_cache, sizeof(RuleCache));
     rule_cache[nrule_cache++] = (RuleCache){d, has};
+    rt_try_leave(&f);
     rt_arena_on = was;
     return has;
 }
@@ -714,45 +725,163 @@ static void warm_rules(Desc *d, DescSet *seen) {
     }
 }
 
-// The first broken rule inside v, as ".floor must be at most 50" or "[2].floor ...", or 0.
-static Str *rules_inside(Desc *d, u64 v) {
-    if (!rules_in(d)) return 0;
-    Str *m;
+typedef struct RuleFrame {
+    Desc *d;
+    u64 v;
+    i64 i, cur, limit;
+} RuleFrame;
+
+typedef struct RuleStack {
+    RuleFrame *p;
+    i64 n, cap;
+    RuleFrame init[32];
+} RuleStack;
+
+static void rule_push_val(RuleStack *s, Desc *d, u64 v) {
+    while (d->kind == K_OPT) {
+        if (!v) return;
+        v = boxed(d->args[0]) ? *(u64 *)v : v;
+        d = d->args[0];
+    }
+    if (!rules_in(d)) return;
+    i64 limit = 0;
     switch (d->kind) {
     case K_STRUCT:
-        for (i64 i = 0; i < d->n; i++) {
-            Str *(*check)(u64) = (Str * (*)(u64)) d->args[1 + 3 * d->n + i], *name = (Str *)d->args[1 + 2 * i];
-            u64 x = ((u64 *)v)[i];
-            if (check && (m = check(x))) return rt_sprintf(".%s %s", name, m);
-            if ((m = rules_inside(d->args[2 + 2 * i], x))) return rt_sprintf(".%s%s", name, m);
-        }
-        return 0;
-    case K_ENUM: {
-        Variant *k = (Variant *)d->args[1 + ((u64 *)v)[0]];
-        for (i64 i = 0; i < k->n; i++)
-            if ((m = rules_inside(k->args[i], ((u64 *)v)[1 + i]))) return rt_sprintf("(%s).%d%s", k->name, i, m);
-        return 0;
-    }
-    case K_LIST:
-        for (i64 i = 0; i < ((List *)v)->len; i++)
-            if ((m = rules_inside(d->args[0], list_get((List *)v, i)))) return rt_sprintf("[%d]%s", i, m);
-        return 0;
-    case K_OPT:
-        return v ? rules_inside(d->args[0], boxed(d->args[0]) ? *(u64 *)v : v) : 0;
     case K_TUPLE:
-        for (i64 i = 0; i < d->n; i++)
-            if ((m = rules_inside(d->args[i], ((u64 *)v)[i]))) return rt_sprintf("[%d]%s", i, m);
-        return 0;
-    case K_MAP: {
-        void *x = (void *)v;
-        i64 n = *(i64 *)x;
-        for (i64 i = map_next(x, 0, n); i >= 0; i = map_next(x, i + 1, n))
-            if ((m = rules_inside(d->args[1], map_val(x, i)))) {
-                u64 key = map_key(x, i);
-                return rt_sprintf("[%s]%s", d->args[0]->kind == K_STR ? (Str *)key : showInt((i64)key), m);
-            }
-        return 0;
+        limit = d->n;
+        break;
+    case K_ENUM:
+        limit = ((Variant *)d->args[1 + ((u64 *)v)[0]])->n;
+        break;
+    case K_LIST:
+        limit = ((List *)v)->len;
+        break;
+    case K_MAP:
+        limit = *(i64 *)v;
+        break;
+    default:
+        return;
     }
+    if (limit <= 0) return;
+    if (s->n == s->cap) {
+        i64 c = s->cap * 2;
+        RuleFrame *b = rt_alloc(c * sizeof(RuleFrame), SCAN);
+        memcpy(b, s->p, s->n * sizeof(RuleFrame));
+        s->p = b, s->cap = c;
+    }
+    s->p[s->n++] = (RuleFrame){d, v, 0, 0, limit};
+}
+
+static Str *rule_path(RuleStack *st, Str *msg) {
+    Buf b = {0};
+    for (i64 k = 0; k < st->n; k++) {
+        RuleFrame *p = &st->p[k];
+        switch (p->d->kind) {
+        case K_STRUCT:
+            buf_c(&b, ".");
+            buf_str(&b, (Str *)p->d->args[1 + 2 * p->cur]);
+            break;
+        case K_ENUM: {
+            Variant *v = (Variant *)p->d->args[1 + ((u64 *)p->v)[0]];
+            buf_c(&b, "(");
+            buf_str(&b, v->name);
+            buf_c(&b, ").");
+            buf_str(&b, showInt(p->cur));
+            break;
+        }
+        case K_LIST:
+        case K_TUPLE:
+            buf_c(&b, "[");
+            buf_str(&b, showInt(p->cur));
+            buf_c(&b, "]");
+            break;
+        case K_MAP: {
+            Desc *kd = p->d->args[0];
+            u64 key = map_key((void *)p->v, p->cur);
+            buf_c(&b, "[");
+            if (kd->kind == K_STR) buf_str(&b, (Str *)key);
+            else if (kd->kind == K_INT) buf_str(&b, showInt((i64)key));
+            else if (kd->kind == K_BOOL) buf_c(&b, key ? "true" : "false");
+            else buf_str(&b, rt_show(kd, key));
+            buf_c(&b, "]");
+            break;
+        }
+        }
+    }
+    buf_c(&b, " ");
+    buf_str(&b, msg);
+    return buf_done(&b);
+}
+
+// The first broken rule inside v, as ".floor must be at most 50" or "[2].floor ...", or 0.
+// Iterative so arbitrarily deep recursive values never overflow the C stack.
+static Str *rules_inside(Desc *root_d, u64 root_v) {
+    if (!rules_in(root_d)) return 0;
+    RuleStack st = {0, 0, 32, {{0}}};
+    st.p = st.init;
+    rule_push_val(&st, root_d, root_v);
+    while (st.n > 0) {
+        RuleFrame *f = &st.p[st.n - 1];
+        switch (f->d->kind) {
+        case K_STRUCT: {
+            if (f->i >= f->limit) {
+                st.n--;
+                continue;
+            }
+            i64 idx = f->i++;
+            f->cur = idx;
+            Str *(*check)(u64) = (Str * (*)(u64)) f->d->args[1 + 3 * f->d->n + idx];
+            u64 x = ((u64 *)f->v)[idx];
+            Str *m = check ? check(x) : 0;
+            if (m) return rule_path(&st, m);
+            rule_push_val(&st, f->d->args[2 + 2 * idx], x);
+            break;
+        }
+        case K_ENUM: {
+            if (f->i >= f->limit) {
+                st.n--;
+                continue;
+            }
+            i64 idx = f->i++;
+            f->cur = idx;
+            Variant *k = (Variant *)f->d->args[1 + ((u64 *)f->v)[0]];
+            rule_push_val(&st, k->args[idx], ((u64 *)f->v)[1 + idx]);
+            break;
+        }
+        case K_LIST: {
+            if (f->i >= f->limit) {
+                st.n--;
+                continue;
+            }
+            i64 idx = f->i++;
+            f->cur = idx;
+            rule_push_val(&st, f->d->args[0], list_get((List *)f->v, idx));
+            break;
+        }
+        case K_TUPLE: {
+            if (f->i >= f->limit) {
+                st.n--;
+                continue;
+            }
+            i64 idx = f->i++;
+            f->cur = idx;
+            rule_push_val(&st, f->d->args[idx], ((u64 *)f->v)[idx]);
+            break;
+        }
+        case K_MAP: {
+            i64 j = map_next((void *)f->v, f->i, f->limit);
+            if (j < 0) {
+                st.n--;
+                continue;
+            }
+            f->cur = j;
+            f->i = j + 1;
+            rule_push_val(&st, f->d->args[1], map_val((void *)f->v, j));
+            break;
+        }
+        default:
+            st.n--;
+        }
     }
     return 0;
 }
@@ -800,11 +929,6 @@ static Str *conflict(Table *t, Row r) {
         }
     }
     return 0;
-}
-
-static _Noreturn void refuse(i64 status, Str *m) {
-    if (status < 0) fail(m);
-    failStatus(status, m);
 }
 
 // --- what programs call ---

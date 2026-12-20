@@ -712,7 +712,8 @@ func roundTo(f float64, n int) float64 {
 // --- text to numbers ---
 
 // plainDigits rewrites a number the way Python reads it: a single _ may stand between two digits, and
-// the decimal digits of other scripts count as digits.
+// the decimal digits of other scripts count as digits. It is for int(s), float(s), big(s), parse_int and
+// parse_float of the language; numbers from a request or in a CSV cell are read strictly.
 func plainDigits(s string) string {
 	if strings.IndexFunc(s, func(r rune) bool { return r == '_' || r >= utf8.RuneSelf }) < 0 {
 		return s
@@ -743,10 +744,7 @@ func plainDigits(s string) string {
 }
 
 func parseInt(s string, base int) (int, bool) {
-	s = plainDigits(strings.TrimSpace(s))
-	if strings.Contains(s, "_") {
-		return 0, false
-	}
+	s = strings.TrimSpace(s)
 	if base < 2 || base > 36 {
 		fail("the base must be from 2 to 36")
 	}
@@ -773,7 +771,7 @@ func strToInt(s string) int {
 }
 
 func intBase(s string, base int) int {
-	n, ok := parseInt(s, base)
+	n, ok := parseInt(plainDigits(strings.TrimSpace(s)), base)
 	if !ok {
 		if _, isBig := new(Big).SetString(plainDigits(strings.TrimSpace(s)), base); isBig && !strings.Contains(plainDigits(s), "_") {
 			failf("%s does not fit in an int (use big)", strings.TrimSpace(s))
@@ -795,7 +793,7 @@ func bigBase(s string, base int) *Big {
 func strToBig(s string) *Big { return bigBase(s, 10) }
 
 func parseFloat(s string) (float64, bool) {
-	s = plainDigits(strings.TrimSpace(s))
+	s = strings.TrimSpace(s)
 	f, err := strconv.ParseFloat(s, 64)
 	if err != nil && !math.IsInf(f, 0) || strings.ContainsAny(s, "_xXpP") {
 		return 0, false
@@ -804,7 +802,7 @@ func parseFloat(s string) (float64, bool) {
 }
 
 func strToFloat(s string) float64 {
-	f, ok := parseFloat(s)
+	f, ok := parseFloat(plainDigits(strings.TrimSpace(s)))
 	if !ok {
 		failf("invalid number for float: %s", quote(s))
 	}
@@ -812,14 +810,14 @@ func strToFloat(s string) float64 {
 }
 
 func parse_int(s string) Opt[int] {
-	if n, ok := parseInt(s, 10); ok {
+	if n, ok := parseInt(plainDigits(strings.TrimSpace(s)), 10); ok {
 		return Opt[int]{n, true}
 	}
 	return Opt[int]{}
 }
 
 func parse_float(s string) Opt[float64] {
-	if f, ok := parseFloat(s); ok {
+	if f, ok := parseFloat(plainDigits(strings.TrimSpace(s))); ok {
 		return Opt[float64]{f, true}
 	}
 	return Opt[float64]{}

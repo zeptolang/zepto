@@ -20,7 +20,7 @@ An addition to [SPEC.md](SPEC.md): details that most programs do not need.
 
 ## Services
 
-**`fetch`.** A `body` without a `Content-Type` in `headers` is sent as `application/json`. Redirects are not followed: a 3xx is an answer like any other (following it could send the body to another host); read `headers["location"]` if you mean to go on. `timeout` covers the whole request, the body included. An answer over 10 MB, an address that is not `http://` or `https://`, a network error and a timeout fail with a message that starts with `fetch URL:`. The `headers` of the answer have lower-case names, several values joined with `, `.
+**`fetch`.** A `body` without a `Content-Type` in `headers` is sent as `application/json`. Redirects are not followed: a 3xx is an answer like any other (following it could send the body to another host); read `headers["Location"]` if you mean to go on. `timeout` covers the whole request, the body included. An answer over 10 MB, an address that is not `http://` or `https://`, a network error and a timeout fail with a message that starts with `fetch URL:`. The `headers` of the answer have canonical names (`Content-Type`, `Set-Cookie`, `Location`), as those of `call`, several values joined with `, `.
 
 **`every`.** The seconds are computed once, when `serve` starts, so they may name a global. The first run comes one period after the start, the next one a period after the previous run started; a run that takes longer is followed right away by the next, never by two at once, and missed runs are not made up. A failing run is undone, written to the log with its place, and the next run comes as planned. A run that is going on when the service is stopped finishes first.
 

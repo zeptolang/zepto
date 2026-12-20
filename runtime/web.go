@@ -777,7 +777,7 @@ func fake_fetch_(prefix, body string, status int, kind string, headers *Map[stri
 	}
 	a := &webAnswer{status: status, kind: kind, body: body, headers: &Map[string, string]{}}
 	for it := headers.iter(); it.next(); { // as a real answer has them
-		a.headers.set(strings.ToLower(it.k), it.v)
+		a.headers.set(http.CanonicalHeaderKey(it.k), it.v)
 	}
 	for i := range fetchFakes {
 		if fetchFakes[i].prefix == prefix {
@@ -832,7 +832,7 @@ func fetchNow(address, method, body string, h http.Header, timeout float64) (*we
 		if err == nil {
 			a := &webAnswer{status: res.StatusCode, kind: res.Header.Get("Content-Type"), body: string(b), headers: &Map[string, string]{}}
 			for k, v := range res.Header {
-				a.headers.set(strings.ToLower(k), strings.Join(v, ", "))
+				a.headers.set(k, strings.Join(v, ", ")) // canonical, as in call: Content-Type, Set-Cookie
 			}
 			return a, ""
 		}

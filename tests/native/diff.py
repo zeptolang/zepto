@@ -73,7 +73,7 @@ def programs(d, root):
             for f in fs:
                 if f.endswith(".zepto") and re.search(rb"^fn main\(", open(os.path.join(sd, f), "rb").read(), re.M): mains += 1
         if mains <= 1: return [d]
-    out = list(files)
+    out = [f for f in files if not (d.endswith(os.path.join("native", "web")) and f.endswith(".zepto"))]  # services: webdiff.py
     for f in names:
         if os.path.isdir(os.path.join(d, f)) and f != "__pycache__": out += programs(os.path.join(d, f), False)
     return out

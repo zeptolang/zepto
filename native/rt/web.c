@@ -1098,7 +1098,7 @@ static bool serve_one(Conn *c) {
     Str *expect = header(q, "Expect");
     bool cont = has_token(expect, "100-continue") && v11; // 100 Continue is sent when the route reads the body
     if (expect && expect->len && !has_token(expect, "100-continue")) { // net/http: 417 for any other expectation
-        out_add(c, rt_sprintf("HTTP/1.1 417 Expectation Failed\r\nConnection: close\r\nDate: %s\r\nContent-Length: 0\r\n\r\n", rt_http_date()));
+        out_add(c, rt_sprintf("HTTP/1.%d 417 Expectation Failed\r\nConnection: close\r\nDate: %s\r\nContent-Length: 0\r\n\r\n", (i64)(v11 ? 1 : 0), rt_http_date()));
         c->closing = true;
         return true;
     }
@@ -1203,6 +1203,7 @@ static void conn_new(i64 fd) {
     nonblock(fd);
     i64 one = 1;
     sc(208, 105, fd, 6, 1, (i64)&one, 4, 0); // TCP_NODELAY, as Go sets it
+    if (!L) sc(0, 105, fd, 0xffff, 0x1022, (i64)&one, 4, 0); // SO_NOSIGPIPE
     poll_add(fd, false, true);
 }
 
@@ -1210,7 +1211,8 @@ static void conn_new(i64 fd) {
 static bool flush_conn(i64 idx) {
     Conn *c = conns[idx];
     while (c->sent < c->out.n) {
-        i64 w = sys_write(c->fd, c->out.p + c->sent, c->out.n - c->sent);
+        // a client that went away is no SIGPIPE: MSG_NOSIGNAL on Linux, SO_NOSIGPIPE on macOS
+        i64 w = L ? sc(206, 0, c->fd, (i64)(c->out.p + c->sent), c->out.n - c->sent, 0x4000, 0, 0) : sys_write(c->fd, c->out.p + c->sent, c->out.n - c->sent);
         if (w == -EINTR_) continue;
         if (again(w)) {
             poll_add(c->fd, true, false);

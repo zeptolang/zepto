@@ -975,6 +975,16 @@ func (g *ngen) binary(e *Binary) nval {
 	case kBool:
 		op := map[string]native.Op{"&": native.OpAnd, "|": native.OpOr, "^": native.OpXor}[e.Op]
 		return nval{g.op(op, native.I, l, r), t}
+	case kStr:
+		if e.Op == "+" {
+			return nval{g.rt("strCat", t, l, r), t}
+		}
+		return nval{g.rt("strRepeat", t, l, r), t}
+	case kList:
+		if e.Op == "+" {
+			return nval{g.rt("listConcat", t, l, r), t}
+		}
+		return nval{g.rt("listRepeat", t, l, r), t}
 	}
 	unsupported("`%s` on %s", e.Op, lt)
 	panic("unreachable")
@@ -1449,6 +1459,17 @@ func (g *ngen) minmax(name string, args []nval) nval {
 				c = native.GT
 			}
 			g.brc(c, x.r, res, 0, take, done)
+			g.enter(take)
+			g.mov(res, x.r)
+			g.jmp(done)
+			g.enter(done)
+		case kStr:
+			take, done := g.f.NewBlock(), g.f.NewBlock()
+			c := native.LT
+			if name == "max" {
+				c = native.GT
+			}
+			g.brc(c, g.rt("strCmp", tyInt, x.r, res), native.NoReg, 0, take, done)
 			g.enter(take)
 			g.mov(res, x.r)
 			g.jmp(done)

@@ -1,0 +1,79 @@
+# Strings, lists, tuples and optionals: the second stage of the native backend.
+let names = ["delta", "alpha", "charlie", "bravo"]
+
+fn squares(n: int) -> [int] {
+    return [i * i for i in range(n) if i % 2 == 0]
+}
+
+fn first_long(words: [str], n: int) -> str? {
+    for w in words {
+        if len(w) > n { return w }
+    }
+    return none
+}
+
+fn describe(x: int?) -> str {
+    if x == none { return "nothing" }
+    return f"got {x}"
+}
+
+fn stats(xs: [float]) -> (float, float, int) {
+    return (min(xs), max(xs), len(xs))
+}
+
+fn main() {
+    let xs = [3, 1, 4, 1, 5, 9, 2, 6]
+    print(xs, len(xs), xs[0], xs[-1], xs[2:5], xs[::-1], xs[::2], xs[-3:])
+    xs.append(7)
+    xs.insert(0, 10)
+    xs.extend([8, 8])
+    print(xs.pop(), xs.pop(0), xs.index(9), xs.count(1), 4 in xs, 11 not in xs)
+    xs.sort()
+    print(xs, sorted(xs, reverse=true), sum(xs), min(xs), max(xs), reversed(xs))
+    xs.remove(1)
+    xs.reverse()
+    xs[0] = 100
+    xs[-1] += 5
+    print(xs, xs + [0, 0], [0] * 3, xs == xs.copy(), [1, 2] < [1, 3])
+    let grid = [[i * j for j in range(4)] for i in range(3)]
+    grid[1][2] = 99
+    print(grid, len(grid), grid[2][3])
+    let flags = [true] * 5
+    flags[2] = false
+    print(flags, any(flags), all(flags), [1.5, 2.5][1], squares(9))
+    let s = "Hello, World"
+    print(s.upper(), s.lower(), s[0], s[-1], s[7:], s[:5], s[::-1], len(s), s + "!", "ab" * 3)
+    print(s.split(", "), "a b  c".split(), ",".join(names), s.replace("l", "L"), s.find("o"), s.count("l"))
+    print(s.startswith("Hell"), s.endswith("x"), "  pad ".strip(), "x".center(5, "*"), "42".zfill(5), "o" in s)
+    print(sorted(names), names[1][0], [len(n) for n in names], first_long(names, 5), first_long(names, 50))
+    let total = 0
+    for i, n in enumerate(names) { total += i * len(n) }
+    for c in "héllo" { total += ord(c) }
+    print(total, list("abc"), chr(955), ord("λ"), hex(255), bin(5), int("42") + 1, float("2.5"), str(12) + "3")
+    print(f"{total:>8}|{3.14159:.2f}|{255:#x}|{names[0]:^9}|{1234567:,}|{0.5:%}|{-3:+d}|{xs}|{(1, "a")}")
+    let pair = (1, "one")
+    let a, b = pair
+    let p, q = "left right".split()
+    print(pair, a, b, p, q, pair[1], stats([2.5, 1.5, 3.5]), zip([1, 2], ["x", "y"]), (1, 2) == (1, 2))
+    a, total = total, a
+    print(a, total, describe(5), describe(none), parse_int("12"), parse_int("x"), parse_int("7") ?? 0, parse_float("z") ?? 1.5)
+    let maybe = first_long(names, 5)
+    if maybe != none { print(maybe.upper(), len(maybe)) }
+    print(first_long(names, 5)!, int("0x1f", 16), "3" + str(4.0), str(true), str([1.5]), str(none ?? "d"))
+    let text = ""
+    for i in range(2000) { text += str(i % 10) }
+    print(len(text), text[:12], text[1990:])
+    try {
+        print(xs[20])
+    } catch e {
+        print("error:", e)
+    }
+    try {
+        print(int("12a"))
+    } catch e {
+        print("error:", e)
+    }
+    let empty: [int] = []
+    print(empty, len(empty), sum(empty), max(empty, default=7))
+    print(empty.pop())
+}

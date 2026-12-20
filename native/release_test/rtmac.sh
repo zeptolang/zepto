@@ -18,6 +18,12 @@ sed -i '' -E \
 # The assembly uses these from outside of C: without the mark, link-time optimization would drop or rename them.
 sed -i '' -E -e 's/^TryFrame \*rt_try_top;/__attribute__((used)) &/' "$out/src/core.c"
 sed -i '' -E -e 's/^void rt_gc_from\(/__attribute__((used)) &/' "$out/src/gc.c"
+# STRESS=N (a test): a collection at every Nth call of rt_alloc, on top of the usual ones.
+if [ -n "$STRESS" ]; then
+    sed -i '' -E -e 's/^void \*rt_alloc\(u64 size, int kind\) \{/&\
+    static u64 calls; if (++calls % STRESS == 0) rt_gc();/' "$out/src/gc.c"
+    set -- "$@" "-DSTRESS=$STRESS"
+fi
 F="-O2 -std=gnu11 -w -fno-strict-aliasing -ffp-contract=off -fno-math-errno -fwrapv -ffreestanding -fvisibility=hidden"
 n=0
 for f in "$out"/src/*.c; do

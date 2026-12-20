@@ -1,0 +1,29 @@
+struct Node { name: str, next: [Node] }
+let kept: [str] = []
+let names: {str: [int]} = {}
+let only = "a" + str(1) + "b"
+let tree = Node("root", [])
+fn fill(n: int) {
+    for i in range(n) {
+        kept.append("item " + str(i))
+        names["k" + str(i % 50)] = [i, i + 1, i + 2]
+        tree.next.append(Node("n" + str(i), []))
+    }
+}
+fn garbage(n: int) -> int {
+    let t = 0
+    for i in range(n) {
+        let s = "garbage " + str(i) + " " + str(i * 7)
+        t += len(s)
+    }
+    return t
+}
+fn main() {
+    fill(3000)
+    print(garbage(20000))
+    print(only, len(kept), kept[0], kept[2999], kept[1234])
+    print(names["k7"], len(names), tree.next[17].name, tree.next[2999].name, len(tree.next))
+    let parts: [str] = []
+    for k in kept { parts.append(k) }
+    print(len("".join(parts)))
+}

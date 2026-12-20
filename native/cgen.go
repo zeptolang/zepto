@@ -64,18 +64,18 @@ static inline double f_max(double a, double b) { return a != a || b != b ? a + b
 const cMain = `
 typedef struct { void (*main)(void); void (*init)(void); u64 *globals, *globals_end; char *rtdata, *rtdata_end; i64 os; char *text, *lines; } ProgInfo;
 void rt_start(i64 argc, char **argv, char **envp, ProgInfo *info);
-#ifdef __APPLE__
-#include <mach-o/getsect.h>
+#ifdef __APPLE__ // names that the linker defines; get_etext() and get_end() do not know where the program was loaded
+extern char __data_start[] __asm("segment$start$__DATA"), _end[] __asm("segment$end$__DATA");
+#else
+extern char __data_start[], _end[];
 #endif
 int main(int argc, char **argv, char **envp) {
     static ProgInfo info;
     info.main = (void (*)(void))%s, info.init = (void (*)(void))%s;
     info.globals = bss, info.globals_end = bss + sizeof bss / 8;
-#ifdef __APPLE__
-    info.rtdata = (char *)get_etext(), info.rtdata_end = (char *)get_end(), info.os = 1;
-#else
-    extern char __data_start[], _end[];
     info.rtdata = __data_start, info.rtdata_end = _end;
+#ifdef __APPLE__
+    info.os = 1;
 #endif
     rt_start(argc, argv, envp, &info);
 }

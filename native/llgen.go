@@ -62,6 +62,7 @@ const llTail = `
 attributes #0 = { nounwind "frame-pointer"="non-leaf" "disable-tail-calls"="true" }
 attributes #1 = { nounwind noinline "frame-pointer"="non-leaf" "disable-tail-calls"="true" }
 attributes #2 = { returns_twice nounwind }
+attributes #3 = { nobuiltin }
 !0 = !{!"branch_weights", i32 1, i32 1048575}
 !1 = !{!"zepto"}
 !2 = !{!"header", !1, i64 0}
@@ -410,6 +411,8 @@ func (g *llgen) fits(s llSig, i *Ins) bool {
 	return true
 }
 
+// call writes a call. nobuiltin (#3) says that a function of the runtime is not the one of the C library with the same
+// name: fmod is the % of Zepto, and LLVM would compute the fmod of C when it knows the arguments.
 func (g *llgen) call(i *Ins) {
 	if i.Sym == "rt_try_enter" {
 		g.declare(i.Sym)
@@ -443,13 +446,13 @@ func (g *llgen) call(i *Ins) {
 				arg(a, s.params[k])
 			}
 			if s.ret == "void" {
-				g.p("  call void %s(%s)\n", fn, strings.Join(as, ", "))
+				g.p("  call void %s(%s) #3\n", fn, strings.Join(as, ", "))
 				return
 			}
 			if s.ret == "ptr" && i.Dst != NoReg && g.valid[i.Dst] {
 				attrs = g.hint("deref", "nonnull dereferenceable(16) ")
 			}
-			v := g.tmp("call %s%s %s(%s)", attrs, s.ret, fn, strings.Join(as, ", "))
+			v := g.tmp("call %s%s %s(%s) #3", attrs, s.ret, fn, strings.Join(as, ", "))
 			if i.Dst != NoReg {
 				g.put(i.Dst, g.convert(v, s.ret, lltype(g.f.Class[i.Dst])))
 			}
@@ -460,7 +463,7 @@ func (g *llgen) call(i *Ins) {
 	for _, a := range i.Args {
 		arg(a, lltype(g.f.Class[a]))
 	}
-	v := g.tmp("call %s %s(%s)", ret, fn, strings.Join(as, ", "))
+	v := g.tmp("call %s %s(%s) #3", ret, fn, strings.Join(as, ", "))
 	if i.Dst != NoReg {
 		g.put(i.Dst, g.convert(v, ret, lltype(g.f.Class[i.Dst])))
 	}

@@ -103,6 +103,14 @@ func generate(p *Program) string {
 			g.function(methodGo(m), m)
 		}
 	}
+	if p.testing { // `zepto test` runs these instead of main
+		var list []string
+		for i, t := range p.Tests {
+			g.function(fmt.Sprintf("test_%d", i), t.fn)
+			list = append(list, fmt.Sprintf("{%q, %q, test_%d}", t.Name, fmt.Sprintf("%s:%d", p.Files[t.Pos.File].Name, t.Pos.Line), i))
+		}
+		g.emit("func init() { inTest, zeptoTests = true, []zeptoTest{%s} }", strings.Join(list, ", "))
+	}
 	for len(g.queue) > 0 {
 		f := g.queue[0]
 		g.queue = g.queue[1:]
@@ -484,9 +492,42 @@ func (g *gen) block(b *Block, target string) {
 
 func (g *gen) fn() *fnGen { return g.fns[len(g.fns)-1] }
 
+// assert writes `assert x`. If x is one comparison, a failure shows both sides.
+func (g *gen) assert(s *AssertStmt) {
+	cond, sides := "", `false, "", "", false`
+	if c, ok := s.X.(*Compare); ok && len(c.Ops) == 1 && !(c.Ops[0] == "!=" && (isNone(c.Xs[0]) || isNone(c.Xs[1]))) {
+		a := g.exprs(c.Xs...)
+		shown := [2]string{`"none"`, `"none"`}
+		for i, x := range c.Xs {
+			if !isNone(x) {
+				t := g.tmp()
+				g.emit("var %s %s = %s", t, g.typ(x.Type()), a[i])
+				a[i], shown[i] = t, g.show(x.Type())+"("+t+")"
+			}
+		}
+		cond = g.compare1(c, 0, c.Ops[0], a[0], a[1])
+		sides = fmt.Sprintf("true, %s, %s, %v", shown[0], shown[1], c.Ops[0] == "==" && c.ts[0] != nil && prune(c.ts[0]).K == kStruct)
+	} else {
+		cond = g.expr(s.X)
+	}
+	g.emit("if !(%s) {", cond)
+	msg := `""`
+	if _, lit := s.Msg.(*StrLit); s.Msg != nil && !lit { // a literal message is in the text already
+		msg = g.expr(s.Msg)
+	}
+	g.emit("assertFail(%q, %s, %s)", s.Text, msg, sides)
+	g.emit("}")
+}
+
 func (g *gen) stmt(s Stmt) {
 	g.at(s.SP())
 	switch s := s.(type) {
+	case *AssertStmt:
+		if s.own {
+			g.stmt(s.Call)
+		} else {
+			g.assert(s)
+		}
 	case *LetStmt:
 		v := g.expr(s.X)
 		if prune(s.X.Type()).K == kNever {

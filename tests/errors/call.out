@@ -1,0 +1,20 @@
+call.zepto:7:23: error: a route cannot `call` a route
+        let later = () => call("GET", "/a").status
+                          ^
+    help: move what both need into a function, and call that
+call.zepto:8:12: error: a route cannot `call` a route
+        return call("GET", "/a").body + str(later())
+               ^
+    help: move what both need into a function, and call that
+call.zepto:12:12: error: `call` takes 2 to 5 argument(s), not 6
+        return call("GET", "/a", {"x": 1}, "token", {"X-Agent": "test"}, 5).status
+               ^
+call.zepto:16:34: error: a value of type fn() has no JSON form
+        print(call("GET", "/a", body=main).status, call("GET", "/a", 1, body=2).status, call("/a").status)
+                                     ^
+call.zepto:16:69: error: `body` is given twice
+        print(call("GET", "/a", body=main).status, call("GET", "/a", 1, body=2).status, call("/a").status)
+                                                                        ^
+call.zepto:16:85: error: `call` takes 2 to 5 argument(s), not 1
+        print(call("GET", "/a", body=main).status, call("GET", "/a", 1, body=2).status, call("/a").status)
+                                                                                        ^

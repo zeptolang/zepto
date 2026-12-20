@@ -50,6 +50,9 @@ func errorText(r any) string {
 
 func main() {
 	debug.SetGCPercent(400)
+	if inTest {
+		runTests()
+	}
 	if goCallsBack {
 		lock.Lock()
 	}
@@ -199,6 +202,9 @@ func anyOpt[T any](f func(T) any) func(Opt[T]) any {
 }
 
 func exit_(code int) {
+	if inTest { // the other tests must still run
+		failf("exit(%d) was called in a test", code)
+	}
 	out.Flush()
 	os.Exit(code)
 }

@@ -1,0 +1,17 @@
+# `call` runs a route for a test; a route cannot use it.
+route GET "/a" () -> str {
+    return "a"
+}
+
+route GET "/b" () -> str {
+    let later = () => call("GET", "/a").status
+    return call("GET", "/a").body + str(later())
+}
+
+fn helper() -> int {
+    return call("GET", "/a", {"x": 1}, "token", {"X-Agent": "test"}, 5).status
+}
+
+fn main() {
+    print(call("GET", "/a", body=main).status, call("GET", "/a", 1, body=2).status, call("/a").status)
+}

@@ -1,0 +1,8 @@
+test_twice.zepto:5:1: error: two tests are called "the sum"
+    test "the sum" {
+    ^
+    also declared at test_twice.zepto:1:1
+test_twice.zepto:10:16: error: `+` does not work on str and int
+        assert "1" + 1 == 2
+                   ^
+    help: use `str(x)` or an f-string

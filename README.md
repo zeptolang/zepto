@@ -17,7 +17,7 @@ route GET "/notes/{id}" (me: User = auth, id: int) -> Note {
 }
 ```
 
-(`auth` is an ordinary function of the program; [examples/polls.zepto](examples/polls.zepto) is a complete service.)
+(`auth` is an ordinary function of the program; [examples/polls](examples/polls/polls.zepto) is a complete service with its tests.)
 
 The question behind it: **can a model write a language it has never seen, from a description that fits in the prompt?** [SPEC.md](SPEC.md) is that description, the whole language in about 2,700 words. Paste it into the prompt and ask for a program.
 
@@ -32,18 +32,20 @@ git clone https://github.com/zeptolang/zepto
 cd zepto
 go build -o build/zepto .
 build/zepto run tests/example.zepto < tests/example.in
-build/zepto run examples/polls.zepto 8000 data
+build/zepto run examples/polls 8000 data
+build/zepto test examples/polls
 ```
 
 The last line starts a web service on port 8000 that keeps its tables in the folder `data`.
 
 | command | |
 |---|---|
-| `zepto run FILE` | compile and run |
-| `zepto build FILE -o PROGRAM` | compile to a native program |
-| `zepto check FILE` | only report errors |
-| `zepto fmt FILE` | rewrite in the standard style, which has no options |
-| `zepto emit FILE` | print the generated Go |
+| `zepto run PATH` | compile and run; `PATH` is a file, or a folder whose `.zepto` files are one program |
+| `zepto build PATH -o PROGRAM` | compile to a native program |
+| `zepto check PATH` | only report errors |
+| `zepto test PATH` | run the `test` blocks of the program |
+| `zepto fmt PATH` | rewrite in the standard style, which has no options |
+| `zepto emit PATH` | print the generated Go |
 
 ## What the measurements say
 
@@ -96,7 +98,7 @@ Best of five runs, seconds, the same algorithms in three languages (`build` with
 
 | | written by | lines |
 |---|---|---|
-| [polls.zepto](examples/polls.zepto) a service with accounts, polls and pages | Claude, with the language; the example in SPEC.md | 94 |
+| [polls](examples/polls/polls.zepto) a service with accounts, polls and pages, and [its tests](examples/polls/tests.zepto) | Claude, with the language; the example in SPEC.md | 94 |
 | [shop.zepto](examples/shop.zepto) a shop with stock, coupons, orders and pages | Haiku 5.5 | 253 |
 | [notes.zepto](examples/notes.zepto) a notes service on Go's `net/http` | Haiku 5.5 | 130 |
 | [logstat.zepto](examples/logstat.zepto) a log analyser | Haiku 5.5 | 212 |

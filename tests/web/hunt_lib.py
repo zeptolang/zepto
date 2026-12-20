@@ -5,6 +5,7 @@ the service it needs with that compiler, prints one line per failed check, and a
 `hunt_X: N checks, K failed`; the exit status is 1 if a check failed. The tests check promises of
 SPEC.md ("Web services"), not details of the present runtime.
 """
+import faulthandler
 import atexit, os, resource, shutil, socket, subprocess, sys, tempfile, time
 from pathlib import Path
 
@@ -56,6 +57,10 @@ class Checks:
     def done(self):
         print(f"{self.name}: {self.n} checks, {len(self.failed)} failed", flush=True)
         sys.exit(1 if self.failed else 0)
+
+
+# a test that stands still for 25 minutes says where, and ends
+faulthandler.dump_traceback_later(1500, exit=True)
 
 
 def args():

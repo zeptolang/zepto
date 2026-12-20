@@ -183,7 +183,7 @@ def tickets(c, s, tag):
     def writer():
         while not stop[0]:
             s.post("/notes")
-    W = threading.Thread(target=writer)
+    W = threading.Thread(target=writer, daemon=True)
     W.start()
     seq = [int(s.post("/ticket", json={"password": "password1"}, timeout=120).text) for _ in range(4)]
     seq += [int(s.post("/ticket-body", json={"who": "y"}, timeout=120).text) for _ in range(2)]
@@ -262,7 +262,7 @@ def enum(c, s, tag):
         while not stop[0]:
             s.get("/health")
             s.post("/w", timeout=120)
-    W = threading.Thread(target=writer)
+    W = threading.Thread(target=writer, daemon=True)
     W.start()
     seq = [int(s.get("/r", timeout=120).text) for _ in range(4)]
     stop[0] = True
@@ -413,7 +413,7 @@ def check(c, s, race):
     def writer():
         while time.time() < stop:
             s.post("/notes", json={"text": "busy"})
-    W = [threading.Thread(target=writer) for _ in range(4)]
+    W = [threading.Thread(target=writer, daemon=True) for _ in range(4)]
     [w.start() for w in W]
     n = 24
     took = []

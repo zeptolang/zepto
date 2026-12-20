@@ -1,6 +1,8 @@
-"""compare.py SERVER BLOB HARNESS [-q]: every case of server/main.go through tls.c and through the http.Client of the
-Go build. Both must accept and refuse the same; a difference needs a reason in KNOWN. -q: only what is wrong."""
-import sys
+"""compare.py SERVER BLOB HARNESS [-q] [PROGRAM..]: every case of server/main.go through tls.c and through the http.Client of the
+Go build. Both must accept and refuse the same; a difference needs a reason in KNOWN. -q: only what is wrong.
+PROGRAM: prog.zepto as built by `zepto build`, with or without --native: it must answer the cases of localhost and
+127.0.0.1 (other names lead here only in the harness and in the client) as the harness or as the client do."""
+import re, sys
 from common import Server, ask, request
 
 KNOWN = {  # name: (ours, theirs, why)
@@ -15,16 +17,29 @@ KNOWN = {  # name: (ours, theirs, why)
 }
 
 
+def short(a):
+    if a[0] == "ERR" and a[1].endswith("connection reset by peer"): # a matter of luck when a server closes at once
+        return ("ERR", a[1].split(": ")[0] + ": EOF", "")
+    return (a[0], a[1] if a[0] == "OK" else re.sub("current time.*|127.0.0.1:[0-9]+->", "", a[1]), a[2] if a[0] == "OK" else "")
+
+
 def main():
     quiet = "-q" in sys.argv
-    server, blob, harness = [a for a in sys.argv[1:] if a != "-q"]
+    server, blob, harness, *programs = [a for a in sys.argv[1:] if a != "-q"]
     s = Server(server)
     cases = [c for c in s.cases if not c[0].startswith("=")]
     lines = [request("https://%s:%s%s" % (c[2], c[1], c[3]), timeout="0.7" if c[4] == "time" else "10") for c in cases]
     ours = ask([harness, blob, "cases"], lines, s.env)
     theirs = ask([server, "client"], lines, s.env)
-    s.stop()
     bad = 0
+    here = [i for i, c in enumerate(cases) if c[2] in ("localhost", "LOCALHOST", "127.0.0.1")]
+    for p in programs:
+        # `zepto build` writes "go 1.24" into go.mod; with that Go ignores SSL_CERT_FILE on macOS unless it is told
+        got = ask([p], [lines[i] for i in here], dict(s.env, GODEBUG="x509sslcertoverrideplatform=1"))
+        best = min((sum(short(g) != short(all[i]) for g, i in zip(got, here)), who) for who, all in (("ours", ours), ("Go", theirs)))
+        print("%s: %d answers, %d not as %s" % (p, len(got), *best))
+        bad += best[0] + (len(got) != len(here))
+    s.stop()
     if len(ours) != len(cases) or len(theirs) != len(cases):
         print("answers: %d and %d of %d" % (len(ours), len(theirs), len(cases)))
         bad = 1

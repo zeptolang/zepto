@@ -35,6 +35,7 @@ extern bool rt_arena_on;
 
 #define LIMIT ((i64)10 << 20)      // of the body (fetchLimit of runtime/web.go)
 #define HEAD_LIMIT ((i64)10 << 20) // of all header lines, those of 1xx answers included (net/http)
+#define MAX_HEADERS 65536          // distinct header names in one answer
 #define SECOND ((i64)1000000000)
 
 i64 (*rt_fetch_changed)(void);
@@ -59,11 +60,13 @@ static bool in_set(u8 c, const char *set) {
     return false;
 }
 
-static bool is(Str *s, const char *t) {
-    i64 n = 0;
-    while (t[n]) n++;
-    return s->len == n && memcmp(s->p, t, n) == 0;
+static bool is_mem(const u8 *p, i64 n, const char *t) {
+    i64 k = 0;
+    while (t[k]) k++;
+    return n == k && memcmp(p, t, k) == 0;
 }
+
+static bool is(Str *s, const char *t) { return is_mem(s->p, s->len, t); }
 
 static bool is_fold(const u8 *p, i64 len, const char *t) {
     i64 n = 0;
@@ -72,7 +75,7 @@ static bool is_fold(const u8 *p, i64 len, const char *t) {
     return n == len;
 }
 
-static Str *part(const u8 *p, i64 from, i64 to) { return str_new(p + from, to - from); }
+static Str *part(const u8 *p, i64 from, i64 to) { return to > from ? str_new(p + from, to - from) : S(""); }
 
 static bool tchar(u8 c) { return alnum(c) || in_set(c, "!#$%&'*+-.^_`|~"); }
 
@@ -116,19 +119,23 @@ static Str *quoted(const char *what, const u8 *p, i64 n) { // what "..."
     return buf_done(&b);
 }
 
+static void canonical_in_place(u8 *p, i64 n) {
+    for (i64 i = 0; i < n; i++)
+        if (!tchar(p[i])) return;
+    bool up = true;
+    for (i64 i = 0; i < n; i++) {
+        if (up && p[i] >= 'a' && p[i] <= 'z') p[i] -= 32;
+        else if (!up) p[i] = low(p[i]);
+        up = p[i] == '-';
+    }
+}
+
 // textproto.CanonicalMIMEHeaderKey: content-type is Content-Type; a name with other characters stays
 static Str *canonical(const u8 *p, i64 n) {
     u8 *b;
     Str *r = str_buf(n, &b);
-    memcpy(b, p, n);
-    for (i64 i = 0; i < n; i++)
-        if (!tchar(p[i])) return r;
-    bool up = true;
-    for (i64 i = 0; i < n; i++) {
-        if (up && b[i] >= 'a' && b[i] <= 'z') b[i] -= 32;
-        else if (!up) b[i] = low(b[i]);
-        up = b[i] == '-';
-    }
+    if (n > 0) memcpy(b, p, n);
+    canonical_in_place(b, n);
     return r;
 }
 
@@ -138,7 +145,7 @@ static bool space(u8 c) { return c == ' ' || c == '\t'; }
 static Str *trimmed(const u8 *p, i64 n) {
     while (n && (space(*p) || *p == '\r' || *p == '\n')) p++, n--;
     while (n && (space(p[n - 1]) || p[n - 1] == '\r' || p[n - 1] == '\n')) n--;
-    return str_new(p, n);
+    return n ? str_new(p, n) : S("");
 }
 
 // httpguts.HeaderValuesContainsToken in "a, b" (the values of several lines have been joined like that)
@@ -443,24 +450,37 @@ static i64 read_line(Http *h, i64 *from, i64 *len) {
 
 typedef struct Field {
     Str *key;
-    Str *first;  // the first value
-    Buf all;     // all of them, with ", " between
-    List *more;  // of Str *: all of them, when there are several
-    bool gone;   // not shown to the program
+    Str *first;   // the first value
+    Buf all;      // all of them, with ", " between (used only when there are several)
+    List *more;   // of Str *: all of them, only for Transfer-Encoding and Content-Length
+    bool has_all; // all holds the joined values
+    bool gone;    // not shown to the program
 } Field;
 
 typedef struct Head {
     i64 status, major, minor;
     Field *f;
     i64 n, cap;
-    void *index;  // {key: 1 + its place in f}
-    i64 length;   // of the body: -1 not known
+    void *index;                // {key: its place in f}; 0 when empty or skipped 1xx
+    i64 length;                 // of the body: -1 not known
     bool chunked, unsized, raw; // raw: after 101, everything that comes
     bool close;                 // the server closes the connection after this answer
+    bool skip;                  // 1xx answer to be discarded: only TE, CL and Trailer matter
 } Head;
 
+static Str *field_all(Field *f) { return f->has_all ? buf_done(&f->all) : f->first; }
+
 static Field *field(Head *d, const char *key) {
-    u64 *i = map_find(d->index, (u64)str_c(key));
+    if (d->skip) {
+        for (i64 i = 0; i < d->n; i++)
+            if (!d->f[i].gone && is(d->f[i].key, key)) return &d->f[i];
+        return 0;
+    }
+    if (!d->index) return 0;
+    i64 n = 0;
+    while (key[n]) n++;
+    Str probe = {n, (const u8 *)key};
+    u64 *i = map_find(d->index, (u64)&probe);
     Field *f = i ? &d->f[*i] : 0;
     return f && !f->gone ? f : 0;
 }
@@ -470,31 +490,55 @@ static void drop(Head *d, const char *key) {
     if (f) f->gone = true;
 }
 
-static void add_field(Head *d, Str *key, Str *value) {
-    u64 *i = map_find(d->index, (u64)key);
-    if (i) {
-        Field *f = &d->f[*i];
+static i64 add_field(Http *h, Head *d, const u8 *kp, i64 kn, const u8 *vp, i64 vn) {
+    bool need_more = is_mem(kp, kn, "Transfer-Encoding") || is_mem(kp, kn, "Content-Length");
+    Field *f = 0;
+    if (d->skip) {
+        if (!need_more && !is_mem(kp, kn, "Trailer")) return 1;
+        for (i64 i = 0; i < d->n; i++)
+            if (d->f[i].key->len == kn && memcmp(d->f[i].key->p, kp, kn) == 0) {
+                f = &d->f[i];
+                break;
+            }
+    } else if (d->index) {
+        Str probe = {kn, kp};
+        u64 *i = map_find(d->index, (u64)&probe);
+        if (i) f = &d->f[*i];
+    }
+    if (f) {
+        if (!f->has_all) {
+            f->has_all = true;
+            if (f->first->len > 0) buf_str(&f->all, f->first);
+        }
         buf_c(&f->all, ", ");
-        buf_str(&f->all, value);
-        if (!f->more) f->more = list_new(0, 8, SCAN), list_push(f->more, (u64)f->first);
-        list_push(f->more, (u64)value);
-        return;
+        if (vn > 0) buf_add(&f->all, vp, vn);
+        if (need_more) {
+            if (!f->more) f->more = list_new(0, 8, SCAN), list_push(f->more, (u64)f->first);
+            Str *sv = vn == f->first->len && (vn == 0 || memcmp(vp, f->first->p, vn) == 0) ? f->first : (vn ? str_new(vp, vn) : S(""));
+            list_push(f->more, (u64)sv);
+        }
+        return 1;
     }
-    if (d->n == d->cap) {
-        Field *n = rt_alloc(2 * d->cap * (i64)sizeof(Field), SCAN);
-        memcpy(n, d->f, d->n * sizeof(Field));
-        d->f = n, d->cap *= 2;
+    if (!d->skip) {
+        if (d->n >= MAX_HEADERS) return text_error(h, S("too many response headers"));
+        if (!d->index) d->cap = 16, d->f = rt_alloc(d->cap * (i64)sizeof(Field), SCAN), d->index = new_headers();
+        else if (d->n == d->cap) {
+            Field *n = rt_alloc(2 * d->cap * (i64)sizeof(Field), SCAN);
+            memcpy(n, d->f, d->n * sizeof(Field));
+            d->f = n, d->cap *= 2;
+        }
     }
-    map_set(d->index, (u64)key, (u64)d->n);
-    Field *f = &d->f[d->n++];
-    f->key = key, f->first = value;
-    buf_str(&f->all, value);
+    Str *key = str_new(kp, kn), *val = vn ? str_new(vp, vn) : S("");
+    if (!d->skip) map_set(d->index, (u64)key, (u64)d->n);
+    f = &d->f[d->n++];
+    f->key = key, f->first = val;
+    return 1;
 }
 
 static i64 bad_line(Http *h, const char *what, const u8 *p, i64 n) { return text_error(h, quoted(what, p, n)); }
 
 // textproto.readMIMEHeader: the fields up to the empty line. d may be 0 (trailers: checked, not kept).
-static i64 read_fields(Http *h, Head *d) {
+static i64 read_fields(Http *h, Head *d, Buf *line) {
     i64 from, len, r;
     if (h->a == h->b && (r = fill(h)) <= 0) return r ? r : R_EOF;
     if (space(h->in[h->a])) {
@@ -508,46 +552,54 @@ static i64 read_fields(Http *h, Head *d) {
         bool colon = false;
         for (i64 i = 0; i < len; i++) colon = colon || h->in[from + i] == ':';
         if (!colon) return bad_line(h, "malformed MIME header: missing colon:", h->in + from, len);
-        Buf line = {0}; // with its continuations
-        const u8 *p = h->in + from;
-        while (len && space(p[len - 1])) len--;
-        while (len && space(*p)) p++, len--;
-        buf_add(&line, p, len);
-        for (;;) {
-            i64 skipped = 0;
-            for (;;) {
-                if (h->a == h->b) {
-                    r = fill(h);
-                    if (r == NET_STOP || r == NET_TIMEOUT) return r;
-                    if (r <= 0) break;
-                }
-                if (!space(h->in[h->a])) break;
-                h->a++, skipped++;
-            }
-            if (!skipped) break;
-            if ((r = read_line(h, &from, &len)) < 0) return r;
-            p = h->in + from;
+        u8 *lp;
+        i64 ln;
+        if (h->a < h->b && !space(h->in[h->a])) {
+            lp = h->in + from, ln = len;
+            while (ln && space(lp[ln - 1])) ln--;
+            while (ln && space(*lp)) lp++, ln--;
+        } else {
+            line->n = 0;
+            const u8 *p = h->in + from;
             while (len && space(p[len - 1])) len--;
             while (len && space(*p)) p++, len--;
-            buf_c(&line, " ");
-            buf_add(&line, p, len);
+            if (len > 0) buf_add(line, p, len);
+            for (;;) {
+                i64 skipped = 0;
+                for (;;) {
+                    if (h->a == h->b) {
+                        r = fill(h);
+                        if (r == NET_STOP || r == NET_TIMEOUT) return r;
+                        if (r <= 0) break;
+                    }
+                    if (!space(h->in[h->a])) break;
+                    h->a++, skipped++;
+                }
+                if (!skipped) break;
+                if ((r = read_line(h, &from, &len)) < 0) return r;
+                p = h->in + from;
+                while (len && space(p[len - 1])) len--;
+                while (len && space(*p)) p++, len--;
+                buf_c(line, " ");
+                if (len > 0) buf_add(line, p, len);
+            }
+            lp = line->p, ln = line->n;
         }
-        if (line.n == 0) return 1;
+        if (ln == 0) return 1;
         i64 k = 0;
         bool ok = true;
-        while (k < line.n && line.p[k] != ':') {
-            ok = ok && (tchar(line.p[k]) || line.p[k] == ' ');
+        while (k < ln && lp[k] != ':') {
+            ok = ok && (tchar(lp[k]) || lp[k] == ' ');
             k++;
         }
-        ok = ok && k > 0 && k < line.n;
-        Str *key = canonical(line.p, k);
-        if (ok) memcpy(line.p, key->p, k); // the messages of Go show the name like that
-        for (i64 i = k + 1; i < line.n && ok; i++) ok = line.p[i] >= 0x80 || line.p[i] == '\t' || (line.p[i] >= ' ' && line.p[i] != 0x7f);
-        if (!ok) return bad_line(h, "malformed MIME header line:", line.p, line.n);
+        ok = ok && k > 0 && k < ln;
+        if (ok) canonical_in_place(lp, k); // the messages of Go show the name like that
+        for (i64 i = k + 1; i < ln && ok; i++) ok = lp[i] >= 0x80 || lp[i] == '\t' || (lp[i] >= ' ' && lp[i] != 0x7f);
+        if (!ok) return bad_line(h, "malformed MIME header line:", lp, ln);
         if (!d) continue;
         i64 v = k + 1;
-        while (v < line.n && space(line.p[v])) v++;
-        add_field(d, key, part(line.p, v, line.n));
+        while (v < ln && space(lp[v])) v++;
+        if ((r = add_field(h, d, lp, k, lp + v, ln - v)) < 0) return r;
     }
 }
 
@@ -594,8 +646,7 @@ static i64 measure(Http *h, Head *d, bool head_method) {
                 Str *v = ((Str **)f->more->data)[i];
                 if (!strEq(first, trimmed(v->p, v->len))) return text_error(h, rt_sprintf("http: message cannot contain multiple Content-Length headers; got %s", quoted_list(f->more)));
             }
-            f->all = (Buf){0};
-            buf_str(&f->all, first);
+            f->first = first, f->has_all = false;
         }
         if ((r = parse_length(h, first, &length)) < 0) return r;
     }
@@ -604,10 +655,10 @@ static i64 measure(Http *h, Head *d, bool head_method) {
     else if (d->chunked) drop(d, "Content-Length"), length = -1;
     if (d->chunked && (f = field(d, "Trailer"))) {
         f->gone = true;
-        Buf *t = &f->all;
-        for (i64 s = 0; s <= t->n;) {
+        Str *t = field_all(f);
+        for (i64 s = 0; s <= t->len;) {
             i64 e = s;
-            while (e < t->n && t->p[e] != ',') e++;
+            while (e < t->len && t->p[e] != ',') e++;
             Str *key = trimmed(t->p + s, e - s);
             key = canonical(key->p, key->len);
             if (is(key, "Transfer-Encoding") || is(key, "Trailer") || is(key, "Content-Length")) return bad_line(h, "bad trailer key", key->p, key->len);
@@ -621,9 +672,8 @@ static i64 measure(Http *h, Head *d, bool head_method) {
 }
 
 // http.ReadResponse: one answer up to its body
-static i64 read_head(Http *h, Head *d, bool head_method) {
+static i64 read_head(Http *h, Head *d, bool head_method, Buf *scratch) {
     memset(d, 0, sizeof *d);
-    d->cap = 16, d->f = rt_alloc(d->cap * (i64)sizeof(Field), SCAN), d->index = new_headers();
     i64 from, len, r = read_line(h, &from, &len);
     if (r < 0) return r;
     const u8 *p = h->in + from;
@@ -643,25 +693,36 @@ static i64 read_head(Http *h, Head *d, bool head_method) {
     if (!ok) return bad_line(h, "malformed HTTP status code", p + s, e - s);
     if (sp != 8 || memcmp(p, "HTTP/", 5) || p[6] != '.' || p[5] < '0' || p[5] > '9' || p[7] < '0' || p[7] > '9') return bad_line(h, "malformed HTTP version", p, sp);
     d->major = p[5] - '0', d->minor = p[7] - '0';
-    if ((r = read_fields(h, d)) < 0) return r;
-    Field *f = field(d, "Pragma");
-    if (f && is(f->first, "no-cache") && !field(d, "Cache-Control")) add_field(d, S("Cache-Control"), S("no-cache"));
-    f = field(d, "Connection"); // shouldClose: "Connection: close" is not shown
-    Str *c = f ? buf_done(&f->all) : 0;
-    bool old = d->major < 1 || (d->major == 1 && d->minor == 0);
-    d->close = d->major < 1 || has_token(c, "close") || (old && !has_token(c, "keep-alive"));
-    if (f && d->close && !old) f->gone = true;
-    if ((r = measure(h, d, head_method)) < 0) return r;
-    return 1;
+    Field skip_f[3];
+    if (d->status / 100 == 1 && d->status != 101) {
+        memset(skip_f, 0, sizeof skip_f);
+        d->skip = true, d->f = skip_f, d->cap = 3;
+    }
+    if ((r = read_fields(h, d, scratch)) < 0) goto out;
+    if (!d->skip) {
+        Field *f = field(d, "Pragma");
+        if (f && is(f->first, "no-cache") && !field(d, "Cache-Control"))
+            if ((r = add_field(h, d, (const u8 *)"Cache-Control", 13, (const u8 *)"no-cache", 8)) < 0) return r;
+        f = field(d, "Connection"); // shouldClose: "Connection: close" is not shown
+        Str *c = f ? field_all(f) : 0;
+        bool old = d->major < 1 || (d->major == 1 && d->minor == 0);
+        d->close = d->major < 1 || has_token(c, "close") || (old && !has_token(c, "keep-alive"));
+        if (f && d->close && !old) f->gone = true;
+    }
+    r = measure(h, d, head_method);
+out:
+    if (d->skip) d->f = 0, d->n = d->cap = 0;
+    return r;
 }
 
 // The final answer: those with 1xx before it are skipped, but 101 is one.
 static i64 read_answer(Http *h, Head *d, bool head_method) {
     i64 r;
+    Buf scratch = {0};
     h->limit = HEAD_LIMIT;
     if ((r = fill(h)) <= 0) return r ? r : R_EOF; // before the first byte: its error is given as it is
     do {
-        if ((r = read_head(h, d, head_method)) < 0) {
+        if ((r = read_head(h, d, head_method, &scratch)) < 0) {
             if (r == NET_TIMEOUT || r == NET_STOP) return r;
             if (h->limit <= 0) return text_error(h, S("net/http: HTTP/1.x transport connection broken: net/http: server response headers exceeded 10485760 bytes; aborted"));
             return text_error(h, rt_sprintf("net/http: HTTP/1.x transport connection broken: %s", r == R_EOF ? S("unexpected EOF") : wire_error(h, r, "read")));
@@ -671,7 +732,7 @@ static i64 read_answer(Http *h, Head *d, bool head_method) {
     h->limit = (i64)1 << 62;
     if (h->hold) h->hold = (i64)1 << 62; // a final answer instead of 100 Continue: the body is not wanted
     Field *f = field(d, "Upgrade"), *c = field(d, "Connection");
-    if (d->status == 101 && f && f->first->len && c && has_token(buf_done(&c->all), "Upgrade")) d->raw = true;
+    if (d->status == 101 && f && f->first->len && c && has_token(field_all(c), "Upgrade")) d->raw = true;
     return 1;
 }
 
@@ -765,7 +826,8 @@ static i64 read_trailer(Http *h) {
         if (r < k) return text_error(h, S("http: suspiciously long trailer after chunked body"));
         if (memcmp(h->in + h->a + k - 4, "\r\n\r\n", 4) == 0) break;
     }
-    r = read_fields(h, 0);
+    Buf scratch = {0};
+    r = read_fields(h, 0, &scratch);
     return r == R_EOF ? text_error(h, S("http: unexpected EOF reading trailer")) : r;
 }
 
@@ -1341,7 +1403,7 @@ static Response *answer_of(Head *d, Str *body) {
     a->status = d->status, a->body = body, a->type = type ? type->first : S("");
     a->headers = new_headers();
     for (i64 i = 0; i < d->n; i++)
-        if (!d->f[i].gone) map_set(a->headers, (u64)d->f[i].key, (u64)buf_done(&d->f[i].all));
+        if (!d->f[i].gone) map_set(a->headers, (u64)d->f[i].key, (u64)field_all(&d->f[i]));
     return a;
 }
 

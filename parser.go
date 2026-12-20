@@ -631,6 +631,8 @@ func (p *parser) assertStmt() Stmt {
 			lines[i] = strings.TrimSpace(lines[i])
 		}
 		s.Text = strings.Join(lines, " ")
+	} else { // inside an f-string
+		s.Text = "assert"
 	}
 	return s
 }

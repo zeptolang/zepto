@@ -3,10 +3,12 @@ package main
 import (
 	"fmt"
 	"math/big"
+	"reflect"
 	"strings"
 )
 
 type parser struct {
+	src      string // what the tokens were read from, if it is a whole file
 	toks     []Token
 	i        int
 	nl       []bool // top is true where newlines end statements
@@ -50,20 +52,18 @@ func parseFile(src string, file int) (prog *Program, err *Diag) {
 		}
 	}()
 	p := newParser(lex(src, Pos{1, 1, file}, false))
+	p.src = src
 	return p.program(), nil
 }
 
-// add appends the declarations of another file.
+// add appends the declarations of another file: every list of the program, whatever kinds there are.
 func (p *Program) add(q *Program) {
-	p.Imports = append(p.Imports, q.Imports...)
-	p.Fns = append(p.Fns, q.Fns...)
-	p.Structs = append(p.Structs, q.Structs...)
-	p.Enums = append(p.Enums, q.Enums...)
-	p.Types = append(p.Types, q.Types...)
-	p.Lets = append(p.Lets, q.Lets...)
-	p.Routes = append(p.Routes, q.Routes...)
-	p.Drops = append(p.Drops, q.Drops...)
-	p.Migrates = append(p.Migrates, q.Migrates...)
+	a, b := reflect.ValueOf(p).Elem(), reflect.ValueOf(q).Elem()
+	for i := 0; i < a.NumField(); i++ {
+		if f := a.Field(i); f.Kind() == reflect.Slice && f.CanSet() {
+			f.Set(reflect.AppendSlice(f, b.Field(i)))
+		}
+	}
 }
 
 func newParser(toks []Token) *parser {
@@ -219,6 +219,13 @@ func (p *parser) program() *Program {
 			prog.Migrates = append(prog.Migrates, p.migrateDecl())
 		case t.Kind == tIdent && t.Text == "route" && p.after(1).Kind == tIdent && p.after(2).Kind == tStr:
 			prog.Routes = append(prog.Routes, p.routeDecl())
+		case t.Kind == tIdent && t.Text == "test" && (p.after(1).Kind == tStr || p.after(1).Kind == tFStr) && p.after(2).is("{"):
+			p.next()
+			if n := p.next(); n.Kind == tFStr {
+				failAt(n.Pos, "", "the name of a test is a plain string")
+			} else {
+				prog.Tests = append(prog.Tests, &TestDecl{Pos: t.Pos, Name: n.Text, Body: p.block("fn")})
+			}
 		case t.is("struct"):
 			prog.Structs = append(prog.Structs, p.structDecl())
 		case t.is("enum"):
@@ -579,10 +586,63 @@ func (p *parser) block(kind string) *Block {
 	return b
 }
 
+// assertStmt reads `assert x` and `assert x, "message"`, as in Python. `assert` is not a keyword: a
+// line where it can only be a name is left alone, and `assert(...)` is read both ways.
+func (p *parser) assertStmt() Stmt {
+	start := p.i
+	n := &p.toks[p.i+1]
+	switch {
+	case n.Kind == tOp && !strings.Contains("( [ { - ~", n.Text), n.Kind == tKeyword && strings.Contains("and or in else", n.Text), n.Kind == tNL, n.Kind == tEOF:
+		return nil
+	}
+	s := &AssertStmt{sp: sp{p.toks[start].Pos}}
+	if (n.is("(") || n.is("[")) && n.Pos == p.toks[start].End { // assert(x): perhaps a function of the program
+		s.Call = p.simple()
+	}
+	end, lay, depth, noLambda := p.i, p.lay, len(p.nl), p.noLambda
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				if _, ok := r.(syntaxError); !ok || s.Call == nil {
+					panic(r)
+				}
+				s.X, s.Msg, p.nl, p.noLambda = nil, nil, p.nl[:depth], noLambda
+			}
+		}()
+		if s.Call != nil {
+			p.lay = newLayout() // the call has described these tokens already
+		}
+		p.i = start + 1
+		p.lay.spaced[p.i] = s.Call == nil
+		s.X = p.expr()
+		if p.accept(",") {
+			s.Msg = p.expr()
+		}
+		if s.Call != nil && p.i != end {
+			s.X, s.Msg = nil, nil
+		}
+	}()
+	if s.Call != nil {
+		p.i, p.lay = end, lay
+	}
+	if last := p.toks[p.i-1]; p.src != "" {
+		lines := strings.Split(p.src[p.toks[start].Off:last.EndOff], "\n")
+		for i := range lines {
+			lines[i] = strings.TrimSpace(lines[i])
+		}
+		s.Text = strings.Join(lines, " ")
+	}
+	return s
+}
+
 func (p *parser) stmt() Stmt {
 	t := p.peek()
 	s := sp{t.Pos}
 	switch {
+	case t.Kind == tIdent && t.Text == "assert":
+		if a := p.assertStmt(); a != nil {
+			return a
+		}
 	case t.is("let"):
 		return p.letStmt()
 	case t.is("while"):

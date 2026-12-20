@@ -21,6 +21,7 @@ const usage = `usage:
   zepto build PATH [-o PROGRAM]   compile to a native program
   zepto run PATH [ARGS]           compile and run
   zepto check PATH                only report errors
+  zepto test [PATH] [FILTER]      run the tests of the program whose name contains FILTER
   zepto fmt PATH ...              rewrite files in the standard style
   zepto fmt --check PATH ...      list files that are not in the standard style
   zepto emit PATH                 print the generated Go code
@@ -34,7 +35,7 @@ func main() {
 		fmt.Println("Zepto " + version)
 		return
 	}
-	if len(args) < 2 {
+	if len(args) < 2 && !(len(args) == 1 && args[0] == "test") || args[0] == "test" && len(args) > 3 {
 		fmt.Fprint(os.Stderr, usage)
 		os.Exit(2)
 	}
@@ -43,6 +44,13 @@ func main() {
 	}
 	cmd, file, out := args[0], "", ""
 	var rest []string
+	if cmd == "test" { // the path may be left out: one argument that is no file or folder is the filter
+		file, rest = ".", args[1:]
+		if _, err := os.Stat(args[len(args)-1]); len(args) == 3 || len(args) == 2 && err == nil {
+			file, rest = args[1], args[2:]
+		}
+		args = nil
+	}
 	for i := 1; i < len(args); i++ {
 		if cmd == "run" && file != "" {
 			rest = args[i:] // arguments of the program
@@ -60,7 +68,7 @@ func main() {
 	if !dir {
 		hint = elsewhere(cmd, file)
 	}
-	code, errors := compile(files, dir, hint)
+	code, errors := compile(files, dir, hint, cmd == "test")
 	if errors != "" {
 		fmt.Fprint(os.Stderr, errors)
 		os.Exit(1)
@@ -77,7 +85,7 @@ func main() {
 			out = strings.TrimSuffix(file, filepath.Ext(file))
 		}
 		build(code, out)
-	case "run":
+	case "run", "test": // a program built for `test` runs its tests instead of main
 		dir, err := os.MkdirTemp("", "zepto-run-")
 		if err != nil {
 			fatal(err)
@@ -243,10 +251,11 @@ func (p *Program) names() (names []string) {
 }
 
 // compile translates a program to Go, or returns the rendered errors. hint, if not nil, is asked
-// about names that are not declared.
-func compile(files []*Source, dir bool, hint func(name string) string) (code, errors string) {
+// about names that are not declared. The tests are always checked, but only a build for `zepto test`
+// contains them.
+func compile(files []*Source, dir bool, hint func(name string) string, test bool) (code, errors string) {
 	d := &Diags{}
-	prog := &Program{Files: files, Dir: dir, hint: hint}
+	prog := &Program{Files: files, Dir: dir, hint: hint, testing: test}
 	src := ""
 	for i, f := range files {
 		one, perr := parseFile(f.Text, i)
@@ -270,6 +279,9 @@ func compile(files []*Source, dir bool, hint func(name string) string) (code, er
 	check(prog, d)
 	if len(d.list) > 0 {
 		return "", d.Render(files)
+	}
+	if !test {
+		prog.Tests = nil
 	}
 	optimize(prog)
 	return generate(prog), ""

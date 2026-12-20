@@ -22,6 +22,7 @@ type fnCtx struct {
 	ret   *Type
 	loops int
 	brk   []bool // per loop: has a break
+	route bool   // inside the body of a route
 }
 
 // checker infers types, inserts conversions and resolves names.
@@ -59,6 +60,7 @@ func check(prog *Program, d *Diags) {
 	}
 	c.routes()
 	c.schema()
+	c.tests()
 	for _, s := range prog.Structs {
 		for _, m := range s.Methods {
 			c.function(m)
@@ -578,7 +580,7 @@ func (c *checker) key(p Pos, t *Type) {
 
 func (c *checker) function(f *FnDecl) {
 	savedFn, savedNar := c.fn, c.nonNone
-	c.fn = &fnCtx{ret: f.t.Ret}
+	c.fn = &fnCtx{ret: f.t.Ret, route: f.route || savedFn != nil && savedFn.route}
 	c.push()
 	if f.Self {
 		f.sym = c.define("self", f.Pos, f.owner)
@@ -828,8 +830,45 @@ func (c *checker) convBlock(b *Block, t *Type) {
 	}
 }
 
+// tests checks the test blocks, which every build does, so that they keep up with the program.
+func (c *checker) tests() {
+	seen := map[string]Pos{}
+	for _, t := range c.prog.Tests {
+		if q, ok := seen[t.Name]; ok {
+			c.d.add2(t.Pos, "also declared at", q, "", "two tests are called %q", t.Name)
+		}
+		seen[t.Name] = t.Pos
+		t.fn = &FnDecl{Pos: t.Pos, Name: "test", Body: t.Body}
+		t.fn.t = fnOf(tyVoid)
+		c.function(t.fn)
+	}
+}
+
+// assert checks `assert x` and `assert x, "message"`.
+func (c *checker) assert(s *AssertStmt) bool {
+	if s.Call != nil && (s.X == nil || c.lookup("assert") != nil) { // the program's own `assert`
+		s.own, s.X, s.Msg = true, nil, nil
+		return c.stmt(s.Call)
+	}
+	s.Call = nil
+	if tu, ok := s.X.(*TupleLit); ok && s.Msg == nil { // assert(x, "message") is a tuple, which Python takes for true
+		c.check(tu, nil)
+		c.err(s.pos, "write it without the parentheses: `assert condition, \"message\"`", "`assert` is not a function: this would check a tuple, not the condition")
+		return false
+	}
+	c.cond(&s.X)
+	if s.Msg != nil {
+		c.checkTo(&s.Msg, tyStr, "the message of `assert`")
+	}
+	yes, _ := c.facts(s.X)
+	c.know(yes)
+	return false
+}
+
 func (c *checker) stmt(s Stmt) bool {
 	switch s := s.(type) {
+	case *AssertStmt:
+		return c.assert(s)
 	case *LetStmt:
 		c.let(s, false)
 		return s.X.Type() != nil && prune(s.X.Type()).K == kNever
@@ -2149,7 +2188,7 @@ func (c *checker) lambda(e *Lambda, want *Type) *Type {
 		q.sym = c.define(q.Name, q.Pos, q.t)
 		ps = append(ps, q.t)
 	}
-	c.fn = &fnCtx{ret: ret}
+	c.fn = &fnCtx{ret: ret, route: savedFn != nil && savedFn.route}
 	if prune(ret).K == kVar { // is there a result?
 		n := len(e.Body.Stmts)
 		if n == 0 {

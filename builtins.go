@@ -25,7 +25,7 @@ len range enumerate zip sorted reversed min max sum any all abs round divmod pow
 parse_int parse_float sqrt floor ceil sin cos tan asin acos atan atan2 exp log log2 log10 isqrt gcd lcm hex bin oct
 heappush heappop heapify trunc_div trunc_mod wrap64
 args env read_file write_file append_file file_exists is_dir list_dir make_dir remove_file parse_json to_json
-serve hash_password check_password random_token now now_ms iso_time csv_rows csv_text quote_url today add_days days_between weekday unix_time sha256`)
+serve call hash_password check_password random_token now now_ms iso_time csv_rows csv_text quote_url today add_days days_between weekday unix_time sha256`)
 
 func isBuiltin(n string) bool { return slices.Contains(builtinNames, n) }
 
@@ -74,7 +74,7 @@ func (c *checker) call(e *Call, want *Type) *Type {
 		help := map[string]string{
 			"println": "use `print(...)`", "printf": "use `print(f\"...\")`", "append": "use `xs.append(x)`", "panic": "use `fail(\"message\")`",
 			"dict": "write `{}` or `{k: v}`", "format": "use an f-string", "Some": "a plain value converts to an optional by itself", "Ok": "return the value itself",
-			"Err": "use `fail(\"message\")`", "type": "use `match`", "isinstance": "use `match`", "assert": "use `if not c { fail(\"...\") }`", "next": "use a `for` loop",
+			"Err": "use `fail(\"message\")`", "type": "use `match`", "isinstance": "use `match`", "assert": "`assert` is a statement: write `assert condition` or `assert condition, \"message\"`", "next": "use a `for` loop",
 			"deque": "a list is also a queue: `append` and `pop(0)`", "defaultdict": "use `m.get(k, default)` or `m.setdefault(k, default)`", "Counter": "use `m[k] = m.get(k, 0) + 1`",
 			"trunc": "use `int(x)`", "copy": "use `x.copy()`", "open": "use `read_all()` for input", "string": "use `str(x)`", "tuple": "write `(a, b)`", "iter": "use a `for` loop",
 			"mod": "use `%`", "frozenset": "use a tuple, or a string key",
@@ -478,6 +478,66 @@ func (c *checker) builtin(e *Call, name string, want *Type) *Type {
 		}
 		e.code("serve_($0, $1, $2, $3)")
 		return tyVoid
+	case "call": // call(method, path, body=none, token="", headers={}) runs a route of the program, without a network
+		e.Impure, e.Changes = true, true
+		res := c.types["Response"]
+		if !c.count(e, name, 2, 5, "body", "token", "headers") {
+			return tyErr
+		}
+		if len(c.prog.Routes) == 0 {
+			c.args(e)
+			return c.err(e.pos, "", "`call` runs a route, and the program has none")
+		}
+		if res == nil || res.K != kStruct || res.Struct.Pos.Line != 0 {
+			c.args(e)
+			return c.err(e.pos, "give the struct another name", "`call` answers with the built-in `Response`, but the program declares its own `Response`")
+		}
+		if c.fn.route {
+			c.err(e.pos, "move what both need into a function, and call that", "a route cannot `call` a route")
+		}
+		c.checkTo(&e.Args[0], tyStr, "the method")
+		c.checkTo(&e.Args[1], tyStr, "the path")
+		opt := [3]Expr{} // body, token, headers
+		copy(opt[:], e.Args[2:])
+		for i, n := range []string{"body", "token", "headers"} {
+			if a := e.named(n); a != nil && opt[i] != nil {
+				return c.err(a.Pos, "", "`%s` is given twice", n)
+			} else if a != nil {
+				opt[i] = a.X
+			}
+		}
+		var body *Type
+		if opt[0] != nil && !isNone(opt[0]) {
+			if body = c.check(opt[0], nil); body.K == kVoid {
+				return c.err(opt[0].P(), "", "the body is missing: this expression has no value")
+			} else if bad := jsonable(body, false, nil); bad != "" {
+				return c.err(opt[0].P(), "", "%s", bad)
+			}
+		} else {
+			opt[0] = &StrLit{node{t: tyStr}, ""}
+		}
+		if opt[1] == nil {
+			opt[1] = &StrLit{node{t: tyStr}, ""}
+		}
+		if opt[2] == nil {
+			opt[2] = &MapLit{node: node{pos: e.pos}}
+		}
+		c.checkTo(&opt[1], tyStr, "`token`")
+		c.checkTo(&opt[2], mapOf(tyStr, tyStr), "`headers`")
+		e.argv = append([]Expr{e.Args[0], e.Args[1]}, opt[:]...)
+		e.emit = func(g *gen, a []string) string {
+			if !g.helper["call_"] {
+				g.helper["call_"] = true
+				g.queue = append(g.queue, func() {
+					g.emit("func call_(m, p, body string, has bool, token string, h *Map[string, string]) *S_Response { a := callRoute(m, p, body, has, token, h); return &S_Response{F_body: a.body, F_status: a.status, F_type: a.kind, F_headers: a.headers} }")
+				})
+			}
+			if body != nil {
+				a[2] = "writeJSON(" + a[2] + ", " + g.toJSON(body) + ", 0)"
+			}
+			return fmt.Sprintf("call_(%s, %s, %s, %v, %s, %s)", a[0], a[1], a[2], body != nil, a[3], a[4])
+		}
+		return res
 	case "sha256", "today", "add_days", "days_between", "weekday", "unix_time", "hash_password", "check_password", "random_token", "now", "now_ms", "iso_time", "csv_rows", "csv_text", "quote_url":
 		sig := map[string][]*Type{"hash_password": {tyStr}, "check_password": {tyStr, tyStr}, "iso_time": {tyInt}, "csv_rows": {tyStr}, "csv_text": {listOf(listOf(tyStr))}, "quote_url": {tyStr}, "sha256": {tyStr}, "random_token": {tyInt},
 			"add_days": {tyStr, tyInt}, "days_between": {tyStr, tyStr}, "weekday": {tyStr}, "unix_time": {tyStr}}[name]

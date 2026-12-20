@@ -233,6 +233,8 @@ func runTest(t zeptoTest) (why string) {
 	}
 	clearTx()
 	initGlobals()
+	log.Reset() // what the first values of the globals did is not what the test did
+	lastCall = ""
 	t.run()
 	return ""
 }

@@ -23,7 +23,7 @@ test "tables are empty at the start of every test" {
 }
 
 test "globals have their first values in every test" {
-    assert served == 0
+    assert served == 0 and healthy
     assert names == []
     served = 100
 }

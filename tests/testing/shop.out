@@ -58,8 +58,8 @@ FAIL  checks/failing.zepto:72  fails: a runtime error in a route
         right: 200
     last call: GET /items/1/share?among=0 -> 500 {"error": "internal error"}
     GET /items/1/share: division by zero
-        at main.zepto:56
-        at main.zepto:40
+        at main.zepto:57
+        at main.zepto:41
         at checks/failing.zepto:75
 FAIL  checks/failing.zepto:78  fails: exit
     checks/failing.zepto:79: runtime error: exit(0) was called in a test
@@ -71,8 +71,8 @@ FAIL  checks/failing.zepto:86  fails: call inside a route
         right: 200
     last call: GET /nested -> 500 {"error": "internal error"}
     GET /nested: `call` cannot run a route while a route runs; call the function that both need
-        at main.zepto:60
-        at main.zepto:52
+        at main.zepto:61
+        at main.zepto:53
         at checks/failing.zepto:87
 FAIL  checks/failing.zepto:90  fails: after a call with a long answer
     checks/failing.zepto:94: assert call("GET", "/items").status == 201

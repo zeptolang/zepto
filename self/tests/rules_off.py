@@ -174,8 +174,8 @@ RULES += [
     ("the hint for the type Events", "check.zepto", '''        if help != "" {} elif name == "Events" {''', '''        if help != "" {} elif false {'''),
     ("`send` and `sleep` are built-in", "check.zepto", '''send sleep __fetch''', '''__fetch'''),
     # split
-    ("`s.split(sep, maxsplit=n)`", "calls.zepto", '''    if ms != none and name == "split" and len(e.args) == 1 and len(e.named) == 1 {  # s.split(",", maxsplit=1)''', '''    if false {'''),
-    ("`split` at any whitespace has no maxsplit", "calls.zepto", '''    } elif ms != none and name == "split" and len(e.args) == 0 {''', '''    } elif false {'''),
+    ("`s.split(sep, maxsplit=n)`", "calls.zepto", '''    if ms != none and name == "split" and len(e.args) == 1 and len(e.named) == 1 {  # s.split(",", maxsplit=1)''', '''    if ms != none and name == "split" and len(e.args) == 99 {'''),
+    ("`split` at any whitespace has no maxsplit", "calls.zepto", '''    } elif ms != none and name == "split" and len(e.args) == 0 {''', '''    } elif ms != none and name == "split" and len(e.args) == 99 {'''),
     # the typed tree
     ("a route that sends events (typed)", "typed.zepto", ''' + if r.events { " events" } else { "" })''', ''')'''),
     ("the declaration a pattern binds (typed)", "typed.zepto", '''        let extra = if q.sym != none { " d=" + self.where(q.sym.pos) } else { "" }''', '''        let extra = ""'''),

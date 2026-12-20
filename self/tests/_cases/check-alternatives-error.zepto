@@ -1,0 +1,7 @@
+# A name bound with an error type need not be bound by the other alternatives: one error only.
+fn main() {
+    match nope {
+        (x, 1) | (2, _) => print(1)
+        _ => print(2)
+    }
+}

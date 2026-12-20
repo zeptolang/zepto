@@ -1,0 +1,5 @@
+# The word Json in a string does not bring the Json enum, so JNull is not declared.
+fn main() {
+    print("Json")
+    let x = JNull
+}

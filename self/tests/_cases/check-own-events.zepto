@@ -1,0 +1,6 @@
+# A program's own type Events is an ordinary result.
+struct Events { n: int }
+
+route GET "/e" -> Events { return Events(1) }
+
+fn main() { serve(port=8000, data="d") }

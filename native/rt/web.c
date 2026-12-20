@@ -577,6 +577,8 @@ typedef struct Conn {
     bool reading; // a request has begun
     bool cont;   // 100 Continue was sent for the request being read
     i64 served;  // requests answered
+    i64 goread;  // of the request being read: the bytes net/http has read when it refuses it
+    bool rst;    // closed as net/http closes after a bad request while bytes are still unread: a reset
 } Conn;
 
 static Conn **conns;
@@ -682,8 +684,19 @@ static const char *status_text(i64 code) {
     return 0;
 }
 
+// net/http answers a request it cannot read and closes the connection at once (c.close, not
+// closeWriteAndWait). Bytes the client sent beyond what its bufio.Reader of 4,096 bytes took in are
+// still unread then, and Linux resets such a connection, so that the client may never see the answer.
+// This server has read them already: it resets the connection itself (SO_LINGER 0) in that case.
+static void abrupt(Conn *c) {
+    i64 took = (c->goread + 4095) / 4096 * 4096;
+    if (took < 4096) took = 4096;
+    c->rst = c->in.n - c->at > took;
+}
+
 // The text of an answer to a request that could not be read, and the connection is closed.
 static void bad_request(Conn *c, i64 code, const char *why) {
+    if (code != 431) abrupt(c); // 431: closeWriteAndWait
     Str *pub = why ? rt_sprintf("%d %c: %c", code, status_text(code), why) : rt_sprintf("%d %c", code, status_text(code));
     out_add(c, rt_sprintf("HTTP/1.1 %s\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n%s", pub, pub));
     c->closing = true;
@@ -930,7 +943,10 @@ static bool line_ok(const u8 *p, i64 n) {
     i64 un = s2 - s1 - 1;
     for (i64 i = 0; i < un; i++)
         if (u[i] < 0x20 || u[i] == 0x7f) return false;
-    return un > 0 && (u[0] == '/' || (un == 1 && u[0] == '*'));
+    if (!(un > 0 && (u[0] == '/' || (un == 1 && u[0] == '*')))) return false;
+    for (i64 i = 0; i < un && u[i] != '?'; i++) // url.ParseRequestURI: the escapes of the path
+        if (u[i] == '%' && (i + 2 >= un || hexval(u[i + 1]) < 0 || hexval(u[i + 2]) < 0)) return false;
+    return true;
 }
 
 // Reads one request from the connection's bytes and answers it. Returns false if more bytes are needed.
@@ -948,6 +964,7 @@ static bool serve_one(Conn *c) {
         // net/http reads the request line first and refuses a bad one before the rest has come
         i64 nl = 0;
         while (nl < n && p[nl] != '\n') nl++;
+        c->goread = nl + 1;
         if (nl < n && !line_ok(p, nl > 0 && p[nl - 1] == '\r' ? nl - 1 : nl)) {
             bad_request(c, 400, 0);
             return true;
@@ -971,6 +988,11 @@ static bool serve_one(Conn *c) {
         bad_request(c, 431, 0);
         return true;
     }
+    // net/http reads the request line and refuses a bad one, then the header lines one by one
+    i64 firstEnd = 0;
+    while (p[firstEnd] != '\n') firstEnd++;
+    bool lineBad = !line_ok(p, firstEnd > 0 && p[firstEnd - 1] == '\r' ? firstEnd - 1 : firstEnd);
+    firstEnd++;
     Req *q = rt_alloc(sizeof(Req), SCAN);
     q->h = rt_alloc(sizeof(Header) * 16, SCAN);
     i64 caph = 16;
@@ -985,6 +1007,7 @@ static bool serve_one(Conn *c) {
         if (e > i && p[e - 1] == '\r') e--;
         Str *l = str_new(p + i, e - i);
         i = j + 1;
+        c->goread = lineBad ? firstEnd : i;
         if (line++ == 0) {
             first = l;
             continue;
@@ -1020,6 +1043,7 @@ static bool serve_one(Conn *c) {
         }
         q->h[q->nh].key = spaced ? k : canonical(k), q->h[q->nh].value = v, q->nh++;
     }
+    c->goread = lineBad ? firstEnd : end;
     // the request line: METHOD URI PROTO
     i64 s1 = 0;
     while (s1 < first->len && first->p[s1] != ' ') s1++;
@@ -1066,6 +1090,7 @@ static bool serve_one(Conn *c) {
         if (nte > 1 || !eqfold(header(q, "Transfer-Encoding"), "chunked")) {
             out_add(c, S("HTTP/1.1 501 Not Implemented\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nUnsupported transfer encoding"));
             c->closing = true;
+            abrupt(c);
             return true;
         }
         isch = true;
@@ -1100,6 +1125,7 @@ static bool serve_one(Conn *c) {
     if (expect && expect->len && !has_token(expect, "100-continue")) { // net/http: 417 for any other expectation
         out_add(c, rt_sprintf("HTTP/1.%d 417 Expectation Failed\r\nConnection: close\r\nDate: %s\r\nContent-Length: 0\r\n\r\n", (i64)(v11 ? 1 : 0), rt_http_date()));
         c->closing = true;
+        abrupt(c);
         return true;
     }
     List *allow;
@@ -1127,7 +1153,13 @@ static bool serve_one(Conn *c) {
             if (!r && body.total > 256 << 10) close = true;
         }
     } else if (clen > 0) {
-        if (!r && (cont || clen > 256 << 10)) {
+        // net/http's body.Close reads nothing of a body of known length when the connection closes after
+        // the answer (HTTP/1.0 without keep-alive, Connection: close), and no handler read it either
+        bool closes = has_token(header(q, "Connection"), "close") || (q->major == 1 && q->minor == 0 && !has_token(header(q, "Connection"), "keep-alive"));
+        if (!r && closes) {
+            close = true;
+            abrupt(c); // what came of the body beyond net/http's buffer is unread when it closes
+        } else if (!r && (cont || clen > 256 << 10)) {
             close = true;
         } else {
             if (n - end < clen && !c->eof) {
@@ -1227,6 +1259,12 @@ static bool flush_conn(i64 idx) {
     c->out.n = 0, c->sent = 0;
     if (c->out.cap > 1 << 16) c->out = (Buf){0};
     poll_add(c->fd, false, false);
+    if (c->closing && c->rst) {
+        i32 lg[2] = {1, 0};
+        sc(208, 105, c->fd, L ? 1 : 0xffff, L ? 13 : 0x80, (i64)lg, 8, 0); // SO_LINGER 0: a reset
+        conn_close(idx);
+        return false;
+    }
     if (c->closing) {
         sc(210, 134, c->fd, 1, 0, 0, 0, 0); // shutdown(SHUT_WR), then the client closes
         conn_close(idx);

@@ -215,6 +215,8 @@ HAND = [
     [b""],
 ]
 
+ONLY = None
+
 def main():
     soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
     resource.setrlimit(resource.RLIMIT_NOFILE, (min(hard, 8192), hard))
@@ -222,11 +224,13 @@ def main():
     if not a: sys.exit(__doc__)
     zepto = os.path.abspath(a[0])
     n, seed, ref, services = 50000, 1, None, []
+    global ONLY
     i = 1
     while i < len(a):
         if a[i] == "--random": n = int(a[i + 1]); i += 2
         elif a[i] == "--seed": seed = int(a[i + 1]); i += 2
         elif a[i] == "--ref": ref = os.path.abspath(a[i + 1]); i += 2
+        elif a[i] == "--only": ONLY = int(a[i + 1]); i += 2  # one case, sent 5 times, the whole request and answers shown
         else: services.append(a[i]); i += 1
     if not ref:
         ref = os.path.join(os.path.dirname(zepto), "zepto-next")
@@ -254,6 +258,14 @@ def one(zepto, ref, svc, t, n, seed):
         cases.append(([raw], 0.001 if r.random() < 0.0005 else 0.0, r.random() < 0.003))
     servers = [Server(t + "/ref", t + "/rw"), Server(t + "/nat", t + "/nw")]
     diffs, shown = 0, 0
+    if ONLY is not None:
+        parts, slow, cut = cases[ONLY]
+        print("request %d: %r ... %r (%d bytes), slow %s, cut %s" % (ONLY, b"".join(parts)[:300], b"".join(parts)[-300:], len(b"".join(parts)), slow, cut))
+        for _ in range(5):
+            for name, s in zip(["reference", "native"], servers):
+                print("  %s %r" % (name, norm(exchange(s.port, parts, slow, cut))[:1000]))
+        for s in servers: s.stop()
+        return 0
     with concurrent.futures.ThreadPoolExecutor(2) as ex:
         for i, (parts, slow, cut) in enumerate(cases):
             try:

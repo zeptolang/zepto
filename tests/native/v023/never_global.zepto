@@ -1,0 +1,6 @@
+# Zepto 0.2.1: untyped global let whose right side never returns (fail).
+let x = fail("boom")
+
+fn main() {
+    print(1)
+}

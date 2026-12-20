@@ -545,6 +545,11 @@ func (g *ngen) loopData(e Expr, pat *LetPat, body func()) {
 // unpack stores the parts of a tuple or list in the names of a pattern.
 func (g *ngen) unpack(p *LetPat, v nval, declare bool) {
 	if v.r == native.NoReg {
+		if declare {
+			for _, q := range p.Subs {
+				g.assignPat(q, v, true)
+			}
+		}
 		return
 	}
 	t := prune(p.t)

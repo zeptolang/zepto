@@ -1,0 +1,6 @@
+# Zepto 0.2.1: untyped global let whose right side never returns (exit).
+let x = exit(5)
+
+fn main() {
+    print(1)
+}

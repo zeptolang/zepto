@@ -810,7 +810,9 @@ func (g *ngen) assignPat(p *LetPat, v nval, declare bool) {
 		return
 	}
 	if off, ok := g.globals[p.sym]; ok {
-		g.storeGlobal(off, v.r)
+		if v.r != native.NoReg {
+			g.storeGlobal(off, v.r)
+		}
 		return
 	}
 	if declare {

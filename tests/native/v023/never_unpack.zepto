@@ -1,0 +1,30 @@
+# Zepto 0.2.1: local destructuring let with a never right side still declares its names for code below it.
+fn main() {
+    try {
+        let a, b = fail("pair")
+        print(a, b)
+    } catch e {
+        print("caught1:", e)
+    }
+    try {
+        let (c, (d, e)) = fail("nested")
+        print(c, d, e)
+    } catch err {
+        print("caught2:", err)
+    }
+    try {
+        let p, q = fail("cap")
+        let f = () => p
+        print(f(), q)
+    } catch e {
+        print("caught3:", e)
+    }
+    try {
+        let _, r = fail("wild")
+        print(r)
+    } catch e {
+        print("caught4:", e)
+    }
+    let a, b = fail("boom")
+    print(a, b)
+}

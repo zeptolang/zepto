@@ -551,6 +551,14 @@ def corpus(ctx):
     return out
 
 
+def messy(src, r):
+    """The same program with random indentation and spaces at the ends of lines."""
+    out = []
+    for line in src.decode().split("\n"):
+        out.append(r.choice(["", "\t", "   ", " " * 9]) + line.strip() + r.choice(["", "  ", "\t"]))
+    return "\n".join(out).encode()
+
+
 def round_(ctx, seed, sizes, only, jobs):
     t0 = time.time()
     if "mutate" in only or "fmt" in only:
@@ -582,6 +590,8 @@ def round_(ctx, seed, sizes, only, jobs):
         items = muts[:sizes["fmt"]]
         if "gen" in only:
             items += progs[:sizes["fmt"] // 4]
+            r = random.Random(f"messy-{seed}")
+            items += [(o + " re-indented", messy(src, r)) for o, src in progs[:sizes["fmt"] // 4]]
         fmt_check(ctx, items, jobs)
     if "pydiff" in only:
         pydiff(ctx, seed, sizes["exprs"])

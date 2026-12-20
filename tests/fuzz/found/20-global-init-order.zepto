@@ -1,0 +1,14 @@
+# compiler-20: SPEC says declarations come "in any order", but globals are set in the order of the file:
+# a global computed by a function that reads a later global sees 0 or a nil list (a Go nil-pointer error).
+# expect: output (Python cannot do this at all; the order of the file must not matter, or it is a compile error)
+let g = f()
+let h = 5
+let names = ["a", "b"]
+
+fn f() -> int {
+    return h + len(names)
+}
+
+fn main() {
+    print(g, h)
+}

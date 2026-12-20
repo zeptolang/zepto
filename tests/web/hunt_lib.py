@@ -70,8 +70,16 @@ def args():
     return a[0], opts
 
 
-def start(binary, **kw):
-    return Server([os.path.abspath(binary)], **kw).start()
+class HServer(Server):
+    """webtest.Server with a log file of its own: several servers may run in one thread."""
+    def __init__(self, cmd):
+        self.cmd, self.dir = cmd, tempfile.mkdtemp(prefix="web-")
+        self.log = tempfile.NamedTemporaryFile("w+", prefix="weblog-", delete=False)
+        self.proc = None
+
+
+def start(binary):
+    return HServer([os.path.abspath(binary)]).start()
 
 
 def raw(port, data, timeout=5, wait_close=True):

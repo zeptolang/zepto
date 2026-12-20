@@ -25,6 +25,8 @@ table Order { account_id: int, product_id: int, qty: int }
 
 table Counter { name: str unique, value: int = 0 }
 
+table Blob { name: str unique, data: str, version: int = 0 }
+
 struct Login { name: str(3..20, "[a-z0-9]+"), password: str(8..100) }
 struct NewProduct { sku: str(1..20, "[A-Za-z0-9-]+"), title: str(1..200), stock: int(0..1000000), tags: [str(1..10)](..5) = [], link: str(..500) = "" }
 struct ProductPatch { sku: str(1..20, "[A-Za-z0-9-]+"), title: str(1..200), tags: [str(1..10)](..5), link: str(..500) }
@@ -109,7 +111,7 @@ route POST "/products" (body: NewProduct) -> 201 Product {
     return Product.add(sku=body.sku, title=body.title, stock=body.stock, start=body.stock, tags=body.tags, link=body.link)
 }
 
-route GET "/products" (tag: str = "", q: str = "", limit: int(1..1000) = 1000) -> [Product] {
+route GET "/products" (tag: str = "", q: str = "", limit: int(1..100000) = 100000) -> [Product] {
     let found = if tag != "" { [p for p in Product if tag in p.tags] } else { Product.all() }
     return [p for p in found if q.lower() in p.title.lower()][:limit]
 }
@@ -281,6 +283,18 @@ route GET "/token" (n: int(1..10000) = 32) -> str {
 
 route GET "/bearer" (req: Request) -> {str: str} {
     return {"token": req.bearer(), "sha": sha256(req.bearer())}
+}
+
+# Big rows, for tests of large data files.
+route PUT "/blobs/{name}" (name: str(1..50), req: Request) -> {str: int} {
+    let b = Blob.find(name=name) ?? Blob.add(name=name, data="")
+    b.data = req.text()
+    b.version += 1
+    return {"id": b.id, "version": b.version, "bytes": len(b.data)}
+}
+
+route GET "/blobs" () -> {str: int} {
+    return {b.name: b.version * 1000000000 + len(b.data) for b in Blob}
 }
 
 fn main() {

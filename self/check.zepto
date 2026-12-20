@@ -205,6 +205,8 @@ struct Checker {
     html_urls: {str: [str]} = {}  # html"...": where addresses with values begin and end
     route_binds: {str: [str]} = {}  # routes, by place: where each parameter comes from
     migrate_hashes: {str: str} = {}  # migrates, by place: the hash of their text and of the struct they read
+    fn_values: {str} = set()  # a variant or a built-in used as a function value, by expr_key
+    try_syms: {str: Sym} = {}  # the variable of a `catch`, by the place of the try
     uses_tables: bool = false
     callbacks: bool = false  # Go may call functions of the program
 
@@ -928,7 +930,7 @@ struct Checker {
                 self.non_none = saved
                 self.forget_assigned(body)
                 self.push()
-                if name != "" { self.define(name, p, ty_str) }
+                if name != "" { self.try_syms[pos_key(p)] = self.define(name, p, ty_str) }
                 let div2 = self.block(handler)
                 self.pop()
                 self.merge(after, div1, self.non_none, div2)

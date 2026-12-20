@@ -180,6 +180,7 @@ fn similar(c: Checker, name: str) -> str {
 
 # lambda_of checks a function name used as a value, as (a, b) => name(a, b).
 fn lambda_of(c: Checker, p: Pos, callee: Expr, n: int, want: Type) -> Type {
+    c.fn_values.add(expr_key(callee))
     let params = [Param(f"arg{i}", p) for i in range(n)]
     let call_x = Call(p, callee, [Ident(p, f"arg{i}") for i in range(n)], [])
     return c.check(Lambda(p, params, none, Block(p, p, [ExprS(p, call_x)])), want)

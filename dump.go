@@ -539,7 +539,7 @@ func typed(b *strings.Builder, path string) {
 		b.WriteString("errors\n")
 		return
 	}
-	t := &typer{prog: prog, syms: map[*Sym]string{}}
+	t := &typer{prog: prog, syms: map[*Sym]string{}, files: files, dir: dir, assigned: map[*Sym]bool{}, globals: map[*Sym]bool{}, tops: map[*FnDecl]bool{}}
 	t.program()
 	sort.SliceStable(t.lines, func(i, j int) bool {
 		p, q := t.lines[i].pos, t.lines[j].pos
@@ -584,9 +584,26 @@ func letName(p *LetPat) string {
 }
 
 type typer struct {
-	prog  *Program
-	syms  map[*Sym]string // what each variable is
-	lines []typedLine
+	prog     *Program
+	syms     map[*Sym]string // what each variable is
+	lines    []typedLine
+	files    []*Source
+	dir      bool
+	callee   Expr             // the function of the call whose parts are walked
+	assigned map[*Sym]bool    // variables that get another value in an assignment
+	globals  map[*Sym]bool    // global variables
+	tops     map[*FnDecl]bool // functions and methods that are not inside another function
+}
+
+// where names a place: LINE:COL, with the file in a folder; - for the prelude.
+func (t *typer) where(p Pos) string {
+	if p.Line == 0 {
+		return "-"
+	}
+	if t.dir {
+		return fmt.Sprintf("%s:%d:%d", t.files[p.File].Name, p.Line, p.Col)
+	}
+	return ps(p)
 }
 
 func (t *typer) add(p Pos, format string, args ...any) {
@@ -609,8 +626,35 @@ func (t *typer) program() {
 	for _, l := range p.Lets {
 		for _, q := range patSyms(l.Pat) {
 			t.syms[q.sym] = "global"
+			t.globals[q.sym] = true
 		}
 	}
+	for _, f := range p.Fns {
+		t.tops[f] = true
+	}
+	visitMethods(p, func(m *FnDecl) { t.tops[m] = true })
+	visit(p, func(n any) bool {
+		if a, ok := n.(*AssignStmt); ok {
+			for _, x := range a.Targets {
+				if id, ok := x.(*Ident); ok && id.Sym != nil {
+					t.assigned[id.Sym] = true
+				}
+			}
+		}
+		return true
+	})
+	visitMethods(p, func(m *FnDecl) {
+		visit(m, func(n any) bool {
+			if a, ok := n.(*AssignStmt); ok {
+				for _, x := range a.Targets {
+					if id, ok := x.(*Ident); ok && id.Sym != nil {
+						t.assigned[id.Sym] = true
+					}
+				}
+			}
+			return true
+		})
+	})
 	for _, f := range p.Fns {
 		if f.sym != nil {
 			t.syms[f.sym] = "fn"
@@ -683,6 +727,14 @@ func (t *typer) fn(f *FnDecl) {
 	if f.Self && f.sym != nil {
 		t.syms[f.sym] = "self"
 	}
+	line := "fn " + f.Name + " t=" + tstr(f.t)
+	if f.owner != nil {
+		line += " owner=" + tstr(f.owner)
+	}
+	if !t.tops[f] {
+		line += " nested" + t.free(f.Params, f.Body)
+	}
+	t.add(f.Pos, "%s", line)
 	for _, q := range f.Params {
 		t.param(q)
 	}
@@ -822,10 +874,19 @@ func (t *typer) expr(x Expr) {
 	switch e := x.(type) {
 	case *Ident:
 		more("n=" + t.meaning(e))
+		if e.Sym != nil {
+			more("d=" + t.where(e.Sym.pos))
+		}
 		if e.Unwrap {
 			more("u")
 		}
+		if e.alt != nil || e.Sym != nil && e.Sym.fn != nil && x != t.callee {
+			more("fv") // a function used as a value
+		}
 	case *Field:
+		if e.alt != nil {
+			more("fv")
+		}
 		if e.Unwrap {
 			more("u")
 		}
@@ -856,7 +917,7 @@ func (t *typer) expr(x Expr) {
 		}
 		more("ts=" + strings.Join(ts, ";"))
 	case *Lambda:
-		more("r=" + tstr(e.ret))
+		more("r=" + tstr(e.ret) + t.free(e.Params, e.Body))
 	case *FStr:
 		var specs []string
 		for _, q := range e.Parts {
@@ -968,7 +1029,10 @@ func (t *typer) parts(x Expr) {
 		t.expr(e.X)
 	case *Call:
 		arg := func(a Expr) { t.expr(converted(e, a)) }
+		saved := t.callee
+		t.callee = e.Fn
 		t.expr(e.Fn)
+		t.callee = saved
 		for _, a := range t.sourceArgs(e) {
 			arg(a)
 		}
@@ -1158,22 +1222,97 @@ func (t *typer) form(e *Call) string {
 	return "value"
 }
 
-// argv lists, for a call of a function or method of the program, a struct or a variant, the places of
-// the arguments in the order of the parameters, the default values included.
+// argv lists what a call evaluates, in order: for a function or method of the program, a struct or a
+// variant, the arguments in the order of the parameters with the default values used (the receiver first);
+// for a built-in the operands of the code it becomes, with the values the checker adds itself. An
+// expression of the program is written as its place, one the checker made by its value: "text", a
+// number, true or false, {} (an empty map), [A;B] (a list of the arguments), (A**B).
 func (t *typer) argv(e *Call) string {
-	f := t.form(e)
-	if !strings.HasPrefix(f, "fn ") && !strings.HasPrefix(f, "method ") && !strings.HasPrefix(f, "static ") && !strings.HasPrefix(f, "struct ") && !strings.HasPrefix(f, "variant ") && !strings.HasPrefix(f, "table ") {
+	var out []string
+	for _, a := range e.argv {
+		out = append(out, t.operand(e, a))
+	}
+	return strings.Join(out, ",")
+}
+
+func (t *typer) operand(e *Call, a Expr) string {
+	if a == nil {
+		return "-"
+	}
+	a = unconvAll(a)
+	if a == e.Fn || a.P().Line > 0 && a.P() != e.pos {
+		return ps(a.P())
+	}
+	switch x := a.(type) {
+	case *StrLit:
+		return quote(x.V)
+	case *IntLit:
+		return x.V.String()
+	case *BoolLit:
+		return fmt.Sprint(x.V)
+	case *MapLit:
+		return "{}"
+	case *ListLit:
+		var xs []string
+		for _, y := range x.Xs {
+			xs = append(xs, t.operand(e, y))
+		}
+		return "[" + strings.Join(xs, ";") + "]"
+	case *Binary:
+		return "(" + t.operand(e, x.L) + x.Op + t.operand(e, x.R) + ")"
+	}
+	return "?"
+}
+
+// free lists the variables of enclosing functions that a function inside another uses (as the native
+// backend finds them, freeVars): NAME@PLACE of the declaration, with ! for one that is assigned somewhere.
+func (t *typer) free(params []*Param, body *Block) string {
+	declared := map[*Sym]bool{}
+	for _, q := range params {
+		declared[q.sym] = true
+	}
+	used := map[*Sym]bool{}
+	visit(body, func(n any) bool {
+		switch n := n.(type) {
+		case *LetPat:
+			declared[n.sym] = true
+		case *Pattern:
+			declared[n.sym] = true
+		case *TryStmt:
+			declared[n.sym] = true
+		case *Param:
+			declared[n.sym] = true
+		case *FnDecl:
+			declared[n.sym] = true
+		case *Ident:
+			if n.Sym != nil {
+				used[n.Sym] = true
+			}
+		}
+		return true
+	})
+	var out []*Sym
+	for s := range used {
+		if declared[s] || t.globals[s] || s.fn != nil && t.tops[s.fn] {
+			continue
+		}
+		out = append(out, s)
+	}
+	if len(out) == 0 {
 		return ""
 	}
-	var ps []string
-	for _, a := range e.argv {
-		if a == nil {
-			ps = append(ps, "-")
-		} else {
-			ps = append(ps, ps2(unconvAll(a).P()))
+	sort.Slice(out, func(a, b int) bool {
+		return before(out[a].pos, out[b].pos) || out[a].pos == out[b].pos && out[a].Name < out[b].Name
+	})
+	var xs []string
+	for _, s := range out {
+		x := s.Name + "@" + t.where(s.pos)
+		if t.assigned[s] {
+			x += "!"
 		}
+		xs = append(xs, x)
 	}
-	return strings.Join(ps, ",")
+	return " free=" + strings.Join(xs, ",")
 }
 
 func ps2(p Pos) string { return ps(p) }

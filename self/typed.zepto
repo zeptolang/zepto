@@ -7,8 +7,21 @@ struct TLine { pos: Pos, text: str }
 
 struct Typer {
     c: Checker
+    files: [Source]
+    dir: bool
     syms: {str: str} = {}  # what each variable is, by the id of its Sym
     lines: [TLine] = []
+    callee: str = ""  # the expr_key of the function of the call whose parts are walked
+    assigned: {str} = set()  # variables that get another value in an assignment, by the id of their Sym
+    globals: {str} = set()  # global variables, by the id of their Sym
+    tops: {str} = set()  # functions and methods that are not inside another function, by fn_key
+
+    # where names a place: LINE:COL, with the file in a folder; - for the prelude.
+    fn where(self, p: Pos) -> str {
+        if p.line == 0 { return "-" }
+        if self.dir { return f"{self.files[p.file].name}:{p.line}:{p.col}" }
+        return ps(p)
+    }
 
     fn add(self, p: Pos, text: str) {
         if p.line == 0 { return }
@@ -30,8 +43,41 @@ struct Typer {
         let p = self.c.prog
         for l in p.lets {
             for q in pat_names(let_pat(l)) {
-                if q.sym != none { self.syms[q.sym.id] = "global" }
+                if q.sym != none {
+                    self.syms[q.sym.id] = "global"
+                    self.globals.add(q.sym.id)
+                }
             }
+        }
+        for f in p.fns {
+            self.tops.add(fn_key(f))
+        }
+        for m in methods_of_program(self.c) {
+            self.tops.add(fn_key(m))
+        }
+        let w = Walk((s: Stmt) => {
+            match s {
+                AssignS(_, targets, _, _) => {
+                    for t in targets {
+                        match t {
+                            Ident(tp, tn) => {
+                                let sym = self.c.ident_syms.get(pos_key(tp))
+                                if sym != none and sym.name == tn { self.assigned.add(sym.id) }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+            return true
+        }, (e: Expr) => true)
+        walk_program(self.c, w)
+        for m in methods_of_program(self.c) {
+            w.fn_decl(m)
+        }
+        for e in p.everys {
+            w.block(e.body)
         }
         for l in p.lets {
             self.stmt(l)
@@ -87,6 +133,10 @@ struct Typer {
 
     fn fn_decl(self, f: FnDecl) {
         if f.has_self and f.self_sym != none { self.syms[f.self_sym.id] = "self" }
+        let line = "fn " + f.name + " t=" + tstr(f.t)
+        if f.owner != none { line += " owner=" + tstr(f.owner) }
+        if fn_key(f) not in self.tops { line += " nested" + self.free(f.params, f.body) }
+        self.add(f.pos, line)
         for q in f.params {
             self.param(q)
         }
@@ -185,9 +235,15 @@ struct Typer {
         let flag = (on: bool, s: str) => if on { " " + s } else { "" }
         match x {
             Ident(p, name) => {
-                line += " n=" + self.meaning(p, name) + flag(self.c.unwraps.get(k, false), "u")
+                line += " n=" + self.meaning(p, name)
+                let s = self.c.ident_syms.get(pos_key(p))
+                let sym = if s != none and s.name == name { s } else { none }
+                if sym != none { line += " d=" + self.where(sym.pos) }
+                line += flag(self.c.unwraps.get(k, false), "u")
+                line += flag(k in self.c.fn_values or sym != none and sym.decl != none and k != self.callee, "fv")
             }
             Field(_, _, _, _) => {
+                line += flag(k in self.c.fn_values, "fv")
                 line += flag(self.c.unwraps.get(k, false), "u") + flag(self.c.borrowed.get(k, false), "b")
                 let n = self.c.tuple_fields.get(k)
                 if n != none { line += f" tuple={n}" }
@@ -202,9 +258,10 @@ struct Typer {
             Compare(_, _, _) => {
                 line += " ts=" + ";".join([tstr(t) for t in self.c.cmp_ts.get(k, [])])
             }
-            Lambda(_, _, _, _) => {
+            Lambda(_, params, _, body) => {
                 let t = self.type_at(x)
                 line += " r=" + if t != none and prune(t).k == KFn { tstr(prune(t).ret) } else { "-" }
+                line += self.free(params, body)
             }
             FStr(_, html, parts) => {
                 line += " specs=" + ";".join([q.fs for q in parts if q.x != none])
@@ -213,11 +270,8 @@ struct Typer {
             Call(p, callee, args, named) => {
                 let form = self.form(x)
                 line += " f=" + form
-                let info = self.c.calls.get(call_key(p, len(args)))
-                if info != none and argv_form(form) {
-                    let argv = if info.recv != none { [info.recv!] + info.argv } else { info.argv }
-                    if len(argv) > 0 { line += " a=" + ",".join([ps(a.pos()) for a in argv]) }
-                }
+                let ops = self.operands(x, form)
+                if len(ops) > 0 { line += " a=" + ",".join(ops) }
                 let fl = self.c.call_flags.get(k, "")
                 if fl != "" { line += " x=" + "".join([ch for ch in "ICreilsn" if ch in fl]) }
             }
@@ -268,8 +322,11 @@ struct Typer {
             }
             Field(_, a, _, _) => self.expr(a)
             Call(_, callee, args, named) => {
+                let saved = self.callee
+                self.callee = expr_key(callee)
                 self.expr(callee)
-                self.exprs(args)
+                self.callee = saved
+                self.exprs(self.plain_args(x))
                 for n in named {
                     self.expr(n.x)
                 }
@@ -321,6 +378,168 @@ struct Typer {
         }
     }
 
+    # operands lists what a call evaluates, in order, as `zepto emit --typed` writes it (dump.go, argv): for a
+    # function or method of the program, a struct, a variant or a table the arguments in the order of the
+    # parameters with the defaults used, the receiver first; for a built-in the operands of the code it
+    # becomes, with the values the checker of Go adds itself ("text", numbers, true, false, {}, [A;B], (A**B)).
+    fn operands(self, e: Expr, form: str) -> [str] {
+        match e {
+            Call(p, callee, args, named) => {
+                let at = (x: Expr) => ps(x.pos())
+                let n = (name: str) => {
+                    let found: Expr? = none
+                    for a in named {
+                        if a.name == name and found == none { found = a.x }
+                    }
+                    return found
+                }
+                let given = (x: Expr?, d: str) => if x != none { at(x!) } else { d }
+                let info = self.c.calls.get(call_key(p, len(args)))
+                if argv_form(form) {
+                    if info == none { return [] }
+                    let argv = if info.recv != none { [info.recv!] + info.argv } else { info.argv }
+                    return [at(a) for a in argv]
+                }
+                let recv = match callee {
+                    Field(_, x, _, _) => [at(x)]
+                    _ => []
+                }
+                let a = [at(x) for x in self.plain_args(e)]
+                if form == "value" { return [at(callee)] + a }
+                if form == "copy" or form == "row delete" { return recv }
+                if form.startswith("partial ") { return recv + a }
+                if form.startswith("builtin str.") or form.startswith("builtin map.") or form.startswith("builtin set.") { return recv + a }
+                if form.startswith("builtin list.") {
+                    if form.startswith("builtin list.sort(") {
+                        let key = n("key")
+                        return recv + [given(n("reverse"), "false")] + if key != none { [at(key!)] } else { [] }
+                    }
+                    return recv + a
+                }
+                let name = match callee {
+                    Ident(_, cn) => cn
+                    _ => ""
+                }
+                if name == "print" or name == "eprint" { return a + [given(n("sep"), quote(" ")), given(n("end"), quote("\n"))] }
+                if name == "to_json" or name in ["int", "float", "big"] {
+                    let extra = n(if name == "to_json" { "indent" } else { "base" })
+                    return a + if extra != none { [at(extra!)] } else { [] }
+                }
+                if name == "serve" { return [given(n("port"), "-"), given(n("data"), "-"), given(n("max_body"), "1000000"), given(n("host"), quote("127.0.0.1"))] }
+                if name == "call" {
+                    let opt: [str] = []
+                    for i, w in enumerate(["body", "token", "headers"]) {
+                        let x: Expr? = if 2 + i < len(args) { args[2 + i] } else { n(w) }
+                        opt.append(if x == none or i == 0 and is_none(x!) { ["\"\"", "\"\"", "{}"][i] } else { at(x!) })
+                    }
+                    return a[:2] + opt
+                }
+                if name == "random_token" { return [if len(a) > 0 { a[0] } else { given(n("length"), "32") }] }
+                if name == "len" { return a[:1] }
+                if name == "enumerate" { return [a[0], if len(a) > 1 { a[1] } else { given(n("start"), "0") }] }
+                if name == "sorted" {
+                    let key = n("key")
+                    return [a[0], given(n("reverse"), "false")] + if key != none { [at(key!)] } else { [] }
+                }
+                if name == "min" or name == "max" {
+                    let key = n("key")
+                    let el = self.type_at(e)
+                    if len(a) > 1 and key == none and el != none and prune(el).k in [KInt, KStr, KFloat] { return a }
+                    let first = if len(a) == 1 { a[0] } else { "[" + ";".join(a) + "]" }
+                    let d = n("default")
+                    return [first] + if d != none { [at(d!)] } else { [] } + if key != none { [at(key!)] } else { [] }
+                }
+                if name == "pow" and len(a) == 2 { return ["(" + a[0] + "**" + a[1] + ")"] }
+                return a
+            }
+            _ => return []
+        }
+    }
+
+    # plain_args are the plain arguments of a call as the checker of Go keeps them: m.get(k, none) is m.get(k).
+    fn plain_args(self, e: Expr) -> [Expr] {
+        match e {
+            Call(_, callee, args, _) => {
+                if len(args) == 2 and is_none(args[1]) {
+                    match callee {
+                        Field(_, x, name, _) => {
+                            let t = self.value_type(x)
+                            if name == "get" and t != none and prune(t).k == KMap { return args[:1] }
+                        }
+                        _ => {}
+                    }
+                }
+                return args
+            }
+            _ => return []
+        }
+    }
+
+    # free lists the variables of enclosing functions that a function inside another uses (as the native
+    # backend of Go finds them, freeVars): NAME@PLACE of the declaration, with ! for one that is assigned.
+    fn free(self, params: [Param], body: Block) -> str {
+        let declared: {str} = set()
+        let inner: {str} = set()  # functions declared inside, by fn_key
+        let used: {str: Sym} = {}
+        for q in params {
+            if q.sym != none { declared.add(q.sym.id) }
+        }
+        let pats = (l: LetPat) => {
+            for q in pat_names(l) {
+                if q.sym != none { declared.add(q.sym.id) }
+            }
+        }
+        let w = Walk((s: Stmt) => {
+            match s {
+                LetS(_, pat, _, _) => pats(pat)
+                ForS(_, pat, _, _) => pats(pat)
+                TryS(p, _, _, _) => {
+                    let ts = self.c.try_syms.get(pos_key(p))
+                    if ts != none { declared.add(ts.id) }
+                }
+                FnS(_, f) => {
+                    inner.add(fn_key(f))
+                    for q in f.params {
+                        if q.sym != none { declared.add(q.sym.id) }
+                    }
+                }
+                _ => {}
+            }
+            return true
+        }, (e: Expr) => {
+            match e {
+                Ident(p, name) => {
+                    let s = self.c.ident_syms.get(pos_key(p))
+                    if s != none and s.name == name { used[s.id] = s }
+                }
+                Lambda(_, ps2, _, _) => {
+                    for q in ps2 {
+                        if q.sym != none { declared.add(q.sym.id) }
+                    }
+                }
+                Comp(_, _, _, _, clauses) => {
+                    for cl in clauses {
+                        pats(cl.names)
+                    }
+                }
+                Match(_, _, arms) => {
+                    for arm in arms {
+                        for q in arm.pats {
+                            declare_pattern(declared, q)
+                        }
+                    }
+                }
+                _ => {}
+            }
+            return true
+        })
+        w.block(body)
+        let out = [s for s in used.values() if s.id not in declared and s.id not in self.globals and not (s.decl != none and (fn_key(s.decl!) in self.tops or fn_key(s.decl!) in inner))]
+        if len(out) == 0 { return "" }
+        out.sort(key=(s: Sym) => (s.pos.file, s.pos.line, s.pos.col, s.name))
+        return " free=" + ",".join([s.name + "@" + self.where(s.pos) + if s.id in self.assigned { "!" } else { "" } for s in out])
+    }
+
     # meaning tells what a name stands for.
     fn meaning(self, p: Pos, name: str) -> str {
         let s = self.c.ident_syms.get(pos_key(p))
@@ -364,7 +583,7 @@ struct Typer {
         match e {
             Call(p, callee, args, named) => {
                 let arg_types = () => {
-                    let ts = [tstr(self.value_type(a)) for a in args]
+                    let ts = [tstr(self.value_type(a)) for a in self.plain_args(e)]
                     for n in named {
                         let plain = match callee {  # the checker reads random_token(length=n) as random_token(n)
                             Ident(_, cn) => cn == "random_token" and n.name == "length"
@@ -429,6 +648,14 @@ struct Typer {
     }
 }
 
+fn declare_pattern(declared: {str}, q: Pattern) {
+    if q.sym != none { declared.add(q.sym.id) }
+    for s in q.subs {
+        declare_pattern(declared, s)
+    }
+}
+
+
 fn argv_form(f: str) -> bool {
     return any([f.startswith(w) for w in ["fn ", "method ", "static ", "struct ", "variant ", "table "]])
 }
@@ -470,7 +697,7 @@ fn expr_kind(e: Expr) -> str {
 
 # typed_text is the whole text for a checked program without errors.
 fn typed_text(c: Checker, files: [Source], dir: bool) -> str {
-    let t = Typer(c)
+    let t = Typer(c, files, dir)
     t.program()
     let keyed = [((l.pos.file, l.pos.line, l.pos.col, l.text), l) for l in t.lines]
     keyed.sort(key=(e: ((int, int, int, str), TLine)) => e[0])

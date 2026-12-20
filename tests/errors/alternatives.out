@@ -1,0 +1,28 @@
+alternatives.zepto:34:1: error: `helper` is declared twice
+    fn helper(x: str) -> str {
+    ^
+    also declared at alternatives.zepto:30:1
+alternatives.zepto:10:21: error: this alternative does not bind `r`
+            Circle(r) | Ball(_) => r
+                        ^
+    help: every alternative must bind the same names: use separate arms, or `_` for values you don't need
+alternatives.zepto:11:21: error: this alternative does not bind `b`
+            Box(a, b) | Line(a) => float(a)
+                        ^
+    help: every alternative must bind the same names: use separate arms, or `_` for values you don't need
+alternatives.zepto:18:26: error: `r` is int here, but float in the first alternative
+            Circle(r) | Line(r) => r
+                             ^
+    help: use separate arms
+alternatives.zepto:19:23: error: the first alternative does not bind `w`
+            Ball(_) | Box(w, _) => 1.0
+                          ^
+    help: every alternative must bind the same names: use separate arms, or `_` for values you don't need
+alternatives.zepto:26:13: error: this alternative does not bind `n`
+            n | none => 1
+                ^
+    help: every alternative must bind the same names: use separate arms, or `_` for values you don't need
+alternatives.zepto:39:18: error: `x` should be str, but it is int
+        print(helper(1))
+                     ^
+    help: use `str(x)` or an f-string

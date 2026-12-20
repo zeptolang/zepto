@@ -1,0 +1,40 @@
+enum Shape {
+    Circle(r: float)
+    Ball(size: float)
+    Box(w: int, h: int)
+    Line(len: int)
+}
+
+fn a(x: Shape) -> float {
+    return match x {
+        Circle(r) | Ball(_) => r
+        Box(a, b) | Line(a) => float(a)
+        _ => 0.0
+    }
+}
+
+fn b(x: Shape) -> float {
+    return match x {
+        Circle(r) | Line(r) => r
+        Ball(_) | Box(w, _) => 1.0
+        _ => 0.0
+    }
+}
+
+fn c(x: int?) -> int {
+    return match x {
+        n | none => 1
+    }
+}
+
+fn helper(x: int) -> int {
+    return x
+}
+
+fn helper(x: str) -> str {
+    return x
+}
+
+fn main() {
+    print(helper(1))
+}

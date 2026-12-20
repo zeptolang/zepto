@@ -1787,11 +1787,7 @@ func (g *gen) match(e *Match, target string) {
 		if slices.Contains(alts, "true") {
 			cond = "true"
 		}
-		binds := func() {
-			for _, q := range a.Pats {
-				g.bindPattern(q, v)
-			}
-		}
+		binds := func() { g.bindArm(a.Pats, v) }
 		if a.Guard != nil {
 			saved := g.lines
 			g.lines = nil
@@ -1856,7 +1852,50 @@ func (g *gen) test(q *Pattern, path string) string {
 	return pre + s
 }
 
-func (g *gen) bindPattern(q *Pattern, path string) {
+// bindArm gives the names of an arm their values. Alternatives that bind names share their variables: those are
+// declared first, and then the alternative that matches assigns them.
+func (g *gen) bindArm(qs []*Pattern, path string) {
+	if len(qs) == 1 && !bindsInAlternatives(qs[0]) {
+		g.bindPattern(qs[0], path, ":=")
+		return
+	}
+	var declare func(q *Pattern)
+	declare = func(q *Pattern) {
+		if q.Kind == "bind" {
+			g.emit("var %s %s; _ = %s", q.sym.Go, g.typ(q.sym.t), q.sym.Go)
+		}
+		for i, s := range q.Subs {
+			if q.Kind != "or" || i == 0 {
+				declare(s)
+			}
+		}
+	}
+	declare(qs[0])
+	g.bindOne(qs, path)
+}
+
+// bindOne assigns the names of the first alternative that matches; one of them does.
+func (g *gen) bindOne(qs []*Pattern, path string) {
+	if !bindsNames(qs[0]) {
+		return
+	}
+	for i, q := range qs {
+		if i < len(qs)-1 {
+			g.emit("if %s {", g.test(q, path))
+		}
+		g.bindPattern(q, path, "=")
+		if i < len(qs)-1 {
+			g.emit("} else {")
+		}
+	}
+	g.emit("%s", strings.Repeat("}", len(qs)-1))
+}
+
+func bindsInAlternatives(q *Pattern) bool {
+	return q.Kind == "or" && bindsNames(q) || slices.ContainsFunc(q.Subs, bindsInAlternatives)
+}
+
+func (g *gen) bindPattern(q *Pattern, path, op string) {
 	if q.opt {
 		path += ".v"
 	}
@@ -1865,13 +1904,15 @@ func (g *gen) bindPattern(q *Pattern, path string) {
 		if q.some {
 			path += ".v"
 		}
-		g.emit("%s := %s; _ = %s", q.sym.Go, path, q.sym.Go)
+		g.emit("%s %s %s; _ = %s", q.sym.Go, op, path, q.sym.Go)
+	case "or":
+		g.bindOne(q.Subs, path)
 	case "tuple", "variant":
 		if q.Kind == "variant" {
 			path += ".(*" + variantStruct(q.variant) + ")"
 		}
 		for i, sub := range q.Subs {
-			g.bindPattern(sub, fmt.Sprintf("%s.F%d", path, i))
+			g.bindPattern(sub, fmt.Sprintf("%s.F%d", path, i), op)
 		}
 	}
 }

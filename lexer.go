@@ -31,6 +31,7 @@ type Diag struct {
 	Also    string // what is at AlsoPos, such as "also declared at"
 	AlsoPos Pos
 	NoPos   bool // about the program as a whole
+	Cause   bool // other errors are probably its consequences: it is shown first
 }
 
 // Diags collects errors. The parser stops at the first one; the checker keeps going.
@@ -53,6 +54,22 @@ func (d *Diags) add2(p Pos, also string, alsoPos Pos, help, format string, args 
 	d.list = append(d.list, m)
 }
 
+// cause marks the error at a place as one that others follow from.
+func (d *Diags) cause(p Pos) {
+	for i := range d.list {
+		if d.list[i].Pos == p {
+			d.list[i].Cause = true
+		}
+	}
+}
+
+func (d *Diags) sort() {
+	sort.SliceStable(d.list, func(i, j int) bool {
+		a, b := &d.list[i], &d.list[j]
+		return a.Cause && !b.Cause || a.Cause == b.Cause && before(a.Pos, b.Pos)
+	})
+}
+
 func before(a, b Pos) bool {
 	return a.File < b.File || a.File == b.File && (a.Line < b.Line || a.Line == b.Line && a.Col < b.Col)
 }
@@ -60,7 +77,7 @@ func before(a, b Pos) bool {
 // Render prints the errors the way compilers usually do, with the source line and a caret.
 func (d *Diags) Render(files []*Source) string {
 	const limit = 20
-	sort.SliceStable(d.list, func(i, j int) bool { return before(d.list[i].Pos, d.list[j].Pos) })
+	d.sort()
 	// The same message three times or more in a row (a file full of `def`) is shown twice, and then
 	// only the lines of the others.
 	type shown struct {
@@ -143,7 +160,7 @@ func (d *Diags) JSON(files []*Source) string {
 		Message  string `json:"message"`
 		Help     string `json:"help"`
 	}
-	sort.SliceStable(d.list, func(i, j int) bool { return before(d.list[i].Pos, d.list[j].Pos) })
+	d.sort()
 	out := []diag{}
 	for _, e := range d.list {
 		j := diag{Severity: "error", Message: e.Msg, Help: e.Help}

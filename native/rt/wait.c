@@ -6,6 +6,7 @@
 #define LINUX (rt_os == 0)
 
 i64 (*rt_wait_loop)(FdWait *w, i64 n, i64 ms);
+Str *rt_wait_why;
 
 i64 rt_now(void) {
     if (LINUX) {

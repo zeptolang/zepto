@@ -19,11 +19,15 @@ enum { WAIT_MAX = 8 }; // descriptors in one call, at most (a DNS lookup waits f
 // rt_wait: "give up control until one of these n descriptors is ready, or ms milliseconds have gone by".
 // n may be 0 (then w is not looked at): only the time counts, and ms = 0 lets the others have a turn.
 // Returns the number of descriptors with ready != 0; 0 when the time is over; or -1 when the caller
-// should give up, because the program ends or the request was cancelled: it cleans up and fails.
+// must give up (see DECISIONS): it closes what it holds and fails with rt_wait_why, which unwinds the route.
 //   - Coming back too early is always allowed (0 before the time is over, or ready though nothing can be
 //     read): every caller looks at rt_now() and asks again. Coming back late only makes a timeout late.
 //   - ms is 0 or more. There is no "for ever".
 i64 rt_wait(FdWait *w, i64 n, i64 ms);
+
+// Why rt_wait gave -1, set by the loop before it resumes the route: "the service stops", or "the data was read
+// again from the disk while the route waited". fetch fails with "fetch URL: " and this text.
+extern Str *rt_wait_why;
 
 // The version of the event loop, with the same contract. web_serve sets it before the first route runs,
 // by an assignment in code (the image may not hold pointers); 0: poll(), which stops the whole program.
@@ -56,6 +60,34 @@ i64 rt_now(void); // nanoseconds of a clock that only goes forward; its zero mea
 //   - in web.c, whatever is held across the call of the route: the index of a connection (conn_close
 //     moves the others) must be looked up again; a connection whose route waits starts no second request
 //     that came behind the first one, and no deadline for reading or idleness closes it.
+//
+// DECISIONS (with the server team, after its review of fetch.h at 4d86e26; their side: a context switch of
+// x19-x30, sp and d8-d15, a stack from mmap per route with a guard page and its own rt_stack_limit, every paused
+// stack registered in gc.c with its sp, the route found by pointer or generation, not by index, the pipeline of
+// its connection frozen and its timeouts off while it waits; arenas from rt_arena_begin/rt_arena_end, branch
+// native-web e5ee34c, rt_arena_cur and rt_arena_on saved with the route).
+//   1. Who ends a paused route. Only the loop, and only by resuming it: rt_wait returns -1 and the route unwinds
+//      through its own code, so its arena and stack are given back on the one path that every route takes.
+//      - The service stops (SIGTERM): paused routes get the second that running requests get, as in the Go build.
+//        Those still paused then are resumed with -1 ("the service stops") before the program ends; their answers
+//        are not sent, as in Go, where the client sees the connection close. Nothing is half done: a route waits
+//        only before its first change of a table (fetch.h; hashing a password follows the same rule).
+//      - The data was read again after a lost fsync (table.h, data_sync -1: rows that a stopped route still has
+//        count as deleted): every paused route is resumed with -1 ("the data was read again from the disk while
+//        the route waited") before another route runs. Reason: what it read before is gone, and it must not go on
+//        with deleted rows as if nothing had happened. It answers 500 like any other failure.
+//      - The stack of a route overflows only while that route runs: its prologues compare sp with its own
+//        rt_stack_limit. It unwinds to its own rt_route_frame as today and answers 500; paused routes are not
+//        touched. So rt_wait never has to report an overflow (point 4).
+//   2. How many may wait at once: no limit of its own. The number of connections limits it, as it limits
+//      requests now. A request that finds all 64 arenas taken (rt_arena_begin gives -1) allocates from the shared
+//      heap: slower, but correct, and the client sees no difference. Reason: a 503 would be a failure that the Go
+//      build never gives under the same load.
+//   3. The client goes away while its route waits: nothing changes for the route, as in Go; the wait goes on and
+//      the route runs to its end. Its arena and stack are given back when it ends, its answer is thrown away. So
+//      the connection may be closed while its route is paused, and the route must not find it again by index.
+//   4. A stack overflow is not reported by rt_wait: it happens in the running route (point 1). An overflow inside
+//      runtime code that runs past the guard page ends the program, as today (core.c, overflow_signal).
 //
 // WHAT rt_wait DOES NOT DO: it knows nothing about tables. Who may wait after a change of a table is a
 // rule of each caller, checked before it calls rt_wait (fetch: see `changed` in fetch.h). With one

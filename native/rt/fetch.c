@@ -1297,7 +1297,7 @@ static Str *build_request(Address *a, Str *method, Str *body, void *m, Str **key
 
 static _Noreturn void fetch_fail(Str *url, f64 timeout, i64 r, Str *why) {
     if (r == NET_TIMEOUT) failf("fetch %s: no answer within %s seconds", url, float_g(timeout));
-    if (r == NET_STOP) failf("fetch %s: the service stops", url);
+    if (r == NET_STOP) failf("fetch %s: %s", url, rt_wait_why ? rt_wait_why : S("the service stops"));
     failf("fetch %s: %s", url, why);
 }
 

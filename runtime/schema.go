@@ -1499,8 +1499,10 @@ func planSchema(path string, s *storedSchema, pending []*schemaMigrate) *schemaP
 			if !unfilled[dc] || offered[dc] || sets(dc.name) {
 				continue
 			}
-			if dc.was != "" && st.col(dc.was) != nil {
-				continue // said above: the stored column it was has another type
+			if dc.was != "" {
+				if sc := st.col(dc.was); sc != nil && !reads(sc) {
+					continue // said above: the stored column it was has another type, or its place is taken
+				}
 			}
 			msg := fmt.Sprintf("%s %s no value for the new column `%s` (%s).\n    give it a default:               %s\n"+
 				"    or compute it for every row:     migrate \"fill %s\" (row: %s) { row.%s = ... }\n",

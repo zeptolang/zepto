@@ -34,6 +34,9 @@ fn main() {
 EOF
 "$zepto" build --native "$t/deep.zepto" -o "$t/deep" && [ "$("$t/deep")" = 100000 ] || fail "deep recursion"
 
+# stack overflow: the message, the lines, the signal handler and the unwinding of routes
+sh "$here/overflow.sh" "$zepto" > "$t/ovf" || { fail "overflow.sh"; cat "$t/ovf"; }
+
 # ZEPTO_TARGET writes for another system, and refuses one that is not supported
 ZEPTO_TARGET=linux/arm64 "$zepto" build --native "$here/numbers.zepto" -o "$t/linux" &&
     [ "$(head -c 4 "$t/linux" | od -An -c | tr -d ' ')" = '177ELF' ] || fail "ZEPTO_TARGET=linux/arm64"

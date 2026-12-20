@@ -1,0 +1,19 @@
+# str() of a chain of 300,000 values recurses in the runtime, not in the program: with the stack of
+# 1 GB it fits; tests/native/overflow.sh runs it with ZEPTO_STACK_MB=8, where it reaches the guard.
+enum Chain {
+    Link(v: int, next: Chain)
+    End
+}
+
+fn show(c: Chain) -> str {
+    return str(c)
+}
+
+fn main() {
+    let c = End
+    for i in range(300000) {
+        c = Link(i, c)
+    }
+    print("built")
+    print(len(show(c)))
+}

@@ -258,9 +258,11 @@ func compileARM64(f *Func) ([]uint32, []Rel, []LineAt) {
 			c.saved = append(c.saved, 32+r)
 		}
 	}
+	calls := false
 	for _, b := range f.Blocks {
 		for i := range b.Ins {
 			if ins := &b.Ins[i]; ins.Op == OpCall || ins.Op == OpCallR {
+				calls = true
 				if n := len(stackArgs(f, ins.Args)); n > c.out {
 					c.out = n
 				}
@@ -272,6 +274,18 @@ func compileARM64(f *Func) ([]uint32, []Rel, []LineAt) {
 	// Prologue.
 	c.emit(0xA9BF7BFD) // stp x29, x30, [sp, #-16]!
 	c.emit(0x910003FD) // mov x29, sp
+	// A function that calls something checks the stack (core.c, "stack overflow"): below
+	// rt_stack_limit it calls rt_stack_overflow, which does not come back.
+	overflowAt := -1
+	if calls || c.frame >= 4096 {
+		c.rel(RelPage, "rt_stack_limit", 0)
+		c.emit(0x90000000 | 16) // adrp x16
+		c.rel(RelLo12S, "rt_stack_limit", 0)
+		c.emit(ldrX | 16<<5 | 16) // ldr x16, [x16]
+		c.emit(0xEB3063FF)        // cmp sp, x16
+		overflowAt = len(c.w)
+		c.emit(0x54000003) // b.lo
+	}
 	if c.frame > 0 {
 		c.addImm(sp, sp, -int64(c.frame))
 	}
@@ -339,6 +353,10 @@ func compileARM64(f *Func) ([]uint32, []Rel, []LineAt) {
 		}
 	}
 	// Out-of-line failures.
+	if overflowAt >= 0 {
+		c.w[overflowAt] |= uint32(len(c.w)-overflowAt) & 0x7ffff << 5
+		c.call("rt_stack_overflow")
+	}
 	stubs := map[[2]int32]int{} // one call of overflow for every place, so that the error names it
 	for _, o := range c.ovf {
 		at, ok := stubs[o.pos]

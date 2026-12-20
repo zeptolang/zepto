@@ -277,7 +277,11 @@ func (e *Call) inRow(row *Field, changes bool) {
 				s = ""
 			}
 		} else {
-			if cl := g.clone(e.t); cl != "" {
+			cl, t := g.clone(e.t), prune(e.t)
+			if e.method == nil && slices.Contains([]Kind{kList, kMap, kSet}, t.K) && g.clone(t.Args[len(t.Args)-1]) == "" {
+				cl = "" // a built-in method makes a new list, map or set, and what is in this one cannot change
+			}
+			if cl != "" {
 				s = cl + "(" + s + ")"
 			}
 			if changes {

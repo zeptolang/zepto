@@ -1,0 +1,27 @@
+# Operands are evaluated left to right even when a later one changes what an earlier one read.
+struct Box { n: int = 0, xs: [int] = [1, 2, 3]
+    fn bump(self) -> int { self.n += 1; return self.n }
+}
+let g = 10
+fn inc() -> int { g += 1; return g }
+fn main() {
+    let b = Box()
+    print(b.n + b.bump(), b.n, b.bump(), b.n)
+    print(g, inc(), g, f"{g} {inc()} {g}")
+    print(b.xs[0] + b.xs.pop(0) * 100 + b.xs[0], (g, inc(), g), [g, inc()])
+    let h = [5]
+    print(h[0], heappop(h), len(h))
+    let q = [4, 2, 9, 1, 7]
+    heapify(q)
+    print([heappop(q) for _ in range(5)])
+    let k = 0
+    let f = () => { k += 5; return k }
+    print(k + f() + k, k < f() and k == 10, k)
+    let m = {"a": 1}
+    while m["a"] + inc() < 20 { m["a"] += 1 }
+    print(m, g)
+    let xs = [0, 0, 0]
+    let i = 0
+    xs[i] = inc()
+    print(xs)
+}

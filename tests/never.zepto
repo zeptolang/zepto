@@ -36,6 +36,7 @@ fn main() {
     attempt("map", () => { m["a"] = fail("x") })
     attempt("variable", () => { s = fail("x") })
     attempt("optional", () => { p.o = fail("x") })
+    attempt("smallest index", () => { xs[-9223372036854775808] = 1 })
     attempt("several", () => { n, s = 2, fail("x") })
     attempt("split", () => { n, s = fail("x") })
     attempt("the value first", () => { xs[fail("index")] = fail("value") })

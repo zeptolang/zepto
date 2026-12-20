@@ -955,6 +955,9 @@ func (g *gen) place(e Expr) (get string, set func(v string)) {
 
 func (g *gen) listIndex(x, i string, e Expr) string {
 	if l, ok := e.(*IntLit); ok && l.V.Sign() < 0 {
+		if i[0] != '-' { // the smallest int is written as a name
+			i = "+" + i
+		}
 		return "len(" + x + ".a)" + i // i is like "-1"
 	}
 	return i

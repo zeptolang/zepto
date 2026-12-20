@@ -5,6 +5,7 @@ import (
 	"maps"
 	"math"
 	"math/big"
+	"os"
 	"reflect"
 	"slices"
 	"strconv"
@@ -12,6 +13,13 @@ import (
 )
 
 var bigZero = big.NewInt(0)
+
+// runtimeTests: the program is built for the tests of the runtime, which may kill it at a named point,
+// make fsync fail or shorten the time of a test by environment variables (testHooks). Any other
+// program ignores those variables.
+func runtimeTests() bool {
+	return os.Getenv("ZEPTO_RUNTIME_TESTS") != "" || os.Getenv("ZEPTO_RACE") != ""
+}
 
 func intLit(n int64) Expr { return &IntLit{node{t: tyInt}, big.NewInt(n)} }
 
@@ -77,7 +85,7 @@ func generate(p *Program) string {
 			g.tableDecl(s)
 		}
 	}
-	if len(p.Routes) > 0 {
+	if len(p.Routes) > 0 || len(p.Everys) > 0 {
 		g.routes(p.Routes)
 	}
 	g.schema(p)
@@ -126,7 +134,7 @@ func generate(p *Program) string {
 	for _, path := range slices.Sorted(maps.Keys(g.imported)) {
 		head += "import " + g.imported[path] + " " + strconv.Quote(path) + "\n"
 	}
-	head += fmt.Sprintf("\nvar _ = math.Pi\n\nconst goCallsBack = %v\n\n", p.callbacks)
+	head += fmt.Sprintf("\nvar _ = math.Pi\n\nconst goCallsBack = %v\n\nconst testHooks = %v\n\n", p.callbacks, runtimeTests())
 	return head + lineComments(strings.Join(g.lines, "\n"), strings.Count(head, "\n")) + "\n"
 }
 
@@ -633,7 +641,7 @@ func (g *gen) try(s *TryStmt) {
 		g.emit("{")
 	}
 	g.emit("%s, %s := func() (code int, caught *string) {", code, err)
-	g.emit("defer func() { if r := recover(); r != nil { m := errorText(r); caught = &m } }()")
+	g.emit("defer func() { if r := recover(); r != nil { notCaught(r); m := errorText(r); caught = &m } }()") // notCaught: runtime/web.go
 	f.tries++
 	g.block(s.Body, "")
 	f.tries--
@@ -1270,8 +1278,8 @@ func (g *gen) expr(e Expr) string {
 				}
 				return !computed
 			})
-			if !computed { // xs[max(-9, -3)], xs[~1]: Go would refuse a negative constant when it compiles
-				a[1] = "notConst(" + a[1] + ")"
+			if !computed { // xs[max(-9, -3)], xs[0 - 1]: Go would refuse a bad one when it compiles, or name another number
+				return g.own(e, e.borrowed, "listAt("+a[0]+", "+a[1]+")")
 			}
 		}
 		switch prune(e.X.Type()).K {
@@ -1293,7 +1301,11 @@ func (g *gen) expr(e Expr) string {
 		if e.emit == nil {
 			panic("call without code: " + fmt.Sprint(e.pos))
 		}
-		return e.emit(g, g.exprs(e.argv...))
+		if s := e.emit(g, g.exprs(e.argv...)); prune(e.t).K == kFloat {
+			return "float64(" + s + ")" // a product at the end of a function that Go inlines must not fuse either
+		} else {
+			return s
+		}
 	case *Lambda:
 		saved := g.lines
 		g.lines = nil
@@ -1348,6 +1360,8 @@ func (g *gen) conv(e *Conv) string {
 		return "float64(" + x + ")"
 	case "text": // Html as the body of a Response
 		return "string(" + x + ")"
+	case "bigfloat":
+		return "bigToFloat(" + x + ")"
 	case "big":
 		return "bigOf(" + x + ")"
 	case "opt":
@@ -1442,8 +1456,13 @@ func (g *gen) binaryBase(e *Binary) string {
 		return f(map[string]string{"+": "bigAdd", "-": "bigSub", "*": "bigMul", "//": "bigDiv", "%": "bigMod", "**": "bigPow", "<<": "bigShl", ">>": "bigShr", "&": "bigAnd", "|": "bigOr", "^": "bigXor"}[e.Op])
 	case kFloat:
 		switch e.Op {
-		case "+", "-", "*":
+		case "+", "-":
 			return "(" + l + " " + e.Op + " " + r + ")"
+		case "*":
+			// Go may fuse x*y + z into one operation with one rounding, and does so on ARM64 but not on
+			// x86-64: results would depend on the machine and differ from Python's. The conversion makes Go
+			// round the product by itself.
+			return "float64(" + l + " * " + r + ")"
 		}
 		return f(map[string]string{"/": "fdiv", "//": "ffloorDiv", "%": "fmod", "**": "fpow"}[e.Op])
 	case kStr:
@@ -1467,24 +1486,64 @@ func (g *gen) binaryBase(e *Binary) string {
 }
 
 func (g *gen) compare(e *Compare) string {
-	a := g.exprs(e.Xs...)
-	if len(e.Xs) > 2 { // the middle values are used twice
-		for i := 1; i < len(e.Xs)-1; i++ {
-			if !simple(a[i]) {
-				t := g.tmp()
-				g.emit("var %s %s = %s", t, g.typ(e.Xs[i].Type()), a[i])
-				a[i] = t
+	// a < b < c is a < b and b < c, as in Python: c is only computed if a < b. When computing the later
+	// values can neither fail nor do anything, they may as well be computed first, which is plainer code.
+	var later func(x Expr) bool
+	later = func(x Expr) bool {
+		switch x := x.(type) {
+		case *IntLit, *FloatLit, *StrLit, *BoolLit:
+			return true
+		case *Ident:
+			return !x.Unwrap && x.alt == nil
+		case *Conv:
+			return x.Kind == "float" && later(x.X)
+		case *Call:
+			return x.isLen && len(x.argv) == 1 && later(x.argv[0])
+		}
+		return false
+	}
+	if len(e.Xs) == 2 || !slices.ContainsFunc(e.Xs[2:], func(x Expr) bool { return !later(x) }) {
+		a := g.exprs(e.Xs...)
+		for i := 1; i < len(e.Xs)-1; i++ { // the middle values are used twice
+			for j := 0; j <= i && !simple(a[i]); j++ { // and what stands before one that is kept is computed before it
+				if !simple(a[j]) {
+					t := g.tmp()
+					g.emit("var %s %s = %s", t, g.typ(e.Xs[j].Type()), a[j])
+					a[j] = t
+				}
 			}
 		}
+		var out []string
+		for i, op := range e.Ops {
+			out = append(out, g.compare1(e, i, op, a[i], a[i+1]))
+		}
+		if len(out) == 1 {
+			return out[0]
+		}
+		return "(" + strings.Join(out, " && ") + ")"
 	}
-	var out []string
+	res, depth := g.tmp(), 0
+	g.emit("%s := false", res)
+	g.emit("{")
+	a := g.exprs(e.Xs[0], e.Xs[1])
+	l, r := a[0], g.tmp()
+	if !simple(l) { // the first value is computed before the second
+		l = g.tmp()
+		g.emit("var %s %s = %s", l, g.typ(e.Xs[0].Type()), a[0])
+	}
+	g.emit("var %s %s = %s", r, g.typ(e.Xs[1].Type()), a[1])
 	for i, op := range e.Ops {
-		out = append(out, g.compare1(e, i, op, a[i], a[i+1]))
+		if i == len(e.Ops)-1 {
+			g.emit("%s = %s", res, g.compare1(e, i, op, l, r))
+			break
+		}
+		g.emit("if %s {", g.compare1(e, i, op, l, r))
+		depth++
+		l, r = r, g.tmp()
+		g.emit("var %s %s = %s", r, g.typ(e.Xs[i+2].Type()), g.expr(e.Xs[i+2]))
 	}
-	if len(out) == 1 {
-		return out[0]
-	}
-	return "(" + strings.Join(out, " && ") + ")"
+	g.emit("%s", strings.Repeat("}", depth+1))
+	return res
 }
 
 func (g *gen) compare1(e *Compare, i int, op, l, r string) string {
@@ -1493,6 +1552,11 @@ func (g *gen) compare1(e *Compare, i int, op, l, r string) string {
 		not := ""
 		if op == "not in" {
 			not = "!"
+		}
+		if !simple(l) && !simple(r) && (impure(x) || impure(y)) { // the helpers take the right side first, and Go computes it first
+			t := g.tmp()
+			g.emit("var %s %s = %s", t, g.typ(x.Type()), l)
+			l = t
 		}
 		t := prune(y.Type())
 		switch t.K {

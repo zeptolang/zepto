@@ -173,7 +173,7 @@ func runTests() {
 	if len(os.Args) > 1 {
 		filter = os.Args[1]
 	}
-	if n, err := strconv.Atoi(os.Getenv("ZEPTO_TEST_SECONDS")); err == nil && n > 0 {
+	if n, err := strconv.Atoi(os.Getenv("ZEPTO_TEST_SECONDS")); testHooks && err == nil && n > 0 {
 		limit = n
 	}
 	var tests []zeptoTest
@@ -184,20 +184,23 @@ func runTests() {
 			width = max(width, len(t.at))
 		}
 	}
-	from, failed := 0, 0
-	fmt.Sscan(os.Getenv("ZEPTO_TEST_RESUME"), &from, &failed) // after a test that did not end
+	from, failed, parent := 0, 0, 0
+	if fmt.Sscan(os.Getenv("ZEPTO_TEST_RESUME"), &from, &failed, &parent); parent != os.Getppid() { // only from this runner
+		from, failed = 0, 0
+	}
 	say := func(format string, a ...any) { fmt.Fprintf(os.Stdout, format, a...) }
 	// One broken function fails many tests in the same way: from five in a row on, the failure is shown
-	// in full once, and the others name the first.
-	type result struct{ line, name, same, rest string }
+	// in full once, and the others name the first. What a test printed is always shown.
+	type result struct{ line, name, same, why, printed string }
 	var row []result
 	flush := func() {
 		for i, r := range row {
 			if say("%s", r.line); len(row) >= 5 && i > 0 {
 				say("    same failure as %q\n", row[0].name)
 			} else {
-				say("%s%s", r.same, r.rest)
+				say("%s", r.why)
 			}
+			say("%s", r.printed)
 		}
 		row = nil
 	}
@@ -228,16 +231,14 @@ func runTests() {
 			out.Flush()
 		}()
 		out = bufio.NewWriter(io.Discard) // its code cannot be stopped, but what it still prints goes nowhere
-		r := result{line: fmt.Sprintf("%s  %-*s  %s\n", word, width, t.at, t.name), name: t.name}
-		for j, l := range strings.SplitAfter(why, "\n") { // the same failure: the same place, text and values
-			if j > 0 && (!strings.HasPrefix(l, "        ") || strings.HasPrefix(l, "        at ")) {
-				r.rest = why[len(r.same):]
-				break
+		r := result{line: fmt.Sprintf("%s  %-*s  %s\n", word, width, t.at, t.name), name: t.name, why: why}
+		for _, l := range strings.SplitAfter(why, "\n") { // the same failure: all of it but the way to its place
+			if !strings.HasPrefix(l, "        at ") {
+				r.same += l
 			}
-			r.same += l
 		}
 		if text := strings.TrimSuffix(printed.text(), "\n"); text != "" {
-			r.rest += "    > " + strings.ReplaceAll(text, "\n", "\n    > ") + "\n"
+			r.printed = "    > " + strings.ReplaceAll(text, "\n", "\n    > ") + "\n"
 		}
 		if len(row) > 0 && (r.same == "" || r.same != row[0].same) {
 			flush()
@@ -247,7 +248,7 @@ func runTests() {
 		}
 		if stuck && i+1 < len(tests) { // another process runs the rest
 			c := exec.Command(os.Args[0], os.Args[1:]...)
-			c.Env = append(os.Environ(), fmt.Sprintf("ZEPTO_TEST_RESUME=%d %d", i+1, failed))
+			c.Env = append(os.Environ(), fmt.Sprintf("ZEPTO_TEST_RESUME=%d %d %d", i+1, failed, os.Getpid()))
 			c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
 			if err := c.Run(); err == nil {
 				os.Exit(0)
@@ -313,6 +314,7 @@ func runTest(t zeptoTest) (why string) {
 		t.(interface{ reset() }).reset()
 	}
 	clearTx()
+	fetchFakes = nil // web.go
 	initGlobals()
 	log.Reset() // what the first values of the globals did is not what the test did
 	lastCall = ""

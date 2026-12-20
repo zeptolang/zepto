@@ -1,0 +1,29 @@
+# Places where a name of Python must behave as in Python: found by comparing with Python.
+fn main() {
+    # the math functions fail where Python's do, instead of giving inf or nan
+    let big_power = 400.0
+    let zero = 0.0
+    for bad in [() => 10.0 ** big_power, () => exp(1000.0), () => log(zero), () => log(-1.0), () => sin(inf), () => log2(zero), () => acos(2.0), () => log(8.0, 1.0)] {
+        try {
+            print(bad())
+        } catch e {
+            print(e)
+        }
+    }
+    print(exp(inf), atan(inf) > 1.5, log(8.0, 2.0), 1e308 * 10.0)
+    # a big number in a float format
+    let b = big(10) ** 20
+    print(f"{b:e} {big(7):.2f} {big(5):%} {big(2) ** 70:g}")
+    # pow with a negative modulus has the sign of the modulus
+    print(pow(-7, 4, -16), pow(3, 2, -5), pow(big(3), big(200), big(-7)), pow(2, 10, 1000))
+    # characters that cannot be printed are written out inside lists
+    print(["\x85", "\u{2028}", "\u{3000}", "\u{ad}", "é", "日本", "a b"])
+    # numbers in text: _ between digits, and the digits of other scripts
+    print(int("1_000"), parse_int("1_000"), float("1_0.5"), int("\u{663}"), big("1_000_000_000_000_000_000_000"))
+    print(parse_int("1__0"), parse_int("_1"), parse_int("1_"), parse_float("1_.5"))
+    # formats
+    let x = inf
+    print(f"{0.3:#g}|{12345:#g}|{x:E}|{-x:G}|{x:%}|{"ff": ^06s}|{3.0:#.3}|{5:>05}|{5: >05}|{"ff":^06s}")
+    # a line ends with \n, \r\n or \r
+    print("a\rb\r\nc\n\nd\r".splitlines(), "one line".splitlines(), "".splitlines())
+}

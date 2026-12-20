@@ -260,6 +260,20 @@ other, so an old build on new data refuses to start instead of dropping columns.
 three-line example and "runs once, at the first start after it was added", and "Otherwise the program
 refuses to start and names the line to add."
 
+**As built (this replaces what is said above about how a `migrate` is recognised).** The night showed that
+recognising a `migrate` by a hash of its text loses data: an edited old one ran a second time, and two merged
+into one wiped a column. Now: `migrate "name" (row: T, old: S) { ... }` has a required name and runs once for
+that name on a data folder; a table may have any number, they run in source order, and one that has run does
+nothing. Every field of `S` must be a column that is stored now. A stored column that is not carried by itself
+is answered only by a field of `old` in a migrate of this start or by a `drop`; assigning the new column is
+not an answer. If a migrate that has run was changed and its table (or a table its code names) changes in
+this start, the program refuses to start; without a change of the table it only warns. `int` to `float` is
+carried only if no stored value loses digits, at any depth. In a 0.1 file a key of a struct that the program
+does not have needs an answer like any other. `unique` inside a migrate is checked after the pass. Any
+start that changes stored rows keeps a copy of the file as it was. A second process on the same data folder
+does not start. Text that is not UTF-8 cannot be stored in a table. The file is also written anew while the
+service runs when it is mostly history (requests wait about 0.35 s at 190 MB).
+
 ### 4.2 Writing to disk before the answer
 
 - A route's changes are appended to the journal while it still runs alone, as today. It then releases the
@@ -328,7 +342,25 @@ so a copy sees one file or the other.
 - **`every SECONDS { ... }`**, top level (work on a schedule is item 2 of task 5): runs like a route (alone,
   undone on failure, `fetch` first), never two runs of the same block at once, first run one period after
   start. Not run by `zepto test`.
-- `services` decides in this file, before code: `fetch` inside `zepto test`, cookies, uploads, streaming.
+- As built (decisions of `services`, in full in `notes/design-services.md`; accepted by `review-f` after four
+  rounds): in `zepto test`, `fetch` reaches no network and `fake_fetch(prefix, Response(...))` answers every
+  URL that starts with `prefix`; `fetch` does not follow redirects (a 3xx answer is the result). A body
+  (`body: Struct`, `name: T = body`) is also read from an HTML form, urlencoded or multipart, with the rules
+  of its fields. `req.cookie(name) -> str?`; `r.set_cookie(name, value, max_age=none)` always sets `HttpOnly`,
+  `SameSite=Lax` and `Secure`. A parameter of type `Upload` or `Upload?` is a file of a multipart form
+  (`filename`, `type`, `data`; in memory, within `max_body`). Streaming answers are designed on paper only.
+- **Hashing a password does not hold the lock** (finding 09 of the runtime hunt: one client with 32
+  connections slowed every write down to 64-315 ms). While `hash_password` or `check_password` computes,
+  other routes run; if one of them changed a table meanwhile, the route is undone and runs again from its
+  beginning, alone. This holds only for routes whose reachable code touches nothing but tables: no changed
+  global, `print`, file, Go call or `fetch`, also not in the default value of a field or parameter. All other
+  routes and every `every` block hash under the lock, as in 0.1. So the promise of the language is unchanged
+  and `SPEC.md` says nothing about it. Measured by the review: about 8,000 writes per second while eight
+  clients log in, against 4-5 with the hash under the lock. One constant (`hashWithoutLock`) turns it off.
+- Known gaps after the merge: `html"..."` still inserts a value where a `>` inside a quoted attribute came
+  before it, and does not filter the second of two values in an address; a login tells by its time whether
+  the name exists; `every` runs once more after SIGTERM; bytes of an upload stored in a table column are
+  damaged silently; `fetch` to an address taken from a request is SSRF by construction (named in `SPEC-ops.md`).
 
 ## Word budget for SPEC.md
 

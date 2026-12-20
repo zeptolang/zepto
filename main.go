@@ -13,7 +13,7 @@ import (
 	"unicode"
 )
 
-const version = "0.1.0"
+const version = "0.2.0"
 
 //go:embed runtime/*.go
 var runtimeFiles embed.FS
@@ -22,11 +22,14 @@ const usage = `usage:
   zepto build PATH [-o PROGRAM]   compile to a native program
   zepto run PATH [ARGS]           compile and run
   zepto check PATH                only report errors
-  zepto check --json PATH         report them as one JSON list: file, line, col, severity, message, help
+  zepto check --json PATH         report them as one JSON list: file (from the folder of the program), line, col,
+                                  severity, message, help
   zepto test [PATH] [FILTER]      run the tests of the program whose name contains FILTER
   zepto fmt PATH ...              rewrite files in the standard style
   zepto fmt --check PATH ...      list files that are not in the standard style
   zepto emit PATH                 print the generated Go code
+  zepto backup DATA DEST          copy the data folder of a service, also while it runs
+  zepto repair DATA               copy a damaged data file without the lines that cannot be read
   zepto version
 PATH is a file FILE.zepto, or a folder: all .zepto files in it and its subfolders are one program.
 `
@@ -47,6 +50,9 @@ func main() {
 	if args[0] == "emit" && len(args) == 3 && strings.HasPrefix(args[1], "--") { // dump.go
 		os.Exit(dumpMain(args[1], args[2]))
 	}
+	if args[0] == "backup" || args[0] == "repair" {
+		os.Exit(dataCommand(args))
+	}
 	cmd, file, out := args[0], "", ""
 	var rest []string
 	if cmd == "test" { // the path may be left out: one argument that is no file or folder is the filter
@@ -66,14 +72,25 @@ func main() {
 			rest = args[i:] // arguments of the program
 			break
 		}
-		if args[i] == "-o" && i+1 < len(args) {
+		switch a := args[i]; {
+		case a == "-o" && cmd == "build":
+			if i+1 == len(args) || strings.HasPrefix(args[i+1], "-") {
+				badArgs("`-o` needs the name of the program: zepto build PATH -o PROGRAM")
+			}
 			i++
 			out = args[i]
-		} else if args[i] == "--json" && cmd == "check" {
+		case a == "--json" && cmd == "check":
 			asJSON = true
-		} else if file == "" {
-			file = args[i]
+		case strings.HasPrefix(a, "-") && a != "-":
+			badArgs(fmt.Sprintf("`zepto %s` has no option %s", cmd, a))
+		case file == "":
+			file = a
+		default:
+			badArgs(fmt.Sprintf("`zepto %s` takes one PATH (a file or a folder), not also %s", cmd, a))
 		}
+	}
+	if file == "" {
+		badArgs(fmt.Sprintf("`zepto %s` needs a PATH: a file FILE.zepto or a folder", cmd))
 	}
 	files, dir := load(file)
 	var hint func(string) string
@@ -121,6 +138,12 @@ func main() {
 		fmt.Fprint(os.Stderr, usage)
 		os.Exit(2)
 	}
+}
+
+// badArgs is a command line that cannot be meant: what is wrong, the usage, and exit code 2.
+func badArgs(what string) {
+	fmt.Fprintf(os.Stderr, "zepto: %s\n\n%s", what, usage)
+	os.Exit(2)
 }
 
 func fatal(err error) {
@@ -292,6 +315,7 @@ func compile(files []*Source, dir bool, hint func(name string) string, test bool
 	if len(prog.Routes) > 0 || strings.Contains(src, "Response") || strings.Contains(src, "Request") {
 		addPrelude(prog, webPrelude)
 	}
+	servicePrelude(prog, src) // web.go
 	if strings.Contains(src, "parse_date") || strings.Contains(src, "Date") {
 		addPrelude(prog, datePrelude)
 	}

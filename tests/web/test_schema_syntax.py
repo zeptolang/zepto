@@ -44,27 +44,53 @@ REFUSED = [
     ("drop Task", "table `Task` is still declared"),
     ("drop Nope.x", "the program has no table `Nope`"),
     ("drop Point.x", "`Point` is not a table"),
-    ("drop Task.", "expected a column name"),
+    ("drop Task.", "expected a column name, found the end of the line"),
+    ("drop Task.a.b", "expected the end of the line after `drop`, found `.`"),
+    ("drop Task b", "expected the end of the line after `drop`, found `b`"),
+    ("drop 1", "expected the name of a table, found `1`"),
+    ("drop Task.2", "write `drop Table` or `drop Table.column`"),
     ("drop Task.notes\ndrop Task.notes", "the same `drop` is written twice\n    drop Task.notes\n    ^\n    the other is at p.zepto:5:1"),
     ("drop Gone\ndrop Gone", "the other is at p.zepto:5:1"),
     ("table Task was Todo { title: str }\ndrop Todo.notes", "the table is now called `Task`"),
     ("table Task was Todo { title: str }\ndrop Todo", "`Task` was `Todo`, so its rows are kept and cannot be dropped"),
     ("table Task { title: str was name }\ndrop Task.name", "`title` was `name`, so its values are kept and cannot be dropped"),
-    ("migrate (row: Point) {}", "`migrate` changes the stored rows of a table, and Point is not a table"),
-    ("migrate (row: int) {}", "`migrate` changes the stored rows of a table, and int is not a table"),
-    ("migrate (row: Nope) {}", "unknown type `Nope`"),
-    ("migrate (row: Task) {}\nmigrate (row: Task, old: OldTask) {}", "table `Task` has two `migrate`s\n    migrate (row: Task, old: OldTask) {}\n    ^\n    the other is at p.zepto:5:1"),
-    ("migrate (row: Task, old: Task) {}", "the stored row is read as an ordinary struct, not as a row of the table `Task`"),
-    ("migrate (row: Task, old: [int]) {}", "the stored row is read as a struct, not as [int]"),
-    ("migrate (row: Task, old: OldTask, more: int) {}", "expected `)` after the parameters of `migrate`, found `more`"),
-    ("migrate (row Task) {}", "expected a name for the row and its type, found `row`"),
-    ("migrate () {}", "expected a name for the row and its type, found `)`"),
-    ("migrate (row: Task) { row.nope = 1 }", "`nope`"),
-    ("migrate (row: Task) { return 1 }", "a `migrate` has no result"),
-    ("migrate (row: Task, old: OldTask) { row.seconds = old.note }", "str"),
+    ("migrate \"m\" (row: Point) {}", "`migrate` changes the stored rows of a table, and Point is not a table"),
+    ("migrate \"m\" (row: int) {}", "`migrate` changes the stored rows of a table, and int is not a table"),
+    ("migrate \"m\" (row: Nope) {}", "unknown type `Nope`"),
+    ("migrate \"a\" (row: Task) {}\nmigrate \"a\" (row: Task, old: OldTask) {}", "two `migrate`s are called \"a\"\n    migrate \"a\" (row: Task, old: OldTask) {}\n            ^\n    the other is at p.zepto:5:9\n    help: give this one another name"),
+    ("migrate (row: Task) {}", "a `migrate` needs a name: it runs once for its name on every data folder"),
+    ("migrate (row: Task) {}", "help: write `migrate \"what it does\" (row: Table) { ... }`"),
+    ("migrate \"\" (row: Task) {}", "the name of a `migrate` is empty"),
+    ("migrate \"m\" {}", "expected `(` after the name of the `migrate`, found `{`"),
+    ("table Task { title: str = \"\" unique }", "`unique` goes before the default value"),
+    ("table Task { title: str = \"\" unique }", "help: the order is `title: type unique was old = value`"),
+    ("table Task { title: str was name unique }", "`unique` goes before `was`"),
+    ("table Task { title: str was name unique }", "help: the order is `title: type unique was old = value`"),
+    ("migrate \"m\" (row: Task, old: Task) {}", "the stored row is read as an ordinary struct, not as a row of the table `Task`"),
+    ("migrate \"m\" (row: Task, old: [int]) {}", "the stored row is read as a struct, not as [int]"),
+    ("migrate \"m\" (row: Task, old: OldTask, more: int) {}", "expected `)` after the parameters of `migrate`, found `more`"),
+    ("migrate \"m\" (row Task) {}", "expected a name for the row and its type, found `row`"),
+    ("migrate \"m\" () {}", "expected a name for the row and its type, found `)`"),
+    ("migrate \"m\" (row: Task) { row.nope = 1 }", "`nope`"),
+    ("migrate \"m\" (row: Task) { return 1 }", "a `migrate` has no result"),
+    ("migrate \"m\" (row: Task, old: OldTask) { row.seconds = old.note }", "str"),
     ("migrate(1)", "statements must be inside a function"),
     ("drop(1)", "statements must be inside a function"),
     ("drop", "statements must be inside a function"),
+    ("migrate \"m\" (row: Task)\n{\n}", "expected `{` to open a block, found the end of the line"),
+    ("migrate \"m\" (row: Task) -> int { return 1 }", "a `migrate` has no result"),
+    ("migrate \"m\" (row: Task) { row = Task.add(title=\"x\") }", "`row` is the stored row and cannot be replaced"),
+    ("migrate \"m\" (r: Task, old: OldTask) { r, n = r, 1 }", "assign its columns: `r.column = ...`"),
+    ("table Task {\n    title: str\n    was name\n}", "`was` is on a line of its own"),
+    # every refusal says how to go on
+    ("table Task { title: str was title }", "help: remove `was title`, or remove the column `title`"),
+    ("table Task { title: str was name, text: str was name }", "help: remove `was name` from one of the two columns"),
+    ("table Other was Task { n: int }", "help: remove `was Task`, or remove the table `Task`"),
+    ("table Task { title: str }\ntable A was Old { n: int }\ntable B was Old { n: int }", "help: remove `was Old` from one of the two tables"),
+    ("drop Task.title", "help: remove this line, or remove the column `title`"),
+    ("drop Task", "help: remove this line, or remove the table `Task`"),
+    ("drop Point.x", "help: only tables have stored data: remove this line"),
+    ("drop Gone\ndrop Gone", "help: remove this line"),
 ]
 
 for extra, want in REFUSED:
@@ -91,13 +117,13 @@ table Task   was Todo {
 table Comment { task_id: int, text: str }
 drop   Task.notes
 drop Legacy
-migrate(row: Task, old: OldTask,) {
+migrate   'minutes to seconds'(row: Task, old: OldTask,) {
     # minutes became seconds
     row.seconds = round(old.minutes * 60)
     if old.note != '' { Comment.add(task_id=row.id, text=old.note) }
     else if row.seconds < 0 { row.delete() }
 }
-migrate (row: Comment) { row.text = row.text.strip() }
+migrate "tidy comments" (row: Comment) { row.text = row.text.strip() }
 fn main() {}
 """
 TIDY = """enum Kind { Bug, Feature(points: int), Pair(int, str) }
@@ -118,7 +144,7 @@ table Comment { task_id: int, text: str }
 drop Task.notes
 drop Legacy
 
-migrate (row: Task, old: OldTask) {
+migrate "minutes to seconds" (row: Task, old: OldTask) {
     # minutes became seconds
     row.seconds = round(old.minutes * 60)
     if old.note != "" {
@@ -128,7 +154,7 @@ migrate (row: Task, old: OldTask) {
     }
 }
 
-migrate (row: Comment) {
+migrate "tidy comments" (row: Comment) {
     row.text = row.text.strip()
 }
 
@@ -138,19 +164,20 @@ code, _, err = run("fmt", MESSY, "messy.zepto")
 got = open(os.path.join(tmp, "messy.zepto")).read()
 if code != 0 or got != TIDY: fail("zepto fmt", err + got)
 
+PINNED = ["1b281f70e3e2e892", "cad5a97abd363821"]
 DECLARED = [
     'declared.tables = append(declared.tables, &schemaTable{name: "Task", was: "Todo", at: "p.zepto:5", cols: []schemaCol{'
-    '{name: "id", typ: "int", line: 5}, {name: "title", typ: "str", line: 6, was: "name", unique: true}, {name: "seconds", typ: "int", line: 7}, '
-    '{name: "kind", typ: "Kind", line: 8, def: true}, {name: "where", typ: "Addr?", line: 9, def: true}, {name: "tags", typ: "{str}", line: 10, def: true}, '
-    '{name: "extra", typ: "{str: Json}", line: 11, def: true}, {name: "pair", typ: "(int, [float])?", line: 12, was: "old_pair", def: true}}})',
+    '{name: "id", typ: "int", at: "p.zepto:5"}, {name: "title", typ: "str", at: "p.zepto:6", was: "name", unique: true}, {name: "seconds", typ: "int", at: "p.zepto:7"}, '
+    '{name: "kind", typ: "Kind", at: "p.zepto:8", def: true}, {name: "where", typ: "Addr?", at: "p.zepto:9", def: true}, {name: "tags", typ: "{str}", at: "p.zepto:10", def: true}, '
+    '{name: "extra", typ: "{str: Json}", at: "p.zepto:11", def: true}, {name: "pair", typ: "(int, [float])?", at: "p.zepto:12", was: "old_pair", def: true}}})',
     'declared.tables = append(declared.tables, &schemaTable{name: "Comment", was: "", at: "p.zepto:15", cols: []schemaCol{'
-    '{name: "id", typ: "int", line: 15}, {name: "task_id", typ: "int", line: 15}, {name: "text", typ: "str", line: 15}}})',
+    '{name: "id", typ: "int", at: "p.zepto:15"}, {name: "task_id", typ: "int", at: "p.zepto:15"}, {name: "text", typ: "str", at: "p.zepto:15"}}})',
     'declared.drops = append(declared.drops, schemaDrop{table: "Task", col: "notes", at: "p.zepto:16"})',
     'declared.drops = append(declared.drops, schemaDrop{table: "Legacy", col: "", at: "p.zepto:17"})',
-    'table: "Task", old: "OldTask", hash: "HASH", at: "p.zepto:19", sets: []string{"seconds"}, oldCols: []schemaCol{'
-    '{name: "minutes", typ: "float", line: 3}, {name: "note", typ: "str", line: 3, def: true}}, '
+    'name: "minutes to seconds", table: "Task", old: "OldTask", hash: "HASH", at: "p.zepto:19", sets: []string{"seconds"}, names: []string{"Comment"}, oldCols: []schemaCol{'
+    '{name: "minutes", typ: "float", at: "p.zepto:3"}, {name: "note", typ: "str", at: "p.zepto:3", def: true}}, '
     'run: func(row any, old *jsonNode) { migrate_0(row.(*S_Task), jsonTo_OldTask(old)) }})',
-    'table: "Comment", old: "", hash: "HASH", at: "p.zepto:29", sets: []string{"text"}, oldCols: []schemaCol{}, '
+    'name: "tidy comments", table: "Comment", old: "", hash: "HASH", at: "p.zepto:29", sets: []string{"text"}, names: []string{}, oldCols: []schemaCol{}, '
     'run: func(row any, old *jsonNode) { migrate_1(row.(*S_Comment)) }})',
     'declared.types["Kind"] = "enum{Bug, Feature(points: int), Pair(int, str)}"',
     'declared.types["Addr"] = "struct{city: str, zip: str =}"',
@@ -174,7 +201,20 @@ for a, b in [("* 60)", "* 61)"), ('!= ""', '!= " "'), ("row.delete()", "row.seco
     assert a in TIDY
     h = hashes(TIDY.replace(a, b))[1]
     if h == tidy or len(h) != 2: fail(f"changing `{a}` to `{b}` kept the hash of the migrate")
-if hashes(BASE + "migrate (row: Task) {}\n")[1] == hashes(BASE + "migrate (row: Task, old: OldTask) {}\n")[1]: fail("reading the stored row kept the hash of the migrate")
+if hashes(BASE + "migrate \"m\" (row: Task) {}\n")[1] == hashes(BASE + "migrate \"m\" (row: Task, old: OldTask) {}\n")[1]: fail("reading the stored row kept the hash of the migrate")
+# the struct that the stored row is read as belongs to the migrate: its fields, their types, defaults and rules
+for a, b in [("minutes: float", "minutes: int"), ('note: str = ""', 'note: str = "-"'), ('note: str = ""', 'note: str(..9) = ""'), ('note: str = ""', 'note: str = "", more: int = 0')]:
+    assert a in TIDY
+    if hashes(TIDY.replace(a, b))[1][0] == tidy[0]: fail(f"changing `{a}` to `{b}` in the struct kept the hash of the migrate")
+if hashes(TIDY.replace("struct OldTask { minutes: float, note: str = \"\" }", "struct OldTask {\n    minutes: float,  # as stored\n    note: str = ''\n}"))[1] != tidy: fail("formatting the struct changed the hash of the migrate")
+# Several migrates may work on one table; each has its own name.
+code, _, err = run("check", BASE + "migrate \"a\" (row: Task) {}\nmigrate \"b\" (row: Task, old: OldTask) {}\nmigrate \"c\" (row: Task) {}\n")
+if code != 0: fail("three migrates on one table", err)
+# A data file records the name of a migrate that has run, and its hash to say when the code has changed since.
+# So the hash of a program
+# must never change with the compiler: not with its syntax tree, not with the layout rules of `zepto fmt`.
+# If this fails, the change to the compiler is wrong, not the numbers.
+if tidy != PINNED: fail("THE HASH OF A MIGRATE CHANGED: every service would say that its migrates have changed since they ran", f"{tidy} instead of {PINNED}")
 
 # the words stay ordinary names, and a program with tables that says nothing about stored data runs as before
 NAMES = """struct Was { was: int, drop: bool = false, migrate: str = "m" }
@@ -185,7 +225,7 @@ table Log was Journal {
 }
 drop Log.old
 drop Old
-migrate (was: Log) { was.was += 1 }
+migrate "migrate" (was: Log) { was.was += 1 }
 fn drop(was: int) -> int { return was - 1 }
 fn migrate(drop: int) -> int {
     let was = drop * 2
@@ -203,6 +243,25 @@ fn main() {
 """
 code, out, err = run("run", NAMES, "names.zepto")
 if code != 0 or out != "[6, 1] m false\n1 7 x true 1\n": fail("was, drop and migrate as names", out + err)
+
+# after a syntax error the parser goes on at the next declaration: `migrate "name"` is one, and so is `drop`
+code, _, err = run("check", 'table Task { title: str }\nfn broken( {\n}\nmigrate "fill" (row: Task) { row.title = "x" }\nfn also( {\n}\ndrop Old\nfn third( {\n}\nfn main() {}\n')
+# (the same message a third time is only counted: "... and 1 more ... (line 8)")
+if code != 1 or [l.split(":")[1] for l in err.split("\n") if "error:" in l][:2] != ["2", "5"] or not ("p.zepto:8:" in err or "(line 8)" in err): fail("syntax errors around a migrate and a drop", err)
+
+# a program that serves has empty tables until serve() has read the stored rows: using one before is an error
+EARLY = """table Log { text: str }
+fn count() -> int { return len(Log) }
+fn main() {
+    if count() == 0 { print("empty") }
+    serve(port=1, data="data")
+}
+"""
+code, out, err = run("run", EARLY, "early.zepto")
+if code != 1 or out != "" or "table `Log` is used before serve() has read the stored rows" not in err or "early.zepto:2" not in err: fail("a table used before serve()", out + err)
+for early in ["Log.add(text=\"x\")", "print(Log.find(text=\"x\"))", "print(Log.get(1))", "for l in Log { print(l.text) }"]:
+    code, out, err = run("run", EARLY.replace('if count() == 0 { print("empty") }', early), "early.zepto")
+    if code != 1 or "is used before serve()" not in err: fail(f"`{early}` before serve()", out + err)
 
 shutil.rmtree(tmp)
 if not bad: print("schema syntax: ok")

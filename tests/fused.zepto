@@ -1,0 +1,16 @@
+# x * y + z is two operations with two roundings, as in Python, on every machine. (Go may fuse them
+# into one, and does on ARM64.) The values come from text, so that nothing is computed by the compiler.
+fn sq(x: float) -> float {
+    return x * x
+}
+
+fn main() {
+    let x = float("0.1")
+    let t = x * 7.0
+    print(x * 3.0 + 0.3, t + 0.1, sq(x) + 0.01, 0.3 - x * 3.0)
+    let total = 0.0
+    for v in [0.1, 0.2, 0.3] {
+        total += v * x
+    }
+    print(total, [v * x + x for v in [0.7, 1.3]])
+}

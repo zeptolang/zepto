@@ -1,0 +1,23 @@
+# After `=>` a `{` opens a block or a map or set: a first line with an assignment is a block.
+enum V { A(n: int), B }
+
+fn pick(v: V) -> str {
+    return match v {
+        A(n) => {-7: "minus", 7: "plus"}.get(n, "other")
+        B => {"b": "is b"}["b"]
+    }
+}
+
+fn main() {
+    let a = 1
+    let b = 2
+    match a {
+        1 => { a, b = b, a }
+        _ => print(0)
+    }
+    let swap = (x: int, y: int) => {
+        x, y = y, x
+        return x - y
+    }
+    print(a, b, swap(5, 3), pick(V.A(-7)), pick(V.A(1)), pick(V.B), {a, b}, {-1, 2})
+}

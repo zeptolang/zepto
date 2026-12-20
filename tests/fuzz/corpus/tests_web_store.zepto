@@ -1,0 +1,93 @@
+# The service that tests/web/test_store.py checks against a model in Python.
+table Item {
+    name: str unique
+    group: int?
+    tags: [str] = []
+    counts: {str: int} = {}
+    n: int = 0
+}
+
+table Event { item_id: int, what: str }
+
+struct NewItem { name: str(1..20), group: int?, tags: [str(1..5)](..4) = [] }
+struct ItemPatch { name: str(1..20), group: int?, n: int(0..1000) }
+
+fn item(id: int) -> Item {
+    return Item.get(id) ?? fail(404, "no such item")
+}
+
+route GET "/health" () -> str {
+    return "ok"
+}
+
+route POST "/items" (body: NewItem) -> 201 Item {
+    let i = Item.add(name=body.name, group=body.group, tags=body.tags)
+    Event.add(item_id=i.id, what="new")
+    return i
+}
+
+route GET "/items" (group: int?, tag: str = "") -> [Item] {
+    let found = if group != none { Item.all(group=group) } else { Item }
+    return [i for i in found if tag == "" or tag in i.tags]
+}
+
+route GET "/items/{id}" (id: int) -> Item {
+    return item(id)
+}
+
+route PATCH "/items/{id}" (id: int, body: partial ItemPatch) -> Item {
+    let i = item(id)
+    body.apply(i)
+    return i
+}
+
+route POST "/items/{id}/tags" (id: int, tag: str(1..5) = body) -> Item {
+    let i = item(id)
+    i.tags.append(tag)
+    i.counts[tag] = i.counts.get(tag, 0) + 1
+    let copy = i.tags
+    copy.append("not stored")
+    if len(i.tags) > 5 { fail(409, "too many tags") }
+    return i
+}
+
+# Changes many things and then fails, if asked to.
+route POST "/mess/{id}" (id: int, how: str = "") -> {str: int} {
+    let i = item(id)
+    i.n += 1
+    i.tags.clear()
+    let j = Item.add(name=f"{i.name}~", group=i.group)
+    for e in Event.all(item_id=id) {
+        e.delete()
+    }
+    Event.add(item_id=j.id, what="mess")
+    j.name = "renamed"
+    j.delete()
+    if how == "fail" { fail(418, "undo all of it") }
+    if how == "crash" { print([1][5]) }
+    if how == "unique" {
+        for o in Item {
+            if o.id != i.id { i.name = o.name }
+        }
+    }
+    return {"n": i.n, "events": Event.count(item_id=id), "by_name": len(Item.all(name=i.name))}
+}
+
+route POST "/inc/{id}" (id: int) -> int {
+    let i = item(id)
+    let n = i.n
+    i.n = n + 1
+    return i.n
+}
+
+route DELETE "/items/{id}" (id: int) {
+    item(id).delete()
+}
+
+route GET "/events" () -> [Event] {
+    return Event
+}
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1])
+}

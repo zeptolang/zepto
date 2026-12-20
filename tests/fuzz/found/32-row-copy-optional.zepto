@@ -1,0 +1,27 @@
+# compiler-32: a change to a copy of a part of a row is lost without the error that `p.qty = 3` gets.
+# expect: stderr change is lost
+struct Part {
+    name: str
+    qty: int = 0
+
+    fn bump(self) {
+        self.qty += 1
+    }
+}
+
+table Box {
+    parts: [Part] = []
+    one: Part?
+}
+
+route POST "/b/{id}" (id: int) {
+    let b = Box.get(id)!
+    let o = b.one
+    if o != none {
+        o.qty = 5
+    }
+}
+
+fn main() {
+    print("ok")
+}

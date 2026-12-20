@@ -1,0 +1,15 @@
+struct S { d: str(date), t: str(datetime), o: str(date)? }
+fn main() {
+    print(add_days("2026-02-27", 2), add_days("2028-02-28T09:30", 1), add_days("2026-01-01", -1), days_between("2026-02-27", "2026-03-01"), days_between("2026-03-01T23:00", "2026-02-27"))
+    print(weekday("2026-12-20"), weekday("2026-12-21T00:00:00Z"), unix_time("1970-01-02"), unix_time("2026-05-01T12:30:05Z"), iso_time(unix_time("2026-05-01T12:30")))
+    for s in ["2026-02-30", "2026-2-3", "", "2026-13-01", "2026-01-01x", "0000-01-01"] { try { unix_time(s) } catch e { print(e) } }
+    try { add_days("9999-12-31", 1) } catch e { print(e) }
+    for t in ["2026-05-01T12:30", "2026-05-01T12:30:59Z", "2026-05-01", "2026-05-01T24:00", "2026-05-01T12:30:05.5", "2026-05-01T12:30Z"] {
+        try {
+            let x: S = parse_json(to_json({"d": "2026-05-01", "t": t}))
+            print("ok", x.t, x.o)
+        } catch e { print(e) }
+    }
+    try { let x: S = parse_json("{\"d\": \"2031-02-30\", \"t\": \"2026-05-01T12:30\"}"); print(x) } catch e { print(e) }
+    print(len(today()), days_between(today(), iso_time(now())) == 0)
+}

@@ -1,0 +1,83 @@
+# Statements in SPEC.md that the other tests don't cover.
+struct Item { name: str, qty: int = 1, tags: [str] = [] 
+    fn total(self, price: int) -> int { return self.qty * price }
+}
+enum Level { Low, High
+    fn up(self) -> Level { return if self == Low { High } else { self } }
+}
+type Row = (str, int)
+let hits = 0
+fn touch() { hits += 1 }
+fn pair() -> (int, str) { return 1, "x" }
+fn opt(x: int?) -> int {
+    if x == none { return 0 }
+    return x + 1
+}
+fn kind(v: (int, bool)) -> str {
+    return match v {
+        (0, _) => "zero"
+        (n, true) if n > 9 => f"big {n}"
+        (_, true) => { let s = "yes"; s + "!" }
+        (_, false) => "no"
+    }
+}
+fn letter(s: str) -> int {
+    match s {
+        "a" | "b" => return 1
+        other => return len(other)
+    }
+}
+fn check(n: int) { if n > 2 { fail(f"too big: {n}") } }
+fn main() {
+    let it = Item("pen", qty=3)
+    print(it.total(5), Low.up(), High.up() == High, Level.Low)
+    touch(); touch(); print(hits)
+    let n, s = pair()
+    print(n, s, opt(none), opt(4))
+    print(kind((0, true)), kind((12, true)), kind((1, true)), kind((1, false)), letter("b"), letter("xyz"))
+    let big_sum: big = 1
+    for i in range(1, 30) { big_sum *= i }
+    print(big_sum, int(big(7)), big("123456789012345678901") + 1)
+    try { print(int(big_sum)) } catch e { print(e) }
+    try { check(1); check(3) } catch e { print("caught", e) }
+    let x = 3
+    let f: float = x
+    print(f, x / 2, x * 1.5, 7 // 2.0)
+    let r: Row = ("k", 2)
+    print(r.0, r.1, r == ("k", 2), (1, "a") < (1, "b"), "Z" < "a", [1, 2] < [1, 3])
+    let a = [1, 2]; let b = a; b.append(3); print(a, a == [1, 2, 3])
+    let p = Item("x"); let q = Item("x"); print(p == q, p == p)
+    print("a\tb\\ \"q\" \x41 \u{1F600}", "it's", """two
+lines""")
+    print(f"{{}} {"k"} {3 + 4} {r.0:>4}|{[1, 2]}", "{x}")
+    let u = "naïve"
+    print(len(u), [c for c in u], u.bytes()[2:4], ord("ï"), u[0:2], u[-2:])
+    print("a" "b", "x" * 3, [0] * 3, [1] + [2], 2 ** 0.5, 2 ** -1, 1 << 3, 6 ^ 3, ~0, 6 & 3)
+    print(parse_int("12"), parse_int("1x"), parse_float("2.5"), parse_float(""), int("-0x1F", 16) if false else int("1F", 16))
+    print(divmod(17, 5), min([3, 1]), max("a", "b"), any([x > 2 for x in [1, 3]]), reversed([1, 2]), round(3.14159, 3))
+    let m = {"b": 2, "a": 1}
+    print(m.keys(), m.values(), m.items(), m.pop("b"), m.pop("zz", -1), "a" in m, "b" not in m)
+    m.update({"c": 3}); print(m, m.copy() == m, sum(m.values()))
+    print({1, 2}, set([1, 1, 2]), {k: v for k, v in [("x", 1)]}, {x % 2 for x in range(5)})
+    for c, i in zip("ab", range(2)) { print(c, i, sep="-", end=" ") }
+    print(sqrt(16), atan2(0, 1), cos(0), log(1), isqrt(99), pi > 3, inf > 1e300, -inf)
+    let words = "the  quick brown".split()
+    words.insert(0, "x"); words.remove("quick"); words.extend(["y"]); print(words, words.count("x"))
+    print("a,b".split(","), " hi ".strip(), "x".join(["1", "2"]), "abc".find("z"), "Ab1".isalnum(), "7".zfill(3), "ab".center(6, "*"))
+    let line = read_line(); print(line)
+    if line != none { print(len(line)) }
+    print(read_lines(), read_line(), read_all() == "")
+    let t = (1, 2)
+    let (g, h) = t
+    print(g + h, t[1], not (g == 1) or h == 2)
+    let result = "long"
+        .upper()
+        .lower()
+    let cond = g == 1
+        and h == 2
+    print(result, cond)
+    let z = if g > 5 { "a" } elif g > 0 { "b" } else { "c" }
+    print(z)
+    eprint("to stderr")
+    exit(3)
+}

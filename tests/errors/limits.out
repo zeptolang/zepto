@@ -1,4 +1,4 @@
-limits.zepto:3:11: error: the limits must be whole numbers: write 1e309 without an exponent
+limits.zepto:3:11: error: the limit 1e309 is too large
         name: str(..1e309)
               ^
 limits.zepto:5:11: error: the limits must be whole numbers: write 1e-3 without an exponent

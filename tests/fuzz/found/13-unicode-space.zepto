@@ -1,0 +1,5 @@
+# compiler-13: split()/strip() do not treat \x1c-\x1f as space; splitlines() splits only at \n.
+# expect: output (Python)
+fn main() {
+    print(len("a\x1cb".split()), "a\x0db".splitlines(), "a\u{2028}b".splitlines(), len("\x1fx\x1f".strip()), "a\x0bb".splitlines())
+}

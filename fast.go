@@ -120,7 +120,7 @@ func topSorts(f *FnDecl) {
 					return false
 				}
 			case *Call:
-				if n.sortsList {
+				if _, inPlace := n.Fn.(*Field); n.sortsList && inPlace { // xs.sort(); sorted(xs) reads all of xs
 					if s := local(n.argv[0]); s != nil {
 						u := of(s)
 						u.sorts = append(u.sorts, n)
@@ -322,7 +322,7 @@ func optimize(p *Program) {
 
 // readOnly reports whether a route can't change anything that other requests see, so that it may run at
 // the same time as others of its kind. When in doubt it says no.
-func readOnly(r *RouteDecl, global map[*Sym]bool, constant map[*Sym]bool) bool {
+func readOnly(r *RouteDecl, global map[*Sym]bool, constant map[*Sym]bool, defaults []Expr) bool {
 	ok := true
 	seen := map[*FnDecl]bool{}
 	var fn func(f *FnDecl)
@@ -378,7 +378,90 @@ func readOnly(r *RouteDecl, global map[*Sym]bool, constant map[*Sym]bool) bool {
 			fn(p.callFn)
 		}
 	}
+	for _, d := range defaults { // a struct made by the route, or read from its body, runs them
+		check(d)
+	}
 	return ok
+}
+
+// mayRepeat reports whether a route touches nothing but tables: no global variable that can change, no
+// output, files, Go or fetch, in all code it can reach. Only such a route may run a second time after
+// a password hash (runtime/web.go, routeRun). When in doubt it says no.
+func mayRepeat(r *RouteDecl, global map[*Sym]bool, constant map[*Sym]bool, defaults []Expr) bool {
+	ok := true
+	outside := []string{"print", "eprint", "write_file", "append_file", "make_dir", "remove_file", "exit", "serve",
+		"read_all", "read_lines", "read_line", "input", "__fetch"}
+	seen := map[*FnDecl]bool{}
+	var fn func(f *FnDecl)
+	check := func(v any) {
+		visit(v, func(n any) bool {
+			switch n := n.(type) {
+			case *Ident:
+				if n.Sym != nil && global[n.Sym] && n.Sym.fn == nil && !constant[n.Sym] || n.alt != nil {
+					ok = false
+				}
+				if n.Sym != nil && n.Sym.fn != nil {
+					fn(n.Sym.fn)
+				}
+			case *Call:
+				if id, is := n.Fn.(*Ident); is && id.Sym == nil && slices.Contains(outside, id.Name) {
+					ok = false
+				}
+				if n.method != nil {
+					fn(n.method)
+				}
+				visitAll(n.argv, func(e Expr) { fnCheck(e, &ok, global, constant, fn) })
+			case *Field:
+				if n.goCode != nil || n.goVar != nil || n.alt != nil {
+					ok = false
+				}
+			}
+			return ok
+		})
+	}
+	fn = func(f *FnDecl) {
+		if !seen[f] && ok {
+			seen[f] = true
+			check(f.Body)
+			for _, p := range f.Params {
+				if p.Def != nil {
+					check(p.Def)
+				}
+			}
+		}
+	}
+	fn(r.fn)
+	for _, p := range r.Params {
+		if p.callFn != nil {
+			fn(p.callFn)
+		}
+	}
+	for _, d := range defaults { // a struct made by the route, or read from its body, runs them
+		check(d)
+	}
+	return ok
+}
+
+// fieldDefaults are the default values of the fields of all structs, tables and enum variants. Any
+// route may run them (a constructor, a body read from JSON, parse_json), so readOnly and mayRepeat look
+// at all of them. Defaults of parameters are seen with the functions and routes they belong to.
+func fieldDefaults(p *Program) (ds []Expr) {
+	add := func(fs []*Param) {
+		for _, f := range fs {
+			if f.Def != nil {
+				ds = append(ds, f.Def)
+			}
+		}
+	}
+	for _, s := range p.Structs {
+		add(s.Fields)
+	}
+	for _, e := range p.Enums {
+		for _, v := range e.Variants {
+			add(v.Fields)
+		}
+	}
+	return
 }
 
 func visitAll(es []Expr, f func(Expr)) {

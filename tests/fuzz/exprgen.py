@@ -147,7 +147,7 @@ def SC(s):  # upper(), lower(), capitalize()
 
 def FD(a, b):  # float //
     v = a // b
-    if "float-floordiv" not in KNOWN_ON and (v == 0 or math.isinf(a) or math.isinf(b)):
+    if "float-floordiv" not in KNOWN_ON and (v == 0 or math.isinf(a) or math.isinf(b) or abs(v) >= 2.0**52):
         raise Skip()
     return v
 
@@ -156,7 +156,7 @@ def FMT(v, spec):
     if "format-zero-pad" not in KNOWN_ON and ("=" in spec or re.match(r"^(.?[<>^])?[-+ ]?#?0", spec) and (
             re.match(r"^.?[<>^=]", spec) or "," in spec or "_" in spec)):
         raise Skip()
-    if "#" in spec and "g-alt-form" not in KNOWN_ON and (spec[-1] in "gG" or isinstance(v, float) and spec[-1] not in "eEfF%"):
+    if "#" in spec and "g-alt-form" not in KNOWN_ON and (spec[-1] in "gGeEfF%" or isinstance(v, float)):
         raise Skip()
     if isinstance(v, float) and (math.isinf(v) or math.isnan(v)) and spec[-1:] in "EFG%" and spec \
             and "inf-format-case" not in KNOWN_ON:

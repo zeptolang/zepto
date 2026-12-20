@@ -277,7 +277,9 @@ class Prog:
             env2 = dict(env)
             env2[a] = t
             if r.random() < 0.5:
-                self.emit(ind, f"let {f} = ({a}: {zt(t)}) => {self.e(rt2, env2)}")
+                body = self.e(rt2, env2)
+                body = f"({body})" if body.startswith("{") else body  # `{` would start a block
+                self.emit(ind, f"let {f} = ({a}: {zt(t)}) => {body}")
             else:
                 self.emit(ind, f"fn {f}({a}: {zt(t)}) -> {zt(rt2)} {{")
                 self.block(ind + 1, env2, objs, rt2, False, 0)

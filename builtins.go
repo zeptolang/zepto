@@ -76,7 +76,20 @@ func (c *checker) call(e *Call, want *Type) *Type {
 			return c.err(f.pos, "create a value with one of its variants", "`%s` is an enum", f.Name)
 		}
 		if isBuiltin(f.Name) {
-			return c.builtin(e, f.Name, want)
+			t := c.builtin(e, f.Name, want)
+			// sorted(row.parts), enumerate, zip, min and the like hand on what is in the list they get, and a
+			// function they are given may change it: then they get a copy of the part of the row.
+			if hands := carries(t) || slices.ContainsFunc(e.argv, func(a Expr) bool { return a != nil && a.Type() != nil && prune(a.Type()).K == kFn }); hands {
+				for _, a := range e.argv {
+					for cv, ok := a.(*Conv); ok; cv, ok = a.(*Conv) {
+						a = cv.X
+					}
+					if a != nil && rowField(a) != nil && a.Type() != nil && holdsParts(a.Type()) {
+						unborrow(a)
+					}
+				}
+			}
+			return t
 		}
 		c.args(e)
 		help := map[string]string{

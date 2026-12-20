@@ -373,11 +373,30 @@ func (c *checker) rows() {
 			return v
 		}
 		looks[m] = false // while it is looked at: a method that calls itself is not trusted
-		looks[m] = m.sym != nil && looksOnly(m.Body, m.sym, method)
+		looks[m] = m.sym != nil && looksOnly(m.Body, m.sym, method, true)
 		return looks[m]
 	}
-	seen := map[*Call]bool{}
+	seen, dropped := map[*Call]bool{}, map[*Call]bool{}
 	each := func(n any) bool {
+		if st, ok := n.(*ExprStmt); ok {
+			if call, ok := st.X.(*Call); ok {
+				dropped[call] = true // its result is not used
+			}
+		}
+		// a loop over a list of a row that only looks at its elements needs no copies of them
+		looks := func(in Expr, pat *LetPat, body any) {
+			if rowField(in) != nil && pat.sym != nil && pat.Subs == nil && prune(in.Type()).K == kList {
+				pat.looks = looksOnly(body, pat.sym, method, false)
+			}
+		}
+		switch n := n.(type) {
+		case *ForStmt:
+			looks(n.In, n.Pat, n.Body)
+		case *Comp:
+			for _, cl := range n.Clauses {
+				looks(cl.In, cl.Names, n)
+			}
+		}
 		call, ok := n.(*Call)
 		if !ok || call.emit == nil || len(call.argv) == 0 || seen[call] {
 			return true
@@ -397,7 +416,8 @@ func (c *checker) rows() {
 			for cv, ok := a.(*Conv); ok; cv, ok = a.(*Conv) {
 				a = cv.X
 			}
-			if f != nil && i < len(f.Params) && rowField(a) != nil && clonable(a.Type()) && changesPlainly(f.Body, f.Params[i].sym) {
+			// a function that gives something back may give back the changed copy, or what it found in it
+			if f != nil && i < len(f.Params) && (dropped[call] || f.Ret == nil) && rowField(a) != nil && clonable(a.Type()) && changesPlainly(f.Body, f.Params[i].sym) {
 				c.err(a.P(), "take it out, change it and put it back: `let x = row.part`, `"+f.Name+"(x)`, `row.part = x`",
 					"`%s` changes its `%s`, but it gets a copy: a part of a row is changed through the row", f.Name, f.Params[i].Name)
 			}
@@ -564,9 +584,11 @@ func changesPlainly(body any, s *Sym) (yes bool) {
 
 // looksOnly reports whether code surely neither changes what the variable s refers to nor lets it
 // out of its sight: it only reads, in place, parts that cannot change. When in doubt it says no.
-// method answers the same question for a method and its self.
-func looksOnly(body any, s *Sym, method func(*FnDecl) bool) bool {
+// method answers the same question for a method and its self. returned says that whoever gets what
+// the code returns gets a copy of it, as the caller of a method on a part of a row does.
+func looksOnly(body any, s *Sym, method func(*FnDecl) bool, returned bool) bool {
 	ok, fine := true, map[any]bool{}
+	called := map[*Field]bool{} // x.name of x.name(...): whether x is only looked at depends on the method
 	mark := func(e Expr) {
 		for cv, isConv := e.(*Conv); isConv; cv, isConv = e.(*Conv) {
 			e = cv.X
@@ -578,7 +600,7 @@ func looksOnly(body any, s *Sym, method func(*FnDecl) bool) bool {
 			return
 		}
 		el := elemOf(prune(in.Type()))
-		if el == nil || !clonable(el) || pat.sym != nil && looksOnly(body, pat.sym, method) {
+		if el == nil || !clonable(el) || pat.sym != nil && looksOnly(body, pat.sym, method, returned) {
 			mark(in)
 		}
 	}
@@ -589,7 +611,9 @@ func looksOnly(body any, s *Sym, method func(*FnDecl) bool) bool {
 				ok = ok && rootSym(t) != s
 			}
 		case *Field:
-			mark(n.X)
+			if !called[n] {
+				mark(n.X)
+			}
 		case *Index:
 			mark(n.X)
 		case *Unwrap:
@@ -599,7 +623,7 @@ func looksOnly(body any, s *Sym, method func(*FnDecl) bool) bool {
 				mark(n.X)
 			}
 		case *ReturnStmt: // who calls a method on a part of a row gets a copy of what it returns
-			if n.X != nil {
+			if n.X != nil && returned {
 				mark(n.X)
 			}
 		case *Compare:
@@ -616,7 +640,8 @@ func looksOnly(body any, s *Sym, method func(*FnDecl) bool) bool {
 			plain := !clonable(n.t) && !slices.ContainsFunc(n.argv, func(a Expr) bool { return a.Type() != nil && prune(a.Type()).K == kFn })
 			switch f := n.Fn.(type) {
 			case *Field:
-				if rootSym(f.X) == s && plain && (n.method != nil && method(n.method) || n.method == nil && !changing[f.Name]) {
+				called[f] = true
+				if rootSym(f.X) != s || plain && (n.method != nil && method(n.method) || n.method == nil && !changing[f.Name]) {
 					mark(f.X)
 				}
 			case *Ident:

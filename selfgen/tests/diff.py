@@ -1,6 +1,8 @@
 """The generator written in Zepto (zc emit-ir) against the one in Go (zepto build --native --emit-ir), see diff.sh.
 
-usage: diff.py ZEPTO ZC [--bench DIR] [--random N] [--seed S] [--sample K] [--jobs J] [--keep DIR] [--only SET]
+usage: diff.py ZEPTO ZC [--bench DIR] [--random N] [--seed S] [--sample K] [--jobs J] [--keep DIR] [--only SET] [--bin 1]
+
+With --bin 1, for a program built, also the executables of `zc build` and `zepto build --native`, for both targets.
 
 The unit is one program. For each: the Go generator writes the text of the module (exit 0), or refuses
 the program (exit 4, `native: ... is not supported yet`), or the checker refuses it (exit 1). zc must do
@@ -27,7 +29,7 @@ def main():
     if len(a) < 2:
         sys.exit(__doc__)
     zepto, zc = (os.path.abspath(x) for x in a[:2])
-    bench, nrand, seed, sample, jobs, keep, only = None, 3000, "1", None, 3, None, None
+    bench, nrand, seed, sample, jobs, keep, only, bins = None, 3000, "1", None, 3, None, None, False
     i = 2
     while i < len(a):
         if a[i] == "--bench": bench = a[i + 1]
@@ -37,6 +39,7 @@ def main():
         elif a[i] == "--jobs": jobs = int(a[i + 1])
         elif a[i] == "--keep": keep = os.path.abspath(a[i + 1])
         elif a[i] == "--only": only = a[i + 1]
+        elif a[i] == "--bin": bins = a[i + 1] == "1"
         else: sys.exit(__doc__)
         i += 2
     sys.argv = [sys.argv[0]]
@@ -93,8 +96,17 @@ def main():
                     detail = f"zc exit {s.returncode}: " + s.stderr.decode(errors="replace").strip()[:300]
                 else:
                     x, y = open(ga, "rb").read(), open(gb, "rb").read()
-                    if x == y:
+                    if x == y and not bins:
                         return "same", "built"
+                    if x == y:  # and the executables of both, for both targets
+                        for target in ["linux/arm64", "darwin/arm64"]:
+                            e2 = dict(os.environ, ZEPTO_TARGET=target)
+                            ea, eb = os.path.join(t, "a.bin"), os.path.join(t, "b.bin")
+                            r2 = subprocess.run([zepto, "build", "--native", "-o", ea, path], env=e2, capture_output=True, timeout=600)
+                            s2 = subprocess.run([zc, "build", path, "-o", eb, "--target", target], env=e2, capture_output=True, timeout=600)
+                            if r2.returncode != 0 or s2.returncode != 0 or open(ea, "rb").read() != open(eb, "rb").read():
+                                return "different", f"executables for {target} differ (exit {r2.returncode}, {s2.returncode}) " + s2.stderr.decode(errors="replace")[:200]
+                        return "same", "built, executables the same"
                     xl, yl = x.split(b"\n"), y.split(b"\n")
                     at = next((n for n in range(min(len(xl), len(yl))) if xl[n] != yl[n]), min(len(xl), len(yl)))
                     detail = f"text differs at line {at + 1}: go {xl[at][:120] if at < len(xl) else b'(end)'} / zc {yl[at][:120] if at < len(yl) else b'(end)'}"

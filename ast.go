@@ -241,11 +241,12 @@ type Param struct {
 
 // LetPat is a name or a tuple of patterns on the left of let and for.
 type LetPat struct {
-	Pos  Pos
-	Name string
-	Subs []*LetPat
-	sym  *Sym
-	t    *Type
+	Pos   Pos
+	Name  string
+	Subs  []*LetPat
+	sym   *Sym
+	t     *Type
+	looks bool // a loop variable over a list of a row that is only looked at: the elements are not copied
 }
 
 type Block struct {

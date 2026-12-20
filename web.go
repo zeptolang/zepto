@@ -250,6 +250,39 @@ func borrow(e Expr) {
 	}
 }
 
+// unborrow takes back what borrow said: the value is read as a copy.
+func unborrow(e Expr) {
+	switch x := e.(type) {
+	case *Field:
+		x.borrowed = false
+	case *Index:
+		x.borrowed = false
+	case *Unwrap:
+		x.borrowed = false
+	}
+}
+
+// carries reports whether a value of the type can hold something that can be changed in place.
+func carries(t *Type) bool {
+	if t = prune(t); t == nil {
+		return false
+	}
+	switch t.K {
+	case kTuple, kOpt:
+		return slices.ContainsFunc(t.Args, carries)
+	}
+	return clonable(t)
+}
+
+// holdsParts reports whether what is inside a list, map, set or optional value can be changed in place.
+func holdsParts(t *Type) bool {
+	switch t = prune(t); t.K {
+	case kList, kMap, kSet, kOpt:
+		return carries(t.Args[len(t.Args)-1])
+	}
+	return false
+}
+
 var changing = map[string]bool{"append": true, "extend": true, "insert": true, "pop": true, "remove": true, "sort": true, "reverse": true,
 	"clear": true, "setdefault": true, "update": true, "add": true, "discard": true}
 
@@ -596,6 +629,16 @@ func (g *gen) clone(t *Type) string {
 	case kOpt:
 		if f := g.clone(t.Args[0]); f != "" {
 			return "func(o " + g.typ(t) + ") " + g.typ(t) + " { if o.ok { o.v = " + f + "(o.v) }; return o }"
+		}
+	case kTuple: // a tuple cannot change, but what is in it can
+		body := ""
+		for i, a := range t.Args {
+			if f := g.clone(a); f != "" {
+				body += fmt.Sprintf("t.F%d = %s(t.F%d); ", i, f, i)
+			}
+		}
+		if body != "" {
+			return "func(t " + g.typ(t) + ") " + g.typ(t) + " { " + body + "return t }"
 		}
 	case kStruct:
 		name := "clone_" + t.Struct.Name

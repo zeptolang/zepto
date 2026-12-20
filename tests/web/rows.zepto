@@ -10,6 +10,15 @@ struct Part {
         self.qty += 1
     }
 
+    fn twice(self) {
+        self.bump()
+        self.bump()
+    }
+
+    fn tag(self, t: str) {
+        self.tags.append(t)
+    }
+
     fn label(self) -> str {
         return f"{self.name} x{self.qty}"
     }
@@ -88,6 +97,54 @@ route POST "/boxes/{id}/back" (id: int) -> Box {
     let ps = b.parts
     ps.append(Part("c", 1))
     b.parts = ps
+    return b
+}
+
+# A method that changes its struct through another method, or through a list in it, changes the row.
+route POST "/boxes/{id}/methods" (id: int, undo: bool = false) -> Box {
+    let b = box(id)
+    b.parts[0].twice()
+    b.parts[1].tag("m")
+    if undo { fail(418, "undo") }
+    return b
+}
+
+# What a built-in function makes of a part of a row holds copies, too.
+route POST "/boxes/{id}/handed" (id: int) -> int {
+    let b = box(id)
+    let n = 0
+    for i, p in enumerate(b.parts) {
+        p.qty += 100
+        n += p.qty + i
+    }
+    for p, k in zip(b.parts, [1, 2, 3]) {
+        p.qty += k
+        n += p.qty
+    }
+    let by_qty = sorted(b.parts, key=p => p.qty)
+    by_qty[0].qty += 100
+    let back = reversed(b.parts)
+    back[0].tags.append("r")
+    let all = list(b.parts)
+    all[0].qty = 100
+    let least = min(b.parts, key=p => p.qty)
+    least.qty = 100
+    let pairs = b.by.items()
+    pairs[0][1].qty += 100
+    let rows = sorted(b.grid)
+    rows[0].append(100)
+    return n + by_qty[0].qty + len(back[0].tags) + all[0].qty + least.qty + pairs[0][1].qty + len(rows[0])
+}
+
+fn with_tag(xs: [str], t: str) -> [str] {
+    xs.append(t)
+    return xs
+}
+
+# A function gets a copy of a part, and what it gives back can be put into the row.
+route POST "/boxes/{id}/given" (id: int) -> Box {
+    let b = box(id)
+    b.tags = with_tag(b.tags, "w")
     return b
 }
 

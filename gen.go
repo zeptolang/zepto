@@ -724,7 +724,9 @@ func (g *gen) loop(e Expr, pat *LetPat, body func()) {
 		case kList:
 			l := g.tmp()
 			pre = fmt.Sprintf("for %s, %s := 0, %s; %s < len(%s.a); %s++ {", i, l, x, i, l, i)
-			elem = g.ownElem(e, 0, l+".a["+i+"]")
+			if elem = l + ".a[" + i + "]"; !pat.looks {
+				elem = g.ownElem(e, 0, elem)
+			}
 		case kStr:
 			pre = fmt.Sprintf("for %s := (strIter{s: %s}); %s.next(); {", i, x, i)
 			elem = i + ".c"

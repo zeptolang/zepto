@@ -1,0 +1,204 @@
+# Reference Zepto service for independent adversarial comparison (Go 0.2.5 vs C native runtime).
+struct Addr { city: str, zip: int(0..99999) = 0 }
+struct Node { next: Node? = none }
+struct RecA { b: RecB? = none, x: int(0..5) = 0 }
+struct RecB { a: RecA? = none }
+struct Mid { a: Addr }
+struct Dia { left: Mid, right: Mid }
+
+enum Side { Left, Right }
+enum Chain { End, Next(Chain) }
+enum Shape { Dot, At2(note: str?, a: Addr), Wrap2(int, Addr) }
+
+table Adv {
+    js: Json = Json.JNull
+    nd: Node? = none
+    ch: Chain = Chain.End
+    rb: RecB? = none
+    ra: RecA? = none
+    dia: Dia? = none
+    sh: Shape = Shape.Dot
+    la: [[Addr]] = []
+    ta: (int, Addr)? = none
+    msa: {str: Addr} = {}
+    mia: {int: Addr} = {}
+    name: str = ""
+}
+
+table IdTab {
+    name: str unique
+    n: int(0..9) = 0
+}
+
+table IdChild {
+    p: IdTab.id cascade
+    op: IdTab.id? = none
+}
+
+table UniTab {
+    a: int unique
+    b: float unique
+    c: bool unique
+    d: str unique
+    e: Side unique
+    f: int? unique
+    g: float? unique
+    h: str? unique
+    i: Side? unique
+    j: (int, str) unique
+    k: (float, bool)? unique
+}
+
+struct Op {
+    k: str
+    t: str = ""
+    id: int = 0
+    n: int = 0
+    s: str = ""
+    s2: str = ""
+    x: int = 0
+    leaf: bool = false
+    try_: bool = false
+}
+
+fn build_json(kind: str, depth: int, leaf: bool) -> Json {
+    let j: Json = Json.JInt(0) if leaf else Json.JNull
+    for i in range(depth) {
+        if kind == "map" {
+            let m: {str: Json} = {}
+            if i > 0 or leaf { m["a"] = j }
+            j = Json.JMap(m)
+        } else {
+            if i > 0 or leaf { j = Json.JList([j]) } else { j = Json.JList([]) }
+        }
+    }
+    return j
+}
+
+fn build_node(depth: int) -> Node? {
+    let cur: Node? = none
+    for i in range(depth) { cur = Node(cur) }
+    return cur
+}
+
+fn build_chain(depth: int) -> Chain {
+    let cur: Chain = Chain.End
+    for i in range(depth) { cur = Chain.Next(cur) }
+    return cur
+}
+
+fn build_reca(pairs: int) -> RecA? {
+    let cur: RecA? = none
+    for i in range(pairs) { cur = RecA(RecB(cur), 1) }
+    return cur
+}
+
+fn dump() -> str {
+    return to_json([r for r in Adv]) + "\n" + to_json([r for r in IdTab]) + "\n" + to_json([r for r in IdChild])
+}
+
+fn run_op(o: Op) -> str {
+    match o.k {
+        "init" => { return str(Adv.add().id) }
+        "deep_json" => {
+            let r = Adv.get(o.id)!
+            r.js = build_json(o.t, o.n, o.leaf)
+        }
+        "deep_node" => {
+            let r = Adv.get(o.id)!
+            r.nd = build_node(o.n)
+        }
+        "deep_chain" => {
+            let r = Adv.get(o.id)!
+            r.ch = build_chain(o.n)
+        }
+        "deep_reca" => {
+            let r = Adv.get(o.id)!
+            r.ra = build_reca(o.n)
+        }
+        "deep_mixed" => {
+            # row({) + ta([) + Addr({) -> wait: test mixed nesting of depth o.n inside Json inside msa?
+            # Put a Json list of depth o.n inside js, or wrap inside ta=(1, Addr) + la=[[Addr]]?
+            # Here: msa has {s: Addr} (2 levels), or js has list/map alternating depth o.n!
+            let r = Adv.get(o.id)!
+            let j: Json = Json.JInt(0) if o.leaf else Json.JNull
+            for i in range(o.n) {
+                if i % 2 == 0 {
+                    let m: {str: Json} = {}
+                    if i > 0 or o.leaf { m["x"] = j }
+                    j = Json.JMap(m)
+                } else {
+                    if i > 0 or o.leaf { j = Json.JList([j]) } else { j = Json.JList([]) }
+                }
+            }
+            r.js = j
+        }
+        "touch" => {
+            let r = Adv.get(o.id)!
+            r.name = o.s
+        }
+        "nr_at2" => {
+            let r = Adv.get(o.id)!
+            r.sh = Shape.At2(none, Addr(o.s, o.n))
+        }
+        "nr_wrap2" => {
+            let r = Adv.get(o.id)!
+            r.sh = Shape.Wrap2(7, Addr(o.s, o.n))
+        }
+        "nr_la" => {
+            let r = Adv.get(o.id)!
+            r.la = [[Addr("ok", 1)], [Addr("ok", 2), Addr(o.s, o.n)]]
+        }
+        "nr_ta" => {
+            let r = Adv.get(o.id)!
+            r.ta = (5, Addr(o.s, o.n))
+        }
+        "nr_msa_dead" => {
+            let r = Adv.get(o.id)!
+            let m: {str: Addr} = {"del": Addr("bad", 999999), "ok": Addr("ok", 1)}
+            m.pop("del")
+            m[o.s] = Addr("bad2", o.n)
+            r.msa = m
+        }
+        "nr_mia" => {
+            let r = Adv.get(o.id)!
+            let m: {int: Addr} = {0: Addr("ok", 1)}
+            m[o.x] = Addr(o.s, o.n)
+            r.mia = m
+        }
+        "nr_rb" => {
+            let r = Adv.get(o.id)!
+            r.rb = RecB(RecA(none, o.n))
+        }
+        "nr_dia" => {
+            let r = Adv.get(o.id)!
+            r.dia = Dia(Mid(Addr("l", o.x)), Mid(Addr("r", o.n)))
+        }
+        "id_add" => { return str(IdTab.add(name=o.s, n=o.n).id) }
+        "id_set" => { IdTab.get(o.id)!.name = o.s }
+        "id_del" => { IdTab.get(o.id)!.delete() }
+        "ch_add" => {
+            let op_v: int? = none if o.x == 0 and o.t == "none" else o.x
+            return str(IdChild.add(p=o.id, op=op_v).id)
+        }
+        "dump" => { return dump() }
+        "fail" => { fail(418, "undone") }
+        _ => { fail("unknown " + o.k) }
+    }
+    return "ok"
+}
+
+route POST "/run" (req: Request) -> str {
+    let ops: [Op] = parse_json(req.text())
+    let out: [str] = []
+    for o in ops {
+        if o.try_ {
+            try { out.append(run_op(o)) } catch e { out.append("caught " + e) }
+        } else {
+            out.append(run_op(o))
+        }
+    }
+    return " | ".join(out)
+}
+
+fn main() { serve(port=int(args()[0]), data=args()[1]) }

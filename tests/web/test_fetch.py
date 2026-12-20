@@ -1,0 +1,224 @@
+"""fetch: a request to another service. While a route waits in it, other requests run; it is allowed only
+before the first change to a table; a network error or a timeout is a fail that try catches; any status
+is a result. A route that hashes a password also gives up the lock, and runs once more if others wrote
+meanwhile, so a check before the hash still holds. Run with the race detector too.
+
+    python3 tests/web/test_fetch.py path/to/zepto
+"""
+import json, os, sys, threading, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+from hunt_lib import Checks, args, build, log_text, races, start
+
+PROGRAM = r'''
+table Note { text: str }
+table User { name: str, password: str }
+
+fn up(path: str) -> str { return f"http://127.0.0.1:{env("UPSTREAM")!}{path}" }
+
+route GET "/slow" (secs: float) -> str {
+    let r = fetch(up(f"/sleep?secs={secs}"))
+    return f"{r.status} {r.body}"
+}
+
+route POST "/slow-then-add" (secs: float) -> 201 {str: int} {
+    let r = fetch(up(f"/sleep?secs={secs}"))
+    return {"id": Note.add(text=r.body).id}
+}
+
+route POST "/notes" (text: str = body) -> 201 {str: int} {
+    return {"id": Note.add(text=text).id}
+}
+
+route GET "/notes/count" () -> int { return len(Note) }
+
+route POST "/add-then-fetch" () -> str {
+    Note.add(text="must be undone")
+    return fetch(up("/sleep?secs=0")).body
+}
+
+fn helper() -> str { return fetch(up("/sleep?secs=0")).body }
+
+route POST "/add-then-helper" () -> str {
+    Note.add(text="must be undone too")
+    return helper()
+}
+
+route POST "/timeout" () -> str {
+    try {
+        return fetch(up("/sleep?secs=3"), timeout=0.3).body
+    } catch e {
+        return f"caught: {e}"
+    }
+}
+
+route GET "/bad-address" (url: str) -> str {
+    try {
+        return fetch(url).body
+    } catch e {
+        return f"caught: {e}"
+    }
+}
+
+route GET "/status/{n}" (n: int) -> {str: str} {
+    let r = fetch(up(f"/status/{n}"))
+    return {"status": str(r.status), "body": r.body, "type": r.type, "x": r.headers.get("x-upstream", "?")}
+}
+
+route POST "/echo" (how: str) -> str {
+    if how == "json" {
+        return fetch(up("/echo"), method="POST", body=to_json({"a": 1})).body
+    }
+    if how == "text" {
+        return fetch(up("/echo"), method="PUT", body="hi", headers={"content-type": "text/plain", "X-Key": "k1"}).body
+    }
+    return fetch(up("/echo?q=1"), "DELETE").body
+}
+
+route POST "/register" (name: str = body, password: str = body) -> 201 str {
+    if User.find(name=name) != none { fail(409, "this name is taken") }
+    User.add(name=name, password=hash_password(password))
+    return "ok"
+}
+
+route GET "/users/count" (name: str) -> int { return len(User.all(name=name)) }
+
+route POST "/bad-status" (n: int) -> Response {
+    Note.add(text="bad status")
+    return Response("x", status=n)
+}
+
+route GET "/health" () -> str { return "ok" }
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1])
+}
+'''
+
+
+class Upstream(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+
+    def answer(self, status, body, kind="text/plain"):
+        b = body.encode()
+        self.send_response(status)
+        self.send_header("Content-Type", kind)
+        self.send_header("X-Upstream", "yes")
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        try:
+            self.wfile.write(b)
+        except BrokenPipeError:   # the route stopped waiting (the timeout test)
+            pass
+
+    def any(self):
+        u = urlparse(self.path)
+        n = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(n).decode() if n else ""
+        if u.path == "/sleep":
+            time.sleep(float(parse_qs(u.query)["secs"][0]))
+            return self.answer(200, "slept")
+        if u.path.startswith("/status/"):
+            return self.answer(int(u.path.split("/")[2]), "from upstream", "application/json")
+        if u.path == "/echo":
+            h = {k.lower(): v for k, v in self.headers.items()}
+            return self.answer(200, json.dumps({"method": self.command, "path": self.path, "body": body,
+                                                "type": h.get("content-type", ""), "key": h.get("x-key", "")}))
+        self.answer(404, "no")
+
+    do_GET = do_POST = do_PUT = do_DELETE = any
+
+
+def main():
+    zepto, opts = args()
+    up = ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
+    threading.Thread(target=up.serve_forever, daemon=True).start()
+    os.environ["UPSTREAM"] = str(up.server_address[1])
+    c = Checks("test_fetch")
+    for race in (False, True):
+        s = start(build(zepto, PROGRAM, race=race))
+        try:
+            check(c, s, race)
+        finally:
+            if race:
+                c(races(s) == 0, "the race detector finds nothing", log_text(s)[-2000:])
+            s.close()
+    up.shutdown()
+    c.done()
+
+
+def timed(f):
+    t = time.time()
+    r = f()
+    return r, time.time() - t
+
+
+def check(c, s, race):
+    tag = " (race detector)" if race else ""
+    # other requests run while a route waits in fetch, also ones that change tables
+    out = {}
+    slow = threading.Thread(target=lambda: out.update(a=s.get("/slow?secs=2", timeout=10)))
+    slow2 = threading.Thread(target=lambda: out.update(b=s.post("/slow-then-add?secs=2", timeout=10)))
+    slow.start(); slow2.start()
+    time.sleep(0.3)
+    r, t = timed(lambda: s.post("/notes", json={"text": "while waiting"}))
+    c(r.status == 201 and t < 1.0, "a change runs while two routes wait in fetch" + tag, (r.status, round(t, 2)))
+    r, t = timed(lambda: s.get("/health"))
+    c(r.status == 200 and t < 1.0, "a read runs while two routes wait in fetch" + tag, round(t, 2))
+    slow.join(); slow2.join()
+    c(out["a"].status == 200 and out["a"].text == "200 slept", "the slow fetch gives the answer" + tag, (out["a"].status, out["a"].text))
+    c(out["b"].status == 201, "a change after fetch is stored" + tag, out["b"].status)
+    c(s.get("/notes/count").text == "2", "both notes are stored" + tag, s.get("/notes/count").text)
+
+    # fetch after a change: a runtime error, and the change is undone
+    for path in ("/add-then-fetch", "/add-then-helper"):
+        r = s.post(path)
+        c(r.status == 500, f"{path}: fetch after a change is an error" + tag, (r.status, r.text))
+    c(s.get("/notes/count").text == "2", "the changes before the fetch are undone" + tag, s.get("/notes/count").text)
+    c("fetch must come before the first change to a table" in log_text(s), "the log says to fetch first" + tag)
+
+    # a timeout and a bad address are fails that try catches
+    r, t = timed(lambda: s.post("/timeout"))
+    c(r.text.startswith("caught: fetch http://127.0.0.1:") and "no answer within 0.3 seconds" in r.text and t < 2,
+      "a timeout is caught" + tag, (r.text, round(t, 2)))
+    for bad in ("ftp://x.test/", "nonsense", "http://127.0.0.1:1/"):
+        r = s.get("/bad-address?url=" + bad)
+        c(r.status == 200 and r.text.startswith(f"caught: fetch {bad}: "), f"a bad address {bad} is caught" + tag, r.text)
+
+    # any status is a result
+    for n in (200, 201, 404, 500):
+        r = s.get(f"/status/{n}")
+        want = {"status": str(n), "body": "from upstream", "type": "application/json", "x": "yes"}
+        c(r.status == 200 and r.json() == want, f"status {n} of the other service is a result" + tag, r.text)
+
+    # what is sent
+    e = json.loads(s.post("/echo?how=json").text)
+    c(e == {"method": "POST", "path": "/echo", "body": '{"a": 1}', "type": "application/json", "key": ""},
+      "a body is sent as JSON" + tag, e)
+    e = json.loads(s.post("/echo?how=text").text)
+    c(e["method"] == "PUT" and e["body"] == "hi" and e["type"] == "text/plain" and e["key"] == "k1",
+      "headers are sent, a Content-Type of the program wins" + tag, e)
+    e = json.loads(s.post("/echo?how=delete").text)
+    c(e["method"] == "DELETE" and e["path"] == "/echo?q=1" and e["type"] == "", "a method as second argument" + tag, e)
+
+    # a check before hash_password holds although the lock is given up while it hashes
+    name = "same" + tag.strip(" ()").replace(" ", "")
+    got = s.parallel([lambda: s.post("/register", json={"name": name, "password": "password1"}).status for _ in range(12)])
+    c(sorted(got) == [201] + [409] * 11, "of 12 registrations of one name one succeeds" + tag, sorted(got))
+    c(s.get(f"/users/count?name={name}").text == "1", "one user is stored" + tag, s.get(f"/users/count?name={name}").text)
+
+    # a status that HTTP has not is a 500, and the route changes nothing
+    before = s.get("/notes/count").text
+    for n in (0, 99, 100, 999):
+        r = s.post(f"/bad-status?n={n}")
+        c(r.status == 500, f"Response(status={n}) is a 500" + tag, r.status)
+    c(s.get("/notes/count").text == before, "and its change is undone" + tag, s.get("/notes/count").text)
+
+    # 405 names the allowed methods
+    r = s.request("DELETE", "/notes")
+    c(r.status == 405 and r.headers.get("allow") == "POST", "405 has Allow" + tag, (r.status, r.headers.get("allow")))
+    r = s.request("PUT", "/health")
+    c(r.status == 405 and r.headers.get("allow") == "GET, HEAD", "405 of a GET route allows HEAD too" + tag, r.headers.get("allow"))
+
+
+main()

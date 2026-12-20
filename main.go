@@ -264,6 +264,7 @@ func compile(files []*Source, dir bool, hint func(name string) string) (code, er
 	if len(prog.Routes) > 0 || strings.Contains(src, "Response") || strings.Contains(src, "Request") {
 		addPrelude(prog, webPrelude)
 	}
+	servicePrelude(prog, src) // web.go
 	if strings.Contains(src, "parse_date") || strings.Contains(src, "Date") {
 		addPrelude(prog, datePrelude)
 	}

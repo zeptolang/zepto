@@ -139,6 +139,62 @@ fn parse_date(s: str) -> Date? {
 }
 `
 
+// fetchPrelude gives fetch its named arguments and their defaults.
+const fetchPrelude = `
+fn fetch(url: str, method: str = "GET", body: str = "", headers: {str: str} = {}, timeout: float = 10.0) -> Response {
+    return __fetch(url, method, body, headers, timeout)
+}
+`
+
+// servicePrelude adds what a program needs for fetch. Programs that do not mention it get nothing,
+// so their code stays as it was.
+func servicePrelude(prog *Program, src string) {
+	if strings.Contains(src, "fetch") {
+		addPrelude(prog, webPrelude)
+		addPrelude(prog, fetchPrelude)
+	}
+}
+
+// Built-in functions of services that are not called by name in programs: the prelude wraps them.
+func init() { builtinNames = append(builtinNames, "__fetch") }
+
+// serviceBuiltin checks the built-in functions of this file; ok is false for other names.
+func (c *checker) serviceBuiltin(e *Call, name string) (t *Type, ok bool) {
+	switch name {
+	case "__fetch":
+		resp := c.types["Response"]
+		if !c.count(e, name, 5, 5) || resp == nil {
+			return tyErr, true
+		}
+		for i, at := range []*Type{tyStr, tyStr, tyStr, mapOf(tyStr, tyStr), tyFloat} {
+			c.checkTo(&e.Args[i], at, "an argument of `fetch`")
+		}
+		e.argv = e.Args
+		e.emit = func(g *gen, a []string) string {
+			g.once("fetchAnswer", func() {
+				g.emit("func fetchAnswer(a *webAnswer) *S_Response { return &S_Response{F_body: a.body, F_status: a.status, F_type: a.kind, F_headers: a.headers} }")
+			})
+			return "fetchAnswer(fetch_(" + strings.Join(a, ", ") + "))"
+		}
+		c.releases(e)
+		return resp, true
+	}
+	return nil, false
+}
+
+// releases marks a call during which a route may give up the lock (fetch, hashing a password): the
+// route is then never one of those that only read and run side by side, so the lock it gives up is
+// the one that lets it run alone.
+func (c *checker) releases(e *Call) {
+	e.Impure, e.Changes = true, true
+	if emit := e.emit; emit != nil {
+		e.emit = func(g *gen, a []string) string {
+			g.once("releasing", func() { g.emit("func init() { releasing = true }") })
+			return emit(g, a)
+		}
+	}
+}
+
 func addPrelude(prog *Program, text string) {
 	extra, d := parse(text)
 	if d != nil {
@@ -150,6 +206,9 @@ func addPrelude(prog *Program, text string) {
 	}
 	for _, s := range prog.Structs {
 		names[s.Name] = true
+	}
+	for _, l := range prog.Lets { // a program's own `let fetch = ...` keeps the name
+		names[l.Pat.Name] = true
 	}
 	for _, f := range extra.Fns {
 		f.Pos, f.Prelude = Pos{}, true

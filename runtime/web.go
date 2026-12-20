@@ -20,6 +20,7 @@ import (
 	"os/signal"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -262,8 +263,9 @@ func (q *webRequest) param(name string) (string, bool) {
 	return v[0], true
 }
 
-// findRoute prefers plain text over {name}, from left to right.
-func findRoute(method string, parts []string) (best *route, vars map[string]string, known bool) {
+// findRoute prefers plain text over {name}, from left to right. allow lists the methods of the
+// routes with this path.
+func findRoute(method string, parts []string) (best *route, vars map[string]string, allow []string) {
 	score := ""
 	for i := range routes {
 		r := &routes[i]
@@ -290,7 +292,12 @@ func findRoute(method string, parts []string) (best *route, vars map[string]stri
 		if len(s) != len(parts) {
 			continue
 		}
-		known = true
+		if !slices.Contains(allow, r.method) {
+			allow = append(allow, r.method)
+			if r.method == "GET" {
+				allow = append(allow, "HEAD")
+			}
+		}
 		if (r.method == method || r.method == "GET" && method == "HEAD") && s > score {
 			best, vars, score = r, v, s
 		}
@@ -305,10 +312,13 @@ func jsonError(status int, msg string) *webAnswer {
 // answer runs a route: alone, and either completely or without any effect.
 func answer(r *http.Request, maxBody int) (a *webAnswer) {
 	q := &webRequest{r: r}
-	found, vars, known := findRoute(r.Method, splitPath(r.URL.EscapedPath()))
+	found, vars, allow := findRoute(r.Method, splitPath(r.URL.EscapedPath()))
 	if found == nil {
-		if known {
-			return jsonError(405, "this method is not allowed here")
+		if allow != nil {
+			a = jsonError(405, "this method is not allowed here")
+			a.headers = &Map[string, string]{}
+			a.headers.set("Allow", strings.Join(allow, ", "))
+			return a
 		}
 		return jsonError(404, "not found")
 	}
@@ -328,10 +338,26 @@ func answer(r *http.Request, maxBody int) (a *webAnswer) {
 	if found.reads {
 		lock.RLock()
 		defer lock.RUnlock()
-	} else {
-		lock.Lock()
-		defer lock.Unlock()
+		return attempt(found, q, nil)
 	}
+	lock.Lock()
+	defer lock.Unlock()
+	defer func() { writes++ }()
+	var run *routeRun
+	if releasing {
+		run = enterRun()
+		defer leaveRun()
+	}
+	if a = attempt(found, q, run); a == nil { // others wrote while a password was hashed: once more, alone
+		run.rerun, q.inside = true, false
+		a = attempt(found, q, run)
+	}
+	return a
+}
+
+// attempt runs the route once. It gives nil if the route has to run again (see routeRun).
+func attempt(found *route, q *webRequest, run *routeRun) (a *webAnswer) {
+	r := q.r
 	defer func() {
 		x := recover()
 		if x == nil {
@@ -339,6 +365,10 @@ func answer(r *http.Request, maxBody int) (a *webAnswer) {
 		}
 		if !found.reads {
 			rollback()
+		}
+		if run.again() {
+			a = nil
+			return
 		}
 		if h, ok := x.(httpError); ok {
 			a = jsonError(h.status, h.msg)
@@ -353,10 +383,218 @@ func answer(r *http.Request, maxBody int) (a *webAnswer) {
 		a = jsonError(500, "internal error")
 	}()
 	a = found.run(q)
+	if a.status < 200 || a.status > 599 { // before the changes are stored
+		failf("the status of an answer must be from 200 to 599, not %d", a.status)
+	}
+	if run.again() {
+		rollback()
+		return nil
+	}
 	if !found.reads {
 		commit()
 	}
 	return a
+}
+
+// --- giving up the lock while waiting ---
+
+// A route that changes tables holds the lock for its whole run, except while fetch waits and while a
+// password is hashed. While fetch waits others may change rows: SPEC says to read them again. A hash,
+// though, often stands between a check and the change it allows (register: find, then add), so if
+// another route wrote meanwhile, the route is undone and runs once more, from the start and alone
+// throughout; the hashes and the answers of fetch from the first run are used again, so the second
+// run is quick and asks no other service twice.
+type routeRun struct {
+	stale, rerun bool
+	hashes       map[string]string
+	fetches      []fetchRecord
+	next         int // the next fetch of the run
+}
+
+type fetchRecord struct {
+	key string
+	a   *webAnswer
+	err string
+}
+
+var (
+	releasing bool                    // the program calls fetch or hashes passwords
+	writes    int                     // routes that could have changed something; under the lock
+	runs      = map[int64]*routeRun{} // of the goroutines that run a route; under the lock
+)
+
+func (run *routeRun) again() bool { return run != nil && run.stale && !run.rerun }
+
+func enterRun() *routeRun {
+	run := &routeRun{hashes: map[string]string{}}
+	runs[goid()] = run
+	return run
+}
+
+func leaveRun() { delete(runs, goid()) }
+
+// currentRun is the run of a route that changes tables, or nil outside of one (main, a test, a route
+// that only reads).
+func currentRun() *routeRun {
+	if !releasing || len(runs) == 0 {
+		return nil
+	}
+	return runs[goid()]
+}
+
+func goid() int64 {
+	var b [64]byte
+	s := b[:runtime.Stack(b[:], false)]
+	s = s[len("goroutine "):]
+	var id int64
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			break
+		}
+		id = id*10 + int64(c-'0')
+	}
+	return id
+}
+
+// hashSlots leaves one processor to the other requests while many passwords are hashed at once.
+var hashSlots = make(chan bool, max(1, runtime.GOMAXPROCS(0)-1))
+
+func changed() bool { return len(tx.undo) > 0 || len(tx.changed) > 0 }
+
+// hashed computes a password hash without the lock where that is safe.
+func hashed(key string, f func() string) string {
+	run := currentRun()
+	if run == nil {
+		return f()
+	}
+	if h, ok := run.hashes[key]; ok {
+		return h
+	}
+	var h string
+	if run.rerun || changed() { // others must not see what this route has changed so far
+		h = f()
+	} else {
+		before := writes
+		goEnter()
+		func() {
+			defer goLeave()
+			hashSlots <- true
+			defer func() { <-hashSlots }()
+			h = f()
+		}()
+		run.stale = run.stale || writes != before
+	}
+	run.hashes[key] = h
+	return h
+}
+
+// --- fetch ---
+
+// fetchLimit is the largest answer fetch takes.
+const fetchLimit = 10 << 20
+
+// fetch_ asks another service. While it waits, a route gives up the lock, so it may only do so before
+// its first change: others would see the change, and could not tell it from their own (tx is shared).
+func fetch_(address, method, body string, headers *Map[string, string], timeout float64) *webAnswer {
+	run := currentRun()
+	if run != nil && changed() {
+		fail("fetch must come before the first change to a table: call fetch first, then change rows")
+	}
+	if !(timeout > 0) {
+		fail("fetch: the timeout must be more than 0 seconds")
+	}
+	// what Go needs is copied while the lock is held: the program may change the map meanwhile
+	h := http.Header{}
+	typed := false
+	for it := headers.iter(); it.next(); {
+		h.Set(it.k, it.v)
+		typed = typed || strings.EqualFold(it.k, "Content-Type")
+	}
+	if body != "" && !typed {
+		h.Set("Content-Type", "application/json")
+	}
+	key := ""
+	if run != nil { // a second run answers from what the first one got
+		key = method + " " + address + "\x00" + body + "\x00" + fmt.Sprint(h)
+		if run.next < len(run.fetches) && run.fetches[run.next].key == key {
+			f := run.fetches[run.next]
+			run.next++
+			if f.err != "" {
+				fail(f.err)
+			}
+			return f.a.copy()
+		}
+	}
+	var a *webAnswer
+	why := ""
+	if run != nil {
+		goEnter()
+		a, why = fetchNow(address, method, body, h, timeout)
+		goLeave()
+		if !run.rerun {
+			run.fetches = append(run.fetches, fetchRecord{key, a, why})
+			run.next++
+		}
+	} else {
+		a, why = fetchNow(address, method, body, h, timeout)
+	}
+	if why != "" {
+		fail(why)
+	}
+	return a.copy()
+}
+
+// fetchNow runs without the lock: it touches nothing of the program.
+func fetchNow(address, method, body string, h http.Header, timeout float64) (*webAnswer, string) {
+	where := "fetch " + address + ": "
+	u, err := url.Parse(address)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return nil, where + "the address must start with http:// or https://"
+	}
+	r, err := http.NewRequest(method, address, strings.NewReader(body))
+	if err != nil {
+		return nil, where + "`" + method + "` is not a method"
+	}
+	r.Header = h
+	limit := time.Duration(min(timeout, 1e6) * float64(time.Second))
+	c := &http.Client{Timeout: limit}
+	res, err := c.Do(r)
+	if err == nil {
+		var b []byte
+		b, err = io.ReadAll(io.LimitReader(res.Body, fetchLimit+1))
+		res.Body.Close()
+		if err == nil && len(b) > fetchLimit {
+			return nil, where + "the answer is larger than 10 MB"
+		}
+		if err == nil {
+			a := &webAnswer{status: res.StatusCode, kind: res.Header.Get("Content-Type"), body: string(b), headers: &Map[string, string]{}}
+			for k, v := range res.Header {
+				a.headers.set(strings.ToLower(k), strings.Join(v, ", "))
+			}
+			return a, ""
+		}
+	}
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() || errors.Is(err, context.DeadlineExceeded) {
+		return nil, where + "no answer within " + strconv.FormatFloat(timeout, 'g', -1, 64) + " seconds"
+	}
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		err = ue.Err
+	}
+	return nil, where + err.Error()
+}
+
+// copy gives the program an answer of its own: a second run may get the same one again.
+func (a *webAnswer) copy() *webAnswer {
+	c := *a
+	c.headers = &Map[string, string]{}
+	if a.headers != nil {
+		for it := a.headers.iter(); it.next(); {
+			c.headers.set(it.k, it.v)
+		}
+	}
+	return &c
 }
 
 // zeptoTrace lists the places in the Zepto program that led to the current failure.
@@ -435,31 +673,42 @@ func serve_(port int, data string, maxBody int, host string) {
 
 // --- helpers ---
 
-const passwordRounds = 120000
+// passwordRounds is OWASP's advice of 2023 for PBKDF2-SHA256. Hashes keep their number of rounds, so
+// those made with the 120,000 of 0.1 still check.
+const passwordRounds = 600000
 
 func hash_password_(p string) string {
 	salt := make([]byte, 16)
 	rand.Read(salt)
-	k, err := pbkdf2.Key(sha256.New, p, salt, passwordRounds, 32)
-	if err != nil {
-		fail(err.Error())
-	}
-	return fmt.Sprintf("pbkdf2-sha256$%d$%s$%s", passwordRounds, hexenc.EncodeToString(salt), hexenc.EncodeToString(k))
+	return hashed("h\x00"+p, func() string {
+		k, err := pbkdf2.Key(sha256.New, p, salt, passwordRounds, 32)
+		if err != nil {
+			fail(err.Error())
+		}
+		return fmt.Sprintf("pbkdf2-sha256$%d$%s$%s", passwordRounds, hexenc.EncodeToString(salt), hexenc.EncodeToString(k))
+	})
 }
 
+// check_password_ accepts only hashes that hash_password could have made: a whole key, a salt, and a
+// number of rounds that is neither weak nor so large that one check takes minutes.
 func check_password_(p, hash string) bool {
 	f := strings.Split(hash, "$")
 	if len(f) != 4 || f[0] != "pbkdf2-sha256" {
 		return false
 	}
-	rounds, _ := strconv.Atoi(f[1])
-	salt, _ := hexenc.DecodeString(f[2])
-	want, _ := hexenc.DecodeString(f[3])
-	if rounds < 1 || len(want) == 0 {
+	rounds, err1 := strconv.Atoi(f[1])
+	salt, err2 := hexenc.DecodeString(f[2])
+	want, err3 := hexenc.DecodeString(f[3])
+	if err1 != nil || err2 != nil || err3 != nil || rounds < 100000 || rounds > 10000000 || len(salt) < 16 || len(want) != 32 {
 		return false
 	}
-	k, err := pbkdf2.Key(sha256.New, p, salt, rounds, len(want))
-	return err == nil && subtle.ConstantTimeCompare(k, want) == 1
+	return hashed("c\x00"+p+"\x00"+hash, func() string {
+		k, err := pbkdf2.Key(sha256.New, p, salt, rounds, len(want))
+		if err == nil && subtle.ConstantTimeCompare(k, want) == 1 {
+			return "1"
+		}
+		return ""
+	}) == "1"
 }
 
 func sha256_(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }

@@ -73,12 +73,13 @@ func callRoute(method, path, body string, hasBody bool, token string, headers *M
 	if inRoute() {
 		fail("`call` cannot run a route while a route runs; call the function that both need")
 	}
+	body, kind := callBody(body) // web.go
 	r, err := http.NewRequest(method, "http://localhost"+path, strings.NewReader(body))
 	if err != nil || !strings.HasPrefix(path, "/") {
 		fail("call: " + strconv.Quote(method+" "+path) + " is not a method and a path that starts with `/`")
 	}
 	if hasBody {
-		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Content-Type", kind)
 	}
 	if token != "" {
 		r.Header.Set("Authorization", "Bearer "+token)

@@ -187,11 +187,60 @@ func servicePrelude(prog *Program, src string) {
 	if len(prog.Everys) > 0 {
 		addPrelude(prog, webPrelude)
 	}
+	if strings.Contains(src, "cookie") {
+		addMethods(prog, cookiePrelude)
+	}
+	if strings.Contains(src, "Upload") {
+		addPrelude(prog, webPrelude)
+		addPrelude(prog, uploadPrelude)
+	}
+}
+
+// cookiePrelude adds methods to Request and Response, for programs that mention cookies.
+const cookiePrelude = `
+struct Request {
+    fn cookie(self, name: str) -> str? { return __cookie(self.headers, name) }
+}
+struct Response {
+    fn set_cookie(self, name: str, value: str, max_age: int? = none) { __set_cookie(self.headers, name, value, max_age) }
+}
+`
+
+// uploadPrelude is the type of a file sent in a multipart form.
+const uploadPrelude = `
+struct Upload { filename: str, type: str, data: str }
+`
+
+// addMethods adds the methods of the structs in text to the structs of the prelude with these names.
+func addMethods(prog *Program, text string) {
+	extra, d := parse(text)
+	if d != nil {
+		panic("prelude: " + d.Msg)
+	}
+	for _, e := range extra.Structs {
+		for _, s := range prog.Structs {
+			if s.Name != e.Name || s.Pos != (Pos{}) { // the program's own struct of that name keeps its methods
+				continue
+			}
+			for _, m := range e.Methods {
+				if !slices.ContainsFunc(s.Methods, func(o *FnDecl) bool { return o.Name == m.Name }) {
+					m.Pos, m.Prelude = Pos{}, true
+					s.Methods = append(s.Methods, m)
+				}
+			}
+		}
+	}
+}
+
+// isUpload tells the Upload of the prelude from a struct of the program with that name.
+func isUpload(t *Type) bool {
+	t = prune(t)
+	return t.K == kStruct && t.Struct.Name == "Upload" && t.Struct.Pos == (Pos{})
 }
 
 // Built-in functions of services that are not called by name in programs: the prelude wraps them.
 func init() {
-	builtinNames = append(builtinNames, "__fetch", "__fake_fetch")
+	builtinNames = append(builtinNames, "__fetch", "__fake_fetch", "__cookie", "__set_cookie")
 }
 
 // serviceBuiltin checks the built-in functions of this file; ok is false for other names.
@@ -214,6 +263,23 @@ func (c *checker) serviceBuiltin(e *Call, name string) (t *Type, ok bool) {
 		}
 		c.releases(e)
 		return resp, true
+	case "__cookie", "__set_cookie":
+		ts := []*Type{mapOf(tyStr, tyStr), tyStr, tyStr, optOf(tyInt)}
+		if name == "__cookie" {
+			ts = ts[:2]
+		}
+		if c.count(e, name, len(ts), len(ts)) {
+			for i, at := range ts {
+				c.checkTo(&e.Args[i], at, "an argument of `"+name[2:]+"`")
+			}
+			e.Impure = name == "__set_cookie"
+			e.argv = e.Args
+			e.emit = func(g *gen, a []string) string { return name[2:] + "_(" + strings.Join(a, ", ") + ")" }
+		}
+		if name == "__cookie" {
+			return optOf(tyStr), true
+		}
+		return tyVoid, true
 	case "__fake_fetch":
 		if c.count(e, name, 5, 5) {
 			for i, at := range []*Type{tyStr, tyStr, tyInt, tyStr, mapOf(tyStr, tyStr)} {
@@ -479,6 +545,11 @@ func (c *checker) route(r *RouteDecl) {
 			}
 		case t.K == kStruct && t.Struct.Name == "Request":
 			kind = "req"
+		case isUpload(inner):
+			kind = "upload"
+			if q.Def != nil {
+				c.err(q.Pos, "write `"+q.Name+": Upload?` for a file that may be left out", "a file has no default")
+			}
 		case q.Name == "body":
 			kind = "body"
 			c.readable(q, t)
@@ -930,6 +1001,15 @@ func (g *gen) routes(rs []*RouteDecl) {
 				g.rules(p.TE, p.t, v, fail)
 			case "req":
 				g.emit("q.checkSize(); %s := q.request()", v)
+			case "upload":
+				g.once("uploadOf", func() {
+					g.emit("func uploadOf(u *Upload) *S_Upload { return &S_Upload{F_filename: u.filename, F_type: u.kind, F_data: u.data} }")
+				})
+				if t.K == kOpt {
+					g.emit("var %s %s; if u := q.upload(%q, true); u != nil { %s = some(uploadOf(u)) }", v, typ, p.Name, v)
+				} else {
+					g.emit("%s := uploadOf(q.upload(%q, false))", v, p.Name)
+				}
 			case "call":
 				g.emit("q.inside = true; %s := %s(q.request()); q.inside = false", v, p.call)
 			case "body":
@@ -968,6 +1048,8 @@ func (g *gen) routes(rs []*RouteDecl) {
 				g.emit("} else {")
 				if p.Def != nil {
 					g.emit("%s = %s", v, g.expr(p.Def))
+				} else if t.K != kOpt && slices.Contains(r.binds, "upload") {
+					g.emit("missingFormParam(%q)", p.Name)
 				} else if t.K != kOpt {
 					g.emit("missingParam(%q)", p.Name)
 				}

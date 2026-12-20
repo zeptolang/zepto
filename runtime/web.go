@@ -8,16 +8,21 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	hexenc "encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"html"
 	"io"
+	"maps"
 	"math"
+	"mime"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"slices"
@@ -136,6 +141,12 @@ func badParam(name string) func(string) { return func(m string) { failStatus(400
 
 func missingParam(name string) { failStatus(400, name+" is missing") }
 
+// missingFormParam is a missing query parameter of a route that takes a file: most likely the author
+// meant a field of the form.
+func missingFormParam(name string) {
+	failStatus(400, name+" is missing in the query string (a field of the form is read with `"+name+": T = body`)")
+}
+
 func queryInt(name, s string) int {
 	n, err := strconv.Atoi(s)
 	if err != nil || strings.HasPrefix(s, "+") || n > maxSafe || n < -maxSafe {
@@ -190,6 +201,55 @@ type webRequest struct {
 	inside bool // the program's own code runs, not the reading of parameters
 	req    any
 	node   *jsonNode
+	files  map[string]*Upload // of a multipart form
+}
+
+// Upload is a file sent in a multipart form.
+type Upload struct {
+	filename, kind, data string
+}
+
+// upload is the file field name of a multipart form; nil if optional and not sent.
+func (q *webRequest) upload(name string, optional bool) *Upload {
+	q.checkSize()
+	kind, _, _ := mime.ParseMediaType(q.r.Header.Get("Content-Type"))
+	if kind != "multipart/form-data" {
+		if optional {
+			return nil
+		}
+		failStatus(400, name+" must be sent as multipart/form-data")
+	}
+	q.json()
+	if u := q.files[name]; u != nil {
+		return u
+	}
+	if q.node.field(name) != nil {
+		failStatus(400, name+" must be a file")
+	}
+	if !optional {
+		failStatus(400, name+" is missing")
+	}
+	return nil
+}
+
+func readUpload(h *multipart.FileHeader) *Upload {
+	f, err := h.Open()
+	if err != nil {
+		failStatus(400, "the form could not be read")
+	}
+	defer f.Close()
+	b, err := io.ReadAll(f)
+	if err != nil {
+		failStatus(400, "the form could not be read")
+	}
+	u := &Upload{filename: filepath.Base(strings.ReplaceAll(h.Filename, "\\", "/")), kind: h.Header.Get("Content-Type"), data: string(b)}
+	if u.filename == "." || u.filename == ".." || u.filename == "/" || !utf8.ValidString(u.filename) {
+		u.filename = ""
+	}
+	if u.kind == "" {
+		u.kind = "application/octet-stream"
+	}
+	return u
 }
 
 type webAnswer struct {
@@ -223,6 +283,10 @@ func (q *webRequest) asRequest() any {
 func (q *webRequest) json() *jsonNode {
 	q.checkSize()
 	if q.node == nil {
+		if n := q.form(); n != nil {
+			q.node = n
+			return n
+		}
 		if !utf8.ValidString(q.body) {
 			failStatus(400, "the body is not valid UTF-8")
 		}
@@ -235,6 +299,169 @@ func (q *webRequest) json() *jsonNode {
 		q.node = n
 	}
 	return q.node
+}
+
+// --- cookies ---
+
+// cookie_ is req.cookie(name): the first cookie of that name.
+func cookie_(headers *Map[string, string], name string) Opt[string] {
+	line := headers.getOr("cookie", "")
+	cs, _ := http.ParseCookie(line)
+	if cs == nil { // one bad cookie spoils Go's whole line; read the others one by one
+		for _, part := range strings.Split(line, ";") {
+			if c, err := http.ParseCookie(strings.TrimSpace(part)); err == nil {
+				cs = append(cs, c...)
+			}
+		}
+	}
+	for _, c := range cs {
+		if c.Name == name {
+			return Opt[string]{c.Value, true}
+		}
+	}
+	return Opt[string]{}
+}
+
+// set_cookie_ is r.set_cookie(name, value, max_age): one line of Set-Cookie with the safe attributes.
+// The lines of several cookies are kept in one header, separated by line breaks.
+func set_cookie_(headers *Map[string, string], name, value string, maxAge Opt[int]) {
+	if name == "" || strings.ContainsFunc(name, func(r rune) bool { return r <= ' ' || r >= 0x7f || strings.ContainsRune("()<>@,;:\\\"/[]?={}", r) }) {
+		failf("set_cookie: %s is not a name for a cookie: use letters, digits and - _", quote(name))
+	}
+	if strings.ContainsFunc(value, func(r rune) bool { return r <= ' ' || r >= 0x7f || strings.ContainsRune("\",;\\", r) }) {
+		failf("set_cookie: the value of %s may not hold spaces, quotes, commas, semicolons, backslashes or other characters than ASCII; use quote_url(value)", name)
+	}
+	line := name + "=" + value + "; Path=/"
+	if maxAge.ok {
+		line += "; Max-Age=" + strconv.Itoa(max(maxAge.v, 0))
+	}
+	line += "; HttpOnly; SameSite=Lax; Secure"
+	if old := headers.get("Set-Cookie"); old.ok {
+		line = old.v + "\n" + line
+	}
+	headers.set("Set-Cookie", line)
+}
+
+// forLoopback drops Secure from the cookies of an answer to plain HTTP on this computer: browsers
+// would not send such cookies back while the program is being developed.
+func (a *webAnswer) forLoopback(r *http.Request) {
+	if a == nil || a.headers == nil || r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+		return
+	}
+	host := r.Host
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.Trim(strings.ToLower(host), "[]")
+	if host != "localhost" && host != "127.0.0.1" && host != "::1" && !strings.HasSuffix(host, ".localhost") {
+		return
+	}
+	if c := a.headers.get("Set-Cookie"); c.ok {
+		a.headers.set("Set-Cookie", strings.ReplaceAll(c.v, "; Secure", ""))
+	}
+}
+
+// --- HTML forms ---
+
+// callBody is the body that call(..., body=x) sends: a str as text (text/plain unless headers say
+// otherwise, so a test can send a form), anything else as JSON. The code of call has already written
+// x as JSON, so a str is the JSON string that it became.
+func callBody(body string) (string, string) {
+	var text string
+	if strings.HasPrefix(body, `"`) && json.Unmarshal([]byte(body), &text) == nil {
+		return text, "text/plain; charset=utf-8"
+	}
+	return body, "application/json"
+}
+
+// form reads the body of an HTML form as an object of text fields, or gives nil if the body is not
+// a form. A field sent several times is a list. Files are kept for Upload parameters.
+func (q *webRequest) form() *jsonNode {
+	kind, params, _ := mime.ParseMediaType(q.r.Header.Get("Content-Type"))
+	var values map[string][]string
+	var order []string
+	switch kind {
+	case "application/x-www-form-urlencoded":
+		if !utf8.ValidString(q.body) {
+			failStatus(400, "the body is not valid UTF-8")
+		}
+		v, err := url.ParseQuery(q.body)
+		if err != nil {
+			failStatus(400, "the form could not be read")
+		}
+		values = v
+		for _, kv := range strings.Split(q.body, "&") { // in the order they were sent
+			if k, err := url.QueryUnescape(strings.SplitN(kv, "=", 2)[0]); err == nil && k != "" && !slices.Contains(order, k) {
+				order = append(order, k)
+			}
+		}
+	case "multipart/form-data":
+		f, err := multipart.NewReader(strings.NewReader(q.body), params["boundary"]).ReadForm(int64(len(q.body)) + 1<<20)
+		if err != nil {
+			failStatus(400, "the form could not be read")
+		}
+		defer f.RemoveAll()
+		values, q.files = f.Value, map[string]*Upload{}
+		for k, fs := range f.File {
+			if len(fs) > 0 {
+				q.files[k] = readUpload(fs[0])
+			}
+		}
+		order = slices.Sorted(maps.Keys(values))
+	default:
+		return nil
+	}
+	root := &jsonNode{kind: '{', request: true}
+	for _, k := range order {
+		vs := values[k]
+		if len(vs) == 0 {
+			continue
+		}
+		for _, v := range vs {
+			if !utf8.ValidString(v) {
+				failStatus(400, k+" is not valid text")
+			}
+		}
+		n := &jsonNode{kind: '"', text: vs[0], form: true, parent: root, at: "." + k}
+		if len(vs) > 1 {
+			n = &jsonNode{kind: '[', parent: root, at: "." + k}
+			for i, v := range vs {
+				n.list = append(n.list, &jsonNode{kind: '"', text: v, form: true, parent: n, at: "[" + strconv.Itoa(i) + "]"})
+			}
+		}
+		root.keys, root.list = append(root.keys, k), append(root.list, n)
+	}
+	return root
+}
+
+// retype turns the text of a form field into the kind of value that is asked for, where it can.
+// What cannot be turned stays text, and the reader says what it expected.
+func (n *jsonNode) retype(kind byte) {
+	if n.kind != '"' {
+		return
+	}
+	t := n.text
+	switch kind {
+	case 'i':
+		if _, err := strconv.Atoi(t); err == nil && !strings.HasPrefix(t, "+") {
+			n.kind = 'i'
+		}
+	case 'f':
+		if f, ok := parseFloat(t); ok && t == strings.TrimSpace(t) && !math.IsInf(f, 0) && !math.IsNaN(f) {
+			n.kind, n.text = 'f', strconv.FormatFloat(f, 'g', -1, 64)
+		}
+	case 'b':
+		switch t {
+		case "on", "true":
+			n.kind, n.text = 'b', "true"
+		case "false":
+			n.kind = 'b'
+		}
+	case '[':
+		one := *n
+		one.parent, one.at = n, "[0]"
+		n.kind, n.text, n.list, n.form = '[', "", []*jsonNode{&one}, false
+	}
 }
 
 func (q *webRequest) object() *jsonNode {
@@ -311,6 +538,7 @@ func jsonError(status int, msg string) *webAnswer {
 
 // answer runs a route: alone, and either completely or without any effect.
 func answer(r *http.Request, maxBody int) (a *webAnswer) {
+	defer func() { a.forLoopback(r) }()
 	q := &webRequest{r: r}
 	found, vars, allow := findRoute(r.Method, splitPath(r.URL.EscapedPath()))
 	if found == nil {
@@ -768,7 +996,13 @@ func serve_(port int, data string, maxBody int, host string) {
 			h.Set("X-Content-Type-Options", "nosniff")
 			if a.headers != nil {
 				for it := a.headers.iter(); it.next(); {
-					h.Set(it.k, it.v)
+					if strings.EqualFold(it.k, "Set-Cookie") { // one header per cookie
+						for _, c := range strings.Split(it.v, "\n") {
+							h.Add("Set-Cookie", c)
+						}
+					} else {
+						h.Set(it.k, it.v)
+					}
 				}
 			}
 			if a.status < 200 || a.status > 599 {

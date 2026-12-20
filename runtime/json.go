@@ -21,6 +21,7 @@ type jsonNode struct {
 	parent  *jsonNode
 	request bool
 	at      string
+	form    bool // a text field of an HTML form: its type is the one asked for (web.go)
 }
 
 type jsonParser struct {
@@ -219,10 +220,16 @@ func (n *jsonNode) path() string {
 func (n *jsonNode) bad(want string) {
 	path := n.path()
 	have := map[byte]string{'n': "null", 'b': "a bool", 'i': "an int", 'f': "a float", '"': "a string", '[': "a list", '{': "an object"}[n.kind]
+	if n.form {
+		have = quote(n.text)
+	}
 	failf("JSON: %s should be %s, but it is %s", path, want, have)
 }
 
 func (n *jsonNode) want(kind byte, what string) {
+	if n.form {
+		n.retype(kind)
+	}
 	if n.kind != kind {
 		n.bad(what)
 	}
@@ -272,6 +279,9 @@ func (n *jsonNode) variant() (string, *jsonNode) {
 }
 
 func jsonToInt(n *jsonNode) int {
+	if n.form {
+		n.retype('i')
+	}
 	if n.kind == 'i' {
 		v, err := strconv.Atoi(n.text)
 		if err != nil {
@@ -297,6 +307,9 @@ func jsonToBig(n *jsonNode) *Big {
 }
 
 func jsonToFloat(n *jsonNode) float64 {
+	if n.form {
+		n.retype('f')
+	}
 	if n.kind != 'i' && n.kind != 'f' {
 		n.bad("a number")
 	}
@@ -327,7 +340,7 @@ func jsonToSet[T comparable](f func(*jsonNode) T) func(*jsonNode) *Set[T] {
 
 func jsonToOpt[T any](f func(*jsonNode) T) func(*jsonNode) Opt[T] {
 	return func(n *jsonNode) Opt[T] {
-		if n.kind == 'n' {
+		if n.kind == 'n' || n.form && n.kind == '"' && n.text == "" { // an empty field of a form
 			return Opt[T]{}
 		}
 		return Opt[T]{f(n), true}

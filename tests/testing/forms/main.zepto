@@ -1,0 +1,95 @@
+# HTML forms and cookies, through call: a login page, a session in a cookie, a form with a checkbox.
+table User { name: str unique, password: str }
+table Session { hash: str unique, user_id: int }
+table Task { owner_id: int, title: str, hours: int, urgent: bool, tags: [str] }
+
+struct Login { name: str(3..20), password: str(8..100) }
+
+struct NewTask {
+    title: str(1..80)
+    hours: int(0..100) = 0
+    urgent: bool = false
+    tags: [str] = []
+}
+
+fn me(req: Request) -> User {
+    let s = Session.find(hash=sha256(req.cookie("session") ?? ""))
+    if s == none { fail(401, "log in first") }
+    return User.get(s.user_id)!
+}
+
+route POST "/login" (body: Login) -> Response {
+    let u = User.find(name=body.name)
+    if u == none or not check_password(body.password, u.password) {
+        fail(401, "wrong name or password")
+    }
+    let token = random_token()
+    Session.add(hash=sha256(token), user_id=u.id)
+    let r = redirect("/tasks")
+    r.set_cookie("session", token, max_age=30 * 86400)
+    return r
+}
+
+route POST "/logout" () -> Response {
+    let r = redirect("/")
+    r.set_cookie("session", "", max_age=0)
+    return r
+}
+
+route POST "/tasks" (me: User = me, body: NewTask) -> 201 {str: int} {
+    return {"id": Task.add(owner_id=me.id, title=body.title, hours=body.hours, urgent=body.urgent, tags=body.tags).id}
+}
+
+let FORM = {"Content-Type": "application/x-www-form-urlencoded"}
+
+fn session_of(r: Response) -> str {
+    let line = r.headers["Set-Cookie"]
+    assert line.startswith("session=") and "; HttpOnly; SameSite=Lax" in line, line
+    return line.split(";")[0].removeprefix("session=")
+}
+
+test "log in with a form and use the cookie" {
+    User.add(name="ann", password=hash_password("password1"))
+    let r = call("POST", "/login", body="name=ann&password=password1", headers=FORM)
+    assert r.status == 302 and r.headers["Location"] == "/tasks"
+    assert "Max-Age=2592000" in r.headers["Set-Cookie"]
+    assert "Secure" not in r.headers["Set-Cookie"], "no Secure on plain http://localhost"
+    let cookie = {"Cookie": "theme=dark; session=" + session_of(r), "Content-Type": FORM["Content-Type"]}
+    let t = call("POST", "/tasks", body="title=Tea+%C3%BC&hours=3&urgent=on&tags=a&tags=b", headers=cookie)
+    assert t.status == 201, t.body
+    let task = Task.get(1)!
+    assert task.title == "Tea ü" and task.hours == 3 and task.urgent and task.tags == ["a", "b"]
+    let plain = call("POST", "/tasks", body="title=Cup", headers=cookie)
+    assert plain.status == 201 and not Task.get(2)!.urgent and Task.get(2)!.tags == []
+}
+
+test "a form is checked by the rules of the struct" {
+    User.add(name="bob", password=hash_password("password1"))
+    let s = session_of(call("POST", "/login", body="name=bob&password=password1", headers=FORM))
+    let h = {"Cookie": "session=" + s, "Content-Type": FORM["Content-Type"]}
+    let r = call("POST", "/tasks", body="title=&hours=3", headers=h)
+    assert r.status == 400 and r.body == "{\"error\": \"title must have 1 to 80 characters\"}"
+    r = call("POST", "/tasks", body="title=x&hours=many", headers=h)
+    assert r.body == "{\"error\": \"hours should be an int, but it is 'many'\"}"
+    r = call("POST", "/login", body="name=bob&password=wrong-password", headers=FORM)
+    assert r.status == 401 and "Set-Cookie" not in r.headers
+}
+
+test "without the cookie, or after logging out, the session is gone" {
+    assert call("POST", "/tasks", body=NewTask("x")).status == 401
+    let out = call("POST", "/logout")
+    assert out.headers["Set-Cookie"] == "session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax"
+    assert call("POST", "/tasks", body="title=x", headers={"Cookie": "session=nothing", "Content-Type": FORM["Content-Type"]}).status == 401
+}
+
+test "JSON bodies still work" {
+    User.add(name="cat", password=hash_password("password1"))
+    let r = call("POST", "/login", body=Login("cat", "password1"))
+    assert r.status == 302
+    let t = call("POST", "/tasks", body=NewTask("json", hours=2), headers={"Cookie": "session=" + session_of(r)})
+    assert t.status == 201 and Task.get(1)!.hours == 2
+}
+
+fn main() {
+    serve(port=8000, data="data")
+}

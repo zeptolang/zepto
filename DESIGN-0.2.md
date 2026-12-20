@@ -191,7 +191,10 @@ migrate (row: Task, old: OldTask) {
   tables are first carried by the table above, then the `migrate`s run in source order: path, then line).
 - **A `migrate` runs once per data folder: at the first start of a program that contains it, for every
   stored row of `T`**, whether or not columns changed (so it also repairs values). It is recognised by a hash
-  of its tokens, so reformatting does not run it again, but a changed `migrate` is a new one. The data file
+  of its text as `zepto fmt` prints it, together with the declaration of `S` (never of the compiler's
+  internal tree: a new compiler must give old programs the same hashes, and a test pins a value). So
+  reformatting and comments do not run it again, but a changed `migrate` is a new one. `row` itself cannot be
+  assigned, only its columns. The data file
   records the hashes that have run; a `migrate` that has run does nothing and may stay or be deleted. On a
   data folder without rows of `T` it is recorded as run.
 - Checked before any row is touched: every stored column of `T` is carried, or is a field of `S` with the

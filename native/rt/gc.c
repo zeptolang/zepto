@@ -145,28 +145,60 @@ static void *refill(int c, int kind) {
 }
 
 // --- memory of a request (web.c) ---
-// While a route that changes nothing others see runs, blocks are cut from chunks of 1 MB, one after the
-// other, and never given back one by one: a chunk is a single block of the collector, which frees it
-// when nothing points into it any more. So the garbage of requests is neither marked nor swept
-// object by object, and whatever still points into a chunk keeps all of it: nothing is ever reused
-// while it is in use.
-#define CHUNK ((u64)1 << 20)
+// While a route runs that changes nothing others see (readOnly of fast.go: it reads no global that
+// can change), rt_alloc cuts blocks one after the other from one reserved range of addresses, and
+// rt_arena_reset gives all of it back at once when the answer has been turned into bytes. Nothing of
+// the request outlives it: the program cannot store into a global, and the runtime switches the arena
+// off for what it keeps (the buffers of connections, of stdin, its caches). The collector never frees
+// anything in the range; while a request runs, the used part is read as roots (it may hold the only
+// pointers to large blocks of the heap). A block larger than 1 MB, or one that does not fit any more,
+// comes from the heap. Contract for other runtime code (tables): see rt_in_arena in rt.h.
+#define AR_RESERVE ((u64)1 << 32) // 4 GB of addresses; pages are taken when written
+#define AR_MAX_BLOCK ((u64)1 << 20)
+#define AR_KEEP ((u64)16 << 20) // after a reset, resident pages beyond this are given back
 bool rt_arena_on;
-static u8 *ar_p, *ar_end, *ar_chunk; // ar_chunk keeps the chunk in use alive
+static u8 *ar_base, *ar_p, *ar_top; // the range, its used end, the highest end since the last give-back
+
+bool rt_in_arena(const void *p) { return ar_base && (u64)p - (u64)ar_base < AR_RESERVE; }
 
 static void *arena_alloc(u64 size) {
-    size = (size + 15) & ~(u64)15;
-    if (ar_p + size > ar_end || !ar_p) {
-        ar_chunk = large(CHUNK, SCAN);
-        ar_p = ar_chunk, ar_end = ar_chunk + CHUNK;
+    if (!ar_base) {
+        ar_base = sys_mmap(AR_RESERVE);
+        if (!ar_base) return 0;
+        ar_p = ar_top = ar_base;
     }
+    size = (size + 15) & ~(u64)15;
+    if ((u64)(ar_p - ar_base) + size > AR_RESERVE) return 0;
     void *r = ar_p;
     ar_p += size;
+    if (ar_p > ar_top) ar_top = ar_p;
     return r;
 }
 
+void rt_cat_forget(u8 *lo, u8 *hi); // strings.c: its buffers of s += x in the range
+
+// The end of a request: everything it allocated is gone, the range is zero again.
+void rt_arena_reset(void) {
+    if (!ar_base || ar_p == ar_base) return;
+    rt_cat_forget(ar_base, ar_p);
+    u64 used = (u64)(ar_p - ar_base);
+    if (used > AR_KEEP) {
+        memset(ar_base, 0, AR_KEEP);
+        u8 *from = ar_base + AR_KEEP; // MADV_DONTNEED: zero pages when touched again (Linux); macOS may keep them,
+        memset(from, 0, ar_p - from); // so they are zeroed first
+        sys_call(233, 75, (i64)from, (i64)(ar_top - from), 4, 0, 0, 0);
+        ar_top = from;
+    } else {
+        memset(ar_base, 0, used);
+    }
+    ar_p = ar_base;
+}
+
 void *rt_alloc(u64 size, int kind) {
-    if (rt_arena_on && size <= CHUNK / 8) return arena_alloc(size);
+    if (rt_arena_on && size <= AR_MAX_BLOCK) {
+        void *r = arena_alloc(size);
+        if (r) return r;
+    }
     if (size > MAX_SMALL) return large(size, kind);
     int c = class_of[(size + 15) >> 4];
     kind = kind != 0;
@@ -299,6 +331,7 @@ void rt_gc_from(u8 *sp) {
     st_collections++;
     scan(sp, stack_top);
     for (int i = 0; i < 2; i++) scan(roots[i][0], roots[i][1]);
+    if (ar_base) scan(ar_base, ar_p); // the memory of the request that runs
     while (stack_n > 0) {
         Item it = stack[--stack_n];
         scan(it.p, it.p + it.size);

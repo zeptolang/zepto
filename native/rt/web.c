@@ -21,7 +21,6 @@ Str *rt_http_date(void);
 Str *rt_errno_text(i64 e);
 void flushOut(void);
 void rt_write_all(i64 fd, const u8 *p, i64 n);
-extern bool rt_arena_on;
 
 // --- try, for the routes ---
 
@@ -1359,6 +1358,7 @@ static bool serve_one(Conn *c) {
     a = attempt(r, q);
     respond(c, q, a, close);
     rt_arena_on = false;
+    rt_arena_reset(); // nothing of the request is used from here on
     unread(c, start, reqend, waits);
     return true;
 }

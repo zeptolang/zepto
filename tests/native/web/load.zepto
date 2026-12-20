@@ -1,12 +1,30 @@
 # Routes of every kind for tests/native/webload.py (memory under load): small and large answers,
-# JSON bodies, pages, maps, fail, runtime errors, and one route that changes a global.
+# JSON bodies (also a tree too deep for the reader: 400), pages, maps, fail, runtime errors, and one
+# route that changes a global.
 struct Item {
     name: str(1..30)
     qty: int(0..1000)
     tags: [str] = []
 }
 
+struct Tree {
+    v: int
+    kids: [Tree] = []
+}
+
 let counter: [int] = [0]
+
+fn depth(t: Tree) -> int {
+    let m = 0
+    for k in t.kids {
+        m = max(m, depth(k))
+    }
+    return m + 1
+}
+
+route POST "/tree" (body: Tree) -> int {
+    return depth(body)
+}
 
 route GET "/small/{n}" (n: int) -> str {
     return f"n={n}"

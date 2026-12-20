@@ -1,0 +1,3 @@
+call_alone.zepto:2:11: error: `call` runs a route, and the program has none
+        print(call("GET", "/health").status)
+              ^

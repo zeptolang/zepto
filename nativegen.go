@@ -149,6 +149,7 @@ func nativeCompile(files []*Source, dir bool, hint func(name string) string) (bi
 	if len(d.list) > 0 {
 		return nil, d.Render(files)
 	}
+	prog.Tests = nil
 	optimize(prog)
 	defer func() {
 		if r := recover(); r != nil {
@@ -502,6 +503,8 @@ func (g *ngen) stmt(s Stmt) {
 		g.block(s.B, native.NoReg)
 	case *FnStmt:
 		unsupported("a function inside a function")
+	case *AssertStmt:
+		unsupported("`assert`")
 	default:
 		unsupported("%T", s)
 	}

@@ -386,7 +386,7 @@ func (c *checker) route(r *RouteDecl) {
 			c.err(r.Ret.TP(), "", "%s", m)
 		}
 	}
-	r.fn = &FnDecl{Pos: r.Pos, Name: r.Method + " " + r.Path, Params: r.Params, Body: r.Body}
+	r.fn = &FnDecl{Pos: r.Pos, Name: r.Method + " " + r.Path, Params: r.Params, Body: r.Body, route: true}
 	var ps []*Type
 	for _, q := range r.Params {
 		ps = append(ps, q.t)

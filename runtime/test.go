@@ -1,0 +1,238 @@
+// Tests of Zepto programs: assert, call(), which runs a route without a network, and what
+// `zepto test` runs instead of main.
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"runtime"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// assertError is a failed assert. As text it is what `catch` gets and what a program that stops prints.
+type assertError struct {
+	text, msg, left, right string
+	sides, structs         bool
+}
+
+func assertFail(text, msg string, sides bool, left, right string, structs bool) {
+	panic(assertError{text, msg, left, right, sides, structs})
+}
+
+func (e assertError) String() string {
+	s := e.text
+	if e.msg != "" {
+		s += "\n    message: " + e.msg
+	}
+	if e.sides {
+		s += "\n    left:  " + e.left + "\n    right: " + e.right
+	}
+	if e.structs && e.left == e.right {
+		s += "\n    help: `==` on structs asks whether both are the same object; compare `to_json(a) == to_json(b)`"
+	}
+	return s
+}
+
+// errLog gets the traces of routes that fail. `zepto test` keeps them for the report of the test.
+var errLog io.Writer = os.Stderr
+
+// defaultMaxBody is what serve() allows when the program does not say (the same number is in builtins.go).
+const defaultMaxBody = 1000000
+
+var lastCall string // for the report of a failed test
+
+// inRoute reports whether the code that asks is running inside a route.
+func inRoute() bool {
+	pcs := make([]uintptr, 256)
+	for skip := 2; ; skip += len(pcs) {
+		n := runtime.Callers(skip, pcs)
+		for frames := runtime.CallersFrames(pcs[:n]); ; {
+			f, more := frames.Next()
+			if f.Function == "main.answer" {
+				return true
+			}
+			if !more {
+				break
+			}
+		}
+		if n < len(pcs) {
+			return false
+		}
+	}
+}
+
+// callRoute answers one request the way the server does, without a network: the same reading of
+// parameters, the same answers to bad input, and a route that fails changes nothing.
+func callRoute(method, path, body string, hasBody bool, token string, headers *Map[string, string]) *webAnswer {
+	if inRoute() {
+		fail("`call` cannot run a route while a route runs; call the function that both need")
+	}
+	r, err := http.NewRequest(method, "http://localhost"+path, strings.NewReader(body))
+	if err != nil || !strings.HasPrefix(path, "/") {
+		fail("call: " + strconv.Quote(method+" "+path) + " is not a method and a path that starts with `/`")
+	}
+	if hasBody {
+		r.Header.Set("Content-Type", "application/json")
+	}
+	if token != "" {
+		r.Header.Set("Authorization", "Bearer "+token)
+	}
+	for it := headers.iter(); it.next(); {
+		r.Header.Set(it.k, it.v)
+	}
+	commit() // what the caller has changed stays, whatever the route does
+	if goCallsBack {
+		lock.Unlock()
+	}
+	a := answer(r, defaultMaxBody)
+	if goCallsBack {
+		lock.Lock()
+	}
+	if a.status < 200 || a.status > 599 {
+		a = jsonError(500, "internal error")
+	}
+	if a.status == 204 || a.status == 304 || method == "HEAD" {
+		a.body = ""
+	}
+	if a.headers == nil {
+		a.headers = &Map[string, string]{}
+	}
+	shown := "(no body)"
+	if a.body != "" {
+		if shown = a.body; len(shown) > 300 {
+			shown = strings.ToValidUTF8(shown[:300], "") + "..."
+		}
+	}
+	lastCall = fmt.Sprintf("%s %s -> %d %s", method, path, a.status, shown)
+	return a
+}
+
+// reset empties a table.
+func (t *Table[T]) reset() { t.rows, t.byID, t.last, t.index = nil, nil, 0, nil }
+
+type zeptoTest struct {
+	name, at string
+	run      func()
+}
+
+var (
+	inTest     bool // the program was built by `zepto test`
+	zeptoTests []zeptoTest
+)
+
+// runTests runs the tests whose name contains the first argument, each with empty tables and with
+// globals that have their first values, and reports them one per line. A test that fails does not
+// stop the others.
+func runTests() {
+	filter, limit := "", 30
+	if len(os.Args) > 1 {
+		filter = os.Args[1]
+	}
+	if n, err := strconv.Atoi(os.Getenv("ZEPTO_TEST_SECONDS")); err == nil && n > 0 {
+		limit = n
+	}
+	var tests []zeptoTest
+	width := 0
+	for _, t := range zeptoTests {
+		if strings.Contains(t.name, filter) {
+			tests = append(tests, t)
+			width = max(width, len(t.at))
+		}
+	}
+	from, failed := 0, 0
+	fmt.Sscan(os.Getenv("ZEPTO_TEST_RESUME"), &from, &failed) // after a test that did not end
+	for i := from; i < len(tests); i++ {
+		t := tests[i]
+		done := make(chan string, 1)
+		go func() { done <- runTest(t) }()
+		why, stuck := "", false
+		select {
+		case why = <-done:
+		case <-time.After(time.Duration(limit) * time.Second):
+			why, stuck = "    still running after "+plural(limit, "second")+"\n", true
+		}
+		word := "ok  "
+		if why != "" {
+			word = "FAIL"
+			failed++
+		}
+		fmt.Fprintf(out, "%s  %-*s  %s\n%s", word, width, t.at, t.name, why)
+		out.Flush()
+		if stuck && i+1 < len(tests) { // its code cannot be stopped: another process runs the rest
+			c := exec.Command(os.Args[0], os.Args[1:]...)
+			c.Env = append(os.Environ(), fmt.Sprintf("ZEPTO_TEST_RESUME=%d %d", i+1, failed))
+			c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
+			if err := c.Run(); err == nil {
+				os.Exit(0)
+			}
+			os.Exit(1)
+		}
+	}
+	switch {
+	case len(zeptoTests) == 0:
+		fmt.Fprintln(out, "0 tests: the program has no `test \"name\" { ... }`")
+	case len(tests) == 0:
+		fmt.Fprintf(out, "0 tests: no test has %q in its name\n", filter)
+		failed++
+	default:
+		fmt.Fprintf(out, "%s, %d failed\n", plural(len(tests), "test"), failed)
+	}
+	out.Flush()
+	if failed > 0 {
+		os.Exit(1)
+	}
+	os.Exit(0)
+}
+
+// runTest returns "" or what went wrong, as indented lines.
+func runTest(t zeptoTest) (why string) {
+	var log bytes.Buffer
+	errLog, lastCall = &log, ""
+	if goCallsBack {
+		lock.Lock()
+		defer lock.Unlock()
+	}
+	defer func() {
+		r := recover()
+		if r == nil {
+			return
+		}
+		text := "runtime error: " + errorText(r)
+		if a, ok := r.(assertError); ok {
+			text = a.String()
+		} else if h, ok := r.(httpError); ok {
+			text += fmt.Sprintf(" (fail with status %d)", h.status)
+		}
+		at := strings.Split(strings.TrimSuffix(zeptoTrace(), "\n"), "\n") // "    at file:line", innermost first
+		lines := strings.Split(text, "\n")
+		if at[0] != "" {
+			lines[0] = strings.TrimPrefix(at[0], "    at ") + ": " + lines[0]
+			lines = append(lines, at[1:]...)
+		}
+		why = "    " + lines[0] + "\n"
+		for _, l := range lines[1:] {
+			why += "    " + l + "\n"
+		}
+		if lastCall != "" {
+			why += "    last call: " + lastCall + "\n"
+		}
+		for _, l := range strings.Split(strings.TrimSuffix(log.String(), "\n"), "\n") {
+			if l != "" {
+				why += "    " + l + "\n"
+			}
+		}
+	}()
+	for _, t := range tables {
+		t.(interface{ reset() }).reset()
+	}
+	clearTx()
+	initGlobals()
+	t.run()
+	return ""
+}

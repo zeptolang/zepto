@@ -1,0 +1,16 @@
+assert.zepto:4:5: error: `assert` is not a function: this would check a tuple, not the condition
+        assert(x == 1, "x is one")
+        ^
+    help: write it without the parentheses: `assert condition, "message"`
+assert.zepto:5:12: error: a condition must be bool, not int
+        assert x
+               ^
+    help: write `x != 0`
+assert.zepto:6:20: error: the message of `assert` should be str, but it is int
+        assert x == 1, 5
+                       ^
+    help: use `str(x)` or an f-string
+assert.zepto:7:14: error: there is no function `assert`
+        let ok = assert(x == 1)
+                 ^
+    help: `assert` is a statement: write `assert condition` or `assert condition, "message"`

@@ -160,7 +160,7 @@ fn parse_date(s: str) -> Date? {
 
 fn add_prelude(prog: Program, text: str) {
     let extra = parse(text)
-    let names = set([f.name for f in prog.fns] + [s.name for s in prog.structs])
+    let names = set([f.name for f in prog.fns] + [s.name for s in prog.structs] + [let_pat(l).name for l in prog.lets])  # a program's own `let fetch = ...` keeps the name
     for f in extra.fns {
         f.pos = Pos(0, 0)
         f.prelude = true
@@ -169,6 +169,58 @@ fn add_prelude(prog: Program, text: str) {
     for s in extra.structs {
         s.pos = Pos(0, 0)
         if s.name not in names { prog.structs.append(s) }
+    }
+}
+
+let fetch_prelude = """
+fn fetch(url: str, method: str = "GET", body: str = "", headers: {str: str} = {}, timeout: float = 10.0) -> Response {
+    return __fetch(url, method, body, headers, timeout)
+}
+fn fake_fetch(prefix: str, response: Response) {
+    __fake_fetch(prefix, response.body, response.status, response.type, response.headers)
+}
+"""
+
+let cookie_prelude = """
+struct Request {
+    fn cookie(self, name: str) -> str? { return __cookie(self.headers, name) }
+}
+struct Response {
+    fn set_cookie(self, name: str, value: str, max_age: int? = none) { __set_cookie(self.headers, name, value, max_age) }
+}
+"""
+
+let upload_prelude = """
+struct Upload { filename: str, type: str, data: str }
+"""
+
+# service_prelude adds what a program needs for fetch, cookies and uploads.
+fn service_prelude(prog: Program, src: str) {
+    if "fetch" in src {
+        add_prelude(prog, web_prelude)
+        add_prelude(prog, fetch_prelude)
+    }
+    if len(prog.everys) > 0 { add_prelude(prog, web_prelude) }
+    if "cookie" in src { add_methods(prog, cookie_prelude) }
+    if "Upload" in src {
+        add_prelude(prog, web_prelude)
+        add_prelude(prog, upload_prelude)
+    }
+}
+
+# add_methods adds the methods of the structs in text to the structs of the prelude with these names.
+fn add_methods(prog: Program, text: str) {
+    for e in parse(text).structs {
+        for s in prog.structs {
+            if s.name != e.name or s.pos.line != 0 or s.pos.col != 0 or s.pos.file != 0 { continue }  # the program's own struct keeps its methods
+            for m in e.methods {
+                if not any([o.name == m.name for o in s.methods]) {
+                    m.pos = Pos(0, 0)
+                    m.prelude = true
+                    s.methods.append(m)
+                }
+            }
+        }
     }
 }
 
@@ -183,6 +235,7 @@ fn check_program(prog: Program, files: [Source], dir: bool, src: str, hint: fn(s
     if len(prog.routes) > 0 or "Response" in src or "Request" in src {
         add_prelude(prog, web_prelude)
     }
+    service_prelude(prog, src)
     if "parse_date" in src or "Date" in src { add_prelude(prog, date_prelude) }
     if len(prog.imports) > 0 { fail(not_yet("Go packages")) }
     let c = Checker(Diags(), prog, hint=hint, files=[f.name for f in files])
@@ -208,6 +261,7 @@ fn check_program(prog: Program, files: [Source], dir: bool, src: str, hint: fn(s
             c.function(m)
         }
     }
+    rules_unchecked(c)
     order(c)
     rows(c)
     let m = c.scopes[0].get("main")

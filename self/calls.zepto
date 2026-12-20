@@ -327,6 +327,8 @@ fn sort_args(c: Checker, e: CallX, el: Type) {
 
 fn builtin(c: Checker, e: CallX, name: str, want: Type?) -> Type {
     let a = e.args
+    let st = service_builtin(c, e, name)  # web.zepto
+    if st != none { return st }
     if name == "print" or name == "eprint" {
         if not count(c, e, name, 0, -1, ["sep", "end"]) { return ty_void }
         for x in a {
@@ -347,7 +349,7 @@ fn builtin(c: Checker, e: CallX, name: str, want: Type?) -> Type {
         count(c, e, name, 0, 0, [])
         return {"read_all": ty_str, "read_lines": list_of(ty_str), "read_line": opt_of(ty_str), "input": ty_str}[name]
     }
-    if name in ["args", "env", "read_file", "write_file", "append_file", "file_exists", "is_dir", "list_dir", "make_dir", "remove_file"] {
+    if name in ["args", "env", "read_file", "write_file", "append_file", "file_exists", "is_dir", "list_dir", "make_dir", "remove_file", "make_executable"] {
         let k = {"args": 0, "write_file": 2, "append_file": 2}.get(name, 1)
         let res = {"args": list_of(ty_str), "env": opt_of(ty_str), "read_file": ty_str, "file_exists": ty_bool, "is_dir": ty_bool, "list_dir": list_of(ty_str)}.get(name, ty_void)
         if count(c, e, name, k, k, []) {
@@ -599,6 +601,10 @@ fn builtin(c: Checker, e: CallX, name: str, want: Type?) -> Type {
         c.check_to(a[0], ty_int, "the code point")
         return ty_str
     }
+    if name == "bytes" {
+        if count(c, e, name, 1, 1, []) { c.check_to(a[0], list_of(ty_int), "the bytes") }
+        return ty_str
+    }
     if name == "hex" or name == "bin" or name == "oct" {
         if count(c, e, name, 1, 1, []) { c.check_to(a[0], ty_int, "the number") }
         return ty_str
@@ -675,7 +681,7 @@ fn builtin(c: Checker, e: CallX, name: str, want: Type?) -> Type {
             return c.err(a[0].pos(), "", f"`{name}` works on a list, not on {t.str()}")
         }
         if row_field(c, a[0]) {  # the argument would be a copy, and the change lost
-            c.err(a[0].pos(), f"take it out, change it and put it back: `let h = row.heap`, `{name}(h, ...)`, `row.heap = h`", f"`{name}` changes its list, but a list of a row is changed through the row")
+            c.err(a[0].pos(), f"take it out, change it and put it back: `let h = row.heap`, `{name}{if n == 1 { "(h)" } else { "(h, x)" }}`, `row.heap = h`", f"`{name}` changes its list, but a list of a row is changed through the row")
         }
         if n == 2 { c.check_to(a[1], el, "the new element") }
         need_order(c, e.pos, el)
@@ -991,7 +997,7 @@ fn spec(c: Checker, q: FmtPart, x: Expr, t: Type) {
         if typ == "s" { bad = "leave out the `s`" }
         if not is_float and prec { bad = "add `f` to print decimals" }
     } elif t.k == KBig {
-        if typ == "s" or is_float or prec { bad = "use `float(x)`" }
+        if not is_float and (typ == "s" or prec) { bad = "add `f` to print decimals" }  # a float format works as for int
     } elif t.k == KFloat {
         if typ == "s" or is_int { bad = "use `int(x)` or `round(x)`, or the type `f`" }
     } elif t.k == KStr {

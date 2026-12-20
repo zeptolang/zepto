@@ -16,11 +16,12 @@ fn not_yet(what: str) -> str {
 }
 
 let builtin_names = """print eprint read_all read_lines read_line input exit fail
-len range enumerate zip sorted reversed min max sum any all abs round divmod pow ord chr list set str int float big bool map filter
+len range enumerate zip sorted reversed min max sum any all abs round divmod pow ord chr bytes list set str int float big bool map filter
 parse_int parse_float sqrt floor ceil sin cos tan asin acos atan atan2 exp log log2 log10 isqrt gcd lcm hex bin oct
 heappush heappop heapify trunc_div trunc_mod wrap64
-args env read_file write_file append_file file_exists is_dir list_dir make_dir remove_file parse_json to_json
-serve call hash_password check_password random_token now now_ms iso_time csv_rows csv_text quote_url today add_days days_between weekday unix_time sha256""".split()
+args env read_file write_file append_file file_exists is_dir list_dir make_dir remove_file make_executable parse_json to_json
+serve call hash_password check_password random_token now now_ms iso_time csv_rows csv_text quote_url today add_days days_between weekday unix_time sha256
+__fetch __fake_fetch __cookie __set_cookie""".split()
 
 let builtin_set = set(builtin_names)
 
@@ -451,7 +452,9 @@ struct Checker {
             let whole = go_int_ok(l)
             if l == "" or "." in l and k != KFloat {} elif k == KFloat and f == none {
                 self.err(p, "", f"the limit {l} is too large for a float")
-            } elif k == KFloat or whole and k == KBig {} elif not whole and (k == KBig or f == none or f != float(floor(f))) {
+            } elif k == KFloat or whole and k == KBig {} elif f == none and k != KBig {  # 1e309
+                self.err(p, "", f"the limit {l} is too large")
+            } elif not whole and (k == KBig or f == none or f != float(floor(f))) {
                 self.err(p, "", f"the limits must be whole numbers: write {l} without an exponent")
             } elif abs(f!) >= 2.0 ** 63 {
                 self.err(p, "", f"the limit {l} is too large")
@@ -1257,13 +1260,41 @@ fn go_quote(s: str) -> str {
 
 # go_parse_float reads a limit as Go's strconv.ParseFloat does: none for bad text or a number out of range.
 fn go_parse_float(s: str) -> float? {
-    if not float_text.MatchString(s) { return none }
+    if not float_text(s) { return none }
     let f = float(s)
     if f == inf or f == -inf { return none }
     return f
 }
 
-let float_text = regexp.MustCompile("^[-+]?([0-9]+[.]?[0-9]*|[.][0-9]+)([eE][-+]?[0-9]+)?$")
+# float_text tells whether s is a decimal number: [-+]?(digits[.digits?]|.digits)([eE][-+]?digits)?
+fn float_text(s: str) -> bool {
+    let b = s.bytes()
+    let i = 0
+    if i < len(b) and (b[i] == 45 or b[i] == 43) { i += 1 }
+    let digits = 0
+    while i < len(b) and is_digit(b[i]) {
+        i += 1
+        digits += 1
+    }
+    if i < len(b) and b[i] == 46 {
+        i += 1
+        while i < len(b) and is_digit(b[i]) {
+            i += 1
+            digits += 1
+        }
+    }
+    if digits == 0 { return false }
+    if i < len(b) and (b[i] == 101 or b[i] == 69) {
+        i += 1
+        if i < len(b) and (b[i] == 45 or b[i] == 43) { i += 1 }
+        let e = i
+        while i < len(b) and is_digit(b[i]) {
+            i += 1
+        }
+        if i == e { return false }
+    }
+    return i == len(b)
+}
 
 # go_int_ok tells whether Go's big.Int.SetString(s, 0) reads s: a sign, then 0x, 0b, 0o or a leading 0 for octal.
 fn go_int_ok(s: str) -> bool {

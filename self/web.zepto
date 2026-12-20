@@ -1,7 +1,5 @@
 # The checker, continued: tables, routes, partial values, html strings, JSON and changing stored tables.
 
-import go "regexp"
-
 fn table_of(x: Type) -> StructDecl? {
     let t = prune(x)
     if t.k == KStruct and t.sdecl!.table { return t.sdecl }
@@ -105,13 +103,39 @@ fn ident_pos(x: Expr?) -> Pos {
     return x.pos()
 }
 
-let path_holes = regexp.MustCompile("\\{[^}]*\\}")
+# path_shape writes every {name} of a path as {}.
+fn path_shape(path: str) -> str {
+    let out: [str] = []
+    let i = 0
+    while i < len(path) {
+        let close = path.find("}", i + 1)
+        if path[i] == "{" and close > i {
+            out.append("{}")
+            i = close + 1
+        } else {
+            out.append(path[i])
+            i += 1
+        }
+    }
+    return "".join(out)
+}
 
 fn routes(c: Checker) {
+    for d in c.prog.everys {
+        let saved = c.fn_ctx
+        c.fn_ctx = FnCtx(ty_float)
+        c.push()
+        c.check_to(d.x, ty_float, "the seconds of `every`")
+        c.pop()
+        c.fn_ctx = saved
+        let f = FnDecl(d.pos, "every", false, [], none, d.body, route=true)
+        f.t = fn_of(ty_void, [])
+        c.function(f)
+    }
     let seen: {str: Pos} = {}
     for r in c.prog.routes {
         route(c, r)
-        let shape = r.method + " " + path_holes.ReplaceAllString(r.path, "{}")
+        let shape = r.method + " " + path_shape(r.path)
         let q = seen.get(shape)
         if q != none {
             c.d.add2(r.pos, "also declared at", q, "", "the same route is declared twice")
@@ -157,7 +181,11 @@ fn route(c: Checker, r: RouteDecl) {
             } elif not unify(f.t!.ret!, t) {
                 c.err(q.pos, "", f"`{q.name}` should be {t.str()}, but `{id}` returns {f.t!.ret!.str()}")
             }
-        } elif t.k == KStruct and t.sdecl!.name == "Request" {} elif q.name == "body" {
+        } elif t.k == KStruct and t.sdecl!.name == "Request" {} elif is_upload(inner) {
+            if q.def != none {
+                c.err(q.pos, f"write `{q.name}: Upload?` for a file that may be left out", "a file has no default")
+            }
+        } elif q.name == "body" {
             readable(c, q, t)
         } elif simple {
             let d = q.def
@@ -259,10 +287,101 @@ fn partial_method(c: Checker, e: CallX, t: Type, name: str, np: Pos) -> Type {
     return c.err(np, f"it has: has, apply, and the fields of `{s.name}`", f"a partial value has no method `{name}`")
 }
 
-let url_attr = regexp.MustCompile("(?i)\\b(href|src|action|formaction|poster|cite)\\s*=\\s*[\"']$")
-let bare_attr = regexp.MustCompile("=\\s*$")
-let in_tag = regexp.MustCompile("<[a-zA-Z!/][^<>]*$")
-let on_attr = regexp.MustCompile("(?i)\\s(on\\w+|style)\\s*=\\s*(\"[^\"]*|'[^']*)$")
+# url_attrs hold addresses.
+let url_attrs = set("href src action formaction poster cite data codebase background ping values to from by".split())
+
+fn is_letter(c: int) -> bool {
+    return 97 <= c | 0x20 <= 122
+}
+
+fn is_html_space(c: int) -> bool {
+    return c == 32 or c == 9 or c == 10 or c == 13 or c == 12
+}
+
+# TagAt describes where text, the part of a page before an inserted value, ends inside a tag: in a tag name,
+# among the attributes, or in the value of attribute attr; value is the part of that value before the
+# inserted one, quoted tells whether it is in quotes. in_tag is false outside of tags.
+struct TagAt {
+    in_tag: bool = false
+    name: bool = false
+    quoted: bool = false
+    attr: str = ""
+    value: str = ""
+}
+
+fn tag_at(text: str) -> TagAt {
+    let b = text.bytes()
+    let start = -1
+    for i in range(len(b) - 1, -1, -1) {
+        if b[i] == 62 { break }
+        if b[i] == 60 and (i + 1 == len(b) or b[i + 1] == 47 or b[i + 1] == 33 or is_letter(b[i + 1])) {
+            start = i
+            break
+        }
+    }
+    if start < 0 or text[start:].startswith("<!--") { return TagAt() }
+    let t = text[start + 1:].removeprefix("/")
+    let tb = t.bytes()
+    let n = 0
+    while n < len(tb) and not is_html_space(tb[n]) and tb[n] != 47 {
+        n += 1
+    }
+    if n == len(tb) { return TagAt(true, true) }
+    let i = n
+    while i < len(tb) {
+        let ch = tb[i]
+        if is_html_space(ch) or ch == 47 {
+            i += 1
+            continue
+        }
+        let a = i
+        while i < len(tb) and not is_html_space(tb[i]) and tb[i] != 47 and tb[i] != 61 {
+            i += 1
+        }
+        let attr = t[a:i].lower()
+        while i < len(tb) and is_html_space(tb[i]) {
+            i += 1
+        }
+        if i == len(tb) or tb[i] != 61 {
+            if i == len(tb) and a < i and not is_html_space(tb[i - 1]) { return TagAt(true) }  # the value would be part of the name
+            continue
+        }
+        i += 1
+        while i < len(tb) and is_html_space(tb[i]) {
+            i += 1
+        }
+        if i == len(tb) { return TagAt(true, attr=attr) }
+        let q = tb[i]
+        if q == 34 or q == 39 {
+            let end = t.find(chr(q), i + 1)
+            if end < 0 { return TagAt(true, quoted=true, attr=attr, value=t[i + 1:]) }
+            i = end + 1
+        } else {
+            let v = i
+            while i < len(tb) and not is_html_space(tb[i]) {
+                i += 1
+            }
+            if i == len(tb) { return TagAt(true, attr=attr, value=t[v:]) }
+        }
+    }
+    return TagAt(true)
+}
+
+# url_scheme returns the scheme at the start of an address, as `^[\x00-\x20]*([a-zA-Z][a-zA-Z0-9+.-]*):`, or "".
+fn url_scheme(value: str) -> str {
+    let b = value.bytes()
+    let i = 0
+    while i < len(b) and b[i] <= 32 {
+        i += 1
+    }
+    if i == len(b) or not is_letter(b[i]) { return "" }
+    let a = i
+    while i < len(b) and (is_letter(b[i]) or 48 <= b[i] <= 57 or b[i] == 43 or b[i] == 46 or b[i] == 45) {
+        i += 1
+    }
+    if i < len(b) and b[i] == 58 { return value[a:i] }
+    return ""
+}
 
 # html checks where values are put into a page, so that escaping them is enough.
 fn html_text(c: Checker, parts: [FmtPart]) -> Type {
@@ -279,15 +398,33 @@ fn html_text(c: Checker, parts: [FmtPart]) -> Type {
         k += 1
         let p = x.pos()
         let low = text.lower()
-        let tag = in_tag.FindString(text)
-        if low.rfind("<script") > low.rfind("</script") or low.rfind("<style") > low.rfind("</style") {
-            c.err(p, "put the value into a `data-...` attribute and read it from there", "values cannot be inserted into a script or style")
-        } elif tag != "" and on_attr.MatchString(tag) {
-            c.err(p, "put the value into a `data-...` attribute and read it from there", "values cannot be inserted into script and style attributes")
-        } elif tag != "" and bare_attr.MatchString(text) {
+        let at = tag_at(text)
+        let attr = at.attr
+        let colon = attr.find(":")
+        if colon >= 0 { attr = attr[colon + 1:] }  # xlink:href
+        let css = "a value cannot be inserted into CSS; choose a class instead, from a fixed list of values: `class=\"label-{color}\"`"
+        if low.rfind("<script") > low.rfind("</script") {
+            c.err(p, "put the value into a `data-...` attribute and read it from there", "values cannot be inserted into a script")
+        } elif low.rfind("<style") > low.rfind("</style") {
+            c.err(p, css, "values cannot be inserted into a style sheet")
+        } elif at.name {
+            c.err(p, "write each tag in full: `if c { html\"<b>\" } else { html\"<i>\" }`", "a value cannot be the name of a tag")
+        } elif at.in_tag and attr == "" {
+            c.err(p, "values go inside the quotes of an attribute: `title=\"{x}\"`; for an attribute that is there or not, write the tag twice: `if on { html\"<input checked>\" } else { html\"<input>\" }`", "a value cannot be put among the attributes of a tag")
+        } elif at.in_tag and not at.quoted {
             c.err(p, "write `=\"{...}\"`", "an attribute value needs quotes")
+        } elif at.in_tag and attr == "style" {
+            c.err(p, css, "values cannot be inserted into a style attribute")
+        } elif at.in_tag and (attr.startswith("on") or attr == "srcdoc") {
+            c.err(p, "put the value into a `data-...` attribute and read it from there", f"values cannot be inserted into `{attr}`, whose value is run as code")
+        } elif at.in_tag and attr in url_attrs {
+            let rest = at.value.lstrip("\x00 \t\n\r\x0c")
+            let sch = url_scheme(at.value).lower()
+            if rest != "" and sch != "" and sch not in ["http", "https", "mailto"] {
+                c.err(p, "insert the whole address: `href=\"{url}\"`; addresses that could run code are then removed", f"a value cannot be inserted into a `{sch}:` address")
+            }
         }
-        if t.k == KHtml and tag != "" { c.err(p, "", "Html cannot be inserted into a tag") }
+        if t.k == KHtml and at.in_tag { c.err(p, "", "Html cannot be inserted into a tag") }
         text += "x"
     }
     return ty_html
@@ -307,9 +444,9 @@ fn schema(c: Checker) {
         if s.was != "" {
             let o = was_table.get(s.was)
             if s.was in tables {
-                c.err(s.was_pos, "`was` names a table that the program no longer has", f"table `{s.was}` is still declared")
+                c.err(s.was_pos, f"remove `was {s.was}`, or remove the table `{s.was}`", f"table `{s.was}` is still declared")
             } elif o != none {
-                c.err(s.was_pos, "", f"`{o.name}` and `{s.name}` cannot both have been `{s.was}`")
+                c.err(s.was_pos, f"remove `was {s.was}` from one of the two tables", f"`{o.name}` and `{s.name}` cannot both have been `{s.was}`")
             } else {
                 was_table[s.was] = s
             }
@@ -319,9 +456,9 @@ fn schema(c: Checker) {
             if f.was == "" { continue }
             let o = was.get(f.was)
             if column(s, f.was) {
-                c.err(f.was_pos, "`was` names a column that the table no longer has", f"column `{f.was}` is still declared in table `{s.name}`")
+                c.err(f.was_pos, f"remove `was {f.was}`, or remove the column `{f.was}`", f"column `{f.was}` is still declared in table `{s.name}`")
             } elif o != none {
-                c.err(f.was_pos, "", f"`{o.name}` and `{f.name}` cannot both have been `{f.was}`")
+                c.err(f.was_pos, f"remove `was {f.was}` from one of the two columns", f"`{o.name}` and `{f.name}` cannot both have been `{f.was}`")
             } else {
                 was[f.was] = f
             }
@@ -332,24 +469,24 @@ fn schema(c: Checker) {
         let key = d.table + "." + d.col
         let q = seen.get(key)
         if q != none {
-            c.d.add2(d.pos, "the other is at", q, "", "the same `drop` is written twice")
+            c.d.add2(d.pos, "the other is at", q, "remove this line", "the same `drop` is written twice")
             continue
         }
         seen[key] = d.pos
         let s = tables.get(d.table)
         let w = was_table.get(d.table)
         if d.col == "" and s != none {
-            c.err(d.table_pos, f"`drop {d.table}` deletes the stored rows of a table that the program no longer has", f"table `{d.table}` is still declared")
+            c.err(d.table_pos, f"remove this line, or remove the table `{d.table}`", f"table `{d.table}` is still declared")
         } elif d.col == "" and w != none {
             c.err(d.table_pos, "remove one of the two", f"`{w.name}` was `{d.table}`, so its rows are kept and cannot be dropped")
         } elif d.col == "" {} elif s == none and w != none {
             c.err(d.table_pos, f"write `drop {w.name}.{d.col}`", f"the table is now called `{w.name}`")
         } elif s == none and d.table in c.types {
-            c.err(d.table_pos, "", f"`{d.table}` is not a table")
+            c.err(d.table_pos, "only tables have stored data: remove this line", f"`{d.table}` is not a table")
         } elif s == none {
             c.err(d.table_pos, f"to delete the stored rows of a table that is gone, write `drop {d.table}`", f"the program has no table `{d.table}`")
         } elif column(s, d.col) {
-            c.err(d.col_pos, f"`drop {key}` deletes the stored values of a column that the table no longer has", f"column `{d.col}` is still declared in table `{s.name}`")
+            c.err(d.col_pos, f"remove this line, or remove the column `{d.col}`", f"column `{d.col}` is still declared in table `{s.name}`")
         } else {
             for f in s.fields {
                 if f.was == d.col {
@@ -358,22 +495,18 @@ fn schema(c: Checker) {
             }
         }
     }
-    let first: {str: MigrateDecl} = {}
+    let named: {str: MigrateDecl} = {}
     for m in c.prog.migrates {
+        let o = named.get(m.name)
+        if o != none {
+            c.d.add2(m.name_pos, "the other is at", o.name_pos, "give this one another name", f"two `migrate`s are called {go_quote(m.name)}")
+        } else {
+            named[m.name] = m
+        }
         m.row.t = c.typ(m.row.te)
         let ps = [m.row]
-        let table = table_of(m.row.t!)
-        if table == none {
-            if prune(m.row.t!).k != KErr {
-                c.err(type_pos(m.row.te!), "write `migrate (row: SomeTable) { ... }`", f"`migrate` changes the stored rows of a table, and {m.row.t!.str()} is not a table")
-            }
-        } else {
-            let o = first.get(table.name)
-            if o != none {
-                c.d.add2(m.pos, "the other is at", o.pos, "put both into one `migrate`", f"table `{table.name}` has two `migrate`s")
-            } else {
-                first[table.name] = m
-            }
+        if table_of(m.row.t!) == none and prune(m.row.t!).k != KErr {
+            c.err(type_pos(m.row.te!), "write `migrate \"what it does\" (row: SomeTable) { ... }`", f"`migrate` changes the stored rows of a table, and {m.row.t!.str()} is not a table")
         }
         let old = m.old
         if old != none {
@@ -397,6 +530,25 @@ fn schema(c: Checker) {
         let f = FnDecl(m.pos, "migrate", false, ps, none, m.body)
         f.t = fn_of(ty_void, [q.t! for q in ps])
         c.function(f)
+        let row = m.row.sym
+        Walk((s: Stmt) => {
+            match s {
+                AssignS(_, targets, _, _) => {
+                    for t in targets {
+                        match t {
+                            Ident(p, name) => {
+                                if same_sym(c.ident_syms.get(pos_key(p)), row) {
+                                    c.err(p, f"assign its columns: `{name}.column = ...`", f"`{name}` is the stored row and cannot be replaced")
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+            return true
+        }, (e: Expr) => true).block(m.body)
     }
 }
 
@@ -430,4 +582,44 @@ fn expr_value_returns(e: Expr) -> [Pos] {
         Match(_, _, arms) => [p for a in arms for p in value_returns(a.body)]
         _ => []
     }
+}
+
+# --- services: fetch, cookies, uploads ---
+
+# is_upload tells the Upload of the prelude from a struct of the program with that name.
+fn is_upload(x: Type) -> bool {
+    let t = prune(x)
+    return t.k == KStruct and t.sdecl!.name == "Upload" and t.sdecl!.pos.line == 0 and t.sdecl!.pos.col == 0 and t.sdecl!.pos.file == 0
+}
+
+# service_builtin checks the built-in functions behind fetch, fake_fetch and the cookies; none for other names.
+fn service_builtin(c: Checker, e: CallX, name: str) -> Type? {
+    let a = e.args
+    if name == "__fetch" {
+        let resp = c.types.get("Response")
+        if not count(c, e, name, 5, 5, []) or resp == none { return ty_err }
+        for i, at in enumerate([ty_str, ty_str, ty_str, map_of(ty_str, ty_str), ty_float]) {
+            c.check_to(a[i], at, "an argument of `fetch`")
+        }
+        return resp
+    }
+    if name == "__cookie" or name == "__set_cookie" {
+        let ts = [map_of(ty_str, ty_str), ty_str, ty_str, opt_of(ty_int)]
+        if name == "__cookie" { ts = ts[:2] }
+        if count(c, e, name, len(ts), len(ts), []) {
+            for i, at in enumerate(ts) {
+                c.check_to(a[i], at, f"an argument of `{name[2:]}`")
+            }
+        }
+        return if name == "__cookie" { opt_of(ty_str) } else { ty_void }
+    }
+    if name == "__fake_fetch" {
+        if count(c, e, name, 5, 5, []) {
+            for i, at in enumerate([ty_str, ty_str, ty_int, ty_str, map_of(ty_str, ty_str)]) {
+                c.check_to(a[i], at, "an argument of `fake_fetch`")
+            }
+        }
+        return ty_void
+    }
+    return none
 }

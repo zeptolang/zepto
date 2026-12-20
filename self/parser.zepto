@@ -1,7 +1,5 @@
 # The parser: tokens to a syntax tree, and the layout the formatter needs. It stops at the first error.
 
-import go "regexp"
-
 # What the formatter needs to know about the tokens, by token number.
 struct Layout {
     starts: {int} = set()  # first token of a statement, member or match arm
@@ -923,12 +921,7 @@ struct Parser {
                 }
                 let re = self.next()
                 pattern = re.text
-                let bad = ""
-                try {
-                    regexp.Compile(pattern)
-                } catch e {
-                    bad = e.removeprefix("error parsing regexp: ")
-                }
+                let bad = regex_error(pattern)
                 if bad != "" {
                     fail(syntax(re.pos, "patterns use Go's syntax, without look-ahead and back-references", f"bad regular expression: {bad}"))
                 }

@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"math"
+	"math/big"
 	"regexp"
 	"slices"
 	"strconv"
@@ -190,6 +192,20 @@ func (c *checker) typeOfRule(te *RuleType) *Type {
 	}
 	if t.K != kFloat && strings.Contains(te.Min+te.Max, ".") {
 		bad("the limits must be whole numbers")
+	}
+	for _, l := range []string{te.Min, te.Max} { // a limit is written into the generated code as a number of the type
+		f, err := strconv.ParseFloat(l, 64)
+		_, whole := new(big.Int).SetString(l, 0)
+		switch {
+		case l == "" || strings.Contains(l, ".") && t.K != kFloat:
+		case t.K == kFloat && err != nil:
+			bad("the limit " + l + " is too large for a float")
+		case t.K == kFloat || whole && t.K == kBig:
+		case !whole && (t.K == kBig || err != nil || f != math.Trunc(f)):
+			bad("the limits must be whole numbers: write " + l + " without an exponent")
+		case math.Abs(f) >= 1<<63:
+			bad("the limit " + l + " is too large")
+		}
 	}
 	return t
 }

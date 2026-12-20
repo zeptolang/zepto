@@ -671,7 +671,7 @@ func (t *typer) program() {
 		t.block(m.Body)
 	}
 	for _, e := range p.Everys {
-		t.expr(e.X)
+		t.expr(e.period.Body.Stmts[0].(*ReturnStmt).X) // the seconds, converted to float in the return of period
 		t.block(e.Body)
 	}
 	for _, x := range p.Tests {

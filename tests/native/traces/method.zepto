@@ -1,0 +1,22 @@
+# Errors in methods, lambdas given to built-ins, an overflow checked in line, more than 8 calls.
+struct Box {
+    items: [int]
+
+    fn total(self) -> int {
+        return sum([self.weight(i) for i in self.items])
+    }
+
+    fn weight(self, i: int) -> int {
+        return i * 4611686018427387904
+    }
+}
+
+fn down(n: int) -> int {
+    if n == 0 { return Box([1, 2]).total() }
+    return down(n - 1)
+}
+
+fn main() {
+    print(sorted([3, 1, 2], key=x => -x))
+    print(down(12))
+}

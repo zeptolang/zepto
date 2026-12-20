@@ -1,0 +1,7 @@
+# An error while the globals are made: "in initGlobals".
+let xs = [1, 2, 3]
+let bad = xs[len(xs)]
+
+fn main() {
+    print(bad)
+}

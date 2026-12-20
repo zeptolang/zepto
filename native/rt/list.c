@@ -340,3 +340,18 @@ void splitCheck(i64 have, i64 want) {
 }
 
 _Noreturn void rt_bad_index(List *l, i64 i) { badIndex(i, l->len); }
+
+i64 idiv(i64 a, i64 b);
+i64 imod(i64 a, i64 b);
+
+u64 *iDivMod(i64 a, i64 b) { // divmod: a tuple
+    u64 *t = tuple(2, ATOMIC);
+    t[0] = (u64)idiv(a, b), t[1] = (u64)imod(a, b);
+    return t;
+}
+
+u64 *bigDivMod(Big *a, Big *b) {
+    u64 *t = tuple(2, SCAN);
+    t[0] = (u64)bigDiv(a, b), t[1] = (u64)bigMod(a, b);
+    return t;
+}

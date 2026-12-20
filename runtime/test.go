@@ -32,12 +32,41 @@ func (e assertError) String() string {
 		s += "\n    message: " + e.msg
 	}
 	if e.sides {
-		s += "\n    left:  " + e.left + "\n    right: " + e.right
+		l, r, where := nearDifference(e.left, e.right)
+		s += "\n    left:  " + l + "\n    right: " + r + where
 	}
 	if e.structs && e.left == e.right {
 		s += "\n    help: `==` on structs asks whether both are the same object; compare `to_json(a) == to_json(b)`"
 	}
 	return s
+}
+
+// nearDifference cuts two long texts down to what is around the place where they first differ.
+func nearDifference(left, right string) (l, r, where string) {
+	const most = 200
+	a, b := []rune(left), []rune(right)
+	if len(a) <= most && len(b) <= most || left == right {
+		return left, right, ""
+	}
+	d := 0
+	for d < len(a) && d < len(b) && a[d] == b[d] {
+		d++
+	}
+	from := max(0, d-most/4)
+	cut := func(x []rune) string {
+		s, end := "", min(len(x), from+most)
+		if from > 0 {
+			s = "..."
+		}
+		if from < len(x) {
+			s += string(x[from:end])
+		}
+		if end < len(x) {
+			s += "..."
+		}
+		return s
+	}
+	return cut(a), cut(b), fmt.Sprintf("\n    first difference at character %d", d+1)
 }
 
 // errLog gets the traces of routes that fail. `zepto test` keeps them for the report of the test.

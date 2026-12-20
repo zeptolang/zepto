@@ -1488,10 +1488,12 @@ func (g *gen) compare(e *Compare) string {
 	if len(e.Xs) == 2 || !slices.ContainsFunc(e.Xs[2:], func(x Expr) bool { return !later(x) }) {
 		a := g.exprs(e.Xs...)
 		for i := 1; i < len(e.Xs)-1; i++ { // the middle values are used twice
-			if !simple(a[i]) {
-				t := g.tmp()
-				g.emit("var %s %s = %s", t, g.typ(e.Xs[i].Type()), a[i])
-				a[i] = t
+			for j := 0; j <= i && !simple(a[i]); j++ { // and what stands before one that is kept is computed before it
+				if !simple(a[j]) {
+					t := g.tmp()
+					g.emit("var %s %s = %s", t, g.typ(e.Xs[j].Type()), a[j])
+					a[j] = t
+				}
 			}
 		}
 		var out []string
@@ -1508,6 +1510,10 @@ func (g *gen) compare(e *Compare) string {
 	g.emit("{")
 	a := g.exprs(e.Xs[0], e.Xs[1])
 	l, r := a[0], g.tmp()
+	if !simple(l) { // the first value is computed before the second
+		l = g.tmp()
+		g.emit("var %s %s = %s", l, g.typ(e.Xs[0].Type()), a[0])
+	}
 	g.emit("var %s %s = %s", r, g.typ(e.Xs[1].Type()), a[1])
 	for i, op := range e.Ops {
 		if i == len(e.Ops)-1 {
@@ -1529,6 +1535,11 @@ func (g *gen) compare1(e *Compare, i int, op, l, r string) string {
 		not := ""
 		if op == "not in" {
 			not = "!"
+		}
+		if !simple(l) && !simple(r) && (impure(x) || impure(y)) { // the helpers take the right side first, and Go computes it first
+			t := g.tmp()
+			g.emit("var %s %s = %s", t, g.typ(x.Type()), l)
+			l = t
 		}
 		t := prune(y.Type())
 		switch t.K {

@@ -71,11 +71,12 @@ func nativeMain(args []string) int {
 		fmt.Fprintln(os.Stderr, "zepto: --native works with build, run and check")
 		return 2
 	}
-	src, err := os.ReadFile(file)
-	if err != nil {
-		fatal(err)
+	files, isDir := load(file)
+	var hint func(string) string
+	if !isDir {
+		hint = elsewhere(cmd, file)
 	}
-	bin, errors := nativeCompile(string(src), filepath.Base(file))
+	bin, errors := nativeCompile(files, isDir, hint)
 	if errors != "" {
 		fmt.Fprint(os.Stderr, errors)
 		if strings.HasPrefix(errors, "native: ") {
@@ -87,7 +88,10 @@ func nativeMain(args []string) int {
 	case "check":
 		return 0
 	case "build":
-		if out == "" {
+		if out == "" && isDir {
+			abs, _ := filepath.Abs(file)
+			out = filepath.Join(file, filepath.Base(abs))
+		} else if out == "" {
 			out = strings.TrimSuffix(file, filepath.Ext(file))
 		}
 		if err := os.WriteFile(out, bin, 0o755); err != nil {
@@ -117,12 +121,21 @@ func nativeMain(args []string) int {
 
 // nativeCompile translates a program to an executable file, or returns the errors: those of the
 // checker, or one line "native: ... is not supported yet".
-func nativeCompile(src, file string) (bin []byte, errors string) {
+func nativeCompile(files []*Source, dir bool, hint func(name string) string) (bin []byte, errors string) {
 	d := &Diags{}
-	prog, perr := parse(src)
-	if perr != nil {
-		d.list = append(d.list, *perr)
-		return nil, d.Render(file, src)
+	prog := &Program{Files: files, Dir: dir, hint: hint}
+	src := ""
+	for i, f := range files {
+		one, perr := parseFile(f.Text, i)
+		if perr != nil {
+			d.list = append(d.list, *perr)
+			continue
+		}
+		prog.add(one)
+		src += f.Text + "\n"
+	}
+	if len(d.list) > 0 {
+		return nil, d.Render(files)
 	}
 	prelude(prog, src)
 	if len(prog.Routes) > 0 || strings.Contains(src, "Response") || strings.Contains(src, "Request") {
@@ -133,7 +146,7 @@ func nativeCompile(src, file string) (bin []byte, errors string) {
 	}
 	check(prog, d)
 	if len(d.list) > 0 {
-		return nil, d.Render(file, src)
+		return nil, d.Render(files)
 	}
 	optimize(prog)
 	defer func() {
@@ -145,7 +158,7 @@ func nativeCompile(src, file string) (bin []byte, errors string) {
 			bin, errors = nil, "native: "+n.what+" is not supported yet\n"
 		}
 	}()
-	m := nativeLower(prog, file)
+	m := nativeLower(prog)
 	if os.Getenv("ZEPTO_NATIVE_IR") != "" {
 		for _, f := range m.Funcs {
 			fmt.Fprint(os.Stderr, f)
@@ -186,9 +199,9 @@ type ngen struct {
 	ret   *Type
 }
 
-func nativeLower(p *Program, file string) *native.Module {
+func nativeLower(p *Program) *native.Module {
 	g := &ngen{prog: p, m: &native.Module{Main: "f_main", Init: "init_globals"}, globals: map[*Sym]int64{}, fnames: map[*FnDecl]string{}, strs: map[string]string{}}
-	g.tg = &gen{prog: p, file: file, tuples: map[int]bool{}, helper: map[string]bool{}, imported: map[string]string{}}
+	g.tg = &gen{prog: p, tuples: map[int]bool{}, helper: map[string]bool{}, imported: map[string]string{}}
 	if len(p.Routes) > 0 || p.usesTables {
 		unsupported("a web service (routes and tables)")
 	}

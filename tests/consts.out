@@ -1,0 +1,4 @@
+inf inf inf -inf inf -inf
+nan inf inf 7.0 0.0
+-0.0 -0.0 [-0.0] -0.0 0.0 -0.0 0.0 0.0
+true true true

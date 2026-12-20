@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"maps"
+	"math"
 	"math/big"
 	"reflect"
 	"slices"
@@ -1059,7 +1060,56 @@ func literal(e Expr) bool {
 	return false
 }
 
+// constFloat computes a float expression that is made of literals only. Go computes such an expression
+// when it compiles, but refuses a result that is out of range and has no negative zero, where the
+// program must get inf and -0.0 as it would from the same values at run time.
+func constFloat(e Expr) (v float64, ok bool) {
+	switch e := e.(type) {
+	case *FloatLit:
+		v, err := strconv.ParseFloat(e.Text, 64)
+		return v, err == nil || math.IsInf(v, 0)
+	case *IntLit:
+		f, _ := new(big.Float).SetInt(e.V).Float64()
+		return f, true
+	case *Conv:
+		if e.Kind == "float" {
+			return constFloat(e.X)
+		}
+	case *Unary:
+		if v, ok := constFloat(e.X); ok && e.Op == "-" {
+			return -v, true
+		}
+	case *Binary:
+		l, ok1 := constFloat(e.L)
+		r, ok2 := constFloat(e.R)
+		if ok1 && ok2 && e.Type() != nil && prune(e.Type()).K == kFloat {
+			switch e.Op {
+			case "+":
+				return l + r, true
+			case "-":
+				return l - r, true
+			case "*":
+				return l * r, true
+			}
+		}
+	}
+	return 0, false
+}
+
 func (g *gen) expr(e Expr) string {
+	switch e.(type) {
+	case *FloatLit, *Unary, *Binary:
+		if v, ok := constFloat(e); ok && e.Type() != nil && prune(e.Type()).K == kFloat {
+			switch {
+			case math.IsInf(v, 0):
+				return fmt.Sprintf("math.Inf(%d)", int(math.Copysign(1, v)))
+			case math.IsNaN(v):
+				return "math.NaN()"
+			case v == 0 && math.Signbit(v):
+				return "math.Copysign(0, -1)"
+			}
+		}
+	}
 	switch e := e.(type) {
 	case *Raw:
 		return e.Code

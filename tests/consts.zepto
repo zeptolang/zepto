@@ -1,0 +1,9 @@
+# Expressions made of literals only: they give what the same values give at run time.
+# (Go computes them when it compiles: it refuses a float out of range and has no negative zero.)
+fn main() {
+    let big = 1e308
+    print(1e308 * 10.0, 1e308 + 1e308, 1e309, -1e309, 1e308 * 10, -1e308 * 10.0 - 1e308)
+    print(1e308 * 10.0 - 1e308 * 10.0, round(1234.5 * 1e+308, 5), big * 10.0, 2.0 * 3.5, 1e-400)
+    print(-0.0, 0.0 * -1.0, [-0.0], f"{-0.0}", 0.0 - 0.0, - (0.0), 1 - 1.0, -0.0 + 0.0)
+    print(1e309 == 1e309, 1e308 * 10.0 > 1e308, - (1e308 * 10.0) < 0.0)
+}

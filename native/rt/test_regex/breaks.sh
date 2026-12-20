@@ -79,6 +79,7 @@ rx 's/conditions(r, ahead)/conditions(ahead, r)/'
 rx 's/s->len - at, &ahead/s->len - at + 1, \&ahead/'
 rx 's/t->todo\[k++\] = x >> 3, t->todo/t->todo/'
 rx 's/== (u32)r : in_set/== ((u32)r \& 0xffff) : in_set/'
+rx 's/if (nlist == 0) return 0;/& for (volatile i64 q = 0; q < at \/ 32; q++);/' # time that grows with the square
 
 whole test_regex RX_N=24000
 pg() { broken test_regex test_regex/program.go "$1" RX_N=24000; }

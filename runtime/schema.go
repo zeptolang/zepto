@@ -39,6 +39,7 @@ type schemaDrop struct{ table, col, at string }
 type schemaMigrate struct {
 	name, table, old, hash, at string      // old: the struct that the stored row is read as, or ""
 	sets                       []string    // the columns that the code assigns
+	names                      []string    // the tables that the code names
 	oldCols                    []schemaCol // the fields of that struct
 	run                        func(row any, old *jsonNode)
 }
@@ -360,6 +361,90 @@ func carriesDef(a, b *sdef, ea, eb *typeEnv, seen map[string]bool) bool {
 	return true
 }
 
+// inexact finds a stored whole number that a float cannot hold exactly, where an int becomes a float.
+// It returns the number as it is written, or "".
+func inexact(n *jsonNode, a, b *stype, ea, eb *typeEnv, depth int) string {
+	if b.k == '?' {
+		if a.k == '?' {
+			a = a.args[0]
+		}
+		b = b.args[0]
+	}
+	if n.kind == 'n' || depth > 100 {
+		return ""
+	}
+	each := func(ns []*jsonNode, ta, tb func(i int) *stype) string {
+		for i, c := range ns {
+			if x, y := ta(i), tb(i); x != nil && y != nil {
+				if bad := inexact(c, x, y, ea, eb, depth+1); bad != "" {
+					return bad
+				}
+			}
+		}
+		return ""
+	}
+	one := func(t *stype, k int) func(int) *stype {
+		return func(int) *stype {
+			if k < len(t.args) {
+				return t.args[k]
+			}
+			return nil
+		}
+	}
+	switch {
+	case a.k == 'i' && b.k == 'f':
+		if n.kind == 'i' && !exactFloat(n.text) {
+			return n.text
+		}
+	case a.k != b.k:
+	case a.k == '[' || a.k == 'S':
+		return each(n.list, one(a, 0), one(b, 0))
+	case a.k == '{':
+		return each(n.list, one(a, 1), one(b, 1))
+	case a.k == '(':
+		return each(n.list, func(i int) *stype { return one(a, i)(0) }, func(i int) *stype { return one(b, i)(0) })
+	case a.k == 'N':
+		da, db := ea.def(a.name), eb.def(b.name)
+		if da == nil || db == nil || da.kind != db.kind {
+			return ""
+		}
+		fa, fb, c := da.fields, db.fields, n
+		if da.kind == 'e' {
+			name, inner := n.variant()
+			i := slices.IndexFunc(da.variants, func(v svariant) bool { return v.name == name })
+			j := slices.IndexFunc(db.variants, func(v svariant) bool { return v.name == name })
+			if i < 0 || j < 0 || inner == nil {
+				return ""
+			}
+			fa, fb, c = da.variants[i].fields, db.variants[j].fields, inner
+		}
+		typeOf := func(fs []sfield) func(int) *stype {
+			return func(i int) *stype {
+				if c.kind == '[' && i < len(fs) {
+					return fs[i].t
+				} else if c.kind == '{' && i < len(c.keys) {
+					if f := fieldOf(fs, c.keys[i]); f != nil {
+						return f.t
+					}
+				}
+				return nil
+			}
+		}
+		return each(c.list, typeOf(fa), typeOf(fb))
+	}
+	return ""
+}
+
+// exactFloat reports whether a whole number, as it is written, is the same number as a float.
+func exactFloat(text string) bool {
+	v, err := strconv.ParseInt(text, 10, 64)
+	if err != nil {
+		return false
+	}
+	f := float64(v)
+	return v <= 1<<53 && v >= -(1<<53) || f < 9.2e18 && f > -9.2e18 && int64(f) == v
+}
+
 // fits reports whether a stored value reads as a type. It is used for files of Zepto 0.1, which do
 // not record their types.
 func fits(n *jsonNode, t *stype, e *typeEnv, depth int) bool {
@@ -391,6 +476,11 @@ func fits(n *jsonNode, t *stype, e *typeEnv, depth int) bool {
 				return false
 			}
 		}
+		for _, k := range c.keys {
+			if fieldOf(fs, k) == nil {
+				return false // a stored value that the program has no place for
+			}
+		}
 		return true
 	}
 	if depth > 1000 {
@@ -405,7 +495,7 @@ func fits(n *jsonNode, t *stype, e *typeEnv, depth int) bool {
 		f, err := strconv.ParseFloat(n.text, 64)
 		return n.kind == 'f' && err == nil && f == float64(int64(f)) && f < 1<<53 && f > -(1<<53)
 	case 'f':
-		return n.kind == 'i' || n.kind == 'f'
+		return n.kind == 'f' || n.kind == 'i' && exactFloat(n.text)
 	case 'g':
 		return n.kind == 'i'
 	case 'b':
@@ -1076,6 +1166,7 @@ func scanJournal(path string, s *storedSchema, sizes map[string]bool) error {
 // --- what happens to the stored rows ---
 
 type colPlan struct {
+	wider func(v *jsonNode) string // for a column that gets a wider type: the number in a value that would change
 	to    *schemaCol
 	from  string // the stored column whose values it takes, or ""
 	empty string // JSON of what it holds until a migrate assigns it; "" if it has a default
@@ -1087,6 +1178,7 @@ type tablePlan struct {
 	cols     []colPlan
 	changed  bool             // stored rows change or go
 	migrates []*schemaMigrate // run for every stored row, in the order of the source
+	diffs    []string         // how the stored table differs from the declared one, if it has rows
 }
 
 // convert makes the row of the program from a stored row. Values that carry over are not touched:
@@ -1222,6 +1314,14 @@ func planSchema(path string, s *storedSchema, pending []*schemaMigrate) *schemaP
 		}
 		// the columns of the program: where each gets its values from
 		same := st.name == d.name && len(st.cols) == len(d.cols)
+		diff := func(format string, a ...any) {
+			if st.rows > 0 {
+				tp.diffs = append(tp.diffs, fmt.Sprintf(format, a...))
+			}
+		}
+		if st.name != d.name {
+			diff("%s -> %s", st.name, d.name)
+		}
 		taken := map[*storedCol]bool{}
 		unfilled := map[*schemaCol]bool{}
 		for i := range d.cols {
@@ -1233,7 +1333,17 @@ func planSchema(path string, s *storedSchema, pending []*schemaMigrate) *schemaP
 			}
 			if sc != nil && fit(sc.typ, parseType(dc.typ)) {
 				cp.from, taken[sc] = sc.name, true
+				if a, b := parseType(sc.typ), parseType(dc.typ); sc.typ != dc.typ {
+					cp.wider = func(v *jsonNode) string { return inexact(v, a, b, &s.types, env, 0) }
+				}
 				same = same && sc.name == dc.name && sc.typ == dc.typ
+				if sc.name != dc.name {
+					diff("%s -> %s", sc.name, dc.name)
+				} else if sc.typ != dc.typ {
+					diff("%s: %s -> %s", dc.name, sc.typ, dc.typ)
+				} else if sc.unique != dc.unique {
+					diff("%s: unique", dc.name)
+				}
 				if sc.unique && !dc.unique && st.rows > 0 {
 					p.notes = append(p.notes, fmt.Sprintf("%s: `%s.%s` is no longer `unique` (%s)\n", path, d.name, dc.name, dc.at))
 					same = false
@@ -1248,6 +1358,7 @@ func planSchema(path string, s *storedSchema, pending []*schemaMigrate) *schemaP
 				}
 			} else {
 				same = false
+				diff("new %s", dc.name)
 				if !dc.def {
 					cp.empty = emptyValue(parseType(dc.typ), env, 0)
 					unfilled[dc] = true
@@ -1269,6 +1380,9 @@ func planSchema(path string, s *storedSchema, pending []*schemaMigrate) *schemaP
 				continue
 			}
 			dc := declaredCol(d, sc.name)
+			if dc == nil {
+				diff("no %s", sc.name)
+			}
 			switch {
 			case dc == nil && (dropped(d.name, sc.name) || reads(sc)):
 			case dc == nil:
@@ -1289,14 +1403,20 @@ func planSchema(path string, s *storedSchema, pending []*schemaMigrate) *schemaP
 				}
 				problem("%s %s a column `%s` that the program no longer has.\n%s"+
 					"    if the values may be deleted:    drop %s.%s\n%s", storedRows(sc.have, st.name), have(sc.have), sc.name, offer, d.name, sc.name, hint())
-			case reads(sc) || sets(dc.name):
+			case reads(sc):
+			case dc.name != sc.name && st.col(dc.name) != nil: // `was` points at a column whose place is taken
+				problem("%s %s both `%s` and `%s`, so `%s: %s was %s` cannot move one onto the other (%s).\n"+
+					"    if the values of `%s` are needed, write:\n        struct Old%s { %s: %s }\n        migrate \"move %s\" (row: %s, old: Old%s) { ... old.%s ... }\n"+
+					"    if they may be deleted:          drop %s.%s       (in place of `was %s`)\n%s",
+					storedRows(sc.have, st.name), have(sc.have), dc.name, sc.name, dc.name, dc.typ, sc.name, dc.at,
+					sc.name, d.name, sc.name, sc.typ, sc.name, d.name, d.name, sc.name, d.name, sc.name, sc.name, hint())
 			default:
 				offered[dc] = true
 				msg := fmt.Sprintf("%s %s `%s` as %s, but the program declares it as %s (%s).\n    to convert the values, write:\n"+
 					"        struct Old%s { %s: %s }\n        migrate \"convert %s\" (row: %s, old: Old%s) { row.%s = ... }\n",
 					storedRows(sc.have, st.name), have(sc.have), sc.name, spell(sc.typ, &s.types), spell(dc.typ, env), dc.at, d.name, sc.name, sc.typ, sc.name, d.name, d.name, dc.name)
 				if len(ms) > 0 {
-					msg += fmt.Sprintf("    no migrate that runs now reads `%s` from the stored row or assigns `row.%s`: %s\n", sc.name, dc.name, strings.Join(mlist, ", "))
+					msg += fmt.Sprintf("    no migrate that runs now reads `%s` from the stored row (assigning `row.%s` does not say where the stored values go): %s\n", sc.name, dc.name, strings.Join(mlist, ", "))
 				}
 				problem("%s%s", msg, hint())
 			}
@@ -1305,6 +1425,9 @@ func planSchema(path string, s *storedSchema, pending []*schemaMigrate) *schemaP
 			dc := &d.cols[i]
 			if !unfilled[dc] || offered[dc] || sets(dc.name) {
 				continue
+			}
+			if dc.was != "" && st.col(dc.was) != nil {
+				continue // said above: the stored column it was has another type
 			}
 			msg := fmt.Sprintf("%s %s no value for the new column `%s` (%s).\n    give it a default:               %s\n"+
 				"    or compute it for every row:     migrate \"fill %s\" (row: %s) { row.%s = ... }\n",
@@ -1329,7 +1452,7 @@ func planSchema(path string, s *storedSchema, pending []*schemaMigrate) *schemaP
 						quoteJSON(m.name), m.at, st.name, m.old, m.old, f.name, st.name, strings.Join(cols, ", "), f.name, m.old)
 				} else if !isJSON(parseType(f.typ), env) && !fit(sc.typ, parseType(f.typ)) {
 					problem("the migrate %s (%s) reads the stored rows of `%s` as `%s`, but `%s` is stored as %s, not as %s.\n"+
-						"    stored columns: %s\n    give `%s.%s` the stored type, or the type Json, which reads any value\n",
+						"    stored columns: %s\n    give `%s.%s` the stored type\n",
 						quoteJSON(m.name), m.at, st.name, m.old, f.name, sc.typ, f.typ, strings.Join(cols, ", "), m.old, f.name)
 				}
 			}
@@ -1450,13 +1573,19 @@ func openJournal(dir string) (path string, end int64) {
 	if s.version > 2 {
 		refuse(fmt.Sprintf("%s: the file was written by a newer Zepto (data format %d); this program reads format 2.\n", path, s.version))
 	}
-	var pending []*schemaMigrate
+	var pending, edited []*schemaMigrate
 	named := true // every migrate that has run is recorded with its name
 	for _, m := range declared.migrates {
-		ran := hasRun(s.migrated, m)
-		if ran == nil {
+		if ran := hasRun(s.migrated, m); ran == nil {
 			pending = append(pending, m)
 		} else if ran.hash != m.hash {
+			edited = append(edited, m)
+		}
+	}
+	// A migrate that has run does not run again, also when its code has changed since. That is only
+	// said, as long as the tables it works on stay as they are: see below for when they change.
+	warn := func() {
+		for _, m := range edited {
 			fmt.Fprintf(os.Stderr, "%s: the migrate %s (%s) has changed since it ran on this data and will not run again; give it a new name to run it\n", path, quoteJSON(m.name), m.at)
 		}
 	}
@@ -1465,7 +1594,8 @@ func openJournal(dir string) (path string, end int64) {
 	if n := len(s.migrated); n > 0 && s.migrated[0].name == "" {
 		if len(pending) > 0 {
 			refuse(fmt.Sprintf("%s: this data was written by a preliminary build that did not record the names of the %s that ran on it.\n"+
-				"    remove from the source every migrate that has already run on this data, start the program once, and add new ones after that\n", path, count(n, "migrate", "migrates")))
+				"    remove from the source, for good, every migrate that has already run on this data (it cannot come back for this folder),\n"+
+				"    start the program once, and add new ones after that\n", path, count(n, "migrate", "migrates")))
 		}
 		s.migrated, named = nil, false
 	}
@@ -1488,6 +1618,7 @@ func openJournal(dir string) (path string, end int64) {
 			refuseDamaged(path, dir, err)
 		}
 		uniqueOrRefuse(path)
+		warn()
 		journal.lines, journalMigrated = lines, s.migrated
 		if lines > 2*rowsInTables()+1000 { // mostly history: write the file anew
 			whole = rewriteJournal(path, s.migrated, false)
@@ -1504,13 +1635,34 @@ func openJournal(dir string) (path string, end int64) {
 		refuseDamaged(path, dir, err)
 	}
 	plan := planSchema(path, s, pending)
+	// The code of a migrate that has run was changed, and a table it works on changes in this start: the
+	// new code may be what this change needs (a conversion merged into an old migrate), and it will not run.
+	for _, m := range edited {
+		for _, tp := range plan.tables {
+			if tp.to != nil && len(tp.diffs) > 0 && (tp.to.name == m.table || slices.Contains(m.names, tp.to.name)) {
+				plan.problems = append(plan.problems, fmt.Sprintf("%s: the migrate %s (%s) has already run on this data, but its code has changed, and table `%s` is changing now (%s).\n"+
+					"    if the new code must run for this change:    give the migrate a new name\n"+
+					"    if it was only edited to keep it compiling:  undo the edit, or delete it (it has run on this data)\n",
+					path, quoteJSON(m.name), m.at, tp.to.name, strings.Join(tp.diffs, ", ")))
+			}
+		}
+	}
 	if len(plan.problems) > 0 {
 		refuse(strings.Join(plan.problems, ""))
 	}
+	warn()
 	testKill("planned")
 	_, _, err = readJournal(path, 0, func(line int, recs []journalRec) {
 		for _, r := range recs {
 			if tp := plan.tables[r.table]; r.row != nil && tp.to != nil && tp.from.last.get(r.id) == r.off {
+				for _, c := range tp.cols {
+					if v := r.row.field(c.from); c.wider != nil && v != nil {
+						if bad := c.wider(v); bad != "" {
+							refuse(fmt.Sprintf("%s: row %d of `%s` holds %s in `%s`, which a float cannot hold exactly; the column changes from %s to %s (%s).\n"+
+								"    keep the type, or convert the values in a migrate that reads the stored column\n", path, r.id, r.table, bad, c.from, tp.from.col(c.from).typ, c.to.typ, c.to.at))
+						}
+					}
+				}
 				engine[tp.to.name].load(tp.convert(r.row))
 			}
 		}
@@ -1552,6 +1704,7 @@ func runMigrates(path string, plan *schemaPlan, pending []*schemaMigrate, engine
 				defer f.Close()
 			}
 			t := engine[m.table]
+			fmt.Fprintf(os.Stderr, "%s: the migrate %s (%s) is new for this data and runs now, for the %s\n", path, quoteJSON(m.name), m.at, storedRows(tp.from.rows, tp.from.name))
 			tp.from.last.each(func(id int, off int64) {
 				row := t.row(id)
 				if row == nil {
@@ -1622,12 +1775,14 @@ func rewriteJournal(path string, migrated []ranMigrate, keep bool) int64 {
 	return n
 }
 
-// keepOld gives the file a second name, so that it stays when a new file takes its place.
+// keepOld copies the file, so that it stays when a new file takes its place. It is a copy and not a
+// second name of the same file: nothing must be able to append to what is kept.
 func keepOld(path string) string {
-	now, _ := os.Stat(path)
+	now, err := os.Stat(path)
+	check(err)
 	olds, _ := filepath.Glob(path + ".before-*")
 	for _, o := range olds {
-		if st, err := os.Stat(o); err == nil && os.SameFile(st, now) {
+		if st, err := os.Stat(o); err == nil && st.Size() == now.Size() && sameContent(path, o) {
 			return o // a start that was killed got this far
 		}
 	}
@@ -1638,18 +1793,40 @@ func keepOld(path string) string {
 		}
 		name = path + ".before-" + strconv.FormatInt(time.Now().Unix(), 10) + "-" + strconv.Itoa(i)
 	}
-	if os.Link(path, name) != nil { // no hard links here: copy
-		in, err := os.Open(path)
-		check(err)
-		defer in.Close()
-		out, err := os.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-		check(err)
-		_, err = io.Copy(out, in)
-		check(err)
-		check(out.Sync())
-		check(out.Close())
-	}
+	in, err := os.Open(path)
+	check(err)
+	defer in.Close()
+	out, err := os.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	check(err)
+	_, err = io.Copy(out, in)
+	check(err)
+	check(out.Sync())
+	check(out.Close())
 	return name
+}
+
+func sameContent(a, b string) bool {
+	fa, err := os.Open(a)
+	if err != nil {
+		return false
+	}
+	defer fa.Close()
+	fb, err := os.Open(b)
+	if err != nil {
+		return false
+	}
+	defer fb.Close()
+	ra, rb := bufio.NewReaderSize(fa, 1<<16), bufio.NewReaderSize(fb, 1<<16)
+	for {
+		x, ea := ra.ReadByte()
+		y, eb := rb.ReadByte()
+		if ea != nil || eb != nil {
+			return ea == io.EOF && eb == io.EOF
+		}
+		if x != y {
+			return false
+		}
+	}
 }
 
 func rowsInTables() (n int) {

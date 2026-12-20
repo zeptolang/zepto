@@ -129,13 +129,13 @@ refused(v2 + "migrate \"seconds\" (row: Task, old: OldTask) {\n    print(old.min
 """)
 refused(v2.replace("minutes: float }", "minutes: str, more: int }") + m2.replace("old.minutes * 60", "len(old.minutes) + old.more") + ROWS, d, """FILE: the migrate "seconds" (p.zepto:9) reads the stored rows of `Task` as `OldTask`, but `minutes` is stored as float, not as str.
     stored columns: id: int, title: str, minutes: float
-    give `OldTask.minutes` the stored type, or the type Json, which reads any value
+    give `OldTask.minutes` the stored type
 FILE: the migrate "seconds" (p.zepto:9) reads the stored rows of `Task` as `OldTask`, but `OldTask.more` is not a stored column of `Task`.
     stored columns: id: int, title: str, minutes: float
     remove `more` from `OldTask`: a migrate reads what is stored now
 """)
 refused(v2 + m2.replace("round(old.minutes * 60)", 'if row.id == 3 { fail("no seconds for c") } else { 1 }') + ROWS, d,
-        "FILE: the migrate \"seconds\" (p.zepto:9) failed for row 3 of `Task`: no seconds for c\n")
+        "FILE: the migrate \"seconds\" (p.zepto:9) is new for this data and runs now, for the 2 stored rows of `Task`\nFILE: the migrate \"seconds\" (p.zepto:9) failed for row 3 of `Task`: no seconds for c\n")
 serves(v2 + m2 + ROWS, d, {"/tasks": [{"id": 1, "title": "a", "seconds": 90}, {"id": 3, "title": "c", "seconds": 120}]})
 if len(header(d)[2]["migrated"]) != 1: stop("the migrate was not recorded", header(d))
 # it has run: it stays, it does nothing, and it cannot answer a new question
@@ -174,7 +174,22 @@ refused(t5b + merged + ROWS, d, """FILE: the migrate "five" (p.zepto:10) reads t
     stored columns: id: int, title: str, assignee_ids: [int], estimate_hours: int?
     remove `assignee_id` from `OldTask5`: a migrate reads what is stored now
 """)
-serves(t5b + m5a + m5b + ROWS, d, {"/tasks": want5b})          # the first one stays as history and does nothing
+# bug 08: the conversion is put into the migrate that has run, under its name, and the column is carried with `was`:
+# the edited migrate will not run, so the hours would stay hours under the name of minutes
+before = folder(d)
+t08 = t5b.replace("estimate_minutes: int?", "estimate_minutes: int? was estimate_hours")
+m08 = ('struct OldTask5 { assignee_id: int?, estimate_hours: int? }\nmigrate "one assignee to many" (row: Task, old: OldTask5) {\n    row.assignee_ids = if old.assignee_id != none { [old.assignee_id] } else { [] }\n'
+       '    row.estimate_minutes = if old.estimate_hours != none { old.estimate_hours * 60 } else { none }\n}\n')
+refused(t08 + m08 + ROWS, d, """FILE: the migrate "one assignee to many" (p.zepto:10) has already run on this data, but its code has changed, and table `Task` is changing now (estimate_hours -> estimate_minutes).
+    if the new code must run for this change:    give the migrate a new name
+    if it was only edited to keep it compiling:  undo the edit, or delete it (it has run on this data)
+""")
+if folder(d) != before: stop("bug 08: the data folder changed")
+# the same when the edited migrate only names the table that changes
+other = 'table Log { text: str }\nmigrate "log" (row: Log) {\n    row.text = row.text.strip()\n}\n'
+serves(t5a + m5a + other + ROWS, d, {"/tasks": want5a})
+refused(t08 + m5a + other.replace("row.text.strip()", "f\"{row.text} {len(Task)}\"") + ROWS, d, has=['the migrate "log" (p.zepto:14) has already run on this data, but its code has changed, and table `Task` is changing now (estimate_hours -> estimate_minutes)'])
+serves(t5b + m5a + m5b + other + ROWS, d, {"/tasks": want5b})          # the first one stays as history and does nothing
 # data that is two changes behind: one build runs both, in the order of the source
 d = data(*rows0)
 serves(before5, d, {})
@@ -195,7 +210,7 @@ refused(uniq + prof, d, """FILE: rows 5 and 11 of `Profile` have the same `email
     change or delete one of them, for example:    migrate "one email" (row: Profile) { if row.id == 11 { row.delete() } }
 """)
 refused(uniq + 'migrate "swap" (row: Profile) {\n    row.bio = "seen"\n}\n' + prof, d,
-        'FILE: the migrate "swap" (p.zepto:8) leaves rows 5 and 11 of `Profile` with the same `email` ("omar@example.org"), and the column is `unique`.\n')
+        'FILE: the migrate "swap" (p.zepto:8) is new for this data and runs now, for the 5 stored rows of `Profile`\nFILE: the migrate "swap" (p.zepto:8) leaves rows 5 and 11 of `Profile` with the same `email` ("omar@example.org"), and the column is `unique`.\n')
 p13 = [{"id": 5, "email": "omar@example.org", "bio": "a"}, {"id": 11, "email": "user11@example.org", "bio": "(shared email: omar@example.org)"}, {"id": 12, "email": "x@example.org", "bio": ""},
        {"id": 14, "email": "", "bio": ""}, {"id": 15, "email": "user15@example.org", "bio": "(shared email: )"}]
 serves(uniq + fix + prof, d, {"/tasks": p13})
@@ -244,6 +259,35 @@ refused(uniq, d, """FILE: rows 1 and 3 of `Item` have the same `name` ("first"),
 """)
 serves(uniq + 'migrate "second" (row: Item) {\n    if row.id == 3 { row.name = "second" }\n}\n', d,
        {"/tasks?": ({"id": 3}, {"id": 3, "name": "second", "hours": 10}), "/tasks": [{"id": 1, "name": "first", "hours": 8}, {"id": 3, "name": "second", "hours": 10}, {"id": 4, "name": "other", "hours": 1}]})
+
+# --- a stored value that does not carry over needs `old` or `drop`: assigning the new column does not say where it goes ---
+d = data([["Task", {"id": 1, "tags": "x,y"}]])
+serves("table Task {\n    tags: str\n}\n" + ROWS, d, {})
+refused('table Task {\n    tags: [str]\n}\nmigrate "m" (row: Task) {\n    if len(row.tags) == 0 { row.tags = ["untagged"] }\n}\n' + ROWS, d,
+        has=["1 stored row of `Task` has `tags` as str, but the program declares it as [str]", "struct OldTask { tags: str }", "no migrate that runs now reads `tags` from the stored row"])
+serves('table Task {\n    tags: [str]\n}\nstruct OldTask { tags: str }\nmigrate "split" (row: Task, old: OldTask) {\n    row.tags = old.tags.split(",")\n}\n' + ROWS, d, {"/tasks": [{"id": 1, "tags": ["x", "y"]}]},
+       says='the migrate "split" (p.zepto:8) is new for this data and runs now, for the 1 stored row of `Task`')
+d = data([["Task", {"id": 1, "assignee": "ann"}]])
+serves("table Task {\n    assignee: str\n}\n" + ROWS, d, {})
+refused('table Task {\n    assignees: [str] was assignee\n}\nmigrate "m" (row: Task) {\n    if row.id > 5 { row.assignees = [] }\n}\n' + ROWS, d, has=["has `assignee` as str, but the program declares it as [str]", "struct OldTask { assignee: str }"])
+d = data([["Task", {"id": 1, "title": "t", "name": "n"}]])
+serves("table Task {\n    title: str\n    name: str\n}\n" + ROWS, d, {})
+refused('table Task {\n    title: str was name\n}\nmigrate "m" (row: Task) {\n    row.title = row.title.upper()\n}\n' + ROWS, d,
+        has=["has both `title` and `name`, so `title: str was name` cannot move one onto the other", "struct OldTask { name: str }", "drop Task.name"])
+# a file of Zepto 0.1: a field of a struct that the program does not have is a stored value too
+d = data([["Task", {"id": 1, "where": {"city": "Riga", "zip": "LV-1010"}, "all": [{"city": "Oslo", "zip": "1"}]}]])
+refused("table Task {\n    where: Addr?\n    all: [Addr]\n}\nstruct Addr { city: str }\n" + ROWS, d,
+        has=["has `where` as {str: str}, but the program declares it as Addr? = struct{city: str}", "has `all` as [{str: str}], but the program declares it as [Addr]"])
+# an int may become a float only where the number stays the same
+d = data([["Task", {"id": 1, "n": 5, "more": [1, 2]}]], [["Task", {"id": 2, "n": 9007199254740993, "more": [3]}]])
+big01 = folder(d)
+refused("table Task {\n    n: float\n    more: [int]\n}\n" + ROWS, d, has=["row 2 of `Task` holds 9007199254740993 in `n`, which a float cannot hold exactly"])     # a file of 0.1
+if folder(d) != big01: stop("the file of 0.1 with the large number changed")
+serves("table Task {\n    n: int\n    more: [int]\n}\n" + ROWS, d, {})
+refused("table Task {\n    n: float\n    more: [int]\n}\n" + ROWS, d, """FILE: row 2 of `Task` holds 9007199254740993 in `n`, which a float cannot hold exactly; the column changes from int to float (p.zepto:5).
+    keep the type, or convert the values in a migrate that reads the stored column
+""")
+serves("table Task {\n    n: int\n    more: [float]\n}\n" + ROWS, d, {"/tasks": [{"id": 1, "n": 5, "more": [1.0, 2.0]}, {"id": 2, "n": 9007199254740993, "more": [3.0]}]})
 
 # --- wider types carry over, narrower ones need an answer ---
 d = data([["Task", {"id": 1, "n": 5, "where": {"city": "Riga"}, "kind": "Bug", "tags": [1, 2], "opt": 4}]], [["Task", {"id": 2, "n": -1, "where": {"city": "Oslo"}, "kind": {"Feature": {"points": 3}}, "tags": [], "opt": 0}]])
@@ -345,7 +389,7 @@ refused("folder", d, """FILE: 1 stored row of `Task` has no value for the new co
 built[("folder2", None)] = program({**parts, "tasks/old/shapes.zepto": "struct OldTask { minutes: str }\n", "tasks/changes.zepto": parts["tasks/changes.zepto"].replace("round(old.minutes * 60)", "len(old.minutes)\n    row.rank = 1")})
 refused("folder2", d, """FILE: the migrate "seconds" (tasks/changes.zepto:2) reads the stored rows of `Task` as `OldTask`, but `minutes` is stored as float, not as str.
     stored columns: id: int, title: str, minutes: float
-    give `OldTask.minutes` the stored type, or the type Json, which reads any value
+    give `OldTask.minutes` the stored type
 """)
 built[("folder3", None)] = program({**parts, "tasks/changes.zepto": parts["tasks/changes.zepto"].replace("* 60)", "* 60)\n    row.rank = row.id")})
 serves("folder3", d, {"/tasks": [{"id": 1, "title": "a", "seconds": 90, "rank": 1}]})

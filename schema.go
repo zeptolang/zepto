@@ -443,8 +443,16 @@ func (g *gen) schema(p *Program) {
 			}
 			return true
 		})
-		g.emit("func init() { declared.migrates = append(declared.migrates, &schemaMigrate{name: %q, table: %q, old: %q, hash: %q, at: %q, sets: []string{%s}, oldCols: []schemaCol{%s}, run: func(row any, old *jsonNode) { migrate_%d(row.(*%s)%s) }}) }",
-			m.Name, m.table.Name, old, m.hash, g.declaredAt(m.Pos), strings.Join(sets, ", "), cols, i, row, call)
+		var names []string // the tables that the code names
+		visit(m.Body, func(n any) bool {
+			if id, ok := n.(*Ident); ok && id.Sym == nil && !slices.Contains(names, strconv.Quote(id.Name)) &&
+				slices.ContainsFunc(p.Structs, func(s *StructDecl) bool { return s.Table && s.Name == id.Name }) {
+				names = append(names, strconv.Quote(id.Name))
+			}
+			return true
+		})
+		g.emit("func init() { declared.migrates = append(declared.migrates, &schemaMigrate{name: %q, table: %q, old: %q, hash: %q, at: %q, sets: []string{%s}, names: []string{%s}, oldCols: []schemaCol{%s}, run: func(row any, old *jsonNode) { migrate_%d(row.(*%s)%s) }}) }",
+			m.Name, m.table.Name, old, m.hash, g.declaredAt(m.Pos), strings.Join(sets, ", "), strings.Join(names, ", "), cols, i, row, call)
 	}
 }
 

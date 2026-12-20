@@ -50,7 +50,7 @@ and reported on its own.
 The compiler is built from the working copy (`go build -o build/zepto .`, see notes/RULES.md); everything runs in the
 container.
 
-    python3 tests/fuzz/zfuzz.py build/zepto --quick            # seed 1, ~20 s alone; tests/run.sh runs this
+    python3 tests/fuzz/zfuzz.py build/zepto --quick            # seed 1, ~90 s; tests/run.sh runs this
     bin/heavy python3 tests/fuzz/zfuzz.py build/zepto --long --seconds 1800   # seeds 1000, 1001, ... for 30 min
     python3 tests/fuzz/zfuzz.py build/zepto --seed 1007 --rounds 1 --only pydiff --exprs 6000   # repeat one part
     tests/fuzz/found/run.sh build/zepto                        # the findings: "N of M reproduce"
@@ -66,6 +66,12 @@ match a line of `known.txt`.
 To repeat everything on the branch `next`: build `build/zepto` there, then run `tests/fuzz/found/run.sh build/zepto`
 (what is fixed shows as `fixed`) and the long run; delete lines of `known.txt` and the `KNOWN` entries in `exprgen.py`
 whose findings are fixed, so that a regression shows up again.
+
+The quick run mutates only the fixed copy in `corpus/` (the tests and examples of the night's start), so new tests
+and a missing `zepto-bench` do not change it; the long run takes all `tests/**/*.zepto`, `examples/` and
+`../zepto-bench/results`. Every run builds with a Go cache of its own in its temporary folder (the shared cache
+would grow by several MB for each different program); the long run empties it after each round. When the quick
+run fails in `tests/run.sh`, its findings are copied to `tests/fuzz/last-failure/` (not in git).
 
 ## What has been run
 
@@ -141,13 +147,17 @@ in `notes/findings/compiler-NN-*.md` with the expected and actual result and the
 | 17 | valid program refused | `=> { a, b = b, a ... }` in a match arm is read as a set literal |
 | 18 | wrong result | `x + y * z` on floats is fused (FMA) on arm64 and differs from Python |
 | 19 | bad message | `set.remove` of a missing element says "is not in the map" |
-| 20 | wrong result | a global set by a function that reads a later global sees 0 / nil (SPEC: "in any order") |
+| 20 | wrong result | a global set by a function that reads a later global sees 0 / nil — fixed (task 1), test removed |
 | 21 | crash | `fn f(self) { ... }` outside a struct or enum: nil pointer in check.go |
 | 22 | Go does not build | field rule limits out of range: `int(99999999999999999999999..100)`, `str(..1e309)` |
 | 23 | wrong result | `round(2.304e+29, -1)` is `2.3039999999999995e+29` |
 | 24 | wrong result | `a < b < c < d` evaluates b and c even when `a < b` is false (side effects, errors) |
 | 25 | `zepto fmt` fails | "formatting is not stable" (exit 3) for a block inside a block: `fn main() {{{}}}` |
 | 26 | `zepto fmt` changes meaning | `2. 0` (field of an int, an error) becomes `2.0` (a float) |
+| 27 | wrong result | a comparison chain evaluates its operands out of order (found by review-f) |
+| 28 | wrong result | `round(1250, -2)` is `1200.0`, Python `1200` (review-f) |
+| 29 | bad message | `f"{1:99999999999999999999d}"`: Go's "makeslice: len out of range" (review-f) |
+| 30 | valid program refused | `if c { {1, 2} } else { {3} }`: `{3}` is read as a block (review-f) |
 
 14 and 17 were found in generated programs, 18 in the short programs, 21, 22, 25 and 26 in mutated programs of the
 benchmark, 19 and 20 by hand-written probes of odd declarations (cyclic types, `main` with parameters, recursive

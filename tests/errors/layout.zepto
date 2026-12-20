@@ -25,6 +25,11 @@ test "my test" {
 
 enum Color { Red, Green }
 
+route GET "/a" () -> str {
+    return "a"
+
+type Id = int
+
 fn main() {
     print(flat(), area(1), open(1))
 }

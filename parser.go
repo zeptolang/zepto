@@ -301,6 +301,8 @@ func (p *parser) declaration(prog *Program) (more bool) {
 					name := p.toks[start+1].Text
 					if p.toks[start+1].Kind == tStr {
 						name = strconv.Quote(name)
+					} else if first.Text == "route" && p.toks[start+2].Kind == tStr {
+						name += " " + strconv.Quote(p.toks[start+2].Text)
 					}
 					d = Diag{Pos: t.Pos, Msg: fmt.Sprintf("`%s %s` on line %d is not finished, but this line starts a new declaration", first.Text, name, first.Pos.Line),
 						Help: "a `}` or `)` is missing above this line"}

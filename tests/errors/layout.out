@@ -18,3 +18,7 @@ layout.zepto:26:1: error: `test "my test"` on line 23 is not finished, but this 
     enum Color { Red, Green }
     ^
     help: a `}` or `)` is missing above this line
+layout.zepto:31:1: error: `route GET "/a"` on line 28 is not finished, but this line starts a new declaration
+    type Id = int
+    ^
+    help: a `}` or `)` is missing above this line

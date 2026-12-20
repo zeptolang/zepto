@@ -79,7 +79,7 @@ def folder(d):
 def run(cmd, d, env=None, timeout=120):
     """Runs a program on a copy of the folder d, as `d`: (exit status, stdout, stderr, the files afterwards, the copy)."""
     box = tempfile.mkdtemp(prefix="twin-"); shutil.copytree(d, box + "/d", symlinks=True)
-    p = subprocess.run([str(c) for c in cmd], cwd=box, capture_output=True, timeout=timeout, env={**os.environ, **(env or {})})
+    p = subprocess.run([str(c) for c in cmd], cwd=box, capture_output=True, timeout=timeout, env={**{k: v for k, v in os.environ.items() if k != "ZEPTO_TEST_KILL"}, **(env or {})})
     err = re.sub(r"(kept as tables\.jsonl\.before-)\d+(-\d+)?", r"\1TIME", p.stderr.decode("utf-8", "replace"))
     if p.returncode < 0: err = re.sub(r"fatal error: all goroutines are asleep.*", "", err, flags=re.S) # Go while it waits for its own SIGKILL
     code, out = p.returncode, p.stdout.decode("utf-8", "replace")

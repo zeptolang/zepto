@@ -26,13 +26,13 @@ def op():
     if k == "byak": return f"byak {id('a')} {r.choice(ks)}"
     return f"byf {r.choice(['0.0', '-0.0', '1.5', 'nan', '2'])}"
 # what must not depend on luck: a deep cascade and a circle, one that is held far down, rows put back after a refusal
-print("""a one 1;a two 2;a three 3;b 1 - x 1;b 2 1 x 1;b 3 2 x 1;b 3 3 y 1;up 1 4;all
+print("""a one 1;a two 2;a three 3;b 1 - x 2;b 2 1 x 2;b 3 2 x 2;b 3 3 y 2;up 1 4;all
 dela 1;all!
 dela 1;bya 2;bya 3;all
-b 2 - x 1;b 2 5 y 1;b 3 6 z 1;c 7;try dela 2;try delb 5;all
+b 2 - x 2;b 2 5 y 2;b 3 6 z 2;c 7;try dela 2;try delb 5;all
 delc 1;dela 2;all
 try name 3 one;name 3 uno;byname three;byname uno;a three 1;try name 4 uno;try n 4 77;try key 9 x;byname three;all
-b 3 - x 1;b 3 - y 1;try key 9 x;try move 9 8;try up 9 99;byak 3 x;byak 3 y;all
+b 3 - x 2;b 3 - y 2;try key 9 x;try move 9 8;try up 9 99;byak 3 x;byak 3 y;all
 tags 3 1 2;share 3 5;try n 3 10;tag 3 6;opt 3 4;byopt 4;byopt -;all
 dela 3;dela 4;all""")
 top.update(a=4, b=9, c=1)

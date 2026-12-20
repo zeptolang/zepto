@@ -151,6 +151,7 @@ Str *journal_read(Str *path, i64 limit, JournalReader f, void *with, i64 *whole)
 // returns its length; or it ends the program with journal_refuse and leaves the file as it is. A failure of table_load
 // ("JSON: ...") that nobody catches becomes such a refusal by itself; any other failure is a runtime error as usual.
 typedef struct SchemaChange {
+    ProgramDecl *program;
     Str *dir, *path;
     StoredSchema *stored;
     i64 npending, nedited;
@@ -168,5 +169,12 @@ i64 journal_rewrite(Str *path, RanList migrated, void (*keep)(Str *path));
 _Noreturn void journal_refuse(Str *text); // ends the program: the text, then that nothing was changed
 _Noreturn void journal_refuse_damaged(Str *path, Str *dir, Str *why);
 void journal_warn_edited(SchemaChange *c); // says which migrates have changed since they ran
+// System calls that both files make; they return a negative errno when they fail.
+i64 open_file(Str *path, i64 flags);
+i64 write_fully(i64 fd, const u8 *p, i64 n);
+i64 sys_fsync(i64 fd);
+i64 sys_rename(const char *from, const char *to);
+Str *folder_of(Str *path);
+
 void journal_kill(const char *point);      // the tests kill the program at a named point (ZEPTO_TEST_KILL)
 #endif

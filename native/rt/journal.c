@@ -53,7 +53,7 @@ Str *journal_why(void) { return journal.why; }
 
 static Str *path_error(const char *op, Str *path, i64 e) { return rt_sprintf("%c %s: %s", op, path, rt_errno_text(-e)); }
 
-static i64 open_file(Str *path, i64 flags) {
+i64 open_file(Str *path, i64 flags) {
     const char *p = cpath(path);
     return p ? sys_open(p, flags, 0600) : -E_INVAL;
 }
@@ -67,7 +67,7 @@ static i64 sys_truncate(i64 fd, i64 size) { // and goes to the end
     return r < 0 ? r : 0;
 }
 
-static i64 write_fully(i64 fd, const u8 *p, i64 n) {
+i64 write_fully(i64 fd, const u8 *p, i64 n) {
     while (n > 0) {
         i64 w = sys_write(fd, p, n);
         if (w == -E_INTR) continue;
@@ -78,7 +78,7 @@ static i64 write_fully(i64 fd, const u8 *p, i64 n) {
 }
 
 // As Go's File.Sync: on macOS fsync does not reach the disk, F_FULLFSYNC does; not every file system there knows it.
-static i64 sys_fsync(i64 fd) {
+i64 sys_fsync(i64 fd) {
     i64 r;
     do {
         if (rt_os == 0) r = sys_call(82, 0, fd, 0, 0, 0, 0, 0);
@@ -90,7 +90,7 @@ static i64 sys_fsync(i64 fd) {
     return r < 0 ? r : 0;
 }
 
-static i64 sys_rename(const char *from, const char *to) {
+i64 sys_rename(const char *from, const char *to) {
     if (rt_os == 0) return sys_call(38, 0, -100, (i64)from, -100, (i64)to, 0, 0);
     return sys_call(0, 128, (i64)from, (i64)to, 0, 0, 0, 0);
 }
@@ -154,7 +154,7 @@ static Str *path_join(Str *dir, const char *name) {
     return r;
 }
 
-static Str *folder_of(Str *path) { // filepath.Dir of a path that path_join has made
+Str *folder_of(Str *path) { // filepath.Dir of a path that path_join has made
     i64 i = path->len;
     while (i > 0 && path->p[i - 1] != '/') i--;
     if (i == 0) return S(".");
@@ -716,7 +716,7 @@ static i64 open_journal(Str *dir, Str *path) {
     if (e) journal_refuse_damaged(path, dir, e);
     if (s->version > 2)
         journal_refuse(rt_sprintf("%s: the file was written by a newer Zepto (data format %d); this program reads format 2.\n", path, s->version));
-    SchemaChange c = {dir, path, s, 0, 0, 0, 0};
+    SchemaChange c = {program, dir, path, s, 0, 0, 0, 0};
     c.pending = rt_alloc(8 * (program->nmigrates + 1), SCAN), c.edited = rt_alloc(8 * (program->nmigrates + 1), SCAN);
     for (i64 i = 0; i < program->nmigrates; i++) {
         MigrateDecl *m = program->migrates[i];

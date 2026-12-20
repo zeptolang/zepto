@@ -1729,7 +1729,7 @@ func runMigrates(path string, plan *schemaPlan, pending []*schemaMigrate, engine
 				}
 				defer func() {
 					if r := recover(); r != nil {
-						refuse(fmt.Sprintf("%s: the migrate %s (%s) failed for row %d of `%s`: %s\n", path, quoteJSON(m.name), m.at, id, m.table, errorText(r)))
+						refuse(fmt.Sprintf("%s: the migrate %s (%s) failed for row %d of `%s`: %s\n%s", path, quoteJSON(m.name), m.at, id, m.table, errorText(r), zeptoTrace()))
 					}
 				}()
 				var old *jsonNode

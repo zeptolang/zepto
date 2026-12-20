@@ -55,6 +55,7 @@ python3 web/test_fetch.py "$zepto" > "$tmp/fetch" 2>&1 || { echo "FAIL web/test_
 python3 web/test_every.py "$zepto" > "$tmp/every" 2>&1 || { echo "FAIL web/test_every.py"; tail -20 "$tmp/every"; bad=1; }
 python3 web/test_forms.py "$zepto" > "$tmp/forms" 2>&1 || { echo "FAIL web/test_forms.py"; tail -20 "$tmp/forms"; bad=1; }
 # findings of tests/web/found that are fixed must stay fixed
+python3 web/test_migrate_place.py "$zepto" > "$tmp/mplace" 2>&1 || { echo "FAIL web/test_migrate_place.py"; tail -20 "$tmp/mplace"; bad=1; }
 python3 web/test_hooks.py "$zepto" > "$tmp/hooks" 2>&1 || { echo "FAIL web/test_hooks.py"; tail -20 "$tmp/hooks"; bad=1; }
 python3 web/test_html.py "$zepto" > "$tmp/html" 2>&1 || { echo "FAIL web/test_html.py"; tail -20 "$tmp/html"; bad=1; }
 sh web/found/run.sh "$zepto" 07 10 12 > "$tmp/found" 2>&1 || { echo "FAIL a fixed finding is back"; cat "$tmp/found"; bad=1; }

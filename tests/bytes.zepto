@@ -1,0 +1,27 @@
+# bytes(xs) is the reverse of s.bytes(): a str of exactly these bytes, which need not be UTF-8
+fn main() {
+    let s = "héllo € 😀"
+    print(bytes(s.bytes()) == s, len(s.bytes()), bytes([]) == "", len(bytes([200])), bytes([200]).bytes())
+    print(bytes([104, 105]), bytes([200]) == chr(200), len(chr(200)))
+    let all = bytes(list(range(256)))
+    print(len(all), all.bytes() == list(range(256)), bytes(all.bytes()) == all)
+    let bytes = [7, 8]  # still a name like any other
+    print(bytes, "ab".bytes())
+    for bad in [[1, 256], [-1], [0, 255, 1000]] {
+        try {
+            print(len(bytes_of(bad)))
+        } catch e {
+            print(e)
+        }
+    }
+    try {
+        make_executable("/no/such/zepto/file")
+    } catch e {
+        print(e)
+    }
+    print(bytes_of([255, -1]))
+}
+
+fn bytes_of(xs: [int]) -> str {
+    return bytes(xs)
+}

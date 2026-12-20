@@ -65,3 +65,6 @@ func list_dir(path string) *List[string] {
 
 func make_dir(path string)    { check(os.MkdirAll(path, 0o755)) }
 func remove_file(path string) { check(os.Remove(path)) }
+
+// make_executable lets the file be run as a program: rwxr-xr-x.
+func make_executable(path string) { check(os.Chmod(path, 0o755)) }

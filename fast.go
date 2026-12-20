@@ -389,7 +389,7 @@ func readOnly(r *RouteDecl, global map[*Sym]bool, constant map[*Sym]bool, defaul
 // a password hash (runtime/web.go, routeRun). When in doubt it says no.
 func mayRepeat(r *RouteDecl, global map[*Sym]bool, constant map[*Sym]bool, defaults []Expr) bool {
 	ok := true
-	outside := []string{"print", "eprint", "write_file", "append_file", "make_dir", "remove_file", "exit", "serve",
+	outside := []string{"print", "eprint", "write_file", "append_file", "make_dir", "remove_file", "make_executable", "exit", "serve",
 		"read_all", "read_lines", "read_line", "input", "__fetch"}
 	seen := map[*FnDecl]bool{}
 	var fn func(f *FnDecl)

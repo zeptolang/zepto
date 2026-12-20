@@ -381,10 +381,18 @@ static Index *index_of(Table *t, i64 col) {
     if (t->index[col]) return t->index[col];
     bool was = rt_arena_on;
     rt_arena_on = false; // it stays when the request that first needed it is over
+    TryFrame f;
+    Str *err = rt_try_enter(&f);
+    if (err) {
+        rt_arena_on = was;
+        if (rt_caught_has) failStatus(rt_caught_status, err);
+        fail(err);
+    }
     Index *x = rt_alloc(sizeof(Index), SCAN);
     x->d = field_desc(t->d->row, col);
     for (i64 i = 0; i < t->n; i++) index_add(x, t->rows[i][col], t->rows[i]);
     t->index[col] = x;
+    rt_try_leave(&f);
     rt_arena_on = was;
     return x;
 }
@@ -468,13 +476,25 @@ static struct {
     i64 nopen, capopen;
 } tx;
 
-static void *grown(void *p, i64 n, i64 *cap, i64 size) {
-    if (n < *cap) return p;
+static void *reserve(void *p, i64 n, i64 *cap, i64 size, i64 need) {
+    if (n + need <= *cap) return p;
     i64 c = *cap ? *cap * 2 : 8;
+    while (c < n + need) c *= 2;
     void *b = rt_alloc(c * size, SCAN);
     if (n) memcpy(b, p, n * size);
     *cap = c;
     return b;
+}
+
+static void *grown(void *p, i64 n, i64 *cap, i64 size) { return reserve(p, n, cap, size, 1); }
+
+static void rows_room(Table *t, i64 need) {
+    if (t->n + need <= t->cap) return;
+    i64 c = t->cap ? t->cap * 2 : 4;
+    while (c < t->n + need) c *= 2;
+    Row *b = rt_alloc(c * 8, SCAN);
+    if (t->n) memcpy(b, t->rows, t->n * 8);
+    t->rows = b, t->cap = c;
 }
 
 static void undo_later(i64 kind, Table *t, Row r, Row old, i64 last) {
@@ -507,6 +527,11 @@ bool tx_changed(void) { return tx.nundo > 0 || tx.nchanges > 0; }
 void tx_undo(void) {
     bool arena = rt_arena_on;
     rt_arena_on = false; // what it puts back stays
+    for (i64 i = tx.nopen - 1; i >= 0; i--) { // rows mid-change still sit in indexes under H_WAS
+        Open o = tx.open[i];
+        Row was = (Row)HEADER(o.r)[H_WAS];
+        if (was) memcpy(o.r, was, 8 * o.t->d->ncols), HEADER(o.r)[H_WAS] = 0;
+    }
     for (i64 i = tx.nundo - 1; i >= 0; i--) {
         Undo *u = &tx.undo[i];
         switch (u->kind) {
@@ -777,24 +802,6 @@ static Str *conflict(Table *t, Row r) {
     return 0;
 }
 
-// wrong returns why a row must not be stored like this, or 0. The rules are code of the program: what fails in them
-// comes back as the message, and *status says which status it had, or -1 for an ordinary failure.
-static Str *wrong(Table *t, Row r, i64 *status) {
-    i64 col;
-    *status = 409;
-    Str *m = table_dangling(t, r, &col);
-    if (m) return m;
-    TryFrame f;
-    Str *why = rt_try_enter(&f);
-    if (why) {
-        *status = rt_caught_has ? rt_caught_status : -1;
-        return why;
-    }
-    m = table_rule(t, r);
-    rt_try_leave(&f);
-    return m ? m : conflict(t, r);
-}
-
 static _Noreturn void refuse(i64 status, Str *m) {
     if (status < 0) fail(m);
     failStatus(status, m);
@@ -830,17 +837,39 @@ Row table_add(TableDecl *d, Row fresh) {
     if (t->last == INT64_MAX) failf("`%s` has used every id up to %d", d->name, t->last);
     bool was = rt_arena_on;
     rt_arena_on = false;
-    Row r = row_new(d->ncols);
+    i64 last = t->last;
+    Str *m = 0;
+    Row r = 0;
+    TryFrame f;
+    Str *err = rt_try_enter(&f);
+    if (err) {
+        rt_arena_on = was;
+        refuse(rt_caught_has ? rt_caught_status : -1, err);
+    }
+    r = row_new(d->ncols);
     memcpy(r, fresh, 8 * d->ncols);
-    i64 last = t->last, status;
     r[0] = (u64)(last + 1);
     own(t, r, was);
-    Str *m = tables_migrating ? 0 : wrong(t, r, &status);
+    if (!tables_migrating) {
+        i64 col;
+        m = table_dangling(t, r, &col);
+        if (!m) m = table_rule(t, r);
+        if (!m) m = conflict(t, r);
+    }
+    if (!m) {
+        // Reserve all memory before mutating t->rows, t->last, indexes, tx.undo, or tx.changes.
+        rows_room(t, 1);
+        for (i64 c = 0; c < d->ncols; c++)
+            if (t->index[c]) index_room(t->index[c], r[c]);
+        tx.undo = reserve(tx.undo, tx.nundo, &tx.capundo, sizeof(Undo), 1);
+        tx.changes = reserve(tx.changes, tx.nchanges, &tx.capchanges, sizeof(Change), 1);
+    }
+    rt_try_leave(&f);
     if (m) {
         rt_arena_on = was;
-        refuse(status, m);
+        refuse(409, m);
     }
-    undo_later(U_ADD, t, r, 0, last); // first: put may fail half-way
+    undo_later(U_ADD, t, r, 0, last);
     put(t, r);
     note(t, r);
     rt_arena_on = was;
@@ -859,15 +888,23 @@ void table_before(TableDecl *d, Row r) {
     bool arena = rt_arena_on;
     rt_arena_on = false;
     u64 *h = HEADER(r);
+    TryFrame f;
+    Str *err = rt_try_enter(&f);
+    if (err) {
+        rt_arena_on = arena;
+        refuse(rt_caught_has ? rt_caught_status : -1, err);
+    }
     Row was = copy_of(t, r);
+    Row saved = (h[H_SAVED] != tx.no && t->deep) ? copy_of(t, r) : was; // separate when mutable, so table_after rollback needs 0 allocs
+    if (h[H_SAVED] != tx.no) tx.undo = reserve(tx.undo, tx.nundo, &tx.capundo, sizeof(Undo), 1);
+    if (!h[H_WAS]) tx.open = reserve(tx.open, tx.nopen, &tx.capopen, sizeof(Open), 1);
+    if (h[H_NOTED] != tx.no) tx.changes = reserve(tx.changes, tx.nchanges, &tx.capchanges, sizeof(Change), 1);
+    rt_try_leave(&f);
     if (h[H_SAVED] != tx.no) {
-        undo_later(U_CHANGE, t, r, was, 0); // nobody changes was: table_after gives the row copies
+        undo_later(U_CHANGE, t, r, saved, 0);
         h[H_SAVED] = tx.no;
     }
-    if (!h[H_WAS]) {
-        tx.open = grown(tx.open, tx.nopen, &tx.capopen, sizeof(Open));
-        tx.open[tx.nopen++] = (Open){t, r};
-    }
+    if (!h[H_WAS]) tx.open[tx.nopen++] = (Open){t, r};
     h[H_WAS] = (u64)was;
     note(t, r); // whatever happens to it from here on is stored
     rt_arena_on = arena;
@@ -893,33 +930,49 @@ static void move(Table *t, Row from, Row to, Row r) { // in the indexes, from th
     }
 }
 
+static void move_back_noalloc(Table *t, Row from, Row to, Row r) {
+    for (i64 c = 0; c < t->d->ncols; c++) {
+        if (!t->index[c] || same_value(t, from, to, c)) continue;
+        index_cut(t->index[c], from[c], r);
+        if (!index_try_add(t->index[c], to[c], r)) t->index[c] = 0;
+    }
+}
+
 void table_after(TableDecl *d, Row r) {
     Table *t = d->table;
     Row was = (Row)HEADER(r)[H_WAS];
     if (!was) return;
     bool arena = rt_arena_on;
     rt_arena_on = false;
-    own(t, r, arena); // copies with the same values: if it fails half-way, nothing that the indexes see has changed
-    move(t, was, r, r);
-    change_over(r);
-    i64 status;
-    Str *m = tables_migrating ? 0 : wrong(t, r, &status);
-    if (m) { // the change did not happen, also for a program that catches the failure
-        Row now = row_new(d->ncols), back = copy_of(t, was); // was may serve an undo
-        memcpy(now, r, 8 * d->ncols);
-        move(t, now, was, r);
-        memcpy(r, back, 8 * d->ncols);
+    volatile bool moved = false;
+    i64 status = 409;
+    Str *m = 0;
+    TryFrame f;
+    Str *err = rt_try_enter(&f);
+    if (err) {
+        status = rt_caught_has ? rt_caught_status : -1;
+        m = err;
+    } else {
+        own(t, r, arena); // may OOM; indexes still hold r under `was`
+        move(t, was, r, r); // reserves room before cutting; may OOM before any index changes
+        moved = true;
+        if (!tables_migrating) {
+            i64 col;
+            m = table_dangling(t, r, &col);
+            if (!m) m = table_rule(t, r);
+            if (!m) m = conflict(t, r);
+        }
+        rt_try_leave(&f);
+    }
+    if (m) { // the change did not happen, also for a program that catches 409 or OOM (0 allocations)
+        if (moved) move_back_noalloc(t, r, was, r);
+        memcpy(r, was, 8 * d->ncols);
+        change_over(r);
         rt_arena_on = arena;
         refuse(status, m);
     }
-    rt_arena_on = arena;
-}
-
-static void delete_row(Table *t, Row r) {
-    table_before(t->d, r);
     change_over(r);
-    undo_later(U_DELETE, t, r, 0, 0);
-    take(t, r);
+    rt_arena_on = arena;
 }
 
 typedef struct Gone {
@@ -927,12 +980,50 @@ typedef struct Gone {
     Row r;
 } Gone;
 
+// Deletes gone[n-1..0] atomically: all snapshots and tx buffer room are allocated before any row is removed.
+static void delete_rows(Gone *gone, i64 n) {
+    Row sbuf[16];
+    Row *saved = n <= 16 ? sbuf : rt_alloc(n * sizeof(Row), SCAN);
+    i64 need_undo = 0, need_changes = 0;
+    for (i64 i = n - 1; i >= 0; i--) {
+        Row r = gone[i].r;
+        u64 *h = HEADER(r);
+        need_undo++; // U_DELETE
+        if (h[H_SAVED] != tx.no) saved[i] = copy_of(gone[i].t, r), need_undo++;
+        else saved[i] = 0;
+        if (h[H_NOTED] != tx.no) need_changes++;
+    }
+    tx.undo = reserve(tx.undo, tx.nundo, &tx.capundo, sizeof(Undo), need_undo);
+    tx.changes = reserve(tx.changes, tx.nchanges, &tx.capchanges, sizeof(Change), need_changes);
+    for (i64 i = n - 1; i >= 0; i--) {
+        Table *t = gone[i].t;
+        Row r = gone[i].r;
+        u64 *h = HEADER(r);
+        if (h[H_SAVED] != tx.no) {
+            undo_later(U_CHANGE, t, r, saved[i], 0);
+            h[H_SAVED] = tx.no;
+        }
+        change_over(r);
+        note(t, r);
+        undo_later(U_DELETE, t, r, 0, 0);
+        take(t, r);
+    }
+}
+
 void table_delete(TableDecl *d, Row r) {
     Table *t = alive(d, r);
     bool arena = rt_arena_on;
     rt_arena_on = false;
+    TryFrame f;
+    Str *err = rt_try_enter(&f);
+    if (err) {
+        rt_arena_on = arena;
+        refuse(rt_caught_has ? rt_caught_status : -1, err);
+    }
     if (t->npointers == 0) {
-        delete_row(t, r);
+        Gone one = {t, r};
+        delete_rows(&one, 1);
+        rt_try_leave(&f);
         rt_arena_on = arena;
         return;
     }
@@ -974,12 +1065,14 @@ void table_delete(TableDecl *d, Row r) {
                 Row o = slot_rows(s)[k];
                 Slot *q = index_find(&seen, (u64)o, false);
                 if (q && q->n) continue;
+                rt_try_leave(&f);
                 rt_arena_on = arena;
                 failStatus(409, rt_sprintf("%s %d cannot be deleted: %s %d refers to it", x->d->name, (i64)id, from->d->name, (i64)o[0]));
             }
         }
     }
-    for (i64 i = n - 1; i >= 0; i--) delete_row(gone[i].t, gone[i].r); // first those that refer
+    delete_rows(gone, n); // first those that refer
+    rt_try_leave(&f);
     rt_arena_on = arena;
 }
 

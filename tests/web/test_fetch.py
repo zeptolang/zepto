@@ -402,7 +402,7 @@ def check(c, s, race):
 
     # a check before hash_password holds although the lock is given up while it hashes
     name = "same" + tag.strip(" ()").replace(" ", "")
-    got = s.parallel([lambda: s.post("/register", json={"name": name, "password": "password1"}).status for _ in range(12)])
+    got = s.parallel([lambda: s.post("/register", json={"name": name, "password": "password1"}, timeout=60).status for _ in range(12)])
     c(sorted(got) == [201] + [409] * 11, "of 12 registrations of one name one succeeds" + tag, sorted(got))
     c(s.get(f"/users/count?name={name}").text == "1", "one user is stored" + tag, s.get(f"/users/count?name={name}").text)
 

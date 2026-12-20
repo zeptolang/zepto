@@ -38,7 +38,46 @@ main.zepto:9:25: error: there is no function `Line`
         let o = Order(ann, [Line("tea", 2, 250), Line("cup", 1, 990)])
                             ^
     help: `Line` is declared in orders/order.zepto; build the folder: zepto check .
-... and 10 more errors
+main.zepto:9:46: error: there is no function `Line`
+        let o = Order(ann, [Line("tea", 2, 250), Line("cup", 1, 990)])
+                                                 ^
+    help: `Line` is declared in orders/order.zepto; build the folder: zepto check .
+main.zepto:10:22: error: there is no function `describe`
+        print(o.total(), describe(o), counter)
+                         ^
+    help: `describe` is declared in orders/order.zepto; build the folder: zepto check .
+main.zepto:10:35: error: `counter` is not declared
+        print(o.total(), describe(o), counter)
+                                      ^
+    help: `counter` is declared in orders/order.zepto; build the folder: zepto check .
+main.zepto:11:5: error: there is no function `report`
+        report([o, Order(User("bob", Level.Guest), [])])
+        ^
+    help: `report` is declared in orders/report.zepto; build the folder: zepto check .
+main.zepto:11:16: error: there is no function `Order`
+        report([o, Order(User("bob", Level.Guest), [])])
+                   ^
+    help: `Order` is declared in orders/order.zepto; build the folder: zepto check .
+main.zepto:11:22: error: there is no function `User`
+        report([o, Order(User("bob", Level.Guest), [])])
+                         ^
+    help: `User` is declared in users.zepto; build the folder: zepto check .
+main.zepto:11:34: error: `Level` is not declared
+        report([o, Order(User("bob", Level.Guest), [])])
+                                     ^
+    help: `Level` is declared in users.zepto; build the folder: zepto check .
+main.zepto:12:11: error: `counter` is not declared
+        print(counter, log)
+              ^
+    help: `counter` is declared in orders/order.zepto; build the folder: zepto check .
+main.zepto:12:20: error: the built-in function `log` needs arguments here
+        print(counter, log)
+                       ^
+    help: call it, or wrap it: `x => log(x)`
+main.zepto:13:5: error: there is no function `stop`
+        stop(args()[0], o)
+        ^
+    help: `stop` is declared in orders/report.zepto; build the folder: zepto check .
 users.zepto:1:1: error: there is no `fn main()`
     import go "strings"
     ^

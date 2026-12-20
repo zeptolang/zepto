@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"maps"
+	"math"
 	"math/big"
 	"reflect"
 	"slices"
@@ -716,14 +717,16 @@ func (g *gen) loop(e Expr, pat *LetPat, body func()) {
 	case c != nil && c.items && split:
 		a := g.exprs(c.argv...)
 		pre = fmt.Sprintf("for %s := %s.iter(); %s.next(); {", i, a[0], i)
-		parts = []string{i + ".k", i + ".v"}
+		parts = []string{i + ".k", g.ownElem(c.argv[0], 1, i+".v")}
 	default:
 		x := g.expr(e)
 		switch prune(e.Type()).K {
 		case kList:
 			l := g.tmp()
 			pre = fmt.Sprintf("for %s, %s := 0, %s; %s < len(%s.a); %s++ {", i, l, x, i, l, i)
-			elem = l + ".a[" + i + "]"
+			if elem = l + ".a[" + i + "]"; !pat.looks {
+				elem = g.ownElem(e, 0, elem)
+			}
 		case kStr:
 			pre = fmt.Sprintf("for %s := (strIter{s: %s}); %s.next(); {", i, x, i)
 			elem = i + ".c"
@@ -786,6 +789,43 @@ func (g *gen) assignPat(p *LetPat, v string, declare bool) {
 	}
 }
 
+// own copies a value that is read out of a row, unless it is only looked at where it is: a list, map,
+// set or struct in a row is changed through the row, and everything else that comes from a row is a copy.
+func (g *gen) own(e Expr, borrowed bool, code string) string {
+	if !borrowed && rowField(e) != nil {
+		if cl := g.clone(e.Type()); cl != "" {
+			return cl + "(" + code + ")"
+		}
+	}
+	return code
+}
+
+// ownElem is own for an element that a loop takes out of a list or map of a row.
+func (g *gen) ownElem(of Expr, arg int, code string) string {
+	if rowField(of) != nil {
+		if cl := g.clone(prune(of.Type()).Args[arg]); cl != "" {
+			return cl + "(" + code + ")"
+		}
+	}
+	return code
+}
+
+// inRow makes a change of a part of a row a change of the row: it is stored, and undone if the route fails.
+func (g *gen) inRow(target Expr, set func(v string)) func(v string) {
+	f := rowField(target)
+	if f == nil {
+		return set
+	}
+	return func(v string) {
+		t := g.tmp()
+		g.emit("%s := %s", t, v)
+		row, table := g.expr(f.X), tableOf(f.X.Type()).Name
+		g.emit("T_%s.before(%s)", table, row)
+		set(t)
+		g.emit("T_%s.after(%s)", table, row)
+	}
+}
+
 // place evaluates the parts of an assignment target and returns code to read and to write it.
 func (g *gen) place(e Expr) (get string, set func(v string)) {
 	hold := func(x string, keep Expr) string {
@@ -817,7 +857,8 @@ func (g *gen) place(e Expr) (get string, set func(v string)) {
 				g.emit("T_%s.before(%s); %s.F_%s = %s; T_%s.after(%s)", s.Name, x, x, e.Name, t, s.Name, x)
 			}
 		}
-		return x + ".F_" + e.Name, func(v string) { g.emit("%s.F_%s = %s", x, e.Name, v) }
+		// row.parts[0].qty = 1 changes the row too
+		return x + ".F_" + e.Name, g.inRow(e, func(v string) { g.emit("%s.F_%s = %s", x, e.Name, v) })
 	case *Index:
 		a := g.exprs(e.X, e.I)
 		x, i := hold(a[0], e.X), hold(a[1], e.I)
@@ -869,11 +910,11 @@ func (g *gen) assign(s *AssignStmt) {
 		}
 		t := prune(r.t)
 		if s.Op == "+" && t.K == kList {
-			g.emit("%s.extend(%s)", get, g.expr(s.bin.R))
+			g.inRow(s.Targets[0], func(v string) { g.emit("%s.extend(%s)", get, v) })(g.expr(s.bin.R))
 			return
 		}
 		if s.Op == "|" && t.K == kSet {
-			g.emit("%s.update(setList(%s))", get, g.expr(s.bin.R))
+			g.inRow(s.Targets[0], func(v string) { g.emit("%s.update(setList(%s))", get, v) })(g.expr(s.bin.R))
 			return
 		}
 		r.Code = get
@@ -1021,7 +1062,56 @@ func literal(e Expr) bool {
 	return false
 }
 
+// constFloat computes a float expression that is made of literals only. Go computes such an expression
+// when it compiles, but refuses a result that is out of range and has no negative zero, where the
+// program must get inf and -0.0 as it would from the same values at run time.
+func constFloat(e Expr) (v float64, ok bool) {
+	switch e := e.(type) {
+	case *FloatLit:
+		v, err := strconv.ParseFloat(e.Text, 64)
+		return v, err == nil || math.IsInf(v, 0)
+	case *IntLit:
+		f, _ := new(big.Float).SetInt(e.V).Float64()
+		return f, true
+	case *Conv:
+		if e.Kind == "float" {
+			return constFloat(e.X)
+		}
+	case *Unary:
+		if v, ok := constFloat(e.X); ok && e.Op == "-" {
+			return -v, true
+		}
+	case *Binary:
+		l, ok1 := constFloat(e.L)
+		r, ok2 := constFloat(e.R)
+		if ok1 && ok2 && e.Type() != nil && prune(e.Type()).K == kFloat {
+			switch e.Op {
+			case "+":
+				return l + r, true
+			case "-":
+				return l - r, true
+			case "*":
+				return l * r, true
+			}
+		}
+	}
+	return 0, false
+}
+
 func (g *gen) expr(e Expr) string {
+	switch e.(type) {
+	case *FloatLit, *Unary, *Binary:
+		if v, ok := constFloat(e); ok && e.Type() != nil && prune(e.Type()).K == kFloat {
+			switch {
+			case math.IsInf(v, 0):
+				return fmt.Sprintf("math.Inf(%d)", int(math.Copysign(1, v)))
+			case math.IsNaN(v):
+				return "math.NaN()"
+			case v == 0 && math.Signbit(v):
+				return "math.Copysign(0, -1)"
+			}
+		}
+	}
 	switch e := e.(type) {
 	case *Raw:
 		return e.Code
@@ -1078,19 +1168,10 @@ func (g *gen) expr(e Expr) string {
 		} else {
 			s += ".F_" + e.Name
 		}
-		if t := prune(e.X.Type()); !e.borrowed && t.K == kStruct && t.Struct.Table && e.tuple < 0 {
-			for _, f := range t.Struct.Fields { // a list in a row can only be changed through the row
-				if f.Name == e.Name {
-					if cl := g.clone(f.t); cl != "" {
-						s = cl + "(" + s + ")"
-					}
-				}
-			}
-		}
 		if e.Unwrap {
 			s += ".get()"
 		}
-		return s
+		return g.own(e, e.borrowed, s)
 	case *ListLit:
 		return "(&" + g.typ(e.t)[1:] + "{a: []" + g.typ(prune(e.t).Args[0]) + "{" + strings.Join(g.exprs(e.Xs...), ", ") + "}})"
 	case *SetLit:
@@ -1170,7 +1251,7 @@ func (g *gen) expr(e Expr) string {
 		g.emit("}")
 		return res
 	case *Unwrap:
-		return g.expr(e.X) + ".get()"
+		return g.own(e, e.borrowed, g.expr(e.X)+".get()")
 	case *Index:
 		if t := prune(e.X.Type()); t.K == kTuple {
 			return g.expr(e.X) + ".F" + e.I.(*IntLit).V.String()
@@ -1179,10 +1260,23 @@ func (g *gen) expr(e Expr) string {
 		neg := false
 		if l, ok := e.I.(*IntLit); ok {
 			neg = l.V.Sign() < 0
+		} else if computed := false; prune(e.X.Type()).K == kList {
+			visit(e.I, func(n any) bool {
+				switch n := n.(type) {
+				case *Ident:
+					computed = computed || n.Sym != nil
+				case *Field, *Index:
+					computed = true
+				}
+				return !computed
+			})
+			if !computed { // xs[max(-9, -3)], xs[~1]: Go would refuse a negative constant when it compiles
+				a[1] = "notConst(" + a[1] + ")"
+			}
 		}
 		switch prune(e.X.Type()).K {
 		case kMap:
-			return a[0] + ".at(" + a[1] + ")"
+			return g.own(e, e.borrowed, a[0]+".at("+a[1]+")")
 		case kStr:
 			if neg {
 				return "strBack(" + a[0] + ", " + a[1] + ")"
@@ -1190,9 +1284,9 @@ func (g *gen) expr(e Expr) string {
 			return "strAt(" + a[0] + ", " + a[1] + ")"
 		}
 		if neg {
-			return a[0] + ".back(" + a[1] + ")"
+			return g.own(e, e.borrowed, a[0]+".back("+a[1]+")")
 		}
-		return a[0] + ".a[" + a[1] + "]"
+		return g.own(e, e.borrowed, a[0]+".a["+a[1]+"]")
 	case *Slice:
 		return g.slice(e)
 	case *Call:
@@ -1252,6 +1346,8 @@ func (g *gen) conv(e *Conv) string {
 	switch e.Kind {
 	case "float":
 		return "float64(" + x + ")"
+	case "text": // Html as the body of a Response
+		return "string(" + x + ")"
 	case "big":
 		return "bigOf(" + x + ")"
 	case "opt":

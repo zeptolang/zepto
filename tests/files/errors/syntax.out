@@ -1,6 +1,7 @@
 a.zepto:3:1: error: expected an expression, found `}`
     }
     ^
+    help: line 2 ends with `=`, so it goes on here: finish it there, or remove the `=`
 b.zepto:4:1: error: unexpected `def`
     def python():
     ^

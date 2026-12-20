@@ -326,6 +326,9 @@ func imulSlow(a, b int) int {
 	return c
 }
 
+// notConst hides from Go that an index is known when it compiles: a bad one must be a runtime error.
+func notConst(i int) int { return i }
+
 func ineg(a int) int {
 	if a == math.MinInt {
 		overflow()

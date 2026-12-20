@@ -145,8 +145,9 @@ route POST "/products/{id}/buy" (me: Account = auth, id: int, qty: int(1..100) =
     p.stock -= qty
     me.balance -= qty * 10
     p.grid.append([me.id, qty])
-    let m = p.meta.setdefault("sold", {})
+    let m = p.meta.get("sold") ?? {}
     m[me.name] = m.get(me.name, 0) + qty
+    p.meta["sold"] = m
     return Order.add(account_id=me.id, product_id=id, qty=qty)
 }
 

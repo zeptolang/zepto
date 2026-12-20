@@ -1,0 +1,27 @@
+# A page (Html) is accepted as the body of a Response, and only there.
+fn page(title: str) -> Html {
+    return html"<h1>{title}</h1>"
+}
+
+route GET "/a" () -> Response {
+    return Response(page("a<b"), type="text/html; charset=utf-8")
+}
+
+route GET "/b" () -> Response {
+    return Response(body=page("b"), status=201)
+}
+
+route GET "/c" () -> Html {
+    return page("c")
+}
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1])
+}
+
+test "a page as the body of a Response" {
+    let a = call("GET", "/a")
+    assert a.body == "<h1>a&lt;b</h1>" and a.type == "text/html; charset=utf-8"
+    assert call("GET", "/b").status == 201 and call("GET", "/b").body == "<h1>b</h1>"
+    assert call("GET", "/c").body == "<h1>c</h1>"
+}

@@ -216,7 +216,7 @@ fn main() {
 }
 ```
 
-**Field rules.** In a struct that is read from a request, `str(1..200)` limits the length in characters, `str(3..20, "[a-z0-9]+")` also demands that the whole text matches a regular expression, `str("a" | "b")` lists the allowed values, `str(date)` and `str(datetime)` accept only real dates (`2026-05-01`) and times (`2026-05-01T12:30`, optionally with `:SS` and `Z`), `int(0..100)` and `float(0.0..1.0)` limit the value, and `[T](1..50)` the number of elements. One side may be left out: `str(..500)`, `int(1..)`. Rules can also be given for route parameters. An optional filter with fixed values is `status: str("open" | "closed")?`: other values are refused, and without it `status` is `none`.
+**Field rules.** In a struct that is read from a request, `str(1..200)` limits the length in characters, `str(3..20, "[a-z0-9]+")` also demands that the whole text matches a regular expression, `str("a" | "b")` lists the allowed values, `str(date)` and `str(datetime)` accept only real dates (`2026-05-01`) and times (`2026-05-01T12:30`, optionally with `:SS` and `Z`), `int(0..100)` and `float(0.0..1.0)` limit the value, and `[T](1..50)` the number of elements. One side may be left out: `str(..500)`, `int(1..)`. Rules can also be given for route parameters. An optional filter with fixed values is `status: str("open" | "closed")?`: other values are refused, and without it `status` is `none`. A rule may have a name: `type Role = str("admin" | "member")` holds wherever `Role` is the type.
 
 **Routes.** `route METHOD "/path/{name}" (parameters) -> STATUS Type { ... }`. The status is 200 if it is left out; a route without a result answers 204. The result becomes JSON (`Html` a page, `str` plain text). Parameters are filled from left to right:
 - a name that occurs in the path: that part of the path (404 if it is not an `int` although it should be one);
@@ -238,9 +238,9 @@ In a struct, a `T?` field that was not sent is `none`, like one that was sent as
 - `T.get(id) -> T?`, `T.find(a=x, b=y) -> T?` (the first row with these values) and `T.all(a=x) -> [T]` are fast, also for large tables.
 - A table can be used like a list in order of `id`: `for r in T`, `[r for r in T if ...]`, `len(T)`.
 - `unique` columns: a second equal value fails with 409.
-- A list, map or set in a row is changed through the row: `row.tags.append(x)`. `let t = row.tags` is a copy.
+- A list, map, set or struct in a row is changed through the row: `row.tags.append(x)`, `row.parts[0].qty += 1`. Everything else that is read out of a row is a copy: `let t = row.tags`, `for p in row.parts`, an argument of a function.
 
-**Answers.** `html"..."` is an f-string that escapes every inserted value; inserted `Html` and lists of `Html` stay as they are. In links, addresses that are not `http`, `https`, `mailto` or relative are removed. `redirect(url, status=302)` and `Response(body, status=200, type="text/csv", headers={...})` can be returned from a route with the result type `Response`.
+**Answers.** `html"..."` is an f-string that escapes every inserted value; inserted `Html` and lists of `Html` stay as they are. In links, addresses that are not `http`, `https`, `mailto` or relative are removed. `redirect(url, status=302)` and `Response(body, status=200, type="text/csv", headers={...})` can be returned from a route with the result type `Response`. `Response(body)` also takes `Html`.
 
 **Helpers.** `hash_password(p)`, `check_password(p, hash)`, `random_token(length=32)` (letters and digits), `sha256(s) -> str` (hexadecimal; store tokens this way), `now_ms()`, `now()` (Unix seconds), `iso_time(seconds) -> str` (`2026-05-01T12:00:00Z`), `csv_rows(text) -> [[str]]`, `csv_text(rows) -> str` (cells that a spreadsheet would run as a formula are made harmless), `quote_url(s)`.
 
@@ -249,10 +249,13 @@ In a struct, a `T?` field that was not sent is `none`, like one that was sent as
 ## Tests
 `test "name" { ... }` stands at the top level of any file. `zepto test` runs all tests, `zepto test . vote` those with `vote` in the name. Each starts with empty tables and fresh globals; nothing is stored. Other builds only check them.
 - `assert x` or `assert x, "message"`, in any code; a failed comparison shows both sides.
-- `call(method, path, body=none, token="", headers={})` runs a route without a network and returns a `Response`; `body` is sent as JSON. Routes cannot use it.
+- `call(method, path, body=none, token="", headers={})` runs a route without a network and returns a `Response` (`status`, `body`, `type`, `headers`); `body` is sent as JSON, but a `str` as it is, as `text/plain` unless `headers` names another `Content-Type`. Routes cannot use it.
 
 ```
 test "a second vote is refused" {
+    call("POST", "/register", body=Login("ann", "secret123"))
+    let login: {str: str} = parse_json(call("POST", "/login", body=Login("ann", "secret123")).body)
+    let ann = login["token"]
     let p: PollOut = parse_json(call("POST", "/polls", token=ann, body=NewPoll("Tea?", ["yes", "no"])).body)
     assert call("POST", f"/polls/{p.id}/votes", token=ann, body={"option": 1}).status == 204
     assert call("POST", f"/polls/{p.id}/votes", token=ann, body={"option": 0}).status == 409, "voted twice"

@@ -1,0 +1,104 @@
+# Numbers, loops, functions and errors: the first stage of the native backend.
+let limit = 10
+let scale = 2.5
+let seen = 0
+
+fn fib(n: int) -> int {
+    if n < 2 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+
+fn collatz(n: int) -> int {
+    let steps = 0
+    while n != 1 {
+        n = if n % 2 == 0 { n // 2 } else { 3 * n + 1 }
+        steps += 1
+    }
+    return steps
+}
+
+fn mix(a: int, b: float = 1.5, c: bool = false) -> float {
+    seen += 1
+    if c { return float(a) * b - scale }
+    return float(a) + b * scale
+}
+
+fn safe_div(a: int, b: int) -> int {
+    try {
+        return a // b
+    } catch e {
+        print("caught:", e)
+        return -1
+    }
+}
+
+fn overflow_at() -> int {
+    let x = 1
+    let n = 0
+    try {
+        while true {
+            x = x * 3
+            n += 1
+        }
+    } catch e {
+        print(e, n, x)
+    }
+    return n
+}
+
+fn sum_to(n: int) -> int {
+    let s = 0
+    for i in range(1, n + 1) {
+        if i % 3 == 0 { continue }
+        if i > 50 { break }
+        s += i
+    }
+    return s
+}
+
+fn main() {
+    print(fib(25), collatz(27), sum_to(100), sum_to(7))
+    print(7 // 2, -7 // 2, 7 // -2, -7 // -2, 7 % 3, -7 % 3, 7 % -3, -7 % -3)
+    print(2 ** 10, 3 ** 0, (-2) ** 3, 1 << 10, -1024 >> 3, 5 & 3, 5 | 3, 5 ^ 3, ~5)
+    print(abs(-5), abs(5), min(3, 1, 2), max(3, 1, 2), min(2.5, 1.5), max(2.5, -0.5))
+    print(trunc_div(-7, 2), trunc_mod(-7, 2), gcd(12, 18), lcm(4, 6), isqrt(99), pow(2, 100, 1000))
+    print(1.0 / 3.0, 2.0 ** 0.5, 7.5 // 2.0, -7.5 // 2.0, 7.5 % 2.0, -7.5 % 2.0, scale * 1e308 * 1e10, 1e-7, 1e16, 123456789.125)
+    print(round(2.5), round(3.5), round(-2.5), round(2.675, 2), floor(-2.5), ceil(-2.5), int(-2.9), int(2.9), float(3))
+    print(sqrt(2.0), sin(1.0), cos(1.0), tan(1.0), exp(1.0), log(10.0), log(8.0, 2.0), atan2(1.0, 2.0), pi, inf, -inf)
+    print(mix(1), mix(2, 2.0), mix(3, c=true), mix(4, 0.5, true), seen)
+    print(1 < 2 < 3, 1 < 2 > 3, 1.5 <= 1.5, 2 != 2, true and false, true or false, not true, true ^ true)
+    print(safe_div(7, 2), safe_div(7, 0), overflow_at())
+    let x = 0.1
+    let y = 0.2
+    let z = 0.3
+    print(x + y, x * y + z, x * y - z, z - x * y, x * 3.0, 0.1 * 3.0 + 0.3, -(x * y) + z, x * y + y * z)
+    let big_step = 0
+    for i in range(10, 0, -3) { big_step += i }
+    for i in range(0, limit, 4) { big_step += i * 100 }
+    print(big_step, limit, scale)
+    let total = 0.0
+    for i in range(1000) { total += float(i) * 0.001 }
+    print(total, int(total), bool(0), bool(3), bool(0.0), int(true), float(true))
+    try {
+        print(9223372036854775807 + 1)
+    } catch e {
+        print("error:", e)
+    }
+    try {
+        fail("my own error")
+    } catch e {
+        print("error:", e)
+    }
+    for n in range(3) {
+        try {
+            if n == 1 { continue }
+            if n == 2 { break }
+            print("in try", n)
+        } catch e {
+            print("never")
+        }
+    }
+    print(sep="", end="")
+    print("a", "b", 1, 2.0, sep="-", end="!\n")
+    print(1 // (limit - 10))
+}

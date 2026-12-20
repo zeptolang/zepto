@@ -21,7 +21,7 @@ def main():
     a = sys.argv[1:]
     if not a: sys.exit(__doc__)
     zepto = os.path.abspath(a[0]); jobs = 3; inputs = 2; args = []; tasks = []; show = 10; paths = []
-    cache = os.path.join(tempfile.gettempdir(), "zepto-native-ref-%d" % os.getuid())
+    cache = None
     i = 1
     while i < len(a):
         if a[i] == "--jobs": jobs = int(a[i + 1]); i += 2
@@ -31,21 +31,13 @@ def main():
         elif a[i] == "--show": show = int(a[i + 1]); i += 2
         elif a[i] == "--cache": cache = a[i + 1]; i += 2
         else: paths.append(a[i]); i += 1
-    os.makedirs(cache, exist_ok=True)
     progs = []
     for p in paths:
         if os.path.isdir(p):
             for d, _, fs in sorted(os.walk(p)):
                 progs += [os.path.join(d, f) for f in sorted(fs) if f.endswith((".zepto", ".pith"))]
         else: progs.append(p)
-    taskdirs = {}
-    for t in tasks:
-        for d, ds, _ in os.walk(t):
-            if "tests" in ds: taskdirs.setdefault(os.path.basename(d), os.path.join(d, "tests"))
-    rt = hashlib.sha256()
-    rtdir = os.path.join(os.path.dirname(zepto), "..", "runtime")
-    for f in sorted(os.listdir(rtdir)): rt.update(open(os.path.join(rtdir, f), "rb").read())
-    ctx = dict(zepto=zepto, inputs=inputs, args=args, taskdirs=taskdirs, cache=cache, rt=rt.hexdigest())
+    ctx = context(zepto, inputs, args, tasks, cache)
     count = collections.Counter(); why = collections.Counter(); bad = []
     with concurrent.futures.ThreadPoolExecutor(jobs) as ex:
         for prog, kind, detail in ex.map(lambda p: one(p, ctx), progs):
@@ -59,6 +51,18 @@ def main():
         len(progs), count["same"], count["different"], count["unsupported"], count["refused"], count["reference broken"]))
     print("DIFF OK" if not bad else "DIFF FAILED")
     sys.exit(1 if bad else 0)
+
+def context(zepto, inputs, args, tasks, cache):
+    cache = cache or os.path.join(tempfile.gettempdir(), "zepto-native-ref-%d" % os.getuid())
+    os.makedirs(cache, exist_ok=True)
+    taskdirs = {}
+    for t in tasks:
+        for d, ds, _ in os.walk(t):
+            if "tests" in ds: taskdirs.setdefault(os.path.basename(d), os.path.join(d, "tests"))
+    rt = hashlib.sha256()
+    rtdir = os.path.join(os.path.dirname(zepto), "..", "runtime")
+    for f in sorted(os.listdir(rtdir)): rt.update(open(os.path.join(rtdir, f), "rb").read())
+    return dict(zepto=zepto, inputs=inputs, args=args, taskdirs=taskdirs, cache=cache, rt=rt.hexdigest())
 
 def inputs_of(prog, ctx):
     base = os.path.splitext(prog)[0]
@@ -125,4 +129,4 @@ def explain(w, got):
                 out.append("  stdout line %d: reference %r, native %r" % (n + 1, x if x is None else x[:200], y if y is None else y[:200])); break
     return "\n".join(out)
 
-main()
+if __name__ == "__main__": main()

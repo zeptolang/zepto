@@ -39,6 +39,7 @@ type checker struct {
 	later    map[string]*LetStmt // global variables that are not checked yet, by name
 	busy     map[*LetStmt]bool   // global variables whose first value is being checked
 	cur      *LetStmt            // the innermost of them
+	early    bool                // functions are not checked yet
 	letOf    map[*Sym]*LetStmt   // the declaration of each global variable
 }
 
@@ -47,10 +48,12 @@ func check(prog *Program, d *Diags) {
 		later: map[string]*LetStmt{}, busy: map[*LetStmt]bool{}, letOf: map[*Sym]*LetStmt{}}
 	c.push()
 	c.imports()
+	c.early = true
 	c.declare()
 	for _, l := range prog.Lets {
 		c.global(l, false)
 	}
+	c.early = false
 	for _, f := range prog.Fns {
 		c.function(f)
 	}
@@ -105,21 +108,40 @@ func (c *checker) define(name string, p Pos, t *Type) *Sym {
 }
 
 func (c *checker) lookup(name string) *Sym {
-	for i := len(c.scopes) - 1; i >= 0; i-- {
+	for i := len(c.scopes) - 1; i > 0; i-- {
 		if s := c.scopes[i][name]; s != nil {
 			return s
 		}
 	}
-	if l := c.later[name]; l != nil { // a global variable that is declared further down or in another file
-		// `let n = max(a, b)` above `let max = 0` meant the built-in before files could be several, and still does
-		if other := isBuiltin(name) || c.variants[name] != nil || c.types[name] != nil || c.aliases[name] != nil || name == "pi" || name == "inf"; other &&
-			(c.cur == nil || c.cur.pos.File == l.pos.File && !before(l.pos, c.cur.pos)) {
-			return nil
-		}
-		c.global(l, true)
-		return c.scopes[0][name]
+	s := c.scopes[0][name]
+	if !c.early {
+		return s
 	}
-	return nil
+	// While the first values of globals and the default values are checked, a global variable may be one
+	// that is declared further down or in another file, and not checked yet.
+	l := c.globalOf(name)
+	if l == nil {
+		return s
+	}
+	// A name that also means something built in keeps that meaning in the first values of globals above
+	// its declaration, in its own, and in default values, as before 0.2: `let top = max(a, b)` above `let max = 0`.
+	if other := isBuiltin(name) || c.variants[name] != nil || c.types[name] != nil || c.aliases[name] != nil || name == "pi" || name == "inf"; other &&
+		(c.cur == nil || c.cur.pos.File == l.pos.File && !before(l.pos, c.cur.pos)) {
+		return nil
+	}
+	if s == nil {
+		c.global(l, true)
+		s = c.scopes[0][name]
+	}
+	return s
+}
+
+// globalOf returns the declaration of a global variable.
+func (c *checker) globalOf(name string) *LetStmt {
+	if l := c.later[name]; l != nil {
+		return l
+	}
+	return c.letOf[c.scopes[0][name]]
 }
 
 // global checks a global variable, unless that is done. Its first value may use globals that are
@@ -1450,7 +1472,13 @@ func (c *checker) ident(e *Ident, want *Type) *Type {
 			e.alt = c.asLambda(e, len(want.Args))
 			return c.check(e.alt, want)
 		}
-		return c.err(e.pos, "call it, or wrap it: `x => "+e.Name+"(x)`", "the built-in function `%s` needs arguments here", e.Name)
+		help := "call it, or wrap it: `x => " + e.Name + "(x)`"
+		if l := c.globalOf(e.Name); l != nil && c.cur != nil {
+			help = fmt.Sprintf("above the global `%s` (line %d) the name means the built-in function: move that declaration up, or rename it", e.Name, l.pos.Line)
+		} else if l != nil && c.early {
+			help = fmt.Sprintf("in a default value the name means the built-in function, not the global `%s`: rename the global", e.Name)
+		}
+		return c.err(e.pos, help, "the built-in function `%s` needs arguments here", e.Name)
 	}
 	if t := c.types[e.Name]; t != nil {
 		if tableOf(t) != nil { // a table used as a list

@@ -1,0 +1,37 @@
+# Global variables get their first values in the order of what they use, directly or through
+# functions, and not in the order in which they stand.
+let report = describe()
+let (lo, hi) = (low - 1, high + 1)
+let low = 10
+let high = low * 2
+let names: [str] = []
+let size = Size()
+let steps = [counted(), counted(), counted()]
+let count = 100
+
+# A built-in name still means the built-in above the global that takes the name, and in its own
+# first value.
+let widest = max(lo, hi)
+let max = 1000
+let min = min(3, 4)
+
+struct Size { w: int = high, h: int = low }
+
+fn describe() -> str {
+    names.append("described")
+    return f"{low}..{high}"
+}
+
+fn counted() -> int {
+    count += 1
+    return count
+}
+
+fn clamp(x: int, top: int = high) -> int {
+    return if x > top { top } else { x }
+}
+
+fn main() {
+    print(report, lo, hi, names, size, steps, count)
+    print(widest, max, min, clamp(5000), clamp(5000, max))
+}

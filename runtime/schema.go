@@ -80,6 +80,7 @@ type anyTable interface {
 	writeAll(f func(line string)) // every row as one line of the file, by id
 	row(id int) any               // the row a migrate works on, or nil
 	collisions() []clash          // rows that share a value in a unique column, at most ten pairs
+	broken() (int, string)        // a row that breaks a rule of a column
 	reset()                       // forget all rows
 }
 
@@ -89,6 +90,13 @@ var tables []anyTable
 type clash struct {
 	col, value string
 	a, b       int
+}
+
+func (c clash) rule() string {
+	if strings.Contains(c.col, ", ") {
+		return "the table says `unique(" + c.col + ")`"
+	}
+	return "the column is `unique`"
 }
 
 // --- types, as the data file records them ---
@@ -1582,9 +1590,13 @@ func uniqueOrRefuse(path string) {
 				for _, o := range cs[1:] {
 					also += fmt.Sprintf("    and rows %d and %d: `%s` (%s)\n", o.a, o.b, o.col, o.value)
 				}
-				refuse(fmt.Sprintf("%s: rows %d and %d of `%s` have the same `%s` (%s), and the column is `unique` (%s).\n%s"+
+				refuse(fmt.Sprintf("%s: rows %d and %d of `%s` have the same `%s` (%s), and "+c.rule()+" (%s).\n%s"+
 					"    change or delete one of them, for example:    migrate \"one %s\" (row: %s) { if row.id == %d { row.delete() } }\n",
 					path, c.a, c.b, d.name, c.col, c.value, d.at, also, c.col, d.name, c.b))
+			}
+			if id, why := t.broken(); id != 0 {
+				refuse(fmt.Sprintf("%s: row %d of `%s` breaks a rule of the table (%s): %s.\n"+
+					"    change the rule, or the rows, for example:    migrate \"fit the rule\" (row: %s) { ... }\n", path, id, d.name, d.at, why, d.name))
 			}
 		}
 	}
@@ -1605,6 +1617,7 @@ func openJournal(dir string) (path string, end int64) {
 		}
 	}()
 	os.Remove(path + ".new") // left by a start that was killed while it wrote the file anew
+	os.Remove(path + ".keep")
 	engine := map[string]anyTable{}
 	for _, t := range tables {
 		engine[t.tableName()] = t
@@ -1766,7 +1779,7 @@ func runMigrates(path string, plan *schemaPlan, pending []*schemaMigrate, engine
 			testKill("migrating")
 			for _, t := range tables {
 				if cs := t.collisions(); len(cs) > 0 {
-					refuse(fmt.Sprintf("%s: the migrate %s (%s) leaves rows %d and %d of `%s` with the same `%s` (%s), and the column is `unique`.\n", path, quoteJSON(m.name), m.at, cs[0].a, cs[0].b, t.tableName(), cs[0].col, cs[0].value))
+					refuse(fmt.Sprintf("%s: the migrate %s (%s) leaves rows %d and %d of `%s` with the same `%s` (%s), and %s.\n", path, quoteJSON(m.name), m.at, cs[0].a, cs[0].b, t.tableName(), cs[0].col, cs[0].value, cs[0].rule()))
 				}
 			}
 		}
@@ -1805,7 +1818,7 @@ func runMigrates(path string, plan *schemaPlan, pending []*schemaMigrate, engine
 			})
 			// `unique` holds for the rows as the migrate leaves them, not after every assignment
 			if cs := t.collisions(); len(cs) > 0 {
-				refuse(fmt.Sprintf("%s: the migrate %s (%s) leaves rows %d and %d of `%s` with the same `%s` (%s), and the column is `unique`.\n", path, quoteJSON(m.name), m.at, cs[0].a, cs[0].b, m.table, cs[0].col, cs[0].value))
+				refuse(fmt.Sprintf("%s: the migrate %s (%s) leaves rows %d and %d of `%s` with the same `%s` (%s), and %s.\n", path, quoteJSON(m.name), m.at, cs[0].a, cs[0].b, m.table, cs[0].col, cs[0].value, cs[0].rule()))
 			}
 		}
 	}
@@ -1873,12 +1886,14 @@ func keepOld(path string) string {
 	in, err := os.Open(path)
 	check(err)
 	defer in.Close()
-	out, err := os.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	// under its name there is only ever a complete copy, also if the program is killed here
+	out, err := os.OpenFile(path+".keep", os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 	check(err)
 	_, err = io.Copy(out, in)
 	check(err)
 	check(out.Sync())
 	check(out.Close())
+	check(os.Rename(path+".keep", name))
 	return name
 }
 

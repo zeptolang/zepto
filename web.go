@@ -914,8 +914,66 @@ func (g *gen) tableDecl(s *StructDecl) {
 			g.emit("c.F_%s = %s(r.F_%s)", f.Name, cl, f.Name)
 		}
 	}
-	g.emit("return c }, write: %s, read: %s}", g.toJSON(s.t), g.fromJSON(s.t))
+	g.emit("return c }, write: %s, read: %s, together: [][]int{%s}}", g.toJSON(s.t), g.fromJSON(s.t), g.together(s))
+	if slices.ContainsFunc(s.Fields, func(f *Param) bool { return f.TE != nil && g.hasRule(f.TE) }) {
+		g.emit("func init() { T_%s.rules = func(r *%s) (bad string) {", s.Name, row)
+		for _, f := range s.Fields {
+			if f.TE != nil && g.hasRule(f.TE) {
+				g.rules(f.TE, f.t, "r.F_"+f.Name, fmt.Sprintf("func(m string) { if bad == \"\" { bad = %q + m } }", f.Name+" "))
+			}
+		}
+		g.emit("return bad } }")
+	}
 	g.emit("func init() { tables = append(tables, T_%s) }", s.Name)
+}
+
+// together returns unique(a, b) as numbers of columns, in the order in which tableDecl lists them.
+func (g *gen) together(s *StructDecl) string {
+	var sets []string
+	for _, u := range s.Uniques {
+		var ns []string
+		for _, c := range u.Cols {
+			n := 0
+			for _, f := range s.Fields {
+				if f.Name == c.Name {
+					break
+				} else if indexable(f.t) {
+					n++
+				}
+			}
+			ns = append(ns, strconv.Itoa(n))
+		}
+		sets = append(sets, "{"+strings.Join(ns, ", ")+"}")
+	}
+	return strings.Join(sets, ", ")
+}
+
+// uniques checks unique(a, b) in the tables.
+func (c *checker) uniques() {
+	for _, s := range c.prog.Structs {
+		for _, u := range s.Uniques {
+			if !s.Table {
+				c.err(u.Pos, "only the rows of a `table` are compared with each other", "`unique(...)` in a struct has no effect")
+				continue
+			}
+			if len(u.Cols) < 2 {
+				c.err(u.Pos, "for one column write `name: type unique`", "`unique(...)` needs at least two columns")
+			}
+			seen := map[string]bool{}
+			for _, id := range u.Cols {
+				i := slices.IndexFunc(s.Fields, func(f *Param) bool { return f.Name == id.Name })
+				switch {
+				case i < 0:
+					c.err(id.pos, "its columns are: "+strings.Join(fieldNames(s), ", "), "table `%s` has no column `%s`", s.Name, id.Name)
+				case seen[id.Name]:
+					c.err(id.pos, "name each column once", "`%s` stands twice in `unique(...)`", id.Name)
+				case !indexable(s.Fields[i].t):
+					c.err(id.pos, "", "a column of type %s cannot be `unique`", s.Fields[i].t)
+				}
+				seen[id.Name] = true
+			}
+		}
+	}
 }
 
 // clone returns Go code of a function that copies a value deeply, or "" if it cannot change.

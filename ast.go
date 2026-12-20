@@ -369,8 +369,15 @@ type StructDecl struct {
 	Pos     Pos
 	Name    string
 	Fields  []*Param
+	Uniques []*UniqueDecl // tables only: unique(a, b)
 	Methods []*FnDecl
 	t       *Type
+}
+
+// UniqueDecl is `unique(poll_id, user_id)` in a table: no two rows have all of these values in common.
+type UniqueDecl struct {
+	Pos  Pos
+	Cols []*Ident
 }
 
 type Variant struct {

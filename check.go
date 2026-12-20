@@ -71,6 +71,7 @@ func check(prog *Program, d *Diags, absent map[string]bool) {
 		c.function(f)
 	}
 	c.routes()
+	c.uniques()
 	c.schema()
 	c.tests()
 	for _, s := range prog.Structs {

@@ -555,9 +555,30 @@ func (p *parser) structDecl() *StructDecl {
 	if p.at("<") {
 		failAt(p.peek().Pos, "write the struct for the concrete type", "there are no generic structs")
 	}
-	p.members(func(t *Token) { d.Fields = append(d.Fields, p.param(t, true)) },
-		func(f *FnDecl) { d.Methods = append(d.Methods, f) })
+	p.members(func(t *Token) {
+		if t.Text == "unique" && p.at("(") {
+			d.Uniques = append(d.Uniques, p.uniqueDecl(t))
+		} else {
+			d.Fields = append(d.Fields, p.param(t, true))
+		}
+	}, func(f *FnDecl) { d.Methods = append(d.Methods, f) })
 	return d
+}
+
+func (p *parser) uniqueDecl(t *Token) *UniqueDecl {
+	u := &UniqueDecl{Pos: t.Pos}
+	p.next()
+	p.push(false)
+	for !p.at(")") {
+		n := p.ident("a column")
+		u.Cols = append(u.Cols, &Ident{node: node{pos: n.Pos}, Name: n.Text})
+		if !p.accept(",") {
+			break
+		}
+	}
+	p.expect(")", "after the columns")
+	p.pop()
+	return u
 }
 
 func (p *parser) enumDecl() *EnumDecl {

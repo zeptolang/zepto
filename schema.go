@@ -57,6 +57,10 @@ func (p *parser) tableDecl() *StructDecl {
 			failAt(t.Pos, "write it after the type of its column, on the same line: `name: type was old`", "`was` is on a line of its own")
 		}
 		p.col = true
+		if t.Text == "unique" && p.at("(") {
+			d.Uniques = append(d.Uniques, p.uniqueDecl(t))
+			return
+		}
 		d.Fields = append(d.Fields, p.param(t, true))
 	}, func(f *FnDecl) { d.Methods = append(d.Methods, f) })
 	return d

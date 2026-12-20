@@ -1,6 +1,6 @@
 # Zepto 0.2
 
-Zepto is a small statically typed language that compiles to a native program. It has braces and `fn` like Rust or Swift, and the everyday library of Python. **Where a name below also exists in Python, it behaves as in Python**, unless this sheet says otherwise. The common functions need no import.
+Zepto is a small statically typed language that compiles to a native program. It has braces like Rust and the everyday library of Python. **Where a name below also exists in Python, it behaves as in Python**, unless this sheet says otherwise. The common functions need no import.
 
 ```
 # Comments start with a hash. This program reads a playlist, one "title;seconds;rating" per line.
@@ -57,7 +57,7 @@ fn main() {
 
 ## Types
 `int` (64-bit, overflow is a runtime error, never wraps), `big` (integer of any size), `float`, `bool`, `str`, list `[T]`, map `{K: V}`, set `{T}`, tuple `(A, B)`, optional `T?`, function `fn(A, B) -> R`, structs and enums.
-- `int` converts to `float` or `big` by itself where one is needed. Every other conversion is explicit: `int(x)`, `float(x)`, `big(x)`, `str(x)`. `int(big)` fails if the value does not fit, and `wrap64(x)` turns a `big` into an `int` modulo 2^64, like C.
+- `int` converts to `float` or `big` by itself where one is needed. Every other conversion is explicit: `int(x)`, `float(x)`, `big(x)`, `str(x)`. `int(big)` fails if the value does not fit, and `wrap64(x)` turns a `big` into an `int` modulo 2^64.
 - Every integer operator, format and function (`trunc_div`, `gcd`, `pow`, ...) also works on `big`. A literal too large for `int` is a `big`.
 - Lists, maps, sets and structs are references, as in Python: assigning or passing one does not copy it. Use `.copy()`. `str`, tuples and enum values are immutable.
 - Map keys and set elements: `int`, `float`, `bool`, `str`, enums without payloads, and tuples of these.
@@ -65,7 +65,7 @@ fn main() {
 - `==` compares contents, except for structs, where it means "the same object". `<` works on numbers, strings (by byte), bools, lists and tuples.
 
 ## Variables and functions
-- `let x = 1` declares a variable, and `x = 2` changes it. Every variable can be changed. `let xs: [int] = []` gives the type when it is not clear. `let a, b = pair`, `let x, y = line.split()` and `a, b = b, a` work.
+- `let x = 1` declares a variable, and `x = 2` changes it. `let xs: [int] = []` gives the type when it is not clear. `let a, b = pair`, `let x, y = line.split()` and `a, b = b, a` work.
 - `fn add(a: int, b: int = 0) -> int { return a + b }`. Parameter types are required. Leave out `-> T` when nothing is returned.
 - Function values: `x => x + 1`, `(a, b) => a + b`, `(a: int) => { ...; return a }`. They can read and change the variables around them. So can an `fn` declared inside another `fn`.
 - There are no user-defined generics, classes, inheritance, operator overloading or modules.
@@ -88,7 +88,7 @@ fn main() {
 
 ## Operators
 `+ - * / // % **`, `== != < <= > >=`, `and or not`, `in`, `not in`, `& | ^ ~ << >>`, `??`, and `+=` and the like, with Python's precedence. Chains such as `a <= x < b` work.
-- `/` always gives a `float`. `//` and `%` on integers round down, as in Python: `-7 // 2 == -4`, `-7 % 2 == 1`. For rounding toward zero, as in C, use `trunc_div(a, b)` and `trunc_mod(a, b)`.
+- `/` always gives a `float`. `//` and `%` on integers round down, as in Python: `-7 // 2 == -4`, `-7 % 2 == 1`. Toward zero: `trunc_div(a, b)` and `trunc_mod(a, b)`.
 - `+` joins strings and lists. `"ab" * 3` and `[0] * n` repeat. For nested lists write `[[0] * w for _ in range(h)]`.
 
 ## Strings
@@ -107,7 +107,7 @@ fn main() {
 ## Built-in functions
 - Input: `read_all() -> str`, `read_lines() -> [str]` (without line ends), `read_line() -> str?` (`none` at the end of input).
 - Output: `print(a, b, sep=" ", end="\n")`. Values print as in Python, except `true`, `false` and `none`. Output is buffered, so `print` is fast. `eprint` writes to stderr. `exit(code)`.
-- `len range enumerate zip sorted reversed min max sum any all abs round divmod pow ord chr list set str int float big bool`. `sorted`, `sort`, `min` and `max` take `key=`, and the sorts take `reverse=true`. Sorting is stable.
+- `len range enumerate zip sorted reversed min max sum any all abs round divmod pow ord chr list set str int float big bool`. `sorted`, `sort`, `min` and `max` take `key=`, and the sorts take `reverse=true`. 
 - `parse_int(s) -> int?` and `parse_float(s) -> float?` give `none` for bad input, where `int(s)` fails. `int(s, 16)` reads another base.
 - `sqrt floor ceil sin cos tan atan2 exp log isqrt gcd`, and the constants `pi` and `inf`. `floor` and `ceil` return `int`.
 - Files: `read_file(path) -> str`, `write_file(path, text)`, `append_file(path, text)`, `file_exists(path)`, `is_dir(path)`, `list_dir(path) -> [str]`, `make_dir(path)`, `remove_file(path)`, `make_executable(path)`. `args() -> [str]` are the command-line arguments, `env(name) -> str?` an environment variable (`none` if it is missing or empty).
@@ -251,7 +251,7 @@ In a struct, a `T?` field that was not sent or is `null` is `none`.
 - `T.add(field=value, ...) -> T` stores a new row, `row.delete()` removes it, and changing a field (`row.title = "x"`) is saved.
 - `T.get(id) -> T?`, `T.find(a=x, b=y) -> T?` (the first row with these values) and `T.all(a=x) -> [T]` are fast.
 - A table can be used like a list in order of `id`: `for r in T`, `[r for r in T if ...]`, `len(T)`.
-- `unique` columns: a second equal value fails with 409.
+- A `unique` column holds no value twice, and the line `unique(poll_id, user_id)` in a table forbids equal pairs. Rules hold for columns too: `stock: int(0..)`. A change that breaks one of these fails with 409.
 - A list, map, set or struct in a row is changed through the row: `row.tags.append(x)`, `row.parts[0].qty += 1`. Everything else that is read out of a row is a copy: `let t = row.tags`, `for p in row.parts`, an argument of a function.
 
 **Changing tables.** The data file records the tables it was written with, and at start the program compares them with its own. A new column needs a default, `T?`, or a `migrate` that assigns it. A renamed column says `title: str was name` (`unique` stands before `was`, a default after it); a renamed table, `table Task was Todo { ... }`. Data that may be deleted needs `drop Task.notes` or `drop Todo` at top level. `int` may become `float` or `big`, `T` may become `T?`, enums may get variants. Any other change is a `migrate`, which runs once for its name on a data folder, in source order:
@@ -274,7 +274,7 @@ With `row` it runs for every stored row: `row` already holds what carries over, 
 **Dates and times** are plain text in the forms above, in UTC, so `<` and `sort` work. `today() -> str`, `add_days("2026-02-27", 2) == "2026-03-01"` (a time of day stays), `days_between(a, b) -> int`, `weekday(d) -> int` (0 is Monday), `unix_time(d) -> int` (seconds); the parts are `int(d[:4])`, `int(d[5:7])`, `int(d[8:10])`.
 
 ## Tests
-`test "name" { ... }` stands at the top level of any file. `zepto test` runs all tests, `zepto test . vote` those with `vote` in the name. Each starts with empty tables and fresh globals; nothing is stored. Other builds only check them.
+`test "name" { ... }` stands at the top level of any file. `zepto test .` runs all tests, `zepto test . vote` those with `vote` in the name. Each starts with empty tables and fresh globals.
 - `assert x` or `assert x, "message"`, in any code; a failed comparison shows both sides.
 - `call(method, path, body=none, token="", headers={})` runs a route without a network and returns a `Response` (`status`, `body`, `type`, `headers`); `body` is sent as JSON, but a `str` as it is, as `text/plain` unless `headers` names another `Content-Type`. Routes cannot use it.
 - In tests, `fetch` reaches no network: `fake_fetch(prefix, Response(...))` answers every URL starting with `prefix`.

@@ -19,8 +19,8 @@ Tests for most of them are in `tests/fuzz/found` and `tests/web/found`. Differen
 ## Data
 
 - Every row is in memory.
-- `unique` covers one column, and `none` counts as a value.
-- A rule on a column of a table (`size: int(0..9)`) is accepted and not checked; rules work in structs that are read from requests. A named rule is checked only when a request or JSON is read.
+- `none` counts as a value for `unique`.
+- A rule, also a named one, is checked when a request or JSON is read and for the rows of tables, not for variables or structs that the program makes itself.
 - A `migrate` that has run can stop the program from compiling after a later change of the table. It can then be deleted, but the message does not say so.
 - `zepto test` can't start from old data, so migrations can't be tested in the language.
 - `zepto repair` does not notice a line that is valid JSON but no row of the table, and offers an empty copy if no line can be read.

@@ -25,6 +25,9 @@ type Table[T any] struct {
 	write func(*T, *jsonWriter)
 	read  func(*jsonNode) *T
 
+	together [][]int         // unique(a, b): numbers of columns
+	rules    func(*T) string // what is wrong with the values of a row, or ""
+
 	rows   []*T
 	byID   map[int]*T
 	last   int // the highest id ever used
@@ -140,7 +143,54 @@ func (t *Table[T]) conflict(r *T) string {
 			}
 		}
 	}
+	for _, set := range t.together {
+		var few []*T // the shortest list of rows that have one of the values
+		for n, i := range set {
+			if l := t.indexOf(i)[t.cols[i].get(r)]; n == 0 || len(l) < len(few) {
+				few = l
+			}
+		}
+		for _, o := range few {
+			if o != r && !slices.ContainsFunc(set, func(i int) bool { return t.cols[i].get(o) != t.cols[i].get(r) }) {
+				return "this " + strings.ReplaceAll(t.names(set, " and "), "_", " ") + " are already taken together"
+			}
+		}
+	}
 	return ""
+}
+
+func (t *Table[T]) names(set []int, sep string) string {
+	s := ""
+	for n, i := range set {
+		if n > 0 {
+			s += sep
+		}
+		s += t.cols[i].name
+	}
+	return s
+}
+
+// wrong returns why a row must not be stored like this, or "".
+func (t *Table[T]) wrong(r *T) string {
+	if t.rules != nil {
+		if m := t.rules(r); m != "" {
+			return m
+		}
+	}
+	return t.conflict(r)
+}
+
+// broken returns a row that breaks a rule of a column, and how.
+func (t *Table[T]) broken() (id int, why string) {
+	for _, r := range t.rows {
+		if t.rules == nil {
+			break
+		}
+		if why = t.rules(r); why != "" {
+			return *t.id(r), why
+		}
+	}
+	return 0, ""
 }
 
 func (t *Table[T]) add(r *T) *T {
@@ -148,7 +198,8 @@ func (t *Table[T]) add(r *T) *T {
 	last := t.last
 	*t.id(r) = last + 1
 	*r = t.copy(r) // lists in the new row are its own
-	if m := t.conflict(r); m != "" && !migrating {
+	if migrating {
+	} else if m := t.wrong(r); m != "" {
 		failStatus(409, m)
 	}
 	t.put(r)
@@ -222,7 +273,7 @@ func (t *Table[T]) after(r *T) {
 	if migrating {
 		return
 	}
-	if m := t.conflict(r); m != "" { // the change did not happen, also for a program that catches the failure
+	if m := t.wrong(r); m != "" { // the change did not happen, also for a program that catches the failure
 		now := *r
 		*r = *was
 		move(&now, r)
@@ -392,6 +443,28 @@ func (t *Table[T]) collisions() (cs []clash) {
 					}
 					cs = append(cs, clash{c.name, v, o, id})
 				}
+			}
+		}
+	}
+	for _, set := range t.together {
+		seen := map[string]int{}
+		for _, r := range t.rows {
+			k, id := "", *t.id(r)
+			for n, i := range set {
+				v := t.cols[i].get(r)
+				if n > 0 {
+					k += ", "
+				}
+				if s, ok := v.(string); ok {
+					k += quoteJSON(s)
+				} else {
+					k += fmt.Sprint(v)
+				}
+			}
+			if o, ok := seen[k]; !ok {
+				seen[k] = id
+			} else if len(cs) < 10 {
+				cs = append(cs, clash{t.names(set, ", "), k, o, id})
 			}
 		}
 	}

@@ -236,6 +236,19 @@ d = data([["User", {"id": 1, "login": "a"}]], [["Old", {"id": 5, "who": "b"}]])
 users(MOVE, d, [{"id": 1, "login": "a", "n": 0}, {"id": 2, "login": "b", "n": 7}])
 users(USERS, d, [{"id": 1, "login": "a", "n": 0}, {"id": 2, "login": "b", "n": 7}])     # Old has no rows left: it may go
 
+# --- rules of columns and unique(a, b) hold for the stored rows too ---
+
+AB = "table T { a: int, b: int }\n" + ROWS.replace("Task", "T")
+ab = lambda *xs: data(*[[["T", {"id": i + 1, "a": a, "b": b}]] for i, (a, b) in enumerate(xs)])
+refused(AB.replace("a: int", "a: int(0..)"), ab((1, 1), (-4, 3)), "FILE: row 2 of `T` breaks a rule of the table (p.zepto:4): a must be at least 0.\n"
+        "    change the rule, or the rows, for example:    migrate \"fit the rule\" (row: T) { ... }\n")
+BOTH = AB.replace("a: int, b: int", "a: int(0..), b: int, unique(a, b)")
+refused(AB.replace("b: int", "b: int, unique(a, b)"), ab((1, 1), (1, 2), (2, 2), (1, 2)), "FILE: rows 2 and 4 of `T` have the same `a, b` (1, 2), and the table says `unique(a, b)` (p.zepto:4).\n"
+        "    change or delete one of them, for example:    migrate \"one a, b\" (row: T) { if row.id == 4 { row.delete() } }\n")
+refused(BOTH + 'migrate "bad" { for t in T { t.b = 1 } }\n', ab((1, 1), (1, 2)), has=["leaves rows 1 and 2 of `T` with the same `a, b` (1, 1), and the table says `unique(a, b)`"])
+serves(BOTH + 'migrate "clean" {\n    for t in T {\n        if t.a < 0 { t.a = 0 }\n        if T.find(a=t.a, b=t.b)!.id != t.id { t.delete() }\n    }\n}\n', ab((1, 1), (-4, 3), (1, 1), (0, 3)),
+       {"/tasks": [{"id": 1, "a": 1, "b": 1}, {"id": 2, "a": 0, "b": 3}]})
+
 # --- a migrate that has run and was edited only to keep it compiling ---
 
 V1 = "table User { login: str unique, area: int, n: int }\n" + ROWS.replace("Task", "User")

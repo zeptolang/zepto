@@ -375,35 +375,94 @@ func (c *checker) rulesUnchecked() {
 		}
 		return false
 	}
-	tuple := func(n any) bool {
-		if g, ok := n.(*GenType); ok && g.Kind == "tuple" && has(g, 0) {
-			c.err(g.pos, "use a struct with a field for it", "a rule inside a tuple is never checked")
-			return false
+	// A tuple with a rule is refused only in a type that is read from outside: the parameters of a route
+	// and what parse_json reads, with the structs that are reached from there. Elsewhere a rule says
+	// nothing, in a tuple as in `let r: Role = s`.
+	seen := map[*StructDecl]bool{}
+	var read func(te TypeExpr, depth int)
+	strct := func(s *StructDecl) {
+		if s == nil || seen[s] || s.Table {
+			return
 		}
-		return true
-	}
-	for _, s := range c.prog.Structs {
+		seen[s] = true
 		for _, f := range s.Fields {
-			if f.TE == nil {
-				continue
+			if f.TE != nil {
+				read(f.TE, 0)
 			}
-			visit(f.TE, tuple) // (a rule on a column of a table is left alone: the tests of the schema have them)
 		}
 	}
-	visit(c.prog, func(n any) bool {
-		if l, ok := n.(*LetStmt); ok && l.TE != nil && has(l.TE, 0) {
-			x := l.X
-			for cv, ok := x.(*Conv); ok; cv, ok = x.(*Conv) {
-				x = cv.X
+	read = func(te TypeExpr, depth int) {
+		switch te := te.(type) {
+		case *RuleType:
+			read(te.Base, depth)
+		case *PartialType:
+			read(te.Of, depth)
+		case *GenType:
+			if te.Kind == "tuple" && has(te, 0) {
+				c.err(te.pos, "use a struct with a field for it", "a rule inside a tuple is never checked")
+				return
 			}
-			if call, ok := x.(*Call); ok {
-				if id, ok := call.Fn.(*Ident); ok && id.Sym == nil && id.Name == "parse_json" {
-					c.err(l.TE.TP(), "read it into a struct that has a field of this type", "`parse_json` does not check the rule of this type")
+			for _, a := range te.Args {
+				read(a, depth)
+			}
+		case *NameType:
+			for _, d := range c.prog.Types {
+				if d.Name == te.Name && depth < 20 {
+					read(d.TE, depth+1)
+					return
+				}
+			}
+			for _, s := range c.prog.Structs {
+				if s.Name == te.Name {
+					strct(s)
 				}
 			}
 		}
-		return tuple(n)
-	})
+	}
+	var types func(t *Type, depth int) // the structs in the type of what parse_json gives
+	types = func(t *Type, depth int) {
+		if t = prune(t); t == nil || depth > 20 {
+			return
+		}
+		if t.K == kStruct {
+			strct(t.Struct)
+		}
+		for _, a := range t.Args {
+			types(a, depth+1)
+		}
+	}
+	for _, r := range c.prog.Routes {
+		for _, p := range r.Params {
+			if p.TE != nil {
+				read(p.TE, 0)
+			}
+		}
+	}
+	each := func(n any) bool {
+		switch n := n.(type) {
+		case *LetStmt:
+			x := n.X
+			for cv, ok := x.(*Conv); ok; cv, ok = x.(*Conv) {
+				x = cv.X
+			}
+			if call, ok := x.(*Call); ok && n.TE != nil {
+				if id, ok := call.Fn.(*Ident); ok && id.Sym == nil && id.Name == "parse_json" {
+					if _, tuple := n.TE.(*GenType); has(n.TE, 0) && (!tuple || n.TE.(*GenType).Kind != "tuple") {
+						c.err(n.TE.TP(), "read it into a struct that has a field of this type", "`parse_json` does not check the rule of this type")
+					} else {
+						read(n.TE, 0)
+					}
+				}
+			}
+		case *Call:
+			if id, ok := n.Fn.(*Ident); ok && id.Sym == nil && id.Name == "parse_json" && n.t != nil {
+				types(n.t, 0)
+			}
+		}
+		return true
+	}
+	visit(c.prog, each)
+	visitMethods(c.prog, func(m *FnDecl) { visit(m, each) })
 }
 
 // --- parts of rows ---

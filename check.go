@@ -211,21 +211,42 @@ func (c *checker) global(l *LetStmt, lazy bool) {
 
 // order puts the global variables in the order in which they get their first values: each after the
 // globals its value uses, directly or through the functions it calls; otherwise as declared.
+// Which function a function value stands for is not known. So if a first value calls one, every global that
+// some function value uses and that comes later may be used too early: prog.early lists them, and the
+// program checks each use of them when it runs.
 func (c *checker) order() {
 	type use struct {
 		name string
 		pos  Pos
 	}
 	type refs struct {
-		lets map[*LetStmt]use
-		fns  []*FnDecl
+		lets  map[*LetStmt]use
+		fns   []*FnDecl
+		strs  []*FnDecl // methods `str` that decide how a value is printed
+		value bool      // calls a function value
 	}
 	// scan lists the globals that code uses while it runs, and the functions it calls. A function that is
 	// only named (`{"help": help}`) and the body of a function value run later or never, so they do not
 	// count, unless they are handed to a built-in function or method, which calls them at once. In a first
 	// value itself (own) every global that is named counts, because its type is needed.
+	plain := func(e Expr) Expr {
+		for cv, ok := e.(*Conv); ok; cv, ok = e.(*Conv) {
+			e = cv.X
+		}
+		return e
+	}
 	scan := func(root any, own bool) *refs {
 		r := &refs{lets: map[*LetStmt]use{}}
+		printed := func(e Expr) {
+			if e == nil || e.Type() == nil {
+				return
+			}
+			for _, m := range methodsOf(prune(e.Type())) {
+				if m.Name == "str" && m.Self && len(m.Params) == 0 {
+					r.strs = append(r.strs, m)
+				}
+			}
+		}
 		seen, now := map[any]bool{}, map[any]bool{} // now: functions and function values that are called here
 		var walk func(v any, runs bool)
 		walk = func(v any, runs bool) {
@@ -254,7 +275,24 @@ func (c *checker) order() {
 					walk(n.alt, runs)
 				case *Field:
 					walk(n.alt, runs)
+				case *FmtPart:
+					if runs {
+						printed(n.X)
+					}
 				case *Call:
+					if id, ok := n.Fn.(*Ident); ok && runs && id.Sym == nil {
+						switch id.Name {
+						case "print", "eprint", "str":
+							for _, a := range n.Args {
+								printed(a)
+							}
+						case "call", "serve":
+							for _, rt := range c.prog.Routes {
+								r.fns = append(r.fns, rt.fn)
+							}
+						}
+					}
+					r.value = r.value || runs && len(n.argv) > 0 && n.argv[0] == n.Fn
 					builtin := false
 					switch f := n.Fn.(type) {
 					case *Ident:
@@ -269,11 +307,17 @@ func (c *checker) order() {
 					for _, a := range n.Named {
 						args = append(args, a.X)
 					}
+					_, goes := n.Fn.(*Field) // to a Go package, or to a method of a Go value
 					for _, a := range args {
-						for cv, ok := a.(*Conv); ok && builtin; cv, ok = a.(*Conv) {
-							a = cv.X
+						if builtin {
+							a = plain(a)
 						}
 						now[a] = now[a] || builtin
+						if x := plain(a); runs && (builtin || goes && n.method == nil) && x != nil && x.Type() != nil && prune(x.Type()).K == kFn {
+							id, named := x.(*Ident)
+							_, written := x.(*Lambda)
+							r.value = r.value || !(builtin && (written || named && id.Sym != nil && id.Sym.fn != nil))
+						}
 					}
 					for _, a := range n.argv {
 						walk(a, runs)
@@ -287,16 +331,17 @@ func (c *checker) order() {
 	}
 	lets := c.prog.Lets
 	fns := map[*FnDecl]*refs{}
-	deps := map[*LetStmt]map[*LetStmt]use{}
-	found := false
-	for _, l := range lets {
-		r := scan(l.X, true)
-		deps[l] = r.lets
+	// reach adds to r what the functions use that are called from there.
+	reach := func(r *refs, strs bool) {
 		seen := map[*FnDecl]bool{}
-		for todo := r.fns; len(todo) > 0; {
+		todo := r.fns
+		if strs {
+			todo = slices.Concat(todo, r.strs)
+		}
+		for len(todo) > 0 {
 			f := todo[0]
 			todo = todo[1:]
-			if seen[f] {
+			if f == nil || seen[f] {
 				continue
 			}
 			seen[f] = true
@@ -304,32 +349,116 @@ func (c *checker) order() {
 				fns[f] = scan(f, false)
 			}
 			for m, u := range fns[f].lets {
-				if deps[l][m].name == "" {
-					deps[l][m] = u
+				if r.lets[m].name == "" {
+					r.lets[m] = u
 				}
 			}
+			r.value = r.value || fns[f].value
 			todo = append(todo, fns[f].fns...)
+			if strs {
+				todo = append(todo, fns[f].strs...)
+			}
 		}
-		found = found || len(deps[l]) > 0
+	}
+	deps := map[*LetStmt]map[*LetStmt]use{}
+	wish := map[*LetStmt]map[*LetStmt]use{} // deps, and what the methods use that print a value
+	value := map[*LetStmt]bool{}
+	found := false
+	for _, l := range lets {
+		r := scan(l.X, true)
+		all := &refs{lets: maps.Clone(r.lets), fns: r.fns, strs: r.strs, value: r.value}
+		reach(r, false)
+		reach(all, true)
+		deps[l], wish[l], value[l] = r.lets, all.lets, all.value
+		found = found || len(wish[l]) > 0 || value[l]
 	}
 	if !found {
 		return
 	}
-	var sorted []*LetStmt
-	done := map[*LetStmt]bool{}
-	ready := func(l *LetStmt) bool {
-		for m := range deps[l] {
-			if !done[m] {
-				return false
+	// early finds, when the order is known, what may still be used too early.
+	early := func(sorted []*LetStmt) {
+		c.prog.early = map[*Sym]bool{}
+		at := map[*LetStmt]int{}
+		for i, l := range sorted {
+			at[l] = i
+		}
+		mark := func(m *LetStmt) {
+			for s, l := range c.letOf {
+				if l == m && s != nil {
+					c.prog.early[s] = true
+				}
 			}
 		}
-		return !done[l]
+		first := len(sorted) // the first one that calls a function value
+		for i, l := range sorted {
+			for m := range wish[l] {
+				if at[m] >= i {
+					mark(m)
+				}
+			}
+			if value[l] && first > i {
+				first = i
+			}
+		}
+		if first == len(sorted) {
+			return
+		}
+		values := &refs{lets: map[*LetStmt]use{}} // what function values use
+		called := map[any]bool{}
+		each := func(n any) bool {
+			switch n := n.(type) {
+			case *Call:
+				called[n.Fn] = true
+			case *Lambda:
+				r := scan(n.Body, false)
+				maps.Copy(values.lets, r.lets)
+				values.fns, values.strs = append(values.fns, r.fns...), append(values.strs, r.strs...)
+			case *Ident:
+				if !called[n] && n.Sym != nil && n.Sym.fn != nil {
+					values.fns = append(values.fns, n.Sym.fn)
+				}
+			}
+			return true
+		}
+		visit(c.prog, each)
+		visitMethods(c.prog, func(m *FnDecl) { visit(m, each) })
+		reach(values, true)
+		for m := range values.lets {
+			if at[m] >= first {
+				mark(m)
+			}
+		}
 	}
-	for i := slices.IndexFunc(lets, ready); i >= 0; i = slices.IndexFunc(lets, ready) {
+	var sorted []*LetStmt
+	done := map[*LetStmt]bool{}
+	ready := func(of map[*LetStmt]map[*LetStmt]use) int {
+		return slices.IndexFunc(lets, func(l *LetStmt) bool {
+			for m := range of[l] {
+				if !done[m] {
+					return false
+				}
+			}
+			return !done[l]
+		})
+	}
+	for {
+		i := ready(wish)
+		if i < 0 {
+			i = ready(deps)
+		}
+		if i < 0 {
+			break
+		}
 		done[lets[i]] = true
 		sorted = append(sorted, lets[i])
 	}
 	if len(sorted) == len(lets) {
+		early(sorted)
+		if len(c.prog.early) > 0 { // values that are only written down can as well be there from the start
+			late := func(l *LetStmt) bool { return len(deps[l]) > 0 || !written(l.X) }
+			sorted = slices.Concat(slices.DeleteFunc(slices.Clone(sorted), late), slices.DeleteFunc(sorted, func(l *LetStmt) bool { return !late(l) }))
+			early(sorted)
+		}
 		c.prog.Lets = sorted
 		return
 	}
@@ -372,6 +501,32 @@ func (c *checker) order() {
 	}
 	c.d.add2(a.Pat.Pos, "`"+next(0).name+"` is declared at", path[1].Pat.Pos, "give one of them a first value that does not use the others",
 		"these global variables need each other for their first values: %s", strings.Join(parts, ", "))
+}
+
+// written reports whether computing e only builds a value that is written there: it can neither fail nor
+// do anything.
+func written(e Expr) bool {
+	all := func(xs []Expr) bool { return !slices.ContainsFunc(xs, func(x Expr) bool { return !written(x) }) }
+	switch e := e.(type) {
+	case *IntLit, *FloatLit, *StrLit, *BoolLit, *NoneLit, *Lambda:
+		return true
+	case *Unary:
+		x := bare(e.X)
+		_, i := x.(*IntLit)
+		_, f := x.(*FloatLit)
+		return e.Op == "-" && (i || f)
+	case *Conv:
+		return (e.Kind == "opt" || e.Kind == "float" || e.Kind == "big") && written(e.X)
+	case *ListLit:
+		return all(e.Xs)
+	case *SetLit:
+		return all(e.Xs)
+	case *TupleLit:
+		return all(e.Xs)
+	case *MapLit:
+		return all(e.Keys) && all(e.Vals)
+	}
+	return false
 }
 
 // rulesUnchecked refuses a rule where it would be accepted and never checked. A rule is checked when a

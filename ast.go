@@ -420,4 +420,5 @@ type Program struct {
 	Enums      []*EnumDecl
 	Types      []*TypeDecl
 	Lets       []*LetStmt
+	early      map[*Sym]bool // globals that may be used before they have their first value: see checker.order
 }

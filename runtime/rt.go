@@ -285,6 +285,14 @@ func is[V any](x any) bool { _, ok := x.(V); return ok }
 
 func copyStruct[T any](p *T) *T { c := *p; return &c }
 
+// hasValue checks the use of a global variable that a first value above it may reach through a function value.
+func hasValue[T any](ok bool, v T, name string) T {
+	if !ok {
+		failf("the global `%s` is used before it has its first value", name)
+	}
+	return v
+}
+
 func splitCheck(have, want int) {
 	if have != want {
 		failf("expected %d values, got %d", want, have)

@@ -93,6 +93,13 @@ func generate(p *Program) string {
 		g.globals(l.Pat)
 	}
 	g.emit("func initGlobals() {")
+	for _, l := range p.Lets { // a test starts with fresh globals
+		eachName(l.Pat, func(s *Sym) {
+			if p.early[s] {
+				g.emit("has_%s = false", s.Go)
+			}
+		})
+	}
 	for _, l := range p.Lets {
 		g.at(l.pos)
 		if v := g.run(bare(l.X)); endsIn(l.X) {
@@ -100,6 +107,11 @@ func generate(p *Program) string {
 		} else {
 			g.assignPat(l.Pat, v, false)
 		}
+		eachName(l.Pat, func(s *Sym) {
+			if p.early[s] {
+				g.emit("has_%s = true", s.Go)
+			}
+		})
 	}
 	g.emit("}")
 	g.at(Pos{})
@@ -788,12 +800,30 @@ func bounded(e Expr) bool {
 }
 
 func (g *gen) globals(p *LetPat) {
+	eachName(p, func(s *Sym) {
+		g.emit("var %s %s", s.Go, g.typ(s.t))
+		if g.prog.early[s] {
+			g.emit("var has_%s bool", s.Go)
+		}
+	})
+}
+
+// eachName calls f for the variables of a pattern.
+func eachName(p *LetPat, f func(*Sym)) {
 	if p.Subs == nil && p.Name != "_" {
-		g.emit("var %s %s", p.sym.Go, g.typ(p.t))
+		f(p.sym)
 	}
 	for _, q := range p.Subs {
-		g.globals(q)
+		eachName(q, f)
 	}
+}
+
+// variable is Go code for the value of a variable. A global that may be used too early is checked.
+func (g *gen) variable(s *Sym) string {
+	if g.prog.early[s] {
+		return fmt.Sprintf("hasValue(has_%s, %s, %q)", s.Go, s.Go, s.Name)
+	}
+	return s.Go
 }
 
 // assignPat stores a value in the names of a pattern, declaring them if asked.
@@ -876,6 +906,9 @@ func (g *gen) place(e Expr) (get string, set func(v string)) {
 	case *Ident:
 		if e.Sym == nil { // _
 			return "", func(v string) { g.emit("_ = %s", v) }
+		}
+		if g.prog.early[e.Sym] {
+			g.emit("_ = %s", g.variable(e.Sym))
 		}
 		return e.Sym.Go, func(v string) { g.emit("%s = %s", e.Sym.Go, v) }
 	case *Field:
@@ -1222,9 +1255,9 @@ func (g *gen) run(e Expr) string {
 		case e.code != "":
 			return e.code
 		case e.Unwrap:
-			return e.Sym.Go + ".get()"
+			return g.variable(e.Sym) + ".get()"
 		}
-		return e.Sym.Go
+		return g.variable(e.Sym)
 	case *Field:
 		switch {
 		case e.alt != nil:

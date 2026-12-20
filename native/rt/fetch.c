@@ -1,7 +1,7 @@
 // fetch, the HTTP client (fetch.h): HTTP/1.1 as the client of Go's net/http speaks it, because the Go
 // build uses that one: the same requests byte for byte, the same answers taken and refused, the same
-// texts. One connection for one request. The steps of a call: address_parse, build_request, net_dial,
-// then read_head and read_body, which also write the request (fill). Waiting: net_wait (dns.c), nothing else.
+// texts. The steps of a call: address_parse, build_request, a connection (pool_take or net_dial), then
+// read_head and read_body, which also write the request (fill). Waiting: net_wait (dns.c), nothing else.
 //
 // Where it leaves Go on purpose, because Go is wrong or wasteful there: native/rt/test_fetch/README.md.
 #include "desc.h"
@@ -335,6 +335,8 @@ typedef struct Http {
     i64 a, b, cap;       // in[a..b) has not been used yet
     i64 limit;           // bytes that may still be read
     bool any;            // something has come
+    bool reused;         // the connection has served a request before
+    bool keep;           // and can serve another one
     Str *why;            // the message of R_TEXT
 } Http;
 
@@ -441,6 +443,7 @@ typedef struct Head {
     void *index;  // {key: 1 + its place in f}
     i64 length;   // of the body: -1 not known
     bool chunked, unsized, raw; // raw: after 101, everything that comes
+    bool close;                 // the server closes the connection after this answer
 } Head;
 
 static Field *field(Head *d, const char *key) {
@@ -627,7 +630,10 @@ static i64 read_head(Http *h, Head *d, bool head_method) {
     Field *f = field(d, "Pragma");
     if (f && is(f->first, "no-cache") && !field(d, "Cache-Control")) add_field(d, S("Cache-Control"), S("no-cache"));
     f = field(d, "Connection"); // shouldClose: "Connection: close" is not shown
-    if (f && has_token(buf_done(&f->all), "close") && d->major >= 1 && !(d->major == 1 && d->minor == 0)) f->gone = true;
+    Str *c = f ? buf_done(&f->all) : 0;
+    bool old = d->major < 1 || (d->major == 1 && d->minor == 0);
+    d->close = d->major < 1 || has_token(c, "close") || (old && !has_token(c, "keep-alive"));
+    if (f && d->close && !old) f->gone = true;
     if ((r = measure(h, d, head_method)) < 0) return r;
     return 1;
 }
@@ -1067,6 +1073,78 @@ static void racer_failed(Racer *r, const char *call, i64 e, i64 port) {
     r->i++;
 }
 
+// --- connections that are kept ---
+//
+// A connection whose answer has come to its end stays open for a while. Without that a service that asks
+// another one more than a few hundred times a second runs out of ports. A server may close an idle
+// connection at any time, so:
+//   - it is used again only if nothing has come on it meanwhile, neither data nor its end;
+//   - if it fails before the first byte of an answer, a request that may be repeated (GET, HEAD, OPTIONS,
+//     TRACE) is sent again on a new one; any other only if none of its bytes went out;
+//   - other methods take only one that was busy less than a second ago, and that has either served two
+//     requests or stayed open for 5 ms: some servers close after every answer without saying so. (Go takes
+//     any, and fails with "http: server closed idle connection" when it is closed at that moment.)
+// One thread: what is taken is out of the pool until it is put back.
+
+enum { POOL = 100, POOL_HOST = 16 };
+#define IDLE (90 * SECOND)
+#define IDLE_OTHERS SECOND
+#define PROOF (SECOND / 200)
+
+typedef struct Idle {
+    Wire w;
+    Str *key, *local, *remote;
+    i64 since;
+    bool proven; // has served two requests
+} Idle;
+
+static Idle *pool[POOL]; // the one used last at the end
+static i64 pooled;
+
+static void pool_remove(i64 i, bool close) {
+    Idle *c = pool[i];
+    if (close) c->w.close(&c->w);
+    for (pooled--; i < pooled; i++) pool[i] = pool[i + 1];
+    pool[pooled] = 0;
+}
+
+static bool pool_take(Http *h, Str *key, bool repeatable) {
+    for (i64 i = pooled - 1; i >= 0; i--) {
+        Idle *c = pool[i];
+        i64 age = rt_now() - c->since;
+        if (!strEq(c->key, key) || (!repeatable && (age > IDLE_OTHERS || (!c->proven && age < PROOF)))) continue;
+        u8 b;
+        i64 r = age < IDLE ? c->w.read(&c->w, &b, 1) : 0;
+        pool_remove(i, r != WIRE_WANT_READ);
+        if (r != WIRE_WANT_READ) continue;
+        h->w = c->w, h->local = c->local, h->remote = c->remote, h->reused = true;
+        return true;
+    }
+    return false;
+}
+
+static void pool_put(Http *h, Str *key) {
+    i64 now = rt_now(), same = 0;
+    for (i64 i = pooled - 1; i >= 0; i--) {
+        if (now - pool[i]->since >= IDLE) pool_remove(i, true);
+        else same += strEq(pool[i]->key, key);
+    }
+    if (same >= POOL_HOST) { // not instead of an older one: those would never get old enough for a POST
+        h->w.close(&h->w);
+        return;
+    }
+    if (pooled == POOL) pool_remove(0, true);
+    bool arena = rt_arena_on;
+    rt_arena_on = false; // it outlives the request
+    Idle *c = rt_alloc(sizeof(Idle), SCAN);
+    c->w = h->w, c->w.host = str_new(h->w.host->p, h->w.host->len), c->w.why = 0, c->since = now, c->proven = h->reused;
+    c->key = str_new(key->p, key->len), c->local = str_new(h->local->p, h->local->len), c->remote = str_new(h->remote->p, h->remote->len);
+    pool[pooled++] = c;
+    rt_arena_on = arena;
+}
+
+// --- a new connection ---
+
 enum { FALLBACK = 300, LEAST = 2000 }; // milliseconds
 
 // Connects to the first address that answers (net.Dialer.dialParallel): those of the family of the first
@@ -1230,7 +1308,7 @@ static i64 converse(Http *h, Str *head, Str *body, bool head_method, bool expect
     if (expects && body->len) h->hold = (i64)1 << 62;
     h->cap = 4096, h->in = rt_alloc(h->cap, ATOMIC);
     i64 r;
-    while ((r = h->w.start(&h->w)) < 0) {
+    while (!h->reused && (r = h->w.start(&h->w)) < 0) {
         if (r == WIRE_WANT_READ || r == WIRE_WANT_WRITE) {
             FdWait w = {h->w.fd, r == WIRE_WANT_READ ? WAIT_READ : WAIT_WRITE, 0};
             r = net_wait(&w, 1, h->until);
@@ -1269,10 +1347,34 @@ static i64 converse(Http *h, Str *head, Str *body, bool head_method, bool expect
             return R_TEXT;
         }
         *a = answer_of(d, buf_done(out));
+        bool written = h->seg == 2 || (h->seg == 1 && h->sent == h->outn[1]);
+        h->keep = written && !h->werr && h->a == h->b && !d->close && !d->unsized && !d->raw && d->status > 199;
         return 1;
     }
     if (r != NET_TIMEOUT && r != NET_STOP) *why = wire_error(h, r, "read");
     return r;
+}
+
+static void connect_to(Http *h, Str *url, Str *name, i64 port, f64 timeout) {
+    NetAddr *as = rt_alloc(DNS_MAX * sizeof(NetAddr), ATOMIC);
+    Str *why = 0;
+    i64 n = 1, r;
+    as->none = !name->len;
+    if (name->len) {
+        r = net_parse_ip(name->p, name->len, as);
+        if (r < 0) failf("fetch %s: native: the name of an interface in an address is not supported yet: write its number", url);
+        if (r == 0) {
+            n = dns_lookup(name, h->until, as, &why);
+            if (n < 0) fetch_fail(url, timeout, n, 0);
+            if (n == 0) failf("fetch %s: dial tcp: %s", url, why);
+        }
+    }
+    r = net_dial(as, n, port, h->until, &why);
+    if (r < 0) fetch_fail(url, timeout, r, why);
+    h->w.fd = r;
+    i64 one = 1;
+    sys_call(208, 105, r, 6, 1, (i64)&one, 4, 0); // TCP_NODELAY, as Go sets it
+    h->local = net_local(r), h->remote = net_remote(r);
 }
 
 static Response *fetch_now(Str *url, Str *method, Str *body, void *headers, f64 timeout) {
@@ -1295,39 +1397,36 @@ static Response *fetch_now(Str *url, Str *method, Str *body, void *headers, f64 
         }
         map_set(m, (u64)S("Authorization"), (u64)rt_sprintf("Basic %s", base64(a->user)));
     }
-    Http *h = rt_alloc(sizeof(Http), SCAN);
-    h->until = until, h->w.fd = -1, h->w.host = a->name;
     bool https = is(a->scheme, "https"), gzip;
-    wire_choose(&h->w, https);
+    Wire wire = {0};
+    wire.fd = -1, wire.host = a->name;
+    wire_choose(&wire, https);
     for (i64 i = 0; i < a->name->len; i++)
         if (a->name->p[i] >= 0x80) failf("fetch %s: native: a name with letters outside a-z is not supported yet: write it as the browser sends it, with xn--", url);
     Str *head = build_request(a, method, body, m, keys, nkeys, &gzip);
     i64 port = a->port->len ? 0 : https ? 443 : 80;
     for (i64 i = 0; i < a->port->len; i++) port = port > 65535 ? port : port * 10 + (a->port->p[i] - '0');
     if (port > 65535) failf("fetch %s: dial tcp: address %s: invalid port", url, a->port);
-    NetAddr *as = rt_alloc(DNS_MAX * sizeof(NetAddr), ATOMIC);
-    i64 n = 1, r;
-    as->none = !a->name->len;
-    if (a->name->len) {
-        r = net_parse_ip(a->name->p, a->name->len, as);
-        if (r < 0) failf("fetch %s: native: the name of an interface in an address is not supported yet: write its number", url);
-        if (r == 0) {
-            n = dns_lookup(a->name, until, as, &why);
-            if (n < 0) fetch_fail(url, timeout, n, 0);
-            if (n == 0) failf("fetch %s: dial tcp: %s", url, why);
+    bool repeatable = is(method, "GET") || is(method, "HEAD") || is(method, "OPTIONS") || is(method, "TRACE");
+    bool last = is(method, "CONNECT") || has_token(get(m, "Connection"), "close"), expects = has_token(get(m, "Expect"), "100-continue");
+    Str *key = rt_sprintf("%s://%s:%d", a->scheme, a->name, port);
+    for (bool again = false;; again = true) {
+        Http *h = rt_alloc(sizeof(Http), SCAN);
+        Response *res = 0;
+        h->until = until;
+        if (last || again || !pool_take(h, key, repeatable)) {
+            h->w = wire;
+            connect_to(h, url, a->name, port, timeout);
         }
+        i64 r = converse(h, head, body, is(method, "HEAD"), expects, gzip, &res, &why);
+        if (r == 1 && h->keep && !last) pool_put(h, key);
+        else h->w.close(&h->w);
+        if (r == 1) return res;
+        bool untouched = !h->any && r != NET_TIMEOUT && r != NET_STOP;
+        if (h->reused && untouched && (repeatable || (h->seg == 0 && h->sent == 0))) continue;
+        if (h->reused && untouched && r == R_EOF) why = S("http: server closed idle connection");
+        fetch_fail(url, timeout, r, why);
     }
-    r = net_dial(as, n, port, until, &why);
-    if (r < 0) fetch_fail(url, timeout, r, why);
-    h->w.fd = r;
-    i64 one = 1;
-    sys_call(208, 105, r, 6, 1, (i64)&one, 4, 0); // TCP_NODELAY, as Go sets it
-    h->local = net_local(r), h->remote = net_remote(r);
-    Response *res = 0;
-    r = converse(h, head, body, is(method, "HEAD"), has_token(get(m, "Expect"), "100-continue"), gzip, &res, &why);
-    h->w.close(&h->w);
-    if (r < 0) fetch_fail(url, timeout, r, why);
-    return res;
 }
 
 // --- tests: fake_fetch ---

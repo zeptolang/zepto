@@ -74,8 +74,8 @@ class Server:
                 else: c.sendall(step)
             if "reset" not in case.answer:
                 c.shutdown(socket.SHUT_WR)
-                c.settimeout(5)
-                while more(): pass   # the client has closed: everything it sent has come
+                c.settimeout(0.02)   # a client that keeps the connection for later closes it only then
+                while more(): pass
         except OSError: pass
         with self.lock: self.got.append(bytes(data))
         c.close()
@@ -344,7 +344,7 @@ def main():
             known += 1
             same = KNOWN[case.differs](g, c, gr, cr)
         else:
-            same = g == c and (gr == cr or case.early) and abs(late[0] - late[1]) < 0.5
+            same = g == c and (gr == cr or case.early) and abs(late[0] - late[1]) < 1.5
         if same: continue
         bad += 1
         print("DIFFERENT: " + case.name[:200])

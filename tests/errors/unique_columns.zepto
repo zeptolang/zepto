@@ -1,0 +1,3 @@
+struct S { a: int, unique(a, b) }
+table T { a: int, l: [int], b: int, unique(a), unique(a, c), unique(a, a), unique(a, l) }
+fn main() { }

@@ -255,7 +255,11 @@ func (c *checker) toGo(e *Expr, t types.Type, what string) {
 	t = types.Unalias(t)
 	from := prune((*e).Type())
 	pos := (*e).P()
-	if from.K == kErr || from.K == kNever {
+	if from.K == kErr {
+		return
+	}
+	if from.K == kNever {
+		*e = &Conv{node: node{pos, goOf(t)}, X: *e, Kind: "never", Go: t}
 		return
 	}
 	wrapGo := func(kind string) {

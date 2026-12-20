@@ -1,0 +1,47 @@
+field -> x
+item -> x
+map -> x
+variable -> x
+optional -> x
+smallest index -> index out of range [-9223372036854775806]
+several -> x
+split -> x
+the value first -> value
+_ -> x
+branches -> x
+match -> x
+list -> x
+set -> x
+map value -> x
+map key -> x
+tuple -> x
+comprehension -> x
+condition -> x
+argument -> x
+default -> no b
+field default -> a name is needed
+struct -> x
+variant -> x
+method -> x
+get -> x
+min -> x
+print -> x
+f-string -> x
+index -> x
+slice -> x
+compare -> x
+none -> x
+not -> x
+and -> x
+true
+or did not fail
+if -> x
+while -> x
+range -> x
+assert -> x
+assert message -> x
+match value -> x
+guard -> x
+fail -> x
+3 s [1, 2] P(a=0, s='', xs=[1, 2], o=none) {'a': 1} 7 2
+false true 4

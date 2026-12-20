@@ -49,3 +49,5 @@ fn dots() { let t = (1, 2)
   print(t. 0, t .1, 2. 0, 1 .x, 2.5 .y) }
 # two signs in a row stay two signs
 fn signs(x: int) { print(- -x, - - -x, + +x, -(-x), +x - -x, ~ ~x) }
+route GET "/short"   -> str {return "x"}
+route   DELETE "/short"{ }

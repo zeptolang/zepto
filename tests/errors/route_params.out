@@ -1,0 +1,54 @@
+route_params.zepto:33:35: error: nothing fills parameter `me` of `own_poll`
+    route GET "/a/{id}" (poll: Poll = own_poll, me: User = auth) -> Poll {
+                                      ^
+    help: parameters are filled from left to right: move `me` to the left of `poll`
+route_params.zepto:37:54: error: nothing fills parameter `me` of `own_poll`
+    route GET "/b/{id}" (user: User = auth, poll: Poll = own_poll) -> Poll {
+                                                         ^
+    help: it is filled by its name, and `user` has its type: give both the same name
+route_params.zepto:41:57: error: nothing fills parameter `id` of `own_poll`
+    route GET "/c/{poll_id}" (me: User = auth, poll: Poll = own_poll) -> Poll {
+                                                            ^
+    help: it is filled by its name, and `poll_id` has its type: give both the same name
+route_params.zepto:45:44: error: parameter `me` of `own_poll` is User, but `me` of the route is str
+    route GET "/d/{id}" (me: str, poll: Poll = own_poll) -> Poll {
+                                               ^
+    help: a parameter is filled by its name: give one of the two another name or type
+route_params.zepto:49:33: error: parameter `id` of `half` is a part of the path, so it must be int or str, not float
+    route GET "/e/{id}" (x: float = half) -> float {
+                                    ^
+route_params.zepto:53:49: error: nothing fills parameter `limit` of `named`
+    route POST "/f" (title: str = body, text: str = named) -> str {
+                                                    ^
+    help: it is filled by its name: add `limit: int` to the route, to the left of `text`
+route_params.zepto:57:29: error: nothing fills parameter `title` of `named`
+    route GET "/g" (text: str = named) -> str {
+                                ^
+    help: it is filled by its name: add `title: str` to the route, to the left of `text`
+route_params.zepto:61:39: error: `poll` should be User, but `own_poll` returns Poll
+    route GET "/h/{id}" (me: User = auth, poll: User = own_poll) -> User {
+                                          ^
+route_params.zepto:65:1: error: the path has `{id}`, but the route has no parameter `id`
+    route GET "/i/{id}" (me: User = auth) -> User {
+    ^
+    help: add it to the parameters, for example `id: int`
+route_params.zepto:69:29: error: nothing fills parameter `me` of `maybe`
+    route GET "/j" (me: User? = maybe) -> User? {
+                                ^
+    help: `me` is what `maybe` computes: give the parameter of the function another name
+route_params.zepto:77:54: error: nothing fills parameter `me` of `own_poll`
+    route DELETE "/l/{id}" (a: int, b: int, poll: Poll = own_poll) {
+                                                         ^
+    help: it is filled by its name: add `me: User = some_function` to the route, to the left of `poll`
+route_params.zepto:81:52: error: the function that computes `poll` is named here, not called
+    route GET "/m/{id}" (me: User = auth, poll: Poll = own_poll(me, id)) -> Poll {
+                                                       ^
+    help: write `poll: Poll = own_poll`: its parameters are filled by their names
+route_params.zepto:85:52: error: `own_pol` is not declared
+    route GET "/n/{id}" (me: User = auth, poll: Poll = own_pol) -> Poll {
+                                                       ^
+    help: did you mean `own_poll`?
+route_params.zepto:89:50: error: the function that computes `m` is named here, not called
+    route GET "/o/{id}" (id: int, n: int, m: float = half(n)) -> float {
+                                                     ^
+    help: write `m: float = half`: its parameters are filled by their names

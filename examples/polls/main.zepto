@@ -1,0 +1,20 @@
+table User { username: str unique, password: str }
+table Session { hash: str unique, user_id: int }
+
+table Poll {
+    owner_id: int
+    question: str
+    options: [str]
+    open: bool = true
+    created_at: int
+}
+
+table Vote { poll_id: int, user_id: int, option: int }
+
+route GET "/health" () -> str {
+    return "ok"
+}
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1])
+}

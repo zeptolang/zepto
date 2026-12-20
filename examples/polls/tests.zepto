@@ -55,6 +55,20 @@ test "a second vote is refused" {
     assert [q.votes for q in found] == [[0, 2]]
 }
 
+test "what is wrong first is answered first, and a closed poll takes no votes" {
+    let ann = token_of("ann")
+    let bob = token_of("bob")
+    let p = new_poll(ann, "Tea?")
+    let wrong = {"open": "maybe"}
+    assert call("PATCH", f"/polls/{p.id}", body=wrong).status == 401
+    assert call("PATCH", "/polls/99", token=bob, body=wrong).status == 404
+    assert call("PATCH", f"/polls/{p.id}", token=bob, body=wrong).status == 403
+    assert call("PATCH", f"/polls/{p.id}", token=ann, body=wrong).status == 400
+    assert call("PATCH", f"/polls/{p.id}", token=ann, body={"open": false}).status == 204
+    assert call("POST", f"/polls/{p.id}/votes", token=bob, body={"option": 1}).status == 409
+    assert Vote.count() == 0
+}
+
 test "deleting a poll deletes its votes" {
     let ann = token_of("ann")
     let p = new_poll(ann, "Tea?")

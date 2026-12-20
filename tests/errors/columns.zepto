@@ -1,0 +1,15 @@
+# Rows are stored as JSON, so a column needs a type that has a JSON form.
+struct Run { f: fn() }
+
+table Page {
+    html: Html
+    run: fn()
+    inside: [Run]
+    by_price: {float: int}
+    flags: {bool}
+    size: (int, float?)
+}
+
+fn main() {
+    serve(port=8080, data="data")
+}

@@ -185,10 +185,11 @@ refused(t08 + m08 + ROWS, d, """FILE: the migrate "one assignee to many" (p.zept
     if it was only edited to keep it compiling:  undo the edit, or delete it (it has run on this data)
 """)
 if folder(d) != before: stop("bug 08: the data folder changed")
-# the same when the edited migrate only names the table that changes
+# an edited migrate that only reads the table that changes cannot be meant for the change
 other = 'table Log { text: str }\nmigrate "log" (row: Log) {\n    row.text = row.text.strip()\n}\n'
 serves(t5a + m5a + other + ROWS, d, {"/tasks": want5a})
-refused(t08 + m5a + other.replace("row.text.strip()", "f\"{row.text} {len(Task)}\"") + ROWS, d, has=['the migrate "log" (p.zepto:14) has already run on this data, but its code has changed, and table `Task` is changing now (estimate_hours -> estimate_minutes)'])
+d2 = data(*rows0); serves(before5, d2, {}); serves(t5a + m5a + other + ROWS, d2, {"/tasks": want5a})
+serves(t08 + m5a + other.replace("row.text.strip()", "f\"{row.text} {len(Task)}\"") + ROWS, d2, {}, says='the migrate "log" (p.zepto:14) has changed since it ran')
 serves(t5b + m5a + m5b + other + ROWS, d, {"/tasks": want5b})          # the first one stays as history and does nothing
 # data that is two changes behind: one build runs both, in the order of the source
 d = data(*rows0)
@@ -196,6 +197,92 @@ serves(before5, d, {})
 serves(t5b + m5a + m5b + ROWS, d, {"/tasks": want5b})
 if [m[0] for m in header(d)[2]["migrated"]] != ["one assignee to many", "hours to minutes"]: stop("the migrates were not recorded by name, in order", header(d))
 serves(t5b + ROWS, d, {"/tasks": want5b})
+
+# --- a migrate without a row runs one time and sees all tables ---
+
+USERS = "table User { login: str unique, n: int = 0 }\n" + ROWS.replace("Task", "User")
+def users(src, d, want, **k): return serves(src, d, {"/tasks": want}, **k)
+LOWER = """migrate "lower-case logins" {
+    let all = {u.login.lower() for u in User}
+    let given: {str} = set()
+    for u in User {
+        let login = u.login.lower()
+        if login in given {
+            let k = 2
+            while f"{login}_{k}" in all or f"{login}_{k}" in given { k += 1 }
+            login = f"{login}_{k}"
+        }
+        given.add(login)
+        u.login = login
+    }
+}
+"""
+names = lambda *xs: data(*[[["User", {"id": i + 1, "login": x}]] for i, x in enumerate(xs)])
+d = names("Kim", "kim", "KIM", "kim_2")
+want = [{"id": 1, "login": "kim", "n": 0}, {"id": 2, "login": "kim_3", "n": 0}, {"id": 3, "login": "kim_4", "n": 0}, {"id": 4, "login": "kim_2", "n": 0}]
+users(USERS + LOWER, d, want, says='the migrate "lower-case logins" (p.zepto:')
+users(USERS + LOWER, d, want, silent="migrate")                                  # it does not run again
+users(USERS + LOWER, data(), [], silent="migrate")                               # nor on a new folder,
+users(USERS + LOWER + 'migrate "no" { User.add(login="x") }\n', data(), [])       # where nothing is stored
+refused(USERS + 'migrate "same" { for u in User { u.login = "x" } }\n', names("a", "b"), has=['the migrate "same"', "leaves rows 1 and 2 of `User` with the same `login`"])
+refused(USERS + 'migrate "bad" {\n    let x = [1]\n    print(x[User.get(1)!.id + 5])\n}\n', names("a"), has=['the migrate "bad"', "failed: index out of range", "p.zepto:"])
+# it fills a new column, in this table and in another one, through a function
+NEW = USERS.replace("n: int = 0", "n: int")
+refused(NEW, names("a", "b"), has=["no value for the new column `n`"])
+users(NEW + 'migrate "count" { for i, u in enumerate(User) { u.n = i * 10 } }\n', names("a", "b"), [{"id": 1, "login": "a", "n": 0}, {"id": 2, "login": "b", "n": 10}])
+refused(NEW + 'migrate "other" { for u in User { u.login += "!" } }\n', names("a", "b"), has=["no value for the new column `n`", 'assigns the whole column (`row.n = ...`): "other"'])
+# the rows of one table become rows of another one
+MOVE = USERS + "table Old { who: str }\nfn take(o: Old) { User.add(login=o.who, n=7) }\nmigrate \"move\" {\n    for o in Old {\n        take(o)\n        o.delete()\n    }\n}\n"
+d = data([["User", {"id": 1, "login": "a"}]], [["Old", {"id": 5, "who": "b"}]])
+users(MOVE, d, [{"id": 1, "login": "a", "n": 0}, {"id": 2, "login": "b", "n": 7}])
+users(USERS, d, [{"id": 1, "login": "a", "n": 0}, {"id": 2, "login": "b", "n": 7}])     # Old has no rows left: it may go
+
+# --- rules of columns and unique(a, b) hold for the stored rows too ---
+
+AB = "table T { a: int, b: int }\n" + ROWS.replace("Task", "T")
+ab = lambda *xs: data(*[[["T", {"id": i + 1, "a": a, "b": b}]] for i, (a, b) in enumerate(xs)])
+refused(AB.replace("a: int", "a: int(0..)"), ab((1, 1), (-4, 3)), "FILE: row 2 of `T` breaks a rule of the table (p.zepto:4): a must be at least 0.\n"
+        "    change the rule, or the rows, for example:    migrate \"fit the rule\" (row: T) { ... }\n")
+BOTH = AB.replace("a: int, b: int", "a: int(0..), b: int, unique(a, b)")
+refused(AB.replace("b: int", "b: int, unique(a, b)"), ab((1, 1), (1, 2), (2, 2), (1, 2)), "FILE: rows 2 and 4 of `T` have the same `a, b` (1, 2), and the table says `unique(a, b)` (p.zepto:4).\n"
+        "    change or delete one of them, for example:    migrate \"one a, b\" (row: T) { if row.id == 4 { row.delete() } }\n")
+refused(BOTH + 'migrate "bad" { for t in T { t.b = 1 } }\n', ab((1, 1), (1, 2)), has=["leaves rows 1 and 2 of `T` with the same `a, b` (1, 1), and the table says `unique(a, b)`"])
+serves(BOTH + 'migrate "clean" {\n    for t in T {\n        if t.a < 0 { t.a = 0 }\n        if T.find(a=t.a, b=t.b)!.id != t.id { t.delete() }\n    }\n}\n', ab((1, 1), (-4, 3), (1, 1), (0, 3)),
+       {"/tasks": [{"id": 1, "a": 1, "b": 1}, {"id": 2, "a": 0, "b": 3}]})
+
+# --- a migrate that has run and was edited only to keep it compiling ---
+
+V1 = "table User { login: str unique, area: int, n: int }\n" + ROWS.replace("Task", "User")
+RAN = V1 + 'migrate "kinds" (row: User) { row.n = if row.area >= 100 { 1 } else { 2 } }\n'
+def ran():
+    d = data([["User", {"id": 1, "login": "a", "area": 150}]])
+    users(RAN, d, [{"id": 1, "login": "a", "area": 150, "n": 1}]); return d
+V2 = V1.replace("area: int", "size: float was area")
+users(V2 + 'migrate "kinds" (row: User) { row.n = if row.size >= 100.0 { 1 } else { 2 } }\n', ran(), [{"id": 1, "login": "a", "size": 150.0, "n": 1}], says="has changed since it ran")
+users(V2 + 'struct Was { area: int }\nmigrate "kinds" (row: User, old: Was) { row.n = if old.area >= 100 { 1 } else { 2 } }\n', ran(), [{"id": 1, "login": "a", "size": 150.0, "n": 1}], says="has changed since it ran")
+for edit in ('migrate "kinds" (row: User) { row.size = row.size * 60.0 }',                        # the change that is needed now would be lost
+             'fn wide(u: User) { u.size *= 60.0 }\nmigrate "kinds" (row: User) { wide(row) }',               # also in a function
+             'migrate "kinds" { for u in User { u.size *= 60.0 } }',
+             'migrate "kinds" (row: User) {\n    row.n = 1\n    if row.size > 1.0 { row.delete() }\n}',
+             'table Area { user_id: int }\nmigrate "kinds" (row: User) { Area.add(user_id=row.id) }'):     # rows for a table that is new
+    refused(V2 + edit + "\n", ran(), has=['the migrate "kinds"', "has already run on this data, but its code has changed"])
+users(V2 + 'migrate "kinds" { for u in User { u.n = 1 } }\n', ran(), [{"id": 1, "login": "a", "size": 150.0, "n": 1}], says="has changed since it ran")
+# a new migrate sees to the change, the old one was adapted to the new columns (what Haiku wrote three times)
+V3 = V1.replace("area: int", "size: float")
+NEW = 'struct Was { area: int }\nmigrate "size" (row: User, old: Was) { row.size = float(old.area) / 2.0 }\n'
+users(V3 + 'migrate "kinds" (row: User) { row.n = if row.size >= 100.0 { 1 } else { 2 }\n    row.size = 0.0 }\n' + NEW, ran(), [{"id": 1, "login": "a", "size": 75.0, "n": 1}], says="has changed since it ran")
+users(V3 + 'table Area { user_id: int }\nmigrate "kinds" (row: User) { Area.add(user_id=row.id) }\n' + NEW.replace("{ row.size", "{\n    Area.add(user_id=7)\n    row.size"), ran(), [{"id": 1, "login": "a", "size": 75.0, "n": 1}], says="has changed since it ran")
+
+# --- a column is renamed and its name goes to a new one ---
+
+def one(n="n: int", v=5): return data([["User", {"id": 1, "login": "a", "area": 1, "n": v}]])
+NN = V1.replace("n: int", 'old_n: int? was n, n: str = "new"')
+d = one()
+for _ in range(2): users(NN, d, [{"id": 1, "login": "a", "area": 1, "old_n": 5, "n": "new"}])               # the second start moves nothing
+users(V1.replace("n: int", 'n: int = 9, old_n: int was n'), one(), [{"id": 1, "login": "a", "area": 1, "n": 9, "old_n": 5}])    # the same type, and before the other
+users(V1.replace("n: int", "old_n: int was n, n: int") + 'migrate "n" (row: User) { row.n = row.old_n * 2 }\n', one(), [{"id": 1, "login": "a", "area": 1, "old_n": 5, "n": 10}])
+refused(V1.replace("n: int", "old_n: int was n, n: int"), one(), has=["no value for the new column `n`", "n: int = 0"])
+refused(V1.replace("n: int", 'old_n: str was n, n: str = "new"'), one(), has=["`n`", "as int"])
 
 # --- unique in a migrate counts for the rows as it leaves them (bug 06), and an older build that lacks a rule says so (bug 07) ---
 d = data([["Profile", {"id": 5, "email": "omar@example.org", "bio": "a"}]], [["Profile", {"id": 11, "email": "omar@example.org", "bio": ""}]], [["Profile", {"id": 12, "email": "x@example.org", "bio": ""}]],

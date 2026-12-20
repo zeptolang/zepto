@@ -1,0 +1,155 @@
+# Types of the checker. A type that is not known yet (KVar) points to what it turned out to be (ref).
+
+enum Kind { KErr, KVar, KNever, KVoid, KInt, KBig, KFloat, KBool, KStr, KList, KMap, KSet, KTuple, KOpt, KFn, KStruct, KEnum, KHtml, KPartial }
+
+struct Type {
+    k: Kind
+    args: [Type] = []
+    ret: Type? = none
+    sdecl: StructDecl? = none
+    edecl: EnumDecl? = none
+    ref: Type? = none
+
+    fn elem(self) -> Type {
+        return prune(self.args[0])
+    }
+
+    fn numeric(self) -> bool {
+        return self.k == KInt or self.k == KBig or self.k == KFloat
+    }
+
+    fn str(self) -> str {
+        let t = prune(self)
+        let list = (ts: [Type]) => ", ".join([a.str() for a in ts])
+        return match t.k {
+            KVar => "?"
+            KNever | KVoid => "nothing"
+            KInt => "int"
+            KBig => "big"
+            KFloat => "float"
+            KBool => "bool"
+            KStr => "str"
+            KList => "[" + t.args[0].str() + "]"
+            KSet => "{" + t.args[0].str() + "}"
+            KMap => "{" + t.args[0].str() + ": " + t.args[1].str() + "}"
+            KTuple => "(" + list(t.args) + ")"
+            KOpt => t.args[0].str() + "?"
+            KFn => {
+                let r = prune(t.ret!)
+                "fn(" + list(t.args) + ")" + if r.k != KVoid { " -> " + r.str() } else { "" }
+            }
+            KStruct => t.sdecl!.name
+            KEnum => t.edecl!.name
+            KHtml => "Html"
+            KPartial => "partial " + t.args[0].str()
+            KErr => "<error>"
+        }
+    }
+}
+
+let ty_err = Type(KErr)
+let ty_never = Type(KNever)
+let ty_void = Type(KVoid)
+let ty_int = Type(KInt)
+let ty_big = Type(KBig)
+let ty_float = Type(KFloat)
+let ty_bool = Type(KBool)
+let ty_str = Type(KStr)
+let ty_html = Type(KHtml)
+
+fn new_var() -> Type {
+    return Type(KVar)
+}
+
+fn list_of(t: Type) -> Type {
+    return Type(KList, [t])
+}
+
+fn set_of(t: Type) -> Type {
+    return Type(KSet, [t])
+}
+
+fn map_of(k: Type, v: Type) -> Type {
+    return Type(KMap, [k, v])
+}
+
+fn opt_of(t: Type) -> Type {
+    return Type(KOpt, [t])
+}
+
+fn tuple_of(ts: [Type]) -> Type {
+    return Type(KTuple, ts)
+}
+
+fn fn_of(r: Type, ps: [Type]) -> Type {
+    return Type(KFn, ps, ret=r)
+}
+
+fn prune(t: Type) -> Type {
+    let u = t
+    while u.k == KVar and u.ref != none {
+        u = u.ref
+    }
+    return u
+}
+
+fn occurs(v: Type, t: Type) -> bool {
+    let u = prune(t)
+    if u == v { return true }
+    for a in u.args {
+        if occurs(v, a) { return true }
+    }
+    return u.ret != none and occurs(v, u.ret)
+}
+
+# unify makes two types equal by filling in unknown ones, or reports that it can't.
+fn unify(x: Type, y: Type) -> bool {
+    let a = prune(x)
+    let b = prune(y)
+    if a == b or a.k == KErr or b.k == KErr { return true }
+    if a.k == KVar {
+        if occurs(a, b) { return false }
+        a.ref = b
+        return true
+    }
+    if b.k == KVar { return unify(b, a) }
+    if a.k != b.k or len(a.args) != len(b.args) or a.sdecl != b.sdecl or a.edecl != b.edecl { return false }
+    for i in range(len(a.args)) {
+        if not unify(a.args[i], b.args[i]) { return false }
+    }
+    let ar = a.ret
+    let br = b.ret
+    if ar == none { return true }
+    return unify(ar, br!)
+}
+
+# hashable types can be map keys and set elements.
+fn hashable(x: Type) -> bool {
+    let t = prune(x)
+    return match t.k {
+        KInt | KFloat | KBool | KStr | KVar | KErr => true
+        KEnum => all([len(v.fields) == 0 for v in t.edecl!.variants])
+        KTuple => all([hashable(a) for a in t.args])
+        _ => false
+    }
+}
+
+fn ordered(x: Type) -> bool {
+    let t = prune(x)
+    return match t.k {
+        KInt | KBig | KFloat | KBool | KStr | KVar | KErr => true
+        KList | KTuple => all([ordered(a) for a in t.args])
+        _ => false
+    }
+}
+
+fn comparable(x: Type) -> bool {
+    let t = prune(x)
+    if t.k == KFn or t.k == KVoid { return false }
+    return all([comparable(a) for a in t.args])
+}
+
+fn mutable_ref(t: Type) -> bool {
+    let k = prune(t).k
+    return k == KList or k == KMap or k == KSet or k == KStruct
+}

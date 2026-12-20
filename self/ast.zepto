@@ -80,6 +80,10 @@ struct Pattern {
     parens: bool = false
     subs: [Pattern] = []
     lit: Expr? = none
+    t: Type? = none  # the rest is filled in by the checker
+    variant: Variant? = none
+    opt: bool = false  # matches inside an optional
+    some: bool = false  # binds the value inside an optional that is known not to be none
 }
 
 struct Param {
@@ -90,12 +94,13 @@ struct Param {
     unique: bool = false  # table columns only
     was: str = ""  # table columns only: the name the column had in stored data
     was_pos: Pos = Pos(0, 0)
+    t: Type? = none
 }
 
 # A name or a tuple of patterns on the left of let and for.
-struct LetPat { pos: Pos, name: str = "", subs: [LetPat] = [] }
+struct LetPat { pos: Pos, name: str = "", subs: [LetPat] = [], t: Type? = none, sym: Sym? = none }
 
-struct Block { pos: Pos, end: Pos, stmts: [Stmt] }
+struct Block { pos: Pos, end: Pos, stmts: [Stmt], val_t: Type? = none }  # val_t: the type of its value, set by the checker
 
 enum Stmt {
     LetS(pos: Pos, pat: LetPat, te: TypeExpr?, x: Expr)
@@ -142,6 +147,9 @@ struct FnDecl {
     params: [Param]
     ret: TypeExpr?
     body: Block
+    t: Type? = none
+    owner: Type? = none
+    prelude: bool = false
 }
 
 struct StructDecl {
@@ -152,15 +160,18 @@ struct StructDecl {
     was_pos: Pos = Pos(0, 0)
     fields: [Param] = []
     methods: [FnDecl] = []
+    t: Type? = none
 }
 
-struct Variant { pos: Pos, name: str, fields: [Param] = [] }
+struct Variant { pos: Pos, name: str, fields: [Param] = [], edecl: EnumDecl? = none }
 
 struct EnumDecl {
     pos: Pos
     name: str
     variants: [Variant] = []
     methods: [FnDecl] = []
+    t: Type? = none
+    builtin: bool = false
 }
 
 struct TypeDecl { pos: Pos, name: str, te: TypeExpr }

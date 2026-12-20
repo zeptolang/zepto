@@ -1,13 +1,16 @@
 #!/bin/sh
 # Compares the compiler in self/ (written in Zepto) with the compiler in Go, stage by stage, on every
 # program we have: the tests, the examples, self/ itself, self/tests/_cases and the collected model programs.
-#   usage: self/tests/diff.sh [STAGE...]      stages: tokens ast fmt mangled check (default: all but check)
+#   usage: self/tests/diff.sh [STAGE...]      stages: tokens ast fmt mangled check mutants (default: all)
 # `mangled` formats four spoiled copies of each file: without indentation, without spaces around `,` `=` `+`
 # and before `{`, with trailing spaces and blank lines, and with 'single quotes' and deeper indentation.
+# `check` compares the messages of `zepto check` and the exit code; `mutants` does the same on copies of the
+# programs that compile, each spoiled at one place by self/tests/mutate.py. Files that use what self does not
+# check yet are counted apart.
 # Builds both compilers into build/. Prints "STAGE: N of M match" and the first differences; exit code 1 if any differ.
 # Set BENCH to the folder of collected programs (zepto-bench/results); by default it is looked for next to the repository.
 cd "$(dirname "$0")/../.." || exit 2
-stages=${*:-tokens ast fmt mangled}
+stages=${*:-tokens ast fmt mangled check mutants}
 mkdir -p build
 CGO_ENABLED=0 go build -trimpath -o build/zepto . || exit 2
 build/zepto build self -o build/self || exit 2
@@ -33,15 +36,21 @@ done < "$tmp/files"
 ls "$tmp"/m/*.zepto > "$tmp/mangled"
 bad=0
 for stage in $stages; do
-    n=0 same=0 shown=0
+    n=0 same=0 shown=0 skipped=0
     list=$tmp/files
     [ $stage = mangled ] && list=$tmp/mangled
+    if [ $stage = mutants ]; then
+        python3 self/tests/mutate.py build/zepto "$tmp/mut" "@$tmp/files" > /dev/null
+        ls "$tmp"/mut/*.zepto > "$tmp/mutants"
+        list=$tmp/mutants
+    fi
     while IFS= read -r f; do
         n=$((n + 1))
         case $stage in
-        check) # the messages of `zepto check`, and its exit code
+        check|mutants) # the messages of `zepto check`, and its exit code
             build/zepto check "$f" > "$tmp/want" 2>&1; echo "exit $?" >> "$tmp/want"
-            build/self check "$f" > "$tmp/got" 2>&1; echo "exit $?" >> "$tmp/got" ;;
+            build/self check "$f" > "$tmp/got" 2>&1; echo "exit $?" >> "$tmp/got"
+            if grep -q "^self: not supported yet" "$tmp/got"; then skipped=$((skipped + 1)); continue; fi ;;
         mangled)
             build/zepto emit --fmt "$f" > "$tmp/want" 2>&1
             build/self fmt "$f" > "$tmp/got" 2>&1 ;;
@@ -59,7 +68,11 @@ for stage in $stages; do
             shown=$((shown + 1))
         fi
     done < "$list"
-    echo "$stage: $same of $n match"
-    [ $same = $n ] || bad=1
+    if [ $stage = check ] || [ $stage = mutants ]; then
+        echo "$stage: $same of $((n - skipped)) match; $skipped of $n use what self does not check yet (Go packages, tables, routes, JSON, html)"
+    else
+        echo "$stage: $same of $n match"
+    fi
+    [ $same = $((n - skipped)) ] || bad=1
 done
 exit $bad

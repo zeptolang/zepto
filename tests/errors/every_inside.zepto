@@ -1,0 +1,6 @@
+fn main() {
+    every 5 minutes {
+        print("tick")
+    }
+    serve(port=8080, data="data")
+}

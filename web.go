@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"math"
+	"math/big"
 	"regexp"
 	"slices"
 	"strconv"
@@ -43,6 +45,34 @@ type RouteDecl struct {
 	Body   *Block
 	fn     *FnDecl
 	binds  []string // per parameter: path, body, field, call, req, query
+}
+
+// EveryDecl is `every SECONDS { ... }`: work on a schedule while serve runs.
+type EveryDecl struct {
+	Pos    Pos
+	X      Expr // the period in seconds, computed once at the start of serve
+	Body   *Block
+	fn     *FnDecl
+	period *FnDecl
+}
+
+// atEvery: at the top level no line could start with `every` before 0.2, so the word is free there.
+func (p *parser) atEvery() bool {
+	t := p.peek()
+	return t.Kind == tIdent && t.Text == "every" && p.after(1).Kind != tNL && p.after(1).Kind != tEOF && !p.after(1).is("=")
+}
+
+func (p *parser) everyDecl() *EveryDecl {
+	d := &EveryDecl{Pos: p.next().Pos}
+	if p.at("{") {
+		failAt(p.peek().Pos, "write for example `every 3600 { ... }` for once an hour", "expected the number of seconds after `every`")
+	}
+	d.X = p.expr()
+	if !p.at("{") {
+		failAt(p.peek().Pos, "write for example `every 3600 { ... }` for once an hour", "expected `{` after the seconds of `every`, found %s", describe(p.peek()))
+	}
+	d.Body = p.block("fn")
+	return d
 }
 
 // rule parses "(...)" after a type.
@@ -139,6 +169,146 @@ fn parse_date(s: str) -> Date? {
 }
 `
 
+// fetchPrelude gives fetch its named arguments and their defaults.
+const fetchPrelude = `
+fn fetch(url: str, method: str = "GET", body: str = "", headers: {str: str} = {}, timeout: float = 10.0) -> Response {
+    return __fetch(url, method, body, headers, timeout)
+}
+fn fake_fetch(prefix: str, response: Response) {
+    __fake_fetch(prefix, response.body, response.status, response.type, response.headers)
+}
+`
+
+// servicePrelude adds what a program needs for fetch. Programs that do not mention it get nothing,
+// so their code stays as it was.
+func servicePrelude(prog *Program, src string) {
+	if strings.Contains(src, "fetch") {
+		addPrelude(prog, webPrelude)
+		addPrelude(prog, fetchPrelude)
+	}
+	if len(prog.Everys) > 0 {
+		addPrelude(prog, webPrelude)
+	}
+	if strings.Contains(src, "cookie") {
+		addMethods(prog, cookiePrelude)
+	}
+	if strings.Contains(src, "Upload") {
+		addPrelude(prog, webPrelude)
+		addPrelude(prog, uploadPrelude)
+	}
+}
+
+// cookiePrelude adds methods to Request and Response, for programs that mention cookies.
+const cookiePrelude = `
+struct Request {
+    fn cookie(self, name: str) -> str? { return __cookie(self.headers, name) }
+}
+struct Response {
+    fn set_cookie(self, name: str, value: str, max_age: int? = none) { __set_cookie(self.headers, name, value, max_age) }
+}
+`
+
+// uploadPrelude is the type of a file sent in a multipart form.
+const uploadPrelude = `
+struct Upload { filename: str, type: str, data: str }
+`
+
+// addMethods adds the methods of the structs in text to the structs of the prelude with these names.
+func addMethods(prog *Program, text string) {
+	extra, d := parse(text)
+	if d != nil {
+		panic("prelude: " + d.Msg)
+	}
+	for _, e := range extra.Structs {
+		for _, s := range prog.Structs {
+			if s.Name != e.Name || s.Pos != (Pos{}) { // the program's own struct of that name keeps its methods
+				continue
+			}
+			for _, m := range e.Methods {
+				if !slices.ContainsFunc(s.Methods, func(o *FnDecl) bool { return o.Name == m.Name }) {
+					m.Pos, m.Prelude = Pos{}, true
+					s.Methods = append(s.Methods, m)
+				}
+			}
+		}
+	}
+}
+
+// isUpload tells the Upload of the prelude from a struct of the program with that name.
+func isUpload(t *Type) bool {
+	t = prune(t)
+	return t.K == kStruct && t.Struct.Name == "Upload" && t.Struct.Pos == (Pos{})
+}
+
+// Built-in functions of services that are not called by name in programs: the prelude wraps them.
+func init() {
+	builtinNames = append(builtinNames, "__fetch", "__fake_fetch", "__cookie", "__set_cookie")
+}
+
+// serviceBuiltin checks the built-in functions of this file; ok is false for other names.
+func (c *checker) serviceBuiltin(e *Call, name string) (t *Type, ok bool) {
+	switch name {
+	case "__fetch":
+		resp := c.types["Response"]
+		if !c.count(e, name, 5, 5) || resp == nil {
+			return tyErr, true
+		}
+		for i, at := range []*Type{tyStr, tyStr, tyStr, mapOf(tyStr, tyStr), tyFloat} {
+			c.checkTo(&e.Args[i], at, "an argument of `fetch`")
+		}
+		e.argv = e.Args
+		e.emit = func(g *gen, a []string) string {
+			g.once("fetchAnswer", func() {
+				g.emit("func fetchAnswer(a *webAnswer) *S_Response { return &S_Response{F_body: a.body, F_status: a.status, F_type: a.kind, F_headers: a.headers} }")
+			})
+			return "fetchAnswer(fetch_(" + strings.Join(a, ", ") + "))"
+		}
+		c.releases(e)
+		return resp, true
+	case "__cookie", "__set_cookie":
+		ts := []*Type{mapOf(tyStr, tyStr), tyStr, tyStr, optOf(tyInt)}
+		if name == "__cookie" {
+			ts = ts[:2]
+		}
+		if c.count(e, name, len(ts), len(ts)) {
+			for i, at := range ts {
+				c.checkTo(&e.Args[i], at, "an argument of `"+name[2:]+"`")
+			}
+			e.Impure = name == "__set_cookie"
+			e.argv = e.Args
+			e.emit = func(g *gen, a []string) string { return name[2:] + "_(" + strings.Join(a, ", ") + ")" }
+		}
+		if name == "__cookie" {
+			return optOf(tyStr), true
+		}
+		return tyVoid, true
+	case "__fake_fetch":
+		if c.count(e, name, 5, 5) {
+			for i, at := range []*Type{tyStr, tyStr, tyInt, tyStr, mapOf(tyStr, tyStr)} {
+				c.checkTo(&e.Args[i], at, "an argument of `fake_fetch`")
+			}
+			e.Impure = true
+			e.argv = e.Args
+			e.code("fake_fetch_($0, $1, $2, $3, $4)")
+		}
+		return tyVoid, true
+	}
+	return nil, false
+}
+
+// releases marks a call during which a route may give up the lock (fetch, hashing a password): the
+// route is then never one of those that only read and run side by side, so the lock it gives up is
+// the one that lets it run alone.
+func (c *checker) releases(e *Call) {
+	e.Impure, e.Changes = true, true
+	if emit := e.emit; emit != nil {
+		e.emit = func(g *gen, a []string) string {
+			g.once("releasing", func() { g.emit("func init() { releasing = true }") })
+			return emit(g, a)
+		}
+	}
+}
+
 func addPrelude(prog *Program, text string) {
 	extra, d := parse(text)
 	if d != nil {
@@ -150,6 +320,9 @@ func addPrelude(prog *Program, text string) {
 	}
 	for _, s := range prog.Structs {
 		names[s.Name] = true
+	}
+	for _, l := range prog.Lets { // a program's own `let fetch = ...` keeps the name
+		names[l.Pat.Name] = true
 	}
 	for _, f := range extra.Fns {
 		f.Pos, f.Prelude = Pos{}, true
@@ -191,6 +364,22 @@ func (c *checker) typeOfRule(te *RuleType) *Type {
 	if t.K != kFloat && strings.Contains(te.Min+te.Max, ".") {
 		bad("the limits must be whole numbers")
 	}
+	for _, l := range []string{te.Min, te.Max} { // a limit is written into the generated code as a number of the type
+		f, err := strconv.ParseFloat(l, 64)
+		_, whole := new(big.Int).SetString(l, 0)
+		switch {
+		case l == "" || strings.Contains(l, ".") && t.K != kFloat:
+		case t.K == kFloat && err != nil:
+			bad("the limit " + l + " is too large for a float")
+		case t.K == kFloat || whole && t.K == kBig:
+		case err != nil && t.K != kBig: // 1e309
+			bad("the limit " + l + " is too large")
+		case !whole && (t.K == kBig || err != nil || f != math.Trunc(f)):
+			bad("the limits must be whole numbers: write " + l + " without an exponent")
+		case math.Abs(f) >= 1<<63:
+			bad("the limit " + l + " is too large")
+		}
+	}
 	return t
 }
 
@@ -221,11 +410,50 @@ func rowField(e Expr) *Field {
 	}
 }
 
-// borrow marks a column that is only looked at, so that reading it needs no copy.
+// borrow marks a value that is only looked at where it is. If it is a part of a row, such as row.tags
+// or row.parts[0], reading it then needs no copy; every other reading of such a part gives a copy.
 func borrow(e Expr) {
-	if f := rowField(e); f != nil {
-		f.borrowed = true
+	switch x := e.(type) {
+	case *Field:
+		x.borrowed = true
+	case *Index:
+		x.borrowed = true
+	case *Unwrap:
+		x.borrowed = true
 	}
+}
+
+// unborrow takes back what borrow said: the value is read as a copy.
+func unborrow(e Expr) {
+	switch x := e.(type) {
+	case *Field:
+		x.borrowed = false
+	case *Index:
+		x.borrowed = false
+	case *Unwrap:
+		x.borrowed = false
+	}
+}
+
+// carries reports whether a value of the type can hold something that can be changed in place.
+func carries(t *Type) bool {
+	if t = prune(t); t == nil {
+		return false
+	}
+	switch t.K {
+	case kTuple, kOpt:
+		return slices.ContainsFunc(t.Args, carries)
+	}
+	return clonable(t)
+}
+
+// holdsParts reports whether what is inside a list, map, set or optional value can be changed in place.
+func holdsParts(t *Type) bool {
+	switch t = prune(t); t.K {
+	case kList, kMap, kSet, kOpt:
+		return carries(t.Args[len(t.Args)-1])
+	}
+	return false
 }
 
 var changing = map[string]bool{"append": true, "extend": true, "insert": true, "pop": true, "remove": true, "sort": true, "reverse": true,
@@ -299,6 +527,20 @@ func indexable(t *Type) bool {
 }
 
 func (c *checker) routes() {
+	for _, d := range c.prog.Everys {
+		ret := &ReturnStmt{sp{d.X.P()}, d.X}
+		d.period = &FnDecl{Pos: d.Pos, Name: "every", Body: &Block{Pos: d.X.P(), End: d.X.P(), Stmts: []Stmt{ret}}}
+		d.period.t = fnOf(tyFloat)
+		saved := c.fn
+		c.fn = &fnCtx{ret: tyFloat}
+		c.push()
+		c.checkTo(&ret.X, tyFloat, "the seconds of `every`")
+		c.pop()
+		c.fn = saved
+		d.fn = &FnDecl{Pos: d.Pos, Name: "every", Body: d.Body, route: true}
+		d.fn.t = fnOf(tyVoid)
+		c.function(d.fn)
+	}
 	if len(c.prog.Routes) == 0 {
 		return
 	}
@@ -360,6 +602,11 @@ func (c *checker) route(r *RouteDecl) {
 			}
 		case t.K == kStruct && t.Struct.Name == "Request":
 			kind = "req"
+		case isUpload(inner):
+			kind = "upload"
+			if q.Def != nil {
+				c.err(q.Pos, "write `"+q.Name+": Upload?` for a file that may be left out", "a file has no default")
+			}
 		case q.Name == "body":
 			kind = "body"
 			c.readable(q, t)
@@ -491,46 +738,6 @@ func (c *checker) partialMethod(e *Call, f *Field, t *Type) *Type {
 	return c.err(f.NamePos, "it has: has, apply, and the fields of `"+s.Name+"`", "a partial value has no method `%s`", f.Name)
 }
 
-// --- html"..." ---
-
-var (
-	urlAttr  = regexp.MustCompile(`(?i)\b(href|src|action|formaction|poster|cite)\s*=\s*["']$`)
-	bareAttr = regexp.MustCompile(`=\s*$`)
-	inTag    = regexp.MustCompile(`<[a-zA-Z!/][^<>]*$`)
-	onAttr   = regexp.MustCompile(`(?i)\s(on\w+|style)\s*=\s*("[^"]*|'[^']*)$`)
-)
-
-// html checks where values are put into a page, so that escaping them is enough.
-func (c *checker) html(e *FStr) *Type {
-	c.fstr(e.Parts)
-	text := ""
-	for _, q := range e.Parts {
-		if q.X == nil {
-			text += q.Lit
-			continue
-		}
-		t := prune(q.X.Type())
-		pos := q.X.P()
-		low := strings.ToLower(text)
-		tag := inTag.FindString(text)
-		switch {
-		case strings.LastIndex(low, "<script") > strings.LastIndex(low, "</script"), strings.LastIndex(low, "<style") > strings.LastIndex(low, "</style"):
-			c.err(pos, "put the value into a `data-...` attribute and read it from there", "values cannot be inserted into a script or style")
-		case tag != "" && onAttr.MatchString(tag):
-			c.err(pos, "put the value into a `data-...` attribute and read it from there", "values cannot be inserted into script and style attributes")
-		case tag != "" && bareAttr.MatchString(text):
-			c.err(pos, "write `=\"{...}\"`", "an attribute value needs quotes")
-		case urlAttr.MatchString(text):
-			q.url = true
-		}
-		if t.K == kHtml && tag != "" {
-			c.err(pos, "", "Html cannot be inserted into a tag")
-		}
-		text += "x"
-	}
-	return tyHtml
-}
-
 // --- generated code ---
 
 func (g *gen) tableDecl(s *StructDecl) {
@@ -575,6 +782,16 @@ func (g *gen) clone(t *Type) string {
 		if f := g.clone(t.Args[0]); f != "" {
 			return "func(o " + g.typ(t) + ") " + g.typ(t) + " { if o.ok { o.v = " + f + "(o.v) }; return o }"
 		}
+	case kTuple: // a tuple cannot change, but what is in it can
+		body := ""
+		for i, a := range t.Args {
+			if f := g.clone(a); f != "" {
+				body += fmt.Sprintf("t.F%d = %s(t.F%d); ", i, f, i)
+			}
+		}
+		if body != "" {
+			return "func(t " + g.typ(t) + ") " + g.typ(t) + " { " + body + "return t }"
+		}
 	case kStruct:
 		name := "clone_" + t.Struct.Name
 		if !t.Struct.Table {
@@ -598,6 +815,10 @@ func (g *gen) clone(t *Type) string {
 func (g *gen) rules(te TypeExpr, t *Type, x, fail string) {
 	t = prune(t)
 	switch te := te.(type) {
+	case *NameType: // type Role = str("admin" | "member"): the rule belongs to every value of the type
+		if a := g.alias(te); a != nil {
+			g.rules(a, t, x, fail)
+		}
 	case *RuleType:
 		g.rules(te.Base, t, x, fail)
 		num := func(s, open string) string {
@@ -646,7 +867,7 @@ func (g *gen) rules(te TypeExpr, t *Type, x, fail string) {
 			g.emit("if m := ruleSize(%s.len(), %s, %s, \"element\"); m != \"\" { %s(m) }", x, num(te.Min, "0"), num(te.Max, "-1"), fail)
 		}
 	case *GenType:
-		if !hasRule(te) {
+		if !g.hasRule(te) {
 			return
 		}
 		switch t.K {
@@ -669,14 +890,28 @@ func (g *gen) rules(te TypeExpr, t *Type, x, fail string) {
 	}
 }
 
-func hasRule(te TypeExpr) bool {
+func (g *gen) hasRule(te TypeExpr) bool {
 	switch te := te.(type) {
 	case *RuleType:
 		return true
 	case *GenType:
-		return slices.ContainsFunc(te.Args, hasRule)
+		return slices.ContainsFunc(te.Args, g.hasRule)
+	case *NameType:
+		if a := g.alias(te); a != nil {
+			return g.hasRule(a)
+		}
 	}
 	return false
+}
+
+// alias returns what a name stands for that is declared as `type Name = ...`, or nil.
+func (g *gen) alias(te *NameType) TypeExpr {
+	for _, d := range g.prog.Types {
+		if d.Name == te.Name {
+			return d.TE
+		}
+	}
+	return nil
 }
 
 func (g *gen) fromPartial(t *Type) string {
@@ -697,6 +932,7 @@ func (g *gen) fromPartial(t *Type) string {
 func (g *gen) routes(rs []*RouteDecl) {
 	var list []string
 	global, constant := globalsOf(g.prog)
+	defaults := fieldDefaults(g.prog)
 	for i, r := range rs {
 		g.function(fmt.Sprintf("route_%d", i), r.fn)
 		g.emit("func bind_%d(q *webRequest) *webAnswer {", i)
@@ -717,6 +953,15 @@ func (g *gen) routes(rs []*RouteDecl) {
 				g.rules(p.TE, p.t, v, fail)
 			case "req":
 				g.emit("q.checkSize(); %s := q.request()", v)
+			case "upload":
+				g.once("uploadOf", func() {
+					g.emit("func uploadOf(u *Upload) *S_Upload { return &S_Upload{F_filename: u.filename, F_type: u.kind, F_data: u.data} }")
+				})
+				if t.K == kOpt {
+					g.emit("var %s %s; if u := q.upload(%q, true); u != nil { %s = some(uploadOf(u)) }", v, typ, p.Name, v)
+				} else {
+					g.emit("%s := uploadOf(q.upload(%q, false))", v, p.Name)
+				}
 			case "call":
 				g.emit("q.inside = true; %s := %s(q.request()); q.inside = false", v, p.call)
 			case "body":
@@ -755,6 +1000,8 @@ func (g *gen) routes(rs []*RouteDecl) {
 				g.emit("} else {")
 				if p.Def != nil {
 					g.emit("%s = %s", v, g.expr(p.Def))
+				} else if t.K != kOpt && slices.Contains(r.binds, "upload") {
+					g.emit("missingFormParam(%q)", p.Name)
 				} else if t.K != kOpt {
 					g.emit("missingParam(%q)", p.Name)
 				}
@@ -785,50 +1032,14 @@ func (g *gen) routes(rs []*RouteDecl) {
 			g.emit("return &webAnswer{status: %d, kind: \"application/json\", body: writeJSON(%s, %s, 0)}", status, call, g.toJSON(ret))
 		}
 		g.emit("}")
-		list = append(list, fmt.Sprintf("{%q, splitPath(%q), bind_%d, %v}", r.Method, r.Path, i, readOnly(r, global, constant)))
+		list = append(list, fmt.Sprintf("{%q, splitPath(%q), bind_%d, %v, %v}", r.Method, r.Path, i, readOnly(r, global, constant, defaults), mayRepeat(r, global, constant, defaults)))
+	}
+	for i, d := range g.prog.Everys {
+		g.function(fmt.Sprintf("every_%d", i), d.fn)
+		g.function(fmt.Sprintf("everyPeriod_%d", i), d.period)
+		g.emit("func init() { everys = append(everys, everyJob{%q, everyPeriod_%d, every_%d}) }", g.declaredAt(d.Pos), i, i)
 	}
 	g.emit("func init() { routes = []route{%s}", strings.Join(list, ", "))
 	g.emit("makeRequest = func(m, p, u string, h, v *Map[string, string], b string) any { return &S_Request{m, p, u, h, v, b} } }")
 	g.emit("func (q *webRequest) request() *S_Request { return q.asRequest().(*S_Request) }")
-}
-
-func (g *gen) htmlCode(e *FStr) string {
-	// the pieces are generated like an f-string, then everything but Html is escaped
-	var xs []Expr
-	for _, q := range e.Parts {
-		if q.X != nil {
-			xs = append(xs, &FStr{node: node{e.pos, tyStr}, Parts: []*FmtPart{q}})
-		}
-	}
-	for i, q := range xs {
-		p := q.(*FStr).Parts[0]
-		if t := prune(p.X.Type()); t.K == kHtml || t.K == kList && prune(t.Args[0]).K == kHtml {
-			xs[i] = p.X
-		}
-	}
-	a := g.exprs(xs...)
-	var out []string
-	i := 0
-	for _, q := range e.Parts {
-		if q.X == nil {
-			out = append(out, strconv.Quote(q.Lit))
-			continue
-		}
-		v := a[i]
-		i++
-		switch t := prune(q.X.Type()); {
-		case t.K == kHtml:
-			out = append(out, "string("+v+")")
-		case t.K == kList && prune(t.Args[0]).K == kHtml:
-			out = append(out, "joinHtml("+v+")")
-		case q.url:
-			out = append(out, "escapeURL("+v+")")
-		default:
-			out = append(out, "escapeHTML("+v+")")
-		}
-	}
-	if len(out) == 0 {
-		return `Html("")`
-	}
-	return "Html(" + strings.Join(out, " + ") + ")"
 }

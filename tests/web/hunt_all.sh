@@ -1,7 +1,6 @@
 #!/bin/sh
-# Everything of the runtime hunt in one go, for a branch such as `next`. Run it through bin/heavy:
-#   cd <working copy> && .../bin/dx sh -c 'CGO_ENABLED=0 go build -trimpath -o build/zepto .'
-#   .../bin/heavy sh tests/web/hunt_all.sh build/zepto [--long] [--bench=path/to/zepto-bench] [--lose-ms=0]
+# Everything of the runtime hunt in one go:
+#   sh tests/web/hunt_all.sh build/zepto [--long] [--bench=path/to/zepto-bench] [--lose-ms=0]
 # Without --long: the full (not --quick) passing tests and the findings, about 3 minutes.
 # --long adds the 15-minute load test; --bench the services of zepto-bench (about 10 minutes).
 [ -x "$1" ] || { echo "usage: tests/web/hunt_all.sh path/to/zepto [--long] [--bench=DIR] [--lose-ms=N]"; exit 2; }

@@ -44,9 +44,7 @@ def main():
         else: paths.append(a[i]); i += 1
     progs = []
     for p in paths:
-        if os.path.isdir(p):
-            for d, _, fs in sorted(os.walk(p)):
-                progs += [os.path.join(d, f) for f in sorted(fs) if f.endswith((".zepto", ".pith"))]
+        if os.path.isdir(p): progs += programs(p, True)
         else: progs.append(p)
     ctx = context(zepto, inputs, args, tasks, cache, jobs, ref)
     count = collections.Counter(); why = collections.Counter(); bad = []
@@ -63,6 +61,23 @@ def main():
     if count["known"]: print("known: fused multiply-add in the reference: %d" % count["known"])
     print("DIFF OK" if not bad else "DIFF FAILED")
     sys.exit(1 if bad else 0)
+
+def programs(d, root):
+    """The programs in directory d. A directory below a root is one program of several files (as
+    `zepto build DIR` takes it) when it holds no .out files and at most one of its files has `fn main`;
+    otherwise each file is a program of its own and subdirectories are searched the same way."""
+    names = sorted(os.listdir(d))
+    files = [os.path.join(d, f) for f in names if f.endswith((".zepto", ".pith")) and os.path.isfile(os.path.join(d, f))]
+    if not root and files and not any(f.endswith(".out") for f in names):
+        mains = 0
+        for sd, _, fs in os.walk(d):
+            for f in fs:
+                if f.endswith(".zepto") and re.search(rb"^fn main\(", open(os.path.join(sd, f), "rb").read(), re.M): mains += 1
+        if mains <= 1: return [d]
+    out = list(files)
+    for f in names:
+        if os.path.isdir(os.path.join(d, f)) and f != "__pycache__": out += programs(os.path.join(d, f), False)
+    return out
 
 class GoCache:
     """A Go build cache of our own, next to the compiler. Every program built through Go leaves a few MB
@@ -122,10 +137,14 @@ def inputs_of(prog, ctx):
     return [None]
 
 def run(cmd, stdin, timeout=20):
+    """Runs the program in an empty working directory of its own, so that files it writes do not meet."""
+    cwd = tempfile.mkdtemp(dir=os.path.dirname(cmd[0]))
     try:
-        p = subprocess.run(cmd, input=stdin, capture_output=True, timeout=timeout)
+        p = subprocess.run(cmd, input=stdin, capture_output=True, timeout=timeout, cwd=cwd)
     except subprocess.TimeoutExpired:
         return None
+    finally:
+        shutil.rmtree(cwd, ignore_errors=True)
     err = p.stderr.decode("utf-8", "replace")
     m = re.search(r"^runtime error: .*$", err, re.M)
     msg = m.group(0) if m else ""
@@ -160,12 +179,18 @@ def go_answers(compiler, compid, src, t, datas, ctx):
 def one_(prog, ctx):
     zepto = ctx["zepto"]
     with tempfile.TemporaryDirectory(dir=ctx["tmp"]) as t:
-        src = os.path.join(t, "p.zepto"); open(src, "wb").write(open(prog, "rb").read())
+        if os.path.isdir(prog):
+            src = os.path.join(t, "p"); shutil.copytree(prog, src, ignore=lambda d, fs: [f for f in fs if not f.endswith(".zepto") and not os.path.isdir(os.path.join(d, f))])
+        else:
+            src = os.path.join(t, "p.zepto"); open(src, "wb").write(open(prog, "rb").read())
         nat = subprocess.run([zepto, "build", "--native", src, "-o", t + "/nat"], capture_output=True, timeout=60)
         if nat.returncode == 4:
             return prog, "unsupported", nat.stderr.decode().strip().removeprefix("native: ").removesuffix(" is not supported yet"), None
         if nat.returncode == 1: return prog, "refused", "", None
-        if nat.returncode != 0: return prog, "different", "the native build failed:\n" + nat.stderr.decode("utf-8", "replace")[:2000], None
+        if nat.returncode != 0:
+            ref = subprocess.run([ctx["ref"], "build", src, "-o", t + "/ref"], capture_output=True, timeout=300)
+            if (ref.returncode, ref.stderr) == (nat.returncode, nat.stderr): return prog, "refused", "", None  # refused the same way
+            return prog, "different", "the native build failed:\n" + nat.stderr.decode("utf-8", "replace")[:2000], None
         ins = inputs_of(prog, ctx)
         datas = [open(f, "rb").read() if f else b"" for f in ins]
         own = ctx["ref"] == zepto

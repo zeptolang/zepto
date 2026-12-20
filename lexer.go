@@ -1,8 +1,11 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -56,13 +59,41 @@ func before(a, b Pos) bool {
 
 // Render prints the errors the way compilers usually do, with the source line and a caret.
 func (d *Diags) Render(files []*Source) string {
-	const limit = 10
+	const limit = 20
 	sort.SliceStable(d.list, func(i, j int) bool { return before(d.list[i].Pos, d.list[j].Pos) })
+	// The same message three times or more in a row (a file full of `def`) is shown twice, and then
+	// only the lines of the others.
+	type shown struct {
+		Diag
+		again []int // lines where the same message follows at once
+	}
+	var list []shown
+	run := 0
+	for i, e := range d.list {
+		if p := d.list[max(i-1, 0)]; i > 0 && !e.NoPos && !p.NoPos && e.Msg == p.Msg && e.Help == p.Help && e.Pos.File == p.Pos.File && e.Also == "" {
+			run++
+		} else {
+			run = 1
+		}
+		if run > 2 {
+			list[len(list)-1].again = append(list[len(list)-1].again, e.Pos.Line)
+		} else {
+			list = append(list, shown{Diag: e})
+		}
+	}
 	lines := map[int][]string{}
 	var b strings.Builder
-	for i, e := range d.list {
+	for i, e := range list {
 		if i == limit {
-			fmt.Fprintf(&b, "... and %d more errors\n", len(d.list)-limit)
+			n := 0
+			for _, r := range list[limit:] {
+				n += 1 + len(r.again)
+			}
+			if n == 1 {
+				b.WriteString("... and 1 more error\n")
+			} else {
+				fmt.Fprintf(&b, "... and %d more errors\n", n)
+			}
 			break
 		}
 		if e.NoPos {
@@ -87,8 +118,48 @@ func (d *Diags) Render(files []*Source) string {
 		if e.Help != "" {
 			fmt.Fprintf(&b, "    help: %s\n", e.Help)
 		}
+		if n := len(e.again); n > 0 {
+			var at []string
+			for _, l := range e.again[:min(n, 12)] {
+				at = append(at, strconv.Itoa(l))
+			}
+			if n > 12 {
+				at = append(at, "...")
+			}
+			fmt.Fprintf(&b, "... and %d more %q (%s %s)\n", n, e.Msg, map[bool]string{true: "line", false: "lines"}[n == 1], strings.Join(at, ", "))
+		}
 	}
 	return b.String()
+}
+
+// JSON writes all errors as one JSON list, in the same order. Lines and columns start at 1, and
+// columns count bytes. An error about the program as a whole has no file and line 0.
+func (d *Diags) JSON(files []*Source) string {
+	type diag struct {
+		File     string `json:"file"`
+		Line     int    `json:"line"`
+		Col      int    `json:"col"`
+		Severity string `json:"severity"`
+		Message  string `json:"message"`
+		Help     string `json:"help"`
+	}
+	sort.SliceStable(d.list, func(i, j int) bool { return before(d.list[i].Pos, d.list[j].Pos) })
+	out := []diag{}
+	for _, e := range d.list {
+		j := diag{Severity: "error", Message: e.Msg, Help: e.Help}
+		if !e.NoPos {
+			j.File, j.Line, j.Col = files[e.Pos.File].Name, e.Pos.Line, e.Pos.Col
+		}
+		if e.Also != "" {
+			j.Message += fmt.Sprintf(" (%s %s:%d:%d)", e.Also, files[e.AlsoPos.File].Name, e.AlsoPos.Line, e.AlsoPos.Col)
+		}
+		out = append(out, j)
+	}
+	var b strings.Builder
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	enc.Encode(out)
+	return strings.TrimSpace(b.String())
 }
 
 type TokKind int
@@ -103,6 +174,7 @@ const (
 	tStr
 	tFStr
 	tOp
+	tErr // text that could not be read: Err says why
 )
 
 type Token struct {
@@ -113,6 +185,7 @@ type Token struct {
 	Off    int // the text is src[Off:EndOff]
 	EndOff int
 	Parts  []FPart // f-strings only
+	Err    *Diag   // tErr only
 }
 
 // FPart is a piece of an f-string: literal text, or an expression with a format spec.
@@ -164,11 +237,45 @@ func lex(src string, at Pos, inner bool) []Token {
 
 func lexAll(src string, at Pos, inner bool) ([]Token, []Comment) {
 	lx := &lexer{src: src, line: at.Line, col: at.Col, file: at.File, inner: inner}
-	for lx.next() {
+	for lx.step() {
 	}
 	lx.start = lx.i
 	lx.emit(tEOF, "", lx.pos())
 	return lx.toks, lx.comments
+}
+
+// declWords start a declaration of the top level. After a syntax error, reading goes on at the next
+// line that starts with one of them in its first column.
+var declWords = strings.Fields("fn struct enum table route type let test import migrate drop every")
+
+// step reads one token. Text that cannot be read becomes a token of its own, which the parser reports
+// as the error of the declaration it is in; reading goes on at the next declaration.
+func (lx *lexer) step() (more bool) {
+	if lx.inner {
+		return lx.next() // the string around it reports the error
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			se, ok := r.(syntaxError)
+			if !ok {
+				panic(r)
+			}
+			lx.toks = append(lx.toks, Token{Kind: tErr, Pos: se.d.Pos, End: se.d.Pos, Err: &se.d})
+			for more = lx.i < len(lx.src); lx.i < len(lx.src); {
+				if nl := strings.IndexByte(lx.src[lx.i:], '\n'); nl < 0 {
+					lx.advance(len(lx.src) - lx.i)
+				} else if lx.advance(nl + 1); slices.ContainsFunc(slices.Concat(declWords, otherDecls), func(w string) bool {
+					rest := lx.src[lx.i:]
+					return strings.HasPrefix(rest, w) && (len(rest) == len(w) || !isIdent(rest[len(w)]))
+				}) {
+					break
+				}
+			}
+			lx.start = lx.i
+			lx.emit(tNL, "\n", lx.pos())
+		}
+	}()
+	return lx.next()
 }
 
 // freshLine reports whether nothing stands before this point on its line.
@@ -295,7 +402,21 @@ func (lx *lexer) next() bool {
 				return true
 			}
 		}
-		failAt(p, "", "unexpected character %q", c)
+		help := "this character means nothing here: remove it"
+		switch c {
+		case '`':
+			help = "text is written between \" or ', and a text of several lines between \"\"\" and \"\"\""
+		case '$':
+			help = "names have no `$`; a value is put into a text with f\"...{name}...\""
+		case '@':
+			help = "there are no decorators; a route is declared with `route GET \"/path\" () -> T { ... }`"
+		case '\\':
+			help = "a line goes on by itself inside brackets or after an operator: remove the `\\`"
+		}
+		if c == '\\' { // %q would double it
+			failAt(p, help, `unexpected character '\'`)
+		}
+		failAt(p, help, "unexpected character %q", c)
 	}
 	return true
 }
@@ -386,7 +507,10 @@ func (lx *lexer) strBody(p Pos, isF, raw bool, end func() bool, multiline bool) 
 	}
 	for !end() {
 		if lx.i >= len(lx.src) || lx.peek(0) == '\n' && !multiline {
-			failAt(p, "", "this string is not closed")
+			if multiline {
+				failAt(p, "add `\"\"\"` where the text ends", "this `\"\"\"` is not closed before the end of the file")
+			}
+			failAt(p, "close it with the same quote on this line; a text of several lines stands between \"\"\" and \"\"\"", "this string is not closed")
 		}
 		c := lx.src[lx.i]
 		switch {
@@ -472,13 +596,13 @@ func (lx *lexer) hole() FPart {
 	for {
 		c := lx.peek(0)
 		if c == 0 {
-			failAt(open, "", "this { is not closed")
+			failAt(open, "close it with `}` on this line; a brace itself is written `{{`", "this { is not closed")
 		}
 		if c == '"' || c == '\'' { // a nested string literal
 			lx.advance(1)
 			for lx.peek(0) != c {
 				if lx.peek(0) == 0 || lx.peek(0) == '\n' {
-					failAt(open, "", "this { is not closed")
+					failAt(open, "close it with `}` on this line; a brace itself is written `{{`", "this { is not closed")
 				}
 				if lx.peek(0) == '\\' {
 					lx.advance(1)

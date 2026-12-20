@@ -1,0 +1,54 @@
+# fetch in `zepto test`: no network, the answers come from fake_fetch. The last test fails on purpose.
+table Seen { city: str, temp: float }
+
+struct Weather { temp: float }
+
+route GET "/weather/{city}" (city: str) -> {str: float} {
+    let r = fetch(f"https://api.weather.test/now?city={quote_url(city)}", timeout=3.0)
+    if r.status != 200 { fail(502, "the weather service did not answer") }
+    let w: Weather = parse_json(r.body)
+    Seen.add(city=city, temp=w.temp)
+    return {"temp": w.temp}
+}
+
+route POST "/late" () {
+    Seen.add(city="x", temp=0.0)
+    fetch("https://api.weather.test/now")
+}
+
+test "the answer of a fake" {
+    fake_fetch("https://api.weather.test/", Response(to_json({"temp": 3.5})))
+    let r = call("GET", "/weather/Oslo")
+    assert r.status == 200, r.body
+    assert r.body == "{\"temp\": 3.5}"
+    assert Seen.find(city="Oslo")!.temp == 3.5
+}
+
+test "the longest prefix wins, and a status is a result" {
+    fake_fetch("https://api.weather.test/", Response(to_json({"temp": 1.0})))
+    fake_fetch("https://api.weather.test/now?city=Rome", Response("", status=503))
+    assert call("GET", "/weather/Oslo").status == 200
+    assert call("GET", "/weather/Rome").status == 502
+    assert len(Seen) == 1
+}
+
+test "fetch outside a route uses the fakes too" {
+    fake_fetch("https://x.test/", Response("hello", headers={"X-A": "1"}))
+    let r = fetch("https://x.test/a", method="POST", body="{}")
+    assert r.body == "hello" and r.status == 200 and r.headers["X-A"] == "1", "names of headers are canonical, as in a real answer"
+}
+
+test "fetch after a change is a 500, and the change is undone" {
+    fake_fetch("https://api.weather.test/", Response("{}"))
+    assert call("POST", "/late").status == 500
+    assert len(Seen) == 0
+}
+
+test "every test starts without fakes" {
+    let r = call("GET", "/weather/Oslo")
+    assert r.status == 200
+}
+
+fn main() {
+    serve(port=8000, data="data")
+}

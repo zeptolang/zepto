@@ -65,3 +65,45 @@ fn g(p: P) -> int? {
 fn quotes() -> str {
     return "'" + '"' + '\'' + f"{1}" + ""
 }
+
+# blocks that are statements by themselves, also inside each other
+fn blocks() {
+    {
+        {
+        }
+    }
+    {
+        let a = 1
+        {
+            let b = a + 1
+            print(b)
+        }
+        {
+            {
+                print(a)
+            }
+        }
+    }
+    {
+        {
+            {}
+        }
+    }
+    if true {
+        {
+            {}
+            if false {}
+        }
+    }
+}
+
+# a number, a dot and a number are not always one number
+fn dots() {
+    let t = (1, 2)
+    print(t.0, t.1, 2 .0, 1 .x, 2.5 .y)
+}
+
+# two signs in a row stay two signs
+fn signs(x: int) {
+    print(- -x, - - -x, + +x, - (-x), +x - -x, ~~x)
+}

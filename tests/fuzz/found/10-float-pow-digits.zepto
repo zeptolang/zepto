@@ -1,0 +1,7 @@
+# compiler-10: float ** float differs from Python in the last digit (Go math.Pow is not exact).
+# expect: output (Python)
+fn main() {
+    let a = 1e22
+    let b = 3.125
+    print(a ** 3.0, b ** -3.75)
+}

@@ -1,0 +1,64 @@
+# Names that collide with built-ins, Go words or other languages.
+struct Tok { type: str, len: int = 0, func: fn(int) -> int }
+struct List { range: int, next: List? }
+enum Kind { Str, Map(map: {str: Kind}), List2([Kind]) }
+type Pair = (int, int)
+fn gcd(a: int, b: int) -> int { return a if b == 0 else gcd(b, a % b) }
+fn string(var: int) -> str { return f"<{var}>" }
+fn min3(a: int, b: int, c: int) -> int { return min(a, min(b, c)) }
+fn swap(p: Pair) -> Pair { return (p.1, p.0) }
+fn show(k: Kind, depth: int = 0) -> str {
+    return match k {
+        Str => "s"
+        Map(m) => "{" + ",".join([f"{k}:{show(v, depth + 1)}" for k, v in m.items()]) + "}"
+        List2(xs) => "[" + ",".join(show(x) for x in xs) + "]"
+    }
+}
+fn walk(n: List?, f: fn(int)) {
+    if n == none { return }
+    f(n.range)
+    walk(n.next, f)
+}
+fn collatz(n: int) -> int { let c = 0; while n != 1 { n = if n % 2 == 0 { n // 2 } else { 3 * n + 1 }; c += 1 }; return c }
+fn main() {
+    let t = Tok("a", func=x => x + 1)
+    print(t.type, t.len, t.func(4), gcd(12, 18), string(3), min3(3, 2, 1), swap((1, 2)))
+    let type = "t"; let go = 1; let int32 = 2; let chan = 3; let nil = 4; let select = 5; let string2 = 6
+    print(type, go + int32 + chan + nil + select + string2)
+    print(show(Map({"a": Str, "b": List2([Str, Str])})))
+    let total = 0
+    walk(List(1, List(2, List(3))), v => { total += v })
+    walk(List(5), (v) => print("v", v))
+    print(total, collatz(27))
+    let table: {str: fn(int, int) -> int} = {"+": (a, b) => a + b, "-": (a, b) => a - b}
+    print([table[op](7, 3) for op in ["+", "-"]], "+" in table)
+    let fs: [fn() -> int] = []
+    for i in range(3) { fs.append(() => i * 10) }
+    print([f() for f in fs])
+    let nested = {"a": {"b": [false]}} if false else {"a": {"b": [true]}}
+    print(nested["a"]["b"][0], len(nested))
+    let m: {(int, int): {str}} = {}
+    m.setdefault((0, 1), set()).add("q")
+    print(m, max([(1, "z"), (1, "a")]), sorted({"b": 1, "a": 2}), [y for x in [[1, 2], [3]] for y in x])
+    let xs: [int?] = [1, none, 3]
+    let s = 0
+    for x in xs { if x != none { s += x } }
+    print(s, xs, [x ?? 0 for x in xs], [x for x in xs if x != none and x > 1])
+    let grid = ["#..", ".#."]
+    print(sum([row.count("#") for row in grid]), [[c for c in row] for row in grid][1][1])
+    match (gcd(4, 6), type) {
+        (2, "t") => { let z = 1; total += z }
+        _ => fail("no")
+    }
+    let msg = match total { 7 => "seven", n if n > 100 => "lots", _ => "other" }
+    print(total, msg, (1 if total > 3 else 2) + 1, -total ** 2, not total == 7)
+    let best: (int, str)? = none
+    for w in ["aa", "b"] { if best == none or len(w) > best.0 { best = (len(w), w) } }
+    print(best, best!.1)
+    let o = 0
+    while true {
+        o += 1
+        match o { 1 => continue, 3 => break, _ => {} }
+        print("o", o)
+    }
+}

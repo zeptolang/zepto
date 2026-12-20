@@ -1,0 +1,14 @@
+# `self` is the first parameter of a method. Outside a struct or enum it has no type.
+struct Box { n: int }
+
+fn show(self) {
+    print(self.n, self)
+}
+
+fn main() {
+    show(Box(1))
+    fn inner(self, x: int) -> int {
+        return self.n + x
+    }
+    print(inner(Box(2), 3))
+}

@@ -1,0 +1,32 @@
+# Every syntax error says how to fix it (the second half).
+fn k() {
+    let n = 0x
+}
+
+fn k2() {
+    let c = a $ b
+}
+
+fn k3() {
+    let s = f"{a"
+}
+
+fn k4() {
+    let long = 1 + \
+        2
+}
+
+fn k5() {
+    let odd = 1 ~~ 2
+}
+
+@decorated
+fn l() {
+}
+
+test f"name {1}" {
+}
+
+route GET "/x" () -> 700 str {
+    return ""
+}

@@ -267,11 +267,20 @@ i64 sumInt(List *l) {
     return s;
 }
 
-f64 sumFloat(List *l) {
-    f64 s = 0;
-    for (i64 i = 0; i < l->len; i++) s += ((f64 *)l->data)[i];
+// sumFloatFrom adds floats as Python's sum does: what each addition loses is collected and added at the end.
+f64 sumFloatFrom(List *l, f64 s) {
+    f64 lost = 0;
+    for (i64 i = 0; i < l->len; i++) {
+        f64 x = ((f64 *)l->data)[i], t = s + x;
+        if (__builtin_fabs(s) >= __builtin_fabs(x)) lost += (s - t) + x;
+        else lost += (x - t) + s;
+        s = t;
+    }
+    if (lost != 0 && lost - lost == 0) s += lost; // not inf, not NaN
     return s;
 }
+
+f64 sumFloat(List *l) { return sumFloatFrom(l, 0); }
 
 Big *sumBig(List *l) {
     Big *s = bigOf(0);

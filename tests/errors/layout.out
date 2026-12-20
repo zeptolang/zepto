@@ -1,0 +1,24 @@
+layout.zepto:6:1: error: expected an expression, found `let`
+    let y = 2
+    ^
+    help: line 5 ends with `+`, so it goes on here: finish it there, or remove the `+`
+layout.zepto:12:9: error: expected a pattern, found `=>`
+            => 0
+            ^
+    help: a pattern is a value, a variant such as `Circle(r)`, a name, or `_` for everything else
+layout.zepto:16:1: error: statements must be inside a function
+    this is junk
+    ^
+    help: put it inside `fn main() { ... }`
+layout.zepto:21:1: error: `fn open` on line 18 is not finished, but this line starts a new declaration
+    struct P { x: int }
+    ^
+    help: a `}` or `)` is missing above this line
+layout.zepto:26:1: error: `test "my test"` on line 23 is not finished, but this line starts a new declaration
+    enum Color { Red, Green }
+    ^
+    help: a `}` or `)` is missing above this line
+layout.zepto:31:1: error: `route GET "/a"` on line 28 is not finished, but this line starts a new declaration
+    type Id = int
+    ^
+    help: a `}` or `)` is missing above this line

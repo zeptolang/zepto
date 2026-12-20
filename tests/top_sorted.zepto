@@ -1,0 +1,15 @@
+# A list that is sliced with [:k] and sorted in place needs only its first k in order. sorted(xs) is no
+# such sort: it reads all of xs, and what it returns is all in order. (It was taken for one: the compiler
+# crashed if the list was filled before, and otherwise sorted(xs) came back with only k values in order.)
+fn main() {
+    let xs = [3, 1, 2]
+    xs.append(4)
+    print(sum(xs[:2]))
+    print(sorted(xs))
+    let ys = [37, 33, 29, 25, 21, 17, 13, 9, 5, 1, 38, 34, 30, 26, 22, 18, 14, 10, 6, 2, 39, 35, 31, 27, 23, 19, 15, 11, 7, 3, 40, 36, 32, 28, 24, 20, 16, 12, 8, 4]
+    print(sum(ys[:2]))
+    print(sorted(ys))
+    let zs = [37, 33, 29, 25, 21, 17, 13, 9, 5, 1, 38, 34, 30, 26, 22, 18, 14, 10, 6, 2, 39, 35, 31, 27, 23, 19, 15, 11, 7, 3, 40, 36, 32, 28, 24, 20, 16, 12, 8, 4]
+    zs.sort()
+    print(zs[:2], len(zs))
+}

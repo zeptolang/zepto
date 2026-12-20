@@ -27,4 +27,6 @@ JSON: line 1, column 1: bad number 01
 JSON: line 1, column 1: the text ends too early
 9 JList([JInt(1), JFloat(2.5), JStr('x'), JNull, JBool(true), JMap({'k': JList([JInt(0)])})]) [1, 2.5, "x", null, true, {"k": [0]}]
 [1000, 5]
+JSON: [0] should be an int, but it is a float
+JSON: [0] should be an int, but it is a float
 {1: [none, 'a']}

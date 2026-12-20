@@ -255,7 +255,10 @@ i64 eqMap(Map *a, Map *b, Desc *vd) {
 // --- sets ---
 
 void set_add(Map *s, u64 x) { map_set(s, x, 0); }
-void set_remove(Map *s, u64 x) { map_pop(s, x); }
+void set_remove(Map *s, u64 x) {
+    if (!map_find(s, x)) failf("%s is not in the set", key_text(s->kd, x, true));
+    map_pop(s, x);
+}
 void set_discard(Map *s, u64 x) { map_popOr(s, x, 0); }
 
 void set_update(Map *s, List *l) {

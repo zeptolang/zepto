@@ -1,0 +1,10 @@
+// A comment in the style of other languages is accepted where it can't be a division.
+fn main() {
+    // here too
+    let x = 7 // 2
+    # x is 3
+    print(x)
+    print([1,
+        // and inside brackets, at the start of a line
+        2])
+}

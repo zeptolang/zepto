@@ -5,6 +5,7 @@
 // arguments. Scratch space comes from rt_alloc too: the collector takes it back.
 // The bitwise operations treat negative numbers as infinite two's complement, like math/big.
 #include "rt.h"
+#include "uni.h"
 
 u64 bigHash(Big *a);
 
@@ -614,8 +615,16 @@ static void modred(Mod *c, u64 *z, const u64 *x, i64 xn) {
     nshrbits(z, u, n, c->s, 0);
 }
 
+static Big *bigPowModPos(Big *a, Big *b, Big *m);
+
 Big *bigPowMod(Big *a, Big *b, Big *m) {
-    if (b->neg || m->n == 0 || m->neg) failc("pow(a, b, m) needs b >= 0 and m > 0");
+    if (b->neg || m->n == 0) failc("pow(a, b, m) needs b >= 0 and m != 0");
+    if (!m->neg) return bigPowModPos(a, b, m);
+    Big *r = bigPowModPos(a, b, bigAbs(m)); // the result has the sign of m, as in Python
+    return r->n != 0 ? bigAdd(r, m) : r;
+}
+
+static Big *bigPowModPos(Big *a, Big *b, Big *m) {
     if (isone(m)) return bnew(0);
     if (b->n == 0) return bigOf(1);
     if (a->n == 0) return bnew(0);
@@ -1238,6 +1247,10 @@ static Str *numquote(Str *s) {
                 PUT('x');
                 PUT("0123456789abcdef"[p[i] >> 4]);
                 PUT("0123456789abcdef"[p[i] & 15]);
+            } else if (!rune_isprint(r)) { // a separator or an invisible character is written out
+                u8 e[10];
+                i64 en = rune_escape(r, e);
+                for (i64 j = 0; j < en; j++) PUT(e[j]);
             } else {
                 for (i64 j = 0; j < k; j++) PUT(p[i + j]);
             }
@@ -1251,7 +1264,8 @@ static Str *numquote(Str *s) {
 }
 
 // rt.go's bigBase: strings.TrimSpace, then what new(big.Int).SetString(t, base) accepts, but no underscores.
-Big *bigBase(Str *s, i64 base) {
+Big *bigBase(Str *orig, i64 base) {
+    Str *s = uni_plain_digits(orig);
     const u8 *p = s->p;
     i64 lo = 0, hi = s->len;
     while (lo < hi) {
@@ -1302,7 +1316,7 @@ Big *bigBase(Str *s, i64 base) {
         if (digitval(p[j], b) >= b) goto bad;
     return parsedigits(p + i, hi - i, b, neg);
 bad:
-    failf("invalid number for big: %s", numquote(s));
+    failf("invalid number for big: %s", numquote(orig));
 }
 
 Big *strToBig(Str *s) { return bigBase(s, 10); }

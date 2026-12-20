@@ -319,7 +319,11 @@ static u64 mulmod(u64 a, u64 b, u64 m) {
 }
 
 i64 ipowMod(i64 a, i64 b, i64 m) {
-    if (b < 0 || m <= 0) failc("pow(a, b, m) needs b >= 0 and m > 0");
+    if (b < 0 || m == 0) failc("pow(a, b, m) needs b >= 0 and m != 0");
+    if (m < 0) { // the result has the sign of m, as in Python
+        i64 r = ipowMod(a, b, ineg(m));
+        return r != 0 ? r + m : 0;
+    }
     u64 um = (u64)m, r = 1 % um, x = (u64)imod(a, m);
     for (; b > 0; b >>= 1) {
         if (b & 1) r = mulmod(r, x, um);
@@ -374,25 +378,66 @@ f64 fdiv(f64 a, f64 b) {
     return a / b;
 }
 
-f64 fmod(f64 a, f64 b) {
+static f64 copysign_(f64 x, f64 s) { return __builtin_copysign(x, s); }
+static bool isinf_(f64 f) { return f - f != f - f && !isnan_(f); }
+
+// fdivmod is a // b and a % b as Python computes them (rt.go).
+static f64 fdivmod(f64 a, f64 b, f64 *mod) {
     if (b == 0) failc("division by zero");
     f64 m = math_Mod(a, b);
-    if (m != 0 && (m < 0) != (b < 0)) m += b;
+    f64 div = (a - m) / b;
+    if (m != 0) {
+        if ((b < 0) != (m < 0)) {
+            m += b;
+            div--;
+        }
+    } else {
+        m = copysign_(0, b);
+    }
+    *mod = m;
+    if (div != 0) {
+        f64 whole = math_Floor(div);
+        if (div - whole > 0.5) whole++;
+        return whole;
+    }
+    return copysign_(0, a / b);
+}
+
+f64 fmod(f64 a, f64 b) {
+    f64 m;
+    fdivmod(a, b, &m);
     return m;
 }
 
 f64 ffloorDiv(f64 a, f64 b) {
-    if (b == 0) failc("division by zero");
-    f64 m = fmod(a, b);
-    f64 d = (a - m) / b;
-    return math_Round(d);
+    f64 m;
+    return fdivmod(a, b, &m);
 }
 
 f64 fpow(f64 a, f64 b) {
     if (a == 0 && b < 0) failc("zero to a negative power");
     f64 r = math_Pow(a, b);
     if (isnan_(r) && !isnan_(a) && !isnan_(b)) failc("a negative number to a fractional power");
+    if (isinf_(r) && !isinf_(a) && !isinf_(b)) failf("%s ** %s is too large for a float", showFloat(a), showFloat(b));
     return r;
+}
+
+// mathResult is rt.go's: a result that is not a number, or infinite, is an error unless an argument
+// already was. n is the number of arguments (1 or 2).
+f64 mathResult(f64 r, Str *name, i64 n, f64 x, f64 y) {
+    if (!isnan_(r) && !isinf_(r)) return r;
+    f64 xs[2] = {x, y};
+    for (i64 i = 0; i < n; i++)
+        if (isnan_(xs[i]) || (isinf_(xs[i]) && !isnan_(r))) return r;
+    Str *shown = n == 1 ? showFloat(x) : rt_sprintf("%s, %s", showFloat(x), showFloat(y));
+    if (isnan_(r) || !(name->len == 3 && memcmp(name->p, "exp", 3) == 0)) failf("%s(%s) is not defined", name, shown);
+    failf("%s(%s) is too large for a float", name, shown);
+}
+
+// listAtCheck is the check of rt.go's listAt: an index that Go could compute when it compiles.
+i64 listAtCheck(i64 i, i64 n) {
+    if (i < 0 || i >= n) failf("index out of range [%d] with length %d", i, n);
+    return i;
 }
 
 f64 fsqrt(f64 a) {

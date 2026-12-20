@@ -1,0 +1,81 @@
+many.zepto:4:1: error: expected an expression, found `}`
+    }
+    ^
+    help: line 3 ends with `+`, so it goes on here: finish it there, or remove the `+`
+many.zepto:8:1: error: expected an expression, found `}`
+    }
+    ^
+    help: line 7 ends with `+`, so it goes on here: finish it there, or remove the `+`
+many.zepto:12:1: error: expected an expression, found `}`
+    }
+    ^
+    help: line 11 ends with `+`, so it goes on here: finish it there, or remove the `+`
+many.zepto:16:1: error: expected an expression, found `}`
+    }
+    ^
+    help: line 15 ends with `+`, so it goes on here: finish it there, or remove the `+`
+many.zepto:20:1: error: expected an expression, found `}`
+    }
+    ^
+    help: line 19 ends with `+`, so it goes on here: finish it there, or remove the `+`
+many.zepto:24:1: error: expected an expression, found `}`
+    }
+    ^
+    help: line 23 ends with `+`, so it goes on here: finish it there, or remove the `+`
+many.zepto:28:1: error: expected an expression, found `}`
+    }
+    ^
+    help: line 27 ends with `+`, so it goes on here: finish it there, or remove the `+`
+many.zepto:32:1: error: expected an expression, found `}`
+    }
+    ^
+    help: line 31 ends with `+`, so it goes on here: finish it there, or remove the `+`
+many.zepto:36:1: error: expected an expression, found `}`
+    }
+    ^
+    help: line 35 ends with `+`, so it goes on here: finish it there, or remove the `+`
+many.zepto:40:1: error: expected an expression, found `}`
+    }
+    ^
+    help: line 39 ends with `+`, so it goes on here: finish it there, or remove the `+`
+many.zepto:44:1: error: expected an expression, found `}`
+    }
+    ^
+    help: line 43 ends with `+`, so it goes on here: finish it there, or remove the `+`
+many.zepto:48:1: error: expected an expression, found `}`
+    }
+    ^
+    help: line 47 ends with `+`, so it goes on here: finish it there, or remove the `+`
+many.zepto:52:1: error: expected an expression, found `}`
+    }
+    ^
+    help: line 51 ends with `+`, so it goes on here: finish it there, or remove the `+`
+many.zepto:56:1: error: expected an expression, found `}`
+    }
+    ^
+    help: line 55 ends with `+`, so it goes on here: finish it there, or remove the `+`
+many.zepto:60:1: error: expected an expression, found `}`
+    }
+    ^
+    help: line 59 ends with `+`, so it goes on here: finish it there, or remove the `+`
+many.zepto:64:1: error: expected an expression, found `}`
+    }
+    ^
+    help: line 63 ends with `+`, so it goes on here: finish it there, or remove the `+`
+many.zepto:68:1: error: expected an expression, found `}`
+    }
+    ^
+    help: line 67 ends with `+`, so it goes on here: finish it there, or remove the `+`
+many.zepto:72:1: error: expected an expression, found `}`
+    }
+    ^
+    help: line 71 ends with `+`, so it goes on here: finish it there, or remove the `+`
+many.zepto:76:1: error: expected an expression, found `}`
+    }
+    ^
+    help: line 75 ends with `+`, so it goes on here: finish it there, or remove the `+`
+many.zepto:80:1: error: expected an expression, found `}`
+    }
+    ^
+    help: line 79 ends with `+`, so it goes on here: finish it there, or remove the `+`
+... and 5 more errors

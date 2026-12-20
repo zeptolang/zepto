@@ -1,0 +1,13 @@
+# What stands at the top level and is no declaration: the help says what was probably meant.
+MAX = 100
+
+route "/z" () -> str {
+    return "z"
+}
+
+print(MAX)
+
+fn main() {
+    let text = """
+    never closed
+}

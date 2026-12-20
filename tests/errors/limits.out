@@ -1,0 +1,18 @@
+limits.zepto:3:11: error: the limit 1e309 is too large
+        name: str(..1e309)
+              ^
+limits.zepto:5:11: error: the limits must be whole numbers: write 1e-3 without an exponent
+        half: int(..1e-3)
+              ^
+limits.zepto:6:12: error: the limit 1e309 is too large for a float
+        ratio: float(0.0..1e309)
+               ^
+limits.zepto:7:12: error: the limit 99999999999999999999999 is too large
+        count: int(0..99999999999999999999999)
+               ^
+limits.zepto:9:8: error: the limits must be whole numbers: write 1e30 without an exponent
+        m: big(1e30..)
+           ^
+limits.zepto:12:24: error: the limit 99999999999999999999999 is too large
+    route GET "/a" (limit: int(99999999999999999999999..100) = 50, tags: [str](..1e2) = body) -> str {
+                           ^

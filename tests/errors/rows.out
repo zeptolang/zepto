@@ -1,0 +1,20 @@
+rows.zepto:23:9: error: `p` is a copy of a part of a row, so this change is lost
+            p.qty += 1
+            ^
+    help: change the part through the row, as in `row.parts[i].qty += 1` or `row.tags.append(x)`, or put the changed copy back: `row.part = p`
+rows.zepto:26:5: error: `first` is a copy of a part of a row, so this change is lost
+        first.name = "first"
+        ^
+    help: change the part through the row, as in `row.parts[i].qty += 1` or `row.tags.append(x)`, or put the changed copy back: `row.part = first`
+rows.zepto:28:5: error: `m` is a copy of a part of a row, so this change is lost
+        m["x"] = m.get("x", 0) + 1
+        ^
+    help: change the part through the row, as in `row.parts[i].qty += 1` or `row.tags.append(x)`, or put the changed copy back: `row.part = m`
+rows.zepto:29:15: error: `heappush` changes its list, but a list of a row is changed through the row
+        heappush(b.heap, 5)
+                  ^
+    help: take it out, change it and put it back: `let h = row.heap`, `heappush(h, x)`, `row.heap = h`
+rows.zepto:30:10: error: `tag` changes its `xs`, but it gets a copy: a part of a row is changed through the row
+        tag(b.tags, "t")
+             ^
+    help: take it out, change it and put it back: `let x = row.part`, `tag(x)`, `row.part = x`

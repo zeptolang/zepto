@@ -1,0 +1,36 @@
+# The body of `call`: a str is sent as it is, as a form or a file would be; any other value as JSON.
+route POST "/import" (body: str, req: Request) -> {str: str} {
+    return {"lines": str(len(body.splitlines())), "first": body.splitlines()[0], "type": req.header("content-type") ?? "none"}
+}
+
+route POST "/names" (name: str = body) -> str {
+    return name
+}
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1])
+}
+
+test "a str is the text of the request" {
+    let got: {str: str} = parse_json(call("POST", "/import", body="name,qty\ntea,2\n").body)
+    assert got == {"lines": "2", "first": "name,qty", "type": "text/plain; charset=utf-8"}
+    let form: {str: str} = parse_json(call("POST", "/import", body="a=1&b=2", headers={"Content-Type": "application/x-www-form-urlencoded"}).body)
+    assert form["type"] == "application/x-www-form-urlencoded" and form["first"] == "a=1&b=2"
+}
+
+test "a str? is the text if there is one, and no body if it is none" {
+    let some: str? = "x,y"
+    let nothing: str? = none
+    let got: {str: str} = parse_json(call("POST", "/import", body=some).body)
+    assert got["first"] == "x,y" and got["type"] == "text/plain; charset=utf-8"
+    assert call("POST", "/names", body=nothing).status == 400
+}
+
+test "any other value is sent as JSON, and so is a str through to_json" {
+    assert call("POST", "/names", body={"name": "tea"}).body == "tea"
+    assert call("POST", "/names", body="{\"name\": \"cup\"}").body == "cup"
+    let quoted: {str: str} = parse_json(call("POST", "/import", body=to_json("a\nb")).body)
+    assert quoted["first"] == "\"a\\nb\"" and quoted["lines"] == "1"
+    let listed: {str: str} = parse_json(call("POST", "/import", body=["x"]).body)
+    assert listed["type"] == "application/json" and listed["first"] == "[\"x\"]"
+}

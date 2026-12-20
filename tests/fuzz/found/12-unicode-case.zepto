@@ -1,0 +1,5 @@
+# compiler-12: upper(), lower() and capitalize() skip Unicode special casing.
+# expect: output (Python)
+fn main() {
+    print("ß".upper(), "ﬁ".upper(), "ŉ".upper(), "İ".lower(), "ǆ".capitalize())
+}

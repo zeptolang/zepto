@@ -1,0 +1,8 @@
+# fake_fetch is for `zepto test` only.
+fn main() {
+    try {
+        fake_fetch("https://x.test/", Response("x"))
+    } catch e {
+        print(e)
+    }
+}

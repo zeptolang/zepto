@@ -127,11 +127,8 @@ func nativeCompile(files []*Source, dir bool, hint func(name string) string) (bi
 	prog := &Program{Files: files, Dir: dir, hint: hint}
 	src := ""
 	for i, f := range files {
-		one, perr := parseFile(f.Text, i)
-		if perr != nil {
-			d.list = append(d.list, *perr)
-			continue
-		}
+		one, errs := parseFile(f.Text, i)
+		d.list = append(d.list, errs...)
 		prog.add(one)
 		src += f.Text + "\n"
 	}
@@ -142,6 +139,7 @@ func nativeCompile(files []*Source, dir bool, hint func(name string) string) (bi
 	if len(prog.Routes) > 0 || strings.Contains(src, "Response") || strings.Contains(src, "Request") {
 		addPrelude(prog, webPrelude)
 	}
+	servicePrelude(prog, src)
 	if strings.Contains(src, "parse_date") || strings.Contains(src, "Date") {
 		addPrelude(prog, datePrelude)
 	}
@@ -217,8 +215,11 @@ type ngen struct {
 func nativeLower(p *Program) *native.Module {
 	g := &ngen{prog: p, m: &native.Module{Main: "f_main", Init: "init_globals"}, globals: map[*Sym]int64{}, fnames: map[*FnDecl]string{}, strs: map[string]string{}, variants: map[string]*Variant{}}
 	g.tg = &gen{prog: p, tuples: map[int]bool{}, helper: map[string]bool{}, imported: map[string]string{}}
-	if len(p.Routes) > 0 || p.usesTables {
+	if len(p.Routes) > 0 || p.usesTables || len(p.Migrates) > 0 || len(p.Drops) > 0 {
 		unsupported("a web service (routes and tables)")
+	}
+	if len(p.Everys) > 0 {
+		unsupported("`every`")
 	}
 	if len(p.Imports) > 0 {
 		unsupported("`import go`")
@@ -824,8 +825,16 @@ func assigns(xs []Expr) bool {
 }
 
 // goConst reports whether gen.go writes e as a Go constant expression of type float64, and its
-// value. Go folds such expressions itself, and its constants have no negative zero.
+// value. An expression of literals that gen.go's constFloat computes has the value it computes (inf,
+// NaN and -0.0 included); for the others Go folds the constant itself, and its constants have no
+// negative zero.
 func goConst(e Expr) (float64, bool) {
+	switch e.(type) {
+	case *FloatLit, *Unary, *Binary:
+		if v, ok := constFloat(e); ok && e.Type() != nil && prune(e.Type()).K == kFloat {
+			return v, true
+		}
+	}
 	fix := func(v float64) (float64, bool) {
 		if v == 0 {
 			v = 0
@@ -993,6 +1002,8 @@ func (g *ngen) expr(e Expr) nval {
 			return nval{g.op(native.OpIToF, native.F, x.r, native.NoReg), t}
 		case "big":
 			return nval{g.rt("bigOf", t, x.r), t}
+		case "bigfloat":
+			return nval{g.rt("bigToFloat", t, x.r), t}
 		}
 		return g.convData(e, x)
 	}
@@ -1529,7 +1540,7 @@ func (p *tparser) args() []*tnode {
 }
 
 // floatResult lists the runtime functions that return a float.
-var floatResult = map[string]bool{"fsqrt": true, "roundTo": true, "float64": true, "bigToFloat": true, "strToFloat": true, "sumFloat": true}
+var floatResult = map[string]bool{"fsqrt": true, "roundTo": true, "float64": true, "bigToFloat": true, "strToFloat": true, "sumFloat": true, "sumFloatFrom": true, "fdiv": true, "mathResult": true}
 
 func (g *ngen) tnode(n *tnode, a []nval, name string, want *Type) nval {
 	switch n.kind {

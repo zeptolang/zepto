@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -28,18 +29,17 @@ type formatter struct {
 }
 
 func formatSource(src string) (text string, err *Diag) {
-	defer func() {
-		if r := recover(); r != nil {
-			se, ok := r.(syntaxError)
-			if !ok {
-				panic(r)
-			}
-			err = &se.d
-		}
-	}()
 	toks, comments := lexAll(src, Pos{Line: 1, Col: 1}, false)
 	p := newParser(toks)
-	p.program()
+	prog := p.program()
+	if len(p.errs) > 0 {
+		return "", &p.errs[0]
+	}
+	if slices.Contains(prog.names(), "assert") { // the file has its own assert: `assert (x)` is a call of it
+		for i := range p.lay.calls {
+			delete(p.lay.spaced, i)
+		}
+	}
 	f := &formatter{src: src, toks: toks, lay: p.lay, comments: map[int][]Comment{}}
 	for _, c := range comments {
 		// a comment belongs to the next token that is not a line end
@@ -95,6 +95,9 @@ func (f *formatter) body(lo, hi, ind int, kind string) string {
 		end, text, big := hi, "", false
 		if !last {
 			end = i + 1
+			if c, ok := f.lay.blocks[i]; ok { // a block that is a statement by itself: { ... }
+				end = c + 1
+			}
 			for end < hi && !f.lay.starts[end] {
 				if c, ok := f.lay.blocks[end]; ok {
 					end = c
@@ -433,10 +436,14 @@ func (f *formatter) space(p, i int) bool {
 		return true
 	case a.is("(") || a.is("[") || a.is("{") || a.is(".") || a.is("~"):
 		return false
+	case b.is(".") && (a.Kind == tInt || a.Kind == tFloat): // 2 .0 is a field of 2, and must not become 2.0
+		return true
 	case b.is(")") || b.is("]") || b.is("}") || b.is(",") || b.is(".") || b.is(":") || b.is("!") || b.is("?"):
 		return false
 	case b.is("(") || b.is("["):
 		return !f.operand(p) && !a.is("fn")
+	case (a.is("-") || a.is("+")) && b.Kind == tOp && b.Text == a.Text: // - -x must not become --x
+		return true
 	case a.is("-") || a.is("+"): // a sign is written without a space
 		q := p - 1
 		for q >= 0 && f.toks[q].Kind == tNL {

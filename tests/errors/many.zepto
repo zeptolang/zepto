@@ -1,0 +1,103 @@
+# More broken declarations than are shown: the list ends after 20.
+fn f0() {
+    let x = 0 +
+}
+
+fn f1() {
+    let x = 1 +
+}
+
+fn f2() {
+    let x = 2 +
+}
+
+fn f3() {
+    let x = 3 +
+}
+
+fn f4() {
+    let x = 4 +
+}
+
+fn f5() {
+    let x = 5 +
+}
+
+fn f6() {
+    let x = 6 +
+}
+
+fn f7() {
+    let x = 7 +
+}
+
+fn f8() {
+    let x = 8 +
+}
+
+fn f9() {
+    let x = 9 +
+}
+
+fn f10() {
+    let x = 10 +
+}
+
+fn f11() {
+    let x = 11 +
+}
+
+fn f12() {
+    let x = 12 +
+}
+
+fn f13() {
+    let x = 13 +
+}
+
+fn f14() {
+    let x = 14 +
+}
+
+fn f15() {
+    let x = 15 +
+}
+
+fn f16() {
+    let x = 16 +
+}
+
+fn f17() {
+    let x = 17 +
+}
+
+fn f18() {
+    let x = 18 +
+}
+
+fn f19() {
+    let x = 19 +
+}
+
+fn f20() {
+    let x = 20 +
+}
+
+fn f21() {
+    let x = 21 +
+}
+
+fn f22() {
+    let x = 22 +
+}
+
+fn f23() {
+    let x = 23 +
+}
+
+fn f24() {
+    let x = 24 +
+}
+
+fn main() {
+}

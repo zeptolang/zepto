@@ -47,6 +47,14 @@ test "fails: no comparison" {
     assert done or len(names) > 0
 }
 
+test "fails: long values" {
+    assert list(range(200)) == list(range(201))
+}
+
+test "fails: long text" {
+    assert "ab" * 400 + "c" == "ab" * 401
+}
+
 test "fails: a message that is computed" {
     assert served == 1, f"{served} requests were served"
 }

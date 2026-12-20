@@ -2,6 +2,9 @@
 self) is taken for read-only, so many of them run at the same time: Go's race detector reports data
 races, increments are lost, and nothing is stored. SPEC: "Requests behave as if they ran one after
 the other"."""
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "found"))
 from found import Checks, compile_or_fixed, races, service, start, verdict
 
 prog = compile_or_fixed(service('''

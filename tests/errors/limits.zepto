@@ -1,0 +1,22 @@
+# The limits of a rule are numbers of the type they limit.
+struct In {
+    name: str(..1e309)
+    size: int(1e3..)
+    half: int(..1e-3)
+    ratio: float(0.0..1e309)
+    count: int(0..99999999999999999999999)
+    n: big(0..99999999999999999999999)
+    m: big(1e30..)
+}
+
+route GET "/a" (limit: int(99999999999999999999999..100) = 50, tags: [str](..1e2) = body) -> str {
+    return "x"
+}
+
+route POST "/b" (body: In) -> str {
+    return body.name
+}
+
+fn main() {
+    serve(port=8000, data="data")
+}

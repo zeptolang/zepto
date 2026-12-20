@@ -5,6 +5,7 @@
 #include "rt.h"
 #include "strings.h"
 #include "unicase.h"
+#include "uni.h"
 
 #define RUNE_ERROR 0xFFFD
 #define MAX_INT ((i64)0x7fffffffffffffff)
@@ -260,6 +261,7 @@ Str *quote(Str *s) {
         i64 w = decode(p + i, n - i, &r);
         if (r == q || r == '\\' || r == '\n' || r == '\t' || r == '\r') len += 2;
         else if (r < 32 || r == 127 || (r == RUNE_ERROR && w == 1)) len += 4;
+        else if (!rune_isprint(r)) len += rune_escape(r, NULL);
         else len += w;
         i += w;
     }
@@ -279,6 +281,8 @@ Str *quote(Str *s) {
             *b++ = 'x';
             *b++ = (u8)hexdig[p[i] >> 4];
             *b++ = (u8)hexdig[p[i] & 15];
+        } else if (!rune_isprint(r)) { // as Python's repr: a separator or an invisible character is written out
+            b += rune_escape(r, b);
         } else {
             memcpy(b, p + i, w);
             b += w;
@@ -416,6 +420,8 @@ static i64 repeat_len(i64 len, i64 count) {
     u64 r;
     if (__builtin_mul_overflow((u64)len, (u64)count, &r) || r > (u64)MAX_INT)
         failc("strings: Repeat output length overflow");
+    if (r > (u64)1 << 48) failc("makeslice: len out of range"); // more than Go can allocate
+
     return (i64)r;
 }
 
@@ -600,21 +606,16 @@ List *str_split(Str *s) {
     return l;
 }
 
-static Str *trim_cr(Str *s, i64 a, i64 b) {
-    if (b > a && s->p[b - 1] == '\r') b--;
-    return slice(s, a, b);
-}
-
+// A line ends with \n, \r\n or \r.
 List *str_splitlines(Str *s) {
     List *l = list_new(0, 8, SCAN);
     for (i64 at = 0; at < s->len;) {
-        i64 i = index_of(s->p + at, s->len - at, (const u8 *)"\n", 1);
-        if (i < 0) {
-            list_push(l, (u64)trim_cr(s, at, s->len));
-            break;
-        }
-        list_push(l, (u64)trim_cr(s, at, at + i));
-        at += i + 1;
+        i64 i = at;
+        while (i < s->len && s->p[i] != '\n' && s->p[i] != '\r') i++;
+        list_push(l, (u64)slice(s, at, i));
+        if (i == s->len) break;
+        if (s->p[i] == '\r' && i + 1 < s->len && s->p[i + 1] == '\n') i++;
+        at = i + 1;
     }
     return l;
 }
@@ -705,6 +706,18 @@ Str *str_rstrip_(Str *s, Str *c) {
 }
 
 // --- classes ---
+
+// bytes_ is the reverse of str_bytes: a str of exactly these bytes, which need not be UTF-8.
+Str *bytes_(List *xs) {
+    u8 *b;
+    Str *s = str_buf(xs->len, &b);
+    for (i64 i = 0; i < xs->len; i++) {
+        i64 x = ((i64 *)xs->data)[i];
+        if (x < 0 || x > 255) failf("bytes: %d is not a byte (0..255)", x);
+        b[i] = (u8)x;
+    }
+    return s;
+}
 
 List *str_bytes(Str *s) {
     List *l = list_new(s->len, 8, ATOMIC);
@@ -872,11 +885,18 @@ static int big_syntax(Str *t, i64 base) {
     return 1;
 }
 
+static bool has_underscore(Str *s) {
+    for (i64 i = 0; i < s->len; i++)
+        if (s->p[i] == '_') return true;
+    return false;
+}
+
 i64 intBase(Str *s, i64 base) {
     i64 n;
-    if (!parse_int_base(s, base, &n)) {
+    Str *plain = uni_plain_digits(str_strip(s));
+    if (!parse_int_base(plain, base, &n)) {
         Str *t = str_strip(s);
-        if (big_syntax(t, base)) failf("%s does not fit in an int (use big)", t);
+        if (big_syntax(plain, base) && !has_underscore(plain)) failf("%s does not fit in an int (use big)", t);
         failf("invalid number for int: %s", quote(s));
     }
     return n;
@@ -888,7 +908,7 @@ i64 strToIntBase(Str *s) { return intBase(s, 10); }
 
 void *parse_int(Str *s) {
     i64 n;
-    return parse_int_base(s, 10, &n) ? rt_box((u64)n) : 0;
+    return parse_int_base(uni_plain_digits(str_strip(s)), 10, &n) ? rt_box((u64)n) : 0;
 }
 
 static int parse_float_(Str *s0, f64 *out) {
@@ -904,13 +924,13 @@ static int parse_float_(Str *s0, f64 *out) {
 
 f64 strToFloat(Str *s) {
     f64 f;
-    if (!parse_float_(s, &f)) failf("invalid number for float: %s", quote(s));
+    if (!parse_float_(uni_plain_digits(str_strip(s)), &f)) failf("invalid number for float: %s", quote(s));
     return f;
 }
 
 void *parse_float(Str *s) {
     f64 f;
-    if (!parse_float_(s, &f)) return 0;
+    if (!parse_float_(uni_plain_digits(str_strip(s)), &f)) return 0;
     u64 u;
     memcpy(&u, &f, 8);
     return rt_box(u);

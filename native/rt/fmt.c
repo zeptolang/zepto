@@ -125,7 +125,8 @@ static Str *trim_zeros(Str *m) {
     return str_new(m->p, n);
 }
 
-static Str *general(f64 a, i64 prec, int point) {
+// general is the format g; all keeps the zeros at the end (the flag #).
+static Str *general(f64 a, i64 prec, int point, int all) {
     Str *s = formatFloat(a, 'e', prec - 1);
     i64 e = index_byte(s, 'e');
     // strconv.Atoi of the exponent: a sign and at least two digits
@@ -133,9 +134,13 @@ static Str *general(f64 a, i64 prec, int point) {
     for (i64 i = e + 2; i < s->len; i++) exp = exp * 10 + (s->p[i] - '0');
     if (s->p[e + 1] == '-') exp = -exp;
     i64 limit = point ? prec - 1 : prec;
-    if (exp < -4 || exp >= limit) return rt_cat(trim_zeros(str_new(s->p, e)), str_new(s->p + e, s->len - e));
+    if (exp < -4 || exp >= limit) {
+        Str *m = str_new(s->p, e);
+        return rt_cat(all ? m : trim_zeros(m), str_new(s->p + e, s->len - e));
+    }
     i64 p = prec - 1 - exp;
-    Str *d = trim_zeros(formatFloat(a, 'f', p > 0 ? p : 0));
+    Str *d = formatFloat(a, 'f', p > 0 ? p : 0);
+    if (!all) d = trim_zeros(d);
     if (point && index_byte(d, '.') < 0) d = rt_cat(d, lit(".0", 2));
     return d;
 }
@@ -152,7 +157,10 @@ Str *fmtFloat(f64 x, Str *fill, i64 flags, i64 width, i64 prec) {
     memcpy(&a, &u, 8);
     if (nan || inf) {
         f.zero = 0;
-        return number(&f, neg, "", 0, showFloat(a));
+        Str *d = showFloat(a);
+        if (f.typ == 'E' || f.typ == 'F' || f.typ == 'G') d = str_upper(d);
+        else if (f.typ == '%') d = rt_cat(d, lit("%", 1));
+        return number(&f, neg, "", 0, d);
     }
     i64 p = f.prec < 0 ? 6 : f.prec;
     Str *d;
@@ -170,11 +178,11 @@ Str *fmtFloat(f64 x, Str *fill, i64 flags, i64 width, i64 prec) {
         break;
     case 'g':
     case 'G':
-        d = general(a, p > 1 ? p : 1, 0);
+        d = general(a, p > 1 ? p : 1, 0, (int)f.alt);
         if (f.typ == 'G') d = str_upper(d);
         break;
     default:
-        d = f.prec < 0 ? showFloat(a) : general(a, p > 1 ? p : 1, 1);
+        d = f.prec < 0 ? showFloat(a) : general(a, p > 1 ? p : 1, 1, (int)f.alt);
     }
     return number(&f, neg, "", 0, d);
 }

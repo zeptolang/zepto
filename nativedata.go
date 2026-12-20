@@ -8,6 +8,7 @@ package main
 
 import (
 	"encoding/binary"
+	"strings"
 
 	"github.com/zeptolang/zepto/native"
 )
@@ -257,6 +258,9 @@ func (g *ngen) exprData(e Expr) nval {
 			}
 			return nval{g.rt("strAt", t, a[0].r, a[1].r), t}
 		case kList:
+			if lit == nil && !computedIndex(e.I) { // as gen.go's listAt: the error names the length also for a negative index
+				g.rt("listAtCheck", tyInt, a[1].r, g.listLen(a[0].r))
+			}
 			return g.elemLoad(a[0].r, g.listIndex(a[0].r, a[1], e.I), t)
 		case kMap:
 			return g.unword(g.rt("map_at", tyInt, a[0].r, g.word(a[1])), t)
@@ -791,6 +795,9 @@ func (g *ngen) tmethod(n *tnode, a []nval, name string) nval {
 		case "len":
 			return nval{g.load(recv.r, 0, tyInt).r, tyInt}
 		case "add", "remove", "discard":
+			if k := et.K; n.name == "remove" && k != kInt && k != kStr && k != kBool && k != kFloat {
+				unsupported("`remove` on a set of %s", et) // its error names the element as fmt.Sprint would
+			}
 			g.rt("set_"+n.name, nil, recv.r, g.word(args[0]))
 			return void
 		case "update":
@@ -830,6 +837,20 @@ func (g *ngen) tcall(n *tnode, a []nval, name string) (nval, bool) {
 	arg := func(i int) nval { return g.tnode(n.args[i], a, name, nil) }
 	void := nval{native.NoReg, tyVoid}
 	switch n.name {
+	case "math1", "math2": // math1("sin", math.Sin, $0): the function, then rt.go's mathResult
+		if len(n.args) < 3 || n.args[0].kind != "str" || n.args[1].kind != "name" || !strings.HasPrefix(n.args[1].name, "math.") {
+			unsupported("`%s`", name)
+		}
+		var xs []native.Reg
+		for i := range n.args[2:] {
+			xs = append(xs, arg(2+i).r)
+		}
+		r := g.rt(strings.ReplaceAll(n.args[1].name, ".", "_"), tyFloat, xs...)
+		y := g.fconst(0)
+		if len(xs) == 2 {
+			y = xs[1]
+		}
+		return nval{g.rt("mathResult", tyFloat, r, g.str(n.args[0].name), g.konst(int64(len(xs))), xs[0], y), tyFloat}, true
 	case "len":
 		return nval{g.load(arg(0).r, 0, tyInt).r, tyInt}, true
 	case "listIndex", "listCount", "listRemove":
@@ -1006,6 +1027,22 @@ func (g *ngen) assert(s *AssertStmt) {
 	g.rt("assertFail", nil, g.str(s.Text), msg, g.konst(flag), shown[0], shown[1], g.konst(structs))
 	g.dead()
 	g.enter(ok)
+}
+
+// computedIndex is gen.go's test for an index that Go cannot compute when it compiles: one that reads
+// a variable, a field or an element.
+func computedIndex(i Expr) bool {
+	computed := false
+	visit(i, func(n any) bool {
+		switch n := n.(type) {
+		case *Ident:
+			computed = computed || n.Sym != nil
+		case *Field, *Index:
+			computed = true
+		}
+		return !computed
+	})
+	return computed
 }
 
 // oneByteExpr reports whether e is a str of one byte whose byte can be read directly: an ASCII

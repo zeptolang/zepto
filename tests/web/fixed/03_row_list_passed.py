@@ -2,6 +2,9 @@
 silently not changed: the call works on a copy, and the route answers as if it had worked. SPEC:
 "passing [a list] does not copy it"; only `let t = row.tags` is a copy. Either the row changes (and
 is stored), or the compiler should refuse the call."""
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "found"))
 from found import Checks, compile_or_fixed, service, start, verdict
 
 prog = compile_or_fixed(service('''

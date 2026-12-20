@@ -1,0 +1,16 @@
+rule_unchecked.zepto:6:32: error: a rule inside a tuple is never checked
+    struct Grant { who: str, what: (Role, int) }
+                                   ^
+    help: use a struct with a field for it
+rule_unchecked.zepto:8:24: error: a rule inside a tuple is never checked
+    struct Inner { pairs: [(str, Role)] }
+                           ^
+    help: use a struct with a field for it
+rule_unchecked.zepto:28:12: error: `parse_json` does not check the rule of this type
+        let r: Role = parse_json("\"boss\"")
+               ^
+    help: read it into a struct that has a field of this type
+rule_unchecked.zepto:29:13: error: `parse_json` does not check the rule of this type
+        let rs: [Role] = parse_json("[\"boss\"]")
+                ^
+    help: read it into a struct that has a field of this type

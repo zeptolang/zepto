@@ -221,8 +221,10 @@ def run_programs(ctx, progs, n):
 
 # --- zepto fmt ---
 
-def comments(s):  # as tests/fmt_check.py: `//` comments become `#` comments
-    return sorted(m.strip("#/ ") for m in re.findall(r"(?m)^\s*(?:#|//).*$|  +#.*$", s) for m in [m.strip()])
+def comments(s):  # `#` comments, and `//` comments at the start of a line (fmt makes them `#` comments)
+    out = [t.strip().strip("#").strip() for k, t in mutate.tokens(s) if k == "com"]
+    out += [m.strip().strip("/ ") for m in re.findall(r"(?m)^\s*//.*$", s)]
+    return sorted(out)
 
 
 def strip_lines(go):
@@ -556,10 +558,13 @@ def corpus(ctx):
 
 
 def messy(src, r):
-    """The same program with random indentation and spaces at the ends of lines."""
+    """The same program with random indentation, spaces at the ends of lines, and comments."""
     out = []
-    for line in src.decode().split("\n"):
-        out.append(r.choice(["", "\t", "   ", " " * 9]) + line.strip() + r.choice(["", "  ", "\t"]))
+    for i, line in enumerate(src.decode().split("\n")):
+        if r.random() < 0.08:
+            out.append(r.choice(["", "  "]) + f"# comment {i}")
+        end = f"  # note {i}" if r.random() < 0.08 and line.strip() else ""
+        out.append(r.choice(["", "\t", "   ", " " * 9]) + line.strip() + end + r.choice(["", "  ", "\t"]))
     return "\n".join(out).encode()
 
 

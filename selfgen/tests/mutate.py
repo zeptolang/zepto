@@ -135,11 +135,27 @@ def body(zepto, part, n, seed, models, nrand, jobs, only, log, zdiff, zrand, rt,
     os.makedirs(rdir2)
 
     def reference(ip):
+        # A mutant may write anywhere it is told to (swapped -o and PATH): every program is a read-only
+        # copy in the work folder (a file with the other .zepto files next to it, for the hints), and so
+        # are the texts and executables of the Go generator.
         k, p = ip
-        if p.endswith(".pith"):
-            q = os.path.join(rdir2, f"{k}.zepto")
-            shutil.copyfile(p, q)
-            p = q
+        home = os.path.join(rdir2, f"p{k}")
+        os.makedirs(home)
+        if os.path.isdir(p):
+            q = os.path.join(home, os.path.basename(p))
+            shutil.copytree(p, q)
+        else:
+            src = os.path.dirname(p)
+            for f in os.listdir(src):
+                if f.endswith(".zepto") and os.path.isfile(os.path.join(src, f)):
+                    shutil.copyfile(os.path.join(src, f), os.path.join(home, f))
+            q = os.path.join(home, os.path.basename(p)[:-5] + ".zepto" if p.endswith(".pith") else os.path.basename(p))
+            if p.endswith(".pith"):
+                shutil.copyfile(p, q)
+        p = q
+        for r, _, fs in os.walk(home):
+            for f in fs:
+                os.chmod(os.path.join(r, f), 0o444)
         out = {}
         for target in ["linux/arm64", "darwin/arm64"]:
             ir, exe = os.path.join(rdir2, f"{k}-{target[:5]}.ir"), os.path.join(rdir2, f"{k}-{target[:5]}.bin")
@@ -149,6 +165,9 @@ def body(zepto, part, n, seed, models, nrand, jobs, only, log, zdiff, zrand, rt,
 
     with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
         ref = list(pool.map(reference, enumerate(progs)))
+    for r, _, fs in os.walk(rdir2):
+        for f in fs:
+            os.chmod(os.path.join(r, f), 0o444)
     if part == "selfnative":
         ref = [x for x in ref if x[1]["linux/arm64"][0] == 0]
 
@@ -160,7 +179,7 @@ def body(zepto, part, n, seed, models, nrand, jobs, only, log, zdiff, zrand, rt,
                 mine = os.path.join(d, f"m{threading.get_ident()}.ir")
                 s = subprocess.run([zc, "emit-ir", p, "-o", mine], env=dict(os.environ, ZEPTO_TARGET="linux/arm64"), capture_output=True, timeout=30)
                 if code == 0:
-                    same = s.returncode == 0 and open(mine, "rb").read() == open(ir, "rb").read()
+                    same = s.returncode == 0 and os.path.exists(mine) and open(mine, "rb").read() == open(ir, "rb").read()
                 else:
                     same = s.returncode == code and s.stderr == err
                 if os.path.exists(mine): os.remove(mine)
@@ -169,12 +188,30 @@ def body(zepto, part, n, seed, models, nrand, jobs, only, log, zdiff, zrand, rt,
                 _, _, ir, exe = out[target]
                 mine = os.path.join(d, f"m{threading.get_ident()}.bin")
                 s = subprocess.run([zc, "link", ir, "-o", mine, "--rt", rt], capture_output=True, timeout=30)
-                same = s.returncode == 0 and open(mine, "rb").read() == open(exe, "rb").read()
+                same = s.returncode == 0 and os.path.exists(mine) and open(mine, "rb").read() == open(exe, "rb").read()
                 if os.path.exists(mine): os.remove(mine)
                 if not same:
                     return False
             return True
         except subprocess.TimeoutExpired:
+            return False
+
+    built = next(x for x in ref if x[1]["linux/arm64"][0] == 0)
+
+    def cli_ok(zc):
+        """The checks of the command line in diff.py: wrong ones give the usage and 2, link works."""
+        p, out = built
+        try:
+            for args in [[], ["build"], ["emit-ir", p], ["frob", p], ["link", out["linux/arm64"][2]], ["emit-ir", p, "-o"], ["build", p, p]]:
+                r = subprocess.run([zc] + args, capture_output=True, timeout=30, cwd=root)
+                if r.returncode != 2 or not r.stderr.startswith(b"usage: zc "):
+                    return False
+            d = tempfile.mkdtemp(dir=work)
+            r = subprocess.run([zc, "link", out["linux/arm64"][2], "-o", os.path.join(d, "x")], capture_output=True, timeout=30, cwd=root)
+            same = r.returncode == 0 and open(os.path.join(d, "x"), "rb").read() == open(out["linux/arm64"][3], "rb").read()
+            shutil.rmtree(d)
+            return same
+        except (subprocess.TimeoutExpired, FileNotFoundError):
             return False
 
     # the programs zc itself gets right (not web services, not `import go`: see diff.py)
@@ -213,11 +250,21 @@ def body(zepto, part, n, seed, models, nrand, jobs, only, log, zdiff, zrand, rt,
         if b is None or b.returncode != 0:
             shutil.rmtree(d)
             return (m, old, "not built", "")
+        # first the corpus as it was (verdict "caught"), then what was added for missed mutants: the cases
+        # named m-*.zepto and the checks of the command line (verdict "added")
         verdict, why = "missed", ""
-        for p, out in ref:
+        added = [x for x in ref if os.path.basename(x[0]).startswith("m-")]
+        for p, out in [x for x in ref if x not in added]:
             if not agrees(zc, d, p, out):
-                verdict, why = "caught", os.path.relpath(p, root)
+                verdict, why = "caught", os.path.relpath(p, work)
                 break
+        if verdict == "missed":
+            for p, out in added:
+                if not agrees(zc, d, p, out):
+                    verdict, why = "added", os.path.basename(p)
+                    break
+        if verdict == "missed" and not cli_ok(zc):
+            verdict, why = "added", "the command line of zc (as diff.py checks it)"
         shutil.rmtree(d)
         return (m, old, verdict, why)
 
@@ -226,18 +273,18 @@ def body(zepto, part, n, seed, models, nrand, jobs, only, log, zdiff, zrand, rt,
     with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
         for (m, old, verdict, why) in pool.map(run, todo):
             mid, f, k, kind, new = m
-            c = count.setdefault(f, {"caught": 0, "not built": 0, "missed": 0})
+            c = count.setdefault(f, {"caught": 0, "not built": 0, "added": 0, "missed": 0})
             c[verdict] += 1
             line = f"{verdict.upper()} {mid} {why}\n    - {old.strip()}\n    + {new.strip()}"
             print(line, flush=True)
             if log: log.write(line + "\n")
-    print(f"\n{part}: mutants per file (caught by the comparison / zc not built / missed)")
-    tot = {"caught": 0, "not built": 0, "missed": 0}
+    print(f"\n{part}: mutants per file (caught by the corpus / zc not built / caught only by the m-* cases and the command line / missed)")
+    tot = {"caught": 0, "not built": 0, "added": 0, "missed": 0}
     for f in files:
-        c = count.get(f, {"caught": 0, "not built": 0, "missed": 0})
-        print(f"  {f}: {c['caught']} / {c['not built']} / {c['missed']}")
+        c = count.get(f, {"caught": 0, "not built": 0, "added": 0, "missed": 0})
+        print(f"  {f}: {c['caught']} / {c['not built']} / {c['added']} / {c['missed']}")
         for x in tot: tot[x] += c[x]
-    print(f"  total {sum(tot.values())}: {tot['caught']} / {tot['not built']} / {tot['missed']}")
+    print(f"  total {sum(tot.values())}: {tot['caught']} / {tot['not built']} / {tot['added']} / {tot['missed']}")
 
 
 main()

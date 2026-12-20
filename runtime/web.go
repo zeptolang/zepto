@@ -745,8 +745,10 @@ func fetch_(address, method, body string, headers *Map[string, string], timeout 
 	if run != nil {
 		run.waited = true // from now on hashes stay under the lock: the route never runs twice
 		goEnter()
-		a, why = fetchNow(address, method, body, h, timeout)
-		goLeave()
+		func() {
+			defer goLeave() // also if fetchNow panics: the lock must be held again when the panic arrives
+			a, why = fetchNow(address, method, body, h, timeout)
+		}()
 	} else {
 		a, why = fetchNow(address, method, body, h, timeout)
 	}

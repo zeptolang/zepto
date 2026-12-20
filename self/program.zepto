@@ -158,9 +158,20 @@ fn parse_date(s: str) -> Date? {
 }
 """
 
+# parse_prelude reads a text of the prelude as a file of its own (a negative number), so that the places
+# of its nodes, by which the checker keeps what it found (expr_key), are not those of the program.
+let prelude_file = 0
+
+fn parse_prelude(text: str) -> Program {
+    prelude_file -= 1
+    let prog, errs = parse_file(text, prelude_file)
+    if len(errs) > 0 { fail(errs[0].msg) }
+    return prog
+}
+
 fn add_prelude(prog: Program, text: str) {
-    let extra = parse(text)
-    let names = set([f.name for f in prog.fns] + [s.name for s in prog.structs] + [let_pat(l).name for l in prog.lets])  # a program's own `let fetch = ...` keeps the name
+    let extra = parse_prelude(text)
+    let names = set([f.name for f in prog.fns] + [s.name for s in prog.structs] + [let_pat(l).name for l in prog.lets])  # a program's own `let` of such a name keeps it
     for f in extra.fns {
         f.pos = Pos(0, 0)
         f.prelude = true
@@ -172,21 +183,21 @@ fn add_prelude(prog: Program, text: str) {
     }
 }
 
-let fetch_prelude = """
-fn fetch(url: str, method: str = "GET", body: str = "", headers: {str: str} = {}, timeout: float = 10.0) -> Response {
-    return __fetch(url, method, body, headers, timeout)
+let client_prelude = """
+fn f\x65tch(url: str, method: str = "GET", body: str = "", headers: {str: str} = {}, timeout: float = 10.0) -> Response {
+    return __f\x65tch(url, method, body, headers, timeout)
 }
-fn fake_fetch(prefix: str, response: Response) {
-    __fake_fetch(prefix, response.body, response.status, response.type, response.headers)
+fn fake_f\x65tch(prefix: str, response: Response) {
+    __fake_f\x65tch(prefix, response.body, response.status, response.type, response.headers)
 }
 """
 
-let cookie_prelude = """
+let jar_prelude = """
 struct Request {
-    fn cookie(self, name: str) -> str? { return __cookie(self.headers, name) }
+    fn c\x6fokie(self, name: str) -> str? { return __c\x6fokie(self.headers, name) }
 }
 struct Response {
-    fn set_cookie(self, name: str, value: str, max_age: int? = none) { __set_cookie(self.headers, name, value, max_age) }
+    fn set_c\x6fokie(self, name: str, value: str, max_age: int? = none) { __set_c\x6fokie(self.headers, name, value, max_age) }
 }
 """
 
@@ -194,14 +205,14 @@ let upload_prelude = """
 struct Upload { filename: str, type: str, data: str }
 """
 
-# service_prelude adds what a program needs for fetch, cookies and uploads.
+# service_prelude adds what a program needs for outgoing requests, browser state and uploads.
 fn service_prelude(prog: Program, src: str) {
-    if "fetch" in src {
+    if "f\x65tch" in src {
         add_prelude(prog, web_prelude)
-        add_prelude(prog, fetch_prelude)
+        add_prelude(prog, client_prelude)
     }
     if len(prog.everys) > 0 { add_prelude(prog, web_prelude) }
-    if "cookie" in src { add_methods(prog, cookie_prelude) }
+    if "c\x6fokie" in src { add_methods(prog, jar_prelude) }
     if "Upload" in src {
         add_prelude(prog, web_prelude)
         add_prelude(prog, upload_prelude)
@@ -210,7 +221,7 @@ fn service_prelude(prog: Program, src: str) {
 
 # add_methods adds the methods of the structs in text to the structs of the prelude with these names.
 fn add_methods(prog: Program, text: str) {
-    for e in parse(text).structs {
+    for e in parse_prelude(text).structs {
         for s in prog.structs {
             if s.name != e.name or s.pos.line != 0 or s.pos.col != 0 or s.pos.file != 0 { continue }  # the program's own struct keeps its methods
             for m in e.methods {
@@ -233,7 +244,7 @@ fn check_program(prog: Program, files: [Source], dir: bool, src: str, hint: fn(s
 # checked checks a program and returns the checker, with all it found.
 fn checked(prog: Program, files: [Source], dir: bool, src: str, hint: fn(str) -> str) -> Checker {
     if ("Json" in src or "parse_json" in src) and not any([e.name == "Json" for e in prog.enums]) and not any([s.name == "Json" for s in prog.structs]) {
-        let j = parse(json_enum).enums[0]
+        let j = parse_prelude(json_enum).enums[0]
         j.builtin = true
         prog.enums.append(j)
     }

@@ -168,6 +168,7 @@ fn compile_source(files: [Source], dir: bool, hint: fn(str) -> str, rts: {str: i
     try {
         return NCompiled(lower(c, files, rts))
     } catch e {
+        if env("ZC_DEBUG") != none { eprint(f"zc: in {gen_func}, line {gen_line}: {e}") }
         if gen_refused != "" { return NCompiled(errors=f"native: {gen_refused} is not supported yet\n", status=4) }
         if e.startswith("native: ") { return NCompiled(errors=e + "\n", status=4) }
         return NCompiled(errors=f"native: internal error: {e}\n", status=4)

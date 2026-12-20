@@ -6,6 +6,8 @@
 
 # The reason of the refusal while the generator stops (fail carries only a message).
 let gen_refused = ""
+let gen_func = ""
+let gen_line = 0  # the function being translated, for ZC_DEBUG=1
 
 fn refuse(what: str) -> str {
     gen_refused = what
@@ -145,6 +147,7 @@ struct NG {
 
     fn at(self, p: Pos) {
         self.pos = p
+        if p.line > 0 { gen_line = p.line }
     }
 
     fn reg(self, t: Type) -> int {
@@ -249,6 +252,7 @@ struct NG {
 
     fn start(self, name: str, params: [(str, Type)], ret: Type) {
         self.f = Func(name)
+        gen_func = name
         self.m.funcs.append(self.f)
         self.enter(self.new_block())
         self.vars = {}

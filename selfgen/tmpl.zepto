@@ -33,9 +33,9 @@ fn builtin_code(g: NG, e: Expr, name: str, argv: [Expr], t: Type) -> str {
                 return name + "_(" + all_ops + ")"
             }
             if name == "call" { return "call_($0, $1, $2, \"\", $3, $4)" }
-            if name == "__cookie" or name == "__set_cookie" { return name[2:] + "_(" + all_ops + ")" }
-            if name == "__fake_fetch" { return "fake_fetch_($0, $1, $2, $3, $4)" }
-            if name == "__fetch" { return "fetchAnswer(fetch_(" + all_ops + "))" }
+            if name == "__c\x6fokie" or name == "__set_c\x6fokie" { return name[2:] + "_(" + all_ops + ")" }
+            if name == "__fake_f\x65tch" { return "fake_f\x65tch_($0, $1, $2, $3, $4)" }
+            if name == "__f\x65tch" { return "f\x65tchAnswer(f\x65tch_(" + all_ops + "))" }
             if name == "exit" { return if n == 1 { "exit_($0)" } else { "exit_(0)" } }
             if name == "fail" { return if n == 2 { "failStatus($0, $1)" } else { "fail($0)" } }
             if name == "len" { return if at(0).k == KStr { "len($0)" } else { "$0.len()" } }

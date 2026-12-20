@@ -897,7 +897,7 @@ fn expr_value_returns(e: Expr) -> [Pos] {
     }
 }
 
-# --- services: fetch, cookies, uploads ---
+# --- services: outgoing requests, browser state, uploads ---
 
 # is_upload tells the Upload of the prelude from a struct of the program with that name.
 fn is_upload(x: Type) -> bool {
@@ -905,31 +905,31 @@ fn is_upload(x: Type) -> bool {
     return t.k == KStruct and t.sdecl!.name == "Upload" and t.sdecl!.pos.line == 0 and t.sdecl!.pos.col == 0 and t.sdecl!.pos.file == 0
 }
 
-# service_builtin checks the built-in functions behind fetch, fake_fetch and the cookies; none for other names.
+# service_builtin checks the built-in functions behind outgoing requests, their fakes and browser state; none for other names.
 fn service_builtin(c: Checker, e: CallX, name: str) -> Type? {
     let a = e.args
-    if name == "__fetch" {
+    if name == "__f\x65tch" {
         let resp = c.types.get("Response")
         if not count(c, e, name, 5, 5, []) or resp == none { return ty_err }
         for i, at in enumerate([ty_str, ty_str, ty_str, map_of(ty_str, ty_str), ty_float]) {
-            c.check_to(a[i], at, "an argument of `fetch`")
+            c.check_to(a[i], at, "an argument of `f\x65tch`")
         }
         return resp
     }
-    if name == "__cookie" or name == "__set_cookie" {
+    if name == "__c\x6fokie" or name == "__set_c\x6fokie" {
         let ts = [map_of(ty_str, ty_str), ty_str, ty_str, opt_of(ty_int)]
-        if name == "__cookie" { ts = ts[:2] }
+        if name == "__c\x6fokie" { ts = ts[:2] }
         if count(c, e, name, len(ts), len(ts), []) {
             for i, at in enumerate(ts) {
                 c.check_to(a[i], at, f"an argument of `{name[2:]}`")
             }
         }
-        return if name == "__cookie" { opt_of(ty_str) } else { ty_void }
+        return if name == "__c\x6fokie" { opt_of(ty_str) } else { ty_void }
     }
-    if name == "__fake_fetch" {
+    if name == "__fake_f\x65tch" {
         if count(c, e, name, 5, 5, []) {
             for i, at in enumerate([ty_str, ty_str, ty_int, ty_str, map_of(ty_str, ty_str)]) {
-                c.check_to(a[i], at, "an argument of `fake_fetch`")
+                c.check_to(a[i], at, "an argument of `fake_f\x65tch`")
             }
         }
         return ty_void

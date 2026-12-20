@@ -1,5 +1,5 @@
 """The checks of run_journal.sh:  test_journal.py FOLDER [seeds] [lines] [damaged], with ref, refm and harness in FOLDER."""
-import http.client, json, os, random, re, resource, shutil, signal, socket, subprocess, sys, tempfile, threading, time
+import atexit, http.client, json, os, random, re, resource, shutil, signal, socket, subprocess, sys, tempfile, threading, time
 
 T = os.path.abspath(sys.argv[1])
 SEEDS, LINES, DAMAGED = (int(x) for x in (sys.argv[2:] + ["4", "400", "150"][len(sys.argv) - 2:]))
@@ -8,6 +8,14 @@ FLAG = os.path.join(BOX, "fsync-fails")
 ENV = dict(os.environ, ZEPTO_TEST_FSYNC=FLAG)
 bad = []
 counts = {}
+started = []
+
+
+@atexit.register
+def clean(): # also when a check stops in the middle
+    for p in started:
+        if p.poll() is None: p.kill()
+    shutil.rmtree(BOX, ignore_errors=True)
 
 
 def count(what, n=1): counts[what] = counts.get(what, 0) + n
@@ -26,7 +34,6 @@ def check(ok, what, *more):
 
 
 def finish():
-    shutil.rmtree(BOX, ignore_errors=True)
     print(", ".join(f"{v} {k}" for k, v in counts.items()))
     print("JOURNAL OK" if not bad else f"JOURNAL FAILED: {len(bad)} differences")
     sys.exit(1 if bad else 0)
@@ -38,7 +45,7 @@ class Build:
 
     def spawn(self, cmd, **kw):
         self.err = tempfile.TemporaryFile(dir=BOX)
-        self.p = subprocess.Popen(self.jail + cmd, stderr=self.err, env=self.env, cwd=BOX, **kw)
+        self.p = subprocess.Popen(self.jail + cmd, stderr=self.err, env=self.env, cwd=BOX, **kw); started.append(self.p)
 
     def stderr(self): self.err.seek(0); return self.err.read().decode("utf-8", "replace")
 

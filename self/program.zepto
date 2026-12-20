@@ -227,11 +227,35 @@ fn add_methods(prog: Program, text: str) {
 # check_program checks a parsed program and returns its errors. dir says that a folder was given;
 # hint helps with names that the one file given does not declare.
 fn check_program(prog: Program, files: [Source], dir: bool, src: str, hint: fn(str) -> str) -> Diags {
-    return checked(prog, files, dir, src, hint).d
+    return checked(prog, files, dir, src, hint, set()).d
+}
+
+# check_sources parses and checks a program as zepto does (main.go, compile): again while more global
+# variables turn out to be none later (see Checker.absent). Without a checker if a file has syntax errors.
+fn check_sources(files: [Source], dir: bool, hint: fn(str) -> str) -> (Checker?, Diags) {
+    let absent: {str} = set()
+    while true {
+        let n = len(absent)
+        let prog = Program()
+        let src: [str] = []
+        let d = Diags()
+        for i, f in enumerate(files) {
+            let one, errs = parse_file(f.text, i)
+            add_program(prog, one)
+            src.append(f.text + "\n")
+            for s in errs {
+                d.list.append(Report(s.pos, s.msg, s.help))
+            }
+        }
+        if len(d.list) > 0 { return (none, d) }
+        let c = checked(prog, files, dir, "".join(src), hint, absent)
+        if len(absent) == n { return (c, c.d) }
+    }
+    return (none, Diags())
 }
 
 # checked checks a program and returns the checker, with all it found.
-fn checked(prog: Program, files: [Source], dir: bool, src: str, hint: fn(str) -> str) -> Checker {
+fn checked(prog: Program, files: [Source], dir: bool, src: str, hint: fn(str) -> str, absent: {str}) -> Checker {
     if ("Json" in src or "parse_json" in src) and not any([e.name == "Json" for e in prog.enums]) and not any([s.name == "Json" for s in prog.structs]) {
         let j = parse(json_enum).enums[0]
         j.builtin = true
@@ -243,17 +267,22 @@ fn checked(prog: Program, files: [Source], dir: bool, src: str, hint: fn(str) ->
     service_prelude(prog, src)
     if "parse_date" in src or "Date" in src { add_prelude(prog, date_prelude) }
     if len(prog.imports) > 0 { fail(not_yet("Go packages")) }
-    let c = Checker(Diags(), prog, hint=hint, files=[f.name for f in files])
+    let c = Checker(Diags(), prog, hint=hint, files=[f.name for f in files], absent=absent)
     c.early = true
     c.declare()
     for l in prog.lets {
         c.global(l, false)
     }
     c.early = false
+    c.forget_absent()
+    for id, _ in c.let_of.items() {
+        if c.non_none.get(id, false) { c.present.add(id) }
+    }
     for f in prog.fns {
         c.function(f)
     }
     routes(c)
+    uniques(c)
     schema(c)
     c.tests()
     for s in prog.structs {
@@ -264,6 +293,21 @@ fn checked(prog: Program, files: [Source], dir: bool, src: str, hint: fn(str) ->
     for e in prog.enums {
         for m in e.methods {
             c.function(m)
+        }
+    }
+    for s in prog.structs {
+        if not s.table { continue }
+        for f in s.fields {
+            let bad = jsonable(f.t!, true, [])
+            if bad != "" { c.err(f.pos, "", f"the column `{f.name}` cannot be stored: {bad}") }
+        }
+    }
+    # a global that counts as present in functions, but that one of them may make none, is checked again
+    for id in c.present {
+        if id in c.noned {
+            for q in pat_names(let_pat(c.let_of[id])) {
+                if q.sym != none and q.sym.id == id { absent.add(q.name) }
+            }
         }
     }
     rules_unchecked(c)

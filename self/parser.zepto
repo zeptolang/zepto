@@ -8,6 +8,7 @@ struct Layout {
     spaced: {int} = set()  # "(" of a route
     tight: {int} = set()  # "=" of a named argument, ":" of a slice
     conds: {int: Cond} = {}  # a if c else b, by its first token
+    no_params: {int} = set()  # the path of a route that is written without ()
     calls: {int} = set()  # "(" or "[" after `assert` where the line may also be a call of the program's own assert
 
     # add takes over what another layout says about its tokens.
@@ -42,7 +43,7 @@ let foreign = {
 # other_decls start a declaration in other languages. Each is an error of its own.
 let other_decls = "def func function class impl interface trait pub static const var".split()
 
-let migrate_form = "write `migrate \"what it does\" (row: Table) { ... }` or `migrate \"what it does\" (row: Table, old: Struct) { ... }`"
+let migrate_form = "write `migrate \"what it does\" (row: Table) { ... }`, `migrate \"what it does\" (row: Table, old: Struct) { ... }` or, to work on all rows at once, `migrate \"what it does\" { ... }`"
 
 let levels = [["|"], ["^"], ["&"], ["<<", ">>"], ["+", "-"], ["*", "/", "//", "%"]]
 
@@ -461,16 +462,20 @@ struct Parser {
         let pos = self.next().pos
         let method = self.next().text
         let path = self.next().text
-        self.lay.spaced.add(self.idx())
-        self.expect("(", "after the path (write `()` if there are no parameters)")
-        self.push(false)
         let params: [Param] = []
-        while not self.at(")") {
-            params.append(self.param(self.ident("a parameter name"), true))
-            if not self.accept(",") { break }
+        if self.at("->") or self.at("{") {  # the same as (), which the formatter writes
+            self.lay.no_params.add(self.i - 1)
+        } else {
+            self.lay.spaced.add(self.idx())
+            self.expect("(", "after the path (write `()` if there are no parameters)")
+            self.push(false)
+            while not self.at(")") {
+                params.append(self.param(self.ident("a parameter name"), true))
+                if not self.accept(",") { break }
+            }
+            self.expect(")", "after the parameters")
+            self.pop()
         }
-        self.expect(")", "after the parameters")
-        self.pop()
         let status = 0
         let ret: TypeExpr? = none
         if self.accept("->") {
@@ -567,12 +572,31 @@ struct Parser {
             fail(syntax(self.peek().pos, "write the struct for the concrete type", "there are no generic structs"))
         }
         self.members((t: Token) => {
-            d.fields.append(self.param(t, true))
+            if t.text == "unique" and self.at("(") {
+                d.uniques.append(self.unique_decl(t))
+            } else {
+                d.fields.append(self.param(t, true))
+            }
         }, (f: FnDecl) => {
             d.methods.append(f)
         })
         d.src = SrcRange(self, lo, self.i)
         return d
+    }
+
+    # unique_decl reads `unique(a, b)` in a table: no two rows have all of these values in common.
+    fn unique_decl(self, t: Token) -> UniqueDecl {
+        let u = UniqueDecl(t.pos)
+        self.next()
+        self.push(false)
+        while not self.at(")") {
+            let n = self.ident("a column")
+            u.cols.append((n.text, n.pos))
+            if not self.accept(",") { break }
+        }
+        self.expect(")", "after the columns")
+        self.pop()
+        return u
     }
 
     fn enum_decl(self) -> EnumDecl {
@@ -631,6 +655,10 @@ struct Parser {
                 fail(syntax(t.pos, "write it after the type of its column, on the same line: `name: type was old`", "`was` is on a line of its own"))
             }
             self.col = true
+            if t.text == "unique" and self.at("(") {
+                d.uniques.append(self.unique_decl(t))
+                return
+            }
             d.fields.append(self.param(t, true))
         }, (f: FnDecl) => {
             d.methods.append(f)
@@ -764,9 +792,14 @@ struct Parser {
         if n.text.strip() == "" {
             fail(syntax(n.pos, migrate_form, "the name of a `migrate` is empty"))
         }
+        if self.at("{") {  # one time, with all tables
+            let m = MigrateDecl(pos, n.text, n.pos, none, none, self.block("fn"))
+            m.src = SrcRange(self, lo, self.i)
+            return m
+        }
         self.lay.spaced.add(self.idx())
         if not self.at("(") {
-            fail(syntax(self.peek().pos, migrate_form, f"expected `(` after the name of the `migrate`, found {describe(self.peek())}"))
+            fail(syntax(self.peek().pos, migrate_form, f"expected `(` or `{{` after the name of the `migrate`, found {describe(self.peek())}"))
         }
         self.next()
         self.push(false)

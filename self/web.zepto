@@ -168,7 +168,7 @@ fn route(c: Checker, r: RouteDecl) {
     let used: {str} = set()
     let binds: [str] = []  # where each parameter comes from
     c.route_binds[pos_key(r.pos)] = binds
-    for q in r.params {
+    for i, q in enumerate(r.params) {
         let t = c.typ(q.te)
         q.t = t
         binds.append(if q.name in in_path {
@@ -200,10 +200,8 @@ fn route(c: Checker, r: RouteDecl) {
             readable(c, q, t)
         } elif fs != none and fs.decl != none {
             let f = fs.decl!
-            let ok = len(f.params) == 1 and prune(f.params[0].t!).k == KStruct and prune(f.params[0].t!).sdecl!.name == "Request"
-            if not ok {
-                c.err(ident_pos(q.def), f"write `fn {id}(req: Request) -> {t.str()}`", f"`{id}` must take one Request")
-            } elif not unify(f.t!.ret!, t) {
+            q.call_fn = f
+            if fill(c, r, i, ident_pos(q.def), in_path, used) and not unify(f.t!.ret!, t) {
                 c.err(q.pos, "", f"`{q.name}` should be {t.str()}, but `{id}` returns {f.t!.ret!.str()}")
             }
         } elif t.k == KStruct and t.sdecl!.name == "Request" {} elif is_upload(inner) {
@@ -212,6 +210,10 @@ fn route(c: Checker, r: RouteDecl) {
             }
         } elif q.name == "body" {
             readable(c, q, t)
+        } elif called_in_route(c, r, q, in_path, simple) {
+            for n in in_path {  # the function may be meant to use them
+                used.add(n)
+            }
         } elif simple {
             let d = q.def
             if d != none { c.check_to(d, t, "the default value") }
@@ -231,6 +233,7 @@ fn route(c: Checker, r: RouteDecl) {
         if m != "" { c.err(type_pos(r.ret!), "", m) }
     }
     let f = FnDecl(r.pos, r.method + " " + r.path, false, r.params, none, r.body, route=true)
+    c.route_fns.append(f)
     f.t = fn_of(ret, [q.t! for q in r.params])
     c.function(f)
 }
@@ -765,7 +768,8 @@ fn schema(c: Checker) {
         for f in s.fields {
             if f.was == "" { continue }
             let o = was.get(f.was)
-            if column(s, f.was) {
+            # `old: int was n, n: str = ""` gives the name to a new column; the rest would be a swap, or a chain
+            if column(s, f.was) and (f.was == f.name or f.was == "id" or any([q.name == f.was and q.was != "" for q in s.fields])) {
                 c.err(f.was_pos, f"remove `was {f.was}`, or remove the column `{f.was}`", f"column `{f.was}` is still declared in table `{s.name}`")
             } elif o != none {
                 c.err(f.was_pos, f"remove `was {f.was}` from one of the two columns", f"`{o.name}` and `{f.name}` cannot both have been `{f.was}`")
@@ -813,10 +817,14 @@ fn schema(c: Checker) {
         } else {
             named[m.name] = m
         }
-        m.row.t = c.typ(m.row.te)
-        let ps = [m.row]
-        if table_of(m.row.t!) == none and prune(m.row.t!).k != KErr {
-            c.err(type_pos(m.row.te!), "write `migrate \"what it does\" (row: SomeTable) { ... }`", f"`migrate` changes the stored rows of a table, and {m.row.t!.str()} is not a table")
+        let ps: [Param] = []
+        let mrow = m.row
+        if mrow != none {
+            mrow.t = c.typ(mrow.te)
+            ps.append(mrow)
+            if table_of(mrow.t!) == none and prune(mrow.t!).k != KErr {
+                c.err(type_pos(mrow.te!), "write `migrate \"what it does\" (row: SomeTable) { ... }`", f"`migrate` changes the stored rows of a table, and {mrow.t!.str()} is not a table")
+            }
         }
         let old = m.old
         if old != none {
@@ -843,7 +851,8 @@ fn schema(c: Checker) {
         let text = src_text(m.src)
         if old != none and prune(old.t!).k == KStruct { text += "\n" + src_text(prune(old.t!).sdecl!.src) }
         c.migrate_hashes[pos_key(m.pos)] = sha256(text)[:16]
-        let row = m.row.sym
+        if mrow == none { continue }
+        let row = mrow.sym
         Walk((s: Stmt) => {
             match s {
                 AssignS(_, targets, _, _) => {
@@ -935,4 +944,155 @@ fn service_builtin(c: Checker, e: CallX, name: str) -> Type? {
         return ty_void
     }
     return none
+}
+
+# uniques checks unique(a, b) in the tables.
+fn uniques(c: Checker) {
+    for s in c.prog.structs {
+        for u in s.uniques {
+            if not s.table {
+                c.err(u.pos, "only the rows of a `table` are compared with each other", "`unique(...)` in a struct has no effect")
+                continue
+            }
+            if len(u.cols) < 2 { c.err(u.pos, "for one column write `name: type unique`", "`unique(...)` needs at least two columns") }
+            let seen: {str} = set()
+            for name, p in u.cols {
+                let col: Param? = none
+                for f in s.fields {
+                    if f.name == name and col == none { col = f }
+                }
+                if col == none {
+                    c.err(p, "its columns are: " + field_names(s), f"table `{s.name}` has no column `{name}`")
+                } elif name in seen {
+                    c.err(p, "name each column once", f"`{name}` stands twice in `unique(...)`")
+                } elif not indexable(col.t!) {
+                    c.err(p, "", f"a column of type {col.t!.str()} cannot be `unique`")
+                }
+                seen.add(name)
+            }
+        }
+    }
+}
+
+# fits reports whether a value of one type can be given where the other is expected (see conv).
+fn fits(f: Type, t: Type) -> bool {
+    let from = prune(f)
+    let to = prune(t)
+    if from.k == KInt and (to.k == KFloat or to.k == KBig) { return true }
+    if to.k == KOpt and from.k != KOpt { return fits(from, to.args[0]) }
+    return unify(from, to)
+}
+
+# fill finds a value for each parameter of the function that computes parameter i of the route: a Request by
+# its type, everything else by its name, first from the parameters to the left, then from the path. Nothing to
+# the right is used: it is read only after the function has returned.
+fn fill(c: Checker, r: RouteDecl, i: int, pos: Pos, in_path: {str: bool}, used: {str}) -> bool {
+    let q = r.params[i]
+    let f = q.call_fn!
+    let ok = true
+    for p in f.params {
+        let t = prune(p.t!)
+        let left = -1
+        for j in range(i) {
+            if left < 0 and r.params[j].name == p.name { left = j }
+        }
+        let a = RouteArg(p, "")
+        if t.k == KStruct and t.sdecl!.name == "Request" {
+            a.kind = "req"
+        } elif left >= 0 {
+            a.kind = "param"
+            a.from = p.name
+            let from = r.params[left].t!
+            if not fits(from, t) {
+                ok = false
+                c.err(pos, "a parameter is filled by its name: give one of the two another name or type", f"parameter `{p.name}` of `{f.name}` is {t.str()}, but `{p.name}` of the route is {from.str()}")
+            } else {
+                a.convs = [k + ">" + t2.str() for k, t2 in conv_types(from, t)]
+            }
+        } elif in_path.get(p.name, false) {
+            a.kind = "path"
+            used.add(p.name)
+            if t.k != KInt and t.k != KStr and t.k != KErr {
+                ok = false
+                c.err(pos, "", f"parameter `{p.name}` of `{f.name}` is a part of the path, so it must be int or str, not {t.str()}")
+            }
+        } elif p.def != none {
+            a.kind = "default"
+        } else {
+            ok = false
+            for n in in_path {  # one message is enough if a part of the path is what is missing
+                used.add(n)
+            }
+            c.err(pos, unfilled(r, i, p, in_path), f"nothing fills parameter `{p.name}` of `{f.name}`")
+        }
+        q.fills.append(a)
+    }
+    return ok
+}
+
+# conv_types are conv_kinds with the type each conversion gives.
+fn conv_types(f: Type, t: Type) -> [(str, Type)] {
+    let from = prune(f)
+    let to = prune(t)
+    if from.k == KErr or to.k == KErr { return [] }
+    if to.k == KFloat and from.k == KInt { return [("float", ty_float)] }
+    if to.k == KBig and from.k == KInt { return [("big", ty_big)] }
+    if to.k == KOpt and from.k != KOpt and from.k != KVar { return conv_types(from, to.args[0]) + [("opt", to)] }
+    return []
+}
+
+# called_in_route reports `= own_poll(me, id)`, which is meant as `= own_poll`, and names of functions that do not
+# exist. A call that gives an ordinary default value, such as `= first_page()`, is fine.
+fn called_in_route(c: Checker, r: RouteDecl, q: Param, in_path: {str: bool}, simple: bool) -> bool {
+    let d = q.def
+    if d == none { return false }
+    match d {
+        Ident(_, name) => {
+            if not simple and c.lookup(name) == none { return c.check(d!, none).k == KErr }
+            return false
+        }
+        Call(_, callee, args, _) => {
+            match callee {
+                Ident(ip, name) => {
+                    let s = c.lookup(name)
+                    if s == none or s.decl == none { return false }
+                    let route_name = (a: Expr) => match a {
+                        Ident(_, an) => c.lookup(an) == none and (in_path.get(an, false) or any([o.name == an for o in r.params]))
+                        _ => false
+                    }
+                    if simple and not any([route_name(a) for a in args]) { return false }
+                    c.err(ip, f"write `{q.name}: {q.t!.str()} = {name}`: its parameters are filled by their names", f"the function that computes `{q.name}` is named here, not called")
+                    return true
+                }
+                _ => return false
+            }
+        }
+        _ => return false
+    }
+}
+
+# unfilled says what could fill parameter p of the function that computes parameter i of the route.
+fn unfilled(r: RouteDecl, i: int, p: Param, in_path: {str: bool}) -> str {
+    let name = r.params[i].name
+    if any([o.name == p.name for o in r.params[i + 1:]]) {
+        return f"parameters are filled from left to right: move `{p.name}` to the left of `{name}`"
+    }
+    if p.name == name {
+        return f"`{name}` is what `{r.params[i].call_fn!.name}` computes: give the parameter of the function another name"
+    }
+    let same: [str] = []  # what is there with the type of the parameter
+    for o in r.params[:i] {
+        if o.t!.str() == p.t!.str() { same.append(f"`{o.name}`") }
+    }
+    for n in sorted(in_path.keys()) {
+        let k = prune(p.t!).k
+        if (k == KInt or k == KStr) and f"`{n}`" not in same { same.append(f"`{n}`") }
+    }
+    if len(same) == 1 { return f"it is filled by its name, and {same[0]} has its type: give both the same name" }
+    let how = p.t!.str()
+    let k = prune(p.t!).k
+    if p.name != "body" and k in [KStruct, KList, KMap, KSet, KEnum, KTuple] { how += " = some_function" }
+    let help = f"it is filled by its name: add `{p.name}: {how}` to the route, to the left of `{name}`"
+    if len(same) > 1 { help += ", or use a name that is there: " + ", ".join(same) }
+    return help
 }

@@ -206,6 +206,7 @@ fn call_value(c: Checker, e: CallX) -> Type {
     for i, a in enumerate(e.args) {
         c.check_to(a, t.args[i], f"argument {i + 1}")
     }
+    c.value_calls.add(e.key)
     return t.ret!
 }
 
@@ -523,6 +524,9 @@ fn builtin(c: Checker, e: CallX, name: str, want: Type?) -> Type {
         let el = as_list(c, a[1], none)
         let r = if name == "map" { new_var() } else { ty_bool }
         c.check_to(a[0], fn_of(r, [el]), "the function")
+        if name == "map" and prune(r).k == KVoid {
+            return list_of(c.err(a[0].pos(), "use a `for` loop", "this function returns nothing"))
+        }
         return list_of(if name == "map" { r } else { el })
     }
     if name == "sorted" or name == "reversed" {
@@ -587,6 +591,10 @@ fn builtin(c: Checker, e: CallX, name: str, want: Type?) -> Type {
     if name == "round" {
         if not count(c, e, name, 1, 2, []) { return ty_err }
         let t = num(c, a[0])
+        if len(a) == 2 and (t.k == KInt or t.k == KBig) {  # round(1250, -2) is 1200
+            c.check_to(a[1], ty_int, "the number of digits")
+            return t
+        }
         if len(a) == 2 {
             c.conv(a[0], t, ty_float, "the number")
             c.check_to(a[1], ty_int, "the number of digits")

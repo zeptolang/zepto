@@ -313,6 +313,7 @@ struct Formatter {
                 continue
             }
             b.append(self.text(t))
+            if i in self.lay.no_params { b.append(" ()") }
             if self.opener(i) { open.append(false) }
             prev = i
             i = self.skip(i + 1)

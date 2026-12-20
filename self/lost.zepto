@@ -816,6 +816,11 @@ fn lost_changes(c: Checker) {
             w.block(t.body)
         }
         for r in c.prog.routes {
+            for i, q in enumerate(r.params) {  # tags: [str] = tags_of is like let tags = tags_of(...)
+                if q.call_fn == none or not clonable(q.t) or not f.gives_part(q.call_fn!) { continue }
+                let h = w.hold(q.sym)
+                h.escapes = any([any([a.p.name == q.name for a in o.fills]) for o in r.params[i + 1:]])  # given to another function
+            }
             for q in r.params {
                 w.opt(q.def)
             }

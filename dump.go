@@ -165,6 +165,13 @@ func (d *dumper) program(p *Program) {
 		for _, f := range s.Fields {
 			d.param(f, 1)
 		}
+		for _, u := range s.Uniques {
+			var cols []string
+			for _, c := range u.Cols {
+				cols = append(cols, c.Name+" "+ps(c.pos))
+			}
+			d.line(1, "unique %s %s", ps(u.Pos), strings.Join(cols, " "))
+		}
 		for _, m := range s.Methods {
 			d.fn(m, 1)
 		}
@@ -210,7 +217,11 @@ func (d *dumper) program(p *Program) {
 	}
 	for _, m := range p.Migrates {
 		d.line(0, "migrate %s %s %s", ps(m.Pos), quote(m.Name), ps(m.NamePos))
-		d.param(m.Row, 1)
+		if m.Row == nil { // one time, with all tables
+			d.line(1, "-")
+		} else {
+			d.param(m.Row, 1)
+		}
 		if m.Old == nil {
 			d.line(1, "-")
 		} else {
@@ -510,31 +521,39 @@ func (d *dumper) pattern(q *Pattern, depth int) {
 // `callbacks`. A program with errors prints `errors`, one that imports Go packages `not compared: import go`.
 func typed(b *strings.Builder, path string) {
 	files, dir := load(path)
-	prog := &Program{Files: files, Dir: dir}
-	src := ""
-	for i, f := range files {
-		one, errs := parseFile(f.Text, i)
-		if len(errs) > 0 {
+	var prog *Program
+	var d *Diags
+	for absent := map[string]bool{}; ; { // as compile does: again while more globals turn out to be none later
+		n := len(absent)
+		prog, d = &Program{Files: files, Dir: dir}, &Diags{}
+		src := ""
+		for i, f := range files {
+			one, errs := parseFile(f.Text, i)
+			d.list = append(d.list, errs...)
+			prog.add(one)
+			src += f.Text + "\n"
+		}
+		if len(d.list) > 0 {
 			b.WriteString("errors\n")
 			return
 		}
-		prog.add(one)
-		src += f.Text + "\n"
+		if len(prog.Imports) > 0 {
+			b.WriteString("not compared: import go\n")
+			return
+		}
+		prelude(prog, src)
+		if len(prog.Routes) > 0 || strings.Contains(src, "Response") || strings.Contains(src, "Request") {
+			addPrelude(prog, webPrelude)
+		}
+		servicePrelude(prog, src)
+		if strings.Contains(src, "parse_date") || strings.Contains(src, "Date") {
+			addPrelude(prog, datePrelude)
+		}
+		check(prog, d, absent)
+		if len(absent) == n {
+			break
+		}
 	}
-	if len(prog.Imports) > 0 {
-		b.WriteString("not compared: import go\n")
-		return
-	}
-	prelude(prog, src)
-	if len(prog.Routes) > 0 || strings.Contains(src, "Response") || strings.Contains(src, "Request") {
-		addPrelude(prog, webPrelude)
-	}
-	servicePrelude(prog, src)
-	if strings.Contains(src, "parse_date") || strings.Contains(src, "Date") {
-		addPrelude(prog, datePrelude)
-	}
-	d := &Diags{}
-	check(prog, d)
 	if len(d.list) > 0 {
 		b.WriteString("errors\n")
 		return
@@ -563,6 +582,17 @@ func typed(b *strings.Builder, path string) {
 		names = append(names, letName(l.Pat))
 	}
 	fmt.Fprintf(b, "init %s\n", strings.Join(names, ","))
+	var early []string // globals that may be used before they have their first value: checked when the program runs
+	for _, l := range prog.Lets {
+		for _, q := range patSyms(l.Pat) {
+			if prog.early[q.sym] {
+				early = append(early, q.Name)
+			}
+		}
+	}
+	if len(early) > 0 {
+		fmt.Fprintf(b, "early %s\n", strings.Join(early, ","))
+	}
 	if prog.usesTables {
 		b.WriteString("tables\n")
 	}
@@ -703,12 +733,37 @@ func (t *typer) program() {
 		t.add(r.Pos, "route binds=%s", strings.Join(r.binds, ","))
 		for _, q := range r.Params {
 			t.param(q)
+			if q.callFn != nil { // what fills the parameters of the function that computes it
+				var fs []string
+				for _, a := range q.args {
+					f := a.kind
+					if a.kind == "param" {
+						f += ":" + a.p.Name
+						var cs []string
+						for x := a.x; ; {
+							cv, ok := x.(*Conv)
+							if !ok {
+								break
+							}
+							cs = append([]string{cv.Kind + ">" + tstr(cv.t)}, cs...)
+							x = cv.X
+						}
+						if len(cs) > 0 {
+							f += ":" + strings.Join(cs, "+")
+						}
+					}
+					fs = append(fs, f)
+				}
+				t.add(q.Pos, "fills %s %s", q.Name, strings.Join(fs, ","))
+			}
 		}
 		t.block(r.Body)
 	}
 	for _, m := range p.Migrates {
 		t.add(m.Pos, "migrate name=%s hash=%s", quote(m.Name), m.hash)
-		t.param(m.Row)
+		if m.Row != nil {
+			t.param(m.Row)
+		}
 		if m.Old != nil {
 			t.param(m.Old)
 		}

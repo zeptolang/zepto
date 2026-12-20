@@ -88,6 +88,11 @@ struct Pattern {
     sym: Sym? = none
 }
 
+# RouteArg is what fills one parameter of a function that computes a route parameter: the request (req), an
+# earlier parameter of the route (param, with the conversions of its value), a part of the path, or the
+# default value.
+struct RouteArg { p: Param, kind: str, from: str = "", convs: [str] = [] }
+
 struct Param {
     name: str
     pos: Pos
@@ -98,6 +103,8 @@ struct Param {
     was_pos: Pos = Pos(0, 0)
     t: Type? = none
     sym: Sym? = none
+    call_fn: FnDecl? = none  # route parameters: the function that computes the value
+    fills: [RouteArg] = []  # and what fills its parameters
 }
 
 # A name or a tuple of patterns on the left of let and for.
@@ -180,7 +187,11 @@ struct StructDecl {
     methods: [FnDecl] = []
     t: Type? = none
     src: SrcRange? = none  # structs only, for the hash of a migrate
+    uniques: [UniqueDecl] = []  # tables only: unique(a, b)
 }
+
+# UniqueDecl is `unique(poll_id, user_id)` in a table: no two rows have all of these values in common.
+struct UniqueDecl { pos: Pos, cols: [(str, Pos)] = [] }
 
 struct Variant { pos: Pos, name: str, fields: [Param] = [], edecl: EnumDecl? = none }
 
@@ -221,7 +232,7 @@ struct MigrateDecl {
     pos: Pos
     name: str
     name_pos: Pos
-    row: Param
+    row: Param?  # none if it runs one time, with all tables
     old: Param?
     body: Block
     src: SrcRange? = none

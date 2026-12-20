@@ -131,7 +131,7 @@ test "a match on an enum must cover every variant" {
 
 fn typed_lines(src: str) -> [str] {
     let files = [Source("t.zepto", src)]
-    let c = checked(parse(src), files, false, src, (name: str) => "")
+    let c = checked(parse(src), files, false, src, (name: str) => "", set())
     assert c.d.list == [], "the program has errors"
     return typed_text(c, files, false).split("\n")
 }

@@ -113,12 +113,16 @@ struct Typer {
             self.add(r.pos, "route binds=" + ",".join(self.c.route_binds.get(pos_key(r.pos), [])))
             for q in r.params {
                 self.param(q)
+                if q.call_fn != none {  # what fills the parameters of the function that computes it
+                    let fs = [a.kind + if a.kind == "param" { ":" + a.from + if len(a.convs) > 0 { ":" + "+".join(a.convs) } else { "" } } else { "" } for a in q.fills]
+                    self.add(q.pos, f"fills {q.name} " + ",".join(fs))
+                }
             }
             self.block(r.body)
         }
         for m in p.migrates {
             self.add(m.pos, f"migrate name={quote(m.name)} hash={self.c.migrate_hashes.get(pos_key(m.pos), "-")}")
-            self.param(m.row)
+            if m.row != none { self.param(m.row!) }
             if m.old != none { self.param(m.old) }
             self.block(m.body)
         }
@@ -420,7 +424,11 @@ struct Typer {
                     Ident(_, cn) => cn
                     _ => ""
                 }
-                if name == "print" or name == "eprint" { return a + [given(n("sep"), quote(" ")), given(n("end"), quote("\n"))] }
+                if name == "print" or name == "eprint" {  # sep and end are computed in the order in which they are written
+                    let ends = [given(n("sep"), quote(" ")), given(n("end"), quote("\n"))]
+                    if len(named) > 0 and named[0].name == "end" { ends = [ends[1], ends[0]] }
+                    return a + ends
+                }
                 if name == "to_json" or name in ["int", "float", "big"] {
                     let extra = n(if name == "to_json" { "indent" } else { "base" })
                     return a + if extra != none { [at(extra!)] } else { [] }
@@ -711,6 +719,13 @@ fn typed_text(c: Checker, files: [Source], dir: bool) -> str {
     }
     let lets = c.init_order ?? c.prog.lets
     out.append("init " + ",".join([first_name(let_pat(l)) for l in lets]) + "\n")
+    let early: [str] = []  # globals that may be used before they have their first value: checked when the program runs
+    for l in lets {
+        for q in pat_names(let_pat(l)) {
+            if q.sym != none and q.sym.id in c.early_globals { early.append(q.name) }
+        }
+    }
+    if len(early) > 0 { out.append("early " + ",".join(early) + "\n") }
     if c.uses_tables or any([s.table for s in c.prog.structs]) { out.append("tables\n") }
     if c.callbacks { out.append("callbacks\n") }
     return "".join(out)

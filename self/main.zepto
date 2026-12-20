@@ -128,8 +128,8 @@ fn typed_command(path: str) {
         print("not compared: import go")
         return
     }
-    let c = checked(prog, files, dir, "".join(src), (name: str) => "")
-    if len(c.d.list) > 0 {
+    let c, _ = check_sources(files, dir, (name: str) => "")
+    if c == none or len(c.d.list) > 0 {
         print("errors")
         return
     }
@@ -141,20 +141,9 @@ fn check_file(path: str, as_json: bool) -> int {
     let files, dir = load_files(path)
     let d = Diags()
     try {
-        let prog = Program()
-        let src: [str] = []
-        for i, f in enumerate(files) {
-            let one, errs = parse_file(f.text, i)
-            add_program(prog, one)
-            src.append(f.text + "\n")
-            for s in errs {
-                d.list.append(Report(s.pos, s.msg, s.help))
-            }
-        }
-        if len(d.list) == 0 {
-            let hint = if dir { (name: str) => "" } else { elsewhere(path) }
-            d = check_program(prog, files, dir, "".join(src), hint)
-        }
+        let hint = if dir { (name: str) => "" } else { elsewhere(path) }
+        let _, found = check_sources(files, dir, hint)
+        d = found
     } catch e {
         if unsupported == "" { fail(e) }
         eprint(f"self: not supported yet: {unsupported}")

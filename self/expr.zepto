@@ -52,6 +52,10 @@ fn infer(c: Checker, e: Expr, want: Type?) -> Type {
                     }
                     let t = c.check(x, none)
                     if t.k == KVoid { t = c.err(x.pos(), "", "this expression has no value") }
+                    if t.k == KNever {
+                        t = new_var()
+                        c.conv(x, ty_never, t, "this value")
+                    }
                     ts.append(t)
                 }
                 tuple_of(ts)
@@ -586,6 +590,11 @@ fn comp(c: Checker, kind: str, key: Expr?, val: Expr, clauses: [CompClause], wan
             return w
         }
         if t.k == KVoid { return c.err(x.pos(), "", "this expression has no value") }
+        if t.k == KNever {
+            let v = new_var()
+            c.conv(x, t, v, "this value")
+            return v
+        }
         return t
     }
     let arg = (k: Kind, i: int) => if want != none and want.k == k {
@@ -660,6 +669,7 @@ fn lambda(c: Checker, p: Pos, params: [Param], rt: TypeExpr?, body: Block, want:
     if rt != none { ret = c.typ(rt) }
     let saved = c.fn_ctx
     let nn = c.non_none
+    if c.early { c.forget_absent() }  # a function value in a global runs when the program may have changed them
     c.push()
     let ps: [Type] = []
     for i, q in enumerate(params) {
@@ -675,8 +685,8 @@ fn lambda(c: Checker, p: Pos, params: [Param], rt: TypeExpr?, body: Block, want:
         if n == 0 {
             unify(ret, ty_void)
         } else {
-            let ok, val = tail(body.stmts[-1])
-            if not (ok and val) and not returns_value(body) { unify(ret, ty_void) }
+            let ok, val = c.tail(body.stmts[-1])
+            if not (ok and val and not c.silent(body.stmts[-1])) and not returns_value(body) { unify(ret, ty_void) }
         }
     }
     c.body(body, ret, "this function")
@@ -692,6 +702,12 @@ fn match_expr(c: Checker, p: Pos, x: Expr, arms: [Arm], want: Type?, val: bool) 
     let path = c.path(x)
     let t = c.raw(x, none)
     if c.non_none.get(path, false) { t = c.check(x, none) }
+    if t.k == KNever {
+        t = new_var()
+        c.conv(x, ty_never, t, "")
+    } elif t.k == KVoid {
+        t = c.err(x.pos(), "", "this expression has no value")
+    }
     let saved = c.non_none
     let none_seen = false
     let covered = false

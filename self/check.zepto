@@ -46,37 +46,24 @@ fn is_none(e: Expr) -> bool {
     }
 }
 
-# tail says whether a statement can end a block that has a value: ok if every path ends
-# with a value or leaves the block, val if some path gives a value.
-fn tail(s: Stmt) -> (bool, bool) {
-    let block = (b: Block?) => if b == none or len(b.stmts) == 0 {
-        (false, false)
-    } else {
-        tail(b.stmts[-1])
-    }
-    return match s {
-        ReturnS(_, _) | BreakS(_) | ContinueS(_) => (true, false)
-        ExprS(_, x) => match x {
-            If(_, _, then, els) => {
-                let ok1, v1 = block(then)
-                let ok2, v2 = block(els)
-                (ok1 and ok2, v1 or v2)
-            }
-            Match(_, _, arms) => {
-                let ok = len(arms) > 0
-                let val = false
-                for a in arms {
-                    let o, v = block(a.body)
-                    ok = ok and o
-                    val = val or v
-                }
-                (ok, val)
-            }
-            Call(_, Ident(_, name), _, _) if name == "fail" or name == "exit" => (true, false)
-            _ => (true, true)
+# breaks reports whether a loop body has a break that ends this loop.
+fn breaks(b: Block) -> bool {
+    let yes = false
+    Walk((s: Stmt) => {
+        match s {
+            BreakS(_) => { yes = true }
+            WhileS(_, _, _) | ForS(_, _, _, _) | FnS(_, _) => return false
+            _ => {}
         }
-        _ => (false, false)
-    }
+        return not yes
+    }, (e: Expr) => {
+        match e {
+            Lambda(_, _, _, _) => return false
+            _ => {}
+        }
+        return not yes
+    }).block(b)
+    return yes
 }
 
 # returns_value tells whether a block has a `return` with a value, outside the functions inside it.
@@ -205,6 +192,12 @@ struct Checker {
     html_urls: {str: [str]} = {}  # html"...": where addresses with values begin and end
     route_binds: {str: [str]} = {}  # routes, by place: where each parameter comes from
     migrate_hashes: {str: str} = {}  # migrates, by place: the hash of their text and of the struct they read
+    absent: {str} = set()  # globals `let x: int? = 5` that a function may make none, by name: see forget_absent
+    present: {str} = set()  # the globals that count as present in functions, by the id of their Sym
+    noned: {str} = set()  # the variables that are given a value that may be none, by the id of their Sym
+    early_globals: {str} = set()  # globals that may be used before they have their first value, by the id of their Sym
+    value_calls: {str} = set()  # calls of a function value, by expr_key
+    route_fns: [FnDecl] = []  # the functions of the routes
     fn_values: {str} = set()  # a variant or a built-in used as a function value, by expr_key
     try_syms: {str: Sym} = {}  # the variable of a `catch`, by the place of the try
     uses_tables: bool = false
@@ -541,16 +534,23 @@ struct Checker {
 
     # body checks a function body; a final expression is the result.
     fn body(self, b: Block, ret: Type, what: str) {
-        if prune(ret).k != KVoid and len(b.stmts) > 0 {
-            let ok, val = tail(b.stmts[-1])
-            if ok and val {
-                match b.stmts[-1] {
-                    ExprS(p, x) => { b.stmts[-1] = ReturnS(p, x) }
-                    _ => {}
+        let div = false
+        for i in range(len(b.stmts)) {
+            let s = b.stmts[i]
+            if i == len(b.stmts) - 1 and not div and prune(ret).k != KVoid {
+                let ok, val = self.tail(s)
+                if ok and val {
+                    match s {
+                        ExprS(p, x) => {
+                            s = ReturnS(p, x)
+                            b.stmts[i] = s
+                        }
+                        _ => {}
+                    }
                 }
             }
+            div = self.stmt(s) or div
         }
-        let div = self.stmts(b)
         let k = prune(ret).k
         if not div and k != KVoid and k != KErr {
             self.err(b.end, "end it with `return value`", f"{what} must return {ret.str()}, but its end can be reached without a `return`")
@@ -735,6 +735,99 @@ struct Checker {
 
     # --- statements: each returns true if control never gets past it ---
 
+    # tail says whether a statement can end a block that has a value: ok if every path ends
+    # with a value or leaves the block, val if some path gives a value.
+    fn tail(self, s: Stmt) -> (bool, bool) {
+        let block = (b: Block?) => if b == none or len(b.stmts) == 0 {
+            (false, false)
+        } else {
+            self.tail(b.stmts[-1])
+        }
+        return match s {
+            ReturnS(_, _) | BreakS(_) | ContinueS(_) => (true, false)
+            ExprS(_, x) => match x {
+                If(_, _, then, els) => {
+                    let ok1, v1 = block(then)
+                    let ok2, v2 = block(els)
+                    (ok1 and ok2, v1 or v2)
+                }
+                Match(_, _, arms) => {
+                    let ok = len(arms) > 0
+                    let val = false
+                    for a in arms {
+                        let o, v = block(a.body)
+                        ok = ok and o
+                        val = val or v
+                    }
+                    (ok, val)
+                }
+                _ => (true, not self.gone(x))
+            }
+            LetS(_, _, _, x) => (self.gone(x), false)
+            AssignS(_, _, _, x) => (self.gone(x), false)
+            WhileS(_, c, body) => match c {
+                BoolLit(_, v) => (v and not breaks(body), false)
+                _ => (false, false)
+            }
+            TryS(_, body, _, handler) => {
+                let ok1, v1 = block(body)
+                let ok2, v2 = block(handler)
+                (ok1 and ok2 and not v1 and not v2, false)
+            }
+            BlockS(_, b) => {
+                let ok, v = block(b)
+                (ok and not v, false)
+            }
+            _ => (false, false)
+        }
+    }
+
+    # gone tells fail(...) and exit(...), unless the program has a function of that name.
+    fn gone(self, e: Expr) -> bool {
+        return match e {
+            Call(_, Ident(_, name), _, _) => (name == "fail" or name == "exit") and self.lookup(name) == none
+            _ => false
+        }
+    }
+
+    # silent reports whether every value at the end of a function value (see tail) is a call that surely
+    # gives nothing: `() => { if x { print(1) } else { xs.append(2) } }` has no result.
+    fn silent(self, s: Stmt) -> bool {
+        let block = (b: Block?) => b != none and len(b.stmts) > 0 and self.silent(b.stmts[-1])
+        let _, val = self.tail(s)
+        if not val { return true }
+        let x = match s {
+            ExprS(_, x) => x
+            _ => return false
+        }
+        match x {
+            If(_, _, then, els) => return block(then) and block(els)
+            Match(_, _, arms) => return all([block(a.body) for a in arms])
+            Call(_, callee, _, _) => {
+                match callee {
+                    Ident(_, name) => {
+                        let sym = self.lookup(name)
+                        if sym != none { return sym.decl != none and prune(sym.decl.t!.ret!).k == KVoid }
+                        return name in "print eprint write_file append_file make_dir remove_file make_executable heappush heapify".split()
+                    }
+                    Field(_, fx, name, _) => {
+                        if type_name(self, fx) != none { return false }
+                        let found = name in "append extend insert remove sort reverse clear update add discard".split()
+                        for _, t in self.types.items() {  # the type of fx is not known yet: every method of that name must give nothing
+                            for m in methods_of(t) {
+                                if m.name == name and prune(m.t!.ret!).k != KVoid { return false }
+                                found = found or m.name == name
+                            }
+                        }
+                        return found
+                    }
+                    _ => return false
+                }
+            }
+            _ => return false
+        }
+    }
+
     fn stmts(self, b: Block) -> bool {
         let div = false
         for s in b.stmts {
@@ -832,7 +925,11 @@ struct Checker {
         match s {
             AssertS(p, x, msg, call, _) => return self.assert_stmt(p, x, msg, call)
             LetS(_, _, _, _) => return self.let_stmt(s)
-            AssignS(p, targets, op, x) => self.assign(p, targets, op, x)
+            AssignS(p, targets, op, x) => {
+                self.assign(p, targets, op, x)
+                let t = self.types_at.get(expr_key(x))
+                return op == "=" and t != none and prune(t).k == KNever
+            }
             ExprS(_, x) => {
                 match x {
                     If(p, c, then, els) => {
@@ -972,7 +1069,11 @@ struct Checker {
 
     fn cond(self, e: Expr) {
         let t = self.check(e, ty_bool)
-        if t.k == KBool or t.k == KErr or t.k == KNever or t.k == KVar and unify(t, ty_bool) {
+        if t.k == KNever {
+            self.conv(e, t, ty_bool, "")
+            return
+        }
+        if t.k == KBool or t.k == KErr or t.k == KVar and unify(t, ty_bool) {
             return
         }
         let help = match t.k {
@@ -1120,16 +1221,25 @@ struct Checker {
             for u in ts {
                 self.same(x.pos(), t.args[0], u, "the value")
             }
-        } elif not unify(tuple_of(ts), t) {
+        } elif t.k != KNever and not unify(tuple_of(ts), t) {
             self.err(x.pos(), "", f"cannot assign {t.str()} to {len(ts)} targets of type {tuple_of(ts).str()}")
         }
-        for l in targets {
-            self.forget(l)
+        for i, l in enumerate(targets) {
+            self.assigned(l, ts[i], if t.k == KNever { "never" } else { "" })
         }
     }
 
     fn assigned(self, target: Expr, t: Type, kind: str) {
         self.forget(target)
+        if prune(t).k == KOpt and kind != "opt" and kind != "never" {
+            match target {
+                Ident(_, name) => {
+                    let s = self.lookup(name)
+                    if s != none { self.noned.add(s.id) }
+                }
+                _ => {}
+            }
+        }
         if prune(t).k == KOpt and kind == "opt" {
             let p = self.path(target)
             if p != "" { self.know([p]) }
@@ -1149,7 +1259,11 @@ struct Checker {
     fn conv(self, e: Expr, f: Type, t: Type, what: str) -> str {
         let from = prune(f)
         let to = prune(t)
-        if from.k == KErr or to.k == KErr or from.k == KNever { return "" }
+        if from.k == KErr or to.k == KErr { return "" }
+        if from.k == KNever {  # fail(...) stands for a value of any type
+            self.note_conv(e, "never", to)
+            return "never"
+        }
         if to.k == KFloat and from.k == KInt {
             self.note_conv(e, "float", ty_float)
             return "float"
@@ -1169,6 +1283,17 @@ struct Checker {
         }
         self.same(e.pos(), from, to, what)
         return ""
+    }
+
+    # forget_absent drops what is known at the start about the globals that may be none later.
+    fn forget_absent(self) {
+        for id, l in self.let_of.items() {
+            for q in pat_names(let_pat(l)) {
+                if q.sym != none and q.sym.id == id and q.name in self.absent and self.non_none.get(id, false) {
+                    self.forget(Ident(q.pos, q.name))
+                }
+            }
+        }
     }
 
     # borrow marks a value that is only looked at where it is. If it is a part of a row, such as row.tags
@@ -1219,6 +1344,7 @@ struct Checker {
             let xt = prune(self.check(x, t))
             ts.append(xt)
             if fixed { continue }
+            if xt.k == KVoid { return self.err(x.pos(), "", "this expression has no value") }
             if t == none {
                 t = xt
             } else {
@@ -1230,6 +1356,7 @@ struct Checker {
             }
         }
         let res = t ?? new_var()
+        if prune(res).k == KNever { res = new_var() }
         for i, x in enumerate(xs) {
             self.conv(x, ts[i], res, "this value")
         }

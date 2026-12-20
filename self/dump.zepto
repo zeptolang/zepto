@@ -95,6 +95,9 @@ fn dump_program(out: [str], p: Program) {
         for f in s.fields {
             dump_param(out, f, 1)
         }
+        for u in s.uniques {
+            line(out, 1, f"unique {ps(u.pos)} " + " ".join([n + " " + ps(p) for n, p in u.cols]))
+        }
         for m in s.methods {
             dump_fn(out, m, 1)
         }
@@ -140,7 +143,11 @@ fn dump_program(out: [str], p: Program) {
     }
     for m in p.migrates {
         line(out, 0, f"migrate {ps(m.pos)} {quote(m.name)} {ps(m.name_pos)}")
-        dump_param(out, m.row, 1)
+        if m.row == none {
+            line(out, 1, "-")
+        } else {
+            dump_param(out, m.row!, 1)
+        }
         if m.old == none {
             line(out, 1, "-")
         } else {

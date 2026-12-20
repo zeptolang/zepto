@@ -41,6 +41,9 @@ func main() {
 	if args[0] == "fmt" {
 		os.Exit(fmtFiles(args[1:]))
 	}
+	if args[0] == "emit" && len(args) == 3 && strings.HasPrefix(args[1], "--") { // dump.go
+		os.Exit(dumpMain(args[1], args[2]))
+	}
 	cmd, file, out := args[0], "", ""
 	var rest []string
 	for i := 1; i < len(args); i++ {

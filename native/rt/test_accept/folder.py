@@ -1,5 +1,6 @@
 """Two programs on one folder, folders that cannot be used, a file that may not grow: the C runtime beside the Go build.
   folder.py ACC_GO REAL      in the container"""
+import resource; resource.setrlimit(resource.RLIMIT_CORE, (0, 0))  # no core files of crashes
 import json, os, re, resource, shutil, signal, subprocess, sys, tempfile, time
 GO, C = sys.argv[1], sys.argv[2]
 BOX = tempfile.mkdtemp(prefix="folder-"); bad = 0

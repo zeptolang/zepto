@@ -1,6 +1,7 @@
 """One folder, written in turns by the Go build and by the C runtime; a second folder by the same two the other way round.
 After every transaction the answers must agree, after every turn the rows and the bytes of both files.
   exchange.py ACC_GO REAL SEED [TURNS=30] [N=40] [arena]      in the container"""
+import resource; resource.setrlimit(resource.RLIMIT_CORE, (0, 0))  # no core files of crashes
 import http.client, json, os, random, re, shutil, signal, subprocess, sys, tempfile, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import model

@@ -1,5 +1,6 @@
 """Every bit of a small data file turned, every cut, and random damage: the C runtime and the Go build must say the same.
   damage.py ACC_GO REAL [STEP=1] [RANDOM=500]      in the container"""
+import resource; resource.setrlimit(resource.RLIMIT_CORE, (0, 0))  # no core files of crashes
 import collections, json, multiprocessing, os, random, re, shutil, subprocess, sys, tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import model

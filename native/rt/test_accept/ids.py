@@ -1,4 +1,5 @@
 """Files with ids at the edges, and what a new row gets then: C and Go.   ids.py ACC_GO REAL     in the container"""
+import resource; resource.setrlimit(resource.RLIMIT_CORE, (0, 0))  # no core files of crashes
 import json, os, shutil, signal, sys, tempfile
 G, C = sys.argv[1], sys.argv[2]; sys.argv = ["exchange.py", G, C, "1"]
 import exchange

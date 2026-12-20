@@ -258,9 +258,15 @@ def main():
         if what == "refused":  return [mk_msg(qid, question, flags=0x8185)]
         if what == "nodata":   return [mk_msg(qid, question, [])]
 
-        # --- A errors while AAAA returns NODATA (tests dns.c:925-926 error masking!) ---
+        # --- A errors while AAAA returns NODATA (and vice versa!) ---
         if what == "a-servfail-aaaa-nodata":
             return [mk_msg(qid, question, flags=0x8182)] if qtype == A else [mk_msg(qid, question, [])]
+        if what == "a-nodata-aaaa-servfail":
+            return [mk_msg(qid, question, [])] if qtype == A else [mk_msg(qid, question, flags=0x8182)]
+        if what == "a-broken-aaaa-nodata":
+            return [mk_msg(qid, question, [rr(b"\xc0\x0c", A, b"\x01\x02", rdlen=2)])] if qtype == A else [mk_msg(qid, question, [])]
+        if what == "good-then-bad-rdlen":
+            return [mk_msg(qid, question, [rr(b"\xc0\x0c", A, v4("127.0.0.4")), rr(b"\xc0\x0c", A, v4("127.0.0.5") + b"\x00" * 6, rdlen=10)])] if qtype == A else [mk_msg(qid, question, [])]
 
         # --- TC flag -> TCP edge cases ---
         if what == "tc-ok":
@@ -414,17 +420,40 @@ def main():
         if rest.startswith("OK"):
             fails.append(f"{nm}: bogus RDLENGTH accepted and yielded fabricated/corrupt IP: {rest!r}")
 
-    # 6. Error masking check: A returns SERVFAIL while AAAA returns NODATA
-    checked += 1
-    res_mask = run_dns(fast, ["a-servfail-aaaa-nodata.test"], secs=1.2)
-    rest_m = res_mask.get("a-servfail-aaaa-nodata.test", (0, 0, ""))[2]
-    if "server misbehaving" not in rest_m:
-        fails.append(f"a-servfail-aaaa-nodata.test: A's SERVFAIL was masked by AAAA's NODATA -> got {rest_m!r}")
+    # 6. Error masking checks & partial-valid RDLENGTH & 2-server rotation fairness
+    res_mask = run_dns(fast, ["a-servfail-aaaa-nodata.test", "a-nodata-aaaa-servfail.test", "a-broken-aaaa-nodata.test", "good-then-bad-rdlen.test"], secs=1.2)
+    for nm, want_sub in [
+        ("a-servfail-aaaa-nodata.test", "server misbehaving"),
+        ("a-nodata-aaaa-servfail.test", "server misbehaving"),
+        ("a-broken-aaaa-nodata.test", "cannot unmarshal DNS message"),
+        ("good-then-bad-rdlen.test", "OK 127.0.0.4"),
+    ]:
+        checked += 1
+        rest_m = res_mask.get(nm, (0, 0, ""))[2]
+        if want_sub not in rest_m or (nm == "good-then-bad-rdlen.test" and "127.0.0.5" in rest_m):
+            fails.append(f"{nm}: got {rest_m!r}, expected {want_sub!r}")
     if go_bin:
         gp = subprocess.run([go_bin, "dns", f"127.0.0.1:{srv.port}"], input="a-servfail-aaaa-nodata.test\n", capture_output=True, text=True, timeout=15)
         gout = gp.stdout.strip()
+        rest_m = res_mask.get("a-servfail-aaaa-nodata.test", (0, 0, ""))[2]
         if "server misbehaving" in gout and "server misbehaving" not in rest_m:
             fails.append(f"a-servfail-aaaa-nodata.test Go parity: Go returned {gout!r}, C returned {rest_m!r}")
+
+    # 7. 2-server options rotate fairness (rotation++ % c->nservers must alternate 50/50, not 2:1!)
+    srv2 = HostileDNS(handler)
+    try:
+        srv.asked.clear()
+        srv2.asked.clear()
+        conf_rot = f"nameserver [127.0.0.1]:{srv.port}\nnameserver [127.0.0.1]:{srv2.port}\noptions timeout:1 attempts:1 rotate\n"
+        rot_names = [f"rot{i}.test" for i in range(10)]
+        res_rot = run_dns(conf_rot, rot_names, secs=2.0)
+        checked += 1
+        c1 = len([x for x in srv.asked if x[1] == A])
+        c2 = len([x for x in srv2.asked if x[1] == A])
+        if c1 != 5 or c2 != 5 or any(not res_rot.get(nm, (0, 0, ""))[2].startswith("OK ") for nm in rot_names):
+            fails.append(f"rotate-2-servers: expected 5/5 split, got srv1={c1} srv2={c2}")
+    finally:
+        srv2.close()
 
     srv.close()
     silent.close()

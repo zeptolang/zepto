@@ -819,6 +819,48 @@ static void mode_fakeerr(int argc, char **argv) {
     arena_give(cur);
 }
 
+static void mode_safeurl(void) {
+    while (next_input()) {
+        cur = arena_take_sized(ARENA_SIZE);
+        rt_arena_on = true;
+        Str *in = unhex(line);
+        Str *out = safe_url(in);
+        hex_out(out);
+        putchar('\n');
+        fflush(stdout);
+        arena_give(cur);
+    }
+}
+
+static void mode_waitpoll(void) {
+    int pfds[WAIT_MAX][2];
+    u8 byte = 'x';
+    for (int i = 0; i < WAIT_MAX; i++) {
+        if (pipe(pfds[i]) < 0) perror("pipe"), exit(2);
+        if (write(pfds[i][1], &byte, 1) != 1) perror("write"), exit(2);
+    }
+
+    // 1. Negative n and negative ms with NULL w must return 0 immediately (never block forever!)
+    i64 t0 = rt_now();
+    i64 r1 = rt_wait_poll(0, -1, -1);
+    i64 r2 = rt_wait_poll(0, -1000000, -999999);
+    i64 r3 = rt_wait_poll(0, INT64_MIN, INT64_MIN);
+    // 2. Huge n (> WAIT_MAX) clamped to WAIT_MAX without stack overflow; 8 distinct ready pipes detected
+    FdWait w[WAIT_MAX];
+    for (int i = 0; i < WAIT_MAX; i++) w[i] = (FdWait){pfds[i][0], WAIT_READ, 0};
+    i64 r4 = rt_wait_poll(w, WAIT_MAX + 100, -5);
+    i64 r5 = rt_wait_poll(w, INT64_MAX, INT64_MAX);
+    bool all_ready = true;
+    for (int i = 0; i < WAIT_MAX; i++) all_ready = all_ready && (w[i].ready == WAIT_READ);
+    i64 ms = (rt_now() - t0) / 1000000;
+    for (int i = 0; i < WAIT_MAX; i++) {
+        close(pfds[i][0]);
+        close(pfds[i][1]);
+    }
+    printf("WAITPOLL r1=%lld r2=%lld r3=%lld r4=%lld r5=%lld ready=%d ms=%lld\n",
+           (long long)r1, (long long)r2, (long long)r3, (long long)r4, (long long)r5, (int)all_ready, (long long)ms);
+}
+
 int main(int argc, char **argv) {
     struct rlimit rl;
     getrlimit(RLIMIT_NOFILE, &rl);
@@ -831,10 +873,12 @@ int main(int argc, char **argv) {
     else if (!strcmp(mode, "netstop") && argc == 6) mode_netstop(argc - 2, argv + 2);
     else if (!strcmp(mode, "changed") && argc >= 3) mode_changed(argc - 2, argv + 2);
     else if (!strcmp(mode, "fakeerr") && argc == 3) mode_fakeerr(argc - 2, argv + 2);
+    else if (!strcmp(mode, "safeurl")) mode_safeurl();
+    else if (!strcmp(mode, "waitpoll")) mode_waitpoll();
     else if (!strcmp(mode, "wire")) mode_wire();
     else if (!strcmp(mode, "concurrent") && argc == 6) mode_concurrent(argc - 2, argv + 2);
     else {
-        fprintf(stderr, "usage: accept_harness req|dns|netstop|changed|fakeerr|wire|concurrent ...\n");
+        fprintf(stderr, "usage: accept_harness req|dns|netstop|changed|fakeerr|safeurl|waitpoll|wire|concurrent ...\n");
         return 2;
     }
     return 0;

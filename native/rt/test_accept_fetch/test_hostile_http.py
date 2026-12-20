@@ -187,6 +187,12 @@ def main():
     # 6. 1xx, 204, 304, HEAD, stray bytes (verify keep=0 when stray bytes exist!)
     chk("100-then-200", b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok", ("OK", 200, 2, 1), compare_go=True)
     chk("103-x3-then-200", b"HTTP/1.1 103 Early Hints\r\nLink: <a>\r\n\r\n" * 3 + b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok", ("OK", 200, 2, 1), compare_go=True)
+    chk("101-upgrade-raw", b"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: ws\r\n\r\nRAWDATA", ("OK", 101, 7, 0), compare_go=True)
+    chk("103-with-valid-cl-and-te", b"HTTP/1.1 103 Early Hints\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\nTrailer: X-T\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok", ("OK", 200, 2, 1), compare_go=True)
+    chk("103-with-bad-cl", b"HTTP/1.1 103 Early Hints\r\nContent-Length: nope\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok", ("ERR", "bad Content-Length"), compare_go=True)
+    chk("103-with-bad-te", b"HTTP/1.1 103 Early Hints\r\nTransfer-Encoding: gzip\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok", ("ERR", "unsupported transfer encoding"), compare_go=True)
+    chk("103-with-bad-trailer", b"HTTP/1.1 103 Early Hints\r\nTransfer-Encoding: chunked\r\nTrailer: Content-Length\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok", ("ERR", "bad trailer key"), compare_go=True)
+    chk("103-70k-distinct-headers-skipped", b"HTTP/1.1 103 Early Hints\r\n" + b"".join(f"H{i}:1\n".encode() for i in range(70000)) + b"\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok", ("OK", 200, 2, 1), max_alloc_mb=32)
     chk("204-stray-bytes-not-kept", b"HTTP/1.1 204 No Content\r\n\r\nSTRAY", ("OK", 204, 0, 0), compare_go=True)
     chk("304-stray-bytes-not-kept", b"HTTP/1.1 304 Not Modified\r\nContent-Length: 5\r\n\r\nSTRAY", ("OK", 304, 0, 0), compare_go=True)
     chk("head-stray-bytes-not-kept", b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nSTRAY", ("OK", 200, 0, 0), method="HEAD", compare_go=True)
@@ -195,7 +201,13 @@ def main():
     chk("eof-mid-header", b"HTTP/1.1 200 OK\r\nX-A: 1\r\n", ("ERR", "unexpected EOF"), compare_go=True)
     chk("wire-cut-unsized", b"HTTP/1.1 200 OK\r\n\r\npartial", ("ERR", "unexpected EOF"), end_mode=1, compare_go=True)
 
-    # 7. Gzip edge cases: empty gzip, gzip bomb, corrupt CRC, and 10MB incompressible gzipped body
+    # 6b. MAX_HEADERS (65,536) boundary: exact 65,536 + dup succeeds; 65,537 & 65,536+Pragma:no-cache fail
+    hdrs_65535 = b"".join(f"H{i}:1\n".encode() for i in range(65535))
+    chk("headers-exact-65536-plus-dup", b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n" + hdrs_65535 + b"H0:2\n\r\n", ("OK", 200, 0, 1), max_alloc_mb=64)
+    chk("headers-65537-over-cap", b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n" + hdrs_65535 + b"H65535:1\n\r\n", ("ERR", "too many response headers"), max_alloc_mb=64)
+    chk("headers-65536-pragma-adds-cc-over-cap", b"HTTP/1.1 200 OK\r\nPragma: no-cache\r\n" + hdrs_65535 + b"\r\n", ("ERR", "too many response headers"), max_alloc_mb=64)
+
+    # 7. Gzip edge cases: empty gzip, gzip bomb, corrupt CRC, 10MB incompressible, 10MB+1 incompressible, >cap overhead, >cap garbage, reset mid-gzip
     gz0 = gzip.compress(b"", mtime=0)
     chk("gzip-empty-member", b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: %d\r\n\r\n" % len(gz0) + gz0, ("OK", 200, 0), compare_go=True)
     gz_bomb = gzip.compress(b"\x00" * (20 << 20), mtime=0)
@@ -207,11 +219,24 @@ def main():
     raw10 = rng.randbytes(10 << 20)
     gz10 = gzip.compress(raw10, compresslevel=1, mtime=0)
     assert len(gz10) > (10 << 20), len(gz10)
-    chk("gzip-10MB-incompressible-parity", b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: %d\r\n\r\n" % len(gz10) + gz10, ("OK", 200, 10 << 20), arena_mb=128, compare_go=True)
+    chk("gzip-10MB-incompressible-parity", b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: %d\r\n\r\n" % len(gz10) + gz10, ("OK", 200, 10 << 20, 1), arena_mb=128, compare_go=True)
+    gz10_plus1 = gzip.compress(raw10 + b"Z", compresslevel=1, mtime=0)
+    chk("gzip-10MB-plus1-incompressible", b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: %d\r\n\r\n" % len(gz10_plus1) + gz10_plus1, ("ERR", "the answer is larger than 10 MB"), arena_mb=128, compare_go=True)
+    # > LIMIT + 128KB of valid empty gzip members -> bounded wire cap triggers "larger than 10 MB"
+    gz_padded = gz0 * ((10 << 20) // len(gz0) + 10000)
+    assert len(gz_padded) > (10 << 20) + (128 << 10)
+    chk("gzip-over-wire-cap-empty-members", b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: %d\r\n\r\n" % len(gz_padded) + gz_padded, ("ERR", "the answer is larger than 10 MB"), arena_mb=128, max_alloc_mb=64)
+    # > LIMIT + 128KB of non-gzip garbage -> still reports gzip: invalid header
+    gz_junk = b"NOTGZIP!" * 1400000
+    chk("gzip-over-wire-cap-garbage", b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: %d\r\n\r\n" % len(gz_junk) + gz_junk, ("ERR", "gzip: invalid header"), arena_mb=128, compare_go=True)
+    # Truncated gzip with single-shot ECONNRESET -> preserves connection reset by peer
+    chk("gzip-truncated-reset", b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: %d\r\n\r\n" % len(gz_bomb) + gz_bomb[:12], ("ERR", "connection reset by peer"), end_mode=2)
 
-    # 8. Memory amplification checks (6 MB 1xx flood & 8.8 MB tiny headers must NOT exceed 128 MB / blow 256 MB arena!)
+    # 8. Memory amplification checks (6 MB 1xx flood, 1xx with CL, & 8.8 MB tiny headers must NOT exceed 128 MB / blow 256 MB arena!)
     raw_1xx = b"HTTP/1.1 100 \n\n" * 400000 + b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
-    chk("1xx-flood-6MB-memory-amp", raw_1xx, ("OK", 200, 2), arena_mb=256, max_alloc_mb=128)
+    chk("1xx-flood-6MB-memory-amp", raw_1xx, ("OK", 200, 2), arena_mb=256, max_alloc_mb=32)
+    raw_1xx_cl = b"HTTP/1.1 100 \nContent-Length: 0\n\n" * 300000 + b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+    chk("1xx-cl-flood-9.9MB-memory-amp", raw_1xx_cl, ("OK", 200, 2), arena_mb=256, max_alloc_mb=64)
     if non_asan:
         checked += 1
         rc, out, err = run_wire_case(non_asan, raw_1xx, arena_mb=256)

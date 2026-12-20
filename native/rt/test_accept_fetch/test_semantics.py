@@ -135,6 +135,32 @@ def main():
     if SECRET in pf.stdout:
         fails.append(f"pw-fake-missing: PASSWORD LEAKED in fake_fetch error: {pf.stdout.strip()!r}")
 
+    # 1c. Adversarial safe_url edge cases (multiple :/ @, @ in path/query/fragment, NUL in pw, empty user/pw, scheme-relative)
+    safe_cases = [
+        ("http://alice:secret@127.0.0.1:80/a", "http://alice:xxxxx@127.0.0.1:80/a"),
+        ("http://a:b:c@127.0.0.1:80/", "http://a:xxxxx@127.0.0.1:80/"),
+        ("http://a:b@c:d@127.0.0.1:80/", "http://a:xxxxx@127.0.0.1:80/"),
+        ("http://a@b:secret@127.0.0.1:80/", "http://a@b:xxxxx@127.0.0.1:80/"),
+        ("http://:secret@127.0.0.1:80/", "http://:xxxxx@127.0.0.1:80/"),
+        ("http://alice:@127.0.0.1:80/", "http://alice:xxxxx@127.0.0.1:80/"),
+        ("http://alice:sec\x00ret@127.0.0.1:80/", "http://alice:xxxxx@127.0.0.1:80/"),
+        ("http://alice:secret@", "http://alice:xxxxx@"),
+        ("http://127.0.0.1:80/a:b@c", "http://127.0.0.1:80/a:b@c"),
+        ("http://127.0.0.1:80?a:b@c", "http://127.0.0.1:80?a:b@c"),
+        ("http://127.0.0.1:80#a:b@c", "http://127.0.0.1:80#a:b@c"),
+        ("http://alice@[::1]:8080/a:b", "http://alice@[::1]:8080/a:b"),
+        ("http://alice:secret@[::1]:8080/a:b", "http://alice:xxxxx@[::1]:8080/a:b"),
+        ("//alice:secret@127.0.0.1/x", "//alice:xxxxx@127.0.0.1/x"),
+        ("", ""),
+    ]
+    ps = subprocess.run([harness, "safeurl"], input="".join(hx(u) + "\n" for u, _ in safe_cases).encode(), capture_output=True, timeout=5)
+    slines = ps.stdout.decode().splitlines()
+    for (raw, want), got_hex in zip(safe_cases, slines):
+        checked += 1
+        got = bytes.fromhex(got_hex.replace("-", "")).decode("utf-8", "surrogateescape")
+        if got != want:
+            fails.append(f"safe_url({raw!r}): got {got!r}, want {want!r}")
+
     # --- 2. Redirects (301/302/303/307/308) returned as-is, NEVER followed ---
     trap = SimpleServer(lambda c, k, s: (setattr(s, "hits", s.hits + 1), read_req(c), c.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\ntrap")))
     redir_code = [301]
@@ -286,6 +312,52 @@ def main():
                 fails.append(f"{label}: PROTOCOL VIOLATION: fetch called rt_wait AGAIN after rt_wait returned -1! ({out})")
         finally:
             srv.close()
+
+    # --- 6. rerr on kept-alive connection: reset mid-header on reused conn must not poison pool or leak fd ---
+    def srv_reuse_then_head_reset(c, k, s):
+        if k == 0:
+            for _ in range(2):
+                if not read_req(c): return
+                s.conn_log.append(k)
+                c.sendall(OK)
+            if read_req(c):
+                s.conn_log.append(k)
+                c.sendall(b"HTTP/1.1 200 OK\r\nX-A: 1\r\n")
+                time.sleep(0.05)
+                c.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        else:
+            if read_req(c):
+                s.conn_log.append(k)
+                c.sendall(OK)
+    checked += 1
+    rsrv = SimpleServer(srv_reuse_then_head_reset)
+    try:
+        p = subprocess.Popen([harness, "req"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        r_outs = []
+        for _ in range(4):
+            p.stdin.write(f"{hx(f'http://127.0.0.1:{rsrv.port}/p')} {hx('GET')} - 2\n".encode())
+            p.stdin.flush()
+            r_outs.append(p.stdout.readline().decode().strip())
+        p.stdin.write(b"DRAIN\n")
+        p.stdin.flush()
+        drain = p.stdout.readline().decode().strip()
+        p.stdin.close()
+        p.wait(timeout=5)
+        time.sleep(0.03)
+        msg3 = bytes.fromhex(r_outs[2].split()[3]).decode(errors="replace") if r_outs[2].startswith("ERR") else r_outs[2]
+        if (not r_outs[0].startswith("OK 200") or not r_outs[1].startswith("OK 200")
+                or not r_outs[2].startswith("ERR") or "connection reset by peer" not in msg3
+                or not r_outs[3].startswith("OK 200") or rsrv.conn_log != [0, 0, 0, 1] or "delta=0 " not in drain):
+            fails.append(f"rerr-kept-alive-reset: outs={r_outs} msg3={msg3!r} conns={rsrv.conn_log} drain={drain}")
+    finally:
+        rsrv.close()
+
+    # --- 7. rt_wait_poll negative/huge n & ms bounds clamping ---
+    checked += 1
+    pw = subprocess.run([harness, "waitpoll"], capture_output=True, text=True, timeout=5)
+    wout = pw.stdout.strip()
+    if pw.returncode != 0 or not wout.startswith("WAITPOLL r1=0 r2=0 r3=0 r4=8 r5=8 ready=1 ms=") or int(wout.split("ms=")[1]) >= 200:
+        fails.append(f"waitpoll-bounds: rc={pw.returncode} out={wout!r}")
 
     print(f"test_semantics: {checked} checks, {len(fails)} failed")
     for f in fails:

@@ -195,6 +195,7 @@ type webAnswer struct {
 	kind    string
 	body    string
 	headers *Map[string, string]
+	wait    int64 // the line of the data file that must be on the disk before this is sent
 }
 
 func (q *webRequest) checkSize() {
@@ -333,6 +334,7 @@ func answer(r *http.Request, maxBody int) (a *webAnswer) {
 	}
 	inRoutes.Add(1) // call() must know that a route is running
 	defer inRoutes.Add(-1)
+	defer func() { a.wait = journalSeq.Load() }() // what this request saw or changed
 	defer func() {
 		x := recover()
 		if x == nil {
@@ -387,6 +389,9 @@ func serve_(port int, data string, maxBody int, host string) {
 		ReadHeaderTimeout: 10 * time.Second, ReadTimeout: time.Minute, WriteTimeout: time.Minute, IdleTimeout: 2 * time.Minute,
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			a := answer(r, maxBody)
+			if !journalWait(a.wait) { // nothing is said about a change that is not on the disk
+				a = jsonError(500, "internal error")
+			}
 			h := w.Header()
 			if a.kind != "" {
 				h.Set("Content-Type", a.kind)

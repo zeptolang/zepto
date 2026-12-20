@@ -150,7 +150,7 @@ def step():
     elif kind == "required":
         ty = r.choice(list(COMPUTED)); c = {"name": f"c{st.fresh()}", "type": ty}
         st.cols.append(c); code, f = COMPUTED[ty]
-        wanted = [f"have no value for the new column `{c['name']}`", f"{c['name']}: {ty} = ", f"migrate (row: {t}) {{ row.{c['name']} = ... }}"]
+        wanted = [f" no value for the new column `{c['name']}`", f"{c['name']}: {ty} = ", f"migrate (row: {t}) {{ row.{c['name']} = ... }}"]
         if r.random() < .5:
             def answer(): st.extra.append(f"migrate (row: {t}) {{ row.{c['name']} = {code} }}")
             for i, v in new_rows.items(): v[c["name"]] = f(i)
@@ -159,13 +159,13 @@ def step():
             for v in new_rows.values(): v[c["name"]] = DEFAULTS[ty][1]
     elif kind == "rename":
         new = f"c{st.fresh()}"
-        wanted = [f"have a column `{name}` that the program no longer has", f"{new}: {typ} was {name}", f"drop {t}.{name}"]
+        wanted = [f" a column `{name}` that the program no longer has", f"{new}: {typ} was {name}", f"drop {t}.{name}"]
         col["name"] = new; col.pop("was", None)
         def answer(): col["was"] = name
         for v in new_rows.values(): v[new] = v.pop(name)
     elif kind == "remove" and len(st.cols) > 1:
         st.cols.remove(col)
-        wanted = [f"have a column `{name}` that the program no longer has", f"drop {t}.{name}"]
+        wanted = [f" a column `{name}` that the program no longer has", f"drop {t}.{name}"]
         def answer(): st.extra.append(f"drop {t}.{name}")
         for v in new_rows.values(): del v[name]
     elif kind == "widen" and not typ.endswith("?") and typ != "big":
@@ -174,7 +174,7 @@ def step():
     elif kind == "retype" and typ in CONVERT and not col.get("unique"):
         ty, code, f = CONVERT[typ]
         col["type"] = ty; col.pop("default", None)
-        wanted = [f"have `{name}` as {typ}, but the program declares it as {ty}", f"struct Old{t} {{ {name}: {typ} }}", f"migrate (row: {t}, old: Old{t}) {{ row.{name} = ... }}"]
+        wanted = [f" `{name}` as {typ}, but the program declares it as {ty}", f"struct Old{t} {{ {name}: {typ} }}", f"migrate (row: {t}, old: Old{t}) {{ row.{name} = ... }}"]
         def answer(): st.extra += [f"struct Old{t} {{ {name}: {typ} }}", f"migrate (row: {t}, old: Old{t}) {{ row.{name} = {code.replace('NAME', name)} }}"]
         for v in new_rows.values(): v[name] = f(v[name])
     elif kind == "table":

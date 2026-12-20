@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"time"
 )
 
 type column[T any] struct {
@@ -36,6 +35,7 @@ type Table[T any] struct {
 var tx struct {
 	undo    []func()
 	saved   map[any]bool // rows whose old content is in undo
+	was     map[any]any  // rows that are being changed: what they were before
 	changed []func(w *jsonWriter)
 	logged  map[any]bool
 }
@@ -158,7 +158,8 @@ func (t *Table[T]) remove(r *T) {
 	t.note(r)
 }
 
-// before and after enclose every change of a row.
+// before and after enclose every change of a row. The row stays in the indexes in between, under the
+// values it had: if the change fails half-way and the program catches that, the row is still found.
 func (t *Table[T]) before(r *T) {
 	t.alive(r)
 	if !tx.saved[r] {
@@ -169,15 +170,48 @@ func (t *Table[T]) before(r *T) {
 		old := t.copy(r)
 		tx.undo = append(tx.undo, func() { t.unlink(r); *r = old; t.link(r) })
 	}
-	t.unlink(r)
+	if tx.was == nil {
+		tx.was = map[any]any{}
+	}
+	if len(t.cols) > 0 {
+		was := t.copy(r)
+		tx.was[r] = &was
+	}
+	t.note(r) // whatever happens to it from here on is stored
 }
 
 func (t *Table[T]) after(r *T) {
-	t.link(r)
-	if m := t.conflict(r); m != "" {
+	was, _ := tx.was[r].(*T)
+	if was == nil {
+		return
+	}
+	delete(tx.was, r)
+	id := *t.id(r)
+	less := func(x *T, id int) int { return *t.id(x) - id }
+	move := func(from, to *T) { // in the indexes, from the values of one to those of the other
+		for i := range t.cols {
+			c := &t.cols[i]
+			m, k0, k := t.index[c.name], c.get(from), c.get(to)
+			if m == nil || k == k0 {
+				continue
+			}
+			if at, ok := slices.BinarySearchFunc(m[k0], id, less); ok {
+				if m[k0] = slices.Delete(m[k0], at, at+1); len(m[k0]) == 0 {
+					delete(m, k0)
+				}
+			}
+			if at, ok := slices.BinarySearchFunc(m[k], id, less); !ok {
+				m[k] = slices.Insert(m[k], at, r)
+			}
+		}
+	}
+	move(was, r)
+	if m := t.conflict(r); m != "" { // the change did not happen, also for a program that catches the failure
+		now := *r
+		*r = *was
+		move(&now, r)
 		failStatus(409, m)
 	}
-	t.note(r)
 }
 
 // note remembers to store the final state of a row when the transaction ends.
@@ -257,30 +291,30 @@ func rollback() {
 	clearTx()
 }
 
-func clearTx() { tx.undo, tx.saved, tx.changed, tx.logged = nil, nil, nil, nil }
-
-var journal struct {
-	f     *os.File
-	dirty bool
-}
+func clearTx() { tx.undo, tx.saved, tx.was, tx.changed, tx.logged = nil, nil, nil, nil, nil }
 
 // commit appends all changes as one line. A line that was not written completely is ignored at
 // the next start, so a transaction is stored completely or not at all.
 func commit() {
-	if len(tx.changed) > 0 && journal.f != nil {
-		w := &jsonWriter{}
-		w.open('[')
-		for _, f := range tx.changed {
-			f(w)
+	if len(tx.changed) == 0 || journal.f == nil {
+		clearTx()
+		return
+	}
+	w := &jsonWriter{}
+	w.open('[')
+	for _, f := range tx.changed {
+		f(w)
+	}
+	w.close(']')
+	if _, _, err := journalAppend(w.b); err != nil {
+		rollback()
+		if err == errBroken {
+			failStatus(503, "the data cannot be stored at the moment")
 		}
-		w.close(']')
-		if _, err := journal.f.Write(append(w.b, '\n')); err != nil {
-			rollback()
-			fail("cannot store the data: " + err.Error())
-		}
-		journal.dirty = true
+		fail("cannot store the data: " + err.Error())
 	}
 	clearTx()
+	journalCompact()
 }
 
 func (t *Table[T]) tableName() string { return t.name }
@@ -350,25 +384,10 @@ func openData(dir string) {
 			fail("rows were added to `" + t.tableName() + "` before serve() opened the data")
 		}
 	}
-	path, whole := openJournal(dir)
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
-	check(err)
-	check(f.Truncate(whole)) // a half-written last line never happened
-	_, err = f.Seek(0, 2)
-	check(err)
-	journal.f = f
-	go func() { // a power failure loses at most the last second
-		for range time.Tick(time.Second) {
-			lock.Lock()
-			d := journal.dirty
-			journal.dirty = false
-			lock.Unlock()
-			if d {
-				f.Sync()
-			}
-		}
-	}()
+	startJournal(openJournal(dir))
 }
+
+func (t *Table[T]) reset() { t.rows, t.byID, t.index, t.last = nil, nil, nil, 0 }
 
 func quoteJSON(s string) string {
 	w := &jsonWriter{}

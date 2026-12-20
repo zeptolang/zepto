@@ -15,6 +15,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -61,6 +63,7 @@ type anyTable interface {
 	writeAll(f func(line string))      // every row as one line of the file, by id
 	row(id int) any                    // the row a migrate works on, or nil
 	collision() (col string, a, b int) // two rows with the same value in a unique column
+	reset()                            // forget all rows
 }
 
 var tables []anyTable
@@ -1336,14 +1339,49 @@ func refuseDamaged(path, dir string, err any) {
 	refuse(fmt.Sprintf("%s: %v\n    `zepto repair %s` writes a repaired copy next to the file and says what it left out.\n", path, err, dir))
 }
 
+// lockData makes this program the only one that works on the data folder: a second one would not see
+// the changes of the first and would write over them. The lock is on the folder itself and ends with the
+// program, however it ends. `zepto backup` does not need it.
+func lockData(dir string) {
+	d, err := os.Open(dir)
+	check(err)
+	if err := syscall.Flock(int(d.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		refuse(fmt.Sprintf("%s: another program is running on this data folder.\n    stop it first, or give this one a folder of its own\n", dir))
+	}
+	dataLock = d // stays open
+}
+
+var dataLock *os.File
+
 // journalEpoch names the file that is open: it changes whenever the file is written anew.
-var journalEpoch string
+// journalMigrated are the migrates that have run on it.
+var (
+	journalEpoch    string
+	journalMigrated []string
+)
+
+// uniqueOrRefuse stops a start on data in which two rows share a value of a unique column.
+func uniqueOrRefuse(path string) {
+	for _, d := range declared.tables {
+		for _, t := range tables {
+			if t.tableName() != d.name {
+				continue
+			}
+			if col, a, b := t.collision(); col != "" {
+				refuse(fmt.Sprintf("%s: rows %d and %d of `%s` have the same `%s`, and the column is `unique` (%s).\n"+
+					"    change or delete one of them, for example:    migrate (row: %s) { if row.id == %d { row.delete() } }\n",
+					path, a, b, d.name, col, d.at, d.name, b))
+			}
+		}
+	}
+}
 
 // openJournal reads the data file into the tables. If the file was written with other tables than the
 // program has now, the stored rows are converted first: all of them or, if the author has to answer
 // something, none. Returns the path and the length of the file that counts.
 func openJournal(dir string) (path string, end int64) {
 	path = filepath.Join(dir, "tables.jsonl")
+	lockData(dir)
 	defer func() {
 		if r := recover(); r != nil {
 			if e, ok := r.(zeptoError); ok && strings.HasPrefix(string(e), "JSON: ") {
@@ -1388,11 +1426,9 @@ func openJournal(dir string) (path string, end int64) {
 		if err != nil {
 			refuseDamaged(path, dir, err)
 		}
-		rows := 0
-		for _, t := range tables {
-			rows += t.size()
-		}
-		if lines > 2*rows+1000 { // mostly history: write the file anew
+		uniqueOrRefuse(path)
+		journal.lines, journalMigrated = lines, s.migrated
+		if lines > 2*rowsInTables()+1000 { // mostly history: write the file anew
 			whole = rewriteJournal(path, s.migrated, false)
 		}
 		return path, whole
@@ -1427,13 +1463,7 @@ func openJournal(dir string) (path string, end int64) {
 		}
 	}
 	runMigrates(path, plan, pending, engine)
-	for _, d := range declared.tables {
-		if col, a, b := engine[d.name].collision(); col != "" {
-			refuse(fmt.Sprintf("%s: rows %d and %d of `%s` have the same `%s`, and the column is `unique` (%s).\n"+
-				"    change or delete one of them, for example:    migrate (row: %s) { if row.id == %d { row.delete() } }\n",
-				path, a, b, d.name, col, d.at, d.name, b))
-		}
-	}
+	uniqueOrRefuse(path)
 	migrated := s.migrated
 	for _, m := range pending {
 		migrated = append(migrated, m.hash)
@@ -1507,6 +1537,7 @@ func rewriteJournal(path string, migrated []string, keep bool) int64 {
 	check(w.Flush())
 	check(tmp.Sync())
 	check(tmp.Close())
+	journal.lines, journalMigrated = 1+len(tables)+rowsInTables(), migrated
 	testKill("written")
 	if _, err := os.Stat(path); keep && err == nil {
 		old := keepOld(path)
@@ -1550,4 +1581,243 @@ func keepOld(path string) string {
 		check(out.Close())
 	}
 	return name
+}
+
+func rowsInTables() (n int) {
+	for _, t := range tables {
+		n += t.size()
+	}
+	return
+}
+
+// --- appending to the file, and knowing when a change is on the disk ---
+
+// A route appends its changes while it still runs alone. Its answer is sent after an fsync that covers
+// them: one goroutine syncs, and all requests that finished while it was busy share the next fsync.
+var journal struct {
+	f    *os.File
+	path string
+	sync.Mutex
+	wake     *sync.Cond
+	size     int64      // the length of the file: whole lines only
+	lines    int        // the lines of the file, to see when it is mostly history
+	seq      int64      // lines appended since the program started
+	done     int64      // how many of them an fsync covers
+	doneSize int64      // the length of the file at that fsync
+	gen      int        // counts the files that took the place of this one
+	lost     [][2]int64 // lines after [0] up to [1] were lost by an fsync that failed
+	broken   bool       // an fsync failed, and no write has reached the disk since
+}
+
+var (
+	journalSeq  atomic.Int64 // journal.seq, for routes that only read
+	journalDone atomic.Int64 // journal.done, or -1 once lines were lost
+	errBroken   = errors.New("the disk does not hold data")
+	// compactOnTheFly lets the file be written anew while the program runs, once it is mostly history.
+	compactOnTheFly = true
+)
+
+// startJournal opens the file for appending. size is its length without a half-written last line.
+func startJournal(path string, size int64) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	check(err)
+	check(f.Truncate(size)) // a half-written last line never happened
+	_, err = f.Seek(size, 0)
+	check(err)
+	j := &journal
+	j.f, j.path, j.size, j.doneSize = f, path, size, size
+	if j.wake == nil {
+		j.wake = sync.NewCond(&j.Mutex)
+		go journalSyncer()
+	}
+}
+
+// syncFile makes the file last. The tests can make it fail: while the file named by ZEPTO_TEST_FSYNC exists.
+func syncFile(f *os.File) error {
+	if p := os.Getenv("ZEPTO_TEST_FSYNC"); p != "" {
+		if _, err := os.Stat(p); err == nil {
+			return errors.New("fsync failed (test)")
+		}
+	}
+	return f.Sync()
+}
+
+// cutJournal brings the file back to a length, so that no half-written line stays: the next line
+// would be glued to it.
+func cutJournal(size int64) bool {
+	j := &journal
+	if j.f.Truncate(size) != nil {
+		j.broken = true
+	} else if _, err := j.f.Seek(size, 0); err != nil {
+		j.broken = true
+	} else {
+		return true
+	}
+	return false
+}
+
+// journalAppend writes one transaction as a line, while the caller runs alone. It returns the number
+// to wait for with journalWait, and where the line stands. If the write is refused, nothing of it
+// stays in the file, and the caller must undo the transaction.
+func journalAppend(line []byte) (seq int64, off int64, err error) {
+	j := &journal
+	j.Lock()
+	defer j.Unlock()
+	was := j.broken
+	if was && !cutJournal(j.size) {
+		return 0, 0, errBroken
+	}
+	n, err := j.f.Write(append(line, '\n'))
+	if err == nil && was { // prove that the disk holds data again before anything is promised
+		err = syncFile(j.f)
+	}
+	if err != nil {
+		if cutJournal(j.size); was {
+			err = errBroken
+		}
+		return 0, 0, err
+	}
+	off = j.size
+	j.size += int64(n)
+	j.lines++
+	j.seq++
+	journalSeq.Store(j.seq)
+	if was {
+		j.broken, j.done, j.doneSize = false, j.seq, j.size
+	}
+	j.wake.Broadcast()
+	return j.seq, off, nil
+}
+
+// journalWait returns when line seq and all before it are on the disk; false if they were lost.
+func journalWait(seq int64) bool {
+	if seq <= journalDone.Load() {
+		return true // the usual case for requests that only read
+	}
+	j := &journal
+	if j.wake == nil {
+		return true
+	}
+	j.Lock()
+	defer j.Unlock()
+	for j.done < seq {
+		j.wake.Wait()
+	}
+	for _, l := range j.lost {
+		if seq > l[0] && seq <= l[1] {
+			return false
+		}
+	}
+	return true
+}
+
+func journalSyncer() {
+	j := &journal
+	for {
+		j.Lock()
+		for j.seq == j.done || j.f == nil {
+			j.wake.Wait()
+		}
+		f, target, size, gen := j.f, j.seq, j.size, j.gen
+		j.Unlock()
+		err := syncFile(f)
+		j.Lock()
+		if gen != j.gen { // another file took the place, and it holds everything
+			j.Unlock()
+			continue
+		}
+		if err == nil {
+			j.done, j.doneSize = target, size
+			if len(j.lost) == 0 {
+				journalDone.Store(target)
+			}
+			j.Unlock()
+			j.wake.Broadcast()
+			continue
+		}
+		j.Unlock()
+		// The disk did not take the lines. Go back to what it holds: cut the file, read it again, and
+		// let the answers that wait fail. Routes that change something answer 503 until a write succeeds.
+		lock.Lock()
+		j.Lock()
+		if gen == j.gen {
+			fmt.Fprintf(os.Stderr, "%s: cannot store the data: %v\n", j.path, err)
+			cutJournal(j.doneSize)
+			j.size = j.doneSize
+			j.lost = append(j.lost, [2]int64{j.done, j.seq})
+			j.done, j.broken = j.seq, true
+			journalDone.Store(-1)
+			j.Unlock()
+			reloadTables()
+		} else {
+			j.Unlock()
+		}
+		lock.Unlock()
+		j.wake.Broadcast()
+	}
+}
+
+// reloadTables makes the tables hold what the file holds.
+func reloadTables() {
+	defer func() {
+		if r := recover(); r != nil {
+			fmt.Fprintf(os.Stderr, "%s: cannot read the data back: %s\n", journal.path, errorText(r))
+			os.Exit(1)
+		}
+	}()
+	engine := map[string]anyTable{}
+	for _, t := range tables {
+		t.reset()
+		engine[t.tableName()] = t
+	}
+	lines := 0
+	_, _, err := readJournal(journal.path, 0, func(line int, recs []journalRec) {
+		lines++
+		for _, r := range recs {
+			if t := engine[r.table]; t == nil {
+			} else if r.row == nil {
+				t.drop(r.id)
+			} else {
+				t.load(r.row)
+			}
+		}
+	})
+	if err != nil {
+		fail(err.Error())
+	}
+	journal.lines = lines
+}
+
+// journalCompact writes the file anew when it is mostly history. The caller runs alone. The new file
+// holds every change, also those that no fsync covered yet, and it is on the disk before it takes the place.
+func journalCompact() {
+	j := &journal
+	if !compactOnTheFly || j.lines <= 2*rowsInTables()+1000 {
+		return
+	}
+	defer func() {
+		if r := recover(); r != nil { // no room for a second file: go on with the old one, and try again later
+			os.Remove(j.path + ".new")
+			j.lines = 0
+		}
+	}()
+	n := rewriteJournal(j.path, journalMigrated, false)
+	f, err := os.OpenFile(j.path, os.O_RDWR, 0o600)
+	if err == nil {
+		_, err = f.Seek(n, 0)
+	}
+	if err != nil { // everything that was promised is in the new file
+		fmt.Fprintf(os.Stderr, "%s: %v\n", j.path, err)
+		os.Exit(1)
+	}
+	j.Lock()
+	old := j.f
+	j.f, j.size, j.doneSize, j.done = f, n, n, j.seq
+	j.gen++
+	if len(j.lost) == 0 {
+		journalDone.Store(j.done)
+	}
+	j.Unlock()
+	j.wake.Broadcast()
+	old.Close()
 }

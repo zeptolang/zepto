@@ -1,8 +1,0 @@
-# compiler-14: a computed index that the Go compiler can fold to a negative constant does not build.
-# expect: output (SPEC: a computed negative index is a runtime error)
-fn main() {
-    let xs = [1, 2, 3]
-    try { print(xs[max(-9, -3)]) } catch e { print("error") }
-    try { print(xs[~1]) } catch e { print("error") }
-    try { print(xs[2 | -20]) } catch e { print("error") }
-}

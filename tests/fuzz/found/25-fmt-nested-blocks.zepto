@@ -1,9 +1,0 @@
-# compiler-25: zepto fmt gives up ("internal error: formatting ... is not stable") on a block inside a block.
-# expect: stderr-not internal error
-fn main() {
-    {
-        {
-        }
-    }
-    print(1)
-}

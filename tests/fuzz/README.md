@@ -158,6 +158,11 @@ in `notes/findings/compiler-NN-*.md` with the expected and actual result and the
 | 28 | wrong result | `round(1250, -2)` is `1200.0`, Python `1200` (review-f) |
 | 29 | bad message | `f"{1:99999999999999999999d}"`: Go's "makeslice: len out of range" (review-f) |
 | 30 | valid program refused | `if c { {1, 2} } else { {3} }`: `{3}` is read as a block (review-f) |
+| 31 | `zepto fmt` fails | "formatting is not stable" for a double unary minus: `print(- -x)` |
+
+Fixed in `next` by `core` (b4b8b8b): 01, 02, 14, 21, 22, 25 (their tests are now regular tests: `tests/consts.zepto`,
+`tests/errors/self.zepto`, `tests/errors/limits.zepto`, `tests/fmt/messy.txt`); 20 by task 1. Their tests were removed
+from `found/`, their lines from `known.txt` and `exprgen.KNOWN`.
 
 14 and 17 were found in generated programs, 18 in the short programs, 21, 22, 25 and 26 in mutated programs of the
 benchmark, 19 and 20 by hand-written probes of odd declarations (cyclic types, `main` with parameters, recursive

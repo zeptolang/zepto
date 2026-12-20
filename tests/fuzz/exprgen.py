@@ -18,8 +18,6 @@ INT_MIN, INT_MAX = -2**63, 2**63 - 1
 # new things. Each entry names the reason; see README.md. Turn them on with KNOWN_ON.
 KNOWN = {
     "float-pow-overflow": "compiler-03",  # 10.0 ** 400 is inf in Zepto, OverflowError in Python
-    "neg-zero-literal": "compiler-02",    # -0.0 written literally prints 0.0
-    "float-literal-overflow": "compiler-01",  # constant float overflow is a Go build error
     "big-float-format": "compiler-04",  # f"{b:e}" and the other float formats are refused for big
     "math-errors": "compiler-03",       # exp(1000.0), log(0.0), log(-1.0): inf/nan instead of an error
     "neg-modulus": "compiler-05",       # pow(a, b, m) with m < 0 fails; Python gives a result <= 0
@@ -85,8 +83,6 @@ def S(v, top=True):
             raise Skip()
         return v if top else repr(v)
     if isinstance(v, float):
-        if v == 0 and math.copysign(1, v) < 0 and "neg-zero-literal" not in KNOWN_ON:
-            raise Skip()  # Go constants have no -0.0, so -0.0 and 0.0 * -1.0 print 0.0 (compiler-02)
         return repr(v)
     if isinstance(v, int):
         return str(v)

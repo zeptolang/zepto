@@ -1,5 +1,0 @@
-# compiler-02: -0.0 written in the program prints 0.0; Go constants have no negative zero.
-# expect: output (Python)
-fn main() {
-    print(-0.0, 0.0 * -1.0, [-0.0], f"{-0.0}")
-}

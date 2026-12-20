@@ -3,6 +3,8 @@ package main
 import (
 	"fmt"
 	"os"
+	"slices"
+	"sort"
 	"strings"
 )
 
@@ -12,12 +14,20 @@ import (
 //	zepto emit --tokens FILE   one token per line, then the comments
 //	zepto emit --ast FILE      the syntax tree, one node per line, children indented; then the syntax errors
 //	zepto emit --fmt FILE      the file in the standard style, printed instead of written
+//	zepto emit --typed FILE    what the checker found, one line per node: types, the meaning of names,
+//	                           conversions, the forms of calls and the facts the generator reads (typed below)
 //
 // A syntax error prints `error LINE:COL "message" "help"`: instead of the text for --fmt, after what could
 // be read for --ast (one for each declaration that is broken), and in place of the token for --tokens. Strings are quoted with \\ \" \n
 // \t \r and \xHH for other control bytes; all other bytes are written as they are.
 
 func dumpMain(mode, name string) int {
+	if mode == "--typed" {
+		var b strings.Builder
+		typed(&b, name)
+		os.Stdout.WriteString(b.String())
+		return 0
+	}
 	src, err := os.ReadFile(name)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "zepto:", err)
@@ -46,7 +56,7 @@ func dumpMain(mode, name string) int {
 		text, diag = formatSource(string(src))
 		b.WriteString(text)
 	default:
-		fmt.Fprintln(os.Stderr, "zepto: emit takes --tokens, --ast or --fmt")
+		fmt.Fprintln(os.Stderr, "zepto: emit takes --tokens, --ast, --fmt or --typed")
 		return 2
 	}
 	if diag != nil {
@@ -472,3 +482,698 @@ func (d *dumper) pattern(q *Pattern, depth int) {
 		d.expr(q.Lit, depth+1)
 	}
 }
+
+// --- emit --typed ---
+
+// typed checks a program (a file or a folder) as `zepto check` does and prints what the checker wrote
+// into the tree, so that another checker can be compared with it. One line per node, sorted by place;
+// nothing that the compiler adds itself (the declarations of the prelude, nodes without a place in the
+// file). Every line starts with [FILE:]LINE:COL (the file only for a folder) and a word for the node:
+//
+//	expressions  KIND t=TYPE, and where it applies: n=MEANING of a name (local, param, self, global, fn,
+//	             variant, builtin, const, table, type, ? for the name of an enum), u (an optional known
+//	             not to be none: unwrapped), b (a part of a row that is only looked at in place),
+//	             c=KIND>TYPE,... (the conversions of the value, innermost first: float, big, bigfloat,
+//	             opt, list, text), tuple=N, partial; calls: f=FORM (builtin NAME(argument types),
+//	             builtin str.NAME(...) and list, map, set, method OWNER.NAME, static OWNER.NAME,
+//	             fn NAME, variant ENUM.NAME, struct NAME, table NAME.OP, partial OP, row delete, copy,
+//	             value), a=PLACES (the arguments in the order of the parameters, with the receiver first
+//	             and the default values that are used), x=FLAGS (I impure, C changes what others see,
+//	             r range, e enumerate, i items, l len, s sorts, n a new list); compare ts=TYPES (one for
+//	             each operator); lambda r=RESULT; fstr specs=FILL|ALIGN|SIGN|#|0|WIDTH|,|PREC|TYPE;...
+//	             and, for html, urls=PART.OFFSET-PART.OFFSET[L];...
+//	names        letpat NAME t=T [looks], param NAME t=T, field NAME t=T, pat KIND t=T [v=ENUM.V] [opt] [some]
+//	other        block val, assign t=T (the result of x op= y), assert own, route binds=KINDS,
+//	             migrate name=N hash=H
+//
+// and at the end `init NAMES` (the global variables in the order they are computed), `tables` and
+// `callbacks`. A program with errors prints `errors`, one that imports Go packages `not compared: import go`.
+func typed(b *strings.Builder, path string) {
+	files, dir := load(path)
+	prog := &Program{Files: files, Dir: dir}
+	src := ""
+	for i, f := range files {
+		one, errs := parseFile(f.Text, i)
+		if len(errs) > 0 {
+			b.WriteString("errors\n")
+			return
+		}
+		prog.add(one)
+		src += f.Text + "\n"
+	}
+	if len(prog.Imports) > 0 {
+		b.WriteString("not compared: import go\n")
+		return
+	}
+	prelude(prog, src)
+	if len(prog.Routes) > 0 || strings.Contains(src, "Response") || strings.Contains(src, "Request") {
+		addPrelude(prog, webPrelude)
+	}
+	servicePrelude(prog, src)
+	if strings.Contains(src, "parse_date") || strings.Contains(src, "Date") {
+		addPrelude(prog, datePrelude)
+	}
+	d := &Diags{}
+	check(prog, d)
+	if len(d.list) > 0 {
+		b.WriteString("errors\n")
+		return
+	}
+	t := &typer{prog: prog, syms: map[*Sym]string{}}
+	t.program()
+	sort.SliceStable(t.lines, func(i, j int) bool {
+		p, q := t.lines[i].pos, t.lines[j].pos
+		if p != q {
+			return p.File < q.File || p.File == q.File && (p.Line < q.Line || p.Line == q.Line && p.Col < q.Col)
+		}
+		return t.lines[i].text < t.lines[j].text
+	})
+	var last typedLine
+	for _, l := range t.lines {
+		if l != last {
+			if dir {
+				b.WriteString(files[l.pos.File].Name + ":")
+			}
+			fmt.Fprintf(b, "%d:%d %s\n", l.pos.Line, l.pos.Col, l.text)
+		}
+		last = l
+	}
+	var names []string
+	for _, l := range prog.Lets {
+		names = append(names, letName(l.Pat))
+	}
+	fmt.Fprintf(b, "init %s\n", strings.Join(names, ","))
+	if prog.usesTables {
+		b.WriteString("tables\n")
+	}
+	if prog.callbacks {
+		b.WriteString("callbacks\n")
+	}
+}
+
+type typedLine struct {
+	pos  Pos
+	text string
+}
+
+func letName(p *LetPat) string {
+	if p.Subs == nil {
+		return p.Name
+	}
+	return letName(p.Subs[0])
+}
+
+type typer struct {
+	prog  *Program
+	syms  map[*Sym]string // what each variable is
+	lines []typedLine
+}
+
+func (t *typer) add(p Pos, format string, args ...any) {
+	if p.Line == 0 {
+		return
+	}
+	t.lines = append(t.lines, typedLine{p, fmt.Sprintf(format, args...)})
+}
+
+func tstr(x *Type) string {
+	if x == nil {
+		return "-"
+	}
+	return x.String()
+}
+
+func (t *typer) program() {
+	p := t.prog
+	// what each variable is, from where it was declared
+	for _, l := range p.Lets {
+		for _, q := range patSyms(l.Pat) {
+			t.syms[q.sym] = "global"
+		}
+	}
+	for _, f := range p.Fns {
+		if f.sym != nil {
+			t.syms[f.sym] = "fn"
+		}
+	}
+	for _, l := range p.Lets {
+		t.letPat(l.Pat)
+		t.expr(l.X)
+	}
+	for _, f := range p.Fns {
+		if !f.Prelude {
+			t.fn(f)
+		}
+	}
+	for _, s := range p.Structs {
+		if s.Pos.Line == 0 {
+			continue
+		}
+		for _, q := range s.Fields {
+			if q.Pos.Line > 0 && !(s.Table && q.Name == "id" && q.Pos == s.Pos) {
+				t.add(q.Pos, "field %s t=%s", q.Name, tstr(q.t))
+			}
+			t.expr(q.Def)
+		}
+		for _, m := range s.Methods {
+			if !m.Prelude {
+				t.fn(m)
+			}
+		}
+	}
+	for _, e := range p.Enums {
+		if e.Builtin {
+			continue
+		}
+		for _, v := range e.Variants {
+			for _, q := range v.Fields {
+				t.add(q.Pos, "field %s t=%s", q.Name, tstr(q.t))
+				t.expr(q.Def)
+			}
+		}
+		for _, m := range e.Methods {
+			t.fn(m)
+		}
+	}
+	for _, r := range p.Routes {
+		t.add(r.Pos, "route binds=%s", strings.Join(r.binds, ","))
+		for _, q := range r.Params {
+			t.param(q)
+		}
+		t.block(r.Body)
+	}
+	for _, m := range p.Migrates {
+		t.add(m.Pos, "migrate name=%s hash=%s", quote(m.Name), m.hash)
+		t.param(m.Row)
+		if m.Old != nil {
+			t.param(m.Old)
+		}
+		t.block(m.Body)
+	}
+	for _, e := range p.Everys {
+		t.expr(e.X)
+		t.block(e.Body)
+	}
+	for _, x := range p.Tests {
+		t.block(x.Body)
+	}
+}
+
+func (t *typer) fn(f *FnDecl) {
+	if f.Self && f.sym != nil {
+		t.syms[f.sym] = "self"
+	}
+	for _, q := range f.Params {
+		t.param(q)
+	}
+	t.block(f.Body)
+}
+
+func (t *typer) param(q *Param) {
+	if q.sym != nil {
+		t.syms[q.sym] = "param"
+	}
+	t.add(q.Pos, "param %s t=%s", q.Name, tstr(q.t))
+	t.expr(q.Def)
+}
+
+func (t *typer) letPat(p *LetPat) {
+	if p.Subs == nil {
+		if p.sym != nil {
+			if t.syms[p.sym] == "" {
+				t.syms[p.sym] = "local"
+			}
+			looks := ""
+			if p.looks {
+				looks = " looks"
+			}
+			t.add(p.Pos, "letpat %s t=%s%s", p.Name, tstr(p.t), looks)
+		}
+		return
+	}
+	for _, q := range p.Subs {
+		t.letPat(q)
+	}
+}
+
+func (t *typer) block(b *Block) {
+	if b == nil {
+		return
+	}
+	if b.val {
+		t.add(b.Pos, "block val")
+	}
+	for _, s := range b.Stmts {
+		t.stmt(s)
+	}
+}
+
+func (t *typer) stmt(s Stmt) {
+	switch s := s.(type) {
+	case *LetStmt:
+		t.letPat(s.Pat)
+		t.expr(s.X)
+	case *AssignStmt:
+		for _, x := range s.Targets {
+			t.expr(x)
+		}
+		if s.bin != nil { // x op= y: the right side is in the Binary, the left side is a Raw
+			t.add(s.pos, "assign t=%s", tstr(s.bin.t))
+			t.expr(s.bin.R)
+		} else {
+			t.expr(s.X)
+		}
+	case *ExprStmt:
+		t.expr(s.X)
+	case *WhileStmt:
+		t.expr(s.Cond)
+		t.block(s.Body)
+	case *ForStmt:
+		t.letPat(s.Pat)
+		t.expr(s.In)
+		t.block(s.Body)
+	case *ReturnStmt:
+		t.expr(s.X)
+	case *TryStmt:
+		if s.sym != nil {
+			t.syms[s.sym] = "local"
+		}
+		t.block(s.Body)
+		t.block(s.Catch)
+	case *BlockStmt:
+		t.block(s.B)
+	case *FnStmt:
+		if s.F.sym != nil {
+			t.syms[s.F.sym] = "fn"
+		}
+		t.fn(s.F)
+	case *AssertStmt:
+		if s.own {
+			t.add(s.pos, "assert own")
+			t.stmt(s.Call)
+		} else {
+			t.expr(s.X)
+			t.expr(s.Msg)
+		}
+	}
+}
+
+func (t *typer) pattern(q *Pattern) {
+	if q.sym != nil {
+		t.syms[q.sym] = "local"
+	}
+	extra := ""
+	if q.variant != nil {
+		extra += " v=" + q.variant.enum.Name + "." + q.variant.Name
+	}
+	if q.opt {
+		extra += " opt"
+	}
+	if q.some {
+		extra += " some"
+	}
+	t.add(q.Pos, "pat %s t=%s%s", q.Kind, tstr(q.t), extra)
+	for _, s := range q.Subs {
+		t.pattern(s)
+	}
+	if q.Lit != nil {
+		t.expr(q.Lit)
+	}
+}
+
+var typedKinds = map[string]string{"IntLit": "int", "FloatLit": "float", "StrLit": "str", "BoolLit": "bool", "NoneLit": "none", "FStr": "fstr",
+	"Ident": "name", "ListLit": "list", "TupleLit": "tuple", "SetLit": "set", "MapLit": "map", "Unary": "unary", "Binary": "binary",
+	"Logic": "logic", "Compare": "compare", "Coalesce": "coalesce", "Unwrap": "unwrap", "Index": "index", "Slice": "slice",
+	"Field": "field", "Call": "call", "Lambda": "lambda", "If": "if", "Match": "match", "Comp": "comp"}
+
+// expr prints a node and walks its parts. Conversions the checker put around it are written on it.
+func (t *typer) expr(x Expr) {
+	if x == nil {
+		return
+	}
+	var convs []string
+	for cv, ok := x.(*Conv); ok; cv, ok = x.(*Conv) {
+		convs = append([]string{cv.Kind + ">" + tstr(cv.t)}, convs...)
+		x = cv.X
+	}
+	kind := typedKinds[strings.TrimPrefix(fmt.Sprintf("%T", x), "*main.")]
+	line := kind + " t=" + tstr(x.Type())
+	more := func(s string) { line += " " + s }
+	switch e := x.(type) {
+	case *Ident:
+		more("n=" + t.meaning(e))
+		if e.Unwrap {
+			more("u")
+		}
+	case *Field:
+		if e.Unwrap {
+			more("u")
+		}
+		if e.borrowed {
+			more("b")
+		}
+		if e.tuple >= 0 {
+			more(fmt.Sprintf("tuple=%d", e.tuple))
+		}
+		if e.partial != nil {
+			more("partial")
+		}
+	case *Index:
+		if e.borrowed {
+			more("b")
+		}
+		if l, ok := e.I.(*IntLit); ok && e.X.Type() != nil && prune(e.X.Type()).K == kTuple {
+			more("tuple=" + l.V.String()) // a negative index is counted from the end already
+		}
+	case *Unwrap:
+		if e.borrowed {
+			more("b")
+		}
+	case *Compare:
+		var ts []string
+		for _, x := range e.ts {
+			ts = append(ts, tstr(x))
+		}
+		more("ts=" + strings.Join(ts, ";"))
+	case *Lambda:
+		more("r=" + tstr(e.ret))
+	case *FStr:
+		var specs []string
+		for _, q := range e.Parts {
+			if q.X != nil {
+				specs = append(specs, specText(q))
+			}
+		}
+		more("specs=" + strings.Join(specs, ";"))
+		if e.Html {
+			var us []string
+			for _, u := range e.urls {
+				us = append(us, fmt.Sprintf("%d.%d-%d.%d%s", u.from[0], u.from[1], u.to[0], u.to[1], map[bool]string{true: "L"}[u.list]))
+			}
+			more("urls=" + strings.Join(us, ";"))
+		}
+	case *Call:
+		more("f=" + t.form(e))
+		if a := t.argv(e); a != "" {
+			more("a=" + a)
+		}
+		flags := ""
+		for _, f := range []struct {
+			on bool
+			c  string
+		}{{e.Impure, "I"}, {e.Changes, "C"}, {e.rng, "r"}, {e.enum, "e"}, {e.items, "i"}, {e.isLen, "l"}, {e.sortsList, "s"}, {e.freshList, "n"}} {
+			if f.on {
+				flags += f.c
+			}
+		}
+		if flags != "" {
+			more("x=" + flags)
+		}
+	}
+	if len(convs) > 0 {
+		more("c=" + strings.Join(convs, ","))
+	}
+	t.add(x.P(), "%s", line)
+	t.parts(x)
+}
+
+func specText(q *FmtPart) string {
+	s := q.fs
+	if s == nil {
+		return "-"
+	}
+	b := func(c byte) string {
+		if c == 0 {
+			return ""
+		}
+		return string(c)
+	}
+	num := func(x Expr) string { // the number that is written, or {} for one that is computed
+		if x == nil {
+			return ""
+		}
+		if l, ok := x.(*IntLit); ok && l.pos.Line == 0 {
+			return l.V.String()
+		}
+		return "{}"
+	}
+	return fmt.Sprintf("%s|%s|%s|%v|%v|%s|%s|%s|%s", quote(s.fill), b(s.align), b(s.sign), b2i(s.alt), b2i(s.zero), num(s.width), b(s.comma), num(s.prec), b(s.typ))
+}
+
+// parts walks the parts of an expression as they are written in the source.
+func (t *typer) parts(x Expr) {
+	switch e := x.(type) {
+	case *FStr:
+		var walk func(ps []*FmtPart)
+		walk = func(ps []*FmtPart) {
+			for _, q := range ps {
+				t.expr(q.X)
+				walk(q.Spec)
+			}
+		}
+		walk(e.Parts)
+	case *ListLit:
+		t.exprs(e.Xs)
+	case *TupleLit:
+		t.exprs(e.Xs)
+	case *SetLit:
+		t.exprs(e.Xs)
+	case *MapLit:
+		t.exprs(e.Keys)
+		t.exprs(e.Vals)
+	case *Unary:
+		t.expr(e.X)
+	case *Binary:
+		t.expr(e.L)
+		t.expr(e.R)
+	case *Logic:
+		t.expr(e.L)
+		t.expr(e.R)
+	case *Compare:
+		t.exprs(e.Xs)
+	case *Coalesce:
+		t.expr(e.X)
+		t.expr(e.D)
+	case *Unwrap:
+		t.expr(e.X)
+	case *Index:
+		t.expr(e.X)
+		t.expr(e.I)
+	case *Slice:
+		t.expr(e.X)
+		t.expr(e.A)
+		t.expr(e.B)
+		t.expr(e.Stp)
+	case *Field:
+		t.expr(e.X)
+	case *Call:
+		arg := func(a Expr) { t.expr(converted(e, a)) }
+		t.expr(e.Fn)
+		for _, a := range t.sourceArgs(e) {
+			arg(a)
+		}
+		for _, n := range e.Named {
+			if n.Pos.Line > 0 {
+				arg(n.X)
+			}
+		}
+	case *Lambda:
+		for _, q := range e.Params {
+			t.param(q)
+		}
+		t.block(e.Body)
+	case *If:
+		t.expr(e.Cond)
+		t.block(e.Then)
+		t.block(e.Else)
+	case *Match:
+		t.expr(e.X)
+		for _, a := range e.Arms {
+			for _, q := range a.Pats {
+				t.pattern(q)
+			}
+			t.expr(a.Guard)
+			t.block(a.Body)
+		}
+	case *Comp:
+		for _, cl := range e.Clauses {
+			t.letPat(cl.Names)
+			t.expr(cl.In)
+			t.exprs(cl.Ifs)
+		}
+		t.expr(e.Key)
+		t.expr(e.Val)
+	}
+}
+
+func (t *typer) exprs(xs []Expr) {
+	for _, x := range xs {
+		t.expr(x)
+	}
+}
+
+// converted is an argument as it is passed: one that is converted to the type of its parameter is
+// converted in argv.
+func converted(e *Call, a Expr) Expr {
+	for _, w := range e.argv {
+		if w != nil && unconvAll(w) == unconvAll(a) {
+			return w
+		}
+	}
+	return a
+}
+
+func unconvAll(x Expr) Expr {
+	for cv, ok := x.(*Conv); ok; cv, ok = x.(*Conv) {
+		x = cv.X
+	}
+	return x
+}
+
+// sourceArgs are the plain arguments as written: the checker puts the arguments of min(a, b) into a list
+// of its own, and a named indent of to_json among the plain ones.
+func (t *typer) sourceArgs(e *Call) []Expr {
+	var out []Expr
+	for _, a := range e.Args {
+		if l, ok := unconvAll(a).(*ListLit); ok && l.pos == e.pos {
+			out = append(out, l.Xs...)
+			continue
+		}
+		if slices.ContainsFunc(e.Named, func(n *NamedArg) bool { return n.X == a }) || unconvAll(a).P().Line == 0 {
+			continue // a named argument, or one the checker added
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
+// meaning tells what a name stands for.
+func (t *typer) meaning(e *Ident) string {
+	if e.Sym != nil {
+		if e.Sym.fn != nil {
+			return "fn"
+		}
+		if k := t.syms[e.Sym]; k != "" {
+			return k
+		}
+		return "local"
+	}
+	switch {
+	case e.Name == "pi" || e.Name == "inf":
+		return "const"
+	case strings.HasPrefix(e.code, "T_"):
+		return "table"
+	case t.isVariant(e.Name):
+		return "variant"
+	case isBuiltin(e.Name):
+		return "builtin"
+	case t.typeNamed(e.Name) != nil:
+		return "type"
+	}
+	return "?"
+}
+
+func (t *typer) isVariant(name string) bool {
+	for _, en := range t.prog.Enums {
+		for _, v := range en.Variants {
+			if v.Name == name {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (t *typer) typeNamed(name string) *StructDecl {
+	for _, s := range t.prog.Structs {
+		if s.Name == name {
+			return s
+		}
+	}
+	return nil
+}
+
+// form tells what kind of call it is, and for a built-in the types of its arguments.
+func (t *typer) form(e *Call) string {
+	args := func() string {
+		var ts []string
+		for _, a := range t.sourceArgs(e) {
+			ts = append(ts, tstr(converted(e, a).Type()))
+		}
+		for _, n := range e.Named {
+			if n.Pos.Line > 0 {
+				ts = append(ts, n.Name+"="+tstr(converted(e, n.X).Type()))
+			}
+		}
+		return "(" + strings.Join(ts, ",") + ")"
+	}
+	if e.method != nil {
+		owner := tstr(e.method.owner)
+		if e.method.Self {
+			return "method " + owner + "." + e.method.Name
+		}
+		return "static " + owner + "." + e.method.Name
+	}
+	switch f := e.Fn.(type) {
+	case *Ident:
+		switch {
+		case f.Sym != nil && f.Sym.fn != nil:
+			return "fn " + f.Name
+		case f.Sym != nil:
+			return "value"
+		case t.isVariant(f.Name) && t.typeNamed(f.Name) == nil:
+			return "variant " + tstr(e.Type()) + "." + f.Name
+		case t.typeNamed(f.Name) != nil:
+			return "struct " + f.Name
+		case isBuiltin(f.Name):
+			return "builtin " + f.Name + args()
+		}
+	case *Field:
+		if id, ok := f.X.(*Ident); ok && id.Sym == nil {
+			if s := t.typeNamed(id.Name); s != nil && s.Table {
+				return "table " + id.Name + "." + f.Name
+			}
+			for _, en := range t.prog.Enums {
+				if en.Name == id.Name {
+					return "variant " + en.Name + "." + f.Name
+				}
+			}
+		}
+		if f.X.Type() != nil {
+			switch r := prune(f.X.Type()); r.K {
+			case kPartial:
+				return "partial " + f.Name
+			case kStr, kList, kMap, kSet:
+				return "builtin " + map[Kind]string{kStr: "str", kList: "list", kMap: "map", kSet: "set"}[r.K] + "." + f.Name + args()
+			case kStruct:
+				if r.Struct.Table && f.Name == "delete" {
+					return "row delete"
+				}
+				if f.Name == "copy" && !slices.ContainsFunc(r.Struct.Fields, func(q *Param) bool { return q.Name == "copy" }) {
+					return "copy"
+				}
+			}
+		}
+	}
+	return "value"
+}
+
+// argv lists, for a call of a function or method of the program, a struct or a variant, the places of
+// the arguments in the order of the parameters, the default values included.
+func (t *typer) argv(e *Call) string {
+	f := t.form(e)
+	if !strings.HasPrefix(f, "fn ") && !strings.HasPrefix(f, "method ") && !strings.HasPrefix(f, "static ") && !strings.HasPrefix(f, "struct ") && !strings.HasPrefix(f, "variant ") && !strings.HasPrefix(f, "table ") {
+		return ""
+	}
+	var ps []string
+	for _, a := range e.argv {
+		if a == nil {
+			ps = append(ps, "-")
+		} else {
+			ps = append(ps, ps2(unconvAll(a).P()))
+		}
+	}
+	return strings.Join(ps, ",")
+}
+
+func ps2(p Pos) string { return ps(p) }

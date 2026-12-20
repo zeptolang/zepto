@@ -1,0 +1,102 @@
+# Parts of rows: a list, map, set or struct in a row is changed through the row, which stores the
+# change and undoes it if the route fails. Everything that is read out of a row is a copy.
+# tests/web/test_rows.py checks it from outside, also across a restart.
+struct Part {
+    name: str
+    qty: int
+    tags: [str] = []
+
+    fn bump(self) {
+        self.qty += 1
+    }
+
+    fn label(self) -> str {
+        return f"{self.name} x{self.qty}"
+    }
+
+    fn all_tags(self) -> [str] {
+        return self.tags
+    }
+}
+
+table Box {
+    parts: [Part] = []
+    by: {str: Part} = {}
+    one: Part?
+    grid: [[int]] = []
+    tags: [str] = []
+    seen: {str} = set()
+}
+
+fn box(id: int) -> Box {
+    return Box.get(id) ?? fail(404, "no such box")
+}
+
+route GET "/health" () -> str {
+    return "ok"
+}
+
+route POST "/boxes" () -> 201 Box {
+    return Box.add(parts=[Part("a", 0), Part("b", 0)], by={"a": Part("a", 0)}, one=Part("one", 0), grid=[[0]])
+}
+
+route GET "/boxes/{id}" (id: int) -> Box {
+    return box(id)
+}
+
+# Every way to change a part through the row.
+route POST "/boxes/{id}/change" (id: int, undo: bool = false) -> Box {
+    let b = box(id)
+    b.parts[0].qty += 1
+    b.parts[1].tags.append("x")
+    b.by["a"].qty = b.by["a"].qty + 1
+    b.one!.qty += 1
+    b.grid[0] += [1]
+    b.grid[0][0] = 7
+    b.tags += ["t"]
+    b.seen |= {"s"}
+    b.parts[0].bump()
+    if undo { fail(418, "undo") }
+    return b
+}
+
+# What is read out of a row is a copy: changing it changes nothing in the row.
+route POST "/boxes/{id}/copies" (id: int) -> [str] {
+    let b = box(id)
+    let p = b.parts[0]
+    p.qty += 100
+    let seen: [str] = []
+    for q in b.parts {
+        q.name = q.name.upper()
+        seen.append(q.label())
+    }
+    let got = b.by.get("a")!
+    got.qty = 100
+    let tags = b.parts[1].all_tags()
+    tags.append("copy")
+    let inner = b.grid[0]
+    inner.append(100)
+    return seen + [p.label(), got.label()] + tags + [str(len(inner))]
+}
+
+# A copy that is changed and put back.
+route POST "/boxes/{id}/back" (id: int) -> Box {
+    let b = box(id)
+    let p = b.parts[1]
+    p.qty += 5
+    b.parts[1] = p
+    let ps = b.parts
+    ps.append(Part("c", 1))
+    b.parts = ps
+    return b
+}
+
+# A method that only looks changes nothing, so this route may run next to others like it.
+route GET "/boxes/{id}/labels" (id: int) -> [str] {
+    let b = box(id)
+    return [b.parts[0].label(), b.one!.label()] + b.parts[1].all_tags()
+}
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1])
+}

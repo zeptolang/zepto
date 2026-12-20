@@ -716,14 +716,14 @@ func (g *gen) loop(e Expr, pat *LetPat, body func()) {
 	case c != nil && c.items && split:
 		a := g.exprs(c.argv...)
 		pre = fmt.Sprintf("for %s := %s.iter(); %s.next(); {", i, a[0], i)
-		parts = []string{i + ".k", i + ".v"}
+		parts = []string{i + ".k", g.ownElem(c.argv[0], 1, i+".v")}
 	default:
 		x := g.expr(e)
 		switch prune(e.Type()).K {
 		case kList:
 			l := g.tmp()
 			pre = fmt.Sprintf("for %s, %s := 0, %s; %s < len(%s.a); %s++ {", i, l, x, i, l, i)
-			elem = l + ".a[" + i + "]"
+			elem = g.ownElem(e, 0, l+".a["+i+"]")
 		case kStr:
 			pre = fmt.Sprintf("for %s := (strIter{s: %s}); %s.next(); {", i, x, i)
 			elem = i + ".c"
@@ -786,6 +786,27 @@ func (g *gen) assignPat(p *LetPat, v string, declare bool) {
 	}
 }
 
+// own copies a value that is read out of a row, unless it is only looked at where it is: a list, map,
+// set or struct in a row is changed through the row, and everything else that comes from a row is a copy.
+func (g *gen) own(e Expr, borrowed bool, code string) string {
+	if !borrowed && rowField(e) != nil {
+		if cl := g.clone(e.Type()); cl != "" {
+			return cl + "(" + code + ")"
+		}
+	}
+	return code
+}
+
+// ownElem is own for an element that a loop takes out of a list or map of a row.
+func (g *gen) ownElem(of Expr, arg int, code string) string {
+	if rowField(of) != nil {
+		if cl := g.clone(prune(of.Type()).Args[arg]); cl != "" {
+			return cl + "(" + code + ")"
+		}
+	}
+	return code
+}
+
 // inRow makes a change of a part of a row a change of the row: it is stored, and undone if the route fails.
 func (g *gen) inRow(target Expr, set func(v string)) func(v string) {
 	f := rowField(target)
@@ -833,7 +854,8 @@ func (g *gen) place(e Expr) (get string, set func(v string)) {
 				g.emit("T_%s.before(%s); %s.F_%s = %s; T_%s.after(%s)", s.Name, x, x, e.Name, t, s.Name, x)
 			}
 		}
-		return x + ".F_" + e.Name, func(v string) { g.emit("%s.F_%s = %s", x, e.Name, v) }
+		// row.parts[0].qty = 1 changes the row too
+		return x + ".F_" + e.Name, g.inRow(e, func(v string) { g.emit("%s.F_%s = %s", x, e.Name, v) })
 	case *Index:
 		a := g.exprs(e.X, e.I)
 		x, i := hold(a[0], e.X), hold(a[1], e.I)
@@ -1094,19 +1116,10 @@ func (g *gen) expr(e Expr) string {
 		} else {
 			s += ".F_" + e.Name
 		}
-		if t := prune(e.X.Type()); !e.borrowed && t.K == kStruct && t.Struct.Table && e.tuple < 0 {
-			for _, f := range t.Struct.Fields { // a list in a row can only be changed through the row
-				if f.Name == e.Name {
-					if cl := g.clone(f.t); cl != "" {
-						s = cl + "(" + s + ")"
-					}
-				}
-			}
-		}
 		if e.Unwrap {
 			s += ".get()"
 		}
-		return s
+		return g.own(e, e.borrowed, s)
 	case *ListLit:
 		return "(&" + g.typ(e.t)[1:] + "{a: []" + g.typ(prune(e.t).Args[0]) + "{" + strings.Join(g.exprs(e.Xs...), ", ") + "}})"
 	case *SetLit:
@@ -1186,7 +1199,7 @@ func (g *gen) expr(e Expr) string {
 		g.emit("}")
 		return res
 	case *Unwrap:
-		return g.expr(e.X) + ".get()"
+		return g.own(e, e.borrowed, g.expr(e.X)+".get()")
 	case *Index:
 		if t := prune(e.X.Type()); t.K == kTuple {
 			return g.expr(e.X) + ".F" + e.I.(*IntLit).V.String()
@@ -1198,7 +1211,7 @@ func (g *gen) expr(e Expr) string {
 		}
 		switch prune(e.X.Type()).K {
 		case kMap:
-			return a[0] + ".at(" + a[1] + ")"
+			return g.own(e, e.borrowed, a[0]+".at("+a[1]+")")
 		case kStr:
 			if neg {
 				return "strBack(" + a[0] + ", " + a[1] + ")"
@@ -1206,9 +1219,9 @@ func (g *gen) expr(e Expr) string {
 			return "strAt(" + a[0] + ", " + a[1] + ")"
 		}
 		if neg {
-			return a[0] + ".back(" + a[1] + ")"
+			return g.own(e, e.borrowed, a[0]+".back("+a[1]+")")
 		}
-		return a[0] + ".a[" + a[1] + "]"
+		return g.own(e, e.borrowed, a[0]+".a["+a[1]+"]")
 	case *Slice:
 		return g.slice(e)
 	case *Call:

@@ -1,0 +1,29 @@
+# What is read out of a row is a copy. A change of such a copy that nothing ever looks at was meant
+# for the row.
+struct Part { name: str, qty: int }
+
+table Box {
+    parts: [Part] = []
+    meta: {str: {str: int}} = {}
+    heap: [int] = []
+    tags: [str] = []
+}
+
+route POST "/boxes/{id}" (id: int) -> Box {
+    let b = Box.get(id)!
+    for p in b.parts {
+        p.qty += 1
+    }
+    let first = b.parts[0]
+    first.name = "first"
+    let m = b.meta.setdefault("sold", {})
+    m["x"] = m.get("x", 0) + 1
+    let sorted_tags = b.tags
+    sorted_tags.sort()
+    print(sorted_tags[0])
+    return b
+}
+
+fn main() {
+    serve(port=8000, data="data")
+}

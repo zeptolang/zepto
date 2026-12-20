@@ -1078,7 +1078,7 @@ func (p *parser) postfix(x Expr) Expr {
 			x = &Field{node: node{pos: t.Pos}, X: x, Name: n.Text, NamePos: n.Pos, tuple: -1}
 		case t.is("!"):
 			p.next()
-			x = &Unwrap{node{pos: t.Pos}, x}
+			x = &Unwrap{node: node{pos: t.Pos}, X: x}
 		case t.is("?") && p.after(1).is("."):
 			failAt(t.Pos, "check `x != none` first, or use `x!.field`", "there is no `?.`")
 		default:
@@ -1128,7 +1128,7 @@ func (p *parser) index(x Expr) Expr {
 	if part[0] == nil {
 		failAt(t.Pos, "", "the index is missing")
 	}
-	return &Index{node{pos: t.Pos}, x, part[0]}
+	return &Index{node: node{pos: t.Pos}, X: x, I: part[0]}
 }
 
 func (p *parser) primary() Expr {

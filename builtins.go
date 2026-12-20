@@ -252,6 +252,43 @@ func (c *checker) userMethod(e *Call, t *Type, m *FnDecl, recv Expr) *Type {
 
 func methodGo(m *FnDecl) string { return "m_" + m.owner.String() + "_" + m.Name }
 
+// inRow is for a method that is called on a part of a row, such as row.tags.append(x) or row.by.get(k).
+// If it changes the part, that is a change of the row: stored, and undone if the route fails. What
+// it returns is a copy, like everything that is read out of a row.
+func (e *Call) inRow(row *Field, changes bool) {
+	inner, table := e.emit, tableOf(row.X.Type()).Name
+	if changes {
+		e.Changes, e.Impure = true, true
+	}
+	e.emit = func(g *gen, a []string) string {
+		r := ""
+		if changes {
+			r = g.expr(row.X)
+			g.emit("T_%s.before(%s)", table, r)
+		}
+		s := inner(g, a)
+		if k := prune(e.t).K; k == kVoid || k == kErr || k == kNever {
+			if changes {
+				g.emit("%s", s)
+				s = ""
+			}
+		} else {
+			if cl := g.clone(e.t); cl != "" {
+				s = cl + "(" + s + ")"
+			}
+			if changes {
+				t := g.tmp()
+				g.emit("%s := %s", t, s)
+				s = t
+			}
+		}
+		if changes {
+			g.emit("T_%s.after(%s)", table, r)
+		}
+		return s
+	}
+}
+
 // --- helpers for built-ins ---
 
 // count checks the number of plain arguments and the names of the named ones.
@@ -895,6 +932,7 @@ func (c *checker) builtin(e *Call, name string, want *Type) *Type {
 		if !unify(t, listOf(el)) {
 			return c.err(e.Args[0].P(), "", "`%s` works on a list, not on %s", name, t)
 		}
+
 		if n == 2 {
 			c.checkTo(&e.Args[1], el, "the new element")
 		}
@@ -1078,25 +1116,8 @@ func (c *checker) method(e *Call, f *Field, want *Type) *Type {
 	row := rowField(f.X)
 	borrow(f.X)
 	defer func() {
-		if row != nil && changing[name] && e.emit != nil { // row.tags.append(x) changes the row
-			e.Changes = true
-			inner, table := e.emit, tableOf(row.X.Type()).Name
-			e.Impure = true
-			e.emit = func(g *gen, a []string) string {
-				r := g.expr(row.X)
-				g.emit("T_%s.before(%s)", table, r)
-				s := inner(g, a)
-				if k := prune(e.t).K; k == kVoid || k == kErr {
-					g.emit("%s", s)
-					s = ""
-				} else {
-					t := g.tmp()
-					g.emit("%s := %s", t, s)
-					s = t
-				}
-				g.emit("T_%s.after(%s)", table, r)
-				return s
-			}
+		if row != nil && e.emit != nil { // row.tags.append(x) changes the row
+			e.inRow(row, changing[name])
 		}
 	}()
 	var r *Type

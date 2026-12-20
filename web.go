@@ -221,10 +221,16 @@ func rowField(e Expr) *Field {
 	}
 }
 
-// borrow marks a column that is only looked at, so that reading it needs no copy.
+// borrow marks a value that is only looked at where it is. If it is a part of a row, such as row.tags
+// or row.parts[0], reading it then needs no copy; every other reading of such a part gives a copy.
 func borrow(e Expr) {
-	if f := rowField(e); f != nil {
-		f.borrowed = true
+	switch x := e.(type) {
+	case *Field:
+		x.borrowed = true
+	case *Index:
+		x.borrowed = true
+	case *Unwrap:
+		x.borrowed = true
 	}
 }
 

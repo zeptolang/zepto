@@ -103,11 +103,13 @@ type (
 	}
 	Unwrap struct {
 		node
-		X Expr
+		X        Expr
+		borrowed bool // see Field
 	}
 	Index struct {
 		node
-		X, I Expr
+		X, I     Expr
+		borrowed bool // see Field
 	}
 	Slice struct {
 		node
@@ -121,7 +123,7 @@ type (
 		NamePos  Pos
 		goCode   func(g *gen) string // a member of a Go package
 		goVar    types.Type          // the type of a field of a Go struct
-		borrowed bool                // a table column that is only looked at
+		borrowed bool                // a part of a row that is only looked at in place: no copy is made
 		partial  *Type               // a field of a partial value: the type of the field
 		Unwrap   bool
 		tuple    int // >= 0: tuple element

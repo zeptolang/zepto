@@ -794,7 +794,7 @@ void data_open(Str *dir) {
 void journal_row(JournalLine *l, TableDecl *t, i64 id, Row r) {
     buf_c(&l->b, l->b.n == 0 ? "[[" : ", [");
     json_add_str(&l->b, t->name), buf_c(&l->b, ", ");
-    if (r) json_add(&l->b, t->row, (u64)r, true);
+    if (r) json_add_at(&l->b, t->row, (u64)r, 2); // as deep as the Go build counts: [[ before the row
     else buf_str(&l->b, rt_sprintf("%d", id));
     buf_c(&l->b, "]");
 }

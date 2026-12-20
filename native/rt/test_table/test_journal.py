@@ -595,8 +595,31 @@ def nested_rules():
         g.stop(); n.stop()
 
 
+def deep_json():
+    """Values nested too deeply to read back are refused at the exact same depth as Go, without crashing or corrupting the file."""
+    for arena in (False, True):
+        g, n = Go(folder("dj_go")), Native(folder("dj_native")); n.arena = arena
+        check(g.start() is None and n.start() is None, f"deep_json start (arena={arena})")
+        check(g.run(b'[{"k": "all"}]') == n.run(b'[{"k": "all"}]') == (200, b"1"), "deep_json init")
+        for kind, depth, want in (("list", 9994, 200), ("list", 9995, 200), ("list", 9996, 500), ("list", 9997, 500), ("list", 10000, 500),
+                                  ("map", 9995, 200), ("map", 9996, 500)):
+            line = json.dumps([{"k": "deep", "id": 1, "t": kind, "n": depth}]).encode()
+            a, b = g.run(line), n.run(line)
+            check(a == b and a[0] == want, f"deep_json {kind} {depth} (arena={arena})", a, b)
+            check(same_file(data(g.d)) == same_file(data(n.d)), f"deep_json file {kind} {depth} (arena={arena})")
+        check(g.run(DUMP) == n.run(DUMP), f"deep_json dump (arena={arena})")
+        g.stop(); n.stop()
+        gerr = [l for l in g.stderr().splitlines() if "cannot be stored" in l]
+        nerr = [l for l in n.stderr().splitlines() if "cannot be stored" in l]
+        check(gerr == nerr and len(gerr) == 4 and all("a value nested more than 9990 deep cannot be stored" in l for l in gerr),
+              f"deep_json stderr (arena={arena})", gerr, nerr)
+        check(g.start() is None and n.start() is None, f"deep_json restart (arena={arena})")
+        check(g.run(DUMP) == n.run(DUMP), f"deep_json dump after restart (arena={arena})")
+        g.stop(); n.stop()
+
+
 base = base_file()
-migrates(); votes(); nested_rules(); disk(base); calls(base); turns(base); turns(base, True); cut_lines(base); damaged(base)
+migrates(); votes(); nested_rules(); deep_json(); disk(base); calls(base); turns(base); turns(base, True); cut_lines(base); damaged(base)
 for seed in range(2):
     for w, r in ((Native, Go), (Go, Native), (Native, Native)): kills(w, r, seed)
 for seed in range(1, SEEDS + 1): scripts(seed, seed % 2 == 0)

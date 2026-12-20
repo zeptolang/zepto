@@ -54,96 +54,158 @@ static bool copies(Desc *d) {
 
 static Desc *field_desc(Desc *d, i64 i) { return d->args[2 + 2 * i]; }
 
-u64 value_copy(Desc *d, u64 v) {
-    switch (d->kind) {
-    case K_LIST: {
-        List *l = list_copy((List *)v);
-        if (copies(d->args[0]))
-            for (i64 i = 0; i < l->len; i++) list_set(l, i, value_copy(d->args[0], list_get(l, i)));
-        return (u64)l;
+typedef struct CopyWork {
+    Desc *d;  // 0 for a finish-map step
+    u64 v;    // value to copy, or count for finish-map
+    u64 *dst; // where to store the result, or (u64 *)to Map for finish-map
+    u64 *ks, *vs;
+} CopyWork;
+
+typedef struct CopyStack {
+    CopyWork *p;
+    i64 n, cap;
+    CopyWork init[16];
+} CopyStack;
+
+static void copy_push(CopyStack *s, CopyWork w) {
+    if (s->n == s->cap) {
+        i64 c = s->cap * 2;
+        CopyWork *b = rt_alloc(c * sizeof(CopyWork), SCAN);
+        memcpy(b, s->p, s->n * sizeof(CopyWork));
+        s->p = b, s->cap = c;
     }
-    case K_SET:
-        return (u64)map_copy((void *)v);
-    case K_MAP: {
-        void *m = map_copy((void *)v);
-        if (copies(d->args[1])) {
-            i64 n = *(i64 *)m; // the number of entries, which does not change here
-            for (i64 i = map_next(m, 0, n); i >= 0; i = map_next(m, i + 1, n)) {
-                map_set(m, map_key(m, i), value_copy(d->args[1], map_val(m, i)));
-            }
-        }
-        return (u64)m;
-    }
-    case K_OPT:
-        if (v == 0 || !copies(d->args[0])) return v;
-        if (boxed(d->args[0])) return (u64)rt_box(value_copy(d->args[0], *(u64 *)v)); // T??
-        return value_copy(d->args[0], v);
-    case K_TUPLE: {
-        if (!copies(d)) return v;
-        u64 *t = rt_alloc(8 * d->n, SCAN);
-        for (i64 i = 0; i < d->n; i++) t[i] = value_copy(d->args[i], ((u64 *)v)[i]);
-        return (u64)t;
-    }
-    case K_STRUCT: {
-        u64 *s = rt_alloc(8 * (d->n ? d->n : 1), SCAN);
-        for (i64 i = 0; i < d->n; i++) s[i] = value_copy(field_desc(d, i), ((u64 *)v)[i]);
-        return (u64)s;
-    }
-    }
-    return v;
+    s->p[s->n++] = w;
 }
+
+// Iterative deep copy: with keep=true (arena mode) copies everything out of the request arena, including strings, bigs
+// and enums; with keep=false copies only mutable containers. Never overflows the C stack on arbitrarily nested values.
+static u64 copy_val(Desc *root_d, u64 root_v, bool keep) {
+    if (!keep) {
+        if (!copies(root_d)) return root_v;
+    } else {
+        switch (root_d->kind) {
+        case K_INT: case K_FLOAT: case K_BOOL: return root_v;
+        case K_STR: return (u64)str_new(((Str *)root_v)->p, ((Str *)root_v)->len);
+        case K_BIG: {
+            Big *b = (Big *)root_v, *c = rt_alloc(sizeof(Big) + 8 * b->n, ATOMIC);
+            memcpy(c, b, sizeof(Big) + 8 * b->n);
+            return (u64)c;
+        }
+        }
+    }
+    u64 out = 0;
+    CopyStack st = {0, 0, 16, {{0}}};
+    st.p = st.init;
+    copy_push(&st, (CopyWork){root_d, root_v, &out, 0, 0});
+    while (st.n > 0) {
+        CopyWork w = st.p[--st.n];
+        if (!w.d) {
+            void *m = (void *)w.dst;
+            for (i64 i = 0; i < (i64)w.v; i++) map_set(m, w.ks[i], w.vs ? w.vs[i] : 0);
+            continue;
+        }
+        Desc *d = w.d;
+        u64 v = w.v;
+        if (!keep && !copies(d)) {
+            *w.dst = v;
+            continue;
+        }
+        switch (d->kind) {
+        case K_STR:
+            *w.dst = (u64)str_new(((Str *)v)->p, ((Str *)v)->len);
+            break;
+        case K_BIG: {
+            Big *b = (Big *)v, *c = rt_alloc(sizeof(Big) + 8 * b->n, ATOMIC);
+            memcpy(c, b, sizeof(Big) + 8 * b->n);
+            *w.dst = (u64)c;
+            break;
+        }
+        case K_LIST: {
+            List *l = list_copy((List *)v);
+            *w.dst = (u64)l;
+            if (keep ? l->kind == SCAN : copies(d->args[0]))
+                for (i64 i = l->len - 1; i >= 0; i--) copy_push(&st, (CopyWork){d->args[0], ((u64 *)l->data)[i], &((u64 *)l->data)[i], 0, 0});
+            break;
+        }
+        case K_SET:
+        case K_MAP: {
+            Map *from = (Map *)v;
+            if (!keep) {
+                Map *m = map_copy(from);
+                *w.dst = (u64)m;
+                if (d->kind == K_MAP && copies(d->args[1]) && m->count > 0) {
+                    u64 *ks = rt_alloc(8 * m->count, m->kkind), *vs = rt_alloc(8 * m->count, m->vkind);
+                    copy_push(&st, (CopyWork){0, (u64)m->count, (u64 *)m, ks, vs});
+                    i64 k = 0;
+                    for (i64 i = map_next(m, 0, m->count); i >= 0; i = map_next(m, i + 1, m->count), k++) {
+                        ks[k] = map_key(m, i);
+                        copy_push(&st, (CopyWork){d->args[1], map_val(m, i), &vs[k], 0, 0});
+                    }
+                }
+                break;
+            }
+            Map *to = map_new(from->kd, from->kkind, from->vkind);
+            *w.dst = (u64)to;
+            if (from->count > 0) {
+                u64 *ks = rt_alloc(8 * from->count, from->kkind);
+                u64 *vs = d->kind == K_MAP ? rt_alloc(8 * from->count, from->vkind) : 0;
+                copy_push(&st, (CopyWork){0, (u64)from->count, (u64 *)to, ks, vs});
+                i64 k = 0;
+                for (i64 i = map_next(from, 0, from->count); i >= 0; i = map_next(from, i + 1, from->count), k++) {
+                    copy_push(&st, (CopyWork){d->args[0], map_key(from, i), &ks[k], 0, 0});
+                    if (vs) copy_push(&st, (CopyWork){d->args[1], map_val(from, i), &vs[k], 0, 0});
+                }
+            }
+            break;
+        }
+        case K_OPT:
+            if (v == 0) {
+                *w.dst = 0;
+            } else if (boxed(d->args[0])) {
+                u64 *b = rt_box(0);
+                *w.dst = (u64)b;
+                copy_push(&st, (CopyWork){d->args[0], *(u64 *)v, b, 0, 0});
+            } else {
+                copy_push(&st, (CopyWork){d->args[0], v, w.dst, 0, 0});
+            }
+            break;
+        case K_TUPLE: {
+            u64 *t = rt_alloc(8 * (d->n ? d->n : 1), SCAN);
+            *w.dst = (u64)t;
+            for (i64 i = d->n - 1; i >= 0; i--) copy_push(&st, (CopyWork){d->args[i], ((u64 *)v)[i], &t[i], 0, 0});
+            break;
+        }
+        case K_STRUCT: {
+            u64 *s = rt_alloc(8 * (d->n ? d->n : 1), SCAN);
+            *w.dst = (u64)s;
+            for (i64 i = d->n - 1; i >= 0; i--) copy_push(&st, (CopyWork){field_desc(d, i), ((u64 *)v)[i], &s[i], 0, 0});
+            break;
+        }
+        case K_ENUM: {
+            u64 *e = (u64 *)v;
+            Variant *k = (Variant *)d->args[1 + e[0]];
+            if (k->n == 0) {
+                *w.dst = v;
+                break;
+            }
+            u64 *c = rt_alloc(8 * (1 + k->n), SCAN);
+            c[0] = e[0];
+            *w.dst = (u64)c;
+            for (i64 i = k->n - 1; i >= 0; i--) copy_push(&st, (CopyWork){k->args[i], e[1 + i], &c[1 + i], 0, 0});
+            break;
+        }
+        default:
+            *w.dst = v;
+        }
+    }
+    return out;
+}
+
+u64 value_copy(Desc *d, u64 v) { return copy_val(d, v, false); }
 
 // value_keep is value_copy for a value that comes from the memory of a request, which is gone after the answer: nothing of
 // the copy lies there, texts and other values that cannot change included. rt_arena_on is off while it runs.
-static u64 value_keep(Desc *d, u64 v) {
-    switch (d->kind) {
-    case K_STR: {
-        Str *s = (Str *)v;
-        return (u64)str_new(s->p, s->len);
-    }
-    case K_BIG: {
-        Big *b = (Big *)v, *c = rt_alloc(sizeof(Big) + 8 * b->n, ATOMIC);
-        memcpy(c, b, sizeof(Big) + 8 * b->n);
-        return (u64)c;
-    }
-    case K_LIST: {
-        List *l = list_copy((List *)v);
-        if (l->kind == SCAN)
-            for (i64 i = 0; i < l->len; i++) list_set(l, i, value_keep(d->args[0], list_get(l, i)));
-        return (u64)l;
-    }
-    case K_SET: case K_MAP: { // the keys too, so it is built anew, in the same order
-        void *m = (void *)v;
-        Map *from = m, *to = map_new(from->kd, from->kkind, from->vkind);
-        for (i64 i = map_next(m, 0, from->count); i >= 0; i = map_next(m, i + 1, from->count))
-            map_set(to, value_keep(d->args[0], map_key(m, i)), d->kind == K_MAP ? value_keep(d->args[1], map_val(m, i)) : 0);
-        return (u64)to;
-    }
-    case K_OPT:
-        if (v == 0) return 0;
-        return boxed(d->args[0]) ? (u64)rt_box(value_keep(d->args[0], *(u64 *)v)) : value_keep(d->args[0], v);
-    case K_TUPLE: {
-        u64 *t = rt_alloc(8 * (d->n ? d->n : 1), SCAN);
-        for (i64 i = 0; i < d->n; i++) t[i] = value_keep(d->args[i], ((u64 *)v)[i]);
-        return (u64)t;
-    }
-    case K_STRUCT: {
-        u64 *s = rt_alloc(8 * (d->n ? d->n : 1), SCAN);
-        for (i64 i = 0; i < d->n; i++) s[i] = value_keep(field_desc(d, i), ((u64 *)v)[i]);
-        return (u64)s;
-    }
-    case K_ENUM: {
-        u64 *e = (u64 *)v;
-        Variant *k = (Variant *)d->args[1 + e[0]];
-        if (k->n == 0) return v; // the one object of this variant, in the data of the program
-        u64 *c = rt_alloc(8 * (1 + k->n), SCAN);
-        c[0] = e[0];
-        for (i64 i = 0; i < k->n; i++) c[1 + i] = value_keep(k->args[i], e[1 + i]);
-        return (u64)c;
-    }
-    }
-    return v;
-}
+static u64 value_keep(Desc *d, u64 v) { return copy_val(d, v, true); }
 
 // --- a row and what is kept about it ---
 

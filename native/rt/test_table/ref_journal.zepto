@@ -155,6 +155,20 @@ fn op(o: Op) -> str {
             if o.t == "mia" { r.mia = {-5: a} }
             if o.t == "rb" { r.rb = RecB(RecA(none, o.n)) }
         }
+        "deep" => {
+            let r = All.get(o.id)!
+            let j: Json = Json.JNull
+            for i in range(o.n) {
+                if o.t == "map" {
+                    let m: {str: Json} = {}
+                    if i > 0 { m["a"] = j }
+                    j = Json.JMap(m)
+                } else {
+                    if i > 0 { j = Json.JList([j]) } else { j = Json.JList([]) }
+                }
+            }
+            r.j = j
+        }
         "key" => { return str(Key.add(name=o.s, n=o.n, x=o.x).id) }
         "name" => { Key.get(o.id)!.name = o.s }
         "n" => { Key.get(o.id)!.n = o.n }

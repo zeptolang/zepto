@@ -72,8 +72,9 @@ var declared = struct {
 // anyTable is what the data file needs from a table, however its rows are kept.
 type anyTable interface {
 	tableName() string
-	load(n *jsonNode) // put or replace one row
-	drop(id int)      // delete the row if it is there; the id is never used again
+	load(n *jsonNode)                    // put or replace one row
+	loadEmpty(n *jsonNode, empty []bool) // like load, filling columns marked empty without JSON rule checks
+	drop(id int)                         // delete the row if it is there; the id is never used again
 	lastID() int
 	setLast(id int)
 	size() int
@@ -650,74 +651,19 @@ func (t *stype) known() *stype {
 	return t
 }
 
-// emptyValue is the JSON of the empty value of a type: what a column holds until a migrate assigns it.
-// An enum gets its first variant whose fields do not loop back to a type around it.
-func emptyValue(t *stype, e *typeEnv, within []string) (string, bool) {
-	fields := func(fs []sfield, w []string) (string, bool) {
-		var s []string
-		for _, f := range fs {
-			if f.name != "" && f.def {
-				continue
-			}
-			v, ok := emptyValue(f.t, e, w)
-			if !ok {
-				return "", false
-			}
-			if f.name == "" {
-				s = append(s, v)
-			} else {
-				s = append(s, quoteJSON(f.name)+": "+v)
-			}
+// emptyWithin is the structs and enums around an empty value being built, so recursive enums skip cycles.
+type emptyWithin struct {
+	name string
+	up   *emptyWithin
+}
+
+func (w *emptyWithin) has(name string) bool {
+	for ; w != nil; w = w.up {
+		if w.name == name {
+			return true
 		}
-		if len(fs) > 0 && fs[0].name == "" {
-			return "[" + strings.Join(s, ", ") + "]", true
-		}
-		return "{" + strings.Join(s, ", ") + "}", true
 	}
-	switch t.k {
-	case 'i', 'f', 'g':
-		return "0", true
-	case 'b':
-		return "false", true
-	case 's':
-		return `""`, true
-	case '[', 'S':
-		return "[]", true
-	case '{':
-		return "{}", true
-	case '(':
-		var s []string
-		for _, a := range t.args {
-			v, ok := emptyValue(a, e, within)
-			if !ok {
-				return "", false
-			}
-			s = append(s, v)
-		}
-		return "[" + strings.Join(s, ", ") + "]", true
-	case 'N':
-		d := e.def(t.name)
-		if d == nil || d.kind == 'j' {
-			return "null", true
-		}
-		if slices.Contains(within, t.name) {
-			return "", false
-		}
-		w := append(within[:len(within):len(within)], t.name)
-		if d.kind == 's' {
-			return fields(d.fields, w)
-		}
-		for _, v := range d.variants {
-			if len(v.fields) == 0 {
-				return quoteJSON(v.name), true
-			}
-			if body, ok := fields(v.fields, w); ok {
-				return "{" + quoteJSON(v.name) + ": " + body + "}", true
-			}
-		}
-		return "", false
-	}
-	return "null", true
+	return false
 }
 
 // --- the file: one line per transaction ---
@@ -1257,7 +1203,6 @@ type colPlan struct {
 	to    *schemaCol
 	from  string // the stored column whose values it takes, or ""
 	empty bool   // it has no default: until a migrate assigns it, a row without a value holds an empty one
-	json  string // JSON of that empty value, computed when rows are carried over
 }
 
 type tablePlan struct {
@@ -1269,28 +1214,32 @@ type tablePlan struct {
 	diffs    []string         // how the stored table differs from the declared one, if it has rows
 }
 
+// emptyCols returns which declared columns may be filled with an empty value, or nil if none.
+func (tp *tablePlan) emptyCols() []bool {
+	var e []bool
+	for i, c := range tp.cols {
+		if c.empty {
+			if e == nil {
+				e = make([]bool, len(tp.cols))
+			}
+			e[i] = true
+		}
+	}
+	return e
+}
+
 // convert makes the row of the program from a stored row. Values that carry over are not touched:
-// reading them as the new type widens them.
+// reading them as the new type widens them. Missing columns are left out so load or loadEmpty fills
+// them with their default or an empty value.
 func (tp *tablePlan) convert(row *jsonNode) *jsonNode {
 	out := &jsonNode{kind: '{', at: row.at}
-	for i := range tp.cols {
-		c := &tp.cols[i]
-		var v *jsonNode
-		if c.from != "" {
-			v = row.field(c.from)
+	for _, c := range tp.cols {
+		if c.from == "" {
+			continue
 		}
+		v := row.field(c.from)
 		if v == nil {
-			if !c.empty {
-				continue
-			}
-			if c.json == "" {
-				s, ok := emptyValue(parseType(c.to.typ), &typeEnv{text: declared.types}, nil)
-				if !ok {
-					fail("a value of this type cannot be made")
-				}
-				c.json = s
-			}
-			v = (&jsonParser{s: c.json}).value(nil, "")
+			continue
 		}
 		v.parent, v.at = out, "."+c.to.name
 		out.keys, out.list = append(out.keys, c.to.name), append(out.list, v)
@@ -1772,6 +1721,12 @@ func openJournal(dir string) (path string, end int64) {
 	}
 	warn()
 	testKill("planned")
+	empties := map[string][]bool{}
+	for name, tp := range plan.tables {
+		if tp.to != nil {
+			empties[name] = tp.emptyCols()
+		}
+	}
 	_, _, err = readJournal(path, 0, func(line int, recs []journalRec) {
 		for _, r := range recs {
 			if tp := plan.tables[r.table]; r.row != nil && tp.to != nil && tp.from.last.get(r.id) == r.off {
@@ -1784,7 +1739,11 @@ func openJournal(dir string) (path string, end int64) {
 						}
 					}
 				}
-				engine[tp.to.name].load(tp.convert(r.row))
+				if e := empties[r.table]; e != nil {
+					engine[tp.to.name].loadEmpty(tp.convert(r.row), e)
+				} else {
+					engine[tp.to.name].load(tp.convert(r.row))
+				}
 			}
 		}
 	})

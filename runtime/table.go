@@ -38,6 +38,7 @@ type Table[T any] struct {
 	copy  func(*T) T
 	write func(*T, *jsonWriter)
 	read  func(*jsonNode) *T
+	fill  func(*jsonNode, []bool) *T // reads a row, filling columns marked empty without JSON rule checks
 
 	together [][]int         // unique(a, b): numbers of columns
 	refs     []ref           // poll_id: Poll.id
@@ -548,8 +549,7 @@ func (t *Table[T]) lastID() int       { return t.last }
 func (t *Table[T]) setLast(id int)    { t.last = max(t.last, id) }
 func (t *Table[T]) size() int         { return len(t.rows) }
 
-func (t *Table[T]) load(n *jsonNode) {
-	r := t.read(n)
+func (t *Table[T]) loadRow(r *T) {
 	if old := t.byID[*t.id(r)]; old != nil {
 		t.unlink(old)
 		*old = *r
@@ -558,6 +558,10 @@ func (t *Table[T]) load(n *jsonNode) {
 	}
 	t.put(r)
 }
+
+func (t *Table[T]) load(n *jsonNode) { t.loadRow(t.read(n)) }
+
+func (t *Table[T]) loadEmpty(n *jsonNode, empty []bool) { t.loadRow(t.fill(n, empty)) }
 
 func (t *Table[T]) drop(id int) {
 	if r := t.byID[id]; r != nil {

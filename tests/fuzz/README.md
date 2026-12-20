@@ -102,7 +102,7 @@ compiler-02 (`-0.0` in constants), 03 (math overflow and domain errors), 04 (flo
 negative modulus), 06 (repr of non-printable characters), 07 (`1_000` and Unicode digits), 08 (float `sum`),
 09 (format details), 10 (last digit of float `**`), 11 (sign of float `//` and `%`), 12 (Unicode special casing),
 13 (`\x1c`-`\x1f` and line ends), 23 (`round` with negative digits), 24 (eager comparison chains). compiler-01, 14,
-22 (Go that does not build) and 25 (`zepto fmt`) are matched in `known.txt` instead.
+21 (crash), 22 (Go that does not build), 25 and 26 (`zepto fmt`) are matched in `known.txt` instead.
 
 ## Findings
 
@@ -136,11 +136,12 @@ in `notes/findings/compiler-NN-*.md` with the expected and actual result and the
 | 23 | wrong result | `round(2.304e+29, -1)` is `2.3039999999999995e+29` |
 | 24 | wrong result | `a < b < c < d` evaluates b and c even when `a < b` is false (side effects, errors) |
 | 25 | `zepto fmt` fails | "formatting is not stable" (exit 3) for a block inside a block: `fn main() {{{}}}` |
+| 26 | `zepto fmt` changes meaning | `2. 0` (field of an int, an error) becomes `2.0` (a float) |
 
-14 and 17 were found in generated programs, 18 in the short programs, 21, 22 and 25 in mutated programs of the
+14 and 17 were found in generated programs, 18 in the short programs, 21, 22, 25 and 26 in mutated programs of the
 benchmark, 19 and 20 by hand-written probes of odd declarations (cyclic types, `main` with parameters, recursive
 defaults, initialisation order); the rest by the expressions. `tests/fuzz/reduce.py` makes a failing program small
-(lines, then tokens). No hang of the compiler and no meaning-changing `zepto fmt` was found.
+(lines, then tokens). No hang of the compiler was found; the only compiler crash is 21.
 
 Seen, not filed: compile time grows fast with nesting (a list literal nested 300 deep takes 4 s, 2 000 deep over
 2 minutes); a fatal Go error (out of memory) loses the buffered output printed before it.

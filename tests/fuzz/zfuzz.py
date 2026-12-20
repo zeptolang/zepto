@@ -49,6 +49,9 @@ class Ctx:
         self.n = 0
         self.lock = threading.Lock()
         self.gocheck = None
+        # a long run builds hundreds of different programs: their objects go to a cache of its own, which is
+        # deleted with the rest at the end, not to the shared Go build cache (the quick run is the same every time)
+        self.env = dict(os.environ, GOCACHE=str(self.tmp / "gocache")) if a.long else None
 
     def file(self, data, ext=".zepto"):
         with self.lock:
@@ -61,7 +64,8 @@ class Ctx:
 
     def run(self, *args, timeout=20, stdin=None):
         try:
-            r = subprocess.run([self.zepto, *map(str, args)], capture_output=True, timeout=timeout, stdin=stdin or subprocess.DEVNULL)
+            r = subprocess.run([self.zepto, *map(str, args)], capture_output=True, timeout=timeout,
+                               stdin=stdin or subprocess.DEVNULL, env=self.env)
             return r.returncode, r.stdout.decode("utf-8", "replace"), r.stderr.decode("utf-8", "replace")
         except subprocess.TimeoutExpired:
             return None, "", "TIMEOUT"
@@ -157,7 +161,8 @@ def emit_many(ctx, items, jobs):
 def build_gocheck(ctx):
     if ctx.gocheck is None:
         ctx.gocheck = ctx.tmp / "gocheck"
-        r = subprocess.run(["go", "build", "-o", str(ctx.gocheck), "./tests/fuzz/gocheck"], cwd=REPO, capture_output=True, text=True)
+        r = subprocess.run(["go", "build", "-o", str(ctx.gocheck), "./tests/fuzz/gocheck"], cwd=REPO, capture_output=True,
+                           text=True, env=ctx.env)
         if r.returncode:
             sys.exit("cannot build tests/fuzz/gocheck:\n" + r.stderr)
     return ctx.gocheck
@@ -211,6 +216,7 @@ def run_programs(ctx, progs, n):
             code, err = r.returncode, r.stderr.decode("utf-8", "replace")
         except subprocess.TimeoutExpired:
             code, err = None, "TIMEOUT"
+        exe.unlink(missing_ok=True)  # programs are ~8 MB each
         ctx.stats["programs run"] += 1
         if code is None:
             ctx.report("runtime", "hang: " + origin, src, "the program did not finish in 20 s")
@@ -384,6 +390,7 @@ def pydiff(ctx, seed, n):
             return
         try:
             r3 = subprocess.run([str(exe)], capture_output=True, timeout=300, stdin=subprocess.DEVNULL)
+            exe.unlink(missing_ok=True)
             got, code, err = r3.stdout.decode("utf-8", "surrogateescape").split("\x01\n"), r3.returncode, r3.stderr.decode("utf-8", "replace")
         except subprocess.TimeoutExpired:
             print("  the expression program hangs", file=sys.stderr)
@@ -492,6 +499,8 @@ def pyprog(ctx, seed, n):
     except subprocess.TimeoutExpired:
         print("  the short programs hang", file=sys.stderr)
         return
+    finally:
+        exe.unlink(missing_ok=True)
     got = r3.stdout.decode("utf-8", "surrogateescape")
     parts = re.split(r"\x01(\d+)\n", got)
     res = {int(parts[j]): parts[j + 1] for j in range(1, len(parts) - 1, 2)}

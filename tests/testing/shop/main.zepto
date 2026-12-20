@@ -49,6 +49,10 @@ route GET "/moved" () -> Response {
     return redirect("/items")
 }
 
+route GET "/total" () -> Response {
+    return Response(str(len(Item)), headers={"x-total": str(len(Item))})
+}
+
 route GET "/nested" () -> int {
     return status_of_health()
 }

@@ -104,9 +104,13 @@ func callRoute(method, path, body string, hasBody bool, token string, headers *M
 	if a.status == 204 || a.status == 304 || method == "HEAD" {
 		a.body = ""
 	}
-	if a.headers == nil {
-		a.headers = &Map[string, string]{}
+	sent := &Map[string, string]{} // as a client sees them: x-total is X-Total
+	if a.headers != nil {
+		for it := a.headers.iter(); it.next(); {
+			sent.set(http.CanonicalHeaderKey(it.k), it.v)
+		}
 	}
+	a.headers = sent
 	shown := "(no body)"
 	if a.body != "" {
 		if shown = a.body; len(shown) > 300 {

@@ -29,6 +29,5 @@ Tests for most of them are in `tests/fuzz/found` and `tests/web/found`. Differen
 
 ## Compiler
 
-- A global of type `T?` that was checked against `none` counts as present inside functions too.
 - Some globals that are computed by functions of the program are read as 0 if they are used before their turn.
 - A change of a copy of a part of a row is refused if nobody can see it. If the copy was also put somewhere else, for example into a list, the compiler says nothing.

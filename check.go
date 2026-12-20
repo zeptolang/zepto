@@ -42,11 +42,17 @@ type checker struct {
 	cur      *LetStmt            // the innermost of them
 	early    bool                // functions are not checked yet
 	letOf    map[*Sym]*LetStmt   // the declaration of each global variable
+	// A global `let x: int? = 5` counts as present in functions too, unless one of them may make it none.
+	// That is only known when all are checked: then its name is put into absent, and the program is
+	// checked again.
+	absent  map[string]bool
+	present map[*Sym]bool // the globals that count as present in functions
+	noned   map[*Sym]bool // the globals that are given a value that may be none
 }
 
-func check(prog *Program, d *Diags) {
+func check(prog *Program, d *Diags, absent map[string]bool) {
 	c := &checker{d: d, prog: prog, types: map[string]*Type{}, aliases: map[string]*TypeDecl{}, variants: map[string][]*Variant{},
-		later: map[string]*LetStmt{}, busy: map[*LetStmt]bool{}, letOf: map[*Sym]*LetStmt{}}
+		later: map[string]*LetStmt{}, busy: map[*LetStmt]bool{}, letOf: map[*Sym]*LetStmt{}, absent: absent, present: map[*Sym]bool{}, noned: map[*Sym]bool{}}
 	c.push()
 	c.imports()
 	c.early = true
@@ -55,6 +61,13 @@ func check(prog *Program, d *Diags) {
 		c.global(l, false)
 	}
 	c.early = false
+	for s := range c.letOf {
+		if s != nil && c.nonNone[s.Go] && absent[s.Name] {
+			c.forget(&Ident{Name: s.Name})
+		} else if s != nil && c.nonNone[s.Go] {
+			c.present[s] = true
+		}
+	}
 	for _, f := range prog.Fns {
 		c.function(f)
 	}
@@ -74,6 +87,11 @@ func check(prog *Program, d *Diags) {
 	for _, s := range prog.Structs {
 		if s.Table {
 			prog.usesTables = true
+		}
+	}
+	for s := range c.present {
+		if c.noned[s] {
+			absent[s.Name] = true
 		}
 	}
 	c.rulesUnchecked()
@@ -1624,14 +1642,19 @@ func (c *checker) assign(s *AssignStmt) {
 	} else if t.K != kNever && !unify(tupleOf(ts...), t) {
 		c.err(s.X.P(), "", "cannot assign %s to %d targets of type %s", t, len(ts), tupleOf(ts...))
 	}
-	for _, l := range s.Targets {
-		c.forget(l)
+	for i, l := range s.Targets {
+		c.assigned(l, ts[i], s.X)
 	}
 }
 
 func (c *checker) assigned(target Expr, t *Type, x Expr) {
 	c.forget(target)
 	if prune(t).K == kOpt {
+		if id, ok := target.(*Ident); ok && !endsIn(x) {
+			if cv, ok := x.(*Conv); !ok || cv.Kind != "opt" {
+				c.noned[c.lookup(id.Name)] = true
+			}
+		}
 		if cv, ok := x.(*Conv); ok && cv.Kind == "opt" {
 			if p := c.path(target); p != "" {
 				c.know([]string{p})

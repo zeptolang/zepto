@@ -1,0 +1,17 @@
+# reset makes the global none, so it has to be checked where it is used.
+let count: int? = 5
+let total: int? = 5
+
+fn reset() {
+    count = none
+}
+
+fn next() -> int {
+    return count + 1
+}
+
+fn main() {
+    total += 1
+    reset()
+    print(next(), total + 1)
+}

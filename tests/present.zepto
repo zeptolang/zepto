@@ -1,0 +1,47 @@
+# A global `T?` whose first value is there counts as present in functions, unless the program may make it none.
+struct Node { v: int, next: Node? }
+
+let limit: int? = 5
+let last: int? = 5
+let head: Node? = Node(1, Node(2))
+let picked: int? = 1
+let name: str? = "a"
+let clear_name = () => { name = none }
+
+fn set_limit(n: int) {
+    limit = n
+}
+
+fn find(n: int) -> int? {
+    if n > 1 { return n }
+    return none
+}
+
+fn use_last(n: int) {
+    let found = find(n)
+    if found != none { last = found }
+}
+
+fn pop() -> int {
+    if head == none { return 0 }
+    let v = head.v
+    head = head.next
+    return v
+}
+
+fn pick(n: int) -> int? {
+    let was = 0
+    was, picked = picked ?? -1, find(n)
+    return picked
+}
+
+fn main() {
+    set_limit(7)
+    use_last(1)
+    use_last(3)
+    print(limit + 1, last + 1)  # these two are never none
+    print(pop(), pop(), pop(), head, head == none)
+    print(pick(5) ?? 0, picked, pick(0), picked, picked ?? 8)
+    clear_name()
+    print(name, f"{name}")
+}

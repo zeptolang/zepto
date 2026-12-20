@@ -21,7 +21,7 @@ A test fails with check(False, ...). An attack that returns normally found nothi
 reports a vulnerability; any other exception means that the attack could not be carried out.
 Prints one JSON line per check: {"kind", "name", "class", "result": ok|fail|hole|unclear, "message"}.
 """
-import http.client, json as J, os, shutil, signal, socket, subprocess, sys, tempfile, threading, time, traceback
+import errno, http.client, json as J, os, shutil, signal, socket, subprocess, sys, tempfile, threading, time, traceback
 from pathlib import Path
 
 TESTS = []          # (kind, class, name, function)
@@ -100,6 +100,11 @@ class Server:
         if token is not None: h["Authorization"] = f"Bearer {token}"
         c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=timeout)
         try:
+            for _ in range(60):     # macOS has 16,000 ports and keeps used ones for half a minute: wait for a free one
+                try: c.connect(); break
+                except OSError as e:
+                    if e.errno != errno.EADDRNOTAVAIL: raise
+                    time.sleep(1)
             c.request(method, path, body=data, headers=h)
             r = c.getresponse()
             return Response(r.status, {k.lower(): v for k, v in r.getheaders()}, r.read())

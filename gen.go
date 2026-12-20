@@ -34,7 +34,8 @@ type gen struct {
 	pos       Pos // the Zepto line of the code being written; none for what the compiler adds
 	quiet     bool
 	tuples    map[int]bool
-	helper    map[string]bool // enum and struct helpers already written or queued
+	helper    map[string]bool   // enum and struct helpers already written or queued
+	deep      map[string]string // the functions of deepRules, by Go type
 	queue     []func()
 	loops     []*loopCtx
 	fns       []*fnGen

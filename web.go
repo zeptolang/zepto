@@ -967,11 +967,14 @@ func (g *gen) tableDecl(s *StructDecl) {
 		}
 	}
 	g.emit("return c }, write: %s, read: %s, together: [][]int{%s}, refs: []ref{%s}}", g.toJSON(s.t), g.fromJSON(s.t), g.together(s), refCols(s))
-	if slices.ContainsFunc(s.Fields, func(f *Param) bool { return f.TE != nil && g.hasRule(f.TE) }) {
+	if slices.ContainsFunc(s.Fields, func(f *Param) bool { return f.TE != nil && g.hasRule(f.TE) || g.deepRules(f.t) != "" }) {
 		g.emit("func init() { T_%s.rules = func(r *%s) (bad string) {", s.Name, row)
 		for _, f := range s.Fields {
 			if f.TE != nil && g.hasRule(f.TE) {
 				g.rules(f.TE, f.t, "r.F_"+f.Name, fmt.Sprintf("func(m string) { if bad == \"\" { bad = %q + m } }", f.Name+" "))
+			}
+			if d := g.deepRules(f.t); d != "" { // the rules of the fields of structs in it, which loading the row checks too
+				g.emit("if bad == \"\" { if m := %s(r.F_%s); m != \"\" { bad = %q + m } }", d, f.Name, f.Name)
 			}
 		}
 		g.emit("return bad } }")
@@ -1194,6 +1197,100 @@ func (g *gen) hasRule(te TypeExpr) bool {
 		}
 	}
 	return false
+}
+
+// deepRules returns the name of a function that checks the rules of the struct fields inside a value of type t and
+// gives the first one that is broken, as ".floor must be ..." or "[2].floor must be ...", or "" when there are none.
+func (g *gen) deepRules(t *Type) string {
+	var needs func(t *Type, seen map[any]bool) bool
+	needs = func(t *Type, seen map[any]bool) bool {
+		t = prune(t)
+		switch t.K {
+		case kStruct:
+			s := t.Struct
+			if s.Table || seen[s] {
+				return false
+			}
+			seen[s] = true
+			return slices.ContainsFunc(s.Fields, func(f *Param) bool { return f.TE != nil && g.hasRule(f.TE) || needs(f.t, seen) })
+		case kEnum:
+			if seen[t.Enum] {
+				return false
+			}
+			seen[t.Enum] = true
+			for _, v := range t.Enum.Variants {
+				for _, f := range v.Fields {
+					if needs(f.t, seen) {
+						return true
+					}
+				}
+			}
+		case kList, kOpt, kTuple:
+			return slices.ContainsFunc(t.Args, func(a *Type) bool { return needs(a, seen) })
+		case kMap:
+			return needs(t.Args[1], seen)
+		}
+		return false
+	}
+	t = prune(t)
+	if !needs(t, map[any]bool{}) {
+		return ""
+	}
+	typ := g.typ(t)
+	if g.deep == nil {
+		g.deep = map[string]string{}
+	}
+	if name, ok := g.deep[typ]; ok {
+		return name
+	}
+	name := fmt.Sprintf("rulesIn%d", len(g.deep))
+	g.deep[typ] = name
+	g.queue = append(g.queue, func() {
+		g.emit("func %s(x %s) (bad string) {", name, typ)
+		inner := func(t *Type, x, prefix string) { // prefix: Go code of the text before the message
+			if d := g.deepRules(t); d != "" {
+				g.emit("if m := %s(%s); m != \"\" { return %s + m }", d, x, prefix)
+			}
+		}
+		switch t.K {
+		case kStruct:
+			for _, f := range t.Struct.Fields {
+				if f.TE != nil && g.hasRule(f.TE) {
+					g.rules(f.TE, f.t, "x.F_"+f.Name, fmt.Sprintf("func(m string) { if bad == \"\" { bad = %q + m } }", "."+f.Name+" "))
+					g.emit("if bad != \"\" { return }")
+				}
+				inner(f.t, "x.F_"+f.Name, strconv.Quote("."+f.Name))
+			}
+		case kEnum:
+			g.emit("switch x := x.(type) {")
+			for _, v := range t.Enum.Variants {
+				g.emit("case *%s:", variantStruct(v))
+				g.emit("_ = x")
+				for i, f := range v.Fields {
+					inner(f.t, fmt.Sprintf("x.F%d", i), strconv.Quote(fmt.Sprintf("(%s).%d", v.Name, i)))
+				}
+			}
+			g.emit("}")
+		case kList:
+			g.emit("for i := range x.a {")
+			inner(t.Args[0], "x.a[i]", "ruleAt(i)")
+			g.emit("}")
+		case kOpt:
+			g.emit("if x.ok {")
+			inner(t.Args[0], "x.v", `""`)
+			g.emit("}")
+		case kTuple:
+			for i, a := range t.Args {
+				inner(a, fmt.Sprintf("x.F%d", i), strconv.Quote(fmt.Sprintf("[%d]", i)))
+			}
+		case kMap:
+			g.emit("for k := x.iter(); k.next(); {")
+			inner(t.Args[1], "k.v", "ruleKey(k.k)")
+			g.emit("}")
+		}
+		g.emit("return }")
+	})
+	return name
 }
 
 // alias returns what a name stands for that is declared as `type Name = ...`, or nil.

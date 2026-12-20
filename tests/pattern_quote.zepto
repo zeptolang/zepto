@@ -1,0 +1,11 @@
+struct Code { c: str(..9, "\\Qa.b") }
+fn main() {
+    for t in ["{\"c\": \"a.b\"}", "{\"c\": \"axb\"}"] {
+        try {
+            let v: Code = parse_json(t)
+            print(v.c)
+        } catch e {
+            print(e)
+        }
+    }
+}

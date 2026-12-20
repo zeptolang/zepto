@@ -30,6 +30,8 @@ fn main() {}
 REFUSED = [
     ("table Task { title: str was title }", "column `title` is still declared in table `Task`"),
     ("table Task { title: str was name, text: str was name }", "`title` and `text` cannot both have been `name`"),
+    ("table Task { title: str was name, name: str was title }", "column `name` is still declared in table `Task`"),
+    ("table Task { title: str was name, name: str was label }", "column `name` is still declared in table `Task`"),
     ("table Task { title: str, n: int was id }", "column `id` is still declared in table `Task`"),
     ("table Task was Task { title: str }", "table `Task` is still declared"),
     ("table Task { title: str }\ntable A was Old { n: int }\ntable B was Old { n: int }", "`A` and `B` cannot both have been `Old`"),
@@ -175,10 +177,10 @@ DECLARED = [
     '{name: "id", typ: "int", at: "p.zepto:15"}, {name: "task_id", typ: "int", at: "p.zepto:15"}, {name: "text", typ: "str", at: "p.zepto:15"}}})',
     'declared.drops = append(declared.drops, schemaDrop{table: "Task", col: "notes", at: "p.zepto:16"})',
     'declared.drops = append(declared.drops, schemaDrop{table: "Legacy", col: "", at: "p.zepto:17"})',
-    'name: "minutes to seconds", table: "Task", old: "OldTask", hash: "HASH", at: "p.zepto:19", sets: []string{"seconds"}, names: []string{"Comment"}, only: false, oldCols: []schemaCol{'
+    'name: "minutes to seconds", table: "Task", old: "OldTask", hash: "HASH", at: "p.zepto:19", sets: []string{"seconds"}, names: []string{"Comment"}, changes: []string{"Task.seconds", "+Comment", "Task.*"}, oldCols: []schemaCol{'
     '{name: "minutes", typ: "float", at: "p.zepto:3"}, {name: "note", typ: "str", at: "p.zepto:3", def: true}}, '
     'run: func(row any, old *jsonNode) { migrate_0(row.(*S_Task), jsonTo_OldTask(old)) }})',
-    'name: "tidy comments", table: "Comment", old: "", hash: "HASH", at: "p.zepto:29", sets: []string{"text"}, names: []string{}, only: true, oldCols: []schemaCol{}, '
+    'name: "tidy comments", table: "Comment", old: "", hash: "HASH", at: "p.zepto:29", sets: []string{"text"}, names: []string{}, changes: []string{"Comment.text"}, oldCols: []schemaCol{}, '
     'run: func(row any, old *jsonNode) { migrate_1(row.(*S_Comment)) }})',
     'declared.types["Kind"] = "enum{Bug, Feature(points: int), Pair(int, str)}"',
     'declared.types["Addr"] = "struct{city: str, zip: str =}"',

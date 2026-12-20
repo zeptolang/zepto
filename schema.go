@@ -307,7 +307,8 @@ func (c *checker) schema() {
 			if f.Was == "" {
 				continue
 			}
-			if o := was[f.Was]; column(s, f.Was) {
+			// `old: int was n, n: str = ""` gives the name to a new column; the rest would be a swap, or a chain
+			if o := was[f.Was]; column(s, f.Was) && (f.Was == f.Name || f.Was == "id" || slices.ContainsFunc(s.Fields, func(q *Param) bool { return q.Name == f.Was && q.Was != "" })) {
 				c.err(f.WasPos, "remove `was "+f.Was+"`, or remove the column `"+f.Was+"`", "column `%s` is still declared in table `%s`", f.Was, s.Name)
 			} else if o != nil {
 				c.err(f.WasPos, "remove `was "+f.Was+"` from one of the two columns", "`%s` and `%s` cannot both have been `%s`", o.Name, f.Name, f.Was)
@@ -467,33 +468,58 @@ func (g *gen) schema(p *Program) {
 			}
 			return true
 		})
-		names, only := g.migrateTouches(m) // the tables that the code names
+		names, changes := g.migrateTouches(m)
 		table, row := "", ""
 		if m.Row != nil {
 			table, row = m.table.Name, "row.(*S_"+m.table.Name+")"
 		}
-		g.emit("func init() { declared.migrates = append(declared.migrates, &schemaMigrate{name: %q, table: %q, old: %q, hash: %q, at: %q, sets: []string{%s}, names: []string{%s}, only: %v, oldCols: []schemaCol{%s}, run: func(row any, old *jsonNode) { migrate_%d(%s) }}) }",
-			m.Name, table, old, m.hash, g.declaredAt(m.Pos), strings.Join(sets, ", "), strings.Join(names, ", "), only, cols, i, row+call)
+		g.emit("func init() { declared.migrates = append(declared.migrates, &schemaMigrate{name: %q, table: %q, old: %q, hash: %q, at: %q, sets: []string{%s}, names: []string{%s}, changes: []string{%s}, oldCols: []schemaCol{%s}, run: func(row any, old *jsonNode) { migrate_%d(%s) }}) }",
+			m.Name, table, old, m.hash, g.declaredAt(m.Pos), strings.Join(sets, ", "), strings.Join(names, ", "), strings.Join(changes, ", "), cols, i, row+call)
 	}
 }
 
-// migrateTouches returns the tables that a migrate names, also in functions that it calls, and whether
-// it surely does nothing but assign columns of its row.
-func (g *gen) migrateTouches(m *MigrateDecl) (names []string, only bool) {
-	only = m.Row != nil
+// migrateTouches returns the tables that a migrate names, also in functions that it calls, and what it may
+// change in stored rows: "Task.title" for a column, "Task.*" if rows are deleted or changed as a whole, and
+// "+Task" if rows are added.
+func (g *gen) migrateTouches(m *MigrateDecl) (names, changes []string) {
+	isTable := func(name string) bool {
+		return slices.ContainsFunc(g.prog.Structs, func(s *StructDecl) bool { return s.Table && s.Name == name })
+	}
+	add := func(to *[]string, s string) {
+		if s = strconv.Quote(s); !slices.Contains(*to, s) {
+			*to = append(*to, s)
+		}
+	}
+	column := func(e Expr) {
+		if f := rowField(e); f != nil {
+			add(&changes, tableOf(f.X.Type()).Name+"."+f.Name)
+		}
+	}
 	seen := map[*FnDecl]bool{}
 	var look func(body any)
 	look = func(body any) {
 		visit(body, func(n any) bool {
 			switch n := n.(type) {
 			case *Ident:
-				if n.Sym == nil && !slices.Contains(names, strconv.Quote(n.Name)) &&
-					slices.ContainsFunc(g.prog.Structs, func(s *StructDecl) bool { return s.Table && s.Name == n.Name }) {
-					names = append(names, strconv.Quote(n.Name))
+				if n.Sym == nil && isTable(n.Name) {
+					add(&names, n.Name)
 				}
 			case *Call:
-				if f, ok := n.Fn.(*Field); ok && (f.Name == "add" || f.Name == "delete" || f.Name == "apply") || n.Changes {
-					only = false
+				if f, ok := n.Fn.(*Field); ok {
+					if id, _ := f.X.(*Ident); id != nil && id.Sym == nil && isTable(id.Name) {
+						if f.Name == "add" {
+							add(&changes, "+"+id.Name)
+						}
+					} else if f.X.Type() != nil && tableOf(f.X.Type()) != nil && n.method == nil && n.Changes {
+						add(&changes, tableOf(f.X.Type()).Name+".*") // row.delete()
+					} else if n.Changes {
+						column(f.X) // row.tags.append(x)
+					}
+					for _, a := range n.Args {
+						if f.Name == "apply" && a.Type() != nil && tableOf(a.Type()) != nil { // body.apply(row)
+							add(&changes, tableOf(a.Type()).Name+".*")
+						}
+					}
 				}
 				if fn := callee(n); fn != nil && !seen[fn] {
 					seen[fn] = true
@@ -501,20 +527,14 @@ func (g *gen) migrateTouches(m *MigrateDecl) (names []string, only bool) {
 				}
 			case *AssignStmt:
 				for _, t := range n.Targets {
-					f, _ := t.(*Field)
-					if f == nil || f.X.Type() == nil || tableOf(f.X.Type()) == nil {
-						continue
-					}
-					if id, _ := f.X.(*Ident); id == nil || m.Row == nil || id.Sym != m.Row.sym {
-						only = false // a row that is not its own
-					}
+					column(t)
 				}
 			}
 			return true
 		})
 	}
 	look(m.Body)
-	return names, only
+	return names, changes
 }
 
 func (g *gen) schemaCols(fs []*Param) string {

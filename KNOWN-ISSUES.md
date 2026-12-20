@@ -22,6 +22,7 @@ Tests for most of them are in `tests/fuzz/found` and `tests/web/found`. Differen
 - `none` counts as a value for `unique`.
 - A rule, also a named one, is checked when a request or JSON is read and for the rows of tables, not for variables or structs that the program makes itself.
 - A `migrate` that has run can stop the program from compiling after a later change of the table. It can then be deleted, but the message does not say so.
+- An edit of a `migrate` that has run is refused if it assigns a column that is renamed or converted in the same start and no new `migrate` assigns it: the edit may only follow the new name, but it may also be a conversion that would never run.
 - `zepto test` can't start from old data, so migrations can't be tested in the language.
 - `zepto repair` does not notice a line that is valid JSON but no row of the table, and offers an empty copy if no line can be read.
 - Copies `tables.jsonl.before-*` are kept forever.

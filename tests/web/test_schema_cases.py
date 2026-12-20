@@ -185,10 +185,11 @@ refused(t08 + m08 + ROWS, d, """FILE: the migrate "one assignee to many" (p.zept
     if it was only edited to keep it compiling:  undo the edit, or delete it (it has run on this data)
 """)
 if folder(d) != before: stop("bug 08: the data folder changed")
-# the same when the edited migrate only names the table that changes
+# an edited migrate that only reads the table that changes cannot be meant for the change
 other = 'table Log { text: str }\nmigrate "log" (row: Log) {\n    row.text = row.text.strip()\n}\n'
 serves(t5a + m5a + other + ROWS, d, {"/tasks": want5a})
-refused(t08 + m5a + other.replace("row.text.strip()", "f\"{row.text} {len(Task)}\"") + ROWS, d, has=['the migrate "log" (p.zepto:14) has already run on this data, but its code has changed, and table `Task` is changing now (estimate_hours -> estimate_minutes)'])
+d2 = data(*rows0); serves(before5, d2, {}); serves(t5a + m5a + other + ROWS, d2, {"/tasks": want5a})
+serves(t08 + m5a + other.replace("row.text.strip()", "f\"{row.text} {len(Task)}\"") + ROWS, d2, {}, says='the migrate "log" (p.zepto:14) has changed since it ran')
 serves(t5b + m5a + m5b + other + ROWS, d, {"/tasks": want5b})          # the first one stays as history and does nothing
 # data that is two changes behind: one build runs both, in the order of the source
 d = data(*rows0)
@@ -260,9 +261,28 @@ V2 = V1.replace("area: int", "size: float was area")
 users(V2 + 'migrate "kinds" (row: User) { row.n = if row.size >= 100.0 { 1 } else { 2 } }\n', ran(), [{"id": 1, "login": "a", "size": 150.0, "n": 1}], says="has changed since it ran")
 users(V2 + 'struct Was { area: int }\nmigrate "kinds" (row: User, old: Was) { row.n = if old.area >= 100 { 1 } else { 2 } }\n', ran(), [{"id": 1, "login": "a", "size": 150.0, "n": 1}], says="has changed since it ran")
 for edit in ('migrate "kinds" (row: User) { row.size = row.size * 60.0 }',                        # the change that is needed now would be lost
+             'fn wide(u: User) { u.size *= 60.0 }\nmigrate "kinds" (row: User) { wide(row) }',               # also in a function
+             'migrate "kinds" { for u in User { u.size *= 60.0 } }',
              'migrate "kinds" (row: User) {\n    row.n = 1\n    if row.size > 1.0 { row.delete() }\n}',
-             'migrate "kinds" { for u in User { u.n = 1 } }'):
+             'table Area { user_id: int }\nmigrate "kinds" (row: User) { Area.add(user_id=row.id) }'):     # rows for a table that is new
     refused(V2 + edit + "\n", ran(), has=['the migrate "kinds"', "has already run on this data, but its code has changed"])
+users(V2 + 'migrate "kinds" { for u in User { u.n = 1 } }\n', ran(), [{"id": 1, "login": "a", "size": 150.0, "n": 1}], says="has changed since it ran")
+# a new migrate sees to the change, the old one was adapted to the new columns (what Haiku wrote three times)
+V3 = V1.replace("area: int", "size: float")
+NEW = 'struct Was { area: int }\nmigrate "size" (row: User, old: Was) { row.size = float(old.area) / 2.0 }\n'
+users(V3 + 'migrate "kinds" (row: User) { row.n = if row.size >= 100.0 { 1 } else { 2 }\n    row.size = 0.0 }\n' + NEW, ran(), [{"id": 1, "login": "a", "size": 75.0, "n": 1}], says="has changed since it ran")
+users(V3 + 'table Area { user_id: int }\nmigrate "kinds" (row: User) { Area.add(user_id=row.id) }\n' + NEW.replace("{ row.size", "{\n    Area.add(user_id=7)\n    row.size"), ran(), [{"id": 1, "login": "a", "size": 75.0, "n": 1}], says="has changed since it ran")
+
+# --- a column is renamed and its name goes to a new one ---
+
+def one(n="n: int", v=5): return data([["User", {"id": 1, "login": "a", "area": 1, "n": v}]])
+NN = V1.replace("n: int", 'old_n: int? was n, n: str = "new"')
+d = one()
+for _ in range(2): users(NN, d, [{"id": 1, "login": "a", "area": 1, "old_n": 5, "n": "new"}])               # the second start moves nothing
+users(V1.replace("n: int", 'n: int = 9, old_n: int was n'), one(), [{"id": 1, "login": "a", "area": 1, "n": 9, "old_n": 5}])    # the same type, and before the other
+users(V1.replace("n: int", "old_n: int was n, n: int") + 'migrate "n" (row: User) { row.n = row.old_n * 2 }\n', one(), [{"id": 1, "login": "a", "area": 1, "old_n": 5, "n": 10}])
+refused(V1.replace("n: int", "old_n: int was n, n: int"), one(), has=["no value for the new column `n`", "n: int = 0"])
+refused(V1.replace("n: int", 'old_n: str was n, n: str = "new"'), one(), has=["`n`", "as int"])
 
 # --- unique in a migrate counts for the rows as it leaves them (bug 06), and an older build that lacks a rule says so (bug 07) ---
 d = data([["Profile", {"id": 5, "email": "omar@example.org", "bio": "a"}]], [["Profile", {"id": 11, "email": "omar@example.org", "bio": ""}]], [["Profile", {"id": 12, "email": "x@example.org", "bio": ""}]],

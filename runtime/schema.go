@@ -40,7 +40,7 @@ type schemaMigrate struct {
 	name, table, old, hash, at string      // old: the struct that the stored row is read as, or ""
 	sets                       []string    // the columns that the code assigns; "Table.column" if it runs one time
 	names                      []string    // the tables that the code names
-	only                       bool        // it does nothing but assign columns of its row
+	changes                    []string    // what it may change, also in functions: "Table.column", "Table.*", "+Table" for new rows
 	oldCols                    []schemaCol // the fields of that struct
 	run                        func(row any, old *jsonNode)
 }
@@ -1080,6 +1080,17 @@ func declaredCol(d *schemaTable, stored string) *schemaCol {
 	return nil
 }
 
+// holds finds the column of the program that gets the values stored under a name. In
+// `old: int? was number, number: str = ""` it is `old`, until the stored table has a column `old` itself.
+func (d *schemaTable) holds(st *storedTable, stored string) *schemaCol {
+	for i := range d.cols {
+		if c := &d.cols[i]; c.was == stored && st.col(c.name) == nil {
+			return c
+		}
+	}
+	return declaredCol(d, stored)
+}
+
 // journalHeader reads the first line of the file. A file without a header was written by Zepto 0.1.
 func journalHeader(path string) (*storedSchema, error) {
 	none := &storedSchema{types: typeEnv{text: map[string]string{}}}
@@ -1365,6 +1376,9 @@ func planSchema(path string, s *storedSchema, pending []*schemaMigrate) *schemaP
 			dc := &d.cols[i]
 			cp := colPlan{to: dc}
 			sc := st.col(dc.name)
+			if sc != nil && d.holds(st, dc.name) != dc {
+				sc = nil // a new column under the name of one that is renamed now
+			}
 			if sc == nil && dc.was != "" {
 				sc = st.col(dc.was)
 			}
@@ -1418,7 +1432,7 @@ func planSchema(path string, s *storedSchema, pending []*schemaMigrate) *schemaP
 			if taken[sc] {
 				continue
 			}
-			dc := declaredCol(d, sc.name)
+			dc := d.holds(st, sc.name)
 			if dc == nil {
 				diff("no %s", sc.name)
 			}
@@ -1695,11 +1709,7 @@ func openJournal(dir string) (path string, end int64) {
 	// new code may be what this change needs (a conversion merged into an old migrate), and it will not run.
 	for _, m := range edited {
 		for _, tp := range plan.tables {
-			if tp.to == nil || len(tp.diffs) == 0 || !m.worksOn(tp.to.name) && !slices.Contains(m.names, tp.to.name) {
-				continue
-			}
-			// An edit of code that only assigns columns which stay as they are cannot be meant for this change.
-			if !m.only || tp.to.name != m.table || slices.ContainsFunc(tp.to.cols, func(c schemaCol) bool { return m.assigns(tp.to.name, c.name) && !tp.stays(c) }) {
+			if tp.to != nil && len(tp.diffs) > 0 && (m.worksOn(tp.to.name) || slices.Contains(m.names, tp.to.name)) && m.meantFor(tp, s, pending) {
 				plan.problems = append(plan.problems, fmt.Sprintf("%s: the migrate %s (%s) has already run on this data, but its code has changed, and table `%s` is changing now (%s).\n"+
 					"    if the new code must run for this change:    give the migrate a new name\n"+
 					"    if it was only edited to keep it compiling:  undo the edit, or delete it (it has run on this data)\n",
@@ -1747,9 +1757,35 @@ func openJournal(dir string) (path string, end int64) {
 	return path, end
 }
 
+// meantFor reports whether the new code of a migrate that has run may be what the change of a table needs now.
+// It is not if it leaves the columns that change alone, or if a new migrate sees to them: then it was only
+// edited to keep it compiling.
+func (m *schemaMigrate) meantFor(tp *tablePlan, s *storedSchema, pending []*schemaMigrate) bool {
+	t := tp.to.name
+	if slices.Contains(m.changes, t+".*") {
+		return true
+	}
+	for _, c := range tp.to.cols {
+		if slices.Contains(m.changes, t+"."+c.name) && !tp.stays(c) &&
+			!slices.ContainsFunc(pending, func(p *schemaMigrate) bool { return slices.Contains(p.changes, t+"."+c.name) }) {
+			return true
+		}
+	}
+	for _, d := range declared.tables { // rows for a table that is new in this start
+		if slices.Contains(m.changes, "+"+d.name) && s.table(d.name) == nil && (d.was == "" || s.table(d.was) == nil) &&
+			!slices.ContainsFunc(pending, func(p *schemaMigrate) bool { return slices.Contains(p.changes, "+"+d.name) }) {
+			return true
+		}
+	}
+	return false
+}
+
 // stays reports whether a column of the program is stored under the same name with the same type.
 func (tp *tablePlan) stays(c schemaCol) bool {
 	sc := tp.from.col(c.name)
+	if sc != nil && tp.to.holds(tp.from, c.name).name != c.name {
+		return false
+	}
 	plain := strings.NewReplacer("int", "", "float", "", "str", "", "bool", "", "big", "", "[", "", "]", "", "{", "", "}", "", ":", "", "?", "", " ", "").Replace(c.typ)
 	return sc != nil && sc.typ == c.typ && plain == "" // a struct or an enum may have changed inside
 }

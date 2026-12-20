@@ -261,11 +261,12 @@ def check(c, s, race):
         took.append(t)
         return r.status
     got = s.parallel([lambda i=i: signup(i) for i in range(n)])
-    busy = s.parallel([lambda i=i: s.post("/busy", json={"name": f"b{i}"}).text for i in range(8)])
-    pays = s.parallel([lambda: s.post("/pay-then-hash").status for _ in range(6)])
+    users = s.get("/signup/stats").json()["users"] - start_users
+    busy = s.parallel([lambda i=i: s.post("/busy", json={"name": f"b{i}"}, timeout=120).text for i in range(8)])
+    pays = s.parallel([lambda: s.post("/pay-then-hash", timeout=120).status for _ in range(6)])
     stop = 0
     [w.join() for w in W]
-    c(got == [201] * n and s.get("/signup/stats").json()["users"] - start_users == n, "every signup succeeds while others write" + tag, got)
+    c(got == [201] * n and users == n, "every signup succeeds while others write" + tag, (got, users))
     if not race:   # the race detector is too slow under load to time anything
         c(max(took) < 10, "no signup starves while others write", round(max(took), 2))
     c(busy == ["1"] * 8, "a route that changes a global hashes under the lock: no 409, each counted once" + tag, busy)

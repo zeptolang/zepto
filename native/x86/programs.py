@@ -1,41 +1,52 @@
 """Programs of Zepto on x86-64 against ARM64. On the Mac, from the working copy:
 
-    python3 native/x86/programs.py ZEPTO BENCH LANGBENCH [--linux] [--often]
+    python3 native/x86/programs.py ZEPTO BENCH LANGBENCH [--linux] [--often] [--skip=TEXT]
 
 ZEPTO is a compiler for the container that knows ZEPTO_C (branch release), BENCH the folder zepto-bench, LANGBENCH the
 folder langbench. Every program of tests/native, tests, examples and BENCH/results is written as C, built for both
 processors with the runtime in this copy and run on all inputs of its task: stdout, stderr and the exit status must be
 equal. --linux: the Linux builds, run in the container (x86-64 through the emulator of its kernel); else those of macOS
-(Rosetta). --often: the x86-64 build collects garbage all the time (GC=often in rtlib.sh)."""
+(Rosetta). --often: the x86-64 build collects garbage all the time (GC=often in rtlib.sh).
+--skip: without the programs that have TEXT in their name."""
 import glob, json, os, shutil, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
 
 here = os.path.dirname(os.path.abspath(__file__))
 root = os.path.abspath(here + "/../..")
 RUN = r'''
-import json, os, shutil, subprocess, sys, tempfile
+import json, resource, shutil, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 jobs = json.load(open(sys.argv[1])); n = int(sys.argv[3])
-def one(j):
+resource.setrlimit(resource.RLIMIT_CORE, (0, 0)); resource.setrlimit(resource.RLIMIT_FSIZE, (1 << 28, 1 << 28))  # the disk is shared
+def run(j):
     exe, args, inp, cwd = j
-    d = tempfile.mkdtemp()
-    if cwd: shutil.copytree(cwd, d, dirs_exist_ok=True)
+    d = tempfile.mkdtemp(prefix="x86-programs-")
     try:
-        p = subprocess.run([exe] + args, stdin=open(inp, "rb") if inp else subprocess.DEVNULL, capture_output=True, timeout=240, cwd=d,
+        p = subprocess.run([exe] + args, stdin=open(inp, "rb") if inp else subprocess.DEVNULL, capture_output=True, timeout=100, cwd=d,
                            env={"PATH": "/usr/bin:/bin", "TZ": "UTC", "ZEPTO_STACK_MB": "64"})
-        r = [p.stdout.hex(), p.stderr.hex(), p.returncode]
-    except subprocess.TimeoutExpired: r = ["", "", "timeout"]
+        r = [p.stdout, p.stderr, p.returncode]
+    except subprocess.TimeoutExpired: r = [b"", b"", "timeout"]
     shutil.rmtree(d, ignore_errors=True)
     return r
-with ThreadPoolExecutor(n) as ex: json.dump(list(ex.map(one, jobs)), open(sys.argv[2], "w"))
+def one(k): # arm64 and x86-64 on one input
+    a, b = run(jobs[k]), run(jobs[k + 1])
+    what = []
+    for s, name in enumerate(("stdout", "stderr")):
+        x, y = a[s], b[s]
+        if x != y:
+            n = next((n for n in range(min(len(x), len(y))) if x[n] != y[n]), min(len(x), len(y)))
+            what.append("%s at byte %d: arm64 %r, x86-64 %r" % (name, n, x[max(0, n - 30):n + 60], y[max(0, n - 30):n + 60]))
+    return [a == b, a[2], b[2], what]
+with ThreadPoolExecutor(n) as ex: json.dump(list(ex.map(one, range(0, len(jobs), 2))), open(sys.argv[2], "w"))
 '''
 
 def main():
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     linux, often = "--linux" in sys.argv, "--often" in sys.argv
+    skip = [a[7:] for a in sys.argv if a.startswith("--skip=")]
     zepto, bench, lang = [os.path.abspath(a) for a in args]
     dx = os.path.join(root, "..", "bin", "dx")
-    t = os.path.join(root, "build", "x86-programs")
+    t = os.path.join(root, "build", "x86-programs" + ("-linux" if linux else "") + ("-often" if often else ""))
     shutil.rmtree(t, ignore_errors=True)
     os.makedirs(t)
     progs = []  # name, source, inputs
@@ -46,6 +57,7 @@ def main():
     for f in sorted(glob.glob(bench + "/results/*-main-0.2.1/code/*/zepto/*/s*/a1/main.zepto")):
         task = f.split("/code/")[1].split("/")[0]
         progs.append(("/".join(f.split("/code/")[1].split("/")[:4]), f, sorted(glob.glob("%s/tasks/%s/tests/*.in" % (lang, task)))))
+    progs = [p for p in progs if not any(k in p[0] for k in skip)]
     with open(t + "/c.sh", "w") as w:
         w.write('cd "%s"\n' % t)
         for i, (_, f, _) in enumerate(progs):
@@ -76,18 +88,13 @@ def main():
     got = json.load(open(t + "/answers"))
     names, bad, status = set(), 0, {}
     for k, (name, inp) in enumerate(what):
-        a, b = got[2 * k], got[2 * k + 1]
+        same, a, b, diff = got[k]
         names.add(name)
-        status[str(a[2])] = status.get(str(a[2]), 0) + 1
-        if a != b or a[2] == "timeout":
-            bad += 1
-            if bad <= 12:
-                print("DIFFERS: %s on %s: status %s and %s" % (name, inp, a[2], b[2]))
-                for s in (0, 1):
-                    x, y = bytes.fromhex(a[s]), bytes.fromhex(b[s])
-                    if x != y:
-                        n = next((n for n in range(min(len(x), len(y))) if x[n] != y[n]), min(len(x), len(y)))
-                        print("   %s at byte %d: arm64 %r, x86-64 %r" % (("stdout", "stderr")[s], n, x[max(0, n - 30):n + 60], y[max(0, n - 30):n + 60]))
+        status[str(a)] = status.get(str(a), 0) + 1
+        if same and a != "timeout": continue
+        bad += 1
+        if a == b == "timeout": print("both run longer than 100 s: %s on %s" % (name, inp))
+        elif bad <= 12: print("DIFFERS: %s on %s: status %s and %s" % (name, inp, a, b), *diff, sep="\n   ")
     models = len([n for n in names if n.count("/") == 3])
     print("%s%s: %d programs (%d by models), %d runs, %d differ; exit statuses of arm64 %s"
           % ("Linux" if linux else "macOS", ", collections all the time" if often else "", len(names), models, len(what), bad, status))

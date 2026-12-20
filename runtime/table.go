@@ -2,11 +2,8 @@
 package main
 
 import (
-	"bufio"
 	"os"
-	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -34,19 +31,6 @@ type Table[T any] struct {
 	index  map[string]map[any][]*T
 	making sync.Mutex // requests that only read may need the same new index
 }
-
-// anyTable is what the transaction and the file need to know about a table.
-type anyTable interface {
-	tableName() string
-	load(n *jsonNode)
-	drop(id int)
-	lastID() int
-	setLast(id int)
-	size() int
-	writeAll(f func(line string))
-}
-
-var tables []anyTable
 
 // tx collects what a route has changed: how to undo it and what to store.
 var tx struct {
@@ -334,65 +318,42 @@ func (t *Table[T]) writeAll(f func(string)) {
 	}
 }
 
+// row and collision serve the changes of tables that runtime/schema.go makes when the program starts.
+func (t *Table[T]) row(id int) any {
+	if r := t.byID[id]; r != nil {
+		return r
+	}
+	return nil
+}
+
+func (t *Table[T]) collision() (string, int, int) {
+	for i := range t.cols {
+		if c := &t.cols[i]; c.unique {
+			seen := map[any]int{}
+			for _, r := range t.rows {
+				k, id := c.get(r), *t.id(r)
+				if o, ok := seen[k]; ok {
+					return c.name, o, id
+				}
+				seen[k] = id
+			}
+		}
+	}
+	return "", 0, 0
+}
+
 // openData reads the tables from a directory and keeps its file open for changes.
 func openData(dir string) {
 	check(os.MkdirAll(dir, 0o700))
-	path := filepath.Join(dir, "tables.jsonl")
-	byName := map[string]anyTable{}
 	for _, t := range tables {
 		if t.size() > 0 {
 			fail("rows were added to `" + t.tableName() + "` before serve() opened the data")
 		}
-		byName[t.tableName()] = t
 	}
-	b, err := os.ReadFile(path)
-	if err != nil && !os.IsNotExist(err) {
-		check(err)
-	}
-	text := string(b)
-	whole := strings.LastIndexByte(text, '\n') + 1
-	text = text[:whole] // a half-written last line never happened
-	lines := 0
-	for i, l := range strings.Split(text, "\n") {
-		if l == "" {
-			continue
-		}
-		lines++
-		p := &jsonParser{s: l}
-		for _, c := range p.value(nil, path+" line "+strconv.Itoa(i+1)+" ").list {
-			t := byName[c.list[0].text]
-			switch v := c.list[1]; {
-			case t == nil: // a table the program no longer has
-			case v.kind == 'i':
-				t.drop(jsonToInt(v))
-			default:
-				t.load(v)
-			}
-		}
-	}
-	rows := 0
-	for _, t := range tables {
-		rows += t.size()
-	}
-	if lines > 2*rows+1000 { // mostly history: write the file anew
-		tmp, err := os.Create(path + ".new")
-		check(err)
-		w := bufio.NewWriter(tmp)
-		for _, t := range tables {
-			w.WriteString("[[" + quoteJSON(t.tableName()) + ", " + strconv.Itoa(t.lastID()) + "]]\n")
-			t.writeAll(func(l string) { w.WriteString(l + "\n") })
-		}
-		check(w.Flush())
-		check(tmp.Sync())
-		check(tmp.Close())
-		check(os.Rename(path+".new", path))
-		whole = -1
-	}
+	path, whole := openJournal(dir)
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	check(err)
-	if whole >= 0 {
-		check(f.Truncate(int64(whole)))
-	}
+	check(f.Truncate(whole)) // a half-written last line never happened
 	_, err = f.Seek(0, 2)
 	check(err)
 	journal.f = f

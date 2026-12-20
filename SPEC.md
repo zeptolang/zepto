@@ -50,7 +50,7 @@ fn main() {
 ```
 
 ## Program
-- A program is one file, or a folder: all `.zepto` files in it and its subfolders are one program. Names are shared, order does not matter, there are no imports. `zepto run .`, `build`, `check`, `fmt` and `test` take the folder. Files hold `fn`, `struct`, `enum`, `type Name = T` and global `let` declarations. Execution starts at `fn main()`.
+- A program is one file, or a folder: all `.zepto` files in it and its subfolders are one program (names starting with `.` or `_` are skipped). Names are shared, order does not matter, there are no imports. `zepto run .`, `build`, `check`, `fmt` and `test` take the folder. Files hold `fn`, `struct`, `enum`, `type Name = T` and global `let` declarations. Execution starts at `fn main()`.
 - A newline ends a statement, except inside `()` and `[]`, after a binary operator or comma, and before a line that starts with `.`, `and`, `or`.
 - Blocks always have braces. Conditions need no parentheses and must be `bool`: write `len(xs) > 0`, `x != none`.
 - There is one standard style, written by `zepto fmt`: four spaces, one statement per line, and `if c { return }` on one line when it is short.
@@ -220,14 +220,15 @@ fn main() {
 
 **Routes.** `route METHOD "/path/{name}" (parameters) -> STATUS Type { ... }`. The status is 200 if it is left out; a route without a result answers 204. The result becomes JSON (`Html` a page, `str` plain text). Parameters are filled from left to right:
 - a name that occurs in the path: that part of the path (404 if it is not an `int` although it should be one);
-- `body: SomeStruct`: the JSON body; `name: T = body` takes a single field of the body. Unknown fields are ignored;
+- `body: SomeStruct`: the JSON body or an HTML form (give a checkbox the default `false`); `name: T = body` takes a single field of the body. Unknown fields are ignored;
 - `name: T = some_function`: the result of calling it with the `Request`;
-- `req: Request`: the request itself: `req.header("X-Key") -> str?`, `req.bearer() -> str` (the token from `Authorization: Bearer`, or `""`), `req.text() -> str` (the raw body), `req.url`;
+- `req: Request`: the request itself: `req.header("X-Key") -> str?`, `req.bearer() -> str` (the token from `Authorization: Bearer`, or `""`), `req.text() -> str` (the raw body), `req.url`, `req.cookie(name) -> str?`;
+- `photo: Upload`: a file sent in a `multipart/form-data` form, with `photo.filename`, `photo.type` and `photo.data` (the bytes, in a `str`; save them with `write_file`, a table keeps only text);
 - everything else: a query parameter, optional if it has a default.
 
 Whole numbers in requests are limited to 2^53. A missing, mistyped or forbidden value is answered with 400, a body over 1 MB with 413 (`serve(..., max_body=...)`), an unknown path with 404. `fail(status, message)` answers with that status. All errors have the body `{"error": message}`.
 
-**A route runs alone and completely.** Requests behave as if they ran one after the other, and when a route fails, all its changes to tables are undone. So checks followed by changes are safe without locks or transactions.
+**A route runs alone and completely.** Requests behave as if they ran one after the other, and when a route fails, all its changes to tables are undone. So checks followed by changes are safe without locks or transactions. The exception is `fetch(url, method="GET", body="", headers={}, timeout=10.0) -> Response`: while it waits, other requests run. Call it before the first change to a table (after one it is an error), and read rows again after it. A network error or timeout is a `fail`, an answer with any status is not. `every 3600 { ... }` runs a block every hour while `serve` runs, like a route.
 
 In a struct, a `T?` field that was not sent is `none`, like one that was sent as `null`.
 
@@ -240,7 +241,7 @@ In a struct, a `T?` field that was not sent is `none`, like one that was sent as
 - `unique` columns: a second equal value fails with 409.
 - A list, map, set or struct in a row is changed through the row: `row.tags.append(x)`, `row.parts[0].qty += 1`. Everything else that is read out of a row is a copy: `let t = row.tags`, `for p in row.parts`, an argument of a function.
 
-**Answers.** `html"..."` is an f-string that escapes every inserted value; inserted `Html` and lists of `Html` stay as they are. In links, addresses that are not `http`, `https`, `mailto` or relative are removed. `redirect(url, status=302)` and `Response(body, status=200, type="text/csv", headers={...})` can be returned from a route with the result type `Response`. `Response(body)` also takes `Html`.
+**Answers.** `html"..."` is an f-string that escapes every inserted value; inserted `Html` and lists of `Html` stay as they are. In links, addresses that are not `http`, `https`, `mailto` or relative are removed. Values cannot be inserted into scripts, CSS, `on...` attributes, tag names, or outside the quotes of an attribute. `redirect(url, status=302)` and `Response(body, status=200, type="text/csv", headers={...})` can be returned from a route with the result type `Response`. `Response(body)` also takes `Html`. `r.set_cookie(name, value, max_age=none)` adds a cookie to a `Response` (`HttpOnly`, `SameSite=Lax`, `Secure`, for the whole site; `max_age=0` deletes it).
 
 **Helpers.** `hash_password(p)`, `check_password(p, hash)`, `random_token(length=32)` (letters and digits), `sha256(s) -> str` (hexadecimal; store tokens this way), `now_ms()`, `now()` (Unix seconds), `iso_time(seconds) -> str` (`2026-05-01T12:00:00Z`), `csv_rows(text) -> [[str]]`, `csv_text(rows) -> str` (cells that a spreadsheet would run as a formula are made harmless), `quote_url(s)`.
 
@@ -250,6 +251,7 @@ In a struct, a `T?` field that was not sent is `none`, like one that was sent as
 `test "name" { ... }` stands at the top level of any file. `zepto test` runs all tests, `zepto test . vote` those with `vote` in the name. Each starts with empty tables and fresh globals; nothing is stored. Other builds only check them.
 - `assert x` or `assert x, "message"`, in any code; a failed comparison shows both sides.
 - `call(method, path, body=none, token="", headers={})` runs a route without a network and returns a `Response` (`status`, `body`, `type`, `headers`); `body` is sent as JSON, but a `str` as it is, as `text/plain` unless `headers` names another `Content-Type`. Routes cannot use it.
+- In tests, `fetch` reaches no network: `fake_fetch(prefix, Response(...))` answers every URL starting with `prefix`.
 
 ```
 test "a second vote is refused" {

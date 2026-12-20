@@ -328,7 +328,25 @@ so a copy sees one file or the other.
 - **`every SECONDS { ... }`**, top level (work on a schedule is item 2 of task 5): runs like a route (alone,
   undone on failure, `fetch` first), never two runs of the same block at once, first run one period after
   start. Not run by `zepto test`.
-- `services` decides in this file, before code: `fetch` inside `zepto test`, cookies, uploads, streaming.
+- As built (decisions of `services`, in full in `notes/design-services.md`; accepted by `review-f` after four
+  rounds): in `zepto test`, `fetch` reaches no network and `fake_fetch(prefix, Response(...))` answers every
+  URL that starts with `prefix`; `fetch` does not follow redirects (a 3xx answer is the result). A body
+  (`body: Struct`, `name: T = body`) is also read from an HTML form, urlencoded or multipart, with the rules
+  of its fields. `req.cookie(name) -> str?`; `r.set_cookie(name, value, max_age=none)` always sets `HttpOnly`,
+  `SameSite=Lax` and `Secure`. A parameter of type `Upload` or `Upload?` is a file of a multipart form
+  (`filename`, `type`, `data`; in memory, within `max_body`). Streaming answers are designed on paper only.
+- **Hashing a password does not hold the lock** (finding 09 of the runtime hunt: one client with 32
+  connections slowed every write down to 64-315 ms). While `hash_password` or `check_password` computes,
+  other routes run; if one of them changed a table meanwhile, the route is undone and runs again from its
+  beginning, alone. This holds only for routes whose reachable code touches nothing but tables: no changed
+  global, `print`, file, Go call or `fetch`, also not in the default value of a field or parameter. All other
+  routes and every `every` block hash under the lock, as in 0.1. So the promise of the language is unchanged
+  and `SPEC.md` says nothing about it. Measured by the review: about 8,000 writes per second while eight
+  clients log in, against 4-5 with the hash under the lock. One constant (`hashWithoutLock`) turns it off.
+- Known gaps after the merge: `html"..."` still inserts a value where a `>` inside a quoted attribute came
+  before it, and does not filter the second of two values in an address; a login tells by its time whether
+  the name exists; `every` runs once more after SIGTERM; bytes of an upload stored in a table column are
+  damaged silently; `fetch` to an address taken from a request is SSRF by construction (named in `SPEC-ops.md`).
 
 ## Word budget for SPEC.md
 

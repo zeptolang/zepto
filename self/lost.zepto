@@ -1,0 +1,849 @@
+# A change to a copy of a part of a row is lost if nobody looks at the copy afterwards: the author meant the
+# row. A variable that holds a copy is followed through the code in the order in which it runs. Every mention
+# of it is one of three things:
+# - a change of what it holds (p.qty = 7, p.tags.append(x), p.bump());
+# - a look at a value in it that cannot change itself (p.qty, len(p.tags));
+# - an escape: it gets another owner (return p, out.append(p), f(p)), who may look at it at any time.
+# A change is lost if the copy never escapes and no look can run after the change. Tests for `none` do not
+# count as looks. Where the code is too clever to be sure, the change counts as seen. (lost.go)
+
+enum LostKind {
+    LostOther  # the value escapes, or a change of it is looked at
+    LostLooks  # it is only looked at
+    LostPure  # it is changed, and nothing else comes of it
+}
+
+struct LostEvent {
+    n: int  # when, in the order of the code
+    loops: [int]  # the loops around it
+    pos: Pos
+    name: str
+}
+
+# Held is a copy, with all variables that refer to it or to a part of it.
+struct Held {
+    loops: int  # loops around the place where it was made
+    fns: int  # functions around it
+    escapes: bool = false
+    changes: [LostEvent] = []
+    looks: [LostEvent] = []
+
+    # lost returns the first change that nobody sees.
+    fn lost(self) -> LostEvent? {
+        if self.escapes { return none }
+        for e in self.changes {
+            let seen = false
+            for l in self.looks {
+                # later, or in a loop that is inside the life of the copy and comes round again
+                if l.n > e.n or len(l.loops) > self.loops and len(e.loops) > self.loops and l.loops[self.loops] == e.loops[self.loops] {
+                    seen = true
+                }
+            }
+            if not seen { return e }
+        }
+        return none
+    }
+}
+
+struct LostFinder {
+    c: Checker
+    kinds: {str: LostKind} = {}  # by the id of the Sym
+    parts: {str: int} = {}  # by fn_key: 1 gives back a part of a row, 2 does not
+
+    fn ty(self, e: Expr?) -> Type? {
+        if e == none { return none }
+        return self.c.types_at.get(expr_key(e))
+    }
+
+    fn sym_of(self, p: Pos) -> Sym? {
+        return self.c.ident_syms.get(pos_key(p))
+    }
+
+    # kind tells what a function does with the value of a parameter, or a method with its self.
+    fn kind(self, f: FnDecl, s: Sym?) -> LostKind {
+        if s == none { return LostOther }
+        let k = self.kinds.get(s.id)
+        if k != none { return k }
+        self.kinds[s.id] = LostOther  # while it is looked at: a function that calls itself is not trusted
+        let w = LostWalk(self)
+        let h = w.hold(s)
+        w.block(f.body)
+        if h.escapes {} elif len(h.changes) == 0 {
+            self.kinds[s.id] = LostLooks
+        } elif not any([Held(h.loops, 0, changes=[e], looks=h.looks).lost() == none for e in h.changes]) {
+            self.kinds[s.id] = LostPure
+        }
+        return self.kinds[s.id]
+    }
+
+    # callee returns the function or method of the program that is called.
+    fn callee(self, e: Expr) -> FnDecl? {
+        match e {
+            Call(p, callee, args, _) => {
+                match callee {
+                    Ident(fp, _) => {
+                        let s = self.sym_of(fp)
+                        if s != none { return s.decl }
+                    }
+                    _ => {}
+                }
+                return (self.c.calls.get(call_key(p, len(args))) ?? CallInfo()).method
+            }
+            _ => return none
+        }
+    }
+
+    fn info(self, e: Expr) -> CallInfo {
+        return match e {
+            Call(p, _, args, _) => self.c.calls.get(call_key(p, len(args))) ?? CallInfo()
+            _ => CallInfo()
+        }
+    }
+
+    # called_copy names what a call called if it gives back a copy of something in a row, or returns "".
+    fn called_copy(self, e: Expr) -> str {
+        let name = copy_of_row(self.c, e)
+        if name != "" { return name }
+        let f = self.callee(e)
+        if f != none and clonable(self.ty(e)) and self.gives_part(f) { return f.name }
+        return ""
+    }
+
+    # gives_part reports whether everything a function returns is a part of a row, hence a copy, or new.
+    fn gives_part(self, f: FnDecl) -> bool {
+        let k = fn_key(f)
+        let v = self.parts.get(k, 0)
+        if v != 0 { return v == 1 }
+        self.parts[k] = 2
+        let made: {str: Expr} = {}
+        let changed: {str} = set()
+        let c = self.c
+        Walk((s: Stmt) => {
+            match s {
+                LetS(_, pat, _, x) => { if pat.sym != none { made[pat.sym!.id] = x } }
+                AssignS(_, targets, _, _) => {
+                    for t in targets {
+                        match t {
+                            Ident(p, _) => {
+                                let ts = c.ident_syms.get(pos_key(p))
+                                if ts != none { changed.add(ts.id) }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+            return true
+        }, (e: Expr) => true).block(f.body)
+        let part = false
+        let other = false
+        Walk((s: Stmt) => {
+            match s {
+                FnS(_, _) => return false
+                ReturnS(_, rx) => {
+                    let x = rx
+                    if x != none {
+                        match x {
+                            Ident(p, _) => {
+                                let ts = c.ident_syms.get(pos_key(p))
+                                if ts != none and ts.id in made and ts.id not in changed {
+                                    x = made[ts.id]
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    if self.from_row(x) {
+                        part = true
+                    } elif not self.fresh(x) {
+                        other = true
+                    }
+                }
+                _ => {}
+            }
+            return true
+        }, (e: Expr) => match e {
+            Lambda(_, _, _, _) => false
+            _ => true
+        }).block(f.body)
+        if part and not other { self.parts[k] = 1 }
+        return self.parts[k] == 1
+    }
+
+    # fresh reports whether an expression surely is no reference to something that exists elsewhere.
+    fn fresh(self, e: Expr?) -> bool {
+        if e == none { return true }
+        let all_fresh = (xs: [Expr]) => not any([self.ty(x) == none or carries(self.ty(x)) and not self.fresh(x) for x in xs])
+        return match e {
+            NoneLit(_) => true
+            ListLit(_, xs) => all_fresh(xs)
+            SetLit(_, xs) => all_fresh(xs)
+            MapLit(_, _, vals) => all_fresh(vals)
+            Call(_, Ident(fp, name), args, named) => self.sym_of(fp) == none and name == "fail" or any([s.name == name and not s.table for s in self.c.prog.structs]) and all_fresh(args + [n.x for n in named])
+            _ => false
+        }
+    }
+
+    # part_or_new reports whether all values are copies of parts of rows or new, and at least one is a copy.
+    fn part_or_new(self, xs: [Expr]) -> bool {
+        return any([self.from_row(x) for x in xs]) and not any([not self.from_row(x) and not self.fresh(x) for x in xs])
+    }
+
+    # from_row reports whether an expression gives a copy of a part of a row, or a new list of such copies.
+    fn from_row(self, x: Expr?) -> bool {
+        if x == none { return false }
+        let e = x!
+        let t = self.ty(e)
+        if t == none { return false }
+        if row_field(self.c, e) { return true }
+        match e {
+            Coalesce(_, a, d) => return self.part_or_new([a, d])
+            Slice(_, a, _, _, _) => return clonable(t) and self.from_row(a)
+            Binary(_, _, l, r) => return clonable(t) and self.part_or_new([l, r])
+            If(_, _, then, els) => return clonable(t) and els != none and self.part_or_new([block_value(then), block_value(els!)])
+            Comp(_, kind, _, val, clauses) => {  # [p for p in row.parts if ...]
+                if kind != "l" or len(clauses) == 0 or not clonable(self.ty(val)) { return false }
+                let s = root_sym(self.c, val)
+                if s == none { return false }
+                return any([any([q.sym == s for q in pat_syms(cl.names)]) and self.from_row(cl.source) for cl in clauses])
+            }
+            _ => {}
+        }
+        let root = start_of(e)
+        if expr_key(root) != expr_key(e) and clonable(t) {
+            return not row_field(self.c, root) and self.from_row(root)
+        }
+        match e {
+            Call(_, callee, _, _) => {
+                if self.called_copy(e) != "" { return true }
+                match callee {
+                    Field(_, fx, _, _) => {  # row.by.items()
+                        let xt = self.ty(fx)
+                        return row_field(self.c, fx) and xt != none and table_of(xt) == none
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        return false
+    }
+
+    # temporary refuses changes of a copy that does not even have a name: sorted(row.parts)[0].qty = 1.
+    fn temporary(self, code: fn(Walk)) {
+        let temp = (e: Expr, at: Pos) => {
+            let st = start_of(e)
+            let what = match st {
+                Call(_, _, _, _) => {
+                    let name = self.called_copy(st)
+                    if name != "" {
+                        f"`{name}`"
+                    } else {
+                        ""
+                    }
+                }
+                Slice(_, _, _, _, _) => "a slice"
+                Coalesce(_, _, _) | Binary(_, _, _, _) | If(_, _, _, _) | Comp(_, _, _, _, _) => "this expression"
+                _ => ""
+            }
+            let is_call = match st {
+                Call(_, _, _, _) => true
+                _ => false
+            }
+            if what != "" and (is_call or self.from_row(st)) {
+                self.c.err(at, "change the part through the row, as in `row.parts[i].qty += 1`, or keep the copy in a variable, change it and put it back", f"{what} gives a copy of what is in the row, so this change is lost")
+            }
+        }
+        code(Walk((s: Stmt) => {
+            match s {
+                AssignS(p, targets, _, _) => {
+                    for t in targets {
+                        match t {
+                            Ident(_, _) => {}
+                            _ => temp(t, p)
+                        }
+                    }
+                }
+                ExprS(p, Call(_, _, _, _)) => {
+                    match s {
+                        ExprS(_, x) => {
+                            for e in self.changed(x) {
+                                temp(e, p)
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+            return true
+        }, (e: Expr) => true))
+    }
+
+    # changed returns what a call changes and does nothing else with, when its result is not used.
+    fn changed(self, e: Expr) -> [Expr] {
+        let r: [Expr] = []
+        let info = self.info(e)
+        match e {
+            Call(_, callee, args, _) => {
+                match callee {
+                    Field(_, fx, name, _) => {
+                        if info.method == none {
+                            let t = self.ty(fx)
+                            if name in changing and t != none and prune(t).k in [KList, KMap, KSet] {
+                                r.append(fx)
+                            }
+                            return r
+                        }
+                    }
+                    Ident(fp, name) => {
+                        if self.sym_of(fp) == none {
+                            if name.startswith("heap") and len(args) > 0 { r.append(args[0]) }
+                            return r
+                        }
+                    }
+                    _ => return r
+                }
+                let f = self.callee(e)
+                if f == none { return r }
+                match callee {
+                    Field(_, recv, _, _) => {
+                        if f.has_self and info.method != none and self.kind(f, f.self_sym) == LostPure {
+                            r.append(recv)
+                        }
+                    }
+                    _ => {}
+                }
+                for i, a in enumerate(info.argv) {
+                    if i < len(f.params) and clonable(self.ty(a)) and self.kind(f, f.params[i].sym) == LostPure {
+                        r.append(a)
+                    }
+                }
+            }
+            _ => {}
+        }
+        return r
+    }
+}
+
+fn block_value(b: Block) -> Expr {
+    if len(b.stmts) > 0 {
+        match b.stmts[-1] {
+            ExprS(_, x) => return x
+            _ => {}
+        }
+    }
+    return Ident(Pos(-1, -1), "")  # something unknown
+}
+
+fn pat_syms(p: LetPat) -> [LetPat] {
+    let r: [LetPat] = []
+    if p.sym != none { r.append(p) }
+    for q in p.subs {
+        r.extend(pat_syms(q))
+    }
+    return r
+}
+
+# start_of returns what an expression like f(x)!.parts[0] begins with: here the call of f.
+fn start_of(x: Expr) -> Expr {
+    let e = x
+    while true {
+        match e {
+            Field(_, inner, _, _) => { e = inner }
+            Index(_, inner, _) => { e = inner }
+            Unwrap(_, inner) => { e = inner }
+            _ => return e
+        }
+    }
+    return e
+}
+
+fn carries_any(f: LostFinder, p: LetPat) -> bool {
+    return any([q.t == none or carries(q.t) for q in pat_syms(p)])
+}
+
+fn call_args(e: Expr) -> [Expr] {
+    return match e {
+        Call(_, _, args, named) => args + [n.x for n in named]
+        _ => []
+    }
+}
+
+struct LostWalk {
+    f: LostFinder
+    vars: {str: Held} = {}  # by the id of the Sym
+    all: [Held] = []
+    loops: [int] = []
+    fns: int = 0
+    n: int = 0
+    own: Held? = none  # looks at it are part of a change of it: p.qty = p.qty + 1
+
+    fn hold(self, s: Sym?) -> Held {
+        let h = Held(len(self.loops), self.fns)
+        self.all.append(h)
+        if s != none { self.vars[s.id] = h }
+        return h
+    }
+
+    fn event(self, at: Pos, name: str) -> LostEvent {
+        self.n += 1
+        return LostEvent(self.n, self.loops.copy(), at, name)
+    }
+
+    # path returns the copy that an expression like p.parts[0] belongs to.
+    fn path(self, e: Expr?) -> Held? {
+        if e == none { return none }
+        let s = root_sym(self.f.c, e!)
+        if s == none { return none }
+        return self.vars.get(s.id)
+    }
+
+    # indexes walks what stands between the brackets of p.parts[i].tags[j].
+    fn indexes(self, x: Expr) {
+        let e = x
+        while true {
+            match e {
+                Field(_, inner, _, _) => { e = inner }
+                Index(_, inner, i) => {
+                    self.expr(i)
+                    e = inner
+                }
+                Unwrap(_, inner) => { e = inner }
+                _ => return
+            }
+        }
+    }
+
+    fn look(self, h: Held, e: Expr) {
+        if h.fns != self.fns {
+            h.escapes = true  # a function value runs at any time
+        } elif self.own == none or not (self.own! == h) {
+            h.looks.append(self.event(e.pos(), ""))
+        }
+    }
+
+    fn change(self, h: Held, e: Expr, at: Pos) {
+        if h.fns != self.fns {
+            h.escapes = true
+            return
+        }
+        let id = root_ident(e)
+        h.changes.append(self.event(at, id))
+    }
+
+    # bind gives names to a value: new copies, or further names for parts of a copy. It reports whether that
+    # is all there is to say about the value.
+    fn bind(self, p: LetPat, x: Expr, elem: bool) -> bool {
+        match x {
+            TupleLit(_, xs) => {
+                if not elem and p.sym == none and len(xs) == len(p.subs) {
+                    for i, q in enumerate(p.subs) {
+                        if not self.bind(q, xs[i], false) { self.expr(xs[i]) }
+                    }
+                    return true
+                }
+            }
+            _ => {}
+        }
+        let h = self.path(x)
+        if h != none {
+            if len(pat_syms(p)) == 0 or p.sym == none or h.fns != self.fns { return false }
+            self.indexes(x)
+            if p.t != none and clonable(p.t) {
+                self.vars[p.sym!.id] = h!
+            } else {
+                self.look(h!, x)
+            }
+            return true
+        }
+        if self.f.from_row(x) {
+            self.expr(x)
+            for q in pat_syms(p) {
+                if q.t != none and clonable(q.t) { self.hold(q.sym) }
+            }
+            return true
+        }
+        return false
+    }
+
+    fn bind_pattern(self, q: Pattern, h: Held?) {
+        let s = q.sym
+        if s != none and clonable(s.t) {
+            if h != none {
+                self.vars[s.id] = h!
+            } else {
+                self.hold(s)
+            }
+        }
+        for sub in q.subs {
+            self.bind_pattern(sub, h)
+        }
+    }
+
+    fn loop(self, run: fn()) {
+        self.n += 1
+        self.loops.append(self.n)
+        run()
+        self.loops.pop()
+    }
+
+    fn block(self, b: Block) {
+        for s in b.stmts {
+            self.stmt(s)
+        }
+    }
+
+    fn opt(self, x: Expr?) {
+        if x != none { self.expr(x!) }
+    }
+
+    fn stmt(self, s: Stmt) {
+        match s {
+            LetS(_, pat, _, x) => { if not self.bind(pat, x, false) { self.expr(x) } }
+            WhileS(_, c, body) => self.loop(() => {
+                self.expr(c)
+                self.block(body)
+            })
+            ForS(_, pat, source, body) => {
+                let h = self.path(source)
+                if h != none and (pat.t == none or not clonable(pat.t)) and not carries_any(self.f, pat) {
+                    self.indexes(source)
+                    self.look(h!, source)
+                    self.loop(() => self.block(body))
+                    return
+                }
+                self.loop(() => {  # the list is read once, before the loop, but a copy made here is new in every round
+                    if not self.bind(pat, source, true) { self.expr(source) }
+                    self.block(body)
+                })
+            }
+            FnS(_, f) => {
+                self.fns += 1
+                self.block(f.body)
+                self.fns -= 1
+            }
+            AssignS(p, targets, op, x) => self.assign(p, targets, op, x)
+            ExprS(p, x) => {
+                match x {
+                    Call(_, _, _, _) => {
+                        let changed = [e for e in self.f.changed(x) if self.path(e) != none]
+                        if len(changed) == 0 {
+                            self.expr(x)
+                            return
+                        }
+                        for e in changed {
+                            self.indexes(e)
+                        }
+                        let was = self.own
+                        self.own = self.path(changed[0])
+                        for a in call_args(x) {
+                            if not any([e == a for e in changed]) { self.expr(a) }
+                        }
+                        self.own = was
+                        for e in changed {
+                            self.change(self.path(e)!, e, p)
+                        }
+                    }
+                    _ => self.expr(x)
+                }
+            }
+            ReturnS(_, x) => self.opt(x)
+            TryS(_, body, _, handler) => {
+                self.block(body)
+                self.block(handler)
+            }
+            BlockS(_, b) => self.block(b)
+            AssertS(_, x, msg, call, _) => {
+                self.opt(x)
+                self.opt(msg)
+                if call != none { self.stmt(call!) }
+            }
+            _ => {}
+        }
+    }
+
+    fn assign(self, at: Pos, targets: [Expr], op: str, x: Expr) {
+        let was = self.own
+        for t in targets {
+            let h = self.path(t)
+            if h != none { self.own = h }
+        }
+        self.expr(x)
+        self.own = was
+        for t in targets {
+            let h = self.path(t)
+            let plain = match t {
+                Ident(_, _) => true
+                _ => false
+            }
+            if h == none {
+                self.expr(t)
+            } elif plain and (op != "+" and op != "|" or not clonable(self.f.ty(t))) {
+                h.escapes = true  # the name gets another value
+            } else {
+                self.indexes(t)
+                self.change(h!, t, at)
+            }
+        }
+    }
+
+    # look_at is a place where a value is only looked at, also if it is a list or a struct: f"{p}", p == q.
+    fn look_at(self, e: Expr) {
+        let h = self.path(e)
+        if h != none {
+            self.indexes(e)
+            self.look(h!, e)
+        } else {
+            self.expr(e)
+        }
+    }
+
+    fn parts(self, ps: [FmtPart]) {
+        for q in ps {
+            self.parts(q.spec)
+            if q.x != none { self.look_at(q.x!) }
+        }
+    }
+
+    fn expr(self, e: Expr) {
+        match e {
+            Comp(_, _, key, val, clauses) => {
+                self.loop(() => {
+                    for cl in clauses {
+                        let h = self.path(cl.source)
+                        if h != none and not carries_any(self.f, cl.names) {
+                            self.indexes(cl.source)
+                            self.look(h!, cl.source)
+                        } elif not self.bind(cl.names, cl.source, true) {
+                            self.expr(cl.source)
+                        }
+                        for x in cl.ifs {
+                            self.expr(x)
+                        }
+                    }
+                    self.opt(key)
+                    self.expr(val)
+                })
+            }
+            Lambda(_, _, _, body) => {
+                self.fns += 1
+                self.block(body)
+                self.fns -= 1
+            }
+            Match(_, x, arms) => {
+                let h = self.path(x)
+                let row = h == none and self.f.from_row(x)
+                if h != none and clonable(self.f.ty(x)) {
+                    self.indexes(x)
+                } else {
+                    self.expr(x)
+                }
+                for a in arms {
+                    if h != none or row {
+                        for q in a.pats {
+                            self.bind_pattern(q, h)
+                        }
+                    }
+                    self.opt(a.guard)
+                    self.block(a.body)
+                }
+            }
+            Compare(_, xs, _) => {
+                if any([is_none(x) for x in xs]) {
+                    for x in xs {
+                        if self.path(x) != none {
+                            self.indexes(x)
+                        } else {
+                            self.expr(x)
+                        }
+                    }
+                    return
+                }
+                for x in xs {
+                    self.look_at(x)
+                }
+            }
+            FStr(_, _, ps) => self.parts(ps)
+            Call(_, _, _, _) => self.call(e)
+            Ident(_, _) | Field(_, _, _, _) | Index(_, _, _) | Unwrap(_, _) => {
+                let h = self.path(e)
+                if h == none {
+                    match e {
+                        Field(_, x, _, _) => self.expr(x)
+                        Index(_, x, i) => {
+                            self.expr(x)
+                            self.expr(i)
+                        }
+                        Unwrap(_, x) => self.expr(x)
+                        _ => {}
+                    }
+                    return
+                }
+                self.indexes(e)
+                let t = self.f.ty(e)
+                if t == none or carries(t) {
+                    h.escapes = true
+                } else {
+                    self.look(h!, e)
+                }
+            }
+            ListLit(_, xs) => self.exprs(xs)
+            TupleLit(_, xs) => self.exprs(xs)
+            SetLit(_, xs) => self.exprs(xs)
+            MapLit(_, keys, vals) => {
+                self.exprs(keys)
+                self.exprs(vals)
+            }
+            Unary(_, _, x) => self.expr(x)
+            Binary(_, _, l, r) => self.exprs([l, r])
+            Logic(_, _, l, r) => self.exprs([l, r])
+            Coalesce(_, x, d) => self.exprs([x, d])
+            Slice(_, x, a, b, step) => {
+                self.expr(x)
+                self.opt(a)
+                self.opt(b)
+                self.opt(step)
+            }
+            If(_, cond, then, els) => {
+                self.expr(cond)
+                self.block(then)
+                if els != none { self.block(els!) }
+            }
+            _ => {}
+        }
+    }
+
+    fn exprs(self, xs: [Expr]) {
+        for x in xs {
+            self.expr(x)
+        }
+    }
+
+    fn call(self, e: Expr) {
+        let info = self.f.info(e)
+        let args = call_args(e)
+        let fn_arg = any([self.f.ty(a) != none and prune(self.f.ty(a)!).k == KFn for a in info.argv + args])
+        let ct = self.f.ty(e)
+        let plain = ct != none and not carries(ct) and not fn_arg
+        let f = self.f.callee(e)
+        let callee = match e {
+            Call(_, x, _, _) => x
+            _ => e
+        }
+        let builtin = false
+        match callee {
+            Field(_, fx, name, _) => {
+                let h = self.path(fx)
+                if h == none {
+                    self.expr(fx)
+                } elif info.method != none {
+                    self.indexes(fx)
+                    if plain and self.f.kind(info.method!, info.method!.self_sym) == LostLooks {
+                        self.look(h!, fx)
+                    } else {
+                        h.escapes = true
+                    }
+                } else {
+                    self.indexes(fx)
+                    if name not in changing and (plain or name == "copy") {
+                        self.look(h!, fx)
+                    } else {
+                        h.escapes = true
+                    }
+                }
+            }
+            Ident(fp, name) => {
+                let h = self.path(callee)
+                if h != none { h.escapes = true }
+                builtin = self.f.sym_of(fp) == none and is_builtin(name) and not name.startswith("heap")
+            }
+            _ => self.expr(callee)
+        }
+        for a in args {
+            let h = self.path(a)
+            if h == none {
+                self.expr(a)
+                continue
+            }
+            let p: Param? = none
+            if f != none {
+                for i, x in enumerate(info.argv) {
+                    if p == none and i < len(f.params) and x == a { p = f.params[i] }
+                }
+            }
+            if not carries(self.f.ty(a)) or plain and builtin or plain and f != none and p != none and self.f.kind(f!, p!.sym) == LostLooks {
+                self.look_at(a)
+            } else {
+                self.indexes(a)
+                h.escapes = true
+            }
+        }
+    }
+}
+
+fn root_ident(x: Expr) -> str {
+    let e = x
+    while true {
+        match e {
+            Field(_, inner, _, _) => { e = inner }
+            Index(_, inner, _) => { e = inner }
+            Unwrap(_, inner) => { e = inner }
+            Ident(_, name) => return name
+            _ => return ""
+        }
+    }
+    return ""
+}
+
+# lost_changes reports every change of a copy of a part of a row that nobody sees.
+fn lost_changes(c: Checker) {
+    let f = LostFinder(c)
+    let one = (code: fn(LostWalk), outer: fn(Walk)) => {
+        let w = LostWalk(f)
+        code(w)
+        for h in w.all {
+            let e = h.lost()
+            if e != none {
+                c.err(e.pos, f"change the part through the row, as in `row.parts[i].qty += 1` or `row.tags.append(x)`, or put the changed copy back: `row.part = {e.name}`", f"`{e.name}` is a copy of a part of a row, so this change is lost")
+            }
+        }
+        f.temporary(outer)
+    }
+    one((w: LostWalk) => {
+        for t in c.prog.tests {
+            w.block(t.body)
+        }
+        for r in c.prog.routes {
+            for q in r.params {
+                w.opt(q.def)
+            }
+            w.block(r.body)
+        }
+        for m in c.prog.migrates {
+            w.block(m.body)
+        }
+        for e in c.prog.everys {
+            w.expr(e.x)
+            w.block(e.body)
+        }
+        for fd in c.prog.fns {
+            for q in fd.params {
+                w.opt(q.def)
+            }
+            w.block(fd.body)
+        }
+        for l in c.prog.lets {
+            w.stmt(l)
+        }
+    }, (x: Walk) => walk_program(c, x))
+    for m in methods_of_program(c) {
+        one((w: LostWalk) => {
+            for q in m.params {
+                w.opt(q.def)
+            }
+            w.block(m.body)
+        }, (x: Walk) => x.fn_decl(m))
+    }
+}

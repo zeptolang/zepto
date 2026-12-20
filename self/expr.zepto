@@ -10,7 +10,7 @@ fn infer(c: Checker, e: Expr, want: Type?) -> Type {
         NoneLit(_) => if want != none and want.k == KOpt { want } else { opt_of(new_var()) }
         FStr(p, html, parts) => {
             if html {
-                html_text(c, parts)
+                html_text(c, p, parts)
             } else {
                 fstr(c, parts)
                 ty_str
@@ -635,7 +635,7 @@ fn lambda(c: Checker, p: Pos, params: [Param], rt: TypeExpr?, body: Block, want:
         let t = if q.te != none { c.typ(q.te) } else { new_var() }
         q.t = t
         if want != none and want.k == KFn { c.same(q.pos, want.args[i], t, "this parameter") }
-        c.define(q.name, q.pos, t)
+        q.sym = c.define(q.name, q.pos, t)
         ps.append(t)
     }
     c.fn_ctx = FnCtx(ret, route=saved.route)
@@ -835,7 +835,7 @@ fn pattern(c: Checker, q: Pattern, x: Type, none_seen: bool) {
             q.some = none_seen
             if q.some { t = t.elem() }
             q.t = t
-            c.define(q.name, q.pos, t)
+            q.sym = c.define(q.name, q.pos, t)
             return
         }
         q.opt = true
@@ -843,7 +843,7 @@ fn pattern(c: Checker, q: Pattern, x: Type, none_seen: bool) {
     }
     q.t = t
     if t.k == KErr {
-        if q.kind == "bind" { c.define(q.name, q.pos, ty_err) }
+        if q.kind == "bind" { q.sym = c.define(q.name, q.pos, ty_err) }
         for s in q.subs {
             pattern(c, s, ty_err, false)
         }
@@ -865,7 +865,7 @@ fn pattern(c: Checker, q: Pattern, x: Type, none_seen: bool) {
         if "A" <= q.name[0] <= "Z" and t.k == KEnum {
             c.err(q.pos, "", f"enum `{t.str()}` has no variant `{q.name}`")
         }
-        c.define(q.name, q.pos, t)
+        q.sym = c.define(q.name, q.pos, t)
     } elif q.kind == "tuple" {
         if t.k == KVar {
             unify(t, tuple_of([new_var() for _ in q.subs]))

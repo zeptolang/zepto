@@ -507,7 +507,7 @@ struct Checker {
             self.err(f.pos, "move the function into the body of its struct or enum, or give the parameter another name and a type", f"`self` is the first parameter of a method, but `{f.name}` is not inside a struct or enum")
             self.define("self", f.pos, ty_err)
         } elif f.has_self {
-            self.define("self", f.pos, f.owner!)
+            f.self_sym = self.define("self", f.pos, f.owner!)
         }
         for q in f.params {
             q.sym = self.define(q.name, q.pos, q.t!)
@@ -1315,6 +1315,25 @@ fn expr_key(e: Expr) -> str {
         Index(p, _, _) => "x" + pos_key(p)
         Unwrap(p, _) => "u" + pos_key(p)
         Call(p, _, args, _) => "c" + call_key(p, len(args))
-        _ => ""
+        Coalesce(p, _, _) => "q" + pos_key(p)
+        Slice(p, _, _, _, _) => "s" + pos_key(p)
+        Binary(p, _, _, _) => "b" + pos_key(p)
+        If(p, _, _, _) => "if" + pos_key(p)
+        Comp(p, _, _, _, _) => "comp" + pos_key(p)
+        ListLit(p, _) => "l" + pos_key(p)
+        SetLit(p, _) => "set" + pos_key(p)
+        MapLit(p, _, _) => "m" + pos_key(p)
+        TupleLit(p, _) => "t" + pos_key(p)
+        Match(p, _, _) => "match" + pos_key(p)
+        Lambda(p, _, _, _) => "fn" + pos_key(p)
+        StrLit(p, _) => "str" + pos_key(p)
+        FStr(p, _, _) => "fstr" + pos_key(p)
+        IntLit(p, _) => "int" + pos_key(p)
+        FloatLit(p, _) => "float" + pos_key(p)
+        BoolLit(p, _) => "bool" + pos_key(p)
+        NoneLit(p) => "none" + pos_key(p)
+        Unary(p, _, _) => "unary" + pos_key(p)
+        Logic(p, _, _, _) => "logic" + pos_key(p)
+        Compare(p, _, _) => "cmp" + pos_key(p)
     }
 }

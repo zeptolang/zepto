@@ -287,8 +287,32 @@ fn partial_method(c: Checker, e: CallX, t: Type, name: str, np: Pos) -> Type {
     return c.err(np, f"it has: has, apply, and the fields of `{s.name}`", f"a partial value has no method `{name}`")
 }
 
+# html"..." puts values into a page. Escaping a value is enough in text and in most quoted attributes; in
+# other places a value is refused, and an address must be checked as a whole. Which place it is decides a
+# tokenizer that reads the fixed text the way a browser does (the states of the HTML standard).
+
 # url_attrs hold addresses.
 let url_attrs = set("href src action formaction poster cite data codebase background ping values to from by".split())
+
+enum HtmlState {
+    HText
+    HTagOpen  # after <
+    HEndOpen  # after </
+    HTagName  # <di
+    HBeforeAttr  # <div _
+    HAttrName  # <div tit
+    HAfterAttr  # <div title _
+    HBeforeVal  # <div title=
+    HQuoted  # <div title="x
+    HAfterQuote  # <div title="x"
+    HUnquoted  # <div title=x
+    HSlash  # <br/
+    HMarkup  # <!
+    HComment  # <!--
+    HBogus  # <!doctype, <?
+    HCdata  # <![CDATA[ inside of <svg>
+    HRaw  # inside of <script>, <style>, <title>, <textarea>, ...: text until the end tag
+}
 
 fn is_letter(c: int) -> bool {
     return 97 <= c | 0x20 <= 122
@@ -298,136 +322,351 @@ fn is_html_space(c: int) -> bool {
     return c == 32 or c == 9 or c == 10 or c == 13 or c == 12
 }
 
-# TagAt describes where text, the part of a page before an inserted value, ends inside a tag: in a tag name,
-# among the attributes, or in the value of attribute attr; value is the part of that value before the
-# inserted one, quoted tells whether it is in quotes. in_tag is false outside of tags.
-struct TagAt {
-    in_tag: bool = false
-    name: bool = false
-    quoted: bool = false
-    attr: str = ""
-    value: str = ""
+fn lower_byte(c: int) -> str {
+    return chr(if 65 <= c <= 90 { c + 32 } else { c })
 }
 
-fn tag_at(text: str) -> TagAt {
-    let b = text.bytes()
-    let start = -1
-    for i in range(len(b) - 1, -1, -1) {
-        if b[i] == 62 { break }
-        if b[i] == 60 and (i + 1 == len(b) or b[i + 1] == 47 or b[i + 1] == 33 or is_letter(b[i + 1])) {
-            start = i
-            break
+struct HtmlScan {
+    state: HtmlState = HText
+    quote: int = 0
+    closing: bool = false
+    tag: str = ""
+    attr: str = ""
+    text: str = ""  # of a comment, a declaration or a raw element, so far
+    foreign: int = 0  # depth of <svg> and <math>, where <title> is a tag like others
+    # the address that is being read
+    open: bool = false  # nothing has decided yet whether it has a scheme
+    lit: str = ""  # the fixed text since its start or since the last value
+    values: int = 0
+    scheme: str = ""  # the fixed text begins with a scheme that a value must not follow
+    before: str = ""  # all of the attribute so far, with an x for every value
+
+    # attr_key is the name of the attribute without a prefix such as xlink:.
+    fn attr_key(self) -> str {
+        return self.attr[self.attr.rfind(":") + 1:]
+    }
+
+    # read takes one byte of the fixed text.
+    fn read(self, c: int) {
+        let s = self.state
+        if s == HText {
+            if c == 60 { self.state = HTagOpen }
+        } elif s == HTagOpen {
+            self.tag = ""
+            self.closing = false
+            self.text = ""
+            if c == 33 {
+                self.state = HMarkup
+            } elif c == 47 {
+                self.state = HEndOpen
+            } elif c == 63 {
+                self.state = HBogus
+            } elif is_letter(c) {
+                self.again(HTagName, c)
+            } else {
+                self.again(HText, c)
+            }
+        } elif s == HEndOpen {
+            self.closing = true
+            if is_letter(c) {
+                self.again(HTagName, c)
+            } elif c == 62 {
+                self.state = HText
+            } else {
+                self.again(HBogus, c)
+            }
+        } elif s == HTagName {
+            if is_html_space(c) {
+                self.state = HBeforeAttr
+            } elif c == 47 {
+                self.state = HSlash
+            } elif c == 62 {
+                self.tag_end(false)
+            } else {
+                self.tag += lower_byte(c)
+            }
+        } elif s == HBeforeAttr {
+            if is_html_space(c) {} elif c == 47 {
+                self.state = HSlash
+            } elif c == 62 {
+                self.tag_end(false)
+            } else {
+                self.attr = lower_byte(c)  # also "="
+                self.state = HAttrName
+            }
+        } elif s == HAttrName or s == HAfterAttr {
+            if is_html_space(c) {
+                self.state = HAfterAttr
+            } elif c == 47 {
+                self.state = HSlash
+            } elif c == 62 {
+                self.tag_end(false)
+            } elif c == 61 {
+                self.state = HBeforeVal
+            } elif s == HAfterAttr {
+                self.attr = lower_byte(c)
+                self.state = HAttrName
+            } else {
+                self.attr += lower_byte(c)
+            }
+        } elif s == HBeforeVal {
+            if is_html_space(c) {} elif c == 34 or c == 39 {
+                self.state = HQuoted
+                self.quote = c
+                self.lit = ""
+                self.before = ""
+                self.values = 0
+                self.scheme = ""
+                self.open = self.attr_key() in url_attrs
+            } elif c == 62 {
+                self.tag_end(false)
+            } else {
+                self.state = HUnquoted
+            }
+        } elif s == HQuoted {
+            if c == self.quote {
+                self.open = false
+                self.state = HAfterQuote
+                return
+            }
+            self.before += chr(c)
+            if self.open {
+                self.lit += chr(c)
+                self.decide()
+            }
+        } elif s == HAfterQuote {
+            self.again(HBeforeAttr, c)
+        } elif s == HUnquoted {
+            if is_html_space(c) {
+                self.state = HBeforeAttr
+            } elif c == 62 {
+                self.tag_end(false)
+            }
+        } elif s == HSlash {
+            if c == 62 {
+                self.tag_end(true)
+            } else {
+                self.again(HBeforeAttr, c)
+            }
+        } elif s == HMarkup {
+            self.text += chr(c)
+            if self.text == "--" {
+                self.state = HComment
+                self.text = ""
+            } elif self.text == "[CDATA[" {
+                self.state = HCdata
+                self.text = ""
+            } elif self.text != "-" and not (self.foreign > 0 and "[CDATA[".startswith(self.text)) {
+                self.again(HBogus, c)
+            }
+        } elif s == HComment {
+            self.text += chr(c)
+            let t = self.text
+            if t.endswith("-->") or t.endswith("--!>") or t == ">" or t == "->" {
+                self.state = HText
+            }
+        } elif s == HBogus {
+            if c == 62 { self.state = HText }
+        } elif s == HCdata {
+            self.text += chr(c)
+            if self.text.endswith("]]>") { self.state = HText }
+        } elif s == HRaw {
+            self.text += lower_byte(c)
+            if (is_html_space(c) or c == 47 or c == 62) and self.text[:len(self.text) - 1].endswith("</" + self.tag) {
+                self.closing = true
+                self.again(HTagName, c)
+            }
         }
     }
-    if start < 0 or text[start:].startswith("<!--") { return TagAt() }
-    let t = text[start + 1:].removeprefix("/")
-    let tb = t.bytes()
+
+    fn again(self, s: HtmlState, c: int) {
+        self.state = s
+        self.read(c)
+    }
+
+    # tag_end is called at the > of a tag.
+    fn tag_end(self, own: bool) {
+        self.state = HText
+        self.text = ""
+        let foreign = self.tag == "svg" or self.tag == "math"
+        if self.closing {
+            if foreign and self.foreign > 0 { self.foreign -= 1 }
+        } elif foreign and not own {
+            self.foreign += 1
+        } elif self.foreign > 0 and own {} elif self.tag == "script" or self.tag == "style" or self.foreign == 0 and self.tag in ["title", "textarea", "iframe", "noembed", "noframes", "xmp"] {
+            self.state = HRaw
+        }
+    }
+
+    # decide looks for the first of : / ? # in the fixed text of an address. After it nothing can change what
+    # kind of address it is.
+    fn decide(self) {
+        if self.attr_key() == "values" { return }  # each of several addresses begins anew
+        let t = self.lit
+        let amp = t.rfind("&")
+        if amp >= 0 and t[amp + 1:].lower().strip("#abcdefghijklmnopqrstuvwxyz0123456789") == "" {
+            t = t[:amp]
+        }  # &#58; is not complete yet
+        t = unescape_html(t)
+        let i = -1
+        for k, ch in enumerate(t.bytes()) {
+            if i < 0 and (ch == 58 or ch == 47 or ch == 63 or ch == 35) { i = k }
+        }
+        if i < 0 { return }
+        if self.values == 0 and t[i] == ":" {
+            let name = "".join([ch for ch in t[:i] if ord(ch) > 32]).lower()
+            if name not in ["http", "https", "mailto", "tel", "sms"] { self.scheme = name }
+        }
+        self.open = false
+    }
+}
+
+# unescape_html decodes character references the way Go's html.UnescapeString does, for the ones that matter in
+# the scheme of an address: numeric ones and the common named ones.
+fn unescape_html(s: str) -> str {
+    if "&" not in s { return s }
+    let named = {"colon": ":", "sol": "/", "quest": "?", "num": "#", "amp": "&", "lt": "<", "gt": ">", "quot": "\"", "apos": "'", "Tab": "\t", "NewLine": "\n", "nbsp": "\u{a0}", "period": ".", "plus": "+", "hyphen": "-", "dash": "-"}
+    let out: [str] = []
+    let i = 0
+    while i < len(s) {
+        if s[i] != "&" {
+            let j = s.find("&", i)
+            if j < 0 { j = len(s) }
+            out.append(s[i:j])
+            i = j
+            continue
+        }
+        let j = i + 1
+        if j < len(s) and s[j] == "#" {
+            let k = j + 1
+            let base = 10
+            if k < len(s) and (s[k] == "x" or s[k] == "X") {
+                base = 16
+                k += 1
+            }
+            let a = k
+            while k < len(s) and "0123456789abcdef"[:base].find(s[k].lower()) >= 0 {
+                k += 1
+            }
+            if k == a {
+                out.append("&")
+                i += 1
+                continue
+            }
+            let n = int(s[a:k], base)
+            if k < len(s) and s[k] == ";" { k += 1 }
+            out.append(if n == 0 or n > 0x10FFFF or 0xD800 <= n <= 0xDFFF { "\u{FFFD}" } else { chr(n) })
+            i = k
+            continue
+        }
+        let k = j
+        while k < len(s) and (s[k].isalnum()) {
+            k += 1
+        }
+        let name = s[j:k]
+        if name in named and k < len(s) and s[k] == ";" {
+            out.append(named[name])
+            i = k + 1
+        } elif name in ["amp", "lt", "gt", "quot"] {  # also without a semicolon
+            out.append(named[name])
+            i = k
+        } else {
+            out.append("&")
+            i += 1
+        }
+    }
+    return "".join(out)
+}
+
+# own_address tells an address whose server is fixed: ^(/[\w.-]+/|https?://[\w.:-]+/).
+fn own_address(s: str) -> bool {
+    let word = (c: str, colon: bool) => c.isalnum() or c == "_" or c == "." or c == "-" or colon and c == ":"
+    let rest = ""
+    let colon = false
+    if s.startswith("/") {
+        rest = s[1:]
+    } elif s.startswith("http://") or s.startswith("https://") {
+        rest = s[s.find("//") + 2:]
+        colon = true
+    } else {
+        return false
+    }
     let n = 0
-    while n < len(tb) and not is_html_space(tb[n]) and tb[n] != 47 {
+    while n < len(rest) and word(rest[n], colon) {
         n += 1
     }
-    if n == len(tb) { return TagAt(true, true) }
-    let i = n
-    while i < len(tb) {
-        let ch = tb[i]
-        if is_html_space(ch) or ch == 47 {
-            i += 1
-            continue
-        }
-        let a = i
-        while i < len(tb) and not is_html_space(tb[i]) and tb[i] != 47 and tb[i] != 61 {
-            i += 1
-        }
-        let attr = t[a:i].lower()
-        while i < len(tb) and is_html_space(tb[i]) {
-            i += 1
-        }
-        if i == len(tb) or tb[i] != 61 {
-            if i == len(tb) and a < i and not is_html_space(tb[i - 1]) { return TagAt(true) }  # the value would be part of the name
-            continue
-        }
-        i += 1
-        while i < len(tb) and is_html_space(tb[i]) {
-            i += 1
-        }
-        if i == len(tb) { return TagAt(true, attr=attr) }
-        let q = tb[i]
-        if q == 34 or q == 39 {
-            let end = t.find(chr(q), i + 1)
-            if end < 0 { return TagAt(true, quoted=true, attr=attr, value=t[i + 1:]) }
-            i = end + 1
-        } else {
-            let v = i
-            while i < len(tb) and not is_html_space(tb[i]) {
-                i += 1
-            }
-            if i == len(tb) { return TagAt(true, attr=attr, value=t[v:]) }
-        }
-    }
-    return TagAt(true)
+    return n > 0 and n < len(rest) and rest[n] == "/"
 }
 
-# url_scheme returns the scheme at the start of an address, as `^[\x00-\x20]*([a-zA-Z][a-zA-Z0-9+.-]*):`, or "".
-fn url_scheme(value: str) -> str {
-    let b = value.bytes()
-    let i = 0
-    while i < len(b) and b[i] <= 32 {
-        i += 1
-    }
-    if i == len(b) or not is_letter(b[i]) { return "" }
-    let a = i
-    while i < len(b) and (is_letter(b[i]) or 48 <= b[i] <= 57 or b[i] == 43 or b[i] == 46 or b[i] == 45) {
-        i += 1
-    }
-    if i < len(b) and b[i] == 58 { return value[a:i] }
-    return ""
-}
-
-# html checks where values are put into a page, so that escaping them is enough.
-fn html_text(c: Checker, parts: [FmtPart]) -> Type {
+# html_text checks where values are put into a page.
+fn html_text(c: Checker, at: Pos, parts: [FmtPart]) -> Type {
     let types = fstr(c, parts)
-    let text = ""
+    let h = HtmlScan()
     let k = 0
     for q in parts {
         let x = q.x
         if x == none {
-            text += q.lit
+            for ch in q.lit.bytes() {
+                h.read(ch)
+            }
             continue
         }
-        let t = prune(types[k])
+        html_value(c, h, x, prune(types[k]))
         k += 1
-        let p = x.pos()
-        let low = text.lower()
-        let at = tag_at(text)
-        let attr = at.attr
-        let colon = attr.find(":")
-        if colon >= 0 { attr = attr[colon + 1:] }  # xlink:href
-        let css = "a value cannot be inserted into CSS; choose a class instead, from a fixed list of values: `class=\"label-{color}\"`"
-        if low.rfind("<script") > low.rfind("</script") {
-            c.err(p, "put the value into a `data-...` attribute and read it from there", "values cannot be inserted into a script")
-        } elif low.rfind("<style") > low.rfind("</style") {
-            c.err(p, css, "values cannot be inserted into a style sheet")
-        } elif at.name {
-            c.err(p, "write each tag in full: `if c { html\"<b>\" } else { html\"<i>\" }`", "a value cannot be the name of a tag")
-        } elif at.in_tag and attr == "" {
-            c.err(p, "values go inside the quotes of an attribute: `title=\"{x}\"`; for an attribute that is there or not, write the tag twice: `if on { html\"<input checked>\" } else { html\"<input>\" }`", "a value cannot be put among the attributes of a tag")
-        } elif at.in_tag and not at.quoted {
-            c.err(p, "write `=\"{...}\"`", "an attribute value needs quotes")
-        } elif at.in_tag and attr == "style" {
-            c.err(p, css, "values cannot be inserted into a style attribute")
-        } elif at.in_tag and (attr.startswith("on") or attr == "srcdoc") {
-            c.err(p, "put the value into a `data-...` attribute and read it from there", f"values cannot be inserted into `{attr}`, whose value is run as code")
-        } elif at.in_tag and attr in url_attrs {
-            let rest = at.value.lstrip("\x00 \t\n\r\x0c")
-            let sch = url_scheme(at.value).lower()
-            if rest != "" and sch != "" and sch not in ["http", "https", "mailto"] {
-                c.err(p, "insert the whole address: `href=\"{url}\"`; addresses that could run code are then removed", f"a value cannot be inserted into a `{sch}:` address")
-            }
-        }
-        if t.k == KHtml and at.in_tag { c.err(p, "", "Html cannot be inserted into a tag") }
-        text += "x"
     }
-    return ty_html
+    let what = "a tag"
+    if h.state == HText {
+        return ty_html
+    } elif h.state == HRaw {
+        what = f"`<{h.tag}>`"
+    } elif h.state == HComment {
+        what = "a comment"
+    } elif h.state == HTagOpen {
+        return c.err(at, "write `&lt;` for the character <", "the text ends with the beginning of a tag")
+    }
+    return c.err(at, "put everything from its beginning to its end into one `html\"...\"`", f"{what} is not closed in this text")
+}
+
+fn html_value(c: Checker, h: HtmlScan, x: Expr, t: Type) {
+    let pos = x.pos()
+    let css = "a value cannot be inserted into CSS; choose a class instead, from a fixed list of values: `class=\"label-{color}\"`"
+    let s = h.state
+    if s == HRaw {
+        if h.tag == "script" {
+            c.err(pos, "put the value into a `data-...` attribute and read it from there", "values cannot be inserted into a script")
+        } elif h.tag == "style" {
+            c.err(pos, css, "values cannot be inserted into a style sheet")
+        }
+        h.text += "x"
+    } elif s == HTagOpen or s == HEndOpen or s == HTagName {
+        c.err(pos, "write each tag in full: `if c { html\"<b>\" } else { html\"<i>\" }`", "a value cannot be the name of a tag")
+        h.state = HTagName
+    } elif s == HBeforeAttr or s == HAttrName or s == HAfterAttr or s == HAfterQuote or s == HSlash {
+        c.err(pos, "values go inside the quotes of an attribute: `title=\"{x}\"`; for an attribute that is there or not, write the tag twice: `if on { html\"<input checked>\" } else { html\"<input>\" }`", "a value cannot be put among the attributes of a tag")
+        h.state = HAttrName
+        h.attr = "x"
+    } elif s == HBeforeVal or s == HUnquoted {
+        c.err(pos, "write `=\"{...}\"`", "an attribute value needs quotes")
+        h.state = HUnquoted
+    } elif s == HQuoted {
+        let attr = h.attr_key()
+        if attr == "style" {
+            c.err(pos, css, "values cannot be inserted into a style attribute")
+        } elif attr.startswith("on") or attr == "srcdoc" {
+            c.err(pos, "put the value into a `data-...` attribute and read it from there", f"values cannot be inserted into `{attr}`, whose value is run as code")
+        } elif (h.tag == "script" and attr == "src" or h.tag == "base" and attr == "href") and not own_address(h.before) {
+            c.err(pos, "begin the address with fixed text: `/static/{name}.js`", f"a value cannot decide from where `<{h.tag}>` loads code")
+        } elif h.scheme != "" {
+            c.err(pos, "insert the whole address: `href=\"{url}\"`; addresses that could run code are then removed", f"a value cannot be inserted into a `{h.scheme}:` address")
+        } elif t.k == KHtml or t.k == KList and prune(t.args[0]).k == KHtml {
+            c.err(pos, "", "Html cannot be inserted into a tag")
+        }
+        h.values += 1
+        h.lit = ""
+        h.before += "x"
+    } else {
+        h.text += "x"
+    }
 }
 
 # --- changing stored tables: was, drop, migrate ---

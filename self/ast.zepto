@@ -84,6 +84,7 @@ struct Pattern {
     variant: Variant? = none
     opt: bool = false  # matches inside an optional
     some: bool = false  # binds the value inside an optional that is known not to be none
+    sym: Sym? = none
 }
 
 struct Param {
@@ -162,6 +163,7 @@ struct FnDecl {
     owner: Type? = none
     prelude: bool = false
     route: bool = false  # the body of a route
+    self_sym: Sym? = none
 }
 
 struct StructDecl {

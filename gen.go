@@ -1293,7 +1293,11 @@ func (g *gen) expr(e Expr) string {
 		if e.emit == nil {
 			panic("call without code: " + fmt.Sprint(e.pos))
 		}
-		return e.emit(g, g.exprs(e.argv...))
+		if s := e.emit(g, g.exprs(e.argv...)); prune(e.t).K == kFloat {
+			return "float64(" + s + ")" // a product at the end of a function that Go inlines must not fuse either
+		} else {
+			return s
+		}
 	case *Lambda:
 		saved := g.lines
 		g.lines = nil
@@ -1444,8 +1448,13 @@ func (g *gen) binaryBase(e *Binary) string {
 		return f(map[string]string{"+": "bigAdd", "-": "bigSub", "*": "bigMul", "//": "bigDiv", "%": "bigMod", "**": "bigPow", "<<": "bigShl", ">>": "bigShr", "&": "bigAnd", "|": "bigOr", "^": "bigXor"}[e.Op])
 	case kFloat:
 		switch e.Op {
-		case "+", "-", "*":
+		case "+", "-":
 			return "(" + l + " " + e.Op + " " + r + ")"
+		case "*":
+			// Go may fuse x*y + z into one operation with one rounding, and does so on ARM64 but not on
+			// x86-64: results would depend on the machine and differ from Python's. The conversion makes Go
+			// round the product by itself.
+			return "float64(" + l + " * " + r + ")"
 		}
 		return f(map[string]string{"/": "fdiv", "//": "ffloorDiv", "%": "fmod", "**": "fpow"}[e.Op])
 	case kStr:

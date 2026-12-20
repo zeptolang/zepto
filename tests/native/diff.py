@@ -72,7 +72,8 @@ KNOWN = {
         "call inside a comprehension) gen.go hoists part of it before the `if`, so it runs and may fail or "
         "print; the native build does not run it. A fault of the Go build (rand.py seed 1004, programs 357 "
         "and 4863; tests/native/known/bool_and.zepto). Recognized: the Go build ends with a runtime error, "
-        "a line of its trace has `&` or `|` between operands, and the native build does not end with status 1."),
+        "a line of its trace has `&` or `|` between operands, and the native build does not end there (it ends "
+        "with another status or with an error at other lines)."),
     "negative index out of range, Go's text": (
         "let xs = sorted(list(range(1, 4, -1)), key=x => -x); print(xs[-9])",
         "For a negative index out of range the runtime says `index out of range [-9]`; on a list made by sorted() "
@@ -263,7 +264,7 @@ def known(src, w, g):
             try: out.append(open(os.path.join(src if os.path.isdir(src) else os.path.dirname(src), f)).read().split("\n")[int(n) - 1])
             except (OSError, IndexError): pass
         return out
-    if w[1] == 1 and we and g[1] != 1 and any(re.search(r"\S\s+[&|]\s+\S", l) for l in source(we[2])):
+    if w[1] == 1 and we and (g[1] != 1 or not ge or ge[2] != we[2]) and any(re.search(r"\S\s+[&|]\s+\S", l) for l in source(we[2])):
         return "right side of a bool & or | run by Go"
     if w[0] != g[0] or w[1] != g[1] or w[1] == 0: return None
     if not we or not ge or we[0] != ge[0] or we[2] != ge[2] or we[1] == ge[1]: return None

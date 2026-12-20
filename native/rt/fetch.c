@@ -1092,14 +1092,15 @@ static void racer_failed(Racer *r, const char *call, i64 e, i64 port) {
 //   - if it fails before the first byte of an answer, a request that may be repeated (GET, HEAD, OPTIONS,
 //     TRACE) is sent again on a new one; any other only if none of its bytes went out;
 //   - other methods take only one that was busy less than a second ago, and that has either served two
-//     requests or stayed open for 5 ms: some servers close after every answer without saying so. (Go takes
-//     any, and fails with "http: server closed idle connection" when it is closed at that moment.)
+//     requests or stayed open for a quarter of a second: some servers close after every answer without saying
+//     so, and under load their close can come many milliseconds later. (Go takes any, and fails with
+//     "http: server closed idle connection" or a reset when it is closed at that moment.)
 // One thread: what is taken is out of the pool until it is put back.
 
 enum { POOL = 100, POOL_HOST = 16 };
 #define IDLE (90 * SECOND)
 #define IDLE_OTHERS SECOND
-#define PROOF (SECOND / 200)
+#define PROOF (SECOND / 4)
 
 typedef struct Idle {
     Wire w;

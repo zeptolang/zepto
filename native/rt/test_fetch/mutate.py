@@ -23,6 +23,7 @@ M = [   # file, old text, new text (each old text stands exactly once)
     ("fetch.c", "if (h->reused && untouched && (repeatable ||", "if (h->reused && untouched && (true ||"),
     ("fetch.c", "pool_remove(i, r != WIRE_WANT_READ);", "pool_remove(i, false); r = WIRE_WANT_READ;"),
     ("fetch.c", "(!c->proven && age < PROOF)", "false"),
+    ("fetch.c", "#define PROOF (SECOND / 4)", "#define PROOF (SECOND / 200)"),
     ("fetch.c", "i64 second = rt_now() + FALLBACK * 1000000,", "i64 second = until,"),
     ("fetch.c", "if (rt_fetch_changed && rt_fetch_changed())", "if (0)"),
     ("fetch.c", "if (code != (i64)1 << h->max &&", "if (code > (i64)1 << h->max &&"),

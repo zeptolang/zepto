@@ -1,0 +1,280 @@
+"""Changes of tables, case by case: the exact messages, files of Zepto 0.1, and a kill at every point.
+
+    python3 tests/web/test_schema_cases.py path/to/zepto [path/to/zepto-0.1]
+
+With a compiler of Zepto 0.1 as the second argument it also checks that a program of 0.1 stops at a
+file of 0.2 without changing it, and that 0.2 reads what that compiler's programs wrote.
+"""
+import json, os, random, shutil, signal, subprocess, sys, tempfile, time
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from webtest import Server
+
+zepto = os.path.abspath(sys.argv[1])
+zepto01 = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else None
+work = tempfile.mkdtemp(prefix="cases-")
+END = "The program did not start and the data was not changed.\n"
+TAIL = """
+route GET "/health" () -> str { return "ok" }
+fn main() { serve(port=int(args()[0]), data=args()[1]) }
+"""
+done = 0
+
+def stop(*what):
+    print("FAILED:", *what); shutil.rmtree(work, ignore_errors=True); sys.exit(1)
+
+built = {}
+def build(src, compiler=None):
+    """Compiles TAIL + src once, as p.zepto, and returns the binary. The table starts on line 4."""
+    key = (src, compiler)
+    if key not in built:
+        d = os.path.join(work, f"b{len(built)}"); os.mkdir(d)
+        Path(d, "p.zepto").write_text(TAIL + src)
+        p = subprocess.run([compiler or zepto, "build", "p.zepto", "-o", "p"], capture_output=True, text=True, cwd=d)
+        if p.returncode: stop("does not compile:\n" + src + p.stderr)
+        built[key] = os.path.join(d, "p")
+    return built[key]
+
+def data(*lines):
+    """A new data folder; lines are the lines of a file of Zepto 0.1 (there is no header)."""
+    d = tempfile.mkdtemp(prefix="d", dir=work)
+    if lines: Path(d, "tables.jsonl").write_text("".join(json.dumps(l) + "\n" for l in lines))
+    return d
+
+def folder(d): return {p.name: p.read_bytes() for p in sorted(Path(d).iterdir())}
+
+def refused(src, d, want=None, has=(), compiler=None):
+    """The program must not start, must leave every byte alone, and must say exactly `want`."""
+    global done
+    before = folder(d)
+    p = subprocess.run([build(src, compiler), "1", d], capture_output=True, text=True, timeout=60)
+    f = os.path.join(d, "tables.jsonl")
+    if p.returncode != 1: stop("should have refused to start:", p.returncode, p.stderr, src)
+    if folder(d) != before: stop("refused to start, but the data folder changed:", p.stderr)
+    if want is not None and p.stderr != want.replace("FILE", f) + END: stop("another message than expected:\n" + p.stderr + "--- expected:\n" + want.replace("FILE", f) + END)
+    for h in has:
+        if h not in p.stderr: stop(f"the message lacks `{h}`:\n" + p.stderr)
+    done += 1
+    return p.stderr
+
+def serves(src, d, want, compiler=None):
+    """The program starts; want maps paths to the JSON they must answer. Returns the stopped server's folder content."""
+    global done
+    s = Server([build(src, compiler)]); shutil.rmtree(s.dir); s.dir = d
+    try:
+        s.start()
+        for path, value in want.items():
+            if isinstance(value, tuple):
+                a = s.post(path, json=value[0])
+                if a.status >= 300 or a.json() != value[1]: stop("POST", path, "answered", a.status, a.text, "instead of", value[1])
+            elif (got := s.get(path)).status != 200 or got.json() != value: stop(path, "answered", got.status, got.text, "\ninstead of", json.dumps(value), "\n" + src)
+    except Exception as e: stop("did not serve:", e, "\n" + src)
+    finally: s.stop(); s.log.close(); os.unlink(s.log.name)
+    done += 1
+    return folder(d)
+
+def header(d): return json.loads(Path(d, "tables.jsonl").read_text().split("\n")[0])
+
+ROWS = 'route GET "/tasks" () -> [Task] { return [t for t in Task] }\n'
+
+# --- the message of DESIGN-0.2.md, to the letter ---
+d = data([["Task", {"id": 1, "title": "a", "notes": "x"}]], [["Task", {"id": 2, "title": "b", "notes": "y"}]])
+v1 = "table Task {\n    title: str\n    notes: str\n}\n" + ROWS
+serves(v1, d, {"/tasks": [{"id": 1, "title": "a", "notes": "x"}, {"id": 2, "title": "b", "notes": "y"}]})
+h = header(d)
+if h[:2] != ["zepto-data", 2] or h[2]["tables"] != {"Task": [["id", "int"], ["title", "str"], ["notes", "str"]]} or h[2]["migrated"] != []: stop("header", h)
+v2 = "table Task {\n    title: str\n    details: str\n}\n" + ROWS
+refused(v2, d, """FILE: 2 stored rows of `Task` have a column `notes` that the program no longer has.
+    if it was renamed, write:        details: str was notes       (p.zepto:6, in table Task)
+    if the values may be deleted:    drop Task.notes
+""")
+after = serves(v2.replace("details: str", "details: str was notes"), d, {"/tasks": [{"id": 1, "title": "a", "details": "x"}, {"id": 2, "title": "b", "details": "y"}]})
+if len(after) != 3 or sum(n.startswith("tables.jsonl.before-") for n in after) != 2: stop("the old file was not kept", list(after))
+# `was` may stay: the data no longer has what it names
+serves(v2.replace("details: str", "details: str was notes"), d, {"/tasks": [{"id": 1, "title": "a", "details": "x"}, {"id": 2, "title": "b", "details": "y"}]})
+if folder(d) != after: stop("a start without a change of tables changed the data folder")
+# the values may go
+refused("table Task {\n    title: str\n}\n" + ROWS, d, """FILE: 2 stored rows of `Task` have a column `details` that the program no longer has.
+    if it was renamed, write:        NEW_NAME: str was details
+    if the values may be deleted:    drop Task.details
+""")
+serves("table Task {\n    title: str\n}\ndrop Task.details\n" + ROWS, d, {"/tasks": [{"id": 1, "title": "a"}, {"id": 2, "title": "b"}]})
+
+# --- a new column, another type, the migrate that has run ---
+d = data([["Task", {"id": 1, "title": "a", "minutes": 1.5}]], [["Task", {"id": 3, "title": "c", "minutes": 2}]], [["Task", {"id": 2, "title": "b", "minutes": 0}]], [["Task", 2]])
+v1 = "table Task {\n    title: str\n    minutes: float\n}\n" + ROWS
+serves(v1, d, {"/tasks": [{"id": 1, "title": "a", "minutes": 1.5}, {"id": 3, "title": "c", "minutes": 2.0}]})
+refused("table Task {\n    title: str\n    minutes: float\n    rank: int\n    kind: Kind\n}\nenum Kind { A, B }\n" + ROWS, d, """FILE: 2 stored rows of `Task` have no value for the new column `rank` (p.zepto:7).
+    give it a default:               rank: int = 0
+    or compute it for every row:     migrate (row: Task) { row.rank = ... }
+FILE: 2 stored rows of `Task` have no value for the new column `kind` (p.zepto:8).
+    give it a default:               kind: Kind?       (or a default of your choice)
+    or compute it for every row:     migrate (row: Task) { row.kind = ... }
+""")
+refused("table Task {\n    title: str\n    minutes: int\n}\n" + ROWS, d, """FILE: 2 stored rows of `Task` have `minutes` as float, but the program declares it as int (p.zepto:6).
+    to convert the values, write:
+        struct OldTask { minutes: float }
+        migrate (row: Task, old: OldTask) { row.minutes = ... }
+""")
+v2 = "table Task {\n    title: str\n    seconds: int\n}\nstruct OldTask { minutes: float }\n"
+m2 = "migrate (row: Task, old: OldTask) {\n    row.seconds = round(old.minutes * 60)\n}\n"
+refused(v2 + "migrate (row: Task, old: OldTask) {\n    print(old.minutes)\n}\n" + ROWS, d, """FILE: 2 stored rows of `Task` have no value for the new column `seconds` (p.zepto:6).
+    give it a default:               seconds: int = 0
+    or compute it for every row:     migrate (row: Task) { row.seconds = ... }
+    the `migrate` at p.zepto:9 does not assign the whole column: write `row.seconds = ...` in it
+""")
+refused(v2.replace("minutes: float }", "minutes: str, more: int }") + m2.replace("old.minutes * 60", "len(old.minutes) + old.more") + ROWS, d, """FILE: the `migrate` at p.zepto:9 reads the 2 stored rows of `Task` as `OldTask`, but `minutes` is stored as float, not as str.
+    the stored columns are: id: int, title: str, minutes: float
+    a field that is not stored needs a default; a field of type Json reads any value
+FILE: the `migrate` at p.zepto:9 reads the 2 stored rows of `Task` as `OldTask`, but they have no column `more`.
+    the stored columns are: id: int, title: str, minutes: float
+    a field that is not stored needs a default; a field of type Json reads any value
+""")
+refused(v2 + m2.replace("round(old.minutes * 60)", 'if row.id == 3 { fail("no seconds for c") } else { 1 }') + ROWS, d,
+        "FILE: the `migrate` at p.zepto:9 failed for row 3 of `Task`: no seconds for c\n")
+serves(v2 + m2 + ROWS, d, {"/tasks": [{"id": 1, "title": "a", "seconds": 90}, {"id": 3, "title": "c", "seconds": 120}]})
+if len(header(d)[2]["migrated"]) != 1: stop("the migrate was not recorded", header(d))
+# it has run: it stays, it does nothing, and it cannot answer a new question
+v3 = v2.replace("seconds: int\n", "seconds: int\n    done: bool\n")
+refused(v3 + m2 + ROWS, d, """FILE: 2 stored rows of `Task` have no value for the new column `done` (p.zepto:7).
+    give it a default:               done: bool = false
+    or compute it for every row:     migrate (row: Task) { row.done = ... }
+    the `migrate` at p.zepto:10 has already run on this data and will not run again: replace it by a new one
+""")
+serves(v3 + m2.replace("row.seconds = round(old.minutes * 60)", "row.done = row.seconds > 100").replace(", old: OldTask", "") + ROWS, d,
+       {"/tasks": [{"id": 1, "title": "a", "seconds": 90, "done": False}, {"id": 3, "title": "c", "seconds": 120, "done": True}]})
+if len(header(d)[2]["migrated"]) != 2: stop("the second migrate was not recorded", header(d))
+
+# --- tables: renamed, removed, without rows; ids are never used again ---
+ADD = 'route POST "/tasks" (title: str = body) -> Task { return Task.add(title=title) }\n'
+d = data([["Todo", {"id": 1, "title": "a"}], ["Todo", {"id": 2, "title": "b"}], ["Log", {"id": 1, "text": "x"}]], [["Todo", 2], ["Empty", {"id": 1}], ["Empty", 1]])
+todo = "table Todo {\n    title: str\n}\ntable Log { text: str }\ntable Empty { n: int }\n"
+serves(todo + 'route GET "/tasks" () -> [Todo] { return [t for t in Todo] }\n', d, {"/tasks": [{"id": 1, "title": "a"}]})
+task = "table Task {\n    title: str\n}\n"
+refused(task + ROWS, d, """FILE: there is 1 stored row of `Todo`, a table that the program no longer has.
+    if it was renamed, write:        table NEW_NAME was Todo { ... }
+    if the rows may be deleted:      drop Todo
+FILE: there is 1 stored row of `Log`, a table that the program no longer has.
+    if it was renamed, write:        table NEW_NAME was Log { ... }
+    if the rows may be deleted:      drop Log
+""")
+refused(task + "drop Log\n" + ROWS, d, """FILE: there is 1 stored row of `Todo`, a table that the program no longer has.
+    if it was renamed, write:        table Task was Todo { ... }       (p.zepto:4)
+    if the rows may be deleted:      drop Todo
+""")
+task = task.replace("Task {", "Task was Todo {") + "drop Log\n"
+serves(task + ROWS + ADD, d, {"/tasks": [{"id": 1, "title": "a"}], "/tasks?": ({"title": "c"}, {"id": 3, "title": "c"})})   # id 2 was deleted before the change
+if set(header(d)[2]["tables"]) != {"Task"}: stop("tables that are gone are still in the file", header(d))
+# a table without stored rows may change freely
+d = data([["Task", {"id": 1, "title": "a"}]], [["Task", 1]])
+serves("table Task {\n    title: str\n}\n" + ROWS, d, {"/tasks": []})
+serves("table Task {\n    name: int\n    more: [str]\n}\n" + ROWS + 'route POST "/tasks" (name: int = body) -> Task { return Task.add(name=name, more=[]) }\n', d,
+       {"/tasks": [], "/tasks?": ({"name": 5}, {"id": 2, "name": 5, "more": []})})
+# on new data a migrate has nothing to do and is recorded as run
+d = data()
+never = "table Task {\n    title: str\n}\nmigrate (row: Task) {\n    fail(\"must not run\")\n}\n" + ROWS + ADD
+serves(never, d, {"/tasks": [], "/tasks?": ({"title": "a"}, {"id": 1, "title": "a"})})
+serves(never, d, {"/tasks": [{"id": 1, "title": "a"}]})
+
+# --- wider types carry over, narrower ones need an answer ---
+d = data([["Task", {"id": 1, "n": 5, "where": {"city": "Riga"}, "kind": "Bug", "tags": [1, 2], "opt": 4}]], [["Task", {"id": 2, "n": -1, "where": {"city": "Oslo"}, "kind": {"Feature": {"points": 3}}, "tags": [], "opt": 0}]])
+wide = "table Task {\n    n: int\n    where: Addr\n    kind: Kind\n    tags: [int]\n    opt: int\n}\nstruct Addr { city: str }\nenum Kind { Bug, Feature(points: int) }\n"
+r1 = {"id": 1, "n": 5, "where": {"city": "Riga"}, "kind": "Bug", "tags": [1, 2], "opt": 4}
+r2 = {"id": 2, "n": -1, "where": {"city": "Oslo"}, "kind": {"Feature": {"points": 3}}, "tags": [], "opt": 0}
+serves(wide + ROWS, d, {"/tasks": [r1, r2]})
+wider = wide.replace("n: int", "n: big").replace("tags: [int]", "tags: [float]").replace("opt: int", "opt: int?").replace("{ city: str }", '{ city: str, zip: str = "?" }').replace("Feature(points: int)", "Feature(points: float), Chore")
+serves(wider + ROWS, d, {"/tasks": [{**r1, "where": {"city": "Riga", "zip": "?"}}, {**r2, "where": {"city": "Oslo", "zip": "?"}}]})
+refused(wide.replace("where: Addr", "where: Addr2") + "struct Addr2 { town: str }\n" + ROWS, d, has=["have `n` as big, but the program declares it as int", "have `where` as Addr = struct{city: str, zip: str =}, but the program declares it as Addr2 = struct{town: str}",
+        "have `kind` as Kind = enum{Bug, Feature(points: float), Chore}, but the program declares it as Kind = enum{Bug, Feature(points: int)}", "have `tags` as [float], but the program declares it as [int]", "have `opt` as int?, but the program declares it as int"])
+
+# --- a file of Zepto 0.1: no header, rows that lack columns, columns that the program does not know ---
+d = data([["Task", {"id": 1, "title": "a", "old": 5, "n": 1}]], [["Task", {"id": 2, "title": "b", "old": 6}]], [["Task", {"id": 3, "title": "c", "n": "many"}]], [["Task", 3]])
+v = "table Task {\n    title: str\n    n: int\n}\n"
+refused(v + ROWS, d, """FILE: 1 of 2 stored rows of `Task` have no value for the column `n` (p.zepto:6).
+    give it a default:               n: int = 0
+    or compute it for every row:     migrate (row: Task) { row.n = ... }
+FILE: 2 stored rows of `Task` have a column `old` that the program no longer has.
+    if it was renamed, write:        NEW_NAME: int was old
+    if the values may be deleted:    drop Task.old
+""")
+after = serves(v.replace("n: int", "n: int = 0") + "drop Task.old\n" + ROWS + ADD.replace("title=title", "title=title, n=7"), d,
+               {"/tasks": [{"id": 1, "title": "a", "n": 1}, {"id": 2, "title": "b", "n": 0}], "/tasks?": ({"title": "d"}, {"id": 4, "title": "d", "n": 7})})
+if not any(n.startswith("tables.jsonl.before-") for n in after): stop("the file of Zepto 0.1 was not kept")
+d = data([["Task", {"id": 1, "title": "a", "n": "many"}]])
+refused(v + ROWS, d, has=["1 stored row of `Task` has `n` as str, but the program declares it as int", "struct OldTask { n: str }"])
+
+# --- a damaged line in the middle; a last line that was not written completely ---
+d = data([["Task", {"id": 1, "title": "a"}]]); f = Path(d, "tables.jsonl")
+serves("table Task {\n    title: str\n}\n" + ROWS, d, {"/tasks": [{"id": 1, "title": "a"}]})
+good = f.read_bytes()
+f.write_bytes(good + b'[["Task", {"id": 2, "title": "b"}]]\n[["Task", {"id": 3, "tit')
+after = serves("table Task {\n    title: str\n}\n" + ROWS, d, {"/tasks": [{"id": 1, "title": "a"}, {"id": 2, "title": "b"}]})
+if after["tables.jsonl"] != good + b'[["Task", {"id": 2, "title": "b"}]]\n': stop("the half-written line was not cut off")
+f.write_bytes(good + b'[["Task", {"id": 2, "title": "b"}]\n[["Task", {"id": 3, "title": "c"}]]\n')
+refused("table Task {\n    title: str\n}\n" + ROWS, d, "FILE: line 4 is damaged: column 35: the line ends too early\n    `zepto repair " + d + "` writes a repaired copy next to the file and says what it left out.\n")
+f.write_bytes(good + b'[["Task", {"id": 2, "title": 7}]]\n[["Task", {"id": 3, "title": "c"}]]\n')
+refused("table Task {\n    title: str\n}\n" + ROWS, d, has=["line 4 .title should be a string, but it is an int", "zepto repair"])
+
+# --- a kill at every point of a change: afterwards the data is the old or the new, never a mix ---
+old_src = "table Todo {\n    name: str\n    minutes: float\n    notes: str\n}\n" + 'route GET "/tasks" () -> [Todo] { return [t for t in Todo] }\n'
+new_src = ("table Task was Todo {\n    title: str was name\n    seconds: int\n}\ntable Comment { task_id: int, text: str }\nstruct OldTask { minutes: float, notes: str }\n"
+           "migrate (row: Task, old: OldTask) {\n    row.seconds = round(old.minutes * 60)\n    if old.notes != \"\" { Comment.add(task_id=row.id, text=old.notes) }\n    if row.id % 7 == 0 { row.delete() }\n}\n"
+           + ROWS + 'route GET "/comments" () -> [Comment] { return [c for c in Comment] }\n')
+n = 400
+base = data(*[[["Todo", {"id": i, "name": f"t{i}", "minutes": i / 4, "notes": "n" * (i % 3)}]] for i in range(1, n + 1)])
+serves(old_src, base, {})
+old_bytes = Path(base, "tables.jsonl").read_bytes()
+tasks = [{"id": i, "title": f"t{i}", "seconds": round(i / 4 * 60)} for i in range(1, n + 1) if i % 7]
+comments, k = [], 0
+for i in range(1, n + 1):
+    if i % 3: k += 1; comments.append({"id": k, "task_id": i, "text": "n" * (i % 3)})
+new_binary = build(new_src)
+
+def killed(point=None, delay=None):
+    d = tempfile.mkdtemp(prefix="k", dir=work); shutil.copy(Path(base, "tables.jsonl"), d)
+    if point:
+        p = subprocess.run([new_binary, "1", d], capture_output=True, text=True, timeout=60, env={**os.environ, "ZEPTO_TEST_KILL": point})
+        if p.returncode != -signal.SIGKILL: stop(f"was not killed at `{point}`:", p.returncode, p.stderr)
+    else:
+        p = subprocess.Popen([new_binary, "1", d], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(delay); p.kill(); p.wait()
+    now = Path(d, "tables.jsonl").read_bytes()
+    is_new = now != old_bytes
+    if is_new:      # then it is the complete new file
+        lines = now.decode().split("\n")
+        if lines[-1] != "" or "Task" not in json.loads(lines[0])[2]["tables"] or sum('"Task", {' in l for l in lines) != len(tasks): stop(f"killed at {point or delay}: the file is neither the old nor the new one")
+    if point and is_new != (point == "renamed"): stop(f"killed at `{point}`: the file should be", "new" if point == "renamed" else "old")
+    after = serves(new_src, d, {"/tasks": tasks, "/comments": comments})
+    olds = [x for x in after if x.startswith("tables.jsonl.before-")]
+    if len(after) != 2 or len(olds) != 1 or after[olds[0]] != old_bytes: stop(f"killed at {point or delay}: expected the new file and the old one, kept once:", list(after))
+    return is_new
+
+for point in ["planned", "migrating", "half-written", "written", "kept", "renamed"]: killed(point)
+r, new = random.Random(1), 0
+for i in range(12): new += killed(delay=r.random() * .03)
+
+# --- Zepto 0.1 and 0.2 on each other's files ---
+if zepto01:
+    store = (Path(__file__).resolve().parent / "store.zepto").read_text()
+    def program(compiler):
+        d = os.path.join(work, "store" + str(compiler == zepto)); os.mkdir(d); Path(d, "store.zepto").write_text(store)
+        subprocess.run([compiler, "build", "store.zepto", "-o", "store"], cwd=d, check=True)
+        return os.path.join(d, "store")
+    store01, store02 = program(zepto01), program(zepto)
+    s = Server([store01]).start()
+    for i in range(40): s.post("/items", json={"name": f"n{i}", "group": i % 3 or None, "tags": ["x"] * (i % 3)})
+    for i in range(1, 40, 4): s.delete(f"/items/{i}")
+    for i in range(2, 40, 5): s.post(f"/items/{i}/tags", json={"tag": "y"}); s.post(f"/inc/{i}")
+    items, events = s.get("/items").json(), s.get("/events").json()
+    s.stop(); written01 = folder(s.dir)
+    s.cmd = [store02]; s.start()
+    if s.get("/items").json() != items or s.get("/events").json() != events or len(items) != 30: stop("0.2 reads a file of 0.1 differently")
+    if s.post("/items", json={"name": "last"}).json()["id"] != 41: stop("an id was used again")
+    s.stop(); now = folder(s.dir)
+    if written01["tables.jsonl"] not in [v for k, v in now.items() if k.startswith("tables.jsonl.before-")]: stop("the file of 0.1 was not kept")
+    p = subprocess.run([store01, "1", s.dir], capture_output=True, text=True, timeout=60)
+    if p.returncode != 1 or folder(s.dir) != now: stop("a program of 0.1 on a file of 0.2 must stop and change nothing:", p.returncode, p.stderr)
+    s.close(); done += 3
+
+shutil.rmtree(work, ignore_errors=True)
+print(f"schema cases: {done} starts as expected; killed at 6 points and 12 random moments ({new} after the new file was in place)" + ("" if zepto01 else "; no compiler of 0.1 given"))

@@ -44,6 +44,7 @@ ZEPTO_TEST_SECONDS=1 tested testing/slow; same testing/slow.out
 for t in alias text page same; do tested testing/$t; same testing/$t.out; done
 "$zepto" emit testing/shop | grep -q "zeptoTests\|func test_\|fails: " && { echo "FAIL tests are in the built program"; bad=1; }
 "$zepto" test ../examples/polls > "$tmp/got" 2>&1 || { echo "FAIL the tests of examples/polls"; cat "$tmp/got"; bad=1; }
+python3 web/test_schema_cases.py "$zepto" > "$tmp/schema" && python3 web/test_schema.py "$zepto" 1 8 >> "$tmp/schema" || { echo "FAIL schema changes"; cat "$tmp/schema"; bad=1; }
 python3 diff_python.py > "$tmp/diff.zepto"
 python3 diff_python.py --expected > "$tmp/want"
 "$zepto" run "$tmp/diff.zepto" > "$tmp/got" 2>&1

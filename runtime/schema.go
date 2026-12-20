@@ -572,7 +572,7 @@ type journalRec struct {
 func journalLine(line string, off int64, where string) (recs []journalRec, hdr *jsonNode, err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			err = errors.New(strings.TrimPrefix(errorText(r), "JSON: line 1, "))
+			err = errors.New(strings.Replace(strings.TrimPrefix(errorText(r), "JSON: line 1, "), "the text ends", "the line ends", 1))
 		}
 	}()
 	p := &jsonParser{s: line}
@@ -1144,7 +1144,7 @@ func planSchema(path string, s *storedSchema, pending []*schemaMigrate) *schemaP
 	}
 	orphans := 0 // stored tables with rows that the program does not have
 	for _, st := range s.tables {
-		if claimed[st] == nil && st.rows > 0 {
+		if claimed[st] == nil && st.rows > 0 && !dropped(st.name, "") {
 			orphans++
 		}
 	}
@@ -1174,12 +1174,8 @@ func planSchema(path string, s *storedSchema, pending []*schemaMigrate) *schemaP
 			}
 		}
 		sets := func(col string) bool { return m != nil && slices.Contains(m.sets, col) }
-		reads := func(sc *storedCol) bool {
-			if m == nil {
-				return false
-			}
-			i := slices.IndexFunc(m.oldCols, func(f schemaCol) bool { return f.name == sc.name })
-			return i >= 0 && (isJSON(parseType(m.oldCols[i].typ), env) || fit(sc.typ, parseType(m.oldCols[i].typ)))
+		reads := func(sc *storedCol) bool { // whether its type fits is checked below
+			return m != nil && slices.ContainsFunc(m.oldCols, func(f schemaCol) bool { return f.name == sc.name })
 		}
 		hint := func() string {
 			if stale != nil && m == nil {
@@ -1253,7 +1249,7 @@ func planSchema(path string, s *storedSchema, pending []*schemaMigrate) *schemaP
 				offered[dc] = true
 				msg := fmt.Sprintf("%s %s `%s` as %s, but the program declares it as %s (%s).\n    to convert the values, write:\n"+
 					"        struct Old%s { %s: %s }\n        migrate (row: %s, old: Old%s) { row.%s = ... }\n",
-					storedRows(sc.have, st.name), have(sc.have), sc.name, sc.typ, dc.typ, dc.at, d.name, sc.name, sc.typ, d.name, d.name, dc.name)
+					storedRows(sc.have, st.name), have(sc.have), sc.name, spell(sc.typ, &s.types), spell(dc.typ, env), dc.at, d.name, sc.name, sc.typ, d.name, d.name, dc.name)
 				if m != nil {
 					msg += fmt.Sprintf("    the `migrate` at %s neither reads `%s` from the stored row nor assigns `row.%s`\n", m.at, sc.name, dc.name)
 				}
@@ -1299,6 +1295,15 @@ func planSchema(path string, s *storedSchema, pending []*schemaMigrate) *schemaP
 		p.keep = p.keep || tp.changed || s.version == 0 && tp.from.rows > 0
 	}
 	return p
+}
+
+// spell writes a type for a message; a struct or an enum with what it stands for, because two of them
+// can differ under the same name.
+func spell(typ string, e *typeEnv) string {
+	if def, ok := e.text[strings.TrimRight(typ, "?")]; ok {
+		return typ + " = " + def
+	}
+	return typ
 }
 
 // withDefault is the declaration of a column with a default added, as a suggestion.

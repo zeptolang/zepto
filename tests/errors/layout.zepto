@@ -1,0 +1,35 @@
+# How the text is laid out says where a broken declaration ends: a `}` in the first column closes it,
+# and a word in the first column after it starts something new. A body written in the first column is
+# no row of new declarations.
+fn flat() -> int {
+let x = 1 +
+let y = 2
+return x
+}
+
+fn area(n: int) -> int {
+    return match n {
+        => 0
+    }
+}
+
+this is junk
+
+fn open(n: int) -> int {
+    let a = n
+
+struct P { x: int }
+
+test "my test" {
+    assert 1 == 1
+
+enum Color { Red, Green }
+
+route GET "/a" () -> str {
+    return "a"
+
+type Id = int
+
+fn main() {
+    print(flat(), area(1), open(1))
+}

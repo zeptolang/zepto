@@ -5,6 +5,7 @@ import (
 	"maps"
 	"math/big"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -171,9 +172,29 @@ func (p *parser) expect(s, where string) *Token {
 		default:
 			help = "write `" + s + "` before " + describe(t)
 		}
+		if o := p.open(); o != nil && (s == ")" && o.is("(") || s == "]" && o.is("[")) {
+			help = fmt.Sprintf("the `%s` on line %d, column %d is not closed", o.Text, o.Pos.Line, o.Pos.Col)
+		}
 		failAt(t.Pos, help, "%s, found %s", strings.TrimSpace("expected `"+s+"` "+where), describe(t))
 	}
 	return p.next()
+}
+
+// open returns the bracket that is still open where the parser stands, if there is one.
+func (p *parser) open() *Token {
+	depth := 0
+	for j := p.i - 1; j >= 0; j-- {
+		switch t := &p.toks[j]; {
+		case t.is(")") || t.is("]") || t.is("}"):
+			depth++
+		case t.is("(") || t.is("[") || t.is("{"):
+			if depth == 0 {
+				return t
+			}
+			depth--
+		}
+	}
+	return nil
 }
 
 func (p *parser) ident(what string) *Token {
@@ -242,19 +263,52 @@ func (p *parser) declaration(prog *Program) (more bool) {
 			}
 			d, first := se.d, &p.toks[start]
 			p.nl, p.noLambda, more = p.nl[:1], false, true
+			// How the text is laid out says where the declaration ends: a `}` in the first column closes it,
+			// and a word in the first column then starts something new. A body that is itself written in
+			// the first column says nothing until its `}`.
+			flat, closed := false, false
+			for j := start + 1; p.toks[j].Kind != tEOF; j++ {
+				if t := &p.toks[j]; t.Pos.Line > first.Pos.Line && t.Kind != tNL {
+					flat = t.Pos.Col == 1 && !t.is("}") && p.toks[j-1].Kind == tNL && j >= 2 && p.toks[j-2].is("{")
+					break
+				}
+			}
 			for p.i = start + 1; p.toks[p.i].Kind != tEOF; p.i++ {
 				t := &p.toks[p.i]
-				if t.Kind == tErr && t.Pos.Col == 1 && t.Pos.Line > d.Pos.Line { // `@decorator` above a declaration is no part of the one before
-					break
-				}
-				if t.Pos.Col != 1 || t.Kind != tIdent && t.Kind != tKeyword || !slices.Contains(declWords, t.Text) && !slices.Contains(otherDecls, t.Text) {
+				after := t.Pos.Line > d.Pos.Line
+				if t.Pos.Col != 1 {
 					continue
 				}
-				if before(t.Pos, d.Pos) && slices.Contains(declWords, first.Text) { // the error is in what was taken for the rest of the declaration
-					d = Diag{Pos: t.Pos, Msg: fmt.Sprintf("`%s %s` on line %d is not finished, but this line starts a new declaration", first.Text, p.toks[start+1].Text, first.Pos.Line),
+				if t.is("}") {
+					closed = true
+					continue
+				}
+				if t.Kind == tErr && after { // `@decorator` above a declaration is no part of the one before
+					break
+				}
+				if t.Kind != tIdent && t.Kind != tKeyword {
+					continue
+				}
+				decl := slices.Contains(declWords, t.Text) || slices.Contains(otherDecls, t.Text)
+				if flat {
+					if after && closed {
+						break
+					}
+					continue
+				}
+				// the error is at a line that starts a new declaration, or beyond one: the one above has no end
+				if !before(d.Pos, t.Pos) && decl && (closed || t.Text != "let") && slices.Contains(declWords, first.Text) {
+					name := p.toks[start+1].Text
+					if p.toks[start+1].Kind == tStr {
+						name = strconv.Quote(name)
+					} else if first.Text == "route" && p.toks[start+2].Kind == tStr {
+						name += " " + strconv.Quote(p.toks[start+2].Text)
+					}
+					d = Diag{Pos: t.Pos, Msg: fmt.Sprintf("`%s %s` on line %d is not finished, but this line starts a new declaration", first.Text, name, first.Pos.Line),
 						Help: "a `}` or `)` is missing above this line"}
 					break
-				} else if t.Pos.Line > d.Pos.Line {
+				}
+				if after && (decl || closed) {
 					break
 				}
 			}
@@ -313,6 +367,12 @@ func (p *parser) declaration(prog *Program) (more bool) {
 			if t.Text == "main" {
 				failAt(t.Pos, "`fn main()` is called automatically; remove this line", "statements must be inside a function")
 			}
+			if n := p.after(1); t.Kind == tIdent && (n.is("=") || n.is(":")) { // MAX = 100
+				failAt(t.Pos, "a global is declared with `let "+t.Text+" = value`", "statements must be inside a function")
+			}
+			if t.Kind == tIdent && t.Text == "route" && p.after(1).Kind == tStr { // route "/z" () -> ...
+				failAt(t.Pos, "write the method: `route GET \""+p.after(1).Text+"\" ...`", "a route needs its method")
+			}
 			failAt(t.Pos, "put it inside `fn main() { ... }`", "statements must be inside a function")
 		}
 		p.endStmt("")
@@ -329,6 +389,8 @@ func (p *parser) endStmt(where string) {
 	switch {
 	case prev.Kind == tIdent && foreign[prev.Text] != "":
 		failAt(prev.Pos, foreign[prev.Text], "unexpected `%s`", prev.Text)
+	case prev.Kind == tIdent && prev.Text == "every" && (t.Kind == tInt || t.Kind == tStr || t.Kind == tIdent):
+		help = "`every` stands at the top level, beside the functions, not inside one"
 	case t.is(":") && prev.Kind == tIdent:
 		help = "declare variables with `let name: type = value`"
 	case t.is("++"):
@@ -803,7 +865,28 @@ func (p *parser) stmt() Stmt {
 // looksLikeLiteral tells a map or set literal from a block at "{".
 func (p *parser) looksLikeLiteral() bool {
 	a, b := p.after(1), p.after(2)
-	return a.is("}") || (a.Kind == tStr || a.Kind == tInt || a.Kind == tIdent) && (b.is(":") || b.is(","))
+	if a.is("-") && (b.Kind == tInt || b.Kind == tFloat) { // {-7: "x"}
+		a, b = b, p.after(3)
+	}
+	if a.is("}") || (a.Kind == tStr || a.Kind == tInt || a.Kind == tFloat || a.Kind == tIdent) && b.is(":") {
+		return true
+	}
+	if a.Kind != tStr && a.Kind != tInt && a.Kind != tFloat && a.Kind != tIdent || !b.is(",") {
+		return false
+	}
+	depth := 0
+	for j := p.idx() + 1; ; j++ { // { a, b = b, a } is a block: there is an assignment on its first line
+		switch t := &p.toks[j]; {
+		case t.Kind == tEOF, t.Kind == tNL && depth == 0 && p.toks[j-1].Kind != tOp, t.is("}") && depth == 0:
+			return true
+		case t.is("(") || t.is("[") || t.is("{"):
+			depth++
+		case t.is(")") || t.is("]") || t.is("}"):
+			depth--
+		case depth == 0 && t.Kind == tOp && strings.HasSuffix(t.Text, "=") && !slices.Contains([]string{"==", "!=", "<=", ">="}, t.Text):
+			return false
+		}
+	}
 }
 
 func (p *parser) simple() Stmt {
@@ -901,6 +984,10 @@ func (p *parser) expr() Expr {
 		p.next()
 		c := p.or()
 		if !p.at("else") {
+			p.i = ifTok
+			if o := p.open(); o != nil && (o.is("(") || o.is("[")) && o.Pos.Line < t.Pos.Line { // (1 + 2  and then a line with if
+				failAt(t.Pos, fmt.Sprintf("the `%s` on line %d, column %d is not closed", o.Text, o.Pos.Line, o.Pos.Col), "unexpected `if`")
+			}
 			failAt(t.Pos, "a conditional value is written `if c { a } else { b }`", "unexpected `if`")
 		}
 		elseTok := p.i
@@ -1315,9 +1402,15 @@ func (p *parser) primary() Expr {
 		if last := &p.toks[j]; last.Kind != tNL {
 			if (last.Kind == tOp || last.Kind == tKeyword) && last.Pos.Line < t.Pos.Line {
 				help = fmt.Sprintf("line %d ends with `%s`, so it goes on here: finish it there, or remove the `%s`", last.Pos.Line, last.Text, last.Text)
+				if o := p.open(); last.is(",") && o != nil && (o.is("(") || o.is("[")) { // [1, 2,  and no ]
+					help = fmt.Sprintf("the `%s` on line %d, column %d is not closed", o.Text, o.Pos.Line, o.Pos.Col)
+				}
 			}
 			break
 		}
+	}
+	if t.Kind == tEOF && p.src == "" { // the tokens are those between { and } of an f-string
+		failAt(t.Pos, "finish the expression before the `}`, or remove what is left of it", "expected an expression, found the `}` that ends the f-string expression")
 	}
 	if help == "" {
 		help = "a value is missing here: write it before " + describe(t)

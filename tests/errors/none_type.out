@@ -1,0 +1,4 @@
+none_type.zepto:2:23: error: argument 1 of `split` should be str, but it is none
+        print("a b".split(none))
+                          ^
+    help: use `str(x)` or an f-string

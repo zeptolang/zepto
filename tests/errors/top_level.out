@@ -1,0 +1,16 @@
+top_level.zepto:2:1: error: statements must be inside a function
+    MAX = 100
+    ^
+    help: a global is declared with `let MAX = value`
+top_level.zepto:4:1: error: a route needs its method
+    route "/z" () -> str {
+    ^
+    help: write the method: `route GET "/z" ...`
+top_level.zepto:8:1: error: statements must be inside a function
+    print(MAX)
+    ^
+    help: put it inside `fn main() { ... }`
+top_level.zepto:11:16: error: this `"""` is not closed before the end of the file
+        let text = """
+                   ^
+    help: add `"""` where the text ends

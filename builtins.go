@@ -455,6 +455,15 @@ func (c *checker) builtin(e *Call, name string, want *Type) *Type {
 		e.argv = append(slices.Clone(args), sep, end)
 		fn := map[string]string{"print": "printOut", "eprint": "printErr"}[name]
 		e.emit = func(g *gen, a []string) string {
+			if impure(sep) || impure(end) { // they stand last, but Go would compute them first
+				for i := 0; i < n; i++ {
+					if !simple(a[i]) {
+						t := g.tmp()
+						g.emit("%s := %s", t, a[i])
+						a[i] = t
+					}
+				}
+			}
 			s := fn + "(" + a[n] + ", " + a[n+1]
 			for i := 0; i < n; i++ {
 				s += ", " + g.str(args[i].Type(), a[i])
@@ -606,13 +615,17 @@ func (c *checker) builtin(e *Call, name string, want *Type) *Type {
 					g.emit("func call_(m, p, body, kind, token string, h *Map[string, string]) *S_Response { a := callRoute(m, p, body, kind, token, h); return &S_Response{F_body: a.body, F_status: a.status, F_type: a.kind, F_headers: a.headers} }")
 				})
 			}
-			kind := "" // of the body: a str is sent as it is, every other value as JSON
-			if body != nil && prune(body).K == kStr {
-				kind = "text/plain; charset=utf-8"
+			kind := `""` // of the body: a str is sent as it is, every other value as JSON
+			if b := prune(body); body != nil && b.K == kStr {
+				kind = `"text/plain; charset=utf-8"`
+			} else if body != nil && b.K == kOpt && prune(b.Args[0]).K == kStr { // a str? that is none is no body
+				t := g.tmp()
+				g.emit("%s := %s", t, a[2])
+				a[2], kind = t+".v", `map[bool]string{true: "text/plain; charset=utf-8"}[`+t+`.ok]`
 			} else if body != nil {
-				a[2], kind = "writeJSON("+a[2]+", "+g.toJSON(body)+", 0)", "application/json"
+				a[2], kind = "writeJSON("+a[2]+", "+g.toJSON(body)+", 0)", `"application/json"`
 			}
-			return fmt.Sprintf("call_(%s, %s, %s, %q, %s, %s)", a[0], a[1], a[2], kind, a[3], a[4])
+			return fmt.Sprintf("call_(%s, %s, %s, %s, %s, %s)", a[0], a[1], a[2], kind, a[3], a[4])
 		}
 		return res
 	case "sha256", "today", "add_days", "days_between", "weekday", "unix_time", "hash_password", "check_password", "random_token", "now", "now_ms", "iso_time", "csv_rows", "csv_text", "quote_url":
@@ -762,7 +775,7 @@ func (c *checker) builtin(e *Call, name string, want *Type) *Type {
 		e.code(f + "($0)")
 		if len(e.Args) == 2 {
 			c.checkTo(&e.Args[1], el, "the start value")
-			e.code(map[Kind]string{kInt: "iadd(sumInt($0), $1)", kFloat: "(sumFloat($0) + $1)", kBig: "bigAdd(sumBig($0), $1)"}[el.K])
+			e.code(map[Kind]string{kInt: "iadd(sumInt($0), $1)", kFloat: "sumFloatFrom($0, $1)", kBig: "bigAdd(sumBig($0), $1)"}[el.K])
 		}
 		return el
 	case "any", "all":
@@ -941,10 +954,14 @@ func (c *checker) builtin(e *Call, name string, want *Type) *Type {
 				c.checkTo(&e.Args[i], tyFloat, "the argument")
 			}
 			fn := "math." + strings.Title(name)
-			if name == "sqrt" {
-				fn = "fsqrt"
+			switch {
+			case name == "sqrt":
+				e.code("fsqrt($0)")
+			case n == 2:
+				e.code(fmt.Sprintf("math2(%q, %s, $0, $1)", name, fn))
+			default: // a result that is not a number, or too large, is an error as in Python
+				e.code(fmt.Sprintf("math1(%q, %s, $0)", name, fn))
 			}
-			e.code(fn + map[int]string{1: "($0)", 2: "($0, $1)"}[n])
 		}
 		return tyFloat
 	case "log":
@@ -952,7 +969,7 @@ func (c *checker) builtin(e *Call, name string, want *Type) *Type {
 			for i := range e.Args {
 				c.checkTo(&e.Args[i], tyFloat, "the argument")
 			}
-			e.code([]string{"math.Log($0)", "(math.Log($0) / math.Log($1))"}[len(e.Args)-1])
+			e.code([]string{`math1("log", math.Log, $0)`, `fdiv(math1("log", math.Log, $0), math1("log", math.Log, $1))`}[len(e.Args)-1])
 		}
 		return tyFloat
 	case "heappush", "heappop", "heapify":
@@ -969,7 +986,7 @@ func (c *checker) builtin(e *Call, name string, want *Type) *Type {
 			return c.err(e.Args[0].P(), "", "`%s` works on a list, not on %s", name, t)
 		}
 		if rowField(e.Args[0]) != nil { // the argument would be a copy, and the change lost
-			c.err(e.Args[0].P(), "take it out, change it and put it back: `let h = row.heap`, `"+name+"(h, ...)`, `row.heap = h`",
+			c.err(e.Args[0].P(), "take it out, change it and put it back: `let h = row.heap`, `"+name+map[int]string{1: "(h)", 2: "(h, x)"}[n]+"`, `row.heap = h`",
 				"`%s` changes its list, but a list of a row is changed through the row", name)
 		}
 		if n == 2 {
@@ -1490,7 +1507,8 @@ func (c *checker) spec(q *FmtPart, t *Type) *fmtSpec {
 		return intLit(n)
 	}
 	s := &fmtSpec{fill: " "}
-	if len(r) > 1 && isAlign(r[1]) {
+	filled := len(r) > 1 && isAlign(r[1])
+	if filled {
 		s.fill, s.align = string(r[0]), byte(r[1])
 		i = 2
 	} else if isAlign(peek(0)) {
@@ -1506,7 +1524,7 @@ func (c *checker) spec(q *FmtPart, t *Type) *fmtSpec {
 		i++
 	}
 	if peek(0) == '0' {
-		s.zero = true
+		s.zero = !filled // a fill that is written wins over the 0
 		i++
 	}
 	s.width = num()
@@ -1542,8 +1560,10 @@ func (c *checker) spec(q *FmtPart, t *Type) *fmtSpec {
 			bad = "add `f` to print decimals"
 		}
 	case kBig:
-		if s.typ == 's' || isFloat || s.prec != nil {
-			bad = "use `float(x)`"
+		if isFloat { // as for int
+			wrap(&q.X, "bigfloat", tyFloat)
+		} else if s.typ == 's' || s.prec != nil {
+			bad = "add `f` to print decimals"
 		}
 	case kFloat:
 		if s.typ == 's' || isInt {

@@ -105,6 +105,9 @@ func (t *Type) String() string {
 	case kTuple:
 		return "(" + list(t.Args) + ")"
 	case kOpt:
+		if prune(t.Args[0]).K == kVar { // the type of a plain `none`
+			return "none"
+		}
 		return t.Args[0].String() + "?"
 	case kFn:
 		s := "fn(" + list(t.Args) + ")"

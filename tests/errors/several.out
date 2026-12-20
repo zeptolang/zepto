@@ -29,8 +29,8 @@ several.zepto:34:1: error: unexpected `class`
 several.zepto:43:5: error: expected `)` to close the `(` before it, found `print`
         print(t ++ 1)
         ^
-    help: close the bracket, or remove what stands in its way
+    help: the `(` on line 42, column 13 is not closed
 several.zepto:46:26: error: expected `)` after the parameters, found `{`
     fn eighth(a: int, b: int {
                              ^
-    help: write `)` before `{`
+    help: the `(` on line 46, column 10 is not closed

@@ -18,6 +18,14 @@ test "a str is the text of the request" {
     assert form["type"] == "application/x-www-form-urlencoded" and form["first"] == "a=1&b=2"
 }
 
+test "a str? is the text if there is one, and no body if it is none" {
+    let some: str? = "x,y"
+    let nothing: str? = none
+    let got: {str: str} = parse_json(call("POST", "/import", body=some).body)
+    assert got["first"] == "x,y" and got["type"] == "text/plain; charset=utf-8"
+    assert call("POST", "/names", body=nothing).status == 400
+}
+
 test "any other value is sent as JSON, and so is a str through to_json" {
     assert call("POST", "/names", body={"name": "tea"}).body == "tea"
     assert call("POST", "/names", body="{\"name\": \"cup\"}").body == "cup"

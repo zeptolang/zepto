@@ -28,7 +28,8 @@ def ask(path, body=b"", key=None):
     r = k.getresponse(); text = r.read().decode(); k.close()
     return r.status, text
 
-for what, got in (("a header", ask("/header", key=b"\xff\xfe")), ("the body", ask("/body", b"\xff\xfe")), ("a long name", ask("/file/" + "%F0%9F%98%80" * 70, b"x")), ("a name with 0", ask("/file/a%00b", b"x"))):
+# a name may have 255 characters on macOS and 255 bytes on Linux
+for what, got in (("a header", ask("/header", key=b"\xff\xfe")), ("the body", ask("/body", b"\xff\xfe")), ("a long name", ask("/file/" + "a" * 300, b"x")), ("a name with 0", ask("/file/a%00b", b"x"))):
     c(got[0] == 400 and "/tmp" not in got[1], f"{what}: 400, without a path of the server", got)
 c(ask("/lost", b"x")[0] == 500, "a missing folder is the fault of the program")
 c(ask("/header", key="é".encode())[0] == 204 and ask("/body", "é".encode())[0] == 204, "text is stored")

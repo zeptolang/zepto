@@ -18,11 +18,26 @@ sed -i '' -E \
 # The assembly uses these from outside of C: without the mark, link-time optimization would drop or rename them.
 sed -i '' -E -e 's/^TryFrame \*rt_try_top;/__attribute__((used)) &/' "$out/src/core.c"
 sed -i '' -E -e 's/^void rt_gc_from\(/__attribute__((used)) &/' "$out/src/gc.c"
-# STRESS=N (a test): a collection at every Nth call of rt_alloc, on top of the usual ones.
+# STRESS=N (a test): a collection at every Nth call of rt_alloc, on top of the usual ones. (Before CHECK, which renames it.)
 if [ -n "$STRESS" ]; then
     sed -i '' -E -e 's/^void \*rt_alloc\(u64 size, int kind\) \{/&\
     static u64 calls; if (++calls % STRESS == 0) rt_gc();/' "$out/src/gc.c"
     set -- "$@" "-DSTRESS=$STRESS"
+fi
+# CHECK=1: the collector can tell whether an address lies in a living block (check.c), for ZEPTO_LL_CHECK=1.
+if [ -n "$CHECK" ]; then
+    python3 - "$out/src/gc.c" "$here/check.c" <<'PY'
+import sys
+p, extra = sys.argv[1:]; s = open(p).read()
+def change(a, b, n=1):
+    global s
+    assert s.count(a) == n, (a, s.count(a)); s = s.replace(a, b)
+change('void *rt_alloc(u64 size, int kind) {', 'static void want_set(void *, u64);\nstatic void want_clear(Arena *, u64, i64);\nstatic void *alloc_(u64 size, int kind);\n'
+       'void *rt_alloc(u64 size, int kind) {\n    void *p = alloc_(size, kind);\n    if (size <= MAX_SMALL && !rt_arena_on) want_set(p, size);\n    return p;\n}\nstatic void *alloc_(u64 size, int kind) {')
+change('if (alive == 0) {', 'if (alive == 0) {\n                want_clear(a, pg, -1);')
+change('                *obj = ~(u64)freelist[c][kind];', '                want_clear(a, pg, i);\n                *obj = ~(u64)freelist[c][kind];')
+open(p, 'w').write(s + open(extra).read())
+PY
 fi
 F="-O2 -std=gnu11 -w -fno-strict-aliasing -ffp-contract=off -fno-math-errno -fwrapv -ffreestanding -fvisibility=hidden"
 n=0

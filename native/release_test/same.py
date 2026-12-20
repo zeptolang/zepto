@@ -41,6 +41,8 @@ def run(prog, inp):
     err = re.sub(rb'(?m)^gc: .*\n', b'', err)
     return (p.stdout, p.returncode, err), time.time() - t
 
+unproved = Counter()
+
 def one(job):
     n, (name, f, inputs) = job
     res = {}
@@ -53,6 +55,9 @@ def one(job):
             refused = 'native:' in b.stderr or not os.path.exists(out + '.native')
             res[v] = ('refused' if refused else 'NOT BUILT', b.stderr.strip()[-300:], took, 0, 0, 0)
             continue
+        told = [l for l in b.stderr.split('\n') if l.startswith('llcheck:')]  # CHECK=1: what could not be proved
+        for l in told[:int(os.environ.get('TOLD', '3'))]: print(v, name, l)
+        unproved[v] += len(told)
         bad, done, slow, own_t, rel_t, d = 0, 0, 0, 0, 0, ''
         for i in inputs:
             x, tx = run(out + '.native', i)
@@ -75,6 +80,7 @@ with ThreadPoolExecutor(int(os.environ.get('JOBS', '4'))) as ex:
     rs = list(ex.map(one, enumerate(jobs)))
 for v in variants:
     print(v, dict(Counter(r[v][0] for _, r in rs)), 'runs compared:', sum(r[v][5] for _, r in rs))
+    if os.environ.get('CHECK'): print('   llcheck: not proved', unproved[v])
     for name, r in rs:
         if r[v][0] not in ('same', 'refused') or os.environ.get('SHOW'): print('  ', r[v][0], name, r[v][1])
     ok = sorted(r[v][2] for _, r in rs if r[v][0] == 'same')

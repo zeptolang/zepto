@@ -27,9 +27,9 @@ func LL(m *Module, darwin bool) string {
 	}
 	g.objects()
 	for _, f := range m.Funcs {
-		valid := hdrBases(f)
+		promise := newPromise(f)
 		Optimize(f)
-		g.function(f, valid)
+		g.function(f, promise)
 	}
 	g.main(darwin)
 	body := g.b.String()
@@ -129,6 +129,7 @@ type llgen struct {
 	hints map[string]bool // what LLVM is told beyond the meaning of the instructions, see below
 	sigs  map[string]llSig
 	// the function being written
+	check *llcheck // or nil
 	f     *Func
 	valid map[Reg]bool
 	vol   string
@@ -313,8 +314,8 @@ func (g *llgen) declare(sym string) (llSig, bool) {
 	return s, true
 }
 
-func (g *llgen) function(f *Func, valid map[Reg]bool) {
-	g.f, g.valid, g.n, g.ovf, g.rare = f, valid, 0, false, ""
+func (g *llgen) function(f *Func, promise *llpromise) {
+	g.f, g.valid, g.n, g.ovf, g.rare = f, promise.valid, 0, false, ""
 	g.vol = ""
 	attrs := "#0"
 	if f.NoRegs {
@@ -331,6 +332,15 @@ func (g *llgen) function(f *Func, valid map[Reg]bool) {
 	}
 	if f.FrameWords > 0 {
 		g.p("  %%frame = alloca [%d x i64], align 16\n", f.FrameWords)
+	}
+	g.check = nil
+	if os.Getenv("ZEPTO_LL_CHECK") == "1" {
+		g.check = newCheck(g, f, promise)
+		for r := range f.Class {
+			if g.check.flags[Reg(r)] {
+				g.p("  %%set%d = alloca i1, align 1\n  store volatile i1 false, ptr %%set%d, align 1\n", r, r)
+			}
+		}
 	}
 	param := map[Reg]bool{}
 	for _, p := range f.Params {
@@ -362,9 +372,30 @@ func (g *llgen) function(f *Func, valid map[Reg]bool) {
 	}
 	for n, b := range f.Blocks {
 		g.label(fmt.Sprintf("b%d", b.ID))
+		check := g.check
+		if check != nil && check.in[n] == nil { // not reached
+			check = nil
+		}
+		if check != nil {
+			check.now = check.in[n].copy()
+			if n == 0 {
+				for _, p := range f.Params {
+					if promise.valid[p] {
+						check.base(p, f.Name+" b0 (parameter)")
+					}
+				}
+			}
+		}
 		for k := range b.Ins {
-			if !g.dead {
-				g.ins(&b.Ins[k])
+			if g.dead {
+				break
+			}
+			if check != nil {
+				check.before(&b.Ins[k], b, k)
+			}
+			g.ins(&b.Ins[k])
+			if check != nil {
+				check.after(&b.Ins[k], b, k)
 			}
 		}
 		if !g.dead && n+1 < len(f.Blocks) {

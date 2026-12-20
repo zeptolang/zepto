@@ -13,6 +13,7 @@ mac)
     sh run_sim.sh "$o/whole"
     for s in 101 102; do python3 model.py gen $s 60 "$o/$s.txt" crash; "$o/short/sim" crash "$o/$s.txt" 1 2>/dev/null; done
     python3 model.py gen 103 150 "$o/103.txt" notry; "$o/short/sim" alloc "$o/103.txt" | cut -c1-600
+    "$o/whole/sim" regress
     ;;
 linux)
     z=$(cd "$(dirname "$2")" && pwd)/$(basename "$2") o=$3; mkdir -p "$o/z"; o=$(cd "$o" && pwd); cd "$here" || exit 1

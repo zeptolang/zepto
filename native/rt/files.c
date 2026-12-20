@@ -8,7 +8,7 @@
 #include "strings.h"
 #include "sys.h"
 
-enum { S_IFMT_ = 0xF000, S_IFDIR_ = 0x4000 };
+enum { S_IFMT_ = 0xF000, S_IFDIR_ = 0x4000, MAX_RW = 1 << 30 };
 
 // The text of an errno as Go's syscall.Errno.Error gives it.
 static Str *errno_text(i64 e) {
@@ -85,7 +85,9 @@ Str *read_file(Str *path) {
             memcpy(nb, b, n);
             b = nb, cap *= 2;
         }
-        i64 r = sys_read(fd, b + n, cap - n);
+        i64 chunk = cap - n;
+        if (chunk > MAX_RW) chunk = MAX_RW;
+        i64 r = sys_read(fd, b + n, chunk);
         if (r == -E_INTR) continue;
         if (r < 0) {
             sys_close(fd);
@@ -106,11 +108,15 @@ static void write_to(Str *path, Str *text, i64 flags) {
     const u8 *q = text->p;
     i64 n = text->len;
     while (n > 0) {
-        i64 w = sys_write(fd, q, n);
+        i64 w = sys_write(fd, q, n < MAX_RW ? n : MAX_RW);
         if (w == -E_INTR) continue;
         if (w < 0) {
             sys_close(fd);
             path_fail(path, -w);
+        }
+        if (w == 0) {
+            sys_close(fd);
+            failf("%s: unexpected EOF", path);
         }
         q += w, n -= w;
     }

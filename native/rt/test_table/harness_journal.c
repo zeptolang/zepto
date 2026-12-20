@@ -304,24 +304,34 @@ static Str *op(JNode *o) {
     }
     else if (IS("deep")) {
         Row r = need(All, o);
-        Desc *js = All->row->args[2 + 2 * 25];
-        u64 j = (u64)((Variant *)js->args[1])->args[0];
-        bool is_map = strEq(str(o, "t"), S("map"));
-        i64 n = num(o, "n");
-        for (i64 i = 0; i < n; i++) {
-            u64 *e = rt_alloc(16, SCAN);
-            if (is_map) {
-                void *m = map_new(Text, SCAN, SCAN);
-                if (i > 0) map_set(m, (u64)S("a"), j);
-                e[0] = 6, e[1] = (u64)m;
-            } else {
-                List *l = list_new(0, 8, SCAN);
-                if (i > 0) list_push(l, j);
-                e[0] = 5, e[1] = (u64)l;
+        if (strEq(str(o, "t"), S("rec"))) {
+            u64 a = 0;
+            for (i64 i = 0; i < num(o, "n"); i++) {
+                u64 *pb = rt_alloc(8, SCAN); pb[0] = a;
+                u64 *pa = rt_alloc(16, SCAN); pa[0] = (u64)pb, pa[1] = 1;
+                a = (u64)pa;
             }
-            j = (u64)e;
+            table_before(All, r), r[30] = a, table_after(All, r);
+        } else {
+            Desc *js = All->row->args[2 + 2 * 25];
+            u64 j = (u64)((Variant *)js->args[1])->args[0];
+            bool is_map = strEq(str(o, "t"), S("map"));
+            i64 n = num(o, "n");
+            for (i64 i = 0; i < n; i++) {
+                u64 *e = rt_alloc(16, SCAN);
+                if (is_map) {
+                    void *m = map_new(Text, SCAN, SCAN);
+                    if (i > 0) map_set(m, (u64)S("a"), j);
+                    e[0] = 6, e[1] = (u64)m;
+                } else {
+                    List *l = list_new(0, 8, SCAN);
+                    if (i > 0) list_push(l, j);
+                    e[0] = 5, e[1] = (u64)l;
+                }
+                j = (u64)e;
+            }
+            table_before(All, r), r[25] = j, table_after(All, r);
         }
-        table_before(All, r), r[25] = j, table_after(All, r);
     }
     else if (IS("key")) { u64 r[5] = {0, (u64)str(o, "s"), (u64)num(o, "n"), (u64)str(o, "x"), def_half()}; return showInt((i64)table_add(Key, r)[0]); }
     else if (IS("name")) set(Key, o, 1, (u64)str(o, "s"));

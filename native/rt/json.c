@@ -15,6 +15,7 @@ u64 map_key(void *m, i64 j);
 u64 map_val(void *m, i64 j);
 Str *showInt(i64 v);
 i64 strEq(Str *a, Str *b);
+u64 value_copy(Desc *d, u64 v);
 
 enum { DEPTH = 10000 }; // how deep JSON may be nested, in requests and in the data file
 
@@ -440,7 +441,7 @@ static u64 conv(JNode *n, Desc *d) {
                 x[i] = conv(c, d->args[2 + 2 * i]);
                 Str *m = struct_check(d, i) ? struct_check(d, i)(x[i]) : 0;
                 if (m) broken(c, m);
-            } else if (struct_default(d, i)) x[i] = struct_default(d, i)();
+            } else if (struct_default(d, i)) x[i] = value_copy(d->args[2 + 2 * i], struct_default(d, i)());
             else missing(n, name);
         }
         return (u64)x;

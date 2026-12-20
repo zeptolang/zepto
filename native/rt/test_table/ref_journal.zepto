@@ -157,6 +157,12 @@ fn op(o: Op) -> str {
         }
         "deep" => {
             let r = All.get(o.id)!
+            if o.t == "rec" {
+                let a: RecA? = none
+                for i in range(o.n) { a = RecA(RecB(a), 1) }
+                r.ra = a
+                return ""
+            }
             let j: Json = Json.JNull
             for i in range(o.n) {
                 if o.t == "map" {

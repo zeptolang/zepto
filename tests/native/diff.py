@@ -65,6 +65,21 @@ KNOWN = {
         "of the Go build (found by rand.py, seed 1001, program 3634; tests/native/known/negzero.zepto). "
         "Recognized: the same status and stderr, and stdout is the same once a zero printed with a minus "
         "sign natively is printed without it."),
+    "right side of a bool & or | run by Go": (
+        "if false & (-[51, 22, -7].index(3) < len(Rec(2).tags)) { ... }",
+        "SPEC-python.md: `&` and `|` on bool do not evaluate their right side when the left side decides. The "
+        "Go build writes && and ||, but when the right side needs statements of its own (a struct built, a "
+        "call inside a comprehension) gen.go hoists part of it before the `if`, so it runs and may fail or "
+        "print; the native build does not run it. A fault of the Go build (rand.py seed 1004, programs 357 "
+        "and 4863; tests/native/known/bool_and.zepto). Recognized: the Go build ends with a runtime error, "
+        "a line of its trace has `&` or `|` between operands, and the native build does not end with status 1."),
+    "negative index out of range, Go's text": (
+        "let xs = sorted(list(range(1, 4, -1)), key=x => -x); print(xs[-9])",
+        "For a negative index out of range the runtime says `index out of range [-9]`; on a list made by sorted() "
+        "with a key the Go build indexes otherwise and says `index out of range [0] with length 0`, the index "
+        "wrong too. A fault of the Go build (rand.py seed 1004, program 4204; tests/native/known/neg_index.zepto). "
+        "Recognized: the same stdout and status, both end with a runtime error at the same lines, both are "
+        "`index out of range`, only Go's has `with length`."),
     "fused multiply-add in the reference": (
         "x * y + z with floats",
         "Only with --ref: the native program differs from the reference but agrees with the Go build of ZEPTO "
@@ -241,14 +256,24 @@ def known(src, w, g):
                 m = re.search(r"\(.*\b(not )?in\b.*\(|\b(map|filter)\(.*\(.*,.*\(", line)
                 if m and not re.match(r"\s*for\b", line): return "order of in, not in, map, filter"
         return None
-    if w[0] != g[0] or w[1] != g[1] or w[1] == 0: return None
     we, ge = error_of(w[2]), error_of(g[2])
+    def source(at):  # the lines of the program that the lines "    at file:line" name
+        out = []
+        for f, n in re.findall(r"^    at ([^:\n]+):(\d+)", at, re.M):
+            try: out.append(open(os.path.join(src if os.path.isdir(src) else os.path.dirname(src), f)).read().split("\n")[int(n) - 1])
+            except (OSError, IndexError): pass
+        return out
+    if w[1] == 1 and we and g[1] != 1 and any(re.search(r"\S\s+[&|]\s+\S", l) for l in source(we[2])):
+        return "right side of a bool & or | run by Go"
+    if w[0] != g[0] or w[1] != g[1] or w[1] == 0: return None
     if not we or not ge or we[0] != ge[0] or we[2] != ge[2] or we[1] == ge[1]: return None
-    m = re.match(r"    at ([^:\n]+):(\d+)", ge[2])
-    if not m: return None
-    try: line = open(os.path.join(src if os.path.isdir(src) else os.path.dirname(src), m.group(1))).read().split("\n")[int(m.group(2)) - 1]
-    except (OSError, IndexError): return None
-    if ge[1].startswith("runtime error: index out of range") and "[" in line: return "left index, right call"
+    lines = source(ge[2])
+    if not lines: return None
+    line = lines[0]
+    oor = "runtime error: index out of range"
+    if ge[1].startswith(oor) and we[1].startswith(oor) and "with length" in we[1] and "with length" not in ge[1]:
+        return "negative index out of range, Go's text"
+    if ge[1].startswith(oor) and not we[1].startswith(oor) and "[" in line: return "left index, right call"
     if re.search(r"\b(not )?in\b|\bmap\(|\bfilter\(", line): return "order of in, not in, map, filter"
     return None
 

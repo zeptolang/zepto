@@ -798,7 +798,14 @@ def main():
         if kind == "known" and len(ids) > 1:  # count the programs whose own output differs
             want, got = split(info[0][0][0]), split(info[1][0][0])
             bad = [i for i in ids if want.get("== %d" % i) != got.get("== %d" % i)]
-            return [([i], "known", "") for i in bad] + [([0] * (len(ids) - len(bad)), "same", "")]
+            out = []
+            for i in bad:  # which known difference: each program alone (it is rare)
+                path = os.path.join(tmp, "s%d.zepto" % i)
+                open(path, "w").write(program(seed, i, ""))
+                _, kind1, detail1, _ = zdiff.one(path, ctx)
+                os.remove(path)
+                out.append(([i], kind1, detail1 if kind1 == "known" else "together with the others of its file"))
+            return out + [([0] * (len(ids) - len(bad)), "same", "")]
         if kind in ("same", "known") or len(ids) == 1:
             return [(ids, kind, detail)]
         out = []  # which of them?
@@ -808,7 +815,12 @@ def main():
             _, kind1, detail1, _ = zdiff.one(path, ctx)
             os.remove(path)
             out.append(([i], kind1, detail1))
-        if all(x[1] in ("same", "known") for x in out):  # only together
+        if all(x[1] in ("same", "known") for x in out):  # only together?
+            knownids = {x[0][0] for x in out if x[1] == "known"}
+            parts = info and info[0] and info[1] and None not in info[1] and (split(info[0][0][0]), split(info[1][0][0]))
+            if parts and (info[0][0][1:] == info[1][0][1:] or knownids) and \
+                    all(parts[0].get("== %d" % i) == parts[1].get("== %d" % i) for i in ids if i not in knownids):
+                return out  # the file differs only in the parts of programs that differ alone in a known way
             out.append((ids, kind, "the programs differ only when run together in one file\n" + detail))
         return out
 

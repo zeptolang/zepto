@@ -50,7 +50,7 @@ and reported on its own.
 The compiler is built from the working copy (`go build -o build/zepto .`, see notes/RULES.md); everything runs in the
 container.
 
-    python3 tests/fuzz/zfuzz.py build/zepto --quick            # seed 1, ~90 s; tests/run.sh runs this
+    python3 tests/fuzz/zfuzz.py build/zepto --quick            # seed 1, ~30 s (~45 s the first time); tests/run.sh
     bin/heavy python3 tests/fuzz/zfuzz.py build/zepto --long --seconds 1800   # seeds 1000, 1001, ... for 30 min
     python3 tests/fuzz/zfuzz.py build/zepto --seed 1007 --rounds 1 --only pydiff --exprs 6000   # repeat one part
     tests/fuzz/found/run.sh build/zepto                        # the findings: "N of M reproduce"
@@ -69,8 +69,9 @@ whose findings are fixed, so that a regression shows up again.
 
 The quick run mutates only the fixed copy in `corpus/` (the tests and examples of the night's start), so new tests
 and a missing `zepto-bench` do not change it; the long run takes all `tests/**/*.zepto`, `examples/` and
-`../zepto-bench/results`. Every run builds with a Go cache of its own in its temporary folder (the shared cache
-would grow by several MB for each different program); the long run empties it after each round. When the quick
+`../zepto-bench/results`. No run builds with the shared Go cache (it would grow by several MB for each different
+program): the quick run keeps `build/fuzz-gocache` in the working copy (emptied when over 300 MB, so the standard
+library is built once), a long run a cache in its temporary folder, emptied after each round. When the quick
 run fails in `tests/run.sh`, its findings are copied to `tests/fuzz/last-failure/` (not in git).
 
 ## What has been run
@@ -158,7 +159,7 @@ in `notes/findings/compiler-NN-*.md` with the expected and actual result and the
 | 28 | wrong result | `round(1250, -2)` is `1200.0`, Python `1200` (review-f) |
 | 29 | bad message | `f"{1:99999999999999999999d}"`: Go's "makeslice: len out of range" (review-f) |
 | 30 | valid program refused | `if c { {1, 2} } else { {3} }`: `{3}` is read as a block (review-f) |
-| 31 | `zepto fmt` fails | "formatting is not stable" for a double unary minus: `print(- -x)` |
+| 31 | `zepto fmt` fails | "formatting is not stable" for `- -x` and `+ +x`; known only if the file is stable without the second sign |
 
 Fixed in `next` by `core` (b4b8b8b): 01, 02, 14, 21, 22, 25 (their tests are now regular tests: `tests/consts.zepto`,
 `tests/errors/self.zepto`, `tests/errors/limits.zepto`, `tests/fmt/messy.txt`); 20 by task 1. Their tests were removed

@@ -49,9 +49,16 @@ class Ctx:
         self.n = 0
         self.lock = threading.Lock()
         self.gocheck = None
-        # programs are built with a Go cache of their own, deleted with the rest at the end, not with the shared
-        # cache (each different program leaves several MB there)
-        self.env = dict(os.environ, GOCACHE=str(self.tmp / "gocache"))
+        # programs are not built with the shared Go cache (each different program leaves several MB there). The
+        # quick run keeps a cache in build/ of the working copy (the standard library is not built again each time),
+        # emptied when it is over 300 MB; a long run has one in its temporary folder, emptied after each round.
+        if a.long:
+            cache = self.tmp / "gocache"
+        else:
+            cache = REPO / "build" / "fuzz-gocache"
+            if cache.is_dir() and sum(f.stat().st_size for f in cache.rglob("*") if f.is_file()) > 300 << 20:
+                shutil.rmtree(cache, ignore_errors=True)
+        self.env = dict(os.environ, GOCACHE=str(cache))
 
     def file(self, data, ext=".zepto"):
         with self.lock:
@@ -251,8 +258,15 @@ def fmt_check(ctx, items, jobs):
         ctx.stats["formatted"] += 1
         if code is None:
             return ("hang", "fmt: " + origin, src, "zepto fmt did not finish")
+        if "not stable" in err:
+            # compiler-31: `- -x` and `+ +x`. Known only if the file is stable without the second sign
+            g = ctx.file(re.sub(rb"([-+])(\s*)\1", rb"\1\2", src))
+            sig = "formatting is not stable"
+            if ctx.run("fmt", g, timeout=60)[0] == 0:
+                sig += " (- - or + +)"
+            return ("fmt", sig, src, f"exit {code}\n{err[:3000]}")
         if code == 3 or (code not in (0, 1)) or "panic:" in err:
-            return ("fmt", norm(err) if "not stable" not in err else "formatting is not stable", src, f"exit {code}\n{err[:3000]}")
+            return ("fmt", norm(err), src, f"exit {code}\n{err[:3000]}")
         if code == 1:
             if code0 == 0:
                 return ("fmt", "fmt refuses a program that compiles", src, err[:2000])

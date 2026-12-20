@@ -53,6 +53,7 @@ python3 diff_python.py > "$tmp/diff.zepto"
 python3 diff_python.py --expected > "$tmp/want"
 "$zepto" run "$tmp/diff.zepto" > "$tmp/got" 2>&1
 cmp -s "$tmp/got" "$tmp/want" || { echo "FAIL diff_python"; diff "$tmp/got" "$tmp/want" | head -10; bad=1; }
+python3 test_bytes.py "$zepto" > "$tmp/bytes" 2>&1 || { echo "FAIL test_bytes.py"; tail -5 "$tmp/bytes"; bad=1; }
 python3 lost.py "$zepto" > "$tmp/lost" || { echo "FAIL lost.py"; cat "$tmp/lost"; bad=1; }
 for seed in 1 2; do python3 top_sort.py "$zepto" $seed > "$tmp/sort" || { echo "FAIL top_sort $seed"; cat "$tmp/sort"; bad=1; }; done
 mark "comparison with Python, lost changes, sorting"

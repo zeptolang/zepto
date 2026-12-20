@@ -39,7 +39,7 @@ def damage():
 
 
 def many():
-    code, text = run("many", "localhost:%d" % s.port("=many"), 100, 900)
+    code, text = run("many", s.port("=many"), 100, 900)
     check("many", code == 0 and "MANY OK" in text, text.replace("\n", " "))
 
 
@@ -48,6 +48,8 @@ def upload():
     the middle of a record."""
     sizes = [1, 16383, 16384, 16385, 100000] + [3000000]
     for name in ("=sum", "=slow-sum"):
+        if name == "=slow-sum": # with such small buffers Linux takes seconds for a megabyte, for Go's client too
+            sizes[-1] = 200000
         bodies = ["".join(chr(97 + (i * i + n) % 26) for i in range(1000)) * (n // 1000 + 1) for n in sizes]
         bodies = [b[:n] for b, n in zip(bodies, sizes)]
         got = ask([harness, blob, "cases"], [request("https://localhost:%d/sum" % s.port(name), "POST", b, "10") for b in bodies], s.env)
@@ -63,7 +65,7 @@ def push():
 
 def echo():
     code, text = run("echo", "127.0.0.1", "localhost", s.port("=echo"), 20)
-    check("echo", code == 0 and "ECHO OK" in text, text.replace("\n", " "))
+    check("echo", code == 0 and "ECHO OK" in text, text[-300:].replace("\n", " "))
 
 
 def hold():

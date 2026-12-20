@@ -26,7 +26,7 @@ Str *rt_errno_text(i64 e);
 // Keys of authorities that are blocked for everybody: the SHA-256 of the SubjectPublicKeyInfo, as in Go's
 // crypto/x509 (verify.go: distrustedSPKIHashes, go1.27.5). These are the eight eMudhra issuers whose
 // keys leaked in October 2026. The TLS library refuses the same eight by itself; this list is here so that
-// the next one needs no new blob. test_tls/blocked.sh compares it with the Go sources.
+// the next one needs no new blob. test_tls/run.sh compares it with the Go sources.
 const u8 tls_blocked[][32] = {
     {0xeb, 0xed, 0x64, 0x75, 0xc2, 0xc2, 0xd8, 0x0f, 0xcb, 0x19, 0x9f, 0x3f, 0xe8, 0xdd, 0x6e, 0x6b,
      0x3c, 0xe6, 0x0b, 0x77, 0xeb, 0x15, 0xd4, 0xe4, 0x2c, 0x3d, 0xec, 0x0c, 0x6f, 0x5b, 0x51, 0x05},

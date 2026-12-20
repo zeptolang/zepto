@@ -2,7 +2,7 @@
 // it) and the TLS blob, which it loads from a file as the linker would put it into a program.
 //
 //   harness BLOB cases               as there: requests from stdin, one answer per line
-//   harness BLOB many HOST:PORT SLOW QUICK   as there, over https
+//   harness BLOB many PORT SLOW QUICK   as there, over https
 //   harness BLOB loop URL COUNT      COUNT fetches: time, memory of the library and of the process
 //   harness BLOB raw HOST NAME PORT  what the server sends until it closes, without HTTP
 //   harness BLOB echo IP NAME PORT MB   sends that much to a server that sends it back, both at once

@@ -4,7 +4,7 @@ cd "$(dirname "$0")" || exit 1
 cc=${CC:-$(command -v clang || command -v gcc)}
 t=$(mktemp -d) || exit 1
 trap 'rm -rf "$t"' EXIT
-sed 's#"http://%c/#"https://%c/#; s#"\.\./fetch\.c"#"fetch.c"#' ../test_fetch/harness.c > "$t/harness_https.c"
+sed 's#"http://%s:%d/#"https://%s:%d/#; s#"\.\./fetch\.c"#"fetch.c"#' ../test_fetch/harness.c > "$t/harness_https.c"
 roots=../roots.c
 if [ -n "$BLOCK" ]; then # one more blocked key, 64 hex digits
     sed "s/^const u8 tls_blocked.*/&{$(echo "$BLOCK" | sed 's/../0x&,/g')},/" ../roots.c > "$t/roots.c"

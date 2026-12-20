@@ -32,6 +32,17 @@ def build(cmd, out):
     p = subprocess.run(cmd + ["-o", out], capture_output=True, text=True)
     if p.returncode != 0: sys.exit("WEBDIFF FAILED: %s\n%s%s" % (" ".join(cmd), p.stdout, p.stderr))
 
+def connect(port, timeout):
+    """A connection to the server; when the ports of this side are used up (macOS keeps closed ones for
+    30 s), it waits for some to come free."""
+    for _ in range(120):
+        try:
+            return socket.create_connection(("127.0.0.1", port), timeout=timeout)
+        except OSError as e:
+            if e.errno != errno.EADDRNOTAVAIL: raise
+            time.sleep(1)
+    return socket.create_connection(("127.0.0.1", port), timeout=timeout)
+
 def free_port():
     s = socket.socket()
     s.bind(("127.0.0.1", 0))
@@ -48,7 +59,7 @@ class Server:
         self.p = subprocess.Popen([exe, str(self.port), "data"], cwd=work, stdout=self.out, stderr=self.err)
         for _ in range(200):
             try:
-                socket.create_connection(("127.0.0.1", self.port), timeout=1).close()
+                connect(self.port, 1).close()
                 return
             except OSError:
                 time.sleep(0.05)
@@ -66,7 +77,7 @@ class Server:
 
 def exchange(port, parts, slow=0.0, cut=False):
     """Sends the parts (bytes), closes the writing side and reads the answer to the end."""
-    s = socket.create_connection(("127.0.0.1", port), timeout=15)
+    s = connect(port, 15)
     try:
         for part in parts:
             if slow:
@@ -367,7 +378,7 @@ def one(zepto, ref, svc, t, n, seed):
     def many(port):
         socks = []
         for k in range(1000):
-            s = socket.create_connection(("127.0.0.1", port), timeout=30)
+            s = connect(port, 30)
             socks.append(s)
         for k, s in enumerate(socks):
             s.sendall(b"GET /nope%d HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n" % (k % 7))

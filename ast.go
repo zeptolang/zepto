@@ -364,6 +364,7 @@ type StructDecl struct {
 	Table   bool   // rows are stored; the first field is the id
 	Was     string // tables only: the name the table had in stored data
 	WasPos  Pos
+	src     srcRange // the tokens of the declaration
 	Pos     Pos
 	Name    string
 	Fields  []*Param

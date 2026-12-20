@@ -374,6 +374,7 @@ type jsonWriter struct {
 	indent int
 	level  int
 	empty  bool
+	stored bool // the JSON goes into the data file, which keeps text only
 }
 
 func writeJSON[T any](x T, f func(T, *jsonWriter), indent int) string {
@@ -434,6 +435,9 @@ func jsonFloat(f float64, w *jsonWriter) {
 }
 
 func jsonStr(s string, w *jsonWriter) {
+	if w.stored && !utf8.ValidString(s) { // JSON would store something else in its place, without a word
+		fail("a table keeps only text, and this str is not UTF-8: save bytes with `write_file`")
+	}
 	var b bytes.Buffer
 	e := json.NewEncoder(&b)
 	e.SetEscapeHTML(false)

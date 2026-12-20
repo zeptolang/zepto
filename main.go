@@ -28,6 +28,8 @@ const usage = `usage:
   zepto fmt PATH ...              rewrite files in the standard style
   zepto fmt --check PATH ...      list files that are not in the standard style
   zepto emit PATH                 print the generated Go code
+  zepto backup DATA DEST          copy the data folder of a service, also while it runs
+  zepto repair DATA               copy a damaged data file without the lines that cannot be read
   zepto version
 PATH is a file FILE.zepto, or a folder: all .zepto files in it and its subfolders are one program.
 `
@@ -44,6 +46,9 @@ func main() {
 	}
 	if args[0] == "fmt" {
 		os.Exit(fmtFiles(args[1:]))
+	}
+	if args[0] == "backup" || args[0] == "repair" {
+		os.Exit(dataCommand(args))
 	}
 	cmd, file, out := args[0], "", ""
 	var rest []string

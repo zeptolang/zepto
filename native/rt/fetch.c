@@ -6,6 +6,7 @@
 // Where it leaves Go on purpose, because Go is wrong or wasteful there: native/rt/test_fetch/README.md.
 #include "desc.h"
 #include "fetch.h"
+#include "tls.h"
 #include "rt.h"
 #include "sys.h"
 #include "uni.h"
@@ -1045,10 +1046,13 @@ static i64 tcp_write(Wire *w, const u8 *p, i64 n) {
 
 static void tcp_close(Wire *w) { net_close(w->fd); }
 
-// THE PLACE FOR TLS. It is asked before any connection is made (w->fd is -1 then), so that https:// fails at
-// once; it never falls back to http. A TLS library sets its own four functions for https.
+// https:// goes through TLS (tls.c) or fails; it never falls back to http. Asked before any connection is made
+// (w->fd is -1 then).
 static void wire_choose(Wire *w, bool https) {
-    if (https) failc("native: fetch with https is not supported yet");
+    if (https) {
+        tls_wire(w);
+        return;
+    }
     w->start = tcp_start, w->read = tcp_read, w->write = tcp_write, w->close = tcp_close;
 }
 

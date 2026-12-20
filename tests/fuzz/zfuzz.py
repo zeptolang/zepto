@@ -122,7 +122,8 @@ def classify(ctx, src, code, err, origin):
             ctx.report("ice", norm(err.split("\n", 2)[-1] if "# prog" in err else err, True), src, err[:3000])
         else:
             first = next((l for l in err.split("\n") if l.startswith("panic:") or "error" in l), err[:200])
-            ctx.report("crash", norm(first), src, f"exit status {code}\n{err[:3000]}")
+            top = re.search(r"(?m)^main\.(\S+?)\(", err)  # the function that crashed
+            ctx.report("crash", norm(first) + (f" in {top.group(1)}" if top else ""), src, f"exit status {code}\n{err[:3000]}")
         return False
     if code == 1:
         if not err.strip():
@@ -258,7 +259,7 @@ def fmt_check(ctx, items, jobs):
                 m1 = [norm(l) for l in err1.split("\n") if DIAG.match(l)]
                 if m0 == m1:
                     return None
-            return ("fmt", "fmt changes the meaning", src, f"before: exit {code0}\n{err0[:500]}\nafter: exit {code1}\n{err1[:500]}\n--- formatted:\n{text[:3000]}")
+            return ("fmt", f"fmt changes the meaning (exit {code0} -> {code1})", src, f"before: exit {code0}\n{err0[:500]}\nafter: exit {code1}\n{err1[:500]}\n--- formatted:\n{text[:3000]}")
         c0, c1 = comments(src.decode("utf-8", "surrogateescape")), comments(text)
         if code0 == 0 and c0 != c1 and not any('"' in c or "'" in c for c in c0 + c1):
             return ("fmt", "fmt changes comments", src, f"{sorted(set(c0) ^ set(c1))[:5]}")

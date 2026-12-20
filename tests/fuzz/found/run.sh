@@ -5,6 +5,7 @@
 #   # expect: output ...       `zepto run` prints NN-name.out (what Python prints, or what SPEC says)
 #   # expect: stderr RE        the error message matches the regular expression RE
 #   # expect: stderr-not RE    the error message does not match RE
+#   # expect: fmt-same-check   (NN-fmt-*) `zepto check` has the same exit status before and after `zepto fmt`
 # A crash, a hang or an internal compiler error (exit status 2 or more) always counts as reproduced.
 # Files named NN-fmt-*.zepto are given to `zepto fmt` (on a copy) instead of `zepto run`.
 [ -x "$1" ] || { echo "usage: tests/fuzz/found/run.sh path/to/zepto"; exit 2; }
@@ -25,6 +26,10 @@ for f in [0-9]*.zepto; do
     output*) cmp -s "$tmp/out" "${f%.zepto}.out" || why="prints $(head -c 200 "$tmp/out" | tr '\n' '|')" ;;
     "stderr-not "*) grep -Eq -- "${expect#stderr-not }" "$tmp/err" && why="message: $(head -1 "$tmp/err")" ;;
     "stderr "*) grep -Eq -- "${expect#stderr }" "$tmp/err" || why="message: $(head -1 "$tmp/err")" ;;
+    fmt-same-check*)
+        "$zepto" check "$f" > /dev/null 2>&1; c1=$?
+        "$zepto" check "$tmp/fmt.zepto" > /dev/null 2>&1; c2=$?
+        [ $c1 = $c2 ] || why="zepto check gives exit status $c1 before zepto fmt, $c2 after" ;;
     *) why="no '# expect:' line" ;;
     esac
     if [ $code -ge 2 ] && [ $code != 124 ] || grep -q "internal compiler error\|^panic:\|goroutine " "$tmp/err"; then

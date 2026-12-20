@@ -95,7 +95,11 @@ func generate(p *Program) string {
 	g.emit("func initGlobals() {")
 	for _, l := range p.Lets {
 		g.at(l.pos)
-		g.assignPat(l.Pat, g.expr(l.X), false)
+		if v := g.run(bare(l.X)); endsIn(l.X) {
+			g.emit("%s", v)
+		} else {
+			g.assignPat(l.Pat, v, false)
+		}
 	}
 	g.emit("}")
 	g.at(Pos{})
@@ -484,9 +488,9 @@ func (g *gen) block(b *Block, target string) {
 	outer := g.pos
 	for i, s := range b.Stmts {
 		if b.val && i == len(b.Stmts)-1 {
-			x := s.(*ExprStmt).X
+			x := bare(s.(*ExprStmt).X)
 			g.at(s.SP())
-			v := g.expr(x)
+			v := g.run(x)
 			if k := prune(x.Type()).K; k == kNever || k == kVoid {
 				g.emit("%s", v)
 			} else {
@@ -538,8 +542,8 @@ func (g *gen) stmt(s Stmt) {
 			g.assert(s)
 		}
 	case *LetStmt:
-		v := g.expr(s.X)
-		if prune(s.X.Type()).K == kNever {
+		v := g.run(bare(s.X))
+		if endsIn(s.X) {
 			g.emit("%s", v)
 			v = "*new(" + g.typ(s.Pat.t) + ")"
 		}
@@ -555,7 +559,7 @@ func (g *gen) stmt(s Stmt) {
 			g.match(x, "")
 			return
 		}
-		v := g.expr(s.X)
+		v := g.run(s.X)
 		if k := prune(s.X.Type()).K; k == kVoid || k == kNever {
 			g.emit("%s", v)
 		} else if v != "" {
@@ -581,8 +585,9 @@ func (g *gen) stmt(s Stmt) {
 		f := g.fn()
 		v := ""
 		if s.X != nil {
-			v = g.expr(s.X)
-			if k := prune(s.X.Type()).K; k == kVoid || k == kNever {
+			x := bare(s.X)
+			v = g.run(x)
+			if k := prune(x.Type()).K; k == kVoid || k == kNever {
 				g.emit("%s", v)
 				if k == kNever && f.ret.K != kVoid {
 					g.emit("panic(\"unreachable\")")
@@ -953,6 +958,10 @@ func (g *gen) assign(s *AssignStmt) {
 		set(v)
 		return
 	}
+	if endsIn(s.X) {
+		g.emit("%s", g.run(bare(s.X)))
+		return
+	}
 	var vs []string
 	if tu, ok := s.X.(*TupleLit); ok && len(tu.Xs) == len(s.Targets) {
 		for i, v := range g.exprs(tu.Xs...) {
@@ -1070,6 +1079,21 @@ func literal(e Expr) bool {
 	return false
 }
 
+// computed reports whether e uses anything that is not written in it, so that Go surely cannot compute it
+// when it compiles.
+func computed(e Expr) (yes bool) {
+	visit(e, func(n any) bool {
+		switch n := n.(type) {
+		case *Ident:
+			yes = yes || n.Sym != nil
+		case *Field, *Index:
+			yes = true
+		}
+		return !yes
+	})
+	return
+}
+
 // constFloat computes a float expression that is made of literals only. Go computes such an expression
 // when it compiles, but refuses a result that is out of range and has no negative zero, where the
 // program must get inf and -0.0 as it would from the same values at run time.
@@ -1106,7 +1130,22 @@ func constFloat(e Expr) (v float64, ok bool) {
 	return 0, false
 }
 
+// expr returns Go code for the value of e. What never returns, such as fail(...), becomes a statement of
+// its own, and any value of the right type stands in its place.
 func (g *gen) expr(e Expr) string {
+	x, t := bare(e), e.Type()
+	if !endsIn(x) {
+		return g.run(e)
+	}
+	g.emit("%s", g.run(x))
+	if cv, ok := e.(*Conv); ok && cv.Go != nil {
+		return "(*new(" + g.goT(cv.Go) + "))"
+	}
+	return "(*new(" + g.typ(t) + "))"
+}
+
+// run is expr for an expression that stands where a statement may: one that never returns stays as it is.
+func (g *gen) run(e Expr) string {
 	switch e.(type) {
 	case *FloatLit, *Unary, *Binary:
 		if v, ok := constFloat(e); ok && e.Type() != nil && prune(e.Type()).K == kFloat {
@@ -1117,6 +1156,16 @@ func (g *gen) expr(e Expr) string {
 				return "math.NaN()"
 			case v == 0 && math.Signbit(v):
 				return "math.Copysign(0, -1)"
+			}
+		} else if e.Type() != nil && prune(e.Type()).K == kFloat && !computed(e) {
+			// 1e308 * float(7), -float(0), pi * 1e308: Go may compute it too, so it becomes calls
+			switch e := e.(type) {
+			case *Unary:
+				return "fneg(" + g.expr(e.X) + ")"
+			case *Binary:
+				if fn := map[string]string{"+": "fadd", "-": "fsub", "*": "fmul"}[e.Op]; fn != "" && e.goT == nil {
+					return fn + "(" + strings.Join(g.exprs(e.L, e.R), ", ") + ")"
+				}
 			}
 		}
 	}
@@ -1250,8 +1299,8 @@ func (g *gen) expr(e Expr) string {
 		} else {
 			g.emit("if %s.ok { %s = %s.v } else {", t, res, t)
 		}
-		d := g.expr(e.D)
-		if prune(e.D.Type()).K == kNever {
+		d := g.run(bare(e.D))
+		if endsIn(e.D) {
 			g.emit("%s", d)
 		} else {
 			g.emit("%s = %s", res, d)
@@ -1268,19 +1317,9 @@ func (g *gen) expr(e Expr) string {
 		neg := false
 		if l, ok := e.I.(*IntLit); ok {
 			neg = l.V.Sign() < 0
-		} else if computed := false; prune(e.X.Type()).K == kList {
-			visit(e.I, func(n any) bool {
-				switch n := n.(type) {
-				case *Ident:
-					computed = computed || n.Sym != nil
-				case *Field, *Index:
-					computed = true
-				}
-				return !computed
-			})
-			if !computed { // xs[max(-9, -3)], xs[0 - 1]: Go would refuse a bad one when it compiles, or name another number
-				return g.own(e, e.borrowed, "listAt("+a[0]+", "+a[1]+")")
-			}
+		} else if prune(e.X.Type()).K == kList && !computed(e.I) {
+			// xs[max(-9, -3)], xs[0 - 1]: Go would refuse a bad one when it compiles, or name another number
+			return g.own(e, e.borrowed, "listAt("+a[0]+", "+a[1]+")")
 		}
 		switch prune(e.X.Type()).K {
 		case kMap:
@@ -1579,7 +1618,12 @@ func (g *gen) compare1(e *Compare, i int, op, l, r string) string {
 		if isNone(x) {
 			return strconv.FormatBool(op == "==")
 		}
-		if prune(x.Type()).K != kOpt {
+		if k := prune(x.Type()).K; k != kOpt {
+			if k == kVoid {
+				g.emit("%s", l)
+			} else if impure(x) { // the answer is known, but what is asked still has to run
+				g.emit("_ = %s", l)
+			}
 			return strconv.FormatBool(op == "!=")
 		}
 		if op == "==" {

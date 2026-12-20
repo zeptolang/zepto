@@ -1,0 +1,11 @@
+no_value.zepto:3:15: error: this expression has no value
+        let xs = [print(1)]
+                  ^
+no_value.zepto:4:27: error: this expression has no value
+        let m = {"a": 1, "b": print(2)}
+                              ^
+... and 1 more "this expression has no value" (line 5)
+no_value.zepto:8:15: error: this function returns nothing
+        print(map(x => print(x), [1, 2]))
+                  ^
+    help: use a `for` loop

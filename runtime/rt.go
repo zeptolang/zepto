@@ -596,6 +596,13 @@ func floatToBig(f float64) *Big {
 
 // --- float ---
 
+// fadd, fsub, fmul and fneg are for numbers that are written in the program: Go would compute them when it
+// compiles, and refuse a result that is too large.
+func fadd(a, b float64) float64 { return a + b }
+func fsub(a, b float64) float64 { return a - b }
+func fmul(a, b float64) float64 { return float64(a * b) }
+func fneg(a float64) float64    { return -a }
+
 func fdiv(a, b float64) float64 {
 	if b == 0 {
 		fail("division by zero")

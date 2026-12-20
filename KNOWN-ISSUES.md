@@ -29,7 +29,6 @@ Tests for most of them are in `tests/fuzz/found` and `tests/web/found`. Differen
 
 ## Compiler
 
-- `x.field = fail("...")` and `xs[0] = fail("...")` end with "internal compiler error", and so does a constant like `1e308 * float(7)`.
 - `&` and `|` on `bool` do not evaluate the right side if the left one decides.
 - `range` with a step does not end near the largest `int`.
 - A global of type `T?` that was checked against `none` counts as present inside functions too.

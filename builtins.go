@@ -730,6 +730,9 @@ func (c *checker) builtin(e *Call, name string, want *Type) *Type {
 		}
 		c.checkTo(&e.Args[0], fnOf(r, el), "the function")
 		e.code(name + "List($1, $0)")
+		if name == "map" && prune(r).K == kVoid {
+			return listOf(c.err(e.Args[0].P(), "use a `for` loop", "this function returns nothing"))
+		}
 		if name == "map" {
 			return listOf(r)
 		}

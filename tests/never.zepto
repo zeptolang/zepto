@@ -1,0 +1,98 @@
+# fail(...) and exit(...) never give a value, so they may stand where a value of any type is expected.
+struct P { a: int = 0, s: str = "", xs: [int] = [], o: int? }
+struct Need { name: str = fail("a name is needed") }
+enum Shape {
+    Dot(n: int, label: str)
+    Empty
+}
+
+let calls = 0
+
+fn step(n: int) -> int {
+    calls += 1
+    return n
+}
+
+fn pair(a: int, b: str = fail("no b")) -> str { return f"{a}{b}" }
+
+fn attempt(what: str, f: fn()) {
+    try {
+        f()
+        print(what, "did not fail")
+    } catch e {
+        print(what, "->", e)
+    }
+}
+
+fn main() {
+    let p = P(xs=[1, 2])
+    let xs = [1, 2]
+    let m = {"a": 1}
+    let s = "s"
+    let n = 3
+    let o: int? = none
+    let yes = len(args()) == 0
+    attempt("field", () => { p.s = fail("x") })
+    attempt("item", () => { p.xs[0] = fail("x") })
+    attempt("map", () => { m["a"] = fail("x") })
+    attempt("variable", () => { s = fail("x") })
+    attempt("optional", () => { p.o = fail("x") })
+    attempt("several", () => { n, s = 2, fail("x") })
+    attempt("split", () => { n, s = fail("x") })
+    attempt("the value first", () => { xs[fail("index")] = fail("value") })
+    attempt("_", () => { _ = fail("x") })
+    attempt("branches", () => { s = if yes { fail("x") } else { exit(1) } })
+    attempt("match", () => {
+        s = match n {
+            1 => exit(1)
+            _ => fail("x")
+        }
+    })
+    attempt("list", () => print(["a", fail("x")], [fail("y")]))
+    attempt("set", () => print({"a", fail("x")}))
+    attempt("map value", () => print({"a": "b", "c": fail("x")}))
+    attempt("map key", () => print({fail("x"): 1}))
+    attempt("tuple", () => print((1, fail("x"))))
+    attempt("comprehension", () => print([fail("x") for _ in xs], {fail("x") for _ in xs}))
+    attempt("condition", () => print([x for x in xs if fail("x")]))
+    attempt("argument", () => print(pair(1, fail("x"))))
+    attempt("default", () => print(pair(1)))
+    attempt("field default", () => print(Need()))
+    attempt("struct", () => print(P(s=fail("x"), a=step(1))))
+    attempt("variant", () => print(Dot(step(1), fail("x"))))
+    attempt("method", () => xs.insert(fail("x"), 1))
+    attempt("get", () => print({"a": "b"}.get("b", fail("x"))))
+    attempt("min", () => print(min("a", fail("x"))))
+    attempt("print", () => print("a", fail("x"), end=fail("y")))
+    attempt("f-string", () => print(f"{n} {fail("x")}", f"{n:{fail("y")}}"))
+    attempt("index", () => print(xs[fail("x")]))
+    attempt("slice", () => print(xs[fail("x"):]))
+    attempt("compare", () => print(s == fail("x"), fail("y") in xs))
+    attempt("none", () => print(fail("x") == none))
+    attempt("not", () => print(not fail("x")))
+    attempt("and", () => print(yes and fail("x")))
+    attempt("or", () => print(yes or fail("x")))
+    attempt("if", () => { if fail("x") { print("no") } })
+    attempt("while", () => { while fail("x") { print("no") } })
+    attempt("range", () => { for i in range(0, 5, fail("x")) { print(i) } })
+    attempt("assert", () => { assert fail("x") })
+    attempt("assert message", () => { assert not yes, fail("x") })
+    attempt("match value", () => {
+        match fail("x") {
+            1 => print("one")
+            k => print(k)
+        }
+    })
+    attempt("guard", () => {
+        match n {
+            k if fail("x") => print(k)
+            _ => print("no")
+        }
+    })
+    attempt("fail", () => fail(fail("x")))
+    print(n, s, xs, p, m, o ?? 7, calls)
+    # what is asked for none is computed even if it can never be none
+    print(step(1) == none, step(2) != none, calls)
+    let xs2: [int] = [1, exit(0)]
+    print(xs2)
+}

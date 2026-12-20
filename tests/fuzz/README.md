@@ -164,8 +164,8 @@ Each one has a test in `found/` (it fails while the bug is there; `found/run.sh`
 | 34 | wrong result | `#` with precision 0 drops the point: `f"{x:#.0f}"` is `100`, Python `100.` |
 | 35 | wrong result | `=` alignment with the 0 flag pads with spaces; zeros are not grouped with `0=` |
 | 36 | wrong result | `%` format of 1e308 prints Go's `+Inf%` |
-| 37 | Go does not build | `d.e = fail("x")`, `xs[0] = fail("x")` |
-| 38 | Go does not build | `1e308 * float(7)` still folded; `-float(0)` prints `0.0` |
+| 37 | Go does not build | `d.e = fail("x")`, `xs[0] = fail("x")` (fixed: `tests/never.zepto`) |
+| 38 | Go does not build | `1e308 * float(7)` still folded; `-float(0)` prints `0.0` (fixed: `tests/consts.zepto`) |
 | 39 | bad message | `import go "\x00"`: "cannot ask the go command" (exit 2) |
 
 Fixed in `next` by `core` (b4b8b8b): 01, 02, 14, 21, 22, 25 (their tests are now regular tests: `tests/consts.zepto`,

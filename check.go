@@ -1244,7 +1244,7 @@ func (c *checker) stmt(s Stmt) bool {
 		return c.assert(s)
 	case *LetStmt:
 		c.let(s, false)
-		return s.X.Type() != nil && prune(s.X.Type()).K == kNever
+		return endsIn(s.X)
 	case *AssignStmt:
 		c.assign(s)
 	case *ExprStmt:
@@ -1379,7 +1379,11 @@ func (c *checker) loop(b *Block) (hasBreak bool) {
 
 func (c *checker) cond(e *Expr) {
 	t := c.check(*e, tyBool)
-	if t.K == kBool || t.K == kErr || t.K == kNever || t.K == kVar && unify(t, tyBool) {
+	if t.K == kNever {
+		c.conv(e, tyBool, "")
+		return
+	}
+	if t.K == kBool || t.K == kErr || t.K == kVar && unify(t, tyBool) {
 		return
 	}
 	help := ""
@@ -1541,7 +1545,7 @@ func (c *checker) assign(s *AssignStmt) {
 		for _, u := range ts {
 			c.same(s.X.P(), t.Args[0], u, "the value")
 		}
-	} else if !unify(tupleOf(ts...), t) {
+	} else if t.K != kNever && !unify(tupleOf(ts...), t) {
 		c.err(s.X.P(), "", "cannot assign %s to %d targets of type %s", t, len(ts), tupleOf(ts...))
 	}
 	for _, l := range s.Targets {
@@ -1567,6 +1571,21 @@ func (c *checker) checkTo(e *Expr, to *Type, what string) {
 	c.conv(e, to, what)
 }
 
+// bare takes off the conversion that gives an expression that never returns, such as fail(...), the type
+// that is needed in its place.
+func bare(e Expr) Expr {
+	if cv, ok := e.(*Conv); ok && cv.Kind == "never" {
+		return cv.X
+	}
+	return e
+}
+
+// endsIn reports whether evaluating e ends the program or the block: its value is never there.
+func endsIn(e Expr) bool {
+	t := bare(e).Type()
+	return t != nil && prune(t).K == kNever
+}
+
 func wrap(e *Expr, kind string, t *Type) {
 	*e = &Conv{node: node{(*e).P(), t}, X: *e, Kind: kind}
 }
@@ -1575,10 +1594,13 @@ func wrap(e *Expr, kind string, t *Type) {
 func (c *checker) conv(e *Expr, to *Type, what string) {
 	from := prune((*e).Type())
 	to = prune(to)
-	if from.K == kErr || to.K == kErr || from.K == kNever {
+	if from.K == kErr || to.K == kErr {
 		return
 	}
 	switch {
+	case from.K == kNever: // fail(...) stands for a value of any type
+		wrap(e, "never", to)
+		return
 	case to.K == kGo:
 		c.toGo(e, to.Go, what)
 		return
@@ -1664,6 +1686,9 @@ func (c *checker) joinAll(xs []*Expr, want *Type, what string) *Type {
 			continue
 		}
 		xt := prune((*x).Type())
+		if xt.K == kVoid {
+			return c.err((*x).P(), "", "this expression has no value")
+		}
 		if t == nil {
 			t = xt
 		} else if j := join(t, xt); j != nil {
@@ -1672,7 +1697,7 @@ func (c *checker) joinAll(xs []*Expr, want *Type, what string) *Type {
 			return c.err((*x).P(), "", "%s have different types: %s and %s", what, t, xt)
 		}
 	}
-	if t == nil {
+	if t == nil || prune(t).K == kNever {
 		t = newVar()
 	}
 	for _, x := range xs {
@@ -1788,6 +1813,10 @@ func (c *checker) infer(e Expr, want *Type) *Type {
 			t := c.check(e.Xs[i], nil)
 			if t.K == kVoid {
 				t = c.err(e.Xs[i].P(), "", "this expression has no value")
+			}
+			if t.K == kNever {
+				t = newVar()
+				c.conv(&e.Xs[i], t, "this value")
 			}
 			ts = append(ts, t)
 		}
@@ -2458,6 +2487,10 @@ func (c *checker) comp(e *Comp, want *Type) *Type {
 		if t.K == kVoid {
 			return c.err((*x).P(), "", "this expression has no value")
 		}
+		if t.K == kNever {
+			t = newVar()
+			c.conv(x, t, "this value")
+		}
 		return t
 	}
 	arg := func(k Kind, i int) *Type {
@@ -2617,6 +2650,12 @@ func (c *checker) match(e *Match, want *Type, val bool) (*Type, bool) {
 	t := c.raw(e.X, nil)
 	if c.nonNone[c.path(e.X)] {
 		t = c.check(e.X, nil)
+	}
+	if t.K == kNever {
+		t = newVar()
+		c.conv(&e.X, t, "")
+	} else if t.K == kVoid {
+		t = c.err(e.X.P(), "", "this expression has no value")
 	}
 	before := c.nonNone
 	path := c.path(e.X)

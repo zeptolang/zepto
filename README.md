@@ -126,6 +126,7 @@ Best of five runs, seconds, the same algorithms in three languages (`build` with
 | `gen.go`, `runtime/rt.go` | Go output and its runtime |
 | `fmt.go` | the formatter |
 | `fast.go` | partial sorting, routes that may run in parallel |
+| `html.go` | where `html"..."` takes values, and how they are made safe |
 | `lost.go` | refuses changes of a copy of a part of a row that nobody would see |
 | `golib.go`, `json.go` | Go packages ([SPEC-go.md](SPEC-go.md)), JSON |
 | `web.go`, `runtime/web.go`, `runtime/table.go` | routes, tables, HTML |

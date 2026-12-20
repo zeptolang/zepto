@@ -4,7 +4,6 @@ Tests for most of them are in `tests/fuzz/found` and `tests/web/found`. Differen
 
 ## Security
 
-- `html"..."` escapes every value, but two cases of addresses are not covered: the second of two values at the start of an address (`href="{a}{b}"`) is not checked for `javascript:`, and neither is any address in a tag that has a quoted `>` before it (`<a title="a>b" href="{x}">`). Put the whole address into one value, and write `&gt;` for `>`.
 - The example login answers faster for a name that does not exist, so names can be guessed by measuring time.
 - Endless recursion ends the whole service, not only the request.
 - `fetch` with an address from a request reaches whatever the server can reach (see [SPEC-ops.md](SPEC-ops.md)).

@@ -24,14 +24,6 @@ Str *rule_size(i64 n, i64 lo, i64 hi, Str *what);
 i64 rt_runecount(Str *s);
 Str *showInt(i64 v);
 
-#ifdef NO_JOURNAL // until journal.c is there
-bool journal_open(void) { return false; }
-i64 journal_last(void) { return 0; }
-void journal_row(JournalLine *l, TableDecl *t, i64 id, Row r) { (void)l, (void)t, (void)id, (void)r; }
-i64 journal_write(JournalLine *l) { (void)l; return 0; }
-Str *journal_why(void) { return 0; }
-#endif
-
 // --- the declarations of ref.zepto, as the compiler would write them ---
 
 static Desc *scalar(i64 kind) { Desc *d = rt_alloc(16, SCAN); d->kind = kind; return d; }

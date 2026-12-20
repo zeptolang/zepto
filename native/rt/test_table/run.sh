@@ -6,8 +6,7 @@ cd "$(dirname "$0")" || exit 1
 t=$(mktemp -d) && trap 'rm -rf "$t"' EXIT
 mkdir "$t/ref" && cp ref.zepto "$t/ref/main.zepto"
 CFLAGS="-std=c11 -O2 -ffreestanding -fno-builtin-printf -fPIC -fvisibility=hidden -ffixed-x18 -ffp-contract=off -fno-stack-protector -fno-omit-frame-pointer -fno-math-errno -Wall -Wextra -Werror"
-[ -f ../journal.c ] || more=-DNO_JOURNAL
-for f in ../*.c harness.c; do gcc $CFLAGS $more -c "$f" -o "$t/$(basename "$f" .c).o" & done
+for f in ../*.c harness.c; do gcc $CFLAGS -c "$f" -o "$t/$(basename "$f" .c).o" & done
 wait
 gcc -o "$t/harness" "$t"/*.o || exit 1
 bad=0

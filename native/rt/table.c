@@ -301,8 +301,8 @@ static void unlink_row(Table *t, Row r) {
 }
 
 static Row by_id(Table *t, i64 id) {
-    if (id < 1 || id > t->last) return 0;
-    if (id <= t->n && (i64)t->rows[id - 1][0] == id) return t->rows[id - 1]; // nothing was deleted before it
+    if (id > t->last) return 0;
+    if (id >= 1 && id <= t->n && (i64)t->rows[id - 1][0] == id) return t->rows[id - 1]; // nothing was deleted before it
     i64 at = position(t->rows, t->n, id);
     return at < t->n && (i64)t->rows[at][0] == id ? t->rows[at] : 0;
 }
@@ -439,6 +439,7 @@ i64 tx_commit(void) {
         fail(journal_why());
     }
     clear_tx();
+    journal_compact();
     return no;
 }
 
@@ -789,10 +790,122 @@ Row table_next(TableDecl *d, i64 *pos) {
     return *pos < t->n ? t->rows[(*pos)++] : 0;
 }
 
+// --- for the data file (journal.h) ---
+
+i64 table_size(TableDecl *d) { return d->table->n; }
+i64 table_last(TableDecl *d) { return d->table->last; }
+Row table_row(TableDecl *d, i64 id) { return by_id(d->table, id); }
+void tables_opened(void) { data_is_open = true; }
+
+void table_set_last(TableDecl *d, i64 id) {
+    if (id > d->table->last) d->table->last = id;
+}
+
+void table_load(TableDecl *d, JNode *row) {
+    Table *t = d->table;
+    Row r = row_new(d->ncols);
+    for (i64 c = 0; c < d->ncols; c++) {
+        Str *name = d->cols[c].name;
+        Desc *type = field_desc(d->row, c);
+        u64 (*def)(void) = (u64 (*)(void))d->row->args[1 + 2 * d->ncols + c];
+        JNode *v = json_field(row, name);
+        if (v) r[c] = json_conv(v, type);
+        else if (def) r[c] = value_copy(type, def()); // the default may be a list that a global holds
+        else json_missing(row, name);
+    }
+    Row old = by_id(t, (i64)r[0]);
+    if (!old) {
+        put(t, r);
+        return;
+    }
+    unlink_row(t, old);
+    memcpy(old, r, 8 * d->ncols);
+    link_row(t, old);
+}
+
+void table_drop(TableDecl *d, i64 id) {
+    Row r = by_id(d->table, id);
+    if (r) take(d->table, r);
+    table_set_last(d, id);
+}
+
+static void show_value(Buf *b, Table *t, Row r, i64 c) {
+    Desc *d = field_desc(t->d->row, c);
+    if (d->kind == K_STR) json_add_str(b, (Str *)r[c]);
+    else buf_str(b, d->kind == K_FLOAT ? formatFloat(bits_float(r[c]), 'g', -1) : rt_show(d, r[c]));
+}
+
+// The row with the same values in the columns of a set that was seen first; r itself if there is none.
+static Row first_with(Table *t, Row *seen, i64 size, i64 *set, Row r) {
+    u64 h = 0;
+    for (i64 i = 1; i <= set[0]; i++) h = (h ^ hash_of(field_desc(t->d->row, set[i]), r[set[i]])) * 0x9E3779B97F4A7C15;
+    for (i64 at = (h ^ h >> 32) & (size - 1);; at = (at + 1) & (size - 1)) {
+        bool same = seen[at] != 0;
+        if (!same) return seen[at] = r;
+        for (i64 i = 1; i <= set[0] && same; i++) same = same_value(t, seen[at], r, set[i]);
+        if (same) return seen[at];
+    }
+}
+
+i64 table_collisions(TableDecl *d, Clash *out) {
+    Table *t = d->table;
+    i64 n = 0;
+    for (i64 c = 0; c < d->ncols; c++) {
+        if (!(d->cols[c].flags & COL_UNIQUE)) continue;
+        Index *x = index_of(t, c);
+        for (i64 i = 0; i < t->n && n < MAX_CLASHES; i++) {
+            Slot *s = index_find(x, t->rows[i][c], false);
+            Row first = s && s->n ? slot_rows(s)[0] : t->rows[i];
+            if (first == t->rows[i]) continue;
+            Buf v = {0};
+            show_value(&v, t, t->rows[i], c);
+            out[n++] = (Clash){d->cols[c].name, buf_done(&v), (i64)first[0], (i64)t->rows[i][0]};
+        }
+    }
+    i64 *set = d->sets, size = 16;
+    while (size < 2 * t->n) size *= 2;
+    for (i64 k = 0; k < d->nsets && n < MAX_CLASHES; k++, set += 1 + set[0]) {
+        Row *seen = rt_alloc(8 * size, SCAN);
+        for (i64 i = 0; i < t->n && n < MAX_CLASHES; i++) {
+            Row first = first_with(t, seen, size, set, t->rows[i]);
+            if (first == t->rows[i]) continue;
+            Buf names = {0}, v = {0};
+            for (i64 j = 1; j <= set[0]; j++) {
+                if (j > 1) buf_c(&names, ", "), buf_c(&v, ", ");
+                buf_str(&names, d->cols[set[j]].name), show_value(&v, t, t->rows[i], set[j]);
+            }
+            out[n++] = (Clash){buf_done(&names), buf_done(&v), (i64)first[0], (i64)t->rows[i][0]};
+        }
+    }
+    return n;
+}
+
+bool table_broken(TableDecl *d, i64 *id, Str **why, Str **fix) {
+    Table *t = d->table;
+    for (i64 i = 0; i < t->n; i++) {
+        Row r = t->rows[i];
+        i64 c;
+        *id = (i64)r[0];
+        if ((*why = table_dangling(t, r, &c))) {
+            Str *col = d->cols[c].name, *to = d->cols[c].ref->name;
+            if (field_desc(d->row, c)->kind == K_OPT)
+                *fix = rt_sprintf("migrate \"no lost %s\" (row: %s) { if row.%s != none and %s.get(row.%s!) == none { row.%s = none } }", col, d->name, col, to, col, col);
+            else *fix = rt_sprintf("migrate \"no lost %s\" (row: %s) { if %s.get(row.%s) == none { row.delete() } }", col, d->name, to, col);
+            return true;
+        }
+        if ((*why = table_rule(t, r))) {
+            *fix = rt_sprintf("migrate \"fit the rule\" (row: %s) { ... }", d->name);
+            return true;
+        }
+    }
+    return false;
+}
+
 // --- the start ---
 
 void tables_init(ProgramDecl *p) {
     program = p;
+    journal_init(p);
     tx.no = 1;
     for (i64 i = 0; i < p->ntables; i++) {
         Table *t = rt_alloc(sizeof(Table), SCAN);

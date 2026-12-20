@@ -145,17 +145,30 @@ void data_open(Str *dir);
 // Around every run of a route and of an `every` block, and after main of a program without serve has changed tables.
 // tx_commit writes all changes as one line of the file and returns its number, or the number of the last line if nothing
 // changed, so a route that only reads waits for what it may have seen. If the line cannot be written it undoes everything
-// and fails with the status 503, "the data cannot be stored at the moment", as the Go build does. tx_undo undoes
-// everything since the last tx_commit.
+// and fails as the Go build does: 500 with the reason for the log ("cannot store the data: write ...: no space left on
+// device"), or 503, "the data cannot be stored at the moment", while the disk does not hold data since an fsync failed.
+// It fails without undoing if a changed row cannot be written as JSON (400 for a text that is not UTF-8): the server
+// calls tx_undo for every failure anyway. tx_undo undoes everything since the last tx_commit.
 i64 tx_commit(void);
 void tx_undo(void);
 bool tx_changed(void);
 
-// The server sends no answer before the changes that it could know of are on the disk: it takes the number that
-// tx_commit returned, calls data_sync once per turn of its loop if any answer waits, and then sends those whose number is
-// at most the returned one. -1: the disk failed, and the waiting answers become 500.
+// The server sends no answer before the changes that it could know of are on the disk. tx_commit gives the number of the
+// line to wait for; an answer of a route that fails waits for journal_last() after its tx_undo, because it may tell of
+// lines of others that are not on the disk yet. At the end of every turn of its loop the server calls data_sync, also
+// when no answer waits (an `every` block may have written). One fsync covers all lines of the turn; without new lines
+// nothing happens.
+//
+// The result is the number of the last line, and it and all lines before it are on the disk: send every waiting answer.
+// Or it is -1: the disk failed, lines are lost, and the reason is on stderr already. Then, at once and before another
+// route runs, every waiting answer is settled: if data_lost(its number), it becomes 500 "internal error"; if not, it is
+// sent as it is. The tables hold again what the disk holds. All rows are new objects, and one that a global or a
+// stopped route still has counts as deleted. Numbers go on, so what routes return from here on is not lost. Until a
+// write has reached the disk (tx_commit proves it with an fsync of its own), tx_commit fails with 503 for routes that
+// change something; those that read go on. -1 comes once for a failure, not again on the next call.
 i64 data_sync(void);
-void data_close(void); // at the end of serve: what is written is on the disk
+bool data_lost(i64 no); // among the lines that the last -1 was about
+void data_close(void); // at the end of serve, after the last data_sync; tables live only in memory from here on
 
 // For `zepto test`: all tables empty, ids from 1.
 void tables_reset(void);

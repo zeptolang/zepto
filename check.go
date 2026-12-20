@@ -61,10 +61,9 @@ func check(prog *Program, d *Diags, absent map[string]bool) {
 		c.global(l, false)
 	}
 	c.early = false
+	c.forgetAbsent()
 	for s := range c.letOf {
-		if s != nil && c.nonNone[s.Go] && absent[s.Name] {
-			c.forget(&Ident{Name: s.Name})
-		} else if s != nil && c.nonNone[s.Go] {
+		if s != nil && c.nonNone[s.Go] {
 			c.present[s] = true
 		}
 	}
@@ -1310,6 +1309,15 @@ func (c *checker) forget(target Expr) {
 			maps.DeleteFunc(m, func(k string, _ bool) bool { return gone(k) })
 			c.nonNone = m
 			return
+		}
+	}
+}
+
+// forgetAbsent drops what is known at the start about the globals that may be none later.
+func (c *checker) forgetAbsent() {
+	for s := range c.letOf {
+		if s != nil && c.absent[s.Name] && c.nonNone[s.Go] {
+			c.forget(&Ident{Name: s.Name})
 		}
 	}
 }
@@ -2838,6 +2846,9 @@ func (c *checker) lambda(e *Lambda, want *Type) *Type {
 		ret = c.typ(e.Ret)
 	}
 	savedFn, savedNar := c.fn, c.nonNone
+	if c.early { // a function value in a global runs when the program may have changed them
+		c.forgetAbsent()
+	}
 	c.push()
 	for i, q := range e.Params {
 		q.t = newVar()

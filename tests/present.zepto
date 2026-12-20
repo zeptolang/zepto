@@ -7,6 +7,8 @@ let head: Node? = Node(1, Node(2))
 let picked: int? = 1
 let name: str? = "a"
 let clear_name = () => { name = none }
+let get_name = () => name
+let first_name = name + "!"
 
 fn set_limit(n: int) {
     limit = n
@@ -43,5 +45,5 @@ fn main() {
     print(pop(), pop(), pop(), head, head == none)
     print(pick(5) ?? 0, picked, pick(0), picked, picked ?? 8)
     clear_name()
-    print(name, f"{name}")
+    print(name, f"{name}", get_name(), first_name)
 }

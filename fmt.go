@@ -407,7 +407,9 @@ func (f *formatter) text(t *Token) string {
 func (f *formatter) operand(i int) bool {
 	t := &f.toks[i]
 	switch t.Kind {
-	case tIdent, tInt, tFloat, tStr, tFStr:
+	case tIdent:
+		return !(t.Text == "assert" && f.lay.spaced[i+1]) // the word of the statement is no value
+	case tInt, tFloat, tStr, tFStr:
 		return true
 	case tKeyword:
 		return t.Text == "true" || t.Text == "false" || t.Text == "none"

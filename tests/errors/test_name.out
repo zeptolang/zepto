@@ -1,0 +1,3 @@
+test_name.zepto:3:6: error: the name of a test is a plain string
+    test f"number {n}" {
+         ^

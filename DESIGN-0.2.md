@@ -103,7 +103,14 @@ Three new things, no new type:
    function) is a runtime error. No call-graph analysis.
 
 A program that declares its own `assert` or `call` keeps its meaning: the declaration wins, as for other
-built-in names.
+built-in names. After `assert`, a `(` or `[` is read both ways, with or without a space before it; the
+reading that goes further wins, and if both end at the same place the program's own declaration decides.
+
+As built (decisions of `core`, accepted by the review): `zepto test X` with one argument takes `X` as the
+path if it exists and as the filter for `.` otherwise; a filter that matches nothing is exit code 1 (a typo
+must not look green), a program without tests prints `0 tests` and exits 0; `exit()` and `serve()` in a test
+fail that test; a test that still runs after 30 seconds is reported and the rest is run by a new process;
+both sides are not shown for chains (`a < b < c`) and for `x != none`; `zepto test` still needs `fn main()`.
 
 Semantics:
 

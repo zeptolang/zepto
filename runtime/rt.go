@@ -603,24 +603,40 @@ func fdiv(a, b float64) float64 {
 	return a / b
 }
 
-func fmod(a, b float64) float64 {
+// fdivmod is a // b and a % b for floats, computed as Python does: the remainder has the sign of b, also
+// when it is zero, and the quotient is the whole number below the exact one.
+func fdivmod(a, b float64) (div, mod float64) {
 	if b == 0 {
 		fail("division by zero")
 	}
-	m := math.Mod(a, b)
-	if m != 0 && (m < 0) != (b < 0) {
-		m += b
+	mod = math.Mod(a, b)
+	div = (a - mod) / b
+	if mod != 0 {
+		if (b < 0) != (mod < 0) {
+			mod += b
+			div--
+		}
+	} else {
+		mod = math.Copysign(0, b)
 	}
+	if div != 0 {
+		whole := math.Floor(div)
+		if div-whole > 0.5 {
+			whole++
+		}
+		return whole, mod
+	}
+	return math.Copysign(0, a/b), mod
+}
+
+func fmod(a, b float64) float64 {
+	_, m := fdivmod(a, b)
 	return m
 }
 
 func ffloorDiv(a, b float64) float64 {
-	if b == 0 {
-		fail("division by zero")
-	}
-	m := fmod(a, b)
-	d := (a - m) / b
-	return math.Round(d)
+	d, _ := fdivmod(a, b)
+	return d
 }
 
 func fpow(a, b float64) float64 {

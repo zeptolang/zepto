@@ -1,0 +1,4 @@
+route_params_copy.zepto:18:5: error: `tags` is a copy of a part of a row, so this change is lost
+        tags.append(tag)
+        ^
+    help: change the part through the row, as in `row.parts[i].qty += 1` or `row.tags.append(x)`, or put the changed copy back: `row.part = tags`

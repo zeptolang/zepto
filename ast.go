@@ -231,6 +231,7 @@ type Param struct {
 	WasPos Pos
 	call   string // route parameters: the function that computes the value
 	callFn *FnDecl
+	args   []*routeArg // and what fills its parameters
 	Name   string
 	Pos    Pos
 	TE     TypeExpr // nil if inferred

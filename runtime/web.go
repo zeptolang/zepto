@@ -196,15 +196,16 @@ var (
 func splitPath(p string) []string { return strings.Split(strings.TrimPrefix(p, "/"), "/") }
 
 type webRequest struct {
-	r      *http.Request
-	vars   map[string]string
-	query  url.Values
-	body   string
-	big    bool
-	inside bool // the program's own code runs, not the reading of parameters
-	req    any
-	node   *jsonNode
-	files  map[string]*Upload // of a multipart form
+	r       *http.Request
+	vars    map[string]string
+	query   url.Values
+	noQuery bool // the query string is broken
+	body    string
+	big     bool
+	inside  bool // the program's own code runs, not the reading of parameters
+	req     any
+	node    *jsonNode
+	files   map[string]*Upload // of a multipart form
 }
 
 // Upload is a file sent in a multipart form.
@@ -266,6 +267,14 @@ type webAnswer struct {
 func (q *webRequest) checkSize() {
 	if q.big {
 		failStatus(413, "the body is too large")
+	}
+}
+
+// checkQuery refuses a broken query string. Like checkSize it is asked when the query is needed, so
+// that functions to the left of that parameter answer first; and once more before the route runs.
+func (q *webRequest) checkQuery() {
+	if q.noQuery {
+		failStatus(400, "bad query string")
 	}
 }
 
@@ -458,6 +467,7 @@ func (q *webRequest) pathInt(name string) int {
 }
 
 func (q *webRequest) param(name string) (string, bool) {
+	q.checkQuery()
 	v := q.query[name]
 	if len(v) == 0 {
 		return "", false
@@ -537,9 +547,8 @@ func answer(r *http.Request, maxBody int) (a *webAnswer) {
 		io.Copy(io.Discard, io.LimitReader(r.Body, 100<<20))
 	}
 	q.vars = vars
-	if q.query, err = url.ParseQuery(r.URL.RawQuery); err != nil {
-		return jsonError(400, "bad query string")
-	}
+	q.query, err = url.ParseQuery(r.URL.RawQuery)
+	q.noQuery = err != nil
 	inRoutes.Add(1) // call() must know that a route is running
 	defer inRoutes.Add(-1)
 	defer func() { // what this request saw or changed, also if it ran twice

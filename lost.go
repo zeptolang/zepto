@@ -517,6 +517,16 @@ func (w *lostWalk) loop(f func()) {
 
 func (w *lostWalk) node(n any) bool {
 	switch n := n.(type) {
+	case *RouteDecl: // tags: [str] = tags_of is like let tags = tags_of(...)
+		for i, p := range n.Params {
+			if p.callFn == nil || !clonable(p.t) || !w.f.givesPart(p.callFn) {
+				continue
+			}
+			h := w.hold(p.sym)
+			h.escapes = slices.ContainsFunc(n.Params[i+1:], func(o *Param) bool { // given to another function
+				return slices.ContainsFunc(o.args, func(a *routeArg) bool { return a.p.Name == p.Name })
+			})
+		}
 	case *LetStmt:
 		return !w.bind(n.Pat, n.X, false)
 	case *WhileStmt:

@@ -28,6 +28,7 @@ MUTANTS = [ # file, what stands there, what stands there instead
     ("schema.c", "bool renamed = nfresh == 1 && !fresh->was && orphans == 1;", "bool renamed = nfresh == 1 && !fresh->was;"),
     ("schema.c", "!(d->was && from_named(j, d->was)) && ", ""),
     ("schema.c", "!unfilled[i] || offered[i] ||", "!unfilled[i] ||"),
+    ("schema.c", "if (to->was && col_named(f, to->was) && !any_reads(mine, to->was)) continue;", ""),
     ("schema.c", "if (!any_assigns(mine, d, to->name))", "if (1)"),
     ("schema.c", "c->unique ? \" unique\" : \"\"", "\"\""),
     ("schema.c", "!others_change(j->c, what)) return true;\n    }\n    for", "true) return true;\n    }\n    for"),

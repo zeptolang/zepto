@@ -519,13 +519,15 @@ static void plan_values(Job *j, From *f, Mine *mine, bool *taken, bool *offered)
     }
 }
 
-// New columns that nothing is said about yet. (A column whose old name is stored with another type counts too if a migrate
-// reads the old values and does not assign the column: the Go build starts then, and it holds empty values.)
+// New columns that nothing is said about yet.
 static void plan_unfilled(Job *j, From *f, Mine *mine, bool *unfilled, bool *offered) {
     TableDecl *d = f->to;
     for (i64 i = 0; i < d->ncols; i++) {
         ColumnDecl *to = &d->cols[i];
         if (!unfilled[i] || offered[i] || any_assigns(mine, d, to->name)) continue;
+        // Said already: the stored column it was has another type, or its place is taken. Not if a migrate reads the stored
+        // values and does not assign the column: the Go build starts then, and the column holds empty values.
+        if (to->was && col_named(f, to->was) && !any_reads(mine, to->was)) continue;
         PROBLEM("%s %c no value for the new column `%s` (%s).\n    give it a default:               %s\n"
                 "    or compute it for every row:     migrate \"fill %s\" (row: %s) { row.%s = ... }\n",
                 rows_of(f->rows, f->name), have(f->rows), to->name, to->at, with_default(to), to->name, d->name, to->name);

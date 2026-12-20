@@ -187,6 +187,20 @@ func runTests() {
 	from, failed := 0, 0
 	fmt.Sscan(os.Getenv("ZEPTO_TEST_RESUME"), &from, &failed) // after a test that did not end
 	say := func(format string, a ...any) { fmt.Fprintf(os.Stdout, format, a...) }
+	// One broken function fails many tests in the same way: from five in a row on, the failure is shown
+	// in full once, and the others name the first.
+	type result struct{ line, name, same, rest string }
+	var row []result
+	flush := func() {
+		for i, r := range row {
+			if say("%s", r.line); len(row) >= 5 && i > 0 {
+				say("    same failure as %q\n", row[0].name)
+			} else {
+				say("%s%s", r.same, r.rest)
+			}
+		}
+		row = nil
+	}
 	for i := from; i < len(tests); i++ {
 		t := tests[i]
 		printed := &testOutput{} // what the test prints is shown below its line
@@ -214,9 +228,22 @@ func runTests() {
 			out.Flush()
 		}()
 		out = bufio.NewWriter(io.Discard) // its code cannot be stopped, but what it still prints goes nowhere
-		say("%s  %-*s  %s\n%s", word, width, t.at, t.name, why)
+		r := result{line: fmt.Sprintf("%s  %-*s  %s\n", word, width, t.at, t.name), name: t.name}
+		for j, l := range strings.SplitAfter(why, "\n") { // the same failure: the same place, text and values
+			if j > 0 && (!strings.HasPrefix(l, "        ") || strings.HasPrefix(l, "        at ")) {
+				r.rest = why[len(r.same):]
+				break
+			}
+			r.same += l
+		}
 		if text := strings.TrimSuffix(printed.text(), "\n"); text != "" {
-			say("    > %s\n", strings.ReplaceAll(text, "\n", "\n    > "))
+			r.rest += "    > " + strings.ReplaceAll(text, "\n", "\n    > ") + "\n"
+		}
+		if len(row) > 0 && (r.same == "" || r.same != row[0].same) {
+			flush()
+		}
+		if row = append(row, r); r.same == "" || stuck {
+			flush()
 		}
 		if stuck && i+1 < len(tests) { // another process runs the rest
 			c := exec.Command(os.Args[0], os.Args[1:]...)
@@ -228,6 +255,7 @@ func runTests() {
 			os.Exit(1)
 		}
 	}
+	flush()
 	switch {
 	case len(zeptoTests) == 0:
 		say("0 tests: the program has no `test \"name\" { ... }`\n")

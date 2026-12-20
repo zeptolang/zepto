@@ -125,7 +125,8 @@ bool net_pending(i64 r);                       // the connection is being made (
 i64 net_connected(i64 fd);                     // 1 when connect() has done its work, 0 not yet, or a negative errno
 i64 net_send(i64 fd, const u8 *p, i64 n);
 bool net_would_block(i64 r);
-Str *net_local(i64 fd);                           // "127.0.0.1:51234": the address of this side
+Str *net_local(i64 fd);                           // "127.0.0.1:51234": the address of this side,
+Str *net_remote(i64 fd);                          // and of the other one
 i64 net_parse_ip(const u8 *p, i64 n, NetAddr *a); // 1, 0: no address, -1: one with the name of an interface (fe80::1%en0)
 Str *net_show(NetAddr *a, i64 port);              // "127.0.0.1:80", "[::1]:80"
 

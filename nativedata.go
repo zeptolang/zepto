@@ -777,7 +777,7 @@ func (g *ngen) tmethod(n *tnode, a []nval, name string) nval {
 		case "keys":
 			return nval{g.rt("map_keys", tyInt, recv.r), listOf(kt)}
 		case "values":
-			return nval{g.rt("map_values", tyInt, recv.r), listOf(vt)}
+			return nval{g.rt("map_values", tyInt, recv.r, g.konst(elemSize(vt))), listOf(vt)}
 		case "update":
 			g.rt("map_update", nil, recv.r, args[0].r)
 			return void

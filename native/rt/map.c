@@ -205,16 +205,18 @@ u64 map_key(Map *m, i64 i) { return m->es[i].k; }
 u64 map_val(Map *m, i64 i) { return m->es[i].v; }
 
 List *map_keys(Map *m) {
-    List *l = list_new(0, 8, m->kkind);
+    List *l = list_new(m->count, m->kd->kind == K_BOOL ? 1 : 8, m->kkind);
+    i64 j = 0;
     for (i64 i = 0; i < m->n; i++)
-        if (m->es[i].h) list_push(l, m->es[i].k);
+        if (m->es[i].h) list_set(l, j++, m->es[i].k);
     return l;
 }
 
-List *map_values(Map *m) {
-    List *l = list_new(0, 8, m->vkind);
+List *map_values(Map *m, i64 esz) {
+    List *l = list_new(m->count, esz, m->vkind);
+    i64 j = 0;
     for (i64 i = 0; i < m->n; i++)
-        if (m->es[i].h) list_push(l, m->es[i].v);
+        if (m->es[i].h) list_set(l, j++, m->es[i].v);
     return l;
 }
 

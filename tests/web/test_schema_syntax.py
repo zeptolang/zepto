@@ -232,6 +232,20 @@ fn main() {
 code, out, err = run("run", NAMES, "names.zepto")
 if code != 0 or out != "[6, 1] m false\n1 7 x true 1\n": fail("was, drop and migrate as names", out + err)
 
+# a program that serves has empty tables until serve() has read the stored rows: using one before is an error
+EARLY = """table Log { text: str }
+fn count() -> int { return len(Log) }
+fn main() {
+    if count() == 0 { print("empty") }
+    serve(port=1, data="data")
+}
+"""
+code, out, err = run("run", EARLY, "early.zepto")
+if code != 1 or out != "" or "table `Log` is used before serve() has read the stored rows" not in err or "early.zepto:2" not in err: fail("a table used before serve()", out + err)
+for early in ["Log.add(text=\"x\")", "print(Log.find(text=\"x\"))", "print(Log.get(1))", "for l in Log { print(l.text) }"]:
+    code, out, err = run("run", EARLY.replace('if count() == 0 { print("empty") }', early), "early.zepto")
+    if code != 1 or "is used before serve()" not in err: fail(f"`{early}` before serve()", out + err)
+
 shutil.rmtree(tmp)
 if not bad: print("schema syntax: ok")
 sys.exit(bad)

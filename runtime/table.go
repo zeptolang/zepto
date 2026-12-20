@@ -41,9 +41,20 @@ var tx struct {
 	logged  map[any]bool
 }
 
-func (t *Table[T]) list() *List[*T] { return &List[*T]{slices.Clone(t.rows)} }
+// dataOpened says that serve() has read the stored rows.
+var dataOpened bool
 
-func (t *Table[T]) get(id int) Opt[*T] { r := t.byID[id]; return Opt[*T]{r, r != nil} }
+// ready fails where a program that serves uses a table before serve() has read the stored rows: the
+// table would look empty, and what the program then decides would be wrong.
+func (t *Table[T]) ready() {
+	if declared.serves && !dataOpened && !inTest {
+		failf("table `%s` is used before serve() has read the stored rows, so it would look empty: use tables in routes, and write a `migrate` to change stored rows at the start", t.name)
+	}
+}
+
+func (t *Table[T]) list() *List[*T] { t.ready(); return &List[*T]{slices.Clone(t.rows)} }
+
+func (t *Table[T]) get(id int) Opt[*T] { t.ready(); r := t.byID[id]; return Opt[*T]{r, r != nil} }
 
 func (t *Table[T]) position(id int) (int, bool) {
 	return slices.BinarySearchFunc(t.rows, id, func(r *T, id int) int { return *t.id(r) - id })
@@ -133,6 +144,7 @@ func (t *Table[T]) conflict(r *T) string {
 }
 
 func (t *Table[T]) add(r *T) *T {
+	t.ready()
 	last := t.last
 	*t.id(r) = last + 1
 	*r = t.copy(r) // lists in the new row are its own
@@ -241,6 +253,7 @@ func (t *Table[T]) note(r *T) {
 }
 
 func (t *Table[T]) match(names []string, _ any, vals ...any) []*T {
+	t.ready()
 	if len(names) == 0 {
 		return t.rows
 	}
@@ -382,6 +395,7 @@ func (t *Table[T]) collision() (col, value string, a, b int) {
 
 // openData reads the tables from a directory and keeps its file open for changes.
 func openData(dir string) {
+	dataOpened = true
 	check(os.MkdirAll(dir, 0o700))
 	for _, t := range tables {
 		if t.size() > 0 {
@@ -390,8 +404,6 @@ func openData(dir string) {
 	}
 	startJournal(openJournal(dir))
 }
-
-func (t *Table[T]) reset() { t.rows, t.byID, t.index, t.last = nil, nil, nil, 0 }
 
 func quoteJSON(s string) string {
 	w := &jsonWriter{}

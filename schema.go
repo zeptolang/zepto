@@ -377,6 +377,23 @@ func (g *gen) declaredAt(p Pos) string { return g.prog.Files[p.File].Name + ":" 
 // schema declares the tables with everything that decides how stored rows are read: columns, types
 // all the way down, `was`, `drop` and the migrates. Each declaration is one line of Go.
 func (g *gen) schema(p *Program) {
+	serves := false // the program calls serve(), which reads the stored rows: before that its tables are empty
+	look := func(f *FnDecl) {
+		visit(f.Body, func(n any) bool {
+			if c, ok := n.(*Call); ok {
+				id, _ := c.Fn.(*Ident)
+				serves = serves || id != nil && id.Name == "serve" && id.Sym == nil
+			}
+			return true
+		})
+	}
+	for _, f := range p.Fns {
+		look(f)
+	}
+	visitMethods(p, look)
+	if serves && p.tables() {
+		g.emit("func init() { declared.serves = true }")
+	}
 	for _, s := range p.Structs {
 		if s.Table {
 			g.emit("func init() { declared.tables = append(declared.tables, &schemaTable{name: %q, was: %q, at: %q, cols: []schemaCol{%s}}) }",

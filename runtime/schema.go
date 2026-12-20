@@ -47,6 +47,7 @@ type schemaMigrate struct {
 // (the = marks a field with a default) or "enum{Dot, Circle(r: float), Pair(int, int)}".
 var declared = struct {
 	tables   []*schemaTable
+	serves   bool // the program calls serve()
 	types    map[string]string
 	drops    []schemaDrop
 	migrates []*schemaMigrate

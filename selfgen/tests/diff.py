@@ -65,7 +65,9 @@ def main():
         elif a[i] == "--keep": keep = os.path.abspath(a[i + 1])
         elif a[i] == "--only": only = a[i + 1]
         elif a[i] == "--bin": bins = a[i + 1] == "1"
-        elif a[i] == "--part": part = [int(x) for x in a[i + 1].split("/")]  # K/N: every N-th program from the K-th
+        elif a[i] == "--part":  # K/N: the programs whose number in their set, counted from 0, is K modulo N
+            part = [int(x) for x in a[i + 1].split("/")]
+            if len(part) != 2 or part[1] < 1 or not 0 <= part[0] < part[1]: sys.exit(f"--part K/N needs 0 <= K < N, not {a[i + 1]}")
         else: sys.exit(__doc__)
         i += 2
     sys.argv = [sys.argv[0]]
@@ -97,6 +99,7 @@ def main():
     if part:
         sets = [(n, items[part[0]::part[1]]) for n, items in sets]
         incomplete.append(f"part {part[0]}/{part[1]}")
+        print(f"part {part[0]}/{part[1]}: programs " + ", ".join(f"{n} {len(items)}" for n, items in sets), flush=True)
     if keep:
         os.makedirs(keep, exist_ok=True)
 

@@ -8,7 +8,8 @@
 #   bin/heavy selfgen/tests/diff.sh              everything (in the dev container)
 #   SAMPLE=10 selfgen/tests/diff.sh              about 10 programs of each set
 #   ONLY=tests selfgen/tests/diff.sh             one set
-#   PART=K/N ...                                 every N-th program of each set, from the K-th (short runs)
+#   PART=K/N ...                                 the programs numbered K, K+N, K+2N, ... of each set, counted from 0 (0 <= K < N);
+#                                                selfgen/tests/parts.sh N runs all N parts and counts them
 #   BIN=1 ...                                    also cmp the executables of zc build and zepto build --native, both targets
 # Exit status 1 on any difference (KEEP=DIR keeps the sources and both texts), 3 if all matched but the run
 # was not complete (the last line says НЕПОЛНЫЙ ПРОГОН and why), 0 if complete and all the same.

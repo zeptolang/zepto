@@ -5,6 +5,8 @@
 #include "rt.h"
 #include "strings.h"
 
+u64 rt_clone(Desc *d, u64 v);
+
 List *list_new(i64 len, i64 esz, int kind);
 void *map_new(Desc *kd, i64 kkind, i64 vkind);
 void map_set(void *m, u64 k, u64 v);
@@ -454,7 +456,7 @@ static u64 conv(JNode *n, Desc *d) {
                 x[i] = conv(c, d->args[2 + 2 * i]);
                 Str *m = struct_check(d, i) ? struct_check(d, i)(x[i]) : 0;
                 if (m) broken(c, m);
-            } else if (struct_default(d, i)) x[i] = struct_default(d, i)();
+            } else if (struct_default(d, i)) x[i] = rt_clone(d->args[2 + 2 * i], struct_default(d, i)()); // a value of its own (0.2.4)
             else missing(n, name);
         }
         return (u64)x;

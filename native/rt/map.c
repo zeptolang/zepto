@@ -242,6 +242,63 @@ Map *map_copy(Map *m) {
     return r;
 }
 
+// rt_mutable is whether a value of the type can change: gen.clone of web.go gives a function for it.
+// Enums are not copied there, so not here either.
+i64 rt_mutable(Desc *d) {
+    switch (d->kind) {
+    case K_LIST:
+    case K_SET:
+    case K_MAP:
+    case K_STRUCT:
+        return 1;
+    case K_OPT:
+        return rt_mutable(d->args[0]);
+    case K_TUPLE:
+        for (i64 i = 0; i < d->n; i++)
+            if (rt_mutable(d->args[i])) return 1;
+    }
+    return 0;
+}
+
+List *list_copy(List *l);
+
+// rt_clone copies a value deeply where it can change, as gen.clone (web.go): the default of a field that
+// parse_json fills in is a value of its own, also when the default is a global (Zepto 0.2.4).
+u64 rt_clone(Desc *d, u64 v) {
+    if (!rt_mutable(d) || v == 0) return v; // an optional that is none
+    switch (d->kind) {
+    case K_LIST: {
+        List *r = list_copy((List *)v);
+        if (rt_mutable(d->args[0]))
+            for (i64 i = 0; i < r->len; i++) ((u64 *)r->data)[i] = rt_clone(d->args[0], ((u64 *)r->data)[i]);
+        return (u64)r;
+    }
+    case K_SET:
+        return (u64)map_copy((Map *)v);
+    case K_MAP: {
+        Map *r = map_copy((Map *)v);
+        if (rt_mutable(d->args[1]))
+            for (i64 i = 0; i < r->n; i++)
+                if (r->es[i].h) r->es[i].v = rt_clone(d->args[1], r->es[i].v);
+        return (u64)r;
+    }
+    case K_OPT: // what can change is a pointer: the optional is that pointer or 0
+        return rt_clone(d->args[0], v);
+    case K_TUPLE: {
+        u64 *t = rt_alloc(8 * d->n, SCAN), *x = (u64 *)v;
+        for (i64 i = 0; i < d->n; i++) t[i] = rt_clone(d->args[i], x[i]);
+        return (u64)t;
+    }
+    case K_STRUCT: {
+        i64 n = d->n > 0 ? d->n : 1;
+        u64 *c = rt_alloc(8 * n, SCAN), *x = (u64 *)v;
+        for (i64 i = 0; i < d->n; i++) c[i] = rt_clone(d->args[2 + 2 * i], x[i]);
+        return (u64)c;
+    }
+    }
+    return v;
+}
+
 i64 eqMap(Map *a, Map *b, Desc *vd) {
     if (a->count != b->count) return 0;
     for (i64 i = 0; i < a->n; i++) {

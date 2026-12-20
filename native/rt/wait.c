@@ -6,6 +6,7 @@
 #define LINUX (rt_os == 0)
 
 i64 (*rt_wait_loop)(FdWait *w, i64 n, i64 ms);
+Str *rt_wait_why;
 
 i64 rt_now(void) {
     if (LINUX) {
@@ -27,6 +28,9 @@ i64 rt_wait_poll(FdWait *w, i64 n, i64 ms) {
         i32 fd;
         short events, revents;
     } p[WAIT_MAX]; // struct pollfd: POLLIN is 1 and POLLOUT is 4 on both systems
+    if (n < 0) n = 0;
+    if (n > WAIT_MAX) n = WAIT_MAX;
+    if (ms < 0) ms = 0;
     if (ms > 1000000000) ms = 1000000000;
     for (i64 i = 0; i < n; i++) {
         p[i].fd = (i32)w[i].fd, p[i].revents = 0;

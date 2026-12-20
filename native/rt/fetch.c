@@ -4,6 +4,7 @@
 // read_head and read_body, which also write the request (fill). Waiting: net_wait (dns.c), nothing else.
 //
 // Where it leaves Go on purpose:
+//   - a password in the address (http://u:p@h) is replaced by xxxxx in error messages (Go shows it);
 //   - a 3xx answer whose Location cannot be read is an answer like any other (Go: an error, although fetch
 //     follows no redirect);
 //   - a space in the query is sent as %20 (Go sends it as it is, which breaks the first line of the request);
@@ -35,6 +36,7 @@ extern bool rt_arena_on;
 
 #define LIMIT ((i64)10 << 20)      // of the body (fetchLimit of runtime/web.go)
 #define HEAD_LIMIT ((i64)10 << 20) // of all header lines, those of 1xx answers included (net/http)
+#define MAX_HEADERS 65536          // distinct header names in one answer
 #define SECOND ((i64)1000000000)
 
 i64 (*rt_fetch_changed)(void);
@@ -59,11 +61,13 @@ static bool in_set(u8 c, const char *set) {
     return false;
 }
 
-static bool is(Str *s, const char *t) {
-    i64 n = 0;
-    while (t[n]) n++;
-    return s->len == n && memcmp(s->p, t, n) == 0;
+static bool is_mem(const u8 *p, i64 n, const char *t) {
+    i64 k = 0;
+    while (t[k]) k++;
+    return n == k && memcmp(p, t, k) == 0;
 }
+
+static bool is(Str *s, const char *t) { return is_mem(s->p, s->len, t); }
 
 static bool is_fold(const u8 *p, i64 len, const char *t) {
     i64 n = 0;
@@ -72,7 +76,7 @@ static bool is_fold(const u8 *p, i64 len, const char *t) {
     return n == len;
 }
 
-static Str *part(const u8 *p, i64 from, i64 to) { return str_new(p + from, to - from); }
+static Str *part(const u8 *p, i64 from, i64 to) { return to > from ? str_new(p + from, to - from) : S(""); }
 
 static bool tchar(u8 c) { return alnum(c) || in_set(c, "!#$%&'*+-.^_`|~"); }
 
@@ -116,19 +120,23 @@ static Str *quoted(const char *what, const u8 *p, i64 n) { // what "..."
     return buf_done(&b);
 }
 
+static void canonical_in_place(u8 *p, i64 n) {
+    for (i64 i = 0; i < n; i++)
+        if (!tchar(p[i])) return;
+    bool up = true;
+    for (i64 i = 0; i < n; i++) {
+        if (up && p[i] >= 'a' && p[i] <= 'z') p[i] -= 32;
+        else if (!up) p[i] = low(p[i]);
+        up = p[i] == '-';
+    }
+}
+
 // textproto.CanonicalMIMEHeaderKey: content-type is Content-Type; a name with other characters stays
 static Str *canonical(const u8 *p, i64 n) {
     u8 *b;
     Str *r = str_buf(n, &b);
-    memcpy(b, p, n);
-    for (i64 i = 0; i < n; i++)
-        if (!tchar(p[i])) return r;
-    bool up = true;
-    for (i64 i = 0; i < n; i++) {
-        if (up && b[i] >= 'a' && b[i] <= 'z') b[i] -= 32;
-        else if (!up) b[i] = low(b[i]);
-        up = b[i] == '-';
-    }
+    if (n > 0) memcpy(b, p, n);
+    canonical_in_place(b, n);
     return r;
 }
 
@@ -138,7 +146,7 @@ static bool space(u8 c) { return c == ' ' || c == '\t'; }
 static Str *trimmed(const u8 *p, i64 n) {
     while (n && (space(*p) || *p == '\r' || *p == '\n')) p++, n--;
     while (n && (space(p[n - 1]) || p[n - 1] == '\r' || p[n - 1] == '\n')) n--;
-    return str_new(p, n);
+    return n ? str_new(p, n) : S("");
 }
 
 // httpguts.HeaderValuesContainsToken in "a, b" (the values of several lines have been joined like that)
@@ -311,7 +319,7 @@ static Address *address_parse(Str *s) {
     a->path = path;
     if (q < n) { // Go sends a space in the query as it is, which breaks the line of the request: %20
         Buf o = {0};
-        buf_str(&o, path);
+        if (path->len > 0) buf_str(&o, path);
         if (path->len == 0) buf_c(&o, "/");
         for (i64 k = q; k < n; k++) {
             if (p[k] == ' ') buf_c(&o, "%20");
@@ -342,6 +350,7 @@ typedef struct Http {
     i64 seg;             // 0, 1, or 2 when all has been written
     i64 hold;            // Expect: 100-continue: the body waits for an answer or for this time; 0: no
     i64 werr;            // writing failed with this; the answer may have come before that
+    i64 rerr;            // reading ended with this (R_EOF or < 0); never read or wait again
     u8 *in;
     i64 a, b, cap;       // in[a..b) has not been used yet
     i64 limit;           // bytes that may still be read
@@ -385,13 +394,14 @@ static Str *wire_error(Http *h, i64 r, const char *op) {
 // Reads more, and writes what is left of the request meanwhile. The number of new bytes, 0 at the end of
 // the connection, or what went wrong.
 static i64 fill(Http *h) {
+    if (h->rerr) return h->rerr == R_EOF ? 0 : h->rerr;
     if (h->limit <= 0) return R_TOO_LONG;
     if (h->b == h->cap) {
         if (h->a > h->cap / 2) {
-            memmove(h->in, h->in + h->a, h->b - h->a);
+            if (h->b > h->a) memmove(h->in, h->in + h->a, h->b - h->a);
         } else {
             u8 *n = rt_alloc(h->cap * 2, ATOMIC);
-            memcpy(n, h->in + h->a, h->b - h->a);
+            if (h->b > h->a) memcpy(n, h->in + h->a, h->b - h->a);
             h->in = n, h->cap *= 2;
         }
         h->b -= h->a, h->a = 0;
@@ -407,14 +417,14 @@ static i64 fill(Http *h) {
             h->b += r, h->limit -= r, h->any = true;
             return r;
         }
-        if (r != WIRE_WANT_READ && r != WIRE_WANT_WRITE) return r;
+        if (r != WIRE_WANT_READ && r != WIRE_WANT_WRITE) return h->rerr = r ? r : R_EOF, r;
         want |= r == WIRE_WANT_READ ? WAIT_READ : WAIT_WRITE;
         bool held = h->seg == 1 && h->hold;
         FdWait w = {h->w.fd, want, 0};
         r = net_wait(&w, 1, held && h->hold < h->until ? h->hold : h->until);
-        if (r == NET_STOP) return r;
+        if (r == NET_STOP) return h->rerr = r;
         i64 now = rt_now();
-        if (now >= h->until) return NET_TIMEOUT;
+        if (now >= h->until) return h->rerr = NET_TIMEOUT;
         if (held && now >= h->hold) h->hold = 0; // a second without 100 Continue: the body goes out
     }
 }
@@ -441,24 +451,37 @@ static i64 read_line(Http *h, i64 *from, i64 *len) {
 
 typedef struct Field {
     Str *key;
-    Str *first;  // the first value
-    Buf all;     // all of them, with ", " between
-    List *more;  // of Str *: all of them, when there are several
-    bool gone;   // not shown to the program
+    Str *first;   // the first value
+    Buf all;      // all of them, with ", " between (used only when there are several)
+    List *more;   // of Str *: all of them, only for Transfer-Encoding and Content-Length
+    bool has_all; // all holds the joined values
+    bool gone;    // not shown to the program
 } Field;
 
 typedef struct Head {
     i64 status, major, minor;
     Field *f;
     i64 n, cap;
-    void *index;  // {key: 1 + its place in f}
-    i64 length;   // of the body: -1 not known
+    void *index;                // {key: its place in f}; 0 when empty or skipped 1xx
+    i64 length;                 // of the body: -1 not known
     bool chunked, unsized, raw; // raw: after 101, everything that comes
     bool close;                 // the server closes the connection after this answer
+    bool skip;                  // 1xx answer to be discarded: only TE, CL and Trailer matter
 } Head;
 
+static Str *field_all(Field *f) { return f->has_all ? buf_done(&f->all) : f->first; }
+
 static Field *field(Head *d, const char *key) {
-    u64 *i = map_find(d->index, (u64)str_c(key));
+    if (d->skip) {
+        for (i64 i = 0; i < d->n; i++)
+            if (!d->f[i].gone && is(d->f[i].key, key)) return &d->f[i];
+        return 0;
+    }
+    if (!d->index) return 0;
+    i64 n = 0;
+    while (key[n]) n++;
+    Str probe = {n, (const u8 *)key};
+    u64 *i = map_find(d->index, (u64)&probe);
     Field *f = i ? &d->f[*i] : 0;
     return f && !f->gone ? f : 0;
 }
@@ -468,31 +491,55 @@ static void drop(Head *d, const char *key) {
     if (f) f->gone = true;
 }
 
-static void add_field(Head *d, Str *key, Str *value) {
-    u64 *i = map_find(d->index, (u64)key);
-    if (i) {
-        Field *f = &d->f[*i];
+static i64 add_field(Http *h, Head *d, const u8 *kp, i64 kn, const u8 *vp, i64 vn) {
+    bool need_more = is_mem(kp, kn, "Transfer-Encoding") || is_mem(kp, kn, "Content-Length");
+    Field *f = 0;
+    if (d->skip) {
+        if (!need_more && !is_mem(kp, kn, "Trailer")) return 1;
+        for (i64 i = 0; i < d->n; i++)
+            if (d->f[i].key->len == kn && memcmp(d->f[i].key->p, kp, kn) == 0) {
+                f = &d->f[i];
+                break;
+            }
+    } else if (d->index) {
+        Str probe = {kn, kp};
+        u64 *i = map_find(d->index, (u64)&probe);
+        if (i) f = &d->f[*i];
+    }
+    if (f) {
+        if (!f->has_all) {
+            f->has_all = true;
+            if (f->first->len > 0) buf_str(&f->all, f->first);
+        }
         buf_c(&f->all, ", ");
-        buf_str(&f->all, value);
-        if (!f->more) f->more = list_new(0, 8, SCAN), list_push(f->more, (u64)f->first);
-        list_push(f->more, (u64)value);
-        return;
+        if (vn > 0) buf_add(&f->all, vp, vn);
+        if (need_more) {
+            if (!f->more) f->more = list_new(0, 8, SCAN), list_push(f->more, (u64)f->first);
+            Str *sv = vn == f->first->len && (vn == 0 || memcmp(vp, f->first->p, vn) == 0) ? f->first : (vn ? str_new(vp, vn) : S(""));
+            list_push(f->more, (u64)sv);
+        }
+        return 1;
     }
-    if (d->n == d->cap) {
-        Field *n = rt_alloc(2 * d->cap * (i64)sizeof(Field), SCAN);
-        memcpy(n, d->f, d->n * sizeof(Field));
-        d->f = n, d->cap *= 2;
+    if (!d->skip) {
+        if (d->n >= MAX_HEADERS) return text_error(h, S("too many response headers"));
+        if (!d->index) d->cap = 16, d->f = rt_alloc(d->cap * (i64)sizeof(Field), SCAN), d->index = new_headers();
+        else if (d->n == d->cap) {
+            Field *n = rt_alloc(2 * d->cap * (i64)sizeof(Field), SCAN);
+            memcpy(n, d->f, d->n * sizeof(Field));
+            d->f = n, d->cap *= 2;
+        }
     }
-    map_set(d->index, (u64)key, (u64)d->n);
-    Field *f = &d->f[d->n++];
-    f->key = key, f->first = value;
-    buf_str(&f->all, value);
+    Str *key = str_new(kp, kn), *val = vn ? str_new(vp, vn) : S("");
+    if (!d->skip) map_set(d->index, (u64)key, (u64)d->n);
+    f = &d->f[d->n++];
+    f->key = key, f->first = val;
+    return 1;
 }
 
 static i64 bad_line(Http *h, const char *what, const u8 *p, i64 n) { return text_error(h, quoted(what, p, n)); }
 
 // textproto.readMIMEHeader: the fields up to the empty line. d may be 0 (trailers: checked, not kept).
-static i64 read_fields(Http *h, Head *d) {
+static i64 read_fields(Http *h, Head *d, Buf *line) {
     i64 from, len, r;
     if (h->a == h->b && (r = fill(h)) <= 0) return r ? r : R_EOF;
     if (space(h->in[h->a])) {
@@ -506,42 +553,54 @@ static i64 read_fields(Http *h, Head *d) {
         bool colon = false;
         for (i64 i = 0; i < len; i++) colon = colon || h->in[from + i] == ':';
         if (!colon) return bad_line(h, "malformed MIME header: missing colon:", h->in + from, len);
-        Buf line = {0}; // with its continuations
-        const u8 *p = h->in + from;
-        while (len && space(p[len - 1])) len--;
-        while (len && space(*p)) p++, len--;
-        buf_add(&line, p, len);
-        for (;;) {
-            i64 skipped = 0;
-            for (;;) {
-                if (h->a == h->b && fill(h) <= 0) break; // the error comes again with the next line
-                if (!space(h->in[h->a])) break;
-                h->a++, skipped++;
-            }
-            if (!skipped) break;
-            if ((r = read_line(h, &from, &len)) < 0) return r;
-            p = h->in + from;
+        u8 *lp;
+        i64 ln;
+        if (h->a < h->b && !space(h->in[h->a])) {
+            lp = h->in + from, ln = len;
+            while (ln && space(lp[ln - 1])) ln--;
+            while (ln && space(*lp)) lp++, ln--;
+        } else {
+            line->n = 0;
+            const u8 *p = h->in + from;
             while (len && space(p[len - 1])) len--;
             while (len && space(*p)) p++, len--;
-            buf_c(&line, " ");
-            buf_add(&line, p, len);
+            if (len > 0) buf_add(line, p, len);
+            for (;;) {
+                i64 skipped = 0;
+                for (;;) {
+                    if (h->a == h->b) {
+                        r = fill(h);
+                        if (r == NET_STOP || r == NET_TIMEOUT) return r;
+                        if (r <= 0) break;
+                    }
+                    if (!space(h->in[h->a])) break;
+                    h->a++, skipped++;
+                }
+                if (!skipped) break;
+                if ((r = read_line(h, &from, &len)) < 0) return r;
+                p = h->in + from;
+                while (len && space(p[len - 1])) len--;
+                while (len && space(*p)) p++, len--;
+                buf_c(line, " ");
+                if (len > 0) buf_add(line, p, len);
+            }
+            lp = line->p, ln = line->n;
         }
-        if (line.n == 0) return 1;
+        if (ln == 0) return 1;
         i64 k = 0;
         bool ok = true;
-        while (k < line.n && line.p[k] != ':') {
-            ok = ok && (tchar(line.p[k]) || line.p[k] == ' ');
+        while (k < ln && lp[k] != ':') {
+            ok = ok && (tchar(lp[k]) || lp[k] == ' ');
             k++;
         }
-        ok = ok && k > 0 && k < line.n;
-        Str *key = canonical(line.p, k);
-        if (ok) memcpy(line.p, key->p, k); // the messages of Go show the name like that
-        for (i64 i = k + 1; i < line.n && ok; i++) ok = line.p[i] >= 0x80 || line.p[i] == '\t' || (line.p[i] >= ' ' && line.p[i] != 0x7f);
-        if (!ok) return bad_line(h, "malformed MIME header line:", line.p, line.n);
+        ok = ok && k > 0 && k < ln;
+        if (ok) canonical_in_place(lp, k); // the messages of Go show the name like that
+        for (i64 i = k + 1; i < ln && ok; i++) ok = lp[i] >= 0x80 || lp[i] == '\t' || (lp[i] >= ' ' && lp[i] != 0x7f);
+        if (!ok) return bad_line(h, "malformed MIME header line:", lp, ln);
         if (!d) continue;
         i64 v = k + 1;
-        while (v < line.n && space(line.p[v])) v++;
-        add_field(d, key, part(line.p, v, line.n));
+        while (v < ln && space(lp[v])) v++;
+        if ((r = add_field(h, d, lp, k, lp + v, ln - v)) < 0) return r;
     }
 }
 
@@ -588,8 +647,7 @@ static i64 measure(Http *h, Head *d, bool head_method) {
                 Str *v = ((Str **)f->more->data)[i];
                 if (!strEq(first, trimmed(v->p, v->len))) return text_error(h, rt_sprintf("http: message cannot contain multiple Content-Length headers; got %s", quoted_list(f->more)));
             }
-            f->all = (Buf){0};
-            buf_str(&f->all, first);
+            f->first = first, f->has_all = false;
         }
         if ((r = parse_length(h, first, &length)) < 0) return r;
     }
@@ -598,10 +656,10 @@ static i64 measure(Http *h, Head *d, bool head_method) {
     else if (d->chunked) drop(d, "Content-Length"), length = -1;
     if (d->chunked && (f = field(d, "Trailer"))) {
         f->gone = true;
-        Buf *t = &f->all;
-        for (i64 s = 0; s <= t->n;) {
+        Str *t = field_all(f);
+        for (i64 s = 0; s <= t->len;) {
             i64 e = s;
-            while (e < t->n && t->p[e] != ',') e++;
+            while (e < t->len && t->p[e] != ',') e++;
             Str *key = trimmed(t->p + s, e - s);
             key = canonical(key->p, key->len);
             if (is(key, "Transfer-Encoding") || is(key, "Trailer") || is(key, "Content-Length")) return bad_line(h, "bad trailer key", key->p, key->len);
@@ -615,9 +673,8 @@ static i64 measure(Http *h, Head *d, bool head_method) {
 }
 
 // http.ReadResponse: one answer up to its body
-static i64 read_head(Http *h, Head *d, bool head_method) {
+static i64 read_head(Http *h, Head *d, bool head_method, Buf *scratch) {
     memset(d, 0, sizeof *d);
-    d->cap = 16, d->f = rt_alloc(d->cap * (i64)sizeof(Field), SCAN), d->index = new_headers();
     i64 from, len, r = read_line(h, &from, &len);
     if (r < 0) return r;
     const u8 *p = h->in + from;
@@ -637,25 +694,36 @@ static i64 read_head(Http *h, Head *d, bool head_method) {
     if (!ok) return bad_line(h, "malformed HTTP status code", p + s, e - s);
     if (sp != 8 || memcmp(p, "HTTP/", 5) || p[6] != '.' || p[5] < '0' || p[5] > '9' || p[7] < '0' || p[7] > '9') return bad_line(h, "malformed HTTP version", p, sp);
     d->major = p[5] - '0', d->minor = p[7] - '0';
-    if ((r = read_fields(h, d)) < 0) return r;
-    Field *f = field(d, "Pragma");
-    if (f && is(f->first, "no-cache") && !field(d, "Cache-Control")) add_field(d, S("Cache-Control"), S("no-cache"));
-    f = field(d, "Connection"); // shouldClose: "Connection: close" is not shown
-    Str *c = f ? buf_done(&f->all) : 0;
-    bool old = d->major < 1 || (d->major == 1 && d->minor == 0);
-    d->close = d->major < 1 || has_token(c, "close") || (old && !has_token(c, "keep-alive"));
-    if (f && d->close && !old) f->gone = true;
-    if ((r = measure(h, d, head_method)) < 0) return r;
-    return 1;
+    Field skip_f[3];
+    if (d->status / 100 == 1 && d->status != 101) {
+        memset(skip_f, 0, sizeof skip_f);
+        d->skip = true, d->f = skip_f, d->cap = 3;
+    }
+    if ((r = read_fields(h, d, scratch)) < 0) goto out;
+    if (!d->skip) {
+        Field *f = field(d, "Pragma");
+        if (f && is(f->first, "no-cache") && !field(d, "Cache-Control"))
+            if ((r = add_field(h, d, (const u8 *)"Cache-Control", 13, (const u8 *)"no-cache", 8)) < 0) return r;
+        f = field(d, "Connection"); // shouldClose: "Connection: close" is not shown
+        Str *c = f ? field_all(f) : 0;
+        bool old = d->major < 1 || (d->major == 1 && d->minor == 0);
+        d->close = d->major < 1 || has_token(c, "close") || (old && !has_token(c, "keep-alive"));
+        if (f && d->close && !old) f->gone = true;
+    }
+    r = measure(h, d, head_method);
+out:
+    if (d->skip) d->f = 0, d->n = d->cap = 0;
+    return r;
 }
 
 // The final answer: those with 1xx before it are skipped, but 101 is one.
 static i64 read_answer(Http *h, Head *d, bool head_method) {
     i64 r;
+    Buf scratch = {0};
     h->limit = HEAD_LIMIT;
     if ((r = fill(h)) <= 0) return r ? r : R_EOF; // before the first byte: its error is given as it is
     do {
-        if ((r = read_head(h, d, head_method)) < 0) {
+        if ((r = read_head(h, d, head_method, &scratch)) < 0) {
             if (r == NET_TIMEOUT || r == NET_STOP) return r;
             if (h->limit <= 0) return text_error(h, S("net/http: HTTP/1.x transport connection broken: net/http: server response headers exceeded 10485760 bytes; aborted"));
             return text_error(h, rt_sprintf("net/http: HTTP/1.x transport connection broken: %s", r == R_EOF ? S("unexpected EOF") : wire_error(h, r, "read")));
@@ -665,24 +733,24 @@ static i64 read_answer(Http *h, Head *d, bool head_method) {
     h->limit = (i64)1 << 62;
     if (h->hold) h->hold = (i64)1 << 62; // a final answer instead of 100 Continue: the body is not wanted
     Field *f = field(d, "Upgrade"), *c = field(d, "Connection");
-    if (d->status == 101 && f && f->first->len && c && has_token(buf_done(&c->all), "Upgrade")) d->raw = true;
+    if (d->status == 101 && f && f->first->len && c && has_token(field_all(c), "Upgrade")) d->raw = true;
     return 1;
 }
 
 // --- the body ---
 
-// Takes up to n bytes of what comes into out; at most LIMIT + 1 in all. The number, or an error; 0 at the end.
-static i64 take(Http *h, Buf *out, i64 n) {
+// Takes up to n bytes of what comes into out; at most cap + 1 in all. The number, or an error; 0 at the end.
+static i64 take(Http *h, Buf *out, i64 n, i64 cap) {
     if (h->a == h->b) {
         h->a = h->b = 0;
         if (h->cap < 1 << 16 && n > h->cap) h->in = rt_alloc(1 << 16, ATOMIC), h->cap = 1 << 16;
         i64 r = fill(h);
         if (r <= 0) return r;
     }
-    i64 have = h->b - h->a, left = LIMIT + 1 - out->n;
+    i64 have = h->b - h->a, left = cap + 1 - out->n;
     if (n > have) n = have;
     if (n > left) n = left;
-    buf_add(out, h->in + h->a, n);
+    if (n > 0) buf_add(out, h->in + h->a, n);
     h->a += n;
     return n;
 }
@@ -697,7 +765,7 @@ static i64 peek(Http *h, i64 k) {
     return k;
 }
 
-static i64 read_chunks(Http *h, Buf *out) {
+static i64 read_chunks(Http *h, Buf *out, i64 cap) {
     i64 excess = 0, r;
     for (;;) {
         i64 n = 0; // the line with the size: at most 4,096 bytes, ended by CR LF
@@ -731,9 +799,9 @@ static i64 read_chunks(Http *h, Buf *out) {
         if (excess < 0) excess = 0;
         if (excess > 16 << 10) return text_error(h, S("chunked encoding contains too much non-data"));
         while (size > 0) {
-            r = take(h, out, size > (u64)1 << 40 ? (i64)1 << 40 : (i64)size);
+            r = take(h, out, size > (u64)1 << 40 ? (i64)1 << 40 : (i64)size, cap);
             if (r < 0) return r;
-            if (out->n > LIMIT) return 1;
+            if (out->n > cap) return 1;
             if (r == 0) return text_error(h, S("unexpected EOF"));
             size -= (u64)r;
         }
@@ -759,23 +827,24 @@ static i64 read_trailer(Http *h) {
         if (r < k) return text_error(h, S("http: suspiciously long trailer after chunked body"));
         if (memcmp(h->in + h->a + k - 4, "\r\n\r\n", 4) == 0) break;
     }
-    r = read_fields(h, 0);
+    Buf scratch = {0};
+    r = read_fields(h, 0, &scratch);
     return r == R_EOF ? text_error(h, S("http: unexpected EOF reading trailer")) : r;
 }
 
-static i64 read_body(Http *h, Head *d, Buf *out) {
+static i64 read_body(Http *h, Head *d, Buf *out, i64 cap) {
     i64 r;
     if (d->chunked) {
-        if ((r = read_chunks(h, out)) < 0) return r;
-        return out->n > LIMIT ? 1 : read_trailer(h);
+        if ((r = read_chunks(h, out, cap)) < 0) return r;
+        return out->n > cap ? 1 : read_trailer(h);
     }
     if (d->unsized || d->raw) {
-        while (out->n <= LIMIT && (r = take(h, out, LIMIT + 1)) != 0)
+        while (out->n <= cap && (r = take(h, out, cap + 1, cap)) != 0)
             if (r < 0) return r;
         return 1;
     }
-    for (i64 left = d->length; left > 0 && out->n <= LIMIT; left -= r) {
-        r = take(h, out, left);
+    for (i64 left = d->length; left > 0 && out->n <= cap; left -= r) {
+        r = take(h, out, left, cap);
         if (r < 0) return r;
         if (r == 0) return text_error(h, S("unexpected EOF"));
     }
@@ -923,7 +992,7 @@ static i64 inflate(Inflate *z) {
             z->at += 4;
             if ((n ^ 0xffff) != (p[2] | p[3] << 8)) return Z_BAD;
             i64 have = z->n - z->at < n ? z->n - z->at : n;
-            buf_add(z->out, z->p + z->at, have);
+            if (have > 0) buf_add(z->out, z->p + z->at, have);
             z->at += have;
             if (z->out->n > LIMIT) return 0;
             if (have < n) return Z_END;
@@ -1035,7 +1104,8 @@ static i64 gunzip(Http *h, Buf *in, Buf *out) {
         if (r == Z_BAD) return text_error(h, rt_sprintf("flate: corrupt input before offset %d", z->at - z->start));
         at = z->at;
         if (n - at < 8) return R_EOF;
-        if (le32(p + at) != crc32(0, out->p + from, out->n - from) || le32(p + at + 4) != (u32)(out->n - from)) return text_error(h, S("gzip: invalid checksum"));
+        u32 crc = out->n > from ? crc32(0, out->p + from, out->n - from) : 0;
+        if (le32(p + at) != crc || le32(p + at + 4) != (u32)(out->n - from)) return text_error(h, S("gzip: invalid checksum"));
         at += 8;
     }
     return 0;
@@ -1096,14 +1166,15 @@ static void racer_failed(Racer *r, const char *call, i64 e, i64 port) {
 //   - if it fails before the first byte of an answer, a request that may be repeated (GET, HEAD, OPTIONS,
 //     TRACE) is sent again on a new one; any other only if none of its bytes went out;
 //   - other methods take only one that was busy less than a second ago, and that has either served two
-//     requests or stayed open for 5 ms: some servers close after every answer without saying so. (Go takes
-//     any, and fails with "http: server closed idle connection" when it is closed at that moment.)
+//     requests or stayed open for a quarter of a second: some servers close after every answer without saying
+//     so, and under load their close can come many milliseconds later. (Go takes any, and fails with
+//     "http: server closed idle connection" or a reset when it is closed at that moment.)
 // One thread: what is taken is out of the pool until it is put back.
 
 enum { POOL = 100, POOL_HOST = 16 };
 #define IDLE (90 * SECOND)
 #define IDLE_OTHERS SECOND
-#define PROOF (SECOND / 200)
+#define PROOF (SECOND / 4)
 
 typedef struct Idle {
     Wire w;
@@ -1299,9 +1370,35 @@ static Str *build_request(Address *a, Str *method, Str *body, void *m, Str **key
     return buf_done(&b);
 }
 
+// Replaces any password in scheme://user:password@authority with xxxxx so errors never leak secrets.
+static Str *safe_url(Str *url) {
+    const u8 *p = url->p;
+    i64 n = url->len, from = -1;
+    for (i64 i = 0; i < n; i++) {
+        if (p[i] == '/' || p[i] == '?' || p[i] == '#') {
+            if (p[i] == '/' && i + 1 < n && p[i + 1] == '/' && (i == 0 || p[i - 1] == ':')) from = i + 2;
+            break;
+        }
+    }
+    if (from < 0) return url;
+    i64 end = from;
+    while (end < n && p[end] != '/' && p[end] != '?' && p[end] != '#') end++;
+    i64 at = last_of(p + from, end - from, '@') + from;
+    if (at < from) return url;
+    i64 colon = from;
+    while (colon < at && p[colon] != ':') colon++;
+    if (colon >= at) return url;
+    Buf b = {0};
+    buf_add(&b, p, colon + 1);
+    buf_c(&b, "xxxxx");
+    buf_add(&b, p + at, n - at);
+    return buf_done(&b);
+}
+
 static _Noreturn void fetch_fail(Str *url, f64 timeout, i64 r, Str *why) {
+    url = safe_url(url);
     if (r == NET_TIMEOUT) failf("fetch %s: no answer within %s seconds", url, float_g(timeout));
-    if (r == NET_STOP) failf("fetch %s: the service stops", url);
+    if (r == NET_STOP) failf("fetch %s: %s", url, rt_wait_why ? rt_wait_why : S("the service stops"));
     failf("fetch %s: %s", url, why);
 }
 
@@ -1311,7 +1408,7 @@ static Response *answer_of(Head *d, Str *body) {
     a->status = d->status, a->body = body, a->type = type ? type->first : S("");
     a->headers = new_headers();
     for (i64 i = 0; i < d->n; i++)
-        if (!d->f[i].gone) map_set(a->headers, (u64)d->f[i].key, (u64)buf_done(&d->f[i].all));
+        if (!d->f[i].gone) map_set(a->headers, (u64)d->f[i].key, (u64)field_all(&d->f[i]));
     return a;
 }
 
@@ -1340,16 +1437,19 @@ static i64 converse(Http *h, Str *head, Str *body, bool head_method, bool expect
     }
     Buf raw = {0}, *out = &raw;
     if (r == 1) {
-        r = read_body(h, d, &raw);
         Field *f = field(d, "Content-Encoding");
         bool has = d->chunked || d->unsized || d->length > 0;
-        if (gzip && has && !d->raw && f && is_fold(f->first->p, f->first->len, "gzip") && raw.n <= LIMIT && r != NET_TIMEOUT && r != NET_STOP) {
+        bool unpack = gzip && has && !d->raw && f && is_fold(f->first->p, f->first->len, "gzip");
+        i64 cap = unpack ? LIMIT + (128 << 10) : LIMIT;
+        r = read_body(h, d, &raw, cap);
+        if (unpack && r != NET_TIMEOUT && r != NET_STOP) {
             f->gone = true;
             drop(d, "Content-Length");
             Buf *plain = rt_alloc(sizeof(Buf), SCAN);
             Str *kept = h->why;
             i64 g = gunzip(h, &raw, plain);
             if (g == R_TEXT || plain->n > LIMIT) r = g == 0 ? 1 : g;
+            else if (raw.n > cap) r = text_error(h, S("the answer is larger than 10 MB"));
             else if (g == R_EOF && r == 1) r = text_error(h, S("unexpected EOF"));
             else if (r == R_TEXT) h->why = kept;
             out = plain;
@@ -1371,20 +1471,20 @@ static i64 converse(Http *h, Str *head, Str *body, bool head_method, bool expect
 
 static void connect_to(Http *h, Str *url, Str *name, i64 port, f64 timeout) {
     NetAddr *as = rt_alloc(DNS_MAX * sizeof(NetAddr), ATOMIC);
-    Str *why = 0;
+    Str *why = 0, *shown = safe_url(url);
     i64 n = 1, r;
     as->none = !name->len;
     if (name->len) {
         r = net_parse_ip(name->p, name->len, as);
-        if (r < 0) failf("fetch %s: native: the name of an interface in an address is not supported yet: write its number", url);
+        if (r < 0) failf("fetch %s: native: the name of an interface in an address is not supported yet: write its number", shown);
         if (r == 0) {
             n = dns_lookup(name, h->until, as, &why);
-            if (n < 0) fetch_fail(url, timeout, n, 0);
-            if (n == 0) failf("fetch %s: dial tcp: %s", url, why);
+            if (n < 0) fetch_fail(shown, timeout, n, 0);
+            if (n == 0) failf("fetch %s: dial tcp: %s", shown, why);
         }
     }
     r = net_dial(as, n, port, h->until, &why);
-    if (r < 0) fetch_fail(url, timeout, r, why);
+    if (r < 0) fetch_fail(shown, timeout, r, why);
     h->w.fd = r;
     i64 one = 1;
     sys_call(208, 105, r, 6, 1, (i64)&one, 4, 0); // TCP_NODELAY, as Go sets it
@@ -1393,15 +1493,16 @@ static void connect_to(Http *h, Str *url, Str *name, i64 port, f64 timeout) {
 
 static Response *fetch_now(Str *url, Str *method, Str *body, void *headers, f64 timeout) {
     i64 until = rt_now() + (i64)((timeout < 1e6 ? timeout : 1e6) * 1e9);
+    Str *shown = safe_url(url);
     Address *a = address_parse(url);
-    if (!a || (!is(a->scheme, "http") && !is(a->scheme, "https"))) failf("fetch %s: the address must start with http:// or https://", url);
+    if (!a || (!is(a->scheme, "http") && !is(a->scheme, "https"))) failf("fetch %s: the address must start with http:// or https://", shown);
     if (method->len == 0) method = S("GET");
-    if (!is_token(method)) failf("fetch %s: `%s` is not a method", url, method);
+    if (!is_token(method)) failf("fetch %s: `%s` is not a method", shown, method);
     Str *why = 0;
     i64 nkeys = 0;
     Str **keys = rt_alloc((*(i64 *)headers + 2) * 8, SCAN); // and Content-Type, Authorization
     void *m = request_headers(headers, body, keys, &nkeys, &why);
-    if (why) failf("fetch %s: %s", url, why);
+    if (why) failf("fetch %s: %s", shown, why);
     if (a->user && get(m, "Authorization")->len == 0) {
         if (!map_find(m, (u64)S("Authorization"))) {
             i64 j = nkeys++;
@@ -1416,11 +1517,11 @@ static Response *fetch_now(Str *url, Str *method, Str *body, void *headers, f64 
     wire.fd = -1, wire.host = a->name;
     wire_choose(&wire, https);
     for (i64 i = 0; i < a->name->len; i++)
-        if (a->name->p[i] >= 0x80) failf("fetch %s: native: a name with letters outside a-z is not supported yet: write it as the browser sends it, with xn--", url);
+        if (a->name->p[i] >= 0x80) failf("fetch %s: native: a name with letters outside a-z is not supported yet: write it as the browser sends it, with xn--", shown);
     Str *head = build_request(a, method, body, m, keys, nkeys, &gzip);
     i64 port = a->port->len ? 0 : https ? 443 : 80;
     for (i64 i = 0; i < a->port->len; i++) port = port > 65535 ? port : port * 10 + (a->port->p[i] - '0');
-    if (port > 65535) failf("fetch %s: dial tcp: address %s: invalid port", url, a->port);
+    if (port > 65535) failf("fetch %s: dial tcp: address %s: invalid port", shown, a->port);
     bool repeatable = is(method, "GET") || is(method, "HEAD") || is(method, "OPTIONS") || is(method, "TRACE");
     bool last = is(method, "CONNECT") || has_token(get(m, "Connection"), "close"), expects = has_token(get(m, "Expect"), "100-continue");
     Str *key = rt_sprintf("%s://%s:%d", a->scheme, a->name, port);
@@ -1430,7 +1531,7 @@ static Response *fetch_now(Str *url, Str *method, Str *body, void *headers, f64 
         h->until = until;
         if (last || again || !pool_take(h, key, repeatable)) {
             h->w = wire;
-            connect_to(h, url, a->name, port, timeout);
+            connect_to(h, shown, a->name, port, timeout);
         }
         i64 r = converse(h, head, body, is(method, "HEAD"), expects, gzip, &res, &why);
         if (r == 1 && h->keep && !last) pool_put(h, key);
@@ -1439,7 +1540,7 @@ static Response *fetch_now(Str *url, Str *method, Str *body, void *headers, f64 
         bool untouched = !h->any && r != NET_TIMEOUT && r != NET_STOP;
         if (h->reused && untouched && (repeatable || (h->seg == 0 && h->sent == 0))) continue;
         if (h->reused && untouched && r == R_EOF) why = S("http: server closed idle connection");
-        fetch_fail(url, timeout, r, why);
+        fetch_fail(shown, timeout, r, why);
     }
 }
 
@@ -1481,11 +1582,12 @@ static Response *fake_answer(Str *url) {
     for (Fake *f = fakes; f; f = f->next)
         if (url->len >= f->prefix->len && memcmp(url->p, f->prefix->p, f->prefix->len) == 0 && (!best || f->prefix->len > best->prefix->len)) best = f;
     if (!best) {
+        Str *shown = safe_url(url);
         Address *a = address_parse(url);
-        Str *base = a ? rt_sprintf("%s://%s/", a->scheme, a->full) : url;
+        Str *base = a ? rt_sprintf("%s://%s/", a->scheme, a->full) : shown;
         Buf q = {0};
         buf_quote(&q, base->p, base->len);
-        failf("fetch in a test: no fake_fetch for %s\n    help: add `fake_fetch(%s, Response(...))` to the test", url, buf_done(&q));
+        failf("fetch in a test: no fake_fetch for %s\n    help: add `fake_fetch(%s, Response(...))` to the test", shown, buf_done(&q));
     }
     Response *r = rt_alloc(sizeof(Response), SCAN);
     *r = best->a;

@@ -6,6 +6,9 @@
 //     still answer. Not all at once as musl does: a public second server would then say "no such host"
 //     to a name that only the first, internal one knows.
 //   - when A has brought addresses, AAAA gets one more second, and the other way round.
+// Where it leaves Go on purpose: A/AAAA records whose RDLENGTH is not 4/16 or runs past the packet
+// are refused (Go's dnsmessage reads across record boundaries), and AAAA's "no such host" never
+// masks a real error of A.
 //
 // Not here: nsswitch.conf (the order is always files, then DNS), mDNS (.local), and on macOS the
 // resolvers of single domains that a VPN sets up (scutil --dns); /etc/resolv.conf has the main ones.
@@ -339,7 +342,7 @@ static Str *rooted(const u8 *p, i64 n) {
     u8 *b;
     bool dot = n > 0 && p[n - 1] == '.';
     Str *s = str_buf(n + !dot, &b);
-    memcpy(b, p, n);
+    if (n > 0) memcpy(b, p, n);
     if (!dot) b[n] = '.';
     return s;
 }
@@ -558,7 +561,7 @@ static int read_answer(Question *q, NetAddr *out, i64 *n) {
         broken = !record(m, len, off, &r, true);
         if (broken) break;
         i64 size = r.type == T_A ? 4 : r.type == T_AAAA ? 16 : 0;
-        broken = size ? r.data + size > len : r.next > len;
+        broken = r.next > len || (size && r.next - r.data != size);
         if (broken) break;
         if (!size || *n == DNS_MAX) continue;
         NetAddr *a = &out[(*n)++];
@@ -673,7 +676,7 @@ static void q_step(Question *q, i64 timeout) {
         q->done += r;
     }
     q->len = q->done - 2;
-    memmove(q->msg, q->msg + 2, q->len);
+    if (q->len > 0) memmove(q->msg, q->msg + 2, q->len);
     if (q->len < 12 || be16(q->msg + 4) == 0) q_next(q, S("cannot unmarshal DNS message"));
     else if (!is_answer(q)) q_next(q, S("invalid DNS response"));
     else q_close(q), q->state = Q_ANSWER;
@@ -687,7 +690,8 @@ typedef struct Lookup {
     i64 offset, until;
     NetAddr *out;
     i64 n;
-    Str *err[2]; // of A and of AAAA
+    Str *err[2];      // of A and of AAAA
+    bool notfound[2]; // err[t] is A_NONE ("no such host"), not a server or format error
     Question q[2][MAX_SERVERS];
 } Lookup;
 
@@ -703,7 +707,7 @@ static i64 ask(Lookup *l, Str *fqdn, int from, int to) {
     i64 res = 0, t0 = rt_now(), until = l->until;
     bool done[2] = {from > 0, to < 1};
     for (int t = from; t <= to; t++) {
-        l->err[t] = 0;
+        l->err[t] = 0, l->notfound[t] = false;
         for (i64 s = 0; s < c->nservers; s++) {
             Question *q = &l->q[t][s];
             q->type = t ? T_AAAA : T_A, q->state = Q_LATER, q->tries = 0, q->fd = -1, q->err = 0;
@@ -728,7 +732,7 @@ static i64 ask(Lookup *l, Str *fqdn, int from, int to) {
                     q->state = Q_NEXT;
                 }
                 while (q->state == Q_NEXT) {
-                    if (q->err) l->err[t] = q_error(l, q, q->err);
+                    if (q->err) l->err[t] = q_error(l, q, q->err), l->notfound[t] = false;
                     if (q->tries++ == c->attempts) {
                         q->state = Q_FAILED;
                         break;
@@ -761,6 +765,7 @@ static i64 ask(Lookup *l, Str *fqdn, int from, int to) {
                 if (a == A_FOUND || a == A_NONE) { // none: another server would say the same
                     done[t] = true;
                     l->err[t] = a == A_NONE ? q_error(l, q, S("no such host")) : 0;
+                    l->notfound[t] = a == A_NONE;
                     for (i64 s = 0; s < c->nservers; s++) q_close(&l->q[t][s]);
                     if (a == A_FOUND && now + OTHER_FAMILY * MS < until) until = now + OTHER_FAMILY * MS;
                     continue;
@@ -903,7 +908,7 @@ i64 dns_lookup(Str *name, i64 until, NetAddr *out, Str **why) {
     if (!is_domain(name)) return 0;
     Lookup *l = rt_alloc(sizeof(Lookup), SCAN);
     Conf *c = l->c = read_conf();
-    l->name = name, l->until = until, l->out = out, l->offset = c->rotate ? (i64)(rotation++ % 3) : 0;
+    l->name = name, l->until = until, l->out = out, l->offset = c->rotate ? (i64)(rotation++ % (u64)c->nservers) : 0;
     // nameList: a name with ndots dots or more is tried as it is first, otherwise after the search list
     bool has_dot = name->p[name->len - 1] == '.';
     i64 dots = 0, nn = 0;
@@ -916,13 +921,17 @@ i64 dns_lookup(Str *name, i64 until, NetAddr *out, Str **why) {
         if (!is_onion(s) && is_domain(s)) names[nn++] = s;
     }
     if (!first && asis) names[nn++] = full;
+    if (nn == 0) *why = rt_sprintf("address %s: no suitable address found", name); // x.onion
     Str *err = 0;
     for (i64 i = 0; i < nn && l->n == 0; i++) {
         i64 r = ask(l, names[i], 0, c->single ? 0 : 1);
         if (r == 0 && c->single) r = ask(l, names[i], 1, 1);
         if (r == NET_STOP || (r < 0 && l->n == 0)) return r;
-        for (int t = 0; t < 2; t++)
-            if (l->err[t] && (!err || names[i] == full)) err = l->err[t]; // the error of the name itself counts most
+        Str *e = 0;
+        if (l->err[0] && !l->notfound[0] && l->notfound[1]) e = l->err[0];
+        else if (l->err[1]) e = l->err[1];
+        else if (l->err[0]) e = l->err[0];
+        if (e && (!err || names[i] == full)) err = e; // the error of the name itself counts most
     }
     if (l->n == 0) {
         if (err) *why = err;

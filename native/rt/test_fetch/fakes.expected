@@ -4,7 +4,7 @@ fake_fetch works only in `zepto test`
 503 x/y long {'X-A': '3', 'Content-Type': 'z', 'X A': '2'}
 503 x/y long {'X-A': '3', 'Content-Type': 'z', 'X A': '2'}
 200 text/plain; charset=utf-8 any {}
-fetch in a test: no fake_fetch for ftp://u:p@B.test:81/x?y#z
+fetch in a test: no fake_fetch for ftp://u:xxxxx@B.test:81/x?y#z
     help: add `fake_fetch("ftp://B.test:81/", Response(...))` to the test
 fetch in a test: no fake_fetch for nonsense
     help: add `fake_fetch("nonsense", Response(...))` to the test

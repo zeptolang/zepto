@@ -60,14 +60,16 @@ extern i64 (*rt_fetch_changed)(void);
 // restored with its stack. What outlives the request (the fakes, kept connections, the text of
 // /etc/hosts and /etc/resolv.conf) is allocated with rt_arena_on switched off.
 //
+// WHO ENDS A WAITING ROUTE, HOW MANY MAY WAIT: see DECISIONS in wait.h.
+//
 // WHEN THE CLIENT OF THE ROUTE GOES AWAY: nothing. As in the Go build the fetch goes on, the route runs
 // to its end and its changes are stored; only the answer is thrown away (the other service may have
 // acted on the request already). So rt_wait must not give -1 for that.
 //
 // WHEN THE SERVICE STOPS (SIGTERM): as in the Go build, routes that wait get the second that all running
 // requests get (web.c: stop_at), so the loop keeps turning for them; then the program ends with the
-// routes where they are. rt_wait may give -1 instead: fetch closes its descriptors and fails with
-// "fetch URL: the service stops", which unwinds the route.
+// routes where they are. rt_wait gives -1 for the routes still paused then (wait.h): fetch closes its
+// descriptors and fails with "fetch URL: " and rt_wait_why, which unwinds the route.
 
 // ---------------------------------------------------------------------------------------------
 // 3. What carries the bytes

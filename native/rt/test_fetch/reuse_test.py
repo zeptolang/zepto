@@ -67,7 +67,8 @@ def main():
     tests = [    # name, script, requests, answers, which connection served each request
         ("one connection for all", [many], [get, get, post, get, post], ["200"] * 5, [0] * 5),
         ("a POST right after the first answer takes a new one", [many], [post, post], ["200"] * 2, [0, 1]),
-        ("a POST after 50 ms takes the old one", [many], [post, later(post, 0.05)], ["200"] * 2, [0, 0]),
+        ("a POST after 50 ms takes a new one", [many], [post, later(post, 0.05)], ["200"] * 2, [0, 1]),
+        ("a POST after 300 ms takes the old one", [many], [post, later(post, 0.3)], ["200"] * 2, [0, 0]),
         ("chunks with a trailer", [[chunks] * 9], [get] * 3, ["200"] * 3, [0] * 3),
         ("HEAD, 204, 304", [[b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n", b"HTTP/1.1 204 x\r\n\r\n", b"HTTP/1.1 304 x\r\nContent-Length: 5\r\n\r\n", OK]], [("HEAD", "", {}, 0.0), get, get, get], ["200", "204", "304", "200"], [0] * 4),
         ("the server says close", [[OK.replace(b"\r\n\r\n", b"\r\nConnection: close\r\n\r\n")] * 9], [get] * 3, ["200"] * 3, [0, 1, 2]),

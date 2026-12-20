@@ -5,7 +5,7 @@
 Every route has an arena that is wiped when it ends. A slow route fetches twice with 1.2 s of waiting each,
 in four places of the answer; a quick one once, 0 to 19 ms. The harness checks every byte of the answers and of
 what the routes held before they waited. The last line is MANY OK or MANY FAILED."""
-import asyncio, subprocess, sys, time
+import asyncio, resource, subprocess, sys, time
 
 CACHE = {}
 def text(i, part, n):
@@ -40,6 +40,8 @@ async def serve(r, w):
     finally: w.close()
 
 async def main():
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)    # 1,000 connections at once need more than 1,024 descriptors
+    resource.setrlimit(resource.RLIMIT_NOFILE, (min(hard, 10240) if hard > 0 else 10240, hard))
     # macOS keeps at most 128 new connections waiting for one listener and resets the others: so 20 listeners
     ss = [await asyncio.start_server(serve, "127.0.0.1", 0, backlog=128) for _ in range(20)]
     ports = ",".join(str(s.sockets[0].getsockname()[1]) for s in ss)

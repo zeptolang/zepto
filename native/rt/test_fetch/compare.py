@@ -170,14 +170,16 @@ def cases():
               "{base}/a?q=%zz", "{base}/a?q=é", "{base}/a?x=1&y=2;z", "{base}/a#frag", "{base}/a?q#f?g", "{base}/#", "{base}/(a)'!*", "{base}/a\"b", "{base}/[x]", "{base}/a|b", "{base}/a\\b", "{base}/a^b", "{base}/%41",
               "{base}/:@&=+$,;", "{base}/%7e~", "HTTP://127.0.0.1:{port}/", "http://127.0.0.1:0{port}/", "http://LOCALHOST:{port}/", "http://localhost:{port}/x", "http://[::1]:{port}/", "http://[0:0:0:0:0:0:0:1]:{port}/",
               "http://[::ffff:127.0.0.1]:{port}/", "http://[::FFFF:7f00:1]:{port}/", "http://:{port}/", "http://0.0.0.0:{port}/", "http://u:p@127.0.0.1:{port}/", "http://u@127.0.0.1:{port}/", "http://:p@127.0.0.1:{port}/",
-              "http://u:p:q@127.0.0.1:{port}/", "http://a%40b:%2f%3a@127.0.0.1:{port}/", "http://a@b:c@127.0.0.1:{port}/", "http://%0a%0d:x@127.0.0.1:{port}/", "http://é:x@127.0.0.1:{port}/", "http://u p@127.0.0.1:{port}/"]:
+              "http://u:p:q@127.0.0.1:{port}/", "http://a%40b:%2f%3a@127.0.0.1:{port}/", "http://a@b:c@127.0.0.1:{port}/", "http://%0a%0d:x@127.0.0.1:{port}/", "http://u p@127.0.0.1:{port}/"]:
         c("address " + u, url=u)
+    c("address http://é:x@127.0.0.1:{port}/", url="http://é:x@127.0.0.1:{port}/", differs="redacted")
     for u in ["", " ", "/", "a", "127.0.0.1", "localhost:80", "http:", "http:/", "http://", "http:///", "http:///a", "http:a", "http:/a", "//127.0.0.1/", "://x", "ftp://127.0.0.1/", "file:///etc/hosts", " http://127.0.0.1/",
               "http ://127.0.0.1/", "http://127.0.0.1:x/", "http://127.0.0.1:80x/", "http://127.0.0.1:-1/", "http://127.0.0.1: 80/", "http://127.0.0.1:1:2/", "http://a b/", "http://127.0.0.1 /", "http://[::1", "http://::1/",
               "http://[::1]x/", "http://[::1]:x/", "http://[127.0.0.1]/", "http://[::g]/", "http://[]/", "http://[1:2]/", "http://x[::1]/", "http://%41/", "http://127.0.0.1/%", "http://127.0.0.1/%4", "http://127.0.0.1/%zz",
               "http://127.0.0.1/a\nb", "http://127.0.0.1/a\r\nX-Evil: 1", "http://127.0.0.1/a\tb", "http://127.0.0.1/\x00", "http://127.0.0.1/?a\r\nX-Evil: 1", "http://127.0.0.1/?\x7f", "http://127.0.0.1\r\nX-Evil: 1/",
-              "http://127.0.0.1/#\n%", "http://127.0.0.1/#%zz", "http://@/", "http://a:b@/", "http://{{a}}/", "http://a\\b/", "httpss://127.0.0.1/", "ws://127.0.0.1/", "mailto:a@b", "javascript:alert(1)"]:
+              "http://127.0.0.1/#\n%", "http://127.0.0.1/#%zz", "http://@/", "http://{{a}}/", "http://a\\b/", "httpss://127.0.0.1/", "ws://127.0.0.1/", "mailto:a@b", "javascript:alert(1)"]:
         c("refused address " + repr(u), url=u, names=True)
+    c("refused address with password", url="http://a:b@/", names=True, differs="redacted")
     for u in ["http://127.0.0.1:{dead}/", "http://[::1]:{dead}/", "http://localhost:{dead}/", "http://127.0.0.1:99999/", "http://127.0.0.1:65536/", "http://127.0.0.1:4294967297/", "http://127.0.0.1:99999999999999999999/",
               "http://:{dead}/"]:
         c("no connection " + u[:40], url=u, timeout="3")
@@ -266,7 +268,7 @@ def cases():
     c("a reset instead of an answer", answer=["reset"])
     for k in [1, 5, 12, 15, 17, 30, 45, 62, 63, 64]: c("cut after %d bytes" % k, answer=OK[:k])
     c("a reset in the body", answer=[OK[:-1], 0.1, "reset"])
-    c("a reset in the head", answer=[b"HTTP/1.1 200 OK\r\nX-A: 1\r\n", 0.1, "reset"])
+    c("a reset in the head", answer=[b"HTTP/1.1 200 OK\r\nX-A: 1\r\n", 0.1, "reset"], differs="head reset")
     c("a reset of a body without length", answer=[b"HTTP/1.1 200 OK\r\n\r\nabc", 0.1, "reset"])
     c("silence", answer=["hold"], timeout="0.3")
     for t in ["0.25", "0.1", "1e-06", "0.001"]: c("silence for " + t, answer=["hold"], timeout=t)
@@ -313,7 +315,10 @@ def random_cases(n):
 KNOWN = {   # what the Go build gives, what fetch.c gives, for the cases where they differ on purpose
     "query": lambda g, c, gr, cr: g == c and b"?q=x y HTTP" in gr[0] and b"?q=x%20y HTTP" in cr[0],
     "https": lambda g, c, gr, cr: c == ("ERR", "native: fetch with https is not supported yet") and "connection refused" in g[1],
+    "unread location": lambda g, c, gr, cr: gr == cr,    # fetch.c reads the body, whatever comes of it
     "location": lambda g, c, gr, cr: "failed to parse Location header" in g[1] and c[1] == "302" and gr == cr,
+    "redacted": lambda g, c, gr, cr: g[0] == "ERR" and c[0] == "ERR" and re.sub(r":[^:@/]+@", ":xxxxx@", g[1]) == c[1] and gr == cr,
+    "head reset": lambda g, c, gr, cr: g[0] == "ERR" and c[0] == "ERR" and "unexpected EOF" in g[1] and "connection reset by peer" in c[1] and gr == cr,
 }
 
 def main():
@@ -343,6 +348,7 @@ def main():
         g, c = [cl.result(t, dead) for cl, t in zip(clients, ts)]
         late = [cl.took for cl in clients]
         gr, cr = [cl.requests() for cl in clients]
+        if case.name.startswith("random") and "failed to parse Location header" in g[1]: case.differs = "unread location"
         if case.differs:
             known += 1
             same = KNOWN[case.differs](g, c, gr, cr)

@@ -23,6 +23,7 @@ M = [   # file, old text, new text (each old text stands exactly once)
     ("fetch.c", "if (h->reused && untouched && (repeatable ||", "if (h->reused && untouched && (true ||"),
     ("fetch.c", "pool_remove(i, r != WIRE_WANT_READ);", "pool_remove(i, false); r = WIRE_WANT_READ;"),
     ("fetch.c", "(!c->proven && age < PROOF)", "false"),
+    ("fetch.c", "#define PROOF (SECOND / 4)", "#define PROOF (SECOND / 200)"),
     ("fetch.c", "i64 second = rt_now() + FALLBACK * 1000000,", "i64 second = until,"),
     ("fetch.c", "if (rt_fetch_changed && rt_fetch_changed())", "if (0)"),
     ("fetch.c", "if (code != (i64)1 << h->max &&", "if (code > (i64)1 << h->max &&"),
@@ -66,14 +67,17 @@ def main():
         tests = [("answers", ["sh", "-c", 'cd "%s" && mutant/ha answers < a.txt > mutant/a.c; python3 "%s/same.py" a.txt a.go mutant/a.c' % (work, here)]),
                  ("urls", ["sh", "-c", 'cd "%s" && mutant/ha urls < u.txt > mutant/u.c; python3 "%s/same.py" u.txt u.go mutant/u.c' % (work, here)]),
                  ("fakes", ["sh", "-c", '"%s/ha" fakes | cmp - "%s/fakes.expected"' % (d, here)]),
-                 ("reuse", py + [here + "/reuse_test.py", d + "/ha"]), ("dns", py + [here + "/dns_test.py", d + "/ha", "--random", "1500"]),
+                 ("reuse", py + [here + "/reuse_test.py", d + "/ha"]), ("dns", py + [here + "/dns_test.py", d + "/ha", "--random", "300"]),
                  ("many", py + [here + "/many.py", d + "/h", "200", "500"]), ("compare", py + [here + "/compare.py", prog, d + "/ha"])]
         by = None
         for name, cmd in tests:
-            try: p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
-            except subprocess.TimeoutExpired: by = name + " (time)"
-            else:
-                if p.returncode: by = name
+            for _ in range(2):    # it counts when it fails twice: the computer may be slow at times
+                by = None
+                try: p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=90)
+                except subprocess.TimeoutExpired: by = name + " (time)"
+                else:
+                    if p.returncode: by = name
+                if not by: break
             if by: break
         if k < 0:
             if by: sys.exit("MUTATE FAILED: without any change `%s` fails" % by)

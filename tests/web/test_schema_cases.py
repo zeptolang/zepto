@@ -57,7 +57,7 @@ def refused(src, d, want=None, has=(), compiler=None):
     done += 1
     return p.stderr
 
-def serves(src, d, want, compiler=None):
+def serves(src, d, want, compiler=None, says=None, silent=None):
     """The program starts; want maps paths to the JSON they must answer. Returns the stopped server's folder content."""
     global done
     s = Server([build(src, compiler)]); shutil.rmtree(s.dir); s.dir = d
@@ -69,7 +69,9 @@ def serves(src, d, want, compiler=None):
                 if a.status >= 300 or a.json() != value[1]: stop("POST", path, "answered", a.status, a.text, "instead of", value[1])
             elif (got := s.get(path)).status != 200 or got.json() != value: stop(path, "answered", got.status, got.text, "\ninstead of", json.dumps(value), "\n" + src)
     except Exception as e: stop("did not serve:", e, "\n" + src)
-    finally: s.stop(); s.log.close(); os.unlink(s.log.name)
+    finally: s.stop(); said = s.output(); s.log.close(); os.unlink(s.log.name)
+    if says and says not in said: stop(f"the service did not say `{says}`:", said)
+    if silent and silent in said: stop(f"the service said `{silent}`:", said)
     done += 1
     return folder(d)
 
@@ -95,7 +97,9 @@ serves(v2.replace("details: str", "details: str was notes"), d, {"/tasks": [{"id
 if folder(d) != after: stop("a start without a change of tables changed the data folder")
 # the values may go
 refused("table Task {\n    title: str\n}\n" + ROWS, d, """FILE: 2 stored rows of `Task` have a column `details` that the program no longer has.
-    if it was renamed, write:        NEW_NAME: str was details
+    if the values are needed, write:
+        struct OldTask { details: str }
+        migrate "move details" (row: Task, old: OldTask) { ... old.details ... }
     if the values may be deleted:    drop Task.details
 """)
 serves("table Task {\n    title: str\n}\ndrop Task.details\n" + ROWS, d, {"/tasks": [{"id": 1, "title": "a"}, {"id": 2, "title": "b"}]})
@@ -106,44 +110,98 @@ v1 = "table Task {\n    title: str\n    minutes: float\n}\n" + ROWS
 serves(v1, d, {"/tasks": [{"id": 1, "title": "a", "minutes": 1.5}, {"id": 3, "title": "c", "minutes": 2.0}]})
 refused("table Task {\n    title: str\n    minutes: float\n    rank: int\n    kind: Kind\n}\nenum Kind { A, B }\n" + ROWS, d, """FILE: 2 stored rows of `Task` have no value for the new column `rank` (p.zepto:7).
     give it a default:               rank: int = 0
-    or compute it for every row:     migrate (row: Task) { row.rank = ... }
+    or compute it for every row:     migrate "fill rank" (row: Task) { row.rank = ... }
 FILE: 2 stored rows of `Task` have no value for the new column `kind` (p.zepto:8).
     give it a default:               kind: Kind?       (or a default of your choice)
-    or compute it for every row:     migrate (row: Task) { row.kind = ... }
+    or compute it for every row:     migrate "fill kind" (row: Task) { row.kind = ... }
 """)
 refused("table Task {\n    title: str\n    minutes: int\n}\n" + ROWS, d, """FILE: 2 stored rows of `Task` have `minutes` as float, but the program declares it as int (p.zepto:6).
     to convert the values, write:
         struct OldTask { minutes: float }
-        migrate (row: Task, old: OldTask) { row.minutes = ... }
+        migrate "convert minutes" (row: Task, old: OldTask) { row.minutes = ... }
 """)
 v2 = "table Task {\n    title: str\n    seconds: int\n}\nstruct OldTask { minutes: float }\n"
-m2 = "migrate (row: Task, old: OldTask) {\n    row.seconds = round(old.minutes * 60)\n}\n"
-refused(v2 + "migrate (row: Task, old: OldTask) {\n    print(old.minutes)\n}\n" + ROWS, d, """FILE: 2 stored rows of `Task` have no value for the new column `seconds` (p.zepto:6).
+m2 = "migrate \"seconds\" (row: Task, old: OldTask) {\n    row.seconds = round(old.minutes * 60)\n}\n"
+refused(v2 + "migrate \"seconds\" (row: Task, old: OldTask) {\n    print(old.minutes)\n}\n" + ROWS, d, """FILE: 2 stored rows of `Task` have no value for the new column `seconds` (p.zepto:6).
     give it a default:               seconds: int = 0
-    or compute it for every row:     migrate (row: Task) { row.seconds = ... }
-    the `migrate` at p.zepto:9 does not assign the whole column: write `row.seconds = ...` in it
+    or compute it for every row:     migrate "fill seconds" (row: Task) { row.seconds = ... }
+    no migrate that runs now assigns the whole column (`row.seconds = ...`): "seconds" (p.zepto:9)
 """)
-refused(v2.replace("minutes: float }", "minutes: str, more: int }") + m2.replace("old.minutes * 60", "len(old.minutes) + old.more") + ROWS, d, """FILE: the `migrate` at p.zepto:9 reads the 2 stored rows of `Task` as `OldTask`, but `minutes` is stored as float, not as str.
-    the stored columns are: id: int, title: str, minutes: float
-    a field that is not stored needs a default; a field of type Json reads any value
-FILE: the `migrate` at p.zepto:9 reads the 2 stored rows of `Task` as `OldTask`, but they have no column `more`.
-    the stored columns are: id: int, title: str, minutes: float
-    a field that is not stored needs a default; a field of type Json reads any value
+refused(v2.replace("minutes: float }", "minutes: str, more: int }") + m2.replace("old.minutes * 60", "len(old.minutes) + old.more") + ROWS, d, """FILE: the migrate "seconds" (p.zepto:9) reads the stored rows of `Task` as `OldTask`, but `minutes` is stored as float, not as str.
+    stored columns: id: int, title: str, minutes: float
+    give `OldTask.minutes` the stored type, or the type Json, which reads any value
+FILE: the migrate "seconds" (p.zepto:9) reads the stored rows of `Task` as `OldTask`, but `OldTask.more` is not a stored column of `Task`.
+    stored columns: id: int, title: str, minutes: float
+    remove `more` from `OldTask`: a migrate reads what is stored now
 """)
 refused(v2 + m2.replace("round(old.minutes * 60)", 'if row.id == 3 { fail("no seconds for c") } else { 1 }') + ROWS, d,
-        "FILE: the `migrate` at p.zepto:9 failed for row 3 of `Task`: no seconds for c\n")
+        "FILE: the migrate \"seconds\" (p.zepto:9) failed for row 3 of `Task`: no seconds for c\n")
 serves(v2 + m2 + ROWS, d, {"/tasks": [{"id": 1, "title": "a", "seconds": 90}, {"id": 3, "title": "c", "seconds": 120}]})
 if len(header(d)[2]["migrated"]) != 1: stop("the migrate was not recorded", header(d))
 # it has run: it stays, it does nothing, and it cannot answer a new question
 v3 = v2.replace("seconds: int\n", "seconds: int\n    done: bool\n")
 refused(v3 + m2 + ROWS, d, """FILE: 2 stored rows of `Task` have no value for the new column `done` (p.zepto:7).
     give it a default:               done: bool = false
-    or compute it for every row:     migrate (row: Task) { row.done = ... }
-    the `migrate` at p.zepto:10 has already run on this data and will not run again: replace it by a new one
+    or compute it for every row:     migrate "fill done" (row: Task) { row.done = ... }
+    the migrate "seconds" (p.zepto:10) has run on this data and will not run again: write a new one, with another name
 """)
-serves(v3 + m2.replace("row.seconds = round(old.minutes * 60)", "row.done = row.seconds > 100").replace(", old: OldTask", "") + ROWS, d,
+serves(v3 + m2 + m2.replace("row.seconds = round(old.minutes * 60)", "row.done = row.seconds > 100").replace(", old: OldTask", "").replace("seconds", "done", 1) + ROWS, d,
        {"/tasks": [{"id": 1, "title": "a", "seconds": 90, "done": False}, {"id": 3, "title": "c", "seconds": 120, "done": True}]})
 if len(header(d)[2]["migrated"]) != 2: stop("the second migrate was not recorded", header(d))
+
+# a migrate that has run is known by its name: changing its code does not run it again, and the service says so
+changed = v3 + m2.replace("* 60", "* 6000") + m2.replace("row.seconds = round(old.minutes * 60)", "row.done = row.seconds > 0").replace(", old: OldTask", "").replace("seconds", "done", 1) + ROWS
+after = serves(changed, d, {"/tasks": [{"id": 1, "title": "a", "seconds": 90, "done": False}, {"id": 3, "title": "c", "seconds": 120, "done": True}]},
+               says='the migrate "seconds" (p.zepto:10) has changed since it ran on this data and will not run again; give it a new name to run it')
+if len(header(d)[2]["migrated"]) != 2 or folder(d) != after: stop("a changed migrate changed the data", header(d))
+serves(v3 + ROWS, d, {"/tasks": [{"id": 1, "title": "a", "seconds": 90, "done": False}, {"id": 3, "title": "c", "seconds": 120, "done": True}]}, silent="migrate")   # and they may be deleted
+
+# --- several migrates on one table (bug 04 of the tracker: a merged migrate must not read what is no longer stored) ---
+rows0 = [[["Task", {"id": i, "title": f"t{i}", "assignee_id": (i if i % 5 else None), "estimate_hours": (i % 4 or None)}]] for i in range(1, 21)]
+before5 = "table Task {\n    title: str\n    assignee_id: int?\n    estimate_hours: int?\n}\n" + ROWS
+t5a = "table Task {\n    title: str\n    assignee_ids: [int]\n    estimate_hours: int?\n}\n"
+t5b = "table Task {\n    title: str\n    assignee_ids: [int]\n    estimate_minutes: int?\n}\n"
+m5a = 'struct OldTaskAssignee { assignee_id: int? }\nmigrate "one assignee to many" (row: Task, old: OldTaskAssignee) {\n    row.assignee_ids = if old.assignee_id != none { [old.assignee_id] } else { [] }\n}\n'
+m5b = 'struct OldTaskEstimate { estimate_hours: int? }\nmigrate "hours to minutes" (row: Task, old: OldTaskEstimate) {\n    row.estimate_minutes = if old.estimate_hours != none { old.estimate_hours * 60 } else { none }\n}\n'
+merged = ('struct OldTask5 { assignee_id: int?, estimate_hours: int? }\nmigrate "five" (row: Task, old: OldTask5) {\n    row.assignee_ids = if old.assignee_id != none { [old.assignee_id] } else { [] }\n'
+          '    row.estimate_minutes = if old.estimate_hours != none { old.estimate_hours * 60 } else { none }\n}\n')
+want5a = [{"id": i, "title": f"t{i}", "assignee_ids": [i] if i % 5 else [], "estimate_hours": (i % 4 or None)} for i in range(1, 21)]
+want5b = [{"id": i, "title": f"t{i}", "assignee_ids": [i] if i % 5 else [], "estimate_minutes": (i % 4 * 60 or None)} for i in range(1, 21)]
+d = data(*rows0)
+serves(before5, d, {})
+serves(t5a + m5a + ROWS, d, {"/tasks": want5a})
+refused(t5b + merged + ROWS, d, """FILE: the migrate "five" (p.zepto:10) reads the stored rows of `Task` as `OldTask5`, but `OldTask5.assignee_id` is not a stored column of `Task`.
+    stored columns: id: int, title: str, assignee_ids: [int], estimate_hours: int?
+    remove `assignee_id` from `OldTask5`: a migrate reads what is stored now
+""")
+serves(t5b + m5a + m5b + ROWS, d, {"/tasks": want5b})          # the first one stays as history and does nothing
+# data that is two changes behind: one build runs both, in the order of the source
+d = data(*rows0)
+serves(before5, d, {})
+serves(t5b + m5a + m5b + ROWS, d, {"/tasks": want5b})
+if [m[0] for m in header(d)[2]["migrated"]] != ["one assignee to many", "hours to minutes"]: stop("the migrates were not recorded by name, in order", header(d))
+serves(t5b + ROWS, d, {"/tasks": want5b})
+
+# --- unique in a migrate counts for the rows as it leaves them (bug 06), and an older build that lacks a rule says so (bug 07) ---
+d = data([["Profile", {"id": 5, "email": "omar@example.org", "bio": "a"}]], [["Profile", {"id": 11, "email": "omar@example.org", "bio": ""}]], [["Profile", {"id": 12, "email": "x@example.org", "bio": ""}]],
+         [["Profile", {"id": 14, "email": "", "bio": ""}]], [["Profile", {"id": 15, "email": "", "bio": ""}]])
+prof = 'route GET "/tasks" () -> [Profile] { return [p for p in Profile] }\n'
+serves("table Profile {\n    email: str\n    bio: str\n}\n" + prof, d, {})
+uniq = "table Profile {\n    email: str unique\n    bio: str\n}\n"
+fix = ('migrate "one email each" (row: Profile) {\n    let first = Profile.find(email=row.email)\n    if first != none and first.id != row.id {\n'
+       '        row.bio = (row.bio + f" (shared email: {row.email})").strip()\n        row.email = f"user{row.id}@example.org"\n    }\n}\n')
+refused(uniq + prof, d, """FILE: rows 5 and 11 of `Profile` have the same `email` ("omar@example.org"), and the column is `unique` (p.zepto:4).
+    and rows 14 and 15: `email` ("")
+    change or delete one of them, for example:    migrate "one email" (row: Profile) { if row.id == 11 { row.delete() } }
+""")
+refused(uniq + 'migrate "swap" (row: Profile) {\n    row.bio = "seen"\n}\n' + prof, d,
+        'FILE: the migrate "swap" (p.zepto:8) leaves rows 5 and 11 of `Profile` with the same `email` ("omar@example.org"), and the column is `unique`.\n')
+p13 = [{"id": 5, "email": "omar@example.org", "bio": "a"}, {"id": 11, "email": "user11@example.org", "bio": "(shared email: omar@example.org)"}, {"id": 12, "email": "x@example.org", "bio": ""},
+       {"id": 14, "email": "", "bio": ""}, {"id": 15, "email": "user15@example.org", "bio": "(shared email: )"}]
+serves(uniq + fix + prof, d, {"/tasks": p13})
+olds = sum(n.startswith("tables.jsonl.before-") for n in folder(d))
+after = serves("table Profile {\n    email: str\n    bio: str\n}\n" + prof, d, {"/tasks": p13}, says="`Profile.email` is no longer `unique` (p.zepto:5)")
+if sum(n.startswith("tables.jsonl.before-") for n in after) != olds + 1: stop("the file with the rule was not kept")
 
 # --- tables: renamed, removed, without rows; ids are never used again ---
 ADD = 'route POST "/tasks" (title: str = body) -> Task { return Task.add(title=title) }\n'
@@ -172,7 +230,7 @@ serves("table Task {\n    name: int\n    more: [str]\n}\n" + ROWS + 'route POST 
        {"/tasks": [], "/tasks?": ({"name": 5}, {"id": 2, "name": 5, "more": []})})
 # on new data a migrate has nothing to do and is recorded as run
 d = data()
-never = "table Task {\n    title: str\n}\nmigrate (row: Task) {\n    fail(\"must not run\")\n}\n" + ROWS + ADD
+never = "table Task {\n    title: str\n}\nmigrate \"never\" (row: Task) {\n    fail(\"must not run\")\n}\n" + ROWS + ADD
 serves(never, d, {"/tasks": [], "/tasks?": ({"title": "a"}, {"id": 1, "title": "a"})})
 serves(never, d, {"/tasks": [{"id": 1, "title": "a"}]})
 
@@ -182,9 +240,9 @@ items = 'route GET "/tasks" () -> [Item] { return [t for t in Item] }\nroute POS
 serves("table Item {\n    name: str\n    hours: int\n}\n" + items, d, {"/tasks?": ({"id": 1}, {"id": 1, "name": "first", "hours": 8})})
 uniq = "table Item {\n    name: str unique\n    hours: int\n}\n" + items
 refused(uniq, d, """FILE: rows 1 and 3 of `Item` have the same `name` ("first"), and the column is `unique` (p.zepto:4).
-    change or delete one of them, for example:    migrate (row: Item) { if row.id == 3 { row.delete() } }
+    change or delete one of them, for example:    migrate "one name" (row: Item) { if row.id == 3 { row.delete() } }
 """)
-serves(uniq + 'migrate (row: Item) {\n    if row.id == 3 { row.name = "second" }\n}\n', d,
+serves(uniq + 'migrate "second" (row: Item) {\n    if row.id == 3 { row.name = "second" }\n}\n', d,
        {"/tasks?": ({"id": 3}, {"id": 3, "name": "second", "hours": 10}), "/tasks": [{"id": 1, "name": "first", "hours": 8}, {"id": 3, "name": "second", "hours": 10}, {"id": 4, "name": "other", "hours": 1}]})
 
 # --- wider types carry over, narrower ones need an answer ---
@@ -203,9 +261,11 @@ d = data([["Task", {"id": 1, "title": "a", "old": 5, "n": 1}]], [["Task", {"id":
 v = "table Task {\n    title: str\n    n: int\n}\n"
 refused(v + ROWS, d, """FILE: 1 of 2 stored rows of `Task` have no value for the column `n` (p.zepto:6).
     give it a default:               n: int = 0
-    or compute it for every row:     migrate (row: Task) { row.n = ... }
+    or compute it for every row:     migrate "fill n" (row: Task) { row.n = ... }
 FILE: 2 stored rows of `Task` have a column `old` that the program no longer has.
-    if it was renamed, write:        NEW_NAME: int was old
+    if the values are needed, write:
+        struct OldTask { old: int }
+        migrate "move old" (row: Task, old: OldTask) { ... old.old ... }
     if the values may be deleted:    drop Task.old
 """)
 after = serves(v.replace("n: int", "n: int = 0") + "drop Task.old\n" + ROWS + ADD.replace("title=title", "title=title, n=7"), d,
@@ -229,7 +289,7 @@ refused("table Task {\n    title: str\n}\n" + ROWS, d, has=["line 4 .title shoul
 # --- a kill at every point of a change: afterwards the data is the old or the new, never a mix ---
 old_src = "table Todo {\n    name: str\n    minutes: float\n    notes: str\n}\n" + 'route GET "/tasks" () -> [Todo] { return [t for t in Todo] }\n'
 new_src = ("table Task was Todo {\n    title: str was name\n    seconds: int\n}\ntable Comment { task_id: int, text: str }\nstruct OldTask { minutes: float, notes: str }\n"
-           "migrate (row: Task, old: OldTask) {\n    row.seconds = round(old.minutes * 60)\n    if old.notes != \"\" { Comment.add(task_id=row.id, text=old.notes) }\n    if row.id % 7 == 0 { row.delete() }\n}\n"
+           "migrate \"to tasks\" (row: Task, old: OldTask) {\n    row.seconds = round(old.minutes * 60)\n    if old.notes != \"\" { Comment.add(task_id=row.id, text=old.notes) }\n    if row.id % 7 == 0 { row.delete() }\n}\n"
            + ROWS + 'route GET "/comments" () -> [Comment] { return [c for c in Comment] }\n')
 n = 400
 base = data(*[[["Todo", {"id": i, "name": f"t{i}", "minutes": i / 4, "notes": "n" * (i % 3)}]] for i in range(1, n + 1)])
@@ -273,19 +333,19 @@ def program(files):
     if p.returncode: stop("the folder does not compile:", p.stderr)
     return os.path.join(d, "p")
 parts = {"main.zepto": TAIL + ROWS, "tasks/models.zepto": "# the tables\n\ntable Task {\n    title: str\n    seconds: int\n    rank: int\n}\n",
-         "tasks/old/shapes.zepto": "struct OldTask { minutes: float }\n", "tasks/changes.zepto": "\nmigrate (row: Task, old: OldTask) {\n    row.seconds = round(old.minutes * 60)\n}\n"}
+         "tasks/old/shapes.zepto": "struct OldTask { minutes: float }\n", "tasks/changes.zepto": "\nmigrate \"seconds\" (row: Task, old: OldTask) {\n    row.seconds = round(old.minutes * 60)\n}\n"}
 d = data([["Task", {"id": 1, "title": "a", "minutes": 1.5}]])
 serves("table Task {\n    title: str\n    minutes: float\n}\n" + ROWS, d, {"/tasks": [{"id": 1, "title": "a", "minutes": 1.5}]})
 built[("folder", None)] = program(parts)
 refused("folder", d, """FILE: 1 stored row of `Task` has no value for the new column `rank` (tasks/models.zepto:6).
     give it a default:               rank: int = 0
-    or compute it for every row:     migrate (row: Task) { row.rank = ... }
-    the `migrate` at tasks/changes.zepto:2 does not assign the whole column: write `row.rank = ...` in it
+    or compute it for every row:     migrate "fill rank" (row: Task) { row.rank = ... }
+    no migrate that runs now assigns the whole column (`row.rank = ...`): "seconds" (tasks/changes.zepto:2)
 """)
 built[("folder2", None)] = program({**parts, "tasks/old/shapes.zepto": "struct OldTask { minutes: str }\n", "tasks/changes.zepto": parts["tasks/changes.zepto"].replace("round(old.minutes * 60)", "len(old.minutes)\n    row.rank = 1")})
-refused("folder2", d, """FILE: the `migrate` at tasks/changes.zepto:2 reads the 1 stored row of `Task` as `OldTask`, but `minutes` is stored as float, not as str.
-    the stored columns are: id: int, title: str, minutes: float
-    a field that is not stored needs a default; a field of type Json reads any value
+refused("folder2", d, """FILE: the migrate "seconds" (tasks/changes.zepto:2) reads the stored rows of `Task` as `OldTask`, but `minutes` is stored as float, not as str.
+    stored columns: id: int, title: str, minutes: float
+    give `OldTask.minutes` the stored type, or the type Json, which reads any value
 """)
 built[("folder3", None)] = program({**parts, "tasks/changes.zepto": parts["tasks/changes.zepto"].replace("* 60)", "* 60)\n    row.rank = row.id")})
 serves("folder3", d, {"/tasks": [{"id": 1, "title": "a", "seconds": 90, "rank": 1}]})

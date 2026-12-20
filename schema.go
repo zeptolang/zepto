@@ -28,6 +28,8 @@ type DropDecl struct {
 // MigrateDecl is code that runs once for every stored row of a table.
 type MigrateDecl struct {
 	Pos      Pos
+	Name     string // a migrate runs once for its name on a data folder
+	NamePos  Pos
 	Row, Old *Param // Old is nil if the stored row is not read
 	Body     *Block
 	src      srcRange
@@ -62,6 +64,9 @@ func (p *parser) tableDecl() *StructDecl {
 // was reads `was old` after the type of a column; late says that the default was already read.
 func (p *parser) was(q *Param, col, late bool) {
 	w := p.peek()
+	if col && late && w.Kind == tIdent && w.Text == "unique" {
+		failAt(w.Pos, "write `"+q.Name+": type unique = value`", "`unique` goes before the default value")
+	}
 	if w.Kind != tIdent || w.Text != "was" {
 		return
 	}
@@ -117,6 +122,9 @@ func (p *parser) dropDecl() *DropDecl {
 // bracket comes a block, also when its brace was put on the next line, or a result that it cannot have.
 func (p *parser) atMigrate() bool {
 	t := p.peek()
+	if t.Kind == tIdent && t.Text == "migrate" && p.toks[p.i+1].Kind == tStr {
+		return true
+	}
 	if t.Kind != tIdent || t.Text != "migrate" || !p.toks[p.i+1].is("(") {
 		return false
 	}
@@ -136,11 +144,22 @@ func (p *parser) atMigrate() bool {
 }
 
 func (p *parser) migrateDecl() *MigrateDecl {
-	const form = "write `migrate (row: Table) { ... }` or `migrate (row: Table, old: Struct) { ... }`"
+	const form = "write `migrate \"what it does\" (row: Table) { ... }` or `migrate \"what it does\" (row: Table, old: Struct) { ... }`"
 	lo := p.idx()
 	d := &MigrateDecl{Pos: p.next().Pos}
+	n := p.peek()
+	if n.Kind != tStr {
+		failAt(n.Pos, form, "a `migrate` needs a name: it runs once for its name on every data folder")
+	}
+	p.next()
+	if d.Name, d.NamePos = n.Text, n.Pos; strings.TrimSpace(d.Name) == "" {
+		failAt(n.Pos, form, "the name of a `migrate` is empty")
+	}
 	p.lay.spaced[p.idx()] = true
-	p.expect("(", "")
+	if !p.at("(") {
+		failAt(p.peek().Pos, form, "expected `(` after the name of the `migrate`, found %s", describe(p.peek()))
+	}
+	p.next()
 	p.push(false)
 	one := func(what string) *Param {
 		t := p.peek()
@@ -315,18 +334,17 @@ func (c *checker) schema() {
 			}
 		}
 	}
-	first := map[*StructDecl]*MigrateDecl{}
+	named := map[string]*MigrateDecl{}
 	for _, m := range c.prog.Migrates {
+		if o := named[m.Name]; o != nil {
+			c.d.add2(m.NamePos, "the other is at", o.NamePos, "give this one another name", "two `migrate`s are called %s", strconv.Quote(m.Name))
+		} else {
+			named[m.Name] = m
+		}
 		m.Row.t = c.typ(m.Row.TE)
 		ps, ts := []*Param{m.Row}, []*Type{m.Row.t}
-		if m.table = tableOf(m.Row.t); m.table == nil {
-			if prune(m.Row.t).K != kErr {
-				c.err(m.Row.TE.TP(), "write `migrate (row: SomeTable) { ... }`", "`migrate` changes the stored rows of a table, and %s is not a table", m.Row.t)
-			}
-		} else if o := first[m.table]; o != nil {
-			c.d.add2(m.Pos, "the other is at", o.Pos, "put both into one `migrate`", "table `%s` has two `migrate`s", m.table.Name)
-		} else {
-			first[m.table] = m
+		if m.table = tableOf(m.Row.t); m.table == nil && prune(m.Row.t).K != kErr {
+			c.err(m.Row.TE.TP(), "write `migrate \"what it does\" (row: SomeTable) { ... }`", "`migrate` changes the stored rows of a table, and %s is not a table", m.Row.t)
 		}
 		if m.Old != nil {
 			m.Old.t = c.typ(m.Old.TE)
@@ -425,8 +443,8 @@ func (g *gen) schema(p *Program) {
 			}
 			return true
 		})
-		g.emit("func init() { declared.migrates = append(declared.migrates, &schemaMigrate{table: %q, old: %q, hash: %q, at: %q, sets: []string{%s}, oldCols: []schemaCol{%s}, run: func(row any, old *jsonNode) { migrate_%d(row.(*%s)%s) }}) }",
-			m.table.Name, old, m.hash, g.declaredAt(m.Pos), strings.Join(sets, ", "), cols, i, row, call)
+		g.emit("func init() { declared.migrates = append(declared.migrates, &schemaMigrate{name: %q, table: %q, old: %q, hash: %q, at: %q, sets: []string{%s}, oldCols: []schemaCol{%s}, run: func(row any, old *jsonNode) { migrate_%d(row.(*%s)%s) }}) }",
+			m.Name, m.table.Name, old, m.hash, g.declaredAt(m.Pos), strings.Join(sets, ", "), cols, i, row, call)
 	}
 }
 

@@ -131,7 +131,8 @@ def step():
     """One change of the table. Returns the lines a refusal must show, or None if nothing must be asked."""
     global st, rows, changes, refusals
     old_binary, old_table = build(st.source()), st.table
-    st.extra = [x for x in st.extra if r.random() < .5 and not x.startswith(("migrate", "struct"))]   # lines that were needed once may stay
+    # lines that were needed once may stay; so may a migrate that has run, as long as it names nothing that is gone
+    st.extra = [x for x in st.extra if r.random() < .5 and (not x.startswith(("migrate", "struct")) or "row.delete()" in x and "all(" not in x)]
     for c in st.cols:
         if r.random() < .5: c.pop("was", None)
     if r.random() < .5: st.was = None
@@ -150,7 +151,7 @@ def step():
     elif kind == "required":
         ty = r.choice(list(COMPUTED)); c = {"name": f"c{st.fresh()}", "type": ty}
         st.cols.append(c); code, f = COMPUTED[ty]
-        wanted = [f" no value for the new column `{c['name']}`", f"{c['name']}: {ty} = ", f"migrate (row: {t}) {{ row.{c['name']} = ... }}"]
+        wanted = [f" no value for the new column `{c['name']}`", f"{c['name']}: {ty} = ", f"(row: {t}) {{ row.{c['name']} = ... }}"]
         if r.random() < .5:
             def answer(): st.extra.append(f"migrate (row: {t}) {{ row.{c['name']} = {code} }}")
             for i, v in new_rows.items(): v[c["name"]] = f(i)
@@ -174,7 +175,7 @@ def step():
     elif kind == "retype" and typ in CONVERT and not col.get("unique"):
         ty, code, f = CONVERT[typ]
         col["type"] = ty; col.pop("default", None)
-        wanted = [f" `{name}` as {typ}, but the program declares it as {ty}", f"struct Old{t} {{ {name}: {typ} }}", f"migrate (row: {t}, old: Old{t}) {{ row.{name} = ... }}"]
+        wanted = [f" `{name}` as {typ}, but the program declares it as {ty}", f"struct Old{t} {{ {name}: {typ} }}", f"(row: {t}, old: Old{t}) {{ row.{name} = ... }}"]
         def answer(): st.extra += [f"struct Old{t} {{ {name}: {typ} }}", f"migrate (row: {t}, old: Old{t}) {{ row.{name} = {code.replace('NAME', name)} }}"]
         for v in new_rows.values(): v[name] = f(v[name])
     elif kind == "table":
@@ -197,7 +198,7 @@ def step():
             if rows[i][name] in seen and not twice: twice = (seen[rows[i][name]], i)
             seen.setdefault(rows[i][name], i)
         if twice:
-            wanted = [f"rows {twice[0]} and {twice[1]} of `{t}` have the same `{name}`", "migrate (row: "]
+            wanted = [f"rows {twice[0]} and {twice[1]} of `{t}` have the same `{name}`", "(row: "]
             def answer(): st.extra.append(f"migrate (row: {t}) {{\n    if len({t}.all({name}=row.{name})) > 1 {{ row.delete() }}\n}}")
             count = {}
             for v in rows.values(): count[json.dumps(v[name])] = count.get(json.dumps(v[name]), 0) + 1
@@ -212,8 +213,8 @@ def step():
         before = folder(d)
         refused(build(st.source()), d, *wanted); refusals += 1
     answer()
-    # a migrate is known by its text and runs once: one with the text of an earlier one would do nothing
-    st.extra = [x.replace("{", "{\n    let step = %d\n   " % st.fresh(), 1) if x.startswith("migrate") else x for x in st.extra]
+    # a migrate runs once for its name: each one of the test gets its own
+    st.extra = [x.replace("migrate (", 'migrate "step %d" (' % st.fresh(), 1) if x.startswith("migrate (") else x for x in st.extra]
     rows = new_rows
     olds = len(list(Path(d).glob("tables.jsonl.before-*")))
     restart(build(st.source()), kind)

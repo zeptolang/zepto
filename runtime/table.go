@@ -148,7 +148,7 @@ func (t *Table[T]) add(r *T) *T {
 	last := t.last
 	*t.id(r) = last + 1
 	*r = t.copy(r) // lists in the new row are its own
-	if m := t.conflict(r); m != "" {
+	if m := t.conflict(r); m != "" && !migrating {
 		failStatus(409, m)
 	}
 	t.put(r)
@@ -219,6 +219,9 @@ func (t *Table[T]) after(r *T) {
 		}
 	}
 	move(was, r)
+	if migrating {
+		return
+	}
 	if m := t.conflict(r); m != "" { // the change did not happen, also for a program that catches the failure
 		now := *r
 		*r = *was
@@ -374,23 +377,25 @@ func (t *Table[T]) row(id int) any {
 	return nil
 }
 
-func (t *Table[T]) collision() (col, value string, a, b int) {
+func (t *Table[T]) collisions() (cs []clash) {
 	for i := range t.cols {
 		if c := &t.cols[i]; c.unique {
 			seen := map[any]int{}
 			for _, r := range t.rows {
 				k, id := c.get(r), *t.id(r)
-				if o, ok := seen[k]; ok {
+				if o, ok := seen[k]; !ok {
+					seen[k] = id
+				} else if len(cs) < 10 {
+					v := fmt.Sprint(k)
 					if s, ok := k.(string); ok {
-						return c.name, quoteJSON(s), o, id
+						v = quoteJSON(s)
 					}
-					return c.name, fmt.Sprint(k), o, id
+					cs = append(cs, clash{c.name, v, o, id})
 				}
-				seen[k] = id
 			}
 		}
 	}
-	return "", "", 0, 0
+	return
 }
 
 // openData reads the tables from a directory and keeps its file open for changes.

@@ -37,10 +37,10 @@ type schemaDrop struct{ table, col, at string }
 
 // schemaMigrate is code that runs once for every stored row of a table.
 type schemaMigrate struct {
-	table, old, hash, at string      // old: the struct that the stored row is read as, or ""
-	sets                 []string    // the columns that the code assigns
-	oldCols              []schemaCol // the fields of that struct
-	run                  func(row any, old *jsonNode)
+	name, table, old, hash, at string      // old: the struct that the stored row is read as, or ""
+	sets                       []string    // the columns that the code assigns
+	oldCols                    []schemaCol // the fields of that struct
+	run                        func(row any, old *jsonNode)
 }
 
 // declared.types holds the structs and enums that columns use, by name: "struct{city: str, zip: str =}"
@@ -61,13 +61,19 @@ type anyTable interface {
 	lastID() int
 	setLast(id int)
 	size() int
-	writeAll(f func(line string))             // every row as one line of the file, by id
-	row(id int) any                           // the row a migrate works on, or nil
-	collision() (col, value string, a, b int) // two rows with the same value in a unique column
-	reset()                                   // forget all rows
+	writeAll(f func(line string)) // every row as one line of the file, by id
+	row(id int) any               // the row a migrate works on, or nil
+	collisions() []clash          // rows that share a value in a unique column, at most ten pairs
+	reset()                       // forget all rows
 }
 
 var tables []anyTable
+
+// clash is two rows with the same value in a unique column.
+type clash struct {
+	col, value string
+	a, b       int
+}
 
 // --- types, as the data file records them ---
 
@@ -761,7 +767,7 @@ type storedSchema struct {
 	epoch    string
 	tables   []*storedTable
 	types    typeEnv
-	migrated []string
+	migrated []ranMigrate
 	lines    int
 	whole    int64
 }
@@ -801,7 +807,11 @@ func readHeader(h *jsonNode) (s *storedSchema, err error) {
 		s.types.text[types.keys[i]] = jsonToStr(t)
 	}
 	for _, m := range body.field("migrated").list {
-		s.migrated = append(s.migrated, jsonToStr(m))
+		if m.kind == '"' { // written before migrates had names
+			s.migrated = append(s.migrated, ranMigrate{hash: m.text})
+		} else {
+			s.migrated = append(s.migrated, ranMigrate{jsonToStr(m.list[0]), jsonToStr(m.list[1])})
+		}
 	}
 	return s, nil
 }
@@ -874,11 +884,24 @@ func declaredSchema() (ts []*storedTable, types map[string]string) {
 	return
 }
 
-func headerLine(epoch string, migrated []string) string {
+// ranMigrate is a migrate that has run on a data folder: it never runs there again, whatever
+// happens to its code. The hash only tells whether the code has changed since.
+type ranMigrate struct{ name, hash string }
+
+func hasRun(ran []ranMigrate, m *schemaMigrate) *ranMigrate {
+	for i := range ran {
+		if ran[i].name == m.name {
+			return &ran[i]
+		}
+	}
+	return nil
+}
+
+func headerLine(epoch string, migrated []ranMigrate) string {
 	ts, types := declaredSchema()
 	var ms []string
 	for _, m := range migrated {
-		ms = append(ms, quoteJSON(m))
+		ms = append(ms, "["+quoteJSON(m.name)+", "+quoteJSON(m.hash)+"]")
 	}
 	return `["zepto-data", 2, {"file": ` + quoteJSON(epoch) + ", " + schemaText(ts, types) + `, "migrated": [` + strings.Join(ms, ", ") + "]}]"
 }
@@ -1059,11 +1082,11 @@ type colPlan struct {
 }
 
 type tablePlan struct {
-	from    *storedTable
-	to      *schemaTable // nil: the rows are deleted
-	cols    []colPlan
-	changed bool           // stored rows change or go
-	migrate *schemaMigrate // runs for every stored row
+	from     *storedTable
+	to       *schemaTable // nil: the rows are deleted
+	cols     []colPlan
+	changed  bool             // stored rows change or go
+	migrates []*schemaMigrate // run for every stored row, in the order of the source
 }
 
 // convert makes the row of the program from a stored row. Values that carry over are not touched:
@@ -1090,6 +1113,7 @@ func (tp *tablePlan) convert(row *jsonNode) *jsonNode {
 type schemaPlan struct {
 	tables   map[string]*tablePlan // by the name in the file
 	problems []string              // what the author has to answer before the program may start
+	notes    []string              // what the author should know about a start that went well
 	keep     bool                  // the old file is kept
 }
 
@@ -1169,23 +1193,32 @@ func planSchema(path string, s *storedSchema, pending []*schemaMigrate) *schemaP
 			}
 			continue
 		}
-		var m, stale *schemaMigrate // the migrate of the table: one that will run, or one that has run
+		var ms []*schemaMigrate  // the migrates of the table that will run now
+		var stale *schemaMigrate // one that has run
 		for _, x := range declared.migrates {
 			if x.table == d.name && slices.Contains(pending, x) {
-				m = x
+				ms = append(ms, x)
 			} else if x.table == d.name {
 				stale = x
 			}
 		}
-		sets := func(col string) bool { return m != nil && slices.Contains(m.sets, col) }
+		sets := func(col string) bool {
+			return slices.ContainsFunc(ms, func(m *schemaMigrate) bool { return slices.Contains(m.sets, col) })
+		}
 		reads := func(sc *storedCol) bool { // whether its type fits is checked below
-			return m != nil && slices.ContainsFunc(m.oldCols, func(f schemaCol) bool { return f.name == sc.name })
+			return slices.ContainsFunc(ms, func(m *schemaMigrate) bool {
+				return slices.ContainsFunc(m.oldCols, func(f schemaCol) bool { return f.name == sc.name })
+			})
 		}
 		hint := func() string {
-			if stale != nil && m == nil {
-				return fmt.Sprintf("    the `migrate` at %s has already run on this data and will not run again: replace it by a new one\n", stale.at)
+			if stale != nil && len(ms) == 0 {
+				return fmt.Sprintf("    the migrate %s (%s) has run on this data and will not run again: write a new one, with another name\n", quoteJSON(stale.name), stale.at)
 			}
 			return ""
+		}
+		var mlist []string
+		for _, m := range ms {
+			mlist = append(mlist, quoteJSON(m.name)+" ("+m.at+")")
 		}
 		// the columns of the program: where each gets its values from
 		same := st.name == d.name && len(st.cols) == len(d.cols)
@@ -1201,12 +1234,16 @@ func planSchema(path string, s *storedSchema, pending []*schemaMigrate) *schemaP
 			if sc != nil && fit(sc.typ, parseType(dc.typ)) {
 				cp.from, taken[sc] = sc.name, true
 				same = same && sc.name == dc.name && sc.typ == dc.typ
+				if sc.unique && !dc.unique && st.rows > 0 {
+					p.notes = append(p.notes, fmt.Sprintf("%s: `%s.%s` is no longer `unique` (%s)\n", path, d.name, dc.name, dc.at))
+					same = false
+				}
 				if sc.have < st.rows && !dc.def && dc.name != "id" { // a file of Zepto 0.1: some rows lack it
 					cp.empty = emptyValue(parseType(dc.typ), env, 0)
 					if !sets(dc.name) {
 						problem("%d of %s have no value for the column `%s` (%s).\n    give it a default:               %s\n"+
-							"    or compute it for every row:     migrate (row: %s) { row.%s = ... }\n%s",
-							st.rows-sc.have, storedRows(st.rows, st.name), dc.name, dc.at, withDefault(dc), d.name, dc.name, hint())
+							"    or compute it for every row:     migrate \"fill %s\" (row: %s) { row.%s = ... }\n%s",
+							st.rows-sc.have, storedRows(st.rows, st.name), dc.name, dc.at, withDefault(dc), dc.name, d.name, dc.name, hint())
 					}
 				}
 			} else {
@@ -1218,9 +1255,9 @@ func planSchema(path string, s *storedSchema, pending []*schemaMigrate) *schemaP
 			}
 			tp.cols = append(tp.cols, cp)
 		}
-		tp.changed = st.rows > 0 && (!same || m != nil)
-		if m != nil && st.rows > 0 {
-			tp.migrate = m
+		tp.changed = st.rows > 0 && (!same || len(ms) > 0)
+		if st.rows > 0 {
+			tp.migrates = ms
 		}
 		if st.rows == 0 {
 			continue // a table without stored rows may change freely
@@ -1241,21 +1278,25 @@ func planSchema(path string, s *storedSchema, pending []*schemaMigrate) *schemaP
 						new = append(new, c)
 					}
 				}
-				offer := "NEW_NAME: " + sc.typ + " was " + sc.name
+				// a renamed column has the type it had; anything else that still needs the values is a migrate
+				offer := fmt.Sprintf("    if the values are needed, write:\n        struct Old%s { %s: %s }\n        migrate \"move %s\" (row: %s, old: Old%s) { ... old.%s ... }\n",
+					d.name, sc.name, sc.typ, sc.name, d.name, d.name, sc.name)
 				if len(new) == 1 {
 					offered[new[0]] = true
-					offer = fmt.Sprintf("%s: %s was %s       (%s, in table %s)", new[0].name, new[0].typ, sc.name, new[0].at, d.name)
+					offer = fmt.Sprintf("    if it was renamed, write:        %s: %s was %s       (%s, in table %s)\n", new[0].name, new[0].typ, sc.name, new[0].at, d.name)
+				} else if len(new) > 1 {
+					offer = fmt.Sprintf("    if it was renamed, write `was %s` after the type of the column that it is now\n", sc.name) + offer
 				}
-				problem("%s %s a column `%s` that the program no longer has.\n    if it was renamed, write:        %s\n"+
+				problem("%s %s a column `%s` that the program no longer has.\n%s"+
 					"    if the values may be deleted:    drop %s.%s\n%s", storedRows(sc.have, st.name), have(sc.have), sc.name, offer, d.name, sc.name, hint())
 			case reads(sc) || sets(dc.name):
 			default:
 				offered[dc] = true
 				msg := fmt.Sprintf("%s %s `%s` as %s, but the program declares it as %s (%s).\n    to convert the values, write:\n"+
-					"        struct Old%s { %s: %s }\n        migrate (row: %s, old: Old%s) { row.%s = ... }\n",
-					storedRows(sc.have, st.name), have(sc.have), sc.name, spell(sc.typ, &s.types), spell(dc.typ, env), dc.at, d.name, sc.name, sc.typ, d.name, d.name, dc.name)
-				if m != nil {
-					msg += fmt.Sprintf("    the `migrate` at %s neither reads `%s` from the stored row nor assigns `row.%s`\n", m.at, sc.name, dc.name)
+					"        struct Old%s { %s: %s }\n        migrate \"convert %s\" (row: %s, old: Old%s) { row.%s = ... }\n",
+					storedRows(sc.have, st.name), have(sc.have), sc.name, spell(sc.typ, &s.types), spell(dc.typ, env), dc.at, d.name, sc.name, sc.typ, sc.name, d.name, d.name, dc.name)
+				if len(ms) > 0 {
+					msg += fmt.Sprintf("    no migrate that runs now reads `%s` from the stored row or assigns `row.%s`: %s\n", sc.name, dc.name, strings.Join(mlist, ", "))
 				}
 				problem("%s%s", msg, hint())
 			}
@@ -1266,31 +1307,30 @@ func planSchema(path string, s *storedSchema, pending []*schemaMigrate) *schemaP
 				continue
 			}
 			msg := fmt.Sprintf("%s %s no value for the new column `%s` (%s).\n    give it a default:               %s\n"+
-				"    or compute it for every row:     migrate (row: %s) { row.%s = ... }\n",
-				storedRows(st.rows, st.name), have(st.rows), dc.name, dc.at, withDefault(dc), d.name, dc.name)
-			if m != nil {
-				msg += fmt.Sprintf("    the `migrate` at %s does not assign the whole column: write `row.%s = ...` in it\n", m.at, dc.name)
+				"    or compute it for every row:     migrate \"fill %s\" (row: %s) { row.%s = ... }\n",
+				storedRows(st.rows, st.name), have(st.rows), dc.name, dc.at, withDefault(dc), dc.name, d.name, dc.name)
+			if len(ms) > 0 {
+				msg += fmt.Sprintf("    no migrate that runs now assigns the whole column (`row.%s = ...`): %s\n", dc.name, strings.Join(mlist, ", "))
 			}
 			problem("%s%s", msg, hint())
 		}
-		// the struct that the migrate reads stored rows as
-		if m != nil {
-			var cols []string
-			for _, sc := range st.cols {
-				cols = append(cols, sc.name+": "+sc.typ)
-			}
+		// The struct that a migrate reads stored rows as: every field is a column that is stored now.
+		// A field that is not would silently read as its default, and the code would store that.
+		var cols []string
+		for _, sc := range st.cols {
+			cols = append(cols, sc.name+": "+sc.typ)
+		}
+		for _, m := range ms {
 			for _, f := range m.oldCols {
 				sc := st.col(f.name)
-				what := ""
-				if sc == nil && !f.def {
-					what = fmt.Sprintf("they have no column `%s`", f.name)
-				} else if sc != nil && !isJSON(parseType(f.typ), env) && !fit(sc.typ, parseType(f.typ)) {
-					what = fmt.Sprintf("`%s` is stored as %s, not as %s", f.name, sc.typ, f.typ)
-				}
-				if what != "" {
-					problem("the `migrate` at %s reads the %s as `%s`, but %s.\n    the stored columns are: %s\n"+
-						"    a field that is not stored needs a default; a field of type Json reads any value\n",
-						m.at, storedRows(st.rows, st.name), m.old, what, strings.Join(cols, ", "))
+				if sc == nil {
+					problem("the migrate %s (%s) reads the stored rows of `%s` as `%s`, but `%s.%s` is not a stored column of `%s`.\n"+
+						"    stored columns: %s\n    remove `%s` from `%s`: a migrate reads what is stored now\n",
+						quoteJSON(m.name), m.at, st.name, m.old, m.old, f.name, st.name, strings.Join(cols, ", "), f.name, m.old)
+				} else if !isJSON(parseType(f.typ), env) && !fit(sc.typ, parseType(f.typ)) {
+					problem("the migrate %s (%s) reads the stored rows of `%s` as `%s`, but `%s` is stored as %s, not as %s.\n"+
+						"    stored columns: %s\n    give `%s.%s` the stored type, or the type Json, which reads any value\n",
+						quoteJSON(m.name), m.at, st.name, m.old, f.name, sc.typ, f.typ, strings.Join(cols, ", "), m.old, f.name)
 				}
 			}
 		}
@@ -1354,11 +1394,14 @@ func lockData(dir string) {
 
 var dataLock *os.File
 
+// migrating says that a migrate runs: `unique` is then checked when it has gone through its table.
+var migrating bool
+
 // journalEpoch names the file that is open: it changes whenever the file is written anew.
 // journalMigrated are the migrates that have run on it.
 var (
 	journalEpoch    string
-	journalMigrated []string
+	journalMigrated []ranMigrate
 )
 
 // uniqueOrRefuse stops a start on data in which two rows share a value of a unique column.
@@ -1368,10 +1411,14 @@ func uniqueOrRefuse(path string) {
 			if t.tableName() != d.name {
 				continue
 			}
-			if col, value, a, b := t.collision(); col != "" {
-				refuse(fmt.Sprintf("%s: rows %d and %d of `%s` have the same `%s` (%s), and the column is `unique` (%s).\n"+
-					"    change or delete one of them, for example:    migrate (row: %s) { if row.id == %d { row.delete() } }\n",
-					path, a, b, d.name, col, value, d.at, d.name, b))
+			if cs := t.collisions(); len(cs) > 0 {
+				c, also := cs[0], ""
+				for _, o := range cs[1:] {
+					also += fmt.Sprintf("    and rows %d and %d: `%s` (%s)\n", o.a, o.b, o.col, o.value)
+				}
+				refuse(fmt.Sprintf("%s: rows %d and %d of `%s` have the same `%s` (%s), and the column is `unique` (%s).\n%s"+
+					"    change or delete one of them, for example:    migrate \"one %s\" (row: %s) { if row.id == %d { row.delete() } }\n",
+					path, c.a, c.b, d.name, c.col, c.value, d.at, also, c.col, d.name, c.b))
 			}
 		}
 	}
@@ -1404,13 +1451,26 @@ func openJournal(dir string) (path string, end int64) {
 		refuse(fmt.Sprintf("%s: the file was written by a newer Zepto (data format %d); this program reads format 2.\n", path, s.version))
 	}
 	var pending []*schemaMigrate
+	named := true // every migrate that has run is recorded with its name
 	for _, m := range declared.migrates {
-		if !slices.Contains(s.migrated, m.hash) {
+		ran := hasRun(s.migrated, m)
+		if ran == nil {
 			pending = append(pending, m)
+		} else if ran.hash != m.hash {
+			fmt.Fprintf(os.Stderr, "%s: the migrate %s (%s) has changed since it ran on this data and will not run again; give it a new name to run it\n", path, quoteJSON(m.name), m.at)
 		}
 	}
+	// A preliminary build recorded the migrates that ran without their names. Which of the migrates in the
+	// source these were cannot be told, and running one a second time could destroy data.
+	if n := len(s.migrated); n > 0 && s.migrated[0].name == "" {
+		if len(pending) > 0 {
+			refuse(fmt.Sprintf("%s: this data was written by a preliminary build that did not record the names of the %s that ran on it.\n"+
+				"    remove from the source every migrate that has already run on this data, start the program once, and add new ones after that\n", path, count(n, "migrate", "migrates")))
+		}
+		s.migrated, named = nil, false
+	}
 	journalEpoch = s.epoch
-	if ts, types := declaredSchema(); s.version == 2 && len(pending) == 0 && schemaText(s.tables, s.types.text) == schemaText(ts, types) {
+	if ts, types := declaredSchema(); s.version == 2 && named && len(pending) == 0 && schemaText(s.tables, s.types.text) == schemaText(ts, types) {
 		lines := 0
 		_, whole, err := readJournal(path, 0, func(line int, recs []journalRec) {
 			lines++
@@ -1467,18 +1527,22 @@ func openJournal(dir string) (path string, end int64) {
 	uniqueOrRefuse(path)
 	migrated := s.migrated
 	for _, m := range pending {
-		migrated = append(migrated, m.hash)
+		migrated = append(migrated, ranMigrate{m.name, m.hash})
 	}
-	return path, rewriteJournal(path, migrated, plan.keep)
+	end = rewriteJournal(path, migrated, plan.keep)
+	fmt.Fprint(os.Stderr, strings.Join(plan.notes, ""))
+	return path, end
 }
 
 // runMigrates runs every migrate that this data has not seen, for the rows that were stored: first all
 // tables were carried over, now the code of the author changes them, in the order of the source.
 func runMigrates(path string, plan *schemaPlan, pending []*schemaMigrate, engine map[string]anyTable) {
+	migrating = true
+	defer func() { migrating = false }()
 	var f *os.File
 	for _, m := range pending {
 		for _, tp := range plan.tables {
-			if tp.migrate != m {
+			if !slices.Contains(tp.migrates, m) {
 				continue
 			}
 			if m.old != "" && f == nil {
@@ -1495,7 +1559,7 @@ func runMigrates(path string, plan *schemaPlan, pending []*schemaMigrate, engine
 				}
 				defer func() {
 					if r := recover(); r != nil {
-						refuse(fmt.Sprintf("%s: the `migrate` at %s failed for row %d of `%s`: %s\n", path, m.at, id, m.table, errorText(r)))
+						refuse(fmt.Sprintf("%s: the migrate %s (%s) failed for row %d of `%s`: %s\n", path, quoteJSON(m.name), m.at, id, m.table, errorText(r)))
 					}
 				}()
 				var old *jsonNode
@@ -1509,13 +1573,17 @@ func runMigrates(path string, plan *schemaPlan, pending []*schemaMigrate, engine
 				clearTx()
 				testKill("migrating")
 			})
+			// `unique` holds for the rows as the migrate leaves them, not after every assignment
+			if cs := t.collisions(); len(cs) > 0 {
+				refuse(fmt.Sprintf("%s: the migrate %s (%s) leaves rows %d and %d of `%s` with the same `%s` (%s), and the column is `unique`.\n", path, quoteJSON(m.name), m.at, cs[0].a, cs[0].b, m.table, cs[0].col, cs[0].value))
+			}
 		}
 	}
 }
 
 // rewriteJournal writes the file anew from the tables: a complete new file that takes the place of
 // the old one in one step. With keep the old file stays, as tables.jsonl.before-<unix time>.
-func rewriteJournal(path string, migrated []string, keep bool) int64 {
+func rewriteJournal(path string, migrated []ranMigrate, keep bool) int64 {
 	tmp, err := os.OpenFile(path+".new", os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 	check(err)
 	w := bufio.NewWriterSize(tmp, 1<<20)

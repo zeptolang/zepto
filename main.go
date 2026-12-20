@@ -49,6 +49,10 @@ func main() {
 		file, rest = ".", args[1:]
 		if _, err := os.Stat(args[len(args)-1]); len(args) == 3 || len(args) == 2 && err == nil {
 			file, rest = args[1], args[2:]
+		} else if a := args[len(args)-1]; len(args) == 2 && (strings.ContainsAny(a, `/\`) || strings.HasSuffix(a, ".zepto")) {
+			fatal(fmt.Errorf("no such file or folder: %s", a))
+		} else if len(args) == 2 {
+			os.Setenv("ZEPTO_TEST_NOTE", fmt.Sprintf(" (and %q is no file or folder)", a))
 		}
 		args = nil
 	}

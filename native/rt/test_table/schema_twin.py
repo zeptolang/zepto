@@ -81,6 +81,7 @@ def run(cmd, d, env=None, timeout=120):
     box = tempfile.mkdtemp(prefix="twin-"); shutil.copytree(d, box + "/d", symlinks=True)
     p = subprocess.run([str(c) for c in cmd], cwd=box, capture_output=True, timeout=timeout, env={**os.environ, **(env or {})})
     err = re.sub(r"(kept as tables\.jsonl\.before-)\d+(-\d+)?", r"\1TIME", p.stderr.decode("utf-8", "replace"))
+    if p.returncode < 0: err = re.sub(r"fatal error: all goroutines are asleep.*", "", err, flags=re.S) # Go while it waits for its own SIGKILL
     code, out = p.returncode, p.stdout.decode("utf-8", "replace")
     m = re.search(r"runtime error: listen tcp: address 99999: invalid port\n    at [^\n]*\n(    at [^\n]*\n)*$", err) # it has opened its data
     if m: code, out, err = 0, out + "opened\n", err[:m.start()]

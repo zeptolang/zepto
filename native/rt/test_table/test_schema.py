@@ -460,12 +460,15 @@ def run_large(n):
     with open(d + "/tables.jsonl", "w") as f:
         f.write(json.dumps(["zepto-data", 2, {"file": "0" * 16, "tables": {"Todo": [["id", "int"], ["name", "str"], ["minutes", "float"], ["notes", "str"]], "Log": [["id", "int"], ["text", "str"]]}, "types": {}, "migrated": []}]) + "\n")
         for i in range(1, n + 1): f.write(f'[["Todo", {{"id": {i}, "name": "task number {i}", "minutes": {i % 100}.5, "notes": "{"some notes" * (i % 3)}"}}]]\n')
-    res = {}
-    for who, cmd in (("Go", [new / "go", "99999", "d"]), ("native", [twin.harness(), new / "decl.json", "d"])):
-        t = time.time(); x = twin.run(["/usr/bin/time", "-l" if twin.MAC else "-v", *cmd], d, timeout=900); t = time.time() - t
-        m = re.search(r"(\d+)\s+maximum resident|Maximum resident set size \(kbytes\): (\d+)", x[2]); mem = int(m[1]) >> 20 if m[1] else int(m[2]) >> 10
-        res[who] = x[3]; print(f"{n} rows, {who}: {t:.1f} s, {mem} MB", flush=True); shutil.rmtree(x[4])
-    if res["Go"] != res["native"]: wrong(f"{n} rows", "another file")
+    plain = twin.build("table Todo { name: str, minutes: float, notes: str?, x: int = 1 }\ntable Log { text: str }\n" + MAIN)
+    for what, program in (("two migrates", new), ("a new column", plain)):
+        res = {}
+        for who, cmd in (("Go", [program / "go", "99999", "d"]), ("native", [twin.harness(), program / "decl.json", "d"])):
+            t = time.time(); x = twin.run(["/usr/bin/time", "-l" if twin.MAC else "-v", *cmd], d, timeout=900); t = time.time() - t
+            m = re.search(r"(\d+)\s+maximum resident|Maximum resident set size \(kbytes\): (\d+)", x[2]); mem = int(m[1]) >> 20 if m[1] else int(m[2]) >> 10
+            cpu = re.search(r"([\d.]+) user\s+([\d.]+) sys", x[2]); res[who] = x[3]; shutil.rmtree(x[4])
+            print(f"{n} rows, {what}, {who}: {t:.1f} s{f' ({float(cpu[1]) + float(cpu[2]):.1f} s of processor)' if cpu else ''}, {mem} MB", flush=True)
+        if res["Go"] != res["native"]: wrong(f"{n} rows", "another file")
 
 
 if __name__ == "__main__":

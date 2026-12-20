@@ -15,7 +15,7 @@ cp fmt/messy.txt "$tmp/messy.zepto"; "$zepto" fmt "$tmp/messy.zepto"
 cmp -s "$tmp/messy.zepto" fmt/messy.out || { echo "FAIL fmt"; diff "$tmp/messy.zepto" fmt/messy.out | head -10; bad=1; }
 python3 fmt_check.py "$zepto" *.zepto > "$tmp/fmt" || { echo "FAIL fmt_check"; cat "$tmp/fmt"; bad=1; }
 "$zepto" fmt --check example.zepto || { echo "FAIL the example in SPEC.md is not in the standard style"; bad=1; }
-"$zepto" build web/store.zepto -o "$tmp/store" && python3 web/test_compact.py "$tmp/store" > "$tmp/web" && python3 web/test_store.py "$tmp/store" 7 400 >> "$tmp/web" &&
+ZEPTO_RUNTIME_TESTS=1 "$zepto" build web/store.zepto -o "$tmp/store" && python3 web/test_compact.py "$tmp/store" > "$tmp/web" && python3 web/test_store.py "$tmp/store" 7 400 >> "$tmp/web" &&
     python3 web/test_crash.py "$tmp/store" >> "$tmp/web" && python3 web/test_backup.py "$zepto" >> "$tmp/web" || { echo "FAIL web"; cat "$tmp/web"; bad=1; }
 python3 web/test_schema_syntax.py "$zepto" > "$tmp/schema" || { echo "FAIL schema syntax"; cat "$tmp/schema"; bad=1; }
 "$zepto" build web/rows.zepto -o "$tmp/rows" && python3 web/test_rows.py "$tmp/rows" > "$tmp/web" || { echo "FAIL web/test_rows.py"; cat "$tmp/web"; bad=1; }
@@ -40,11 +40,11 @@ tested() { "$zepto" test "$@" > "$tmp/got" 2>&1; echo "exit $?" >> "$tmp/got"; }
 tested testing/shop; same testing/shop.out
 tested testing/shop "every test"; same testing/shop.some.out
 tested testing/shop "no such test"; same testing/shop.none.out
-ZEPTO_TEST_SECONDS=1 tested testing/slow; same testing/slow.out
+ZEPTO_RUNTIME_TESTS=1 ZEPTO_TEST_SECONDS=1 tested testing/slow; same testing/slow.out
 for t in alias text page same fetch forms; do tested testing/$t; same testing/$t.out; done
 "$zepto" emit testing/shop | grep -q "zeptoTests\|func test_\|fails: " && { echo "FAIL tests are in the built program"; bad=1; }
 "$zepto" test ../examples/polls > "$tmp/got" 2>&1 || { echo "FAIL the tests of examples/polls"; cat "$tmp/got"; bad=1; }
-python3 web/test_schema_cases.py "$zepto" > "$tmp/schema" && python3 web/test_schema.py "$zepto" 1 8 >> "$tmp/schema" || { echo "FAIL schema changes"; cat "$tmp/schema"; bad=1; }
+ZEPTO_RUNTIME_TESTS=1 python3 web/test_schema_cases.py "$zepto" > "$tmp/schema" && python3 web/test_schema.py "$zepto" 1 8 >> "$tmp/schema" || { echo "FAIL schema changes"; cat "$tmp/schema"; bad=1; }
 python3 diff_python.py > "$tmp/diff.zepto"
 python3 diff_python.py --expected > "$tmp/want"
 "$zepto" run "$tmp/diff.zepto" > "$tmp/got" 2>&1
@@ -55,6 +55,7 @@ python3 web/test_fetch.py "$zepto" > "$tmp/fetch" 2>&1 || { echo "FAIL web/test_
 python3 web/test_every.py "$zepto" > "$tmp/every" 2>&1 || { echo "FAIL web/test_every.py"; tail -20 "$tmp/every"; bad=1; }
 python3 web/test_forms.py "$zepto" > "$tmp/forms" 2>&1 || { echo "FAIL web/test_forms.py"; tail -20 "$tmp/forms"; bad=1; }
 # findings of tests/web/found that are fixed must stay fixed
+python3 web/test_hooks.py "$zepto" > "$tmp/hooks" 2>&1 || { echo "FAIL web/test_hooks.py"; tail -20 "$tmp/hooks"; bad=1; }
 python3 web/test_html.py "$zepto" > "$tmp/html" 2>&1 || { echo "FAIL web/test_html.py"; tail -20 "$tmp/html"; bad=1; }
 sh web/found/run.sh "$zepto" 07 10 12 > "$tmp/found" 2>&1 || { echo "FAIL a fixed finding is back"; cat "$tmp/found"; bad=1; }
 python3 fuzz/zfuzz.py "$zepto" --quick --out "$tmp/fuzz" > "$tmp/fuzz.log" 2>&1 || { echo "FAIL fuzz: the programs are kept in tests/fuzz/last-failure (see tests/fuzz/README.md)"; rm -rf fuzz/last-failure; cp -r "$tmp/fuzz" fuzz/last-failure; cp "$tmp/fuzz.log" fuzz/last-failure/; tail -15 "$tmp/fuzz.log"; bad=1; }

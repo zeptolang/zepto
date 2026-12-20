@@ -173,7 +173,7 @@ func runTests() {
 	if len(os.Args) > 1 {
 		filter = os.Args[1]
 	}
-	if n, err := strconv.Atoi(os.Getenv("ZEPTO_TEST_SECONDS")); err == nil && n > 0 {
+	if n, err := strconv.Atoi(os.Getenv("ZEPTO_TEST_SECONDS")); testHooks && err == nil && n > 0 {
 		limit = n
 	}
 	var tests []zeptoTest
@@ -184,8 +184,10 @@ func runTests() {
 			width = max(width, len(t.at))
 		}
 	}
-	from, failed := 0, 0
-	fmt.Sscan(os.Getenv("ZEPTO_TEST_RESUME"), &from, &failed) // after a test that did not end
+	from, failed, parent := 0, 0, 0
+	if fmt.Sscan(os.Getenv("ZEPTO_TEST_RESUME"), &from, &failed, &parent); parent != os.Getppid() { // only from this runner
+		from, failed = 0, 0
+	}
 	say := func(format string, a ...any) { fmt.Fprintf(os.Stdout, format, a...) }
 	// One broken function fails many tests in the same way: from five in a row on, the failure is shown
 	// in full once, and the others name the first. What a test printed is always shown.
@@ -246,7 +248,7 @@ func runTests() {
 		}
 		if stuck && i+1 < len(tests) { // another process runs the rest
 			c := exec.Command(os.Args[0], os.Args[1:]...)
-			c.Env = append(os.Environ(), fmt.Sprintf("ZEPTO_TEST_RESUME=%d %d", i+1, failed))
+			c.Env = append(os.Environ(), fmt.Sprintf("ZEPTO_TEST_RESUME=%d %d %d", i+1, failed, os.Getpid()))
 			c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
 			if err := c.Run(); err == nil {
 				os.Exit(0)

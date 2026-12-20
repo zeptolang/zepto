@@ -1502,7 +1502,7 @@ func withDefault(c *schemaCol) string {
 
 // testKill lets the tests kill the program at a named point of a change of tables.
 func testKill(point string) {
-	if os.Getenv("ZEPTO_TEST_KILL") == point {
+	if testHooks && os.Getenv("ZEPTO_TEST_KILL") == point {
 		syscall.Kill(os.Getpid(), syscall.SIGKILL)
 		select {}
 	}
@@ -1918,7 +1918,7 @@ func stopJournal() {
 
 // syncFile makes the file last. The tests can make it fail: while the file named by ZEPTO_TEST_FSYNC exists.
 func syncFile(f *os.File) error {
-	if p := os.Getenv("ZEPTO_TEST_FSYNC"); p != "" {
+	if p := os.Getenv("ZEPTO_TEST_FSYNC"); testHooks && p != "" {
 		if _, err := os.Stat(p); err == nil {
 			return errors.New("fsync failed (test)")
 		}

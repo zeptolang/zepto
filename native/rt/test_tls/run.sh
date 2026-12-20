@@ -5,8 +5,9 @@
 # mutate.py, which breaks the code on purpose and takes ten minutes, needs the Rust of build.sh and runs by itself.
 here=$(cd "$(dirname "$0")" && pwd)
 out=${2:-$(mktemp -d)}
+mkdir -p "$out" && out=$(cd "$out" && pwd) || exit 1
 blob="$here/../../tls/tls_arm64.elf"
-sh "$here/build.sh" "$out/harness" 2>/dev/null && sh "$here/build.sh" "$out/harness-asan" asan 2>/dev/null || exit 1
+sh "$here/build.sh" "$out/harness" 2>/dev/null && sh "$here/build.sh" "$out/harness-asan" asan 2>/dev/null || { echo "the harness does not build"; exit 1; }
 python3 "$here/compare.py" "$1" "$blob" "$out/harness" -q | tail -2
 python3 "$here/compare.py" "$1" "$blob" "$out/harness-asan" -q | tail -2
 python3 "$here/more.py" "$1" "$blob" "$out/harness" damage=2000

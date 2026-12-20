@@ -123,27 +123,14 @@ func nativeMain(args []string) int {
 // nativeCompile translates a program to an executable file, or returns the errors: those of the
 // checker, or one line "native: ... is not supported yet".
 func nativeCompile(files []*Source, dir bool, hint func(name string) string) (bin []byte, errors string) {
-	d := &Diags{}
-	prog := &Program{Files: files, Dir: dir, hint: hint}
-	src := ""
-	for i, f := range files {
-		one, errs := parseFile(f.Text, i)
-		d.list = append(d.list, errs...)
-		prog.add(one)
-		src += f.Text + "\n"
+	var prog *Program
+	var d *Diags
+	for absent := map[string]bool{}; ; { // as compile in main.go: again while the checker finds more globals that may be none
+		n := len(absent)
+		if prog, d = nativeCheck(files, dir, hint, absent); len(absent) == n {
+			break
+		}
 	}
-	if len(d.list) > 0 {
-		return nil, d.Render(files)
-	}
-	prelude(prog, src)
-	if len(prog.Routes) > 0 || strings.Contains(src, "Response") || strings.Contains(src, "Request") {
-		addPrelude(prog, webPrelude)
-	}
-	servicePrelude(prog, src)
-	if strings.Contains(src, "parse_date") || strings.Contains(src, "Date") {
-		addPrelude(prog, datePrelude)
-	}
-	check(prog, d)
 	if len(d.list) > 0 {
 		return nil, d.Render(files)
 	}
@@ -168,6 +155,30 @@ func nativeCompile(files []*Source, dir bool, hint func(name string) string) (bi
 		return nil, err.Error() + "\n"
 	}
 	return bin, ""
+}
+
+// nativeCheck is the front of compileOnce in main.go: parsing, the built-in texts and the checker.
+func nativeCheck(files []*Source, dir bool, hint func(name string) string, absent map[string]bool) (*Program, *Diags) {
+	d := &Diags{}
+	prog := &Program{Files: files, Dir: dir, hint: hint}
+	for i, f := range files {
+		one, errs := parseFile(f.Text, i)
+		d.list = append(d.list, errs...)
+		prog.add(one)
+	}
+	if len(d.list) > 0 {
+		return prog, d
+	}
+	prelude(prog)
+	if len(prog.Routes) > 0 || prog.uses("Response", "Request") {
+		addPrelude(prog, webPrelude)
+	}
+	servicePrelude(prog)
+	if prog.uses("parse_date", "Date") {
+		addPrelude(prog, datePrelude)
+	}
+	check(prog, d, absent)
+	return prog, d
 }
 
 // nativeTarget is the system to write the executable for: the one the compiler runs on, or

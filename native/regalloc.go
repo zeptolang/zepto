@@ -9,12 +9,14 @@ func NewIns(op Op) Ins { return Ins{Op: op, Dst: NoReg, A: NoReg, B: NoReg, C: N
 type regPools struct {
 	saved   [2][]int // by class: registers that survive calls
 	scratch [2][]int // by class: registers that calls destroy
+	args    [2][]int // by class: registers that carry arguments; free between calls
 }
 
 type interval struct {
 	r          Reg
 	start, end int
 	call       bool // a call happens while the value is needed
+	arg        bool // the value is an argument or the result of a call, or a parameter
 }
 
 // allocate gives every virtual register a home: a machine register (>= 0) or a frame slot (^slot).
@@ -35,8 +37,10 @@ func allocate(f *Func, pools regPools) (home []int32, nslots int, used [2]map[in
 	var calls []int
 	for _, b := range f.Blocks {
 		first[b.ID] = pos
+		// A call in a block that ends with OpDead does not come back, so it destroys nothing that is used later.
+		returns := len(b.Ins) == 0 || b.Ins[len(b.Ins)-1].Op != OpDead
 		for i := range b.Ins {
-			if op := b.Ins[i].Op; op == OpCall || op == OpCallR {
+			if op := b.Ins[i].Op; returns && (op == OpCall || op == OpCallR) {
 				calls = append(calls, pos)
 			}
 			pos++
@@ -130,28 +134,50 @@ func allocate(f *Func, pools regPools) (home []int32, nslots int, used [2]map[in
 			pos++
 		}
 	}
+	// Tier 0 are the argument registers: only for values that no call touches, so that moving
+	// arguments into place can never overwrite one. Tier 1 are destroyed by calls, tier 2 survive them.
+	touched := make([]bool, n)
+	for _, p := range f.Params {
+		touched[p] = true
+	}
+	for _, b := range f.Blocks {
+		for i := range b.Ins {
+			if ins := &b.Ins[i]; ins.Op == OpCall || ins.Op == OpCallR {
+				ins.uses(func(r Reg) { touched[r] = true })
+				if ins.Dst != NoReg {
+					touched[ins.Dst] = true
+				}
+			}
+		}
+	}
 	var ivs []*interval
 	for r := 0; r < n; r++ {
 		if end[r] < -1 {
 			home[r] = ^int32(0) // never used
 			continue
 		}
-		iv := &interval{r: Reg(r), start: start[r], end: end[r]}
+		iv := &interval{r: Reg(r), start: start[r], end: end[r], arg: touched[r]}
 		k := sort.SearchInts(calls, iv.start+1) // the first call after the start
 		iv.call = k < len(calls) && calls[k] < iv.end
 		ivs = append(ivs, iv)
 	}
 	sort.SliceStable(ivs, func(a, b int) bool { return ivs[a].start < ivs[b].start })
-	free := [2][2][]int{} // [class][saved?]
+	var free [2][3][]int
+	tierOf := [2]map[int]int{{}, {}}
 	for c := 0; c < 2; c++ {
-		free[c][0] = append([]int(nil), pools.scratch[c]...)
-		free[c][1] = append([]int(nil), pools.saved[c]...)
-	}
-	isSaved := func(c Class, reg int) int {
-		for _, s := range pools.saved[c] {
-			if s == reg {
-				return 1
+		for t, l := range [3][]int{pools.args[c], pools.scratch[c], pools.saved[c]} {
+			free[c][t] = append([]int(nil), l...)
+			for _, reg := range l {
+				tierOf[c][reg] = t
 			}
+		}
+	}
+	lowest := func(iv *interval) int { // the lowest tier the interval may use
+		switch {
+		case iv.call:
+			return 2
+		case iv.arg:
+			return 1
 		}
 		return 0
 	}
@@ -163,8 +189,7 @@ func allocate(f *Func, pools regPools) (home []int32, nslots int, used [2]map[in
 			if a.end < iv.start {
 				c := f.Class[a.r]
 				reg := int(home[a.r])
-				s := isSaved(c, reg)
-				free[c][s] = append(free[c][s], reg)
+				free[c][tierOf[c][reg]] = append(free[c][tierOf[c][reg]], reg)
 			} else {
 				active[k] = a
 				k++
@@ -172,25 +197,24 @@ func allocate(f *Func, pools regPools) (home []int32, nslots int, used [2]map[in
 		}
 		active = active[:k]
 		c := f.Class[iv.r]
-		take := func(s int) bool {
-			l := free[c][s]
-			if len(l) == 0 {
-				return false
+		got := false
+		for t := lowest(iv); t < 3 && !got; t++ {
+			if l := free[c][t]; len(l) > 0 {
+				home[iv.r] = int32(l[len(l)-1])
+				free[c][t] = l[:len(l)-1]
+				used[c][int(home[iv.r])] = true
+				active = append(active, iv)
+				got = true
 			}
-			home[iv.r] = int32(l[len(l)-1])
-			free[c][s] = l[:len(l)-1]
-			used[c][int(home[iv.r])] = true
-			active = append(active, iv)
-			return true
 		}
-		if !iv.call && take(0) || take(1) {
+		if got {
 			continue
 		}
 		// No register: the interval of this class that ends last goes to the frame, if it can give its register.
 		var victim *interval
 		vi := -1
 		for i, a := range active {
-			if f.Class[a.r] == c && a.end > iv.end && (victim == nil || a.end > victim.end) && (!iv.call || isSaved(c, int(home[a.r])) == 1) {
+			if f.Class[a.r] == c && a.end > iv.end && (victim == nil || a.end > victim.end) && tierOf[c][int(home[a.r])] >= lowest(iv) {
 				victim, vi = a, i
 			}
 		}

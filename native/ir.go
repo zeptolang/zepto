@@ -49,6 +49,8 @@ const (
 	OpNeg // Dst = op A
 	OpNot
 	OpNegV
+	OpMin  // Dst = the smaller of the integers A and B
+	OpMax  // Dst = the larger
 	OpSet  // Dst = 1 if A Cond B (or Imm) else 0
 	OpFSet // the same for floats; Dst is an integer register
 	// Float arithmetic.
@@ -116,6 +118,7 @@ type Ins struct {
 	Sym          string
 	Args         []Reg
 	T, E         *Block
+	Hdr          bool // OpLoad of a list's or string's length or data pointer, see Optimize
 }
 
 type Block struct {
@@ -200,7 +203,7 @@ func (i *Ins) uses(f func(Reg)) {
 
 var opNames = map[Op]string{OpNop: "nop", OpConst: "const", OpFConst: "fconst", OpAddr: "addr", OpMov: "mov", OpAdd: "add", OpSub: "sub", OpMul: "mul",
 	OpAnd: "and", OpOr: "or", OpXor: "xor", OpShl: "shl", OpShr: "shr", OpSar: "sar", OpSDiv: "sdiv", OpAddV: "addv", OpSubV: "subv", OpMulV: "mulv",
-	OpNeg: "neg", OpNot: "not", OpNegV: "negv", OpSet: "set", OpFSet: "fset", OpFAdd: "fadd", OpFSub: "fsub", OpFMul: "fmul", OpFDiv: "fdiv",
+	OpNeg: "neg", OpNot: "not", OpNegV: "negv", OpMin: "min", OpMax: "max", OpSet: "set", OpFSet: "fset", OpFAdd: "fadd", OpFSub: "fsub", OpFMul: "fmul", OpFDiv: "fdiv",
 	OpFMin: "fmin", OpFMax: "fmax", OpFNeg: "fneg", OpFAbs: "fabs", OpFSqrt: "fsqrt", OpFFloor: "ffloor", OpFCeil: "fceil", OpFMAdd: "fmadd",
 	OpFMSub: "fmsub", OpFNMSub: "fnmsub", OpFNMAdd: "fnmadd", OpIToF: "itof", OpFToI: "ftoi", OpFBits: "fbits", OpBitsF: "bitsf", OpLoad: "load", OpStore: "store", OpLoadG: "loadg",
 	OpStoreG: "storeg", OpBound: "bound", OpCall: "call", OpCallR: "callr", OpFrame: "frame", OpJmp: "jmp", OpBr: "br", OpFBr: "fbr", OpRet: "ret", OpDead: "dead"}

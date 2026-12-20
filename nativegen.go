@@ -161,10 +161,9 @@ func nativeCompile(files []*Source, dir bool, hint func(name string) string) (bi
 		}
 	}()
 	m := nativeLower(prog)
+	native.Opt = os.Getenv("ZEPTO_NATIVE_OPT") != "0"
 	if os.Getenv("ZEPTO_NATIVE_IR") != "" {
-		for _, f := range m.Funcs {
-			fmt.Fprint(os.Stderr, f)
-		}
+		native.Debug = func(text string) { fmt.Fprint(os.Stderr, text) }
 	}
 	bin, err := native.Build(m, nativeTarget())
 	if err != nil {
@@ -1469,16 +1468,12 @@ func (g *ngen) minmax(name string, args []nval) nval {
 			op.Dst, op.A, op.B = res, res, x.r
 			g.emit(op)
 		case kInt:
-			take, done := g.f.NewBlock(), g.f.NewBlock()
-			c := native.LT
+			op := native.NewIns(native.OpMin)
 			if name == "max" {
-				c = native.GT
+				op.Op = native.OpMax
 			}
-			g.brc(c, x.r, res, 0, take, done)
-			g.enter(take)
-			g.mov(res, x.r)
-			g.jmp(done)
-			g.enter(done)
+			op.Dst, op.A, op.B = res, x.r, res
+			g.emit(op)
 		case kStr:
 			take, done := g.f.NewBlock(), g.f.NewBlock()
 			c := native.LT

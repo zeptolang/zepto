@@ -113,18 +113,27 @@ func (g *ngen) store(base native.Reg, off int64, v native.Reg) {
 	g.emit(i)
 }
 
-func (g *ngen) listLen(l native.Reg) native.Reg { return g.load(l, listLenOff, tyInt).r }
+// hdr loads the length or the data pointer of a list or string. Only calls change these words, and
+// the base is a valid pointer wherever its register is defined: native.Optimize relies on both.
+func (g *ngen) hdr(base native.Reg, off int64) native.Reg {
+	i := native.NewIns(native.OpLoad)
+	i.Dst, i.A, i.Imm, i.Size, i.Hdr = g.f.NewReg(native.I), base, off, 8, true
+	g.emit(i)
+	return i.Dst
+}
+
+func (g *ngen) listLen(l native.Reg) native.Reg { return g.hdr(l, listLenOff) }
 
 func (g *ngen) elemLoad(l, idx native.Reg, et *Type) nval {
 	i := native.NewIns(native.OpLoad)
-	i.Dst, i.A, i.B, i.Size = g.reg(et), g.load(l, listDataOff, tyInt).r, idx, uint8(elemSize(et))
+	i.Dst, i.A, i.B, i.Size = g.reg(et), g.hdr(l, listDataOff), idx, uint8(elemSize(et))
 	g.emit(i)
 	return nval{i.Dst, et}
 }
 
 func (g *ngen) elemStore(l, idx native.Reg, v nval, et *Type) {
 	i := native.NewIns(native.OpStore)
-	i.A, i.B, i.C, i.Size = g.load(l, listDataOff, tyInt).r, idx, v.r, uint8(elemSize(et))
+	i.A, i.B, i.C, i.Size = g.hdr(l, listDataOff), idx, v.r, uint8(elemSize(et))
 	g.emit(i)
 }
 
@@ -170,8 +179,10 @@ func (g *ngen) unwrap(v nval) nval {
 
 // unbox reads the value of an optional that is known not to be none.
 func (g *ngen) unbox(r native.Reg, inner *Type) nval {
-	if ptrLike(inner) {
-		return nval{r, inner}
+	if ptrLike(inner) { // a register of its own: this one is never 0, the optional's may be
+		t := g.reg(inner)
+		g.mov(t, r)
+		return nval{t, inner}
 	}
 	return g.load(r, 0, inner)
 }
@@ -784,13 +795,13 @@ func (g *ngen) byteOf(e Expr) native.Reg {
 	ix := e.(*Index)
 	a := g.operands(ix.X, ix.I)
 	bad, ok := g.f.NewBlock(), g.f.NewBlock()
-	g.brc(native.ULT, a[1].r, g.load(a[0].r, 0, tyInt).r, 0, ok, bad)
+	g.brc(native.ULT, a[1].r, g.hdr(a[0].r, 0), 0, ok, bad)
 	g.enter(bad)
 	g.rt("strAt", nil, a[0].r, a[1].r) // fails with the message of the runtime
 	g.dead()
 	g.enter(ok)
 	i := native.NewIns(native.OpLoad)
-	i.Dst, i.A, i.B, i.Size = g.f.NewReg(native.I), g.load(a[0].r, 8, tyInt).r, a[1].r, 1
+	i.Dst, i.A, i.B, i.Size = g.f.NewReg(native.I), g.hdr(a[0].r, 8), a[1].r, 1
 	g.emit(i)
 	return i.Dst
 }

@@ -4,13 +4,15 @@ import "fmt"
 
 // Code generation for ARM64 (AArch64), the same for Linux and macOS.
 //
-// Registers: x0-x7 and d0-d7 carry arguments and results; x8, x9, x16, x17 and d29-d31 are scratch
-// for single instructions; x10-x15 and d16-d28 hold values that no call interrupts; x19-x28 and
-// d8-d15 hold values that live across calls. x18 is never touched (macOS reserves it).
+// Registers: x0-x7 and d0-d7 carry arguments and results, and x1-x7 and d1-d7 also hold values that
+// no call touches; x8, x9, x16, x17 and d29-d31 are scratch for single instructions; x10-x15 and
+// d16-d28 hold values that no call interrupts; x19-x28 and d8-d15 hold values that live across
+// calls. x18 is never touched (macOS reserves it).
 
 var arm64Pools = regPools{
 	saved:   [2][]int{{28, 27, 26, 25, 24, 23, 22, 21, 20, 19}, {15, 14, 13, 12, 11, 10, 9, 8}},
 	scratch: [2][]int{{15, 14, 13, 12, 11, 10}, {28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16}},
+	args:    [2][]int{{7, 6, 5, 4, 3, 2, 1}, {7, 6, 5, 4, 3, 2, 1}},
 }
 
 const (
@@ -294,16 +296,12 @@ func compileARM64(f *Func) ([]uint32, []Rel) {
 	for _, s := range c.bounds {
 		at := len(c.w)
 		c.w[s.at] |= uint32(at-s.at) & 0x7ffff << 5
+		c.mov(0, s.a) // first: the index may live in x1
 		if s.b >= 0 {
-			if s.a == 1 {
-				c.mov(9, 1)
-				s.a = 9
-			}
 			c.mov(1, s.b)
 		} else {
 			c.movImm(1, s.imm)
 		}
-		c.mov(0, s.a)
 		c.call("badIndex")
 	}
 	for _, j := range c.jumps {
@@ -449,6 +447,16 @@ func (c *a64) ins(i *Ins, next *Block, saveAt int64) {
 		} else {
 			c.wd(i.Dst, 8)
 		}
+	case OpMin, OpMax:
+		a, b := c.ru(i.A, 16), c.ru(i.B, 17)
+		d := c.rd(i.Dst, 8)
+		c.cmp(a, b, 0)
+		cond := a64cond[LT]
+		if i.Op == OpMax {
+			cond = a64cond[GT]
+		}
+		c.emit(0x9A800000 | uint32(b)<<16 | cond<<12 | uint32(a)<<5 | uint32(d)) // csel d, a, b, cond
+		c.wd(i.Dst, d)
 	case OpNeg, OpNegV, OpNot:
 		a := c.ru(i.A, 16)
 		d := c.rd(i.Dst, 8)

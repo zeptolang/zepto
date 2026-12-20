@@ -78,6 +78,9 @@ func HasRuntime(name string) bool {
 	return ok
 }
 
+// Debug, if set, gets the text of every function after Optimize (ZEPTO_NATIVE_IR=1).
+var Debug func(text string)
+
 func alignUp(n, a uint64) uint64 { return (n + a - 1) &^ (a - 1) }
 
 const pageSize = 0x10000 // the largest page size of ARM64 systems
@@ -152,6 +155,10 @@ func startStub(m *Module, darwin bool) *a64 {
 func compile(m *Module, stub *a64) *program {
 	p := &program{m: m, text: stub.w, all: []placed{{0, stub.rels}}, fnAt: map[string]int{}}
 	for _, f := range m.Funcs {
+		Optimize(f)
+		if Debug != nil {
+			Debug(f.String())
+		}
 		w, rels := compileARM64(f)
 		p.fnAt[f.Name] = len(p.text)
 		p.all = append(p.all, placed{len(p.text), rels})

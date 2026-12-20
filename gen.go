@@ -717,7 +717,11 @@ func (g *gen) loop(e Expr, pat *LetPat, body func()) {
 			if n < 0 {
 				op = ">"
 			}
-			pre = fmt.Sprintf("for %s, %s := %s, %s; %s %s %s; %s += %d {", i, end, lo, hi, i, op, end, i, n)
+			next := fmt.Sprintf("%s += %d", i, n)
+			if n != 1 && n != -1 && (n > 1<<60 || n < -1<<60 || !bounded(c.argv[1])) { // near the largest int the next number may not exist
+				next = fmt.Sprintf("%s = after(%s, %d)", i, i, n)
+			}
+			pre = fmt.Sprintf("for %s, %s := %s, %s; %s %s %s; %s {", i, end, lo, hi, i, op, end, next)
 		} else {
 			pre = fmt.Sprintf("for %s := newRange(%s, %s, %s); %s.next(); {", i, lo, hi, step, i)
 			elem = i + ".v"
@@ -763,6 +767,24 @@ func (g *gen) loop(e Expr, pat *LetPat, body func()) {
 	}
 	body()
 	g.endLoop(l, head)
+}
+
+// bounded reports whether an int is surely far from the largest and the smallest one: a number, a length,
+// or a sum of two of these.
+func bounded(e Expr) bool {
+	small := func(e Expr) bool {
+		switch e := e.(type) {
+		case *IntLit:
+			return e.V.BitLen() <= 60
+		case *Call:
+			return e.isLen
+		}
+		return false
+	}
+	if b, ok := e.(*Binary); ok && (b.Op == "+" || b.Op == "-") {
+		return small(b.L) && small(b.R)
+	}
+	return small(e)
 }
 
 func (g *gen) globals(p *LetPat) {
@@ -1519,7 +1541,10 @@ func (g *gen) binaryBase(e *Binary) string {
 	case kSet:
 		return l + map[string]string{"|": ".union", "&": ".intersection", "-": ".difference", "^": ".symmetric"}[e.Op] + "(" + r + ")"
 	case kBool:
-		return "(" + l + " " + map[string]string{"&": "&&", "|": "||", "^": "!="}[e.Op] + " " + r + ")"
+		if e.Op != "^" {
+			return f(map[string]string{"&": "both", "|": "either"}[e.Op]) // && and || would not always compute the right side
+		}
+		return "(" + l + " != " + r + ")"
 	}
 	panic("binary " + e.Op)
 }

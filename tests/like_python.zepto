@@ -1,0 +1,73 @@
+# Corners that behave as in Python (like_python.out was made by the same program in Python).
+let seen: [str] = []
+
+fn say(name: str, b: bool) -> bool {
+    seen.append(name)
+    return b
+}
+
+fn text(name: str) -> str {
+    seen.append(name)
+    return name
+}
+
+fn shown() {
+    print(" ".join(seen))
+    seen.clear()
+}
+
+fn main() {
+    # & and | on bool compute both sides
+    print(say("a", false) & say("b", true), say("c", true) | say("d", false), true ^ say("e", true))
+    let all_fine = true
+    for n in [1, -1, 2] {
+        all_fine &= say(f"n{n}", n > 0)
+    }
+    print(all_fine)
+    shown()
+    let xs = [1]
+    try {
+        print((len(xs) > 5) & (xs[5] > 0))
+    } catch {
+        print("index")
+    }
+    # sep and end are computed in the order in which they are written
+    print(text("x"), text("y"), end=text("!\n"), sep=text("-"))
+    print(text("x"), text("y"), sep=text("-"), end=text("!\n"))
+    print(str(len(text("z"))), end=text("\n"))
+    shown()
+    # range ends near the largest and the smallest int
+    let top = 9223372036854775807
+    let low = -9223372036854775808
+    for i in range(top - 5, top, 2) {
+        print(i, end=" ")
+    }
+    for i in range(low + 5, low, -3) {
+        print(i, end=" ")
+    }
+    let step = 4611686018427387904
+    for i in range(low, top, step) {
+        print(i, end=" ")
+    }
+    for i in range(0, top, 9223372036854775807) {
+        print(i, end=" ")
+    }
+    print(list(range(top - 1, top, 7)), [i for i in range(low + 1, low, low)], len(range(0, 10, 3)))
+    # rounding an int gives an int
+    print(round(1250, -2), round(1350, -2), round(-1250, -2), round(7, 0), round(7, 2), round(95, -2), round(5, -50))
+    print(round(99999999999999999999, -3), round(1250.0, -2), round(7.0, 0))
+    let half: float = round(15, -1)
+    print(half)
+    try {
+        print(round(top, -1))
+    } catch e {
+        print(e)
+    }
+    # formats: # keeps the point, 0 with = fills with zeros, % of a large number, inf and nan with zeros
+    let x = parse_float("99.995")!
+    print(f"{x:#.0f}|{x:-#14_.0f}|{1e16:#_.0f}|{x:#.0e}|{x:#.0%}|{5:#.0f}|{6.02e23:>#13.0}|{1e16:#}")
+    let n = parse_int("-11")!
+    print(f"[{0.3:= 06.2g}|{-0.3:= 09,.1e}|{n:=#012b}|{n:=06d}|{n:0=8}|{x:=+8.2f}|{n:0=7_d}|{-n:08,d}|{999999.5:010_G}]")
+    let big = parse_float("1e308")!
+    print(f"[{big:%}|{big: 9,%}|{big:.1%}|{-big:%}|{big:,.0%}|{inf:06}|{-inf:07.1f}|{inf - inf:05F}|{inf:+08,}]")
+}

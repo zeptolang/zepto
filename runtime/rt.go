@@ -481,6 +481,9 @@ func isqrt(a int) int {
 	return r
 }
 
+func both(a, b bool) bool   { return a && b }
+func either(a, b bool) bool { return a || b }
+
 func boolInt(b bool) int {
 	if b {
 		return 1
@@ -703,6 +706,33 @@ func floatToInt(f float64) int {
 }
 
 func roundInt(f float64) int { return floatToInt(math.RoundToEven(f)) }
+
+// roundIntTo rounds to tens, hundreds, ... if n is negative; halves go to the even side.
+func roundIntTo(a, n int) int {
+	if n >= 0 {
+		return a
+	}
+	r := bigRoundTo(bigOf(a), n)
+	if !r.IsInt64() {
+		overflow()
+	}
+	return int(r.Int64())
+}
+
+func bigRoundTo(a *Big, n int) *Big {
+	if n >= 0 {
+		return a
+	}
+	if n < -a.BitLen()/3-2 { // more digits than a has
+		return new(Big)
+	}
+	p := new(Big).Exp(big.NewInt(10), big.NewInt(int64(-n)), nil)
+	q, r := new(Big).DivMod(a, p, new(Big))
+	if c := r.Lsh(r, 1).Cmp(p); c > 0 || c == 0 && q.Bit(0) == 1 {
+		q.Add(q, big.NewInt(1))
+	}
+	return q.Mul(q, p)
+}
 
 func roundTo(f float64, n int) float64 {
 	if math.IsNaN(f) || math.IsInf(f, 0) || n > 300 {
@@ -1116,23 +1146,41 @@ func listSlice[T any](l *List[T], a, ka, b, kb, step int) *List[T] {
 }
 
 type rangeIter struct {
-	v, hi, step int
-	started     bool
+	v, step int
+	n       uint // how many numbers are still to come
 }
 
 func newRange(lo, hi, step int) *rangeIter {
 	if step == 0 {
 		fail("the step of range cannot be 0")
 	}
-	return &rangeIter{v: lo, hi: hi, step: step}
+	n := uint(0)
+	if step > 0 && lo < hi {
+		n = (uint(hi)-uint(lo)-1)/uint(step) + 1
+	} else if step < 0 && lo > hi {
+		n = (uint(lo)-uint(hi)-1)/-uint(step) + 1
+	}
+	return &rangeIter{v: lo - step, step: step, n: n}
 }
 
 func (r *rangeIter) next() bool {
-	if r.started {
-		r.v += r.step
+	if r.n == 0 {
+		return false
 	}
-	r.started = true
-	return r.step > 0 && r.v < r.hi || r.step < 0 && r.v > r.hi
+	r.n--
+	r.v += r.step
+	return true
+}
+
+// after is the next number of a range with a fixed step, or the last int if there is none.
+func after(i, step int) int {
+	if j := i + step; (j > i) == (step > 0) {
+		return j
+	}
+	if step > 0 {
+		return math.MaxInt
+	}
+	return math.MinInt
 }
 
 func rangeList(lo, hi, step int) *List[int] {
@@ -1997,7 +2045,7 @@ func (f spec) number(neg bool, prefix, digits string) string {
 			return d
 		}
 		end := 0
-		for end < len(d) && isAlnum(d[end]) && d[end] != 'e' {
+		for end < len(d) && isAlnum(d[end]) && d[end] != 'e' && d[end] != 'E' {
 			end++
 		}
 		step := 3
@@ -2016,9 +2064,8 @@ func (f spec) number(neg bool, prefix, digits string) string {
 	sign += prefix
 	body := group(digits)
 	if f.zero && f.align == 0 || f.align == '=' {
-		fill := f.fill
-		if f.zero && f.align == 0 {
-			fill = "0"
+		fill := f.padFill()
+		if fill == "0" {
 			for f.comma != 0 && len(sign)+len(group(digits)) < f.width {
 				digits = "0" + digits
 			}
@@ -2069,7 +2116,7 @@ func fmtFloat(x float64, f spec) string {
 	neg := math.Signbit(x) && !math.IsNaN(x)
 	a := math.Abs(x)
 	if math.IsNaN(x) || math.IsInf(x, 0) {
-		f.zero = false
+		f.comma = 0
 		d := showFloat(a)
 		if f.typ == 'E' || f.typ == 'F' || f.typ == 'G' {
 			d = strings.ToUpper(d)
@@ -2078,9 +2125,23 @@ func fmtFloat(x float64, f spec) string {
 		}
 		return f.number(neg, "", d)
 	}
+	if f.typ == '%' && math.IsInf(a*100, 0) {
+		f.comma = 0
+		return f.number(neg, "", "inf%")
+	}
 	prec := f.prec
 	if prec < 0 {
 		prec = 6
+	}
+	point := func(d string) string { // the flag # keeps the point even if no digit follows it
+		i := len(d)
+		if j := strings.IndexAny(d, "eE%"); j >= 0 {
+			i = j
+		}
+		if f.alt && !strings.Contains(d, ".") {
+			return d[:i] + "." + d[i:]
+		}
+		return d
 	}
 	var d string
 	switch f.typ {
@@ -2102,7 +2163,7 @@ func fmtFloat(x float64, f spec) string {
 			d = general(a, max(prec, 1), true, f.alt)
 		}
 	}
-	return f.number(neg, "", d)
+	return f.number(neg, "", point(d))
 }
 
 // general is the format g. all keeps the zeros at the end (the flag #).

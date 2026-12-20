@@ -65,7 +65,7 @@ func (p *parser) tableDecl() *StructDecl {
 func (p *parser) was(q *Param, col, late bool) {
 	w := p.peek()
 	if col && late && w.Kind == tIdent && w.Text == "unique" {
-		failAt(w.Pos, "write `"+q.Name+": type unique = value`", "`unique` goes before the default value")
+		failAt(w.Pos, "the order is `"+q.Name+": type unique was old = value` (each part may be left out)", "`unique` goes before the default value")
 	}
 	if w.Kind != tIdent || w.Text != "was" {
 		return
@@ -77,11 +77,14 @@ func (p *parser) was(q *Param, col, late bool) {
 		failAt(w.Pos, "only stored data has old names: `was` follows the type of a table column or the name of a table", "`was` cannot be used here")
 	}
 	if late {
-		failAt(w.Pos, "write `"+q.Name+": type was old = value`", "`was` goes before the default value")
+		failAt(w.Pos, "the order is `"+q.Name+": type unique was old = value` (each part may be left out)", "`was` goes before the default value")
 	}
 	p.next()
 	o := p.ident("the name the column had")
 	q.Was, q.WasPos = o.Text, o.Pos
+	if u := p.peek(); u.Kind == tIdent && u.Text == "unique" {
+		failAt(u.Pos, "the order is `"+q.Name+": type unique was old = value` (each part may be left out)", "`unique` goes before `was`")
+	}
 }
 
 // atDrop tells `drop Name` from a call or an assignment of something with that name. It looks at the

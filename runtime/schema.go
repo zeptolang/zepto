@@ -1413,7 +1413,11 @@ func planSchema(path string, s *storedSchema, pending []*schemaMigrate) *schemaP
 					d.name, sc.name, sc.typ, sc.name, d.name, d.name, sc.name)
 				if len(new) == 1 {
 					offered[new[0]] = true
-					offer = fmt.Sprintf("    if it was renamed, write:        %s: %s was %s       (%s, in table %s)\n", new[0].name, new[0].typ, sc.name, new[0].at, d.name)
+					unique := ""
+					if sc.unique { // the line to write keeps what the column was
+						unique = " unique"
+					}
+					offer = fmt.Sprintf("    if it was renamed, write:        %s: %s%s was %s       (%s, in table %s)\n", new[0].name, new[0].typ, unique, sc.name, new[0].at, d.name)
 				} else if len(new) > 1 {
 					offer = fmt.Sprintf("    if it was renamed, write `was %s` after the type of the column that it is now\n", sc.name) + offer
 				}

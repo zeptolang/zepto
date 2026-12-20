@@ -1129,6 +1129,20 @@ func impure(e Expr) bool {
 	return found
 }
 
+// safe reports whether computing e surely cannot fail. What it does not know may fail.
+func safe(e Expr) bool {
+	switch x := e.(type) {
+	case *Ident:
+		return !x.Unwrap && x.alt == nil
+	case *Call:
+		if f, ok := x.Fn.(*Field); ok && x.method == nil && len(x.Args)+len(x.Named) == 0 && prune(f.X.Type()).K == kStr {
+			return (f.Name == "lower" || f.Name == "upper" || f.Name == "strip") && safe(f.X)
+		}
+		return x.isLen && len(x.argv) == 1 && safe(x.argv[0])
+	}
+	return literal(e)
+}
+
 func literal(e Expr) bool {
 	switch e.(type) {
 	case *IntLit, *StrLit, *FloatLit, *BoolLit, *NoneLit, *Lambda:
@@ -1653,7 +1667,7 @@ func (g *gen) compare1(e *Compare, i int, op, l, r string) string {
 		if op == "not in" {
 			not = "!"
 		}
-		if !simple(l) && !simple(r) && (impure(x) || impure(y)) { // the helpers take the right side first, and Go computes it first
+		if !simple(l) && !simple(r) && (impure(x) || impure(y) || !safe(x) && !safe(y)) { // the helpers take the right side first, and Go computes it first
 			t := g.tmp()
 			g.emit("var %s %s = %s", t, g.typ(x.Type()), l)
 			l = t

@@ -1210,7 +1210,7 @@ func zip3[A, B, C any](a *List[A], b *List[B], c *List[C]) *List[Tup3[A, B, C]] 
 	return &List[Tup3[A, B, C]]{r}
 }
 
-func mapList[A, B any](l *List[A], f func(A) B) *List[B] {
+func mapList[A, B any](f func(A) B, l *List[A]) *List[B] {
 	r := make([]B, len(l.a))
 	for i, x := range l.a {
 		r[i] = f(x)
@@ -1218,7 +1218,7 @@ func mapList[A, B any](l *List[A], f func(A) B) *List[B] {
 	return &List[B]{r}
 }
 
-func filterList[A any](l *List[A], f func(A) bool) *List[A] {
+func filterList[A any](f func(A) bool, l *List[A]) *List[A] {
 	r := &List[A]{}
 	for _, x := range l.a {
 		if f(x) {

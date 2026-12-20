@@ -1,0 +1,32 @@
+# a in b, map and filter: the left side is computed first, also when both sides fail
+fn f(x: int) -> int {
+    return x * 2
+}
+
+fn attempt(name: str, run: fn()) {
+    try {
+        run()
+    } catch e {
+        print(name, e)
+    }
+}
+
+fn main() {
+    let x = 1e300
+    let none_yet: [int] = []
+    let fs = [f]
+    let names = ["a"]
+    let lists = [[1]]
+    let maps = [{1: 1}]
+    let sets = [{1}]
+    let n = 5
+    attempt("str", () => { print(f"{x ** 2.0}" in "  x ".split("")[0]) })
+    attempt("not str", () => { print(names[n] not in "  x ".split("")[0]) })
+    attempt("list", () => { print(int("left") in lists[n]) })
+    attempt("dict", () => { print(int("left") in maps[n]) })
+    attempt("set", () => { print(int("left") in sets[n]) })
+    attempt("lower", () => { print(names[n].lower() in str(int("right")).lower()) })
+    attempt("map", () => { print(map(fs[n], lists[n + 1])) })
+    attempt("filter", () => { print(filter([(v: int) => v > 0][n], lists[n + 1])) })
+    attempt("order", () => { print(int("left") < none_yet[n]) })
+}

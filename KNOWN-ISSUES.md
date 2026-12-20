@@ -30,3 +30,4 @@ Tests for most of them are in `tests/fuzz/found` and `tests/web/found`. Differen
 ## Compiler
 
 - A change of a copy of a part of a row is refused if nobody can see it. If the copy was also put somewhere else, for example into a list, the compiler says nothing.
+- When both sides of an operation fail, the error is sometimes that of the right side: in `xs[9] + str(int("x"))` the conversion fails first. Values and effects always come in order, from left to right.

@@ -3,6 +3,7 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"slices"
 	"strings"
@@ -13,6 +14,19 @@ type column[T any] struct {
 	name   string
 	unique bool
 	get    func(*T) any
+	show   func(*T) string // the value as a program prints it; nil for plain values
+}
+
+// shown is the value of a column for a message.
+func (c *column[T]) shown(r *T) string {
+	if c.show != nil {
+		return c.show(r)
+	}
+	v := c.get(r)
+	if s, ok := v.(string); ok {
+		return quoteJSON(s)
+	}
+	return fmt.Sprint(v)
 }
 
 // Table keeps the rows ordered by id. An index from value to rows is made for a column when it is
@@ -66,6 +80,7 @@ var tx struct {
 	undo    []func()
 	saved   map[any]bool // rows whose old content is in undo
 	was     map[any]any  // rows that are being changed: what they were before
+	open    []any        // the same rows, in the order in which their changes began
 	changed []func(w *jsonWriter)
 	logged  map[any]bool
 }
@@ -245,7 +260,7 @@ func (t *Table[T]) wrong(r *T) string {
 }
 
 // broken returns a row that breaks a rule of a column, how, and a line that would change that.
-func (t *Table[T]) broken() (id int, why, fix string) {
+func (t *Table[T]) broken() (id int, why, fix string) { // why is "" when there is none
 	for _, r := range t.rows {
 		if t.rules == nil && t.refs == nil {
 			break
@@ -269,6 +284,9 @@ func (t *Table[T]) broken() (id int, why, fix string) {
 func (t *Table[T]) add(r *T) *T {
 	t.ready()
 	last := t.last
+	if last == math.MaxInt {
+		failf("`%s` has used every id up to %d", t.name, last)
+	}
 	*t.id(r) = last + 1
 	*r = t.copy(r) // lists in the new row are its own
 	if migrating {
@@ -335,6 +353,7 @@ func (t *Table[T]) idOf(r any) int { return *t.id(r.(*T)) }
 func (t *Table[T]) removeRow(x any) {
 	r := x.(*T)
 	t.before(r)
+	over(r)
 	t.take(r)
 	tx.undo = append(tx.undo, func() { t.put(r) })
 	t.note(r)
@@ -358,6 +377,7 @@ func (t *Table[T]) before(r *T) {
 	if len(t.cols) > 0 {
 		was := t.copy(r)
 		tx.was[r] = &was
+		tx.open = append(tx.open, r)
 	}
 	t.note(r) // whatever happens to it from here on is stored
 }
@@ -367,7 +387,8 @@ func (t *Table[T]) after(r *T) {
 	if was == nil {
 		return
 	}
-	delete(tx.was, r)
+	*r = t.copy(r) // what was stored into the row, also deep inside it, is its own: `row.tags = xs` shares nothing with xs
+	over(r)
 	id := *t.id(r)
 	less := func(x *T, id int) int { return *t.id(x) - id }
 	move := func(from, to *T) { // in the indexes, from the values of one to those of the other
@@ -396,6 +417,23 @@ func (t *Table[T]) after(r *T) {
 		*r = *was
 		move(&now, r)
 		failStatus(409, m)
+	}
+}
+
+// over ends the change of a row.
+func over(r any) {
+	delete(tx.was, r)
+	if i := slices.Index(tx.open, r); i >= 0 {
+		tx.open = slices.Delete(tx.open, i, i+1)
+	}
+}
+
+// giveUp forgets the changes that a failure has stopped half-way, when a `try` catches it: open is how many
+// were going on when the `try` began.
+func giveUp(open int) {
+	for len(tx.open) > open {
+		delete(tx.was, tx.open[len(tx.open)-1])
+		tx.open = tx.open[:len(tx.open)-1]
 	}
 }
 
@@ -477,7 +515,9 @@ func rollback() {
 	clearTx()
 }
 
-func clearTx() { tx.undo, tx.saved, tx.was, tx.changed, tx.logged = nil, nil, nil, nil, nil }
+func clearTx() {
+	tx.undo, tx.saved, tx.was, tx.open, tx.changed, tx.logged = nil, nil, nil, nil, nil, nil
+}
 
 // commit appends all changes as one line. A line that was not written completely is ignored at
 // the next start, so a transaction is stored completely or not at all.
@@ -555,34 +595,42 @@ func (t *Table[T]) collisions() (cs []clash) {
 				if o, ok := seen[k]; !ok {
 					seen[k] = id
 				} else if len(cs) < 10 {
-					v := fmt.Sprint(k)
-					if s, ok := k.(string); ok {
-						v = quoteJSON(s)
-					}
-					cs = append(cs, clash{c.name, v, o, id})
+					cs = append(cs, clash{c.name, c.shown(r), o, id})
 				}
 			}
 		}
 	}
 	for _, set := range t.together {
-		seen := map[string]int{}
+		// Values are compared as values, never as text: two variants of an enum can look the same there.
+		// A row has the number of its first values, then the number of those with the next value, and so on.
+		type step struct {
+			before int
+			v      any
+		}
+		num := make([]map[step]int, len(set))
+		for n := range num {
+			num[n] = map[step]int{}
+		}
+		seen := map[int]int{}
 		for _, r := range t.rows {
-			k, id := "", *t.id(r)
+			k, id := 0, *t.id(r)
 			for n, i := range set {
-				v := t.cols[i].get(r)
-				if n > 0 {
-					k += ", "
+				s := step{k, t.cols[i].get(r)}
+				d, ok := num[n][s]
+				if !ok {
+					d = len(num[n])
+					num[n][s] = d
 				}
-				if s, ok := v.(string); ok {
-					k += quoteJSON(s)
-				} else {
-					k += fmt.Sprint(v)
-				}
+				k = d
 			}
 			if o, ok := seen[k]; !ok {
 				seen[k] = id
 			} else if len(cs) < 10 {
-				cs = append(cs, clash{t.names(set, ", "), k, o, id})
+				var vs []string
+				for _, i := range set {
+					vs = append(vs, t.cols[i].shown(r))
+				}
+				cs = append(cs, clash{t.names(set, ", "), strings.Join(vs, ", "), o, id})
 			}
 		}
 	}

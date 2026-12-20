@@ -54,7 +54,7 @@ func (p *jsonParser) peek() byte {
 func (p *jsonParser) value(parent *jsonNode, at string) *jsonNode {
 	n := &jsonNode{parent: parent, at: at}
 	c := p.peek()
-	if p.depth++; p.depth > 10000 {
+	if p.depth++; p.depth > jsonDepth {
 		p.fail("nested too deeply")
 	}
 	defer func() { p.depth-- }()
@@ -364,6 +364,9 @@ func jsonToMap[K comparable, V any](key func(string, *jsonNode) K, f func(*jsonN
 }
 
 // jsonWriter writes JSON, on one line or indented.
+// jsonDepth is how deep JSON may be nested, in requests and in the data file.
+const jsonDepth = 10000
+
 type jsonWriter struct {
 	b      []byte
 	indent int
@@ -388,7 +391,9 @@ func (w *jsonWriter) line() {
 
 func (w *jsonWriter) open(c byte) {
 	w.b = append(w.b, c)
-	w.level++
+	if w.level++; w.stored && w.level >= jsonDepth-1 { // it could not be read back
+		fail(fmt.Sprintf("a value nested more than %d deep cannot be stored", jsonDepth-10))
+	}
 	w.empty = true
 }
 

@@ -34,7 +34,8 @@ type gen struct {
 	pos       Pos // the Zepto line of the code being written; none for what the compiler adds
 	quiet     bool
 	tuples    map[int]bool
-	helper    map[string]bool // enum and struct helpers already written or queued
+	helper    map[string]bool   // enum and struct helpers already written or queued
+	deep      map[string]string // the functions of deepRules, by Go type
 	queue     []func()
 	loops     []*loopCtx
 	fns       []*fnGen
@@ -658,7 +659,7 @@ func (g *gen) try(s *TryStmt) {
 		g.emit("{")
 	}
 	g.emit("%s, %s := func() (code int, caught *string) {", code, err)
-	g.emit("defer func() { if r := recover(); r != nil { notCaught(r); m := errorText(r); caught = &m } }()") // notCaught: runtime/web.go
+	g.emit("defer func(open int) { if r := recover(); r != nil { notCaught(r); giveUp(open); m := errorText(r); caught = &m } }(len(tx.open))") // notCaught: runtime/web.go, giveUp: table.go
 	f.tries++
 	g.block(s.Body, "")
 	f.tries--

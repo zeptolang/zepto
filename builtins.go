@@ -606,13 +606,17 @@ func (c *checker) builtin(e *Call, name string, want *Type) *Type {
 					g.emit("func call_(m, p, body, kind, token string, h *Map[string, string]) *S_Response { a := callRoute(m, p, body, kind, token, h); return &S_Response{F_body: a.body, F_status: a.status, F_type: a.kind, F_headers: a.headers} }")
 				})
 			}
-			kind := "" // of the body: a str is sent as it is, every other value as JSON
-			if body != nil && prune(body).K == kStr {
-				kind = "text/plain; charset=utf-8"
+			kind := `""` // of the body: a str is sent as it is, every other value as JSON
+			if b := prune(body); body != nil && b.K == kStr {
+				kind = `"text/plain; charset=utf-8"`
+			} else if body != nil && b.K == kOpt && prune(b.Args[0]).K == kStr { // a str? that is none is no body
+				t := g.tmp()
+				g.emit("%s := %s", t, a[2])
+				a[2], kind = t+".v", `map[bool]string{true: "text/plain; charset=utf-8"}[`+t+`.ok]`
 			} else if body != nil {
-				a[2], kind = "writeJSON("+a[2]+", "+g.toJSON(body)+", 0)", "application/json"
+				a[2], kind = "writeJSON("+a[2]+", "+g.toJSON(body)+", 0)", `"application/json"`
 			}
-			return fmt.Sprintf("call_(%s, %s, %s, %q, %s, %s)", a[0], a[1], a[2], kind, a[3], a[4])
+			return fmt.Sprintf("call_(%s, %s, %s, %s, %s, %s)", a[0], a[1], a[2], kind, a[3], a[4])
 		}
 		return res
 	case "sha256", "today", "add_days", "days_between", "weekday", "unix_time", "hash_password", "check_password", "random_token", "now", "now_ms", "iso_time", "csv_rows", "csv_text", "quote_url":

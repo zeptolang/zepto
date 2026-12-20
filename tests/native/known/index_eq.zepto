@@ -1,0 +1,7 @@
+# A known difference (tests/native/diff.py, KNOWN): the left side indexes out of range and the
+# right side fails too. The Go build reports the call, the native build the index (left to right).
+fn main() {
+    let xs = ["a"]
+    print("start")
+    print(xs[9] == str(int("x")))
+}

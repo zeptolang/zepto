@@ -1,0 +1,9 @@
+# Html is not str, except as the body of a Response.
+fn count(s: str) -> int {
+    return len(s)
+}
+
+fn main() {
+    let h = html"<b>x</b>"
+    print(count(h), Response(h).body, Response("x", type=h).type)
+}

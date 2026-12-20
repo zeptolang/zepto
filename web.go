@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"math"
+	"math/big"
 	"regexp"
 	"slices"
 	"strconv"
@@ -191,6 +193,20 @@ func (c *checker) typeOfRule(te *RuleType) *Type {
 	if t.K != kFloat && strings.Contains(te.Min+te.Max, ".") {
 		bad("the limits must be whole numbers")
 	}
+	for _, l := range []string{te.Min, te.Max} { // a limit is written into the generated code as a number of the type
+		f, err := strconv.ParseFloat(l, 64)
+		_, whole := new(big.Int).SetString(l, 0)
+		switch {
+		case l == "" || strings.Contains(l, ".") && t.K != kFloat:
+		case t.K == kFloat && err != nil:
+			bad("the limit " + l + " is too large for a float")
+		case t.K == kFloat || whole && t.K == kBig:
+		case !whole && (t.K == kBig || err != nil || f != math.Trunc(f)):
+			bad("the limits must be whole numbers: write " + l + " without an exponent")
+		case math.Abs(f) >= 1<<63:
+			bad("the limit " + l + " is too large")
+		}
+	}
 	return t
 }
 
@@ -221,11 +237,50 @@ func rowField(e Expr) *Field {
 	}
 }
 
-// borrow marks a column that is only looked at, so that reading it needs no copy.
+// borrow marks a value that is only looked at where it is. If it is a part of a row, such as row.tags
+// or row.parts[0], reading it then needs no copy; every other reading of such a part gives a copy.
 func borrow(e Expr) {
-	if f := rowField(e); f != nil {
-		f.borrowed = true
+	switch x := e.(type) {
+	case *Field:
+		x.borrowed = true
+	case *Index:
+		x.borrowed = true
+	case *Unwrap:
+		x.borrowed = true
 	}
+}
+
+// unborrow takes back what borrow said: the value is read as a copy.
+func unborrow(e Expr) {
+	switch x := e.(type) {
+	case *Field:
+		x.borrowed = false
+	case *Index:
+		x.borrowed = false
+	case *Unwrap:
+		x.borrowed = false
+	}
+}
+
+// carries reports whether a value of the type can hold something that can be changed in place.
+func carries(t *Type) bool {
+	if t = prune(t); t == nil {
+		return false
+	}
+	switch t.K {
+	case kTuple, kOpt:
+		return slices.ContainsFunc(t.Args, carries)
+	}
+	return clonable(t)
+}
+
+// holdsParts reports whether what is inside a list, map, set or optional value can be changed in place.
+func holdsParts(t *Type) bool {
+	switch t = prune(t); t.K {
+	case kList, kMap, kSet, kOpt:
+		return carries(t.Args[len(t.Args)-1])
+	}
+	return false
 }
 
 var changing = map[string]bool{"append": true, "extend": true, "insert": true, "pop": true, "remove": true, "sort": true, "reverse": true,
@@ -575,6 +630,16 @@ func (g *gen) clone(t *Type) string {
 		if f := g.clone(t.Args[0]); f != "" {
 			return "func(o " + g.typ(t) + ") " + g.typ(t) + " { if o.ok { o.v = " + f + "(o.v) }; return o }"
 		}
+	case kTuple: // a tuple cannot change, but what is in it can
+		body := ""
+		for i, a := range t.Args {
+			if f := g.clone(a); f != "" {
+				body += fmt.Sprintf("t.F%d = %s(t.F%d); ", i, f, i)
+			}
+		}
+		if body != "" {
+			return "func(t " + g.typ(t) + ") " + g.typ(t) + " { " + body + "return t }"
+		}
 	case kStruct:
 		name := "clone_" + t.Struct.Name
 		if !t.Struct.Table {
@@ -598,6 +663,10 @@ func (g *gen) clone(t *Type) string {
 func (g *gen) rules(te TypeExpr, t *Type, x, fail string) {
 	t = prune(t)
 	switch te := te.(type) {
+	case *NameType: // type Role = str("admin" | "member"): the rule belongs to every value of the type
+		if a := g.alias(te); a != nil {
+			g.rules(a, t, x, fail)
+		}
 	case *RuleType:
 		g.rules(te.Base, t, x, fail)
 		num := func(s, open string) string {
@@ -646,7 +715,7 @@ func (g *gen) rules(te TypeExpr, t *Type, x, fail string) {
 			g.emit("if m := ruleSize(%s.len(), %s, %s, \"element\"); m != \"\" { %s(m) }", x, num(te.Min, "0"), num(te.Max, "-1"), fail)
 		}
 	case *GenType:
-		if !hasRule(te) {
+		if !g.hasRule(te) {
 			return
 		}
 		switch t.K {
@@ -669,14 +738,28 @@ func (g *gen) rules(te TypeExpr, t *Type, x, fail string) {
 	}
 }
 
-func hasRule(te TypeExpr) bool {
+func (g *gen) hasRule(te TypeExpr) bool {
 	switch te := te.(type) {
 	case *RuleType:
 		return true
 	case *GenType:
-		return slices.ContainsFunc(te.Args, hasRule)
+		return slices.ContainsFunc(te.Args, g.hasRule)
+	case *NameType:
+		if a := g.alias(te); a != nil {
+			return g.hasRule(a)
+		}
 	}
 	return false
+}
+
+// alias returns what a name stands for that is declared as `type Name = ...`, or nil.
+func (g *gen) alias(te *NameType) TypeExpr {
+	for _, d := range g.prog.Types {
+		if d.Name == te.Name {
+			return d.TE
+		}
+	}
+	return nil
 }
 
 func (g *gen) fromPartial(t *Type) string {

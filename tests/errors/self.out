@@ -1,0 +1,8 @@
+self.zepto:4:1: error: `self` is the first parameter of a method, but `show` is not inside a struct or enum
+    fn show(self) {
+    ^
+    help: move the function into the body of its struct or enum, or give the parameter another name and a type
+self.zepto:10:5: error: `self` is the first parameter of a method, but `inner` is not inside a struct or enum
+        fn inner(self, x: int) -> int {
+        ^
+    help: move the function into the body of its struct or enum, or give the parameter another name and a type

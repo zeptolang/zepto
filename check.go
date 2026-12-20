@@ -77,6 +77,7 @@ func check(prog *Program, d *Diags) {
 		}
 	}
 	c.order()
+	c.rows()
 	if m := c.scopes[0]["main"]; (m == nil || m.fn == nil) && prog.Dir {
 		d.list = append(d.list, Diag{NoPos: true, Msg: "there is no `fn main()` in any file", Help: "execution starts at `fn main() { ... }`"})
 	} else if m == nil || m.fn == nil {
@@ -354,6 +355,317 @@ func (c *checker) order() {
 		"these global variables need each other for their first values: %s", strings.Join(parts, ", "))
 }
 
+// --- parts of rows ---
+
+// A list, map, set or struct in a row is changed through the row (row.tags.append(x),
+// row.parts[0].qty = 1), which stores the change and can undo it. Everything else that is read out
+// of a row is a copy. rows looks at the two kinds of calls that need to know what the callee does:
+// a method of a struct inside a row works on the part itself, so if it may change it, the call is
+// a change of the row; a function gets a copy, so if it plainly changes it, the change would be lost.
+func (c *checker) rows() {
+	if !c.prog.tables() {
+		return
+	}
+	looks := map[*FnDecl]bool{} // methods that surely only look at self
+	var method func(m *FnDecl) bool
+	method = func(m *FnDecl) bool {
+		if v, ok := looks[m]; ok {
+			return v
+		}
+		looks[m] = false // while it is looked at: a method that calls itself is not trusted
+		looks[m] = m.sym != nil && looksOnly(m.Body, m.sym, method, true)
+		return looks[m]
+	}
+	seen, dropped := map[*Call]bool{}, map[*Call]bool{}
+	each := func(n any) bool {
+		if st, ok := n.(*ExprStmt); ok {
+			if call, ok := st.X.(*Call); ok {
+				dropped[call] = true // its result is not used
+			}
+		}
+		// a loop over a list of a row that only looks at its elements needs no copies of them
+		looks := func(in Expr, pat *LetPat, body any) {
+			if rowField(in) != nil && pat.sym != nil && pat.Subs == nil && prune(in.Type()).K == kList {
+				pat.looks = looksOnly(body, pat.sym, method, false)
+			}
+		}
+		switch n := n.(type) {
+		case *ForStmt:
+			looks(n.In, n.Pat, n.Body)
+		case *Comp:
+			for _, cl := range n.Clauses {
+				looks(cl.In, cl.Names, n)
+			}
+		}
+		call, ok := n.(*Call)
+		if !ok || call.emit == nil || len(call.argv) == 0 || seen[call] {
+			return true
+		}
+		seen[call] = true
+		f, args := call.method, call.argv
+		if id, ok := call.Fn.(*Ident); ok && id.Sym != nil {
+			f = id.Sym.fn
+		} else if f != nil && f.Self {
+			if row := rowField(args[0]); row != nil { // row.parts[0].bump()
+				borrow(args[0])
+				call.inRow(row, !method(f))
+			}
+			args = args[1:]
+		}
+		for i, a := range args {
+			for cv, ok := a.(*Conv); ok; cv, ok = a.(*Conv) {
+				a = cv.X
+			}
+			// a function that gives something back may give back the changed copy, or what it found in it
+			if f != nil && i < len(f.Params) && (dropped[call] || f.Ret == nil) && rowField(a) != nil && clonable(a.Type()) && changesPlainly(f.Body, f.Params[i].sym) {
+				c.err(a.P(), "take it out, change it and put it back: `let x = row.part`, `"+f.Name+"(x)`, `row.part = x`",
+					"`%s` changes its `%s`, but it gets a copy: a part of a row is changed through the row", f.Name, f.Params[i].Name)
+			}
+		}
+		return true
+	}
+	visit(c.prog, each)
+	visitMethods(c.prog, func(m *FnDecl) { visit(m, each) })
+	c.lostChanges(c.prog)
+	visitMethods(c.prog, func(m *FnDecl) { c.lostChanges(m) })
+}
+
+// lostChanges refuses the plainest way to lose a change: a copy that was read out of a row is changed
+// and then never looked at (`for p in row.parts { p.qty += 1 }`). The author meant the row.
+func (c *checker) lostChanges(code any) {
+	fromRow := func(e Expr) bool { // a part of a row, or what a method of such a part returns
+		for cv, ok := e.(*Conv); ok; cv, ok = e.(*Conv) {
+			e = cv.X
+		}
+		if call, ok := e.(*Call); ok {
+			f, isField := call.Fn.(*Field)
+			return isField && rowField(f.X) != nil && f.X.Type() != nil && tableOf(f.X.Type()) == nil
+		}
+		return rowField(e) != nil
+	}
+	copies := map[*Sym]bool{}
+	visit(code, func(n any) bool {
+		switch n := n.(type) {
+		case *LetStmt:
+			if n.Pat.sym != nil && clonable(n.Pat.t) && fromRow(n.X) {
+				copies[n.Pat.sym] = true
+			}
+		case *ForStmt:
+			if fromRow(n.In) {
+				for _, p := range append([]*LetPat{n.Pat}, n.Pat.Subs...) {
+					if p.sym != nil && clonable(p.t) {
+						copies[p.sym] = true
+					}
+				}
+			}
+		}
+		return true
+	})
+	if len(copies) == 0 {
+		return
+	}
+	type use struct {
+		all, inChanges int
+		first          Pos
+	}
+	uses := map[*Sym]*use{}
+	count := func(code any, changed *Sym) {
+		visit(code, func(n any) bool {
+			if id, ok := n.(*Ident); ok && copies[id.Sym] {
+				if uses[id.Sym] == nil {
+					uses[id.Sym] = &use{}
+				}
+				if u := uses[id.Sym]; changed == nil {
+					u.all++
+				} else if id.Sym == changed {
+					u.inChanges++
+				}
+			}
+			return true
+		})
+	}
+	count(code, nil)
+	visit(code, func(n any) bool {
+		var s *Sym
+		var at Pos
+		switch n := n.(type) {
+		case *AssignStmt:
+			if _, plain := n.Targets[0].(*Ident); !plain || n.Op == "+" || n.Op == "|" {
+				s, at = rootSym(n.Targets[0]), n.pos
+			}
+		case *ExprStmt:
+			if call, ok := n.X.(*Call); ok {
+				if f, ok := call.Fn.(*Field); ok && call.method == nil && changing[f.Name] {
+					s, at = rootSym(f.X), n.pos
+				} else if id, ok := call.Fn.(*Ident); ok && id.Sym == nil && strings.HasPrefix(id.Name, "heap") && len(call.Args) > 0 {
+					s, at = rootSym(call.Args[0]), n.pos
+				}
+			}
+		}
+		if s != nil && copies[s] && changesPlainly(n, s) {
+			count(n, s)
+			if u := uses[s]; u.first.Line == 0 {
+				u.first = at
+			}
+			return false
+		}
+		return true
+	})
+	for s, u := range uses {
+		if u.first.Line > 0 && u.all == u.inChanges {
+			c.err(u.first, "change the part through the row, as in `row.parts[i].qty += 1` or `row.tags.append(x)`, or put the changed copy back: `row.part = "+s.Name+"`",
+				"`%s` is a copy of a part of a row, so this change is lost", s.Name)
+		}
+	}
+}
+
+// clonable reports whether values of a type can be changed in place, so that a row hands out copies.
+func clonable(t *Type) bool {
+	switch t = prune(t); t.K {
+	case kList, kMap, kSet:
+		return true
+	case kOpt:
+		return clonable(t.Args[0])
+	case kStruct:
+		return !t.Struct.Table
+	}
+	return false
+}
+
+// rootSym returns the variable at the start of an expression like x.parts[0].tags.
+func rootSym(e Expr) *Sym {
+	for {
+		switch x := e.(type) {
+		case *Conv:
+			e = x.X
+		case *Field:
+			e = x.X
+		case *Index:
+			e = x.X
+		case *Unwrap:
+			e = x.X
+		case *Ident:
+			return x.Sym
+		default:
+			return nil
+		}
+	}
+}
+
+// changesPlainly reports whether code surely changes what the variable s refers to: it assigns to a
+// part of it, or calls a method or built-in function on it that changes it.
+func changesPlainly(body any, s *Sym) (yes bool) {
+	again := false // s gets another value somewhere: then nothing is sure
+	visit(body, func(n any) bool {
+		switch n := n.(type) {
+		case *AssignStmt:
+			for _, t := range n.Targets {
+				if id, plain := t.(*Ident); !plain {
+					yes = yes || rootSym(t) == s
+				} else if id.Sym == s {
+					k := prune(id.t).K
+					yes, again = yes || n.Op == "+" && k == kList || n.Op == "|" && k == kSet, again || n.Op == "="
+				}
+			}
+		case *Call:
+			switch f := n.Fn.(type) {
+			case *Field:
+				if t := f.X.Type(); n.method == nil && changing[f.Name] && rootSym(f.X) == s && t != nil {
+					yes = yes || slices.Contains([]Kind{kList, kMap, kSet}, prune(t).K)
+				}
+			case *Ident:
+				yes = yes || f.Sym == nil && strings.HasPrefix(f.Name, "heap") && len(n.Args) > 0 && rootSym(n.Args[0]) == s
+			}
+		}
+		return true
+	})
+	return yes && !again
+}
+
+// looksOnly reports whether code surely neither changes what the variable s refers to nor lets it
+// out of its sight: it only reads, in place, parts that cannot change. When in doubt it says no.
+// method answers the same question for a method and its self. returned says that whoever gets what
+// the code returns gets a copy of it, as the caller of a method on a part of a row does.
+func looksOnly(body any, s *Sym, method func(*FnDecl) bool, returned bool) bool {
+	ok, fine := true, map[any]bool{}
+	called := map[*Field]bool{} // x.name of x.name(...): whether x is only looked at depends on the method
+	mark := func(e Expr) {
+		for cv, isConv := e.(*Conv); isConv; cv, isConv = e.(*Conv) {
+			e = cv.X
+		}
+		fine[e] = true
+	}
+	loop := func(in Expr, pat *LetPat, body any) { // the loop variable is another name for the elements
+		if rootSym(in) != s {
+			return
+		}
+		el := elemOf(prune(in.Type()))
+		if el == nil || !clonable(el) || pat.sym != nil && looksOnly(body, pat.sym, method, returned) {
+			mark(in)
+		}
+	}
+	visit(body, func(n any) bool {
+		switch n := n.(type) {
+		case *AssignStmt:
+			for _, t := range n.Targets {
+				ok = ok && rootSym(t) != s
+			}
+		case *Field:
+			if !called[n] {
+				mark(n.X)
+			}
+		case *Index:
+			mark(n.X)
+		case *Unwrap:
+			mark(n.X)
+		case *FmtPart:
+			if n.X != nil {
+				mark(n.X)
+			}
+		case *ReturnStmt: // who calls a method on a part of a row gets a copy of what it returns
+			if n.X != nil && returned {
+				mark(n.X)
+			}
+		case *Compare:
+			for _, x := range n.Xs {
+				mark(x)
+			}
+		case *ForStmt:
+			loop(n.In, n.Pat, n.Body)
+		case *Comp:
+			for _, cl := range n.Clauses {
+				loop(cl.In, cl.Names, n)
+			}
+		case *Call:
+			plain := !clonable(n.t) && !slices.ContainsFunc(n.argv, func(a Expr) bool { return a.Type() != nil && prune(a.Type()).K == kFn })
+			switch f := n.Fn.(type) {
+			case *Field:
+				called[f] = true
+				if rootSym(f.X) != s || plain && (n.method != nil && method(n.method) || n.method == nil && !changing[f.Name]) {
+					mark(f.X)
+				}
+			case *Ident:
+				if f.Sym == nil && isBuiltin(f.Name) && plain && !strings.HasPrefix(f.Name, "heap") {
+					for _, a := range n.argv {
+						mark(a)
+					}
+				}
+			}
+		}
+		return ok
+	})
+	visit(body, func(n any) bool { // every mention of s that could be changed must be one of the fine ones
+		switch n.(type) {
+		case *Ident, *Field, *Index, *Unwrap:
+			if e := n.(Expr); ok && !fine[n] && e.Type() != nil && clonable(e.Type()) && rootSym(e) == s {
+				ok = false
+			}
+		}
+		return ok
+	})
+	return ok
+}
+
 // --- declarations ---
 
 func (c *checker) declare() {
@@ -585,7 +897,11 @@ func (c *checker) function(f *FnDecl) {
 	savedFn, savedNar := c.fn, c.nonNone
 	c.fn = &fnCtx{ret: f.t.Ret, route: f.route || savedFn != nil && savedFn.route}
 	c.push()
-	if f.Self {
+	if f.Self && f.owner == nil { // fn show(self) outside a struct or enum: often a misplaced brace
+		c.err(f.Pos, "move the function into the body of its struct or enum, or give the parameter another name and a type",
+			"`self` is the first parameter of a method, but `%s` is not inside a struct or enum", f.Name)
+		c.define("self", f.Pos, tyErr)
+	} else if f.Self {
 		f.sym = c.define("self", f.Pos, f.owner)
 	}
 	for _, q := range f.Params {
@@ -1466,6 +1782,7 @@ func (c *checker) infer(e Expr, want *Type) *Type {
 		return t.elem()
 	case *Unwrap:
 		t := c.raw(e.X, nil)
+		borrow(e.X)
 		if t.K == kOpt {
 			return t.elem()
 		}
@@ -1982,6 +2299,7 @@ func (c *checker) field(e *Field, want *Type) *Type {
 		return c.err(e.NamePos, "", "enum `%s` has no variant `%s`", t, e.Name)
 	}
 	t := c.check(e.X, nil)
+	borrow(e.X)
 	switch t.K {
 	case kErr:
 		return tyErr

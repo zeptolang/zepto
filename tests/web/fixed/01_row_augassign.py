@@ -1,6 +1,9 @@
 """`row.tags += [x]` and `row.seen |= {x}` change the row in memory, but are neither undone when the
 route fails nor stored: after a restart they are gone. SPEC: "changing a field is saved", "when a
 route fails, all its changes to tables are undone"."""
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "found"))
 from found import Checks, compile_or_fixed, service, start, verdict
 
 prog = compile_or_fixed(service('''

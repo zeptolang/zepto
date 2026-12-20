@@ -12,12 +12,25 @@ test "this one never ends" {
     }
 }
 
+test "nor does this one, inside a route" {
+    Step.add()
+    call("POST", "/spin")
+}
+
 test "after" {
     assert rounds == 0, "the globals are fresh, although the test before still ran"
 }
 
 test "the last one fails" {
     assert rounds == 1
+}
+
+table Step { n: int = 0 }
+
+route POST "/spin" () {
+    while true {
+        rounds += 1
+    }
 }
 
 fn main() {}

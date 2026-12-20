@@ -1,0 +1,45 @@
+# One broken function fails many tests in the same way: from five in a row on, the failure is shown
+# in full once.
+fn helper(xs: [int]) -> int {
+    return xs[3]
+}
+
+fn main() {}
+
+test "one" {
+    print("from one")
+    assert helper([1]) == 1
+}
+
+test "two" {
+    assert helper([1]) == 2
+}
+
+test "three" {
+    assert helper([1]) == 3
+}
+
+test "four" {
+    assert helper([1]) == 4
+}
+
+test "five" {
+    assert helper([1]) == 5
+}
+
+test "six" {
+    print("from six")
+    assert helper([1]) == 6
+}
+
+test "fine" {
+    assert 1 == 1
+}
+
+test "another" {
+    assert helper([1, 2, 3, 4]) == 5
+}
+
+test "another two" {
+    assert helper([1, 2, 3, 4]) == 5
+}

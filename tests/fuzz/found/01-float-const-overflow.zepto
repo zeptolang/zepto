@@ -1,0 +1,5 @@
+# compiler-01: a float constant expression that overflows makes Go that does not build.
+# expect: output (Python prints inf)
+fn main() {
+    print(1e308 * 10.0, 1e308 + 1e308)
+}

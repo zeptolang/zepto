@@ -68,12 +68,41 @@ func parse(src string) (*Program, *Diag) {
 func parseFile(src string, file int) (*Program, []Diag) {
 	p := newParser(lex(src, Pos{1, 1, file}, false))
 	p.src = src
-	return p.program(), p.errs
+	prog := p.program()
+	prog.words = map[string]bool{}
+	prog.mention(p.toks)
+	return prog, p.errs
+}
+
+// mention notes the names that stand in the program, also inside f-strings, but not words in comments and texts.
+func (p *Program) mention(toks []Token) {
+	for i := range toks {
+		if toks[i].Kind == tIdent {
+			p.words[toks[i].Text] = true
+		}
+		p.mentionParts(toks[i].Parts)
+	}
+}
+
+func (p *Program) mentionParts(parts []FPart) {
+	for i := range parts {
+		p.mention(parts[i].Toks)
+		p.mentionParts(parts[i].Spec)
+	}
+}
+
+// uses reports whether one of the names stands in the program.
+func (p *Program) uses(names ...string) bool {
+	return slices.ContainsFunc(names, func(n string) bool { return p.words[n] })
 }
 
 // add appends the declarations of another file. Every kind of declaration of the top level is listed
 // here, and nowhere else.
 func (p *Program) add(q *Program) {
+	if p.words == nil {
+		p.words = map[string]bool{}
+	}
+	maps.Copy(p.words, q.words)
 	p.Imports = append(p.Imports, q.Imports...)
 	p.Fns = append(p.Fns, q.Fns...)
 	p.Structs = append(p.Structs, q.Structs...)
@@ -513,6 +542,9 @@ func (p *parser) param(t *Token, typed bool) *Param {
 		if u := p.peek(); u.Kind == tIdent && u.Text == "unique" {
 			p.next()
 			q.Unique = true
+		}
+		if col {
+			p.ref(q)
 		}
 		p.was(q, col, false)
 	} else if typed {

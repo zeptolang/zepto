@@ -13,7 +13,7 @@ import (
 	"unicode"
 )
 
-const version = "0.2.1"
+const version = "0.2.2"
 
 //go:embed runtime/*.go
 var runtimeFiles embed.FS
@@ -309,22 +309,20 @@ func compile(files []*Source, dir bool, hint func(name string) string, test bool
 func compileOnce(files []*Source, dir bool, hint func(name string) string, test bool, absent map[string]bool) (code string, d *Diags) {
 	d = &Diags{}
 	prog := &Program{Files: files, Dir: dir, hint: hint, testing: test}
-	src := ""
 	for i, f := range files {
 		one, errs := parseFile(f.Text, i)
 		d.list = append(d.list, errs...)
 		prog.add(one)
-		src += f.Text + "\n"
 	}
 	if len(d.list) > 0 {
 		return "", d
 	}
-	prelude(prog, src)
-	if len(prog.Routes) > 0 || strings.Contains(src, "Response") || strings.Contains(src, "Request") {
+	prelude(prog)
+	if len(prog.Routes) > 0 || prog.uses("Response", "Request") {
 		addPrelude(prog, webPrelude)
 	}
-	servicePrelude(prog, src) // web.go
-	if strings.Contains(src, "parse_date") || strings.Contains(src, "Date") {
+	servicePrelude(prog) // web.go
+	if prog.uses("parse_date", "Date") {
 		addPrelude(prog, datePrelude)
 	}
 	known := len(absent)

@@ -100,7 +100,7 @@ var buildDir = func() string {
 
 // While Zepto code runs it holds this lock; it is given up during calls into Go. So functions that
 // Go calls from several threads, such as web request handlers, take turns.
-var lock sync.RWMutex
+var lock gate
 
 func goEnter() { lock.Unlock() }
 func goLeave() { lock.Lock() }

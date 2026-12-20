@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"math"
@@ -37,6 +38,7 @@ func (t *RuleType) TP() Pos    { return t.pos }
 func (t *PartialType) TP() Pos { return t.pos }
 
 type RouteDecl struct {
+	events bool // the result is Events: the answer is sent bit by bit
 	Pos    Pos
 	Method string
 	Path   string
@@ -182,18 +184,18 @@ fn fake_fetch(prefix: str, response: Response) {
 
 // servicePrelude adds what a program needs for fetch. Programs that do not mention it get nothing,
 // so their code stays as it was.
-func servicePrelude(prog *Program, src string) {
-	if strings.Contains(src, "fetch") {
+func servicePrelude(prog *Program) {
+	if prog.uses("fetch", "fake_fetch") {
 		addPrelude(prog, webPrelude)
 		addPrelude(prog, fetchPrelude)
 	}
 	if len(prog.Everys) > 0 {
 		addPrelude(prog, webPrelude)
 	}
-	if strings.Contains(src, "cookie") {
+	if prog.uses("cookie", "set_cookie") {
 		addMethods(prog, cookiePrelude)
 	}
-	if strings.Contains(src, "Upload") {
+	if prog.uses("Upload") {
 		addPrelude(prog, webPrelude)
 		addPrelude(prog, uploadPrelude)
 	}
@@ -243,12 +245,45 @@ func isUpload(t *Type) bool {
 
 // Built-in functions of services that are not called by name in programs: the prelude wraps them.
 func init() {
-	builtinNames = append(builtinNames, "__fetch", "__fake_fetch", "__cookie", "__set_cookie")
+	builtinNames = append(builtinNames, "send", "sleep", "__fetch", "__fake_fetch", "__cookie", "__set_cookie")
 }
 
 // serviceBuiltin checks the built-in functions of this file; ok is false for other names.
 func (c *checker) serviceBuiltin(e *Call, name string) (t *Type, ok bool) {
 	switch name {
+	case "send":
+		if !c.count(e, name, 1, 1, "event") {
+			return tyVoid, true
+		}
+		if !slices.ContainsFunc(c.prog.Routes, c.sends) {
+			c.err(e.pos, "declare one: `route GET \"/live\" () -> Events { ... }`", "`send` works only in a route with the result `Events`, and the program has none")
+		}
+		t := prune(c.check(e.Args[0], nil))
+		if bad := jsonable(t, false, nil); t.K == kVoid || bad != "" {
+			c.err(e.Args[0].P(), "", "%s", cmp.Or(bad, "this expression has no value"))
+		}
+		event := Expr(&StrLit{node{t: tyStr}, ""})
+		if n := e.named("event"); n != nil {
+			c.checkTo(&n.X, tyStr, "`event`")
+			event = n.X
+		}
+		e.argv = []Expr{e.Args[0], event}
+		e.emit = func(g *gen, a []string) string {
+			if t := prune(e.Args[0].Type()); t.K != kStr && t.K != kHtml {
+				a[0] = "writeJSON(" + a[0] + ", " + g.toJSON(t) + ", 0)"
+			}
+			return "send_(string(" + a[0] + "), " + a[1] + ")"
+		}
+		c.releases(e)
+		return tyVoid, true
+	case "sleep":
+		if c.count(e, name, 1, 1) {
+			c.checkTo(&e.Args[0], tyFloat, "the seconds")
+			e.argv = e.Args
+			e.code("sleep_($0)")
+			c.releases(e)
+		}
+		return tyVoid, true
 	case "__fetch":
 		resp := c.types["Response"]
 		if !c.count(e, name, 5, 5) || resp == nil {
@@ -556,6 +591,13 @@ func (c *checker) routes() {
 	}
 }
 
+// sends tells a route with the result Events, which sends its answer with `send`. A program may have a type of
+// its own with that name.
+func (c *checker) sends(r *RouteDecl) bool {
+	n, ok := r.Ret.(*NameType)
+	return ok && n.Name == "Events" && c.types["Events"] == nil && c.aliases["Events"] == nil
+}
+
 func (c *checker) route(r *RouteDecl) {
 	if !slices.Contains([]string{"GET", "POST", "PUT", "PATCH", "DELETE"}, r.Method) {
 		c.err(r.Pos, "", "the method must be GET, POST, PUT, PATCH or DELETE, not `%s`", r.Method)
@@ -627,7 +669,11 @@ func (c *checker) route(r *RouteDecl) {
 		}
 	}
 	ret := tyVoid
-	if r.Ret != nil {
+	if r.events = c.sends(r); r.events {
+		if r.Status != 0 {
+			c.err(r.Pos, "leave out the status", "a route that sends events always answers with 200")
+		}
+	} else if r.Ret != nil {
 		ret = c.typ(r.Ret)
 	}
 	if k := prune(ret); k.K != kVoid && k.K != kHtml && !(k.K == kStruct && k.Struct.Name == "Response") {
@@ -914,7 +960,7 @@ func (g *gen) tableDecl(s *StructDecl) {
 			g.emit("c.F_%s = %s(r.F_%s)", f.Name, cl, f.Name)
 		}
 	}
-	g.emit("return c }, write: %s, read: %s, together: [][]int{%s}}", g.toJSON(s.t), g.fromJSON(s.t), g.together(s))
+	g.emit("return c }, write: %s, read: %s, together: [][]int{%s}, refs: []ref{%s}}", g.toJSON(s.t), g.fromJSON(s.t), g.together(s), refCols(s))
 	if slices.ContainsFunc(s.Fields, func(f *Param) bool { return f.TE != nil && g.hasRule(f.TE) }) {
 		g.emit("func init() { T_%s.rules = func(r *%s) (bad string) {", s.Name, row)
 		for _, f := range s.Fields {
@@ -925,6 +971,21 @@ func (g *gen) tableDecl(s *StructDecl) {
 		g.emit("return bad } }")
 	}
 	g.emit("func init() { tables = append(tables, T_%s) }", s.Name)
+}
+
+// refCols lists the columns that refer to other tables, as numbers of columns like together.
+func refCols(s *StructDecl) string {
+	var rs []string
+	n := 0
+	for _, f := range s.Fields {
+		if f.Ref != "" {
+			rs = append(rs, fmt.Sprintf("{col: %d, to: %q, opt: %v, cascade: %v}", n, f.Ref, prune(f.t).K == kOpt, f.Cascade))
+		}
+		if indexable(f.t) {
+			n++
+		}
+	}
+	return strings.Join(rs, ", ")
 }
 
 // together returns unique(a, b) as numbers of columns, in the order in which tableDecl lists them.
@@ -948,9 +1009,20 @@ func (g *gen) together(s *StructDecl) string {
 	return strings.Join(sets, ", ")
 }
 
-// uniques checks unique(a, b) in the tables.
+// uniques checks unique(a, b) and the references in the tables.
 func (c *checker) uniques() {
 	for _, s := range c.prog.Structs {
+		for _, f := range s.Fields {
+			if f.Ref != "" && !slices.ContainsFunc(c.prog.Structs, func(o *StructDecl) bool { return o.Table && o.Name == f.Ref }) {
+				var names []string
+				for _, o := range c.prog.Structs {
+					if o.Table {
+						names = append(names, o.Name)
+					}
+				}
+				c.err(f.RefPos, "the tables are: "+strings.Join(names, ", "), "there is no table `%s`", f.Ref)
+			}
+		}
 		for _, u := range s.Uniques {
 			if !s.Table {
 				c.err(u.Pos, "only the rows of a `table` are compared with each other", "`unique(...)` in a struct has no effect")
@@ -1256,6 +1328,10 @@ func (g *gen) routes(rs []*RouteDecl) {
 			}
 		}
 		switch {
+		case r.events:
+			g.once("releasing", func() { g.emit("func init() { releasing = true }") })
+			g.once("streams", func() { g.emit("func init() { streams = true }") })
+			g.emit("return runEvents(q, func() { %s })", call)
 		case ret.K == kVoid:
 			g.emit("%s; return &webAnswer{status: %d}", call, status)
 		case ret.K == kHtml:
@@ -1268,7 +1344,7 @@ func (g *gen) routes(rs []*RouteDecl) {
 			g.emit("return &webAnswer{status: %d, kind: \"application/json\", body: writeJSON(%s, %s, 0)}", status, call, g.toJSON(ret))
 		}
 		g.emit("}")
-		list = append(list, fmt.Sprintf("{%q, splitPath(%q), bind_%d, %v, %v}", r.Method, r.Path, i, readOnly(r, global, constant, defaults), mayRepeat(r, global, constant, defaults)))
+		list = append(list, fmt.Sprintf("{method: %q, path: splitPath(%q), run: bind_%d, reads: %v, repeat: %v}", r.Method, r.Path, i, !r.events && readOnly(r, global, constant, defaults), !r.events && mayRepeat(r, global, constant, defaults)))
 	}
 	for i, d := range g.prog.Everys {
 		g.function(fmt.Sprintf("every_%d", i), d.fn)

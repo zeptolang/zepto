@@ -34,17 +34,12 @@ route PATCH "/polls/{id}" (me: User = auth, poll: Poll = own_poll, open: bool = 
 }
 
 route DELETE "/polls/{id}" (me: User = auth, poll: Poll = own_poll) {
-    for v in Vote.all(poll_id=poll.id) {
-        v.delete()
-    }
     poll.delete()
 }
 
 route POST "/polls/{id}/votes" (me: User = auth, poll: Poll = find_poll, option: int = body) {
     if not 0 <= option < len(poll.options) { fail(400, "no such option") }
-    if not poll.open or Vote.find(poll_id=poll.id, user_id=me.id) != none {
-        fail(409, "you can't vote here any more")
-    }
+    if not poll.open { fail(409, "this poll is closed") }
     Vote.add(poll_id=poll.id, user_id=me.id, option=option)
 }
 

@@ -1,15 +1,20 @@
 table User { username: str unique, password: str }
-table Session { hash: str unique, user_id: int }
+table Session { hash: str unique, user_id: User.id cascade }
 
 table Poll {
-    owner_id: int
+    owner_id: User.id cascade
     question: str
     options: [str]
     open: bool = true
     created_at: int
 }
 
-table Vote { poll_id: int, user_id: int, option: int }
+table Vote {
+    poll_id: Poll.id cascade
+    user_id: User.id cascade
+    option: int
+    unique(poll_id, user_id)
+}
 
 route GET "/health" () -> str {
     return "ok"

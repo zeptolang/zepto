@@ -27,6 +27,7 @@ type fnCtx struct {
 
 // checker infers types, inserts conversions and resolves names.
 type checker struct {
+	alts     *altNames // the alternatives of a pattern that are being checked
 	d        *Diags
 	prog     *Program
 	scopes   []map[string]*Sym
@@ -908,6 +909,7 @@ func (c *checker) declare() {
 				p, q = q, p
 			}
 			c.d.add2(p, "also declared at", q, "", "`%s` is declared twice", n)
+			c.d.cause(p)
 			p = q
 		}
 		dup[n] = p
@@ -1054,6 +1056,9 @@ func (c *checker) typ(te TypeExpr) *Type {
 		if te.Name == "void" || te.Name == "None" {
 			return tyVoid
 		}
+		if t, ok := strings.CutSuffix(te.Name, ".id"); ok {
+			return c.err(te.pos, "write `int` here", "`%s` is a type only for a column of a table, which then refers to a row of `%s`", te.Name, t)
+		}
 		if strings.Contains(te.Name, ".") {
 			return c.goTypeName(te.pos, te.Name)
 		}
@@ -1071,6 +1076,8 @@ func (c *checker) typ(te TypeExpr) *Type {
 		}
 		help := c.elsewhere(te.Name)
 		if help != "" {
+		} else if te.Name == "Events" {
+			help = "it is only the result of a route that sends events: `route GET \"/live\" () -> Events { ... }`"
 		} else if h := typeHints[te.Name]; h != "" {
 			help = "the Zepto type is `" + h + "`"
 		} else if vs := c.variants[te.Name]; vs != nil {
@@ -2946,13 +2953,10 @@ func (c *checker) match(e *Match, want *Type, val bool) (*Type, bool) {
 			c.err(a.Pos, "", "this arm can never be reached")
 		}
 		nonePat := false
-		for _, q := range a.Pats {
+		c.alternatives(a.Pats, func(q *Pattern) {
 			c.pattern(q, t, noneSeen)
-			if len(a.Pats) > 1 && bindsNames(q) {
-				c.err(q.Pos, "use separate arms, or `_` for the values", "alternatives cannot bind names")
-			}
 			nonePat = nonePat || q.Kind == "none"
-		}
+		})
 		if t.K == kOpt && !nonePat && path != "" {
 			strict := noneSeen
 			for _, q := range a.Pats {
@@ -3022,6 +3026,59 @@ func (c *checker) match(e *Match, want *Type, val bool) (*Type, bool) {
 	}
 	e.t = tyVoid
 	return tyVoid, div
+}
+
+// altNames are the names that the alternatives of a pattern bind: `Circle(r) | Ball(r)`. The first one declares
+// them, and each of the others binds the same names with the same types.
+type altNames struct {
+	names map[string]*Sym
+	first bool
+	bound map[string]bool // by the alternative that is being checked
+	outer *altNames
+}
+
+func (c *checker) alternatives(qs []*Pattern, check func(q *Pattern)) {
+	if len(qs) == 1 {
+		check(qs[0])
+		return
+	}
+	a := &altNames{names: map[string]*Sym{}, outer: c.alts}
+	c.alts = a
+	defer func() { c.alts = a.outer }()
+	for i, q := range qs {
+		a.first, a.bound = i == 0, map[string]bool{}
+		check(q)
+		for _, n := range slices.Sorted(maps.Keys(a.names)) {
+			if !a.bound[n] && a.names[n].t.K != kErr {
+				c.err(q.Pos, "every alternative must bind the same names: use separate arms, or `_` for values you don't need", "this alternative does not bind `%s`", n)
+			}
+		}
+	}
+}
+
+// bindName declares a name of a pattern, or finds it if an alternative before this one has declared it.
+func (c *checker) bindName(name string, p Pos, t *Type) *Sym {
+	a := c.alts
+	if a == nil {
+		return c.define(name, p, t)
+	}
+	if !a.first {
+		s := a.names[name]
+		if s == nil {
+			c.err(p, "every alternative must bind the same names: use separate arms, or `_` for values you don't need", "the first alternative does not bind `%s`", name)
+			return c.define(name, p, tyErr)
+		}
+		if !unify(s.t, t) {
+			c.err(p, "use separate arms", "`%s` is %s here, but %s in the first alternative", name, t, s.t)
+		}
+		a.bound[name] = true
+		return s
+	}
+	c.alts = a.outer
+	s := c.bindName(name, p, t)
+	c.alts = a
+	a.names[name], a.bound[name] = s, true
+	return s
 }
 
 func bindsNames(q *Pattern) bool {
@@ -3146,12 +3203,7 @@ func (c *checker) pattern(q *Pattern, t *Type, noneSeen bool) {
 	t = prune(t)
 	if q.Kind == "or" {
 		q.t = t
-		for _, s := range q.Subs {
-			c.pattern(s, t, false)
-			if bindsNames(s) {
-				c.err(s.Pos, "use separate arms, or `_` for the values", "alternatives cannot bind names")
-			}
-		}
+		c.alternatives(q.Subs, func(s *Pattern) { c.pattern(s, t, false) })
 		return
 	}
 	if t.K == kOpt && q.Kind != "none" && q.Kind != "wild" {
@@ -3160,7 +3212,7 @@ func (c *checker) pattern(q *Pattern, t *Type, noneSeen bool) {
 				t = t.elem()
 			}
 			q.t = t
-			q.sym = c.define(q.Name, q.Pos, t)
+			q.sym = c.bindName(q.Name, q.Pos, t)
 			return
 		}
 		q.opt = true
@@ -3169,7 +3221,7 @@ func (c *checker) pattern(q *Pattern, t *Type, noneSeen bool) {
 	q.t = t
 	if t.K == kErr {
 		if q.Kind == "bind" {
-			q.sym = c.define(q.Name, q.Pos, tyErr)
+			q.sym = c.bindName(q.Name, q.Pos, tyErr)
 		}
 		for _, s := range q.Subs {
 			c.pattern(s, tyErr, false)
@@ -3195,7 +3247,7 @@ func (c *checker) pattern(q *Pattern, t *Type, noneSeen bool) {
 		if q.Name[0] >= 'A' && q.Name[0] <= 'Z' && t.K == kEnum {
 			c.err(q.Pos, "", "enum `%s` has no variant `%s`", t, q.Name)
 		}
-		q.sym = c.define(q.Name, q.Pos, t)
+		q.sym = c.bindName(q.Name, q.Pos, t)
 	case "tuple":
 		if t.K == kVar {
 			var ts []*Type

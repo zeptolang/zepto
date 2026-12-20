@@ -1,0 +1,11 @@
+split_maxsplit.zepto:2:23: error: `split` at any whitespace has no `maxsplit`
+        print("a b".split(maxsplit=1), "a".split(",", max=1), "a".split(",", maxsplit="x"))
+                          ^
+    help: give the separator too: `s.split(" ", maxsplit=1)`
+split_maxsplit.zepto:2:51: error: `split` has no named argument `max`
+        print("a b".split(maxsplit=1), "a".split(",", max=1), "a".split(",", maxsplit="x"))
+                                                      ^
+split_maxsplit.zepto:2:83: error: argument 2 of `split` should be int, but it is str
+        print("a b".split(maxsplit=1), "a".split(",", max=1), "a".split(",", maxsplit="x"))
+                                                                                      ^
+    help: use `int(x)`

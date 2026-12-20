@@ -1,0 +1,5 @@
+# fetch, cookie, Upload, Json, parse_json, Request, Response, Date: words in comments and texts add nothing to a program.
+fn main() {
+    let n = 1
+    print("fetch cookie Upload Json parse_json Request Response Date", f"fetch {n} Response")
+}

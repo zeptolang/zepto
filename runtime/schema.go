@@ -77,11 +77,15 @@ type anyTable interface {
 	lastID() int
 	setLast(id int)
 	size() int
-	writeAll(f func(line string)) // every row as one line of the file, by id
-	row(id int) any               // the row a migrate works on, or nil
-	collisions() []clash          // rows that share a value in a unique column, at most ten pairs
-	broken() (int, string)        // a row that breaks a rule of a column
-	reset()                       // forget all rows
+	writeAll(f func(line string))  // every row as one line of the file, by id
+	row(id int) any                // the row a migrate works on, or nil
+	collisions() []clash           // rows that share a value in a unique column, at most ten pairs
+	broken() (int, string, string) // a row that breaks a rule of a column, how, and what to write
+	references() []ref             // the columns that refer to other tables
+	pointing(i int, id int) []any  // the rows whose reference number i is the row with this id
+	removeRow(r any)               // deletes it and nothing else
+	idOf(r any) int
+	reset() // forget all rows
 }
 
 var tables []anyTable
@@ -1608,9 +1612,9 @@ func uniqueOrRefuse(path string) {
 					"    change or delete one of them, for example:    migrate \"one %s\" (row: %s) { if row.id == %d { row.delete() } }\n",
 					path, c.a, c.b, d.name, c.col, c.value, d.at, also, c.col, d.name, c.b))
 			}
-			if id, why := t.broken(); id != 0 {
+			if id, why, fix := t.broken(); id != 0 {
 				refuse(fmt.Sprintf("%s: row %d of `%s` breaks a rule of the table (%s): %s.\n"+
-					"    change the rule, or the rows, for example:    migrate \"fit the rule\" (row: %s) { ... }\n", path, id, d.name, d.at, why, d.name))
+					"    change the rule, or the rows, for example:    %s\n", path, id, d.name, d.at, why, fix))
 			}
 		}
 	}

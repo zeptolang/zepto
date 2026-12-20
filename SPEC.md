@@ -110,7 +110,7 @@ fn main() {
 - `len range enumerate zip sorted reversed min max sum any all abs round divmod pow ord chr list set str int float big bool`. `sorted`, `sort`, `min` and `max` take `key=`, and the sorts take `reverse=true`. Sorting is stable.
 - `parse_int(s) -> int?` and `parse_float(s) -> float?` give `none` for bad input, where `int(s)` fails. `int(s, 16)` reads another base.
 - `sqrt floor ceil sin cos tan atan2 exp log isqrt gcd`, and the constants `pi` and `inf`. `floor` and `ceil` return `int`.
-- Files: `read_file(path) -> str`, `write_file(path, text)`, `append_file(path, text)`, `file_exists(path)`, `is_dir(path)`, `list_dir(path) -> [str]`, `make_dir(path)`, `remove_file(path)`, `make_executable(path)` (lets the file run). `args() -> [str]` are the command-line arguments, `env(name) -> str?` an environment variable (`none` if it is missing or empty).
+- Files: `read_file(path) -> str`, `write_file(path, text)`, `append_file(path, text)`, `file_exists(path)`, `is_dir(path)`, `list_dir(path) -> [str]`, `make_dir(path)`, `remove_file(path)`, `make_executable(path)`. `args() -> [str]` are the command-line arguments, `env(name) -> str?` an environment variable (`none` if it is missing or empty).
 - Priority queue on a list, smallest first: `heappush(h, x)`, `heappop(h)`. Use tuples to set the order.
 
 ## JSON
@@ -119,7 +119,7 @@ fn main() {
 - For data of unknown shape there is `enum Json { JNull, JBool(value: bool), JInt(value: int), JFloat(value: float), JStr(value: str), JList(items: [Json]), JMap(items: {str: Json}) }`.
 
 ## Web services
-A service is a set of tables and routes, split by topic into short files in one folder. Here is a complete one: polls in which users vote.
+A service is a set of tables and routes, split by topic into short files in one folder. Here is one: polls in which users vote.
 
 `main.zepto`:
 ```
@@ -254,16 +254,20 @@ In a struct, a `T?` field that was not sent or is `null` is `none`.
 - `unique` columns: a second equal value fails with 409.
 - A list, map, set or struct in a row is changed through the row: `row.tags.append(x)`, `row.parts[0].qty += 1`. Everything else that is read out of a row is a copy: `let t = row.tags`, `for p in row.parts`, an argument of a function.
 
-**Changing tables.** The data file records the tables it was written with, and at start the program compares them with its own. A new column needs a default, `T?`, or a `migrate` that assigns it. A renamed column says `title: str was name` (`unique` stands before `was`, a default after it); a renamed table, `table Task was Todo { ... }`. Data that may be deleted needs `drop Task.notes` or `drop Todo` at top level. `int` may become `float` or `big`, `T` may become `T?`, enums may get variants. Any other change is a `migrate`, which runs once for its name on a data folder, for every stored row:
+**Changing tables.** The data file records the tables it was written with, and at start the program compares them with its own. A new column needs a default, `T?`, or a `migrate` that assigns it. A renamed column says `title: str was name` (`unique` stands before `was`, a default after it); a renamed table, `table Task was Todo { ... }`. Data that may be deleted needs `drop Task.notes` or `drop Todo` at top level. `int` may become `float` or `big`, `T` may become `T?`, enums may get variants. Any other change is a `migrate`, which runs once for its name on a data folder, in source order:
 
 ```
 struct OldTask { minutes: float }
 migrate "minutes to seconds" (row: Task, old: OldTask) { row.seconds = round(old.minutes * 60) }
+
+migrate "number the tasks" {
+    for i, t in enumerate(Task) { t.number = i + 1 }
+}
 ```
 
-`row` already holds what carries over; `old` reads columns that are stored now (they need no `drop`) and may be left out. The body may also call `row.delete()` and add rows to other tables. Migrates run in source order; one that has run does nothing: delete it when it no longer compiles or its table changes again. Otherwise the program does not start, changes nothing, and prints the line to write. In a program that calls `serve`, tables hold their stored rows only from then on: using one earlier is a runtime error.
+With `row` it runs for every stored row: `row` already holds what carries over, and `old`, which may be left out, reads columns that are stored now (they need no `drop`). Without parameters it runs one time with all tables: for changes that depend on other rows, or turn rows of one table into rows of another. One that has run does nothing: delete it when it no longer compiles. If something is missing, the program does not start, changes nothing, and prints the line to write. In a program that calls `serve`, tables hold their stored rows only from then on: using one earlier is a runtime error.
 
-**Answers.** `html"..."` is an f-string that escapes every inserted value; inserted `Html` and lists of `Html` stay as they are. In links, addresses that are not `http`, `https`, `mailto`, `tel`, `sms` or relative are removed. Values cannot be inserted into scripts, CSS, `on...` attributes, tag names, or outside the quotes of an attribute. A tag must end in the text in which it begins. `redirect(url, status=302)` and `Response(body, status=200, type="text/csv", headers={...})` can be returned from a route with the result type `Response`. `Response(body)` also takes `Html`. `r.set_cookie(name, value, max_age=none)` adds a cookie to a `Response` (`HttpOnly`, `SameSite=Lax`, `Secure`, for the whole site; `max_age=0` deletes it).
+**Answers.** `html"..."` is an f-string that escapes every inserted value; inserted `Html` and lists of `Html` stay as they are. Links that could run code become `#`. Values stand in text and inside the quotes of attributes; a tag must end in the text in which it begins. `redirect(url, status=302)` and `Response(body, status=200, type="text/csv", headers={...})` can be returned from a route with the result type `Response`. `Response(body)` also takes `Html`. `r.set_cookie(name, value, max_age=none)` adds a cookie to a `Response` (`HttpOnly`, `SameSite=Lax`, `Secure`, for the whole site; `max_age=0` deletes it).
 
 **Helpers.** `hash_password(p)`, `check_password(p, hash)`, `random_token(length=32)` (letters and digits), `sha256(s) -> str` (hexadecimal; store tokens this way), `now_ms()`, `now()` (Unix seconds), `iso_time(seconds) -> str` (`2026-05-01T12:00:00Z`), `csv_rows(text) -> [[str]]`, `csv_text(rows) -> str` (formulas in cells are made harmless), `quote_url(s)`.
 

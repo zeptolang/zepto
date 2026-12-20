@@ -38,10 +38,25 @@ type schemaDrop struct{ table, col, at string }
 // schemaMigrate is code that runs once for every stored row of a table.
 type schemaMigrate struct {
 	name, table, old, hash, at string      // old: the struct that the stored row is read as, or ""
-	sets                       []string    // the columns that the code assigns
+	sets                       []string    // the columns that the code assigns; "Table.column" if it runs one time
 	names                      []string    // the tables that the code names
+	only                       bool        // it does nothing but assign columns of its row
 	oldCols                    []schemaCol // the fields of that struct
 	run                        func(row any, old *jsonNode)
+}
+
+// once tells that a migrate runs one time with all tables, not for every row of one.
+func (m *schemaMigrate) once() bool { return m.table == "" }
+
+func (m *schemaMigrate) worksOn(table string) bool {
+	return m.table == table || m.once() && slices.Contains(m.names, table)
+}
+
+func (m *schemaMigrate) assigns(table, col string) bool {
+	if m.once() {
+		col = table + "." + col
+	}
+	return slices.Contains(m.sets, col)
 }
 
 // declared.types holds the structs and enums that columns use, by name: "struct{city: str, zip: str =}"
@@ -1302,14 +1317,14 @@ func planSchema(path string, s *storedSchema, pending []*schemaMigrate) *schemaP
 		var ms []*schemaMigrate  // the migrates of the table that will run now
 		var stale *schemaMigrate // one that has run
 		for _, x := range declared.migrates {
-			if x.table == d.name && slices.Contains(pending, x) {
+			if x.worksOn(d.name) && slices.Contains(pending, x) {
 				ms = append(ms, x)
-			} else if x.table == d.name {
+			} else if x.worksOn(d.name) {
 				stale = x
 			}
 		}
 		sets := func(col string) bool {
-			return slices.ContainsFunc(ms, func(m *schemaMigrate) bool { return slices.Contains(m.sets, col) })
+			return slices.ContainsFunc(ms, func(m *schemaMigrate) bool { return m.assigns(d.name, col) })
 		}
 		reads := func(sc *storedCol) bool { // whether its type fits is checked below
 			return slices.ContainsFunc(ms, func(m *schemaMigrate) bool {
@@ -1667,7 +1682,11 @@ func openJournal(dir string) (path string, end int64) {
 	// new code may be what this change needs (a conversion merged into an old migrate), and it will not run.
 	for _, m := range edited {
 		for _, tp := range plan.tables {
-			if tp.to != nil && len(tp.diffs) > 0 && (tp.to.name == m.table || slices.Contains(m.names, tp.to.name)) {
+			if tp.to == nil || len(tp.diffs) == 0 || !m.worksOn(tp.to.name) && !slices.Contains(m.names, tp.to.name) {
+				continue
+			}
+			// An edit of code that only assigns columns which stay as they are cannot be meant for this change.
+			if !m.only || tp.to.name != m.table || slices.ContainsFunc(tp.to.cols, func(c schemaCol) bool { return m.assigns(tp.to.name, c.name) && !tp.stays(c) }) {
 				plan.problems = append(plan.problems, fmt.Sprintf("%s: the migrate %s (%s) has already run on this data, but its code has changed, and table `%s` is changing now (%s).\n"+
 					"    if the new code must run for this change:    give the migrate a new name\n"+
 					"    if it was only edited to keep it compiling:  undo the edit, or delete it (it has run on this data)\n",
@@ -1715,15 +1734,44 @@ func openJournal(dir string) (path string, end int64) {
 	return path, end
 }
 
+// stays reports whether a column of the program is stored under the same name with the same type.
+func (tp *tablePlan) stays(c schemaCol) bool {
+	sc := tp.from.col(c.name)
+	plain := strings.NewReplacer("int", "", "float", "", "str", "", "bool", "", "big", "", "[", "", "]", "", "{", "", "}", "", ":", "", "?", "", " ", "").Replace(c.typ)
+	return sc != nil && sc.typ == c.typ && plain == "" // a struct or an enum may have changed inside
+}
+
 // runMigrates runs every migrate that this data has not seen, for the rows that were stored: first all
 // tables were carried over, now the code of the author changes them, in the order of the source.
 func runMigrates(path string, plan *schemaPlan, pending []*schemaMigrate, engine map[string]anyTable) {
 	migrating = true
 	defer func() { migrating = false }()
 	var f *os.File
+	stored := 0
+	for _, tp := range plan.tables {
+		stored += tp.from.rows
+	}
 	for _, m := range pending {
+		if m.once() && stored > 0 { // on a new folder there is nothing to change
+			fmt.Fprintf(os.Stderr, "%s: the migrate %s (%s) is new for this data and runs now\n", path, quoteJSON(m.name), m.at)
+			func() {
+				defer func() {
+					if r := recover(); r != nil {
+						refuse(fmt.Sprintf("%s: the migrate %s (%s) failed: %s\n%s", path, quoteJSON(m.name), m.at, errorText(r), firstLine(zeptoTrace())))
+					}
+				}()
+				m.run(nil, nil)
+			}()
+			clearTx()
+			testKill("migrating")
+			for _, t := range tables {
+				if cs := t.collisions(); len(cs) > 0 {
+					refuse(fmt.Sprintf("%s: the migrate %s (%s) leaves rows %d and %d of `%s` with the same `%s` (%s), and the column is `unique`.\n", path, quoteJSON(m.name), m.at, cs[0].a, cs[0].b, t.tableName(), cs[0].col, cs[0].value))
+				}
+			}
+		}
 		for _, tp := range plan.tables {
-			if !slices.Contains(tp.migrates, m) {
+			if m.once() || !slices.Contains(tp.migrates, m) {
 				continue
 			}
 			if m.old != "" && f == nil {

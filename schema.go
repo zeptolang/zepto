@@ -25,12 +25,13 @@ type DropDecl struct {
 	ColPos   Pos
 }
 
-// MigrateDecl is code that runs once for every stored row of a table.
+// MigrateDecl is code that runs once on a data folder: for every stored row of a table, or, without
+// parameters, one time with all tables.
 type MigrateDecl struct {
 	Pos      Pos
 	Name     string // a migrate runs once for its name on a data folder
 	NamePos  Pos
-	Row, Old *Param // Old is nil if the stored row is not read
+	Row, Old *Param // Row is nil if it runs one time; Old is nil if the stored row is not read
 	Body     *Block
 	src      srcRange
 	hash     string // of the text of the migrate and of the struct it reads, see srcRange.text
@@ -147,7 +148,7 @@ func (p *parser) atMigrate() bool {
 }
 
 func (p *parser) migrateDecl() *MigrateDecl {
-	const form = "write `migrate \"what it does\" (row: Table) { ... }` or `migrate \"what it does\" (row: Table, old: Struct) { ... }`"
+	const form = "write `migrate \"what it does\" (row: Table) { ... }`, `migrate \"what it does\" (row: Table, old: Struct) { ... }` or, to work on all rows at once, `migrate \"what it does\" { ... }`"
 	lo := p.idx()
 	d := &MigrateDecl{Pos: p.next().Pos}
 	n := p.peek()
@@ -158,9 +159,14 @@ func (p *parser) migrateDecl() *MigrateDecl {
 	if d.Name, d.NamePos = n.Text, n.Pos; strings.TrimSpace(d.Name) == "" {
 		failAt(n.Pos, form, "the name of a `migrate` is empty")
 	}
+	if p.at("{") {
+		d.Body = p.block("fn")
+		d.src = srcRange{p, lo, p.i}
+		return d
+	}
 	p.lay.spaced[p.idx()] = true
 	if !p.at("(") {
-		failAt(p.peek().Pos, form, "expected `(` after the name of the `migrate`, found %s", describe(p.peek()))
+		failAt(p.peek().Pos, form, "expected `(` or `{` after the name of the `migrate`, found %s", describe(p.peek()))
 	}
 	p.next()
 	p.push(false)
@@ -344,9 +350,14 @@ func (c *checker) schema() {
 		} else {
 			named[m.Name] = m
 		}
-		m.Row.t = c.typ(m.Row.TE)
-		ps, ts := []*Param{m.Row}, []*Type{m.Row.t}
-		if m.table = tableOf(m.Row.t); m.table == nil && prune(m.Row.t).K != kErr {
+		var ps []*Param
+		var ts []*Type
+		if m.Row != nil {
+			m.Row.t = c.typ(m.Row.TE)
+			ps, ts = append(ps, m.Row), append(ts, m.Row.t)
+		}
+		if m.Row == nil {
+		} else if m.table = tableOf(m.Row.t); m.table == nil && prune(m.Row.t).K != kErr {
 			c.err(m.Row.TE.TP(), "write `migrate \"what it does\" (row: SomeTable) { ... }`", "`migrate` changes the stored rows of a table, and %s is not a table", m.Row.t)
 		}
 		if m.Old != nil {
@@ -373,7 +384,7 @@ func (c *checker) schema() {
 		m.fn.t = fnOf(tyVoid, ts...)
 		c.function(m.fn)
 		visit(m.Body, func(n any) bool {
-			if a, ok := n.(*AssignStmt); ok {
+			if a, ok := n.(*AssignStmt); ok && m.Row != nil {
 				for _, t := range a.Targets {
 					if id, ok := t.(*Ident); ok && id.Sym == m.Row.sym {
 						c.err(id.pos, "assign its columns: `"+id.Name+".column = ...`", "`%s` is the stored row and cannot be replaced", id.Name)
@@ -426,7 +437,7 @@ func (g *gen) schema(p *Program) {
 	}
 	for i, m := range p.Migrates {
 		g.function(fmt.Sprintf("migrate_%d", i), m.fn)
-		row, old, cols, call := "S_"+m.table.Name, "", "", ""
+		old, cols, call := "", "", ""
 		if m.Old != nil {
 			s := prune(m.Old.t).Struct
 			old, cols, call = s.Name, g.schemaCols(s.Fields), ", "+g.fromJSON(m.Old.t)+"(old)"
@@ -439,24 +450,67 @@ func (g *gen) schema(p *Program) {
 					if f == nil {
 						continue
 					}
-					if id, _ := f.X.(*Ident); id != nil && id.Sym == m.Row.sym && !slices.Contains(sets, strconv.Quote(f.Name)) {
-						sets = append(sets, strconv.Quote(f.Name))
+					col := ""
+					if id, _ := f.X.(*Ident); m.Row != nil && id != nil && id.Sym == m.Row.sym {
+						col = f.Name
+					} else if m.Row == nil && f.X.Type() != nil && tableOf(f.X.Type()) != nil {
+						col = tableOf(f.X.Type()).Name + "." + f.Name
+					}
+					if col != "" && !slices.Contains(sets, strconv.Quote(col)) {
+						sets = append(sets, strconv.Quote(col))
 					}
 				}
 			}
 			return true
 		})
-		var names []string // the tables that the code names
-		visit(m.Body, func(n any) bool {
-			if id, ok := n.(*Ident); ok && id.Sym == nil && !slices.Contains(names, strconv.Quote(id.Name)) &&
-				slices.ContainsFunc(p.Structs, func(s *StructDecl) bool { return s.Table && s.Name == id.Name }) {
-				names = append(names, strconv.Quote(id.Name))
+		names, only := g.migrateTouches(m) // the tables that the code names
+		table, row := "", ""
+		if m.Row != nil {
+			table, row = m.table.Name, "row.(*S_"+m.table.Name+")"
+		}
+		g.emit("func init() { declared.migrates = append(declared.migrates, &schemaMigrate{name: %q, table: %q, old: %q, hash: %q, at: %q, sets: []string{%s}, names: []string{%s}, only: %v, oldCols: []schemaCol{%s}, run: func(row any, old *jsonNode) { migrate_%d(%s) }}) }",
+			m.Name, table, old, m.hash, g.declaredAt(m.Pos), strings.Join(sets, ", "), strings.Join(names, ", "), only, cols, i, row+call)
+	}
+}
+
+// migrateTouches returns the tables that a migrate names, also in functions that it calls, and whether
+// it surely does nothing but assign columns of its row.
+func (g *gen) migrateTouches(m *MigrateDecl) (names []string, only bool) {
+	only = m.Row != nil
+	seen := map[*FnDecl]bool{}
+	var look func(body any)
+	look = func(body any) {
+		visit(body, func(n any) bool {
+			switch n := n.(type) {
+			case *Ident:
+				if n.Sym == nil && !slices.Contains(names, strconv.Quote(n.Name)) &&
+					slices.ContainsFunc(g.prog.Structs, func(s *StructDecl) bool { return s.Table && s.Name == n.Name }) {
+					names = append(names, strconv.Quote(n.Name))
+				}
+			case *Call:
+				if f, ok := n.Fn.(*Field); ok && (f.Name == "add" || f.Name == "delete" || f.Name == "apply") || n.Changes {
+					only = false
+				}
+				if fn := callee(n); fn != nil && !seen[fn] {
+					seen[fn] = true
+					look(fn.Body)
+				}
+			case *AssignStmt:
+				for _, t := range n.Targets {
+					f, _ := t.(*Field)
+					if f == nil || f.X.Type() == nil || tableOf(f.X.Type()) == nil {
+						continue
+					}
+					if id, _ := f.X.(*Ident); id == nil || m.Row == nil || id.Sym != m.Row.sym {
+						only = false // a row that is not its own
+					}
+				}
 			}
 			return true
 		})
-		g.emit("func init() { declared.migrates = append(declared.migrates, &schemaMigrate{name: %q, table: %q, old: %q, hash: %q, at: %q, sets: []string{%s}, names: []string{%s}, oldCols: []schemaCol{%s}, run: func(row any, old *jsonNode) { migrate_%d(row.(*%s)%s) }}) }",
-			m.Name, m.table.Name, old, m.hash, g.declaredAt(m.Pos), strings.Join(sets, ", "), strings.Join(names, ", "), cols, i, row, call)
 	}
+	look(m.Body)
+	return names, only
 }
 
 func (g *gen) schemaCols(fs []*Param) string {

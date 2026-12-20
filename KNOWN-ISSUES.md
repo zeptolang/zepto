@@ -22,7 +22,7 @@ Tests for most of them are in `tests/fuzz/found` and `tests/web/found`. Differen
 - `unique` covers one column, and `none` counts as a value.
 - A rule on a column of a table (`size: int(0..9)`) is accepted and not checked; rules work in structs that are read from requests. A named rule is checked only when a request or JSON is read.
 - A `migrate` that has run can stop the program from compiling after a later change of the table. It can then be deleted, but the message does not say so.
-- A `migrate` sees one row at a time, and `zepto test` can't start from old data, so migrations can't be tested in the language.
+- `zepto test` can't start from old data, so migrations can't be tested in the language.
 - `zepto repair` does not notice a line that is valid JSON but no row of the table, and offers an empty copy if no line can be read.
 - Copies `tables.jsonl.before-*` are kept forever.
 - While the file is rewritten to get rid of old lines, requests wait: about 0.35 s for a file of 190 MB.

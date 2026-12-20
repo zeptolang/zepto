@@ -197,6 +197,60 @@ serves(t5b + m5a + m5b + ROWS, d, {"/tasks": want5b})
 if [m[0] for m in header(d)[2]["migrated"]] != ["one assignee to many", "hours to minutes"]: stop("the migrates were not recorded by name, in order", header(d))
 serves(t5b + ROWS, d, {"/tasks": want5b})
 
+# --- a migrate without a row runs one time and sees all tables ---
+
+USERS = "table User { login: str unique, n: int = 0 }\n" + ROWS.replace("Task", "User")
+def users(src, d, want, **k): return serves(src, d, {"/tasks": want}, **k)
+LOWER = """migrate "lower-case logins" {
+    let all = {u.login.lower() for u in User}
+    let given: {str} = set()
+    for u in User {
+        let login = u.login.lower()
+        if login in given {
+            let k = 2
+            while f"{login}_{k}" in all or f"{login}_{k}" in given { k += 1 }
+            login = f"{login}_{k}"
+        }
+        given.add(login)
+        u.login = login
+    }
+}
+"""
+names = lambda *xs: data(*[[["User", {"id": i + 1, "login": x}]] for i, x in enumerate(xs)])
+d = names("Kim", "kim", "KIM", "kim_2")
+want = [{"id": 1, "login": "kim", "n": 0}, {"id": 2, "login": "kim_3", "n": 0}, {"id": 3, "login": "kim_4", "n": 0}, {"id": 4, "login": "kim_2", "n": 0}]
+users(USERS + LOWER, d, want, says='the migrate "lower-case logins" (p.zepto:')
+users(USERS + LOWER, d, want, silent="migrate")                                  # it does not run again
+users(USERS + LOWER, data(), [], silent="migrate")                               # nor on a new folder,
+users(USERS + LOWER + 'migrate "no" { User.add(login="x") }\n', data(), [])       # where nothing is stored
+refused(USERS + 'migrate "same" { for u in User { u.login = "x" } }\n', names("a", "b"), has=['the migrate "same"', "leaves rows 1 and 2 of `User` with the same `login`"])
+refused(USERS + 'migrate "bad" {\n    let x = [1]\n    print(x[User.get(1)!.id + 5])\n}\n', names("a"), has=['the migrate "bad"', "failed: index out of range", "p.zepto:"])
+# it fills a new column, in this table and in another one, through a function
+NEW = USERS.replace("n: int = 0", "n: int")
+refused(NEW, names("a", "b"), has=["no value for the new column `n`"])
+users(NEW + 'migrate "count" { for i, u in enumerate(User) { u.n = i * 10 } }\n', names("a", "b"), [{"id": 1, "login": "a", "n": 0}, {"id": 2, "login": "b", "n": 10}])
+refused(NEW + 'migrate "other" { for u in User { u.login += "!" } }\n', names("a", "b"), has=["no value for the new column `n`", 'assigns the whole column (`row.n = ...`): "other"'])
+# the rows of one table become rows of another one
+MOVE = USERS + "table Old { who: str }\nfn take(o: Old) { User.add(login=o.who, n=7) }\nmigrate \"move\" {\n    for o in Old {\n        take(o)\n        o.delete()\n    }\n}\n"
+d = data([["User", {"id": 1, "login": "a"}]], [["Old", {"id": 5, "who": "b"}]])
+users(MOVE, d, [{"id": 1, "login": "a", "n": 0}, {"id": 2, "login": "b", "n": 7}])
+users(USERS, d, [{"id": 1, "login": "a", "n": 0}, {"id": 2, "login": "b", "n": 7}])     # Old has no rows left: it may go
+
+# --- a migrate that has run and was edited only to keep it compiling ---
+
+V1 = "table User { login: str unique, area: int, n: int }\n" + ROWS.replace("Task", "User")
+RAN = V1 + 'migrate "kinds" (row: User) { row.n = if row.area >= 100 { 1 } else { 2 } }\n'
+def ran():
+    d = data([["User", {"id": 1, "login": "a", "area": 150}]])
+    users(RAN, d, [{"id": 1, "login": "a", "area": 150, "n": 1}]); return d
+V2 = V1.replace("area: int", "size: float was area")
+users(V2 + 'migrate "kinds" (row: User) { row.n = if row.size >= 100.0 { 1 } else { 2 } }\n', ran(), [{"id": 1, "login": "a", "size": 150.0, "n": 1}], says="has changed since it ran")
+users(V2 + 'struct Was { area: int }\nmigrate "kinds" (row: User, old: Was) { row.n = if old.area >= 100 { 1 } else { 2 } }\n', ran(), [{"id": 1, "login": "a", "size": 150.0, "n": 1}], says="has changed since it ran")
+for edit in ('migrate "kinds" (row: User) { row.size = row.size * 60.0 }',                        # the change that is needed now would be lost
+             'migrate "kinds" (row: User) {\n    row.n = 1\n    if row.size > 1.0 { row.delete() }\n}',
+             'migrate "kinds" { for u in User { u.n = 1 } }'):
+    refused(V2 + edit + "\n", ran(), has=['the migrate "kinds"', "has already run on this data, but its code has changed"])
+
 # --- unique in a migrate counts for the rows as it leaves them (bug 06), and an older build that lacks a rule says so (bug 07) ---
 d = data([["Profile", {"id": 5, "email": "omar@example.org", "bio": "a"}]], [["Profile", {"id": 11, "email": "omar@example.org", "bio": ""}]], [["Profile", {"id": 12, "email": "x@example.org", "bio": ""}]],
          [["Profile", {"id": 14, "email": "", "bio": ""}]], [["Profile", {"id": 15, "email": "", "bio": ""}]])

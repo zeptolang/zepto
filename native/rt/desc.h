@@ -12,6 +12,15 @@ typedef struct Desc {
     struct Desc *args[];
 } Desc;
 
+// A struct is described as {K_STRUCT, n, name, (field name, field description) * n}; an enum as
+// {K_ENUM, n, name, variant * n} with the variants below. The value of an enum is a pointer to
+// {number of the variant, values...}; variants without values are single objects in the data.
+typedef struct Variant {
+    i64 n;
+    Str *name;
+    Desc *args[];
+} Variant;
+
 i64 rt_eq(Desc *d, u64 a, u64 b);  // a == b
 i64 rt_cmp(Desc *d, u64 a, u64 b); // -1, 0, 1
 Str *rt_show(Desc *d, u64 v);      // as inside a list: strings in quotes

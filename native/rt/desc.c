@@ -4,6 +4,9 @@
 
 i64 strEq(Str *a, Str *b);
 i64 strCmp(Str *a, Str *b);
+i64 eqMap(void *a, void *b, Desc *vd);
+i64 eqSet(void *a, void *b);
+void rt_show_map(Buf *b, Desc *d, u64 v, void (*show)(Buf *, Desc *, u64));
 Str *showInt(i64 v);
 Str *showBool(i64 v);
 
@@ -61,8 +64,21 @@ i64 rt_eq(Desc *d, u64 a, u64 b) {
         return rt_eq(d->args[0], a, b);
     case K_FN:
         return 0;
+    case K_MAP:
+        return eqMap((void *)a, (void *)b, d->args[1]);
+    case K_SET:
+        return eqSet((void *)a, (void *)b);
+    case K_ENUM: {
+        u64 *x = (u64 *)a, *y = (u64 *)b;
+        if (x == y) return 1;
+        if (x[0] != y[0]) return 0;
+        Variant *v = (Variant *)d->args[1 + x[0]];
+        for (i64 i = 0; i < v->n; i++)
+            if (!rt_eq(v->args[i], x[1 + i], y[1 + i])) return 0;
+        return 1;
     }
-    return a == b; // int, bool, and what is compared by identity
+    }
+    return a == b; // int, bool, and structs, which are compared by identity
 }
 
 static i64 cmp_float(f64 a, f64 b) { // as Go's cmp.Compare: NaN is below everything and equal to itself
@@ -137,6 +153,34 @@ static void show(Buf *b, Desc *d, u64 v) {
         if (v == 0) buf_c(b, "none");
         else show(b, d->args[0], boxed(d->args[0]) ? *(u64 *)v : v);
         return;
+    case K_MAP:
+    case K_SET:
+        rt_show_map(b, d, v, show);
+        return;
+    case K_STRUCT:
+        buf_str(b, (Str *)d->args[0]);
+        buf_c(b, "(");
+        for (i64 i = 0; i < d->n; i++) {
+            if (i > 0) buf_c(b, ", ");
+            buf_str(b, (Str *)d->args[1 + 2 * i]);
+            buf_c(b, "=");
+            show(b, d->args[2 + 2 * i], ((u64 *)v)[i]);
+        }
+        buf_c(b, ")");
+        return;
+    case K_ENUM: {
+        u64 *x = (u64 *)v;
+        Variant *vd = (Variant *)d->args[1 + x[0]];
+        buf_str(b, vd->name);
+        if (vd->n == 0) return;
+        buf_c(b, "(");
+        for (i64 i = 0; i < vd->n; i++) {
+            if (i > 0) buf_c(b, ", ");
+            show(b, vd->args[i], x[1 + i]);
+        }
+        buf_c(b, ")");
+        return;
+    }
     }
     buf_c(b, "<function>");
 }
@@ -165,4 +209,49 @@ _Noreturn void assertFail(Str *text, Str *msg, i64 sides, Str *left, Str *right,
     }
     if (structs && strEq(left, right)) buf_c(&b, "\n    help: `==` on structs asks whether both are the same object; compare `to_json(a) == to_json(b)`");
     fail(buf_done(&b));
+}
+
+// copyWords is x.copy() of a struct.
+void *copyWords(void *p, i64 bytes, i64 kind) {
+    void *q = rt_alloc(bytes, kind);
+    memcpy(q, p, bytes);
+    return q;
+}
+
+// sortByKeys sorts the list by the keys the program computed for its elements (sort(key=...)).
+void sortList(List *l, Desc *d, i64 rev);
+
+void sortByKeys(List *l, List *keys, Desc *kd, i64 rev) {
+    // Sort the numbers 0..n-1 by key, stably, then put the elements in that order.
+    i64 n = l->len;
+    if (n < 2) return;
+    u64 *pair = rt_alloc(n * 16, SCAN);
+    for (i64 i = 0; i < n; i++) pair[2 * i] = list_get(keys, i), pair[2 * i + 1] = list_get(l, i);
+    // insertion into a merge of pairs: reuse the comparison of rt_cmp on the keys
+    u64 *tmp = rt_alloc(n * 16, SCAN);
+    for (i64 width = 1; width < n; width *= 2) {
+        for (i64 lo = 0; lo < n; lo += 2 * width) {
+            i64 mid = lo + width < n ? lo + width : n, hi = lo + 2 * width < n ? lo + 2 * width : n;
+            i64 i = lo, j = mid, k = lo;
+            while (i < mid && j < hi) {
+                i64 c = rev ? rt_cmp(kd, pair[2 * i], pair[2 * j]) : rt_cmp(kd, pair[2 * j], pair[2 * i]);
+                if (c < 0) tmp[2 * k] = pair[2 * j], tmp[2 * k + 1] = pair[2 * j + 1], j++, k++;
+                else tmp[2 * k] = pair[2 * i], tmp[2 * k + 1] = pair[2 * i + 1], i++, k++;
+            }
+            for (; i < mid; i++, k++) tmp[2 * k] = pair[2 * i], tmp[2 * k + 1] = pair[2 * i + 1];
+            for (; j < hi; j++, k++) tmp[2 * k] = pair[2 * j], tmp[2 * k + 1] = pair[2 * j + 1];
+        }
+        u64 *t = pair;
+        pair = tmp, tmp = t;
+    }
+    for (i64 i = 0; i < n; i++) list_set(l, i, pair[2 * i + 1]);
+}
+
+// bestByKeys returns the index of the first smallest (sign -1) or largest (sign 1) key, or -1 for no keys.
+i64 bestByKeys(List *keys, i64 sign, Desc *kd) {
+    if (keys->len == 0) return -1;
+    i64 best = 0;
+    for (i64 i = 1; i < keys->len; i++)
+        if (rt_cmp(kd, list_get(keys, i), list_get(keys, best)) * sign > 0) best = i;
+    return best;
 }

@@ -207,10 +207,15 @@ type ngen struct {
 	loops []*nloop
 	tries []int64 // frame offsets of the try statements around the current place
 	ret   *Type
+	// function values
+	variants map[string]*Variant // variants without values, by the Go name the checker gave them
+	captured map[*Sym]bool       // variables that a function value uses: they live in cells on the heap
+	cell     map[*Sym]bool       // in the current function, the register of the variable holds its cell
+	lambdas  int
 }
 
 func nativeLower(p *Program) *native.Module {
-	g := &ngen{prog: p, m: &native.Module{Main: "f_main", Init: "init_globals"}, globals: map[*Sym]int64{}, fnames: map[*FnDecl]string{}, strs: map[string]string{}}
+	g := &ngen{prog: p, m: &native.Module{Main: "f_main", Init: "init_globals"}, globals: map[*Sym]int64{}, fnames: map[*FnDecl]string{}, strs: map[string]string{}, variants: map[string]*Variant{}}
 	g.tg = &gen{prog: p, tuples: map[int]bool{}, helper: map[string]bool{}, imported: map[string]string{}}
 	if len(p.Routes) > 0 || p.usesTables {
 		unsupported("a web service (routes and tables)")
@@ -219,11 +224,21 @@ func nativeLower(p *Program) *native.Module {
 		unsupported("`import go`")
 	}
 	for _, s := range p.Structs {
-		unsupported("struct %s", s.Name)
+		if s.Table {
+			unsupported("table %s", s.Name)
+		}
+		for _, m := range s.Methods {
+			g.fnames[m] = methodGo(m)
+		}
 	}
 	for _, e := range p.Enums {
-		if !e.Builtin {
-			unsupported("enum %s", e.Name)
+		for _, m := range e.Methods {
+			g.fnames[m] = methodGo(m)
+		}
+		for _, v := range e.Variants {
+			if len(v.Fields) == 0 {
+				g.variants[variantGo(v)] = v
+			}
 		}
 	}
 	var global func(q *LetPat)
@@ -247,6 +262,12 @@ func nativeLower(p *Program) *native.Module {
 	if !hasMain {
 		unsupported("a program without `fn main()`")
 	}
+	g.captured = map[*Sym]bool{}
+	for _, l := range p.Lets {
+		for s := range g.capturedIn(l.X) {
+			g.captured[s] = true
+		}
+	}
 	g.start("init_globals", nil, tyVoid)
 	for _, l := range p.Lets {
 		g.assignPat(l.Pat, g.expr(l.X), true)
@@ -254,6 +275,16 @@ func nativeLower(p *Program) *native.Module {
 	g.finish()
 	for _, f := range p.Fns {
 		g.function(g.fnames[f], f)
+	}
+	for _, s := range p.Structs {
+		for _, m := range s.Methods {
+			g.function(g.fnames[m], m)
+		}
+	}
+	for _, e := range p.Enums {
+		for _, m := range e.Methods {
+			g.function(g.fnames[m], m)
+		}
 	}
 	return g.m
 }
@@ -398,13 +429,53 @@ func (g *ngen) start(name string, params []*Param, ret *Type) {
 	g.f = &native.Func{Name: name}
 	g.m.Funcs = append(g.m.Funcs, g.f)
 	g.enter(g.f.NewBlock())
-	g.vars, g.isVar, g.raw = map[*Sym]native.Reg{}, map[native.Reg]bool{}, map[*Raw]nval{}
+	g.vars, g.isVar, g.raw, g.cell = map[*Sym]native.Reg{}, map[native.Reg]bool{}, map[*Raw]nval{}, map[*Sym]bool{}
 	g.loops, g.tries, g.ret = nil, nil, prune(ret)
 	for _, q := range params {
 		r := g.reg(q.t)
 		g.f.Params = append(g.f.Params, r)
 		g.vars[q.sym], g.isVar[r] = r, true
 	}
+}
+
+// boxParams moves the parameters that a function value uses into cells.
+func (g *ngen) boxParams(syms []*Sym) {
+	for _, s := range syms {
+		if g.captured[s] {
+			r := g.vars[s]
+			delete(g.vars, s)
+			g.declare(s, s.t, r)
+		}
+	}
+}
+
+// declare makes a variable and gives it its first value (NoReg: none yet).
+func (g *ngen) declare(sym *Sym, t *Type, v native.Reg) {
+	if g.captured[sym] {
+		c := g.rt("rt_alloc", tyInt, g.konst(8), g.konst(0))
+		g.vars[sym], g.cell[sym] = c, true
+		if v != native.NoReg {
+			g.store(c, 0, v)
+		}
+		return
+	}
+	r, ok := g.vars[sym]
+	if !ok {
+		r = g.reg(t)
+		g.vars[sym], g.isVar[r] = r, true
+	}
+	if v != native.NoReg {
+		g.mov(r, v)
+	}
+}
+
+// setVar assigns to a local variable.
+func (g *ngen) setVar(sym *Sym, v native.Reg) {
+	if g.cell[sym] {
+		g.store(g.vars[sym], 0, v)
+		return
+	}
+	g.mov(g.vars[sym], v)
 }
 
 func (g *ngen) finish() {
@@ -420,11 +491,12 @@ func (g *ngen) finish() {
 }
 
 func (g *ngen) function(name string, f *FnDecl) {
+	params := f.Params
 	if f.Self {
-		unsupported("methods")
+		params = append([]*Param{{Name: "self", sym: f.sym, t: f.owner}}, params...)
 	}
 	ints, floats := 0, 0
-	for _, q := range f.Params {
+	for _, q := range params {
 		if cls(q.t) == native.F {
 			floats++
 		} else {
@@ -434,13 +506,14 @@ func (g *ngen) function(name string, f *FnDecl) {
 	if ints > 8 || floats > 8 {
 		unsupported("a function with more than 8 parameters (`%s`)", f.Name)
 	}
-	g.start(name, f.Params, f.t.Ret)
-	visit(f.Body, func(n any) bool {
-		if _, ok := n.(*TryStmt); ok {
-			g.f.NoRegs = true
-		}
-		return true
-	})
+	g.captured = g.capturedIn(f.Body)
+	g.start(name, params, f.t.Ret)
+	g.noRegsIfTry(f.Body)
+	var syms []*Sym
+	for _, q := range params {
+		syms = append(syms, q.sym)
+	}
+	g.boxParams(syms)
 	g.block(f.Body, native.NoReg)
 	g.finish()
 }
@@ -512,7 +585,7 @@ func (g *ngen) stmt(s Stmt) {
 	case *BlockStmt:
 		g.block(s.B, native.NoReg)
 	case *FnStmt:
-		unsupported("a function inside a function")
+		g.fnStmt(s.F)
 	case *AssertStmt:
 		if s.own {
 			g.stmt(s.Call)
@@ -553,9 +626,7 @@ func (g *ngen) try(s *TryStmt) {
 	g.jmp(after)
 	g.enter(catch)
 	if s.sym != nil {
-		r := g.reg(tyStr)
-		g.mov(r, msg)
-		g.vars[s.sym], g.isVar[r] = r, true
+		g.declare(s.sym, tyStr, msg)
 	}
 	g.block(s.Catch, native.NoReg)
 	g.jmp(after)
@@ -646,15 +717,11 @@ func (g *ngen) assignPat(p *LetPat, v nval, declare bool) {
 		g.storeGlobal(off, v.r)
 		return
 	}
-	r, ok := g.vars[p.sym]
-	if !ok {
-		r = g.reg(p.t)
-		g.vars[p.sym], g.isVar[r] = r, true
+	if declare {
+		g.declare(p.sym, p.t, v.r) // v.r is NoReg for let x = fail(...)
+	} else if v.r != native.NoReg {
+		g.setVar(p.sym, v.r)
 	}
-	if v.r == native.NoReg { // let x = fail(...)
-		return
-	}
-	g.mov(r, v.r)
 }
 
 func (g *ngen) storeGlobal(off int64, v native.Reg) {
@@ -683,10 +750,19 @@ func (g *ngen) assign(s *AssignStmt) {
 			break
 		}
 		r, ok := raw.(*Raw)
-		if !ok {
-			unsupported("this assignment with an operator")
+		if !ok { // int * list puts the list first
+			if r, ok = s.bin.R.(*Raw); !ok {
+				unsupported("this assignment with an operator")
+			}
 		}
 		cur := g.expr(id)
+		if k := prune(r.t).K; s.Op == "+" && k == kList { // xs += ys changes the list itself
+			g.rt("list_extend", nil, cur.r, g.expr(s.bin.R).r)
+			return
+		} else if s.Op == "|" && k == kSet {
+			g.rt("map_update", nil, cur.r, g.expr(s.bin.R).r)
+			return
+		}
 		if g.isVar[cur.r] { // the old value, even if the right side changes the variable
 			t := g.reg(cur.t)
 			g.mov(t, cur.r)
@@ -705,7 +781,7 @@ func (g *ngen) assign(s *AssignStmt) {
 		g.storeGlobal(off, v.r)
 		return
 	}
-	g.mov(g.vars[id.Sym], v.r)
+	g.setVar(id.Sym, v.r)
 }
 
 // --- expressions ---
@@ -819,6 +895,8 @@ func (g *ngen) expr(e Expr) nval {
 			return g.expr(e.alt)
 		case e.code == "math.Inf(1)":
 			return nval{g.fconst(math.Inf(1)), t}
+		case g.variants[e.code] != nil:
+			return nval{g.variant(g.variants[e.code]), t}
 		case e.code != "":
 			unsupported("`%s`", e.Name)
 		}
@@ -832,7 +910,9 @@ func (g *ngen) expr(e Expr) nval {
 			i.Dst, i.Sym, i.Imm = g.reg(vt), "bss", off
 			g.emit(i)
 			v = nval{i.Dst, vt}
-		} else if r, ok := g.vars[e.Sym]; ok {
+		} else if r, ok := g.vars[e.Sym]; ok && g.cell[e.Sym] {
+			v = g.load(r, 0, vt)
+		} else if ok {
 			v = nval{r, vt}
 		} else {
 			unsupported("the name `%s` here", e.Name)
@@ -999,6 +1079,8 @@ func (g *ngen) binary(e *Binary) nval {
 			return nval{g.rt("listConcat", t, l, r), t}
 		}
 		return nval{g.rt("listRepeat", t, l, r), t}
+	case kSet:
+		return nval{g.rt(map[string]string{"|": "set_union", "&": "set_intersection", "-": "set_difference", "^": "set_symmetric"}[e.Op], t, l, r), t}
 	}
 	unsupported("`%s` on %s", e.Op, lt)
 	panic("unreachable")
@@ -1110,37 +1192,67 @@ func (g *ngen) compare1(e *Compare, i int, op string, l, r nval) native.Reg {
 
 func (g *ngen) callExpr(e *Call) nval {
 	t := prune(e.Type())
-	if id, ok := e.Fn.(*Ident); ok {
-		if id.Sym != nil && id.Sym.fn != nil {
-			name, top := g.fnames[id.Sym.fn]
-			if !top {
-				unsupported("a function inside a function")
-			}
-			a := g.operands(e.argv...)
-			regs := make([]native.Reg, len(a))
-			for i := range a {
-				regs[i] = a[i].r
-			}
-			r := g.call(name, id.Sym.fn.t.Ret, regs...)
-			if t.K == kNever {
-				g.dead()
-			}
-			return nval{r, t}
+	args := func() []native.Reg {
+		a := g.operands(e.argv...)
+		regs := make([]native.Reg, len(a))
+		for i := range a {
+			regs[i] = a[i].r
 		}
-		if id.Sym == nil && isBuiltin(id.Name) {
-			switch id.Name {
-			case "print", "eprint":
-				return g.print(e, id.Name)
-			case "str":
-				a := g.expr(e.argv[0])
-				return nval{g.toStr(a), t}
-			case "list", "set":
-				if len(e.argv) == 0 {
-					return g.emptyOf(t)
-				}
-			}
-			return g.template(e, id.Name)
+		return regs
+	}
+	if e.method != nil { // a method of the program; the receiver is the first argument
+		return nval{g.call(g.fnames[e.method], e.method.t.Ret, args()...), t}
+	}
+	if len(e.argv) > 0 && e.argv[0] == e.Fn { // a function value
+		a := g.operands(e.argv...)
+		return g.callValue(a[0].r, a[1:], t)
+	}
+	id, _ := e.Fn.(*Ident)
+	switch {
+	case id != nil && id.Sym != nil && id.Sym.fn != nil:
+		if name, top := g.fnames[id.Sym.fn]; top {
+			return nval{g.call(name, id.Sym.fn.t.Ret, args()...), t}
 		}
+		a := g.operands(e.argv...) // a function declared inside a function
+		return g.callValue(g.expr(id).r, a, t)
+	case id != nil && id.Sym == nil && isBuiltin(id.Name) && g.variantOf(e) == nil && t.K != kStruct:
+		switch id.Name {
+		case "print", "eprint":
+			return g.print(e, id.Name)
+		case "str":
+			a := g.expr(e.argv[0])
+			return nval{g.toStr(a), t}
+		case "list", "set":
+			if len(e.argv) == 0 {
+				return g.emptyOf(t)
+			}
+		}
+		return g.template(e, id.Name)
+	}
+	if v := g.variantOf(e); v != nil { // Circle(2.0) or Shape.Circle(2.0)
+		a := args()
+		p := g.rt("rt_alloc", t, g.konst(int64(8*(1+len(a)))), g.konst(0))
+		g.store(p, 0, g.konst(int64(variantIndex(v))))
+		for i, r := range a {
+			g.store(p, int64(8*(i+1)), r)
+		}
+		return nval{p, t}
+	}
+	if _, isField := e.Fn.(*Field); !isField && t.K == kStruct { // Point(1, 2)
+		a := args()
+		all := true
+		for _, f := range t.Struct.Fields {
+			all = all && scalar(f.t)
+		}
+		n := int64(8 * len(a))
+		if n == 0 {
+			n = 8
+		}
+		p := g.rt("rt_alloc", t, g.konst(n), g.konst(kindOf(all)))
+		for i, r := range a {
+			g.store(p, int64(8*i), r)
+		}
+		return nval{p, t}
 	}
 	if f, ok := e.Fn.(*Field); ok {
 		return g.template(e, f.Name)
@@ -1165,6 +1277,12 @@ func (g *ngen) toStr(v nval) native.Reg {
 	}
 	if t := prune(v.t); t.K == kOpt && t.elem().K == kStr {
 		return g.rt("rt_show_optstr", tyStr, v.r)
+	} else if t.K == kStruct || t.K == kEnum {
+		for _, m := range methodsOf(t) { // fn str(self) -> str decides how a value is printed
+			if m.Name == "str" && m.Self && len(m.Params) == 0 && prune(m.t.Ret).K == kStr {
+				return g.call(g.fnames[m], tyStr, v.r)
+			}
+		}
 	}
 	return g.rt("rt_show", tyStr, g.desc(v.t), g.word(v))
 }

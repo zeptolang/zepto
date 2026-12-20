@@ -59,8 +59,11 @@ func (g *ngen) descSym(t *Type) string {
 	if sym, ok := g.strs[key]; ok {
 		return sym
 	}
-	if t.K == kStruct || t.K == kEnum || t.K == kMap || t.K == kSet || t.K == kGo || t.K == kPartial {
+	if t.K == kGo || t.K == kPartial {
 		unsupported("values of type %s here", t)
+	}
+	if t.K == kStruct || t.K == kEnum {
+		return g.descNamed(t, key)
 	}
 	args := t.Args
 	if t.K == kFn {
@@ -159,10 +162,14 @@ func (g *ngen) newList(et *Type, n int64) native.Reg {
 }
 
 func (g *ngen) emptyOf(t *Type) nval {
-	if t.K != kList {
-		unsupported("values of type %s", t)
+	switch t.K {
+	case kList:
+		return nval{g.newList(t.elem(), 0), t}
+	case kMap, kSet:
+		return nval{g.newMap(t), t}
 	}
-	return nval{g.newList(t.elem(), 0), t}
+	unsupported("values of type %s", t)
+	panic("unreachable")
 }
 
 // unwrap takes the value out of an optional and fails if it is none.
@@ -196,8 +203,11 @@ func (g *ngen) convData(e *Conv, x nval) nval {
 		}
 		return nval{g.rt("rt_box", t, g.word(x)), t}
 	case "list":
-		if prune(x.t).K == kStr {
+		switch prune(x.t).K {
+		case kStr:
 			return nval{g.rt("strChars", t, x.r), t}
+		case kMap, kSet:
+			return nval{g.rt("map_keys", t, x.r), t}
 		}
 	}
 	unsupported("the conversion of %s to %s", x.t, t)
@@ -248,6 +258,8 @@ func (g *ngen) exprData(e Expr) nval {
 			return nval{g.rt("strAt", t, a[0].r, a[1].r), t}
 		case kList:
 			return g.elemLoad(a[0].r, g.listIndex(a[0].r, a[1], e.I), t)
+		case kMap:
+			return g.unword(g.rt("map_at", tyInt, a[0].r, g.word(a[1])), t)
 		}
 		unsupported("an index on %s", xt)
 	case *Slice:
@@ -282,9 +294,37 @@ func (g *ngen) exprData(e Expr) nval {
 		}
 		return nval{g.rt(fn, t, args...), t}
 	case *Field:
-		if e.tuple >= 0 && e.alt == nil && e.code == "" {
+		switch {
+		case e.alt != nil:
+			return g.expr(e.alt)
+		case g.variants[e.code] != nil:
+			return nval{g.variant(g.variants[e.code]), t}
+		case e.tuple >= 0 && e.code == "":
 			return g.load(g.expr(e.X).r, int64(8*e.tuple), t)
 		}
+		return g.field(e)
+	case *Match:
+		return g.match(e)
+	case *Lambda:
+		return nval{g.closure(e.Params, e.Body, e.ret), t}
+	case *MapLit:
+		var all []Expr
+		for i := range e.Keys {
+			all = append(all, e.Keys[i], e.Vals[i])
+		}
+		a := g.operands(all...)
+		m := g.newMap(t)
+		for i := 0; i < len(a); i += 2 {
+			g.rt("map_set", nil, m, g.word(a[i]), g.word(a[i+1]))
+		}
+		return nval{m, t}
+	case *SetLit:
+		a := g.operands(e.Xs...)
+		m := g.newMap(t)
+		for _, x := range a {
+			g.rt("set_add", nil, m, g.word(x))
+		}
+		return nval{m, t}
 	case *Unwrap:
 		return g.unwrap(g.expr(e.X))
 	case *Coalesce:
@@ -309,15 +349,24 @@ func (g *ngen) exprData(e Expr) nval {
 	case *FStr:
 		return g.fstr(e)
 	case *Comp:
-		if e.Kind != 'l' {
-			unsupported("%s", nativeWhat(&MapLit{}))
+		var res native.Reg
+		if e.Kind == 'l' {
+			res = g.newList(t.elem(), 0)
+		} else {
+			res = g.newMap(t)
 		}
-		et := t.elem()
-		res := g.newList(et, 0)
 		var rec func(i int)
 		rec = func(i int) {
 			if i == len(e.Clauses) {
-				g.rt("list_push", nil, res, g.word(g.expr(e.Val)))
+				switch e.Kind {
+				case 'm':
+					a := g.operands(e.Key, e.Val)
+					g.rt("map_set", nil, res, g.word(a[0]), g.word(a[1]))
+				case 's':
+					g.rt("set_add", nil, res, g.word(g.expr(e.Val)))
+				default:
+					g.rt("list_push", nil, res, g.word(g.expr(e.Val)))
+				}
 				return
 			}
 			cl := e.Clauses[i]
@@ -477,6 +526,16 @@ func (g *ngen) loopData(e Expr, pat *LetPat, body func()) {
 			ins.Dst, ins.A, ins.B = i, i, k
 			g.emit(ins)
 		})
+	case c != nil && c.items && split:
+		m := g.expr(c.argv[0])
+		mt := prune(m.t)
+		g.mapLoop(m.r, func(j native.Reg) {
+			g.assignPat(pat.Subs[0], g.mapKey(m.r, j, mt), true)
+			g.assignPat(pat.Subs[1], g.mapVal(m.r, j, mt), true)
+		}, body)
+	case prune(e.Type()).K == kMap || prune(e.Type()).K == kSet:
+		m := g.expr(e)
+		g.mapLoop(m.r, func(j native.Reg) { g.assignPat(pat, g.mapKey(m.r, j, prune(m.t)), true) }, body)
 	default:
 		unsupported("a loop over %s", e.Type())
 	}
@@ -521,8 +580,26 @@ func (g *ngen) place(e Expr) nplace {
 			g.mov(t, r)
 			return nval{t, e.Sym.t}
 		}, func(v nval) { g.mov(r, v.r) }}
+	case *Field:
+		st := prune(e.X.Type())
+		if st.K != kStruct || e.goVar != nil || e.partial != nil || e.tuple >= 0 {
+			unsupported("assignment to `.%s` of %s", e.Name, st)
+		}
+		x := g.reg(st)
+		g.mov(x, g.expr(e.X).r)
+		i := fieldIndex(st.Struct, e.Name)
+		ft := prune(st.Struct.Fields[i].t)
+		return nplace{func() nval { return g.load(x, int64(8*i), ft) }, func(v nval) { g.store(x, int64(8*i), v.r) }}
 	case *Index:
 		xt := prune(e.X.Type())
+		if xt.K == kMap {
+			a := g.operands(e.X, e.I)
+			m, k := g.reg(a[0].t), g.f.NewReg(native.I)
+			g.mov(m, a[0].r)
+			g.mov(k, g.word(a[1]))
+			vt := prune(xt.Args[1])
+			return nplace{func() nval { return g.unword(g.rt("map_at", tyInt, m, k), vt) }, func(v nval) { g.rt("map_set", nil, m, k, g.word(v)) }}
+		}
 		if xt.K != kList {
 			unsupported("assignment to an element of %s", xt)
 		}
@@ -574,6 +651,10 @@ func (g *ngen) assignPlace(s *AssignStmt) {
 		g.rt("list_extend", nil, pl.get().r, g.expr(s.bin.R).r)
 		return
 	}
+	if s.Op == "|" && prune(r.t).K == kSet {
+		g.rt("map_update", nil, pl.get().r, g.expr(s.bin.R).r)
+		return
+	}
 	if prune(target.Type()).K == kOpt {
 		unsupported("this assignment with an operator")
 	}
@@ -620,6 +701,8 @@ func (g *ngen) inData(e *Compare, i int, op string, l, r nval) native.Reg {
 		has = g.rt("strHas", tyBool, r.r, l.r)
 	case kList:
 		has = g.rt("listHas", tyBool, r.r, g.word(l), g.desc(t.elem()))
+	case kMap, kSet:
+		has = g.rt("map_has", tyBool, r.r, g.word(l))
 	default:
 		unsupported("`in` on %s", t)
 	}
@@ -662,6 +745,53 @@ func (g *ngen) tmethod(n *tnode, a []nval, name string) nval {
 			return void
 		case "copy":
 			return nval{g.rt("list_copy", rt, recv.r), rt}
+		}
+	case kMap:
+		kt, vt := prune(rt.Args[0]), prune(rt.Args[1])
+		switch n.name {
+		case "len":
+			return nval{g.load(recv.r, 0, tyInt).r, tyInt}
+		case "get":
+			return g.mapGet(recv, args[0], false)
+		case "getOr", "setdefault", "popOr":
+			return g.unword(g.rt("map_"+n.name, tyInt, recv.r, g.word(args[0]), g.word(args[1])), vt)
+		case "pop":
+			return g.unword(g.rt("map_pop", tyInt, recv.r, g.word(args[0])), vt)
+		case "keys":
+			return nval{g.rt("map_keys", tyInt, recv.r), listOf(kt)}
+		case "values":
+			return nval{g.rt("map_values", tyInt, recv.r), listOf(vt)}
+		case "update":
+			g.rt("map_update", nil, recv.r, args[0].r)
+			return void
+		case "copy":
+			return nval{g.rt("map_copy", rt, recv.r), rt}
+		case "clear":
+			g.rt("map_clear", nil, recv.r)
+			return void
+		}
+	case kSet:
+		et := prune(rt.Args[0])
+		switch n.name {
+		case "len":
+			return nval{g.load(recv.r, 0, tyInt).r, tyInt}
+		case "add", "remove", "discard":
+			g.rt("set_"+n.name, nil, recv.r, g.word(args[0]))
+			return void
+		case "update":
+			g.rt("set_update", nil, recv.r, args[0].r)
+			return void
+		case "union", "intersection", "difference", "symmetric":
+			return nval{g.rt("set_"+n.name, rt, recv.r, args[0].r), rt}
+		case "issubset", "issuperset":
+			return nval{g.rt("set_"+n.name, tyBool, recv.r, args[0].r), tyBool}
+		case "copy":
+			return nval{g.rt("set_copy", rt, recv.r), rt}
+		case "clear":
+			g.rt("map_clear", nil, recv.r)
+			return void
+		case "pop":
+			return g.unword(g.rt("set_pop", tyInt, recv.r), et)
 		}
 	case kOpt:
 		if n.name == "ok" {
@@ -723,6 +853,94 @@ func (g *ngen) tcall(n *tnode, a []nval, name string) (nval, bool) {
 		h := arg(0)
 		g.rt("heapify", nil, h.r, g.desc(prune(h.t).elem()))
 		return void, true
+	case "flat": // m.get(k) of a map of optionals
+		if in := n.args[0]; in.kind == "method" && in.name == "get" {
+			return g.mapGet(g.tnode(in.args[0], a, name, nil), g.tnode(in.args[1], a, name, nil), true), true
+		}
+	case "setFrom":
+		l := arg(0)
+		et := prune(l.t).elem()
+		return nval{g.rt("setFrom", tyInt, l.r, g.desc(et), g.konst(kindOf(scalar(et)))), setOf(et)}, true
+	case "copyStruct":
+		x := arg(0)
+		st := prune(x.t)
+		all := true
+		for _, f := range st.Struct.Fields {
+			all = all && scalar(f.t)
+		}
+		return nval{g.rt("copyWords", st, x.r, g.konst(int64(8*max(len(st.Struct.Fields), 1))), g.konst(kindOf(all))), st}, true
+	case "sortListBy", "sortListByTop", "sortedBy", "sortedByTop":
+		l, key, rev := arg(0), arg(1), arg(3)
+		lt := prune(l.t)
+		if n.name == "sortedBy" || n.name == "sortedByTop" {
+			l = nval{g.rt("list_copy", lt, l.r), lt}
+		}
+		keys, kt := g.keysOf(l, key)
+		g.rt("sortByKeys", nil, l.r, keys, g.desc(kt), rev.r)
+		if n.name == "sortedBy" || n.name == "sortedByTop" {
+			return l, true
+		}
+		return void, true
+	case "bestBy":
+		l, sign, key := arg(0), arg(1), arg(2)
+		et := prune(l.t).elem()
+		res := g.reg(et)
+		empty, some, done := g.f.NewBlock(), g.f.NewBlock(), g.f.NewBlock()
+		g.brc(native.EQ, g.load(l.r, listLenOff, tyInt).r, native.NoReg, 0, empty, some)
+		g.enter(empty)
+		if len(n.args) == 5 {
+			g.mov(res, arg(4).r)
+			g.jmp(done)
+		} else {
+			g.rt("fail", nil, g.str("min or max of an empty list"))
+			g.dead()
+		}
+		g.enter(some)
+		keys, kt := g.keysOf(l, key)
+		i := g.rt("bestByKeys", tyInt, keys, sign.r, g.desc(kt))
+		g.bound(i, g.load(l.r, listLenOff, tyInt).r)
+		g.mov(res, g.elemLoad(l.r, i, et).r)
+		g.jmp(done)
+		g.enter(done)
+		return nval{res, et}, true
+	case "mapList", "filterList":
+		l, f := arg(0), arg(1)
+		et := prune(l.t).elem()
+		rt := et
+		if n.name == "mapList" {
+			rt = prune(prune(f.t).Ret)
+		}
+		res := g.newList(rt, 0)
+		cnt := g.load(l.r, listLenOff, tyInt).r
+		i := g.f.NewReg(native.I)
+		g.mov(i, g.konst(0))
+		head, body, next, after := g.f.NewBlock(), g.f.NewBlock(), g.f.NewBlock(), g.f.NewBlock()
+		g.jmp(head)
+		g.enter(head)
+		g.brc(native.LT, i, cnt, 0, body, after)
+		g.enter(body)
+		g.bound(i, g.load(l.r, listLenOff, tyInt).r)
+		x := g.elemLoad(l.r, i, et)
+		if g.isVar[x.r] {
+			unsupported("`%s`", name)
+		}
+		y := g.callValue(f.r, []nval{x}, prune(prune(f.t).Ret))
+		if n.name == "mapList" {
+			g.rt("list_push", nil, res, g.word(y))
+		} else {
+			keep := g.f.NewBlock()
+			g.br(y.r, keep, next)
+			g.enter(keep)
+			g.rt("list_push", nil, res, g.word(x))
+		}
+		g.jmp(next)
+		g.enter(next)
+		ins := native.NewIns(native.OpAdd)
+		ins.Dst, ins.A, ins.Imm = i, i, 1
+		g.emit(ins)
+		g.jmp(head)
+		g.enter(after)
+		return nval{res, listOf(rt)}, true
 	}
 	return nval{}, false
 }

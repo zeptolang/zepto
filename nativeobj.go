@@ -1,0 +1,513 @@
+package main
+
+// The native backend, third stage: structs, enums and match, function values, maps and sets.
+//
+// A struct is a pointer to its fields, one word each. An enum value is a pointer to {number of the
+// variant, values...}; a variant without values is one object in the data. A function value is a
+// pointer to {code, cells...}: every variable that a function value uses lives in a cell on the
+// heap, and the function gets its own pointer as a hidden first argument. Maps and sets are
+// objects of the runtime (native/rt/map.c).
+
+import (
+	"encoding/binary"
+	"fmt"
+	"sort"
+
+	"github.com/zeptolang/zepto/native"
+)
+
+// nvisit is visit, and also looks into the function values the checker made for names used as values.
+func nvisit(v any, f func(n any) bool) {
+	visit(v, func(n any) bool {
+		switch n := n.(type) {
+		case *Ident:
+			if n.alt != nil {
+				nvisit(n.alt, f)
+			}
+		case *Field:
+			if n.alt != nil {
+				nvisit(n.alt, f)
+			}
+		}
+		return f(n)
+	})
+}
+
+// freeVars lists the local variables of enclosing functions that the function value uses.
+func (g *ngen) freeVars(params []*Param, body *Block) []*Sym {
+	declared := map[*Sym]bool{}
+	for _, q := range params {
+		declared[q.sym] = true
+	}
+	used := map[*Sym]bool{}
+	nvisit(body, func(n any) bool {
+		switch n := n.(type) {
+		case *LetPat:
+			declared[n.sym] = true
+		case *Pattern:
+			declared[n.sym] = true
+		case *TryStmt:
+			declared[n.sym] = true
+		case *Param:
+			declared[n.sym] = true
+		case *FnDecl:
+			declared[n.sym] = true
+		case *Ident:
+			if n.Sym != nil {
+				used[n.Sym] = true
+			}
+		}
+		return true
+	})
+	var out []*Sym
+	for s := range used {
+		if _, global := g.globals[s]; declared[s] || global || s.fn != nil && g.fnames[s.fn] != "" {
+			continue
+		}
+		out = append(out, s)
+	}
+	sort.Slice(out, func(a, b int) bool {
+		return before(out[a].pos, out[b].pos) || out[a].pos == out[b].pos && out[a].Name < out[b].Name
+	})
+	return out
+}
+
+// capturedIn finds the variables of a function that function values inside it use.
+func (g *ngen) capturedIn(body any) map[*Sym]bool {
+	captured := map[*Sym]bool{}
+	nvisit(body, func(n any) bool {
+		switch n := n.(type) {
+		case *Lambda:
+			for _, s := range g.freeVars(n.Params, n.Body) {
+				captured[s] = true
+			}
+		case *FnDecl:
+			for _, s := range g.freeVars(n.Params, n.Body) {
+				captured[s] = true
+			}
+		}
+		return true
+	})
+	return captured
+}
+
+func (g *ngen) noRegsIfTry(body *Block) {
+	visit(body, func(n any) bool {
+		switch n.(type) {
+		case *TryStmt:
+			g.f.NoRegs = true
+		case *Lambda, *FnDecl:
+			return false // a function of its own
+		}
+		return true
+	})
+}
+
+// closure makes the function value: its code as a function of its own, and the object {code, cells}.
+func (g *ngen) closure(params []*Param, body *Block, ret *Type) native.Reg {
+	free := g.freeVars(params, body)
+	g.lambdas++
+	name := fmt.Sprintf("lambda.%d", g.lambdas)
+	clo := g.rt("rt_alloc", tyInt, g.konst(int64(8*(1+len(free)))), g.konst(0))
+	code := native.NewIns(native.OpAddr)
+	code.Dst, code.Sym = g.f.NewReg(native.I), name
+	g.emit(code)
+	g.store(clo, 0, code.Dst)
+	for i, s := range free {
+		if !g.cell[s] {
+			unsupported("this use of `%s` in a function value", s.Name)
+		}
+		g.store(clo, int64(8*(i+1)), g.vars[s])
+	}
+	ints, floats := 1, 0
+	for _, q := range params {
+		if cls(q.t) == native.F {
+			floats++
+		} else {
+			ints++
+		}
+	}
+	if ints > 8 || floats > 8 {
+		unsupported("a function value with more than 7 parameters")
+	}
+	saved := *g
+	self := &Sym{Name: "function", t: tyInt}
+	g.start(name, append([]*Param{{sym: self, t: tyInt}}, params...), ret)
+	g.noRegsIfTry(body)
+	me := g.vars[self]
+	for i, s := range free {
+		g.vars[s], g.cell[s] = g.load(me, int64(8*(i+1)), tyInt).r, true
+	}
+	var syms []*Sym
+	for _, q := range params {
+		syms = append(syms, q.sym)
+	}
+	g.boxParams(syms)
+	g.block(body, native.NoReg)
+	g.finish()
+	m, lambdas := g.m, g.lambdas
+	*g = saved
+	g.m, g.lambdas = m, lambdas
+	return clo
+}
+
+// fnStmt is a function declared inside a function: a variable that holds a function value.
+func (g *ngen) fnStmt(f *FnDecl) {
+	g.declare(f.sym, f.t, native.NoReg)
+	clo := g.closure(f.Params, f.Body, f.t.Ret)
+	g.setVar(f.sym, clo)
+}
+
+// callValue calls a function value.
+func (g *ngen) callValue(clo native.Reg, args []nval, ret *Type) nval {
+	i := native.NewIns(native.OpCallR)
+	i.A = g.load(clo, 0, tyInt).r
+	i.Args = []native.Reg{clo}
+	for _, a := range args {
+		i.Args = append(i.Args, a.r)
+	}
+	if k := prune(ret).K; k != kVoid && k != kNever {
+		i.Dst = g.reg(ret)
+	}
+	g.emit(i)
+	return nval{i.Dst, ret}
+}
+
+// --- enums and match ---
+
+func variantIndex(v *Variant) int {
+	for i, w := range v.enum.Variants {
+		if w == v {
+			return i
+		}
+	}
+	panic("variant")
+}
+
+// variant returns the single object of a variant without values.
+func (g *ngen) variant(v *Variant) native.Reg {
+	key := "variant " + variantGo(v)
+	sym, ok := g.strs[key]
+	if !ok {
+		b := make([]byte, 8)
+		binary.LittleEndian.PutUint64(b, uint64(variantIndex(v)))
+		sym = g.m.AddData(b)
+		g.strs[key] = sym
+	}
+	i := native.NewIns(native.OpAddr)
+	i.Dst, i.Sym = g.f.NewReg(native.I), sym
+	g.emit(i)
+	return i.Dst
+}
+
+// variantOf reports which variant with values a call makes: Circle(2.0) or Shape.Circle(2.0).
+func (g *ngen) variantOf(e *Call) *Variant {
+	t := prune(e.Type())
+	if t.K != kEnum {
+		return nil
+	}
+	name := ""
+	switch f := e.Fn.(type) {
+	case *Ident:
+		if f.Sym == nil {
+			name = f.Name
+		}
+	case *Field:
+		if x, ok := f.X.(*Ident); ok && x.Sym == nil && e.method == nil {
+			name = f.Name
+		}
+	}
+	for _, v := range t.Enum.Variants {
+		if v.Name == name && len(v.Fields) > 0 {
+			return v
+		}
+	}
+	return nil
+}
+
+func (g *ngen) match(e *Match) nval {
+	t := prune(e.Type())
+	v := g.expr(e.X)
+	if g.isVar[v.r] {
+		r := g.reg(v.t)
+		g.mov(r, v.r)
+		v.r = r
+	}
+	res := native.NoReg
+	if t.K != kVoid && t.K != kNever {
+		res = g.reg(t)
+	}
+	done := g.f.NewBlock()
+	for _, a := range e.Arms {
+		next := g.f.NewBlock()
+		if len(a.Pats) == 1 {
+			g.ptest(a.Pats[0], v, next)
+			g.pbind(a.Pats[0], v)
+		} else {
+			body := g.f.NewBlock()
+			for _, q := range a.Pats {
+				alt := g.f.NewBlock()
+				g.ptest(q, v, alt)
+				g.jmp(body)
+				g.enter(alt)
+			}
+			g.jmp(next)
+			g.enter(body)
+		}
+		if a.Guard != nil {
+			ok := g.f.NewBlock()
+			g.br(g.expr(a.Guard).r, ok, next)
+			g.enter(ok)
+		}
+		g.block(a.Body, res)
+		g.jmp(done)
+		g.enter(next)
+	}
+	g.jmp(done)
+	g.enter(done)
+	return nval{res, t}
+}
+
+// ptest goes on if the value matches the pattern, and jumps to fail if not.
+func (g *ngen) ptest(q *Pattern, v nval, fail *native.Block) {
+	if q.Kind == "or" {
+		ok := g.f.NewBlock()
+		for _, sub := range q.Subs {
+			alt := g.f.NewBlock()
+			g.ptest(sub, v, alt)
+			g.jmp(ok)
+			g.enter(alt)
+		}
+		g.jmp(fail)
+		g.enter(ok)
+		return
+	}
+	if q.opt {
+		some := g.f.NewBlock()
+		g.br(v.r, some, fail)
+		g.enter(some)
+		v = g.unbox(v.r, prune(v.t).elem())
+	}
+	ok := g.f.NewBlock()
+	switch q.Kind {
+	case "none":
+		g.brc(native.EQ, v.r, native.NoReg, 0, ok, fail)
+		g.enter(ok)
+	case "lit":
+		lit := g.expr(q.Lit)
+		var eq native.Reg
+		switch t := prune(q.t); {
+		case t.K == kFloat:
+			eq = g.set(native.EQ, true, v.r, lit.r)
+		case t.K == kStr:
+			eq = g.rt("strEq", tyBool, v.r, lit.r)
+		case direct(t) && t.K != kTuple:
+			eq = g.set(native.EQ, false, v.r, lit.r)
+		default:
+			eq = g.rt("rt_eq", tyBool, g.desc(t), g.word(v), g.word(lit))
+		}
+		g.br(eq, ok, fail)
+		g.enter(ok)
+	case "variant":
+		g.brc(native.EQ, g.load(v.r, 0, tyInt).r, native.NoReg, int64(variantIndex(q.variant)), ok, fail)
+		g.enter(ok)
+		for i, sub := range q.Subs {
+			if i < len(q.variant.Fields) {
+				g.ptest(sub, g.load(v.r, int64(8*(i+1)), prune(q.variant.Fields[i].t)), fail)
+			}
+		}
+	case "tuple":
+		for i, sub := range q.Subs {
+			g.ptest(sub, g.load(v.r, int64(8*i), prune(prune(q.t).Args[i])), fail)
+		}
+	}
+}
+
+// pbind gives the names of a pattern their values, after the pattern matched.
+func (g *ngen) pbind(q *Pattern, v nval) {
+	if q.opt {
+		v = g.unbox(v.r, prune(v.t).elem())
+	}
+	switch q.Kind {
+	case "bind":
+		if q.some {
+			v = g.unbox(v.r, prune(v.t).elem())
+		}
+		g.declare(q.sym, v.t, v.r)
+	case "variant":
+		for i, sub := range q.Subs {
+			if i < len(q.variant.Fields) {
+				g.pbind(sub, g.load(v.r, int64(8*(i+1)), prune(q.variant.Fields[i].t)))
+			}
+		}
+	case "tuple":
+		for i, sub := range q.Subs {
+			g.pbind(sub, g.load(v.r, int64(8*i), prune(prune(q.t).Args[i])))
+		}
+	}
+}
+
+// --- structs ---
+
+func fieldIndex(s *StructDecl, name string) int {
+	for i, f := range s.Fields {
+		if f.Name == name {
+			return i
+		}
+	}
+	unsupported("the field `%s`", name)
+	return 0
+}
+
+// field reads x.name of a struct.
+func (g *ngen) field(e *Field) nval {
+	st := prune(e.X.Type())
+	if st.K != kStruct || e.goCode != nil || e.goVar != nil || e.partial != nil || e.code != "" {
+		unsupported("`.%s` of %s", e.Name, st)
+	}
+	i := fieldIndex(st.Struct, e.Name)
+	v := g.load(g.expr(e.X).r, int64(8*i), prune(st.Struct.Fields[i].t))
+	if e.Unwrap {
+		return g.unwrap(v)
+	}
+	return v
+}
+
+// --- type descriptions of structs, enums, maps and sets ---
+
+// strSym returns the symbol of a string constant.
+func (g *ngen) strSym(s string) string {
+	g.str(s)
+	return g.strs[s]
+}
+
+func (g *ngen) descNamed(t *Type, key string) string {
+	rel := func(sym string, off int, to string) {
+		g.m.DataRel = append(g.m.DataRel, native.DataRel{Off: g.m.DataSym[sym] + off, Sym: to})
+	}
+	if t.K == kStruct {
+		fs := t.Struct.Fields
+		b := make([]byte, 16+8*(1+2*len(fs)))
+		binary.LittleEndian.PutUint64(b, descKinds[kStruct])
+		binary.LittleEndian.PutUint64(b[8:], uint64(len(fs)))
+		sym := g.m.AddData(b)
+		g.strs[key] = sym
+		rel(sym, 16, g.strSym(t.Struct.Name))
+		for i, f := range fs {
+			rel(sym, 24+16*i, g.strSym(f.Name))
+			rel(sym, 32+16*i, g.descSym(f.t))
+		}
+		return sym
+	}
+	vs := t.Enum.Variants
+	b := make([]byte, 16+8*(1+len(vs)))
+	binary.LittleEndian.PutUint64(b, descKinds[kEnum])
+	binary.LittleEndian.PutUint64(b[8:], uint64(len(vs)))
+	sym := g.m.AddData(b)
+	g.strs[key] = sym
+	rel(sym, 16, g.strSym(t.Enum.Name))
+	for i, v := range vs {
+		vb := make([]byte, 16+8*len(v.Fields))
+		binary.LittleEndian.PutUint64(vb, uint64(len(v.Fields)))
+		vsym := g.m.AddData(vb)
+		rel(vsym, 8, g.strSym(v.Name))
+		for j, f := range v.Fields {
+			rel(vsym, 16+8*j, g.descSym(f.t))
+		}
+		rel(sym, 24+8*i, vsym)
+	}
+	return sym
+}
+
+// --- maps and sets ---
+
+func (g *ngen) newMap(t *Type) native.Reg {
+	vkind := int64(1)
+	if t.K == kMap {
+		vkind = kindOf(scalar(t.Args[1]))
+	}
+	return g.rt("map_new", t, g.desc(t.Args[0]), g.konst(kindOf(scalar(t.Args[0]))), g.konst(vkind))
+}
+
+// mapGet is m.get(k): an optional. flat is for a map of optionals, where missing and none are the same.
+func (g *ngen) mapGet(m, k nval, flat bool) nval {
+	vt := prune(prune(m.t).Args[1])
+	res := g.f.NewReg(native.I)
+	p := g.rt("map_find", tyInt, m.r, g.word(k))
+	g.mov(res, p)
+	found, done := g.f.NewBlock(), g.f.NewBlock()
+	g.br(p, found, done)
+	g.enter(found)
+	switch {
+	case flat || ptrLike(vt):
+		g.mov(res, g.load(p, 0, tyInt).r)
+	default:
+		g.mov(res, g.rt("rt_box", tyInt, g.load(p, 0, tyInt).r))
+	}
+	g.jmp(done)
+	g.enter(done)
+	if flat {
+		return nval{res, vt}
+	}
+	return nval{res, optOf(vt)}
+}
+
+// mapLoop runs body for every entry of a map or set; key and val give the entry's parts.
+func (g *ngen) mapLoop(m native.Reg, bind func(entry native.Reg), body func()) {
+	hold := g.f.NewReg(native.I)
+	g.mov(hold, m)
+	n := g.load(hold, 0, tyInt).r
+	i, j := g.f.NewReg(native.I), g.f.NewReg(native.I)
+	g.mov(i, g.konst(0))
+	head, bodyB, after := g.f.NewBlock(), g.f.NewBlock(), g.f.NewBlock()
+	g.jmp(head)
+	g.enter(head)
+	g.mov(j, g.rt("map_next", tyInt, hold, i, n))
+	g.brc(native.GE, j, native.NoReg, 0, bodyB, after)
+	g.enter(bodyB)
+	ins := native.NewIns(native.OpAdd)
+	ins.Dst, ins.A, ins.Imm = i, j, 1
+	g.emit(ins)
+	bind(j)
+	g.loops = append(g.loops, &nloop{after, head, len(g.tries)})
+	body()
+	g.loops = g.loops[:len(g.loops)-1]
+	g.jmp(head)
+	g.enter(after)
+	_ = hold
+}
+
+func (g *ngen) mapKey(m, j native.Reg, t *Type) nval {
+	return g.unword(g.rt("map_key", tyInt, m, j), prune(t.Args[0]))
+}
+
+func (g *ngen) mapVal(m, j native.Reg, t *Type) nval {
+	return g.unword(g.rt("map_val", tyInt, m, j), prune(t.Args[1]))
+}
+
+// keysOf computes key(x) for every element of a list, for sort(key=...) and min(key=...).
+func (g *ngen) keysOf(l, key nval) (native.Reg, *Type) {
+	kt := prune(prune(key.t).Ret)
+	et := prune(l.t).elem()
+	keys := g.newList(kt, 0)
+	if elemSize(kt) != 8 { // the runtime reads keys as words
+		keys = g.rt("list_new", listOf(kt), g.konst(0), g.konst(8), g.konst(1))
+	}
+	n := g.load(l.r, listLenOff, tyInt).r
+	i := g.f.NewReg(native.I)
+	g.mov(i, g.konst(0))
+	head, body, after := g.f.NewBlock(), g.f.NewBlock(), g.f.NewBlock()
+	g.jmp(head)
+	g.enter(head)
+	g.brc(native.LT, i, n, 0, body, after)
+	g.enter(body)
+	g.bound(i, g.load(l.r, listLenOff, tyInt).r)
+	k := g.callValue(key.r, []nval{g.elemLoad(l.r, i, et)}, kt)
+	g.rt("list_push", nil, keys, g.word(k))
+	ins := native.NewIns(native.OpAdd)
+	ins.Dst, ins.A, ins.Imm = i, i, 1
+	g.emit(ins)
+	g.jmp(head)
+	g.enter(after)
+	return keys, kt
+}

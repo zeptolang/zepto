@@ -482,7 +482,7 @@ static void parse_line(Parser *p, i64 off, Str *where, Line *l) {
             p->i++;
             json_space(p);
             i64 start = p->i;
-            JNode *v = json_value(p, where), *id = json_field(v, S("id"));
+            JNode *v = json_value(p, where), *id = v->kind == '{' ? json_field(v, S("id")) : 0;
             JournalRec r = {name->text, 0, 0, off + start, p->i - start};
             if (v->kind == 'i') r.id = json_int(v);
             else if (v->kind == '{' && id && id->kind == 'i') r.id = json_int(id), r.row = v;

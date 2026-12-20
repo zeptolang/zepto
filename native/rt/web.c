@@ -1482,7 +1482,7 @@ static bool serve_one(Conn *c) {
         // the answer (HTTP/1.0 without keep-alive, Connection: close), and no handler read it either
         bool closes = wants_close(q);
         if (!r && closes) {
-            close = true; // what came of the body is unread when the connection closes (see unread)
+            if (q->minor != 0) close = true; // HTTP/1.0: keep-alive is decided by wantsHttp10KeepAlive in respond
         } else if (!r && clen > 256 << 10) {
             close = true;
         } else if (!r && cont) { // 100 Continue never sent: net/http answers, then reads the body away and closes
@@ -1746,10 +1746,10 @@ static void on_read(i64 idx) {
                 want = c->body_need > 4096 ? (c->body_need < (i64)sizeof tmp ? c->body_need : (i64)sizeof tmp) : 4096;
             }
         } else {
-            // Read at most 4,096 bytes for headers, matching net/http's bufio.Reader, so that unread
-            // bytes past a rejected or closing request remain in the kernel receive buffer as with Go.
+            // Read to 4,096-byte boundaries for headers, matching net/http's bufio.Reader, so that
+            // unread bytes past a rejected or closing request and the 1 MB + 4 KB read limit match Go.
             i64 have = c->in.n - c->at;
-            want = have < 4096 ? 4096 - have : 4096;
+            want = 4096 - (have & 4095);
             if (have < MAX_HEADER && have + want > MAX_HEADER) want = MAX_HEADER - have;
         }
         i64 r = sys_read(c->fd, tmp, want);

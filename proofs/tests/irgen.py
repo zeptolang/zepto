@@ -12,6 +12,7 @@ def fbits(x): return struct.unpack('<q', struct.pack('<d', x))[0]
 CONDS = ['eq', 'ne', 'lt', 'le', 'gt', 'ge', 'ult', 'uge']
 
 class Fn:
+    deep = 3  # how many loops and branches in each other
     def __init__(self, r, name, later):
         self.r, self.name, self.later = r, name, later
         self.np = r.choice([0, 1, 2, 3, 4, 6, 7, 9, 12, 24])
@@ -66,8 +67,8 @@ class Fn:
 
     def step(self):
         r = self.r; self.budget -= 1; x = r.random()
-        if x < (.4 if self.once else .08) and self.depth < 3 and self.budget > 0: return self.branch()
-        if x < .13 and self.depth < 3: return self.loop()
+        if x < (.4 if self.once else .08) and self.depth < self.deep and self.budget > 0: return self.branch()
+        if x < .13 and self.depth < self.deep: return self.loop()
         if x < .17 and self.tries < 2: return self.trying()
         if x < .30 and self.later: return self.call()
         if x < .42: return self.memory()
@@ -93,9 +94,11 @@ class Fn:
         if other: self.enter(e2); self.ins('jmp', t=join)
         self.enter(join); self.depth -= 1
 
+    def counter(self): n = self.reg('i'); self.ins('const', n, imm=self.r.randint(1, 5)); return n
+
     def loop(self):
         self.depth += 1
-        n = self.reg('i'); self.ins('const', n, imm=self.r.randint(1, 5))
+        n = self.counter()
         head = self.block(); self.ins('jmp', t=head); self.enter(head); self.body()
         t = self.reg('i'); self.ins('sub', t, n, imm=1); self.ins('mov', n, t)
         last = self.cur; out = self.block(); self.enter(last); self.ins('br', a=n, imm=0, cond='gt', t=head, e=out)
@@ -231,12 +234,28 @@ class Wild(Fn):
     def make(self):
         self.quiet = 0  # inside a loop that calls nothing: only then may headers move out of it
         self.pairs, self.lists = [], []
-        return super().make()
+        self.deep = self.r.choice([3, 3, 6]); self.budget *= self.r.choice([1, 1, 3])
+        super().make()
+        if self.r.random() < .25:  # the blocks in another order than they run
+            order = list(range(1, len(self.blocks))); self.r.shuffle(order); order = [0] + order
+            place = {b: k for k, b in enumerate(order)}; place[-1] = -1
+            self.blocks = [self.blocks[b] for b in order]
+            for b in self.blocks:
+                for i in b: i[12], i[13] = place[i[12]], place[i[13]]
+        return self
+
+    def ins(self, *a, **kw):  # few lines in two files: an error names both
+        super().ins(*a, **kw)
+        self.blocks[self.cur][-1][9:11] = [self.r.randint(1, 9), self.r.randint(0, 1)]
+
+    def imm(self):  # those that fit into 12 bits, into twice 12, and nearly
+        return super().imm() if self.r.random() < .8 else self.r.choice([1, -1]) * (self.r.choice([4095, 4096, 4097, 0xffffff, 0x1000000]) if self.r.random() < .5 else self.r.randint(4097, 2**24 - 1))
 
     def body(self):
         if not self.lists:
             self.lists = [self.reg('i') for _ in range(3)]
             for l in self.lists: self.new_list(l)
+            self.option = self.reg('i'); self.new_list(self.option)
         before = list(self.pairs)
         super().body()
         self.pairs = [p for p in self.pairs if p in before]  # as with `once`
@@ -261,8 +280,10 @@ class Wild(Fn):
             self.pairs = self.pairs[-3:] + [(a, n)]
             return self.ins('bound', a=a, b=n)
         if x < .27: self.budget -= 1; return self.ins('mov', self.base_(), self.base_()) if r.random() < .6 else self.new_list(self.base_())
-        if x < .29: self.budget -= 1; return self.failing()
+        if x < .285: self.budget -= 1; return self.failing()
         if x < .30: self.budget -= 1; return self.maybe()
+        if x < .31: self.budget -= 1; return self.closure()
+        if x < .32: self.budget -= 1; return self.far()
         if x < .36 and not self.quiet: self.budget -= 1; return self.map_()
         super().step()
 
@@ -279,8 +300,21 @@ class Wild(Fn):
         if r.random() < .1: self.int_op()
         self.ins('br', a=x, imm=0, cond=r.choice(['eq', 'ne', 'ne', 'gt']), t=t, e=e)
 
+    def counter(self): return self.d()  # it need not end
+
+    def closure(self):  # a call that is not named, between two readings of the same header; also in a loop that calls nothing else
+        l = self.base_(); p = self.reg('i'); self.ins('addr', p, sym='f_main')
+        for k in range(2):
+            self.ins('load', self.d(), l, imm=8, size=8); self.blocks[self.cur][-1][8] = 1
+            if k == 0: self.ins('callr', self.d(), p)
+
+    def far(self):  # offsets at the end of what an instruction holds
+        size = self.r.choice([1, 8]); off = size * self.r.choice([4094, 4095, 4096, 4097, 8191])
+        if self.r.random() < .5: self.ins('load', self.d(), self.base_(), imm=off, size=size)
+        else: self.ins('store', a=self.base_(), c=self.i(), imm=off, size=size)
+
     def maybe(self):  # a list that may be none: its headers are read behind the question
-        at = self.cur; b = self.block(); self.enter(b); x, l = self.reg('i'), self.base_()
+        at = self.cur; b = self.block(); self.enter(b); x, l = self.reg('i'), self.option
         self.ins('mov', x, l); self.blocks[b][-1][8] = 1
         self.ins('load', self.d(), x, imm=8, size=8); self.blocks[b][-1][8] = 1
         join = self.block(); self.ins('jmp', t=join); self.enter(at); self.ins('br', a=l, imm=0, cond='ne', t=b, e=join); self.enter(join)
@@ -299,6 +333,8 @@ class Wild(Fn):
     def loop(self):
         r = self.r; quiet = r.random() < .7
         if quiet: self.quiet += 1
+        if r.random() < .15:  # a second way to the head
+            pre = self.block(); self.ins('br', a=self.i(), imm=self.imm(), cond='lt', t=pre, e=pre + 1); self.enter(pre)
         if r.random() < .5: super().loop()
         else:  # the question at the head
             self.depth += 1; head = self.block(); self.ins('jmp', t=head); self.enter(head)
@@ -333,6 +369,9 @@ class Wild(Fn):
         if r.random() < .08: m2 = self.base_()
         if r.random() < .08: k2 = self.i()
         self.ins('call', sym='map_set', args=[m2, k2, d if r.random() < .5 else self.i()])
+        if r.random() < .2:  # little or nothing behind it in the block
+            if r.random() < .5: self.ins('const', self.d(), imm=self.imm())
+            j = self.block(); self.ins('jmp', t=j); self.enter(j)
 
 def wild(seed, target='darwin/arm64'):
     r = random.Random(seed); fns = []

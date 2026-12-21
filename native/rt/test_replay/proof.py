@@ -180,6 +180,7 @@ def one(name):
 def one_try(name):
     rnd = random.Random(f"{A.seed} {name}"); w = tempfile.mkdtemp(prefix="replay-" + name + "-")
     res = {"name": name, "answers": 0, "runs": 0, "streams": 0, "s500": 0, "processes": 0, "logs": 0, "bad": [], "data_same": 0, "data_prefix": 0, "unsent": 0}
+    srv = None
     try:
         torture = name == "torture"
         src = here + "/torture" if torture else f"{A.bench}/services/{name}/src"
@@ -258,6 +259,7 @@ def one_try(name):
             res["answers"] += 1
         if up: B.stop_mock_server(up)
     except Exception as e:
+        if srv and srv.poll() is None: srv.kill()
         import traceback; res["bad"].append(traceback.format_exc())
     if A.save and os.path.isdir(w + "/rec"):
         d = f"{A.save}/{name}"; shutil.rmtree(d, ignore_errors=True); os.makedirs(d); shutil.move(w + "/rec", d + "/rec"); shutil.copy(w + "/rec.key", d + "/rec.key")

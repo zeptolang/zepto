@@ -28,21 +28,26 @@ def File.text (f : File Nat) : String :=
 def J.text (j : J) : String :=
   s!"{j.size} {j.seq} {j.done} {j.doneSize} {j.lostFrom} {j.lostTo} {if j.broken then 1 else 0} {j.losses}"
 
-/-- The system calls of the trace beside those of the model: `!` stands for a kill before the call. What the code returns. -/
-def follow (c : Code Nat α) (killed : Bool) (show' : α → String) : List String → Except String String
-  | [] => match c with
-    | .ret a => .ok (show' a)
-    | .sys s _ => if killed then .ok "killed" else .error s!"the model calls {s.text}, the C code nothing more"
-  | w :: ws => match c with
-    | .ret _ => .error s!"the model calls nothing more, the C code {w}"
-    | .sys s k =>
-      if w == s.text ++ "!" then .ok "killed"
-      else if w == s.text ++ "+" then follow (k true) killed show' ws
-      else if w == s.text ++ "-" || w == s.text ++ "/" then follow (k false) killed show' ws
-      else .error s!"the model calls {s.text}, the C code {w}"
-
 def result (w : String) : Option Res :=
   if w.endsWith "+" then some .ok else if w.endsWith "-" then some (.no false) else if w.endsWith "/" then some (.no true) else none
+
+/-- `Sys.on` takes a file for honest again after a cut to the length of `base` or less. That is wrong if `base` ends with a
+piece that was cut off before: then a line that an fsync has forgotten stands in its place. -/
+def wronglyHonest (f : File Nat) : Sys Nat → Bool
+  | .cut n => f.lies && n ≤ f.base.length && !(f.cells.take n).isPrefixOf f.base
+  | _ => false
+
+/-- The system calls of the trace beside those of the model: `!` stands for a kill before the call. What the code returns. -/
+def follow (killed : Bool) (show' : α → String) : Code Nat α → Disk Nat → List String → Except String String
+  | .ret a, _, [] => .ok (show' a)
+  | .sys s _, _, [] => if killed then .ok "killed" else .error s!"the model calls {s.text}, the C code nothing more"
+  | .ret _, _, w :: _ => .error s!"the model calls nothing more, the C code {w}"
+  | .sys s k, d, w :: ws =>
+    if w == s.text ++ "!" then .ok "killed" else
+    match result w with
+    | some r => if (w.dropEnd 1).toString != s.text then .error s!"the model calls {s.text}, the C code {w}"
+      else if r == .ok && wronglyHonest d.main s then .error "LIES" else follow killed show' (k (r == .ok)) (s.on d r) ws
+    | none => .error s!"the model calls {s.text}, the C code {w}"
 
 structure Run where
   seed : String := ""
@@ -50,12 +55,17 @@ structure Run where
   s : S Nat := init
   /-- the text of the tables after these changes -/
   texts : Std.HashMap (List Nat) String := {}
-  /-- the program has ended while an fsync that failed made the file lie; the old file has come back -/
-  gap : String := ""
-  old : String := ""
+  /-- which of `causes` have happened, in their order -/
+  why : List Nat := []
   /-- changes that were in doubt when the program ended -/
   doubt : List Nat := []
   found : List String := []
+
+/-- What a violation is put down to. After the first two nothing is promised (`Small.next`: a program that does not run, with a
+file that lies), not even with all fixes. -/
+def causes := #["the program was killed between a failed fsync and its repair", "a start ended itself because its fsync failed",
+  "an fsync failed in tx_commit while other lines waited", "the old file came back", "a start without fsync",
+  "a cut that no fsync has made last"]
 
 /-- One step in both; `e`: calls, end, variables, file, old file, answers, tables before and now. -/
 def Run.step (fx : Fixes) (r : Run) (what : List String) (e : Array String) : Except String Run := do
@@ -63,7 +73,7 @@ def Run.step (fx : Fixes) (r : Run) (what : List String) (e : Array String) : Ex
   let same (name model c : String) : Except String Unit := if model == c then .ok () else .error s!"{name}: the model has {model}, the C code {c}"
   let calls := if e[0]! == "" then [] else e[0]!.splitOn ","
   let rs := calls.filterMap result
-  let go {α} (c : Code Nat α) (show' : α → String) := follow c (e[1]! == "killed") show' calls
+  let go {α} (c : Code Nat α) (show' : α → String) := follow (e[1]! == "killed") show' c s.disk calls
   let h := s.mem.getD []
   let mut texts := r.texts
   let (a, ends) ← match what with
@@ -95,13 +105,18 @@ def Run.step (fx : Fixes) (r : Run) (what : List String) (e : Array String) : Ex
     | none => throw s!"tables: the model has the changes {h}, which never were together"
   -- what is wrong, also if both agree; each kind once in a run
   let ended := s'.mem.isNone
-  let gap := if r.gap == "" && ended && s'.disk.main.lies then
-    if what == ["start"] then ", after a start whose fsync failed" else ", after an end between a failed fsync and its repair" else r.gap
-  let old := match what with | ["power", _, "1"] => ", the old file is back" | _ => r.old
+  let why := [ended && s'.disk.main.lies && what != ["start"], ended && s'.disk.main.lies && what == ["start"],
+    what.head! == "commit" && calls.contains "sync-" && s.j.done < s.j.seq, what.getLast! == "1" && what.head! == "power",
+    what == ["start"] && !ended && !s'.disk.main.pend.isEmpty && !fx.openSyncs, !fx.cutSyncs]
+  let why := (r.why ++ (why.zipIdx.filter (·.1)).map (·.2)).mergeSort
   let doubt := if ended && s.mem.isSome then s.doubt ++ r.doubt else r.doubt
-  let kinds := [{ s' with refused := [] }, { s' with told := [] }].filterMap fun s => (bad { ordered := r.ordered } (s, {})).map fun b => (b.splitOn ":").head!
+  let kinds := [{ s' with refused := [] }, { s' with told := [] }].filterMap fun s =>
+    (bad { ordered := r.ordered } (s, {})).map fun b => (b.splitOn ":").head!
   let kinds := if (s'.mem.getD []).any doubt.contains then "DOUBT" :: kinds else kinds
   let new := kinds.eraseDups.filter fun k => !r.found.any (·.startsWith k)
-  return { r with s := s', texts, gap, old, doubt, found := r.found ++ new.map (· ++ old ++ gap) }
+  let cause (k : String) := match why.find? fun i => i < 2 || (k == "LOST") == (i < 5) with
+    | some i => causes[i]! | none => "for no known reason"
+  let say (k : String) := if k == "DOUBT" then "DOUBT, refused while the disk was in doubt, and there after a kill or power loss" else s!"{k}, {cause k}"
+  return { r with s := s', texts, why, doubt, found := r.found ++ new.map say }
 
 end Journal

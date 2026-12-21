@@ -34,6 +34,8 @@ structure Bounds where
   fetches : Nat := 0
   ordered : Bool := true
   gap : Bool := false
+  /-- look only for answers that told too much -/
+  toldOnly : Bool := false
   deriving BEq, Hashable
 
 def Bounds.use (b : Bounds) (rs : List Res) (done : Bool) : Option Bounds :=
@@ -66,7 +68,7 @@ def bad (b₀ : Bounds) : S Nat × Bounds → Option String := fun (s, _) =>
   | none => if b₀.ordered && (read s.disk.main.cells).isNone then some "REFUSES: the program does not start again" else none
   | some h =>
     if let some t := s.told.find? fun t => !t.isPrefixOf h then some s!"LOST: an answer has told of the changes {t}, the tables hold {h}"
-    else if let some t := s.refused.find? h.contains then some s!"BACK: the request of change {t} was told that it did not happen, the tables hold {h}"
+    else if let some t := if b₀.toldOnly then none else s.refused.find? h.contains then some s!"BACK: the request of change {t} was told that it did not happen, the tables hold {h}"
     else none
 
 def case (name : String) (fx : Fixes) (b : Bounds) (want : String) (max : Nat) : IO Bool :=

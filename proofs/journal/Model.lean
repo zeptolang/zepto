@@ -143,6 +143,7 @@ def journalWrite (fx : Fixes) (j : J) (t : T) : Code T (J × Int) :=
       doneSize := if j.broken then j.size + 1 else j.doneSize }, j.seq + 1)
   if !j.broken then .sys (.write t) fun ok => if ok then stored else failed
   else if fx.cutSyncs then
+    if j.done ≠ j.seq then .ret (j, -2) else -- an fsync that fails here would not be reported to `data_sync`, and lines wait for it
     repair j fun j => if j.broken then .ret (j, -2) else
     .sys (.write t) fun ok =>
       if ok then .ret ({ j with size := j.size + 1, seq := j.seq + 1 }, j.seq + 1)
@@ -299,7 +300,7 @@ def step [DecidableEq T] (fx : Fixes) (s : S T) : Act T → Option (S T)
 def init : S T :=
   { j := {}, disk := ⟨⟨[], true, [], [], [], false⟩, none, none⟩, mem := some [], waiting := [], told := [], refused := [], doubt := [], used := [] }
 
-inductive Reach [DecidableEq T] (fx : Fixes) (ok : S T → Act T → Bool) : S T → Prop
+inductive Reach [DecidableEq T] (fx : Fixes) (ok : S T → Act T → Prop) : S T → Prop
   | init : Reach fx ok init
   | step {s s'} (a : Act T) : Reach fx ok s → ok s a → step fx s a = some s' → Reach fx ok s'
 

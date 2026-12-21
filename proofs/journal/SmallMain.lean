@@ -12,6 +12,8 @@ def main (args : List String) : IO UInt32 := do
     ("killed between a failed fsync and the cut", fixed, { gap := true }, "LOST"),
     ("today: killed before the fsync of the folder", { fixed with openSyncs := false }, { compacts := 1, fails := 0 }, "LOST"),
     ("today: the line that proves the disk", fx true false true true, { commits := 2, fails := 2, kills := 0 }, "BACK"),
+    ("today: an fsync that fails for one line is not reported to the others", { fixed with cutSyncs := false }, { commits := 4, fails := 3, kills := 0, toldOnly := true }, "LOST"),
+    ("good: 4 changes, 3 failures, no kill", fixed, { commits := 4, fails := 3, kills := 0 }, ""),
     ("good: 3 changes, 1 failure, writes out of order", fixed, { commits := 3, ordered := false }, ""),
     ("good: 2 changes, 3 failures", fixed, { fails := 4 }, ""),
     ("good: 2 power losses", fixed, { powers := 2, kills := 2 }, ""),

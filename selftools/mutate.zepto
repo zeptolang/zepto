@@ -362,6 +362,8 @@ struct MuFinder {
     uses: {str: SvcUse} = {}
     login: {str} = set()  # tables whose rows are who asks
     callers: {str} = set(["me", "who", "caller", "actor", "viewer"])  # and what they are called
+    given: {str} = set()  # parameters of functions that are given the user who asks: the function and the name
+    sense: int = 0  # 1 in a condition that lets the user who asks do something, -1 in one that refuses it
     reach: {str: MuHost} = {}  # the functions of the program, by their key
     tops: {str} = set()
 
@@ -406,25 +408,42 @@ struct MuFinder {
         return none
     }
 
-    # asks_who tells whether a value is the id of the user who asks: me.id, or a parameter that is given it.
+    # asks tells whether a value is the user who asks: `me`, or a parameter that is given it.
+    fn asks(self, x: Expr) -> bool {
+        let n = match x {
+            Ident(_, n) => n
+            _ => return false
+        }
+        return (n in self.callers or fn_key(self.host.f) + " " + n in self.given) and table_name_of(self.c, x) in self.login
+    }
+
+    # is_me tells whether a value is the id of the user who asks.
     fn is_me(self, e: Expr) -> bool {
         return match e {
-            Field(_, x, "id", _) => {
-                let t = table_name_of(self.c, x)
-                t in self.login and mu_name(x) in self.callers
-            }
+            Field(_, x, "id", _) => self.asks(x)
             Ident(_, n) => n in ["me_id", "viewer_id"]
             _ => false
         }
     }
 
+    # about_me tells whether a condition is about what the user who asks may do: `p.owner_id == me.id`, `can_read(me, p)`.
     fn about_me(self, e: Expr) -> bool {
         let yes = false
         Walk((s: Stmt) => true, (x: Expr) => {
-            if self.is_me(x) { yes = true }
+            match x {
+                Field(_, y, n, _) => { if n in ["id", "role", "roles", "admin", "is_admin", "scopes"] and self.asks(y) { yes = true } }
+                Call(_, _, args, _) => { if any([self.asks(y) for y in args]) { yes = true } }
+                _ => { if self.is_me(x) { yes = true } }
+            }
             return true
         }).expr(e)
         return yes
+    }
+
+    # allows tells whether the function answers whether the user who asks may do something.
+    fn allows(self) -> bool {
+        let f = self.host.f
+        return self.host.route < 0 and f.ret != none and te_text(f.ret!) == "bool" and any([fn_key(f) + " " + q.name in self.given for q in f.params])
     }
 
     # visit notes a function that a route (or, with -1, the start of the program) calls, and what it calls in turn.
@@ -492,6 +511,27 @@ struct MuFinder {
         }
         self.hosts = routes + sorted([h for h in self.reach.values()], key=h => (h.pos.file, h.pos.line))
         self.before(routes)
+        let n = -1
+        while n < len(self.given) {
+            n = len(self.given)
+            for h in self.hosts {
+                self.host = h
+                Walk((s: Stmt) => true, (e: Expr) => {
+                    match e {
+                        Call(_, _, args, _) => {
+                            let f = self.callee(e)
+                            if f != none and not f.prelude {
+                                for x, q in zip(args, f.params) {
+                                    if self.asks(x) { self.given.add(fn_key(f) + " " + q.name) }
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                    return true
+                }).block(h.f.body)
+            }
+        }
         for h in self.hosts {
             self.host = h
             self.changed = false
@@ -590,6 +630,10 @@ struct MuFinder {
 
     fn stmt(self, s: Stmt) -> bool {
         self.note(s)
+        self.sense = match s {
+            ReturnS(_, _) => if self.allows() { 1 } else { 0 }
+            _ => 0
+        }
         let saved = self.guard
         self.guard = []
         match s {
@@ -712,11 +756,48 @@ struct MuFinder {
         }
     }
 
+    # refusal is how a block says no, also with `return not_found_page()`.
+    fn refusal(self, b: Block, depth: int = 0) -> MuRefusal? {
+        let no = mu_block_refusal(b)
+        if no != none or len(b.stmts) == 0 or depth > 2 { return no }
+        match b.stmts[-1] {
+            ReturnS(_, x) => {
+                let f = if x != none { self.callee(x) } else { none }
+                if f != none and not f.prelude {
+                    let r = self.refusal(f.body, depth + 1)
+                    if r != none { return MuRefusal(r.status, r.msg, none) }
+                }
+            }
+            _ => {}
+        }
+        return none
+    }
+
+    # idle tells whether it makes no difference when the body is done although the condition does not hold: `if q != ""`
+    # before a search for q, `if x != y { x = y }`.
+    fn idle(self, cond: Expr, then: Block) -> bool {
+        let x, y = match cond {
+            Compare(_, xs, ops) => {
+                if ops != ["!="] and ops != [">"] { return false }
+                (mu_show(xs[0]), mu_show(xs[1]))
+            }
+            Unary(_, "not", z) => (mu_show(z), "true")
+            _ => return false
+        }
+        if y == "\"\"" or y == "0" and x.startswith("len(") { return true }
+        if len(then.stmts) != 1 { return false }
+        return match then.stmts[0] {
+            AssignS(_, targets, "=", z) => mu_show(targets[0]) == x and mu_show(z) == y
+            _ => false
+        }
+    }
+
     # cond deals with the condition of an `if`.
     fn cond(self, e: Expr, cond: Expr, then: Block, els: Block?) {
         self.skip.add(mu_key(cond))
         if self.least(cond, then, els) { self.equal.add(mu_key(cond)) }
-        let no = mu_block_refusal(then)
+        let no = self.refusal(then)
+        self.sense = 0
         let never = (x: Expr) => {
             return match x {
                 If(p, c, t, el) => If(p, BoolLit(c.pos(), false), t, el)
@@ -724,9 +805,12 @@ struct MuFinder {
             }
         }
         if no != none {
-            let edits = [self.to_cond(e, mu_level(no.status), "check", f"the check {mu_code(cond)} is missing", mu_want(no.status, no.msg), no.status, never)]
+            if no.status in [401, 403, 404, 302] { self.sense = -1 }
+            let lv = if self.sense != 0 and self.about_me(cond) { 1 } else { mu_level(no.status) }
+            let want = if lv == 1 and no.status == 404 { "somebody who may not see it asks for it and gets 404, as if it were not there" } else { mu_want(no.status, no.msg) }
+            let edits = [self.to_cond(e, lv, "check", f"the check {mu_code(cond)} is missing", want, no.status, never)]
             if no.call != none and no.status != 500 {
-                edits.append(self.to_cond(no.call!, 4, "none", f"answers 500 instead of {no.status} when {mu_code(cond)}", mu_want(no.status, no.msg), no.status, mu_unnamed))
+                edits.append(self.to_cond(no.call!, 4, "none", f"answers 500 instead of {no.status} when {mu_code(cond)}", want, no.status, mu_unnamed))
             }
             if self.gone_row(cond) {
                 self.dull += 1
@@ -738,21 +822,33 @@ struct MuFinder {
             }
             let ch = self.add(e.pos(), edits)
             ch.poke = self.told_twice(cond, no.status)
-            ch.each_route = no.status == 403 and self.host.route < 0
+            ch.each_route = (no.status == 403 or lv == 1 and no.status == 404) and self.host.route < 0
             self.guard = [ch]
             self.guard_status = no.status
         } elif els == none {
-            let a = self.add(e.pos(), [self.to_cond(e, if self.about_me(cond) { 1 } else { 4 }, "if", f"what follows `if {mu_cut(mu_show(cond), 80)}` is never done", "the case in which the condition holds", 0, never)])
-            let b = self.add(e.pos(), [self.to_cond(e, if self.about_me(cond) { 1 } else { 4 }, "always", f"what follows `if {mu_cut(mu_show(cond), 80)}` is done always", "the case in which the condition does not hold", 0, (x: Expr) => {
-                return match x {
-                    If(p, c, t, el) => If(p, BoolLit(c.pos(), true), t, el)
-                    _ => x
+            # `if is_admin(u) { return true }` in a function that says what somebody may do: one way it allows too much
+            let says = if not self.allows() or not self.about_me(cond) or len(then.stmts) != 1 { 0 } else {
+                match then.stmts[0] {
+                    ReturnS(_, BoolLit(_, true)) => 1
+                    ReturnS(_, BoolLit(_, false)) => -1
+                    _ => 0
                 }
-            })])
-            self.guard = [a, b]
+            }
+            self.sense = says
+            self.guard = [self.add(e.pos(), [self.to_cond(e, if says < 0 { 1 } else { 4 }, "if", f"what follows `if {mu_cut(mu_show(cond), 80)}` is never done", "the case in which the condition holds", 0, never)])]
             self.guard_status = 0
+            if self.idle(cond, then) {
+                self.dull += 1
+            } else {  # told only when a test notices the first: one gap of a condition at a time
+                self.guard.append(self.add(e.pos(), [self.to_cond(e, if says > 0 { 1 } else { 4 }, "always", f"what follows `if {mu_cut(mu_show(cond), 80)}` is done always", "the case in which the condition does not hold", 0, (x: Expr) => {
+                    return match x {
+                        If(p, c, t, el) => If(p, BoolLit(c.pos(), true), t, el)
+                        _ => x
+                    }
+                })]))
+            }
         } else {
-            let a = self.add(e.pos(), [self.to_cond(e, if self.about_me(cond) { 1 } else { 4 }, "turned", f"the condition {mu_code(cond)} is turned round", "both cases of the condition", 0, (x: Expr) => {
+            let a = self.add(e.pos(), [self.to_cond(e, 4, "turned", f"the condition {mu_code(cond)} is turned round", "both cases of the condition", 0, (x: Expr) => {
                 return match x {
                     If(p, c, t, el) => If(p, Unary(c.pos(), "not", c), t, el)
                     _ => x
@@ -873,9 +969,11 @@ struct MuFinder {
         match e {
             If(p, cond, then, els) => {
                 let saved = self.guard
+                let sense = self.sense
                 self.guard = []
                 self.cond(e, cond, then, els)
                 self.walk().expr(cond)
+                self.sense = sense
                 self.guard = saved
                 self.walk().block(then)
                 if els != none { self.walk().block(els) }
@@ -891,7 +989,9 @@ struct MuFinder {
                     self.skip.add(mu_key(side))
                     if own(side) { continue }
                     let lv = if len(self.guard) > 0 and self.guard_status != 0 { mu_level(self.guard_status) } else { 4 }
-                    if self.about_me(side) { lv = 1 }
+                    let more = self.sense > 0 and op == "and" or self.sense < 0 and op == "or"  # it allows more
+                    if self.sense != 0 and not more { lv = 4 }
+                    if self.about_me(side) and (more or self.sense == 0 and op == "and") { lv = 1 }
                     self.add(side.pos(), [self.to_cond(e, lv, "part", f"the condition {mu_code(e)} does not look at {mu_code(side)}", f"a case that only {mu_code(side)} decides", self.guard_status, (x: Expr) => {
                         return match x {
                             Logic(_, _, a, b) => if left { b } else { a }
@@ -905,7 +1005,8 @@ struct MuFinder {
                     let to = {"<": "<=", "<=": "<", ">": ">=", ">=": ">"}.get(op, "")
                     if to != "" {
                         let t = self.tyof(xs[i])
-                        if mu_key(e) in self.equal or mu_clock(xs[i]) or mu_clock(xs[i + 1]) or t != none and t.k == KFloat or self.found(xs[i]) and int_lit(xs[i + 1]) == 0 {
+                        let always = op == ">" and call_name(xs[i]) == "len" and int_lit(xs[i + 1]) == 0  # as `if true`
+                        if always or mu_key(e) in self.equal or mu_clock(xs[i]) or mu_clock(xs[i + 1]) or t != none and t.k == KFloat or self.found(xs[i]) and int_lit(xs[i + 1]) == 0 {
                             self.dull += 1
                             continue
                         }
@@ -926,7 +1027,13 @@ struct MuFinder {
                     }
                 }
             }
-            Unary(_, op, x) => { if handled and op == "not" { self.skip.add(mu_key(x)) } }
+            Unary(_, "not", x) => {
+                if handled { self.skip.add(mu_key(x)) }
+                self.sense = -self.sense
+                self.walk().expr(x)
+                self.sense = -self.sense
+                return false
+            }
             Coalesce(p, x, d) => {
                 let no = mu_refusal(d)
                 if no != none and self.there(x) {
@@ -1466,7 +1573,7 @@ fn mu_title(ed: MuEdit, field: str) -> str {
         0 => mu_cut(ed.want, 70)
         401 => "needs a login"
         403 => "is not for everybody"
-        404 => "404 for what is not there"
+        404 => if ed.level == 1 { "404 for somebody who may not see it" } else { "404 for what is not there" }
         400 => if field != "" { f"a wrong {field} is refused" } else { "a wrong value is refused" }
         409 => "409 when it does not fit"
         _ => f"the case with the answer {ed.status}"
@@ -1529,12 +1636,12 @@ fn mu_test(c: Checker, ch: MuChange, ri: int, used: {str: int}) -> str {
     for seg in r.path.split("/") {
         if seg.startswith("{") and seg.endswith("}") {
             let n = seg[1:len(seg) - 1]
-            out.append(f"    let {n} = {if ed.status == 404 { "999" } elif ed.level == 1 and ed.status != 401 { "1  # a row that belongs to somebody else" } else { "1" }}\n")
+            out.append(f"    let {n} = {if ed.status == 404 and ed.level > 1 { "999" } elif ed.level == 1 and ed.status != 401 { "1  # a row that belongs to somebody else" } else { "1" }}\n")
         }
     }
     let login = u.bearer
     if login and ed.status != 401 {
-        out.append(f"    let token = \"\"  # {if ed.status == 403 { "the login of somebody who may not do this" } else { "a login that may do this" }}\n")
+        out.append(f"    let token = \"\"  # {if ed.status == 403 or ed.status == 404 and ed.level == 1 { "the login of somebody who may not do this" } else { "a login that may do this" }}\n")
     }
     let full = path + if len(query) > 0 { "?" + "&".join(query) } else { "" }
     let at = if "{" in full { "f\"" + full.replace("\"", "'") + "\"" } else { "\"" + full + "\"" }
@@ -2029,12 +2136,12 @@ struct ZxOut {
     at: str
     level: int
     kind: str
-    where: str
+    where: [str]  # the routes or the function
     what: str
     source: str
     notice: str
     test: str
-    ran: [str]
+    ran: [str]  # the tests that run the place and still pass
 }
 
 struct ZxReport {
@@ -2302,11 +2409,15 @@ fn zx_main() {
         if sw not in with { entries.append(i) }
         with.setdefault(sw, []).append(i)
     }
-    let where = (i: int) => ", ".join([p.changes[k].where for k in with.get(p.changes[i].sw) ?? [i]])
+    let routes = (i: int) => [p.changes[k].where for k in with.get(p.changes[i].sw) ?? [i]]
+    let where = (i: int) => {
+        let l = routes(i)
+        return ", ".join(l[:3]) + if len(l) > 3 { f" and {zx_count(len(l) - 3, "more route")}" } else { "" }
+    }
     let out: [ZxOut] = []
     for i in entries + not_run {
         let ch = p.changes[i]
-        out.append(ZxOut(ch.at, ch.level, ch.kind, if state[i] == 2 { where(i) } else { ch.where }, ch.what, ch.source, ch.want, ch.test.replace("@", begin(i)), [p.tests[t] for t in ran[i]]))
+        out.append(ZxOut(ch.at, ch.level, ch.kind, if state[i] == 2 { routes(i) } else { [ch.where] }, ch.what, ch.source, ch.want, ch.test.replace("@", begin(i)), [p.tests[t] for t in ran[i]]))
     }
     if as_json {
         print(to_json(ZxReport(1, seed, told, noticed, len(missed), len(not_run), left, out), indent=1))

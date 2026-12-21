@@ -1,0 +1,4 @@
+fn ll_table_main(a: [str]) -> int {
+    eprint("zc lltable: not written yet")
+    return 2
+}

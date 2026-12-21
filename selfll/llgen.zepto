@@ -1,0 +1,785 @@
+# The release build: the module as LLVM IR text, which clang builds together with the C runtime in native/rt
+# (native/release_test/ll.sh). A port of native/llgen.go of branch release-full (9fa83b9), which stays as the oracle:
+# for the same module both write the same bytes. It says what the machine code of the own generator does, instruction
+# by instruction; nothing here depends on the processor, darwin only picks the names that the linker gives to the
+# start and the end of the writable data.
+#
+# Virtual registers are allocas of the entry block, which LLVM turns into SSA values at once. In a function with
+# noregs an error can come back (rt_try_enter returns twice): there every access is volatile, so each value is in
+# its own place in the frame whenever something is called.
+#
+# The hints (ZEPTO_LL_HINTS=tbaa,-const,... switches them on and off). On are the two that helped or were free on
+# the kernels of release_test/macperf.py; the others changed nothing there, or made a kernel slower:
+#   const     a string literal is constant: nothing ever writes to one. (Other data is written by the runtime:
+#             tables_init fills in the Table of every TableDecl.)
+#   cold      overflow, badIndex and all that do not return are rare: they end the program or reach a try.
+#   tbaa      the kinds of memory below do not overlap.
+#   range     a length is at least 0 and below 2^60: rt_alloc could not give more.
+#   alloc     rt_alloc and list_new return a block that nothing else points to.
+#   attrs     what clang found out about a function of the runtime (reads only, returns always).
+#   inv       rt_stack_limit does not change while the program runs. (Not true any more: every route has a stack
+#             and a limit of its own. Leave it off.)
+#   inbounds  an element is inside its block, because bound or the runtime checked the index before.
+#   deref     a list or string from a field or a call is a valid pointer to at least 16 bytes: see ll_hdr_bases.
+# The three kinds of memory that a program sees (tbaa): the header words of lists and strings (load with hdr),
+# the words of bss, and everything else (elements, fields, boxes, cells, the frame). Only calls write the first.
+
+let ll_tail = """
+attributes #0 = { nounwind "frame-pointer"="non-leaf" "disable-tail-calls"="true" }
+attributes #1 = { nounwind noinline "frame-pointer"="non-leaf" "disable-tail-calls"="true" }
+attributes #2 = { returns_twice nounwind }
+attributes #3 = { nobuiltin nomerge }
+!0 = !{!"branch_weights", i32 1, i32 1048575}
+!1 = !{!"zepto"}
+!2 = !{!"header", !1, i64 0}
+!3 = !{!"global", !1, i64 0}
+!4 = !{!"memory", !1, i64 0}
+!5 = !{!2, !2, i64 0}
+!6 = !{!3, !3, i64 0}
+!7 = !{!4, !4, i64 0}
+!8 = !{i64 0, i64 1152921504606846976}
+!9 = !{}
+!10 = !{i64 16}
+!11 = !{i64 8}
+!12 = !{!"branch_weights", i32 1048575, i32 1}
+"""
+
+# A function of the runtime with its LLVM types and the attributes that clang found by itself (release_test/sigs.txt).
+struct LLSig {
+    ret: str
+    params: [str]
+    attrs: str
+}
+
+fn ll_sigs() -> {str: LLSig} {
+    let out: {str: LLSig} = {}
+    for l in ll_sig_text.split("\n") {
+        let p = l.split("\t")
+        if len(p) != 4 { continue }
+        out[p[0]] = LLSig(p[1], if p[2] == "" { [] } else { p[2].split(",") }, p[3])
+    }
+    return out
+}
+
+fn ll_type(c: int) -> str {
+    return if c == 1 { "double" } else { "i64" }
+}
+
+fn ll_zero(c: int) -> str {
+    return if c == 1 { "0.0" } else { "0" }
+}
+
+fn ll_fn(name: str) -> str {
+    return "@\"z." + name + "\""
+}
+
+let ll_hex = "0123456789ABCDEF"
+
+# ll_hex16 is the 64 bits of x as 16 hexadecimal digits (Go's %016X of uint64(x)).
+fn ll_hex16(x: int) -> str {
+    let s: [str] = []
+    for k in range(15, -1, -1) {
+        s.append(ll_hex[(x >> (4 * k)) & 15])
+    }
+    return "".join(s)
+}
+
+fn ll_hex2(c: int) -> str {
+    return ll_hex[c // 16] + ll_hex[c % 16]
+}
+
+# ll_s64 is the signed word of 8 bytes at d[i:], little-endian.
+fn ll_s64(d: [int], i: int) -> int {
+    let v = 0
+    for k in range(6, -1, -1) {
+        v = (v << 8) | d[i + k]
+    }
+    let top = d[i + 7]
+    return if top >= 128 { v + ((top - 256) << 56) } else { v + (top << 56) }
+}
+
+# ll_result is the class of what a function returns (result in cgen.go).
+fn ll_result(f: Func) -> int {
+    for b in f.blocks {
+        for i in b.ins {
+            if i.op == "ret" and i.a != -1 { return f.cls[i.a] }
+        }
+    }
+    return 0
+}
+
+# ll_hdr_bases are the registers that the translator uses as a list or string in this function. It guarantees that
+# they hold a valid pointer wherever they are defined. To be asked before optimize: it replaces copies by their
+# source, for which this need not be true (an optional that was found not to be none).
+fn ll_hdr_bases(f: Func) -> {int} {
+    let valid: {int} = set()
+    for b in f.blocks {
+        for i in b.ins {
+            if i.op == "load" and i.hdr { valid.add(i.a) }
+        }
+    }
+    return valid
+}
+
+let ll_bin = {"add": "add", "sub": "sub", "mul": "mul", "and": "and", "or": "or", "xor": "xor", "shl": "shl", "shr": "lshr", "sar": "ashr",
+    "fadd": "fadd", "fsub": "fsub", "fmul": "fmul", "fdiv": "fdiv"}
+
+# minimum and maximum are those of IEEE 754-2019, as the instructions of ARM64: NaN wins, and -0 is less than 0.
+let ll_fun = {"fmin": "minimum", "fmax": "maximum", "fabs": "fabs", "fsqrt": "sqrt", "ffloor": "floor", "fceil": "ceil"}
+let ll_cond = ["eq", "ne", "slt", "sle", "sgt", "sge", "ult", "uge"]
+let ll_fcond = ["oeq", "une", "olt", "ole", "ogt", "oge"]
+
+struct LLGen {
+    darwin: bool
+    m: Module
+    places: LLPlaces
+    tls: TlsImage?
+    out: [str] = []
+    fns: {str: Func} = {}
+    obj: {str: str} = {}  # symbol of the data -> its LLVM global
+    decl: {str: str} = {}
+    hints: {str: bool} = {}
+    sigs: {str: LLSig} = {}
+    sigs_read: bool = false
+    # the function being written
+    f: Func = Func("")
+    valid: {int} = set()
+    vol: str = ""
+    n: int = 0
+    ovf: {str} = set()  # the blocks that call overflow
+    dead: bool = false  # the block has its terminator
+    rare: [str] = []  # the blocks of failures, after the others
+    checking: bool = false
+    check: LLCheck = LLCheck()
+
+    fn p(self, s: str) {
+        self.out.append(s)
+    }
+
+    fn hint(self, name: str, text: str) -> str {
+        return if self.hints.get(name, false) { text } else { "" }
+    }
+
+    # tmp writes an instruction with a result and returns the name of the result.
+    fn tmp(self, s: str) -> str {
+        self.n += 1
+        self.out.append(f"  %t{self.n} = {s}\n")
+        return f"%t{self.n}"
+    }
+
+    fn label(self, l: str) {
+        self.out.append(l + ":\n")
+        self.dead = false
+    }
+
+    # objects gives every object of the data an LLVM global of its own; two symbols may name the same object.
+    fn objects(self) {
+        let at: {int: str} = {}
+        for s, off in self.m.data_sym.items() {
+            if off not in at or s < at[off] { at[off] = s }
+        }
+        for s, off in self.m.data_sym.items() {
+            self.obj[s] = "@\"" + at[off] + "\""
+        }
+    }
+
+    # addr is the address of a symbol as a constant pointer.
+    fn addr(self, sym: str, imm: int) -> str {
+        let p = ""
+        if sym == "bss" {
+            p = "@bss"
+        } elif sym == "$tlsimage" {  # main puts the blob there, see tls_blob
+            p = "null"
+        } elif sym in self.obj {
+            p = self.obj[sym]
+        } elif sym in self.fns {
+            p = ll_fn(sym)
+        } else {
+            self.declare(sym)
+            p = "@\"" + sym + "\""
+        }
+        if imm != 0 { return f"getelementptr (i8, ptr {p}, i64 {imm})" }
+        return p
+    }
+
+    # data writes the objects; only string literals are constants.
+    fn data(self) {
+        self.p(f"@bss = internal global [{self.m.bss // 8 + 1} x i64] zeroinitializer, align 16\n")
+        let rel: {int: str} = {}
+        let rel_of: {int: DataRel} = {}
+        for r in self.m.data_rel {
+            rel[r.off] = self.addr(r.sym, r.add)
+            rel_of[r.off] = r
+        }
+        if self.m.tls and self.darwin {  # struct TlsLink: dlopen and dlsym of libSystem, as the own build has dyld bind them
+            for k, f in enumerate(["dlopen", "dlsym"]) {
+                rel[self.m.data_sym["$tls"] + 8 + 8 * k] = "@" + f
+                self.decl[f] = "declare ptr @" + f + "(...)"
+            }
+        }
+        let starts: {int: str} = {}
+        for s, off in self.m.data_sym.items() {
+            starts[off] = self.obj[s]
+        }
+        let offs = sorted(starts.keys())
+        let d = self.m.data.copy()
+        while len(d) % 8 != 0 { d.append(0) }
+        for k, off in enumerate(offs) {
+            let end = if k + 1 < len(offs) { offs[k + 1] } else { len(d) }
+            let kind = "global"
+            if self.hints.get("const", false) and ll_literal(self.m, off, end, d, rel_of) { kind = "constant" }
+            let ts: [str] = []
+            let vs: [str] = []
+            let run: [str] = []
+            let flush = () => {
+                if len(run) == 1 {
+                    ts.append("i64")
+                    vs.append(run[0])
+                } elif len(run) > 0 {
+                    let t = f"[{len(run)} x i64]"
+                    ts.append(t)
+                    vs.append(t + " [" + ", ".join(run) + "]")
+                }
+                run.clear()
+            }
+            let i = off
+            while i < end {
+                if i in rel {
+                    flush()
+                    ts.append("ptr")
+                    vs.append("ptr " + rel[i])
+                } else {
+                    run.append(f"i64 {ll_s64(d, i)}")
+                }
+                i += 8
+            }
+            flush()
+            self.p(starts[off] + " = internal " + kind + " <{ " + ", ".join(ts) + " }> <{ " + ", ".join(vs) + " }>, align 8\n")
+        }
+    }
+
+    # declare adds the declaration of a function (or a variable) of the runtime; false if its type is not known.
+    fn declare(self, sym: str) -> bool {
+        if not self.sigs_read {
+            self.sigs = ll_sigs()
+            self.sigs_read = true
+        }
+        let known = sym in self.sigs
+        if sym in self.decl { return known }
+        if not known {
+            self.decl[sym] = "declare i64 @\"" + sym + "\"(...)"
+            return false
+        }
+        let s = self.sigs[sym]
+        let ext = (t: str) => if t == "i1" or t == "i8" or t == "i16" { t + " zeroext" } else { t }
+        let ps = [ext(p) for p in s.params]
+        let ret = s.ret
+        if ext(ret) != ret { ret = "zeroext " + ret }
+        if sym == "rt_alloc" or sym == "list_new" {  # a block that nothing else points to
+            ret = self.hint("alloc", "noalias nonnull ") + ret
+        }
+        let attrs = s.attrs
+        if not self.hints.get("attrs", false) {
+            attrs = ""
+            if s.attrs.find("noreturn") >= 0 { attrs = "noreturn" }
+        }
+        if attrs.find("nounwind") < 0 {
+            attrs = (attrs + " nounwind").strip()  # the runtime has no C++ exceptions; rt_unwind is no unwinding for LLVM
+        }
+        if attrs.find("noreturn") >= 0 and attrs.find("cold") < 0 {
+            attrs += self.hint("cold", " cold")
+        }
+        if sym == "rt_try_enter" { attrs = "returns_twice nounwind" }
+        self.decl[sym] = "declare " + ret + " @\"" + sym + "\"(" + ", ".join(ps) + ") " + attrs
+        return true
+    }
+
+    fn function(self, f: Func, promise: LLPromise) {
+        self.f = f
+        self.valid = promise.valid
+        self.n = 0
+        self.ovf = set()
+        self.rare = []
+        self.vol = ""
+        let attrs = "#0"
+        if f.noregs {
+            self.vol = "volatile "
+            attrs = "#1"
+        }
+        let ps = [f"{ll_type(f.cls[p])} %a{p}" for p in f.params]
+        let head = "\ndefine internal " + ll_type(ll_result(f)) + " " + ll_fn(f.name) + "(" + ", ".join(ps) + ") " + attrs
+        self.p(head + ll_scope(self, f) + " {\n")
+        self.label("entry")
+        for r, c in enumerate(f.cls) {
+            self.p(f"  %v{r} = alloca {ll_type(c)}, align 8\n")
+        }
+        if f.frame_words > 0 { self.p(f"  %frame = alloca [{f.frame_words} x i64], align 16\n") }
+        self.checking = false
+        if (env("ZEPTO_LL_CHECK") ?? "") == "1" {
+            self.check = ll_new_check(self, f, promise)
+            self.checking = true
+            for r in range(len(f.cls)) {
+                if r in self.check.flags {
+                    self.p(f"  %set{r} = alloca i1, align 1\n  store volatile i1 false, ptr %set{r}, align 1\n")
+                }
+            }
+        }
+        let param: {int} = set()
+        for p in f.params {
+            param.add(p)
+            self.p(f"  store {self.vol}{ll_type(f.cls[p])} %a{p}, ptr %v{p}, align 8\n")
+        }
+        for r, c in enumerate(f.cls) {
+            if r not in param { self.p(f"  store {self.vol}{ll_type(c)} {ll_zero(c)}, ptr %v{r}, align 8\n") }
+        }
+        let calls = false
+        for b in f.blocks {
+            for i in b.ins {
+                calls = calls or i.op == "call" or i.op == "callr"
+            }
+        }
+        if calls {  # core.c, "stack overflow"
+            self.decl["rt_stack_limit"] = "@rt_stack_limit = external hidden global i64, align 8"
+            self.decl["llvm.frameaddress"] = "declare ptr @llvm.frameaddress.p0(i32 immarg)"
+            self.declare("rt_stack_overflow")
+            let at = self.tmp("ptrtoint ptr " + self.tmp("call ptr @llvm.frameaddress.p0(i32 0)") + " to i64")
+            let limit = self.tmp("load i64, ptr @rt_stack_limit, align 8" + self.hint("inv", ", !invariant.load !9"))
+            let low = self.tmp(f"icmp ult i64 {at}, {limit}")
+            self.p(f"  br i1 {low}, label %low, label %b{f.blocks[0].id}{self.weights()}\n")
+            self.rare.append("low:\n  call void @rt_stack_overflow() #3" + ll_at(self, none) + "\n  unreachable\n")
+        } else {
+            self.p(f"  br label %b{f.blocks[0].id}\n")
+        }
+        for n, b in enumerate(f.blocks) {
+            self.label(f"b{b.id}")
+            let checks = self.checking and self.check.reached(n)
+            if checks {
+                self.check.now = self.check.at_start(n)
+                if n == 0 {
+                    for p in f.params {
+                        if p in promise.valid { self.check.base(self, p, f.name + " b0 (parameter)") }
+                    }
+                }
+            }
+            for k, i in enumerate(b.ins) {
+                if self.dead { break }
+                if checks { self.check.before(self, i, b, k) }
+                self.ins(i)
+                if checks { self.check.after(self, i, b, k) }
+            }
+            if not self.dead and n + 1 < len(f.blocks) {
+                self.p(f"  br label %b{f.blocks[n + 1].id}\n")
+            } elif not self.dead {
+                let t = ll_result(f)
+                self.p(f"  ret {ll_type(t)} {ll_zero(t)}\n")
+            }
+        }
+        self.out.extend(self.rare)
+        self.p("}\n")
+    }
+
+    fn weights(self) -> str {
+        return self.hint("cold", ", !prof !0")
+    }
+
+    fn get(self, r: int) -> str {
+        return self.tmp(f"load {self.vol}{ll_type(self.f.cls[r])}, ptr %v{r}, align 8")
+    }
+
+    fn put(self, r: int, v: str) {
+        self.p(f"  store {self.vol}{ll_type(self.f.cls[r])} {v}, ptr %v{r}, align 8\n")
+    }
+
+    # convert makes a value of LLVM type from into one of type to; every type here has at most 64 bits.
+    fn convert(self, v: str, from: str, to: str) -> str {
+        if from == to { return v }
+        if to == "ptr" and from == "i64" { return self.tmp(f"inttoptr i64 {v} to ptr") }
+        if from == "ptr" and to == "i64" { return self.tmp(f"ptrtoint ptr {v} to i64") }
+        if from == "double" or to == "double" {
+            if from == "double" { return self.convert(self.tmp(f"bitcast double {v} to i64"), "i64", to) }
+            return self.tmp("bitcast i64 " + self.convert(v, from, "i64") + " to double")
+        }
+        if from == "i64" { return self.tmp(f"trunc i64 {v} to {to}") }
+        if to == "i64" { return self.tmp(f"zext {from} {v} to i64") }
+        fail(f"llgen: {from} to {to}")
+    }
+
+    # fits reports whether a runtime function can be called through its real type with these arguments.
+    fn fits(self, s: LLSig, i: Ins) -> bool {
+        if len(s.params) != len(i.args) { return false }
+        if i.dst != -1 and (s.ret == "void" or (s.ret == "double") != (self.f.cls[i.dst] == 1)) { return false }
+        for k, a in enumerate(i.args) {
+            if (s.params[k] == "double") != (self.f.cls[a] == 1) { return false }
+        }
+        return true
+    }
+
+    # call writes a call. nobuiltin (#3) says that a function of the runtime is not the one of the C library with
+    # the same name: fmod is the % of Zepto, and LLVM would compute the fmod of C when it knows the arguments.
+    fn call(self, i: Ins) {
+        if i.sym == "rt_try_enter" {
+            self.declare(i.sym)
+            let at = ll_at(self, i)
+            let frame = self.convert(self.get(i.args[0]), "i64", "ptr")
+            self.put(i.dst, self.convert(self.tmp(f"call ptr @rt_try_enter(ptr {frame}) #2{at}"), "ptr", "i64"))
+            return
+        }
+        let as: [str] = []
+        let ret = "i64"
+        if i.dst != -1 { ret = ll_type(self.f.cls[i.dst]) }
+        let arg = (a: int, t: str) => {
+            let v = self.convert(self.get(a), ll_type(self.f.cls[a]), t)
+            let tt = if t == "i1" or t == "i8" or t == "i16" { t + " zeroext" } else { t }
+            as.append(tt + " " + v)
+        }
+        let fn_ = ""
+        let attrs = ""
+        if i.op == "callr" {
+            fn_ = self.convert(self.get(i.a), "i64", "ptr")
+        } elif i.sym in self.fns {
+            fn_ = ll_fn(i.sym)
+            ret = ll_type(ll_result(self.fns[i.sym]))
+        } elif i.sym in self.obj {
+            fn_ = self.addr(i.sym, 0)
+        } else {
+            let known = self.declare(i.sym)
+            fn_ = "@\"" + i.sym + "\""
+            if known and self.fits(self.sigs[i.sym], i) {
+                let s = self.sigs[i.sym]
+                for k, a in enumerate(i.args) {
+                    arg(a, s.params[k])
+                }
+                if s.ret == "void" {
+                    self.p("  call void " + fn_ + "(" + ", ".join(as) + ") #3" + ll_at(self, i) + "\n")
+                    return
+                }
+                if s.ret == "ptr" and i.dst != -1 and i.dst in self.valid {
+                    attrs = self.hint("deref", "nonnull dereferenceable(16) ")
+                }
+                let v = self.tmp("call " + attrs + s.ret + " " + fn_ + "(" + ", ".join(as) + ") #3" + ll_at(self, i))
+                if i.dst != -1 { self.put(i.dst, self.convert(v, s.ret, ll_type(self.f.cls[i.dst]))) }
+                return
+            }
+            self.p(f"  ; {i.sym}: not called through its own type\n")
+        }
+        for a in i.args {
+            arg(a, ll_type(self.f.cls[a]))
+        }
+        let v = self.tmp("call " + ret + " " + fn_ + "(" + ", ".join(as) + ") #3" + ll_at(self, i))
+        if i.dst != -1 { self.put(i.dst, self.convert(v, ret, ll_type(self.f.cls[i.dst]))) }
+    }
+
+    # b is the register B, or Imm in its place.
+    fn opb(self, i: Ins) -> str {
+        if i.b != -1 { return self.get(i.b) }
+        return str(i.imm)
+    }
+
+    fn cond(self, i: Ins) -> str {
+        if i.op == "fset" or i.op == "fbr" {
+            let x = self.get(i.a)
+            return self.tmp(f"fcmp {ll_fcond[i.cond]} double {x}, {self.get(i.b)}")
+        }
+        let x = self.get(i.a)
+        return self.tmp(f"icmp {ll_cond[i.cond]} i64 {x}, {self.opb(i)}")
+    }
+
+    fn intrinsic(self, name: str, t: str, n: int) -> str {
+        let full = "@llvm." + name
+        self.decl[full] = "declare " + t + " " + full + "(" + ", ".join(["double"] * n) + ")"
+        return full
+    }
+
+    fn checked(self, i: Ins, name: str, x: str, y: str) {
+        let full = "@llvm." + name + ".with.overflow.i64"
+        self.decl[full] = "declare { i64, i1 } " + full + "(i64, i64)"
+        let r = self.tmp("call { i64, i1 } " + full + f"(i64 {x}, i64 {y})")
+        let v = self.tmp("extractvalue { i64, i1 } " + r + ", 0")
+        let o = self.tmp("extractvalue { i64, i1 } " + r + ", 1")
+        let to = f"ovf.{i.file}.{i.line}"  # one block for every place, so that the error names it
+        if to not in self.ovf {
+            self.ovf.add(to)
+            self.declare("overflow")
+            self.rare.append(to + ":\n  call void @overflow() #3" + ll_at(self, i) + "\n  unreachable\n")
+        }
+        self.p(f"  br i1 {o}, label %{to}, label %ok{self.n}{self.weights()}\n")
+        self.label(f"ok{self.n}")
+        self.put(i.dst, v)
+    }
+
+    # mem is the address of a load or store: always inside the block that A points into.
+    fn mem(self, i: Ins) -> str {
+        let p = self.tmp("inttoptr i64 " + self.get(i.a) + " to ptr")
+        let inb = self.hint("inbounds", "inbounds ")
+        if i.b != -1 {
+            let t = if i.size == 1 { "i8" } else { "i64" }
+            return self.tmp(f"getelementptr {inb}{t}, ptr {p}, i64 {self.get(i.b)}")
+        } elif i.imm != 0 {
+            return self.tmp(f"getelementptr {inb}i8, ptr {p}, i64 {i.imm}")
+        }
+        return p
+    }
+
+    fn ins(self, i: Ins) {
+        let op = i.op
+        let memory = self.hint("tbaa", ", !tbaa !7")
+        if op == "nop" {
+        } elif op == "const" {
+            self.put(i.dst, str(i.imm))
+        } elif op == "fconst" {
+            self.put(i.dst, "0x" + ll_hex16(i.imm))
+        } elif op == "addr" {
+            self.put(i.dst, self.tmp("ptrtoint ptr " + self.addr(i.sym, i.imm) + " to i64"))
+        } elif op == "mov" {
+            self.put(i.dst, self.get(i.a))
+        } elif op in ["add", "sub", "mul", "and", "or", "xor"] {
+            let x = self.get(i.a)
+            self.put(i.dst, self.tmp(f"{ll_bin[op]} i64 {x}, {self.opb(i)}"))
+        } elif op in ["shl", "shr", "sar"] {  # the processor uses the low six bits of the count
+            let x = self.get(i.a)
+            let n = str(i.imm & 63)
+            if i.b != -1 { n = self.tmp(f"and i64 {self.get(i.b)}, 63") }
+            self.put(i.dst, self.tmp(f"{ll_bin[op]} i64 {x}, {n}"))
+        } elif op == "sdiv" {  # 0 for a division by 0, and the smallest integer divided by -1 is itself
+            let x = self.get(i.a)
+            if i.b == -1 and i.imm != 0 and i.imm != -1 {
+                self.put(i.dst, self.tmp(f"sdiv i64 {x}, {i.imm}"))
+                return
+            }
+            let y = self.opb(i)
+            let zero = self.tmp(f"icmp eq i64 {y}, 0")
+            let minus = self.tmp(f"icmp eq i64 {y}, -1")
+            let bad = self.tmp(f"or i1 {zero}, {minus}")
+            let q = self.tmp(f"sdiv i64 {x}, " + self.tmp(f"select i1 {bad}, i64 1, i64 {y}"))
+            q = self.tmp(f"select i1 {minus}, i64 " + self.tmp(f"sub i64 0, {x}") + f", i64 {q}")
+            self.put(i.dst, self.tmp(f"select i1 {zero}, i64 0, i64 {q}"))
+        } elif op == "addv" or op == "subv" or op == "mulv" {
+            let x = self.get(i.a)
+            self.checked(i, {"addv": "sadd", "subv": "ssub", "mulv": "smul"}[op], x, self.opb(i))
+        } elif op == "negv" {
+            self.checked(i, "ssub", "0", self.get(i.a))
+        } elif op == "neg" {
+            self.put(i.dst, self.tmp("sub i64 0, " + self.get(i.a)))
+        } elif op == "not" {
+            self.put(i.dst, self.tmp("xor i64 " + self.get(i.a) + ", -1"))
+        } elif op == "min" or op == "max" {
+            let x = self.get(i.a)
+            let y = self.opb(i)
+            let cmp = if op == "min" { "slt" } else { "sgt" }
+            let c = self.tmp(f"icmp {cmp} i64 {x}, {y}")
+            self.put(i.dst, self.tmp(f"select i1 {c}, i64 {x}, i64 {y}"))
+        } elif op == "set" or op == "fset" {
+            self.put(i.dst, self.tmp("zext i1 " + self.cond(i) + " to i64"))
+        } elif op in ["fadd", "fsub", "fmul", "fdiv"] {
+            let x = self.get(i.a)
+            self.put(i.dst, self.tmp(f"{ll_bin[op]} double {x}, {self.get(i.b)}"))
+        } elif op == "fmin" or op == "fmax" {
+            let x = self.get(i.a)
+            let fun = self.intrinsic(ll_fun[op] + ".f64", "double", 2)
+            self.put(i.dst, self.tmp(f"call double {fun}(double {x}, double {self.get(i.b)})"))
+        } elif op in ["fabs", "fsqrt", "ffloor", "fceil"] {
+            let fun = self.intrinsic(ll_fun[op] + ".f64", "double", 1)
+            self.put(i.dst, self.tmp(f"call double {fun}(double {self.get(i.a)})"))
+        } elif op == "fneg" {
+            self.put(i.dst, self.tmp("fneg double " + self.get(i.a)))
+        } elif op in ["fmadd", "fmsub", "fnmsub", "fnmadd"] {
+            let x = self.get(i.a)
+            let y = self.get(i.b)
+            let z = self.get(i.c)
+            if op == "fmsub" or op == "fnmadd" { x = self.tmp(f"fneg double {x}") }
+            if op == "fnmsub" or op == "fnmadd" { z = self.tmp(f"fneg double {z}") }
+            let fun = self.intrinsic("fma.f64", "double", 3)
+            self.put(i.dst, self.tmp(f"call double {fun}(double {x}, double {y}, double {z})"))
+        } elif op == "itof" {
+            self.put(i.dst, self.tmp("sitofp i64 " + self.get(i.a) + " to double"))
+        } elif op == "ftoi" {  # saturating, as the instruction of ARM64: never undefined, whoever checks the range
+            let fun = self.intrinsic("fptosi.sat.i64.f64", "i64", 1)
+            self.put(i.dst, self.tmp(f"call i64 {fun}(double {self.get(i.a)})"))
+        } elif op == "fbits" {
+            self.put(i.dst, self.tmp("bitcast double " + self.get(i.a) + " to i64"))
+        } elif op == "bitsf" {
+            self.put(i.dst, self.tmp("bitcast i64 " + self.get(i.a) + " to double"))
+        } elif op == "load" {
+            let p = self.mem(i)
+            let c = self.f.cls[i.dst]
+            if i.size == 1 {
+                self.put(i.dst, self.tmp("zext i8 " + self.tmp(f"load i8, ptr {p}, align 1{memory}") + " to i64"))
+            } elif i.hdr and i.imm == 0 {  # a length is never negative and far below 2^60
+                self.put(i.dst, self.tmp(f"load i64, ptr {p}, align 8" + self.hint("tbaa", ", !tbaa !5") + self.hint("range", ", !range !8")))
+            } elif i.hdr {  # the data pointer
+                self.put(i.dst, self.convert(self.tmp(f"load ptr, ptr {p}, align 8" + self.hint("tbaa", ", !tbaa !5")), "ptr", "i64"))
+            } elif c == 0 and i.dst in self.valid {  # a list or string out of a list or an object
+                let v = self.tmp(f"load ptr, ptr {p}, align 8{memory}" + self.hint("deref", ", !nonnull !9, !dereferenceable !10, !align !11"))
+                self.put(i.dst, self.convert(v, "ptr", "i64"))
+            } else {
+                self.put(i.dst, self.tmp(f"load {ll_type(c)}, ptr {p}, align 8{memory}"))
+            }
+        } elif op == "store" {
+            let p = self.mem(i)
+            let c = ll_type(self.f.cls[i.c])
+            let v = self.get(i.c)
+            if i.size == 1 {
+                self.p("  store i8 " + self.tmp(f"trunc i64 {v} to i8") + f", ptr {p}, align 1{memory}\n")
+            } else {
+                self.p(f"  store {c} {v}, ptr {p}, align 8{memory}\n")
+            }
+        } elif op == "loadg" {
+            let t = ll_type(self.f.cls[i.dst])
+            self.put(i.dst, self.tmp(f"load {t}, ptr " + self.addr(i.sym, i.imm) + ", align 8" + self.global(i)))
+        } elif op == "storeg" {
+            let t = ll_type(self.f.cls[i.a])
+            let v = self.get(i.a)
+            self.p(f"  store {t} {v}, ptr " + self.addr(i.sym, i.imm) + ", align 8" + self.global(i) + "\n")
+        } elif op == "bound" {
+            let x = self.get(i.a)
+            let y = self.opb(i)
+            let c = self.tmp(f"icmp ult i64 {x}, {y}")
+            let n = self.n
+            self.p(f"  br i1 {c}, label %in{n}, label %out{n}" + self.hint("cold", ", !prof !12") + "\n")
+            self.declare("badIndex")
+            self.rare.append(f"out{n}:\n  call void @badIndex(i64 {x}, i64 {y}) #3" + ll_at(self, i) + "\n  unreachable\n")
+            self.label(f"in{n}")
+        } elif op == "call" or op == "callr" {
+            self.call(i)
+        } elif op == "frame" {
+            self.put(i.dst, self.tmp("ptrtoint ptr " + self.tmp(f"getelementptr i64, ptr %frame, i64 {i.imm}") + " to i64"))
+        } elif op == "jmp" {
+            self.p(f"  br label %b{i.t}\n")
+        } elif op == "br" or op == "fbr" {
+            self.p("  br i1 " + self.cond(i) + f", label %b{i.t}, label %b{i.e}\n")
+        } elif op == "ret" {
+            let t = ll_result(self.f)
+            if i.a == -1 {
+                self.p(f"  ret {ll_type(t)} {ll_zero(t)}\n")
+            } else {
+                self.p(f"  ret {ll_type(t)} {self.get(i.a)}\n")
+            }
+        } elif op == "dead" {
+            self.p("  unreachable\n")
+        } else {
+            fail(f"llgen: {op}")
+        }
+        self.dead = is_term(op)
+    }
+
+    # global marks an access to bss; other symbols (there are none today) get no mark.
+    fn global(self, i: Ins) -> str {
+        if i.sym != "bss" { return "" }
+        return self.hint("tbaa", ", !tbaa !6")
+    }
+
+    # main fills in the ProgInfo of core.c. The collector gets the whole writable data of the executable, which holds
+    # the globals of the program and the static variables of the runtime: the linker defines the names of its ends.
+    fn main_fn(self) {
+        let from = "@\"\\01segment$start$__DATA\""
+        let to = "@\"\\01segment$end$__DATA\""
+        let os = 1
+        if not self.darwin {
+            from = "@__data_start"
+            to = "@_end"
+            os = 0
+        }
+        for s in [from, to] {
+            self.decl[s] = s + " = external global i8"
+        }
+        self.decl["rt_start"] = "declare void @rt_start(i64, ptr, ptr, ptr) noreturn nounwind"
+        self.p("\ndefine i32 @main(i32 %argc, ptr %argv, ptr %envp) #0 {\n  %info = alloca { ptr, ptr, ptr, ptr, ptr, ptr, i64, ptr, ptr }, align 8\n  %n = sext i32 %argc to i64\n")
+        let fields = ["ptr " + ll_fn(self.m.main_fn), "ptr " + ll_fn(self.m.init_fn), "ptr @bss", f"ptr getelementptr (i8, ptr @bss, i64 {self.m.bss})",
+            "ptr " + from, "ptr " + to, f"i64 {os}", "ptr null", "ptr null"]
+        if self.places.on {  # the table that lltable adds after linking
+            let text = "@\"\\01segment$start$__TEXT\""
+            let lines = "@\"\\01section$start$__ZLINES$__lines\""
+            if not self.darwin {  # the linker defines the first, ll.sh the second
+                text = "@__ehdr_start"
+                lines = "@zepto_lines"
+            }
+            for s in [text, lines] {
+                self.decl[s] = s + " = external global i8"
+            }
+            fields[7] = "ptr " + text
+            fields[8] = "ptr " + lines
+        }
+        for k, v in enumerate(fields) {
+            self.p(f"  %p{k} = getelementptr inbounds i8, ptr %info, i64 {8 * k}\n  store {v}, ptr %p{k}, align 8\n")
+        }
+        if self.m.tls { self.tls_blob() }
+        self.p("  call void @rt_start(i64 %n, ptr %argv, ptr %envp, ptr %info)\n  unreachable\n}\n")
+    }
+
+    # tls_blob puts the TLS blob of fetch into memory, as the own linker does when it maps the file
+    # (release_test/tlsmap.c), and its address into the TlsLink "$tls", before rt_start. The blob is code for ARM64:
+    # ll.sh builds such a program for x86-64 not at all.
+    fn tls_blob(self) {
+        if self.tls == none { fail("llgen: the program uses fetch: the TLS blob is needed (--tls, ZEPTO_TLS)") }
+        let t = self.tls!
+        let blob = (name: str, b: [int]) => {
+            let s: [str] = []
+            for c in b {
+                if c >= 32 and c < 127 and c != 34 and c != 92 {
+                    s.append(ll_chars[c])
+                } else {
+                    s.append("\\" + ll_hex2(c))
+                }
+            }
+            self.decl[name] = f"@{name} = internal constant [{len(b)} x i8] c\"" + "".join(s) + "\", align 16"
+        }
+        blob("ztls.text", t.text)
+        blob("ztls.data", t.data)
+        let linux = if self.darwin { 0 } else { 1 }
+        self.decl["zrel_tls_map"] = "declare ptr @zrel_tls_map(ptr, i64, ptr, i64, i64, i64, i64) nounwind"
+        self.p(f"  %tls = call ptr @zrel_tls_map(ptr @ztls.text, i64 {len(t.text)}, ptr @ztls.data, i64 {t.data_at}, i64 {len(t.data)}, i64 {t.mem_end}, i64 {linux})\n")
+        self.p("  store ptr %tls, ptr " + self.obj["$tls"] + ", align 8\n")
+    }
+}
+
+# the one-byte strings of the bytes 0..255, for writing bytes as text
+let ll_chars = [bytes([c]) for c in range(256)]
+
+# ll_literal reports whether the object [off, end) is a string literal as strData writes it: the length, a pointer
+# to the bytes behind it, the bytes, and nothing else.
+fn ll_literal(m: Module, off: int, end: int, d: [int], rel_of: {int: DataRel}) -> bool {
+    if end - off < 16 { return false }
+    let n = ll_s64(d, off)
+    if off + 8 not in rel_of { return false }
+    let r = rel_of[off + 8]
+    if r.add != 16 or m.data_sym.get(r.sym, 0) != off or n < 0 or n > end - off - 16 or end - off - 16 - n >= 8 { return false }
+    let i = off
+    while i < end {
+        if i in rel_of and i != off + 8 { return false }
+        i += 8
+    }
+    return true
+}
+
+# ll_text is the module as LLVM IR (LL in llgen.go). tls is the blob of fetch, needed when the module uses it.
+fn ll_text(m: Module, darwin: bool, tls: TlsImage?) -> str {
+    let g = LLGen(darwin, m, ll_new_places(m), tls)
+    g.hints = {"const": true, "cold": true}
+    for h in (env("ZEPTO_LL_HINTS") ?? "").split(",") {  # to measure them: "tbaa,-const"
+        if h == "" { continue }
+        g.hints[h.removeprefix("-")] = not h.startswith("-")
+    }
+    for f in m.funcs {
+        g.fns[f.name] = f
+    }
+    g.objects()
+    for f in m.funcs {
+        let promise = ll_new_promise(f)
+        if m.opt { optimize(f) }
+        g.function(f, promise)
+    }
+    g.main_fn()
+    ll_finish(g)
+    let body = g.out
+    g.out = []
+    g.p("; Written by zepto build --release.\n")
+    g.data()
+    g.out.extend(body)
+    g.p("\n")
+    for s in sorted(g.decl.keys()) {
+        g.p(g.decl[s] + "\n")
+    }
+    g.p(ll_tail)
+    g.out.extend(g.places.out)
+    return "".join(g.out)
+}

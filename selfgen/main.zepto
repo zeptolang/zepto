@@ -40,6 +40,7 @@ fn main() {
         return
     }
     if cmd == "backup" or cmd == "repair" { exit(data_command(a)) }
+    if cmd == "lltable" { exit(ll_table_main(a)) }  # selfll/lltable.zepto
     if cmd != "build" and cmd != "test" and cmd != "emit-ir" and cmd != "link" { zc_usage() }
     let path = ""
     let out = ""
@@ -47,6 +48,7 @@ fn main() {
     let rt_path = env("ZEPTO_RT") ?? "native/rt/rt_arm64.elf"
     let tls_path = ""
     let testing = cmd == "test"
+    let release = false  # build --release: the module as LLVM IR in OUT, for native/release_test/ll.sh (selfll/)
     let i = 1
     while i < len(a) {
         let x = a[i]
@@ -62,6 +64,9 @@ fn main() {
         } elif x == "--tls" and i + 1 < len(a) {
             tls_path = a[i + 1]
             i += 2
+        } elif x == "--release" and cmd == "build" {
+            release = true
+            i += 1
         } elif x == "--test" and cmd == "emit-ir" {
             testing = true
             i += 1
@@ -107,6 +112,12 @@ fn main() {
     m.opt = (env("ZEPTO_NATIVE_OPT") ?? "") != "0"
     if cmd == "emit-ir" {
         write_file(out, ir_text(m, target))
+        return
+    }
+    if release {
+        if out == "" { zc_usage() }
+        let rm = read_ir(ir_text(m, target))
+        write_file(out, ll_text(rm, target.startswith("darwin/"), load_tls_for(rm, rt_path, tls_path)))
         return
     }
     if out == "" {

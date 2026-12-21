@@ -749,8 +749,8 @@ fn builtin(c: Checker, e: CallX, name: str, want: Type?) -> Type {
         if t.k == KFloat { return c.err(e.pos, "use `sqrt`", "`isqrt` needs an integer") }
         return t
     }
-    if name in ["sqrt", "sin", "cos", "tan", "asin", "acos", "atan", "exp", "log2", "log10", "atan2"] {
-        let n = if name == "atan2" { 2 } else { 1 }
+    if name in ["sqrt", "sin", "cos", "tan", "asin", "acos", "atan", "exp", "log2", "log10", "atan2", "fma"] {
+        let n = if name == "fma" { 3 } elif name == "atan2" { 2 } else { 1 }
         if count(c, e, name, n, n, []) {
             for x in a {
                 c.check_to(x, ty_float, "the argument")

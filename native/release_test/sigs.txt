@@ -80,6 +80,7 @@ failc	void	ptr	noreturn nounwind
 fake_fetch_	void	ptr,ptr,i64,ptr,ptr	nounwind
 fdiv	double	double,double	nounwind
 fetch_	ptr	ptr,ptr,ptr,ptr,double	nounwind
+fetch_now	ptr	ptr,ptr,ptr,ptr,double	nounwind
 ffloorDiv	double	double,double	nounwind
 file_exists	i64	ptr	nounwind
 floatToBig	ptr	double	nounwind
@@ -126,6 +127,7 @@ journal_init	void	ptr	nofree norecurse nosync nounwind willreturn memory(write, 
 journal_kill	void	ptr	nofree norecurse nosync nounwind willreturn memory(none)
 journal_last	i64		nofree norecurse nosync nounwind willreturn memory(read, argmem: none, inaccessiblemem: none)
 journal_open	i1		nofree norecurse nosync nounwind willreturn memory(read, argmem: none, inaccessiblemem: none)
+journal_peek	void	ptr,ptr,ptr	nofree norecurse nosync nounwind willreturn memory(read, argmem: write, inaccessiblemem: none)
 journal_read	ptr	ptr,i64,ptr,ptr,ptr	nounwind
 journal_refuse	void	ptr	noreturn nounwind
 journal_refuse_damaged	void	ptr,ptr,ptr	noreturn nounwind
@@ -238,6 +240,11 @@ ord	i64	ptr	nounwind
 overflow	void		noreturn nounwind
 parse_float	ptr	ptr	nounwind
 parse_int	ptr	ptr	nounwind
+play_differs	void	i64,ptr	noreturn nounwind
+play_next	void	ptr	nounwind
+play_ready	i1	i64	nofree norecurse nosync nounwind willreturn memory(read, inaccessiblemem: none)
+play_req_info	void	i64,ptr,ptr,ptr	nounwind
+play_step	i64	ptr	nounwind
 pw_begin_check	ptr	ptr,ptr	nounwind
 pw_begin_hash	ptr	ptr	nounwind
 pw_check	i64	ptr	nofree norecurse nosync nounwind willreturn memory(argmem: read)
@@ -255,6 +262,50 @@ read_file	ptr	ptr	nounwind
 read_line_	ptr		nounwind
 read_lines_	ptr		nounwind
 read_type	ptr	ptr	nounwind
+rec_answer	void	i64,i64,ptr	nounwind
+rec_answering	void	i64	nofree norecurse nosync nounwind memory(readwrite, argmem: read, inaccessiblemem: none)
+rec_args	ptr		nounwind
+rec_bytes	void	ptr,i64	nounwind
+rec_date	void	ptr	nofree norecurse nosync nounwind willreturn memory(readwrite, inaccessiblemem: none)
+rec_done	void	i64,ptr,i1	nounwind
+rec_enter	void	i64,i64	nounwind
+rec_env	i1	ptr,ptr	nounwind
+rec_env_put	void	ptr,ptr	nounwind
+rec_every	i64	i64	nounwind
+rec_failed	void	ptr	nounwind
+rec_fault	i1	i64	nounwind
+rec_fetch	ptr	ptr,ptr,ptr,ptr,double	nounwind
+rec_file	i1	i32,ptr,ptr,ptr	nounwind
+rec_file_put	void	i32,ptr,i64,ptr,i64	nounwind
+rec_finish	void		nounwind
+rec_hash	i64	ptr,i64	nofree norecurse nosync nounwind memory(argmem: read)
+rec_io	i64	i64	nounwind
+rec_known	ptr	i32	nounwind
+rec_leave	void	i64	nounwind
+rec_loop	void		nounwind
+rec_loop_end	void		nounwind
+rec_opened	void		nounwind
+rec_path_fail	void	ptr,i64	noreturn nounwind
+rec_req	i64	i64,ptr,i64,ptr,i64,i64	nounwind
+rec_salt	void	ptr	nounwind
+rec_sent	void	ptr	nounwind
+rec_serve	ptr	ptr	nounwind
+rec_sha	ptr	ptr,ptr	nounwind
+rec_start	void		nounwind
+rec_step	void	i64	nounwind
+rec_stop	void		nounwind
+rec_sync	void	i1	nounwind
+rec_table_all	ptr	ptr,i64,ptr	nounwind
+rec_table_count	i64	ptr,i64,ptr	nounwind
+rec_table_find	ptr	ptr,i64,ptr	nounwind
+rec_table_get	ptr	ptr,i64	nounwind
+rec_table_list	ptr	ptr	nounwind
+rec_table_next	ptr	ptr,ptr	nounwind
+rec_text	void	i32,ptr	nounwind
+rec_time	void	ptr,ptr	nounwind
+rec_token	ptr	i64	nounwind
+rec_turn	void	i1	nounwind
+rec_wrote	void	ptr,i64	nounwind
 remove_file	void	ptr	nounwind
 reversed	ptr	ptr	nounwind
 roots_read	i64	ptr,ptr	nounwind

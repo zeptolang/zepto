@@ -10,7 +10,7 @@
 // with the headers of Linux and with the calls in native/rt.
 #define SYS_X86_LIST(X) \
     X(20, 291, epoll_create1) X(21, 233, epoll_ctl) X(22, 281, epoll_pwait) X(25, 72, fcntl) X(29, 16, ioctl) X(32, 73, flock) \
-    X(34, 258, mkdirat) X(35, 263, unlinkat) X(37, 265, linkat) X(38, 264, renameat) X(46, 77, ftruncate) X(53, 268, fchmodat) X(56, 257, openat) \
+    X(32, 73, flock) X(34, 258, mkdirat) X(35, 263, unlinkat) X(37, 265, linkat) X(38, 264, renameat) X(46, 77, ftruncate) X(53, 268, fchmodat) X(56, 257, openat) \
     X(57, 3, close) X(59, 293, pipe2) X(61, 217, getdents64) X(62, 8, lseek) X(63, 0, read) X(64, 1, write) X(65, 19, readv) \
     X(66, 20, writev) X(67, 17, pread64) X(68, 18, pwrite64) X(73, 271, ppoll) X(74, 289, signalfd4) X(78, 267, readlinkat) X(79, 262, newfstatat) \
     X(80, 5, fstat) X(82, 74, fsync) X(83, 75, fdatasync) X(93, 60, exit) X(94, 231, exit_group) X(101, 35, nanosleep) \

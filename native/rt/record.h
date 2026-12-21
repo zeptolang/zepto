@@ -25,9 +25,10 @@ enum { REC_TOKEN = 4, REC_HASH = 6, REC_CHECK = 7, REC_STDIN = 8 };
 void rec_time(i64 *s, i64 *ns);           // what the clock gave; played back: what it gave then
 Str *rec_known(int kind);                 // played back: the recorded text; recording: 0
 Str *rec_token(i64 n);                    // the same for random_token(n)
+void rec_salt(u8 *p);                     // played back, for a hash that is not in the recording: 16 bytes, always the same
 void rec_text(int kind, Str *s);          // recording: keeps the text
 void rec_failed(Str *why);                // played back: a run failed for a reason that nobody caught
-void rec_wrote(const u8 *line, i64 n);    // played back: a line went to the data file
+void rec_wrote(const u8 *line, i64 n);    // a line goes to the data file
 Str *rec_sha(Str *s, Str *sum);           // before sha256 with sum 0: the recorded sum, or 0; after it with the sum
 bool rec_env(Str *name, Str **v);         // played back: true, and the value
 void rec_env_put(Str *name, Str *v);
@@ -64,7 +65,7 @@ void rec_sent(Str *payload);      // send() in a stream
 void rec_step(i64 flags);         // send() and sleep() are over: 1 the stream ends, 2 it had begun, 4 with 500
 void rec_sync(bool lost);
 void rec_stop(void);              // SIGTERM
-enum { REC_CLOSE = 1, REC_ERR = 2, REC_CHUNKED = 4, REC_BIG = 8, REC_UNKEPT = 16 }; // flags of rec_req
+enum { REC_CLOSE = 1, REC_ERR = 2, REC_CHUNKED = 4, REC_BIG = 8, REC_UNKEPT = 16, REC_MASKED = 32 }; // flags of rec_req
 
 // --- playing back; web.c drives it with these ---
 

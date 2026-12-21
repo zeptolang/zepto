@@ -149,3 +149,28 @@ test "the typed tree has the conversions and the unwrapped optionals" {
     assert "2:12 lambda t=fn(int) -> int r=int free=a@1:8" in typed_lines("fn add(a: int) -> fn(int) -> int {\n    return (b: int) => a + b\n}\nfn main() {}")
     assert "6:13 int t=int c=opt>int?" in ls
 }
+
+test "fma typechecks three floats, int promotion, function values, shadowing and errors" {
+    assert errors("fn main() {\n    let x: float = fma(1.5, 2.5, 3.5)\n    let y: float = fma(2, 3, 4)\n    let z: float = fma(2, 3.0, 4)\n    print(x, y, z)\n}") == []
+    let ls = typed_lines("fn main() {\n    let y = fma(2, 3.0, 4)\n    print(y)\n}")
+    assert "2:13 call t=float f=builtin fma(float,float,float) a=2:17:int=2,2:20:float=3.0,2:25:int=4" in ls
+    assert "2:17 int t=int c=float>float" in ls
+    assert "2:25 int t=int c=float>float" in ls
+    # Arity, named arguments, wrong types, bare name
+    assert errors("fn main() {\n    print(fma())\n}") == ["2:11 `fma` takes 3 argument(s), not 0"]
+    assert errors("fn main() {\n    print(fma(1.0, 2.0))\n}") == ["2:11 `fma` takes 3 argument(s), not 2"]
+    assert errors("fn main() {\n    print(fma(1.0, 2.0, 3.0, 4.0))\n}") == ["2:11 `fma` takes 3 argument(s), not 4"]
+    assert errors("fn main() {\n    print(fma(1.0, 2.0, c=3.0))\n}") == ["2:11 `fma` takes 3 argument(s), not 2"]
+    assert errors("fn main() {\n    print(fma(1.0, 2.0, 3.0, c=4.0))\n}") == ["2:30 `fma` has no named argument `c`"]
+    assert errors("fn main() {\n    print(fma(\"a\", 2.0, 3.0))\n}") == ["2:15 the argument should be float, but it is str"]
+    assert errors("fn main() {\n    print(fma(1.0, big(2), 3.0))\n}") == ["2:20 the argument should be float, but it is big"]
+    assert errors("fn f(x: float?) {\n    print(fma(x, 2.0, 3.0))\n}\nfn main() {}") == ["2:15 the argument should be float, but it is float?"]
+    assert errors("fn main() {\n    let f = fma\n    print(f)\n}") == ["2:13 the built-in function `fma` needs arguments here"]
+    # Function values (exact float and int->float conversion) and wrong-arity function value
+    assert errors("fn main() {\n    let f: fn(float, float, float) -> float = fma\n    let g: fn(int, int, int) -> float = fma\n    print(f(1.0, 2.0, 3.0), g(2, 3, 4))\n}") == []
+    assert errors("fn main() {\n    let h: fn(float, float) -> float = fma\n    print(h(1.0, 2.0))\n}") == ["2:40 `fma` takes 3 argument(s), not 2"]
+    # Local variable, user function and global shadowing
+    assert errors("fn main() {\n    let fma = 42\n    print(fma + 1)\n}") == []
+    assert errors("fn fma(x: int) -> int {\n    return x + 1\n}\nfn main() {\n    print(fma(5))\n}") == []
+    assert errors("let fma = 10\nfn main() {\n    print(fma(1, 2, 3))\n}") == ["3:11 int is not a function"]
+}

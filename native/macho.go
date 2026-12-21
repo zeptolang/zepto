@@ -34,9 +34,16 @@ func buildMachO(p *program, rt *rtImage) ([]byte, error) {
 	m := p.m
 	textSize := uint64(len(p.text)) * 4
 	// The runtime's adrp instructions need it at the same offset in a 4 KB page as in its image.
+	// If ld placed rt.data on a 64 KB boundary right after rt.textEnd, align rtAt to a 16 KB page
+	// so __TEXT and __RTDATA do not share a macOS page.
 	rtAt := alignUp(machoHead+textSize, 0x1000)
 	textEnd := alignUp(rtAt+rt.textEnd, machoPage)
 	rtData := (rtAt + rt.data) &^ (machoPage - 1)
+	if rtData < textEnd {
+		rtAt = alignUp(machoHead+textSize, machoPage)
+		textEnd = alignUp(rtAt+rt.textEnd, machoPage)
+		rtData = (rtAt + rt.data) &^ (machoPage - 1)
+	}
 	if rtData < textEnd {
 		return nil, fmt.Errorf("native: the parts of the runtime image are too close for 16 KB pages")
 	}

@@ -11,7 +11,7 @@ sh "$here/build.sh" "$out/harness" 2>/dev/null && sh "$here/build.sh" "$out/harn
 python3 "$here/compare.py" "$1" "$blob" "$out/harness" -q | tail -2
 python3 "$here/compare.py" "$1" "$blob" "$out/harness-asan" -q | tail -2
 python3 "$here/more.py" "$1" "$blob" "$out/harness" damage=2000
-python3 "$here/more.py" "$1" "$blob" "$out/harness-asan" only=damage,pem,push,upload,raw,roots,hold damage=20000
+python3 "$here/more.py" "$1" "$blob" "$out/harness-asan" only=damage,pem,push,upload,early,raw,roots,hold damage=20000
 # the list of blocked keys is that of Go
 src=$(go env GOROOT 2>/dev/null)/src/crypto/x509/verify.go
 if [ -f "$src" ]; then

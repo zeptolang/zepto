@@ -1,5 +1,5 @@
 """more.py SERVER BLOB HARNESS [only=NAME,..] [damage=N] [loop=N]: what a list of cases cannot show."""
-import collections, concurrent.futures, hashlib, os, socket, subprocess, sys, time
+import collections, concurrent.futures, hashlib, os, socket, ssl, struct, subprocess, sys, threading, time
 from common import Server, ask, request
 
 opts = dict(a.split("=") for a in sys.argv[4:])
@@ -207,7 +207,214 @@ def roots():
     check("roots", said == ["ERR", "OK", "OK", "ERR"], "unknown, then added, then broken (the old ones stay), then taken out: " + " ".join(said))
 
 
-for f in (fresh, norandom, blocked, roots, pem, raw, openssl, upload, push, echo, hold, many, damage, loop):
+def early():
+    """Early answers over HTTPS during 200 KB and 10 MB uploads (TLS 1.3 and TLS 1.2)."""
+    pem = s.dir + "/localhost.pem"
+
+    def read_head(c):
+        c.settimeout(3.0)
+        b = b""
+        while b"\r\n\r\n" not in b:
+            x = c.recv(4096)
+            if not x:
+                break
+            b += x
+        return b
+
+    def read_cl_body(c, first):
+        head, _, rest = first.partition(b"\r\n\r\n")
+        cl = 0
+        for ln in head.split(b"\r\n"):
+            if ln.lower().startswith(b"content-length:"):
+                cl = int(ln.split(b":", 1)[1].strip())
+        got = len(rest)
+        while got < cl:
+            x = c.recv(65536)
+            if not x:
+                break
+            got += len(x)
+        return got
+
+    class EarlySrv:
+        def __init__(self, handler, tls_ver=None):
+            self.ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            self.ctx.load_cert_chain(pem, pem)
+            if tls_ver is not None:
+                self.ctx.minimum_version = tls_ver
+                self.ctx.maximum_version = tls_ver
+            self.sock = socket.socket()
+            self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            self.sock.bind(("127.0.0.1", 0))
+            self.sock.listen(32)
+            self.port = self.sock.getsockname()[1]
+            self.handler = handler
+            self.stop_ev = threading.Event()
+            self.conns = 0
+            self.lock = threading.Lock()
+            threading.Thread(target=self._loop, daemon=True).start()
+
+        def _loop(self):
+            self.sock.settimeout(0.1)
+            while not self.stop_ev.is_set():
+                try:
+                    raw, _ = self.sock.accept()
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                with self.lock:
+                    self.conns += 1
+                threading.Thread(target=self._run, args=(raw,), daemon=True).start()
+
+        def _run(self, raw):
+            c = None
+            try:
+                raw.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                c = self.ctx.wrap_socket(raw, server_side=True)
+                self.handler(c, self.stop_ev)
+            except OSError:
+                pass
+            finally:
+                try:
+                    if c:
+                        c.close()
+                    else:
+                        raw.close()
+                except OSError:
+                    pass
+
+        def close(self):
+            self.stop_ev.set()
+            self.sock.close()
+
+    def h_413_close(c, stop):
+        read_head(c)
+        c.sendall(b"HTTP/1.1 413 Payload Too Large\r\nConnection: close\r\nContent-Length: 3\r\n\r\nbig")
+
+    def h_413_shut_rd(c, stop):
+        read_head(c)
+        socket.socket.shutdown(c, socket.SHUT_RD)
+        c.sendall(b"HTTP/1.1 413 Payload Too Large\r\nConnection: close\r\nContent-Length: 3\r\n\r\nbig")
+
+    def h_413_rst(c, stop):
+        read_head(c)
+        c.sendall(b"HTTP/1.1 413 Payload Too Large\r\nConnection: close\r\nContent-Length: 3\r\n\r\nbig")
+        c.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+
+    def h_413_mid(c, stop):
+        b = read_head(c)
+        _, _, rest = b.partition(b"\r\n\r\n")
+        got = len(rest)
+        while got < (256 << 10):
+            x = c.recv(65536)
+            if not x:
+                break
+            got += len(x)
+        c.sendall(b"HTTP/1.1 413 Payload Too Large\r\nConnection: close\r\nContent-Length: 3\r\n\r\nbig")
+
+    def h_413_split(c, stop):
+        read_head(c)
+        c.sendall(b"HTTP/1.1 413 Payload Too Large\r\nConnection: close\r\nContent-Length: 100000\r\n\r\n")
+        for _ in range(5):
+            time.sleep(0.01)
+            c.sendall(b"e" * 20000)
+
+    def h_200_close(c, stop):
+        read_head(c)
+        c.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 5\r\n\r\nearly")
+
+    def h_200_ka(c, stop):
+        read_head(c)
+        c.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nearly")
+        stop.wait(2)
+
+    def h_duplex_200(c, stop):
+        b = read_head(c)
+        c.sendall(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+        got = read_cl_body(c, b)
+        msg = str(got).encode()
+        c.sendall(b"%x\r\n%s\r\n0\r\n\r\n" % (len(msg), msg))
+
+    def h_100_drain(c, stop):
+        b = read_head(c)
+        c.sendall(b"HTTP/1.1 100 Continue\r\n\r\n")
+        got = read_cl_body(c, b)
+        msg = str(got).encode()
+        c.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s" % (len(msg), msg))
+
+    def h_103_413(c, stop):
+        read_head(c)
+        c.sendall(b"HTTP/1.1 103 Early Hints\r\nLink: <a>\r\n\r\n")
+        time.sleep(0.02)
+        c.sendall(b"HTTP/1.1 413 Payload Too Large\r\nConnection: close\r\nContent-Length: 3\r\n\r\nbig")
+
+    def h_close_no_resp(c, stop):
+        read_head(c)
+
+    b200k = "A" * 200000
+    b2m = "A" * (2 << 20)
+    b10m = "A" * (10 << 20)
+    srvs = {
+        "413_13": EarlySrv(h_413_close, ssl.TLSVersion.TLSv1_3 if getattr(ssl, "HAS_TLSv1_3", False) else None),
+        "413_12": EarlySrv(h_413_close, ssl.TLSVersion.TLSv1_2),
+        "shut_rd": EarlySrv(h_413_shut_rd),
+        "rst": EarlySrv(h_413_rst),
+        "mid": EarlySrv(h_413_mid),
+        "split": EarlySrv(h_413_split),
+        "200c": EarlySrv(h_200_close),
+        "200k": EarlySrv(h_200_ka),
+        "duplex": EarlySrv(h_duplex_200),
+        "e100": EarlySrv(h_100_drain),
+        "e103_413": EarlySrv(h_103_413),
+        "cnr": EarlySrv(h_close_no_resp),
+    }
+    try:
+        lines = [
+            request("https://localhost:%d/a" % srvs["413_13"].port, "POST", b10m, "5"),
+            request("https://localhost:%d/b" % srvs["413_12"].port, "POST", b10m, "5"),
+            request("https://localhost:%d/c" % srvs["shut_rd"].port, "POST", b200k, "5"),
+            request("https://localhost:%d/d" % srvs["shut_rd"].port, "POST", b10m, "5"),
+            request("https://localhost:%d/e" % srvs["rst"].port, "POST", b10m, "5"),
+            request("https://localhost:%d/f" % srvs["mid"].port, "POST", b10m, "5"),
+            request("https://localhost:%d/g" % srvs["split"].port, "POST", b10m, "5"),
+            request("https://localhost:%d/h" % srvs["200c"].port, "POST", b10m, "5"),
+            request("https://localhost:%d/i1" % srvs["200k"].port, "POST", b10m, "5"),
+            request("https://localhost:%d/i2" % srvs["200k"].port, "GET", "", "5"),
+            request("https://localhost:%d/j" % srvs["duplex"].port, "POST", b2m, "5"),
+            request("https://localhost:%d/k" % srvs["e100"].port, "POST", b2m, "5"),
+            request("https://localhost:%d/l" % srvs["e103_413"].port, "POST", b10m, "5"),
+            request("https://localhost:%d/m" % srvs["cnr"].port, "POST", b10m, "5"),
+        ]
+        got = ask([harness, blob, "cases"], lines, s.env)
+        bad = []
+        if len(got) != len(lines):
+            bad.append("count=%d/%d" % (len(got), len(lines)))
+        else:
+            checks = [
+                ("413-10MB-tls13", got[0][:3] == ("OK", 413, b"big")),
+                ("413-10MB-tls12", got[1][:3] == ("OK", 413, b"big")),
+                ("413-200KB-shut-rd", got[2][:3] == ("OK", 413, b"big")),
+                ("413-10MB-shut-rd", got[3][:3] == ("OK", 413, b"big")),
+                ("413-10MB-rst", got[4][:3] == ("OK", 413, b"big")),
+                ("413-10MB-mid-upload", got[5][:3] == ("OK", 413, b"big")),
+                ("413-10MB-split-100KB", got[6][:3] == ("OK", 413, b"e" * 100000)),
+                ("200-10MB-close", got[7][:3] == ("OK", 200, b"early")),
+                ("200-10MB-ka-no-reuse", got[8][:3] == ("OK", 200, b"early") and got[9][:3] == ("OK", 200, b"early") and srvs["200k"].conns == 2),
+                ("duplex-200-2MB", got[10][:3] == ("OK", 200, str(2 << 20).encode())),
+                ("100-drain-2MB", got[11][:3] == ("OK", 200, str(2 << 20).encode())),
+                ("103-then-413-10MB", got[12][:3] == ("OK", 413, b"big")),
+                ("close-no-resp-10MB", got[13][0] == "ERR" and "rules of TLS ()" not in got[13][1]),
+            ]
+            for i, (label, ok) in enumerate(checks):
+                if not ok:
+                    bad.append("%s: %r" % (label, got[i] if i < 9 else got[i + 1]))
+        check("early", not bad, "13 HTTPS early-answer cases (incl. 10 MB uploads)" if not bad else "; ".join(bad)[:240])
+    finally:
+        for srv in srvs.values():
+            srv.close()
+
+
+for f in (fresh, norandom, blocked, roots, pem, raw, openssl, upload, early, push, echo, hold, many, damage, loop):
     if not only or f.__name__ in only:
         f()
 s.stop()

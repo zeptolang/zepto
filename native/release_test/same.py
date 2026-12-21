@@ -3,6 +3,7 @@
 program whose stderr differs only in these counts as "LINES"; LINES=0 does not look at them).
 usage: [TARGET=linux/amd64] RT=DIR same.py zepto WORKDIR tests|models|FILE.zepto... [VARIANT...]      variants: ll lto c (default: ll)
 Every program runs with its .in (a FILE.zepto also with FILE-*.in) or nothing; models are the programs that models wrote, with up to INPUTS (12) inputs.
+Exit status 1 if a program differs, or with CHECK=1 if something is not proved.
 """
 import argparse, base64, glob, json, os, re, subprocess, sys, threading, time
 from collections import Counter
@@ -138,3 +139,4 @@ for v in variants:
     if ok: print(f'   build: median {ok[len(ok) // 2]:.2f} s, worst {ok[-1]:.2f} s; running: own {sum(r[v][3] for _, r in rs):.1f} s, release {sum(r[v][4] for _, r in rs):.1f} s')
 if emulator_again: print('runs repeated because the emulator fell over (SIGSEGV, empty stderr):', sum(emulator_again.values()))
 print('load', os.getloadavg())
+if any(r[v][0] not in ('same', 'refused', 'too slow') for v in variants for _, r in rs) or os.environ.get('CHECK') and any(unproved[v] for v in variants): sys.exit(1)

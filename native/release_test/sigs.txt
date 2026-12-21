@@ -79,7 +79,7 @@ failStatus	void	i64,ptr	noreturn nounwind
 failc	void	ptr	noreturn nounwind
 fake_fetch_	void	ptr,ptr,i64,ptr,ptr	nounwind
 fdiv	double	double,double	nounwind
-fetch_	ptr	ptr,ptr,ptr,ptr,double	nounwind
+fetch_	ptr	ptr,ptr,ptr,ptr,double,i64	nounwind
 fetch_now	ptr	ptr,ptr,ptr,ptr,double	nounwind
 ffloorDiv	double	double,double	nounwind
 file_exists	i64	ptr	nounwind

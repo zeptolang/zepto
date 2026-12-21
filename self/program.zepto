@@ -20,7 +20,8 @@ fn diag_pos(p: Pos) -> Pos {
 }
 
 struct Diags {
-    list: [Report] = []
+    list: [Report] = []  # the errors
+    warnings: [Report] = []  # shown by check, and only for a program without errors
 
     fn add(self, p: Pos, help: str, msg: str) {
         self.add2(p, "", Pos(0, 0), help, msg)
@@ -40,13 +41,27 @@ struct Diags {
     fn cause(self, p: Pos) {
         let q = diag_pos(p)
         for x in self.list {
-            if x.pos.file == q.file and x.pos.line == q.line and x.pos.col == q.col { x.cause = true }
+            if x.pos.file == q.file and x.pos.line == q.line and x.pos.col == q.col {
+                x.cause = true
+            }
         }
     }
 
-    # sorted lists the errors as they are shown: the causes first, then by place.
+    # warn adds a warning, once per place: `a and b and c` is looked at as a whole and in parts.
+    fn warn(self, p: Pos, help: str, msg: str) {
+        if not any([pos_key(w.pos) == pos_key(p) for w in self.warnings]) {
+            self.warnings.append(Report(p, msg, help))
+        }
+    }
+
+    # kind is what in_order lists.
+    fn kind(self) -> str {
+        return if len(self.list) > 0 { "error" } else { "warning" }
+    }
+
+    # in_order lists the errors, or the warnings if there are none, as they are shown: the causes first, then by place.
     fn in_order(self) -> [Report] {
-        return sorted(self.list, key=r => (not r.cause, r.pos.file, r.pos.line, r.pos.col))
+        return sorted(if len(self.list) > 0 { self.list } else { self.warnings }, key=r => (not r.cause, r.pos.file, r.pos.line, r.pos.col))
     }
 
     # json writes all errors as one JSON list, in the same order, as `zepto check --json` does. An error
@@ -61,7 +76,7 @@ struct Diags {
             if e.also != "" {
                 msg += f" ({e.also} {files[e.also_pos.file].name}:{e.also_pos.line}:{e.also_pos.col})"
             }
-            out.append(f"{{\"file\":{json_text(file)},\"line\":{line},\"col\":{col},\"severity\":\"error\",\"message\":{json_text(msg)},\"help\":{json_text(e.help)}}}")
+            out.append(f"{{\"file\":{json_text(file)},\"line\":{line},\"col\":{col},\"severity\":\"{self.kind()}\",\"message\":{json_text(msg)},\"help\":{json_text(e.help)}}}")
         }
         return "[" + ",".join(out) + "]"
     }
@@ -94,13 +109,13 @@ struct Diags {
         for i, e in enumerate(shown) {
             if i == limit {
                 let n = sum([1 + len(a) for a in again[limit:]])
-                out.append(if n == 1 { "... and 1 more error\n" } else { f"... and {n} more errors\n" })
+                out.append(if n == 1 { f"... and 1 more {self.kind()}\n" } else { f"... and {n} more {self.kind()}s\n" })
                 break
             }
             if e.no_pos {
                 out.append(f"error: {e.msg}\n")
             } else {
-                out.append(f"{files[e.pos.file].name}:{e.pos.line}:{e.pos.col}: error: {e.msg}\n")
+                out.append(f"{files[e.pos.file].name}:{e.pos.line}:{e.pos.col}: {self.kind()}: {e.msg}\n")
                 let ls = lines[e.pos.file]
                 if 1 <= e.pos.line <= len(ls) {
                     let l = ls[e.pos.line - 1].rstrip("\r").replace("\t", " ")
@@ -206,8 +221,8 @@ fn add_prelude(prog: Program, text: str) {
 }
 
 let client_prelude = """
-fn fetch(url: str, method: str = "GET", body: str = "", headers: {str: str} = {}, timeout: float = 10.0) -> Response {
-    return __fetch(url, method, body, headers, timeout)
+fn fetch(url: str, method: str = "GET", body: str = "", headers: {str: str} = {}, timeout: float = 10.0, public: bool = false) -> Response {
+    return __fetch(url, method, body, headers, timeout, public)
 }
 fn fake_fetch(prefix: str, response: Response) {
     __fake_fetch(prefix, response.body, response.status, response.type, response.headers)
@@ -355,6 +370,7 @@ fn checked(prog: Program, files: [Source], dir: bool, src: str, hint: fn(str) ->
     } elif len(m.decl.params) > 0 or prune(m.decl.t!.ret!).k != KVoid {
         c.d.add(m.decl.pos, "use `exit(code)` to set the exit status", "`main` takes no parameters and returns nothing")
     }
+    early_answers(c)
     return c
 }
 

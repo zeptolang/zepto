@@ -101,7 +101,7 @@ static void loop(const char *url, int n, bool close_it) {
         } else {
             void *m = new_headers();
             if (close_it) map_set(m, (u64)S("Connection"), (u64)S("close"));
-            fetch_(str_c(url), S("GET"), S(""), m, 10);
+            fetch_(str_c(url), S("GET"), S(""), m, 10, 0);
         }
         try_top = 0;
         arena_give(a);

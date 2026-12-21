@@ -30,6 +30,7 @@ typedef struct SArena {
     u16 live[ARENA_PAGES];
     u8 from[ARENA_PAGES]; // there is no room in the words of a.mark before this one
     u64 free[ARENA_PAGES / 64], waiting[ARENA_PAGES / 64]; // pages
+    u64 idle[ARENA_PAGES / 64], given[ARENA_PAGES / 64];   // free since the last visit of give_back; without memory
     struct SArena *anext, *abefore; // the arenas that have free pages
     struct SArena *wnext;           // the arenas that have pages with waiting blocks
     bool listed, wlisted;
@@ -44,7 +45,7 @@ static u32 inverse[NSIZES]; // 2^32 / size, rounded up
 static u16 count[NSIZES];   // blocks on a page
 static u8 *room[NSIZES];    // the first page with room
 static SArena *with_pages, *with_waiting, *spare;
-static u64 st_used, st_waiting, st_mapped, st_most;
+static u64 st_used, st_waiting, st_mapped, st_most, st_given;
 
 #define ARENA_OF(p) ((SArena *)((u64)(p) & ~(ALIGN - 1)))
 #define PAGE_OF(p) (((u64)(p) & (ALIGN - 1)) >> PAGE_SHIFT)
@@ -99,8 +100,13 @@ static void unmap_arena(SArena *a) {
     memmove(store_arenas + lo, store_arenas + lo + 1, (store_narenas - lo - 1) * sizeof(Arena *));
     store_narenas--;
     st_mapped -= a->a.npages * PAGE;
+    for (u64 w = 0; w < ARENA_PAGES / 64; w++) st_given -= (u64)__builtin_popcountll(a->given[w]) * PAGE;
     rt_arena_changes++;
     sys_munmap(a, a->a.npages * PAGE);
+}
+
+static void advise(SArena *a, u64 first, u64 n, i64 linux, i64 darwin) {
+    sys_call(233, 75, (i64)((u8 *)a + first * PAGE), (i64)(n * PAGE), rt_os ? darwin : linux, 0, 0, 0);
 }
 
 static void list_arena(SArena *a) {
@@ -147,10 +153,14 @@ static u8 *take_pages(u64 n, u8 state) {
         list_arena(a);
         first = HEAD_PAGES;
     }
+    bool given = false;
     for (u64 p = first; p < first + n; p++) {
-        a->free[p >> 6] &= ~((u64)1 << (p & 63));
+        u64 bit = (u64)1 << (p & 63);
+        if (a->given[p >> 6] & bit) given = true, st_given -= PAGE;
+        a->free[p >> 6] &= ~bit, a->idle[p >> 6] &= ~bit, a->given[p >> 6] &= ~bit;
         a->a.state[p] = p == first ? state : P_CONT, a->a.back[p] = (u16)(p - first);
     }
+    if (given && rt_os) advise(a, first, n, 0, 8); // MADV_FREE_REUSE: macOS counts them again
     if ((a->a.free_pages -= (u16)n) == 0) unlist_arena(a);
     return (u8 *)a + first * PAGE;
 }
@@ -380,6 +390,29 @@ static bool sweep_page(SArena *a, u64 pg) {
     return false;
 }
 
+// Gives the memory of free pages back to the system if they were already free at the last visit. Every collection visits a
+// few arenas and makes a few calls, so this takes no time that anybody notices, whatever the size of the tables.
+static void give_back(void) {
+    static i64 at;
+    i64 calls = 0;
+    for (i64 k = 0; k < 32 && k < store_narenas && calls < 32; k++) {
+        if (++at >= store_narenas) at = 0;
+        SArena *a = (SArena *)store_arenas[at];
+        if (a->a.npages != ARENA_PAGES || a->a.free_pages < 8) continue;
+        for (u64 p = HEAD_PAGES, n; p < ARENA_PAGES && calls < 32; p += n) {
+            n = 1;
+#define GIVE(p) ((a->free[(p) >> 6] & a->idle[(p) >> 6] & ~a->given[(p) >> 6]) >> ((p) & 63) & 1)
+            if (!GIVE(p)) continue;
+            while (p + n < ARENA_PAGES && GIVE(p + n)) n++;
+#undef GIVE
+            advise(a, p, n, 4, 7); // MADV_DONTNEED, MADV_FREE_REUSABLE
+            calls++, st_given += n * PAGE;
+            for (u64 q = p; q < p + n; q++) a->given[q >> 6] |= (u64)1 << (q & 63);
+        }
+        for (u64 w = 0; w < ARENA_PAGES / 64; w++) a->idle[w] = a->free[w];
+    }
+}
+
 void store_sweep(void) {
     SArena *a = with_waiting, *next;
     with_waiting = 0;
@@ -398,10 +431,11 @@ void store_sweep(void) {
             if (a->a.free_pages) free_large(a, HEAD_PAGES);
         } else drop_if_empty(a);
     }
+    give_back();
 }
 
 void store_stats(void) {
-    Str *s = rt_sprintf("tables: %d bytes in rows, values and indexes, %d bytes at most, %d of them wait for a collection, %d bytes mapped\n",
-                        (i64)st_used, (i64)st_most, (i64)st_waiting, (i64)st_mapped);
+    Str *s = rt_sprintf("tables: %d bytes in rows, values and indexes, %d bytes at most, %d of them wait for a collection, %d bytes of the system\n",
+                        (i64)st_used, (i64)st_most, (i64)st_waiting, (i64)(st_mapped - st_given));
     sys_write(2, s->p, s->len);
 }

@@ -51,6 +51,9 @@ struct NG {
     tops: {str} = set()  # functions and methods at the top, by fn_key
     gids: {str} = set()  # the ids of global variables
     fn_syms: {str: Sym} = {}  # the Sym of a function declared inside another, by fn_key
+    table_syms: {str: str} = {}  # TableDecl data symbols, by table name
+    schema_seen: {str} = set()  # named types already recorded in schema_types
+    schema_types: [(str, str)] = []  # TypeDecl entries for ProgramDecl
 
     # --- nodes ---
 
@@ -192,7 +195,9 @@ struct NG {
 
     fn call(self, sym: str, ret: Type?, args: [int]) -> int {
         let i = Ins("call", sym=sym, args=args)
-        if ret != none and prune(ret).k != KVoid and prune(ret).k != KNever { i.dst = self.reg(ret) }
+        if ret != none and prune(ret).k != KVoid and prune(ret).k != KNever {
+            i.dst = self.reg(ret)
+        }
         self.emit(i)
         return i.dst
     }
@@ -425,6 +430,9 @@ struct NG {
     }
 
     fn try_stmt(self, p: Pos, body: Block, handler: Block) {
+        let tbls = has_tables(self)
+        let saved_changing = no_reg
+        if tbls { saved_changing = self.rt("tables_changing", ty_int, []) }
         let at = self.f.frame_words
         self.f.frame_words += 22
         let i = Ins("frame", new_reg(self.f, 0), imm=at)
@@ -441,6 +449,7 @@ struct NG {
         self.tries.pop()
         self.jmp(after)
         self.enter(cb)
+        if tbls { self.rt("table_give_up", none, [saved_changing]) }
         let ts = self.c.try_syms.get(pos_key(p))
         if ts != none { self.declare(ts.id, ty_str, msg) }
         self.block(handler, no_reg)
@@ -696,9 +705,7 @@ struct NG {
             let kind, ct = cs[n - 1]
             if n == 1 and kind == "float" {
                 match e {
-                    IntLit(_, v) => {
-                        if self.tyof(e).k == KInt { return (float(int(v)), 1) }
-                    }
+                    IntLit(_, v) => { if self.tyof(e).k == KInt { return (float(int(v)), 1) } }
                     _ => {}
                 }
             }
@@ -755,7 +762,9 @@ struct NG {
                 }
             }
             Binary(_, op, l, r) => {
-                if not is_float or self.vty(l).k != KFloat or op != "+" and op != "-" and op != "*" { return (0.0, 0) }
+                if not is_float or self.vty(l).k != KFloat or op != "+" and op != "-" and op != "*" {
+                    return (0.0, 0)
+                }
                 if self.const_float(e) == none { return (0.0, 0) }
                 let lv, kl = self.gck(l, self.nconv(l))
                 let rv, kr = self.gck(r, self.nconv(r))
@@ -842,7 +851,11 @@ struct NG {
                 self.mov(res, lv.r)
                 let more = self.new_block()
                 let dn = self.new_block()
-                if op == "and" { self.br(res, more, dn) } else { self.br(res, dn, more) }
+                if op == "and" {
+                    self.br(res, more, dn)
+                } else {
+                    self.br(res, dn, more)
+                }
                 self.enter(more)
                 let rv = self.expr(r)
                 if rv.r != no_reg { self.mov(res, rv.r) }
@@ -882,6 +895,8 @@ struct NG {
             if name == "inf" { return NVal(self.fconst(inf), t) }
             let v = variant_named(self, name, t)
             if v != none and len(v.fields) == 0 { return NVal(variant_obj(self, v!), t) }
+            let tb = table_ident_inner(self, e)
+            if tb != none { return NVal(self.rt("table_list", t, [table_addr(self, tb!)]), t) }
             fail(refuse(f"`{name}`"))
         }
         let sym = s!
@@ -1041,7 +1056,9 @@ struct NG {
             }
             return self.set(c, false, self.rt("strCmp", ty_int, [l.r, r.r]), self.konst(0))
         }
-        if t.k == KBig { return self.set(c, false, self.rt("cmpBig", ty_int, [l.r, r.r]), self.konst(0)) }
+        if t.k == KBig {
+            return self.set(c, false, self.rt("cmpBig", ty_int, [l.r, r.r]), self.konst(0))
+        }
         if op == "==" or op == "!=" {
             if direct(t) and t.k != KTuple { return self.set(c, false, l.r, r.r) }
             let eq = self.rt("rt_eq", ty_bool, [self.desc(t), self.word(l), self.word(r)])
@@ -1196,7 +1213,9 @@ fn go_where(name: str) -> str {
 # hashable and direct are those of types.go and gen.go: values compared as one word.
 fn n_hashable(x: Type) -> bool {
     let t = prune(x)
-    if t.k == KInt or t.k == KFloat or t.k == KBool or t.k == KStr or t.k == KVar or t.k == KErr { return true }
+    if t.k == KInt or t.k == KFloat or t.k == KBool or t.k == KStr or t.k == KVar or t.k == KErr {
+        return true
+    }
     if t.k == KEnum { return all([len(v.fields) == 0 for v in t.edecl!.variants]) }
     if t.k == KTuple { return all([n_hashable(a) for a in t.args]) }
     return false

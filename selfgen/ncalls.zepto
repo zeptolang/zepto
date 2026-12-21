@@ -25,7 +25,9 @@ fn plain_args(g: NG, e: Expr) -> [Expr] {
         Call(_, callee, args, named) => {
             match callee {
                 Field(_, x, name, _) => {
-                    if len(args) == 2 and is_none(args[1]) and name == "get" and g.vty(x).k == KMap { return args[:1] }
+                    if len(args) == 2 and is_none(args[1]) and name == "get" and g.vty(x).k == KMap {
+                        return args[:1]
+                    }
                     if name == "split" and len(args) == 1 and len(named) == 1 and named[0].name == "maxsplit" and g.vty(x).k == KStr {
                         return args + [named[0].x]
                     }
@@ -64,7 +66,11 @@ fn argv_of(g: NG, e: Expr) -> [Expr] {
                 let mname = callee_name(callee)
                 if g.vty(recv[0]).k == KList and mname == "sort" {
                     let key = n("key")
-                    return recv + [given(n("reverse"), g.syn_bool(false))] + if key != none { [key!] } else { [] }
+                    return recv + [given(n("reverse"), g.syn_bool(false))] + if key != none {
+                        [key!]
+                    } else {
+                        []
+                    }
                 }
                 return recv + a
             }
@@ -80,21 +86,49 @@ fn argv_of(g: NG, e: Expr) -> [Expr] {
                 let extra = n(if name == "to_json" { "indent" } else { "base" })
                 return a + if extra != none { [extra!] } else { [] }
             }
-            if name == "serve" { return [given(n("port"), g.syn_int(0)), given(n("data"), g.syn_str("")), given(n("max_body"), g.syn_int(1000000)), given(n("host"), g.syn_str("127.0.0.1"))] }
-            if name == "random_token" { return [if len(a) > 0 { a[0] } else { given(n("length"), g.syn_int(32)) }] }
+            if name == "serve" {
+                return [given(n("port"), g.syn_int(0)), given(n("data"), g.syn_str("")), given(n("max_body"), g.syn_int(1000000)), given(n("host"), g.syn_str("127.0.0.1"))]
+            }
+            if name == "call" {
+                let body = given(n("body"), g.syn_str(""))
+                let token = given(n("token"), g.syn_str(""))
+                let headers = given(n("headers"), g.mk(MapLit(g.syn_pos(), [], []), map_of(ty_str, ty_str)))
+                return [a[0], a[1], body, token, headers]
+            }
+            if name == "random_token" {
+                return [if len(a) > 0 { a[0] } else { given(n("length"), g.syn_int(32)) }]
+            }
             if name == "len" { return a[:1] }
-            if name == "enumerate" { return [a[0], if len(a) > 1 { a[1] } else { given(n("start"), g.syn_int(0)) }] }
+            if name == "enumerate" {
+                return [a[0], if len(a) > 1 { a[1] } else { given(n("start"), g.syn_int(0)) }]
+            }
             if name == "sorted" {
                 let key = n("key")
-                return [a[0], given(n("reverse"), g.syn_bool(false))] + if key != none { [key!] } else { [] }
+                return [a[0], given(n("reverse"), g.syn_bool(false))] + if key != none {
+                    [key!]
+                } else {
+                    []
+                }
             }
             if name == "min" or name == "max" {
                 let key = n("key")
                 let el = g.tyof(e)
                 if len(a) > 1 and expr_key(e) not in g.c.best_calls { return a }
-                let first = if len(a) == 1 { a[0] } else { g.mk(ListLit(g.syn_pos(), a), list_of(el)) }
+                let first = if len(a) == 1 {
+                    a[0]
+                } else {
+                    g.mk(ListLit(g.syn_pos(), a), list_of(el))
+                }
                 let d = n("default")
-                return [first] + if d != none { [d!] } else { [] } + if key != none { [key!] } else { [] }
+                return [first] + if d != none {
+                    [d!]
+                } else {
+                    []
+                } + if key != none {
+                    [key!]
+                } else {
+                    []
+                }
             }
             if name == "pow" and len(a) == 2 {
                 pow_convs(g, a, g.tyof(e))
@@ -118,8 +152,12 @@ fn call_form(g: NG, e: Expr) -> str {
                 Ident(fp, name) => {
                     let s = g.sym_at(fp, name)
                     if s != none { return if s.decl != none { "program" } else { "value" } }
-                    if is_builtin(name) and not (is_variant_name(g, name) or struct_named(g, name) != none) { return "builtin" }
-                    if is_variant_name(g, name) or struct_named(g, name) != none { return "program" }
+                    if is_builtin(name) and not (is_variant_name(g, name) or struct_named(g, name) != none) {
+                        return "builtin"
+                    }
+                    if is_variant_name(g, name) or struct_named(g, name) != none {
+                        return "program"
+                    }
                     if is_builtin(name) { return "builtin" }
                 }
                 Field(_, x, name, _) => {
@@ -129,13 +167,19 @@ fn call_form(g: NG, e: Expr) -> str {
                                 for en in g.c.prog.enums {
                                     if en.name == xname { return "program" }
                                 }
+                                if table_by_name(g, xname) != none { return "program" }
                             }
                         }
                         _ => {}
                     }
                     let xt = g.vty(x)
-                    if xt.k == KStr or xt.k == KList or xt.k == KMap or xt.k == KSet { return "method" }
-                    if xt.k == KStruct and name == "copy" and not any([q.name == "copy" for q in xt.sdecl!.fields]) { return "copy" }
+                    if xt.k == KStr or xt.k == KList or xt.k == KMap or xt.k == KSet {
+                        return "method"
+                    }
+                    if xt.k == KStruct and xt.sdecl!.table and name == "delete" { return "copy" }
+                    if xt.k == KStruct and name == "copy" and not any([q.name == "copy" for q in xt.sdecl!.fields]) {
+                        return "copy"
+                    }
                 }
                 _ => {}
             }
@@ -164,6 +208,7 @@ fn struct_named(g: NG, name: str) -> StructDecl? {
 fn call_expr(g: NG, e: Expr, t: Type) -> NVal {
     match e {
         Call(p, callee, args, named) => {
+            if expr_key(e) in g.c.in_row_calls { return in_row_call(g, e, t) }
             let info = g.c.calls.get(call_key(p, len(args)))
             let argv = g.argv(e)
             let regs = () => [v.r for v in g.operands(argv)]
@@ -171,8 +216,29 @@ fn call_expr(g: NG, e: Expr, t: Type) -> NVal {
                 let m = info.method!
                 return NVal(g.call(g.fnames[fn_key(m)], prune(m.t!).ret!, regs()), t)
             }
+            if "l" in g.flags(e) and len(argv) == 1 {
+                let tb = table_ident(g, argv[0])
+                if tb != none {
+                    return NVal(g.rt("table_count", ty_int, [table_addr(g, tb!), g.konst(0), g.konst(0)]), ty_int)
+                }
+            }
             match callee {
                 Field(_, px, pname, _) => {
+                    match px {
+                        Ident(xp, xname) => {
+                            if g.sym_at(xp, xname) == none {
+                                let tb = table_by_name(g, xname)
+                                if tb != none { return n_table_call(g, pname, named, argv, tb!, t) }
+                            }
+                        }
+                        _ => {}
+                    }
+                    let ptb = expr_table(g, px)
+                    if ptb != none and pname == "delete" {
+                        let r = g.expr(px).r
+                        g.rt("table_delete", none, [table_addr(g, ptb!), r])
+                        return NVal(no_reg, ty_void)
+                    }
                     if is_partial(g, px) { return partial_call(g, px, pname, args) }  # body.has(...), body.apply(...)
                 }
                 _ => {}
@@ -230,15 +296,21 @@ fn call_expr(g: NG, e: Expr, t: Type) -> NVal {
             if is_id and id_sym != none and id_sym.decl != none {
                 let d = id_sym.decl!
                 let name = g.fnames.get(fn_key(d))
-                if name != none and fn_key(d) in g.tops { return NVal(g.call(name!, prune(d.t!).ret!, regs()), t) }
+                if name != none and fn_key(d) in g.tops {
+                    return NVal(g.call(name!, prune(d.t!).ret!, regs()), t)
+                }
                 let a = g.operands(argv)
                 return call_fnval(g, g.expr(callee).r, a, t)
             }
             let vo = variant_of(g, e, t)
             if is_id and id_sym == none and is_builtin(id_name) and vo == none and not (t.k == KStruct and t.sdecl!.name == id_name) {
-                if id_name == "print" or id_name == "eprint" { return print_call(g, argv, named, id_name) }
+                if id_name == "print" or id_name == "eprint" {
+                    return print_call(g, argv, named, id_name)
+                }
                 if id_name == "str" { return NVal(to_str(g, g.expr(argv[0])), t) }
-                if (id_name == "list" or id_name == "set") and len(argv) == 0 { return empty_of(g, t) }
+                if (id_name == "list" or id_name == "set") and len(argv) == 0 {
+                    return empty_of(g, t)
+                }
                 return template(g, e, id_name, argv, t)
             }
             if vo != none {
@@ -295,12 +367,12 @@ fn to_str(g: NG, v: NVal) -> int {
 fn print_call(g: NG, argv: [Expr], named: [NamedArg], name: str) -> NVal {
     let n = len(argv) - 2
     let a = g.operands(argv)
-    if len(named) > 0 and named[0].name == "end" {
-        a[n], a[n + 1] = a[n + 1], a[n]
-    }
+    if len(named) > 0 and named[0].name == "end" { a[n], a[n + 1] = a[n + 1], a[n] }
     for i in range(n) {
         let k = prune(a[i].t).k
-        if name == "eprint" or k != KStr and k != KInt and k != KFloat and k != KBool { a[i] = NVal(to_str(g, a[i]), ty_str) }
+        if name == "eprint" or k != KStr and k != KInt and k != KFloat and k != KBool {
+            a[i] = NVal(to_str(g, a[i]), ty_str)
+        }
     }
     if name == "eprint" {
         for i in range(n) {
@@ -313,7 +385,15 @@ fn print_call(g: NG, argv: [Expr], named: [NamedArg], name: str) -> NVal {
     for i in range(n) {
         if i > 0 { g.rt("rt_out_str", none, [a[n].r]) }
         let k = prune(a[i].t).k
-        let fname = if k == KStr { "rt_out_str" } elif k == KInt { "rt_out_int" } elif k == KFloat { "rt_out_float" } else { "rt_out_bool" }
+        let fname = if k == KStr {
+            "rt_out_str"
+        } elif k == KInt {
+            "rt_out_int"
+        } elif k == KFloat {
+            "rt_out_float"
+        } else {
+            "rt_out_bool"
+        }
         g.rt(fname, none, [a[i].r])
     }
     g.rt("rt_out_str", none, [a[n + 1].r])

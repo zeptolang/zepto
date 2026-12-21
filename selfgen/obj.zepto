@@ -235,14 +235,14 @@ fn variant_of(g: NG, e: Expr, t: Type) -> Variant? {
     match e {
         Call(p, callee, args, _) => {
             match callee {
-                Ident(fp, fname) => {
-                    if g.sym_at(fp, fname) == none { name = fname }
-                }
+                Ident(fp, fname) => { if g.sym_at(fp, fname) == none { name = fname } }
                 Field(_, x, fname, _) => {
                     match x {
                         Ident(xp, xname) => {
                             let info = g.c.calls.get(call_key(p, len(args)))
-                            if g.sym_at(xp, xname) == none and (info == none or info.method == none) { name = fname }
+                            if g.sym_at(xp, xname) == none and (info == none or info.method == none) {
+                                name = fname
+                            }
                         }
                         _ => {}
                     }
@@ -350,7 +350,9 @@ fn ptest(g: NG, q: Pattern, v0: NVal, fail_b: int) {
         g.brc(0, g.load(v.r, 0, ty_int).r, no_reg, variant_index(vr), ok, fail_b)
         g.enter(ok)
         for i, sub in enumerate(q.subs) {
-            if i < len(vr.fields) { ptest(g, sub, g.load(v.r, 8 * (i + 1), prune(vr.fields[i].t!)), fail_b) }
+            if i < len(vr.fields) {
+                ptest(g, sub, g.load(v.r, 8 * (i + 1), prune(vr.fields[i].t!)), fail_b)
+            }
         }
     } elif q.kind == "tuple" {
         for i, sub in enumerate(q.subs) {
@@ -398,7 +400,9 @@ fn pbind(g: NG, q: Pattern, v0: NVal, set_v: bool) {
     } elif q.kind == "variant" {
         let vr = q.variant!
         for i, sub in enumerate(q.subs) {
-            if i < len(vr.fields) { pbind(g, sub, g.load(v.r, 8 * (i + 1), prune(vr.fields[i].t!)), set_v) }
+            if i < len(vr.fields) {
+                pbind(g, sub, g.load(v.r, 8 * (i + 1), prune(vr.fields[i].t!)), set_v)
+            }
         }
     } elif q.kind == "tuple" {
         for i, sub in enumerate(q.subs) {
@@ -427,7 +431,9 @@ fn field_expr(g: NG, e: Expr, x: Expr, name: str, t: Type) -> NVal {
                 for en in g.c.prog.enums {
                     if en.name == xname {
                         for v in en.variants {
-                            if v.name == name and len(v.fields) == 0 { return NVal(variant_obj(g, v), t) }
+                            if v.name == name and len(v.fields) == 0 {
+                                return NVal(variant_obj(g, v), t)
+                            }
                         }
                     }
                 }
@@ -435,15 +441,16 @@ fn field_expr(g: NG, e: Expr, x: Expr, name: str, t: Type) -> NVal {
         }
         _ => {}
     }
-    if n != none { return g.load(g.expr(x).r, 8 * n!, t) }
+    let br = g.c.borrowed.get(k, false)
+    if n != none { return own(g, e, br, g.load(g.expr(x).r, 8 * n!, t)) }
     let st = g.vty(x)
     if st.k != KStruct or g.c.partial_fields.get(k, false) {
         fail(refuse(f"`.{name}` of {st.str()}"))
     }
     let i = field_index(st.sdecl!, name)
     let v = g.load(g.expr(x).r, 8 * i, prune(st.sdecl!.fields[i].t!))
-    if g.c.unwraps.get(k, false) { return g.unwrap(v) }
-    return v
+    if g.c.unwraps.get(k, false) { v = g.unwrap(v) }
+    return own(g, e, br, v)
 }
 
 # --- type descriptions of structs and enums ---
@@ -468,7 +475,9 @@ fn desc_named(g: NG, t: Type, key: str) -> str {
         if g.json_parse {
             for i, f in enumerate(fs) {
                 if f.def != none { rel(sym, 24 + 16 * len(fs) + 8 * i, default_fn(g, sd, f)) }
-                if f.te != none and has_rule(g, f.te!) and not sd.table { rel(sym, 24 + 24 * len(fs) + 8 * i, check_fn(g, sd, f)) }
+                if f.te != none and has_rule(g, f.te!) and not sd.table {
+                    rel(sym, 24 + 24 * len(fs) + 8 * i, check_fn(g, sd, f))
+                }
             }
         }
         return sym
@@ -529,9 +538,7 @@ fn check_fn(g: NG, s: StructDecl, f: Param) -> str {
             g.nsyn += 1
             let x = f"x {g.nsyn}"
             g.start(name, [(x, ty_int)], ty_int)
-            let ret = (m: int) => {
-                g.emit(Ins("ret", a=m))
-            }
+            let ret = (m: int) => { g.emit(Ins("ret", a=m)) }
             rules(g, f.te!, prune(f.t!), g.unword(g.vars[x], prune(f.t!)), ret)
             ret(g.konst(0))
         })
@@ -601,15 +608,25 @@ fn rules(g: NG, te: TypeExpr, t0: Type, x: NVal, fail_fn: fn(int)) {
                 check(g.rt("rule_time", ty_int, [x.r, g.konst(if format == "datetime" { 1 } else { 0 }), g.str(msg)]))
             } elif t.k == KStr {
                 check(g.rt("rule_size", ty_int, [g.rt("rt_runecount", ty_int, [x.r]), bound(lo_s, "0"), bound(hi_s, "-1"), g.str("character")]))
-                if pattern != "" { fail(refuse("the pattern of a rule (regular expressions)")) }
+                if pattern != "" {
+                    check(g.rt("rule_pattern", ty_int, [x.r, g.str(regex_program(pattern)), g.str("must match " + pattern)]))
+                }
             } elif t.k == KInt or t.k == KFloat {
                 let lo = [g.konst(0), g.konst(0)]
                 let hi = [g.konst(0), g.konst(0)]
                 for i, s in enumerate([lo_s, hi_s]) {
                     if s == "" { continue }
                     let r = [g.konst(1), g.konst(0)]
-                    if t.k == KInt { r[1] = g.konst(rule_int(s)) } else { r[1] = g.konst(float_bits(rule_float(s))) }
-                    if i == 0 { lo = r } else { hi = r }
+                    if t.k == KInt {
+                        r[1] = g.konst(rule_int(s))
+                    } else {
+                        r[1] = g.konst(float_bits(rule_float(s)))
+                    }
+                    if i == 0 {
+                        lo = r
+                    } else {
+                        hi = r
+                    }
                 }
                 let fname = if t.k == KInt { "rule_range_int" } else { "rule_range_float" }
                 check(g.rt(fname, ty_int, [g.word(x), lo[0], lo[1], hi[0], hi[1]]))

@@ -88,7 +88,11 @@ fn constant_globals(g: NG) -> {str} {
         let_syms(let_pat(l), syms)
     }
     for s in syms {
-        if n_immutable(s.t) { consts.add(s.id) } else { consts.discard(s.id) }
+        if n_immutable(s.t) {
+            consts.add(s.id)
+        } else {
+            consts.discard(s.id)
+        }
     }
     let w = Walk((s: Stmt) => {
         match s {
@@ -122,6 +126,9 @@ fn constant_globals(g: NG) -> {str} {
     for ev in p.everys {
         w.expr(ev.x)
         w.block(ev.body)
+    }
+    for m in p.migrates {
+        w.block(m.body)
     }
     for d in field_defaults(g) {
         w.expr(d)
@@ -191,7 +198,17 @@ struct ReadCheck {
     }
 
     fn walk(self) -> Walk {
-        return Walk((s: Stmt) => self.ok, (e: Expr) => {
+        return Walk((s: Stmt) => {
+            match s {
+                AssignS(_, targets, _, _) => {
+                    for t in targets {
+                        if row_field_info(self.g, t) != none { self.ok = false }
+                    }
+                }
+                _ => {}
+            }
+            return self.ok
+        }, (e: Expr) => {
             let g = self.g
             match e {
                 Ident(p, name) => {
@@ -210,9 +227,7 @@ struct ReadCheck {
                         }
                     }
                 }
-                Field(_, _, _, _) => {
-                    if expr_key(e) in g.c.fn_values { self.ok = false }
-                }
+                Field(_, _, _, _) => { if expr_key(e) in g.c.fn_values { self.ok = false } }
                 _ => {}
             }
             return self.ok
@@ -520,7 +535,11 @@ fn n_partial_field(g: NG, e: Expr, x: Expr, name: str) -> NVal {
     g.br(g.load(g.load(p, 8, ty_int).r, 8 * i, ty_int).r, sent, nb)
     g.enter(sent)
     let v = g.load(g.load(p, 0, ty_int).r, 8 * i, ft)
-    if ft.k == KOpt { g.mov(res, v.r) } else { g.mov(res, g.wrap_opt(v)) }
+    if ft.k == KOpt {
+        g.mov(res, v.r)
+    } else {
+        g.mov(res, g.wrap_opt(v))
+    }
     g.jmp(done)
     g.enter(nb)
     g.mov(res, g.konst(0))
@@ -564,6 +583,7 @@ fn partial_call(g: NG, x: Expr, name: str, args: [Expr]) -> NVal {
     }
     if name == "apply" {
         let to = g.vty(argv[1]).sdecl!
+        if to.table { g.rt("table_before", none, [table_addr(g, to), a[1].r]) }
         for i, fd in enumerate(s.fields) {
             let j = field_index(to, fd.name)
             let at = prune(fd.t!)
@@ -573,10 +593,15 @@ fn partial_call(g: NG, x: Expr, name: str, args: [Expr]) -> NVal {
             g.br(g.load(has, 8 * i, ty_int).r, yes, next)
             g.enter(yes)
             let v = g.load(val, 8 * i, at)
-            if bt.k == KOpt and at.k != KOpt { g.store(a[1].r, 8 * j, g.wrap_opt(v)) } else { g.store(a[1].r, 8 * j, v.r) }
+            if bt.k == KOpt and at.k != KOpt {
+                g.store(a[1].r, 8 * j, g.wrap_opt(v))
+            } else {
+                g.store(a[1].r, 8 * j, v.r)
+            }
             g.jmp(next)
             g.enter(next)
         }
+        if to.table { g.rt("table_after", none, [table_addr(g, to), a[1].r]) }
         return NVal(no_reg, ty_void)
     }
     fail(refuse(f"`.{name}` of a partial value"))

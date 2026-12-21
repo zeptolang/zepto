@@ -72,7 +72,7 @@ RULES = [
     ("a function value in a global forgets what may be none", "expr.zepto", '''    if c.early { c.forget_absent() }''', ''),
     # the order of globals
     ("methods `str` of printed values count in the order of globals", "order.zepto", '''            if m.name == "str" and m.has_self and len(m.params) == 0 { self.r.strs.append(m) }''', ''),
-    ("call and serve run the routes", "order.zepto", '''                                self.r.fns.extend(self.c.route_fns)''', ''),
+    ("call and serve run the routes", "order.zepto", '''                                self.r.fns.extend(self.c.route_fns.values())''', ''),
     ("a call of a function value: globals used early", "order.zepto", '''                if runs and expr_key(x) in self.c.value_calls { self.r.value = true }''', ''),
     ("a function value given to a built-in", "order.zepto", '''                        if not (b and given) { self.r.value = true }''', ''),
     ("values only written down come first", "order.zepto", '''            order = [i for i in order if not late(i)] + [i for i in order if late(i)]''', ''),

@@ -1,0 +1,108 @@
+# Differential tests for `-> Events`, `send()`, and `sleep()` (Go 0.2.5 vs native).
+# With 2 args [port, data] (webdiff.py): skips live streaming so SHUT_WR stays deterministic.
+# With 3rd arg "live" (webcoro.py): exercises full live SSE streaming, sleeps, disconnects, and SIGTERM.
+
+let LIVE = len(args()) > 2
+let ended_caught = 0
+let stream_finished = 0
+
+struct Msg {
+    n: int
+    text: str
+}
+
+route GET "/empty" () -> Events {
+}
+
+route GET "/multi" () -> Events {
+    if not LIVE { return }
+    send("hello")
+    send("named body", event="greet")
+    send("a\nb\r\nc\rd")
+    send("")
+    send(Msg(1, "x"))
+    send([1, 2, 3])
+    send(42)
+    send({"k": "v", "ok": "yes"})
+    send("Z" * 3000, event="big")
+}
+
+route GET "/fail_before" () -> Events {
+    fail(404, "missing stream")
+}
+
+route GET "/fail_after" () -> Events {
+    if not LIVE { return }
+    send("first")
+    fail(404, "too late")
+}
+
+route GET "/bad_event" () -> Events {
+    send("x", event="a\nb")
+}
+
+route GET "/param/{n}" (n: int(1..10)) -> Events {
+    if not LIVE { return }
+    send(f"p={n}")
+}
+
+route GET "/slow/{ms}" (ms: int(0..5000)) -> Events {
+    if not LIVE { return }
+    send("start")
+    sleep(float(ms) / 1000.0)
+    send("done")
+}
+
+route GET "/fast/{id}" (id: int) -> str {
+    return f"fast-{id}"
+}
+
+route GET "/sleep_zero" () -> Events {
+    if not LIVE { return }
+    sleep(0.0)
+    send("after0")
+}
+
+route GET "/bad_sleep" () -> Events {
+    sleep(-1.0)
+}
+
+route GET "/bad_send_normal" () -> str {
+    send("nope")
+    return "unreachable"
+}
+
+route GET "/bad_sleep_normal" () -> str {
+    sleep(0.01)
+    return "unreachable"
+}
+
+route GET "/try_disconnect" () -> Events {
+    if not LIVE { return }
+    try {
+        for i in range(200) {
+            send(f"tick-{i}")
+            sleep(0.04)
+        }
+    } catch e {
+        ended_caught += 1
+    }
+    stream_finished += 1
+}
+
+route GET "/forever" () -> Events {
+    if not LIVE { return }
+    send("ready")
+    while true {
+        sleep(1.0)
+        send("tick")
+    }
+}
+
+route GET "/state" () -> str {
+    return f"caught={ended_caught} finished={stream_finished}"
+}
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1])
+}

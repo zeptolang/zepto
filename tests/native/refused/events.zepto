@@ -1,9 +1,0 @@
-# Zepto 0.2.2: a route that sends events is refused natively ("native: routes that send events ... is not supported yet").
-route GET "/live" () -> Events {
-    send("hi")
-    sleep(0.1)
-}
-
-fn main() {
-    serve(port=8080, data="d")
-}

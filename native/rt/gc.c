@@ -42,7 +42,24 @@ static u64 since_gc, threshold = MIN_HEAP, live_bytes;
 static u64 st_collections, st_allocated, st_mapped, st_max_live;
 static u8 *roots[3][2];
 static u8 *stack_top;
+static RtStack *gc_stacks;
 static i64 hint; // where the search for a free page starts
+
+void rt_gc_set_stack(u8 *top) { stack_top = top; }
+
+void rt_gc_stack_add(RtStack *s) {
+    s->prev = 0;
+    s->next = gc_stacks;
+    if (gc_stacks) gc_stacks->prev = s;
+    gc_stacks = s;
+}
+
+void rt_gc_stack_del(RtStack *s) {
+    if (s->prev) s->prev->next = s->next;
+    else if (gc_stacks == s) gc_stacks = s->next;
+    if (s->next) s->next->prev = s->prev;
+    s->prev = s->next = 0;
+}
 
 typedef struct Item {
     u8 *p;
@@ -167,13 +184,13 @@ static bool ar_held[AR_N];
 bool rt_in_arena(const void *p) { return ar_base && (u64)p - (u64)ar_base < AR_N * AR_SIZE; }
 
 i64 rt_arena_begin(void) {
-    if (!ar_base && !(ar_base = sys_mmap(AR_N * AR_SIZE))) return -1;
+    if (!ar_base && !(ar_base = sys_mmap(AR_N * AR_SIZE))) return rt_arena_cur = -1;
     for (i64 i = 0; i < AR_N; i++)
         if (!ar_held[i]) {
             ar_held[i] = true, ar_used[i] = 0;
             return rt_arena_cur = i;
         }
-    return -1; // all held: the request allocates from the heap
+    return rt_arena_cur = -1; // all held: the request allocates from the heap
 }
 
 void rt_cat_forget(u8 *lo, u8 *hi); // strings.c: its buffers of s += x in the range
@@ -276,7 +293,20 @@ static void mark(u64 w) {
     if (!a->atomic[pg]) push(obj, size);
 }
 
-static void scan(u8 *from, u8 *to) {
+#if defined(__SANITIZE_ADDRESS__)
+#define GC_NO_ASAN __attribute__((no_sanitize("address")))
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define GC_NO_ASAN __attribute__((no_sanitize("address")))
+#else
+#define GC_NO_ASAN
+#endif
+#else
+#define GC_NO_ASAN
+#endif
+
+GC_NO_ASAN static void scan(u8 *from, u8 *to) {
+    if (!from || from >= to) return;
     for (u64 *p = (u64 *)((u64)from & ~7ull); (u8 *)p + 8 <= to; p++) mark(*p);
 }
 
@@ -351,9 +381,11 @@ static void sweep(void) {
 }
 
 // rt_gc_from is called by rt_gc with the callee-saved registers stored at sp.
-void rt_gc_from(u8 *sp) {
+__attribute__((used)) void rt_gc_from(u8 *sp) {
     st_collections++;
-    scan(sp, stack_top);
+    if (stack_top && sp < stack_top) scan(sp, stack_top);
+    for (RtStack *s = gc_stacks; s; s = s->next)
+        if (s->saved_sp && (u8 *)s->saved_sp < s->hi) scan((u8 *)s->saved_sp, s->hi);
     for (int i = 0; i < 2; i++) scan(roots[i][0], roots[i][1]);
     for (i64 h = 0; h < AR_N; h++) // the memory of the requests that are held
         if (ar_held[h]) scan(ar_base + h * AR_SIZE, ar_base + h * AR_SIZE + ar_used[h]);
@@ -371,13 +403,24 @@ void rt_gc_from(u8 *sp) {
     since_gc = 0;
 }
 
-__asm__(".text\n.globl rt_gc\n.hidden rt_gc\n.type rt_gc,%function\n"
-        "rt_gc:\n"
-        "  stp x29, x30, [sp, #-96]!\n  mov x29, sp\n"
-        "  stp x19, x20, [sp, #16]\n  stp x21, x22, [sp, #32]\n  stp x23, x24, [sp, #48]\n"
-        "  stp x25, x26, [sp, #64]\n  stp x27, x28, [sp, #80]\n"
-        "  mov x0, sp\n  bl rt_gc_from\n"
-        "  ldp x29, x30, [sp], #96\n  ret\n");
+#ifdef __APPLE__
+#define GC_ASM \
+    ".text\n.globl _rt_gc\n.private_extern _rt_gc\n.p2align 2\n_rt_gc:\n" \
+    "  stp x29, x30, [sp, #-96]!\n  mov x29, sp\n" \
+    "  stp x19, x20, [sp, #16]\n  stp x21, x22, [sp, #32]\n  stp x23, x24, [sp, #48]\n" \
+    "  stp x25, x26, [sp, #64]\n  stp x27, x28, [sp, #80]\n" \
+    "  mov x0, sp\n  bl _rt_gc_from\n" \
+    "  ldp x29, x30, [sp], #96\n  ret\n"
+#else
+#define GC_ASM \
+    ".text\n.globl rt_gc\n.hidden rt_gc\n.type rt_gc,%function\nrt_gc:\n" \
+    "  stp x29, x30, [sp, #-96]!\n  mov x29, sp\n" \
+    "  stp x19, x20, [sp, #16]\n  stp x21, x22, [sp, #32]\n  stp x23, x24, [sp, #48]\n" \
+    "  stp x25, x26, [sp, #64]\n  stp x27, x28, [sp, #80]\n" \
+    "  mov x0, sp\n  bl rt_gc_from\n" \
+    "  ldp x29, x30, [sp], #96\n  ret\n"
+#endif
+__asm__(GC_ASM);
 
 void rt_gc_stats(void) {
     rt_gc();

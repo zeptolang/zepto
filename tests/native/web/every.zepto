@@ -1,0 +1,31 @@
+# Differential tests for `every SECONDS { ... }` (Go 0.2.5 vs native).
+# With 2 args [port, data] (webdiff.py): period is 3600s so responses & stderr stay deterministic.
+# With 3rd/4th args [port, data, period, fail_period] (webcoro.py): fires periodically and logs errors.
+
+let PERIOD = if len(args()) > 2 { float(args()[2]) } else { 3600.0 }
+let FAIL_PERIOD = if len(args()) > 3 { float(args()[3]) } else { 3600.0 }
+let ticks = 0
+let fail_ticks = 0
+
+every PERIOD {
+    ticks += 1
+}
+
+every FAIL_PERIOD {
+    fail_ticks += 1
+    if fail_ticks <= 2 {
+        fail("scheduled boom")
+    }
+}
+
+route GET "/ticks" () -> str {
+    return f"ticks={ticks} fails={fail_ticks}"
+}
+
+route GET "/ping" () -> str {
+    return "pong"
+}
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1])
+}

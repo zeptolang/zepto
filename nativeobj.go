@@ -1078,23 +1078,22 @@ func (g *ngen) fnValue(f *FnDecl, name string) native.Reg {
 // --- routes (runtime/web.go and the code gen.go's routes writes) ---
 
 // routes writes route_N and bind_N for every route, and the table of routes that web_serve takes
-// (native/rt/web.c): {n, n * {method, path, bind_N, reads}}.
+// (native/rt/web.c): {n, n * {method, path, bind_N, flags}}.
 func (g *ngen) routes() string {
 	rs := g.prog.Routes
-	for _, r := range rs {
-		if r.events {
-			unsupported("routes that send events (`-> Events`)")
-		}
-	}
 	global, constant := globalsOf(g.prog)
 	defaults := fieldDefaults(g.prog)
 	b := make([]byte, 8+32*len(rs))
 	binary.LittleEndian.PutUint64(b, uint64(len(rs)))
-	reads := make([]bool, len(rs))
 	for i, r := range rs {
-		reads[i] = readOnly(r, global, constant, defaults)
-		if reads[i] {
-			binary.LittleEndian.PutUint64(b[8+32*i+24:], 1)
+		var flags uint64
+		if r.events {
+			flags = 2 // ROUTE_EVENTS
+		} else if readOnly(r, global, constant, defaults) {
+			flags = 1 // ROUTE_READS
+		}
+		if flags != 0 {
+			binary.LittleEndian.PutUint64(b[8+32*i+24:], flags)
 		}
 	}
 	sym := g.m.AddData(b)
@@ -1106,6 +1105,26 @@ func (g *ngen) routes() string {
 		at := g.m.DataSym[sym] + 8 + 32*i
 		g.m.DataRel = append(g.m.DataRel, native.DataRel{Off: at, Sym: g.strSym(r.Method)}, native.DataRel{Off: at + 8, Sym: g.strSym(r.Path)},
 			native.DataRel{Off: at + 16, Sym: fmt.Sprintf("bind_%d", i)})
+	}
+	return sym
+}
+
+// everys writes every_N and everyPeriod_N for every `every` block, and the table that web_serve takes
+// (native/rt/web.c): {n, n * {at, period_fn, run_fn}}.
+func (g *ngen) everys() string {
+	es := g.prog.Everys
+	b := make([]byte, 8+24*len(es))
+	binary.LittleEndian.PutUint64(b, uint64(len(es)))
+	sym := g.m.AddData(b)
+	for i, d := range es {
+		run := fmt.Sprintf("every_%d", i)
+		period := fmt.Sprintf("everyPeriod_%d", i)
+		g.function(run, d.fn)
+		g.function(period, d.period)
+		atStr := g.prog.Files[d.Pos.File].Name + ":" + strconv.Itoa(d.Pos.Line)
+		at := g.m.DataSym[sym] + 8 + 24*i
+		g.m.DataRel = append(g.m.DataRel, native.DataRel{Off: at, Sym: g.strSym(atStr)},
+			native.DataRel{Off: at + 8, Sym: period}, native.DataRel{Off: at + 16, Sym: run})
 	}
 	return sym
 }
@@ -1304,6 +1323,21 @@ func (g *ngen) bind(i int, r *RouteDecl) {
 	}
 	g.rt("web_check_query", nil, q)
 	g.rt("web_inside", nil, q, g.konst(1))
+	if r.events {
+		isHead := g.rt("web_events_begin", tyInt, q)
+		run, done := g.f.NewBlock(), g.f.NewBlock()
+		g.br(isHead, done, run)
+		g.enter(run)
+		g.call(g.fnames[r.fn], tyVoid, args...)
+		g.jmp(done)
+		g.enter(done)
+		a := g.rt("web_answer", tyInt, g.konst(200), g.str("text/event-stream"), g.str(""), g.konst(0))
+		i2 := native.NewIns(native.OpRet)
+		i2.A = a
+		g.emit(i2)
+		g.finish()
+		return
+	}
 	ret := prune(r.fn.t.Ret)
 	res := g.call(g.fnames[r.fn], ret, args...)
 	status := int64(r.Status)

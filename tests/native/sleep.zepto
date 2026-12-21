@@ -1,0 +1,21 @@
+# sleep() outside serve(): valid durations and error messages matching Go 0.2.5.
+fn try_sleep(s: float) {
+    try {
+        sleep(s)
+        print("ok", s)
+    } catch e {
+        print("err:", e)
+    }
+}
+
+fn main() {
+    try_sleep(0.0)
+    try_sleep(-0.0)
+    try_sleep(0.005)
+    try_sleep(-0.1)
+    try_sleep(-1.0)
+    try_sleep(0.0 / 0.0)
+    try_sleep(1.0 / 0.0)
+    try_sleep(-1.0 / 0.0)
+    try_sleep(1000000001.0)
+}

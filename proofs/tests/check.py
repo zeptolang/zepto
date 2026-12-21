@@ -11,7 +11,7 @@ import concurrent.futures, importlib.util, os, shutil, subprocess, sys, tempfile
 
 here = os.path.dirname(os.path.abspath(__file__))
 root = os.path.abspath(os.path.join(here, "..", ".."))
-ZCHECK = os.path.join(root, "proofs", ".lake", "build", "bin", "zcheck")
+ZCHECK = os.environ.get("ZCHECK", os.path.join(root, "proofs", ".lake", "build", "bin", "zcheck"))
 
 
 def load(name, path):

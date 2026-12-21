@@ -14,16 +14,20 @@ def Prog.reached (p : Prog) : HashSet Nat := Id.run do
     for t in p.blocks[j]!.exit.next do if !seen.contains t then seen := seen.insert t; todo := t :: todo
   return seen
 
-/-- Step 2: the instructions after `optimize` and those that the code is made of mean the same, started with the same registers. -/
-def checkTidy (f : Fn) : Except String Unit := do
-  let S ← f.after.prog false []
-  let T ← f.tidy.prog false []
+/-- The claims for step 2. -/
+def tidyCuts (f : Fn) (S T : Prog) : Except String Cuts := do
   if f.place2.size ≠ f.after.blocks.size || f.place2[0]? ≠ some (some 0) then throw "no places for the blocks"
   let mut at_ : Array (Option (Nat × Nat)) := Array.replicate T.blocks.size none
   for h : k in [0:f.place2.size] do if let some j := f.place2[k] then at_ := at_.set! j (some (k, 0))
   let alive := S.reached
   let hs := (List.range S.blocks.size).filterMap fun k => if alive.contains k then match S.blocks[k]!.exit with | .enter _ _ _ h => some h | _ => none else none
-  let cs ← stepCuts f f.after f.tidy S T at_ hs
+  stepCuts f f.after f.tidy S T at_ hs
+
+/-- Step 2: the instructions after `optimize` and those that the code is made of mean the same, started with the same registers. -/
+def checkTidy (f : Fn) : Except String Unit := do
+  let S ← f.after.prog false []
+  let T ← f.tidy.prog false []
+  let cs ← tidyCuts f S T
   if !((cs[T.blocks.size - 1]?).join.any fun c => c.facts.isEmpty && c.rel.all fun (l, t) => t == .reg l) then throw "the claims at the start"
   accept S T cs (T.blocks.size - 1) []
 

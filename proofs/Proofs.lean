@@ -5,3 +5,4 @@ import Zepto.Env
 open Zepto
 
 #print axioms checkFn_sound
+#print axioms checkX86_sound

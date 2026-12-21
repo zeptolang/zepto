@@ -86,14 +86,14 @@ def Op2.commutes : Op2 → Bool
   | _ => false
 
 /-- The ways in which floats compare that fulfil a condition: `FRel.bit`. -/
-def Cond.mask : Cond → Nat
+def Cond.mask : Cond → Mask
   | .eq => 2 | .ne => 13 | .lt => 1 | .le => 3 | .gt => 4 | .ge => 6 | .ult | .uge => 0
 
 /-- The mask for the operands the other way round. -/
-def swapMask (m : Nat) : Nat := (m &&& 10) ||| (if m &&& 1 != 0 then 4 else 0) ||| (if m &&& 4 != 0 then 1 else 0)
+def swapMask (m : Mask) : Mask := (m &&& 10) ||| ((m &&& 1) <<< 2) ||| ((m &&& 4) >>> 2)
 
 /-- A float is equal to itself, or NaN. -/
-def mkRel (m : Nat) (a b : Term) : Term :=
+def mkRel (m : Mask) (a b : Term) : Term :=
   if a = b then if m &&& 10 = 0 then .cst 0 else if m &&& 10 = 10 then .cst 1 else .op2 (.frel (m &&& 10)) a b
   else if after a b then .op2 (.frel (swapMask m)) b a else .op2 (.frel m) a b
 
@@ -104,16 +104,19 @@ def log2? (v : W) : Option Nat := let n := v.toNat.log2; if v = 1 <<< n ∧ n < 
 def magic? (m : W) (s : Nat) : Option W :=
   let p := 2 ^ (64 + s)
   let d := (p + m.toNat - 1) / m.toNat
-  if s < 63 ∧ d < 2 ^ 63 ∧ p < m.toNat * d ∧ m.toNat * d ≤ p + 2 ^ (s + 1) then some (BitVec.ofNat 64 d) else none
+  if s < 63 ∧ 2 ^ 63 ≤ m.toNat ∧ d < 2 ^ 63 ∧ p < m.toNat * d ∧ m.toNat * d ≤ p + 2 ^ (s + 1) then some (BitVec.ofNat 64 d) else none
 
-/-- a - b: the quotient by a constant, computed with a multiplication: ((x * m) / 2^64 + x) / 2^s - (x < 0). -/
+/-- ((x * m) / 2^64 + x) / 2^s - (x < 0) for the high half h of a product with x. -/
+def byMagic (x h : Term) (s : W) : Option Term :=
+  match h with
+  | .op2 .smulh y (.cst m) => if y = x ∧ s.toNat < 63 then (magic? m s.toNat).map fun d => .op2 .sdiv x (.cst d) else none
+  | _ => none
+
+/-- a - b: the quotient by a constant, computed with a multiplication. -/
 def mkSub (a b : Term) : Option Term :=
   match a, b with
   | .op2 .sar (.op2 .add p q) (.cst s), .op2 .sar x (.cst v) =>
-    let of (h : Term) : Option Term := match h with
-      | .op2 .smulh y (.cst m) => if y = x ∧ v = 63 ∧ s.toNat < 63 then (magic? m s.toNat).map fun d => .op2 .sdiv x (.cst d) else none
-      | _ => none
-    if q = x then of p else if p = x then of q else none
+    if v ≠ 63 then none else if q = x then byMagic x p s else if p = x then byMagic x q s else none
   | _, _ => none
 
 /-- r = l - l / c * c: the remainder toward zero, as `x86_powers` in `selfx86/tidy.zepto` looks for it. -/
@@ -127,17 +130,21 @@ def mkFloor (a b : Term) : Option Term :=
     if r = .op2 .sub l x ∧ isRem l c r ∧ (log2? c).isSome then some (.op2 .and l (.cst (c - 1))) else none
   | _, _ => none
 
-/-- a >> s: the quotient by 2^s, if a is x with 2^s - 1 added to a negative x. -/
+/-- h is 2^s - 1 if x is negative, else 0. -/
+def isRound (x h : Term) (s : W) : Bool :=
+  match h with
+  | .op2 .shr y (.cst k) => k = 64 - s && 0 < s.toNat && s.toNat < 63 && (y = .op2 .sar x (.cst 63) || (s = 1 && y = x))
+  | _ => false
+
+/-- a >> s: the quotient by 2^s, if a is x and what makes the shift round toward zero. -/
 def mkSar (a : Term) (s : W) : Option Term :=
-  let is (x h : Term) : Bool := match h with
-    | .op2 .shr y (.cst k) => k = 64 - s && 0 < s.toNat && s.toNat < 63 && (y = .op2 .sar x (.cst 63) || (s = 1 && y = x))
-    | _ => false
   match a with
-  | .op2 .add p q => if is p q then some (.op2 .sdiv p (.cst (1 <<< s.toNat))) else if is q p then some (.op2 .sdiv q (.cst (1 <<< s.toNat))) else none
+  | .op2 .add p q =>
+    if isRound p q s then some (.op2 .sdiv p (.cst (1#64 <<< s.toNat))) else if isRound q p s then some (.op2 .sdiv q (.cst (1#64 <<< s.toNat))) else none
   | _ => none
 
-def mkOp2 (o : Op2) (a b : Term) : Term :=
-  let (a, b) := if o.commutes && after a b then (b, a) else (a, b)
+/-- `mkOp2` for operands in their order. -/
+def ruled (o : Op2) (a b : Term) : Term :=
   match o, a, b with
   | .fcmp c, a, b => mkRel c.mask a b
   | .frel m, a, b => mkRel m a b
@@ -155,6 +162,8 @@ def mkOp2 (o : Op2) (a b : Term) : Term :=
     | none, none => mk2 .add a b
   | o, a, b => mk2 o a b
 
+def mkOp2 (o : Op2) (a b : Term) : Term := if o.commutes && after a b then ruled o b a else ruled o a b
+
 /-- The condition of an integer condition of x86-64 after SUB or CMP, and whether its operands change places. -/
 def xCond : Nat → Option (Cond × Bool)
   | 2 => some (.ult, false) | 3 => some (.uge, false) | 4 => some (.eq, false) | 5 => some (.ne, false)
@@ -162,7 +171,7 @@ def xCond : Nat → Option (Cond × Bool)
   | _ => none
 
 /-- How two floats compare if a condition holds after UCOMISD. -/
-def xMask : Nat → Option Nat
+def xMask : Nat → Option Mask
   | 2 => some 9 | 3 => some 6 | 4 => some 10 | 5 => some 5 | 6 => some 11 | 7 => some 4 | 10 => some 8 | 11 => some 7
   | _ => none
 
@@ -205,21 +214,25 @@ def normCond : Term → Term × Bool
   | .op2 (.cmp c) a b => match c with
     | .ne | .ge | .gt | .uge => (.op2 (.cmp c.neg) a b, false)
     | c => (.op2 (.cmp c) a b, true)
-  | .op2 (.frel m) a b => if m ≥ 8 then (.op2 (.frel (15 - m)) a b, false) else (.op2 (.frel m) a b, true)
+  | .op2 (.frel m) a b => if m &&& 8 ≠ 0 then (.op2 (.frel (~~~m)) a b, false) else (.op2 (.frel m) a b, true)
   | t => (t, true)
 
-/-- a if c is not 0, else b. The smaller and the larger of two numbers have one form each. -/
-def mkSel (c a b : Term) : Term :=
-  let (u, s) := normCond c
-  let (a, b) := if s then (a, b) else (b, a)
+/-- u is a condition as `normCond` gives it. The smaller and the larger of two numbers have one form each. -/
+def selNorm (u a b : Term) : Term :=
+  let least (p q : Term) : Term := .op3 .sel (.op2 (.cmp .lt) p q) p q
+  let most (p q : Term) : Term := .op3 .sel (.op2 (.cmp .lt) p q) q p
   match u with
   | .cst v => if v ≠ 0 then a else b
   | .op2 (.cmp r) x y =>
-    if (r = .lt ∨ r = .le) ∧ (a = x ∧ b = y ∨ a = y ∧ b = x) then
-      let (p, q) := if after x y then (y, x) else (x, y)
-      if a = x then .op3 .sel (.op2 (.cmp .lt) p q) p q else .op3 .sel (.op2 (.cmp .lt) p q) q p
+    if r = .lt ∨ r = .le then
+      if a = x ∧ b = y then if after x y then least y x else least x y
+      else if a = y ∧ b = x then if after x y then most y x else most x y
+      else .op3 .sel u a b
     else .op3 .sel u a b
   | u => .op3 .sel u a b
+
+/-- a if c is not 0, else b. -/
+def mkSel (c a b : Term) : Term := if (normCond c).2 then selNorm (normCond c).1 a b else selNorm (normCond c).1 b a
 
 def mk3 (o : Op3) (a b c : Term) : Term :=
   let neg (t : Term) : Term := mkOp2 .xor t (.cst minInt)

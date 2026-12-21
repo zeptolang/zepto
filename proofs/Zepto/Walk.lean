@@ -23,12 +23,12 @@ def Sym.getT (y : Sym) (r : Nat) : Option Term := y.t[r]?
 def Sym.ofS (y : Sym) (t : Term) : Option Term := subst y.getS y.ew y.eh t
 def Sym.ofT (y : Sym) (t : Term) : Option Term := subst y.getT y.ew y.eh t
 
+def Sym.ways (y : Sym) (a b : Term) : Mask := y.facts.foldl (fun r f => match f with
+  | (.op2 (.frel m) a' b', k) => if a' = a ∧ b' = b then r &&& (if k then m else ~~~m) else r
+  | _ => r) 15
+
 /-- How a and b can compare, after all that is known: a mask as in `Op2.frel`. -/
-def Sym.rel (y : Sym) (a b : Term) : Nat :=
-  let go (a b : Term) : Nat := y.facts.foldl (fun r (u, k) => match u with
-    | .op2 (.frel m) a' b' => if a' = a ∧ b' = b then (if k then r &&& m else r &&& (15 - m)) else r
-    | _ => r) 15
-  if a = b then go a b &&& 10 else if after a b then swapMask (go b a) else go a b
+def Sym.rel (y : Sym) (a b : Term) : Mask := if a = b then y.ways a b &&& 10 else if after a b then swapMask (y.ways b a) else y.ways a b
 
 /-- d is known to be neither 0 nor -1. -/
 def small (d : Term) : Term := mkOp2 (.cmp .ult) (.cst 1) (mkOp2 .add d (.cst 1))
@@ -36,20 +36,24 @@ def small (d : Term) : Term := mkOp2 (.cmp .ult) (.cst 1) (mkOp2 .add d (.cst 1)
 def Sym.knows (y : Sym) (u : Term) (b : Bool) : Bool :=
   match u with
   | .cst v => (v != 0) == b
-  | .op2 (.frel m) p q => y.rel p q &&& (if b then 15 - m else m) == 0
+  | .op2 (.frel m) p q => y.rel p q &&& (if b then ~~~m else m) == 0
   | .op3 .divBad h l d => y.facts.contains (u, b) || (!b && h == mkOp2 .sar l (.cst 63) && y.facts.contains (small d, true))
   | _ => y.facts.contains (u, b)
 
+/-- n is the smallest int, as the code asks: n - 1 overflows. -/
+def isMin (n : Term) : Term := mkOp2 .ovfSub n (.cst 1)
+
+/-- `Env.round` under the conditions passed. -/
+def Sym.round (y : Sym) (r : FRel) (o : Op2) (a : Term) : Option Term :=
+  let n := .op1 .cvtt a
+  let w := .op1 .itof n
+  let sign := mkOp2 .shl (mkOp2 .shr a (.cst 63)) (.cst 63)
+  if y.knows (isMin n) true then some a else if !y.knows (isMin n) false then none
+  else if y.rel w a &&& r.bit = 0 then some (mkOp2 .or sign w)
+  else if y.rel w a &&& ~~~r.bit = 0 then some (mkOp2 .or sign (mkOp2 o w (.cst oneF))) else none
+
 /-- What t is under the conditions passed: x86-64 has no instruction for these operations, its code computes each on several ways. -/
 def Sym.reduce (y : Sym) (t : Term) : Term :=
-  let round (r : Nat) (o : Op2) (a : Term) : Term :=
-    let n := .op1 .cvtt a
-    let big := mkOp2 .ovfSub n (.cst 1)
-    if y.knows big true then a else if !y.knows big false then t else
-      let sign := mkOp2 .shl (mkOp2 .shr a (.cst 63)) (.cst 63)
-      let w := .op1 .itof n
-      let m := y.rel w a
-      if m &&& r = 0 then mkOp2 .or sign w else if m &&& (15 - r) = 0 then mkOp2 .or sign (mkOp2 o w (.cst oneF)) else t
   match t with
   | .op2 .sdiv a d => if y.knows (small d) false then mkOp2 .mul a d else t
   | .op2 .fmin a b =>
@@ -60,12 +64,11 @@ def Sym.reduce (y : Sym) (t : Term) : Term :=
     if m &&& 10 = 0 then mk3 .sel (mkRel 4 a b) a b else if m &&& 13 = 0 then mkOp2 .and a b else if m &&& 7 = 0 then mkOp2 .fadd a b else t
   | .op1 .ftoi a =>
     let n := .op1 .cvtt a
-    let big := mkOp2 .ovfSub n (.cst 1)
     let m := y.rel a (.cst 0)
-    if y.knows big false then n else if !y.knows big true then t
+    if y.knows (isMin n) false then n else if !y.knows (isMin n) true then t
     else if m &&& 7 = 0 then .cst 0 else if m &&& 11 = 0 then .op1 .not n else if m &&& 12 = 0 then n else t
-  | .op1 .ffloor a => round 4 .fsub a
-  | .op1 .fceil a => round 1 .fadd a
+  | .op1 .ffloor a => (y.round .gt .fsub a).getD t
+  | .op1 .fceil a => (y.round .lt .fadd a).getD t
   | t => t
 
 /-- `find m k ≠ 0` is known to be b. -/

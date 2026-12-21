@@ -3,7 +3,10 @@ namespace Zepto
 
 abbrev W := BitVec 64
 
-instance : Ord W := ⟨fun a b => compare a.toNat b.toNat⟩
+instance {n} : Ord (BitVec n) := ⟨fun a b => compare a.toNat b.toNat⟩
+
+/-- A set of the four ways in which floats compare (`FRel.bit`). -/
+abbrev Mask := BitVec 4
 
 /-- The conditions of `selfnative/ir.zepto` (`cond_numbers`). -/
 inductive Cond | eq | ne | lt | le | gt | ge | ult | uge
@@ -20,7 +23,7 @@ inductive Op2 | add | sub | mul | smulh | sdiv | and | or | xor | shl | shr | sa
   | nzcvAdd | nzcvSub | nzcvF            -- the flags after ADDS, SUBS, FCMP
   | ovfAdd | ovfSub | ovfMul             -- 1 if the signed result does not fit into 64 bits
   | cmp (c : Cond) | fcmp (c : Cond)     -- 0 or 1
-  | frel (m : Nat)                       -- 1 if m contains how the floats compare (`FRel.bit`), else 0
+  | frel (m : Mask)                      -- 1 if m contains how the floats compare (`FRel.bit`), else 0
   | xfAdd | xfSub | xfMul | xfF          -- the flags of x86-64 after add, sub, imul, ucomisd
 deriving DecidableEq, Repr, Hashable, Ord
 
@@ -56,7 +59,7 @@ def Term.regs : Term → List Nat
 inductive FRel | lt | eq | gt | un
 deriving DecidableEq
 
-def FRel.bit : FRel → Nat | .lt => 1 | .eq => 2 | .gt => 4 | .un => 8
+def FRel.bit : FRel → Mask | .lt => 1 | .eq => 2 | .gt => 4 | .un => 8
 
 def FRel.swap : FRel → FRel | .lt => .gt | .gt => .lt | r => r
 

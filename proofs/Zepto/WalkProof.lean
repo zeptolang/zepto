@@ -100,6 +100,55 @@ theorem Inv.sames (I : Inv cut y ρ ss ts) {a b : List Term} (h : (a.mapM y.ofS)
   rw [h1] at h2
   exact ((List.map_inj_right (fun _ _ => Option.some.inj)).1 h2).symm
 
+theorem foldl_inv {α β} (P : β → Prop) {f : β → α → β} {l : List α} (hf : ∀ b a, a ∈ l → P b → P (f b a)) : ∀ {b}, P b → P (l.foldl f b) := by
+  induction l with
+  | nil => intro b h; exact h
+  | cons a l ih =>
+    intro b h
+    exact ih (fun b a' h' => hf b a' (List.mem_cons_of_mem _ h')) (hf b a (by simp) h)
+
+theorem Inv.fact (I : Inv cut y ρ ss ts) {u : Term} {b : Bool} {v : W} (h : (u, b) ∈ y.facts) (hv : u.eval ρ = some v) : decide (v ≠ 0) = b := by
+  obtain ⟨v', h1, h2⟩ := I.facts u b h
+  rw [hv] at h1; cases h1; exact h2
+
+theorem Inv.ways (I : Inv cut y ρ ss ts) {a b : Term} {u v : W} (ha : a.eval ρ = some u) (hb : b.eval ρ = some v) :
+    y.ways a b &&& (E.frel u v).bit = (E.frel u v).bit := by
+  refine foldl_inv (fun (r : Mask) => r &&& (E.frel u v).bit = (E.frel u v).bit) ?_ (by cases E.frel u v <;> decide)
+  intro r (t, k) hm hP
+  split
+  · rename_i m a' b' k' he
+    cases he
+    split
+    · rename_i h; obtain ⟨rfl, rfl⟩ := h
+      have := I.fact hm (eval_op2.2 ⟨u, v, ha, hb, rfl⟩)
+      simp only [Env.e2, b2w_ne] at this
+      revert hP this
+      cases E.frel u v <;> cases k <;> simp only [FRel.bit, ite_true, ite_false, Bool.false_eq_true] <;> bv_decide
+    · exact hP
+  · exact hP
+
+/-- How the values compare is one of the ways that `rel` gives. -/
+theorem Inv.rel (I : Inv cut y ρ ss ts) {a b : Term} {u v : W} (ha : a.eval ρ = some u) (hb : b.eval ρ = some v) :
+    y.rel a b &&& (E.frel u v).bit = (E.frel u v).bit := by
+  unfold Sym.rel
+  split
+  · rename_i h; subst h
+    rw [ha] at hb; cases hb
+    have := I.ways ha ha
+    revert this
+    generalize y.ways a a = m
+    rcases rel_self (E := E) u with h | h <;> rw [h] <;> simp only [FRel.bit] <;> bv_decide
+  · split
+    · have := I.ways hb ha
+      revert this
+      generalize y.ways b a = m
+      rw [E.frel_swap u v]
+      cases E.frel u v <;> simp only [FRel.bit, FRel.swap, swapMask] <;> bv_decide
+    · exact I.ways ha hb
+
+theorem small_eval {d : Term} {v : W} (h : d.eval ρ = some v) : (small d).eval ρ = some (b2w ((1 : W).ult (v + 1))) :=
+  mkOp2_eval rfl (mkOp2_eval h rfl)
+
 theorem Inv.knows (I : Inv cut y ρ ss ts) {u : Term} {b : Bool} {v : W} (h : y.knows u b = true) (hv : u.eval ρ = some v) :
     decide (v ≠ 0) = b := by
   unfold Sym.knows at h
@@ -108,8 +157,142 @@ theorem Inv.knows (I : Inv cut y ρ ss ts) {u : Term} {b : Bool} {v : W} (h : y.
     subst hv
     simp only [beq_iff_eq] at h
     rw [← h]; simp [bne, BEq.beq]
-  · obtain ⟨v', h1, h2⟩ := I.facts u b (by simpa using h)
-    rw [hv] at h1; cases h1; exact h2
+  · rename_i m p q
+    obtain ⟨p', q', hp, hq, rfl⟩ := eval_op2.1 hv
+    have := I.rel hp hq
+    simp only [Env.e2, b2w_ne, beq_iff_eq] at h ⊢
+    revert h this
+    generalize y.rel p q = r
+    cases E.frel p' q' <;> cases b <;> simp only [FRel.bit, Bool.false_eq_true, ite_true, ite_false] <;> bv_decide
+  · rename_i hi lo d
+    simp only [Bool.or_eq_true, List.contains_iff_mem, Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq] at h
+    rcases h with h | ⟨⟨rfl, h1⟩, h2⟩
+    · exact I.fact h hv
+    · obtain ⟨hi', lo', d', hh, hl, hd, rfl⟩ := eval_op3.1 hv
+      have e : (mkOp2 .sar lo (.cst 63)).eval ρ = some (E.e2 .sar lo' 63) := mkOp2_eval hl rfl
+      rw [← h1, hh] at e; cases e
+      have := I.fact h2 (small_eval hd)
+      simp only [b2w_ne, decide_eq_true_iff] at this
+      have : divBad (lo'.sshiftRight 63) lo' d' = false := idiv_runs _ _ (by rintro rfl; simp at this) (by rintro rfl; revert this; decide)
+      show decide (b2w (divBad (lo'.sshiftRight 63) lo' d') ≠ 0) = false
+      rw [this]; decide
+  · exact I.fact (by simpa using h) hv
+
+theorem Inv.isMin (I : Inv cut y ρ ss ts) {n : Term} {n' : W} {b : Bool} (hn : n.eval ρ = some n') (h : y.knows (isMin n) b = true) :
+    decide (n' = minInt) = b := by
+  have : (Zepto.isMin n).eval ρ = some (b2w (n'.ssubOverflow 1)) := mkOp2_eval hn rfl
+  rw [← I.knows h this]
+  simp only [b2w_ne, minInt]; bv_decide
+
+theorem Inv.round (I : Inv cut y ρ ss ts) {r : FRel} {o : Op2} {a t : Term} {x : W} (ho : ∀ x y, E.e2 o x y = E.f2 o x y) (ha : a.eval ρ = some x)
+    (h : y.round r o a = some t) : t.eval ρ = some (E.round r o x) := by
+  have hn : (Term.op1 .cvtt a).eval ρ = some (E.f1 .cvtt x) := eval_op1.2 ⟨x, ha, rfl⟩
+  have hw : (Term.op1 .itof (.op1 .cvtt a)).eval ρ = some (E.f1 .itof (E.f1 .cvtt x)) := eval_op1.2 ⟨_, hn, rfl⟩
+  have hs : (mkOp2 .shl (mkOp2 .shr a (.cst 63)) (.cst 63)).eval ρ = some (x &&& minInt) := by
+    have e : E.e2 .shl (E.e2 .shr x 63) 63 = x &&& minInt := by simp only [Env.e2, minInt]; bv_decide
+    rw [← e]; exact mkOp2_eval (mkOp2_eval ha rfl) rfl
+  have hm := I.rel hw ha
+  unfold Sym.round at h
+  unfold Env.round
+  dsimp only at h ⊢
+  generalize y.rel (Term.op1 .itof (.op1 .cvtt a)) a = m at h hm
+  split at h
+  · rename_i hk; cases h
+    rw [ite_eq_left (of_decide_eq_true (I.isMin hn hk)), ha]
+  · split at h
+    · simp at h
+    · rename_i hk
+      rw [ite_eq_right (of_decide_eq_false (I.isMin hn (by simpa using hk)))]
+      generalize E.frel (E.f1 .itof (E.f1 .cvtt x)) x = q at hm ⊢
+      split at h
+      · rename_i h0; cases h
+        have : q ≠ r := by rintro rfl; revert hm h0; cases q <;> simp only [FRel.bit] <;> bv_decide
+        rw [mkOp2_eval hs hw, ite_eq_right this]; rfl
+      · split at h
+        · rename_i h0; cases h
+          have : q = r := by
+            clear hw hs hn ha
+            cases q <;> cases r <;> first | rfl | (exfalso; simp only [FRel.bit] at hm h0; bv_decide)
+          rw [mkOp2_eval hs (mkOp2_eval hw rfl), ho, ite_eq_left this]; rfl
+        · simp at h
+
+/-- What `reduce` makes of a term has its value. -/
+theorem Inv.reduce (I : Inv cut y ρ ss ts) {t : Term} {v : W} (h : t.eval ρ = some v) : (y.reduce t).eval ρ = some v := by
+  unfold Sym.reduce
+  split
+  · split
+    · rename_i a d hk
+      obtain ⟨a', d', ha, hd, rfl⟩ := eval_op2.1 h
+      have := I.knows hk (small_eval hd)
+      simp only [b2w_ne, decide_eq_false_iff_not] at this
+      rw [mkOp2_eval ha hd]; simp only [Env.e2, small_ok a' d' this]
+    · exact h
+  · rename_i a b
+    obtain ⟨a', b', ha, hb, rfl⟩ := eval_op2.1 h
+    have hm := I.rel ha hb
+    dsimp only
+    generalize y.rel a b = m at hm ⊢
+    split
+    · rw [mk3_eval (mkRel_eval 1 ha hb) ha hb]; simp only [Env.e2, Env.e3, b2w_ne]; congr 1
+      generalize E.frel a' b' = q at hm ⊢; cases q <;> simp only [FRel.bit] at hm ⊢ <;> first | rfl | (exfalso; bv_decide)
+    · split
+      · rw [mkOp2_eval ha hb]; simp only [Env.e2]; congr 1
+        generalize E.frel a' b' = q at hm ⊢; cases q <;> simp only [FRel.bit] at hm ⊢ <;> (exfalso; bv_decide)
+      · split
+        · rw [mkOp2_eval ha hb]; simp only [Env.e2]; congr 1
+          generalize E.frel a' b' = q at hm ⊢; cases q <;> simp only [FRel.bit] at hm ⊢ <;> (exfalso; bv_decide)
+        · exact h
+  · rename_i a b
+    obtain ⟨a', b', ha, hb, rfl⟩ := eval_op2.1 h
+    have hm := I.rel ha hb
+    dsimp only
+    generalize y.rel a b = m at hm ⊢
+    split
+    · rw [mk3_eval (mkRel_eval 4 ha hb) ha hb]; simp only [Env.e2, Env.e3, b2w_ne]; congr 1
+      generalize E.frel a' b' = q at hm ⊢; cases q <;> simp only [FRel.bit] at hm ⊢ <;> first | rfl | (exfalso; bv_decide)
+    · split
+      · rw [mkOp2_eval ha hb]; simp only [Env.e2]; congr 1
+        generalize E.frel a' b' = q at hm ⊢; cases q <;> simp only [FRel.bit] at hm ⊢ <;> (exfalso; bv_decide)
+      · split
+        · rw [mkOp2_eval ha hb]; simp only [Env.e2]; congr 1
+          generalize E.frel a' b' = q at hm ⊢; cases q <;> simp only [FRel.bit] at hm ⊢ <;> (exfalso; bv_decide)
+        · exact h
+  · rename_i a
+    obtain ⟨a', ha, rfl⟩ := eval_op1.1 h
+    have hn : (Term.op1 .cvtt a).eval ρ = some (E.f1 .cvtt a') := eval_op1.2 ⟨a', ha, rfl⟩
+    have hm := I.rel ha (show (Term.cst 0).eval ρ = some 0 from rfl)
+    dsimp only
+    generalize y.rel a (.cst 0) = m at hm ⊢
+    split
+    · rename_i hk; rw [hn]; simp only [Env.e1]; rw [ite_eq_left (of_decide_eq_false (I.isMin hn hk))]
+    · split
+      · exact h
+      · rename_i hk
+        have hk := of_decide_eq_true (I.isMin hn (by simpa using hk))
+        have he : E.e1 .ftoi a' = match E.frel a' 0 with | .un => 0 | .gt => maxInt | _ => minInt := by
+          simp only [Env.e1]; rw [ite_eq_right (Decidable.not_not.2 hk)]; cases E.frel a' 0 <;> rfl
+        rw [he] at h ⊢
+        rw [hk] at hn
+        split
+        · generalize E.frel a' 0 = q at hm ⊢; cases q <;> simp only [FRel.bit] at hm ⊢ <;> first | rfl | (exfalso; bv_decide)
+        · split
+          · refine eval_op1.2 ⟨_, hn, ?_⟩
+            generalize E.frel a' 0 = q at hm ⊢; cases q <;> simp only [FRel.bit] at hm ⊢ <;> first | (exfalso; bv_decide) | rfl
+          · split
+            · rw [hn]
+              generalize E.frel a' 0 = q at hm ⊢; cases q <;> simp only [FRel.bit] at hm ⊢ <;> first | rfl | (exfalso; bv_decide)
+            · exact h
+  · rename_i a
+    obtain ⟨a', ha, rfl⟩ := eval_op1.1 h
+    cases hr : y.round .gt .fsub a with
+    | none => exact h
+    | some t => exact I.round (fun _ _ => rfl) ha hr
+  · rename_i a
+    obtain ⟨a', ha, rfl⟩ := eval_op1.1 h
+    cases hr : y.round .lt .fadd a with
+    | none => exact h
+    | some t => exact I.round (fun _ _ => rfl) ha hr
+  · exact h
 
 /-- A condition of the source whose normal form is known. -/
 theorem Inv.condS (I : Inv cut y ρ ss ts) {c u : Term} {b k : Bool} (h : (y.ofS c).map normCond = some (u, b)) (hk : y.knows u k = true) :
@@ -788,8 +971,8 @@ theorem Inv.conds (I : Inv cut y ρ ss ts) {e e' u : Term} {b b' : Bool} (h : (y
   rw [h2, h4]
   cases b <;> cases b' <;> cases decide (v ≠ 0) <;> simp
 
-theorem walk_sound {S T : Prog} (hk : S.killed = []) : ∀ n {y : Sym} {ρ : Rho E} {ss ts : State E} {c : Src} {tops : List Op} {tx : Exit}
-    {es : List (Nat × Sym)}, walk S T cut n y c tops tx = .ok es → Inv cut y ρ ss ts → c.Valid S →
+theorem walk_sound {S T : Prog} {stay : Nat × Nat → Bool} (hk : S.killed = []) : ∀ n {y : Sym} {ρ : Rho E} {ss ts : State E} {c : Src} {tops : List Op} {tx : Exit}
+    {es : List (Nat × Sym)}, walk S T cut stay n y c tops tx = .ok es → Inv cut y ρ ss ts → c.Valid S →
     Meet S T cut es c.moved (c.ops, c.x, ss) (tops, tx, ts) := by
   intro n
   induction n with
@@ -797,7 +980,7 @@ theorem walk_sound {S T : Prog} (hk : S.killed = []) : ∀ n {y : Sym} {ρ : Rho
   | succ n ih =>
     intro y ρ ss ts c tops tx es h I hv
     have al {y' : Sym} {c' : Src} {ops : List Op} {x : Exit} {es : List (Nat × Sym)} (ha : alone S y c = some (y', c'))
-        (h : walk S T cut n y' c' ops x = .ok es) : Meet S T cut es c.moved (c.ops, c.x, ss) (ops, x, ts) := by
+        (h : walk S T cut stay n y' c' ops x = .ok es) : Meet S T cut es c.moved (c.ops, c.x, ss) (ops, x, ts) := by
       obtain ⟨a, ss', h1, h2, h3, h4⟩ := alone_sound hk I hv ha
       exact (ih h h3 h4).stepS h1 (fun hm => .inr (h2 hm))
     have endS {op : Op} (hn : ∀ sym args pos, op ≠ .call (some sym) args none pos ∨ noret sym = false) {r : List Op} (ho : c.ops = op :: r) := next_valid hv ho hn
@@ -866,7 +1049,7 @@ theorem walk_sound {S T : Prog} (hk : S.killed = []) : ∀ n {y : Sym} {ρ : Rho
       | br e t f =>
         -- the target takes one way
         have way {y' c' ss' j es} (hv' : c'.Valid S) (I' : Inv cut y' ρ ss' ts) (hj : (if ts.val e ≠ 0 then t else f) = j)
-            (h : walk S T cut n y' c' [] (.jmp j) = .ok es) : Meet S T cut es c'.moved (c'.ops, c'.x, ss') ([], .br e t f, ts) := by
+            (h : walk S T cut stay n y' c' [] (.jmp j) = .ok es) : Meet S T cut es c'.moved (c'.ops, c'.x, ss') ([], .br e t f, ts) := by
           refine (ih h I' hv').stepT (a := 0) ?_
           intro k
           cases k with
@@ -879,49 +1062,56 @@ theorem walk_sound {S T : Prog} (hk : S.killed = []) : ∀ n {y : Sym} {ρ : Rho
         split at h
         · simp at h
         · rename_i u b hu
+          dsimp only at h
+          -- only the target branches
+          have alone_ {es} (h : both (walk S T cut stay n { y with facts := (u, b) :: y.facts } c [] (.jmp t))
+              (walk S T cut stay n { y with facts := (u, !b) :: y.facts } c [] (.jmp f)) = .ok es) : Meet S T cut es c.moved (c.ops, c.x, ss) ([], .br e t f, ts) := by
+            obtain ⟨tt, htt, hn⟩ := Option.map_eq_some_iff.1 hu
+            obtain ⟨v, h1, h2⟩ := normCond_eval tt (I.ofT htt)
+            rw [hn] at h1 h2
+            obtain ⟨l, l', hl, hl', rfl⟩ := both_ok h
+            have fact (k : Bool) (hk : decide (v ≠ 0) = k) : Inv cut { y with facts := (u, k) :: y.facts } ρ ss ts := by
+              refine { I with facts := ?_ }
+              intro u' b' hm
+              simp only [List.mem_cons, Prod.mk.injEq] at hm
+              rcases hm with ⟨rfl, rfl⟩ | hm
+              · exact ⟨v, h1, hk⟩
+              · exact I.facts u' b' hm
+            by_cases ht : ts.val e ≠ 0
+            · exact (way hv (fact b (h2.1 ht)) (by rw [ite_eq_left ht]) hl).mono (fun x hx => List.mem_append_left _ hx)
+            · refine (way hv (fact (!b) ((not_eq_bool _ _).1 (fun h => ht (h2.2 h)))) (by rw [ite_eq_right ht]) hl').mono (fun x hx => List.mem_append_right _ hx)
           split at h
           · rename_i hk'; exact way hv I (by rw [ite_eq_left ((I.condT hu hk').2 rfl)]) h
           · split at h
             · rename_i hk'
               refine way hv I (by rw [ite_eq_right]; intro hc; have := (I.condT hu hk').1 hc; cases b <;> simp at this) h
             · split at h
-              · rename_i ha; exact al ha h
-              · obtain ⟨tt, htt, hn⟩ := Option.map_eq_some_iff.1 hu
-                obtain ⟨v, h1, h2⟩ := normCond_eval tt (I.ofT htt)
-                rw [hn] at h1 h2
-                split at h
-                · rename_i e' t' f' ho hx
-                  split at h
-                  · simp at h
-                  · rename_i u' b' hu'
+              · exact alone_ h
+              · split at h
+                · rename_i ha; exact al ha h
+                · split at h
+                  · rename_i e' t' f' ho hx
                     split at h
-                    · rename_i hu2; subst hu2
-                      have hc := I.conds hu hu'
-                      obtain ⟨l, l', hl, hl', rfl⟩ := both_ok h
-                      rw [ho, hx]
-                      by_cases ht : ts.val e ≠ 0
-                      · refine Meet.mono (fun x hx => List.mem_append_left _ hx) (Meet.stepS step_br (fun _ => .inr (Nat.le_refl _)) (m' := true) ?_)
-                        have : (if ss.val e' ≠ 0 then t' else f') = (if b = b' then t' else f') := by
-                          by_cases hb : b = b' <;> simp_all
-                        rw [this]
-                        exact way (at_valid S _) I (by rw [ite_eq_left ht]) hl
-                      · refine Meet.mono (fun x hx => List.mem_append_right _ hx) (Meet.stepS step_br (fun _ => .inr (Nat.le_refl _)) (m' := true) ?_)
-                        have : (if ss.val e' ≠ 0 then t' else f') = (if b = b' then f' else t') := by
-                          by_cases hb : b = b' <;> simp_all
-                        rw [this]
-                        exact way (at_valid S _) I (by rw [ite_eq_right ht]) hl'
                     · simp at h
-                · obtain ⟨l, l', hl, hl', rfl⟩ := both_ok h
-                  have fact (k : Bool) (hk : decide (v ≠ 0) = k) : Inv cut { y with facts := (u, k) :: y.facts } ρ ss ts := by
-                    refine { I with facts := ?_ }
-                    intro u' b' hm
-                    simp only [List.mem_cons, Prod.mk.injEq] at hm
-                    rcases hm with ⟨rfl, rfl⟩ | hm
-                    · exact ⟨v, h1, hk⟩
-                    · exact I.facts u' b' hm
-                  by_cases ht : ts.val e ≠ 0
-                  · exact (way hv (fact b (h2.1 ht)) (by rw [ite_eq_left ht]) hl).mono (fun x hx => List.mem_append_left _ hx)
-                  · refine (way hv (fact (!b) ((not_eq_bool _ _).1 (fun h => ht (h2.2 h)))) (by rw [ite_eq_right ht]) hl').mono (fun x hx => List.mem_append_right _ hx)
+                    · rename_i u' b' hu'
+                      split at h
+                      · rename_i hu2; subst hu2
+                        have hc := I.conds hu hu'
+                        obtain ⟨l, l', hl, hl', rfl⟩ := both_ok h
+                        rw [ho, hx]
+                        by_cases ht : ts.val e ≠ 0
+                        · refine Meet.mono (fun x hx => List.mem_append_left _ hx) (Meet.stepS step_br (fun _ => .inr (Nat.le_refl _)) (m' := true) ?_)
+                          have : (if ss.val e' ≠ 0 then t' else f') = (if b = b' then t' else f') := by
+                            by_cases hb : b = b' <;> simp_all
+                          rw [this]
+                          exact way (at_valid S _) I (by rw [ite_eq_left ht]) hl
+                        · refine Meet.mono (fun x hx => List.mem_append_right _ hx) (Meet.stepS step_br (fun _ => .inr (Nat.le_refl _)) (m' := true) ?_)
+                          have : (if ss.val e' ≠ 0 then t' else f') = (if b = b' then f' else t') := by
+                            by_cases hb : b = b' <;> simp_all
+                          rw [this]
+                          exact way (at_valid S _) I (by rw [ite_eq_right ht]) hl'
+                      · exact alone_ h
+                  · exact alone_ h
       | ret vs =>
         rw [walk.eq_def] at h
         dsimp only at h
@@ -1006,13 +1196,6 @@ structure Cut.True (cut : Nat → Option (Nat × Nat)) (c : Cut) (ss ts : State 
   catches : c.catches = true → ss.loc excLoc ≠ 0
   tries : TriesOk E cut c.tries ss.tries ts.tries
 
-theorem foldl_inv {α β} (P : β → Prop) {f : β → α → β} {l : List α} (hf : ∀ b a, a ∈ l → P b → P (f b a)) : ∀ {b}, P b → P (l.foldl f b) := by
-  induction l with
-  | nil => intro b h; exact h
-  | cons a l ih =>
-    intro b h
-    exact ih (fun b a' h' => hf b a' (List.mem_cons_of_mem _ h')) (hf b a (by simp) h)
-
 theorem Cut.True.start {c : Cut} (h : c.True cut ss ts) : Inv cut c.start ⟨ss.loc, [], [ss.world]⟩ ss ts := by
   let ρ : Rho E := ⟨ss.loc, [], [ss.world]⟩
   -- first what is known of the source, then the locations of the target
@@ -1087,8 +1270,12 @@ theorem Cut.holds_true {c : Cut} (h : c.holds y = true) (I : Inv cut y ρ ss ts)
     obtain ⟨h, h'⟩ := h4 _ hm
     obtain ⟨u, hu⟩ := Option.isSome_iff_exists.1 h
     have e := I.ofS hu
-    have e' := I.tgt l u (h' ▸ hu)
-    rw [e] at e'; exact (Option.some.inj e').symm
+    rcases h' with h' | h'
+    · have e' := I.tgt l u (h' ▸ hu)
+      rw [e] at e'; exact (Option.some.inj e').symm
+    · rw [hu] at h'
+      have e' := I.tgt l _ h'.symm
+      rw [I.reduce e] at e'; exact (Option.some.inj e').symm
   · intro hc
     rcases h2 with h2 | h2
     · rw [hc] at h2; simp at h2
@@ -1140,10 +1327,10 @@ theorem Steps.rest {P : Prog} {a n : Nat} {c c' : Conf E} {r : Result E} (h : St
 def Cut.conf (S : Prog) (c : Cut) (s : State E) : Conf E := (S.blocks[c.at_.1]!.ops.drop c.at_.2, S.blocks[c.at_.1]!.exit, s)
 
 /-- Every cut point was checked. -/
-def Checked (S T : Prog) (cs : Cuts) : Prop :=
-  S.killed = [] ∧ ∀ j c, cs[j]? = some (some c) → ∃ u, checkCut S T cs j c = .ok u
+def Checked (S T : Prog) (cs : Cuts) (stay : Nat × Nat → Bool) : Prop :=
+  S.killed = [] ∧ ∀ j c, cs[j]? = some (some c) → ∃ u, checkCut S T cs stay j c = .ok u
 
-theorem checkCut_meet {S T : Prog} {cs : Cuts} (hk : S.killed = []) {j : Nat} {c : Cut} {u : Unit} (h : checkCut S T cs j c = .ok u)
+theorem checkCut_meet {S T : Prog} {cs : Cuts} {stay : Nat × Nat → Bool} (hk : S.killed = []) {j : Nat} {c : Cut} {u : Unit} (h : checkCut S T cs stay j c = .ok u)
     (ht : c.True cs.pos ss ts) :
     (∃ r, Finishes S (c.conf S ss) r ∧ Finishes T (at_ T j ts) r) ∨
     (∃ j' c' ss' ts' a b, cs[j']? = some (some c') ∧ c'.True cs.pos ss' ts' ∧ a ≥ 1 ∧ b ≥ 1 ∧
@@ -1173,7 +1360,7 @@ theorem checkCut_meet {S T : Prog} {cs : Cuts} (hk : S.killed = []) {j : Nat} {c
 
 /-- **The checker is right.** If every cut point was checked, then from states in which the claims of one of them hold the source ends
 with a result if and only if the target ends with it: the same values and the same world, the same error, the same crash. -/
-theorem checked_sound {S T : Prog} {cs : Cuts} (h : Checked S T cs) {j : Nat} {c : Cut} (hc : cs[j]? = some (some c))
+theorem checked_sound {S T : Prog} {cs : Cuts} {stay : Nat × Nat → Bool} (h : Checked S T cs stay) {j : Nat} {c : Cut} (hc : cs[j]? = some (some c))
     (ht : c.True cs.pos ss ts) (r : Result E) : EndsWith S (c.conf S ss) r ↔ EndsWith T (at_ T j ts) r := by
   constructor
   · rintro ⟨n, hn⟩

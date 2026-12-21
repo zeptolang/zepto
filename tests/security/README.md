@@ -17,3 +17,13 @@ in memory). They need the LLVM of Homebrew on a Mac.
 - `fetch`: answers of a server, whole and in pieces, gzip, addresses. `dns`: answers of a name server.
 - `data`: a damaged data file, on the simulated disk of `native/rt/test_accept`; a child for each input, so it is slow.
 - `text`: links, escaping, CSV, dates, numbers, urls, string functions.
+
+`fuzz/corpus.tar.xz` holds the inputs that the runs so far found interesting, reduced to those that together reach the same
+code. After a change of the runtime this takes a minute:
+
+```sh
+sh tests/security/fuzz/build.sh build/fuzz && mkdir -p build/corpus && tar -xJf tests/security/fuzz/corpus.tar.xz -C build/corpus
+for f in web form json fetch dns text data; do build/fuzz/fuzz_$f -runs=0 build/corpus/$f || break; done
+```
+
+A longer run: `build/fuzz/fuzz_web -max_len=8000 -max_total_time=3600 -dict=tests/security/fuzz/web.dict build/corpus/web`.

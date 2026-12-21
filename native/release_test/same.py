@@ -34,6 +34,7 @@ TARGET = os.environ.get('TARGET', 'darwin/arm64')
 # program at a time.
 RUNNER = r'''
 import base64, json, subprocess, sys
+print("ready", flush=True)
 for line in sys.stdin:
     j = json.loads(line)
     try:
@@ -58,6 +59,9 @@ def execute(prog, inp, cwd, timeout):
     with runner_lock:
         if runner is None:
             runner = subprocess.Popen([os.path.join(bench, 'wt', 'bin', 'heavy'), 'python3', '-u', '-c', RUNNER], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, cwd=root)
+            # Nothing is written before the runner is there: when heavy's first place is taken, the docker exec that
+            # tries it may read what stands on stdin before it gives up.
+            assert runner.stdout.readline() == 'ready\n'
         runner.stdin.write(json.dumps({'exe': prog, 'inp': inp, 'cwd': cwd, 'timeout': timeout}) + '\n'); runner.stdin.flush()
         r = json.loads(runner.stdout.readline())
     return None if r is None else (base64.b64decode(r[0]), base64.b64decode(r[1]), r[2])

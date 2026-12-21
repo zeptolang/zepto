@@ -156,8 +156,7 @@ def homeCuts (f : Fn) (code : Code) (S T : Prog) (entryT : Nat) (sites : List (N
     | none => (at_ l, Term.reg (keptReg l))
   -- the address of a try in the frame, assigned once, is known wherever it is needed
   let frames := (oneDefs code f.params).filter fun _ t => match t with | .sym s _ => s = frameSym | _ => false
-  let homesOf (at_ : Nat → Nat) (l : List Nat) : List (Nat × Term) := (l.filter (· < f.home.size)).map fun r => (at_ (home r), frames[r]?.getD (.reg r))
-  let homes (at_ : Nat → Nat) (k : Nat) : List (Nat × Term) := homesOf at_ live[k]!.toList
+  let homes (at_ : Nat → Nat) (l : List Nat) : List (Nat × Term) := (l.filter (· < f.home.size)).map fun r => (at_ (home r), frames[r]?.getD (.reg r))
   let factsAt (l : List Nat) : List (Nat × Term) := l.filterMap fun r => frames[r]?.map fun t => (r, t)
   let snap (site l : Nat) : Nat := if keptLocs.contains l then snapLoc site l else l
   let place (j : Nat) : Option (Nat × Option Nat) :=  -- of a block of the target: the block of the source, and the site of a block that catches
@@ -194,12 +193,13 @@ def homeCuts (f : Fn) (code : Code) (S T : Prog) (entryT : Nat) (sites : List (N
       if !seen.contains k then
         let some d := cuts[k]!.map id | throw "no cut"
         let need := liveAt S live d.at_.1 d.at_.2
-        let own := match place k, h.inner.find? (·.2.1 == k) with
-          | some (_, some site), _ => kept (snap site) ++ homes (snap site) d.at_.1 ++ [(excLoc, .reg excLoc)]
-          | _, some (_, _, l, r) => (l, .reg r) :: (kept id ++ homesOf id (need.filter (· ≠ r)))
-          | _, _ => kept id ++ homes id d.at_.1
+        let result := (h.inner.find? (·.2.1 == k)).map (·.2.2)  -- not yet in its home
+        let rest (l : List Nat) : List Nat := l.filter fun r => (result.map (·.2)) ≠ some r
+        let own := match place k with
+          | some (_, some site) => kept (snap site) ++ homes (snap site) need ++ [(excLoc, .reg excLoc)]
+          | _ => (result.map fun (l, r) => (l, Term.reg r)).toList ++ kept id ++ homes id (rest need)
         let outer := y.tries.flatMap fun (_, h) => match place h with
-          | some (k', some site) => kept (snap site) ++ homes (snap site) k'
+          | some (k', some site) => kept (snap site) ++ homes (snap site) (rest live[k']!.toList)
           | _ => []
         seen := seen.insert k
         todo := k :: todo

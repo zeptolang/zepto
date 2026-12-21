@@ -28,7 +28,7 @@ def Sym.rel (y : Sym) (a b : Term) : Nat :=
   let go (a b : Term) : Nat := y.facts.foldl (fun r (u, k) => match u with
     | .op2 (.frel m) a' b' => if a' = a ∧ b' = b then (if k then r &&& m else r &&& (15 - m)) else r
     | _ => r) 15
-  if after a b then swapMask (go b a) else go a b
+  if a = b then go a b &&& 10 else if after a b then swapMask (go b a) else go a b
 
 /-- d is known to be neither 0 nor -1. -/
 def small (d : Term) : Term := mkOp2 (.cmp .ult) (.cst 1) (mkOp2 .add d (.cst 1))

@@ -49,7 +49,7 @@ def x86Inner (f : Fn) (S T : Prog) : List ((Nat × Nat) × Nat × Nat × Nat) :=
       p := p + (match x.ops true with | .ok l => l.length | _ => 0)
       let result := match x.op with | "sdiv" | "ftoi" => some 0 | "ffloor" | "fceil" => some 46 | "fmin" | "fmax" => some 47 | _ => none
       if let (some l, some d, true) := (result, x.dst, whole) then
-        if let some j := ((List.range (hi - lo)).map (· + lo + 1)).reverse.find? fun j => preds.getD j 0 ≥ 2 then
+        if let some j := ((List.range (hi - lo)).map (· + lo)).reverse.find? fun j => j > lo && preds.getD j 0 ≥ 2 then
           if p ≤ S.blocks[k]!.ops.length then out := ((k, p), j, l, d) :: out
   return out
 

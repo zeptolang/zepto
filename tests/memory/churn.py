@@ -2,7 +2,7 @@
 """Memory must not grow over millions of changes: rows with texts, lists, maps and structs of changing size (model/main.zepto),
 all rows changed again and again, then deleted and added again. Prints the memory along the way and the runtime's totals.
   churn.py SERVICE [--rows 20000] [--changes 4000000] [--port 8640] [--dir D] [--each 5000] [--turns 30]
-The last line is CHURN OK if the memory of the second half is at most 10% over that of the first, and if at the end the
+The last line is CHURN OK if the memory for each byte in the rows is at most 5% more in the second half than in the first, and if at the end the
 tables have at most 32 MB more of the system than twice what is in use (up to 16 MB may wait for the next collection)."""
 import argparse, http.client, json, os, re, shutil, signal, subprocess, sys, tempfile, time
 
@@ -17,8 +17,8 @@ def memory():
         return float(m[1]) * {"KB": 1 / 1024, "MB": 1, "GB": 1024}[m[2]]
     return int(re.search(r"VmRSS:\s*(\d+)", open(f"/proc/{p.pid}/status").read())[1]) / 1024
 
-def ask(c, path, body=None):
-    c.request("POST", path, None if body is None else json.dumps(body), {"Content-Type": "application/json"}); r = c.getresponse(); b = r.read()
+def ask(c, path, body=None, method="POST"):
+    c.request(method, path, None if body is None else json.dumps(body), {"Content-Type": "application/json"}); r = c.getresponse(); b = r.read()
     if r.status not in (200, 201): raise Exception(f"{path}: {r.status} {b[:300]}")
     return json.loads(b)
 
@@ -34,14 +34,14 @@ try:
     while done < a.changes:
         assert ask(c, f"/churn?n={a.each}&seed={done * 31 + 7}&rows={a.rows}") == a.rows
         done += a.each
-        if done >= (part + 1) * a.changes / 10: part += 1; seen.append(memory()); print(f"{done} changes, {time.time() - t0:.0f} s: {seen[-1]:.1f} MB", flush=True)
+        if done >= (part + 1) * a.changes / 10: part += 1; m, n = memory(), ask(c, "/size", method="GET") / 2**20; seen.append(m / n); print(f"{done} changes, {time.time() - t0:.0f} s: {m:.1f} MB for {n:.1f} MB in the rows", flush=True)
     for k in range(a.turns):
         ask(c, f"/turnover?n={a.rows}")
         if k % 8 == 3: print(f"every row deleted and added {k + 1} times: {memory():.1f} MB", flush=True)
     print(f"every row deleted and added {a.turns} times, {time.time() - t0:.0f} s: {memory():.1f} MB")
     p.send_signal(signal.SIGTERM); err = p.communicate(timeout=60)[1].decode(); print(err.strip())
     n = [int(x) for x in re.findall(r"\d+", next(l for l in err.splitlines() if l.startswith("tables:")))]
-    ok = max(seen[5:]) <= max(seen[:5]) * 1.1 and n[3] <= n[0] * 2 + (32 << 20)
+    ok = max(seen[5:]) <= max(seen[1:5]) * 1.05 and n[3] <= n[0] * 2 + (32 << 20)
     print(f"the tables: {n[0] / 2**20:.1f} MB in use of {n[3] / 2**20:.1f} MB of the system at the end, {n[1] / 2**20:.1f} MB at most")
 finally:
     if p.poll() is None: p.kill()

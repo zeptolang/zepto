@@ -15,8 +15,9 @@ import (
 // the start and the end of the writable data.
 //
 // Virtual registers are allocas of the entry block, which LLVM turns into SSA values at once. In a function with
-// NoRegs an error can come back (rt_try_enter returns twice): there every access is volatile, so each value is in
-// its own place in the frame whenever something is called.
+// NoRegs an error can come back (rt_try_enter returns twice): there the accesses of the registers that the catch can
+// read after the body changed them are volatile, so that each such value is in its own place in the frame whenever
+// something is called (tryVolatile).
 func LL(m *Module, darwin bool) string {
 	g := &llgen{darwin: darwin, m: m, fns: map[string]*Func{}, obj: map[string]string{}, decl: map[string]string{}, places: newPlaces(m, darwin), hints: map[string]bool{"const": true, "cold": true, "inline": true}}
 	for _, h := range strings.FieldsFunc(os.Getenv("ZEPTO_LL_HINTS"), func(c rune) bool { return c == ',' }) { // to measure them: "tbaa,-const"
@@ -139,7 +140,7 @@ type llgen struct {
 	check *llcheck // or nil
 	f     *Func
 	valid map[Reg]bool
-	vol   string
+	vol   map[Reg]bool // the registers whose accesses are volatile
 	n     int
 	ovf   map[string]bool // the blocks that call overflow
 	dead  bool            // the block has its terminator
@@ -352,10 +353,10 @@ func (g *llgen) declare(sym string) (llSig, bool) {
 
 func (g *llgen) function(f *Func, promise *llpromise) {
 	g.f, g.valid, g.n, g.ovf, g.rare = f, promise.valid, 0, map[string]bool{}, ""
-	g.vol = ""
+	g.vol = nil
 	attrs := "#0"
 	if f.NoRegs {
-		g.vol, attrs = "volatile ", "#1"
+		g.vol, attrs = tryVolatile(f), "#1"
 	}
 	var ps []string
 	for _, p := range f.Params {
@@ -381,11 +382,11 @@ func (g *llgen) function(f *Func, promise *llpromise) {
 	param := map[Reg]bool{}
 	for _, p := range f.Params {
 		param[p] = true
-		g.p("  store %s%s %%a%d, ptr %%v%d, align 8\n", g.vol, lltype(f.Class[p]), p, p)
+		g.p("  store %s%s %%a%d, ptr %%v%d, align 8\n", g.volatile(p), lltype(f.Class[p]), p, p)
 	}
 	for r, c := range f.Class {
 		if !param[Reg(r)] {
-			g.p("  store %s%s %s, ptr %%v%d, align 8\n", g.vol, lltype(c), [...]string{"0", "0.0"}[c], r)
+			g.p("  store %s%s %s, ptr %%v%d, align 8\n", g.volatile(Reg(r)), lltype(c), [...]string{"0", "0.0"}[c], r)
 		}
 	}
 	calls := false
@@ -446,12 +447,135 @@ func (g *llgen) function(f *Func, promise *llpromise) {
 
 func (g *llgen) weights() string { return g.hint("cold", ", !prof !0") }
 
+func (g *llgen) volatile(r Reg) string {
+	if g.vol[r] {
+		return "volatile "
+	}
+	return ""
+}
+
+// tryVolatile is the rule of C for setjmp, for the registers of a function with try: rt_try_enter keeps the stack
+// pointer and the callee-saved registers as setjmp does, and the frame stays where it is, so a value that the body
+// of a try does not change comes back intact when an error returns to the catch. Only a register that is written in
+// a block that the body reaches (the try again too, in a loop) and read in a block that the catch reaches has to be in
+// its place in the frame at every call: its loads and stores are volatile. If a try is not of the shape that ngen
+// writes (the call, then a branch on its result against 0), every register is.
+func tryVolatile(f *Func) map[Reg]bool {
+	all := map[Reg]bool{}
+	for r := range f.Class {
+		all[Reg(r)] = true
+	}
+	succ := successors(f)
+	index := map[*Block]int{}
+	for k, b := range f.Blocks {
+		index[b] = k
+	}
+	reach := func(from int) []bool {
+		seen := make([]bool, len(f.Blocks))
+		todo := []int{from}
+		seen[from] = true
+		for len(todo) > 0 {
+			k := todo[len(todo)-1]
+			todo = todo[:len(todo)-1]
+			for _, s := range succ[k] {
+				if !seen[s] {
+					seen[s] = true
+					todo = append(todo, s)
+				}
+			}
+		}
+		return seen
+	}
+	written, read := make([]map[Reg]bool, len(f.Blocks)), make([]map[Reg]bool, len(f.Blocks))
+	for k, b := range f.Blocks {
+		written[k], read[k] = map[Reg]bool{}, map[Reg]bool{}
+		for i := range b.Ins {
+			in := &b.Ins[i]
+			if in.Dst != NoReg {
+				written[k][in.Dst] = true
+			}
+			for _, r := range append([]Reg{in.A, in.B, in.C}, in.Args...) {
+				if r != NoReg {
+					read[k][r] = true
+				}
+			}
+		}
+	}
+	vol := map[Reg]bool{}
+	for _, b := range f.Blocks {
+		for i := range b.Ins {
+			in := &b.Ins[i]
+			if in.Op != OpCall || in.Sym != "rt_try_enter" {
+				continue
+			}
+			if i+1 >= len(b.Ins) {
+				return all
+			}
+			br := &b.Ins[i+1]
+			if br.Op != OpBr || br.A != in.Dst || in.Dst == NoReg || br.B != NoReg || br.Imm != 0 || (br.Cond != NE && br.Cond != EQ) {
+				return all
+			}
+			catch, body := br.T, br.E // the message of the error is not 0
+			if br.Cond == EQ {
+				catch, body = body, catch
+			}
+			w, r := reach(index[body]), reach(index[catch])
+			later := map[Reg]bool{} // read where the catch leads
+			for k := range f.Blocks {
+				if r[k] {
+					for x := range read[k] {
+						later[x] = true
+					}
+				}
+			}
+			for k := range f.Blocks {
+				if w[k] {
+					for x := range written[k] {
+						vol[x] = vol[x] || later[x]
+					}
+				}
+			}
+		}
+	}
+	return vol
+}
+
+// successors are the blocks that each block of f can go to, as function writes them: the targets of its first
+// terminator, or the next block where it has none.
+func successors(f *Func) [][]int {
+	index := map[*Block]int{}
+	for k, b := range f.Blocks {
+		index[b] = k
+	}
+	succ := make([][]int, len(f.Blocks))
+	for k, b := range f.Blocks {
+		end := false
+		for i := range b.Ins {
+			in := &b.Ins[i]
+			switch in.Op {
+			case OpJmp:
+				succ[k] = append(succ[k], index[in.T])
+			case OpBr, OpFBr:
+				succ[k] = append(succ[k], index[in.T], index[in.E])
+			}
+			if in.Op >= OpJmp {
+				end = true
+				break
+			}
+		}
+		if !end && k+1 < len(f.Blocks) {
+			succ[k] = append(succ[k], k+1)
+		}
+	}
+	return succ
+}
+
 func (g *llgen) get(r Reg) string {
-	return g.tmp("load %s%s, ptr %%v%d, align 8", g.vol, lltype(g.f.Class[r]), r)
+	return g.tmp("load %s%s, ptr %%v%d, align 8", g.volatile(r), lltype(g.f.Class[r]), r)
 }
 
 func (g *llgen) put(r Reg, v string) {
-	g.p("  store %s%s %s, ptr %%v%d, align 8\n", g.vol, lltype(g.f.Class[r]), v, r)
+	g.p("  store %s%s %s, ptr %%v%d, align 8\n", g.volatile(r), lltype(g.f.Class[r]), v, r)
 }
 
 // convert makes a value of LLVM type from into one of type to; every type here has at most 64 bits.
@@ -617,7 +741,7 @@ func (g *llgen) inlined(i *Ins, s llSig) bool {
 	}
 	t := lltype(g.f.Class[i.Dst])
 	g.rare += fmt.Sprintf("slow%d:\n  %%slow%d.r = call %s @\"%s\"(%s) #3%s\n  store %s%s %%slow%d.r, ptr %%v%d, align 8\n  br label %%join%d\n",
-		k, k, t, i.Sym, strings.Join(as, ", "), g.at(i), g.vol, t, k, i.Dst, k)
+		k, k, t, i.Sym, strings.Join(as, ", "), g.at(i), g.volatile(i.Dst), t, k, i.Dst, k)
 	g.label(fmt.Sprintf("join%d", k))
 	return true
 }

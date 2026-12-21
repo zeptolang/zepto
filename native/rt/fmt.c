@@ -654,7 +654,8 @@ Str *fmtStr(Str *s, Str *fill, i64 flags, i64 width, i64 prec) {
     }
     if (f.width == 0) return s;
     if (f.align == 0) f.align = '<';
-    Str zfill = {1, zero_ch};
+    u8 zc = '0';
+    Str zfill = {1, &zc};
     Str *pf = (f.zero && f.fill->len == 1 && f.fill->p[0] == ' ') ? &zfill : f.fill;
     return rt_pad(s, pf, f.align, f.width);
 }

@@ -340,9 +340,7 @@ static Address *address_parse(Str *s) {
 
 enum { R_EOF = -200010, R_TOO_LONG = -200011, R_TEXT = -200012 };
 
-#define WRITE_CHUNK (16 << 10)          // send large bodies in 16 KB steps so read() runs between chunks
-#define EARLY_BODY (16 << 10)           // pause briefly after headers before sending a large body
-#define EARLY_WAIT (20 * (SECOND / 1000)) // 20 ms max (wakes immediately if an early answer arrives)
+#define WRITE_CHUNK (16 << 10) // send large bodies in 16 KB steps so read() runs between chunks
 
 typedef struct Http {
     Wire w;
@@ -351,7 +349,7 @@ typedef struct Http {
     const u8 *out[2];    // head and body of the request
     i64 outn[2], sent;   // sent: of out[seg]
     i64 seg;             // 0, 1, or 2 when all has been written
-    i64 hold;            // deadline while seg == 1 waits for 100 Continue or an early answer; 0: no
+    i64 hold;            // Expect: 100-continue: deadline while seg == 1 waits; 0: no
     i64 werr;            // writing failed with this; the answer may have come before that
     i64 rerr;            // reading ended with this (R_EOF or < 0); never read or wait again
     u8 *in;
@@ -375,7 +373,6 @@ static void seg_advance(Http *h) {
     if (h->seg == 1) {
         if (h->outn[1] == 0) h->seg = 2;
         else if (h->expects) h->hold = rt_now() + SECOND;
-        else if (h->outn[1] >= EARLY_BODY) h->hold = rt_now() + EARLY_WAIT;
     }
 }
 
@@ -397,7 +394,7 @@ static bool write_step(Http *h, i64 *want) {
             progress = true;
             if (h->sent == h->outn[h->seg]) {
                 seg_advance(h);
-                if (h->seg == 1 && !h->hold) continue; // small body: send right after head
+                if (h->seg == 1 && !h->hold && h->outn[1] <= WRITE_CHUNK) continue; // small body: send right after head
             }
             return true;
         }
@@ -456,7 +453,7 @@ static i64 fill(Http *h) {
         if (r == NET_STOP) return h->rerr = r;
         i64 now = rt_now();
         if (now >= h->until) return h->rerr = NET_TIMEOUT;
-        if (held && now >= h->hold) h->hold = 0; // wait over: the body goes out
+        if (held && now >= h->hold) h->hold = 0; // a second without 100 Continue: the body goes out
     }
 }
 

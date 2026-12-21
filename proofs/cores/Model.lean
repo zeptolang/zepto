@@ -7,6 +7,9 @@ What it models: `wt/multicore/design.md`, "How it works", steps 3 to 8, and the 
 
 Left out, and who looks at it: `README.md`, "What the model leaves out".
 
+Everything that a route gets from outside, the body of the request, the answer of a `fetch`, random numbers, is part of its request
+`r`: what is said for every list of requests is said for every choice of these.
+
 A *section* is what a route does without letting others run: from its start, or from the end of a pause, to its next
 `fetch`, `send`, `sleep`, or to its answer. SPEC.md promises that sections run one after another.
 -/
@@ -108,7 +111,7 @@ structure Conn (R L O : Type) where
 inductive Stage
   | sealed   -- the roots are copied, the lines are being written
   | written  -- all lines are in the file, no fsync yet
-  | failed   -- the fsync has failed
+  | failed   -- a write or the fsync has failed; until `rollback` nothing of the batch is settled
   | synced   -- it has not
   | half     -- one of the two, snapshot and number, is shown
   deriving Repr, BEq, Hashable, DecidableEq
@@ -144,6 +147,9 @@ inductive Act
   | snap (c : Nat)       -- `mc_begin(1)`: takes the newest snapshot
   | lock (c : Nat)       -- `mc_need`
   | run (c : Nat)        -- the section runs to its end: `mc_commit`, or `mc_once_more`
+  | again (c : Nat)      -- a first run on a snapshot is thrown away without a result: it began a change that failed (`mc_write`)
+  | refuse (c : Nat)     -- a route is given up under the lock with 500 or 503, an answer that says nothing but that
+  | close (c : Nat)      -- the connection is gone; what its requests have stored stays, their answers never arrive
   | leave (c : Nat)      -- the first waiting answer leaves, or becomes 500 (web.c `flush_queued`)
   | seal | write | fsyncOk | fsyncFail | show1 | show2 | rollback   -- the journal process
   | kill (m : Nat)       -- all processes end; the file holds `m` changes
@@ -213,8 +219,11 @@ def St.restart (s : St R D L O) (segs : List (Seg R D L O)) (synced : Nat) : St 
 /-- How much the file holds at least and at most if all processes are killed now (`dur` is what the file was cut to). -/
 def St.inFile (s : St R D L O) : Nat × Nat := match s.batch with
   | none => (s.dur, s.dur)
-  | some (k, .sealed) => (s.dur, k)
+  | some (k, .sealed) | some (k, .failed) => (s.dur, k)
   | some (k, _) => (k, k)
+
+/-- A failed fsync is not settled: the system no longer knows that these lines are not stored. -/
+def St.forgets (s : St R D L O) : Bool := match s.batch with | some (_, .failed) => true | _ => false
 
 def step (p : Prog R D L O) (rules : Rules) (s : St R D L O) : Act → Option (St R D L O)
   | .tick => some { s with now := s.now + 1 }
@@ -276,6 +285,21 @@ def step (p : Prog R D L O) (rules : Rules) (s : St R D L O) : Act → Option (S
           lock := none
           segs := modifyAt s.segs s.last fun g => { g with reads := g.reads ++ [e] } }
     | _ => none
+  | .again c => do
+    let x ← s.conn? c
+    match x.phase with
+    | .snap r _ 0 _ _ => some (s.setConn c { x with phase := .ready r (p.start r) 0 true none })
+    | _ => none
+  | .refuse c => do
+    let x ← s.conn? c
+    match x.phase with
+    | .locked _ _ sec _ _ _ _ => some { s.setConn c { x with phase := .idle } with lock := none, refused := s.refused ++ [(c, x.req, sec)] }
+    | _ => none
+  | .close c => do
+    let x ← s.conn? c
+    match x.phase with
+    | .locked .. => none -- it runs to its end
+    | _ => some (s.setConn c { x with phase := .idle, queue := [] })
   | .leave c => do
     let x ← s.conn? c
     match x.queue with
@@ -295,7 +319,7 @@ def step (p : Prog R D L O) (rules : Rules) (s : St R D L O) : Act → Option (S
     | some (k, .written) => some { s with batch := some (k, .synced), synced := k, tail := [] }
     | _ => none
   | .fsyncFail => match s.batch with
-    | some (k, .written) => some { s with batch := some (k, .failed) }
+    | some (k, .written) | some (k, .sealed) => some { s with batch := some (k, .failed) }
     | _ => none
   | .show1 => match s.batch with
     | some (k, .synced) => some (if rules.curFirst then { s with cur := k, batch := some (k, .half) } else { s with dur := k, batch := some (k, .half) })
@@ -303,7 +327,7 @@ def step (p : Prog R D L O) (rules : Rules) (s : St R D L O) : Act → Option (S
   | .show2 => match s.batch with
     | some (k, .half) => some (if rules.curFirst then { s with dur := k, batch := none } else { s with cur := k, batch := none })
     | _ => none
-  | .rollback => match s.batch with -- under the lock: back to what the disk holds
+  | .rollback => match s.batch with -- under the lock: back to what the disk holds; it comes when the cut of the file is made last
     | some (k, .failed) =>
       if s.lock.isNone then some { s with
         batch := none
@@ -314,9 +338,10 @@ def step (p : Prog R D L O) (rules : Rules) (s : St R D L O) : Act → Option (S
     | _ => none
   | .kill m =>
     let (lo, hi) := s.inFile
+    -- the system has forgotten that it did not store the lines of a failed fsync: the fsync of the start does not store them
+    let stored := rules.openSyncs && !s.forgets || m ≤ s.synced
     if lo ≤ m ∧ m ≤ hi then
-      some { s.restart (s.segs.take (m + 1)) (if rules.openSyncs then m else s.synced) with
-        tail := if rules.openSyncs then [] else s.tail }
+      some { s.restart (s.segs.take (m + 1)) (if stored then m else s.synced) with tail := if stored then [] else s.tail }
     else none
   | .power m j =>
     let hi := match s.batch with | some (k, _) => k | none => s.dur
@@ -329,9 +354,13 @@ def init (d : D) (todo : List (List R)) : St R D L O :=
   { now := 0, segs := [⟨d, none, [], none⟩], lock := none, cur := 0, dur := 0, gen := 0, ends := [], batch := none
     synced := 0, tail := [], conns := todo.map fun t => ⟨t, 0, .idle, []⟩, delivered := [], refused := [] }
 
+/-- What is assumed of the world: the processes do not end between a failed fsync and the moment at which the cut of the file is made
+last. (Or not on a system that forgets which lines it did not store, as Linux does. `Needed.lean`: `without_fair`.) -/
+def Fair (s : St R D L O) (a : Act) : Prop := ∀ k m, s.batch = some (k, .failed) → a = .kill m → m ≤ s.synced
+
 inductive Reach (p : Prog R D L O) (rules : Rules) (d : D) (todo : List (List R)) : St R D L O → Prop
   | init : Reach p rules d todo (init d todo)
-  | step {s s'} (a : Act) : Reach p rules d todo s → step p rules s a = some s' → Reach p rules d todo s'
+  | step {s s'} (a : Act) : Reach p rules d todo s → Fair s a → step p rules s a = some s' → Reach p rules d todo s'
 
 /-! ## What is promised -/
 

@@ -22,7 +22,10 @@ theorem Leads.refl (s : St R D L O) : Leads p s s := ⟨[], by simp, rfl⟩
 theorem play_append {rules : Rules} {s : St R D L O} {as bs : List Act} : play p rules s (as ++ bs) = (play p rules s as).bind (play p rules · bs) := by
   induction as generalizing s with
   | nil => rfl
-  | cons a as ih => simp only [List.cons_append, play]; cases step p rules s a <;> simp [ih]
+  | cons a as ih =>
+    by_cases hf : fair s a = true
+    · simp only [List.cons_append, play, hf, ite_true]; cases step p rules s a <;> simp [ih]
+    · simp only [List.cons_append, play, hf]; rfl
 
 theorem Leads.trans {a b c : St R D L O} (h : Leads p a b) (h' : Leads p b c) : Leads p a c := by
   obtain ⟨as, h1, h2⟩ := h
@@ -30,7 +33,7 @@ theorem Leads.trans {a b c : St R D L O} (h : Leads p a b) (h' : Leads p b c) : 
   exact ⟨as ++ bs, fun x hx => (List.mem_append.mp hx).elim (h1 x) (h3 x), by rw [play_append, h2]; exact h4⟩
 
 theorem Leads.one {s s' : St R D L O} (a : Act) (hc : a.calm = true) (h : step p good s a = some s') : Leads p s s' :=
-  ⟨[a], by simpa using hc, by simp [play, h]⟩
+  ⟨[a], by simpa using hc, by simp [play, h, show fair s a = true by cases a <;> simp [Act.calm] at hc <;> rfl]⟩
 
 theorem Leads.reach {d₀ : D} {todo : List (List R)} {s s' : St R D L O} (h : Leads p s s') (hr : Reach p good d₀ todo s) : Reach p good d₀ todo s' := by
   obtain ⟨as, _, h2⟩ := h
@@ -38,16 +41,8 @@ theorem Leads.reach {d₀ : D} {todo : List (List R)} {s s' : St R D L O} (h : L
 
 variable {d₀ : D} {todo : List (List R)}
 
-theorem linv (hreads : ∀ r l d t, p.reads r = true → (p.sect r l d t).new = none) {s : St R D L O} (h : Reach p good d₀ todo s) : LInv p d₀ s := by
-  induction h with
-  | init => exact .init d₀ todo
-  | step a _ hs ih =>
-    have m := lmoves p hs
-    exact ⟨ih.nums.move p m, ih.locks.move m, ih.clock.move ih.nums ih.locks m, ih.tried.move ih.nums m,
-      ih.core.moves (m.sim hreads ih.nums ih.locks ih.clock ih.tried ih.core)⟩
-
 /-- Whoever has the lock can run to the end and gives it back. -/
-theorem unlock {s : St R D L O} (i : LInv p d₀ s) : ∃ s', Leads p s s' ∧ s'.lock = none ∧ s'.batch = s.batch ∧
+theorem unlock {s : St R D L O} (i : LInv p d₀ todo s) : ∃ s', Leads p s s' ∧ s'.lock = none ∧ s'.batch = s.batch ∧
     ∀ (c : Nat) (x : Conn R L O), s.conns[c]? = some x → x.queue ≠ [] → s'.conns[c]? = some x := by
   cases hl : s.lock with
   | none => exact ⟨s, .refl s, hl, rfl, fun _ _ h _ => h⟩
@@ -100,7 +95,7 @@ more and without waiting for another client. -/
 theorem answers_leave (hreads : ∀ r l d t, p.reads r = true → (p.sect r l d t).new = none) {s : St R D L O} (h : Reach p good d₀ todo s)
     {c : Nat} {x : Conn R L O} {w rest} (hx : s.conns[c]? = some x) (hq : x.queue = w :: rest) :
     ∃ s', Leads p s s' ∧ (w.id ∈ s'.delivered.map (·.1) ∨ w.id ∈ s'.refused) := by
-  obtain ⟨s₁, l1, h1, h2, h3⟩ := unlock (linv hreads h)
+  obtain ⟨s₁, l1, h1, h2, h3⟩ := unlock (LInv.reach hreads h)
   have hx₁ := h3 c x hx (by simp [hq])
   obtain ⟨s₂, l2, h4, h5, h6⟩ := settle_batch (p := p) h1
   -- what is not sealed yet goes the same way
@@ -115,7 +110,7 @@ theorem answers_leave (hreads : ∀ r l d t, p.reads r = true → (p.sect r l d 
   obtain ⟨s₃, l3, h7, h8, h9⟩ := this
   have l := (l1.trans l2).trans l3
   have hx₃ : s₃.conns[c]? = some x := by rw [h7, h6]; exact hx₁
-  have i := linv hreads (l.reach h)
+  have i := LInv.reach hreads (l.reach h)
   have hwo := ((i.core.told.conns c x.abs (by simp [St.abs, hx₃])).waits w (by show w ∈ x.queue; simp [hq])).2
   have hv : s₃.verdict good w ≠ .notYet := by
     simp only [St.verdict]

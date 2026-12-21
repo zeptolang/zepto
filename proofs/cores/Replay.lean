@@ -151,7 +151,7 @@ def event (m : Sim) (c : Counts) (line : String) : Except String (Sim × Counts)
   let (m, c) ← match what, ns with
     | "route", _ :: ws => do
       let x ← conn m
-      let m := { m with s := m.s.setConn i { x with todo := [route (ws.filter fun _ => true)] } }
+      let m := { m with s := m.s.setConn i { x with todo := [route ws] } }
       pure ({ m with s := ← need (step prog today m.s (.start i)) "the model cannot start a request here" }, c)
     | "snap", [_, k] => do
       let m ← act (.snap i)

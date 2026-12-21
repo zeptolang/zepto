@@ -39,6 +39,7 @@ theorem split_at {l : List α} {k : Nat} {g : α} (h : l[k]? = some g) : l = l.t
 /-- The history, how far it is stored (`cur`), and the connections. `cap` of a segment and `must`, `clk` of a connection play no
 part here. -/
 structure C (R D L O : Type) where
+  now : Nat
   segs : List (Seg R D L O)
   cur : Nat
   gen : Nat
@@ -70,6 +71,7 @@ def C.behind (s : C R D L O) (k : Nat) (post : List (Exec R L O)) : List (Exec R
 variable (p : Prog R D L O)
 
 inductive Move (s : C R D L O) : C R D L O → Prop
+  | tick {n} (h : s.now ≤ n) : Move s { s with now := n }
   | start {c x r rest} (hx : s.conns[c]? = some x) (hp : x.phase = .idle) (ht : x.todo = r :: rest) (hq : x.queue = []) (must) :
       Move s (s.setConn c { x with todo := rest, req := x.req + 1, phase := .ready r (p.start r) 0 must none })
   /-- a section begins; it may stand anywhere behind what is stored now -/
@@ -82,13 +84,14 @@ inductive Move (s : C R D L O) : C R D L O → Prop
   | saw {c x r l sec k₀ b k g t pre post o n free must} (hx : s.conns[c]? = some x) (hp : x.phase = .snap r l sec k₀ b)
       (hg : s.segs[k]? = some g) (hs : g.reads = pre ++ post)
       (hb : ∀ i ∈ b, ∃ a ∈ s.front k g pre, a.id = i)
-      (h1 : ∀ e ∈ s.front k g pre, e.t ≤ t) (h2 : ∀ e ∈ s.behind k post, t ≤ e.t)
+      (h1 : ∀ e ∈ s.front k g pre, e.t ≤ t) (h2 : ∀ e ∈ s.behind k post, t ≤ e.t) (h3 : t ≤ s.now)
       (ha : p.sect r l g.d t = ⟨none, o, n⟩) (hf : free = true → k ≤ s.cur) :
       Move s { s.setConn c (x.went ⟨(c, x.req, sec), o, free, k, s.gen, false⟩ r sec must n) with
         segs := modifyAt s.segs k fun g => { g with reads := pre ++ ⟨(c, x.req, sec), r, l, t, false, o, n, b⟩ :: post } }
   /-- a section that changes something sees the newest tables and stands at the end -/
   | commit {c x r l sec k₀ b g t d o n must} (hx : s.conns[c]? = some x) (hp : x.phase = .snap r l sec k₀ b)
-      (hg : s.segs[s.last]? = some g) (h1 : ∀ e ∈ s.order, e.t ≤ t) (ha : p.sect r l g.d t = ⟨some d, o, n⟩) :
+      (hg : s.segs[s.last]? = some g) (h1 : ∀ e ∈ s.order, e.t ≤ t) (h2 : t ≤ s.now)
+      (ha : p.sect r l g.d t = ⟨some d, o, n⟩) :
       Move s { s.setConn c (x.went ⟨(c, x.req, sec), o, false, s.last + 1, s.gen, false⟩ r sec must n) with
         segs := s.segs ++ [⟨d, some ⟨(c, x.req, sec), r, l, t, true, o, n, b⟩, [], none⟩] }
   /-- an answer leaves: what it has seen is stored -/
@@ -99,7 +102,8 @@ inductive Move (s : C R D L O) : C R D L O → Prop
   | lost {c x w rest} (hx : s.conns[c]? = some x) (hq : x.queue = w :: rest)
       (hv : w.free = false ∧ w.gen ≠ s.gen ∧ s.ends.getD w.gen 0 < w.k) :
       Move s { s.setConn c { x with queue := rest, phase := if w.more then .idle else x.phase } with refused := s.refused ++ [w.id] }
-  /-- 500 or 503: a run is given up that has changed nothing yet -/
+  /-- 500 or 503: a run is given up that has changed nothing yet. The answer says nothing but that: an answer with a content (400, 404,
+  409, ...) is the output of a section and waits like all others -/
   | refuse {c x r l sec k b} (hx : s.conns[c]? = some x) (hp : x.phase = .snap r l sec k b) :
       Move s { s.setConn c { x with phase := .idle } with refused := s.refused ++ [(c, x.req, sec)] }
   /-- the connection is gone -/
@@ -138,22 +142,26 @@ def Orderly (seen : List (Exec R L O)) : List (Exec R L O) → Prop
   | [] => True
   | e :: es => (∀ i ∈ e.before, ∃ a ∈ seen, a.id = i) ∧ Goes p seen e.before e.id.1 e.id.2.1 e.r e.l e.id.2.2 ∧ Orderly (seen ++ [e]) es
 
-/-- Everything that is promised of a history. -/
-structure Right (d₀ : D) (s : C R D L O) : Prop where
+/-- Everything that is promised of a history. `todo`: the requests that each connection sends. -/
+structure Right (d₀ : D) (todo : List (List R)) (s : C R D L O) : Prop where
   /-- one after another: the sections in `order` run on one thread from the first tables, give exactly what clients got,
   and leave the tables that the service has -/
   serial : ∃ d, (s.segs[s.last]?).map (·.d) = some d ∧ Serial p d₀ s.order d
-  /-- the order is one that clients can observe: what had left the service when a section began stands before it, and a
-  route goes on where it was -/
+  /-- nothing runs that nobody asked for: a section with the number (c, q, n) belongs to the q-th request of connection c -/
+  asked : ∀ e ∈ s.order, ∃ rs, todo[e.id.1]? = some rs ∧ 0 < e.id.2.1 ∧ rs[e.id.2.1 - 1]? = some e.r
+  /-- what had left the service when a section began stands before it, and a route goes on where it was. What this means for a client
+  is `real_time`, which does not speak of `before` -/
   orderly : Orderly p [] s.order
-  /-- the clock never goes back along the order -/
-  clock : s.order.Pairwise fun a b => a.t ≤ b.t
+  /-- the clock never goes back along the order, and is never ahead -/
+  clock : s.order.Pairwise (fun a b => a.t ≤ b.t) ∧ ∀ e ∈ s.order, e.t ≤ s.now
   /-- whatever has left the service (answers, events, requests to others) is in the order, with that content: no crash, no
   power loss and no failed fsync has taken back anything that somebody saw -/
   told : ∀ d ∈ s.delivered, ∃ e ∈ s.order, e.id = d.1 ∧ e.out = d.2
-  /-- nothing leaves twice, and nothing has run twice -/
+  /-- nothing leaves twice, and no section counts twice. (A run that is thrown away has left nothing in the tables and has sent nothing;
+  that it does not write files or print twice is not said here) -/
   once : (s.delivered.map (·.1)).Nodup ∧ (s.order.map (·.id)).Nodup
-  /-- what was told that it did not happen (500, 503) did not happen, also after a crash -/
+  /-- a section that was answered with 500 or 503 did not happen, also after a crash. (Sections of the same route before it did: `send`
+  stores) -/
   refused : ∀ i ∈ s.refused, ∀ e ∈ s.order, e.id ≠ i
 
 end Cores

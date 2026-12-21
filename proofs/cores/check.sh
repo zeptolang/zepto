@@ -3,4 +3,4 @@
 cd "$(dirname "$0")" || exit 2
 [ -f ../journal/build/Walk.olean ] || sh ../journal/lean.sh ../journal/Walk.lean || exit 1
 PROOFS="Model Core CoreProof CoreTold Lock Explore Cases Needed Alive Reclaim Main" \
-MAIN="Walk Model Explore Cases Reclaim Main" THEOREMS=16 exec sh ../journal/check.sh "$PWD"
+MAIN="Walk Model Explore Cases Reclaim Main" THEOREMS=19 exec sh ../journal/check.sh "$PWD"

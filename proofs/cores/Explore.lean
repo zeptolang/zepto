@@ -47,6 +47,10 @@ structure Budget where
   fails : Nat := 0
   kills : Nat := 0
   powers : Nat := 0
+  /-- connections that break, runs that are thrown away or given up -/
+  odd : Nat := 0
+  /-- also what `Fair` excludes -/
+  unfair : Bool := false
   deriving BEq, Hashable
 
 def Budget.take (b : Budget) : Act → Option Budget
@@ -54,6 +58,7 @@ def Budget.take (b : Budget) : Act → Option Budget
   | .fsyncFail => if b.fails > 0 then some { b with fails := b.fails - 1 } else none
   | .kill _ => if b.kills > 0 then some { b with kills := b.kills - 1 } else none
   | .power _ _ => if b.powers > 0 then some { b with powers := b.powers - 1 } else none
+  | .again _ | .refuse _ | .close _ => if b.odd > 0 then some { b with odd := b.odd - 1 } else none
   | _ => some b
 
 variable {R D L O : Type} [BEq R] [BEq D] [BEq L] [BEq O] [Hashable R] [Hashable D] [Hashable L] [Hashable O]
@@ -61,14 +66,19 @@ variable {R D L O : Type} [BEq R] [BEq D] [BEq L] [BEq O] [Hashable R] [Hashable
 def acts (s : St R D L O) : List Act :=
   let cs := List.range s.conns.length
   let ms := List.range (s.segs.length + 1)
-  cs.flatMap (fun c => [.start c, .clock c, .snap c, .lock c, .run c, .leave c]) ++
+  cs.flatMap (fun c => [.start c, .clock c, .snap c, .lock c, .run c, .leave c, .again c, .refuse c, .close c]) ++
   [.seal, .write, .fsyncOk, .fsyncFail, .rollback, .show1, .show2, .tick] ++
   ms.map .kill ++ ms.flatMap fun m => (List.range (s.tail.length + 1)).map (.power m)
 
 instance : Inhabited Act := ⟨.tick⟩
 
+/-- `Fair`, computed. -/
+def fair (s : St R D L O) : Act → Bool
+  | .kill m => !s.forgets || m ≤ s.synced
+  | _ => true
+
 def nexts (p : Prog R D L O) (rules : Rules) : St R D L O × Budget → List (Act × St R D L O × Budget) := fun (s, b) =>
-  (acts s).filterMap fun a => match b.take a, step p rules s a with
+  ((acts s).filter fun a => b.unfair || fair s a).filterMap fun a => match b.take a, step p rules s a with
     | some b', some s' => some (a, s', b')
     | _, _ => none
 

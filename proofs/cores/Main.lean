@@ -14,12 +14,14 @@ def new : List Case := [
   ⟨"start without fsync", [[.add], [.get]], { ticks := 0, kills := 1, powers := 1 }, { openSyncs := false }, "LOST"⟩,
   ⟨"cut not made last", [[.add], []], { ticks := 0, fails := 1, powers := 1 }, { cutSynced := false }, "REFUSED"⟩,
   ⟨"two losses, a slow worker", [[.add], [.add], [.add]], { ticks := 0, fails := 2 }, { lossKept := false }, "LOST"⟩,
+  ⟨"killed between a failed fsync and the cut", [[.add], [.get]], { ticks := 0, fails := 1, kills := 1, powers := 1, unfair := true }, {}, "LOST"⟩,
   ⟨"number before the snapshot", [[.add, .get]], { ticks := 0 }, { curFirst := false }, "TIME"⟩]
 
 def good : List Case := [
   ⟨"good: add get / getNow add", [[.add, .get], [.getNow, .add]], { ticks := 2 }, {}, ""⟩,
   ⟨"good: crash and failed fsync", [[.add, .get], [.add, .getNow]], { ticks := 1, fails := 1, kills := 1, powers := 1 }, {}, ""⟩,
   ⟨"good: paid, live", [[.paid], [.live], [.get]], { ticks := 0, fails := 1, powers := 1 }, {}, ""⟩,
+  ⟨"good: connections break, runs are given up", [[.add, .get], [.paid]], { ticks := 0, fails := 1, kills := 1, powers := 1, odd := 2 }, {}, ""⟩,
   ⟨"good: once, ask", [[.once], [.ask, .get], [.add]], { ticks := 0, fails := 1, kills := 1 }, {}, ""⟩]
 
 def main (args : List String) : IO UInt32 := do

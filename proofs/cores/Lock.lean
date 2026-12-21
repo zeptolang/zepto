@@ -45,6 +45,12 @@ inductive LMove (s : St R D L O) : St R D L O → Prop
       LMove s { s.setConn c (x.went ⟨(c, x.req, sec), o, false, s.last, s.gen, false⟩ r sec (!p.reads r) n) with
         lock := none
         segs := modifyAt s.segs s.last fun g => { g with reads := g.reads ++ [⟨(c, x.req, sec), r, l, clk.getD s.now, false, o, n, before⟩] } }
+  | anew {c x r l k before} (hx : s.conns[c]? = some x) (hp : x.phase = .snap r l 0 k before) :
+      LMove s (s.setConn c { x with phase := .ready r (p.start r) 0 true none })
+  | refuse {c x r l sec k₀ t0 clk before} (hx : s.conns[c]? = some x) (hp : x.phase = .locked r l sec k₀ t0 clk before) :
+      LMove s { s.setConn c { x with phase := .idle } with lock := none, refused := s.refused ++ [(c, x.req, sec)] }
+  | close {c x} (hx : s.conns[c]? = some x) (hp : ∀ r l sec k₀ t0 clk before, x.phase ≠ .locked r l sec k₀ t0 clk before) :
+      LMove s (s.setConn c { x with phase := .idle, queue := [] })
   | leave {c x w rest} (hx : s.conns[c]? = some x) (hq : x.queue = w :: rest)
       (hv : w.free = true ∨ (w.gen = s.gen ∧ w.k ≤ s.dur) ∨ (w.gen ≠ s.gen ∧ w.k ≤ s.ends.getD w.gen 0)) :
       LMove s { s.setConn c { x with queue := rest } with delivered := s.delivered ++ [(w.id, w.out)] }
@@ -54,7 +60,7 @@ inductive LMove (s : St R D L O) : St R D L O → Prop
   | seal (hb : s.batch = none) (hl : s.lock = none) (hd : s.dur < s.last) : LMove s { s with batch := some (s.last, .sealed) }
   | write {k} (hb : s.batch = some (k, .sealed)) : LMove s { s with batch := some (k, .written) }
   | fsyncOk {k} (hb : s.batch = some (k, .written)) : LMove s { s with batch := some (k, .synced), synced := k, tail := [] }
-  | fsyncFail {k} (hb : s.batch = some (k, .written)) : LMove s { s with batch := some (k, .failed) }
+  | fsyncFail {k} (hb : s.batch = some (k, .written) ∨ s.batch = some (k, .sealed)) : LMove s { s with batch := some (k, .failed) }
   | show1 {k} (hb : s.batch = some (k, .synced)) : LMove s { s with cur := k, batch := some (k, .half) }
   | show2 {k} (hb : s.batch = some (k, .half)) : LMove s { s with dur := k, batch := none }
   | rollback {k} (hb : s.batch = some (k, .failed)) (hl : s.lock = none) :
@@ -66,7 +72,19 @@ inductive LMove (s : St R D L O) : St R D L O → Prop
       (hj : j = 0 ∨ m = s.synced ∧ j ≤ s.tail.length) :
       LMove s (s.restart (s.segs.take (m + 1) ++ s.tail.take j) ((s.segs.take (m + 1) ++ s.tail.take j).length - 1))
 
-theorem lmoves {s s' : St R D L O} {a : Act} (h : step p good s a = some s') : LMove p s s' := by
+/-- The numbers of the journal process fit together. -/
+structure LNums (s : St R D L O) : Prop where
+  ne : 0 < s.segs.length
+  gens : s.ends.length = s.gen
+  endsLe : ∀ e ∈ s.ends, e ≤ s.dur
+  tail : s.tail = []
+  batch : match s.batch with
+    | none => s.cur = s.dur ∧ s.synced = s.dur ∧ s.dur ≤ s.last
+    | some (k, .synced) => s.cur = s.dur ∧ s.synced = k ∧ s.dur < k ∧ k ≤ s.last
+    | some (k, .half) => s.cur = k ∧ s.synced = k ∧ s.dur < k ∧ k ≤ s.last
+    | some (k, _) => s.cur = s.dur ∧ s.synced = s.dur ∧ s.dur < k ∧ k ≤ s.last
+
+theorem lmoves {s s' : St R D L O} {a : Act} (hf : Fair s a) (h : step p good s a = some s') : LMove p s s' := by
   cases a <;> simp only [step, St.conn?, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
   case tick => cases h; exact .tick
   case start c =>
@@ -127,6 +145,22 @@ theorem lmoves {s s' : St R D L O} {a : Act} (h : step p good s a = some s') : L
       | some d => cases h; rw [after_good]; exact .commit hx hp hg he
       | none => cases h; rw [after_good]; exact .keep hx hp hg he
     · contradiction
+  case again c =>
+    obtain ⟨x, hx, h⟩ := h
+    split at h <;> simp at h
+    rename_i hp; subst h
+    exact .anew hx hp
+  case refuse c =>
+    obtain ⟨x, hx, h⟩ := h
+    split at h <;> simp at h
+    rename_i hp; subst h
+    exact .refuse hx hp
+  case close c =>
+    obtain ⟨x, hx, h⟩ := h
+    split at h
+    · simp at h
+    · rename_i hp; cases h
+      exact .close hx fun r l sec k₀ t0 clk before h' => hp _ _ _ _ _ _ _ h'
   case leave c =>
     obtain ⟨x, hx, h⟩ := h
     split at h <;> try contradiction
@@ -147,7 +181,10 @@ theorem lmoves {s s' : St R D L O} {a : Act} (h : step p good s a = some s') : L
     exact .seal (by simpa using hb) (by simpa using hl) hd
   case write => split at h <;> simp at h; rename_i k hb; subst h; exact .write hb
   case fsyncOk => split at h <;> simp at h; rename_i k hb; subst h; exact .fsyncOk hb
-  case fsyncFail => split at h <;> simp at h; rename_i k hb; subst h; exact .fsyncFail hb
+  case fsyncFail =>
+    split at h <;> simp at h
+    · rename_i k hb; subst h; exact .fsyncFail (.inl hb)
+    · rename_i k hb; subst h; exact .fsyncFail (.inr hb)
   case show1 => split at h <;> simp at h; rename_i k hb; subst h; exact .show1 hb
   case show2 => split at h <;> simp at h; rename_i k hb; subst h; exact .show2 hb
   case rollback =>
@@ -159,24 +196,21 @@ theorem lmoves {s s' : St R D L O} {a : Act} (h : step p good s a = some s') : L
   case kill m =>
     split at h <;> try contradiction
     rename_i hm
+    have hs : (true && !s.forgets || decide (m ≤ s.synced)) = true := by
+      cases hf' : s.forgets with
+      | false => simp
+      | true =>
+        simp only [St.forgets] at hf'
+        split at hf' <;> simp at hf'
+        rename_i k hb
+        simp [hf k m hb rfl]
+    simp only [hs, ite_true] at h
     cases h
     exact .kill hm
   case power m j =>
     simp only [Option.ite_none_right_eq_some, Option.some.injEq] at h
     obtain ⟨hm, rfl⟩ := h
     exact .power ⟨hm.1, hm.2.1⟩ hm.2.2
-
-/-- The numbers of the journal process fit together. -/
-structure LNums (s : St R D L O) : Prop where
-  ne : 0 < s.segs.length
-  gens : s.ends.length = s.gen
-  endsLe : ∀ e ∈ s.ends, e ≤ s.dur
-  tail : s.tail = []
-  batch : match s.batch with
-    | none => s.cur = s.dur ∧ s.synced = s.dur ∧ s.dur ≤ s.last
-    | some (k, .synced) => s.cur = s.dur ∧ s.synced = k ∧ s.dur < k ∧ k ≤ s.last
-    | some (k, .half) => s.cur = k ∧ s.synced = k ∧ s.dur < k ∧ k ≤ s.last
-    | some (k, _) => s.cur = s.dur ∧ s.synced = s.dur ∧ s.dur < k ∧ k ≤ s.last
 
 theorem LNums.move {s s' : St R D L O} (n : LNums s) (h : LMove p s s') : LNums s' := by
   obtain ⟨ne, gens, endsLe, tail, nb⟩ := n
@@ -209,7 +243,7 @@ def Conn.abs (x : Conn R L O) : Conn R L O :=
 
 /-- Without the lock, the clock of the lock, and the journal process. -/
 def St.abs (s : St R D L O) : C R D L O :=
-  { segs := s.segs.map Seg.strip, cur := s.cur, gen := s.gen, ends := s.ends, conns := s.conns.map Conn.abs
+  { now := s.now, segs := s.segs.map Seg.strip, cur := s.cur, gen := s.gen, ends := s.ends, conns := s.conns.map Conn.abs
     delivered := s.delivered, refused := s.refused }
 
 def St.upTo (s : St R D L O) (k : Nat) : List (Exec R L O) := s.abs.upTo k
@@ -307,6 +341,9 @@ theorem Locks.move {s s' : St R D L O} (i : Locks s) (h : LMove p s s') : Locks 
     have h2 : ∀ ph : Phase R L, (if w.more then .idle else x.phase) = ph → ph = .idle ∨ x.phase = ph := by grind
     constructor <;> simp only [getElem?_setConn] <;> grind [St.setConn]
   case start => constructor <;> simp only [getElem?_setConn] <;> grind [St.setConn]
+  case anew => constructor <;> simp only [getElem?_setConn] <;> grind [St.setConn]
+  case refuse => constructor <;> simp only [getElem?_setConn] <;> grind [St.setConn]
+  case close => constructor <;> simp only [getElem?_setConn] <;> grind [St.setConn]
   case snap => constructor <;> simp only [getElem?_setConn] <;> grind [St.setConn]
   case again => constructor <;> simp only [getElem?_setConn] <;> grind [St.setConn]
   case lock c x r l sec must clk hx hp hq hl =>
@@ -682,8 +719,8 @@ theorem abs_went (x : Conn R L O) (w : Wait O) (r : R) (sec : Nat) (b : Bool) (n
   cases n <;> simp [Conn.went, Conn.abs]
 
 /-- One step of the first design is one move of the core, or none. -/
-theorem LMove.sim (hreads : ∀ r l d t, p.reads r = true → (p.sect r l d t).new = none) {d₀ : D} {s s' : St R D L O}
-    (n : LNums s) (lk : Locks s) (cl : Clock s) (tr : Tried p s) (i : Inv p d₀ s.abs) (h : LMove p s s') : Moves p s.abs s'.abs := by
+theorem LMove.sim (hreads : ∀ r l d t, p.reads r = true → (p.sect r l d t).new = none) {d₀ : D} {todo : List (List R)} {s s' : St R D L O}
+    (n : LNums s) (lk : Locks s) (cl : Clock s) (tr : Tried p s) (i : Inv p d₀ todo s.abs) (h : LMove p s s') : Moves p s.abs s'.abs := by
   have nb := n.batch
   have one : ∀ {a : C R D L O}, Move p s.abs a → a = s'.abs → Moves p s.abs s'.abs := fun m h => h ▸ .step .refl m
   have at_ : ∀ {c : Nat} {x : Conn R L O}, s.conns[c]? = some x → s.abs.conns[c]? = some x.abs := fun h => by simp [St.abs, h]
@@ -695,7 +732,17 @@ theorem LMove.sim (hreads : ∀ r l d t, p.reads r = true → (p.sect r l d t).n
     simp only [St.abs, St.restart, hl, strip_cap, List.map_take, List.map_map]
     congr 1
   cases h
-  case tick | «seal» | write | fsyncOk | fsyncFail | show2 => exact .refl
+  case tick => exact one (.tick (n := s.now + 1) (Nat.le_succ _)) rfl
+  case «seal» | write | fsyncOk | fsyncFail | show2 => exact .refl
+  case anew c x r l k before hx hp =>
+    refine one (.again (c := c) (x := x.abs) (r := r) (l := l) (k := k) (b := before) (at_ hx) (by simp only [Conn.abs, hp]) true) ?_
+    rw [abs_setConn]; rfl
+  case refuse c x r l sec k₀ t0 clk before hx hp =>
+    refine one (.refuse (c := c) (x := x.abs) (r := r) (l := l) (sec := sec) (k := k₀) (b := before) (at_ hx) (by simp only [Conn.abs, hp])) ?_
+    simp only [St.abs, C.setConn, St.setConn, List.map_set]; rfl
+  case close c x hx hp =>
+    refine one (.hangup (c := c) (x := x.abs) (at_ hx)) ?_
+    rw [abs_setConn]; rfl
   case start c x r rest hx hp ht hq =>
     refine one (.start (c := c) (x := x.abs) (r := r) (rest := rest) (at_ hx) (by simp [Conn.abs, hp]) ht hq false) ?_
     rw [abs_setConn]; rfl
@@ -724,7 +771,7 @@ theorem LMove.sim (hreads : ∀ r l d t, p.reads r = true → (p.sect r l d t).n
     have hs : g.strip.reads = g.reads ++ [] := by simp [Seg.strip]
     have hf : s.abs.front k g.strip g.reads = s.abs.upTo k := by rw [upTo_front hg' hs, List.append_nil]
     refine one (.saw (c := c) (x := x.abs) (k := k) (t := s.readClock good k) (o := o) (n := nx) (free := true) (must := !p.reads r)
-      (at_ hx) hp' hg' hs (by rw [hf]; exact h3) (by rw [hf]; exact t2) (t3 _ (by rw [← abs_order, order_front hg' hs, hf]; rfl)) ha (fun _ => h2)) ?_
+      (at_ hx) hp' hg' hs (by rw [hf]; exact h3) (by rw [hf]; exact t2) (t3 _ (by rw [← abs_order, order_front hg' hs, hf]; rfl)) t1 ha (fun _ => h2)) ?_
     rw [← abs_went]
     simp only [St.abs, C.setConn, St.setConn, List.map_set]
     congr 1
@@ -734,7 +781,7 @@ theorem LMove.sim (hreads : ∀ r l d t, p.reads r = true → (p.sect r l d t).n
     subst h2
     have hp' : x.abs.phase = .snap r l sec k₀ before := by simp only [Conn.abs, hp]
     refine one (.commit (c := c) (x := x.abs) (g := g.strip) (t := s.now) (d := d) (o := o) (n := nx) (must := !p.reads r) (at_ hx) hp'
-      (by rw [abs_last]; simp [St.abs, hg]) (by rw [abs_order]; exact cl.now) ha) ?_
+      (by rw [abs_last]; simp [St.abs, hg]) (by rw [abs_order]; exact cl.now) (Nat.le_refl _) ha) ?_
     rw [← abs_went]
     simp only [St.abs, C.setConn, St.setConn, List.map_set, List.map_append, strip_cap, ← abs_last]
     rfl
@@ -752,7 +799,7 @@ theorem LMove.sim (hreads : ∀ r l d t, p.reads r = true → (p.sect r l d t).n
       exact (List.self_eq_append_right.mp this)
     refine one (.saw (c := c) (x := x.abs) (k := s.last) (t := s.now) (o := o) (n := nx) (free := false) (must := !p.reads r)
       (at_ hx) hp' hg' hs (by rw [hf, ← abs_order]; exact fun j hj => let ⟨a, h5, h6⟩ := h3 j hj; ⟨a, order_sub _ a h5, h6⟩)
-      (by rw [hf]; exact cl.now) (by rw [hb]; simp) ha (by simp)) ?_
+      (by rw [hf]; exact cl.now) (by rw [hb]; simp) (Nat.le_refl _) ha (by simp)) ?_
     rw [← abs_went]
     simp only [St.abs, C.setConn, St.setConn, List.map_set]
     congr 1
@@ -791,14 +838,14 @@ where
     · rename_i h; subst h; simp [hg, Seg.strip]
     · rfl
 
-structure LInv (p : Prog R D L O) (d₀ : D) (s : St R D L O) : Prop where
+structure LInv (p : Prog R D L O) (d₀ : D) (todo : List (List R)) (s : St R D L O) : Prop where
   nums : LNums s
   locks : Locks s
   clock : Clock s
   tried : Tried p s
-  core : Inv p d₀ s.abs
+  core : Inv p d₀ todo s.abs
 
-theorem LInv.init (d₀ : D) (todo : List (List R)) : LInv p d₀ (init d₀ todo) where
+theorem LInv.init (d₀ : D) (todo : List (List R)) : LInv p d₀ todo (init d₀ todo) where
   nums := by constructor <;> simp [Cores.init, St.last]
   locks := by constructor <;> simp [Cores.init] <;> grind
   clock := by
@@ -812,18 +859,28 @@ theorem LInv.init (d₀ : D) (todo : List (List R)) : LInv p d₀ (init d₀ tod
     have : (Cores.init d₀ todo : St R D L O).abs = C.init d₀ todo := by simp [Cores.init, St.abs, C.init, Seg.strip, Conn.abs]
     rw [this]; exact .init d₀ todo
 
-/-- **The first design is right.** For every program whose reading routes change nothing (`hreads`: what the compiler's ROUTE_READS
-promises), any number of connections with any requests, and every sequence of steps, crashes, power losses and failed fsyncs. -/
-theorem lock_right (hreads : ∀ r l d t, p.reads r = true → (p.sect r l d t).new = none) {d₀ : D} {todo : List (List R)} {s : St R D L O}
-    (h : Reach p good d₀ todo s) : Right p d₀ s.abs := by
-  suffices LInv p d₀ s from this.core.right
+theorem LInv.reach (hreads : ∀ r l d t, p.reads r = true → (p.sect r l d t).new = none) {d₀ : D} {todo : List (List R)} {s : St R D L O}
+    (h : Reach p good d₀ todo s) : LInv p d₀ todo s := by
   induction h with
   | init => exact .init d₀ todo
-  | step a _ hs ih =>
-    have m := lmoves p hs
+  | step a _ hf hs ih =>
+    have m := lmoves p hf hs
     exact ⟨ih.nums.move p m, ih.locks.move m, ih.clock.move ih.nums ih.locks m, ih.tried.move ih.nums m,
       ih.core.moves (m.sim hreads ih.nums ih.locks ih.clock ih.tried ih.core)⟩
+
+/-- **The first design is right.** For every program whose reading routes change nothing (`hreads`: what the compiler's ROUTE_READS
+promises), any number of connections with any requests, and every sequence of steps, crashes, power losses and failed writes
+and fsyncs that is `Fair` (part of `Reach`). -/
+theorem lock_right (hreads : ∀ r l d t, p.reads r = true → (p.sect r l d t).new = none) {d₀ : D} {todo : List (List R)} {s : St R D L O}
+    (h : Reach p good d₀ todo s) : Right p d₀ todo s.abs := (LInv.reach hreads h).core.right
+
+/-- One state of the first design after another is moves of the core, so `real_time` holds for it as it stands. -/
+theorem lock_moves (hreads : ∀ r l d t, p.reads r = true → (p.sect r l d t).new = none) {d₀ : D} {todo : List (List R)} {s s' : St R D L O} {a : Act}
+    (h : Reach p good d₀ todo s) (hf : Fair s a) (hs : step p good s a = some s') : Moves p s.abs s'.abs :=
+  have i := LInv.reach hreads h
+  (lmoves p hf hs).sim hreads i.nums i.locks i.clock i.tried i.core
 
 end Cores
 
 #print axioms Cores.lock_right
+#print axioms Cores.lock_moves

@@ -540,7 +540,7 @@ theorem Told.move {s s' : C R D L O} (n : Nums s) (i : Told p s) (h : Move p s s
       intro r' l' sec' must' clk hp'
       cases hp'
       exact ⟨fun _ => rfl, by simp [h1]⟩
-  case saw c x r l sec k₀ b k g t pre post o nx free must hx hp hg hs hb h1 h2 ha hf =>
+  case saw c x r l sec k₀ b k g t pre post o nx free must hx hp hg hs hb h1 h2 h3' ha hf =>
     obtain ⟨h3, _, _, h4⟩ := (i.conns c x hx).snap _ _ _ _ _ hp
     have hord := order_front hg hs
     have hU : ∀ e ∈ s.front k g pre, e ∈ s.order := by rw [hord]; exact fun e he => List.mem_append_left _ he
@@ -565,7 +565,7 @@ theorem Told.move {s s' : C R D L O} (n : Nums s) (i : Told p s) (h : Move p s s
         rw [hg] at hj; cases hj
         exact ⟨_, by rw [getElem?_modifyAt]; simp [hg]; rfl, by simp only [Seg.execs, hs]; grind⟩
       · exact ⟨g₀, by rw [getElem?_modifyAt]; simp [hjk, hj], fun _ h => h⟩
-  case commit c x r l sec k₀ b g t d o nx must hx hp hg h1 ha =>
+  case commit c x r l sec k₀ b g t d o nx must hx hp hg h1 h2' ha =>
     obtain ⟨h3, h5, h6, h4⟩ := (i.conns c x hx).snap _ _ _ _ _ hp
     have ne := n.ne
     have hlen : s.segs.length = s.last + 1 := by simp only [C.last]; omega
@@ -608,6 +608,8 @@ theorem Told.move {s s' : C R D L O} (n : Nums s) (i : Told p s) (h : Move p s s
     · exact .inl hj
     · simp only [List.mem_singleton] at hj; subst hj; exact .inr ⟨r, l, k, b, hp, rfl⟩
   case hangup c x hx => exact i.idle (y := { x with phase := .idle, queue := [] }) hx rfl ⟨rfl, rfl, .inl rfl⟩ fun j hj => .inl hj
+  case tick n h =>
+    exact i.grow (.sameSegs (fun _ h => h) (Nat.le_refl _) ⟨rfl, rfl⟩ rfl (Past.same rfl)) rfl rfl (fun _ h => .inl h) (fun _ _ h => .inl h)
   case stored m h =>
     exact i.grow (.sameSegs (fun _ h => h) h.1 ⟨rfl, rfl⟩ rfl (Past.same rfl)) rfl rfl (fun _ h => .inl h) (fun _ _ h => .inl h)
   case back =>
@@ -687,18 +689,92 @@ theorem Told.move {s s' : C R D L O} (n : Nums s) (i : Told p s) (h : Move p s s
       obtain ⟨z, _, rfl⟩ : ∃ z, s.conns[c]? = some z ∧ { z with phase := .idle, queue := [] } = y := by simpa using hy
       exact ⟨by simp, by simp, by simp, by simp, by simp⟩
 
+/-! ## Nothing runs that nobody asked for -/
+
+def Phase.route? : Phase R L → Option R
+  | .idle => none
+  | .ready r _ _ _ _ | .snap r _ _ _ _ | .locked r _ _ _ _ _ _ => some r
+
+def Asks (todo : List (List R)) (c q : Nat) (r : R) : Prop := ∃ rs, todo[c]? = some rs ∧ 0 < q ∧ rs[q - 1]? = some r
+
+structure Asked (todo : List (List R)) (s : C R D L O) : Prop where
+  order : ∀ e ∈ s.order, Asks todo e.id.1 e.id.2.1 e.r
+  conns : ∀ (c : Nat) (x : Conn R L O), s.conns[c]? = some x → (∃ rs, todo[c]? = some rs ∧ rs.drop x.req = x.todo) ∧ ∀ r, x.phase.route? = some r → Asks todo c x.req r
+
+theorem Asked.move {todo : List (List R)} {s s' : C R D L O} (i : Asked todo s) (h : Move p s s') : Asked todo s' := by
+  have set : ∀ {c : Nat} {x y : Conn R L O}, s.conns[c]? = some x → ((∃ rs, todo[c]? = some rs ∧ rs.drop y.req = y.todo) ∧ ∀ r, y.phase.route? = some r → Asks todo c y.req r) →
+      ∀ (c' : Nat) (z : Conn R L O), (s.conns.set c y)[c']? = some z → (∃ rs, todo[c']? = some rs ∧ rs.drop z.req = z.todo) ∧ ∀ r, z.phase.route? = some r → Asks todo c' z.req r := by
+    intro c x y hx hy c' z hz
+    by_cases hc : c = c'
+    · subst hc
+      have : c < s.conns.length := by grind
+      rw [List.getElem?_set] at hz; simp only [this, ite_true, Option.some.injEq] at hz; subst hz; exact hy
+    · rw [List.getElem?_set_ne hc] at hz; exact i.conns c' z hz
+  constructor
+  · rcases h.order with h1 | ⟨c, x, r, l, sec, k, b, e, hx, hp, h1, h2, _, _, _, h3⟩
+    · exact fun e he => i.order e (h1 e he)
+    · intro a ha
+      rcases h3 a ha with h | h
+      · exact i.order a h
+      · subst h
+        rw [h1, h2]
+        exact (i.conns c x hx).2 r (by simp [hp, Phase.route?])
+  · cases h
+    case start c x r rest hx hp ht hq must =>
+      obtain ⟨⟨rs, h1, h2⟩, _⟩ := i.conns c x hx
+      rw [ht] at h2
+      have h3 : rs[x.req]? = some r := by have := congrArg (·[0]?) h2; simpa using this
+      refine set hx ⟨⟨rs, h1, ?_⟩, ?_⟩
+      · have := congrArg (List.drop 1) h2; simpa [List.drop_drop, Nat.add_comm] using this
+      · intro r' hr; simp only [Phase.route?, Option.some.injEq] at hr; subst hr
+        exact ⟨rs, h1, by simp, by simpa using h3⟩
+    case begin c x r l sec must clk hx hp hq =>
+      have h1 := i.conns c x hx
+      exact set hx ⟨h1.1, fun r' hr => h1.2 r' (by simpa [Phase.route?, hp] using hr)⟩
+    case again c x r l k b hx hp must =>
+      have h1 := i.conns c x hx
+      exact set hx ⟨h1.1, fun r' hr => h1.2 r' (by simpa [Phase.route?, hp] using hr)⟩
+    case saw c x r l sec k₀ b k g t pre post o nx free must hx hp hg hs hb h1 h2 h3 ha hf =>
+      have h1 := i.conns c x hx
+      refine set hx ⟨by simpa [Conn.went] using h1.1, fun r' hr => ?_⟩
+      have := h1.2 r (by simp [Phase.route?, hp])
+      cases nx <;> simp [Conn.went, Phase.route?] at hr ⊢
+      subst hr; exact this
+    case commit c x r l sec k₀ b g t d o nx must hx hp hg h1 h2 ha =>
+      have h1 := i.conns c x hx
+      refine set hx ⟨by simpa [Conn.went] using h1.1, fun r' hr => ?_⟩
+      have := h1.2 r (by simp [Phase.route?, hp])
+      cases nx <;> simp [Conn.went, Phase.route?] at hr ⊢
+      subst hr; exact this
+    case leave c x w rest hx hq hv => exact set hx (i.conns c x hx)
+    case lost c x w rest hx hq hv =>
+      have h1 := i.conns c x hx
+      refine set hx ⟨h1.1, fun r' hr => h1.2 r' ?_⟩
+      split at hr
+      · simp [Phase.route?] at hr
+      · exact hr
+    case refuse c x r l sec k b hx hp => exact set hx ⟨(i.conns c x hx).1, by simp [Phase.route?]⟩
+    case hangup c x hx => exact set hx ⟨(i.conns c x hx).1, by simp [Phase.route?]⟩
+    case restart m h =>
+      intro c y hy
+      obtain ⟨z, hz, rfl⟩ : ∃ z, s.conns[c]? = some z ∧ { z with phase := .idle, queue := [] } = y := by simpa using hy
+      exact ⟨(i.conns c z hz).1, by simp [Phase.route?]⟩
+    all_goals exact i.conns
+
 /-! ## The theorem of the core -/
 
-structure Inv (p : Prog R D L O) (d₀ : D) (s : C R D L O) : Prop where
+structure Inv (p : Prog R D L O) (d₀ : D) (todo : List (List R)) (s : C R D L O) : Prop where
   nums : Nums s
   serial : SerialOk p d₀ s
   clock : s.order.Pairwise fun a b => a.t ≤ b.t
+  ahead : ∀ e ∈ s.order, e.t ≤ s.now
   told : Told p s
+  asked : Asked todo s
 
 def C.init (d : D) (todo : List (List R)) : C R D L O :=
-  { segs := [⟨d, none, [], none⟩], cur := 0, gen := 0, ends := [], conns := todo.map fun t => ⟨t, 0, .idle, []⟩, delivered := [], refused := [] }
+  { now := 0, segs := [⟨d, none, [], none⟩], cur := 0, gen := 0, ends := [], conns := todo.map fun t => ⟨t, 0, .idle, []⟩, delivered := [], refused := [] }
 
-theorem Inv.init (d₀ : D) (todo : List (List R)) : Inv p d₀ (C.init d₀ todo) where
+theorem Inv.init (d₀ : D) (todo : List (List R)) : Inv p d₀ todo (C.init d₀ todo) where
   nums := by constructor <;> simp [C.init]
   serial := by
     constructor
@@ -708,28 +784,36 @@ theorem Inv.init (d₀ : D) (todo : List (List R)) : Inv p d₀ (C.init d₀ tod
       | succ k => simp [C.init] at h
     · simp [C.init]
   clock := by simp [C.init, C.order, Seg.execs]
+  ahead := by simp [C.init, C.order, Seg.execs]
   told := by
     constructor <;> simp [C.init, C.order, Seg.execs, Orderly]
     intro c x _
     exact ⟨by simp, by simp, by simp, by simp, by simp⟩
+  asked := by
+    constructor
+    · simp [C.init, C.order, Seg.execs]
+    · intro c x hx
+      obtain ⟨t, ht, rfl⟩ : ∃ t, todo[c]? = some t ∧ (⟨t, 0, .idle, []⟩ : Conn R L O) = x := by simpa [C.init] using hx
+      exact ⟨⟨t, ht, rfl⟩, by simp [Phase.route?]⟩
 
-theorem Inv.move {d₀ : D} {s s' : C R D L O} (i : Inv p d₀ s) (m : Move p s s') : Inv p d₀ s' :=
-  ⟨i.nums.move m, i.serial.move i.nums m, clock_move i.clock m, i.told.move i.nums m⟩
+theorem Inv.move {d₀ : D} {todo : List (List R)} {s s' : C R D L O} (i : Inv p d₀ todo s) (m : Move p s s') : Inv p d₀ todo s' :=
+  ⟨i.nums.move m, i.serial.move i.nums m, clock_move i.clock m, ahead_move i.ahead m, i.told.move i.nums m, i.asked.move m⟩
 
-theorem Inv.moves {d₀ : D} {s s' : C R D L O} (i : Inv p d₀ s) (m : Moves p s s') : Inv p d₀ s' := by
+theorem Inv.moves {d₀ : D} {todo : List (List R)} {s s' : C R D L O} (i : Inv p d₀ todo s) (m : Moves p s s') : Inv p d₀ todo s' := by
   induction m with
   | refl => exact i
   | step _ m ih => exact ih.move m
 
-theorem Inv.right {d₀ : D} {s : C R D L O} (i : Inv p d₀ s) : Right p d₀ s where
+theorem Inv.right {d₀ : D} {todo : List (List R)} {s : C R D L O} (i : Inv p d₀ todo s) : Right p d₀ todo s where
   serial := by
     have hl : s.last < s.segs.length := by have := i.nums.ne; simp only [C.last]; omega
     have hg := List.getElem?_eq_getElem hl
     refine ⟨_, by rw [hg]; rfl, ?_⟩
     have := i.serial.at_ _ _ hg
     rwa [upTo_last s (Nat.le_refl _)] at this
+  asked := i.asked.order
   orderly := i.told.orderly
-  clock := i.clock
+  clock := ⟨i.clock, i.ahead⟩
   told d hd := by
     obtain ⟨e, h1, h2⟩ := i.told.delivered d hd
     exact ⟨e, order_sub _ e h1, h2⟩
@@ -737,8 +821,89 @@ theorem Inv.right {d₀ : D} {s : C R D L O} (i : Inv p d₀ s) : Right p d₀ s
   refused := i.told.refused
 
 /-- **The core.** Whatever respects `Move`, behaves as one thread that never forgets what somebody has seen. -/
-theorem core {d₀ : D} {todo : List (List R)} {s : C R D L O} (h : Moves p (C.init d₀ todo) s) : Right p d₀ s := ((Inv.init d₀ todo).moves h).right
+theorem core {d₀ : D} {todo : List (List R)} {s : C R D L O} (h : Moves p (C.init d₀ todo) s) : Right p d₀ todo s := ((Inv.init d₀ todo).moves h).right
+
+/-! ## What a client can observe -/
+
+/-- What was known in state `s₁` (`D`: what had left) is behind nothing that was taken later. -/
+structure Later (s₁ : C R D L O) (s : C R D L O) : Prop where
+  del : ∀ i ∈ s₁.delivered.map (·.1), i ∈ s.delivered.map (·.1)
+  conns : ∀ (c : Nat) (x₁ : Conn R L O), s₁.conns[c]? = some x₁ → ∃ x, s.conns[c]? = some x ∧ x₁.req ≤ x.req ∧
+    (x₁.req < x.req → ∀ r l sec k b, x.phase = .snap r l sec k b → ∀ i ∈ s₁.delivered.map (·.1), i ∈ b)
+  order : ∀ e ∈ s.order, ∀ x₁, s₁.conns[e.id.1]? = some x₁ → x₁.req < e.id.2.1 → ∀ i ∈ s₁.delivered.map (·.1), i ∈ e.before
+
+theorem Later.move {s₁ s s' : C R D L O} (i : Later s₁ s) (h : Move p s s') : Later s₁ s' := by
+  have set : ∀ {c : Nat} {x y : Conn R L O}, s.conns[c]? = some x → x.req ≤ y.req →
+      (∀ r l sec k b, y.phase = .snap r l sec k b → (x.phase = .snap r l sec k b ∧ y.req = x.req) ∨ b = s.delivered.map (·.1)) →
+      ∀ (c' : Nat) (x₁ : Conn R L O), s₁.conns[c']? = some x₁ → ∃ z, (s.conns.set c y)[c']? = some z ∧ x₁.req ≤ z.req ∧
+        (x₁.req < z.req → ∀ r l sec k b, z.phase = .snap r l sec k b → ∀ i ∈ s₁.delivered.map (·.1), i ∈ b) := by
+    intro c x y hx hr hy c' x₁ h1
+    obtain ⟨z, h2, h3, h4⟩ := i.conns c' x₁ h1
+    by_cases hc : c = c'
+    · subst hc
+      rw [hx] at h2; cases h2
+      have : c < s.conns.length := by grind
+      refine ⟨y, by rw [List.getElem?_set]; simp [this], by omega, fun h5 r l sec k b h6 => ?_⟩
+      rcases hy r l sec k b h6 with ⟨h7, h8⟩ | h7
+      · exact h4 (by omega) r l sec k b h7
+      · rw [h7]; exact i.del
+    · exact ⟨z, by rw [List.getElem?_set_ne hc]; exact h2, h3, h4⟩
+  refine ⟨?_, ?_, ?_⟩
+  · intro j hj
+    have := i.del j hj
+    cases h <;> first | exact this | (simp only [List.map_append, List.mem_append]; exact .inl this)
+  · cases h
+    case start hx hp ht hq must => exact set hx (by simp) (by simp)
+    case begin hx hp hq => exact set hx (Nat.le_refl _) (by intro r l sec k b h; cases h; exact .inr rfl)
+    case again hx hp must => exact set hx (Nat.le_refl _) (by simp)
+    case saw nx _ _ hx hp hg hs hb h1 h2 h3 ha hf => exact set hx (Nat.le_refl _) (by cases nx <;> simp [Conn.went])
+    case commit nx _ hx hp hg h1 h2 ha => exact set hx (Nat.le_refl _) (by cases nx <;> simp [Conn.went])
+    case leave hx hq hv => exact set hx (Nat.le_refl _) (fun _ _ _ _ _ h => .inl ⟨h, rfl⟩)
+    case lost hx hq hv => exact set hx (Nat.le_refl _) (by intro r l sec k b h; split at h <;> simp_all)
+    case refuse hx hp => exact set hx (Nat.le_refl _) (by simp)
+    case hangup hx => exact set hx (Nat.le_refl _) (by simp)
+    case restart m h =>
+      intro c x₁ h1
+      obtain ⟨z, h2, h3, _⟩ := i.conns c x₁ h1
+      exact ⟨{ z with phase := .idle, queue := [] }, by simp [h2], h3, by simp⟩
+    all_goals exact i.conns
+  · rcases h.order with h1 | ⟨c, x, r, l, sec, k, b, e, hx, hp, h1, h2, hb, _, _, h3⟩
+    · exact fun e he => i.order e (h1 e he)
+    · intro a ha
+      rcases h3 a ha with h | h
+      · exact i.order a h
+      · subst h
+        rw [h1, hb]
+        intro x₁ h4 h5
+        obtain ⟨z, h6, _, h7⟩ := i.conns c x₁ h4
+        rw [hx] at h6; cases h6
+        exact h7 h5 r l sec k b hp
+
+/-- **A client cannot tell it from one thread.** If something (section `i`: an answer, an event, a request to another service) had left
+the service in state `s₁`, and connection `c` had not taken its request number `q` then, then `i` stands before every section of
+that request in the order of `Right.serial`, whatever happens between. A client that sends a request after it has got an
+answer is such a case. -/
+theorem real_time {d₀ : D} {todo : List (List R)} {s₁ s₂ : C R D L O} (h₁ : Moves p (C.init d₀ todo) s₁) (h₂ : Moves p s₁ s₂)
+    {i : Id} (hi : i ∈ s₁.delivered.map (·.1)) {c : Nat} {x : Conn R L O} (hx : s₁.conns[c]? = some x) {q n : Nat} (hq : x.req < q)
+    {e : Exec R L O} (he : e ∈ s₂.order) (hid : e.id = (c, q, n)) : ∃ before after a, s₂.order = before ++ e :: after ∧ a ∈ before ∧ a.id = i := by
+  have l : Later s₁ s₂ := by
+    clear he hid
+    induction h₂ with
+    | refl =>
+      refine ⟨fun _ h => h, fun c x h => ⟨x, h, Nat.le_refl _, fun h => absurd h (Nat.lt_irrefl _)⟩, ?_⟩
+      intro e he x₁ h1 h2
+      obtain ⟨z, h3, h4⟩ := ((Inv.init d₀ todo).moves h₁).told.past e he
+      rw [h1] at h3; cases h3
+      simp only [Conn.did] at h4; omega
+    | step _ m ih => exact ih.move m
+  have ho := (((Inv.init d₀ todo).moves h₁).moves h₂).told.orderly
+  obtain ⟨A, B, hAB⟩ := List.append_of_mem he
+  have hb := l.order e he x (by rw [hid]; exact hx) (by rw [hid]; exact hq) i hi
+  rw [hAB, Orderly.append] at ho
+  obtain ⟨a, ha, hai⟩ := ho.2.1 i hb
+  exact ⟨A, B, a, hAB, by simpa using ha, hai⟩
 
 end Cores
 
 #print axioms Cores.core
+#print axioms Cores.real_time

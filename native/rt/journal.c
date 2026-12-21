@@ -46,6 +46,7 @@ static struct {
     i64 done_size;  // the length of the file at that fsync
     i64 lost_from, lost_to; // lines after the first up to the second were lost by the last fsync that failed
     bool broken;    // an fsync failed, and no write has reached the disk since
+    bool lasts;     // this start has written the file anew: it is on the disk, with its name
     i64 losses;     // the tables were read back so often
     Str *why;       // the last line could not be written
     RanList migrated;
@@ -131,9 +132,13 @@ void journal_kill(const char *point) {
 }
 
 // Makes the names in the folder of the file last. As in Go, nothing is said if that fails: not every file system can do it.
-static void sync_folder(Str *path) {
+static void sync_folder(Str *path, bool file_follows) {
     i64 d = open_file(folder_of(path), oflags(L_CLOEXEC, D_CLOEXEC));
-    if (d >= 0) sys_fsync(d), sys_close(d);
+    if (d < 0) return;
+    // On macOS an ordinary fsync hands the names to the drive, and the next F_FULLFSYNC of any file makes them last.
+    if (rt_os && file_follows) sys_call(0, 95, d, 0, 0, 0, 0, 0);
+    else sys_fsync(d);
+    sys_close(d);
 }
 
 static void remove_quietly(Str *path) {
@@ -798,6 +803,7 @@ void data_open(Str *dir) {
     Str *path = journal.path = path_join(dir, "tables.jsonl");
     lock_folder(dir);
     rt_fail_hook = refuse_row, rt_fail_hook_frame = &f;
+    journal.lasts = false;
     i64 size = open_journal(dir, path);
     rt_fail_hook = 0, rt_fail_hook_frame = 0;
     journal.fd = open_file(path, oflags(L_CREAT | L_RDWR | L_CLOEXEC, D_CREAT | D_RDWR | D_CLOEXEC));
@@ -808,12 +814,14 @@ void data_open(Str *dir) {
     }
     // The program before this one may have been killed before its last fsync, or between the rename and the fsync of a new
     // file. What it left would be served from here on, so it has to be on the disk first.
-    e = sync_file(journal.fd, path);
-    if (e) {
-        sys_close(journal.fd), journal.fd = -1;
-        fail(rt_sprintf("cannot store the data: %s", e));
+    if (!journal.lasts) {
+        sync_folder(path, true);
+        e = sync_file(journal.fd, path);
+        if (e) {
+            sys_close(journal.fd), journal.fd = -1;
+            fail(rt_sprintf("cannot store the data: %s", e));
+        }
     }
-    sync_folder(path);
     journal.size = journal.done_size = size;
     journal.open = true;
     rt_try_leave(&f);
@@ -960,7 +968,8 @@ i64 journal_rewrite(Str *path, RanList migrated, void (*keep)(Str *path)) {
     r = sys_rename(cpath(o.path), cpath(path));
     if (r < 0) failf("rename %s %s: %s", o.path, path, rt_errno_text(-r));
     journal_kill("renamed");
-    sync_folder(path);
+    sync_folder(path, false);
+    journal.lasts = true;
     return o.n;
 }
 

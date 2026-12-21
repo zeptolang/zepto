@@ -3,25 +3,42 @@
 A small language for backend services, designed for code that LLMs write. Routes, stored tables, input rules and escaped HTML are part of the language. A program compiles to one native binary that needs nothing installed.
 
 ```
-table Note { owner_id: int, title: str, text: str }
-struct NewNote { title: str(1..200), text: str(..10000) = "" }
+table Item { name: str unique, stock: int(0..) }
+struct NewItem { name: str(1..80), stock: int(0..) }
 
-route POST "/notes" (me: User = auth, body: NewNote) -> 201 Note {
-    return Note.add(owner_id=me.id, title=body.title, text=body.text)
+route POST "/items" (body: NewItem) -> 201 Item {
+    return Item.add(name=body.name, stock=body.stock)
 }
 
-route GET "/notes/{id}" (me: User = auth, id: int) -> Note {
-    let n = Note.get(id)
-    if n == none or n.owner_id != me.id { fail(404, "no such note") }
-    return n
+route POST "/items/{id}/buy" (id: int, qty: int(1..10) = body) -> Item {
+    let item = Item.get(id) ?? fail(404, "no such item")
+    if item.stock < qty { fail(409, "not enough left") }
+    item.stock -= qty
+    return item
+}
+
+route GET "/items" (q: str = "") -> [Item] {
+    return [i for i in Item if q.lower() in i.name.lower()]
+}
+
+fn main() {
+    serve(port=8000, data="data")
 }
 ```
 
-(`auth` is an ordinary function of the program; [examples/polls](examples/polls) is a complete service with its tests.)
+This is the whole service. It checks its input, answers in JSON and keeps the rows in the folder `data`. A route runs alone and completely, so two buyers cannot take the last item, and an answer is sent only after its changes are on the disk.
 
 The question behind it: **can a model write a language it has never seen, from a description that fits in the prompt?** [SPEC.md](SPEC.md) is that description, the whole language in about 3,500 words. Paste it into the prompt and ask for a program.
 
-**Status: an experiment, version 0.2.7.** New in 0.2.7: the compiler is written in Zepto and makes machine code itself, so nothing needs Go any more, and a program is built in milliseconds; `zepto build --release` lets LLVM optimize it. That also ends `import go`, `zepto emit` and routes on several processors: a service now has one thread. Data files of 0.2.6 open as they are. There are no packages and no editor support. The language will change. What is known to be wrong is in [KNOWN-ISSUES.md](KNOWN-ISSUES.md).
+**An experiment, version 0.2.7.** The code was written with LLM agents, and nobody independent has audited it. Do not trust it with data you cannot lose, and do not put it on the open internet. The language will change.
+
+- All rows are in memory, so the data has to fit there.
+- A service has one thread and its routes run one at a time: one that computes for long holds up the others.
+- There are no packages and no editor support.
+- It runs on Macs with Apple processors and on Linux, not on Windows. On Linux with x86-64 every build needs clang and lld.
+- What is known to be wrong is in [KNOWN-ISSUES.md](KNOWN-ISSUES.md).
+
+New in 0.2.7: the compiler is written in Zepto and makes machine code itself, so nothing needs Go any more, and a program is built in milliseconds; `zepto build --release` lets LLVM optimize it. `import go` and `zepto emit` are gone. Data files of 0.2.6 open as they are.
 
 ## Try it
 
@@ -30,7 +47,16 @@ curl -fsSL https://raw.githubusercontent.com/zeptolang/zepto/main/install.sh | s
 export PATH="$HOME/.zepto/bin:$PATH"
 ```
 
-The script ([install.sh](install.sh)) downloads one archive from the [releases](https://github.com/zeptolang/zepto/releases), checks its SHA-256 sum and unpacks it into `~/.zepto`; delete that folder to uninstall. Then, with the examples of this repository:
+The script ([install.sh](install.sh)) downloads one archive from the [releases](https://github.com/zeptolang/zepto/releases), checks its SHA-256 sum and unpacks it into `~/.zepto`; delete that folder to uninstall. Save the program above as `shop.zepto`, start it, and call it from another terminal:
+
+```
+zepto run shop.zepto
+
+curl localhost:8000/items -d name=lamp -d stock=3    # {"id": 1, "name": "lamp", "stock": 3}
+curl localhost:8000/items/1/buy -d qty=5             # {"error": "not enough left"}
+```
+
+Or with the examples of this repository:
 
 ```
 git clone https://github.com/zeptolang/zepto
@@ -99,7 +125,7 @@ Best of seven runs, seconds, the same algorithms in three languages (Go 1.27, GC
 | counting in a map | 0.05 | 0.04 | 0.34 | 0.04 (hand-written table) |
 | longest common subsequence | 0.27 | 0.16 | 0.32 | 0.09 |
 
-`tests/perf` has the programs. Integer overflow and list indexes are checked in both kinds of build, and both give the same results and the same errors. Four small kernels say little about other programs.
+`tests/perf` has the programs. Integer overflow and list indexes are checked in both kinds of build, and both give the same results and the same errors. Four small kernels say little about other programs: on programs that nobody tuned Zepto for, Go is ahead so far.
 
 ## Examples
 

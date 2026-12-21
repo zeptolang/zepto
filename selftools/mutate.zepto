@@ -42,7 +42,7 @@ struct MuChange {
     n: int = 0  # which of them
     file: int = -1  # the file of the copy
     sw: int = 0  # the number that switches it on
-    after: MuChange? = none  # only of interest if this one is noticed: it breaks the same check in a coarser way
+    after: [MuChange] = []  # only of interest if these are noticed: they break the same place in a coarser way
     each_route: bool = false  # one mistake for every route that runs the function
     shut: str = ""  # the function that this mistake makes answer 0: the check of a rule
     poke: str = ""  # or the data it changes: "u TABLE COLUMN", "s TABLE SET"
@@ -52,6 +52,11 @@ struct MuChange {
 
     fn edit(self) -> MuEdit {
         return self.edits[self.n]
+    }
+
+    # copied tells whether the mistake is in a copy of code; else it is in the rule of a field or in a table.
+    fn copied(self) -> bool {
+        return self.host.sym != ""
     }
 }
 
@@ -345,10 +350,17 @@ struct MuFinder {
     host: MuHost
     dull: int = 0  # places left alone because the change would make no difference
     skip: {str} = set()  # nodes that the node above has dealt with
-    guard: MuChange? = none  # the check in whose condition we are
+    guard: [MuChange] = []  # the changes of the whole `if` in whose condition we are
+    order: [MuChange] = []  # the same for a sort, in its key
+    sorts: {str: MuChange} = {}  # the sort that a whole statement is, by the key of the call
+    changed: bool = false  # whether something in the tables has been changed when the code comes to this point
+    inits: {str: Expr} = {}  # what the `let`s of the function give their names
+    said: {str} = set()  # tables with the columns that a check looks up before a row is added
+    freed: {str} = set()  # tables of which rows are deleted
     guard_status: int = 0
     uses: {str: SvcUse} = {}
     login: {str} = set()  # tables whose rows are who asks
+    callers: {str} = set(["me", "who", "caller", "actor", "viewer"])  # and what they are called
     reach: {str: MuHost} = {}  # the functions of the program, by their key
     tops: {str} = set()
 
@@ -369,7 +381,7 @@ struct MuFinder {
 
     fn add(self, pos: Pos, edits: [MuEdit]) -> MuChange {
         let ch = MuChange(self.host, pos, edits)
-        if self.guard != none { ch.after = self.guard }
+        ch.after = self.guard + self.order
         self.out.append(ch)
         return ch
     }
@@ -398,9 +410,9 @@ struct MuFinder {
         return match e {
             Field(_, x, "id", _) => {
                 let t = table_name_of(self.c, x)
-                t in self.login and mu_name(x) in ["me", "user", "u", "who", "caller", "actor", "viewer", "owner"]
+                t in self.login and mu_name(x) in self.callers
             }
-            Ident(_, n) => n in ["user_id", "owner_id", "me_id", "uid", "viewer_id"]
+            Ident(_, n) => n in ["me_id", "viewer_id"]
             _ => false
         }
     }
@@ -462,6 +474,7 @@ struct MuFinder {
                     let u = self.use_fn(q.call_fn!)
                     if (u.bearer or len(u.cookies) > 0) and prune(q.t!).k == KStruct and prune(q.t!).sdecl!.table {
                         self.login.add(prune(q.t!).sdecl!.name)
+                        self.callers.add(q.name)
                     }
                 }
             }
@@ -477,8 +490,18 @@ struct MuFinder {
             self.look(FnDecl(d.pos, "", false, [], none, d.body), -1)
         }
         self.hosts = routes + sorted([h for h in self.reach.values()], key=h => (h.pos.file, h.pos.line))
+        self.before(routes)
         for h in self.hosts {
             self.host = h
+            self.changed = false
+            self.inits = {}
+            Walk((s: Stmt) => {
+                match s {
+                    LetS(_, pat, _, x) => { if pat.name != "" { self.inits[pat.name] = x } }
+                    _ => {}
+                }
+                return true
+            }, (e: Expr) => true).block(h.f.body)
             if h.route >= 0 { self.params(c.prog.routes[h.route]) }
             self.walk().block(h.f.body)
         }
@@ -487,19 +510,87 @@ struct MuFinder {
         self.out.sort(key=ch => (ch.pos.file, ch.pos.line, ch.pos.col))
     }
 
+    # stores tells whether a piece of code changes tables, by itself or in what it calls.
+    fn stores(self, b: Block) -> bool {
+        let u = self.use_fn(FnDecl(b.pos, "", false, [], none, b))
+        return len(u.adds) + len(u.changes) + len(u.deletes) > 0
+    }
+
+    # before looks at the program as a whole: which tables are asked whether a row is there before it is added (said),
+    # and of which rows are deleted (freed).
+    fn before(self, routes: [MuHost]) {
+        let c = self.c
+        for h in routes {
+            let finds: {str} = set()
+            let adds: {str} = set()
+            visit_code(c, h.f, (e: Expr) => {
+                match e {
+                    Call(_, Field(_, Ident(_, t), name, _), _, named) => {
+                        if name in ["find", "count", "all"] { finds.add(t + " " + ",".join(sorted([q.name for q in named]))) }
+                        if name == "add" { adds.add(t) }
+                    }
+                    _ => {}
+                }
+            }, (s: Stmt) => {})
+            for q in finds {
+                if q.split(" ")[0] in adds { self.said.add(q) }
+            }
+            for t in self.use_fn(h.f).deletes {
+                self.freed.add(t)
+            }
+        }
+        for h in self.hosts {
+            for t in self.use_fn(h.f).deletes {
+                self.freed.add(t)
+            }
+        }
+    }
+
+    # note and did follow the order of the code: has something been changed in the tables when it comes here? In a loop
+    # that changes something, also at its beginning.
+    fn note(self, s: Stmt) {
+        match s {
+            ForS(_, _, _, b) => { if self.stores(b) { self.changed = true } }
+            WhileS(_, _, b) => { if self.stores(b) { self.changed = true } }
+            AssignS(_, targets, _, _) => { if root_table(self.c, targets[0]) != "" { self.changed = true } }
+            _ => {}
+        }
+    }
+
+    fn did(self, e: Expr) {
+        match e {
+            Call(_, callee, _, _) => {
+                let f = self.callee(e)
+                if f != none {
+                    let u = self.use_fn(f)
+                    if len(u.adds) + len(u.changes) + len(u.deletes) > 0 { self.changed = true }
+                    return
+                }
+                match callee {
+                    Field(_, on, name, _) => {
+                        if name in ["add", "delete", "apply"] and (table_name_of(self.c, on) != "" or is_table(self.c, mu_name(on))) { self.changed = true }
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn walk(self) -> Walk {
         return Walk((s: Stmt) => self.stmt(s), (e: Expr) => self.expr(e))
     }
 
     # --- statements that a model forgets ---
 
-    fn gone(self, s: Stmt, level: int, kind: str, what: str, want: str) {
-        self.add(s.pos(), [MuEdit(mu_stmt_key(s), level, kind, what, want, stmt=(x: Stmt) => [], is_stmt=true)])
+    fn gone(self, s: Stmt, level: int, kind: str, what: str, want: str) -> MuChange {
+        return self.add(s.pos(), [MuEdit(mu_stmt_key(s), level, kind, what, want, stmt=(x: Stmt) => [], is_stmt=true)])
     }
 
     fn stmt(self, s: Stmt) -> bool {
+        self.note(s)
         let saved = self.guard
-        self.guard = none
+        self.guard = []
         match s {
             AssignS(_, targets, op, x) => {
                 let t = targets[0]
@@ -555,8 +646,10 @@ struct MuFinder {
                             self.gone(s, 2, "delete", f"{mu_code(on)} is not deleted", f"after the request {table_name_of(self.c, on)} no longer has the row")
                         } elif name == "apply" and len(args) == 1 {
                             self.gone(s, 2, "update", f"{mu_code(x)} is missing: the change is not stored", "after the request the row has the new values")
+                        } elif name == "sort" and self.by_id(on, named) {
+                            self.dull += 1
                         } elif name == "sort" or name == "reverse" {
-                            self.gone(s, 5, "sort", f"{mu_code(on)} is not {if name == "sort" { "sorted" } else { "turned round" }}", "several entries come in the right order")
+                            self.sorts[mu_key(x)] = self.gone(s, 5, "sort", f"{mu_code(on)} is not {if name == "sort" { "sorted" } else { "turned round" }}", "several entries come in the right order")
                         } elif t == "" {
                             let row = root_table(self.c, on)
                             if row != "" {
@@ -564,6 +657,18 @@ struct MuFinder {
                             } else {
                                 self.gone(s, 4, "call", f"{mu_code(x)} is missing", f"what {mu_code(on)} is needed for comes out right")
                             }
+                        }
+                    }
+                    Ident(_, "fail") => {
+                        if self.changed and len(args) == 2 {
+                            # what fail undoes, an answer keeps; it compiles where the route returns a Response
+                            let st = int_lit(args[0]) ?? 0
+                            self.add(s.pos(), [MuEdit(mu_stmt_key(s), 2, "rollback", f"answers with Response(status={st}) instead of `fail`: what was stored before stays", f"after the answer {st} the tables are as before", st, stmt=(y: Stmt) => {
+                                return match y {
+                                    ExprS(p, Call(cp, _, ca, _)) => [ReturnS(p, Call(cp, Ident(cp, "Response"), [ca[1]], [NamedArg("status", cp, ca[0])]))]
+                                    _ => [y]
+                                }
+                            }, is_stmt=true)])
                         }
                     }
                     Ident(_, name) => {
@@ -599,45 +704,58 @@ struct MuFinder {
             if no.call != none and no.status != 500 {
                 edits.append(self.to_cond(no.call!, 4, "none", f"answers 500 instead of {no.status} when {mu_code(cond)}", mu_want(no.status, no.msg), no.status, mu_unnamed))
             }
-            if self.told_twice(cond, no.status) {
+            if self.gone_row(cond) {
                 self.dull += 1
                 return
             }
+            if no.status == 401 and self.host.route < 0 and self.empty(cond) and len([q for q in self.use_fn(self.host.f).fails if q.0 == 401]) > 1 {
+                self.dull += 1  # `if token == "" { fail(401) }` before the search for the token says the same
+                return
+            }
             let ch = self.add(e.pos(), edits)
-            ch.each_route = no.status in [401, 403, 302] and self.host.route < 0
-            self.guard = ch
+            ch.poke = self.told_twice(cond, no.status)
+            ch.each_route = no.status == 403 and self.host.route < 0
+            self.guard = [ch]
             self.guard_status = no.status
         } elif els == none {
-            self.add(e.pos(), [self.to_cond(e, if self.about_me(cond) { 1 } else { 4 }, "if", f"what follows `if {mu_cut(mu_show(cond), 80)}` is never done", "the case in which the condition holds", 0, never)])
-            self.add(e.pos(), [self.to_cond(e, if self.about_me(cond) { 1 } else { 4 }, "always", f"what follows `if {mu_cut(mu_show(cond), 80)}` is done always", "the case in which the condition does not hold", 0, (x: Expr) => {
+            let a = self.add(e.pos(), [self.to_cond(e, if self.about_me(cond) { 1 } else { 4 }, "if", f"what follows `if {mu_cut(mu_show(cond), 80)}` is never done", "the case in which the condition holds", 0, never)])
+            let b = self.add(e.pos(), [self.to_cond(e, if self.about_me(cond) { 1 } else { 4 }, "always", f"what follows `if {mu_cut(mu_show(cond), 80)}` is done always", "the case in which the condition does not hold", 0, (x: Expr) => {
                 return match x {
                     If(p, c, t, el) => If(p, BoolLit(c.pos(), true), t, el)
                     _ => x
                 }
             })])
+            self.guard = [a, b]
+            self.guard_status = 0
         } else {
-            self.add(e.pos(), [self.to_cond(e, if self.about_me(cond) { 1 } else { 4 }, "turned", f"the condition {mu_code(cond)} is turned round", "both cases of the condition", 0, (x: Expr) => {
+            let a = self.add(e.pos(), [self.to_cond(e, if self.about_me(cond) { 1 } else { 4 }, "turned", f"the condition {mu_code(cond)} is turned round", "both cases of the condition", 0, (x: Expr) => {
                 return match x {
                     If(p, c, t, el) => If(p, Unary(c.pos(), "not", c), t, el)
                     _ => x
                 }
             })])
+            self.guard = [a]
+            self.guard_status = 0
         }
     }
 
-    # told_twice: `if T.find(name=x) != none { fail(409) }` before a table with `name: str unique` says it again.
-    fn told_twice(self, cond: Expr, status: int) -> bool {
-        if status != 409 { return false }
-        match cond {
-            Compare(_, xs, ops) => {
-                if ops != ["!="] { return false }
-                match xs[0] {
-                    Call(_, Field(_, Ident(_, t), "find", _), _, named) => {
-                        let names = sorted([q.name for q in named])
+    # there tells whether a row must be there: the column names a row, and such rows are never deleted.
+    fn there(self, x: Expr) -> bool {
+        match x {
+            Call(_, Field(_, Ident(_, t), "get", _), args, _) => {
+                if len(args) != 1 or not is_table(self.c, t) { return false }
+                let id = match args[0] {
+                    Unwrap(_, y) => y
+                    _ => args[0]
+                }
+                match id {
+                    Field(_, row, col, _) => {
+                        let of = table_name_of(self.c, row)
                         for s in self.c.prog.structs {
-                            if not s.table or s.name != t { continue }
-                            if len(names) == 1 and any([f.unique and f.name == names[0] for f in s.fields]) { return true }
-                            if any([sorted([q.0 for q in u.cols]) == names for u in s.uniques]) { return true }
+                            if not s.table or s.name != of { continue }
+                            for f in s.fields {
+                                if f.name == col { return f.ref == t or t not in self.freed }
+                            }
                         }
                     }
                     _ => {}
@@ -648,12 +766,79 @@ struct MuFinder {
         return false
     }
 
+    # gone_row: `let u = User.get(s.user_id)` and then `if u == none`, where the row must be there.
+    fn gone_row(self, cond: Expr) -> bool {
+        match cond {
+            Compare(_, xs, ops) => {
+                if ops != ["=="] { return false }
+                match xs[1] {
+                    NoneLit(_) => {}
+                    _ => return false
+                }
+                return match xs[0] {
+                    Ident(_, n) => n in self.inits and self.there(self.inits[n])
+                    _ => false
+                }
+            }
+            _ => return false
+        }
+    }
+
+    # found tells whether a value is the place where something was found, so that 0 is not a border of anything.
+    fn found(self, x: Expr) -> bool {
+        let y = match x {
+            Ident(_, n) => self.inits.get(n) ?? x
+            _ => x
+        }
+        return match y {
+            Call(_, Field(_, _, "find", _), args, _) => len(args) > 0
+            _ => false
+        }
+    }
+
+    # empty tells whether a condition asks for a text that is not there: `x == ""`, `not x`, `len(x) == 0`.
+    fn empty(self, cond: Expr) -> bool {
+        return match cond {
+            Compare(_, xs, ops) => ops == ["=="] and (text_of(xs[1]) == "" and mu_show(xs[1]) == "\"\"" or call_name(xs[0]) == "len" and int_lit(xs[1]) == 0)
+            Unary(_, "not", x) => mu_name(x) == "startswith"
+            _ => false
+        }
+    }
+
+    # told_twice: before a table with `name: str unique`, `if T.find(name=x) != none { fail(409) }` says it again, so
+    # the mistake is that both are missing. It returns what switches `unique` off, or "".
+    fn told_twice(self, cond: Expr, status: int) -> str {
+        if status != 409 { return "" }
+        match cond {
+            Compare(_, xs, ops) => {
+                if ops != ["!="] { return "" }
+                match xs[0] {
+                    Call(_, Field(_, Ident(_, t), "find", _), _, named) => {
+                        let names = sorted([q.name for q in named])
+                        for s in self.c.prog.structs {
+                            if not s.table or s.name != t { continue }
+                            for j, f in enumerate(s.fields) {
+                                if f.unique and names == [f.name] { return f"u {t} {j}" }
+                            }
+                            for k, u in enumerate(s.uniques) {
+                                if sorted([q.0 for q in u.cols]) == names { return f"s {t} {k}" }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        return ""
+    }
+
     fn expr(self, e: Expr) -> bool {
         let handled = mu_key(e) in self.skip
         match e {
             If(p, cond, then, els) => {
                 let saved = self.guard
-                self.guard = none
+                self.guard = []
                 self.cond(e, cond, then, els)
                 self.walk().expr(cond)
                 self.guard = saved
@@ -670,7 +855,7 @@ struct MuFinder {
                 for side, left in sides {
                     self.skip.add(mu_key(side))
                     if own(side) { continue }
-                    let lv = if self.guard != none { mu_level(self.guard_status) } else { 4 }
+                    let lv = if len(self.guard) > 0 and self.guard_status != 0 { mu_level(self.guard_status) } else { 4 }
                     if self.about_me(side) { lv = 1 }
                     self.add(side.pos(), [self.to_cond(e, lv, "part", f"the condition {mu_code(e)} does not look at {mu_code(side)}", f"a case that only {mu_code(side)} decides", self.guard_status, (x: Expr) => {
                         return match x {
@@ -685,7 +870,7 @@ struct MuFinder {
                     let to = {"<": "<=", "<=": "<", ">": ">=", ">=": ">"}.get(op, "")
                     if to != "" {
                         let t = self.tyof(xs[i])
-                        if mu_clock(xs[i]) or mu_clock(xs[i + 1]) or t != none and t.k == KFloat {
+                        if mu_clock(xs[i]) or mu_clock(xs[i + 1]) or t != none and t.k == KFloat or self.found(xs[i]) and int_lit(xs[i + 1]) == 0 {
                             self.dull += 1
                             continue
                         }
@@ -709,6 +894,11 @@ struct MuFinder {
             Unary(_, op, x) => { if handled and op == "not" { self.skip.add(mu_key(x)) } }
             Coalesce(p, x, d) => {
                 let no = mu_refusal(d)
+                if no != none and self.there(x) {
+                    self.dull += 1
+                    self.walk().expr(x)
+                    return false
+                }
                 if no != none {
                     if no.status != 500 {
                         let ch = self.add(p, [self.to_cond(e, if no.status in [401, 403] { 4 } else { 4 }, "none", f"answers 500 instead of {no.status} when {mu_code(x)} is none", mu_want(no.status, no.msg), no.status, (y: Expr) => {
@@ -717,7 +907,7 @@ struct MuFinder {
                                 _ => y
                             }
                         })])
-                        self.guard = ch
+                        self.guard = [ch]
                     }
                 } else {
                     self.add(p, [self.to_cond(e, 4, "none", f"fails when {mu_code(x)} is none, instead of taking {mu_code(d)}", f"the case in which {mu_code(x)} is none", 0, (y: Expr) => {
@@ -728,11 +918,11 @@ struct MuFinder {
                     })])
                 }
                 let g = self.guard
-                self.guard = none
+                self.guard = []
                 self.walk().expr(x)
                 self.guard = g
                 self.walk().expr(d)
-                self.guard = none
+                self.guard = []
                 return false
             }
             Comp(_, _, _, _, clauses) => {
@@ -774,10 +964,46 @@ struct MuFinder {
                     }
                 }
             }
-            Call(_, callee, args, named) => self.call(e, callee, args, named)
+            Call(_, callee, args, named) => {
+                let order = self.order
+                let sort = self.sorts.get(mu_key(e))
+                self.order = if sort != none { [sort] } else { [] }
+                self.call(e, callee, args, named)
+                self.did(e)
+                if len(self.order) > 0 {
+                    self.walk().expr(callee)
+                    self.walk().exprs(args + [q.x for q in named])
+                    self.order = order
+                    return false
+                }
+                self.order = order
+            }
             _ => {}
         }
         return true
+    }
+
+    # by_id: rows come in the order of their ids already.
+    fn by_id(self, x: Expr, named: [NamedArg]) -> bool {
+        let key = named_x(named, "key")
+        if len(named) != 1 or key == none { return false }
+        let id = match key {
+            Lambda(_, _, _, b) => len(b.stmts) == 1 and match b.stmts[0] {
+                ExprS(_, x) => mu_col(x) == "id"
+                ReturnS(_, x) => x != none and mu_col(x) == "id"
+                _ => false
+            }
+            _ => false
+        }
+        let from = match x {
+            Ident(_, n) => self.inits.get(n) ?? x
+            _ => x
+        }
+        return id and match from {
+            Call(_, Field(_, Ident(_, t), "all", _), _, _) => is_table(self.c, t)
+            Comp(_, _, _, _, cl) => is_table(self.c, mu_name(cl[0].source))
+            _ => false
+        }
     }
 
     fn call(self, e: Expr, callee: Expr, args: [Expr], named: [NamedArg]) {
@@ -814,13 +1040,16 @@ struct MuFinder {
                     }
                 })])
             }
-            if name == "sorted" and len(args) == 1 {
-                self.add(e.pos(), [self.to_cond(e, 5, "sort", f"{mu_code(args[0])} is not sorted", "several entries come in the right order", 0, (x: Expr) => {
+            if name == "sorted" and len(args) == 1 and self.by_id(args[0], named) {
+                self.dull += 1
+            } elif name == "sorted" and len(args) == 1 {
+                let all = self.add(e.pos(), [self.to_cond(e, 5, "sort", f"{mu_code(args[0])} is not sorted", "several entries come in the right order", 0, (x: Expr) => {
                     return match x {
                         Call(_, _, ca, _) => ca[0]
                         _ => x
                     }
                 })])
+                self.order = [all]
             }
             let key = named_x(named, "key")
             if key != none {
@@ -899,6 +1128,10 @@ struct MuFinder {
                     if x[0] == 401 or x[0] == 403 and st != 401 { st = x[0] }
                 }
                 let login = u.bearer or len(u.cookies) > 0
+                if any([p.call_fn != none and p.pos != q.pos and any([x.0 == st for x in self.use_fn(p.call_fn!).fails]) for p in r.params]) {
+                    self.dull += 1  # another of them says the same
+                    continue
+                }
                 let msg = [x[1] for x in no if x[0] == st][0]
                 self.add(q.pos, [MuEdit("", mu_level(st), "check", if login and st == 401 {
                     f"anybody may do it: `{q.name}` = `{q.call_fn!.name}` is missing"
@@ -973,13 +1206,19 @@ struct MuFinder {
                     ch.bad = mu_bad(c, f.te!)
                     ch.field = f.name
                 }
-                if s.table and f.unique {
+                if s.table and f.unique and (f"{s.name} {f.name}" in self.said or any([w in f.name for w in ["hash", "token", "secret"]])) {
+                    self.dull += 1  # a check says the same (told_twice), or no two are ever the same
+                } elif s.table and f.unique {
                     let ch = self.add(f.pos, [MuEdit("", 2, "unique", f"two rows of {s.name} may have the same `{f.name}`: `unique` is missing", "a second row with the same value is refused", 409)])
                     ch.poke = f"u {s.name} {j}"
                 }
             }
             for k, u in enumerate(s.uniques) {
                 let names = ", ".join([q.0 for q in u.cols])
+                if s.name + " " + ",".join(sorted([q.0 for q in u.cols])) in self.said {
+                    self.dull += 1
+                    continue
+                }
                 let ch = self.add(u.pos, [MuEdit("", 2, "unique", f"two rows of {s.name} may have the same ({names}): `unique` is missing", "a second row with the same values is refused", 409)])
                 ch.poke = f"s {s.name} {k}"
             }
@@ -1314,7 +1553,7 @@ fn mu_checked(files: [Source], dir: bool, changes: [MuChange]) -> (Checker, [Sou
         let all = files[:]
         for ch in changes {
             ch.file = -1
-            if ch.shut != "" or ch.poke != "" or ch.n >= len(ch.edits) { continue }
+            if not ch.copied() or ch.n >= len(ch.edits) { continue }
             ch.file = len(all)
             all.append(files[ch.pos.file])
             mu_copy(prog, ch, files[ch.host.pos.file].text)
@@ -1350,7 +1589,7 @@ struct MuPlanned {
     test: str
     sw: int
     route: int
-    after: int
+    after: [int]
     place: int
     poke: str
 }
@@ -1508,7 +1747,7 @@ fn build_mutants(path: str, out: str, target: str, rt_path: str, tls_path: str) 
         ch.sw = i + 1
         if ch.shut != "" {
             jumps.setdefault(ch.shut, []).append(MuPart(ch.sw, ""))
-        } elif ch.poke == "" {
+        } elif ch.copied() {
             let sym = if ch.host.route >= 0 { f"bind_{copy_of[ch.file]}" } else { f"{ch.host.sym}__zx{ch.file}" }
             jumps.setdefault(ch.host.sym, []).append(MuPart(ch.sw, sym))
         }
@@ -1534,9 +1773,9 @@ fn build_mutants(path: str, out: str, target: str, rt_path: str, tls_path: str) 
         let key = ""
         if ch.shut != "" {
             key = ch.shut
-        } elif ch.poke == "" and ch.edit().at == "" {
+        } elif ch.copied() and ch.edit().at == "" {
             key = ch.host.sym
-        } elif ch.poke == "" {
+        } elif ch.copied() {
             let l = ch.pos.line
             while l > ch.host.pos.line and f"{ch.pos.file}:{l}" not in blocks {
                 l -= 1
@@ -1588,14 +1827,18 @@ fn build_mutants(path: str, out: str, target: str, rt_path: str, tls_path: str) 
         plan.tests.append(t.name)
         plan.test_at.append(f"{files[t.pos.file].name}:{t.pos.line}")
     }
+    let routes_of = (ch: MuChange) => if ch.each_route and ch.edit().kind == "check" and len(ch.host.routes) > 1 { sorted(ch.host.routes) } else { [-1] }
+    let n = 0
+    for ch in changes {
+        ch.first = n
+        n += len(routes_of(ch))
+    }
     for i, ch in enumerate(changes) {
-        ch.first = len(plan.changes)
         let ed = ch.edit()
-        let routes = if ch.each_route and ed.kind == "check" and len(ch.host.routes) > 1 { sorted(ch.host.routes) } else { [-1] }
-        for r in routes {
+        for r in routes_of(ch) {
             let ri = if r >= 0 { r } elif len(ch.host.routes) > 0 { ch.host.routes[0] } else { -1 }
             let where = if r >= 0 { plan.routes[r] } else { ch.host.name }
-            plan.changes.append(MuPlanned(f"{files[ch.pos.file].name}:{ch.pos.line}", ed.level, ed.kind, where, ed.what, ed.want, mu_source(files, ch.pos), mu_test(c0, ch, ri), ch.sw, r, if ch.after != none and ch.after!.first >= 0 { ch.after!.first } else { -1 }, place_at[i], ch.poke))
+            plan.changes.append(MuPlanned(f"{files[ch.pos.file].name}:{ch.pos.line}", ed.level, ed.kind, where, ed.what, ed.want, mu_source(files, ch.pos), mu_test(c0, ch, ri), ch.sw, r, [x.first for x in ch.after if x.first >= 0], place_at[i], ch.poke))
         }
     }
     m.data_sym["zxon"] = m.data_sym[add_data(m, [0] * 8)]
@@ -1679,13 +1922,12 @@ fn zx_at_rt_route_frame() -> int {
     return 0
 }
 
-fn zx_at_rt_tx_commit() -> int {
-    return 0
-}
-
 fn zx_at_f_zx_quiet() -> int {
     return 0
 }
+
+# within a level, the coarse mistakes first
+let zx_kinds = "check rule rollback unique update delete add call filter if always turned assign none part bound sort limit status".split()
 
 struct ZxChange {
     at: str
@@ -1698,7 +1940,7 @@ struct ZxChange {
     test: str
     sw: int
     route: int
-    after: int
+    after: [int]
     place: int
     poke: str
 }
@@ -1923,9 +2165,9 @@ fn zx_main() {
     fn look(i: int) {
         if state[i] != 0 { return }
         let ch = p.changes[i]
-        if ch.after >= 0 {
-            look(ch.after)
-            if state[ch.after] != 1 {
+        for q in ch.after {
+            look(q)
+            if state[q] != 1 {
                 state[i] = 4
                 return
             }
@@ -1976,16 +2218,25 @@ fn zx_main() {
     let ms = now_ms() - from
     let noticed = len([i for i in take if state[i] == 1])
     let not_run = [i for i in take if state[i] == 3]
-    let missed = sorted([i for i in take if state[i] == 2], key=i => (p.changes[i].level, i))
+    let missed = sorted([i for i in take if state[i] == 2], key=i => (p.changes[i].level, zx_kinds.index(p.changes[i].kind), i))
     let told = noticed + len(not_run) + len(missed)
     let begin = (i: int) => {
         let l = ran[i]
         return if len(l) == 0 { "one of the other tests" } else { f"the test {to_json(p.tests[l[0]])} ({p.test_at[l[0]]})" }
     }
+    # one entry for a check that is missing in several routes
+    let entries: [int] = []
+    let with: {int: [int]} = {}
+    for i in missed {
+        let sw = p.changes[i].sw
+        if sw not in with { entries.append(i) }
+        with.setdefault(sw, []).append(i)
+    }
+    let where = (i: int) => ", ".join([p.changes[k].where for k in with.get(p.changes[i].sw) ?? [i]])
     let out: [ZxOut] = []
-    for i in missed + not_run {
+    for i in entries + not_run {
         let ch = p.changes[i]
-        out.append(ZxOut(ch.at, ch.level, ch.kind, ch.where, ch.what, ch.source, ch.want, ch.test.replace("@", begin(i)), [p.tests[t] for t in ran[i]]))
+        out.append(ZxOut(ch.at, ch.level, ch.kind, if state[i] == 2 { where(i) } else { ch.where }, ch.what, ch.source, ch.want, ch.test.replace("@", begin(i)), [p.tests[t] for t in ran[i]]))
     }
     if as_json {
         print(to_json(ZxReport(1, seed, told, noticed, len(missed), len(not_run), left, out), indent=1))
@@ -1995,10 +2246,10 @@ fn zx_main() {
     for l in left {
         print(f"LEFT OUT  this test fails without any change: {l}")
     }
-    let limit = if every { len(missed) } else { 10 }
-    for k, i in enumerate(missed[:limit]) {
+    let limit = if every { len(entries) } else { 10 }
+    for k, i in enumerate(entries[:limit]) {
         let ch = p.changes[i]
-        print(f"{ch.at}  {ch.where}: {ch.what}")
+        print(f"{ch.at}  {where(i)}: {ch.what}")
         print(f"      {ch.source}")
         print(f"  {zx_count(len(ran[i]), "test")} {if len(ran[i]) == 1 { "runs" } else { "run" }} this and still pass. What would notice it: {ch.want}")
         if ch.test != "" and (k < 5 or every) {
@@ -2007,7 +2258,7 @@ fn zx_main() {
         }
         print("")
     }
-    if len(missed) > limit { print(f"... and {len(missed) - limit} more (--all shows them)") }
+    if len(entries) > limit { print(f"... and {len(entries) - limit} more (--all shows them)") }
     # what no test runs at all: one line for each route or function
     let groups: {str: [int]} = {}
     for i in not_run {

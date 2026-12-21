@@ -2,6 +2,7 @@
 // output. One round is two blocks of SHA-256 whose second half never changes. ARM64 processors have
 // instructions for SHA-256; the plain version beside them runs everywhere and gives the same bytes.
 #include "password.h"
+#include "record.h"
 #include "sys.h"
 
 enum { ROUNDS = 600000 }; // passwordRounds of runtime/web.go. Hashes keep their number of rounds.
@@ -262,13 +263,21 @@ i64 pw_check(PwJob *j) {
 }
 
 Str *hash_password_(Str *p) {
+    Str *h = rec_run ? rec_known(REC_HASH) : 0;
+    if (h) return h;
     PwJob *j = pw_begin_hash(p);
     pw_step(j, j->left);
-    return pw_hash(j);
+    h = pw_hash(j);
+    if (rec_run) rec_text(REC_HASH, h);
+    return h;
 }
 
 i64 check_password_(Str *p, Str *hash) {
+    Str *known = rec_run ? rec_known(REC_CHECK) : 0;
+    if (known) return known->p[0] == '1';
     PwJob *j = pw_begin_check(p, hash);
     pw_step(j, j->left);
-    return pw_check(j);
+    i64 ok = pw_check(j);
+    if (rec_run) rec_text(REC_CHECK, ok ? S("1") : S("0"));
+    return ok;
 }

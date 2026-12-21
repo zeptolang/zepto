@@ -17,6 +17,7 @@
 // (refused), and HTTP_PROXY (ignored: the connection is made directly).
 #include "desc.h"
 #include "fetch.h"
+#include "record.h"
 #include "tls.h"
 #include "rt.h"
 #include "sys.h"
@@ -1521,7 +1522,7 @@ static void connect_to(Http *h, Str *url, Str *name, i64 port, f64 timeout) {
     h->local = net_local(r), h->remote = net_remote(r);
 }
 
-static Response *fetch_now(Str *url, Str *method, Str *body, void *headers, f64 timeout) {
+Response *fetch_now(Str *url, Str *method, Str *body, void *headers, f64 timeout) {
     i64 until = rt_now() + (i64)((timeout < 1e6 ? timeout : 1e6) * 1e9);
     Str *shown = safe_url(url);
     Address *a = address_parse(url);
@@ -1628,5 +1629,6 @@ static Response *fake_answer(Str *url) {
 Response *fetch_(Str *url, Str *method, Str *body, void *headers, f64 timeout) {
     if (rt_fetch_changed && rt_fetch_changed()) failc("fetch must come before the first change to a table: call fetch first, then change rows");
     if (!(timeout > 0)) failc("fetch: the timeout must be more than 0 seconds");
-    return in_test ? fake_answer(url) : fetch_now(url, method, body, headers, timeout);
+    if (in_test) return fake_answer(url);
+    return rec_run ? rec_fetch(url, method, body, headers, timeout) : fetch_now(url, method, body, headers, timeout);
 }

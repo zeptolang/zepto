@@ -2,6 +2,7 @@
 // runtime/web.go that programs without routes use. Dates follow Go's time package: the proleptic
 // Gregorian calendar, UTC, and time.Unix's arithmetic, which wraps around for huge numbers.
 #include "desc.h"
+#include "record.h"
 #include "rt.h"
 #include "strings.h"
 #include "sys.h"
@@ -30,12 +31,14 @@ static void wall(i64 *sec, i64 *nsec) {
 i64 now_(void) {
     i64 s, ns;
     wall(&s, &ns);
+    if (rec_run) rec_time(&s, &ns);
     return s;
 }
 
 i64 now_ms_(void) {
     i64 s, ns;
     wall(&s, &ns);
+    if (rec_run) rec_time(&s, &ns);
     return s * 1000 + ns / 1000000;
 }
 
@@ -134,6 +137,7 @@ Str *rt_http_date(void) {
     static u8 cached_buf[48];
     i64 s, ns;
     wall(&s, &ns);
+    if (rec_on) rec_date(&s);
     if (__builtin_expect(cached && s == cached_s, 1)) return &cached_str;
     i64 y, mo, d, h, mi, sec;
     unix_split(s, &y, &mo, &d, &h, &mi, &sec);
@@ -182,6 +186,7 @@ Str *rt_http_date(void) {
 Str *today_(void) {
     i64 s, ns, y, mo, d, h, mi, sec;
     wall(&s, &ns);
+    if (rec_run) rec_time(&s, &ns);
     unix_split(s, &y, &mo, &d, &h, &mi, &sec);
     return date_text(y, mo, d);
 }
@@ -375,6 +380,8 @@ static void sha_block(u32 *h, const u8 *p) {
 }
 
 Str *sha256_(Str *s) {
+    Str *known = rec_run ? rec_sha(s, 0) : 0;
+    if (known) return known;
     u32 h[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
     i64 n = s->len, i = 0;
     for (; i + 64 <= n; i += 64) sha_block(h, s->p + i);
@@ -394,6 +401,7 @@ Str *sha256_(Str *s) {
         u8 byte = (u8)(h[k / 4] >> (24 - 8 * (k % 4)));
         q[2 * k] = (u8)hx[byte >> 4], q[2 * k + 1] = (u8)hx[byte & 15];
     }
+    if (rec_run) rec_sha(s, out);
     return out;
 }
 
@@ -427,6 +435,8 @@ void random_bytes(u8 *p, i64 n) {
 Str *random_token_(i64 n) {
     static const char letters[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
     if (n < 0) failf("makeslice: cap out of range");
+    Str *known = rec_run ? rec_token(n) : 0;
+    if (known) return known;
     u8 *q;
     Str *out = str_buf(n, &q);
     u8 b[64];
@@ -435,5 +445,6 @@ Str *random_token_(i64 n) {
         for (int i = 0; i < 64; i++)
             if (b[i] < 248 && len < n) q[len++] = (u8)letters[b[i] % 62]; // 248 = 4 * 62: every letter is equally likely
     }
+    if (rec_run) rec_text(REC_TOKEN, out);
     return out;
 }

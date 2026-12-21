@@ -23,6 +23,7 @@ struct ChForms {
     lo: [int] = [0, 1]
     ids: {(int, int, int): int} = {}
     done: {(int, int, int): int} = {}
+    tables: {str} = set()  # their names in the old program
     room: int = 0  # how many nodes may still be made; below 0 all results are worthless
     parts: {str: ChPart} = {}  # of the atoms that compare something with a constant
     exacts: {int: int} = {}
@@ -120,6 +121,16 @@ struct ChForms {
         for xs in groups.values() {
             if len(xs) > 1 { out = self.exact_one(out, xs) }
         }
+        for a in atoms {
+            for b in atoms {
+                if a == b { continue }
+                if ch_implies(a, b) {
+                    out = self.pick(ch_atom(a), self.fix(out, {self.order[a]: true, self.order[b]: true}, {}), self.fix(out, {self.order[a]: false}, {}))
+                } elif a == "none body." + b.removeprefix("body.has(\"").removesuffix("\")") and b.startswith("body.has(") {  # what has not come is none
+                    out = self.pick(ch_atom(b), self.fix(out, {self.order[b]: true}, {}), self.fix(out, {self.order[a]: true, self.order[b]: false}, {}))
+                }
+            }
+        }
         if self.room >= 0 { self.exacts[f] = out }
         return out
     }
@@ -167,6 +178,18 @@ struct ChForms {
         let rest, rest_n = self.sum(ch_or(ch_and(l1, ch_not(hi_n)), ch_and(l0, ch_not(lo_n))), ch_and(m1, m0))
         return ([[v] + x for x in hi] + [[-1 - v] + x for x in lo] + rest, ch_or(self.pick(self.node(v, 1, 0), hi_n, lo_n), rest_n))
     }
+}
+
+# ch_implies: a says that some row of a table has this id, and b that there is a row with it.
+fn ch_implies(a: str, b: str) -> bool {
+    if b not in ch_forms.keys or ").id == " not in a { return false }
+    let i = b.find("(id=")
+    let k = b.rfind(").id == ")
+    if i < 0 or k < 0 or not a.startswith(b[:i + 1]) and f" == {b[:i + 1]}" not in a {
+        return false
+    }
+    let x = b[k + 8:]
+    return b[:k] == b[:i] + "(id=" + x and (a.endswith(").id == " + x) or a.startswith(x + " == ") and a.endswith(").id"))
 }
 
 let ch_forms = ChForms()
@@ -228,6 +251,8 @@ fn ch_atoms(f: int, out: {str}) {
     }
 }
 
+let ch_many = "a condition with many parts holds"
+
 # ch_only leaves the atoms on who asks: the result holds where f does for some value of the others.
 fn ch_only(f: int) -> int {
     let atoms: {str} = set()
@@ -271,6 +296,7 @@ struct ChVal {
     which: str = ""  # which row, for people: slug=slug
     deny: int = 0  # an answer with this status
     code: ChCode? = none  # a function inside of a function
+    keys: [str]? = none  # of a map that the code has just made
 }
 
 struct ChAdd { when: int, v: ChVal, list: bool }
@@ -362,6 +388,12 @@ struct ChRoute {
     sets: {str: Pos} = {}  # the columns that get a value out of the request
     places: {str} = set()  # the parts of a request that stand in the name of a file or in an address
     lists: {str: int} = {}  # when something stands in a list of the answer: answer.items
+    given: int = ch_no  # when there is an answer
+    hides: {str: int} = {}  # when a part of the answer is none: answer.comment
+    keys: {str: {str}} = {}  # the keys of the maps in the answer, as far as the program writes them down
+    seen: {str} = set()  # the parts of the answer that were looked at
+    free: {str} = set()  # the parts of the answer of which no more is known
+    told: {str} = set()  # the columns that stand in the answer
     oks: {int: Pos} = {}  # the statuses of the answers that are no errors
     fetches: {str: Pos} = {}
     files: {str: Pos} = {}
@@ -445,7 +477,10 @@ struct ChWalk {
 
     # sets notes that a column gets a value that the request brings.
     fn sets(self, table: str, col: str, v: ChVal, at: Pos) {
-        if table != "" and not self.ended and len(ch_sent(v.s)) > 0 {
+        if table == "" or self.ended { return }
+        let from: {str} = {v.s}
+        if v.f != none { ch_atoms(v.f!, from) }
+        if any([len(ch_sent(x)) > 0 for x in from]) {
             self.out.sets.setdefault(f"{table}.{self.renamed.get(table + "." + col) ?? col}", at)
         }
     }
@@ -480,7 +515,7 @@ struct ChWalk {
         if f < 2 { return if f == 1 { "always" } else { "never" } }
         let nodes: {int} = set()
         ch_forms.nodes(f, nodes)
-        if len(nodes) > 40 { return "a condition with many parts holds" }
+        if len(nodes) > 40 { return ch_many }
         let sum, _ = ch_forms.sum(f, f)
         if len(sum) == 1 { return " and ".join(ch_once([self.atom_text(n) for n in sum[0]])) }
         let against, _ = ch_forms.sum(ch_not(f), ch_not(f))
@@ -572,6 +607,19 @@ struct ChWalk {
             v.gone = gone
             return v
         }
+        if (a.s == "[]" or b.s == "[]") and a.s != b.s {  # rows or an empty list: under this condition there are rows
+            let f = if a.s == "[]" { ch_not(cond) } else { cond }
+            let v = (if a.s == "[]" { b } else { a }).copy()
+            if v.rows != none or v.each != none {
+                if v.rows != none {
+                    v.rows = ch_and(f, v.rows!)
+                } else {
+                    v.holds = ch_and(f, v.holds)
+                }
+                v.gone = gone
+                return v
+            }
+        }
         if a.s == "none" or b.s == "none" {  # a value or none: gone says when it is none
             let v = (if a.s == "none" { b } else { a }).copy()
             v.gone = gone
@@ -606,9 +654,10 @@ struct ChWalk {
             v.s = a.s
             v.cases = []
         }
-        if a.each != none and b.each != none {
-            v.each = self.join(cond, a.each!, b.each!)
-            v.holds = ch_or(ch_and(cond, a.holds), ch_and(ch_not(cond), b.holds))
+        let lists = (a.rows != none or a.each != none) and (b.rows != none or b.each != none)
+        if lists and v.rows == none {
+            v.each = self.join(cond, self.element(a), self.element(b))
+            v.holds = ch_or(ch_and(cond, a.rows ?? a.holds), ch_and(ch_not(cond), b.rows ?? b.holds))
         } else {
             v.each = a.each ?? b.each
             v.holds = if a.each != none {
@@ -637,6 +686,69 @@ struct ChWalk {
         let v = self.expr(e)
         self.quiet -= 1
         return v.f ?? self.atom(v.s, v.show)
+    }
+
+    # stored follows the place that a value is assigned to, and notes what a variable holds after it.
+    fn stored(self, to: Expr, v: ChVal) {
+        self.quiet += 1
+        match to {
+            Field(_, x, col, _) => {
+                let row = self.expr(x)
+                match x {
+                    Ident(_, name) if name in self.env and row.row != "" and row.rows == none => {
+                        let now = row.copy()
+                        now.parts = row.parts.copy()
+                        now.parts[self.renamed.get(row.row + "." + col) ?? col] = v
+                        self.env[name] = now
+                    }
+                    _ => {}
+                }
+            }
+            Index(_, x, i) => {
+                self.expr(x)
+                self.expr(i)
+                self.filled(x)
+            }
+            _ => {}
+        }
+        self.quiet -= 1
+    }
+
+    # applied: x.apply(row) has given the row this field of x, if it has come.
+    fn applied(self, x: Expr, to: Expr, f: Param, v: ChVal, row0: ChVal) {
+        match to {
+            Ident(_, name) if name in self.env and row0.row != "" => {
+                let row = self.env[name].copy()
+                let col = self.renamed.get(row.row + "." + f.name) ?? f.name
+                let now = self.typed(ChVal(f"{v.s}.{f.name}", f"{v.show}.{f.name}"), f.t)
+                let old = row.parts.get(col) ?? self.typed(ChVal(f"{row.s}.{col}", f"{row.show}.{f.name}"), f.t)
+                let t = self.type_of(x)
+                let all = t != none and t!.k == KStruct
+                row.parts = row.parts.copy()
+                row.parts[col] = if all {
+                    now
+                } else {
+                    self.join(self.atom(f"{v.s}.has(\"{f.name}\")", f"{v.show}.has(\"{f.name}\")"), ch_there(now), old)
+                }
+                self.env[name] = row
+            }
+            _ => {}
+        }
+    }
+
+    # filled: something is put into the map x, so that its keys are not only those that stand where it was made.
+    fn filled(self, x: Expr) {
+        match x {
+            Ident(_, name) if name in self.env => {
+                if self.env[name].keys == none { return }
+                let v = self.env[name].copy()
+                v.keys = none
+                v.s += "+"
+                self.env[name] = v
+            }
+            Index(_, y, _) | Field(_, y, _, _) => self.filled(y)
+            _ => {}
+        }
     }
 
     fn exprs(self, xs: [Expr]) -> [ChVal] {
@@ -670,6 +782,11 @@ struct ChWalk {
         }
         if len(a.cases) > 0 { return ch_any([ch_and(x.0, self.same(x.1, b)) for x in a.cases]) }
         if len(b.cases) > 0 { return ch_any([ch_and(x.0, self.same(a, x.1)) for x in b.cases]) }
+        if a.s in ["true", "false"] { return self.same(b, a) }
+        if b.s in ["true", "false"] {
+            let f = a.f ?? self.atom(a.s, a.show)
+            return if b.s == "true" { f } else { ch_not(f) }
+        }
         let known = ch_constant(b.s)
         if ch_constant(a.s) { return if known { ch_no } else { self.same(b, a) } }
         if b.s == "\"\"" or b.s == "[]" and a.each == none {
@@ -709,6 +826,21 @@ struct ChWalk {
 
     fn made(self, name: str, xs: [ChVal]) -> ChVal {
         return ChVal(f"{name}({", ".join([x.s for x in xs])})", f"{name}({", ".join([x.show for x in xs])})")
+    }
+
+    # both is the list a + b.
+    fn both(self, a: ChVal, b: ChVal) -> ChVal {
+        if a.s == "[]" { return b }
+        if b.s == "[]" { return a }
+        let v = ChVal(f"({a.s} + {b.s})", f"{a.show} + {b.show}")
+        if a.rows != none and b.rows != none and a.row == b.row {
+            v = ChVal(a.s, a.show, row=a.row, rows=ch_or(a.rows!, b.rows!))
+        } elif (a.rows != none or a.each != none) and (b.rows != none or b.each != none) {
+            let f = a.rows ?? a.holds
+            v.each = self.join(f, self.element(a), self.element(b))
+            v.holds = ch_or(f, b.rows ?? b.holds)
+        }
+        return v
     }
 
     fn expr(self, e: Expr) -> ChVal {
@@ -756,7 +888,9 @@ struct ChWalk {
                 for x in b {
                     self.leaves(x, e.pos())
                 }
-                return self.made("map", a + b)
+                let v = self.made("map", a + b)
+                if all([ch_constant(x.s) for x in a]) { v.keys = [ch_inside(x.s) for x in a] }
+                return v
             }
             Unary(_, op, x) => {
                 let v = self.expr(x)
@@ -778,6 +912,7 @@ struct ChWalk {
                     return ChVal(str(n), str(n))
                 }
                 let t = self.type_of(e)
+                if op == "+" and t != none and prune(t).k == KList { return self.both(a, b) }
                 if op == "+" and t != none and prune(t).k == KStr {  # the same as f"{a}{b}"
                     return ChVal("\"" + ch_inside(a.s) + ch_inside(b.s) + "\"", f"{a.show} + {b.show}")
                 }
@@ -1046,7 +1181,9 @@ struct ChWalk {
         self.env = env
         if self.ended { return v }
         if v.s.count("|") > 6 or len(v.s) > 1500 {
-            v.s = f"{d.name}({", ".join([x.s for x in xs])})"
+            let told: {str} = set()
+            ch_columns(v.s, told)
+            v.s = f"{d.name}({", ".join([x.s for x in xs])}) with {" ".join([x.replace(".", "[].") for x in sorted_list(told)])}"
         }
         if "(" in v.show and len(v.show) > 60 { v.show = f"{d.name}(...)" }
         return v
@@ -1211,14 +1348,15 @@ struct ChWalk {
         } elif name in ch_file_calls {
             let verb = ch_file_calls[name]
             for x in if len(first.cases) > 0 { [x.1 for x in first.cases] } else { [first] } {
-                self.out.files.setdefault(f"{verb} {ch_pattern(x.s)}", p)
+                self.out.files.setdefault(f"{verb} {ch_pattern(x.s, true)}", p)
             }
             for x in ch_sent(first.s) {
                 self.out.places.add(x)
             }
         } elif name == "serve" {
             for n in named {
-                self.out.serve[n.name] = self.expr(n.x).show
+                let v = self.expr(n.x)
+                self.out.serve[n.name] = if ch_constant(v.s) { v.s } else { v.show }
             }
         } else {
             self.out.fetches.setdefault(ch_address(first.show), p)
@@ -1260,9 +1398,10 @@ struct ChWalk {
             }
             return self.follow(e, d, vs)
         }
-        self.quiet += 1
+        let passes = name in ["copy", "lower", "upper", "strip", "split", "replace", "get", "items", "keys", "values"]  # on what it is called on
+        self.quiet += if passes { 0 } else { 1 }
         let v = self.expr(x)
-        self.quiet -= 1
+        self.quiet -= if passes { 0 } else { 1 }
         if v.row != "" and v.rows == none {
             if name == "delete" and len(args) == 0 {
                 self.touch(v.row, "delete", p, v.s, if v.which == "" { v.show } else { f"{v.show}({v.which})" })
@@ -1304,13 +1443,22 @@ struct ChWalk {
                     for f in of.sdecl!.fields {
                         if any([g.name == f.name for g in row!.sdecl!.fields]) {
                             self.sets(vs[0].row, f.name, v, p)
+                            self.applied(x, args[0], f, v, vs[0])
                         }
                     }
                 }
             }
         }
+        if name in ["update", "setdefault", "pop", "remove", "clear", "append", "extend"] {
+            self.filled(x)
+        }
         if name in ["append", "extend", "insert"] and len(vs) > 0 {
             let q = vs[len(vs) - 1]
+            let table = root_table(self.c, x)
+            match x {
+                Field(_, _, col, _) if table != "" => self.sets(self.renamed.get(table) ?? table, col, q, p)
+                _ => {}
+            }
             if q.row != "" and not q.s.startswith("new ") and q.rows == none {
                 self.touch(q.row, "read", p)
             }
@@ -1337,6 +1485,9 @@ struct ChWalk {
             }
         }
         if name in ["sort", "copy", "reverse"] { return v }
+        if name == "join" and ch_constant(v.s) and len(vs) == 1 and vs[0].s.startswith("[") and len(vs[0].parts) > 0 {
+            return ChVal("\"" + ch_inside(v.s).join([ch_inside(q.s) for q in vs[0].parts.values()]) + "\"", f"{v.show}.join({vs[0].show})")
+        }
         return self.typed(ChVal(f"{v.s}.{name}({", ".join([q.s for q in vs])})", f"{v.show}.{name}({", ".join([q.show for q in vs])})"), self.type_of(e))
     }
 
@@ -1347,21 +1498,25 @@ struct ChWalk {
             for v in self.exprs(args) {
                 self.leaves(v, p)
             }
+            let parts: {str: ChVal} = {}
             for n in named {
                 let v = self.expr(n.x)
                 self.leaves(v, p)
                 self.sets(t, n.name, v, p)
+                parts[self.renamed.get(t + "." + n.name) ?? n.name] = v
             }
             self.touch(t, "add", p)
-            return ChVal("new " + t, "the new " + name, row=t)
+            return ChVal("new " + t, "the new " + name, row=t, parts=parts)
         }
         let conds: [(str, ChVal)] = []
+        self.quiet += 1
         for a in args {
             conds.append(("id", self.expr(a)))
         }
         for n in named {
             conds.append((self.renamed.get(t + "." + n.name) ?? n.name, self.expr(n.x)))
         }
+        self.quiet -= 1
         conds.sort(key=x => x.0)
         if op == "all" or op == "count" {
             let row = ChVal(t + "[]", name, row=t)
@@ -1519,6 +1674,7 @@ struct ChWalk {
                             }
                         }
                         Field(_, _, _, _) | Index(_, _, _) => {
+                            self.stored(t, one)
                             let n = root_table(self.c, t)
                             if n != "" {
                                 self.touch(self.renamed.get(n) ?? n, "change", p)
@@ -1534,11 +1690,11 @@ struct ChWalk {
             }
             ExprS(_, x) => self.expr(x)
             WhileS(p, c, body) => {
-                let f = self.cond(c)
                 self.loop(p, () => {
+                    let f = self.cond(c)
                     self.pc.append(f)
                     return "while " + ch_tag(f)
-                }, body)
+                }, body, true)
             }
             ForS(p, pat, x, body) => self.loop(p, () => self.source(pat, x, p), body)
             ReturnS(p, x) => {
@@ -1602,6 +1758,8 @@ struct ChWalk {
 
     # answers notes the status of an answer; 0 is the one of the route.
     fn answers(self, v: ChVal, at: Pos) {
+        self.out.given = ch_or(self.out.given, self.when())
+        ch_columns(v.s, self.out.told)
         for x in if len(v.cases) > 0 { [x.1 for x in v.cases] } else { [v] } {
             if x.deny < 400 { self.out.oks.setdefault(x.deny, at) }
             self.lists("answer", x, 0)
@@ -1611,13 +1769,22 @@ struct ChWalk {
     # lists notes what stands in the lists of an answer.
     fn lists(self, at: str, v: ChVal, depth: int) {
         if depth > 6 { return }
+        self.out.seen.add(at)
         if v.rows != none or v.each != none {
-            self.out.lists[at] = ch_or(self.out.lists.get(at, ch_no), ch_given(v.rows ?? v.holds, self.pc))
+            self.out.lists[at] = ch_or(self.out.lists.get(at, ch_no), ch_and(self.when(), v.rows ?? v.holds))
         }
         if v.each != none { self.lists(at + "[]", v.each!, depth + 1) }
         if v.row == "" and v.each == none {
             for k, x in v.parts.items() {
                 self.lists(f"{at}.{k}", x, depth + 1)
+                if x.gone != ch_no {
+                    self.out.hides[f"{at}.{k}"] = ch_or(self.out.hides.get(f"{at}.{k}", ch_no), ch_and(self.when(), x.gone))
+                }
+            }
+            if v.keys != none {
+                self.out.keys.setdefault(at, set()).update(set(v.keys!))
+            } elif v.row == "" and len(v.parts) == 0 and v.rows == none and (v.each == none or v.s.startswith("map of ")) {
+                self.out.free.add(at)
             }
         }
     }
@@ -1645,7 +1812,7 @@ struct ChWalk {
     }
 
     # loop follows the body of a loop once: what it sets holds after it if it holds for some element.
-    fn loop(self, p: Pos, head: fn() -> str, body: Block) {
+    fn loop(self, p: Pos, head: fn() -> str, body: Block, again: bool = false) {
         let before = self.pc.copy()
         let env = self.env.copy()
         let had = len(self.rets)
@@ -1653,6 +1820,11 @@ struct ChWalk {
         self.from = len(before)
         self.leaps = []
         self.broke = false
+        if again {  # what the body changes has another value each time
+            for k in ch_assigned(body) {
+                if k in env { self.env[k] = ChVal("#i " + env[k].s, k) }
+            }
+        }
         let over = head()
         for k in ch_grown(body) {
             if k in env { self.env[k] = ChVal("#i", k) }
@@ -1674,7 +1846,7 @@ struct ChWalk {
             self.pc.append(ch_not(ch_given(r.0, before)))
         }
         for k, old in env.items() {
-            let new = [(w.0, w.1[k]) for w in ways if k in w.1 and w.1[k].s not in [old.s, "#i"]]
+            let new = [(w.0, w.1[k]) for w in ways if k in w.1 and w.1[k].s not in [old.s, "#i", "#i " + old.s]]
             if len(new) == 0 { continue }
             let from = "#i"
             if not broke and all([x.1 .base == from for x in new]) {  # every way only adds to it
@@ -1721,6 +1893,26 @@ struct ChWalk {
         }
         return v
     }
+}
+
+# ch_assigned are the variables that a block gives another value.
+fn ch_assigned(b: Block) -> {str} {
+    let out: {str} = set()
+    Walk((s: Stmt) => {
+        match s {
+            AssignS(_, targets, op, _) if op == "=" => {
+                for t in targets {
+                    match t {
+                        Ident(_, n) => out.add(n)
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+        return true
+    }, (e: Expr) => true).block(b)
+    return out
 }
 
 # ch_grown are the variables that a block adds to.
@@ -1810,14 +2002,20 @@ fn ch_sent(s: str) -> [str] {
 }
 
 # ch_pattern is the name of a file with "..." for what only a run knows.
-fn ch_pattern(s: str) -> str {
-    if s[:1] != "\"" { return "..." }
+fn ch_pattern(s: str, columns: bool = false) -> str {
+    if s[:1] != "\"" {
+        if not columns { return "..." }
+        let c = s[s.rfind(".") + 1:]
+        let t = s[:max(0, s.find("("))]
+        let row = t != "" and t in ch_forms.tables and s.endswith(")." + c) and ch_close(s, len(t)) == len(s) - len(c) - 2
+        return if row { "{" + t + "." + c + "}" } else { "..." }
+    }
     let out = ""
     let i = 1
     while i < len(s) - 1 {
         if s[i:i + 1] == "{" {
             let end = ch_close(s, i)
-            let x = ch_pattern(s[i + 1:end])
+            let x = ch_pattern(s[i + 1:end], columns)
             out += if out.endswith("...") and x.startswith("...") { x[3:] } else { x }
             i = end
         } else {
@@ -1826,6 +2024,27 @@ fn ch_pattern(s: str) -> str {
         i += 1
     }
     return out
+}
+
+# ch_columns notes the columns whose values stand in the text of a value: Note[].title, User(id=...).name.
+fn ch_columns(s: str, out: {str}) {
+    for t in ch_forms.tables {
+        for open in ["[]", "("] {
+            let i = s.find(t + open)
+            while i >= 0 {
+                let end = if open == "[]" { i + len(t) + 1 } else { ch_close(s, i + len(t)) }
+                let k = end + 2
+                while k < len(s) and (s[k:k + 1].isalnum() or s[k:k + 1] == "_") {
+                    k += 1
+                }
+                if s[end + 1:end + 2] == "." and k > end + 2 and (i == 0 or not s[i - 1:i].isalnum()) {
+                    out.add(f"{t}.{s[end + 2:k]}")
+                }
+                let next = s[i + len(t):].find(t + open)
+                i = if next < 0 { -1 } else { i + len(t) + next }
+            }
+        }
+    }
 }
 
 # ch_address is the server of an address: https://api.example.com
@@ -2294,19 +2513,19 @@ struct ChCompare {
         let said = self.refusals(what, o, n, denies_o, denies_n, all_o, all_n, place)
         if self.hard(o, n) { return }
         self.lists(what, o, n, to)
-        self.reached(what, o, n)
+        self.reached(what, o, n, to)
         # rows that somebody else gets to see or to change
         for kind, verb in {"read": "reads", "change": "changes", "delete": "deletes", "add": "adds"}.items() {
             if said { return }
             let before: {str: int} = {}
             for t in o.out.touches {
                 if t.kind == kind or t.kind == "sum" and kind == "read" {
-                    before[t.table] = ch_or(before.get(t.table, ch_no), ch_only(t.when))
+                    before[t.table] = ch_or(before.get(t.table, ch_no), ch_only(if kind == "read" { ch_and(t.when, o.out.given) } else { t.when }))
                 }
             }
             for t in n.out.touches {
                 if t.kind != kind or t.table not in before { continue }
-                let f = ch_only(ch_rename(t.when, to))
+                let f = ch_only(ch_rename(if kind == "read" { ch_and(t.when, n.out.given) } else { t.when }, to))
                 let more = ch_real(ch_and(f, ch_not(before[t.table])))
                 if more == ch_no or self.hard(o, n) { continue }
                 let needs = ch_needs(n, f)
@@ -2328,35 +2547,66 @@ struct ChCompare {
     # lists compares what stands in the lists of an answer, as far as plain conditions tell it.
     fn lists(self, what: str, o: ChWalk, n: ChWalk, to: {str: str}) {
         for at, g0 in n.out.lists.items() {
-            let f = ch_forms.exact(o.out.lists.get(at) ?? ch_no)
-            let g = ch_forms.exact(ch_rename(g0, to))
+            let both = ch_and(o.out.given, ch_rename(n.out.given, to))  # where one refuses is said already
+            let f = ch_forms.exact(ch_and(o.out.lists.get(at) ?? ch_no, both))
+            let g = ch_forms.exact(ch_and(ch_rename(g0, to), both))
             if at not in o.out.lists or f == g or ch_forms.room < 0 { continue }
             let a: {str} = set()
             let b: {str} = set()
             ch_atoms(f, a)
             ch_atoms(g, b)
-            if any([ch_calculated(x, self.tables) for x in list(a) + list(b) if not (x in a and x in b)]) {
+            let is_now = n.text(ch_given(g, [both]))
+            let many = is_now == ch_many and o.text(ch_given(f, [both])) == ch_many
+            if many or any([ch_calculated(x, self.tables) for x in list(a) + list(b) if not (x in a and x in b)]) {
                 self.count("lists that are put together in another way")
                 continue
             }
             let place = self.n.at(self.n.decls[ch_blank(what)].pos)
-            self.out.interface.append(Change(what, f"{at} has what fits {ch_cut(n.text(g))}; it was {ch_cut(o.text(f))}", "", place, ch_and(f, ch_not(g)) != ch_no))
+            self.out.interface.append(Change(what, f"{at} has what fits {ch_cut(is_now)}; it was {ch_cut(o.text(ch_given(f, [both])))}", "", place, ch_and(f, ch_not(g)) != ch_no))
         }
     }
 
     # reached compares the columns that a route reads and that a request can set.
-    fn reached(self, what: str, o: ChWalk, n: ChWalk) {
+    fn reached(self, what: str, o: ChWalk, n: ChWalk, to: {str: str}) {
         let old = {f"{t.name}.{f.name}" for t in ch_tables(self.o.c) for f in t.fields}
         for c, p in n.out.sets.items() {
             if c in old and c not in o.out.sets {
                 self.out.rights.append(Change(what, f"a request can set {c} now, which it could not", "", self.n.at(p)))
             }
         }
+        for at, f in o.out.hides.items() {
+            let both = ch_and(o.out.given, ch_rename(n.out.given, to))
+            let a = ch_forms.exact(ch_and(f, both))
+            let b = ch_forms.exact(ch_and(ch_rename(n.out.hides.get(at, ch_no), to), both))
+            let more = ch_and(a, ch_not(b))
+            if more == ch_no or self.hard(o, n) or not any([x == at or x.startswith(at + ".") for x in n.out.seen]) {
+                continue
+            }
+            let xs: {str} = set()
+            ch_atoms(more, xs)
+            if any([ch_calculated(x, self.tables) for x in xs]) {
+                self.count("parts of answers that are none in another case")
+                continue
+            }
+            self.out.rights.append(Change(what, f"{at} is told now also if {ch_cut(o.text(ch_given(more, [both])))}", "", self.n.at(self.n.decls[ch_blank(what)].pos)))
+        }
+        for at, was in o.out.keys.items() {
+            let now = n.out.keys.get(at)
+            if now == none or at in o.out.free or at in n.out.free { continue }
+            let place = self.n.at(self.n.decls[ch_blank(what)].pos)
+            for k in sorted(list(was - now)) {
+                self.out.interface.append(Change(what, f"{at}.{k}: is gone", "", place, true))
+            }
+            for k in sorted(list(now - was)) {
+                self.out.interface.append(Change(what, f"{at}.{k}: is new", "", place))
+            }
+        }
         let ret = self.n.decls[ch_blank(what)].ret
         if ret == none or not ch_untyped(self.n.c, ret!) { return }
-        for c, p in n.out.cols.items() {
+        let refs = {f"{t.name}.{f.name}" for t in ch_tables(self.o.c) for f in t.fields if f.ref != ""}
+        for c in sorted(list(n.out.told - o.out.told - refs)) {
             if c in old and c not in o.out.cols and not c.endswith(".id") {
-                self.out.rights.append(Change(what, f"reads {c} now, and its answer may have it", "", self.n.at(p)))
+                self.out.rights.append(Change(what, f"its answer has {c} now", "", self.n.at(n.out.cols.get(c) ?? self.n.decls[ch_blank(what)].pos)))
             }
         }
     }
@@ -2388,8 +2638,13 @@ struct ChCompare {
                 let who: {str} = set()
                 ch_atoms(d.own, who)
                 let sent = [x for a in who if "sum(" not in a and "list(" not in a and not any([t + "(" in a or t + "[]" in a for t in self.tables]) for x in ch_sent(a) if x in n.out.places]
-                let right = d.status in [401, 403, 429] or len(sent) > 0 or any([ch_identity(a) for a in who])
-                if not hard and not right and self.unsure(d, like) {
+                let kept: {str} = set()
+                for x in like {
+                    ch_atoms(x.own, kept)
+                }
+                let unsure = not hard and self.unsure(d, like)
+                let right = d.status in [401, 403, 429] or len(sent) > 0 or any([ch_identity(a) and not (unsure and a in kept) for a in who])
+                if not right and unsure {
                     self.count("refusals that are calculated in another way")
                     continue
                 }
@@ -2475,6 +2730,7 @@ fn ch_like(d: ChDeny, side: [ChDeny], other: [ChDeny]) -> [ChDeny] {
 # ch_untyped: the type of an answer does not tell what is in it.
 fn ch_untyped(c: Checker, te: TypeExpr) -> bool {
     let t = ch_type(c, te)
+    if t.k in ["list", "opt", "map"] and len(t.of) > 0 { return ch_untyped(c, t.of[len(t.of) - 1]) }
     return t.k in ["str", "any", "html", "Response"]
 }
 
@@ -3343,6 +3599,10 @@ fn changes_command(a: [str]) -> int {
     }
     let said = xs[3] + "/said"
     let started = if file_exists(said) { ch_started(read_file(said)) } else { [] }
+    ch_forms.tables = {t.name for t in ch_tables(co)}
+    for new in ch_tables(cn) {
+        ch_forms.tables.add(new.name)
+    }
     let d = ch_compare(ch_side(co, fo, {}), ch_side(cn, fn_, ch_renamed(co, cn)), started)
     print(if as_json { to_json(d, indent=1) } else { ch_text(d) })
     return if len(d.data) + len(d.rights) + len(d.interface) + len(d.other) > 0 { 1 } else { 0 }

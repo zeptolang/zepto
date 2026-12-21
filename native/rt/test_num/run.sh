@@ -25,7 +25,7 @@ for f in big float; do
 done
 
 # 1. Undefined symbols: only what rt.h declares.
-allowed="rt_alloc str_new str_buf str_c fail failc failf rt_sprintf memcpy memmove memset memcmp
+allowed="rt_alloc str_new str_buf str_c fail failc failf overflow rt_sprintf memcpy memmove memset memcmp
     math_Sin math_Cos math_Tan math_Asin math_Acos math_Atan math_Atan2 math_Exp math_Log math_Log2 math_Log10
     math_Pow math_Mod math_Floor math_Ceil math_Round math_RoundToEven math_Sqrt math_Abs math_Trunc"
 for f in big float; do

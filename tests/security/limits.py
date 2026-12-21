@@ -15,8 +15,9 @@ CASES = {
     "chain_json?n=9000": "200", "chain_json": "500", "chain_text?n=9000": "200", "chain_text": "200 500", "chain_equal?n=9000": "200", "chain_equal": "200 500",
     "nested_json?n=4000": "200", "nested_json": "500", "nested_text?n=4000": "200", "nested_text": "200 500", "nested_equal?n=4000": "200", "nested_equal": "200 500",
     # sizes that the runtime must refuse by itself; what the machine could just hold is not asked for here
-    "repeat": "500", "list": "500", "pad": "500", "range": "500", "power": "500", "shift": "500",
+    "empty_list": "200", "repeat": "500", "list": "500", "pad": "500", "range": "500", "power": "500", "shift": "500",
 }
+WAITING = {"empty_list"}  # needs a change in list.c, which another session owns: shown as "wait", not counted
 
 
 def main():
@@ -30,7 +31,7 @@ def main():
         method, _, path = name.rpartition(" ")
         call = request(method or "GET", "/" + path)
         got = []
-        others = [threading.Thread(target=lambda: got.append(ask(s.port, call, 60))) for _ in range(3)]
+        others = [threading.Thread(target=lambda: got.append(ask(s.port, call, 5 if name in WAITING else 60))) for _ in range(3)]
         [t.start() for t in others]
         [t.join() for t in others]
         lines = sorted({out.split(b"\r\n", 1)[0].decode("latin1")[9:12] for _, out in got})
@@ -38,9 +39,15 @@ def main():
         after = ask(s.port, request("GET", "/health"), 10)[1]
         count = ask(s.port, request("GET", "/items"), 10)[1]
         ok = all(x in want.split() for x in lines) and after.endswith(b"\r\n\r\nok") and count.endswith(b"\r\n\r\n0") and s.proc.poll() is None
-        bad += not ok
-        print(f"{'ok  ' if ok else 'FAIL'} {name:34} {' '.join(lines):12} {max(t for t, _ in got):6.2f} s  rss {size:7.1f} MB", flush=True)
-        if s.proc.poll() is not None:
+        waits = not ok and name in WAITING
+        bad += not ok and not waits
+        print(f"{'ok  ' if ok else 'wait' if waits else 'FAIL'} {name:34} {' '.join(lines):12} {max(t for t, _ in got):6.2f} s  rss {size:7.1f} MB", flush=True)
+        if waits:
+            s.proc.kill()
+            s.proc.wait()
+            s.close()
+            s = guard(Server([os.path.abspath(binary)]).start())
+        elif s.proc.poll() is not None:
             print(f"     the service ended with {s.proc.returncode}: {open(s.log.name, errors='replace').read()[-300:] if hasattr(s.log, 'name') else ''}")
             s.close()
             s = guard(Server([os.path.abspath(binary)]).start())

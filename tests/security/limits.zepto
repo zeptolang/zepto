@@ -56,6 +56,10 @@ route GET "/nested_text" (n: int = 1000000) -> int { return len(f"{nested(n)}") 
 route GET "/nested_equal" (n: int = 1000000) -> bool { return nested(n) == nested(n) }
 route GET "/repeat" (n: int = 9007199254740991) -> int { return len("x" * n) }
 route GET "/list" (n: int = 9007199254740991) -> int { return len([0] * n) }
+route GET "/empty_list" (n: int = 9007199254740991) -> int {
+    let none_yet: [int] = []
+    return len(none_yet * n)
+}
 route GET "/pad" (n: int = 9007199254740991) -> int { return len("x".center(n)) }
 route GET "/range" (n: int = 9007199254740991) -> int { return len(list(range(n))) }
 route GET "/power" (n: int = 9007199254740991) -> int { return len(f"{big(3) ** n}") }

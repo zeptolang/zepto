@@ -25,6 +25,7 @@ class Fn:
         self.ret = r.choice('iiif')
         self.blocks, self.cur, self.depth, self.tries, self.budget = [], None, 0, 0, r.randint(20, 120)
         self.words = 16
+        self.once = []  # registers written once, in this block or one before it on every way here
         self.line = 1
     def reg(self, c): self.cls.append(c); return len(self.cls) - 1
     def block(self): self.blocks.append([]); return len(self.blocks) - 1
@@ -32,7 +33,8 @@ class Fn:
     def ins(self, op, dst=-1, a=-1, b=-1, c=-1, imm=0, cond='eq', size=0, sym='-', t=-1, e=-1, args=()):
         self.line += 1
         self.blocks[self.cur].append([op, dst, a, b, c, imm, cond, size, 0, self.line, 0, sym, t, e, *args])
-    def i(self): return self.r.choice(self.iv)
+    def i(self): return self.r.choice(self.once) if self.once and self.r.random() < .3 else self.r.choice(self.iv)  # to read
+    def d(self): return self.r.choice(self.iv)  # to write
     def f(self): return self.r.choice(self.fv)
     def imm(self): return self.r.choice(INTS) if self.r.random() < .7 else self.r.randint(-300, 300)
 
@@ -61,13 +63,15 @@ class Fn:
         self.ins('fbits', d, v); self.ins('fset', s, v, v, cond='eq'); self.ins('mul', d, d, s)
 
     def body(self):
+        before = set(self.once)
+        if self.once and self.r.random() < .6: d = self.d(); self.ins('xor', d, d, self.once.pop() if self.r.random() < .5 else self.once[-1])
         for _ in range(self.r.randint(1, 8)):
-            if self.budget < 0: return
-            self.step()
+            if self.budget >= 0: self.step()
+        self.once = [v for v in self.once if v in before]  # the others are not written on every way from here
 
     def step(self):
         r = self.r; self.budget -= 1; x = r.random()
-        if x < .08 and self.depth < 3: return self.branch()
+        if x < (.4 if self.once else .08) and self.depth < 3 and self.budget > 0: return self.branch()
         if x < .13 and self.depth < 3: return self.loop()
         if x < .17 and self.tries < 2: return self.trying()
         if x < .30 and self.later: return self.call()
@@ -109,7 +113,7 @@ class Fn:
         m = self.reg('i'); self.ins('call', m, sym='rt_try_enter', args=[fr])
         at = self.cur; body = self.block(); self.enter(body); self.body()
         if r.random() < .8:
-            k = r.random(); d = self.i()
+            k = r.random(); d = self.d()
             if k < .2: self.ins('addv', d, d, imm=2**63 - 1); self.ins('addv', d, d, imm=2**63 - 1); self.ins('addv', d, d, imm=2**63 - 1)
             elif k < .4: self.ins('mulv', d, self.i(), self.i())
             elif k < .5: self.ins('subv', d, self.i(), self.i())
@@ -131,13 +135,13 @@ class Fn:
         r = self.r; g = r.choice(self.later)
         if self.depth > 1 and r.random() < .7: return self.int_op()
         args = [self.i() if g.cls[p] == 'i' else self.f() for p in g.params]
-        d = self.i() if g.ret == 'i' else self.f()
+        d = self.d() if g.ret == 'i' else self.f()
         if r.random() < .15: d = -1
         if r.random() < .3: p = self.reg('i'); self.ins('addr', p, sym=g.name); self.ins('callr', d, p, args=args)
         else: self.ins('call', d, sym=g.name, args=args)
 
     def memory(self):
-        r = self.r; k = r.random(); float = r.random() < .4; v = self.f() if float else self.i()
+        r = self.r; k = r.random(); float = r.random() < .4; v = self.f() if float else self.d()
         if float and r.random() < .5: b = self.reg('i'); self.bits(b, v); clean = self.reg('f'); self.ins('bitsf', clean, b)
         else: clean = -1
         if k < .2:
@@ -147,9 +151,9 @@ class Fn:
             return self.ins('loadg', v, imm=off, sym='bss') if r.random() < .5 else self.ins('storeg', a=v, imm=off, sym='bss')
         if k < .3:
             p = self.reg('i'); self.ins('addr', p, sym='d.0', imm=r.choice([0, 16, 24]));  # not 8: an address, another one in every run
-            return self.ins('load', self.i(), p, imm=r.randint(0, 7), size=1)
+            return self.ins('load', self.d(), p, imm=r.randint(0, 7), size=1)
         byte = r.random() < .3; size = 1 if byte else 8
-        if byte: v = self.i()
+        if byte: v = self.d()
         if r.random() < .5:
             x = self.reg('i'); self.ins('and', x, self.i(), imm=127 if byte else 15); at = dict(b=x)
         else: at = dict(imm=r.randint(0, 127) if byte else 8 * r.randint(0, 15))
@@ -164,16 +168,39 @@ class Fn:
         elif k < .60: self.ins(r.choice(['fneg', 'fabs', 'fsqrt', 'ffloor', 'fceil']), d, self.f())
         elif k < .66: self.ins(r.choice(['fmadd', 'fmsub', 'fnmsub', 'fnmadd']), d, self.f(), self.f(), self.f())
         elif k < .72: self.ins('itof', d, self.i())
-        elif k < .78: self.ins('ftoi', self.i(), self.f())
-        elif k < .84: self.bits(self.i(), self.f())
+        elif k < .78: self.ins('ftoi', self.d(), self.f())
+        elif k < .84: self.bits(self.d(), self.f())
         elif k < .88: x = self.reg('i'); self.ins('and', x, self.i(), imm=~(0x7ff << 52)); self.ins('bitsf', d, x)
-        elif k < .94: self.ins('fset', self.i(), self.f(), self.f(), cond=r.choice(CONDS[:6]))
+        elif k < .94: self.ins('fset', self.d(), self.f(), self.f(), cond=r.choice(CONDS[:6]))
         elif k < .97: self.ins('mov', d, self.f())
         else: self.ins('fconst', d, imm=fbits(r.choice(FLOATS)))
 
+    def idiom(self):  # what tidy.zepto looks for: variables changed through copies, and `//` and `%` by a constant
+        r = self.r; x = self.i()
+        if r.random() < .5:
+            if r.random() < .6: y = x; x = self.reg('i'); self.ins('mov', x, y); self.once.append(x)
+            c = 1 << r.randint(0, 62) if r.random() < .8 else r.randint(1, 1000)
+            q, m, e, s, t = (self.reg('i') for _ in range(5)); d = self.d()
+            self.ins('sdiv', q, x, imm=c); self.ins('mul', m, q, imm=c); self.ins('sub', e, x, m); self.ins('sar', s, e, imm=63)
+            if r.random() < .5: self.ins('add', d, q, s)
+            else: self.ins('and', t, s, imm=c); self.ins('add', d, e, t)
+            if r.random() < .1: self.ins('xor', d, d, r.choice([q, m, e, s]))
+            if r.random() < .3: self.once.append(e)
+            return
+        t, u, w = self.reg('i'), self.reg('i'), self.reg('i'); y = self.i(); x = self.d()
+        self.ins('mov', t, x)
+        if r.random() < .5: self.once.append(t)
+        if r.random() < .3: self.ins('mov', x, y)
+        if r.random() < .3: self.int_op()
+        self.ins(r.choice(['add', 'sub', 'mul', 'xor', 'min']), u, *r.choice([(t, y), (y, t), (t, t)]))
+        if r.random() < .3: self.int_op()
+        self.ins('mov', x, u)
+        if r.random() < .3: self.ins('mov', w, u); self.ins('mov', self.d(), w)
+
     def int_op(self):
-        r = self.r; k = r.random(); d, a = self.i(), self.i()
-        if r.random() < .2: d = a
+        r = self.r; k = r.random(); d, a = self.d(), self.i()
+        if r.random() < .15: return self.idiom()
+        if r.random() < .2: a = d
         if k < .45:
             op = r.choice(['add', 'sub', 'mul', 'and', 'or', 'xor', 'add', 'sub'])
             if r.random() < .5: self.ins(op, d, a, self.i())

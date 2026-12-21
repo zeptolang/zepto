@@ -4,7 +4,7 @@
 # the words of the function ("frame"), and at rsp the arguments of calls that go on the stack.
 
 let x86_saved = [15, 14, 13, 12, 3]  # survive a call, the last is given out first
-let x86_scratch = [10, 9, 8, 7, 6, 2, 1]
+let x86_scratch = [7, 6, 2, 1, 8, 9, 10]  # first those that carry no arguments
 let x86_scratch_float = [12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0]
 let x86_args = [7, 6, 2, 1, 8, 9]
 let x86_cc = [CC_E, CC_NE, CC_L, CC_LE, CC_G, CC_GE, CC_B, CC_AE]  # eq ne lt le gt ge ult uge
@@ -42,6 +42,10 @@ struct X86Code {
     line_jumps: [int] = []
     ovf: {(int, int): int} = {}  # the label of the call of overflow for a place in the program
     bounds: [X86Bound] = []
+    # What was stored last: the register kept still has the value of the slot kept_home while no byte follows.
+    kept: int = 0
+    kept_home: int = 0
+    kept_at: int = -1
 }
 
 fn x86_label(c: X86Code) -> int {
@@ -53,6 +57,7 @@ fn x86_label(c: X86Code) -> int {
 fn x86_place(c: X86Code, label: int) {
     c.label_at[label] = len(c.w)
     c.label_jumps[label] = len(c.jump_at)
+    c.kept_at = -1  # others jump here
 }
 
 fn x86_jump(c: X86Code, cc: int, label: int) {
@@ -97,11 +102,17 @@ fn x86_slot(c: X86Code, h: int) -> int {
     return -8 * (c.ns + ~h + 1)
 }
 
+fn x86_kept(c: X86Code, h: int) -> bool {
+    return c.kept_home == h and c.kept_at == len(c.w)
+}
+
 # x86_src writes `op reg, r`; r is read from the frame if it lives there.
 fn x86_src(c: X86Code, op: int, reg: int, r: int) {
     let h = c.home[r]
     if h >= 0 {
         x86_rr(c.w, op, reg, h)
+    } elif x86_kept(c, h) {
+        x86_rr(c.w, op, reg, c.kept)
     } else {
         x86_rm(c.w, op, reg, RBP, x86_slot(c, h))
     }
@@ -111,7 +122,9 @@ fn x86_src(c: X86Code, op: int, reg: int, r: int) {
 fn x86_get(c: X86Code, reg: int, r: int) {
     let h = c.home[r]
     if h == reg { return }
-    if h < 0 {
+    if h < 0 and x86_kept(c, h) {
+        if c.kept != reg { x86_rr(c.w, if c.cls[r] == 1 { X_MOVAPS } else { X_MOV }, reg, c.kept) }
+    } elif h < 0 {
         x86_rm(c.w, if c.cls[r] == 1 { X_MOVSD } else { X_MOV }, reg, RBP, x86_slot(c, h))
     } else {
         x86_rr(c.w, if c.cls[r] == 1 { X_MOVAPS } else { X_MOV }, reg, h)
@@ -122,7 +135,7 @@ fn x86_get(c: X86Code, reg: int, r: int) {
 fn x86_use(c: X86Code, r: int, s: int) -> int {
     let h = c.home[r]
     if h >= 0 { return h }
-    x86_rm(c.w, if c.cls[r] == 1 { X_MOVSD } else { X_MOV }, s, RBP, x86_slot(c, h))
+    x86_get(c, s, r)
     return s
 }
 
@@ -138,6 +151,9 @@ fn x86_put(c: X86Code, r: int, reg: int) {
     if h == reg { return }
     if h < 0 {
         x86_rm(c.w, if c.cls[r] == 1 { X_MOVSD_M } else { X_MOV_M }, reg, RBP, x86_slot(c, h))
+        c.kept = reg
+        c.kept_home = h
+        c.kept_at = len(c.w)
     } else {
         x86_rr(c.w, if c.cls[r] == 1 { X_MOVAPS } else { X_MOV }, h, reg)
     }
@@ -231,7 +247,9 @@ fn compile_x86(f: Func, low8: {str}) -> Compiled {
         }
     }
     let scratch = [r for r in x86_scratch if not (shifts and r == RCX or divides and r == RDX)]
-    let al = allocate(f, Pools([x86_saved, []], [scratch, x86_scratch_float], [[], []]))
+    let pools = Pools([x86_saved, []], [scratch, x86_scratch_float], [[], []])
+    x86_wishes(f, pools)
+    let al = allocate(f, pools)
     c.home = al.home
     c.nslots = al.nslots
     for r in [RBX, 12, 13, 14, 15] {
@@ -888,10 +906,16 @@ fn x86_ins(c: X86Code, i: Ins, next: int, words: int) {
         if op == "negv" { x86_ovf(c, i) }
         x86_put(c, i.dst, d)
     } elif op == "min" or op == "max" {
-        x86_get(c, RAX, i.a)
-        x86_src(c, X_CMP, RAX, i.b)
-        x86_src(c, X_CMOV + (if op == "min" { CC_G } else { CC_L }), RAX, i.b)
-        x86_put(c, i.dst, RAX)
+        let d = x86_def(c, i.dst, RAX)
+        let y = i.b
+        if d == c.home[y] {
+            y = i.a
+        } else {
+            x86_get(c, d, i.a)
+        }
+        x86_src(c, X_CMP, d, y)
+        x86_src(c, X_CMOV + (if op == "min" { CC_G } else { CC_L }), d, y)
+        x86_put(c, i.dst, d)
     } elif op == "sdiv" {
         x86_div(c, i)
     } elif op == "fconst" {
@@ -906,9 +930,16 @@ fn x86_ins(c: X86Code, i: Ins, next: int, words: int) {
     } elif op in x86_float_ops {
         let o = x86_float_ops[op]
         let d = x86_def(c, i.dst, 15)
-        if d == c.home[i.b] and d != c.home[i.a] { d = 15 }
-        x86_get(c, d, i.a)
-        x86_src(c, o, d, i.b)
+        if d != c.home[i.b] or d == c.home[i.a] {
+            x86_get(c, d, i.a)
+            x86_src(c, o, d, i.b)
+        } elif op == "fadd" or op == "fmul" {
+            x86_src(c, o, d, i.a)
+        } else {
+            d = 15
+            x86_get(c, d, i.a)
+            x86_src(c, o, d, i.b)
+        }
         x86_put(c, i.dst, d)
     } elif op == "fbr" {
         let cc = x86_fcmp(c, i)
@@ -943,7 +974,7 @@ fn x86_ins(c: X86Code, i: Ins, next: int, words: int) {
         x86_put(c, i.dst, d)
     } elif op == "bitsf" {
         let d = x86_def(c, i.dst, 15)
-        x86_src(c, if c.home[i.a] < 0 { X_MOVSD } else { X_MOVQ_XR }, d, i.a)
+        x86_src(c, if c.home[i.a] < 0 and not x86_kept(c, c.home[i.a]) { X_MOVSD } else { X_MOVQ_XR }, d, i.a)
         x86_put(c, i.dst, d)
     } elif op == "fneg" or op == "fabs" {
         x86_sign(c, i, op == "fneg")

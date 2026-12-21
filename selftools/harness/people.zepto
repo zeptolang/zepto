@@ -199,8 +199,49 @@ struct ZxWho {
     other: int = 0  # the status for somebody else than who added the row, 0 unknown
     other_ok: bool = false
     other_at: [ZxStep] = []
+    other_changes: bool = false  # and the row was changed or deleted
     missing: int = 0  # the status for an id that no row has
     missing_at: [ZxStep] = []
+}
+
+# zx_name_col is the column with the names that a path like /pages/{name}/versions looks up, if another route for the
+# same name answers 404 for a wrong one; -1 for none.
+fn zx_name_col(z: Zx, i: int, name: str) -> int {
+    # the route itself must look for rows of that name: a page that nobody wrote yet may be linked already
+    let own = zx_best(z, zx_slot(i, "path", name, []))
+    if own < 0 { return -1 }
+    let p = z.m.routes[i].path
+    let front = p[:p.find("{" + name + "}")] + "{" + name + "}"
+    for k, r in enumerate(z.m.routes) {
+        if not (r.path == front or r.path.startswith(front + "/")) or not any([f.status == 404 for f in r.fails]) {
+            continue
+        }
+        let c = zx_best(z, zx_slot(k, "path", name, []))
+        if c < 0 or c % 1000 == 0 { continue }
+        let t = z.m.tables[c // 1000]
+        if zx_col_kind(z.decls[c // 1000], c % 1000) != 4 or [c % 1000] not in t.uniques {
+            continue
+        }
+        if own == c or z.m.tables[own // 1000].cols[own % 1000].name.lower().startswith(t.name.lower()) {
+            return c
+        }
+    }
+    return -1
+}
+
+# zx_nobody: the path names a row that is not there.
+fn zx_nobody(z: Zx, st: ZxStep) -> bool {
+    for a in st.args {
+        if a.from != "path" { continue }
+        let c = zx_name_col(z, st.route, a.name)
+        if c < 0 { c = zx_best(z, zx_slot(st.route, "path", a.name, [])) }
+        if c < 0 { continue }
+        let is = zx_plain(zx_known(z, a.v) ?? ZNull)
+        if not any([zx_cell_text(z.decls[c // 1000], row, c % 1000) == is for row in zx_rows(z, c // 1000)]) {
+            return true
+        }
+    }
+    return false
 }
 
 fn zx_last(steps: [ZxStep]) -> ZxStep {
@@ -292,6 +333,18 @@ fn zx_look_at(z: Zx, i: int) -> ZxWho {
                 w.asks = a.status
             }
         }
+        # a name that no row has
+        if made == none and w.missing == 0 and z.m.routes[i].method in ["GET", "DELETE"] and len(res.touched) == 0 {
+            for a in st.args {
+                let c = if a.from == "path" { zx_name_col(z, i, a.name) } else { -1 }
+                if c < 0 { continue }
+                let is = zx_plain(zx_known(z, a.v) ?? ZNull)
+                if is != "" and not any([zx_cell_text(z.decls[c // 1000], row, c % 1000) == is for row in zx_rows(z, c // 1000)]) {
+                    w.missing = res.status
+                    w.missing_at = e.steps
+                }
+            }
+        }
         # an id that no row has
         if made == none and w.missing == 0 {
             for a in st.args {
@@ -336,7 +389,10 @@ fn zx_look_at(z: Zx, i: int) -> ZxWho {
                         let a = z.res[len(z.res) - 1]
                         w.other = a.status
                         w.other_at = steps
-                        if a.ok() { w.other_ok = true }
+                        if a.ok() {
+                            w.other_ok = true
+                            w.other_changes = any([z.table_no[t.d] == made.0 and t.what != "add" for t in a.touched])
+                        }
                     }
                 }
             }
@@ -448,6 +504,15 @@ fn zx_people(z: Zx) {
                     why.append(f"{zx_name(z.m.routes[priv[t]])} shows such a row only to who added it")
                 }
             }
+            # an action on a row that they may not even see
+            if len(why) == 0 and w.other_changes and r.method != "GET" and not zx_any_name(r.path, ["join", "accept", "claim", "take", "apply", "vote", "book", "sign", "follow", "leave", "redeem", "offer", "invit", "scribe", "enter"]) {
+                let see = [k for k, x in enumerate(ws) if z.m.routes[k].method == "GET" and z.m.routes[k].path.endswith("}") and (r.path == z.m.routes[k].path or r.path.startswith(z.m.routes[k].path + "/")) and x.other in [403, 404] and not x.other_ok]
+                if len(see) > 0 {
+                    changing = true
+                    status = ws[see[0]].other
+                    why.append(f"{zx_name(z.m.routes[see[0]])} answers {status} to them")
+                }
+            }
             if len(why) > 0 {
                 let owner_differs = (z2: Zx, steps: [ZxStep], rs: [ZxRes]) => {
                     let st = zx_last(steps)
@@ -471,7 +536,7 @@ fn zx_people(z: Zx) {
         if w.missing > 0 {
             let same = [x.missing for k, x in enumerate(ws) if k != i and x.missing > 0]
             if w.missing < 300 {
-                zx_find(z, ZxFind(1, "missing", f"missing {i}", f"{zx_name(r)} answers {w.missing} for an id that does not exist", [], w.missing_at, "r.status == 404", accepted))
+                zx_find(z, ZxFind(1, "missing", f"missing {i}", f"{zx_name(r)} answers {w.missing} for an id that does not exist", [], w.missing_at, "r.status == 404", (z2: Zx, steps: [ZxStep], rs: [ZxRes]) => zx_last_ok(rs) and zx_nobody(z2, zx_last(steps))))
             } elif 400 <= w.missing < 500 and w.missing not in [404, 401] and len(same) > 1 and same.count(404) * 4 >= len(same) * 3 {
                 let is = w.missing
                 zx_find(z, ZxFind(1, "missing", f"missing {i}", f"{zx_name(r)} answers {is} for an id that does not exist", ["the other routes answer 404"], w.missing_at, "r.status == 404", (z2: Zx, steps: [ZxStep], rs: [ZxRes]) => rs[len(rs) - 1].status == is))

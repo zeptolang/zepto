@@ -247,12 +247,14 @@ fn zx_count_wide(z: Zx, st: ZxStep, res: ZxRes) {
     if r.every { return }
     if res.ok() {
         if len(res.touched) > 0 {
-            let b = zx_backwards(z, st)
+            let b = if zx_guessed(z, st) { none } else { zx_backwards(z, st) }
             if b != none { zx_mark(z, m.order, f"{route} {b.0} {b.1}", b.2, "") }
             for t in res.touched {
                 if t.what == "delete" { continue }
                 let no = z.table_no[t.d]
+                let moved = zx_changes(z, t)
                 for c in zx_self_refs(z, no) {
+                    if t.what == "change" and z.m.tables[no].cols[c].name not in moved { continue }
                     let row = zx_rt_table_row(t.d, t.id)
                     if row != 0 and zx_ref_of(t.d, row, c) != 0 {
                         zx_mark(z, m.circle, f"{route} {no} {c}", zx_circle(z, t, c) > 0, "")

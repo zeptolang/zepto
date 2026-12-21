@@ -58,10 +58,17 @@ fn zx_order(a: ZxJ, b: ZxJ) -> int {
     }
 }
 
+# zx_guessed: the body has names that only stand somewhere in the code of the route, so it may ignore them.
+fn zx_guessed(z: Zx, st: ZxStep) -> bool {
+    let r = z.m.routes[st.route]
+    return len(r.keys) > 0 and any([a.from == "raw" for a in st.args]) and not any([z.m.types[t].k == "struct" for t in r.raw])
+}
+
 # zx_count is called after every request of the search.
 fn zx_count(z: Zx, st: ZxStep, res: ZxRes) {
     let r = z.m.routes[st.route]
     let fields = {k: zx_known(z, v) ?? ZNull for k, v in zx_fields(st).items()}
+    if zx_guessed(z, st) { fields = {} }
     for a in st.args {
         if a.from == "query" and len(r.changes) + len(r.adds) > 0 {
             fields[a.name] = zx_known(z, a.v) ?? ZNull

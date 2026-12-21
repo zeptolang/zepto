@@ -194,6 +194,29 @@ fn zx_try_deletes(z: Zx) {
     }
 }
 
+fn zx_gives_twice(z: Zx, st: ZxStep, w: [int]) -> bool {
+    let res = z.res[len(z.res) - 1]
+    return res.ok() and any([z.table_no[t.d] == w[1] and w[2] in zx_number_cols(z, st, t) and zx_same_number(z, t, w[2]) for t in res.touched])
+}
+
+# zx_number_restart restarts the program before the last n steps, which make another number.
+fn zx_number_restart(z: Zx, steps: [ZxStep], n: int, w: [int]) {
+    let t = z.m.tables[w[1]]
+    let c = t.cols[w[2]].name
+    zx_find_if(z, ZxFind(0, "numberagain", f"numberagain {w[1]} {w[2]}", f"{zx_name(z.m.routes[w[0]])} gives a {c} of {t.name} a second time after a restart of the program", ["what a variable outside tables holds is gone after a restart", "to see it, stop and start the program before the last row is made (`zepto test` cannot do that)"], steps, "", (z2: Zx, ss: [ZxStep], rs: [ZxRes]) => {
+        let l = zx_last(ss)
+        if len(ss) <= n or l.route != w[0] or not zx_replay(z2, ss) or not zx_last_ok(z2.res) or zx_gives_twice(z2, l, w) {
+            return false
+        }
+        if not zx_replay(z2, ss[:len(ss) - n]) { return false }
+        zx_restart(z2)
+        for s in ss[len(ss) - n:] {
+            if zx_exec(z2, s) == none { return false }
+        }
+        return zx_gives_twice(z2, l, w)
+    }))
+}
+
 # zx_try_numbers makes two rows with a number, does something to the first one and makes a third one: a number that
 # comes from counting the rows is then given twice.
 fn zx_try_numbers(z: Zx) {
@@ -219,6 +242,7 @@ fn zx_try_numbers(z: Zx) {
             }
             let two = g.steps + again()
             if not zx_replay(z, two) or not zx_last_ok(z.res) { continue }
+            zx_number_restart(z, two + again(), if first.uid == last.uid { 1 } else { 2 }, w)
             for i, r in enumerate(z.m.routes) {
                 let path = [p.name for p in r.params if p.from == "path"]
                 if len(path) != 1 or r.method == "GET" or i == w[0] or zx_best(z, zx_slot(i, "path", path[0], [])) != w[1] * 1000 {
@@ -231,8 +255,7 @@ fn zx_try_numbers(z: Zx) {
                     if not zx_replay(z, steps) or not z.res[len(two)].ok() or not zx_last_ok(z.res) {
                         continue
                     }
-                    let bad = any([z.table_no[t.d] == w[1] and w[2] in zx_number_cols(z, zx_last(steps), t) and zx_same_number(z, t, w[2]) for t in z.res[len(z.res) - 1].touched])
-                    zx_mark(z, z.detail.numbers, key, bad, "")
+                    zx_mark(z, z.detail.numbers, key, zx_gives_twice(z, zx_last(steps), w), "")
                     break
                 }
             }

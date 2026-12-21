@@ -1,0 +1,81 @@
+# expect: CHECK  POST /tickets/{id}/close changes a row of Ticket that somebody else added
+# expect: CHECK  GET /tickets/{id}/page makes a link out of a `javascript:` address that a request brought
+# expect: CHECK  GET /topics/{name}/tickets answers 200 for an id that does not exist
+# expect: ERROR  POST /tickets gives a number of Ticket a second time after a restart of the program
+table User { name: str unique, password: str }
+table Session { hash: str unique, user_id: User.id cascade }
+table Topic { name: str unique, title: str }
+table Ticket { user_id: User.id, topic: str, website: str, number: int, open: bool = true }
+
+struct Login { name: str(2..20), password: str(6..50) }
+struct Token { token: str }
+struct TopicIn { name: str(2..20, "[a-z]+"), title: str(1..40) }
+struct TicketIn { topic: str(2..20), website: str(1..100) }
+
+let last_number = 0
+
+fn auth(req: Request) -> User {
+    let s = Session.find(hash=sha256(req.bearer())) ?? fail(401, "log in first")
+    return User.get(s.user_id)!
+}
+
+fn my_ticket(me: User, id: int) -> Ticket {
+    let t = Ticket.get(id)
+    if t == none or t.user_id != me.id { fail(404, "no such ticket") }
+    return t
+}
+
+fn find_topic(name: str) -> Topic {
+    return Topic.find(name=name) ?? fail(404, "no such topic")
+}
+
+route POST "/users" (body: Login) -> 201 {str: int} {
+    if User.find(name=body.name) != none { fail(409, "this name is taken") }
+    return {"id": User.add(name=body.name, password=hash_password(body.password)).id}
+}
+
+route POST "/login" (body: Login) -> Token {
+    let u = User.find(name=body.name)
+    if u == none or not check_password(body.password, u.password) { fail(401, "wrong name or password") }
+    let t = random_token()
+    Session.add(hash=sha256(t), user_id=u.id)
+    return Token(t)
+}
+
+route POST "/topics" (me: User = auth, body: TopicIn) -> 201 Topic {
+    if Topic.find(name=body.name) != none { fail(409, "this topic exists") }
+    return Topic.add(name=body.name, title=body.title)
+}
+
+route GET "/topics/{name}" (topic: Topic = find_topic) -> Topic {
+    return topic
+}
+
+route GET "/topics/{name}/tickets" (name: str) -> [int] {
+    return [t.id for t in Ticket.all(topic=name)]
+}
+
+route POST "/tickets" (me: User = auth, body: TicketIn) -> 201 Ticket {
+    if Topic.find(name=body.topic) == none { fail(400, "no such topic") }
+    last_number += 1
+    return Ticket.add(user_id=me.id, topic=body.topic, website=body.website, number=last_number)
+}
+
+route GET "/tickets/{id}" (me: User = auth, ticket: Ticket = my_ticket) -> Ticket {
+    return ticket
+}
+
+route GET "/tickets/{id}/page" (me: User = auth, ticket: Ticket = my_ticket) -> Response {
+    let link = ticket.website.replace("<", "&lt;").replace("\"", "&quot;")
+    return Response(f"<h1>Ticket {ticket.number}</h1><a href=\"{link}\">Website</a>", type="text/html")
+}
+
+route POST "/tickets/{id}/close" (me: User = auth, id: int) -> Ticket {
+    let t = Ticket.get(id) ?? fail(404, "no such ticket")
+    t.open = false
+    return t
+}
+
+fn main() {
+    serve(port=8080, data="data")
+}

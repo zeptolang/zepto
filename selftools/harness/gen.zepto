@@ -93,7 +93,7 @@ fn zx_text(z: Zx, g: ZxGen, t: ZxType, name: str) -> ZxJ {
     } elif zx_any_name(name, ["mail"]) {
         s = f"{["ann", "bob", "cid", "dora"][z.rnd(4)]}{z.rnd(5)}@example.com"
     } elif zx_any_name(name, ["url", "link", "website"]) {
-        s = f"https://example.com/{z.rnd(9)}"
+        s = if z.chance(6) { "javascript:alert(1)" } else { f"https://example.com/{z.rnd(9)}" }
     } elif zx_day_name(name) and k < 85 {
         if most < 10 or z.chance(10) {  # a time of day
             return ZStr(["08:00", "09:00", "09:30", "10:00", "10:15", "12:00", "15:00", "23:45"][z.rnd(8)])
@@ -181,7 +181,7 @@ fn zx_slot(route: int, from: str, name: str, path: [str]) -> str {
 fn zx_gen(z: Zx, g: ZxGen, ti: int, slot: str, name: str, depth: int) -> ZxJ {
     let t = z.m.types[ti]
     let k = t.k
-    if k == "int" or k == "str" or k == "float" or k == "big" {
+    if k == "int" or k == "str" or k == "float" or k == "big" or k == "any" and name != "" {
         let old = g.like.get(name)
         if old != none and z.chance(if g.route in z.givers { 98 } else { 92 }) {
             return old
@@ -248,6 +248,9 @@ fn zx_gen(z: Zx, g: ZxGen, ti: int, slot: str, name: str, depth: int) -> ZxJ {
         "map" => {
             let ks: [str] = []
             let vs: [ZxJ] = []
+            if len(z.m.routes[g.route].keys) > 0 and z.m.types[t.of[0]].k == "str" and z.chance(90) {
+                return zx_keyed(z, g, t.of[1], slot, depth)
+            }
             for _ in range(z.rnd(3)) {
                 let key = zx_plain(zx_gen(z, g, t.of[0], slot + ".key", name, depth + 1))
                 if key not in ks and key != "" {
@@ -263,9 +266,42 @@ fn zx_gen(z: Zx, g: ZxGen, ti: int, slot: str, name: str, depth: int) -> ZxJ {
             if len(v.fields) == 0 { return ZStr(v.name) }
             return ZObj([v.name], [zx_object(z, g, v.fields, slot + "." + v.name, depth + 1, false)])
         }
-        "any" => return [ZNull, ZNum("1"), ZStr("a"), ZArr([]), ZObj(["a"], [ZNum("1")])][z.rnd(5)]
+        "any" => {
+            if name != "" and z.chance(94) { return zx_any_value(z, g, name) }
+            if depth == 0 and len(z.m.routes[g.route].keys) > 0 and z.chance(92) {
+                return zx_keyed(z, g, ti, slot, depth)
+            }
+            return [ZNull, ZNum("1"), ZStr("a"), ZArr([]), ZObj(["a"], [ZNum("1")])][z.rnd(5)]
+        }
         _ => return ZNull
     }
+}
+
+# zx_keyed makes an object with the names that the code of the route has in it.
+fn zx_keyed(z: Zx, g: ZxGen, ti: int, slot: str, depth: int) -> ZxJ {
+    let ks: [str] = []
+    let vs: [ZxJ] = []
+    let most = [35, 60, 90, 100][z.rnd(4)]
+    for key in z.m.routes[g.route].keys {
+        if not z.chance(most) { continue }
+        ks.append(key)
+        vs.append(zx_gen(z, g, ti, slot + (if slot.endswith(" ") { "" } else { "." }) + key, key, depth + 1))
+    }
+    return ZObj(ks, vs)
+}
+
+# zx_any_value guesses by the name what a field without a type may hold.
+fn zx_any_value(z: Zx, g: ZxGen, name: str) -> ZxJ {
+    if name.endswith("id") or zx_any_name(name, ["amount", "price", "days", "count", "quantity", "qty", "number", "total", "cost", "stock", "minutes", "hours", "capacity", "seats", "age", "size", "limit", "rate", "option", "width", "height", "version", "weeks"]) {
+        return ZNum(str(zx_int_in(z, "", "", g.odd)))
+    }
+    if zx_any_name(name, ["is_", "has_", "private", "active", "enabled", "public", "done", "archived", "locked", "approve", "internal"]) {
+        return ZBool(z.chance(50))
+    }
+    let k = z.rnd(100)
+    if k < 65 { return zx_text(z, g, ZxType("str"), name) }
+    if k < 85 { return ZNum(str(zx_int_in(z, "", "", g.odd))) }
+    return if k < 93 { ZBool(z.chance(50)) } else { ZNull }
 }
 
 fn zx_object(z: Zx, g: ZxGen, fields: [ZxField], slot: str, depth: int, partial: bool) -> ZxJ {

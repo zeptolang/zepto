@@ -142,6 +142,9 @@ fn zx_judge(z: Zx, st: ZxStep, res: ZxRes) -> [ZxBad] {
             }
         }
     }
+    if res.ok() and "href=\"javascript:alert(1)" in res.body.replace("'", "\"") {
+        out.append(ZxBad(1, "script", f"script {st.route}", f"{name} makes a link out of a `javascript:` address that a request brought", ["who follows the link runs the text of a stranger; take only http:// and https://, or write the page with html\"...\", which checks links"], "'javascript:alert(1)' not in r.body"))
+    }
     if 200 <= res.status < 300 {
         # a job or an import may have a field of this name
         let few = match res.data() ?? ZNull {

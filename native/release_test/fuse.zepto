@@ -1,0 +1,43 @@
+# m[k] = m.get(k, d) op x, which llgen.go writes as one lookup (fuse): new and present keys, int and string keys, an
+# overflow between the two calls (nothing may be stored), inside try, and the order of the keys afterwards.
+# The input gives the numbers, so that nothing is known when the program is compiled.
+fn count(xs: [int], d: int) -> {int: int} {
+    let m: {int: int} = {}
+    for x in xs { m[x] = m.get(x, d) + 1 }
+    return m
+}
+
+fn words(ws: [str]) -> {str: int} {
+    let m: {str: int} = {}
+    for w in ws { m[w] = m.get(w, 0) * 3 + len(w) }
+    return m
+}
+
+fn grow(m: {int: int}, k: int, by: int) -> str {
+    try {
+        m[k] = m.get(k, by) + by
+        return "ok " + str(m[k])
+    } catch e {
+        return "caught " + e + " " + str(m.get(k, -1)) + " " + str(len(m))
+    }
+}
+
+fn main() {
+    let p = read_lines()
+    let n = int(p[0])
+    let big = int(p[1])
+    let xs = [(i * 7 + n) % 13 for i in range(200)]
+    let m = count(xs, n)
+    print(m)
+    for k in m { print(k, m[k]) }
+    let w = words("a bb a ccc bb a dddd a".split(" ") + [str(n)])
+    print(w)
+    let g = {1: big, 2: 0}
+    print(grow(g, 1, big), g)
+    print(grow(g, 2, big), g)
+    print(grow(g, 3, big), g)
+    print(grow(g, 4, n), g)
+    let h: {int: int} = {}
+    h[5] = h.get(5, big) + big
+    print(h)
+}

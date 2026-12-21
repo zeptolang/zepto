@@ -19,7 +19,7 @@ import (
 // read after the body changed them are volatile, so that each such value is in its own place in the frame whenever
 // something is called (tryVolatile).
 func LL(m *Module, darwin bool) string {
-	g := &llgen{darwin: darwin, m: m, fns: map[string]*Func{}, obj: map[string]string{}, decl: map[string]string{}, places: newPlaces(m, darwin), hints: map[string]bool{"const": true, "cold": true, "inline": true}}
+	g := &llgen{darwin: darwin, m: m, fns: map[string]*Func{}, obj: map[string]string{}, decl: map[string]string{}, places: newPlaces(m, darwin), hints: map[string]bool{"const": true, "cold": true, "inline": true, "fuse": true}}
 	for _, h := range strings.FieldsFunc(os.Getenv("ZEPTO_LL_HINTS"), func(c rune) bool { return c == ',' }) { // to measure them: "tbaa,-const"
 		g.hints[strings.TrimPrefix(h, "-")] = h[0] != '-'
 	}
@@ -60,6 +60,7 @@ func LL(m *Module, darwin bool) string {
 //	const     the data is constant: nothing ever writes to a literal or a description, the pages are read-only.
 //	          With LTO, len of a literal becomes a number in functions that LLVM inlines.
 //	cold      overflow, badIndex and all that do not return are rare: they end the program or reach a try.
+//	fuse      m[k] = m.get(k, d) op x: one lookup, see fuse.
 //	inline    the small functions of core.c that check their arguments and then do what an instruction does (fdiv,
 //	          idiv, ishl and others, see inlined) are written here; they are called only when the check fails.
 //	tbaa      the kinds of memory below do not overlap.
@@ -143,8 +144,10 @@ type llgen struct {
 	vol   map[Reg]bool // the registers whose accesses are volatile
 	n     int
 	ovf   map[string]bool // the blocks that call overflow
-	dead  bool            // the block has its terminator
-	rare  string          // the blocks of failures, after the others
+	fused map[*Ins]*llfuse
+	dead  bool   // the block has its terminator
+	cur   string // the label of the block being written
+	rare  string // the blocks of failures, after the others
 }
 
 func (g *llgen) p(f string, a ...any) { fmt.Fprintf(&g.b, f, a...) }
@@ -169,7 +172,7 @@ func (g *llgen) tmp(f string, a ...any) string {
 
 func (g *llgen) label(l string) {
 	g.p("%s:\n", l)
-	g.dead = false
+	g.dead, g.cur = false, l
 }
 
 // hdrBases are the registers that the translator uses as a list or string in this function. It guarantees that they
@@ -407,6 +410,12 @@ func (g *llgen) function(f *Func, promise *llpromise) {
 	} else {
 		g.p("  br label %%b%d\n", f.Blocks[0].ID)
 	}
+	g.fused = map[*Ins]*llfuse{}
+	if g.hints["fuse"] {
+		for _, b := range f.Blocks {
+			g.fuse(b)
+		}
+	}
 	for n, b := range f.Blocks {
 		g.label(fmt.Sprintf("b%d", b.ID))
 		check := g.check
@@ -615,7 +624,73 @@ func (g *llgen) fits(s llSig, i *Ins) bool {
 
 // call writes a call. nobuiltin (#3) says that a function of the runtime is not the one of the C library with the same
 // name: fmod is the % of Zepto, and LLVM would compute the fmod of C when it knows the arguments.
+// llfuse is a pair of calls that fuse finds: map_getOr, then map_set of the same map and key. The first one becomes a
+// map_find, whose result the second one uses.
+type llfuse struct {
+	get, set     *Ins
+	place, found string // the address of the value, and whether there is one
+}
+
+// fuse finds in a block m[k] = m.get(k, d) op x: a call of map_getOr, a call of map_set with the same registers for the
+// map and the key, and between them nothing that calls, stores or assigns either register. The two calls become one
+// lookup: map_find (map.c) gives the address of the value or 0, sets the last entry of the map as map_getOr does, and
+// map_set of a key that is there does nothing but write that value, so writing it through the address is the same. No
+// call in between: nothing can change the map, or collect, before the value is written.
+func (g *llgen) fuse(b *Block) {
+	for k := range b.Ins {
+		get := &b.Ins[k]
+		if get.Op != OpCall || get.Sym != "map_getOr" || len(get.Args) != 3 || get.Dst == NoReg || g.f.Class[get.Dst] != I || g.f.Class[get.Args[2]] != I {
+			continue
+		}
+		m, key := get.Args[0], get.Args[1]
+		for j := k + 1; j < len(b.Ins); j++ {
+			in := &b.Ins[j]
+			if in.Op == OpCall && in.Sym == "map_set" && len(in.Args) == 3 && in.Args[0] == m && in.Args[1] == key && in.Dst == NoReg && g.f.Class[in.Args[2]] == I {
+				f := &llfuse{get: get, set: in}
+				g.fused[get], g.fused[in] = f, f
+				break
+			}
+			if in.Op == OpCall || in.Op == OpCallR || in.Op == OpStore || in.Op == OpStoreG || in.Op >= OpJmp || in.Dst == m || in.Dst == key {
+				break
+			}
+		}
+	}
+}
+
+// fusedCall writes one of the two calls of an llfuse.
+func (g *llgen) fusedCall(f *llfuse, i *Ins) {
+	k := g.n
+	if i == f.get {
+		g.declare("map_find")
+		m, key, d := g.convert(g.get(i.Args[0]), "i64", "ptr"), g.get(i.Args[1]), g.get(i.Args[2])
+		f.place = g.tmp("call ptr @map_find(ptr %s, i64 %s) #3%s", m, key, g.at(i))
+		f.found = g.tmp("icmp ne ptr %s, null", f.place)
+		from := g.cur
+		g.p("  br i1 %s, label %%get%d.old, label %%get%d.new\n", f.found, k, k)
+		g.label(fmt.Sprintf("get%d.old", k))
+		v := g.tmp("load i64, ptr %s, align 8", f.place)
+		g.p("  br label %%get%d.new\n", k)
+		g.label(fmt.Sprintf("get%d.new", k))
+		g.put(i.Dst, g.tmp("phi i64 [ %s, %%get%d.old ], [ %s, %%%s ]", v, k, d, from))
+		return
+	}
+	v := g.get(i.Args[2])
+	g.p("  br i1 %s, label %%set%d.old, label %%set%d.new\n", f.found, k, k)
+	g.label(fmt.Sprintf("set%d.old", k))
+	g.p("  store i64 %s, ptr %s, align 8%s\n", v, f.place, g.hint("tbaa", ", !tbaa !7"))
+	g.p("  br label %%set%d.done\n", k)
+	g.label(fmt.Sprintf("set%d.new", k))
+	g.declare("map_set")
+	g.p("  call void @map_set(ptr %s, i64 %s, i64 %s) #3%s\n", g.convert(g.get(i.Args[0]), "i64", "ptr"), g.get(i.Args[1]), v, g.at(i))
+	g.p("  br label %%set%d.done\n", k)
+	g.label(fmt.Sprintf("set%d.done", k))
+}
+
 func (g *llgen) call(i *Ins) {
+	if f := g.fused[i]; f != nil {
+		g.fusedCall(f, i)
+		return
+	}
 	if i.Sym == "rt_try_enter" {
 		g.declare(i.Sym)
 		g.put(i.Dst, g.convert(g.tmp("call ptr @rt_try_enter(ptr %s) #2"+g.at(i), g.convert(g.get(i.Args[0]), "i64", "ptr")), "ptr", "i64"))

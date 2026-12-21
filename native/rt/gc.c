@@ -130,6 +130,13 @@ void rt_gc_init(u8 *globals, u8 *globals_end, u8 *rtdata, u8 *rtdata_end, void *
     }
 }
 
+extern bool rt_arena_on;
+static u8 *ar_base;
+#define AR_N 64
+static u64 ar_used[AR_N], ar_top[AR_N];
+static bool ar_held[AR_N];
+void rt_cat_forget(u8 *lo, u8 *hi);
+
 static _Noreturn void oom(void) { failc("out of memory"); }
 
 static Arena *new_arena(u64 npages) {
@@ -196,6 +203,26 @@ static u8 *take(u64 n, int state, int cls, int kind, Arena **out, u64 *page) {
 
 void rt_gc(void);
 
+// Prototype mc-threads: a thread that starts with a copy of the state gets an empty heap of its own; the blocks that exist
+// stay where they are, for ever and read by all. lo and hi: from the first to the last of them (to protect them in tests).
+void rt_gc_fresh(u8 *top, u64 *lo, u64 *hi) {
+    if (lo) *lo = heap_lo, *hi = heap_hi;
+    memset(arenas, 0, narenas * sizeof *arenas);
+    narenas = 0, heap_lo = heap_hi = slot_span = 0, hint = 0;
+    memset(freelist, 0, sizeof freelist), memset(bump, 0, sizeof bump);
+    since_gc = live_bytes = 0, threshold = MIN_HEAP;
+    stack = 0, stack_n = stack_cap = 0;
+    stack_top = top, gc_stacks = 0;
+    ar_base = 0, rt_arena_on = false, rt_arena_cur = -1;
+    memset(ar_used, 0, sizeof ar_used), memset(ar_top, 0, sizeof ar_top), memset(ar_held, 0, sizeof ar_held);
+    rt_cat_forget(0, (u8 *)~(u64)0);
+}
+i64 rt_gc_arena_list(u64 *out, i64 max) { // pairs: start, bytes
+    i64 n = 0;
+    for (i64 i = 0; i < narenas && n + 2 <= max; i++) out[n++] = (u64)arenas[i], out[n++] = arenas[i]->npages * PAGE;
+    return n;
+}
+
 static __attribute__((noinline)) void *large(u64 size, int kind) {
     kind = kind != 0;
     if (since_gc + size >= threshold) rt_gc();
@@ -246,7 +273,6 @@ static __attribute__((noinline)) void *refill(int c, int kind) {
 // loop of events switches rt_arena_cur together with the stack of the route it resumes. The collector
 // never frees anything in an arena and reads the used part of every arena that is held, as roots (it
 // may hold the only pointers to blocks of the heap). Contract for other runtime code: see rt.h.
-#define AR_N 64
 #define AR_SIZE ((u64)64 << 20)
 #define AR_MAX_BLOCK ((u64)1 << 20)
 #define AR_KEEP ((u64)1 << 20)

@@ -80,6 +80,13 @@ static inline void cpu_set_call2(u8 *uc, u64 pc, u64 sp, u64 a0, u64 a1) {
 
 // --- functions in assembly; core.c and gc.c put them into their text ---
 
+// mc-threads: with -DTHREAD_REG x28 is the state of the thread; no switch of stacks and no unwinding may change it.
+#ifdef THREAD_REG
+#define LOAD_X27_X28(from) "  ldr x27, " from "\n"
+#else
+#define LOAD_X27_X28(from) "  ldp x27, x28, " from "\n"
+#endif
+
 // core.c: i64 rt_try_enter(TryFrame *f), void rt_unwind(TryFrame *f, Str *msg),
 // void rt_call_on(void *stack_top, void (*f)(void)): runs f on another stack, f does not return.
 // TryFrame: prev, sp, x19..x30, d8..d15.
@@ -93,7 +100,7 @@ static inline void cpu_set_call2(u8 *uc, u64 pc, u64 sp, u64 a0, u64 a1) {
     "  str x0, [x9]\n  mov x0, #0\n  ret\n" \
     ASM_FN("rt_unwind") \
     "  ldp x19, x20, [x0, #16]\n  ldp x21, x22, [x0, #32]\n  ldp x23, x24, [x0, #48]\n" \
-    "  ldp x25, x26, [x0, #64]\n  ldp x27, x28, [x0, #80]\n  ldp x29, x30, [x0, #96]\n" \
+    "  ldp x25, x26, [x0, #64]\n" LOAD_X27_X28("[x0, #80]") "  ldp x29, x30, [x0, #96]\n" \
     "  ldp d8, d9, [x0, #112]\n  ldp d10, d11, [x0, #128]\n  ldp d12, d13, [x0, #144]\n  ldp d14, d15, [x0, #160]\n" \
     "  ldr x10, [x0, #8]\n  mov sp, x10\n  mov x0, x1\n  ret\n" \
     ASM_FN("rt_call_on") \
@@ -108,7 +115,7 @@ static inline void cpu_set_call2(u8 *uc, u64 pc, u64 sp, u64 a0, u64 a1) {
     "  stp d8, d9, [sp, #96]\n  stp d10, d11, [sp, #112]\n  stp d12, d13, [sp, #128]\n  stp d14, d15, [sp, #144]\n" \
     "  mov x9, sp\n  str x9, [x0]\n  mov sp, x1\n" \
     "  ldp x19, x20, [sp, #0]\n  ldp x21, x22, [sp, #16]\n  ldp x23, x24, [sp, #32]\n  ldp x25, x26, [sp, #48]\n" \
-    "  ldp x27, x28, [sp, #64]\n  ldp x29, x30, [sp, #80]\n" \
+    LOAD_X27_X28("[sp, #64]") "  ldp x29, x30, [sp, #80]\n" \
     "  ldp d8, d9, [sp, #96]\n  ldp d10, d11, [sp, #112]\n  ldp d12, d13, [sp, #128]\n  ldp d14, d15, [sp, #144]\n" \
     "  add sp, sp, #160\n  ret\n" \
     ASM_FN("rt_coro_entry") \
@@ -123,13 +130,14 @@ static inline void *cpu_coro_prep(u8 *hi, void (*entry)(void *), void *arg, u64 
     return f;
 }
 
+// (mc-threads: x28 is the state of the thread; macOS starts a handler without it, so it is taken from the saved registers.)
 // core.c: returns from handlers: rt_sigreturn on Linux; on macOS the kernel calls the trampoline with
 // (handler, style, sig, info, uc, token), and sigreturn(uc, style, token) goes back.
 #define CPU_SIGNAL_ASM \
     ".text\n.p2align 2\n" \
     ASM_NAME("linux_restorer") ":\n  mov x8, #139\n  svc #0\n  brk #1\n" \
     ".p2align 2\n" \
-    ASM_NAME("darwin_tramp") ":\n  mov x19, x1\n  mov x20, x4\n  mov x21, x5\n  mov x9, x0\n  mov x0, x2\n  mov x1, x3\n  mov x2, x4\n" \
+    ASM_NAME("darwin_tramp") ":\n  ldr x28, [x4, #48]\n  ldr x28, [x28, #240]\n  mov x19, x1\n  mov x20, x4\n  mov x21, x5\n  mov x9, x0\n  mov x0, x2\n  mov x1, x3\n  mov x2, x4\n" \
     "  blr x9\n  mov x0, x20\n  mov x1, x19\n  mov x2, x21\n  mov x16, #184\n  svc #0x80\n  brk #1\n"
 
 // gc.c: void rt_gc(void) stores the callee-saved registers and calls rt_gc_from with their place.

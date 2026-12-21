@@ -52,7 +52,7 @@ else
     # The processor that clang compiles for, as it writes it into the functions of the runtime: LLVM inlines a function
     # only into one that has the same.
     cpu=$rt/cpu.txt
-    [ -f "$cpu" ] || echo 'void f(void) {}' | clang -target $triple -O2 -S -emit-llvm -x c - -o - | grep -o '"target-[a-z]*"="[^"]*"' | tr '\n' ' ' > "$cpu"
+    [ -f "$cpu" ] || echo 'void f(void) {}' | clang -target $triple $RT_FLAGS -O2 -S -emit-llvm -x c - -o - | grep -o '"target-[a-z]*"="[^"]*"' | tr '\n' ' ' > "$cpu"
     sed -i '' "s/ \"disable-tail-calls\"/ $(cat "$cpu")&/" "$out.ll"
     # splitting cold code would move the failing parts of a function into one of their own, without their places
     clang -target $triple -O2 -Wno-override-module -Xclang -fno-split-cold-code $lto -c "$out.ll" -o "$out.o"

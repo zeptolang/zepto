@@ -3153,6 +3153,15 @@ void make_dir(Str *path);
 static Routes *call_routes_src;
 
 // serve_(port, data, max_body, host) with the routes and every blocks of the program
+static void serve_loop(i64 workers);
+static i64 mc_env(const char *name, i64 not_set);
+static bool mc_threads; // the workers are threads of this process
+
+static void listen_close(void) {
+    if (listen_fd >= 0 && !mc_threads) sclose(listen_fd); // threads share it: it goes with the process
+    listen_fd = -1;
+}
+
 static void watch(i64 fd, u64 tag) {
     if (L) {
         EpollEvent ev = {1, tag};
@@ -3163,6 +3172,79 @@ static void watch(i64 fd, u64 tag) {
         sc(0, 363, poll_fd, (i64)e, 1, 0, 0, 0);
     }
 }
+
+// --- mc-threads: worker threads ---
+//
+// A thread starts as a forked process does: with a copy of the whole state of the runtime and of the program's globals.
+// The copy is the __DATA segment; x28 holds its address, and tstate.py has made every access to a changing global relative to
+// x28. So the source is the same for threads and processes. What lies in the heap of the start is not copied: it is frozen.
+#ifdef __APPLE__
+int pthread_create(void **t, const void *attr, void *(*f)(void *), void *arg);
+int pthread_attr_init(void *a);
+int pthread_attr_setstacksize(void *a, u64 n);
+int pthread_attr_setdetachstate(void *a, int s);
+void *pthread_self(void);
+void *pthread_get_stackaddr_np(void *t);
+void rt_gc_fresh(u8 *top, u64 *lo, u64 *hi);
+i64 rt_gc_arena_list(u64 *out, i64 max);
+void rt_thread_state(u8 *lo, u8 *hi);
+extern u8 seg_lo[] __asm__("segment$start$__DATA"), seg_hi[] __asm__("segment$end$__DATA");
+typedef struct Start {
+    u8 *block;
+    i64 me, workers;
+} Start;
+static i64 mct_alive; // only of the first thread
+static i64 *mct_left; // the address of the first thread's mct_alive
+
+static __attribute__((noinline)) void mct_run(Start *a) {
+    u8 *hi = pthread_get_stackaddr_np(pthread_self());
+    rt_thread_state(hi - (16 << 20), hi);
+    rt_gc_fresh(hi, 0, 0);
+    mc_me = a->me;
+    if (mc_me != 0) neverys = 0;
+    EveryState *es = everys_st;
+    if (neverys) everys_st = rt_alloc(sizeof *es * neverys, SCAN), memcpy(everys_st, es, sizeof *es * neverys);
+    last_synced = mc_get(MC_DURABLE, 0);
+    serve_loop(a->workers);
+    __atomic_fetch_sub(mct_left, 1, __ATOMIC_SEQ_CST);
+}
+
+static __attribute__((noinline)) void *mct_entry(void *arg) {
+    u64 was;
+    __asm__ volatile("mov %0, x28\n\tmov x28, %1" : "=&r"(was) : "r"(((Start *)arg)->block) : "memory");
+    mct_run(arg);
+    __asm__ volatile("mov x28, %0" : : "r"(was) : "memory");
+    return 0;
+}
+
+static void mct_start(i64 workers) {
+    u64 x28, size = (u64)(seg_hi - seg_lo), heap[2 * 512];
+    __asm__("mov %0, x28" : "=r"(x28));
+    if (x28 != (u64)seg_lo) failc("this program was not built for threads (tstate.py)");
+    static Start st[64];
+    mc_threads = true, mct_alive = workers, mct_left = &mct_alive;
+    i64 nheap = rt_gc_arena_list(heap, 2 * 512);
+    if (mc_env("ZEPTO_MC_RO", 0)) // a test: who writes into what was there before the threads?
+        for (i64 i = 0; i < nheap; i += 2) sc(226, 74, (i64)heap[i], (i64)heap[i + 1], 1, 0, 0, 0);
+    for (i64 i = 0; i < workers; i++) {
+        u8 *b = sys_mmap(size);
+        if (!b) failc("out of memory");
+        memcpy(b, seg_lo, size);
+        for (u64 *p = (u64 *)b; p < (u64 *)(b + size); p++) // addresses of globals in globals
+            if (*p - (u64)seg_lo <= size && *p != 0) // also the end: the last root of the collector ends there
+                *p += (u64)(b - seg_lo);
+        st[i] = (Start){b, i, workers};
+        *(i64 **)(b + ((u8 *)&mct_left - seg_lo)) = &mct_alive;
+    }
+    rt_gc_fresh(rt_stack_hi, 0, 0); // this thread too leaves the old blocks alone
+    for (i64 i = 0; i < workers; i++) {
+        u64 attr[16];
+        void *t;
+        pthread_attr_init(attr), pthread_attr_setstacksize(attr, 16 << 20), pthread_attr_setdetachstate(attr, 2);
+        if (pthread_create(&t, attr, mct_entry, &st[i])) failc("no thread");
+    }
+}
+#endif
 
 static void mc_pipe(i64 what, i64 i) {
 #ifdef __APPLE__
@@ -3185,7 +3267,7 @@ static void mc_parent(i64 *pids, i64 n, bool stats) {
     sigs();
     watch(mc_get(MC_JPIPE_R, 0), TAG_PIPE);
     i64 alive = n;
-    for (u64 turn = 0; alive;) {
+    for (u64 turn = 0; mc_threads ? __atomic_load_n(&mct_alive, __ATOMIC_SEQ_CST) > 0 : alive > 0;) {
         i64 did = mc_batch(mc_append);
         if (did < 0) {
             rt_write_all(2, (const u8 *)"cannot store the data (prototype: stop)\n", 40);
@@ -3195,7 +3277,7 @@ static void mc_parent(i64 *pids, i64 n, bool stats) {
         if (did && (++turn & 63)) continue;
         i64 evs[64], k;
         if (!did) mc_set(MC_JSLEEP, 0, 1);
-        i64 ms = did || mc_get(MC_WORK, 0) ? 0 : 200;
+        i64 ms = did || mc_get(MC_WORK, 0) ? 0 : mc_threads && shutting ? 5 : 200;
         if (L) k = sc(22, 0, poll_fd, (i64)evs, 16, ms, 0, 8);
         else {
             i64 ts[2] = {0, ms * 1000000};
@@ -3277,6 +3359,12 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
         mc_pipe(MC_JPIPE_R, 0);
         for (i64 i = 0; i < workers; i++) mc_pipe(MC_PIPE_R, i);
         i64 pids[64] = {0};
+        if (mc_env("ZEPTO_MC_THREADS", 0)) {
+            mct_start(workers);
+            mc_parent(pids, workers, mc_env("ZEPTO_MC_STATS", 0));
+            if (rt_data_close) rt_data_close();
+            return;
+        }
         u32 m = (1 << (2 - 1)) | (1 << (15 - 1));
         u64 mask = m;
         L ? sc(135, 0, 0, (i64)&mask, 0, 8, 0, 0) : sc(0, 48, 1, (i64)&m, 0, 0, 0, 0);
@@ -3307,9 +3395,13 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
         if (mc_me != 0) neverys = 0;
         last_synced = mc_get(MC_DURABLE, 0);
     }
-    poll_fd = L ? sc(20, 0, 0x80000, 0, 0, 0, 0, 0) : sc(0, 362, 0, 0, 0, 0, 0, 0);
     if (!workers) listen_on(port, host);
-    else watch(mc_get(MC_PIPE_R, mc_me), TAG_PIPE);
+    serve_loop(workers);
+}
+
+static void serve_loop(i64 workers) {
+    poll_fd = L ? sc(20, 0, 0x80000, 0, 0, 0, 0, 0) : sc(0, 362, 0, 0, 0, 0, 0, 0);
+    if (workers) watch(mc_get(MC_PIPE_R, mc_me), TAG_PIPE);
     sigs();
     if (L) {
         EpollEvent ev = {1, TAG_LISTEN};
@@ -3403,7 +3495,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
             n = sc(0, 363, poll_fd, 0, 0, (i64)evs, 256, (i64)ts);
         }
         if (mc_on) mc_idle(false);
-        if (mc_on && n == 0) mc_orphan();
+        if (mc_on && n == 0 && !mc_threads) mc_orphan();
         for (i64 k = 0; k < n; k++) {
             u64 tag;
             bool rd = false, wr = false, err_hup = false;
@@ -3437,7 +3529,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
                 if (!shutting) {
                     shutting = true;
                     stop_at_ns = rt_now() + 1000000000LL;
-                    if (listen_fd >= 0) sclose(listen_fd), listen_fd = -1;
+                    listen_close();
                     // End `-> Events` streams immediately on SIGTERM (runtime/web.go's closeStream)
                     for (Coro *co = coro_all; co; co = co->next)
                         if (co->is_events) co->wake_now = true;
@@ -3534,14 +3626,18 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
     }
     sync_and_flush();
     while (nconns > 0) conn_close_ptr(conns[nconns - 1]);
-    if (listen_fd >= 0) sclose(listen_fd), listen_fd = -1;
+    listen_close();
     if (sig_fd >= 0) sclose(sig_fd), sig_fd = -1;
     if (poll_fd >= 0) sclose(poll_fd), poll_fd = -1;
     while (pool_n > 0) sys_munmap(stack_pool[--pool_n], CORO_STACK_SIZE);
     rt_wait_loop = saved_wait_loop;
     rt_fetch_changed = saved_fetch_changed;
     rt_gc_stack_del(&main_gc_stack);
-    if (workers) flushOut(), sys_exit(0);
+    if (workers) {
+        flushOut();
+        if (mc_threads) return;
+        sys_exit(0);
+    }
     if (rt_data_close) rt_data_close();
 #ifdef MC_PROF
     mc_dump();

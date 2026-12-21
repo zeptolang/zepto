@@ -966,6 +966,8 @@ static bool overflow_installed;
 void rt_catch_overflow(void) {
     if (overflow_installed) return;
     overflow_installed = true;
+    for (char **e = rt_envp; e && *e; e++) // mc-threads: a fault makes a crash report
+        if (memcmp(*e, "ZEPTO_MC_CRASH=1", 17) == 0) return;
     u8 *alt = sys_mmap(1 << 16);
     if (!alt) return;
     u64 handler, ret; // taken with CPU_ADDR: initialized arrays of addresses would need relocations
@@ -987,6 +989,15 @@ void rt_catch_overflow(void) {
         sys_darwin(46, 11, (i64)act, 0, 0, 0, 0);
         sys_darwin(46, 10, (i64)act, 0, 0, 0, 0);
     }
+}
+
+// Prototype mc-threads: the state of a new thread that runs on the stack lo..hi.
+void rt_thread_state(u8 *lo, u8 *hi) {
+    rt_stack_lo = lo, rt_stack_hi = hi, rt_stack_limit = (u64)lo + GUARD + RESERVE;
+    rt_try_top = 0, rt_route_frame = 0;
+    out_n = 0;
+    overflow_installed = false;
+    rt_catch_overflow(); // the stack of signal handlers belongs to a thread
 }
 
 TryFrame *rt_test_frame;

@@ -228,8 +228,12 @@ fn expr_data(g: NG, e: Expr, t: Type) -> NVal {
             g.jmp(dn)
             g.enter(nb)
             let dv = g.expr(d)
-            if dv.r != no_reg { g.mov(res, dv.r) }
-            g.jmp(dn)
+            if not g.ends_in(d) {
+                if dv.r != no_reg { g.mov(res, dv.r) }
+                g.jmp(dn)
+            } else {
+                g.dead()
+            }
             g.enter(dn)
             return NVal(res, t)
         }
@@ -264,7 +268,7 @@ fn comp_level(g: NG, kind: str, key: Expr?, val: Expr, clauses: [CompClause], i:
         let skip = g.new_block()
         for c in cl.ifs {
             let ok = g.new_block()
-            g.br(g.expr(c).r, ok, skip)
+            g.branch_cond(c, ok, skip)
             g.enter(ok)
         }
         comp_level(g, kind, key, val, clauses, i + 1, res)
@@ -337,6 +341,7 @@ fn gen_fstr(g: NG, html: bool, parts: [FmtPart]) -> NVal {
 fn concat(g: NG, out: [int]) -> int {
     if len(out) == 0 { return g.str("") }
     if len(out) == 1 { return out[0] }
+    if len(out) == 2 { return g.rt("rt_cat", ty_str, [out[0], out[1]]) }
     let fat = g.f.frame_words
     g.f.frame_words += len(out)
     let i = Ins("frame", new_reg(g.f, 0), imm=fat)
@@ -641,6 +646,56 @@ fn assign_many(g: NG, targets: [Expr], x: Expr) {
     }
 }
 
+# has_str_lit tells whether e contains a string literal outside statement-forming subexpressions,
+# matching gen.go:1735's closes() guard on str_lower(...) -> strHasLower.
+fn has_str_lit(e: Expr) -> bool {
+    let found = false
+    let w = Walk((s: Stmt) => false, (x: Expr) => {
+        match x {
+            StrLit(_, _) | FStr(_, _, _) => { found = true }
+            If(_, _, _, _) | Match(_, _, _) | Comp(_, _, _, _, _) | Lambda(_, _, _, _) | Coalesce(_, _, _) => return false
+            _ => {}
+        }
+        return not found
+    })
+    w.expr(e)
+    return found
+}
+
+# str_lower_arg returns s if e is a bare s.lower() call on a str eligible for strHasLower.
+fn str_lower_arg(g: NG, e: Expr) -> Expr? {
+    if not g.bare(e) or g.c.in_row_calls.get(expr_key(e), false) { return none }
+    return match e {
+        Call(_, callee, args, named) => {
+            if len(args) != 0 or len(named) != 0 { return none }
+            match callee {
+                Field(_, x, name, _) => {
+                    if name == "lower" and g.vty(x).k == KStr and not has_str_lit(x) {
+                        x
+                    } else {
+                        none
+                    }
+                }
+                _ => none
+            }
+        }
+        _ => none
+    }
+}
+
+# in_lower_cmp lowers `needle in s.lower()` / `needle not in s.lower()` to strHasLower(s, needle)
+# while preserving left-to-right evaluation order (needle before s).
+fn in_lower_cmp(g: NG, xs: [Expr], op: str) -> int {
+    if op != "in" and op != "not in" { return no_reg }
+    let s = str_lower_arg(g, xs[1])
+    if s == none { return no_reg }
+    if g.ends_in(xs[0]) or g.ends_in(s!) { return no_reg }
+    let a = g.operands([xs[0], s!])
+    let has = g.rt("strHasLower", ty_bool, [a[1].r, a[0].r])
+    if op == "not in" { return g.opi("xor", has, 1) }
+    return has
+}
+
 # in_data is x in ys for a string, a list, a map or a set.
 fn in_data(g: NG, ys: Expr, op: str, l: NVal, r: NVal) -> int {
     let t = g.vty(ys)
@@ -736,37 +791,93 @@ fn computed_index(g: NG, i: Expr) -> bool {
     return computed
 }
 
+# is_str_index tells whether e is a bare string index s[i] (including negative literal s[-k]).
+fn is_str_index(g: NG, e: Expr) -> bool {
+    if not g.bare(e) { return false }
+    return match e {
+        Index(_, x, _) => g.vty(x).k == KStr
+        _ => false
+    }
+}
+
+# str_lit_val returns the string value if e is a bare string literal.
+fn str_lit_val(g: NG, e: Expr) -> str? {
+    if not g.bare(e) { return none }
+    return match e {
+        StrLit(_, v) => v
+        _ => none
+    }
+}
+
 # one_byte tells whether e is a str of one byte whose byte can be read directly (gen.oneByte).
 fn one_byte(g: NG, e: Expr) -> bool {
     if not g.bare(e) { return false }
     match e {
-        StrLit(_, v) => return len(v) == 1 and v.bytes()[0] < 128
-        Index(_, x, ie) => {
-            let lit = g.int_lit(ie)
-            return g.vty(x).k == KStr and not (lit != none and lit! < 0)
-        }
+        StrLit(_, v) => return len(v) == 1
+        Index(_, x, _) => return g.vty(x).k == KStr
         _ => return false
+    }
+}
+
+# str_index_byte evaluates s[i] (including negative literal s[-k]), bounds-checks with strAt on
+# failure, and if need_byte is true loads the single byte (0..255); otherwise returns no_reg.
+fn str_index_byte(g: NG, e: Expr, need_byte: bool) -> int {
+    match e {
+        Index(_, x, ie) => {
+            let a = g.operands([x, ie])
+            let s = a[0].r
+            let n = g.hdr(s, 0)
+            let idx = a[1].r
+            let lit = g.int_lit(ie)
+            if lit != none and lit! < 0 { idx = g.op("add", 0, n, idx) }
+            let bad = g.new_block()
+            let ok = g.new_block()
+            g.brc(6, idx, n, 0, ok, bad)
+            g.enter(bad)
+            g.rt("strAt", none, [s, idx])
+            g.dead()
+            g.enter(ok)
+            if not need_byte { return no_reg }
+            let i = Ins("load", new_reg(g.f, 0), g.hdr(s, 8), idx, size=1)
+            g.emit(i)
+            return i.dst
+        }
+        _ => fail("native: internal error: str_index_byte")
     }
 }
 
 fn byte_of(g: NG, e: Expr) -> int {
     match e {
         StrLit(_, v) => return g.konst(v.bytes()[0])
-        Index(_, x, ie) => {
-            let a = g.operands([x, ie])
-            let bad = g.new_block()
-            let ok = g.new_block()
-            g.brc(6, a[1].r, g.hdr(a[0].r, 0), 0, ok, bad)
-            g.enter(bad)
-            g.rt("strAt", none, [a[0].r, a[1].r])
-            g.dead()
-            g.enter(ok)
-            let i = Ins("load", new_reg(g.f, 0), g.hdr(a[0].r, 8), a[1].r, size=1)
-            g.emit(i)
-            return i.dst
-        }
+        Index(_, _, _) => return str_index_byte(g, e, true)
         _ => fail("native: internal error: byte_of")
     }
+}
+
+# str_eq_byte compares str x against a single byte b (0..255) for == (is_ne=false) or != (is_ne=true).
+fn str_eq_byte(g: NG, x: int, b: int, is_ne: bool) -> int {
+    let res = new_reg(g.f, 0)
+    let eq_len = g.new_block()
+    let dn = g.new_block()
+    g.mov(res, g.konst(if is_ne { 1 } else { 0 }))
+    g.brc(0, g.hdr(x, 0), no_reg, 1, eq_len, dn)
+    g.enter(eq_len)
+    let xb = Ins("load", new_reg(g.f, 0), g.hdr(x, 8), imm=0, size=1)
+    g.emit(xb)
+    g.mov(res, g.set(if is_ne { 1 } else { 0 }, false, xb.dst, b))
+    g.jmp(dn)
+    g.enter(dn)
+    return res
+}
+
+# str_eq_byte_br branches to th if (x == b) / (x != b), else to el.
+fn str_eq_byte_br(g: NG, x: int, b: int, is_ne: bool, th: int, el: int) {
+    let eq_len = g.new_block()
+    g.brc(0, g.hdr(x, 0), no_reg, 1, eq_len, if is_ne { th } else { el })
+    g.enter(eq_len)
+    let xb = Ins("load", new_reg(g.f, 0), g.hdr(x, 8), imm=0, size=1)
+    g.emit(xb)
+    g.brc(if is_ne { 1 } else { 0 }, xb.dst, b, 0, th, el)
 }
 
 struct FSpec {

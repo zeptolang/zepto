@@ -188,6 +188,9 @@ def main():
             ("bad_id_two_keys_a", b'[["Item", {"id": "bad", "ID": 5}]]\n'),
             ("bad_id_two_keys_b", b'[["Item", {"id": 5, "ID": "bad"}]]\n'),
             ("bad_id_bool", b'[["Item", true]]\n'),
+            ("bad_id_turkish_esc", b'[["Item", {"\\u0130d": 1}]]\n'),
+            ("bad_id_turkish_raw", '[["Item", {"\u0130d": 1}]]\n'.encode()),
+            ("bad_id_dotless_i_esc", b'[["Item", {"\\u0131d": 1}]]\n'),
             ("syn_bad_true", b'truX\n'),
             ("syn_bad_false", b'falsX\n'),
             ("syn_bad_null", b'nulX\n'),
@@ -213,12 +216,24 @@ def main():
             ("esc_bad_utf8", b'[["A", {"id":1, "s":"\\\xc3\xa9"}]]\n'),
             ("esc_bad_c1", b'[["A", {"id":1, "s":"\\\xc2\x85"}]]\n'),
             ("esc_bad_bom", b'[["A", {"id":1, "s":"\\\xef\xbb\xbf"}]]\n'),
+            ("esc_bad_space", b'[["A", {"id":1, "s":"\\ "}]]\n'),
+            ("esc_bad_u_space", b'[["A", {"id":1, "s":"\\u12 a"}]]\n'),
+            ("esc_bad_u_qspace", b'[["A", {"id":1, "s":"\\u12\\" "}]]\n'),
+            ("esc_bad_u_nbsp", b'[["A", {"id":1, "s":"\\u1\xc2\xa0a"}]]\n'),
+            ("esc_bad_u_zwsp", b'[["A", {"id":1, "s":"\\u1\xe2\x80\x8b"}]]\n'),
+            ("esc_bad_u_bom", b'[["A", {"id":1, "s":"\\u1\xef\xbb\xbf"}]]\n'),
+            ("esc_bad_u_tag", '[["A", {"id":1, "s":"\\u1\U000e0001"}]]\n'.encode()),
             ("ctrl_x01", b'[["A", {"id":1, "s":"a\x01b"}]]\n'),
             ("ctrl_tab", b'[["A", {"id":1, "s":"a\tb"}]]\n'),
             ("ctrl_cr", b'[["A", {"id":1, "s":"a\rb"}]]\n'),
             ("ctrl_nul", b'[["A", {"id":1, "s":"a\x00b"}]]\n'),
             ("top_invalid_byte", b'\xff\n'),
             ("top_utf8_char", b'\xc3\xa9\n'),
+            ("top_nbsp", b'\xc2\xa0a\n'),
+            ("top_shy", b'\xc2\xad\n'),
+            ("top_zwsp", b'\xe2\x80\x8b\n'),
+            ("top_bom", b'\xef\xbb\xbf\n'),
+            ("top_tag", "\U000e0001\n".encode()),
         ]
         for cname, content in journal_cases:
             compare_journal(cname, content)
@@ -243,13 +258,32 @@ def main():
         os.makedirs(os.path.join(exd_z, "tables.jsonl"))
         same_proc("refuse_overwrite_dir", run([zepto, "backup", good, exd_g]), run([zc, "backup", good, exd_z]), [(exd_g.encode(), exd_z.encode())])
 
-        # 3c. DATA == DEST (same path, trailing slash, dot-dot, relative vs absolute with PWD)
+        # 3b2. Dangling symlink at DEST/tables.jsonl must be refused without following outside DEST
+        dsym_dst = os.path.join(work, "dangling_dest")
+        dsym_out = os.path.join(work, "outside_must_not_exist")
+        os.makedirs(dsym_dst)
+        os.symlink(dsym_out, os.path.join(dsym_dst, "tables.jsonl"))
+        p_dsym = run([zc, "backup", good, dsym_dst])
+        ok(
+            "dangling_symlink_dest_refused",
+            p_dsym.returncode == 2
+            and b"already holds data; nothing was copied" in p_dsym.stderr
+            and not os.path.exists(dsym_out)
+            and os.path.islink(os.path.join(dsym_dst, "tables.jsonl")),
+            f"rc={p_dsym.returncode} out_exists={os.path.exists(dsym_out)} err={p_dsym.stderr!r}",
+        )
+
+        # 3c. DATA == DEST (same path, trailing slash, dot-dot, both-relative and rel/abs with PWD)
+        empty_same = os.path.join(work, "empty_same")
+        os.makedirs(empty_same)
         for label, a, b, cwd in [
             ("same_abs", good, good, None),
             ("same_slash", good + "/", good, None),
             ("same_dotdot", good + "/sub/..", good, None),
             ("same_dot_empty", "", ".", good),
             ("same_rel_abs", ".", good, good),
+            ("same_both_rel", ".", "../good_src", good),
+            ("same_both_rel_empty", ".", "../empty_same", empty_same),
         ]:
             env = dict(os.environ, PWD=cwd) if cwd else None
             same_proc(f"same_folder:{label}", run([zepto, "backup", a, b], cwd=cwd, env=env), run([zc, "backup", a, b], cwd=cwd, env=env))
@@ -335,6 +369,63 @@ def main():
         os.rename(rf + ".repaired", rf)
         r3 = run([zc, "repair", repdir])
         ok("post_repair_clean", r3.returncode == 0 and b"all 3 lines can be read; nothing to repair" in r3.stdout and not os.path.exists(rf + ".repaired"))
+
+        # === 4b. Pre-existing read-only file, directory, or dangling symlink at tables.jsonl.repaired ===
+        # Failed repair must NEVER delete a pre-existing file/dir/symlink or follow a dangling symlink.
+        bad_journal = hdr + b'bad\n[["Item", 1]]\n'
+        # 4b1: pre-existing read-only tables.jsonl.repaired (chmod 0444)
+        if os.geteuid() != 0:
+            ro_dir = os.path.join(work, "rep_ro")
+            os.makedirs(ro_dir)
+            open(os.path.join(ro_dir, "tables.jsonl"), "wb").write(bad_journal)
+            ro_rep = os.path.join(ro_dir, "tables.jsonl.repaired")
+            open(ro_rep, "wb").write(b"KEEP_ME")
+            os.chmod(ro_rep, 0o444)
+            try:
+                p_ro = run([zc, "repair", ro_dir])
+                ok(
+                    "repair_preserves_readonly_repaired",
+                    p_ro.returncode == 1
+                    and b"permission denied" in p_ro.stderr
+                    and os.path.isfile(ro_rep)
+                    and open(ro_rep, "rb").read() == b"KEEP_ME"
+                    and open(os.path.join(ro_dir, "tables.jsonl"), "rb").read() == bad_journal,
+                    f"rc={p_ro.returncode} exists={os.path.exists(ro_rep)} err={p_ro.stderr!r}",
+                )
+            finally:
+                if os.path.exists(ro_rep):
+                    os.chmod(ro_rep, 0o600)
+
+        # 4b2: pre-existing directory tables.jsonl.repaired
+        dir_rep_root = os.path.join(work, "rep_isdir")
+        os.makedirs(os.path.join(dir_rep_root, "tables.jsonl.repaired"))
+        open(os.path.join(dir_rep_root, "tables.jsonl"), "wb").write(bad_journal)
+        p_rdir = run([zc, "repair", dir_rep_root])
+        ok(
+            "repair_preserves_dir_repaired",
+            p_rdir.returncode == 1
+            and b"is a directory" in p_rdir.stderr
+            and os.path.isdir(os.path.join(dir_rep_root, "tables.jsonl.repaired"))
+            and open(os.path.join(dir_rep_root, "tables.jsonl"), "rb").read() == bad_journal,
+            f"rc={p_rdir.returncode} isdir={os.path.isdir(os.path.join(dir_rep_root, 'tables.jsonl.repaired'))} err={p_rdir.stderr!r}",
+        )
+
+        # 4b3: pre-existing dangling symlink tables.jsonl.repaired
+        sym_rep_root = os.path.join(work, "rep_dsym")
+        sym_rep_out = os.path.join(work, "rep_outside_must_not_exist")
+        os.makedirs(sym_rep_root)
+        open(os.path.join(sym_rep_root, "tables.jsonl"), "wb").write(bad_journal)
+        sym_rep = os.path.join(sym_rep_root, "tables.jsonl.repaired")
+        os.symlink(sym_rep_out, sym_rep)
+        p_rsym = run([zc, "repair", sym_rep_root])
+        ok(
+            "repair_preserves_dangling_symlink",
+            p_rsym.returncode == 1
+            and not os.path.exists(sym_rep_out)
+            and os.path.islink(sym_rep)
+            and open(os.path.join(sym_rep_root, "tables.jsonl"), "rb").read() == bad_journal,
+            f"rc={p_rsym.returncode} out_exists={os.path.exists(sym_rep_out)} islink={os.path.islink(sym_rep)} err={p_rsym.stderr!r}",
+        )
 
         # === 5. Large multi-thousand-line journal (5,000 lines, clean + damaged) ===
         big_lines = [hdr]

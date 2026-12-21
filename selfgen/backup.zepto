@@ -2,11 +2,15 @@
 #
 # Notes on OS primitives not in Zepto's built-in file I/O:
 # - No `flock`: cannot detect a running service holding only a directory flock after `tables.jsonl` was
-# removed from DEST (existing DEST/tables.jsonl is still refused with exit code 2).
+# removed from DEST (existing DEST/tables.jsonl, including a dangling symlink, is refused with exit code 2).
 # - No atomic `rename` or `fsync`: all lines are validated and assembled in memory before writing; on any
-# validation error nothing is written, and a failed write cleans up any partial destination file.
+# validation error nothing is written, and a failed write only removes a newly created partial file (never
+# a pre-existing file, directory, or symlink).
+# - No `chmod`/mode parameter: `make_dir` and `write_file` in `native/rt/files.c` create directories with
+# mode `0755` and files with mode `0644` (subject to umask), whereas Go 0.2.6 `datafile.go` creates DEST
+# with `0700` and `tables.jsonl`/`tables.jsonl.repaired` with `0600`.
 # - No `getcwd`: same-folder check uses `go_clean(a) == go_clean(b)`, plus `env("PWD")` when verified
-# against `.` and `..` for mixed relative/absolute paths.
+# against `.` and `..` whenever either path is relative.
 
 let data_usage = "usage:\n  zepto backup DATA DEST   copy the data folder of a service, also while it runs\n  zepto repair DATA        write a copy of a damaged data file without the lines that cannot be read\n"
 
@@ -43,11 +47,23 @@ fn df_pwd_matches_cwd(pwd: str) -> bool {
     }
 }
 
+# df_entry_exists reports whether `name` exists in `dir`, including dangling symlinks (via list_dir).
+fn df_entry_exists(dir: str, name: str) -> bool {
+    if file_exists(df_join(dir, name)) { return true }
+    let d = if dir == "" { "." } else { dir }
+    if is_dir(d) {
+        try {
+            return name in list_dir(d)
+        } catch _ {}
+    }
+    return false
+}
+
 fn df_same_folder(a: str, b: str) -> bool {
     let ca = go_clean(a)
     let cb = go_clean(b)
     if ca == cb { return true }
-    if ca.startswith("/") != cb.startswith("/") {
+    if not (ca.startswith("/") and cb.startswith("/")) {
         let pwd = env("PWD")
         if pwd != none and pwd!.startswith("/") and df_pwd_matches_cwd(pwd!) {
             let aa = if ca.startswith("/") { ca } else { go_clean(pwd! + "/" + ca) }
@@ -109,6 +125,15 @@ fn df_is_space_only(line: str) -> bool {
     return true
 }
 
+fn df_is_nonprint_rune(r: int) -> bool {
+    return r < 0xA0 or r == 0xA0 or r == 0xAD or r == 0x1680 or (0x2000 <= r <= 0x200F) or (0x2028 <= r <= 0x202F) or (0x205F <= r <= 0x206F) or r == 0x3000 or r == 0xFEFF or (0xFFF9 <= r <= 0xFFFB) or (0xE0000 <= r <= 0xE0FFF)
+}
+
+fn df_escape_rune(r: int) -> str {
+    if r <= 0xFFFF { return f"\\u{r:04x}" }
+    return f"\\U{r:08x}"
+}
+
 fn df_quote_char(b: [int], pos: int) -> str {
     let c = b[pos]
     if c == 7 { return "'\\a'" }
@@ -124,7 +149,7 @@ fn df_quote_char(b: [int], pos: int) -> str {
     if c < 32 or c == 127 { return f"'\\x{c:02x}'" }
     let r, _ = df_utf8_decode(b, pos, len(b))
     if r < 0 { return f"'\\x{c:02x}'" }
-    if r < 0xA0 { return f"'\\u{r:04x}'" }
+    if df_is_nonprint_rune(r) { return f"'{df_escape_rune(r)}'" }
     return f"'{chr(r)}'"
 }
 
@@ -132,10 +157,10 @@ fn df_can_backquote(b: [int], start: int, end: int) -> bool {
     let i = start
     while i < end {
         let c = b[i]
-        if c < 32 or c == 96 or c == 127 { return false }
+        if c <= 32 or c == 96 or c == 127 { return false }
         if c >= 128 {
             let r, w = df_utf8_decode(b, i, end)
-            if r < 0 or r < 0xA0 or r == 0xFEFF { return false }
+            if r < 0 or df_is_nonprint_rune(r) { return false }
             i += w
         } else {
             i += 1
@@ -187,8 +212,8 @@ fn df_double_quote(s: str, b: [int], start: int, end: int) -> str {
             if r < 0 {
                 out.append(f"\\x{c:02x}")
                 i += 1
-            } elif r < 0xA0 {
-                out.append(f"\\u{r:04x}")
+            } elif df_is_nonprint_rune(r) {
+                out.append(df_escape_rune(r))
                 i += w
             } else {
                 out.append(s[i:i + w])
@@ -603,7 +628,8 @@ fn df_check_row_obj(s: str, b: [int], a: int, e: int) -> bool {
         if ke - ks == 4 and b[ks + 1] != 92 and b[ks + 2] != 92 {
             is_id = (b[ks + 1] | 32) == 105 and (b[ks + 2] | 32) == 100
         } elif s.find("\\", ks + 1) >= 0 and s.find("\\", ks + 1) < ke - 1 {
-            is_id = df_decode_str(s, b, ks, ke).lower() == "id"
+            let db = df_decode_str(s, b, ks, ke).bytes()
+            is_id = len(db) == 2 and (db[0] | 32) == 105 and (db[1] | 32) == 100
         }
         if is_id {
             if b[vs] == 110 {
@@ -832,7 +858,7 @@ fn df_backup(data: str, dest: str) -> int {
     if df_same_folder(data, dest) {
         return df_fail(f"the copy needs a folder of its own, not {data}")
     }
-    if file_exists(to) {
+    if df_entry_exists(dest, "tables.jsonl") {
         eprint(f"zepto: {to} already holds data; nothing was copied")
         eprint(f"    a copy goes into a new or empty folder: zepto backup {data} NEW_FOLDER")
         return 2
@@ -868,12 +894,22 @@ fn df_backup(data: str, dest: str) -> int {
         pos = nl + 1
     }
     let out = raw[:pos]
+    let existed = df_entry_exists(dest, "tables.jsonl")
+    if existed {
+        eprint(f"zepto: {to} already holds data; nothing was copied")
+        eprint(f"    a copy goes into a new or empty folder: zepto backup {data} NEW_FOLDER")
+        return 2
+    }
     try {
         write_file(to, out)
     } catch e {
-        try {
-            if file_exists(to) { remove_file(to) }
-        } catch _ {}
+        if not existed {
+            try {
+                if not is_dir(to) and file_exists(to) and not e.endswith(": permission denied") and not e.endswith(": is a directory") {
+                    remove_file(to)
+                }
+            } catch _ {}
+        }
         return df_fail(f"{from}: open {e}\n    nothing was copied; `zepto repair {data}` writes a copy without the lines that cannot be read")
     }
     print(f"copied {lines} lines, {pos} bytes, to {to}")
@@ -926,12 +962,20 @@ fn df_repair(data: str) -> int {
     }
     let out = df_new_epoch("".join(kept))
     let rep = from + ".repaired"
+    let existed = df_entry_exists(data, "tables.jsonl.repaired")
+    if existed and not file_exists(rep) {
+        return df_fail(f"open {rep}: refusing to follow dangling symlink")
+    }
     try {
         write_file(rep, out)
     } catch e {
-        try {
-            if file_exists(rep) { remove_file(rep) }
-        } catch _ {}
+        if not existed {
+            try {
+                if not is_dir(rep) and file_exists(rep) and not e.endswith(": permission denied") and not e.endswith(": is a directory") {
+                    remove_file(rep)
+                }
+            } catch _ {}
+        }
         return df_fail(f"open {e}")
     }
     print("".join(msgs), end="")

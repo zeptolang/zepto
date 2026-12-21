@@ -1,0 +1,5 @@
+# 0.2.6 joins two pieces of Html with +; 33643ca says "native: `+` on Html is not supported yet".
+fn main() {
+    let x = "<1>"
+    print(html"<b>{x}</b>" + html"<i>{x}</i>")
+}

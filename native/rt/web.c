@@ -142,25 +142,28 @@ struct Req {
     u64 req;       // the Request of the program, made once
 };
 
+static bool eq_c(Str *a, const char *b) {
+    i64 n = 0;
+    while (b[n]) n++;
+    return a->len == n && (n == 0 || memcmp(a->p, b, (size_t)n) == 0);
+}
+
 static Str *header(Req *q, const char *key) {
-    Str *k = str_c(key);
     for (i64 i = 0; i < q->nh; i++)
-        if (strEq(q->h[i].key, k)) return q->h[i].value;
+        if (eq_c(q->h[i].key, key)) return q->h[i].value;
     return 0;
 }
 
 static i64 header_count(Req *q, const char *key) {
-    Str *k = str_c(key);
     i64 n = 0;
-    for (i64 i = 0; i < q->nh; i++) n += strEq(q->h[i].key, k);
+    for (i64 i = 0; i < q->nh; i++) n += eq_c(q->h[i].key, key);
     return n;
 }
 
 static void header_del(Req *q, const char *key) {
-    Str *k = str_c(key);
     i64 w = 0;
     for (i64 i = 0; i < q->nh; i++)
-        if (!strEq(q->h[i].key, k)) q->h[w++] = q->h[i];
+        if (!eq_c(q->h[i].key, key)) q->h[w++] = q->h[i];
     q->nh = w;
 }
 
@@ -169,9 +172,8 @@ static bool go_has(Str *v, const char *tok);
 
 // httpguts.HeaderValuesContainsToken over every Connection line
 static bool conn_token(Req *q, const char *tok) {
-    Str *k = S("Connection");
     for (i64 i = 0; i < q->nh; i++)
-        if (strEq(q->h[i].key, k) && has_token(q->h[i].value, tok)) return true;
+        if (eq_c(q->h[i].key, "Connection") && has_token(q->h[i].value, tok)) return true;
     return false;
 }
 
@@ -189,14 +191,16 @@ static bool wants_close(Req *q) {
 
 static u8 lower(u8 c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
 
-static bool eqfold(Str *a, const char *b) {
+static bool eqfold_mem(const u8 *p, i64 an, const char *b) {
     i64 n = 0;
     while (b[n]) n++;
-    if (a->len != n) return false;
+    if (an != n) return false;
     for (i64 i = 0; i < n; i++)
-        if (lower(a->p[i]) != lower((u8)b[i])) return false;
+        if (lower(p[i]) != lower((u8)b[i])) return false;
     return true;
 }
+
+static bool eqfold(Str *a, const char *b) { return eqfold_mem(a->p, a->len, b); }
 
 // httpguts.headerValueContainsToken for a comma-separated list
 static bool has_token(Str *v, const char *tok) {
@@ -208,7 +212,7 @@ static bool has_token(Str *v, const char *tok) {
         i64 a = i, b = j;
         while (a < b && (v->p[a] == ' ' || v->p[a] == '\t')) a++;
         while (b > a && (v->p[b - 1] == ' ' || v->p[b - 1] == '\t')) b--;
-        if (eqfold(str_new(v->p + a, b - a), tok)) return true;
+        if (eqfold_mem(v->p + a, b - a, tok)) return true;
         i = j + 1;
     }
     return false;
@@ -248,11 +252,17 @@ static bool token(Str *s) {
 
 // textproto.CanonicalMIMEHeaderKey
 static Str *canonical(Str *k) {
-    for (i64 i = 0; i < k->len; i++)
-        if (!is_tchar(k->p[i])) return k;
+    bool same = true, up = true;
+    for (i64 i = 0; i < k->len; i++) {
+        u8 c = k->p[i];
+        if (!is_tchar(c)) return k;
+        if ((up && c >= 'a' && c <= 'z') || (!up && c >= 'A' && c <= 'Z')) same = false;
+        up = c == '-';
+    }
+    if (same) return k;
     u8 *b;
     Str *r = str_buf(k->len, &b);
-    bool up = true;
+    up = true;
     for (i64 i = 0; i < k->len; i++) {
         u8 c = k->p[i];
         if (up && c >= 'a' && c <= 'z') c -= 32;
@@ -272,6 +282,12 @@ static i64 hexval(u8 c) {
 
 // url.PathUnescape (plus: false) or url.QueryUnescape (plus: true); 0 on a bad escape
 static Str *unescape(Str *s, bool plus) {
+    bool plain = true;
+    for (i64 i = 0; i < s->len; i++) {
+        u8 c = s->p[i];
+        if (c == '%' || (plus && c == '+')) { plain = false; break; }
+    }
+    if (plain) return s;
     u8 *b;
     Str *r = str_buf(s->len, &b);
     i64 n = 0;
@@ -323,6 +339,10 @@ static Str *item(List *l, i64 i) { return ((Str **)l->data)[i]; }
 
 // url.ParseQuery: false on an error (a bad escape or a semicolon in a key)
 static bool parse_query(Req *q) {
+    if (q->rawquery->len == 0) {
+        q->qkeys = 0, q->qvals = 0;
+        return true;
+    }
     q->qkeys = list_new(0, 8, SCAN), q->qvals = list_new(0, 8, SCAN);
     bool ok = true;
     List *parts = split(q->rawquery, '&');
@@ -396,8 +416,9 @@ Str *web_body(Req *q) {
 void web_inside(Req *q, i64 on) { q->inside = on != 0; }
 
 static Str *var(Req *q, Str *name) {
-    for (i64 i = 0; i < q->vars->len; i += 2)
-        if (strEq(item(q->vars, i), name)) return item(q->vars, i + 1);
+    if (q->vars)
+        for (i64 i = 0; i < q->vars->len; i += 2)
+            if (strEq(item(q->vars, i), name)) return item(q->vars, i + 1);
     return S("");
 }
 
@@ -432,12 +453,13 @@ i64 web_path_int(Req *q, Str *name) {
 // q.param: the first value of a query parameter, or 0
 Str *web_param(Req *q, Str *name) {
     web_check_query(q);
-    for (i64 i = 0; i < q->qkeys->len; i++)
-        if (strEq(item(q->qkeys, i), name)) {
-            Str *v = item(q->qvals, i);
-            if (!valid_utf8(v)) failStatus(400, rt_cat(name, S(" is not valid text")));
-            return v;
-        }
+    if (q->qkeys)
+        for (i64 i = 0; i < q->qkeys->len; i++)
+            if (strEq(item(q->qkeys, i), name)) {
+                Str *v = item(q->qvals, i);
+                if (!valid_utf8(v)) failStatus(400, rt_cat(name, S(" is not valid text")));
+                return v;
+            }
     return 0;
 }
 
@@ -589,7 +611,8 @@ u64 web_request(Req *q, Desc *sd) {
             map_set(h, (u64)lk, (u64)(old ? rt_cat(rt_cat((Str *)*old, S(", ")), q->h[i].value) : q->h[i].value));
         }
         map_set(h, (u64)S("host"), (u64)q->host);
-        for (i64 i = 0; i < q->qkeys->len; i++) map_set(v, (u64)item(q->qkeys, i), (u64)item(q->qvals, i));
+        if (q->qkeys)
+            for (i64 i = 0; i < q->qkeys->len; i++) map_set(v, (u64)item(q->qkeys, i), (u64)item(q->qvals, i));
         u64 *r = rt_alloc(6 * 8, SCAN);
         Str *url = escaped_path(q->rawpath, q->path);
         if (q->is_call) url = rt_cat(S("http://localhost"), url);
@@ -616,22 +639,33 @@ static void prepare_routes(Routes *rs) {
 static Route *find_route(Req *q, List **allow) {
     Str *p = q->rawpath;
     List *parts = split(p->len && p->p[0] == '/' ? str_new(p->p + 1, p->len - 1) : p, '/');
+    i64 np = parts->len;
     Route *best = 0;
-    Str *score = S("");
+    u8 best_sc[64];
+    Str *best_score = S("");
     *allow = 0;
+    bool q_is_head = eq_c(q->method, "HEAD");
     for (i64 i = 0; i < nroutes; i++) {
         Route *r = &routes[i];
-        if (r->parts->len != parts->len) continue;
-        List *vars = list_new(0, 8, SCAN);
-        Buf s = {0};
+        if (r->parts->len != np) continue;
+        List *vars = 0;
+        u8 sc_buf[64];
+        Buf sb = {0};
         bool ok = true;
-        for (i64 j = 0; j < parts->len && ok; j++) {
+        for (i64 j = 0; j < np && ok; j++) {
             Str *pat = item(r->parts, j), *u = unescape(item(parts, j), false);
             if (pat->len && pat->p[0] == '{') {
                 if (!u || u->len == 0 || !valid_utf8(u)) ok = false;
-                else list_push(vars, (u64)str_new(pat->p + 1, pat->len - 2)), list_push(vars, (u64)u), buf_c(&s, "1");
+                else {
+                    if (!vars) vars = list_new(0, 8, SCAN);
+                    list_push(vars, (u64)str_new(pat->p + 1, pat->len - 2));
+                    list_push(vars, (u64)u);
+                    if (np <= 64) sc_buf[j] = '1';
+                    else buf_c(&sb, "1");
+                }
             } else if (u && strEq(u, pat)) {
-                buf_c(&s, "2");
+                if (np <= 64) sc_buf[j] = '2';
+                else buf_c(&sb, "2");
             } else {
                 ok = false;
             }
@@ -645,10 +679,20 @@ static Route *find_route(Req *q, List **allow) {
             list_push(*allow, (u64)m);
             if (eqfold(m, "GET")) list_push(*allow, (u64)S("HEAD"));
         }
-        Str *sc_ = buf_done(&s);
-        if ((strEq(m, q->method) || (eqfold(m, "GET") && strEq(q->method, S("HEAD")))) && strCmp(sc_, score) > 0) {
-            best = r, score = sc_;
-            q->vars = vars;
+        if (strEq(m, q->method) || (q_is_head && eqfold(m, "GET"))) {
+            if (np <= 64) {
+                if (!best || memcmp(sc_buf, best_sc, (size_t)np) > 0) {
+                    best = r;
+                    memcpy(best_sc, sc_buf, (size_t)np);
+                    q->vars = vars;
+                }
+            } else {
+                Str *sc_ = buf_done(&sb);
+                if (strCmp(sc_, best_score) > 0) {
+                    best = r, best_score = sc_;
+                    q->vars = vars;
+                }
+            }
         }
     }
     return best;
@@ -749,6 +793,7 @@ struct Coro {
     i64 kind; // CORO_ROUTE or CORO_EVERY
     bool done;
     bool suspended; // true if this coroutine ever yielded
+    bool stack_dirty; // true if stack overflowed or yielded below CORO_KEEP
     // Route fields:
     Conn *conn;
     u64 conn_gen;
@@ -805,8 +850,14 @@ static bool shutting, stop_expired;
 static i64 last_synced;
 static EveryState *everys_st;
 static i64 neverys;
-static u8 *stack_pool[CORO_POOL_MAX];
+typedef struct PoolStack {
+    u8 *base;
+    bool clean; // true if [base + CORO_GUARD, base + CORO_STACK_SIZE - CORO_KEEP) is MADV_DONTNEED'd
+} PoolStack;
+
+static PoolStack stack_pool[CORO_POOL_MAX];
 static i64 pool_n;
+static u64 stack_give_n;
 static RtStack main_gc_stack;
 static LoopSaved loop_saved;
 static Coro *coro_all, *coro_cur;
@@ -863,6 +914,8 @@ static void conn_close_ptr(Conn *c) {
         sclose(c->fd);
         c->fd = -1;
     }
+    c->in = (Buf){0}, c->at = 0;
+    c->out = (Buf){0}, c->sent = 0;
     i64 i = c->idx;
     if (i >= 0 && i < nconns && conns[i] == c) {
         conns[i] = conns[--nconns];
@@ -919,22 +972,41 @@ static void queue_answer(Conn *c, Answer *a, i64 wait, i64 arena, bool head, boo
     rt_arena_on = was;
 }
 
+static void stack_trim(u8 *s) {
+    sc(233, 75, (i64)(s + CORO_GUARD), (i64)(CORO_STACK_SIZE - CORO_GUARD - CORO_KEEP), 4, 0, 0, 0); // MADV_DONTNEED
+}
+
+static void stack_pool_trim_idle(void) {
+    for (i64 i = 0; i < pool_n; i++)
+        if (!stack_pool[i].clean) stack_trim(stack_pool[i].base), stack_pool[i].clean = true;
+}
+
 static u8 *stack_take(void) {
-    if (pool_n > 0) return stack_pool[--pool_n];
+    if (pool_n > 0) return stack_pool[--pool_n].base;
     u8 *s = sys_mmap(CORO_STACK_SIZE);
     if (!s) failc("out of memory");
     sc(226, 74, (i64)s, CORO_GUARD, 0, 0, 0, 0); // mprotect(PROT_NONE) guard
     return s;
 }
 
-static void stack_give(u8 *s) {
+static void stack_give(u8 *s, bool dirty) {
     if (!s) return;
 #ifdef RT_ASAN
     __asan_unpoison_memory_region(s + CORO_GUARD, CORO_STACK_SIZE - CORO_GUARD);
 #endif
     if (pool_n < CORO_POOL_MAX) {
-        sc(233, 75, (i64)(s + CORO_GUARD), (i64)(CORO_STACK_SIZE - CORO_GUARD - CORO_KEEP), 4, 0, 0, 0); // MADV_DONTNEED
-        stack_pool[pool_n++] = s;
+        bool clean = false;
+        if (dirty) {
+            stack_trim(s);
+            clean = true;
+        } else if ((++stack_give_n & 63) == 0) {
+            stack_trim(s);
+            clean = true;
+            stack_pool_trim_idle();
+        }
+        stack_pool[pool_n].base = s;
+        stack_pool[pool_n].clean = clean;
+        pool_n++;
     } else {
         sys_munmap(s, CORO_STACK_SIZE);
     }
@@ -1031,6 +1103,7 @@ static void coro_enter(Coro *co) {
     rt_in_route = co->in_route;
 
     coro_cur = co;
+    i64 ov = rt_stack_overflows;
     void *to_sp = co->gc_stack.saved_sp;
     co->gc_stack.saved_sp = 0;
     rt_gc_set_stack(co->gc_stack.hi);
@@ -1041,6 +1114,7 @@ static void coro_enter(Coro *co) {
 #ifdef RT_ASAN
     __sanitizer_finish_switch_fiber(main_asan_fake, 0, 0);
 #endif
+    if (rt_stack_overflows != ov) co->stack_dirty = true;
 
     coro_cur = 0;
     main_gc_stack.saved_sp = 0;
@@ -1063,6 +1137,8 @@ static void coro_enter(Coro *co) {
 }
 
 static void coro_yield(Coro *co) {
+    u8 sp_probe;
+    if ((u64)(co->stack_hi - &sp_probe) > CORO_KEEP) co->stack_dirty = true;
     co->suspended = true;
     co->try_top = rt_try_top;
     co->route_frame = rt_route_frame;
@@ -1097,7 +1173,7 @@ static void coro_reap(Coro *co) {
     if (co->next) co->next->prev = co->prev;
     co->prev = co->next = 0;
     ncoros--;
-    stack_give(co->stack);
+    stack_give(co->stack, co->stack_dirty);
     co->stack = 0;
     if (co->kind == CORO_ROUTE) {
         if (conn_alive(co->conn, co->conn_gen) && co->conn->active == co) co->conn->active = 0;
@@ -1749,8 +1825,9 @@ static i64 parse_resp_cl(Str *s) {
 static void respond_flags(Conn *c, bool head, bool http10, bool keep10, Answer *a, bool close) {
     if (a->status < 200 || a->status > 599) a = json_error(500, S("internal error"));
     // the headers of the handler: canonical keys, sorted
-    Str **keys = rt_alloc(8 * 64, SCAN), **vals = rt_alloc(8 * 64, SCAN);
-    i64 nk = 0, capk = 64;
+    Str *kbuf[16], *vbuf[16];
+    Str **keys = kbuf, **vals = vbuf;
+    i64 nk = 0, capk = 16;
 #define SET(k, v, add)                                                                                \
     do {                                                                                              \
         Str *ck = canonical(k);                                                                       \
@@ -1823,14 +1900,14 @@ static void respond_flags(Conn *c, bool head, bool http10, bool keep10, Answer *
     }
     bool has_cl = cl_val >= 0;
     const char *extra_conn = 0;
-    if (keep10 && cl_i >= 0 && vals[cl_i]->len > 0 && conn_i >= 0 && strEq(vals[conn_i], S("keep-alive")))
+    if (keep10 && cl_i >= 0 && vals[cl_i]->len > 0 && conn_i >= 0 && eq_c(vals[conn_i], "keep-alive"))
         close = false;
     if (keep10 && (head || has_cl || !body_ok)) {
         if (conn_i < 0) extra_conn = "keep-alive";
     } else if (http10) {
         close = true;
     }
-    if (conn_i >= 0 && strEq(vals[conn_i], S("close"))) close = true;
+    if (conn_i >= 0 && eq_c(vals[conn_i], "close")) close = true;
     const char *sniffed = 0;
     if (body_ok) {
         if (!encoded && !typed && !has_te && body->len > 0) sniffed = sniff(body); // DetectContentType
@@ -1841,7 +1918,7 @@ static void respond_flags(Conn *c, bool head, bool http10, bool keep10, Answer *
                 keys[i] = 0;
     }
     bool auto_date = !has_date;
-    if (has_cl && has_te && !strEq(vals[te_i], S("identity"))) {
+    if (has_cl && has_te && !eq_c(vals[te_i], "identity")) {
         if (cl_i >= 0) keys[cl_i] = 0;
         auto_cl = false;
         has_cl = false;
@@ -1850,12 +1927,12 @@ static void respond_flags(Conn *c, bool head, bool http10, bool keep10, Answer *
     if (head || !body_ok || has_cl) {
         if (te_i >= 0) keys[te_i] = 0;
     } else if (!http10) {
-        if (has_te && strEq(vals[te_i], S("identity"))) {
+        if (has_te && eq_c(vals[te_i], "identity")) {
             close = true;
             if (te_i >= 0) keys[te_i] = 0;
         } else {
             chunk = true;
-            if (has_te && strEq(vals[te_i], S("chunked")) && te_i >= 0) keys[te_i] = 0;
+            if (has_te && eq_c(vals[te_i], "chunked") && te_i >= 0) keys[te_i] = 0;
         }
     } else {
         close = true;
@@ -1867,33 +1944,67 @@ static void respond_flags(Conn *c, bool head, bool http10, bool keep10, Answer *
         extra_conn = !http10 ? "close" : 0;
     }
     Buf b = {0};
-    const char *st = status_text(a->status);
-    const char *proto = http10 ? "HTTP/1.0" : "HTTP/1.1";
-    buf_str(&b, st ? rt_sprintf("%c %d %c\r\n", proto, a->status, st) : rt_sprintf("%c %d status code %d\r\n", proto, a->status, a->status));
+    if (!http10 && a->status == 200) {
+        buf_add(&b, (const u8 *)"HTTP/1.1 200 OK\r\n", 17);
+    } else {
+        const char *st = status_text(a->status);
+        const char *proto = http10 ? "HTTP/1.0" : "HTTP/1.1";
+        buf_str(&b, st ? rt_sprintf("%c %d %c\r\n", proto, a->status, st) : rt_sprintf("%c %d status code %d\r\n", proto, a->status, a->status));
+    }
     for (i64 i = 0; i < nk; i++) {
         if (!keys[i] || !token(keys[i])) continue;
         Str *v = vals[i];
-        u8 *p;
-        Str *w = str_buf(v->len, &p);
-        for (i64 k = 0; k < v->len; k++) p[k] = v->p[k] == '\n' || v->p[k] == '\r' ? ' ' : v->p[k];
-        i64 x = 0, y = w->len;
-        while (x < y && (w->p[x] == ' ' || w->p[x] == '\t')) x++;
-        while (y > x && (w->p[y - 1] == ' ' || w->p[y - 1] == '\t')) y--;
+        bool dirty = false;
+        for (i64 k = 0; k < v->len; k++)
+            if (v->p[k] == '\n' || v->p[k] == '\r') { dirty = true; break; }
         buf_str(&b, keys[i]);
-        buf_c(&b, ": ");
-        buf_add(&b, w->p + x, y - x);
-        buf_c(&b, "\r\n");
+        buf_add(&b, (const u8 *)": ", 2);
+        if (!dirty) {
+            i64 x = 0, y = v->len;
+            while (x < y && (v->p[x] == ' ' || v->p[x] == '\t')) x++;
+            while (y > x && (v->p[y - 1] == ' ' || v->p[y - 1] == '\t')) y--;
+            buf_add(&b, v->p + x, y - x);
+        } else {
+            u8 *p;
+            Str *w = str_buf(v->len, &p);
+            for (i64 k = 0; k < v->len; k++) p[k] = v->p[k] == '\n' || v->p[k] == '\r' ? ' ' : v->p[k];
+            i64 x = 0, y = w->len;
+            while (x < y && (w->p[x] == ' ' || w->p[x] == '\t')) x++;
+            while (y > x && (w->p[y - 1] == ' ' || w->p[y - 1] == '\t')) y--;
+            buf_add(&b, w->p + x, y - x);
+        }
+        buf_add(&b, (const u8 *)"\r\n", 2);
     }
     if (auto_date) {
-        buf_c(&b, "Date: ");
+        buf_add(&b, (const u8 *)"Date: ", 6);
         buf_str(&b, rt_http_date());
-        buf_c(&b, "\r\n");
+        buf_add(&b, (const u8 *)"\r\n", 2);
     }
-    if (auto_cl) buf_str(&b, rt_sprintf("Content-Length: %d\r\n", cl_val));
-    if (sniffed) buf_str(&b, rt_sprintf("Content-Type: %c\r\n", sniffed));
-    if (extra_conn) buf_str(&b, rt_sprintf("Connection: %c\r\n", extra_conn));
-    if (chunk) buf_c(&b, "Transfer-Encoding: chunked\r\n");
-    buf_c(&b, "\r\n");
+    if (auto_cl) {
+        u8 clb[48];
+        memcpy(clb, "Content-Length: ", 16);
+        u8 digs[24];
+        u64 u = (u64)cl_val;
+        i64 dn = 0;
+        do digs[dn++] = (u8)('0' + u % 10), u /= 10;
+        while (u);
+        i64 pos = 16;
+        while (dn > 0) clb[pos++] = digs[--dn];
+        clb[pos++] = '\r', clb[pos++] = '\n';
+        buf_add(&b, clb, pos);
+    }
+    if (sniffed) {
+        buf_add(&b, (const u8 *)"Content-Type: ", 14);
+        buf_c(&b, sniffed);
+        buf_add(&b, (const u8 *)"\r\n", 2);
+    }
+    if (extra_conn) {
+        buf_add(&b, (const u8 *)"Connection: ", 12);
+        buf_c(&b, extra_conn);
+        buf_add(&b, (const u8 *)"\r\n", 2);
+    }
+    if (chunk) buf_add(&b, (const u8 *)"Transfer-Encoding: chunked\r\n", 28);
+    buf_add(&b, (const u8 *)"\r\n", 2);
     if (chunk) {
         for (i64 at = 0; at < body->len; at += CHUNK_OUT) {
             i64 n = body->len - at < CHUNK_OUT ? body->len - at : CHUNK_OUT;
@@ -1926,7 +2037,7 @@ static _Noreturn void coro_main(void *arg) {
     Coro *co = arg;
     if (co->kind == CORO_ROUTE) {
         i64 overflows = rt_stack_overflows;
-        i64 arena = (co->route->d->reads & ROUTE_READS) ? rt_arena_begin() : -1;
+        i64 arena = co->arena;
         rt_arena_cur = arena;
         rt_arena_on = arena >= 0;
         rt_in_route = true;
@@ -1969,7 +2080,7 @@ static _Noreturn void coro_main(void *arg) {
             rt_arena_on = false;
             rt_arena_end(arena);
         }
-        if (rt_stack_overflows != overflows) rt_gc();
+        if (rt_stack_overflows != overflows) co->stack_dirty = true, rt_gc();
     } else if (co->kind == CORO_EVERY) {
         EveryState *ej = co->every;
         i64 overflows = rt_stack_overflows;
@@ -1997,7 +2108,7 @@ static _Noreturn void coro_main(void *arg) {
                 if (rt_route_trace) rt_write_all(2, rt_route_trace->p, rt_route_trace->len);
             }
         }
-        if (rt_stack_overflows != overflows) rt_gc();
+        if (rt_stack_overflows != overflows) co->stack_dirty = true, rt_gc();
     }
     co->done = true;
     rt_gc_stack_del(&co->gc_stack);
@@ -2177,6 +2288,15 @@ static bool bad_lines(Conn *c, const u8 *p, i64 n, i64 i) {
     return false;
 }
 
+static void in_reserve(Conn *c, i64 need) {
+    if (need <= c->in.cap) return;
+    i64 cap = (need + 16383) & ~(i64)16383;
+    if (cap < 64) cap = 64;
+    u8 *q = rt_alloc((u64)cap, ATOMIC);
+    if (c->in.n) memcpy(q, c->in.p, (size_t)c->in.n);
+    c->in.p = q, c->in.cap = cap;
+}
+
 // Reads one request from the connection's bytes and answers it. Returns false if more bytes are needed.
 static bool serve_one(Conn *c) {
     const u8 *p = c->in.p + c->at;
@@ -2242,45 +2362,47 @@ static bool serve_one(Conn *c) {
     // lines
     bool bad_name = false;
     i64 i = 0, line = 0;
-    Str *first = 0;
+    const u8 *first_p = 0;
+    i64 first_n = 0;
     while (i < end) {
         i64 j = i;
         while (p[j] != '\n') j++;
         i64 e = j;
         if (e > i && p[e - 1] == '\r') e--;
-        Str *l = str_new(p + i, e - i);
+        const u8 *lp = p + i;
+        i64 ln = e - i;
         i = j + 1;
         if (line++ == 0) {
-            first = l;
+            first_p = lp, first_n = ln;
             continue;
         }
-        if (l->len == 0) break;
-        if (l->p[0] == ' ' || l->p[0] == '\t') { // a continued line
+        if (ln == 0) break;
+        if (lp[0] == ' ' || lp[0] == '\t') { // a continued line
             if (q->nh == 0) return bad_request(c, 400, 0), true;
-            i64 a = 0, b = l->len;
-            while (a < b && (l->p[a] == ' ' || l->p[a] == '\t')) a++;
-            while (b > a && (l->p[b - 1] == ' ' || l->p[b - 1] == '\t')) b--;
-            Str *t = str_new(l->p + a, b - a);
+            i64 a = 0, b = ln;
+            while (a < b && (lp[a] == ' ' || lp[a] == '\t')) a++;
+            while (b > a && (lp[b - 1] == ' ' || lp[b - 1] == '\t')) b--;
+            Str *t = str_new(lp + a, b - a);
             if (!valid_field_value(t)) return bad_request(c, 400, 0), true;
             Header *h = &q->h[q->nh - 1];
             h->value = h->value->len ? rt_cat(rt_cat(h->value, S(" ")), t) : t;
             continue;
         }
         i64 colon = 0;
-        while (colon < l->len && l->p[colon] != ':') colon++;
-        if (colon == l->len) return bad_request(c, 400, 0), true;
-        Str *k = str_new(l->p, colon);
+        while (colon < ln && lp[colon] != ':') colon++;
+        if (colon == ln) return bad_request(c, 400, 0), true;
+        if (colon == 0) return bad_request(c, 400, 0), true;
         bool spaced = false;
-        for (i64 x = 0; x < k->len; x++) {
-            if (k->p[x] == ' ') spaced = true;
-            else if (!is_tchar(k->p[x])) return bad_request(c, 400, 0), true;
+        for (i64 x = 0; x < colon; x++) {
+            if (lp[x] == ' ') spaced = true;
+            else if (!is_tchar(lp[x])) return bad_request(c, 400, 0), true;
         }
-        if (k->len == 0) return bad_request(c, 400, 0), true;
         if (spaced) bad_name = true;
-        i64 a = colon + 1, b = l->len;
-        while (a < b && (l->p[a] == ' ' || l->p[a] == '\t')) a++;
-        while (b > a && (l->p[b - 1] == ' ' || l->p[b - 1] == '\t')) b--;
-        Str *v = str_new(l->p + a, b - a);
+        Str *k = str_new(lp, colon);
+        i64 a = colon + 1, b = ln;
+        while (a < b && (lp[a] == ' ' || lp[a] == '\t')) a++;
+        while (b > a && (lp[b - 1] == ' ' || lp[b - 1] == '\t')) b--;
+        Str *v = str_new(lp + a, b - a);
         if (!valid_field_value(v)) return bad_request(c, 400, 0), true;
         if (q->nh == caph) {
             Header *nh = rt_alloc(sizeof(Header) * caph * 2, SCAN);
@@ -2291,13 +2413,13 @@ static bool serve_one(Conn *c) {
     }
     // the request line: METHOD URI PROTO
     i64 s1 = 0;
-    while (s1 < first->len && first->p[s1] != ' ') s1++;
+    while (s1 < first_n && first_p[s1] != ' ') s1++;
     i64 s2 = s1 + 1;
-    while (s2 < first->len && first->p[s2] != ' ') s2++;
-    if (s1 >= first->len || s2 >= first->len) return bad_request(c, 400, 0), true;
-    q->method = str_new(first->p, s1);
-    q->uri = str_new(first->p + s1 + 1, s2 - s1 - 1);
-    q->proto = str_new(first->p + s2 + 1, first->len - s2 - 1);
+    while (s2 < first_n && first_p[s2] != ' ') s2++;
+    if (s1 >= first_n || s2 >= first_n) return bad_request(c, 400, 0), true;
+    q->method = str_new(first_p, s1);
+    q->uri = str_new(first_p + s1 + 1, s2 - s1 - 1);
+    q->proto = str_new(first_p + s2 + 1, first_n - s2 - 1);
     q->major = 1;
     Str *pr = q->proto;
     if (pr->len == 8 && memcmp(pr->p, "HTTP/1.1", 8) == 0) q->minor = 1;
@@ -2310,7 +2432,7 @@ static bool serve_one(Conn *c) {
     }
     if (!token(q->method)) return bad_request(c, 400, 0), true;
     Str *u = q->uri, *uhost = 0;
-    bool conn_auth = strEq(q->method, S("CONNECT")) && u->len > 0 && u->p[0] != '/';
+    bool conn_auth = eq_c(q->method, "CONNECT") && u->len > 0 && u->p[0] != '/';
     if (!parse_uri(u->p, u->len, conn_auth, true, &q->rawpath, &q->path, &q->rawquery, &uhost))
         return bad_request(c, 400, 0), true;
     i64 nhost = header_count(q, "Host");
@@ -2352,7 +2474,7 @@ static bool serve_one(Conn *c) {
     }
     // the checks of net/http's server after http.ReadRequest
     if (q->major != 1) return bad_request(c, 505, "unsupported protocol version"), true;
-    if (v11 && nhost == 0 && !strEq(q->method, S("CONNECT"))) return bad_request(c, 400, "missing required Host header"), true;
+    if (v11 && nhost == 0 && !eq_c(q->method, "CONNECT")) return bad_request(c, 400, "missing required Host header"), true;
     Str *hhost = nhost ? header(q, "Host") : S("");
     if (nhost && !valid_host(hhost)) return bad_request(c, 400, "malformed Host header"), true;
     q->host = uhost->len ? uhost : hhost;
@@ -2360,7 +2482,7 @@ static bool serve_one(Conn *c) {
     Str *expect = header(q, "Expect");
     bool cont = has_token(expect, "100-continue") && v11; // 100 Continue is sent when the route reads the body
     if (expect && expect->len && !has_token(expect, "100-continue")) { // net/http: 417 for any other expectation
-        bool head = strEq(q->method, S("HEAD")); // an answer to HEAD without a body has no length in net/http
+        bool head = eq_c(q->method, "HEAD"); // an answer to HEAD without a body has no length in net/http
         queue_raw(c, rt_sprintf("HTTP/1.%d 417 Expectation Failed\r\nConnection: close\r\nDate: %s\r\n%c\r\n", (i64)(v11 ? 1 : 0), rt_http_date(), head ? "" : "Content-Length: 0\r\n"), true, false);
         return true;
     }
@@ -2369,6 +2491,8 @@ static bool serve_one(Conn *c) {
     // the body: all of it for a route (up to max_body + 1 kept), else at most 256 KB are taken in
     i64 limit = r ? max_body + 1 : 0;
     Body body = {{0}, 0, false, false, 0, 0};
+    const u8 *cl_body_p = 0;
+    i64 cl_body_n = 0;
     i64 reqend = end;
     bool close = false;
     if (r && cont && (isch || clen > 0) && !c->cont) {
@@ -2418,6 +2542,12 @@ static bool serve_one(Conn *c) {
                 c->isch_wait = false;
                 i64 target = r && clen > max_body ? max_body + 1 : clen;
                 c->body_need = target - (n - end);
+                i64 need_cap = c->in.n + c->body_need;
+                if (need_cap > c->in.cap && need_cap <= (256 << 10)) {
+                    i64 want_cap = need_cap + 4096;
+                    if (want_cap > (256 << 10)) want_cap = 256 << 10;
+                    in_reserve(c, want_cap);
+                }
                 return false;
             }
             i64 have = n - end < clen ? n - end : clen;
@@ -2437,7 +2567,8 @@ static bool serve_one(Conn *c) {
                 }
             }
             i64 take = have < limit ? have : limit;
-            buf_add(&body.b, p + end, take);
+            cl_body_p = p + end;
+            cl_body_n = take;
             body.total = have;
             reqend = end + have;
         }
@@ -2448,13 +2579,13 @@ static bool serve_one(Conn *c) {
     c->at += reqend;
     c->scanned = c->nl_from = c->hl = c->hj = 0;
     c->served++;
-    c->last_post = strEq(q->method, S("POST"));
-    c->t0 = 0, c->idle_at = now_s(), c->body_wait = c->isch_wait = false, c->body_need = 0;
+    c->last_post = eq_c(q->method, "POST");
+    c->t0 = 0, c->idle_at = 0, c->body_wait = c->isch_wait = false, c->body_need = 0;
     c->reading = false;
     c->cont = false;
     // HTTP/1.0: keep-alive as wantsHttp10KeepAlive says (hasToken of the first line), close tokens or not (respond)
     if ((q->minor != 0 && wants_close(q)) || shutting) close = true;
-    bool req_head = strEq(q->method, S("HEAD"));
+    bool req_head = eq_c(q->method, "HEAD");
     bool req_http10 = q->minor == 0;
     bool req_keep10 = req_http10 && go_has(header(q, "Connection"), "keep-alive");
     Answer *a;
@@ -2490,12 +2621,24 @@ static bool serve_one(Conn *c) {
         }
         return true;
     }
-    q->body = buf_done(&body.b);
-    q->big = q->body->len > max_body;
-    if (q->big) q->body = S("");
-    q->vars = q->vars ? q->vars : list_new(0, 8, SCAN);
+    i64 arena = (r->d->reads & ROUTE_READS) ? rt_arena_begin() : -1;
+    rt_arena_on = arena >= 0;
+    if (isch) {
+        q->body = buf_done(&body.b);
+        q->big = q->body->len > max_body;
+        if (q->big) q->body = S("");
+    } else if (cl_body_n > max_body) {
+        q->big = true;
+        q->body = S("");
+    } else {
+        q->body = cl_body_n > 0 ? str_new(cl_body_p, cl_body_n) : S("");
+    }
     q->no_query = !parse_query(q);
+    rt_arena_on = false;
+    rt_arena_cur = -1;
     Coro *co = coro_spawn(CORO_ROUTE);
+    co->arena = arena;
+    co->arena_on = arena >= 0;
     co->conn = c;
     co->conn_gen = c->gen;
     co->route = r;
@@ -2683,16 +2826,25 @@ static void work(Conn *c) {
         if (c->out.n - c->sent > 1 << 20) break;
     }
     if (c->closed) return;
-    if (c->at > 0 && (c->at == c->in.n || c->at > 1 << 16)) { // drop what was used
+    if (c->at > 0 && (c->at == c->in.n || c->at > (1 << 16))) { // compact or drop what was used
         i64 rest = c->in.n - c->at;
-        Buf nb = {0};
-        if (rest) buf_add(&nb, c->in.p + c->at, rest);
-        c->in = nb, c->at = 0;
+        if (c->in.cap <= (256 << 10)) {
+            if (rest) memmove(c->in.p, c->in.p + c->at, (size_t)rest);
+            c->in.n = rest, c->at = 0;
+        } else {
+            Buf nb = {0};
+            if (rest) buf_add(&nb, c->in.p + c->at, rest);
+            c->in = nb, c->at = 0;
+        }
     }
     // net/http: ReadHeaderTimeout 10 s and ReadTimeout 1 min from the start of a request (the first one
     // at the accept, later ones when 4 bytes of them have come), IdleTimeout 2 min in between
-    i64 now = now_s();
-    if (!c->t0 && c->in.n - c->at >= 4) c->t0 = now;
+    bool need_t0 = !c->t0 && c->in.n - c->at >= 4;
+    if (need_t0 || c->idle_at == 0) {
+        i64 now = now_s();
+        if (need_t0) c->t0 = now;
+        if (c->idle_at == 0) c->idle_at = now;
+    }
     c->deadline = c->t0 ? c->t0 + (c->body_wait ? 60 : 10) : c->idle_at + 120;
     if (shutting && !c->reading && !c->active && !c->qhead && c->out.n == 0) c->closing = true;
     if (!c->active || !c->active->wait_write) flush_conn(c);
@@ -2788,7 +2940,8 @@ static void on_read(Conn *c) {
             want = 4096 - (have & 4095);
             if (have < MAX_HEADER && have + want > MAX_HEADER) want = MAX_HEADER - have;
         }
-        i64 r = sys_read(c->fd, tmp, want);
+        bool direct = !c->drain && c->in.cap - c->in.n >= want;
+        i64 r = sys_read(c->fd, direct ? c->in.p + c->in.n : tmp, want);
         if (r == -EINTR_) continue;
         if (again(r)) break;
         if (r <= 0) {
@@ -2797,7 +2950,16 @@ static void on_read(Conn *c) {
             break;
         }
         total_read += r;
-        if (c->drain && !c->chd && c->in.n == c->at) {
+        if (direct) {
+            c->in.n += r;
+            if (!c->chd && c->body_wait && !c->isch_wait) {
+                c->body_need -= r;
+                if (c->body_need > 0) {
+                    if (r < want || total_read >= MAX_HEADER + (4 << 20)) break;
+                    continue;
+                }
+            }
+        } else if (c->drain && !c->chd && c->in.n == c->at) {
             i64 k = r < c->drain ? r : c->drain;
             c->drain -= k;
             if (r > k) buf_add(&c->in, tmp + k, r - k);
@@ -3012,6 +3174,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
     if (rt_in_test) failc("serve() does not run in a test: reach the routes with call(method, path)");
     conns = 0, nconns = capconns = 0;
     coro_all = 0, coro_cur = 0, ncoros = 0;
+    stack_give_n = 0;
     everys_st = 0, neverys = 0;
     shutting = false, stop_expired = false, last_synced = 0;
     listen_fd = -1, poll_fd = -1, sig_fd = -1;
@@ -3107,6 +3270,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
             i64 ts[2] = {wait_ns / 1000000000LL, wait_ns % 1000000000LL};
             n = sc(0, 363, poll_fd, 0, 0, (i64)evs, 256, (i64)ts);
         }
+        if (n == 0) stack_pool_trim_idle();
         for (i64 k = 0; k < n; k++) {
             u64 tag;
             bool rd = false, wr = false, err_hup = false;
@@ -3235,7 +3399,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
     if (listen_fd >= 0) sclose(listen_fd), listen_fd = -1;
     if (sig_fd >= 0) sclose(sig_fd), sig_fd = -1;
     if (poll_fd >= 0) sclose(poll_fd), poll_fd = -1;
-    while (pool_n > 0) sys_munmap(stack_pool[--pool_n], CORO_STACK_SIZE);
+    while (pool_n > 0) sys_munmap(stack_pool[--pool_n].base, CORO_STACK_SIZE);
     rt_wait_loop = saved_wait_loop;
     rt_fetch_changed = saved_fetch_changed;
     rt_gc_stack_del(&main_gc_stack);

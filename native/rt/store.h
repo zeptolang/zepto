@@ -16,6 +16,7 @@
 
 void *store_alloc(u64 size); // not zeroed; 0 if the system has no memory left
 u64 store_size(u64 size);    // what a block of this size really has room for
+u64 store_room(void *p);     // the same for a block that is there
 void store_free(void *p);
 void store_retire(void *p);
 
@@ -24,6 +25,12 @@ void store_retire(void *p);
 // A copy of v as one block, or v itself if it needs none (an int, none, "", an enum without values). False if there is no
 // memory left. It allocates nothing in the heap.
 bool store_pack(Desc *d, u64 v, u64 *out);
+// The same for a value v that store_pack or store_clone gave and nobody has changed since: its bytes, with the pointers in
+// them moved. Much faster for long lists of texts.
+bool store_clone(Desc *d, u64 v, u64 *out);
+// Whether v is still what it was when store_clone made `clone` of it. A text does not change, so none is read. When in doubt
+// (there is no memory to look) the answer is no.
+bool store_same(Desc *d, u64 v, u64 clone);
 // The block of a value that store_pack gave, or 0 if it has none.
 void *store_block(Desc *d, u64 v);
 #endif

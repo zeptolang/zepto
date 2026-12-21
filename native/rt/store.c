@@ -315,6 +315,11 @@ void store_free(void *p) {
     drop_if_empty(a);
 }
 
+u64 store_room(void *p) {
+    Place at = place_of(p);
+    return at.a->a.state[at.pg] == P_LARGE ? at.a->a.lsize[at.pg] : sizes[at.a->a.cls[at.pg]];
+}
+
 // --- waiting ---
 
 void store_retire(void *p) {

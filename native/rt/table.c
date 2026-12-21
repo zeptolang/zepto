@@ -296,17 +296,36 @@ static bool same_value(Table *t, const u64 *a, const u64 *b, i64 c) { return rt_
 
 // --- the values of a row (store.h) ---
 
-// Copies the values of a row into blocks of their own. What stands in base too, and cannot change, stays the same block
-// (base may be 0). False, and nothing is left, if there is no memory.
-static bool pack_row(Table *t, const u64 *r, const u64 *base, u64 *out) {
+// Copies the values of a row into blocks of their own. What is the same as in was stays the block that was has; was may be 0,
+// and with it gave (index.h). False, and nothing is left, if there is no memory.
+static bool pack_row(Table *t, const u64 *r, const u64 *was, const u64 *gave, u64 *out) {
+    out[0] = r[0];
+    for (i64 c = 1; c < t->d->ncols; c++) {
+        Desc *d = field_desc(t->d->row, c);
+        out[c] = r[c];
+        if (t->how[c] == WORD || (t->how[c] == SHARED && was && was[c] == r[c])) continue;
+        if (t->how[c] == OWN && gave && gave[c] == r[c] && store_same(d, r[c], was[c])) {
+            out[c] = was[c];
+            continue;
+        }
+        if (store_pack(d, r[c], &out[c])) continue;
+        while (--c > 0) {
+            void *b = t->how[c] == WORD || (was && was[c] == out[c]) ? 0 : store_block(field_desc(t->d->row, c), out[c]);
+            if (b) store_free(b);
+        }
+        return false;
+    }
+    return true;
+}
+
+// The same for a row that nobody is changing: what can change is cloned, the rest stays.
+static bool clone_row(Table *t, const u64 *r, u64 *out) {
     out[0] = r[0];
     for (i64 c = 1; c < t->d->ncols; c++) {
         out[c] = r[c];
-        if (t->how[c] == WORD || (t->how[c] == SHARED && base && base[c] == r[c])) continue;
-        if (store_pack(field_desc(t->d->row, c), r[c], &out[c])) continue;
+        if (t->how[c] != OWN || store_clone(field_desc(t->d->row, c), r[c], &out[c])) continue;
         while (--c > 0) {
-            if (t->how[c] == WORD || (t->how[c] == SHARED && base && base[c] == r[c])) continue;
-            void *b = store_block(field_desc(t->d->row, c), out[c]);
+            void *b = t->how[c] == OWN ? store_block(field_desc(t->d->row, c), out[c]) : 0;
             if (b) store_free(b);
         }
         return false;
@@ -410,10 +429,10 @@ static struct {
 
 static Rec *rec_new(Table *t, Row r) {
     u64 n = 8 * (u64)t->d->ncols;
-    Rec *k = store_alloc(sizeof(Rec) + 3 * n);
+    Rec *k = store_alloc(sizeof(Rec) + 4 * n);
     if (!k) return 0;
     *k = (Rec){.t = t, .r = r, .filed = r};
-    k->was = (u64 *)(k + 1), k->old = k->was + t->d->ncols, k->spare = k->old + t->d->ncols;
+    k->was = (u64 *)(k + 1), k->old = k->was + t->d->ncols, k->spare = k->old + t->d->ncols, k->gave = k->spare + t->d->ncols;
     return k;
 }
 
@@ -433,7 +452,10 @@ static void change_over(Rec *k) {
 
 // The rows that the program is changing may hold the only pointers to new values.
 static void table_roots(void) {
-    for (Rec *k = tx.open; k; k = k->under) rt_gc_scan(k->r, k->r + k->t->d->ncols);
+    for (Rec *k = tx.open; k; k = k->under) {
+        rt_gc_scan(k->r, k->r + k->t->d->ncols);
+        rt_gc_scan(k->gave, k->gave + k->t->d->ncols); // or another block could come to the address of one that pack_row asks for
+    }
     for (Rec *k = tx.nloose ? tx.first : 0; k; k = k->next)
         if (k->loose) rt_gc_scan(k->r, k->r + k->t->d->ncols);
 }
@@ -512,7 +534,7 @@ void table_give_up(i64 changing) {
         Rec *k = tx.open;
         Table *t = k->t;
         // What the change has stored before it failed stays, as in the Go build, and the row is found under it.
-        if (!pack_row(t, k->r, k->was, k->spare)) no_memory();
+        if (!pack_row(t, k->r, k->was, k->gave, k->spare)) no_memory();
         memcpy(k->r, k->spare, 8 * t->d->ncols);
         refile(t, k, true);
         change_over(k);
@@ -919,7 +941,7 @@ Row table_add(TableDecl *d, Row fresh) {
     i64 id = t->last + 1;
     Row r = row_new(t);
     Rec *k = r ? rec_new(t, r) : 0;
-    if (!k || !pack_row(t, fresh, 0, r)) {
+    if (!k || !pack_row(t, fresh, 0, 0, r)) {
         if (k) store_free(k);
         if (r) store_free(r - ROW_HEAD);
         no_memory();
@@ -947,15 +969,18 @@ void table_before(TableDecl *d, Row r) {
     rt_gc_poll(); // every change retires blocks, and a loop of changes may allocate nothing in the heap
     Rec *k = REC(r), *fresh = 0;
     if (!k && !(k = fresh = rec_new(t, r))) no_memory();
-    if (!pack_row(t, r, k->open ? k->was : r, k->spare)) {
+    if (!(k->open ? pack_row(t, r, k->was, k->gave, k->spare) : clone_row(t, r, k->spare))) {
         if (fresh) store_free(fresh);
         no_memory();
     }
     if (fresh) rec_link(fresh);
     if (k->open) { // a method changes the row whose field it was called on
         refile(t, k, true);
+        for (i64 c = 1; c < d->ncols; c++)
+            if (k->spare[c] != k->was[c]) k->gave[c] = 0; // spare has no clone of it but a block with an order of its own
         drop_values(t, k->was, k->spare, k->old, SHARED_SEEN);
     } else {
+        memcpy(k->gave, r, 8 * d->ncols);
         // What can change is from here on the program's: it waits in the store until nobody points to it any more.
         for (i64 c = 1; c < d->ncols; c++) {
             if (t->how[c] != OWN) continue;
@@ -975,7 +1000,7 @@ void table_after(TableDecl *d, Row r) {
     Rec *k = REC(r);
     if (!k || !k->open) return;
     Wrong w = {0};
-    if (pack_row(t, r, k->was, k->spare)) {
+    if (pack_row(t, r, k->was, k->gave, k->spare)) {
         memcpy(r, k->spare, 8 * d->ncols);
         w = check_row(t, r);
         if (!w.what && !refile(t, k, false)) w.what = NO_MEMORY;
@@ -1165,7 +1190,7 @@ void table_load(TableDecl *d, JNode *row) {
         else json_missing(row, name);
     }
     Row r = row_new(t), old = by_id(t, (i64)v[0]);
-    if (!r || !pack_row(t, v, 0, r)) no_memory();
+    if (!r || !pack_row(t, v, 0, 0, r)) no_memory();
     if (old) {
         unfile_row(t, old);
         drop_values(t, old, 0, 0, UNSEEN);

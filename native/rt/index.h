@@ -23,6 +23,7 @@ typedef struct Rec {
     struct Rec *also;
     u64 *was, *old; // the values before the change that goes on; before the first change of the transaction
     u64 *spare;
+    u64 *gave; // while it is open: the values that the program got to change, of which was has clones; or 0
 } Rec;
 
 #define ROW_HEAD 1

@@ -117,6 +117,7 @@ void *store_alloc(u64 size) {
     return b + 1;
 }
 u64 store_size(u64 size) { return size; }
+u64 store_room(void *p) { return ((Block *)p - 1)->size; }
 void store_free(void *p) {
     Block *b = (Block *)p - 1;
     if (b->retired) { fprintf(stderr, "sim: a block that waits was freed\n"); abort(); }
@@ -128,6 +129,23 @@ void store_retire(void *p) {
     b->retired = 1;
     if (nwaiting == capwaiting) capwaiting = capwaiting ? capwaiting * 2 : 1024, waiting = realloc(waiting, capwaiting * sizeof *waiting);
     waiting[nwaiting++] = b;
+}
+
+// table.c is compiled with this in the place of store_same: whenever it says that nothing has changed, all is compared.
+bool store_same(Desc *d, u64 v, u64 clone);
+static i64 sames, changes;
+bool checked_same(Desc *d, u64 v, u64 clone) {
+    bool same = store_same(d, v, clone);
+    if (same) sames++;
+    else changes++;
+    if (!same) return false;
+    i64 n = alloc_fails_at, k = allocs;
+    bool always = alloc_fails_always;
+    alloc_fails_at = -1, alloc_fails_always = false;
+    Str *a = rt_show(d, v), *b = rt_show(d, clone);
+    if (!strEq(a, b)) { fprintf(stderr, "sim: store_same is wrong:\n  %.300s\n  %.300s\n", cpath(a), cpath(b)); abort(); }
+    alloc_fails_at = n, allocs = k, alloc_fails_always = always;
+    return true;
 }
 void (*rt_gc_more)(void);
 void rt_gc_scan(void *from, void *to) { (void)from, (void)to; }
@@ -921,6 +939,7 @@ int main(int argc, char **argv) {
             for (i64 k = 0; k < NFILES; k++) D->f[k].npend = 0;
         }
         blocks_left("after the script");
+        fprintf(stderr, "sim: store_same said yes %lld times, no %lld times\n", (long long)sames, (long long)changes);
         fflush(stdout);
         return 0;
     }

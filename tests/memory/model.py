@@ -36,7 +36,7 @@ class Model:
             need(i in self.teams, 409); self.unique(None, s, (i, t))
             self.last[1] += 1; self.born.append(self.last[1])
             self.docs[self.last[1]] = {"id": self.last[1], "key": s, "team_id": i, "owner": n, "title": t, "opt": None, "tags": [s, t], "by": {},
-                                       "parts": [{"name": t, "qty": n, "marks": []}], "seen": [], "state": "New", "total": 0}
+                                       "parts": [{"name": t, "qty": n, "marks": []}], "seen": [], "state": "New", "total": 0, "flags": [], "pair": [0, []], "maybe": [], "tally": {}, "nums": [], "ints": {}}
             self.born[-1] = (self.docs[self.last[1]], copy.deepcopy(self.docs[self.last[1]])); return str(self.last[1])
         if k == "bad doc": raise Refused(409)
         if k == "empty": self.docs = {}; return "ok"
@@ -54,6 +54,26 @@ class Model:
         elif k == "tag": d["tags"].append(s)
         elif k == "tag at": need(n < len(d["tags"]), 500); d["tags"][n] = s * m
         elif k == "tags": d["tags"] = [f"{s}{j}" for j in range(n)]
+        elif k == "same tag": need(n < len(d["tags"]), 500)
+        elif k == "swap": need(n < len(d["tags"]), 500); d["tags"][0], d["tags"][n] = d["tags"][n], d["tags"][0]
+        elif k == "reverse": d["tags"].reverse()
+        elif k == "touch": need(n < len(d["parts"]), 500); d["parts"][n]["marks"].append(s); d["tags"].append(s)
+        elif k == "there": need(n < len(d["parts"]), 500)
+        elif k == "tally": d["tally"][s] = n
+        elif k == "num": d["nums"].append(n)
+        elif k == "num at": need(n < len(d["nums"]), 500); d["nums"][n] = m
+        elif k == "num pop": need(d["nums"], 500); return str(d["nums"].pop())
+        elif k == "int": d["ints"][n] = m
+        elif k == "int pop": need(n in d["ints"], 500); return str(d["ints"].pop(n))
+        elif k == "by at": need(d["by"].get(s), 500); d["by"][s][0] = n
+        elif k == "nothing": need(n < len(d["parts"]), 500)
+        elif k == "part swap": need(n < len(d["parts"]), 500); d["parts"][0], d["parts"][n] = d["parts"][n], d["parts"][0]
+        elif k == "flag": d["flags"].append(n % 2 == 0)
+        elif k == "flag at": need(n < len(d["flags"]), 500); d["flags"][n] = m % 2 == 0
+        elif k == "pair": d["pair"] = [n, [m, n]]
+        elif k == "maybe": d["maybe"].append(n or None)
+        elif k == "maybe at": need(n < len(d["maybe"]), 500); d["maybe"][n] = m or None
+        elif k == "by again": need(s in d["by"], 500); d["by"][s] = d["by"].pop(s)
         elif k == "untag": need(d["tags"], 500); return d["tags"].pop()
         elif k == "sort": d["tags"].sort()
         elif k == "by": d["by"][s] = [n]
@@ -92,7 +112,7 @@ class Model:
 
 WORDS = ["a", "b", "", "é", "x y", "line\nbreak", "\"q\"", "ten chars.", "w" * 40, "long " * 60, "z" * 9000]
 OPS = ("doc doc doc gone key owner owner move title title opt opt tag tag tag,at tags untag sort by by by,more by,more by,less part part part,qty part,qty "
-       "part,mark part,mark part,gone by,many by,has see see unsee state state total keep find count team team,name team,note").split()
+       "part,mark part,mark part,gone by,many by,has same,tag swap reverse touch touch nothing there there part,swap tally tally tally num num num,at num,at num,pop num,pop int int int int,pop int,pop by,at by,at flag flag flag,at flag,at pair maybe maybe,at by,again see see unsee state state total keep find count team team,name team,note").split()
 
 def op(r, m):
     k = r.choice(OPS).replace(",", " ")
@@ -107,7 +127,8 @@ def op(r, m):
     o = {"k": k, "id": r.choice(teams if k.startswith("team") or k in ("doc", "count", "find") else docs), "n": r.randrange(6), "m": r.randrange(5), "s": word(), "t": word()}
     if r.random() < .01: o["id"] = r.randrange(1, 60)
     if k == "move": o["n"] = r.choice(teams)
-    if k in ("by", "by more", "by less", "see", "unsee", "by many", "by has"): o["s"] = r.choice("abcdefghij") * r.choice((1, 1, 30))
+    if k in ("by", "by more", "by less", "by again", "by at", "tally", "see", "unsee", "by many", "by has"): o["s"] = r.choice("abcdefghij") * r.choice((1, 1, 30))
+    if k.startswith(("num", "int", "flag")): o["n"], o["m"] = r.choice((0, 0, 1)), r.choice((0, 0, 1)) # what is taken out is often 0, and only a length tells
     if k == "team note" or k == "opt": o["n"] = r.choice((0, 1, 2, 50))
     if r.random() < .8: o["k"] = "try " + k
     return o
@@ -149,7 +170,7 @@ def play(a, seed, port, bad):
         same("teams", json.loads(s.ask("GET", "/teams")[1]), list(m.teams.values()))
         if kept: same("held", [[a, b, c, list(d.items())] for a, b, c, d in json.loads(s.ask("GET", "/held")[1])], m.holding())
         if kept: same("kept", json.loads(s.ask("GET", "/kept")[1]), m.kept)
-    def ordered(d): return {**d, "by": list(d["by"].items())}
+    def ordered(d): return {**d, "by": list(d["by"].items()), "ints": [(int(k), v) for k, v in d["ints"].items()]}
     try:
         s.start()
         for step in range(a.steps):

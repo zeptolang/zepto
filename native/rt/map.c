@@ -18,7 +18,7 @@
 
 Str *showInt(i64 v);
 
-typedef struct Map { // table.c reads the fields up to vkind
+typedef struct Map { // table.c and pack.c read the fields up to dead
     i64 count;       // entries that are not removed
     i64 n, cap;      // entries with the removed ones, and the room for them
     u64 *es;

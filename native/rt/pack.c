@@ -14,6 +14,10 @@ typedef struct MapHead { // the beginning of the struct in map.c
     i64 count, n, cap;
     u64 *es;
     u32 *idx;
+    i64 isize, used;
+    Desc *kd;
+    i64 kkind, vkind;
+    u64 *dead;
 } MapHead;
 
 typedef struct Job { // a value whose word belongs at an offset
@@ -185,6 +189,44 @@ void *store_block(Desc *d, u64 v) {
     return (void *)v;
 }
 
+// A list of texts, without the buffer: the size is easy to find, and texts that stand one behind the other in a block, as
+// they do in a list that was read from a row, are copied together.
+static bool pack_texts(List *l, u64 *out) {
+    Str **e = l->data;
+    i64 n = l->len;
+    u64 size = sizeof(List) + 8 * (u64)n;
+#define ROOM(s) ((sizeof(Str) + (u64)(s)->len + 7) & ~(u64)7)
+    for (i64 i = 0; i < n; i++)
+        if (e[i]->len > 1) size += ROOM(e[i]);
+    u8 *b = store_alloc(size);
+    if (!b) return false;
+    List *r = (List *)b;
+    *r = *l, r->cap = n, r->data = n ? r + 1 : 0;
+    Str **to = (Str **)(r + 1);
+    u8 *at = (u8 *)(to + n);
+    for (i64 i = 0; i < n;) {
+        Str *s = e[i];
+        if (s->len <= 1) {
+            to[i++] = str_new(s->p, s->len);
+            continue;
+        }
+        u64 run = ROOM(s);
+        i64 k = i + 1;
+        if (s->p == (u8 *)(s + 1))
+            for (; k < n && (u8 *)e[k] == (u8 *)s + run && e[k]->len > 1 && e[k]->p == (u8 *)(e[k] + 1); k++) run += ROOM(e[k]);
+        if (k > i + 1) memcpy(at, s, (u64)((u8 *)e[k - 1] - (u8 *)s));
+        put_text(at + ((u8 *)e[k - 1] - (u8 *)s), at + ((u8 *)e[k - 1] - (u8 *)s), e[k - 1]);
+        for (; i < k; i++) {
+            Str *t = (Str *)(at + ((u8 *)e[i] - (u8 *)s));
+            t->p = (u8 *)(t + 1), to[i] = t;
+        }
+        at += run;
+    }
+#undef ROOM
+    *out = (u64)b;
+    return true;
+}
+
 bool store_pack(Desc *d, u64 v, u64 *out) {
     while (d->kind == K_OPT && v && !boxed(d->args[0])) d = d->args[0];
     if (scalar(d) || (d->kind == K_OPT && !v)) {
@@ -207,6 +249,7 @@ bool store_pack(Desc *d, u64 v, u64 *out) {
         *out = v;
         return true;
     }
+    if (d->kind == K_LIST && d->args[0]->kind == K_STR) return pack_texts((List *)v, out);
     image.n = links.n = jobs.n = 0;
     bool ok = put(d, v, ROOT);
     while (ok && jobs.n) {
@@ -221,4 +264,133 @@ bool store_pack(Desc *d, u64 v, u64 *out) {
     }
     shrink((void **)&image.p, &image.cap), shrink((void **)&links.p, &links.cap), shrink((void **)&jobs.p, &jobs.cap);
     return b != 0;
+}
+
+// --- copies of packed values ---
+// A clone has everything at the same offsets as the block that it was made from, so one walk through the clone serves both:
+// it moves the pointers when the clone is made, and later it compares them with those that the program could change.
+
+typedef struct Twins {
+    u8 *b, *c; // the block that was cloned, and its clone
+    u64 size;
+    bool compare;
+} Twins;
+
+#define AT(base, o) (*(u64 *)((base) + (o)))
+
+// The word at the offset o of the clone is a pointer or something that needs none. The offset that it points to, 0 if it does
+// not point into the block (at 0 stands the value itself, and nothing points to that), -1 if the program has changed it.
+static i64 follow(Twins *t, u64 o) {
+    u64 w = AT(t->c, o);
+    if (t->compare) {
+        u64 in = w - (u64)t->c;
+        if (in >= t->size) return AT(t->b, o) == w ? 0 : -1;
+        return AT(t->b, o) == (u64)t->b + in ? (i64)in : -1;
+    }
+    u64 in = w - (u64)t->b;
+    if (in >= t->size) return 0;
+    AT(t->c, o) = (u64)t->c + in;
+    return (i64)in;
+}
+
+static void text_at(Twins *t, u64 o) {
+    if (!t->compare) ((Str *)(t->c + o))->p = t->c + o + sizeof(Str);
+}
+
+static bool words(Twins *t, u64 o, u64 size) { return !t->compare || memcmp(t->b + o, t->c + o, size) == 0; }
+
+// n values of one type, `step` words apart. What has something inside becomes a job.
+static bool twins(Twins *t, Desc *d, u64 o, i64 n, i64 step) {
+    while (d->kind == K_OPT && !boxed(d->args[0])) d = d->args[0];
+    if (scalar(d)) {
+        if (step == 1) return words(t, o, 8 * (u64)n);
+        for (i64 i = 0; i < n; i++, o += 8 * (u64)step)
+            if (!words(t, o, 8)) return false;
+        return true;
+    }
+    for (i64 i = 0; i < n; i++, o += 8 * (u64)step) {
+        i64 to = follow(t, o);
+        if (to < 0) return false;
+        if (to == 0 || d->kind == K_BIG) continue;
+        if (d->kind == K_STR) text_at(t, (u64)to);
+        else if (!later(d, (u64)to, 0)) return false;
+    }
+    return true;
+}
+
+static bool inside(Twins *t, Desc *d, u64 o) {
+    switch (d->kind) {
+    case K_STR:
+        text_at(t, o);
+        return true;
+    case K_OPT:
+        return twins(t, d->args[0], o, 1, 1);
+    case K_LIST: {
+        List *l = (List *)(t->c + o);
+        if (!words(t, o + offsetof(List, len), 8)) return false;
+        i64 data = follow(t, o + offsetof(List, data));
+        if (data <= 0) return data == 0;
+        if (l->esz != 8) return words(t, (u64)data, (u64)(l->len * l->esz));
+        return twins(t, d->args[0], (u64)data, l->len, 1);
+    }
+    case K_SET:
+    case K_MAP: {
+        MapHead *m = (MapHead *)(t->c + o);
+        if (!words(t, o, offsetof(MapHead, es)) || !words(t, o + offsetof(MapHead, dead), 8)) return false;
+        i64 es = follow(t, o + offsetof(MapHead, es)), step = d->kind == K_MAP ? 2 : 1;
+        if (es <= 0) return es == 0;
+        if (!t->compare) follow(t, o + offsetof(MapHead, idx)); // the index follows from the entries
+        for (i64 k = 0; k < step; k++)
+            if (!twins(t, d->args[k], (u64)es + 8 * (u64)k, m->n, step)) return false;
+        return true;
+    }
+    case K_TUPLE:
+    case K_STRUCT:
+        for (i64 i = 0; i < d->n; i++)
+            if (!twins(t, d->kind == K_TUPLE ? d->args[i] : d->args[2 + 2 * i], o + 8 * (u64)i, 1, 1)) return false;
+        return true;
+    case K_ENUM: {
+        if (!words(t, o, 8)) return false;
+        Variant *k = (Variant *)d->args[1 + AT(t->c, o)];
+        for (i64 i = 0; i < k->n; i++)
+            if (!twins(t, k->args[i], o + 8 * (u64)(1 + i), 1, 1)) return false;
+        return true;
+    }
+    }
+    return true;
+}
+
+static bool all_of(Twins *t, Desc *d) {
+    while (d->kind == K_OPT && !boxed(d->args[0])) d = d->args[0];
+    jobs.n = 0;
+    bool ok = inside(t, d, 0);
+    while (ok && jobs.n) {
+        Job j = jobs.p[--jobs.n];
+        ok = inside(t, j.d, j.v);
+    }
+    shrink((void **)&jobs.p, &jobs.cap);
+    return ok;
+}
+
+bool store_clone(Desc *d, u64 v, u64 *out) {
+    Twins t = {.b = store_block(d, v)};
+    if (!t.b) {
+        *out = v;
+        return true;
+    }
+    if (!(t.c = store_alloc(t.size = store_room(t.b)))) return false;
+    memcpy(t.c, t.b, t.size);
+    if (!all_of(&t, d)) {
+        store_free(t.c);
+        return false;
+    }
+    *out = (u64)t.c;
+    return true;
+}
+
+bool store_same(Desc *d, u64 v, u64 clone) {
+    Twins t = {.b = store_block(d, v), .c = store_block(d, clone), .compare = true};
+    if (!t.b || !t.c) return v == clone;
+    t.size = store_room(t.c);
+    return all_of(&t, d);
 }

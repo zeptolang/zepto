@@ -10,6 +10,23 @@ struct Part {
         self.marks.append(t)
         self.qty += 1
     }
+
+    fn touch(self, d: Doc, t: str) { # changes the row that it is a part of, in the middle of its own change
+        self.marks.append(t)
+        d.tags.append(t)
+    }
+
+    fn there_and_back(self, d: Doc, n: int) { # the second change begins while the row holds another text of the same length
+        if len(self.marks) == 0 { return }
+        let was = self.marks[0]
+        self.marks[0] = "#" * len(was)
+        d.parts[n].marks[0] = was
+    }
+
+    fn nothing(self, t: str) {
+        self.marks.append(t)
+        self.marks.pop()
+    }
 }
 
 enum State { New, Named(str), Pair(int, [str]) }
@@ -31,6 +48,12 @@ table Doc {
     seen: {str} = set()
     state: State = New
     total: big = big(0)
+    flags: [bool] = []
+    pair: (int, [int]) = (0, [])
+    maybe: [int?] = []
+    tally: {str: int} = {}
+    nums: [int] = []
+    ints: {int: int} = {}
     unique(team_id, title)
 }
 
@@ -63,6 +86,35 @@ fn one(o: Op) -> str {
     if k == "tag" { doc(o.id).tags.append(o.s) }
     if k == "tag at" { doc(o.id).tags[o.n] = o.s * o.m }
     if k == "tags" { doc(o.id).tags = [f"{o.s}{i}" for i in range(o.n)] }
+    if k == "same tag" { doc(o.id).tags[o.n] = doc(o.id).tags[o.n] }
+    if k == "swap" {
+        let d = doc(o.id)
+        d.tags[0], d.tags[o.n] = d.tags[o.n], d.tags[0]
+    }
+    if k == "reverse" { doc(o.id).tags.reverse() }
+    if k == "touch" { doc(o.id).parts[o.n].touch(doc(o.id), o.s) }
+    if k == "nothing" { doc(o.id).parts[o.n].nothing(o.s) }
+    if k == "there" { doc(o.id).parts[o.n].there_and_back(doc(o.id), o.n) }
+    if k == "tally" { doc(o.id).tally[o.s] = o.n }
+    if k == "num" { doc(o.id).nums.append(o.n) }
+    if k == "num at" { doc(o.id).nums[o.n] = o.m }
+    if k == "num pop" { return str(doc(o.id).nums.pop()) }
+    if k == "int" { doc(o.id).ints[o.n] = o.m }
+    if k == "int pop" { return str(doc(o.id).ints.pop(o.n)) }
+    if k == "by at" { doc(o.id).by[o.s][0] = o.n }
+    if k == "part swap" {
+        let d = doc(o.id)
+        d.parts[0], d.parts[o.n] = d.parts[o.n], d.parts[0]
+    }
+    if k == "flag" { doc(o.id).flags.append(o.n % 2 == 0) }
+    if k == "flag at" { doc(o.id).flags[o.n] = o.m % 2 == 0 }
+    if k == "pair" { doc(o.id).pair = (o.n, [o.m, o.n]) }
+    if k == "maybe" { doc(o.id).maybe.append(if o.n == 0 { none } else { o.n }) }
+    if k == "maybe at" { doc(o.id).maybe[o.n] = if o.m == 0 { none } else { o.m } }
+    if k == "by again" {
+        let d = doc(o.id)
+        d.by[o.s] = d.by.pop(o.s)
+    }
     if k == "untag" { return doc(o.id).tags.pop() }
     if k == "sort" { doc(o.id).tags.sort() }
     if k == "by" { doc(o.id).by[o.s] = [o.n] }

@@ -3,7 +3,7 @@
 be written while the service runs. A player never crashes or hangs, and what it plays is the beginning of the whole run.
 
   python3 native/rt/test_replay/damage.py --zc build/zc-mac [--n 60] [--seed 1]"""
-import argparse, concurrent.futures as futures, glob, http.client, json, os, random, re, shutil, signal, subprocess, sys, tempfile, time
+import argparse, atexit, concurrent.futures as futures, glob, http.client, json, os, random, re, shutil, signal, subprocess, sys, tempfile, time
 ap = argparse.ArgumentParser(); ap.add_argument("--zc", required=True); ap.add_argument("--n", type=int, default=60); ap.add_argument("--seed", type=int, default=1); A = ap.parse_args()
 here = os.path.dirname(os.path.abspath(__file__)); rt = os.path.dirname(here); w = tempfile.mkdtemp(prefix="replay-damage-"); rnd = random.Random(A.seed); bad = 0
 def check(ok, what, more=""):
@@ -15,6 +15,7 @@ def port():
     s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close(); return p
 def serve(rec, data, n, mb="4", between=None, size=1500):
     p = port(); srv = subprocess.Popen([app, str(p), data, "http://127.0.0.1:1"], env={"ZEPTO_RECORD": rec, "ZEPTO_RECORD_MB": mb, "PASSWORD_MIN_LENGTH": "8", "SERVICE_PASSWORD": "Env-Pass-9"}, cwd=w, stdout=subprocess.DEVNULL, stderr=open(rec.replace("/", "_").join((w + "/", ".err")), "w"))
+    atexit.register(lambda: srv.poll() is None and srv.kill()) # a check that fails must not leave it behind
     for _ in range(400):
         try: socket.create_connection(("127.0.0.1", p), 1).close(); break
         except OSError: time.sleep(0.01)

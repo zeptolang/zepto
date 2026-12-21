@@ -493,12 +493,13 @@ fn rp_masked(name: str) -> bool {
 # The values that must not be shown: by their names, and the tokens that the run made.
 struct RpSecrets {
     masked: bool  # also those that the recording masks
+    deep: bool = false  # in a place where the recording masks nothing
     found: {str} = set()
     passwords: [str] = []  # as the recording has them
 
     fn add(self, name: str, v: str) {
         if rp_masked(name) and v not in self.passwords { self.passwords.append(v) }
-        if not rp_secret(name) or (rp_masked(name) and not self.masked) { return }
+        if not rp_secret(name) or (rp_masked(name) and not self.masked and not self.deep) { return }
         for x in [v, rp_unescape(v)] {
             if len(x) >= 4 and x not in ["true", "false", "null", "none"] { self.found.add(x) }
         }
@@ -508,7 +509,12 @@ struct RpSecrets {
         match j {
             JStr(s) => {
                 self.add(name, s)
-                if s[:1] in ["{", "["] { self.text(s) }
+                if s[:1] in ["{", "["] {
+                    let was = self.deep
+                    self.deep = true
+                    self.text(s)
+                    self.deep = was
+                }
             }
             JInt(n) => { if rp_secret_number(name) { self.add(name, str(n)) } }
             JList(xs) => { for x in xs { self.json(name, x) } }
@@ -567,9 +573,11 @@ struct RpSecrets {
     # /reset/abc of the route /reset/{token}
     fn path(self, path: str, route: str) {
         let names = route.split(" ")[-1].split("/")
+        self.deep = true
         for i, v in enumerate(path.split("?")[0].split("/")) {
             if i < len(names) and names[i].startswith("{") { self.add(names[i][1:len(names[i]) - 1], v) }
         }
+        self.deep = false
     }
 
     fn headers(self, head: str) {

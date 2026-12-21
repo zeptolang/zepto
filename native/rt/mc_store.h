@@ -1198,8 +1198,9 @@ static Str *mc_conflict(Table *t, Row r) {
 
 // --- the start: from the tables that data_open has read ---
 
-void mc_open(i64 workers) {
-    i64 r = rt_os == 0 ? sys_linux(222, 0, (i64)MC_SIZE, 3, 0x4021, -1, 0) : sys_darwin(197, 0, (i64)MC_SIZE, 3, 0x1001, -1, 0);
+void mc_open(i64 workers, i64 huge) { // huge: 1 a wish for large pages, 2 and private memory, which only threads can share (Linux)
+    i64 r = rt_os == 0 ? sys_linux(222, 0, (i64)MC_SIZE, 3, huge == 2 ? 0x4022 : 0x4021, -1, 0) : sys_darwin(197, 0, (i64)MC_SIZE, 3, 0x1001, -1, 0);
+    if (huge && rt_os == 0 && r > 0) sys_linux(233, r, (i64)MC_SIZE, 14, 0, 0, 0);
     if (r < 0 && r > -4096) failc("cannot reserve the shared memory");
     M = (McCtl *)r;
     M->top = (sizeof(McCtl) + 65535) & ~(u64)65535;

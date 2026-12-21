@@ -798,7 +798,7 @@ typedef struct LoopSaved {
 // Prototype (mc-proto, mc_store.h): several worker processes, one writer at a time, readers on snapshots.
 extern bool mc_on, mc_locked, mc_opt, mc_restarting;
 extern i64 mc_mode, mc_me, mc_pos;
-void mc_open(i64 workers);
+void mc_open(i64 workers, i64 huge);
 void mc_begin(i64 mode);
 void mc_end(void);
 i64 mc_batch(i64 (*sync)(const u8 *p, i64 n));
@@ -3576,7 +3576,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
         mc_arenas = mc_env("ZEPTO_MC_ARENA", 1);
         for (i64 i = 0; i < 256; i++) mc_score[i] = 8;
         listen_on(port, host);
-        mc_open(workers);
+        mc_open(workers, mc_env("ZEPTO_MC_HUGE", 0));
         mc_pipe(MC_JPIPE_R, 0);
         for (i64 i = 0; i < workers; i++) mc_pipe(MC_PIPE_R, i);
         mc_respawn = mc_env("ZEPTO_MC_RESPAWN", 0);
@@ -3622,6 +3622,8 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
             mct_start(workers);
             while (__atomic_load_n(&mct_alive, __ATOMIC_SEQ_CST) > 0) {
                 usleep(20000);
+                for (i64 i = 0; L && i < workers && __atomic_load_n(&mct_alive, __ATOMIC_SEQ_CST) < workers; i++) // one of them got the signal to stop: all get it
+                    sc(131, 0, sc(172, 0, 0, 0, 0, 0, 0, 0), mc_get(MC_PID, i), 15, 0, 0, 0);
                 if (sc(173, 39, 0, 0, 0, 0, 0, 0) == 1) sys_exit(1);
             }
             sys_exit(0);

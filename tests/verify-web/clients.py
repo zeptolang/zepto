@@ -6,8 +6,8 @@
 
     python3 tests/verify-web/clients.py SERVICE... [--only half|many|slow] [--conns 2000]
 
-CLIENTS FAILED if a client that reads nothing costs more than 0.15 s of CPU time in a second, if one that reads 64 bytes a
-second is still there after 180 s, or if a connection is of no use after a slow answer."""
+CLIENTS FAILED if a client that reads nothing costs more than 0.15 s of CPU time in a second, if one that reads 300 bytes a
+second is still there after 190 s, or if a connection is of no use after a slow answer."""
 import ctypes, os, re, resource, shutil, signal, socket, subprocess, sys, tempfile, threading, time
 
 class Svc:
@@ -63,33 +63,36 @@ def many(exe, n):
             out.append("%d idle: %.0f us (CPU %.0f)" % (k, (time.time() - t) / 3000 * 1e6, (s.cpu() - u) / 3000 * 1e6))
         print("  many: one request with " + ", ".join(out), flush=True)
 
+def sockets(p):
+    """How many sockets the service has: a client that does not read does not see that its connection is closed."""
+    if sys.platform != "darwin": return sum(os.readlink("/proc/%d/fd/%s" % (p.pid, f)).startswith("socket:") for f in os.listdir("/proc/%d/fd" % p.pid))
+    b = (ctypes.c_uint32 * 512)(); k = ctypes.CDLL("/usr/lib/libproc.dylib").proc_pidinfo(p.pid, 1, ctypes.c_uint64(0), b, 2048)
+    return sum(b[i + 1] == 2 for i in range(0, k // 4, 2))
+
 def slow(exe):
-    with Svc(exe) as s:
-        res, t0 = {}, time.time()
-        def closed(c):  # without reading what has come: is the service's end gone?
-            try: c.send(b""); return False
-            except OSError: return True
-        def reader(name, req, size, gap, until):
-            c = s.conn(4096); c.settimeout(5); got = 0
-            threading.Thread(target=lambda: snd(c, req), daemon=True).start()
-            end = "still open"
-            while time.time() - t0 < until:
-                time.sleep(gap)
-                try: b = c.recv(size)
-                except socket.timeout: continue
+    res, name = {}, os.path.basename(exe)
+    def snd(c, req):
+        try: c.sendall(req)
+        except OSError: pass
+    def reader(what, size):  # size bytes a second
+        with Svc(exe) as s:
+            time.sleep(0.5); none = sockets(s.p); c = s.conn(4096); c.settimeout(0.2); got, end, t0 = 0, "still open", time.time()
+            threading.Thread(target=snd, args=(c, echo(2900000) * 2), daemon=True).start()
+            while time.time() - t0 < 190:
+                time.sleep(1)
+                if time.time() - t0 > 3 and sockets(s.p) <= none: end = "closed"; break
+                try:
+                    if size: got += len(c.recv(size))
+                except socket.timeout: pass
                 except OSError: end = "reset"; break
-                if not b: end = "closed"; break
-                got += len(b)
-            res[name] = (time.time() - t0, got, end); c.close()
-        def snd(c, req):
-            try: c.sendall(req)
-            except OSError: pass
-        def after():  # 2.9 MB in 130 s, then another request
-            c = s.conn(65536); c.settimeout(5); c.sendall(echo(2900000)); want = 2900000; got = b""; n = 0
+            res[what] = (time.time() - t0, got, end); c.close()
+    def after():  # 2.9 MB in 130 s, then another request
+        with Svc(exe) as s:
+            c = s.conn(65536); c.settimeout(5); c.sendall(echo(2900000)); want, n, t0 = 2900000, 0, time.time()
             try:
                 while n < want:
-                    if time.time() - t0 > 130 * n / want: b = c.recv(20000); n += len(b)
-                    else: time.sleep(0.05); continue
+                    if time.time() - t0 < 130 * n / want: time.sleep(0.05); continue
+                    b = c.recv(20000); n += len(b)
                     if not b: res["after"] = (time.time() - t0, n, "cut off"); return
                 c.settimeout(3); time.sleep(3)
                 while True:
@@ -97,13 +100,14 @@ def slow(exe):
                     except socket.timeout: b = b"timeout"
                     if not b or b"HTTP/1.1 200" in b: break
                 res["after"] = (time.time() - t0, n, "used again" if b else "closed right after the answer")
-            except OSError as e: res["after"] = (time.time() - t0, n, "reset")
-        ts = [threading.Thread(target=reader, args=x) for x in (("nothing", echo(2900000) * 2, 1, 1e9 and 60, 190), ("64 bytes a second", echo(2900000) * 2, 64, 1, 190), ("20 KB a second", echo(2900000) * 2, 20000, 1, 190))] + [threading.Thread(target=after)]
-        for t in ts: t.start()
-        for t in ts: t.join()
-        for k, v in res.items(): print("  slow, %-18s %5.1f s, %8d bytes read: %s" % (k + ":", *v), flush=True)
-        if res["64 bytes a second"][2] == "still open": bad.append("%s: 64 bytes a second hold a connection" % os.path.basename(exe))
-        if res["after"][2] != "used again": bad.append("%s: after an answer of 130 s: %s" % (os.path.basename(exe), res["after"][2]))
+            except OSError: res["after"] = (time.time() - t0, n, "reset")
+    ts = [threading.Thread(target=reader, args=x) for x in (("nothing", 0), ("300 bytes a second", 300), ("20 KB a second", 20000))] + [threading.Thread(target=after)]
+    for t in ts: t.start()
+    for t in ts: t.join()
+    for k, v in res.items(): print("  slow, %-18s %5.1f s, %8d bytes read: %s" % (k + ":", *v), flush=True)
+    for k in ("nothing", "300 bytes a second"):
+        if res[k][2] == "still open": bad.append("%s: %s holds a connection" % (name, k))
+    if res["after"][2] != "used again": bad.append("%s: after an answer of 130 s: %s" % (name, res["after"][2]))
 
 a = sys.argv[1:]; n = 2000; only = ""
 if "--conns" in a: i = a.index("--conns"); n = int(a[i + 1]); del a[i:i + 2]

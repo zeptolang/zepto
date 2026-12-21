@@ -773,6 +773,8 @@ typedef struct Conn {
     i64 served;  // requests answered
     i64 t0;      // when the request being read began (0: none yet), for net/http's read timeouts
     i64 idle_at; // when the last answer was made
+    i64 due;     // when the client has to have taken what is written, or 0 if it does not have to be waited for
+    i64 paid;    // bytes that it took and that have not moved due yet
     bool body_wait; // the head has come, the body not yet
     bool isch_wait; // body_wait for a chunked body
     i64 body_need; // bytes remaining for the current body (CL: exact, chunked: hint)
@@ -2743,6 +2745,7 @@ static bool serve_one(Conn *c) {
         return true;
     }
     // Route suspended (rt_wait / sleep / send): freeze pipelining on c until it finishes.
+    c->due = 0; // while it runs nobody waits for the client
     return false;
 }
 
@@ -2778,6 +2781,8 @@ static bool flush_conn(Conn *c) {
         i64 w = L ? sc(206, 0, c->fd, (i64)(c->out.p + c->sent), c->out.n - c->sent, 0x4000, 0, 0) : sys_write(c->fd, c->out.p + c->sent, c->out.n - c->sent);
         if (w == -EINTR_) continue;
         if (again(w)) {
+            i64 most = now_s() + 120;
+            if (!c->due || c->due > most) c->due = most;
             poll_conn(c, c->poll_r, true, false);
             return true;
         }
@@ -2786,9 +2791,17 @@ static bool flush_conn(Conn *c) {
             return false;
         }
         c->sent += w;
-        c->idle_at = now_s(); // a client that takes an answer slowly is not idle
+        // A KB that is taken gives a second more: who reads 1 KB/s gets a long answer to its end, who takes a few bytes
+        // now and then does not hold the connection for ever.
+        if (c->due) c->paid += w, c->due += c->paid >> 10, c->paid &= 1023;
     }
-    if (c->poll_w && c->t0) c->t0 = now_s(), c->deadline = c->t0 + (c->body_wait ? 60 : 10); // the next request is read from now on
+    if (c->due) { // the next request is waited for, or read, from now on
+        i64 now = now_s();
+        c->due = c->paid = 0;
+        if (c->t0) c->t0 = now;
+        else c->idle_at = now;
+        c->deadline = now + (!c->t0 ? 120 : c->body_wait ? 60 : 10);
+    }
     c->out.n = 0, c->sent = 0;
     if (c->out.cap > 1 << 16) c->out = (Buf){0};
     if (c->poll_w) poll_conn(c, c->poll_r || !c->active, false, false); // on_read may have left it alone
@@ -3501,7 +3514,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
             if (i >= nconns) continue;
             Conn *c = conns[i];
             if (c->active || c->qhead) continue;
-            if (c->linger ? ms >= c->linger : now > (c->out.n > c->sent && !c->hold ? c->idle_at + 120 : c->deadline)) conn_close_ptr(c);
+            if (c->linger ? ms >= c->linger : now > (c->due && !c->hold ? c->due : c->deadline)) conn_close_ptr(c);
         }
     }
     sync_and_flush();

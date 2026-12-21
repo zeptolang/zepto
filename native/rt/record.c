@@ -213,6 +213,7 @@ static struct {
     u64 envs[64];        // hashes of names that are in this log
     i64 nenvs;
     u64 seen[4096];      // hashes of file contents that a player of this log knows
+    i64 turn;            // the time at which this turn of the loop first asked for it, or 0
     i64 date, told, same; // the second in the last Date header; the time that the log knows, and how often it was given since
 } w;
 enum { PRO_MAX = 1 << 20 };
@@ -339,13 +340,15 @@ static void put_str(Str *s) {
     put_small(&b), put(s->p, s->len);
 }
 
-static i64 server_ms(void) {
-    i64 was = rec_run;
-    rec_run = 0;
-    i64 ms = now_ms_();
-    rec_run = was;
+static i64 server_ms(void) { // once in a turn of the loop: it is a system call
+    if (!w.turn) {
+        i64 was = rec_run;
+        rec_run = 0;
+        w.turn = now_ms_();
+        rec_run = was;
+    }
     w.same = 0;
-    return w.told = ms;
+    return w.told = w.told > w.turn ? w.told : w.turn;
 }
 
 static void event(int kind, u64 a, bool with_a) {
@@ -791,6 +794,7 @@ void rec_start(void) {
 }
 
 void rec_turn(bool busy) {
+    w.turn = 0;
     if (w.pos <= w.log_max || (busy && w.pos <= 2 * w.log_max) || w.pro_big || !w.serving) {
         if (w.pro_big && w.pos > w.limit) rec_abort(S("the folder is full, and what the program did before serve() is too long to begin a new log with"));
         return;

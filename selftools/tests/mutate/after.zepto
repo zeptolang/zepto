@@ -74,12 +74,12 @@ test "a name is taken once" {
 # the request passes with and without the check; the call after it is none of the route
 test "a request, then the function itself" {
     two()
-    assert call("GET", "/tags/1", token="ann").status == 200
     assert call("GET", "/tags/1/name", token="ann").body == "red"
     assert call("GET", "/tags/9", token="ann").status == 404
     assert call("GET", "/tags/9/name", token="ann").status == 404
     assert call("GET", "/tags/1", token="eve").status == 401
     assert call("DELETE", "/tags/1", token="bob").status == 403
+    assert call("GET", "/tags/1", token="ann").status == 200  # the last one before the call below
     let why = ""
     try {
         own(User.get(2)!, 1)

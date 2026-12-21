@@ -75,7 +75,7 @@ def main():
         lines, out = r.stdout.splitlines(), []
         if r.returncode not in (0, 1) or not lines: return 0, 1, 0, [f"zcheck ended with {r.returncode}: {r.stderr[-300:]}"]
         for l in lines[:-1]:
-            for d, item in dumps.items(): l = l.replace(d + ":", f"{item}:")
+            for d, item in dumps.items(): l = l.replace(d + ":", f"{item if isinstance(item, str) else f'random {item[1][0]}..'}:")
             out.append(l)
         n = [int(w) for w in lines[-1].replace(",", "").split() if w.isdigit()]
         if not keep:

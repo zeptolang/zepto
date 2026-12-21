@@ -89,12 +89,18 @@ def sameEvent (killed : List Nat) (y : Sym) (s t : Op) : Except String (Option S
     else .error s!"call differs: {repr f} {repr (args.mapM y.ofS)} {repr pos} / {repr f'} {repr (args'.mapM y.ofT)} {repr pos'}"
   | s, t => .error s!"not the same: {repr s} / {repr t}"
 
-/-- A guard of the target that cannot fail: the same was checked before. -/
-def known? (y : Sym) : Op → Bool
-  | .guard c _ _ _ => match y.ofT c with
-    | some v => let (u, b) := normCond v; y.knows u (!b)
-    | none => false
-  | _ => false
+/-- What is known of an operation of the target: `some false`: a guard that cannot fail, as the same was checked before; `some true`:
+one that fails. -/
+def tGuard (y : Sym) : Op → Option Bool
+  | .guard c sym _ _ => match (y.ofT c).map normCond with
+    | some (u, b) => if y.knows u (!b) then some false else if y.knows u b && noret sym then some true else none
+    | none => none
+  | _ => none
+
+/-- A guard that fails is a call of its function. -/
+def Op.failing : Op → Op
+  | .guard _ sym args pos => .call (some sym) args none pos
+  | op => op
 
 /-- `walk` gives the cut points at which both programs arrive, with what is known there, or an error. The source stands at
 operation p of block i with `sops` and `sx` before it; `moved`: it made a step since the last cut point (it must: a target that only turns
@@ -123,7 +129,10 @@ def walk (S T : Prog) (cut : Nat → Option (Nat × Nat)) : Nat → Bool → Sym
     match tops with
     | .set d e :: r =>
       walk S T cut n moved { y with t := match y.ofT e with | some v => y.t.insert d v | none => y.t.erase d } i p sops sx r tx
-    | op :: r => if known? y op then walk S T cut n moved y i p sops sx r tx else match alone () with
+    | op :: r => match tGuard y op with
+      | some false => walk S T cut n moved y i p sops sx r tx
+      | some true => walk S T cut n moved y i p sops sx [op.failing] .trap
+      | none => match alone () with
       | some x => x
       | none => match sops with
         | [] => .error s!"block {i} of the source ends, the target goes on with {repr op}"

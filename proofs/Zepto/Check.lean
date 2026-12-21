@@ -92,12 +92,16 @@ def checkArm (f : Fn) : Except String Unit := do
   let params := (argLocs inLoc (f.params.map fun p => f.after.float[p]!)).zip (f.params.map Term.reg)
   -- a register that is read before it is written holds whatever its home holds
   let mut rel := params ++ keptLocs.map fun l => (l, Term.reg (keptReg l))
-  let mut facts := []
-  for r in live[0]!.toList do if !f.params.contains r then
-    match rel.lookup (home r) with
-    | some t => facts := (r, t) :: facts
-    | none => rel := (home r, .reg r) :: rel
-  cuts := cuts.set! entryT (some { at_ := (n, 0), facts, rel })
+  let junk := live[0]!.toList.filter fun r => !f.params.contains r
+  for r in junk do if (rel.lookup (home r)).isNone then rel := (home r, .reg r) :: rel
+  let entry : Cut := { at_ := (n, 0), rel }
+  cuts := cuts.set! entryT (some entry)
+  if !junk.isEmpty then  -- that is, after the parameters went to their homes
+    let es ← walk S T cuts.pos fuel false entry.start n 0 [] (.jmp 0) [] T.blocks[entryT]!.exit
+    let facts := match es with
+      | (_, y) :: _ => junk.filterMap fun r => match y.getT (home r) with | some t => if t = .reg r then none else some (r, t) | none => none
+      | [] => []
+    cuts := cuts.set! entryT (some { entry with facts })
   checkAll S T cuts
 
 end Zepto

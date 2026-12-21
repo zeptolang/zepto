@@ -1,4 +1,4 @@
-import Std.Tactic.BVDecide
+import Std.Data.HashMap
 namespace Zepto
 
 abbrev W := BitVec 64

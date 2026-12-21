@@ -123,9 +123,6 @@ fn constant_globals(g: NG) -> {str} {
         w.expr(ev.x)
         w.block(ev.body)
     }
-    for t in p.tests {
-        w.block(t.body)
-    }
     for d in field_defaults(g) {
         w.expr(d)
     }

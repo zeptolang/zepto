@@ -1,0 +1,29 @@
+# Regression for constant_globals / ROUTE_READS parity with Go:
+# Go clears prog.Tests before nativeLower/globalsOf (tests never run in a built binary),
+# while `every` blocks do run and mutate globals.
+let only_in_test = 1
+let in_every = 0
+
+test "mutates only_in_test" {
+    only_in_test = 2
+}
+
+every 3600 {
+    in_every += 1
+}
+
+route GET "/const" () -> int {
+    return only_in_test
+}
+
+route GET "/mut" () -> int {
+    return in_every
+}
+
+route GET "/ev" () -> Events {
+    send(only_in_test)
+}
+
+fn main() {
+    serve(port=8080, data="data")
+}

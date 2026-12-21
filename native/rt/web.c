@@ -337,6 +337,38 @@ static List *split(Str *s, u8 sep) {
 
 static Str *item(List *l, i64 i) { return ((Str **)l->data)[i]; }
 
+// The place of key among the n that were numbered so far, or -1 if it is new and gets the number n. The first few are
+// compared, then a map finds them.
+typedef struct Keys {
+    List *l;
+    void *at;
+} Keys;
+
+static i64 key_place(Keys *ks, Str *key) {
+    static const Desc sd = {K_STR, 0};
+    List *l = ks->l;
+    if (l->len < 16) {
+        for (i64 j = 0; j < l->len; j++)
+            if (strEq(item(l, j), key)) return j;
+    } else {
+        if (!ks->at) {
+            ks->at = map_new((Desc *)&sd, SCAN, ATOMIC);
+            for (i64 j = 0; j < l->len; j++) map_set(ks->at, (u64)item(l, j), (u64)j);
+        }
+        u64 *f = map_find(ks->at, (u64)key);
+        if (f) return (i64)*f;
+        map_set(ks->at, (u64)key, (u64)l->len);
+    }
+    list_push(l, (u64)key);
+    return -1;
+}
+
+static bool too_many_params(Str *s) { // net/url reads at most 10,000
+    i64 n = 1;
+    for (i64 i = 0; i < s->len; i++) n += s->p[i] == '&';
+    return n > 10000;
+}
+
 // url.ParseQuery: false on an error (a bad escape or a semicolon in a key)
 static bool parse_query(Req *q) {
     if (q->rawquery->len == 0) {
@@ -344,7 +376,9 @@ static bool parse_query(Req *q) {
         return true;
     }
     q->qkeys = list_new(0, 8, SCAN), q->qvals = list_new(0, 8, SCAN);
+    if (too_many_params(q->rawquery)) return false;
     bool ok = true;
+    Keys ks = {q->qkeys, 0};
     List *parts = split(q->rawquery, '&');
     for (i64 i = 0; i < parts->len; i++) {
         Str *kv = item(parts, i);
@@ -363,9 +397,7 @@ static bool parse_query(Req *q) {
             ok = false;
             continue;
         }
-        bool seen = false;
-        for (i64 j = 0; j < q->qkeys->len && !seen; j++) seen = strEq(item(q->qkeys, j), ku);
-        if (!seen) list_push(q->qkeys, (u64)ku), list_push(q->qvals, (u64)vu);
+        if (key_place(&ks, ku) < 0) list_push(q->qvals, (u64)vu);
     }
     return ok;
 }
@@ -534,8 +566,10 @@ static void *form(Req *q) {
     if (!strEq(mt, S("application/x-www-form-urlencoded"))) return 0;
     if (!valid_utf8(q->body)) failStatus(400, S("the body is not valid UTF-8"));
     List *keys = list_new(0, 8, SCAN), *vals = list_new(0, 8, SCAN); // vals: a list of values per key
+    if (too_many_params(q->body)) failStatus(400, S("the form could not be read"));
     List *parts = split(q->body, '&');
     bool bad = false;
+    Keys ks = {keys, 0};
     for (i64 i = 0; i < parts->len; i++) {
         Str *kv = item(parts, i);
         if (kv->len == 0) continue;
@@ -549,9 +583,8 @@ static void *form(Req *q) {
             continue;
         }
         if (ku->len == 0) continue;
-        i64 j = 0;
-        while (j < keys->len && !strEq(item(keys, j), ku)) j++;
-        if (j == keys->len) list_push(keys, (u64)ku), list_push(vals, (u64)list_new(0, 8, SCAN));
+        i64 j = key_place(&ks, ku);
+        if (j < 0) j = vals->len, list_push(vals, (u64)list_new(0, 8, SCAN));
         list_push(((List **)vals->data)[j], (u64)vu);
     }
     if (bad) failStatus(400, S("the form could not be read"));
@@ -704,7 +737,8 @@ typedef struct Coro Coro;
 typedef struct RespQ RespQ;
 typedef struct EveryState EveryState;
 
-enum { MAX_HEADER = (1 << 20) + 4096, CHUNK_OUT = 2048 };
+enum { MAX_HEADER = (1 << 20) + 4096, MAX_LINES = 500, CHUNK_OUT = 2048 }; // MAX_LINES: MaxHeaderValueCount of net/http
+enum { OUT_MAX = 1 << 20 }; // with more than this to be written, a connection is not read
 enum { CORO_STACK_SIZE = 4 << 20, CORO_GUARD = 1 << 16, CORO_RESERVE = 1 << 20, CORO_KEEP = 64 << 10, CORO_POOL_MAX = 64 };
 enum { TAG_LISTEN = 1, TAG_WAIT = 2, TAG_SIG = 3 };
 enum { CORO_ROUTE = 0, CORO_EVERY = 1 };
@@ -743,6 +777,9 @@ typedef struct Conn {
     bool isch_wait; // body_wait for a chunked body
     i64 body_need; // bytes remaining for the current body (CL: exact, chunked: hint)
     i64 scanned, nl_from, hl, hj; // how far the head of the request being read has been looked at
+    bool line_seen; // and its first line was good
+    struct Body *body; // the chunked body that is being read; what has come of it is not in in any more
+    i64 body_at, body_limit; // the length of its head, how many bytes of it are kept
     bool last_post; // the last request was a POST (net/http's lastMethod)
     i64 drain;   // bytes of a body still to be read away before the connection is closed
     bool chd;    // a chunked body is read away
@@ -1671,73 +1708,100 @@ static Str *escaped_path(Str *raw, Str *path) {
     return buf_done(&b);
 }
 
+// A chunked body. It is read as it comes, and what was read is not looked at again.
+enum { AT_SIZE = -1, AT_TRAILER = -2, BROKEN = -3, AT_END = -4 };
+
 typedef struct Body {
-    Buf b;      // the body, up to max_body + 1 bytes
+    Buf b;      // the body, up to its limit
     i64 total;  // bytes of the body read in all
+    i64 raw;    // and with the lines between them
+    i64 excess; // of these lines, as net/http counts what is no data
+    i64 left;   // bytes left of a chunk, or what comes next: AT_SIZE (its size line), AT_END (CR LF after it), AT_TRAILER
     bool done, err;
-    i64 resume, left; // when more bytes are needed: where, and the bytes left of a chunk (-1: its size line, -2: the trailer)
 } Body;
 
-// Reads a chunked body from in[from, n): 1 when it is complete (or broken: err), 0 when more bytes are
-// needed. *end is where the request ends, or where the body broke.
-static int chunked(const u8 *p, i64 n, i64 from, Body *body, i64 limit, i64 *end) {
-    i64 i = from;
-    for (;;) {
-        i64 j = i;
-        while (j < n && p[j] != '\n') j++;
-        if (j == n) return j - i > 4096 ? (body->err = true, *end = i + 4096, 1) : (body->resume = i, body->left = -1, 0);
-        i64 e = j;
-        if (e > i && p[e - 1] == '\r') e--;
-        while (e > i && (p[e - 1] == ' ' || p[e - 1] == '\t')) e--; // trailing white space
+// The end of the trailer that begins at p: 0 if more has to come, -1 if it is none. As in net/http it ends with
+// CR LF CR LF within 4,096 bytes.
+static i64 trailer(const u8 *p, i64 n) {
+    if (n < 2) return 0;
+    if (p[0] == '\r' && p[1] == '\n') return 2;
+    i64 e = 4;
+    while (e <= n && e <= 4096 && memcmp(p + e - 4, "\r\n\r\n", 4)) e++;
+    if (e > 4096) return -1;
+    if (e > n) return 0;
+    for (i64 i = 0; i < e - 2;) { // header lines: name, colon, value
         i64 k = i;
-        while (k < e && p[k] != ';') k++; // a chunk extension
-        i64 s = i, t = k;
-        while (t > s && (p[t - 1] == ' ' || p[t - 1] == '\t')) t--;
-        if (t == s || t - s > 16) return body->err = true, *end = i, 1;
-        u64 size = 0;
-        for (i64 x = s; x < t; x++) {
-            i64 h = hexval(p[x]);
-            if (h < 0) return body->err = true, *end = i, 1;
-            size = size * 16 + (u64)h;
-        }
-        if (size > ((u64)1 << 62)) return body->err = true, *end = i, 1;
-        i = j + 1;
-        if (size == 0) { // the trailer: \r\n, or header lines up to an empty one (net/http peeks at 2 bytes first)
-            if (n - i < 2) return body->resume = i, body->left = -2, 0;
-            if (p[i] == '\r' && p[i + 1] == '\n') {
-                body->done = true;
-                *end = i + 2;
-                return 1;
-            }
-            for (;;) {
-                i64 m = i;
-                while (m < n && p[m] != '\n') m++;
-                if (m == n) return body->resume = i, body->left = -2, 0;
-                i64 len = m - i;
-                if (len > 0 && p[m - 1] == '\r') len--;
-                i = m + 1;
-                if (len == 0) {
-                    body->done = true;
-                    *end = i;
-                    return 1;
-                }
-            }
-        }
-        if (n - i < (i64)size + 2) { // what has come of this chunk counts for the limit (io.ReadAll stops there)
-            i64 part = n - i < (i64)size ? n - i : (i64)size;
-            if (body->b.n + part > limit) part = limit - body->b.n > 0 ? limit - body->b.n : 0;
-            if (part > 0) buf_add(&body->b, p + i, part);
-            body->total += n - i < (i64)size ? n - i : (i64)size;
-            return body->resume = i, body->left = (i64)size, 0;
-        }
-        i64 take = (i64)size;
-        if (body->b.n + take > limit) take = limit - body->b.n > 0 ? limit - body->b.n : 0;
-        if (take > 0) buf_add(&body->b, p + i, take);
-        body->total += size;
-        i += size;
-        if (p[i] != '\r' || p[i + 1] != '\n') return body->err = true, *end = i, 1;
-        i += 2;
+        while (p[k] != ':' && p[k] != '\n') k++;
+        if (p[k] != ':' || k == i || !is_tchar(p[i])) return -1;
+        while (p[k] != '\n') k++;
+        i = k + 1;
     }
+    return e;
+}
+
+// Reads on in p[0, n) and returns how many bytes were used; at most limit bytes of the body are kept. It stops when
+// the body is complete (done), broken (err), or when more bytes are needed.
+static i64 chunks(Body *y, const u8 *p, i64 n, i64 limit) {
+    i64 i = 0;
+    while (!y->done && !y->err) {
+        if (y->left > 0) {
+            i64 k = n - i < y->left ? n - i : y->left, keep = limit - y->b.n;
+            if (k == 0) break;
+            if (keep > k) keep = k;
+            if (keep > 0) buf_add(&y->b, p + i, keep);
+            y->total += k, i += k, y->left -= k;
+            if (y->left == 0) y->left = AT_END;
+        } else if (y->left == AT_END) {
+            if (n - i < 2) break;
+            if (p[i] != '\r' || p[i + 1] != '\n') y->err = true;
+            else i += 2, y->left = AT_SIZE;
+        } else if (y->left == AT_TRAILER) {
+            i64 e = trailer(p + i, n - i);
+            if (e == 0) break;
+            if (e < 0) y->err = true;
+            else i += e, y->done = true;
+        } else {
+            i64 j = i, e, k = i;
+            while (j < n && j - i < 4096 && p[j] != '\n') j++;
+            if (j < n && p[j] != '\n') y->err = true; // too long
+            if (j == n || y->err) break;
+            e = j - 1; // the line ends with CR LF, and there is no other CR
+            while (k < j && p[k] != '\r') k++;
+            y->excess += j - i + 1;
+            i64 s = i;
+            if (k != e) y->err = true;
+            while (e > s && (p[e - 1] == ' ' || p[e - 1] == '\t')) e--;
+            for (k = s; k < e && p[k] != ';';) k++; // an extension is not looked at
+            u64 size = 0;
+            if (k == s || k - s > 16) y->err = true;
+            for (i64 x = s; x < k && !y->err; x++) {
+                i64 h = hexval(p[x]);
+                if (h < 0) y->err = true;
+                size = size * 16 + (u64)h;
+            }
+            if (y->err || size > (u64)1 << 62) {
+                y->err = true;
+                break;
+            }
+            i = j + 1;
+            y->excess -= 16 + 2 * (i64)(size < 1 << 30 ? size : 1 << 30);
+            if (y->excess < 0) y->excess = 0;
+            if (y->excess > 16 << 10) y->err = true; // more lines than data
+            y->left = size ? (i64)size : AT_TRAILER;
+        }
+    }
+    y->raw += i;
+    return i;
+}
+
+// Takes what has come of the chunked body of c out of its bytes. True when serve_one can go on: the body is complete,
+// broken, or larger than what is read for a route.
+static bool chunked_on(Conn *c) {
+    Body *y = c->body;
+    u8 *p = c->in.p + c->at + c->body_at;
+    i64 n = c->in.n - c->at - c->body_at, k = chunks(y, p, n, c->body_limit);
+    if (k) memmove(p, p + k, (size_t)(n - k)), c->in.n -= k;
+    return y->done || y->err || c->eof || (y->b.n > max_body && y->raw + n - k > max_body + (1 << 20));
 }
 
 // http.DetectContentType of the first 512 bytes of a body
@@ -2321,7 +2385,7 @@ static bool serve_one(Conn *c) {
         i64 k = 0;
         while (k < 4 && (p[k] == '\r' || p[k] == '\n')) k++;
         c->at += k, p += k, n -= k;
-        c->scanned = c->nl_from = c->hl = c->hj = 0;
+        c->scanned = c->nl_from = c->hl = c->hj = 0, c->line_seen = false;
         c->last_post = false;
         if (k) return true; // read again from there
     }
@@ -2339,11 +2403,12 @@ static bool serve_one(Conn *c) {
         i64 nl = c->nl_from;
         while (nl < n && p[nl] != '\n') nl++;
         c->nl_from = nl;
-        if (nl < n && !line_ok(p, nl > 0 && p[nl - 1] == '\r' ? nl - 1 : nl)) {
+        if (nl < n && !c->line_seen && !line_ok(p, nl > 0 && p[nl - 1] == '\r' ? nl - 1 : nl)) {
             if (shutting && !c->body_wait) return c->closing = true, c->reading = false, true;
             bad_request(c, 400, 0);
             return true;
         }
+        c->line_seen = nl < n;
         if (nl < n && bad_lines(c, p, n, nl + 1)) {
             if (shutting && !c->body_wait) return c->closing = true, c->reading = false, true;
             bad_request(c, 400, 0);
@@ -2376,6 +2441,8 @@ static bool serve_one(Conn *c) {
     i64 i = 0, line = 0;
     const u8 *first_p = 0;
     i64 first_n = 0;
+    Buf fold = {0}; // the value of the last header, if it goes on over several lines
+    bool folds = false;
     while (i < end) {
         i64 j = i;
         while (p[j] != '\n') j++;
@@ -2396,10 +2463,14 @@ static bool serve_one(Conn *c) {
             while (b > a && (lp[b - 1] == ' ' || lp[b - 1] == '\t')) b--;
             Str *t = str_new(lp + a, b - a);
             if (!valid_field_value(t)) return bad_request(c, 400, 0), true;
-            Header *h = &q->h[q->nh - 1];
-            h->value = h->value->len ? rt_cat(rt_cat(h->value, S(" ")), t) : t;
+            if (!folds) fold = (Buf){0}, buf_str(&fold, q->h[q->nh - 1].value);
+            folds = true;
+            if (fold.n) buf_c(&fold, " ");
+            buf_str(&fold, t);
             continue;
         }
+        if (folds) q->h[q->nh - 1].value = buf_done(&fold), folds = false;
+        if (q->nh == MAX_LINES) return bad_request(c, 431, 0), true;
         i64 colon = 0;
         while (colon < ln && lp[colon] != ':') colon++;
         if (colon == ln) return bad_request(c, 400, 0), true;
@@ -2423,6 +2494,7 @@ static bool serve_one(Conn *c) {
         }
         q->h[q->nh].key = spaced ? k : canonical(k), q->h[q->nh].value = v, q->nh++;
     }
+    if (folds) q->h[q->nh - 1].value = buf_done(&fold);
     // the request line: METHOD URI PROTO
     i64 s1 = 0;
     while (s1 < first_n && first_p[s1] != ' ') s1++;
@@ -2502,7 +2574,7 @@ static bool serve_one(Conn *c) {
     Route *r = find_route(q, &allow);
     // the body: all of it for a route (up to max_body + 1 kept), else at most 256 KB are taken in
     i64 limit = r ? max_body + 1 : 0;
-    Body body = {{0}, 0, false, false, 0, 0};
+    Body body = {.left = AT_SIZE};
     const u8 *cl_body_p = 0;
     i64 cl_body_n = 0;
     i64 reqend = end;
@@ -2515,16 +2587,20 @@ static bool serve_one(Conn *c) {
         if (!r && cont) {
             close = true; // the body is never read
         } else {
-            int done = chunked(c->in.p + c->at, n, end, &body, limit, &reqend);
-            if (!done && !c->eof && !(r && body.b.n > max_body && n - end > max_body + (1 << 20))) {
+            if (!c->body) {
+                c->body = rt_alloc(sizeof(Body), SCAN);
+                c->body->left = AT_SIZE, c->body_at = end, c->body_limit = limit;
+            }
+            if (!chunked_on(c)) {
                 c->reading = c->body_wait = c->isch_wait = true;
-                c->body_need = body.left > 0 ? body.left - (n - body.resume) : 0;
+                c->body_need = c->body->left > 0 ? c->body->left : 0;
                 return false;
             }
+            body = *c->body, c->body = 0; // its bytes are gone from in: the next request begins behind the head
+            bool done = body.done || body.err;
+            n = c->in.n - c->at;
             if (!done && !c->eof) { // past the limit: answer() drains 100 MB + body.Close() drains up to 256 KB more
-                reqend = body.resume;
-                i64 partial = body.left > 0 ? (n - body.resume < body.left ? n - body.resume : body.left) : 0;
-                c->ch_left = body.left, c->ch_budget = (i64)(100 << 20) + (256 << 10) + 1 - (body.total - partial - (max_body + 1));
+                c->ch_left = body.left, c->ch_budget = (i64)(100 << 20) + (256 << 10) + 1 - (body.total - (max_body + 1));
                 c->drain = 1, c->hold = c->chd = true; // until the chunks end (keep-alive), break (close) or budget runs out
             } else
             if (!done) body.err = true, reqend = n; // the body ends early
@@ -2589,7 +2665,7 @@ static bool serve_one(Conn *c) {
     if (!r && clen > 0 && !isch && req_close(q))
         waits = false;
     c->at += reqend;
-    c->scanned = c->nl_from = c->hl = c->hj = 0;
+    c->scanned = c->nl_from = c->hl = c->hj = 0, c->line_seen = false;
     c->served++;
     c->last_post = eq_c(q->method, "POST");
     c->t0 = 0, c->idle_at = 0, c->body_wait = c->isch_wait = false, c->body_need = 0;
@@ -2710,10 +2786,12 @@ static bool flush_conn(Conn *c) {
             return false;
         }
         c->sent += w;
+        c->idle_at = now_s(); // a client that takes an answer slowly is not idle
     }
+    if (c->poll_w && c->t0) c->t0 = now_s(), c->deadline = c->t0 + (c->body_wait ? 60 : 10); // the next request is read from now on
     c->out.n = 0, c->sent = 0;
     if (c->out.cap > 1 << 16) c->out = (Buf){0};
-    if (c->poll_w) poll_conn(c, c->poll_r, false, false);
+    if (c->poll_w) poll_conn(c, c->poll_r || (!c->eof && !c->active), false, false);
     if (c->qhead || c->active) return true; // never close/linger while queued answers or active coroutine remain
     if (c->closing && c->drain && !c->eof) return true; // the rest of the body first
     if (c->closing && c->waitclose) { // shut the writing side, read nothing more, close after 500 ms
@@ -2773,49 +2851,20 @@ static void splice_close(Conn *c) {
 
 static void work(Conn *c) {
     if (!c || c->closed || c->active) return;
-    while (c->chd && c->ch_left != 0 && c->ch_budget > 0 && c->ch_left != -3) { // a chunked body (see serve_one)
-        i64 avail = c->in.n - c->at;
-        if (c->ch_left > 0) {
-            i64 k = avail < c->ch_left ? avail : c->ch_left;
-            if (k > c->ch_budget) k = c->ch_budget;
-            c->at += k, c->ch_left -= k, c->ch_budget -= k;
-            if (c->ch_left > 0) break;
-            c->ch_left = -4; // the CR LF after the chunk
-            if (c->ch_budget == 0) break;
-        }
-        if (c->ch_left == -4) {
-            if (c->in.n - c->at < 2) break;
-            bool crlf = c->in.p[c->at] == '\r' && c->in.p[c->at + 1] == '\n';
-            c->at += 2;
-            if (!crlf) { c->ch_left = -3; break; } // broken: closed
-            c->ch_left = -1;
-        }
-        Body b = {{0}, 0, false, false, 0, 0};
-        const u8 *q0 = c->ch_left == -2 ? (const u8 *)"0\r\n" : 0;
-        i64 end = 0;
-        if (q0) { // the trailer: parsed after a size line of 0
-            Buf t = {0};
-            buf_c(&t, "0\r\n");
-            buf_add(&t, c->in.p + c->at, c->in.n - c->at);
-            int r = chunked(t.p, t.n, 0, &b, 0, &end);
-            if (!r) break;
-            c->at += end - 3, c->ch_left = b.err ? -3 : 0;
-            break;
-        }
-        int r = chunked(c->in.p + c->at, c->in.n - c->at, 0, &b, 0, &end);
-        if (r) { c->ch_budget -= b.total, c->at += end, c->ch_left = b.err ? -3 : (c->ch_budget <= 0 ? -1 : 0); break; }
-        i64 partial = b.left > 0 ? (c->in.n - c->at - b.resume < b.left ? c->in.n - c->at - b.resume : b.left) : 0;
-        c->ch_budget -= b.total - partial;
-        c->at += b.resume, c->ch_left = b.left;
-        if (b.left == -1 && b.resume == 0) break; // a size line still to come
+    if (c->chd && c->ch_left != 0 && c->ch_budget > 0 && c->ch_left != BROKEN) { // a chunked body (see serve_one)
+        Body y = {.left = c->ch_left};
+        i64 n = c->in.n - c->at;
+        if (y.left > 0 && n > c->ch_budget) n = c->ch_budget;
+        c->at += chunks(&y, c->in.p + c->at, n, 0), c->ch_budget -= y.total;
+        c->ch_left = y.err ? BROKEN : y.done && c->ch_budget > 0 ? 0 : y.done ? AT_SIZE : y.left;
     }
-    if (c->chd && c->ch_left != 0 && c->ch_budget > 0 && c->ch_left != -3 && !c->eof) {
+    if (c->chd && c->ch_left != 0 && c->ch_budget > 0 && c->ch_left != BROKEN && !c->eof) {
         c->reading = c->body_wait = true, c->t0 = c->t0 ? c->t0 : now_s();
     } else if (c->chd) { // the chunked body is read away: the answer goes
         if (c->ch_left != 0) { // 100 MB + 256 KB (tooBig: closeWriteAndWait) or broken: the answer says Connection: close
             bool was_closing = c->closing || c->stop_read;
-            if (c->qtail) c->qtail->waitclose = c->ch_left != -3, c->stop_read = true;
-            else c->closing = true, c->waitclose = c->ch_left != -3;
+            if (c->qtail) c->qtail->waitclose = c->ch_left != BROKEN, c->stop_read = true;
+            else c->closing = true, c->waitclose = c->ch_left != BROKEN;
             if (!was_closing) splice_close(c);
         }
         c->drain = 0, c->chd = false, c->ch_left = 0;
@@ -2834,9 +2883,11 @@ static void work(Conn *c) {
             c->drain = 0;
         }
     }
-    while (!c->closed && !c->closing && !c->stop_read && !c->drain && !c->active && serve_one(c)) {
-        if (c->out.n - c->sent > 1 << 20) break;
-    }
+    if (c->body && !chunked_on(c)) c->body_need = c->body->left > 0 ? c->body->left : 0;
+    else
+        while (!c->closed && !c->closing && !c->stop_read && !c->drain && !c->active && serve_one(c)) {
+            if (c->out.n - c->sent > OUT_MAX) break;
+        }
     if (c->closed) return;
     if (c->at > 0 && (c->at == c->in.n || c->at > (1 << 16))) { // compact or drop what was used
         i64 rest = c->in.n - c->at;
@@ -2923,6 +2974,10 @@ static void on_read_active(Conn *c, bool err_hup) {
 }
 
 static void on_read(Conn *c) {
+    if (c->out.n - c->sent > OUT_MAX && !c->drain) { // flush_conn reads again when all is written
+        poll_conn(c, false, true, false);
+        return;
+    }
     u8 tmp[65536];
     i64 total_read = 0;
     for (;;) {
@@ -3079,10 +3134,39 @@ static void sync_and_flush(void) {
     }
 }
 
+// Without a free file descriptor a connection stays in the queue and would wake the loop again and again: the socket
+// is left alone for a moment (net/http waits too).
+static i64 listen_again; // when it is looked at again, in ms; 0: it is
+
+static void listen_poll(bool on) {
+    if (L) {
+        EpollEvent ev = {1, TAG_LISTEN};
+        sc(21, 0, poll_fd, on ? 1 : 2, listen_fd, (i64)&ev, 0, 0);
+    } else {
+        i64 e[4];
+        kev_u(e, listen_fd, -1, on ? 1 : 2, TAG_LISTEN); // EV_ADD, EV_DELETE
+        sc(0, 363, poll_fd, (i64)e, 1, 0, 0, 0);
+    }
+}
+
+// As Go does at the start of a program: the soft limit of open files becomes the hard one.
+static void more_files(void) {
+    u64 l[2], per = 0;
+    if (sys_call(163, 194, L ? 7 : 8, (i64)l, 0, 0, 0, 0) < 0 || l[0] >= l[1]) return;
+    u64 want[2] = {l[1], l[1]};
+    if (!L) {
+        i64 n = 4;
+        sys_darwin(274, (i64)"kern.maxfilesperproc", 20, (i64)&per, (i64)&n, 0, 0); // sysctlbyname
+        if (per && want[0] > per) want[0] = per;
+    }
+    sys_call(164, 195, L ? 7 : 8, (i64)want, 0, 0, 0, 0);
+}
+
 static void accept_all(void) {
     for (;;) {
         i64 fd = L ? sc(242, 0, listen_fd, 0, 0, 0x800 | 0x80000, 0, 0) : sc(0, 30, listen_fd, 0, 0, 0, 0, 0);
         if (fd == -EINTR_) continue;
+        if (fd == -24 || fd == -23) listen_poll(false), listen_again = now_ms_() + 50; // EMFILE, ENFILE
         if (fd < 0) return;
         conn_new(fd);
     }
@@ -3193,6 +3277,8 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
     stack_give_n = 0, in_spare = (Buf){0};
     everys_st = 0, neverys = 0;
     shutting = false, stop_expired = false, last_synced = 0;
+    more_files();
+    listen_again = 0;
     listen_fd = -1, poll_fd = -1, sig_fd = -1;
     if (rt_data_open) rt_data_open(data);
     else make_dir(data);
@@ -3248,6 +3334,10 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
         // Compute earliest wakeup deadline across coroutines, every timers, lingering closes, SIGTERM, and queued answers
         i64 wait_ns = 1000000000LL;
         i64 ms_now = now_ms_();
+        if (listen_again && listen_fd >= 0) {
+            if (ms_now >= listen_again) listen_again = 0, listen_poll(true);
+            else if (wait_ns > (listen_again - ms_now) * 1000000LL) wait_ns = (listen_again - ms_now) * 1000000LL;
+        }
         for (i64 i = 0; i < nconns; i++) {
             Conn *c = conns[i];
             if (c->qhead || c->pending_work) { wait_ns = 0; break; }
@@ -3407,7 +3497,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
             if (i >= nconns) continue;
             Conn *c = conns[i];
             if (c->active || c->qhead) continue;
-            if (c->linger ? ms >= c->linger : now > c->deadline) conn_close_ptr(c);
+            if (c->linger ? ms >= c->linger : now > (c->out.n > c->sent && !c->hold ? c->idle_at + 120 : c->deadline)) conn_close_ptr(c);
         }
     }
     sync_and_flush();

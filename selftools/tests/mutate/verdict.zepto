@@ -1,0 +1,210 @@
+# Cases in which the tool once said the wrong thing.
+# expect: 1 check GET /items/{id}: the check `me.role == "reader" and write` is missing
+# expect: 1 check PATCH /items/{id}: the check `i.owner_id != me.id` is missing
+# expect: 1 check PATCH /items/{id}: the check `me.role == "reader" and write` is missing
+# expect: 1 check POST /share: the check `not can_read(me, i)` is missing
+# expect: 2 unique Link: two rows of Link may have the same `code`: `unique` is missing
+# expect: 2 unique User: two rows of User may have the same `name`: `unique` is missing
+# expect: 3 check POST /pay: the check `not fits(me, amount)` is missing
+# expect: 4 always label: what follows `if n > 5` is done always
+# expect: 4 always save: what follows `if not is_dir(dir)` is done always
+# expect: 4 assign own: `write = true` is missing
+# expect: 4 bound fits: `<=` instead of `<` in `amount < 100`
+# expect: 4 filter GET /items/{id}/friends: `Friend.all(item_id=id)` does not look at `item_id`
+# expect: 4 if own: what follows `if i.name == "locked"` is never done
+# expect: 5 sort GET /items/{id}/friends: `us` is not sorted
+# expect: 5 status POST /pay: answers 409 instead of 400
+# expect: 5 status POST /share: answers 409 instead of 400
+# expect: not run: PATCH /items/{id}
+
+table User { name: str unique, role: str = "writer" }
+table Item { owner_id: User.id, name: str }
+table Friend { item_id: int, user_id: User.id }
+table Link { code: str unique, url: str }
+
+struct Money {
+    cents: int
+
+    fn plus(self, other: Money) -> Money {
+        return Money(self.cents + other.cents)
+    }
+
+    fn show(self) -> str {
+        if self.cents == 0 { return "nothing" }
+        return f"{self.cents} cents"
+    }
+}
+
+fn auth(req: Request) -> User {
+    return User.find(name=req.bearer()) ?? fail(401, "log in")
+}
+
+# `write` is false when it is left out, but the function may set it itself
+fn own(me: User, id: int, write: bool = false) -> Item {
+    let i = Item.get(id) ?? fail(404, "no such item")
+    if i.name == "locked" { write = true }
+    if me.role == "reader" and write { fail(403, "you can only read") }
+    if i.owner_id != me.id { fail(403, "not yours") }
+    return i
+}
+
+route GET "/items/{id}" (me: User = auth, id: int) -> Item {
+    return own(me, id)
+}
+
+route DELETE "/items/{id}" (me: User = auth, id: int) {
+    own(me, id, true).delete()
+}
+
+# no test asks this route, and the direct call below is by the owner
+route PATCH "/items/{id}" (me: User = auth, id: int, name: str = body) {
+    let i = own(me, id)
+    i.name = name
+}
+
+# the rows that are sorted are not those that were asked for
+route GET "/items/{id}/friends" (id: int) -> [str] {
+    let us = [User.get(f.user_id)! for f in Friend.all(item_id=id)]
+    us.sort(key=u => u.id)
+    return [u.name for u in us]
+}
+
+fn can_read(me: User, i: Item) -> bool {
+    return i.owner_id == me.id
+}
+
+fn fits(me: User, amount: int) -> bool {
+    return amount < 100
+}
+
+# 400 for a right only where the answer is the one for a row that is not there
+route POST "/share" (me: User = auth, item: int = body) -> str {
+    let i = Item.get(item) ?? fail(400, "no such item")
+    if not can_read(me, i) { fail(400, "no such item") }
+    return i.name
+}
+
+route POST "/pay" (me: User = auth, amount: int = body) -> int {
+    if not fits(me, amount) { fail(400, "too much") }
+    return amount
+}
+
+fn code() -> str {
+    return random_token(4)
+}
+
+route POST "/links" (url: str = body) -> str {
+    return Link.add(code=code(), url=url).code
+}
+
+fn label(n: int) -> str {
+    if n > 5 { return "many" }
+    return "few"
+}
+
+# needs 250 MB, with and without a mistake
+route GET "/big" () -> int {
+    let l = [label(i) + "x" * 1000000 for i in range(250)]
+    return len(l)
+}
+
+# one step that is endless without the rule
+route GET "/line" (n: int(1..1000)) -> int {
+    return len("x" * n) + len([0] * n) + len(list(range(n))) + len("x".rjust(n))
+}
+
+route GET "/power" (n: int(1..1000)) -> int {
+    return len(str(big(3) ** n))
+}
+
+route GET "/money" (n: int) -> str {
+    return Money(n).plus(Money(1)).show()
+}
+
+fn save(dir: str, text: str) -> [str] {
+    if not is_dir(dir) { make_dir(dir) }
+    append_file(dir + "/note", text)
+    return list_dir(dir)
+}
+
+route POST "/notes" (text: str = body) -> [str] {
+    return save("notes/today/", text)
+}
+
+fn no(f: fn() -> str) -> str {
+    try {
+        f()
+    } catch e {
+        return "no"
+    }
+    return "yes"
+}
+
+test "items" {
+    User.add(name="ann")
+    User.add(name="bob")
+    Item.add(owner_id=1, name="cup")
+    for u in [2, 1] {
+        Friend.add(item_id=1, user_id=u)
+    }
+    assert call("GET", "/items/1", token="ann").status == 200
+    assert call("GET", "/items/1", token="bob").status == 403
+    assert call("GET", "/items/9", token="ann").status == 404
+    assert call("GET", "/items/1", token="eve").status == 401
+    assert call("GET", "/items/1/friends").status == 200
+    assert call("POST", "/share", token="ann", body={"item": 1}).body == "cup"
+    assert call("POST", "/share", token="ann", body={"item": 9}).status == 400
+    assert call("POST", "/pay", token="ann", body={"amount": 5}).body == "5"
+    assert own(User.get(1)!, 1).name == "cup"
+    User.add(name="rita", role="reader")
+    assert call("DELETE", "/items/1", token="rita").body.find("only read") > 0
+    assert call("DELETE", "/items/1", token="bob").status == 403
+    assert call("DELETE", "/items/1", token="ann").status == 204 and Item.get(1) == none
+    Item.add(owner_id=1, name="locked")
+    assert call("DELETE", "/items/2", token="rita").status == 403
+}
+
+test "short codes" {
+    for _ in range(300) {
+        assert call("POST", "/links", body={"url": "u"}).status == 200
+    }
+    assert Link.count() == 300 and len(code()) == 4
+}
+
+test "much" {
+    assert call("GET", "/big").body == "250"
+    assert label(9) == "many"
+}
+
+test "one step" {
+    assert call("GET", "/line?n=3").body == "12"
+    assert call("GET", "/line?n=9000000000").status == 400
+    assert call("GET", "/power?n=2").body == "1"
+    assert call("GET", "/power?n=2000000000").status == 400
+    assert call("GET", "/money?n=4").body == "5 cents" and call("GET", "/money?n=-1").body == "nothing"
+}
+
+test "files" {
+    assert call("POST", "/notes", body={"text": "a"}).body == '["note"]'
+    assert call("POST", "/notes", body={"text": "b"}).status == 200
+    assert read_file("notes//today/note") == "ab" and read_file("./notes/today/note") == "ab"
+    assert is_dir("notes") and is_dir("notes/today/") and file_exists("notes") and not is_dir("notes/today/note")
+    make_dir("notes/old/")
+    write_file("notes/z", "")
+    assert list_dir("notes/") == ["old", "today", "z"] and list_dir("notes/old/") == []
+    assert no(() => read_file("notes")) == "no" and no(() => read_file("notes/none")) == "no"
+    assert no(() => ",".join(list_dir("none"))) == "no"
+    remove_file("notes/old")
+    assert not is_dir("notes/old") and is_dir("notes")
+    let why = ""
+    try {
+        write_file("notes/old/a", "x")
+    } catch e {
+        why = e
+    }
+    assert why == "notes/old/a: no such file or directory"
+}
+
+fn main() {
+    serve(port=8080, data="data")
+}

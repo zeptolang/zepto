@@ -1,0 +1,168 @@
+shop.zepto:38  DELETE /items/{id}: the check `i.owner_id != me.id` is missing
+      if i.owner_id != me.id { fail(403, "not yours") }
+  1 test runs this and still passes. What would notice it: somebody who may not do it asks for it and is answered with 403, "not yours"
+
+    test "DELETE /items/{id}: is not for everybody" {
+        # begin like the test "items" (shop.zepto:112)
+        let id = 1  # a row that belongs to somebody else
+        let token = ""  # the login of somebody who may not do this
+        let r = call("DELETE", f"/items/{id}", token=token)
+        assert r.status == 403, r.body
+    }
+
+shop.zepto:88  GET /stats: anybody may do it: `me` = `auth` is missing
+      route GET "/stats" (me: User = auth) -> {str: int} {
+  1 test runs this and still passes. What would notice it: a request without a login (or with a wrong one) is answered with 401, "log in first"
+
+    test "GET /stats: needs a login" {
+        # begin like the test "items" (shop.zepto:112)
+        let r = call("GET", "/stats")
+        assert r.status == 401, r.body
+    }
+
+shop.zepto:61  GET /mine: `Item.all(owner_id=me.id)` does not look at `owner_id`
+      let mine = Item.all(owner_id=me.id)
+  2 tests run this and still pass. What would notice it: somebody else has rows of Item too
+
+    test "GET /mine: somebody else has rows of Item too" {
+        # begin like the test "items" (shop.zepto:112)
+        let token = ""  # a login that may do this
+        let r = call("GET", "/mine", token=token)
+        assert r.status < 300, r.body
+        # and assert here: somebody else has rows of Item too
+    }
+
+shop.zepto:83  POST /pay: answers with Response(status=409) instead of `fail`: what was stored before stays
+      if me.money < i.price { fail(409, "not enough money") }
+  1 test runs this and still passes. What would notice it: after the answer 409 the tables are as before
+
+    test "POST /pay: 409 when it does not fit (2)" {
+        # begin like the test "paying" (shop.zepto:129)
+        let token = ""  # a login that may do this
+        let r = call("POST", "/pay", token=token, body={"item": 1})
+        assert r.status == 409, r.body
+        # and assert here: after the answer 409 the tables are as before
+    }
+
+shop.zepto:21  Item: two rows of Item may have the same (owner_id, name): `unique` is missing
+      unique(owner_id, name)
+  3 tests run this and still pass. What would notice it: a second row with the same values is refused
+
+    test "POST /items: 409 when it does not fit" {
+        # begin like the test "accounts" (shop.zepto:103)
+        let token = ""  # a login that may do this
+        call("POST", "/items", token=token, body=NewItem(name="abc", price=1))
+        let r = call("POST", "/items", token=token, body=NewItem(name="abc", price=1))
+        assert r.status == 409, r.body
+    }
+
+shop.zepto:25  NewItem: `price` takes any value: the rule `int(1..100000)` is missing
+      struct NewItem { name: str(1..40), price: int(1..100000) }
+  2 tests run this and still pass. What would notice it: a request with a wrong value is answered with 400
+
+    test "POST /items: a wrong price is refused" {
+        # begin like the test "items" (shop.zepto:112)
+        let token = ""  # a login that may do this
+        let r = call("POST", "/items", token=token, body=NewItem(name="abc", price=0))
+        assert r.status == 400, r.body
+    }
+
+shop.zepto:26  PATCH /items/{id}: `name` takes any value: the rule `str(1..40)` is missing
+      struct ItemPart { name: str(1..40), sold: bool }
+  1 test runs this and still passes. What would notice it: a request with a wrong value is answered with 400
+
+    test "PATCH /items/{id}: a wrong name is refused" {
+        # begin like the test "items" (shop.zepto:112)
+        let id = 1
+        let token = ""  # a login that may do this
+        let r = call("PATCH", f"/items/{id}", token=token, body={"name": ""})
+        assert r.status == 400, r.body
+    }
+
+shop.zepto:54  GET /items: `sort` takes any value: the rule `str("name" | "price")` is missing
+      route GET "/items" (sort: str("name" | "price") = "name") -> [Item] {
+  1 test runs this and still passes. What would notice it: a request with a wrong value is answered with 400
+
+    test "GET /items: a wrong sort is refused" {
+        # begin like the test "items" (shop.zepto:112)
+        let r = call("GET", "/items?sort=something%20else")
+        assert r.status == 400, r.body
+    }
+
+shop.zepto:55  GET /items: the filter `not i.sold` is missing
+      let items = [i for i in Item if not i.sold]
+  1 test runs this and still passes. What would notice it: there is also an entry that must not show
+
+    test "GET /items: there is also an entry that must not show" {
+        # begin like the test "items" (shop.zepto:112)
+        let r = call("GET", "/items")
+        assert r.status < 300, r.body
+        # and assert here: there is also an entry that must not show
+    }
+
+shop.zepto:83  POST /pay: `<=` instead of `<` in `me.money < i.price`
+      if me.money < i.price { fail(409, "not enough money") }
+  1 test runs this and still passes. What would notice it: the case in which `me.money` is exactly `i.price`
+
+    test "POST /pay: the case in which me.money is exactly i.price" {
+        # begin like the test "paying" (shop.zepto:129)
+        let token = ""  # a login that may do this
+        let r = call("POST", "/pay", token=token, body={"item": 1})
+        assert r.status < 300, r.body
+        # and assert here: the case in which `me.money` is exactly `i.price`
+    }
+
+shop.zepto:56  GET /items: `items` is not sorted
+      items.sort(key=i => if sort == "name" { (i.name, 0) } else { ("", i.price) })
+  1 test runs this and still passes. What would notice it: several entries come in the right order
+
+    test "GET /items: several entries come in the right order" {
+        # begin like the test "items" (shop.zepto:112)
+        let r = call("GET", "/items")
+        assert r.status < 300, r.body
+        # and assert here: several entries come in the right order
+    }
+
+shop.zepto:38  PUT /items/{id}/price: no test runs it, or not this far: 4 changes went unnoticed, such as: the check `i.owner_id != me.id` is missing
+38 changes: 23 noticed, 11 not noticed by the tests that run them, 4 where no test runs (3 tests, 44 runs)
+2 shop.zepto:21 2 unique Item | two rows of Item may have the same (owner_id, name): `unique` is missing |  3
+1 shop.zepto:24 3 rule Login | `name` takes any value: the rule `str(2..20, "[a-z]+")` is missing | accounts 3
+1 shop.zepto:24 3 rule Login | `password` takes any value: the rule `str(4..)` is missing | accounts 3
+1 shop.zepto:25 3 rule NewItem | `name` takes any value: the rule `str(1..40)` is missing | items 2
+2 shop.zepto:25 3 rule NewItem | `price` takes any value: the rule `int(1..100000)` is missing |  2
+2 shop.zepto:26 3 rule PATCH /items/{id} | `name` takes any value: the rule `str(1..40)` is missing |  1
+1 shop.zepto:30 5 status auth | answers 403 instead of 401 | accounts 3
+1 shop.zepto:32 4 none auth | answers 500 instead of 401 when `s == none` | accounts 3
+1 shop.zepto:32 5 status auth | answers 403 instead of 401 | accounts 3
+1 shop.zepto:37 4 none own_item | answers 500 instead of 404 when `Item.get(id)` is none | items 1
+1 shop.zepto:37 5 status own_item | answers 400 instead of 404 | items 1
+1 shop.zepto:38 1 check PATCH /items/{id} | the check `i.owner_id != me.id` is missing | items 1
+3 shop.zepto:38 1 check PUT /items/{id}/price | the check `i.owner_id != me.id` is missing |  0
+2 shop.zepto:38 1 check DELETE /items/{id} | the check `i.owner_id != me.id` is missing |  1
+1 shop.zepto:38 5 status own_item | answers 404 instead of 403 | items 1
+1 shop.zepto:42 5 status POST /users | answers 200 instead of 201 | items 3
+1 shop.zepto:43 3 check POST /users | the check `User.find(name=body.name) != none` is missing | accounts 3
+1 shop.zepto:43 5 status POST /users | answers 400 instead of 409 | accounts 3
+1 shop.zepto:46 2 add POST /users | no row is added to Session | items 3
+1 shop.zepto:50 5 status POST /items | answers 200 instead of 201 | items 2
+2 shop.zepto:54 3 rule GET /items | `sort` takes any value: the rule `str("name" | "price")` is missing |  1
+2 shop.zepto:55 4 filter GET /items | the filter `not i.sold` is missing |  1
+2 shop.zepto:56 5 sort GET /items | `items` is not sorted |  1
+4 shop.zepto:56 4 turned GET /items | the condition `sort == "name"` is turned round |  0
+2 shop.zepto:61 1 filter GET /mine | `Item.all(owner_id=me.id)` does not look at `owner_id` |  2
+1 shop.zepto:67 2 update PATCH /items/{id} | `body.apply(item)` is missing: the change is not stored | items 1
+3 shop.zepto:72 3 check PUT /items/{id}/price | the check `price < 1` is missing |  0
+4 shop.zepto:72 4 bound PUT /items/{id}/price | `<=` instead of `<` in `price < 1` |  0
+3 shop.zepto:72 5 status PUT /items/{id}/price | answers 409 instead of 400 |  0
+3 shop.zepto:73 2 update PUT /items/{id}/price | `item.price` is not stored |  0
+1 shop.zepto:77 2 delete DELETE /items/{id} | `item` is not deleted | items 1
+1 shop.zepto:81 4 none POST /pay | answers 500 instead of 404 when `Item.get(item)` is none | paying 1
+1 shop.zepto:81 5 status POST /pay | answers 400 instead of 404 | paying 1
+1 shop.zepto:82 2 update POST /pay | `i.sold` is not stored | paying 1
+1 shop.zepto:83 3 check POST /pay | the check `me.money < i.price` is missing | paying 1
+2 shop.zepto:83 4 bound POST /pay | `<=` instead of `<` in `me.money < i.price` |  1
+2 shop.zepto:83 2 rollback POST /pay | answers with Response(status=409) instead of `fail`: what was stored before stays |  1
+1 shop.zepto:83 5 status POST /pay | answers 400 instead of 409 | paying 1
+1 shop.zepto:84 2 update POST /pay | `me.money` is not stored | paying 1
+2 shop.zepto:88 1 check GET /stats | anybody may do it: `me` = `auth` is missing |  1
+5 places left alone

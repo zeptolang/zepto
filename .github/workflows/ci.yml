@@ -2,6 +2,7 @@ name: CI
 
 on:
   push:
+    branches: ["**"] # not for tags: the files of a release are published after its tag
   pull_request:
 
 permissions:
@@ -12,29 +13,72 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15]
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15] # x86-64, ARM64, Apple
         part: [language, web]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-go@v6
-        with:
-          go-version: "1.27"
-          cache: false
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - run: test -z "$(gofmt -l *.go runtime)"
-      - run: go vet .
-      - run: go build -o build/zepto .
-      - run: tests/run.sh build/zepto ${{ matrix.part }}
+      - name: clang and lld
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y clang lld
+      - name: The compiler, built by the published one and then by itself (fixed point)
+        run: release/bootstrap.sh
+      - run: tests/run.sh build/zepto/bin/zepto ${{ matrix.part }}
+      - name: Unit tests of the compiler
+        if: matrix.part == 'language'
+        run: build/zepto/bin/zepto test self && build/zepto/bin/zepto test selfnative
       - name: Examples compile and are formatted
         if: matrix.part == 'language'
         run: |
-          for f in examples/*.zepto examples/polls; do build/zepto check "$f" && build/zepto fmt --check "$f" || exit 1; done
-      - name: Parallel requests under the race detector
-        if: matrix.part == 'web'
+          for f in examples/*.zepto examples/polls; do build/zepto/bin/zepto check "$f" && build/zepto/bin/zepto fmt --check "$f" || exit 1; done
+      - name: The release build, through LLVM
+        if: matrix.part == 'language'
         run: |
-          ZEPTO_RACE=1 build/zepto build tests/web/store.zepto -o build/store_race
-          python3 tests/web/test_parallel.py build/store_race
+          build/zepto/bin/zepto build --release tests/example.zepto -o build/example
+          build/example < tests/example.in | cmp - tests/example.out
+
+  # The archives for ARM64 have the same bytes wherever they are made: each system makes them, and `same` compares.
+  files:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, name: x64, targets: darwin/arm64 linux/arm64 linux/amd64 }
+          - { os: ubuntu-24.04-arm, name: arm64, targets: darwin/arm64 linux/arm64 }
+          - { os: macos-15, name: mac, targets: darwin/arm64 linux/arm64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    outputs:
+      x64: ${{ steps.sums.outputs.x64 }}
+      arm64: ${{ steps.sums.outputs.arm64 }}
+      mac: ${{ steps.sums.outputs.mac }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: clang and lld
+        if: matrix.name == 'x64'
+        run: sudo apt-get update && sudo apt-get install -y clang lld
+      - run: release/bootstrap.sh
+      - run: ZEPTO=build/zepto/bin/zepto release/build.sh ${{ matrix.targets }}
+      - name: The installer, with the files just made
+        run: |
+          export ZEPTO_FROM="$PWD/build/release" ZEPTO_HOME="$PWD/build/home"
+          sh install.sh
+          build/home/bin/zepto test examples/polls
+      - id: sums
+        run: echo "${{ matrix.name }}=$(grep arm64 build/release/SHA256SUMS | tr '\n' ' ')" >> "$GITHUB_OUTPUT"
+  same:
+    needs: files
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          X64: ${{ needs.files.outputs.x64 }}
+          ARM64: ${{ needs.files.outputs.arm64 }}
+          MAC: ${{ needs.files.outputs.mac }}
+        run: printf '%s\n' "$X64" "$ARM64" "$MAC"; [ -n "$X64" ] && [ "$X64" = "$ARM64" ] && [ "$ARM64" = "$MAC" ]

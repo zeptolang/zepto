@@ -1,0 +1,8 @@
+# reads lines: "make <password>" prints a hash, "check <hash> <password>" prints true or false
+fn main() {
+    for line in input().split(";") {
+        let w = line.split(" ")
+        if w[0] == "make" { print(hash_password(w[1])) }
+        if w[0] == "check" { print(check_password(w[2], w[1])) }
+    }
+}

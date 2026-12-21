@@ -2,6 +2,7 @@
 #include "desc.h"
 #include "rt.h"
 #include "sys.h"
+#include "table.h"
 
 i64 rt_os; // 0 Linux, 1 macOS
 
@@ -234,8 +235,13 @@ Str *rt_route_trace;
 u64 *rt_trace_stop;
 i64 rt_fail_status, rt_caught_status, rt_fail_has, rt_caught_has;
 
+// While data_open reads stored rows, a failure that would leave it is first shown to this function (journal.c).
+void (*rt_fail_hook)(Str *msg);
+TryFrame *rt_fail_hook_frame; // the innermost frame when data_open was called
+
 _Noreturn void fail(Str *msg) {
     TryFrame *f = rt_try_top;
+    if (rt_fail_hook && f == rt_fail_hook_frame && !rt_fail_has) rt_fail_hook(msg);
     rt_caught_status = rt_fail_status, rt_caught_has = rt_fail_has, rt_fail_status = rt_fail_has = 0;
     if (f) {
         if (f == rt_route_frame) rt_route_trace = trace(false, rt_trace_stop);
@@ -827,7 +833,27 @@ static void route_test_run(void) {
     }
 }
 
+extern void (*rt_data_open)(Str *dir);
+extern void (*rt_data_close)(void);
+extern i64 (*rt_tx_commit)(void);
+extern void (*rt_tx_undo)(void);
+extern i64 (*rt_data_sync)(void);
+extern bool (*rt_data_lost)(i64 no);
+extern i64 (*rt_data_losses)(void);
+extern i64 (*rt_tables_changing)(void);
+
+static ProgramDecl empty_program;
+
 static void run(void) {
+    rt_data_open = data_open;
+    rt_data_close = data_close;
+    rt_tx_commit = tx_commit;
+    rt_tx_undo = tx_undo;
+    rt_data_sync = data_sync;
+    rt_data_lost = data_lost;
+    rt_data_losses = data_losses;
+    rt_tables_changing = tables_changing;
+    tables_init(&empty_program);
     prog.init();
     if (route_test) route_test_run();
     else prog.main();

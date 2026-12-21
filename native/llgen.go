@@ -18,7 +18,7 @@ import (
 // NoRegs an error can come back (rt_try_enter returns twice): there every access is volatile, so each value is in
 // its own place in the frame whenever something is called.
 func LL(m *Module, darwin bool) string {
-	g := &llgen{darwin: darwin, m: m, fns: map[string]*Func{}, obj: map[string]string{}, decl: map[string]string{}, places: newPlaces(m, darwin), hints: map[string]bool{"const": true, "cold": true}}
+	g := &llgen{darwin: darwin, m: m, fns: map[string]*Func{}, obj: map[string]string{}, decl: map[string]string{}, places: newPlaces(m, darwin), hints: map[string]bool{"const": true, "cold": true, "inline": true}}
 	for _, h := range strings.FieldsFunc(os.Getenv("ZEPTO_LL_HINTS"), func(c rune) bool { return c == ',' }) { // to measure them: "tbaa,-const"
 		g.hints[strings.TrimPrefix(h, "-")] = h[0] != '-'
 	}
@@ -59,11 +59,14 @@ func LL(m *Module, darwin bool) string {
 //	const     the data is constant: nothing ever writes to a literal or a description, the pages are read-only.
 //	          With LTO, len of a literal becomes a number in functions that LLVM inlines.
 //	cold      overflow, badIndex and all that do not return are rare: they end the program or reach a try.
+//	inline    the small functions of core.c that check their arguments and then do what an instruction does (fdiv,
+//	          idiv, ishl and others, see inlined) are written here; they are called only when the check fails.
 //	tbaa      the kinds of memory below do not overlap.
 //	range     a length is at least 0 and below 2^60: rt_alloc could not give more.
 //	alloc     rt_alloc and list_new return a block that nothing else points to.
 //	attrs     what clang found out about a function of the runtime (reads only, returns always).
-//	inv       rt_stack_limit does not change while the program runs: rt_start sets it before.
+//	inv       rt_stack_limit never changes. No longer true: every route has a stack and a limit of its own (wait.h),
+//	          so leave it off.
 //	inbounds  an element is inside its block, because OpBound or the runtime checked the index before.
 //	deref     a list or string from a field or a call is a valid pointer to at least 16 bytes: see hdrBases.
 //
@@ -396,7 +399,7 @@ func (g *llgen) function(f *Func, promise *llpromise) {
 		g.decl["llvm.frameaddress"] = "declare ptr @llvm.frameaddress.p0(i32 immarg)"
 		g.declare("rt_stack_overflow")
 		at := g.tmp("ptrtoint ptr %s to i64", g.tmp("call ptr @llvm.frameaddress.p0(i32 0)"))
-		// rt_start sets the limit before it calls the program, and nothing changes it later.
+		// The limit is not the same for the whole run: every route has a stack and a limit of its own (wait.h).
 		low := g.tmp("icmp ult i64 %s, %s", at, g.tmp("load i64, ptr @rt_stack_limit, align 8%s", g.hint("inv", ", !invariant.load !9")))
 		g.p("  br i1 %s, label %%low, label %%b%d%s\n", low, f.Blocks[0].ID, g.weights())
 		g.rare += "low:\n  call void @rt_stack_overflow() #3" + g.at(nil) + "\n  unreachable\n"
@@ -516,6 +519,9 @@ func (g *llgen) call(i *Ins) {
 	} else {
 		s, known := g.declare(i.Sym)
 		fn = `@"` + i.Sym + `"`
+		if known && g.fits(s, i) && g.inlined(i, s) {
+			return
+		}
 		if known && g.fits(s, i) {
 			for k, a := range i.Args {
 				arg(a, s.params[k])
@@ -542,6 +548,78 @@ func (g *llgen) call(i *Ins) {
 	if i.Dst != NoReg {
 		g.put(i.Dst, g.convert(v, ret, lltype(g.f.Class[i.Dst])))
 	}
+}
+
+// inlined writes a call of one of the small functions of core.c that check their arguments and otherwise do what one
+// instruction does: the check, and the instruction, here; the function itself only where the check says that it would
+// do something else (fail, or compute a case of its own), so that it does that with its own message and lines. A call
+// would keep values out of registers and loads in loops (nbody calls fdiv and fsqrt twenty million times).
+// It must say exactly what the function does in the cases that it leaves out; release_test/inline.zepto tries them.
+func (g *llgen) inlined(i *Ins, s llSig) bool {
+	if !g.hints["inline"] || i.Dst == NoReg || len(i.Args) == 0 {
+		return false
+	}
+	var x, y string
+	x = g.get(i.Args[0])
+	if len(i.Args) > 1 {
+		y = g.get(i.Args[1])
+	}
+	var bad string
+	var fast func() string
+	switch {
+	case i.Sym == "fdiv" && len(i.Args) == 2: // b == 0 fails, else a / b
+		bad = g.tmp("fcmp oeq double %s, 0.0", y)
+		fast = func() string { return g.tmp("fdiv double %s, %s", x, y) }
+	case i.Sym == "fsqrt" && len(i.Args) == 1: // a < 0 fails; NaN and -0 are their own roots
+		bad = g.tmp("fcmp olt double %s, 0.0", x)
+		fast = func() string {
+			g.decl["@llvm.sqrt.f64"] = "declare double @llvm.sqrt.f64(double)"
+			return g.tmp("call double @llvm.sqrt.f64(double %s)", x)
+		}
+	case i.Sym == "floatToInt" && len(i.Args) == 1: // outside of [-2^63, 2^63), or NaN, fails
+		in := g.tmp("and i1 %s, %s", g.tmp("fcmp oge double %s, 0xC3E0000000000000", x), g.tmp("fcmp olt double %s, 0x43E0000000000000", x))
+		bad = g.tmp("xor i1 %s, true", in)
+		fast = func() string { return g.tmp("fptosi double %s to i64", x) }
+	case (i.Sym == "idiv" || i.Sym == "imod") && len(i.Args) == 2: // Python's // and %; by 0 and -1 in core.c
+		bad = g.tmp("or i1 %s, %s", g.tmp("icmp eq i64 %s, 0", y), g.tmp("icmp eq i64 %s, -1", y))
+		fast = func() string {
+			r := g.tmp("srem i64 %s, %s", x, y)
+			if i.Sym == "imod" { // m != 0 && (m < 0) != (b < 0): m + b
+				adj := g.tmp("and i1 %s, %s", g.tmp("icmp ne i64 %s, 0", r), g.tmp("xor i1 %s, %s", g.tmp("icmp slt i64 %s, 0", r), g.tmp("icmp slt i64 %s, 0", y)))
+				return g.tmp("select i1 %s, i64 %s, i64 %s", adj, g.tmp("add i64 %s, %s", r, y), r)
+			}
+			q := g.tmp("sdiv i64 %s, %s", x, y) // a % b != 0 && (a < 0) != (b < 0): q - 1
+			adj := g.tmp("and i1 %s, %s", g.tmp("icmp ne i64 %s, 0", r), g.tmp("xor i1 %s, %s", g.tmp("icmp slt i64 %s, 0", x), g.tmp("icmp slt i64 %s, 0", y)))
+			return g.tmp("sub i64 %s, %s", q, g.tmp("zext i1 %s to i64", adj))
+		}
+	case i.Sym == "ishl" && len(i.Args) == 2: // a count below 0 or over 63 or bits that fall out: core.c
+		n := g.tmp("and i64 %s, 63", y) // no poison for the comparison when the count is out of range
+		v := g.tmp("shl i64 %s, %s", x, n)
+		bad = g.tmp("or i1 %s, %s", g.tmp("icmp ugt i64 %s, 63", y), g.tmp("icmp ne i64 %s, %s", g.tmp("ashr i64 %s, %s", v, n), x))
+		fast = func() string { return v }
+	case i.Sym == "ishr" && len(i.Args) == 2: // a count below 0 or over 63: core.c
+		bad = g.tmp("icmp ugt i64 %s, 63", y)
+		fast = func() string { return g.tmp("ashr i64 %s, %s", x, g.tmp("and i64 %s, 63", y)) }
+	case i.Sym == "listAtCheck" && len(i.Args) == 2: // i < 0 || i >= n fails
+		bad = g.tmp("or i1 %s, %s", g.tmp("icmp slt i64 %s, 0", x), g.tmp("icmp sge i64 %s, %s", x, y))
+		fast = func() string { return x }
+	default:
+		return false
+	}
+	k := g.n
+	g.p("  br i1 %s, label %%slow%d, label %%fast%d%s\n", bad, k, k, g.weights())
+	g.label(fmt.Sprintf("fast%d", k))
+	g.put(i.Dst, fast())
+	g.p("  br label %%join%d\n", k)
+	var as []string
+	for n, a := range []string{x, y}[:len(i.Args)] {
+		as = append(as, s.params[n]+" "+a)
+	}
+	t := lltype(g.f.Class[i.Dst])
+	g.rare += fmt.Sprintf("slow%d:\n  %%slow%d.r = call %s @\"%s\"(%s) #3%s\n  store %s%s %%slow%d.r, ptr %%v%d, align 8\n  br label %%join%d\n",
+		k, k, t, i.Sym, strings.Join(as, ", "), g.at(i), g.vol, t, k, i.Dst, k)
+	g.label(fmt.Sprintf("join%d", k))
+	return true
 }
 
 var llbin = map[Op]string{OpAdd: "add", OpSub: "sub", OpMul: "mul", OpAnd: "and", OpOr: "or", OpXor: "xor", OpShl: "shl", OpShr: "lshr", OpSar: "ashr",

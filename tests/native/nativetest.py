@@ -300,7 +300,7 @@ test "mutate then fetch fails and rolls back" {
 }
 
 test "str(Html), print(Html), f-str(Html) unquoted" {
-    let h = html"<b>hi & bye</b>"
+    let h = html"<b>{"hi & bye"}</b>"
     assert str(h) == "<b>hi &amp; bye</b>"
     assert f"x={h}" == "x=<b>hi &amp; bye</b>"
     print(h)

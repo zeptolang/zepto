@@ -417,7 +417,10 @@ static i64 tls_write(Wire *w, const u8 *p, i64 n) {
         i64 r = flush(w, t); // what the library itself had to say comes first
         if (r <= 0) return r == 0 ? WIRE_WANT_WRITE : r;
         t->taken = (i64)CALL(write, u64, void *, const u8 *, u64)(t->conn, p, (u64)n);
-        if (t->taken == 0) return failed(w, t);
+        if (t->taken == 0) {
+            i64 state = CALL(sent, u32, void *, u64)(t->conn, 0);
+            return state & TLS_FAILED ? failed(w, t) : -32; // peer sent close_notify: EPIPE
+        }
     }
     i64 r = flush(w, t);
     if (r <= 0) return r == 0 ? WIRE_WANT_WRITE : r;

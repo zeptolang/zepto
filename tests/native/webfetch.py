@@ -89,6 +89,11 @@ fn main() {
         print(run_req(a[1], a[2], a[3], {"X-Req": "tls"}, 5.0))
         return
     }
+    if mode == "upload413" {
+        let big = "x" * int(a[2])
+        print(run_req(a[1], "POST", big, {"X-Req": "big"}, 5.0))
+        return
+    }
 }
 '''
 
@@ -219,10 +224,14 @@ class UpstreamHandler(http.server.BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     def _dispatch(self, method):
-        body = self._read_body()
         u = urllib.parse.urlsplit(self.path)
         qs = urllib.parse.parse_qs(u.query)
         head_only = method == "HEAD"
+        if u.path == "/early413":
+            self.close_connection = True
+            self._send(413, b"too large", extra={"X-Resp": "early413"}, head_only=head_only)
+            return
+        body = self._read_body()
 
         if u.path == "/echo":
             xr = self.headers.get("X-Req", "-")
@@ -483,6 +492,27 @@ def main():
                     bad += 1
         if bad == 0:
             print("3c. HTTPS GET & POST with SSL_CERT_FILE custom CA: OK")
+
+        # 3d. Early 413 on large (256 KB) HTTP & HTTPS POST uploads (Task E1 regression)
+        for label, url, check_go in (
+            ("HTTP", http_base + "/early413", has_ref),
+            ("HTTPS", "https://localhost:%d/early413" % tls_port, has_ref and sys.platform != "darwin"),
+        ):
+            want = "OK 413 ct=text/plain; charset=utf-8 xr=early413 body=too large\n"
+            pn = subprocess.run([cli_nat, "upload413", url, "262144"],
+                                capture_output=True, text=True, env=ca_env, timeout=10)
+            if pn.returncode != 0 or pn.stdout != want:
+                print("FAIL early-413 %s 256KB upload: rc=%d\n  want: %r\n  got:  %r\n  err:  %r" % (
+                    label, pn.returncode, want, pn.stdout, pn.stderr))
+                bad += 1
+            elif check_go:
+                pr = subprocess.run([cli_ref, "upload413", url, "262144"],
+                                    capture_output=True, text=True, env=ca_env, timeout=10)
+                if pn.stdout != pr.stdout:
+                    print("FAIL early-413 %s diff vs Go:\n  ref: %r\n  nat: %r" % (label, pr.stdout, pn.stdout))
+                    bad += 1
+        if bad == 0:
+            print("3d. Early-413 on 256 KB HTTP & HTTPS POST uploads: OK")
 
         # 4. Concurrent HTTP & HTTPS `fetch` inside routes + SIGTERM cancellation
         svc_work = os.path.join(t, "svc-work")

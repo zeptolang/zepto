@@ -106,7 +106,7 @@ def checkArm (f : Fn) : Except String Unit := do
   let entry : Cut := { at_ := (S.blocks.size - 1, 0), rel }
   cuts := cuts.set! entryT (some entry)
   let go (cuts : Cuts) (j : Nat) (c : Cut) : Except String (List (Nat × Sym)) :=
-    walk S T cuts.pos fuel false c.start c.at_.1 0 S.blocks[c.at_.1]!.ops S.blocks[c.at_.1]!.exit T.blocks[j]!.ops T.blocks[j]!.exit
+    walk S T cuts.pos fuel c.start (c.src S) T.blocks[j]!.ops T.blocks[j]!.exit
   if !junk.isEmpty then  -- that is, after the parameters went to their homes
     if let (_, y) :: _ ← go cuts entryT entry then
       let facts := junk.filterMap fun r => match y.getT (home r) with | some t => if t = .reg r then none else some (r, t) | none => none

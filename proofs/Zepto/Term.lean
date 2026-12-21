@@ -150,7 +150,23 @@ def Env.e3 (E : Env) (o : Op3) (a b c : W) : W :=
   | .sel => if a ≠ 0 then b else c
   | o => E.f3 o a b c
 
-/-- What the terms of one stretch between cut points speak about. -/
+/-- The value of a right side of a program in a state: `reg r` is what location r holds, loads read the present memory. -/
+def Term.val (E : Env) (loc : Nat → W) (w : E.World) : Term → W
+  | .reg r => loc r
+  | .res _ => 0
+  | .cst v => v
+  | .sym s o => E.symAddr s + BitVec.ofInt 64 o
+  | .page s o => E.pageAddr s o
+  | .lo s o t => t.val E loc w - E.pageAddr s o + (E.symAddr s + BitVec.ofInt 64 o)
+  | .op1 o a => E.e1 o (a.val E loc w)
+  | .op2 o a b => E.e2 o (a.val E loc w) (b.val E loc w)
+  | .op3 o a b c => E.e3 o (a.val E loc w) (b.val E loc w) (c.val E loc w)
+  | .load _ size a => E.load w size (a.val E loc w)
+  | .hdr _ a => E.hdr w (a.val E loc w)
+  | .find _ m k => E.find w (m.val E loc w) (k.val E loc w)
+
+/-- What the terms of one stretch between cut points speak about: the registers of the source at its beginning, the results of the
+calls and the memories since then. -/
 structure Rho (E : Env) where
   regs : Nat → W
   res : List W
@@ -162,13 +178,13 @@ def Term.eval {E : Env} (ρ : Rho E) : Term → Option W
   | .cst v => some v
   | .sym s o => some (E.symAddr s + BitVec.ofInt 64 o)
   | .page s o => some (E.pageAddr s o)
-  | .lo s o t => do some ((← t.eval ρ) - E.pageAddr s o + (E.symAddr s + BitVec.ofInt 64 o))
-  | .op1 o a => do some (E.e1 o (← a.eval ρ))
-  | .op2 o a b => do some (E.e2 o (← a.eval ρ) (← b.eval ρ))
-  | .op3 o a b c => do some (E.e3 o (← a.eval ρ) (← b.eval ρ) (← c.eval ρ))
-  | .load e size a => do some (E.load (← ρ.worlds[e]?) size (← a.eval ρ))
-  | .hdr e a => do some (E.hdr (← ρ.worlds[e]?) (← a.eval ρ))
-  | .find e m k => do some (E.find (← ρ.worlds[e]?) (← m.eval ρ) (← k.eval ρ))
+  | .lo s o t => (t.eval ρ).map fun v => v - E.pageAddr s o + (E.symAddr s + BitVec.ofInt 64 o)
+  | .op1 o a => (a.eval ρ).map (E.e1 o)
+  | .op2 o a b => (a.eval ρ).bind fun x => (b.eval ρ).map fun y => E.e2 o x y
+  | .op3 o a b c => (a.eval ρ).bind fun x => (b.eval ρ).bind fun y => (c.eval ρ).map fun z => E.e3 o x y z
+  | .load e size a => (ρ.worlds[e]?).bind fun w => (a.eval ρ).map fun x => E.load w size x
+  | .hdr e a => (ρ.worlds[e]?).bind fun w => (a.eval ρ).map fun x => E.hdr w x
+  | .find e m k => (ρ.worlds[e]?).bind fun w => (m.eval ρ).bind fun x => (k.eval ρ).map fun y => E.find w x y
 
 end Zepto
 /-! Values: the operations of the IR and of the processors on words of 64 bits, terms over them, and what they mean. -/

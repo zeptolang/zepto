@@ -45,15 +45,14 @@ inductive Result (E : Env)
   | ret (vs : List W) (w : E.World)
   | thrown (v : W) (w : E.World)
   | trap (w : E.World)
+  /-- A function returned inside a try, or left a try that was not active. -/
+  | wrong
 
-/-- The value of a right side in a state: `Term.eval` with the present memory in all places. -/
-def State.rho {E : Env} (s : State E) : Rho E := ⟨s.loc, [], [s.world]⟩
-
-def State.val {E : Env} (s : State E) (t : Term) : Option W := t.eval s.rho
-
-def vals {E : Env} (s : State E) (ts : List Term) : Option (List W) := ts.mapM s.val
+def State.val {E : Env} (s : State E) (t : Term) : W := t.val E s.loc s.world
 
 def setLoc (f : Nat → W) (d : Nat) (v : W) : Nat → W := fun x => if x = d then v else f x
+
+def setDst (f : Nat → W) (d : Option Nat) (v : W) : Nat → W := match d with | some d => setLoc f d v | none => f
 
 def killLocs {E : Env} (w : E.World) (ks : List Nat) (f : Nat → W) : Nat → W := fun x => if x ∈ ks then E.junk w x else f x
 
@@ -77,47 +76,34 @@ def leave (a : W) : List (W × Nat) → Option (List (W × Nat))
 def triesAfter (f : Option String) (args : List W) (tries : List (W × Nat)) : Option (List (W × Nat)) :=
   if f = some "rt_try_leave" then match args with | [a] => leave a tries | _ => none else some tries
 
-/-- One operation. `none`: the program is not well formed. -/
-def stepOp {E : Env} (P : Prog) (op : Op) (s : State E) : Option (Next E) :=
+def stepOp {E : Env} (P : Prog) (op : Op) (s : State E) : Next E :=
   match op with
-  | .set d e => do some (.go { s with loc := setLoc s.loc d (← s.val e) })
-  | .store size a v => do some (.go { s with world := E.store s.world size (← s.val a) (← s.val v) })
-  | .guard c sym args pos => do
-    let v ← s.val c
-    let vs ← vals s args
-    if v = 0 then some (.go s) else
-      match E.call s.world (some sym) vs pos with
-      | .thrown v w => some (throw_ P v w s)
-      | .ret _ w => some (.done (.trap w))
-  | .call f args dst pos => do
-    let vs ← vals s args
-    match E.call s.world f vs pos with
-    | .thrown v w => some (throw_ P v w s)
-    | .ret v w =>
-      let l := killLocs w P.killed s.loc
-      some (.go ⟨match dst with | some d => setLoc l d v | none => l, w, ← triesAfter f vs s.tries⟩)
+  | .set d e => .go { s with loc := setLoc s.loc d (s.val e) }
+  | .store size a v => .go { s with world := E.store s.world size (s.val a) (s.val v) }
+  | .guard c sym args pos => if s.val c = 0 then .go s else
+    match E.call s.world (some sym) (args.map s.val) pos with
+    | .thrown v w => throw_ P v w s
+    | .ret _ w => .done (.trap w)
+  | .call f args dst pos => match E.call s.world f (args.map s.val) pos with
+    | .thrown v w => throw_ P v w s
+    | .ret v w => match triesAfter f (args.map s.val) s.tries with
+      | some tries => .go ⟨setDst (killLocs w P.killed s.loc) dst v, w, tries⟩
+      | none => .done .wrong
 
-/-- What the program does from `ops` and `exit` on, within n steps. A function must leave its tries before it returns. -/
+/-- What the program does from `ops` and `exit` on; `none`: it does not end within n steps. -/
 def run {E : Env} (P : Prog) : Nat → List Op → Exit → State E → Option (Result E)
   | 0, _, _, _ => none
   | n + 1, op :: ops, x, s => match stepOp P op s with
-    | none => none
-    | some (.done r) => some r
-    | some (.go s') => run P n ops x s'
-    | some (.catch_ h s') => let b := P.blocks[h]!; run P n b.ops b.exit s'
+    | .done r => some r
+    | .go s' => run P n ops x s'
+    | .catch_ h s' => run P n P.blocks[h]!.ops P.blocks[h]!.exit s'
   | n + 1, [], x, s => match x with
-    | .jmp t => let b := P.blocks[t]!; run P n b.ops b.exit s
-    | .br c t e => match s.val c with
-      | none => none
-      | some v => let b := P.blocks[if v ≠ 0 then t else e]!; run P n b.ops b.exit s
-    | .ret vs => match vals s vs with
-      | none => none
-      | some l => if s.tries.isEmpty then some (.ret l s.world) else none
+    | .jmp t => run P n P.blocks[t]!.ops P.blocks[t]!.exit s
+    | .br c t e => if s.val c ≠ 0 then run P n P.blocks[t]!.ops P.blocks[t]!.exit s else run P n P.blocks[e]!.ops P.blocks[e]!.exit s
+    | .ret vs => some (if s.tries.isEmpty then .ret (vs.map s.val) s.world else .wrong)
     | .trap => some (.trap s.world)
-    | .enter a pos t h => match s.val a with
-      | none => none
-      | some a => match E.call s.world (some "rt_try_enter") [a] pos with
-        | .ret _ w => let b := P.blocks[t]!; run P n b.ops b.exit ⟨killLocs w P.killed s.loc, w, (a, h) :: s.tries⟩
-        | .thrown v w => some (.thrown v w)
+    | .enter a pos t h => match E.call s.world (some "rt_try_enter") [s.val a] pos with
+      | .ret _ w => run P n P.blocks[t]!.ops P.blocks[t]!.exit ⟨killLocs w P.killed s.loc, w, (s.val a, h) :: s.tries⟩
+      | .thrown v w => some (.thrown v w)
 
 end Zepto

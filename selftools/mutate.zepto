@@ -1921,6 +1921,10 @@ fn build_mutants(path: str, out: str, target: str, rt_path: str, tls_path: str) 
     let both = files + [Source("harness.zepto", mu_harness())]
     let c, all = mu_checked(both, dir, find.out)
     let changes = [ch for ch in find.out if ch.n < len(ch.edits)]
+    if len(changes) == 0 {
+        eprint("zepto test --mutate: nothing to change here (only code that a route or `main` runs is changed)")
+        return 1
+    }
     let rt = read_runtime(rt_path)
     let m = Module()
     gen_refused = ""
@@ -2035,7 +2039,7 @@ fn build_mutants(path: str, out: str, target: str, rt_path: str, tls_path: str) 
         ch.first = n
         n += len(routes_of(ch))
     }
-    let used: {str: int} = {}
+    let used = {t.name: 1 for t in c0.prog.tests}
     for i, ch in enumerate(changes) {
         let ed = ch.edit()
         for r in routes_of(ch) {

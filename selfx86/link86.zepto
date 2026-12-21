@@ -28,7 +28,6 @@ fn x86_start(m: Module, darwin: bool) -> Compiled {
 
 fn x86_module(m: Module, rt: RtImage, darwin: bool) -> MachProgram {
     let low8 = {s[5:] for s in rt.syms.keys() if s.startswith("ret8$")}
-    if len(low8) == 0 { fail("native: the runtime is not one for x86-64") }
     let stub = x86_start(m, darwin)
     let p = MachProgram(m, stub.w, [Placed(0, stub.rels)], {}, unit=1)
     let lines: [LineEntry] = []
@@ -57,6 +56,7 @@ fn x86_module(m: Module, rt: RtImage, darwin: bool) -> MachProgram {
 # build_x86 is build of selfnative/main.zepto for linux/amd64 and darwin/amd64.
 fn build_x86(m: Module, rt: RtImage, tls: TlsImage? = none) -> [int] {
     if m.target != "linux/amd64" and m.target != "darwin/amd64" { fail(f"native: target {m.target} is not supported yet") }
+    check_images(m, rt, tls, 62)
     let darwin = m.target == "darwin/amd64"
     let p = x86_module(m, rt, darwin)
     if darwin { return build_macho(p, rt, tls) }

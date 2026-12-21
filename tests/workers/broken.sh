@@ -9,16 +9,17 @@ try() { # NAME TEST FILE OLD NEW
 import sys
 p, a, b = sys.argv[1:]; s = open(p).read(); assert s.count(a) == 1, (a, s.count(a)); open(p, "w").write(s.replace(a, b))
 PY
-    RT_OUT="$t/$1/rt_arm64.elf" sh "$t/$1/build.sh" > /dev/null && RT_FLAGS=-DZEPTO_RUNTIME_TESTS RT_OUT="$t/$1/test.elf" sh "$t/$1/build.sh" > /dev/null || exit 1
+    sh "$t/$1/build.sh" > /dev/null && HOOKS="$t/$1/test.elf" sh "$t/$1/build.sh" > /dev/null || exit 1
     if timeout 100 python3 tests/workers/server.py "$zc" "$t/$1/rt_arm64.elf" "$t/$1/test.elf" --only $2 --rounds 6 > "$t/$1/out" 2>&1
     then echo "NOT CAUGHT: $1"; bad=1; else echo "caught: $1: $(grep -m1 FAILED: "$t/$1/out" | cut -c1-150)"; fi
 }
-try fetch-does-not-wait order web.c 'if (!coro_cur->in_call && !wait_stored(coro_cur))' 'if (coro_cur->in_call && !wait_stored(coro_cur))'
+try fetch-does-not-wait order web.c 'if (seq <= last_synced) return true;' 'if (seq <= last_synced || seq) return true;'
 try answers-at-once order jproc.c '    i64 done = P.dead_error ? P.last_end : on_disk();
     while' '    i64 done = P.dead_error ? P.last_end : P.at;
     while'
 try no-take-over journal_killed jproc.c '    i64 e = write_out(P.fd, later(done, J->direct), put);' '    i64 e = 0;'
-try no-wait-for-the-lock server_killed journal.c 'jproc_wanted() ? 500 : 0' '0'
+try no-wait-for-the-lock server_killed journal.c '|| i == 500 ||' '|| i == 0 ||'
+try second-server-waits stopped journal.c '|| server_runs(path))' '|| (server_runs(path) && i == 499))'
 try errors-ignored failing jproc.c '            if (error) set(&J->error, word(file, -error));
             else set(&J->done' '            error = 0, set(&J->done'
 [ $bad = 0 ] && echo "ALL CAUGHT" || echo "SOME NOT CAUGHT"; exit $bad

@@ -773,6 +773,7 @@ struct Coro {
     // Wait state:
     bool waiting;
     bool wait_sync;
+    bool sync_fetch; // waits in fetch: for the disk alone, not until its connection has sent the earlier answers
     bool wait_write;
     bool wake_now;
     bool cancel_now;
@@ -1165,26 +1166,22 @@ static void wait_unreg(WaitSlot *ws) {
     ws->active = false;
 }
 
-// Stores what the route has changed, and waits until that, and everything else that it can have seen, is on the disk. False: the
-// tables were read again from the disk meanwhile (or the service stops), and the route cannot go on.
-static bool wait_stored(Coro *co) {
-    i64 seq = rt_tx_commit ? rt_tx_commit() : 0;
-    if (!rt_data_sync || seq <= last_synced) return true;
-    i64 losses = rt_data_losses ? rt_data_losses() : 0;
-    co->wait_sync = true;
-    co->sync_seq = seq;
-    co->sync_lost = false;
-    coro_yield(co);
-    co->wait_sync = false;
-    return !co->sync_lost && (!rt_data_losses || rt_data_losses() == losses);
-}
+static i64 web_fetch_changed(void) { return coro_cur != 0 && rt_tx_changed && rt_tx_changed(); }
 
-// Before a request goes out. It may tell another service of a row that is not on the disk yet, so it waits for the disk first.
-static i64 web_fetch_changed(void) {
-    if (!coro_cur || !rt_tx_changed) return 0;
-    if (rt_tx_changed()) return 1;
-    if (!coro_cur->in_call && !wait_stored(coro_cur)) failc("the data was read again from the disk while the route waited");
-    return 0;
+// Another service must not hear of a change that is not on the disk yet, like the client of a route (fetch.h).
+static bool web_fetch_stored(void) {
+    Coro *co = coro_cur;
+    i64 seq = co && rt_data_sync && rt_tx_commit ? rt_tx_commit() : 0; // it has changed nothing itself: the last line of all
+    if (seq <= last_synced) return true;
+    if (co->cancel_now) return rt_wait_why = co->cancel_why ? co->cancel_why : S("the service stops"), false;
+    i64 losses = rt_data_losses ? rt_data_losses() : 0;
+    co->wait_sync = co->sync_fetch = true, co->sync_seq = seq, co->sync_lost = false;
+    coro_yield(co);
+    co->wait_sync = co->sync_fetch = false;
+    if (co->cancel_now) return false; // the loop has said why
+    if (!co->sync_lost && (!rt_data_losses || rt_data_losses() == losses)) return true;
+    rt_wait_why = S("the data was read again from the disk while the route waited");
+    return false;
 }
 
 static i64 web_wait(FdWait *w, i64 n, i64 ms) {
@@ -2916,7 +2913,7 @@ static void sync_and_flush(void) {
         if (i < nconns) flush_queued(conns[i], synced, false, true);
     for (Coro *co = coro_all, *next; co; co = next) {
         next = co->next;
-        if (co->wait_sync && co->sync_seq <= synced && (!conn_alive(co->conn, co->conn_gen) || !co->conn->qhead)) {
+        if (co->wait_sync && co->sync_seq <= synced && (co->sync_fetch || !conn_alive(co->conn, co->conn_gen) || !co->conn->qhead)) {
             co->wait_sync = false;
             coro_enter(co);
             if (co->done) finish_coro(co, true);
@@ -3071,7 +3068,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
     i64 (*saved_wait_loop)(FdWait *, i64, i64) = rt_wait_loop;
     i64 (*saved_fetch_changed)(void) = rt_fetch_changed;
     rt_wait_loop = web_wait;
-    rt_fetch_changed = web_fetch_changed;
+    rt_fetch_changed = web_fetch_changed, rt_fetch_stored = web_fetch_stored;
     i64 stop_at_ns = 0;
     for (;;) {
         i64 now_ns = rt_now();
@@ -3275,7 +3272,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
     if (poll_fd >= 0) sclose(poll_fd), poll_fd = -1;
     while (pool_n > 0) sys_munmap(stack_pool[--pool_n], CORO_STACK_SIZE);
     rt_wait_loop = saved_wait_loop;
-    rt_fetch_changed = saved_fetch_changed;
+    rt_fetch_changed = saved_fetch_changed, rt_fetch_stored = 0;
     rt_gc_stack_del(&main_gc_stack);
     if (rt_data_close) rt_data_close();
 }

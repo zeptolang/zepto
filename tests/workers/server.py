@@ -1,6 +1,6 @@
 """The whole server with its journal process (ZEPTO_WORKERS=1) and without it, on macOS and Linux.
      server.py ZC RT RT_TEST [--rounds N] [--only NAME]
-RT_TEST is the runtime built with RT_FLAGS=-DZEPTO_RUNTIME_TESTS (native/rt/build.sh): there the disk can be made slow or fail."""
+RT_TEST is the runtime built with HOOKS=RT_TEST sh native/rt/build.sh: there the disk can be made slow or fail."""
 import http.client, http.server, json, os, platform, random, re, shutil, signal, socket, subprocess, sys, tempfile, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__)); LINUX = sys.platform == "linux"

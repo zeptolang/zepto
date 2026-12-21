@@ -56,6 +56,19 @@ int memcmp(const void *x, const void *y, size_t n) {
     return 0;
 }
 
+#ifdef __APPLE__
+void bzero(void *d, size_t n) {
+    u8 *a = d;
+    u64 w = 0;
+    while (n >= 8) {
+        __builtin_memcpy(a, &w, 8);
+        a += 8, n -= 8;
+    }
+    while (n--) *a++ = 0;
+}
+void __bzero(void *d, size_t n) { bzero(d, n); }
+#endif
+
 #endif
 
 // --- output: stdout is buffered like bufio in rt.go ---

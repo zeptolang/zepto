@@ -166,6 +166,8 @@ _Noreturn void failc(const char *m) {
     raise_();
 }
 
+_Noreturn void overflow(void) { failc("integer overflow (use big for larger values)"); }
+
 _Noreturn void failf(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);

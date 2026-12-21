@@ -241,6 +241,85 @@ fn main() { print(call("GET", "/ping").body) }
         rc1, ro1, re1 = run_cmd([nat_bin, "run", "--native", f"{tmp_rel}/run_call.zepto"], root, plain_env)
         check(rc1 == 0 and ro1 == b"pong\n" and re1 == b"", "call() works in `zepto run --native` and skips test blocks", f"exit={rc1} out={ro1!r} err={re1!r}")
 
+        # 8. Unified cross-track regressions: tables + fake_fetch + post-mutation fetch guard + str(Html) + URL fragment/?
+        unified = os.path.join(tmp, "unified.zepto")
+        open(unified, "w").write('''table Item { name: str }
+
+route POST "/good" (name: str) -> Item {
+    let r = fetch("https://api.example/check")
+    return Item.add(name=name + ":" + r.body)
+}
+
+route POST "/bad" (name: str) -> Item {
+    let row = Item.add(name=name)
+    let r = fetch("https://api.example/after")
+    return row
+}
+
+route POST "/bad-catch" (name: str) -> str {
+    let row = Item.add(name=name)
+    try {
+        let r = fetch("https://api.example/after")
+        return "unexpected"
+    } catch e {
+        return e
+    }
+}
+
+route GET "/items" () -> [Item] { return Item.all() }
+
+route GET "/page" (q: str = "") -> Response {
+    let h = html"<p>{q}</p>"
+    return Response(str(h), status=200, type="text/html; charset=utf-8")
+}
+
+route GET "/whoami" (req: Request) -> str { return req.url }
+
+test "fetch then mutate succeeds" {
+    fake_fetch("https://api.example/check", Response("ok"))
+    let r = call("POST", "/good?name=a")
+    assert r.status == 200
+    assert len(Item) == 1
+    assert Item.get(1)!.name == "a:ok"
+}
+
+test "tables and fake_fetch reset between tests" {
+    assert len(Item) == 0
+    assert call("POST", "/good?name=b").status == 500
+    assert len(Item) == 0
+}
+
+test "mutate then fetch fails and rolls back" {
+    fake_fetch("https://api.example/after", Response("ok"))
+    assert call("POST", "/bad?name=rolled").status == 500
+    assert len(Item) == 0
+    let caught = call("POST", "/bad-catch?name=kept")
+    assert caught.status == 200
+    assert caught.body == "fetch must come before the first change to a table: call fetch first, then change rows"
+    assert len(Item) == 1
+}
+
+test "str(Html), print(Html), f-str(Html) unquoted" {
+    let h = html"<b>hi & bye</b>"
+    assert str(h) == "<b>hi &amp; bye</b>"
+    assert f"x={h}" == "x=<b>hi &amp; bye</b>"
+    print(h)
+    assert call("GET", "/page?q=a<b").body == "<p>a&lt;b</p>"
+}
+
+test "call URL fragment and trailing query" {
+    assert call("GET", "/whoami?a=1#frag").body == "http://localhost/whoami?a=1#frag"
+    assert call("GET", "/whoami?").body == "http://localhost/whoami?"
+    let err = ""
+    try { call("GET", "/whoami#%ZZ") } catch e { err = e }
+    assert "is not a method and a path" in err
+}
+
+fn main() { serve(port=0, data="data") }
+''')
+        compare("unified tables + fake_fetch + post-mutation fetch + str(Html) + URL fragment",
+                ["test", f"{tmp_rel}/unified.zepto"], ["test", "--native", f"{tmp_rel}/unified.zepto"])
+
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

@@ -321,11 +321,7 @@ func nativeLower(p *Program) *native.Module {
 	}
 	g.at(Pos{})
 	g.finish()
-	reach := reachableFns(p)
 	for _, f := range p.Fns {
-		if !p.testing && !reach[f] && usesTestBuiltin(f.Body) { // e.g. helpers in tests.zepto that only tests call
-			continue
-		}
 		g.function(g.fnames[f], f)
 	}
 	for _, s := range p.Structs {
@@ -1575,7 +1571,7 @@ func (g *ngen) callExpr(e *Call) nval {
 // toStr converts a value to text the way print does (gen.str).
 func (g *ngen) toStr(v nval) native.Reg {
 	switch prune(v.t).K {
-	case kStr:
+	case kStr, kHtml:
 		return v.r
 	case kInt:
 		return g.rt("showInt", tyStr, v.r)

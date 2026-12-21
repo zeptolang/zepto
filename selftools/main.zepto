@@ -2,11 +2,12 @@
 # `test --hostile`. selfgen/main.zepto gives them the command line; they return the exit code.
 
 fn is_tool(a: [str]) -> bool {
-    return a[0] == "spec" or a[0] == "explore" or a[0] == "context" or a[0] == "test" and "--hostile" in a
+    return a[0] == "spec" or a[0] == "explore" or a[0] == "context" or a[0] == "mcp" or a[0] == "test" and "--hostile" in a
 }
 
 fn tools_command(a: [str]) -> int {
     if a[0] == "spec" { return spec_command(a) }
     if a[0] == "context" { return context_command(a) }  # context.zepto
+    if a[0] == "mcp" { return mcp_command(a) }  # mcp.zepto, called by mcp.sh
     return explore_command(a)
 }

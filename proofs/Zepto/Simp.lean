@@ -19,6 +19,7 @@ def fltCond : Nat → Option Cond
 def fold2 : Op2 → W → W → Option W
   | .add, a, b => some (a + b) | .sub, a, b => some (a - b) | .mul, a, b => some (a * b)
   | .and, a, b => some (a &&& b) | .or, a, b => some (a ||| b) | .xor, a, b => some (a ^^^ b)
+  | .cmp c, a, b => some (b2w (c.eval a b))
   | .shl, a, b => some (a <<< (b &&& 63)) | .shr, a, b => some (a >>> (b &&& 63))
   | _, _, _ => none
 

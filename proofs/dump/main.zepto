@@ -29,7 +29,9 @@ fn dump_function(out: [str], f: Func, opt: bool) {
     let noregs = if f.noregs { 1 } else { 0 }
     out.append(f"func {f.name}\nparams {dump_nums(f.params)}\nnoregs {noregs}\nframe {f.frame_words}\nbefore\n")
     dump_blocks(out, f)
+    let old = [b for b in f.blocks]
     if opt { optimize(f) }
+    out.append(f"place {dump_nums([b.id for b in old])}\n")  # where the blocks from before are now: optimize numbers them anew
     out.append("after\n")
     dump_blocks(out, f)
     dump_code.clear()

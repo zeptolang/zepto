@@ -39,6 +39,7 @@ structure Fn where
   frameWords : Nat := 0
   before : Code := {}
   after : Code := {}
+  place : Array Nat := #[]  -- which block of `after` block k of `before` is
   home : Array Int := #[]
   out : Nat := 0
   slots : Nat := 0
@@ -81,6 +82,7 @@ def parseDump (text : String) : Except String (Array Fn) := do
     | "params" => f := { f with params := (nums rest).map String.toNat! }
     | "noregs" => f := { f with hasTry := rest == "1" }
     | "before" => code := {}; second := false; inCode := true
+    | "place" => f := { f with place := ((nums rest).map String.toNat!).toArray }
     | "after" => f := { f with before := code }; code := {}; second := true; inCode := true
     | "regs" => code := { code with float := (rest.toList.map (· == 'f')).toArray }
     | "home" => f := { f with after := code, home := ((nums rest).map String.toInt!).toArray }; inCode := false

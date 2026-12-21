@@ -38,6 +38,13 @@ inductive Term
   | find (e : Nat) (m k : Term)
 deriving DecidableEq, Repr, Inhabited, Hashable
 
+def Term.regs : Term → List Nat
+  | .reg r => [r]
+  | .lo _ _ a | .op1 _ a | .load _ _ a | .hdr _ a => a.regs
+  | .op2 _ a b | .find _ a b => a.regs ++ b.regs
+  | .op3 _ a b c => a.regs ++ b.regs ++ c.regs
+  | _ => []
+
 /-- How two floats compare. -/
 inductive FRel | lt | eq | gt | un
 deriving DecidableEq

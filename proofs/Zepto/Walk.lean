@@ -19,7 +19,10 @@ def Sym.getS (y : Sym) (r : Nat) : Option Term := some (y.s.getD r (.reg r))
 def Sym.getT (y : Sym) (r : Nat) : Option Term := y.t[r]?
 def Sym.ofS (y : Sym) (t : Term) : Option Term := subst y.getS y.ew y.eh t
 def Sym.ofT (y : Sym) (t : Term) : Option Term := subst y.getT y.ew y.eh t
-def Sym.knows (y : Sym) (u : Term) (b : Bool) : Bool := y.facts.contains (u, b)
+def Sym.knows (y : Sym) (u : Term) (b : Bool) : Bool :=
+  match u with
+  | .cst v => (v != 0) == b
+  | _ => y.facts.contains (u, b)
 
 /-- `find m k ≠ 0` is known to be b. -/
 def Sym.found (y : Sym) (m k : Term) (b : Bool) : Bool := y.knows (.op2 (.cmp .eq) (.find y.ew m k) (.cst 0)) (!b)
@@ -108,6 +111,12 @@ def walk (S T : Prog) (cut : Nat → Option (Nat × Nat)) : Nat → Sym → (i p
         | .fails sym args pos => some (walk S T cut n y i (p + 1) [.call (some sym) args none pos] .trap tops tx)
       | [] => match sx with
         | .jmp i' => some (walk S T cut n y i' 0 S.blocks[i']!.ops S.blocks[i']!.exit tops tx)
+        | .br c t e => match (y.ofS c).map normCond with
+          | some (u, b) =>
+            if y.knows u b then some (walk S T cut n y t 0 S.blocks[t]!.ops S.blocks[t]!.exit tops tx)
+            else if y.knows u (!b) then some (walk S T cut n y e 0 S.blocks[e]!.ops S.blocks[e]!.exit tops tx)
+            else none
+          | none => none
         | _ => none
     match tops with
     | .set d e :: r =>
@@ -127,17 +136,17 @@ def walk (S T : Prog) (cut : Nat → Option (Nat × Nat)) : Nat → Sym → (i p
             | some x => x
             | none => .error s!"the target goes to its block {j}, the source stands at {i}:{p}"
         | none => walk S T cut n y i p sops sx T.blocks[j]!.ops T.blocks[j]!.exit
-      | .br c t e => match alone () with
-        | some x => x
-        | none => match y.ofT c with
-          | none => .error s!"branch on an unknown value {repr c}"
-          | some v =>
-            let (u, b) := normCond v
-            match sops, sx with
-            | [], .br c' t' e' => match y.ofS c' with
+      | .br c t e => match (y.ofT c).map normCond with
+        | none => .error s!"branch on an unknown value {repr c}"
+        | some (u, b) =>
+          if y.knows u b then walk S T cut n y i p sops sx [] (.jmp t)
+          else if y.knows u (!b) then walk S T cut n y i p sops sx [] (.jmp e)
+          else match alone () with
+          | some x => x
+          | none => match sops, sx with
+            | [], .br c' t' e' => match (y.ofS c').map normCond with
               | none => .error "branch of the source on an unknown value"
-              | some v' =>
-                let (u', b') := normCond v'
+              | some (u', b') =>
                 if u = u' then
                   let (t', e') := if b = b' then (t', e') else (e', t')
                   match walk S T cut n y t' 0 S.blocks[t']!.ops S.blocks[t']!.exit [] (.jmp t) with
@@ -145,7 +154,7 @@ def walk (S T : Prog) (cut : Nat → Option (Nat × Nat)) : Nat → Sym → (i p
                   | .ok l => match walk S T cut n y e' 0 S.blocks[e']!.ops S.blocks[e']!.exit [] (.jmp e) with
                     | .error m => .error m
                     | .ok l' => .ok (l ++ l')
-                else .error s!"branch differs: {repr v'} / {repr v}"
+                else .error s!"branch differs: {repr (y.ofS c')} / {repr (y.ofT c)}"
             | _, _ =>
               match walk S T cut n { y with facts := (u, b) :: y.facts } i p sops sx [] (.jmp t) with
               | .error m => .error m
@@ -187,7 +196,7 @@ def Cut.start (c : Cut) : Sym :=
 def Cut.holds (c : Cut) (y : Sym) : Bool :=
   c.facts.all (fun (r, t) => y.ofS t == y.getS r) && c.rel.all (fun (l, t) => (y.ofS t).isSome && y.ofS t == y.getT l)
 
-def fuel : Nat := 100000000
+def fuel : Nat := 1000000
 
 def checkCut (S T : Prog) (cs : Cuts) (j : Nat) (c : Cut) : Except String Unit := do
   let b := S.blocks[c.at_.1]!

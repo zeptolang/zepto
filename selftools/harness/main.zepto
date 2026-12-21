@@ -42,6 +42,10 @@ fn zx_main() {
     zx_search(z, z.limit)
     let searched = now_ms() - from
     zx_people(z)
+    zx_restarts(z)
+    zx_lists(z)
+    zx_rules(z)
+    zx_static(z)
     for n in z.notes_end {
         print("NOTE   " + n)
     }

@@ -328,7 +328,7 @@ fn zx_people(z: Zx) {
     let ws = [zx_look_at(z, i) for i in range(len(z.m.routes))]
     let priv = zx_private(z)
     let accepted = (z2: Zx, steps: [ZxStep], rs: [ZxRes]) => rs[len(rs) - 1].ok()
-    let most_ask = 401
+    let actors = [p.table for r in z.m.routes for p in r.params if p.login and p.table != ""]  # who adds one of these signs up
     for i, w in enumerate(ws) {
         let r = z.m.routes[i]
         if r.every { continue }
@@ -337,7 +337,8 @@ fn zx_people(z: Zx) {
             for kind in ["changes", "adds to", "shows"] {
                 let of = (x: ZxWho) => if kind == "changes" { x.sets } elif kind == "adds to" { x.adds } else { x.shows }
                 for t in of(w) {
-                    let same = [k for k, x in enumerate(ws) if k != i and (t in of(x) or kind == "changes" and t in x.adds) and k not in z.givers]
+                    if kind == "shows" and r.method != "GET" or any([z.m.tables[x].name in actors for x in w.adds]) { continue }
+                    let same = [k for k, x in enumerate(ws) if k != i and (t in of(x) or kind == "changes" and t in x.adds) and k not in z.givers and (kind != "shows" or z.m.routes[k].method == "GET")]
                     let ask = [k for k in same if not ws[k].open and ws[k].asks in [401, 403]]
                     if len(ask) == 0 or len(ask) < len(same) { continue }
                     if kind == "shows" and len(ask) < 2 { continue }
@@ -356,7 +357,7 @@ fn zx_people(z: Zx) {
             let why: [str] = []
             let status = 403
             if changing or showing {
-                let refuse = [k for k, x in enumerate(ws) if k != i and x.of == t and x.other in [403, 404] and not x.other_ok and (if changing { t in x.sets } else { x.shows == w.shows or z.m.routes[k].method == "GET" })]
+                let refuse = [k for k, x in enumerate(ws) if k != i and x.of == t and x.other in [403, 404] and not x.other_ok and (if changing { t in x.sets } else { z.m.routes[k].method == "GET" and r.path.startswith(z.m.routes[k].path) })]
                 if len(refuse) > 0 {
                     status = ws[refuse[0]].other
                     why.append(f"{zx_names(z, refuse)} answer{if len(refuse) == 1 { "s" } else { "" }} {status} to them")

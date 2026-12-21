@@ -1,6 +1,7 @@
 # What the search counts on the way, to compare the routes of the program with each other afterwards.
 
-struct ZxField2 { same: int = 0, other: int = 0, sample: ZxEntry? = none, sent: str = "", is: str = "" }
+# lost: of the other values, how often the column kept its old one, or got the same as the time before
+struct ZxField2 { same: int = 0, other: int = 0, lost: int = 0, last: str = "?", sample: ZxEntry? = none, sent: str = "", is: str = "" }
 
 # zx_class sorts a value: rules of a program mostly tell these apart.
 fn zx_class(v: ZxJ) -> str {
@@ -71,10 +72,13 @@ fn zx_count(z: Zx, st: ZxStep, res: ZxRes) {
                 q = ZxField2()
                 z.stored[key] = q
             }
-            if is == sent {
+            let elsewhere = is != sent and any([zx_col_text(z, x, f.name) == sent for x in res.touched])
+            if is == sent or elsewhere or is.startswith("$zxpw$") or len(is) == 64 {
                 q.same += 1
             } else {
                 q.other += 1
+                if t.what == "change" and is == of or t.what == "add" and is == q.last { q.lost += 1 }
+                q.last = is
                 if q.sample == none or len(z.steps) < len(q.sample!.steps) {
                     q.sample = ZxEntry(z.steps[:])
                     q.sent = sent
@@ -83,6 +87,20 @@ fn zx_count(z: Zx, st: ZxStep, res: ZxRes) {
             }
         }
     }
+}
+
+# zx_col_text is the value of a column of a touched row as text, "" if there is none.
+fn zx_col_text(z: Zx, t: ZxTouch, name: str) -> str {
+    let row = zx_rt_table_row(t.d, t.id)
+    if row == 0 { return "" }
+    for c, f in enumerate(z.m.tables[z.table_no[t.d]].cols) {
+        if f.name == name {
+            let kind = zx_col_kind(t.d, c)
+            let word = zx_peek(row + 8 * c)
+            return if kind == 1 { str(word) } elif kind == 4 { zx_as_str(word) } else { "" }
+        }
+    }
+    return ""
 }
 
 fn zx_tally(z: Zx, key: str, ok: bool, refused: bool) {

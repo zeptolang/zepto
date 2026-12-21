@@ -60,6 +60,10 @@ static const Case cases[] = {
     {H, "user=ann&p%61ssword=Hunter2&x=1", "Hunter2", "&x=1"},
     {H, "filter%5Bname%5D=ann&page=3", 0, "filter%5Bname%5D=ann&page=3"},
     {H, "--b\r\nContent-Disposition: form-data; name=\"password\"\r\n\r\nHunter2!\r\n--b\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nkept\r\n--b--\r\n", "Hunter2", "kept"},
+    {H, "--b\r\nContent-Disposition: form-data; name=password\r\n\r\nHunter2!\r\n--b\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nkept\r\n--b--\r\n", "Hunter2", "kept"},
+    {H, "--b\r\nContent-Disposition: form-data; name=\"doc\"; filename=\"password-rules.pdf\"\r\n\r\nour rules\r\n--b--\r\n", 0, "our rules"},
+    {H, "{\"password_min_length\": 8, \"password_expires\": 90}", 0, "{\"password_min_length\": 8, \"password_expires\": 90}"},
+    {H, "{\"pass\": \"Hunter2!\", \"boarding_pass\": \"B12\", \"passenger\": \"Ann\"}", "Hunter2", "\"boarding_pass\": \"B12\", \"passenger\": \"Ann\"}"},
     {"GET /login?user=ann&password=Hunter2 HTTP/1.1\r\nHost: a\r\n\r\n", "", "Hunter2", "user=ann&password="},
     {"GET / HTTP/1.1\r\nX-Password: Hunter2\r\nHost: a\r\n\r\n", "", "Hunter2", "\r\nHost: a\r\n\r\n"},
 };
@@ -68,9 +72,21 @@ int main(int argc, char **argv) {
     cipher();
     for (int i = 0; i < 32; i++) ((u8 *)w.mask_key)[i] = (u8)(7 * i + 1);
     for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) one(cases[i]);
+    // The environment: settings stay, passwords do not.
+    static const struct { const char *name, *value; bool secret; } envs[] = {
+        {"DB_PASSWORD", "12345678", true}, {"SMTP_PASS", "abc", true}, {"PIN", "1234", true},
+        {"PASSWORD_MIN_LENGTH", "8", false}, {"REQUIRE_PASSWORD", "1", false}, {"PASSWORD_LOGIN", "true", false},
+        {"PASSWORD_PEPPER", "abc", true}, {"BOARDING_PASS_URL", "http://x", false}, {"SPIN_RATE", "a", false}, {"HOME", "/x", false}};
+    for (size_t i = 0; i < sizeof envs / sizeof *envs; i++) {
+        Str name = {(i64)strlen(envs[i].name), (const u8 *)envs[i].name}, value = {(i64)strlen(envs[i].value), (const u8 *)envs[i].value};
+        check(env_secret(&name, &value) == envs[i].secret, envs[i].name);
+    }
     // The same password is masked in the same way, another one is not; the kinds of characters stay.
     u8 a[] = "Ab1!\xC3\xA9", b[] = "Ab1!\xC3\xA9", c[] = "Ab2!\xC3\xA9";
     mask(a, 6, '"'), mask(b, 6, '"'), mask(c, 6, '"');
+    u8 marks[400];
+    memset(marks, '#', sizeof marks), mask(marks, sizeof marks, '&');
+    for (size_t i = 0; i < sizeof marks; i++) check(!strchr("&;=%+#\"\\ ", marks[i]), "a masked mark means nothing in a query");
     check(memcmp(a, b, 6) == 0 && memcmp(a, c, 6) != 0, "equal passwords stay equal");
     check(a[0] >= 'A' && a[0] <= 'Z' && a[1] >= 'a' && a[1] <= 'z' && a[2] >= '0' && a[2] <= '9' && a[4] == 0xC3 && (a[5] & 0xC0) == 0x80, "the kinds of characters stay");
     // Anything at all: no byte outside is touched (the sanitizer looks), and the quoted secret never survives as a value.

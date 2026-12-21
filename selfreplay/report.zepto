@@ -18,6 +18,7 @@ struct RpLine {
     status: int = 0
     hash: str = ""
     sent: int = -1
+    same: int = 1  # as in the recording
     text: str = ""
     done: int = -1
     failed: int = -1
@@ -37,6 +38,8 @@ struct RpLine {
     missing: int = -1
     what: str = ""
     differs: int = -1
+    held: int = 0  # what the recording does not have: 1 a password of the request, 2 its body, 4 one in the environment
+    made: int = -1
     end: int = -1
     unanswered: int = 0
     cut: int = -1
@@ -68,6 +71,9 @@ struct RpRun {
     saw: [(str, int)] = []
     missing: [str] = []
     cut: bool = false  # it was going on when the recording ended
+    gap: str = ""  # why the recording ends there although the program went on
+    other: bool = false  # it answered or stored something else than when it was recorded
+    made: [str] = []  # tokens that it made
 }
 
 struct RpReport {
@@ -76,6 +82,7 @@ struct RpReport {
     log: int = 0
     differs: int = -1
     what: str = ""
+    held: int = 0
     ended: bool = false
     stopped: bool = false
     damaged: int = 0  # the place in the last log, or 0
@@ -112,6 +119,7 @@ fn rp_read(path: str) -> RpReport {
             x.status = l.status
             x.hash = l.hash
             x.text = l.text
+            if l.same == 0 { x.other = true }
         } elif l.done >= 0 {
             run(l.done).done = true
         } elif l.failed >= 0 {
@@ -122,6 +130,7 @@ fn rp_read(path: str) -> RpReport {
             let x = run(l.wrote)
             x.wrote.append(l.hash)
             x.lines.append(l.line)
+            if l.same == 0 { x.other = true }
         } elif l.fetched >= 0 {
             run(l.fetched).fetched.append(l)
         } elif l.checked >= 0 {
@@ -130,11 +139,15 @@ fn rp_read(path: str) -> RpReport {
             run(l.saw).saw.append((l.table, l.id))
         } elif l.cut >= 0 {
             run(l.cut).cut = true
+            run(l.cut).gap = l.what
+        } elif l.made >= 0 {
+            run(l.made).made.append(l.text)
         } elif l.missing >= 0 {
             run(l.missing).missing.append(l.what)
         } elif l.differs >= 0 {
             r.differs = l.differs
             r.what = l.what
+            r.held = l.held
         } elif l.end >= 0 {
             r.ended = true
             r.stopped = l.stopped != 0
@@ -142,6 +155,7 @@ fn rp_read(path: str) -> RpReport {
         } elif l.sent >= 0 {
             let x = run(l.sent)
             x.parts.append(l.hash)
+            if l.same == 0 { x.other = true }
             if l.text != "" { x.part_texts.append(l.text) }
         }
     }
@@ -176,9 +190,40 @@ fn rp_map(j: Json) -> {str: Json} {
     }
 }
 
+# rp_json reads a line of the data file. An integer of more than 64 bits (a column of type big) becomes a string.
+fn rp_json(line: str) -> Json {
+    try {
+        return parse_json(line)
+    } catch _ {
+        let out: [str] = []
+        let from = 0
+        let i = 0
+        let quoted = false
+        let bs = line.bytes()
+        while i < len(bs) {
+            if quoted {
+                if bs[i] == ord("\\") { i += 1 } elif bs[i] == ord("\"") { quoted = false }
+                i += 1
+                continue
+            }
+            if bs[i] == ord("\"") { quoted = true }
+            let e = i
+            while e < len(bs) and (bs[e] == ord("-") or (bs[e] >= 48 and bs[e] <= 57)) {
+                e += 1
+            }
+            if e - i > 18 and bs[e] != ord(".") and bs[e] != ord("e") and bs[e] != ord("E") {
+                out.append(line[from:i] + "\"" + line[i:e] + "\"")
+                from = e
+            }
+            i = max(e, i + 1)
+        }
+        return parse_json("".join(out) + line[from:])
+    }
+}
+
 # rp_changes calls f(table, id, row) for every change in a line of the data file, with none for a deleted row.
 fn rp_changes(line: str, f: fn(str, int, {str: Json}?)) {
-    let j: Json = parse_json(line)
+    let j = rp_json(line)
     for c in rp_list(j) {
         let two = rp_list(c)
         if len(two) != 2 { continue }
@@ -232,7 +277,7 @@ fn rp_state(path: str) -> RpState {
 # rp_secret says whether a value of this name is not shown.
 fn rp_secret(name: str) -> bool {
     let n = name.lower().replace("-", "_")
-    return any([w in n for w in ["passw", "pwd", "secret", "token", "hash", "authorization", "cookie", "api_key", "apikey", "session"]]) and not n.endswith("_id")
+    return any([w in n for w in ["passw", "pwd", "secret", "token", "hash", "authorization", "cookie", "api_key", "apikey", "session", "credential", "otp", "signature"]]) and not n.endswith("_id") or n in ["pass", "pin", "auth", "x_auth", "sig"]
 }
 
 fn rp_hide(name: str, j: Json) -> Json {
@@ -254,7 +299,153 @@ fn rp_cut(s: str, n: int) -> str {
     return t[:k] + f"... ({len(s)} bytes)"
 }
 
-# rp_body is a body for people: JSON without its secrets, anything else as it is.
+# rp_token says whether a word looks like a random one: a token that somebody could use. A UUID does not count.
+fn rp_token(w: str) -> bool {
+    if len(w) < 20 or len(w) > 512 { return false }
+    let digits = 0
+    let letters = 0
+    let hex = 0
+    let bs = w.bytes()
+    for b in bs {
+        if b >= 48 and b <= 57 { digits += 1 } elif b != ord("-") and b != ord("_") { letters += 1 }
+        if b >= 48 and b <= 57 or b >= 97 and b <= 102 or b >= 65 and b <= 70 { hex += 1 }
+    }
+    let uuid = len(w) == 36 and hex == 32 and w.count("-") == 4
+    return digits >= 3 and letters >= 4 and not uuid
+}
+
+# rp_words gives the parts of a text that consist of letters, digits, - and _: where they begin and end.
+fn rp_words(s: str) -> [(int, int)] {
+    let out: [(int, int)] = []
+    let bs = s.bytes()
+    let i = 0
+    while i < len(bs) {
+        let e = i
+        while e < len(bs) and (bs[e] >= 48 and bs[e] <= 57 or bs[e] >= 65 and bs[e] <= 90 or bs[e] >= 97 and bs[e] <= 122 or bs[e] == ord("-") or bs[e] == ord("_")) {
+            e += 1
+        }
+        if e > i { out.append((i, e)) }
+        i = e + 1
+    }
+    return out
+}
+
+# rp_safe is a text for people: without the secrets that are known, and without what looks like one.
+fn rp_safe(s: str, secrets: {str}) -> str {
+    let t = s
+    for x in secrets { t = t.replace(x, "(hidden)") }
+    let out: [str] = []
+    let from = 0
+    for a, e in rp_words(t) {
+        if e - a >= 20 and rp_token(t[a:e]) {
+            out.append(t[from:a] + "(hidden)")
+            from = e
+        }
+    }
+    return "".join(out) + t[from:]
+}
+
+# rp_pairs are the names and values of a query or a form.
+fn rp_pairs(s: str) -> [(str, str)] {
+    let out: [(str, str)] = []
+    for one in s.split("&") {
+        let i = one.find("=")
+        if i > 0 { out.append((one[:i], one[i + 1:])) }
+    }
+    return out
+}
+
+fn rp_is_form(s: str) -> bool {
+    return "=" in s and " " not in s and "\n" not in s and s[:1] not in ["{", "[", "<"]
+}
+
+fn rp_query(s: str) -> str {
+    return "&".join([if "=" in one and rp_secret(one[:one.find("=")]) { one[:one.find("=") + 1] + "(hidden)" } else { one } for one in s.split("&")])
+}
+
+fn rp_url(s: str) -> str {
+    let i = s.find("?")
+    return if i < 0 { s } else { s[:i + 1] + rp_query(s[i + 1:]) }
+}
+
+# rp_masked: what stands under these names is another text already in the recording.
+fn rp_masked(name: str) -> bool {
+    let n = name.lower()
+    return any([w in n for w in ["passw", "passphrase", "passcode", "pwd"]]) or n in ["pass", "pin"]
+}
+
+# The values that must not be shown: by their names, and the tokens that the run made.
+struct RpSecrets {
+    masked: bool  # also those that the recording masks
+    found: {str} = set()
+    passwords: [str] = []  # as the recording has them
+
+    fn add(self, name: str, v: str) {
+        if rp_masked(name) and v not in self.passwords { self.passwords.append(v) }
+        if len(v) >= 6 and rp_secret(name) and (self.masked or not rp_masked(name)) { self.found.add(v) }
+    }
+
+    fn json(self, name: str, j: Json) {
+        match j {
+            JStr(s) => self.add(name, s)
+            JList(xs) => { for x in xs { self.json(name, x) } }
+            JMap(m) => { for k, v in m.items() { self.json(k, v) } }
+            _ => {}
+        }
+    }
+
+    fn text(self, s: str) {
+        if s[:1] in ["{", "["] {
+            try {
+                let j: Json = parse_json(s)
+                self.json("", j)
+            } catch _ {}
+        } elif rp_is_form(s) {
+            for k, v in rp_pairs(s) {
+                self.add(k, v)
+            }
+        }
+    }
+
+    fn url(self, s: str) {
+        if "?" in s { self.text(s[s.find("?") + 1:]) }
+    }
+
+    fn headers(self, head: str) {
+        for k, v in rp_headers(head) {
+            let n = k.lower()
+            if n == "cookie" or n == "set-cookie" {
+                for i, c in enumerate(v.split(";")) {
+                    if "=" in c and (n == "cookie" or i == 0) { self.add("cookie", c[c.find("=") + 1:].strip()) }
+                }
+            } else {
+                self.add(k, if v.lower().startswith("bearer ") { v[7:].strip() } else { v })
+            }
+        }
+    }
+}
+
+fn rp_secrets(x: RpRun) -> {str} {
+    return rp_all_secrets(x, true).found
+}
+
+fn rp_all_secrets(x: RpRun, masked: bool) -> RpSecrets {
+    let out = RpSecrets(masked)
+    for t in x.made { out.add("token", t) }
+    out.url((x.head.split("\r\n")[0].split(" ") + ["", ""])[1])
+    out.headers(x.head)
+    out.text(x.body)
+    let head, body = rp_split_http(x.text)
+    out.headers(head)
+    out.text(body)
+    for f in x.fetched {
+        out.url(f.url)
+        out.text(f.body)
+    }
+    return out
+}
+
+# rp_body is a body for people: JSON and forms without what stands under the names of secrets.
 fn rp_body(s: str, n: int) -> str {
     if s[:1] in ["{", "["] {
         try {
@@ -264,7 +455,7 @@ fn rp_body(s: str, n: int) -> str {
             return rp_cut(s, n)
         }
     }
-    return rp_cut(s, n)
+    return rp_cut(if rp_is_form(s) { rp_query(s) } else { s }, n)
 }
 
 fn rp_split_http(t: str) -> (str, str) {

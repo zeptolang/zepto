@@ -96,7 +96,7 @@ static void web_play(void) {
                 if (i < nconns && !conns[i]->qhead && !conns[i]->active) conn_close_ptr(conns[i]);
         }
         if (s.kind == PLAY_EVERY) {
-            if (s.index >= neverys) continue; // another program, with fewer of them
+            if (s.index < 0 || s.index >= neverys) continue; // another program, with fewer of them
             Coro *co = coro_spawn(CORO_EVERY);
             co->rec = co->rec_now = s.run;
             co->every = &everys_st[s.index];

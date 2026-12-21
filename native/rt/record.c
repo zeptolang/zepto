@@ -54,12 +54,13 @@ bool rec_no_compact, rec_opening;
 
 enum {
     K_HEAD = 1, K_ARGS, K_TIME, /* REC_TOKEN 4 */ K_BYTES = 5, /* REC_HASH 6, REC_CHECK 7, REC_STDIN 8 */
-    K_ENV = 9, K_FILE, K_ASK, K_GOT, K_SENT, K_STEP, K_IOFAIL, K_IOFAIL_SERVER, K_SHA,
+    K_ENV = 9, K_FILE, K_ASK, K_GOT, K_SENT, K_STEP, K_IOFAIL, K_IOFAIL_SERVER, K_SHA, K_WROTE, K_GAP,
     K_REQ = 32, K_EVERY, K_ANSWER, K_DONE, K_SYNC, K_LOST, K_STOP, K_BASE, K_SERVE, K_LOOP_END, K_FOREIGN, K_EXIT,
 };
 
+enum { HELD_PASSWORD = 1, HELD_BODY = 2, HELD_ENV = 4 };
 enum { WIN = 256 << 10, PLAIN = 32, KS = 256 };
-static const char MAGIC[] = "ZREC0001";
+static const char MAGIC[] = "ZREC0002";
 
 // --- small things ---
 
@@ -382,7 +383,7 @@ static i64 next_secret(const u8 *p, i64 n, i64 i) {
         i64 m = n - i;
         if (low(*q) == 'p') {
             u8 c = m > 1 ? low(q[1]) : 0;
-            if (c == 'a' ? begins(q, m, "passw") || begins(q, m, "passphrase") || begins(q, m, "passcode") : c == 'w' ? begins(q, m, "pwd") : c == 'i' && begins(q, m, "pin")) return i;
+            if (c == 'a' ? (begins(q, m, "pass") && (m == 4 || low(q[4]) < 'a' || low(q[4]) > 'z')) || begins(q, m, "passw") || begins(q, m, "passphrase") || begins(q, m, "passcode") : c == 'w' ? begins(q, m, "pwd") : c == 'i' && begins(q, m, "pin")) return i;
         } else if (*q == '%' || *q == 0x5C) {
             i64 at = *q == '%' ? 1 : begins(q + 1, m - 1, "u00") ? 4 : m;
             if (at + 1 < m && hex_of(q[at]) >= 4 && hex_of(q[at]) <= 7 && hex_of(q[at + 1]) >= 0) {
@@ -396,13 +397,20 @@ static i64 next_secret(const u8 *p, i64 n, i64 i) {
 
 static bool secret_name(const u8 *p, i64 n) {
     if (n > 200) return false;
-    for (i64 i = 0; (i = next_secret(p, n, i)) < n; i++)
-        if (n == 3 || !begins(p + i, n - i, "pin")) return true;
+    for (i64 i = 0; (i = next_secret(p, n, i)) < n; i++) {
+        if (begins(p + i, n - i, "pin")) {
+            if (n == 3) return true;
+        } else if (begins(p + i, n - i, "pass") && (n - i == 4 || low(p[i + 4]) < 'a' || low(p[i + 4]) > 'z')) {
+            if (i + 4 == n && (i == 0 || (p[i] == 'P' && p[i - 1] == '_'))) return true; // pass, SMTP_PASS, but not boarding_pass
+        } else {
+            return true;
+        }
+    }
     return false;
 }
 
 static bool ends_secret(const u8 *p, i64 n) { // DB_PASSWORD, but not PASSWORD_MIN_LENGTH
-    static const char words[][12] = {"password", "passwords", "passwd", "passw", "pwd", "pwds", "passphrase", "passcode", "pin"};
+    static const char words[][12] = {"password", "passwords", "passwd", "passw", "pwd", "pwds", "passphrase", "passcode", "pin", "pass"};
     for (u64 i = 0; i < sizeof words / sizeof *words; i++) {
         i64 k = 0;
         while (words[i][k]) k++;
@@ -420,7 +428,7 @@ static void mask(u8 *p, i64 n, u8 style) {
     u64 h = rec_hash(p, n);
     u32 nonce[3] = {(u32)h, (u32)(h >> 32), (u32)n};
     u8 r[KS] __attribute__((aligned(16)));
-    static const char other[] = "!*-._~:;@$"; // plain in every place where a password may stand
+    static const char other[] = "!*-._~:,@$"; // plain in every place where a password may stand (a query with ; is refused)
     for (i64 i = 0, k = KS, block = 0; i < n; i++, k++) {
         if (k >= KS) chacha(w.mask_key, nonce, (u32)block, r), block += 4, k = 0;
         u8 c = p[i];
@@ -507,9 +515,12 @@ static i64 find_in(const u8 *p, i64 n, i64 from, const char *what) {
 }
 
 static void mask_multipart(u8 *p, i64 n) {
-    for (i64 at = 0; (at = find_in(p, n, at, "name=\"")) >= 0;) {
-        i64 e = string_end(p, n, at + 6);
-        bool secret = secret_name(p + at + 6, e - at - 6);
+    for (i64 at = 0; (at = find_in(p, n, at, "name=")) >= 0;) {
+        i64 a = at + 5, e = a;
+        bool field = at > 0 && (p[at - 1] == ' ' || p[at - 1] == ';' || p[at - 1] == '\t'); // not filename=
+        if (a < n && p[a] == '"') e = string_end(p, n, ++a);
+        while (e < n && e >= a && p[a - 1] != '"' && p[e] != ';' && p[e] != '\r') e++;
+        bool secret = field && secret_name(p + a, e - a);
         at = e;
         if (!secret) continue;
         i64 from = find_in(p, n, e, "\r\n\r\n");
@@ -576,6 +587,7 @@ static bool copy_file(Str *from, Str *to, i64 max) {
 }
 
 // Deletes the oldest logs until the folder is within the limit. A state that is still the data file itself costs nothing.
+static bool in_use(i64 no);
 static void prune(void) {
     HEAP_BEGIN;
     List *l = list_dir(w.dir);
@@ -595,7 +607,7 @@ static void prune(void) {
     for (i64 i = 0; i < l->len && total > w.limit; i++) {
         Str *name = (Str *)list_get(l, i);
         i64 no = number_of(name);
-        if (!no || no >= w.no) continue;
+        if (!no || no == w.no || in_use(no)) continue;
         sys_unlink(cpath(rt_cat(rt_cat(w.dir, S("/")), name)));
         total -= size[i];
         // both files of a log go together
@@ -613,6 +625,15 @@ static void put_nonce(u8 *plain) {
     w.c.at = -1;
 }
 
+// The log that a process writes is locked: another one that records into the same folder does not delete it.
+static bool lock(i64 fd) { return sys_call(32, 131, fd, 6, 0, 0, 0, 0) == 0; } // LOCK_EX | LOCK_NB
+static bool in_use(i64 no) {
+    i64 fd = sys_open(cpath(numbered(w.dir, no, ".zrec")), oflags(L_CLOEXEC, D_CLOEXEC), 0);
+    if (fd < 0) return false;
+    bool free = lock(fd);
+    sys_close(fd);
+    return !free;
+}
 static bool new_log(void) {
     u8 plain[PLAIN];
     put_nonce(plain);
@@ -621,6 +642,7 @@ static bool new_log(void) {
         w.fd = sys_open(cpath(numbered(w.dir, w.no, ".zrec")), oflags(L_CREAT | L_RDWR | L_CLOEXEC | 0x80, D_CREAT | D_RDWR | D_CLOEXEC | 0x800), 0600); // O_EXCL
         if (w.fd != -17) break; // EEXIST
     }
+    if (w.fd >= 0) lock(w.fd);
     i64 r = w.fd < 0 ? w.fd : pwrite_all(w.fd, plain, PLAIN, 0);
     if (r < 0) return rec_abort(rt_sprintf("%s: %s", numbered(w.dir, w.no, ".zrec"), rt_errno_text(-r))), false;
     if (!window(0)) return false;
@@ -701,6 +723,7 @@ static bool hex_key(Str *path, u8 key[32]) {
 }
 
 static void play_start(Str *log);
+static bool env_secret(Str *name, Str *v);
 static void play_end(void);
 
 static Str *trimmed(Str *dir) {
@@ -747,6 +770,9 @@ void rec_start(void) {
         rec_abort(e);
         return;
     }
+    u64 ignore[4] = {1, 0, 0, 0}; // SIGXFSZ, as in journal.c
+    if (rt_os == 0) sys_call(134, 0, 25, (i64)ignore, 0, 8, 0, 0);
+    else sys_call(0, 46, 25, (i64)ignore, 0, 0, 0, 0);
     random_bytes((u8 *)w.mask_key, 32), random_bytes((u8 *)&w.process, 8);
     w.pro = sys_mmap(PRO_MAX);
     rec_on = REC_WRITE;
@@ -813,11 +839,15 @@ typedef struct Ev {
 
 static struct {
     bool loose; // for programs that are not the recorded one
+    bool clock; // loose, but with the recorded clock: does the program do what was recorded?
     Ev *ev;
     i64 nev, at;   // the event of the schedule that is played
     i64 nruns, first;
     i64 *head, *ans;  // by run: the first event that is not used; the answer. (rec_run counts from 1.)
     u8 *answered, *finished; // finished: its end is in the recording
+    u8 *held;      // by run, bits of HELD_: what the recording does not have of its request
+    bool rows_off; // the data file cannot be the recorded one any more
+    bool held_env; // a password stood in the environment
     i64 *made;     // tokens that were made up, by run
     i64 ms, reads, same, date;
     i64 out;       // the report
@@ -827,6 +857,8 @@ static struct {
     i64 end;       // no event stands behind this one
     Str *dir, *data;
     i64 log, bases, base_size, base_lines;
+    i64 everys[64];
+    i64 *nos;      // the numbers of the logs of this process
     bool base_there, ended, stopped;
     i64 show[64], nshow;
     bool show_all;
@@ -940,6 +972,7 @@ static void read_log(const u8 *f, i64 n, bool follows) {
             pl.base_there = rnum(&in) != 0, pl.base_size = (i64)rnum(&in), pl.base_lines = (i64)rnum(&in) - 1;
             continue;
         }
+        if (run < 0 || run > pl.first + pl.nev + 2) play_die(S("the recording holds a run that cannot be"));
         if (run > pl.nruns) pl.nruns = run;
         add_event(kind, p, f + at - p, run);
     }
@@ -993,12 +1026,21 @@ static bool shown(i64 rec) { // with everything there is to say about it; and wi
 static void play_start(Str *log) {
     rec_on = REC_PLAY;
     Str *mode = env_(S("ZEPTO_REPLAY_MODE")), *out = env_(S("ZEPTO_REPLAY_OUT")), *k = env_(S("ZEPTO_REPLAY_KEY")), *show = env_(S("ZEPTO_REPLAY_SHOW"));
-    pl.loose = mode && strEq(mode, S("loose"));
+    pl.clock = mode && strEq(mode, S("check"));
+    pl.loose = pl.clock || (mode && strEq(mode, S("loose")));
     pl.show_all = show && strEq(show, S("all"));
     for (i64 i = 0; show && !pl.show_all && i < show->len && pl.nshow < 64;) {
         i64 v = 0;
         while (i < show->len && show->p[i] != ',') v = v * 10 + (show->p[i++] - '0');
         pl.show[pl.nshow++] = v, i++;
+    }
+    Str *map = env_(S("ZEPTO_REPLAY_EVERYS")); // by the number of an `every` in the recorded program: its number in this one
+    for (i64 i = 0; i < 64; i++) pl.everys[i] = i;
+    for (i64 i = 0, k = 0; map && i < map->len && k < 64; i++, k++) {
+        bool none = map->p[i] == '-';
+        i64 v = 0;
+        for (i += none; i < map->len && map->p[i] != ','; i++) v = v * 10 + (map->p[i] - '0');
+        pl.everys[k] = none ? -1 : v;
     }
     pl.out = !out ? 2 : sys_open(cpath(out), oflags(L_CREAT | L_TRUNC | L_WRONLY | L_CLOEXEC, D_CREAT | D_TRUNC | D_WRONLY | D_CLOEXEC), 0600);
     if (pl.out < 0) play_die(rt_sprintf("%s cannot be written", out));
@@ -1015,8 +1057,9 @@ static void play_start(Str *log) {
     u8 **files = sys_mmap(8 * MAX_LOGS);
     i64 *sizes = sys_mmap(8 * MAX_LOGS), nfiles = 0;
     u64 process = 0;
-    for (; nfiles < MAX_LOGS; nfiles++) { // this log, and those that the same process wrote after it
-        Str *path = numbered(pl.dir, pl.log + nfiles, ".zrec");
+    pl.nos = sys_mmap(8 * MAX_LOGS);
+    for (i64 no = pl.log; nfiles < MAX_LOGS && no < pl.log + 100000; no++) { // this log, and those that the same process wrote after it
+        Str *path = numbered(pl.dir, no, ".zrec");
         i64 n = 0;
         u8 *f = read_whole(path, &n);
         if (!f || n < PLAIN || memcmp(f, MAGIC, 8) != 0) {
@@ -1024,11 +1067,13 @@ static void play_start(Str *log) {
             break;
         }
         if (nfiles == 0) process = word(f + 24);
-        if (word(f + 24) != process) break;
+        if (word(f + 24) != process) { // another process recorded into the folder at the same time
+            sys_munmap(f, (u64)n + 16);
+            continue;
+        }
         memcpy(c.nonce, f + 8, 12), c.at = -1;
-        files[nfiles] = f, sizes[nfiles] = n;
+        files[nfiles] = f, sizes[nfiles] = n, pl.nos[nfiles++] = no;
         if ((pl.damaged = decrypt(f, n, &c))) { // what later logs say does not follow from what is known: they are played by themselves
-            nfiles++;
             break;
         }
     }
@@ -1039,7 +1084,7 @@ static void play_start(Str *log) {
         if (pass == 0) pl.ev = sys_mmap((u64)(pl.nev + 1) * sizeof(Ev));
     }
     i64 nr = pl.nruns + 2;
-    pl.head = sys_mmap(8 * (u64)nr), pl.ans = sys_mmap(8 * (u64)nr), pl.made = sys_mmap(8 * (u64)nr), pl.answered = sys_mmap((u64)nr), pl.finished = sys_mmap((u64)nr), pl.want = sys_mmap((u64)nr);
+    pl.head = sys_mmap(8 * (u64)nr), pl.ans = sys_mmap(8 * (u64)nr), pl.made = sys_mmap(8 * (u64)nr), pl.answered = sys_mmap((u64)nr), pl.finished = sys_mmap((u64)nr), pl.held = sys_mmap((u64)nr), pl.want = sys_mmap((u64)nr);
     pl.kept = sys_mmap(65536 * sizeof(struct Kept));
     i64 *last = sys_mmap(8 * (u64)nr);
     for (i64 i = 1; i < pl.nev; i++) {
@@ -1052,7 +1097,18 @@ static void play_start(Str *log) {
             continue;
         }
         if (e->kind == K_DONE || e->kind == K_EXIT) pl.finished[e->run] = 1;
-        if (e->kind == K_ENV && pl.nenvs < 256) pl.envs[pl.nenvs++] = i;
+        if (e->kind == K_ENV) {
+            Str *name = rstr(&in);
+            if (in.p < in.e && env_secret(name, rstr(&in))) pl.held_env = true;
+            if (pl.nenvs < 256) pl.envs[pl.nenvs++] = i;
+        }
+        if (e->kind == K_REQ) {
+            rnum(&in);
+            u64 flags = rnum(&in), a = rnum(&in), n = rnum(&in);
+            if (a > (u64)(in.e - in.p) || n > (u64)(in.e - in.p) - a) play_die(S("the recording holds a request that cannot be"));
+            if (flags & REC_MASKED) pl.held[e->run] |= HELD_PASSWORD;
+            if (flags & REC_UNKEPT) pl.held[e->run] |= HELD_BODY;
+        }
         if (e->kind == K_FILE) {
             rnum(&in), rnum(&in), rnum(&in), rstr(&in);
             if (rnum(&in) == 1) {
@@ -1077,7 +1133,7 @@ static void play_start(Str *log) {
 _Noreturn void play_differs(i64 rec, Str *what) {
     Buf b = {0};
     buf_c(&b, "{");
-    say_num(&b, "differs", rec - 1), say_str(&b, "what", what);
+    say_num(&b, "differs", rec - 1), say_num(&b, "held", pl.held ? pl.held[rec] | (pl.held_env ? HELD_ENV : 0) : 0), say_str(&b, "what", what);
     buf_c(&b, "}");
     say(&b);
     flushOut();
@@ -1100,6 +1156,8 @@ static const char *kind_name(int k) {
     case K_SENT: return "called send";
     case K_STEP: return "waited in send or sleep";
     case K_IOFAIL: return "could not write the data file";
+    case K_WROTE: return "stored rows";
+    case K_GAP: return "used a text that is too large for a recording";
     case K_DONE: return "ended";
     }
     return "went on";
@@ -1113,10 +1171,11 @@ static Ev *peek(void) {
 // The recording ended while this run went on: what it asks for now was never written down. One thread: nothing else came
 // after it either. So the playback ends here, and nothing is made up.
 extern void (*rt_tx_undo)(void); // web.c
-static _Noreturn void cut(void) {
+static _Noreturn void cut(Str *why) {
     Buf b = {0};
     buf_c(&b, "{");
     say_num(&b, "cut", rec_run - 1);
+    if (why) say_str(&b, "what", why);
     buf_c(&b, "}");
     say(&b);
     if (rt_tx_undo) rt_tx_undo();
@@ -1128,7 +1187,13 @@ static void cut_loose(void) { // another program may ask for more than the recor
     if (pl.finished[rec_run]) return;
     for (i64 i = pl.head[rec_run]; i; i = pl.ev[i].next)
         if (!pl.ev[i].used) return;
-    cut();
+    cut(0);
+}
+
+static Ev *next_of(int kind) { // loose mode; 0: none
+    for (i64 i = pl.head[rec_run]; i; i = pl.ev[i].next)
+        if (!pl.ev[i].used && pl.ev[i].kind == kind) return pl.ev[i].used = true, &pl.ev[i];
+    return 0;
 }
 
 // The next event of the run, which must be of this kind; in loose mode the next of the kind, if there is one. 0: none.
@@ -1139,8 +1204,12 @@ static Ev *take(int kind) {
         Ev *e = peek();
         if (e && e->kind == kind) return pl.head[rec_run] = e->next, e;
         if (!e) {
-            if (kind != K_DONE && !pl.finished[rec_run]) cut();
+            if (kind != K_DONE && !pl.finished[rec_run]) cut(0);
             return 0;
+        }
+        if (e->kind == K_GAP) {
+            In in = in_of(e);
+            cut(rstr(&in));
         }
         play_differs(rec_run, rt_sprintf("the program %c here; when it was recorded it %c", kind_name(kind), kind_name(e->kind)));
     }
@@ -1190,7 +1259,7 @@ void rec_time(i64 *s, i64 *ns) {
         // The clock stands still between two events of the schedule, for both programs, however often they look at it.
         // A loop that waits for it to go on gets that after a while.
         if (++pl.reads > 10000) pl.ms++;
-        if (rec_run == 1) {
+        if (rec_run == 1 || pl.clock) {
             Ev *e = 0;
             for (i64 i = pl.head[rec_run]; i && !e; i = pl.ev[i].next)
                 if (!pl.ev[i].used && pl.ev[i].kind == K_TIME) e = &pl.ev[i];
@@ -1238,18 +1307,38 @@ void rec_failed(Str *why) {
 }
 
 void rec_wrote(const u8 *line, i64 n) {
-    if (rec_on != REC_PLAY || rec_run < 2) return;
-    Buf b = {0};
-    buf_c(&b, "{");
-    say_num(&b, "wrote", rec_run - 1), say_hash(&b, "hash", rec_hash(line, n));
-    if (pl.loose || shown(rec_run)) say_str(&b, "line", str_new(line, n - 1));
-    buf_c(&b, "}");
-    say(&b);
+    u64 h = rec_hash(line, n);
+    if (rec_on == REC_WRITE) {
+        if (begin(K_WROTE)) put(&h, 7), end();
+        return;
+    }
+    if (rec_on != REC_PLAY) return;
+    Ev *e = pl.loose ? next_of(K_WROTE) : take(K_WROTE);
+    u64 was = 0;
+    if (e) memcpy(&was, e->p, 7);
+    bool same = e && was == h << 8 >> 8;
+    if (rec_run > 1) {
+        Buf b = {0};
+        buf_c(&b, "{");
+        say_num(&b, "wrote", rec_run - 1), say_hash(&b, "hash", h), say_num(&b, "same", same);
+        if (pl.loose || shown(rec_run)) say_str(&b, "line", str_new(line, n - 1));
+        buf_c(&b, "}");
+        say(&b);
+    }
+    if (same || pl.loose) return;
+    if (!(pl.held[rec_run] & HELD_PASSWORD)) play_differs(rec_run, S("the program stores other rows"));
+    pl.rows_off = true; // it stores the password, or something made of it
+}
+
+void rec_salt(u8 *p) {
+    u64 h = mix((u64)rec_run, (u64)pl.made[rec_run]++);
+    for (i64 i = 0; i < 16; i += 8) h = mix(h, 0x13198A2E03707344ull + (u64)i), memcpy(p + i, &h, 8);
 }
 
 Str *rec_token(i64 n) {
     if (rec_on != REC_PLAY || n < 0) return 0;
     Str *s = rec_known(REC_TOKEN);
+    if (s && shown(rec_run)) fact("made", 0, "text", s, 0, 0, 0, 0);
     if (s && s->len == n) return s;
     // Made up, but the same in every playback: for another program.
     u8 *q;
@@ -1297,12 +1386,24 @@ void rec_bytes(u8 *p, i64 n) {
 
 // --- the environment ---
 
-static bool setting(Str *v) { // PASSWORD_MIN_LENGTH=8, PASSWORD_LOGIN=true: the program works with it, and it is no password
-    bool digits = true;
-    for (i64 i = 0; i < v->len; i++) digits &= (v->p[i] >= '0' && v->p[i] <= '9') || v->p[i] == '.';
-    return digits || strEq(v, S("true")) || strEq(v, S("false")) || strEq(v, S("yes")) || strEq(v, S("no")) || strEq(v, S("on")) || strEq(v, S("off"));
+static bool flag(Str *v) { // REQUIRE_PASSWORD=1, PASSWORD_LOGIN=true
+    static const char words[][6] = {"true", "false", "yes", "no", "on", "off"};
+    for (u64 i = 0; i < sizeof words / sizeof *words; i++) {
+        i64 k = 0;
+        while (words[i][k]) k++;
+        if (v->len == k && begins(v->p, k, words[i])) return true;
+    }
+    return v->len < 2;
+}
+static bool number(Str *v) { // PASSWORD_MIN_LENGTH=12
+    for (i64 i = 0; i < v->len; i++)
+        if ((v->p[i] < '0' || v->p[i] > '9') && v->p[i] != '.') return false;
+    return true;
 }
 
+static bool env_secret(Str *name, Str *v) {
+    return secret_name(name->p, name->len) && !flag(v) && (ends_secret(name->p, name->len) || !number(v));
+}
 void rec_env_put(Str *name, Str *v) {
     if (rec_on != REC_WRITE) return;
     u64 h = hash_str(name);
@@ -1312,7 +1413,7 @@ void rec_env_put(Str *name, Str *v) {
     if (!begin(K_ENV)) return;
     put_str(name);
     if (v) {
-        if (secret_name(name->p, name->len) && (ends_secret(name->p, name->len) || !setting(v))) {
+        if (env_secret(name, v)) {
             u8 *q; // (str_new shares texts of one character)
             Str *m = str_buf(v->len, &q);
             memcpy(q, v->p, (size_t)v->len);
@@ -1345,6 +1446,8 @@ bool rec_env(Str *name, Str **v) {
         return true;
     }
     if (!pl.loose && e) take(K_ENV), play_differs(rec_run, rt_sprintf("the program asked for the environment variable %s, which it had not asked for when it was recorded", name));
+    if (pl.loose) cut_loose();
+    else if (!pl.finished[rec_run]) cut(0);
     missing(rt_sprintf("the environment variable %s", name));
     return true;
 }
@@ -1377,7 +1480,10 @@ void rec_file_put(int op, Str *path, i64 e, Str *text, u64 result) {
     // What the program writes it makes again when it is played back; what it reads has to be here, once.
     bool there = text && !e && seen_before(h);
     bool in_log = text && !there && op != REC_WRITE_FILE && op != REC_APPEND;
-    if (in_log && text->len > w.log_max) return rec_abort(rt_sprintf("the file %s is too large for the recording", path));
+    if (in_log && text->len > w.limit / 2) { // the playback ends here
+        if (begin(K_GAP)) put_str(rt_sprintf("the file %s (%d bytes) was too large for the recording", path, text->len)), end();
+        return;
+    }
     if (!begin(K_FILE)) return;
     Small b = {0};
     num(&b, (u64)op), num(&b, (u64)e), num(&b, result), put_small(&b);
@@ -1386,6 +1492,26 @@ void rec_file_put(int op, Str *path, i64 e, Str *text, u64 result) {
     if (in_log) put_str(text);
     else if (text) put(&h, 8);
     end();
+}
+
+static struct Own { u64 path; Str *text; } own_files[1024];
+static struct Own *own_file(Str *path) {
+    u64 h = hash_str(path) | 1;
+    for (i64 i = 0, k = (i64)(h % 1024); i < 1024; i++, k = (k + 1) % 1024) {
+        if (!own_files[k].path) own_files[k].path = h;
+        if (own_files[k].path == h) return &own_files[k];
+    }
+    return 0;
+}
+static Str *own_copy(Str *a, Str *b) { // outside of the heap
+    i64 n = (a ? a->len : 0) + (b ? b->len : 0);
+    Str *s = n > 4 << 20 && b ? 0 : sys_mmap((u64)(n + 1) + sizeof(Str));
+    if (!s) return 0;
+    u8 *q = (u8 *)(s + 1);
+    if (a) memcpy(q, a->p, (size_t)a->len);
+    if (b) memcpy(q + (a ? a->len : 0), b->p, (size_t)b->len);
+    s->p = q, s->len = n;
+    return s;
 }
 
 bool rec_file(int op, Str *path, Str *text, u64 *result) {
@@ -1403,6 +1529,10 @@ bool rec_file(int op, Str *path, Str *text, u64 *result) {
         }
     } else {
         for (i64 i = pl.head[rec_run]; i && !e; i = pl.ev[i].next) {
+            if (pl.ev[i].kind == K_GAP) {
+                in = in_of(&pl.ev[i]);
+                cut(rstr(&in));
+            }
             if (pl.ev[i].used || pl.ev[i].kind != K_FILE) continue;
             in = in_of(&pl.ev[i]);
             i64 was = (i64)rnum(&in);
@@ -1415,7 +1545,20 @@ bool rec_file(int op, Str *path, Str *text, u64 *result) {
         u8 *p = sys_mmap((u64)text->len + 1);
         if (p) memcpy(p, text->p, (size_t)text->len), keep(p, text->len);
     }
+    // Another program, or a password that is another one here, writes other texts: a read gives the last one.
+    bool own = pl.loose || pl.held[rec_run] || pl.held_env;
+    struct Own *o = own_file(path);
+    bool failed = false;
+    if (e) in = in_of(e), rnum(&in), failed = rnum(&in) != 0;
+    if (failed) o = 0;
+    if (o && op == REC_REMOVE) o->text = 0;
+    if (o && op == REC_WRITE_FILE) o->text = own_copy(text, 0);
+    if (o && op == REC_APPEND) o->text = o->text || !e ? own_copy(o->text, text) : 0;
     *result = 0;
+    if ((!e || pl.loose) && o && o->text && (op == REC_READ || op == REC_EXISTS)) { // (what others did to the file in between is not seen)
+        *result = op == REC_READ ? (u64)str_new(o->text->p, o->text->len) : 1;
+        return true;
+    }
     if (!e) {
         missing(rt_sprintf("the file %s", path));
         if (op == REC_READ || op == REC_LIST) rec_path_fail(path, E_NOENT);
@@ -1434,10 +1577,15 @@ bool rec_file(int op, Str *path, Str *text, u64 *result) {
             u64 h = word(in.p);
             i64 i = (i64)(h % 65536);
             while (pl.kept[i].hash && pl.kept[i].hash != h) i = (i + 1) % 65536;
+            if (!pl.kept[i].hash && o && o->text) return *result = (u64)str_new(o->text->p, o->text->len), true;
+            if (!pl.kept[i].hash && pl.loose) {
+                missing(rt_sprintf("the text of the file %s", path));
+                return *result = (u64)S(""), true;
+            }
             if (!pl.kept[i].hash) play_differs(rec_run, rt_sprintf("the program read the file %s: its text was written before the recording begins, or by a run that went another way", path));
             *result = (u64)str_new(pl.kept[i].p, pl.kept[i].n);
         } else *result = (u64)S("");
-    } else if (text && how == 2 && !pl.loose && word(in.p) != (rec_hash(text->p, text->len) | 1)) {
+    } else if (text && how == 2 && !own && word(in.p) != (rec_hash(text->p, text->len) | 1)) {
         play_differs(rec_run, rt_sprintf("the program wrote another text to the file %s", path));
     }
     return true;
@@ -1485,7 +1633,13 @@ static Str *bare_url(Str *url) { // without what stands behind ? and before @: k
 
 static u64 hash_ask(Str *url, Str *method, Str *body) { return mix(mix(hash_str(url), hash_str(method)), hash_str(body)); }
 
+static bool same_ask(Ev *e, Str *url, Str *method) { // but perhaps another body or query
+    In in = {e->p + 8, e->p + e->n};
+    return strEq(rstr(&in), method) && strEq(bare_url(rstr(&in)), bare_url(url));
+}
+
 static Response *play_fetch(Str *url, Str *method, Str *body) {
+    bool held = pl.held[rec_run] || pl.held_env; // the program may pass on what is masked here
     Str *what = rt_sprintf("fetch %s %s", method, bare_url(url));
     u64 h = hash_ask(url, method, body);
     Ev *e = 0;
@@ -1494,6 +1648,8 @@ static Response *play_fetch(Str *url, Str *method, Str *body) {
     } else { // the same question first, then none
         for (i64 i = pl.head[rec_run]; i && !e; i = pl.ev[i].next)
             if (!pl.ev[i].used && pl.ev[i].kind == K_ASK && word(pl.ev[i].p) == h) e = &pl.ev[i], e->used = true;
+        for (i64 i = held ? pl.head[rec_run] : 0; i && !e; i = pl.ev[i].next)
+            if (!pl.ev[i].used && pl.ev[i].kind == K_ASK && same_ask(&pl.ev[i], url, method)) e = &pl.ev[i], e->used = true;
         if (!e) {
             cut_loose();
             missing(what);
@@ -1502,7 +1658,7 @@ static Response *play_fetch(Str *url, Str *method, Str *body) {
     }
     In in = {e->p + 8, e->p + e->n};
     Str *m = rstr(&in), *u = rstr(&in);
-    if (!pl.loose && word(e->p) != h) play_differs(rec_run, rt_sprintf("the program asks for %s; when it was recorded it was fetch %s %s, or another body", what, m, bare_url(u)));
+    if (!pl.loose && word(e->p) != h && !(held && same_ask(e, url, method))) play_differs(rec_run, rt_sprintf("the program asks for %s; when it was recorded it was fetch %s %s, or another body", what, m, bare_url(u)));
     // The answers of a run come in the order of its questions.
     if (pl.loose)
         for (i64 i = pl.head[rec_run]; i && &pl.ev[i] < e; i = pl.ev[i].next)
@@ -1662,7 +1818,7 @@ i64 rec_req(u64 conn, const u8 *head, i64 nhead, const u8 *body, i64 nbody, i64 
     if (rec_on != REC_WRITE) return 0;
     if (w.full) return rec_abort(S("the file cannot be written any more")), 0;
     i64 run = w.runs++, ms = server_ms();
-    if (nbody > w.log_max) nbody = 0, flags |= REC_UNKEPT;
+    if (nbody > w.limit / 2) nbody = 0, flags |= REC_UNKEPT;
     HEAP_BEGIN;
     u8 few[2048], *t = nhead + nbody <= (i64)sizeof few ? few : rt_alloc(nhead + nbody, ATOMIC);
     memcpy(t, head, (size_t)nhead);
@@ -1671,7 +1827,7 @@ i64 rec_req(u64 conn, const u8 *head, i64 nhead, const u8 *body, i64 nbody, i64 
     i64 masked = w.masked;
     if (next_secret(t, nhead, 0) < nhead) mask_head(t, nhead);
     if (nbody && next_secret(t + nhead, nbody, 0) < nbody) mask_body(t + nhead, nbody);
-    if (w.masked != masked) w.secret_runs[(run + 1) % 64] = run + 1;
+    if (w.masked != masked) w.secret_runs[(run + 1) % 64] = run + 1, flags |= REC_MASKED;
     if (!begin(K_REQ)) return 0;
     Small b = {0};
     num(&b, (u64)run), num(&b, (u64)ms), num(&b, conn), num(&b, (u64)flags), num(&b, (u64)nhead), num(&b, (u64)nbody), put_small(&b);
@@ -1761,7 +1917,7 @@ void rec_answer(i64 rec, i64 status, Str *wire) {
     Buf b = {0};
     buf_c(&b, "{");
     say_num(&b, "answer", rec - 1), say_num(&b, "status", status), say_hash(&b, "hash", h);
-    say_num(&b, "sent", pl.ans[rec] != 0);
+    say_num(&b, "sent", pl.ans[rec] != 0), say_num(&b, "same", !pl.ans[rec] || (was == h && was_status == status));
     bool want = shown(rec);
     if (want) say_str(&b, "text", wire);
     buf_c(&b, "}");
@@ -1781,14 +1937,13 @@ void rec_sent(Str *payload) {
         return;
     }
     if (rec_on != REC_PLAY) return;
-    if (!pl.loose) {
-        Ev *e = take(K_SENT);
-        if (e && word(e->p) != h) play_differs(rec_run, S("the stream sends another text"));
-    }
+    Ev *e = pl.loose ? next_of(K_SENT) : take(K_SENT);
+    bool same = e && word(e->p) == h;
+    if (e && !same && !pl.loose) play_differs(rec_run, S("the stream sends another text"));
     pl.sent_n++;
     Buf b = {0};
     buf_c(&b, "{");
-    say_num(&b, "sent", rec_run - 1), say_hash(&b, "hash", h);
+    say_num(&b, "sent", rec_run - 1), say_hash(&b, "hash", h), say_num(&b, "same", same);
     if (shown(rec_run)) say_str(&b, "text", payload);
     buf_c(&b, "}");
     say(&b);
@@ -1855,6 +2010,7 @@ void play_next(PlayStep *s) {
                 say_num(&b, "every", e->run - 1), say_num(&b, "index", s->index), say_num(&b, "ms", e->ms);
                 buf_c(&b, "}");
                 say(&b);
+                if (s->index >= 0 && s->index < 64) s->index = pl.everys[s->index];
             }
             if (e->kind == K_REQ) {
                 rnum(&in), s->flags = (i64)rnum(&in), s->nhead = (i64)rnum(&in), s->nbody = (i64)rnum(&in);
@@ -1872,8 +2028,8 @@ void play_next(PlayStep *s) {
         case K_BASE: { // the next log of the same process: its state must be what the playback has made
             i64 there = (i64)rnum(&in), size = (i64)rnum(&in);
             pl.bases++;
-            if (there && !pl.loose && !same_as_base(numbered(pl.dir, pl.log + pl.bases, ".tables"), size))
-                play_differs(1, rt_sprintf("the data file is not the one that %s begins with", numbered(pl.dir, pl.log + pl.bases, ".zrec")));
+            if (there && !pl.loose && !pl.rows_off && !same_as_base(numbered(pl.dir, pl.nos[pl.bases], ".tables"), size))
+                play_differs(1, rt_sprintf("the data file is not the one that %s begins with", numbered(pl.dir, pl.nos[pl.bases], ".zrec")));
             continue;
         }
         case K_FOREIGN:

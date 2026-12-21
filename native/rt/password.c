@@ -177,6 +177,7 @@ static void random_salt(u8 *p) {
         else r = sys_call(0, 500, (i64)p, 16, 0, 0, 0, 0) == 0 ? 16 : -1; // getentropy
     } while (r == -4);
     if (r != 16) failc("hash_password: the system gives no random numbers");
+    if (rec_on == REC_PLAY) rec_salt(p);
 }
 
 PwJob *pw_begin_hash(Str *p) {

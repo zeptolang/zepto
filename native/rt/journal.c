@@ -111,7 +111,18 @@ i64 sys_rename(const char *from, const char *to) {
     return sys_call(0, 128, (i64)from, (i64)to, 0, 0, 0, 0);
 }
 
-// Makes the file last: 0, or what went wrong. The tests make it fail while the file named by ZEPTO_TEST_FSYNC exists.
+static void sleep_ms(i64 ms) {
+    if (rt_os == 0) {
+        i64 t[2] = {ms / 1000, ms % 1000 * 1000000};
+        sys_linux(101, (i64)t, 0, 0, 0, 0, 0); // nanosleep
+    } else {
+        i64 t[2] = {ms / 1000, ms % 1000 * 1000}; // the second one is an i32, and little-endian
+        sys_darwin(93, 0, 0, 0, 0, (i64)t, 0); // select
+    }
+}
+
+// Makes the file last: 0, or what went wrong. The tests make it fail while the file named by ZEPTO_TEST_FSYNC exists, and take
+// ZEPTO_TEST_SYNC_MS longer.
 enum { E_TEST = -2000 };
 
 i64 journal_sync_fd(i64 fd) {
@@ -122,6 +133,8 @@ i64 journal_sync_fd(i64 fd) {
         sys_close(t);
         return E_TEST;
     }
+    Str *ms = env_(S("ZEPTO_TEST_SYNC_MS"));
+    if (ms) sleep_ms(strToInt(ms));
 #endif
     return sys_fsync(fd);
 }
@@ -669,16 +682,6 @@ void data_check(Str *path) {
 
 // This program is the only one that works on the folder: a second one would not see the changes of the first and would
 // write over them. The lock ends with the program, however it ends.
-static void sleep_ms(i64 ms) {
-    if (rt_os == 0) {
-        i64 t[2] = {ms / 1000, ms % 1000 * 1000000};
-        sys_linux(101, (i64)t, 0, 0, 0, 0, 0); // nanosleep
-    } else {
-        i64 t[2] = {ms / 1000, ms % 1000 * 1000}; // the second one is an i32, and little-endian
-        sys_darwin(93, 0, 0, 0, 0, (i64)t, 0); // select
-    }
-}
-
 // After kill -9 of a server its journal process still writes what it has, and holds the lock until then.
 static void lock_folder(Str *dir) {
     i64 fd = open_file(dir, oflags(L_CLOEXEC, D_CLOEXEC));

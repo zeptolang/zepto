@@ -1165,7 +1165,27 @@ static void wait_unreg(WaitSlot *ws) {
     ws->active = false;
 }
 
-static i64 web_fetch_changed(void) { return coro_cur != 0 && rt_tx_changed && rt_tx_changed(); }
+// Stores what the route has changed, and waits until that, and everything else that it can have seen, is on the disk. False: the
+// tables were read again from the disk meanwhile (or the service stops), and the route cannot go on.
+static bool wait_stored(Coro *co) {
+    i64 seq = rt_tx_commit ? rt_tx_commit() : 0;
+    if (!rt_data_sync || seq <= last_synced) return true;
+    i64 losses = rt_data_losses ? rt_data_losses() : 0;
+    co->wait_sync = true;
+    co->sync_seq = seq;
+    co->sync_lost = false;
+    coro_yield(co);
+    co->wait_sync = false;
+    return !co->sync_lost && (!rt_data_losses || rt_data_losses() == losses);
+}
+
+// Before a request goes out. It may tell another service of a row that is not on the disk yet, so it waits for the disk first.
+static i64 web_fetch_changed(void) {
+    if (!coro_cur || !rt_tx_changed) return 0;
+    if (rt_tx_changed()) return 1;
+    if (!coro_cur->in_call && !wait_stored(coro_cur)) failc("the data was read again from the disk while the route waited");
+    return 0;
+}
 
 static i64 web_wait(FdWait *w, i64 n, i64 ms) {
     Coro *co = coro_cur;

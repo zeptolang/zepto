@@ -4,12 +4,14 @@
 #   bin/dx sh native/rt/build.sh        (GCC 14 and binutils for aarch64, as in the dev container)
 # The blob is one position-independent image with no relocations and no libc. The compiler copies it
 # into every program and calls its functions by the addresses in its symbol table.
+# For tests: RT_FLAGS=-DZEPTO_RUNTIME_TESTS RT_OUT=/tmp/rt.elf makes another one, in which the disk can be made slow or fail.
 set -e
 cd "$(dirname "$0")"
 t=$(mktemp -d)
 trap 'rm -rf "$t"' EXIT
 CFLAGS="-std=c11 -O2 -ffreestanding -fno-builtin-printf -fPIC -fvisibility=hidden -ffixed-x18 -ffp-contract=off
-    -fno-stack-protector -fno-omit-frame-pointer -fno-math-errno -fno-asynchronous-unwind-tables -fno-unwind-tables -fno-ident -Wall -Wextra -Werror"
+    -fno-stack-protector -fno-omit-frame-pointer -fno-math-errno -fno-asynchronous-unwind-tables -fno-unwind-tables -fno-ident -Wall -Wextra -Werror $RT_FLAGS"
+out=${RT_OUT:-rt_arm64.elf}
 objs=""
 for f in *.c; do
     gcc $CFLAGS -c "$f" -o "$t/${f%.c}.o"
@@ -27,5 +29,5 @@ if nm -u "$t/rt.elf" | grep -q .; then
     exit 1
 fi
 strip --strip-debug "$t/rt.elf"
-cp "$t/rt.elf" rt_arm64.elf
-echo "rt_arm64.elf: $(stat -c %s rt_arm64.elf) bytes, $(nm rt_arm64.elf | grep -c ' [Tt] ') functions"
+cp "$t/rt.elf" "$out"
+echo "$(basename "$out"): $(stat -c %s "$out") bytes, $(nm "$out" | grep -c ' [Tt] ') functions"

@@ -1,0 +1,11 @@
+# The tools around a program that are written in Zepto and live in the compiler: `spec`, `explore` and
+# `hostile` (for `zepto test --hostile`). selfgen/main.zepto gives them the command line; they return the exit code.
+
+fn is_tool(a: [str]) -> bool {
+    return a[0] in ["spec", "explore", "hostile"]
+}
+
+fn tools_command(a: [str]) -> int {
+    if a[0] == "spec" { return spec_command(a) }
+    return build_command(a)
+}

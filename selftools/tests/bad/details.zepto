@@ -1,0 +1,91 @@
+# expect: CHECK  POST /invoices gives two rows of Invoice the same number
+# expect: CHECK  DELETE /invoices/{id}/lines/{text} answers 204 although there is nothing to delete
+# expect: CHECK  PATCH /visits/{id} changes Visit.start, but leaves Visit.day as it was
+# expect: CHECK  PUT /tags/{id} stores `name` with the capitals that were sent
+# expect: CHECK  POST /invoices/{id}/lines answers 200 with an error in the body
+# expect: ERROR  POST /import answers 500
+table Invoice { title: str, number: int }
+table Line { invoice_id: Invoice.id cascade, text: str }
+table Visit { day: str, start: str }
+table Tag { name: str }
+table Row { cents: int }
+
+struct Title { title: str(1..20) }
+struct LineIn { text: str(1..20) }
+struct VisitIn { start: str(datetime) }
+struct TagIn { name: str(2..20) }
+
+fn find_invoice(id: int) -> Invoice {
+    return Invoice.get(id) ?? fail(404, "no such invoice")
+}
+
+fn find_visit(id: int) -> Visit {
+    return Visit.get(id) ?? fail(404, "no such visit")
+}
+
+fn find_tag(id: int) -> Tag {
+    return Tag.get(id) ?? fail(404, "no such tag")
+}
+
+route POST "/invoices" (body: Title) -> 201 Invoice {
+    return Invoice.add(title=body.title, number=len(Invoice) + 1)
+}
+
+route DELETE "/invoices/{id}" (i: Invoice = find_invoice) {
+    i.delete()
+}
+
+route POST "/invoices/{id}/lines" (i: Invoice = find_invoice, body: LineIn) -> Response {
+    if len(Line.all(invoice_id=i.id)) >= 2 {
+        return Response("{\"error\": \"too many lines\"}", type="application/json")
+    }
+    Line.add(invoice_id=i.id, text=body.text)
+    return Response("{}", status=201, type="application/json")
+}
+
+route POST "/visits" (body: VisitIn) -> 201 Visit {
+    return Visit.add(day=body.start[:10], start=body.start)
+}
+
+route PATCH "/visits/{id}" (v: Visit = find_visit, body: VisitIn) -> Visit {
+    v.start = body.start
+    return v
+}
+
+route DELETE "/visits/{id}" (v: Visit = find_visit) {
+    v.delete()
+}
+
+route POST "/tags" (body: TagIn) -> 201 Tag {
+    return Tag.add(name=body.name.lower())
+}
+
+route PUT "/tags/{id}" (t: Tag = find_tag, body: TagIn) -> Tag {
+    t.name = body.name
+    return t
+}
+
+route DELETE "/tags/{id}" (t: Tag = find_tag) {
+    t.delete()
+}
+
+route DELETE "/invoices/{id}/lines/{text}" (i: Invoice = find_invoice, text: str) {
+    for l in Line.all(invoice_id=i.id, text=text) {
+        l.delete()
+    }
+}
+
+route POST "/import" (req: Request) -> 201 {str: int} {
+    let lines = req.body.strip().split("\n")
+    if lines[0] != "name,amount" { fail(400, "the first line must be name,amount") }
+    for l in lines[1:] {
+        let c = l.split(",")
+        if len(c) != 2 or not c[1].isdigit() { fail(400, "bad line") }
+        Row.add(cents=int(c[1]) * 100)
+    }
+    return {"rows": len(lines) - 1}
+}
+
+fn main() {
+    serve(port=8080, data="data")
+}

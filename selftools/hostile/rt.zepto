@@ -1,0 +1,162 @@
+# The harness of `zepto test --hostile`: what the calls of the program to the runtime do instead while a test
+# runs again under a condition (see selftools/patch.zepto; the stubs are those of explore, harness/stubs.zepto).
+
+fn zx_on_now_ms_() -> int {
+    let z = zx_state()
+    if z.clock == 0 { return zx_rt_now_ms_() }
+    z.reads += 1
+    if z.reads > 1000 { z.clock += 1 }  # a test that waits for the clock comes to its end
+    return z.clock
+}
+
+fn zx_on_now_() -> int {
+    return zx_on_now_ms_() // 1000
+}
+
+fn zx_on_today_() -> str {
+    return zx_rt_iso_time_(zx_on_now_())[:10]
+}
+
+# A password takes long to hash on purpose; the same one is hashed three times, and these are given in turn, since
+# no two hashes of a password are equal.
+fn zx_on_hash_password_(p: str) -> str {
+    let z = zx_state()
+    let l = z.hashes.get(p) ?? []
+    if len(l) < 3 {
+        l.append(zx_rt_hash_password_(p))
+    } else {
+        l.append(l.pop(0))
+    }
+    z.hashes[p] = l
+    return l[len(l) - 1]
+}
+
+fn zx_on_check_password_(p: str, hash: str) -> bool {
+    let z = zx_state()
+    let key = hash + " " + p
+    if key not in z.checked { z.checked[key] = zx_rt_check_password_(p, hash) }
+    return z.checked[key]
+}
+
+fn zx_on_fetch_(url: str, method: str, body: str, headers: {str: str}, timeout: float) -> int {
+    let z = zx_state()
+    z.fetches += 1
+    if z.mode == "down" { fail(f"fetch {url}: connection refused") }
+    if z.mode == "busy" { zx_rt_fake_fetch_(url, "try later", 503, "text/plain", {}) }
+    if z.mode == "odd" { zx_rt_fake_fetch_(url, "<html>", 200, "text/html", {}) }
+    return zx_rt_fetch_(url, method, body, headers, timeout)
+}
+
+# zx_tick is called in every round of a loop.
+fn zx_tick() {
+    let z = zx_state()
+    z.ticks += 1
+    if z.ticks > z.most_ticks {
+        z.endless = true
+        fail("a loop does not end")
+    }
+}
+
+# zx_gc is called before every call of the runtime in the program: a pointer that the collector does not see
+# is then found out at once.
+fn zx_gc() {
+    let z = zx_state()
+    if z.mode != "gc" { return }
+    z.collections += 1
+    if z.collections <= 5000 or z.collections % 97 == 0 { zx_rt_rt_gc() }
+}
+
+# zx_on_web_call stands for `call(...)` in a test.
+fn zx_on_web_call(method: str, path: str, body: str, kind: str, token: str, headers: {str: str}, routes: int, desc: int) -> int {
+    let z = zx_state()
+    if z.mode == "restart" {
+        zx_rt_rt_globals_zero()
+        zx_rt_init_globals()
+    }
+    if z.clock != 0 { z.clock += z.step }
+    z.reads = 0
+    if z.mode == "half" and len(body) > 1 {
+        zx_probe(z, method, path, body[:len(body) // 2], kind, token, headers, routes, desc)
+    }
+    let at = len(z.log)
+    let a = zx_rt_web_call(method, path, body, kind, token, headers, routes, desc)
+    zx_called(z, method, path, zx_peek(a), at)
+    if z.mode == "again" { zx_probe(z, method, path, body, kind, token, headers, routes, desc) }
+    return a
+}
+
+# zx_probe sends a request that the test does not know of, and undoes what it did to the tables.
+fn zx_probe(z: Zx, method: str, path: str, body: str, kind: str, token: str, headers: {str: str}, routes: int, desc: int) {
+    let commit = zx_peek(zx_at_rt_tx_commit())
+    if commit != 0 { zx_run(commit) }
+    zx_poke(zx_at_rt_tx_commit(), 0)
+    let at = len(z.log)
+    let status = 0
+    try {
+        status = zx_peek(zx_rt_web_call(method, path, body, kind, token, headers, routes, desc))
+    } catch e {
+        z.log += e
+    }
+    zx_poke(zx_at_rt_tx_commit(), commit)
+    let undo = zx_peek(zx_at_rt_tx_undo())
+    if undo != 0 { zx_run(undo) }
+    zx_called(z, method, path, status, at)
+}
+
+# zx_called notes a request and what the program wrote to the log for it, which is the reason of a 500.
+fn zx_called(z: Zx, method: str, path: str, status: int, at: int) {
+    z.calls.append(ZxCall(method + " " + path, status, z.log[at:]))
+}
+
+fn zx_out(p: int, n: int) {}
+
+fn zx_on_rt_err_str(s: str) {}
+
+fn zx_err(p: int, n: int) {
+    let z = zx_state()
+    let b: [int] = []
+    for i in range(min(n, 2000)) {
+        b.append(zx_peek1(p + i))
+    }
+    z.log += bytes(b)
+}
+
+fn zx_rt_now_ms_() -> int {
+    return 0
+}
+
+fn zx_rt_hash_password_(p: str) -> str {
+    return ""
+}
+
+fn zx_rt_check_password_(p: str, hash: str) -> bool {
+    return false
+}
+
+fn zx_at_rt_tx_undo() -> int {
+    return 0
+}
+
+fn zx_at_rt_tx_commit() -> int {
+    return 0
+}
+
+fn zx_at_rt_try_top() -> int {
+    return 0
+}
+
+fn zx_at_rt_route_frame() -> int {
+    return 0
+}
+
+fn zx_at_rt_route_trace() -> int {
+    return 0
+}
+
+fn zx_at_zxtests() -> int {
+    return 0
+}
+
+fn zx_at_zxown() -> str {
+    return ""
+}

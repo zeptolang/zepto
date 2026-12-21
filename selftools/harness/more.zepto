@@ -1,0 +1,465 @@
+# More comparisons, each about one kind of mistake. Counting happens after every request (zx_count_more), the
+# report after the search (zx_more_report).
+
+struct ZxSeen { good: int = 0, bad: int = 0, at: ZxEntry? = none, note: str = "" }
+
+struct ZxMore {
+    updated: {str: ZxSeen} = {}  # route and table: a column like updated_at moved with a change, or did not
+    left: {str: ZxSeen} = {}  # route, table, other table, column: a delete left rows behind that name the row
+    first: {str: str} = {}  # table and column -> the only value that was ever seen in it
+    rows: {int: int} = {}  # table -> how many rows were added
+    varied: {str} = set()  # columns with more than one value
+    looks: {str: (int, int)} = {}  # table and column: how often the program looked for a value there, and found it
+    guards: {str: int} = {}  # route, table and column: refused because another row has the value
+    twins: {str: ZxSeen} = {}  # route, table and column: made a second row with the same value
+    asked: [(str, int, str, str, bool)] = []  # in this walk: login, route, name, value, taken (or 403)
+    value: {str: ZxSeen} = {}  # route, meaning, other route: takes a value that the other one refuses to the same login
+    value_no: {str} = set()  # route and meaning: it refuses some values itself
+    parent: {str: ZxSeen} = {}  # route: took a row that belongs to another parent than the one in the path
+}
+
+fn zx_mark(z: Zx, m: {str: ZxSeen}, key: str, bad: bool, note: str) {
+    let s = m.get(key)
+    if s == none {
+        s = ZxSeen()
+        m[key] = s
+    }
+    if not bad {
+        s.good += 1
+        return
+    }
+    s.bad += 1
+    if s.at == none or len(z.steps) < len(s.at!.steps) {
+        s.at = ZxEntry(z.steps[:])
+        s.note = note
+    }
+}
+
+fn zx_cell_text(d: int, row: int, c: int) -> str {
+    let word = zx_peek(row + 8 * c)
+    return match zx_col_kind(d, c) {
+        1 => str(word)
+        4 => zx_as_str(word)
+        10 => if word == 0 {
+            "none"
+        } elif zx_col_kind_in(d, c) == 1 {
+            str(zx_peek(word))
+        } elif zx_col_kind_in(d, c) == 4 {
+            zx_as_str(word)
+        } else {
+            "some"
+        }
+        _ => ""
+    }
+}
+
+# zx_best is the column that a value of a request most likely names: table * 1000 + column, or -1.
+fn zx_best(z: Zx, slot: str) -> int {
+    let l = z.links.get(slot)
+    if l == none { return -1 }
+    let best = -1
+    for c, n in l.items() {
+        if best < 0 or n > l[best] { best = c }
+    }
+    return best
+}
+
+# zx_leftover finds rows that still name a row that is gone, by a column that is not declared as a reference.
+fn zx_leftover(z: Zx, t: ZxTouch) -> [(int, int, int)] {
+    let out: [(int, int, int)] = []
+    if t.what != "delete" or zx_rt_table_row(t.d, t.id) != 0 { return out }
+    let no = z.table_no[t.d]
+    let name = z.m.tables[no].name.lower()
+    let was: ZxJ? = none
+    for b, u in enumerate(z.m.tables) {
+        if b == no or zx_any_name(u.name, ["log", "audit", "histor", "event", "archiv"]) {
+            continue
+        }
+        for c, f in enumerate(u.cols) {
+            let n = f.name.lower().replace("_", "")
+            if c == 0 or f.ref != "" or not n.startswith(name) { continue }
+            let rest = n[len(name):]
+            let kind = zx_col_kind(z.decls[b], c)
+            let text = ""
+            if kind == 1 and rest == "id" {
+                text = str(t.id)
+            } elif kind == 4 {
+                # page, page_name: a text that is unique in the other table
+                for k, g in enumerate(z.m.tables[no].cols) {
+                    if [k] in z.m.tables[no].uniques and (rest == "" or rest == g.name.lower().replace("_", "")) {
+                        if was == none { was = zx_json(t.was) }
+                        text = zx_plain(zx_field(was ?? ZNull, g.name) ?? ZNull)
+                    }
+                }
+            }
+            if text == "" { continue }
+            let hits = [r for r in zx_rows(z, b) if zx_cell_text(z.decls[b], r, c) == text]
+            if len(hits) > 0 { out.append((b, c, zx_peek(hits[0]))) }
+        }
+    }
+    return out
+}
+
+# zx_other_parent tells whether the path names a row and another row that does not belong to it.
+fn zx_other_parent(z: Zx, st: ZxStep) -> str {
+    let path = [a for a in st.args if a.from == "path"]
+    if len(path) < 2 { return "" }
+    for i in range(1, len(path)) {
+        let c = zx_best(z, zx_slot(st.route, "path", path[i].name, []))
+        let p = zx_best(z, zx_slot(st.route, "path", path[i - 1].name, []))
+        if c < 0 or p < 0 or c % 1000 != 0 { continue }
+        let id = parse_int(zx_plain(zx_known(z, path[i].v) ?? ZNull))
+        if id == none { continue }
+        let row = zx_rt_table_row(z.decls[c // 1000], id)
+        if row == 0 { continue }
+        let parent = z.m.tables[p // 1000]
+        let sent = zx_plain(zx_known(z, path[i - 1].v) ?? ZNull)
+        for k, f in enumerate(z.m.tables[c // 1000].cols) {
+            if f.ref != parent.name and f.name != parent.name.lower() + "_id" or zx_col_kind(z.decls[c // 1000], k) != 1 {
+                continue
+            }
+            let up = zx_rt_table_row(z.decls[p // 1000], zx_peek(row + 8 * k))
+            if up != 0 and zx_cell_text(z.decls[p // 1000], up, p % 1000) != sent {
+                return f"the {z.m.tables[c // 1000].name} belongs to another {parent.name}"
+            }
+        }
+    }
+    return ""
+}
+
+# zx_unmoved gives the column like updated_at that stayed as it was although sent fields changed the row.
+fn zx_unmoved(z: Zx, st: ZxStep, t: ZxTouch) -> (str, bool) {
+    if t.what != "change" { return ("", false) }
+    let no = z.table_no[t.d]
+    let col = -1
+    for c, f in enumerate(z.m.tables[no].cols) {
+        if f.name in ["updated_at", "updated", "modified_at", "modified", "changed_at", "last_modified", "last_update", "last_updated"] {
+            col = c
+        }
+    }
+    let row = zx_rt_table_row(t.d, t.id)
+    if col < 0 or row == 0 { return ("", false) }
+    let name = z.m.tables[no].cols[col].name
+    let was = zx_json(t.was) ?? ZNull
+    let now = zx_json(zx_row_text(z, no, row)) ?? ZNull
+    let sent = zx_fields(st)
+    let content = (k: str) => any([f.name == k and z.m.types[f.t].k in ["str", "int", "float"] and len(z.m.types[f.t].values) == 0 for f in z.m.tables[no].cols])
+    let changed = any([k != name and content(k) and zx_field(now, k) != none and not zx_same(zx_field(now, k)!, zx_field(was, k) ?? ZNull) for k in sent.keys()])
+    if not changed { return ("", false) }
+    return (name, zx_same(zx_field(now, name) ?? ZNull, zx_field(was, name) ?? ZNull))
+}
+
+fn zx_count_more(z: Zx, st: ZxStep, res: ZxRes) {
+    let m = z.more
+    let route = st.route
+    for l in z.looked {
+        if l.col == 0 or l.text in z.m.words { continue }
+        let key = f"{z.table_no[l.d]} {l.col}"
+        let n = m.looks.get(key) ?? (0, 0)
+        m.looks[key] = (n.0 + 1, n.1 + if l.found { 1 } else { 0 })
+        if res.status == 409 and l.found and l.alone and l == z.looked[len(z.looked) - 1] {
+            m.guards[f"{route} {key}"] = m.guards.get(f"{route} {key}", 0) + 1
+        }
+    }
+    if res.ok() {
+        for t in res.touched {
+            let no = z.table_no[t.d]
+            for x in zx_leftover(z, t) {
+                zx_mark(z, m.left, f"{route} {no} {x.0} {x.1}", true, "")
+            }
+            let u = zx_unmoved(z, st, t)
+            if u.0 != "" { zx_mark(z, m.updated, f"{route} {no} {u.0}", u.1, "") }
+            let row = zx_rt_table_row(t.d, t.id)
+            if t.what == "delete" or row == 0 { continue }
+            if t.what == "add" { zx_bump(m.rows, no) }
+            for c in range(1, len(z.m.tables[no].cols)) {
+                let key = f"{no} {c}"
+                if key not in m.varied {
+                    let s = zx_cell_text(t.d, row, c)
+                    if key not in m.first { m.first[key] = s }
+                    if m.first[key] != s { m.varied.add(key) }
+                }
+                if key in m.looks and (t.what == "add" or zx_changed(z, t, no, row, c)) {
+                    let s = zx_cell_text(t.d, row, c)
+                    let twin = any([zx_peek(r) != t.id and zx_cell_text(t.d, r, c) == s for r in zx_rows(z, no)])
+                    zx_mark(z, m.twins, f"{route} {key}", twin, "")
+                }
+            }
+        }
+        let other = zx_other_parent(z, st)
+        if other != "" and z.m.routes[route].method != "DELETE" {
+            zx_mark(z, m.parent, str(route), true, other)
+        }
+    }
+    zx_count_values(z, st, res)
+}
+
+# zx_count_values notes which logins may name which values.
+fn zx_count_values(z: Zx, st: ZxStep, res: ZxRes) {
+    let m = z.more
+    let route = st.route
+    let me = zx_me(st.creds)
+    if me == "" or not res.ok() and res.status != 403 { return }
+    for a in st.args {
+        if a.from == "path" or a.from == "raw" or a.from == "file" { continue }
+        zx_leaves(a.v, [], (path: [str], x: ZxJ) => {
+            let v = zx_plain(zx_known(z, x) ?? ZNull)
+            if v == "" or len(m.asked) > 200 { return }
+            let name = if len(path) > 0 { path[len(path) - 1] } else { a.name }
+            if name.endswith("id") { return }  # who may name a row of somebody else is asked elsewhere
+            let mean = name
+            let now = (me, route, mean, v, res.ok())
+            if not res.ok() and not res.inside { return }
+            if not res.ok() { m.value_no.add(f"{route} {mean}") }
+            for old in m.asked {
+                if old.0 != me or old.2 != mean or old.3 != v or old.1 == route or old.4 == res.ok() {
+                    continue
+                }
+                let yes = if res.ok() { route } else { old.1 }
+                let no = if res.ok() { old.1 } else { route }
+                # the route that refuses takes another value from the same login: so it is about the value
+                if any([x.0 == me and x.1 == no and x.2 == mean and x.3 != v and x.4 for x in m.asked]) {
+                    zx_mark(z, m.value, f"{yes} {no} {mean}", true, name)
+                }
+            }
+            m.asked.append(now)
+        })
+    }
+}
+
+fn zx_changed(z: Zx, t: ZxTouch, no: int, row: int, c: int) -> bool {
+    let name = z.m.tables[no].cols[c].name
+    let was = zx_json(t.was)
+    return was != none and zx_plain(zx_field(was, name) ?? ZNull) != zx_cell_text(t.d, row, c)
+}
+
+# --- the report ---
+
+fn zx_last_ok(rs: [ZxRes]) -> bool {
+    return rs[len(rs) - 1].ok()
+}
+
+fn zx_more_report(z: Zx) {
+    let m = z.more
+    for key, s in m.updated.items() {
+        if s.good > 0 or s.bad < 3 { continue }
+        let w = key.split(" ")
+        let t = z.m.tables[int(w[1])]
+        zx_find(z, ZxFind(1, "updated", "updated " + key, f"{zx_name(z.m.routes[int(w[0])])} changes a row of {t.name}, but not its {w[2]}", [], s.at!.steps, "", (z2: Zx, steps: [ZxStep], rs: [ZxRes]) => zx_last_ok(rs) and any([zx_unmoved(z2, zx_last(steps), x).1 for x in rs[len(rs) - 1].touched])))
+    }
+    for key, s in m.left.items() {
+        let w = key.split(" ")
+        let a = z.m.tables[int(w[1])]
+        let b = z.m.tables[int(w[2])]
+        let c = b.cols[int(w[3])]
+        let f = ZxFind(1, "left", "left " + key, f"{zx_name(z.m.routes[int(w[0])])} deletes a row of {a.name}, but rows of {b.name} still name it", [f"by {b.name}.{c.name}; a column declared as `{a.name}.id cascade` would delete them too"], s.at!.steps, "", (z2: Zx, steps: [ZxStep], rs: [ZxRes]) => true)
+        f.again = (z2: Zx, steps: [ZxStep], rs: [ZxRes]) => {
+            for t in rs[len(rs) - 1].touched {
+                for x in zx_leftover(z2, t) {
+                    if x.0 == int(w[2]) and x.1 == int(w[3]) {
+                        f.want = f"{b.name}.get({x.2}) == none"
+                        return zx_last_ok(rs)
+                    }
+                }
+            }
+            return false
+        }
+        zx_find(z, f)
+    }
+    for key, n in m.looks.items() {
+        let w = key.split(" ")
+        let t = z.m.tables[int(w[0])]
+        let c = t.cols[int(w[1])]
+        if key in m.varied or key not in m.first or n.0 < 40 or m.rows.get(int(w[0]), 0) < 20 or c.ref != "" or len(z.m.types[c.t].values) > 0 {
+            continue
+        }
+        if z.m.types[c.t].k not in ["str", "opt"] or c.name.endswith("_id") { continue }
+        if n.1 > 0 { continue }
+        zx_say(z, "never " + key, f"the program looks for rows by {t.name}.{c.name}, but every row has the same value in it", [f"it was looked for {n.0} times and never found: is it stored?"])
+    }
+    for key, s in m.twins.items() {
+        if s.bad == 0 { continue }
+        let w = key.split(" ", 1)
+        let c = w[1].split(" ")
+        let t = z.m.tables[int(c[0])]
+        let col = t.cols[int(c[1])].name
+        # a route that refuses equal values, and never makes them
+        let keep = [i for i in range(len(z.m.routes)) if m.guards.get(f"{i} {w[1]}", 0) >= 5 and (m.twins.get(f"{i} {w[1]}") ?? ZxSeen(bad=1)).bad == 0]
+        if len(keep) == 0 { continue }
+        zx_find(z, ZxFind(1, "twice", "twins " + key, f"{zx_name(z.m.routes[int(w[0])])} gives two rows of {t.name} the same {col}", [f"{zx_names(z, keep)} refuse{if len(keep) == 1 { "s" } else { "" }} that"], s.at!.steps, "r.status == 409", (z2: Zx, steps: [ZxStep], rs: [ZxRes]) => {
+            for x in rs[len(rs) - 1].touched {
+                let row = zx_rt_table_row(x.d, x.id)
+                if z2.table_no[x.d] != int(c[0]) or row == 0 or x.what == "delete" { continue }
+                if x.what == "change" and not zx_changed(z2, x, int(c[0]), row, int(c[1])) {
+                    continue
+                }
+                let v = zx_cell_text(x.d, row, int(c[1]))
+                if any([zx_peek(r) != x.id and zx_cell_text(x.d, r, int(c[1])) == v for r in zx_rows(z2, int(c[0]))]) {
+                    return zx_last_ok(rs)
+                }
+            }
+            return false
+        }))
+    }
+    for key, s in m.parent.items() {
+        zx_find(z, ZxFind(1, "parent", "parent " + key, f"{zx_name(z.m.routes[int(key)])} answers although {s.note}", ["the path names both; the route does not compare them"], s.at!.steps, "r.status == 404", (z2: Zx, steps: [ZxStep], rs: [ZxRes]) => zx_last_ok(rs) and zx_other_parent(z2, zx_last(steps)) != ""))
+    }
+    for key, s in m.value.items() {
+        let w = key.split(" ", 2)
+        let yes = int(w[0])
+        let no = int(w[1])
+        let mean = w[2]
+        if s.bad < 3 or f"{yes} {mean}" in m.value_no or f"value {yes}" in z.found { continue }
+        zx_find_if(z, ZxFind(1, "value", f"value {yes}", f"{zx_name(z.m.routes[yes])} takes a `{s.note}` that {zx_name(z.m.routes[no])} refuses to the same login", [], s.at!.steps, "", (z2: Zx, steps: [ZxStep], rs: [ZxRes]) => {
+            let keep = z2.more
+            z2.more = ZxMore()
+            for st, r in zip(steps, rs) {
+                zx_count_values(z2, st, r)
+            }
+            let bad = (z2.more.value.get(key) ?? ZxSeen()).bad
+            z2.more = keep
+            return bad > 0 and zx_about_value(z2, steps, rs, no, mean)
+        }))
+    }
+}
+
+# zx_about_value: the route takes the request that it refused, once only this value is one that it took before.
+fn zx_about_value(z: Zx, steps: [ZxStep], rs: [ZxRes], no: int, name: str) -> bool {
+    for i, st in enumerate(steps) {
+        if st.route != no or rs[i].status != 403 { continue }
+        for j, st2 in enumerate(steps) {
+            if st2.route != no or not rs[j].ok() { continue }
+            let v = zx_fields(st2).get(name)
+            if v == none { continue }
+            let other = zx_set(z, st, name, v, st.creds)
+            if other != none and zx_replay(z, steps[:i] + [other]) and zx_last_ok(z.res) {
+                return true
+            }
+        }
+    }
+    return false
+}
+
+# zx_set gives a request another value in the query or in a field, "" if the route has none of the name.
+fn zx_set(z: Zx, st: ZxStep, name: str, v: ZxJ, creds: [ZxCred]) -> ZxStep? {
+    let args = st.args[:]
+    for p in z.m.routes[st.route].params {
+        if p.from in ["query", "field"] and p.name == name {
+            args = [a for a in args if a.name != name] + [ZxArg(p.from, name, v)]
+            return ZxStep(st.uid, st.route, args, creds, st.net)
+        }
+        if p.from == "body" and z.m.types[p.t].k == "struct" and any([f.name == name for f in z.m.types[p.t].fields]) {
+            for i, a in enumerate(args) {
+                if a.from == "body" { args[i] = ZxArg(a.from, a.name, zx_with(a.v, [name], v)) }
+            }
+            return ZxStep(st.uid, st.route, args, creds, st.net)
+        }
+    }
+    return none
+}
+
+# zx_values looks for a value that one route refuses to a login, and asks the other routes for it with the same login.
+fn zx_values(z: Zx) {
+    for key in sorted(list(z.more.value_no)) {
+        let no, name = key.split(" ", 1)
+        let k = int(no)
+        let known = z.sent_as.get(name) ?? []
+        if len(known) == 0 { continue }
+        for e in z.good[k][:3] {
+            let st = zx_last(e.steps)
+            if len(st.creds) == 0 { continue }
+            for _ in range(6) {
+                let v = known[z.rnd(len(known))]
+                let bad = zx_set(z, st, name, v, st.creds)
+                if bad == none { break }
+                let first = e.steps[:] + [ZxStep(z.next_uid(), k, bad.args, st.creds, bad.net)]
+                if not zx_replay(z, first) or z.res[len(z.res) - 1].status != 403 { continue }
+                for i in range(len(z.m.routes)) {
+                    if i == k or f"{i} {name}" in z.more.value_no { continue }
+                    let ask = zx_set(z, zx_make(z, i), name, v, st.creds)
+                    if ask == none or not zx_replay(z, first) { continue }
+                    let r = zx_exec(z, ask)
+                    if r == none { continue }
+                    for s, x in zip(z.steps, z.res) {
+                        zx_count_values(z, s, x)
+                    }
+                }
+            }
+        }
+    }
+}
+
+# zx_logout: a login that still works after the route that ends it.
+fn zx_logout(z: Zx) {
+    for i, r in enumerate(z.m.routes) {
+        let p = r.path.lower().replace("-", "").replace("_", "")
+        if not ("logout" in p or "signout" in p or r.method == "DELETE" and ("session" in p or "login" in p) and "{" not in p) {
+            continue
+        }
+        for e in z.good[i] {
+            let st = zx_last(e.steps)
+            if len(st.creds) == 0 { continue }
+            for k, g in enumerate(z.m.routes) {
+                if g.method != "GET" or "{" in g.path or k == i { continue }
+                let ask = ZxStep(z.next_uid(), k, [], st.creds)
+                if len([w for w in [zx_exec_after(z, e.steps[:len(e.steps) - 1], ZxStep(ask.uid, k, [], []))] if w != none and w.ok()]) > 0 {
+                    continue
+                }
+                let before = zx_exec_after(z, e.steps[:len(e.steps) - 1], ask)
+                if before == none or not before.ok() { continue }
+                zx_find_if(z, ZxFind(1, "logout", f"logout {i}", f"after {zx_name(r)} the login still works", [], e.steps[:] + [ask], "r.status == 401", (z2: Zx, steps: [ZxStep], rs: [ZxRes]) => {
+                    let n = len(rs)
+                    return n >= 2 and steps[n - 2].route == i and rs[n - 2].ok() and rs[n - 1].ok() and len(steps[n - 1].creds) > 0 and zx_me(steps[n - 2].creds) == zx_me(steps[n - 1].creds)
+                }))
+            }
+        }
+    }
+}
+
+fn zx_exec_after(z: Zx, steps: [ZxStep], st: ZxStep) -> ZxRes? {
+    if not zx_replay(z, steps) { return none }
+    return zx_exec(z, st)
+}
+
+# zx_find_if reports only what the steps show.
+fn zx_find_if(z: Zx, f: ZxFind) {
+    if f.key not in z.found and zx_still(z, f, f.steps) { zx_find(z, f) }
+}
+
+# zx_self_role: somebody without a login who adds themself with the role they like.
+fn zx_self_role(z: Zx) {
+    for i, r in enumerate(z.m.routes) {
+        if len(r.adds) == 0 { continue }
+        for t in r.adds {
+            let no = z.tables[t]
+            if not any([p.login and p.table == t for q in z.m.routes for p in q.params]) {
+                continue
+            }
+            for c, f in enumerate(z.m.tables[no].cols) {
+                let ty = z.m.types[f.t]
+                if len(ty.values) < 2 or not zx_any_name(f.name, ["role", "admin", "level", "rank", "kind", "type"]) {
+                    continue
+                }
+                for e in z.good[i] {
+                    let st = zx_last(e.steps)
+                    let sent = zx_fields(st).get(f.name)
+                    if len(st.creds) > 0 or sent == none { continue }
+                    # only if the value opens a route that is closed to another value
+                    let v = zx_plain(sent)
+                    let opens = false
+                    for k in range(len(z.m.routes)) {
+                        let mine = z.roles.get(f"{k} {no} {c} {v}") ?? (0, 0)
+                        for u in ty.values {
+                            let theirs = z.roles.get(f"{k} {no} {c} {u}") ?? (0, 0)
+                            if u != v and mine.0 > 2 and theirs.0 == 0 and theirs.1 > 2 {
+                                opens = true
+                            }
+                        }
+                    }
+                    if not opens { continue }
+                    zx_find(z, ZxFind(1, "role", f"self {i}", f"{zx_name(r)} lets anybody choose the {f.name} {v}", ["it opens routes that answer 403 to others"], e.steps, "", (z2: Zx, steps: [ZxStep], rs: [ZxRes]) => zx_last_ok(rs) and len(zx_last(steps).creds) == 0 and zx_plain(zx_fields(zx_last(steps)).get(f.name) ?? ZNull) == v))
+                }
+            }
+        }
+    }
+}

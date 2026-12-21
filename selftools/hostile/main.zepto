@@ -1,0 +1,251 @@
+# The main of the program that `zepto test --hostile` builds: runs every test as it is, and those that pass
+# again under each condition.
+
+struct ZxTest {
+    name: str
+    at: str
+    run: int  # the function
+    own: bool  # it works on a variable of the program itself, so a restart in between makes no sense
+}
+
+struct ZxCall { what: str, status: int, log: str }
+
+struct ZxRun {
+    why: str = ""  # why it failed, "" if it passed
+    lines: [str] = []  # where
+    calls: [ZxCall] = []
+}
+
+struct Zx {
+    mode: str = ""
+    clock: int = 0  # milliseconds since 1970, 0 for the real clock
+    step: int = 0  # so many go by with every request
+    reads: int = 0  # of the clock since the last request
+    ticks: int = 0
+    most_ticks: int = 0
+    endless: bool = false
+    collections: int = 0
+    fetches: int = 0
+    log: str = ""
+    calls: [ZxCall] = []
+    hashes: {str: [str]} = {}
+    checked: {str: bool} = {}
+}
+
+struct ZxHow {
+    mode: str
+    title: str
+    clock: str = ""  # the time at which the test starts
+    step: int = 0
+    only_500: bool = false  # the test does not know of the condition, so only an answer 500 counts
+}
+
+struct ZxFound { how: ZxHow, test: ZxTest, text: str }
+
+fn zx_hows() -> [ZxHow] {
+    return [
+        ZxHow("restart", "the program restarts before every request"),
+        ZxHow("again", "every request comes twice (the answer got lost)", only_500=true),
+        ZxHow("half", "a request with half of its body comes first", only_500=true),
+        ZxHow("down", "no other server can be reached", only_500=true),
+        ZxHow("busy", "every other server answers 503", only_500=true),
+        ZxHow("odd", "every other server answers with a page in HTML", only_500=true),
+        ZxHow("clock", "the last minute of a year", "-12-31T23:59:30"),
+        ZxHow("clock", "29 February", "-02-29T12:00:00"),
+        ZxHow("clock", "31 January", "-01-31T12:00:00"),
+        ZxHow("clock", "the last second of a day", "-06-16T23:59:59"),
+        ZxHow("clock", "midnight between the requests", "-06-16T23:59:57", 2000, only_500=true),
+        ZxHow("clock", "slow clients: two seconds between requests", "-06-17T10:00:00", 2000),
+        ZxHow("gc", "memory is collected at every step")
+    ]
+}
+
+fn zx_run_test(z: Zx, t: ZxTest, how: ZxHow, clock: int) -> ZxRun {
+    zx_rt_web_call_reset()
+    if zx_at_program_tables() != 0 { zx_rt_tables_reset() }
+    let undo = zx_peek(zx_at_rt_tx_undo())
+    if undo != 0 { zx_run(undo) }
+    zx_rt_rt_fetch_test()
+    zx_rt_rt_globals_zero()
+    z.calls = []
+    z.log = ""
+    z.ticks = 0
+    z.endless = false
+    z.clock = clock
+    z.step = how.step
+    z.reads = 0
+    z.mode = ""
+    let out = ZxRun()
+    try {
+        # the runtime notes the place of an error that ends a try of this kind
+        zx_poke(zx_at_rt_route_frame(), zx_peek(zx_at_rt_try_top()))
+        zx_poke(zx_at_rt_route_trace(), zx_as_ptr(""))
+        zx_rt_init_globals()
+        z.mode = how.mode
+        zx_run(t.run)
+    } catch e {
+        out.why = if e == "" { "it failed" } else { e }
+        for l in zx_as_str(zx_peek(zx_at_rt_route_trace())).split("\n") {
+            if "harness.zepto:" not in l and l != "" {
+                out.lines.append(l.strip().removeprefix("at "))
+            }
+        }
+    }
+    z.mode = ""
+    zx_poke(zx_at_rt_route_frame(), 0)
+    out.calls = z.calls
+    return out
+}
+
+# zx_when is the time for a condition: the next year that has the day. 0 is the real clock.
+fn zx_when(at: str) -> int {
+    if at == "" { return 0 }
+    let year = int(today()[:4])
+    for y in range(year, year + 9) {
+        try {
+            let t = (days_between("1970-01-01", f"{y}{at[:6]}") * 86400 + zx_seconds(at[7:])) * 1000
+            if t > zx_rt_now_ms_() { return t }
+        } catch _ {}
+    }
+    return 0
+}
+
+fn zx_seconds(clock: str) -> int {
+    let p = [int(x) for x in clock.split(":")]
+    return p[0] * 3600 + p[1] * 60 + p[2]
+}
+
+fn zx_indent(text: str, by: str) -> str {
+    return "\n".join([by + l for l in text.strip().split("\n") if "at harness.zepto:" not in l])
+}
+
+# zx_told is a failure in two or more lines: the place and the reason.
+fn zx_told(r: ZxRun) -> str {
+    let at = if len(r.lines) > 0 { r.lines[0] + ": " } else { "" }
+    let last = if len(r.calls) > 0 {
+        "\nlast call: " + r.calls[len(r.calls) - 1].what + f" -> {r.calls[len(r.calls) - 1].status}"
+    } else {
+        ""
+    }
+    return at + r.why.strip() + last
+}
+
+fn zx_main() {
+    let z = Zx()
+    zx_poke(zx_at_zxstate(), zx_as_int(z))
+    zx_poke1(zx_at_rt_in_test(), 1)
+    let out_hook = zx_peek(zx_at_rt_out_hook())
+    zx_poke(zx_at_rt_err_log_hook(), zx_at_f_zx_err())
+    let filter = ""
+    let slow = 3000
+    let a = args()
+    for i, x in enumerate(a) {
+        if x == "--ms" and i + 1 < len(a) { slow = int(a[i + 1]) }
+        if not x.startswith("-") and (i == 0 or a[i - 1] != "--ms") { filter = x }
+    }
+    let list = zx_at_zxtests()
+    let own = zx_at_zxown().split(" ")
+    let tests: [ZxTest] = []
+    for i in range(zx_peek(list)) {
+        let p = list + 24 + 24 * i
+        let t = ZxTest(zx_as_str(zx_peek(p)), zx_as_str(zx_peek(p + 8)), zx_peek(p + 16), str(i) in own)
+        if filter in t.name { tests.append(t) }
+    }
+    if len(tests) == 0 and filter != "" {
+        print(f"no test has {to_json(filter)} in its name")
+        zx_poke1(zx_at_rt_in_test(), 0)
+        exit(1)
+    }
+    let from = zx_rt_now_ms_()
+    let say: [str] = []
+    let good: [ZxTest] = []
+    let calls: {str: [ZxCall]} = {}
+    let most: {str: int} = {}
+    let any_fetch = false
+    zx_poke(zx_at_rt_out_hook(), zx_at_f_zx_out())
+    for t in tests {
+        z.most_ticks = 300000000
+        let r = zx_run_test(z, t, ZxHow("", ""), 0)
+        if r.why != "" {
+            say.append(f"FAIL  {t.at}  {t.name}  (as it is)\n{zx_indent(zx_told(r), "    ")}\n")
+            continue
+        }
+        good.append(t)
+        calls[t.at] = r.calls
+        most[t.at] = z.ticks * 20 + 1000000
+        if z.fetches > 0 { any_fetch = true }
+    }
+    let n = len(good)
+    let bad = len(tests) - n
+    let rows: [(str, str)] = []
+    for how in zx_hows() {
+        if how.mode in ["down", "busy", "odd"] and not any_fetch { continue }
+        let start = zx_rt_now_ms_()
+        let done = 0
+        let failed = 0
+        let left = 0
+        let told: {str: bool} = {}
+        for t in good {
+            if how.mode == "restart" and t.own {
+                left += 1
+                continue
+            }
+            if zx_rt_now_ms_() - start > slow { break }
+            done += 1
+            let clock = zx_when(how.clock)
+            z.most_ticks = most[t.at]
+            z.collections = 0
+            let r = zx_run_test(z, t, how, clock)
+            if z.endless {
+                failed += 1
+                say.append(f"FAIL  {t.at}  {t.name}\n    when {how.title}:\n{zx_indent(zx_told(r), "    ")}\n")
+                continue
+            }
+            if how.only_500 {
+                let any_new = false
+                let before = set([c.what for c in calls[t.at] if c.status == 500])
+                for c in r.calls {
+                    if c.status != 500 or c.what in before { continue }
+                    any_new = true
+                    let why = c.log.strip()
+                    if why in told { continue }
+                    told[why] = true
+                    say.append(f"500   {t.at}  {t.name}\n    when {how.title}:\n{zx_indent(why, "    ")}\n")
+                }
+                if any_new { failed += 1 }
+                continue
+            }
+            if r.why == "" { continue }
+            if how.mode == "clock" {
+                # only what the same test does not do on an ordinary day of the same year
+                let day = zx_run_test(z, t, ZxHow("clock", ""), zx_when("-06-17T10:00:00"))
+                if day.why != "" { continue }
+            }
+            failed += 1
+            say.append(f"FAIL  {t.at}  {t.name}\n    when {how.title}:\n{zx_indent(zx_told(r), "    ")}\n")
+        }
+        let note = if done + left < n {
+            f"  (the first {done} tests; then the time was up)"
+        } else {
+            ""
+        }
+        if left > 0 {
+            note += f"  ({left} not tried: the test works on a variable of the program itself)"
+        }
+        rows.append((how.title, (if failed == 0 { "ok" } else { f"{failed} of {done} tests" }) + note))
+        bad += failed
+    }
+    zx_poke(zx_at_rt_out_hook(), out_hook)
+    zx_poke1(zx_at_rt_in_test(), 0)
+    for s in say {
+        print(s)
+    }
+    let word = if n == 1 { "test passes" } else { "tests pass" }
+    print(f"{n} {word} as they are; the same again when")
+    let width = max([len(r.0) for r in rows] + [0])
+    for r in rows {
+        print(f"  {r.0}{" " * (width - len(r.0))}  {r.1}")
+    }
+    print(f"{zx_rt_now_ms_() - from} ms")
+    if bad > 0 { exit(1) }
+}

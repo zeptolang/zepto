@@ -1,0 +1,196 @@
+# What stands for functions, data and memory of the runtime in the programs that `zepto explore` and
+# `zepto test --hostile` compile together with the program they look at (see selftools/patch.zepto). The bodies
+# here are only there for the types; patch.zepto replaces them.
+
+fn zx_peek(p: int) -> int {
+    return 0
+}
+
+fn zx_peek1(p: int) -> int {
+    return 0
+}
+
+fn zx_poke(p: int, v: int) {}
+fn zx_poke1(p: int, v: int) {}
+fn zx_run(f: int) {}
+
+fn zx_state() -> Zx {
+    fail("")
+}
+
+fn zx_as_int(z: Zx) -> int {
+    return 0
+}
+
+fn zx_as_str(p: int) -> str {
+    return ""
+}
+
+fn zx_as_map(p: int) -> {str: str} {
+    return {}
+}
+
+fn zx_as_ptr(s: str) -> int {
+    return 0
+}
+
+fn zx_str_desc() -> int {
+    return len(to_json(""))
+}
+
+fn zx_at_zxstate() -> int {
+    return 0
+}
+
+fn zx_at_zxmodel() -> str {
+    return ""
+}
+
+fn zx_at_zxinvariants() -> int {
+    return 0
+}
+
+fn zx_at_zxplaces() -> str {
+    return ""
+}
+
+fn zx_at_zxseen() -> int {
+    return 0
+}
+
+fn zx_at_zxroutes() -> int {
+    return 0
+}
+
+fn zx_at_program_tables() -> int {
+    return 0
+}
+
+fn zx_at_rt_in_test() -> int {
+    return 0
+}
+
+fn zx_at_rt_out_hook() -> int {
+    return 0
+}
+
+fn zx_at_rt_err_log_hook() -> int {
+    return 0
+}
+
+fn zx_at_f_zx_out() -> int {
+    return 0
+}
+
+fn zx_at_f_zx_err() -> int {
+    return 0
+}
+
+fn zx_rt_tables_reset() {}
+fn zx_rt_web_call_reset() {}
+fn zx_rt_rt_fetch_test() {}
+fn zx_rt_rt_globals_zero() {}
+fn zx_rt_init_globals() {}
+fn zx_rt_f_main() {}
+fn zx_rt_rt_gc() {}
+
+fn zx_rt_web_call(method: str, path: str, body: str, kind: str, token: str, headers: {str: str}, routes: int, desc: int) -> int {
+    return 0
+}
+
+fn zx_rt_json_write(desc: int, v: int, indent: int) -> str {
+    return ""
+}
+
+fn zx_rt_json_request(text: str, form: int, keys: int, values: int) -> int {
+    return 0
+}
+
+fn zx_rt_table_load(d: int, node: int) {}
+
+fn zx_rt_table_row(d: int, id: int) -> int {
+    return 0
+}
+
+fn zx_rt_table_size(d: int) -> int {
+    return 0
+}
+
+fn zx_rt_table_last(d: int) -> int {
+    return 0
+}
+
+fn zx_rt_table_set_last(d: int, id: int) {}
+
+fn zx_rt_table_list(d: int) -> int {
+    return 0
+}
+
+fn zx_rt_table_get(d: int, id: int) -> int {
+    return 0
+}
+
+fn zx_rt_table_find(d: int, n: int, conds: int) -> int {
+    return 0
+}
+
+fn zx_rt_table_all(d: int, n: int, conds: int) -> int {
+    return 0
+}
+
+fn zx_rt_table_add(d: int, row: int) -> int {
+    return 0
+}
+
+fn zx_rt_table_delete(d: int, row: int) {}
+fn zx_rt_table_before(d: int, row: int) {}
+
+fn zx_rt_strEq(a: str, b: str) -> bool {
+    return false
+}
+
+fn zx_rt_listHas(l: int, x: int, d: int) -> bool {
+    return false
+}
+
+fn zx_rt_map_has(m: int, k: int) -> bool {
+    return false
+}
+
+fn zx_rt_map_find(m: int, k: int) -> int {
+    return 0
+}
+
+fn zx_rt_map_getOr(m: int, k: int, d: int) -> int {
+    return 0
+}
+
+fn zx_rt_map_at(m: int, k: int) -> int {
+    return 0
+}
+
+fn zx_rt_map_next(m: int, i: int, n: int) -> int {
+    return 0
+}
+
+fn zx_rt_map_key(m: int, i: int) -> int {
+    return 0
+}
+
+fn zx_rt_sha256_(s: str) -> str {
+    return ""
+}
+
+fn zx_rt_iso_time_(s: int) -> str {
+    return ""
+}
+
+fn zx_rt_env_(name: str) -> int {
+    return 0
+}
+
+fn zx_rt_fetch_(url: str, method: str, body: str, headers: {str: str}, timeout: float) -> int {
+    return 0
+}
+
+fn zx_rt_fake_fetch_(prefix: str, body: str, status: int, kind: str, headers: {str: str}) {}

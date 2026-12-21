@@ -207,7 +207,8 @@ struct EnumDecl {
     builtin: bool = false
 }
 
-struct TestDecl { pos: Pos, name: str, body: Block }
+# A `test`, or an `invariant`: a block that runs after every `call` of a test.
+struct TestDecl { pos: Pos, name: str, body: Block, always: bool = false }
 
 struct TypeDecl { pos: Pos, name: str, te: TypeExpr }
 

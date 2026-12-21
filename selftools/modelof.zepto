@@ -1,0 +1,458 @@
+# The ZxModel (model.zepto) of a checked program: what `zepto explore` needs to make requests of itself.
+
+struct Modeler {
+    c: Checker
+    m: ZxModel
+    done: {str: int} = {}  # types by their text
+
+    fn add(self, key: str, t: ZxType) -> int {
+        self.m.types.append(t)
+        if key != "" { self.done[key] = len(self.m.types) - 1 }
+        return len(self.m.types) - 1
+    }
+
+    fn plain(self, k: str) -> int {
+        return self.done.get(k) ?? self.add(k, ZxType(k, k))
+    }
+
+    # of_te is a type as it is written, with its rules.
+    fn of_te(self, te: TypeExpr) -> int {
+        let key = te_text(te)
+        let found = self.done.get(key)
+        if found != none { return found }
+        match te {
+            NameT(_, n) => return self.named(n)
+            GenT(_, kind, args) => {
+                let i = self.add(key, ZxType(kind))
+                self.m.types[i].of = [self.of_te(a) for a in args]
+                return i
+            }
+            RuleT(_, base, lo, hi, pattern, format, values) => {
+                let b = self.m.types[self.of_te(base)].copy()
+                b.lo = lo
+                b.hi = hi
+                b.values = values
+                b.format = format
+                if pattern != "" { b.samples = pattern_samples(pattern, lo, hi) }
+                return self.add(key, b)
+            }
+            PartialT(_, of) => return self.of_te(of)
+            _ => return self.plain("other")
+        }
+    }
+
+    fn named(self, n: str) -> int {
+        let found = self.done.get(n)
+        if found != none { return found }
+        for s in self.c.prog.structs {
+            if s.name == n {
+                if s.pos.line == 0 {
+                    return self.plain(if n == "Response" { "response" } else { "other" })
+                }
+                return self.of_struct(s)
+            }
+        }
+        for e in self.c.prog.enums {
+            if e.name == n and e.builtin { return self.plain("any") }
+            if e.name == n {
+                let i = self.add(n, ZxType("enum", n))
+                self.m.types[i].variants = [ZxVariant(v.name, [self.field(f) for f in v.fields]) for v in e.variants]
+                return i
+            }
+        }
+        for a in self.c.prog.types {
+            if a.name == n {
+                let i = self.of_te(a.te)
+                self.done[n] = i
+                return i
+            }
+        }
+        return self.plain({"Html": "html", "Events": "events", "Json": "any"}.get(n, if n in ["int", "float", "big", "bool", "str"] { n } else { "other" }))
+    }
+
+    fn of_struct(self, s: StructDecl) -> int {
+        let i = self.add(s.name, ZxType("struct", s.name))
+        self.m.types[i].fields = [self.field(f) for f in s.fields]
+        return i
+    }
+
+    fn field(self, f: Param) -> ZxField {
+        let opt = f.def != none or prune(f.t!).k == KOpt
+        return ZxField(f.name, if f.te == none or f.ref != "" { self.of_type(f.t!) } else { self.of_te(f.te!) }, opt, f.ref, f.unique, f.cascade)
+    }
+
+    # of_type is a type that the checker found, where none is written.
+    fn of_type(self, x: Type) -> int {
+        let t = prune(x)
+        match t.k {
+            KList | KMap | KSet | KTuple | KOpt => {
+                let key = t.str()
+                let found = self.done.get(key)
+                if found != none { return found }
+                let i = self.add(key, ZxType(match t.k {
+                    KList => "list"
+                    KMap => "map"
+                    KSet => "set"
+                    KTuple => "tuple"
+                    _ => "opt"
+                }))
+                self.m.types[i].of = [self.of_type(a) for a in t.args]
+                return i
+            }
+            KPartial => return self.of_type(t.args[0])
+            _ => return self.named(t.str())
+        }
+    }
+}
+
+# pattern_samples makes some texts that match the regular expression and have an allowed length: short ones,
+# long ones and some between. The choice is always the same for the same expression.
+fn pattern_samples(pattern: str, lo: str, hi: str) -> [str] {
+    let least = parse_int(lo) ?? 0
+    let most = parse_int(hi) ?? 40
+    let out: [str] = []
+    try {
+        let tree = rx_parse_tree(pattern, rx_unicode_expand)
+        let seed = [7]
+        for reach in [0, 1, 2, 3, 5, 8, 12, 20, 40, 80, 200] {
+            for again in range(12) {
+                let runes: [int] = []
+                sample_runes(tree, reach, seed, runes)
+                if least <= len(runes) <= most and len(out) < 24 {
+                    let s = "".join([chr(r) for r in runes])
+                    if s not in out { out.append(s) }
+                }
+                if len(runes) > 400 { break }
+            }
+        }
+    } catch e {
+        return []
+    }
+    return out
+}
+
+fn sample_pick(seed: [int], n: int) -> int {
+    seed[0] = seed[0] * 48271 % 2147483647
+    return seed[0] // 7 % n
+}
+
+fn sample_runes(re: RxNode, reach: int, seed: [int], out: [int]) {
+    let op = re.op
+    if op == rx_literal {
+        out.extend(re.runes)
+    } elif op == rx_char_class {
+        let nice: [(int, int)] = []
+        for i in range(0, len(re.runes) - 1, 2) {
+            let a = max(re.runes[i], 33)
+            let b = min(re.runes[i + 1], 126)
+            if a <= b { nice.append((a, b)) }
+        }
+        if len(nice) > 0 {
+            let a, b = nice[sample_pick(seed, len(nice))]
+            out.append(a + sample_pick(seed, b - a + 1))
+        } elif len(re.runes) > 0 {
+            out.append(re.runes[0])
+        }
+    } elif op == rx_any_char or op == rx_any_char_not_nl {
+        out.append(97 + sample_pick(seed, 26))
+    } elif op == rx_capture or op == rx_concat {
+        for s in re.subs {
+            sample_runes(s, reach, seed, out)
+        }
+    } elif op == rx_alternate {
+        sample_runes(re.subs[sample_pick(seed, len(re.subs))], reach, seed, out)
+    } elif op == rx_quest {
+        if sample_pick(seed, 2) == 0 { sample_runes(re.subs[0], reach, seed, out) }
+    } elif op == rx_star or op == rx_plus or op == rx_repeat {
+        let from = if op == rx_repeat { re.min } elif op == rx_plus { 1 } else { 0 }
+        let to = if op == rx_repeat and re.max >= 0 { re.max } else { from + reach }
+        let n = from + if to > from { sample_pick(seed, min(to - from, reach) + 1) } else { 0 }
+        for _ in range(n) {
+            sample_runes(re.subs[0], reach, seed, out)
+        }
+    }
+}
+
+# hints finds in a message what a good value looks like: "times look like 2031-05-20T09:30".
+fn hints(text: str, heads: {str}, times: {str}) {
+    for w0 in text.split() {
+        let w = w0.strip(".,:;()\"'`")
+        if len(w) > 10 and w[:4].isdigit() and w[4] == "-" and w[5:7].isdigit() and w[7] == "-" and w[8:10].isdigit() and len(w) < 26 {
+            times.add(w[10:])
+        }
+        let cols = w.split(",")
+        if len(cols) > 1 and all([len(q) > 0 and q.replace("_", "").isalpha() for q in cols]) {
+            heads.add(w)
+        }
+    }
+}
+
+# examples finds the quoted values in the comments of the program: # "0.9350" is stored as 9350.
+fn examples(text: str, words: {str}) {
+    for line in text.split("\n") {
+        let at = line.find("#")
+        if at < 0 { continue }
+        for i, w in enumerate(line[at:].split("\"")) {
+            if i % 2 == 1 and 0 < len(w) <= 24 and " " not in w and any(["0" <= x <= "9" for x in list(w)]) {
+                words.add(w)
+            }
+        }
+    }
+}
+
+# unused_values finds what is computed under a name that is never read again.
+fn unused_values(c: Checker, files: [Source]) -> [str] {
+    let out: [str] = []
+    let look = (where: str, body: Block) => {
+        let lets: [(str, Pos)] = []
+        let read: {str: int} = {}
+        let w = Walk((s: Stmt) => {
+            match s {
+                LetS(p, pat, _, x) => {
+                    let of_call = match x {
+                        Call(_, _, _, _) => true
+                        _ => false
+                    }
+                    for q in if of_call {
+                        [pat] + pat.subs
+                    } else {
+                        [pat]
+                    } {
+                        if q.name != "" and not q.name.startswith("_") { lets.append((q.name, p)) }
+                    }
+                }
+                _ => {}
+            }
+            return true
+        }, (e: Expr) => {
+            match e {
+                Ident(_, n) => { read[n] = read.get(n, 0) + 1 }
+                _ => {}
+            }
+            return true
+        })
+        w.block(body)
+        for x in lets {
+            if x.0 not in read {
+                out.append(f"{where} computes `{x.0}` and never uses it ({files[x.1.file].name}:{x.1.line})")
+            }
+        }
+    }
+    for f in c.prog.fns {
+        if f.pos.file >= 0 { look(f"fn {f.name}", f.body) }
+    }
+    for r in c.prog.routes {
+        look(f"{r.method} {r.path}", r.body)
+    }
+    return out
+}
+
+# constant_columns finds columns with a default that the program reads and never sets: a use that is not counted.
+fn constant_columns(c: Checker, files: [Source]) -> [str] {
+    let set_names: {str} = set()
+    let counts: {str: int} = {}  # table -> the most values that an add gives without names
+    let read: {str} = set()
+    let targets: {str} = set()
+    let w = Walk((s: Stmt) => {
+        match s {
+            AssignS(_, ts, _, _) => {
+                for t in ts {
+                    match t {
+                        Field(_, _, n, _) => {
+                            set_names.add(n)
+                            targets.add(expr_key(t))
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+        return true
+    }, (e: Expr) => {
+        match e {
+            Call(_, Field(_, Ident(_, t), "add", _), args, named) => {
+                counts[t] = max(counts.get(t, 0), len(args))
+                for a in named {
+                    set_names.add(a.name)
+                }
+            }
+            Field(_, x, n, _) => {
+                let t = c.types_at.get(expr_key(x))
+                if t != none and prune(t).k == KStruct and expr_key(e) not in targets {
+                    read.add(prune(t).sdecl!.name + "." + n)
+                }
+            }
+            _ => {}
+        }
+        return true
+    })
+    for f in c.prog.fns {
+        w.block(f.body)
+    }
+    for s in c.prog.structs {
+        for f in s.methods {
+            w.block(f.body)
+        }
+    }
+    for r in c.prog.routes {
+        w.block(r.body)
+        for p in r.params {
+            # body.apply(row) sets every field that may be sent
+            if p.t != none and prune(p.t!).k == KPartial {
+                set_names.update(set([f.name for f in prune(prune(p.t!).args[0]).sdecl!.fields]))
+            }
+        }
+    }
+    for e in c.prog.everys {
+        w.block(e.body)
+    }
+    let out: [str] = []
+    for s in c.prog.structs {
+        if not s.table or len(c.prog.migrates) > 0 { continue }
+        for i, f in enumerate(s.fields) {
+            # what holds other values is changed without an assignment: picture.likes.add(me.id)
+            let holds = match f.def ?? NoneLit(f.pos) {
+                ListLit(_, _) | MapLit(_, _, _) | SetLit(_, _) | Call(_, _, _, _) => true
+                _ => false
+            }
+            if i == 0 or f.def == none or holds or f.name in set_names or counts.get(s.name, 0) >= i or f"{s.name}.{f.name}" not in read {
+                continue
+            }
+            out.append(f"the program reads {s.name}.{f.name} and never sets it: it always has its default ({files[f.pos.file].name}:{f.pos.line})")
+        }
+    }
+    return out
+}
+
+# service_model is the model of the whole program.
+fn service_model(c: Checker, files: [Source]) -> ZxModel {
+    let m = Modeler(c, ZxModel([], [], [], [], [], [], [], [], [], []))
+    let words: {str} = set()
+    let heads: {str} = set()
+    let times: {str} = set()
+    let nums: {int} = set()
+    let envs: {str} = set()
+    let parsed: {int} = set()
+    let note = (e: Expr) => {
+        match e {
+            Ident(_, name) => {
+                if name in ["write_file", "append_file", "remove_file", "make_dir", "make_executable"] {
+                    m.m.writes_files = true
+                }
+            }
+            StrLit(_, v) => {
+                hints(v, heads, times)
+                if 0 < len(v) <= 40 and v.count(" ") < 3 and "\n" not in v and "<" not in v {
+                    words.add(v)
+                }
+            }
+            FStr(_, _, parts) => {
+                for q in parts {
+                    if q.x == none { hints(q.lit, heads, times) }
+                }
+            }
+            ListLit(_, xs) => {
+                if len(xs) > 1 and all([text_of(x).isalpha() for x in xs]) {
+                    heads.add(",".join([text_of(x) for x in xs]))
+                }
+            }
+            IntLit(_, v) => { if v < 100000000 { nums.add(int(v)) } }
+            Call(_, Ident(_, "env"), args, _) => {
+                match args[0] {
+                    StrLit(_, v) => envs.add(v)
+                    _ => {}
+                }
+            }
+            Call(_, Ident(_, "parse_json"), args, _) => {
+                let t = c.types_at.get(expr_key(e))
+                if t != none and prune(t).k != KVar { parsed.add(m.of_type(t)) }
+            }
+            _ => {}
+        }
+    }
+    for f in files {
+        examples(f.text, words)
+    }
+    m.m.lints = unused_values(c, files)
+    m.m.invariants = [ZxInvariant(t.name, f"{files[t.pos.file].name}:{t.pos.line}") for t in c.prog.tests if t.always]
+    let quiet = (s: Stmt) => {}
+    for s in c.prog.structs {
+        if s.table {
+            let i = m.of_struct(s)
+            let names = [f.name for f in s.fields]
+            m.m.tables.append(ZxTable(s.name, m.m.types[i].fields, [[names.index(x.0) for x in u.cols] for u in s.uniques] + [[k] for k, f in enumerate(s.fields) if f.unique]))
+        }
+    }
+    for s in service_routes(c) {
+        let r = s.r
+        let params: [ZxParam] = []
+        for i, p in enumerate(r.params) {
+            let from = s.binds[i]
+            if from == "call" {
+                for a in p.fills {
+                    if a.kind == "path" and not any([x.name == a.p.name for x in params]) {
+                        params.append(ZxParam(a.p.name, "path", if a.p.te == none { m.of_type(a.p.t!) } else { m.of_te(a.p.te!) }))
+                    }
+                }
+                let t = prune(p.t!)
+                let u = if p.call_fn != none { use_of(c, [p.call_fn!]) } else { SvcUse() }
+                params.append(ZxParam(p.name, from, -1, table=if t.k == KStruct and t.sdecl!.table { t.sdecl!.name } else { "" }, login=u.bearer or len(u.cookies) + len(u.headers) > 0))
+                continue
+            }
+            let t = prune(p.t!)
+            let opt = t.k == KOpt or p.def != none and from == "query"
+            params.append(ZxParam(p.name, from, if p.te == none { m.of_type(t) } else { m.of_te(p.te!) }, opt, t.k == KPartial))
+        }
+        let raw: {int} = set()
+        let named: {str} = set()
+        let keys: {str} = set()
+        let fns = [q.call_fn! for q in r.params if q.call_fn != none]
+        fns.append(c.route_fns[pos_key(r.pos)])
+        for f in fns {
+            visit_code(c, f, (e: Expr) => {
+                note(e)
+                match e {
+                    Ident(_, name) => named.add(name)
+                    StrLit(_, v) => {
+                        if 1 < len(v) <= 30 and v == v.lower() and v.replace("_", "").isalpha() {
+                            keys.add(v)
+                        }
+                    }
+                    Call(_, Ident(_, "parse_json"), _, _) => {
+                        let t = c.types_at.get(expr_key(e))
+                        if t != none and prune(t).k != KVar { raw.add(m.of_type(t)) }
+                    }
+                    _ => {}
+                }
+            }, quiet)
+        }
+        let u = s.use
+        m.m.routes.append(ZxRoute(r.method, r.path, f"{files[r.pos.file].name}:{r.pos.line}", params, if r.status != 0 { r.status } elif r.ret == none { 204 } else { 200 }, if r.ret == none or r.events { -1 } else { m.of_te(r.ret!) }, u.bearer, u.cookies, u.headers, if u.raw_body { sorted(list(raw)) } else { [] }, u.raw_body, [ZxFail(q.0, q.1) for q in u.fails], u.answers, sorted_list(u.reads), sorted_list(u.adds), sorted_list(u.changes), sorted_list(u.deletes), u.fetches, u.clock, r.events, unused=[p.name for p in params if p.from in ["query", "field", "body"] and p.name not in named], keys=if u.raw_body and not any([m.m.types[t].k == "struct" for t in raw]) { sorted_list(keys) } else { [] }))
+    }
+    for e in c.prog.everys {
+        let f = FnDecl(e.pos, "every", false, [], none, e.body)
+        visit_code(c, f, note, quiet)
+        let u = use_of(c, [f])
+        m.m.routes.append(ZxRoute("EVERY", "", f"{files[e.pos.file].name}:{e.pos.line}", [], 204, -1, false, [], [], [], false, [], [], sorted_list(u.reads), sorted_list(u.adds), sorted_list(u.changes), sorted_list(u.deletes), u.fetches, u.clock, false, true))
+    }
+    for l in c.prog.lets {
+        match l {
+            LetS(_, _, _, x) => {
+                Walk((s: Stmt) => true, (e: Expr) => {
+                    note(e)
+                    return true
+                }).expr(x)
+            }
+            _ => {}
+        }
+    }
+    m.m.lints.extend(constant_columns(c, files))
+    m.m.words = sorted_list(words)
+    m.m.heads = sorted_list(heads)
+    m.m.times = sorted_list(times)
+    m.m.nums = sorted(list(nums))
+    m.m.envs = sorted_list(envs)
+    m.m.parsed = sorted(list(parsed))
+    return m.m
+}

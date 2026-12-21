@@ -814,7 +814,7 @@ extern bool mc_trying;
 Str *mc_holds(void);
 enum { MC_DURABLE, MC_PIPE_R, MC_PIPE_W, MC_JPIPE_R, MC_JPIPE_W, MC_WAITING, MC_JSLEEP, MC_WORK, MC_CONNS, MC_WRITES, MC_READS, MC_RERUNS, MC_LIVE, MC_TOP };
 enum { TAG_PIPE = 5 };
-static bool mc_show_pos;
+static bool mc_show_pos, mc_arenas; // mc_arenas: request arenas for routes that change something too (0 only to measure)
 static bool mc_hashes[256]; // per route: it hashes a password before it changes something, so it is always tried first
 static u8 mc_score[256]; // per route that may write: high if it seldom does, then it is first tried on a snapshot
 
@@ -2054,7 +2054,7 @@ static _Noreturn void coro_main(void *arg) {
     Coro *co = arg;
     if (co->kind == CORO_ROUTE) {
         i64 overflows = rt_stack_overflows;
-        i64 arena = mc_on || (co->route->d->reads & ROUTE_READS) ? rt_arena_begin() : -1;
+        i64 arena = (mc_on && mc_arenas) || (co->route->d->reads & ROUTE_READS) ? rt_arena_begin() : -1;
         rt_arena_cur = arena;
         rt_arena_on = arena >= 0;
         rt_in_route = true;
@@ -3270,6 +3270,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
     if (workers) {
         mc_show_pos = mc_env("ZEPTO_MC_POS", 0);
         mc_opt = mc_env("ZEPTO_MC_OPT", 1);
+        mc_arenas = mc_env("ZEPTO_MC_ARENA", 1);
         for (i64 i = 0; i < 256; i++) mc_score[i] = 8;
         listen_on(port, host);
         mc_open(workers);

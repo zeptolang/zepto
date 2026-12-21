@@ -130,6 +130,17 @@ fn zx_get(z: Zx, i: int, args: [ZxArg], creds: [ZxCred]) -> [ZxJ]? {
     return zx_list(d)
 }
 
+fn zx_total(z: Zx, i: int, args: [ZxArg], creds: [ZxCred], name: str) -> str {
+    let r = zx_exec(z, ZxStep(z.next_uid(), i, args, creds))
+    if r == none or not r.ok() or r.data() == none { return "" }
+    let v = zx_field(r.data()!, name)
+    if v == none { return "" }
+    return match v {
+        ZNum(t) => t
+        _ => ""
+    }
+}
+
 fn zx_texts(xs: [ZxJ]) -> [str] {
     return [zx_write(x) for x in xs]
 }
@@ -194,6 +205,13 @@ fn zx_try_list(z: Zx, i: int, path: [ZxArg], creds: [ZxCred]) -> [ZxOff] {
             let args = path + [ZxArg("query", lim.name, ZNum(str(k)))]
             let part = zx_get(z, i, args, creds)
             if part == none { continue }
+            for n in ["total", "count", "total_count"] {
+                let x = zx_total(z, i, base, creds, n)
+                let y = zx_total(z, i, args, creds, n)
+                if x != "" and y != "" and x != y and k < len(whole) {
+                    out.append(ZxOff(f"total {i}", f"{name}: `{n}` depends on {lim.name}", f"it is {x} for the whole list and {y} for {lim.name}={k}", args))
+                }
+            }
             let want = min(k, len(whole))
             if len(part) != want {
                 out.append(ZxOff(f"limit {i}", f"{name} gives {len(part)} rows for {lim.name}={k}", f"there are {len(whole)}", args, zx_expect(z, i, texts[:want])))

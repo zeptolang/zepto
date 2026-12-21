@@ -200,6 +200,45 @@ fn examples(text: str, words: {str}) {
     }
 }
 
+# unused_values finds what is computed under a name that is never read again.
+fn unused_values(c: Checker, files: [Source]) -> [str] {
+    let out: [str] = []
+    let look = (where: str, body: Block) => {
+        let lets: [(str, Pos)] = []
+        let read: {str: int} = {}
+        let w = Walk((s: Stmt) => {
+            match s {
+                LetS(p, pat, _, _) => {
+                    for q in [pat] + pat.subs {
+                        if q.name != "" and not q.name.startswith("_") { lets.append((q.name, p)) }
+                    }
+                }
+                _ => {}
+            }
+            return true
+        }, (e: Expr) => {
+            match e {
+                Ident(_, n) => { read[n] = read.get(n, 0) + 1 }
+                _ => {}
+            }
+            return true
+        })
+        w.block(body)
+        for x in lets {
+            if x.0 not in read {
+                out.append(f"{where} computes `{x.0}` and never uses it ({files[x.1.file].name}:{x.1.line})")
+            }
+        }
+    }
+    for f in c.prog.fns {
+        if f.pos.file >= 0 { look(f"fn {f.name}", f.body) }
+    }
+    for r in c.prog.routes {
+        look(f"{r.method} {r.path}", r.body)
+    }
+    return out
+}
+
 # service_model is the model of the whole program.
 fn service_model(c: Checker, files: [Source]) -> ZxModel {
     let m = Modeler(c, ZxModel([], [], [], [], [], [], [], [], [], []))
@@ -244,6 +283,7 @@ fn service_model(c: Checker, files: [Source]) -> ZxModel {
     for f in files {
         examples(f.text, words)
     }
+    m.m.lints = unused_values(c, files)
     let quiet = (s: Stmt) => {}
     for s in c.prog.structs {
         if s.table {

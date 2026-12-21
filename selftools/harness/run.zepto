@@ -19,6 +19,7 @@ fn zx_reset(z: Zx) {
     z.made = {}
     z.mine = {}
     z.steps_that_add = []
+    z.more.asked = []
     z.who = {}
     zx_begin(z)
 }
@@ -215,7 +216,7 @@ fn zx_exec(z: Zx, st: ZxStep) -> ZxRes? {
     let w = zx_wire(z, st)
     if w == none { return none }
     let r = z.m.routes[st.route]
-    z.clock += 1
+    z.clock += 1 + st.wait
     z.compared = []
     z.looked = []
     z.touched = []
@@ -224,6 +225,7 @@ fn zx_exec(z: Zx, st: ZxStep) -> ZxRes? {
     z.log = ""
     z.ticks = 0
     z.fetched = 0
+    z.escaped = ""
     z.net = st.net
     z.endless = f"endless {st.route}" in z.found
     if r.fetches { z.net_body = zx_net_body(z, st.uid) }

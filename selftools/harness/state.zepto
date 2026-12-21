@@ -1,6 +1,14 @@
 # What the harness knows while it runs.
 
-struct ZxLook { d: int, col: int, num: int, text: str, found: bool }  # the program asked a table for a value
+struct ZxLook {
+    d: int
+    col: int
+    num: int
+    text: str
+    found: bool
+    alone: bool = true
+}  # the program asked a table for a value
+
 struct ZxTouch { what: str, d: int, id: int, was: str }  # it added, changed or deleted a row
 
 struct ZxArg { from: str, name: str, v: ZxJ }  # from: path query body field raw file
@@ -13,6 +21,7 @@ struct ZxStep {
     args: [ZxArg]
     creds: [ZxCred]
     net: int = 0  # how another server answers: 0 well, 1 not at all, 2 with an error, 3 with nonsense
+    wait: int = 0  # so many seconds pass before it
 }
 
 struct ZxRes {
@@ -117,6 +126,7 @@ struct Zx {
     made: {int: [(int, int)]} = {}  # by step: the table and id of each row it added
     mine: {str: {int}} = {}  # by login: the tables to which it added rows
     steps_that_add: [ZxStep] = []
+    waits: bool = false  # some route looks at the clock
     who: {str: (int, int)} = {}  # (table, id) of the row that added it: "table:id" -> (step, nth)
 
     requests: int = 0
@@ -145,6 +155,10 @@ struct Zx {
     front: [{str: ZxFront}] = []  # for each route the ways in which it refused
     watching: bool = false  # whether the facts of the tables are looked at in this walk
     facts: ZxFacts = ZxFacts()
+    more: ZxMore = ZxMore()
+    uses_files: bool = false
+    escaped: str = ""  # a path of a file with .. in it that this request used
+    emails: [(int, int)] = []  # table and column of e-mail addresses
     adds_login: {int} = set()  # routes that add to the table in which a login looks
     login_keys: {str} = set()  # table and column by which it looks
     roles: {str: (int, int)} = {}  # route, column and value of who asks -> accepted, answered 403

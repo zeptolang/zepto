@@ -171,6 +171,47 @@ fn zx_judge(z: Zx, st: ZxStep, res: ZxRes) -> [ZxBad] {
             break
         }
     }
+    if z.escaped != "" {
+        for a in st.args {
+            let hit = false
+            zx_leaves(a.v, [], (path: [str], x: ZxJ) => {
+                if "../" in zx_plain(zx_known(z, x) ?? ZNull) { hit = true }
+            })
+            if hit {
+                out.append(ZxBad(0, "path", f"path {st.route}", f"{name} uses `..` from a request in the path of a file", [f"the path is {zx_quote(z.escaped)}"], "r.status >= 400"))
+                break
+            }
+        }
+    }
+    if res.status in [301, 308] and len(r.reads) + len(r.changes) + len(r.adds) > 0 {
+        out.append(ZxBad(1, "redirect", f"forever {st.route}", f"{name} answers {res.status}, which browsers keep for ever", ["later changes of the target, and this route itself, will not be asked again; 302, 303 and 307 are for now"], f"r.status != {res.status}"))
+    }
+    if res.ok() and ": -" in res.body {
+        let d = res.data()
+        if d != none {
+            zx_leaves(d, [], (path: [str], x: ZxJ) => {
+                let v = zx_plain(x)
+                if len(path) == 0 or not v.startswith("-") { return }
+                let n = path[len(path) - 1]
+                if not zx_any_name(n, ["remaining", "left", "available", "stock", "free"]) or parse_float(v) == none {
+                    return
+                }
+                let b = ZxBad(1, "below", f"shows below {n}", f"{name} shows a negative `{n}`", [f"{n} is {v}"], "")
+                if not any([o.key == b.key for o in out]) { out.append(b) }
+            })
+        }
+    }
+    if res.ok() and len(st.creds) == 0 and r.method == "GET" and len(z.emails) > 0 and "@" in res.body {
+        for e in z.emails {
+            for row in zx_rows(z, e.0) {
+                let s = zx_cell_text(z.decls[e.0], row, e.1)
+                if len(s) > 5 and "@" in s and s in res.body and s not in res.path {
+                    out.append(ZxBad(1, "email", f"email {st.route}", f"{name} shows the {z.m.tables[e.0].cols[e.1].name} of a {z.m.tables[e.0].name} to anybody", [], f"\"{s}\" not in r.body"))
+                    break
+                }
+            }
+        }
+    }
     if "$zxpw$" in res.body {
         out.append(ZxBad(0, "password", f"hash {st.route}", f"{name} shows the hash of a password", [], ""))
     }

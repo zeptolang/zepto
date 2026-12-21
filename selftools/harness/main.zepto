@@ -39,6 +39,14 @@ fn zx_main() {
         let v = zx_on_env_(n)
         if v != 0 { z.toks.append(ZxToken(ZStr(zx_as_str(v)), "env", n, zx_as_str(v), -1)) }
     }
+    for i, t in enumerate(m.tables) {
+        for c, f in enumerate(t.cols) {
+            if zx_any_name(f.name, ["mail"]) and i < len(z.decls) and zx_col_kind(z.decls[i], c) in [4, 10] {
+                z.emails.append((i, c))
+            }
+        }
+    }
+    z.waits = any([r.clock for r in m.routes])
     zx_guess_links(z)
     zx_facts_init(z)
     z.needs = [zx_needs(z, i) for i in range(len(m.routes))]
@@ -61,6 +69,13 @@ fn zx_main() {
     zx_rules(z)
     zx_roles(z)
     zx_facts_report(z)
+    zx_values(z)
+    zx_more_report(z)
+    zx_logout(z)
+    zx_self_role(z)
+    for x in m.lints {
+        zx_say(z, x, x, [])
+    }
     zx_static(z)
     for n in z.notes_end {
         print("NOTE   " + n)

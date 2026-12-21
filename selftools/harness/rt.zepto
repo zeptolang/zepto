@@ -324,7 +324,15 @@ fn zx_tick() {
 }
 
 # Files are kept in memory: explore changes nothing on the disk.
+# zx_path_used notes a path that leaves its folder. The place is a text that a request may hold.
+fn zx_path_used(path: str) {
+    let z = zx_state()
+    z.uses_files = true
+    if z.busy and "../" in path and z.escaped == "" { z.escaped = path }
+}
+
 fn zx_on_read_file(path: str) -> str {
+    zx_path_used(path)
     let z = zx_state()
     let t = z.files.get(path)
     if t != none { return t }
@@ -333,11 +341,13 @@ fn zx_on_read_file(path: str) -> str {
 }
 
 fn zx_on_write_file(path: str, text: str) {
+    zx_path_used(path)
     zx_state().files[path] = text
     zx_state().gone.discard(path)
 }
 
 fn zx_on_append_file(path: str, text: str) {
+    zx_path_used(path)
     let z = zx_state()
     let old = z.files.get(path) ?? if path not in z.gone and file_exists(path) {
         read_file(path)
@@ -348,6 +358,7 @@ fn zx_on_append_file(path: str, text: str) {
 }
 
 fn zx_on_file_exists(path: str) -> bool {
+    zx_path_used(path)
     let z = zx_state()
     return path in z.files or path not in z.gone and file_exists(path)
 }
@@ -359,6 +370,7 @@ fn zx_on_is_dir(path: str) -> bool {
 }
 
 fn zx_on_list_dir(path: str) -> [str] {
+    zx_path_used(path)
     let p = path.rstrip("/") + "/"
     let z = zx_state()
     let out: {str} = set()
@@ -380,6 +392,7 @@ fn zx_on_make_dir(path: str) {
 }
 
 fn zx_on_remove_file(path: str) {
+    zx_path_used(path)
     if not zx_on_file_exists(path) { fail(f"remove {path}: no such file or directory") }
     zx_state().files.pop(path, "")
     zx_state().gone.add(path)
@@ -419,11 +432,13 @@ fn zx_looks(z: Zx, d: int, n: int, conds: int, found: bool) {
         let word = zx_peek(conds + 16 * i + 8)
         let k = zx_col_kind(d, col)
         if k == 4 {
-            z.looked.append(ZxLook(d, col, 0, zx_as_str(word), found))
+            z.looked.append(ZxLook(d, col, 0, zx_as_str(word), found, n == 1))
         } elif k == 1 {
-            z.looked.append(ZxLook(d, col, word, "", found))
+            z.looked.append(ZxLook(d, col, word, "", found, n == 1))
         } elif k == 10 and word != 0 and zx_col_kind_in(d, col) == 1 {
-            z.looked.append(ZxLook(d, col, zx_peek(word), "", found))
+            z.looked.append(ZxLook(d, col, zx_peek(word), "", found, n == 1))
+        } elif k == 10 and word != 0 and zx_col_kind_in(d, col) == 4 {
+            z.looked.append(ZxLook(d, col, 0, zx_as_str(word), found, n == 1))
         }
     }
 }

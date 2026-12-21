@@ -86,7 +86,9 @@ fn zx_text(z: Zx, g: ZxGen, t: ZxType, name: str) -> ZxJ {
     let most = parse_int(t.hi) ?? 1000000
     let s = ""
     let k = z.rnd(100)
-    if k < g.odd {
+    if z.uses_files and z.chance(4) {
+        s = "../" + ["ann", "bob", "a.txt", "x/a.txt"][z.rnd(4)]
+    } elif k < g.odd {
         s = ["", " ", "é😀", "a" * 300, "<b>x</b>", "0", "-1", "a,b;c\n\"d\""][z.rnd(8)]
     } elif zx_any_name(name, ["mail"]) {
         s = f"{["ann", "bob", "cid", "dora"][z.rnd(4)]}{z.rnd(5)}@example.com"
@@ -450,7 +452,7 @@ fn zx_make(z: Zx, i: int) -> ZxStep {
         args.append(ZxArg("raw", "", v))
     }
     let net = if r.fetches and z.chance(25) { 1 + z.rnd(3) } else { 0 }
-    return ZxStep(z.next_uid(), i, args, zx_owner_creds(z, r, args) ?? creds, net)
+    return ZxStep(z.next_uid(), i, args, zx_owner_creds(z, r, args) ?? creds, net, if z.waits and z.chance(4) { [61, 3601, 86400, 2678400][z.rnd(4)] } else { 0 })
 }
 
 # zx_vary makes the request again with most of what it had.

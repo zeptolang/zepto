@@ -195,6 +195,7 @@ fn zx_step(z: Zx, st: ZxStep) -> ZxRes? {
     zx_learn(z, st, res)
     zx_learn_creds(z, st, res)
     zx_count(z, st, res)
+    zx_count_more(z, st, res)
     if z.watching { zx_watch(z, st, res) }
     let fresh = zx_new_parts(z)
     if res.ok() {
@@ -370,7 +371,8 @@ fn zx_search_all(z: Zx, from: int) -> bool {
             state = is
             last = z.requests
         }
-        if z.requests >= 1500000 or z.requests >= 120000 and z.requests - last >= max(80000, last // 2) {
+        let wait = if is.1 < len(z.ok_count) { 160000 } else { 80000 }
+        if z.requests >= 1500000 or z.requests >= 120000 and z.requests - last >= max(wait, last // 2) {
             return false
         }
         if now_ms() - from > 20000 { return true }
@@ -409,13 +411,16 @@ fn zx_shorten(z: Zx, f: ZxFind) -> bool {
         }
         let now_step = () => f.steps[i]
         if now_step().net != 0 {
-            try_step(ZxStep(now_step().uid, now_step().route, now_step().args, now_step().creds))
+            try_step(ZxStep(now_step().uid, now_step().route, now_step().args, now_step().creds, 0, now_step().wait))
+        }
+        if now_step().wait != 0 {
+            try_step(ZxStep(now_step().uid, now_step().route, now_step().args, now_step().creds, now_step().net))
         }
         let k = 0
         while k < len(now_step().creds) {
             let s = now_step()
             let n = len(s.creds)
-            try_step(ZxStep(s.uid, s.route, s.args, s.creds[:k] + s.creds[k + 1:], s.net))
+            try_step(ZxStep(s.uid, s.route, s.args, s.creds[:k] + s.creds[k + 1:], s.net, s.wait))
             if len(now_step().creds) == n { k += 1 }
         }
         let r = z.m.routes[now_step().route]
@@ -425,7 +430,7 @@ fn zx_shorten(z: Zx, f: ZxFind) -> bool {
             let a = s.args[k]
             let n = len(s.args)
             if a.from != "path" {
-                try_step(ZxStep(s.uid, s.route, s.args[:k] + s.args[k + 1:], s.creds, s.net))
+                try_step(ZxStep(s.uid, s.route, s.args[:k] + s.args[k + 1:], s.creds, s.net, s.wait))
             }
             if len(now_step().args) < n { continue }
             let ways: [([str], ZxJ)] = []
@@ -437,7 +442,7 @@ fn zx_shorten(z: Zx, f: ZxFind) -> bool {
                     args[k] = ZxArg(a.from, a.name, zx_with(args[k].v, path, y))
                     if zx_write(args[k].v) == zx_write(s2.args[k].v) { return false }
                     let before = f.steps
-                    try_step(ZxStep(s2.uid, s2.route, args, s2.creds, s2.net))
+                    try_step(ZxStep(s2.uid, s2.route, args, s2.creds, s2.net, s2.wait))
                     return f.steps != before
                 }
                 if len(path) > 0 and set(none) { continue }
@@ -481,7 +486,9 @@ fn zx_nodes(v: ZxJ, path: [str], f: fn([str], ZxJ)) {
 
 fn zx_report(z: Zx, f: ZxFind) {
     let limit = z.limit
-    if not zx_shorten(z, f) { f.more.append("(this was seen once and could not be repeated)") }
+    let short = zx_shorten(z, f)
+    if any([s.wait > 0 for s in f.steps]) { f.want = "" }
+    if not short { f.more.append("(this was seen once and could not be repeated)") }
     z.finds.append(f)
     if len(f.steps) > 0 { f.shown = zx_show(z, "explore: " + f.title, f.steps, f.want) }
     let mark = if f.level == 0 { "ERROR" } else { "CHECK" }

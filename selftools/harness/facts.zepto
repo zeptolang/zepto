@@ -285,12 +285,29 @@ fn zx_fact_find(z: Zx, a: int, t: ZxTie, limit: bool, route: int, others: [int],
     zx_find(z, f)
 }
 
+fn zx_sent_negative(steps: [ZxStep]) -> bool {
+    let hit = false
+    for s in steps {
+        for a in s.args {
+            zx_leaves(a.v, [], (path: [str], x: ZxJ) => {
+                match x {
+                    ZNum(t) => { if t.startswith("-") { hit = true } }
+                    ZStr(t) => { if t.startswith("-") { hit = true } }
+                    _ => {}
+                }
+            })
+        }
+    }
+    return hit
+}
+
 fn zx_facts_report(z: Zx) {
     let f = z.facts
     for a in range(len(z.decls)) {
         for t in f.ties[a] {
             let g = f.aggs[a][t.agg]
             let kept = sum(list(t.kept.values()))
+            let over = sum(list(t.over.values()))
             # equal most of the time
             if g.b >= 0 and kept >= 8 and len(t.values) >= 3 {
                 let keep = [r for r, n in t.kept.items() if n >= 4 and t.broke.get(r, 0) == 0]
@@ -299,8 +316,16 @@ fn zx_facts_report(z: Zx) {
                     zx_fact_find(z, a, t, false, r, keep, t.at[r])
                 }
             }
+            # a counter and its max_ column
+            if g.b < 0 and over >= 2 {
+                let x = z.m.tables[a].cols[g.sum].name
+                let y = z.m.tables[a].cols[t.col].name
+                if y in [f"max_{x}", f"{x}_max", f"{x}_limit", f"limit_{x}"] {
+                    let r = sorted(list(t.over.keys()), key=k => 0 - t.over[k])[0]
+                    zx_fact_find(z, a, t, true, r, [], t.over_at[r])
+                }
+            }
             # one over the limit, and never more than one
-            let over = sum(list(t.over.values()))
             if over >= 6 and t.far == 0 and len(t.limits) >= (if g.b < 0 { 4 } else { 2 }) and t.full >= 6 {
                 for r in t.over.keys() {
                     zx_fact_find(z, a, t, true, r, [], t.over_at[r])
@@ -314,7 +339,8 @@ fn zx_facts_report(z: Zx) {
         let t = z.m.tables[int(w[0])]
         let c = int(w[1])
         let n = t.cols[c].name
-        if not zx_any_name(n, ["stock", "quantity", "qty", "balance", "seat", "available", "remaining", "left", "count", "points", "capacity", "spots"]) {
+        # a number that a client sent below zero may stay so
+        if zx_any_name(n, ["temp", "delta", "diff", "change", "offset", "lat", "lon", "value", "correction", "score"]) or n in ["x", "y", "z"] or zx_sent_negative(f.below_at[k].steps) {
             continue
         }
         let r = sorted(list(m.keys()), key=x => 0 - m[x])[0]

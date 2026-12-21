@@ -97,6 +97,7 @@ fn zx_show(z: Zx, name: str, steps: [ZxStep], want: str) -> str {
     let n = 0
     for i, s in enumerate(steps) {
         let r = z.m.routes[s.route]
+        if s.wait > 0 { out.append(f"    # here {s.wait} seconds pass (a test cannot do that)\n") }
         let res = zx_res(z, s.uid)!
         if r.every {
             out.append(f"    # here the block `every` at {r.at} runs\n")

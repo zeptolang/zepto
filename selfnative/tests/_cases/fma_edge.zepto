@@ -1,0 +1,279 @@
+# End-to-end edge-case test for explicit fma(a, b, c) (single IEEE 754 rounding).
+
+let min_i64 = -9223372036854775807 - 1
+let hex_chars = "0123456789abcdef"
+
+fn fbits(v: float) -> int {
+    if v != v { return 0x7ff8000000000000 }
+    let x = v
+    let neg = false
+    if x < 0.0 or x == 0.0 and str(x).startswith("-") {
+        neg = true
+        x = -x
+    }
+    let bits = 0
+    if x == inf {
+        bits = 0x7ff0000000000000
+    } elif x > 0.0 {
+        let e = 0
+        while x >= 2.0 {
+            x = x / 2.0
+            e += 1
+        }
+        while x < 1.0 {
+            x = x * 2.0
+            e -= 1
+        }
+        if e < -1022 {
+            let m = x
+            for _ in range(e + 1074) {
+                m = m * 2.0
+            }
+            bits = int(m)
+        } else {
+            let m = x - 1.0
+            for _ in range(52) {
+                m = m * 2.0
+            }
+            bits = (e + 1023) << 52 | int(m)
+        }
+    }
+    if neg { return bits + min_i64 }
+    return bits
+}
+
+fn hex64(v: int) -> str {
+    let out: [str] = []
+    for k in range(15, -1, -1) {
+        out.append(hex_chars[(v >> (4 * k)) & 15])
+    }
+    return "".join(out)
+}
+
+fn fhex(v: float) -> str {
+    return hex64(fbits(v))
+}
+
+let side_acc = 0.0
+
+fn blackbox(x: float) -> float {
+    side_acc = side_acc + 0.0
+    return x
+}
+
+fn noop_call(n: int) -> int {
+    return n + 1
+}
+
+fn may_throw(k: int) -> float {
+    if k < 0 { fail("boom") }
+    return float(k) + 0.25
+}
+
+fn high_pressure(x0: float, x1: float, x2: float, x3: float) -> float {
+    let f0 = blackbox(x0)
+    let f1 = blackbox(x1)
+    let f2 = blackbox(x2)
+    let f3 = blackbox(x3)
+    let f4 = f0 + 0.125
+    let f5 = f1 + 0.25
+    let f6 = f2 + 0.375
+    let f7 = f3 + 0.5
+    let f8 = f0 * 1.5
+    let f9 = f1 * 1.5
+    let f10 = f2 * 1.5
+    let f11 = f3 * 1.5
+    let f12 = f4 + f5
+    let f13 = f6 + f7
+    let f14 = f8 + f9
+    let f15 = f10 + f11
+    let _ = noop_call(1)
+    # 16 floats live across a call -> forces spilling across d8..d15.
+    let a = fma(f12, f13, f14)
+    let b = fma(f15, f15, f15)  # aliased spilled fma(x, x, x)
+    let c = fma(f11, f14, f11)  # aliased spilled fma(x, y, x)
+    let d = fma(f10, f10, f13)  # aliased spilled fma(x, x, y)
+    let e = fma(f9, f12, f12)  # aliased spilled fma(y, x, x)
+    let _ = noop_call(2)
+    let s = fma(f0, f1, f2) + fma(f3, f4, f5) + fma(f6, f7, f8)
+    return fma(a, b, c) + fma(d, e, s)
+}
+
+fn try_fma_test(a: float, b: float, c: float, boom: bool) -> float {
+    let acc = c
+    let kept = b
+    try {
+        acc = fma(a, kept, acc)
+        if boom {
+            let _ = may_throw(-1)
+        }
+        acc = fma(acc, 2.0, 1.0)
+    } catch e {
+        # acc was updated by fma in try body and is read as operand c here.
+        return fma(a, kept, acc)
+    }
+    return acc
+}
+
+fn shadowing_test() -> (int, int) {
+    let fma = 41
+    let r1 = fma + 1
+    let r2 = 0
+    fn inner() -> int {
+        fn fma(n: int) -> int {
+            return n * 3
+        }
+        return fma(7)
+    }
+    r2 = inner()
+    return (r1, r2)
+}
+
+fn main() {
+    # 1. Exact operand order: a * b + c (NOT a + b * c, NOT b + a * c).
+    assert fma(blackbox(2.0), blackbox(3.0), blackbox(10.0)) == 16.0
+    assert fma(blackbox(10.0), blackbox(2.0), blackbox(3.0)) == 23.0
+    assert fma(blackbox(3.0), blackbox(10.0), blackbox(2.0)) == 32.0
+
+    # 2. Exact single rounding vs separate multiply-add (proves fma fuses AND a*b+c does NOT fuse).
+    let eps = blackbox(2.220446049250313e-16)  # 2^-52
+    let u = 1.0 + eps
+    let v = - (1.0 + 2.0 * eps)
+    let sep = u * u + v
+    let fused = fma(u, u, v)
+    assert fhex(sep) == "0000000000000000"
+    assert fhex(fused) == "3970000000000000"  # 2^-104
+
+    # Dekker exact product residual & difference of squares.
+    let da = blackbox(1.0 + 1.0 / 134217728.0)  # 1 + 2^-27
+    let dp = da * da
+    let derr = fma(da, da, -dp)
+    assert fhex(derr) == "3c90000000000000"  # 2^-54
+
+    let sx = blackbox(1.0 + 3.0 * eps)
+    let sy = blackbox(1.0 + eps)
+    let ds_sep = sx * sx - sy * sy
+    let ds_fma = fma(sx, sx, - (sy * sy))
+    assert ds_fma != ds_sep
+    print("exact", fhex(fused), fhex(derr), fhex(ds_fma))
+
+    # 3. Intermediate overflow avoided by FMA.
+    let dmax = blackbox(1.7976931348623157e308)
+    let ov1 = fma(dmax, blackbox(2.0), -dmax)
+    assert fhex(ov1) == fhex(dmax)
+    let ov2 = fma(dmax, blackbox(1.5), -dmax)
+    assert fhex(ov2) == fhex(dmax * 0.5)
+    let ov3 = fma(blackbox(1e308), blackbox(1e10), blackbox(-1e308))
+    assert ov3 == inf
+    # Infinite c dominates overflowing finite product of opposite sign.
+    let ov4 = fma(dmax, dmax, blackbox(-inf))
+    assert ov4 == -inf
+    print("overflow", fhex(ov1), fhex(ov2), fhex(ov3), fhex(ov4))
+
+    # 4. Subnormals and intermediate underflow.
+    let sub = blackbox(5e-324)  # 2^-1074
+    let sub_half = blackbox(0.5)
+    let sub_fma = fma(sub, sub_half, sub)  # 1.5 * 2^-1074 -> ties to even -> 2 * 2^-1074
+    let sub_sep = sub * sub_half + sub  # 0.0 + 2^-1074 -> 2^-1074
+    assert fhex(sub_sep) == "0000000000000001"
+    assert fhex(sub_fma) == "0000000000000002"
+    let tiny = blackbox(1e-200)
+    let ufl = fma(tiny, tiny, blackbox(1e-320))
+    assert fhex(ufl) == fhex(1e-320)
+    # Product of two normals landing on smallest subnormal.
+    let p600 = blackbox(1.0)
+    for _ in range(600) {
+        p600 = p600 * 0.5
+    }
+    let p474 = blackbox(1.0)
+    for _ in range(474) {
+        p474 = p474 * 0.5
+    }
+    assert fhex(fma(p600, p474, blackbox(0.0))) == "0000000000000001"
+    assert fhex(fma(p600, p474 * 0.5, sub)) == "0000000000000002"
+    print("subnormal", fhex(sub_fma), fhex(ufl))
+
+    # 5. All 8 sign combinations of (+/-0.0)*(+/-0.0)+(+/-0.0).
+    let pz = blackbox(0.0)
+    let nz = blackbox(0.0) * blackbox(-1.0)
+    assert fhex(pz) == "0000000000000000"
+    assert fhex(nz) == "8000000000000000"
+    let zeros = [pz, nz]
+    let zres: [str] = []
+    for a in zeros {
+        for b in zeros {
+            for c in zeros {
+                zres.append(fhex(fma(a, b, c)))
+            }
+        }
+    }
+    assert zres == [
+        "0000000000000000", "0000000000000000",
+        "0000000000000000", "8000000000000000",
+        "0000000000000000", "8000000000000000",
+        "0000000000000000", "0000000000000000",
+    ]
+    print("zeros", ",".join(zres))
+
+    # 6. NaN and +/-inf cases (must never fail/trap).
+    let nan = blackbox(inf) - blackbox(inf)
+    let nnan = -nan
+    let pinf = blackbox(inf)
+    let ninf = blackbox(-inf)
+    assert fma(nan, 1.0, 2.0) != fma(nan, 1.0, 2.0)
+    assert fma(1.0, nnan, 2.0) != fma(1.0, nnan, 2.0)
+    assert fma(1.0, 2.0, nan) != fma(1.0, 2.0, nan)
+    assert fma(pinf, pz, 5.0) != fma(pinf, pz, 5.0)
+    assert fma(pz, ninf, 5.0) != fma(pz, ninf, 5.0)
+    assert fma(pinf, 1.0, ninf) != fma(pinf, 1.0, ninf)
+    assert fma(pinf, -1.0, pinf) != fma(pinf, -1.0, pinf)
+    assert fma(pinf, 2.0, 1.0) == inf
+    assert fma(ninf, 2.0, 1.0) == -inf
+    assert fma(pinf, -2.0, -1.0) == -inf
+    assert fma(ninf, -2.0, 1.0) == inf
+    print("specials", fhex(fma(pinf, 2.0, 1.0)), fhex(fma(ninf, 2.0, 1.0)), fhex(fma(pinf, pz, 5.0)))
+
+    # 7. Implicit int -> float promotion.
+    assert fma(2, 3, 4) == 10.0
+    assert fma(2, 3.5, 4) == 11.0
+    assert fma(2.5, 4, -3) == 7.0
+    let bi = 9007199254740992  # 2^53
+    assert fma(bi, 1, 2) == 9007199254740994.0
+
+    # 8. High float register pressure & aliased spilled operands.
+    let hp = high_pressure(1.125, 2.25, 3.375, 4.5)
+    print("pressure", fhex(hp))
+
+    # 9. Inside try/catch (both throwing and non-throwing paths).
+    let t1 = try_fma_test(2.0, 3.0, 4.0, false)  # (2*3+4)*2 + 1 = 21.0
+    let t2 = try_fma_test(2.0, 3.0, 4.0, true)  # catch: 2*3 + (2*3+4) = 16.0
+    assert t1 == 21.0 and t2 == 16.0
+    let caught = ""
+    try {
+        let _ = fma(1.0, may_throw(-1), 2.0)
+    } catch e {
+        caught = e
+    }
+    assert caught == "boom"
+    print("try", fhex(t1), fhex(t2), caught)
+
+    # 10. First-class function values (float and int->float).
+    let ff: fn(float, float, float) -> float = fma
+    let fi: fn(int, int, int) -> float = fma
+    let fm: fn(int, float, int) -> float = fma
+    assert fhex(ff(u, u, v)) == "3970000000000000"
+    assert fi(2, 3, 4) == 10.0
+    assert fm(2, 3.5, 4) == 11.0
+    print("fnval", fhex(ff(u, u, v)), fhex(fi(2, 3, 4)), fhex(fm(2, 3.5, 4)))
+
+    # 11. Local and function shadowing.
+    let s1, s2 = shadowing_test()
+    assert s1 == 42 and s2 == 21
+
+    # 12. Map update fusion with fma (hit and miss).
+    let mp: {int: float} = {1: 10.0}
+    mp[1] = fma(mp.get(1, 0.0), 2.0, 3.0)
+    mp[2] = fma(mp.get(2, 1.0), 4.0, 5.0)
+    assert mp[1] == 23.0 and mp[2] == 9.0
+    print("map", fhex(mp[1]), fhex(mp[2]))
+}

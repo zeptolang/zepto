@@ -36,7 +36,14 @@ struct ZxFacts {
 }
 
 fn zx_is_count(z: Zx, t: int, c: int) -> bool {
-    return c > 0 and zx_col_kind(z.decls[t], c) == 1 and z.m.tables[t].cols[c].ref == "" and not z.m.tables[t].cols[c].name.endswith("id")
+    return c > 0 and (zx_col_kind(z.decls[t], c) == 1 or zx_col_kind(z.decls[t], c) == 10 and zx_col_kind_in(z.decls[t], c) == 1) and z.m.tables[t].cols[c].ref == "" and not z.m.tables[t].cols[c].name.endswith("id")
+}
+
+# zx_number is the number in a column, 0 where an optional one is none.
+fn zx_number(z: Zx, t: int, row: int, c: int) -> int {
+    let w = zx_peek(row + 8 * c)
+    if zx_col_kind(z.decls[t], c) == 1 { return w }
+    return if w == 0 { 0 } else { zx_peek(w) }
 }
 
 fn zx_facts_init(z: Zx) {
@@ -98,21 +105,21 @@ fn zx_numbers(z: Zx, a: int) -> {int: [int]} {
     for i, g in enumerate(aggs) {
         if g.b == -1 {
             for row in rows[max(0, len(rows) - 12):] {
-                out[zx_peek(row)][i] = zx_peek(row + 8 * g.sum)
+                out[zx_peek(row)][i] = zx_number(z, a, row, g.sum)
             }
             continue
         }
         for row in zx_rows(z, g.b) {
             let l = out.get(zx_peek(row + 8 * g.ref))
             if l != none and zx_passes(z, g, row) {
-                l[i] += if g.sum == 0 { 1 } else { zx_peek(row + 8 * g.sum) }
+                l[i] += if g.sum == 0 { 1 } else { zx_number(z, g.b, row, g.sum) }
             }
         }
     }
     let n = len(z.m.tables[a].cols)
     for row in rows[max(0, len(rows) - 12):] {
         for c in range(n) {
-            out[zx_peek(row)].append(if zx_is_count(z, a, c) { zx_peek(row + 8 * c) } else { 0 })
+            out[zx_peek(row)].append(if zx_is_count(z, a, c) { zx_number(z, a, row, c) } else { 0 })
         }
     }
     return out
@@ -348,7 +355,7 @@ fn zx_facts_report(z: Zx) {
         let find = ZxFind(1, "below", f"below {k}", f"{zx_name(z.m.routes[r])} takes {t.name}.{n} below zero", [], f.below_at[k].steps, "", (z2: Zx, steps: [ZxStep], rs: [ZxRes]) => true)
         find.again = (z2: Zx, steps: [ZxStep], rs: [ZxRes]) => {
             for row in zx_rows(z2, no) {
-                let v = zx_peek(row + 8 * c)
+                let v = zx_number(z2, no, row, c)
                 if v < 0 {
                     find.title = f"{zx_name(z2.m.routes[zx_last(steps).route])} takes {t.name}.{n} below zero"
                     find.more = [f"it is {v}"]

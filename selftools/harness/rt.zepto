@@ -147,8 +147,15 @@ fn zx_on_read_file(path: str) -> str {
     return read_file(path)
 }
 
+# zx_before notes what is in a file before a request changes it.
+fn zx_before(path: str) {
+    let z = zx_state()
+    if z.busy and path not in z.wrote { z.wrote[path] = z.files.get(path) }
+}
+
 fn zx_on_write_file(path: str, text: str) {
     zx_path_used(path)
+    zx_before(path)
     zx_state().files[path] = text
     zx_state().gone.discard(path)
 }
@@ -200,6 +207,7 @@ fn zx_on_make_dir(path: str) {
 
 fn zx_on_remove_file(path: str) {
     zx_path_used(path)
+    zx_before(path)
     if not zx_on_file_exists(path) { fail(f"remove {path}: no such file or directory") }
     zx_state().files.pop(path, "")
     zx_state().gone.add(path)

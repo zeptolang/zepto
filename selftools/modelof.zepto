@@ -247,6 +247,73 @@ fn unused_values(c: Checker, files: [Source]) -> [str] {
     return out
 }
 
+# constant_columns finds columns with a default that the program reads and never sets: a use that is not counted.
+fn constant_columns(c: Checker, files: [Source]) -> [str] {
+    let set_names: {str} = set()
+    let counts: {str: int} = {}  # table -> the most values that an add gives without names
+    let read: {str} = set()
+    let targets: {str} = set()
+    let w = Walk((s: Stmt) => {
+        match s {
+            AssignS(_, ts, _, _) => {
+                for t in ts {
+                    match t {
+                        Field(_, _, n, _) => {
+                            set_names.add(n)
+                            targets.add(expr_key(t))
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+        return true
+    }, (e: Expr) => {
+        match e {
+            Call(_, Field(_, Ident(_, t), "add", _), args, named) => {
+                counts[t] = max(counts.get(t, 0), len(args))
+                for a in named {
+                    set_names.add(a.name)
+                }
+            }
+            Field(_, x, n, _) => {
+                let t = c.types_at.get(expr_key(x))
+                if t != none and prune(t).k == KStruct and expr_key(e) not in targets {
+                    read.add(prune(t).sdecl!.name + "." + n)
+                }
+            }
+            _ => {}
+        }
+        return true
+    })
+    for f in c.prog.fns {
+        w.block(f.body)
+    }
+    for s in c.prog.structs {
+        for f in s.methods {
+            w.block(f.body)
+        }
+    }
+    for r in c.prog.routes {
+        w.block(r.body)
+    }
+    for e in c.prog.everys {
+        w.block(e.body)
+    }
+    let out: [str] = []
+    for s in c.prog.structs {
+        if not s.table or len(c.prog.migrates) > 0 { continue }
+        for i, f in enumerate(s.fields) {
+            if i == 0 or f.def == none or f.name in set_names or counts.get(s.name, 0) >= i or f"{s.name}.{f.name}" not in read {
+                continue
+            }
+            out.append(f"the program reads {s.name}.{f.name} and never sets it: it always has its default ({files[f.pos.file].name}:{f.pos.line})")
+        }
+    }
+    return out
+}
+
 # service_model is the model of the whole program.
 fn service_model(c: Checker, files: [Source]) -> ZxModel {
     let m = Modeler(c, ZxModel([], [], [], [], [], [], [], [], [], []))
@@ -291,7 +358,7 @@ fn service_model(c: Checker, files: [Source]) -> ZxModel {
     for f in files {
         examples(f.text, words)
     }
-    m.m.lints = unused_values(c, files)
+    m.m.lints = unused_values(c, files) + constant_columns(c, files)
     m.m.invariants = [ZxInvariant(t.name, f"{files[t.pos.file].name}:{t.pos.line}") for t in c.prog.tests if t.always]
     let quiet = (s: Stmt) => {}
     for s in c.prog.structs {

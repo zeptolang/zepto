@@ -429,7 +429,11 @@ fn zx_make(z: Zx, i: int) -> ZxStep {
         }
         let slot = zx_slot(i, p.from, p.name, [])
         let v = if p.from == "upload" {
-            ZStr(["hello", "", "a,b\n1,2\n", "x" * 2000][z.rnd(4)])
+            if z.chance(3) {
+                zx_big_text(z)
+            } else {
+                ZStr(["hello", "", "a,b\n1,2\n", "x" * 2000][z.rnd(4)])
+            }
         } elif p.from == "body" and z.m.types[p.t].k == "struct" {
             zx_object(z, g, z.m.types[p.t].fields, slot, 0, p.partial)
         } else {
@@ -480,8 +484,17 @@ fn zx_vary(z: Zx, st: ZxStep) -> ZxStep {
     return ZxStep(s.uid, s.route, args, if z.chance(keep) { st.creds } else { s.creds }, s.net)
 }
 
+# zx_big_text is a body as long as a limit that the program names, or a bit more than half of it.
+fn zx_big_text(z: Zx) -> ZxJ {
+    let ns = [n for n in z.m.nums if 2000 <= n <= 1100000]
+    if len(ns) == 0 { return ZStr("x" * 5000) }
+    let n = ns[z.rnd(len(ns))]
+    return ZStr("x" * [n, n + 1, n // 2 + 1, n - n // 3][z.rnd(4)])
+}
+
 # zx_raw_text is a body that is no JSON: lines of CSV with one of the headers that the program names.
 fn zx_raw_text(z: Zx, g: ZxGen) -> ZxJ {
+    if z.chance(3) { return zx_big_text(z) }
     if len(z.m.heads) == 0 or z.chance(15) { return zx_text(z, g, ZxType("str"), "") }
     let head = z.m.heads[z.rnd(len(z.m.heads))]
     let lines = [head]

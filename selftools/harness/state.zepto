@@ -158,6 +158,8 @@ struct Zx {
     watching: bool = false  # whether the facts of the tables are looked at in this walk
     facts: ZxFacts = ZxFacts()
     more: ZxMore = ZxMore()
+    wide: ZxWide = ZxWide()
+    wrote: {str: str?} = {}  # files that this request changed, with what was in them
     uses_files: bool = false
     escaped: str = ""  # a path of a file with .. in it that this request used
     emails: [(int, int)] = []  # table and column of e-mail addresses

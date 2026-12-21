@@ -221,6 +221,7 @@ fn zx_step(z: Zx, st: ZxStep) -> ZxRes? {
     zx_learn_creds(z, st, res)
     zx_count(z, st, res)
     zx_count_more(z, st, res)
+    zx_count_wide(z, st, res)
     if z.watching { zx_watch(z, st, res) }
     let fresh = zx_new_parts(z)
     if res.ok() {
@@ -395,6 +396,7 @@ fn zx_search(z: Zx, until: int) {
             let st = zx_make(z, zx_pick(z, -1))
             let res = zx_step(z, st)
             if res == none { break }
+            if res.ok() and z.chance(15) and not zx_repeat(z, st, res) { break }
             if z.chance(60) {
                 let again = zx_repair(z, st, res)
                 if again != none and zx_step(z, again) == none { break }

@@ -199,7 +199,11 @@ fn zx_call(w: ZxShow, s: ZxStep, r: ZxRoute, res: ZxRes) -> str {
                 ZStr(t) => if a.from == "raw" { t } else { zx_quote(t) }
                 _ => zx_code(w, a.v, g)
             }
-            body = zx_done(text, g[0])
+            body = if len(text) > 100 and text == text[:1] * len(text) {
+                f"{zx_quote(text[:1])} * {len(text)}"
+            } else {
+                zx_done(text, g[0])
+            }
         }
     }
     if len(ks) > 0 {

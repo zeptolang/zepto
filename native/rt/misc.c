@@ -128,11 +128,39 @@ static Str *date_text(i64 y, i64 m, i64 d) {
 // The Date header of net/http: "Sun, 20 Dec 2026 13:24:03 GMT"
 Str *rt_http_date(void) {
     static const char days[] = "ThuFriSatSunMonTueWed", months[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
-    i64 s, ns, y, mo, d, h, mi, sec;
+    static bool cached;
+    static i64 cached_s;
+    static Str cached_str;
+    static u8 cached_buf[48];
+    i64 s, ns;
     wall(&s, &ns);
+    if (__builtin_expect(cached && s == cached_s, 1)) return &cached_str;
+    i64 y, mo, d, h, mi, sec;
     unix_split(s, &y, &mo, &d, &h, &mi, &sec);
     i64 wd = floordiv(s, 86400) % 7;
     if (wd < 0) wd += 7;
+    if (__builtin_expect(y >= 0 && y <= 9999, 1)) {
+        u8 *q = cached_buf;
+        q[0] = (u8)days[3 * wd], q[1] = (u8)days[3 * wd + 1], q[2] = (u8)days[3 * wd + 2];
+        q[3] = ',', q[4] = ' ';
+        q[5] = (u8)('0' + d / 10), q[6] = (u8)('0' + d % 10);
+        q[7] = ' ';
+        q[8] = (u8)months[3 * (mo - 1)], q[9] = (u8)months[3 * (mo - 1) + 1], q[10] = (u8)months[3 * (mo - 1) + 2];
+        q[11] = ' ';
+        q[12] = (u8)('0' + y / 1000), q[13] = (u8)('0' + y / 100 % 10), q[14] = (u8)('0' + y / 10 % 10), q[15] = (u8)('0' + y % 10);
+        q[16] = ' ';
+        q[17] = (u8)('0' + h / 10), q[18] = (u8)('0' + h % 10);
+        q[19] = ':';
+        q[20] = (u8)('0' + mi / 10), q[21] = (u8)('0' + mi % 10);
+        q[22] = ':';
+        q[23] = (u8)('0' + sec / 10), q[24] = (u8)('0' + sec % 10);
+        q[25] = ' ', q[26] = 'G', q[27] = 'M', q[28] = 'T';
+        cached_str.len = 29;
+        cached_str.p = cached_buf;
+        cached_s = s;
+        cached = true;
+        return &cached_str;
+    }
     Buf b = {0};
     buf_add(&b, (const u8 *)days + 3 * wd, 3);
     buf_c(&b, ", ");

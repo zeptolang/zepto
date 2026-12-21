@@ -25,7 +25,8 @@ main() { # a function, so that a download that breaks off runs nothing
     else from=$github/latest/download
     fi
     tmp=$(mktemp -d)
-    trap 'rm -rf "$tmp"' EXIT
+    new=
+    trap 'rm -rf "$tmp"; [ -z "$new" ] || rm -rf "$new"' EXIT
     get() {
         case $from in
         http://* | https://*)
@@ -47,11 +48,18 @@ main() { # a function, so that a download that breaks off runs nothing
     [ "${sum%% *}" = "$want" ] || die "$archive is damaged: its SHA-256 sum is ${sum%% *}, not $want"
     mkdir -p "$home/bin"
     tar -xzf "$tmp/$archive" -C "$tmp"
-    if [ -e "$home/$name" ]; then mv "$home/$name" "$tmp/old"; fi # the same version once more
-    mv "$tmp/$name" "$home/$name"
+    # First everything is in its place under another name: a full disk leaves what was installed before as it is.
+    new=$home/$name.new old=$home/$name.old
+    rm -rf "$new" "$old"
+    mv "$tmp/$name" "$new" || die "cannot write to $home"
+    if [ -e "$home/$name" ]; then mv "$home/$name" "$old"; fi # the same version once more
+    mv "$new" "$home/$name"
+    rm -rf "$old"
     ln -sf "../$name/bin/zepto" "$home/bin/zepto"
     echo "Installed $("$home/bin/zepto" version) in $home/$name"
-    [ $system != linux-amd64 ] || command -v clang > /dev/null || echo "Programs for x86-64 are compiled with clang and ld.lld, which are missing: apt install clang lld"
+    if [ $system = linux-amd64 ] && ! { command -v clang && command -v ld.lld; } > /dev/null; then
+        echo "Programs for x86-64 are compiled with clang and ld.lld, version 18 or newer, which are missing: apt install clang lld"
+    fi
     case ":$PATH:" in
     *":$home/bin:"*) ;;
     *) printf 'To have the command `zepto`, add this line to the profile of your shell:\n    export PATH="%s/bin:$PATH"\n' "$home" ;;

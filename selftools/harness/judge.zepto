@@ -161,7 +161,15 @@ fn zx_judge(z: Zx, st: ZxStep, res: ZxRes) -> [ZxBad] {
         if d != none {
             let m = zx_misfit(z, d, r.ret, "the answer")
             if m != "" {
-                out.append(ZxBad(0, "type", f"type {st.route} {m.split(" ")[2]}", f"{name}: {m}", [], ""))
+                # one rule of one field is one mistake, however many routes answer with it
+                let field = m.split(" ")[1].split(".")[-1].split("[")[0]
+                let of = if field == "answer" { str(st.route) } else { field }
+                let more = if field == "answer" {
+                    []
+                } else {
+                    [f"reported once for all routes that answer with `{field}`"]
+                }
+                out.append(ZxBad(0, "type", f"type {of} {m.split(", ")[-1]}", f"{name}: {m}", more, ""))
             }
         }
     }

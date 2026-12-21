@@ -31,7 +31,8 @@ fn zx_differs(z: Zx, st: ZxStep) -> (ZxRes, ZxRes)? {
 }
 
 # zx_in_groups: low, middle and high are sorted by their meaning if equal ones stand together.
-fn zx_in_groups(xs: [str]) -> bool {
+fn zx_in_groups(z: Zx, xs: [str]) -> bool {
+    if all([x in z.m.words or any([x in t.values for t in z.m.types]) for x in xs]) { return true }  # low, normal, high: the program knows an order of its own
     let seen: {str} = set()
     for i, x in enumerate(xs) {
         if i > 0 and x == xs[i - 1] { continue }
@@ -322,7 +323,7 @@ fn zx_try_list(z: Zx, i: int, path: [ZxArg], creds: [ZxCred]) -> [ZxOff] {
                     if o == -1 { up = true }
                     if o == 1 { down = true }
                 }
-                if up and down and up2 and down2 and not zx_in_groups([zx_plain(zx_field(x, f) ?? ZNull) for x in part]) {
+                if up and down and up2 and down2 and not zx_in_groups(z, [zx_plain(zx_field(x, f) ?? ZNull) for x in part]) {
                     out.append(ZxOff(f"sort {i} {value}", f"{name} is not sorted for {n}={value}", "", args))
                 }
             }

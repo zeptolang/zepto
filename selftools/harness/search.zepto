@@ -540,6 +540,10 @@ fn zx_report(z: Zx, f: ZxFind) {
     if any([s.wait > 0 for s in f.steps]) { f.want = "" }
     if not short { f.more.append("(this was seen once and could not be repeated)") }
     z.finds.append(f)
+    # what `again` tried in between is not what the test shows
+    if len(f.steps) > 0 and any([zx_res(z, x.uid) == none for x in f.steps]) {
+        zx_replay(z, f.steps)
+    }
     if len(f.steps) > 0 { f.shown = zx_show(z, "explore: " + f.title, f.steps, f.want) }
     let mark = if f.level == 0 { "ERROR" } else { "CHECK" }
     print(f"{mark}  {f.title}")

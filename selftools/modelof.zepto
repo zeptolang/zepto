@@ -418,7 +418,7 @@ fn service_model(c: Checker, files: [Source]) -> ZxModel {
             }, quiet)
         }
         let u = s.use
-        m.m.routes.append(ZxRoute(r.method, r.path, f"{files[r.pos.file].name}:{r.pos.line}", params, if r.status != 0 { r.status } elif r.ret == none { 204 } else { 200 }, if r.ret == none or r.events { -1 } else { m.of_te(r.ret!) }, u.bearer, u.cookies, u.headers, if u.raw_body { sorted(list(raw)) } else { [] }, u.raw_body, [ZxFail(q.0, q.1) for q in u.fails], u.answers, sorted_list(u.reads), sorted_list(u.adds), sorted_list(u.changes), sorted_list(u.deletes), u.fetches, u.clock, r.events, unused=[p.name for p in params if p.from in ["query", "field", "body"] and p.name not in named], keys=if u.raw_body { sorted_list(keys) } else { [] }))
+        m.m.routes.append(ZxRoute(r.method, r.path, f"{files[r.pos.file].name}:{r.pos.line}", params, if r.status != 0 { r.status } elif r.ret == none { 204 } else { 200 }, if r.ret == none or r.events { -1 } else { m.of_te(r.ret!) }, u.bearer, u.cookies, u.headers, if u.raw_body { sorted(list(raw)) } else { [] }, u.raw_body, [ZxFail(q.0, q.1) for q in u.fails], u.answers, sorted_list(u.reads), sorted_list(u.adds), sorted_list(u.changes), sorted_list(u.deletes), u.fetches, u.clock, r.events, unused=[p.name for p in params if p.from in ["query", "field", "body"] and p.name not in named], keys=if u.raw_body and not any([m.m.types[t].k == "struct" for t in raw]) { sorted_list(keys) } else { [] }))
     }
     for e in c.prog.everys {
         let f = FnDecl(e.pos, "every", false, [], none, e.body)

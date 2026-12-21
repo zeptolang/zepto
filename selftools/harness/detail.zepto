@@ -14,7 +14,7 @@ struct ZxDetail {
 }
 
 fn zx_is_number_name(n: str) -> bool {
-    return (n in ["number", "no", "nr"] or n.endswith("_number") or n.endswith("_no") or n.endswith("_nr")) and not zx_any_name(n, ["last", "next", "max", "count"])
+    return (n in ["number", "no", "nr"] or n.endswith("_number") or n.endswith("_no") or n.endswith("_nr")) and not zx_any_name(n, ["last", "next", "max", "count", "date", "day", "due", "return", "week", "month", "year", "time"])
 }
 
 # zx_same_number: another row that belongs to the same one has the same number.

@@ -538,7 +538,8 @@ fn zx_same_key(z: Zx) {
                 let v = zx_vary(z, st)
                 let next = ZxStep(v.uid, i, v.args, st.creds)
                 let same = {k: zx_plain(zx_known(z, x) ?? ZNull) for k, x in zx_fields(st).items()}
-                if {k: zx_plain(zx_known(z, x) ?? ZNull) for k, x in zx_fields(next).items()} == same {
+                # an empty note says the same as none
+                if not any([k in same and same[k] != zx_plain(zx_known(z, x) ?? ZNull) for k, x in zx_fields(next).items()]) {
                     continue
                 }
                 let x = zx_exec_after(z, e.steps, next)

@@ -441,7 +441,19 @@ fn zx_only_mine(z: Zx, i: int, g: ZxEntry) -> [int] {
     if not b.ok() or b.data() == none { return [] }
     let theirs: {str: bool} = {}
     zx_shows(z, b.data()!, theirs)
-    return [int(x.split(":")[0]) for x in own if x not in theirs]
+    let named = zx_named(z, z.m.routes[i].path)
+    return [int(x.split(":")[0]) for x in own if x not in theirs and (named < 0 or x.startswith(f"{named}:"))]
+}
+
+# zx_named is the table that the last word of a path names, -1 for none: /me/applications lists applications, and what
+# it says about their plots is no secret for that.
+fn zx_named(z: Zx, path: str) -> int {
+    let last = path.split("/")[-1].replace("-", "").replace("_", "").lower()
+    for i, t in enumerate(z.m.tables) {
+        let n = t.name.lower()
+        if last in [n, n + "s", n + "es", n.removesuffix("y") + "ies"] { return i }
+    }
+    return -1
 }
 
 fn zx_names(z: Zx, xs: [int]) -> str {

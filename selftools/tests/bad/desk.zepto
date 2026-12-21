@@ -5,7 +5,14 @@
 table User { name: str unique, password: str }
 table Session { hash: str unique, user_id: User.id cascade }
 table Topic { name: str unique, title: str }
-table Ticket { user_id: User.id, topic: str, website: str, number: int, open: bool = true }
+
+table Ticket {
+    user_id: User.id
+    topic: str
+    website: str
+    number: int
+    open: bool = true
+}
 
 struct Login { name: str(2..20), password: str(6..50) }
 struct Token { token: str }
@@ -36,7 +43,9 @@ route POST "/users" (body: Login) -> 201 {str: int} {
 
 route POST "/login" (body: Login) -> Token {
     let u = User.find(name=body.name)
-    if u == none or not check_password(body.password, u.password) { fail(401, "wrong name or password") }
+    if u == none or not check_password(body.password, u.password) {
+        fail(401, "wrong name or password")
+    }
     let t = random_token()
     Session.add(hash=sha256(t), user_id=u.id)
     return Token(t)

@@ -124,4 +124,5 @@ fn zx_main() {
         }
     }
     zx_poke1(zx_at_rt_in_test(), 0)
+    if any([f.level == 0 for f in z.finds]) { exit(1) }
 }

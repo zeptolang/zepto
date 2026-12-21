@@ -176,13 +176,15 @@ def body(zepto, part, n, seed, models, nrand, jobs, only, log, zdiff, zrand, rt,
     if part == "selfnative":
         ref = [x for x in ref if x[1]["linux/arm64"][0] == 0]
 
+    cli = load("cli", os.path.join(here, "cli.py"))
+
     def agrees(zc, d, p, out):
         """Whether the zc at d gives for program p what the Go generator gave (out)."""
         try:
             if part == "selfgen":
                 code, err, ir, _ = out["linux/arm64"]
                 mine = os.path.join(d, f"m{threading.get_ident()}.ir")
-                s = subprocess.run([zc, "emit-ir", p, "-o", mine], env=dict(os.environ, ZEPTO_TARGET="linux/arm64"), capture_output=True, timeout=30, preexec_fn=limited)
+                s = cli.bounded_run([zc, "emit-ir", p, "-o", mine], 30, env=dict(os.environ, ZEPTO_TARGET="linux/arm64"))
                 if code == 0:
                     same = s.returncode == 0 and os.path.exists(mine) and open(mine, "rb").read() == open(ir, "rb").read()
                 else:
@@ -192,7 +194,7 @@ def body(zepto, part, n, seed, models, nrand, jobs, only, log, zdiff, zrand, rt,
             for target in ["linux/arm64", "darwin/arm64"]:
                 _, _, ir, exe = out[target]
                 mine = os.path.join(d, f"m{threading.get_ident()}.bin")
-                s = subprocess.run([zc, "link", ir, "-o", mine, "--rt", rt], capture_output=True, timeout=30, preexec_fn=limited)
+                s = cli.bounded_run([zc, "link", ir, "-o", mine, "--rt", rt], 30)
                 same = s.returncode == 0 and os.path.exists(mine) and open(mine, "rb").read() == open(exe, "rb").read()
                 if os.path.exists(mine): os.remove(mine)
                 if not same:
@@ -200,8 +202,6 @@ def body(zepto, part, n, seed, models, nrand, jobs, only, log, zdiff, zrand, rt,
             return True
         except subprocess.TimeoutExpired:
             return False
-
-    cli = load("cli", os.path.join(here, "cli.py"))
 
     def cli_ok(zc):
         """The checks of the command line of diff.py (cli.py)."""

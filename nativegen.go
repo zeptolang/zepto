@@ -318,20 +318,26 @@ func nativeLower(p *Program) *native.Module {
 	}
 	g.at(Pos{})
 	g.finish()
-	reach := reachableFns(p)
+	skip := skipTestFns(p)
 	for _, f := range p.Fns {
-		if !reach[f] && usesTestBuiltin(f.Body) { // e.g. helpers in tests.zepto that only tests call
+		if skip[f] { // e.g. helpers in tests.zepto that only tests call
 			continue
 		}
 		g.function(g.fnames[f], f)
 	}
 	for _, s := range p.Structs {
 		for _, m := range s.Methods {
+			if skip[m] {
+				continue
+			}
 			g.function(g.fnames[m], m)
 		}
 	}
 	for _, e := range p.Enums {
 		for _, m := range e.Methods {
+			if skip[m] {
+				continue
+			}
 			g.function(g.fnames[m], m)
 		}
 	}

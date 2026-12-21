@@ -26,7 +26,16 @@ import (
 
 var out = bufio.NewWriterSize(os.Stdout, 1<<20)
 
-func compilePattern(p string) *regexp.Regexp { return regexp.MustCompile(`\A(?:` + p + `)\z`) }
+func compilePattern(p string) *regexp.Regexp {
+	re, err := regexp.Compile(`\A(?:` + p + `)\z`)
+	if _, alone := regexp.Compile(p); err != nil && alone == nil {
+		re, err = regexp.Compile(`\A(?:` + p + `\E)\z`)
+	}
+	if err != nil {
+		panic(err)
+	}
+	return re
+}
 
 func bit(b bool) int {
 	if b {
@@ -266,7 +275,7 @@ func (r gen) pairs(p string, n int, more ...string) bool {
 	if err != nil {
 		return false
 	}
-	if _, err := regexp.Compile(`\A(?:` + p + `)\z`); err != nil { // an open \Q, see run.sh
+	if _, err := regexp.Compile(p); err != nil {
 		return false
 	}
 	want := compilePattern(p)

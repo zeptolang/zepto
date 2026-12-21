@@ -1558,82 +1558,292 @@ func runeSet(rs []rune) []uint32 {
 
 // --- tables, schema and migrates (native/rt/table.h) ---
 
-// reachableFns returns the top-level functions reachable from main, globals, routes, everys, migrates,
-// methods and struct defaults (ignoring test blocks, which nativeCompile drops).
-func reachableFns(p *Program) map[*FnDecl]bool {
+// skipTestFns returns the unreachable top-level functions and methods that directly or transitively
+// reference test-only built-ins (`call`, `fake_fetch`), such as helper functions and methods in
+// tests.zepto that only `test` blocks call. Reachable functions/methods are never skipped.
+func skipTestFns(p *Program) map[*FnDecl]bool {
+	strMethod := func(t *Type) *FnDecl {
+		for _, m := range methodsOf(t) {
+			if m.Name == "str" && m.Self && len(m.Params) == 0 && prune(m.t.Ret).K == kStr {
+				return m
+			}
+		}
+		return nil
+	}
+	scanAll := func(roots []any, addFn func(*FnDecl), addType func(*Type)) {
+		seenNode := map[any]bool{}
+		var scan func(v any)
+		scan = func(v any) {
+			if v == nil || seenNode[v] {
+				return
+			}
+			seenNode[v] = true
+			nvisit(v, func(n any) bool {
+				if e, ok := n.(Expr); ok && e.Type() != nil {
+					addType(e.Type())
+				}
+				switch n := n.(type) {
+				case *Ident:
+					if n.Sym != nil && n.Sym.fn != nil {
+						addFn(n.Sym.fn)
+					}
+				case *Call:
+					if n.method != nil {
+						addFn(n.method)
+					}
+					for _, a := range n.argv {
+						scan(a)
+					}
+				case *Param:
+					if n.t != nil {
+						addType(n.t)
+					}
+				}
+				return true
+			})
+		}
+		for _, r := range roots {
+			scan(r)
+		}
+	}
+
+	// 1. Exact reachability from all non-test entry points (main, globals, routes, everys, migrates,
+	//    tables, and all parameter/field defaults and implicit str() methods of reached code/types).
 	reach := map[*FnDecl]bool{}
 	var queue []*FnDecl
-	add := func(f *FnDecl) {
+	addReach := func(f *FnDecl) {
 		if f != nil && !reach[f] {
 			reach[f] = true
 			queue = append(queue, f)
 		}
 	}
-	scan := func(v any) {
-		nvisit(v, func(n any) bool {
-			if id, ok := n.(*Ident); ok && id.Sym != nil && id.Sym.fn != nil {
-				add(id.Sym.fn)
+	seenType := map[any]bool{}
+	var extraRoots []any
+	var addReachType func(t *Type)
+	addReachType = func(t *Type) {
+		if t = prune(t); t == nil {
+			return
+		}
+		for _, a := range t.Args {
+			addReachType(a)
+		}
+		if t.Ret != nil {
+			addReachType(t.Ret)
+		}
+		switch t.K {
+		case kStruct:
+			if seenType[t.Struct] {
+				return
 			}
-			return true
-		})
+			seenType[t.Struct] = true
+			for _, f := range t.Struct.Fields {
+				addReachType(f.t)
+				if f.Def != nil {
+					extraRoots = append(extraRoots, f.Def)
+				}
+			}
+			addReach(strMethod(t))
+		case kEnum:
+			if seenType[t.Enum] {
+				return
+			}
+			seenType[t.Enum] = true
+			for _, v := range t.Enum.Variants {
+				for _, f := range v.Fields {
+					addReachType(f.t)
+					if f.Def != nil {
+						extraRoots = append(extraRoots, f.Def)
+					}
+				}
+			}
+			addReach(strMethod(t))
+		}
 	}
+	var seedRoots []any
 	for _, f := range p.Fns {
 		if f.Name == "main" {
-			add(f)
+			addReach(f)
 		}
 	}
 	for _, l := range p.Lets {
-		scan(l.X)
+		seedRoots = append(seedRoots, l.X)
+		addReachType(l.Pat.t)
 	}
 	for _, r := range p.Routes {
-		scan(r.Body)
+		seedRoots = append(seedRoots, r.Body)
+		addReachType(r.fn.t.Ret)
 		for _, q := range r.Params {
+			addReachType(q.t)
 			if q.Def != nil {
-				scan(q.Def)
+				seedRoots = append(seedRoots, q.Def)
 			}
-			add(q.callFn)
+			addReach(q.callFn)
 		}
 	}
 	for _, d := range p.Everys {
-		scan(d.X)
-		scan(d.Body)
+		seedRoots = append(seedRoots, d.X, d.Body)
 	}
 	for _, m := range p.Migrates {
-		scan(m.Body)
+		seedRoots = append(seedRoots, m.Body)
+		if m.Row != nil {
+			addReachType(m.Row.t)
+		}
+		if m.Old != nil {
+			addReachType(m.Old.t)
+		}
 	}
 	for _, s := range p.Structs {
-		for _, f := range s.Fields {
-			if f.Def != nil {
-				scan(f.Def)
-			}
+		if s.Table {
+			addReachType(s.t)
 		}
+	}
+	scanAll(seedRoots, addReach, addReachType)
+	for len(queue) > 0 || len(extraRoots) > 0 {
+		var batch []any
+		for len(queue) > 0 {
+			f := queue[0]
+			queue = queue[1:]
+			addReachType(f.t)
+			addReachType(f.owner)
+			batch = append(batch, f) // walks f.Params[i].Def and f.Body
+		}
+		if len(extraRoots) > 0 {
+			batch = append(batch, extraRoots...)
+			extraRoots = nil
+		}
+		scanAll(batch, addReach, addReachType)
+	}
+
+	// 2. Transitive closure of unreachable functions & methods that reference `call` or `fake_fetch`.
+	var unreach []*FnDecl
+	for _, f := range p.Fns {
+		if !reach[f] {
+			unreach = append(unreach, f)
+		}
+	}
+	for _, s := range p.Structs {
 		for _, m := range s.Methods {
-			scan(m.Body)
+			if !reach[m] {
+				unreach = append(unreach, m)
+			}
 		}
 	}
 	for _, e := range p.Enums {
 		for _, m := range e.Methods {
-			scan(m.Body)
-		}
-	}
-	for len(queue) > 0 {
-		f := queue[0]
-		queue = queue[1:]
-		scan(f.Body)
-	}
-	return reach
-}
-
-func usesTestBuiltin(body any) bool {
-	found := false
-	nvisit(body, func(n any) bool {
-		if c, ok := n.(*Call); ok {
-			if id, ok := c.Fn.(*Ident); ok && id.Sym == nil && (id.Name == "call" || id.Name == "fake_fetch") {
-				found = true
+			if !reach[m] {
+				unreach = append(unreach, m)
 			}
 		}
-		return !found
-	})
+	}
+	skip := map[*FnDecl]bool{}
+	refs := map[*FnDecl][]*FnDecl{}
+	for _, f := range unreach {
+		if usesTestBuiltin(f) {
+			skip[f] = true
+			continue
+		}
+		localSeen := map[any]bool{}
+		var rlist []*FnDecl
+		var refExtra []any
+		addRef := func(callee *FnDecl) {
+			if callee != nil {
+				rlist = append(rlist, callee)
+			}
+		}
+		var addRefType func(t *Type)
+		addRefType = func(t *Type) {
+			if t = prune(t); t == nil {
+				return
+			}
+			for _, a := range t.Args {
+				addRefType(a)
+			}
+			if t.Ret != nil {
+				addRefType(t.Ret)
+			}
+			switch t.K {
+			case kStruct:
+				if !localSeen[t.Struct] {
+					localSeen[t.Struct] = true
+					for _, fd := range t.Struct.Fields {
+						addRefType(fd.t)
+						if fd.Def != nil {
+							refExtra = append(refExtra, fd.Def)
+						}
+					}
+					addRef(strMethod(t))
+				}
+			case kEnum:
+				if !localSeen[t.Enum] {
+					localSeen[t.Enum] = true
+					for _, v := range t.Enum.Variants {
+						for _, fd := range v.Fields {
+							addRefType(fd.t)
+							if fd.Def != nil {
+								refExtra = append(refExtra, fd.Def)
+							}
+						}
+					}
+					addRef(strMethod(t))
+				}
+			}
+		}
+		addRefType(f.t)
+		addRefType(f.owner)
+		scanAll([]any{f}, addRef, addRefType)
+		for len(refExtra) > 0 {
+			batch := refExtra
+			refExtra = nil
+			for _, ex := range batch {
+				if usesTestBuiltin(ex) {
+					skip[f] = true
+				}
+			}
+			scanAll(batch, addRef, addRefType)
+		}
+		refs[f] = rlist
+	}
+	for changed := true; changed; {
+		changed = false
+		for _, f := range unreach {
+			if skip[f] {
+				continue
+			}
+			for _, callee := range refs[f] {
+				if skip[callee] {
+					skip[f] = true
+					changed = true
+					break
+				}
+			}
+		}
+	}
+	return skip
+}
+
+func usesTestBuiltin(root any) bool {
+	found := false
+	seen := map[any]bool{}
+	var walk func(v any)
+	walk = func(v any) {
+		if found || v == nil || seen[v] {
+			return
+		}
+		seen[v] = true
+		nvisit(v, func(n any) bool {
+			if c, ok := n.(*Call); ok {
+				if id, ok := c.Fn.(*Ident); ok && id.Sym == nil && (id.Name == "call" || id.Name == "fake_fetch") {
+					found = true
+					return false
+				}
+				for _, a := range c.argv {
+					walk(a)
+				}
+			}
+			return !found
+		})
+	}
+	walk(root)
 	return found
 }
 

@@ -188,7 +188,7 @@ fn zx_gen(z: Zx, g: ZxGen, ti: int, slot: str, name: str, depth: int) -> ZxJ {
         }
         if k == "str" and z.chance(60) {
             for t2 in reversed(z.toks) {
-                if t2.name == name and t2.kind == "answer" { return t2.v }
+                if t2.name == name and t2.kind in ["answer", "page"] { return t2.v }
             }
         }
         let l = z.links.get(slot)
@@ -365,7 +365,7 @@ fn zx_cred(z: Zx, i: int, kind: str, name: str, out: [ZxCred]) {
     }
     for t in z.toks {
         if kind == "cookie" and t.kind == "cookie" and t.name != name { continue }
-        if kind != "cookie" and t.kind == "cookie" { continue }
+        if t.kind == "page" or kind != "cookie" and t.kind == "cookie" { continue }
         let c = z.classes.get(zx_class_key(i, kind, name, t)) ?? (0, 0)
         let s = 100 * (c.0 + 1) // (c.0 + c.1 + 2) + z.rnd(60) - if t.bad > t.good + 3 {
             40

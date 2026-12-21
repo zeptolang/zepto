@@ -11,6 +11,11 @@ fn build_with_harness(cmd: str, path: str, out: str, target: str, rt_path: str, 
         eprint("zepto test --hostile: the program has no tests (`zepto explore` needs none)")
         return 1
     }
+    let taken = [n for n in [f.name for f in c.prog.fns] + [s.name for s in c.prog.structs] + [e.name for e in c.prog.enums] + [t.name for t in c.prog.types] if n.startswith("zx_") or n.startswith("Zx")]
+    if len(taken) > 0 {
+        eprint(f"zepto {if cmd == "explore" { "explore" } else { "test --hostile" }}: the names of this tool begin with zx_ and Zx, so `{taken[0]}` needs another one")
+        return 1
+    }
     let harness = if cmd == "explore" { explore_harness } else { hostile_harness }
     let rt = read_runtime(rt_path)
     let both = files + [Source("harness.zepto", harness)]

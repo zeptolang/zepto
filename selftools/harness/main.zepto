@@ -5,7 +5,6 @@ fn zx_main() {
     let z = Zx(m)
     zx_poke(zx_at_zxstate(), zx_as_int(z))
     zx_poke1(zx_at_rt_in_test(), 1)
-    let out_hook = zx_peek(zx_at_rt_out_hook())
     zx_poke(zx_at_rt_err_log_hook(), zx_at_f_zx_err())
     z.limit = 0
     let tests = ""
@@ -36,8 +35,7 @@ fn zx_main() {
     z.refused = [{} for _ in m.routes]
     z.front = [{} for _ in m.routes]
     for n in m.envs {
-        let v = zx_on_env_(n)
-        if v != 0 { z.toks.append(ZxToken(ZStr(zx_as_str(v)), "env", n, zx_as_str(v), -1)) }
+        if zx_is_secret(n) { z.toks.append(ZxToken(ZStr("env-" + n), "env", n, "env-" + n, -1)) }
     }
     for i, t in enumerate(m.tables) {
         for c, f in enumerate(t.cols) {
@@ -60,23 +58,28 @@ fn zx_main() {
         z.about.append(about)
     }
     let from = now_ms()
-    let late = zx_search_all(z, from)
+    z.search_until = from + 60000
+    z.stop_at = from + 90000
+    zx_reset(z)
+    if not z.served {
+        print("NOTE   `main` stops before `serve`: " + z.main_said.strip().split("\n")[0])
+        print("       so what it sets up after that is missing here, and the program may do what it never does\n")
+    }
+    let late = zx_search_all(z)
     let searched = now_ms() - from
-    zx_people(z)
-    zx_leaks(z)
-    zx_restarts(z)
-    zx_lists(z)
-    zx_rules(z)
-    zx_roles(z)
-    zx_facts_report(z)
-    zx_values(z)
-    zx_try_deletes(z)
-    zx_try_numbers(z)
-    zx_more_report(z)
-    zx_wide_report(z)
-    zx_detail_report(z)
-    zx_logout(z)
-    zx_self_role(z)
+    let checks = [zx_people, zx_leaks, zx_restarts, zx_lists, zx_rules, zx_roles, zx_facts_report, zx_values, zx_try_deletes, zx_try_numbers, zx_more_report, zx_wide_report, zx_detail_report, zx_logout, zx_self_role]
+    for k, check in enumerate(checks) {
+        if "--counts" in a { print("check", k, now_ms() - from, "ms", z.requests, "requests") }
+        if zx_time_up(z) { break }
+        try {
+            check(z)
+        } catch e {
+            zx_quiet(false)
+            z.busy = false
+            z.reporting = false
+            z.notes_end.append("a check of this tool broke down, the others ran: " + e.strip().split("\n")[0])
+        }
+    }
     for x in m.lints {
         zx_say(z, x, x, [])
     }
@@ -115,8 +118,24 @@ fn zx_main() {
     if late {
         print("  stopped by the clock: with the same seed the next run may see more or less")
     }
-    if tests != "" {
-        write_file(tests, "\n".join([f.shown for f in z.finds if f.want != "" and f.shown != ""]))
+    if z.time_up { print("  the time was up: not every check after the search was finished") }
+    let shown = [f for f in z.finds if f.shown != ""]
+    let ready = [f.shown for f in shown if f.want != ""]
+    if len(ready) < len(shown) {
+        print(f"  {len(shown) - len(ready)} of the tests above only show{if len(shown) - len(ready) == 1 { "s" } else { "" }} the requests: an `assert` cannot say what is wrong")
+    }
+    let envs = [n for n in m.envs if any([f"env-{n}" in x for x in ready])]
+    if len(envs) > 0 {
+        print(f"  to run the tests above: {" ".join([f"{n}=env-{n}" for n in envs])}")
+    }
+    if tests != "" and len(ready) > 0 {
+        # for selftools/zt: what the tests need, and whether running them would change files
+        let head = "".join([f"# env {n}\n" for n in m.envs if zx_is_secret(n) and n.replace("_", "a").isalnum()]) + if m.writes_files {
+            "# writes files\n"
+        } else {
+            ""
+        }
+        write_file(tests, head + "\n".join(ready))
     }
     if "--parts" in a {
         for i, p in enumerate(z.places) {

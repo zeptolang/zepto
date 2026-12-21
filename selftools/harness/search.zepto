@@ -183,6 +183,7 @@ fn zx_pick(z: Zx, goal: int) -> int {
     let score = -1
     for _ in range(3) {
         let i = z.rnd(len(z.m.routes))
+        if i in z.left_out { continue }
         let r = z.m.routes[i]
         let s = 1000 // (1 + z.ok_count[i]) + 300 // (1 + z.try_count[i] // 20) + z.rnd(300)
         if r.events { s = s // 3 }
@@ -379,7 +380,7 @@ fn zx_push(z: Zx) -> bool {
 }
 
 fn zx_search(z: Zx, until: int) {
-    while z.requests < until {
+    while z.requests < until and now_ms() < z.search_until {
         z.watching = false
         zx_keep(z)
         if z.requests > 3000 and z.chance(40) and zx_push(z) { continue }
@@ -407,10 +408,10 @@ fn zx_search(z: Zx, until: int) {
 }
 
 # zx_search_all goes on as long as the search still reaches something new. True if the clock stopped it.
-fn zx_search_all(z: Zx, from: int) -> bool {
+fn zx_search_all(z: Zx) -> bool {
     if z.limit > 0 {
         zx_search(z, z.limit)
-        return false
+        return z.requests < z.limit
     }
     let last = 0
     let state = (0, 0)
@@ -425,7 +426,7 @@ fn zx_search_all(z: Zx, from: int) -> bool {
         if z.requests >= 1000000 or z.requests >= 250000 and z.requests - last >= max(wait, last // 2) {
             return false
         }
-        if now_ms() - from > 60000 { return true }
+        if now_ms() >= z.search_until { return true }
     }
     return false
 }
@@ -440,6 +441,7 @@ fn zx_still(z: Zx, f: ZxFind, steps: [ZxStep]) -> bool {
 # zx_shorten leaves out requests, then fields and values, as long as the finding stays.
 fn zx_shorten(z: Zx, f: ZxFind) -> bool {
     if not zx_still(z, f, f.steps) { return false }
+    let until = min(z.stop_at, now_ms() + 6000)
     let size = max(1, len(f.steps) // 2)
     while size >= 1 {
         let i = len(f.steps) - 1 - size
@@ -448,7 +450,7 @@ fn zx_shorten(z: Zx, f: ZxFind) -> bool {
             let to = i + size
             if to > from {
                 let less = f.steps[:from] + f.steps[to:]
-                if zx_still(z, f, less) { f.steps = less }
+                if now_ms() < until and zx_still(z, f, less) { f.steps = less }
             }
             i -= size
         }
@@ -456,6 +458,7 @@ fn zx_shorten(z: Zx, f: ZxFind) -> bool {
     }
     for i in range(len(f.steps)) {
         let try_step = (s: ZxStep) => {
+            if now_ms() > until { return }
             let steps = f.steps[:i] + [s] + f.steps[i + 1:]
             if zx_still(z, f, steps) { f.steps = steps }
         }
@@ -535,9 +538,12 @@ fn zx_nodes(v: ZxJ, path: [str], f: fn([str], ZxJ)) {
 }
 
 fn zx_report(z: Zx, f: ZxFind) {
-    let limit = z.limit
+    z.reporting = true
     let short = zx_shorten(z, f)
-    if any([s.wait > 0 for s in f.steps]) { f.want = "" }
+    # neither time nor a block `every` passes in a test
+    if len(f.steps) > 0 and (any([s.wait > 0 for s in f.steps]) or z.m.routes[zx_last(f.steps).route].every) {
+        f.want = ""
+    }
     if not short { f.more.append("(this was seen once and could not be repeated)") }
     z.finds.append(f)
     # what `again` tried in between is not what the test shows
@@ -555,4 +561,5 @@ fn zx_report(z: Zx, f: ZxFind) {
         print("    " + f.shown.rstrip("\n").replace("\n", "\n    "))
     }
     print()
+    z.reporting = false
 }

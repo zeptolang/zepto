@@ -123,6 +123,30 @@ fn zx_twin(z: Zx, steps: [ZxStep], cred: ZxCred) -> ZxTwin? {
     return none
 }
 
+# zx_own_pages: a hidden key of a form comes from a page, and somebody else gets that page for themselves.
+fn zx_own_pages(z: Zx, steps: [ZxStep], st: ZxStep, cred: ZxCred) -> ([ZxStep], [ZxArg]) {
+    let more: [ZxStep] = []
+    let args: [ZxArg] = []
+    for a in st.args {
+        let v = a.v
+        zx_leaves(a.v, [], (path: [str], x: ZxJ) => {
+            match x {
+                ZAns(uid, _, cut) => {
+                    let page = zx_step_of(steps, uid)
+                    if page != none and cut.startswith(zx_in_page) {
+                        let own = ZxStep(z.next_uid(), page.route, page.args, [cred], 0)
+                        more.append(own)
+                        v = zx_with(v, path, ZAns(own.uid, [], cut))
+                    }
+                }
+                _ => {}
+            }
+        })
+        args.append(ZxArg(a.from, a.name, v))
+    }
+    return (more, args)
+}
+
 # zx_made_by finds the step that added the row a request names in its path: the table and that step.
 fn zx_made_by(steps: [ZxStep], st: ZxStep) -> (int, ZxStep)? {
     for a in st.args {
@@ -384,7 +408,8 @@ fn zx_look_at(z: Zx, i: int) -> ZxWho {
                 let front = e.steps[:len(e.steps) - 1]
                 let twin = zx_twin(z, front, st.creds[0])
                 if twin != none {
-                    let steps = front + twin.steps + [ZxStep(st.uid, st.route, st.args, [twin.cred] + st.creds[1:], st.net)]
+                    let pages, args = zx_own_pages(z, front, st, twin.cred)
+                    let steps = front + twin.steps + pages + [ZxStep(st.uid, st.route, args, [twin.cred] + st.creds[1:], st.net)]
                     if zx_replay(z, steps) {
                         let a = z.res[len(z.res) - 1]
                         w.other = a.status

@@ -3,7 +3,10 @@
 
 fn zx_on_now_ms_() -> int {
     let z = zx_state()
-    return if z.clock == 0 { zx_rt_now_ms_() } else { z.clock }
+    if z.clock == 0 { return zx_rt_now_ms_() }
+    z.reads += 1
+    if z.reads > 1000 { z.clock += 1 }  # a test that waits for the clock comes to its end
+    return z.clock
 }
 
 fn zx_on_now_() -> int {
@@ -14,11 +17,18 @@ fn zx_on_today_() -> str {
     return zx_rt_iso_time_(zx_on_now_())[:10]
 }
 
-# A password takes long to hash on purpose; the same one is hashed once.
+# A password takes long to hash on purpose; the same one is hashed three times, and these are given in turn, since
+# no two hashes of a password are equal.
 fn zx_on_hash_password_(p: str) -> str {
     let z = zx_state()
-    if p not in z.hashes { z.hashes[p] = zx_rt_hash_password_(p) }
-    return z.hashes[p]
+    let l = z.hashes.get(p) ?? []
+    if len(l) < 3 {
+        l.append(zx_rt_hash_password_(p))
+    } else {
+        l.append(l.pop(0))
+    }
+    z.hashes[p] = l
+    return l[len(l) - 1]
 }
 
 fn zx_on_check_password_(p: str, hash: str) -> bool {
@@ -64,6 +74,7 @@ fn zx_on_web_call(method: str, path: str, body: str, kind: str, token: str, head
         zx_rt_init_globals()
     }
     if z.clock != 0 { z.clock += z.step }
+    z.reads = 0
     if z.mode == "half" and len(body) > 1 {
         zx_probe(z, method, path, body[:len(body) // 2], kind, token, headers, routes, desc)
     }
@@ -98,6 +109,8 @@ fn zx_called(z: Zx, method: str, path: str, status: int, at: int) {
 }
 
 fn zx_out(p: int, n: int) {}
+
+fn zx_on_rt_err_str(s: str) {}
 
 fn zx_err(p: int, n: int) {
     let z = zx_state()

@@ -68,6 +68,55 @@ route GET "/" () -> Html {
     return html"<h1>Orders: {Order.count()}</h1>"
 }
 
+# the code is worked out, both ways are known
+route POST "/orders/{id}/note" (id: int, text: str = body) {
+    let o = Order.get(id)
+    if o == none { fail(if id < 1 { 400 } else { 404 }, "no such order") }
+    o.state = text
+}
+
+fn refuse(code: int, why: str) {
+    fail(code, why)
+}
+
+# the code is worked out and stays unknown; the header has no fixed name
+fn head(req: Request, name: str) -> str {
+    return req.header(name) ?? ""
+}
+
+route POST "/orders/{id}/check" (id: int, req: Request) {
+    if head(req, "X-Way") == "" { refuse(428, "say how") }
+}
+
+# what a map outside functions holds is called too
+let jobs = {"close": close_order, "drop": drop_order}
+
+fn close_order(id: int) {
+    let o = Order.get(id) ?? fail(410, "this order is gone")
+    o.state = "closed"
+}
+
+fn drop_order(id: int) {
+    let c = Customer.get(id)
+    if c != none { c.delete() }
+}
+
+route POST "/orders/{id}/jobs/{job}" (id: int, job: str) {
+    jobs[job](id)
+}
+
+# a body that is no JSON, and answers with a status of their own
+route POST "/hook" (req: Request) -> Response {
+    if req.body == "" { return Response("empty", status=418) }
+    return redirect("/", status=307)
+}
+
+every 60 * 5 {
+    for o in Order {
+        if o.state == "old" { o.delete() }
+    }
+}
+
 fn main() {
     serve(port=8080, data="data")
 }

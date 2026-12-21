@@ -26,12 +26,43 @@ fn zx_reset(z: Zx) {
 
 # zx_begin does what a start of the program does, up to `serve`.
 fn zx_begin(z: Zx) {
+    zx_quiet(true)
     zx_rt_init_globals()
     try {
         zx_rt_f_main()
     } catch e {
         z.main_said = e
     }
+    zx_quiet(false)
+}
+
+# zx_quiet: what the program prints is no finding.
+fn zx_quiet(on: bool) {
+    zx_poke(zx_at_rt_out_hook(), if on { zx_at_f_zx_out() } else { 0 })
+}
+
+# zx_too_slow: a route that keeps the search waiting is left out, and the report says so.
+fn zx_too_slow(z: Zx, st: ZxStep, w: ZxWire, ms: int) {
+    if st.route in z.left_out { return }
+    # three requests of a second, or ten seconds with faster ones
+    z.slow[st.route] = z.slow.get(st.route, 0) + if ms < 1000 and "stack overflow" not in z.log {
+        ms
+    } else {
+        3334
+    }
+    if z.slow[st.route] < 10000 { return }
+    z.left_out.add(st.route)
+    let what = f"{z.m.routes[st.route].method} {w.path}{if w.body != "" { " with " + w.body[:80] } else { "" }}"
+    z.notes_end.append(f"{zx_name(z.m.routes[st.route])}: its requests take long or fill the stack, so the search went on without it; the last: {what[:200]}")
+    z.corpus = [e for e in z.corpus if not any([s.route == st.route for s in e.steps])]
+    if len(z.left_out) == len(z.m.routes) { z.search_until = 0 }
+}
+
+# zx_time_up: a check after the search gets no further answers, so that every run comes to an end.
+fn zx_time_up(z: Zx) -> bool {
+    if z.reporting or z.stop_at == 0 { return false }
+    if not z.time_up and now_ms() > z.stop_at { z.time_up = true }
+    return z.time_up
 }
 
 fn zx_clock_start() -> int {
@@ -61,7 +92,9 @@ fn zx_restart(z: Zx) {
     zx_begin(z)
     for t, k in enumerate(kept) {
         for text in k.0 {
-            zx_rt_table_load(z.decls[t], zx_rt_json_request(text, 0, 0, 0))
+            let node = zx_rt_json_request(text, 0, 0, 0)
+            zx_poke1(node + 64, 0)  # JNode.request: a stored number may be larger than one in a request
+            zx_rt_table_load(z.decls[t], node)
         }
         zx_rt_table_set_last(z.decls[t], k.1)
     }
@@ -112,6 +145,10 @@ fn zx_known(z: Zx, v: ZxJ) -> ZxJ? {
         ZAns(uid, path, cut) => {
             let r = zx_res(z, uid)
             if r == none { return none }
+            if cut.startswith(zx_in_page) {
+                let c = zx_page_part(r.body, cut)
+                return if c == none { none } else { ZStr(c) }
+            }
             if cut != "" {
                 let c = zx_cookie_of(r, cut)
                 if c == none { return none }
@@ -230,6 +267,7 @@ fn zx_broken(z: Zx) -> [(int, str)] {
 
 # zx_exec sends one request; none if it cannot be written any more.
 fn zx_exec(z: Zx, st: ZxStep) -> ZxRes? {
+    if st.route in z.left_out and not z.reporting { return none }
     let w = zx_wire(z, st)
     if w == none { return none }
     let r = z.m.routes[st.route]
@@ -249,6 +287,8 @@ fn zx_exec(z: Zx, st: ZxStep) -> ZxRes? {
     z.endless = f"endless {st.route}" in z.found
     if r.fetches { z.net_body = zx_net_body(z, st.uid) }
     z.busy = true
+    zx_quiet(true)
+    let from = now_ms()
     let a = 0
     try {
         a = zx_rt_web_call(r.method, w.path, w.body, w.kind, w.token, w.headers, zx_at_zxroutes(), zx_str_desc())
@@ -256,7 +296,10 @@ fn zx_exec(z: Zx, st: ZxStep) -> ZxRes? {
         if z.trouble == "" { z.trouble = f"{r.method} {w.path}: {e}" }
         a = 0
     }
+    zx_quiet(false)
     z.busy = false
+    let ms = now_ms() - from
+    if ms >= 20 or "stack overflow" in z.log { zx_too_slow(z, st, w, ms) }
     z.requests += 1
     if a == 0 { return none }
     let res = ZxRes(st.uid, zx_peek(a), zx_as_str(zx_peek(a + 16)), zx_as_str(zx_peek(a + 8)), zx_as_map(zx_peek(a + 24)), z.log, z.inside, z.touched, z.notes, z.fetched, w.path, w.body)
@@ -356,7 +399,11 @@ fn zx_harvest(z: Zx, r: ZxRes, by: int) {
     if len(z.secrets) == 0 and len(z.hashes) == 0 { return }
     let d = r.data()
     if d == none {
-        if len(r.body) < 200 and not r.kind.startswith("text/html") { note([], r.body) }
+        if r.kind.startswith("text/html") {
+            zx_harvest_page(z, r, by)
+        } elif len(r.body) < 200 {
+            note([], r.body)
+        }
         return
     }
     zx_leaves(d, [], (path: [str], x: ZxJ) => {
@@ -367,8 +414,42 @@ fn zx_harvest(z: Zx, r: ZxRes, by: int) {
     })
 }
 
+let zx_in_page = "in the page after "  # begins the `cut` of a ZAns that stands in a page
+
+# zx_harvest_page finds random texts in a page: the hidden key of a form, or one in a link.
+fn zx_harvest_page(z: Zx, r: ZxRes, by: int) {
+    for s in z.secrets {
+        if s not in r.body or any([t.text == s for t in z.toks]) { continue }
+        let before = r.body.split(s)[0]
+        before = before[max(0, len(before) - 40):]
+        before = before[before.rfind("\n") + 1:]
+        let name = ""
+        if "name=" in before {
+            let p = before.split("name=")
+            name = p[len(p) - 1].strip("\"'").split(" ")[0].split("\"")[0].split("'")[0]
+        } elif before.endswith("=") {
+            let p = before[:len(before) - 1].replace("&amp;", "&").replace("?", "&").split("&")
+            name = p[len(p) - 1]
+        }
+        if name == "" or zx_page_part(r.body, zx_in_page + before) != s { continue }
+        z.toks.append(ZxToken(ZAns(r.uid, [], zx_in_page + before), "page", name, s, by))
+    }
+}
+
+# zx_page_part is what follows a piece of a page, up to a sign that ends a value.
+fn zx_page_part(body: str, cut: str) -> str? {
+    let p = body.split(cut.removeprefix(zx_in_page))
+    if len(p) < 2 { return none }
+    let n = 0
+    while n < len(p[1]) and p[1][n] not in "\"'<>& \n" {
+        n += 1
+    }
+    return p[1][:n]
+}
+
 # zx_replay runs a sequence from the empty state; false if a step makes no sense any more.
 fn zx_replay(z: Zx, steps: [ZxStep]) -> bool {
+    if zx_time_up(z) { return false }
     zx_reset(z)
     for s in steps {
         if zx_exec(z, s) == none { return false }

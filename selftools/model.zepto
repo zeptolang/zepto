@@ -81,4 +81,5 @@ struct ZxModel {
     parsed: [int]  # types that the program reads with parse_json: what other servers may answer
     lints: [str] = []  # what looks like a mistake in the text itself
     invariants: [ZxInvariant] = []
+    writes_files: bool = false  # it calls write_file or the like
 }

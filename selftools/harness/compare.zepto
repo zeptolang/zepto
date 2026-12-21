@@ -49,6 +49,8 @@ fn zx_restarts(z: Zx) {
     let entries: [ZxEntry] = zx_sample(z, 240)
     let gets: [int] = []
     for i, r in enumerate(z.m.routes) {
+        # numbers since the start begin again with it
+        if zx_any_name(r.path, ["metrics", "uptime"]) { continue }
         if r.method == "GET" and not r.events and not r.fetches and len(r.adds) + len(r.changes) + len(r.deletes) == 0 {
             gets.append(i)
             entries.extend(z.good[i])
@@ -384,7 +386,7 @@ fn zx_lists(z: Zx) {
     for turn in range(40 * len(lists)) {
         # a state with some more rows of what one of the lists reads
         let aim = lists[turn % len(lists)]
-        let e = if len(z.good[aim]) > 0 and z.chance(50) {
+        let e = if len(z.corpus) == 0 or z.chance(50) {
             z.good[aim][z.rnd(len(z.good[aim]))]
         } else {
             z.corpus[z.rnd(len(z.corpus))]

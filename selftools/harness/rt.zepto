@@ -100,13 +100,13 @@ fn zx_on_map_at(m: int, k: int) -> int {
 }
 
 fn zx_on_env_(name: str) -> int {
-    let real = zx_rt_env_(name)
-    if real != 0 { return real }
-    let n = name.upper()
-    for w in ["KEY", "TOKEN", "SECRET", "PASS", "USER", "ADMIN"] {
-        if w in n { return zx_as_ptr("env-" + name) }
-    }
-    return 0
+    if zx_is_secret(name) { return zx_as_ptr("env-" + name) }
+    return zx_rt_env_(name)
+}
+
+# zx_is_secret: a variable with such a name gets a value made up for it. The real one must not get into a printed test.
+fn zx_is_secret(name: str) -> bool {
+    return any([w in name.upper() for w in ["KEY", "TOKEN", "SECRET", "PASS", "USER", "ADMIN", "PWD", "AUTH", "CRED"]])
 }
 
 fn zx_on_args_() -> [str] {
@@ -115,6 +115,7 @@ fn zx_on_args_() -> [str] {
 
 # main has done what it does before `serve`.
 fn zx_on_web_serve() {
+    zx_state().served = true
     fail("serve")
 }
 
@@ -303,7 +304,10 @@ fn zx_inside() {
     zx_state().inside = true
 }
 
+# What the program prints is not shown: it would come a hundred thousand times.
 fn zx_out(p: int, n: int) {}
+
+fn zx_on_rt_err_str(s: str) {}
 
 fn zx_err(p: int, n: int) {
     let z = zx_state()

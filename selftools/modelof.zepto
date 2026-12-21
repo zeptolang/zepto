@@ -336,6 +336,11 @@ fn service_model(c: Checker, files: [Source]) -> ZxModel {
     let parsed: {int} = set()
     let note = (e: Expr) => {
         match e {
+            Ident(_, name) => {
+                if name in ["write_file", "append_file", "remove_file", "make_dir", "make_executable"] {
+                    m.m.writes_files = true
+                }
+            }
             StrLit(_, v) => {
                 hints(v, heads, times)
                 if 0 < len(v) <= 40 and v.count(" ") < 3 and "\n" not in v and "<" not in v {

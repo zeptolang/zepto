@@ -98,7 +98,8 @@ fn zx_show(z: Zx, name: str, steps: [ZxStep], want: str) -> str {
     for i, s in enumerate(steps) {
         let r = z.m.routes[s.route]
         if s.wait > 0 { out.append(f"    # here {s.wait} seconds pass (a test cannot do that)\n") }
-        let res = zx_res(z, s.uid)!
+        let res = zx_res(z, s.uid)
+        if res == none { return "" }
         if r.every {
             out.append(f"    # here the block `every` at {r.at} runs\n")
             continue
@@ -140,6 +141,9 @@ fn zx_show(z: Zx, name: str, steps: [ZxStep], want: str) -> str {
                             f"a{n}.{path[0]}"
                         } elif typed.k == "map" {
                             f"a{n}[\"{path[0]}\"]"
+                        } elif cut.startswith(zx_in_page) {
+                            let after = res.body.split(zx_page_part(res.body, cut) ?? "")[1][:1]
+                            f"a{n}.body.split({zx_quote(cut.removeprefix(zx_in_page))})[1].split({zx_quote(after)})[0]"
                         } elif cut != "" {
                             f"a{n}.headers[\"Set-Cookie\"].split(\"{cut}=\")[1].split(\";\")[0]"
                         } elif len(path) == 0 {

@@ -186,7 +186,7 @@ struct Patcher {
             let sym = ""
             for b in f.blocks {
                 for i in b.ins {
-                    if i.op == "addr" and sym == "" { sym = i.sym }
+                    if i.op == "addr" { sym = i.sym }  # the text "" comes first, then its type
                 }
             }
             ins = [Ins("addr", dst, sym=sym)]

@@ -145,13 +145,34 @@ fn zx_rt_strEq(a: str, b: str) -> bool {
     return false
 }
 
-fn zx_rt_listHas(l: int, x: int, d: int) -> bool { return false }
-fn zx_rt_map_has(m: int, k: int) -> bool { return false }
-fn zx_rt_map_find(m: int, k: int) -> int { return 0 }
-fn zx_rt_map_getOr(m: int, k: int, d: int) -> int { return 0 }
-fn zx_rt_map_at(m: int, k: int) -> int { return 0 }
-fn zx_rt_map_next(m: int, i: int, n: int) -> int { return 0 }
-fn zx_rt_map_key(m: int, i: int) -> int { return 0 }
+fn zx_rt_listHas(l: int, x: int, d: int) -> bool {
+    return false
+}
+
+fn zx_rt_map_has(m: int, k: int) -> bool {
+    return false
+}
+
+fn zx_rt_map_find(m: int, k: int) -> int {
+    return 0
+}
+
+fn zx_rt_map_getOr(m: int, k: int, d: int) -> int {
+    return 0
+}
+
+fn zx_rt_map_at(m: int, k: int) -> int {
+    return 0
+}
+
+fn zx_rt_map_next(m: int, i: int, n: int) -> int {
+    return 0
+}
+
+fn zx_rt_map_key(m: int, i: int) -> int {
+    return 0
+}
+
 fn zx_rt_sha256_(s: str) -> str {
     return ""
 }
@@ -252,14 +273,17 @@ fn zx_on_map_has(m: int, k: int) -> bool {
     zx_keys(m, k)
     return zx_rt_map_has(m, k)
 }
+
 fn zx_on_map_find(m: int, k: int) -> int {
     zx_keys(m, k)
     return zx_rt_map_find(m, k)
 }
+
 fn zx_on_map_getOr(m: int, k: int, d: int) -> int {
     zx_keys(m, k)
     return zx_rt_map_getOr(m, k, d)
 }
+
 fn zx_on_map_at(m: int, k: int) -> int {
     zx_keys(m, k)
     return zx_rt_map_at(m, k)

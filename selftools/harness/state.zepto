@@ -51,7 +51,7 @@ struct ZxToken {
     kind: str
     name: str
     text: str
-    uid: int
+    by: int  # the route that gave it
     good: int = 0
     bad: int = 0
 }  # kind: answer cookie env

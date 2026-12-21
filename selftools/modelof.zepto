@@ -177,9 +177,13 @@ fn sample_runes(re: RxNode, reach: int, seed: [int], out: [int]) {
 fn hints(text: str, heads: {str}, times: {str}) {
     for w0 in text.split() {
         let w = w0.strip(".,:;()\"'`")
-        if len(w) > 10 and w[:4].isdigit() and w[4] == "-" and w[5:7].isdigit() and w[7] == "-" and w[8:10].isdigit() and len(w) < 26 { times.add(w[10:]) }
+        if len(w) > 10 and w[:4].isdigit() and w[4] == "-" and w[5:7].isdigit() and w[7] == "-" and w[8:10].isdigit() and len(w) < 26 {
+            times.add(w[10:])
+        }
         let cols = w.split(",")
-        if len(cols) > 1 and all([len(q) > 0 and q.replace("_", "").isalpha() for q in cols]) { heads.add(w) }
+        if len(cols) > 1 and all([len(q) > 0 and q.replace("_", "").isalpha() for q in cols]) {
+            heads.add(w)
+        }
     }
 }
 
@@ -206,7 +210,9 @@ fn service_model(c: Checker, files: [Source]) -> ZxModel {
                 }
             }
             ListLit(_, xs) => {
-                if len(xs) > 1 and all([text_of(x).isalpha() for x in xs]) { heads.add(",".join([text_of(x) for x in xs])) }
+                if len(xs) > 1 and all([text_of(x).isalpha() for x in xs]) {
+                    heads.add(",".join([text_of(x) for x in xs]))
+                }
             }
             IntLit(_, v) => { if v < 100000000 { nums.add(int(v)) } }
             Call(_, Ident(_, "env"), args, _) => {

@@ -41,9 +41,23 @@ fn zx_missing(z: Zx, i: int) -> int {
     return -1
 }
 
+# zx_gives tells whether the tokens of route g may be taken by route i.
+fn zx_gives(z: Zx, i: int, g: int) -> bool {
+    let r = z.m.routes[i]
+    if not r.bearer { return true }
+    let tried = false
+    for k, n in z.classes.items() {
+        if k.startswith(f"{i} bearer ") and k.endswith(f" {g}") {
+            if n.0 > 0 { return true }
+            if n.1 >= 3 { tried = true }
+        }
+    }
+    return not tried
+}
+
 fn zx_fits_token(z: Zx, i: int, r: ZxRoute, t: ZxToken) -> bool {
     if t.kind == "cookie" { return t.name in r.cookies }
-    let c = z.classes.get(f"{i} bearer  {t.kind} {t.name}") ?? (0, 0)
+    let c = z.classes.get(zx_class_key(i, "bearer", "", t)) ?? (0, 0)
     return r.bearer and (c.0 > 0 or c.1 < 3)
 }
 
@@ -79,17 +93,17 @@ fn zx_pick(z: Zx) -> int {
     }
     for _ in range(6) {
         let lacks = zx_missing(z, best)
-        if lacks == -1 { return best }
+        if lacks == -1 or z.chance(8) { return best }
         let ways: [int] = []
         if lacks == -2 {
-            ways = list(z.givers)
+            ways = [g for g in z.givers if zx_gives(z, best, g)]
         } else {
             let name = z.m.tables[lacks].name
             ways = [i for i, r in enumerate(z.m.routes) if name in r.adds and i != best]
         }
         if len(ways) == 0 { return best }
         best = ways[z.rnd(len(ways))]
-        if z.chance(8) { return best }
+        if z.chance(12) { return best }
     }
     return best
 }
@@ -116,7 +130,9 @@ fn zx_step(z: Zx, st: ZxStep) -> ZxRes? {
     let kinds = z.statuses[st.route]
     let shape = res.status * 10 + if res.inside { 1 } else { 0 }
     kinds[shape] = kinds.get(shape, 0) + 1
-    if not res.ok() { z.refused[st.route][f"{res.status} {res.body[:160]}"] = f"{res.path} {res.sent[:200]}" }
+    if not res.ok() {
+        z.refused[st.route][f"{res.status} {res.body[:160]}"] = f"{res.path} {res.sent[:200]}"
+    }
     if fresh > 0 or kinds[shape] == 1 { z.corpus.append(ZxEntry(z.steps[:])) }
     for b in zx_judge(z, st, res) {
         if b.key in z.found { continue }

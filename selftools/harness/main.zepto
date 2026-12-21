@@ -34,7 +34,7 @@ fn zx_main() {
     z.refused = [{} for _ in m.routes]
     for n in m.envs {
         let v = zx_on_env_(n)
-        if v != 0 { z.toks.append(ZxToken(ZStr(zx_as_str(v)), "env", n, zx_as_str(v), 0)) }
+        if v != 0 { z.toks.append(ZxToken(ZStr(zx_as_str(v)), "env", n, zx_as_str(v), -1)) }
     }
     zx_guess_links(z)
     z.needs = [zx_needs(z, i) for i in range(len(m.routes))]

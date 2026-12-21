@@ -73,7 +73,11 @@ fn zx_text(z: Zx, g: ZxGen, t: ZxType, name: str) -> ZxJ {
             _ => v
         }
     } elif k >= 88 {  # digits, or a length that the program has a number for
-        let n = if len(z.m.nums) > 0 and z.chance(70) { z.m.nums[z.rnd(len(z.m.nums))] } else { 1 + z.rnd(12) }
+        let n = if len(z.m.nums) > 0 and z.chance(70) {
+            z.m.nums[z.rnd(len(z.m.nums))]
+        } else {
+            1 + z.rnd(12)
+        }
         if n < 1 or n > 40 { n = 1 + z.rnd(16) }
         s = "".join([str(z.rnd(10)) for _ in range(n)])
     } elif k < 35 and len(z.m.words) > 0 {
@@ -273,7 +277,7 @@ fn zx_cred(z: Zx, i: int, kind: str, name: str, out: [ZxCred]) {
     for t in z.toks {
         if kind == "cookie" and t.kind == "cookie" and t.name != name { continue }
         if kind != "cookie" and t.kind == "cookie" { continue }
-        let c = z.classes.get(f"{i} {kind} {name} {t.kind} {t.name}") ?? (0, 0)
+        let c = z.classes.get(zx_class_key(i, kind, name, t)) ?? (0, 0)
         let s = 100 * (c.0 + 1) // (c.0 + c.1 + 2) + z.rnd(60) - if t.bad > t.good + 3 {
             40
         } else {
@@ -291,6 +295,10 @@ fn zx_cred(z: Zx, i: int, kind: str, name: str, out: [ZxCred]) {
     out.append(ZxCred(kind, name, best.v))
 }
 
+fn zx_class_key(route: int, kind: str, name: str, t: ZxToken) -> str {
+    return f"{route} {kind} {name} {t.kind} {t.name} {t.by}"
+}
+
 # zx_learn_creds remembers which kind of token a route takes.
 fn zx_learn_creds(z: Zx, st: ZxStep, res: ZxRes) {
     let good = res.status != 401 and res.status != 403 and (res.inside or res.ok())
@@ -299,7 +307,7 @@ fn zx_learn_creds(z: Zx, st: ZxStep, res: ZxRes) {
     for c in st.creds {
         for t in z.toks {
             if zx_same(t.v, c.v) {
-                let key = f"{st.route} {c.kind} {c.name} {t.kind} {t.name}"
+                let key = zx_class_key(st.route, c.kind, c.name, t)
                 let n = z.classes.get(key) ?? (0, 0)
                 if good {
                     z.classes[key] = (n.0 + 1, n.1)
@@ -388,7 +396,7 @@ fn zx_make(z: Zx, i: int) -> ZxStep {
         args.append(ZxArg("raw", "", v))
     }
     let net = if r.fetches and z.chance(25) { 1 + z.rnd(3) } else { 0 }
-    return ZxStep(z.next_uid(), i, args, zx_creds(z, i), net)
+    return ZxStep(z.next_uid(), i, args, zx_owner_creds(z, r, args) ?? zx_creds(z, i), net)
 }
 
 # zx_raw_text is a body that is no JSON: lines of CSV with one of the headers that the program names.
@@ -412,6 +420,24 @@ fn zx_cell(z: Zx, g: ZxGen, name: str) -> str {
         zx_text(z, g, ZxType("str"), name)
     }
     return zx_plain(zx_known(z, v) ?? ZNull).replace(",", " ").replace("\n", " ").replace("\"", "")
+}
+
+# zx_owner_creds: often who added the row in the path sends the request too.
+fn zx_owner_creds(z: Zx, r: ZxRoute, args: [ZxArg]) -> [ZxCred]? {
+    if not r.bearer and len(r.cookies) == 0 or z.chance(35) { return none }
+    for a in args {
+        let uid = match a.v {
+            ZRow(u, _, _) => u
+            _ => -1
+        }
+        if uid < 0 { continue }
+        let s = zx_step_of(z.steps, uid)
+        if s == none { continue }
+        if len(s.creds) > 0 and all([c.kind == "bearer" and r.bearer or c.kind == "cookie" and c.name in r.cookies for c in s.creds]) {
+            return s.creds
+        }
+    }
+    return none
 }
 
 fn zx_net_body(z: Zx, uid: int) -> str {

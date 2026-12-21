@@ -81,7 +81,9 @@ fn zx_twin(z: Zx, steps: [ZxStep], cred: ZxCred) -> ZxTwin? {
                 _ => {}
             }
         }
-        if same and len(z.m.routes[s.route].adds) > 0 and not any([zx_actor(steps, s) == zx_actor(steps, ZxStep(0, 0, [], [cred]))]) { before.append(s) }
+        if same and len(z.m.routes[s.route].adds) > 0 and not any([zx_actor(steps, s) == zx_actor(steps, ZxStep(0, 0, [], [cred]))]) {
+            before.append(s)
+        }
     }
     for n in range(3) {
         let to: {str: str} = {}
@@ -93,7 +95,9 @@ fn zx_twin(z: Zx, steps: [ZxStep], cred: ZxCred) -> ZxTwin? {
                     match x {
                         ZStr(t) => {
                             let name = if len(path) > 0 { path[len(path) - 1] } else { a.name }
-                            if t not in to { to[t] = zx_other_text(z, zx_field_type(z, s.route, name), t, n) }
+                            if t not in to {
+                                to[t] = zx_other_text(z, zx_field_type(z, s.route, name), t, n)
+                            }
                             v = zx_with(v, path, ZStr(to[t]))
                         }
                         _ => {}
@@ -158,8 +162,18 @@ fn zx_shows(z: Zx, v: ZxJ, out: {str: bool}) {
                             if x == none { continue }
                             let kind = zx_col_kind(d, c)
                             let word = zx_peek(row + 8 * c)
-                            let is = if kind == 1 { str(word) } elif kind == 4 { zx_as_str(word) } else { continue }
-                            if is == zx_plain(x) { same += 1 } else { other += 1 }
+                            let is = if kind == 1 {
+                                str(word)
+                            } elif kind == 4 {
+                                zx_as_str(word)
+                            } else {
+                                continue
+                            }
+                            if is == zx_plain(x) {
+                                same += 1
+                            } else {
+                                other += 1
+                            }
                         }
                         if same > 0 and other == 0 { out[f"{t}:{n}"] = true }
                     }
@@ -189,7 +203,9 @@ struct ZxWho {
     missing_at: [ZxStep] = []
 }
 
-fn zx_last(steps: [ZxStep]) -> ZxStep { return steps[len(steps) - 1] }
+fn zx_last(steps: [ZxStep]) -> ZxStep {
+    return steps[len(steps) - 1]
+}
 
 fn zx_look_at(z: Zx, i: int) -> ZxWho {
     let w = ZxWho()
@@ -220,7 +236,9 @@ fn zx_look_at(z: Zx, i: int) -> ZxWho {
                     let now = zx_json(zx_row_text(z, no, zx_rt_table_row(t.d, t.id))) ?? ZNull
                     let was = zx_json(t.was) ?? ZNull
                     for k in sent.keys() {
-                        if zx_field(now, k) != none and zx_write(zx_field(now, k)!) != zx_write(zx_field(was, k) ?? ZNull) { w.sets.add(no) }
+                        if zx_field(now, k) != none and zx_write(zx_field(now, k)!) != zx_write(zx_field(was, k) ?? ZNull) {
+                            w.sets.add(no)
+                        }
                     }
                 }
             }
@@ -243,7 +261,11 @@ fn zx_look_at(z: Zx, i: int) -> ZxWho {
         # an id that no row has
         if made != none {
             let args = [match a.v {
-                ZRow(_, _, _) => if a.from == "path" { ZxArg(a.from, a.name, ZNum("987654")) } else { a }
+                ZRow(_, _, _) => if a.from == "path" {
+                    ZxArg(a.from, a.name, ZNum("987654"))
+                } else {
+                    a
+                }
                 _ => a
             } for a in st.args]
             let steps = e.steps[:len(e.steps) - 1] + [ZxStep(st.uid, st.route, args, st.creds, st.net)]
@@ -304,7 +326,9 @@ fn zx_private(z: Zx) -> {int: int} {
                 if len(own) == 0 { continue }
                 let twin = zx_twin(z, g.steps, made.creds[0])
                 if twin == none { continue }
-                if not zx_replay(z, g.steps + twin.steps + [ZxStep(list_step.uid, i, [], [twin.cred], 0)]) { continue }
+                if not zx_replay(z, g.steps + twin.steps + [ZxStep(list_step.uid, i, [], [twin.cred], 0)]) {
+                    continue
+                }
                 let b = z.res[len(z.res) - 1]
                 if not b.ok() or b.data() == none { continue }
                 let theirs: {str: bool} = {}
@@ -321,7 +345,11 @@ fn zx_private(z: Zx) -> {int: int} {
 
 fn zx_names(z: Zx, xs: [int]) -> str {
     let names = [zx_name(z.m.routes[i]) for i in xs]
-    return if len(names) > 3 { ", ".join(names[:3]) + f" and {len(names) - 3} more" } else { ", ".join(names) }
+    return if len(names) > 3 {
+        ", ".join(names[:3]) + f" and {len(names) - 3} more"
+    } else {
+        ", ".join(names)
+    }
 }
 
 fn zx_people(z: Zx) {
@@ -335,9 +363,17 @@ fn zx_people(z: Zx) {
         # no login where all others that do such a thing to the table need one
         if w.open and i not in z.givers {
             for kind in ["changes", "adds to", "shows"] {
-                let of = (x: ZxWho) => if kind == "changes" { x.sets } elif kind == "adds to" { x.adds } else { x.shows }
+                let of = (x: ZxWho) => if kind == "changes" {
+                    x.sets
+                } elif kind == "adds to" {
+                    x.adds
+                } else {
+                    x.shows
+                }
                 for t in of(w) {
-                    if kind == "shows" and r.method != "GET" or any([z.m.tables[x].name in actors for x in w.adds]) { continue }
+                    if kind == "shows" and r.method != "GET" or any([z.m.tables[x].name in actors for x in w.adds]) {
+                        continue
+                    }
                     let same = [k for k, x in enumerate(ws) if k != i and (t in of(x) or kind == "changes" and t in x.adds) and k not in z.givers and (kind != "shows" or z.m.routes[k].method == "GET")]
                     let ask = [k for k in same if not ws[k].open and ws[k].asks in [401, 403]]
                     if len(ask) == 0 or len(ask) < len(same) { continue }
@@ -362,7 +398,9 @@ fn zx_people(z: Zx) {
                     status = ws[refuse[0]].other
                     why.append(f"{zx_names(z, refuse)} answer{if len(refuse) == 1 { "s" } else { "" }} {status} to them")
                 }
-                if t in priv { why.append(f"{zx_name(z.m.routes[priv[t]])} shows such a row only to who added it") }
+                if t in priv {
+                    why.append(f"{zx_name(z.m.routes[priv[t]])} shows such a row only to who added it")
+                }
             }
             if len(why) > 0 {
                 let owner_differs = (z2: Zx, steps: [ZxStep], rs: [ZxRes]) => {
@@ -373,7 +411,13 @@ fn zx_people(z: Zx) {
                     let b = zx_actor(steps, st)
                     return a != "" and b != "" and a != b and (len(rs[len(rs) - 1].touched) > 0 or z2.m.routes[st.route].method == "GET")
                 }
-                let what = if r.method == "DELETE" { "deletes" } elif changing { "changes" } else { "shows" }
+                let what = if r.method == "DELETE" {
+                    "deletes"
+                } elif changing {
+                    "changes"
+                } else {
+                    "shows"
+                }
                 zx_find(z, ZxFind(1, "owner", f"owner {i}", f"{zx_name(r)} {what} a row of {name} that somebody else added", why, w.other_at, f"r.status == {status}", owner_differs))
             }
         }

@@ -246,25 +246,25 @@ fn zx_exec(z: Zx, st: ZxStep) -> ZxRes? {
     z.steps.append(st)
     z.res.append(res)
     let n = len(z.toks)
-    zx_harvest(z, res)
+    zx_harvest(z, res, st.route)
     if len(z.toks) > n { z.givers.add(st.route) }
     return res
 }
 
 # zx_harvest keeps the texts of an answer that look like a token.
-fn zx_harvest(z: Zx, r: ZxRes) {
+fn zx_harvest(z: Zx, r: ZxRes, by: int) {
     let note = (path: [str], text: str) => {
         if any([t.text == text for t in z.toks]) { return }
         for s in z.secrets {
             if s in text {
-                z.toks.append(ZxToken(ZAns(r.uid, path, ""), "answer", if len(path) > 0 { path[len(path) - 1] } else { "" }, text, r.uid))
+                z.toks.append(ZxToken(ZAns(r.uid, path, ""), "answer", if len(path) > 0 { path[len(path) - 1] } else { "" }, text, by))
                 return
             }
         }
         if len(text) >= 32 {
             for h in z.hashes {
                 if h in text {
-                    z.toks.append(ZxToken(ZAns(r.uid, path, ""), "answer", if len(path) > 0 { path[len(path) - 1] } else { "" }, text, r.uid))
+                    z.toks.append(ZxToken(ZAns(r.uid, path, ""), "answer", if len(path) > 0 { path[len(path) - 1] } else { "" }, text, by))
                     return
                 }
             }
@@ -276,7 +276,7 @@ fn zx_harvest(z: Zx, r: ZxRes) {
             let name = line.split("=")[0]
             let c = zx_cookie_of(r, name)
             if c != none and len(c) >= 6 {
-                z.toks.append(ZxToken(ZAns(r.uid, [], name), "cookie", name, c, r.uid))
+                z.toks.append(ZxToken(ZAns(r.uid, [], name), "cookie", name, c, by))
             }
         }
     }

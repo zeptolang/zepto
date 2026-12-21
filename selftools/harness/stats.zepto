@@ -1,16 +1,40 @@
 # What the search counts on the way, to compare the routes of the program with each other afterwards.
 
 # lost: of the other values, how often the column kept its old one, or got the same as the time before
-struct ZxField2 { same: int = 0, other: int = 0, lost: int = 0, last: str = "?", sample: ZxEntry? = none, sent: str = "", is: str = "" }
+struct ZxField2 {
+    same: int = 0
+    other: int = 0
+    lost: int = 0
+    last: str = "?"
+    sample: ZxEntry? = none
+    sent: str = ""
+    is: str = ""
+}
 
 # zx_class sorts a value: rules of a program mostly tell these apart.
 fn zx_class(v: ZxJ) -> str {
     return match v {
         ZNum(t) => {
             let x = parse_float(t) ?? 0.0
-            if x < 0.0 { "below 0" } elif x == 0.0 { "0" } elif x > 1.0e12 { "a very large number" } else { "" }
+            if x < 0.0 {
+                "below 0"
+            } elif x == 0.0 {
+                "0"
+            } elif x > 1.0e12 {
+                "a very large number"
+            } else {
+                ""
+            }
         }
-        ZStr(s) => if s == "" { "an empty text" } elif s.strip() == "" { "only spaces" } elif len(s) > 250 { "a very long text" } else { "" }
+        ZStr(s) => if s == "" {
+            "an empty text"
+        } elif s.strip() == "" {
+            "only spaces"
+        } elif len(s) > 250 {
+            "a very long text"
+        } else {
+            ""
+        }
         ZArr(xs) => if len(xs) == 0 { "an empty list" } else { "" }
         _ => ""
     }
@@ -25,7 +49,9 @@ fn zx_order(a: ZxJ, b: ZxJ) -> int {
             return if x < y { -1 } elif x > y { 1 } else { 0 }
         }
         (ZStr(s), ZStr(t)) => {
-            if len(s) != len(t) or len(s) not in [5, 10, 16] or not s[0].isdigit() or not t[0].isdigit() { return 9 }
+            if len(s) != len(t) or len(s) not in [5, 10, 16] or not s[0].isdigit() or not t[0].isdigit() {
+                return 9
+            }
             return if s < t { -1 } elif s > t { 1 } else { 0 }
         }
         _ => return 9
@@ -37,7 +63,9 @@ fn zx_count(z: Zx, st: ZxStep, res: ZxRes) {
     let r = z.m.routes[st.route]
     let fields = {k: zx_known(z, v) ?? ZNull for k, v in zx_fields(st).items()}
     for a in st.args {
-        if a.from == "query" and len(r.changes) + len(r.adds) > 0 { fields[a.name] = zx_known(z, a.v) ?? ZNull }
+        if a.from == "query" and len(r.changes) + len(r.adds) > 0 {
+            fields[a.name] = zx_known(z, a.v) ?? ZNull
+        }
     }
     let refused = res.status in [400, 409, 422]
     if res.inside or res.ok() or refused {
@@ -62,10 +90,22 @@ fn zx_count(z: Zx, st: ZxStep, res: ZxRes) {
             if f.name not in fields or c == 0 { continue }
             let kind = zx_col_kind(t.d, c)
             let word = zx_peek(row + 8 * c)
-            let is = if kind == 1 { str(word) } elif kind == 4 { zx_as_str(word) } elif kind == 3 { if word & 255 != 0 { "true" } else { "false" } } else { continue }
+            let is = if kind == 1 { str(word) } elif kind == 4 { zx_as_str(word) } elif kind == 3 {
+                if word & 255 != 0 {
+                    "true"
+                } else {
+                    "false"
+                }
+            } else { continue }
             let sent = zx_plain(fields[f.name])
-            let of = if t.what == "change" { zx_plain(zx_field(zx_json(t.was) ?? ZNull, f.name) ?? ZNull) } else { "" }
-            if sent == "" or t.what == "change" and of == sent { continue }
+            let of = if t.what == "change" {
+                zx_plain(zx_field(zx_json(t.was) ?? ZNull, f.name) ?? ZNull)
+            } else {
+                ""
+            }
+            if sent == "" or t.what == "change" and (of == sent or not any([a.from == "path" and zx_plain(zx_known(z, a.v) ?? ZNull) == str(t.id) for a in st.args])) {
+                continue
+            }
             let key = f"{st.route} {no} {f.name}"
             let q = z.stored.get(key)
             if q == none {
@@ -77,7 +117,9 @@ fn zx_count(z: Zx, st: ZxStep, res: ZxRes) {
                 q.same += 1
             } else {
                 q.other += 1
-                if t.what == "change" and is == of or t.what == "add" and is == q.last { q.lost += 1 }
+                if t.what == "change" and is == of or t.what == "add" and is == q.last {
+                    q.lost += 1
+                }
                 q.last = is
                 if q.sample == none or len(z.steps) < len(q.sample!.steps) {
                     q.sample = ZxEntry(z.steps[:])

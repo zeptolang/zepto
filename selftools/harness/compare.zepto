@@ -30,32 +30,47 @@ fn zx_differs(z: Zx, st: ZxStep) -> (ZxRes, ZxRes)? {
     return (a, c)
 }
 
+struct ZxLost { route: int, steps: [ZxStep], more: [str] }
+
 fn zx_restarts(z: Zx) {
     let entries: [ZxEntry] = zx_sample(z, 60)
     for i, r in enumerate(z.m.routes) {
         if r.method == "GET" { entries.extend(z.good[i]) }
     }
+    let lost: {int: ZxLost} = {}
+    let login: ZxLost? = none
     for e in entries {
         let done: {int} = set()
         for st in reversed(e.steps) {
             let r = z.m.routes[st.route]
-            if r.method != "GET" or r.events or r.fetches or st.route in done or len(done) > 4 { continue }
+            if r.method != "GET" or r.events or r.fetches or st.route in done or len(done) > 4 {
+                continue
+            }
             done.add(st.route)
-            if f"restart {st.route}" in z.found or f"login lost {st.route}" in z.found { continue }
+            let old = lost.get(st.route)
+            if old != none and len(old.steps) <= len(e.steps) + 1 { continue }
             if not zx_replay(z, e.steps) { break }
             let d = zx_differs(z, st)
             if d == none { continue }
-            let again = (z2: Zx, steps: [ZxStep], rs: [ZxRes]) => zx_differs(z2, zx_last(steps)) != none
-            let more = [f"before: {d.0.status} {d.0.body[:160]}", f"after:  {d.1.status} {d.1.body[:160]}", "the last request of this test, sent again after a stop and a start of the program, shows it"]
-            if d.1.status in [401, 403] {
-                if "login lost" in z.found { continue }
-                z.found.add("login lost")
-                zx_find(z, ZxFind(1, "restart", f"login lost {st.route}", "a login does not outlive a restart of the program", more, e.steps[:] + [ZxStep(z.next_uid(), st.route, st.args, st.creds)], "", again))
-            } else {
-                zx_find(z, ZxFind(0, "restart", f"restart {st.route}", f"{zx_name(r)} answers something else after a restart of the program", more + ["variables outside tables get their first values again at a start"], e.steps[:] + [ZxStep(z.next_uid(), st.route, st.args, st.creds)], "", again))
+            let l = ZxLost(st.route, e.steps[:] + [ZxStep(z.next_uid(), st.route, st.args, st.creds)], [f"before: {d.0.status} {d.0.body[:160]}", f"after:  {d.1.status} {d.1.body[:160]}"])
+            if d.1 .status not in [401, 403] {
+                lost[st.route] = l
+            } elif login == none or len(l.steps) < len(login.steps) {
+                login = l
             }
         }
     }
+    let again = (z2: Zx, steps: [ZxStep], rs: [ZxRes]) => zx_differs(z2, zx_last(steps)) != none
+    let how = "to see it, stop and start the program before the last request (`zepto test` cannot do that)"
+    if login != none {
+        zx_find(z, ZxFind(1, "restart", "login lost", "a login does not outlive a restart of the program", login.more + [how], login.steps, "", again))
+    }
+    if len(lost) == 0 { return }
+    let best = sorted(list(lost.values()), key=l => (len(l.steps), l.route))[0]
+    let others = [i for i in sorted(list(lost.keys())) if i != best.route]
+    let more = best.more + ["what a variable outside tables holds is gone after a restart"]
+    if len(others) > 0 { more.append(f"also: {zx_names(z, others)}") }
+    zx_find(z, ZxFind(0, "restart", "restart", f"{zx_name(z.m.routes[best.route])} answers something else after a restart of the program", more + [how], best.steps, "", again))
 }
 
 # --- lists ---
@@ -89,7 +104,9 @@ fn zx_get(z: Zx, i: int, args: [ZxArg], creds: [ZxCred]) -> [ZxJ]? {
     return zx_list(d)
 }
 
-fn zx_texts(xs: [ZxJ]) -> [str] { return [zx_write(x) for x in xs] }
+fn zx_texts(xs: [ZxJ]) -> [str] {
+    return [zx_write(x) for x in xs]
+}
 
 fn zx_allows(t: ZxType, n: int) -> bool {
     let lo = parse_int(t.lo)
@@ -113,7 +130,9 @@ fn zx_try_list(z: Zx, i: int, path: [ZxArg], creds: [ZxCred]) -> [(str, str, str
     for p in r.params {
         if p.from != "query" { continue }
         let n = p.name.lower()
-        if n in ["limit", "size", "per_page", "page_size", "pagesize", "count", "max", "top", "n", "take"] and zx_type_of(z, p).k == "int" { lim = p }
+        if n in ["limit", "size", "per_page", "page_size", "pagesize", "count", "max", "top", "n", "take"] and zx_type_of(z, p).k == "int" {
+            lim = p
+        }
         if n in ["offset", "skip", "page"] and zx_type_of(z, p).k == "int" { skip = p }
     }
     let base = path[:]
@@ -144,7 +163,11 @@ fn zx_try_list(z: Zx, i: int, path: [ZxArg], creds: [ZxCred]) -> [(str, str, str
                 let all_parts: [str] = []
                 let paged = skip.name.lower() == "page"
                 let first = zx_get(z, i, args + [ZxArg("query", skip.name, ZNum("0"))], creds)
-                let from = if paged and (first == none or not zx_allows(zx_type_of(z, skip), 0) or zx_texts(first) == zx_texts(zx_get(z, i, args + [ZxArg("query", skip.name, ZNum("1"))], creds) ?? []) or len(first) == 0) { 1 } else { 0 }
+                let from = if paged and (first == none or not zx_allows(zx_type_of(z, skip), 0) or zx_texts(first) == zx_texts(zx_get(z, i, args + [ZxArg("query", skip.name, ZNum("1"))], creds) ?? []) or len(first) == 0) {
+                    1
+                } else {
+                    0
+                }
                 let j = 0
                 let bad = args
                 while j * k < len(whole) {
@@ -210,14 +233,22 @@ fn zx_try_list(z: Zx, i: int, path: [ZxArg], creds: [ZxCred]) -> [(str, str, str
                 let f = value.lstrip("-+").removesuffix("_asc").removesuffix("_desc")
                 let args = base + [ZxArg("query", n, ZStr(value))]
                 let part = zx_get(z, i, args, creds)
-                if part == none or len(part) != len(whole) or zx_field(whole[0], f) == none { continue }
+                if part == none or len(part) != len(whole) or zx_field(whole[0], f) == none {
+                    continue
+                }
                 let up = false
                 let down = false
                 for k in range(1, len(part)) {
                     let a = zx_field(part[k - 1], f) ?? ZNull
                     let b = zx_field(part[k], f) ?? ZNull
                     let o = match (a, b) {
-                        (ZStr(s), ZStr(u)) => if s.lower() < u.lower() { -1 } elif s.lower() > u.lower() { 1 } else { 0 }
+                        (ZStr(s), ZStr(u)) => if s.lower() < u.lower() {
+                            -1
+                        } elif s.lower() > u.lower() {
+                            1
+                        } else {
+                            0
+                        }
                         _ => zx_order(a, b)
                     }
                     if o == -1 { up = true }
@@ -256,7 +287,9 @@ fn zx_day_field(v: ZxJ) -> str {
 fn zx_lists(z: Zx) {
     let lists: [int] = []
     for i, r in enumerate(z.m.routes) {
-        if r.method == "GET" and not r.events and not r.fetches and any([p.from == "query" for p in r.params]) and len(z.good[i]) > 0 { lists.append(i) }
+        if r.method == "GET" and not r.events and not r.fetches and any([p.from == "query" for p in r.params]) and len(z.good[i]) > 0 {
+            lists.append(i)
+        }
     }
     if len(lists) == 0 { return }
     let entries = zx_sample(z, 160)
@@ -384,7 +417,9 @@ fn zx_row_rules(z: Zx) {
         let names = [c.name for c in z.m.tables[t].cols]
         for key, n in z.tally.items() {
             let w = key.split(" ")
-            if len(w) != 3 or "/" not in w[1] or int(w[0]) not in rs or n.0 > 0 or not zx_unlikely(z, int(w[0]), n.1) { continue }
+            if len(w) != 3 or "/" not in w[1] or int(w[0]) not in rs or n.0 > 0 or not zx_unlikely(z, int(w[0]), n.1) {
+                continue
+            }
             let x, y = w[1].split("/")
             if x in names and y in names { rules.append((int(w[0]), t, x, y, w[2])) }
         }
@@ -396,7 +431,9 @@ fn zx_row_rules(z: Zx) {
             let row = zx_rt_table_row(c.d, c.id)
             if row == 0 { continue }
             let v = zx_json(zx_row_text(z2, rule.1, row)) ?? ZNull
-            if str(zx_order(zx_field(v, rule.2) ?? ZNull, zx_field(v, rule.3) ?? ZNull)) == rule.4 { return true }
+            if str(zx_order(zx_field(v, rule.2) ?? ZNull, zx_field(v, rule.3) ?? ZNull)) == rule.4 {
+                return true
+            }
         }
         return false
     }
@@ -411,7 +448,13 @@ fn zx_row_rules(z: Zx) {
                 let r = rule
                 let key = f"order {rule.1} {rule.2} {rule.3}"
                 if key in z.found { continue }
-                let word = if rule.4 == "-1" { "before" } elif rule.4 == "1" { "after" } else { "equal to" }
+                let word = if rule.4 == "-1" {
+                    "before"
+                } elif rule.4 == "1" {
+                    "after"
+                } else {
+                    "equal to"
+                }
                 zx_find(z, ZxFind(1, "rule", key, f"{zx_name(z.m.routes[st.route])} leaves a row of {z.m.tables[rule.1].name} with {rule.2} {word} {rule.3}", [f"{zx_name(z.m.routes[rule.0])} refuses that"], e.steps[:k + 1], "r.status == 400", (z2: Zx, steps: [ZxStep], rs: [ZxRes]) => rs[len(rs) - 1].ok() and broken(z2, r, rs[len(rs) - 1])))
                 return
             }
@@ -440,7 +483,11 @@ fn zx_static(z: Zx) {
         for msg, m in by.items() {
             if not any([w in msg.lower() for w in words]) { continue }
             for s in m.keys() {
-                if str(s) == status { good += 1 } else { bad.append((s, msg)) }
+                if str(s) == status {
+                    good += 1
+                } else {
+                    bad.append((s, msg))
+                }
             }
         }
         if good < 3 or len(bad) * 4 > good { continue }
@@ -463,7 +510,9 @@ fn zx_static(z: Zx) {
         for i in sorted(rs) {
             for f in z.m.tables[t].cols {
                 let q = z.stored.get(f"{i} {t} {f.name}")
-                if q == none or q.same == 0 or any([p.name == f.name and p.from == "path" for p in z.m.routes[i].params]) { continue }
+                if q == none or q.same == 0 or any([p.name == f.name and p.from == "path" for p in z.m.routes[i].params]) {
+                    continue
+                }
                 let x = zx_field_type(z, i, f.name)
                 if x == none { continue }
                 let ty = if x.k == "opt" { z.m.types[x.of[0]] } else { x }
@@ -473,7 +522,9 @@ fn zx_static(z: Zx) {
                     continue
                 }
                 let o = other.1
-                if o.k != ty.k or o.lo == ty.lo and o.hi == ty.hi and o.values == ty.values and len(o.samples) == len(ty.samples) and o.format == ty.format { continue }
+                if o.k != ty.k or o.lo == ty.lo and o.hi == ty.hi and o.values == ty.values and len(o.samples) == len(ty.samples) and o.format == ty.format {
+                    continue
+                }
                 zx_say(z, f"rule {t} {f.name}", f"`{f.name}` has the rule {zx_rule(o)} in {zx_name(z.m.routes[other.0])} and {zx_rule(ty)} in {zx_name(z.m.routes[i])}", [])
             }
         }

@@ -1,0 +1,61 @@
+# A program for x86-64: the start stub, the code of all functions, and the file, which link.zepto and macho.zepto write
+# for both processors. The runtime is native/rt/rt_amd64.elf (native/x86/build.sh).
+
+# x86_start is the entry point, as start_stub of link.zepto: it calls rt_start(argc, argv, envp, &info) with a ProgInfo on
+# the stack. Linux leaves argc and argv on the stack; dyld calls the entry like a C main, with them in rdi, rsi, rdx.
+fn x86_start(m: Module, darwin: bool) -> Compiled {
+    let c = X86Code()
+    let b = c.w
+    if not darwin {
+        x86_rm(b, X_MOV, RDI, RSP, 0)
+        x86_rm(b, X_LEA, RSI, RSP, 8)
+        x86_rx(b, X_LEA, RDX, RSI, RDI, 3, 8)
+    }
+    x86_rr(b, X_XOR32, RBP, RBP)
+    x86_imm(b, G1_AND, RSP, -16)
+    x86_imm(b, G1_SUB, RSP, 80)
+    for i, s in enumerate([m.main_fn, m.init_fn, "$bss", "$bss_end", "$rtdata", "$rtdata_end", "", "$text", "$lines"]) {
+        if s == "" { continue }  # the system, below
+        x86_sym(c, X_LEA, RAX, s, 0)
+        x86_rm(b, X_MOV_M, RAX, RSP, i * 8)
+    }
+    x86_rm(b, X_MOV_I32, 0, RSP, 48)
+    x86_disp(b, if darwin { 1 } else { 0 }, 4)
+    x86_rr(b, X_MOV, RCX, RSP)
+    x86_call_sym(c, "rt_start")
+    return Compiled(b, c.rels, [])
+}
+
+fn x86_module(m: Module, rt: RtImage, darwin: bool) -> MachProgram {
+    let low8 = {s[5:] for s in rt.syms.keys() if s.startswith("ret8$")}
+    if len(low8) == 0 { fail("native: the runtime is not one for x86-64") }
+    let stub = x86_start(m, darwin)
+    let p = MachProgram(m, stub.w, [Placed(0, stub.rels)], {}, unit=1)
+    let lines: [LineEntry] = []
+    for f in m.funcs {
+        if m.opt { optimize(f) }
+        let out = compile_x86(f, low8)
+        while len(p.text) & 15 != 0 {
+            p.text.append(0xcc)
+        }
+        p.fn_at[f.name] = len(p.text)
+        if f.where_name != "" {
+            for l in out.lines {
+                lines.append(LineEntry(len(p.text) + l.at, l.line, l.file, f.where_name))
+            }
+        }
+        p.all.append(Placed(len(p.text), out.rels))
+        p.text.extend(out.w)
+    }
+    line_table(m, lines)
+    return p
+}
+
+# build_x86 is build of selfnative/main.zepto for linux/amd64 and darwin/amd64.
+fn build_x86(m: Module, rt: RtImage, tls: TlsImage? = none) -> [int] {
+    if m.target != "linux/amd64" and m.target != "darwin/amd64" { fail(f"native: target {m.target} is not supported yet") }
+    let darwin = m.target == "darwin/amd64"
+    let p = x86_module(m, rt, darwin)
+    if darwin { return build_macho(p, rt, tls) }
+    return build_elf(p, rt, tls)
+}

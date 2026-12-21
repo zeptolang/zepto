@@ -34,5 +34,6 @@ Str *json_str(JNode *n);
 
 // Appends the JSON of a value. With stored it is for the data file: a text that is not UTF-8 fails with 400.
 void json_add(Buf *b, Desc *d, u64 v, bool stored);
+void json_add_at(Buf *b, Desc *d, u64 v, i64 level); // stored, inside so many brackets: a value too deep to be read fails
 void json_add_str(Buf *b, Str *s);
 #endif

@@ -40,6 +40,7 @@ static struct {
     i64 done_size;  // the length of the file at that fsync
     i64 lost_from, lost_to; // lines after the first up to the second were lost by the last fsync that failed
     bool broken;    // an fsync failed, and no write has reached the disk since
+    i64 losses;     // the tables were read back so often
     Str *why;       // the last line could not be written
     RanList migrated;
 } journal;
@@ -51,7 +52,11 @@ Str *journal_why(void) { return journal.why; }
 
 // --- system calls; the texts are those of Go's *PathError: "write d/tables.jsonl: no space left on device" ---
 
-static Str *path_error(const char *op, Str *path, i64 e) { return rt_sprintf("%c %s: %s", op, path, rt_errno_text(-e)); }
+enum { MAX_RW = 1 << 30, E_SHORT = -1000 }; // Go reads and writes at most 1 GB in one call; E_SHORT: write wrote nothing
+
+static Str *path_error(const char *op, Str *path, i64 e) {
+    return rt_sprintf("%c %s: %s", op, path, e == E_SHORT ? S("unexpected EOF") : rt_errno_text(-e));
+}
 
 i64 open_file(Str *path, i64 flags) {
     const char *p = cpath(path);
@@ -69,9 +74,10 @@ static i64 sys_truncate(i64 fd, i64 size) { // and goes to the end
 
 i64 write_fully(i64 fd, const u8 *p, i64 n) {
     while (n > 0) {
-        i64 w = sys_write(fd, p, n);
+        i64 w = sys_write(fd, p, n < MAX_RW ? n : MAX_RW);
         if (w == -E_INTR) continue;
         if (w < 0) return w;
+        if (w == 0) return E_SHORT;
         p += w, n -= w;
     }
     return 0;
@@ -482,7 +488,7 @@ static void parse_line(Parser *p, i64 off, Str *where, Line *l) {
             p->i++;
             json_space(p);
             i64 start = p->i;
-            JNode *v = json_value(p, where), *id = json_field(v, S("id"));
+            JNode *v = json_value(p, where), *id = v->kind == '{' ? json_field(v, S("id")) : 0;
             JournalRec r = {name->text, 0, 0, off + start, p->i - start};
             if (v->kind == 'i') r.id = json_int(v);
             else if (v->kind == '{' && id && id->kind == 'i') r.id = json_int(id), r.row = v;
@@ -542,6 +548,7 @@ static i64 next_line(Input *in, const u8 **line) {
         }
         i64 room = in->cap - in->to, r;
         if (room > in->left) room = in->left;
+        if (room > MAX_RW) room = MAX_RW;
         if (room == 0) return 0;
         do r = sys_read(in->fd, in->b + in->to, room);
         while (r == -E_INTR);
@@ -787,7 +794,7 @@ void data_open(Str *dir) {
 void journal_row(JournalLine *l, TableDecl *t, i64 id, Row r) {
     buf_c(&l->b, l->b.n == 0 ? "[[" : ", [");
     json_add_str(&l->b, t->name), buf_c(&l->b, ", ");
-    if (r) json_add(&l->b, t->row, (u64)r, true);
+    if (r) json_add_at(&l->b, t->row, (u64)r, 2); // as deep as the Go build counts: [[ before the row
     else buf_str(&l->b, rt_sprintf("%d", id));
     buf_c(&l->b, "]");
 }
@@ -856,10 +863,13 @@ i64 data_sync(void) {
     journal.lost_from = journal.done, journal.lost_to = journal.seq;
     journal.seq++; // what is read from here on is what the disk holds
     journal.done = journal.seq, journal.broken = true;
+    journal.losses++;
     reload_tables();
     rt_arena_on = arena;
     return -1;
 }
+
+i64 data_losses(void) { return journal.losses; }
 
 bool data_lost(i64 no) { return no > journal.lost_from && no <= journal.lost_to; }
 
@@ -882,7 +892,7 @@ static i64 rewriting = -1; // the new file, while it is written
 
 static void put_out(Output *o) {
     i64 r = write_fully(o->fd, o->b.p, o->b.n);
-    if (r < 0) failf("%s: %s", o->path, rt_errno_text(-r));
+    if (r < 0) fail(str_removeprefix(path_error("write", o->path, r), S("write "))); // check() of runtime/files.go
     o->n += o->b.n, o->b.n = 0;
 }
 
@@ -917,7 +927,7 @@ i64 journal_rewrite(Str *path, RanList migrated, void (*keep)(Str *path)) {
     if (r < 0) failf("rename %s %s: %s", o.path, path, rt_errno_text(-r));
     journal_kill("renamed");
     i64 d = open_file(folder_of(path), oflags(L_CLOEXEC, D_CLOEXEC));
-    if (d >= 0) sys_fsync(d), sys_close(d); // make the new name last
+    if (d >= 0) sys_fsync(d), sys_close(d); // make the new name last; as in Go, nothing is said if that fails
     return o.n;
 }
 

@@ -15,6 +15,9 @@ u64 map_key(void *m, i64 j);
 u64 map_val(void *m, i64 j);
 Str *showInt(i64 v);
 i64 strEq(Str *a, Str *b);
+u64 value_copy(Desc *d, u64 v);
+
+enum { DEPTH = 10000 }; // how deep JSON may be nested, in requests and in the data file
 
 // --- the tree ---
 
@@ -175,7 +178,7 @@ static JNode *pvalue(Parser *p, JNode *parent, Str *at) {
     JNode *n = rt_alloc(sizeof(JNode), SCAN);
     n->parent = parent, n->at = at;
     u8 c = peek(p);
-    if (++p->depth > 10000) pfail(p, "nested too deeply", 0);
+    if (++p->depth > DEPTH) pfail(p, "nested too deeply", 0);
     if (c == '{' || c == '[') {
         n->kind = c;
         p->i++;
@@ -438,7 +441,7 @@ static u64 conv(JNode *n, Desc *d) {
                 x[i] = conv(c, d->args[2 + 2 * i]);
                 Str *m = struct_check(d, i) ? struct_check(d, i)(x[i]) : 0;
                 if (m) broken(c, m);
-            } else if (struct_default(d, i)) x[i] = struct_default(d, i)();
+            } else if (struct_default(d, i)) x[i] = value_copy(d->args[2 + 2 * i], struct_default(d, i)());
             else missing(n, name);
         }
         return (u64)x;
@@ -576,7 +579,7 @@ static void line(Writer *w) {
 
 static void wopen(Writer *w, const char *c) {
     buf_c(&w->b, c);
-    w->level++;
+    if (++w->level >= DEPTH - 1 && w->stored) failf("a value nested more than %d deep cannot be stored", (i64)DEPTH - 10); // it could not be read back
     w->empty = true;
 }
 
@@ -655,7 +658,7 @@ static void wkey(Writer *w, Str *k) {
 }
 
 static void wvalue(Writer *w, Desc *d, u64 v) {
-    switch (d->kind) {
+    for (;;) switch (d->kind) {
     case K_INT:
         buf_str(&w->b, showInt((i64)v));
         return;
@@ -703,9 +706,12 @@ static void wvalue(Writer *w, Desc *d, u64 v) {
         return;
     }
     case K_OPT:
-        if (v == 0) buf_c(&w->b, "null");
-        else wvalue(w, d->args[0], boxed(d->args[0]) ? *(u64 *)v : v);
-        return;
+        if (v == 0) {
+            buf_c(&w->b, "null");
+            return;
+        }
+        v = boxed(d->args[0]) ? *(u64 *)v : v, d = d->args[0];
+        continue;
     case K_TUPLE:
         wopen(w, "[");
         for (i64 i = 0; i < d->n; i++) {
@@ -726,9 +732,12 @@ static void wvalue(Writer *w, Desc *d, u64 v) {
         u64 *x = (u64 *)v;
         Variant *vd = (Variant *)d->args[1 + x[0]];
         if (enum_builtin(d)) {
-            if (vd->n == 0) buf_c(&w->b, "null");
-            else wvalue(w, vd->args[0], x[1]);
-            return;
+            if (vd->n == 0) {
+                buf_c(&w->b, "null");
+                return;
+            }
+            d = vd->args[0], v = x[1];
+            continue;
         }
         if (vd->n == 0) {
             wstr(w, vd->name);
@@ -747,8 +756,9 @@ static void wvalue(Writer *w, Desc *d, u64 v) {
         wclose(w, "}");
         return;
     }
+    default:
+        failc("JSON: a value of this type has no JSON form");
     }
-    failc("JSON: a value of this type has no JSON form");
 }
 
 // to_json(v, indent) for a value of the type d describes.
@@ -775,8 +785,10 @@ Str *json_str(JNode *n) {
     return n->text;
 }
 
-void json_add(Buf *b, Desc *d, u64 v, bool stored) {
-    Writer w = {*b, 0, 0, false, stored};
+void json_add(Buf *b, Desc *d, u64 v, bool stored) { json_add_at(b, d, v, stored ? 0 : -1); }
+
+void json_add_at(Buf *b, Desc *d, u64 v, i64 level) {
+    Writer w = {*b, 0, level < 0 ? 0 : level, false, level >= 0};
     wvalue(&w, d, v);
     *b = w.b;
 }

@@ -5,11 +5,12 @@
 #   zc emit-ir PATH -o OUT [--target T]          the text of the module, as `zepto build --native --emit-ir OUT`
 #   zc link IR -o OUT [--rt RUNTIME] [--tls TLS] the executable of a text of a module (selfnative)
 #   zc check|typed|tokens|ast|fmt ...            the commands of self/
+#   zc backup DATA DEST | zc repair DATA         copy or repair a service's tables.jsonl
 # RUNTIME is native/rt/rt_arm64.elf (or ZEPTO_RT); TLS defaults to ZEPTO_TLS or tls_arm64.elf next to RUNTIME;
 # the target is ZEPTO_TARGET or the system it runs on.
 
 fn zc_usage() {
-    eprint("usage: zc build PATH [-o OUT] [--target T] [--rt RUNTIME] [--tls TLS] | zc emit-ir PATH -o OUT [--target T] [--rt RUNTIME] | zc link IR -o OUT [--rt RUNTIME] [--tls TLS] | zc check|typed|tokens|ast|fmt ...")
+    eprint("usage: zc build PATH [-o OUT] [--target T] [--rt RUNTIME] [--tls TLS] | zc emit-ir PATH -o OUT [--target T] [--rt RUNTIME] | zc link IR -o OUT [--rt RUNTIME] [--tls TLS] | zc check|typed|tokens|ast|fmt|backup|repair ...")
     exit(2)
 }
 
@@ -37,6 +38,7 @@ fn main() {
         self_main()
         return
     }
+    if cmd == "backup" or cmd == "repair" { exit(data_command(a)) }
     if cmd != "build" and cmd != "emit-ir" and cmd != "link" { zc_usage() }
     let path = ""
     let out = ""
@@ -75,7 +77,11 @@ fn main() {
     if cmd == "emit-ir" and out == "" { zc_usage() }
     let files, dir = load_files(path)
     let found = elsewhere(path)  # its help names `zepto check`; the Go compiler names the command it runs
-    let hint = if dir { (name: str) => "" } else { (name: str) => found(name).replace("; build the folder: zepto check ", "; build the folder: zepto build ") }
+    let hint = if dir {
+        (name: str) => ""
+    } else {
+        (name: str) => found(name).replace("; build the folder: zepto check ", "; build the folder: zepto build ")
+    }
     let res = NCompiled()
     try {
         res = compile_source(files, dir, hint, rt.syms)

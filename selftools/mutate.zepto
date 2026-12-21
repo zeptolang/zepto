@@ -210,21 +210,35 @@ struct MuTree {
 # --- the text of code, for the messages ---
 
 # mu_show writes an expression about as it stands in the source.
+# mu_rank is how tightly the parts of an expression hold together.
+fn mu_rank(e: Expr) -> int {
+    return match e {
+        If(_, _, _, _) | Lambda(_, _, _, _) | Match(_, _, _) => 0
+        Coalesce(_, _, _) => 5
+        Logic(_, op, _, _) => if op == "or" { 1 } else { 2 }
+        Unary(_, op, _) => if op == "not" { 3 } else { 8 }
+        Compare(_, _, _) => 4
+        Binary(_, op, _, _) => if op in ["*", "/", "//", "%"] { 7 } else { 6 }
+        _ => 9
+    }
+}
+
 fn mu_show(e: Expr) -> str {
-    let both = (l: Expr, op: str, r: Expr) => mu_show(l) + " " + op + " " + mu_show(r)
+    let in_it = (x: Expr, rank: int) => if mu_rank(x) < rank { "(" + mu_show(x) + ")" } else { mu_show(x) }
+    let both = (l: Expr, op: str, r: Expr) => in_it(l, mu_rank(e)) + " " + op + " " + in_it(r, mu_rank(e) + 1)
     return match e {
         Compare(_, xs, ops) => {
-            let s = mu_show(xs[0])
+            let s = in_it(xs[0], 5)
             for i, op in enumerate(ops) {
-                s += " " + op + " " + mu_show(xs[i + 1])
+                s += " " + op + " " + in_it(xs[i + 1], 5)
             }
             s
         }
         Binary(_, op, l, r) => both(l, op, r)
         Logic(_, op, l, r) => both(l, op, r)
         Coalesce(_, x, d) => both(x, "??", d)
-        Unary(_, op, x) => if op == "not" { "not " + mu_show(x) } else { op + mu_show(x) }
-        Unwrap(_, x) => mu_show(x) + "!"
+        Unary(_, op, x) => if op == "not" { "not " + in_it(x, 3) } else { op + in_it(x, 8) }
+        Unwrap(_, x) => in_it(x, 9) + "!"
         Index(_, x, i) => mu_show(x) + "[" + mu_show(i) + "]"
         Slice(_, x, a, b, _) => mu_show(x) + "[" + if a != none { mu_show(a) } else { "" } + ":" + if b != none {
             mu_show(b) + "]"

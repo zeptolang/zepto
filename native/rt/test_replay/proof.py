@@ -187,7 +187,7 @@ def one_try(name):
         sc = {} if torture else json.load(open(f"{A.bench}/services/{name}/scenario.json"))
         app = w + "/app"
         p = subprocess.run([A.zc, "build", src, "-o", app, "--rt", rt + "/rt_arm64.elf"], capture_output=True, text=True)
-        if p.returncode: res["bad"].append("build: " + p.stdout + p.stderr); return res
+        if p.returncode: res["bad"].append("build: " + p.stdout + p.stderr); res["folder"] = w; return res
         up, url = None, None
         if torture:
             up = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Upstream); up.daemon_threads = True

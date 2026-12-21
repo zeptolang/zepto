@@ -1,0 +1,191 @@
+import Zepto.Core
+/-! The text that `build/irdump` writes (`proofs/dump/main.zepto`), and what the instructions of the IR mean. -/
+namespace Zepto
+
+structure Ins where
+  op : String
+  dst : Option Nat
+  a : Option Nat
+  b : Option Nat
+  c : Option Nat
+  imm : Int
+  cond : Cond
+  size : Nat
+  hdr : Bool
+  pos : Pos
+  sym : String
+  t : Nat
+  e : Nat
+  args : List Nat
+deriving Repr, Inhabited
+
+/-- The instructions of a function; `float r`: register r holds a float. -/
+structure Code where
+  float : Array Bool := #[]
+  blocks : Array (Array Ins) := #[]
+deriving Inhabited
+
+structure Rel where
+  at_ : Nat
+  kind : Nat
+  sym : String
+  add : Int
+deriving Inhabited
+
+structure Fn where
+  name : String := ""
+  params : List Nat := []
+  hasTry : Bool := false
+  frameWords : Nat := 0
+  before : Code := {}
+  after : Code := {}
+  home : Array Int := #[]
+  out : Nat := 0
+  slots : Nat := 0
+  saved : List Nat := []
+  at_ : Array Nat := #[]
+  code : Array Nat := #[]
+  rels : Array Rel := #[]
+  lines : Array (Nat × Pos) := #[]
+deriving Inhabited
+
+def reg? (s : String) : Option Nat := s.toNat?
+
+def cond! : String → Cond
+  | "eq" => .eq | "ne" => .ne | "lt" => .lt | "le" => .le | "gt" => .gt | "ge" => .ge | "ult" => .ult | _ => .uge
+
+def parseIns (l : String) : Except String Ins :=
+  match l.splitOn " " with
+  | op :: d :: a :: b :: c :: imm :: cond :: size :: hdr :: line :: file :: sym :: t :: e :: args =>
+    .ok { op, dst := reg? d, a := reg? a, b := reg? b, c := reg? c, imm := imm.toInt!, cond := cond! cond, size := size.toNat!
+          hdr := hdr == "1", pos := if line.toNat! = 0 then (0, 0) else (line.toNat!, file.toNat!), sym, t := t.toNat?.getD 0, e := e.toNat?.getD 0
+          args := args.map String.toNat! }
+  | _ => .error s!"bad instruction: {l}"
+
+def nums (s : String) : List String := (s.splitOn " ").filter (· ≠ "")
+
+/-- Reads all functions of a dump. -/
+def parseDump (text : String) : Except String (Array Fn) := do
+  let mut out := #[]
+  let mut f : Fn := {}
+  let mut second := false
+  let mut code : Code := {}
+  let mut inCode := false
+  for l in text.splitOn "\n" do
+    if l.isEmpty then continue
+    if inCode && l == "block" then code := { code with blocks := code.blocks.push #[] }; continue
+    let key := (l.takeWhile (· ≠ ' ')).toString
+    let rest := (l.drop (key.length + 1)).toString
+    match key with
+    | "func" => f := { name := rest }; second := false; inCode := false
+    | "params" => f := { f with params := (nums rest).map String.toNat! }
+    | "noregs" => f := { f with hasTry := rest == "1" }
+    | "before" => code := {}; second := false; inCode := true
+    | "after" => f := { f with before := code }; code := {}; second := true; inCode := true
+    | "regs" => code := { code with float := (rest.toList.map (· == 'f')).toArray }
+    | "home" => f := { f with after := code, home := ((nums rest).map String.toInt!).toArray }; inCode := false
+    | "out" => f := { f with out := rest.toNat! }
+    | "slots" => f := { f with slots := rest.toNat! }
+    | "saved" => f := { f with saved := (nums rest).map String.toNat! }
+    | "at" => f := { f with at_ := ((nums rest).map String.toNat!).toArray }
+    | "code" => f := { f with code := ((nums rest).map String.toNat!).toArray }
+    | "rel" => match nums rest with
+      | [a, k, s, d] => f := { f with rels := f.rels.push ⟨a.toNat!, k.toNat!, s, d.toInt!⟩ }
+      | _ => throw s!"bad line: {l}"
+    | "line" => match nums rest with
+      | [a, n, k] => f := { f with lines := f.lines.push (a.toNat!, (n.toNat!, k.toNat!)) }
+      | _ => throw s!"bad line: {l}"
+    | "end" => out := out.push f
+    | _ =>
+      if key == "frame" && !inCode then f := { f with frameWords := rest.toNat! }
+      else
+        let i ← parseIns l
+        code := { code with blocks := code.blocks.modify (code.blocks.size - 1) (·.push i) }
+  let _ := second
+  return out
+
+def op2Of : String → Option Op2
+  | "add" => some .add | "sub" => some .sub | "mul" => some .mul | "and" => some .and | "or" => some .or | "xor" => some .xor
+  | "sdiv" => some .sdiv | "shl" => some .shl | "shr" => some .shr | "sar" => some .sar
+  | "fadd" => some .fadd | "fsub" => some .fsub | "fmul" => some .fmul | "fdiv" => some .fdiv | "fmin" => some .fmin | "fmax" => some .fmax
+  | _ => none
+
+def op1Of : String → Option Op1
+  | "not" => some .not | "fneg" => some .fneg | "fabs" => some .fabs | "fsqrt" => some .fsqrt | "ffloor" => some .ffloor | "fceil" => some .fceil
+  | "itof" => some .itof | "ftoi" => some .ftoi | _ => none
+
+def op3Of : String → Option Op3
+  | "fmadd" => some .fmadd | "fmsub" => some .fmsub | "fnmsub" => some .fnmsub | "fnmadd" => some .fnmadd | _ => none
+
+def frameSym : String := "$frame"
+
+/-- What one instruction does. A division, a shift by 64 or more and so on mean what the ARM64 instruction does. With
+`plain`, a load of a header word is a load like any other. -/
+def Ins.ops (plain : Bool) (i : Ins) : Except String (List Op) := do
+  let need : Option Nat → Except String Nat := fun r => match r with | some r => .ok r | none => .error s!"{i.op}: an operand is missing"
+  let r : Nat → Term := Term.reg
+  let imm : Term := .cst (BitVec.ofInt 64 i.imm)
+  let b : Term := match i.b with | some b => r b | none => imm
+  match i.op with
+  | "nop" => return []
+  | "const" | "fconst" => return [.set (← need i.dst) imm]
+  | "addr" => return [.set (← need i.dst) (.sym i.sym i.imm)]
+  | "mov" | "fbits" | "bitsf" => return [.set (← need i.dst) (r (← need i.a))]
+  | "frame" => return [.set (← need i.dst) (.sym frameSym (8 * i.imm))]
+  | "set" => return [.set (← need i.dst) (.op2 (.cmp i.cond) (r (← need i.a)) b)]
+  | "fset" => return [.set (← need i.dst) (.op2 (.fcmp i.cond) (r (← need i.a)) (r (← need i.b)))]
+  | "addv" => return [.guard (.op2 .ovfAdd (r (← need i.a)) b) "overflow" [] i.pos, .set (← need i.dst) (.op2 .add (r (← need i.a)) b)]
+  | "subv" => return [.guard (.op2 .ovfSub (r (← need i.a)) b) "overflow" [] i.pos, .set (← need i.dst) (.op2 .sub (r (← need i.a)) b)]
+  | "mulv" => return [.guard (.op2 .ovfMul (r (← need i.a)) b) "overflow" [] i.pos, .set (← need i.dst) (.op2 .mul (r (← need i.a)) b)]
+  | "neg" => return [.set (← need i.dst) (.op2 .sub (.cst 0) (r (← need i.a)))]
+  | "negv" => return [.guard (.op2 .ovfSub (.cst 0) (r (← need i.a))) "overflow" [] i.pos, .set (← need i.dst) (.op2 .sub (.cst 0) (r (← need i.a)))]
+  | "min" => let a := r (← need i.a); let b := r (← need i.b); return [.set (← need i.dst) (.op3 .sel (.op2 (.cmp .lt) a b) a b)]
+  | "max" => let a := r (← need i.a); let b := r (← need i.b); return [.set (← need i.dst) (.op3 .sel (.op2 (.cmp .gt) a b) a b)]
+  | "bound" => return [.guard (.op2 (.cmp .uge) (r (← need i.a)) b) "badIndex" [r (← need i.a), b] i.pos]
+  | "load" | "store" =>
+    let a := r (← need i.a)
+    let addr : Term := match i.b with
+      | some b => if i.size = 1 then .op2 .add a (r b) else .op2 .add a (.op2 .shl (r b) (.cst 3))
+      | none => .op2 .add a imm
+    if i.op == "store" then return [.store i.size addr (r (← need i.c))]
+    return [.set (← need i.dst) (if i.hdr && !plain then .hdr 0 addr else .load 0 i.size addr)]
+  | "loadg" => return [.set (← need i.dst) (.load 0 8 (.sym i.sym i.imm))]
+  | "storeg" => return [.store 8 (.sym i.sym i.imm) (r (← need i.a))]
+  | "call" =>
+    if i.sym == "map_find" then match i.args, i.dst with
+      | [m, k], some d => return [.set d (.find 0 (r m) (r k))]  -- it only looks (native/rt/map.c)
+      | _, _ => throw "map_find with other arguments"
+    return [.call (some i.sym) (i.args.map r) i.dst i.pos]
+  | "callr" => return [.call none (r (← need i.a) :: i.args.map r) i.dst i.pos]
+  | op => match op1Of op, op2Of op, op3Of op with
+    | some o, _, _ => return [.set (← need i.dst) (.op1 o (r (← need i.a)))]
+    | _, some o, _ => return [.set (← need i.dst) (.op2 o (r (← need i.a)) b)]
+    | _, _, some o => return [.set (← need i.dst) (.op3 o (r (← need i.a)) (r (← need i.b)) (r (← need i.c)))]
+    | _, _, _ => throw s!"no meaning for {op}"
+
+/-- `extra`: what a function gives back besides its result (registers that it must leave as they were). -/
+def Ins.exit? (extra : List Term) (i : Ins) : Option Exit :=
+  let b : Term := match i.b with | some b => .reg b | none => .cst (BitVec.ofInt 64 i.imm)
+  match i.op with
+  | "jmp" => some (.jmp i.t)
+  | "br" => some (.br (.op2 (.cmp i.cond) (.reg (i.a.getD 0)) b) i.t i.e)
+  | "fbr" => some (.br (.op2 (.fcmp i.cond) (.reg (i.a.getD 0)) b) i.t i.e)
+  | "ret" => some (.ret ((i.a.map Term.reg).toList ++ extra))
+  | "dead" => some .trap
+  | _ => none
+
+def Code.prog (plain : Bool) (extra : List Term) (c : Code) : Except String Prog := do
+  let mut blocks := #[]
+  for b in c.blocks do
+    let some last := b.back? | throw "an empty block"
+    let some exit := last.exit? extra | throw s!"a block ends in {last.op}"
+    let mut ops : Array Op := #[]
+    for i in b[0:b.size - 1] do
+      if (i.exit? extra).isSome then throw s!"{i.op} inside a block"
+      for o in ← i.ops plain do ops := ops.push o
+    blocks := blocks.push { ops := ops.toList, exit }
+  return { blocks }
+
+def Ins.uses (i : Ins) : List Nat := i.a.toList ++ i.b.toList ++ i.c.toList ++ i.args
+
+end Zepto

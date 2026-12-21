@@ -1,0 +1,163 @@
+import Zepto.Walk
+import Zepto.IR
+/-! Finding the claims at the cut points. Nothing here is trusted: `checkCut` looks at the result. -/
+namespace Zepto
+open Std (HashMap HashSet)
+
+/-- The registers that each block needs at its start. -/
+def liveIn (c : Code) : Array (HashSet Nat) := Id.run do
+  let n := c.blocks.size
+  let mut gen : Array (HashSet Nat) := #[]
+  let mut kill : Array (HashSet Nat) := #[]
+  for b in c.blocks do
+    let mut g : HashSet Nat := {}
+    let mut k : HashSet Nat := {}
+    for i in b do
+      for r in i.uses do if !k.contains r then g := g.insert r
+      if let some d := i.dst then k := k.insert d
+    gen := gen.push g
+    kill := kill.push k
+  let succ (j : Nat) : List Nat := match c.blocks[j]!.back? with
+    | some i => match i.op with | "jmp" => [i.t] | "br" | "fbr" => [i.t, i.e] | _ => []
+    | none => []
+  let mut pred : Array (List Nat) := Array.replicate n []
+  for j in [0:n] do for s in succ j do pred := pred.modify s (j :: ·)
+  let mut live := gen
+  let mut todo : Array Nat := Array.range n
+  let mut queued : Array Bool := Array.replicate n true
+  while todo.size > 0 do
+    let j := todo.back!
+    todo := todo.pop
+    queued := queued.set! j false
+    for p in pred[j]! do
+      let mut l := live[p]!
+      let before := l.size
+      for r in live[j]! do if !kill[p]!.contains r then l := l.insert r
+      if l.size > before then
+        live := live.set! p l
+        if !queued[p]! then todo := todo.push p; queued := queued.set! p true
+  return live
+
+/-- Registers with one assignment that is a copy, a constant or a header word: what they equal as long as nothing changes it. -/
+def oneDefs (f : Code) (params : List Nat) : HashMap Nat Term := Id.run do
+  let mut defs : HashMap Nat Nat := {}
+  for p in params do defs := defs.insert p 1
+  for b in f.blocks do for i in b do if let some d := i.dst then defs := defs.insert d (defs.getD d 0 + 1)
+  let one (r : Nat) : Bool := defs.getD r 0 == 1
+  let mut copy : HashMap Nat Nat := {}
+  for b in f.blocks do for i in b do
+    if let (some d, some a) := (i.dst, i.a) then
+      if i.op == "mov" && one d && one a && d ≠ a then copy := copy.insert d a
+  let root (r : Nat) : Nat := Id.run do
+    let mut x := r
+    for _ in [0:copy.size + 1] do match copy[x]? with | some y => x := y | none => return x
+    return x
+  let mut out : HashMap Nat Term := {}
+  let mut const : HashMap Nat W := {}
+  for b in f.blocks do for i in b do
+    if let some d := i.dst then if one d && (i.op == "const" || i.op == "fconst") then const := const.insert d (BitVec.ofInt 64 i.imm)
+  for b in f.blocks do for i in b do
+    if let some d := i.dst then if one d then
+      match i.op with
+      | "mov" => if copy.contains d then
+          let r := root d
+          out := out.insert d (match const[r]? with | some v => .cst v | none => .reg r)
+      | "const" | "fconst" => out := out.insert d (.cst (BitVec.ofInt 64 i.imm))
+      | "load" => if i.hdr && i.b.isNone then
+          if let some a := i.a then if one a then out := out.insert d (.hdr 0 (mkAdd (.reg (root a)) (BitVec.ofInt 64 i.imm)))
+      | _ => pure ()
+  return out
+
+/-- Locations that hold the same value whenever a cut is reached: registers of the source, locations of the target, and what the value is
+(a constant or a header word) if that is known. -/
+structure Same where
+  s : List Nat := []
+  t : List Nat := []
+  terms : List Term := []
+
+/-- Takes apart what is not the same on one more way into the cut. -/
+def Same.split (c : Same) (y : Sym) : List Same := Id.run do
+  let mut out : HashMap Term Same := {}
+  for r in c.s do if let some v := y.getS r then out := out.alter v fun o => some (let o := o.getD {}; { o with s := r :: o.s })
+  for l in c.t do if let some v := y.getT l then out := out.alter v fun o => some (let o := o.getD {}; { o with t := l :: o.t })
+  return out.fold (fun acc v o => { s := o.s.reverse, t := o.t.reverse, terms := c.terms.filter fun t => y.ofS t == some v } :: acc) []
+
+/-- The first way into a cut: the groups are made, and every term goes to the one whose value it has. -/
+def Same.split' (c : Same) (terms : List Term) (y : Sym) : List Same := Id.run do
+  let mut byValue : HashMap Term (List Term) := {}
+  for t in terms do match t with
+    | .reg _ => pure ()
+    | _ => if let some v := y.ofS t then byValue := byValue.alter v fun o => some (if (o.getD []).contains t then o.getD [] else o.getD [] ++ [t])
+  return (c.split y).map fun g =>
+    let v := match g.s, g.t with | r :: _, _ => y.getS r | [], l :: _ => y.getT l | _, _ => none
+    { g with terms := (v.bind (byValue[·]?)).getD [] }
+
+def Same.size (c : Same) : Nat := c.s.length + c.t.length + c.terms.length
+
+/-- A value that is a header word, by way of the registers that hold its base now. -/
+def viaBase (y : Sym) (rs : List Nat) (v : Term) : List Term :=
+  let regs (b : Term) := rs.filter fun r => y.getS r == some b
+  match v with
+  | .hdr _ b => (regs b).map (fun r => .hdr 0 (.reg r)) ++
+    match b with | .op2 .add b c => (regs b).map fun r => .hdr 0 (.op2 .add (.reg r) c) | _ => []
+  | _ => []
+
+/-- The claims: every member has the value of the first known term, or of the first register of the source. -/
+def claims (cs : List Same) : List (Nat × Term) × List (Nat × Term) := Id.run do
+  let mut fs : List (Nat × Term) := []
+  let mut rel : List (Nat × Term) := []
+  for c in cs do
+    let t := match c.terms, c.s with | t :: _, _ => some t | [], r :: _ => some (.reg r) | [], [] => none
+    if let some t := t then
+      for r in c.s do if t ≠ .reg r then fs := (r, t) :: fs
+      for l in c.t do rel := (l, t) :: rel
+  let y : Sym := { s := .ofList (fs.filter fun (_, t) => match t with | .reg _ => true | _ => false) }
+  return (fs.map fun (r, t) => (r, (y.ofS t).getD t), rel)
+
+/-- The cuts for a target whose blocks begin at `places` of the source: what holds on the first way into a cut is claimed, and what does
+not hold on another way is taken away, until nothing changes. `known`, `oneT`: values of registers of source and target that are
+assigned once; `liveS`, `liveT`: what a cut has to speak about; the
+source has `nS` registers, those from there on are new in the target. -/
+def findCuts (S T : Prog) (places : Array (Option (Nat × Nat))) (liveS liveT : Nat → List Nat)
+    (one oneT : HashMap Nat Term) (nS entry : Nat) (entryRel : List (Nat × Term)) : Except String Cuts := do
+  let mut cuts : Cuts := places.map fun p => p.map fun p => { at_ := p }
+  let mut same : HashMap Nat (List Same) := {}  -- by target block
+  let pos (j : Nat) : Option (Nat × Nat) := (places[j]?).join
+  let some p0 := pos entry | throw "no entry"
+  cuts := cuts.set! entry (some { at_ := p0, rel := entryRel })
+  let mut todo : Array Nat := #[entry]
+  let mut steps := 0
+  while todo.size > 0 do
+    let j := todo.back!
+    todo := todo.pop
+    steps := steps + 1
+    if steps > 40 * places.size + 1000 then throw "the claims do not settle"
+    let some c := (cuts[j]?).join | throw s!"no cut {j}"
+    let b := S.blocks[c.at_.1]!
+    let es ← match walk S T pos fuel c.start c.at_.1 c.at_.2 (b.ops.drop c.at_.2) b.exit T.blocks[j]!.ops T.blocks[j]!.exit with
+      | .ok es => .ok es
+      | .error m => .error s!"target block {j} (source {c.at_.1}:{c.at_.2}): {m}\n  facts {repr c.facts}\n  rel {repr c.rel}"
+    for (k, y) in es do
+      if k == entry then continue  -- its claims are fixed; checkCut looks whether they hold
+      let some d := (cuts[k]?).join | throw s!"no cut {k}"
+      let (cs, changed) := match same[k]? with
+        | some cs =>
+          let cs' := (cs.map fun (c : Same) => c.split y).flatten
+          (cs', cs'.length ≠ cs.length || (cs'.map Same.size).sum ≠ (cs.map Same.size).sum)
+        | none =>
+          let rs := liveS k
+          let ls := liveT k
+          let rs := rs ++ (ls.filter fun l => l < nS && !rs.contains l)
+          let terms := (rs.filterMap y.getS ++ ls.filterMap y.getT).flatMap (viaBase y rs)
+            ++ rs.filterMap (one[·]?) ++ ls.filterMap (oneT[·]?)
+          -- by value; the terms go to the group whose value they have
+          (Same.split' { s := rs, t := ls } terms y, true)
+      if changed then
+        same := same.insert k cs
+        let (facts, rel) := claims cs
+        cuts := cuts.set! k (some { d with facts, rel })
+        if !todo.contains k then todo := todo.push k
+  -- blocks that nothing reaches claim nothing and are not checked
+  return cuts.mapIdx fun j c => if j == entry || same.contains j then c else none
+
+end Zepto

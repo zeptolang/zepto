@@ -1,0 +1,9 @@
+name = "proofs"
+defaultTargets = ["Zepto", "zcheck"]
+
+[[lean_lib]]
+name = "Zepto"
+
+[[lean_exe]]
+name = "zcheck"
+root = "Main"

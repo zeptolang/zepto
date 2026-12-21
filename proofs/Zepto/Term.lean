@@ -1,0 +1,164 @@
+import Std.Tactic.BVDecide
+namespace Zepto
+
+abbrev W := BitVec 64
+
+/-- The conditions of `selfnative/ir.zepto` (`cond_numbers`). -/
+inductive Cond | eq | ne | lt | le | gt | ge | ult | uge
+deriving DecidableEq, Repr, Inhabited, Hashable
+
+inductive Op1 | not | fneg | fabs | fsqrt | ffloor | fceil | itof | ftoi
+  | flag (code : Nat)  -- 1 if the flags n z c v (bits 3 2 1 0) fulfil the ARM64 condition code, else 0
+deriving DecidableEq, Repr, Hashable
+
+inductive Op2 | add | sub | mul | smulh | sdiv | and | or | xor | shl | shr | sar
+  | fadd | fsub | fmul | fdiv | fmin | fmax
+  | nzcvAdd | nzcvSub | nzcvF            -- the flags after ADDS, SUBS, FCMP
+  | ovfAdd | ovfSub | ovfMul             -- 1 if the signed result does not fit into 64 bits
+  | cmp (c : Cond) | fcmp (c : Cond)     -- 0 or 1
+deriving DecidableEq, Repr, Hashable
+
+inductive Op3 | sel | fmadd | fmsub | fnmsub | fnmadd
+deriving DecidableEq, Repr, Hashable
+
+/-- A value. `reg r` is what location r held at the last cut point, `res k` the result of the k-th call since then; a load names
+the state of the memory it reads: `load e` the one after e changes, `hdr e` the same for words of the header of a list or string. -/
+inductive Term
+  | reg (r : Nat)
+  | res (k : Nat)
+  | cst (v : W)
+  | sym (s : String) (off : Int)
+  | page (s : String) (off : Int)
+  | lo (s : String) (off : Int) (t : Term)
+  | op1 (o : Op1) (a : Term)
+  | op2 (o : Op2) (a b : Term)
+  | op3 (o : Op3) (a b c : Term)
+  | load (e size : Nat) (a : Term)
+  | hdr (e : Nat) (a : Term)
+  | find (e : Nat) (m k : Term)
+deriving DecidableEq, Repr, Inhabited, Hashable
+
+/-- How two floats compare. -/
+inductive FRel | lt | eq | gt | un
+deriving DecidableEq
+
+abbrev Pos := Nat × Nat
+
+inductive Outcome (World : Type) | ret (v : W) (w : World) | thrown (w : World)
+
+/-- Runtime functions that never return (`selfnative/arm64.zepto` lets the code behind their calls run on into the next one). -/
+def noret (s : String) : Bool := s == "overflow" || s == "badIndex"
+
+/-- Everything the proofs know nothing about: the world outside a function (memory, files, output, the other functions), floats
+beyond their comparison, addresses. The theorems hold for every `Env`; the fields that are laws are the assumptions. -/
+structure Env where
+  World : Type
+  symAddr : String → W
+  pageAddr : String → Int → W
+  load : World → Nat → W → W
+  hdr : World → W → W
+  store : World → Nat → W → W → World
+  call : World → Option String → List W → Pos → Outcome World
+  junk : World → Nat → W
+  f1 : Op1 → W → W
+  f2 : Op2 → W → W → W
+  f3 : Op3 → W → W → W → W
+  frel : W → W → FRel
+  find : World → W → W → W
+  /-- A `store` of the generated code never changes a header word (only the runtime does). -/
+  hdr_store : ∀ w s a v x, hdr (store w s a v) x = hdr w x
+  /-- `overflow` and `badIndex` do not return. -/
+  noret_call : ∀ s w args pos, noret s = true → ∃ w', call w (some s) args pos = .thrown w'
+  /-- The contract of the maps of the runtime for keys and values of one word (`native/rt/map.c`). -/
+  getOr_hit : ∀ w m k d pos, find w m k ≠ 0 → call w (some "map_getOr") [m, k, d] pos = .ret (load w 8 (find w m k)) w
+  getOr_miss : ∀ w m k d pos, find w m k = 0 → call w (some "map_getOr") [m, k, d] pos = .ret d w
+  /-- A key that is not there: `map_at` fails. -/
+  at_miss : ∀ w m k pos, find w m k = 0 → ∃ w', call w (some "map_at") [m, k] pos = .thrown w'
+  at_hit : ∀ w m k pos, find w m k ≠ 0 → call w (some "map_at") [m, k] pos = .ret (load w 8 (find w m k)) w
+  set_hit : ∀ w m k v pos, find w m k ≠ 0 → ∃ x, call w (some "map_set") [m, k, v] pos = .ret x (store w 8 (find w m k) v)
+
+def b2w (b : Bool) : W := if b then 1 else 0
+
+def Cond.eval (c : Cond) (a b : W) : Bool :=
+  match c with
+  | .eq => a == b | .ne => a != b | .lt => a.slt b | .le => a.sle b | .gt => b.slt a | .ge => b.sle a
+  | .ult => a.ult b | .uge => b.ule a
+
+/-- A condition on floats is false when one is NaN, except `ne`. -/
+def Cond.evalF (c : Cond) (r : FRel) : Bool :=
+  match c with
+  | .eq => r == .eq | .ne => r != .eq | .lt => r == .lt | .le => r == .lt || r == .eq
+  | .gt => r == .gt | .ge => r == .gt || r == .eq | .ult => false | .uge => false
+
+def mkFlags (n z c v : Bool) : W :=
+  (if n then 8 else 0) ||| (if z then 4 else 0) ||| (if c then 2 else 0) ||| (if v then 1 else 0)
+
+/-- ADDS: the flags of `AddWithCarry(x, y, 0)` in the ARM manual. -/
+def addFlags (a b : W) : W :=
+  let r := a + b
+  mkFlags r.msb (r == 0) ((a.zeroExtend 65 + b.zeroExtend 65).msb) (a.msb == b.msb && r.msb != a.msb)
+
+/-- SUBS and CMP: the flags of `AddWithCarry(x, NOT y, 1)`. -/
+def subFlags (a b : W) : W :=
+  let r := a - b
+  mkFlags r.msb (r == 0) ((a.zeroExtend 65 + (~~~b).zeroExtend 65 + 1).msb) (a.msb != b.msb && r.msb != a.msb)
+
+/-- FCMP: 1000 less, 0110 equal, 0010 greater, 0011 unordered. -/
+def relFlags : FRel → W | .lt => 8 | .eq => 6 | .gt => 2 | .un => 3
+
+/-- `ConditionHolds` of the ARM manual. -/
+def condHolds (code : Nat) (f : W) : Bool :=
+  let n := f.getLsbD 3; let z := f.getLsbD 2; let c := f.getLsbD 1; let v := f.getLsbD 0
+  match code with
+  | 0 => z | 1 => !z | 2 => c | 3 => !c | 4 => n | 5 => !n | 6 => v | 7 => !v
+  | 8 => c && !z | 9 => !(c && !z) | 10 => n == v | 11 => n != v | 12 => !z && n == v | 13 => !(!z && n == v)
+  | _ => true
+
+def smulh (a b : W) : W := ((a.signExtend 128 * b.signExtend 128).sshiftRight 64).truncate 64
+
+/-- SDIV: toward zero, x / 0 is 0, the smallest number by -1 is itself. -/
+def sdiv64 (a b : W) : W := if b = 0 then 0 else a.sdiv b
+
+def Env.e1 (E : Env) (o : Op1) (a : W) : W :=
+  match o with
+  | .not => ~~~a
+  | .flag c => b2w (condHolds c a)
+  | o => E.f1 o a
+
+def Env.e2 (E : Env) (o : Op2) (a b : W) : W :=
+  match o with
+  | .add => a + b | .sub => a - b | .mul => a * b | .smulh => smulh a b | .sdiv => sdiv64 a b
+  | .and => a &&& b | .or => a ||| b | .xor => a ^^^ b
+  | .shl => a <<< (b &&& 63) | .shr => a >>> (b &&& 63) | .sar => a.sshiftRight' (b &&& 63)
+  | .nzcvAdd => addFlags a b | .nzcvSub => subFlags a b | .nzcvF => relFlags (E.frel a b)
+  | .ovfAdd => b2w (a.saddOverflow b) | .ovfSub => b2w (a.ssubOverflow b) | .ovfMul => b2w (a.smulOverflow b)
+  | .cmp c => b2w (c.eval a b) | .fcmp c => b2w (c.evalF (E.frel a b))
+  | o => E.f2 o a b
+
+def Env.e3 (E : Env) (o : Op3) (a b c : W) : W :=
+  match o with
+  | .sel => if a ≠ 0 then b else c
+  | o => E.f3 o a b c
+
+/-- What the terms of one stretch between cut points speak about. -/
+structure Rho (E : Env) where
+  regs : Nat → W
+  res : List W
+  worlds : List E.World
+
+def Term.eval {E : Env} (ρ : Rho E) : Term → Option W
+  | .reg r => some (ρ.regs r)
+  | .res k => ρ.res[k]?
+  | .cst v => some v
+  | .sym s o => some (E.symAddr s + BitVec.ofInt 64 o)
+  | .page s o => some (E.pageAddr s o)
+  | .lo s o t => do some ((← t.eval ρ) - E.pageAddr s o + (E.symAddr s + BitVec.ofInt 64 o))
+  | .op1 o a => do some (E.e1 o (← a.eval ρ))
+  | .op2 o a b => do some (E.e2 o (← a.eval ρ) (← b.eval ρ))
+  | .op3 o a b c => do some (E.e3 o (← a.eval ρ) (← b.eval ρ) (← c.eval ρ))
+  | .load e size a => do some (E.load (← ρ.worlds[e]?) size (← a.eval ρ))
+  | .hdr e a => do some (E.hdr (← ρ.worlds[e]?) (← a.eval ρ))
+  | .find e m k => do some (E.find (← ρ.worlds[e]?) (← m.eval ρ) (← k.eval ρ))
+
+end Zepto
+/-! Values: the operations of the IR and of the processors on words of 64 bits, terms over them, and what they mean. -/

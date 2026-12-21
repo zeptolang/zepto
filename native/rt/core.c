@@ -77,7 +77,13 @@ void flushOut(void) {
     out_n = 0;
 }
 
+void (*rt_out_hook)(const u8 *p, i64 n);
+
 void rt_out(const u8 *p, i64 n) {
+    if (rt_out_hook) {
+        rt_out_hook(p, n);
+        return;
+    }
     if (n >= (i64)sizeof out_buf) {
         flushOut();
         write_all(1, p, n);
@@ -218,6 +224,7 @@ static bool gc_stats;
 void rt_gc_stats(void);
 
 _Noreturn void exit_(i64 code) {
+    if (rt_in_test) failf("exit(%d) was called in a test", code);
     flushOut();
     if (gc_stats) rt_gc_stats();
     sys_exit(code);
@@ -233,10 +240,12 @@ TryFrame *rt_route_frame;
 Str *rt_route_trace;
 u64 *rt_trace_stop;
 i64 rt_fail_status, rt_caught_status, rt_fail_has, rt_caught_has;
+i64 rt_fail_assert, rt_caught_assert;
 
 _Noreturn void fail(Str *msg) {
     TryFrame *f = rt_try_top;
     rt_caught_status = rt_fail_status, rt_caught_has = rt_fail_has, rt_fail_status = rt_fail_has = 0;
+    rt_caught_assert = rt_fail_assert, rt_fail_assert = 0;
     if (f) {
         if (f == rt_route_frame) rt_route_trace = trace(false, rt_trace_stop);
         rt_try_top = f->prev;
@@ -541,6 +550,10 @@ typedef struct ProgInfo {
 static ProgInfo prog;
 u8 *rt_stack_lo, *rt_stack_hi;
 
+void rt_globals_zero(void) {
+    if (prog.globals_end > prog.globals) memset(prog.globals, 0, (size_t)(prog.globals_end - prog.globals));
+}
+
 // trace gives "    at file:line in fn" for the calls that lead to the error, innermost first, as
 // rt.go does: the return addresses on the chain of frame records that the table knows, at most 8.
 // Without names it is runtime/web.go's zeptoTrace ("    at file:line"), up to the frame stop.
@@ -701,6 +714,7 @@ _Noreturn void rt_stack_overflow(void) {
         ovf_str.p = ovf_buf, ovf_str.len = overflow_trace(fp, 0, rt_trace_stop, false);
         rt_route_trace = &ovf_str;
         rt_fail_status = rt_fail_has = rt_caught_status = rt_caught_has = 0;
+        rt_fail_assert = rt_caught_assert = 0;
         rt_try_top = f->prev;
         static Str msg; // not initialized here: the image has no relocations (build.sh)
         msg.len = 14, msg.p = (const u8 *)"stack overflow";
@@ -739,6 +753,7 @@ __attribute__((used)) static void overflow_signal(i64 sig, u8 *info, u8 *uc) {
             ovf_str.p = ovf_buf, ovf_str.len = overflow_trace((u64 *)r[29], lr, rt_trace_stop, false);
             rt_route_trace = &ovf_str;
             rt_fail_status = rt_fail_has = rt_caught_status = rt_caught_has = 0;
+            rt_fail_assert = rt_caught_assert = 0;
             rt_try_top = f->prev;
             static Str msg; // not initialized here: the image has no relocations (build.sh)
             msg.len = 14, msg.p = (const u8 *)"stack overflow";
@@ -794,6 +809,50 @@ void rt_catch_overflow(void) {
         u64 act[3] = {handler, ret, (u64)(0x40 | 0x1) << 32};
         sys_darwin(46, 11, (i64)act, 0, 0, 0, 0);
         sys_darwin(46, 10, (i64)act, 0, 0, 0, 0);
+    }
+}
+
+TryFrame *rt_test_frame;
+volatile i64 rt_test_timed_out;
+
+__attribute__((used)) static void alrm_signal(i64 sig, u8 *info, u8 *uc) {
+    (void)sig;
+    (void)info;
+    TryFrame *f = rt_test_frame;
+    if (!f) return;
+    u64 *r = rt_os == 0 ? (u64 *)(uc + 184) : (u64 *)(*(u8 **)(uc + 48) + 16);
+    rt_test_frame = 0;
+    rt_test_timed_out = 1;
+    rt_route_frame = 0;
+    rt_fail_status = rt_fail_has = rt_caught_status = rt_caught_has = 0;
+    rt_fail_assert = rt_caught_assert = 0;
+    rt_try_top = f->prev;
+    static Str msg;
+    msg.len = 7, msg.p = (const u8 *)"timeout";
+    u64 unwind;
+    RT_ADDR(unwind, rt_unwind);
+    r[0] = (u64)f;
+    r[1] = (u64)&msg;
+    r[31] = f->sp;
+    r[32] = unwind;
+}
+
+static bool alrm_installed;
+
+void rt_catch_alrm(void) {
+    if (alrm_installed) return;
+    alrm_installed = true;
+    rt_catch_overflow();
+    u64 handler, ret;
+    RT_ADDR(handler, alrm_signal);
+    if (rt_os == 0) {
+        RT_LADDR(ret, linux_restorer);
+        u64 act[4] = {handler, 4 | 0x08000000 | 0x04000000, ret, 0};
+        sys_linux(134, 14, (i64)act, 0, 8, 0, 0);
+    } else {
+        RT_LADDR(ret, darwin_tramp);
+        u64 act[3] = {handler, ret, (u64)(0x40 | 0x1) << 32};
+        sys_darwin(46, 14, (i64)act, 0, 0, 0, 0);
     }
 }
 

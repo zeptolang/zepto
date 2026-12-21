@@ -27,9 +27,9 @@ type notYet struct{ what string }
 
 func unsupported(format string, a ...any) { panic(notYet{fmt.Sprintf(format, a...)}) }
 
-// nativeFlag takes --native out of the arguments of build, run and check; ZEPTO_NATIVE=1 means the same.
+// nativeFlag takes --native out of the arguments of build, run, check and test; ZEPTO_NATIVE=1 means the same.
 func nativeFlag(args []string) ([]string, bool) {
-	if len(args) == 0 || args[0] != "build" && args[0] != "run" && args[0] != "check" {
+	if len(args) == 0 || args[0] != "build" && args[0] != "run" && args[0] != "check" && args[0] != "test" {
 		return args, false
 	}
 	on := os.Getenv("ZEPTO_NATIVE") != "" && os.Getenv("ZEPTO_NATIVE") != "0"
@@ -48,8 +48,11 @@ func nativeFlag(args []string) ([]string, bool) {
 	return rest, on
 }
 
-// nativeMain is `zepto build|run|check --native FILE ...`. It returns the exit status.
+// nativeMain is `zepto build|run|check|test --native ...`. It returns the exit status.
 func nativeMain(args []string) int {
+	if len(args) > 0 && args[0] == "test" {
+		return nativeTestMain(args)
+	}
 	if len(args) < 2 {
 		fmt.Fprint(os.Stderr, usage)
 		return 2
@@ -325,6 +328,9 @@ func nativeLower(p *Program) *native.Module {
 	g.m.DataSym["routes"] = g.m.DataSym[routes] // what serve() passes to web_serve
 	everys := g.everys()
 	g.m.DataSym["everys"] = g.m.DataSym[everys]
+	if p.testing {
+		g.lowerTests()
+	}
 	for len(g.later) > 0 {
 		f := g.later[0]
 		g.later = g.later[1:]
@@ -355,6 +361,9 @@ func callsBuiltin(p *Program, name string) bool {
 	}
 	for _, r := range p.Routes {
 		look(r.Body)
+	}
+	for _, t := range p.Tests {
+		look(t.Body)
 	}
 	for _, d := range p.Everys {
 		look(d.X)
@@ -690,7 +699,7 @@ func (g *ngen) stmt(s Stmt) {
 		if s.own {
 			g.stmt(s.Call)
 		} else {
-			g.assert(s)
+			g.nativeAssert(s)
 		}
 	default:
 		unsupported("%T", s)
@@ -1423,6 +1432,9 @@ func (g *ngen) callExpr(e *Call) nval {
 		g.emit(ie)
 		g.rt("web_serve", nil, a[0].r, a[1].r, a[2].r, a[3].r, ir.Dst, ie.Dst)
 		return nval{native.NoReg, tyVoid}
+	}
+	if id != nil && id.Sym == nil && id.Name == "call" {
+		return g.callRoute(e)
 	}
 	if id != nil && id.Sym == nil && id.Name == "send" {
 		data := g.expr(e.argv[0])

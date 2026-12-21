@@ -137,7 +137,7 @@ struct Req {
     i64 nh;
     Str *host;
     Str *body;
-    bool big, bodyerr, inside, no_query;
+    bool big, bodyerr, inside, no_query, is_call;
     List *vars;    // names and values of the {parts} of the path
     List *qkeys, *qvals; // the query string: every key once, with its first value
     void *node;    // the JSON or form body, read once (json.c)
@@ -595,6 +595,7 @@ u64 web_request(Req *q, Desc *sd) {
         for (i64 i = 0; i < q->qkeys->len; i++) map_set(v, (u64)item(q->qkeys, i), (u64)item(q->qvals, i));
         u64 *r = rt_alloc(6 * 8, SCAN);
         Str *url = escaped_path(q->rawpath, q->path);
+        if (q->is_call) url = rt_cat(S("http://localhost"), url);
         if (q->rawquery->len) url = rt_cat(rt_cat(url, S("?")), q->rawquery);
         r[0] = (u64)q->method, r[1] = (u64)q->path, r[2] = (u64)url, r[3] = (u64)h, r[4] = (u64)v, r[5] = (u64)q->body;
         q->req = (u64)r;
@@ -761,6 +762,9 @@ struct Coro {
     bool stream_begun;
     bool stream_ended;
     bool client_gone;
+    bool in_call;
+    Buf call_stream;
+    i64 call_steps;
     // Every fields:
     EveryState *every;
     // Wait state:
@@ -936,17 +940,24 @@ static void stack_give(u8 *s) {
     }
 }
 
+static void err_log(Str *s) {
+    if (rt_err_log_hook) rt_err_log_hook(s->p, s->len);
+    else rt_write_all(2, s->p, s->len);
+}
+
 static Answer *attempt(Coro *co, Route *r, Req *q) {
     volatile Answer *a = 0;
     TryFrame f;
     TryFrame *saved = rt_route_frame;
+    u64 *saved_stop = rt_trace_stop;
     rt_route_frame = &f;
-    rt_trace_stop = __builtin_frame_address(0);
+    if (!co->in_call) rt_trace_stop = __builtin_frame_address(0);
     rt_route_trace = 0;
     rt_fail_status = 0;
     Str *msg = rt_try_enter(&f);
     if (!msg) {
         Answer *got = r->d->bind(q);
+        if (co->in_call && co->is_events && !strEq(q->method, S("HEAD"))) got->body = buf_done(&co->call_stream);
         if (!co->stream_begun && (got->status < 200 || got->status > 599)) {
             q->inside = true;
             failf("the status of an answer must be from 200 to 599, not %d", got->status);
@@ -955,16 +966,18 @@ static Answer *attempt(Coro *co, Route *r, Req *q) {
         a = got;
         rt_try_leave(&f);
         rt_route_frame = saved;
+        rt_trace_stop = saved_stop;
         return (Answer *)a;
     }
     rt_route_frame = saved;
+    rt_trace_stop = saved_stop;
     if (rt_tx_undo) rt_tx_undo();
-    if (co->stream_ended) return 0;
+    if (co->stream_ended) return co->in_call ? web_answer(200, S("text/event-stream"), buf_done(&co->call_stream), 0) : 0;
     if (co->stream_begun) {
         Str *line = rt_sprintf("%s %s: %s\n", q->method, q->path, msg);
-        rt_write_all(2, line->p, line->len);
-        if (rt_route_trace) rt_write_all(2, rt_route_trace->p, rt_route_trace->len);
-        return 0;
+        err_log(line);
+        if (rt_route_trace) err_log(rt_route_trace);
+        return co->in_call ? web_answer(200, S("text/event-stream"), buf_done(&co->call_stream), 0) : 0;
     }
     Answer *err;
     if (rt_caught_has) {
@@ -975,8 +988,8 @@ static Answer *attempt(Coro *co, Route *r, Req *q) {
         err = json_error(400, msg);
     } else {
         Str *line = rt_sprintf("%s %s: %s\n", q->method, q->path, msg);
-        rt_write_all(2, line->p, line->len);
-        if (rt_route_trace) rt_write_all(2, rt_route_trace->p, rt_route_trace->len);
+        err_log(line);
+        if (rt_route_trace) err_log(rt_route_trace);
         err = json_error(500, S("internal error"));
     }
     if (rt_tx_commit) err->wait = rt_tx_commit();
@@ -1316,6 +1329,15 @@ static bool stream_write_chunk(Coro *co, const u8 *p, i64 n) {
 }
 
 static void stream_step(Coro *co, const char *what, Str *payload, i64 sleep_ns) {
+    if (co->in_call) {
+        if (rt_tables_changing && rt_tables_changing() > 0)
+            failf("`%c` cannot run in the middle of a change to a row: compute the value first", what);
+        if (rt_tx_commit) rt_tx_commit();
+        co->stream_begun = true;
+        if (++co->call_steps > 100) stream_end(co);
+        if (payload) buf_str(&co->call_stream, payload);
+        return;
+    }
     if (rt_tables_changing && rt_tables_changing() > 0)
         failf("`%c` cannot run in the middle of a change to a row: compute the value first", what);
     i64 seq = rt_tx_commit ? rt_tx_commit() : 0;
@@ -1398,6 +1420,7 @@ void sleep_(f64 seconds) {
     }
     if (rt_in_route || coro_cur)
         failc("`sleep` would hold up all other requests: it works only in a route with the result `Events`, and outside of services");
+    if (rt_in_test) return;
     if (dur_ns <= 0) return;
     i64 end = rt_now() + dur_ns;
     for (;;) {
@@ -2955,8 +2978,11 @@ static void start_everys(Everys *es) {
 i64 file_exists(Str *path);
 void make_dir(Str *path);
 
+static Routes *call_routes_src;
+
 // serve_(port, data, max_body, host) with the routes and every blocks of the program
 void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *es) {
+    if (rt_in_test) failc("serve() does not run in a test: reach the routes with call(method, path)");
     conns = 0, nconns = capconns = 0;
     coro_all = 0, coro_cur = 0, ncoros = 0;
     everys_st = 0, neverys = 0;
@@ -2967,6 +2993,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
     start_everys(es);
     flushOut();
     prepare_routes(rs);
+    call_routes_src = rs;
     max_body = maxBody;
     poll_fd = L ? sc(20, 0, 0x80000, 0, 0, 0, 0, 0) : sc(0, 362, 0, 0, 0, 0, 0, 0);
     listen_on(port, host);
@@ -3179,4 +3206,157 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
     rt_wait_loop = saved_wait_loop;
     rt_gc_stack_del(&main_gc_stack);
     if (rt_data_close) rt_data_close();
+}
+
+// --- in-process call() for `zepto test` and programs that call routes directly ---
+
+Str *rt_go_quote(Str *s);
+
+void web_call_reset(void) {
+    coro_cur = 0;
+    rt_in_route = false;
+}
+
+static void call_set_header(Req *q, i64 *cap, Str *key, Str *val) {
+    Str *ck = canonical(key);
+    for (i64 i = 0; i < q->nh; i++) {
+        if (strEq(q->h[i].key, ck)) {
+            q->h[i].value = val;
+            return;
+        }
+    }
+    if (q->nh == *cap) {
+        i64 nc = *cap ? *cap * 2 : 8;
+        Header *nh = rt_alloc((u64)nc * sizeof(Header), SCAN);
+        if (q->nh > 0) memcpy(nh, q->h, (size_t)q->nh * sizeof(Header));
+        q->h = nh, *cap = nc;
+    }
+    q->h[q->nh].key = ck, q->h[q->nh].value = val, q->nh++;
+}
+
+static Str *trunc_body_300(Str *s) {
+    if (s->len <= 300) return s;
+    Buf b = {0};
+    const u8 *p = s->p;
+    for (i64 i = 0; i < 300;) {
+        u8 c = p[i];
+        if (c < 0x80) {
+            buf_add(&b, p + i, 1);
+            i++;
+            continue;
+        }
+        i64 need = c < 0xC2 ? 0 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : c < 0xF5 ? 4 : 0;
+        if (!need || i + need > 300) {
+            i++;
+            continue;
+        }
+        u8 lo = c == 0xE0 ? 0xA0 : c == 0xF0 ? 0x90 : 0x80;
+        u8 hi = c == 0xED ? 0x9F : c == 0xF4 ? 0x8F : 0xBF;
+        bool ok = p[i + 1] >= lo && p[i + 1] <= hi;
+        for (i64 k = 2; k < need && ok; k++) ok = p[i + k] >= 0x80 && p[i + k] <= 0xBF;
+        if (ok) {
+            buf_add(&b, p + i, need);
+            i += need;
+        } else {
+            i++;
+        }
+    }
+    buf_c(&b, "...");
+    return buf_done(&b);
+}
+
+Answer *web_call(Str *method, Str *path, Str *body, Str *kind, Str *token_s, void *headers, Routes *rs, Desc *sd) {
+    if (rt_in_route) failc("`call` cannot run a route while a route runs; call the function that both need");
+    bool bad = (method->len > 0 && !token(method)) || path->len == 0 || path->p[0] != '/';
+    for (i64 i = 0; i < path->len && !bad; i++)
+        if (path->p[i] < 0x20 || path->p[i] == 0x7f) bad = true;
+    Str *rp = 0, *rq = 0, *up = 0;
+    if (!bad) {
+        i64 hash = 0;
+        while (hash < path->len && path->p[hash] != '#') hash++;
+        i64 qm = 0;
+        while (qm < hash && path->p[qm] != '?') qm++;
+        rp = str_new(path->p, qm);
+        rq = qm < hash ? str_new(path->p + qm + 1, hash - qm - 1) : S("");
+        up = unescape(rp, false);
+        if (!up) bad = true;
+    }
+    if (bad) {
+        Str *both = rt_cat(rt_cat(method, S(" ")), path);
+        failf("call: %s is not a method and a path that starts with `/`", rt_go_quote(both));
+    }
+    if (rs && rs != call_routes_src) {
+        bool was = rt_arena_on;
+        rt_arena_on = false;
+        prepare_routes(rs);
+        call_routes_src = rs;
+        rt_arena_on = was;
+    }
+    Req *q = rt_alloc(sizeof(Req), SCAN);
+    q->method = method->len ? method : S("GET");
+    q->uri = path;
+    q->rawpath = escaped_path(rp, up);
+    q->path = up;
+    q->rawquery = rq;
+    q->proto = S("HTTP/1.1");
+    q->major = 1, q->minor = 1;
+    q->host = S("localhost");
+    q->is_call = true;
+    i64 hcap = 0;
+    if (kind && kind->len > 0) call_set_header(q, &hcap, S("Content-Type"), kind);
+    if (token_s && token_s->len > 0) call_set_header(q, &hcap, S("Authorization"), rt_cat(S("Bearer "), token_s));
+    if (headers) {
+        i64 n = *(i64 *)headers;
+        for (i64 i = 0, j; (j = map_next(headers, i, n)) >= 0; i = j + 1)
+            call_set_header(q, &hcap, (Str *)map_key(headers, j), (Str *)map_val(headers, j));
+    }
+    if (body && body->len > 1000000) {
+        q->big = true;
+        q->body = S("");
+    } else {
+        q->big = false;
+        q->body = body ? body : S("");
+    }
+    q->no_query = !parse_query(q);
+    if (rt_tx_commit) rt_tx_commit();
+    rt_last_call = rt_sprintf("%s %s (no answer yet)", method, path);
+
+    List *allow = 0;
+    Route *found = find_route(q, &allow);
+    Answer *a = 0;
+    if (!found) {
+        if (allow) {
+            a = json_error(405, S("this method is not allowed here"));
+            void *hm = map_new(sd, SCAN, SCAN);
+            map_set(hm, (u64)S("Allow"), (u64)str_join(S(", "), allow));
+            a->headers = hm;
+        } else {
+            a = json_error(404, S("not found"));
+        }
+    } else {
+        Coro co;
+        memset(&co, 0, sizeof co);
+        co.in_call = true;
+        Coro *saved_coro = coro_cur;
+        bool saved_in_route = rt_in_route;
+        coro_cur = &co;
+        rt_in_route = true;
+        a = attempt(&co, found, q);
+        rt_in_route = saved_in_route;
+        coro_cur = saved_coro;
+    }
+    if (!a || a->status < 200 || a->status > 599) a = json_error(500, S("internal error"));
+    if (!a->kind) a->kind = S("");
+    if (!a->body) a->body = S("");
+    if (a->status == 204 || a->status == 304 || strEq(q->method, S("HEAD"))) a->body = S("");
+    void *sent = map_new(sd, SCAN, SCAN);
+    if (a->headers) {
+        i64 n = *(i64 *)a->headers;
+        for (i64 i = 0, j; (j = map_next(a->headers, i, n)) >= 0; i = j + 1)
+            map_set(sent, (u64)canonical((Str *)map_key(a->headers, j)), map_val(a->headers, j));
+    }
+    a->headers = sent;
+    Str *shown = a->body->len > 0 ? trunc_body_300(a->body) : S("(no body)");
+    rt_last_call = rt_sprintf("%s %s -> %d %s", method, path, a->status, shown);
+    return a;
 }

@@ -36,6 +36,7 @@ fn rp_summary(p: RpProgram, r: RpReport) {
     for name, m in sorted(by.items(), key=kv => kv[0]) {
         print(f"  {name:<40} " + ", ".join([f"{n} x {what}" for what, n in sorted(m.items(), key=kv => kv[0])]))
     }
+    if r.damaged > 0 { print(f"The recording is damaged at byte {r.damaged} of a log: what stands behind it was not read. Later logs can be played by themselves.") }
     if r.begins > 0 {
         let globals: [str] = []
         for s in p.prog.lets {

@@ -40,6 +40,7 @@ struct RpLine {
     end: int = -1
     unanswered: int = 0
     stopped: int = 0
+    damaged: int = 0
 }
 
 struct RpRun {
@@ -75,6 +76,7 @@ struct RpReport {
     what: str = ""
     ended: bool = false
     stopped: bool = false
+    damaged: int = 0  # the place in the last log, or 0
 }
 
 fn rp_read(path: str) -> RpReport {
@@ -132,6 +134,7 @@ fn rp_read(path: str) -> RpReport {
         } elif l.end >= 0 {
             r.ended = true
             r.stopped = l.stopped != 0
+            r.damaged = l.damaged
         } elif l.sent >= 0 {
             let x = run(l.sent)
             x.parts.append(l.hash)

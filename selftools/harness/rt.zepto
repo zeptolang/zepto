@@ -40,7 +40,8 @@ fn zx_on_hash_password_(p: str) -> str {
     return "$zxpw$" + p
 }
 
-fn zx_on_check_password_(p: str, hash: str) -> bool {
+fn zx_on_check_password_(p: str, hash: str?) -> bool {
+    if hash == none { return false }  # the runtime spends the time of a real check, a test need not
     if not hash.startswith("$zxpw$") { return false }
     return zx_on_strEq(p, hash[6:])
 }
@@ -217,7 +218,7 @@ fn zx_on_remove_file(path: str) {
 fn zx_on_make_executable(path: str) {}
 
 # Another server answers as the step says: with data that fits, not at all, with an error, or with nonsense.
-fn zx_on_fetch_(url: str, method: str, body: str, headers: {str: str}, timeout: float) -> int {
+fn zx_on_fetch_(url: str, method: str, body: str, headers: {str: str}, timeout: float, public: bool) -> int {
     let z = zx_state()
     z.fetched += 1
     if url.startswith("http") {
@@ -231,7 +232,7 @@ fn zx_on_fetch_(url: str, method: str, body: str, headers: {str: str}, timeout: 
             fail(f"fetch {url}: connection refused")
         }
     }
-    return zx_rt_fetch_(url, method, body, headers, timeout)
+    return zx_rt_fetch_(url, method, body, headers, timeout, public)
 }
 
 fn zx_on_table_get(d: int, id: int) -> int {

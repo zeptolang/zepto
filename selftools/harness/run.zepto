@@ -79,6 +79,15 @@ fn zx_row_text(z: Zx, t: int, row: int) -> str {
     return zx_rt_json_write(zx_peek(z.decls[t] + 32), row, 0)
 }
 
+# zx_stored takes the mark JNode.request from a value and all in it: a stored number may be larger than one in a request.
+fn zx_stored(node: int) {
+    zx_poke1(node + 64, 0)
+    let parts = zx_peek(node + 32)
+    for i in range(zx_peek(node + 16)) {
+        zx_stored(zx_peek(parts + 8 * i))
+    }
+}
+
 # zx_restart does what a stop and a start of the program do: the variables get their first values again, and
 # the rows are read back from the text that is stored of them.
 fn zx_restart(z: Zx) {
@@ -93,7 +102,7 @@ fn zx_restart(z: Zx) {
     for t, k in enumerate(kept) {
         for text in k.0 {
             let node = zx_rt_json_request(text, 0, 0, 0)
-            zx_poke1(node + 64, 0)  # JNode.request: a stored number may be larger than one in a request
+            zx_stored(node)
             zx_rt_table_load(z.decls[t], node)
         }
         zx_rt_table_set_last(z.decls[t], k.1)

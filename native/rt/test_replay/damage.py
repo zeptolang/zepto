@@ -13,7 +13,8 @@ app = w + "/app"; subprocess.run([A.zc, "build", here + "/torture", "-o", app, "
 PW = "Correct-Horse-7battery"; import socket
 def port():
     s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close(); return p
-def serve(rec, data, n, mb="4", between=None, size=1500):
+def serve(rec, data, n, mb="4", between=None, size=1500, before=None):
+    if before: before()
     p = port(); srv = subprocess.Popen([app, str(p), data, "http://127.0.0.1:1"], env={"ZEPTO_RECORD": rec, "ZEPTO_RECORD_MB": mb, "PASSWORD_MIN_LENGTH": "8", "SERVICE_PASSWORD": "Env-Pass-9"}, cwd=w, stdout=subprocess.DEVNULL, stderr=open(rec.replace("/", "_").join((w + "/", ".err")), "w"))
     atexit.register(lambda: srv.poll() is None and srv.kill()) # a check that fails must not leave it behind
     for _ in range(400):
@@ -39,6 +40,9 @@ def play(rec, first, key=None, prog=app):
 
 def locked(): os.chmod(w + "/rec4", 0o500)
 side = futures.ThreadPoolExecutor(3) # services that run beside the rest
+def stuck(): # a log that cannot be deleted (a folder has its name), and a state whose log is gone
+    os.makedirs(w + "/rec7/000001.zrec"); [open(f"{w}/rec7/{n}.tables", "w").write("{}\n") for n in ("000001", "000002")]
+s7 = side.submit(serve, w + "/rec7", w + "/data7", 3000, size=19000, before=stuck)
 s4, s5, s6 = side.submit(serve, w + "/rec4", w + "/data4", 4000, between=locked), side.submit(serve, w + "/rec5", w + "/data5", 3000, size=19000), side.submit(serve, w + "/no/such/folder/rec", w + "/data6", 5)
 rec = w + "/rec"; n, err, tok = serve(rec, w + "/data", 2600); logs = sorted(os.path.basename(p)[:6] for p in glob.glob(rec + "/*.zrec"))
 check(n == 2600, "all requests answered", n); check(len(logs) >= 2, "more than one log", logs)
@@ -84,5 +88,7 @@ subprocess.run([A.zc, "build", src, "-o", w + "/app2", "--rt", rt + "/rt_arm64.e
 n, err, _ = s4.result(); os.chmod(w + "/rec4", 0o700); check(n == 4000 and "recording stopped" in err and "goes on" in err, "a folder that cannot be written any more", (n, [l for l in err.split("\n") if "record" in l]))
 n, err, _ = s5.result(); size = sum(os.path.getsize(p) for p in glob.glob(w + "/rec5/*.zrec")); check(n == 3000 and size <= 4.5 * (1 << 20), "the limit of the folder", (n, size))
 first = min(os.path.basename(p)[:6] for p in glob.glob(w + "/rec5/*.zrec")); check(first != "000001", "the oldest logs are gone", first); check(sorted(os.path.basename(p)[:6] for p in glob.glob(w + "/rec5/*.zrec")) == sorted(os.path.basename(p)[:6] for p in glob.glob(w + "/rec5/*.tables")) or first == "000001", "each log has its state")
+s7.result(); left = sorted(os.listdir(w + "/rec7")) # the log goes first and its state after it: a kill between the two leaves no log without its state
+check("000001.tables" in left and "000002.tables" not in left and "000003.zrec" not in left and "000003.tables" not in left, "a state goes only after its log", left)
 n, err, _ = s6.result(); print("a folder in a folder that is not there:", err.strip().split("\n")[0])
 shutil.rmtree(w); print("DAMAGE FAILED" if bad else "DAMAGE OK"); sys.exit(bad > 0)

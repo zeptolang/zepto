@@ -981,6 +981,7 @@ static Answer *attempt(Coro *co, Route *r, Req *q) {
     }
     if (co->stream_begun) {
         Str *line = rt_sprintf("%s %s: %s\n", q->method, q->path, msg);
+        if (rec_run) rec_failed(msg);
         err_log(line);
         if (rt_route_trace) err_log(rt_route_trace);
         return co->in_call ? web_answer(200, S("text/event-stream"), buf_done(&co->call_stream), 0) : 0;
@@ -994,6 +995,7 @@ static Answer *attempt(Coro *co, Route *r, Req *q) {
         err = json_error(400, msg);
     } else {
         Str *line = rt_sprintf("%s %s: %s\n", q->method, q->path, msg);
+        if (rec_run) rec_failed(msg);
         err_log(line);
         if (rt_route_trace) err_log(rt_route_trace);
         err = json_error(500, S("internal error"));

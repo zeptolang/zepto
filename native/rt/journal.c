@@ -833,6 +833,7 @@ i64 journal_write(JournalLine *l) {
     bool was = journal.broken;
     if (was && !cut_file(journal.size)) return -2;
     buf_c(&l->b, "]\n");
+    if (rec_run) rec_wrote(l->b.p, l->b.n);
     i64 r = write_fully(journal.fd, l->b.p, l->b.n);
     Str *e = r < 0 ? path_error("write", journal.path, r) : 0;
     if (!e && was) e = sync_file(journal.fd, journal.path); // the disk must prove that it holds data again

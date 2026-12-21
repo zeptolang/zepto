@@ -1038,6 +1038,11 @@ static void play_start(Str *log) {
     }
     pl.end = pl.nev;
     rec_run = 1;
+    Buf b = {0};
+    buf_c(&b, "{");
+    say_num(&b, "begins", pl.first), say_num(&b, "log", pl.log);
+    buf_c(&b, "}");
+    say(&b);
 }
 
 _Noreturn void play_differs(i64 rec, Str *what) {
@@ -1133,12 +1138,42 @@ void rec_text(int kind, Str *s) {
     end();
 }
 
+extern Str *rt_route_trace; // core.c: the lines "    at file:line" of the failure
+
+// {"what": run, "is": value, "k1": "s1", ...}
+static void fact(const char *what, i64 is, const char *k1, Str *s1, const char *k2, Str *s2, const char *k3, Str *s3) {
+    Buf b = {0};
+    buf_c(&b, "{");
+    say_num(&b, what, rec_run - 1), say_num(&b, "is", is);
+    if (k1) say_str(&b, k1, s1);
+    if (k2) say_str(&b, k2, s2);
+    if (k3) say_str(&b, k3, s3);
+    buf_c(&b, "}");
+    say(&b);
+}
+
 Str *rec_known(int kind) {
     if (rec_on != REC_PLAY) return 0;
     Ev *e = take(kind);
     if (!e) return 0;
     In in = in_of(e);
-    return rstr(&in);
+    Str *s = rstr(&in);
+    if (kind == REC_CHECK && shown(rec_run)) fact("checked", s->p[0] == '1', 0, 0, 0, 0, 0, 0);
+    return s;
+}
+
+void rec_failed(Str *why) {
+    if (rec_on == REC_PLAY) fact("failed", 0, "why", why, "trace", rt_route_trace ? rt_route_trace : S(""), 0, 0);
+}
+
+void rec_wrote(const u8 *line, i64 n) {
+    if (rec_on != REC_PLAY || rec_run < 2) return;
+    Buf b = {0};
+    buf_c(&b, "{");
+    say_num(&b, "wrote", rec_run - 1), say_hash(&b, "hash", rec_hash(line, n));
+    if (pl.loose || shown(rec_run)) say_str(&b, "line", str_new(line, n - 1));
+    buf_c(&b, "}");
+    say(&b);
 }
 
 Str *rec_token(i64 n) {
@@ -1398,7 +1433,14 @@ static Response *play_fetch(Str *url, Str *method, Str *body) {
     }
     in = in_of(e);
     rnum(&in), rnum(&in);
-    if (!rnum(&in)) fail(rstr(&in));
+    bool ok = rnum(&in);
+    if (!ok || shown(rec_run)) {
+        In told = in;
+        i64 status = ok ? (i64)rnum(&told) : 0;
+        Str *type = rstr(&told);
+        fact("fetched", status, "url", bare_url(url), ok ? "type" : "error", type, ok ? "body" : 0, ok ? rstr(&told) : 0);
+    }
+    if (!ok) fail(rstr(&in));
     static const Desc str_desc = {K_STR, 0};
     Response *r = rt_alloc(sizeof(Response), SCAN);
     r->status = (i64)rnum(&in), r->type = rstr(&in), r->body = rstr(&in);
@@ -1585,12 +1627,12 @@ void rec_done(i64 rec, Str *why, bool every) {
         end();
     }
     if (rec_on == REC_PLAY) {
+        if (why && every) rec_failed(why);
         if (!pl.loose && rec > 1) take(K_DONE);
         if (every || pl.sent_n) {
             Buf b = {0};
             buf_c(&b, "{");
             say_num(&b, "done", rec - 1), say_num(&b, "ok", why == 0);
-            if (why) say_str(&b, "why", why);
             buf_c(&b, "}");
             say(&b);
         }
@@ -1723,7 +1765,14 @@ void play_next(PlayStep *s) {
             rnum(&in), rnum(&in);
             s->run = e->run;
             s->kind = e->kind == K_REQ ? PLAY_REQ : e->kind == K_EVERY ? PLAY_EVERY : PLAY_RESUME;
-            if (e->kind == K_EVERY) s->index = (i64)rnum(&in);
+            if (e->kind == K_EVERY) {
+                s->index = (i64)rnum(&in);
+                Buf b = {0};
+                buf_c(&b, "{");
+                say_num(&b, "every", e->run - 1), say_num(&b, "index", s->index), say_num(&b, "ms", e->ms);
+                buf_c(&b, "}");
+                say(&b);
+            }
             if (e->kind == K_REQ) {
                 rnum(&in), s->flags = (i64)rnum(&in), s->nhead = (i64)rnum(&in), s->nbody = (i64)rnum(&in);
                 s->head = in.p, s->body = in.p + s->nhead;

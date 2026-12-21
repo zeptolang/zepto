@@ -26,6 +26,8 @@ void rec_time(i64 *s, i64 *ns);           // what the clock gave; played back: w
 Str *rec_known(int kind);                 // played back: the recorded text; recording: 0
 Str *rec_token(i64 n);                    // the same for random_token(n)
 void rec_text(int kind, Str *s);          // recording: keeps the text
+void rec_failed(Str *why);                // played back: a run failed for a reason that nobody caught
+void rec_wrote(const u8 *line, i64 n);    // played back: a line went to the data file
 Str *rec_sha(Str *s, Str *sum);           // before sha256 with sum 0: the recorded sum, or 0; after it with the sum
 bool rec_env(Str *name, Str **v);         // played back: true, and the value
 void rec_env_put(Str *name, Str *v);

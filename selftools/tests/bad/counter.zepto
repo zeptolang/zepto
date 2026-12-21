@@ -1,0 +1,42 @@
+# expect: CHECK  DELETE /bookings/{id} brings Event.booked and the number of Booking rows apart
+# expect: CHECK  POST /tables/{id}/guests takes the number of Guest rows over Table.seats
+table Event { title: str(1..20), booked: int }
+table Booking { event_id: Event.id cascade, name: str(1..20) }
+table Table { label: str(1..20), seats: int(1..5) }
+table Guest { table_id: Table.id cascade, name: str(1..20) }
+
+struct NewEvent { title: str(1..20) }
+struct NewTable { label: str(1..20), seats: int(1..5) }
+struct Name { name: str(1..20) }
+
+fn find_event(id: int) -> Event { return Event.get(id) ?? fail(404, "no such event") }
+
+fn find_booking(id: int) -> Booking { return Booking.get(id) ?? fail(404, "no such booking") }
+
+fn find_table(id: int) -> Table { return Table.get(id) ?? fail(404, "no such table") }
+
+route POST "/events" (body: NewEvent) -> 201 Event {
+    return Event.add(title=body.title, booked=0)
+}
+
+route POST "/events/{id}/bookings" (e: Event = find_event, body: Name) -> 201 Booking {
+    e.booked += 1
+    return Booking.add(event_id=e.id, name=body.name)
+}
+
+route DELETE "/bookings/{id}" (b: Booking = find_booking) {
+    b.delete()
+}
+
+route POST "/tables" (body: NewTable) -> 201 Table {
+    return Table.add(label=body.label, seats=body.seats)
+}
+
+route POST "/tables/{id}/guests" (t: Table = find_table, body: Name) -> 201 Guest {
+    if len(Guest.all(table_id=t.id)) > t.seats { fail(409, "the table is full") }
+    return Guest.add(table_id=t.id, name=body.name)
+}
+
+fn main() {
+    serve(port=8080, data="data")
+}

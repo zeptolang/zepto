@@ -243,11 +243,11 @@ fn zx_try_list(z: Zx, i: int, path: [ZxArg], creds: [ZxCred]) -> [ZxOff] {
             let right = [zx_write(y) for y in whole if zx_plain(zx_field(y, n) ?? ZNull) == text]
             let missing = len([y for y in whole if zx_plain(zx_field(y, n) ?? ZNull) == text]) - (len(part) - len(other))
             if len(other) > 0 and (len(t.values) > 0 or t.k != "str" or text.lower() not in zx_plain(zx_field(other[0], n) ?? ZNull).lower()) {
-                out.append(ZxOff(f"filter {i} {n}", f"{name} gives rows with another {n} for {n}={text}", f"one has {zx_write(zx_field(other[0], n) ?? ZNull)}", args, zx_expect(z, i, right)))
+                out.append(ZxOff(f"filter {i} {n}", if len(part) == len(whole) { f"{name} ignores its filter {n}" } else { f"{name} gives rows with another {n} than the filter asks for" }, f"for {n}={text} one has {zx_write(zx_field(other[0], n) ?? ZNull)}", args, zx_expect(z, i, right)))
                 break
             }
             if missing > 0 {
-                out.append(ZxOff(f"filter {i} {n}", f"{name} leaves out {missing} rows with {n}={text}", "without the filter they are there", args, zx_expect(z, i, right)))
+                out.append(ZxOff(f"filter {i} {n}", f"{name} leaves out rows that its filter {n} asks for", f"{missing} with {n}={text} are there without the filter", args, zx_expect(z, i, right)))
                 break
             }
         }
@@ -348,15 +348,25 @@ fn zx_lists(z: Zx) {
         }
     }
     if len(lists) == 0 { return }
-    let entries = zx_sample(z, 160)
     let tries: {int: int} = {}
-    for i in lists {
-        for e in z.good[i] {
-            entries.append(e)
+    for turn in range(40 * len(lists)) {
+        # a state with some more rows of what one of the lists reads
+        let aim = lists[turn % len(lists)]
+        let e = if len(z.good[aim]) > 0 and z.chance(50) {
+            z.good[aim][z.rnd(len(z.good[aim]))]
+        } else {
+            z.corpus[z.rnd(len(z.corpus))]
         }
-    }
-    for e in entries {
         if not zx_replay(z, e.steps) { continue }
+        let more = [k for k, r in enumerate(z.m.routes) if any([t in z.m.routes[aim].reads for t in r.adds])]
+        for _ in range(3 + z.rnd(9)) {
+            if len(more) == 0 or len(z.steps) > 40 { break }
+            let k = more[z.rnd(len(more))]
+            if zx_exec(z, zx_make(z, if zx_missing(z, k) == -1 { k } else { zx_pick(z, k) })) == none {
+                break
+            }
+        }
+        e = ZxEntry(z.steps[:])
         for i in lists {
             if tries.get(i, 0) > 40 { continue }
             # the login and the path of the last request of this route here, or of a good one

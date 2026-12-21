@@ -1,0 +1,70 @@
+# A program without mistakes that the tools know: they must stay silent.
+table User { name: str(2..20) unique, password: str }
+table Session { hash: str unique, user_id: User.id cascade }
+table Poll { owner_id: User.id cascade, title: str(1..100), closes: str, votes: int }
+table Vote { poll_id: Poll.id cascade, user_id: User.id cascade, yes: bool, unique(poll_id, user_id) }
+
+struct Login { name: str(2..20), password: str(6..50) }
+struct Token { token: str }
+struct NewPoll { title: str(1..100), closes: str(date) }
+struct NewVote { yes: bool }
+
+fn auth(req: Request) -> User {
+    let s = Session.find(hash=sha256(req.bearer())) ?? fail(401, "log in first")
+    return User.get(s.user_id)!
+}
+
+fn find_poll(id: int) -> Poll { return Poll.get(id) ?? fail(404, "no such poll") }
+
+fn own(me: User, p: Poll) -> Poll {
+    if p.owner_id != me.id { fail(403, "not your poll") }
+    return p
+}
+
+route POST "/users" (body: Login) -> 201 {str: int} {
+    if User.find(name=body.name) != none { fail(409, "this name is taken") }
+    return {"id": User.add(name=body.name, password=hash_password(body.password)).id}
+}
+
+route POST "/login" (body: Login) -> Token {
+    let u = User.find(name=body.name)
+    if u == none or not check_password(body.password, u.password) { fail(401, "wrong name or password") }
+    let t = random_token()
+    Session.add(hash=sha256(t), user_id=u.id)
+    return Token(t)
+}
+
+route POST "/polls" (me: User = auth, body: NewPoll) -> 201 Poll {
+    if body.closes < today() { fail(400, "closes must not be in the past") }
+    return Poll.add(owner_id=me.id, title=body.title, closes=body.closes, votes=0)
+}
+
+route GET "/polls" (limit: int(1..50) = 20, offset: int(0..100000) = 0) -> [Poll] {
+    return Poll.all()[offset:offset + limit]
+}
+
+route GET "/polls/{id}" (p: Poll = find_poll) -> Poll {
+    return p
+}
+
+route PATCH "/polls/{id}" (me: User = auth, p: Poll = find_poll, mine: Poll = own, body: NewPoll) -> Poll {
+    if body.closes < today() { fail(400, "closes must not be in the past") }
+    p.title = body.title
+    p.closes = body.closes
+    return p
+}
+
+route DELETE "/polls/{id}" (me: User = auth, p: Poll = find_poll, mine: Poll = own) {
+    p.delete()
+}
+
+route POST "/polls/{id}/votes" (me: User = auth, p: Poll = find_poll, body: NewVote) -> 201 Vote {
+    if p.closes < today() { fail(409, "this poll is closed") }
+    if Vote.find(poll_id=p.id, user_id=me.id) != none { fail(409, "you have voted already") }
+    p.votes += 1
+    return Vote.add(poll_id=p.id, user_id=me.id, yes=body.yes)
+}
+
+fn main() {
+    serve(port=8080, data="data")
+}

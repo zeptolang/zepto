@@ -97,6 +97,7 @@ struct Zx {
     inside: bool = false
     log: str = ""
     ticks: int = 0
+    endless: bool = false  # the route of this request has a loop that does not end: no need to wait as long again
     most_ticks: int = 3000000
     files: {str: str} = {}
     gone: {str} = set()

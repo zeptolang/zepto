@@ -199,11 +199,14 @@ fn zx_step(z: Zx, st: ZxStep) -> ZxRes? {
     let fresh = zx_new_parts(z)
     if res.ok() {
         z.ok_count[st.route] += 1
+        # some with an id of a row in the path, some without
         let g = z.good[st.route]
-        if len(g) < 4 {
+        let row = zx_names_row(st)
+        let same = [k for k, e in enumerate(g) if zx_names_row(e.steps[len(e.steps) - 1]) == row]
+        if len(same) < 3 {
             g.append(ZxEntry(z.steps[:]))
         } else {
-            let k = z.rnd(4)
+            let k = same[z.rnd(len(same))]
             if len(z.steps) < len(g[k].steps) { g[k] = ZxEntry(z.steps[:]) }
         }
     }
@@ -235,10 +238,29 @@ fn zx_step(z: Zx, st: ZxStep) -> ZxRes? {
         if b.key in z.found { continue }
         z.found.add(b.key)
         let key = b.key
-        zx_report(z, ZxFind(b.level, b.kind, b.key, b.title, b.more, z.steps[:], b.want, (z2: Zx, steps: [ZxStep], rs: [ZxRes]) => any([x.key == key for x in zx_judge(z2, steps[len(steps) - 1], rs[len(rs) - 1])])))
+        let f = ZxFind(b.level, b.kind, b.key, b.title, b.more, z.steps[:], b.want, (z2: Zx, steps: [ZxStep], rs: [ZxRes]) => true)
+        f.again = (z2: Zx, steps: [ZxStep], rs: [ZxRes]) => {
+            for x in zx_judge(z2, steps[len(steps) - 1], rs[len(rs) - 1]) {
+                if x.key == key {
+                    f.title = x.title
+                    f.more = x.more
+                    f.want = x.want
+                    return true
+                }
+            }
+            return false
+        }
+        zx_report(z, f)
         return none
     }
     return res
+}
+
+fn zx_names_row(st: ZxStep) -> bool {
+    return any([match a.v {
+        ZRow(_, _, _) => a.from == "path"
+        _ => false
+    } for a in st.args])
 }
 
 # zx_repair sends the request again with the text that the program compared a sent text with.

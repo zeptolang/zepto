@@ -119,7 +119,7 @@ fn zx_judge(z: Zx, st: ZxStep, res: ZxRes) -> [ZxBad] {
     if res.log != "" {
         let msg, at = zx_where(z, res.log)
         if msg == "a loop does not end" {
-            out.append(ZxBad(0, "endless", f"endless {st.route}", f"{name} does not end", [f"at {at}: a loop ran {z.most_ticks} times"], "r.status != 500"))
+            out.append(ZxBad(0, "endless", f"endless {st.route}", f"{name} does not end", [f"at {at}: a loop ran {z.most_ticks} times", "do not run this test as it is: it does not end"], ""))
         } elif res.fetched > 0 and st.net != 0 {
             out.append(ZxBad(1, "fetch", f"fetch {st.route}", f"{name} answers 500 when the other server {["", "cannot be reached", "answers with an error", "answers with something unexpected"][st.net]}", [f"at {at}: {msg}"], "r.status != 500"))
         } else {

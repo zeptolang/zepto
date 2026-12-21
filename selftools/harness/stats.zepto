@@ -142,7 +142,7 @@ fn zx_count(z: Zx, st: ZxStep, res: ZxRes) {
                 z.stored[key] = q
             }
             let elsewhere = is != sent and any([zx_col_text(z, x, f.name) == sent for x in res.touched])
-            if zx_alike(is, sent) or elsewhere or is.startswith("$zxpw$") or len(is) == 64 {
+            if not (t.what == "change" and is == of) and zx_alike(is, sent) or elsewhere or is.startswith("$zxpw$") or len(is) == 64 {
                 q.same += 1
             } else {
                 q.other += 1

@@ -318,7 +318,9 @@ fn zx_on_exit_(code: int) {
 fn zx_tick() {
     let z = zx_state()
     z.ticks += 1
-    if z.ticks > z.most_ticks and z.busy { fail("a loop does not end") }
+    if z.ticks > z.most_ticks and z.busy or z.ticks > 50000 and z.busy and z.endless {
+        fail("a loop does not end")
+    }
 }
 
 # Files are kept in memory: explore changes nothing on the disk.

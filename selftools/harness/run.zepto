@@ -225,6 +225,7 @@ fn zx_exec(z: Zx, st: ZxStep) -> ZxRes? {
     z.ticks = 0
     z.fetched = 0
     z.net = st.net
+    z.endless = f"endless {st.route}" in z.found
     if r.fetches { z.net_body = zx_net_body(z, st.uid) }
     z.busy = true
     let a = 0

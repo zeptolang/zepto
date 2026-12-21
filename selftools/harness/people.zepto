@@ -259,6 +259,18 @@ fn zx_look_at(z: Zx, i: int) -> ZxWho {
             }
         }
         # an id that no row has
+        if made == none and w.missing == 0 {
+            for a in st.args {
+                let n = parse_int(zx_plain(a.v))
+                if a.from != "path" or n == none { continue }
+                for c, times in (z.links.get(zx_slot(i, "path", a.name, [])) ?? {}).items() {
+                    if c % 1000 == 0 and times >= 3 and zx_rt_table_row(z.decls[c // 1000], n) == 0 and not any([t.id == n for t in res.touched]) {
+                        w.missing = res.status
+                        w.missing_at = e.steps
+                    }
+                }
+            }
+        }
         if made != none {
             let args = [match a.v {
                 ZRow(_, _, _) => if a.from == "path" {

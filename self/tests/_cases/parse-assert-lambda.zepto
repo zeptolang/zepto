@@ -1,0 +1,6 @@
+fn main() {
+    assert [x for x in [1] if (y => y > 0)(x)] == [1]
+    assert {
+        1: 2
+    }[1] == 2
+}

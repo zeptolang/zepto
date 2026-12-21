@@ -1,0 +1,31 @@
+struct Part {
+    name: str
+    qty: int = 0
+    tags: [str] = []
+    subs: [Sub] = []
+
+    fn bump(self) { self.qty += 1 }
+    fn show(self) -> str { return f"{self.name} {self.qty}" }
+    fn take(self) -> int {
+        self.qty -= 1
+        return self.qty
+    }
+}
+struct Sub { n: int }
+table Box { parts: [Part] = [], one: Part?, by: {str: Part} = {}, nums: [int] = [] }
+fn first(b: Box) -> Part { return b.parts[0] }
+fn maybe(b: Box, i: int) -> Part? {
+    if i >= len(b.parts) { return none }
+    let p = b.parts[i]
+    return p
+}
+fn raise(p: Part) { p.qty = p.qty + 1 }
+fn pick(b: Box, all: [Part]) -> Part {
+    if len(all) > 0 { return all[0] }
+    return b.parts[0]
+}
+fn work(b: Box) {
+    let p = b.by.get("x")!
+    p.qty = 7
+}
+fn main() { }

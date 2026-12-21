@@ -1,0 +1,10 @@
+table User { name: str }
+table Poll { t: str }
+struct Part { n: int = 0 }
+fn auth(req: Request) -> User { return User.get(1)! }
+fn own(me: User, id: int) -> Poll { return Poll.get(id)! }
+
+
+
+route GET "/a/{id}" (me: User = auth, p: Poll = own) -> str { return "" }
+fn main() { serve(port=8000, data="d") }

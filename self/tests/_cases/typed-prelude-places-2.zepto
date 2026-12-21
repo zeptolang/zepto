@@ -1,0 +1,10 @@
+table User { name: str }
+table Poll { owner_id: int, title: str, tags: [str] = [], parts: [Part] = [] }
+struct Part { n: int = 0 }
+fn auth(req: Request) -> User { return User.find(name=req.bearer()) ?? fail(401, "who") }
+
+fn own(me: User, id: int) -> Poll { return Poll.get(id) ?? fail(404, "no") }
+fn first_part(p: Poll) -> Part { return p.parts[0] }
+fn label(part: Part, me: User) -> str { return f"{part.n} {me.name}" }
+route GET "/a/{id}" (me: User = auth, p: Poll = own, part: Part = first_part, l: str = label) -> str { return l }
+fn main() { serve(port=8000, data="d") }

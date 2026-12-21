@@ -1,0 +1,1 @@
+enum A { B(int, name: str), C(x: [int] = []), D }

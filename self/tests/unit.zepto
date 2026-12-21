@@ -1,0 +1,151 @@
+# Unit tests of the front end: zepto test self. The comparison with the Go compiler on whole programs is
+# self/tests/diff.sh.
+
+fn kinds(src: str) -> str {
+    return " ".join([kind_name(t.kind) + ":" + t.text for t in lex(src, Pos(1, 1)).toks if t.kind != TEOF])
+}
+
+# error_of runs f and returns the syntax error it stopped with, as "line:col message", or "".
+fn error_of(f: fn()) -> str {
+    try {
+        f()
+    } catch e {
+        let d = syntax_error
+        if d == none { return "runtime error: " + e }
+        syntax_error = none
+        return f"{d.pos.line}:{d.pos.col} {d.msg}"
+    }
+    return ""
+}
+
+fn tree(src: str) -> str {
+    let out: [str] = []
+    dump_program(out, parse(src))
+    return "".join(out)
+}
+
+fn errors(src: str) -> [str] {
+    let d = check_program(parse(src), [Source("t.zepto", src)], false, src, (name: str) => "")
+    return [f"{r.pos.line}:{r.pos.col} {r.msg}" for r in sorted(d.list, key=r => (r.pos.line, r.pos.col))]
+}
+
+test "the lexer tells keywords, names, numbers and operators apart" {
+    assert kinds("let x = 1_000 + 2.5e3 ** y.0") == "keyword:let ident:x op:= int:1000 op:+ float:2.5e3 op:** ident:y op:. int:0"
+    assert kinds("a //= b; c") == "ident:a op://= ident:b nl:; ident:c"
+    assert kinds("x.if") == "ident:x op:. ident:if", "a name after a dot is never a keyword"
+}
+
+test "the lexer decodes strings and keeps the parts of f-strings" {
+    let toks = lex("\"a\\tb\\u{e9}\" f\"{x:>{w}} {{\"", Pos(1, 1)).toks
+    assert toks[0].text == "a\tb\u{e9}"
+    assert toks[1].kind == TFStr
+    let parts = toks[1].parts
+    assert len(parts) == 2
+    assert parts[0].hole and parts[0].has_fmt and len(parts[0].spec) == 2
+    assert parts[1].lit == " {"
+}
+
+test "the lexer keeps comments and where they stand" {
+    let lx = lex("let a = 1  # after\n# alone\nlet b = 2\n", Pos(1, 1))
+    assert [(c.text, c.own_line, c.line) for c in lx.comments] == [("after", false, 1), ("alone", true, 2)]
+}
+
+# lex_errors lists the text that the lexer could not read, as "line:col message".
+fn lex_errors(src: str) -> [str] {
+    return [f"{t.err!.pos.line}:{t.err!.pos.col} {t.err!.msg}" for t in lex(src, Pos(1, 1)).toks if t.kind == TErr]
+}
+
+test "lexer errors become tokens, and reading goes on at the next declaration" {
+    assert lex_errors("let a = b && c") == ["1:11 unexpected `&&`"]
+    assert lex_errors("let s = \"open\nlet t = `x`\nfn f() {}") == ["1:9 this string is not closed", "2:9 unexpected character '`'"]
+    assert lex_errors("let s = \"open\n    more text $\nlet t = 1") == ["1:9 this string is not closed"], "the rest of a broken declaration is skipped"
+    assert lex_errors("f\"{}\"") == ["1:3 empty {} in an f-string"]
+}
+
+test "one error for each broken declaration" {
+    let src = "fn a() {\n    let x = \n}\nfn b() { }\ndef c():\n    pass\nfn d() {\n    print(1\nfn e() {}\n"
+    let prog, errs = parse_file(src, 0)
+    assert [f"{d.pos.line}:{d.pos.col} {d.msg}" for d in errs] == ["3:1 expected an expression, found `}`", "5:1 unexpected `def`", "9:1 `fn d` on line 7 is not finished, but this line starts a new declaration"]
+    assert [f.name for f in prog.fns] == ["b", "e"], "what could be read is kept"
+    let _, more = parse_file("fn f(xs: [int]) -> int {\n    for x in xs {\n        if x > 2 { return x\n    }\n    return 0\n}\n\nlet limit = 10\n\ndef third():\n", 0)
+    assert [f"{d.pos.line}:{d.pos.col} {d.msg}" for d in more] == ["8:1 `fn f` on line 1 is not finished, but this line starts a new declaration", "10:1 unexpected `def`"]
+}
+
+test "operators bind as in Python" {
+    let t = tree("let x = -a + b * c ** 2 ?? d")
+    assert "coalesce 1:25" in t
+    assert t.find("binary 1:12 +") < t.find("binary 1:16 *") < t.find("binary 1:20 **")
+}
+
+test "a chain of comparisons is one node" {
+    assert "compare 1:12 \"<=,<\"" in tree("let ok = a <= x < b")
+}
+
+test "assert is a statement only where it can be one" {
+    assert "assert 2:5 \"assert x == 1, \\\"one\\\"\"" in tree("fn main() {\n    assert x == 1, \"one\"\n}")
+    assert "assert" not in tree("fn main() {\n    assert = 4\n}").replace("name 2:5 assert", ""), "a variable called assert"
+}
+
+test "parse errors name the place and the fix" {
+    assert error_of(() => { parse("fn main() {\n    let x = !a\n}") }) == "2:13 unexpected `!`"
+    assert error_of(() => { parse("def main():") }) == "1:1 unexpected `def`"
+    assert error_of(() => { parse("struct A<T> { x: T }") }) == "1:9 there are no generic structs"
+}
+
+test "the formatter writes one standard style" {
+    let messy = "fn  main( ){\nlet x=1\nif x==1 {print( 'one' )}\nelse if x>1 { print(\"more\") }\n}\n"
+    assert format_source(messy) == "fn main() {\n    let x = 1\n    if x == 1 {\n        print(\"one\")\n    } elif x > 1 {\n        print(\"more\")\n    }\n}\n"
+    assert format_source(format_source(messy)) == format_source(messy), "formatting twice changes nothing"
+}
+
+test "the formatter keeps short ifs and comments" {
+    let src = "fn f(x: int) -> int {\n    if x < 0 { return 0 }  # never negative\n    return x\n}\n"
+    assert format_source(src) == src
+}
+
+test "a conditional value is written with if" {
+    assert format_source("let a = 1 if b else 2\n") == "let a = if b { 1 } else { 2 }\n"
+}
+
+test "the checker accepts a correct program" {
+    assert errors("fn main() {\n    let xs = [1, 2]\n    xs.append(3)\n    print(sum(xs))\n}") == []
+}
+
+test "the checker finds type errors" {
+    assert errors("fn main() {\n    let n: int = \"two\"\n}") == ["2:18 the value should be int, but it is str"]
+    assert errors("fn main() {\n    print(lenn([1]))\n}") == ["2:11 there is no function `lenn`"]
+    assert errors("fn f() -> int {\n    print(1)\n}\nfn main() {}") == ["2:5 the returned value should be int, but it is nothing"]
+    assert errors("fn f(x: int) -> int {\n    if x > 0 { return 1 }\n}\nfn main() {}") == ["3:1 `f` must return int, but its end can be reached without a `return`"]
+}
+
+test "the checker knows when an optional cannot be none" {
+    let src = "fn f(x: int?) -> int {\n    if x == none { return 0 }\n    return x + 1\n}\nfn main() {}"
+    assert errors(src) == []
+    assert errors(src.replace("return 0", "print(0)")) == ["3:14 `+` does not work on int? and int"]
+}
+
+test "a match on an enum must cover every variant" {
+    let src = "enum E { A, B(n: int) }\nfn f(e: E) -> int {\n    return match e {\n        A => 1\n    }\n}\nfn main() {}"
+    assert errors(src) == ["3:12 this match does not handle `B(_)`"]
+}
+
+fn typed_lines(src: str) -> [str] {
+    let files = [Source("t.zepto", src)]
+    let c = checked(parse(src), files, false, src, (name: str) => "", set())
+    assert c.d.list == [], "the program has errors"
+    return typed_text(c, files, false).split("\n")
+}
+
+test "the typed tree keeps two calls at one place apart" {
+    let ls = typed_lines("fn add(a: int) -> fn(int) -> int {\n    return (b: int) => a + b\n}\nfn main() {\n    print(add(1)(2))\n}")
+    assert "5:11 call t=fn(int) -> int f=fn add a=5:15:int=1 x=I" in ls
+    assert "5:11 call t=int f=value a=5:11:call,5:18:int=2 x=I" in ls
+}
+
+test "the typed tree has the conversions and the unwrapped optionals" {
+    let ls = typed_lines("fn f(x: int?) -> float {\n    if x == none { return 0 }\n    return x / 2\n}\nfn main() {\n    print(f(3))\n}")
+    assert "2:27 int t=int c=float>float" in ls
+    assert "3:12 name t=int n=param d=1:6 u c=float>float" in ls
+    assert "2:12 lambda t=fn(int) -> int r=int free=a@1:8" in typed_lines("fn add(a: int) -> fn(int) -> int {\n    return (b: int) => a + b\n}\nfn main() {}")
+    assert "6:13 int t=int c=opt>int?" in ls
+}

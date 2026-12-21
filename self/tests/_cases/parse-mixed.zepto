@@ -1,0 +1,4 @@
+let a = 1
+type T = {str: [int]}
+enum E { A, B }
+fn main() { }

@@ -50,6 +50,9 @@ func main() {
 	if args[0] == "fmt" {
 		os.Exit(fmtFiles(args[1:]))
 	}
+	if args[0] == "emit" && len(args) == 3 && strings.HasPrefix(args[1], "--") { // dump.go
+		os.Exit(dumpMain(args[1], args[2]))
+	}
 	if args[0] == "backup" || args[0] == "repair" {
 		os.Exit(dataCommand(args))
 	}

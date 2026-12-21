@@ -1,0 +1,4 @@
+let a = 1  # trailing
+# own line
+  # indented own
+let b = 2 ;  # after semicolon

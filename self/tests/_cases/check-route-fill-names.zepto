@@ -1,0 +1,6 @@
+# Nothing fills `want`, and several values have its type: the help names them.
+fn f(want: int) -> int { return want }
+
+route GET "/x/{a}" (b: int = 1, c: int = 2, r: int = f) -> int { return a + b + c + r }
+
+fn main() { serve(port=8000, data="d") }

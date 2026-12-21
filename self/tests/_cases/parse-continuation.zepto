@@ -1,0 +1,14 @@
+fn main() {
+    let x = a
+        .b()
+        .c
+    let y = a
+        and b
+        or c
+    let z = 1
+        + 2
+    let w = a
+        ?? b
+    let v = (1 +
+        2)
+}

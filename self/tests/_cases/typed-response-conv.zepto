@@ -1,0 +1,15 @@
+# Response(str_expr) must not double-record conversions inside its body argument (F3).
+fn f(x: float) -> str { return str(x) }
+
+fn g(x: int?) -> str { return str(x) }
+
+fn main() {
+    let a = Response(str(1 + 2.5))
+    let b = Response(f(1))
+    let c = Response(g(2))
+    let d = Response(body=f(3))
+    let e = Response(parse_json(str(1 + 2.5)))
+    let h = Response(html"<p>{1 + 2.5}</p>")
+    let j = Response(Response(str(1 + 2.5)).body)
+    print(a.body, b.body, c.body, d.body, e.body, h.body, j.body)
+}

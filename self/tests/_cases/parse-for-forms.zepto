@@ -1,0 +1,5 @@
+fn main() {
+    for i, (a, b) in enumerate(xs) { }
+    for x in xs { break }
+    while true { continue }
+}

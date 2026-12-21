@@ -1,0 +1,4 @@
+fn main() {
+    fn inner(x: int) -> int { return x }
+    fn(x)
+}

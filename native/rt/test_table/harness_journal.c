@@ -125,7 +125,7 @@ static TableDecl *table(const char *name, const char *at, const char *cols) {
             one = rt_sprintf("%s, %s", one, (Str *)list_get(ws, w++));
         t->cols[c].name = fs->f[c].name, t->cols[c].flags = COL_INDEX, t->cols[c].at = t->at;
         t->cols[c].type = str_removeprefix(one, rt_sprintf("%s: ", fs->f[c].name));
-        if (fs->f[c].t->k == '?') t->row->args[1 + 2 * fs->n + c] = (Desc *)def_0; // T? is none by default
+        if (fs->f[c].t->k == '?') t->row->args[1 + 2 * fs->n + c] = (Desc *)def_0, t->cols[c].flags |= COL_DEFAULT; // T? is none by default
     }
     return t;
 }
@@ -137,6 +137,7 @@ static i64 col(TableDecl *t, Str *name) {
 }
 
 static void dflt(Desc *d, i64 i, u64 (*f)(void)) { d->args[1 + 2 * d->n + i] = (Desc *)f; }
+static void cdflt(TableDecl *t, i64 c, u64 (*f)(void)) { dflt(t->row, c, f), t->cols[c].flags |= COL_DEFAULT; }
 
 static void all_n(u64 n) { // for r in Key { r.n = n }
     List *l = table_list(Key);
@@ -164,10 +165,13 @@ static void declare(void) {
     dflt(addr, 1, def_0), dflt(addr, 2, def_list), addr->args[1 + 3 * 3 + 1] = (Desc *)check_zip;
     dflt(reca, 0, def_0), dflt(reca, 1, def_0), reca->args[1 + 3 * 2 + 1] = (Desc *)check_reca_x;
     dflt(recb, 0, def_0);
-    dflt(All->row, 1, def_7), dflt(All->row, 5, def_dflt), dflt(All->row, 6, def_ints);
-    Key->cols[1].flags |= COL_UNIQUE, Key->cols[2].check = check_n, Key->cols[3].check = check_x, dflt(Key->row, 4, def_half);
+    i64 colon = str_find(All->at, S(":"));
+    i64 line0 = strToInt(str_new(All->at->p + colon + 1, All->at->len - colon - 1));
+    for (i64 c = 1; c < All->ncols; c++) All->cols[c].at = rt_sprintf("main.zepto:%d", line0 + c);
+    cdflt(All, 1, def_7), cdflt(All, 5, def_dflt), cdflt(All, 6, def_ints);
+    Key->cols[1].flags |= COL_UNIQUE, Key->cols[2].check = check_n, Key->cols[3].check = check_x, cdflt(Key, 4, def_half);
     Key->nsets = 1, Key->sets = rt_alloc(24, ATOMIC), Key->sets[0] = 2, Key->sets[1] = 2, Key->sets[2] = 3;
-    Ref->cols[1].flags |= COL_CASCADE, Ref->cols[1].ref = Key, Ref->cols[2].ref = Ref, dflt(Ref->row, 3, def_text);
+    Ref->cols[1].flags |= COL_CASCADE, Ref->cols[1].ref = Key, Ref->cols[2].ref = Ref, cdflt(Ref, 3, def_text);
     p->ntables = 3, p->tables = rt_alloc(24, SCAN), p->tables[0] = All, p->tables[1] = Key, p->tables[2] = Ref;
     Text = desc_new(K_STR, 0, 0), Opts = Ref->row->args[2 + 2 * 2];
     if (env_(S("VOTES"))) { // one more table, only here: unique columns that are no numbers or texts

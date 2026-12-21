@@ -1039,11 +1039,11 @@ static List *split_make_small_pos(const u8 *p, i64 slen, const i64 *pos, i64 k) 
 // it is ATOMIC: the lines of the input, which most programs keep for their whole run, cost every collection one word
 // each (the list) instead of three, and a piece that is kept keeps its chunk alive, not the whole text. A piece of
 // more than half a chunk stays a slice of the text.
-// Of a text of more than SB_COPY all pieces stay slices (headers in a SCAN block, as many as before): copies beside a
-// large text that lives on would be felt as memory, while up to there a split costs at most that much more. It is the
-// size of the smallest heap, from which on the collector lets the heap grow with what is alive.
+// Of a text of more than SB_COPY all pieces stay slices (headers in a SCAN block): copies beside a large text that lives
+// on would be felt as memory, while up to there a split costs at most that much more. Measured on both sides: with an
+// input of 20 MB copies save the collector 5-10% of a program's instructions, with a text of 150 MB they cost 40% memory.
 #ifndef SB_COPY // (the test sets a small one)
-#define SB_COPY (16 << 20)
+#define SB_COPY (64 << 20)
 #endif
 #define SB_BLOCK 8192
 #define SB_MAX (SB_BLOCK / (i64)(sizeof(Str) + 1) + 1) // headers in a chunk: every further piece adds at least one byte

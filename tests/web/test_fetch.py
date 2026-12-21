@@ -328,9 +328,13 @@ class Upstream(BaseHTTPRequestHandler):
     do_GET = do_POST = do_PUT = do_DELETE = any
 
 
+class Queue(ThreadingHTTPServer):
+    request_queue_size = 128    # with the 5 of Python, macOS resets connections when six routes fetch at once
+
+
 def main():
     zepto, opts = args()
-    up = ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
+    up = Queue(("127.0.0.1", 0), Upstream)
     threading.Thread(target=up.serve_forever, daemon=True).start()
     os.environ["UPSTREAM"] = str(up.server_address[1])
     c = Checks("test_fetch")

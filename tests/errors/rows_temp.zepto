@@ -7,6 +7,7 @@ table Box {
     by: {str: Part} = {}
     prefs: {str: [int]} = {}
     meta: {str: {str: int}} = {}
+    deep: {str: {str: [int]}} = {}
 }
 
 route POST "/a" () -> Box {
@@ -19,10 +20,15 @@ route POST "/a" () -> Box {
     for i, p in enumerate(b.parts) {
         p.qty += i
     }
-    # these change the row
-    b.by["a"].qty = 5
+    b.prefs.get("got", []).append(1)
     b.prefs.setdefault("got", []).append(1)
     b.meta.setdefault("sold", {})["x"] = 1
+    b.deep.get("a", {}).get("b", []).append(1)
+    # these change the row, or something that is not in it
+    b.by["a"].qty = 5
+    b.prefs["got"].append(1)
+    b.meta["sold"]["x"] = 1
+    b.prefs.pop("old", []).append(1)
     return b
 }
 

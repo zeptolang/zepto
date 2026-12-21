@@ -46,11 +46,21 @@ struct Module {
     init_fn: str = ""
     bss: int = 0
     opt: bool = true
+    tls: bool = false
     files: [str] = []
     data: [int] = []
     data_sym: {str: int} = {}
     data_rel: [DataRel] = []
     funcs: [Func] = []
+}
+
+# use_tls makes the data "$tls" (struct TlsLink in rt/tls.h: the address of the blob, dlopen, dlsym).
+fn use_tls(m: Module) {
+    if m.tls { return }
+    m.tls = true
+    let sym = add_data(m, [0] * 24)
+    m.data_sym["$tls"] = m.data_sym[sym]
+    m.data_rel.append(DataRel(m.data_sym["$tls"], "$tlsimage", 0))
 }
 
 # The conditions, by their number in the text: eq ne lt le gt ge ult uge.
@@ -145,6 +155,7 @@ fn read_ir(text: str) -> Module {
             "init" => { m.init_fn = rest }
             "bss" => { m.bss = int(rest) }
             "opt" => { m.opt = rest == "1" }
+            "tls" => { m.tls = rest == "" or rest == "1" }
             "file" => { m.files.append(rest) }
             "data" => {}
             "x" => {

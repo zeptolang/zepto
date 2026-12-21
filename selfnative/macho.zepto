@@ -75,9 +75,9 @@ fn cmd_segment(c: MachoCmds, name: str, vmaddr: int, vmsize: int, fileoff: int, 
     }
 }
 
-# chained_fixups is the data of LC_DYLD_CHAINED_FIXUPS: no imports, and rebases only in segment seg
-# (of nseg), which starts at seg_off from the header; starts holds the first fixup of each of its pages.
-fn chained_fixups(nseg: int, seg: int, seg_off: int, starts: [int]) -> [int] {
+# chained_fixups is the data of LC_DYLD_CHAINED_FIXUPS: the names imported from libSystem, and fixups only in
+# segment seg (of nseg), which starts at seg_off from the header; starts holds the first fixup of each of its pages.
+fn chained_fixups(nseg: int, seg: int, seg_off: int, starts: [int], imports: [str]) -> [int] {
     let b = [0] * 32  # dyld_chained_fixups_header, padded to 8
     let img = len(b)  # dyld_chained_starts_in_image
     app_le(b, nseg, 4)
@@ -95,13 +95,24 @@ fn chained_fixups(nseg: int, seg: int, seg_off: int, starts: [int]) -> [int] {
     }
     pad_to(b, 8)
     put_le(b, 4, img, 4)  # starts_offset
-    put_le(b, 8, len(b), 4)  # imports_offset: no imports
-    put_le(b, 12, len(b), 4)  # symbols_offset: no names
+    put_le(b, 8, len(b), 4)  # imports_offset
+    put_le(b, 16, len(imports), 4)  # imports_count
     put_le(b, 20, 1, 4)  # DYLD_CHAINED_IMPORT
+    let names = [0]
+    for s in imports {
+        app_le(b, 1 | (len(names) << 9), 4)  # the first library; the place of the name
+        app_str(names, s)
+        names.append(0)
+    }
+    put_le(b, 12, len(b), 4)  # symbols_offset
+    if len(imports) > 0 {
+        b.extend(names)
+        pad_to(b, 8)
+    }
     return b
 }
 
-fn build_macho(p: MachProgram, rt: RtImage) -> [int] {
+fn build_macho(p: MachProgram, rt: RtImage, tls_img: TlsImage? = none) -> [int] {
     let m = p.m
     let text_size = len(p.text) * 4
     # The runtime's adrp instructions need it at the same offset in a 4 KB page as in its image.
@@ -112,19 +123,50 @@ fn build_macho(p: MachProgram, rt: RtImage) -> [int] {
     let data = align_up(rt_at + rt.data_end, macho_page)
     let bss = align_up(data + len(m.data), 16)
     let bss_end = bss + align_up(m.bss, 16)
-    let linkedit = max(align_up(bss_end, macho_page), data + macho_page)  # __DATA is never empty
-    let d = link(p, rt, MemLayout(macho_base + rt_at, macho_base + macho_head, macho_base + data, macho_base + bss, macho_base + bss_end))
+    let data_end = max(align_up(bss_end, macho_page), data + macho_page)  # __DATA is never empty
+    # The TLS blob follows in two segments of its own, with its parts at their distance.
+    let linkedit = data_end
+    let tls: TlsImage? = none
+    let tls_text = 0  # addresses; tls_text is also where offset 0 of the blob is
+    let tls_data = 0
+    if m.tls {
+        if tls_img == none { fail("native: the program needs the TLS blob") }
+        let t = tls_img!
+        tls = tls_img
+        tls_text = data_end
+        tls_data = (tls_text + t.data_at) & ~(macho_page - 1)
+        if tls_data < align_up(tls_text + len(t.text), macho_page) {
+            fail("native: the parts of the TLS blob are too close for 16 KB pages")
+        }
+        linkedit = align_up(tls_text + t.mem_end, macho_page)
+    }
+    let d = link(p, rt, MemLayout(macho_base + rt_at, macho_base + macho_head, macho_base + data, macho_base + bss, macho_base + bss_end, macho_base + tls_text))
 
     # Every address in the data becomes a DYLD_CHAINED_PTR_64 rebase: the address before the slide in
     # the low 36 bits, and in bits 51-62 the distance to the next one in the same page, in 4-byte steps.
-    let starts = [0xffff] * ((linkedit - data) // macho_page)  # DYLD_CHAINED_PTR_START_NONE
-    let offs = sorted([r.off for r in m.data_rel])
+    let starts = [0xffff] * ((data_end - data) // macho_page)  # DYLD_CHAINED_PTR_START_NONE
+    let offs = [r.off for r in m.data_rel]
+    let imports: [str] = []
+    if m.tls {  # the two words after the address of the blob are bound by dyld: bit 63, and the number of the import
+        if not ("$tls" in m.data_sym) { fail("native: TLS module has no $tls symbol") }
+        let tls_sym = m.data_sym["$tls"]
+        if tls_sym + 24 > len(d) { fail("native: $tls symbol is too short") }
+        imports = ["_dlopen", "_dlsym"]
+        for i in range(len(imports)) {
+            let off = tls_sym + 8 + 8 * i
+            offs.append(off)
+            put_le(d, off, i, 8)
+            d[off + 7] = d[off + 7] | 0x80
+        }
+    }
+    offs = sorted(offs)
     for i, off in enumerate(offs) {
         if off % 4 != 0 or i > 0 and off == offs[i - 1] { fail("native: misaligned address in the data") }
         if i == 0 or offs[i - 1] // macho_page != off // macho_page { starts[off // macho_page] = off % macho_page }
         let next = 0
         if i + 1 < len(offs) and offs[i + 1] // macho_page == off // macho_page { next = (offs[i + 1] - off) // 4 }
-        put_le(d, off, get_le(d, off, 8) | (next << 51), 8)
+        d[off + 6] = d[off + 6] | ((next & 31) << 3)
+        d[off + 7] = d[off + 7] | ((next >> 5) & 127)
     }
 
     # The file: segments start at page boundaries, and __LINKEDIT ends with the signature.
@@ -132,7 +174,18 @@ fn build_macho(p: MachProgram, rt: RtImage) -> [int] {
     let rt_data_off = text_end
     let data_off = rt_data_off + align_up(rt_file, macho_page)
     let link_off = data_off + align_up(len(d), macho_page)
-    let fixups = chained_fixups(5, 3, data, starts)
+    let nseg = 5
+    let tls_off = link_off
+    let tls_data_off = 0
+    let tls_data_file = 0
+    if tls != none {
+        let t = tls!
+        nseg = 7
+        tls_data_off = tls_off + align_up(len(t.text), macho_page)
+        tls_data_file = tls_text + t.data_at - tls_data + len(t.data)
+        link_off = tls_data_off + align_up(tls_data_file, macho_page)
+    }
+    let fixups = chained_fixups(nseg, 3, data, starts, imports)
     let exports_at = link_off + len(fixups)
     let str_at = exports_at + 8  # an export trie with no exports: an empty root node
     let sig_at = align_up(str_at + 8, 16)
@@ -144,8 +197,13 @@ fn build_macho(p: MachProgram, rt: RtImage) -> [int] {
     cmd_segment(c, "__TEXT", macho_base, text_end, 0, text_end, 5,
         [MachoSect("__text", macho_base + macho_head, rt_at + rt.text_end - macho_head, macho_head, 0x80000400)])
     cmd_segment(c, "__RTDATA", macho_base + rt_data, data - rt_data, rt_data_off, rt_file, 3, [])
-    cmd_segment(c, "__DATA", macho_base + data, linkedit - data, data_off, len(d), 3,
+    cmd_segment(c, "__DATA", macho_base + data, data_end - data, data_off, len(d), 3,
         [MachoSect("__data", macho_base + data, len(d), data_off & 0xffffffff, 0)])
+    if tls != none {
+        let t = tls!
+        cmd_segment(c, "__TLSTEXT", macho_base + tls_text, tls_data - tls_text, tls_off, len(t.text), 5, [])
+        cmd_segment(c, "__TLSDATA", macho_base + tls_data, linkedit - tls_data, tls_data_off, tls_data_file, 3, [])
+    }
     cmd_segment(c, "__LINKEDIT", macho_base + linkedit, align_up(end - link_off, macho_page), link_off, end - link_off, 1, [])
     cmd_linkedit(c, 0x80000034, link_off, len(fixups))  # LC_DYLD_CHAINED_FIXUPS
     cmd_linkedit(c, 0x80000033, exports_at, 8)  # LC_DYLD_EXPORTS_TRIE
@@ -179,6 +237,11 @@ fn build_macho(p: MachProgram, rt: RtImage) -> [int] {
     copy_into(out, rt_at + rt.text_start, rt.file, rt.text_start, rt.text_end)
     copy_into(out, rt_data_off + rt_at + rt.data - rt_data, rt.file, rt.data_off, len(rt.file))
     copy_into(out, data_off, d, 0, len(d))
+    if tls != none {
+        let t = tls!
+        copy_into(out, tls_off, t.text, 0, len(t.text))
+        copy_into(out, tls_data_off + tls_text + t.data_at - tls_data, t.data, 0, len(t.data))
+    }
     copy_into(out, link_off, fixups, 0, len(fixups))
     out[str_at] = 32  # the string table starts with an empty name
     # The UUID is a hash of the file, so that the same program gives the same file.

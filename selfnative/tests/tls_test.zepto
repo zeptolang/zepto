@@ -1,0 +1,362 @@
+# Self-contained tests for TLS blob loading, IR serialization/parsing, and ELF / Mach-O TLS linking.
+
+fn make_synthetic_tls(text_size: int, data_at: int, data_size: int, mem_size: int) -> [int] {
+    let text_off = 0x1000
+    let data_off = text_off + text_size
+    let img = [0] * (data_off + data_size)
+    # 64-bit little-endian ELF header
+    copy_into(img, 0, [0x7f, 69, 76, 70, 2, 1, 1], 0, 7)
+    put_le(img, 16, 3, 2)  # ET_DYN
+    put_le(img, 18, 183, 2)  # EM_AARCH64
+    put_le(img, 20, 1, 4)
+    put_le(img, 32, 64, 8)  # e_phoff
+    put_le(img, 52, 64, 2)  # e_ehsize
+    put_le(img, 54, 56, 2)  # e_phentsize
+    put_le(img, 56, 3, 2)  # e_phnum (text PT_LOAD, data PT_LOAD, PT_GNU_STACK)
+    # phdr[0]: PT_LOAD R+X
+    let p0 = 64
+    put_le(img, p0, 1, 4)
+    put_le(img, p0 + 4, 5, 4)
+    put_le(img, p0 + 8, text_off, 8)
+    put_le(img, p0 + 16, 0, 8)
+    put_le(img, p0 + 24, 0, 8)
+    put_le(img, p0 + 32, text_size, 8)
+    put_le(img, p0 + 40, text_size, 8)
+    put_le(img, p0 + 48, 0x1000, 8)
+    # phdr[1]: PT_LOAD R+W
+    let p1 = 64 + 56
+    put_le(img, p1, 1, 4)
+    put_le(img, p1 + 4, 6, 4)
+    put_le(img, p1 + 8, data_off, 8)
+    put_le(img, p1 + 16, data_at, 8)
+    put_le(img, p1 + 24, data_at, 8)
+    put_le(img, p1 + 32, data_size, 8)
+    put_le(img, p1 + 40, mem_size, 8)
+    put_le(img, p1 + 48, 0x1000, 8)
+    # phdr[2]: PT_GNU_STACK (ignored by load_tls)
+    let p2 = 64 + 112
+    put_le(img, p2, 0x6474e551, 4)
+    put_le(img, p2 + 4, 6, 4)
+    # Marker bytes in text and data
+    copy_into(img, text_off, "ZTLTSB01".bytes(), 0, 8)
+    for k in range(8, text_size) {
+        img[text_off + k] = (k * 13 + 5) & 255
+    }
+    for k in range(data_size) {
+        img[data_off + k] = (k * 29 + 11) & 255
+    }
+    return img
+}
+
+fn make_synthetic_rt() -> RtImage {
+    let file = [0] * 0x1040
+    for k in range(0x400, 0x500) {
+        file[k] = 0xd5  # dummy runtime instructions
+    }
+    for k in range(0x1000, 0x1040) {
+        file[k] = (k & 255)
+    }
+    return RtImage(file, {"rt_start": 0x400}, 0x11000, 0x11100, 0x1000, 0x500, 0x400)
+}
+
+fn make_test_module(target: str, with_tls: bool, pre_data: int, post_data: int, bss: int) -> Module {
+    let m = Module(target=target, main_fn="f_main", init_fn="init_globals", bss=bss, opt=false)
+    let init_f = Func("init_globals", [], [IrBlock(0, [Ins("ret")])], [], 0, false, "")
+    let main_ins: [Ins] = []
+    if with_tls {
+        main_ins.append(Ins("addr", 0, -1, -1, -1, 0, 0, 0, false, 0, 0, "$tls", -1, -1, []))
+    }
+    main_ins.append(Ins("ret"))
+    let main_f = Func("f_main", [], [IrBlock(0, main_ins)], if with_tls { [0] } else { [] }, 0, false, "main")
+    m.funcs = [init_f, main_f]
+    if pre_data > 0 {
+        let sym = add_data(m, [0xaa] * pre_data)
+        let off = m.data_sym[sym]
+        m.data_rel.append(DataRel(off, "f_main", 0))
+    }
+    if with_tls { use_tls(m) }
+    if post_data > 0 {
+        let sym = add_data(m, [0xbb] * post_data)
+        let off = m.data_sym[sym]
+        m.data_rel.append(DataRel(off, sym, 0))
+    }
+    return m
+}
+
+fn get_be(b: [int], at: int, n: int) -> int {
+    let v = 0
+    for k in range(n) {
+        v = (v << 8) | b[at + k]
+    }
+    return v
+}
+
+test "use_tls, read_ir tls flag, and default_tls_path" {
+    let m = Module()
+    assert not m.tls
+    add_data(m, [1, 2, 3])
+    use_tls(m)
+    assert m.tls
+    assert "$tls" in m.data_sym
+    let off = m.data_sym["$tls"]
+    assert off == 8, "8-byte aligned after 3 bytes"
+    assert len(m.data) == 32
+    assert len(m.data_rel) == 1
+    assert m.data_rel[0].off == 8 and m.data_rel[0].sym == "$tlsimage" and m.data_rel[0].add == 0
+    # Calling use_tls twice is a no-op.
+    use_tls(m)
+    assert len(m.data) == 32
+    assert len(m.data_rel) == 1
+
+    let base_ir = "zepto-ir 1\ntarget linux/arm64\nmain f_main\ninit init_globals\nbss 0\nopt 1\n"
+    assert not read_ir(base_ir).tls
+    assert read_ir(base_ir + "tls 1\n").tls
+    assert read_ir(base_ir + "tls\n").tls
+    assert not read_ir(base_ir + "tls 0\n").tls
+
+    assert default_tls_path("native/rt/rt_arm64.elf") == "native/rt/tls_arm64.elf"
+    assert default_tls_path("/abs/dir/rt_arm64.elf") == "/abs/dir/tls_arm64.elf"
+    assert default_tls_path("rt_arm64.elf") == "tls_arm64.elf"
+    assert default_tls_path("/rt_arm64.elf") == "/tls_arm64.elf"
+}
+
+test "load_tls parses synthetic 2-PT_LOAD ELF and rejects invalid blobs" {
+    let raw = make_synthetic_tls(0x200, 0x10200, 0x80, 0xb0)
+    let t = load_tls(raw)
+    assert len(t.text) == 0x200
+    assert bytes(t.text[:8]) == "ZTLTSB01"
+    assert len(t.data) == 0x80
+    assert t.data_at == 0x10200
+    assert t.mem_end == 0x102b0
+
+    let threw = false
+    try {
+        load_tls([0, 1, 2, 3])
+    } catch _ {
+        threw = true
+    }
+    assert threw, "short non-ELF must fail"
+
+    let bad = raw.copy()
+    put_le(bad, 64 + 56, 0, 4)  # clear PT_LOAD on writable segment
+    threw = false
+    try {
+        load_tls(bad)
+    } catch _ {
+        threw = true
+    }
+    assert threw, "missing writable PT_LOAD must fail"
+
+    threw = false
+    try {
+        load_tls(raw[:len(raw) - 10])
+    } catch _ {
+        threw = true
+    }
+    assert threw, "truncated ELF must fail"
+}
+
+test "ELF build with TLS emits 7 program headers, aligned segments, and $tlsimage" {
+    let rt = make_synthetic_rt()
+    let tls = load_tls(make_synthetic_tls(0x200, 0x10200, 0x80, 0xb0))
+
+    # Non-TLS binary is byte-for-byte identical whether or not a TlsImage is supplied.
+    let m0a = make_test_module("linux/arm64", false, 32, 0, 64)
+    let m0b = make_test_module("linux/arm64", false, 32, 0, 64)
+    let e0a = build(m0a, rt)
+    let e0b = build(m0b, rt, tls)
+    assert e0a == e0b
+    assert get_le(e0a, 56, 2) == 5, "non-TLS ELF has 5 program headers"
+
+    # TLS binary without a TlsImage must fail cleanly.
+    let m_missing = make_test_module("linux/arm64", true, 32, 32, 128)
+    let failed = false
+    try {
+        build(m_missing, rt)
+    } catch _ {
+        failed = true
+    }
+    assert failed
+
+    # TLS binary with a TlsImage emits 7 program headers and exact layout.
+    let m1 = make_test_module("linux/arm64", true, 32, 32, 4096)
+    let tls_sym = m1.data_sym["$tls"]
+    let out = build(m1, rt, tls)
+    assert get_le(out, 56, 2) == 7, "TLS ELF has 7 program headers"
+
+    # Program header 3 is program data; 5 is tls.text; 6 is tls.data.
+    let data_off = get_le(out, 64 + 56 * 3 + 8, 8)
+    let p5 = 64 + 56 * 5
+    let p6 = 64 + 56 * 6
+    let tls_off = get_le(out, p5 + 8, 8)
+    let tls_addr = get_le(out, p5 + 16, 8)
+    assert get_le(out, p5, 4) == 1 and get_le(out, p5 + 4, 4) == 5  # PT_LOAD R+X
+    assert tls_off % 0x1000 == 0
+    assert tls_addr % 0x10000 == tls_off % 0x10000
+    assert get_le(out, p5 + 32, 8) == len(tls.text)
+    assert get_le(out, p5 + 40, 8) == len(tls.text)
+    assert get_le(out, p5 + 48, 8) == 0x10000
+
+    assert get_le(out, p6, 4) == 1 and get_le(out, p6 + 4, 4) == 6  # PT_LOAD R+W
+    assert get_le(out, p6 + 8, 8) == tls_off + len(tls.text)
+    assert get_le(out, p6 + 16, 8) == tls_addr + tls.data_at
+    assert get_le(out, p6 + 32, 8) == len(tls.data)
+    assert get_le(out, p6 + 40, 8) == tls.mem_end - tls.data_at
+    assert get_le(out, p6 + 48, 8) == 0x10000
+
+    # Check embedded TLS bytes.
+    assert out[tls_off:tls_off + len(tls.text)] == tls.text
+    assert out[tls_off + len(tls.text):tls_off + len(tls.text) + len(tls.data)] == tls.data
+
+    # Check $tls struct: [tls_addr, 0, 0] on Linux.
+    assert get_le(out, data_off + tls_sym, 8) == tls_addr
+    assert get_le(out, data_off + tls_sym + 8, 8) == 0
+    assert get_le(out, data_off + tls_sym + 16, 8) == 0
+}
+
+test "Mach-O build with TLS emits __TLSTEXT/__TLSDATA, chained binds across page boundary, and valid signature" {
+    let rt = make_synthetic_rt()
+    let tls = load_tls(make_synthetic_tls(0x200, 0x10200, 0x80, 0xb0))
+
+    # Non-TLS binary is byte-for-byte identical whether or not a TlsImage is supplied.
+    let m0a = make_test_module("darwin/arm64", false, 32, 0, 64)
+    let m0b = make_test_module("darwin/arm64", false, 32, 0, 64)
+    assert build(m0a, rt) == build(m0b, rt, tls)
+
+    # TLS blob whose text and data are too close for 16 KB Mach-O pages must fail cleanly.
+    let close_tls = load_tls(make_synthetic_tls(0x200, 0x1200, 0x80, 0x80))
+    let m_close = make_test_module("darwin/arm64", true, 0, 0, 0)
+    let threw = false
+    try {
+        build(m_close, rt, close_tls)
+    } catch _ {
+        threw = true
+    }
+    assert threw, "too-close TLS segments must fail on Mach-O"
+
+    # Place $tls at offset 0x3ff0 (16384 - 16) so $tls+0 and $tls+8 are on page 0 and $tls+16 is on page 1!
+    let m1 = make_test_module("darwin/arm64", true, 0x3ff0, 0x100, 64)
+    let tls_sym = m1.data_sym["$tls"]
+    assert tls_sym == 0x3ff0
+    let out = build(m1, rt, tls)
+    assert get_le(out, 0, 4) == 0xfeedfacf
+
+    # Walk load commands.
+    let ncmds = get_le(out, 16, 4)
+    let pos = 32
+    let segs: [str] = []
+    let seg_vm: {str: int} = {}
+    let seg_off: {str: int} = {}
+    let seg_fsz: {str: int} = {}
+    let seg_prot: {str: int} = {}
+    let fixups_off = 0
+    let fixups_sz = 0
+    let sig_off = 0
+    let sig_sz = 0
+    for _ in range(ncmds) {
+        let cmd = get_le(out, pos, 4)
+        let sz = get_le(out, pos + 4, 4)
+        if cmd == 0x19 {  # LC_SEGMENT_64
+            let name = c_name(out, pos + 8)
+            segs.append(name)
+            seg_vm[name] = get_le(out, pos + 24, 8)
+            seg_off[name] = get_le(out, pos + 40, 8)
+            seg_fsz[name] = get_le(out, pos + 48, 8)
+            seg_prot[name] = get_le(out, pos + 56, 4)
+        } elif cmd == 0x80000034 {  # LC_DYLD_CHAINED_FIXUPS
+            fixups_off = get_le(out, pos + 8, 4)
+            fixups_sz = get_le(out, pos + 12, 4)
+        } elif cmd == 0x1d {  # LC_CODE_SIGNATURE
+            sig_off = get_le(out, pos + 8, 4)
+            sig_sz = get_le(out, pos + 12, 4)
+        }
+        pos += sz
+    }
+
+    assert segs == ["__PAGEZERO", "__TEXT", "__RTDATA", "__DATA", "__TLSTEXT", "__TLSDATA", "__LINKEDIT"]
+    assert seg_prot["__TLSTEXT"] == 5
+    assert seg_prot["__TLSDATA"] == 3
+    let tls_text_vm = seg_vm["__TLSTEXT"]
+    let tls_data_vm = seg_vm["__TLSDATA"]
+    assert tls_text_vm % macho_page == 0
+    assert tls_data_vm % macho_page == 0
+    assert ((tls_text_vm + tls.data_at) & ~(macho_page - 1)) == tls_data_vm
+    # Embedded TLS bytes match.
+    assert out[seg_off["__TLSTEXT"]:seg_off["__TLSTEXT"] + len(tls.text)] == tls.text
+    let data_delta = (tls_text_vm + tls.data_at) - tls_data_vm
+    assert out[seg_off["__TLSDATA"] + data_delta:seg_off["__TLSDATA"] + data_delta + len(tls.data)] == tls.data
+
+    # Inspect LC_DYLD_CHAINED_FIXUPS header and imports.
+    assert fixups_sz > 0
+    let starts_off = get_le(out, fixups_off + 4, 4)
+    let imports_off = get_le(out, fixups_off + 8, 4)
+    let syms_off = get_le(out, fixups_off + 12, 4)
+    let imports_cnt = get_le(out, fixups_off + 16, 4)
+    let imports_fmt = get_le(out, fixups_off + 20, 4)
+    assert imports_cnt == 2
+    assert imports_fmt == 1
+    assert get_le(out, fixups_off + starts_off, 4) == 7  # nseg = 7
+    assert get_le(out, fixups_off + starts_off + 4 + 4 * 3, 4) > 0  # segment 3 (__DATA) has fixups
+    let imp0 = get_le(out, fixups_off + imports_off, 4)
+    let imp1 = get_le(out, fixups_off + imports_off + 4, 4)
+    assert (imp0 & 0xff) == 1 and c_name(out, fixups_off + syms_off + (imp0 >> 9)) == "_dlopen"
+    assert (imp1 & 0xff) == 1 and c_name(out, fixups_off + syms_off + (imp1 >> 9)) == "_dlsym"
+
+    # Inspect chained pointers at $tls+0 (rebase on page 0), $tls+8 (bind 0 on page 0), $tls+16 (bind 1 on page 1).
+    let d_off = seg_off["__DATA"]
+    let w0_at = d_off + tls_sym
+    let w1_at = d_off + tls_sym + 8
+    let w2_at = d_off + tls_sym + 16
+    # $tls+0: bind=0, target=tls_text_vm, next=2 (8 bytes -> $tls+8)
+    assert (out[w0_at + 7] & 0x80) == 0
+    let w0_lo = get_le(out, w0_at, 6)
+    assert w0_lo == tls_text_vm
+    let w0_next = ((out[w0_at + 6] >> 3) & 31) | ((out[w0_at + 7] & 127) << 5)
+    assert w0_next == 2
+    # $tls+8: bind=1, ordinal=0 (_dlopen), next=0 (last fixup on page 0)
+    assert (out[w1_at + 7] & 0x80) == 0x80
+    assert get_le(out, w1_at, 3) == 0
+    let w1_next = ((out[w1_at + 6] >> 3) & 31) | ((out[w1_at + 7] & 127) << 5)
+    assert w1_next == 0
+    # $tls+16 (offset 0x4000, first fixup on page 1): bind=1, ordinal=1 (_dlsym), next=2 (8 bytes -> post_data reloc at 0x4008)
+    assert (out[w2_at + 7] & 0x80) == 0x80
+    assert get_le(out, w2_at, 3) == 1
+    let w2_next = ((out[w2_at + 6] >> 3) & 31) | ((out[w2_at + 7] & 127) << 5)
+    assert w2_next == 2
+
+    # Verify CodeDirectory page hashes cover every 4 KB page before sig_off.
+    assert sig_off + sig_sz == len(out)
+    assert get_be(out, sig_off, 4) == 0xfade0cc0
+    let cd = sig_off + 20
+    assert get_be(out, cd, 4) == 0xfade0c02
+    let hash_off = get_be(out, cd + 16, 4)
+    let n_code_slots = get_be(out, cd + 28, 4)
+    let code_limit = get_be(out, cd + 32, 4)
+    assert code_limit == sig_off
+    assert n_code_slots == (sig_off + 4095) // 4096
+    for p in range(n_code_slots) {
+        let want = sha256_bytes(out, p * 4096, min((p + 1) * 4096, sig_off))
+        let got = out[cd + hash_off + p * 32:cd + hash_off + (p + 1) * 32]
+        assert got == want
+    }
+
+    # Missing TlsImage or missing $tls symbol fails cleanly on Mach-O.
+    let m_no_blob = make_test_module("darwin/arm64", true, 0, 0, 0)
+    threw = false
+    try {
+        build(m_no_blob, rt)
+    } catch _ {
+        threw = true
+    }
+    assert threw, "missing TlsImage must fail on Mach-O"
+
+    let m_no_sym = make_test_module("darwin/arm64", false, 0, 0, 0)
+    m_no_sym.tls = true
+    threw = false
+    try {
+        build(m_no_sym, rt, tls)
+    } catch _ {
+        threw = true
+    }
+    assert threw, "missing $tls symbol must fail on Mach-O"
+}

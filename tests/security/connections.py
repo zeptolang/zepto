@@ -4,7 +4,7 @@ Every case is one misbehaving client on this machine. The service must refuse it
 seconds of CPU time and MEMORY megabytes, and it must still answer another client. --slow adds what takes minutes.
 """
 import os, resource, socket, sys, threading, time
-from costs import ask, build, cpu, guard, request, rss
+from costs import ask, build, cpu, guard, request, memory
 from webtest import Server
 
 LIMIT, MEMORY = 0.5, 80
@@ -192,7 +192,7 @@ def main():
 
             def watch():
                 while not stop.is_set():
-                    peak[0] = max(peak[0], rss(s.proc.pid))
+                    peak[0] = max(peak[0], memory(s.proc.pid))
                     time.sleep(0.05)
             w = threading.Thread(target=watch)
             w.start()
@@ -206,7 +206,7 @@ def main():
             most = MEMORY + 60 * (case is slow_download)  # the answer itself has 30 MB
             wrong += [f"{used:.2f} s of CPU"] * (used > LIMIT) + [f"{peak[0]:.0f} MB"] * (peak[0] > most) + ["no answer to others"] * (not health)
             bad += bool(wrong)
-            print(f"{'FAIL' if wrong else 'ok  '} {case.__name__:30} {said:4} cpu {used:6.2f} s  rss {peak[0]:7.1f} MB  {'; '.join(wrong)}", flush=True)
+            print(f"{'FAIL' if wrong else 'ok  '} {case.__name__:30} {said:4} cpu {used:6.2f} s  mem {peak[0]:7.1f} MB  {'; '.join(wrong)}", flush=True)
             if k:
                 k.close()
         finally:

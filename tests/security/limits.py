@@ -5,7 +5,7 @@ be a 500 (or the result, where there is one), a change made before it must be un
 other requests waiting at the same time. With --binary the first argument is a service that has been built already.
 """
 import os, re, sys, threading
-from costs import ask, build, guard, request, rss
+from costs import ask, build, guard, request, memory
 from webtest import Server
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -35,13 +35,13 @@ def main():
         [t.start() for t in others]
         [t.join() for t in others]
         lines = sorted({out.split(b"\r\n", 1)[0].decode("latin1")[9:12] for _, out in got})
-        size = rss(s.proc.pid)
+        size = memory(s.proc.pid)
         after = ask(s.port, request("GET", "/health"), 10)[1]
         count = ask(s.port, request("GET", "/items"), 10)[1]
         ok = all(x in want.split() for x in lines) and after.endswith(b"\r\n\r\nok") and count.endswith(b"\r\n\r\n0") and s.proc.poll() is None
         waits = not ok and name in WAITING
         bad += not ok and not waits
-        print(f"{'ok  ' if ok else 'wait' if waits else 'FAIL'} {name:34} {' '.join(lines):12} {max(t for t, _ in got):6.2f} s  rss {size:7.1f} MB", flush=True)
+        print(f"{'ok  ' if ok else 'wait' if waits else 'FAIL'} {name:34} {' '.join(lines):12} {max(t for t, _ in got):6.2f} s  mem {size:7.1f} MB", flush=True)
         if waits:
             s.proc.kill()
             s.proc.wait()

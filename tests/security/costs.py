@@ -4,7 +4,7 @@ Every case sends one request of about 1 MB (what a service accepts unless told o
 some part of the runtime repeat work. The service must answer after at most LIMIT seconds of CPU time: a quadratic
 loop over 1 MB takes minutes. `zepto` may be zc, zc with --release in ZEPTO_FLAGS, or the Go build.
 """
-import os, socket, subprocess, sys, tempfile, threading, time
+import ctypes, os, socket, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -196,18 +196,20 @@ def cpu(pid):
 WAITING = {"query", "urlencoded", "folded_header"}
 
 
-def rss(pid):
-    """Megabytes in memory now."""
+def memory(pid):
+    """Megabytes that the process uses now. On a Mac with what the system has compressed (the "memory" of the Activity Monitor): what
+    ps calls rss stays small there while a process fills the machine."""
     if os.path.exists(f"/proc/{pid}/statm"):
         return int(open(f"/proc/{pid}/statm").read().split()[1]) * os.sysconf("SC_PAGE_SIZE") / MB
-    return int(subprocess.run(["ps", "-o", "rss=", "-p", str(pid)], capture_output=True, text=True).stdout or 0) / 1024
+    b = (ctypes.c_uint64 * 64)()
+    return b[9] / MB if ctypes.CDLL("/usr/lib/libproc.dylib").proc_pid_rusage(pid, 2, ctypes.byref(b)) == 0 else 0
 
 
 def guard(s, most=1500):
     """Kills the service of s when it takes more than so many megabytes: a test must not take the machine with it."""
     def watch(p):
         while p.poll() is None:
-            if rss(p.pid) > most:
+            if memory(p.pid) > most:
                 p.kill()
                 print(f"     stopped: more than {most} MB", flush=True)
             time.sleep(0.1)
@@ -256,7 +258,7 @@ def main():
             ok = used <= limit and out.startswith(b"HTTP/1.1 ") and s.proc.poll() is None
             wait = not ok and case.__name__ in WAITING and s.proc.poll() is None
             bad, waiting = bad + (not ok and not wait), waiting + wait
-            print(f"{'ok  ' if ok else 'wait' if wait else 'FAIL'} {case.__name__:24} {size/1e6:5.2f} MB  {took:7.2f} s  cpu {used:6.2f} s  rss {rss(s.proc.pid):7.1f} MB  {line}", flush=True)
+            print(f"{'ok  ' if ok else 'wait' if wait else 'FAIL'} {case.__name__:24} {size/1e6:5.2f} MB  {took:7.2f} s  cpu {used:6.2f} s  mem {memory(s.proc.pid):7.1f} MB  {line}", flush=True)
         finally:
             s.close()
     known = f" ({waiting} wait for web.c)" if waiting else ""

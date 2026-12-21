@@ -585,16 +585,15 @@ fn zx_objects(z: Zx, v: ZxJ, ti: int, out: {str: ZxJ}) {
 fn zx_two_ways(z: Zx) {
     let gets = [i for i, r in enumerate(z.m.routes) if r.method == "GET" and r.ret >= 0 and not r.events and not r.fetches and len(r.adds) + len(r.changes) + len(r.deletes) == 0]
     if len(gets) < 2 { return }
-    let differ = (z2: Zx, a: ZxStep, b: ZxStep) => {
+    let shown = (z2: Zx, a: ZxStep) => {
+        let out: {str: ZxJ} = {}
         let x = zx_twice(z2, a)
-        let y = zx_twice(z2, b)
-        if x == none or y == none or not x.ok() or not y.ok() or x.data() == none or y.data() == none {
-            return ("", "", "", "")
+        if x != none and x.ok() and x.data() != none {
+            zx_objects(z2, x.data()!, z2.m.routes[a.route].ret, out)
         }
-        let xs: {str: ZxJ} = {}
-        let ys: {str: ZxJ} = {}
-        zx_objects(z2, x.data()!, z2.m.routes[a.route].ret, xs)
-        zx_objects(z2, y.data()!, z2.m.routes[b.route].ret, ys)
+        return out
+    }
+    let differ = (xs: {str: ZxJ}, ys: {str: ZxJ}) => {
         for k, v in xs.items() {
             let w = ys.get(k)
             if w == none { continue }
@@ -622,16 +621,19 @@ fn zx_two_ways(z: Zx) {
                 asks.append(ZxStep(s.uid, i, [a for a in s.args if a.from == "path"], if len(creds) > 0 { creds } else { s.creds }))
             }
         }
+        let answers = [shown(z, a) for a in asks]
         for k, a in enumerate(asks) {
-            for b in asks[k + 1:] {
+            if len(answers[k]) == 0 { continue }
+            for n in range(k + 1, len(asks)) {
+                let b = asks[n]
                 if a.route == b.route or f"ways {a.route} {b.route}" in z.found { continue }
-                let d = differ(z, a, b)
+                let d = differ(answers[k], answers[n])
                 if d.0 == "" { continue }
                 z.found.add(f"ways {a.route} {b.route}")
                 let what = d.0 .split(" ")[0]
                 zx_find_if(z, ZxFind(1, "ways", f"ways {what} {d.1}", f"{zx_name(z.m.routes[a.route])} and {zx_name(z.m.routes[b.route])} show different values of `{d.1}` for the same {what}", [f"{d.2} and {d.3}"], e.steps + [a, b], "", (z2: Zx, steps: [ZxStep], rs: [ZxRes]) => {
                     let n = len(steps)
-                    return n >= 2 and steps[n - 2].route == a.route and steps[n - 1].route == b.route and differ(z2, steps[n - 2], steps[n - 1]).1 == d.1
+                    return n >= 2 and steps[n - 2].route == a.route and steps[n - 1].route == b.route and differ(shown(z2, steps[n - 2]), shown(z2, steps[n - 1])).1 == d.1
                 }))
             }
         }

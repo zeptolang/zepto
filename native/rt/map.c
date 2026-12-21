@@ -750,17 +750,18 @@ u64 map_at(Map *m, u64 k) {
 
 // --- adding ---
 
-// reindex makes the tags or the index anew for the entries there are and at least one more.
-static void reindex(Map *m) {
-    i64 size = 0;
-    u32 *idx = 0;
-    if (m->n >= SMALL) {
-        for (size = 4 * SMALL; size < m->n * 2 + m->n / 4 + 2;) size *= 2; // so that some can come before the next time
-        if (size > (i64)1 << 31) failc("out of memory");
-        if (size == m->isize) memset(idx = m->idx, 0, size * 4);
-        else idx = rt_alloc(size * 4, ATOMIC);
-    }
-    m->idx = idx, m->isize = size, m->used = 0;
+static i64 index_size(i64 n) { // slots for n entries, so that some can come before the next time
+    if (n < SMALL) return 0;
+    i64 size = 4 * SMALL;
+    while (size < n * 2 + n / 4 + 2) size *= 2;
+    return size;
+}
+
+// fill_index puts the entries there are into an empty index, or makes the tags of a small map.
+static void fill_index(Map *m) {
+    u32 *idx = m->idx;
+    i64 size = m->isize;
+    m->used = 0;
     u8 how = m->how;
     if (size) {
         u32 mask = (u32)(size - 1);
@@ -784,6 +785,16 @@ static void reindex(Map *m) {
     } else {
         EACH(m, i) m->used |= (i64)(small_tag(hash_key(m, *entry(m, i), how)) << 8 * i);
     }
+}
+
+// reindex makes the tags or the index anew for the entries there are and at least one more.
+static void reindex(Map *m) {
+    i64 size = index_size(m->n);
+    if (size > (i64)1 << 31) failc("out of memory");
+    if (size && size == m->isize) memset(m->idx, 0, size * 4);
+    else m->idx = size ? rt_alloc(size * 4, ATOMIC) : 0;
+    m->isize = size;
+    fill_index(m);
 }
 
 static void grow(Map *m) {
@@ -1140,6 +1151,35 @@ Map *map_copy(Map *m) {
         r->count = r->n = r->cap = m->n, r->isize = m->isize, r->used = m->used;
     }
     return r;
+}
+
+// For values in tables (pack.c): map_pack writes the map as one block of map_packed(m) bytes: this struct, the entries
+// that are not removed, the index. Its pointers are right for a block at out. Nothing is allocated.
+u64 map_packed(Map *m) {
+    return sizeof(Map) + (m->count * 8 << m->pair) + (m->dead ? index_size(m->count) : m->isize) * 4;
+}
+
+void map_pack(Map *m, u8 *out) {
+    Map *r = (Map *)out;
+    *r = *m;
+    r->n = r->cap = m->count, r->dead = 0, r->last = NONE;
+    r->es = (u64 *)(r + 1);
+    if (m->dead) {
+        i64 n = 0;
+        EACH(m, i) {
+            u64 *e = entry(m, i), *to = entry(r, n++);
+            to[0] = e[0];
+            if (m->pair) to[1] = e[1];
+        }
+        r->isize = index_size(r->n);
+        r->idx = r->isize ? (u32 *)(r->es + (r->n << r->pair)) : 0;
+        if (r->isize) memset(r->idx, 0, r->isize * 4);
+        fill_index(r);
+        return;
+    }
+    if (r->n) memcpy(r->es, m->es, r->n * 8 << r->pair);
+    r->idx = r->isize ? (u32 *)(r->es + (r->n << r->pair)) : 0;
+    if (r->isize) memcpy(r->idx, m->idx, r->isize * 4);
 }
 
 i64 eqMap(Map *a, Map *b, Desc *vd) {

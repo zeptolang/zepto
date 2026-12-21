@@ -1,6 +1,6 @@
 // hash_password and check_password of runtime/web.go: PBKDF2 with HMAC-SHA256 and one block of
-// output. One round is two blocks of SHA-256 whose second half never changes. ARM64 processors have
-// instructions for SHA-256; the plain version beside them runs everywhere and gives the same bytes.
+// output. One round is two blocks of SHA-256 whose second half never changes. ARM64 and most x86-64 processors
+// have instructions for SHA-256; the plain version beside them runs everywhere and gives the same bytes.
 #include "password.h"
 #include "sys.h"
 
@@ -116,6 +116,62 @@ __attribute__((target("+sha2"))) static void rounds_fast(PwJob *j, i64 n) {
         sa = veorq_u32(sa, a), se = veorq_u32(se, e);
     }
     vst1q_u32(j->u, a), vst1q_u32(j->u + 4, e), vst1q_u32(j->sum, sa), vst1q_u32(j->sum + 4, se);
+}
+#elif defined(__x86_64__) && !defined(ZEPTO_PLAIN_SHA)
+#include <immintrin.h>
+
+#ifndef CPUID // the tests answer for another processor here
+#define CPUID(leaf, r) __asm__("cpuid" : "=a"(r[0]), "=b"(r[1]), "=c"(r[2]), "=d"(r[3]) : "a"(leaf), "c"(0))
+#endif
+
+static bool have_fast(void) { // only registers of SSE are used, which every system for x86-64 keeps
+    u32 r[4];
+    CPUID(0, r);
+    if (r[0] < 7) return false;
+    CPUID(1, r);
+    if (!(r[2] >> 9 & 1)) return false; // SSSE3, for palignr
+    CPUID(7, r);
+    return r[1] >> 29 & 1; // SHA
+}
+
+// The instructions keep the state as (a b e f) and (c d g h), the first letter in the highest lane.
+#define ABEF(s) _mm_set_epi32((int)(s)[0], (int)(s)[1], (int)(s)[4], (int)(s)[5])
+#define CDGH(s) _mm_set_epi32((int)(s)[2], (int)(s)[3], (int)(s)[6], (int)(s)[7])
+#define LOAD(p) _mm_loadu_si128((const __m128i *)(p))
+#define STORE(p, v) _mm_storeu_si128((__m128i *)(p), v)
+
+// Four rounds on the state (a, c) with the words m0, which then become the words of 16 rounds later. Two rounds
+// turn c into the new a, and the old a is the new c.
+#define FOUR(i, m0, m1, m2, m3)                                                                                                              \
+    x = _mm_add_epi32(m0, LOAD(K + (i)));                                                                                                    \
+    c = _mm_sha256rnds2_epu32(c, a, x);                                                                                                      \
+    a = _mm_sha256rnds2_epu32(a, c, _mm_shuffle_epi32(x, 0x0e));                                                                             \
+    if ((i) < 48) m0 = _mm_sha256msg2_epu32(_mm_add_epi32(_mm_sha256msg1_epu32(m0, m1), _mm_alignr_epi8(m3, m2, 4)), m3)
+#define SIXTEEN(i)                                                                                                                           \
+    FOUR(i, m0, m1, m2, m3);                                                                                                                 \
+    FOUR(i + 4, m1, m2, m3, m0);                                                                                                             \
+    FOUR(i + 8, m2, m3, m0, m1);                                                                                                             \
+    FOUR(i + 12, m3, m0, m1, m2)
+// The block (h0, h1, tail) on top of the state (a0, c0); the new state is in (h0, h1), as the words a b c d and e f g h.
+#define BLOCK(a0, c0)                                                                                                                        \
+    m0 = h0, m1 = h1, m2 = t2, m3 = t3, a = a0, c = c0;                                                                                      \
+    SIXTEEN(0);                                                                                                                              \
+    SIXTEEN(16);                                                                                                                             \
+    SIXTEEN(32);                                                                                                                             \
+    SIXTEEN(48);                                                                                                                             \
+    a = _mm_shuffle_epi32(_mm_add_epi32(a, a0), 0x1b), c = _mm_shuffle_epi32(_mm_add_epi32(c, c0), 0x1b);                                    \
+    h0 = _mm_unpacklo_epi64(a, c), h1 = _mm_unpackhi_epi64(a, c)
+
+__attribute__((target("sha,ssse3"))) static void rounds_fast(PwJob *j, i64 n) {
+    __m128i ia = ABEF(j->inner), ic = CDGH(j->inner), oa = ABEF(j->outer), oc = CDGH(j->outer);
+    __m128i h0 = LOAD(j->u), h1 = LOAD(j->u + 4), s0 = LOAD(j->sum), s1 = LOAD(j->sum + 4);
+    __m128i t2 = LOAD(tail), t3 = LOAD(tail + 4), m0, m1, m2, m3, a, c, x;
+    while (n-- > 0) {
+        BLOCK(ia, ic);
+        BLOCK(oa, oc);
+        s0 = _mm_xor_si128(s0, h0), s1 = _mm_xor_si128(s1, h1);
+    }
+    STORE(j->u, h0), STORE(j->u + 4, h1), STORE(j->sum, s0), STORE(j->sum + 4, s1);
 }
 #else
 static bool have_fast(void) { return false; }

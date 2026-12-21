@@ -11,7 +11,7 @@ def need(ok, status):
     if not ok: raise Refused(status)
 
 class Model:
-    def __init__(self): self.teams, self.docs, self.last, self.kept, self.held, self.gone = {}, {}, [0, 0], [], [], {}
+    def __init__(self): self.teams, self.docs, self.last, self.kept, self.held, self.born = {}, {}, [0, 0], [], [], []
 
     def doc(self, i): need(i in self.docs, 404); return self.docs[i]
 
@@ -30,20 +30,22 @@ class Model:
             need(i in self.teams, 500); x = self.teams[i]
             if k == "team name": need(all(y is x or y["name"] != s for y in self.teams.values()), 409); x["name"] = s
             if k == "team note": x["note"] = t * n
-            if k == "team gone": del self.teams[i]; self.gone.update({j: d for j, d in self.docs.items() if d["team_id"] == i}); self.docs = {j: d for j, d in self.docs.items() if d["team_id"] != i}
+            if k == "team gone": del self.teams[i]; self.docs = {j: d for j, d in self.docs.items() if d["team_id"] != i}
             return "ok"
         if k == "doc":
             need(i in self.teams, 409); self.unique(None, s, (i, t))
-            self.last[1] += 1
+            self.last[1] += 1; self.born.append(self.last[1])
             self.docs[self.last[1]] = {"id": self.last[1], "key": s, "team_id": i, "owner": n, "title": t, "opt": None, "tags": [s, t], "by": {},
                                        "parts": [{"name": t, "qty": n, "marks": []}], "seen": [], "state": "New", "total": 0}
-            return str(self.last[1])
+            self.born[-1] = (self.docs[self.last[1]], copy.deepcopy(self.docs[self.last[1]])); return str(self.last[1])
+        if k == "bad doc": raise Refused(409)
+        if k == "empty": self.docs = {}; return "ok"
         if k == "find":
             return str([j for j, d in self.docs.items() if d["owner"] == n]) + self.number(lambda d: d["key"] == s) + self.number(lambda d: (d["team_id"], d["title"]) == (i, t))
         if k == "count": return str([len(self.docs), len(self.teams), sum(d["team_id"] == i for d in self.docs.values())])
         if k == "fail": raise Refused(418)
         d = self.doc(i)
-        if k == "gone": self.gone[i] = self.docs.pop(i)
+        if k == "gone": del self.docs[i]
         elif k == "key": self.unique(d, key=s); d["key"] = s
         elif k == "owner": d["owner"] = n
         elif k == "move": need(n in self.teams, 409); self.unique(d, pair=(n, d["title"])); d["team_id"] = n
@@ -67,7 +69,7 @@ class Model:
         elif k == "total": d["total"] = d["total"] * 1000000007 + n
         elif k == "by many": d["by"].update({f"{s}{j}": [j] for j in range(n * 9)})
         elif k == "by has": return str([f"{s}{j}" in d["by"] for j in range(n * 9)]).lower()
-        elif k == "hold": self.held.append(i)
+        elif k == "hold": self.held.append(d)
         elif k == "keep": self.kept = (self.kept + [d["title"], "-" if d["opt"] is None else d["opt"]] + d["tags"])[-200:]
         else: raise Exception(k)
         return "ok"
@@ -75,17 +77,18 @@ class Model:
     def number(self, f): return next((f" {j}" for j, d in self.docs.items() if f(d)), " none")
 
     def run(self, ops):
-        before = copy.deepcopy((self.teams, self.docs, self.last)); out = []
+        teams, docs, last = copy.deepcopy(self.teams), [(d, copy.deepcopy(d)) for d in self.docs.values()], self.last[:]; self.born = []; out = []
         for o in ops:
             tried = o["k"].startswith("try ")
             try: out.append(self.one({**o, "k": o["k"].removeprefix("try ")}))
             except Refused as e:
                 if tried: out.append("caught"); continue
-                self.teams, self.docs, self.last = before
+                for d, was in docs + self.born: d.clear(); d.update(was) # the same objects: self.held may have them
+                self.teams, self.docs, self.last = teams, {d["id"]: d for d, _ in docs}, last
                 return e.args[0], None
         return 200, out
 
-    def holding(self): return [[d["id"], d["title"], d["tags"], list(d["by"].items())] for d in (self.docs.get(i) or self.gone[i] for i in self.held)]
+    def holding(self): return [[d["id"], d["title"], d["tags"], list(d["by"].items())] for d in self.held]
 
 WORDS = ["a", "b", "", "é", "x y", "line\nbreak", "\"q\"", "ten chars.", "w" * 40, "long " * 60, "z" * 9000]
 OPS = ("doc doc doc gone key owner owner move title title opt opt tag tag tag,at tags untag sort by by by,more by,more by,less part part part,qty part,qty "
@@ -95,6 +98,8 @@ def op(r, m):
     k = r.choice(OPS).replace(",", " ")
     if r.random() < .004: k = "team gone"
     if r.random() < .03: k = "hold"
+    if r.random() < .01: k = "empty"
+    if r.random() < .03: k = "bad doc"
     if len(m.teams) < 3: k = "team"
     elif len(m.docs) < 5: k = "doc"
     teams, docs = list(m.teams) or [1], list(m.docs) or [1]
@@ -149,8 +154,10 @@ def play(a, seed, port, bad):
         s.start()
         for step in range(a.steps):
             ops = [op(r, m) for _ in range(r.choice((1, 1, 2, 5, 12)))]
-            if any("hold" in o["k"] for o in ops): ops = [next(o for o in ops if "hold" in o["k"])] # alone: a row that is undone has no id
-            elif r.random() < .15: ops.append({"k": "fail"})
+            if r.random() < .15: ops.append({"k": "fail"})
+            if m.docs and r.random() < .02: ops = [{"k": "empty"}, {"k": r.choice(("bad doc", "try bad doc"))}, {"k": "fail"}] # nothing may be given up that undoing needs
+            if m.teams and r.random() < .05: # a row that is added, held, changed and undone
+                i = m.last[1] + 1; ops = [{"k": "doc", "id": next(iter(m.teams)), "s": f"held {step}", "t": f"held {step}"}, {"k": "hold", "id": i}] + [{**op(r, m), "id": i, "k": k, "n": 2, "s": "a"} for k in r.sample(("tag", "title", "tags", "by", "opt", "gone"), 3)] + [{"k": "fail"}] * (r.random() < .7)
             status, out = m.run(ops); got, b = s.ask("POST", "/run", ops); counts[status] = counts.get(status, 0) + 1
             same(f"status of {ops}", got, status)
             if status == 200: same(f"answer to {ops}", ["caught" if x.startswith("caught ") else x for x in json.loads(b)], out)

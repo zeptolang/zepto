@@ -475,8 +475,11 @@ void tx_undo(void) {
         if (k->added) { // nobody has seen this id
             if (!k->deleted) unfile_row(t, r), ids_set(&t->rows, k->id, 0), t->n--;
             t->last = t->tx_last;
-            if (k->saved) drop_values(t, k->old, own, 0, SHARED_SEEN);
-            drop_values(t, own, 0, 0, own_was ? SHARED_SEEN : SEEN);
+            if (k->saved) { // a variable that has the row sees it as it was added
+                drop_values(t, own, k->old, 0, own_was ? SHARED_SEEN : SEEN);
+                memcpy(r, k->old, 8 * t->d->ncols);
+            }
+            drop_values(t, r, 0, 0, SEEN);
             REC(r) = 0;
             store_retire(r - ROW_HEAD);
             continue;
@@ -923,9 +926,10 @@ Row table_add(TableDecl *d, Row fresh) {
     }
     r[0] = (u64)id;
     Wrong w = check_row(t, r);
+    bool place = ids_place(&t->rows, id); // it may be there for rows that this transaction has deleted: tx_undo needs it
     if (!w.what && !(ids_room(&t->rows, id) && file_row(t, r, r))) w.what = NO_MEMORY;
     if (w.what) {
-        ids_trim(&t->rows, id);
+        if (!place) ids_trim(&t->rows, id);
         drop_values(t, r, 0, 0, UNSEEN);
         store_free(r - ROW_HEAD), store_free(k);
         refuse_wrong(t, w);
@@ -940,6 +944,7 @@ Row table_add(TableDecl *d, Row fresh) {
 
 void table_before(TableDecl *d, Row r) {
     Table *t = alive(d, r);
+    rt_gc_poll(); // every change retires blocks, and a loop of changes may allocate nothing in the heap
     Rec *k = REC(r), *fresh = 0;
     if (!k && !(k = fresh = rec_new(t, r))) no_memory();
     if (!pack_row(t, r, k->open ? k->was : r, k->spare)) {

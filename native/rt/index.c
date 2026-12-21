@@ -63,6 +63,8 @@ bool ids_room(Ids *x, i64 id) {
     return *leaf != 0;
 }
 
+bool ids_place(Ids *x, i64 id) { return leaf_of(x, id) != 0; }
+
 void ids_set(Ids *x, i64 id, Row r) { leaf_of(x, id)[id & (LEAF - 1)] = r; }
 
 static bool all_zero(const void *p, i64 words) {

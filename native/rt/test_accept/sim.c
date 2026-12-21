@@ -674,6 +674,16 @@ static void regress_all(void) {
         Str *after = acc_dump(), *ix = acc_check_indexes();
         if (!strEq(before, after)) { printf("FOUND: regress tx_undo state mismatch\n"); bad++; return; }
         if (ix) { printf("FOUND: regress tx_undo index mismatch: %s\n", cpath(ix)); bad++; return; }
+        // The last rows of a leaf of ids are deleted, then a row is refused: their places must stay for undoing.
+        for (i64 at = 1, hit = 1; hit; at++) {
+            table_delete(team, table_get(team, 1)), table_delete(team, table_get(team, 2));
+            TryFrame f;
+            allocs = 0, alloc_fails_at = at;
+            if (!rt_try_enter(&f)) table_add(team, fresh), rt_try_leave(&f);
+            hit = alloc_fails_at < 0, alloc_fails_at = -1;
+            tx_undo();
+            if (!strEq(before, acc_dump())) { printf("FOUND: regress undoing after a refused row, allocation %lld\n", (long long)at); bad++; return; }
+        }
         data_close();
     }
 

@@ -15,7 +15,8 @@ rt)
     fi
     if [ "$4" = stress ]; then
         sed -i 's/^void \*rt_alloc(u64 size, int kind) {$/Str *env_(Str *name);\ni64 strToInt(Str *s);\nstatic i64 stress = -1, stress_n;\nvoid *rt_alloc(u64 size, int kind) {\n    if (stress < 0) {\n        stress = 0;\n        Str *v = env_(S("STRESS"));\n        stress = v ? strToInt(v) : 0;\n    }\n    if (stress > 0 \&\& ++stress_n % stress == 0) rt_gc();/' "$t/gc.c"
-        grep -q 'stress_n % stress' "$t/gc.c"
+        sed -i 's/^void rt_gc_poll(void) {$/void rt_gc_poll(void) {\n    if (stress > 0 \&\& ++stress_n % stress == 0) rt_gc();/' "$t/gc.c"
+        [ "$(grep -c 'stress_n % stress' "$t/gc.c")" = 2 ]
         sed -i 's/^CFLAGS="/CFLAGS="-DSTORE_POISON /' "$t/build.sh"
         grep -q STORE_POISON "$t/build.sh"
     fi

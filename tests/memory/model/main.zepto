@@ -83,8 +83,13 @@ fn one(o: Op) -> str {
         while len(kept) > 200 { kept.pop(0) }
     }
     if k == "by many" { for i in range(o.n * 9) { doc(o.id).by[f"{o.s}{i}"] = [i] } }
-    if k == "by has" { return str([f"{o.s}{i}" in doc(o.id).by for i in range(o.n * 9)]) }
+    if k == "by has" {
+        let d = doc(o.id)
+        return str([f"{o.s}{i}" in d.by for i in range(o.n * 9)])
+    }
     if k == "hold" { held.append(doc(o.id)) }
+    if k == "empty" { for d in Doc.all() { d.delete() } }
+    if k == "bad doc" { return str(Doc.add(key=o.s, team_id=1000000, owner=o.n, title=o.t).id) }
     if k == "find" { return str([d.id for d in Doc.all(owner=o.n)]) + number(Doc.find(key=o.s)) + number(Doc.find(team_id=o.id, title=o.t)) }
     if k == "count" { return str([len(Doc), len(Team), len(Doc.all(team_id=o.id))]) }
     if k == "fail" { fail(418, "undone") }
@@ -119,7 +124,8 @@ route GET "/kept" () -> [str] {
     return kept
 }
 
-# Rows that a global variable has: as they are now, or as they were when they were deleted.
+# Rows that a global variable has: as they are now, as they were when they were deleted, or, if the route that added them
+# has failed, as they were added.
 route GET "/held" () -> [(int, str, [str], {str: [int]})] {
     return [(d.id, d.title, d.tags, d.by) for d in held]
 }
@@ -144,6 +150,19 @@ route POST "/churn" (n: int, seed: int, rows: int) -> int {
         }
     }
     return len(Doc)
+}
+
+# Many changes of one row in one request, which take no memory from the heap.
+route POST "/again" (id: int, times: int, way: int) -> int {
+    let d = doc(id)
+    for i in range(times) {
+        match way {
+            0 => { d.owner += 1 }
+            1 => { d.tags[i % len(d.tags)] = "same" }
+            _ => { d.title = "one title of twenty bytes" }
+        }
+    }
+    return d.owner
 }
 
 # The bytes of the values in the rows, 8 for a number or a pointer.

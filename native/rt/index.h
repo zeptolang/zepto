@@ -44,6 +44,7 @@ typedef struct Ids {
 
 Row ids_get(Ids *x, i64 id);          // or 0
 bool ids_room(Ids *x, i64 id);        // so that ids_set needs no memory; false if there is none
+bool ids_place(Ids *x, i64 id);       // whether there is room already
 void ids_set(Ids *x, i64 id, Row r);  // r is 0 to take it out: the place stays, for undoing, until ids_trim
 void ids_trim(Ids *x, i64 id);
 Row ids_after(Ids *x, i64 id, bool first); // the row with the next higher id, or with the lowest

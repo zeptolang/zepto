@@ -9,6 +9,7 @@
 // retiring a block never needs memory.
 #include "store.h"
 #include "gc.h"
+#include "limit.h"
 #include "sys.h"
 
 #define HEAD_PAGES 5
@@ -82,7 +83,7 @@ static SArena *map_arena(u64 npages) {
     SArena *a = (SArena *)base;
     a->a.base = base, a->a.npages = npages, a->a.store = 1;
     for (i64 i = 0; i < HEAD_PAGES; i++) a->a.state[i] = P_HEAD;
-    st_mapped += size;
+    st_mapped += size, rt_held += size;
     i64 i = store_narenas++;
     for (; i > 0 && store_arenas[i - 1] > &a->a; i--) store_arenas[i] = store_arenas[i - 1];
     store_arenas[i] = &a->a;
@@ -99,8 +100,9 @@ static void unmap_arena(SArena *a) {
     }
     memmove(store_arenas + lo, store_arenas + lo + 1, (store_narenas - lo - 1) * sizeof(Arena *));
     store_narenas--;
-    st_mapped -= a->a.npages * PAGE;
-    for (u64 w = 0; w < ARENA_PAGES / 64; w++) st_given -= (u64)__builtin_popcountll(a->given[w]) * PAGE;
+    u64 given = 0;
+    for (u64 w = 0; w < ARENA_PAGES / 64; w++) given += (u64)__builtin_popcountll(a->given[w]) * PAGE;
+    st_mapped -= a->a.npages * PAGE, st_given -= given, rt_held -= a->a.npages * PAGE - given;
     rt_arena_changes++;
     sys_munmap(a, a->a.npages * PAGE);
 }
@@ -142,10 +144,17 @@ static u64 free_run(SArena *a, u64 n) {
 
 // n free pages in a row (at most half an arena) as one block of a state, or 0.
 static u8 *take_pages(u64 n, u8 state) {
-    SArena *a = with_pages;
-    u64 first = 0;
-    for (i64 tries = 0; a && tries < 16; a = a->anext, tries++)
-        if ((first = free_run(a, n))) break;
+    SArena *a;
+    u64 first;
+    for (bool room = false;; room = true) {
+        a = with_pages, first = 0;
+        for (i64 tries = 0; a && tries < 16; a = a->anext, tries++)
+            if ((first = free_run(a, n))) break;
+        u64 more = first ? 0 : ARENA_BYTES; // what this takes from the system
+        for (u64 p = first; first && p < first + n; p++) more += (a->given[p >> 6] >> (p & 63) & 1) * PAGE;
+        if (more == 0 || room) break;
+        if (!rt_room(more)) return 0; // it may have collected and given pages back: look again
+    }
     if (!first) {
         if (!(a = map_arena(ARENA_PAGES))) return 0;
         for (u64 p = HEAD_PAGES; p < ARENA_PAGES; p++) a->free[p >> 6] |= (u64)1 << (p & 63);
@@ -156,7 +165,7 @@ static u8 *take_pages(u64 n, u8 state) {
     bool given = false;
     for (u64 p = first; p < first + n; p++) {
         u64 bit = (u64)1 << (p & 63);
-        if (a->given[p >> 6] & bit) given = true, st_given -= PAGE;
+        if (a->given[p >> 6] & bit) given = true, st_given -= PAGE, rt_held += PAGE;
         a->free[p >> 6] &= ~bit, a->idle[p >> 6] &= ~bit, a->given[p >> 6] &= ~bit;
         a->a.state[p] = p == first ? state : P_CONT, a->a.back[p] = (u16)(p - first);
     }
@@ -219,7 +228,8 @@ static __attribute__((noinline)) void *large(u64 size) {
     if (n <= ARENA_PAGES / 2) {
         if (!(p = take_pages(n, P_LARGE))) return 0;
     } else { // a mapping of its own; if it had the pages of an ordinary arena it would be taken for one
-        SArena *a = map_arena(n + HEAD_PAGES + (n + HEAD_PAGES == ARENA_PAGES));
+        u64 all = n + HEAD_PAGES + (n + HEAD_PAGES == ARENA_PAGES);
+        SArena *a = rt_room(all * PAGE) ? map_arena(all) : 0;
         if (!a) return 0;
         a->a.state[HEAD_PAGES] = P_LARGE;
         p = (u8 *)a + HEAD_PAGES * PAGE;
@@ -239,6 +249,9 @@ u64 store_size(u64 size) {
 }
 
 void *store_alloc(u64 size) {
+#ifdef STORE_POISON
+    rt_gc_poll(); // the tests collect here too: near the limit for memory a collection may run in any allocation
+#endif
     if (__builtin_expect(size > SMALL_MAX, 0)) return large(size);
     i64 c = size_no[(size + 7) >> 3];
     u8 *page = room[c];
@@ -396,27 +409,30 @@ static bool sweep_page(SArena *a, u64 pg) {
 }
 
 // Gives the memory of free pages back to the system if they were already free at the last visit. Every collection visits a
-// few arenas and makes a few calls, so this takes no time that anybody notices, whatever the size of the tables.
-static void give_back(void) {
+// few arenas and makes a few calls, so this takes no time that anybody notices, whatever the size of the tables. With `all`
+// every free page goes: there is no room left.
+static void give_back(bool all) {
     static i64 at;
-    i64 calls = 0;
-    for (i64 k = 0; k < 32 && k < store_narenas && calls < 32; k++) {
+    i64 calls = 0, most = all ? INT64_MAX : 32;
+    for (i64 k = 0; k < most && k < store_narenas && calls < most; k++) {
         if (++at >= store_narenas) at = 0;
         SArena *a = (SArena *)store_arenas[at];
-        if (a->a.npages != ARENA_PAGES || a->a.free_pages < 8) continue;
-        for (u64 p = HEAD_PAGES, n; p < ARENA_PAGES && calls < 32; p += n) {
+        if (a->a.npages != ARENA_PAGES || a->a.free_pages < (all ? 1 : 8)) continue;
+        for (u64 p = HEAD_PAGES, n; p < ARENA_PAGES && calls < most; p += n) {
             n = 1;
-#define GIVE(p) ((a->free[(p) >> 6] & a->idle[(p) >> 6] & ~a->given[(p) >> 6]) >> ((p) & 63) & 1)
+#define GIVE(p) ((a->free[(p) >> 6] & (all ? ~(u64)0 : a->idle[(p) >> 6]) & ~a->given[(p) >> 6]) >> ((p) & 63) & 1)
             if (!GIVE(p)) continue;
             while (p + n < ARENA_PAGES && GIVE(p + n)) n++;
 #undef GIVE
             advise(a, p, n, 4, 7); // MADV_DONTNEED, MADV_FREE_REUSABLE
-            calls++, st_given += n * PAGE;
+            calls++, st_given += n * PAGE, rt_held -= n * PAGE;
             for (u64 q = p; q < p + n; q++) a->given[q >> 6] |= (u64)1 << (q & 63);
         }
         for (u64 w = 0; w < ARENA_PAGES / 64; w++) a->idle[w] = a->free[w];
     }
 }
+
+void store_release(void) { give_back(true); }
 
 void store_sweep(void) {
     SArena *a = with_waiting, *next;
@@ -436,8 +452,10 @@ void store_sweep(void) {
             if (a->a.free_pages) free_large(a, HEAD_PAGES);
         } else drop_if_empty(a);
     }
-    give_back();
+    give_back(false);
 }
+
+u64 store_held(void) { return st_mapped - st_given; }
 
 void store_stats(void) {
     Str *s = rt_sprintf("tables: %d bytes in rows, values and indexes, %d bytes at most, %d of them wait for a collection, %d bytes of the system\n",

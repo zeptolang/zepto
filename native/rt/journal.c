@@ -3,6 +3,8 @@
 // bytes. The server has one thread: it appends while routes run, and one fsync (data_sync) covers all lines of a turn.
 #include "journal.h"
 #include "files.h"
+#include "gc.h"
+#include "limit.h"
 #include "strings.h"
 
 struct TryFrame;
@@ -484,6 +486,11 @@ typedef struct Line { // what one line holds
     JNode *hdr;
     JournalRec *recs;
     i64 n, cap;
+    // For a long line that is read twice, see read_long:
+    bool check;                                      // recs stays empty
+    void (*each)(void *with, i64 line, JournalRec *r); // or every row goes there as soon as it is read
+    void *with;
+    i64 no;
 } Line;
 
 static void parse_line(Parser *p, i64 off, Str *where, Line *l) {
@@ -512,8 +519,11 @@ static void parse_line(Parser *p, i64 off, Str *where, Line *l) {
             else json_fail(p, "expected a row with an id, or an id");
             if (json_peek(p) != ']') json_fail(p, "expected `]`");
             p->i++;
-            l->recs = grown(l->recs, l->n, &l->cap, sizeof(JournalRec));
-            l->recs[l->n++] = r;
+            if (l->each) l->each(l->with, l->no, &r);
+            else if (!l->check) {
+                l->recs = grown(l->recs, l->n, &l->cap, sizeof(JournalRec));
+                l->recs[l->n++] = r;
+            }
             u8 c = json_peek(p);
             if (c != ',' && c != ']') json_fail(p, "expected `,` or `]`");
             p->i++;
@@ -543,6 +553,38 @@ typedef struct Input {
     i64 left;          // bytes that may still be read
 } Input;
 
+#ifndef CHUNK
+#define CHUNK (1 << 20) // the buffer, except for longer lines; the tests make it small
+#endif
+
+// How many bytes from here to the end of the line, or of the file. The file is read on from here afterwards.
+static i64 to_line_end(Input *in) {
+    static u8 b[1 << 16];
+    i64 at = sys_call(62, 199, in->fd, 0, 1, 0, 0, 0), n = 0, r = 0; // lseek, SEEK_CUR
+    if (at < 0) return at;
+    while (n < in->left) {
+        do r = sys_read(in->fd, b, in->left - n < (i64)sizeof b ? in->left - n : (i64)sizeof b);
+        while (r == -E_INTR);
+        if (r <= 0) break;
+        i64 i = 0;
+        while (i < r && b[i] != '\n') i++;
+        if (i < r) {
+            n += i + 1;
+            break;
+        }
+        n += r;
+    }
+    if (r >= 0) r = sys_call(62, 199, in->fd, at, 0, 0, 0, 0);
+    return r < 0 ? r : n;
+}
+
+static void new_buffer(Input *in, i64 cap) {
+    u8 *b = rt_alloc(cap, ATOMIC);
+    if (in->to > in->from) memcpy(b, in->b + in->from, in->to - in->from);
+    in->to -= in->from, in->from = 0;
+    in->b = b, in->cap = cap;
+}
+
 // The next line with its line end: its length, 0 if there is no complete line any more, or a negative errno.
 static i64 next_line(Input *in, const u8 **line) {
     for (i64 seen = in->from;;) {
@@ -553,15 +595,16 @@ static i64 next_line(Input *in, const u8 **line) {
                 in->from = seen + 1;
                 return n;
             }
-        if (in->from > 0) {
+        seen -= in->from;
+        if (in->cap > CHUNK && in->to - in->from < CHUNK) new_buffer(in, CHUNK); // a long line is over
+        else if (in->from > 0) {
             memmove(in->b, in->b + in->from, in->to - in->from);
-            seen -= in->from, in->to -= in->from, in->from = 0;
+            in->to -= in->from, in->from = 0;
         }
         if (in->to == in->cap) {
-            i64 cap = in->cap ? in->cap * 2 : 1 << 20;
-            u8 *b = rt_alloc(cap, ATOMIC);
-            if (in->to) memcpy(b, in->b, in->to);
-            in->b = b, in->cap = cap;
+            i64 more = in->cap ? to_line_end(in) : CHUNK; // one buffer of the right size: near the limit for memory there is no room for two
+            if (more <= 0) return more;
+            new_buffer(in, in->cap + more);
         }
         i64 room = in->cap - in->to, r;
         if (room > in->left) room = in->left;
@@ -574,7 +617,25 @@ static i64 next_line(Input *in, const u8 **line) {
     }
 }
 
+static i64 read_so_far; // bytes of the file
+
 static Str *where_is(Str *path, i64 line) { return rt_sprintf("%s line %d ", path, line); }
+
+static void load_line(void *with, i64 line, JournalRec *recs, i64 n);
+static void load_rec(void *with, i64 line, JournalRec *r);
+
+// A line of one large transaction, for the tables: all its rows at once would take several times the memory of the line,
+// and a service that is near its limit would not start again. So it is read once to see that it is whole, and then row by row.
+static Str *read_long(const u8 *s, i64 n, i64 off, Str *path, i64 no, void *with) {
+    Line l = {.check = true};
+    Str *e = read_line(s, n, off, where_is(path, no), &l);
+    if (e || l.hdr) return e ? e : S("a second header");
+    load_line(with, no, 0, 0); // it counts
+    Parser p = {s, n, 0, 0};
+    l = (Line){.each = load_rec, .with = with, .no = no};
+    parse_line(&p, off, where_is(path, no), &l);
+    return 0;
+}
 
 static Str *read_lines(Input *in, Str *path, JournalReader f, void *with, i64 *whole) {
     *whole = 0;
@@ -586,12 +647,14 @@ static Str *read_lines(Input *in, Str *path, JournalReader f, void *with, i64 *w
         Str text = {n - 1, s};
         if (str_strip(&text)->len > 0) {
             Line l = {0};
-            Str *e = read_line(s, n - 1, *whole, where_is(path, no), &l);
+            bool lng = f == load_line && n > CHUNK && no > 1;
+            Str *e = lng ? read_long(s, n - 1, *whole, path, no, with) : read_line(s, n - 1, *whole, where_is(path, no), &l);
             if (e) return rt_sprintf("line %d is damaged: %s", no, e);
             if (l.hdr && no > 1) return rt_sprintf("line %d is damaged: a second header", no);
-            if (!l.hdr) f(with, no, l.recs, l.n);
+            if (!l.hdr && !lng) f(with, no, l.recs, l.n);
         }
         *whole += n;
+        read_so_far = *whole;
     }
 }
 
@@ -633,8 +696,21 @@ _Noreturn void journal_refuse_damaged(Str *path, Str *dir, Str *why) {
                               path, why, dir));
 }
 
+// The tables have taken what the limit allows, and the file is not at its end.
+static _Noreturn void refuse_large(void) {
+    i64 fd = open_file(journal.path, oflags(L_CLOEXEC, D_CLOEXEC)), size = fd < 0 ? 0 : sys_call(62, 199, fd, 0, 2, 0, 0, 0);
+    Str *part = S("");
+    if (size > read_so_far && read_so_far > 0) {
+        u64 all = (u64)((f64)store_held() * (f64)size / (f64)read_so_far), enough = ((all / 2 * 3) >> 26 << 6) + 64; // with room for requests, in steps of 64 MB
+        part = rt_sprintf("    %d%% of the file fill %s, all of it needs up to about %s: give it more memory, or set ZEPTO_MEMORY=%dM or more.\n",
+                          read_so_far * 100 / size, rt_size_text(store_held()), rt_size_text(all), (i64)enough);
+    }
+    journal_refuse(rt_sprintf("%s: the data needs more memory than the program may use, %s.\n%s", journal.path, rt_limit_text(), part));
+}
+
 // A failure on the way out of data_open: a row that is not what its table holds is a reason to refuse.
 static void refuse_row(Str *msg) {
+    if (str_startswith(msg, S("out of memory"))) refuse_large();
     if (!str_startswith(msg, S("JSON: "))) return;
     Str *path = journal.path;
     journal_refuse(rt_sprintf("%s: %s\n    the line can be read, but not as a row of its table: correct it or remove it by hand.\n", path,
@@ -686,16 +762,19 @@ typedef struct Loading {
     bool lenient; // rows of tables that are not there are left out
 } Loading;
 
+static void load_rec(void *with, i64 line, JournalRec *r) {
+    Loading *l = with;
+    TableDecl *t = table_named(r->table);
+    if (t && r->row) table_load(t, r->row);
+    else if (t) table_drop(t, r->id);
+    else if (!l->lenient)
+        failf("JSON: %s line %d is damaged: the header does not name the table `%s`", journal.path, line, r->table);
+}
+
 static void load_line(void *with, i64 line, JournalRec *recs, i64 n) {
     Loading *l = with;
     l->lines++;
-    for (i64 i = 0; i < n; i++) {
-        TableDecl *t = table_named(recs[i].table);
-        if (t && recs[i].row) table_load(t, recs[i].row);
-        else if (t) table_drop(t, recs[i].id);
-        else if (!l->lenient)
-            failf("JSON: %s line %d is damaged: the header does not name the table `%s`", journal.path, line, recs[i].table);
-    }
+    for (i64 i = 0; i < n; i++) load_rec(with, line, &recs[i]);
 }
 
 typedef struct Check {
@@ -806,6 +885,9 @@ void data_open(Str *dir) {
     journal.lasts = false;
     i64 size = open_journal(dir, path);
     rt_fail_hook = 0, rt_fail_hook_frame = 0;
+    if (store_held() > rt_limit / 16 * 11) // of the 14 that they may have
+        rt_err_str(rt_sprintf("%s: the tables hold %s now and may hold %s: soon nothing can be added. The limit is %s.\n", path, rt_size_text(store_held()),
+                              rt_size_text(rt_limit_grow), rt_limit_text()));
     journal.fd = open_file(path, oflags(L_CREAT | L_RDWR | L_CLOEXEC, D_CREAT | D_RDWR | D_CLOEXEC));
     i64 r = journal.fd < 0 ? journal.fd : sys_truncate(journal.fd, size); // a half-written last line never happened
     if (r < 0) {

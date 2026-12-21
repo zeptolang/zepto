@@ -9,6 +9,7 @@
 //
 // ZEPTO_GC_STATS=1 prints the totals and the pauses to stderr when the program ends (tests/native/leak.sh).
 #include "gc.h"
+#include "limit.h"
 #include "rt.h"
 #include "sys.h"
 
@@ -66,7 +67,6 @@ static u64 slot_span;
 static u64 slot_a[SLOT_N];
 static void *freelist[NCLS][2];
 static Bump bump[NCLS][2];
-void rt_cat_swap(u64 hold[]); // strings.c
 static u64 since_gc, threshold = MIN_HEAP, live_bytes;
 static u64 st_collections, st_allocated, st_mapped, st_max_live;
 static u32 st_pauses[40 * 8]; // how many collections took so long: 8 steps for each power of two of nanoseconds
@@ -76,6 +76,11 @@ static u8 *roots[3][2];
 static u8 *stack_top;
 static RtStack *gc_stacks;
 static i64 hint; // where the search for a free page starts
+u64 rt_held, st_most_held;
+extern bool rt_in_route;     // web.c: true while a route runs
+static bool saying;          // the error that there is no memory is being written: it may use the reserve
+static u64 own, coming;      // what only the running route held at the last collection; a large block that is about to be made
+void rt_cat_swap(u64 hold[]); // strings.c
 
 void rt_gc_set_stack(u8 *top) { stack_top = top; }
 
@@ -109,15 +114,101 @@ void rt_gc_init(u8 *globals, u8 *globals_end, u8 *rtdata, u8 *rtdata_end, void *
         if ((u64)i * 16 > class_size[c]) c++;
         class_of[i] = (u8)c;
     }
+    rt_limit_init();
 }
 
-static _Noreturn void oom(void) { failc("out of memory"); }
+// --- the limit for memory (limit.c) ---
+
+static _Noreturn void oom(bool limit) { // because of the limit, or the system has no more
+    static Str last;
+    if (saying) { // not even for the text
+        saying = false, last = (Str){13, (const u8 *)"out of memory"};
+        fail(&last);
+    }
+    saying = true;
+    Str *s = limit ? rt_sprintf("out of memory: the limit is %s", rt_limit_text()) : S("out of memory");
+    saying = false;
+    fail(s);
+}
+
+static _Noreturn void oom_one(void) {
+    saying = true;
+    Str *s = rt_sprintf("out of memory: one request may hold %s, a quarter of the limit (%s)", rt_size_text(rt_limit_one), rt_limit_text());
+    saying = false;
+    fail(s);
+}
+
+_Noreturn void rt_no_memory(void) { // a table found no room
+    if (rt_held + ARENA_BYTES <= rt_limit_grow) oom(false);
+    saying = true;
+    Str *s = rt_sprintf("out of memory: the tables hold %s, and the limit for the whole program is %s", rt_size_text(store_held()), rt_limit_text());
+    saying = false;
+    fail(s);
+}
+
+static void hold(u64 bytes) {
+    if ((rt_held += bytes) > st_most_held) st_most_held = rt_held;
+}
+
+// May the heap and the requests have so much more from the system? The server itself may use an eighth more than a route.
+static bool fits(u64 bytes) {
+    do {
+        if (rt_held + bytes <= (rt_in_route && !saying ? rt_limit : rt_limit + rt_limit / 8)) return true;
+    } while (rt_limit_look());
+    return false;
+}
+
+static u64 given_in(Arena *a, u64 first, u64 n) {
+    u64 k = 0;
+    for (u64 p = first; p < first + n; p++) k += a->given[p >> 6] >> (p & 63) & 1;
+    return k;
+}
+
+static void unmap_heap(Arena *a) {
+    st_mapped -= a->npages * PAGE;
+    rt_held -= (a->npages - (a->npages == ARENA_PAGES ? given_in(a, 0, ARENA_PAGES) : 0)) * PAGE;
+    rt_arena_changes++;
+    sys_munmap(a, a->npages * PAGE);
+}
+
+void rt_gc(void);
+static void release(void);
+
+static bool below(const u64 *limit, u64 over, u64 bytes) { // for the tables
+    for (int tried = 0;;) {
+        if (rt_held + bytes <= *limit + *limit / 8 * over) return true;
+        if (rt_limit_look()) continue;
+        if (tried == 2) return false;
+        if (tried++ == 0) rt_gc();
+        else release();
+    }
+}
+
+bool rt_room(u64 bytes) { return below(&rt_limit, !rt_in_route, bytes); }
+bool rt_room_to_grow(void) { return below(&rt_limit_grow, 0, 0); }
+
+// How much a route could still have, in pages that are free or not made yet. With very little of it a program would collect
+// again and again for a few blocks each time.
+static bool too_little(void) {
+    u64 all = rt_limit + (rt_in_route ? 0 : rt_limit / 8), left = all > rt_held ? all - rt_held : 0;
+    for (i64 i = 0; i < narenas; i++)
+        if (arenas[i]->npages == ARENA_PAGES) left += (arenas[i]->free_pages - given_in(arenas[i], 0, ARENA_PAGES)) * PAGE;
+    return left < rt_limit / 64;
+}
+
+static void collect(u64 size) { // before a block of this size is made
+    coming = size;
+    rt_gc();
+    coming = 0;
+    if (own + size > rt_limit_one && !saying && rt_in_route) oom_one(); // own is 0 outside of a route
+}
 
 static Arena *new_arena(u64 npages) {
-    if (narenas == MAX_ARENAS) oom();
+    if (narenas == MAX_ARENAS) oom(false);
     Arena *a = sys_mmap(npages * PAGE);
-    if (!a) oom();
+    if (!a) oom(false);
     st_mapped += npages * PAGE;
+    hold(npages * PAGE);
     a->base = (u8 *)a;
     a->npages = npages;
     for (int i = 0; i < HEAD_PAGES; i++) a->state[i] = P_HEAD;
@@ -134,9 +225,19 @@ static Arena *new_arena(u64 npages) {
 
 // take finds n free pages in a row and returns the first (zeroed).
 static u8 *take(u64 n, int state, int cls, int kind, Arena **out, u64 *page) {
+    int tried = 0;
     for (i64 k = 0; k <= narenas; k++) {
         Arena *a;
         if (k == narenas) {
+            if (!fits(ARENA_BYTES)) { // look again after a collection, and after free pages have gone back to the system
+                if (tried == 0) {
+                    collect(0);
+                    if (!saying && too_little()) oom(true);
+                } else if (tried == 1) release();
+                else oom(true);
+                tried++, k = -1;
+                continue;
+            }
             a = new_arena(ARENA_PAGES);
         } else {
             a = arenas[(hint + k) % narenas];
@@ -146,7 +247,12 @@ static u8 *take(u64 n, int state, int cls, int kind, Arena **out, u64 *page) {
         for (u64 p = a->first_free; p < ARENA_PAGES; p++) {
             run = a->state[p] == P_FREE ? run + 1 : 0;
             if (run == n) {
-                u64 first = p + 1 - n;
+                u64 first = p + 1 - n, back = given_in(a, first, n);
+                if (back) {
+                    if (!fits(back * PAGE)) break;
+                    hold(back * PAGE);
+                    if (rt_os) sys_darwin(75, (i64)(a->base + first * PAGE), (i64)(n * PAGE), 8, 0, 0, 0); // MADV_FREE_REUSE
+                }
                 u8 head_info = (u8)(state == P_SMALL ? (class_pinfo[cls] | kind) : (2 + kind));
                 for (u64 q = first; q <= p; q++) {
                     u64 dbit = 1ull << (q & 63);
@@ -154,6 +260,7 @@ static u8 *take(u64 n, int state, int cls, int kind, Arena **out, u64 *page) {
                         memset(a->base + q * PAGE, 0, PAGE);
                         a->dirty[q >> 6] &= ~dbit;
                     }
+                    a->given[q >> 6] &= ~dbit;
                     a->state[q] = (u8)(q == first ? state : P_CONT);
                     a->back[q] = (u16)(q - first);
                     a->cls[q] = (u8)cls, a->atomic[q] = (u8)kind;
@@ -171,14 +278,17 @@ static u8 *take(u64 n, int state, int cls, int kind, Arena **out, u64 *page) {
             }
         }
     }
-    oom();
+    oom(false);
 }
-
-void rt_gc(void);
 
 static __attribute__((noinline)) void *large(u64 size, int kind) {
     kind = kind != 0;
-    if (since_gc + size >= threshold) rt_gc();
+    if (__builtin_expect(size > rt_limit_one, 0)) { // no collection can help
+        rt_limit_look();
+        if (size > rt_limit_one && rt_in_route && gc_stacks) oom_one();
+        if (size > rt_limit + rt_limit / 8) oom(true);
+    }
+    if (since_gc + size >= threshold) collect(size);
     since_gc += size;
     u64 n = (size + PAGE - 1) >> PAGE_SHIFT;
     Arena *a;
@@ -188,7 +298,13 @@ static __attribute__((noinline)) void *large(u64 size, int kind) {
         a->lsize[page] = size;
         return p;
     }
-    a = new_arena(n + HEAD_PAGES + (n + HEAD_PAGES == ARENA_PAGES)); // a mapping of its own, given back when the block dies
+    n += HEAD_PAGES + (n + HEAD_PAGES == ARENA_PAGES);
+    if (!fits(n * PAGE)) {
+        collect(size);
+        if (!fits(n * PAGE)) release();
+        if (!fits(n * PAGE)) oom(true);
+    }
+    a = new_arena(n); // a mapping of its own, given back when the block dies
     a->state[HEAD_PAGES] = P_LARGE, a->atomic[HEAD_PAGES] = (u8)kind, a->lsize[HEAD_PAGES] = size;
     a->pinfo[HEAD_PAGES] = (u8)(2 + kind);
     return a->base + HEAD_PAGES * PAGE;
@@ -196,7 +312,7 @@ static __attribute__((noinline)) void *large(u64 size, int kind) {
 
 static __attribute__((noinline)) void *refill(int c, int kind) {
     if (since_gc >= threshold) {
-        rt_gc();
+        collect(0);
         u64 *f = freelist[c][kind];
         if (f) {
             freelist[c][kind] = (void *)~*f;
@@ -257,10 +373,22 @@ void rt_arena_end(i64 h) {
     memset(base, 0, ar_used[h]); // zero before the pages may be given back: macOS may keep them
     if (ar_top[h] > AR_KEEP) {
         sys_call(233, 75, (i64)(base + AR_KEEP), (i64)(ar_top[h] - AR_KEEP), 4, 0, 0, 0); // MADV_DONTNEED
-        ar_top[h] = AR_KEEP;
+        rt_held -= ar_top[h] - AR_KEEP, ar_top[h] = AR_KEEP;
     }
     ar_used[h] = 0, ar_held[h] = false;
     if (rt_arena_cur == h) rt_arena_cur = -1;
+}
+
+// The current request goes on beyond what its arena ever had: the system is asked in steps of 1 MB. An arena frees nothing,
+// so all of it counts as held, garbage too: it may be a quarter of what the request may have, then the heap goes on.
+static __attribute__((noinline)) bool arena_grow(i64 h, u64 used) {
+    if (used > rt_limit_one / 4) rt_limit_look();
+    if (used > rt_limit_one / 4) return false;
+    u64 top = (used + AR_KEEP - 1) & ~(AR_KEEP - 1);
+    if (!fits(top - ar_top[h])) return false;
+    hold(top - ar_top[h]);
+    ar_top[h] = top;
+    return true;
 }
 
 static void *arena_alloc(u64 size) {
@@ -269,9 +397,8 @@ static void *arena_alloc(u64 size) {
     size = (size + 15) & ~(u64)15;
     u64 u = ar_used[h];
     u64 nu = u + size;
-    if (nu > AR_SIZE) return 0;
+    if (nu > AR_SIZE || (nu > ar_top[h] && !arena_grow(h, nu))) return 0;
     ar_used[h] = nu;
-    if (nu > ar_top[h]) ar_top[h] = nu;
     return ar_base + (u64)h * AR_SIZE + u;
 }
 
@@ -336,7 +463,7 @@ void *rt_alloc(u64 size, int kind) {
 static __attribute__((noinline, cold)) void push_grow(void) {
     u64 cap = stack_cap ? stack_cap * 2 : 1 << 16;
     Item *s = sys_mmap(cap * sizeof(Item));
-    if (!s) oom();
+    if (!s) oom(false);
     if (stack) {
         memcpy(s, stack, stack_n * sizeof(Item));
         sys_munmap(stack, stack_cap * sizeof(Item));
@@ -614,11 +741,7 @@ static void sweep(void) {
                 a->mark[HEAD_PAGES][0] = 0;
                 live_bytes += a->lsize[HEAD_PAGES];
                 arenas[out_n++] = a;
-            } else {
-                st_mapped -= a->npages * PAGE;
-                rt_arena_changes++;
-                sys_munmap(a, a->npages * PAGE);
-            }
+            } else unmap_heap(a);
             continue;
         }
         arenas[out_n++] = a;
@@ -718,11 +841,7 @@ static void sweep(void) {
                 if (kept < keep) {
                     kept++;
                     arenas[out2++] = a;
-                } else {
-                    st_mapped -= a->npages * PAGE;
-                    rt_arena_changes++;
-                    sys_munmap(a, a->npages * PAGE);
-                }
+                } else unmap_heap(a);
             } else {
                 arenas[out2++] = a;
             }
@@ -730,6 +849,61 @@ static void sweep(void) {
         narenas = out2;
     }
     hint = 0;
+}
+
+// Gives back to the system what lies free since the last collection: there is no room, and something else needs it.
+static void release(void) {
+    i64 out = 0;
+    for (i64 k = 0; k < narenas; k++) {
+        Arena *a = arenas[k];
+        if (a->npages == ARENA_PAGES && a->free_pages == ARENA_PAGES - HEAD_PAGES) {
+            unmap_heap(a);
+            continue;
+        }
+        arenas[out++] = a;
+        if (a->npages != ARENA_PAGES || !a->free_pages) continue;
+        for (u64 p = HEAD_PAGES, n; p < ARENA_PAGES; p += n) {
+            n = 1;
+#define GIVE(p) (a->state[p] == P_FREE && !(a->given[(p) >> 6] >> ((p) & 63) & 1))
+            if (!GIVE(p)) continue;
+            while (p + n < ARENA_PAGES && GIVE(p + n)) n++;
+#undef GIVE
+            sys_call(233, 75, (i64)(a->base + p * PAGE), (i64)(n * PAGE), rt_os ? 7 : 4, 0, 0, 0); // MADV_FREE_REUSABLE, MADV_DONTNEED
+            rt_held -= n * PAGE;
+            for (u64 q = p; q < p + n; q++) {
+                a->given[q >> 6] |= 1ull << (q & 63);
+                if (rt_os == 0) a->dirty[q >> 6] &= ~(1ull << (q & 63)); // zero when it comes back; macOS may keep what was there
+            }
+        }
+    }
+    narenas = out, hint = 0;
+    for (i64 h = 0; h < AR_N; h++)
+        if (!ar_held[h] && ar_top[h]) {
+            sys_call(233, 75, (i64)(ar_base + h * AR_SIZE), (i64)ar_top[h], 4, 0, 0, 0);
+            rt_held -= ar_top[h], ar_top[h] = 0;
+        }
+    store_release();
+}
+
+static void drain(void) {
+    if (stack_n == 0) return;
+    if (__builtin_expect(slot_span <= SLOT_N, 1)) drain_mark_fast();
+    else drain_mark_slow();
+}
+
+static u64 marked(void) { // the bytes of the heap that are marked so far
+    u64 sum = 0;
+    for (i64 k = 0; k < narenas; k++) {
+        Arena *a = arenas[k];
+        for (u64 pg = HEAD_PAGES; pg < (a->npages == ARENA_PAGES ? ARENA_PAGES : HEAD_PAGES + 1); pg++) {
+            if (a->state[pg] == P_LARGE) sum += (a->mark[pg][0] & 1) * a->lsize[pg];
+            if (a->state[pg] != P_SMALL) continue;
+            u64 n = 0;
+            for (u64 w = 0; w < class_words[a->cls[pg]]; w++) n += (u64)__builtin_popcountll(a->mark[pg][w]);
+            sum += n * class_size[a->cls[pg]];
+        }
+    }
+    return sum;
 }
 
 static bool unreached(u64 p) { // the beginning of a block of the heap that no mark was set for
@@ -752,6 +926,7 @@ void rt_gc_poll(void) {
 // rt_gc_from is called by rt_gc with the callee-saved registers stored at sp.
 __attribute__((used)) void rt_gc_from(u8 *sp) {
     i64 began = rt_now();
+    rt_limit_look();
     st_collections++;
     for (int c = 0; c < NCLS; c++) {
         for (int k = 0; k < 2; k++) {
@@ -762,18 +937,27 @@ __attribute__((used)) void rt_gc_from(u8 *sp) {
     }
     st_allocated += since_gc;
     build_slot_table();
-    u64 cat[8];
+    // If the route that runs could hold more than one request may, everything else is marked first: what its stack and its
+    // arena reach after that is held by this request alone.
+    i64 cur = rt_arena_on ? rt_arena_cur : -1;
+    bool one = rt_in_route && gc_stacks && st_mapped + coming + (cur < 0 ? 0 : ar_used[cur]) > rt_limit_one;
+    u64 cat[8], others = 0;
     rt_cat_swap(cat); // the buffers of s += x live as long as a string in them
-    if (stack_top && sp < stack_top) scan(sp, stack_top);
+    if (!one && stack_top && sp < stack_top) scan(sp, stack_top);
     for (RtStack *s = gc_stacks; s; s = s->next)
-        if (s->saved_sp && (u8 *)s->saved_sp < s->hi) scan((u8 *)s->saved_sp, s->hi);
+        if (s->saved_sp && (u8 *)s->saved_sp < s->hi && !(one && s->hi == stack_top)) scan((u8 *)s->saved_sp, s->hi);
     for (int i = 0; i < 2; i++) scan(roots[i][0], roots[i][1]);
     for (i64 h = 0; h < AR_N; h++) // the memory of the requests that are held
-        if (ar_held[h]) scan(ar_base + h * AR_SIZE, ar_base + h * AR_SIZE + ar_used[h]);
+        if (ar_held[h] && !(one && h == cur)) scan(ar_base + h * AR_SIZE, ar_base + h * AR_SIZE + ar_used[h]);
     if (rt_gc_more) rt_gc_more();
-    if (stack_n > 0) {
-        if (__builtin_expect(slot_span <= SLOT_N, 1)) drain_mark_fast();
-        else drain_mark_slow();
+    drain();
+    own = 0;
+    if (one) {
+        others = marked();
+        scan(sp, stack_top);
+        if (cur >= 0) scan(ar_base + cur * AR_SIZE, ar_base + cur * AR_SIZE + ar_used[cur]);
+        drain();
+        own = marked() - others + (cur < 0 ? 0 : ar_used[cur]);
     }
     for (int i = 0; i < 8; i++)
         if (unreached(cat[i])) cat[i] = 0;
@@ -786,6 +970,10 @@ __attribute__((used)) void rt_gc_from(u8 *sp) {
     store_sweep();
     if (live_bytes > st_max_live) st_max_live = live_bytes;
     threshold = live_bytes > MIN_HEAP ? live_bytes : MIN_HEAP;
+    // What the request may still take, so that it is stopped in time, but at least an eighth of its share. If nobody has
+    // measured what it holds, it can be all that is alive.
+    u64 holds = one || !rt_in_route ? own : live_bytes, left = holds < rt_limit_one / 8 * 7 ? rt_limit_one - holds : rt_limit_one / 8;
+    if (threshold > left) threshold = left;
     since_gc = 0;
     u64 took = (u64)(rt_now() - began) | 8;
     i64 e = 63 - __builtin_clzll(took), b = (e - 3) * 8 + (i64)(took >> (e - 3) & 7);
@@ -810,6 +998,8 @@ void rt_gc_stats(void) {
                         (i64)st_collections, (i64)st_allocated, (i64)st_max_live, (i64)live_bytes, (i64)st_mapped);
     sys_write(2, s->p, s->len);
     s = rt_sprintf("pauses: longest %d ns, p99 %d ns, p50 %d ns, all %d ns\n", (i64)st_longest, pause_at(990), pause_at(500), (i64)st_paused);
+    sys_write(2, s->p, s->len);
+    s = rt_sprintf("limit: %s; %d bytes of the system at most\n", rt_limit_text(), (i64)st_most_held);
     sys_write(2, s->p, s->len);
     store_stats();
 }

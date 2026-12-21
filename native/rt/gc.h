@@ -18,6 +18,7 @@ typedef struct Arena {
     u64 npages;
     struct Arena *prev; // previous arena in the order of addresses during mark phase
     u64 dirty[ARENA_PAGES / 64]; // pages freed by sweep that must be zeroed before reuse
+    u64 given[ARENA_PAGES / 64]; // free pages whose memory went back to the system
     u16 free_pages;
     u16 first_free;
     u8 used;
@@ -43,8 +44,10 @@ typedef struct Arena {
 extern Arena *store_arenas[MAX_ARENAS]; // sorted by address
 extern i64 store_narenas;
 bool store_mark(Arena *a, u64 off, u64 **from, u64 **to); // a word points there: true if a block that waits is seen for the first time
+void store_release(void);                                 // gives the memory of all free pages back to the system
 void store_sweep(void);                                   // after marking: frees the blocks that wait and were not seen
 void store_stats(void);
+u64 store_held(void); // what the tables have from the system
 
 // gc.c for store.c and table.c.
 extern i64 rt_arena_changes;    // counts arenas that come and go

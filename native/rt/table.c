@@ -4,6 +4,7 @@
 #include "gc.h"
 #include "index.h"
 #include "journal.h"
+#include "limit.h"
 #include "store.h"
 #include "strings.h"
 
@@ -40,7 +41,6 @@ static _Noreturn void refuse(i64 status, Str *m) {
     failStatus(status, m);
 }
 
-static _Noreturn void no_memory(void) { failc("out of memory"); }
 
 static void *reserve(void *p, i64 n, i64 *cap, i64 size, i64 need) {
     if (n + need <= *cap) return p;
@@ -436,6 +436,13 @@ static Rec *rec_new(Table *t, Row r) {
     return k;
 }
 
+// For a row that goes unchanged. Nobody changes it from here on: it holds itself what it was.
+static Rec *rec_last(Table *t, Row r) {
+    Rec *k = store_alloc(sizeof(Rec));
+    if (k) *k = (Rec){.t = t, .r = r, .filed = r, .was = r, .old = r, .saved = true};
+    return k;
+}
+
 static void rec_link(Rec *k) { // the row is stored at the end, whatever happens to it from here on
     REC(k->r) = k, k->id = (i64)k->r[0], k->filed = k->r;
     if (tx.last) tx.last->next = k;
@@ -506,8 +513,8 @@ void tx_undo(void) {
             store_retire(r - ROW_HEAD);
             continue;
         }
-        if (!own_was) memcpy(k->was, r, 8 * t->d->ncols), k->filed = own = k->was;
-        memcpy(r, k->old, 8 * t->d->ncols);
+        if (!own_was && k->old != r) memcpy(k->was, r, 8 * t->d->ncols), k->filed = own = k->was;
+        if (k->old != r) memcpy(r, k->old, 8 * t->d->ncols);
         if (k->deleted) {
             REC(r) = 0;
             ids_set(&t->rows, k->id, r), t->n++; // its place is still there
@@ -534,7 +541,7 @@ void table_give_up(i64 changing) {
         Rec *k = tx.open;
         Table *t = k->t;
         // What the change has stored before it failed stays, as in the Go build, and the row is found under it.
-        if (!pack_row(t, k->r, k->was, k->gave, k->spare)) no_memory();
+        if (!pack_row(t, k->r, k->was, k->gave, k->spare)) rt_no_memory();
         memcpy(k->r, k->spare, 8 * t->d->ncols);
         refile(t, k, true);
         change_over(k);
@@ -853,7 +860,7 @@ static _Noreturn void refuse_wrong(Table *t, Wrong w) {
     if (w.what == DANGLING) failStatus(409, dangling_text(t, w.col, w.id));
     if (w.what == TEXT) refuse(w.status, w.text);
     if (w.what == TAKEN) failStatus(409, rt_sprintf("this %s is already taken", spaced(t->d->cols[w.col].name)));
-    if (w.what == NO_MEMORY) no_memory();
+    if (w.what == NO_MEMORY) rt_no_memory();
     Buf b = {0};
     buf_c(&b, "this ");
     for (i64 j = 1; j <= w.set[0]; j++) {
@@ -944,12 +951,12 @@ Row table_add(TableDecl *d, Row fresh) {
     if (!k || !pack_row(t, fresh, 0, 0, r)) {
         if (k) store_free(k);
         if (r) store_free(r - ROW_HEAD);
-        no_memory();
+        rt_no_memory();
     }
     r[0] = (u64)id;
     Wrong w = check_row(t, r);
     bool place = ids_place(&t->rows, id); // it may be there for rows that this transaction has deleted: tx_undo needs it
-    if (!w.what && !(ids_room(&t->rows, id) && file_row(t, r, r))) w.what = NO_MEMORY;
+    if (!w.what && !(rt_may_grow() && ids_room(&t->rows, id) && file_row(t, r, r))) w.what = NO_MEMORY;
     if (w.what) {
         if (!place) ids_trim(&t->rows, id);
         drop_values(t, r, 0, 0, UNSEEN);
@@ -968,10 +975,10 @@ void table_before(TableDecl *d, Row r) {
     Table *t = alive(d, r);
     rt_gc_poll(); // every change retires blocks, and a loop of changes may allocate nothing in the heap
     Rec *k = REC(r), *fresh = 0;
-    if (!k && !(k = fresh = rec_new(t, r))) no_memory();
+    if (!k && !(k = fresh = rec_new(t, r))) rt_no_memory();
     if (!(k->open ? pack_row(t, r, k->was, k->gave, k->spare) : clone_row(t, r, k->spare))) {
         if (fresh) store_free(fresh);
-        no_memory();
+        rt_no_memory();
     }
     if (fresh) rec_link(fresh);
     if (k->open) { // a method changes the row whose field it was called on
@@ -995,6 +1002,19 @@ void table_before(TableDecl *d, Row r) {
     if (!k->saved) k->saved = true, memcpy(k->old, was, 8 * d->ncols);
 }
 
+// Does a change make a row take more memory? Asked only when there is little left.
+static bool larger(Table *t, const u64 *was, const u64 *now) {
+    if (__builtin_expect(rt_held <= rt_limit_grow, 1)) return false;
+    u64 before = 0, after = 0;
+    for (i64 c = 1; c < t->d->ncols; c++) {
+        if (t->how[c] == WORD || was[c] == now[c]) continue;
+        Desc *type = field_desc(t->d->row, c);
+        void *b = store_block(type, was[c]), *a = store_block(type, now[c]);
+        before += b ? store_room(b) : 0, after += a ? store_room(a) : 0;
+    }
+    return after > before;
+}
+
 void table_after(TableDecl *d, Row r) {
     Table *t = d->table;
     Rec *k = REC(r);
@@ -1003,7 +1023,7 @@ void table_after(TableDecl *d, Row r) {
     if (pack_row(t, r, k->was, k->gave, k->spare)) {
         memcpy(r, k->spare, 8 * d->ncols);
         w = check_row(t, r);
-        if (!w.what && !refile(t, k, false)) w.what = NO_MEMORY;
+        if (!w.what && !((!larger(t, k->was, r) || rt_may_grow()) && refile(t, k, false))) w.what = NO_MEMORY;
         if (w.what) drop_values(t, r, k->was, 0, UNSEEN);
     } else w.what = NO_MEMORY;
     change_over(k);
@@ -1023,7 +1043,7 @@ typedef struct Doomed {
 static bool doom(Doomed *all, Table *t, Row r) {
     Rec *k = REC(r);
     if (!k) {
-        if (!(k = rec_new(t, r))) return false;
+        if (!(k = rec_last(t, r))) return false;
         k->fresh = true, REC(r) = k;
     }
     k->doomed = true, k->also = 0;
@@ -1078,7 +1098,7 @@ void table_delete(TableDecl *d, Row r) {
         }
     if (!ok) {
         spare_them(&all);
-        no_memory();
+        rt_no_memory();
     }
     Rec *k = 0;
     for (Rec *x = all.first, *next; x; x = next) next = x->also, x->also = k, k = x; // first those that refer
@@ -1106,7 +1126,7 @@ static bool matches(Table *t, Row r, i64 n, const u64 *conds) {
 static Rows candidates(Table *t, i64 n, const u64 *conds) {
     Rows best = {0, 0}, rows;
     for (i64 i = 0; i < n; i++) {
-        if (!rows_with(t, (i64)conds[2 * i], conds[2 * i + 1], &rows)) no_memory();
+        if (!rows_with(t, (i64)conds[2 * i], conds[2 * i + 1], &rows)) rt_no_memory();
         if (i == 0 || rows.n < best.n) best = rows;
         if (rows.n == 0) break;
     }
@@ -1190,14 +1210,14 @@ void table_load(TableDecl *d, JNode *row) {
         else json_missing(row, name);
     }
     Row r = row_new(t), old = by_id(t, (i64)v[0]);
-    if (!r || !pack_row(t, v, 0, 0, r)) no_memory();
+    if (!r || !pack_row(t, v, 0, 0, r)) rt_no_memory();
     if (old) {
         unfile_row(t, old);
         drop_values(t, old, 0, 0, UNSEEN);
         store_free(old - ROW_HEAD);
         t->n--;
     }
-    if (!ids_room(&t->rows, (i64)r[0]) || !file_row(t, r, r)) no_memory();
+    if (!ids_room(&t->rows, (i64)r[0]) || !file_row(t, r, r)) rt_no_memory();
     ids_set(&t->rows, (i64)r[0], r), t->n++;
     table_set_last(d, (i64)r[0]);
 }
@@ -1238,7 +1258,7 @@ i64 table_collisions(TableDecl *d, Clash *out) {
     for (i64 c = 0; c < d->ncols; c++) {
         if (!(d->cols[c].flags & COL_UNIQUE)) continue;
         Index *x = index_of(t, c);
-        if (!x) no_memory();
+        if (!x) rt_no_memory();
         if (x->n == t->n) continue; // as many values as rows
         Row r = 0;
         while (n < MAX_CLASHES && (r = ids_after(&t->rows, r ? (i64)r[0] : 0, !r))) {
@@ -1255,7 +1275,7 @@ i64 table_collisions(TableDecl *d, Clash *out) {
     while (size < 2 * t->n) size *= 2;
     for (i64 k = 0; k < d->nsets && n < MAX_CLASHES; k++, set += 1 + set[0]) {
         Row *seen = store_alloc(8 * (u64)size), r = 0;
-        if (!seen) no_memory();
+        if (!seen) rt_no_memory();
         memset(seen, 0, 8 * size);
         while (n < MAX_CLASHES && (r = ids_after(&t->rows, r ? (i64)r[0] : 0, !r))) {
             Row first = first_with(t, seen, size, set, r);

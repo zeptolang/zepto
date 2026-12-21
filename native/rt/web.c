@@ -2759,6 +2759,37 @@ static bool at_rest(Conn *c) {
         && !c->reading && c->in.n == c->at && c->out.n == 0 && c->served > 0;
 }
 
+static bool send_fds(i64 to, i64 *fds, i64 n) { // to the box of another process
+    i32 b[1 + GIVE_MAX]; // who gives, and under which numbers: macOS may lose a descriptor that its sender closes before it has
+    b[0] = (i32)(mc_me | mc_gen(mc_me) << 8); // arrived, so the taker says when (Chromium does the same)
+    for (i64 i = 0; i < n; i++) b[1 + i] = (i32)fds[i];
+    u64 iov[2] = {(u64)b, 4 + 4 * n};
+    u64 ctl[(sizeof(Cmsg) + 4 * GIVE_MAX + 15) / 8];
+    Cmsg *h = (Cmsg *)ctl;
+    h->len = sizeof(Cmsg) + 4 * n, h->level = SOL_SOCK, h->type = 1; // SCM_RIGHTS
+    for (i64 i = 0; i < n; i++) ((i32 *)(h + 1))[i] = (i32)fds[i];
+    MsgHdr m = {0, 0, iov, 1, ctl, (sizeof(Cmsg) + 4 * n + CTL_ALIGN - 1) & ~(u64)(CTL_ALIGN - 1), 0};
+    return sc(211, 28, mc_get(MC_BOX_W, to), (i64)&m, 0, 0, 0, 0) >= 0;
+}
+
+static i64 recv_fds(i64 *fds) { // from the own box, at most GIVE_MAX; 0: nothing there
+    for (;;) {
+        i32 b[1 + GIVE_MAX];
+        u64 iov[2] = {(u64)b, sizeof b};
+        u64 ctl[(sizeof(Cmsg) + 4 * GIVE_MAX + 31) / 8];
+        MsgHdr m = {0, 0, iov, 1, ctl, sizeof ctl, 0};
+        if (sc(212, 27, mc_get(MC_BOX_R, mc_me), (i64)&m, L ? 0x40000000 : 0, 0, 0, 0) <= 0) return 0;
+        Cmsg *h = (Cmsg *)ctl;
+        if (m.ctllen < sizeof *h || h->type != 1) continue;
+        i64 k = ((i64)h->len - (i64)sizeof *h) / 4;
+        for (i64 i = 0; i < k; i++) {
+            fds[i] = ((i32 *)(h + 1))[i];
+            if (!L) mc_ring_put(b[0] & 255, (i64)(b[0] >> 8) << 32 | b[1 + i]);
+        }
+        return k;
+    }
+}
+
 static i64 give(i64 to, i64 max) {
     i64 n = 0, fds[GIVE_MAX];
     if (max > GIVE_MAX) max = GIVE_MAX;
@@ -2780,16 +2811,7 @@ static i64 give(i64 to, i64 max) {
         u8 b = 1;
         sys_write(mc_get(MC_PIPE_W, to), &b, 1);
     } else {
-        i32 b[1 + GIVE_MAX]; // who gives, and under which numbers: macOS may lose a descriptor that its sender closes before it has
-        b[0] = (i32)(mc_me | mc_gen(mc_me) << 8);   // arrived, so the taker says when (Chromium does the same)
-        for (i64 i = 0; i < n; i++) b[1 + i] = (i32)fds[i];
-        u64 iov[2] = {(u64)b, 4 + 4 * n};
-        u64 ctl[(sizeof(Cmsg) + 4 * GIVE_MAX + 15) / 8];
-        Cmsg *h = (Cmsg *)ctl;
-        h->len = sizeof(Cmsg) + 4 * n, h->level = SOL_SOCK, h->type = 1; // SCM_RIGHTS
-        for (i64 i = 0; i < n; i++) ((i32 *)(h + 1))[i] = (i32)fds[i];
-        MsgHdr m = {0, 0, iov, 1, ctl, (sizeof(Cmsg) + 4 * n + CTL_ALIGN - 1) & ~(u64)(CTL_ALIGN - 1), 0};
-        if (sc(211, 28, mc_get(MC_BOX_W, to), (i64)&m, 0, 0, 0, 0) < 0) return 0;
+        if (!send_fds(to, fds, n)) return 0;
         i64 e[4 * 2 * GIVE_MAX];
         for (i64 i = 0; i < n; i++) {
             if (L) sc(21, 0, poll_fd, 2, fds[i], 0, 0, 0), sclose(fds[i]);
@@ -2808,27 +2830,46 @@ static i64 give(i64 to, i64 max) {
     return n;
 }
 
+static void take_one(i64 fd) {
+    conn_new(fd);
+    Conn *c = conns[nconns - 1];
+    c->served = 1, c->t0 = 0, c->deadline = now_s() + 120;
+}
+
 static void take(void) { // connections that others gave
-    i64 n = 0;
-    if (mc_threads) {
-        for (i64 fd; (fd = mc_ring_get()) >= 0; n++) conn_new(fd), conns[nconns - 1]->served = 1, conns[nconns - 1]->t0 = 0, conns[nconns - 1]->deadline = now_s() + 120;
-    } else {
-        for (;;) {
-            i32 b[1 + GIVE_MAX];
-            u64 iov[2] = {(u64)b, sizeof b};
-            u64 ctl[(sizeof(Cmsg) + 4 * GIVE_MAX + 31) / 8];
-            MsgHdr m = {0, 0, iov, 1, ctl, sizeof ctl, 0};
-            if (sc(212, 27, mc_get(MC_BOX_R, mc_me), (i64)&m, L ? 0x40000000 : 0, 0, 0, 0) <= 0) break;
-            Cmsg *h = (Cmsg *)ctl;
-            if (m.ctllen < sizeof *h || h->type != 1) continue;
-            i64 k = ((i64)h->len - (i64)sizeof *h) / 4;
-            for (i64 i = 0; i < k; i++) conn_new(((i32 *)(h + 1))[i]), conns[nconns - 1]->served = 1, conns[nconns - 1]->t0 = 0, conns[nconns - 1]->deadline = now_s() + 120;
-            if (!L)
-                for (i64 i = 0; i < k; i++) mc_ring_put(b[0] & 255, (i64)(b[0] >> 8) << 32 | b[1 + i]);
-            n += k;
-        }
-    }
+    i64 n = 0, fds[GIVE_MAX];
+    if (mc_threads)
+        for (i64 fd; (fd = mc_ring_get()) >= 0; n++) take_one(fd);
+    else
+        for (i64 k; (k = recv_fds(fds)) > 0; n += k)
+            for (i64 i = 0; i < k; i++) take_one(fds[i]);
     mc_moved(0, n);
+}
+
+// This worker is stuck, and connections were on their way to it: on to the next one.
+static void pass_on(void) {
+    i64 fds[GIVE_MAX];
+    for (i64 to; (to = mc_target(false)) >= 0;) {
+        i64 k = 0;
+        if (mc_threads) {
+            while (k < GIVE_MAX && (fds[k] = mc_ring_get()) >= 0) k++;
+            i64 sent = 0;
+            while (sent < k && mc_ring_put(to, fds[sent])) sent++;
+            for (i64 i = sent; i < k; i++) mc_ring_put(mc_me, fds[i]); // the ring of the other one is full
+            if (k && !sent) return;
+            u8 b = 1;
+            if (sent) sys_write(mc_get(MC_PIPE_W, to), &b, 1);
+            if (!k) return;
+            k = sent;
+        } else {
+            if (!(k = recv_fds(fds))) return;
+            bool ok = send_fds(to, fds, k) || send_fds(mc_me, fds, k);
+            if (L || !ok)
+                for (i64 i = 0; i < k; i++) sclose(fds[i]);
+        }
+        mc_conns_add(to, k), mc_conns_add(mc_me, -k);
+        mc_moved(k, 0);
+    }
 }
 
 static void give_some(i64 ready, i64 now) { // from the loop: requests wait here for each other and another one has nothing to do
@@ -2844,6 +2885,7 @@ __attribute__((used)) static void give_signal(i64 sig, u8 *info, u8 *uc) {
     (void)sig, (void)info, (void)uc;
     if (!mc_may_give) return; // the next one comes in 2 ms
     mc_may_give = false;
+    pass_on();
     for (i64 k = 0; k < 64 && nconns > 1; k++) {
         i64 to = mc_target(false);
         if (to < 0 || !give(to, 4)) break;

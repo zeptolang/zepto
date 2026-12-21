@@ -2886,6 +2886,7 @@ static void splice_close(Conn *c) {
     if (memcmp(c->out.p + c->hold_at, "HTTP/1.1", 8) != 0) return;
     for (i64 i = c->hold_at; i + 4 <= c->out.n; i++)
         if (memcmp(c->out.p + i, "\r\n\r\n", 4) == 0) {
+            if (i - 28 > c->hold_at && memcmp(c->out.p + i - 28, "\r\nTransfer-Encoding: chunked", 28) == 0) i -= 28; // it stays the last one
             Buf nb = {0};
             buf_add(&nb, c->out.p, i + 2);
             buf_c(&nb, "Connection: close\r\n");

@@ -66,6 +66,7 @@ static u64 slot_span;
 static u64 slot_a[SLOT_N];
 static void *freelist[NCLS][2];
 static Bump bump[NCLS][2];
+void rt_cat_swap(u64 hold[]); // strings.c
 static u64 since_gc, threshold = MIN_HEAP, live_bytes;
 static u64 st_collections, st_allocated, st_mapped, st_max_live;
 static u32 st_pauses[40 * 8]; // how many collections took so long: 8 steps for each power of two of nanoseconds
@@ -354,12 +355,21 @@ static __attribute__((noinline)) Arena *find_arena_slow(u64 w) {
     return (w - (u64)a < a->npages * PAGE) ? a : 0;
 }
 
+// The entries behind the end still name arenas that are gone. The collector would take one for a pointer into whatever
+// lies at that address now, and a large block there, with all that it reaches, would stay for ever.
+static void clear_behind(Arena **list, i64 n, i64 size) {
+    for (; n < size && list[n]; n++) list[n] = 0;
+}
+
 static void build_slot_table(void) {
     if (all_made == rt_arena_changes) return;
     all_made = rt_arena_changes;
+    memset(slot_a, 0, (slot_span < SLOT_N ? slot_span : SLOT_N) * sizeof(u64));
+    clear_behind(arenas, narenas, MAX_ARENAS), clear_behind(store_arenas, store_narenas, MAX_ARENAS);
     nall = 0;
     for (i64 i = 0, k = 0; i < narenas || k < store_narenas;)
         all[nall++] = k == store_narenas || (i < narenas && arenas[i] < store_arenas[k]) ? arenas[i++] : store_arenas[k++];
+    clear_behind(all, nall, 2 * MAX_ARENAS);
     heap_lo = nall ? (u64)all[0] : 0;
     heap_hi = nall ? (u64)all[nall - 1] + all[nall - 1]->npages * PAGE : 0;
     if (nall == 0) {
@@ -370,7 +380,6 @@ static void build_slot_table(void) {
     u64 span = ((heap_hi - lo - 1) >> SLOT_SHIFT) + 1;
     slot_span = span;
     if (span > SLOT_N) return;
-    memset(slot_a, 0, span * sizeof(u64));
     for (i64 k = 0; k < nall; k++) {
         Arena *a = all[k];
         a->prev = k > 0 ? all[k - 1] : 0;
@@ -723,6 +732,15 @@ static void sweep(void) {
     hint = 0;
 }
 
+static bool unreached(u64 p) { // the beginning of a block of the heap that no mark was set for
+    if (p < heap_lo || p >= heap_hi) return false;
+    Arena *a = find_arena_slow(p);
+    if (!a || a->store) return false;
+    u64 off = p - (u64)a, pg = a->npages == ARENA_PAGES ? off >> PAGE_SHIFT : HEAD_PAGES, i = 0;
+    if (a->state[pg] == P_SMALL) i = (off & (PAGE - 1)) / class_size[a->cls[pg]];
+    return !(a->mark[pg][i >> 6] >> (i & 63) & 1);
+}
+
 void (*rt_gc_more)(void);
 void rt_gc_scan(void *from, void *to) { scan(from, to); }
 
@@ -744,6 +762,8 @@ __attribute__((used)) void rt_gc_from(u8 *sp) {
     }
     st_allocated += since_gc;
     build_slot_table();
+    u64 cat[8];
+    rt_cat_swap(cat); // the buffers of s += x live as long as a string in them
     if (stack_top && sp < stack_top) scan(sp, stack_top);
     for (RtStack *s = gc_stacks; s; s = s->next)
         if (s->saved_sp && (u8 *)s->saved_sp < s->hi) scan((u8 *)s->saved_sp, s->hi);
@@ -755,6 +775,9 @@ __attribute__((used)) void rt_gc_from(u8 *sp) {
         if (__builtin_expect(slot_span <= SLOT_N, 1)) drain_mark_fast();
         else drain_mark_slow();
     }
+    for (int i = 0; i < 8; i++)
+        if (unreached(cat[i])) cat[i] = 0;
+    rt_cat_swap(cat);
     if (stack_cap > (1 << 16)) {
         sys_munmap(stack, stack_cap * sizeof(Item));
         stack = 0, stack_cap = 0;

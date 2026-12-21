@@ -9,6 +9,7 @@ i64 rt_now(void) { return 0; }
 _Noreturn void failc(const char *m) { fprintf(stderr, "%s\n", m); __builtin_trap(); }
 Str *rt_sprintf(const char *f, ...) { (void)f; return 0; }
 void rt_cat_forget(u8 *lo, u8 *hi) { (void)lo, (void)hi; }
+void rt_cat_swap(u64 hold[]) { (void)hold; }
 
 static int bad;
 #define CHECK(c, ...) do { if (!(c)) { bad = 1; printf("FAILED: " __VA_ARGS__); printf("\n"); } } while (0)

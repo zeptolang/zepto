@@ -669,6 +669,16 @@ void rt_cat_forget(u8 *lo, u8 *hi) {
         if (cat_p[i] >= lo && cat_p[i] < hi) cat_p[i] = 0, cat_len[i] = cat_cap[i] = 0;
 }
 
+// The collector (gc.c) takes these pointers away while it marks, and brings back those that something else points to.
+void rt_cat_swap(u64 hold[NCAT]) {
+    static bool away;
+    for (i64 i = 0; i < NCAT; i++) {
+        if (away) cat_p[i] = (u8 *)hold[i];
+        else hold[i] = (u64)cat_p[i], cat_p[i] = 0;
+    }
+    away = !away;
+}
+
 Str *strCat(Str *a, Str *b) {
     i64 al = a->len, bl = b->len;
     if (bl == 0) return a;

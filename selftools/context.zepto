@@ -21,7 +21,11 @@ struct CxItem {
     users: {int} = set()  # and of those that name it
     uses: int = 0  # how many of these are not tests
     near: int = 9  # 0 the focus, 1 next to it, 2 one step further
-    level: int = 0  # 0 left out, 1 the short form, 2 whole
+    level: int = 0  # 0 left out, 1 only named, 2 the short form, 3 whole
+
+    fn text(self) -> str {
+        return if self.level == 3 { self.whole } else { self.head + note_text(self) }
+    }
 }
 
 struct Context {
@@ -310,16 +314,20 @@ struct Context {
 
     # price is what an item costs at a level, in hundredths of a token.
     fn price(self, it: CxItem, level: int) -> int {
-        if level == 0 { return 0 }
-        return 330 + tokens100(if level == 2 { it.whole } else { it.head + note_text(it) })
+        return match level {
+            0 => 0
+            1 => 125 + tokens100(it.name)
+            2 => 330 + tokens100(it.head + note_text(it))
+            _ => 330 + tokens100(it.whole)
+        }
     }
 
     # take raises an item to a level if that fits into the limit (hundredths of a token), and tells whether it did.
     fn take(self, it: CxItem, level: int, limit: int) -> bool {
-        let to = if it.whole == "" { 1 } else { level }
+        let to = if it.whole == "" { min(level, 2) } else { level }
         if it.level >= to { return true }
         let n = self.price(it, to) - self.price(it, it.level)
-        if it.file not in self.paid { n += tokens100(self.heads[it.file]) }
+        if it.file not in self.paid { n += tokens100(self.heads[it.file]) + 600 }
         if self.used + n > limit { return false }
         self.used += n
         self.paid.add(it.file)
@@ -333,34 +341,46 @@ struct Context {
         return -(uses * 1000000 // (tokens100(it.whole) + 1000))
     }
 
-    # choose fills the budget: the focus and what is next to it, then all declarations in short form (no kind
-    # takes more than half of what is left while others wait), then whole functions.
-    fn choose(self) {
-        let limit = self.budget * 100
+    # choose fills the budget except `spare` tokens: the focus and what is next to it; the names of tables and routes
+    # in up to half of it and of types and functions in a quarter of the rest; then all declarations in short form (no kind takes more than half of
+    # what is left while others wait); then whole functions.
+    fn choose(self, spare: int) {
+        let limit = (self.budget - spare) * 100
+        self.used = 0
+        self.paid = set()
+        for it in self.items {
+            it.level = 0
+        }
         let by_use = [(it.near, -it.uses, i) for i, it in enumerate(self.items)]
         by_use.sort()
         let whole = sorted([(it.kind == "test", it.near, self.weight(it), i) for i, it in enumerate(self.items) if it.whole != ""])
         for x in by_use {
-            if x.0 == 0 { self.take(self.items[x.2], 2, limit) or self.take(self.items[x.2], 1, limit) }
+            if x.0 == 0 and not self.take(self.items[x.2], 3, limit) { self.take(self.items[x.2], 2, limit) }
         }
         for x in by_use {
             if x.0 == 1 and self.items[x.2].kind in ["table", "type"] {
-                self.take(self.items[x.2], 1, self.used + (limit - self.used) // 2)
+                self.take(self.items[x.2], 2, self.used + (limit - self.used) // 2)
             }
         }
         for x in whole {
-            if x.1 == 1 and not x.0 { self.take(self.items[x.3], 2, self.used + (limit - self.used) * 3 // 4) }
+            if x.1 == 1 and not x.0 { self.take(self.items[x.3], 3, self.used + (limit - self.used) * 3 // 4) }
+        }
+        for part in [(["table", "route"], 2), (["type", "fn"], 4)] {
+            let most = self.used + (limit - self.used) // part.1
+            for x in by_use {
+                if self.items[x.2].kind in part.0 { self.take(self.items[x.2], 1, most) }
+            }
         }
         for again in [false, true] {
             for kind in ["table", "route", "type", "fn", "let", "other"] + if again { ["test"] } else { [] } {
                 let most = if again { limit } else { self.used + (limit - self.used) // 2 }
                 for x in by_use {
-                    if self.items[x.2].kind == kind { self.take(self.items[x.2], 1, most) }
+                    if self.items[x.2].kind == kind { self.take(self.items[x.2], 2, most) }
                 }
             }
         }
         for x in whole {
-            self.take(self.items[x.3], 2, limit)
+            self.take(self.items[x.3], 3, limit)
         }
     }
 
@@ -439,19 +459,21 @@ struct Context {
         let out: [str] = []
         for i, it in enumerate(self.items) {
             if it.near == 0 {
-                out.append(f"\n{it.name} is used by: {self.names_near(it.users)}\n{it.name} uses: {self.names_near(it.refs)}\n")
+                out.append(f"\n{it.name} is used by: {self.names_near(it.users)}\n{it.name} uses: {self.names_near(it.refs)}\n".replace(": \n", ": nothing\n"))
                 if len(self.files) > 1 { out.append(f"### {self.files[it.file].name}\n") }
-                out.append(if it.level == 2 { it.whole } else { it.head + note_text(it) } + "\n")
+                out.append(it.text() + "\n")
             }
         }
         for f in range(len(self.files)) {
-            let its = sorted([x for x in self.items if x.level > 0 and x.near > 0 and x.file == f], key=x => x.line)
-            if len(its) == 0 { continue }
+            let its = sorted([x for x in self.items if x.level > 1 and x.near > 0 and x.file == f], key=x => x.line)
+            let named = [x.name for x in self.items if x.level == 1 and x.near > 0 and x.file == f]
+            if len(its) + len(named) == 0 { continue }
             out.append(self.heads[f])
             for k, it in enumerate(its) {
-                if k > 0 and (it.level == 2 or its[k - 1].level == 2) { out.append("\n") }
-                out.append(if it.level == 2 { it.whole } else { it.head + note_text(it) } + "\n")
+                if k > 0 and (it.level == 3 or its[k - 1].level == 3) { out.append("\n") }
+                out.append(it.text() + "\n")
             }
+            if len(named) > 0 { out.append(f"# also: {", ".join(named)}\n") }
         }
         return "".join(out)
     }
@@ -541,18 +563,31 @@ fn context_text(c: Checker, files: [Source], name: str, budget: int, focus: str)
     if focus != "" { x.set_focus(focus) }
     let whole = "".join([f"\n### {f.name}\n{f.text.rstrip()}\n" for f in files])
     if focus == "" and tokens_of(whole) + 40 <= budget { return f"{title}. All of it:\n{whole}" }
-    x.used = 9000  # the first lines
     x.headings()
-    x.choose()
+    let spare = 90  # for the first lines; more if the text turns out too long
+    while true {
+        x.choose(spare)
+        let text = context_lines(x, title)
+        let over = tokens_of(text) - budget
+        if over <= 0 or spare >= budget { return text }
+        spare += over
+    }
+    return ""
+}
+
+# context_lines is the text for what is chosen, with what is missing at its start.
+fn context_lines(x: Context, title: str) -> str {
     let left: [str] = []
     for q in [("table", "tables"), ("route", "routes"), ("type", "types"), ("fn", "functions"), ("let", "globals"), ("other", "other declarations"), ("test", "tests")] {
         let n = len([it for it in x.items if it.kind == q.0 and it.level == 0])
         if n > 0 { left.append(f"{n} {if n == 1 { q.1.removesuffix("s") } else { q.1 }}") }
     }
-    let short = len([it for it in x.items if it.level == 1 and it.whole != "" and it.kind in ["fn", "route"]])
+    let named = len([it for it in x.items if it.level == 1])
+    let short = len([it for it in x.items if it.level == 2 and it.whole != "" and it.kind in ["fn", "route"]])
     let what = if len(left) == 0 { "" } else { f"Left out: {", ".join(left)}. " }
-    let bodies = if short == 0 { "" } else { f"{short} functions and routes stand without their body. " }
-    return f"{title}. This is what fits into {budget:,}.\n{what}{bodies}`--focus NAME` puts a route (\"GET /path\"), function, type or table first.\n{x.not_shown()}{x.body()}"
+    if named > 0 { what += f"{named} are only named, after `# also:`. " }
+    let bodies = if short == 0 { "" } else { f"Bodies left out: {short}. " }
+    return f"{title}. This is what fits into {x.budget:,}.\n{what}{bodies}`--focus NAME` puts a route (\"GET /path\"), function, type or table first.\n{x.not_shown()}{x.body()}"
 }
 
 fn context_command(a: [str]) -> int {

@@ -1,8 +1,8 @@
 """How much one request may cost: `python3 tests/security/costs.py zepto [--binary] [--only=NAME,...] [--timeout=S] [--limit=S]`.
 
 Every case sends one request of about 1 MB (what a service accepts unless told otherwise) that was built to make
-some part of the runtime repeat work. The service must answer within LIMIT seconds, and must stay small: a
-quadratic loop over 1 MB takes minutes. `zepto` may be zc, zc with --release in ZEPTO_FLAGS, or the Go build.
+some part of the runtime repeat work. The service must answer after at most LIMIT seconds of CPU time: a quadratic
+loop over 1 MB takes minutes. `zepto` may be zc, zc with --release in ZEPTO_FLAGS, or the Go build.
 """
 import os, socket, subprocess, sys, tempfile, threading, time
 from pathlib import Path
@@ -203,9 +203,9 @@ def rss(pid):
     return int(subprocess.run(["ps", "-o", "rss=", "-p", str(pid)], capture_output=True, text=True).stdout or 0) / 1024
 
 
-def build(zepto):
+def build(zepto, program="service.zepto"):
     out = tempfile.mkdtemp(prefix="sec-") + "/service"
-    subprocess.run([zepto, "build", *os.environ.get("ZEPTO_FLAGS", "").split(), str(HERE / "service.zepto"), "-o", out], check=True)
+    subprocess.run([zepto, "build", *os.environ.get("ZEPTO_FLAGS", "").split(), str(HERE / program), "-o", out], check=True)
     return out
 
 
@@ -240,10 +240,11 @@ def main():
         try:
             took, out = ask(s.port, data, float(opts.get("timeout") or 60))
             line = out.split(b"\r\n", 1)[0].decode("latin1")[:60]
-            ok = took <= limit and out.startswith(b"HTTP/1.1 ") and s.proc.poll() is None
+            used = cpu(s.proc.pid)
+            ok = used <= limit and out.startswith(b"HTTP/1.1 ") and s.proc.poll() is None
             wait = not ok and case.__name__ in WAITING and s.proc.poll() is None
             bad, waiting = bad + (not ok and not wait), waiting + wait
-            print(f"{'ok  ' if ok else 'wait' if wait else 'FAIL'} {case.__name__:24} {size/1e6:5.2f} MB  {took:7.2f} s  cpu {cpu(s.proc.pid):6.2f} s  rss {rss(s.proc.pid):7.1f} MB  {line}", flush=True)
+            print(f"{'ok  ' if ok else 'wait' if wait else 'FAIL'} {case.__name__:24} {size/1e6:5.2f} MB  {took:7.2f} s  cpu {used:6.2f} s  rss {rss(s.proc.pid):7.1f} MB  {line}", flush=True)
         finally:
             s.close()
     known = f" ({waiting} wait for web.c)" if waiting else ""

@@ -3,6 +3,8 @@
 | what | how | says |
 |---|---|---|
 | `costs.py` | `python3 tests/security/costs.py zepto` | one request, or one answer to `fetch`, of about 1 to 10 MB that is built to make the runtime repeat work must be answered within a second |
+| `limits.py` | `python3 tests/security/limits.py zepto` | endless recursion, values nested a million deep and sizes that no machine has end the request with a 500, not the service |
+| `big_function.py` | `python3 tests/security/big_function.py zepto` | a function of more than 1 MB of code is refused or right (fails today: `selfnative/arm64.zepto`) |
 | `fuzz/` | `sh tests/security/fuzz/build.sh OUT [NAME...]`, `python3 tests/security/fuzz/seeds.py CORPUS`, `OUT/fuzz_NAME CORPUS/NAME` | libFuzzer with ASan and UBSan over the C of the runtime |
 
 The fuzzers link the files of `native/rt` as they are. Only two are replaced: `host.c` stands for `gc.c` (every block is a

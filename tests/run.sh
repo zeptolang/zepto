@@ -25,8 +25,13 @@ cd "$(dirname "$0")" || exit 1
 tmp=$(mktemp -d) && trap 'rm -rf "$tmp"' EXIT
 part() { case "$parts" in *" $1 "*) ;; *) return 1 ;; esac; }
 same() { cmp -s "$tmp/got" "$1" || { echo "FAIL $1"; diff "$tmp/got" "$1" | head -10; bad=1; }; }
-# try LINES COMMAND ...: a script that says itself what is wrong; the last lines of what it said are shown if it fails
-try() { n=$1; shift; "$@" > "$tmp/said" 2>&1 || { echo "FAIL $2"; tail -n "$n" "$tmp/said"; bad=1; }; }
+# try LINES COMMAND ...: a script that says itself what is wrong; the last lines of what it said are shown if it fails,
+# and always which checks it left out
+try() {
+    n=$1; shift
+    "$@" > "$tmp/said" 2>&1 || { echo "FAIL $2"; tail -n "$n" "$tmp/said"; bad=1; }
+    grep "^left out: " "$tmp/said" | sed "s|^|$2: |"
+}
 last=$(date +%s)
 mark() { now=$(date +%s); echo "  $((now - last)) s  $1"; last=$now; }
 

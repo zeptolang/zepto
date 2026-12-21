@@ -23,13 +23,17 @@ _tmp = tempfile.mkdtemp(prefix="hunt-")
 atexit.register(shutil.rmtree, _tmp, True)
 
 
-def hooks():
+def hooks(switch=""):
     """The environment for `zepto build` that makes a program obey ZEPTO_TEST_FSYNC, ZEPTO_TEST_KILL and ZEPTO_TEST_CUT:
     ZEPTO_TEST_RT names the runtime made for it (tests/test_runtime.sh; through LLVM, for x86-64, an option is enough).
-    None if there is none here: the checks that need it are left out, and say so."""
+    None if there is none here, or if a switch that is needed is not in the source that LLVM compiles: the checks that
+    need it are left out, and say so."""
     rt = os.environ.get("ZEPTO_TEST_RT")
     if not rt:
         print("left out: checks that need the runtime of tests/test_runtime.sh (ZEPTO_TEST_RT)")
+        return None
+    if rt == "-" and switch not in (HERE.parent.parent / "native/rt/journal.c").read_text():   # "-": through LLVM only
+        print(f"left out: checks that need {switch}, which native/rt/journal.c does not have")
         return None
     return dict(os.environ, ZEPTO_RT=os.path.abspath(rt), ZEPTO_RT_FLAGS="-DZEPTO_RUNTIME_TESTS")
 

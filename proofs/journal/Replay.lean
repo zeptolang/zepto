@@ -1,0 +1,107 @@
+import Small
+/-!
+# The real journal.c against the model
+
+`tie/drive.c` plays random runs of the C code on a simulated disk and writes one line per step. Here the model runs with the
+same choices: its code has to ask for the same system calls in the same order, and afterwards the variables, the disk, the
+returned number, the answers and the tables have to be the same. `Small.bad` looks at every state besides.
+-/
+namespace Journal
+
+def Sys.text : Sys Nat → String
+  | .write t => s!"write {t}" | .cut n => s!"cut {n}" | .sync => "sync" | .newOpen => "newOpen" | .newWrite _ => "newWrite"
+  | .newSync => "newSync" | .newDrop => "newDrop" | .rename => "rename" | .dirSync => "dirSync" | .reopen => "reopen"
+
+/-- Lines as the C side can see them: pieces that stand side by side are one. -/
+def cellsText : List (Cell Nat) → List String
+  | [] => []
+  | .line t :: r => toString t :: cellsText r
+  | .half :: r => match cellsText r with | "h" :: r => "h" :: r | r => "h" :: r
+
+def FOp.text : FOp Nat → String
+  | .app (.line t) => s!"+{t}" | .app .half => "+h" | .cut n => s!"-{n}"
+
+def File.text (f : File Nat) : String :=
+  let b (x : Bool) := if x then "1" else "0"
+  ";".intercalate [",".intercalate (cellsText f.cells), ",".intercalate (cellsText f.base), ",".intercalate (f.pend.map FOp.text), b f.lies, b f.safe]
+
+def J.text (j : J) : String :=
+  s!"{j.size} {j.seq} {j.done} {j.doneSize} {j.lostFrom} {j.lostTo} {if j.broken then 1 else 0} {j.losses}"
+
+/-- The system calls of the trace beside those of the model: `!` stands for a kill before the call. What the code returns. -/
+def follow (c : Code Nat α) (killed : Bool) (show' : α → String) : List String → Except String String
+  | [] => match c with
+    | .ret a => .ok (show' a)
+    | .sys s _ => if killed then .ok "killed" else .error s!"the model calls {s.text}, the C code nothing more"
+  | w :: ws => match c with
+    | .ret _ => .error s!"the model calls nothing more, the C code {w}"
+    | .sys s k =>
+      if w == s.text ++ "!" then .ok "killed"
+      else if w == s.text ++ "+" then follow (k true) killed show' ws
+      else if w == s.text ++ "-" || w == s.text ++ "/" then follow (k false) killed show' ws
+      else .error s!"the model calls {s.text}, the C code {w}"
+
+def result (w : String) : Option Res :=
+  if w.endsWith "+" then some .ok else if w.endsWith "-" then some (.no false) else if w.endsWith "/" then some (.no true) else none
+
+structure Run where
+  seed : String := ""
+  ordered : Bool := true
+  s : S Nat := init
+  /-- the text of the tables after these changes -/
+  texts : Std.HashMap (List Nat) String := {}
+  /-- the program has ended while an fsync that failed made the file lie; the old file has come back -/
+  gap : String := ""
+  old : String := ""
+  /-- changes that were in doubt when the program ended -/
+  doubt : List Nat := []
+  found : List String := []
+
+/-- One step in both; `e`: calls, end, variables, file, old file, answers, tables before and now. -/
+def Run.step (fx : Fixes) (r : Run) (what : List String) (e : Array String) : Except String Run := do
+  let s := r.s
+  let same (name model c : String) : Except String Unit := if model == c then .ok () else .error s!"{name}: the model has {model}, the C code {c}"
+  let calls := if e[0]! == "" then [] else e[0]!.splitOn ","
+  let rs := calls.filterMap result
+  let go {α} (c : Code Nat α) (show' : α → String) := follow c (e[1]! == "killed") show' calls
+  let h := s.mem.getD []
+  let mut texts := r.texts
+  let (a, ends) ← match what with
+    | ["commit", t] =>
+      texts := texts.insert (h ++ [t.toNat!]) e[6]!
+      pure (Act.commit t.toNat! rs, ← go (journalWrite fx s.j t.toNat!) (toString ·.2))
+    | ["compact"] => pure (.compact rs, ← go (Journal.compact fx s.j h) fun j => if j.isSome then "ok" else "exit")
+    | ["sync"] => pure (.sync rs, ← go (dataSync fx s.j) (toString ·.2))
+    | ["start"] => match read s.disk.main.cells with
+      | some l => pure (.start rs, ← go (dataOpen (T := Nat) fx l.length) fun j => if j.isSome then "ok" else "exit")
+      | none => do same "end" "exit" e[1]!; same "calls" "" e[0]!; same "file" s.disk.main.text e[3]!; return r
+    | ["read"] => pure (.read, "ok")
+    | ["kill"] => pure (.kill, "ok")
+    | ["power", f, o] => pure (.power (f.toList.map fun c => if c == 'd' then .done else .torn) (o == "1"), "ok")
+    | _ => throw "no such step"
+  same "end" ends e[1]!
+  let some s' := Journal.step fx s a | throw "the model does not accept the step"
+  same "variables" (if s'.mem.isSome then s'.j.text else "-") e[2]!
+  same "file" s'.disk.main.text e[3]!
+  same "old file" ((s'.disk.old.map File.text).getD "-") e[4]!
+  if what == ["sync"] && s'.mem.isSome then
+    let lost (w : Wait Nat) := ends == "-1" && s'.j.lostFrom < w.no && w.no ≤ s'.j.lostTo
+    same "answers" (",".intercalate (s.waiting.map fun w => s!"{w.no}{if lost w then "-" else "+"}")) e[5]!
+    if s'.told != s.told ++ (s.waiting.filter (!lost ·)).map (·.seen) then throw "answers: not as the model tells them"
+  match s'.mem with
+  | none => same "tables" "-" e[7]!
+  | some h => match texts[h]? with
+    | some t => same s!"tables after the changes {h}" t e[7]!
+    | none => throw s!"tables: the model has the changes {h}, which never were together"
+  -- what is wrong, also if both agree; each kind once in a run
+  let ended := s'.mem.isNone
+  let gap := if r.gap == "" && ended && s'.disk.main.lies then
+    if what == ["start"] then ", after a start whose fsync failed" else ", after an end between a failed fsync and its repair" else r.gap
+  let old := match what with | ["power", _, "1"] => ", the old file is back" | _ => r.old
+  let doubt := if ended && s.mem.isSome then s.doubt ++ r.doubt else r.doubt
+  let kinds := [{ s' with refused := [] }, { s' with told := [] }].filterMap fun s => (bad { ordered := r.ordered } (s, {})).map fun b => (b.splitOn ":").head!
+  let kinds := if (s'.mem.getD []).any doubt.contains then "DOUBT" :: kinds else kinds
+  let new := kinds.eraseDups.filter fun k => !r.found.any (·.startsWith k)
+  return { r with s := s', texts, gap, old, doubt, found := r.found ++ new.map (· ++ old ++ gap) }
+
+end Journal

@@ -2,6 +2,7 @@
 // runtime/web.go that programs without routes use. Dates follow Go's time package: the proleptic
 // Gregorian calendar, UTC, and time.Unix's arithmetic, which wraps around for huge numbers.
 #include "desc.h"
+#include "record.h"
 #include "rt.h"
 #include "strings.h"
 #include "sys.h"
@@ -30,12 +31,14 @@ static void wall(i64 *sec, i64 *nsec) {
 i64 now_(void) {
     i64 s, ns;
     wall(&s, &ns);
+    if (rec_run) rec_time(&s, &ns);
     return s;
 }
 
 i64 now_ms_(void) {
     i64 s, ns;
     wall(&s, &ns);
+    if (rec_run) rec_time(&s, &ns);
     return s * 1000 + ns / 1000000;
 }
 
@@ -130,6 +133,7 @@ Str *rt_http_date(void) {
     static const char days[] = "ThuFriSatSunMonTueWed", months[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
     i64 s, ns, y, mo, d, h, mi, sec;
     wall(&s, &ns);
+    if (rec_on) rec_date(&s);
     unix_split(s, &y, &mo, &d, &h, &mi, &sec);
     i64 wd = floordiv(s, 86400) % 7;
     if (wd < 0) wd += 7;
@@ -154,6 +158,7 @@ Str *rt_http_date(void) {
 Str *today_(void) {
     i64 s, ns, y, mo, d, h, mi, sec;
     wall(&s, &ns);
+    if (rec_run) rec_time(&s, &ns);
     unix_split(s, &y, &mo, &d, &h, &mi, &sec);
     return date_text(y, mo, d);
 }
@@ -399,6 +404,8 @@ void random_bytes(u8 *p, i64 n) {
 Str *random_token_(i64 n) {
     static const char letters[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
     if (n < 0) failf("makeslice: cap out of range");
+    Str *known = rec_run ? rec_token(n) : 0;
+    if (known) return known;
     u8 *q;
     Str *out = str_buf(n, &q);
     u8 b[64];
@@ -407,5 +414,6 @@ Str *random_token_(i64 n) {
         for (int i = 0; i < 64; i++)
             if (b[i] < 248 && len < n) q[len++] = (u8)letters[b[i] % 62]; // 248 = 4 * 62: every letter is equally likely
     }
+    if (rec_run) rec_text(REC_TOKEN, out);
     return out;
 }

@@ -1,6 +1,7 @@
 // Start-up, system calls, errors, output, and the int and float helpers of runtime/rt.go.
 #include "desc.h"
 #include "fetch.h"
+#include "record.h"
 #include "rt.h"
 #include "sys.h"
 #include "table.h"
@@ -411,6 +412,7 @@ void rt_gc_stats(void);
 _Noreturn void exit_(i64 code) {
     if (rt_in_test) failf("exit(%d) was called in a test", code);
     flushOut();
+    if (rec_on) rec_finish();
     if (gc_stats) rt_gc_stats();
     sys_exit(code);
 }
@@ -925,6 +927,7 @@ _Noreturn void rt_stack_overflow(void) {
 __attribute__((used)) static void overflow_signal(i64 sig, u8 *info, u8 *uc) {
     u64 addr = *(u64 *)(info + (rt_os == 0 ? 16 : 24));
     u64 lo = (u64)rt_stack_lo, sp = cpu_sp(uc);
+    if (rec_on && rec_fault(addr)) return;
     bool hit = rt_route_frame
         ? ((addr >= lo && addr < lo + GUARD) || (sp >= lo - (1 << 20) && sp < lo + GUARD && addr >= lo - (1 << 20) && addr < lo + GUARD))
         : ((addr >= lo - (16 << 20) && addr < lo + GUARD) || (sp >= lo - (16 << 20) && sp < lo + GUARD));
@@ -1081,6 +1084,7 @@ static void run(void) {
     rt_tables_reset = tables_reset;
     rt_fetch_reset = rt_fetch_test;
     tables_init(&empty_program);
+    rec_start();
     prog.init();
     if (route_test) route_test_run();
     else prog.main();

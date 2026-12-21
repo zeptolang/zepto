@@ -1,0 +1,84 @@
+// Recording a run of a program, and playing it back (record.c, webplay.h).
+//
+// A program is one thread that takes everything it does not compute itself from a few functions: the clock, random
+// values, the environment, files, fetch, and the server, which decides what runs next. A recording holds these values and
+// decisions in the order in which they happened, and the data file as it was at the start. Played back, the same program
+// does the same again, byte for byte. notes: wt/handoff/replay.md has the list of all sources of difference.
+//
+// With ZEPTO_RECORD=DIR a program records; without it every hook is one test of rec_on or rec_run, which are 0.
+#ifndef ZEPTO_RECORD_H
+#define ZEPTO_RECORD_H
+#include "desc.h"
+#include "fetch.h"
+#include "rt.h"
+
+enum { REC_WRITE = 1, REC_PLAY = 2 };
+extern i64 rec_on;  // 0 (off), REC_WRITE or REC_PLAY
+extern i64 rec_run; // the run whose program code is running: 1 is main, 2 and up are requests and `every`; 0: the server's code
+
+void rec_start(void);  // before the program runs: reads the environment
+void rec_finish(void); // the program ends by itself
+
+// --- values that a program asks for; called only while rec_run is not 0 ---
+
+enum { REC_TOKEN = 4, REC_HASH = 6, REC_CHECK = 7, REC_STDIN = 8 };
+void rec_time(i64 *s, i64 *ns);           // what the clock gave; played back: what it gave then
+Str *rec_known(int kind);                 // played back: the recorded text; recording: 0
+Str *rec_token(i64 n);                    // the same for random_token(n)
+void rec_text(int kind, Str *s);          // recording: keeps the text
+bool rec_env(Str *name, Str **v);         // played back: true, and the value
+void rec_env_put(Str *name, Str *v);
+List *rec_args(void);                     // played back only
+enum { REC_READ = 1, REC_WRITE_FILE, REC_APPEND, REC_EXISTS, REC_ISDIR, REC_LIST, REC_MKDIR, REC_REMOVE, REC_CHMOD };
+bool rec_file(int op, Str *path, Str *text, u64 *result);   // played back: true, and the result (or it fails as it did then)
+void rec_file_put(int op, Str *path, i64 e, Str *text, u64 result); // e: an errno, or 0
+_Noreturn void rec_path_fail(Str *path, i64 e); // files.c: fails as the functions of files do
+Response *rec_fetch(Str *url, Str *method, Str *body, void *headers, f64 timeout);
+
+// --- the data file (journal.c) ---
+
+i64 rec_io(i64 r);                // the result of a system call of the data file: a failure is kept, and comes again
+void rec_bytes(u8 *p, i64 n);     // the random bytes in its header
+extern bool rec_opening;          // serve() is opening the data
+extern bool rec_no_compact;       // the state of a running process is being opened: its counter comes afterwards
+
+// --- the server (web.c) ---
+
+Str *rec_serve(Str *data);        // before the data is opened; gives the folder to open
+void rec_opened(void);            // after that
+void rec_loop(void);              // the loop begins
+void rec_loop_end(void);
+void rec_turn(bool busy);         // at the end of a turn, when everything is on the disk
+i64 rec_req(u64 conn, const u8 *head, i64 nhead, const u8 *body, i64 nbody, i64 flags); // the number of its run
+i64 rec_every(i64 i);
+void rec_enter(i64 now, i64 rec); // a coroutine goes on
+void rec_leave(i64 rec);
+void rec_done(i64 rec, Str *why, bool every); // the code of the program has ended
+void rec_date(i64 *s);            // the second in a Date header
+void rec_answering(i64 rec);
+void rec_answer(i64 rec, i64 status, Str *wire);
+void rec_sent(Str *payload);      // send() in a stream
+void rec_step(i64 flags);         // send() and sleep() are over: 1 the stream ends, 2 it had begun, 4 with 500
+void rec_sync(bool lost);
+void rec_stop(void);              // SIGTERM
+enum { REC_CLOSE = 1, REC_ERR = 2, REC_CHUNKED = 4, REC_BIG = 8, REC_UNKEPT = 16 }; // flags of rec_req
+
+// --- playing back; web.c drives it with these ---
+
+enum { PLAY_END, PLAY_REQ, PLAY_EVERY, PLAY_RESUME, PLAY_SYNC, PLAY_STOP, PLAY_LOOP_END };
+typedef struct PlayStep {
+    i64 kind, run, index; // run as in rec_run
+    const u8 *head, *body;
+    i64 nhead, nbody, flags;
+    bool lost;
+} PlayStep;
+void play_next(PlayStep *s);
+extern void (*play_yield)(void);  // suspends the coroutine that runs; web.c sets it
+bool play_ready(i64 rec);         // what the suspended run waits for is there
+i64 play_step(Str *payload);      // instead of waiting in send() and sleep(): the flags of rec_step
+void play_req_info(i64 rec, Str *method, Str *path, Str *route);
+_Noreturn void play_differs(i64 rec, Str *what);
+
+bool rec_fault(u64 addr); // core.c: a write into the recording failed (SIGBUS); true: go on
+u64 rec_hash(const u8 *p, i64 n);
+#endif

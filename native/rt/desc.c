@@ -353,9 +353,28 @@ void *copyWords(void *p, i64 bytes, i64 kind) {
 // All specialized paths are 100% stable: equal keys preserve original order.
 void sortList(List *l, Desc *d, i64 rev);
 
+// Strings are sorted by the first 8 bytes in which they can differ: those behind sort_skip, the bytes that all of them
+// share ("order-00017" and "order-00018"). Set by skip_shared at the start of a sort.
+static i64 sort_skip;
+
+static void skip_shared(const u64 *kd, i64 n, bool in_tuple) {
+#define KEY_STR(i) ((const Str *)(in_tuple ? ((const u64 *)kd[i])[1] : kd[i]))
+    const Str *f = KEY_STR(0);
+    i64 k = f->len;
+    for (i64 i = 1; i < n && k > 0; i++) {
+        const Str *s = KEY_STR(i);
+        if (s->len < k) k = s->len;
+        i64 j = 0;
+        while (j + 8 <= k && memcmp(s->p + j, f->p + j, 8) == 0) j += 8;
+        while (j < k && s->p[j] == f->p[j]) j++;
+        k = j;
+    }
+    sort_skip = k;
+}
+
 static inline u64 str_prefix8(const Str *s) {
-    i64 len = s->len;
-    const u8 *p = s->p;
+    i64 len = s->len - sort_skip;
+    const u8 *p = s->p + sort_skip;
     if (len >= 8) {
         u64 w;
         __builtin_memcpy(&w, p, 8);
@@ -632,10 +651,15 @@ static void sort_by_float(List *l, List *keys, i64 rev) {
 
 // --- K_STR sortByKeys ---
 
+static inline u32 short_len(const Str *s) { // of what is behind the shared bytes; 9 for more than 8
+    i64 n = s->len - sort_skip;
+    return n <= 8 ? (u32)n : 9u;
+}
+
 static inline i64 cmp_str_tail(const Str *sa, const Str *sb) {
     i64 al = sa->len, bl = sb->len;
-    i64 m = (al < bl ? al : bl) - 8;
-    int c = memcmp(sa->p + 8, sb->p + 8, (size_t)m);
+    i64 at = sort_skip + 8, m = (al < bl ? al : bl) - at;
+    int c = memcmp(sa->p + at, sb->p + at, (size_t)m);
     if (c != 0) return c < 0 ? -1 : 1;
     return al < bl ? -1 : al > bl;
 }
@@ -690,6 +714,7 @@ static void permute_list_strkey(List *l, const StrKey *ord, void *scratch) {
 static void sort_by_str(List *l, List *keys, i64 rev) {
     i64 n = l->len;
     Str *const *kd = (Str *const *)keys->data;
+    skip_shared((const u64 *)kd, n, false);
     if (n <= 64) {
         StrKey a[64];
         u64 sv[64];
@@ -698,7 +723,7 @@ static void sort_by_str(List *l, List *keys, i64 rev) {
             u64 p = str_prefix8(s);
             a[i].pref = rev ? ~p : p;
             a[i].idx = (u32)i;
-            a[i].slen = s->len <= 8 ? (u32)s->len : 9u;
+            a[i].slen = short_len(s);
         }
         for (i64 i = 1; i < n; i++) {
             StrKey x = a[i];
@@ -719,7 +744,7 @@ static void sort_by_str(List *l, List *keys, i64 rev) {
             u64 p = str_prefix8(s);
             cur[i].pref = rev ? ~p : p;
             cur[i].idx = (u32)i;
-            cur[i].slen = s->len <= 8 ? (u32)s->len : 9u;
+            cur[i].slen = short_len(s);
         }
         memcpy(alt, cur, (size_t)n * sizeof(StrKey));
         msort_strkey(cur, alt, n, kd, rev);
@@ -735,7 +760,7 @@ static void sort_by_str(List *l, List *keys, i64 rev) {
         if (rev) p = ~p;
         cur[i].pref = p;
         cur[i].idx = (u32)i;
-        cur[i].slen = s->len <= 8 ? (u32)s->len : 9u;
+        cur[i].slen = short_len(s);
         for (int k = 0; k < 8; k++) cnt[k][(p >> (k * 8)) & 255]++;
     }
     for (int k = 0; k < 8; k++) {
@@ -937,6 +962,7 @@ static void permute_list_intstr(List *l, const IntStrKey *ord, void *scratch) {
 static void sort_by_intstr(List *l, List *keys, i64 rev) {
     i64 n = l->len;
     const u64 *kd = (const u64 *)keys->data;
+    skip_shared(kd, n, true);
     if (n <= 48) {
         IntStrKey a[48];
         u64 sv[48];
@@ -948,7 +974,7 @@ static void sort_by_intstr(List *l, List *keys, i64 rev) {
             a[i].u0 = rev ? ~k0 : k0;
             a[i].pref = rev ? ~p : p;
             a[i].idx = (u32)i;
-            a[i].slen = s->len <= 8 ? (u32)s->len : 9u;
+            a[i].slen = short_len(s);
         }
         for (i64 i = 1; i < n; i++) {
             IntStrKey x = a[i];
@@ -972,7 +998,7 @@ static void sort_by_intstr(List *l, List *keys, i64 rev) {
             cur[i].u0 = rev ? ~k0 : k0;
             cur[i].pref = rev ? ~p : p;
             cur[i].idx = (u32)i;
-            cur[i].slen = s->len <= 8 ? (u32)s->len : 9u;
+            cur[i].slen = short_len(s);
         }
         memcpy(alt, cur, (size_t)n * sizeof(IntStrKey));
         msort_intstr_full(cur, alt, n, kd, rev);
@@ -992,7 +1018,7 @@ static void sort_by_intstr(List *l, List *keys, i64 rev) {
         cur[i].u0 = (u64)k0;
         cur[i].pref = rev ? ~p : p;
         cur[i].idx = (u32)i;
-        cur[i].slen = s->len <= 8 ? (u32)s->len : 9u;
+        cur[i].slen = short_len(s);
     }
 
     u64 range = (u64)mx - (u64)mn;

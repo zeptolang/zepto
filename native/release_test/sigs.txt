@@ -410,6 +410,7 @@ str_lower	ptr	ptr	nounwind
 str_lstrip	ptr	ptr	nounwind
 str_lstrip_	ptr	ptr,ptr	nounwind
 str_new	ptr	ptr,i64	nounwind
+str_next_line	ptr	ptr,ptr	nounwind
 str_partition	ptr	ptr,ptr	cold nounwind
 str_removeprefix	ptr	ptr,ptr	nounwind
 str_removesuffix	ptr	ptr,ptr	nounwind

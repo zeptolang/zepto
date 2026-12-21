@@ -129,6 +129,13 @@ int main(int argc, char **argv) {
             a = e + 1 < n && text[e] == '\r' && text[e + 1] == '\n' ? e + 2 : e + 1;
         }
         check(ok && l->len == i, "splitlines");
+        i64 pos = 0, got = 0; // line by line: the same lines, and 0 for ever at the end
+        ok = true;
+        for (Str *e; (e = str_next_line(s, &pos)); got++) {
+            Str *w = at(l, got);
+            ok = ok && w && is(e, w->p, w->len);
+        }
+        check(ok && got == l->len && !str_next_line(s, &pos), "next_line");
         // words; white space beyond ASCII: U+00A0 and U+2003 are in the texts
         l = str_split(s), i = 0, a = 0, ok = true;
         for (;;) {

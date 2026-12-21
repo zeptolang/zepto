@@ -155,6 +155,16 @@ func nativeCompile(files []*Source, dir bool, hint func(name string) string) (bi
 	if os.Getenv("ZEPTO_NATIVE_IR") != "" {
 		native.Debug = func(text string) { fmt.Fprint(os.Stderr, text) }
 	}
+	if out := os.Getenv("ZEPTO_C"); out != "" { // the release build, for now only as a trial
+		if err := os.WriteFile(out, []byte(native.C(m)), 0o644); err != nil {
+			return nil, err.Error() + "\n"
+		}
+	}
+	if out := os.Getenv("ZEPTO_LL"); out != "" { // the same trial straight to LLVM IR
+		if err := os.WriteFile(out, []byte(native.LL(m, strings.HasPrefix(nativeTarget(), "darwin/"))), 0o644); err != nil {
+			return nil, err.Error() + "\n"
+		}
+	}
 	bin, err := native.Build(m, nativeTarget())
 	if err != nil {
 		return nil, err.Error() + "\n"

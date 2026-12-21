@@ -1014,13 +1014,13 @@ extern i64 pw_n, pw_i;
 static Answer *attempt(Coro *co, Route *r, Req *q) {
     if (!mc_on) return attempt_(co, r, q);
     i64 i = r - routes;
-    bool reads = r->d->reads & ROUTE_READS;
-    if (reads || i >= 256) {
-        mc_begin(reads ? 1 : 2);
+    bool reads = r->d->reads & ROUTE_READS; // a hint only: if it changes something after all, it runs again under the lock
+    if (i >= 256) {
+        mc_begin(2);
         return attempt_(co, r, q);
     }
     static u8 tries;
-    if (mc_opt && (mc_score[i] >= 8 || (++tries & 63) == 0)) {
+    if (reads || (mc_opt && (mc_score[i] >= 8 || (++tries & 63) == 0))) {
         mc_begin(1);
         pw_memo = 1, pw_n = 0;
         Answer *a = attempt_(co, r, q);

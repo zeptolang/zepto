@@ -14,4 +14,5 @@ in memory). They need the LLVM of Homebrew on a Mac.
 - `web`: requests to a service; whole and in pieces, the answers must be the same.
 - `form`, `json`: media types, multipart forms, cookies, JSON both ways; `OLD=DIR build.sh` compares with another version.
 - `fetch`: answers of a server, whole and in pieces, gzip, addresses. `dns`: answers of a name server.
+- `data`: a damaged data file, on the simulated disk of `native/rt/test_accept`; a child for each input, so it is slow.
 - `text`: links, escaping, CSV, dates, numbers, urls, string functions.

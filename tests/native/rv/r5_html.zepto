@@ -1,0 +1,19 @@
+# reviewer: html"..." escaping, links, lists of Html
+route GET "/p" (t: str = "x", href: str = "/a", n: int(0..50) = 3) -> Html {
+    let items = [html"<li><a href=\"{href}\">{t} {i}</a></li>" for i in range(n)]
+    let img = html"<img src=\"{href}\" alt=\"{t}\">"
+    return html"<!doctype html><title>{t}</title><ul>{items}</ul>{img}<p title=\"{t}\">{t}</p>"
+}
+
+route GET "/nested" (a: str = "&", b: str = "<") -> Html {
+    let inner = html"<i>{a}</i>"
+    return html"<div>{inner}{b}<a href=\"{a}\">x</a></div>"
+}
+
+route POST "/page" (body: str) -> Html {
+    return html"<pre>{body}</pre><a href=\"{body}\">l</a>"
+}
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1])
+}

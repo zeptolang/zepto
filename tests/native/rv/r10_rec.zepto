@@ -1,0 +1,39 @@
+# reviewer: stack overflow in routes: mutual recursion, recursion through closures, while reading a body
+struct Tree { v: int, kids: [Tree] = [] }
+
+fn even(n: int) -> bool {
+    if n == 0 { return true }
+    return odd(n - 1)
+}
+
+fn odd(n: int) -> bool {
+    if n == 0 { return false }
+    return even(n - 1)
+}
+
+fn depth(t: Tree) -> int {
+    let m = 0
+    for k in t.kids { m = max(m, depth(k)) }
+    return m + 1
+}
+
+fn walk(n: int, f: fn(int) -> int) -> int {
+    if n <= 0 { return f(0) }
+    let h = (k: int) => walk(k - 1, f) + 1
+    return h(n)
+}
+
+route GET "/mutual/{n}" (n: int) -> bool { return even(n) }
+
+route GET "/closure/{n}" (n: int) -> int {
+    let f = (k: int) => k
+    return walk(n, f)
+}
+
+route POST "/tree" (body: Tree) -> int { return depth(body) }
+
+route GET "/ok" () -> str { return "ok" }
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1], max_body=50000000)
+}

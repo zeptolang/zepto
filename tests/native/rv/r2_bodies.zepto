@@ -1,0 +1,47 @@
+# reviewer: JSON bodies with nested structs, lists with rules, maps, tuples, enums, optionals
+enum Shape { Circle(r: float), Rect(w: float, h: float), Dot }
+
+struct Point { x: int, y: int = 0 }
+struct Order {
+    id: int(1..1000000)
+    who: str(1..12)
+    items: [str(1..10)](1..4)
+    pts: [Point] = []
+    meta: {str: int} = {}
+    pair: (int, str)? = none
+    shape: Shape = Dot
+    note: str? = none
+    rate: float(0.0..10.0) = 1.0
+}
+
+route POST "/order" (body: Order) -> Order {
+    return body
+}
+
+route POST "/total" (body: Order) -> {str: float} {
+    let s = 0.0
+    for p in body.pts { s += float(p.x * p.y) }
+    let area = match body.shape {
+        Circle(r) => 3.0 * r * r,
+        Rect(w, h) => w * h,
+        Dot => 0.0,
+    }
+    return {"s": s, "area": area, "n": float(len(body.items)), "r": body.rate}
+}
+
+route POST "/fields" (n: int = body, tags: [str] = body, flag: bool? = body) -> str {
+    return f"{n} {tags} {flag}"
+}
+
+route POST "/text" (req: Request) -> str {
+    let t = req.text()
+    return f"{len(t)}:{t[:20]}"
+}
+
+route POST "/json" (body: Json) -> Json {
+    return body
+}
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1], max_body=4096)
+}

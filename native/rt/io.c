@@ -13,6 +13,9 @@ static bool in_read;
 static void rest(void) {
     if (in_read) return;
     in_read = true;
+    extern bool rt_arena_on;
+    bool was = rt_arena_on; // stdin is kept for the whole program, not for a request
+    rt_arena_on = false;
     i64 cap = 1 << 16, n = 0;
     u8 *b = rt_alloc(cap, ATOMIC);
     for (;;) {
@@ -27,6 +30,7 @@ static void rest(void) {
         n += r;
     }
     in_p = b, in_n = n;
+    rt_arena_on = was;
 }
 
 static Str *text(const u8 *p, i64 n) {

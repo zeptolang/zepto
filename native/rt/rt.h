@@ -54,6 +54,20 @@ typedef struct Big {
 // block keeps it. ATOMIC blocks hold no pointers and are not read.
 enum { SCAN = 0, ATOMIC = 1 };
 void *rt_alloc(u64 size, int kind);
+// The memory of requests (gc.c). rt_arena_begin gives a request an arena of its own (or -1: then it
+// allocates from the heap) and makes it the current one (rt_arena_cur); while rt_arena_on is set,
+// rt_alloc takes blocks of up to 1 MB from the current arena. rt_arena_end(h), when nothing of the
+// request is used any more (its answer has been turned into bytes; also after fail, a 400 or a 500),
+// zeroes the arena and gives it back: nothing in it may be used afterwards. Several arenas may be held
+// at once; whoever resumes a suspended request restores rt_arena_cur with its stack. rt_in_arena(p)
+// says whether p lies in any arena (two comparisons over the whole reserved range). Code of the runtime
+// that keeps something beyond the request (a cache, a buffer, a row of a table) allocates it with
+// rt_arena_on switched off, or copies it out.
+extern bool rt_arena_on;
+extern i64 rt_arena_cur;
+bool rt_in_arena(const void *p);
+i64 rt_arena_begin(void);
+void rt_arena_end(i64 h);
 
 // --- strings (str.c) ---
 Str *str_new(const u8 *p, i64 len);        // a copy of the bytes

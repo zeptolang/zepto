@@ -1,0 +1,16 @@
+# reviewer: large answers (chunked), empty answers, echo of large bodies
+route GET "/rep/{n}" (n: int(0..300000), c: str(1..3) = "ab") -> str { return c * n }
+
+route GET "/list/{n}" (n: int(0..20000)) -> [int] { return [i * i for i in range(n)] }
+
+route GET "/map/{n}" (n: int(0..3000)) -> {str: [int]} {
+    let m: {str: [int]} = {}
+    for i in range(n) { m[f"k{i}"] = [i, -i] }
+    return m
+}
+
+route POST "/echo" (req: Request) -> str { return req.text() }
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1], max_body=2000000)
+}

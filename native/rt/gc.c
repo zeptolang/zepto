@@ -145,28 +145,68 @@ static void *refill(int c, int kind) {
 }
 
 // --- memory of a request (web.c) ---
-// While a route that changes nothing others see runs, blocks are cut from chunks of 1 MB, one after the
-// other, and never given back one by one: a chunk is a single block of the collector, which frees it
-// when nothing points into it any more. So the garbage of requests is neither marked nor swept
-// object by object, and whatever still points into a chunk keeps all of it: nothing is ever reused
-// while it is in use.
-#define CHUNK ((u64)1 << 20)
+// One reserved range of addresses (4 GB; pages are taken when written) is cut into 64 arenas of 64 MB.
+// A request takes one with rt_arena_begin and gives it back with rt_arena_end when nothing of it is
+// used any more (its answer is bytes in the connection's buffer): the arena is zeroed and its resident
+// pages beyond 1 MB go back to the system. While rt_arena_on is set, rt_alloc cuts blocks of up to
+// 1 MB one after the other from the current arena (rt_arena_cur); what does not fit comes from the
+// heap. Several requests may hold arenas at once (a route that waits and one that runs meanwhile): the
+// loop of events switches rt_arena_cur together with the stack of the route it resumes. The collector
+// never frees anything in an arena and reads the used part of every arena that is held, as roots (it
+// may hold the only pointers to blocks of the heap). Contract for other runtime code: see rt.h.
+#define AR_N 64
+#define AR_SIZE ((u64)64 << 20)
+#define AR_MAX_BLOCK ((u64)1 << 20)
+#define AR_KEEP ((u64)1 << 20)
 bool rt_arena_on;
-static u8 *ar_p, *ar_end, *ar_chunk; // ar_chunk keeps the chunk in use alive
+i64 rt_arena_cur = -1;
+static u8 *ar_base; // AR_N * AR_SIZE bytes
+static u64 ar_used[AR_N], ar_top[AR_N]; // bytes used; the highest that is resident
+static bool ar_held[AR_N];
+
+bool rt_in_arena(const void *p) { return ar_base && (u64)p - (u64)ar_base < AR_N * AR_SIZE; }
+
+i64 rt_arena_begin(void) {
+    if (!ar_base && !(ar_base = sys_mmap(AR_N * AR_SIZE))) return -1;
+    for (i64 i = 0; i < AR_N; i++)
+        if (!ar_held[i]) {
+            ar_held[i] = true, ar_used[i] = 0;
+            return rt_arena_cur = i;
+        }
+    return -1; // all held: the request allocates from the heap
+}
+
+void rt_cat_forget(u8 *lo, u8 *hi); // strings.c: its buffers of s += x in the range
+
+void rt_arena_end(i64 h) {
+    if (h < 0 || !ar_held[h]) return;
+    u8 *base = ar_base + h * AR_SIZE;
+    rt_cat_forget(base, base + ar_used[h]);
+    memset(base, 0, ar_used[h]); // zero before the pages may be given back: macOS may keep them
+    if (ar_top[h] > AR_KEEP) {
+        sys_call(233, 75, (i64)(base + AR_KEEP), (i64)(ar_top[h] - AR_KEEP), 4, 0, 0, 0); // MADV_DONTNEED
+        ar_top[h] = AR_KEEP;
+    }
+    ar_used[h] = 0, ar_held[h] = false;
+    if (rt_arena_cur == h) rt_arena_cur = -1;
+}
 
 static void *arena_alloc(u64 size) {
+    i64 h = rt_arena_cur;
+    if (h < 0) return 0;
     size = (size + 15) & ~(u64)15;
-    if (ar_p + size > ar_end || !ar_p) {
-        ar_chunk = large(CHUNK, SCAN);
-        ar_p = ar_chunk, ar_end = ar_chunk + CHUNK;
-    }
-    void *r = ar_p;
-    ar_p += size;
+    if (ar_used[h] + size > AR_SIZE) return 0;
+    void *r = ar_base + h * AR_SIZE + ar_used[h];
+    ar_used[h] += size;
+    if (ar_used[h] > ar_top[h]) ar_top[h] = ar_used[h];
     return r;
 }
 
 void *rt_alloc(u64 size, int kind) {
-    if (rt_arena_on && size <= CHUNK / 8) return arena_alloc(size);
+    if (rt_arena_on && size <= AR_MAX_BLOCK) {
+        void *r = arena_alloc(size);
+        if (r) return r;
+    }
     if (size > MAX_SMALL) return large(size, kind);
     int c = class_of[(size + 15) >> 4];
     kind = kind != 0;
@@ -243,6 +283,7 @@ static void scan(u8 *from, u8 *to) {
 static void sweep(void) {
     for (int c = 0; c < NCLS; c++) freelist[c][0] = freelist[c][1] = 0;
     live_bytes = 0;
+    i64 free_arenas = 0;
     for (i64 k = 0; k < narenas; k++) {
         Arena *a = arenas[k];
         if (a->npages != ARENA_PAGES) { // one large block
@@ -257,6 +298,7 @@ static void sweep(void) {
             narenas--, k--;
             continue;
         }
+        bool used = false;
         for (u64 pg = HEAD_PAGES; pg < ARENA_PAGES; pg++) {
             u8 *page = a->base + pg * PAGE;
             if (a->state[pg] == P_LARGE) {
@@ -264,6 +306,7 @@ static void sweep(void) {
                 if (a->mark[pg][0]) {
                     a->mark[pg][0] = 0;
                     live_bytes += a->lsize[pg];
+                    used = true;
                 } else {
                     memset(page, 0, n * PAGE);
                     for (u64 q = pg; q < pg + n; q++) a->state[q] = P_FREE;
@@ -280,6 +323,7 @@ static void sweep(void) {
                 a->state[pg] = P_FREE;
                 continue;
             }
+            used = true;
             live_bytes += alive * size;
             for (u64 i = 0; i < n; i++) {
                 u64 *obj = (u64 *)(page + i * size);
@@ -290,7 +334,19 @@ static void sweep(void) {
             }
             memset(a->mark[pg], 0, sizeof a->mark[pg]);
         }
+        if (!used) {
+            if (free_arenas < 4) {
+                free_arenas++;
+            } else {
+                st_mapped -= a->npages * PAGE;
+                sys_munmap(a, a->npages * PAGE);
+                for (i64 j = k; j + 1 < narenas; j++) arenas[j] = arenas[j + 1];
+                narenas--, k--;
+            }
+        }
     }
+    heap_lo = narenas ? (u64)arenas[0]->base : 0;
+    heap_hi = narenas ? (u64)arenas[narenas - 1]->base + arenas[narenas - 1]->npages * PAGE : 0;
     hint = 0;
 }
 
@@ -299,9 +355,15 @@ void rt_gc_from(u8 *sp) {
     st_collections++;
     scan(sp, stack_top);
     for (int i = 0; i < 2; i++) scan(roots[i][0], roots[i][1]);
+    for (i64 h = 0; h < AR_N; h++) // the memory of the requests that are held
+        if (ar_held[h]) scan(ar_base + h * AR_SIZE, ar_base + h * AR_SIZE + ar_used[h]);
     while (stack_n > 0) {
         Item it = stack[--stack_n];
         scan(it.p, it.p + it.size);
+    }
+    if (stack_cap > (1 << 16)) {
+        sys_munmap(stack, stack_cap * sizeof(Item));
+        stack = 0, stack_cap = 0;
     }
     sweep();
     if (live_bytes > st_max_live) st_max_live = live_bytes;

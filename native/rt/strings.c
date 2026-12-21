@@ -386,6 +386,12 @@ static u8 *cat_p[NCAT];
 static i64 cat_len[NCAT], cat_cap[NCAT];
 static i64 cat_next;
 
+// The memory of a request (gc.c) is given back: buffers in it are forgotten.
+void rt_cat_forget(u8 *lo, u8 *hi) {
+    for (i64 i = 0; i < NCAT; i++)
+        if (cat_p[i] >= lo && cat_p[i] < hi) cat_p[i] = 0, cat_len[i] = cat_cap[i] = 0;
+}
+
 Str *strCat(Str *a, Str *b) {
     if (a->len < 256 || b->len == 0) return rt_cat(a, b);
     for (i64 i = 0; i < NCAT; i++) {

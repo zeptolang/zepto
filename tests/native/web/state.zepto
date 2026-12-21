@@ -1,0 +1,54 @@
+# Global state that routes change (a list, a map, a struct, a counter) and routes that only read it;
+# an error in a route that changes state leaves what it changed before the error, as in the Go build.
+struct Stats {
+    adds: int
+    removes: int
+    last: str
+}
+
+let items: [str] = []
+let counts: {str: int} = {}
+let stats = Stats(0, 0, "")
+
+route POST "/items/{name}" (name: str(1..10)) -> 201 int {
+    items.append(name)
+    counts[name] = counts.get(name, 0) + 1
+    stats.adds += 1
+    stats.last = name
+    return len(items)
+}
+
+route DELETE "/items/{i}" (i: int) -> str {
+    let name = items.pop(i)
+    counts[name] -= 1
+    stats.removes += 1
+    return name
+}
+
+route GET "/items" () -> [str] {
+    return items
+}
+
+route GET "/counts" () -> {str: int} {
+    return counts
+}
+
+route GET "/stats" () -> Stats {
+    return stats
+}
+
+route POST "/broken" () -> str {
+    stats.adds += 100
+    return items[len(items)]
+}
+
+route PUT "/reset" () {
+    items.clear()
+    counts.clear()
+    stats = Stats(0, 0, "reset")
+}
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1])
+    print(items, counts, stats.adds)
+}

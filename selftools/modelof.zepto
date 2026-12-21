@@ -292,6 +292,7 @@ fn service_model(c: Checker, files: [Source]) -> ZxModel {
         examples(f.text, words)
     }
     m.m.lints = unused_values(c, files)
+    m.m.invariants = [ZxInvariant(t.name, f"{files[t.pos.file].name}:{t.pos.line}") for t in c.prog.tests if t.always]
     let quiet = (s: Stmt) => {}
     for s in c.prog.structs {
         if s.table {

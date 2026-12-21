@@ -291,13 +291,13 @@ struct Parser {
                     prog.everys.append(self.every_decl())
                 } elif t.kind == TIdent and t.text == "route" and self.after(1).kind == TIdent and self.after(2).kind == TStr {
                     prog.routes.append(self.route_decl())
-                } elif t.kind == TIdent and t.text == "test" and (self.after(1).kind == TStr or self.after(1).kind == TFStr) and self.after(2).is("{") {
+                } elif t.kind == TIdent and t.text in ["test", "invariant"] and (self.after(1).kind == TStr or self.after(1).kind == TFStr) and self.after(2).is("{") {
                     self.next()
                     let n = self.next()
                     if n.kind == TFStr {
-                        fail(syntax(n.pos, "write the name without `f` and without `{...}`: test \"name\" { ... }", "the name of a test is a plain string"))
+                        fail(syntax(n.pos, "write the name without `f` and without `{...}`: " + t.text + " \"name\" { ... }", f"the name of {if t.text == "test" { "a test" } else { "an invariant" }} is a plain string"))
                     }
-                    prog.tests.append(TestDecl(t.pos, n.text, self.block("fn")))
+                    prog.tests.append(TestDecl(t.pos, n.text, self.block("fn"), t.text == "invariant"))
                 } elif t.is("struct") {
                     prog.structs.append(self.struct_decl())
                 } elif t.is("enum") {

@@ -38,6 +38,8 @@ struct ZxParam {
 
 struct ZxFail { status: int, msg: str }
 
+struct ZxInvariant { name: str, at: str }
+
 struct ZxRoute {
     method: str
     path: str
@@ -77,4 +79,5 @@ struct ZxModel {
     places: [str]  # file:line of each part of the program whose use is counted
     parsed: [int]  # types that the program reads with parse_json: what other servers may answer
     lints: [str] = []  # what looks like a mistake in the text itself
+    invariants: [ZxInvariant] = []
 }

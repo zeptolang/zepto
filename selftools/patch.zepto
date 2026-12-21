@@ -41,6 +41,7 @@ struct Patcher {
         self.m.data_sym["zxstate"] = self.m.data_sym[add_data(self.m, [0] * 8)]
         self.m.data_sym["zxmodel"] = self.m.data_sym[self.text(model)]
         self.routes()
+        self.invariants()
         let used = self.reached()
         for f in self.m.funcs {
             if self.of_harness(f) {
@@ -82,7 +83,7 @@ struct Patcher {
             k += 1
         }
         self.m.data_sym["zxown"] = self.m.data_sym[self.text(" ".join(own))]
-        for x in ["zxmodel", "zxplaces", "zxseen", "zxroutes"] {
+        for x in ["zxmodel", "zxinvariants", "zxplaces", "zxseen", "zxroutes"] {
             self.m.data_sym[x] = self.m.data_sym["zxown"]  # only explore has these
         }
         for f in self.m.funcs {
@@ -229,6 +230,16 @@ struct Patcher {
             ])], [0] * 6))
         }
         m.data_sym["zxroutes"] = to
+    }
+
+    # invariants makes the list of the blocks that hold after every request.
+    fn invariants(self) {
+        let names = [f"invariant_{k}" for k in range(len([f for f in self.m.funcs if f.name.startswith("invariant_")]))]
+        let sym = add_data(self.m, [0] * (8 * len(names) + 8))
+        for k, n in enumerate(names) {
+            self.m.data_rel.append(DataRel(self.m.data_sym[sym] + 8 * k, n, 0))
+        }
+        self.m.data_sym["zxinvariants"] = self.m.data_sym[sym]
     }
 
     # reached are the functions that routes and `every` blocks may run, so not what only tests use.

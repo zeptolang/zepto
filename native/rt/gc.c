@@ -7,7 +7,7 @@
 // not read. A collection runs when as much has been allocated as was alive after the last one (at
 // least 16 MB), so its cost is proportional to the allocation it follows.
 //
-// ZEPTO_GC_STATS=1 prints the totals to stderr when the program ends (tests/native/leak.sh).
+// ZEPTO_GC_STATS=1 prints the totals and the pauses to stderr when the program ends (tests/native/leak.sh).
 #include "rt.h"
 #include "sys.h"
 
@@ -91,6 +91,9 @@ static void *freelist[NCLS][2];
 static Bump bump[NCLS][2];
 static u64 since_gc, threshold = MIN_HEAP, live_bytes;
 static u64 st_collections, st_allocated, st_mapped, st_max_live;
+static u32 st_pauses[40 * 8]; // how many collections took so long: 8 steps for each power of two of nanoseconds
+static u64 st_longest, st_paused;
+i64 rt_now(void); // wait.c
 static u8 *roots[3][2];
 static u8 *stack_top;
 static RtStack *gc_stacks;
@@ -729,6 +732,7 @@ static void sweep(void) {
 
 // rt_gc_from is called by rt_gc with the callee-saved registers stored at sp.
 __attribute__((used)) void rt_gc_from(u8 *sp) {
+    i64 began = rt_now();
     st_collections++;
     for (int c = 0; c < NCLS; c++) {
         for (int k = 0; k < 2; k++) {
@@ -757,6 +761,19 @@ __attribute__((used)) void rt_gc_from(u8 *sp) {
     if (live_bytes > st_max_live) st_max_live = live_bytes;
     threshold = live_bytes > MIN_HEAP ? live_bytes : MIN_HEAP;
     since_gc = 0;
+    u64 took = (u64)(rt_now() - began) | 8;
+    i64 e = 63 - __builtin_clzll(took), b = (e - 3) * 8 + (i64)(took >> (e - 3) & 7);
+    st_pauses[b < 40 * 8 ? b : 40 * 8 - 1]++;
+    st_paused += took;
+    if (took > st_longest) st_longest = took;
+}
+
+// The time that q thousandths of the collections did not exceed, in nanoseconds.
+static i64 pause_at(u64 q) {
+    u64 seen = 0;
+    for (i64 b = 0; b < 40 * 8; b++)
+        if ((seen += st_pauses[b]) * 1000 >= st_collections * q) return (i64)((8 + (u64)(b & 7) + 1) << (b >> 3)) - 1;
+    return (i64)st_longest;
 }
 
 __asm__(CPU_GC_ASM); // rt_gc: sys_arm64.h, sys_x86.h
@@ -765,5 +782,7 @@ void rt_gc_stats(void) {
     rt_gc();
     Str *s = rt_sprintf("gc: %d collections, %d bytes allocated, %d bytes alive at most after a collection, %d bytes alive at the end, %d bytes mapped\n",
                         (i64)st_collections, (i64)st_allocated, (i64)st_max_live, (i64)live_bytes, (i64)st_mapped);
+    sys_write(2, s->p, s->len);
+    s = rt_sprintf("pauses: longest %d ns, p99 %d ns, p50 %d ns, all %d ns\n", (i64)st_longest, pause_at(990), pause_at(500), (i64)st_paused);
     sys_write(2, s->p, s->len);
 }

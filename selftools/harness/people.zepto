@@ -207,9 +207,43 @@ fn zx_last(steps: [ZxStep]) -> ZxStep {
     return steps[len(steps) - 1]
 }
 
+# zx_own_cases are sequences in which somebody adds a row and then sends this request about it.
+fn zx_own_cases(z: Zx, i: int) -> [ZxEntry] {
+    let out: [ZxEntry] = []
+    let r = z.m.routes[i]
+    if r.every or not r.bearer and len(r.cookies) == 0 { return out }
+    for p in r.params {
+        if p.from != "path" { continue }
+        let c = zx_best(z, zx_slot(i, "path", p.name, []))
+        if c < 0 or c % 1000 != 0 { continue }
+        let t = c // 1000
+        for k, a in enumerate(z.m.routes) {
+            if z.m.tables[t].name not in a.adds or k == i { continue }
+            for e in z.good[k][:4] {
+                let last = zx_last(e.steps)
+                if len(last.creds) == 0 { continue }
+                for _ in range(6) {
+                    if not zx_replay(z, e.steps) or not any([x.0 == t for x in z.made.get(last.uid) ?? []]) {
+                        break
+                    }
+                    let st = zx_make(z, i)
+                    let args = [if a2.from == "path" and a2.name == p.name { ZxArg("path", p.name, ZRow(last.uid, t, 0)) } else { a2 } for a2 in st.args]
+                    let own = ZxStep(st.uid, i, args, last.creds, 0)
+                    let res = zx_exec(z, own)
+                    if res != none and res.ok() {
+                        out.append(ZxEntry(e.steps[:] + [own]))
+                        break
+                    }
+                }
+            }
+        }
+    }
+    return out
+}
+
 fn zx_look_at(z: Zx, i: int) -> ZxWho {
     let w = ZxWho()
-    for e in z.good[i] {
+    for e in z.good[i] + zx_own_cases(z, i) {
         if not zx_replay(z, e.steps) { continue }
         let st = zx_last(e.steps)
         let res = z.res[len(z.res) - 1]
@@ -315,42 +349,43 @@ fn zx_look_at(z: Zx, i: int) -> ZxWho {
 fn zx_private(z: Zx) -> {int: int} {
     let out: {int: int} = {}
     for i, r in enumerate(z.m.routes) {
-        if r.method != "GET" or "{" in r.path { continue }
-        for e in z.good[i] {
-            let st = zx_last(e.steps)
-            if len(st.creds) == 0 { continue }
-            # rows are more likely after a step that adds one
-            for k, r2 in enumerate(z.m.routes) {
-                if len(r2.adds) == 0 or len(z.good[k]) == 0 { continue }
-                let g = z.good[k][0]
-                let made = zx_last(g.steps)
-                if len(made.creds) == 0 or made.creds[0].kind != st.creds[0].kind { continue }
-                let list_step = ZxStep(z.next_uid(), i, [], made.creds, 0)
-                if not zx_replay(z, g.steps + [list_step]) { continue }
-                let a = z.res[len(z.res) - 1]
-                if not a.ok() or a.data() == none { continue }
-                let mine: {str: bool} = {}
-                zx_shows(z, a.data()!, mine)
-                let new_rows = [f"{x.0}:{x.1}" for x in z.made.get(made.uid) ?? []]
-                let own = [x for x in new_rows if x in mine]
-                if len(own) == 0 { continue }
-                let twin = zx_twin(z, g.steps, made.creds[0])
-                if twin == none { continue }
-                if not zx_replay(z, g.steps + twin.steps + [ZxStep(list_step.uid, i, [], [twin.cred], 0)]) {
-                    continue
+        if r.method != "GET" or "{" in r.path or not r.bearer and len(r.cookies) == 0 { continue }
+        # rows are more likely after a step that adds one
+        for k, r2 in enumerate(z.m.routes) {
+            if len(r2.adds) == 0 or k in z.givers { continue }
+            for g in z.good[k][:4] {
+                let found = zx_only_mine(z, i, g)
+                for t in found {
+                    out[t] = i
                 }
-                let b = z.res[len(z.res) - 1]
-                if not b.ok() or b.data() == none { continue }
-                let theirs: {str: bool} = {}
-                zx_shows(z, b.data()!, theirs)
-                for x in own {
-                    if x not in theirs { out[int(x.split(":")[0])] = i }
-                }
+                if len(found) > 0 { break }
             }
-            break
         }
     }
     return out
+}
+
+# zx_only_mine: the tables of which the list i shows what the last step added to who added it, but to nobody else.
+fn zx_only_mine(z: Zx, i: int, g: ZxEntry) -> [int] {
+    let made = zx_last(g.steps)
+    if len(made.creds) == 0 { return [] }
+    let ask = ZxStep(z.next_uid(), i, [], made.creds, 0)
+    if not zx_replay(z, g.steps + [ask]) { return [] }
+    let a = z.res[len(z.res) - 1]
+    if not a.ok() or a.data() == none { return [] }
+    let mine: {str: bool} = {}
+    zx_shows(z, a.data()!, mine)
+    let own = [f"{x.0}:{x.1}" for x in z.made.get(made.uid) ?? [] if f"{x.0}:{x.1}" in mine]
+    if len(own) == 0 { return [] }
+    let twin = zx_twin(z, g.steps, made.creds[0])
+    if twin == none or not zx_replay(z, g.steps + twin.steps + [ZxStep(ask.uid, i, [], [twin.cred], 0)]) {
+        return []
+    }
+    let b = z.res[len(z.res) - 1]
+    if not b.ok() or b.data() == none { return [] }
+    let theirs: {str: bool} = {}
+    zx_shows(z, b.data()!, theirs)
+    return [int(x.split(":")[0]) for x in own if x not in theirs]
 }
 
 fn zx_names(z: Zx, xs: [int]) -> str {

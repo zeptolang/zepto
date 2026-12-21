@@ -261,14 +261,49 @@ i64 pw_check(PwJob *j) {
     return j->ok & (diff == 0);
 }
 
-Str *hash_password_(Str *p) {
+static Str *hash_password_1(Str *p) {
     PwJob *j = pw_begin_hash(p);
     pw_step(j, j->left);
     return pw_hash(j);
 }
 
-i64 check_password_(Str *p, Str *hash) {
+static i64 check_password_1(Str *p, Str *hash) {
     PwJob *j = pw_begin_check(p, hash);
     pw_step(j, j->left);
     return pw_check(j);
+}
+
+// A route that was tried on a snapshot and runs again under the lock does not hash again (web.c: attempt): the results of
+// the first run are kept and given out in the same order.
+int pw_memo; // 0 off, 1 keep, 2 give out
+i64 pw_n, pw_i;
+static struct {
+    Str *p, *hash;
+    u64 res;
+} pw_kept[8];
+
+#define strEq(a, b) ((a)->len == (b)->len && memcmp((a)->p, (b)->p, (a)->len) == 0)
+
+static bool pw_known(Str *p, Str *hash, u64 *res) {
+    if (pw_memo != 2 || pw_i >= pw_n) return false;
+    i64 i = pw_i++;
+    if (!strEq(pw_kept[i].p, p) || (hash ? !pw_kept[i].hash || !strEq(pw_kept[i].hash, hash) : pw_kept[i].hash != 0)) return false;
+    *res = pw_kept[i].res;
+    return true;
+}
+
+static void pw_keep(Str *p, Str *hash, u64 res) {
+    if (pw_memo == 1 && pw_n < 8) pw_kept[pw_n].p = p, pw_kept[pw_n].hash = hash, pw_kept[pw_n++].res = res;
+}
+
+Str *hash_password_(Str *p) {
+    u64 r;
+    if (!pw_known(p, 0, &r)) r = (u64)hash_password_1(p), pw_keep(p, 0, r);
+    return (Str *)r;
+}
+
+i64 check_password_(Str *p, Str *hash) {
+    u64 r;
+    if (!pw_known(p, hash, &r)) r = (u64)check_password_1(p, hash), pw_keep(p, hash, r);
+    return (i64)r;
 }

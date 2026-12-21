@@ -1008,6 +1008,9 @@ static void mc_flatten(Answer *a) {
 
 static Answer *attempt_(Coro *co, Route *r, Req *q);
 
+extern int pw_memo;
+extern i64 pw_n, pw_i;
+
 static Answer *attempt(Coro *co, Route *r, Req *q) {
     if (!mc_on) return attempt_(co, r, q);
     i64 i = r - routes;
@@ -1019,7 +1022,9 @@ static Answer *attempt(Coro *co, Route *r, Req *q) {
     static u8 tries;
     if (mc_opt && (mc_score[i] >= 8 || (++tries & 63) == 0)) {
         mc_begin(1);
+        pw_memo = 1, pw_n = 0;
         Answer *a = attempt_(co, r, q);
+        pw_memo = 0;
         if (!mc_restarting) {
             if (mc_score[i] < 15) mc_score[i]++;
             return a;
@@ -1027,8 +1032,15 @@ static Answer *attempt(Coro *co, Route *r, Req *q) {
         mc_restarting = false;
         mc_end();
         mc_set(MC_RERUNS, mc_me, mc_get(MC_RERUNS, mc_me) + 1);
-        mc_score[i] = mc_score[i] > 4 ? mc_score[i] - 4 : 0;
+        mc_score[i] = pw_n ? 15 : mc_score[i] > 4 ? mc_score[i] - 4 : 0; // hashing a password belongs outside the lock
         q->inside = false;
+        if (pw_n) {
+            pw_memo = 2, pw_i = 0;
+            mc_begin(2);
+            a = attempt_(co, r, q);
+            pw_memo = 0;
+            return a;
+        }
     }
     mc_begin(2);
     i64 w = mc_get(MC_WRITES, mc_me);

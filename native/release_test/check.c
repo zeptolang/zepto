@@ -27,7 +27,12 @@ extern char image_start[] __asm("__ehdr_start"), data_start[] __asm("__data_star
 // rt_check is 0 if the size bytes at p lie in one living block, in the program itself or on its stack.
 i64 rt_check(u64 p, u64 size, i64 store) {
     if (p >= (u64)(store ? data_start : image_start) && p + size <= (u64)data_end) return 0;
-    if (p >= (u64)__builtin_frame_address(0) && p + size <= (u64)stack_top) return 0;
+    // the stack that runs now: rt_stack_hi is the top of the main one or of a route's own (web.c)
+    if (p >= (u64)__builtin_frame_address(0) && p + size <= (u64)(rt_stack_hi ? rt_stack_hi : (u8 *)stack_top)) return 0;
+    if (rt_in_arena((void *)p)) { // the memory of a request (rt_arena_begin): the used part of an arena that is held
+        u64 off = p - (u64)ar_base, i = off / AR_SIZE;
+        return ar_held[i] && off % AR_SIZE + size <= ar_used[i] ? 0 : 6;
+    }
     for (i64 k = 0; k < narenas; k++) {
         Arena *a = arenas[k];
         u64 off = p - (u64)a->base, pg = off / PAGE;

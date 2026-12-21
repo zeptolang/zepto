@@ -5,6 +5,7 @@
 # zc test PATH -o OUT [--target linux/arm64|darwin/arm64] [--rt RUNTIME] [--tls TLS]      a test executable, as `zepto test --native`
 # zc emit-ir [--test] PATH -o OUT [--target T] [--rt RUNTIME]                              the text of the module, as `zepto build --native --emit-ir OUT`
 # zc link IR -o OUT [--rt RUNTIME] [--tls TLS]                                             the executable of a text of a module (selfnative)
+# zc build --release PATH -o OUT.ll | zc lltable DSYM OUT | zc lltable -code PROGRAM       the release build (selfll/, native/release_test/ll.sh)
 # zc check|typed|tokens|ast|fmt ...                                                        the commands of self/
 # zc backup DATA DEST | zc repair DATA                                                     copy or repair a service's tables.jsonl
 # RUNTIME is native/rt/rt_arm64.elf (or ZEPTO_RT); TLS defaults to ZEPTO_TLS or tls_arm64.elf next to RUNTIME;
@@ -116,8 +117,7 @@ fn main() {
     }
     if release {
         if out == "" { zc_usage() }
-        let rm = read_ir(ir_text(m, target))
-        write_file(out, ll_text(rm, target.startswith("darwin/"), load_tls_for(rm, rt_path, tls_path)))
+        ll_release(out, read_ir(ir_text(m, target)), target, rt_path, tls_path)
         return
     }
     if out == "" {

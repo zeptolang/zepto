@@ -601,9 +601,11 @@ fn lt_code(path: str) {
         let img = f.img
         let shoff = lt_u(img, 0x28, 8)
         let shsize = lt_u(img, 0x3a, 2)
+        let found = false
         for k in range(len(f.sections)) {
             let h = shoff + k * shsize
             if lt_u(img, h + 4, 4) != 2 { continue }  # SHT_SYMTAB
+            found = true
             let strs = shoff + lt_u(img, h + 0x28, 4) * shsize
             let str_off = lt_u(img, strs + 0x18, 8)
             let off = lt_u(img, h + 0x18, 8)
@@ -615,10 +617,13 @@ fn lt_code(path: str) {
                 }
             }
         }
+        if not found { fail("lltable: no symbol section") }
         return
     }
     for s in f.sections {
-        if s.flags == 1 { print(s.name, lt_hex(s.addr), s.size, sha256(f.text[s.off:s.off + s.size])) }
+        if s.flags != 1 { continue }
+        if s.off < 0 or s.size < 0 or s.off + s.size > len(f.img) { fail(f"lltable: the section {s.name} lies outside of the file") }
+        print(s.name, lt_hex(s.addr), s.size, sha256(f.text[s.off:s.off + s.size]))
     }
 }
 

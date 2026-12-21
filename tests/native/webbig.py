@@ -46,6 +46,52 @@ def probe(exe, total, chunked, work):
     c.close()
     return re.sub(rb"\r\nDate: [^\r]*", b"", got), peak, state["first"]
 
+def probe_edge(exe, fn, work):
+    """Runs one custom big-body edge probe (returns normalized response bytes)."""
+    s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()
+    p = subprocess.Popen([exe, str(port), work + "/data"], stderr=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+    time.sleep(0.3)
+    got = b""
+    c = socket.create_connection(("127.0.0.1", port), timeout=10)
+    th = threading.Thread(target=fn, args=(c,))
+    th.start()
+    try:
+        c.settimeout(15.0)
+        while True:
+            b = c.recv(65536)
+            if not b: break
+            got += b
+            c.settimeout(0.5)
+    except socket.timeout:
+        got += b"(open)"
+    except OSError as e:
+        got += b"(%s)" % type(e).__name__.encode()
+    finally:
+        th.join()
+        c.close()
+        p.send_signal(signal.SIGTERM); p.wait()
+    return re.sub(rb"\r\nDate: [^\r]*", b"", got)
+
+def send_exact(c, total, chunked):
+    buf = b"a" * (1 << 20)
+    try:
+        if chunked:
+            c.sendall(b"POST /names HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n")
+            chunk1m = b"%x\r\n" % len(buf) + buf + b"\r\n"
+            rem = total
+            while rem >= len(buf):
+                c.sendall(chunk1m); rem -= len(buf)
+            if rem > 0:
+                c.sendall(b"%x\r\n" % rem + b"a" * rem + b"\r\n")
+            c.sendall(b"0\r\n\r\n")
+        else:
+            c.sendall(b"POST /names HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n" % total)
+            rem = total
+            while rem > 0:
+                n = min(rem, len(buf)); c.sendall(buf[:n]); rem -= n
+    except OSError:
+        pass
+
 zepto = os.path.abspath(sys.argv[1])
 svc = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web", "bodies.zepto")
 t = tempfile.mkdtemp(dir=os.path.dirname(zepto))
@@ -62,6 +108,20 @@ try:
                 print("%s, %d MB, %s: %r, answer after %s bytes sent, peak resident memory %d MB" % (name, total >> 20, "chunked" if chunked else "Content-Length", answer[:120], first, peak))
                 ok = ok and answer.startswith(b"HTTP/1.1 413") and (name == "ref" or peak < 64)
             ok = ok and got["ref"] == got["nat"]  # status, headers and how it ends; not when it came
+    base = 4000 + 1 + (100 << 20)
+    edges = [
+        ("chunked close + bad after 1.25 MB", lambda c: c.sendall(b"POST /names HTTP/1.1\r\nHost: x\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n" + (b"10000\r\n" + b"a" * 65536 + b"\r\n") * 20 + b"ZZZZ\r\n")),
+        ("truncated CL 500 KB after 25 KB", lambda c: (c.sendall(b"POST /names HTTP/1.1\r\nHost: x\r\nContent-Length: 500000\r\n\r\n" + b"a" * 25000), c.shutdown(socket.SHUT_WR))),
+        ("CL 100 MB + 256 KB - 1 (keep-alive)", lambda c: send_exact(c, base + (256 << 10) - 1, False)),
+        ("CL 100 MB + 256 KB (close)", lambda c: send_exact(c, base + (256 << 10), False)),
+        ("chunked 100 MB + 256 KB (keep-alive)", lambda c: send_exact(c, base + (256 << 10), True)),
+        ("chunked 100 MB + 256 KB + 1 (close)", lambda c: send_exact(c, base + (256 << 10) + 1, True)),
+    ]
+    for label, fn in edges:
+        got = {name: probe_edge(t + "/" + name, fn, t) for name in ("ref", "nat")}
+        same = got["ref"] == got["nat"]
+        print("edge %s: %s (%r)" % (label, "OK" if same else "DIFF ref=%r nat=%r" % (got["ref"], got["nat"]), got["nat"][:140]))
+        ok = ok and same
 finally:
     shutil.rmtree(t, ignore_errors=True)
 print("BIG OK" if ok else "BIG FAILED")

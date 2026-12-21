@@ -111,6 +111,14 @@ static i64 header_count(Req *q, const char *key) {
     return n;
 }
 
+static void header_del(Req *q, const char *key) {
+    Str *k = str_c(key);
+    i64 w = 0;
+    for (i64 i = 0; i < q->nh; i++)
+        if (!strEq(q->h[i].key, k)) q->h[w++] = q->h[i];
+    q->nh = w;
+}
+
 static bool has_token(Str *v, const char *tok);
 static bool go_has(Str *v, const char *tok);
 
@@ -122,10 +130,14 @@ static bool conn_token(Req *q, const char *tok) {
     return false;
 }
 
+// shouldClose of net/http transfer.go (r.Close / body.closing)
+static bool req_close(Req *q) {
+    return q->major < 1 || conn_token(q, "close") || (q->major == 1 && q->minor == 0 && !conn_token(q, "keep-alive"));
+}
+
 // Request.wantsClose: Close of readTransfer (every line), or hasToken of the first line
 static bool wants_close(Req *q) {
-    bool rclose = q->major < 1 || conn_token(q, "close") || (q->major == 1 && q->minor == 0 && !conn_token(q, "keep-alive"));
-    return rclose || go_has(header(q, "Connection"), "close");
+    return req_close(q) || go_has(header(q, "Connection"), "close");
 }
 
 // --- text helpers ---
@@ -985,6 +997,20 @@ static const char *sniff(Str *body) {
     return "text/plain; charset=utf-8";
 }
 
+// strconv.ParseInt(s, 10, 64) for non-negative response Content-Length
+static i64 parse_resp_cl(Str *s) {
+    if (!s || s->len == 0) return -1;
+    i64 i = s->p[0] == '+' ? 1 : 0;
+    if (i >= s->len) return -1;
+    u64 v = 0;
+    for (; i < s->len; i++) {
+        u8 d = s->p[i];
+        if (d < '0' || d > '9' || v > (((u64)1 << 63) - 1 - (u64)(d - '0')) / 10) return -1;
+        v = v * 10 + (u64)(d - '0');
+    }
+    return (i64)v;
+}
+
 // The answer to a request, as net/http writes it after the handler.
 static void respond(Conn *c, Req *q, Answer *a, bool close) {
     if (a->status < 200 || a->status > 599) a = json_error(500, S("internal error"));
@@ -1038,32 +1064,83 @@ static void respond(Conn *c, Req *q, Answer *a, bool close) {
         }
     bool head = strEq(q->method, S("HEAD"));
     bool body_ok = a->status != 204 && a->status != 304;
-    // without a body: net/http drops Content-Length and Transfer-Encoding, and for 304 Content-Type
-    const char *sniffed = 0;
-    bool typed = false, encoded = false, te = false;
+    i64 cl_i = -1, te_i = -1, conn_i = -1;
+    bool has_date = false, has_trailer = false, typed = false, encoded = false;
     for (i64 i = 0; i < nk; i++) {
         if (!keys[i]) continue;
-        if (!body_ok && (eqfold(keys[i], "Content-Length") || eqfold(keys[i], "Transfer-Encoding") || (a->status == 304 && eqfold(keys[i], "Content-Type")))) keys[i] = 0;
+        if (eqfold(keys[i], "Content-Length")) cl_i = i;
+        else if (eqfold(keys[i], "Transfer-Encoding")) te_i = i;
+        else if (eqfold(keys[i], "Connection")) conn_i = i;
+        else if (eqfold(keys[i], "Date")) has_date = true;
+        else if (eqfold(keys[i], "Trailer") || (keys[i]->len >= 8 && memcmp(keys[i]->p, "Trailer:", 8) == 0)) has_trailer = true;
         else if (eqfold(keys[i], "Content-Type")) typed = true;
         else if (eqfold(keys[i], "Content-Encoding")) encoded = encoded || vals[i]->len > 0;
-        else if (eqfold(keys[i], "Transfer-Encoding")) te = true;
     }
-    if (body_ok && !head && !typed && !encoded && !te && a->body->len > 0) sniffed = sniff(a->body); // DetectContentType
+    // WriteHeader + response.write + chunkWriter.writeHeader of net/http
+    i64 cl_val = cl_i >= 0 && vals[cl_i]->len > 0 ? parse_resp_cl(vals[cl_i]) : -1;
     Str *body = body_ok && !head ? a->body : S("");
+    i64 written = body->len;
+    if (cl_val >= 0 && body->len > cl_val) body = S(""); // ErrContentLength: nothing written
+    bool handler_done = body->len <= CHUNK_OUT;
+    bool has_te = te_i >= 0 && vals[te_i]->len > 0;
+    bool auto_cl = false;
+    if (handler_done && !has_trailer && !has_te && body_ok && cl_i < 0 && (!head || body->len > 0)) {
+        cl_val = body->len;
+        auto_cl = true;
+    }
+    bool has_cl = cl_val >= 0;
     bool http10 = q->minor == 0;
     bool keep10 = http10 && go_has(header(q, "Connection"), "keep-alive"); // wantsHttp10KeepAlive
-    if (http10 && !keep10) close = true;
-    bool chunk = body->len > CHUNK_OUT;
-    if (chunk && http10) close = true, chunk = false;
+    const char *extra_conn = 0;
+    if (keep10 && cl_i >= 0 && vals[cl_i]->len > 0 && conn_i >= 0 && strEq(vals[conn_i], S("keep-alive")))
+        close = false;
+    if (keep10 && (head || has_cl || !body_ok)) {
+        if (conn_i < 0) extra_conn = "keep-alive";
+    } else if (http10) {
+        close = true;
+    }
+    if (conn_i >= 0 && strEq(vals[conn_i], S("close"))) close = true;
+    const char *sniffed = 0;
+    if (body_ok) {
+        if (!encoded && !typed && !has_te && body->len > 0) sniffed = sniff(body); // DetectContentType
+    } else {
+        // without a body: net/http drops Content-Length and Transfer-Encoding, and for 304 Content-Type
+        for (i64 i = 0; i < nk; i++)
+            if (keys[i] && (eqfold(keys[i], "Content-Length") || eqfold(keys[i], "Transfer-Encoding") || (a->status == 304 && eqfold(keys[i], "Content-Type"))))
+                keys[i] = 0;
+    }
+    bool auto_date = !has_date;
+    if (has_cl && has_te && !strEq(vals[te_i], S("identity"))) {
+        if (cl_i >= 0) keys[cl_i] = 0;
+        auto_cl = false;
+        has_cl = false;
+    }
+    bool chunk = false;
+    if (head || !body_ok || has_cl) {
+        if (te_i >= 0) keys[te_i] = 0;
+    } else if (!http10) {
+        if (has_te && strEq(vals[te_i], S("identity"))) {
+            close = true;
+            if (te_i >= 0) keys[te_i] = 0;
+        } else {
+            chunk = true;
+            if (has_te && strEq(vals[te_i], S("chunked")) && te_i >= 0) keys[te_i] = 0;
+        }
+    } else {
+        close = true;
+        if (te_i >= 0) keys[te_i] = 0;
+    }
+    if (chunk && cl_i >= 0) keys[cl_i] = 0;
+    if (close && !(conn_i >= 0 && go_has(vals[conn_i], "close"))) {
+        if (conn_i >= 0) keys[conn_i] = 0;
+        extra_conn = !http10 ? "close" : 0;
+    }
     Buf b = {0};
     const char *st = status_text(a->status);
     const char *proto = http10 ? "HTTP/1.0" : "HTTP/1.1";
     buf_str(&b, st ? rt_sprintf("%c %d %c\r\n", proto, a->status, st) : rt_sprintf("%c %d status code %d\r\n", proto, a->status, a->status));
     for (i64 i = 0; i < nk; i++) {
         if (!keys[i] || !token(keys[i])) continue;
-        if (eqfold(keys[i], "Content-Length") || eqfold(keys[i], "Connection") || eqfold(keys[i], "Transfer-Encoding") || eqfold(keys[i], "Date")) {
-            // set by the handler: net/http writes them as they are
-        }
         Str *v = vals[i];
         u8 *p;
         Str *w = str_buf(v->len, &p);
@@ -1076,15 +1153,14 @@ static void respond(Conn *c, Req *q, Answer *a, bool close) {
         buf_add(&b, w->p + x, y - x);
         buf_c(&b, "\r\n");
     }
-    buf_c(&b, "Date: ");
-    buf_str(&b, rt_http_date());
-    buf_c(&b, "\r\n");
-    // HTTP/1.0 and more than 2,048 bytes: net/http writes them before the handler ends, without a length
-    bool nolen = http10 && body->len > CHUNK_OUT;
-    if (body_ok && !chunk && !nolen && (body->len > 0 || !head)) buf_str(&b, rt_sprintf("Content-Length: %d\r\n", body->len));
+    if (auto_date) {
+        buf_c(&b, "Date: ");
+        buf_str(&b, rt_http_date());
+        buf_c(&b, "\r\n");
+    }
+    if (auto_cl) buf_str(&b, rt_sprintf("Content-Length: %d\r\n", cl_val));
     if (sniffed) buf_str(&b, rt_sprintf("Content-Type: %c\r\n", sniffed));
-    if (close && !http10) buf_c(&b, "Connection: close\r\n");
-    else if (keep10 && !close) buf_c(&b, "Connection: keep-alive\r\n");
+    if (extra_conn) buf_str(&b, rt_sprintf("Connection: %c\r\n", extra_conn));
     if (chunk) buf_c(&b, "Transfer-Encoding: chunked\r\n");
     buf_c(&b, "\r\n");
     if (chunk) {
@@ -1108,7 +1184,7 @@ static void respond(Conn *c, Req *q, Answer *a, bool close) {
     rt_arena_on = false; // the buffer of the connection outlives the request
     out_add(c, all);
     rt_arena_on = was;
-    if (close) c->closing = true;
+    if (close || (!head && has_cl && body_ok && cl_val != written)) c->closing = true;
 }
 
 // url.ParseRequestURI: origin-form (/...), *, or absolute URI (scheme:opaque or scheme://authority/path).
@@ -1392,16 +1468,10 @@ static bool serve_one(Conn *c) {
         return bad_request(c, 400, 0), true;
     i64 nhost = header_count(q, "Host");
     if (nhost > 1) return bad_request(c, 400, 0), true; // http.ReadRequest
-    // the body: chunked or Content-Length
+    // the body: chunked or Content-Length (parseTransferEncoding, then fixLength of net/http)
     bool v11 = q->major > 1 || (q->major == 1 && q->minor >= 1);
-    for (i64 k = 0, f = -1; k < q->nh; k++)
-        if (eqfold(q->h[k].key, "Content-Length")) {
-            if (f < 0) f = k;
-            else if (!strEq(str_strip(q->h[f].value), str_strip(q->h[k].value))) return bad_request(c, 400, 0), true;
-        }
     i64 nte = v11 ? header_count(q, "Transfer-Encoding") : 0; // HTTP/1.0: ignored
     bool isch = false;
-    i64 clen = 0;
     if (nte > 0) {
         if (nte > 1 || !eqfold(header(q, "Transfer-Encoding"), "chunked")) {
             if (read_limit(c)) return bad_request(c, 431, 0), true;
@@ -1410,25 +1480,29 @@ static bool serve_one(Conn *c) {
             return true;
         }
         isch = true;
-    } else {
-        Str *first_cl = 0;
-        for (i64 k = 0; k < q->nh; k++)
-            if (eqfold(q->h[k].key, "Content-Length")) {
-                Str *t = q->h[k].value;
-                if (!first_cl) first_cl = t;
-                else if (!strEq(first_cl, t)) return bad_request(c, 400, 0), true;
-            }
-        if (first_cl) {
-            if (first_cl->len == 0) return bad_request(c, 400, 0), true;
-            u64 v = 0;
-            for (i64 k = 0; k < first_cl->len; k++) {
-                u8 d = first_cl->p[k];
-                if (d < '0' || d > '9' || v > ((u64)1 << 63) / 10) return bad_request(c, 400, 0), true;
-                v = v * 10 + (d - '0');
-            }
-            if (v >= ((u64)1 << 63)) return bad_request(c, 400, 0), true;
-            clen = (i64)v;
+    }
+    header_del(q, "Transfer-Encoding");
+    Str *first_cl = 0;
+    for (i64 k = 0; k < q->nh; k++)
+        if (eqfold(q->h[k].key, "Content-Length")) {
+            Str *t = q->h[k].value;
+            if (!first_cl) first_cl = t;
+            else if (!strEq(first_cl, t)) return bad_request(c, 400, 0), true;
         }
+    i64 clen = 0;
+    if (first_cl) {
+        if (first_cl->len == 0) return bad_request(c, 400, 0), true;
+        u64 v = 0;
+        for (i64 k = 0; k < first_cl->len; k++) {
+            u8 d = first_cl->p[k];
+            if (d < '0' || d > '9' || v > (((u64)1 << 63) - 1 - (u64)(d - '0')) / 10) return bad_request(c, 400, 0), true;
+            v = v * 10 + (u64)(d - '0');
+        }
+        clen = (i64)v;
+    }
+    if (isch) {
+        header_del(q, "Content-Length");
+        clen = 0;
     }
     // the checks of net/http's server after http.ReadRequest
     if (q->major != 1) return bad_request(c, 505, "unsupported protocol version"), true;
@@ -1466,24 +1540,24 @@ static bool serve_one(Conn *c) {
                 c->body_need = body.left > 0 ? body.left - (n - body.resume) : 0;
                 return false;
             }
-            if (!done && !c->eof) { // past the limit: as answer() of runtime/web.go, up to 100 MB more are read away, then 413
+            if (!done && !c->eof) { // past the limit: answer() drains 100 MB + body.Close() drains up to 256 KB more
                 reqend = body.resume;
                 i64 partial = body.left > 0 ? (n - body.resume < body.left ? n - body.resume : body.left) : 0;
-                c->ch_left = body.left, c->ch_budget = (i64)(100 << 20) - (body.total - partial - (max_body + 1));
-                c->drain = 1, c->hold = c->chd = true; // until the chunks end (keep-alive), break (close) or 100 MB are read
+                c->ch_left = body.left, c->ch_budget = (i64)(100 << 20) + (256 << 10) + 1 - (body.total - partial - (max_body + 1));
+                c->drain = 1, c->hold = c->chd = true; // until the chunks end (keep-alive), break (close) or budget runs out
             } else
             if (!done) body.err = true, reqend = n; // the body ends early
+            if (done && r && body.b.n > max_body && body.total > max_body + 1 + (100 << 20) + (256 << 10)) close = true, c->waitclose = true;
             if (body.err && r && body.b.n > max_body) body.err = false, close = true; // io.ReadAll stopped at the limit first
             if (body.err && !r) close = true;
             if (!r && body.total > 256 << 10) close = true;
         }
     } else if (clen > 0) {
-        // net/http's body.Close reads nothing of a body of known length when the connection closes after
-        // the answer (HTTP/1.0 without keep-alive, Connection: close), and no handler read it either
-        bool closes = wants_close(q);
+        // net/http's body.Close reads nothing of a body of known length when r.Close (body.closing) is true
+        bool closes = req_close(q);
         if (!r && closes) {
             if (q->minor != 0) close = true; // HTTP/1.0: keep-alive is decided by wantsHttp10KeepAlive in respond
-        } else if (!r && clen > 256 << 10) {
+        } else if (!r && clen > (wants_close(q) ? (256 << 10) : (256 << 10) - 1)) {
             close = true;
         } else if (!r && cont) { // 100 Continue never sent: net/http answers, then reads the body away and closes
             i64 have = n - end < clen ? n - end : clen;
@@ -1491,8 +1565,8 @@ static bool serve_one(Conn *c) {
             c->drain = clen - have;
             close = true;
         } else {
-            // A body over max_body: net/http reads max_body + 1 bytes, reads away up to 100 MB more (answer
-            // in runtime/web.go) and answers 413; the rest, if any, closes the connection. It is not kept.
+            // A body over max_body: net/http reads max_body + 1 bytes, answer() drains up to 100 MB,
+            // and body.Close() drains up to 256 KB more (< 256 KB for keep-alive; <= 256 KB for non-rClose close).
             bool big = r && clen > max_body && n - end > max_body;
             if (n - end < clen && !c->eof && !big) {
                 c->reading = c->body_wait = true;
@@ -1503,15 +1577,16 @@ static bool serve_one(Conn *c) {
             }
             i64 have = n - end < clen ? n - end : clen;
             if (big) {
-                i64 consume = clen - (max_body + 1) <= (100 << 20) ? clen : max_body + 1 + (100 << 20);
+                i64 extra = req_close(q) ? 0 : (wants_close(q) ? (256 << 10) : (256 << 10) - 1);
+                i64 consume = clen - (max_body + 1) <= (100 << 20) + extra ? clen : max_body + 1 + (100 << 20);
                 if (have > consume) have = consume;
                 if (have < consume && !c->eof) c->drain = consume - have, c->hold = true; // read away, then answer
-                if (clen > consume) close = true, c->waitclose = true; // tooBig: closeWriteAndWait
+                if (clen > consume && !req_close(q)) close = true, c->waitclose = true; // tooBig: closeWriteAndWait
             }
             if (have < clen) { // the body ends early: for a route its error (unless the limit came first), for no route one when it is thrown away
                 if (r) {
                     body.err = have <= max_body;
-                    if (body.err && clen - have >= 256 << 10) close = true, c->waitclose = true; // tooBig: closeWriteAndWait
+                    if (!c->drain && clen - have >= 256 << 10 && !req_close(q)) close = true, c->waitclose = true; // tooBig: closeWriteAndWait
                 } else {
                     close = true;
                 }
@@ -1523,7 +1598,7 @@ static bool serve_one(Conn *c) {
         }
     }
     bool waits = !r && close && !c->drain && !(cont && !isch); // closeWriteAndWait of net/http after a large body that no route takes
-    if (!r && clen > 0 && !isch && wants_close(q))
+    if (!r && clen > 0 && !isch && req_close(q))
         waits = false;
     c->at += reqend;
     c->scanned = c->nl_from = c->hl = c->hj = 0;
@@ -1641,6 +1716,19 @@ static bool flush_conn(i64 idx) {
     return true;
 }
 
+static void splice_close(Conn *c) {
+    if (c->out.n - c->hold_at < 8 || memcmp(c->out.p + c->hold_at, "HTTP/1.1", 8) != 0) return;
+    for (i64 i = c->hold_at; i + 4 <= c->out.n; i++)
+        if (memcmp(c->out.p + i, "\r\n\r\n", 4) == 0) {
+            Buf nb = {0};
+            buf_add(&nb, c->out.p, i + 2);
+            buf_c(&nb, "Connection: close\r\n");
+            buf_add(&nb, c->out.p + i + 2, c->out.n - i - 2);
+            c->out = nb;
+            return;
+        }
+}
+
 static void work(i64 idx) {
     Conn *c = conns[idx];
     while (c->chd && c->ch_left != 0 && c->ch_budget > 0 && c->ch_left != -3) { // a chunked body (see serve_one)
@@ -1651,6 +1739,7 @@ static void work(i64 idx) {
             c->at += k, c->ch_left -= k, c->ch_budget -= k;
             if (c->ch_left > 0) break;
             c->ch_left = -4; // the CR LF after the chunk
+            if (c->ch_budget == 0) break;
         }
         if (c->ch_left == -4) {
             if (c->in.n - c->at < 2) break;
@@ -1672,7 +1761,7 @@ static void work(i64 idx) {
             break;
         }
         int r = chunked(c->in.p + c->at, c->in.n - c->at, 0, &b, 0, &end);
-        if (r) { c->ch_budget -= b.total, c->at += end, c->ch_left = b.err ? -3 : 0; break; }
+        if (r) { c->ch_budget -= b.total, c->at += end, c->ch_left = b.err ? -3 : (c->ch_budget <= 0 ? -1 : 0); break; }
         i64 partial = b.left > 0 ? (c->in.n - c->at - b.resume < b.left ? c->in.n - c->at - b.resume : b.left) : 0;
         c->ch_budget -= b.total - partial;
         c->at += b.resume, c->ch_left = b.left;
@@ -1681,24 +1770,25 @@ static void work(i64 idx) {
     if (c->chd && c->ch_left != 0 && c->ch_budget > 0 && c->ch_left != -3 && !c->eof) {
         c->reading = c->body_wait = true, c->t0 = c->t0 ? c->t0 : now_s();
     } else if (c->chd) { // the chunked body is read away: the answer goes
-        if (c->ch_left != 0) { // 100 MB (tooBig: closeWriteAndWait) or broken: the answer says Connection: close
+        if (c->ch_left != 0) { // 100 MB + 256 KB (tooBig: closeWriteAndWait) or broken: the answer says Connection: close
+            bool was_closing = c->closing;
             c->closing = true, c->waitclose = c->ch_left != -3;
-            for (i64 i = c->hold_at; i + 4 <= c->out.n; i++)
-                if (memcmp(c->out.p + i, "\r\n\r\n", 4) == 0) {
-                    Buf nb = {0};
-                    buf_add(&nb, c->out.p, i + 2);
-                    buf_c(&nb, "Connection: close\r\n");
-                    buf_add(&nb, c->out.p + i + 2, c->out.n - i - 2);
-                    c->out = nb;
-                    break;
-                }
+            if (!was_closing) splice_close(c);
         }
         c->drain = 0, c->chd = false, c->ch_left = 0;
     }
     if (c->drain && !c->chd) {
         i64 k = c->in.n - c->at < c->drain ? c->in.n - c->at : c->drain;
         c->at += k, c->drain -= k;
-        if (c->drain) c->reading = c->body_wait = true, c->t0 = c->t0 ? c->t0 : now_s();
+        if (c->drain && !c->eof) c->reading = c->body_wait = true, c->t0 = c->t0 ? c->t0 : now_s();
+        else if (c->drain && c->eof) {
+            if (c->hold && c->drain >= 256 << 10) {
+                bool was_closing = c->closing;
+                c->closing = true, c->waitclose = true;
+                if (!was_closing) splice_close(c);
+            }
+            c->drain = 0;
+        }
     }
     while (!c->closing && !c->drain && serve_one(c)) {
         if (c->out.n - c->sent > 1 << 20) break;

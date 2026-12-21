@@ -55,6 +55,14 @@ route GET "/caught" () -> str {
 
 route GET "/empty" () -> Response { return Response("", 200, type="") }
 
+route GET "/hdr/{kind}" (kind: str) -> Response {
+    if kind == "cl" { return Response("hello", 200, type="text/plain", headers={"Content-Length": "5"}) }
+    if kind == "date" { return Response("hello", 200, type="text/plain", headers={"Date": "Mon, 01 Jan 2000 00:00:00 GMT"}) }
+    if kind == "close" { return Response("hello", 200, type="text/plain", headers={"Connection": "close"}) }
+    if kind == "te" { return Response("hello", 200, type="text/plain", headers={"Transfer-Encoding": "chunked"}) }
+    return Response("hello", 200, type="text/plain", headers={"Date": ""})
+}
+
 fn main() {
     serve(port=int(args()[0]), data=args()[1])
     print("after serve", hits)

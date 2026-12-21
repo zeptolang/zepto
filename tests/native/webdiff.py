@@ -316,6 +316,17 @@ HAND = [
     [b"POST /nope HTTP/1.1\r\nHost: a\r\nContent-Length: 2000001\r\n\r\nabc"],
     [b"POST /nope HTTP/1.1\r\nHost: a\r\nContent-Length: 10\r\n\r\nabc"],
     [b"POST /nope HTTP/1.1\r\nHost: a\r\nContent-Length: 2\r\n\r\nabcdefGET /nope HTTP/1.1\r\nHost: a\r\n\r\n"],
+    [b"POST /nope HTTP/1.1\r\nHost: a\r\nConnection: a close\r\nContent-Length: 70381\r\n\r\n" + b"a" * 70381],
+    [b"POST /nope HTTP/1.1\r\nHost: a\r\nContent-Length: 262143\r\n\r\n" + b"a" * 262143],
+    [b"POST /nope HTTP/1.1\r\nHost: a\r\nContent-Length: 262144\r\n\r\n" + b"a" * 262144],
+    [b"POST /nope HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\nContent-Length: abc\r\n\r\n5\r\nhello\r\n0\r\n\r\n"],
+    [b"POST /nope HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\nContent-Length: \r\n\r\n5\r\nhello\r\n0\r\n\r\n"],
+    [b"POST /nope HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: gzip\r\nContent-Length: abc\r\n\r\n"],
+    [b"GET /hdr/cl HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n"],
+    [b"GET /hdr/date HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n"],
+    [b"GET /hdr/close HTTP/1.1\r\nHost: a\r\n\r\n"],
+    [b"GET /hdr/te HTTP/1.1\r\nHost: a\r\n\r\n"],
+    [b"GET /hdr/emptydate HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n"],
 ]
 
 ONLY = None

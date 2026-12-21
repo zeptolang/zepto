@@ -97,6 +97,14 @@ fn dump() -> str {
     return to_json([r for r in Adv]) + "\n" + to_json([r for r in IdTab]) + "\n" + to_json([r for r in IdChild])
 }
 
+fn mutate_shape_copy(s: Shape, z: int) {
+    match s {
+        Shape.Wrap2(_, a) => { a.zip = z }
+        Shape.At2(_, a) => { a.zip = z }
+        Shape.Dot => {}
+    }
+}
+
 fn run_op(o: Op) -> str {
     match o.k {
         "init" => { return str(Adv.add().id) }
@@ -182,6 +190,30 @@ fn run_op(o: Op) -> str {
             return str(IdChild.add(p=o.id, op=op_v).id)
         }
         "dump" => { return dump() }
+        "struct_add_mut" => {
+            let a = Addr(o.s, o.x)
+            let r = Adv.add(la=[[a]])
+            a.zip = o.n
+            return str(r.id)
+        }
+        "enum_add_mut" => {
+            let a = Addr(o.s, o.x)
+            let r = Adv.add(sh=Shape.Wrap2(7, a))
+            a.zip = o.n
+            return str(r.id)
+        }
+        "enum_set_mut" => {
+            let r = Adv.get(o.id)!
+            let a = Addr(o.s, o.x)
+            r.sh = Shape.Wrap2(7, a)
+            a.zip = o.n
+        }
+        "enum_rollback_mut" => {
+            let r = Adv.get(o.id)!
+            r.name = o.s
+            mutate_shape_copy(r.sh, o.n)
+            fail(418, "undone")
+        }
         "fail" => { fail(418, "undone") }
         _ => { fail("unknown " + o.k) }
     }

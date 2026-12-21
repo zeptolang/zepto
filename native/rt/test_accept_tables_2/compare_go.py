@@ -9,6 +9,7 @@ def norm_file(b): return EPOCH.sub(b'EPOCH', b, count=1)
 
 checks = 0
 diffs = []
+known_diffs = []
 findings = []
 
 def check(ok, what, *more):
@@ -18,6 +19,133 @@ def check(ok, what, *more):
         diffs.append((what, more))
         print(f"DIFF: {what}", *(repr(m)[:300] for m in more), sep="\n  ", flush=True)
     return ok
+
+def is_known_enum_clone_diff(g_dump, c_dump, g_file, c_file, *, row_id, city, want_zip, go_leaked_zip, expect_file_diff):
+    """Exact narrow recognizer for Go 0.2.6 zepto/web.go:1061 (`clone` omits `kEnum`).
+
+    Matches ONLY when:
+      1. C preserved the exact isolated payload {"Wrap2": [7, {"city": city, "zip": want_zip}]}.
+      2. Go leaked the exact post-store/readout mutation {"Wrap2": [7, {"city": city, "zip": go_leaked_zip}]}
+         into Adv row `row_id`'s `sh` column (with go_leaked_zip != want_zip).
+      3. Every other table, row, and column in the dump is identical between Go and C.
+      4. The normalized tables.jsonl files either match byte-for-byte (when expect_file_diff is False,
+         e.g. rolled-back tx) or differ ONLY on that single row's `sh.Wrap2` payload on its written
+         journal record(s), with every other line and field identical.
+    """
+    if want_zip == go_leaked_zip:
+        return False
+    if g_dump[0] != 200 or c_dump[0] != 200 or g_dump[1] == c_dump[1]:
+        return False
+    g_lines = g_dump[1].decode("utf-8", "strict").split("\n")
+    c_lines = c_dump[1].decode("utf-8", "strict").split("\n")
+    if len(g_lines) != 3 or len(c_lines) != 3:
+        return False
+    if g_lines[1:] != c_lines[1:]:
+        return False
+    try:
+        g_adv = json.loads(g_lines[0])
+        c_adv = json.loads(c_lines[0])
+    except ValueError:
+        return False
+    if len(g_adv) != len(c_adv):
+        return False
+    want_sh = {"Wrap2": [7, {"city": city, "zip": want_zip}]}
+    leaked_sh = {"Wrap2": [7, {"city": city, "zip": go_leaked_zip}]}
+    matched_row = False
+    for gr, cr in zip(g_adv, c_adv):
+        if gr.get("id") != cr.get("id"):
+            return False
+        if cr.get("id") == row_id:
+            if cr.get("sh") != want_sh or gr.get("sh") != leaked_sh:
+                return False
+            gr_fixed = dict(gr, sh=want_sh)
+            if gr_fixed != cr:
+                return False
+            matched_row = True
+        elif gr != cr:
+            return False
+    if not matched_row:
+        return False
+    gf_norm = norm_file(g_file)
+    cf_norm = norm_file(c_file)
+    if not expect_file_diff:
+        return gf_norm == cf_norm
+    if gf_norm == cf_norm:
+        return False
+    gf_lines = gf_norm.split(b"\n")
+    cf_lines = cf_norm.split(b"\n")
+    if len(gf_lines) != len(cf_lines):
+        return False
+    changed_file_lines = 0
+    for gl, cl in zip(gf_lines, cf_lines):
+        if gl == cl:
+            continue
+        try:
+            g_rec = json.loads(gl.decode("utf-8", "strict"))
+            c_rec = json.loads(cl.decode("utf-8", "strict"))
+        except ValueError:
+            return False
+        if not (isinstance(g_rec, list) and isinstance(c_rec, list) and len(g_rec) == len(c_rec)):
+            return False
+        line_changed = False
+        for ge, ce in zip(g_rec, c_rec):
+            if ge == ce:
+                continue
+            if not (isinstance(ge, list) and isinstance(ce, list) and len(ge) == 2 and len(ce) == 2):
+                return False
+            if ge[0] != "Adv" or ce[0] != "Adv" or not isinstance(ge[1], dict) or not isinstance(ce[1], dict):
+                return False
+            if ce[1].get("id") != row_id or ge[1].get("id") != row_id:
+                return False
+            if ce[1].get("sh") != want_sh or ge[1].get("sh") != leaked_sh:
+                return False
+            if dict(ge[1], sh=want_sh) != ce[1]:
+                return False
+            line_changed = True
+        if not line_changed:
+            return False
+        changed_file_lines += 1
+    return changed_file_lines == 1
+
+def self_test_enum_clone_recognizer(g_dump, c_dump, g_file, c_file, *, row_id, city, want_zip, go_leaked_zip):
+    """Negative self-tests proving non-matching or broader diffs are NOT swallowed."""
+    kw = dict(row_id=row_id, city=city, want_zip=want_zip, go_leaked_zip=go_leaked_zip)
+    # 0. Sanity: real diff matches
+    check(is_known_enum_clone_diff(g_dump, c_dump, g_file, c_file, expect_file_diff=True, **kw),
+          "enum_clone recognizer self-test positive")
+    # 1. Identical Go & C (no diff) must NOT be classified as a known diff
+    check(not is_known_enum_clone_diff(c_dump, c_dump, c_file, c_file, expect_file_diff=True, **kw),
+          "enum_clone recognizer rejects identical outputs")
+    # 2. C also mutated to go_leaked_zip must NOT pass
+    check(not is_known_enum_clone_diff(g_dump, g_dump, g_file, g_file, expect_file_diff=True, **kw),
+          "enum_clone recognizer rejects mutated C")
+    # 3. C having a wrong zip (want_zip + 1) must NOT pass
+    bad_c_dump = (200, c_dump[1].replace(f'"zip": {want_zip}'.encode(), f'"zip": {want_zip + 1}'.encode(), 1))
+    check(not is_known_enum_clone_diff(g_dump, bad_c_dump, g_file, c_file, expect_file_diff=True, **kw),
+          "enum_clone recognizer rejects wrong C zip")
+    # 4. Go leaking a DIFFERENT unexpected zip must NOT pass
+    bad_g_dump = (200, g_dump[1].replace(f'"zip": {go_leaked_zip}'.encode(), f'"zip": {go_leaked_zip + 1}'.encode(), 1))
+    check(not is_known_enum_clone_diff(bad_g_dump, c_dump, g_file, c_file, expect_file_diff=True, **kw),
+          "enum_clone recognizer rejects unexpected Go zip")
+    # 5. Unrelated column (`name`) differing must NOT pass
+    bad_name_dump = (200, g_dump[1].replace(b'"name": ""', b'"name": "extra"', 1))
+    check(not is_known_enum_clone_diff(bad_name_dump, c_dump, g_file, c_file, expect_file_diff=True, **kw),
+          "enum_clone recognizer rejects unrelated column diff")
+    # 6. Wrong row_id specified must NOT pass
+    check(not is_known_enum_clone_diff(g_dump, c_dump, g_file, c_file, row_id=row_id + 99, city=city,
+                                       want_zip=want_zip, go_leaked_zip=go_leaked_zip, expect_file_diff=True),
+          "enum_clone recognizer rejects wrong row_id")
+    # 7. City field differing instead of zip must NOT pass
+    bad_city_dump = (200, g_dump[1].replace(f'"city": "{city}"'.encode(), b'"city": "other"', 1))
+    check(not is_known_enum_clone_diff(bad_city_dump, c_dump, g_file, c_file, expect_file_diff=True, **kw),
+          "enum_clone recognizer rejects city diff")
+    # 8. File diff when expect_file_diff=False must NOT pass
+    check(not is_known_enum_clone_diff(g_dump, c_dump, g_file, c_file, expect_file_diff=False, **kw),
+          "enum_clone recognizer rejects unexpected file diff")
+    # 9. Extra unrelated byte diff in tables.jsonl must NOT pass
+    bad_g_file = g_file.replace(b'"name": ""', b'"name": "x"', 1)
+    check(not is_known_enum_clone_diff(g_dump, c_dump, bad_g_file, c_file, expect_file_diff=True, **kw),
+          "enum_clone recognizer rejects unrelated journal diff")
 
 class GoProc:
     def __init__(self, d): self.d, self.p, self.c = d, None, None
@@ -304,7 +432,94 @@ print("=== 6. Real gc.c ACC_STRESS=1 copy_val / value_keep stress ===", flush=Tr
 p_gc = subprocess.run([C_BIN, "--gc-stress"], capture_output=True)
 check(p_gc.returncode == 0 and b"GC_STRESS_OK" in p_gc.stdout, "gc_stress", p_gc.returncode, p_gc.stdout, p_gc.stderr)
 
+# =========================================================================
+# 7. Known Go 0.2.6 diff: zepto/web.go:1061 `clone` omits `kEnum` (C table.c isolates & rolls back)
+# =========================================================================
+print("=== 7. kEnum mutable-payload isolation & rollback (Go 0.2.6 web.go:1061 vs C table.c) ===", flush=True)
+did_self_test = False
+for arena in (False, True):
+    # 7a. Control (list of struct: both Go & C isolate), enum_add_mut, enum_set_mut
+    dg, dn = fdir(f"enum_g_{arena}"), fdir(f"enum_n_{arena}")
+    g, n = GoProc(dg), CProc(dn, arena=arena)
+    check(g.start() is None and n.start() is None, f"enum_clone start arena={arena}")
+
+    # Control: struct inside list — both Go and C clone properly and MUST match identically
+    ag = g.run([{"k": "struct_add_mut", "s": "ctrl", "x": 10, "n": 777}])
+    an = n.run([{"k": "struct_add_mut", "s": "ctrl", "x": 10, "n": 777}])
+    check(ag == an == (200, b"1"), f"struct_add_mut ctrl resp arena={arena}", ag, an)
+    gd, cd = g.run([{"k": "dump"}]), n.run([{"k": "dump"}])
+    c_adv = json.loads(cd[1].decode().split("\n")[0])
+    check(gd == cd and c_adv[0]["la"] == [[{"city": "ctrl", "zip": 10}]],
+          f"struct_add_mut ctrl dump arena={arena}", gd, cd)
+    check(norm_file(read_data(dg)) == norm_file(read_data(dn)), f"struct_add_mut ctrl file arena={arena}")
+
+    # enum_add_mut: mutating local Addr after table.add(sh=Shape.Wrap2(7, a))
+    ag = g.run([{"k": "enum_add_mut", "s": "add", "x": 10, "n": 777}])
+    an = n.run([{"k": "enum_add_mut", "s": "add", "x": 10, "n": 777}])
+    check(ag == an == (200, b"2"), f"enum_add_mut resp arena={arena}", ag, an)
+    gd, cd = g.run([{"k": "dump"}]), n.run([{"k": "dump"}])
+    gf, cf = read_data(dg), read_data(dn)
+    if not did_self_test:
+        self_test_enum_clone_recognizer(gd, cd, gf, cf, row_id=2, city="add", want_zip=10, go_leaked_zip=777)
+        did_self_test = True
+    if gd == cd and norm_file(gf) == norm_file(cf):
+        c_row2 = json.loads(cd[1].decode().split("\n")[0])[1]
+        check(c_row2["sh"] == {"Wrap2": [7, {"city": "add", "zip": 10}]}, f"enum_add_mut agreed arena={arena}", c_row2)
+    elif is_known_enum_clone_diff(gd, cd, gf, cf, row_id=2, city="add", want_zip=10, go_leaked_zip=777, expect_file_diff=True):
+        checks += 1
+        known_diffs.append(f"web.go:1061 kEnum clone (enum_add_mut arena={arena})")
+        print(f"  KNOWN GO DIFF (web.go:1061 kEnum clone): enum_add_mut arena={arena} (Go leaked zip=777, C kept zip=10)", flush=True)
+    else:
+        check(False, f"enum_add_mut unexpected diff arena={arena}", gd, cd)
+
+    # enum_set_mut: mutating local Addr after r.sh = Shape.Wrap2(7, a) on a clean DB
+    g.stop(); n.stop()
+    dg, dn = fdir(f"enum_set_g_{arena}"), fdir(f"enum_set_n_{arena}")
+    g, n = GoProc(dg), CProc(dn, arena=arena)
+    check(g.start() is None and n.start() is None, f"enum_set start arena={arena}")
+    check(g.run([{"k": "init"}]) == n.run([{"k": "init"}]) == (200, b"1"), f"enum_set init arena={arena}")
+    ag = g.run([{"k": "enum_set_mut", "id": 1, "s": "set", "x": 20, "n": 888}])
+    an = n.run([{"k": "enum_set_mut", "id": 1, "s": "set", "x": 20, "n": 888}])
+    check(ag == an == (200, b"ok"), f"enum_set_mut resp arena={arena}", ag, an)
+    gd, cd = g.run([{"k": "dump"}]), n.run([{"k": "dump"}])
+    gf, cf = read_data(dg), read_data(dn)
+    if gd == cd and norm_file(gf) == norm_file(cf):
+        c_row1 = json.loads(cd[1].decode().split("\n")[0])[0]
+        check(c_row1["sh"] == {"Wrap2": [7, {"city": "set", "zip": 20}]}, f"enum_set_mut agreed arena={arena}", c_row1)
+    elif is_known_enum_clone_diff(gd, cd, gf, cf, row_id=1, city="set", want_zip=20, go_leaked_zip=888, expect_file_diff=True):
+        checks += 1
+        known_diffs.append(f"web.go:1061 kEnum clone (enum_set_mut arena={arena})")
+        print(f"  KNOWN GO DIFF (web.go:1061 kEnum clone): enum_set_mut arena={arena} (Go leaked zip=888, C kept zip=20)", flush=True)
+    else:
+        check(False, f"enum_set_mut unexpected diff arena={arena}", gd, cd)
+    g.stop(); n.stop()
+
+    # 7b. Rollback + read-out isolation on a clean DB: failed route must leave row untouched
+    dg, dn = fdir(f"enum_rb_g_{arena}"), fdir(f"enum_rb_n_{arena}")
+    g, n = GoProc(dg), CProc(dn, arena=arena)
+    check(g.start() is None and n.start() is None, f"enum_rb start arena={arena}")
+    check(g.run([{"k": "enum_add_mut", "s": "keep", "x": 20, "n": 20}]) ==
+          n.run([{"k": "enum_add_mut", "s": "keep", "x": 20, "n": 20}]) == (200, b"1"),
+          f"enum_rb seed arena={arena}")
+    check(g.run([{"k": "dump"}]) == n.run([{"k": "dump"}]), f"enum_rb pre-dump arena={arena}")
+    ag = g.run([{"k": "enum_rollback_mut", "id": 1, "s": "dirty", "n": 555}])
+    an = n.run([{"k": "enum_rollback_mut", "id": 1, "s": "dirty", "n": 555}])
+    check(ag == an == (418, b"undone"), f"enum_rb resp arena={arena}", ag, an)
+    gd, cd = g.run([{"k": "dump"}]), n.run([{"k": "dump"}])
+    gf, cf = read_data(dg), read_data(dn)
+    if gd == cd and norm_file(gf) == norm_file(cf):
+        c_row1 = json.loads(cd[1].decode().split("\n")[0])[0]
+        check(c_row1["sh"] == {"Wrap2": [7, {"city": "keep", "zip": 20}]} and c_row1["name"] == "",
+              f"enum_rb agreed arena={arena}", c_row1)
+    elif is_known_enum_clone_diff(gd, cd, gf, cf, row_id=1, city="keep", want_zip=20, go_leaked_zip=555, expect_file_diff=False):
+        checks += 1
+        known_diffs.append(f"web.go:1061 kEnum clone (enum_rollback_mut arena={arena})")
+        print(f"  KNOWN GO DIFF (web.go:1061 kEnum clone): enum_rollback_mut arena={arena} (Go leaked zip=555 past rollback, C kept zip=20)", flush=True)
+    else:
+        check(False, f"enum_rb unexpected diff arena={arena}", gd, cd)
+    g.stop(); n.stop()
+
 shutil.rmtree(BOX, ignore_errors=True)
-print(f"=== COMPARE_GO DONE: {checks} checks, {len(diffs)} diffs, {len(findings)} findings ===")
+print(f"=== COMPARE_GO DONE: {checks} checks, {len(diffs)} diffs, {len(known_diffs)} known Go diffs, {len(findings)} findings ===")
 for f in findings: print("  FINDING:", f)
 sys.exit(1 if diffs else 0)

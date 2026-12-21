@@ -321,6 +321,33 @@ static Str *run_op(JNode *o) {
         return showInt((i64)table_add(IdChild, rw)[0]);
     } else if (IS("dump")) {
         return dump_all();
+    } else if (IS("struct_add_mut")) {
+        u64 *a = mk_addr(jstr(o, "s"), jnum(o, "x"));
+        List *inner = list_new(0, 8, SCAN); list_push(inner, (u64)a);
+        List *la = list_new(0, 8, SCAN); list_push(la, (u64)inner);
+        u64 rw[13] = {0, def_jnull(), 0, def_chain_end(), 0, 0, 0, def_shape_dot(), (u64)la, 0, def_map_sa(), def_map_ia(), def_empty()};
+        Row r = table_add(Adv, rw);
+        a[1] = (u64)jnum(o, "n");
+        return showInt((i64)r[0]);
+    } else if (IS("enum_add_mut")) {
+        u64 *a = mk_addr(jstr(o, "s"), jnum(o, "x"));
+        u64 *sh = rt_alloc(24, SCAN); sh[0] = 2, sh[1] = 7, sh[2] = (u64)a;
+        u64 rw[13] = {0, def_jnull(), 0, def_chain_end(), 0, 0, 0, (u64)sh, def_list(), 0, def_map_sa(), def_map_ia(), def_empty()};
+        Row r = table_add(Adv, rw);
+        a[1] = (u64)jnum(o, "n");
+        return showInt((i64)r[0]);
+    } else if (IS("enum_set_mut")) {
+        Row r = need(Adv, jnum(o, "id"));
+        u64 *a = mk_addr(jstr(o, "s"), jnum(o, "x"));
+        u64 *sh = rt_alloc(24, SCAN); sh[0] = 2, sh[1] = 7, sh[2] = (u64)a;
+        table_before(Adv, r), r[7] = (u64)sh, table_after(Adv, r);
+        a[1] = (u64)jnum(o, "n");
+    } else if (IS("enum_rollback_mut")) {
+        Row r = need(Adv, jnum(o, "id"));
+        table_before(Adv, r), r[12] = (u64)jstr(o, "s"), table_after(Adv, r);
+        u64 *sh = (u64 *)value_copy(D_Shape, r[7]);
+        if (sh[0] == 1 || sh[0] == 2) ((u64 *)sh[2])[1] = (u64)jnum(o, "n");
+        failStatus(418, S("undone"));
     } else if (IS("fail")) {
         failStatus(418, S("undone"));
     } else {
@@ -421,7 +448,7 @@ static void gc_stress_copy(bool arena) {
     }
     if (rt_caught_status != 409 || !str_endswith(re, S(".b.a.x must be from 0 to 5")))
         failf("gc_stress unexpected deep rule err: %s", re);
-    // Also exercise K_ENUM Shape.At2 copy isolation under ACC_STRESS=1 GC!
+    // Also exercise K_ENUM Shape.At2 copy isolation & tx_undo snapshot isolation under ACC_STRESS=1 GC!
     u64 *ad = mk_addr(S("c"), 10);
     u64 *sh = rt_alloc(24, SCAN); sh[0] = 1, sh[1] = 0, sh[2] = (u64)ad;
     table_before(Adv, r), r[7] = (u64)sh, table_after(Adv, r);
@@ -429,8 +456,15 @@ static void gc_stress_copy(bool arena) {
     rt_arena_on = false;
     rt_gc();
     if (((u64 *)((u64 *)r[7])[2])[1] != 10) failc("gc_stress enum payload not isolated");
-    acc_stress = 0;
+    // Direct tx_undo rollback isolation on K_ENUM mutable payload:
+    tx_commit();
+    table_before(Adv, r);
+    ((u64 *)((u64 *)r[7])[2])[1] = 555555;
     tx_undo();
+    if (((u64 *)((u64 *)r[7])[2])[1] != 10) failc("gc_stress enum payload rollback corrupted");
+    acc_stress = 0;
+    table_delete(Adv, r);
+    tx_commit();
 }
 
 static __attribute__((noinline)) void run_main(void) {

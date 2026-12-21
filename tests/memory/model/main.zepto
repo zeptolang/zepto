@@ -137,6 +137,18 @@ route POST "/churn" (n: int, seed: int, rows: int) -> int {
     return len(Doc)
 }
 
+# The bytes of the values in the rows, 8 for a number or a pointer.
+route GET "/size" () -> int {
+    let n = 0
+    for d in Doc {
+        n += 80 + len(d.key) + len(d.title) + len(d.opt ?? "")
+        for t in d.tags { n += 8 + len(t) }
+        for p in d.parts { n += 24 + len(p.name) }
+        for l in d.by.values() { n += 16 + 8 * len(l) }
+    }
+    return n
+}
+
 # Deletes the row and adds one: ids grow, the number of rows stays.
 route POST "/turnover" (n: int) -> int {
     let first = Doc.find(owner=-1) ?? [d for d in Doc][0]

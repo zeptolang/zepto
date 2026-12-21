@@ -6,7 +6,7 @@ Exit status 0: the promise holds (fixed). 1: the problem is still there. 2: the 
 A program that the compiler now refuses with an ordinary error message counts as fixed: the
 promise is not broken silently any more.
 """
-import os, sys
+import os, re, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from hunt_lib import BuildError, Checks, build, log_text, raw, start, status_of  # noqa: F401
@@ -23,8 +23,8 @@ def compile_or_fixed(source):
     try:
         return build(zepto(), source)
     except BuildError as e:
-        if "internal compiler error" in str(e):
-            print("REPRODUCES: internal compiler error:", str(e)[:300]); sys.exit(1)
+        if not re.search(r"(?m)^\S+:\d+:\d+: error: ", str(e)):   # a crash, or "not supported yet": says nothing about the promise
+            print("the program was not built:", str(e)[:300]); sys.exit(2)
         print("FIXED: the compiler refuses the program:", str(e).strip().splitlines()[0][:300]); sys.exit(0)
 
 

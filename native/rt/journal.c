@@ -108,6 +108,25 @@ i64 sys_rename(const char *from, const char *to) {
 }
 
 // Makes the file last: 0, or what went wrong. The tests make it fail while the file named by ZEPTO_TEST_FSYNC exists.
+// Experiment (mc-proto): with ZEPTO_SYNC_US=N an fsync takes N microseconds and asks no disk, as proto/fakesync.c does
+// for the Go build. Only for timing: data is not safe then.
+extern char **rt_envp;
+int usleep(unsigned us);
+i64 mc_sync(i64 fd) {
+    static i64 us = -2;
+    if (us == -2) {
+        us = -1;
+        for (char **e = rt_envp; e && *e; e++)
+            if (memcmp(*e, "ZEPTO_SYNC_US=", 14) == 0) {
+                us = 0;
+                for (char *c = *e + 14; *c >= '0' && *c <= '9'; c++) us = us * 10 + (*c - '0');
+            }
+    }
+    if (us < 0) return sys_fsync(fd);
+    if (us > 0) usleep((unsigned)us);
+    return 0;
+}
+
 static Str *sync_file(i64 fd, Str *path) {
 #ifdef ZEPTO_RUNTIME_TESTS
     Str *flag = env_(S("ZEPTO_TEST_FSYNC"));
@@ -117,7 +136,7 @@ static Str *sync_file(i64 fd, Str *path) {
         return S("fsync failed (test)");
     }
 #endif
-    i64 r = sys_fsync(fd);
+    i64 r = mc_sync(fd);
     return r < 0 ? path_error("sync", path, r) : 0;
 }
 

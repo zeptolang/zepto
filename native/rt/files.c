@@ -7,7 +7,7 @@
 #include "strings.h"
 #include "sys.h"
 
-enum { E_INTR = 4, E_INVAL = 22, E_NOTDIR = 20 }; // the same numbers on both systems
+enum { E_INTR = 4, E_INVAL = 22, E_NOTDIR = 20, E_NAMETOOLONG_L = 36, E_NAMETOOLONG_D = 63 }; // Linux/macOS errno values
 
 // open flags and stat layout differ between the systems
 enum { L_WRONLY = 1, L_CREAT = 0x40, L_TRUNC = 0x200, L_APPEND = 0x400, L_CLOEXEC = 0x80000 };
@@ -25,8 +25,19 @@ static Str *errno_text(i64 e) {
 
 Str *rt_errno_text(i64 e) { return errno_text(e); }
 
-// files.go's check of a *fs.PathError: "path: text".
-static _Noreturn void path_fail(Str *path, i64 e) { failf("%s: %s", path, errno_text(e)); }
+extern bool rt_in_route; // web.c: true while a route runs (runtime/web.go's inRoutes)
+_Noreturn void failStatus(i64 status, Str *msg);
+
+// files.go's check of a *fs.PathError: "path: text", or 400 in a route for names no file can have.
+static _Noreturn void path_fail(Str *path, i64 e) {
+    if (rt_in_route) {
+        if (e == (rt_os == 0 ? E_NAMETOOLONG_L : E_NAMETOOLONG_D))
+            failStatus(400, S("the file name is too long"));
+        for (i64 i = 0; i < path->len; i++)
+            if (path->p[i] == 0) failStatus(400, S("the file name has a character with the code 0"));
+    }
+    failf("%s: %s", path, errno_text(e));
+}
 
 // A copy of the path with a NUL at the end, or 0 if the path holds a NUL (Go: EINVAL).
 static const char *cpath(Str *p) {

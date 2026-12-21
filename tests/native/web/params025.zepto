@@ -1,0 +1,142 @@
+# Zepto 0.2.1-0.2.5 web parity: full `= f` route parameters (Request, earlier params with
+# int->float/big/opt conversions, path parts with rules, defaults, 0-arg, chained functions),
+# 413 before body-reading `= f` vs 401/403/404 before non-body-reading `= f`, deferred 400
+# bad query string on first query param / route entry, and 400 for long/NUL file names in routes.
+type Size = int(1..9)
+
+struct User {
+    id: int
+    name: str
+}
+
+struct Item {
+    id: int
+    owner_id: int
+    title: str
+}
+
+struct Patch {
+    title: str(1..20)
+}
+
+struct Line {
+    text: str(1..10)
+}
+
+let USERS: {str: User} = {"ann": User(1, "ann"), "bob": User(2, "bob")}
+let ITEMS: {int: Item} = {1: Item(1, 1, "Tea"), 2: Item(2, 2, "Milk")}
+
+fn auth(req: Request) -> User {
+    let u = USERS.get(req.bearer())
+    if u == none { fail(401, "log in first") }
+    return u
+}
+
+fn own_item(me: User, id: int) -> Item {
+    let it = ITEMS.get(id)
+    if it == none { fail(404, "no such item") }
+    if it.owner_id != me.id { fail(403, "not your item") }
+    return it
+}
+
+fn mixed(limit: float, big_n: big, me: User?, req: Request, name: str, step: int = 7, n: int? = none, fopt: float? = none) -> str {
+    let who = if me == none { "nobody" } else { me.name }
+    return f"{limit} {big_n} {who} {req.method} {name} {step} {n} {fopt}"
+}
+
+fn rate_of(id: int) -> float {
+    return float(id) * 1.5
+}
+
+fn price_of(rate: float, qty: int) -> float {
+    return rate * float(qty)
+}
+
+fn nothing() -> str {
+    return "no parameters"
+}
+
+fn twice(size: Size) -> int {
+    return size * 2
+}
+
+fn item_of(item_id: int) -> Item {
+    return ITEMS.get(item_id) ?? fail(404, "no such item in body")
+}
+
+fn owner_name(item: Item) -> str {
+    return if item.owner_id == 1 { "ann" } else { "bob" }
+}
+
+fn signed(req: Request) -> bool {
+    if req.header("X-Sum") != sha256(req.text()) { fail(401, "bad signature") }
+    return true
+}
+
+fn raw_body_ok(req: Request) -> int {
+    return len(req.body)
+}
+
+route PATCH "/items/{id}" (me: User = auth, item: Item = own_item, body: partial Patch) -> str {
+    return f"{me.name}:{item.id}:{body.title ?? item.title}"
+}
+
+route PUT "/items/{id}/upload" (me: User = auth, item: Item = own_item, pic: Upload) -> str {
+    return f"{me.name}:{item.id}:{pic.filename}"
+}
+
+route DELETE "/items/{id}" (me: User = auth, item: Item = own_item) -> str {
+    return f"del {me.name} {item.id}"
+}
+
+route GET "/mixed/{name}/{limit}" (me: User = auth, limit: int(..5), big_n: int = 10, n: int = 1, fopt: int = 3, text: str = mixed) -> str {
+    return text
+}
+
+route GET "/price/{id}" (rate: float = rate_of, qty: int = 2, total: float = price_of) -> float {
+    return total
+}
+
+route GET "/nothing" (text: str = nothing) -> str {
+    return text
+}
+
+route GET "/twice/{size}" (n: int = twice) -> int {
+    return n
+}
+
+route POST "/seen" (me: User = auth, item_id: int = body, item: Item = item_of, who: str = owner_name, note: str = body) -> 201 str {
+    return f"{me.name}:{who}:{item.id}:{note}"
+}
+
+route POST "/hook" (ok: bool = signed, body: Line) -> str {
+    return body.text
+}
+
+route POST "/rawlen" (n: int = raw_body_ok, tag: str = "x") -> str {
+    return f"{n}:{tag}"
+}
+
+route GET "/qfirst" (a: int, b: str = "d") -> str {
+    return f"{a}:{b}"
+}
+
+route GET "/file/{name}" (name: str) -> str {
+    return read_file("./f_" + name)
+}
+
+route GET "/file_try/{name}" (name: str) -> str {
+    try {
+        return read_file("./f_" + name)
+    } catch e {
+        return "caught:" + e
+    }
+}
+
+route GET "/lost" () -> str {
+    return read_file("./no_such_dir_025/x")
+}
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1], max_body=1000)
+}

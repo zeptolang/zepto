@@ -89,7 +89,7 @@ struct Req {
     i64 nh;
     Str *host;
     Str *body;
-    bool big, bodyerr, inside;
+    bool big, bodyerr, inside, no_query;
     List *vars;    // names and values of the {parts} of the path
     List *qkeys, *qvals; // the query string: every key once, with its first value
     void *node;    // the JSON or form body, read once (json.c)
@@ -339,6 +339,10 @@ void web_check_size(Req *q) {
     if (q->big) failStatus(413, S("the body is too large"));
 }
 
+void web_check_query(Req *q) {
+    if (q->no_query) failStatus(400, S("bad query string"));
+}
+
 Str *web_body(Req *q) {
     web_check_size(q);
     return q->body;
@@ -382,6 +386,7 @@ i64 web_path_int(Req *q, Str *name) {
 
 // q.param: the first value of a query parameter, or 0
 Str *web_param(Req *q, Str *name) {
+    web_check_query(q);
     for (i64 i = 0; i < q->qkeys->len; i++)
         if (strEq(item(q->qkeys, i), name)) {
             Str *v = item(q->qvals, i);
@@ -527,7 +532,6 @@ _Noreturn void web_missing_form_param(Str *name) {
 
 // q.request(): the Request of the program {method, path, url, headers, query, body}
 u64 web_request(Req *q, Desc *sd) {
-    web_check_size(q);
     if (!q->req) {
         void *h = map_new(sd, SCAN, SCAN), *v = map_new(sd, SCAN, SCAN);
         for (i64 i = 0; i < q->nh; i++) {
@@ -606,6 +610,7 @@ static Route *find_route(Req *q, List **allow) {
 // --- running a route (attempt in runtime/web.go) ---
 
 extern u64 *rt_trace_stop; // core.c: where the trace of a route ends, below the frames of the server
+bool rt_in_route; // runtime/web.go's inRoutes: true while a route runs (checked by files.c)
 
 extern u64 rt_stack_limit; // core.c
 extern i64 rt_stack_overflows;
@@ -1637,15 +1642,13 @@ static bool serve_one(Conn *c) {
     q->big = q->body->len > max_body;
     if (q->big) q->body = S("");
     q->vars = q->vars ? q->vars : list_new(0, 8, SCAN);
-    if (!parse_query(q)) {
-        respond(c, q, json_error(400, S("bad query string")), close);
-        unread(c, waits);
-        return true;
-    }
+    q->no_query = !parse_query(q);
     i64 overflows = rt_stack_overflows;
     i64 arena = r->d->reads ? rt_arena_begin() : -1; // the memory of this request
     rt_arena_on = arena >= 0;
+    rt_in_route = true;
     a = attempt(r, q);
+    rt_in_route = false;
     c->hold_at = c->out.n; // where this answer begins, should it have to say Connection: close later
     respond(c, q, a, close);
     rt_arena_on = false;

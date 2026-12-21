@@ -15,6 +15,7 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 
 	"github.com/zeptolang/zepto/native"
 )
@@ -1109,6 +1110,48 @@ func (g *ngen) routes() string {
 	return sym
 }
 
+// pathPart reads the part of the path that fills a parameter and checks its rules (web.go's pathPart).
+func (g *ngen) pathPart(q native.Reg, p *Param) native.Reg {
+	t := prune(p.t)
+	name := g.str(p.Name)
+	badParam := func(m native.Reg) { g.rt("web_bad_param", nil, name, m); g.dead() }
+	v := g.reg(t)
+	if t.K == kInt {
+		g.mov(v, g.rt("web_path_int", tyInt, q, name))
+	} else {
+		g.mov(v, g.rt("web_path_str", tyStr, q, name))
+	}
+	g.rules(p.TE, t, nval{v, t}, badParam)
+	return v
+}
+
+// routeParamArg turns an earlier route parameter into the type a `= f` function expects, following
+// the Conv chain checker.fill placed around the *Raw placeholder (web.go's fill).
+func (g *ngen) routeParamArg(e Expr, args []native.Reg, params []*Param) nval {
+	if cv, ok := e.(*Conv); ok {
+		x := g.routeParamArg(cv.X, args, params)
+		t := prune(cv.t)
+		switch cv.Kind {
+		case "float":
+			return nval{g.op(native.OpIToF, native.F, x.r, native.NoReg), t}
+		case "big":
+			return nval{g.rt("bigOf", t, x.r), t}
+		case "bigfloat":
+			return nval{g.rt("bigToFloat", t, x.r), t}
+		}
+		return g.convData(cv, x)
+	}
+	raw, ok := e.(*Raw)
+	if !ok || !strings.HasPrefix(raw.Code, "p") {
+		unsupported("a route parameter argument")
+	}
+	idx, err := strconv.Atoi(raw.Code[1:])
+	if err != nil || idx < 0 || idx >= len(args) {
+		unsupported("a route parameter argument")
+	}
+	return nval{args[idx], prune(params[idx].t)}
+}
+
 // bind reads the parameters of route i from the request, calls the route and makes its answer, as
 // bind_N of the Go build does: in the same order, with the same errors.
 func (g *ngen) bind(i int, r *RouteDecl) {
@@ -1126,25 +1169,43 @@ func (g *ngen) bind(i int, r *RouteDecl) {
 		v := g.reg(t)
 		switch r.binds[j] {
 		case "path":
-			if t.K == kInt {
-				g.mov(v, g.rt("web_path_int", tyInt, q, name))
-			} else {
-				g.mov(v, g.rt("web_path_str", tyStr, q, name))
-			}
-			g.rules(p.TE, t, nval{v, t}, badParam)
+			g.mov(v, g.pathPart(q, p))
 		case "req":
+			g.rt("web_check_size", nil, q)
 			g.mov(v, g.rt("web_request", t, q, g.desc(tyStr)))
 		case "call":
 			fn, ok := g.fnames[p.callFn]
 			if !ok {
 				unsupported("the function `%s` of a parameter", p.Name)
 			}
-			if len(p.args) != 1 || p.args[0].kind != "req" { // Zepto 0.2.1: filled from other parameters, the path, defaults
-				unsupported("a route parameter `= %s` whose function takes more than the Request", p.callFn.Name)
+			var callArgs []native.Reg
+			for _, a := range p.args {
+				switch a.kind {
+				case "req":
+					callArgs = append(callArgs, g.rt("web_request", tyInt, q, g.desc(tyStr)))
+				case "param":
+					callArgs = append(callArgs, g.routeParamArg(a.x, args, r.Params).r)
+				case "path":
+					callArgs = append(callArgs, g.pathPart(q, a.p))
+				case "default":
+					d := g.expr(a.p.Def)
+					if d.r == native.NoReg {
+						if cls(prune(a.p.t)) == native.F {
+							d.r = g.fconst(0)
+						} else {
+							d.r = g.konst(0)
+						}
+					}
+					callArgs = append(callArgs, d.r)
+				default:
+					unsupported("a route parameter `= %s`", p.callFn.Name)
+				}
+			}
+			if readsBody(p.callFn) {
+				g.rt("web_check_size", nil, q)
 			}
 			g.rt("web_inside", nil, q, g.konst(1))
-			req := g.rt("web_request", tyInt, q, g.desc(tyStr))
-			g.mov(v, g.call(fn, t, req))
+			g.mov(v, g.call(fn, t, callArgs...))
 			g.rt("web_inside", nil, q, g.konst(0))
 		case "upload":
 			opt := int64(0)
@@ -1233,6 +1294,7 @@ func (g *ngen) bind(i int, r *RouteDecl) {
 		}
 		args = append(args, v)
 	}
+	g.rt("web_check_query", nil, q)
 	g.rt("web_inside", nil, q, g.konst(1))
 	ret := prune(r.fn.t.Ret)
 	res := g.call(g.fnames[r.fn], ret, args...)

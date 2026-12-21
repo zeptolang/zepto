@@ -20,14 +20,10 @@ static void wall(i64 *sec, i64 *nsec) {
         *sec = ts[0], *nsec = ts[1];
         return;
     }
-    // macOS: gettimeofday returns the seconds in x0 and the microseconds in x1
+    // macOS: gettimeofday may return the seconds and the microseconds in registers
     i64 tv[2] = {0, 0};
-    register i64 x16 __asm__("x16") = 116;
-    register i64 x0 __asm__("x0") = (i64)tv;
-    register i64 x1 __asm__("x1") = 0;
-    register i64 x2 __asm__("x2") = 0;
-    __asm__ volatile("svc #0x80" : "+r"(x0), "+r"(x1) : "r"(x16), "r"(x2) : "memory", "cc");
-    if (tv[0] == 0 && x0 != 0) tv[0] = x0, tv[1] = x1; // the kernel did not fill the struct
+    i64 us, s = sys_darwin_pair(116, (i64)tv, 0, 0, &us);
+    if (tv[0] == 0 && s != 0) tv[0] = s, tv[1] = us; // the kernel did not fill the struct
     *sec = tv[0], *nsec = tv[1] * 1000;
 }
 

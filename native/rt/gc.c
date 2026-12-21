@@ -403,24 +403,7 @@ __attribute__((used)) void rt_gc_from(u8 *sp) {
     since_gc = 0;
 }
 
-#ifdef __APPLE__
-#define GC_ASM \
-    ".text\n.globl _rt_gc\n.private_extern _rt_gc\n.p2align 2\n_rt_gc:\n" \
-    "  stp x29, x30, [sp, #-96]!\n  mov x29, sp\n" \
-    "  stp x19, x20, [sp, #16]\n  stp x21, x22, [sp, #32]\n  stp x23, x24, [sp, #48]\n" \
-    "  stp x25, x26, [sp, #64]\n  stp x27, x28, [sp, #80]\n" \
-    "  mov x0, sp\n  bl _rt_gc_from\n" \
-    "  ldp x29, x30, [sp], #96\n  ret\n"
-#else
-#define GC_ASM \
-    ".text\n.globl rt_gc\n.hidden rt_gc\n.type rt_gc,%function\nrt_gc:\n" \
-    "  stp x29, x30, [sp, #-96]!\n  mov x29, sp\n" \
-    "  stp x19, x20, [sp, #16]\n  stp x21, x22, [sp, #32]\n  stp x23, x24, [sp, #48]\n" \
-    "  stp x25, x26, [sp, #64]\n  stp x27, x28, [sp, #80]\n" \
-    "  mov x0, sp\n  bl rt_gc_from\n" \
-    "  ldp x29, x30, [sp], #96\n  ret\n"
-#endif
-__asm__(GC_ASM);
+__asm__(CPU_GC_ASM); // rt_gc: sys_arm64.h, sys_x86.h
 
 void rt_gc_stats(void) {
     rt_gc();

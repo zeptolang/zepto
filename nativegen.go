@@ -1459,6 +1459,15 @@ func (g *ngen) callExpr(e *Call) nval {
 		g.rt("web_serve", nil, a[0].r, a[1].r, a[2].r, a[3].r, ir.Dst, ie.Dst)
 		return nval{native.NoReg, tyVoid}
 	}
+	if id != nil && id.Sym == nil && id.Name == "__fetch" { // native/rt/fetch.h; the result is a Response as it stands
+		a := g.operands(e.argv...)
+		g.m.UseTLS()
+		i := native.NewIns(native.OpAddr)
+		i.Dst, i.Sym = g.f.NewReg(native.I), "$tls"
+		g.emit(i)
+		g.rt("rt_tls_link", nil, i.Dst)
+		return nval{g.rt("fetch_", t, a[0].r, a[1].r, a[2].r, a[3].r, a[4].r), t}
+	}
 	if id != nil && id.Sym == nil && id.Name == "send" {
 		data := g.expr(e.argv[0])
 		dt := prune(e.argv[0].Type())

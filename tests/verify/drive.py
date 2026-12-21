@@ -1,6 +1,7 @@
 """Builds a driver program (*_drv.zepto) several ways and runs each on the same input; used by *_check.py.
 Variants: own own0 ll lto stress (LTO=0, a collection at every 13th allocation), lin-own lin-lto (Linux, in the container),
 ref (the frozen zepto-026, in the container). VARIANTS=own,lto,... chooses."""
+import cap  # first: the memory limit on a Mac
 import concurrent.futures as cf, os, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))

@@ -11,6 +11,7 @@ usage: zrun.py ZC WORKDIR SEED0 COUNT [K] [--files FILE...] [--variants own0,ll,
   ref    the frozen zepto-026 (Go), in the container; its `at` lines are compared too, but counted apart
 A program file of zgen.py runs once without arguments and once for each of its programs alone. With --files, FILE.zepto
 runs with each FILE.args line (or none) and FILE.in. The folder WORKDIR keeps everything that differs."""
+import cap  # first: the memory limit on a Mac
 import concurrent.futures as cf, json, os, re, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))

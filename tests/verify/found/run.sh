@@ -1,5 +1,5 @@
 #!/bin/sh
-# run.sh ZC   builds every program here and compares its output with the .out; the last line says how many are still wrong.
+# memcap run.sh ZC   builds every program here and compares its output with the .out; the last line says how many are still wrong.
 # A compiler that does not start (one for the other system, say) is no result: exit 2.
 zc=$1; here=$(cd "$(dirname "$0")" && pwd); export ZEPTO_RT="${ZEPTO_RT:-$here/../../../native/rt/rt_arm64.elf}"
 t=$(mktemp -d) && trap 'rm -rf "$t"' EXIT; n=0

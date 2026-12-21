@@ -7,6 +7,7 @@
   ledger_check.py torn SEED CUTS EXE EXE...       the data file is cut at a random byte, or has a byte changed, as after a
         power failure or a bad disk: every program must make the same of it, and what it reads must consist of whole requests
 The last line is LEDGER OK or LEDGER DIFFERENCES."""
+import cap  # first: the memory limit on a Mac
 import http.client, json, os, random, shutil, signal, socket, subprocess, sys, tempfile, threading, time
 
 

@@ -48,6 +48,11 @@ structure Fn where
   code : Array Nat := #[]
   rels : Array Rel := #[]
   lines : Array (Nat × Pos) := #[]
+  -- only for x86-64: `after` is what `optimize` leaves, `tidy` what the code was made of
+  tidy : Code := {}
+  place2 : Array (Option Nat) := #[]  -- which block of `tidy` block k of `after` is, if it is one
+  insAt : Array Nat := #[]            -- where the code of each instruction of `tidy` begins
+  low8 : List String := []            -- the functions of the runtime that give their result in al only
 deriving Inhabited
 
 def reg? (s : String) : Option Nat := s.toNat?
@@ -69,6 +74,7 @@ def nums (s : String) : List String := (s.splitOn " ").filter (· ≠ "")
 def parseDump (text : String) : Except String (Array Fn) := do
   let mut out := #[]
   let mut f : Fn := {}
+  let mut low8 : List String := []
   let mut second := false
   let mut code : Code := {}
   let mut inCode := false
@@ -78,18 +84,25 @@ def parseDump (text : String) : Except String (Array Fn) := do
     let key := (l.takeWhile (· ≠ ' ')).toString
     let rest := (l.drop (key.length + 1)).toString
     match key with
-    | "func" => f := { name := rest }; second := false; inCode := false
+    | "low8" => low8 := nums rest
+    | "func" => f := { name := rest, low8 }; second := false; inCode := false
     | "params" => f := { f with params := (nums rest).map String.toNat! }
     | "noregs" => f := { f with hasTry := rest == "1" }
     | "before" => code := {}; second := false; inCode := true
     | "place" => f := { f with place := ((nums rest).map String.toNat!).toArray }
     | "after" => f := { f with before := code }; code := {}; second := true; inCode := true
     | "regs" => code := { code with float := (rest.toList.map (· == 'f')).toArray }
-    | "home" => f := { f with after := code, home := ((nums rest).map String.toInt!).toArray }; inCode := false
+    | "place2" => f := { f with after := code, place2 := ((nums rest).map reg?).toArray }; inCode := false
+    | "tidy" => code := {}; inCode := true
+    | "home" =>
+      f := { f with home := ((nums rest).map String.toInt!).toArray }
+      f := if f.place2.isEmpty then { f with after := code } else { f with tidy := code }
+      inCode := false
     | "out" => f := { f with out := rest.toNat! }
     | "slots" => f := { f with slots := rest.toNat! }
     | "saved" => f := { f with saved := (nums rest).map String.toNat! }
     | "at" => f := { f with at_ := ((nums rest).map String.toNat!).toArray }
+    | "ins" => f := { f with insAt := ((nums rest).map String.toNat!).toArray }
     | "code" => f := { f with code := ((nums rest).map String.toNat!).toArray }
     | "rel" => match nums rest with
       | [a, k, s, d] => f := { f with rels := f.rels.push ⟨a.toNat!, k.toNat!, s, d.toInt!⟩ }
@@ -120,7 +133,7 @@ def op3Of : String → Option Op3
   | "fmadd" => some .fmadd | "fmsub" => some .fmsub | "fnmsub" => some .fnmsub | "fnmadd" => some .fnmadd | _ => none
 
 /-- What one instruction does. A division, a shift by 64 or more and so on mean what the ARM64 instruction does. With
-`plain`, a load of a header word is a load like any other and `map_find` a call like any other. -/
+`plain`, a load of a header word is a load like any other and `map_find` and `fma` calls like any other. -/
 def Ins.ops (plain : Bool) (i : Ins) : Except String (List Op) := do
   let need : Option Nat → Except String Nat := fun r => match r with | some r => .ok r | none => .error s!"{i.op}: an operand is missing"
   let r : Nat → Term := Term.reg
@@ -155,6 +168,9 @@ def Ins.ops (plain : Bool) (i : Ins) : Except String (List Op) := do
     if i.sym == "map_find" && !plain then match i.args, i.dst with
       | [m, k], some d => return [.set d (.find 0 (r m) (r k))]  -- it only looks (native/rt/map.c)
       | _, _ => throw "map_find with other arguments"
+    if i.sym == "fma" && !plain then match i.args, i.dst with
+      | [a, b, c], some d => return [.set d (.op3 .fmadd (r a) (r b) (r c))]
+      | _, _ => throw "fma with other arguments"
     return [.call (some i.sym) (i.args.map r) i.dst i.pos]
   | "callr" => return [.call none (r (← need i.a) :: i.args.map r) i.dst i.pos]
   | op => match op1Of op, op2Of op, op3Of op with

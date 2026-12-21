@@ -3,23 +3,30 @@ namespace Zepto
 
 abbrev W := BitVec 64
 
+instance : Ord W := ⟨fun a b => compare a.toNat b.toNat⟩
+
 /-- The conditions of `selfnative/ir.zepto` (`cond_numbers`). -/
 inductive Cond | eq | ne | lt | le | gt | ge | ult | uge
-deriving DecidableEq, Repr, Inhabited, Hashable
+deriving DecidableEq, Repr, Inhabited, Hashable, Ord
 
 inductive Op1 | not | fneg | fabs | fsqrt | ffloor | fceil | itof | ftoi
   | flag (code : Nat)  -- 1 if the flags n z c v (bits 3 2 1 0) fulfil the ARM64 condition code, else 0
-deriving DecidableEq, Repr, Hashable
+  | xflag (cc : Nat)   -- 1 if the flags of x86-64 (bits as in RFLAGS) fulfil the condition cc of jcc, setcc, cmovcc, else 0
+  | cvtt               -- the float cut to an int, 0x8000000000000000 if it does not fit (cvttsd2si)
+deriving DecidableEq, Repr, Hashable, Ord
 
 inductive Op2 | add | sub | mul | smulh | sdiv | and | or | xor | shl | shr | sar
   | fadd | fsub | fmul | fdiv | fmin | fmax
   | nzcvAdd | nzcvSub | nzcvF            -- the flags after ADDS, SUBS, FCMP
   | ovfAdd | ovfSub | ovfMul             -- 1 if the signed result does not fit into 64 bits
   | cmp (c : Cond) | fcmp (c : Cond)     -- 0 or 1
-deriving DecidableEq, Repr, Hashable
+  | frel (m : Nat)                       -- 1 if m contains how the floats compare (`FRel.bit`), else 0
+  | xfAdd | xfSub | xfMul | xfF          -- the flags of x86-64 after add, sub, imul, ucomisd
+deriving DecidableEq, Repr, Hashable, Ord
 
 inductive Op3 | sel | fmadd | fmsub | fnmsub | fnmadd
-deriving DecidableEq, Repr, Hashable
+  | divq | remq | divBad  -- idiv of the 128 bits a:b by c: quotient, remainder, 1 if the processor refuses
+deriving DecidableEq, Repr, Hashable, Ord
 
 /-- A value. `reg r` is what location r held at the last cut point, `res k` the result of the k-th call since then; a load names
 the state of the memory it reads: `load e` the one after e changes, `hdr e` the same for words of the header of a list or string. -/
@@ -36,7 +43,7 @@ inductive Term
   | load (e size : Nat) (a : Term)
   | hdr (e : Nat) (a : Term)
   | find (e : Nat) (m k : Term)
-deriving DecidableEq, Repr, Inhabited, Hashable
+deriving DecidableEq, Repr, Inhabited, Hashable, Ord
 
 def Term.regs : Term → List Nat
   | .reg r => [r]
@@ -48,6 +55,10 @@ def Term.regs : Term → List Nat
 /-- How two floats compare. -/
 inductive FRel | lt | eq | gt | un
 deriving DecidableEq
+
+def FRel.bit : FRel → Nat | .lt => 1 | .eq => 2 | .gt => 4 | .un => 8
+
+def FRel.swap : FRel → FRel | .lt => .gt | .gt => .lt | r => r
 
 abbrev Pos := Nat × Nat
 
@@ -76,6 +87,12 @@ structure Env where
   f3 : Op3 → W → W → W → W
   frel : W → W → FRel
   find : World → W → W → W
+  frel_swap : ∀ a b, frel b a = (frel a b).swap
+  /-- Which of two operands comes first does not matter (it is seen in the bits of a NaN, which no program can look at). -/
+  fadd_comm : ∀ a b, f2 .fadd a b = f2 .fadd b a
+  fmul_comm : ∀ a b, f2 .fmul a b = f2 .fmul b a
+  /-- `fma` of the runtime for x86-64 only computes. -/
+  fma_call : ∀ w a b c pos, call w (some "fma") [a, b, c] pos = .ret (f3 .fmadd a b c) w
   /-- A `store` of the generated code never changes a header word (only the runtime does). -/
   hdr_store : ∀ w s a v x, hdr (store w s a v) x = hdr w x
   /-- `map_find` only looks. -/
@@ -129,15 +146,76 @@ def condHolds (code : Nat) (f : W) : Bool :=
   | 8 => c && !z | 9 => !(c && !z) | 10 => n == v | 11 => n != v | 12 => !z && n == v | 13 => !(!z && n == v)
   | _ => true
 
+/-- The flags of x86-64 as they lie in RFLAGS: CF 0, PF 2, ZF 6, SF 7, OF 11. AF is left out: no instruction here reads it. -/
+def mkX (cf pf zf sf of : Bool) : W :=
+  (if cf then 1 else 0) ||| (if pf then 4 else 0) ||| (if zf then 64 else 0) ||| (if sf then 128 else 0) ||| (if of then 2048 else 0)
+
+/-- PF: the low 8 bits have an even number of ones. -/
+def parity (r : W) : Bool :=
+  !(r.getLsbD 0 ^^ r.getLsbD 1 ^^ r.getLsbD 2 ^^ r.getLsbD 3 ^^ r.getLsbD 4 ^^ r.getLsbD 5 ^^ r.getLsbD 6 ^^ r.getLsbD 7)
+
+/-- ADD: CF the carry, OF the signed overflow, the others by the result. -/
+def xAddFlags (a b : W) : W :=
+  let r := a + b
+  mkX (r.ult a) (parity r) (r == 0) r.msb (a.saddOverflow b)
+
+/-- SUB, CMP: CF the borrow. -/
+def xSubFlags (a b : W) : W :=
+  let r := a - b
+  mkX (a.ult b) (parity r) (r == 0) r.msb (a.ssubOverflow b)
+
+/-- IMUL: CF and OF say that the product does not fit; the manual leaves ZF, SF and PF undefined: here the bits of an unknown j. -/
+def xMulFlags (j a b : W) : W :=
+  let o := a.smulOverflow b
+  mkX o (j.getLsbD 2) (j.getLsbD 6) (j.getLsbD 7) o
+
+/-- UCOMISD: ZF PF CF are 111 unordered, 000 greater, 001 less, 100 equal; OF and SF are 0. -/
+def xRelFlags : FRel → W
+  | .un => mkX true true true false false | .gt => mkX false false false false false
+  | .lt => mkX true false false false false | .eq => mkX false false true false false
+
+/-- The conditions of jcc, setcc and cmovcc, by the last four bits of the opcode. -/
+def xHolds (cc : Nat) (f : W) : Bool :=
+  let cf := f.getLsbD 0; let pf := f.getLsbD 2; let zf := f.getLsbD 6; let sf := f.getLsbD 7; let of := f.getLsbD 11
+  match cc with
+  | 0 => of | 1 => !of | 2 => cf | 3 => !cf | 4 => zf | 5 => !zf | 6 => cf || zf | 7 => !(cf || zf)
+  | 8 => sf | 9 => !sf | 10 => pf | 11 => !pf | 12 => sf != of | 13 => sf == of | 14 => zf || sf != of | _ => !zf && sf == of
+
+/-- IDIV divides hi:lo, 128 bits with sign, by d, toward zero. -/
+def quot (hi lo d : W) : Int := (hi ++ lo).toInt.tdiv d.toInt
+
+/-- It ends in an exception if d is 0 or the quotient does not fit into 64 bits. -/
+def divBad (hi lo d : W) : Bool := d == 0 || decide (quot hi lo d < -2 ^ 63) || decide (quot hi lo d ≥ 2 ^ 63)
+
+def minInt : W := 0x8000000000000000
+def maxInt : W := 0x7FFFFFFFFFFFFFFF
+def oneF : W := 0x3FF0000000000000  -- 1.0
+
 def smulh (a b : W) : W := ((a.signExtend 128 * b.signExtend 128).sshiftRight 64).truncate 64
 
 /-- SDIV: toward zero, x / 0 is 0, the smallest number by -1 is itself. -/
 def sdiv64 (a b : W) : W := if b = 0 then 0 else a.sdiv b
 
+/-- Rounding to a whole number: a itself if it is NaN or so large that it is whole. Else the int toward zero, one step (`o`, 1.0) further if
+that is on the wrong side of a (`r`); the sign is that of a, so that -0.0 stays and -0.5 rounds up to -0.0. -/
+def Env.round (E : Env) (r : FRel) (o : Op2) (a : W) : W :=
+  let n := E.f1 .cvtt a
+  if n = minInt then a else
+    let t := E.f1 .itof n
+    (a &&& minInt) ||| (if E.frel t a = r then E.f2 o t oneF else t)
+
 def Env.e1 (E : Env) (o : Op1) (a : W) : W :=
   match o with
   | .not => ~~~a
   | .flag c => b2w (condHolds c a)
+  | .xflag c => b2w (xHolds c a)
+  | .fneg => a ^^^ minInt
+  | .fabs => a &&& maxInt
+  | .ftoi =>  -- toward zero; NaN is 0; what is too large becomes the nearest int
+    let n := E.f1 .cvtt a
+    if n ≠ minInt then n else match E.frel a 0 with | .un => 0 | .gt => maxInt | _ => minInt
+  | .ffloor => E.round .gt .fsub a
+  | .fceil => E.round .lt .fadd a
   | o => E.f1 o a
 
 def Env.e2 (E : Env) (o : Op2) (a b : W) : W :=
@@ -148,11 +226,22 @@ def Env.e2 (E : Env) (o : Op2) (a b : W) : W :=
   | .nzcvAdd => addFlags a b | .nzcvSub => subFlags a b | .nzcvF => relFlags (E.frel a b)
   | .ovfAdd => b2w (a.saddOverflow b) | .ovfSub => b2w (a.ssubOverflow b) | .ovfMul => b2w (a.smulOverflow b)
   | .cmp c => b2w (c.eval a b) | .fcmp c => b2w (c.evalF (E.frel a b))
+  | .frel m => b2w (m &&& (E.frel a b).bit != 0)
+  | .xfAdd => xAddFlags a b | .xfSub => xSubFlags a b | .xfMul => xMulFlags (E.f2 .xfMul a b) a b | .xfF => xRelFlags (E.frel a b)
+  -- NaN if one is NaN; equal floats have the same bits, or they are 0.0 and -0.0
+  | .fmin => match E.frel a b with | .un => E.f2 .fadd a b | .eq => a ||| b | .lt => a | .gt => b
+  | .fmax => match E.frel a b with | .un => E.f2 .fadd a b | .eq => a &&& b | .lt => b | .gt => a
   | o => E.f2 o a b
 
 def Env.e3 (E : Env) (o : Op3) (a b c : W) : W :=
   match o with
   | .sel => if a ≠ 0 then b else c
+  | .fmsub => E.f3 .fmadd (a ^^^ minInt) b c              -- c - a*b
+  | .fnmsub => E.f3 .fmadd a b (c ^^^ minInt)             -- a*b - c
+  | .fnmadd => E.f3 .fmadd (a ^^^ minInt) b (c ^^^ minInt)  -- -a*b - c
+  | .divq => BitVec.ofInt 64 (quot a b c)
+  | .remq => BitVec.ofInt 64 ((a ++ b).toInt.tmod c.toInt)
+  | .divBad => b2w (divBad a b c)
   | o => E.f3 o a b c
 
 /-- The value of a right side of a program in a state: `reg r` is what location r holds, loads read the present memory. -/

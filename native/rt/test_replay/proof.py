@@ -106,7 +106,7 @@ def torture_requests(port, rnd):
     out += [(20, js("POST", "/login", {"email": f"u{i}@x.y", "password": f"Pass word{i}!"})) for i in range(3)]
     out += [(10, js("POST", "/login", {"email": "slow@x.y", "password": p})) for p in ("Ünï-cöde 42 \"q\"", "wrong password")]
     out += [(6, js("POST", "/notes", {"text": f"note {i} {'z' * rnd.randrange(300)}", "tag": rnd.choice([None, "a"])}, tok)) for i in range(20)]
-    out += [(20, js("POST", "/notes", {"text": "bad one"}, tok)), (20, js("GET", "/notes?q=9", None)), (10, js("GET", "/hits", None))]
+    out += [(20, js("POST", "/notes", {"text": "bad one"}, tok)), (20, js("GET", "/notes?q=9", None)), (10, js("GET", "/hits", None)), (15, js("POST", "/clock", {})), (3, js("POST", "/limits", {"password": "Env-Pass-9"})), (2, js("POST", "/limits", {"password": "Env-Pass-8"}))]
     out += [(5, js("GET", f"/up/{i}", None)) for i in range(12)] + [(5, js("GET", "/down", None)), (25, js("GET", "/live", None))]
     out += [(5, B.format_raw_http("POST", f"/files/f{i % 3}", {"Content-Type": "text/plain"}, os.urandom(rnd.randrange(400)).hex().encode())) for i in range(6)]
     out += [(5, js("GET", f"/files/f{i}", None)) for i in range(4)]
@@ -196,7 +196,7 @@ def one_try(name):
         port, data, rec = B.pick_free_port(), w + "/data", w + "/rec"
         args = [app, str(port), data] + ([url] if url else [])
         # (s01 changes a global: without its first logs it cannot be played back exactly, a limit that zepto replay tells about)
-        env = dict(os.environ, ZEPTO_RECORD=rec, ZEPTO_RECORD_MB=str(4000 if name == "s01-load" else A.mb), **{k: str(v) for k, v in sc.get("env", {}).items()})
+        env = dict(os.environ, ZEPTO_RECORD=rec, PASSWORD_MIN_LENGTH="8", SERVICE_PASSWORD="Env-Pass-9", ZEPTO_RECORD_MB=str(4000 if name == "s01-load" else A.mb), **{k: str(v) for k, v in sc.get("env", {}).items()})
         if url and sc.get("mock_server", {}).get("env"): env[sc["mock_server"]["env"]] = url
         answers, reqs, left = {}, None, []
         for r in range(A.rounds):

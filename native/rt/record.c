@@ -212,7 +212,7 @@ static struct {
     u64 envs[64];        // hashes of names that are in this log
     i64 nenvs;
     u64 seen[4096];      // hashes of file contents that a player of this log knows
-    i64 date, told;      // the second in the last Date header; the time that the log knows
+    i64 date, told, same; // the second in the last Date header; the time that the log knows, and how often it was given since
 } w;
 enum { PRO_MAX = 1 << 20 };
 
@@ -343,6 +343,7 @@ static i64 server_ms(void) {
     rec_run = 0;
     i64 ms = now_ms_();
     rec_run = was;
+    w.same = 0;
     return w.told = ms;
 }
 
@@ -397,6 +398,18 @@ static bool secret_name(const u8 *p, i64 n) {
     if (n > 200) return false;
     for (i64 i = 0; (i = next_secret(p, n, i)) < n; i++)
         if (n == 3 || !begins(p + i, n - i, "pin")) return true;
+    return false;
+}
+
+static bool ends_secret(const u8 *p, i64 n) { // DB_PASSWORD, but not PASSWORD_MIN_LENGTH
+    static const char words[][12] = {"password", "passwords", "passwd", "passw", "pwd", "pwds", "passphrase", "passcode", "pin"};
+    for (u64 i = 0; i < sizeof words / sizeof *words; i++) {
+        i64 k = 0;
+        while (words[i][k]) k++;
+        if (n >= k && begins(p + n - k, k, words[i])) return true;
+    }
+    for (i64 i = 0; i < n; i++)
+        if (p[i] == 0x5C || p[i] == '%') return true; // escapes: not looked at closely
     return false;
 }
 
@@ -462,6 +475,10 @@ static void mask_json(u8 *p, i64 n) {
                 } else if (p[k] >= '1' && p[k] <= '9') {
                     i64 f = k;
                     while (f < n && p[f] >= '0' && p[f] <= '9') f++;
+                    if (!ends_secret(p + i + 1, e - i - 1)) { // "password_min_length": 8
+                        k = f - 1;
+                        continue;
+                    }
                     mask(p + k, f - k, '"');
                     if (p[k] == '0') p[k] = '1'; // no number begins with 0
                     k = f - 1;
@@ -800,9 +817,9 @@ static struct {
     i64 nev, at;   // the event of the schedule that is played
     i64 nruns, first;
     i64 *head, *ans;  // by run: the first event that is not used; the answer. (rec_run counts from 1.)
-    u8 *answered;
+    u8 *answered, *finished; // finished: its end is in the recording
     i64 *made;     // tokens that were made up, by run
-    i64 ms, reads, date;
+    i64 ms, reads, same, date;
     i64 out;       // the report
     u8 *want;      // by run: the kind of event that it waits for
     i64 envs[256], nenvs;
@@ -1022,7 +1039,7 @@ static void play_start(Str *log) {
         if (pass == 0) pl.ev = sys_mmap((u64)(pl.nev + 1) * sizeof(Ev));
     }
     i64 nr = pl.nruns + 2;
-    pl.head = sys_mmap(8 * (u64)nr), pl.ans = sys_mmap(8 * (u64)nr), pl.made = sys_mmap(8 * (u64)nr), pl.answered = sys_mmap((u64)nr), pl.want = sys_mmap((u64)nr);
+    pl.head = sys_mmap(8 * (u64)nr), pl.ans = sys_mmap(8 * (u64)nr), pl.made = sys_mmap(8 * (u64)nr), pl.answered = sys_mmap((u64)nr), pl.finished = sys_mmap((u64)nr), pl.want = sys_mmap((u64)nr);
     pl.kept = sys_mmap(65536 * sizeof(struct Kept));
     i64 *last = sys_mmap(8 * (u64)nr);
     for (i64 i = 1; i < pl.nev; i++) {
@@ -1034,6 +1051,7 @@ static void play_start(Str *log) {
             pl.ans[e->run] = i;
             continue;
         }
+        if (e->kind == K_DONE || e->kind == K_EXIT) pl.finished[e->run] = 1;
         if (e->kind == K_ENV && pl.nenvs < 256) pl.envs[pl.nenvs++] = i;
         if (e->kind == K_FILE) {
             rnum(&in), rnum(&in), rnum(&in), rstr(&in);
@@ -1092,20 +1110,44 @@ static Ev *peek(void) {
     return i ? &pl.ev[i] : 0;
 }
 
+// The recording ended while this run went on: what it asks for now was never written down. One thread: nothing else came
+// after it either. So the playback ends here, and nothing is made up.
+extern void (*rt_tx_undo)(void); // web.c
+static _Noreturn void cut(void) {
+    Buf b = {0};
+    buf_c(&b, "{");
+    say_num(&b, "cut", rec_run - 1);
+    buf_c(&b, "}");
+    say(&b);
+    if (rt_tx_undo) rt_tx_undo();
+    pl.at = pl.end, pl.ended = true;
+    rec_finish(), sys_exit(0);
+}
+
+static void cut_loose(void) { // another program may ask for more than the recorded one: only behind its last event it is the end
+    if (pl.finished[rec_run]) return;
+    for (i64 i = pl.head[rec_run]; i; i = pl.ev[i].next)
+        if (!pl.ev[i].used) return;
+    cut();
+}
+
 // The next event of the run, which must be of this kind; in loose mode the next of the kind, if there is one. 0: none.
-// (Every run ends with an event of its own. If there is none any more, the recording ended before the run did, and what
-// the run asks for from here on was never recorded.)
+// (Every run ends with an event of its own.)
 static Ev *take(int kind) {
     if (!rec_run) return 0;
     if (!pl.loose) {
         Ev *e = peek();
         if (e && e->kind == kind) return pl.head[rec_run] = e->next, e;
-        if (!e) return 0;
+        if (!e) {
+            if (kind != K_DONE && !pl.finished[rec_run]) cut();
+            return 0;
+        }
         play_differs(rec_run, rt_sprintf("the program %c here; when it was recorded it %c", kind_name(kind), kind_name(e->kind)));
     }
     while (pl.head[rec_run] && pl.ev[pl.head[rec_run]].used) pl.head[rec_run] = pl.ev[pl.head[rec_run]].next;
     for (i64 i = pl.head[rec_run]; i; i = pl.ev[i].next)
         if (!pl.ev[i].used && pl.ev[i].kind == kind) return pl.ev[i].used = true, &pl.ev[i];
+    if (kind != K_DONE) cut_loose();
     return 0;
 }
 
@@ -1119,12 +1161,28 @@ static void missing(Str *what) { // loose mode: the program asks for something t
 
 // --- values ---
 
+static bool turns(Ev *e) { // is this the call at which the clock had gone on?
+    if (e && e->kind == K_TIME) {
+        In in = in_of(e);
+        rnum(&in);
+        if (pl.same >= (i64)rnum(&in)) return pl.same = 0, true;
+    }
+    return pl.same++, false;
+}
+
 void rec_time(i64 *s, i64 *ns) {
     if (rec_on == REC_WRITE) {
         i64 ms = *s * 1000 + *ns / 1000000;
-        if (ms == w.told) return;
+        if (ms == w.told) {
+            w.same++;
+            return;
+        }
         w.told = ms;
-        event(K_TIME, (u64)ms, true);
+        if (!begin(K_TIME)) return;
+        Small b = {0};
+        num(&b, (u64)ms), num(&b, (u64)w.same); // so many calls before this one still got the time before
+        put_small(&b), end();
+        w.same = 0;
         return;
     }
     if (rec_on != REC_PLAY) return;
@@ -1133,12 +1191,14 @@ void rec_time(i64 *s, i64 *ns) {
         // A loop that waits for it to go on gets that after a while.
         if (++pl.reads > 10000) pl.ms++;
         if (rec_run == 1) {
-            Ev *e = take(K_TIME);
-            if (e) pl.ms = e->ms;
+            Ev *e = 0;
+            for (i64 i = pl.head[rec_run]; i && !e; i = pl.ev[i].next)
+                if (!pl.ev[i].used && pl.ev[i].kind == K_TIME) e = &pl.ev[i];
+            if (turns(e)) e->used = true, pl.ms = e->ms;
         }
     } else {
         Ev *e = peek();
-        if (e && e->kind == K_TIME) pl.head[rec_run] = e->next, pl.ms = e->ms;
+        if (turns(e)) pl.head[rec_run] = e->next, pl.ms = e->ms;
     }
     *s = pl.ms / 1000, *ns = pl.ms % 1000 * 1000000;
 }
@@ -1191,7 +1251,7 @@ Str *rec_token(i64 n) {
     if (rec_on != REC_PLAY || n < 0) return 0;
     Str *s = rec_known(REC_TOKEN);
     if (s && s->len == n) return s;
-    // Made up, but the same in every playback: for a run that goes on behind the recording, or another program.
+    // Made up, but the same in every playback: for another program.
     u8 *q;
     Str *out = str_buf(n, &q);
     u64 h = mix((u64)rec_run, (u64)pl.made[rec_run]++);
@@ -1237,6 +1297,12 @@ void rec_bytes(u8 *p, i64 n) {
 
 // --- the environment ---
 
+static bool setting(Str *v) { // PASSWORD_MIN_LENGTH=8, PASSWORD_LOGIN=true: the program works with it, and it is no password
+    bool digits = true;
+    for (i64 i = 0; i < v->len; i++) digits &= (v->p[i] >= '0' && v->p[i] <= '9') || v->p[i] == '.';
+    return digits || strEq(v, S("true")) || strEq(v, S("false")) || strEq(v, S("yes")) || strEq(v, S("no")) || strEq(v, S("on")) || strEq(v, S("off"));
+}
+
 void rec_env_put(Str *name, Str *v) {
     if (rec_on != REC_WRITE) return;
     u64 h = hash_str(name);
@@ -1246,9 +1312,12 @@ void rec_env_put(Str *name, Str *v) {
     if (!begin(K_ENV)) return;
     put_str(name);
     if (v) {
-        if (secret_name(name->p, name->len)) {
-            v = str_new(v->p, v->len);
-            mask((u8 *)v->p, v->len, ' '), w.secret_env = true;
+        if (secret_name(name->p, name->len) && (ends_secret(name->p, name->len) || !setting(v))) {
+            u8 *q; // (str_new shares texts of one character)
+            Str *m = str_buf(v->len, &q);
+            memcpy(q, v->p, (size_t)v->len);
+            mask(q, v->len, ' '), w.secret_env = true;
+            v = m;
         }
         put_str(v);
     }
@@ -1340,6 +1409,7 @@ bool rec_file(int op, Str *path, Str *text, u64 *result) {
             rnum(&in), rnum(&in);
             if (was == op && strEq(rstr(&in), path)) e = &pl.ev[i], e->used = true;
         }
+        if (!e) cut_loose();
     }
     if (text && pl.nkept < 60000) { // a later read may give it back
         u8 *p = sys_mmap((u64)text->len + 1);
@@ -1396,7 +1466,7 @@ static Ev *wait_for(int kind) {
     } else if (!e) {
         rec_finish(), sys_exit(0);
     } else {
-        pl.ms = e->ms;
+        pl.ms = e->ms, pl.same = 0;
     }
     if (pl.loose) e->used = true;
     else pl.head[rec_run] = e->next;
@@ -1421,11 +1491,11 @@ static Response *play_fetch(Str *url, Str *method, Str *body) {
     Ev *e = 0;
     if (!pl.loose) {
         e = take(K_ASK);
-        if (!e) play_yield(); // the recording ends here; nothing comes any more
     } else { // the same question first, then none
         for (i64 i = pl.head[rec_run]; i && !e; i = pl.ev[i].next)
             if (!pl.ev[i].used && pl.ev[i].kind == K_ASK && word(pl.ev[i].p) == h) e = &pl.ev[i], e->used = true;
         if (!e) {
+            cut_loose();
             missing(what);
             fail(rt_cat(what, S(": this answer is not in the recording")));
         }
@@ -1439,6 +1509,8 @@ static Response *play_fetch(Str *url, Str *method, Str *body) {
             if (pl.ev[i].kind == K_GOT) pl.ev[i].used = true;
     e = wait_for(K_GOT);
     if (!e) {
+        if (rec_run > 1 && !pl.finished[rec_run])
+            for (;;) play_yield(); // it still waited when the recording ended
         missing(what);
         fail(rt_cat(what, S(": this answer is not in the recording")));
     }
@@ -1771,7 +1843,7 @@ void play_next(PlayStep *s) {
         case K_EVERY:
         case K_GOT:
         case K_STEP:
-            pl.ms = e->ms, pl.reads = 0, pl.sent_n = 0;
+            pl.ms = e->ms, pl.reads = 0, pl.same = 0, pl.sent_n = 0;
             if (!known) continue;
             rnum(&in), rnum(&in);
             s->run = e->run;

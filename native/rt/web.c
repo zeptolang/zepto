@@ -2791,7 +2791,7 @@ static bool flush_conn(Conn *c) {
     if (c->poll_w && c->t0) c->t0 = now_s(), c->deadline = c->t0 + (c->body_wait ? 60 : 10); // the next request is read from now on
     c->out.n = 0, c->sent = 0;
     if (c->out.cap > 1 << 16) c->out = (Buf){0};
-    if (c->poll_w) poll_conn(c, c->poll_r || (!c->eof && !c->active), false, false);
+    if (c->poll_w) poll_conn(c, c->poll_r || !c->active, false, false); // on_read may have left it alone
     if (c->qhead || c->active) return true; // never close/linger while queued answers or active coroutine remain
     if (c->closing && c->drain && !c->eof) return true; // the rest of the body first
     if (c->closing && c->waitclose) { // shut the writing side, read nothing more, close after 500 ms
@@ -2982,7 +2982,10 @@ static void on_read(Conn *c) {
     i64 total_read = 0;
     for (;;) {
         if (c->closed || c->active) return;
-        if ((c->closing || c->stop_read) && !c->drain) break;
+        if ((c->closing || c->stop_read) && !c->drain) {
+            if (c->poll_w) poll_conn(c, false, true, false); // what still comes would wake the loop until the client reads
+            break;
+        }
         i64 want;
         if (c->drain && !c->chd) {
             if (c->drain < 4096) want = 4096;
@@ -3018,6 +3021,7 @@ static void on_read(Conn *c) {
         if (r <= 0) {
             c->eof = true;
             work(c);
+            if (c->poll_w && !c->active && !c->linger) poll_conn(c, false, true, false); // so would the end of what it sends
             break;
         }
         total_read += r;

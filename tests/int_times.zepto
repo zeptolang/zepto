@@ -1,0 +1,14 @@
+fn n() -> int { print("n"); return 2 }
+fn s() -> str { print("s"); return "ab" }
+fn main() {
+    print(7 * "ab", 0 * "x", -1 * "x", "ab" * 2)
+    let xs = [1, 2]
+    print(2 * xs, xs * 2, 0 * xs, 3 * ["a"])
+    let i = 3
+    print(i * "é", n() * s())
+    let h: Html = html"<b>x</b>"
+    let y = "<i>"
+    print(h + h, h + html"{y}")
+    let g = h
+    print(g + g + g)
+}

@@ -67,7 +67,7 @@ typedef struct McCtl {
     u64 epoch __attribute__((aligned(128)));
     i64 seq, ticket;
     u64 txno;
-    i64 ntables, nworkers;
+    i64 ntables, nworkers, first; // first: the process that was started, which keeps the journal
     TRoot *work;
     u64 *want; // indexes that readers missed
     u32 want_any;
@@ -458,26 +458,61 @@ static bool cur_next(Cur *c, BK *k) {
 
 int __ulock_wait(u32 op, void *p, u64 v, u32 us);
 int __ulock_wake(u32 op, void *p, u64 v);
+int usleep(unsigned us);
 
-void mc_orphan(void) { // the journal process is gone: nothing can be stored any more
-    if (mc_me >= 0 && sys_call(173, 39, 0, 0, 0, 0, 0, 0) == 1) sys_exit(1);
+// The journal process is gone: nothing can be stored any more. (Its parent need not be process 1: in a container the
+// service itself may be that, and elsewhere another process may take the orphans.)
+void mc_orphan(void) {
+    if (mc_me >= 0 && sys_call(173, 39, 0, 0, 0, 0, 0, 0) != M->first) sys_exit(1);
 }
 
+// Sleeps while *p is v, at most about a second. The word lies in memory that processes share, so on Linux the futex is
+// not a "private" one.
 static void mc_wait(u32 *p, u32 v) {
 #ifdef __APPLE__
     if (__ulock_wait(3, p, v, 1000000) < 0) mc_orphan();
 #else
-    sys_linux(98, (i64)p, 0, v, 0, 0, 0);
+    i64 ts[2] = {1, 0};
+    if (sys_linux(98, (i64)p, 0, v, (i64)ts, 0, 0) == -110) mc_orphan(); // FUTEX_WAIT, ETIMEDOUT
+#endif
+}
+
+static void mc_wake(u32 *p) { // one of those that wait
+#ifdef __APPLE__
+    __ulock_wake(3, p, 0);
+#else
+    sys_linux(98, (i64)p, 1, 1, 0, 0, 0); // FUTEX_WAKE
+#endif
+}
+
+void mc_nap(i64 us) {
+#ifdef __APPLE__
+    usleep((unsigned)us);
+#else
+    i64 ts[2] = {us / 1000000, us % 1000000 * 1000};
+    sys_linux(101, (i64)ts, 0, 0, 0, 0, 0); // nanosleep
 #endif
 }
 
 // How long the lock was held, for the numbers in the design: a histogram in steps of 50 ns.
 static u64 mc_t0;
+i64 rt_now(void);
+static inline void mc_relax(void) { // between two looks at the lock
+#ifdef __x86_64__
+    __asm__ volatile("pause");
+#else
+    __asm__ volatile("isb");
+#endif
+}
 static inline u64 mc_clock(void) { // ns
+#ifdef __x86_64__
+    return (u64)rt_now();
+#else
     u64 t, f;
     __asm__ volatile("mrs %0, cntvct_el0" : "=r"(t));
     __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(f));
-    return (u64)((unsigned __int128)t * 1000000000 / f);
+    return t / f * 1000000000 + t % f * 1000000000 / f;
+#endif
 }
 
 Str *mc_holds(void) {
@@ -497,7 +532,7 @@ void mc_lock(void) {
     for (i64 i = 0; i < 400; i++) {
         z = 0;
         if (!__atomic_load_n(l, __ATOMIC_RELAXED) && __atomic_compare_exchange_n(l, &z, 1, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) goto have;
-        __asm__ volatile("isb");
+        mc_relax();
     }
     while (__atomic_exchange_n(l, 2, __ATOMIC_ACQUIRE)) mc_wait(l, 2);
 have:
@@ -512,21 +547,13 @@ void mc_unlock(void) {
         u64 k = (mc_clock() - mc_t0) / HOLD_NS;
         M->hold[k < HOLDS ? k : HOLDS - 1]++; // under the lock
     }
-    if (__atomic_exchange_n(&M->lock, 0, __ATOMIC_RELEASE) == 2) {
-#ifdef __APPLE__
-        __ulock_wake(3, &M->lock, 0);
-#else
-        sys_linux(98, (i64)&M->lock, 1, 1, 0, 0, 0);
-#endif
-    }
+    if (__atomic_exchange_n(&M->lock, 0, __ATOMIC_RELEASE) == 2) mc_wake(&M->lock);
 }
-
-int usleep(unsigned);
 
 static void mc_need(void) {
     if (mc_mode != 2 || mc_locked) return;
     mc_lock();
-    while (M->jn > (i64)MC_JB / 2) mc_unlock(), usleep(100), mc_lock();
+    while (M->jn > (i64)MC_JB / 2) mc_unlock(), mc_nap(100), mc_lock();
 }
 
 struct TryFrame;
@@ -1187,6 +1214,7 @@ void mc_open(i64 workers) {
     str_new((const u8 *)"a", 1); // the texts of one character are made at the first use too (str.c)
     static const Desc word = {K_STR, 0};
     rt_hash((Desc *)&word, (u64)S("seed")); // the seed of the hashes is made at the first use: before the workers part
+    M->first = sys_call(172, 20, 0, 0, 0, 0, 0, 0); // getpid
     M->epoch = 1, M->ntables = program->ntables, M->nworkers = workers;
     M->jb[0] = mc_pages(MC_JB >> 16), M->jb[1] = mc_pages(MC_JB >> 16);
     M->rcap = 1 << 12, M->ring = mc_raw(M->rcap * sizeof(Ret));

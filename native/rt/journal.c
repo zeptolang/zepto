@@ -111,7 +111,7 @@ i64 sys_rename(const char *from, const char *to) {
 // Experiment (mc-proto): with ZEPTO_SYNC_US=N an fsync takes N microseconds and asks no disk, as proto/fakesync.c does
 // for the Go build. Only for timing: data is not safe then.
 extern char **rt_envp;
-int usleep(unsigned us);
+void mc_nap(i64 us);
 i64 mc_sync(i64 fd) {
     static i64 us = -2;
     if (us == -2) {
@@ -123,7 +123,7 @@ i64 mc_sync(i64 fd) {
             }
     }
     if (us < 0) return sys_fsync(fd);
-    if (us > 0) usleep((unsigned)us);
+    if (us > 0) mc_nap(us);
     return 0;
 }
 

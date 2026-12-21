@@ -13,12 +13,12 @@
     X(34, 258, mkdirat) X(35, 263, unlinkat) X(38, 264, renameat) X(46, 77, ftruncate) X(53, 268, fchmodat) X(56, 257, openat) \
     X(57, 3, close) X(59, 293, pipe2) X(61, 217, getdents64) X(62, 8, lseek) X(63, 0, read) X(64, 1, write) X(65, 19, readv) \
     X(66, 20, writev) X(67, 17, pread64) X(68, 18, pwrite64) X(73, 271, ppoll) X(74, 289, signalfd4) X(78, 267, readlinkat) X(79, 262, newfstatat) \
-    X(80, 5, fstat) X(82, 74, fsync) X(83, 75, fdatasync) X(93, 60, exit) X(94, 231, exit_group) X(101, 35, nanosleep) \
+    X(80, 5, fstat) X(82, 74, fsync) X(83, 75, fdatasync) X(93, 60, exit) X(94, 231, exit_group) X(98, 202, futex) X(101, 35, nanosleep) \
     X(103, 38, setitimer) X(113, 228, clock_gettime) X(129, 62, kill) X(132, 131, sigaltstack) X(134, 13, rt_sigaction) X(135, 14, rt_sigprocmask) \
-    X(139, 15, rt_sigreturn) X(167, 157, prctl) X(172, 39, getpid) X(174, 102, getuid) X(198, 41, socket) X(200, 49, bind) X(201, 50, listen) \
+    X(139, 15, rt_sigreturn) X(167, 157, prctl) X(172, 39, getpid) X(173, 110, getppid) X(174, 102, getuid) X(198, 41, socket) X(200, 49, bind) X(201, 50, listen) \
     X(203, 42, connect) X(204, 51, getsockname) X(205, 52, getpeername) X(206, 44, sendto) X(207, 45, recvfrom) X(208, 54, setsockopt) \
-    X(209, 55, getsockopt) X(210, 48, shutdown) X(215, 11, munmap) X(221, 59, execve) X(222, 9, mmap) X(226, 10, mprotect) X(233, 28, madvise) \
-    X(242, 288, accept4) X(276, 316, renameat2) X(278, 318, getrandom)
+    X(209, 55, getsockopt) X(210, 48, shutdown) X(215, 11, munmap) X(220, 56, clone) X(221, 59, execve) X(222, 9, mmap) X(226, 10, mprotect) X(233, 28, madvise) \
+    X(242, 288, accept4) X(260, 61, wait4) X(276, 316, renameat2) X(278, 318, getrandom)
 
 static inline __attribute__((always_inline)) i64 sys_x86_number(i64 arm64) {
     switch (arm64) {

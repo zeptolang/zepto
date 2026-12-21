@@ -3290,6 +3290,8 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
             if (pids[i] < 0) failc("no process");
             if (pids[i] == 0) {
                 mc_me = i;
+                if (L) sc(167, 0, 1, 9, 0, 0, 0, 0); // PR_SET_PDEATHSIG: ends with the journal process, whatever it does
+                mc_orphan(); // if that was already too late
                 break;
             }
         }

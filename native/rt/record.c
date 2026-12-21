@@ -1265,8 +1265,11 @@ void rec_time(i64 *s, i64 *ns) {
         if (++pl.reads > 10000) pl.ms++;
         if (rec_run == 1 || pl.clock) {
             Ev *e = 0;
-            for (i64 i = pl.head[rec_run]; i && !e; i = pl.ev[i].next)
-                if (!pl.ev[i].used && pl.ev[i].kind == K_TIME) e = &pl.ev[i];
+            for (i64 i = pl.head[rec_run]; i && !e; i = pl.ev[i].next) {
+                if (pl.ev[i].used) continue;
+                if (pl.ev[i].kind == K_STEP || pl.ev[i].kind == K_GOT) break; // what comes behind its next pause is still to come
+                if (pl.ev[i].kind == K_TIME) e = &pl.ev[i];
+            }
             if (turns(e)) e->used = true, pl.ms = e->ms;
         }
     } else {

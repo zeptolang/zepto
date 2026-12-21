@@ -177,7 +177,8 @@ type Module struct {
 	Data    []byte         // constants: string literals, type descriptions
 	DataSym map[string]int // name -> offset in Data
 	DataRel []DataRel
-	BSS     int // bytes of zeroed memory for global variables, addressed as "bss" + offset
+	TLS     bool // the program uses fetch: the TLS blob goes into the file, and the data "$tls" names it
+	BSS     int  // bytes of zeroed memory for global variables, addressed as "bss" + offset
 	Main    string
 	Init    string
 	Files   []string // the names of the files of the program, as the lines of runtime errors give them
@@ -272,4 +273,17 @@ func (f *Func) String() string {
 		}
 	}
 	return s.String()
+}
+
+// UseTLS makes the data "$tls" (struct TlsLink in rt/tls.h: the address of the blob, dlopen, dlsym).
+func (m *Module) UseTLS() {
+	if m.TLS {
+		return
+	}
+	m.TLS = true
+	if m.DataSym == nil {
+		m.DataSym = map[string]int{}
+	}
+	m.DataSym["$tls"] = m.DataSym[m.AddData(make([]byte, 24))]
+	m.DataRel = append(m.DataRel, DataRel{Off: m.DataSym["$tls"], Sym: "$tlsimage"})
 }

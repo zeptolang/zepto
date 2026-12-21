@@ -1,0 +1,50 @@
+# fake_fetch as the Go build has it: `zepto test` prints the lines that `harness fakes` must print too (run.sh).
+fn show(url: str) {
+    try {
+        let r = fetch(url, timeout=1.0)
+        print(r.status, r.type, r.body, r.headers)
+    } catch e {
+        print(e)
+    }
+}
+
+test "fakes" {
+    fake_fetch("https://a.test/", Response("a"))
+    fake_fetch("https://a.test/long", Response("long", status=503, type="x/y", headers={"x-a": "1", "content-TYPE": "z", "X A": "2", "X-A": "3"}))
+    fake_fetch("http", Response("any"))
+    show("https://a.test/")
+    show("https://a.test/lon")
+    show("https://a.test/long")
+    show("https://a.test/longer?q=1")
+    show("https://b.test/")
+    show("ftp://u:p@B.test:81/x?y#z")
+    show("nonsense")
+    show("")
+    show("x://a b/")
+    show("x://h:/\"")
+    fake_fetch("https://a.test/", Response("again"))
+    show("https://a.test/")
+    fake_fetch("", Response("", status=204))
+    show("nonsense")
+    let r = fetch("https://a.test/long")
+    r.headers["X-A"] = "changed"
+    r.body = "changed"
+    show("https://a.test/long")
+    try {
+        fetch("https://a.test/", timeout=0.0)
+    } catch e {
+        print(e)
+    }
+}
+
+test "forgotten" {
+    show("https://a.test/")
+}
+
+fn main() {
+    try {
+        fake_fetch("x", Response("x"))
+    } catch e {
+        print(e)
+    }
+}

@@ -4,6 +4,7 @@
 // runs those that change something. Responses are written as net/http writes them: the headers of
 // the route sorted, then Date, Content-Length or chunks of 2,048 bytes, Connection.
 #include "desc.h"
+#include "fetch.h"
 #include "rt.h"
 #include "strings.h"
 #include "sys.h"
@@ -62,6 +63,7 @@ void (*rt_data_open)(Str *dir);
 void (*rt_data_close)(void);
 i64 (*rt_tx_commit)(void);
 void (*rt_tx_undo)(void);
+bool (*rt_tx_changed)(void);
 i64 (*rt_data_sync)(void);
 bool (*rt_data_lost)(i64 no);
 i64 (*rt_data_losses)(void);
@@ -1145,6 +1147,8 @@ static void wait_unreg(WaitSlot *ws) {
     ws->added = 0;
     ws->active = false;
 }
+
+static i64 web_fetch_changed(void) { return coro_cur != 0 && rt_tx_changed && rt_tx_changed(); }
 
 static i64 web_wait(FdWait *w, i64 n, i64 ms) {
     Coro *co = coro_cur;
@@ -2983,7 +2987,9 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
     main_gc_stack.saved_sp = 0;
     rt_gc_stack_add(&main_gc_stack);
     i64 (*saved_wait_loop)(FdWait *, i64, i64) = rt_wait_loop;
+    i64 (*saved_fetch_changed)(void) = rt_fetch_changed;
     rt_wait_loop = web_wait;
+    rt_fetch_changed = web_fetch_changed;
     i64 stop_at_ns = 0;
     for (;;) {
         i64 now_ns = rt_now();
@@ -3177,6 +3183,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
     if (poll_fd >= 0) sclose(poll_fd), poll_fd = -1;
     while (pool_n > 0) sys_munmap(stack_pool[--pool_n], CORO_STACK_SIZE);
     rt_wait_loop = saved_wait_loop;
+    rt_fetch_changed = saved_fetch_changed;
     rt_gc_stack_del(&main_gc_stack);
     if (rt_data_close) rt_data_close();
 }

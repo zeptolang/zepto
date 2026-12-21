@@ -15,6 +15,38 @@ import (
 //go:embed rt/rt_arm64.elf
 var rtARM64 []byte
 
+// The TLS blob for fetch, from tls/build.sh: an image of the same shape, with relocations of its own that
+// the runtime applies at the first https request (rt/tls.c).
+//
+//go:embed rt/tls_arm64.elf
+var tlsARM64 []byte
+
+type tlsImage struct {
+	text, data []byte // the two parts of the file
+	dataAt     uint64 // the address of data, with text at 0
+	memEnd     uint64 // the end of data with its zero bytes
+}
+
+func loadTLS() (*tlsImage, error) {
+	f, err := elf.NewFile(bytes.NewReader(tlsARM64))
+	if err != nil {
+		return nil, err
+	}
+	t := &tlsImage{}
+	for _, p := range f.Progs {
+		if p.Type != elf.PT_LOAD {
+			continue
+		}
+		b := tlsARM64[p.Off : p.Off+p.Filesz]
+		if p.Flags&elf.PF_W != 0 {
+			t.data, t.dataAt, t.memEnd = b, p.Vaddr, p.Vaddr+p.Memsz
+		} else {
+			t.text = b
+		}
+	}
+	return t, nil
+}
+
 type rtImage struct {
 	file      []byte // the bytes of the loadable part
 	syms      map[string]uint64
@@ -121,6 +153,7 @@ type layout struct {
 	text        uint64
 	data        uint64
 	bss, bssEnd uint64 // the zeroed globals
+	tls         uint64 // offset 0 of the TLS blob
 }
 
 // startStub is the entry point: it calls rt_start(argc, argv, envp, &info) with a ProgInfo on the stack.
@@ -231,6 +264,8 @@ func (p *program) link(rt *rtImage, l layout) ([]byte, error) {
 			return l.rt + rt.dataEnd, nil
 		case "$text":
 			return l.text, nil
+		case "$tlsimage":
+			return l.tls, nil
 		}
 		if at, ok := p.fnAt[sym]; ok {
 			return l.text + uint64(at)*4, nil
@@ -295,7 +330,18 @@ func buildELF(p *program, rt *rtImage) ([]byte, error) {
 	dataAddr := alignUp(textAddr+textSize, pageSize) + dataOff%pageSize
 	bssAddr := alignUp(dataAddr+uint64(len(p.m.Data)), 16)
 	bssEnd := bssAddr + alignUp(uint64(p.m.BSS), 16)
-	data, err := p.link(rt, layout{base, textAddr, dataAddr, bssAddr, bssEnd})
+	// The blob starts at a multiple of 4 KB in the file and in memory, at the same place of a 64 KB page.
+	var tls *tlsImage
+	var tlsOff, tlsAddr uint64
+	if p.m.TLS {
+		var err error
+		if tls, err = loadTLS(); err != nil {
+			return nil, err
+		}
+		tlsOff = alignUp(dataOff+uint64(len(p.m.Data)), 0x1000)
+		tlsAddr = alignUp(bssEnd, pageSize) + tlsOff%pageSize
+	}
+	data, err := p.link(rt, layout{base, textAddr, dataAddr, bssAddr, bssEnd, tlsAddr})
 	if err != nil {
 		return nil, err
 	}
@@ -305,7 +351,11 @@ func buildELF(p *program, rt *rtImage) ([]byte, error) {
 		binary.LittleEndian.PutUint32(out[textOff+uint64(i)*4:], w)
 	}
 	out = append(out, data...)
-	// The ELF header and five program headers must fit before the code of the runtime.
+	if tls != nil {
+		out = append(out, make([]byte, tlsOff-uint64(len(out)))...)
+		out = append(append(out, tls.text...), tls.data...)
+	}
+	// The ELF header and five to seven program headers must fit before the code of the runtime.
 	type phdr struct {
 		typ, flags                              uint32
 		off, vaddr, paddr, filesz, memsz, align uint64
@@ -316,6 +366,11 @@ func buildELF(p *program, rt *rtImage) ([]byte, error) {
 		{1, 5, textOff, textAddr, textAddr, textSize, textSize, pageSize},
 		{1, 6, dataOff, dataAddr, dataAddr, uint64(len(data)), bssEnd - dataAddr, pageSize},
 		{0x6474e551, 6, 0, 0, 0, 0, 0, 16}, // PT_GNU_STACK: the stack is not executable
+	}
+	if tls != nil {
+		n, d := uint64(len(tls.text)), uint64(len(tls.data))
+		hs = append(hs, phdr{1, 5, tlsOff, tlsAddr, tlsAddr, n, n, pageSize},
+			phdr{1, 6, tlsOff + n, tlsAddr + tls.dataAt, tlsAddr + tls.dataAt, d, tls.memEnd - tls.dataAt, pageSize})
 	}
 	head := make([]byte, 64+56*len(hs))
 	if uint64(len(head)) > 0x400 || rt.textStart < 0x400 {

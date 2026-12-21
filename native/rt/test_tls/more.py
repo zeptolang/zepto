@@ -1,0 +1,215 @@
+"""more.py SERVER BLOB HARNESS [only=NAME,..] [damage=N] [loop=N]: what a list of cases cannot show."""
+import collections, concurrent.futures, hashlib, os, socket, subprocess, sys, time
+from common import Server, ask, request
+
+opts = dict(a.split("=") for a in sys.argv[4:])
+server, blob, harness = [os.path.abspath(a) for a in sys.argv[1:4]]
+only = opts["only"].split(",") if "only" in opts else None
+failed = []
+s = Server(server)
+
+
+def check(name, ok, text):
+    print("%-12s %s  %s" % (name, "ok    " if ok else "FAILED", text))
+    if not ok:
+        failed.append(name)
+
+
+def run(*args, env=None, **kw):
+    r = subprocess.run([harness, blob, *map(str, args)], capture_output=True, text=True, env=env or s.env, **kw)
+    return r.returncode, (r.stdout + r.stderr).strip()
+
+
+def damage():
+    """Every connection gets one damage at a random place. Never a wrong body, never a crash."""
+    n = int(opts.get("damage", 20000))
+    body = b"0123456789abcdef" * 20
+    t = time.time()
+    line = request("https://localhost:%d/" % s.port("=damage"), timeout="5", close=True)
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        parts = pool.map(lambda i: ask([harness, blob, "cases"], [line] * (n // 8), s.env), range(8))
+        got = [a for part in parts for a in part]
+    n = n // 8 * 8
+    texts = collections.Counter(a[1].split(": ", 1)[1].split(" (")[0].split("->")[0].split(" 127")[0] if a[0] == "ERR" else "OK" for a in got)
+    wrong = [a for a in got if a[0] == "OK" and a[2] != body]
+    silent = sum(v for k, v in texts.items() if k.startswith("no answer"))
+    check("damage", len(got) == n and not wrong and texts["OK"] < n / 2, "%d runs in %.0f s: %d whole, %d refused, %d silent, %d wrong" % (n, time.time() - t, texts["OK"], n - texts["OK"], silent, len(wrong)))
+    for k, v in texts.most_common():
+        print("      %6d %s" % (v, k))
+
+
+def many():
+    code, text = run("many", s.port("=many"), 100, 900)
+    check("many", code == 0 and "MANY OK" in text, text.replace("\n", " "))
+
+
+def upload():
+    """Bodies of many sizes; the second server has small buffers and starts to read late, so the client has to wait in
+    the middle of a record."""
+    sizes = [1, 16383, 16384, 16385, 100000] + [3000000]
+    for name in ("=sum", "=slow-sum"):
+        if name == "=slow-sum": # with such small buffers Linux takes seconds for a megabyte, for Go's client too
+            sizes[-1] = 200000
+        bodies = ["".join(chr(97 + (i * i + n) % 26) for i in range(1000)) * (n // 1000 + 1) for n in sizes]
+        bodies = [b[:n] for b, n in zip(bodies, sizes)]
+        got = ask([harness, blob, "cases"], [request("https://localhost:%d/sum" % s.port(name), "POST", b, "10") for b in bodies], s.env)
+        good = [a[0] == "OK" and a[2].decode() == "%d %s" % (len(b), hashlib.sha256(b.encode()).hexdigest()) for a, b in zip(got, bodies)]
+        check("upload", all(good) and len(good) == len(sizes), "%s: %d of %d bodies arrived whole%s" % (name[1:], sum(good), len(sizes), "" if all(good) else ", " + str([a[1] for a in got if a[0] == "ERR"])[:200]))
+
+
+def push():
+    got = [run("push", "127.0.0.1", "localhost", s.port("=slow-sum"), 200000 + 1500 * i) for i in range(12)]
+    good = sum(c == 0 and t == "HTTP/1.1 200 OK" for c, t in got)
+    check("push", good == 12, "%d of 12 bodies through a small socket are answered" % good)
+
+
+def echo():
+    code, text = run("echo", "127.0.0.1", "localhost", s.port("=echo"), 20)
+    check("echo", code == 0 and "ECHO OK" in text, text[-300:].replace("\n", " "))
+
+
+def hold():
+    code, text = run("hold", "127.0.0.1", "localhost", s.port("good"), 200)
+    check("hold", code == 0 and "HOLD OK" in text and "after closing 256 KB" in text, text.replace("\n", " "))
+
+
+def loop():
+    n = int(opts.get("loop", 10000))
+    for name, close in (("good", 1), ("expired", 1), ("good", 0)): # a connection that works, one that is refused, one that is kept
+        code, text = run("loop", "https://localhost:%d/" % s.port(name), n, close)
+        check("loop " + name + ("" if close else " kept"), code == 0 and "LOOP OK" in text, "")
+        print("      " + text.replace("\n", "\n      "))
+
+
+def raw():
+    """Without HTTP: what the four functions of Wire say at the end of a connection."""
+    for name, want in [("end-cut-no-length", "a cut"), ("end-orderly", "an orderly end")]:
+        for v in ("-1.2", "-1.3"):
+            code, text = run("raw", "127.0.0.1", "localhost", s.port(name + v))
+            check("raw", want in text and "library: 1 heaps" in text, "%s: %s" % (name + v, text.replace("\n", ", ")))
+
+
+def openssl():
+    """What Go's server cannot do: change keys, and ask for a new handshake in the middle (TLS 1.2)."""
+    pem = s.dir + "/localhost.pem"
+    for what, args, commands, want in [
+        ("key update", ["-tls1_3"], ["k", "K", "K", "k"], "cut|orderly|silence"),
+        ("new handshake", ["-tls1_2"], ["r"], "cut|orderly|silence|rules|refuses"),
+    ]:
+        port = 20000 + os.getpid() % 20000
+        p = subprocess.Popen(["openssl", "s_server", "-accept", "127.0.0.1:%d" % port, "-cert", pem, "-key", pem, *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        while b"ACCEPT" not in p.stdout.readline():
+            pass
+        h = subprocess.Popen([harness, blob, "raw", "127.0.0.1", "localhost", str(port)], stdout=subprocess.PIPE, text=True, env=s.env)
+        time.sleep(0.4)
+        sent = 0
+        for c in commands:
+            line = b"x" * 999 + b"\n"
+            p.stdin.write(line)
+            p.stdin.flush()
+            time.sleep(0.05)
+            p.stdin.write(c.encode() + b"\n")
+            p.stdin.flush()
+            time.sleep(0.05)
+            p.stdin.write(line)
+            sent += 2000
+            p.stdin.flush()
+            time.sleep(0.05)
+        p.stdin.write(b"Q\n")
+        p.stdin.flush()
+        text = h.communicate()[0].strip().replace("\n", ", ")
+        p.kill()
+        got = int(text.split()[0])
+        ok = got == sent if what == "key update" else got < sent and "refuses" in text
+        check("openssl", ok, "%s: sent %d, client got %s" % (what, sent, text))
+
+
+def variant(**env):
+    """A harness built from changed sources (build.sh)."""
+    out = s.dir + "/variant"
+    subprocess.run(["sh", os.path.dirname(os.path.abspath(__file__)) + "/build.sh", out], check=True, stderr=subprocess.DEVNULL, env=dict(os.environ, **env))
+    return out
+
+
+def fresh():
+    """The first message of every connection has random numbers of its own."""
+    l = socket.create_server(("127.0.0.1", 0))
+    p = subprocess.Popen([harness, blob, "cases"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True, env=s.env)
+    p.stdin.write((request("https://localhost:%d/" % l.getsockname()[1]) + "\n") * 20)
+    p.stdin.close()
+    seen = set()
+    for _ in range(20):
+        c = l.accept()[0]
+        m = c.recv(5000)
+        c.close()
+        at = m.index(b"\x00\x33", 100) + 4 # the extension key_share
+        seen |= {m[11:43], m[44:76], m[-32:] if b"\x00\x1d\x00\x20" not in m[at:] else m[m.index(b"\x00\x1d\x00\x20", at) + 4:][:32]}
+    l.close()
+    p.wait()
+    weak = [x for x in seen if len(set(x)) < 16]
+    check("fresh", len(seen) == 60 and not weak, "20 connections: %d different random numbers of 60 (client random, session, key)" % len(seen))
+
+
+def norandom():
+    r = subprocess.run([variant(NORANDOM="1"), blob, "cases"], input=request("https://localhost:%d/" % s.port("good")) + "\n", capture_output=True, text=True, env=s.env)
+    check("norandom", r.returncode == 2 and r.stdout == "" and "no random numbers" in r.stderr, "exit %d, %s" % (r.returncode, r.stderr.strip()))
+
+
+def pem():
+    code, text = run("pem", s.dir + "/ca.pem", s.dir + "/damaged.pem", 3000)
+    check("pem", code == 0 and "PEM OK" in text, text[-300:].replace("\n", " "))
+
+
+def blocked():
+    """One key more in the list."""
+    out = variant(BLOCK=open(s.dir + "/blocked").read())
+    a = ask([out, blob, "cases"], [request("https://localhost:%d/" % s.port(n)) for n in ("blocked-issuer", "good-intermediate")], s.env)
+    check("blocked", a[0][0] == "ERR" and "blocked" in a[0][1] and a[1][0] == "OK", str(a[0][1]))
+
+
+def roots():
+    """Where the roots come from, and that they are read again."""
+    port = s.port("good")
+    d = s.dir
+    none = dict(s.env, SSL_CERT_FILE=d + "/nothing", SSL_CERT_DIR=d + "/none")
+    line = request("https://localhost:%d/" % port, close=True)
+    a = ask([harness, blob, "cases"], [line], none)[0]
+    check("roots", a[0] == "ERR" and "no root certificates found in SSL_CERT_FILE" in a[1], "no file: " + a[1])
+    open(d + "/empty.pem", "w").write("nothing here\n")
+    a = ask([harness, blob, "cases"], [line], dict(none, SSL_CERT_FILE=d + "/empty.pem"))[0]
+    check("roots", a[0] == "ERR" and "no root certificates found" in a[1], "empty file: " + a[1])
+    os.makedirs(d + "/dir")
+    pem = open(d + "/ca.pem").read()
+    open(d + "/dir/a.pem", "w").write(pem)
+    env = dict(none, SSL_CERT_DIR=d + "/none:" + d + "/dir")
+    a = ask([harness, blob, "cases"], [line], env)[0]
+    check("roots", a[0] == "OK", "a folder, the second of two: " + a[0])
+    # junk around a good certificate
+    first = pem[pem.index("-----BEGIN"):pem.index("-----END CERTIFICATE-----") + 26]
+    junk = "-----BEGIN CERTIFICATE-----\nAAAA\n" + first + "-----BEGIN CERTIFICATE-----\n!!!!\n-----END CERTIFICATE-----\n-----BEGIN CERTIFICATE-----\nMII=\n-----END CERTIFICATE-----\n-----BEGIN CERTIFICATE-----\n"
+    open(d + "/junk.pem", "w").write(junk.replace("\n", "\r\n"))
+    a = ask([harness, blob, "cases"], [line], dict(none, SSL_CERT_FILE=d + "/junk.pem"))[0]
+    check("roots", a[0] == "OK", "between junk, with CRLF: " + a[0])
+    # the file changes while the program runs
+    live = d + "/live.pem"
+    open(live, "w").write(open(d + "/other.pem").read())
+    p = subprocess.Popen([harness, blob, "cases"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=dict(none, SSL_CERT_FILE=live))
+    said = []
+    for text in (None, pem, "broken", open(d + "/other.pem").read()):
+        if text:
+            open(live, "w").write(text)
+            time.sleep(1.1)
+        p.stdin.write(line + "\n")
+        p.stdin.flush()
+        said.append(p.stdout.readline().split(" ")[0])
+    p.stdin.close()
+    p.wait()
+    check("roots", said == ["ERR", "OK", "OK", "ERR"], "unknown, then added, then broken (the old ones stay), then taken out: " + " ".join(said))
+
+
+for f in (fresh, norandom, blocked, roots, pem, raw, openssl, upload, push, echo, hold, many, damage, loop):
+    if not only or f.__name__ in only:
+        f()
+s.stop()
+print("MORE OK" if not failed else "MORE FAILED: " + " ".join(failed))
+sys.exit(bool(failed))

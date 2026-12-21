@@ -43,21 +43,46 @@ func buildMachO(p *program, rt *rtImage) ([]byte, error) {
 	data := alignUp(rtAt+rt.dataEnd, machoPage)
 	bss := alignUp(data+uint64(len(m.Data)), 16)
 	bssEnd := bss + alignUp(uint64(m.BSS), 16)
-	linkedit := max(alignUp(bssEnd, machoPage), data+machoPage) // __DATA is never empty
-	d, err := p.link(rt, layout{machoBase + rtAt, machoBase + machoHead, machoBase + data, machoBase + bss, machoBase + bssEnd})
+	dataEnd := max(alignUp(bssEnd, machoPage), data+machoPage) // __DATA is never empty
+	// The TLS blob follows in two segments of its own, with its parts at their distance.
+	linkedit := dataEnd
+	var tls *tlsImage
+	var tlsText, tlsData uint64 // addresses; tlsText is also where offset 0 of the blob is
+	if m.TLS {
+		var err error
+		if tls, err = loadTLS(); err != nil {
+			return nil, err
+		}
+		tlsText = dataEnd
+		tlsData = (tlsText + tls.dataAt) &^ (machoPage - 1)
+		if tlsData < alignUp(tlsText+uint64(len(tls.text)), machoPage) {
+			return nil, fmt.Errorf("native: the parts of the TLS blob are too close for 16 KB pages")
+		}
+		linkedit = alignUp(tlsText+tls.memEnd, machoPage)
+	}
+	d, err := p.link(rt, layout{machoBase + rtAt, machoBase + machoHead, machoBase + data, machoBase + bss, machoBase + bssEnd, machoBase + tlsText})
 	if err != nil {
 		return nil, err
 	}
 
 	// Every address in the data becomes a DYLD_CHAINED_PTR_64 rebase: the address before the slide in
 	// the low 36 bits, and in bits 51-62 the distance to the next one in the same page, in 4-byte steps.
-	starts := make([]uint16, (linkedit-data)/machoPage)
+	starts := make([]uint16, (dataEnd-data)/machoPage)
 	for i := range starts {
 		starts[i] = 0xffff // DYLD_CHAINED_PTR_START_NONE
 	}
 	offs := make([]int, len(m.DataRel))
 	for i, r := range m.DataRel {
 		offs[i] = r.Off
+	}
+	var imports []string
+	if m.TLS { // the two words after the address of the blob are bound by dyld: bit 63, and the number of the import
+		imports = []string{"_dlopen", "_dlsym"}
+		for i := range imports {
+			off := m.DataSym["$tls"] + 8 + 8*i
+			offs = append(offs, off)
+			binary.LittleEndian.PutUint64(d[off:], 1<<63|uint64(i))
+		}
 	}
 	slices.Sort(offs)
 	for i, off := range offs {
@@ -79,7 +104,15 @@ func buildMachO(p *program, rt *rtImage) ([]byte, error) {
 	rtDataOff := textEnd
 	dataOff := rtDataOff + alignUp(rtFile, machoPage)
 	linkOff := dataOff + alignUp(uint64(len(d)), machoPage)
-	fixups := chainedFixups(5, 3, data, starts)
+	nseg := 5
+	tlsOff, tlsDataOff, tlsDataFile := linkOff, uint64(0), uint64(0)
+	if tls != nil {
+		nseg = 7
+		tlsDataOff = tlsOff + alignUp(uint64(len(tls.text)), machoPage)
+		tlsDataFile = tlsText + tls.dataAt - tlsData + uint64(len(tls.data))
+		linkOff = tlsDataOff + alignUp(tlsDataFile, machoPage)
+	}
+	fixups := chainedFixups(nseg, 3, data, starts, imports)
 	exportsAt := linkOff + uint64(len(fixups))
 	strAt := exportsAt + 8 // an export trie with no exports: an empty root node
 	sigAt := alignUp(strAt+8, 16)
@@ -93,8 +126,12 @@ func buildMachO(p *program, rt *rtImage) ([]byte, error) {
 	c.segment("__TEXT", machoBase, textEnd, 0, textEnd, 5,
 		machoSect{"__text", machoBase + machoHead, rtAt + rt.textEnd - machoHead, machoHead, 0x80000400})
 	c.segment("__RTDATA", machoBase+rtData, data-rtData, rtDataOff, rtFile, 3)
-	c.segment("__DATA", machoBase+data, linkedit-data, dataOff, uint64(len(d)), 3,
+	c.segment("__DATA", machoBase+data, dataEnd-data, dataOff, uint64(len(d)), 3,
 		machoSect{"__data", machoBase + data, uint64(len(d)), uint32(dataOff), 0})
+	if tls != nil {
+		c.segment("__TLSTEXT", machoBase+tlsText, tlsData-tlsText, tlsOff, uint64(len(tls.text)), 5)
+		c.segment("__TLSDATA", machoBase+tlsData, linkedit-tlsData, tlsDataOff, tlsDataFile, 3)
+	}
 	c.segment("__LINKEDIT", machoBase+linkedit, alignUp(end-linkOff, machoPage), linkOff, end-linkOff, 1)
 	c.linkeditData(0x80000034, linkOff, uint64(len(fixups))) // LC_DYLD_CHAINED_FIXUPS
 	c.linkeditData(0x80000033, exportsAt, 8)                 // LC_DYLD_EXPORTS_TRIE
@@ -129,6 +166,10 @@ func buildMachO(p *program, rt *rtImage) ([]byte, error) {
 	copy(out[rtAt+rt.textStart:], rt.file[rt.textStart:rt.textEnd])
 	copy(out[rtDataOff+rtAt+rt.data-rtData:], rt.file[rt.dataOff:])
 	copy(out[dataOff:], d)
+	if tls != nil {
+		copy(out[tlsOff:], tls.text)
+		copy(out[tlsDataOff+tlsText+tls.dataAt-tlsData:], tls.data)
+	}
 	copy(out[linkOff:], fixups)
 	out[strAt] = ' ' // the string table starts with an empty name
 	// The UUID is a hash of the file, so that the same program gives the same file.
@@ -201,9 +242,9 @@ func (c *machoCmds) segment(name string, vmaddr, vmsize, fileoff, filesize uint6
 	}
 }
 
-// chainedFixups is the data of LC_DYLD_CHAINED_FIXUPS: no imports, and rebases only in segment seg
-// (of nseg), which starts at segOff from the header; starts holds the first fixup of each of its pages.
-func chainedFixups(nseg, seg int, segOff uint64, starts []uint16) []byte {
+// chainedFixups is the data of LC_DYLD_CHAINED_FIXUPS: the names imported from libSystem, and fixups only in
+// segment seg (of nseg), which starts at segOff from the header; starts holds the first fixup of each of its pages.
+func chainedFixups(nseg, seg int, segOff uint64, starts []uint16, imports []string) []byte {
 	le := binary.LittleEndian
 	b := make([]byte, 32) // dyld_chained_fixups_header, padded to 8
 	img := len(b)         // dyld_chained_starts_in_image
@@ -225,10 +266,22 @@ func chainedFixups(nseg, seg int, segOff uint64, starts []uint16) []byte {
 	for len(b)%8 != 0 {
 		b = append(b, 0)
 	}
-	le.PutUint32(b[4:], uint32(img))     // starts_offset
-	le.PutUint32(b[8:], uint32(len(b)))  // imports_offset: no imports
-	le.PutUint32(b[12:], uint32(len(b))) // symbols_offset: no names
-	le.PutUint32(b[20:], 1)              // DYLD_CHAINED_IMPORT
+	le.PutUint32(b[4:], uint32(img))           // starts_offset
+	le.PutUint32(b[8:], uint32(len(b)))        // imports_offset
+	le.PutUint32(b[16:], uint32(len(imports))) // imports_count
+	le.PutUint32(b[20:], 1)                    // DYLD_CHAINED_IMPORT
+	names := []byte{0}
+	for _, s := range imports {
+		b = le.AppendUint32(b, 1|uint32(len(names))<<9) // the first library; the place of the name
+		names = append(append(names, s...), 0)
+	}
+	le.PutUint32(b[12:], uint32(len(b))) // symbols_offset
+	if len(imports) > 0 {
+		b = append(b, names...)
+		for len(b)%8 != 0 {
+			b = append(b, 0)
+		}
+	}
 	return b
 }
 

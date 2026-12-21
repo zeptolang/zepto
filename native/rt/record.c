@@ -78,6 +78,11 @@ static inline u64 word(const u8 *p) {
 u64 rec_hash(const u8 *p, i64 n) {
     u64 h = 0x243F6A8885A308D3ull ^ (u64)n;
     i64 i = 0;
+    if (n >= 64) { // four chains at once: a multiplication waits for the one before it
+        u64 a = h, b = h + 1, c = h + 2, d = h + 3;
+        for (; i + 32 <= n; i += 32) a = mix(a, word(p + i)), b = mix(b, word(p + i + 8)), c = mix(c, word(p + i + 16)), d = mix(d, word(p + i + 24));
+        h = mix(mix(mix(a, b), c), d);
+    }
     for (; i + 8 <= n; i += 8) h = mix(h, word(p + i));
     u64 last = 0;
     for (i64 k = 0; i + k < n; k++) last |= (u64)p[i + k] << (8 * k);
@@ -106,10 +111,13 @@ static void chacha(const u32 key[8], const u32 nonce[3], u32 counter, u8 out[KS]
     }
 #undef Q
 #undef ROT
-    u32 *o = (u32 *)out;
-    for (int i = 0; i < 16; i++) {
-        v[i] += s[i];
-        for (int b = 0; b < 4; b++) o[16 * b + i] = v[i][b];
+    V4 *o = (V4 *)out;
+    for (int i = 0; i < 16; i++) v[i] += s[i];
+    for (int i = 0; i < 16; i += 4) { // four words of each block stand together
+        V4 a = __builtin_shuffle(v[i], v[i + 1], (V4){0, 4, 1, 5}), b = __builtin_shuffle(v[i], v[i + 1], (V4){2, 6, 3, 7});
+        V4 c4 = __builtin_shuffle(v[i + 2], v[i + 3], (V4){0, 4, 1, 5}), d = __builtin_shuffle(v[i + 2], v[i + 3], (V4){2, 6, 3, 7});
+        o[i / 4] = __builtin_shuffle(a, c4, (V4){0, 1, 4, 5}), o[4 + i / 4] = __builtin_shuffle(a, c4, (V4){2, 3, 6, 7});
+        o[8 + i / 4] = __builtin_shuffle(b, d, (V4){0, 1, 4, 5}), o[12 + i / 4] = __builtin_shuffle(b, d, (V4){2, 3, 6, 7});
     }
 }
 
@@ -188,6 +196,7 @@ static struct {
     i64 masked;          // passwords masked so far
     i64 secret_runs[64]; // runs whose requests held one, at their number modulo 64
     bool secret_env;     // an environment variable held one
+    u8 *zeros;
     u8 *map, *hold;      // the window of the file that is written, and an earlier one that holds the start of the frame
     i64 at, pos;         // where the window begins; where the next byte goes
     u8 *head;            // of the frame that is written, or 0
@@ -220,13 +229,9 @@ static void rec_abort(Str *why) {
 
 // The window [at, at + WIN) of the file, filled with zeros.
 static bool window(i64 at) {
-    static const u8 zeros[4096];
-    i64 r = 0;
-    for (i64 i = at == 0 ? PLAIN : 0; i < WIN && r == 0;) { // the plain header stands already
-        i64 n = 4096 - (i & 4095);
-        r = pwrite_all(w.fd, zeros, n, at + i);
-        i += n;
-    }
+    if (!w.zeros) w.zeros = sys_mmap(WIN); // never written
+    i64 plain = at == 0 ? PLAIN : 0;       // stands already
+    i64 r = w.zeros ? pwrite_all(w.fd, w.zeros, WIN - plain, at + plain) : -12;
     u8 *m = r == 0 ? map_shared(w.fd, at, WIN) : 0;
     if (!m) {
         HEAP_BEGIN;
@@ -351,20 +356,47 @@ static void event(int kind, u64 a, bool with_a) {
 
 static u8 low(u8 c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
 
-static bool holds(const u8 *p, i64 n, const char *what) {
-    i64 m = 0;
-    while (what[m]) m++;
-    for (i64 i = 0; i + m <= n; i++) {
-        i64 k = 0;
-        while (k < m && low(p[i + k]) == (u8)what[k]) k++;
-        if (k == m) return true;
+static bool begins(const u8 *p, i64 n, const char *what) { // `what` in small letters
+    for (i64 k = 0; what[k]; k++)
+        if (k >= n || low(p[k]) != (u8)what[k]) return false;
+    return true;
+}
+
+static int hex_of(u8 c) { return c >= '0' && c <= '9' ? c - '0' : low(c) >= 'a' && low(c) <= 'f' ? low(c) - 'a' + 10 : -1; }
+
+// Where the next part of a name begins that may be a password's, from i on, or n. A letter written as \u0070 or %70 is
+// one too: nobody writes a name so, unless to hide it.
+static i64 next_secret(const u8 *p, i64 n, i64 i) {
+    const u64 ones = 0x0101010101010101ull, tops = ones << 7;
+    for (; i < n; i++) {
+        while (i + 8 <= n) { // to the next p, P, % or backslash, eight at a time
+            u64 v = word(p + i), a = (v | ones * 32) ^ ones * 'p', b = v ^ ones * '%', c = v ^ ones * 0x5C;
+            u64 hit = (((a - ones) & ~a) | ((b - ones) & ~b) | ((c - ones) & ~c)) & tops;
+            i += hit ? __builtin_ctzll(hit) >> 3 : 8;
+            if (hit) break;
+        }
+        if (i >= n) break;
+        const u8 *q = p + i;
+        i64 m = n - i;
+        if (low(*q) == 'p') {
+            u8 c = m > 1 ? low(q[1]) : 0;
+            if (c == 'a' ? begins(q, m, "passw") || begins(q, m, "passphrase") || begins(q, m, "passcode") : c == 'w' ? begins(q, m, "pwd") : c == 'i' && begins(q, m, "pin")) return i;
+        } else if (*q == '%' || *q == 0x5C) {
+            i64 at = *q == '%' ? 1 : begins(q + 1, m - 1, "u00") ? 4 : m;
+            if (at + 1 < m && hex_of(q[at]) >= 4 && hex_of(q[at]) <= 7 && hex_of(q[at + 1]) >= 0) {
+                int c = low((u8)(hex_of(q[at]) * 16 + hex_of(q[at + 1])));
+                if (c >= 'a' && c <= 'z') return i;
+            }
+        }
     }
-    return false;
+    return n;
 }
 
 static bool secret_name(const u8 *p, i64 n) {
     if (n > 200) return false;
-    return holds(p, n, "passw") || holds(p, n, "pwd") || holds(p, n, "passphrase") || holds(p, n, "passcode") || (n == 3 && holds(p, n, "pin"));
+    for (i64 i = 0; (i = next_secret(p, n, i)) < n; i++)
+        if (n == 3 || !begins(p + i, n - i, "pin")) return true;
+    return false;
 }
 
 // A text of the same length with the same kinds of characters, so that the rules of the program for passwords say the
@@ -373,7 +405,7 @@ static void mask(u8 *p, i64 n, u8 style) {
     w.masked++;
     u64 h = rec_hash(p, n);
     u32 nonce[3] = {(u32)h, (u32)(h >> 32), (u32)n};
-    u8 r[KS];
+    u8 r[KS] __attribute__((aligned(16)));
     static const char other[] = "!*-._~:;@$"; // plain in every place where a password may stand
     for (i64 i = 0, k = KS, block = 0; i < n; i++, k++) {
         if (k >= KS) chacha(w.mask_key, nonce, (u32)block, r), block += 4, k = 0;
@@ -495,7 +527,6 @@ static void mask_head(u8 *p, i64 n) {
 }
 
 static void mask_body(u8 *p, i64 n) {
-    if (!holds(p, n < 1 << 20 ? n : 1 << 20, "p")) return;
     i64 i = 0;
     while (i < n && (p[i] == ' ' || p[i] == '\n' || p[i] == '\r' || p[i] == '\t')) i++;
     if (i == n) return;
@@ -1182,14 +1213,19 @@ bool rec_env(Str *name, Str **v) {
     if (rec_on != REC_PLAY) return false;
     Ev *e = pl.loose ? 0 : peek();
     *v = 0;
+    if (e && e->kind == K_ENV) { // asked for the first time, or for the first time in this log
+        In in = in_of(e);
+        if (strEq(rstr(&in), name)) {
+            e->used = true, pl.head[rec_run] = e->next;
+            if (in.p < in.e) *v = rstr(&in);
+            return true;
+        }
+    }
     for (i64 i = 0; i < pl.nenvs; i++) {
         Ev *k = &pl.ev[pl.envs[i]];
         In in = in_of(k);
         if (!strEq(rstr(&in), name)) continue;
-        if (!pl.loose) {
-            if (k == e) k->used = true, pl.head[rec_run] = k->next;
-            if (!k->used) continue;
-        }
+        if (!pl.loose && !k->used) continue;
         if (in.p < in.e) *v = rstr(&in);
         return true;
     }
@@ -1508,8 +1544,8 @@ i64 rec_req(u64 conn, const u8 *head, i64 nhead, const u8 *body, i64 nbody, i64 
     if (nbody) memcpy(t + nhead, body, (size_t)nbody);
     HEAP_END;
     i64 masked = w.masked;
-    mask_head(t, nhead);
-    if (nbody) mask_body(t + nhead, nbody);
+    if (next_secret(t, nhead, 0) < nhead) mask_head(t, nhead);
+    if (nbody && next_secret(t + nhead, nbody, 0) < nbody) mask_body(t + nhead, nbody);
     if (w.masked != masked) w.secret_runs[(run + 1) % 64] = run + 1;
     if (!begin(K_REQ)) return 0;
     Small b = {0};

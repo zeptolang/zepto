@@ -196,8 +196,12 @@ def one(name):
             shutil.copyfile(data + "/tables.jsonl", f"{w}/left{r}") if os.path.exists(data + "/tables.jsonl") else None
             left.append(f"{w}/left{r}")
         g = groups(rec); res["processes"] = len(g); res["logs"] = sum(map(len, g))
-        if len(g) != A.rounds: res["bad"].append(f"{len(g)} processes in the recording, not {A.rounds}")
-        seen = {}
+        pruned = g[0][0] != "000001" # the folder was full, and the oldest logs are gone
+        if len(g) != A.rounds and not pruned: res["bad"].append(f"{len(g)} processes in the recording, not {A.rounds}")
+        left = left[len(left) - len(g):]
+        size = sum(os.path.getsize(p) for p in glob.glob(rec + "/*.zrec"))
+        if size > (A.mb << 20) * 1.1: res["bad"].append(f"the folder has {size} bytes of logs")
+        seen = {}; first_seen = 1 << 60
         for i, logs in enumerate(g):
             out = f"{w}/out{i}"
             p = play(app, rec, logs[0], f"{w}/played{i}", out)
@@ -207,7 +211,7 @@ def one(name):
             for l in lines:
                 if "shown" in l:
                     m = re.search(r"\r\nX-Req: (\d+)", l["head"])
-                    if m: who[l["shown"]] = int(m.group(1))
+                    if m: who[l["shown"]] = int(m.group(1)); first_seen = min(first_seen, int(m.group(1)))
                 elif "answer" in l:
                     res["runs"] += 1; res["s500"] += l["status"] == 500
                     if l["answer"] in who: seen[who[l["answer"]]] = l["text"]
@@ -223,6 +227,7 @@ def one(name):
                 else: res["bad"].append(f"log {logs[0]}: another data file ({len(x)} bytes, recorded {len(y)})")
         for u, raw in answers.items():
             t = seen.get(u)
+            if t is None and pruned and u <= first_seen + 40: res["gone"] = res.get("gone", 0) + 1; continue
             if t is None:
                 if raw.startswith((b"HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain", b"HTTP/1.1 431", b"HTTP/1.1 505", b"HTTP/1.1 501", b"HTTP/1.1 417")): continue # refused by the server, no run
                 res["bad"].append(f"request {u}: an answer without a run: {raw[:80]!r}"); continue

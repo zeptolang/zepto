@@ -14,10 +14,10 @@ linux/arm64) triple=aarch64-linux-gnu ;; linux/amd64) triple=x86_64-linux-gnu ;;
 *) echo "rt.sh: no target $target" >&2; exit 1 ;;
 esac
 # The stamp of a runtime: of its sources, of this script and of the flags. ll.sh refuses a folder with another one.
-stamp() { cat "$here/rt.sh" "$here/lines.c" "$here/check.c" "$here"/../rt/*.[ch] "$x86/shared.patch" "$x86/start.c" | { shasum; echo "$target $* STRESS=$STRESS CHECK=$CHECK"; } | shasum | cut -c1-16; }
+stamp() { cat "$here/rt.sh" "$here/lines.c" "$here/check.c" "$here/tlsmap.c" "$here"/../rt/*.[ch] "$x86/shared.patch" "$x86/start.c" | { shasum; echo "$target $* STRESS=$STRESS CHECK=$CHECK"; } | shasum | cut -c1-16; }
 if [ "$1" = --stamp ]; then shift; stamp "$@"; exit; fi
 out=$1; shift
-mkdir -p "$out/native/rt"; cp "$here"/../rt/*.[ch] "$out/native/rt"
+mkdir -p "$out/native/rt"; cp "$here"/../rt/*.[ch] "$here/tlsmap.c" "$out/native/rt"
 grep -q CPU_GC_ASM "$out/native/rt/gc.c" || (cd "$out" && patch -s -p1 < "$x86/shared.patch")
 src=$out/native/rt
 # The assembly uses rt_try_top from outside of C: without the mark, link-time optimization would drop or rename it.

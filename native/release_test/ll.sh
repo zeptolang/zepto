@@ -37,6 +37,7 @@ if [ "$VIA" = c ]; then
     clang -target $triple -O2 -std=gnu11 -w -fno-strict-aliasing -ffp-contract=off -fno-math-errno -fwrapv -fno-omit-frame-pointer $lto -c "$out.c" -o "$out.o"
 else
     ZEPTO_LL=$out.ll "$z" build --native "$src" -o "$out.native"
+    case $TARGET in */amd64) ! grep -q '^@ztls.text = ' "$out.ll" || { echo "ll.sh: $src uses fetch, whose TLS part exists only for ARM64: no release build for $TARGET" >&2; exit 1; } ;; esac
     # The processor that clang compiles for, as it writes it into the functions of the runtime: LLVM inlines a function
     # only into one that has the same.
     cpu=$rt/cpu.txt

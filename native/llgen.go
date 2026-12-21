@@ -18,7 +18,7 @@ import (
 // NoRegs an error can come back (rt_try_enter returns twice): there every access is volatile, so each value is in
 // its own place in the frame whenever something is called.
 func LL(m *Module, darwin bool) string {
-	g := &llgen{m: m, fns: map[string]*Func{}, obj: map[string]string{}, decl: map[string]string{}, places: newPlaces(m, darwin), hints: map[string]bool{"const": true, "cold": true}}
+	g := &llgen{darwin: darwin, m: m, fns: map[string]*Func{}, obj: map[string]string{}, decl: map[string]string{}, places: newPlaces(m, darwin), hints: map[string]bool{"const": true, "cold": true}}
 	for _, h := range strings.FieldsFunc(os.Getenv("ZEPTO_LL_HINTS"), func(c rune) bool { return c == ',' }) { // to measure them: "tbaa,-const"
 		g.hints[strings.TrimPrefix(h, "-")] = h[0] != '-'
 	}
@@ -123,6 +123,7 @@ func llSigs() map[string]llSig {
 }
 
 type llgen struct {
+	darwin bool
 	m      *Module
 	b      strings.Builder
 	fns    map[string]*Func
@@ -200,6 +201,8 @@ func (g *llgen) addr(sym string, imm int64) string {
 	var p string
 	if sym == "bss" {
 		p = "@bss"
+	} else if sym == "$tlsimage" { // main puts the blob there, see tls
+		p = "null"
 	} else if o, ok := g.obj[sym]; ok {
 		p = o
 	} else if g.fns[sym] != nil {
@@ -217,13 +220,15 @@ func (g *llgen) addr(sym string, imm int64) string {
 // data writes the objects. Nothing ever writes to them, so they are constants: LLVM knows the length of a literal.
 func (g *llgen) data() {
 	g.p("@bss = internal global [%d x i64] zeroinitializer, align 16\n", g.m.BSS/8+1)
-	kind := "global"
-	if g.hints["const"] {
-		kind = "constant"
-	}
-	rel := map[int]string{}
+	rel, relOf := map[int]string{}, map[int]DataRel{}
 	for _, r := range g.m.DataRel {
-		rel[r.Off] = g.addr(r.Sym, r.Add)
+		rel[r.Off], relOf[r.Off] = g.addr(r.Sym, r.Add), r
+	}
+	if g.m.TLS && g.darwin { // struct TlsLink: dlopen and dlsym of libSystem, as the own build has dyld bind them
+		for k, f := range []string{"dlopen", "dlsym"} {
+			rel[g.m.DataSym["$tls"]+8+8*k] = "@" + f
+			g.decl[f] = "declare ptr @" + f + "(...)"
+		}
 	}
 	starts := map[int]string{}
 	for s, off := range g.m.DataSym {
@@ -242,6 +247,12 @@ func (g *llgen) data() {
 		end := len(d)
 		if k+1 < len(offs) {
 			end = offs[k+1]
+		}
+		// Only a string literal is a constant: the runtime writes into other objects (tables_init fills in the
+		// Table of every TableDecl), which the own build keeps in writable pages too.
+		kind := "global"
+		if g.hints["const"] && literal(g.m, off, end, d, relOf) {
+			kind = "constant"
 		}
 		var ts, vs []string
 		var run []string
@@ -265,6 +276,25 @@ func (g *llgen) data() {
 		flush()
 		g.p("%s = internal %s <{ %s }> <{ %s }>, align 8\n", starts[off], kind, strings.Join(ts, ", "), strings.Join(vs, ", "))
 	}
+}
+
+// literal reports whether the object [off, end) is a string literal as strData writes it: the length, a pointer to the
+// bytes behind it, the bytes, and nothing else.
+func literal(m *Module, off, end int, d []byte, relOf map[int]DataRel) bool {
+	if end-off < 16 {
+		return false
+	}
+	n := int(binary.LittleEndian.Uint64(d[off:]))
+	r, ok := relOf[off+8]
+	if !ok || r.Add != 16 || m.DataSym[r.Sym] != off || n < 0 || n > end-off-16 || end-off-16-n >= 8 {
+		return false
+	}
+	for i := off; i < end; i += 8 {
+		if _, other := relOf[i]; other && i != off+8 {
+			return false
+		}
+	}
+	return true
 }
 
 // declare adds the declaration of a function (or a variable) of the runtime.
@@ -743,5 +773,38 @@ define i32 @main(i32 %%argc, ptr %%argv, ptr %%envp) #0 {
 	for k, v := range fields {
 		g.p("  %%p%d = getelementptr inbounds i8, ptr %%info, i64 %d\n  store %s, ptr %%p%d, align 8\n", k, 8*k, v, k)
 	}
+	if g.m.TLS {
+		g.tls()
+	}
 	g.p("  call void @rt_start(i64 %%n, ptr %%argv, ptr %%envp, ptr %%info)\n  unreachable\n}\n")
+}
+
+// tls puts the TLS blob of fetch into memory, as the own linker does when it maps the file (release_test/tlsmap.c),
+// and its address into the TlsLink "$tls", before rt_start. The blob is code for ARM64: ll.sh builds such a program
+// for x86-64 not at all.
+func (g *llgen) tls() {
+	t, err := loadTLS()
+	if err != nil {
+		panic("llgen: " + err.Error())
+	}
+	bytes := func(name string, b []byte) {
+		var s strings.Builder
+		for _, c := range b {
+			if c >= 0x20 && c < 0x7f && c != '"' && c != '\\' {
+				s.WriteByte(c)
+			} else {
+				fmt.Fprintf(&s, "\\%02X", c)
+			}
+		}
+		g.decl[name] = fmt.Sprintf("@%s = internal constant [%d x i8] c\"%s\", align 16", name, len(b), s.String())
+	}
+	bytes("ztls.text", t.text)
+	bytes("ztls.data", t.data)
+	linux := 1
+	if g.darwin {
+		linux = 0
+	}
+	g.decl["zrel_tls_map"] = "declare ptr @zrel_tls_map(ptr, i64, ptr, i64, i64, i64, i64) nounwind"
+	g.p("  %%tls = call ptr @zrel_tls_map(ptr @ztls.text, i64 %d, ptr @ztls.data, i64 %d, i64 %d, i64 %d, i64 %d)\n", len(t.text), t.dataAt, len(t.data), t.memEnd, linux)
+	g.p("  store ptr %%tls, ptr %s, align 8\n", g.obj["$tls"])
 }

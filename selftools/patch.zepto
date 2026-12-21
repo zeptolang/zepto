@@ -55,6 +55,97 @@ struct Patcher {
         self.m.init_fn = "test_noop_init"
     }
 
+    # hostile changes the module of the tests for `zepto test --hostile`: the harness (selftools/hostile/) is `main`
+    # and finds the tests in the table that the runner of the runtime would get.
+    fn hostile(self) {
+        let by: {str: Func} = {}
+        for f in self.m.funcs {
+            self.has.add(f.name)
+            by[f.name] = f
+        }
+        self.m.data_sym["zxstate"] = self.m.data_sym[add_data(self.m, [0] * 8)]
+        for b in by["test_main"].blocks {
+            for i in b.ins {
+                if i.op == "addr" and "zxtests" not in self.m.data_sym {
+                    self.m.data_sym["zxtests"] = self.m.data_sym[i.sym]
+                }
+            }
+        }
+        let vars = self.variables()
+        let own: [str] = []
+        let k = 0
+        while f"test_{k}" in by {
+            let used = self.reach([f"test_{k}"])
+            if any([i.op in ["loadg", "storeg"] and i.imm in vars for n in used for b in by[n].blocks for i in b.ins]) {
+                own.append(str(k))
+            }
+            k += 1
+        }
+        self.m.data_sym["zxown"] = self.m.data_sym[self.text(" ".join(own))]
+        for x in ["zxmodel", "zxplaces", "zxseen", "zxroutes"] {
+            self.m.data_sym[x] = self.m.data_sym["zxown"]  # only explore has these
+        }
+        for f in self.m.funcs {
+            if self.of_harness(f) {
+                self.stub(f)
+            } elif f.name.startswith("test_") and f.name != "test_noop_init" or self.of_program(f) {
+                self.hook(f)
+            }
+        }
+        self.m.main_fn = "f_zx_main"
+        self.m.init_fn = "test_noop_init"
+    }
+
+    # variables are the places of the variables outside functions that something changes after their first value.
+    fn variables(self) -> {int} {
+        let out: {int} = set()
+        for f in self.m.funcs {
+            if f.name == "init_globals" or self.of_harness(f) { continue }
+            let of: {int: int} = {}  # register: the variable it was read from
+            for b in f.blocks {
+                for i in b.ins {
+                    if i.op == "storeg" { out.add(i.imm) }
+                    if i.op == "loadg" { of[i.dst] = i.imm }
+                    if i.op == "mov" and i.a in of { of[i.dst] = of[i.a] }
+                    if i.op == "store" and i.a in of { out.add(of[i.a]) }
+                    if i.op == "call" and i.sym in changing_calls and len(i.args) > 0 and i.args[0] in of {
+                        out.add(of[i.args[0]])
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    # hook puts the harness between a function and the runtime.
+    fn hook(self, f: Func) {
+        let heads = loop_heads(f)
+        for b in f.blocks {
+            let out: [Ins] = []
+            let line = 0
+            let file = 0
+            for i in b.ins {
+                if line == 0 and i.line > 0 {
+                    line = i.line
+                    file = i.file
+                }
+            }
+            if b.id in heads { out.append(Ins("call", sym="f_zx_tick", line=line, file=file)) }
+            for i in b.ins {
+                if i.op == "call" and i.sym not in self.has {
+                    out.append(Ins("call", sym="f_zx_gc", line=i.line, file=i.file))
+                    if "f_zx_on_" + i.sym in self.has { i.sym = "f_zx_on_" + i.sym }
+                }
+                out.append(i)
+            }
+            b.ins = out
+        }
+    }
+
+    fn of_program(self, f: Func) -> bool {
+        return any([f.name.startswith(x) for x in ["f_", "m_", "route_", "bind_", "lambda.", "every_"]])
+    }
+
     # stub gives a function without a body of its own the one its name asks for.
     fn stub(self, f: Func) {
         let name = f.name.removeprefix("f_")
@@ -142,13 +233,16 @@ struct Patcher {
 
     # reached are the functions that routes and `every` blocks may run, so not what only tests use.
     fn reached(self) -> {str} {
+        return self.reach([f.name for f in self.m.funcs if f.name.startswith("bind_") or f.name.startswith("zx_every_")] + ["init_globals", "f_main"])
+    }
+
+    fn reach(self, start: [str]) -> {str} {
         let by: {str: Func} = {}
         for f in self.m.funcs {
             by[f.name] = f
         }
-        let rels: {int: str} = {}
         let used: {str} = set()
-        let todo = [f.name for f in self.m.funcs if f.name.startswith("bind_") or f.name.startswith("zx_every_")] + ["init_globals", "f_main"]
+        let todo = start[:]
         while len(todo) > 0 {
             let n = todo.pop()
             if n in used or n not in by { continue }
@@ -165,18 +259,7 @@ struct Patcher {
     # user changes a function of the program.
     fn user(self, f: Func) {
         let own = f.name.startswith("f_") or f.name.startswith("m_") or f.name.startswith("route_") or f.name.startswith("lambda.") or f.name.startswith("every_")
-        let heads: {int} = set()
-        let place: {int: int} = {}
-        for k, b in enumerate(f.blocks) {
-            place[b.id] = k
-        }
-        for k, b in enumerate(f.blocks) {
-            for i in b.ins {
-                for t in [i.t, i.e] {
-                    if t >= 0 and place[t] <= k { heads.add(t) }
-                }
-            }
-        }
+        let heads = loop_heads(f)
         let calls = 0
         for b in f.blocks {
             let out: [Ins] = []
@@ -215,6 +298,29 @@ struct Patcher {
             b.ins = out
         }
     }
+}
+
+# The functions of the runtime that change what their first argument points to.
+let changing_calls = [
+    "list_push", "list_extend", "list_insert", "list_popAt", "map_set", "map_pop", "map_clear", "map_update", "set_add",
+    "set_pop", "set_update", "heappush", "heappop", "heapify", "sortList", "sortByKeys"
+]
+
+# loop_heads are the blocks that a later block jumps back to.
+fn loop_heads(f: Func) -> {int} {
+    let heads: {int} = set()
+    let place: {int: int} = {}
+    for k, b in enumerate(f.blocks) {
+        place[b.id] = k
+    }
+    for k, b in enumerate(f.blocks) {
+        for i in b.ins {
+            for t in [i.t, i.e] {
+                if t >= 0 and place[t] <= k { heads.add(t) }
+            }
+        }
+    }
+    return heads
 }
 
 fn word_bytes(n: int) -> [int] {

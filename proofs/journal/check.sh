@@ -2,7 +2,7 @@
 # check.sh [FOLDER]: the proofs of this folder, and all small runs of its model. Ends with 0 only if every theorem is checked, rests on nothing
 # but Lean's three axioms, and the small runs find what they must find and nothing else.
 cd "${1:-$(dirname "$0")}" || exit 2
-PROOFS=${PROOFS:-"Model Walk Theorems Today Small SmallMain"} MAIN=${MAIN:-"Walk Model Small SmallMain"} THEOREMS=${THEOREMS:-11}
+PROOFS=${PROOFS:-"Model Walk Theorems Today Small SmallMain"} MAIN=${MAIN:-"Walk Model Small SmallMain"} THEOREMS=${THEOREMS:-14}
 mkdir -p build; log=build/check.log; : > "$log"
 for f in $PROOFS; do
     if grep -n -w -E 'sorry|axiom|native_decide|implemented_by|extern|unsafe|unsafeCast' "$f.lean"; then echo "$f.lean: a word that has no place in a proof"; exit 1; fi

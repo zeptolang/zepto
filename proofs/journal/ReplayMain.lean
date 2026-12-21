@@ -9,7 +9,6 @@ def main : IO UInt32 := do
   let fx := if first == "variant fixed" then fixed else today
   let mut run : Run := {}
   let mut (runs, events, sysCalls, no) := (0, 0, 0, 0)
-  let mut (left, gaps) := (false, 0) -- runs that are not followed to their end
   let mut excused := 0 -- runs in which a program ended with a file that lies: nothing is promised after that
   let mut failed : Std.TreeMap String Nat := {}
   let mut steps : Std.TreeMap String Nat := {}
@@ -21,15 +20,13 @@ def main : IO UInt32 := do
     match l.splitOn "\t" with
     | [head, tables] =>
       let [_, seed, ordered] := head.splitOn " " | IO.println s!"DIFFERENT: {l}"; return 1
-      runs := runs + 1; no := 0; left := false
+      runs := runs + 1; no := 0
       run := { seed, ordered := ordered == "1", texts := {([], tables)} }
     | what :: e =>
       let what := what.splitOn " "
       no := no + 1
       if e.length != 8 then IO.println s!"DIFFERENT, run {run.seed}, event {no}: a line of {e.length} parts: {l}"; return 1
-      if left then continue
       match run.step fx what e.toArray with
-      | .error "LIES" => left := true; gaps := gaps + 1
       | .error m =>
         IO.println s!"DIFFERENT, run {run.seed}, event {no} ({" ".intercalate what}): {m}"
         IO.println s!"    {l.replace "\t" " | "}\n    before it: {run.s.j.text} | {run.s.disk.main.text}"
@@ -50,7 +47,6 @@ def main : IO UInt32 := do
   let list (m : Std.TreeMap String Nat) := ", ".intercalate (m.toList.map fun (k, n) => s!"{n} {k}")
   IO.println s!"{first}: {runs} runs, {events} events ({list steps}), {sysCalls} system calls (failed: {list failed}), 0 differences"
   IO.println s!"    {excused} runs in which the program ended with a file that lies after a failed fsync; in the others nothing is excused"
-  if gaps > 0 then IO.println s!"    {gaps} runs left at a cut after which the model takes a file for honest that still lies (Sys.on, .cut)"
   for (k, n, at_) in wrong do IO.println s!"    {n} times {k} (first: {at_})"
   let allowed (k : String) := k.startsWith "DOUBT" || (if fx == today then causes else causes.take 2).any (k.endsWith ·)
   if let some (k, _) := wrong.toList.find? (!allowed ·.1) then IO.println s!"NOT ALLOWED: {k}"; return 1

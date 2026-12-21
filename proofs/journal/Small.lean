@@ -17,11 +17,10 @@ def Code.all : Code T α → List (List Res)
   | .sys (.write _) k => [] :: ((k true).all.map (.ok :: ·) ++ (k false).all.flatMap fun r => [.no false :: r, .no true :: r])
   | .sys _ k => [] :: ((k true).all.map (.ok :: ·) ++ (k false).all.map (.no false :: ·))
 
-def Code.complete (c : Code T α) : List (List Res) := c.all.filter fun r => (c.run ⟨⟨[], true, [], [], [], false⟩, none, none⟩ r).2.isSome
 
 def fates : Nat → List (List Fate)
   | 0 => [[]]
-  | n + 1 => [] :: (fates n).flatMap fun f => [.done :: f, .torn :: f]
+  | n + 1 => [] :: (fates n).flatMap fun f => [.done :: f, .torn :: f, .bad :: f]
 
 /-- What a walk may hold: changes, results that are not `ok`, kills, power losses, rewritings; and whether writes keep
 their order, and whether the program may be killed between a failed fsync and the cut. -/
@@ -47,7 +46,9 @@ def next (fx : Fixes) : S Nat × Bounds → List (Act Nat × S Nat × Bounds) :=
   let coded {α} (c : Code Nat α) (a : List Res → Act Nat) (b : Bounds) := c.all.flatMap fun rs => go (a rs) (b.use rs (c.run s.disk rs).2.isSome)
   match s.mem with
   | none =>
-    (match read s.disk.main.cells with | some l => coded (dataOpen (T := Nat) fx l.length) .start b | none => []) ++
+    (match read s.disk.main.cells with
+      | some l => coded (dataOpen (T := Nat) fx l.length) .start b ++ (if b.compacts > 0 then coded (dataOpenNew fx (s.disk.main.start ++ l)) .startNew { b with compacts := b.compacts - 1 } else [])
+      | none => []) ++
     (if b.powers > 0 then powers s b go else [])
   | some h =>
     (if b.commits > 0 then coded (journalWrite fx s.j b.commits) (.commit b.commits) { b with commits := b.commits - 1 } else []) ++
@@ -59,19 +60,21 @@ def next (fx : Fixes) : S Nat × Bounds → List (Act Nat × S Nat × Bounds) :=
     (if b.powers > 0 then powers s b go else [])
 where
   powers (s : S Nat) (b : Bounds) (go : Act Nat → Option Bounds → List (Act Nat × S Nat × Bounds)) :=
-    let n := match s.disk.old with | some f => max f.pend.length s.disk.main.pend.length | none => s.disk.main.pend.length
-    (fates n).flatMap fun f => if b.ordered && !inOrder f then [] else
-      [false, true].flatMap fun o => if o && s.disk.old.isNone then [] else go (.power f o) (some { b with powers := b.powers - 1 })
+    (s.disk.main :: s.disk.old).zipIdx.flatMap fun (file, name) => (fates file.pend.length).flatMap fun f =>
+      if b.ordered && !inOrder f then [] else go (.power f name) (some { b with powers := b.powers - 1 })
 
 def bad (b₀ : Bounds) : S Nat × Bounds → Option String := fun (s, _) =>
   match s.mem with
   | none => if b₀.ordered && (read s.disk.main.cells).isNone then some "REFUSES: the program does not start again" else none
-  | some h =>
-    if let some t := s.told.find? fun t => !t.isPrefixOf h then some s!"LOST: an answer has told of the changes {t}, the tables hold {h}"
-    else if let some t := if b₀.toldOnly then none else s.refused.find? h.contains then some s!"BACK: the request of change {t} was told that it did not happen, the tables hold {h}"
-    else none
+  | some m =>
+    if let some t := s.told.find? fun t => !t.isPrefixOf m then some s!"LOST: an answer has told of the changes {t}, the tables hold {m}"
+    else if let some t := if b₀.toldOnly then none else s.refused.find? m.contains then some s!"BACK: the request of change {t} was told that it did not happen, the tables hold {m}"
+    else if !s.was.any m.isPrefixOf then some s!"NEW: the service never had the tables {m}" else none
+
+/-- The first start, in an empty folder. -/
+def begun (fx : Fixes) : S Nat := (step fx init (.startNew (List.replicate (if fx.openSyncs then 8 else 6) .ok))).getD init
 
 def case (name : String) (fx : Fixes) (b : Bounds) (want : String) (max : Nat) : IO Bool :=
-  report name want max (walk (init (T := Nat), b) (fun s => (next fx s).filter fun (_, s', _) => b.gap || s'.mem.isSome || !s'.disk.main.lies) (bad b) max)
+  report name want max (walk (begun fx, b) (fun s => (next fx s).filter fun (_, s', _) => b.gap || s'.mem.isSome || !s'.disk.main.lies) (bad b) max)
 
 end Journal

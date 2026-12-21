@@ -1429,6 +1429,7 @@ static bool stream_begin(Coro *co) {
     if (shutting || co->write_err || !conn_alive(co->conn, co->conn_gen)) return false;
     co->stream_begun = true;
     Conn *c = co->conn;
+    c->hold_at = (i64)1 << 62; // a stream does not wait for the rest of the body
     bool was = rt_arena_on;
     rt_arena_on = false;
     Buf b = {0};
@@ -2787,14 +2788,16 @@ static void conn_new(i64 fd) {
     poll_conn(c, true, false, true);
 }
 
+static bool held(Conn *c) { return c->hold && c->drain && !c->eof; }
+
 // Writes what can be written; false if the connection is finished and closed.
 static bool flush_conn(Conn *c) {
     if (!c || c->closed) return false;
-    if (c->hold && c->drain && !c->eof) return true;
-    c->hold = false;
-    while (c->sent < c->out.n) {
+    i64 end = c->out.n; // an answer that waits until a body has been read away stays, but not what is before it
+    if (held(c) && !c->qhead && !c->active && c->hold_at < end) end = c->hold_at;
+    while (c->sent < end) {
         // a client that went away is no SIGPIPE: MSG_NOSIGNAL on Linux, SO_NOSIGPIPE on macOS
-        i64 w = L ? sc(206, 0, c->fd, (i64)(c->out.p + c->sent), c->out.n - c->sent, 0x4000, 0, 0) : sys_write(c->fd, c->out.p + c->sent, c->out.n - c->sent);
+        i64 w = L ? sc(206, 0, c->fd, (i64)(c->out.p + c->sent), end - c->sent, 0x4000, 0, 0) : sys_write(c->fd, c->out.p + c->sent, end - c->sent);
         if (w == -EINTR_) continue;
         if (again(w)) {
             i64 most = now_s() + 120;
@@ -2818,6 +2821,11 @@ static bool flush_conn(Conn *c) {
         else c->idle_at = now;
         c->deadline = now + (!c->t0 ? 120 : c->body_wait ? 60 : 10);
     }
+    if (held(c)) {
+        if (c->poll_w) poll_conn(c, c->poll_r || !c->active, false, false);
+        return true;
+    }
+    c->hold = false;
     c->out.n = 0, c->sent = 0;
     if (c->out.cap > 1 << 16) c->out = (Buf){0};
     if (c->poll_w) poll_conn(c, c->poll_r || !c->active, false, false); // on_read may have left it alone
@@ -3531,7 +3539,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
             if (i >= nconns) continue;
             Conn *c = conns[i];
             if (c->active || c->qhead) continue;
-            if (c->linger ? ms >= c->linger : now > (c->due && !c->hold ? c->due : c->deadline)) conn_close_ptr(c);
+            if (c->linger ? ms >= c->linger : now > (c->due ? c->due : c->deadline)) conn_close_ptr(c);
         }
     }
     sync_and_flush();

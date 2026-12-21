@@ -22,7 +22,7 @@ for p in roots static; do
     sed -E 's/(store ptr) @"...segment.(start|end).__DATA", (ptr %p[45])/\1 null, \3/' "$w/$p.ll" > "$w/$p-bss.ll"
     sed -E 's/store ptr (@bss|getelementptr .i8, ptr @bss, i64 [0-9]+.), ptr %p([23])/store ptr null, ptr %p\2/' "$w/$p.ll" > "$w/$p-seg.ll"
     sed -E 's/store ptr (@bss|getelementptr .i8, ptr @bss, i64 [0-9]+.), ptr %p([23])/store ptr null, ptr %p\2/' "$w/$p-bss.ll" > "$w/$p-none.ll"
-    for k in seg bss none; do clang -O2 -Wno-override-module "$w/$p-$k.ll" "$RT"/*.o -o "$w/$p-$k" || exit 1; done
+    for k in seg bss none; do clang -O2 -Wno-override-module "$w/$p-$k.ll" "$RT-darwin-arm64"/*.o -o "$w/$p-$k" || exit 1; done
     try $p-seg "$p, only the segment" right
     try $p-none "$p, no roots" wrong
     [ $p = roots ] || try $p-bss "$p, only bss" wrong

@@ -17,6 +17,7 @@ esac
 stamp() { cat "$here/rt.sh" "$here/lines.c" "$here/check.c" "$here/tlsmap.c" "$here"/../rt/*.[ch] "$x86/shared.patch" "$x86/start.c" | { shasum; echo "$target $* STRESS=$STRESS CHECK=$CHECK"; } | shasum | cut -c1-16; }
 if [ "$1" = --stamp ]; then shift; stamp "$@"; exit; fi
 out=$1; shift
+given="$*" # the flags as ll.sh asks for them: the stamp is of these, not of -DSTRESS below
 mkdir -p "$out/native/rt"; cp "$here"/../rt/*.[ch] "$here/tlsmap.c" "$out/native/rt"
 grep -q CPU_GC_ASM "$out/native/rt/gc.c" || (cd "$out" && patch -s -p1 < "$x86/shared.patch")
 src=$out/native/rt
@@ -71,4 +72,4 @@ for f in "$src"/*.c; do
 done
 wait
 for f in "$src"/*.c; do [ -f "$out/$(basename "$f" .c).o" ] || exit 1; done
-stamp "$@" > "$out/stamp"
+stamp $given > "$out/stamp"

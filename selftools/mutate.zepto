@@ -825,6 +825,8 @@ struct MuFinder {
             ch.each_route = (no.status == 403 or lv == 1 and no.status == 404) and self.host.route < 0
             self.guard = [ch]
             self.guard_status = no.status
+        } elif els == none and self.empty(cond) and self.no_login(then) {
+            self.dull += 1  # `if token == "" { return none }`: such a login is not found either
         } elif els == none {
             # `if is_admin(u) { return true }` in a function that says what somebody may do: one way it allows too much
             let says = if not self.allows() or not self.about_me(cond) or len(then.stmts) != 1 { 0 } else {
@@ -912,6 +914,15 @@ struct MuFinder {
         }
         return match y {
             Call(_, Field(_, _, "find", _), args, _) => len(args) > 0
+            _ => false
+        }
+    }
+
+    # no_login: a function that looks for the login of a request says that there is none.
+    fn no_login(self, then: Block) -> bool {
+        let u = self.use_fn(self.host.f)
+        return (u.bearer or len(u.cookies) > 0 or "Cookie" in u.headers) and len(then.stmts) == 1 and match then.stmts[0] {
+            ReturnS(_, NoneLit(_)) => true
             _ => false
         }
     }
@@ -1286,7 +1297,7 @@ struct MuFinder {
             if q.te != none and binds[i] in ["path", "query", "field"] {
                 for k in range(mu_rules(c, q.te!)) {
                     let bad = mu_bad(c, q.te!)
-                    let ch = self.add(q.pos, [MuEdit("", 3, "rule", f"`{q.name}` takes any value: the rule `{mu_cut(te_text(q.te!), 70)}` is missing", mu_want(400, ""), 400, route=(x: RouteDecl, p: Program) => {
+                    let ch = self.add(q.pos, [MuEdit("", mu_rule_level(c, q.te!), "rule", f"`{q.name}` takes any value: the rule `{mu_cut(te_text(q.te!), 70)}` is missing", mu_want(400, ""), 400, route=(x: RouteDecl, p: Program) => {
                         x.params[i].te = mu_strip(c, x.params[i].te!, [k])
                     })])
                     ch.bad = bad
@@ -1310,7 +1321,7 @@ struct MuFinder {
             for j, f in enumerate(s.fields) {
                 if f.te == none or mu_rules(self.c, f.te!) == 0 { continue }
                 let c = self.c
-                let ch = self.add(f.pos, [MuEdit("", 3, "rule", f"`{f.name}` takes any value: the rule `{mu_cut(te_text(f.te!), 70)}` is missing", mu_want(400, ""), 400, route=(x: RouteDecl, p: Program) => {
+                let ch = self.add(f.pos, [MuEdit("", mu_rule_level(c, f.te!), "rule", f"`{f.name}` takes any value: the rule `{mu_cut(te_text(f.te!), 70)}` is missing", mu_want(400, ""), 400, route=(x: RouteDecl, p: Program) => {
                     let own = StructDecl(Pos(s.pos.line, s.pos.col, x.pos.file), f"{name}__zx{x.pos.file}")
                     for k, g in enumerate(s.fields) {
                         let h = Param(g.name, Pos(g.pos.line, g.pos.col, x.pos.file), mu_retype(g.te!, x.pos.file), g.def)
@@ -1344,7 +1355,7 @@ struct MuFinder {
             self.host = MuHost(s.name, "", s.pos, FnDecl(s.pos, s.name, false, [], none, Block(s.pos, s.pos, [])), routes=routes)
             for j, f in enumerate(s.fields) {
                 if f.te != none and mu_rules(c, f.te!) > 0 {
-                    let ch = self.add(f.pos, [MuEdit("", 3, "rule", f"`{f.name}` takes any value: the rule `{mu_cut(te_text(f.te!), 70)}` is missing", mu_want(if s.table { 409 } else { 400 }, ""), if s.table { 409 } else { 400 })])
+                    let ch = self.add(f.pos, [MuEdit("", mu_rule_level(c, f.te!), "rule", f"`{f.name}` takes any value: the rule `{mu_cut(te_text(f.te!), 70)}` is missing", mu_want(if s.table { 409 } else { 400 }, ""), if s.table { 409 } else { 400 })])
                     ch.shut = "check." + s.name + "." + f.name
                     ch.bad = mu_bad(c, f.te!)
                     ch.field = f.name
@@ -1408,6 +1419,19 @@ fn mu_rules(c: Checker, te: TypeExpr) -> int {
             if a != none { mu_rules(c, a) } else { 0 }
         }
         _ => 0
+    }
+}
+
+# mu_rule_level: a rule that only says how long or large a value may be at most comes last.
+fn mu_rule_level(c: Checker, te: TypeExpr) -> int {
+    return match te {
+        RuleT(_, base, lo, _, pattern, format, values) => if lo in ["", "0"] and pattern == "" and format == "" and len(values) == 0 { mu_rule_level(c, base) } else { 3 }
+        GenT(_, _, args) => if len(args) == 0 { 5 } else { min([mu_rule_level(c, a) for a in args]) }
+        NameT(_, name) => {
+            let a = mu_alias(c, name)
+            if a != none { mu_rule_level(c, a) } else { 5 }
+        }
+        _ => 5
     }
 }
 

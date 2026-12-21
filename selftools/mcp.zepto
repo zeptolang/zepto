@@ -2,7 +2,8 @@
 # message per line on stdin and stdout). Zepto cannot read its input line by line while a program runs, nor start
 # one, so selftools/mcp.sh does these two things and nothing else; it calls this file for every step:
 # zc mcp take DIR            reads DIR/in, the next piece of the input; prints "answer N" or "job N" for its messages
-# zc mcp job DIR N           does tool call N: writes its answer, or the program to run and what it gets
+# zc mcp files DIR N PATH    writes the names of the files that the compiler reads for the program in PATH
+# zc mcp job DIR N PATH      does tool call N: writes its answer, or the program to run and what it gets
 # zc mcp end DIR N STATUS [WHY]   writes the answer of a call whose program has ended, or that could not be done
 # An answer is the file DIR/N.out. Each message is served by itself, as the version of 2026-07-28 wants it; the
 # older versions, which begin with `initialize`, are served too.
@@ -13,6 +14,7 @@ let mcp_most_jobs = 32  # calls that run or wait
 let mcp_most_output = 6000  # bytes of the output of a program in an answer
 let mcp_most_seconds = 300
 let mcp_most_args = 1000  # of a program
+let mcp_args_size = 100000  # bytes of all of them; Linux takes 128 KB in one
 let mcp_most_kept = 8000000  # bytes of a long output that stay in a file, for the last 10 of them
 
 let mcp_about = "Zepto is a small typed language for backend services. A program is a file or a folder; `path` starts at the project folder and is all of it if left out. Read `spec` before you write Zepto; after a change use `check`, then `test`."
@@ -325,7 +327,9 @@ struct Mcp {
             if not f.endswith(".id") { continue }
             try {
                 if read_file(f"{self.dir}/{f}") == want {
-                    write_file(f"{self.dir}/{f.removesuffix(".id")}.stop", "cancelled\n")
+                    let at = f"{self.dir}/{f.removesuffix(".id")}"
+                    write_file(at + ".stop", "cancelled\n")
+                    write_file(at + ".req", "")  # it may wait for long, with 4 MB of input
                 }
             } catch e {}  # the call has just ended, and its files are gone
         }
@@ -392,10 +396,13 @@ fn mcp_arguments(call: McpCall, t: McpTool, m: {str: Json}) -> str {
                 for x in xs {
                     let s = mcp_str(x)
                     if s == none { return "`args` is a list of strings" }
-                    if "\n" in s! or "\0" in s! {
-                        return "an argument of a program may not hold a line break here; send long texts by `stdin`"
+                    if "\x1f" in s! or "\0" in s! {
+                        return "an argument of a program may not hold a character with the code 0 or 31"
                     }
                     call.args.append(s!)
+                }
+                if sum([len(x) for x in call.args]) > mcp_args_size {
+                    return f"the arguments may have {mcp_args_size:,} bytes together; send long input by `stdin`"
                 }
             }
             _ => { wrong = true }
@@ -412,6 +419,26 @@ fn mcp_arguments(call: McpCall, t: McpTool, m: {str: Json}) -> str {
 }
 
 # --- tools ---
+
+# mcp_files names what load_files and elsewhere read: N.names for xargs -0, N.files for people.
+fn mcp_files(at: str, path: str) {
+    let dir = if is_dir(path) { path } else { path[:path.rfind("/")] }
+    let names: [str] = []
+    try {
+        zepto_files(dir + "/", "", names, [0])
+    } catch e {
+        eprint(e)
+        exit(1)
+    }
+    for n in names {
+        if "\n" in n or "\r" in n {
+            eprint(f"the file name {go_quote(n)} has a line break in it")
+            exit(1)
+        }
+    }
+    write_file(at + ".names", "".join([f"{dir}/{n}\0" for n in names]))
+    write_file(at + ".files", "".join([n + "\n" for n in names]))
+}
 
 # mcp_job does the call N of DIR. path is the place of the program, links followed; mcp.sh has checked it.
 fn mcp_job(at: str, path: str) {
@@ -478,7 +505,7 @@ fn mcp_job(at: str, path: str) {
     }
     if call.timeout == 0 { call.timeout = if call.tool == "run" { 10 } else { 60 } }
     write_file(at + ".req", to_json(call))
-    write_file(at + ".args", "".join([x + "\n" for x in call.args]))
+    write_file(at + ".args", "".join([x + "\x1f" for x in call.args]))
     write_file(at + ".stdin", call.stdin)
     write_file(at + ".seconds", str(call.timeout) + "\n")
 }
@@ -552,13 +579,23 @@ fn mcp_errors(d: Diags, files: [Source], shown: str) -> str {
 }
 
 # mcp_cut keeps the start and the end of a long output, by lines, and says where all of it is.
-fn mcp_cut(text: str, file: str) -> str {
+# mcp_kept names the outputs that stay in files, the last first: ORDER-CALL.stdout.txt. Two calls that end at the same
+# time may get the same order.
+fn mcp_kept(dir: str) -> [str] {
+    return sorted([f for f in list_dir(dir) if f.endswith(".txt")], key=f => -int(f.split("-")[0]))
+}
+
+fn mcp_cut(text: str, at: str, name: str) -> str {
     if len(text) <= mcp_most_output { return text }
+    let dir = at[:at.rfind("/")]
+    let kept = mcp_kept(dir)
+    let order = if len(kept) == 0 { 1 } else { int(kept[0].split("-")[0]) + 1 }
+    let file = f"{dir}/{order}-{at[len(dir) + 1:]}.{name}.txt"
     write_file(file, if len(text) <= mcp_most_kept { text } else { text[:mcp_most_kept // 2] + "\n[...]\n" + text[len(text) - mcp_most_kept // 2:] })
-    let dir = file[:file.rfind("/")]
-    let kept = sorted([(int(f.split(".")[0]), f) for f in list_dir(dir) if f.endswith(".txt")])
-    for f in kept[:max(0, len(kept) - 10)] {
-        remove_file(f"{dir}/{f.1}")
+    for f in mcp_kept(dir)[10:] {
+        try {
+            remove_file(f"{dir}/{f}")
+        } catch e {}  # another call that ends now has done it
     }
     let from = text[:mcp_most_output * 2 // 3]
     let to = text[len(text) - mcp_most_output // 3:]
@@ -610,15 +647,15 @@ fn mcp_end(at: str, status: int, why: str) {
         }
     }
     let parts = if head == "" { [] } else { [head] }
-    if out.strip() != "" { parts.append(mcp_cut(out, at + ".stdout.txt").rstrip("\n")) }
-    if err.strip() != "" {
-        parts.append("stderr:\n" + mcp_cut(err, at + ".stderr.txt").rstrip("\n"))
-    }
+    if out.strip() != "" { parts.append(mcp_cut(out, at, "stdout").rstrip("\n")) }
+    if err.strip() != "" { parts.append("stderr:\n" + mcp_cut(err, at, "stderr").rstrip("\n")) }
     say("\n".join(parts), why != "" or 128 < status < 160)
 }
 
 fn mcp_command(a: [str]) -> int {
-    if len(a) == 3 and a[1] == "take" {
+    if len(a) == 5 and a[1] == "files" {
+        mcp_files(f"{a[2]}/{a[3]}", a[4])
+    } elif len(a) == 3 and a[1] == "take" {
         let file = a[2] + "/state"
         let s = Mcp(a[2], if file_exists(file) { parse_json(read_file(file)) } else { McpState() })
         s.take()

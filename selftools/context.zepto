@@ -40,6 +40,7 @@ struct Context {
     heads: [str] = []  # the headings of the files
     paid: {int} = set()  # the files whose heading is counted in `used`
     ends: {(int, int): int} = {}  # where the last word of a line ends (file, line), without its comment
+    long: {(int, int): int} = {}  # where a text of several lines ends (file, line)
 
     # text_of_lines is a part of a file, lines a to b.
     fn text_of_lines(self, file: int, a: int, b: int) -> str {
@@ -52,7 +53,9 @@ struct Context {
         let out = ""
         for n in range(a, p.line + 1) {
             let end = if n == p.line { p.col } else { self.ends.get((p.file, n), 1) }
-            let l = self.lines[p.file][n - 1][:end - 1].strip()
+            let from = self.long.get((p.file, n), 1)
+            let l = self.lines[p.file][n - 1][from - 1:max(from, end) - 1].strip()
+            if from > 1 { l = "\"\"\"...\"\"\"" + l }
             if l == "" { continue }
             if out == "" or out.endswith("(") {
                 out += l
@@ -101,6 +104,9 @@ struct Context {
             fresh = false
             last = t.end.line
             if t.kind != TEOF { self.ends[(file, t.end.line)] = t.end.col }
+            if t.kind != TNL and t.kind != TEOF and t.end.line > t.pos.line {
+                self.long[(file, t.end.line)] = t.end.col
+            }
             if t.kind == TEOF { last = max(1, t.pos.line - 1) }
         }
         if len(self.items) > first {
@@ -505,6 +511,17 @@ struct Context {
         }
     }
 
+    # loose_comments counts the lines of comments that belong to no declaration: titles and the like. They are not shown.
+    fn loose_comments(self) -> int {
+        let mine: {(int, int)} = set()
+        for it in self.items {
+            for n in range(it.at, it.end + 1) {
+                mine.add((it.file, n))
+            }
+        }
+        return sum([len([l for n, l in enumerate(ls) if l.strip().startswith("#") and (f, n + 1) not in mine]) for f, ls in enumerate(self.lines)])
+    }
+
     # not_shown names the files of which nothing is shown, with their lines.
     fn not_shown(self) -> str {
         let dirs: {str: [str]} = {}
@@ -696,6 +713,8 @@ fn context_lines(x: Context, title: str) -> str {
     } else {
         f"Bodies left out: {short}{if tests == 0 { "" } else { f", and {tests} of tests" }}. "
     }
+    let loose = x.loose_comments()
+    if loose > 0 { bodies += f"{loose} lines of comments that stand by themselves are left out. " }
     return f"{title}. This is what fits into {x.budget:,}.\n{what}{bodies}`--focus NAME` puts a route (\"GET /path\"), function, type or table first.\n{x.not_shown()}{x.body()}"
 }
 

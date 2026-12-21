@@ -164,8 +164,8 @@ def paths():
     ids = [(t, p, s.begin(t, path=p)) for p in outside for t in (["check"] if p != "../outside/secret.zepto" else ["check", "fmt", "run", "test", "spec", "context", "explore"])]
     for t, p, i in ids:
         x = s.text(i, True); check(x.startswith("there is no file or folder"), f"{t} {p}: {x}"); check("SECRET" not in x, x)
-    for p in ["mixed", "far"]:
-        x = s.call("check", True, path=p); check("leads out of the project folder" in x and "SECRET" not in x, x)
+    x = s.call("check", True, path="mixed"); check("leads out of the project folder" in x and "SECRET" not in x, x)
+    x = s.call("check", path="far"); check(x.startswith("no errors (1 file,"), x)  # the compiler does not follow a link to a folder elsewhere
     check(open(out + "/secret.zepto").read() == secret, "a file outside was changed")
     for p in ["prog", "./prog/", s.dir + "/prog", "inside", "fine", "prog/../prog", "a b/$(touch pwned);`touch pwned`'\"", "-rf", "*"]:
         x = s.call("check", path=p); check(x.startswith("no errors"), f"{p}: {x}")
@@ -196,9 +196,44 @@ def tools():
     x = s.call("diff", old="old.zepto", path="new.zepto"); check(x.startswith("DATA: the new program does not start on data of the old one\n  Note.size: ") and s.top not in x, x)
     x = s.call("diff", True, old="old polls", path="bad.zepto"); check(x.startswith("the new program does not compile") and "bad.zepto:2:18" in x and s.top not in x, x); check("`old` is missing" in s.call("diff", True, path="polls"), "diff without old")
     check(s.call("diff", True, old="../outside", path="polls") == s.call("diff", True, old="../outsidf", path="polls").replace("outsidf", "outside"), "diff: old is outside"); check("../x" in s.call("diff", True, old="polls", path="../x"), "diff: path is outside")
-    for t, a in [("check", {"file": "x"}), ("check", {"path": 5}), ("run", {"path": "hello.zepto", "args": "x"}), ("run", {"path": "hello.zepto", "args": [1]}), ("run", {"path": "hello.zepto", "args": ["a\nb"]}), ("run", {"path": "hello.zepto", "timeout": 0}), ("run", {"path": "hello.zepto", "timeout": 10**6}), ("run", {"timeout": "5"}), ("context", {"budget": 5}), ("spec", {"path": {}}), ("test", {"filter": True})]:
+    for t, a in [("check", {"file": "x"}), ("check", {"path": 5}), ("run", {"path": "hello.zepto", "args": "x"}), ("run", {"path": "hello.zepto", "args": [1]}), ("run", {"path": "hello.zepto", "args": ["a\x1fb"]}), ("run", {"path": "hello.zepto", "args": ["x" * 1000] * 101}), ("run", {"path": "hello.zepto", "timeout": 0}), ("run", {"path": "hello.zepto", "timeout": 10**6}), ("run", {"timeout": "5"}), ("context", {"budget": 5}), ("spec", {"path": {}}), ("test", {"filter": True})]:
         check(len(s.call(t, True, **a)) < 200, (t, a))
     s.close()
+
+def trouble():
+    """Findings of the second acceptance: a missing program refuses instead of letting everything through, and so on."""
+    top = os.path.realpath(tempfile.mkdtemp(prefix="few ")); names = "sh dirname readlink mktemp xargs dd cat rm mkdir date sleep ps env".split()
+    for c in names: os.symlink(shutil.which(c, path="/bin:/usr/bin"), top + "/" + c)
+    for gone in ["", "xargs"]:  # without readlink the server does not start
+        s = Server(env={"PATH": top})
+        os.makedirs(s.top + "/outside"); open(s.top + "/outside/secret.zepto", "w").write("fn SECRET() {}\n"); s.write("p/main.zepto", "fn main() {}\n"); s.write("q/main.zepto", "fn main() {}\n"); os.symlink(s.top + "/outside/secret.zepto", s.dir + "/p/x.zepto")
+        if gone: os.remove(top + "/" + gone)
+        x = s.call("context", True, path="p"); check("SECRET" not in x and ("leads out" if not gone else "could not be looked at") in x, (gone, x))
+        x = s.call("check", bool(gone), path="q"); check(x.startswith("the files of q" if gone else "no errors"), (gone, x))
+        s.close()
+        if gone: os.symlink(shutil.which(gone, path="/bin:/usr/bin"), top + "/" + gone)
+    shutil.rmtree(top); s = Server(); s.write("loud.zepto", 'fn main() { for i in range(3000) { print("out", i)\n eprint("err", i) } }\n')
+    s.write("slow.zepto", 'fn main() { for i in range(3000) { print("slow", i) }\n while not file_exists("go") { sleep(0.05) }\n print(1) }\n')
+    slow = s.begin("run", path="slow.zepto", timeout=100); kept = lambda x: re.findall(r"is in (.*) \(kept", x)
+    for _ in range(4):
+        for i in [s.begin("run", path="loud.zepto", timeout=60) for _ in range(12)]: check(len(kept(s.text(i, secs=100))) == 2, "a loud program")
+    check(str(slow) not in s.got, "the slow program has ended"); s.write("go", ""); f = kept(s.text(slow, secs=100)); check(len(f) == 1 and "slow 2999\n" in open(f[0]).read(), "the output of a slow program is kept")
+    check(len([f for f in os.listdir(os.path.dirname(f[0])) if f.endswith(".txt")]) <= 12, "outputs that are kept")
+    s.write("args.zepto", "fn main() { let a = args()\n print(len(a), len(a[0]), a[1] == \"\", len(a[len(a) - 1])) }\n"); t = time.time()
+    x = s.call("run", path="args.zepto", args=["x" * 99, ""] + ["*"] * 900 + ["a\n\n"]); check(x == "exit 0\n903 99 true 3" and time.time() - t < 10, (x, time.time() - t))
+    os.remove(s.dir + "/go"); busy = [s.begin("run", path="slow.zepto", timeout=100) for _ in range(4)]; time.sleep(1); wait = [s.begin("run", path="hello.zepto", stdin="x" * 3000000) for _ in range(10)]; time.sleep(1)
+    for i in wait: s.send({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": i}})
+    size = lambda: sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(s.top + "/tmp") for f in fs if os.path.exists(os.path.join(d, f)))
+    t = time.time()
+    while size() > 20000000 and time.time() - t < 20: time.sleep(0.2)
+    check(size() < 20000000, f"cancelled calls that wait hold {size()} bytes")
+    for i in busy: s.send({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": i}})
+    s.close(); top = os.path.realpath(tempfile.mkdtemp(prefix="odd ")); os.makedirs(top + "/tmp"); os.makedirs(top + "/a\nb"); os.makedirs(top + "/Proj"); sh = ROOT + "/selftools/mcp.sh"; env = {**os.environ, "TMPDIR": top + "/tmp"}
+    r = subprocess.run(["sh", sh, top + "/a\nb"], stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env); check(r.returncode == 2 and "line break" in r.stderr, r)
+    r = subprocess.run(["sh", "-c", 'exec sh "$0" "$1" <&-', sh, top + "/Proj"], capture_output=True, text=True, env=env); check(r.returncode and os.listdir(top + "/tmp") == [], r)
+    if os.path.exists(top + "/proj"):
+        open(top + "/Proj/h.zepto", "w").write("fn main() {}\n"); s = Server(folder=top + "/proj"); check(s.call("check", path="h.zepto").startswith("no errors"), "the folder in another letter case"); s.close()
+    shutil.rmtree(top)
 
 def running():
     s = Server(); args = ["two words", "$HOME", "`id`", "*", "-n", "", "'\"", "\\n", "é", "  spaces  "]
@@ -281,7 +316,7 @@ def limits():
         except subprocess.TimeoutExpired: p.kill(); raise Failed("the server waits for a client that does not read: " + how)
         time.sleep(3); check(os.listdir(top) == [] and not alive(top), "left behind: " + how); p.stdout.close(); shutil.rmtree(top)
 
-GROUPS = [old_protocol, new_protocol, broken_messages, huge_messages, paths, tools, running, together, ending, sizes, outside, limits]
+GROUPS = [old_protocol, new_protocol, broken_messages, huge_messages, paths, tools, trouble, running, together, ending, sizes, outside, limits]
 def one(g):
     t = time.time()
     try: g(); return True, f"ok   {g.__name__} ({time.time() - t:.1f} s)"

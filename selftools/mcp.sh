@@ -4,8 +4,9 @@
 # Zepto cannot do: wait for the next piece of input, start programs, and stop them. Nothing that a client sends is
 # ever read by this shell as a command: it gets numbers of calls, and paths and arguments as lines of files.
 #   ZEPTO_ZC is the compiler (default build/zc), ZEPTO_RT and ZEPTO_TLS its runtime.
-# DIR/N.* belong to call N: path and old (what the client named), bad (why it is refused), prog args stdin seconds (a
-# program to run), 1 2 (its output), stop (the client has cancelled), out (the answer).
+# DIR/N.* belong to call N: path and old (what the client named), names and files (what the compiler reads there), bad
+# (why it is refused), prog args stdin seconds (a program to run), 1 2 (its output), stop (the client has cancelled),
+# out (the answer).
 
 memory=1280        # MB for the compiler, and for a program: more than the stack of 1 GB, whose overflow has a better message
 file_blocks=131072 # of 512 bytes: 64 MB for a file that a program writes
@@ -54,21 +55,9 @@ program() {
     exec env -i HOME="$HOME" PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" "$d/$n.prog" "$@"
 }
 
-# sources prints the real place of every file that the compiler reads for the folder $real, links followed, and ?NAME
-# for one that is no plain file: opening a pipe would wait for ever.
-sources() {
-    cd "$real" || exit 2
-    exec find -L . \( -name '.?*' -o -name '_*' \) -prune -o -name '*.zepto' \( \
-        -type f -exec "$@" {} + -o ! -type f ! -type d ! -type l -exec printf '?%s\n' {} + \)
-}
-
-# strange prints the number of the first line of FILE that is not a place in the project folder.
-strange() {
-    awk 'index($0, ENVIRON["root"] "/") != 1 { print NR; exit }' "$1"
-}
-
 # locate finds the real place of the path in the file $1, links followed. It must be in the project folder, and so must
-# every file that the compiler reads there.
+# every file that the compiler reads there: it names them itself, so both follow the same links. What cannot be checked
+# is refused.
 locate() {
     IFS= read -r p < "$1"
     case $p in /*) full=$p ;; *) full=$root/$p ;; esac
@@ -78,29 +67,31 @@ locate() {
         printf '%s\n' "there is no file or folder $p in the project folder ($root)" > "$d/$n.bad"
         return
     fi
-    folder=$real
-    if [ ! -d "$real" ]; then
-        [ -f "$real" ] || { printf '%s\n' "$p is not a plain file" > "$d/$n.bad"; return; }
-        real=${real%/*} # the files next to it are read for hints
+    [ -d "$real" ] || [ -f "$real" ] || { printf '%s\n' "$p is not a plain file" > "$d/$n.bad"; return; }
+    in=/dev/null out=$d/$n.log err=$d/$n.err wrong=
+    guard 20 "$zc" mcp files "$d" "$n" "$real"
+    if [ "$status$why" = 0 ] && [ -s "$d/$n.names" ]; then
+        in=$d/$n.names out=$d/$n.places
+        guard 20 xargs -0 readlink -f
+        while [ "$status$why" = 0 ] && IFS= read -r x <&5; do
+            place=
+            IFS= read -r place <&6
+            case $place in
+            "$root"/*) [ -f "$place" ] || wrong="$x, which is not a plain file" ;;
+            *) wrong="a link that leads out of the project folder: $x" ;;
+            esac
+            [ -z "$wrong" ] || break
+        done 5< "$d/$n.files" 6< "$d/$n.places"
     fi
-    in=/dev/null out=$d/$n.places err=$d/$n.err
-    guard 20 sources readlink -f
-    line=$(strange "$d/$n.places")
-    if [ "$folder" != "$real" ]; then
-        [ -z "$why$line" ] || : > "$d/$n.alone"
-        [ "$why" = stop ] || why=
-    elif [ -n "$why" ]; then
-        printf '%s\n' "looking for the files of $p needed too much $why" > "$d/$n.bad"
-    elif [ -n "$line" ]; then
-        guard 20 sources printf '%s\n'
-        name=$(sed -n "${line}p" "$d/$n.places")
-        case $name in
-        '?'*) name="${name#?./}, which is not a plain file" ;;
-        *) name="a link that leads out of the project folder: ${name#./}" ;;
-        esac
-        printf '%s\n' "$p holds $name" > "$d/$n.bad"
+    if [ "$status$why$wrong" != 0 ]; then
+        if [ "$why" = stop ]; then return
+        elif [ ! -d "$real" ]; then : > "$d/$n.alone" # the files next to it are only read for hints
+        elif [ -n "$wrong" ]; then printf '%s\n' "$p holds $wrong" > "$d/$n.bad"
+        elif [ -n "$why" ]; then printf '%s\n' "looking for the files of $p needed too much $why" > "$d/$n.bad"
+        else { printf '%s\n' "the files of $p could not be looked at:"; cat "$d/$n.err"; } > "$d/$n.bad"
+        fi
     fi
-    real=$folder
+    status=0 why=
 }
 
 # compare does `diff` of $old and $real with the steps of changes.sh, but each of them under guard.
@@ -141,8 +132,11 @@ work() {
             in=/dev/null out=$d/$n.log err=$d/$n.err
             guard 60 "$zc" mcp job "$d" "$n" "$real"
             if [ -z "$why" ] && [ $status = 0 ] && [ -e "$d/$n.seconds" ]; then
-                set --
-                while IFS= read -r x; do set -- "$@" "$x"; done < "$d/$n.args" # at most 1000
+                IFS=$(printf '\037') # it ends each argument; `set` in a loop would copy all of them each time
+                set -f
+                set -- $(cat "$d/$n.args") # at most 1000, 100 KB
+                set +f
+                unset IFS
                 read -r secs < "$d/$n.seconds"
                 in=$d/$n.stdin out=$d/$n.1 err=$d/$n.2
                 guard "$secs" program "$@"
@@ -161,7 +155,7 @@ work() {
         fi
     fi
     set -- # one rm for all: on a busy Mac each start of a program takes 20 ms
-    for x in id req path old places alone bad log err end prog args stdin seconds 1 2 why; do set -- "$@" "$d/$n.$x"; done
+    for x in id req path old names files places alone bad log err end prog args stdin seconds 1 2 why; do set -- "$@" "$d/$n.$x"; done
     rm -f "$@"
     if [ -e "$d/$n.stop" ]; then rm -f "$d/$n.stop" "$d/$n.out"; elif [ -e "$d/$n.out" ]; then echo "$n"; fi
 }
@@ -201,10 +195,14 @@ give_up() {
 unset CDPATH
 case $1 in -*) echo 'usage: zepto mcp [FOLDER]' >&2; exit 2 ;; esac
 root=$(cd "${1:-.}" 2> /dev/null && pwd -P) || { echo "zepto mcp: there is no folder $1" >&2; exit 2; }
+root=$(readlink -f "$root") # on the Mac `proj` may be the folder `Proj`
+case $root in '' | *"
+"*) echo 'zepto mcp: the path of the project folder has a line break' >&2; exit 2 ;; esac
 [ "$root" != / ] || { echo 'zepto mcp: name the folder of the project: zepto mcp FOLDER' >&2; exit 2; }
 here=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 zc=${ZEPTO_ZC:-$here/build/zc}
 : "${ZEPTO_RT:=$here/native/rt/rt_arm64.elf}"
+exec 3<&0 # fails if there is no input at all, and nothing is left behind
 umask 077
 d=$(mktemp -d "${TMPDIR:-/tmp}/zepto-mcp-XXXXXX") && d=$(cd "$d" && pwd -P) || exit 2
 export root zc d ZEPTO_RT
@@ -216,7 +214,6 @@ quit() { # the client wants the server to end now
     give_up 1 > /dev/null 2>&1 3<&- &
 }
 trap quit HUP INT TERM
-exec 3<&0
 { { read_input | xargs -n 1 -P $at_once sh "$0" --work >&4; } 4>&1; } | while read -r n; do
     [ ! -e "$d/over" ] || break
     cat "$d/$n.out" 2> /dev/null &

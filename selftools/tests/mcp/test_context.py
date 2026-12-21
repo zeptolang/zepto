@@ -49,6 +49,9 @@ with tempfile.TemporaryDirectory() as d:
         got = [(b, estimate(of(text, "--budget", b, "--focus", focus)[1])) for b in (300, 400, 500, 800, 1000)]
         test("no budget is exceeded by the focus: " + name, all(0 < n <= b for b, n in got), got)
     code, o, e = of(many, "--budget", 300, "--focus", "base_rate"); test("the focus itself is there", "fn base_rate(n: int) -> int { return n }" in o, o)
+    text = "# About.\n\n# --- a title ---\n# of two lines\n\nfn multi(a: str = \"\"\"\n  x = (\n  y\"\"\", b: int = 2) -> str {\n" + "    print(a, b)\n" * 90 + "    return a + str(b)\n}\n\n" + "".join(f"# about f{i}\nfn f{i}() {{\n    print({i}, multi())\n}}\n\n" for i in range(20)) + "# the end\n"
+    code, o, e = of(text, "--budget", 500); test("a default value of several lines", 'fn multi(a: str = """...""", b: int = 2) -> str\n' in o, o)
+    test("comments that stand by themselves are counted", "4 lines of comments that stand by themselves are left out" in o, o)
     code, o, e = of("fn main() {\n    print(nothing)\n    print(none_too)\n}\n"); test("a program with errors says so", "it has 2 errors" in o, o)
 
 # everything.zepto: what is said of it must be true

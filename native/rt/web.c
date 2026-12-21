@@ -808,6 +808,7 @@ void mc_set(i64 what, i64 i, i64 v);
 bool mc_shared(const void *p);
 i64 mc_conn_room(i64 mine);
 void mc_orphan(void);
+Str *mc_holds(void);
 enum { MC_DURABLE, MC_PIPE_R, MC_PIPE_W, MC_JPIPE_R, MC_JPIPE_W, MC_WAITING, MC_JSLEEP, MC_WORK, MC_CONNS, MC_WRITES, MC_READS, MC_RERUNS, MC_LIVE, MC_TOP };
 enum { TAG_PIPE = 5 };
 static bool mc_show_pos;
@@ -3207,6 +3208,10 @@ static void mc_parent(i64 *pids, i64 n, bool stats) {
         }
     }
     while (mc_batch(mc_append) > 0) {}
+    if (stats) {
+        Str *h = mc_holds();
+        rt_write_all(2, h->p, h->len);
+    }
     if (stats)
         for (i64 i = 0; i < n; i++) {
             Str *l = rt_sprintf("worker %d: reads %d writes %d reruns %d; shared memory: %d live, %d taken\n", i, mc_get(MC_READS, i), mc_get(MC_WRITES, i), mc_get(MC_RERUNS, i), mc_get(MC_LIVE, 0), mc_get(MC_TOP, 0));

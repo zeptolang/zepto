@@ -58,6 +58,7 @@ typedef struct McWorker {
     i64 pipe[2];
     u64 reads, writes, reruns, lockns, pad[8];
 } McWorker;
+enum { HOLD_NS = 50, HOLDS = 20000 };
 typedef struct McCtl {
     u32 lock __attribute__((aligned(128)));
     Snap *cur __attribute__((aligned(128)));
@@ -81,6 +82,7 @@ typedef struct McCtl {
     u64 live;
     McWorker w[MC_WORKERS] __attribute__((aligned(128)));
     u8 page[MC_SIZE >> 16];
+    u64 hold[HOLDS];
 } McCtl;
 
 McCtl *mc;
@@ -467,6 +469,27 @@ static void mc_wait(u32 *p, u32 v) {
 #endif
 }
 
+// How long the lock was held, for the numbers in the design: a histogram in steps of 50 ns.
+static u64 mc_t0;
+static inline u64 mc_clock(void) { // ns
+    u64 t, f;
+    __asm__ volatile("mrs %0, cntvct_el0" : "=r"(t));
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(f));
+    return (u64)((unsigned __int128)t * 1000000000 / f);
+}
+
+Str *mc_holds(void) {
+    u64 n = 0, x = 0, sum = 0, m = 0, p50 = 0, p90 = 0;
+    for (i64 i = 0; i < HOLDS; i++) n += M->hold[i];
+    for (i64 i = 0; i < HOLDS; i++) {
+        x += M->hold[i];
+        if (!p50 && 2 * x >= n && n) p50 = i * HOLD_NS + HOLD_NS / 2;
+        if (!p90 && 10 * x >= 9 * n && n) p90 = i * HOLD_NS + HOLD_NS / 2;
+        if (100 * x <= 98 * n) m += M->hold[i], sum += M->hold[i] * (i * HOLD_NS + HOLD_NS / 2);
+    }
+    return rt_sprintf("lock: held %d times, median %d ns, p90 %d ns, mean without the longest 2%% %d ns\n", (i64)n, (i64)p50, (i64)p90, (i64)(m ? sum / m : 0));
+}
+
 void mc_lock(void) {
     u32 *l = &M->lock, z = 0;
     for (i64 i = 0; i < 400; i++) {
@@ -477,11 +500,16 @@ void mc_lock(void) {
     while (__atomic_exchange_n(l, 2, __ATOMIC_ACQUIRE)) mc_wait(l, 2);
 have:
     mc_locked = true;
+    mc_t0 = mc_clock();
     tx.no = ++M->txno;
 }
 
 void mc_unlock(void) {
     mc_locked = false;
+    if (mc_me >= 0) {
+        u64 k = (mc_clock() - mc_t0) / HOLD_NS;
+        M->hold[k < HOLDS ? k : HOLDS - 1]++; // under the lock
+    }
     if (__atomic_exchange_n(&M->lock, 0, __ATOMIC_RELEASE) == 2) {
 #ifdef __APPLE__
         __ulock_wake(3, &M->lock, 0);
@@ -527,6 +555,9 @@ void mc_begin(i64 mode) {
         __atomic_store_n(&M->w[mc_me].reading, s->epoch, SEQ);
     } while (__atomic_load_n(&M->cur, SEQ) != s);
     mc_snap = s, mc_t = s->t, mc_pos = 2 * s->ticket + 1;
+#if MC_BUG == 1 // for testing the tests: readers look at what the writer is changing
+    mc_t = M->work;
+#endif
 }
 
 void mc_end(void) {
@@ -923,10 +954,12 @@ typedef struct Query {
     u64 h;
     i64 id;
     bool check;
+    RNode *leaf; // the leaf of the id tree that was used last
+    i64 leaf_no;
 } Query;
 
 static void q_start(Query *q, Table *t, i64 n, const u64 *conds) {
-    q->t = t, q->w = mc_root(t), q->n = n, q->conds = conds, q->id = 0, q->check = n > 1;
+    q->leaf = 0, q->t = t, q->w = mc_root(t), q->n = n, q->conds = conds, q->id = 0, q->check = n > 1;
     q->how = 2;
     if (n == 0) return;
     BK k[16];
@@ -971,19 +1004,35 @@ static void q_start(Query *q, Table *t, i64 n, const u64 *conds) {
     q->c = c[0], q->h = k[best].h, q->how = 1;
 }
 
+// The row with an id that is in the tree. Ids found one after another are often neighbours: the last leaf is kept.
+static inline Row q_get(Query *q, i64 id) {
+    if (q->leaf && id >> 6 == q->leaf_no) return q->leaf->p[id & 63];
+    RNode *n = q->w->ids;
+    for (i64 s = q->w->shift; s; s -= 6) n = n->p[(id >> s) & 63];
+    q->leaf = n, q->leaf_no = id >> 6;
+    return n->p[id & 63];
+}
+
 static Row q_next(Query *q) {
     for (;;) {
         Row r = 0;
         if (q->how == 1) {
             BK k;
             if (!cur_next(&q->c, &k) || k.h != q->h) return 0;
-            r = mc_out(ids_get(q->w, k.id));
+            r = mc_out(q_get(q, k.id));
         } else if (q->how == 2) {
-            RNode *leaf;
-            if (q->id >> q->w->shift >> 6) return 0;
-            r = mc_out(r_from(q->w->ids, q->w->shift, q->id, &leaf));
-            if (!r) return 0;
-            q->id = (i64)r[0] + 1;
+            Row v = 0;
+            if (q->leaf && q->id >> 6 == q->leaf_no)
+                for (i64 i = q->id & 63; i < 64 && !(v = q->leaf->p[i]); i++) {}
+            if (!v) {
+                if (q->leaf && q->id >> 6 == q->leaf_no) q->id = (q->id | 63) + 1;
+                if (q->id >> q->w->shift >> 6) return 0;
+                v = r_from(q->w->ids, q->w->shift, q->id, &q->leaf);
+                if (!v) return 0;
+                q->leaf_no = (i64)v[0] >> 6;
+            }
+            q->id = (i64)v[0] + 1;
+            r = mc_out(v);
         } else if (q->how == 3) {
             r = mc_out(ids_get(q->w, q->id));
             q->how = 0;
@@ -1174,7 +1223,11 @@ enum { MC_DURABLE, MC_PIPE_R, MC_PIPE_W, MC_JPIPE_R, MC_JPIPE_W, MC_WAITING, MC_
 
 i64 mc_get(i64 what, i64 i) {
     switch (what) {
+#if MC_BUG == 2 // for testing the tests: answers do not wait for the journal
+    case MC_DURABLE: return (i64)1 << 60;
+#else
     case MC_DURABLE: return __atomic_load_n(&M->durable, SEQ);
+#endif
     case MC_PIPE_R: return M->w[i].pipe[0];
     case MC_PIPE_W: return M->w[i].pipe[1];
     case MC_JPIPE_R: return M->jpipe[0];

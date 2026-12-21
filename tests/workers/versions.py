@@ -1,4 +1,4 @@
-"""The lock-free steps between the keeper and the workers (wt/multicore/design-2.md, rules 1, 10, 11, 12, 15, 16) as models, before the code exists;
+"""The lock-free steps between who commits (here: the keeper) and who runs (wt/multicore/design-2.md, third edition: rules 1, 4, 11, 12, 14, 15) as models, before the code exists;
 explore.py runs all their interleavings.   python3 tests/workers/versions.py
 A version is a number from 1 and a block that holds its content (here: the same number). There are fewer blocks than versions, so blocks are
 used again as early as the rules allow. `cur` holds number and block in one word."""
@@ -49,6 +49,38 @@ def waiting(pin_first=True):
 
 VERSIONS = dict(cur=1, A0=0, A1=0, pin=0, block0=0, block1=1)
 def versions(name, k, **r): return Model(name, {'keeper': k, **r}, VERSIONS)
+
+# --- moving forward: a run goes on in the newest version if nothing that it has seen has changed ---
+
+CHANGES = {4}  # the versions that change the thing the run has looked at; all versions change something in the same block
+
+def committer(versions, blocks=3, stamp_late=False, only_first=False):
+    """Takes any free block. The run announces the version it began on (`first`) and the one it is on now (`last`). The block of version b, replaced
+    by b + 1, is free if b + 1 <= first or b > last: so also blocks that are newer than what a slow run looks at."""
+    s = [('do', lambda x: x.update(has=(1,) + (0,) * (blocks - 1)))]  # which version each block holds; 0: none yet
+    def free(x, i, v):
+        b = x['has'][i]
+        return b != v - 1 and (b == 0 or not x['f'] or b + 1 <= x['f'] or b > (x['f'] if only_first else x['l']))
+    for v in range(2, versions + 1):
+        wait = label()
+        s += [('at', wait), ('fence',), ('load', 'f', 'first'), ('load', 'l', 'last'), ('do', lambda x, v=v: x.update(i=next((i for i in range(blocks) if free(x, i, v)), -1), f=0, l=0)),
+              ('if', lambda x: x['i'] < 0, wait), ('write', lambda x: f"block{x['i']}", lambda x, v=v: v), ('do', lambda x, v=v: x.update(has=tuple(v if k == x['i'] else b for k, b in enumerate(x['has']))))]
+        stamp = [('store', 'stamp', lambda x, v=v: v)] if v in CHANGES else []
+        now = [('store', 'cur', lambda x, v=v: (v, x['i']))]
+        s += now + stamp if stamp_late else stamp + now
+    return s + [('end',)]
+
+def moving(again=True):
+    """Begins, looks at the block, moves to the newest version, looks at the new block and once more at the old one (a loop that is not over)."""
+    top, on, no = label(), label(), label()
+    look = lambda name: [('read', 'c', lambda x: f"block{x[name][1]}"), ('claim', lambda x: x['c'] == x[name][0], f'the block of the {name} version still holds it')]
+    return [('at', top), ('load', 'old', 'cur'), ('store', 'last', lambda x: x['old'][0]), ('store', 'first', lambda x: x['old'][0]), ('fence',), ('load', 'w', 'cur'), ('if', lambda x: x['w'] != x['old'], top), *look('old'),
+            ('at', on), ('load', 'new', 'cur'), ('store', 'last', lambda x: x['new'][0]), ('fence',), *([('load', 'w', 'cur'), ('if', lambda x: x['w'] != x['new'], on)] if again else []),
+            ('load', 't', 'stamp'), ('if', lambda x: x['t'] > x['old'][0], no), ('claim', lambda x: not any(x['old'][0] < v <= x['new'][0] for v in CHANGES), 'what the run has seen holds in the version it moves to'),
+            *look('new'), *look('old'), ('at', no), ('store', 'first', lambda x: 0), ('end',)]
+
+MOVE = dict(cur=(1, 0), first=0, last=0, stamp=0, block0=1, block1=0, block2=0)
+def forward(name, k, r): return Model(name, {'keeper': k, 'run': r}, MOVE)
 
 # --- the clock ---
 
@@ -137,6 +169,7 @@ if __name__ == '__main__':
     main([versions('versions: one reader, two rounds, 4 versions in 2 blocks', keeper(4, 1), reader=reader(0, 2)),
           versions('versions: two readers, 3 versions in 2 blocks', keeper(3, 2), one=reader(0), two=reader(1)),
           versions('versions: a waiting route keeps a row', keeper(4, 1, pins=True), route=waiting()),
+          forward('moving forward: 6 versions in 3 blocks', committer(6), moving()),
           clock('clock: changes at 0, 0 and 1, one run tells 1 twice', closer([0, 0, 1], 1), run=teller(0, [1, 1])),
           clock('clock: changes at 0 and 1, two runs', closer([0, 1], 2), one=teller(0, [1]), two=teller(1, [2])),
           clock('clock: changes at 1, 0 and 2, one run tells 1 and 2', closer([1, 0, 2], 1), run=teller(0, [1, 2])),
@@ -150,6 +183,9 @@ if __name__ == '__main__':
           versions('versions: the number of the version is read in the block (first prototype)', keeper(4, 1), reader=early_epoch()),
           versions('versions: the version is given back before the row is named', keeper(4, 1, pins=True), route=waiting(pin_first=False)),
           versions('versions: the keeper looks at the kept rows first', keeper(4, 1, pins=True, pins_first=True), route=waiting()),
+          forward('moving forward: the stamp is written after the version', committer(5, stamp_late=True), moving()),
+          forward('moving forward: no second look', committer(6), moving(again=False)),
+          forward('moving forward: only the first version is announced', committer(6, only_first=True), moving()),
           clock('clock: no wait while a version is closing (K1)', closer([0, 0, 1], 1), run=teller(0, [1, 1], wait=False)),
           clock('clock: an announcement is taken back (K2)', closer([0, 0, 1], 1), run=teller(0, [1, 1], take_back=True)),
           clock('clock: the run has no fence', closer([0, 0, 1], 1), run=teller(0, [1, 1], fence=False)),

@@ -1,12 +1,11 @@
 import Model
-import Std.Data.HashMap
-import Std.Data.HashSet
+import Walk
 /-!
 # All interleavings of small cases
 
-`explore` walks every state that `step` can reach from a small case, breadth first, so what it reports is a shortest sequence
-of steps. `check` looks at each state for everything that `Theorems.lean` proves; there the number of connections and
-requests is free, here it is small, but here every rule can be switched off.
+`walk` (journal/Walk.lean) goes through every state that `step` can reach from a small case, breadth first, so what it reports is a
+shortest sequence of steps. `check` looks at each state for everything that `lock_right` proves; there the number of
+connections and requests is free, here it is small, but here every rule can be switched off.
 -/
 namespace Cores
 
@@ -66,36 +65,11 @@ def acts (s : St R D L O) : List Act :=
   [.seal, .write, .fsyncOk, .fsyncFail, .rollback, .show1, .show2, .tick] ++
   ms.map .kill ++ ms.flatMap fun m => (List.range (s.tail.length + 1)).map (.power m)
 
-instance : Inhabited (St R D L O × Budget × Nat × Act) := ⟨(⟨0, [], none, 0, 0, 0, [], none, 0, [], [], [], []⟩, {}, 0, .tick)⟩
+instance : Inhabited Act := ⟨.tick⟩
 
-structure Found where
-  what : String
-  steps : List Act
-
-/-- The number of states, and the shortest way to a state in which `check` finds something. -/
-partial def explore (p : Prog R D L O) (rules : Rules) (d₀ : D) (todo : List (List R)) (b : Budget) (max : Nat) : Nat × Option Found := Id.run do
-  let s₀ : St R D L O := init d₀ todo
-  let mut states : Array (St R D L O × Budget × Nat × Act) := #[(s₀, b, 0, .tick)]
-  let mut known : Std.HashSet (St R D L O × Budget) := {(s₀, b)}
-  let mut i := 0
-  while i < states.size do
-    let (s, b, _, _) := states[i]!
-    if let some what := check p d₀ s then
-      let mut steps := []
-      let mut k := i
-      while k != 0 do
-        let (_, _, k', a) := states[k]!
-        steps := a :: steps
-        k := k'
-      return (states.size, some ⟨what, steps⟩)
-    if states.size < max then
-      for a in acts s do
-        if let some b' := b.take a then
-          if let some s' := step p rules s a then
-            if !known.contains (s', b') then
-              known := known.insert (s', b')
-              states := states.push (s', b', i, a)
-    i := i + 1
-  return (states.size, none)
+def nexts (p : Prog R D L O) (rules : Rules) : St R D L O × Budget → List (Act × St R D L O × Budget) := fun (s, b) =>
+  (acts s).filterMap fun a => match b.take a, step p rules s a with
+    | some b', some s' => some (a, s', b')
+    | _, _ => none
 
 end Cores

@@ -1,4 +1,5 @@
 import Cases
+import Reclaim
 open Cores
 
 /-- The mistakes that the review of the first draft found (`wt/multicore/review.md`): the model has to find them. -/
@@ -25,4 +26,7 @@ def main (args : List String) : IO UInt32 := do
   let max := (args[0]?.bind (·.toNat?)).getD 1000000
   let mut bad := 0
   for c in known ++ new ++ good do unless ← c.run max do bad := bad + 1
+  let reclaim (twice : Bool) (n : Nat) := walk Reclaim.pinit (Reclaim.pnext twice n) Reclaim.broken max
+  unless ← report "freeing: the number is read out of the version (mc_begin)" "FREED" max (reclaim false 6) do bad := bad + 1
+  unless ← report "freeing: and compared once more" "" max (reclaim true 12) do bad := bad + 1
   return if bad == 0 then 0 else 1

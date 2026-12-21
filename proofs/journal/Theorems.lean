@@ -1041,8 +1041,8 @@ theorem told_stays {s : S T} (h : Reach fixed (Fair False) s) {m : List T} (hm :
     exact fun t ht => (i.file.told t ht).trans i.durable
   · simp [i.mem] at hm
 
-/-- **500 and 503 mean: it did not happen,** also after a power loss, for all requests that were told so, as soon as the disk
-has taken an fsync after the failure (until then they are in `doubt`). -/
+/-- **500 and 503 mean: it did not happen,** also after a power loss. (Requests whose change is lost while the disk does not even take
+the cut are in `doubt`: they are told nothing.) -/
 theorem refused_stays {s : S T} (h : Reach fixed (Fair False) s) {m : List T} (hm : s.mem = some m) : ∀ t ∈ s.refused, t ∉ m := by
   rcases reached h with ⟨h', l, i⟩ | i
   · rw [i.mem] at hm; cases hm

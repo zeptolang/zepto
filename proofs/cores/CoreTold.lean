@@ -740,3 +740,5 @@ theorem Inv.right {d₀ : D} {s : C R D L O} (i : Inv p d₀ s) : Right p d₀ s
 theorem core {d₀ : D} {todo : List (List R)} {s : C R D L O} (h : Moves p (C.init d₀ todo) s) : Right p d₀ s := ((Inv.init d₀ todo).moves h).right
 
 end Cores
+
+#print axioms Cores.core

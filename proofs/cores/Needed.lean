@@ -108,4 +108,13 @@ theorem something_happens : ∃ s, Reach demo good [] [[.add, .getNow, .getNow],
 end Cores
 
 #print axioms Cores.something_happens
+#print axioms Cores.without_nextWaits
+#print axioms Cores.without_clockLocked
 #print axioms Cores.without_clockCapped
+#print axioms Cores.without_effectWaits
+#print axioms Cores.without_tryStops
+#print axioms Cores.without_curFirst
+#print axioms Cores.without_lossKept
+#print axioms Cores.without_openSyncs
+#print axioms Cores.without_cutSynced
+#print axioms Cores.without_reads

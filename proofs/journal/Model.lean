@@ -202,7 +202,8 @@ structure S (T : Type) where
   told : List (List T)
   /-- changes whose request was told that it did not happen -/
   refused : List T
-  /-- the same, but the disk has not taken an fsync since: after a power loss they may be there -/
+  /-- changes that are lost, but the disk has not taken an fsync since, so a power loss may bring them back: nobody can tell their
+  requests anything true, and the server closes their connections without an answer -/
   doubt : List T
   /-- all changes so far -/
   used : List T

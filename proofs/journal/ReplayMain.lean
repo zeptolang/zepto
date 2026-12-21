@@ -10,6 +10,7 @@ def main : IO UInt32 := do
   let mut run : Run := {}
   let mut (runs, events, sysCalls, no) := (0, 0, 0, 0)
   let mut (left, gaps) := (false, 0) -- runs that are not followed to their end
+  let mut excused := 0 -- runs in which a program ended with a file that lies: nothing is promised after that
   let mut failed : Std.TreeMap String Nat := {}
   let mut steps : Std.TreeMap String Nat := {}
   let mut wrong : Std.TreeMap String (Nat × String) := {}
@@ -36,6 +37,7 @@ def main : IO UInt32 := do
       | .ok r =>
         for b in r.found.drop run.found.length do
           wrong := wrong.alter b fun x => let (n, at_) := x.getD (0, s!"run {r.seed}, event {no}"); some (n + 1, at_)
+        if r.why.any (· < 2) && !run.why.any (· < 2) then excused := excused + 1
         run := r
         events := events + 1
         steps := steps.alter (what.head!) fun n => some (n.getD 0 + 1)
@@ -47,6 +49,7 @@ def main : IO UInt32 := do
     | [] => pure ()
   let list (m : Std.TreeMap String Nat) := ", ".intercalate (m.toList.map fun (k, n) => s!"{n} {k}")
   IO.println s!"{first}: {runs} runs, {events} events ({list steps}), {sysCalls} system calls (failed: {list failed}), 0 differences"
+  IO.println s!"    {excused} runs in which the program ended with a file that lies after a failed fsync; in the others nothing is excused"
   if gaps > 0 then IO.println s!"    {gaps} runs left at a cut after which the model takes a file for honest that still lies (Sys.on, .cut)"
   for (k, n, at_) in wrong do IO.println s!"    {n} times {k} (first: {at_})"
   let allowed (k : String) := k.startsWith "DOUBT" || (if fx == today then causes else causes.take 2).any (k.endsWith ·)

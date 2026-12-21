@@ -59,15 +59,142 @@ fn bisect_left(xs: [int], v: int) -> int {
     return lo
 }
 
+struct TryInfo {
+    forced: [bool]  # virtual registers that must live in dedicated frame slots
+    enter_blocks: [int]  # block ids containing rt_try_enter
+}
+
+# try_spills applies the C setjmp rule to functions with try (f.noregs): rt_try_enter saves sp and
+# every callee-saved register (x19-x28, x29, x30, d8-d15) into TryFrame, and rt_unwind restores
+# those pre-try values on error. Any virtual register written in a block reachable from a try body
+# (including the try block itself in a loop) and read in a block reachable from its catch (including
+# post-merge blocks) must live in its own frame slot so body updates survive unwind. Every other
+# register can be allocated normally. If any rt_try_enter does not have the canonical shape (call
+# rt_try_enter followed by br on its result against 0), returns none so allocate falls back to
+# spilling every virtual register.
+fn try_spills(f: Func) -> TryInfo? {
+    let n = len(f.cls)
+    let nb = len(f.blocks)
+    let words = (n + 31) // 32
+    for bi, b in enumerate(f.blocks) {
+        if b.id != bi { return none }
+    }
+    let succ: [[int]] = []
+    let written: [[int]] = []
+    let read: [[int]] = []
+    for k in range(nb) {
+        succ.append([])
+        written.append([0] * words)
+        read.append([0] * words)
+    }
+    for bi, b in enumerate(f.blocks) {
+        let wr = written[b.id]
+        let rd = read[b.id]
+        let ended = false
+        for ins in b.ins {
+            if ins.dst != -1 { bit_add(wr, ins.dst) }
+            for r in ins_uses(ins) {
+                bit_add(rd, r)
+            }
+            if not ended {
+                if ins.op == "jmp" {
+                    if ins.t < 0 or ins.t >= nb { return none }
+                    succ[b.id].append(ins.t)
+                    ended = true
+                } elif ins.op == "br" or ins.op == "fbr" {
+                    if ins.t < 0 or ins.t >= nb or ins.e < 0 or ins.e >= nb { return none }
+                    succ[b.id].append(ins.t)
+                    succ[b.id].append(ins.e)
+                    ended = true
+                } elif is_term(ins.op) {
+                    ended = true
+                }
+            }
+        }
+        if not ended and bi + 1 < nb { succ[b.id].append(f.blocks[bi + 1].id) }
+    }
+    let reach = (from: int) => {
+        let seen = [false] * nb
+        let todo = [from]
+        seen[from] = true
+        while len(todo) > 0 {
+            let k = todo.pop()
+            for s in succ[k] {
+                if not seen[s] {
+                    seen[s] = true
+                    todo.append(s)
+                }
+            }
+        }
+        return seen
+    }
+    let forced_bits = [0] * words
+    let enter_blocks: [int] = []
+    for b in f.blocks {
+        for i in range(len(b.ins)) {
+            let ins = b.ins[i]
+            if ins.op == "addr" and ins.sym == "rt_try_enter" { return none }
+            if ins.op != "call" or ins.sym != "rt_try_enter" { continue }
+            let j = i + 1
+            while j < len(b.ins) and b.ins[j].op == "nop" {
+                j += 1
+            }
+            if j >= len(b.ins) { return none }
+            let br = b.ins[j]
+            if br.op != "br" or ins.dst == -1 or br.a != ins.dst or br.b != -1 or br.imm != 0 or (br.cond != 1 and br.cond != 0) {
+                return none
+            }
+            let catch_id = br.t
+            let body_id = br.e
+            if br.cond == 0 { catch_id, body_id = body_id, catch_id }
+            if catch_id < 0 or catch_id >= nb or body_id < 0 or body_id >= nb { return none }
+            enter_blocks.append(b.id)
+            let w_blocks = reach(body_id)
+            let r_blocks = reach(catch_id)
+            let bw = [0] * words
+            let cr = [0] * words
+            for k in range(nb) {
+                if w_blocks[k] {
+                    let wk = written[k]
+                    for w in range(words) {
+                        bw[w] = bw[w] | wk[w]
+                    }
+                }
+                if r_blocks[k] {
+                    let rk = read[k]
+                    for w in range(words) {
+                        cr[w] = cr[w] | rk[w]
+                    }
+                }
+            }
+            for w in range(words) {
+                forced_bits[w] = forced_bits[w] | (bw[w] & cr[w])
+            }
+        }
+    }
+    let forced = [false] * n
+    for r in bit_members(forced_bits) {
+        forced[r] = true
+    }
+    return TryInfo(forced, enter_blocks)
+}
+
 fn allocate(f: Func, pools: Pools) -> Alloc {
     let n = len(f.cls)
     let home = [0] * n
     let used: [{int}] = [set(), set()]
+    let forced = [false] * n
+    let enter_blocks: [int] = []
     if f.noregs {
-        for i in range(n) {
-            home[i] = ~i
+        let info = try_spills(f)
+        if info == none {
+            for i in range(n) {
+                home[i] = ~i
+            }
+            return Alloc(home, n, used)
         }
-        return Alloc(home, n, used)
+        forced = info.forced
+        enter_blocks = info.enter_blocks
     }
     # Positions: every instruction has one; a block covers [first[b], last[b]].
     let nb = len(f.blocks)
@@ -180,14 +307,34 @@ fn allocate(f: Func, pools: Pools) -> Alloc {
             }
         }
     }
+    # Any register live across an rt_try_enter block must survive calls even if block order puts its
+    # interval start at first[bid] == pos(rt_try_enter).
+    let must_call = [false] * n
+    for bid in enter_blocks {
+        let li = live_in[bid]
+        let lo = live_out[bid]
+        for w in range(words) {
+            let x = li[w] & lo[w]
+            if x == 0 { continue }
+            for k in range(32) {
+                if (x >> k) & 1 != 0 { must_call[w * 32 + k] = true }
+            }
+        }
+    }
+    let nslots = 0
     let ivs: [Interval] = []
     for r in range(n) {
         if end[r] < -1 {
             home[r] = ~0  # never used
             continue
         }
+        if forced[r] {
+            home[r] = ~nslots
+            nslots += 1
+            continue
+        }
         let k = bisect_left(calls, start[r] + 1)  # the first call after the start
-        ivs.append(Interval(r, start[r], end[r], k < len(calls) and calls[k] < end[r], touched[r]))
+        ivs.append(Interval(r, start[r], end[r], must_call[r] or (k < len(calls) and calls[k] < end[r]), touched[r]))
     }
     ivs.sort(key=iv => iv.start)
     let free: [[[int]]] = [[], []]
@@ -201,7 +348,6 @@ fn allocate(f: Func, pools: Pools) -> Alloc {
         }
     }
     let lowest = (iv: Interval) => if iv.call { 2 } elif iv.arg { 1 } else { 0 }
-    let nslots = 0
     let active: [Interval] = []
     for iv in ivs {
         # Give back the registers of intervals that are over.

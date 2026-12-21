@@ -6,7 +6,7 @@ Tests for most of them are in `tests/fuzz/found` and `tests/web/found`. Differen
 
 - The example login answers faster for a name that does not exist, so names can be guessed by measuring time.
 - A login hash holds up all other requests for about 25 ms, so a flood of logins makes a service slow for everybody.
-- **One request can stop a service for seconds.** 50,000 different query parameters or form fields, or as many headers of one name, are not refused, and the work grows with the square of their number. No login is needed. Until this is fixed, put a proxy in front that limits the number of headers and the length of the address and of forms.
+- **One client can stall a service, without a login.** One request with tens of thousands of parameters, form fields or headers keeps it busy for seconds; so do bodies sent in very many small chunks. The number of header lines and the length of chunk extensions have no limit, and neither have answers that a client asks for and does not read. 0.2.6 refused most of this. Until it is fixed, put a proxy in front that limits headers, addresses, forms and connections, and reads bodies completely before it passes them on.
 - `fetch` with an address from a request reaches whatever the server can reach (see [SPEC-ops.md](SPEC-ops.md)).
 
 ## Services

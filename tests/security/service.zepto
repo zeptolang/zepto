@@ -1,0 +1,47 @@
+# The service that the tests of tests/security/ attack.
+struct Item { name: str(1..200), count: int(0..1000000) = 0 }
+
+struct Tree { kids: {str: Tree} = {}, v: [int] = [] }
+
+table Note { text: str }
+
+route GET "/health" -> str { return "ok" }
+
+route GET "/search" (q: str = "") -> str { return f"{len(q)}" }
+
+route POST "/items" (body: Item) -> Item { return body }
+
+route POST "/list" (body: [int]) -> int { return len(body) }
+
+route POST "/tree" (body: Tree) -> str { return "read" }
+
+struct Fields { a: str = "", b: [str] = [] }
+
+route POST "/form" (body: Fields) -> str { return f"{len(body.a)} {len(body.b)}" }
+
+route POST "/upload" (photo: Upload) -> str { return f"{photo.filename} {photo.type} {len(photo.data)}" }
+
+route POST "/address" (req: Request) -> Html { return html"<a href=\"{req.text()}\">x</a>" }
+
+route POST "/raw" (req: Request) -> str { return f"{len(req.text())}" }
+
+route GET "/fetch" (port: int) -> str {
+    let r = fetch(f"http://127.0.0.1:{port}/", timeout=2.0)
+    return f"{r.status} {len(r.body)}"
+}
+
+route GET "/late" (port: int) -> str {
+    let r = fetch(f"http://127.0.0.1:{port}/", timeout=20.0)
+    return "x" * 1000000
+}
+
+route POST "/note" (req: Request) -> str {
+    Note.add(text=req.text())
+    return "saved"
+}
+
+route GET "/size" (n: int) -> str { return "x" * n }
+route GET "/big" -> str { return "x" * 200000 }
+route GET "/huge" -> str { return "x" * 30000001 }
+
+fn main() { serve(port=int(args()[0]), data=args()[1]) }

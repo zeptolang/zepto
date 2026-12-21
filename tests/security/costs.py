@@ -203,6 +203,18 @@ def rss(pid):
     return int(subprocess.run(["ps", "-o", "rss=", "-p", str(pid)], capture_output=True, text=True).stdout or 0) / 1024
 
 
+def guard(s, most=1500):
+    """Kills the service of s when it takes more than so many megabytes: a test must not take the machine with it."""
+    def watch(p):
+        while p.poll() is None:
+            if rss(p.pid) > most:
+                p.kill()
+                print(f"     stopped: more than {most} MB", flush=True)
+            time.sleep(0.1)
+    threading.Thread(target=watch, args=(s.proc,), daemon=True).start()
+    return s
+
+
 def build(zepto, program="service.zepto"):
     out = tempfile.mkdtemp(prefix="sec-") + "/service"
     subprocess.run([zepto, "build", *os.environ.get("ZEPTO_FLAGS", "").split(), str(HERE / program), "-o", out], check=True)
@@ -233,7 +245,7 @@ def main():
         if opts.get("only") and case.__name__ not in opts["only"].split(","):
             continue
         data = case()
-        s = Server([os.path.abspath(binary)]).start()
+        s = guard(Server([os.path.abspath(binary)]).start())
         size = len(data)
         if case in PEERS:
             data = request("GET", f"/fetch?port={answer_once(data)}")

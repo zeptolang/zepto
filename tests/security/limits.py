@@ -5,7 +5,7 @@ be a 500 (or the result, where there is one), a change made before it must be un
 other requests waiting at the same time. With --binary the first argument is a service that has been built already.
 """
 import os, re, sys, threading
-from costs import ask, build, request, rss
+from costs import ask, build, guard, request, rss
 from webtest import Server
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -23,7 +23,7 @@ def main():
     opts = dict(a.lstrip("-").partition("=")[::2] for a in sys.argv[2:])
     binary = sys.argv[1] if opts.get("binary") is not None else build(os.path.abspath(sys.argv[1]), "limits.zepto")
     bad = 0
-    s = Server([os.path.abspath(binary)]).start()
+    s = guard(Server([os.path.abspath(binary)]).start())
     for name, want in CASES.items():
         if opts.get("only") and name.split("?")[0] not in opts["only"].split(","):
             continue
@@ -43,7 +43,7 @@ def main():
         if s.proc.poll() is not None:
             print(f"     the service ended with {s.proc.returncode}: {open(s.log.name, errors='replace').read()[-300:] if hasattr(s.log, 'name') else ''}")
             s.close()
-            s = Server([os.path.abspath(binary)]).start()
+            s = guard(Server([os.path.abspath(binary)]).start())
     s.close()
     print(f"limits: {bad} failed" if bad else "LIMITS OK")
     sys.exit(bad > 0)

@@ -4,7 +4,7 @@ Every case is one misbehaving client on this machine. The service must refuse it
 seconds of CPU time and MEMORY megabytes, and it must still answer another client. --slow adds what takes minutes.
 """
 import os, resource, socket, sys, threading, time
-from costs import ask, build, cpu, request, rss
+from costs import ask, build, cpu, guard, request, rss
 from webtest import Server
 
 LIMIT, MEMORY = 0.5, 80
@@ -186,7 +186,7 @@ def main():
         if opts.get("only") and case.__name__ not in opts["only"].split(","):
             continue
         limits = {more_than_files: "ulimit -n 64; ", soft_limit_of_files: "ulimit -S -n 64; "}.get(case, "")
-        s = Server(["sh", "-c", limits + 'exec "$0" "$@"', binary]).start()
+        s = guard(Server(["sh", "-c", limits + 'exec "$0" "$@"', binary]).start())
         try:
             peak, stop = [0], threading.Event()
 

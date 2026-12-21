@@ -751,6 +751,7 @@ struct RespQ {
     i64 arena;
     bool head, http10, keep10;
     Str *raw;
+    i64 size; // bytes, for Conn.queued
     bool close, waitclose, waits;
 };
 
@@ -793,6 +794,7 @@ typedef struct Conn {
     bool pending_work; // deferred pipelined work to kick on next loop turn
     Coro *active; // active/suspended route coroutine for this connection, or 0
     RespQ *qhead, *qtail; // per-connection FIFO response queue for data_sync
+    i64 queued; // bytes in it
 } Conn;
 
 typedef struct WaitSlot {
@@ -944,7 +946,7 @@ static void conn_close_ptr(Conn *c) {
     c->closed = true;
     for (RespQ *q = c->qhead; q; q = q->next)
         if (!q->is_raw && q->arena >= 0) rt_arena_end(q->arena);
-    c->qhead = c->qtail = 0;
+    c->qhead = c->qtail = 0, c->queued = 0;
     if (c->active) {
         if (c->active->is_events) c->active->write_err = true, c->active->client_gone = true, c->active->wake_now = true;
         c->active = 0;
@@ -961,6 +963,14 @@ static void conn_close_ptr(Conn *c) {
         if (i < nconns) conns[i]->idx = i;
     }
     c->idx = -1;
+}
+
+// The client leaves too much unread: until it has taken that, it is not read and gets no more answers.
+static bool full(Conn *c) { return c->out.n - c->sent + c->queued > OUT_MAX; }
+
+// Bytes that have come are waiting for work: the next request, or the rest of a body that is read away.
+static bool ready(Conn *c) {
+    return !c->closed && !c->active && !c->qhead && c->in.n > c->at && (c->drain || (!c->closing && !c->stop_read));
 }
 
 static void out_add(Conn *c, Str *s) { buf_add(&c->out, s->p, s->len); }
@@ -980,6 +990,7 @@ static void queue_raw(Conn *c, Str *s, bool close, bool waitclose) {
     RespQ *item = rt_alloc(sizeof(RespQ), SCAN);
     item->is_raw = true;
     item->raw = s;
+    item->size = s->len, c->queued += s->len;
     item->arena = -1;
     item->close = close;
     item->waitclose = waitclose;
@@ -996,6 +1007,7 @@ static void queue_answer(Conn *c, Answer *a, i64 wait, i64 arena, bool head, boo
     RespQ *item = rt_alloc(sizeof(RespQ), SCAN);
     item->is_raw = false;
     item->a = a;
+    item->size = a->body->len + 512, c->queued += item->size;
     item->wait = wait;
     item->arena = arena;
     item->head = head;
@@ -2902,9 +2914,7 @@ static void work(Conn *c) {
     }
     if (c->body && !chunked_on(c)) c->body_need = c->body->left > 0 ? c->body->left : 0;
     else
-        while (!c->closed && !c->closing && !c->stop_read && !c->drain && !c->active && serve_one(c)) {
-            if (c->out.n - c->sent > OUT_MAX) break;
-        }
+        while (!full(c) && !c->closed && !c->closing && !c->stop_read && !c->drain && !c->active && serve_one(c)) {}
     if (c->closed) return;
     if (c->at > 0 && (c->at == c->in.n || c->at > (1 << 16))) { // compact or drop what was used
         i64 rest = c->in.n - c->at;
@@ -2931,7 +2941,10 @@ static void work(Conn *c) {
     }
     c->deadline = c->t0 ? c->t0 + (c->body_wait ? 60 : 10) : c->idle_at + 120;
     if (shutting && !c->reading && !c->active && !c->qhead && c->out.n == 0) c->closing = true;
-    if (!c->active || !c->active->wait_write) flush_conn(c);
+    if (!c->active || !c->active->wait_write) {
+        bool was = full(c);
+        if (flush_conn(c) && was && !full(c) && ready(c)) c->pending_work = true; // no event would come for it
+    }
 }
 
 static void on_read_active(Conn *c, bool err_hup) {
@@ -2991,7 +3004,7 @@ static void on_read_active(Conn *c, bool err_hup) {
 }
 
 static void on_read(Conn *c) {
-    if (c->out.n - c->sent > OUT_MAX && !c->drain) { // flush_conn reads again when all is written
+    if (full(c) && !c->drain) { // flush_conn reads again when all is written
         poll_conn(c, false, true, false);
         return;
     }
@@ -3072,7 +3085,7 @@ static void on_read(Conn *c) {
         work(c);
         if (c->closed || c->active) return;
         if ((c->closing || c->stop_read) && !c->drain) return;
-        if (c->out.n - c->sent > (1 << 20)) break;
+        if (full(c)) break;
         if (r < want || total_read >= MAX_HEADER + (4 << 20)) break;
     }
     if (!c->closed && !c->active && !c->qhead && c->eof && c->out.n == 0 && !c->linger) conn_close_ptr(c);
@@ -3084,7 +3097,7 @@ static void finish_coro(Coro *co, bool run_next) {
     if (!resume_c || resume_c->closed) return;
     if (!resume_c->eof && !resume_c->poll_r) poll_conn(resume_c, true, resume_c->poll_w, false);
     if (!flush_conn(resume_c)) return;
-    if (!resume_c->closed && !resume_c->active && !resume_c->closing && !resume_c->stop_read && !resume_c->drain && !resume_c->qhead && resume_c->in.n > resume_c->at) {
+    if (ready(resume_c)) {
         if (run_next) work(resume_c);
         else resume_c->pending_work = true;
     }
@@ -3094,7 +3107,7 @@ static void flush_queued(Conn *c, i64 synced, bool lost_pass, bool run_next) {
     if (!c || c->closed || !c->qhead) return;
     while (c->qhead && (lost_pass || c->qhead->wait <= synced)) {
         RespQ *q = c->qhead;
-        c->qhead = q->next;
+        c->qhead = q->next, c->queued -= q->size;
         if (!c->qhead) c->qtail = 0;
         if (q->is_raw) {
             out_add(c, q->raw);
@@ -3110,7 +3123,7 @@ static void flush_queued(Conn *c, i64 synced, bool lost_pass, bool run_next) {
             unread(c, q->waits);
         }
     }
-    if (flush_conn(c) && !c->closed && !c->active && !c->closing && !c->stop_read && !c->drain && !c->qhead && c->in.n > c->at && !c->body_wait) {
+    if (flush_conn(c) && ready(c)) {
         if (run_next) work(c);
         else c->pending_work = true;
     }
@@ -3466,7 +3479,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
                         c->active->wait_write = false, c->active->wake_now = true;
                     }
                 } else {
-                    if (flush_conn(c) && !c->closed && !c->active && c->out.n == 0 && !c->qhead && c->in.n > c->at && !c->body_wait && !c->drain) work(c);
+                    if (flush_conn(c) && c->out.n == 0 && ready(c)) work(c);
                 }
             }
             if (rd && !c->closed) {
@@ -3480,7 +3493,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
             Conn *c = conns[i];
             if (c->pending_work) {
                 c->pending_work = false;
-                if (!c->closed && !c->active && !c->closing && !c->stop_read && !c->drain && !c->qhead) work(c);
+                if (ready(c)) work(c);
             }
         }
         // Resume ready coroutines (ready fds, timers, stream write completions, disconnects, SIGTERM on Events)

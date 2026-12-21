@@ -107,15 +107,33 @@ static Answer *failing(Req *q) {
     failc("a route that fails");
 }
 
-static Routes *the_routes(void) {
-    static const struct { const char *method, *path; Bind bind; } list[] = {
+// Routes that wait: the end of the body, the next requests and the client's end come meanwhile.
+static Answer *waiting(Req *q) {
+    web_inside(q, 1);
+    rt_wait(0, 0, 5);
+    Str *n = web_param(q, S("n"));
+    static u8 text[3000];
+    memset(text, 'z', sizeof text);
+    return web_answer(200, S("text/plain"), str_new(text, n && n->len < 5 ? 10 : 3000), 0);
+}
+static Answer *events(Req *q) {
+    web_inside(q, 1);
+    if (!web_events_begin(q))
+        for (int i = 0; i < 3; i++) send_(S("some text"), S("")), sleep_(0.002);
+    return web_answer(200, S("text/event-stream"), S(""), 0);
+}
+
+static Routes *the_routes(bool ends) {
+    static const struct { const char *method, *path; Bind bind; i64 kind; } list[] = {
         {"GET", "/", ask_all}, {"GET", "/a/{id}", ask_all}, {"POST", "/w", whole}, {"PUT", "/w", whole},
         {"POST", "/j", body}, {"POST", "/u", upload}, {"GET", "/x", failing},
+        {"GET", "/z", waiting}, {"POST", "/z", waiting}, {"GET", "/e", events, ROUTE_EVENTS},
     };
-    enum { N = sizeof list / sizeof *list };
+    enum { ALL = sizeof list / sizeof *list };
+    int N = ALL - ends; // a client that ends its side ends an event stream, sooner or later: not the same twice
     Routes *rs = rt_alloc(8 + N * sizeof(RouteDef), SCAN);
     rs->n = N;
-    for (int i = 0; i < N; i++) rs->r[i] = (RouteDef){named(list[i].method), named(list[i].path), list[i].bind, ROUTE_READS};
+    for (int i = 0; i < N; i++) rs->r[i] = (RouteDef){named(list[i].method), named(list[i].path), list[i].bind, ROUTE_READS | list[i].kind};
     return rs;
 }
 
@@ -164,7 +182,7 @@ static i64 poll_client(void *events, i64 max, i64 ms) {
 static void serve(void *arg) {
     (void)arg;
     sim_poll = poll_client;
-    web_serve(8080, S("data"), MAX_BODY, S("127.0.0.1"), the_routes(), 0);
+    web_serve(8080, S("data"), MAX_BODY, S("127.0.0.1"), the_routes(client.ends), 0);
 }
 
 static void run(const u8 *p, i64 n, int how, bool ends, bool slow, u8 **out, i64 *nout) {
@@ -180,7 +198,7 @@ static void run(const u8 *p, i64 n, int how, bool ends, bool slow, u8 **out, i64
 }
 
 int LLVMFuzzerTestOneInput(const u8 *data, size_t size) {
-    if (size < 1 || size > 1 << 16) return 0;
+    if (size < 1 || size > 1 << 17) return 0;
     u8 o = data[0], *a, *b;
     u8 *copy = malloc(size); // red zones on both sides
     memcpy(copy, data + 1, size - 1);

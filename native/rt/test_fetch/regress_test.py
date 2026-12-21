@@ -5,7 +5,7 @@ and wait.c bounds clamping.
     python3 regress_test.py HARNESS_ASAN [HARNESS_NON_ASAN]
 
 The last line is REGRESS OK or REGRESS FAILED."""
-import gzip, random, socket, subprocess, sys, threading
+import gzip, random, socket, struct, subprocess, sys, threading, time
 
 SECRET = "TopSecretPw987654"
 
@@ -25,6 +25,8 @@ class Server:
         self.port = self.s.getsockname()[1]
         self.handler = handler
         self.stop_ev = threading.Event()
+        self.conns = 0
+        self.lock = threading.Lock()
         threading.Thread(target=self._loop, daemon=True).start()
 
     def _loop(self):
@@ -36,6 +38,8 @@ class Server:
                 continue
             except OSError:
                 break
+            with self.lock:
+                self.conns += 1
             threading.Thread(target=self._run, args=(c,), daemon=True).start()
 
     def _run(self, c):
@@ -199,6 +203,238 @@ def main():
     pw = subprocess.run([ha, "waitbounds"], capture_output=True, text=True, timeout=5)
     chk(pw.returncode == 0 and "WAITBOUNDS r1=0 r2=0 r3=0 " in pw.stdout and int(pw.stdout.strip().split("ms=")[1]) < 200,
         f"waitbounds: rc={pw.returncode} out={pw.stdout!r}")
+
+    # 6. Early answers during upload (HTTP): 200 KB SHUT_RD, 10 MB early 413/200, mid-body 413,
+    #    split 100 KB error body, full-duplex 200 streaming, 100/103 interim, Expect: 100-continue
+    #    direct 200, malformed early reply, no-response close/reset, short timeout, NET_STOP, no reuse.
+    def read_cl_body(c, first):
+        head, _, rest = first.partition(b"\r\n\r\n")
+        cl = 0
+        for ln in head.split(b"\r\n"):
+            if ln.lower().startswith(b"content-length:"):
+                cl = int(ln.split(b":", 1)[1].strip())
+        got = len(rest)
+        while got < cl:
+            x = c.recv(65536)
+            if not x:
+                break
+            got += len(x)
+        return got
+
+    def run_cases_batch(prog, reqs):
+        p = subprocess.Popen([prog, "cases"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        out = []
+        for url, method, body, to, hdrs in reqs:
+            parts = [hx(url), hx(method), hx(body), to]
+            for k, v in hdrs:
+                parts += [hx(k), hx(v)]
+            t0 = time.monotonic()
+            p.stdin.write((" ".join(parts) + "\n").encode())
+            p.stdin.flush()
+            ln = p.stdout.readline().decode().strip()
+            dt = time.monotonic() - t0
+            toks = ln.split()
+            if not toks:
+                out.append(("CRASH", "", dt))
+            elif toks[0] == "OK":
+                out.append(("OK", int(toks[1]), bytes.fromhex(toks[3].replace("-", "")), dt))
+            else:
+                out.append(("ERR", bytes.fromhex(toks[1].replace("-", "")).decode(errors="replace"), dt))
+        p.stdin.close()
+        rc = p.wait(timeout=15)
+        return rc, out
+
+    def h_shut_rd_413(c, s):
+        read_req(c)
+        c.shutdown(socket.SHUT_RD)
+        c.sendall(b"HTTP/1.1 413 Payload Too Large\r\nConnection: close\r\nContent-Length: 3\r\n\r\nbig")
+
+    def h_mid_upload_413(c, s):
+        b = read_req(c)
+        _, _, rest = b.partition(b"\r\n\r\n")
+        got = len(rest)
+        while got < (256 << 10):
+            x = c.recv(65536)
+            if not x:
+                break
+            got += len(x)
+        c.sendall(b"HTTP/1.1 413 Payload Too Large\r\nConnection: close\r\nContent-Length: 3\r\n\r\nbig")
+        c.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+
+    def h_delayed_413(c, s):
+        read_req(c)
+        time.sleep(0.04)
+        c.sendall(b"HTTP/1.1 413 Payload Too Large\r\nConnection: close\r\nContent-Length: 3\r\n\r\nbig")
+
+    def h_split_100kb_413(c, s):
+        read_req(c)
+        c.sendall(b"HTTP/1.1 413 Payload Too Large\r\nConnection: close\r\nContent-Length: 100000\r\n\r\n")
+        for _ in range(5):
+            time.sleep(0.01)
+            c.sendall(b"e" * 20000)
+
+    def h_early_200_close(c, s):
+        read_req(c)
+        c.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 5\r\n\r\nearly")
+
+    def h_early_200_ka(c, s):
+        read_req(c)
+        c.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nearly")
+        s.stop_ev.wait(2)
+
+    def h_duplex_200_stream(c, s):
+        b = read_req(c)
+        c.sendall(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+        got = read_cl_body(c, b)
+        msg = str(got).encode()
+        c.sendall(b"%x\r\n%s\r\n0\r\n\r\n" % (len(msg), msg))
+
+    def h_early_100_drain(c, s):
+        b = read_req(c)
+        c.sendall(b"HTTP/1.1 100 Continue\r\n\r\n")
+        got = read_cl_body(c, b)
+        msg = str(got).encode()
+        c.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s" % (len(msg), msg))
+
+    def h_early_103_drain(c, s):
+        b = read_req(c)
+        c.sendall(b"HTTP/1.1 103 Early Hints\r\nLink: <a>\r\n\r\n")
+        got = read_cl_body(c, b)
+        msg = str(got).encode()
+        c.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s" % (len(msg), msg))
+
+    def h_early_103_then_413(c, s):
+        read_req(c)
+        c.sendall(b"HTTP/1.1 103 Early Hints\r\nLink: <a>\r\n\r\n")
+        time.sleep(0.02)
+        c.shutdown(socket.SHUT_RD)
+        c.sendall(b"HTTP/1.1 413 Payload Too Large\r\nConnection: close\r\nContent-Length: 3\r\n\r\nbig")
+
+    expect_direct_body = []
+    def h_expect_direct_200(c, s):
+        b = read_req(c)
+        _, _, rest = b.partition(b"\r\n\r\n")
+        c.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\ndirect")
+        c.settimeout(0.05)
+        extra = len(rest)
+        try:
+            while True:
+                x = c.recv(4096)
+                if not x:
+                    break
+                extra += len(x)
+        except OSError:
+            pass
+        expect_direct_body.append(extra)
+
+    def h_early_garbage(c, s):
+        read_req(c)
+        c.shutdown(socket.SHUT_RD)
+        c.sendall(b"GARBAGE NOT HTTP\r\n\r\n")
+
+    def h_close_no_resp(c, s):
+        read_req(c)
+        c.shutdown(socket.SHUT_RD)
+
+    def h_mid_rst_no_resp(c, s):
+        b = read_req(c)
+        _, _, rest = b.partition(b"\r\n\r\n")
+        got = len(rest)
+        while got < (256 << 10):
+            x = c.recv(65536)
+            if not x:
+                break
+            got += len(x)
+        c.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+
+    def h_silent(c, s):
+        read_req(c)
+        s.stop_ev.wait(5)
+
+    body_200k = "A" * 200000
+    body_2m = "A" * (2 << 20)
+    body_10m = "A" * (10 << 20)
+    for tag, prog in bins:
+        srvs = {
+            "shut_rd": Server(h_shut_rd_413),
+            "mid413": Server(h_mid_upload_413),
+            "delay413": Server(h_delayed_413),
+            "split413": Server(h_split_100kb_413),
+            "e200c": Server(h_early_200_close),
+            "e200k": Server(h_early_200_ka),
+            "duplex": Server(h_duplex_200_stream),
+            "e100": Server(h_early_100_drain),
+            "e103": Server(h_early_103_drain),
+            "e103_413": Server(h_early_103_then_413),
+            "exp200": Server(h_expect_direct_200),
+            "garb": Server(h_early_garbage),
+            "closenr": Server(h_close_no_resp),
+            "midrst": Server(h_mid_rst_no_resp),
+            "silent": Server(h_silent),
+        }
+        try:
+            expect_direct_body.clear()
+            reqs = (
+                [(f"http://127.0.0.1:{srvs['shut_rd'].port}/s", "POST", body_200k, "2", [])] * 20
+                + [(f"http://127.0.0.1:{srvs['shut_rd'].port}/big", "POST", body_10m, "5", [])] * 3
+                + [
+                    (f"http://127.0.0.1:{srvs['mid413'].port}/m", "POST", body_10m, "5", []),
+                    (f"http://127.0.0.1:{srvs['delay413'].port}/d", "POST", body_10m, "5", []),
+                    (f"http://127.0.0.1:{srvs['split413'].port}/sp", "POST", body_10m, "5", []),
+                    (f"http://127.0.0.1:{srvs['e200c'].port}/c", "POST", body_10m, "5", []),
+                    (f"http://127.0.0.1:{srvs['e200k'].port}/k1", "POST", body_10m, "5", []),
+                    (f"http://127.0.0.1:{srvs['e200k'].port}/k2", "GET", "", "5", []),
+                    (f"http://127.0.0.1:{srvs['duplex'].port}/dx", "POST", body_2m, "5", []),
+                    (f"http://127.0.0.1:{srvs['e100'].port}/100", "POST", body_2m, "5", []),
+                    (f"http://127.0.0.1:{srvs['e103'].port}/103", "POST", body_2m, "5", []),
+                    (f"http://127.0.0.1:{srvs['e103_413'].port}/103413", "POST", body_10m, "5", []),
+                    (f"http://127.0.0.1:{srvs['exp200'].port}/e1", "POST", body_2m, "5", [("Expect", "100-continue")]),
+                    (f"http://127.0.0.1:{srvs['exp200'].port}/e2", "GET", "", "5", []),
+                    (f"http://127.0.0.1:{srvs['garb'].port}/g", "POST", body_10m, "5", []),
+                    (f"http://127.0.0.1:{srvs['closenr'].port}/cnr", "POST", body_10m, "5", []),
+                    (f"http://127.0.0.1:{srvs['midrst'].port}/mr", "POST", body_10m, "5", []),
+                    (f"http://127.0.0.1:{srvs['silent'].port}/to", "POST", body_200k, "0.005", []),
+                ]
+            )
+            rc, res = run_cases_batch(prog, reqs)
+            chk(rc == 0 and len(res) == len(reqs), f"{tag}/early batch rc={rc} len={len(res)}/{len(reqs)}")
+            if len(res) == len(reqs):
+                chk(all(r[:3] == ("OK", 413, b"big") for r in res[:20]), f"{tag}/early-shut-rd-200KB: {res[:20]}")
+                chk(all(r[:3] == ("OK", 413, b"big") for r in res[20:23]), f"{tag}/early-shut-rd-10MB: {res[20:23]}")
+                r_mid, r_del, r_spl, r_200c, r_200k1, r_200k2, r_dx, r_100, r_103, r_103_413, r_exp1, r_exp2, r_garb, r_cnr, r_mr, r_to = res[23:]
+                chk(r_mid[:3] == ("OK", 413, b"big"), f"{tag}/mid-upload-413-10MB: {r_mid}")
+                chk(r_del[:3] == ("OK", 413, b"big"), f"{tag}/delayed-413-10MB: {r_del}")
+                chk(r_spl[:3] == ("OK", 413, b"e" * 100000), f"{tag}/split-100kb-413-10MB: {(r_spl[0], r_spl[1], len(r_spl[2]) if r_spl[0] == 'OK' else r_spl[1])}")
+                chk(r_200c[:3] == ("OK", 200, b"early"), f"{tag}/early-200-close-10MB: {r_200c}")
+                chk(r_200k1[:3] == ("OK", 200, b"early") and r_200k2[:3] == ("OK", 200, b"early") and srvs["e200k"].conns == 2,
+                    f"{tag}/early-200-ka-no-reuse: r1={r_200k1} r2={r_200k2} conns={srvs['e200k'].conns}")
+                chk(r_dx[:3] == ("OK", 200, str(2 << 20).encode()), f"{tag}/duplex-200-2MB: {r_dx}")
+                chk(r_100[:3] == ("OK", 200, str(2 << 20).encode()), f"{tag}/early-100-drain-2MB: {r_100}")
+                chk(r_103[:3] == ("OK", 200, str(2 << 20).encode()), f"{tag}/early-103-drain-2MB: {r_103}")
+                chk(r_103_413[:3] == ("OK", 413, b"big"), f"{tag}/early-103-then-413-10MB: {r_103_413}")
+                chk(r_exp1[:3] == ("OK", 200, b"direct") and r_exp2[:3] == ("OK", 200, b"direct") and srvs["exp200"].conns == 2 and expect_direct_body[:1] == [0],
+                    f"{tag}/expect-direct-200: r1={r_exp1} conns={srvs['exp200'].conns} body_sent={expect_direct_body}")
+                chk(r_garb[0] == "ERR" and "malformed HTTP" in r_garb[1], f"{tag}/early-garbage-10MB: {r_garb}")
+                chk(r_cnr[0] == "ERR" and r_cnr[2] < 1.0, f"{tag}/close-no-resp-10MB: {r_cnr}")
+                chk(r_mr[0] == "ERR" and r_mr[2] < 1.0, f"{tag}/mid-rst-no-resp-10MB: {r_mr}")
+                chk(r_to[0] == "ERR" and "no answer within 0.005 seconds" in r_to[1] and r_to[2] < 0.2, f"{tag}/short-timeout-200KB: {r_to}")
+        finally:
+            for srv in srvs.values():
+                srv.close()
+
+    # 7. NET_STOP during early-wait and mid-upload never calls rt_wait again and leaks 0 fds
+    for label, delay_ms, blen, fn in [
+        ("post-early-wait", "5", str(200000), h_silent),
+        ("post-mid-upload", "40", str(10 << 20), h_silent),
+    ]:
+        srv = Server(fn)
+        try:
+            p = subprocess.run([ha, "netstop", delay_ms, f"http://127.0.0.1:{srv.port}/s", "5", blen], capture_output=True, text=True, timeout=5)
+            out = p.stdout.strip()
+            chk(p.returncode == 0 and out.startswith("ERR ") and "fd_delta=0" in out and "calls_after_stop=0" in out and "the service stops" in out,
+                f"netstop-{label}: rc={p.returncode} out={out!r}")
+        finally:
+            srv.close()
 
     print(f"regress_test: {checked} checks, {len(fails)} failed")
     for f in fails:

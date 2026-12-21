@@ -32,7 +32,7 @@ class Upstream(http.server.BaseHTTPRequestHandler):
         self.send_header("X-Random", str(r)); self.end_headers(); self.wfile.write(b)
     do_POST = do_GET
 
-counter = [0]; lock = threading.Lock()
+counter = [0]; lock = threading.Lock(); owner = {} # by request: its client, which sends one after the other
 def quiet(*a): pass
 http.server.ThreadingHTTPServer.handle_error = quiet
 def uid():
@@ -149,7 +149,7 @@ def client(port, reqs, until, answers, seed):
                 for u, r in batch:
                     a = read_answer(f, r.startswith(b"HEAD"))
                     if a is None: over = True; break
-                    answers[u] = a
+                    answers[u] = a; owner[u] = seed
                     if b"\r\nconnection: close" in a.lower(): over = True; break
                 if over: break
         except (OSError, ValueError): pass
@@ -195,7 +195,8 @@ def one_try(name):
         elif "mock_server" in sc: up, url = B.start_mock_server(sc["mock_server"])
         port, data, rec = B.pick_free_port(), w + "/data", w + "/rec"
         args = [app, str(port), data] + ([url] if url else [])
-        env = dict(os.environ, ZEPTO_RECORD=rec, ZEPTO_RECORD_MB=str(A.mb), **{k: str(v) for k, v in sc.get("env", {}).items()})
+        # (s01 changes a global: without its first logs it cannot be played back exactly, a limit that zepto replay tells about)
+        env = dict(os.environ, ZEPTO_RECORD=rec, ZEPTO_RECORD_MB=str(4000 if name == "s01-load" else A.mb), **{k: str(v) for k, v in sc.get("env", {}).items()})
         if url and sc.get("mock_server", {}).get("env"): env[sc["mock_server"]["env"]] = url
         answers, reqs, left = {}, None, []
         for r in range(A.rounds):
@@ -220,7 +221,7 @@ def one_try(name):
         left = left[len(left) - len(g):]
         size = sum(os.path.getsize(p) for p in glob.glob(rec + "/*.zrec"))
         if size > (A.mb << 20) * 1.1: res["bad"].append(f"the folder has {size} bytes of logs")
-        seen = {}; first_seen = 1 << 60
+        seen = {}
         for i, logs in enumerate(g):
             out = f"{w}/out{i}"
             p = play(app, rec, logs[0], f"{w}/played{i}", out)
@@ -230,7 +231,7 @@ def one_try(name):
             for l in lines:
                 if "shown" in l:
                     m = re.search(r"\r\nX-Req: (\d+)", l["head"])
-                    if m: who[l["shown"]] = int(m.group(1)); first_seen = min(first_seen, int(m.group(1)))
+                    if m: who[l["shown"]] = int(m.group(1))
                 elif "answer" in l:
                     res["runs"] += 1; res["s500"] += l["status"] == 500
                     if l["answer"] in who: seen[who[l["answer"]]] = l["text"]
@@ -244,9 +245,11 @@ def one_try(name):
                 if x == y: res["data_same"] += 1
                 elif x.startswith(y): res["data_prefix"] += 1
                 else: res["bad"].append(f"log {logs[0]}: another data file ({len(x)} bytes, recorded {len(y)})")
+        first = {} # by client: the first request that the logs hold; those before it stood in logs that are gone
+        for u in sorted(seen): first.setdefault(owner.get(u), u)
         for u, raw in answers.items():
             t = seen.get(u)
-            if t is None and pruned and u <= first_seen + 40: res["gone"] = res.get("gone", 0) + 1; continue
+            if t is None and pruned and u < first.get(owner[u], 1 << 60): res["gone"] = res.get("gone", 0) + 1; continue
             if t is None:
                 if raw.startswith((b"HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain", b"HTTP/1.1 431", b"HTTP/1.1 505", b"HTTP/1.1 501", b"HTTP/1.1 417")): continue # refused by the server, no run
                 res["bad"].append(f"request {u}: an answer without a run: {raw[:80]!r}"); continue

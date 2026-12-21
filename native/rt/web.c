@@ -969,9 +969,10 @@ static void conn_close_ptr(Conn *c) {
 // The client leaves too much unread: until it has taken that, it is not read and gets no more answers.
 static bool full(Conn *c) { return c->out.n - c->sent + c->queued > OUT_MAX; }
 
-// Bytes that have come are waiting for work: the next request, or the rest of a body that is read away.
+// There is something to do for work: the next request, or the rest or the early end of a body that is read away.
 static bool ready(Conn *c) {
-    return !c->closed && !c->active && !c->qhead && c->in.n > c->at && (c->drain || (!c->closing && !c->stop_read));
+    if (c->closed || c->active || c->qhead) return false;
+    return c->drain ? c->eof || c->in.n > c->at : c->in.n > c->at && !c->closing && !c->stop_read;
 }
 
 static void out_add(Conn *c, Str *s) { buf_add(&c->out, s->p, s->len); }
@@ -2802,7 +2803,8 @@ static void time_next(Conn *c) {
     c->deadline = now + (!c->t0 ? 120 : c->body_wait ? 60 : 10);
 }
 
-static bool held(Conn *c) { return c->hold && c->drain && !c->eof; }
+// The last answer waits until work has seen the end of the body, as its head may still change (splice_close).
+static bool held(Conn *c) { return c->hold && c->drain; }
 
 // Writes what can be written; false if the connection is finished and closed.
 static bool flush_conn(Conn *c) {
@@ -2833,7 +2835,6 @@ static bool flush_conn(Conn *c) {
         if (c->poll_w) poll_conn(c, c->poll_r || !c->active, false, false);
         return true;
     }
-    c->hold = false;
     c->out.n = 0, c->sent = 0;
     if (c->out.cap > 1 << 16) c->out = (Buf){0};
     if (c->poll_w) poll_conn(c, c->poll_r || !c->active, false, false); // on_read may have left it alone
@@ -2928,7 +2929,7 @@ static void work(Conn *c) {
             c->drain = 0;
         }
     }
-    if (c->hold && !c->drain) c->reading = c->body_wait = false, c->t0 = c->idle_at = 0; // the body is read away
+    if (c->hold && !c->drain) c->hold = c->reading = c->body_wait = false, c->t0 = c->idle_at = 0; // the body is read away
     if (c->body && !chunked_on(c)) c->body_need = c->body->left > 0 ? c->body->left : 0;
     else
         while (!full(c) && !c->closed && !c->closing && !c->stop_read && !c->drain && !c->active && serve_one(c)) {}

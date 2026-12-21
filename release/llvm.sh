@@ -11,7 +11,7 @@
 set -e
 lib=$(cd "$(dirname "$0")" && pwd)
 cmd=$1 path=$2 out=$3 target=$4
-least=18 # the oldest clang that the release tests ran with
+least=18 # tested with 19, 20, 21 and 22; the IR and the options need nothing that 18 (Ubuntu 24.04) does not have
 
 die() { printf 'zepto: %s\n' "$1" >&2; [ -z "$2" ] || printf '    help: %s\n' "$2" >&2; exit 2; }
 

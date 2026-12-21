@@ -1,20 +1,21 @@
-# Known issues of Zepto 0.2.6
+# Known issues of Zepto 0.2.7
 
 Tests for most of them are in `tests/fuzz/found` and `tests/web/found`. Differences from Python that are meant to stay are in [SPEC-python.md](SPEC-python.md).
 
 ## Security
 
 - The example login answers faster for a name that does not exist, so names can be guessed by measuring time.
-- Endless recursion ends the whole service, not only the request: Go cannot recover from a full stack. A check in every recursive function was measured and left out: the cheapest one makes a small function such as `fib` 8 to 20% slower.
+- A login hash holds up all other requests for about 25 ms, so a flood of logins makes a service slow for everybody.
+- A request with very many headers or query parameters is not refused as long as it stays below the limits in bytes.
 - `fetch` with an address from a request reaches whatever the server can reach (see [SPEC-ops.md](SPEC-ops.md)).
 
 ## Services
 
 - Route parameters and the body are checked before the code of the route runs. So a wrong body is answered with 400 even if the route would have said 404 or 403. Where the order matters, take `req: Request` and read the body in the route.
 - `fetch` reads an answer completely, so a service cannot pass on the events of another one as they come.
-- A route that changes something waits for the reports that run, for example one that goes over a million rows. Short reads go on meanwhile. Routes that change something run one after the other.
-- A body without a `Content-Type` is read as a form, and the message "... is missing" does not say so.
-- `every` may run once more after SIGTERM, and does nothing, without a message, in a program that never calls `serve`.
+- One request runs at a time: a report that goes over a million rows holds up all others until it is done.
+- A body without a `Content-Type` is read as JSON.
+- `every` does nothing, without a message, in a program that never calls `serve`.
 - A cookie with characters outside ASCII reads as `none`. In a form a `bool` is only `on`, `true` or `false`.
 
 ## Data
@@ -32,4 +33,5 @@ Tests for most of them are in `tests/fuzz/found` and `tests/web/found`. Differen
 ## Compiler
 
 - A change of a copy of a part of a row is refused if nobody can see it. If the copy was also put somewhere else, for example into a list, the compiler says nothing.
-- When both sides of an operation fail, the error is sometimes that of the right side: in `xs[9] + str(int("x"))` the conversion fails first. Values and effects always come in order, from left to right.
+- There is no generator for x86-64 yet: every build there needs clang and lld and takes seconds.
+- `import go` of 0.2.6 is gone, and the message only says "not supported yet".

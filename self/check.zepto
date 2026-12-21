@@ -1120,7 +1120,11 @@ struct Checker {
         let help = match t.k {
             KList | KMap | KSet | KStr => "write `len(x) > 0`"
             KInt | KFloat | KBig => "write `x != 0`"
-            KOpt => "write `x != none`"
+            KOpt => if t.elem().k == KBool {
+                "write `x ?? false` for its value, or `x != none` for whether it has one"
+            } else {
+                "write `x != none`"
+            }
             _ => ""
         }
         self.err(e.pos(), help, f"a condition must be bool, not {t.str()}")

@@ -55,6 +55,7 @@ cmp -s "$tmp/messy.zepto" fmt/messy.out || { echo "FAIL fmt"; diff "$tmp/messy.z
 try 20 python3 fmt_check.py "$zepto" *.zepto
 "$zepto" fmt --check example.zepto || { echo "FAIL the example in SPEC.md is not in the standard style"; bad=1; }
 try 20 python3 inside.py "$zepto"
+try 10 ./rebuild.sh "$zepto"
 # command lines that cannot be meant: a message and exit code 2
 for a in "check --json" "check example.zepto basic.zepto" "build -o" "build example.zepto -o" "check --nope example.zepto" "emit example.zepto"; do
     "$zepto" $a > /dev/null 2> "$tmp/args"; code=$?

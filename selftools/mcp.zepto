@@ -25,7 +25,7 @@ let mcp_tools = [
     McpTool("fmt", "Rewrite files in the standard style.", ["path string"]),
     McpTool("spec", "The Zepto language sheet (9,000 tokens). With `path`: what that service offers its callers.", ["path string"], true),
     McpTool("context", "A large program in at most `budget` tokens (default 4000): tables, routes, types, signatures, then bodies. `focus` puts a route (\"GET /x\"), function, type or table first, with its callers.", ["path string", "budget integer", "focus string"], true),
-    McpTool("explore", "Send a service generated requests and report crashes, 500s and broken rules, each with a test that shows it.", ["path string", "requests integer", "seed integer"], true)
+    McpTool("explore", "Send a service generated requests and report crashes, 500s and broken rules, each with a test that shows it.", ["path string", "requests integer"], true)
 ]
 
 # McpState is what is kept between the pieces of the input.
@@ -49,7 +49,6 @@ struct McpCall {
     budget: int = 4000
     focus: str = ""
     requests: int = 20000
-    seed: int = 1
     service: bool = false  # the program has routes
 }
 
@@ -286,7 +285,9 @@ struct Mcp {
         }
         if bad == "-" { return mcp_error(id, -32602, "Invalid params for tools/call: `arguments` must be an object") }
         if bad != "" { return mcp_line(id, mcp_text(modern, bad, true)) }
-        if len([f for f in list_dir(self.dir) if f.endswith(".req")]) >= mcp_most_jobs {
+        let files = list_dir(self.dir)
+        let stopped = {f.removesuffix(".stop") + ".req": true for f in files if f.endswith(".stop")}
+        if len([f for f in files if f.endswith(".req") and f not in stopped]) >= mcp_most_jobs {
             return mcp_line(id, mcp_text(modern, f"{mcp_most_jobs} calls are running or waiting: ask again when some have ended", true))
         }
         let at = f"{self.dir}/{self.number()}"
@@ -352,9 +353,6 @@ fn mcp_arguments(call: McpCall, t: McpTool, m: {str: Json}) -> str {
                 } elif k == "requests" {
                     if not 1 <= n <= 1000000 { return "`requests` is 1 to 1000000" }
                     call.requests = n
-                } elif k == "seed" {
-                    if not 0 <= n <= 1000000000 { return "`seed` is 0 to 1000000000" }
-                    call.seed = n
                 } else {
                     wrong = true
                 }
@@ -426,7 +424,7 @@ fn mcp_job(at: str, path: str) {
         }
         let code = build_explorer(path, out, host_target(), rt_path, "")
         if code != 0 { exit(code) }
-        call.args = ["--requests", str(call.requests), "--seed", str(call.seed)]
+        call.args = ["--requests", str(call.requests)]
     } else {
         if call.tool == "test" and call.filter != "" { call.args = [call.filter] }
         let rt = read_runtime(rt_path)
@@ -530,7 +528,7 @@ fn mcp_end(at: str, status: int, why: str) {
         head = f"stopped after {call.timeout} s, the limit (`timeout` sets it); output that the program had not written yet is lost"
         if call.tool == "run" and call.service { head = f"stopped after {call.timeout} s: a service runs until it is stopped; try its routes with `test`" }
     } elif why == "memory" {
-        head = "stopped: it used more than 1 GB of memory"
+        head = "stopped: it used more than 1,280 MB of memory"
     } elif status == 153 {
         head = "stopped: it wrote more than 64 MB into a file"
     } elif status > 128 {

@@ -25,7 +25,8 @@ def one(path):
         row.append(f"{n:5.0f} {'whole program' if 'All of it' in head else (left[1] if left else 'all declarations') + (', ' + named[1] + ' only named' if named else '') + (', ' + nobody[1] + ' without body' if nobody else '')}")
     return f"{os.path.basename(path.rstrip('/')) if not path.endswith('/src') else os.path.basename(os.path.dirname(path)):16} {len(files):3} files {source:7.0f} tokens, {t * 1000:4.0f} ms | " + " | ".join(row), bad
 
-zc = os.path.abspath(sys.argv[1]); bad = []
-with ThreadPoolExecutor(3) as pool:
-    for line, b in pool.map(one, sys.argv[2:]): print(line); bad += b
-print("\n".join(bad) or "every budget kept, two runs always equal"); sys.exit(bool(bad))
+if __name__ == "__main__":
+    zc = os.path.abspath(sys.argv[1]); bad = []
+    with ThreadPoolExecutor(3) as pool:
+        for line, b in pool.map(one, sys.argv[2:]): print(line); bad += b
+    print("\n".join(bad) or "every budget kept, two runs always equal"); sys.exit(bool(bad))

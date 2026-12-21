@@ -7,7 +7,7 @@
 # DIR/N.* belong to call N: path (what the client named), bad (why it is refused), prog args stdin seconds (a program
 # to run), 1 2 (its output), stop (the client has cancelled), out (the answer).
 
-memory=1024        # MB for the compiler, and for a program
+memory=1280        # MB for the compiler, and for a program: more than the stack of 1 GB, whose overflow has a better message
 file_blocks=131072 # of 512 bytes: 64 MB for a file that a program writes
 at_once=4          # calls; others wait
 grace=2            # seconds for running calls after the end of the input

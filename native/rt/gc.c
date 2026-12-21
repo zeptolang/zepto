@@ -8,44 +8,17 @@
 // least 16 MB), so its cost is proportional to the allocation it follows.
 //
 // ZEPTO_GC_STATS=1 prints the totals and the pauses to stderr when the program ends (tests/native/leak.sh).
+#include "gc.h"
 #include "rt.h"
 #include "sys.h"
 
-#define PAGE 16384ull
-#define PAGE_SHIFT 14
-#define ARENA_PAGES 256
-#define ARENA_BYTES (ARENA_PAGES * PAGE)
 #define HEAD_PAGES 3 // the arena's own table lives in its first pages
-#define MAX_ARENAS 8192
 #define NCLS 15
 #define MAX_SMALL 8192
 #define MIN_HEAP (16ull << 20)
 #define SLOT_SHIFT 21 // 2 MB slots relative to heap_lo; every arena is > 2 MB so at most 2 overlap any slot
 #define SLOT_N 8192   // covers 16 GB of virtual address span in O(1)
 #define SCAN_CHUNK_WORDS 512ull
-
-enum { P_FREE, P_SMALL, P_LARGE, P_CONT, P_HEAD };
-
-typedef struct Arena {
-    u8 *base;
-    u64 npages;
-    struct Arena *prev; // previous arena in sorted arenas[] during mark phase
-    u64 dirty[ARENA_PAGES / 64]; // pages freed by sweep that must be zeroed before reuse
-    u16 free_pages;
-    u16 first_free;
-    u8 used;
-    // Packed page descriptor for O(1) mark dispatch:
-    //   0: P_FREE / P_HEAD, 1: P_CONT, 2: P_LARGE(SCAN), 3: P_LARGE(ATOMIC),
-    //   8..27: P_SMALL power-of-2 size (sh = info >> 1 in 4..13, atomic = info & 1),
-    //   32..41: P_SMALL non-power-of-2 size (idx = (info - 32) >> 1 in 0..4, atomic = info & 1).
-    __attribute__((aligned(128))) u8 pinfo[ARENA_PAGES];
-    u8 state[ARENA_PAGES];
-    u8 cls[ARENA_PAGES];
-    u8 atomic[ARENA_PAGES];
-    u16 back[ARENA_PAGES];  // P_CONT: pages back to the first page of the block
-    u64 lsize[ARENA_PAGES]; // P_LARGE: bytes
-    __attribute__((aligned(128))) u64 mark[ARENA_PAGES][16];
-} Arena;
 
 _Static_assert(sizeof(Arena) <= HEAD_PAGES * PAGE - 8, "Arena exceeds HEAD_PAGES");
 
@@ -80,8 +53,12 @@ typedef struct Bump {
 } Bump;
 
 static u8 class_of[MAX_SMALL / 16 + 1];
-static Arena *arenas[MAX_ARENAS]; // sorted by address
+static Arena *arenas[MAX_ARENAS]; // of the heap, sorted by address
 static i64 narenas;
+static Arena *all[2 * MAX_ARENAS]; // with those of the tables, while marking
+static i64 nall;
+i64 rt_arena_changes;
+static i64 all_made; // rt_arena_changes when `all` and the slot table were made
 static u64 heap_lo, heap_hi;
 static u64 slot_span;
 // Direct-mapped 2 MB slot table relative to heap_lo:
@@ -150,8 +127,7 @@ static Arena *new_arena(u64 npages) {
     i64 i = narenas++;
     for (; i > 0 && arenas[i - 1]->base > a->base; i--) arenas[i] = arenas[i - 1];
     arenas[i] = a;
-    if (!heap_lo || (u64)a->base < heap_lo) heap_lo = (u64)a->base;
-    if ((u64)a->base + npages * PAGE > heap_hi) heap_hi = (u64)a->base + npages * PAGE;
+    rt_arena_changes++;
     return a;
 }
 
@@ -368,18 +344,25 @@ static __attribute__((noinline, cold)) void push_grow(void) {
 }
 
 static __attribute__((noinline)) Arena *find_arena_slow(u64 w) {
-    i64 lo = 0, hi = narenas - 1;
+    i64 lo = 0, hi = nall - 1;
     while (lo < hi) { // the last arena that starts at or before w
         i64 mid = (lo + hi + 1) >> 1;
-        if ((u64)arenas[mid] <= w) lo = mid;
+        if ((u64)all[mid] <= w) lo = mid;
         else hi = mid - 1;
     }
-    Arena *a = arenas[lo];
+    Arena *a = all[lo];
     return (w - (u64)a < a->npages * PAGE) ? a : 0;
 }
 
 static void build_slot_table(void) {
-    if (narenas == 0) {
+    if (all_made == rt_arena_changes) return;
+    all_made = rt_arena_changes;
+    nall = 0;
+    for (i64 i = 0, k = 0; i < narenas || k < store_narenas;)
+        all[nall++] = k == store_narenas || (i < narenas && arenas[i] < store_arenas[k]) ? arenas[i++] : store_arenas[k++];
+    heap_lo = nall ? (u64)all[0] : 0;
+    heap_hi = nall ? (u64)all[nall - 1] + all[nall - 1]->npages * PAGE : 0;
+    if (nall == 0) {
         slot_span = 0;
         return;
     }
@@ -388,9 +371,9 @@ static void build_slot_table(void) {
     slot_span = span;
     if (span > SLOT_N) return;
     memset(slot_a, 0, span * sizeof(u64));
-    for (i64 k = 0; k < narenas; k++) {
-        Arena *a = arenas[k];
-        a->prev = k > 0 ? arenas[k - 1] : 0;
+    for (i64 k = 0; k < nall; k++) {
+        Arena *a = all[k];
+        a->prev = k > 0 ? all[k - 1] : 0;
         u64 s0 = ((u64)a - lo) >> SLOT_SHIFT;
         u64 s1 = ((u64)a + a->npages * PAGE - 1 - lo) >> SLOT_SHIFT;
         u64 flag = a->npages != ARENA_PAGES ? 2ull : 0ull;
@@ -441,6 +424,11 @@ static void build_slot_table(void) {
             PUSH_SMALL_((u64 *)_obj, (u64 *)(_obj + _sz)); \
         } \
     } else if (_info >= 32) { \
+        if (__builtin_expect(_info == P_WAITS, 0)) { \
+            u64 *_from, *_to; \
+            if (store_mark(_a, _off, &_from, &_to)) PUSH_RANGE(_from, _to); \
+            break; \
+        } \
         PInfo _pi = nonpow2_tab[(_info - 32) >> 1]; \
         u64 _i = ((u64)((_off) & (PAGE - 1)) * _pi.mul) >> 32; \
         if (__builtin_expect(_i >= _pi.cnt, 0)) break; \
@@ -469,6 +457,11 @@ static void build_slot_table(void) {
 } while (0)
 
 #define MARK_OVERSIZED_ARENA(_a, _off) do { \
+    if ((_a)->store) { \
+        u64 *_from, *_to; \
+        if (store_mark(_a, _off, &_from, &_to)) PUSH_RANGE(_from, _to); \
+        break; \
+    } \
     if ((_off) < HEAD_PAGES * PAGE) break; \
     u64 *_mw = &(_a)->mark[HEAD_PAGES][0]; \
     if (*_mw & 1ull) break; \
@@ -614,6 +607,7 @@ static void sweep(void) {
                 arenas[out_n++] = a;
             } else {
                 st_mapped -= a->npages * PAGE;
+                rt_arena_changes++;
                 sys_munmap(a, a->npages * PAGE);
             }
             continue;
@@ -717,6 +711,7 @@ static void sweep(void) {
                     arenas[out2++] = a;
                 } else {
                     st_mapped -= a->npages * PAGE;
+                    rt_arena_changes++;
                     sys_munmap(a, a->npages * PAGE);
                 }
             } else {
@@ -725,9 +720,15 @@ static void sweep(void) {
         }
         narenas = out2;
     }
-    heap_lo = narenas ? (u64)arenas[0]->base : 0;
-    heap_hi = narenas ? (u64)arenas[narenas - 1]->base + arenas[narenas - 1]->npages * PAGE : 0;
     hint = 0;
+}
+
+void (*rt_gc_more)(void);
+void rt_gc_scan(void *from, void *to) { scan(from, to); }
+
+void rt_gc_owe(u64 bytes) { since_gc += bytes; }
+void rt_gc_poll(void) {
+    if (since_gc >= threshold) rt_gc();
 }
 
 // rt_gc_from is called by rt_gc with the callee-saved registers stored at sp.
@@ -749,6 +750,7 @@ __attribute__((used)) void rt_gc_from(u8 *sp) {
     for (int i = 0; i < 2; i++) scan(roots[i][0], roots[i][1]);
     for (i64 h = 0; h < AR_N; h++) // the memory of the requests that are held
         if (ar_held[h]) scan(ar_base + h * AR_SIZE, ar_base + h * AR_SIZE + ar_used[h]);
+    if (rt_gc_more) rt_gc_more();
     if (stack_n > 0) {
         if (__builtin_expect(slot_span <= SLOT_N, 1)) drain_mark_fast();
         else drain_mark_slow();
@@ -758,6 +760,7 @@ __attribute__((used)) void rt_gc_from(u8 *sp) {
         stack = 0, stack_cap = 0;
     }
     sweep();
+    store_sweep();
     if (live_bytes > st_max_live) st_max_live = live_bytes;
     threshold = live_bytes > MIN_HEAP ? live_bytes : MIN_HEAP;
     since_gc = 0;
@@ -785,4 +788,5 @@ void rt_gc_stats(void) {
     sys_write(2, s->p, s->len);
     s = rt_sprintf("pauses: longest %d ns, p99 %d ns, p50 %d ns, all %d ns\n", (i64)st_longest, pause_at(990), pause_at(500), (i64)st_paused);
     sys_write(2, s->p, s->len);
+    store_stats();
 }

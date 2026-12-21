@@ -1,7 +1,10 @@
-// Tables in memory: rows ordered by id, an index from values to rows for every column that is searched, the checks of
-// a change, and undoing. It behaves as runtime/table.go. What is written to the disk is in journal.c.
+// Tables in memory: the rows, the checks of a change, and undoing. It behaves as runtime/table.go. What rows and their
+// values lie in is in store.c, how they are found in index.c, what is written to the disk in journal.c.
 #include "table.h"
+#include "gc.h"
+#include "index.h"
 #include "journal.h"
+#include "store.h"
 #include "strings.h"
 
 typedef struct TryFrame {
@@ -13,10 +16,7 @@ typedef struct TryFrame {
 __attribute__((returns_twice)) Str *rt_try_enter(TryFrame *f);
 void rt_try_leave(TryFrame *f);
 extern i64 rt_caught_status, rt_caught_has;
-extern bool rt_arena_on;
 _Noreturn void failStatus(i64 status, Str *msg);
-u64 rt_hash(Desc *d, u64 v);
-i64 strEq(Str *a, Str *b);
 List *list_copy(List *l);
 void *map_copy(void *m);
 typedef struct Map { // the beginning of the struct in map.c
@@ -39,6 +39,8 @@ static _Noreturn void refuse(i64 status, Str *m) {
     if (status < 0) fail(m);
     failStatus(status, m);
 }
+
+static _Noreturn void no_memory(void) { failc("out of memory"); }
 
 static void *reserve(void *p, i64 n, i64 *cap, i64 size, i64 need) {
     if (n + need <= *cap) return p;
@@ -160,22 +162,10 @@ static void copy_push(CopyStack *s, CopyWork w) {
     s->p[s->n++] = w;
 }
 
-// Iterative deep copy: with keep=true (arena mode) copies everything out of the request arena, including strings, bigs
-// and enums; with keep=false copies only mutable containers. Never overflows the C stack on arbitrarily nested values.
-static u64 copy_val(Desc *root_d, u64 root_v, bool keep) {
-    if (!keep) {
-        if (!copies(root_d)) return root_v;
-    } else {
-        switch (root_d->kind) {
-        case K_INT: case K_FLOAT: case K_BOOL: return root_v;
-        case K_STR: return (u64)str_new(((Str *)root_v)->p, ((Str *)root_v)->len);
-        case K_BIG: {
-            Big *b = (Big *)root_v, *c = rt_alloc(sizeof(Big) + 8 * b->n, ATOMIC);
-            memcpy(c, b, sizeof(Big) + 8 * b->n);
-            return (u64)c;
-        }
-        }
-    }
+// A copy of everything in a value that could be changed; what cannot change is shared. Iterative: it never overflows the
+// C stack on arbitrarily nested values.
+u64 value_copy(Desc *root_d, u64 root_v) {
+    if (!copies(root_d)) return root_v;
     u64 out = 0;
     CopyStack st = {0, 0, 16, {{0}}};
     st.p = st.init;
@@ -192,31 +182,22 @@ static u64 copy_val(Desc *root_d, u64 root_v, bool keep) {
         }
         Desc *d = w.d;
         u64 v = w.v;
-        if (!keep && !copies(d)) {
+        if (!copies(d)) {
             *w.dst = v;
             continue;
         }
         switch (d->kind) {
-        case K_STR:
-            *w.dst = (u64)str_new(((Str *)v)->p, ((Str *)v)->len);
-            break;
-        case K_BIG: {
-            Big *b = (Big *)v, *c = rt_alloc(sizeof(Big) + 8 * b->n, ATOMIC);
-            memcpy(c, b, sizeof(Big) + 8 * b->n);
-            *w.dst = (u64)c;
-            break;
-        }
         case K_LIST: {
             List *l = list_copy((List *)v);
             *w.dst = (u64)l;
-            if (keep ? l->kind == SCAN : copies(d->args[0]))
+            if (copies(d->args[0]))
                 for (i64 i = l->len - 1; i >= 0; i--) copy_push(&st, (CopyWork){d->args[0], ((u64 *)l->data)[i], &((u64 *)l->data)[i], 0, 0});
             break;
         }
         case K_SET:
         case K_MAP: {
             Map *from = (Map *)v;
-            if (!keep && !copies(d->args[0]) && (d->kind == K_SET || !copies(d->args[1]))) {
+            if (!copies(d->args[0]) && (d->kind == K_SET || !copies(d->args[1]))) {
                 *w.dst = (u64)map_copy(from);
                 break;
             }
@@ -228,7 +209,7 @@ static u64 copy_val(Desc *root_d, u64 root_v, bool keep) {
                 copy_push(&st, (CopyWork){0, (u64)from->count, (u64 *)to, ks, vs});
                 i64 k = 0;
                 for (i64 i = map_next(from, 0, from->count); i >= 0; i = map_next(from, i + 1, from->count), k++) {
-                    if (keep || copies(d->args[0])) copy_push(&st, (CopyWork){d->args[0], map_key(from, i), &ks[k], 0, 0});
+                    if (copies(d->args[0])) copy_push(&st, (CopyWork){d->args[0], map_key(from, i), &ks[k], 0, 0});
                     else ks[k] = map_key(from, i);
                     if (vs) copy_push(&st, (CopyWork){d->args[1], map_val(from, i), &vs[k], 0, 0});
                 }
@@ -265,13 +246,11 @@ static u64 copy_val(Desc *root_d, u64 root_v, bool keep) {
                 *w.dst = v;
                 break;
             }
-            if (!keep) {
-                bool mut = false;
-                for (i64 i = 0; i < k->n && !mut; i++) mut = copies(k->args[i]);
-                if (!mut) {
-                    *w.dst = v;
-                    break;
-                }
+            bool mut = false;
+            for (i64 i = 0; i < k->n && !mut; i++) mut = copies(k->args[i]);
+            if (!mut) {
+                *w.dst = v;
+                break;
             }
             u64 *c = rt_alloc(8 * (1 + k->n), SCAN);
             c[0] = e[0];
@@ -286,44 +265,21 @@ static u64 copy_val(Desc *root_d, u64 root_v, bool keep) {
     return out;
 }
 
-u64 value_copy(Desc *d, u64 v) { return copy_val(d, v, false); }
+// --- a table ---
 
-// value_keep is value_copy for a value that comes from the memory of a request, which is gone after the answer: nothing of
-// the copy lies there, texts and other values that cannot change included. rt_arena_on is off while it runs.
-static u64 value_keep(Desc *d, u64 v) { return copy_val(d, v, true); }
-
-// --- a row and what is kept about it ---
-
-// A row is allocated with a few words in front of the columns.
-enum { H_SAVED, H_NOTED, H_WAS, HEAD }; // the transaction that has saved and noted it; what it was before the change that goes on
-#define HEADER(r) ((r) - HEAD)
-
-static Row row_new(i64 ncols) { return (u64 *)rt_alloc(8 * (HEAD + ncols), SCAN) + HEAD; }
-
-// --- indexes ---
-
-// The rows with one value in a column, in the order of ids.
-typedef struct Slot {
-    u64 h; // the hash with the top bit set, or 0 for a slot that was never used
-    u64 key;
-    Row *rows; // 0 while there is only one
-    Row one;
-    i64 n, cap;
-} Slot;
-
-typedef struct Index {
-    Desc *d;
-    Slot *s;
-    i64 size, used;
-} Index;
+// What a column holds: a word; something that cannot change, which the program and the row share; or something that can,
+// of which the program always gets a copy.
+enum { WORD, SHARED, OWN };
 
 typedef struct Table {
     TableDecl *d;
-    Row *rows;
-    i64 n, cap;
+    Ids rows;
+    i64 n;
     i64 last; // the highest id ever used
+    i64 tx_no, tx_last; // the last transaction that has added rows, and `last` before it
     Index **index; // per column, 0 until it is first searched
-    bool deep;     // a column holds something that could be changed
+    u8 *how;       // per column
+    bool ruled;    // a column, or a struct in one, has a rule
     i64 npointers; // columns of any table that refer to this one
     struct Pointer { struct Table *from; i64 col; bool cascade; } *pointers;
 } Table;
@@ -334,380 +290,251 @@ static bool data_is_open;
 bool tables_migrating; // rules are not checked while migrates run (schema.c)
 bool tables_in_test;
 
-#define TOP ((u64)1 << 63)
+static Row by_id(Table *t, i64 id) { return id > t->last ? 0 : ids_get(&t->rows, id); }
 
-static u64 hash_of(Desc *d, u64 v) {
-    if (d->kind == K_OPT) {
-        if (v == 0) return TOP | 1;
-        return hash_of(d->args[0], boxed(d->args[0]) ? *(u64 *)v : v);
-    }
-    return rt_hash(d, v) | TOP;
-}
+static bool same_value(Table *t, const u64 *a, const u64 *b, i64 c) { return rt_eq(field_desc(t->d->row, c), a[c], b[c]); }
 
-// Reports whether v == v (false for NaN and any value holding NaN, or a function).
-// Non-reflexive values can never match a lookup or unique check, so indexes never store slots for them.
-static bool reflexive(Desc *d, u64 v) {
-    switch (d->kind) {
-    case K_INT: case K_BOOL: case K_STR: case K_BIG: case K_STRUCT:
-        return true;
-    case K_FLOAT: {
-        f64 f = bits_float(v);
-        return f == f;
-    }
-    case K_OPT:
-        return v == 0 || reflexive(d->args[0], boxed(d->args[0]) ? *(u64 *)v : v);
-    case K_TUPLE:
-        for (i64 i = 0; i < d->n; i++)
-            if (!reflexive(d->args[i], ((u64 *)v)[i])) return false;
-        return true;
-    case K_ENUM: {
-        u64 *e = (u64 *)v;
-        Variant *k = (Variant *)d->args[1 + e[0]];
-        for (i64 i = 0; i < k->n; i++)
-            if (!reflexive(k->args[i], e[1 + i])) return false;
-        return true;
-    }
-    case K_LIST: {
-        List *l = (List *)v;
-        for (i64 i = 0; i < l->len; i++)
-            if (!reflexive(d->args[0], list_get(l, i))) return false;
-        return true;
-    }
-    case K_FN:
+// --- the values of a row (store.h) ---
+
+// Copies the values of a row into blocks of their own. What stands in base too, and cannot change, stays the same block
+// (base may be 0). False, and nothing is left, if there is no memory.
+static bool pack_row(Table *t, const u64 *r, const u64 *base, u64 *out) {
+    out[0] = r[0];
+    for (i64 c = 1; c < t->d->ncols; c++) {
+        out[c] = r[c];
+        if (t->how[c] == WORD || (t->how[c] == SHARED && base && base[c] == r[c])) continue;
+        if (store_pack(field_desc(t->d->row, c), r[c], &out[c])) continue;
+        while (--c > 0) {
+            if (t->how[c] == WORD || (t->how[c] == SHARED && base && base[c] == r[c])) continue;
+            void *b = store_block(field_desc(t->d->row, c), out[c]);
+            if (b) store_free(b);
+        }
         return false;
-    default:
-        return rt_eq(d, v, v) != 0;
     }
-}
-
-// A value that is there is found without allocating: undoing and moving a row that has room (index_room) never fail.
-// Returns 0 (even when make is true) for non-reflexive values like NaN, which are never stored in indexes.
-static Slot *index_find(Index *x, u64 v, bool make) {
-    if (!reflexive(x->d, v)) return 0;
-    u64 h = hash_of(x->d, v);
-    for (i64 at = h & (x->size - 1); x->size; at = (at + 1) & (x->size - 1)) {
-        Slot *s = &x->s[at];
-        if (s->h == 0) break;
-        if (s->h == h && rt_eq(x->d, s->key, v)) return s;
-    }
-    if (!make) return 0;
-    if ((x->used + 1) * 2 > x->size) {
-        Index big = {x->d, 0, 16, 0};
-        i64 live = 0;
-        for (i64 i = 0; i < x->size; i++) live += x->s[i].n > 0;
-        while (big.size < live * 4) big.size *= 2;
-        big.s = rt_alloc(big.size * sizeof(Slot), SCAN);
-        for (i64 i = 0; i < x->size; i++) {
-            if (x->s[i].n == 0) continue; // a value that no row has any more
-            i64 at = x->s[i].h & (big.size - 1);
-            while (big.s[at].h) at = (at + 1) & (big.size - 1);
-            big.s[at] = x->s[i], big.used++;
-        }
-        *x = big;
-    }
-    for (i64 at = h & (x->size - 1);; at = (at + 1) & (x->size - 1)) {
-        Slot *s = &x->s[at];
-        if (s->h == 0) {
-            s->h = h, s->key = v, x->used++;
-            return s;
-        }
-    }
-}
-
-static Row *slot_rows(Slot *s) { return s->rows ? s->rows : &s->one; }
-
-static i64 position(Row *rows, i64 n, i64 id) { // of the first row whose id is not below
-    if (n > 0 && (i64)rows[n - 1][0] < id) return n;
-    i64 lo = 0, hi = n;
-    while (lo < hi) {
-        i64 m = lo + (hi - lo) / 2;
-        if ((i64)rows[m][0] < id) lo = m + 1;
-        else hi = m;
-    }
-    return lo;
-}
-
-static void insert(Row **rows, i64 *n, i64 *cap, i64 at, Row r) {
-    if (*n == *cap) {
-        i64 c = *cap ? *cap * 2 : 4;
-        Row *b = rt_alloc(c * 8, SCAN);
-        if (*n) memcpy(b, *rows, *n * 8);
-        *rows = b, *cap = c;
-    }
-    memmove(*rows + at + 1, *rows + at, (*n - at) * 8);
-    (*rows)[at] = r;
-    ++*n;
-}
-
-static void cut(Row *rows, i64 *n, i64 at) {
-    memmove(rows + at, rows + at + 1, (*n - at - 1) * 8);
-    rows[--*n] = 0;
-}
-
-static void index_add(Index *x, u64 v, Row r) {
-    Slot *s = index_find(x, v, true);
-    if (!s) return;
-    if (s->n == 0) {
-        s->key = v, s->one = r, s->rows = 0, s->n = 1, s->cap = 0; // the key is a value that a row holds now
-        return;
-    }
-    if (!s->rows) {
-        if (s->one == r) return;
-        s->cap = 4, s->rows = rt_alloc(4 * 8, SCAN), s->rows[0] = s->one, s->one = 0;
-    }
-    i64 at = position(s->rows, s->n, (i64)r[0]);
-    if (at < s->n && s->rows[at] == r) return;
-    insert(&s->rows, &s->n, &s->cap, at, r);
-}
-
-// Like index_add, but never allocates: returns false if the index would need a new slot or a bigger list.
-static bool index_try_add(Index *x, u64 v, Row r) {
-    if (!reflexive(x->d, v)) return true; // non-reflexive keys are never stored in indexes
-    Slot *s = index_find(x, v, false);
-    if (!s) return false;
-    if (s->n == 0) {
-        s->key = v, s->one = r, s->rows = 0, s->n = 1, s->cap = 0;
-        return true;
-    }
-    if (!s->rows) return s->one == r;
-    i64 at = position(s->rows, s->n, (i64)r[0]);
-    if (at < s->n && s->rows[at] == r) return true;
-    if (s->n == s->cap) return false;
-    memmove(s->rows + at + 1, s->rows + at, (s->n - at) * 8);
-    s->rows[at] = r;
-    s->n++;
     return true;
 }
 
-// Room for one more row with this value, so that index_add allocates nothing.
-static void index_room(Index *x, u64 v) {
-    Slot *s = index_find(x, v, true);
-    if (!s || s->n == 0) return; // non-reflexive (not stored) or the row goes into one
-    if (!s->rows) {
-        Row *b = rt_alloc(4 * 8, SCAN);
-        b[0] = s->one, s->rows = b, s->cap = 4, s->one = 0;
-    } else if (s->n == s->cap) {
-        Row *b = rt_alloc(2 * s->cap * 8, SCAN);
-        memcpy(b, s->rows, s->n * 8);
-        s->rows = b, s->cap *= 2;
+// Who may have seen values that a table gives up: nobody; the program, those it shares with a row; the program, all.
+enum { UNSEEN, SHARED_SEEN, SEEN };
+
+// Gives up the values of v that stand neither in a nor in b (each may be 0).
+static void drop_values(Table *t, const u64 *v, const u64 *a, const u64 *b, int seen) {
+    for (i64 c = 1; c < t->d->ncols; c++) {
+        if (t->how[c] == WORD || (a && a[c] == v[c]) || (b && b[c] == v[c])) continue;
+        void *p = store_block(field_desc(t->d->row, c), v[c]);
+        if (!p) continue;
+        if (seen == SEEN || (seen == SHARED_SEEN && t->how[c] == SHARED)) store_retire(p);
+        else store_free(p);
     }
 }
 
-static void index_cut(Index *x, u64 v, Row r) {
-    Slot *s = index_find(x, v, false);
-    if (!s || s->n == 0) return;
-    Row *rows = slot_rows(s);
-    i64 at = position(rows, s->n, (i64)r[0]);
-    if (at == s->n || rows[at] != r) return;
-    cut(rows, &s->n, at); // the key stays: values are never changed in place
-}
+// --- indexes ---
 
-// index_of makes the index of a column when it is first searched.
+// index_of makes the index of a column when it is first searched; 0 if there is no memory.
 static Index *index_of(Table *t, i64 col) {
     if (t->index[col]) return t->index[col];
-    bool was = rt_arena_on;
-    rt_arena_on = false; // it stays when the request that first needed it is over
-    TryFrame f;
-    Str *err = rt_try_enter(&f);
-    if (err) {
-        rt_arena_on = was;
-        refuse(rt_caught_has ? rt_caught_status : -1, err);
+    Index *x = index_new(field_desc(t->d->row, col), col);
+    if (!x) return 0;
+    for (Row r = 0; (r = ids_after(&t->rows, r ? (i64)r[0] : 0, !r));)
+        if (!index_add(x, filed(r, col), r)) {
+            index_free(x);
+            return 0;
+        }
+    return t->index[col] = x;
+}
+
+// The rows with a value in a column. False if there is no memory for the index.
+static bool rows_with(Table *t, i64 col, u64 v, Rows *out) {
+    if (col == 0) {
+        Row r = by_id(t, (i64)v);
+        *out = (Rows){r != 0, (u64)r};
+        return true;
     }
-    Index *x = rt_alloc(sizeof(Index), SCAN);
-    x->d = field_desc(t->d->row, col);
-    for (i64 i = 0; i < t->n; i++) index_add(x, t->rows[i][col], t->rows[i]);
-    t->index[col] = x;
-    rt_try_leave(&f);
-    rt_arena_on = was;
-    return x;
+    Index *x = index_of(t, col);
+    if (x) *out = index_rows(x, v);
+    return x != 0;
 }
 
-static void link_row(Table *t, Row r) {
-    for (i64 c = 0; c < t->d->ncols; c++)
-        if (t->index[c]) index_add(t->index[c], r[c], r);
-}
-
-static void link_row_noalloc(Table *t, Row r) {
-    for (i64 c = 0; c < t->d->ncols; c++)
-        if (t->index[c] && !index_try_add(t->index[c], r[c], r)) t->index[c] = 0; // rebuilds lazily on next search
-}
-
-static void unlink_row(Table *t, Row r) {
-    for (i64 c = 0; c < t->d->ncols; c++)
-        if (t->index[c]) index_cut(t->index[c], r[c], r);
-}
-
-static Row by_id(Table *t, i64 id) {
-    if (id > t->last) return 0;
-    if (id >= 1 && id <= t->n && (i64)t->rows[id - 1][0] == id) return t->rows[id - 1]; // nothing was deleted before it
-    i64 at = position(t->rows, t->n, id);
-    return at < t->n && (i64)t->rows[at][0] == id ? t->rows[at] : 0;
-}
-
-static void put(Table *t, Row r) {
-    i64 id = (i64)r[0];
-    insert(&t->rows, &t->n, &t->cap, position(t->rows, t->n, id), r);
-    if (id > t->last) t->last = id;
-    link_row(t, r);
-}
-
-// Re-inserts a row during tx_undo without allocating: t->cap never shrinks during a transaction, so t->n < t->cap holds.
-static void put_noalloc(Table *t, Row r) {
-    i64 id = (i64)r[0], at = position(t->rows, t->n, id);
-    if (at == t->n || t->rows[at] != r) {
-        memmove(t->rows + at + 1, t->rows + at, (t->n - at) * 8);
-        t->rows[at] = r;
-        t->n++;
+// Puts a row into the indexes under the values v. False, and it is in none, if there is no memory.
+static bool file_row(Table *t, Row r, const u64 *v) {
+    for (i64 c = 0; c < t->d->ncols; c++) {
+        if (!t->index[c] || index_add(t->index[c], v[c], r)) continue;
+        while (--c >= 0)
+            if (t->index[c]) index_cut(t->index[c], v[c], r);
+        return false;
     }
-    if (id > t->last) t->last = id;
-    link_row_noalloc(t, r);
+    return true;
 }
 
-static void take(Table *t, Row r) {
-    i64 at = position(t->rows, t->n, (i64)r[0]);
-    if (at < t->n && t->rows[at] == r) cut(t->rows, &t->n, at);
-    unlink_row(t, r);
+static void unfile_row(Table *t, Row r) {
+    for (i64 c = 0; c < t->d->ncols; c++)
+        if (t->index[c]) index_cut(t->index[c], filed(r, c), r);
+}
+
+static void index_drop(Table *t, i64 c) { // the next search makes it anew
+    index_free(t->index[c]);
+    t->index[c] = 0;
+}
+
+// The indexes have the row of k under the values k->was and shall have it under those in it. If there is no memory:
+// false and nothing has changed, or with `must` true and an index is gone.
+static bool refile(Table *t, Rec *k, bool must) {
+    Row r = k->r;
+    const u64 *was = k->was;
+    for (i64 c = 0; c < t->d->ncols; c++) {
+        if (!t->index[c] || same_value(t, was, r, c) || index_add(t->index[c], r[c], r)) continue;
+        if (must) {
+            index_drop(t, c);
+            continue;
+        }
+        while (--c >= 0)
+            if (t->index[c] && !same_value(t, was, r, c)) index_cut(t->index[c], r[c], r);
+        return false;
+    }
+    k->filed = r;
+    for (i64 c = 0; c < t->d->ncols; c++)
+        if (t->index[c] && !same_value(t, was, r, c)) index_cut(t->index[c], was[c], r);
+    return true;
 }
 
 // --- the transaction ---
-
-enum { U_ADD, U_DELETE, U_CHANGE };
-
-typedef struct Undo {
-    i64 kind;
-    Table *t;
-    Row r, old;
-    i64 last;
-} Undo;
-
-typedef struct Open {
-    Table *t;
-    Row r;
-} Open;
-
-typedef struct Change {
-    Table *t;
-    i64 id;
-    Row r;
-} Change;
+// Every row that it has touched has a Rec (index.h) with the values from before. Until the end nothing that is needed for
+// going back is given up, and going back needs no memory.
 
 static struct {
-    u64 no; // the number of this transaction; rows remember the last one that touched them
-    Undo *undo;
-    i64 nundo, capundo;
-    Change *changes; // the rows to store, once each, in the order in which they were first touched
-    i64 nchanges, capchanges;
-    Open *open; // rows whose change goes on
-    i64 nopen, capopen;
+    i64 no; // the number of this transaction
+    Rec *first, *last;
+    Rec *open; // the row whose change began last
+    i64 nopen, nloose;
 } tx;
 
-static void rows_room(Table *t, i64 need) {
-    if (t->n + need <= t->cap) return;
-    i64 c = t->cap ? t->cap * 2 : 4;
-    while (c < t->n + need) c *= 2;
-    Row *b = rt_alloc(c * 8, SCAN);
-    if (t->n) memcpy(b, t->rows, t->n * 8);
-    t->rows = b, t->cap = c;
+static Rec *rec_new(Table *t, Row r) {
+    u64 n = 8 * (u64)t->d->ncols;
+    Rec *k = store_alloc(sizeof(Rec) + 3 * n);
+    if (!k) return 0;
+    *k = (Rec){.t = t, .r = r, .filed = r};
+    k->was = (u64 *)(k + 1), k->old = k->was + t->d->ncols, k->spare = k->old + t->d->ncols;
+    return k;
 }
 
-static void undo_later(i64 kind, Table *t, Row r, Row old, i64 last) {
-    tx.undo = grown(tx.undo, tx.nundo, &tx.capundo, sizeof(Undo));
-    tx.undo[tx.nundo++] = (Undo){kind, t, r, old, last};
+static void rec_link(Rec *k) { // the row is stored at the end, whatever happens to it from here on
+    REC(k->r) = k, k->id = (i64)k->r[0], k->filed = k->r;
+    if (tx.last) tx.last->next = k;
+    else tx.first = k;
+    tx.last = k;
 }
 
-static void note(Table *t, Row r) {
-    if (HEADER(r)[H_NOTED] == tx.no) return;
-    tx.changes = grown(tx.changes, tx.nchanges, &tx.capchanges, sizeof(Change));
-    HEADER(r)[H_NOTED] = tx.no;
-    tx.changes[tx.nchanges++] = (Change){t, (i64)r[0], r};
+static void change_over(Rec *k) {
+    Rec **p = &tx.open;
+    while (*p != k) p = &(*p)->under;
+    *p = k->under;
+    k->open = false, tx.nopen--;
+}
+
+// The rows that the program is changing may hold the only pointers to new values.
+static void table_roots(void) {
+    for (Rec *k = tx.open; k; k = k->under) rt_gc_scan(k->r, k->r + k->t->d->ncols);
+    for (Rec *k = tx.nloose ? tx.first : 0; k; k = k->next)
+        if (k->loose) rt_gc_scan(k->r, k->r + k->t->d->ncols);
 }
 
 static void clear_tx(void) {
-    // the arrays are dropped, not reused: a large transaction would keep its rows otherwise
-    if (tx.capundo > 64) tx.undo = 0, tx.capundo = 0;
-    else if (tx.nundo) memset(tx.undo, 0, tx.nundo * sizeof(Undo));
-    if (tx.capchanges > 64) tx.changes = 0, tx.capchanges = 0;
-    else if (tx.nchanges) memset(tx.changes, 0, tx.nchanges * sizeof(Change));
-    for (i64 i = 0; i < tx.nopen; i++) HEADER(tx.open[i].r)[H_WAS] = 0;
-    tx.nundo = tx.nchanges = tx.nopen = 0;
+    tx.first = tx.last = tx.open = 0, tx.nopen = tx.nloose = 0;
     tx.no++;
 }
 
-bool tx_changed(void) { return tx.nundo > 0 || tx.nchanges > 0; }
-
-// Every change notes how to undo it before it begins, and every step of it can be undone without allocating: a failure
-// anywhere, also persistent out-of-memory, leaves nothing behind once tx_undo has run.
-void tx_undo(void) {
-    bool arena = rt_arena_on;
-    rt_arena_on = false; // what it puts back stays
-    for (i64 i = tx.nopen - 1; i >= 0; i--) { // rows mid-change still sit in indexes under H_WAS
-        Open o = tx.open[i];
-        Row was = (Row)HEADER(o.r)[H_WAS];
-        if (was) memcpy(o.r, was, 8 * o.t->d->ncols), HEADER(o.r)[H_WAS] = 0;
-    }
-    for (i64 i = tx.nundo - 1; i >= 0; i--) {
-        Undo *u = &tx.undo[i];
-        switch (u->kind) {
-        case U_ADD: // nobody has seen this id
-            take(u->t, u->r);
-            u->t->last = u->last;
-            break;
-        case U_DELETE:
-            put_noalloc(u->t, u->r);
-            break;
-        case U_CHANGE:
-            unlink_row(u->t, u->r);
-            memcpy(u->r, u->old, 8 * u->t->d->ncols);
-            link_row_noalloc(u->t, u->r);
+// Everything stays as it is now: gives up what was kept for going back.
+static void tx_keep(void) {
+    for (Rec *k = tx.first, *next; k; k = next) {
+        next = k->next;
+        Table *t = k->t;
+        Row r = k->r;
+        REC(r) = 0;
+        if (!k->deleted) {
+            if (k->saved) drop_values(t, k->old, r, 0, SHARED_SEEN);
+        } else {
+            u64 *own = k->loose ? k->was : r;
+            if (k->saved) drop_values(t, k->old, own, 0, SHARED_SEEN);
+            drop_values(t, own, 0, 0, k->loose ? SHARED_SEEN : SEEN);
+            store_retire(r - ROW_HEAD); // a variable may still have it
+            ids_trim(&t->rows, k->id);
         }
+        store_free(k);
     }
     clear_tx();
-    rt_arena_on = arena;
+}
+
+bool tx_changed(void) { return tx.first != 0; }
+
+void tx_undo(void) {
+    for (Rec *k = tx.first; k; k = k->next) {
+        Table *t = k->t;
+        Row r = k->r;
+        bool own_was = k->open || k->loose; // r holds what the program has put there
+        u64 *own = own_was ? k->was : r;
+        if (k->added) { // nobody has seen this id
+            if (!k->deleted) unfile_row(t, r), ids_set(&t->rows, k->id, 0), t->n--;
+            t->last = t->tx_last;
+            if (k->saved) drop_values(t, k->old, own, 0, SHARED_SEEN);
+            drop_values(t, own, 0, 0, own_was ? SHARED_SEEN : SEEN);
+            REC(r) = 0;
+            store_retire(r - ROW_HEAD);
+            continue;
+        }
+        if (!own_was) memcpy(k->was, r, 8 * t->d->ncols), k->filed = own = k->was;
+        memcpy(r, k->old, 8 * t->d->ncols);
+        if (k->deleted) {
+            REC(r) = 0;
+            ids_set(&t->rows, k->id, r), t->n++; // its place is still there
+            for (i64 c = 0; c < t->d->ncols; c++)
+                if (t->index[c] && !index_add(t->index[c], r[c], r)) index_drop(t, c);
+        } else {
+            refile(t, k, true);
+            REC(r) = 0;
+        }
+        drop_values(t, own, r, 0, own_was ? SHARED_SEEN : SEEN);
+    }
+    for (Rec *k = tx.first, *next; k; k = next) {
+        next = k->next;
+        if (k->added) ids_trim(&k->t->rows, k->id);
+        store_free(k);
+    }
+    clear_tx();
 }
 
 i64 tables_changing(void) { return tx.nopen; }
 
-static void own(Table *t, Row r, bool arena);
-static void move(Table *t, Row from, Row to, Row r);
-
 void table_give_up(i64 changing) {
-    bool arena = rt_arena_on;
-    rt_arena_on = false;
-    TryFrame f;
-    Str *err = rt_try_enter(&f);
-    if (err) {
-        rt_arena_on = arena;
-        refuse(rt_caught_has ? rt_caught_status : -1, err);
-    }
     while (tx.nopen > changing) {
-        Open o = tx.open[tx.nopen - 1];
-        own(o.t, o.r, arena); // what the change has stored before it failed stays, as in the Go build
-        move(o.t, (Row)HEADER(o.r)[H_WAS], o.r, o.r); // and the row is found under what it holds now
-        HEADER(o.r)[H_WAS] = 0, tx.nopen--;
+        Rec *k = tx.open;
+        Table *t = k->t;
+        // What the change has stored before it failed stays, as in the Go build, and the row is found under it.
+        if (!pack_row(t, k->r, k->was, k->spare)) no_memory();
+        memcpy(k->r, k->spare, 8 * t->d->ncols);
+        refile(t, k, true);
+        change_over(k);
+        drop_values(t, k->was, k->r, k->old, SHARED_SEEN);
     }
-    rt_try_leave(&f);
-    rt_arena_on = arena;
 }
 
 i64 tx_commit(void) {
-    if (tx.nchanges == 0 || !journal_open()) { // clear_tx allocates nothing
-        clear_tx();
+    table_give_up(0);
+    if (!tx.first || !journal_open()) {
+        tx_keep();
+        rt_gc_poll();
         return journal_last();
     }
     JournalLine l = {0};
-    for (i64 i = 0; i < tx.nchanges; i++) {
-        Change *c = &tx.changes[i];
-        Row now = by_id(c->t, c->id);
-        journal_row(&l, c->t->d, c->id, now == c->r ? now : 0);
-    }
+    for (Rec *k = tx.first; k; k = k->next) journal_row(&l, k->t->d, k->id, k->deleted ? 0 : k->r);
     i64 no = journal_write(&l); // fails with a status of its own
     if (no < 0) {
         tx_undo();
         if (no == -2) failStatus(503, S("the data cannot be stored at the moment"));
         fail(journal_why());
     }
-    clear_tx();
+    tx_keep();
     journal_compact();
+    rt_gc_poll();
     return no;
 }
 
@@ -726,18 +553,17 @@ static i64 referred(Table *t, Row r, i64 c) {
     return (i64)r[c];
 }
 
-Str *table_dangling(Table *t, Row r, i64 *col) {
+// The first column that refers to a row that is not there, or -1.
+static i64 dangling(Table *t, Row r) {
     for (i64 c = 0; c < t->d->ncols; c++) {
         TableDecl *to = t->d->cols[c].ref;
         if (!to || (field_desc(t->d->row, c)->kind == K_OPT && r[c] == 0)) continue;
-        i64 id = referred(t, r, c);
-        if (!by_id(to->table, id)) {
-            *col = c;
-            return rt_sprintf("%s: there is no %s %d", t->d->cols[c].name, to->name, id);
-        }
+        if (!by_id(to->table, referred(t, r, c))) return c;
     }
-    return 0;
+    return -1;
 }
+
+static Str *dangling_text(Table *t, i64 c, i64 id) { return rt_sprintf("%s: there is no %s %d", t->d->cols[c].name, t->d->cols[c].ref->name, id); }
 
 // The rules of the fields of structs inside a value (row.addr.floor = 99), which loading the row checks too.
 // rules_in matches deepRules in web.go: each top-level type uses a fresh seen set so mutual recursion is never
@@ -980,7 +806,7 @@ static Str *rules_inside(Desc *root_d, u64 root_v) {
     return 0;
 }
 
-Str *table_rule(Table *t, Row r) {
+static Str *broken_rule(Table *t, Row r) {
     for (i64 c = 0; c < t->d->ncols; c++) {
         Str *m = t->d->cols[c].check ? t->d->cols[c].check(r[c]) : 0;
         if (m) return rt_sprintf("%s %s", t->d->cols[c].name, m);
@@ -989,40 +815,78 @@ Str *table_rule(Table *t, Row r) {
     return 0;
 }
 
-static bool same_value(Table *t, Row a, Row b, i64 c) { return rt_eq(field_desc(t->d->row, c), a[c], b[c]); }
+// What is wrong with a row. The text is made when everything is back in its place, because it needs memory.
+typedef struct Wrong {
+    enum { FINE, DANGLING, TEXT, TAKEN, TAKEN_TOGETHER, NO_MEMORY } what;
+    i64 col, id;
+    const i64 *set;
+    i64 status;
+    Str *text;
+} Wrong;
 
-static Str *conflict(Table *t, Row r) {
+static _Noreturn void refuse_wrong(Table *t, Wrong w) {
+    if (w.what == DANGLING) failStatus(409, dangling_text(t, w.col, w.id));
+    if (w.what == TEXT) refuse(w.status, w.text);
+    if (w.what == TAKEN) failStatus(409, rt_sprintf("this %s is already taken", spaced(t->d->cols[w.col].name)));
+    if (w.what == NO_MEMORY) no_memory();
+    Buf b = {0};
+    buf_c(&b, "this ");
+    for (i64 j = 1; j <= w.set[0]; j++) {
+        if (j > 1) buf_c(&b, " and ");
+        buf_str(&b, spaced(t->d->cols[w.set[j]].name));
+    }
+    buf_c(&b, " are already taken together");
+    failStatus(409, buf_done(&b));
+}
+
+static Wrong conflict(Table *t, Row r) {
+    Rows rows;
     for (i64 c = 0; c < t->d->ncols; c++) {
         if (!(t->d->cols[c].flags & COL_UNIQUE)) continue;
-        Slot *s = index_find(index_of(t, c), r[c], false);
-        for (i64 i = 0; s && i < s->n; i++)
-            if (slot_rows(s)[i] != r) return rt_sprintf("this %s is already taken", spaced(t->d->cols[c].name));
+        if (!rows_with(t, c, r[c], &rows)) return (Wrong){.what = NO_MEMORY};
+        Walk w = {rows, 0, 0};
+        for (Row o; rows.n && (o = walk_next(&w));)
+            if (o != r) return (Wrong){.what = TAKEN, .col = c};
     }
-    i64 *set = t->d->sets;
+    const i64 *set = t->d->sets;
     for (i64 k = 0; k < t->d->nsets; k++, set += 1 + set[0]) {
-        Slot *few = 0; // the shortest list of rows that have one of the values
-        bool none = false;
-        for (i64 i = 1; i <= set[0] && !none; i++) {
-            Slot *s = index_find(index_of(t, set[i]), r[set[i]], false);
-            if (!s || s->n == 0) none = true;
-            else if (!few || s->n < few->n) few = s;
+        Rows few = {0, 0}; // the shortest list of rows that have one of the values
+        for (i64 i = 1; i <= set[0]; i++) {
+            if (!rows_with(t, set[i], r[set[i]], &rows)) return (Wrong){.what = NO_MEMORY};
+            if (i == 1 || rows.n < few.n) few = rows;
+            if (rows.n == 0) break;
         }
-        for (i64 i = 0; !none && few && i < few->n; i++) {
-            Row o = slot_rows(few)[i];
+        Walk w = {few, 0, 0};
+        for (Row o; few.n && (o = walk_next(&w));) {
             bool same = o != r;
             for (i64 j = 1; j <= set[0] && same; j++) same = same_value(t, o, r, set[j]);
-            if (!same) continue;
-            Buf b = {0};
-            buf_c(&b, "this ");
-            for (i64 j = 1; j <= set[0]; j++) {
-                if (j > 1) buf_c(&b, " and ");
-                buf_str(&b, spaced(t->d->cols[set[j]].name));
-            }
-            buf_c(&b, " are already taken together");
-            return buf_done(&b);
+            if (same) return (Wrong){.what = TAKEN_TOGETHER, .set = set};
         }
     }
-    return 0;
+    return (Wrong){0};
+}
+
+// References, rules and unique, for a row that is not yet in the indexes under these values. Rules are code of the program
+// and may fail themselves.
+static Wrong check_row(Table *t, Row r) {
+    if (tables_migrating) return (Wrong){0};
+    i64 c = dangling(t, r);
+    if (c >= 0) return (Wrong){.what = DANGLING, .col = c, .id = referred(t, r, c)};
+    if (t->ruled) {
+        bool arena = rt_arena_on;
+        rt_arena_on = false;
+        TryFrame f;
+        Str *err = rt_try_enter(&f);
+        if (err) {
+            rt_arena_on = arena;
+            return (Wrong){.what = TEXT, .status = rt_caught_has ? rt_caught_status : -1, .text = err};
+        }
+        Str *m = broken_rule(t, r);
+        rt_try_leave(&f);
+        rt_arena_on = arena;
+        if (m) return (Wrong){.what = TEXT, .status = 409, .text = m};
+    }
+    return conflict(t, r);
 }
 
 // --- what programs call ---
@@ -1039,261 +903,165 @@ static Table *alive(TableDecl *d, Row r) {
     return t;
 }
 
-// own makes everything in the row its own: nothing is shared with a variable, and if a request has its own memory
-// (arena), nothing lies in it.
-static void own(Table *t, Row r, bool arena) {
-    if (arena) {
-        for (i64 c = 1; c < t->d->ncols; c++) r[c] = value_keep(field_desc(t->d->row, c), r[c]);
-        return;
-    }
-    if (!t->deep) return;
-    for (i64 c = 0; c < t->d->ncols; c++) r[c] = value_copy(field_desc(t->d->row, c), r[c]);
+static Row row_new(Table *t) {
+    u64 *b = store_alloc(8 * (ROW_HEAD + (u64)t->d->ncols));
+    if (!b) return 0;
+    *b = 0;
+    return b + ROW_HEAD;
 }
 
 Row table_add(TableDecl *d, Row fresh) {
     Table *t = ready(d);
     if (t->last == INT64_MAX) failf("`%s` has used every id up to %d", d->name, t->last);
-    bool was = rt_arena_on;
-    rt_arena_on = false;
-    i64 last = t->last;
-    Str *m = 0;
-    Row r = 0;
-    TryFrame f;
-    Str *err = rt_try_enter(&f);
-    if (err) {
-        rt_arena_on = was;
-        refuse(rt_caught_has ? rt_caught_status : -1, err);
+    i64 id = t->last + 1;
+    Row r = row_new(t);
+    Rec *k = r ? rec_new(t, r) : 0;
+    if (!k || !pack_row(t, fresh, 0, r)) {
+        if (k) store_free(k);
+        if (r) store_free(r - ROW_HEAD);
+        no_memory();
     }
-    r = row_new(d->ncols);
-    memcpy(r, fresh, 8 * d->ncols);
-    r[0] = (u64)(last + 1);
-    own(t, r, was);
-    if (!tables_migrating) {
-        i64 col;
-        m = table_dangling(t, r, &col);
-        if (!m) m = table_rule(t, r);
-        if (!m) m = conflict(t, r);
+    r[0] = (u64)id;
+    Wrong w = check_row(t, r);
+    if (!w.what && !(ids_room(&t->rows, id) && file_row(t, r, r))) w.what = NO_MEMORY;
+    if (w.what) {
+        ids_trim(&t->rows, id);
+        drop_values(t, r, 0, 0, UNSEEN);
+        store_free(r - ROW_HEAD), store_free(k);
+        refuse_wrong(t, w);
     }
-    if (!m) {
-        // Reserve all memory before mutating t->rows, t->last, indexes, tx.undo, or tx.changes.
-        rows_room(t, 1);
-        for (i64 c = 0; c < d->ncols; c++)
-            if (t->index[c]) index_room(t->index[c], r[c]);
-        tx.undo = reserve(tx.undo, tx.nundo, &tx.capundo, sizeof(Undo), 1);
-        tx.changes = reserve(tx.changes, tx.nchanges, &tx.capchanges, sizeof(Change), 1);
-    }
-    rt_try_leave(&f);
-    if (m) {
-        rt_arena_on = was;
-        refuse(409, m);
-    }
-    undo_later(U_ADD, t, r, 0, last);
-    put(t, r);
-    note(t, r);
-    rt_arena_on = was;
+    k->added = true;
+    rec_link(k);
+    if (t->tx_no != tx.no) t->tx_no = tx.no, t->tx_last = t->last;
+    ids_set(&t->rows, id, r);
+    t->n++, t->last = id;
     return r;
-}
-
-static Row copy_of(Table *t, Row r) {
-    Row c = row_new(t->d->ncols);
-    memcpy(c, r, 8 * t->d->ncols);
-    own(t, c, false); // what stands in a row is kept already
-    return c;
 }
 
 void table_before(TableDecl *d, Row r) {
     Table *t = alive(d, r);
-    bool arena = rt_arena_on;
-    rt_arena_on = false;
-    u64 *h = HEADER(r);
-    TryFrame f;
-    Str *err = rt_try_enter(&f);
-    if (err) {
-        rt_arena_on = arena;
-        refuse(rt_caught_has ? rt_caught_status : -1, err);
+    Rec *k = REC(r), *fresh = 0;
+    if (!k && !(k = fresh = rec_new(t, r))) no_memory();
+    if (!pack_row(t, r, k->open ? k->was : r, k->spare)) {
+        if (fresh) store_free(fresh);
+        no_memory();
     }
-    Row was = copy_of(t, r);
-    Row saved = (h[H_SAVED] != tx.no && t->deep) ? copy_of(t, r) : was; // separate when mutable, so table_after rollback needs 0 allocs
-    if (h[H_SAVED] != tx.no) tx.undo = reserve(tx.undo, tx.nundo, &tx.capundo, sizeof(Undo), 1);
-    if (!h[H_WAS]) tx.open = reserve(tx.open, tx.nopen, &tx.capopen, sizeof(Open), 1);
-    if (h[H_NOTED] != tx.no) tx.changes = reserve(tx.changes, tx.nchanges, &tx.capchanges, sizeof(Change), 1);
-    rt_try_leave(&f);
-    if (h[H_SAVED] != tx.no) {
-        undo_later(U_CHANGE, t, r, saved, 0);
-        h[H_SAVED] = tx.no;
-    }
-    if (!h[H_WAS]) tx.open[tx.nopen++] = (Open){t, r};
-    h[H_WAS] = (u64)was;
-    note(t, r); // whatever happens to it from here on is stored
-    rt_arena_on = arena;
-}
-
-static void change_over(Row r) {
-    HEADER(r)[H_WAS] = 0;
-    for (i64 i = tx.nopen - 1; i >= 0; i--)
-        if (tx.open[i].r == r) {
-            memmove(tx.open + i, tx.open + i + 1, (tx.nopen - i - 1) * sizeof(Open));
-            tx.nopen--;
-            return;
+    if (fresh) rec_link(fresh);
+    if (k->open) { // a method changes the row whose field it was called on
+        refile(t, k, true);
+        drop_values(t, k->was, k->spare, k->old, SHARED_SEEN);
+    } else {
+        // What can change is from here on the program's: it waits in the store until nobody points to it any more.
+        for (i64 c = 1; c < d->ncols; c++) {
+            if (t->how[c] != OWN) continue;
+            void *b = store_block(field_desc(d->row, c), r[c]);
+            if (b) store_retire(b);
+            if (k->saved && k->old[c] == r[c]) k->old[c] = k->spare[c];
         }
-}
-
-static void move(Table *t, Row from, Row to, Row r) { // in the indexes, from the values of one to those of the other
-    for (i64 c = 0; c < t->d->ncols; c++) // what may fail, before anything has moved
-        if (t->index[c] && !same_value(t, from, to, c)) index_room(t->index[c], to[c]);
-    for (i64 c = 0; c < t->d->ncols; c++) {
-        if (!t->index[c] || same_value(t, from, to, c)) continue;
-        index_cut(t->index[c], from[c], r);
-        index_add(t->index[c], to[c], r);
+        k->open = true, k->under = tx.open, tx.open = k, tx.nopen++;
     }
-}
-
-static void move_back_noalloc(Table *t, Row from, Row to, Row r) {
-    for (i64 c = 0; c < t->d->ncols; c++) {
-        if (!t->index[c] || same_value(t, from, to, c)) continue;
-        index_cut(t->index[c], from[c], r);
-        if (!index_try_add(t->index[c], to[c], r)) t->index[c] = 0;
-    }
+    u64 *was = k->spare;
+    k->spare = k->was, k->was = k->filed = was;
+    if (!k->saved) k->saved = true, memcpy(k->old, was, 8 * d->ncols);
 }
 
 void table_after(TableDecl *d, Row r) {
     Table *t = d->table;
-    Row was = (Row)HEADER(r)[H_WAS];
-    if (!was) return;
-    bool arena = rt_arena_on;
-    rt_arena_on = false;
-    volatile bool moved = false;
-    i64 status;
-    Str *m;
-    TryFrame f;
-    Str *err = rt_try_enter(&f);
-    if (err) {
-        status = rt_caught_has ? rt_caught_status : -1;
-        m = err;
-    } else {
-        status = 409;
-        m = 0;
-        own(t, r, arena); // may OOM; indexes still hold r under `was`
-        move(t, was, r, r); // reserves room before cutting; may OOM before any index changes
-        moved = true;
-        if (!tables_migrating) {
-            i64 col;
-            m = table_dangling(t, r, &col);
-            if (!m) m = table_rule(t, r);
-            if (!m) m = conflict(t, r);
-        }
-        rt_try_leave(&f);
+    Rec *k = REC(r);
+    if (!k || !k->open) return;
+    Wrong w = {0};
+    if (pack_row(t, r, k->was, k->spare)) {
+        memcpy(r, k->spare, 8 * d->ncols);
+        w = check_row(t, r);
+        if (!w.what && !refile(t, k, false)) w.what = NO_MEMORY;
+        if (w.what) drop_values(t, r, k->was, 0, UNSEEN);
+    } else w.what = NO_MEMORY;
+    change_over(k);
+    k->filed = r;
+    if (w.what) { // the change did not happen, also for a program that catches 409
+        memcpy(r, k->was, 8 * d->ncols);
+        refuse_wrong(t, w);
     }
-    if (m) { // the change did not happen, also for a program that catches 409 or OOM (0 allocations)
-        if (moved) move_back_noalloc(t, r, was, r);
-        memcpy(r, was, 8 * d->ncols);
-        change_over(r);
-        rt_arena_on = arena;
-        refuse(status, m);
-    }
-    change_over(r);
-    rt_arena_on = arena;
+    drop_values(t, k->was, r, k->old, SHARED_SEEN);
 }
 
-typedef struct Gone {
-    Table *t;
-    Row r;
-} Gone;
+// The rows that a delete takes with it, first in the order in which they are found.
+typedef struct Doomed {
+    Rec *first, *last;
+} Doomed;
 
-// Deletes gone[n-1..0] atomically: all snapshots and tx buffer room are allocated before any row is removed.
-static void delete_rows(Gone *gone, i64 n) {
-    Row sbuf[16];
-    Row *saved = n <= 16 ? sbuf : rt_alloc(n * sizeof(Row), SCAN);
-    i64 need_undo = 0, need_changes = 0;
-    for (i64 i = n - 1; i >= 0; i--) {
-        Row r = gone[i].r;
-        u64 *h = HEADER(r);
-        need_undo++; // U_DELETE
-        if (h[H_SAVED] != tx.no) saved[i] = copy_of(gone[i].t, r), need_undo++;
-        else saved[i] = 0;
-        if (h[H_NOTED] != tx.no) need_changes++;
+static bool doom(Doomed *all, Table *t, Row r) {
+    Rec *k = REC(r);
+    if (!k) {
+        if (!(k = rec_new(t, r))) return false;
+        k->fresh = true, REC(r) = k;
     }
-    tx.undo = reserve(tx.undo, tx.nundo, &tx.capundo, sizeof(Undo), need_undo);
-    tx.changes = reserve(tx.changes, tx.nchanges, &tx.capchanges, sizeof(Change), need_changes);
-    for (i64 i = n - 1; i >= 0; i--) {
-        Table *t = gone[i].t;
-        Row r = gone[i].r;
-        u64 *h = HEADER(r);
-        if (h[H_SAVED] != tx.no) {
-            undo_later(U_CHANGE, t, r, saved[i], 0);
-            h[H_SAVED] = tx.no;
-        }
-        change_over(r);
-        note(t, r);
-        undo_later(U_DELETE, t, r, 0, 0);
-        take(t, r);
+    k->doomed = true, k->also = 0;
+    if (all->last) all->last->also = k;
+    else all->first = k;
+    all->last = k;
+    return true;
+}
+
+static void spare_them(Doomed *all) {
+    for (Rec *k = all->first, *next; k; k = next) {
+        next = k->also, k->doomed = false;
+        if (k->fresh) REC(k->r) = 0, store_free(k);
     }
+}
+
+// The rows of p->from that refer to a row.
+static bool referring(struct Pointer *p, Row r, Rows *out) {
+    u64 id = r[0];
+    return rows_with(p->from, p->col, field_desc(p->from->d->row, p->col)->kind == K_OPT ? (u64)&id : id, out);
 }
 
 void table_delete(TableDecl *d, Row r) {
     Table *t = alive(d, r);
-    bool arena = rt_arena_on;
-    rt_arena_on = false;
-    TryFrame f;
-    Str *err = rt_try_enter(&f);
-    if (err) {
-        rt_arena_on = arena;
-        refuse(rt_caught_has ? rt_caught_status : -1, err);
-    }
-    if (t->npointers == 0) {
-        Gone one = {t, r};
-        delete_rows(&one, 1);
-        rt_try_leave(&f);
-        rt_arena_on = arena;
-        return;
-    }
+    Doomed all = {0, 0};
+    bool ok = doom(&all, t, r);
     // Everything that goes with it, found before anything is deleted.
-    i64 n = 1, cap = 0;
-    Gone *gone = grown(0, 0, &cap, sizeof(Gone));
-    gone[0] = (Gone){t, r};
-    Index seen = {0};
-    static const Desc word = {K_INT, 0};
-    seen.d = (Desc *)&word;
-    index_add(&seen, (u64)r, r);
-    for (i64 i = 0; i < n; i++) {
-        Table *x = gone[i].t;
-        for (i64 p = 0; p < x->npointers; p++) {
-            if (!x->pointers[p].cascade) continue;
-            Table *from = x->pointers[p].from;
-            i64 c = x->pointers[p].col;
-            u64 id = gone[i].r[0];
-            Slot *s = index_find(index_of(from, c), field_desc(from->d->row, c)->kind == K_OPT ? (u64)&id : id, false);
-            for (i64 k = 0; s && k < s->n; k++) {
-                Row o = slot_rows(s)[k];
-                Slot *q = index_find(&seen, (u64)o, false);
-                if (q && q->n) continue;
-                index_add(&seen, (u64)o, o);
-                gone = grown(gone, n, &cap, sizeof(Gone));
-                gone[n++] = (Gone){from, o};
+    for (Rec *k = all.first; ok && k; k = k->also)
+        for (i64 p = 0; ok && p < k->t->npointers; p++) {
+            struct Pointer *q = &k->t->pointers[p];
+            Rows rows;
+            if (!q->cascade) continue;
+            if (!(ok = referring(q, k->r, &rows))) break;
+            Walk w = {rows, 0, 0};
+            for (Row o; ok && rows.n && (o = walk_next(&w));)
+                if (!REC(o) || !REC(o)->doomed) ok = doom(&all, q->from, o);
+        }
+    for (Rec *k = all.first; ok && k && !tables_migrating; k = k->also) // who stays and refers to one that goes
+        for (i64 p = 0; ok && p < k->t->npointers; p++) {
+            struct Pointer *q = &k->t->pointers[p];
+            Rows rows;
+            if (q->cascade) continue;
+            if (!(ok = referring(q, k->r, &rows))) break;
+            Walk w = {rows, 0, 0};
+            for (Row o; rows.n && (o = walk_next(&w));) {
+                if (REC(o) && REC(o)->doomed) continue;
+                TableDecl *to = k->t->d;
+                i64 id = (i64)k->r[0], by = (i64)o[0];
+                spare_them(&all);
+                failStatus(409, rt_sprintf("%s %d cannot be deleted: %s %d refers to it", to->name, id, q->from->d->name, by));
             }
         }
+    if (!ok) {
+        spare_them(&all);
+        no_memory();
     }
-    for (i64 i = 0; i < n && !tables_migrating; i++) { // who stays and refers to one that goes
-        Table *x = gone[i].t;
-        for (i64 p = 0; p < x->npointers; p++) {
-            if (x->pointers[p].cascade) continue;
-            Table *from = x->pointers[p].from;
-            i64 c = x->pointers[p].col;
-            u64 id = gone[i].r[0];
-            Slot *s = index_find(index_of(from, c), field_desc(from->d->row, c)->kind == K_OPT ? (u64)&id : id, false);
-            for (i64 k = 0; s && k < s->n; k++) {
-                Row o = slot_rows(s)[k];
-                Slot *q = index_find(&seen, (u64)o, false);
-                if (q && q->n) continue;
-                rt_try_leave(&f);
-                rt_arena_on = arena;
-                failStatus(409, rt_sprintf("%s %d cannot be deleted: %s %d refers to it", x->d->name, (i64)id, from->d->name, (i64)o[0]));
-            }
-        }
+    Rec *k = 0;
+    for (Rec *x = all.first, *next; x; x = next) next = x->also, x->also = k, k = x; // first those that refer
+    for (; k; k = k->also) {
+        t = k->t, r = k->r;
+        if (k->fresh) k->fresh = false, rec_link(k);
+        k->doomed = false;
+        if (!k->saved) k->saved = true, memcpy(k->old, r, 8 * t->d->ncols);
+        unfile_row(t, r);
+        ids_set(&t->rows, k->id, 0), t->n--;
+        if (k->open) change_over(k), k->loose = true, tx.nloose++;
+        k->deleted = true;
     }
-    delete_rows(gone, n); // first those that refer
-    rt_try_leave(&f);
-    rt_arena_on = arena;
 }
 
 Row table_get(TableDecl *d, i64 id) { return by_id(ready(d), id); }
@@ -1305,65 +1073,65 @@ static bool matches(Table *t, Row r, i64 n, const u64 *conds) {
 }
 
 // The shortest list of rows that meet one of the conditions; n > 0.
-static Row *candidates(Table *t, i64 n, const u64 *conds, i64 *len) {
-    Row *best = 0;
+static Rows candidates(Table *t, i64 n, const u64 *conds) {
+    Rows best = {0, 0}, rows;
     for (i64 i = 0; i < n; i++) {
-        Slot *s = index_find(index_of(t, (i64)conds[2 * i]), conds[2 * i + 1], false);
-        if (!s || s->n == 0) {
-            *len = 0;
-            return 0;
-        }
-        if (i == 0 || s->n < *len) best = slot_rows(s), *len = s->n;
+        if (!rows_with(t, (i64)conds[2 * i], conds[2 * i + 1], &rows)) no_memory();
+        if (i == 0 || rows.n < best.n) best = rows;
+        if (rows.n == 0) break;
     }
     return best;
 }
 
 Row table_find(TableDecl *d, i64 n, const u64 *conds) {
     Table *t = ready(d);
-    if (n == 0) return t->n ? t->rows[0] : 0;
-    i64 len;
-    Row *rows = candidates(t, n, conds, &len);
-    for (i64 i = 0; i < len; i++)
-        if (n == 1 || matches(t, rows[i], n, conds)) return rows[i];
+    if (n == 0) return ids_after(&t->rows, 0, true);
+    Rows rows = candidates(t, n, conds);
+    Walk w = {rows, 0, 0};
+    for (Row r; rows.n && (r = walk_next(&w));)
+        if (n == 1 || matches(t, r, n, conds)) return r;
     return 0;
 }
 
 List *table_all(TableDecl *d, i64 n, const u64 *conds) {
     if (n == 0) return table_list(d);
     Table *t = ready(d);
-    i64 len;
-    Row *rows = candidates(t, n, conds, &len);
+    Rows rows = candidates(t, n, conds);
     if (n == 1) {
-        List *l = list_new(len, 8, SCAN);
-        if (len) memcpy(l->data, rows, len * 8);
+        List *l = list_new(rows.n, 8, SCAN);
+        if (rows.n) rows_copy(rows, l->data);
         return l;
     }
     List *l = list_new(0, 8, SCAN);
-    for (i64 i = 0; i < len; i++)
-        if (matches(t, rows[i], n, conds)) list_push(l, (u64)rows[i]);
+    Walk w = {rows, 0, 0};
+    for (Row r; rows.n && (r = walk_next(&w));)
+        if (matches(t, r, n, conds)) list_push(l, (u64)r);
     return l;
 }
 
 i64 table_count(TableDecl *d, i64 n, const u64 *conds) {
     Table *t = ready(d);
     if (n == 0) return t->n;
-    i64 len, c = 0;
-    Row *rows = candidates(t, n, conds, &len);
-    if (n == 1) return len;
-    for (i64 i = 0; i < len; i++) c += matches(t, rows[i], n, conds);
+    Rows rows = candidates(t, n, conds);
+    if (n == 1) return rows.n;
+    i64 c = 0;
+    Walk w = {rows, 0, 0};
+    for (Row r; rows.n && (r = walk_next(&w));) c += matches(t, r, n, conds);
     return c;
 }
 
 List *table_list(TableDecl *d) {
     Table *t = ready(d);
     List *l = list_new(t->n, 8, SCAN);
-    if (t->n) memcpy(l->data, t->rows, t->n * 8);
+    Row r = 0;
+    for (i64 i = 0; i < t->n; i++) ((u64 *)l->data)[i] = (u64)(r = ids_after(&t->rows, r ? (i64)r[0] : 0, !r));
     return l;
 }
 
-Row table_next(TableDecl *d, i64 *pos) {
-    Table *t = ready(d);
-    return *pos < t->n ? t->rows[(*pos)++] : 0;
+Row table_next(TableDecl *d, i64 *pos) { // pos is the last row
+    Row was = (Row)*pos, r = ids_after(&ready(d)->rows, was ? (i64)was[0] : 0, !was);
+    *pos = (i64)r;
+    return r;
 }
 
 // --- for the data file (journal.h) ---
@@ -1377,31 +1145,42 @@ void table_set_last(TableDecl *d, i64 id) {
     if (id > d->table->last) d->table->last = id;
 }
 
+// The values of a row that is read or dropped while the file is read are given up at once: no program has seen it.
 void table_load(TableDecl *d, JNode *row) {
     Table *t = d->table;
-    Row r = row_new(d->ncols);
+    u64 small[64];
+    u64 *v = d->ncols <= 64 ? small : rt_alloc(8 * (u64)d->ncols, SCAN);
     for (i64 c = 0; c < d->ncols; c++) {
         Str *name = d->cols[c].name;
         Desc *type = field_desc(d->row, c);
         u64 (*def)(void) = (u64 (*)(void))d->row->args[1 + 2 * d->ncols + c];
-        JNode *v = json_field(row, name);
-        if (v) r[c] = json_conv(v, type);
-        else if (def) r[c] = value_copy(type, def()); // the default may be a list that a global holds
+        JNode *n = json_field(row, name);
+        if (n) v[c] = json_conv(n, type);
+        else if (def) v[c] = def(); // it may be a list that a global holds: it is copied below
         else json_missing(row, name);
     }
-    Row old = by_id(t, (i64)r[0]);
-    if (!old) {
-        put(t, r);
-        return;
+    Row r = row_new(t), old = by_id(t, (i64)v[0]);
+    if (!r || !pack_row(t, v, 0, r)) no_memory();
+    if (old) {
+        unfile_row(t, old);
+        drop_values(t, old, 0, 0, UNSEEN);
+        store_free(old - ROW_HEAD);
+        t->n--;
     }
-    unlink_row(t, old);
-    memcpy(old, r, 8 * d->ncols);
-    link_row(t, old);
+    if (!ids_room(&t->rows, (i64)r[0]) || !file_row(t, r, r)) no_memory();
+    ids_set(&t->rows, (i64)r[0], r), t->n++;
+    table_set_last(d, (i64)r[0]);
 }
 
 void table_drop(TableDecl *d, i64 id) {
-    Row r = by_id(d->table, id);
-    if (r) take(d->table, r);
+    Table *t = d->table;
+    Row r = by_id(t, id);
+    if (r) {
+        unfile_row(t, r);
+        ids_set(&t->rows, id, 0), ids_trim(&t->rows, id), t->n--;
+        drop_values(t, r, 0, 0, UNSEEN);
+        store_free(r - ROW_HEAD);
+    }
     table_set_last(d, id);
 }
 
@@ -1429,47 +1208,54 @@ i64 table_collisions(TableDecl *d, Clash *out) {
     for (i64 c = 0; c < d->ncols; c++) {
         if (!(d->cols[c].flags & COL_UNIQUE)) continue;
         Index *x = index_of(t, c);
-        for (i64 i = 0; i < t->n && n < MAX_CLASHES; i++) {
-            Slot *s = index_find(x, t->rows[i][c], false);
-            Row first = s && s->n ? slot_rows(s)[0] : t->rows[i];
-            if (first == t->rows[i]) continue;
+        if (!x) no_memory();
+        if (x->n == t->n) continue; // as many values as rows
+        Row r = 0;
+        while (n < MAX_CLASHES && (r = ids_after(&t->rows, r ? (i64)r[0] : 0, !r))) {
+            Rows rows = index_rows(x, r[c]);
+            Walk w = {rows, 0, 0};
+            Row first = rows.n ? walk_next(&w) : r;
+            if (first == r) continue;
             Buf v = {0};
-            show_value(&v, t, t->rows[i], c);
-            out[n++] = (Clash){d->cols[c].name, buf_done(&v), (i64)first[0], (i64)t->rows[i][0]};
+            show_value(&v, t, r, c);
+            out[n++] = (Clash){d->cols[c].name, buf_done(&v), (i64)first[0], (i64)r[0]};
         }
     }
     i64 *set = d->sets, size = 16;
     while (size < 2 * t->n) size *= 2;
     for (i64 k = 0; k < d->nsets && n < MAX_CLASHES; k++, set += 1 + set[0]) {
-        Row *seen = rt_alloc(8 * size, SCAN);
-        for (i64 i = 0; i < t->n && n < MAX_CLASHES; i++) {
-            Row first = first_with(t, seen, size, set, t->rows[i]);
-            if (first == t->rows[i]) continue;
+        Row *seen = store_alloc(8 * (u64)size), r = 0;
+        if (!seen) no_memory();
+        memset(seen, 0, 8 * size);
+        while (n < MAX_CLASHES && (r = ids_after(&t->rows, r ? (i64)r[0] : 0, !r))) {
+            Row first = first_with(t, seen, size, set, r);
+            if (first == r) continue;
             Buf names = {0}, v = {0};
             for (i64 j = 1; j <= set[0]; j++) {
                 if (j > 1) buf_c(&names, ", "), buf_c(&v, ", ");
-                buf_str(&names, d->cols[set[j]].name), show_value(&v, t, t->rows[i], set[j]);
+                buf_str(&names, d->cols[set[j]].name), show_value(&v, t, r, set[j]);
             }
-            out[n++] = (Clash){buf_done(&names), buf_done(&v), (i64)first[0], (i64)t->rows[i][0]};
+            out[n++] = (Clash){buf_done(&names), buf_done(&v), (i64)first[0], (i64)r[0]};
         }
+        store_free(seen);
     }
     return n;
 }
 
 bool table_broken(TableDecl *d, i64 *id, Str **why, Str **fix) {
     Table *t = d->table;
-    for (i64 i = 0; i < t->n; i++) {
-        Row r = t->rows[i];
-        i64 c;
+    for (Row r = 0; (r = ids_after(&t->rows, r ? (i64)r[0] : 0, !r));) {
+        i64 c = dangling(t, r);
         *id = (i64)r[0];
-        if ((*why = table_dangling(t, r, &c))) {
+        if (c >= 0) {
+            *why = dangling_text(t, c, referred(t, r, c));
             Str *col = d->cols[c].name, *to = d->cols[c].ref->name;
             if (field_desc(d->row, c)->kind == K_OPT)
                 *fix = rt_sprintf("migrate \"no lost %s\" (row: %s) { if row.%s != none and %s.get(row.%s!) == none { row.%s = none } }", col, d->name, col, to, col, col);
             else *fix = rt_sprintf("migrate \"no lost %s\" (row: %s) { if %s.get(row.%s) == none { row.delete() } }", col, d->name, to, col);
             return true;
         }
-        if ((*why = table_rule(t, r))) {
+        if (t->ruled && (*why = broken_rule(t, r))) {
             *fix = rt_sprintf("migrate \"fit the rule\" (row: %s) { ... }", d->name);
             return true;
         }
@@ -1490,7 +1276,8 @@ void tables_init(ProgramDecl *p) {
     }
     program = p;
     journal_init(p);
-    tx.no = 1;
+    memset(&tx, 0, sizeof tx), tx.no = 1;
+    rt_gc_more = table_roots;
     copy_cache = 0, ncopy_cache = capcopy_cache = 0;
     rule_cache = 0, nrule_cache = caprule_cache = 0;
     DescSet seen = {0, 0, 64, {0}};
@@ -1501,9 +1288,11 @@ void tables_init(ProgramDecl *p) {
         all_tables[i] = t;
         t->d = p->tables[i];
         t->index = rt_alloc(8 * t->d->ncols, SCAN);
+        t->how = rt_alloc(t->d->ncols, ATOMIC);
         for (i64 c = 0; c < t->d->ncols; c++) {
             Desc *fd = field_desc(t->d->row, c);
-            t->deep = t->deep || copies(fd);
+            t->how[c] = copies(fd) ? OWN : fd->kind == K_INT || fd->kind == K_FLOAT || fd->kind == K_BOOL || fd->kind == K_FN ? WORD : SHARED;
+            t->ruled = t->ruled || t->d->cols[c].check || rules_in(fd);
             warm_types(fd, &seen);
         }
         p->tables[i]->table = t;
@@ -1526,10 +1315,17 @@ void tables_init(ProgramDecl *p) {
 }
 
 void tables_reset(void) {
+    tx_undo();
     for (i64 i = 0; i < program->ntables; i++) {
         Table *t = program->tables[i]->table;
-        t->rows = 0, t->n = t->cap = t->last = 0;
-        memset(t->index, 0, 8 * t->d->ncols);
+        for (Row r = 0, next = ids_after(&t->rows, 0, true); (r = next);) { // a variable may still have one
+            next = ids_after(&t->rows, (i64)r[0], false);
+            drop_values(t, r, 0, 0, SEEN);
+            store_retire(r - ROW_HEAD);
+        }
+        ids_free(&t->rows);
+        t->n = t->last = 0;
+        for (i64 c = 0; c < t->d->ncols; c++)
+            if (t->index[c]) index_drop(t, c);
     }
-    clear_tx();
 }

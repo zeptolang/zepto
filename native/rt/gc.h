@@ -1,0 +1,55 @@
+// What gc.c and store.c share: arenas of 256 pages of 16 KB. The collector owns those of the heap (gc.c), the tables
+// those of their rows and indexes (store.c); both begin with the same table of pages, so that the collector finds out
+// with one look at a word what it points to.
+#ifndef ZEPTO_GC_H
+#define ZEPTO_GC_H
+#include "rt.h"
+
+#define PAGE 16384ull
+#define PAGE_SHIFT 14
+#define ARENA_PAGES 256
+#define ARENA_BYTES (ARENA_PAGES * PAGE)
+#define MAX_ARENAS 8192
+
+enum { P_FREE, P_SMALL, P_LARGE, P_CONT, P_HEAD };
+
+typedef struct Arena {
+    u8 *base;
+    u64 npages;
+    struct Arena *prev; // previous arena in the order of addresses during mark phase
+    u64 dirty[ARENA_PAGES / 64]; // pages freed by sweep that must be zeroed before reuse
+    u16 free_pages;
+    u16 first_free;
+    u8 used;
+    u8 store; // it belongs to store.c
+    // Packed page descriptor for O(1) mark dispatch:
+    //   0: P_FREE / P_HEAD, 1: P_CONT, 2: P_LARGE(SCAN), 3: P_LARGE(ATOMIC),
+    //   8..27: P_SMALL power-of-2 size (sh = info >> 1 in 4..13, atomic = info & 1),
+    //   32..41: P_SMALL non-power-of-2 size (idx = (info - 32) >> 1 in 0..4, atomic = info & 1),
+    //   P_WAITS: a page of store.c in which blocks wait until nothing points to them. (Its other pages have 0: the
+    //   collector does not look at rows that are in a table.)
+    __attribute__((aligned(128))) u8 pinfo[ARENA_PAGES];
+    u8 state[ARENA_PAGES];
+    u8 cls[ARENA_PAGES];
+    u8 atomic[ARENA_PAGES];
+    u16 back[ARENA_PAGES];  // P_CONT: pages back to the first page of the block
+    u64 lsize[ARENA_PAGES]; // P_LARGE: bytes
+    __attribute__((aligned(128))) u64 mark[ARENA_PAGES][16];
+} Arena;
+
+#define P_WAITS 64
+
+// store.c for the collector.
+extern Arena *store_arenas[MAX_ARENAS]; // sorted by address
+extern i64 store_narenas;
+bool store_mark(Arena *a, u64 off, u64 **from, u64 **to); // a word points there: true if a block that waits is seen for the first time
+void store_sweep(void);                                   // after marking: frees the blocks that wait and were not seen
+void store_stats(void);
+
+// gc.c for store.c and table.c.
+extern i64 rt_arena_changes;    // counts arenas that come and go
+void rt_gc_owe(u64 bytes);      // so much waits for the next collection
+void rt_gc_poll(void);          // a collection if one is due: for code that frees but does not allocate
+extern void (*rt_gc_more)(void); // more roots: calls rt_gc_scan
+void rt_gc_scan(void *from, void *to);
+#endif

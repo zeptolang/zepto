@@ -146,7 +146,7 @@ fn zx_watch(z: Zx, st: ZxStep, res: ZxRes) {
             f.before[key] = l
             for c in range(len(l) - n) {
                 let v = l[n + c]
-                if v < 0 and (old == none or old[n + c] >= 0) {
+                if v < 0 and old != none and old[n + c] >= 0 {
                     let k = f"{a} {c}"
                     let m = f.below.get(k) ?? {}
                     zx_bump(m, route)

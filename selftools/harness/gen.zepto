@@ -350,7 +350,7 @@ fn zx_cred(z: Zx, i: int, kind: str, name: str, out: [ZxCred]) {
 }
 
 fn zx_class_key(route: int, kind: str, name: str, t: ZxToken) -> str {
-    return f"{route} {kind} {name} {t.kind} {t.name} {t.by}"
+    return f"{route} {kind} {name} {t.kind} {t.name} {t.by} {t.flavor}"
 }
 
 # zx_learn_creds remembers which kind of token a route takes.

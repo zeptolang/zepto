@@ -208,6 +208,7 @@ fn zx_count_values(z: Zx, st: ZxStep, res: ZxRes) {
             let name = if len(path) > 0 { path[len(path) - 1] } else { a.name }
             let mean = name
             let now = (me, route, mean, v, res.ok())
+            if not res.ok() and not res.inside { return }
             if not res.ok() { m.value_no.add(f"{route} {mean}") }
             for old in m.asked {
                 if old.0 != me or old.2 != mean or old.3 != v or old.1 == route or old.4 == res.ok() {
@@ -271,7 +272,7 @@ fn zx_more_report(z: Zx) {
         if key in m.varied or key not in m.first or n.0 < 40 or m.rows.get(int(w[0]), 0) < 20 or c.ref != "" or len(z.m.types[c.t].values) > 0 {
             continue
         }
-        if z.m.types[c.t].k not in ["str", "int", "opt"] { continue }
+        if z.m.types[c.t].k not in ["str", "opt"] or c.name.endswith("_id") { continue }
         if n.1 > 0 { continue }
         zx_say(z, "never " + key, f"the program looks for rows by {t.name}.{c.name}, but every row has the same value in it", [f"it was looked for {n.0} times and never found: is it stored?"])
     }

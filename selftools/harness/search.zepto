@@ -46,6 +46,27 @@ fn zx_core(steps: [ZxStep]) -> [ZxStep] {
     return list(reversed(out))
 }
 
+# zx_less leaves out parts of a sequence by trying, a few times.
+fn zx_less(z: Zx, k: ZxKeep) -> [ZxStep] {
+    let steps = k.steps
+    let size = len(steps) // 2
+    let tries = 0
+    while size >= 2 and tries < 16 {
+        let i = 0
+        while i + size < len(steps) and tries < 16 {
+            let less = steps[:i] + steps[i + size:]
+            tries += 1
+            if zx_replay(z, less) and z.res[len(z.res) - 1].status == k.status and z.res[len(z.res) - 1].body == k.body {
+                steps = less
+            } else {
+                i += size
+            }
+        }
+        size = size // 2
+    }
+    return steps
+}
+
 # zx_keep puts away what a walk found worth keeping, as short as it goes with one try or two.
 fn zx_keep(z: Zx) {
     let todo = z.todo
@@ -66,7 +87,11 @@ fn zx_keep(z: Zx) {
             for p in k.fresh {
                 zx_poke1(base + p, 1)
             }
-            if ok { steps = core }
+            if ok {
+                steps = core
+            } elif len(steps) > 10 and len(k.fresh) == 0 {
+                steps = zx_less(z, k)
+            }
         }
         let f = k.front
         if f != none {
@@ -121,7 +146,7 @@ fn zx_gives(z: Zx, i: int, g: int) -> bool {
     if not r.bearer { return true }
     let tried = false
     for k, n in z.classes.items() {
-        if k.startswith(f"{i} bearer ") and k.endswith(f" {g}") {
+        if k.startswith(f"{i} bearer ") and f" {g} " in k {
             if n.0 > 0 { return true }
             if n.1 >= 3 { tried = true }
         }
@@ -292,12 +317,34 @@ fn zx_repair(z: Zx, st: ZxStep, res: ZxRes) -> ZxStep? {
     return options[z.rnd(len(options))]
 }
 
+# zx_blocker: a route may need a row of a table that no accepted request has filled yet; then the routes that
+# would fill it are the ones to try.
+fn zx_blocker(z: Zx, start: int) -> int {
+    let i = start
+    for _ in range(6) {
+        let next = -1
+        for s in z.needs[i] {
+            let c = zx_best(z, s)
+            if c < 0 or z.more.rows.get(c // 1000, 0) > 0 or zx_rt_table_size(z.decls[c // 1000]) > 0 {
+                continue
+            }
+            let name = z.m.tables[c // 1000].name
+            let ways = [k for k, r in enumerate(z.m.routes) if name in r.adds and k != i]
+            if len(ways) > 0 { next = ways[z.rnd(len(ways))] }
+        }
+        if next < 0 { return i }
+        i = next
+    }
+    return i
+}
+
 # zx_push goes back to where a route that never accepted anything refused last, and tries variations: of the
 # request, and of the state by other requests in between. False if there is no such route.
 fn zx_push(z: Zx) -> bool {
     let never = [i for i in range(len(z.m.routes)) if z.ok_count[i] == 0 and len(z.front[i]) > 0]
     if len(never) == 0 { return false }
-    let i = never[z.rnd(len(never))]
+    let i = zx_blocker(z, never[z.rnd(len(never))])
+    if len(z.front[i]) == 0 { return false }
     let best: ZxFront? = none
     let score = 0.0
     for f in z.front[i].values() {
@@ -372,10 +419,10 @@ fn zx_search_all(z: Zx, from: int) -> bool {
             last = z.requests
         }
         let wait = if is.1 < len(z.ok_count) { 160000 } else { 80000 }
-        if z.requests >= 1500000 or z.requests >= 120000 and z.requests - last >= max(wait, last // 2) {
+        if z.requests >= 1000000 or z.requests >= 120000 and z.requests - last >= max(wait, last // 2) {
             return false
         }
-        if now_ms() - from > 20000 { return true }
+        if now_ms() - from > 60000 { return true }
     }
     return false
 }

@@ -265,8 +265,43 @@ fn zx_exec(z: Zx, st: ZxStep) -> ZxRes? {
     z.res.append(res)
     let n = len(z.toks)
     zx_harvest(z, res, st.route)
-    if len(z.toks) > n { z.givers.add(st.route) }
+    if len(z.toks) > n {
+        z.givers.add(st.route)
+        let f = zx_flavor(z, st)
+        for t in z.toks[n:] {
+            t.flavor = f
+        }
+    }
     return res
+}
+
+# zx_flavor tells what kind of login a step gives: the role in its fields, or in the request that added the user.
+fn zx_flavor(z: Zx, st: ZxStep) -> str {
+    let mine = zx_fields(st)
+    for s in [st] + z.steps {
+        let same = s.uid == st.uid
+        let fields = zx_fields(s)
+        if not same {
+            if len(z.made.get(s.uid) ?? []) == 0 { continue }
+            for k, v in fields.items() {
+                match v {
+                    ZStr(t) => {
+                        if len(t) > 2 and k in mine and zx_same(mine[k], v) { same = true }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if not same { continue }
+        for k, v in fields.items() {
+            let t = zx_field_type(z, s.route, k)
+            if t == none { continue }
+            let n = if t.k == "opt" { len(z.m.types[t.of[0]].values) } else { len(t.values) }
+            if 1 < n < 7 { return f"{k}={zx_plain(v)}" }
+        }
+        if s.uid != st.uid and any([x.1 == 1 for x in z.made[s.uid]]) { return "first" }
+    }
+    return ""
 }
 
 # zx_harvest keeps the texts of an answer that look like a token.

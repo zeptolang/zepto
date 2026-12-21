@@ -74,6 +74,7 @@ fn zx_count(z: Zx, st: ZxStep, res: ZxRes) {
             let c = zx_class(fields[k])
             if c != "" { zx_tally(z, f"{st.route} {k} {c}", res.ok(), refused) }
             for j in range(i + 1, len(names)) {
+                if k.endswith("id") or names[j].endswith("id") { continue }
                 let o = zx_order(fields[k], fields[names[j]])
                 if o != 9 { zx_tally(z, f"{st.route} {k}/{names[j]} {o}", res.ok(), refused) }
             }
@@ -202,6 +203,44 @@ fn zx_count_role(z: Zx, st: ZxStep, res: ZxRes) {
     }
 }
 
+# zx_is_row tells whether an answer shows this row, and not one of another table with the same id.
+fn zx_is_row(z: Zx, d: ZxJ, no: int, t: ZxTouch) -> bool {
+    let row = zx_rt_table_row(t.d, t.id)
+    if row == 0 { return false }
+    let now = zx_json(zx_row_text(z, no, row)) ?? ZNull
+    let was = zx_json(t.was) ?? ZNull
+    let same = 0
+    for c, f in enumerate(z.m.tables[no].cols) {
+        let x = zx_field(d, f.name)
+        if c == 0 or x == none { continue }
+        if zx_same(x, zx_field(now, f.name) ?? ZNull) or zx_same(x, zx_field(was, f.name) ?? ZNull) {
+            same += 1
+        } else {
+            return false
+        }
+    }
+    if same < 2 or same * 2 < len(z.m.tables[no].cols) - 1 { return false }
+    # a row of another table with the same id that fits as it is now
+    for b, u in enumerate(z.m.tables) {
+        let other = if b == no { 0 } else { zx_rt_table_row(z.decls[b], t.id) }
+        if other == 0 { continue }
+        let is = zx_json(zx_row_text(z, b, other)) ?? ZNull
+        let fits = 0
+        let off = 0
+        for c, f in enumerate(u.cols) {
+            let x = zx_field(d, f.name)
+            if c == 0 or x == none { continue }
+            if zx_same(x, zx_field(is, f.name) ?? ZNull) {
+                fits += 1
+            } else {
+                off += 1
+            }
+        }
+        if off == 0 and fits >= same { return false }
+    }
+    return true
+}
+
 # zx_count_stale compares the row that the answer shows with the row as it is now and as it was.
 fn zx_count_stale(z: Zx, st: ZxStep, res: ZxRes) {
     let d = res.data()
@@ -209,7 +248,9 @@ fn zx_count_stale(z: Zx, st: ZxStep, res: ZxRes) {
     let id = zx_field(d, "id")
     if id == none { return }
     for t in res.touched {
-        if t.what != "change" or zx_plain(id) != str(t.id) { continue }
+        if t.what != "change" or zx_plain(id) != str(t.id) or not zx_is_row(z, d, z.table_no[t.d], t) {
+            continue
+        }
         let no = z.table_no[t.d]
         let row = zx_rt_table_row(t.d, t.id)
         let was = zx_json(t.was)

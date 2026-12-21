@@ -61,6 +61,7 @@ struct ZxToken {
     name: str
     text: str
     by: int  # the route that gave it
+    flavor: str = ""  # the role that was asked for with it, or "first" for the first user
     good: int = 0
     bad: int = 0
 }  # kind: answer cookie env

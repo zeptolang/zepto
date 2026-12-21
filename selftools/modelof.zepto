@@ -208,8 +208,16 @@ fn unused_values(c: Checker, files: [Source]) -> [str] {
         let read: {str: int} = {}
         let w = Walk((s: Stmt) => {
             match s {
-                LetS(p, pat, _, _) => {
-                    for q in [pat] + pat.subs {
+                LetS(p, pat, _, x) => {
+                    let of_call = match x {
+                        Call(_, _, _, _) => true
+                        _ => false
+                    }
+                    for q in if of_call {
+                        [pat] + pat.subs
+                    } else {
+                        [pat]
+                    } {
                         if q.name != "" and not q.name.startswith("_") { lets.append((q.name, p)) }
                     }
                 }
@@ -289,7 +297,7 @@ fn service_model(c: Checker, files: [Source]) -> ZxModel {
         if s.table {
             let i = m.of_struct(s)
             let names = [f.name for f in s.fields]
-            m.m.tables.append(ZxTable(s.name, m.m.types[i].fields, [[names.index(x.0) for x in u.cols] for u in s.uniques]))
+            m.m.tables.append(ZxTable(s.name, m.m.types[i].fields, [[names.index(x.0) for x in u.cols] for u in s.uniques] + [[k] for k, f in enumerate(s.fields) if f.unique]))
         }
     }
     for s in service_routes(c) {

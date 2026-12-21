@@ -473,7 +473,7 @@ fn zx_leaks(z: Zx) {
     }
     let shown = (z2: Zx, res: ZxRes) => {
         for t in z2.toks {
-            let n = kinds.get(f"{t.kind} {t.name} {t.by}") ?? (0, 0)
+            let n = kinds.get(f"{t.kind} {t.name} {t.by} {t.flavor}") ?? (0, 0)
             if t.kind == "env" or n.0 < 20 or n.0 < 3 * n.1 { continue }
             if t.text in res.body { return "the token of a login" }
             for h, s in z2.hash_of.items() {

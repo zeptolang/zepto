@@ -20,6 +20,5 @@ try answers-at-once order jproc.c '    i64 done = P.dead_error ? P.last_end : on
 try no-take-over journal_killed jproc.c '    i64 e = write_out(P.fd, later(done, J->direct), put);' '    i64 e = 0;'
 try no-wait-for-the-lock server_killed journal.c 'jproc_wanted() ? 500 : 0' '0'
 try errors-ignored failing jproc.c '            if (error) set(&J->error, word(file, -error));
-            else set(&J->done' '            if (error) set(&J->done, word(file, done = put));
-            else set(&J->done'
+            else set(&J->done' '            error = 0, set(&J->done'
 [ $bad = 0 ] && echo "ALL CAUGHT" || echo "SOME NOT CAUGHT"; exit $bad

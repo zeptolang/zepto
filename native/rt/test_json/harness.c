@@ -21,6 +21,31 @@ static bool catching;
 static char last_err[512];
 static i64 last_status;
 
+RtStrTab rt_str_tab;
+
+static void one_init(void) {
+    for (i64 i = 1; i < 256; i++) {
+        rt_str_tab.bytes[i] = (u8)i;
+        rt_str_tab.one[i].len = 1;
+        rt_str_tab.one[i].p = &rt_str_tab.bytes[i];
+    }
+    rt_str_tab.bytes[0] = 0;
+    rt_str_tab.empty.len = 0;
+    rt_str_tab.empty.p = &rt_str_tab.bytes[0];
+    rt_str_tab.one[0].p = &rt_str_tab.bytes[0];
+    rt_str_tab.one[0].len = 1;
+}
+
+Str *rt_str_init_empty(void) {
+    one_init();
+    return &rt_str_tab.empty;
+}
+
+Str *rt_str_init_one(u8 c) {
+    one_init();
+    return &rt_str_tab.one[c];
+}
+
 static void **allocs;
 static size_t nallocs, capallocs;
 

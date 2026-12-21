@@ -36,8 +36,13 @@ fn fixed(src: str) -> str {
         let _, d = check_sources([Source("t.zepto", text)], false, (name: str) => "")
         let fixes = sorted([r.fix! for r in d.list if r.fix != none], key=f => (-f.pos.line, -f.pos.col))
         if len(fixes) == 0 { return text }
+        let last = len(text)
         for f in fixes {
-            text = text[:offset(text, f.pos)] + f.text + text[offset(text, f.end):]
+            let from = offset(text, f.pos)
+            let to = offset(text, f.end)
+            assert from < to <= last, "a fix ends in the file and before the next one"
+            text = text[:from] + f.text + text[to:]
+            last = from
         }
     }
     return text
@@ -211,7 +216,7 @@ test "no fix where other languages group otherwise, or without two values" {
     # `!` binds tighter than `not`; `??` binds less than `||` in C#
     for cond in [
         "!a == b", "a == !b", "!a in xs", "a in !xs", "!a != b", "(!a\n & b)", "(a ==\n !b)", "(!a\n .c\n == b)", "!a ?? b", "!a is b", "!1",
-        "a ?? b || a", "(a ??\n b || a)", "xs[0] ?? a == b && b", "|| a", "a ||= b", "a ||| b", "a &&& b", "f(|| a)",
+        "a ?? b || a", "(a ??\n b || a)", "xs[0] ?? a == b && b", "|| a", "a ||= b", "a ||| b", "a &&& b", "f(|| a)", "f(move || a)",
     ] {
         let src = "fn f(a: bool, b: bool, xs: [bool]) {\n    if " + cond + " { print(1) }\n}\nfn main() {}"
         assert fixed(src) == src, cond
@@ -223,8 +228,9 @@ test "a fix writes pop for del" {
     let f = (body: str) => fixed(to(body))
     assert f("del m[\"a\"]") == to("m.pop(\"a\")")
     assert f("if len(m) > 1 { del m[\"a\"][len(m[\"b\"])] }  # gone") == to("if len(m) > 1 { m[\"a\"].pop(len(m[\"b\"])) }  # gone")
+    assert f("del m[\"ключ\"][-1]") == to("m[\"ключ\"].pop(-1)")
     assert f("del t[(1, 2)]") == to("del t[(1, 2)]"), "pop would take two arguments"
-    for body in ["del t[1, 2]", "del m[\"a\"][1:2]", "del m", "del m[\"a\"], m[\"b\"]", "del m[\"a\"] + 1"] {
+    for body in ["del t[1, 2]", "del m[\"a\"][1:2]", "del m", "del m[\"a\"], m[\"b\"]", "del m[\"a\"] + 1", "del m[\"a\"][-2]", "del m[\"a\"][ -len(m)]", "del m[\"" + bytes([0xF6]) + "\"]"] {
         assert f(body) == to(body), body
     }
 }
@@ -238,7 +244,7 @@ test "a fix removes a declaration that the program has again" {
         "fn f(n: int) -> int\nfn main() {}", "fn f(n: int)\nfn f(n: str) {}\nfn main() {}", "fn f(n: str = f\"{1}\")\nfn f(n: str = f\"{2}\") {}\nfn main() {}",
         "fn f(); let a = 1\nfn f() {}\nfn main() {}", "fn f() {}\nfn f()\n{\n}\nfn main() {}", "fn f()\nlet s = \"\"\"\nfn f() {\n\"\"\"\nfn main() {}",
         "struct A { x: int }\nstruct A { x: int, y: int }\nfn main() {}", "struct A { x: int }\nstruct A { x:  int }\nfn main() {}",
-        "struct A { x: int }\nstruct A { x: int }; test \"a\" {}\nfn main() {}", "fn f() {}\nfn f() {}\nfn main() {}",
+        "struct A { x: int }\nstruct A { x: int }; test \"a\" {}\nfn main() {}", "struct A { x: int }\nlet b = 1; struct A { x: int }\nfn main() {}", "fn f() {}\nfn f() {}\nfn main() {}",
     ] {
         assert fixed(src) == src, src
     }
@@ -257,6 +263,9 @@ test "no two errors have a fix for the same place" {
     assert [(r.pos.line, r.fix != none) for r in d.list] == [(2, false), (5, true)]
     let all = check_sources([Source("t.zepto", "fn a()\nfn b()\nfn a() {}\nfn b() {}\nfn main() {}")], false, (name: str) => "").1
     assert [r.fix != none for r in all.list] == [true, true], "fixes side by side"
+    let taken = Diags([Report(Pos(1, 1), "", "", fix=Fix(Pos(1, 3), Pos(1, 5), "or"))])
+    assert taken.free(Fix(Pos(1, 4), Pos(1, 6), "")) == none
+    assert taken.free(Fix(Pos(1, 5), Pos(2, 1), "")) != none and taken.free(Fix(Pos(1, 1), Pos(1, 3), "")) != none
 }
 
 test "the help for a condition that may be none" {

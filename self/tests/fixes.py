@@ -7,7 +7,7 @@ usage: fixes.py ZC PATH OUT              repairs a copy of PATH (a .zepto file o
 --spoil puts the mistakes that models make into programs that compile and lets the fixes undo them. For each kind
 it prints how many came back as they were and how many keep an error without a fix. If a fix changed anything but
 such a mistake, or a mistake into something else than what stood there, the program is WRONG: it is shown, and the
-exit status is 1.
+exit status is 1. That no fix is given where one would be wrong (`!a == b`) is tested in unit.zepto.
 """
 import concurrent.futures, json, os, pathlib, re, shutil, subprocess, sys, tempfile
 
@@ -22,12 +22,17 @@ def check(zc, path):
 def edit(data, fixes):
     """data with all fixes of one file. Columns count bytes from 1; the text up to the end goes away."""
     starts = [0] + [i + 1 for i, c in enumerate(data) if c == 10]
-    at = lambda line, col: starts[line - 1] + col - 1
+
+    def at(line, col):
+        i = starts[line - 1] + col - 1
+        assert starts[line - 1] <= i < (starts + [len(data) + 1])[line], f"there is no {line}:{col}"
+        return i
+
     spans = sorted((at(f["line"], f["col"]), at(f["end_line"], f["end_col"]), f["text"]) for f in fixes)
     for a, b in zip(spans, spans[1:]):
         assert a[1] <= b[0], f"two fixes overlap: {a} {b}"
     for a, b, text in reversed(spans):
-        assert 0 <= a <= b <= len(data), (a, b)
+        assert a <= b, (a, b)
         data = data[:a] + text.encode() + data[b:]
     return data
 

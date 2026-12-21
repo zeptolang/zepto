@@ -1,6 +1,6 @@
 # Exact fixes for `check --json`: one edit that a tool can apply as it is. An error gets one only where the
-# mistake has a single reading, whatever language the author comes from, so that the edited program does what
-# was meant; every other error has its help and nothing else. The cases are those that models made in our trials.
+# mistake has a single reading; every other error has its help and nothing else. A fix changes only the mistake:
+# what the rest of the line means is up to Zepto. The cases are those that models made in our trials.
 
 # Fix puts text in place of what stands from pos up to end. Columns count bytes from 1, as in every message.
 struct Fix { pos: Pos, end: Pos, text: str }
@@ -52,8 +52,8 @@ let starts = "= => let return if elif while for match".split()  # what stands be
 let after_value = ") ] } , : { =>".split()  # operators after which nothing belongs to the value before them
 
 # word_fix writes `and` or `or` for the `&&` or `||` that the lexer has just read, if it stands between two
-# values: `|| x` may also be a function without parameters. After `a ?? b` there is no fix, because `??` binds
-# tighter in some languages and less in others.
+# values: `|| x` and `move || x` are functions without parameters in Rust. After `a ?? b` there is no fix,
+# because `??` binds tighter in some languages and less in others.
 fn word_fix(lx: Lexer, p: Pos, word: str) -> Fix? {
     let k = len(lx.toks) - 1
     while k >= 0 and lx.toks[k].kind == TNL {
@@ -64,6 +64,7 @@ fn word_fix(lx: Lexer, p: Pos, word: str) -> Fix? {
     let value = match t.kind {
         TOp => is_close(t) or t.text == "!"
         TKeyword => t.text in ["true", "false", "none"]
+        TIdent => t.text != "move"
         TErr | TEOF | TNL => false
         _ => true
     }
@@ -73,7 +74,9 @@ fn word_fix(lx: Lexer, p: Pos, word: str) -> Fix? {
     while k >= 0 and depth >= 0 {  # back to where the expression starts
         let u = lx.toks[k]
         if depth == 0 and u.is("??") { return none }
-        if depth == 0 and (u.kind == TOp or u.kind == TKeyword) and u.text in starts { break }
+        if u.pos.col == 1 and starts_declaration(u.text) or depth == 0 and (u.kind == TOp or u.kind == TKeyword) and u.text in starts {
+            break
+        }
         if is_close(u) {
             depth += 1
         } elif is_open(u) {
@@ -153,7 +156,8 @@ fn not_fix(q: Parser) -> Fix? {
     return in_line(t.pos, 1, (if glued { " " } else { "" }) + "not" + gap)
 }
 
-# del_fix writes `m.pop(k)` for the `del m[k]` where the parser stands. Both fail if there is no m[k].
+# del_fix writes `m.pop(k)` for the `del m[k]` where the parser stands. Both fail if there is no m[k], but from
+# the end pop takes only the last element: no fix for `del xs[-2]`.
 fn del_fix(q: Parser) -> Fix? {
     if q.src == "" { return none }
     let toks = q.toks
@@ -181,8 +185,20 @@ fn del_fix(q: Parser) -> Fix? {
     }
     let of = q.src[toks[from + 1].off:toks[open].off].rstrip()
     let key = q.src[toks[open].end_off:toks[end - 1].off]
-    if any([ord(ch) == 0xFFFD for ch in of + key]) { return none }  # not UTF-8: JSON cannot carry it
+    if key.strip()[0] == "-" and key.strip() != "-1" or not is_utf8(of + key) { return none }
     return Fix(toks[from].pos, toks[end - 1].end, f"{of}.pop({key})")
+}
+
+# is_utf8 tells whether JSON can carry the text.
+fn is_utf8(text: str) -> bool {
+    let b = text.bytes()
+    let i = 0
+    while i < len(b) {
+        let c, n = if b[i] < 128 { (b[i], 1) } else { decode(b, i) }
+        if c == 0xFFFD and n == 1 { return false }
+        i += n
+    }
+    return true
 }
 
 # forward_fix removes `fn name(...) -> T` without a body, whose head was just read up to the end of its line, if

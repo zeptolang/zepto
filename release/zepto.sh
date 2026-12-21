@@ -76,7 +76,7 @@ cmd=$1
 release= target=$host file= out=
 case $cmd in
 version | --version) [ $# = 0 ] || bad; echo "Zepto $version" ;;
-backup | repair) exec "$lib/zc" "$cmd" "$@" ;;
+backup | repair) umask 077; exec "$lib/zc" "$cmd" "$@" ;; # the copy is as private as the data
 check | build | run)
     json=
     while [ $# -gt 0 ]; do

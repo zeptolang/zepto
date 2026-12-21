@@ -21,7 +21,9 @@ def build_both(zepto, ref, svc, t):
         build([zepto, "build", "--native", svc], t + "/nat")
         build([ref, "build", svc], t + "/ref")
         return
-    dx = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "..", "bin", "dx")
+    d = os.path.dirname(os.path.abspath(__file__))  # $ZEPTO_DX, else the nearest bin/dx above, as in macos_diff.py
+    while not os.path.isfile(d + "/bin/dx") and d != "/": d = os.path.dirname(d)
+    dx = os.environ.get("ZEPTO_DX") or d + "/bin/dx"
     shutil.copy(svc, t + "/svc.zepto")
     cmd = ("cd %s && ZEPTO_TARGET=darwin/arm64 %s build --native svc.zepto -o nat && GOOS=darwin GOARCH=arm64 %s build svc.zepto -o ref"
            % (shlex.quote(t), shlex.quote(zepto), shlex.quote(ref)))

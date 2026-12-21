@@ -53,6 +53,7 @@ let G1_SUB = 5
 let G1_XOR = 6
 let G1_CMP = 7
 let X_SHIFT_I = 0x10000c1
+let X_SHIFT_1 = 0x10000d1  # by 1, without the immediate
 let X_SHIFT_CL = 0x10000d3
 let G2_SHL = 4
 let G2_SHR = 5
@@ -175,6 +176,16 @@ fn x86_mov_imm(b: [int], reg: int, v: int) {
         b.append(0xb8 | (reg & 7))
         x86_disp(b, v, 4)
         x86_disp(b, v >> 32, 4)
+    }
+}
+
+# x86_shift: reg = reg shifted by n, 0 < n < 64.
+fn x86_shift(b: [int], ext: int, reg: int, n: int) {
+    if n == 1 {
+        x86_rr(b, X_SHIFT_1, ext, reg)
+    } else {
+        x86_rr(b, X_SHIFT_I, ext, reg)
+        b.append(n)
     }
 }
 

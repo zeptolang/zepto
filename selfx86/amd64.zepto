@@ -557,14 +557,11 @@ fn x86_div(c: X86Code, i: Ins) {
             if s > 0 {  # a negative number needs v - 1 more to round toward zero
                 x86_rr(b, X_MOV, R11, RAX)
                 if s > 1 {
-                    x86_rr(b, X_SHIFT_I, G2_SAR, R11)
-                    b.append(63)
+                    x86_shift(b, G2_SAR, R11, 63)
                 }
-                x86_rr(b, X_SHIFT_I, G2_SHR, R11)
-                b.append(64 - s)
+                x86_shift(b, G2_SHR, R11, 64 - s)
                 x86_rr(b, X_ADD, RAX, R11)
-                x86_rr(b, X_SHIFT_I, G2_SAR, RAX)
-                b.append(s)
+                x86_shift(b, G2_SAR, RAX, s)
             }
             x86_put(c, i.dst, RAX)
             return
@@ -575,11 +572,9 @@ fn x86_div(c: X86Code, i: Ins) {
             x86_mov_imm(b, RAX, m)
             x86_rr(b, X_GRP3, G3_IMUL, a)
             x86_rr(b, X_ADD, RDX, a)  # m is above 2^63: as a signed factor it is 2^64 too small
-            x86_rr(b, X_SHIFT_I, G2_SAR, RDX)
-            b.append(s)
+            x86_shift(b, G2_SAR, RDX, s)
             x86_rr(b, X_MOV, RAX, a)
-            x86_rr(b, X_SHIFT_I, G2_SAR, RAX)
-            b.append(63)
+            x86_shift(b, G2_SAR, RAX, 63)
             x86_rr(b, X_SUB, RDX, RAX)
             x86_put(c, i.dst, RDX)
             return
@@ -852,8 +847,7 @@ fn x86_ins(c: X86Code, i: Ins, next: int, words: int) {
         if i.b == -1 {
             let d = x86_def(c, i.dst, RAX)
             x86_get(c, d, i.a)
-            x86_rr(b, X_SHIFT_I, ext, d)
-            b.append(i.imm & 63)
+            x86_shift(b, ext, d, i.imm & 63)
             x86_put(c, i.dst, d)
         } else {
             x86_get(c, RAX, i.a)
@@ -949,7 +943,7 @@ fn x86_ins(c: X86Code, i: Ins, next: int, words: int) {
         x86_put(c, i.dst, d)
     } elif op == "bitsf" {
         let d = x86_def(c, i.dst, 15)
-        x86_src(c, X_MOVQ_XR, d, i.a)
+        x86_src(c, if c.home[i.a] < 0 { X_MOVSD } else { X_MOVQ_XR }, d, i.a)
         x86_put(c, i.dst, d)
     } elif op == "fneg" or op == "fabs" {
         x86_sign(c, i, op == "fneg")

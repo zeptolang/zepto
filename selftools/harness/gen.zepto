@@ -62,8 +62,20 @@ fn zx_text(z: Zx, g: ZxGen, t: ZxType, name: str) -> ZxJ {
     } elif zx_any_name(name, ["url", "link", "website"]) {
         s = f"https://example.com/{z.rnd(9)}"
     } elif zx_any_name(name, ["date", "day", "from", "until", "due", "start", "end", "deadline"]) and k < 75 {
-        let v = zx_day_value(z, g, name, zx_any_name(name, ["time", "_at"]))
-        return v
+        if most < 10 or z.chance(10) {  # a time of day
+            return ZStr(["08:00", "09:00", "09:30", "10:00", "10:15", "12:00", "15:00", "23:45"][z.rnd(8)])
+        }
+        let v = zx_day_value(z, g, name, zx_any_name(name, ["time", "_at"]) or z.chance(20))
+        if len(z.m.times) == 0 or z.chance(40) { return v }
+        let time = z.m.times[z.rnd(len(z.m.times))]
+        return match v {
+            ZDay(n, _) => ZDay(n, if len(time) >= 6 { "T" + ["08:00", "09:00", "09:30", "10:00", "12:00", "15:00"][z.rnd(6)] + time[6:] } else { time })
+            _ => v
+        }
+    } elif k >= 88 {  # digits, or a length that the program has a number for
+        let n = if len(z.m.nums) > 0 and z.chance(70) { z.m.nums[z.rnd(len(z.m.nums))] } else { 1 + z.rnd(12) }
+        if n < 1 or n > 40 { n = 1 + z.rnd(16) }
+        s = "".join([str(z.rnd(10)) for _ in range(n)])
     } elif k < 35 and len(z.m.words) > 0 {
         s = z.m.words[z.rnd(len(z.m.words))]
     } else {
@@ -129,6 +141,11 @@ fn zx_gen(z: Zx, g: ZxGen, ti: int, slot: str, name: str, depth: int) -> ZxJ {
     if k == "int" or k == "str" or k == "float" or k == "big" {
         let old = g.like.get(name)
         if old != none and z.chance(92) { return old }
+        if k == "str" and z.chance(60) {
+            for t2 in reversed(z.toks) {
+                if t2.name == name and t2.kind == "answer" { return t2.v }
+            }
+        }
         let l = z.links.get(slot)
         if l != none and z.chance(82) {
             let best = -1
@@ -366,12 +383,35 @@ fn zx_make(z: Zx, i: int) -> ZxStep {
         let v = if len(r.raw) > 0 and z.chance(92) {
             zx_gen(z, g, r.raw[z.rnd(len(r.raw))], zx_slot(i, "raw", "", []), "", 0)
         } else {
-            zx_text(z, g, ZxType("str"), "")
+            zx_raw_text(z, g)
         }
         args.append(ZxArg("raw", "", v))
     }
     let net = if r.fetches and z.chance(25) { 1 + z.rnd(3) } else { 0 }
     return ZxStep(z.next_uid(), i, args, zx_creds(z, i), net)
+}
+
+# zx_raw_text is a body that is no JSON: lines of CSV with one of the headers that the program names.
+fn zx_raw_text(z: Zx, g: ZxGen) -> ZxJ {
+    if len(z.m.heads) == 0 or z.chance(15) { return zx_text(z, g, ZxType("str"), "") }
+    let head = z.m.heads[z.rnd(len(z.m.heads))]
+    let lines = [head]
+    for _ in range(z.rnd(4)) {
+        lines.append(",".join([zx_cell(z, g, c) for c in head.split(",")]))
+    }
+    return ZStr("\n".join(lines) + if z.chance(50) { "\n" } else { "" })
+}
+
+fn zx_cell(z: Zx, g: ZxGen, name: str) -> str {
+    let mem = z.sent_as.get(name) ?? []
+    let v = if len(mem) > 0 and z.chance(50) {
+        mem[z.rnd(len(mem))]
+    } elif zx_any_name(name, ["amount", "price", "cost", "total", "qty", "quantity", "count", "number", "stock"]) or z.chance(15) {
+        ZNum(str(zx_int_in(z, "", "", g.odd)) + if z.chance(30) { ".50" } else { "" })
+    } else {
+        zx_text(z, g, ZxType("str"), name)
+    }
+    return zx_plain(zx_known(z, v) ?? ZNull).replace(",", " ").replace("\n", " ").replace("\"", "")
 }
 
 fn zx_net_body(z: Zx, uid: int) -> str {

@@ -13,7 +13,57 @@ fn zx_new_parts(z: Zx) -> int {
     return n
 }
 
-# zx_pick chooses the next route: rather one that was seldom accepted.
+# zx_missing is what the state lacks for the route: -1 nothing, -2 a token, or the number of a table without
+# rows whose id the route needs.
+fn zx_missing(z: Zx, i: int) -> int {
+    let r = z.m.routes[i]
+    if r.bearer or len(r.cookies) > 0 {
+        let has = false
+        for t in z.toks {
+            if zx_fits_token(z, i, r, t) {
+                has = true
+                break
+            }
+        }
+        if not has { return -2 }
+    }
+    for s in z.needs[i] {
+        let l = z.links.get(s)
+        if l == none { continue }
+        let any_row = false
+        let first = -1
+        for c in l.keys() {
+            if first < 0 { first = c // 1000 }
+            if zx_rt_table_size(z.decls[c // 1000]) > 0 { any_row = true }
+        }
+        if not any_row and z.chance(90) { return first }
+    }
+    return -1
+}
+
+fn zx_fits_token(z: Zx, i: int, r: ZxRoute, t: ZxToken) -> bool {
+    if t.kind == "cookie" { return t.name in r.cookies }
+    let c = z.classes.get(f"{i} bearer  {t.kind} {t.name}") ?? (0, 0)
+    return r.bearer and (c.0 > 0 or c.1 < 3)
+}
+
+# zx_needs are the slots of values that the route cannot do without.
+fn zx_needs(z: Zx, i: int) -> [str] {
+    let r = z.m.routes[i]
+    let out: [str] = []
+    for p in r.params {
+        if p.from == "path" { out.append(zx_slot(i, "path", p.name, [])) }
+        if p.from == "field" and not p.opt { out.append(zx_slot(i, "field", p.name, [])) }
+        if p.from == "body" and z.m.types[p.t].k == "struct" and not p.partial {
+            for f in z.m.types[p.t].fields {
+                if not f.opt { out.append(zx_slot(i, "body", p.name, [f.name])) }
+            }
+        }
+    }
+    return out
+}
+
+# zx_pick chooses the next route: rather one that was seldom accepted, or one that makes what that one lacks.
 fn zx_pick(z: Zx) -> int {
     let best = 0
     let score = -1
@@ -27,6 +77,20 @@ fn zx_pick(z: Zx) -> int {
             score = s
         }
     }
+    for _ in range(6) {
+        let lacks = zx_missing(z, best)
+        if lacks == -1 { return best }
+        let ways: [int] = []
+        if lacks == -2 {
+            ways = list(z.givers)
+        } else {
+            let name = z.m.tables[lacks].name
+            ways = [i for i, r in enumerate(z.m.routes) if name in r.adds and i != best]
+        }
+        if len(ways) == 0 { return best }
+        best = ways[z.rnd(len(ways))]
+        if z.chance(8) { return best }
+    }
     return best
 }
 
@@ -37,6 +101,7 @@ fn zx_step(z: Zx, st: ZxStep) -> ZxRes? {
     z.try_count[st.route] += 1
     zx_learn(z, st, res)
     zx_learn_creds(z, st, res)
+    zx_count(z, st, res)
     let fresh = zx_new_parts(z)
     if res.ok() {
         z.ok_count[st.route] += 1
@@ -51,6 +116,7 @@ fn zx_step(z: Zx, st: ZxStep) -> ZxRes? {
     let kinds = z.statuses[st.route]
     let shape = res.status * 10 + if res.inside { 1 } else { 0 }
     kinds[shape] = kinds.get(shape, 0) + 1
+    if not res.ok() { z.refused[st.route][f"{res.status} {res.body[:160]}"] = f"{res.path} {res.sent[:200]}" }
     if fresh > 0 or kinds[shape] == 1 { z.corpus.append(ZxEntry(z.steps[:])) }
     for b in zx_judge(z, st, res) {
         if b.key in z.found { continue }

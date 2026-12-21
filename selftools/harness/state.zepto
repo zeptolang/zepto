@@ -116,6 +116,14 @@ struct Zx {
     statuses: [{int: int}] = []
     seen: [bool] = []  # the parts of the program that were reached
     places: [str] = []
+    refused: [{str: str}] = []  # for each route the answers that refuse, with an example
+    main_said: str = ""  # "serve", or why the main of the program stopped before it
+    givers: {int} = set()  # routes that gave a token
+    needs: [[str]] = []  # for each route the slots of the values that it cannot do without
+    tally: {str: (int, int)} = {}  # route, field and kind of value -> accepted, refused
+    first: {str: ZxEntry} = {}  # the first sequence in which it was accepted
+    stored: {str: ZxField2} = {}  # route, table and column -> whether what was sent is what is stored
+    notes_end: [str] = []
     trouble: str = ""  # why a request could not be sent, for the tests of this tool
 
     fn rnd(self, n: int) -> int {

@@ -87,6 +87,7 @@ fn zx_rt_web_call_reset() {}
 fn zx_rt_rt_fetch_test() {}
 fn zx_rt_rt_globals_zero() {}
 fn zx_rt_init_globals() {}
+fn zx_rt_f_main() {}
 fn zx_rt_rt_gc() {}
 
 fn zx_rt_web_call(method: str, path: str, body: str, kind: str, token: str, headers: {str: str}, routes: int, desc: int) -> int {
@@ -144,6 +145,13 @@ fn zx_rt_strEq(a: str, b: str) -> bool {
     return false
 }
 
+fn zx_rt_listHas(l: int, x: int, d: int) -> bool { return false }
+fn zx_rt_map_has(m: int, k: int) -> bool { return false }
+fn zx_rt_map_find(m: int, k: int) -> int { return 0 }
+fn zx_rt_map_getOr(m: int, k: int, d: int) -> int { return 0 }
+fn zx_rt_map_at(m: int, k: int) -> int { return 0 }
+fn zx_rt_map_next(m: int, i: int, n: int) -> int { return 0 }
+fn zx_rt_map_key(m: int, i: int) -> int { return 0 }
 fn zx_rt_sha256_(s: str) -> str {
     return ""
 }
@@ -215,6 +223,48 @@ fn zx_on_strEq(a: str, b: str) -> bool {
     return same
 }
 
+# A text that is looked for in a list or a map is compared with what is there.
+fn zx_on_listHas(l: int, x: int, d: int) -> bool {
+    let z = zx_state()
+    if z.busy and zx_peek(d) == 4 and len(z.compared) < 60 {
+        let data = zx_peek(l + 16)
+        for i in range(min(8, zx_peek(l))) {
+            z.compared.append((zx_as_str(x), zx_as_str(zx_peek(data + 8 * i))))
+        }
+    }
+    return zx_rt_listHas(l, x, d)
+}
+
+fn zx_keys(m: int, k: int) {
+    let z = zx_state()
+    if not z.busy or len(z.compared) >= 60 or zx_peek(zx_peek(m + 56)) != 4 { return }
+    let n = zx_peek(m)
+    let i = zx_rt_map_next(m, 0, n)
+    let c = 0
+    while i >= 0 and c < 8 {
+        z.compared.append((zx_as_str(k), zx_as_str(zx_rt_map_key(m, i))))
+        i = zx_rt_map_next(m, i + 1, n)
+        c += 1
+    }
+}
+
+fn zx_on_map_has(m: int, k: int) -> bool {
+    zx_keys(m, k)
+    return zx_rt_map_has(m, k)
+}
+fn zx_on_map_find(m: int, k: int) -> int {
+    zx_keys(m, k)
+    return zx_rt_map_find(m, k)
+}
+fn zx_on_map_getOr(m: int, k: int, d: int) -> int {
+    zx_keys(m, k)
+    return zx_rt_map_getOr(m, k, d)
+}
+fn zx_on_map_at(m: int, k: int) -> int {
+    zx_keys(m, k)
+    return zx_rt_map_at(m, k)
+}
+
 fn zx_on_env_(name: str) -> int {
     let real = zx_rt_env_(name)
     if real != 0 { return real }
@@ -226,7 +276,12 @@ fn zx_on_env_(name: str) -> int {
 }
 
 fn zx_on_args_() -> [str] {
-    return ["8080", "data"]
+    return ["8080", "data", "http://other.test"]
+}
+
+# main has done what it does before `serve`.
+fn zx_on_web_serve() {
+    fail("serve")
 }
 
 fn zx_on_exit_(code: int) {

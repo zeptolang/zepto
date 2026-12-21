@@ -69,6 +69,8 @@ struct ZxModel {
     types: [ZxType]
     tables: [ZxTable]
     words: [str]  # texts in the program, as guesses for values
+    heads: [str]  # names with commas between them, as the first line of a CSV file has them
+    times: [str]  # what stands after a date in the texts of the program: "T09:30"
     nums: [int]
     envs: [str]
     places: [str]  # file:line of each part of the program whose use is counted

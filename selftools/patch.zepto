@@ -148,7 +148,7 @@ struct Patcher {
         }
         let rels: {int: str} = {}
         let used: {str} = set()
-        let todo = [f.name for f in self.m.funcs if f.name.startswith("bind_") or f.name.startswith("zx_every_")] + ["init_globals"]
+        let todo = [f.name for f in self.m.funcs if f.name.startswith("bind_") or f.name.startswith("zx_every_")] + ["init_globals", "f_main"]
         while len(todo) > 0 {
             let n = todo.pop()
             if n in used or n not in by { continue }

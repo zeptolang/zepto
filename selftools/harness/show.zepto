@@ -185,9 +185,9 @@ fn zx_call(w: ZxShow, s: ZxStep, r: ZxRoute, res: ZxRes) -> str {
     for a in s.args {
         if a.from == "path" {
             path = path.replace("{" + a.name + "}", part(a.v))
-        } elif a.from == "query" and not form {
+        } elif a.from == "query" {
             q.append(a.name + "=" + part(a.v))
-        } elif a.from == "field" {
+        } elif a.from == "field" and not form {
             ks.append(a.name)
             vs.append(a.v)
         } elif a.from == "body" or a.from == "raw" {

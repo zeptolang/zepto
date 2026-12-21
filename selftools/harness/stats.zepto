@@ -1,0 +1,96 @@
+# What the search counts on the way, to compare the routes of the program with each other afterwards.
+
+struct ZxField2 { same: int = 0, other: int = 0, sample: ZxEntry? = none, sent: str = "", is: str = "" }
+
+# zx_class sorts a value: rules of a program mostly tell these apart.
+fn zx_class(v: ZxJ) -> str {
+    return match v {
+        ZNum(t) => {
+            let x = parse_float(t) ?? 0.0
+            if x < 0.0 { "below 0" } elif x == 0.0 { "0" } elif x > 1.0e12 { "a very large number" } else { "" }
+        }
+        ZStr(s) => if s == "" { "an empty text" } elif s.strip() == "" { "only spaces" } elif len(s) > 250 { "a very long text" } else { "" }
+        ZArr(xs) => if len(xs) == 0 { "an empty list" } else { "" }
+        _ => ""
+    }
+}
+
+# zx_order compares two values of the same kind: -1, 0, 1, or 9 if that means nothing.
+fn zx_order(a: ZxJ, b: ZxJ) -> int {
+    match (a, b) {
+        (ZNum(s), ZNum(t)) => {
+            let x = parse_float(s) ?? 0.0
+            let y = parse_float(t) ?? 0.0
+            return if x < y { -1 } elif x > y { 1 } else { 0 }
+        }
+        (ZStr(s), ZStr(t)) => {
+            if len(s) != len(t) or len(s) not in [5, 10, 16] or not s[0].isdigit() or not t[0].isdigit() { return 9 }
+            return if s < t { -1 } elif s > t { 1 } else { 0 }
+        }
+        _ => return 9
+    }
+}
+
+# zx_count is called after every request of the search.
+fn zx_count(z: Zx, st: ZxStep, res: ZxRes) {
+    let r = z.m.routes[st.route]
+    let fields = {k: zx_known(z, v) ?? ZNull for k, v in zx_fields(st).items()}
+    for a in st.args {
+        if a.from == "query" and len(r.changes) + len(r.adds) > 0 { fields[a.name] = zx_known(z, a.v) ?? ZNull }
+    }
+    let refused = res.status in [400, 409, 422]
+    if res.inside or res.ok() or refused {
+        let names = list(fields)
+        for i, k in enumerate(names) {
+            let c = zx_class(fields[k])
+            if c != "" { zx_tally(z, f"{st.route} {k} {c}", res.ok(), refused) }
+            for j in range(i + 1, len(names)) {
+                let o = zx_order(fields[k], fields[names[j]])
+                if o != 9 { zx_tally(z, f"{st.route} {k}/{names[j]} {o}", res.ok(), refused) }
+            }
+        }
+    }
+    if not res.ok() { return }
+    # a field that was sent, and the column with its name
+    for t in res.touched {
+        if t.what == "delete" { continue }
+        let row = zx_rt_table_row(t.d, t.id)
+        if row == 0 { continue }
+        let no = z.table_no[t.d]
+        for c, f in enumerate(z.m.tables[no].cols) {
+            if f.name not in fields or c == 0 { continue }
+            let kind = zx_col_kind(t.d, c)
+            let word = zx_peek(row + 8 * c)
+            let is = if kind == 1 { str(word) } elif kind == 4 { zx_as_str(word) } elif kind == 3 { if word & 255 != 0 { "true" } else { "false" } } else { continue }
+            let sent = zx_plain(fields[f.name])
+            let of = if t.what == "change" { zx_plain(zx_field(zx_json(t.was) ?? ZNull, f.name) ?? ZNull) } else { "" }
+            if sent == "" or t.what == "change" and of == sent { continue }
+            let key = f"{st.route} {no} {f.name}"
+            let q = z.stored.get(key)
+            if q == none {
+                q = ZxField2()
+                z.stored[key] = q
+            }
+            if is == sent {
+                q.same += 1
+            } else {
+                q.other += 1
+                if q.sample == none or len(z.steps) < len(q.sample!.steps) {
+                    q.sample = ZxEntry(z.steps[:])
+                    q.sent = sent
+                    q.is = is
+                }
+            }
+        }
+    }
+}
+
+fn zx_tally(z: Zx, key: str, ok: bool, refused: bool) {
+    let n = z.tally.get(key) ?? (0, 0)
+    if ok {
+        if n.0 == 0 { z.first[key] = ZxEntry(z.steps[:]) }
+        z.tally[key] = (n.0 + 1, n.1)
+    } elif refused {
+        z.tally[key] = (n.0, n.1 + 1)
+    }
+}

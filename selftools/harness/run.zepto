@@ -17,7 +17,17 @@ fn zx_reset(z: Zx) {
     z.toks = [t for t in z.toks if t.kind == "env"]
     z.made = {}
     z.who = {}
+    zx_begin(z)
+}
+
+# zx_begin does what a start of the program does, up to `serve`.
+fn zx_begin(z: Zx) {
     zx_rt_init_globals()
+    try {
+        zx_rt_f_main()
+    } catch e {
+        z.main_said = e
+    }
 }
 
 fn zx_clock_start() -> int {
@@ -44,7 +54,7 @@ fn zx_restart(z: Zx) {
     zx_rt_web_call_reset()
     if len(z.decls) > 0 { zx_rt_tables_reset() }
     zx_rt_rt_globals_zero()
-    zx_rt_init_globals()
+    zx_begin(z)
     for t, k in enumerate(kept) {
         for text in k.0 {
             zx_rt_table_load(z.decls[t], zx_rt_json_request(text, 0, 0, 0))
@@ -150,9 +160,9 @@ fn zx_wire(z: Zx, st: ZxStep) -> ZxWire? {
             let s = zx_plain(v)
             if s == "" { return none }
             w.path = w.path.replace("{" + a.name + "}", quote_url(s))
-        } elif a.from == "query" and not form {
+        } elif a.from == "query" {
             query.append(a.name + "=" + quote_url(zx_plain(v)))
-        } elif a.from == "field" {
+        } elif a.from == "field" and not form {
             ks.append(a.name)
             vs.append(v)
         } elif a.from == "body" {
@@ -235,7 +245,9 @@ fn zx_exec(z: Zx, st: ZxStep) -> ZxRes? {
     z.made[st.uid] = made
     z.steps.append(st)
     z.res.append(res)
+    let n = len(z.toks)
     zx_harvest(z, res)
+    if len(z.toks) > n { z.givers.add(st.route) }
     return res
 }
 

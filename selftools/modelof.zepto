@@ -173,19 +173,40 @@ fn sample_runes(re: RxNode, reach: int, seed: [int], out: [int]) {
     }
 }
 
+# hints finds in a message what a good value looks like: "times look like 2031-05-20T09:30".
+fn hints(text: str, heads: {str}, times: {str}) {
+    for w0 in text.split() {
+        let w = w0.strip(".,:;()\"'`")
+        if len(w) > 10 and w[:4].isdigit() and w[4] == "-" and w[5:7].isdigit() and w[7] == "-" and w[8:10].isdigit() and len(w) < 26 { times.add(w[10:]) }
+        let cols = w.split(",")
+        if len(cols) > 1 and all([len(q) > 0 and q.replace("_", "").isalpha() for q in cols]) { heads.add(w) }
+    }
+}
+
 # service_model is the model of the whole program.
 fn service_model(c: Checker, files: [Source]) -> ZxModel {
-    let m = Modeler(c, ZxModel([], [], [], [], [], [], [], []))
+    let m = Modeler(c, ZxModel([], [], [], [], [], [], [], [], [], []))
     let words: {str} = set()
+    let heads: {str} = set()
+    let times: {str} = set()
     let nums: {int} = set()
     let envs: {str} = set()
     let parsed: {int} = set()
     let note = (e: Expr) => {
         match e {
             StrLit(_, v) => {
+                hints(v, heads, times)
                 if 0 < len(v) <= 40 and v.count(" ") < 3 and "\n" not in v and "<" not in v {
                     words.add(v)
                 }
+            }
+            FStr(_, _, parts) => {
+                for q in parts {
+                    if q.x == none { hints(q.lit, heads, times) }
+                }
+            }
+            ListLit(_, xs) => {
+                if len(xs) > 1 and all([text_of(x).isalpha() for x in xs]) { heads.add(",".join([text_of(x) for x in xs])) }
             }
             IntLit(_, v) => { if v < 100000000 { nums.add(int(v)) } }
             Call(_, Ident(_, "env"), args, _) => {
@@ -265,6 +286,8 @@ fn service_model(c: Checker, files: [Source]) -> ZxModel {
         }
     }
     m.m.words = sorted_list(words)
+    m.m.heads = sorted_list(heads)
+    m.m.times = sorted_list(times)
     m.m.nums = sorted(list(nums))
     m.m.envs = sorted_list(envs)
     m.m.parsed = sorted(list(parsed))

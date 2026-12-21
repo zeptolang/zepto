@@ -31,13 +31,20 @@ fn zx_main() {
     z.try_count = [0] * len(m.routes)
     z.good = [[] for _ in m.routes]
     z.statuses = [{} for _ in m.routes]
+    z.refused = [{} for _ in m.routes]
     for n in m.envs {
         let v = zx_on_env_(n)
         if v != 0 { z.toks.append(ZxToken(ZStr(zx_as_str(v)), "env", n, zx_as_str(v), 0)) }
     }
     zx_guess_links(z)
+    z.needs = [zx_needs(z, i) for i in range(len(m.routes))]
     let from = now_ms()
     zx_search(z, z.limit)
+    let searched = now_ms() - from
+    zx_people(z)
+    for n in z.notes_end {
+        print("NOTE   " + n)
+    }
     let ms = now_ms() - from
     if "--trace" in a {
         for e in z.corpus[len(z.corpus) - 3:] {
@@ -46,15 +53,20 @@ fn zx_main() {
                 print(zx_name(m.routes[st.route]), r.path, r.sent, st.creds, r.status, r.body[:200], len(z.toks), z.secrets, r.kind)
             }
         }
-        print("trouble:", z.trouble)
+        print("trouble:", z.trouble, "main:", z.main_said)
         print(z.links)
         print(z.classes)
     }
     let parts = [p for p in z.places if not p.endswith(" trap")]
     let n = len([p for i, p in enumerate(z.places) if z.seen[i] and not p.endswith(" trap")])
-    print(f"{z.requests} requests in {ms} ms; {len([x for x in z.ok_count if x > 0])} of {len(m.routes)} routes accepted one; {n} of {len(parts)} parts of the code reached")
+    print(f"{z.requests} requests in {ms} ms ({searched} searching); {len([x for x in z.ok_count if x > 0])} of {len(m.routes)} routes accepted one; {n} of {len(parts)} parts of the code reached")
     for i, r in enumerate(m.routes) {
         if z.ok_count[i] == 0 { print(f"  never accepted: {zx_name(r)} {z.statuses[i]}") }
+        if z.ok_count[i] == 0 and "--trace" in a {
+            for k, v in z.refused[i].items() {
+                print(f"      {k}   <- {v}")
+            }
+        }
     }
     if "--parts" in a {
         for i, p in enumerate(z.places) {

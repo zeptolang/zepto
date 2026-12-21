@@ -130,6 +130,12 @@ void journal_kill(const char *point) {
     (void)point;
 }
 
+// Makes the names in the folder of the file last. As in Go, nothing is said if that fails: not every file system can do it.
+static void sync_folder(Str *path) {
+    i64 d = open_file(folder_of(path), oflags(L_CLOEXEC, D_CLOEXEC));
+    if (d >= 0) sys_fsync(d), sys_close(d);
+}
+
 static void remove_quietly(Str *path) {
     const char *p = cpath(path);
     if (p && sys_unlink(p) < 0) sys_rmdir(p);
@@ -800,6 +806,14 @@ void data_open(Str *dir) {
         if (journal.fd >= 0) sys_close(journal.fd), journal.fd = -1;
         failf("%s: %s", path, rt_errno_text(-r));
     }
+    // The program before this one may have been killed before its last fsync, or between the rename and the fsync of a new
+    // file. What it left would be served from here on, so it has to be on the disk first.
+    e = sync_file(journal.fd, path);
+    if (e) {
+        sys_close(journal.fd), journal.fd = -1;
+        fail(rt_sprintf("cannot store the data: %s", e));
+    }
+    sync_folder(path);
     journal.size = journal.done_size = size;
     journal.open = true;
     rt_try_leave(&f);
@@ -825,13 +839,14 @@ static bool cut_file(i64 size) {
 
 i64 journal_write(JournalLine *l) {
     bool was = journal.broken;
-    if (was && !cut_file(journal.size)) return -2;
+    // The cut comes first and has to last: a crash could leave the new line on top of longer ones that were refused.
+    if (was && (!cut_file(journal.size) || sync_file(journal.fd, journal.path))) return -2;
     buf_c(&l->b, "]\n");
     i64 r = write_fully(journal.fd, l->b.p, l->b.n);
     Str *e = r < 0 ? path_error("write", journal.path, r) : 0;
     if (!e && was) e = sync_file(journal.fd, journal.path); // the disk must prove that it holds data again
     if (e) {
-        cut_file(journal.size);
+        if (cut_file(journal.size) && was) sync_file(journal.fd, journal.path); // see data_sync
         bool arena = rt_arena_on;
         rt_arena_on = false;
         journal.why = rt_sprintf("cannot store the data: %s", e);
@@ -875,7 +890,9 @@ i64 data_sync(void) {
     bool arena = rt_arena_on;
     rt_arena_on = false;
     rt_err_str(rt_sprintf("%s: cannot store the data: %s\n", journal.path, e));
-    cut_file(journal.done_size);
+    // The cut gets an fsync of its own before anybody is told that a change did not happen: after a power loss the lines
+    // would be there again. If that fails too, nobody can know; then nothing is written until an fsync of the cut succeeds.
+    if (cut_file(journal.done_size)) sync_file(journal.fd, journal.path);
     journal.size = journal.done_size;
     journal.lost_from = journal.done, journal.lost_to = journal.seq;
     journal.seq++; // what is read from here on is what the disk holds
@@ -943,8 +960,7 @@ i64 journal_rewrite(Str *path, RanList migrated, void (*keep)(Str *path)) {
     r = sys_rename(cpath(o.path), cpath(path));
     if (r < 0) failf("rename %s %s: %s", o.path, path, rt_errno_text(-r));
     journal_kill("renamed");
-    i64 d = open_file(folder_of(path), oflags(L_CLOEXEC, D_CLOEXEC));
-    if (d >= 0) sys_fsync(d), sys_close(d); // make the new name last; as in Go, nothing is said if that fails
+    sync_folder(path);
     return o.n;
 }
 

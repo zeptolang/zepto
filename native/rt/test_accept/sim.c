@@ -416,6 +416,9 @@ static void serve(i64 from, i64 to, bool quick) {
         i64 now = add_state(acc_dump());
         if (strcmp(state_text(seen), state_text(now))) trouble("after a failed fsync the tables are not what was confirmed", state_text(seen), state_text(now));
         D->current = D->confirmed = D->lost = now;
+        // Does the cut last? Then nothing that was refused may come back. With one call that fails it has to last.
+        if (D->f[D->now.file[lookup("d/tables.jsonl")]].npend == 0) D->floor = now, D->lost = 0;
+        else if (fault == F_ERR) trouble("a transaction was refused, but only the cache of the system knows", "", "");
     }
 }
 static void reopen(void) { // opens the folder, says what it holds; then one more transaction must work and last
@@ -429,6 +432,13 @@ static void reopen(void) { // opens the folder, says what it holds; then one mor
     s = acc_dump();
     i64 k = strlen(D->opened) + 1;
     memcpy(D->opened + k, s->p, s->len), D->opened[k + s->len] = 0;
+    _exit(0);
+}
+static void look(void) { // opens the folder and says what it holds, as a route would, and changes nothing
+    acc_declare();
+    data_open(S("d"));
+    Str *s = acc_dump();
+    memcpy(D->opened, s->p, s->len), D->opened[s->len] = 0;
     _exit(0);
 }
 static int run_child(void (*f)(void)) {
@@ -457,7 +467,8 @@ static void reset_disk(void) {
 static i64 bad;
 static struct { const char *name; i64 runs, opened, behind, known, flight; } tally[16];
 
-static void crash_all(i64 step) {
+static void crash_all(i64 step) { // every step-th call; SIM_FROM=0..step-1: which of them, for several processes side by side
+    i64 first_call = getenv("SIM_FROM") ? atoi(getenv("SIM_FROM")) : 0;
     static const struct { const char *name; i64 kind, err; } faults[] = {
         {"killed before or in the middle of a call", F_KILL, 0}, {"killed after a call", F_KILL_AFTER, 0}, {"one call gives EIO", F_ERR, 5},
         {"one call gives ENOSPC", F_ERR, 28}, {"one short write or read", F_SHORT, 0}, {"one EINTR", F_EINTR, 0}, {"the disk is full from here on", F_FULL, 0},
@@ -471,7 +482,7 @@ static void crash_all(i64 step) {
     u64 seed = 7;
     for (size_t k = 0; k < sizeof faults / sizeof faults[0]; k++) {
         tally[k].name = faults[k].name;
-        for (i64 at = 1 + (i64)k % step; at <= calls && bad < 12; at += step) {
+        for (i64 at = 1 + ((i64)k + first_call) % step; at <= calls && bad < 12; at += step) {
             reset_disk(), fault = faults[k].kind, fault_errno = faults[k].err, fault_at = at;
             code = run_child(server);
             fault = F_NONE, fault_at = -1, tally[k].runs++;
@@ -479,6 +490,14 @@ static void crash_all(i64 step) {
             if (problem) printf("FOUND: %s, at call %lld (number %lld), code %d\n    %s\n    %s\n", faults[k].name, (long long)at, (long long)D->last_call, code, problem, D->said), bad++;
             if (problem) continue;
             memcpy(save, D, sizeof(Disk));
+            // Only the process dies, the next one shows what it finds, then the power fails: what it has shown is still there.
+            if (run_child(look) == 0) {
+                static char shown[1 << 20];
+                strcpy(shown, D->opened), power_off(0, &seed);
+                if (run_child(look) || strcmp(shown, D->opened))
+                    printf("FOUND: %s, at call %lld (number %lld): the next start showed what was not on the disk\n      %.200s\n      %.200s\n", faults[k].name, (long long)at, (long long)D->last_call, shown, D->opened), bad++;
+            }
+            memcpy(D, save, sizeof(Disk));
             for (i64 v = 0; v < 6; v++) {
                 if (v) memcpy(D, save, sizeof(Disk));
                 power_off(v, &seed);

@@ -1,0 +1,91 @@
+# Comprehensive tests for `-> Events` SSE routes, send(), sleep(), HEAD, failures before/after
+# stream begin, and endless route step capping (100 steps) under `zepto test --native`.
+
+let beats = 0
+
+route GET "/lines" () -> Events {
+    send("one\ntwo\r\nthree")
+    send("")
+    send([1, 2])
+    send(5)
+    send("hi", event="ping")
+}
+
+route GET "/early" (n: int = 0) -> Events {
+    if n == 0 { fail(409, "before the beginning") }
+    send("ok")
+}
+
+route GET "/midfail" () -> Events {
+    send("first")
+    try {
+        fail("caught")
+    } catch e {
+        send(e)
+    }
+    fail("after the beginning")
+}
+
+route GET "/bad-send" () -> str {
+    send("x")
+    return ""
+}
+
+route GET "/bad-sleep" () -> str {
+    sleep(1.0)
+    return ""
+}
+
+route GET "/endless" () -> Events {
+    while true {
+        try {
+            beats += 1
+            send(beats)
+            sleep(0.01)
+        } catch e {
+            eprint("a try caught the end of the stream:", e)
+        }
+    }
+}
+
+test "events formatting, HEAD, early fail, mid fail, bad routes, endless cap, sleep" {
+    let lines = call("GET", "/lines")
+    assert lines.status == 200 and lines.type == "text/event-stream"
+    print(lines.body)
+
+    let hd = call("HEAD", "/lines")
+    assert hd.status == 200 and hd.type == "text/event-stream" and hd.body == ""
+
+    assert call("GET", "/early").status == 409
+    assert call("GET", "/early?n=1").body == "data: ok\n\n"
+
+    let mf = call("GET", "/midfail")
+    assert mf.status == 200 and mf.type == "text/event-stream"
+    assert mf.body == "data: first\n\ndata: caught\n\n"
+
+    assert call("GET", "/bad-send").status == 500
+    assert call("GET", "/bad-sleep").status == 500
+
+    let endless = call("GET", "/endless")
+    assert endless.status == 200 and endless.type == "text/event-stream"
+    assert len(endless.body.split("\n\n")) == 51
+    assert beats == 51
+
+    sleep(1000.0) # must return immediately in tests
+    let neg_err = ""
+    try {
+        sleep(-1.0)
+    } catch e {
+        neg_err = e
+    }
+    assert neg_err == "sleep: the seconds must be 0 or more, not -1.0"
+}
+
+test "fails: midfail errLog is captured in failing test report" {
+    let mf = call("GET", "/midfail")
+    assert mf.status == 500
+}
+
+fn main() {
+    serve(port=8000, data="data")
+}

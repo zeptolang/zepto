@@ -27,9 +27,9 @@ type notYet struct{ what string }
 
 func unsupported(format string, a ...any) { panic(notYet{fmt.Sprintf(format, a...)}) }
 
-// nativeFlag takes --native out of the arguments of build, run and check; ZEPTO_NATIVE=1 means the same.
+// nativeFlag takes --native out of the arguments of build, run, check and test; ZEPTO_NATIVE=1 means the same.
 func nativeFlag(args []string) ([]string, bool) {
-	if len(args) == 0 || args[0] != "build" && args[0] != "run" && args[0] != "check" {
+	if len(args) == 0 || args[0] != "build" && args[0] != "run" && args[0] != "check" && args[0] != "test" {
 		return args, false
 	}
 	on := os.Getenv("ZEPTO_NATIVE") != "" && os.Getenv("ZEPTO_NATIVE") != "0"
@@ -48,8 +48,11 @@ func nativeFlag(args []string) ([]string, bool) {
 	return rest, on
 }
 
-// nativeMain is `zepto build|run|check --native FILE ...`. It returns the exit status.
+// nativeMain is `zepto build|run|check|test --native ...`. It returns the exit status.
 func nativeMain(args []string) int {
+	if len(args) > 0 && args[0] == "test" {
+		return nativeTestMain(args)
+	}
 	if len(args) < 2 {
 		fmt.Fprint(os.Stderr, usage)
 		return 2
@@ -301,7 +304,7 @@ func nativeLower(p *Program) *native.Module {
 	}
 	g.start("init_globals", nil, tyVoid)
 	g.f.Where = "initGlobals"
-	if hasSchema {
+	if hasSchema && !p.testing {
 		ip := native.NewIns(native.OpAddr)
 		ip.Dst, ip.Sym = g.f.NewReg(native.I), "program_tables"
 		g.emit(ip)
@@ -320,7 +323,7 @@ func nativeLower(p *Program) *native.Module {
 	g.finish()
 	reach := reachableFns(p)
 	for _, f := range p.Fns {
-		if !reach[f] && usesTestBuiltin(f.Body) { // e.g. helpers in tests.zepto that only tests call
+		if !p.testing && !reach[f] && usesTestBuiltin(f.Body) { // e.g. helpers in tests.zepto that only tests call
 			continue
 		}
 		g.function(g.fnames[f], f)
@@ -342,6 +345,9 @@ func nativeLower(p *Program) *native.Module {
 	if hasSchema {
 		pt := g.tables()
 		g.m.DataSym["program_tables"] = g.m.DataSym[pt]
+	}
+	if p.testing {
+		g.lowerTests(hasSchema)
 	}
 	for len(g.later) > 0 {
 		f := g.later[0]
@@ -373,6 +379,9 @@ func callsBuiltin(p *Program, name string) bool {
 	}
 	for _, r := range p.Routes {
 		look(r.Body)
+	}
+	for _, t := range p.Tests {
+		look(t.Body)
 	}
 	for _, d := range p.Everys {
 		look(d.X)
@@ -708,7 +717,7 @@ func (g *ngen) stmt(s Stmt) {
 		if s.own {
 			g.stmt(s.Call)
 		} else {
-			g.assert(s)
+			g.nativeAssert(s)
 		}
 	default:
 		unsupported("%T", s)
@@ -1467,6 +1476,9 @@ func (g *ngen) callExpr(e *Call) nval {
 		g.emit(i)
 		g.rt("rt_tls_link", nil, i.Dst)
 		return nval{g.rt("fetch_", t, a[0].r, a[1].r, a[2].r, a[3].r, a[4].r), t}
+	}
+	if id != nil && id.Sym == nil && id.Name == "call" {
+		return g.callRoute(e)
 	}
 	if id != nil && id.Sym == nil && id.Name == "send" {
 		data := g.expr(e.argv[0])

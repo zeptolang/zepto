@@ -1028,7 +1028,7 @@ static Str *conflict(Table *t, Row r) {
 // --- what programs call ---
 
 static Table *ready(TableDecl *d) {
-    if (program->serves && !data_is_open && !tables_in_test)
+    if (program->serves && !data_is_open && !tables_in_test && !rt_in_test)
         failf("table `%s` is used before serve() has read the stored rows, so it would look empty: use tables in routes, and write a `migrate` to change stored rows at the start", d->name);
     return d->table;
 }

@@ -161,6 +161,8 @@ _Noreturn void failf(const char *fmt, ...) {
     raise_();
 }
 
+_Noreturn void overflow(void) { failc("integer overflow (use big for larger values)"); }
+
 f64 math_Pow(f64 x, f64 y) { return pow(x, y); }
 f64 math_RoundToEven(f64 x) { return nearbyint(x); }
 

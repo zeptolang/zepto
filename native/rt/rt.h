@@ -167,4 +167,19 @@ f64 math_Sin(f64), math_Cos(f64), math_Tan(f64), math_Asin(f64), math_Acos(f64),
 f64 math_Exp(f64), math_Log(f64), math_Log2(f64), math_Log10(f64), math_Pow(f64, f64), math_Mod(f64, f64);
 f64 math_Floor(f64), math_Ceil(f64), math_Round(f64), math_RoundToEven(f64), math_Sqrt(f64), math_Abs(f64), math_Trunc(f64);
 
+// --- testing (test_rt.c, core.c, web.c) ---
+struct TryFrame;
+extern bool rt_in_test;
+extern void (*rt_tables_reset)(void);
+extern void (*rt_fetch_reset)(void);
+extern void (*rt_out_hook)(const u8 *p, i64 n);
+extern void (*rt_err_log_hook)(const u8 *p, i64 n);
+extern Str *rt_last_call;
+extern i64 rt_fail_assert, rt_caught_assert;
+extern struct TryFrame *rt_test_frame;
+extern volatile i64 rt_test_timed_out;
+void rt_globals_zero(void);
+void rt_catch_alrm(void);
+void web_call_reset(void);
+
 #endif

@@ -1,0 +1,6 @@
+# A program's own Date triggers a diagnostic inside parse_date (negative prelude file index, F1).
+struct Date { label: str }
+
+fn main() {
+    print(Date("x").label)
+}

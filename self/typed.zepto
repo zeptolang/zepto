@@ -456,7 +456,9 @@ struct Typer {
                 if name == "min" or name == "max" {
                     let key = n("key")
                     let el = self.type_at(e)
-                    if len(a) > 1 and key == none and el != none and prune(el).k in [KInt, KStr, KFloat] { return a }
+                    if len(a) > 1 and key == none and expr_key(e) not in self.c.best_calls and el != none and prune(el).k in [KInt, KStr, KFloat] {
+                        return a
+                    }
                     let first = if len(a) == 1 { a[0] } else { "[" + ";".join(a) + "]" }
                     let d = n("default")
                     return [first] + if d != none { [at(d!)] } else { [] } + if key != none { [at(key!)] } else { [] }

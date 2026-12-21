@@ -207,7 +207,8 @@ struct Checker {
 
     # place names a position in a message: file and line.
     fn place(self, p: Pos) -> str {
-        return f"{self.files[p.file]}:{p.line}"
+        let f = if p.file < 0 { 0 } else { p.file }
+        return f"{self.files[f]}:{p.line}"
     }
 
     fn err(self, p: Pos, help: str, msg: str) -> Type {

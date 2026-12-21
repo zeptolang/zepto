@@ -1,0 +1,15 @@
+# min/max on unresolved elements take the best([...]) operand form (F4).
+fn main() {
+    let xs = []
+    let m1 = min(xs[0], xs[1])
+    let m2 = max(xs[0], xs[1], xs[2])
+    let m3 = min(xs[0], xs[1], default=0)
+    xs.append(1)
+    let fs = []
+    let mf = min(fs[0], fs[1])
+    fs.append(1.5)
+    let ss = []
+    let ms = max(ss[0], ss[1])
+    ss.append("a")
+    print(m1, m2, m3, mf, ms)
+}

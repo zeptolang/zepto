@@ -188,9 +188,27 @@ fn lambda_of(c: Checker, p: Pos, callee: Expr, n: int, want: Type) -> Type {
     let params = [Param(f"arg{i}", p) for i in range(n)]
     let call_x = Call(p, callee, [Ident(p, f"arg{i}") for i in range(n)], [])
     let key = pos_key(p)
+    let ikey = "i" + key
     let named = c.ident_syms.get(key)  # what the name means: the arguments of the lambda stand at its place
+    let had_conv = ikey in c.convs
+    let prev_conv = if had_conv { c.convs[ikey].copy() } else { [] }
+    let prev_type = c.types_at.get(ikey)
     let t = c.check(Lambda(p, params, none, Block(p, p, [ExprS(p, call_x)])), want)
-    if named == none { c.ident_syms.pop(key) } else { c.ident_syms[key] = named! }
+    if named != none {
+        c.ident_syms[key] = named!
+    } elif key in c.ident_syms {
+        c.ident_syms.pop(key)
+    }
+    if had_conv {
+        c.convs[ikey] = prev_conv
+    } elif ikey in c.convs {
+        c.convs.pop(ikey)
+    }
+    if prev_type != none {
+        c.types_at[ikey] = prev_type!
+    } elif ikey in c.types_at {
+        c.types_at.pop(ikey)
+    }
     return t
 }
 

@@ -14,6 +14,11 @@ struct Report {
 # Source is one file of a program. name is what messages call it: its path inside the folder that was given.
 struct Source { name: str, text: str }
 
+# diag_pos turns a negative prelude file index into file 0, as Go's addPrelude gives prelude nodes File 0.
+fn diag_pos(p: Pos) -> Pos {
+    return if p.file < 0 { Pos(p.line, p.col, 0) } else { p }
+}
+
 struct Diags {
     list: [Report] = []
 
@@ -23,16 +28,19 @@ struct Diags {
 
     # add2 reports an error that has a second place. One error per place: later ones are usually consequences.
     fn add2(self, p: Pos, also: str, also_pos: Pos, help: str, msg: str) {
+        let q = diag_pos(p)
+        let aq = diag_pos(also_pos)
         for x in self.list {
-            if x.pos.file == p.file and x.pos.line == p.line and x.pos.col == p.col { return }
+            if x.pos.file == q.file and x.pos.line == q.line and x.pos.col == q.col { return }
         }
-        self.list.append(Report(p, msg, help, also, also_pos))
+        self.list.append(Report(q, msg, help, also, aq))
     }
 
     # cause marks the error at a place as one that others follow from.
     fn cause(self, p: Pos) {
+        let q = diag_pos(p)
         for x in self.list {
-            if x.pos.file == p.file and x.pos.line == p.line and x.pos.col == p.col { x.cause = true }
+            if x.pos.file == q.file and x.pos.line == q.line and x.pos.col == q.col { x.cause = true }
         }
     }
 

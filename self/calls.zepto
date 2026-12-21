@@ -108,16 +108,28 @@ fn call(c: Checker, p: Pos, callee: Expr, args: [Expr], named: [NamedArg], want:
                         } else {
                             NoneLit(e.pos)
                         }
-                        if not is_none(x) and c.check(x, none).k == KHtml {
-                            c.note_conv(x, "text", ty_str)
-                            let text = StrLit(x.pos(), "")
-                            if len(e.args) > 0 {
-                                e2 = CallX(e.pos, e.callee, [text] + e.args[1:], e.named, key=e.key)
-                            } else {
-                                e2 = CallX(e.pos, e.callee, e.args, [if n.name == "body" { NamedArg(n.name, n.pos, text) } else { n } for n in e.named], key=e.key)
+                        if not is_none(x) {
+                            let saved_convs = c.convs
+                            c.convs = {}
+                            let is_page = c.check(x, none).k == KHtml
+                            if is_page {
+                                for k, vs in c.convs.items() {
+                                    if k not in saved_convs { saved_convs[k] = [] }
+                                    saved_convs[k].extend(vs)
+                                }
                             }
-                            if len(e.args) < 3 and named_arg(e, "type") == none {  # and its type is that of a page
-                                e2.named = e2.named + [NamedArg("type", Pos(0, 0), StrLit(x.pos(), "text/html; charset=utf-8"))]
+                            c.convs = saved_convs
+                            if is_page {
+                                c.note_conv(x, "text", ty_str)
+                                let text = StrLit(x.pos(), "")
+                                if len(e.args) > 0 {
+                                    e2 = CallX(e.pos, e.callee, [text] + e.args[1:], e.named, key=e.key)
+                                } else {
+                                    e2 = CallX(e.pos, e.callee, e.args, [if n.name == "body" { NamedArg(n.name, n.pos, text) } else { n } for n in e.named], key=e.key)
+                                }
+                                if len(e.args) < 3 and named_arg(e, "type") == none {  # and its type is that of a page
+                                    e2.named = e2.named + [NamedArg("type", Pos(0, 0), StrLit(x.pos(), "text/html; charset=utf-8"))]
+                                }
                             }
                         }
                     }

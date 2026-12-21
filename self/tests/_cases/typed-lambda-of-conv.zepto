@@ -1,0 +1,20 @@
+# lambda_of must not attach arg conversions to the callee or crash on 0-arg built-ins (F2).
+enum E { F(x: float), O(x: int?), B(x: big), P(a: int, b: float) }
+
+fn apply2(f: fn(int, int) -> E, a: int, b: int) -> E {
+    return f(a, b)
+}
+
+fn main() {
+    let xs = [1, 2]
+    print(map(sqrt, xs))
+    print(map(F, xs))
+    print(map(E.F, xs))
+    print(map(O, xs))
+    print(map(B, xs))
+    print(sorted(xs, key=sqrt))
+    print(apply2(P, 1, 2))
+    let f: fn(int) -> float = sqrt
+    let g: fn() -> int = now_ms
+    print(f(4), g())
+}

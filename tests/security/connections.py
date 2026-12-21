@@ -3,7 +3,7 @@
 Every case is one misbehaving client on this machine. The service must refuse it, or carry it at little cost: LIMIT
 seconds of CPU time and MEMORY megabytes, and it must still answer another client. --slow adds what takes minutes.
 """
-import http.client, os, resource, socket, sys, threading, time
+import http.client, os, resource, signal, socket, struct, sys, threading, time
 from costs import ask, build, cpu, dial, guard, memory, request
 from webtest import Server
 
@@ -265,6 +265,26 @@ def request_behind_long_body(s):
     return None, "; ".join(bad) or None
 
 
+def gone_before_accept(s):
+    """clients that send a request and reset the connection before the server takes it: nothing happens (macOS: SIGPIPE)"""
+    for _ in range(5):
+        s.proc.send_signal(signal.SIGSTOP)
+        time.sleep(0.02)
+        for _ in range(10):
+            k = connect(s)
+            k.sendall(get("/health"))
+            k.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+            k.close()
+        time.sleep(0.02)
+        s.proc.send_signal(signal.SIGCONT)
+        time.sleep(0.1)
+        if s.proc.poll() is not None:
+            return None, f"the service ended with status {s.proc.returncode}"
+    with connect(s) as k:
+        k.sendall(get("/health"))
+        return None, None if answers(k, 1, 5) == 1 else "no answer"
+
+
 def half_closed_pipeline(s):
     """the client ends its side behind many requests and reads at once: every answer comes"""
     bad = []
@@ -361,7 +381,7 @@ def slow_download(s):
 CASES = [tiny_after_long_line, tiny_chunked_after_long_head, one_byte_chunks, chunk_extensions, trailers, bare_lf_in_chunks, many_header_lines,
          pipelined_without_reading, unread_after_write, unread_after_fetch, request_behind_big_answer, half_closed_unread,
          bytes_after_the_last_request, body_behind_unread_answer, request_behind_long_body, half_closed_pipeline,
-         long_body_while_fetch_waits,
+         long_body_while_fetch_waits, gone_before_accept,
          more_than_files, soft_limit_of_files]
 
 

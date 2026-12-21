@@ -96,7 +96,7 @@ ZEPTO_RUNTIME_TESTS=1 ZEPTO_TEST_SECONDS=1 tested testing/slow; same testing/slo
 for t in alias text page same fetch forms answers params rules refs events own; do tested testing/$t; same testing/$t.out; done
 "$zepto" test ../examples/polls > "$tmp/got" 2>&1 || { echo "FAIL the tests of examples/polls"; cat "$tmp/got"; bad=1; }
 # the same through LLVM, the only way on x86-64: the module is written everywhere, and compiled where clang is
-lib=$(dirname "$zepto")/../lib/zepto
+lib=$(python3 -c 'import os, sys; print(os.path.dirname(os.path.dirname(os.path.realpath(sys.argv[1]))))' "$zepto")/lib/zepto # it may be a link
 if command -v clang > /dev/null && { [ "$(uname -s)" = Darwin ] || command -v ld.lld > /dev/null; }; then
     sh "$lib/llvm.sh" test testing/shop "$tmp/shoptest" "$(cat "$lib/TARGET")" > "$tmp/got" 2>&1 && "$tmp/shoptest" > "$tmp/got" 2>&1
     echo "exit $?" >> "$tmp/got"; same testing/shop.out

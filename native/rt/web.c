@@ -760,6 +760,8 @@ struct Coro {
     bool is_events;
     bool stream_begun;
     bool stream_ended;
+    bool stream_500;
+    bool write_err;
     bool client_gone;
     // Every fields:
     EveryState *every;
@@ -852,7 +854,7 @@ static void conn_close_ptr(Conn *c) {
         if (!q->is_raw && q->arena >= 0) rt_arena_end(q->arena);
     c->qhead = c->qtail = 0;
     if (c->active) {
-        if (c->active->is_events) c->active->client_gone = true, c->active->wake_now = true;
+        if (c->active->is_events) c->active->write_err = true, c->active->client_gone = true, c->active->wake_now = true;
         c->active = 0;
     }
     if (c->fd >= 0) {
@@ -959,7 +961,10 @@ static Answer *attempt(Coro *co, Route *r, Req *q) {
     }
     rt_route_frame = saved;
     if (rt_tx_undo) rt_tx_undo();
-    if (co->stream_ended) return 0;
+    if (co->stream_ended) {
+        if (!co->stream_begun && co->stream_500) return json_error(500, S("internal error"));
+        return 0;
+    }
     if (co->stream_begun) {
         Str *line = rt_sprintf("%s %s: %s\n", q->method, q->path, msg);
         rt_write_all(2, line->p, line->len);
@@ -1250,7 +1255,8 @@ static bool stream_flush(Coro *co) {
     Conn *c = co->conn;
     for (;;) {
         if (!stream_flush_nb(c)) {
-            c->eof = true, co->client_gone = true;
+            c->eof = true, co->write_err = true, co->client_gone = true;
+            if (c->poll_w) poll_conn(c, c->poll_r, false, false);
             return false;
         }
         if (c->sent == c->out.n) {
@@ -1259,17 +1265,28 @@ static bool stream_flush(Coro *co) {
         }
         poll_conn(c, c->poll_r, true, false);
         co->wait_write = true;
+        co->wait_res = 0;
         co->until_ns = rt_now() + 30000000000LL; // 30 s WriteDeadline (runtime/stream.go)
         co->wake_now = false;
         coro_yield(co);
         co->wait_write = false;
-        if (!stream_alive(co)) return false;
+        if (co->wait_res < 0 || !stream_alive(co)) {
+            co->write_err = true;
+            co->client_gone = true;
+            if (conn_alive(co->conn, co->conn_gen)) {
+                Conn *cc = co->conn;
+                cc->out.n = 0, cc->sent = 0;
+                cc->closing = true;
+                if (cc->poll_w) poll_conn(cc, cc->poll_r, false, false);
+            }
+            return false;
+        }
     }
 }
 
 static bool stream_begin(Coro *co) {
     if (co->stream_begun) return true;
-    if (!stream_alive(co)) return false;
+    if (shutting || co->write_err || !conn_alive(co->conn, co->conn_gen)) return false;
     co->stream_begun = true;
     Conn *c = co->conn;
     bool was = rt_arena_on;
@@ -1326,11 +1343,19 @@ static void stream_step(Coro *co, const char *what, Str *payload, i64 sleep_ns) 
         co->sync_lost = false;
         coro_yield(co);
         co->wait_sync = false;
-        if (co->sync_lost) stream_end(co);
+        if (co->sync_lost) {
+            if (!co->stream_begun) co->stream_500 = true;
+            stream_end(co);
+        }
+        if (!payload && rt_data_losses && rt_data_losses() != losses) {
+            if (!co->stream_begun) co->stream_500 = true;
+            stream_end(co);
+        }
     }
     if (!stream_begin(co)) stream_end(co);
     if (payload) {
         if (!stream_write_chunk(co, payload->p, payload->len)) stream_end(co);
+        if (rt_data_losses && rt_data_losses() != losses) stream_end(co);
         if (rt_wait(0, 0, 0) < 0 || !stream_alive(co)) stream_end(co);
     } else {
         i64 now = rt_now();
@@ -1892,9 +1917,9 @@ static _Noreturn void coro_main(void *arg) {
                 Conn *c = co->conn;
                 bool was = rt_arena_on;
                 rt_arena_on = false;
-                if (!co->client_gone && !c->eof) {
+                if (!co->write_err) {
                     if (!co->req_http10) out_add(c, S("0\r\n\r\n"));
-                    if (co->req_close || co->req_http10 || shutting) c->closing = true;
+                    if (co->req_close || co->req_http10 || shutting || c->eof || co->client_gone) c->closing = true;
                 } else {
                     c->closing = true;
                 }
@@ -1917,6 +1942,7 @@ static _Noreturn void coro_main(void *arg) {
                 rt_arena_cur = -1;
             }
         } else {
+            if (conn_alive(co->conn, co->conn_gen)) co->conn->closing = true;
             rt_arena_on = false;
             rt_arena_end(arena);
         }
@@ -2646,7 +2672,7 @@ static void work(Conn *c) {
     if (!c->t0 && c->in.n - c->at >= 4) c->t0 = now;
     c->deadline = c->t0 ? c->t0 + (c->body_wait ? 60 : 10) : c->idle_at + 120;
     if (shutting && !c->reading && !c->active && !c->qhead && c->out.n == 0) c->closing = true;
-    if (!c->active) flush_conn(c);
+    if (!c->active || !c->active->wait_write) flush_conn(c);
 }
 
 static void on_read_active(Conn *c, bool err_hup) {
@@ -2654,7 +2680,7 @@ static void on_read_active(Conn *c, bool err_hup) {
     if (!co) return;
     if (co->is_events) {
         if (err_hup) {
-            c->eof = true, co->client_gone = true, co->wake_now = true;
+            c->eof = true, co->write_err = true, co->client_gone = true, co->wake_now = true;
             poll_conn(c, false, c->poll_w, false);
             return;
         }
@@ -2665,6 +2691,7 @@ static void on_read_active(Conn *c, bool err_hup) {
             if (again(r)) break;
             if (r <= 0) {
                 c->eof = true, co->client_gone = true, co->wake_now = true;
+                if (r < 0) co->write_err = true;
                 poll_conn(c, false, c->poll_w, false);
                 return;
             }
@@ -3053,12 +3080,13 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
         }
         for (i64 k = 0; k < n; k++) {
             u64 tag;
-            bool wr = false, err_hup = false;
+            bool rd = false, wr = false, err_hup = false;
             i64 wready = 0;
             if (L) {
                 EpollEvent *e = (EpollEvent *)evs + k;
                 tag = e->data;
                 u32 ev = e->events;
+                rd = (ev & (1 | 8 | 16 | 0x2000)) != 0;
                 wr = (ev & 4) != 0;
                 err_hup = (ev & (8 | 16)) != 0; // EPOLLERR | EPOLLHUP (not EPOLLRDHUP alone)
                 wready = (ev & 1 ? WAIT_READ : 0) | (ev & 4 ? WAIT_WRITE : 0);
@@ -3069,6 +3097,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
                 u16 flags = (u16)((u64)e[1] >> 16);
                 u32 fflags = (u32)((u64)e[1] >> 32);
                 tag = filt == -6 ? TAG_SIG : (u64)e[3];
+                rd = filt == -1;
                 wr = filt == -2;
                 err_hup = (flags & 0x4000) != 0 || ((flags & 0x8000) != 0 && fflags != 0);
                 wready = filt == -1 ? WAIT_READ : (filt == -2 ? WAIT_WRITE : 0);
@@ -3107,18 +3136,20 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
             }
             Conn *c = (Conn *)tag;
             if (!c || c->closed) continue;
-            if (wr) {
+            if (wr && !c->closed) {
                 if (c->active && c->active->wait_write) {
                     if (!stream_flush_nb(c)) {
-                        c->eof = true, c->active->client_gone = true, c->active->wait_write = false, c->active->wake_now = true;
+                        c->eof = true, c->active->write_err = true, c->active->client_gone = true, c->active->wait_write = false, c->active->wake_now = true;
+                        poll_conn(c, c->poll_r, false, false);
                     } else if (c->sent == c->out.n) {
                         poll_conn(c, c->poll_r, false, false);
                         c->active->wait_write = false, c->active->wake_now = true;
                     }
-                } else if (!c->active) {
+                } else {
                     if (flush_conn(c) && !c->closed && !c->active && c->out.n == 0 && !c->qhead && c->in.n > c->at && !c->body_wait && !c->drain) work(c);
                 }
-            } else {
+            }
+            if (rd && !c->closed) {
                 if (c->active) on_read_active(c, err_hup);
                 else on_read(c);
             }
@@ -3139,7 +3170,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
             if (co->wait_sync) continue;
             bool go = co->wake_now || (co->waiting && now_ns >= co->until_ns) || (co->wait_write && now_ns >= co->until_ns);
             if (!go) continue;
-            if (co->wait_write && now_ns >= co->until_ns) co->client_gone = true, co->wait_write = false;
+            if (co->wait_write && now_ns >= co->until_ns) co->write_err = true, co->client_gone = true, co->wait_write = false;
             co->wake_now = false;
             coro_enter(co);
             if (co->done) finish_coro(co, true);

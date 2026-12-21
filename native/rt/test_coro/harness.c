@@ -83,6 +83,9 @@ Answer *web_answer(i64 status, Str *kind, Str *body, void *headers);
 i64 web_path_int(Req *q, Str *name);
 Str *web_body(Req *q);
 void web_inside(Req *q, i64 v);
+i64 web_events_begin(Req *q);
+void send_(Str *data, Str *event);
+void sleep_(f64 seconds);
 void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *es);
 
 static void die(const char *msg) {
@@ -421,6 +424,35 @@ static Answer *route_fast_wait(Req *q) {
     return ok_text(S("fast-done"));
 }
 
+// Scenario 8 helpers (regressions for F1a, F1b, F2, F3a, F3b).
+static Answer *route_fast_sync(Req *q) {
+    (void)q;
+    return ok_text(S("FAST-SYNC"));
+}
+
+static Answer *route_big4m(Req *q) {
+    (void)q;
+    u8 *p = 0;
+    Str *big = str_buf(4 * 1024 * 1024, &p);
+    memset(p, 'B', 4 * 1024 * 1024);
+    return ok_text(big);
+}
+
+static Answer *route_wait_ms(Req *q) {
+    i64 ms = web_path_int(q, S("ms"));
+    rt_wait(0, 0, ms);
+    return ok_text(S("WAIT-MS-DONE"));
+}
+
+static Answer *route_cpu_ms(Req *q) {
+    (void)q;
+    struct rusage ru;
+    getrusage(RUSAGE_SELF, &ru);
+    i64 ms = (i64)ru.ru_utime.tv_sec * 1000 + ru.ru_utime.tv_usec / 1000
+           + (i64)ru.ru_stime.tv_sec * 1000 + ru.ru_stime.tv_usec / 1000;
+    return ok_text(rt_sprintf("cpu_ms=%d", ms));
+}
+
 // Scenario 7: Mock data_sync hooks + FIFO response queue + data_sync == -1 + rt_wait edge cases.
 static i64 mock_next_tx = 0;
 static i64 mock_pending_tx = 0;
@@ -552,6 +584,50 @@ static Answer *route_reload_report(Req *q) {
     return ok_text(str_c(order_log));
 }
 
+// F2: data_lost(seq) == true before stream_begin -> must answer 500, never hang!
+static Answer *route_ev_first_lost(Req *q) {
+    web_inside(q, 1);
+    if (web_events_begin(q)) return web_answer(200, S("text/event-stream"), S(""), 0);
+    mock_step_limit = 0;
+    mock_next_tx++;
+    mock_pending_tx = mock_next_tx;
+    mock_lost_seq = mock_next_tx;
+    mock_fail_next_sync = true;
+    send_(S("SHOULD-NOT-SEND"), S(""));
+    return web_answer(200, S("text/event-stream"), S(""), 0);
+}
+
+// F3a: sleep(3.0) in wait_sync after data_sync() == -1 with sync_lost == false -> must abort immediately!
+static Answer *route_ev_sleep_reload(Req *q) {
+    web_inside(q, 1);
+    if (web_events_begin(q)) return web_answer(200, S("text/event-stream"), S(""), 0);
+    mock_step_limit = 0;
+    mock_next_tx++;
+    mock_pending_tx = mock_next_tx;
+    mock_lost_seq = 999999; // NOT mock_next_tx
+    mock_fail_next_sync = true;
+    sleep_(3.0);
+    return web_answer(200, S("text/event-stream"), S(""), 0);
+}
+
+// F3b: 4 MB SSE send blocked in stream_flush (wait_write) when data_sync() == -1 -> must abort immediately!
+static Answer *route_ev_flood_4m(Req *q) {
+    web_inside(q, 1);
+    if (web_events_begin(q)) return web_answer(200, S("text/event-stream"), S(""), 0);
+    u8 *p = 0;
+    Str *big = str_buf(4 * 1024 * 1024, &p);
+    memset(p, 'A', 4 * 1024 * 1024);
+    send_(big, S(""));
+    return web_answer(200, S("text/event-stream"), S(""), 0);
+}
+
+static Answer *route_trigger_sync_fail(Req *q) {
+    (void)q;
+    mock_fail_next_sync = true;
+    mock_lost_seq = -1;
+    return ok_text(S("RELOAD-TRIGGERED"));
+}
+
 static Answer *route_wait_edges(Req *q) {
     (void)q;
     // 1) Duplicate fd in w[0] (WAIT_READ) and w[1] (WAIT_WRITE) on a pipe.
@@ -644,6 +720,14 @@ static pid_t start_server_child(int port, bool use_mocks, bool install_guard, in
     add_route(&rs, "GET", "/after_reload", route_after_reload, ROUTE_READS);
     add_route(&rs, "GET", "/reload_report", route_reload_report, ROUTE_READS);
     add_route(&rs, "GET", "/wait_edges", route_wait_edges, ROUTE_READS);
+    add_route(&rs, "GET", "/fast_sync", route_fast_sync, ROUTE_READS);
+    add_route(&rs, "GET", "/big4m", route_big4m, ROUTE_READS);
+    add_route(&rs, "GET", "/wait_ms/{ms}", route_wait_ms, ROUTE_READS);
+    add_route(&rs, "GET", "/cpu_ms", route_cpu_ms, ROUTE_READS);
+    add_route(&rs, "GET", "/ev_first_lost", route_ev_first_lost, ROUTE_EVENTS);
+    add_route(&rs, "GET", "/ev_sleep_reload", route_ev_sleep_reload, ROUTE_EVENTS);
+    add_route(&rs, "GET", "/ev_flood_4m", route_ev_flood_4m, ROUTE_EVENTS);
+    add_route(&rs, "GET", "/trigger_sync_fail", route_trigger_sync_fail, 0);
 
     static Everys es;
     memset(&es, 0, sizeof es);
@@ -1059,6 +1143,147 @@ static void test_data_sync_and_edge_waits(void) {
     printf("7. data_sync FIFO queue + 100-continue + data_sync==-1 reload + rt_wait edges OK\n");
 }
 
+static int tcp_connect_rcv(int port, int rcvbuf) {
+    int s = socket(AF_INET, SOCK_STREAM, 0);
+    if (s < 0) return -1;
+    int one = 1;
+    setsockopt(s, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+    if (rcvbuf > 0) setsockopt(s, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof rcvbuf);
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sin_family = AF_INET;
+    sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    sa.sin_port = htons((uint16_t)port);
+    if (connect(s, (struct sockaddr *)&sa, sizeof sa) < 0) {
+        close(s);
+        return -1;
+    }
+    return s;
+}
+
+static void test_pipeline_and_stream_reload(void) {
+    int port = pick_port();
+    pid_t pid = start_server_child(port, true, false, -1);
+    wait_listening(port);
+    char buf[4096];
+
+    // F1a: pipelined sync req1 + waiting req2 -> req1 MUST flush immediately (< 350ms), not wait for req2!
+    {
+        int s = tcp_connect(port);
+        CHECK(s >= 0, "f1a connect");
+        const char *req =
+            "GET /fast_sync HTTP/1.1\r\nHost: localhost\r\n\r\n"
+            "GET /wait_ms/800 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+        write_full(s, req, strlen(req));
+        struct pollfd pfd = {s, POLLIN, 0};
+        int pr = poll(&pfd, 1, 350);
+        CHECK(pr > 0, "F1a req1 trapped in c->out while req2 waits");
+        ssize_t n = read(s, buf, sizeof buf - 1);
+        CHECK(n > 0, "F1a read");
+        buf[n] = 0;
+        CHECK(strstr(buf, "FAST-SYNC") != NULL, "F1a req1 body");
+        read_all_timeout(s, buf, sizeof buf, 3000);
+        close(s);
+    }
+
+    // F1b: partial write (4 MB, poll_w=true) on req1 + waiting req2 -> req1 drains promptly AND no CPU busy-spin!
+    {
+        http_get_close(port, "/cpu_ms", buf, sizeof buf);
+        long long c0 = atoll(strstr(buf, "cpu_ms=") + 7);
+        int s = tcp_connect_rcv(port, 65536);
+        CHECK(s >= 0, "f1b connect");
+        const char *r1 = "GET /big4m HTTP/1.1\r\nHost: localhost\r\n\r\n";
+        write_full(s, r1, strlen(r1));
+        usleep(80000);
+        const char *r2 = "GET /wait_ms/500 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+        write_full(s, r2, strlen(r2));
+        usleep(40000);
+        size_t drained = 0;
+        for (;;) {
+            struct pollfd pfd = {s, POLLIN, 0};
+            if (poll(&pfd, 1, 50) <= 0) break;
+            char tmp[65536];
+            ssize_t n = read(s, tmp, sizeof tmp);
+            if (n <= 0) break;
+            drained += (size_t)n;
+        }
+        usleep(300000);
+        size_t after = 0;
+        for (;;) {
+            struct pollfd pfd = {s, POLLIN, 0};
+            if (poll(&pfd, 1, 1500) <= 0) break;
+            char tmp[65536];
+            ssize_t n = read(s, tmp, sizeof tmp);
+            if (n <= 0) break;
+            after += (size_t)n;
+        }
+        close(s);
+        http_get_close(port, "/cpu_ms", buf, sizeof buf);
+        long long c1 = atoll(strstr(buf, "cpu_ms=") + 7);
+        long long dcpu = c1 - c0;
+        if (drained < 4 * 1024 * 1024 || dcpu > 200) {
+            fprintf(stderr, "CORO FAIL F1b: drained=%zu after=%zu dcpu=%lldms\n", drained, after, dcpu);
+            _exit(1);
+        }
+    }
+
+    // F2: data_lost(seq) == true before stream_begin -> must answer 500 on keep-alive (never hang)!
+    {
+        int s = tcp_connect(port);
+        CHECK(s >= 0, "f2 connect");
+        const char *req = "GET /ev_first_lost HTTP/1.1\r\nHost: localhost\r\n\r\n";
+        write_full(s, req, strlen(req));
+        ssize_t g = read_all_timeout(s, buf, sizeof buf, 1000);
+        close(s);
+        CHECK(g > 0 && strstr(buf, "500 Internal Server Error") != NULL && strstr(buf, "internal error") != NULL,
+            "F2 data_lost before stream_begin must return 500");
+    }
+
+    // F3a: sleep(3.0) in wait_sync when data_sync() == -1 (non-lost) -> must abort immediately (< 500ms)!
+    {
+        int s = tcp_connect(port);
+        CHECK(s >= 0, "f3a connect");
+        const char *req = "GET /ev_sleep_reload HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+        i64 t0 = rt_now();
+        write_full(s, req, strlen(req));
+        read_all_timeout(s, buf, sizeof buf, 4000);
+        i64 dt = (rt_now() - t0) / 1000000LL;
+        close(s);
+        if (dt >= 500) {
+            fprintf(stderr, "CORO FAIL F3a: sleep after reload took %lldms\n", (long long)dt);
+            _exit(1);
+        }
+    }
+
+    // F3b: 4 MB SSE send blocked in stream_flush (wait_write) aborted immediately on data_sync() == -1!
+    {
+        int s = tcp_connect_rcv(port, 65536);
+        CHECK(s >= 0, "f3b connect");
+        const char *req = "GET /ev_flood_4m HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+        write_full(s, req, strlen(req));
+        usleep(120000);
+        http_get_close(port, "/trigger_sync_fail", buf, sizeof buf);
+        usleep(100000);
+        size_t total = 0;
+        for (;;) {
+            struct pollfd pfd = {s, POLLIN, 0};
+            if (poll(&pfd, 1, 300) <= 0) break;
+            char tmp[65536];
+            ssize_t n = read(s, tmp, sizeof tmp);
+            if (n <= 0) break;
+            total += (size_t)n;
+        }
+        close(s);
+        if (total >= 4 * 1024 * 1024) {
+            fprintf(stderr, "CORO FAIL F3b: stream_flush pumped all %zu bytes after data_sync==-1\n", total);
+            _exit(1);
+        }
+    }
+
+    stop_and_reap(pid);
+    printf("8. pipelined flush + zero-spin poll_w + stream reload (F1/F2/F3 regressions) OK\n");
+}
+
 int main(void) {
     signal(SIGPIPE, SIG_IGN);
     raise_nofile();
@@ -1072,6 +1297,7 @@ int main(void) {
     test_sigterm_cancel();
     test_client_disconnect();
     test_data_sync_and_edge_waits();
+    test_pipeline_and_stream_reload();
 
     printf("CORO OK\n");
     return 0;

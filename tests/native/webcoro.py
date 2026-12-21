@@ -174,6 +174,35 @@ def test_events(zepto, ref, svc, t):
         else:
             print("client disconnect mid-stream (try does not catch streamEnds): OK")
 
+        # Half-close (SHUT_WR) on HTTP/1.1 Events (F4 regression): must always return a complete
+        # valid HTTP/1.1 response (chunked ending in 0\r\n\r\n or Content-Length: 0), never 0 bytes or truncated!
+        for path in ["/multi", "/slow/20"]:
+            raw = req_bytes("GET", path)
+            for split in (False, True):
+                s = webdiff.connect(srvs[1].port, 5)
+                s.settimeout(5.0)
+                if split:
+                    s.sendall(raw[:-2])
+                    time.sleep(0.02)
+                    s.sendall(raw[-2:])
+                else:
+                    s.sendall(raw)
+                s.shutdown(socket.SHUT_WR)
+                out = b""
+                while True:
+                    c = s.recv(65536)
+                    if not c:
+                        break
+                    out += c
+                s.close()
+                ok_chunked = out.startswith(b"HTTP/1.1 200 OK\r\n") and b"Transfer-Encoding: chunked\r\n" in out and out.endswith(b"0\r\n\r\n")
+                ok_empty = out.startswith(b"HTTP/1.1 200 OK\r\n") and b"Content-Length: 0\r\n" in out and out.endswith(b"\r\n\r\n")
+                if not (ok_chunked or ok_empty):
+                    bad += 1
+                    print("FAIL SHUT_WR %s (split=%s) invalid HTTP/1.1 framing: %r" % (path, split, out[:400]))
+        if bad == 0:
+            print("half-close SHUT_WR on HTTP/1.1 Events (valid 0\\r\\n\\r\\n framing): OK")
+
         # SIGTERM mid-stream: 3 active /forever SSE streams must end cleanly and exit 0 fast!
         forever_socks = [[], []]
         for idx, srv in enumerate(srvs):

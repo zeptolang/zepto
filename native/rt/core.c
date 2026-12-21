@@ -587,8 +587,8 @@ void rt_gc_init(u8 *globals, u8 *globals_end, u8 *rtdata, u8 *rtdata_end, void *
 // calls rt_stack_overflow below it (native/arm64.go). That happens at a call, where nothing of the
 // runtime is half done, so it can unwind: the runtime code it calls from then on has the reserve.
 // Only runtime code that recurses by itself (printing a chain of a million enum values) can still
-// reach the guard; the signal handler (overflow_signal, on a stack of its own) reports that case and
-// ends the program, routes included: the runtime may be stopped in the middle of a change.
+// reach the guard; the signal handler (overflow_signal, on a stack of its own) unwinds only that
+// coroutine via rt_route_frame when inside a route, and ends the program with status 2 outside routes.
 //
 // What a program prints: "fatal error: stack overflow ..." and the lines "at file:line in fn" of the
 // innermost TOP and the outermost BOTTOM calls with the number of those between, exit status 2.

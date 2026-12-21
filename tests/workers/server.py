@@ -160,20 +160,20 @@ def big_lines(exe, test, w):
     check(got() == want, f"{w}: big rows"); s.stop(); s = Server(exe, d, w); check(got() == want, f"{w}: big rows after a restart"); s.stop()
 
 def rewritten(exe, test, w):
-    """The file is written anew under load, several times, and the server is killed at some moment."""
-    d = folder("re"); s = Server(exe, d, w); s.add("one"); most = 0; anew = 0; size = 0; end = time.time() + 2 + ROUNDS; c = [s.conn() for _ in range(8)]; done = [0]
+    """The file is written anew under load, three times (however slow the disk is), and the server is killed at some moment."""
+    d = folder("re"); s = Server(exe, d, w); s.add("one"); most = 0; anew = 0; size = 0; end = time.time() + 90; c = [s.conn() for _ in range(64)]; done = [0]; go = lambda: anew < 3 and time.time() < end
     def bump(k):
         best = 0
-        while time.time() < end: a = s.ask("POST", "/bump/1", {}, c[k]); assert a[0] == 200, a; best = max(best, int(a[1])); done[0] += 1
+        while go(): a = s.ask("POST", "/bump/1", {}, c[k]); assert a[0] == 200, a; best = max(best, int(a[1])); done[0] += 1
         return best
     seen = []
     def look():
         nonlocal anew, size
-        while time.time() < end:
+        while go():
             n = os.path.getsize(s.file); anew += n < size; size = n; time.sleep(.002)
-    t = threading.Thread(target=look); t.start(); best = at_once(8, bump); t.join(); check(all(isinstance(b, int) for b in best), f"{w}: counting", best); most = max(best); s.kill()
+    t = threading.Thread(target=look); t.start(); best = at_once(64, bump); t.join(); check(all(isinstance(b, int) for b in best), f"{w}: counting", best); most = max(best); s.kill()
     s = Server(exe, d, w); n = s.items()["one"]; check(n in (most, most + 1), f"{w}: the counter after {anew} new files", n, most); s.stop()
-    if most > 3000: check(anew > 0, f"{w}: the file was written anew", anew, most)
+    check(anew >= 3, f"{w}: the file was written anew three times", anew, most)
     return f"{most} changes, {anew} new files"
 
 def stopped(exe, test, w):

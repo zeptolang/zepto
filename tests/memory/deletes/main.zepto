@@ -1,0 +1,34 @@
+# What one request that deletes many rows costs: PORT DATA, then /fill?rows=, /delete?n=, /find.
+table Entry {
+    day: int
+    name: str unique
+}
+
+route GET "/health" () -> str {
+    return "ok"
+}
+
+route POST "/fill" (rows: int) -> int {
+    for i in range(rows) { Entry.add(day=i % 1000, name=f"entry {i}") }
+    return len(Entry)
+}
+
+# The first n rows, as a service does that throws away old entries.
+route POST "/delete" (n: int) -> int {
+    let ids: [int] = []
+    for e in Entry {
+        if len(ids) == n { break }
+        ids.append(e.id)
+    }
+    let began = now_ms()
+    for id in ids { Entry.get(id)!.delete() }
+    return now_ms() - began
+}
+
+route GET "/find" (day: int) -> int {
+    return len(Entry.all(day=day))
+}
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1])
+}

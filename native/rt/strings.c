@@ -700,55 +700,66 @@ List *strChars(Str *s) {
 
 // --- s + x ---
 
-// Building a string with s += x in a loop is linear, as in rt.go: buffers of recent results are
-// kept, and a string that still ends where its buffer's used part ends is extended in place.
-// Only bytes that no string refers to yet are written.
+// Building a string with s += x in a loop is linear: a string that has been extended twice gets a buffer of twice its
+// size, and one that still ends where the used part of its buffer ends is extended in place. Only bytes that no string
+// refers to yet are written. A result that nobody extends has exactly its size and takes no buffer from the others: only a
+// hint stays, its address and length. The hints keep nothing alive (the collector does not see an address in ~p), and one
+// that is out of date does no harm: it only makes the next buffer come one step earlier.
 #define NCAT 8
 static u8 *cat_p[NCAT];
 static i64 cat_len[NCAT], cat_cap[NCAT];
-static i64 cat_next;
+static u64 cat_used[NCAT], cat_clock; // the buffer that was not used for the longest time goes first
+static u64 hint_p[NCAT];
+static i64 hint_len[NCAT], hint_next;
 
 // The memory of a request (gc.c) is given back: buffers in it are forgotten.
 void rt_cat_forget(u8 *lo, u8 *hi) {
     for (i64 i = 0; i < NCAT; i++)
-        if (cat_p[i] >= lo && cat_p[i] < hi) cat_p[i] = 0, cat_len[i] = cat_cap[i] = 0;
+        if (cat_p[i] >= lo && cat_p[i] < hi) cat_p[i] = 0, cat_len[i] = cat_cap[i] = 0, cat_used[i] = 0;
+}
+
+static i64 cat_find(Str *a) { // the buffer that ends with a, or -1
+    for (i64 i = 0; i < NCAT; i++)
+        if (cat_p[i] == a->p && cat_len[i] == a->len && cat_p[i]) return i;
+    return -1;
+}
+static bool cat_hinted(Str *a) {
+    for (i64 i = 0; i < NCAT; i++)
+        if (hint_p[i] == ~(u64)a->p && hint_len[i] == a->len) return true;
+    return false;
+}
+static Str *cat_hint(Str *s) {
+    hint_p[hint_next] = ~(u64)s->p, hint_len[hint_next] = s->len;
+    hint_next = (hint_next + 1) % NCAT;
+    return s;
 }
 
 Str *strCat(Str *a, Str *b) {
     i64 al = a->len, bl = b->len;
     if (bl == 0) return a;
     if (al == 0) return b;
-    if (al < 256) {
+    i64 n = al + bl, i = -1;
+    if (al < 256 || ((i = cat_find(a)) < 0 && !cat_hinted(a))) {
         u8 *p;
-        Str *r = str_buf(al + bl, &p);
+        Str *r = str_buf(n, &p);
         copy_bytes(p, a->p, al);
         copy_bytes(p + al, b->p, bl);
-        return r;
+        return al < 256 ? r : cat_hint(r);
     }
-    for (i64 i = 0; i < NCAT; i++) {
-        if (cat_p[i] == a->p && cat_len[i] == al && cat_p[i]) {
-            i64 n = al + bl;
-            if (n > cat_cap[i]) { // as Go's append: a bigger buffer
-                i64 c = 2 * n;
-                u8 *p = rt_alloc(c, ATOMIC);
-                memcpy(p, cat_p[i], cat_len[i]);
-                cat_p[i] = p;
-                cat_cap[i] = c;
-            }
-            copy_bytes(cat_p[i] + cat_len[i], b->p, bl);
-            cat_len[i] = n;
-            return view_alloc(cat_p[i], n);
+    if (i < 0 || n > cat_cap[i]) { // as Go's append: a bigger buffer
+        if (i < 0) {
+            i = 0;
+            for (i64 j = 1; j < NCAT; j++)
+                if (cat_used[j] < cat_used[i]) i = j;
         }
+        u8 *p = rt_alloc((u64)(2 * n), ATOMIC);
+        memcpy(p, a->p, (size_t)al);
+        cat_p[i] = p, cat_cap[i] = 2 * n;
     }
-    i64 n = al + bl, c = 2 * n;
-    u8 *p = rt_alloc(c, ATOMIC);
-    memcpy(p, a->p, al);
-    copy_bytes(p + al, b->p, bl);
-    cat_p[cat_next] = p;
-    cat_len[cat_next] = n;
-    cat_cap[cat_next] = c;
-    cat_next = (cat_next + 1) % NCAT;
-    return view_alloc(p, n);
+    copy_bytes(cat_p[i] + al, b->p, bl);
+    cat_len[i] = n;
+    cat_used[i] = ++cat_clock;
+    return view_alloc(cat_p[i], n);
 }
 
 // strConcatN joins the parts of an f-string or of a + b + c. What grows a long text in a loop, s = s + a + b, goes
@@ -756,7 +767,8 @@ Str *strCat(Str *a, Str *b) {
 Str *strConcatN(Str **parts, i64 n) {
     i64 len = 0;
     for (i64 i = 0; i < n; i++) len += parts[i]->len;
-    if (n > 0 && parts[0]->len >= 256) {
+    bool large = n > 0 && parts[0]->len >= 256;
+    if (large && (cat_find(parts[0]) >= 0 || cat_hinted(parts[0]))) {
         Str *r = parts[0];
         for (i64 i = 1; i < n; i++) r = strCat(r, parts[i]);
         return r;
@@ -768,7 +780,7 @@ Str *strConcatN(Str **parts, i64 n) {
         copy_bytes(b, parts[i]->p, k);
         b += k;
     }
-    return s;
+    return large ? cat_hint(s) : s;
 }
 
 // strings.Repeat's checks: the length of count copies of a string of len bytes.
@@ -1046,6 +1058,7 @@ static List *split_make_small_pos(const u8 *p, i64 slen, const i64 *pos, i64 k) 
 #define SB_COPY (64 << 20)
 #endif
 #define SB_BLOCK 8192
+#define SB_SLICES 256 // headers in a chunk of slices
 #define SB_MAX (SB_BLOCK / (i64)(sizeof(Str) + 1) + 1) // headers in a chunk: every further piece adds at least one byte
 typedef struct {
     Str *hs;
@@ -1058,6 +1071,7 @@ typedef struct {
     const u8 *from, *to; // the bytes of the pieces collected for the next chunk
     i64 n;
     bool copy;
+    Str *cur; // without copies: the headers of the next chunk, written at once
     u32 at[SB_MAX], len[SB_MAX]; // and where they lie, from `from`
 } SplitBuf;
 
@@ -1069,6 +1083,7 @@ static void sb_init(SplitBuf *sb, i64 text) {
     sb->total = 0;
     sb->from = sb->to = 0;
     sb->n = 0;
+    sb->cur = 0;
     // Most of this frame may stay unused for the whole split, and the collector would find in it what stood there before:
     // the list that a join just read, for example, and with it all its texts.
     memset(sb->stack, 0, sizeof sb->stack);
@@ -1091,22 +1106,26 @@ static void sb_add(SplitBuf *sb, Str *hs, i64 n) {
 static __attribute__((noinline)) void sb_flush(SplitBuf *sb) {
     i64 n = sb->n, bytes = sb->to - sb->from;
     if (n == 0) return;
-    const u8 *b = sb->from;
-    Str *hs;
-    if (sb->copy) {
-        hs = rt_alloc((u64)n * sizeof(Str) + (u64)bytes, ATOMIC);
-        if (bytes > 0) memcpy(hs + n, b, (size_t)bytes);
-        b = (const u8 *)(hs + n);
-    } else {
-        hs = rt_alloc((u64)n * sizeof(Str), SCAN);
+    sb->n = 0;
+    if (!sb->copy) {
+        sb_add(sb, sb->cur, n);
+        return;
     }
+    Str *hs = rt_alloc((u64)n * sizeof(Str) + (u64)bytes, ATOMIC);
+    u8 *b = (u8 *)(hs + n);
+    if (bytes > 0) memcpy(b, sb->from, (size_t)bytes);
     for (i64 i = 0; i < n; i++) hs[i].len = sb->len[i], hs[i].p = b + sb->at[i];
     sb_add(sb, hs, n);
-    sb->n = 0;
 }
 
 static __attribute__((noinline)) void sb_push_slow(SplitBuf *sb, const u8 *p, i64 len) {
     sb_flush(sb);
+    if (!sb->copy) {
+        sb->cur = rt_alloc(SB_SLICES * sizeof(Str), SCAN);
+        sb->cur[0] = (Str){len, p};
+        sb->n = 1;
+        return;
+    }
     if (len > SB_BLOCK / 2) {
         Str *s = rt_alloc(sizeof(Str), SCAN);
         s->len = len, s->p = p;
@@ -1121,6 +1140,11 @@ static __attribute__((noinline)) void sb_push_slow(SplitBuf *sb, const u8 *p, i6
 // The pieces come in the order of the text.
 static inline void sb_push(SplitBuf *sb, const u8 *p, i64 len) {
     i64 n = sb->n;
+    if (!sb->copy) {
+        if (n == 0 || n == SB_SLICES) sb_push_slow(sb, p, len);
+        else sb->cur[n] = (Str){len, p}, sb->n = n + 1;
+        return;
+    }
     if (__builtin_expect(n == 0 || p + len - sb->from + (n + 1) * (i64)sizeof(Str) > SB_BLOCK, 0)) {
         sb_push_slow(sb, p, len);
         return;

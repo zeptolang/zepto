@@ -7,7 +7,7 @@ SRC = """fn main() {
         let a = big(p[0])
         let b = big(p[1])
         let n = int(p[2])
-        let q = if b == 0 { "-" } else { f"{a // b} {a % b}" }
+        let q = if b == 0 { "-" } else { f"{a // b} {a % b} {trunc_div(a, b)} {trunc_mod(a, b)}" }
         let c = if a < b { -1 } else if a == b { 0 } else { 1 }
         print(f"{a + b} {a - b} {a * b} {q} {-a} {abs(a)} {c} {a << n} {a >> n} {a & b} {a | b} {a ^ b} {a * b - a} {(a + b) * (a - b)}")
     }
@@ -21,8 +21,11 @@ def num():
     v = rnd.choice([(1 << k) + rnd.randint(-2, 2), rnd.getrandbits(k) if k else 0, rnd.randint(0, 12), 10 ** rnd.randint(0, 40)])
     return rnd.choice([v, -v])
 ins = [(num(), num(), rnd.choice([0, 1, 7, 63, 64, 65, 130])) for _ in range(cases)]
+def trunc(a, b):  # toward zero, the remainder has the sign of a
+    q = abs(a) // abs(b)
+    return (q if (a < 0) == (b < 0) else -q), (abs(a) % abs(b)) * (-1 if a < 0 else 1)
 def want(a, b, n):
-    q = '-' if b == 0 else f'{a // b} {a % b}'
+    q = '-' if b == 0 else '%d %d %d %d' % (a // b, a % b, *trunc(a, b))
     return f'{a + b} {a - b} {a * b} {q} {-a} {abs(a)} {(a > b) - (a < b)} {a << n} {a >> n} {a & b} {a | b} {a ^ b} {a * b - a} {(a + b) * (a - b)}'
 with tempfile.TemporaryDirectory() as t:
     with open(t + '/p.zepto', 'w') as f: f.write(SRC)

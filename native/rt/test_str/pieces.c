@@ -19,10 +19,11 @@ void rt_cat_forget(u8 *lo, u8 *hi);
 
 typedef struct { u8 *p; u64 n; int kind; } Block;
 static Block *bl;
-static i64 nbl, cbl;
+static i64 nbl, cbl, made; // made: bytes allocated so far
 void *rt_alloc(u64 size, int kind) {
     if (nbl == cbl) bl = realloc(bl, (size_t)(cbl = cbl * 2 + 64) * sizeof(Block));
     u8 *p = calloc(1, size ? size : 1);
+    made += (i64)size;
     bl[nbl++] = (Block){p, size, kind};
     return p;
 }
@@ -97,6 +98,48 @@ static i64 width(const u8 *p, i64 n) {
 }
 static Str *lit(const u8 *p, i64 n) { return str_new(p, n); }
 static Str *at(List *l, i64 i) { return i < l->len ? ((Str **)l->data)[i] : 0; }
+
+static void drop(void) {
+    for (i64 j = 0; j < nbl; j++) free(bl[j].p);
+    nbl = 0;
+    rt_cat_forget(0, (u8 *)~0ull);
+}
+
+// Texts that grow in a loop beside other long texts: what is allocated has to grow with the output, not with its square.
+static void growth(void) {
+    enum { ROUNDS = 3000, LINE = 300 };
+    static u8 want[ROUNDS * (LINE + 8) * 2];
+    static const char *names[] = {"out += line", "out = out + line + x", "out += f\"{line}{x}\"", "t = line + x; t += x; out += t",
+        "seven texts from one line, then out +=", "two texts grow in turn", "f\"{line}{x}\" kept, nothing grows"};
+    for (int k = 0; k < 7; k++) {
+        Str *out = lit(want, 0), *two = out;
+        i64 n = 0, sum = 0, before = made;
+        for (i64 i = 0; i < ROUNDS; i++) {
+            u8 b[LINE];
+            memset(b, 'a' + (int)(i % 26), LINE);
+            Str *line = lit(b, LINE), *x = lit((const u8 *)";1", 2), *t = line, *two_parts[2] = {line, x}, *three[3] = {out, line, x};
+            if (k == 0) out = strCat(out, line);
+            if (k == 1) out = strConcatN(three, 3), t = strCat(line, x);
+            if (k == 2) out = strCat(out, t = strConcatN(two_parts, 2));
+            if (k == 3) t = strCat(strCat(line, x), x), out = strCat(out, t);
+            if (k == 4) {
+                for (int j = 0; j < 7; j++) t = strCat(strCat(line, x), x);
+                out = strCat(out, t);
+            }
+            if (k == 5) out = strCat(out, line), two = strCat(two, t = strCat(line, x));
+            if (k == 6) t = strConcatN(two_parts, 2);
+            if (k == 6) sum += t->len;
+            else memcpy(want + n, t->p, (size_t)t->len), n += t->len;
+            if (k == 5) sum += LINE, n -= 2; // out has the lines, two the lines with x
+        }
+        i64 made_here = made - before, need = (k == 4 ? 14 : 1) * (n + sum) + ROUNDS * (LINE + 100);
+        check(k == 6 || is(out, want, n), names[k]);
+        if (k == 5) check(two->len == ROUNDS * (LINE + 2), names[k]);
+        if (made_here > (k == 6 ? 2 : 12) * need) printf("%s: %lld bytes allocated for %lld\n", names[k], (long long)made_here, (long long)need), bad++;
+        cases++;
+        drop();
+    }
+}
 
 int main(int argc, char **argv) {
     i64 rounds = argc > 1 ? atoll(argv[1]) : 3000;
@@ -204,10 +247,9 @@ int main(int argc, char **argv) {
             if (rnd(9) == 0) strCat(old, t[2]); // a second text grows from an older one: the first must not change
             check(is(g, want, gl) && is(old, want, ol), "a text that grows");
         }
-        for (i64 j = 0; j < nbl; j++) free(bl[j].p);
-        nbl = 0;
-        rt_cat_forget(0, (u8 *)~0ull);
+        drop();
     }
+    growth();
     printf("%lld cases, %lld wrong\n%s\n", (long long)cases, (long long)bad, bad ? "PIECES FAILED" : "PIECES OK");
     return bad != 0;
 }

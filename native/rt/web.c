@@ -2795,8 +2795,8 @@ static bool flush_conn(Conn *c) {
             return false;
         }
         c->sent += w;
-        // A KB that is taken gives a second more: who reads 1 KB/s gets a long answer to its end, who takes a few bytes
-        // now and then does not hold the connection for ever.
+        // A KB that the system takes for the client gives a second more, up to 120 s from now: who takes a few bytes now
+        // and then does not hold the connection, and what is to be written, for ever.
         if (c->due) c->paid += w, c->due += c->paid >> 10, c->paid &= 1023;
     }
     if (c->due) { // the next request is waited for, or read, from now on

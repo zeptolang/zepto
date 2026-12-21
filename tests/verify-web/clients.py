@@ -18,9 +18,10 @@ class Svc:
             try: self.conn().close(); return
             except OSError: time.sleep(0.05)
         raise SystemExit("no start: " + exe)
-    def conn(self, rcv=0):
+    def conn(self, rcv=0, mss=0):
         c = socket.socket(); c.settimeout(30)
         if rcv: c.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, rcv)
+        if mss and sys.platform != "darwin": c.setsockopt(socket.IPPROTO_TCP, socket.TCP_MAXSEG, mss)  # as over a real network: else this machine itself holds MBs
         c.connect(("127.0.0.1", self.port)); return c
     def __enter__(self): return self
     def __exit__(self, *a): self.p.send_signal(signal.SIGTERM); self.p.wait(20); shutil.rmtree(self.t, ignore_errors=True)
@@ -76,7 +77,7 @@ def slow(exe):
         except OSError: pass
     def reader(what, size):  # size bytes a second
         with Svc(exe) as s:
-            time.sleep(0.5); none = sockets(s.p); c = s.conn(4096); c.settimeout(0.2); got, end, t0 = 0, "still open", time.time()
+            time.sleep(0.5); none = sockets(s.p); c = s.conn(4096, 536); c.settimeout(0.2); got, end, t0 = 0, "still open", time.time()
             threading.Thread(target=snd, args=(c, echo(2900000) * 2), daemon=True).start()
             while time.time() - t0 < 190:
                 time.sleep(1)

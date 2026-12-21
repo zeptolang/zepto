@@ -39,7 +39,13 @@ let str_methods = {
 }
 
 # A call as the checker sees it; the arguments may be changed while it is checked.
-struct CallX { pos: Pos, callee: Expr, args: [Expr], named: [NamedArg], key: str = "" }  # key: expr_key of the call
+struct CallX {
+    pos: Pos
+    callee: Expr
+    args: [Expr]
+    named: [NamedArg]
+    key: str = ""
+}  # key: expr_key of the call
 
 fn named_arg(e: CallX, n: str) -> NamedArg? {
     for a in e.named {
@@ -150,7 +156,9 @@ fn call(c: Checker, p: Pos, callee: Expr, args: [Expr], named: [NamedArg], want:
                 let given = e.args + [n.x for n in e.named]
                 if carries(t) or any([fn_typed(c, a) for a in given]) {
                     for a in given {
-                        if row_field(c, a) and holds_parts(c.types_at.get(expr_key(a))) { c.borrowed.pop(expr_key(a)) }
+                        if row_field(c, a) and holds_parts(c.types_at.get(expr_key(a))) {
+                            c.borrowed.pop(expr_key(a))
+                        }
                     }
                 }
                 return t
@@ -365,7 +373,9 @@ fn num(c: Checker, e: Expr) -> Type {
 }
 
 fn sort_args(c: Checker, e: CallX, el: Type) {
-    if "s" not in c.call_flags.get(e.key, "") { c.call_flags[e.key] = c.call_flags.get(e.key, "") + "s" }
+    if "s" not in c.call_flags.get(e.key, "") {
+        c.call_flags[e.key] = c.call_flags.get(e.key, "") + "s"
+    }
     key_fn(c, e, el)
     let n = named_arg(e, "reverse")
     if n != none { c.check_to(n.x, ty_bool, "`reverse`") }
@@ -385,7 +395,15 @@ fn builtin(c: Checker, e: CallX, name: str, want: Type?) -> Type {
     let a = e.args
     let st = service_builtin(c, e, name)  # web.zepto
     if st != none { return st }
-    c.call_flags[e.key] = if name in impure_builtins { "I" } else { "" } + if name in changing_builtins { "C" } else { "" } + builtin_flags.get(name, "")
+    c.call_flags[e.key] = if name in impure_builtins {
+        "I"
+    } else {
+        ""
+    } + if name in changing_builtins {
+        "C"
+    } else {
+        ""
+    } + builtin_flags.get(name, "")
     if name == "serve" { c.callbacks = true }
     if name == "print" or name == "eprint" {
         if not count(c, e, name, 0, -1, ["sep", "end"]) { return ty_void }
@@ -814,9 +832,7 @@ fn method(c: Checker, e: CallX, x: Expr, name: str, np: Pos, want: Type?) -> Typ
     }
     if t.k == KStruct {
         let s = t.sdecl!
-        if any([q.name == name for q in s.fields]) {
-            return call_value(c, e)
-        }
+        if any([q.name == name for q in s.fields]) { return call_value(c, e) }
         if s.table and name == "delete" and count(c, e, name, 0, 0, []) {
             c.call_flags[e.key] = "IC"
             return ty_void
@@ -842,9 +858,19 @@ fn method(c: Checker, e: CallX, x: Expr, name: str, np: Pos, want: Type?) -> Typ
     }
     if t.k in [KStr, KList, KMap, KSet] {
         call_info(c, e).builtin = true
-        c.call_flags[e.key] = if name == "pop" or name == "setdefault" { "I" } else { "" } + if t.k == KMap and name == "items" { "i" } else { "" }
+        c.call_flags[e.key] = if name == "pop" or name == "setdefault" {
+            "I"
+        } else {
+            ""
+        } + if t.k == KMap and name == "items" {
+            "i"
+        } else {
+            ""
+        }
         c.borrow(x)
-        if row_field(c, x) and name in changing { c.call_flags[e.key] = "IC" + c.call_flags[e.key].replace("I", "") }  # row.tags.append(x) changes the row
+        if row_field(c, x) and name in changing {
+            c.call_flags[e.key] = "IC" + c.call_flags[e.key].replace("I", "")
+        }  # row.tags.append(x) changes the row
     }
     if t.k == KStr {
         r = str_method(c, e, name)
@@ -855,7 +881,10 @@ fn method(c: Checker, e: CallX, x: Expr, name: str, np: Pos, want: Type?) -> Typ
     } elif t.k == KSet {
         r = set_method(c, e, t, name)
     }
-    if r != none { return r }
+    if r != none {
+        if row_field(c, x) { c.in_row_calls[e.key] = name in changing }
+        return r
+    }
     check_args(c, e)
     let help = method_hints.get(name, "")
     if help == "" and (t.k == KStruct or t.k == KEnum) {

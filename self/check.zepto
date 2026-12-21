@@ -199,6 +199,8 @@ struct Checker {
     value_calls: {str} = set()  # calls of a function value, by expr_key
     best_calls: {str} = set()  # min and max of several values that the checker made a list of (the type was not known yet)
     route_fns: {str: FnDecl} = {}  # routes, by place: the function of the body, as checked (for the generator)
+    migrate_fns: {str: FnDecl} = {}  # migrates, by place: the function of the body, as checked (for the generator)
+    in_row_calls: {str: bool} = {}  # calls of methods on parts of a row, by expr_key: true if it may change the row
     alts: AltNames? = none  # the alternatives of a pattern that are being checked
     fn_values: {str} = set()  # a variant or a built-in used as a function value, by expr_key
     try_syms: {str: Sym} = {}  # the variable of a `catch`, by the place of the try
@@ -816,7 +818,9 @@ struct Checker {
                 match callee {
                     Ident(_, name) => {
                         let sym = self.lookup(name)
-                        if sym != none { return sym.decl != none and prune(sym.decl.t!.ret!).k == KVoid }
+                        if sym != none {
+                            return sym.decl != none and prune(sym.decl.t!.ret!).k == KVoid
+                        }
                         return name in "print eprint write_file append_file make_dir remove_file make_executable heappush heapify".split()
                     }
                     Field(_, fx, name, _) => {
@@ -1082,9 +1086,7 @@ struct Checker {
             self.conv(e, t, ty_bool, "")
             return
         }
-        if t.k == KBool or t.k == KErr or t.k == KVar and unify(t, ty_bool) {
-            return
-        }
+        if t.k == KBool or t.k == KErr or t.k == KVar and unify(t, ty_bool) { return }
         let help = match t.k {
             KList | KMap | KSet | KStr => "write `len(x) > 0`"
             KInt | KFloat | KBig => "write `x != 0`"
@@ -1309,7 +1311,9 @@ struct Checker {
     # or row.parts[0], reading it then needs no copy; every other reading of such a part gives a copy.
     fn borrow(self, e: Expr) {
         match e {
-            Field(_, _, _, _) | Index(_, _, _) | Unwrap(_, _) => { self.borrowed[expr_key(e)] = true }
+            Field(_, _, _, _) | Index(_, _, _) | Unwrap(_, _) => {
+                self.borrowed[expr_key(e)] = true
+            }
             _ => {}
         }
     }

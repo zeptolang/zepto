@@ -46,10 +46,7 @@ fn desc_kind(k: Kind) -> int {
     }
 }
 
-struct NPlace {
-    get: fn() -> NVal
-    set: fn(NVal)
-}
+struct NPlace { get: fn() -> NVal, set: fn(NVal) }
 
 # desc_sym is the symbol of the description of a type: {kind, n, descriptions of the arguments}.
 fn desc_sym(g: NG, x: Type) -> str {
@@ -133,10 +130,11 @@ fn expr_data(g: NG, e: Expr, t: Type) -> NVal {
         }
         Index(_, x, ie) => {
             let xt = g.vty(x)
+            let br = g.c.borrowed.get(expr_key(e), false)
             if xt.k == KTuple {
                 let n = g.c.tuple_fields.get(expr_key(e))
                 let idx = if n != none { n! } else { int(g.int_lit(ie)!) }
-                return g.load(g.expr(x).r, 8 * idx, t)
+                return own(g, e, br, g.load(g.expr(x).r, 8 * idx, t))
             }
             let a = g.operands([x, ie])
             let lit = g.int_lit(ie)
@@ -148,9 +146,11 @@ fn expr_data(g: NG, e: Expr, t: Type) -> NVal {
                 if lit == none and not computed_index(g, ie) {
                     g.rt("listAtCheck", ty_int, [a[1].r, g.list_len(a[0].r)])
                 }
-                return g.elem_load(a[0].r, g.list_index(a[0].r, a[1], ie), t)
+                return own(g, e, br, g.elem_load(a[0].r, g.list_index(a[0].r, a[1], ie), t))
             }
-            if xt.k == KMap { return g.unword(g.rt("map_at", ty_int, [a[0].r, g.word(a[1])]), t) }
+            if xt.k == KMap {
+                return own(g, e, br, g.unword(g.rt("map_at", ty_int, [a[0].r, g.word(a[1])]), t))
+            }
             fail(refuse(f"an index on {xt.str()}"))
         }
         Slice(_, x, lo, hi, step) => {
@@ -174,7 +174,11 @@ fn expr_data(g: NG, e: Expr, t: Type) -> NVal {
                     args.append(g.konst(if lit != none and lit! < 0 { 2 } else { 1 }))
                 }
             }
-            if step != none { args.append(a[slot[2]].r) } else { args.append(g.konst(1)) }
+            if step != none {
+                args.append(a[slot[2]].r)
+            } else {
+                args.append(g.konst(1))
+            }
             let fname = if g.vty(x).k == KList { "listSlice" } else { "strSlice" }
             return NVal(g.rt(fname, t, args), t)
         }
@@ -207,7 +211,7 @@ fn expr_data(g: NG, e: Expr, t: Type) -> NVal {
             }
             return NVal(m, t)
         }
-        Unwrap(_, x) => return g.unwrap(g.expr(x))
+        Unwrap(_, x) => return own(g, e, g.c.borrowed.get(expr_key(e), false), g.unwrap(g.expr(x)))
         Coalesce(_, x, d) => {
             let xv = g.expr(x)
             let res = g.reg(t)
@@ -216,7 +220,11 @@ fn expr_data(g: NG, e: Expr, t: Type) -> NVal {
             let dn = g.new_block()
             g.br(xv.r, some, nb)
             g.enter(some)
-            if t.k == KOpt { g.mov(res, xv.r) } else { g.mov(res, g.unbox(xv.r, prune(xv.t).elem()).r) }
+            if t.k == KOpt {
+                g.mov(res, xv.r)
+            } else {
+                g.mov(res, g.unbox(xv.r, prune(xv.t).elem()).r)
+            }
             g.jmp(dn)
             g.enter(nb)
             let dv = g.expr(d)
@@ -302,7 +310,17 @@ fn gen_fstr(g: NG, html: bool, parts: [FmtPart]) -> NVal {
             p = g.konst(-1)
         }
         let vk = prune(v.t).k
-        let fname = if vk == KInt { "fmtInt" } elif vk == KBig { "fmtBig" } elif vk == KFloat { "fmtFloat" } elif vk == KStr { "fmtStr" } else { "" }
+        let fname = if vk == KInt {
+            "fmtInt"
+        } elif vk == KBig {
+            "fmtBig"
+        } elif vk == KFloat {
+            "fmtFloat"
+        } elif vk == KStr {
+            "fmtStr"
+        } else {
+            ""
+        }
         if fname == "" {
             fname = "fmtStr"
             v = NVal(to_str(g, v), ty_str)
@@ -348,9 +366,7 @@ fn loop_data(g: NG, e: Expr, pat: LetPat, body: fn()) {
         g.jmp(head)
         g.enter(after)
     }
-    let inc = () => {
-        g.emit(Ins("add", i, i, imm=1))
-    }
+    let inc = () => { g.emit(Ins("add", i, i, imm=1)) }
     let hold = (v: NVal) => {
         let r = g.reg(v.t)
         g.mov(r, v.r)
@@ -372,11 +388,12 @@ fn loop_data(g: NG, e: Expr, pat: LetPat, body: fn()) {
         g.assign_pat(pat.subs[1], g.elem_load(l, i, elt), true)
         run(inc)
     } elif "i" in fl and split {
-        let m = g.expr(g.argv(e)[0])
+        let m_arg = g.argv(e)[0]
+        let m = g.expr(m_arg)
         let mt = prune(m.t)
         map_loop(g, m.r, (held: int, j: int) => {
             g.assign_pat(pat.subs[0], map_key(g, held, j, mt), true)
-            g.assign_pat(pat.subs[1], map_val(g, held, j, mt), true)
+            g.assign_pat(pat.subs[1], own_elem(g, m_arg, 1, map_val(g, held, j, mt)), true)
         }, body)
     } elif et.k == KList {
         let l = hold(g.expr(e))
@@ -385,7 +402,9 @@ fn loop_data(g: NG, e: Expr, pat: LetPat, body: fn()) {
         g.enter(head)
         g.brc(2, i, g.list_len(l), 0, bd, after)
         g.enter(bd)
-        g.assign_pat(pat, g.elem_load(l, i, et.elem()), true)
+        let elem = g.elem_load(l, i, et.elem())
+        if not g.c.looks.get(pos_key(pat.pos), false) { elem = own_elem(g, e, 0, elem) }
+        g.assign_pat(pat, elem, true)
         run(inc)
     } elif et.k == KStr {
         let s = hold(g.expr(e))
@@ -398,9 +417,7 @@ fn loop_data(g: NG, e: Expr, pat: LetPat, body: fn()) {
         g.enter(bd)
         g.mov(k, g.rt("strRuneLen", ty_int, [s, i]))
         g.assign_pat(pat, NVal(g.rt("strSub", ty_str, [s, i, k]), ty_str), true)
-        run(() => {
-            g.emit(Ins("add", i, i, k))
-        })
+        run(() => { g.emit(Ins("add", i, i, k)) })
     } elif et.k == KMap or et.k == KSet {
         let m = g.expr(e)
         map_loop(g, m.r, (held: int, j: int) => {
@@ -460,6 +477,25 @@ fn place_of(g: NG, e: Expr) -> NPlace {
             g.mov(xr, g.expr(x).r)
             let i = field_index(st.sdecl!, name)
             let ft = prune(st.sdecl!.fields[i].t!)
+            let tb = table_of(st)
+            if tb != none {
+                return NPlace(() => g.load(xr, 8 * i, ft), (v: NVal) => {
+                    g.rt("table_before", none, [table_addr(g, tb!), xr])
+                    g.store(xr, 8 * i, v.r)
+                    g.rt("table_after", none, [table_addr(g, tb!), xr])
+                })
+            }
+            let rf = row_field_info(g, e)
+            if rf != none {
+                let rx, _, rs = rf!
+                let row = g.reg(g.vty(rx))
+                g.mov(row, g.expr(rx).r)
+                return NPlace(() => g.load(xr, 8 * i, ft), (v: NVal) => {
+                    g.rt("table_before", none, [table_addr(g, rs), row])
+                    g.store(xr, 8 * i, v.r)
+                    g.rt("table_after", none, [table_addr(g, rs), row])
+                })
+            }
             return NPlace(() => g.load(xr, 8 * i, ft), (v: NVal) => g.store(xr, 8 * i, v.r))
         }
         Index(_, x, ie) => {
@@ -471,6 +507,17 @@ fn place_of(g: NG, e: Expr) -> NPlace {
                 g.mov(m, a[0].r)
                 g.mov(k, g.word(a[1]))
                 let vt = prune(xt.args[1])
+                let rf = row_field_info(g, x)
+                if rf != none {
+                    let rx, _, rs = rf!
+                    let row = g.reg(g.vty(rx))
+                    g.mov(row, g.expr(rx).r)
+                    return NPlace(() => g.unword(g.rt("map_at", ty_int, [m, k]), vt), (v: NVal) => {
+                        g.rt("table_before", none, [table_addr(g, rs), row])
+                        g.rt("map_set", none, [m, k, g.word(v)])
+                        g.rt("table_after", none, [table_addr(g, rs), row])
+                    })
+                }
                 return NPlace(() => g.unword(g.rt("map_at", ty_int, [m, k]), vt), (v: NVal) => {
                     g.rt("map_set", none, [m, k, g.word(v)])
                 })
@@ -482,6 +529,17 @@ fn place_of(g: NG, e: Expr) -> NPlace {
             g.mov(l, a[0].r)
             g.mov(idx, a[1].r)
             let et = xt.elem()
+            let rf = row_field_info(g, x)
+            if rf != none {
+                let rx, _, rs = rf!
+                let row = g.reg(g.vty(rx))
+                g.mov(row, g.expr(rx).r)
+                return NPlace(() => g.elem_load(l, g.list_index(l, NVal(idx, ty_int), ie), et), (v: NVal) => {
+                    g.rt("table_before", none, [table_addr(g, rs), row])
+                    g.elem_store(l, g.list_index(l, NVal(idx, ty_int), ie), v, et)
+                    g.rt("table_after", none, [table_addr(g, rs), row])
+                })
+            }
             return NPlace(() => g.elem_load(l, g.list_index(l, NVal(idx, ty_int), ie), et), (v: NVal) => {
                 g.elem_store(l, g.list_index(l, NVal(idx, ty_int), ie), v, et)
             })
@@ -509,11 +567,33 @@ fn assign_place(g: NG, p: Pos, target: Expr, op: str, x: Expr) {
     let rn = g.raw_node(lt)
     let bin = g.mk(Binary(g.syn_pos(), op, rn, x), g.c.assign_ts.get(pos_key(p)) ?? lt)
     if op == "+" and lt.k == KList {
-        g.rt("list_extend", none, [pl.get().r, g.expr(x).r])
+        let rhs = g.expr(x).r
+        let rf = row_field_info(g, target)
+        if rf != none {
+            let rx, _, rs = rf!
+            let row = g.reg(g.vty(rx))
+            g.mov(row, g.expr(rx).r)
+            g.rt("table_before", none, [table_addr(g, rs), row])
+            g.rt("list_extend", none, [pl.get().r, rhs])
+            g.rt("table_after", none, [table_addr(g, rs), row])
+            return
+        }
+        g.rt("list_extend", none, [pl.get().r, rhs])
         return
     }
     if op == "|" and lt.k == KSet {
-        g.rt("map_update", none, [pl.get().r, g.expr(x).r])
+        let rhs = g.expr(x).r
+        let rf = row_field_info(g, target)
+        if rf != none {
+            let rx, _, rs = rf!
+            let row = g.reg(g.vty(rx))
+            g.mov(row, g.expr(rx).r)
+            g.rt("table_before", none, [table_addr(g, rs), row])
+            g.rt("map_update", none, [pl.get().r, rhs])
+            g.rt("table_after", none, [table_addr(g, rs), row])
+            return
+        }
+        g.rt("map_update", none, [pl.get().r, rhs])
         return
     }
     let ot = g.vty(target)
@@ -534,9 +614,7 @@ fn assign_many(g: NG, targets: [Expr], x: Expr) {
     let tuple_xs: [Expr]? = none
     if g.bare(x) {
         match x {
-            TupleLit(_, xs) => {
-                if len(xs) == len(targets) { tuple_xs = xs }
-            }
+            TupleLit(_, xs) => { if len(xs) == len(targets) { tuple_xs = xs } }
             _ => {}
         }
     }
@@ -633,7 +711,9 @@ fn assert_stmt(g: NG, x: Expr, msg: Expr?, text: str) {
                 shown[i] = g.rt("rt_show", ty_str, [g.desc(g.vty(y)), g.word(a[i])])
             }
         }
-        if cops[0] == "==" and len(ts) > 0 and ts[0] != none and prune(ts[0]!).k == KStruct { structs = 1 }
+        if cops[0] == "==" and len(ts) > 0 and ts[0] != none and prune(ts[0]!).k == KStruct {
+            structs = 1
+        }
     }
     g.rt("assertFail", none, [g.str(text), m, g.konst(if sides { 1 } else { 0 }), shown[0], shown[1], g.konst(structs)])
     g.dead()
@@ -646,9 +726,7 @@ fn computed_index(g: NG, i: Expr) -> bool {
     let computed = false
     let w = Walk((s: Stmt) => not computed, (e: Expr) => {
         match e {
-            Ident(p, name) => {
-                if g.sym_at(p, name) != none { computed = true }
-            }
+            Ident(p, name) => { if g.sym_at(p, name) != none { computed = true } }
             Field(_, _, _, _) | Index(_, _, _) => { computed = true }
             _ => {}
         }

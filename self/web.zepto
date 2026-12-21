@@ -171,21 +171,7 @@ fn route(c: Checker, r: RouteDecl) {
     for i, q in enumerate(r.params) {
         let t = c.typ(q.te)
         q.t = t
-        binds.append(if q.name in in_path {
-            "path"
-        } elif is_param_ident(q.def) == "body" and c.lookup("body") == none {
-            "field"
-        } elif is_param_ident(q.def) != "" and c.lookup(is_param_ident(q.def)) != none and c.lookup(is_param_ident(q.def))!.decl != none {
-            "call"
-        } elif t.k == KStruct and t.sdecl!.name == "Request" {
-            "req"
-        } elif is_upload(if t.k == KOpt { t.elem() } else { t }) {
-            "upload"
-        } elif q.name == "body" {
-            "body"
-        } else {
-            "query"
-        })
+        binds.append(if q.name in in_path { "path" } elif is_param_ident(q.def) == "body" and c.lookup("body") == none { "field" } elif is_param_ident(q.def) != "" and c.lookup(is_param_ident(q.def)) != none and c.lookup(is_param_ident(q.def))!.decl != none { "call" } elif t.k == KStruct and t.sdecl!.name == "Request" { "req" } elif is_upload(if t.k == KOpt { t.elem() } else { t }) { "upload" } elif q.name == "body" { "body" } else { "query" })
         let inner = if t.k == KOpt { t.elem() } else { t }
         let simple = inner.k in [KInt, KStr, KBool, KFloat, KErr]
         let id = is_param_ident(q.def)
@@ -229,7 +215,9 @@ fn route(c: Checker, r: RouteDecl) {
     let ret = ty_void
     r.events = sends(c, r)
     if r.events {
-        if r.status != 0 { c.err(r.pos, "leave out the status", "a route that sends events always answers with 200") }
+        if r.status != 0 {
+            c.err(r.pos, "leave out the status", "a route that sends events always answers with 200")
+        }
     } elif r.ret != none {
         ret = c.typ(r.ret)
     }
@@ -853,9 +841,12 @@ fn schema(c: Checker) {
         }
         let f = FnDecl(m.pos, "migrate", false, ps, none, m.body)
         f.t = fn_of(ty_void, [q.t! for q in ps])
+        c.migrate_fns[pos_key(m.pos)] = f
         c.function(f)
         let text = src_text(m.src)
-        if old != none and prune(old.t!).k == KStruct { text += "\n" + src_text(prune(old.t!).sdecl!.src) }
+        if old != none and prune(old.t!).k == KStruct {
+            text += "\n" + src_text(prune(old.t!).sdecl!.src)
+        }
         c.migrate_hashes[pos_key(m.pos)] = sha256(text)[:16]
         if mrow == none { continue }
         let row = mrow.sym
@@ -931,7 +922,9 @@ fn service_builtin(c: Checker, e: CallX, name: str) -> Type? {
         }
         let t = prune(c.check(a[0], none))
         let bad = jsonable(t, false, [])
-        if t.k == KVoid or bad != "" { c.err(a[0].pos(), "", if bad != "" { bad } else { "this expression has no value" }) }
+        if t.k == KVoid or bad != "" {
+            c.err(a[0].pos(), "", if bad != "" { bad } else { "this expression has no value" })
+        }
         let n = named_arg(e, "event")
         if n != none { c.check_to(n.x, ty_str, "`event`") }
         return ty_void
@@ -985,7 +978,9 @@ fn uniques(c: Checker) {
                 c.err(u.pos, "only the rows of a `table` are compared with each other", "`unique(...)` in a struct has no effect")
                 continue
             }
-            if len(u.cols) < 2 { c.err(u.pos, "for one column write `name: type unique`", "`unique(...)` needs at least two columns") }
+            if len(u.cols) < 2 {
+                c.err(u.pos, "for one column write `name: type unique`", "`unique(...)` needs at least two columns")
+            }
             let seen: {str} = set()
             for name, p in u.cols {
                 let col: Param? = none
@@ -1068,7 +1063,9 @@ fn conv_types(f: Type, t: Type) -> [(str, Type)] {
     if from.k == KErr or to.k == KErr { return [] }
     if to.k == KFloat and from.k == KInt { return [("float", ty_float)] }
     if to.k == KBig and from.k == KInt { return [("big", ty_big)] }
-    if to.k == KOpt and from.k != KOpt and from.k != KVar { return conv_types(from, to.args[0]) + [("opt", to)] }
+    if to.k == KOpt and from.k != KOpt and from.k != KVar {
+        return conv_types(from, to.args[0]) + [("opt", to)]
+    }
     return []
 }
 
@@ -1119,10 +1116,14 @@ fn unfilled(r: RouteDecl, i: int, p: Param, in_path: {str: bool}) -> str {
         let k = prune(p.t!).k
         if (k == KInt or k == KStr) and f"`{n}`" not in same { same.append(f"`{n}`") }
     }
-    if len(same) == 1 { return f"it is filled by its name, and {same[0]} has its type: give both the same name" }
+    if len(same) == 1 {
+        return f"it is filled by its name, and {same[0]} has its type: give both the same name"
+    }
     let how = p.t!.str()
     let k = prune(p.t!).k
-    if p.name != "body" and k in [KStruct, KList, KMap, KSet, KEnum, KTuple] { how += " = some_function" }
+    if p.name != "body" and k in [KStruct, KList, KMap, KSet, KEnum, KTuple] {
+        how += " = some_function"
+    }
     let help = f"it is filled by its name: add `{p.name}: {how}` to the route, to the left of `{name}`"
     if len(same) > 1 { help += ", or use a name that is there: " + ", ".join(same) }
     return help

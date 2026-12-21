@@ -300,7 +300,11 @@ fn rows(c: Checker) {
                 if recv != none and info.method != none and k not in seen and row_field(c, recv) {
                     seen.add(k)
                     c.borrow(recv)
-                    if not method_looks(info.method!) { c.call_flags[k] = "IC" + c.call_flags.get(k, "").replace("I", "").replace("C", "") }
+                    let ch = not method_looks(info.method!)
+                    c.in_row_calls[k] = ch
+                    if ch {
+                        c.call_flags[k] = "IC" + c.call_flags.get(k, "").replace("I", "").replace("C", "")
+                    }
                 }
                 let f: FnDecl? = info.method
                 match callee {
@@ -333,6 +337,10 @@ fn rows(c: Checker) {
         return true
     }, check_call)
     walk_program(c, w)
+    for ev in c.prog.everys {
+        w.expr(ev.x)
+        w.block(ev.body)
+    }
     for m in methods_of_program(c) {
         w.fn_decl(m)
     }
@@ -496,6 +504,10 @@ fn rules_unchecked(c: Checker) {
         return true
     })
     walk_program(c, w)
+    for ev in c.prog.everys {
+        w.expr(ev.x)
+        w.block(ev.body)
+    }
     for m in methods_of_program(c) {
         w.fn_decl(m)
     }
@@ -508,15 +520,15 @@ fn looks_only(c: Checker, code: fn(Walk), s: Sym, method: fn(FnDecl) -> bool, re
     let ok = true
     let fine: {str} = set()
     let called: {str} = set()  # x.name of x.name(...): whether x is only looked at depends on the method
-    let mark = (e: Expr) => {
-        fine.add(expr_key(e))
-    }
+    let mark = (e: Expr) => { fine.add(expr_key(e)) }
     let ty = (e: Expr) => c.types_at.get(expr_key(e))
     let loop = (source: Expr, pat: LetPat, body: fn(Walk)) => {  # the loop variable is another name for the elements
         if not same_sym(root_sym(c, source), s) { return }
         let st = ty(source)
         let el = if st != none { elem_of(st) } else { none }
-        if el == none or not clonable(el) or pat.sym != none and looks_only(c, body, pat.sym, method, returned) { mark(source) }
+        if el == none or not clonable(el) or pat.sym != none and looks_only(c, body, pat.sym, method, returned) {
+            mark(source)
+        }
     }
     let w = Walk((st: Stmt) => {
         match st {
@@ -525,18 +537,14 @@ fn looks_only(c: Checker, code: fn(Walk), s: Sym, method: fn(FnDecl) -> bool, re
                     ok = ok and not same_sym(root_sym(c, t), s)
                 }
             }
-            ReturnS(_, x) => {
-                if x != none and returned { mark(x) }
-            }
+            ReturnS(_, x) => { if x != none and returned { mark(x) } }
             ForS(_, pat, source, body) => loop(source, pat, (v: Walk) => v.block(body))
             _ => {}
         }
         return ok
     }, (e: Expr) => {
         match e {
-            Field(_, x, _, _) => {
-                if expr_key(e) not in called { mark(x) }
-            }
+            Field(_, x, _, _) => { if expr_key(e) not in called { mark(x) } }
             Index(_, x, _) => mark(x)
             Unwrap(_, x) => mark(x)
             FStr(_, _, parts) => mark_parts(fine, parts)
@@ -558,7 +566,9 @@ fn looks_only(c: Checker, code: fn(Walk), s: Sym, method: fn(FnDecl) -> bool, re
                     Field(_, x, name, _) => {
                         called.add(expr_key(callee))
                         let m = info.method
-                        if not same_sym(root_sym(c, x), s) or plain and (m != none and method(m!) or m == none and name not in changing) { mark(x) }
+                        if not same_sym(root_sym(c, x), s) or plain and (m != none and method(m!) or m == none and name not in changing) {
+                            mark(x)
+                        }
                     }
                     Ident(fp, name) => {
                         let sym = c.ident_syms.get(pos_key(fp))
@@ -581,7 +591,9 @@ fn looks_only(c: Checker, code: fn(Walk), s: Sym, method: fn(FnDecl) -> bool, re
         match e {
             Ident(_, _) | Field(_, _, _, _) | Index(_, _, _) | Unwrap(_, _) => {
                 let t = ty(e)
-                if ok and expr_key(e) not in fine and t != none and clonable(t) and same_sym(root_sym(c, e), s) { ok = false }
+                if ok and expr_key(e) not in fine and t != none and clonable(t) and same_sym(root_sym(c, e), s) {
+                    ok = false
+                }
             }
             _ => {}
         }

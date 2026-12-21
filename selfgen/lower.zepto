@@ -3,7 +3,6 @@
 fn lower(c: Checker, files: [Source], rts: {str: int}) -> Module {
     let p = c.prog
     let g = NG(c, Module(main_fn="f_main", init_fn="init_globals"), rts)
-    if c.uses_tables or len(p.migrates) > 0 or len(p.drops) > 0 or any([s.table for s in p.structs]) { fail(refuse("tables")) }
     for s in p.structs {
         for m in s.methods {
             g.fnames[fn_key(m)] = method_go(m)
@@ -33,7 +32,10 @@ fn lower(c: Checker, files: [Source], rts: {str: int}) -> Module {
     for s in c.ident_syms.values() {
         if s.decl != none and fn_key(s.decl!) not in g.tops { g.fn_syms[fn_key(s.decl!)] = s }
     }
-    g.json_parse = calls_builtin(g, "parse_json") or len(p.routes) > 0
+    let tbls = has_tables(g)
+    g.json_parse = calls_builtin(g, "parse_json") or len(p.routes) > 0 or tbls or len(p.migrates) > 0
+    let has_schema = tbls or len(p.migrates) > 0 or len(p.drops) > 0
+    if has_schema { reserve_tables(g) }
     g.captured = set()
     for l in lets {
         match l {
@@ -50,6 +52,11 @@ fn lower(c: Checker, files: [Source], rts: {str: int}) -> Module {
     }
     g.start("init_globals", [], ty_void)
     g.f.where_name = "initGlobals"
+    if has_schema {
+        let ip = Ins("addr", new_reg(g.f, 0), sym="program_tables")
+        g.emit(ip)
+        g.rt("tables_init", none, [ip.dst])
+    }
     for l in lets {
         match l {
             LetS(lp, pat, _, x) => {
@@ -65,7 +72,9 @@ fn lower(c: Checker, files: [Source], rts: {str: int}) -> Module {
     }
     g.at(Pos(0, 0))
     g.finish()
+    let reach = reachable_fns(g)
     for f in p.fns {
+        if fn_key(f) not in reach and uses_test_builtin(g, f.body) { continue }
         g.function(g.fnames[fn_key(f)], f)
     }
     for s in p.structs {
@@ -82,6 +91,10 @@ fn lower(c: Checker, files: [Source], rts: {str: int}) -> Module {
     g.m.data_sym["routes"] = g.m.data_sym[routes]
     let everys = everys_table(g)
     g.m.data_sym["everys"] = g.m.data_sym[everys]
+    if has_schema {
+        let pt = tables_data(g)
+        g.m.data_sym["program_tables"] = g.m.data_sym[pt]
+    }
     while len(g.later) > 0 {
         let f = g.later[0]
         g.later = g.later[1:]
@@ -126,9 +139,7 @@ fn calls_builtin(g: NG, name: str) -> bool {
         match e {
             Call(_, callee, _, _) => {
                 match callee {
-                    Ident(p, n) => {
-                        if n == name and g.sym_at(p, n) == none { found = true }
-                    }
+                    Ident(p, n) => { if n == name and g.sym_at(p, n) == none { found = true } }
                     _ => {}
                 }
             }
@@ -182,7 +193,9 @@ fn compile_source(files: [Source], dir: bool, hint: fn(str) -> str, rts: {str: i
             }
         }
         if len(d.list) > 0 { return NCompiled(errors=d.render(files), status=1) }
-        if len(prog.imports) > 0 { return NCompiled(errors="native: `import go` is not supported yet\n", status=4) }
+        if len(prog.imports) > 0 {
+            return NCompiled(errors="native: `import go` is not supported yet\n", status=4)
+        }
         let ch = checked(prog, files, dir, "".join(src), hint, absent)
         if len(absent) == n {
             c = ch
@@ -195,7 +208,9 @@ fn compile_source(files: [Source], dir: bool, hint: fn(str) -> str, rts: {str: i
         return NCompiled(lower(c!, files, rts))
     } catch e {
         if env("ZC_DEBUG") != none { eprint(f"zc: in {gen_func}, line {gen_line}: {e}") }
-        if gen_refused != "" { return NCompiled(errors=f"native: {gen_refused} is not supported yet\n", status=4) }
+        if gen_refused != "" {
+            return NCompiled(errors=f"native: {gen_refused} is not supported yet\n", status=4)
+        }
         if e.startswith("native: ") { return NCompiled(errors=e + "\n", status=4) }
         return NCompiled(errors=f"native: internal error: {e}\n", status=4)
     }

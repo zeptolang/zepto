@@ -91,6 +91,7 @@ struct RxParser {
     repeats: int = 0
     sizing: bool = false  # Go's size map exists
     heights: bool = false  # Go's height map exists
+    expand: fn(str, bool) -> [int]? = (k: str, f: bool) => none
 
     fn new(self, op: int) -> RxNode {
         if len(self.free) > 0 {
@@ -861,6 +862,15 @@ struct RxParser {
             }
             return end
         }
+        let ex = self.expand(key, fold)
+        if ex != none {
+            re.runes = if sign > 0 {
+                rx_append_class(re.runes, ex!)
+            } else {
+                rx_append_negated_class(re.runes, ex!)
+            }
+            return end
+        }
         let w = rx_unicode_weights[key]
         if fold and w[4] == 1 { key += "/i" }
         if sign < 0 { key = "^" + key }
@@ -977,7 +987,11 @@ struct RxParser {
 }
 
 fn rx_parse(s: str) {
-    let p = RxParser(s, s.bytes(), rx_perl)
+    rx_parse_tree(s, (k: str, f: bool) => none)
+}
+
+fn rx_parse_tree(s: str, expand: fn(str, bool) -> [int]?) -> RxNode {
+    let p = RxParser(s, s.bytes(), rx_perl, expand=expand)
     let b = p.b
     let n = len(b)
     let t = 0
@@ -1046,6 +1060,7 @@ fn rx_parse(s: str) {
     if p.swap_vertical_bar() { p.stack.pop() }
     p.alternate()
     if len(p.stack) != 1 { rx_fail("missing closing )", s) }
+    return p.stack[0]
 }
 
 # rx_repeat_is_valid tells whether the repetitions in re together make at most n copies of anything.

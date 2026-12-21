@@ -25,7 +25,7 @@ partial def callFn (fs : HashMap String Ready) (names : HashMap W String) (sym :
       let E := Env.machine (fun s => if s == frameSym then frame else sym s) (fun _ _ => 0) fun w f args _ => callFn fs names sym (depth + 1) w f args
       let given := HashMap.ofList (r.start.zip args)
       let s : State E := ⟨fun l => given.getD l (BitVec.ofNat 64 (0x7654321000000000 + l)), w, []⟩
-      match run r.prog 100000000 r.prog.blocks[r.entry]!.ops r.prog.blocks[r.entry]!.exit s with
+      match run r.prog 1000000 r.prog.blocks[r.entry]!.ops r.prog.blocks[r.entry]!.exit s with
       | some (.ret vs w) =>
         let n := vs.length - r.kept.length
         if vs.drop n = r.kept.map s.loc then .ret ((vs.take n).headD 0) w else dbgTrace s!"{name} does not keep its registers" fun _ => .stop w

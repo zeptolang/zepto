@@ -1,11 +1,11 @@
 """How many mistakes planted into the optimizer and the code generator does the checker find?
 
-usage: planted.py [--zc build/zc] [--jobs 2] [--wild 400] [--more PATH] [PATCH...]
+usage: planted.py [--zc build/zc] [--jobs 2] [--wild 400] [--only wild] [--more PATH] [PATCH...]
 
 Each patch (default: proofs/tests/planted/*.patch) goes into a copy of selfnative/; `irdump` is built from the copy and runs over IR,
 `zcheck` looks at the result. A mistake is found if a function is not accepted (without the patch all are). First --wild modules that
 irgen.py makes for the optimizer; if they do not show it, tests/, examples/, the compiler itself and 600 random programs (--more PATH:
-these programs besides). Exit status 1 if a mistake is not found, or if a patch does not fit the code any more."""
+these programs besides; --only wild: no programs). Exit status 1 if a mistake is not found, or if a patch does not fit the code any more."""
 import concurrent.futures, glob, os, shutil, subprocess, sys, tempfile, threading
 
 here = os.path.dirname(os.path.abspath(__file__))
@@ -17,7 +17,7 @@ ZCHECK = os.path.join(root, "proofs", ".lake", "build", "bin", "zcheck")
 
 
 def main():
-    a, opt, patches = sys.argv[1:], {"zc": "build/zc", "jobs": "2", "wild": "400", "more": ""}, []
+    a, opt, patches = sys.argv[1:], {"zc": "build/zc", "jobs": "2", "wild": "400", "more": "", "only": ""}, []
     while a:
         x = a.pop(0)
         if x.startswith("--") and x[2:] in opt and a: opt[x[2:]] = a.pop(0)
@@ -68,7 +68,7 @@ def main():
         r = subprocess.run(["sh", "proofs/dump/build.sh"], cwd=root, capture_output=True, text=True,
                            env=dict(os.environ, SRC=os.path.join(dir, "selfnative"), OUT=os.path.join(dir, "irdump"), ZC=zc))
         if r.returncode: return name, "does not build: " + (r.stdout + r.stderr)[-300:], "", 0, ""
-        for where in ("wild", "programs"):
+        for where in ("wild", "programs") if not opt["only"] else (opt["only"],):
             n, first = look(dir, sorted(glob.glob(os.path.join(wild, "*.ir"))) if where == "wild" else the_programs())
             if n: break
         shutil.rmtree(dir)

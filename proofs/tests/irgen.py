@@ -261,13 +261,29 @@ class Wild(Fn):
             self.pairs = self.pairs[-3:] + [(a, n)]
             return self.ins('bound', a=a, b=n)
         if x < .27: self.budget -= 1; return self.ins('mov', self.base_(), self.base_()) if r.random() < .6 else self.new_list(self.base_())
-        if x < .30: self.budget -= 1; return self.failing()
+        if x < .29: self.budget -= 1; return self.failing()
+        if x < .30: self.budget -= 1; return self.maybe()
         if x < .36 and not self.quiet: self.budget -= 1; return self.map_()
         super().step()
 
     def call(self):
-        if self.quiet: return self.int_op()
+        if self.quiet or not self.later: return self.int_op()
         super().call()
+
+    def cond_jump(self, t, e):  # a comparison and a branch on its result, which may become one
+        r = self.r
+        if r.random() < .5: return super().cond_jump(t, e)
+        x = self.reg('i')
+        if r.random() < .6: self.ins('fset', x, self.f(), self.f(), cond=r.choice(CONDS[:6]))
+        else: self.ins('set', x, self.i(), self.i(), cond=r.choice(CONDS))
+        if r.random() < .1: self.int_op()
+        self.ins('br', a=x, imm=0, cond=r.choice(['eq', 'ne', 'ne', 'gt']), t=t, e=e)
+
+    def maybe(self):  # a list that may be none: its headers are read behind the question
+        at = self.cur; b = self.block(); self.enter(b); x, l = self.reg('i'), self.base_()
+        self.ins('mov', x, l); self.blocks[b][-1][8] = 1
+        self.ins('load', self.d(), x, imm=8, size=8); self.blocks[b][-1][8] = 1
+        join = self.block(); self.ins('jmp', t=join); self.enter(at); self.ins('br', a=l, imm=0, cond='ne', t=b, e=join); self.enter(join)
 
     def trying(self):
         if self.quiet: return self.int_op()
@@ -294,7 +310,9 @@ class Wild(Fn):
     def map_(self):  # m[k] = m.get(k, d) op x, nearly
         r = self.r; m, k = self.base_(), self.i()
         self.pairs = []  # the checker does not remember a check over a fused update; the front end reads the length anew there
-        if r.random() < .3: v = self.f(); k = self.reg('i') if r.random() < .5 else self.d(); self.ins('fbits', k, v)
+        v = self.f() if r.random() < .3 else -1
+        def bits(): k = self.reg('i') if r.random() < .5 else self.d(); self.ins('fbits', k, v); return k
+        if v >= 0: k = bits()
         def copy(x):
             if r.random() < .3: y = self.reg('i') if r.random() < .5 else self.d(); self.ins('mov', y, x); return y
             return x
@@ -302,13 +320,16 @@ class Wild(Fn):
         if r.random() < .6: self.ins('call', d, sym='map_getOr', args=[m, k, self.i()])
         else: self.ins('call', d, sym='map_at', args=[m, k])
         m2, k2 = copy(m), copy(k)
+        if v >= 0 and r.random() < .3: self.ins('fadd', v, v, self.f())
         for _ in range(r.choice([0, 1, 1, 2, 4, 18])):
             x = r.random()
             if x < .6: self.int_op()
             elif x < .8: self.floats()
             elif x < .9: self.header()
-            elif x < .95: self.memory()
+            elif x < .93: self.memory()
+            elif x < .97: self.call()
             else: self.ins('storeg', a=self.i(), imm=8 * r.randint(0, 40), sym='bss')
+        if v >= 0 and r.random() < .6: k2 = bits()
         if r.random() < .08: m2 = self.base_()
         if r.random() < .08: k2 = self.i()
         self.ins('call', sym='map_set', args=[m2, k2, d if r.random() < .5 else self.i()])

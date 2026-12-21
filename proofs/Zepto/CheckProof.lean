@@ -356,6 +356,8 @@ theorem checkFn_sound {f : Fn} (h : checkFn f = .ok ()) : ∃ (S P T : Prog) (en
           ∃ r', EndsWith S (begin_ S s) r' ∧ r = r'.with_ (keptLocs.map m.loc)) := by
   simp only [checkFn, bind, Except.bind] at h
   split at h
+  · simp [throw, throwThe, MonadExceptOf.throw] at h
+  split at h
   · simp at h
   rename_i u hopt
   simp only [checkOpt, bind, Except.bind] at hopt

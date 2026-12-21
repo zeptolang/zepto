@@ -177,11 +177,11 @@ struct Context {
                 if i >= 0 { self.names.setdefault(q.name, i) }
             }
         }
-        for x in [(q.pos, q.body) for q in p.everys] + [(q.pos, q.body) for q in p.migrates] + [(q.pos, q.body) for q in p.tests] {
-            let i = at_line.get((x.0 .file, x.0 .line), -1)
+        for at, b in [(q.pos, q.body) for q in p.everys] + [(q.pos, q.body) for q in p.migrates] + [(q.pos, q.body) for q in p.tests] {
+            let i = at_line.get((at.file, at.line), -1)
             if i >= 0 {
-                self.items[i].head = self.until(self.items[i].line, x.1 .pos)
-                bodies.append((i, [], none, x.1))
+                self.items[i].head = self.until(self.items[i].line, b.pos)
+                bodies.append((i, [], none, b))
             }
         }
         for l in p.lets {

@@ -61,7 +61,7 @@ static void sys_close(i64 fd) { sys_call(57, 6, fd, 0, 0, 0, 0, 0); }
 
 // stat (follow) or lstat: 0 and the file type bits in *mode, or a negative errno.
 static i64 sys_stat(const char *p, bool follow, u32 *mode) {
-    u64 buf[32]; // struct stat is 128 bytes on Linux arm64, 144 on macOS (stat64)
+    u64 buf[32]; // struct stat is 128 bytes on Linux arm64, 144 on x86-64 and macOS (stat64)
     i64 r;
     do {
         if (rt_os == 0) r = sys_call(79, 0, -100, (i64)p, (i64)buf, follow ? 0 : 0x100, 0, 0); // newfstatat, AT_SYMLINK_NOFOLLOW
@@ -69,7 +69,7 @@ static i64 sys_stat(const char *p, bool follow, u32 *mode) {
     } while (r == -E_INTR);
     if (r < 0) return r;
     u8 *b = (u8 *)buf;
-    *mode = rt_os == 0 ? *(u32 *)(b + 16) : *(u16 *)(b + 4);
+    *mode = rt_os == 0 ? *(u32 *)(b + STAT_MODE_LINUX) : *(u16 *)(b + 4);
     return 0;
 }
 

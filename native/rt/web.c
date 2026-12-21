@@ -75,11 +75,6 @@ i64 (*rt_tables_changing)(void);
 enum { EAGAIN_L = 11, EAGAIN_D = 35, EINTR_ = 4 };
 static bool again(i64 r) { return r == -(L ? EAGAIN_L : EAGAIN_D); }
 
-typedef struct EpollEvent {
-    u32 events;
-    u64 data;
-} EpollEvent;
-
 static i64 sc(i64 ln, i64 dn, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) { return sys_call(ln, dn, a, b, c, d, e, f); }
 static void sclose(i64 fd) { sc(57, 6, fd, 0, 0, 0, 0, 0); }
 static void nonblock(i64 fd) { L ? sc(25, 0, fd, 4, 0x800, 0, 0, 0) : sc(0, 92, fd, 4, 4, 0, 0, 0); }

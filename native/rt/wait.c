@@ -19,7 +19,12 @@ i64 rt_now(void) {
     __asm__ volatile("isb\n\tmrs %0, cntvct_el0\n\tmrs %1, cntfrq_el0" : "=r"(t), "=r"(f));
     return (i64)(t / f * 1000000000 + t % f * 1000000000 / f);
 #else
-    return 0;
+    i64 tv[2] = {0, 0}, us, s = sys_darwin_pair(116, (i64)tv, 0, 0, &us);
+    if (tv[0] == 0 && s != 0) tv[0] = s, tv[1] = us;
+    static i64 last;
+    i64 ns = tv[0] * 1000000000LL + tv[1] * 1000LL;
+    if (ns < last) ns = last;
+    return last = ns;
 #endif
 }
 

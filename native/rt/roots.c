@@ -49,14 +49,18 @@ const i64 tls_blocked_n = sizeof tls_blocked / 32;
 
 // --- files ---
 
-static const char *const_file(i64 i) { // a switch and not a table: the runtime has no static pointers
-    switch (i) {
-    case 0: return "/etc/ssl/certs/ca-certificates.crt";                // Debian, Ubuntu, Gentoo
-    case 1: return "/etc/pki/tls/certs/ca-bundle.crt";                  // Fedora, RHEL 6
-    case 2: return "/etc/ssl/ca-bundle.pem";                            // openSUSE
-    case 3: return "/etc/pki/tls/cacert.pem";                           // OpenELEC
-    case 4: return "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem"; // RHEL 7 and later
-    case 5: return "/etc/ssl/cert.pem";                                 // Alpine
+static const char *const_file(i64 i) { // one NUL-separated string, not a table of pointers: the runtime has no relocations
+    static const char list[] =
+        "/etc/ssl/certs/ca-certificates.crt\0"                // Debian, Ubuntu, Gentoo
+        "/etc/pki/tls/certs/ca-bundle.crt\0"                  // Fedora, RHEL 6
+        "/etc/ssl/ca-bundle.pem\0"                            // openSUSE
+        "/etc/pki/tls/cacert.pem\0"                           // OpenELEC
+        "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem\0" // RHEL 7 and later
+        "/etc/ssl/cert.pem\0";                                // Alpine
+    const char *p = list;
+    for (; *p; i--) {
+        if (i == 0) return p;
+        while (*p++) {}
     }
     return 0;
 }

@@ -1,0 +1,213 @@
+What x86-64 needs in core.c, gc.c and web.c, for their owners to put in by hand. The line numbers are those of commit
+deedbc6. Every name that starts with CPU_, cpu_ or CODE_, and EpollEvent, is in sys_arm64.h and in sys_x86.h. On ARM64
+nothing changes: rt_try_enter, rt_unwind, rt_call_on and rt_gc are the same instructions as before.
+
+core.c  139-156  rt_try_enter, rt_unwind, rt_call_on: the assembly becomes __asm__(CPU_TRY_ASM);
+core.c  499,500  trace: "% 4" and "/ 4" become CODE_UNIT (instructions of x86-64 have no fixed length: the table of
+                 lines counts bytes there, not words)
+core.c  586,587  line_of: the same
+core.c  657-669  overflow_signal: the registers of the interrupted code through cpu_fp, cpu_sp, cpu_lr(uc), because
+                 ucontext_t is laid out in another way; r, pc and w go away
+core.c  682-685  linux_restorer, darwin_tramp: the assembly becomes __asm__(CPU_SIGNAL_ASM);
+core.c  690-704  catch_overflow: "adr" becomes CPU_ADDR(variable, function);
+gc.c    297      rt_gc_from: __attribute__((used)), only assembly calls it
+gc.c    312-319  rt_gc: the assembly becomes __asm__(CPU_GC_ASM);
+web.c   648-649  poll_add: u64 ev[2] becomes EpollEvent ev: struct epoll_event has 12 bytes on x86-64, 16 on ARM64
+web.c   1498-1499 sigs: the same
+web.c   1580-1581 web_serve: the same
+web.c   1608-1610 web_serve: the events that epoll_pwait gives are read as EpollEvent (evs is large enough for both)
+
+For new code in these files: a second stack is entered with rt_call_on (it keeps rsp aligned as a call does); a signal
+handler reads registers with cpu_fp, cpu_sp, cpu_pc and cpu_lr only; a system call of Linux is written with its ARM64
+number, and when it is a new one, added to SYS_X86_LIST in sys_x86.h (native/x86/abi.sh names a missing one).
+
+diff --git a/native/rt/core.c b/native/rt/core.c
+index 41c5eea..4127501 100644
+--- a/native/rt/core.c
++++ b/native/rt/core.c
+@@ -136,24 +136,7 @@ TryFrame *rt_try_top;
+ 
+ // i64 rt_try_enter(TryFrame *f) returns 0 now, and the message (a Str *) when an error arrives.
+ // void rt_unwind(TryFrame *f, Str *msg) goes back to where f was entered.
+-__asm__(".text\n"
+-        ".globl rt_try_enter\n.hidden rt_try_enter\n.type rt_try_enter,%function\n"
+-        "rt_try_enter:\n"
+-        "  adrp x9, rt_try_top\n  add x9, x9, :lo12:rt_try_top\n"
+-        "  ldr x10, [x9]\n  str x10, [x0]\n  mov x10, sp\n  str x10, [x0, #8]\n"
+-        "  stp x19, x20, [x0, #16]\n  stp x21, x22, [x0, #32]\n  stp x23, x24, [x0, #48]\n"
+-        "  stp x25, x26, [x0, #64]\n  stp x27, x28, [x0, #80]\n  stp x29, x30, [x0, #96]\n"
+-        "  stp d8, d9, [x0, #112]\n  stp d10, d11, [x0, #128]\n  stp d12, d13, [x0, #144]\n  stp d14, d15, [x0, #160]\n"
+-        "  str x0, [x9]\n  mov x0, #0\n  ret\n"
+-        ".globl rt_unwind\n.hidden rt_unwind\n.type rt_unwind,%function\n"
+-        "rt_unwind:\n"
+-        "  ldp x19, x20, [x0, #16]\n  ldp x21, x22, [x0, #32]\n  ldp x23, x24, [x0, #48]\n"
+-        "  ldp x25, x26, [x0, #64]\n  ldp x27, x28, [x0, #80]\n  ldp x29, x30, [x0, #96]\n"
+-        "  ldp d8, d9, [x0, #112]\n  ldp d10, d11, [x0, #128]\n  ldp d12, d13, [x0, #144]\n  ldp d14, d15, [x0, #160]\n"
+-        "  ldr x10, [x0, #8]\n  mov sp, x10\n  mov x0, x1\n  ret\n"
+-        ".globl rt_call_on\n.hidden rt_call_on\n.type rt_call_on,%function\n"
+-        "rt_call_on:\n" // void rt_call_on(void *stack_top, void (*f)(void)): runs f on another stack, f does not return
+-        "  mov sp, x0\n  mov x29, #0\n  mov x30, #0\n  br x1\n");
++__asm__(CPU_TRY_ASM); // sys_arm64.h, sys_x86.h
+ _Noreturn void rt_unwind(TryFrame *f, Str *msg);
+ void rt_call_on(void *stack_top, void (*f)(void));
+ 
+@@ -496,8 +479,8 @@ static Str *trace(bool names, u64 *stop) {
+     for (int shown = 0, steps = 0; shown < 8 && steps < 100000; steps++) {
+         if ((u8 *)fp < stack_lo || (u8 *)fp >= stack_hi || ((u64)fp & 15) || (stop && fp >= stop)) break;
+         u64 lr = fp[1];
+-        if (lr >= (u64)prog.text && (lr - (u64)prog.text) % 4 == 0) {
+-            u64 at = (lr - (u64)prog.text) / 4;
++        if (lr >= (u64)prog.text && (lr - (u64)prog.text) % CODE_UNIT == 0) {
++            u64 at = (lr - (u64)prog.text) / CODE_UNIT;
+             u64 lo = 0, hi = n;
+             while (lo < hi) {
+                 u64 m = (lo + hi) / 2;
+@@ -583,8 +566,8 @@ static i64 put_line(u8 *b, i64 n, i64 cap, const u32 *e, const char *strs, bool
+ 
+ // The entry of the table of lines for the return address lr, or 0.
+ static const u32 *line_of(u64 lr) {
+-    if (!prog.lines || lr < (u64)prog.text || (lr - (u64)prog.text) % 4) return 0;
+-    u64 n = *(u64 *)prog.lines, at = (lr - (u64)prog.text) / 4, lo = 0, hi = n;
++    if (!prog.lines || lr < (u64)prog.text || (lr - (u64)prog.text) % CODE_UNIT) return 0;
++    u64 n = *(u64 *)prog.lines, at = (lr - (u64)prog.text) / CODE_UNIT, lo = 0, hi = n;
+     const u32 *es = (const u32 *)(prog.lines + 8);
+     while (lo < hi) {
+         u64 m = (lo + hi) / 2;
+@@ -654,19 +637,10 @@ _Noreturn void rt_stack_overflow(void) {
+ // The signal handler for SIGSEGV and SIGBUS, on the stack of its own. A fault at the guard (or with
+ // sp in it) is a stack overflow; any other fault gets the default action back and happens again.
+ __attribute__((used)) static void overflow_signal(i64 sig, u8 *info, u8 *uc) {
+-    u64 addr, *r; // r: x0..x30, sp, pc of the interrupted code
+-    if (rt_os == 0) {
+-        addr = *(u64 *)(info + 16);
+-        r = (u64 *)(uc + 184);
+-    } else {
+-        addr = *(u64 *)(info + 24);
+-        r = (u64 *)(*(u8 **)(uc + 48) + 16);
+-    }
+-    u64 lo = (u64)stack_lo, sp = r[31], pc = r[32];
++    u64 addr = *(u64 *)(info + (rt_os == 0 ? 16 : 24));
++    u64 lo = (u64)stack_lo, sp = cpu_sp(uc);
+     if ((addr >= lo - (16 << 20) && addr < lo + GUARD) || (sp >= lo - (16 << 20) && sp < lo + GUARD)) {
+-        // A function stopped in "stp x29, x30, [sp, #-n]!" has no frame record yet: its caller's line is in lr.
+-        u32 w = *(u32 *)pc;
+-        overflow_exit((u64 *)r[29], (w & 0xFFC07FFF) == 0xA9807BFD ? r[30] : 0);
++        overflow_exit((u64 *)cpu_fp(uc), cpu_lr(uc));
+     }
+     if (rt_os == 0) {
+         u64 act[4] = {0, 0, 0, 0}; // SIG_DFL
+@@ -677,23 +651,18 @@ __attribute__((used)) static void overflow_signal(i64 sig, u8 *info, u8 *uc) {
+     }
+ }
+ 
+-// Returns from handlers: rt_sigreturn on Linux; on macOS the kernel calls the trampoline with
+-// (handler, style, sig, info, uc, token), and sigreturn(uc, style, token) goes back.
+-__asm__(".text\n"
+-        "linux_restorer:\n  mov x8, #139\n  svc #0\n  brk #1\n"
+-        "darwin_tramp:\n  mov x19, x1\n  mov x20, x4\n  mov x21, x5\n  mov x9, x0\n  mov x0, x2\n  mov x1, x3\n  mov x2, x4\n"
+-        "  blr x9\n  mov x0, x20\n  mov x1, x19\n  mov x2, x21\n  mov x16, #184\n  svc #0x80\n  brk #1\n");
++__asm__(CPU_SIGNAL_ASM); // linux_restorer and darwin_tramp: sys_arm64.h, sys_x86.h
+ 
+ static void catch_overflow(void) {
+     u8 *alt = sys_mmap(1 << 16);
+     if (!alt) return;
+-    u64 handler, ret; // taken with adr: initialized arrays of addresses would need relocations
+-    __asm__("adr %0, overflow_signal" : "=r"(handler));
++    u64 handler, ret; // taken with CPU_ADDR: initialized arrays of addresses would need relocations
++    CPU_ADDR(handler, overflow_signal);
+     if (rt_os == 0) {
+         u64 ss[3] = {(u64)alt, 0, 1 << 16}; // ss_sp, ss_flags, ss_size
+         sys_linux(132, (i64)ss, 0, 0, 0, 0, 0);
+         // handler, SA_SIGINFO | SA_ONSTACK | SA_RESTORER, restorer, mask: a fault in the handler ends the process
+-        __asm__("adr %0, linux_restorer" : "=r"(ret));
++        CPU_ADDR(ret, linux_restorer);
+         u64 act[4] = {handler, 4 | 0x08000000 | 0x04000000, ret, 0};
+         sys_linux(134, 11, (i64)act, 0, 8, 0, 0);
+         sys_linux(134, 7, (i64)act, 0, 8, 0, 0);
+@@ -701,7 +670,7 @@ static void catch_overflow(void) {
+         u64 ss[3] = {(u64)alt, 1 << 16, 0}; // ss_sp, ss_size, ss_flags
+         sys_darwin(53, (i64)ss, 0, 0, 0, 0, 0);
+         // handler, trampoline, {mask, SA_SIGINFO | SA_ONSTACK}
+-        __asm__("adr %0, darwin_tramp" : "=r"(ret));
++        CPU_ADDR(ret, darwin_tramp);
+         u64 act[3] = {handler, ret, (u64)(0x40 | 0x1) << 32};
+         sys_darwin(46, 11, (i64)act, 0, 0, 0, 0);
+         sys_darwin(46, 10, (i64)act, 0, 0, 0, 0);
+diff --git a/native/rt/gc.c b/native/rt/gc.c
+index 0261f11..45ece91 100644
+--- a/native/rt/gc.c
++++ b/native/rt/gc.c
+@@ -295,7 +295,7 @@ static void sweep(void) {
+ }
+ 
+ // rt_gc_from is called by rt_gc with the callee-saved registers stored at sp.
+-void rt_gc_from(u8 *sp) {
++__attribute__((used)) void rt_gc_from(u8 *sp) {
+     st_collections++;
+     scan(sp, stack_top);
+     for (int i = 0; i < 2; i++) scan(roots[i][0], roots[i][1]);
+@@ -309,13 +309,7 @@ void rt_gc_from(u8 *sp) {
+     since_gc = 0;
+ }
+ 
+-__asm__(".text\n.globl rt_gc\n.hidden rt_gc\n.type rt_gc,%function\n"
+-        "rt_gc:\n"
+-        "  stp x29, x30, [sp, #-96]!\n  mov x29, sp\n"
+-        "  stp x19, x20, [sp, #16]\n  stp x21, x22, [sp, #32]\n  stp x23, x24, [sp, #48]\n"
+-        "  stp x25, x26, [sp, #64]\n  stp x27, x28, [sp, #80]\n"
+-        "  mov x0, sp\n  bl rt_gc_from\n"
+-        "  ldp x29, x30, [sp], #96\n  ret\n");
++__asm__(CPU_GC_ASM); // rt_gc: sys_arm64.h, sys_x86.h
+ 
+ void rt_gc_stats(void) {
+     rt_gc();
+diff --git a/native/rt/web.c b/native/rt/web.c
+index 846727e..5ce68ca 100644
+--- a/native/rt/web.c
++++ b/native/rt/web.c
+@@ -645,8 +645,8 @@ static void kev(i64 *e, i64 fd, i64 filter, i64 flags) {
+ // Watches a connection for reading, and for writing too if write.
+ static void poll_add(i64 fd, bool write, bool add) {
+     if (L) {
+-        u64 ev[2] = {(u64)(1 | 0x2000 | (write ? 4 : 0)), (u64)fd};
+-        sc(21, 0, poll_fd, add ? 1 : 3, fd, (i64)ev, 0, 0);
++        EpollEvent ev = {1 | 0x2000 | (write ? 4 : 0), (u64)fd};
++        sc(21, 0, poll_fd, add ? 1 : 3, fd, (i64)&ev, 0, 0);
+     } else {
+         i64 e[8];
+         kev(e, fd, -1, 1);                      // EVFILT_READ, EV_ADD
+@@ -1495,8 +1495,8 @@ static void sigs(void) {
+     if (L) {
+         sc(135, 0, 0, (i64)&mask, 0, 8, 0, 0); // rt_sigprocmask(SIG_BLOCK)
+         sig_fd = sc(74, 0, -1, (i64)&mask, 8, 0x800 | 0x80000, 0, 0);
+-        u64 ev[2] = {1, (u64)sig_fd};
+-        sc(21, 0, poll_fd, 1, sig_fd, (i64)ev, 0, 0);
++        EpollEvent ev = {1, (u64)sig_fd};
++        sc(21, 0, poll_fd, 1, sig_fd, (i64)&ev, 0, 0);
+     } else {
+         u32 m = (u32)mask;
+         sc(0, 48, 1, (i64)&m, 0, 0, 0, 0); // sigprocmask(SIG_BLOCK)
+@@ -1577,8 +1577,8 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs) {
+     listen_on(port, host);
+     sigs();
+     if (L) {
+-        u64 ev[2] = {1, (u64)listen_fd};
+-        sc(21, 0, poll_fd, 1, listen_fd, (i64)ev, 0, 0);
++        EpollEvent ev = {1, (u64)listen_fd};
++        sc(21, 0, poll_fd, 1, listen_fd, (i64)&ev, 0, 0);
+     } else {
+         i64 e[4];
+         kev(e, listen_fd, -1, 1);
+@@ -1605,9 +1605,9 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs) {
+             i64 fd;
+             bool wr = false;
+             if (L) {
+-                u64 *e = (u64 *)evs + 2 * k;
+-                fd = (i64)e[1];
+-                wr = (e[0] & 4) != 0;
++                EpollEvent *e = (EpollEvent *)evs + k;
++                fd = (i64)e->data;
++                wr = (e->events & 4) != 0;
+             } else {
+                 i64 *e = evs + 4 * k;
+                 fd = e[0];

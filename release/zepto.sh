@@ -111,7 +111,11 @@ check | build | run)
             exit 2
         fi
         case $out in */*) [ ! -e "$file" ] || mkdir -p "${out%/*}" || exit 2 ;; esac
-        compile build "$file" "$out" ;;
+        temp
+        compile build "$file" "$tmp/prog" || exit
+        # Never written over the old program: that one may be running, and macOS kills a program whose file was changed.
+        cp "$tmp/prog" "$out.new" 2> "$tmp/log" && mv -f "$out.new" "$out" 2> "$tmp/log" ||
+            { rm -f "$out.new"; echo "zepto: cannot write the program to $out: $(sed 's/.*: //' "$tmp/log")" >&2; exit 2; } ;;
     run)
         temp
         compile build "$file" "$tmp/prog" || exit

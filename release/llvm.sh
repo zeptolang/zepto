@@ -129,4 +129,4 @@ link "$tmp/prog" "$tmp/table" --strip-debug "$@"
 "$lib/zc" lltable -code "$tmp/first" > "$tmp/code1"
 "$lib/zc" lltable -code "$tmp/prog" > "$tmp/code2"
 cmp -s "$tmp/code1" "$tmp/code2" && [ -s "$tmp/code1" ] || die "internal error: the code moved when the table of lines was added"
-cp "$tmp/prog" "$out.new" 2> "$tmp/log" && mv "$out.new" "$out" || { cat "$tmp/log" >&2; exit 2; }
+cp "$tmp/prog" "$out"

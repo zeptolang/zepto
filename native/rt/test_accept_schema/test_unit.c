@@ -559,6 +559,22 @@ static void test_keep_old_edges(void) {
         CHECK(strstr(res.err, "kept as tables.jsonl.before-") != NULL, "keep_old dir='.' missing kept msg: %s", res.err);
         rm_rf(dir);
     }
+
+    // 3e: Pre-existing .before-100 directory with non-zero tables.jsonl (and exact stat-size collision if any)
+    {
+        char dir[] = "/tmp/accept-keep5-XXXXXX";
+        if (!mkdtemp(dir)) exit(2);
+        char path[512], bdir[512];
+        snprintf(path, sizeof path, "%s/tables.jsonl", dir);
+        snprintf(bdir, sizeof bdir, "%s/tables.jsonl.before-100", dir);
+        mkdir(bdir, 0700);
+        make_exact_size_file(path, 256);
+        ChildRes res = run_forked(child_add_col_open, dir);
+        CHECK(res.exited && res.status == 0, "keep_old with .before-100 dir failed: %s", res.err);
+        CHECK(strstr(res.err, "kept as tables.jsonl.before-100\n") == NULL,
+              "same_content matched a directory as backup! err=%s", res.err);
+        rm_rf(dir);
+    }
 }
 
 // =========================================================================
@@ -775,7 +791,7 @@ static void child_unwind_carry(void *arg) {
     if (rt_fail_hook != 0) bad |= 2;    // rt_fail_hook left pointing to refuse_row!
     if (!rt_arena_on) bad |= 4;         // rt_arena_on left false!
     fprintf(stderr, "UNWIND_CARRY_BITS=%d err=%.*s\n", bad, (int)err->len, (const char *)err->p);
-    _exit(0);
+    _exit(bad ? 20 + bad : 0);
 }
 
 static const char *g_trunc_path;
@@ -842,7 +858,7 @@ static void child_unwind_migrates(void *arg) {
         bad |= 4; // constraint bypassed because tables_migrating stayed true!
     }
     fprintf(stderr, "UNWIND_MIGRATES_BITS=%d err=%.*s\n", bad, (int)err->len, (const char *)err->p);
-    _exit(0);
+    _exit(bad ? 30 + bad : 0);
 }
 
 static void test_reentrancy_unwind(void) {
@@ -855,8 +871,8 @@ static void test_reentrancy_unwind(void) {
     snprintf(p1, sizeof p1, "%s/tables.jsonl", dir1);
     write_os_file(p1, data, strlen(data));
     ChildRes r1 = run_forked(child_unwind_carry, dir1);
-    fprintf(stderr, "[AUDIT PROBE carry unwind] %s", r1.err);
-    CHECK(r1.exited && r1.status == 0, "unwind carry probe ran cleanly");
+    CHECK(r1.exited && r1.status == 0 && strstr(r1.err, "UNWIND_CARRY_BITS=0 ") != NULL,
+          "carry_rows unwind must restore row/hook/arena (status=%d err=%s)", r1.status, r1.err);
     rm_rf(dir1);
 
     char dir2[] = "/tmp/accept-unw2-XXXXXX";
@@ -865,8 +881,8 @@ static void test_reentrancy_unwind(void) {
     snprintf(p2, sizeof p2, "%s/tables.jsonl", dir2);
     write_os_file(p2, data, strlen(data));
     ChildRes r2 = run_forked(child_unwind_migrates, dir2);
-    fprintf(stderr, "[AUDIT PROBE migrates unwind] %s", r2.err);
-    CHECK(r2.exited && r2.status == 0, "unwind migrates probe ran cleanly");
+    CHECK(r2.exited && r2.status == 0 && strstr(r2.err, "UNWIND_MIGRATES_BITS=0 ") != NULL,
+          "run_migrates unwind must clear tables_migrating/hook and reject bad add (status=%d err=%s)", r2.status, r2.err);
     rm_rf(dir2);
 }
 

@@ -165,7 +165,7 @@ static void rm_rf(const char *dir) {
 
 typedef struct RunOut {
     int exited, status, sig;
-    i64 cw, cf, cr, cp;
+    i64 cw, cf, cr, cp, crd;
 } RunOut;
 
 static RunOut run_child(const char *dir, i64 nrows, FiCfg cfg, i64 fsize_limit, int timeout_sec) {
@@ -186,14 +186,14 @@ static RunOut run_child(const char *dir, i64 nrows, FiCfg cfg, i64 fsize_limit, 
         fi = cfg;
         cnt_write = cnt_fsync = cnt_rename = cnt_pread = cnt_read = 0;
         setup_and_open(dir, nrows);
-        i64 counts[4] = {cnt_write, cnt_fsync, cnt_rename, cnt_pread};
+        i64 counts[5] = {cnt_write, cnt_fsync, cnt_rename, cnt_pread, cnt_read};
         ssize_t w = write(pfd[1], counts, sizeof counts);
         (void)w;
         close(pfd[1]);
         _exit(0);
     }
     close(pfd[1]);
-    i64 counts[4] = {0, 0, 0, 0};
+    i64 counts[5] = {0, 0, 0, 0, 0};
     ssize_t r = read(pfd[0], counts, sizeof counts);
     (void)r;
     close(pfd[0]);
@@ -202,7 +202,7 @@ static RunOut run_child(const char *dir, i64 nrows, FiCfg cfg, i64 fsize_limit, 
     RunOut out = {0};
     if (WIFEXITED(st)) out.exited = 1, out.status = WEXITSTATUS(st);
     else if (WIFSIGNALED(st)) out.sig = WTERMSIG(st);
-    out.cw = counts[0], out.cf = counts[1], out.cr = counts[2], out.cp = counts[3];
+    out.cw = counts[0], out.cf = counts[1], out.cr = counts[2], out.cp = counts[3], out.crd = counts[4];
     return out;
 }
 
@@ -398,17 +398,48 @@ static void accept_main(void) {
         rm_rf(d);
     }
 
-    // 9. Probe: sys_write returning 0 on this branch (tests whether journal.c:70 write_fully hangs on 0-byte write)
-    {
-        char d[512], p[600];
-        snprintf(d, sizeof d, "%s/zero_write", base);
+    // 9. Zero-byte sys_write (E_SHORT -> "unexpected EOF") during BOTH .new write (journal_rewrite) and .keep copy (copy_file)
+    for (int phase = 0; phase < 2; phase++) {
+        char d[512], p[600], lbl[64];
+        snprintf(d, sizeof d, "%s/zero_write_%d", base, phase);
         mkdir(d, 0700);
         snprintf(p, sizeof p, "%s/tables.jsonl", d);
-        write_initial_file(p, 10);
-        FiCfg cfg = {.fail_write_at = 1, .fail_write_err = 0};
-        RunOut r = run_child(d, 10, cfg, 0, 2); // 2-second alarm
-        printf("[PROBE zero-write] exited=%d status=%d sig=%d (SIGALRM=%d means write_fully looped on 0-byte write, fixed in native-tables 4e66a4d)\n",
-               r.exited, r.status, r.sig, SIGALRM);
+        write_initial_file(p, NROWS);
+        // phase 0: fail write #1 (.new in journal_rewrite); phase 1: fail last write (.keep in copy_file)
+        i64 at = phase == 0 ? 1 : base_out.cw;
+        FiCfg cfg = {.max_write = 16384, .max_read = 16384, .fail_write_at = at, .fail_write_err = 0};
+        RunOut r = run_child(d, NROWS, cfg, 0, 3);
+        snprintf(lbl, sizeof lbl, "zero-write phase %d (at #%lld)", phase, (long long)at);
+        CHECK(r.exited && r.status == 1 && r.sig == 0,
+              "%s expected clean exit 1 (not hang/SIGALRM), got exited=%d status=%d sig=%d", lbl, r.exited, r.status, r.sig);
+        Str *cur = read_file_bytes(p);
+        CHECK(cur && strEq(cur, orig), "%s modified tables.jsonl!", lbl);
+        verify_recovery(d, orig, NROWS, lbl);
+        rm_rf(d);
+    }
+
+    // 10. same_content size pre-check: 5 large different-sized .before-* backups must incur ZERO read_some() calls!
+    {
+        char d[512], p[600];
+        snprintf(d, sizeof d, "%s/size_skip", base);
+        mkdir(d, 0700);
+        snprintf(p, sizeof p, "%s/tables.jsonl", d);
+        write_initial_file(p, NROWS);
+        // Pre-create 5 large backups with size != orig->len (same prefix, 1 extra byte)
+        for (int i = 1; i <= 5; i++) {
+            char bp[640];
+            snprintf(bp, sizeof bp, "%s/tables.jsonl.before-%d", d, i);
+            FILE *bf = fopen(bp, "wb");
+            if (!bf) exit(2);
+            fwrite(orig->p, 1, (size_t)orig->len, bf);
+            for (int k = 0; k < i; k++) fputc('\n', bf);
+            fclose(bf);
+        }
+        RunOut r = run_child(d, NROWS, base_cfg, 0, 10);
+        CHECK(r.exited && r.status == 0, "size_skip run failed: status=%d", r.status);
+        CHECK(r.crd == base_out.crd,
+              "same_content read bytes from different-sized backups! reads=%lld want baseline=%lld",
+              (long long)r.crd, (long long)base_out.crd);
         rm_rf(d);
     }
 

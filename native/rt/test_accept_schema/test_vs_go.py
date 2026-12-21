@@ -785,6 +785,22 @@ class Runner:
              'table T { s: str }\nstruct OldT { n: int(10..) }\nmigrate "conv" (row: T, old: OldT) { row.s = str(old.n) }',
              {"old_meta": {"conv": {"n": {"rule": {"kind": "int_range", "haslo": 1, "lo": 10, "hashi": 0, "hi": 0}}}},
               "mig_ops": {"conv": [{"op": "copy_old", "col": "s", "old_idx": 0, "conv": "int_to_str"}]}}, True),
+            # Nested struct / list-of-struct / map-of-struct rules broken by migrate -> refused by data_check byte-for-byte vs Go 0.2.5!
+            ("nested_struct_rule_broken_by_migrate",
+             hdr2({"T": [["id", "int"], ["a", "Addr"]]}, types={"Addr": "struct{zip: str}"}) + rowline("T", {"id": 1, "a": {"zip": "12345"}}),
+             'struct Addr { zip: str(5..5) }\ntable T { a: Addr }\nmigrate "bad zip" (row: T) { row.a.zip = "bad" }',
+             {"type_meta": {"Addr": {"zip": {"rule": {"kind": "str_len", "lo": 5, "hi": 5}}}},
+              "mig_ops": {"bad zip": [{"op": "set_nested_str", "col": "a", "field_idx": 0, "val": "bad"}]}}),
+            ("nested_list_struct_rule_broken_by_migrate",
+             hdr2({"T": [["id", "int"], ["xs", "[Addr]"]]}, types={"Addr": "struct{zip: str}"}) + rowline("T", {"id": 1, "xs": [{"zip": "12345"}]}),
+             'struct Addr { zip: str(5..5) }\ntable T { xs: [Addr] }\nmigrate "bad list zip" (row: T) { row.xs[0].zip = "x" }',
+             {"type_meta": {"Addr": {"zip": {"rule": {"kind": "str_len", "lo": 5, "hi": 5}}}},
+              "mig_ops": {"bad list zip": [{"op": "set_nested_str", "col": "xs", "list_idx": 0, "field_idx": 0, "val": "x"}]}}),
+            ("nested_map_struct_rule_broken_by_migrate",
+             hdr2({"T": [["id", "int"], ["by", "{str: Addr}"]]}, types={"Addr": "struct{zip: str}"}) + rowline("T", {"id": 1, "by": {"home": {"zip": "12345"}}}),
+             'struct Addr { zip: str(5..5) }\ntable T { by: {str: Addr} }\nmigrate "bad map zip" (row: T) { row.by["home"].zip = "x" }',
+             {"type_meta": {"Addr": {"zip": {"rule": {"kind": "str_len", "lo": 5, "hi": 5}}}},
+              "mig_ops": {"bad map zip": [{"op": "set_nested_str", "col": "by", "map_key": "home", "field_idx": 0, "val": "x"}]}}),
         ]
 
         for c in cases:

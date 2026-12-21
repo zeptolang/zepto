@@ -14,6 +14,9 @@ i64 roundInt(f64 f);
 Str *json_write(Desc *d, u64 v, i64 indent);
 u64 json_parse(Str *text, Desc *d);
 Str *read_file(Str *path);
+i64 map_next(void *m, i64 i, i64 n);
+u64 map_key(void *m, i64 j);
+u64 map_val(void *m, i64 j);
 
 // --- Static thunk tables for defaults (64), rules (64), and migrates (32) ---
 
@@ -157,6 +160,28 @@ static void exec_op(JNode *op, TableDecl *cur_tbl, Row row, u64 old) {
         u64 v = json_parse(jstr(op, "val", "0"), d);
         table_before(cur_tbl, row);
         row[c] = v;
+        table_after(cur_tbl, row);
+    } else if (strEq(kind, S("set_nested_str"))) {
+        // Mutate a struct field (or struct inside list[0] or map[key]) directly without json_parse rules,
+        // mirroring `row.a.zip = "bad"` / `row.xs[0].zip = "bad"` / `row.m["k"].zip = "bad"` in a migrate.
+        i64 c = find_col(cur_tbl, jstr(op, "col", ""));
+        i64 fidx = jint(op, "field_idx", 0);
+        Str *val = jstr(op, "val", "");
+        Str *key = jstr(op, "map_key", 0);
+        i64 lidx = jint(op, "list_idx", -1);
+        table_before(cur_tbl, row);
+        u64 *s = (u64 *)row[c];
+        if (lidx >= 0) {
+            s = (u64 *)list_get((List *)row[c], lidx);
+        } else if (key) {
+            void *m = (void *)row[c];
+            i64 n = *(i64 *)m;
+            s = 0;
+            for (i64 i = 0, j; (j = map_next(m, i, n)) >= 0; i = j + 1)
+                if (strEq((Str *)map_key(m, j), key)) { s = (u64 *)map_val(m, j); break; }
+            if (!s) failc("map_key not found");
+        }
+        s[fidx] = (u64)val;
         table_after(cur_tbl, row);
     } else if (strEq(kind, S("set_id_mul"))) {
         i64 c = find_col(cur_tbl, jstr(op, "col", ""));

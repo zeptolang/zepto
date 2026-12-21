@@ -125,10 +125,11 @@ void *memcpy(void *d, const void *s, size_t n) {
 void *memmove(void *d, const void *s, size_t n) {
     u8 *a = d;
     const u8 *b = s;
-    if (n == 0 || a == b) return d;
-    if ((a > b && (size_t)(a - b) >= n) || (b > a && (size_t)(b - a) >= n)) return memcpy(d, s, n);
-    if (a < b) {
-        if ((size_t)(b - a) >= 8) {
+    uintptr_t ua = (uintptr_t)a, ub = (uintptr_t)b;
+    if (n == 0 || ua == ub) return d;
+    if ((ua > ub && ua - ub >= n) || (ub > ua && ub - ua >= n)) return memcpy(d, s, n);
+    if (ua < ub) {
+        if (ub - ua >= 8) {
             while (n >= 8) {
                 u64 w;
                 __builtin_memcpy(&w, b, 8);
@@ -140,7 +141,7 @@ void *memmove(void *d, const void *s, size_t n) {
         return d;
     }
     a += n, b += n;
-    if ((size_t)(a - b) >= 8) {
+    if (ua - ub >= 8) {
         while (n >= 8) {
             u64 w;
             a -= 8, b -= 8, n -= 8;

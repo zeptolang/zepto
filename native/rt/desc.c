@@ -85,7 +85,7 @@ static inline i64 cmp_str(const Str *a, const Str *b) {
         }
         if (n > 8) {
             int c = memcmp(ap + 8, bp + 8, (size_t)(n - 8));
-            if (c != 0) return c;
+            if (c != 0) return c < 0 ? -1 : 1;
         }
     } else if (n >= 4) {
         u32 p, q;
@@ -136,8 +136,9 @@ i64 rt_eq(Desc *d, u64 a, u64 b) {
     case K_LIST: {
         List *x = (List *)a, *y = (List *)b;
         if (x->len != y->len) return 0;
-        if (x == y || x->len == 0) return 1;
+        if (x->len == 0) return 1;
         Desc *ed = d->args[0];
+        if (x == y && (ed->kind == K_INT || ed->kind == K_STRUCT || ed->kind == K_BOOL || ed->kind == K_STR || ed->kind == K_BIG)) return 1;
         if (ed->kind == K_INT || ed->kind == K_STRUCT) return memcmp(x->data, y->data, (size_t)x->len * 8) == 0;
         if (ed->kind == K_BOOL) return memcmp(x->data, y->data, (size_t)x->len) == 0;
         if (ed->kind == K_STR) {
@@ -635,7 +636,7 @@ static inline i64 cmp_str_tail(const Str *sa, const Str *sb) {
     i64 al = sa->len, bl = sb->len;
     i64 m = (al < bl ? al : bl) - 8;
     int c = memcmp(sa->p + 8, sb->p + 8, (size_t)m);
-    if (c != 0) return c;
+    if (c != 0) return c < 0 ? -1 : 1;
     return al < bl ? -1 : al > bl;
 }
 

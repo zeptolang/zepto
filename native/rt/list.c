@@ -214,11 +214,11 @@ List *listSlice(List *l, i64 a, i64 ka, i64 b, i64 kb, i64 step) {
     if (l->esz == 8) {
         const u64 *src = (const u64 *)l->data;
         u64 *dst = (u64 *)r->data;
-        for (u64 k = 0; k < n; k++, lo += step) dst[k] = src[lo];
+        for (u64 k = 0; k < n; k++, lo = (i64)((u64)lo + (u64)step)) dst[k] = src[lo];
     } else {
         const u8 *src = (const u8 *)l->data;
         u8 *dst = (u8 *)r->data;
-        for (u64 k = 0; k < n; k++, lo += step) dst[k] = src[lo];
+        for (u64 k = 0; k < n; k++, lo = (i64)((u64)lo + (u64)step)) dst[k] = src[lo];
     }
     return r;
 }
@@ -632,7 +632,7 @@ static __attribute__((noinline)) void sift_down_f64(u64 *a, i64 n, i64 i, u64 v)
 #define SIGN64 ((u64)1 << 63)
 
 static inline i128 pack_t2ii(const i64 *p) {
-    return ((i128)p[0] << 64) | (u128)((u64)p[1] ^ SIGN64);
+    return (i128)(((u128)(u64)p[0] << 64) | (u128)((u64)p[1] ^ SIGN64));
 }
 
 static inline void sift_down_t2ii(u64 *a, i64 n, i64 i, u64 v) {

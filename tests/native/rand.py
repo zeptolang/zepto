@@ -545,7 +545,7 @@ class Gen:
             "if o != none and %s { t += %s }" % (guard, b),
             "t += len(o ?? %s)" % {"[int]": "[1, 2]", "str": '"xy"', "{str: int}": '{"k": 1}'}.get(t, "[1]") if t != "%sRec" % self.p else "t += (o ?? %sRec(7)).id" % self.p,
             "t += match o { none => 0, v => %s }" % b.replace("o.", "v.").replace("(o", "(v").replace("len(o)", "len(v)").replace("o[", "v["),
-            "if %s { t += %s }" % (guard, b.replace("o", "o!", 1) if not b.startswith("len(o)") else b.replace("len(o)", "len(o!)", 1)),
+            "if %s { t += %s }" % (guard, b.replace("(o)", "(o!)").replace("o.", "o!.").replace("o[", "o![")),
         ])
         loop = r.choice(["for", "while"])
         e("let %s = (o: %s?) => {" % (f, t))

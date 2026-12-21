@@ -311,8 +311,11 @@ def one_(prog, ctx):
             src = os.path.join(t, "p.zepto"); open(src, "wb").write(open(prog, "rb").read())
         nat = subprocess.run([zepto, "build", "--native", src, "-o", t + "/nat"], capture_output=True, timeout=60, env=natenv())
         if nat.returncode == 4:
-            if os.environ.get("DIFF_LIST"): print("UNSUPPORTED %s: %s" % (prog, nat.stderr.decode().strip()), flush=True)
-            return prog, "unsupported", nat.stderr.decode().strip().removeprefix("native: ").removesuffix(" is not supported yet"), None
+            err = nat.stderr.decode("utf-8", "surrogateescape").strip()
+            if "native: internal error:" in err:
+                return prog, "different", "the native build hit an internal error:\n" + err[:2000], None
+            if os.environ.get("DIFF_LIST"): print("UNSUPPORTED %s: %s" % (prog, err), flush=True)
+            return prog, "unsupported", err.removeprefix("native: ").removesuffix(" is not supported yet"), None
         if nat.returncode == 1:  # the checker: the reference must say the same
             ref = subprocess.run([ctx["ref"], "build", src, "-o", t + "/ref"], capture_output=True, timeout=300)
             if (ref.returncode, ref.stderr) == (1, nat.stderr): return prog, "refused", "", None

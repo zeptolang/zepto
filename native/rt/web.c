@@ -1717,7 +1717,23 @@ static bool flush_conn(i64 idx) {
 }
 
 static void splice_close(Conn *c) {
-    if (c->out.n - c->hold_at < 8 || memcmp(c->out.p + c->hold_at, "HTTP/1.1", 8) != 0) return;
+    if (c->out.n - c->hold_at < 8) return;
+    if (memcmp(c->out.p + c->hold_at, "HTTP/1.0", 8) == 0) {
+        const char *ka = "\r\nConnection: keep-alive\r\n";
+        i64 kn = 26;
+        for (i64 i = c->hold_at; i + 4 <= c->out.n; i++) {
+            if (memcmp(c->out.p + i, "\r\n\r\n", 4) == 0) return;
+            if (i + kn <= c->out.n && memcmp(c->out.p + i, ka, kn) == 0) {
+                Buf nb = {0};
+                buf_add(&nb, c->out.p, i + 2);
+                buf_add(&nb, c->out.p + i + kn, c->out.n - i - kn);
+                c->out = nb;
+                return;
+            }
+        }
+        return;
+    }
+    if (memcmp(c->out.p + c->hold_at, "HTTP/1.1", 8) != 0) return;
     for (i64 i = c->hold_at; i + 4 <= c->out.n; i++)
         if (memcmp(c->out.p + i, "\r\n\r\n", 4) == 0) {
             Buf nb = {0};

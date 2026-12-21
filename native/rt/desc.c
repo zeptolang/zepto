@@ -11,11 +11,12 @@ Str *showInt(i64 v);
 Str *showBool(i64 v);
 
 void buf_add(Buf *b, const u8 *p, i64 n) {
+    if (n <= 0) return;
     if (b->n + n > b->cap) {
         i64 cap = b->cap ? b->cap * 2 : 64;
         while (cap < b->n + n) cap *= 2;
         u8 *q = rt_alloc(cap, ATOMIC);
-        memcpy(q, b->p, b->n);
+        if (b->n) memcpy(q, b->p, b->n);
         b->p = q, b->cap = cap;
     }
     memcpy(b->p + b->n, p, n);

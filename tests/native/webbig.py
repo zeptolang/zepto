@@ -112,6 +112,7 @@ try:
     edges = [
         ("chunked close + bad after 1.25 MB", lambda c: c.sendall(b"POST /names HTTP/1.1\r\nHost: x\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n" + (b"10000\r\n" + b"a" * 65536 + b"\r\n") * 20 + b"ZZZZ\r\n")),
         ("truncated CL 500 KB after 25 KB", lambda c: (c.sendall(b"POST /names HTTP/1.1\r\nHost: x\r\nContent-Length: 500000\r\n\r\n" + b"a" * 25000), c.shutdown(socket.SHUT_WR))),
+        ("HTTP/1.0 keep-alive mid-drain truncated CL 500 KB", lambda c: (c.sendall(b"POST /names HTTP/1.0\r\nHost: x\r\nConnection: keep-alive\r\nContent-Length: 500000\r\n\r\n" + b"a" * 5000), time.sleep(0.05), c.shutdown(socket.SHUT_WR))),
         ("CL 100 MB + 256 KB - 1 (keep-alive)", lambda c: send_exact(c, base + (256 << 10) - 1, False)),
         ("CL 100 MB + 256 KB (close)", lambda c: send_exact(c, base + (256 << 10), False)),
         ("chunked 100 MB + 256 KB (keep-alive)", lambda c: send_exact(c, base + (256 << 10), True)),

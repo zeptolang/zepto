@@ -224,6 +224,9 @@ fn zx_judge(z: Zx, st: ZxStep, res: ZxRes) -> [ZxBad] {
         let v = z.m.invariants[b.0]
         out.append(ZxBad(0, "invariant", f"invariant {b.0}", f"{name} breaks the invariant \"{v.name}\" ({v.at})", [l.strip() for l in b.1 .split("\n")], ""))
     }
+    if "$zxpw$" in res.body {
+        out.append(ZxBad(0, "password", f"hash {st.route}", f"{name} shows the hash of a password", [], ""))
+    }
     if not res.ok() and res.status != 500 {
         for p, was in z.wrote.items() {
             if z.files.get(p) == was or p.endswith(".log") { continue }
@@ -237,9 +240,6 @@ fn zx_judge(z: Zx, st: ZxStep, res: ZxRes) -> [ZxBad] {
             out.append(ZxBad(0, "file", f"file {st.route}", f"{name} answers {res.status}, but a file {what}", [f"{p[:80]}: only changes of tables are undone; check first, then write"], ""))
             break
         }
-    }
-    if "$zxpw$" in res.body {
-        out.append(ZxBad(0, "password", f"hash {st.route}", f"{name} shows the hash of a password", [], ""))
     }
     return out
 }

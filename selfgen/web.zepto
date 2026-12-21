@@ -130,6 +130,9 @@ fn constant_globals(g: NG) -> {str} {
     for m in p.migrates {
         w.block(m.body)
     }
+    for t in p.tests {
+        w.block(t.body)
+    }
     for d in field_defaults(g) {
         w.expr(d)
     }

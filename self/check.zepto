@@ -200,6 +200,7 @@ struct Checker {
     best_calls: {str} = set()  # min and max of several values that the checker made a list of (the type was not known yet)
     route_fns: {str: FnDecl} = {}  # routes, by place: the function of the body, as checked (for the generator)
     migrate_fns: {str: FnDecl} = {}  # migrates, by place: the function of the body, as checked (for the generator)
+    test_fns: {str: FnDecl} = {}  # tests, by place: the function of the body, as checked (for the generator)
     in_row_calls: {str: bool} = {}  # calls of methods on parts of a row, by expr_key: true if it may change the row
     alts: AltNames? = none  # the alternatives of a pattern that are being checked
     fn_values: {str} = set()  # a variant or a built-in used as a function value, by expr_key
@@ -930,6 +931,7 @@ struct Checker {
             seen[t.name] = t.pos
             let f = FnDecl(t.pos, "test", false, [], none, t.body)
             f.t = fn_of(ty_void, [])
+            self.test_fns[pos_key(t.pos)] = f
             self.function(f)
         }
     }

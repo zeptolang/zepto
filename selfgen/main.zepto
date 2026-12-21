@@ -1,16 +1,17 @@
 # The Zepto compiler written in Zepto: self/ (reading and checking), selfgen/ (the checked program
 # becomes the intermediate representation) and selfnative/ (from there to the executable file), one
 # program put together by selfgen/build.sh. The commands:
-#   zc build PATH [-o OUT] [--target linux/arm64|darwin/arm64] [--rt RUNTIME] [--tls TLS]   an executable, as `zepto build --native`
-#   zc emit-ir PATH -o OUT [--target T]          the text of the module, as `zepto build --native --emit-ir OUT`
-#   zc link IR -o OUT [--rt RUNTIME] [--tls TLS] the executable of a text of a module (selfnative)
-#   zc check|typed|tokens|ast|fmt ...            the commands of self/
-#   zc backup DATA DEST | zc repair DATA         copy or repair a service's tables.jsonl
+# zc build PATH [-o OUT] [--target linux/arm64|darwin/arm64] [--rt RUNTIME] [--tls TLS]   an executable, as `zepto build --native`
+# zc test PATH -o OUT [--target linux/arm64|darwin/arm64] [--rt RUNTIME] [--tls TLS]      a test executable, as `zepto test --native`
+# zc emit-ir [--test] PATH -o OUT [--target T] [--rt RUNTIME]                              the text of the module, as `zepto build --native --emit-ir OUT`
+# zc link IR -o OUT [--rt RUNTIME] [--tls TLS]                                             the executable of a text of a module (selfnative)
+# zc check|typed|tokens|ast|fmt ...                                                        the commands of self/
+# zc backup DATA DEST | zc repair DATA                                                     copy or repair a service's tables.jsonl
 # RUNTIME is native/rt/rt_arm64.elf (or ZEPTO_RT); TLS defaults to ZEPTO_TLS or tls_arm64.elf next to RUNTIME;
 # the target is ZEPTO_TARGET or the system it runs on.
 
 fn zc_usage() {
-    eprint("usage: zc build PATH [-o OUT] [--target T] [--rt RUNTIME] [--tls TLS] | zc emit-ir PATH -o OUT [--target T] [--rt RUNTIME] | zc link IR -o OUT [--rt RUNTIME] [--tls TLS] | zc check|typed|tokens|ast|fmt|backup|repair ...")
+    eprint("usage: zc build PATH [-o OUT] [--target T] [--rt RUNTIME] [--tls TLS] | zc test PATH -o OUT [--target T] [--rt RUNTIME] [--tls TLS] | zc emit-ir [--test] PATH -o OUT [--target T] [--rt RUNTIME] | zc link IR -o OUT [--rt RUNTIME] [--tls TLS] | zc check|typed|tokens|ast|fmt|backup|repair ...")
     exit(2)
 }
 
@@ -39,12 +40,13 @@ fn main() {
         return
     }
     if cmd == "backup" or cmd == "repair" { exit(data_command(a)) }
-    if cmd != "build" and cmd != "emit-ir" and cmd != "link" { zc_usage() }
+    if cmd != "build" and cmd != "test" and cmd != "emit-ir" and cmd != "link" { zc_usage() }
     let path = ""
     let out = ""
     let target = host_target()
     let rt_path = env("ZEPTO_RT") ?? "native/rt/rt_arm64.elf"
     let tls_path = ""
+    let testing = cmd == "test"
     let i = 1
     while i < len(a) {
         let x = a[i]
@@ -60,6 +62,9 @@ fn main() {
         } elif x == "--tls" and i + 1 < len(a) {
             tls_path = a[i + 1]
             i += 2
+        } elif x == "--test" and cmd == "emit-ir" {
+            testing = true
+            i += 1
         } elif path == "" {
             path = x
             i += 1
@@ -74,17 +79,18 @@ fn main() {
         write_executable(out, read_ir(read_file(path)), rt, rt_path, tls_path)
         return
     }
-    if cmd == "emit-ir" and out == "" { zc_usage() }
+    if (cmd == "emit-ir" or cmd == "test") and out == "" { zc_usage() }
     let files, dir = load_files(path)
     let found = elsewhere(path)  # its help names `zepto check`; the Go compiler names the command it runs
+    let hint_cmd = if testing { "test" } else { "build" }
     let hint = if dir {
         (name: str) => ""
     } else {
-        (name: str) => found(name).replace("; build the folder: zepto check ", "; build the folder: zepto build ")
+        (name: str) => found(name).replace("; build the folder: zepto check ", f"; build the folder: zepto {hint_cmd} ")
     }
     let res = NCompiled()
     try {
-        res = compile_source(files, dir, hint, rt.syms)
+        res = compile_source(files, dir, hint, rt.syms, testing)
     } catch e {
         if unsupported != "" {
             eprint(f"self: not supported yet: {unsupported}")

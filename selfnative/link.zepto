@@ -12,7 +12,7 @@ struct TlsImage {
 
 # load_tls reads the ELF file of the TLS blob, as loadTLS in native/link.go.
 fn load_tls(img: [int]) -> TlsImage {
-    if len(img) < 64 or img[0] != 0x7f or bytes(img[1:4]) != "ELF" or img[4] != 2 {
+    if len(img) < 64 or img[0] != 0x7f or bytes(img[1:4]) != "ELF" or img[4] != 2 or img[5] != 1 {
         fail("native: the TLS blob is not a 64-bit ELF file")
     }
     let t = TlsImage([], [], 0, 0)
@@ -266,7 +266,9 @@ fn link(p: MachProgram, rt: RtImage, l: MemLayout) -> [int] {
             let pc = l.text + at * 4
             if r.kind == REL_CALL {
                 let d = (target - pc) >> 2
-                if d >= 1 << 25 or d < -(1 << 25) { fail("native: the program is too large for a direct call") }
+                if d >= 1 << 25 or d < - (1 << 25) {
+                    fail("native: the program is too large for a direct call")
+                }
                 text[at] = text[at] | (d & 0x3ffffff)
             } elif r.kind == REL_PAGE {
                 let d = (target >> 12) - (pc >> 12)

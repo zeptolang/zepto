@@ -1,6 +1,6 @@
 # lower is nativeLower of nativegen.go: the whole checked program as a Module, in the same order.
 
-fn lower(c: Checker, files: [Source], rts: {str: int}) -> Module {
+fn lower(c: Checker, files: [Source], rts: {str: int}, testing: bool = false) -> Module {
     let p = c.prog
     let g = NG(c, Module(main_fn="f_main", init_fn="init_globals"), rts)
     for s in p.structs {
@@ -52,7 +52,7 @@ fn lower(c: Checker, files: [Source], rts: {str: int}) -> Module {
     }
     g.start("init_globals", [], ty_void)
     g.f.where_name = "initGlobals"
-    if has_schema {
+    if has_schema and not testing {
         let ip = Ins("addr", new_reg(g.f, 0), sym="program_tables")
         g.emit(ip)
         g.rt("tables_init", none, [ip.dst])
@@ -72,9 +72,7 @@ fn lower(c: Checker, files: [Source], rts: {str: int}) -> Module {
     }
     g.at(Pos(0, 0))
     g.finish()
-    let reach = reachable_fns(g)
     for f in p.fns {
-        if fn_key(f) not in reach and uses_test_builtin(g, f.body) { continue }
         g.function(g.fnames[fn_key(f)], f)
     }
     for s in p.structs {
@@ -95,6 +93,7 @@ fn lower(c: Checker, files: [Source], rts: {str: int}) -> Module {
         let pt = tables_data(g)
         g.m.data_sym["program_tables"] = g.m.data_sym[pt]
     }
+    if testing { lower_tests(g, has_schema) }
     while len(g.later) > 0 {
         let f = g.later[0]
         g.later = g.later[1:]
@@ -160,6 +159,9 @@ fn calls_builtin(g: NG, name: str) -> bool {
     for r in p.routes {
         w.block(r.body)
     }
+    for t in p.tests {
+        w.block(t.body)
+    }
     for d in p.everys {
         w.expr(d.x)
         w.block(d.body)
@@ -176,7 +178,7 @@ fn calls_builtin(g: NG, name: str) -> bool {
 # `zepto` prints them, or the refusal.
 struct NCompiled { m: Module? = none, errors: str = "", status: int = 0 }
 
-fn compile_source(files: [Source], dir: bool, hint: fn(str) -> str, rts: {str: int}) -> NCompiled {
+fn compile_source(files: [Source], dir: bool, hint: fn(str) -> str, rts: {str: int}, testing: bool = false) -> NCompiled {
     let absent: {str} = set()
     let c: Checker? = none
     while true {
@@ -203,9 +205,10 @@ fn compile_source(files: [Source], dir: bool, hint: fn(str) -> str, rts: {str: i
         }
     }
     if len(c!.d.list) > 0 { return NCompiled(errors=c!.d.render(files), status=1) }
+    if not testing { c!.prog.tests = [] }
     gen_refused = ""
     try {
-        return NCompiled(lower(c!, files, rts))
+        return NCompiled(lower(c!, files, rts, testing))
     } catch e {
         if env("ZC_DEBUG") != none { eprint(f"zc: in {gen_func}, line {gen_line}: {e}") }
         if gen_refused != "" {

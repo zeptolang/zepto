@@ -90,9 +90,25 @@ fn argv_of(g: NG, e: Expr) -> [Expr] {
                 return [given(n("port"), g.syn_int(0)), given(n("data"), g.syn_str("")), given(n("max_body"), g.syn_int(1000000)), given(n("host"), g.syn_str("127.0.0.1"))]
             }
             if name == "call" {
-                let body = given(n("body"), g.syn_str(""))
-                let token = given(n("token"), g.syn_str(""))
-                let headers = given(n("headers"), g.mk(MapLit(g.syn_pos(), [], []), map_of(ty_str, ty_str)))
+                let opt: [Expr?] = [none, none, none]
+                for i in range(2, len(a)) {
+                    opt[i - 2] = a[i]
+                }
+                for i, nm in enumerate(["body", "token", "headers"]) {
+                    let na = n(nm)
+                    if na != none { opt[i] = na }
+                }
+                let body = if opt[0] != none and not is_none(opt[0]!) {
+                    opt[0]!
+                } else {
+                    g.syn_str("")
+                }
+                let token = if opt[1] != none { opt[1]! } else { g.syn_str("") }
+                let headers = if opt[2] != none {
+                    opt[2]!
+                } else {
+                    g.mk(MapLit(g.syn_pos(), [], []), map_of(ty_str, ty_str))
+                }
                 return [a[0], a[1], body, token, headers]
             }
             if name == "random_token" {
@@ -272,6 +288,17 @@ fn call_expr(g: NG, e: Expr, t: Type) -> NVal {
                 g.rt("web_serve", none, [a[0].r, a[1].r, a[2].r, a[3].r, ir.dst, ie.dst])
                 return NVal(no_reg, ty_void)
             }
+            if is_id and id_sym == none and id_name == "__fetch" {  # native/rt/fetch.h; the result is a Response as it stands
+                let a = g.operands(argv)
+                use_tls(g.m)
+                let i = Ins("addr", new_reg(g.f, 0), sym="$tls")
+                g.emit(i)
+                g.rt("rt_tls_link", none, [i.dst])
+                return NVal(g.rt("fetch_", t, [a[0].r, a[1].r, a[2].r, a[3].r, a[4].r]), t)
+            }
+            if is_id and id_sym == none and id_name == "call" {
+                return call_route(g, args, named, argv, t)
+            }
             if is_id and id_sym == none and id_name == "send" {
                 let data = g.expr(argv[0])
                 let dt = g.vty(argv[0])
@@ -347,7 +374,7 @@ fn call_expr(g: NG, e: Expr, t: Type) -> NVal {
 # to_str converts a value to text the way print does (gen.str).
 fn to_str(g: NG, v: NVal) -> int {
     let t = prune(v.t)
-    if t.k == KStr { return v.r }
+    if t.k == KStr or t.k == KHtml { return v.r }
     if t.k == KInt { return g.rt("showInt", ty_str, [v.r]) }
     if t.k == KFloat { return g.rt("showFloat", ty_str, [v.r]) }
     if t.k == KBool { return g.rt("showBool", ty_str, [v.r]) }

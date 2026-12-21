@@ -8,13 +8,7 @@ let macho_page = 0x4000
 let macho_head = 0x400  # room for the header and the load commands; the code follows
 let macho_id = "zepto-program"  # the identifier in the signature
 
-struct MachoSect {
-    name: str
-    addr: int
-    size: int
-    off: int
-    flags: int
-}
+struct MachoSect { name: str, addr: int, size: int, off: int, flags: int }
 
 # MachoCmds collects load commands.
 struct MachoCmds {
@@ -116,10 +110,19 @@ fn build_macho(p: MachProgram, rt: RtImage, tls_img: TlsImage? = none) -> [int] 
     let m = p.m
     let text_size = len(p.text) * 4
     # The runtime's adrp instructions need it at the same offset in a 4 KB page as in its image.
+    # If ld placed rt.data on a 64 KB boundary right after rt.text_end, align rt_at to a 16 KB page
+    # so __TEXT and __RTDATA do not share a macOS page.
     let rt_at = align_up(macho_head + text_size, 0x1000)
     let text_end = align_up(rt_at + rt.text_end, macho_page)
     let rt_data = (rt_at + rt.data) & ~(macho_page - 1)
-    if rt_data < text_end { fail("native: the parts of the runtime image are too close for 16 KB pages") }
+    if rt_data < text_end {
+        rt_at = align_up(macho_head + text_size, macho_page)
+        text_end = align_up(rt_at + rt.text_end, macho_page)
+        rt_data = (rt_at + rt.data) & ~(macho_page - 1)
+    }
+    if rt_data < text_end {
+        fail("native: the parts of the runtime image are too close for 16 KB pages")
+    }
     let data = align_up(rt_at + rt.data_end, macho_page)
     let bss = align_up(data + len(m.data), 16)
     let bss_end = bss + align_up(m.bss, 16)
@@ -150,7 +153,7 @@ fn build_macho(p: MachProgram, rt: RtImage, tls_img: TlsImage? = none) -> [int] 
     if m.tls {  # the two words after the address of the blob are bound by dyld: bit 63, and the number of the import
         if not ("$tls" in m.data_sym) { fail("native: TLS module has no $tls symbol") }
         let tls_sym = m.data_sym["$tls"]
-        if tls_sym + 24 > len(d) { fail("native: $tls symbol is too short") }
+        if tls_sym < 0 or tls_sym + 24 > len(d) { fail("native: $tls symbol is too short") }
         imports = ["_dlopen", "_dlsym"]
         for i in range(len(imports)) {
             let off = tls_sym + 8 + 8 * i
@@ -161,10 +164,16 @@ fn build_macho(p: MachProgram, rt: RtImage, tls_img: TlsImage? = none) -> [int] 
     }
     offs = sorted(offs)
     for i, off in enumerate(offs) {
-        if off % 4 != 0 or i > 0 and off == offs[i - 1] { fail("native: misaligned address in the data") }
-        if i == 0 or offs[i - 1] // macho_page != off // macho_page { starts[off // macho_page] = off % macho_page }
+        if off % 4 != 0 or i > 0 and off == offs[i - 1] {
+            fail("native: misaligned address in the data")
+        }
+        if i == 0 or offs[i - 1] // macho_page != off // macho_page {
+            starts[off // macho_page] = off % macho_page
+        }
         let next = 0
-        if i + 1 < len(offs) and offs[i + 1] // macho_page == off // macho_page { next = (offs[i + 1] - off) // 4 }
+        if i + 1 < len(offs) and offs[i + 1] // macho_page == off // macho_page {
+            next = (offs[i + 1] - off) // 4
+        }
         d[off + 6] = d[off + 6] | ((next & 31) << 3)
         d[off + 7] = d[off + 7] | ((next >> 5) & 127)
     }

@@ -942,6 +942,7 @@ fn service_builtin(c: Checker, e: CallX, name: str) -> Type? {
         for i, at in enumerate([ty_str, ty_str, ty_str, map_of(ty_str, ty_str), ty_float]) {
             c.check_to(a[i], at, "an argument of `fetch`")
         }
+        c.call_flags[e.key] = "IC"
         return resp
     }
     if name == "__cookie" or name == "__set_cookie" {

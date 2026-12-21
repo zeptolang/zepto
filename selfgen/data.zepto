@@ -715,7 +715,7 @@ fn assert_stmt(g: NG, x: Expr, msg: Expr?, text: str) {
             structs = 1
         }
     }
-    g.rt("assertFail", none, [g.str(text), m, g.konst(if sides { 1 } else { 0 }), shown[0], shown[1], g.konst(structs)])
+    g.rt("rt_assert_fail", none, [g.str(text), m, g.konst(if sides { 1 } else { 0 }), shown[0], shown[1], g.konst(structs)])
     g.dead()
     g.enter(ok)
 }

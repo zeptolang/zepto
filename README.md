@@ -157,7 +157,7 @@ Best of seven runs, seconds, the same algorithms in three languages (Go 1.27, GC
 | `release/` | the command `zepto`, and how a release is made |
 | [SPEC-ops.md](SPEC-ops.md), [SPEC-python.md](SPEC-python.md) | running a service; known differences from Python |
 
-The files `*.go` and the folder `runtime/` are the first version of the compiler, which was written in Go. Nothing uses it any more, and it will be removed. The files `BIG-*.md` are notes from the work on its successor.
+The files `*.go` and the folder `runtime/` are the first version of the compiler, which was written in Go. Nothing uses it any more, and it will be removed.
 
 The compiler is built by an earlier Zepto. `release/bootstrap.sh` downloads the published one that `release/SEED` names, checks its SHA-256 sum, and builds this source with it, then with the result, until two in a row are the same bytes. It needs Python 3 and patch, on x86-64 also clang and lld:
 

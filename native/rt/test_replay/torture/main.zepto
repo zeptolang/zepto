@@ -94,6 +94,29 @@ route GET "/files/{name}" (name: str(1..20)) -> str {
     return read_file(f"files/{name}")
 }
 
+fn work(n: int) -> int {
+    let x = n
+    for i in range(20000) { x = (x * 31 + i) % 1000003 }
+    return x
+}
+
+route POST "/clock" () -> [int] {          # looks at the clock again and again, with work between
+    let seen: [int] = []
+    for i in range(30) {
+        seen.append(now_ms() % 100000)
+        if i % 3 == 0 { seen.append(work(i)) }
+        if i % 11 == 5 { Tick.add(n=-1, at=now_ms()) }
+        if i % 13 == 7 { seen.append(len(random_token(3))) }
+    }
+    return seen
+}
+
+struct Admin { password: str }
+
+route POST "/limits" (body: Admin) -> str {    # a setting that only looks like a password, and a real one
+    return f"{env("PASSWORD_MIN_LENGTH")} {list("18")} {env("SERVICE_PASSWORD") == body.password}"
+}
+
 every 0.05 {
     hit("tick")
     if hits["tick"] % 5 == 0 { Tick.add(n=hits["tick"], at=now_ms()) }

@@ -1,0 +1,289 @@
+# Adversarial end-to-end test for single-lookup map update fusion (`selfnative/opt.zepto`):
+# compares own ARM64, --release LLVM, LTO, CHECK=1, ZEPTO_NATIVE_OPT=0, and Go 0.2.6.
+
+enum Color { Red, Green, Blue }
+
+struct Box { v: int }
+
+struct Pair { a: int, b: str }
+
+table Bucket { name: str, counts: {str: int} = {} }
+
+fn mutate_grow(m: {int: int}, tag: int) -> int {
+    for i in range(1000, 1060) {
+        m[i] = tag + i
+    }
+    return 11
+}
+
+fn mutate_clear(m: {int: int}) -> int {
+    m.clear()
+    return 7
+}
+
+fn mutate_pop(m: {int: int}, k: int) -> int {
+    if k in m { m.pop(k) }
+    return 13
+}
+
+fn mutate_key(m: {int: int}, k: int) -> int {
+    for i in range(2000, 2040) {
+        m[i] = i
+    }
+    return k + 1
+}
+
+fn run_try_cases(big: int, zero: int, bad_idx: int) {
+    let m: {int: int} = {1: big, 2: 10, 3: -big}
+    let arr = [5, 6]
+
+    # 1. Add overflow on present key -> map untouched.
+    try {
+        m[1] = m.get(1, 0) + big
+        print("fail1")
+    } catch e {
+        print("ovf1", e, m[1], len(m))
+    }
+
+    # 2. Add overflow on absent key -> key NOT inserted.
+    try {
+        m[99] = m.get(99, big) + big
+        print("fail2")
+    } catch e {
+        print("ovf2", e, 99 in m, len(m))
+    }
+
+    # 3. Sub overflow on present key via m[k] -= big -> map untouched.
+    try {
+        m[3] -= big
+        print("fail3")
+    } catch e {
+        print("ovf3", e, m[3], len(m))
+    }
+
+    # 4. Mul overflow on absent key -> key NOT inserted.
+    try {
+        m[98] = m.get(98, big) * 2
+        print("fail4")
+    } catch e {
+        print("ovf4", e, 98 in m, len(m))
+    }
+
+    # 5. Division by zero between get and set -> map untouched.
+    try {
+        m[2] = m.get(2, 0) + 10 // zero
+        print("fail5")
+    } catch e {
+        print("div0", e, m[2], len(m))
+    }
+
+    # 6. Index out of bounds (bound op) between get and set -> map untouched.
+    try {
+        m[2] = m.get(2, 0) + arr[bad_idx]
+        print("fail6")
+    } catch e {
+        print("oob1", e, m[2], len(m))
+    }
+
+    # 7. Bound failure on absent key -> key NOT inserted.
+    try {
+        m[97] = m.get(97, 1) + arr[bad_idx]
+        print("fail7")
+    } catch e {
+        print("oob2", e, 97 in m, len(m))
+    }
+
+    # 8. Missing key on m[k] += 1 -> exact key-not-found error, map untouched.
+    try {
+        m[77] += 1
+        print("fail8")
+    } catch e {
+        print("miss_at", e, 77 in m, len(m))
+    }
+}
+
+fn main() {
+    let lines = read_lines()
+    let seed = int(lines[0])
+    let big = int(lines[1])
+    let zero = int(lines[2])
+    let bad_idx = int(lines[3])
+
+    # Present & absent int keys across empty -> small -> indexed -> tombstones/squeeze -> clear.
+    let mi: {int: int} = {}
+    for i in range(500) {
+        let k = (i * 19 + seed) % 61
+        mi[k] = mi.get(k, seed) + 1
+    }
+    let keys_before = list(mi.keys())
+    for k in keys_before[:10] {
+        mi[k] = mi.get(k, -1) + 5
+        mi[k] += 2
+        mi[k] = mi[k] * 2
+    }
+    print("int_len", len(mi), "order_same", list(mi.keys()) == keys_before)
+    let sum_i = 0
+    for k in mi {
+        sum_i += k * 3 + mi[k]
+    }
+    print("int_sum", sum_i)
+
+    # Tombstones + squeeze + re-insertion.
+    for i in range(0, len(keys_before), 2) {
+        mi.pop(keys_before[i])
+    }
+    for k in keys_before {
+        mi[k] = mi.get(k, -7) + 4
+    }
+    print("after_pop", len(mi), mi[keys_before[0]], mi[keys_before[1]])
+
+    # Clear + fresh updates.
+    mi.clear()
+    mi[seed] = mi.get(seed, 3) + 1
+    mi[seed] = mi.get(seed, 3) + 2
+    mi[seed] += 4
+    print("cleared", mi)
+
+    # String keys (empty, short, medium, long, UTF-8) + int & float values.
+    let ks = ["", "a", "xyz", "12345678", "0123456789abcdef_long_key", "café🚀"]
+    let ms: {str: int} = {}
+    for r in range(3) {
+        for w in ks {
+            ms[w] = ms.get(w, seed) * 2 + len(w) + r
+        }
+    }
+    print("str_map", ms, list(ms.keys()) == ks)
+
+    let msf: {str: float} = {}
+    for w in ks {
+        msf[w] = msf.get(w, 0.25) + 1.5
+        msf[w] = msf.get(w, 0.25) + 0.5
+        msf[w] += 0.75
+    }
+    print("str_float", msf)
+
+    # Bool keys & bool values.
+    let mb: {bool: bool} = {}
+    for _ in range(3) {
+        mb[true] = not mb.get(true, false)
+        mb[false] = not mb.get(false, true)
+    }
+    print("bool_map", mb)
+
+    # Float keys: -0.0 == 0.0, NaN never matches.
+    let mf: {float: int} = {}
+    let n0 = -0.0
+    let p0 = 0.0
+    mf[n0] = mf.get(n0, 0) + 10
+    mf[p0] = mf.get(p0, 0) + 5
+    mf[p0] += 1
+    let nan = float("nan")
+    mf[nan] = mf.get(nan, 100) + 1
+    mf[nan] = mf.get(nan, 200) + 2
+    print("float_key", len(mf), mf[0.0])
+
+    # Tuple keys (WORDS and OTHER) and Enum keys.
+    let mt: {(int, int): int} = {}
+    for i in range(40) {
+        let p = ((i + seed) % 5, i % 4)
+        mt[p] = mt.get(p, 0) + 1
+    }
+    print("tuple_words", len(mt), mt[(0, 0)], mt[(1, 1)])
+
+    let mts: {(int, str): int} = {}
+    for w in ["a", "bb", "a", "ccc", "bb"] {
+        let p = (len(w), w)
+        mts[p] = mts.get(p, 1) * 3 + 1
+    }
+    print("tuple_other", mts)
+
+    let me: {Color: int} = {}
+    for c in [Red, Green, Blue, Red, Blue, Red] {
+        me[c] = me.get(c, seed) + 1
+    }
+    print("enum_key", me[Red], me[Green], me[Blue])
+
+    # List, optional string (promise.valid/maybe), and struct values.
+    let ml: {int: [int]} = {1: [10, 20]}
+    let l1 = ml.get(1, [seed])
+    ml[1] = l1
+    let l2 = ml.get(2, [seed, seed + 1])
+    ml[2] = l2
+    print("list_val", len(l1), len(l2), ml)
+
+    let mo: {int: str?} = {1: "ok"}
+    let o1 = mo.get(1, none)
+    mo[1] = o1
+    let o2 = mo.get(2, none)
+    mo[2] = o2
+    print("opt_val", o1 != none, len(o1!), o2 == none)
+
+    let mp: {int: Pair} = {}
+    let p_def = Pair(seed, "d")
+    mp[1] = mp.get(1, p_def)
+    mp[1] = mp.get(1, Pair(99, "z"))
+    print("struct_val", mp[1].a, mp[1].b)
+
+    # Reassigned k and switched map m in loop + d == k + old value read after store.
+    let ma: {int: int} = {}
+    let mb2: {int: int} = {}
+    let cur = ma
+    let rk = 0
+    let prev_sum = 0
+    for i in range(16) {
+        if i == 8 { cur = mb2 }
+        rk = (i + seed) % 4
+        let old = cur.get(rk, rk)
+        cur[rk] = old + 1
+        prev_sum += old
+    }
+    print("redef", ma, mb2, prev_sum)
+
+    # Long middle (> 16 ops -> 2-diamond path) for both hit and miss.
+    let mlong: {int: int} = {1: seed}
+    for k in [1, 2, 1, 2] {
+        let v = mlong.get(k, seed + 1)
+        let r = v + 1 + 2 + 3 + 4 + 5 + 6 + 7 + 8 + 9 + 10 + 11 + 12 + 13 + 14 + 15 + 16 + 17 + 18 + 19
+        mlong[k] = r
+    }
+    print("long_mid", mlong)
+
+    # Side effects in x (grow/clear/pop m between get and set), in d (before get), in LHS key, and store barrier.
+    let mg: {int: int} = {1: 100}
+    mg[1] = mg.get(1, 0) + mutate_grow(mg, seed)
+    print("se_grow", mg[1], len(mg))
+
+    let mc: {int: int} = {1: 50}
+    mc[1] = mc.get(1, 0) + mutate_clear(mc)
+    print("se_clear", mc)
+
+    let mpop: {int: int} = {1: 40, 2: 80}
+    mpop[1] = mpop.get(1, 0) + mutate_pop(mpop, 1)
+    print("se_pop", mpop)
+
+    let md: {int: int} = {}
+    md[1000] = md.get(1000, mutate_grow(md, seed)) + 1
+    print("se_d", md[1000], len(md))
+
+    let mlhs: {int: int} = {1: 20}
+    mlhs[mutate_key(mlhs, 1)] = mlhs.get(1, 0) + 5
+    print("se_lhs", mlhs[1], mlhs[2], len(mlhs))
+
+    let bx = Box(0)
+    let msb: {int: int} = {1: 10}
+    let old_b = msb.get(1, 0)
+    bx.v = 9
+    msb[1] = old_b + bx.v
+    print("se_store", msb[1], bx.v)
+
+    # Table-row map field mutations (wrapped by table_before / table_after).
+    let row = Bucket.add(name="b1")
+    for w in ["alpha", "beta", "alpha", "gamma", "alpha"] {
+        row.counts[w] = row.counts.get(w, 0) + 1
+    }
+    row.counts["beta"] += 10
+    print("table_row", Bucket.get(row.id)!.counts)
+
+    # Try/catch error cases.
+    run_try_cases(big, zero, bad_idx)
+}

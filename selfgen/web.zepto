@@ -231,10 +231,31 @@ struct ReadCheck {
                     }
                 }
                 Field(_, _, _, _) => { if expr_key(e) in g.c.fn_values { self.ok = false } }
+                FStr(_, _, parts) => {
+                    for q in parts {
+                        if q.x != none { self.shown(q.x!) }
+                    }
+                }
+                _ => {}
+            }
+            match e {
+                Call(_, Ident(p, name), args, _) => {
+                    if name in ["str", "print", "eprint"] and g.sym_at(p, name) == none {
+                        for x in args {
+                            self.shown(x)
+                        }
+                    }
+                }
                 _ => {}
             }
             return self.ok
         })
+    }
+
+    # shown looks at the method `str` that turns the value of x into text (see to_str).
+    fn shown(self, x: Expr) {
+        let m = str_method_of(self.g.vty(x))
+        if m != none { self.visit_fn(m) }
     }
 }
 

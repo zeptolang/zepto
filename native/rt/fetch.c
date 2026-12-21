@@ -897,7 +897,7 @@ typedef struct Inflate {
     u32 bits, nb;
     Buf *out;
     i64 from; // where this member begins in out
-    Huff lit, dist;
+    Huff lit, dist, fixed; // fixed: the codes of blocks that bring none, made for the first of them
 } Inflate;
 
 // The codes for these lengths; false if they do not fill the space exactly (one code of one bit may stand alone).
@@ -1030,14 +1030,15 @@ static i64 inflate(Inflate *z) {
             continue;
         }
         bool fixed = type == 1;
+        Huff *lit = fixed ? &z->fixed : &z->lit;
         if (fixed) {
             u8 len[288];
-            for (i64 i = 0; i < 288; i++) len[i] = i < 144 ? 8 : i < 256 ? 9 : i < 280 ? 7 : 8;
-            huff_make(&z->lit, len, 288);
+            for (i64 i = 0; i < 288 && !lit->max; i++) len[i] = i < 144 ? 8 : i < 256 ? 9 : i < 280 ? 7 : 8;
+            if (!lit->max) huff_make(lit, len, 288); // once: a block may have only ten bits
         } else if ((v = read_codes(z)) < 0) {
             return v;
         }
-        while ((v = huff_read(z, &z->lit)) != 256) {
+        while ((v = huff_read(z, lit)) != 256) {
             if (v < 0) return v;
             if (v < 256) {
                 u8 c = (u8)v;

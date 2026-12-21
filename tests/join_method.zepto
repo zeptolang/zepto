@@ -1,0 +1,45 @@
+# A method of a struct may have the name of a method of str, list or map, and give nothing: a function value that
+# ends in `", ".join(...)` still gives a text.
+struct Room {
+    n: int = 0
+    sep: str = "-"
+    xs: [int] = []
+
+    fn join(self, k: int) {
+        self.n += k
+    }
+
+    fn get(self, k: int) {
+        self.n += 10 * k
+    }
+}
+
+struct Tree {
+    name: str
+    kids: [Tree] = []
+
+    fn str(self) -> str {
+        let list = (ts: [Tree]) => ", ".join([t.str() for t in ts])
+        return self.name + "(" + list(self.kids) + ")"
+    }
+}
+
+fn main() {
+    print(Tree("a", [Tree("b"), Tree("c", [Tree("d")])]))
+    let room = Room()
+    let sep = "+"
+    let m = {"a": 1}
+    let texts = [(xs: [str]) => sep.join(xs), (xs: [str]) => room.sep.join(xs), (xs: [str]) => f"{room.n}".join(xs)]
+    for f in texts {
+        print(f(["x", "y", "z"]) + ".")
+    }
+    let got = (k: str) => m.get(k, 7)
+    print(got("a") + got("b"))
+    let enter = (k: int) => room.join(k)  # these give nothing
+    let look = (k: int) => room.get(k)
+    let add = (k: int) => room.xs.append(k)
+    enter(2)
+    look(3)
+    add(4)
+    print(room.n, room.xs)
+}

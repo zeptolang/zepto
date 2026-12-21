@@ -1731,11 +1731,15 @@ static i64 trailer(const u8 *p, i64 n) {
     while (e <= n && e <= 4096 && memcmp(p + e - 4, "\r\n\r\n", 4)) e++;
     if (e > 4096) return -1;
     if (e > n) return 0;
-    for (i64 i = 0; i < e - 2;) { // header lines: name, colon, value
+    for (i64 i = 0; i < e - 2;) { // header lines: name, colon, value; a line that begins with white space goes on with the value
         i64 k = i;
-        while (p[k] != ':' && p[k] != '\n') k++;
-        if (p[k] != ':' || k == i || !is_tchar(p[i])) return -1;
-        while (p[k] != '\n') k++;
+        if (!i || (p[i] != ' ' && p[i] != '\t')) {
+            if (!is_tchar(p[i])) return -1;
+            while (is_tchar(p[k]) || p[k] == ' ') k++;
+            if (p[k++] != ':') return -1;
+        }
+        for (; p[k] != '\n'; k++)
+            if ((p[k] < ' ' && p[k] != '\t' && !(p[k] == '\r' && p[k + 1] == '\n')) || p[k] == 0x7f) return -1;
         i = k + 1;
     }
     return e;
@@ -1765,7 +1769,7 @@ static i64 chunks(Body *y, const u8 *p, i64 n, i64 limit) {
         } else {
             i64 j = i, e, k = i;
             while (j < n && j - i < 4096 && p[j] != '\n') j++;
-            if (j < n && p[j] != '\n') y->err = true; // too long
+            if (j - i == 4096) y->err = true; // too long
             if (j == n || y->err) break;
             e = j - 1; // the line ends with CR LF, and there is no other CR
             while (k < j && p[k] != '\r') k++;

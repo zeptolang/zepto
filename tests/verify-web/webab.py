@@ -133,15 +133,16 @@ BAD = [b"GET / HTTP/1.1\r\nHost: h\r\n%s\r\n\r\n" % x for x in [b":", b": v", b"
       [x.replace(b"\r\n", b"\n") for x in (b"GET /hdr HTTP/1.1\r\nHost: h\r\nX-A: b\r\n\r\n", b"GET /hdr HTTP/1.1\r\n:\r\n\r\n")]
 
 # chunked bodies as they should not be, and at the limits of net/http: a line of 4,096 bytes, a trailer of 4,096, 16 KB
-# more in lines than in data, 500 header lines, 10,000 parameters
+# more in lines than in data, 500 header lines, 10,000 parameters. For BEFORE = the service built with 0.2.6. Left out
+# is what the native server refuses on purpose: an empty line after the last chunk that ends with LF alone.
 def ext(n): return b"1;" + b"e" * (n - 4) + b"\r\n"          # a size line of n bytes
 CHUNKS = [x + b"0\r\n\r\n" for x in [b"", b"5\r\nhello\r\n", b"5\nhello\r\n", b"5\r\nhello\n", b"5\r\nhelloX\r\n", b"5\r\nhell", b"5 \r\nhello\r\n", b"5\t \r\nhello\r\n", b" 5\r\nhello\r\n", b"5;a=b\r\nhello\r\n",
     b"5 ;a=b\r\nhello\r\n", b"5;a\rb\r\nhello\r\n", b"5;a\r\r\nhello\r\n", b";a\r\nhello\r\n", b"\r\n", b"0x5\r\nhello\r\n", b"+5\r\nhello\r\n", b"-5\r\nhello\r\n", b"5g\r\nhello\r\n", b"A\r\n0123456789\r\n", b"a\r\n0123456789\r\n",
     b"0000000000000005\r\nhello\r\n", b"00000000000000005\r\nhello\r\n", b"7fffffffffffffff\r\nhello\r\n", b"ffffffffffffffff\r\nhello\r\n", b"4000000000000001\r\nhello\r\n", b"5\0\r\nhello\r\n", b"5;\0\xff\r\nhello\r\n"]] + \
     [ext(k) + b"x\r\n0\r\n\r\n" for k in (4000, 4094, 4095, 4096, 4097, 4098, 5000)] + [(ext(k) + b"x\r\n") * m + b"0\r\n\r\n" for k, m in ((4000, 4), (4000, 5), (4000, 6), (19, 3000), (20, 3000), (21, 3000), (30, 900), (30, 1400), (1000, 16), (1000, 17), (1000, 18))] + \
     [b"1\r\nx\r\n" * 3000 + b"0\r\n\r\n", b"1\r\nx\r\n" * 3000 + ext(4000) + b"x\r\n" + ext(4000) + b"x\r\n0\r\n\r\n", b"2000\r\n" + b"d" * 8192 + b"\r\n" + (ext(4000) + b"x\r\n") * 4 + b"0\r\n\r\n"] + \
-    [b"3\r\nabc\r\n" + x for x in [b"0", b"0\r", b"0\r\n", b"0\r\n\r", b"0\n\r\n", b"0\r\n\n", b"0;x\r\n\r\n", b"000\r\n\r\n", b"0\r\nA: b\r\n\r\n", b"0\r\nA: b\r\nB: c\r\n\r\n", b"0\r\nA: b\nB: c\r\n\r\n", b"0\r\nA: b\n\nB: c\r\n\r\n",
-    b"0\r\nA: b\n\r\n\r\n", b"0\r\nA\r\n\r\n", b"0\r\n: b\r\n\r\n", b"0\r\n A: b\r\n\r\n", b"0\r\nA: b\r\n c\r\n\r\n", b"0\r\nA b: c\r\n\r\n", b"0\r\nA\x01: c\r\n\r\n", b"0\r\nA: \x01\r\n\r\n", b"0\r\n\xc3: c\r\n\r\n", b"0\r\nHost: z\r\n\r\n", b"0\r\nContent-Length: 5\r\n\r\n"]] + \
+    [b"3\r\nabc\r\n" + x for x in [b"0", b"0\r", b"0\r\n", b"0\r\n\r", b"0\n\r\n", b"0;x\r\n\r\n", b"000\r\n\r\n", b"0\r\nA: b\r\n\r\n", b"0\r\nA: b\r\nB: c\r\n\r\n", b"0\r\nA: b\nB: c\r\n\r\n",
+    b"0\r\nA\r\n\r\n", b"0\r\n: b\r\n\r\n", b"0\r\n A: b\r\n\r\n", b"0\r\nA: b\r\n c\r\n\r\n", b"0\r\nA b: c\r\n\r\n", b"0\r\nA\x01: c\r\n\r\n", b"0\r\nA: \x01\r\n\r\n", b"0\r\n\xc3: c\r\n\r\n", b"0\r\nHost: z\r\n\r\n", b"0\r\nContent-Length: 5\r\n\r\n"]] + \
     [b"3\r\nabc\r\n0\r\nA: " + b"t" * (k - 7) + b"\r\n\r\n" for k in (4000, 4094, 4095, 4096, 4097, 4098, 4100, 9000)]
 def heads():
     for k in (497, 498, 499, 500, 501, 600):

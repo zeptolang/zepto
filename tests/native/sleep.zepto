@@ -14,8 +14,8 @@ fn main() {
     try_sleep(0.005)
     try_sleep(-0.1)
     try_sleep(-1.0)
-    try_sleep(0.0 / 0.0)
-    try_sleep(1.0 / 0.0)
-    try_sleep(-1.0 / 0.0)
+    try_sleep(float("nan"))
+    try_sleep(float("inf"))
+    try_sleep(float("-inf"))
     try_sleep(1000000001.0)
 }

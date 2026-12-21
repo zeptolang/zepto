@@ -1,0 +1,10 @@
+# A computed route parameter takes a part of the path before its own default (review of a03fcf2).
+fn lim(id: int = 5) -> int { return id * 2 }
+
+fn page_of(page: int = 1, size: int = 20) -> int { return page * size }
+
+route GET "/a/{id}" (n: int = lim) -> int { return n }
+
+route GET "/b/{page}" (from: int = page_of) -> int { return from }
+
+fn main() { serve(port=8000, data="d") }

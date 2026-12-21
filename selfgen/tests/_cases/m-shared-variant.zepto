@@ -1,0 +1,9 @@
+# Two enums with a variant of the same name: the expected type decides which one is meant.
+enum A { X, Y }
+enum B { Z, X }
+
+fn main() {
+    let b: B = X
+    let a: A = X
+    print(b, a, b == B.X, a == A.X)
+}

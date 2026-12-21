@@ -1,0 +1,118 @@
+# The Zepto compiler written in Zepto: self/ (reading and checking), selfgen/ (the checked program
+# becomes the intermediate representation) and selfnative/ (from there to the executable file), one
+# program put together by selfgen/build.sh. The commands:
+#   zc build PATH [-o OUT] [--target linux/arm64|darwin/arm64] [--rt RUNTIME]   an executable, as `zepto build --native`
+#   zc emit-ir PATH -o OUT [--target T]          the text of the module, as `zepto build --native --emit-ir OUT`
+#   zc link IR -o OUT [--rt RUNTIME]             the executable of a text of a module (selfnative)
+#   zc check|typed|tokens|ast|fmt ...            the commands of self/
+# RUNTIME is native/rt/rt_arm64.elf (or ZEPTO_RT); the target is ZEPTO_TARGET or the system it runs on.
+
+fn zc_usage() {
+    eprint("usage: zc build PATH [-o OUT] [--target T] [--rt RUNTIME] | zc emit-ir PATH -o OUT [--target T] [--rt RUNTIME] | zc link IR -o OUT [--rt RUNTIME] | zc check|typed|tokens|ast|fmt ...")
+    exit(2)
+}
+
+fn host_target() -> str {
+    let t = env("ZEPTO_TARGET")
+    if t != none { return t! }
+    if is_dir("/System/Library") { return "darwin/arm64" }  # Zepto cannot ask for the system: macOS has this folder
+    return "linux/arm64"
+}
+
+fn read_runtime(path: str) -> RtImage {
+    try {
+        return load_rt(read_file(path).bytes())
+    } catch e {
+        eprint(f"zc: the runtime {path}: {e}")
+        exit(2)
+    }
+}
+
+fn main() {
+    let a = args()
+    if len(a) == 0 { zc_usage() }
+    let cmd = a[0]
+    if cmd in ["check", "typed", "tokens", "ast", "fmt"] {
+        self_main()
+        return
+    }
+    if cmd != "build" and cmd != "emit-ir" and cmd != "link" { zc_usage() }
+    let path = ""
+    let out = ""
+    let target = host_target()
+    let rt_path = env("ZEPTO_RT") ?? "native/rt/rt_arm64.elf"
+    let i = 1
+    while i < len(a) {
+        let x = a[i]
+        if x == "-o" and i + 1 < len(a) {
+            out = a[i + 1]
+            i += 2
+        } elif x == "--target" and i + 1 < len(a) {
+            target = a[i + 1]
+            i += 2
+        } elif x == "--rt" and i + 1 < len(a) {
+            rt_path = a[i + 1]
+            i += 2
+        } elif path == "" {
+            path = x
+            i += 1
+        } else {
+            zc_usage()
+        }
+    }
+    if path == "" { zc_usage() }
+    let rt = read_runtime(rt_path)
+    if cmd == "link" {
+        if out == "" { zc_usage() }
+        write_executable(out, read_ir(read_file(path)), rt)
+        return
+    }
+    if cmd == "emit-ir" and out == "" { zc_usage() }
+    let files, dir = load_files(path)
+    let found = elsewhere(path)  # its help names `zepto check`; the Go compiler names the command it runs
+    let hint = if dir { (name: str) => "" } else { (name: str) => found(name).replace("; build the folder: zepto check ", "; build the folder: zepto build ") }
+    let res = NCompiled()
+    try {
+        res = compile_source(files, dir, hint, rt.syms)
+    } catch e {
+        if unsupported != "" {
+            eprint(f"self: not supported yet: {unsupported}")
+            exit(3)
+        }
+        fail(e)
+    }
+    if res.errors != "" {
+        eprint(res.errors, end="")
+        exit(res.status)
+    }
+    let m = res.m!
+    m.target = target
+    m.opt = (env("ZEPTO_NATIVE_OPT") ?? "") != "0"
+    if cmd == "emit-ir" {
+        write_file(out, ir_text(m, target))
+        return
+    }
+    if out == "" {
+        if dir {
+            let base = go_base(go_clean(path))
+            out = go_clean(path) + "/" + base
+        } elif path.endswith(".zepto") {
+            out = path[:len(path) - 6]
+        } else {
+            out = path
+        }
+    }
+    # The executable is made from the text, as selfnative reads it: one path for both commands.
+    write_executable(out, read_ir(ir_text(m, target)), rt)
+}
+
+fn write_executable(out: str, m: Module, rt: RtImage) {
+    try {
+        let bin = build(m, rt)
+        write_file(out, bytes(bin))
+        make_executable(out)
+    } catch e {
+        eprint(e)
+        exit(1)
+    }
+}

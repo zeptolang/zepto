@@ -1,0 +1,13 @@
+# Response(page): the page itself is the body, not the empty text the checker binds in its place; the type
+# of a page is added. Also with body=, with a type of its own, and with a str.
+fn page(n: int) -> Html { return html"<p>{n}</p>" }
+
+route GET "/a" -> Response { return Response(page(1)) }
+
+route GET "/b" -> Response { return Response(body=page(2), status=201) }
+
+route GET "/c" -> Response { return Response(page(3), 200, "text/plain") }
+
+route GET "/d" -> Response { return Response("plain") }
+
+fn main() { serve(port=8000, data="d") }

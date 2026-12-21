@@ -1,0 +1,52 @@
+# Which routes only read (the table of routes): globals that change or not, functions and methods that
+# change them, a parameter's function, defaults of fields, built-ins that change something, function values.
+let limit = 10
+let names = ["a"]
+let count = 0
+let pair = (1, "x")
+let seen: {str} = set()
+
+struct Item {
+    name: str
+    n: int = 0
+    fn bump(self) -> int { count += 1; return count }
+    fn look(self) -> int { return limit + self.n }
+}
+
+struct Patch {
+    name: str
+    n: int(0..9)
+}
+
+enum E { A(x: int), B }
+
+fn user(req: Request) -> str { return req.header("x-user") ?? "nobody" }
+fn tick() -> int { count += 1; return count }
+fn peek() -> int { return limit * 2 + pair.0 }
+
+route GET "/a" () -> int { return limit }
+route GET "/b" () -> int { return count }
+route GET "/c" () -> int { return tick() }
+route GET "/d" () -> int { return peek() }
+route GET "/e" () -> [str] { return names }
+route GET "/f" (who: str = user) -> str { return who }
+route GET "/g" () -> int { return Item("x").look() }
+route GET "/h" () -> int { return Item("x").bump() }
+route GET "/i" () { print("hi") }
+route GET "/j" () -> [int] { return list(map(abs, [-1, 2])) }
+route GET "/k" () -> E { return A(1) }
+route GET "/l" () -> [E] { return list(map(A, [1, 2])) }
+route GET "/m" () -> bool { return "a" in seen }
+route POST "/n" (body: partial Patch) -> Item {
+    let it = Item("x", 1)
+    body.apply(it)
+    if body.has("n") { it.n += 1 }
+    return it
+}
+route POST "/o" (name: str = body, n: int(1..5)? = body) -> str { return f"{name} {n ?? 0}" }
+route POST "/p" (f: Upload?, note: str = "", k: int) -> str { return f"{note} {k} {if f == none { 0 } else { len(f!.data) }}" }
+route GET "/q/{id}" (id: int(1..100), x: float?, ok: bool = false) -> 201 str { return f"{id} {x ?? 0.5} {ok}" }
+
+fn main() {
+    serve(port=8080, data="data", max_body=1000)
+}

@@ -1,0 +1,6 @@
+# send works only in a program with a route `-> Events`.
+fn tick() { send("x") }
+
+route GET "/a" -> str { return "" }
+
+fn main() { tick() }

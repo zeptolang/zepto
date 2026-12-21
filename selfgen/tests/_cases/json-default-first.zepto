@@ -1,0 +1,6 @@
+struct Cfg { name: str = "anon", port: int = 80, tags: [str] = [] }
+
+fn main() {
+    let c: Cfg = parse_json("{\"port\": 8080}")
+    print(c.name, c.port, c.tags)
+}

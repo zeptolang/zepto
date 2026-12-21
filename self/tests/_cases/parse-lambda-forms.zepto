@@ -1,0 +1,7 @@
+fn main() {
+    let f = (a: int, b) -> int => a + b
+    let g = (x) => { return x }
+    let h = x => {}
+    let k = () => 1
+    let m = x => {"a": x}
+}

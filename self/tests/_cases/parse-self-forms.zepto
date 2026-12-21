@@ -1,0 +1,6 @@
+struct A {
+    x: int
+    fn get(self) -> int { return self.x }
+    fn set(self: A, v: int) { self.x = v }
+    fn self_less(self, self: int) {}
+}

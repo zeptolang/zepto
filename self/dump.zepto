@@ -1,0 +1,440 @@
+# Text forms of tokens and trees, the same as `zepto emit --tokens` and `zepto emit --ast` print.
+
+# quote writes a string in double quotes with \\ \" \n \t \r and \xHH for other control bytes.
+fn quote(s: str) -> str {
+    let out = ["\""]
+    let plain = 0
+    let b = s.bytes()
+    for i in range(len(b)) {
+        let c = b[i]
+        let e = if c == 92 {
+            "\\\\"
+        } elif c == 34 {
+            "\\\""
+        } elif c == 10 {
+            "\\n"
+        } elif c == 9 {
+            "\\t"
+        } elif c == 13 {
+            "\\r"
+        } elif c < 32 or c == 127 {
+            f"\\x{c:02x}"
+        } else {
+            ""
+        }
+        if e != "" {
+            out.append(s[plain:i])
+            out.append(e)
+            plain = i + 1
+        }
+    }
+    out.append(s[plain:])
+    out.append("\"")
+    return "".join(out)
+}
+
+fn ps(p: Pos) -> str {
+    return f"{p.line}:{p.col}"
+}
+
+fn kind_name(k: TokKind) -> str {
+    return match k {
+        TEOF => "eof"
+        TNL => "nl"
+        TIdent => "ident"
+        TKeyword => "keyword"
+        TInt => "int"
+        TFloat => "float"
+        TStr => "str"
+        TFStr => "fstr"
+        TOp => "op"
+        TErr => "err"
+    }
+}
+
+fn line(out: [str], depth: int, text: str) {
+    out.append("  " * depth + text + "\n")
+}
+
+fn dump_tokens(out: [str], toks: [Token], depth: int) {
+    for t in toks {
+        let e = t.err
+        if e != none {
+            line(out, depth, f"error {ps(e.pos)} {quote(e.msg)} {quote(e.help)}")
+            continue
+        }
+        line(out, depth, f"{kind_name(t.kind)} {ps(t.pos)} {ps(t.end)} {t.off} {t.end_off} {quote(t.text)}")
+        if t.kind == TFStr { dump_fparts(out, t.parts, depth + 1) }
+    }
+}
+
+fn dump_fparts(out: [str], parts: [FPart], depth: int) {
+    for p in parts {
+        if not p.hole {
+            line(out, depth, f"lit {quote(p.lit)}")
+            continue
+        }
+        line(out, depth, f"hole {ps(p.pos)} {int(p.has_fmt)}")
+        dump_tokens(out, p.toks, depth + 1)
+        if p.has_fmt {
+            line(out, depth + 1, "spec")
+            dump_fparts(out, p.spec, depth + 2)
+        }
+    }
+}
+
+fn dump_program(out: [str], p: Program) {
+    for x in p.imports {
+        line(out, 0, f"import {ps(x.pos)} {quote(x.path)} {quote(x.name)}")
+    }
+    for f in p.fns {
+        dump_fn(out, f, 0)
+    }
+    for s in p.structs {
+        line(out, 0, f"struct {ps(s.pos)} {s.name} table={int(s.table)} was={quote(s.was)} {ps(s.was_pos)}")
+        for f in s.fields {
+            dump_param(out, f, 1)
+        }
+        for u in s.uniques {
+            line(out, 1, f"unique {ps(u.pos)} " + " ".join([n + " " + ps(p) for n, p in u.cols]))
+        }
+        for m in s.methods {
+            dump_fn(out, m, 1)
+        }
+    }
+    for e in p.enums {
+        line(out, 0, f"enum {ps(e.pos)} {e.name}")
+        for v in e.variants {
+            line(out, 1, f"variant {ps(v.pos)} {v.name}")
+            for f in v.fields {
+                dump_param(out, f, 2)
+            }
+        }
+        for m in e.methods {
+            dump_fn(out, m, 1)
+        }
+    }
+    for t in p.types {
+        line(out, 0, f"type {ps(t.pos)} {t.name}")
+        dump_type(out, t.te, 1)
+    }
+    for l in p.lets {
+        dump_stmt(out, l, 0)
+    }
+    for r in p.routes {
+        line(out, 0, f"route {ps(r.pos)} {r.method} {quote(r.path)} {r.status}")
+        for q in r.params {
+            dump_param(out, q, 1)
+        }
+        dump_type(out, r.ret, 1)
+        dump_block(out, r.body, 1)
+    }
+    for d in p.drops {
+        line(out, 0, f"drop {ps(d.pos)} {d.table} {ps(d.table_pos)} {quote(d.col)} {ps(d.col_pos)}")
+    }
+    for e in p.everys {
+        line(out, 0, f"every {ps(e.pos)}")
+        dump_expr(out, e.x, 1)
+        dump_block(out, e.body, 1)
+    }
+    for t in p.tests {
+        line(out, 0, f"test {ps(t.pos)} {quote(t.name)}")
+        dump_block(out, t.body, 1)
+    }
+    for m in p.migrates {
+        line(out, 0, f"migrate {ps(m.pos)} {quote(m.name)} {ps(m.name_pos)}")
+        if m.row == none {
+            line(out, 1, "-")
+        } else {
+            dump_param(out, m.row!, 1)
+        }
+        if m.old == none {
+            line(out, 1, "-")
+        } else {
+            dump_param(out, m.old, 1)
+        }
+        dump_block(out, m.body, 1)
+    }
+}
+
+fn dump_fn(out: [str], f: FnDecl, depth: int) {
+    line(out, depth, f"fn {ps(f.pos)} {f.name} self={int(f.has_self)}")
+    for q in f.params {
+        dump_param(out, q, depth + 1)
+    }
+    dump_type(out, f.ret, depth + 1)
+    dump_block(out, f.body, depth + 1)
+}
+
+fn dump_param(out: [str], q: Param, depth: int) {
+    line(out, depth, f"param {ps(q.pos)} {quote(q.name)} unique={int(q.unique)} was={quote(q.was)} {ps(q.was_pos)} ref={quote(q.ref)} {ps(q.ref_pos)} cascade={int(q.cascade)}")
+    dump_type(out, q.te, depth + 1)
+    dump_expr(out, q.def, depth + 1)
+}
+
+fn dump_type(out: [str], te: TypeExpr?, depth: int) {
+    if te == none {
+        line(out, depth, "-")
+        return
+    }
+    match te {
+        NameT(p, name) => line(out, depth, f"tname {ps(p)} {name}")
+        GenT(p, kind, args) => {
+            line(out, depth, f"tgen {ps(p)} {kind}")
+            for a in args {
+                dump_type(out, a, depth + 1)
+            }
+        }
+        FnT(p, params, ret) => {
+            line(out, depth, f"tfn {ps(p)}")
+            for a in params {
+                dump_type(out, a, depth + 1)
+            }
+            dump_type(out, ret, depth + 1)
+        }
+        RuleT(p, base, lo, hi, pattern, format, values) => {
+            let vals = " ".join([quote(v) for v in values])
+            line(out, depth, f"trule {ps(p)} {quote(lo)} {quote(hi)} {quote(pattern)} {quote(format)} [{vals}]")
+            dump_type(out, base, depth + 1)
+        }
+        PartialT(p, of) => {
+            line(out, depth, f"tpartial {ps(p)}")
+            dump_type(out, of, depth + 1)
+        }
+    }
+}
+
+fn dump_block(out: [str], b: Block?, depth: int) {
+    if b == none {
+        line(out, depth, "-")
+        return
+    }
+    line(out, depth, f"block {ps(b.pos)} {ps(b.end)}")
+    for s in b.stmts {
+        dump_stmt(out, s, depth + 1)
+    }
+}
+
+fn dump_let_pat(out: [str], q: LetPat, depth: int) {
+    line(out, depth, f"letpat {ps(q.pos)} {quote(q.name)} {len(q.subs)}")
+    for s in q.subs {
+        dump_let_pat(out, s, depth + 1)
+    }
+}
+
+fn dump_stmt(out: [str], s: Stmt, depth: int) {
+    let d = depth + 1
+    match s {
+        LetS(p, pat, te, x) => {
+            line(out, depth, f"let {ps(p)}")
+            dump_let_pat(out, pat, d)
+            dump_type(out, te, d)
+            dump_expr(out, x, d)
+        }
+        AssignS(p, targets, op, x) => {
+            line(out, depth, f"assign {ps(p)} {quote(op)} {len(targets)}")
+            for t in targets {
+                dump_expr(out, t, d)
+            }
+            dump_expr(out, x, d)
+        }
+        ExprS(p, x) => {
+            line(out, depth, f"do {ps(p)}")
+            dump_expr(out, x, d)
+        }
+        WhileS(p, cond, body) => {
+            line(out, depth, f"while {ps(p)}")
+            dump_expr(out, cond, d)
+            dump_block(out, body, d)
+        }
+        ForS(p, pat, source, body) => {
+            line(out, depth, f"for {ps(p)}")
+            dump_let_pat(out, pat, d)
+            dump_expr(out, source, d)
+            dump_block(out, body, d)
+        }
+        ReturnS(p, x) => {
+            line(out, depth, f"return {ps(p)}")
+            dump_expr(out, x, d)
+        }
+        BreakS(p) => line(out, depth, f"break {ps(p)}")
+        ContinueS(p) => line(out, depth, f"continue {ps(p)}")
+        TryS(p, body, name, handler) => {
+            line(out, depth, f"try {ps(p)} {quote(name)}")
+            dump_block(out, body, d)
+            dump_block(out, handler, d)
+        }
+        BlockS(p, b) => {
+            line(out, depth, f"plain {ps(p)}")
+            dump_block(out, b, d)
+        }
+        FnS(p, f) => {
+            line(out, depth, f"local {ps(p)}")
+            dump_fn(out, f, d)
+        }
+        AssertS(p, x, msg, call, text) => {
+            line(out, depth, f"assert {ps(p)} {quote(text)}")
+            dump_expr(out, x, d)
+            dump_expr(out, msg, d)
+            if call == none {
+                line(out, d, "-")
+            } else {
+                dump_stmt(out, call, d)
+            }
+        }
+    }
+}
+
+fn dump_exprs(out: [str], xs: [Expr], depth: int) {
+    for x in xs {
+        dump_expr(out, x, depth)
+    }
+}
+
+fn dump_expr(out: [str], e: Expr?, depth: int) {
+    if e == none {
+        line(out, depth, "-")
+        return
+    }
+    let d = depth + 1
+    match e {
+        IntLit(p, v) => line(out, depth, f"int {ps(p)} {v}")
+        FloatLit(p, text) => line(out, depth, f"float {ps(p)} {text}")
+        StrLit(p, v) => line(out, depth, f"str {ps(p)} {quote(v)}")
+        BoolLit(p, v) => line(out, depth, f"bool {ps(p)} {v}")
+        NoneLit(p) => line(out, depth, f"none {ps(p)}")
+        FStr(p, html, parts) => {
+            line(out, depth, f"fstr {ps(p)} html={int(html)}")
+            dump_fmt_parts(out, parts, d)
+        }
+        Ident(p, name) => line(out, depth, f"name {ps(p)} {name}")
+        ListLit(p, xs) => {
+            line(out, depth, f"list {ps(p)} {len(xs)}")
+            dump_exprs(out, xs, d)
+        }
+        TupleLit(p, xs) => {
+            line(out, depth, f"tuple {ps(p)} {len(xs)}")
+            dump_exprs(out, xs, d)
+        }
+        SetLit(p, xs) => {
+            line(out, depth, f"set {ps(p)} {len(xs)}")
+            dump_exprs(out, xs, d)
+        }
+        MapLit(p, keys, vals) => {
+            line(out, depth, f"map {ps(p)} {len(keys)}")
+            for i in range(len(keys)) {
+                dump_expr(out, keys[i], d)
+                dump_expr(out, vals[i], d)
+            }
+        }
+        Unary(p, op, x) => {
+            line(out, depth, f"unary {ps(p)} {op}")
+            dump_expr(out, x, d)
+        }
+        Binary(p, op, l, r) => {
+            line(out, depth, f"binary {ps(p)} {op}")
+            dump_expr(out, l, d)
+            dump_expr(out, r, d)
+        }
+        Logic(p, op, l, r) => {
+            line(out, depth, f"logic {ps(p)} {op}")
+            dump_expr(out, l, d)
+            dump_expr(out, r, d)
+        }
+        Compare(p, xs, ops) => {
+            line(out, depth, f"compare {ps(p)} {quote(",".join(ops))}")
+            dump_exprs(out, xs, d)
+        }
+        Coalesce(p, x, dflt) => {
+            line(out, depth, f"coalesce {ps(p)}")
+            dump_expr(out, x, d)
+            dump_expr(out, dflt, d)
+        }
+        Unwrap(p, x) => {
+            line(out, depth, f"unwrap {ps(p)}")
+            dump_expr(out, x, d)
+        }
+        Index(p, x, i) => {
+            line(out, depth, f"index {ps(p)}")
+            dump_expr(out, x, d)
+            dump_expr(out, i, d)
+        }
+        Slice(p, x, a, b, step) => {
+            line(out, depth, f"slice {ps(p)}")
+            dump_expr(out, x, d)
+            dump_expr(out, a, d)
+            dump_expr(out, b, d)
+            dump_expr(out, step, d)
+        }
+        Field(p, x, name, np) => {
+            line(out, depth, f"field {ps(p)} {name} {ps(np)}")
+            dump_expr(out, x, d)
+        }
+        Call(p, callee, args, named) => {
+            line(out, depth, f"call {ps(p)} {len(args)} {len(named)}")
+            dump_expr(out, callee, d)
+            dump_exprs(out, args, d)
+            for n in named {
+                line(out, d, f"named {ps(n.pos)} {n.name}")
+                dump_expr(out, n.x, d + 1)
+            }
+        }
+        Lambda(p, params, ret, body) => {
+            line(out, depth, f"lambda {ps(p)} {len(params)}")
+            for q in params {
+                dump_param(out, q, d)
+            }
+            dump_type(out, ret, d)
+            dump_block(out, body, d)
+        }
+        If(p, cond, then, els) => {
+            line(out, depth, f"if {ps(p)}")
+            dump_expr(out, cond, d)
+            dump_block(out, then, d)
+            dump_block(out, els, d)
+        }
+        Match(p, x, arms) => {
+            line(out, depth, f"match {ps(p)} {len(arms)}")
+            dump_expr(out, x, d)
+            for a in arms {
+                line(out, d, f"arm {ps(a.pos)} {len(a.pats)}")
+                for q in a.pats {
+                    dump_pattern(out, q, d + 1)
+                }
+                dump_expr(out, a.guard, d + 1)
+                dump_block(out, a.body, d + 1)
+            }
+        }
+        Comp(p, kind, key, val, clauses) => {
+            line(out, depth, f"comp {ps(p)} {kind} {len(clauses)}")
+            dump_expr(out, key, d)
+            dump_expr(out, val, d)
+            for c in clauses {
+                line(out, d, f"clause {len(c.ifs)}")
+                dump_let_pat(out, c.names, d + 1)
+                dump_expr(out, c.source, d + 1)
+                dump_exprs(out, c.ifs, d + 1)
+            }
+        }
+    }
+}
+
+fn dump_fmt_parts(out: [str], parts: [FmtPart], depth: int) {
+    for p in parts {
+        if p.x == none {
+            line(out, depth, f"lit {quote(p.lit)}")
+            continue
+        }
+        line(out, depth, f"hole {int(p.fmt)} {len(p.spec)}")
+        dump_expr(out, p.x, depth + 1)
+        dump_fmt_parts(out, p.spec, depth + 1)
+    }
+}
+
+fn dump_pattern(out: [str], q: Pattern, depth: int) {
+    line(out, depth, f"pat {ps(q.pos)} {q.kind} {quote(q.name)} {quote(q.enum_name)} parens={int(q.parens)} {len(q.subs)}")
+    for s in q.subs {
+        dump_pattern(out, s, depth + 1)
+    }
+    if q.kind == "lit" { dump_expr(out, q.lit, depth + 1) }
+}

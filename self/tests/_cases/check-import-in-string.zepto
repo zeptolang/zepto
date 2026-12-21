@@ -1,0 +1,6 @@
+fn main() {
+    let s = """
+import go "net/http"
+"""
+    print(s + 1)
+}

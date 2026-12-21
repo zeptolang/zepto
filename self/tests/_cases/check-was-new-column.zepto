@@ -1,0 +1,7 @@
+# A renamed column can leave its old name to a new column (0.2.1).
+table Ticket {
+    old_number: int? was number
+    number: str = ""
+}
+
+fn main() { print(len(Ticket.all())) }

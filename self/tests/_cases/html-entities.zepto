@@ -1,0 +1,22 @@
+route GET "/p" (q: str = "") -> Html {
+    let p0 = html"<a href=\"x&hyphen;y:{q}\">x</a>"
+    let p1 = html"<a href=\"x&dash;y:{q}\">x</a>"
+    let p2 = html"<a href=\"x&#128;y:{q}\">x</a>"
+    let p3 = html"<a href=\"x&#150;y:{q}\">x</a>"
+    let p4 = html"<a href=\"x&#99999999999999999999999;y:{q}\">x</a>"
+    let p5 = html"<a href=\"x&#x110000;y:{q}\">x</a>"
+    let p6 = html"<a href=\"x&#0;y:{q}\">x</a>"
+    let p7 = html"<a href=\"x&#xD800;y:{q}\">x</a>"
+    let p8 = html"<a href=\"x&#58y:{q}\">x</a>"
+    let p9 = html"<a href=\"x&colony:{q}\">x</a>"
+    let p10 = html"<a href=\"x&notit;y:{q}\">x</a>"
+    let p11 = html"<a href=\"x&ampy:{q}\">x</a>"
+    let p12 = html"<a href=\"x&#5x;y:{q}\">x</a>"
+    let p13 = html"<a href=\"x&#;y:{q}\">x</a>"
+    let p14 = html"<a href=\"x&ampx:y:{q}\">x</a>"
+    return p0
+}
+
+fn main() {
+    serve(port=8000, data="d")
+}

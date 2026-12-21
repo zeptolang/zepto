@@ -1,0 +1,24 @@
+enum Kind { Bug, Feature(points: int), Pair(int, str) }
+struct Addr { city: str, zip: str = "" }
+struct OldTask { minutes: float, note: str = '' }
+table Task   was Todo {
+    title: str(1..80) unique   was name
+    seconds: int
+    kind: Kind = Bug
+    where: Addr?
+    tags: {str} = {}
+    extra: {str: Json} = {}
+    pair: (int, [float])?   was old_pair
+}
+table Comment { task_id: int, text: str }
+drop   Task.notes
+drop Legacy
+migrate   'minutes to seconds'(row: Task, old: OldTask,) {
+    # minutes became seconds
+    row.seconds = round(old.minutes * 60)
+    if old.note != '' { Comment.add(task_id=row.id, text=old.note) }
+    else if row.seconds < 0 { row.delete() }
+}
+migrate "tidy comments" (row: Comment) { row.text = row.text.strip() }
+migrate "accents: é, ☃ and 𝄞" (row: Comment) { row.text = f"{row.text:>10} — {row.task_id}".replace("\t", " ") }
+fn main() {}

@@ -1,0 +1,71 @@
+# Which declaration each name stands for, closures and what they capture, functions as values, and what
+# built-in calls evaluate with the values the checker adds (self typed, zepto emit --typed).
+enum Op { Neg(x: int), Pos(x: int) }
+
+struct Counter {
+    n: int = 0
+
+    fn bump(self, by: int = 1) -> int {
+        self.n += by
+        return self.n
+    }
+}
+
+let x = 10
+let scale = 3
+
+fn counter() -> fn() -> int {
+    let count = 0
+    let step = 2
+    let next = () => {
+        count += step
+        return count
+    }
+    return next
+}
+
+fn outer(a: int) -> int {
+    fn inner(b: int) -> int {
+        return a + b + x
+    }
+    let x = 5  # another x: the global stays outside
+    let twice = (y: int) => inner(y) * scale + x
+    return twice(a)
+}
+
+fn apply(f: fn(int) -> int, v: int) -> int { return f(v) }
+
+fn main() {
+    let c = counter()
+    print(c(), c(), sep=", ", end="!\n")
+    eprint("err")
+    print(outer(1), apply(abs, -3), apply(outer, 2), [Neg(1), Pos(2)].copy() == [], list(map(Neg, [1, 2])))
+    let x = "shadow"
+    print(x, len(x))
+    for i in range(3) {
+        print(i)
+    }
+    for i in range(1, 10, 3) {
+        print(i)
+    }
+    for i, s in enumerate(["a", "b"]) {
+        print(i, s)
+    }
+    for i, s in enumerate(["a"], start=5) {
+        print(i, s)
+    }
+    print(to_json([1, 2]), to_json({"a": 1}, indent=2), int("7f", base=16), random_token(), random_token(8), random_token(length=4))
+    print(sorted([2, 1], reverse=true), min([3, 1], key=v => -v), max([], default=7), min(2, 1), min("b", "a"), max([1.5, 2.5]))
+    let k = Counter()
+    print(k.bump(), k.bump(by=3), pow(2, 3), pow(2, 3, 5), divmod(7, 2), round(2.567, 2))
+    let m = {"a": 1}
+    print(m.get("a", none), m.get("b", 2), sum([1, 2], 10), any([true]), zip([1], ["a"]))
+    let fs: [fn(int) -> Op] = [Neg, Op.Pos]
+    print(fs[0](1) == Op.Neg(1))
+    try {
+        fail("x")
+    } catch e {
+        let show = () => print(e, x)
+        show()
+    }
+}

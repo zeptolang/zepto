@@ -1,0 +1,5 @@
+fn main() {
+    let x = 1 if a else 2 if b else 3
+    let y = [1 if a else 2 for a in xs]
+    f(1 if a else 2)
+}

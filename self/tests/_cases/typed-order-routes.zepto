@@ -1,0 +1,20 @@
+# The order of globals: `call` runs the routes, so what they use comes first; a function value handed to a
+# built-in may use a global too early (review of a03fcf2).
+let answer = call("GET", "/v").body
+let base = compute()
+
+let total = apply_all([inc])
+let later = len("ab")
+
+fn inc(x: int) -> int { return x + later }
+
+fn apply_all(fs: [fn(int) -> int]) -> int { return sum(list(map(fs[0], [1]))) }
+
+fn compute() -> str { return "x" }
+
+route GET "/v" -> str { return base }
+
+fn main() {
+    print(answer, total)
+    serve(port=8000, data="d")
+}

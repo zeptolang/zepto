@@ -1,0 +1,1 @@
+struct A { a: str(1..200), b: str(..5), c: int(1..), d: str("x" | "y"), e: str(date), f: str(datetime)?, g: str(3..20, "[a-z]+"), h: float(-1.5..2.5), i: [str(1..9)](2..10), j: str("a", "b") }

@@ -1,0 +1,8 @@
+# set_cookie alone brings the methods for cookies.
+route GET "/c" -> Response {
+    let r = Response("x")
+    r.set_cookie("a", "b")
+    return r
+}
+
+fn main() { serve(port=8000, data="d") }

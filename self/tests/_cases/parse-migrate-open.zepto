@@ -1,0 +1,5 @@
+table T { x: int }
+
+migrate "fix" row: T { row.x = 1 }
+
+fn main() {}

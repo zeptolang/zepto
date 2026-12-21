@@ -1,0 +1,367 @@
+# Calls (nativegen.go): of functions and methods of the program, of function values, of constructors,
+# and of built-ins, which are translated from the Go code they become in the Go build (builtins.go): the
+# generator in Go parses that code template, so this one writes the same template and parses it too.
+
+# named_arg is the value of a named argument of a call, if it was given.
+fn named_x(named: [NamedArg], name: str) -> Expr? {
+    for a in named {
+        if a.name == name { return a.x }
+    }
+    return none
+}
+
+fn callee_name(callee: Expr) -> str {
+    return match callee {
+        Ident(_, n) => n
+        Field(_, _, n, _) => n
+        _ => ""
+    }
+}
+
+# plain_args are the arguments as the Go checker keeps them: m.get(k, none) is m.get(k), and
+# s.split(sep, maxsplit=n) becomes s.split(sep, n).
+fn plain_args(g: NG, e: Expr) -> [Expr] {
+    match e {
+        Call(_, callee, args, named) => {
+            match callee {
+                Field(_, x, name, _) => {
+                    if len(args) == 2 and is_none(args[1]) and name == "get" and g.vty(x).k == KMap { return args[:1] }
+                    if name == "split" and len(args) == 1 and len(named) == 1 and named[0].name == "maxsplit" and g.vty(x).k == KStr {
+                        return args + [named[0].x]
+                    }
+                }
+                _ => {}
+            }
+            return args
+        }
+        _ => return []
+    }
+}
+
+# argv_of is Call.argv of the Go checker: the arguments in the order of the parameters with the defaults
+# for the program's functions, methods, structs and variants (the receiver first), and for a built-in the
+# operands of its code, with the values the checker adds (sep and end of print, start, reverse, ...).
+fn argv_of(g: NG, e: Expr) -> [Expr] {
+    match e {
+        Call(p, callee, args, named) => {
+            let info = g.c.calls.get(call_key(p, len(args)))
+            let form = call_form(g, e)
+            if form == "program" {
+                if info == none { return plain_args(g, e) }  # a call that alt_value made
+                if info.recv != none { return [info.recv!] + info.argv }
+                return info.argv
+            }
+            let recv: [Expr] = match callee {
+                Field(_, x, _, _) => [x]
+                _ => []
+            }
+            let a = plain_args(g, e)
+            let n = (name: str) => named_x(named, name)
+            let given = (x: Expr?, d: Expr) => if x != none { x! } else { d }
+            if form == "value" { return [callee] + a }
+            if form == "copy" { return recv }
+            if form == "method" {
+                let mname = callee_name(callee)
+                if g.vty(recv[0]).k == KList and mname == "sort" {
+                    let key = n("key")
+                    return recv + [given(n("reverse"), g.syn_bool(false))] + if key != none { [key!] } else { [] }
+                }
+                return recv + a
+            }
+            let name = callee_name(callee)
+            if name == "print" or name == "eprint" {
+                let sep = given(n("sep"), g.syn_str(" "))
+                let end = given(n("end"), g.syn_str("\n"))
+                if len(named) > 0 and named[0].name == "end" { return a + [end, sep] }
+                return a + [sep, end]
+            }
+            if name == "send" { return [a[0], given(n("event"), g.syn_str(""))] }
+            if name == "to_json" or name == "int" or name == "float" or name == "big" {
+                let extra = n(if name == "to_json" { "indent" } else { "base" })
+                return a + if extra != none { [extra!] } else { [] }
+            }
+            if name == "serve" { return [given(n("port"), g.syn_int(0)), given(n("data"), g.syn_str("")), given(n("max_body"), g.syn_int(1000000)), given(n("host"), g.syn_str("127.0.0.1"))] }
+            if name == "random_token" { return [if len(a) > 0 { a[0] } else { given(n("length"), g.syn_int(32)) }] }
+            if name == "len" { return a[:1] }
+            if name == "enumerate" { return [a[0], if len(a) > 1 { a[1] } else { given(n("start"), g.syn_int(0)) }] }
+            if name == "sorted" {
+                let key = n("key")
+                return [a[0], given(n("reverse"), g.syn_bool(false))] + if key != none { [key!] } else { [] }
+            }
+            if name == "min" or name == "max" {
+                let key = n("key")
+                let el = g.tyof(e)
+                if len(a) > 1 and expr_key(e) not in g.c.best_calls { return a }
+                let first = if len(a) == 1 { a[0] } else { g.mk(ListLit(g.syn_pos(), a), list_of(el)) }
+                let d = n("default")
+                return [first] + if d != none { [d!] } else { [] } + if key != none { [key!] } else { [] }
+            }
+            if name == "pow" and len(a) == 2 {
+                pow_convs(g, a, g.tyof(e))
+                return [g.mk(Binary(g.syn_pos(), "**", a[0], a[1]), g.tyof(e))]
+            }
+            return a
+        }
+        _ => return []
+    }
+}
+
+# call_form tells how a call is translated: "program" (a function, method, struct or variant of the
+# program, with argv from the checker), "value", "copy" (of a struct), "method" (of a str, list, map or
+# set) or "builtin".
+fn call_form(g: NG, e: Expr) -> str {
+    match e {
+        Call(p, callee, args, _) => {
+            let info = g.c.calls.get(call_key(p, len(args)))
+            if info != none and info.method != none { return "program" }
+            match callee {
+                Ident(fp, name) => {
+                    let s = g.sym_at(fp, name)
+                    if s != none { return if s.decl != none { "program" } else { "value" } }
+                    if is_builtin(name) and not (is_variant_name(g, name) or struct_named(g, name) != none) { return "builtin" }
+                    if is_variant_name(g, name) or struct_named(g, name) != none { return "program" }
+                    if is_builtin(name) { return "builtin" }
+                }
+                Field(_, x, name, _) => {
+                    match x {
+                        Ident(xp, xname) => {
+                            if g.sym_at(xp, xname) == none {
+                                for en in g.c.prog.enums {
+                                    if en.name == xname { return "program" }
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                    let xt = g.vty(x)
+                    if xt.k == KStr or xt.k == KList or xt.k == KMap or xt.k == KSet { return "method" }
+                    if xt.k == KStruct and name == "copy" and not any([q.name == "copy" for q in xt.sdecl!.fields]) { return "copy" }
+                }
+                _ => {}
+            }
+            return "value"
+        }
+        _ => return "value"
+    }
+}
+
+fn is_variant_name(g: NG, name: str) -> bool {
+    for e in g.c.prog.enums {
+        for v in e.variants {
+            if v.name == name { return true }
+        }
+    }
+    return false
+}
+
+fn struct_named(g: NG, name: str) -> StructDecl? {
+    for s in g.c.prog.structs {
+        if s.name == name { return s }
+    }
+    return none
+}
+
+fn call_expr(g: NG, e: Expr, t: Type) -> NVal {
+    match e {
+        Call(p, callee, args, named) => {
+            let info = g.c.calls.get(call_key(p, len(args)))
+            let argv = g.argv(e)
+            let regs = () => [v.r for v in g.operands(argv)]
+            if info != none and info.method != none {
+                let m = info.method!
+                return NVal(g.call(g.fnames[fn_key(m)], prune(m.t!).ret!, regs()), t)
+            }
+            match callee {
+                Field(_, px, pname, _) => {
+                    if is_partial(g, px) { return partial_call(g, px, pname, args) }  # body.has(...), body.apply(...)
+                }
+                _ => {}
+            }
+            let form = call_form(g, e)
+            if form == "value" {
+                let a = g.operands(argv)
+                return call_fnval(g, a[0].r, a[1:], t)
+            }
+            let id_name = ""
+            let id_sym: Sym? = none
+            let is_id = false
+            match callee {
+                Ident(fp, name) => {
+                    is_id = true
+                    id_name = name
+                    id_sym = g.sym_at(fp, name)
+                }
+                _ => {}
+            }
+            if is_id and id_sym == none and id_name == "parse_json" {
+                let x = g.expr(argv[0])
+                return g.unword(g.rt("json_parse", ty_int, [x.r, g.desc(t)]), t)
+            }
+            if is_id and id_sym == none and id_name == "serve" {  # serve_(port, data, max_body, host) and the routes + everys
+                let a = g.operands(argv)
+                let ir = Ins("addr", new_reg(g.f, 0), sym="routes")
+                g.emit(ir)
+                let ie = Ins("addr", new_reg(g.f, 0), sym="everys")
+                g.emit(ie)
+                g.rt("web_serve", none, [a[0].r, a[1].r, a[2].r, a[3].r, ir.dst, ie.dst])
+                return NVal(no_reg, ty_void)
+            }
+            if is_id and id_sym == none and id_name == "send" {
+                let data = g.expr(argv[0])
+                let dt = g.vty(argv[0])
+                let data_reg = data.r
+                if dt.k != KStr and dt.k != KHtml {
+                    data_reg = g.rt("json_write", ty_str, [g.desc(dt), g.word(data), g.konst(0)])
+                } elif data_reg in g.is_var {
+                    let tmp = new_reg(g.f, 0)
+                    g.mov(tmp, data_reg)
+                    data_reg = tmp
+                }
+                let ev = g.expr(argv[1])
+                g.rt("send_", none, [data_reg, ev.r])
+                return NVal(no_reg, ty_void)
+            }
+            if is_id and id_sym == none and id_name == "to_json" {
+                let a = g.operands(argv)
+                let indent = g.konst(0)  # made also when indent is given, as in Go
+                if len(a) > 1 { indent = a[1].r }
+                return NVal(g.rt("json_write", ty_str, [g.desc(g.vty(argv[0])), g.word(a[0]), indent]), t)
+            }
+            if is_id and id_sym != none and id_sym.decl != none {
+                let d = id_sym.decl!
+                let name = g.fnames.get(fn_key(d))
+                if name != none and fn_key(d) in g.tops { return NVal(g.call(name!, prune(d.t!).ret!, regs()), t) }
+                let a = g.operands(argv)
+                return call_fnval(g, g.expr(callee).r, a, t)
+            }
+            let vo = variant_of(g, e, t)
+            if is_id and id_sym == none and is_builtin(id_name) and vo == none and not (t.k == KStruct and t.sdecl!.name == id_name) {
+                if id_name == "print" or id_name == "eprint" { return print_call(g, argv, named, id_name) }
+                if id_name == "str" { return NVal(to_str(g, g.expr(argv[0])), t) }
+                if (id_name == "list" or id_name == "set") and len(argv) == 0 { return empty_of(g, t) }
+                return template(g, e, id_name, argv, t)
+            }
+            if vo != none {
+                let a = regs()
+                let pr = g.rt("rt_alloc", t, [g.konst(8 * (1 + len(a))), g.konst(0)])
+                g.store(pr, 0, g.konst(variant_index(vo!)))
+                for i, r in enumerate(a) {
+                    g.store(pr, 8 * (i + 1), r)
+                }
+                return NVal(pr, t)
+            }
+            let is_field = match callee {
+                Field(_, _, _, _) => true
+                _ => false
+            }
+            if not is_field and t.k == KStruct {
+                let a = regs()
+                let all_scalar = all([scalar(f.t!) for f in t.sdecl!.fields])
+                let n = 8 * len(a)
+                if n == 0 { n = 8 }
+                let pr = g.rt("rt_alloc", t, [g.konst(n), g.konst(kind_of(all_scalar))])
+                for i, r in enumerate(a) {
+                    g.store(pr, 8 * i, r)
+                }
+                return NVal(pr, t)
+            }
+            if is_field { return template(g, e, callee_name(callee), argv, t) }
+        }
+        _ => {}
+    }
+    fail(refuse("this call"))
+}
+
+# to_str converts a value to text the way print does (gen.str).
+fn to_str(g: NG, v: NVal) -> int {
+    let t = prune(v.t)
+    if t.k == KStr { return v.r }
+    if t.k == KInt { return g.rt("showInt", ty_str, [v.r]) }
+    if t.k == KFloat { return g.rt("showFloat", ty_str, [v.r]) }
+    if t.k == KBool { return g.rt("showBool", ty_str, [v.r]) }
+    if t.k == KBig { return g.rt("showBig", ty_str, [v.r]) }
+    if t.k == KOpt and t.elem().k == KStr { return g.rt("rt_show_optstr", ty_str, [v.r]) }
+    if t.k == KStruct or t.k == KEnum {
+        let ms = if t.k == KStruct { t.sdecl!.methods } else { t.edecl!.methods }
+        for m in ms {
+            if m.name == "str" and m.has_self and len(m.params) == 0 and prune(prune(m.t!).ret!).k == KStr {
+                return g.call(g.fnames[fn_key(m)], ty_str, [v.r])
+            }
+        }
+    }
+    return g.rt("rt_show", ty_str, [g.desc(v.t), g.word(v)])
+}
+
+fn print_call(g: NG, argv: [Expr], named: [NamedArg], name: str) -> NVal {
+    let n = len(argv) - 2
+    let a = g.operands(argv)
+    if len(named) > 0 and named[0].name == "end" {
+        a[n], a[n + 1] = a[n + 1], a[n]
+    }
+    for i in range(n) {
+        let k = prune(a[i].t).k
+        if name == "eprint" or k != KStr and k != KInt and k != KFloat and k != KBool { a[i] = NVal(to_str(g, a[i]), ty_str) }
+    }
+    if name == "eprint" {
+        for i in range(n) {
+            if i > 0 { g.rt("rt_err_str", none, [a[n].r]) }
+            g.rt("rt_err_str", none, [a[i].r])
+        }
+        g.rt("rt_err_str", none, [a[n + 1].r])
+        return NVal(no_reg, ty_void)
+    }
+    for i in range(n) {
+        if i > 0 { g.rt("rt_out_str", none, [a[n].r]) }
+        let k = prune(a[i].t).k
+        let fname = if k == KStr { "rt_out_str" } elif k == KInt { "rt_out_int" } elif k == KFloat { "rt_out_float" } else { "rt_out_bool" }
+        g.rt(fname, none, [a[i].r])
+    }
+    g.rt("rt_out_str", none, [a[n + 1].r])
+    return NVal(no_reg, ty_void)
+}
+
+# alt_value is a variant or a built-in used as a function value (Ident.alt, Field.alt of the Go checker):
+# the function value (a0, a1, ...) => name(a0, a1, ...). Its parts are made here, with places of their own.
+fn alt_value(g: NG, e: Expr, t: Type) -> NVal {
+    let p = e.pos()
+    let name = match e {
+        Ident(_, n) => n
+        Field(_, _, n, _) => n
+        _ => ""
+    }
+    let ft = prune(t)
+    let params: [(str, Type)] = []
+    let args: [Expr] = []
+    for i, at in enumerate(ft.args) {
+        params.append((f" arg{i}", at))
+        args.append(g.mk(Ident(g.syn_pos(), f" arg{i}"), prune(at)))
+    }
+    let ret = prune(ft.ret!)
+    let call = g.mk(Call(g.syn_pos(), g.mk(Ident(g.syn_pos(), name), ft), args, []), ret)
+    let st = if ret.k != KVoid and ret.k != KNever { ReturnS(p, call) } else { ExprS(p, call) }
+    return NVal(closure(g, params, Block(p, p, [st]), ret, []), t)
+}
+
+# fn_sym_id is the id of the variable that holds a function declared inside another.
+fn fn_sym_id(g: NG, f: FnDecl) -> str {
+    let s = g.fn_syms.get(fn_key(f))
+    if s != none { return s.id }
+    return "fn " + fn_key(f)
+}
+
+# pow_convs notes the conversions that the checker of Go puts on the operands of pow(a, b), which it
+# checks as a ** b (self/calls.zepto keeps them apart from the conversions of the call).
+fn pow_convs(g: NG, a: [Expr], t: Type) {
+    for x in a {
+        let k = expr_key(x)
+        if k in g.conv_over { continue }
+        let from = g.vty(x)
+        let cs = (g.c.convs.get(k) ?? []).copy()
+        if from.k == KInt and t.k == KFloat {
+            cs.append(("float", ty_float))
+        } elif from.k == KInt and t.k == KBig {
+            cs.append(("big", ty_big))
+        }
+        g.conv_over[k] = cs
+    }
+}

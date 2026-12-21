@@ -1,0 +1,16 @@
+# A copy of a part of a row in a computed route parameter is given to the next function: it escapes, so the
+# change is not lost.
+table Poll { title: str, tags: [str] }
+
+fn poll_of(id: int) -> Poll { return Poll.get(id) ?? fail(404, "no such poll") }
+
+fn tags_of(poll: Poll) -> [str] { return poll.tags }
+
+fn count_of(tags: [str]) -> int { return len(tags) }
+
+route POST "/p/{id}" (poll: Poll = poll_of, tags: [str] = tags_of, n: int = count_of) -> int {
+    tags.append("x")
+    return n
+}
+
+fn main() { serve(port=8000, data="d") }

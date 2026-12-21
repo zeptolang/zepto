@@ -287,6 +287,7 @@ rec_loop_end	void		nounwind
 rec_opened	void		nounwind
 rec_path_fail	void	ptr,i64	noreturn nounwind
 rec_req	i64	i64,ptr,i64,ptr,i64,i64	nounwind
+rec_salt	void	ptr	nounwind
 rec_sent	void	ptr	nounwind
 rec_serve	ptr	ptr	nounwind
 rec_sha	ptr	ptr,ptr	nounwind

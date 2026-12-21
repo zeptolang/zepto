@@ -1626,7 +1626,8 @@ static Response *fake_answer(Str *url) {
     return r;
 }
 
-Response *fetch_(Str *url, Str *method, Str *body, void *headers, f64 timeout) {
+Response *fetch_(Str *url, Str *method, Str *body, void *headers, f64 timeout, i64 public) {
+    if (public && !in_test) failc("fetch: `public=true` is not ready in this build"); // never without the protection it asks for
     if (rt_fetch_changed && rt_fetch_changed()) failc("fetch must come before the first change to a table: call fetch first, then change rows");
     if (!(timeout > 0)) failc("fetch: the timeout must be more than 0 seconds");
     return in_test ? fake_answer(url) : fetch_now(url, method, body, headers, timeout);

@@ -8,7 +8,7 @@
 #endif
 
 Str *hash_password_(Str *p);
-i64 check_password_(Str *p, Str *hash); // 0 or 1
+i64 check_password_(Str *p, Str *hash); // 0 or 1; without a hash (0) it takes as long as with one and gives 0
 
 // The same work in slices, for a server with one thread: begin, then step until it returns 1 (the
 // job is done), then ask for the result. A job is one block without pointers: whoever keeps it

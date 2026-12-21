@@ -206,8 +206,8 @@ fn add_prelude(prog: Program, text: str) {
 }
 
 let client_prelude = """
-fn fetch(url: str, method: str = "GET", body: str = "", headers: {str: str} = {}, timeout: float = 10.0) -> Response {
-    return __fetch(url, method, body, headers, timeout)
+fn fetch(url: str, method: str = "GET", body: str = "", headers: {str: str} = {}, timeout: float = 10.0, public: bool = false) -> Response {
+    return __fetch(url, method, body, headers, timeout, public)
 }
 fn fake_fetch(prefix: str, response: Response) {
     __fake_fetch(prefix, response.body, response.status, response.type, response.headers)

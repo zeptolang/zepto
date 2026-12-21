@@ -293,7 +293,7 @@ fn call_expr(g: NG, e: Expr, t: Type) -> NVal {
                 let i = Ins("addr", new_reg(g.f, 0), sym="$tls")
                 g.emit(i)
                 g.rt("rt_tls_link", none, [i.dst])
-                return NVal(g.rt("fetch_", t, [a[0].r, a[1].r, a[2].r, a[3].r, a[4].r]), t)
+                return NVal(g.rt("fetch_", t, [a[0].r, a[1].r, a[2].r, a[3].r, a[4].r, a[5].r]), t)
             }
             if is_id and id_sym == none and id_name == "call" {
                 return call_route(g, args, named, argv, t)

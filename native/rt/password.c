@@ -268,7 +268,7 @@ Str *hash_password_(Str *p) {
 }
 
 i64 check_password_(Str *p, Str *hash) {
-    PwJob *j = pw_begin_check(p, hash);
+    PwJob *j = hash ? pw_begin_check(p, hash) : pw_begin_hash(p); // no hash, such as of an unknown user: the same work, and not ok
     pw_step(j, j->left);
     return pw_check(j);
 }

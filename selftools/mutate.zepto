@@ -8,7 +8,7 @@
 # start of the function a jump leads to the copy whose number is switched on (mu_dispatch). Rules of fields and
 # `unique` live in functions and data of their own and are switched off there.
 #
-# The mistakes are those that models make in services (wt/handoff/mutate.md): a missing check of the login or the
+# The mistakes are those that models make in services: a missing check of the login or the
 # owner, a rule or a list of allowed values that is not there, a change that is not stored, a filter left out.
 
 # MuEdit is one way to put a mistake into the copy. at names the node (mu_key), "" for a route as a whole.
@@ -44,6 +44,7 @@ struct MuChange {
     sw: int = 0  # the number that switches it on
     after: [MuChange] = []  # only of interest if these are noticed: they break the same place in a coarser way
     each_route: bool = false  # one mistake for every route that runs the function
+    off: [int] = []  # but not for these: there the condition never holds
     shut: str = ""  # the function that this mistake makes answer 0: the check of a rule
     poke: str = ""  # or the data it changes: "u TABLE COLUMN", "s TABLE SET"
     bad: str = ""  # a value that breaks the rule, for the skeleton
@@ -209,7 +210,6 @@ struct MuTree {
 
 # --- the text of code, for the messages ---
 
-# mu_show writes an expression about as it stands in the source.
 # mu_rank is how tightly the parts of an expression hold together.
 fn mu_rank(e: Expr) -> int {
     return match e {
@@ -223,8 +223,13 @@ fn mu_rank(e: Expr) -> int {
     }
 }
 
+# mu_show writes an expression about as it stands in the source.
 fn mu_show(e: Expr) -> str {
-    let in_it = (x: Expr, rank: int) => if mu_rank(x) < rank { "(" + mu_show(x) + ")" } else { mu_show(x) }
+    let in_it = (x: Expr, rank: int) => if mu_rank(x) < rank {
+        "(" + mu_show(x) + ")"
+    } else {
+        mu_show(x)
+    }
     let both = (l: Expr, op: str, r: Expr) => in_it(l, mu_rank(e)) + " " + op + " " + in_it(r, mu_rank(e) + 1)
     return match e {
         Compare(_, xs, ops) => {
@@ -240,7 +245,11 @@ fn mu_show(e: Expr) -> str {
         Unary(_, op, x) => if op == "not" { "not " + in_it(x, 3) } else { op + in_it(x, 8) }
         Unwrap(_, x) => in_it(x, 9) + "!"
         Index(_, x, i) => mu_show(x) + "[" + mu_show(i) + "]"
-        Slice(_, x, a, b, _) => mu_show(x) + "[" + if a != none { mu_show(a) } else { "" } + ":" + if b != none {
+        Slice(_, x, a, b, _) => mu_show(x) + "[" + if a != none {
+            mu_show(a)
+        } else {
+            ""
+        } + ":" + if b != none {
             mu_show(b) + "]"
         } else {
             "]"
@@ -284,13 +293,7 @@ fn mu_refusal(e: Expr) -> MuRefusal? {
         }
         Call(_, Ident(_, "Response"), args, named) => {
             let s = named_x(named, "status")
-            let v = if s != none {
-                int_lit(s)
-            } elif len(args) > 1 {
-                int_lit(args[1])
-            } else {
-                200
-            }
+            let v = if s != none { int_lit(s) } elif len(args) > 1 { int_lit(args[1]) } else { 200 }
             if v != none and v >= 400 {
                 return MuRefusal(v, if len(args) > 0 { text_of(args[0]) } else { "" }, none)
             }
@@ -298,7 +301,9 @@ fn mu_refusal(e: Expr) -> MuRefusal? {
         Call(_, Ident(_, "redirect"), args, _) => {
             if len(args) > 0 {
                 let to = text_of(args[0])
-                if "login" in to or "signin" in to { return MuRefusal(302, "redirect to " + to, none) }
+                if "login" in to or "signin" in to {
+                    return MuRefusal(302, "redirect to " + to, none)
+                }
             }
         }
         _ => {}
@@ -333,7 +338,11 @@ fn mu_wrong_status(s: int) -> int {
 # mu_unnamed is fail(message) for fail(status, message): the answer 500 of a program that does not expect the case.
 fn mu_unnamed(e: Expr) -> Expr {
     return match e {
-        Call(p, callee, args, named) => if len(args) == 2 { Call(p, callee, args[1:], named) } else { e }
+        Call(p, callee, args, named) => if len(args) == 2 {
+            Call(p, callee, args[1:], named)
+        } else {
+            e
+        }
         _ => e
     }
 }
@@ -445,7 +454,11 @@ struct MuFinder {
         let yes = false
         Walk((s: Stmt) => true, (x: Expr) => {
             match x {
-                Field(_, y, n, _) => { if n in ["id", "role", "roles", "admin", "is_admin", "scopes"] and self.asks(y) { yes = true } }
+                Field(_, y, n, _) => {
+                    if n in ["id", "role", "roles", "admin", "is_admin", "scopes"] and self.asks(y) {
+                        yes = true
+                    }
+                }
                 Call(_, _, args, _) => { if any([self.asks(y) for y in args]) { yes = true } }
                 _ => { if self.is_me(x) { yes = true } }
             }
@@ -483,7 +496,9 @@ struct MuFinder {
             match e {
                 Ident(p, name) => {
                     let s = c.ident_syms.get(pos_key(p))
-                    if s != none and s.name == name and s.decl != none and s.decl!.name in self.tops { self.visit(s.decl!, route) }
+                    if s != none and s.name == name and s.decl != none and s.decl!.name in self.tops {
+                        self.visit(s.decl!, route)
+                    }
                 }
                 Call(p, _, args, _) => {
                     let info = c.calls.get(call_key(p, len(args)))
@@ -565,6 +580,17 @@ struct MuFinder {
         self.out.sort(key=ch => (ch.pos.file, ch.pos.line, ch.pos.col))
     }
 
+    # aside names the code that is not changed because no route and no start of the program runs it.
+    fn aside(self) -> [str] {
+        let missed = (f: FnDecl) => f.name != "main" and not f.prelude and f.pos.file >= 0 and f.pos.line > 0 and fn_key(f) not in self.reach
+        let out = [f.name for f in self.c.prog.fns if missed(f)]
+        for s in self.c.prog.structs {
+            out.extend([s.name + "." + f.name for f in s.methods if missed(f)])
+        }
+        out.extend([f"every (line {d.pos.line})" for d in self.c.prog.everys])
+        return out
+    }
+
     # stores tells whether a piece of code changes tables, by itself or in what it calls.
     fn stores(self, b: Block) -> bool {
         let u = self.use_fn(FnDecl(b.pos, "", false, [], none, b))
@@ -581,7 +607,9 @@ struct MuFinder {
             visit_code(c, h.f, (e: Expr) => {
                 match e {
                     Call(_, Field(_, Ident(_, t), name, _), _, named) => {
-                        if name in ["find", "count", "all"] { finds.add(t + " " + ",".join(sorted([q.name for q in named]))) }
+                        if name in ["find", "count", "all"] {
+                            finds.add(t + " " + ",".join(sorted([q.name for q in named])))
+                        }
                         if name == "add" { adds.add(t) }
                     }
                     _ => {}
@@ -607,7 +635,9 @@ struct MuFinder {
         match s {
             ForS(_, _, _, b) => { if self.stores(b) { self.changed = true } }
             WhileS(_, _, b) => { if self.stores(b) { self.changed = true } }
-            AssignS(_, targets, _, _) => { if root_table(self.c, targets[0]) != "" { self.changed = true } }
+            AssignS(_, targets, _, _) => {
+                if root_table(self.c, targets[0]) != "" { self.changed = true }
+            }
             _ => {}
         }
     }
@@ -623,7 +653,9 @@ struct MuFinder {
                 }
                 match callee {
                     Field(_, on, name, _) => {
-                        if name in ["add", "delete", "apply"] and (table_name_of(self.c, on) != "" or is_table(self.c, mu_name(on))) { self.changed = true }
+                        if name in ["add", "delete", "apply"] and (table_name_of(self.c, on) != "" or is_table(self.c, mu_name(on))) {
+                            self.changed = true
+                        }
                     }
                     _ => {}
                 }
@@ -686,17 +718,17 @@ struct MuFinder {
                         let ch = self.add(s.pos(), [MuEdit(mu_stmt_key(s), mu_level(st), "check", f"the check {mu_code(x)} is missing", mu_want(st, no[0][1]), st, stmt=(y: Stmt) => [], is_stmt=true)])
                         return
                     }
-                    self.gone(s, if stores { 2 } else { 4 }, "call", f"{mu_code(x)} is missing", if stores {
-                        "the rows that it changes are as they should be"
-                    } else {
-                        "what it does can be seen in an answer"
-                    })
+                    self.gone(s, if stores { 2 } else { 4 }, "call", f"{mu_code(x)} is missing", if stores { "the rows that it changes are as they should be" } else { "what it does can be seen in an answer" })
                     return
                 }
                 match callee {
                     Field(_, on, name, _) => {
                         let t = match on {
-                            Ident(ip, n) => if self.c.ident_syms.get(pos_key(ip)) == none and is_table(self.c, n) { n } else { "" }
+                            Ident(ip, n) => if self.c.ident_syms.get(pos_key(ip)) == none and is_table(self.c, n) {
+                                n
+                            } else {
+                                ""
+                            }
                             _ => ""
                         }
                         if t != "" and name == "add" {
@@ -820,8 +852,16 @@ struct MuFinder {
         }
         if no != none {
             if no.status in [401, 403, 404, 302] { self.sense = -1 }
-            let lv = if self.sense != 0 and self.about_me(cond) { 1 } else { mu_level(no.status) }
-            let want = if lv == 1 and no.status == 404 { "somebody who may not see it asks for it and gets 404, as if it were not there" } else { mu_want(no.status, no.msg) }
+            let lv = if self.sense != 0 and self.about_me(cond) or no.status == 400 and self.right(cond) {
+                1
+            } else {
+                mu_level(no.status)
+            }
+            let want = if lv == 1 and no.status in [400, 404] {
+                f"somebody who may not see it asks for it and gets {no.status}, as if it were not there"
+            } else {
+                mu_want(no.status, no.msg)
+            }
             let edits = [self.to_cond(e, lv, "check", f"the check {mu_code(cond)} is missing", want, no.status, never)]
             if no.call != none and no.status != 500 {
                 edits.append(self.to_cond(no.call!, 4, "none", f"answers 500 instead of {no.status} when {mu_code(cond)}", want, no.status, mu_unnamed))
@@ -836,6 +876,7 @@ struct MuFinder {
             }
             let ch = self.add(e.pos(), edits)
             ch.poke = self.told_twice(cond, no.status)
+            ch.off = self.no_matter(cond)
             ch.each_route = (no.status == 403 or lv == 1 and no.status == 404) and self.host.route < 0
             self.guard = [ch]
             self.guard_status = no.status
@@ -843,7 +884,9 @@ struct MuFinder {
             self.dull += 1  # `if token == "" { return none }`: such a login is not found either
         } elif els == none {
             # `if is_admin(u) { return true }` in a function that says what somebody may do: one way it allows too much
-            let says = if not self.allows() or not self.about_me(cond) or len(then.stmts) != 1 { 0 } else {
+            let says = if not self.allows() or not self.about_me(cond) or len(then.stmts) != 1 {
+                0
+            } else {
                 match then.stmts[0] {
                     ReturnS(_, BoolLit(_, true)) => 1
                     ReturnS(_, BoolLit(_, false)) => -1
@@ -873,6 +916,57 @@ struct MuFinder {
             self.guard = [a]
             self.guard_status = 0
         }
+    }
+
+    # right tells whether a condition asks a function what the user who asks may do: `not can_read(me, p)`.
+    fn right(self, cond: Expr) -> bool {
+        return match cond {
+            Unary(_, "not", Call(_, _, args, _)) => any([self.asks(x) for x in args])
+            _ => false
+        }
+    }
+
+    # no_matter gives the routes that leave out a parameter without which the condition never holds: `write` in
+    # `if me.role == "reader" and write { fail(403) }`, where it is `write: bool = false`.
+    fn no_matter(self, cond: Expr) -> [int] {
+        let f = self.host.f
+        if self.host.route >= 0 or self.host.owner != "" { return [] }
+        let parts = [cond]
+        let i = 0
+        while i < len(parts) {
+            match parts[i] {
+                Logic(_, "and", l, r) => parts.extend([l, r])
+                _ => {}
+            }
+            i += 1
+        }
+        let names = [mu_name(x) for x in parts]
+        for j, q in enumerate(f.params) {
+            let off = q.name in names and q.def != none and match q.def! {
+                BoolLit(_, false) => true
+                _ => false
+            }
+            if not off { continue }
+            let given: {int} = set()
+            for h in self.hosts {
+                Walk((s: Stmt) => true, (e: Expr) => {
+                    match e {
+                        Call(_, _, args, named) => {
+                            let g = self.callee(e)
+                            if g != none and fn_key(g) == fn_key(f) and (len(args) > j or named_x(named, q.name) != none) {
+                                for r in h.routes {
+                                    given.add(r)
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                    return true
+                }).block(h.f.body)
+            }
+            if len(given) > 0 { return [r for r in self.host.routes if r not in given] }
+        }
+        return []
     }
 
     # there tells whether a row must be there: the column names a row, and such rows are never deleted.
@@ -1013,7 +1107,11 @@ struct MuFinder {
                 for side, left in sides {
                     self.skip.add(mu_key(side))
                     if own(side) { continue }
-                    let lv = if len(self.guard) > 0 and self.guard_status != 0 { mu_level(self.guard_status) } else { 4 }
+                    let lv = if len(self.guard) > 0 and self.guard_status != 0 {
+                        mu_level(self.guard_status)
+                    } else {
+                        4
+                    }
                     let more = self.sense > 0 and op == "and" or self.sense < 0 and op == "or"  # it allows more
                     if self.sense != 0 and not more { lv = 4 }
                     if self.about_me(side) and (more or self.sense == 0 and op == "and") { lv = 1 }
@@ -1035,7 +1133,7 @@ struct MuFinder {
                             self.dull += 1
                             continue
                         }
-                        self.add(p, [self.to_cond(e, 4, "bound", f"`{to}` instead of `{op}` in {mu_code(e)}", f"the case in which {mu_code(xs[i])} is exactly {mu_code(xs[i + 1])}", 0, (x: Expr) => {
+                        self.add(p, [self.to_cond(e, 4, "bound", f"`{to}` instead of `{op}` {if len(ops) > 1 { f"between {mu_code(xs[i])} and {mu_code(xs[i + 1])} " } else { "" }}in {mu_code(e)}", f"the case in which {mu_code(xs[i])} is exactly {mu_code(xs[i + 1])}", 0, (x: Expr) => {
                             return match x {
                                 Compare(cp, ys, os) => Compare(cp, ys, os[:i] + [to] + os[i + 1:])
                                 _ => x
@@ -1068,7 +1166,7 @@ struct MuFinder {
                 }
                 if no != none {
                     if no.status != 500 {
-                        let ch = self.add(p, [self.to_cond(e, if no.status in [401, 403] { 4 } else { 4 }, "none", f"answers 500 instead of {no.status} when {mu_code(x)} is none", mu_want(no.status, no.msg), no.status, (y: Expr) => {
+                        let ch = self.add(p, [self.to_cond(e, 4, "none", f"answers 500 instead of {no.status} when {mu_code(x)} is none", mu_want(no.status, no.msg), no.status, (y: Expr) => {
                             return match y {
                                 Coalesce(cp, cx, _) => Unwrap(cp, cx)
                                 _ => y
@@ -1097,13 +1195,11 @@ struct MuFinder {
                     for j, cond in enumerate(cl.ifs) {
                         self.skip.add(mu_key(cond))
                         let me = self.about_me(cond)
-                        self.add(cond.pos(), [self.to_cond(e, if me { 1 } else { 4 }, "filter", f"the filter {mu_code(cond)} is missing", if me {
-                            "somebody else has such rows too, and they do not show"
-                        } else {
-                            "there is also an entry that must not show"
-                        }, 0, (x: Expr) => {
+                        self.add(cond.pos(), [self.to_cond(e, if me { 1 } else { 4 }, "filter", f"the filter {mu_code(cond)} is missing", if me { "somebody else has such rows too, and they do not show" } else { "there is also an entry that must not show" }, 0, (x: Expr) => {
                             match x {
-                                Comp(_, _, _, _, cs) => { cs[k].ifs = cs[k].ifs[:j] + cs[k].ifs[j + 1:] }
+                                Comp(_, _, _, _, cs) => {
+                                    cs[k].ifs = cs[k].ifs[:j] + cs[k].ifs[j + 1:]
+                                }
                                 _ => {}
                             }
                             return x
@@ -1168,7 +1264,10 @@ struct MuFinder {
         }
         return id and match from {
             Call(_, Field(_, Ident(_, t), "all", _), _, _) => is_table(self.c, t)
-            Comp(_, _, _, _, cl) => is_table(self.c, mu_name(cl[0].source))
+            Comp(_, _, _, _, cl) => match cl[0].source {
+                Call(_, Field(_, Ident(_, t), "all", _), _, _) => is_table(self.c, t)
+                _ => is_table(self.c, mu_name(cl[0].source))
+            }
             _ => false
         }
     }
@@ -1180,11 +1279,7 @@ struct MuFinder {
                     if len(named) >= 2 or len(named) == 1 and name != "find" {
                         for i, q in enumerate(named) {
                             let me = self.is_me(q.x)
-                            self.add(q.pos, [self.to_cond(e, if me { 1 } else { 4 }, "filter", f"{mu_code(e)} does not look at `{q.name}`", if me {
-                                f"somebody else has rows of {t} too"
-                            } else {
-                                f"there are rows of {t} with another `{q.name}`"
-                            }, 0, (x: Expr) => {
+                            self.add(q.pos, [self.to_cond(e, if me { 1 } else { 4 }, "filter", f"{mu_code(e)} does not look at `{q.name}`", if me { f"somebody else has rows of {t} too" } else { f"there are rows of {t} with another `{q.name}`" }, 0, (x: Expr) => {
                                 return match x {
                                     Call(cp, cc, ca, cn) => Call(cp, cc, ca, cn[:i] + cn[i + 1:])
                                     _ => x
@@ -1300,11 +1395,7 @@ struct MuFinder {
                     continue
                 }
                 let msg = [x[1] for x in no if x[0] == st][0]
-                self.add(q.pos, [MuEdit("", mu_level(st), "check", if login and st == 401 {
-                    f"anybody may do it: `{q.name}` = `{q.call_fn!.name}` is missing"
-                } else {
-                    f"the check `{q.name}` = `{q.call_fn!.name}` is missing"
-                }, mu_want(st, msg), st, route=(x: RouteDecl, p: Program) => {
+                self.add(q.pos, [MuEdit("", mu_level(st), "check", if login and st == 401 { f"anybody may do it: `{q.name}` = `{q.call_fn!.name}` is missing" } else { f"the check `{q.name}` = `{q.call_fn!.name}` is missing" }, mu_want(st, msg), st, route=(x: RouteDecl, p: Program) => {
                     x.params = x.params[:i] + x.params[i + 1:]
                 })])
             }
@@ -1324,7 +1415,9 @@ struct MuFinder {
             }
         }
         if r.status != 0 and r.status != 200 {
-            self.add(r.pos, [MuEdit("", 5, "status", f"answers {if r.ret == none { 204 } else { 200 }} instead of {r.status}", f"the status is {r.status}", r.status, route=(x: RouteDecl, p: Program) => { x.status = 0 })])
+            self.add(r.pos, [MuEdit("", 5, "status", f"answers {if r.ret == none { 204 } else { 200 }} instead of {r.status}", f"the status is {r.status}", r.status, route=(x: RouteDecl, p: Program) => {
+                x.status = 0
+            })])
         }
     }
 
@@ -1364,7 +1457,9 @@ struct MuFinder {
         for t, s in enumerate(c.prog.structs) {
             if s.pos.line == 0 { continue }
             let routes = read.get(s.name) ?? []
-            if s.table { routes = [i for i, r in enumerate(c.prog.routes) if s.name in self.use_fn(c.route_fns[pos_key(r.pos)]).adds] }
+            if s.table {
+                routes = [i for i, r in enumerate(c.prog.routes) if s.name in self.use_fn(c.route_fns[pos_key(r.pos)]).adds]
+            }
             if not s.table and len(routes) == 0 { continue }
             self.host = MuHost(s.name, "", s.pos, FnDecl(s.pos, s.name, false, [], none, Block(s.pos, s.pos, [])), routes=routes)
             for j, f in enumerate(s.fields) {
@@ -1430,7 +1525,11 @@ fn mu_rules(c: Checker, te: TypeExpr) -> int {
         GenT(_, _, args) => sum([mu_rules(c, a) for a in args])
         NameT(_, name) => {
             let a = mu_alias(c, name)
-            if a != none { mu_rules(c, a) } else { 0 }
+            if a != none {
+                mu_rules(c, a)
+            } else {
+                0
+            }
         }
         _ => 0
     }
@@ -1439,11 +1538,23 @@ fn mu_rules(c: Checker, te: TypeExpr) -> int {
 # mu_rule_level: a rule that only says how long or large a value may be at most comes last.
 fn mu_rule_level(c: Checker, te: TypeExpr) -> int {
     return match te {
-        RuleT(_, base, lo, _, pattern, format, values) => if lo in ["", "0"] and pattern == "" and format == "" and len(values) == 0 { mu_rule_level(c, base) } else { 3 }
-        GenT(_, _, args) => if len(args) == 0 { 5 } else { min([mu_rule_level(c, a) for a in args]) }
+        RuleT(_, base, lo, _, pattern, format, values) => if lo in ["", "0"] and pattern == "" and format == "" and len(values) == 0 {
+            mu_rule_level(c, base)
+        } else {
+            3
+        }
+        GenT(_, _, args) => if len(args) == 0 {
+            5
+        } else {
+            min([mu_rule_level(c, a) for a in args])
+        }
         NameT(_, name) => {
             let a = mu_alias(c, name)
-            if a != none { mu_rule_level(c, a) } else { 5 }
+            if a != none {
+                mu_rule_level(c, a)
+            } else {
+                5
+            }
         }
         _ => 5
     }
@@ -1527,20 +1638,38 @@ fn mu_bad(c: Checker, te: TypeExpr) -> str {
                 if hi != "" { return f"\"x\" * {int(hi) + 1}" }
                 return if pattern != "" { "\"?!\"" } else { "" }
             }
-            if list { return if lo != "" and lo != "0" { "[]" } else { "" } }
+            if list {
+                if lo != "" and lo != "0" { return "[]" }
+                let one = mu_good(c, base)
+                return if hi != "" and one.startswith("[") and one != "[none]" {
+                    f"{one} * {int(hi) + 1}"
+                } else {
+                    ""
+                }
+            }
             let n = parse_int(if lo != "" { lo } else { hi })
             if n == none { return "" }
             return str(if lo != "" { n - 1 } else { n + 1 })
         }
-        GenT(_, kind, args) => if len(args) == 0 {
-            ""
-        } else {
-            let x = mu_bad(c, args[0])
-            if x == "" or kind == "map" { "" } elif kind == "opt" { x } else { "[" + x + "]" }
+        GenT(_, kind, args) => if len(args) == 0 { "" } else {
+            let x = mu_bad(c, args[-1])
+            if x == "" {
+                ""
+            } elif kind == "map" {
+                "{" + mu_good(c, args[0]) + ": " + x + "}"
+            } elif kind == "opt" {
+                x
+            } else {
+                "[" + x + "]"
+            }
         }
         NameT(_, name) => {
             let a = mu_alias(c, name)
-            if a != none { mu_bad(c, a) } else { "" }
+            if a != none {
+                mu_bad(c, a)
+            } else {
+                ""
+            }
         }
         _ => ""
     }
@@ -1559,7 +1688,11 @@ fn mu_good(c: Checker, te: TypeExpr, depth: int = 0) -> str {
                 NameT(_, "int") | NameT(_, "float") => str(max(n, 1))
                 _ => {
                     let x = mu_good(c, base, depth)
-                    if n <= 1 or not x.startswith("[") { x } else { "[" + ", ".join([x[1:len(x) - 1]] * min(n, 3)) + "]" }
+                    if n <= 1 or not x.startswith("[") {
+                        x
+                    } else {
+                        "[" + ", ".join([x[1:len(x) - 1]] * min(n, 3)) + "]"
+                    }
                 }
             }
         }
@@ -1582,7 +1715,9 @@ fn mu_good(c: Checker, te: TypeExpr, depth: int = 0) -> str {
                 if s.name == name and depth < 3 { return mu_fields(c, s, "", "", depth) }
             }
             for e in c.prog.enums {
-                if e.name == name and len(e.variants) > 0 and len(e.variants[0].fields) == 0 { return e.variants[0].name }
+                if e.name == name and len(e.variants) > 0 and len(e.variants[0].fields) == 0 {
+                    return e.variants[0].name
+                }
             }
             "none"
         }
@@ -1611,8 +1746,18 @@ fn mu_title(ed: MuEdit, field: str) -> str {
         0 => mu_cut(ed.want, 70)
         401 => "needs a login"
         403 => "is not for everybody"
-        404 => if ed.level == 1 { "404 for somebody who may not see it" } else { "404 for what is not there" }
-        400 => if field != "" { f"a wrong {field} is refused" } else { "a wrong value is refused" }
+        404 => if ed.level == 1 {
+            "404 for somebody who may not see it"
+        } else {
+            "404 for what is not there"
+        }
+        400 => if ed.level == 1 {
+            "not for somebody who may not see it"
+        } elif field != "" {
+            f"a wrong {field} is refused"
+        } else {
+            "a wrong value is refused"
+        }
         409 => "409 when it does not fit"
         _ => f"the case with the answer {ed.status}"
     }
@@ -1623,6 +1768,16 @@ fn mu_once(name: str, used: {str: int}) -> str {
     let s = name.replace("`", "")
     used[s] = used.get(s, 0) + 1
     return if used[s] == 1 { s } else { f"{s} ({used[s]})" }
+}
+
+# mu_uniques counts the `unique` of the table in "u TABLE COLUMN" or "s TABLE SET".
+fn mu_uniques(c: Checker, poke: str) -> int {
+    for s in c.prog.structs {
+        if s.table and s.name == poke.split(" ")[1] {
+            return len([f for f in s.fields if f.unique]) + len(s.uniques)
+        }
+    }
+    return 0
 }
 
 # mu_test writes the skeleton of a test that would notice the mistake: the request, and what to assert.
@@ -1646,11 +1801,21 @@ fn mu_test(c: Checker, ch: MuChange, ri: int, used: {str: int}) -> str {
     let body = ""
     let fields: [str] = []
     let plain = false
+    # is it a request that must be refused because of who asks?
+    let refuse = ed.level == 1 and ed.status not in [401, 302] and ed.kind != "filter"
+    let texts: {str: str} = {}  # a value for each part of the path
     for i, q in enumerate(r.params) {
         let how = if i < len(binds) { binds[i] } else { "" }
         let v = if q.te == none { "none" } else { mu_good(c, q.te!) }
         let bad = ch.field == q.name and ch.bad != "" and ch.host.route >= 0
         if bad { v = ch.bad }
+        texts[q.name] = if ed.status == 404 and not refuse {
+            if v.startswith("\"") {
+                "\"nothing\""
+            } else {
+                "999"
+            }
+        } else { v }
         if how == "query" and (q.def == none and prune(q.t!).k != KOpt or bad) {
             query.append(q.name + "=" + if v.startswith("\"") and v.endswith("\"") { quote_url(v[1:len(v) - 1]) } else { "{" + v + "}" })
         } elif how == "field" and (prune(q.t!).k != KOpt or bad) {
@@ -1669,41 +1834,72 @@ fn mu_test(c: Checker, ch: MuChange, ri: int, used: {str: int}) -> str {
         body = "{" + fields[0] + "}"
     } elif len(fields) > 1 {
         # the values may be of different types: as text
-        body = "'{" + ", ".join([x.replace("'", "\\'").replace("JInt(1)", "1") for x in fields]) + "}', headers={\"Content-Type\": \"application/json\"}"
+        let parts = [x.replace("'", "\\'").replace("JInt(1)", "1") for x in fields]
+        for k, x in enumerate(parts) {
+            let at = x.find(": ")
+            if " * " in x { parts[k] = x[:at + 2] + "' + to_json(" + x[at + 2:] + ") + '" }
+        }
+        body = "'{" + ", ".join(parts) + "}', headers={\"Content-Type\": \"application/json\"}"
     }
     for seg in r.path.split("/") {
         if seg.startswith("{") and seg.endswith("}") {
             let n = seg[1:len(seg) - 1]
-            out.append(f"    let {n} = {if ed.status == 404 and ed.level > 1 { "999" } elif ed.level == 1 and ed.status != 401 { "1  # a row that belongs to somebody else" } else { "1" }}\n")
+            out.append(f"    let {n} = {texts.get(n, "1")}{if refuse { "  # a row that belongs to somebody else" } else { "" }}\n")
         }
     }
-    let login = u.bearer
-    if login and ed.status != 401 {
-        out.append(f"    let token = \"\"  # {if ed.status == 403 or ed.status == 404 and ed.level == 1 { "the login of somebody who may not do this" } else { "a login that may do this" }}\n")
+    let token = if "token" in texts { "login" } else { "token" }
+    let whose = if refuse {
+        "the login of somebody who may not do this"
+    } else {
+        "a login that may do this"
+    }
+    let login = u.bearer and ed.status not in [401, 302]
+    if login {
+        out.append(f"    let {token} = \"\"  # {whose}\n")
+    } elif len(u.cookies) > 0 and ed.status not in [401, 302] {
+        out.append(f"    # send with headers={{\"Cookie\": ...}}: {whose}\n")
+    }
+    let put = ch.bad != "" and (ch.host.route >= 0 and ch.field in [q.name for q in r.params] or ch.bad in body)
+    if ed.kind == "rule" and not put {
+        out.append(f"    # put in a value that the rule for {ch.field} refuses\n")
     }
     let full = path + if len(query) > 0 { "?" + "&".join(query) } else { "" }
     let at = if "{" in full { "f\"" + full.replace("\"", "'") + "\"" } else { "\"" + full + "\"" }
-    let req = f"call(\"{r.method}\", {at}{if login and ed.status != 401 { ", token=token" } else { "" }}{if body != "" { ", body=" + body } else { "" }})"
+    let req = f"call(\"{r.method}\", {at}{if login { ", token=" + token } else { "" }}{if body != "" { ", body=" + body } else { "" }})"
     let name = mu_once(f"{r.method} {r.path}: {mu_title(ed, ch.field)}", used)
-    let head = f"test {json_text(name)} {{\n    # begin like @\n"
-    if ed.kind == "unique" { out.append(f"    {req}\n") }
-    out.append(f"    let r = {req}\n")
+    let answer = if "r" in texts { "answer" } else { "r" }
+    let head = f"test {json_text(name)} {{\n    # begin like {chr(1)}\n"
+    if ed.kind == "unique" {
+        out.append(f"    {req}\n")
+        if mu_uniques(c, ch.poke) > 1 {
+            out.append("    # and once more with the same value there, but with everything else different\n")
+        }
+    }
+    out.append(f"    let {answer} = {req}\n")
     if ed.status != 0 {
-        out.append(f"    assert r.status == {ed.status}, r.body\n")
+        out.append(f"    assert {answer}.status == {ed.status}, {answer}.body\n")
         if ed.kind == "rollback" { out.append(f"    # and assert here: {ed.want}\n") }
+    } elif refuse {
+        out.append(f"    assert {answer}.status in [401, 403, 404], {answer}.body\n")
     } else {
-        out.append("    assert r.status < 300, r.body\n")
+        out.append(f"    assert {answer}.status < 300, {answer}.body\n")
         out.append(f"    # and assert here: {ed.want}\n")
     }
     if plain { out.insert(0, "    # the file goes in as multipart/form-data\n") }
     return head + "".join(out) + "}\n"
 }
 
+# mu_struct_body is a value of a struct with the bad value in it, also when that is in a struct inside.
 fn mu_struct_body(c: Checker, name: str, ch: MuChange) -> str {
     for s in c.prog.structs {
-        if s.name == name {
-            return mu_fields(c, s, if ch.host.name == name { ch.field } else { "" }, ch.bad, 0)
+        if s.name != name { continue }
+        let body = mu_fields(c, s, if ch.host.name == name { ch.field } else { "" }, ch.bad, 0)
+        for q in c.prog.structs {
+            if q.name == ch.host.name and q.name != name {
+                body = body.replace(mu_fields(c, q, "", "", 1), mu_fields(c, q, ch.field, ch.bad, 1))
+            }
         }
+        return body
     }
     let a = mu_alias(c, name)
     return if a != none { mu_good(c, a) } else { "none" }
@@ -1713,7 +1909,9 @@ fn mu_struct_body(c: Checker, name: str, ch: MuChange) -> str {
 fn mu_part_body(c: Checker, name: str, ch: MuChange) -> str {
     if ch.field != "" and ch.bad != "" { return f"{{\"{ch.field}\": {ch.bad}}}" }
     for s in c.prog.structs {
-        if s.name == name and len(s.fields) > 0 and s.fields[0].te != none { return f"{{\"{s.fields[0].name}\": {mu_good(c, s.fields[0].te!)}}}" }
+        if s.name == name and len(s.fields) > 0 and s.fields[0].te != none {
+            return f"{{\"{s.fields[0].name}\": {mu_good(c, s.fields[0].te!)}}}"
+        }
     }
     return "none"
 }
@@ -1721,6 +1919,12 @@ fn mu_part_body(c: Checker, name: str, ch: MuChange) -> str {
 # --- the program with all mistakes in it ---
 
 struct MuPart { sw: int, sym: str }
+
+# mu_only is the text of a file with empty lines for all that stands before the function, and without what follows.
+fn mu_only(lines: [str], h: MuHost) -> str {
+    if h.owner != "" { return "\n".join(lines) }  # a method is read with its struct
+    return "\n" * (h.pos.line - 1) + "\n".join(lines[h.pos.line - 1:h.f.body.end.line]) + "\n"
+}
 
 # mu_copy adds the copy of the function or route with the mistake to the program.
 fn mu_copy(prog: Program, ch: MuChange, text: str) {
@@ -1765,6 +1969,7 @@ fn mu_copy(prog: Program, ch: MuChange, text: str) {
 # mu_checked checks the program with the copies, and once more without those that do not compile, until none is left.
 fn mu_checked(files: [Source], dir: bool, changes: [MuChange]) -> (Checker, [Source]) {
     let absent: {str} = set()
+    let lines = [f.text.split("\n") for f in files]
     while true {
         let n = len(absent)
         let prog = Program()
@@ -1780,7 +1985,7 @@ fn mu_checked(files: [Source], dir: bool, changes: [MuChange]) -> (Checker, [Sou
             if not ch.copied() or ch.n >= len(ch.edits) { continue }
             ch.file = len(all)
             all.append(files[ch.pos.file])
-            mu_copy(prog, ch, files[ch.host.pos.file].text)
+            mu_copy(prog, ch, mu_only(lines[ch.host.pos.file], ch.host))
         }
         let c = checked(prog, all, dir, "".join(src), (name: str) => "", absent)
         if len(c.d.list) > 0 {
@@ -1825,6 +2030,7 @@ struct MuPlan {
     places: int
     tables: [str]
     dull: int
+    aside: [str]
     changes: [MuPlanned]
 }
 
@@ -1836,7 +2042,9 @@ struct MuPatch {
     by: {str: Func} = {}
 
     fn ours(self, f: Func) -> bool {
-        if f.name.startswith("f_zx_") or f.name.startswith("m_Zx") or f.name == "test_main" { return true }
+        if f.name.startswith("f_zx_") or f.name.startswith("m_Zx") or f.name == "test_main" {
+            return true
+        }
         if not f.name.startswith("lambda.") { return false }
         for b in f.blocks {
             for i in b.ins {
@@ -1846,17 +2054,26 @@ struct MuPatch {
         return false
     }
 
-    # code puts calls of the harness into a function of the program: at the start of every round of a loop, and
-    # instead of the functions of the runtime that the harness has itself.
+    # code puts calls of the harness into a function of the program: at its start and at the start of every round of a
+    # loop, after a request (then no route runs any more), and instead of the functions of the runtime that the
+    # harness has itself.
     fn code(self, f: Func) {
         let heads = loop_heads(f)
         for b in f.blocks {
+            let out: [Ins] = []
             for i in b.ins {
                 if i.op == "call" and "f_zx_on_" + i.sym in self.has { i.sym = "f_zx_on_" + i.sym }
+                out.append(i)
+                if i.op == "call" and i.sym == "web_call" {
+                    let r = new_reg(f, 0)
+                    out.extend([Ins("const", r, imm=-1), Ins("call", sym="f_zx_enter", args=[r])])
+                }
             }
+            b.ins = out
         }
-        for b in f.blocks {
-            if b.id in heads { b.ins.insert(0, Ins("call", sym="f_zx_tick")) }
+        let written = any([i.line > 0 and i.file >= 0 and i.file != self.harness for b in f.blocks for i in b.ins])
+        for k, b in enumerate(f.blocks) {
+            if k == 0 and written or b.id in heads { b.ins.insert(0, Ins("call", sym="f_zx_tick")) }
         }
     }
 
@@ -1968,26 +2185,31 @@ fn build_mutants(path: str, out: str, target: str, rt_path: str, tls_path: str) 
         if ch.shut != "" {
             jumps.setdefault(ch.shut, []).append(MuPart(ch.sw, ""))
         } elif ch.copied() {
-            let sym = if ch.host.route >= 0 { f"bind_{copy_of[ch.file]}" } else { f"{ch.host.sym}__zx{ch.file}" }
+            let sym = if ch.host.route >= 0 {
+                f"bind_{copy_of[ch.file]}"
+            } else {
+                f"{ch.host.sym}__zx{ch.file}"
+            }
             jumps.setdefault(ch.host.sym, []).append(MuPart(ch.sw, sym))
         }
     }
     # places: the block that begins the line of a change, or the start of the function
     let nplaces = 0
     let place_of: {str: int} = {}
-    let blocks: {str: [IrBlock]} = {}
+    let blocks: {str: [str]} = {}  # the blocks of a line, as function:block
     for f in m.funcs {
         if mp.ours(f) or f.name.startswith("test_") { continue }
         for b in f.blocks {
             for i in b.ins {
                 if i.line > 0 and i.file < harness {
                     let l = blocks.setdefault(f"{i.file}:{i.line}", [])
-                    if len(l) == 0 or f.name.startswith("lambda.") and l[-1] != b { l.append(b) }
+                    let at = f"{f.name}:{b.id}"
+                    if len(l) == 0 or f.name.startswith("lambda.") and l[-1] != at { l.append(at) }
                 }
             }
         }
     }
-    let marks: [(IrBlock, int)] = []
+    let marks: {str: [int]} = {}
     let place_at: [int] = []
     for ch in changes {
         let key = ""
@@ -2000,7 +2222,11 @@ fn build_mutants(path: str, out: str, target: str, rt_path: str, tls_path: str) 
             while l > ch.host.pos.line and f"{ch.pos.file}:{l}" not in blocks {
                 l -= 1
             }
-            key = if f"{ch.pos.file}:{l}" in blocks and l > ch.host.pos.line or ch.host.route < 0 and f"{ch.pos.file}:{l}" in blocks { f"{ch.pos.file}:{l}" } else { ch.host.sym }
+            key = if f"{ch.pos.file}:{l}" in blocks and l > ch.host.pos.line or ch.host.route < 0 and f"{ch.pos.file}:{l}" in blocks {
+                f"{ch.pos.file}:{l}"
+            } else {
+                ch.host.sym
+            }
         }
         if key == "" {
             place_at.append(-1)
@@ -2009,11 +2235,11 @@ fn build_mutants(path: str, out: str, target: str, rt_path: str, tls_path: str) 
         if key not in place_of {
             place_of[key] = nplaces
             if key in blocks {
-                for b in blocks[key] {
-                    marks.append((b, nplaces))
+                for at in blocks[key] {
+                    marks.setdefault(at, []).append(nplaces)
                 }
             } elif key in mp.by {
-                marks.append((mp.by[key].blocks[0], nplaces))
+                marks.setdefault(f"{key}:{mp.by[key].blocks[0].id}", []).append(nplaces)
             }
             nplaces += 1
         }
@@ -2025,12 +2251,10 @@ fn build_mutants(path: str, out: str, target: str, rt_path: str, tls_path: str) 
             continue
         }
         for b in f.blocks {
-            for q in marks {
-                if q.0 == b {
-                    let r = new_reg(f, 0)
-                    b.ins.insert(0, Ins("call", sym="f_zx_reach", args=[r]))
-                    b.ins.insert(0, Ins("const", r, imm=q.1))
-                }
+            for place in marks.get(f"{f.name}:{b.id}") ?? [] {
+                let r = new_reg(f, 0)
+                b.ins.insert(0, Ins("call", sym="f_zx_reach", args=[r]))
+                b.ins.insert(0, Ins("const", r, imm=place))
             }
         }
         mp.code(f)
@@ -2042,12 +2266,16 @@ fn build_mutants(path: str, out: str, target: str, rt_path: str, tls_path: str) 
         mp.dispatch(mp.by[f"bind_{i}"], jumps.get(f"bind_{i}") ?? [], i)
     }
     # the plan
-    let plan = MuPlan([], [], [f"{r.method} {r.path}" for r in c0.prog.routes], nplaces, [s.name for s in c0.prog.structs if s.table], find.dull, [])
+    let plan = MuPlan([], [], [f"{r.method} {r.path}" for r in c0.prog.routes], nplaces, [s.name for s in c0.prog.structs if s.table], find.dull, find.aside(), [])
     for t in c0.prog.tests {
         plan.tests.append(t.name)
         plan.test_at.append(f"{files[t.pos.file].name}:{t.pos.line}")
     }
-    let routes_of = (ch: MuChange) => if ch.each_route and ch.edit().kind == "check" and len(ch.host.routes) > 1 { sorted(ch.host.routes) } else { [-1] }
+    let routes_of = (ch: MuChange) => if ch.each_route and ch.edit().kind == "check" and len(ch.host.routes) > 1 {
+        sorted([r for r in ch.host.routes if r not in ch.off])
+    } else {
+        [-1]
+    }
     let n = 0
     for ch in changes {
         ch.first = n
@@ -2101,7 +2329,7 @@ fn mutate_command(a: [str]) -> int {
         }
     }
     if path == "" or out == "" {
-        eprint("usage: zc mutate PATH -o OUT [--target T] [--rt RUNTIME] [--tls TLS]   then run OUT [--seed N] [--max N] [--all] [--json]")
+        eprint("usage: zc mutate PATH -o OUT [--target T] [--rt RUNTIME] [--tls TLS]   then run OUT [--seed N] [--max N] [--all] [--json] [--trace]")
         return 2
     }
     return build_mutants(path, out, target, rt_path, tls_path)
@@ -2112,13 +2340,17 @@ fn mutate_command(a: [str]) -> int {
 # mu_harness is the text below with what it shares with the harness of `zepto explore`: the functions that stand for
 # those of the runtime, and files that are kept in memory.
 fn mu_harness() -> str {
-    let shared = "zx_peek zx_peek1 zx_poke zx_poke1 zx_run zx_state zx_as_int zx_at_zxstate zx_at_zxmodel zx_at_program_tables zx_at_rt_in_test zx_at_rt_out_hook zx_at_rt_err_log_hook zx_rt_tables_reset zx_rt_web_call_reset zx_rt_rt_fetch_test zx_rt_rt_globals_zero zx_rt_init_globals zx_rt_rt_gc zx_rt_strEq zx_rt_sha256_ zx_rt_iso_time_ zx_on_exit_ zx_on_read_file zx_on_write_file zx_on_append_file zx_on_file_exists zx_on_is_dir zx_on_list_dir zx_on_make_dir zx_on_remove_file zx_on_make_executable".split()
+    let shared = "zx_peek zx_peek1 zx_poke zx_poke1 zx_run zx_state zx_as_int zx_at_zxstate zx_at_zxmodel zx_at_program_tables zx_at_rt_in_test zx_at_rt_out_hook zx_at_rt_err_log_hook zx_rt_tables_reset zx_rt_web_call_reset zx_rt_rt_fetch_test zx_rt_rt_globals_zero zx_rt_init_globals zx_rt_rt_gc zx_rt_sha256_ zx_rt_iso_time_ zx_on_exit_ zx_on_read_file zx_on_append_file zx_on_file_exists zx_on_is_dir zx_on_list_dir zx_on_remove_file zx_on_make_executable".split()
     let out: [str] = []
     for n in shared {
         let at = explore_harness.find("\nfn " + n + "(")
         if at < 0 { fail(f"mutate: selftools/harness has no {n}") }
         let line = explore_harness[at + 1:explore_harness.find("\n", at + 1)]
-        let end = if line.endswith("}") { at + 1 + len(line) } else { explore_harness.find("\n}", at + 1) + 2 }
+        let end = if line.endswith("}") {
+            at + 1 + len(line)
+        } else {
+            explore_harness.find("\n}", at + 1) + 2
+        }
         out.append(explore_harness[at + 1:end] + "\n")
     }
     return "".join(out) + mutate_harness
@@ -2130,6 +2362,15 @@ fn zx_at_zxon() -> int {
 }
 
 fn zx_at_zxtests() -> int {
+    return 0
+}
+
+# how much memory the program has from the system, and how much it has asked for since the last collection
+fn zx_at_st_mapped() -> int {
+    return 0
+}
+
+fn zx_at_since_gc() -> int {
     return 0
 }
 
@@ -2171,10 +2412,12 @@ struct ZxPlan {
     places: int
     tables: [str]
     dull: int
+    aside: [str]  # the functions that no route runs
     changes: [ZxChange]
 }
 
 struct ZxOut {
+    state: str  # "not noticed" or "not run"
     at: str
     level: int
     kind: str
@@ -2193,7 +2436,8 @@ struct ZxReport {
     noticed: int
     unnoticed: int
     not_run: int
-    left_out: [str]
+    left_out: [str]  # tests that fail without any change
+    not_changed: [str]  # functions that no route runs
     found: [ZxOut]
 }
 
@@ -2202,8 +2446,12 @@ struct Zx {
     clock: int
     ms: int = 0
     tokens: int = 0
-    ticks: int = 0
-    most: int = 0
+    ticks: int = 0  # rounds of loops and calls of functions in this test
+    most: int = 0  # and how many there may be
+    until: int = 0  # when it must be done, in milliseconds
+    room: int = 0  # how much memory there may be
+    asked: int = 0
+    stop: str = ""  # why it was stopped
     route: int = -1
     sw: int = 0
     only: int = -1
@@ -2220,6 +2468,29 @@ fn zx_quiet(p: int, n: int) {}
 
 fn zx_path_used(path: str) {}
 
+# explore notes here what a request changes; the tests of a program do not need it.
+fn zx_before(path: str) {}
+
+fn zx_on_write_file(path: str, text: str) {
+    let z = zx_state()
+    let dir = "/".join(path.split("/")[:-1])
+    if dir != "" and not zx_on_is_dir(dir) { fail(f"{path}: no such file or directory") }
+    z.files[path] = text
+    z.gone.discard(path)
+}
+
+fn zx_on_make_dir(path: str) {
+    let dir = ""
+    for i, name in enumerate(path.rstrip("/").split("/")) {
+        dir += if i == 0 { name } else { "/" + name }
+        zx_state().dirs.add(dir)
+    }
+}
+
+fn zx_on_args_() -> [str] {
+    return []
+}
+
 fn zx_enter(route: int) {
     let z = zx_state()
     z.route = route
@@ -2231,10 +2502,30 @@ fn zx_reach(place: int) {
     if z.watch { z.hit[(z.route + 1) * z.p.places + place] = true }
 }
 
+# zx_stop ends a test, also when the program catches the failure.
+fn zx_stop(why: str) {
+    let z = zx_state()
+    if z.stop == "" { z.stop = why }
+    z.most = 0
+    fail(why)
+}
+
+# zx_tick is called in every round of a loop and at the start of every function. The number of rounds ends nearly all
+# that does not end, and always at the same place. Time and memory are looked at now and then, and whenever much
+# memory was asked for: `s = s + s` and `n = n * n` need few rounds.
 fn zx_tick() {
     let z = zx_state()
     z.ticks += 1
-    if z.ticks > z.most { fail("a loop does not end") }
+    if z.ticks > z.most { zx_stop("a loop or a recursion does not end") }
+    let asked = zx_peek(zx_at_since_gc())
+    if asked - z.asked > 65536 or z.ticks & 1023 == 0 {
+        if now_ms() > z.until { zx_stop("it takes too long") }
+        if z.room > 0 and zx_peek(zx_at_st_mapped()) > z.room {
+            zx_rt_rt_gc()
+            if zx_peek(zx_at_st_mapped()) > z.room { zx_stop("it needs too much memory") }
+        }
+    }
+    z.asked = zx_peek(zx_at_since_gc())
 }
 
 fn zx_on_now_ms_() -> int {
@@ -2261,17 +2552,29 @@ fn zx_on_random_token_(n: int) -> str {
     return s[:max(n, 0)]
 }
 
+# a quick hash of the same form; one that was not made here is checked as usual
+let zx_salt = "pbkdf2-sha256$600000$7a78"
+
 fn zx_on_hash_password_(p: str) -> str {
-    return "$zxpw$" + zx_rt_sha256_(p)
+    let z = zx_state()
+    z.tokens += 1
+    let head = zx_salt + str(z.tokens).rjust(28, "0") + "$"
+    return head + zx_rt_sha256_(head + p)
 }
 
 fn zx_on_check_password_(p: str, hash: str) -> bool {
-    return hash == "$zxpw$" + zx_rt_sha256_(p)
+    if not hash.startswith(zx_salt) { return check_password(p, hash) }
+    let head = hash[:54]
+    return hash == head + zx_rt_sha256_(head + p)
 }
 
 # zx_test runs one test and gives the reason why it fails, or "".
-fn zx_test(z: Zx, t: int) -> str {
+fn zx_test(z: Zx, t: int, most: int, ms: int) -> str {
     z.runs += 1
+    z.most = most
+    z.until = now_ms() + ms
+    z.stop = ""
+    z.asked = zx_peek(zx_at_since_gc())
     zx_rt_web_call_reset()
     if len(z.decls) > 0 { zx_rt_tables_reset() }
     zx_rt_rt_fetch_test()
@@ -2297,10 +2600,11 @@ fn zx_test(z: Zx, t: int) -> str {
     zx_poke(zx_at_rt_route_frame(), 0)
     zx_poke(zx_at_rt_out_hook(), out)
     zx_poke(zx_at_zxon(), 0)
-    return why
+    return if z.stop != "" { z.stop } else { why }
 }
 
-# zx_data switches off a `unique`: "u TABLE COLUMN" or "s TABLE SET". It returns what puts it back.
+# zx_data switches off a `unique`: "u TABLE COLUMN" or "s TABLE SET". It returns what puts it back. The numbers are the
+# places in TableDecl and Column of native/rt/table.h.
 fn zx_data(z: Zx, poke: str) -> [(int, int)] {
     let w = poke.split()
     let d = z.decls[z.p.tables.index(w[1])]
@@ -2308,6 +2612,7 @@ fn zx_data(z: Zx, poke: str) -> [(int, int)] {
     let out: [(int, int)] = []
     if w[0] == "u" {
         let at = zx_peek(d + 48) + 56 * n + 32
+        if zx_peek(at) & 2 == 0 { fail(f"mutate: column {n} of {w[1]} has no `unique`: native/rt/table.h has changed") }
         out.append((at, zx_peek(at)))
         zx_poke(at, zx_peek(at) & ~2)
     } else {
@@ -2333,14 +2638,36 @@ fn zx_main() {
     zx_poke(zx_at_zxstate(), zx_as_int(z))
     zx_poke1(zx_at_rt_in_test(), 1)
     zx_poke(zx_at_rt_err_log_hook(), zx_at_f_zx_quiet())
-    let a = args()
     let seed = 1
     let most = 0
-    let as_json = "--json" in a
-    let every = "--all" in a
-    for i, x in enumerate(a) {
-        if x == "--seed" and i + 1 < len(a) { seed = int(a[i + 1]) }
-        if x == "--max" and i + 1 < len(a) { most = int(a[i + 1]) }
+    let as_json = false
+    let every = false
+    let trace = false
+    let a = args()
+    let k = 0
+    while k < len(a) {
+        let n = if k + 1 < len(a) { parse_int(a[k + 1]) } else { none }
+        match a[k] {
+            "--json" => { as_json = true }
+            "--all" => { every = true }
+            "--trace" => { trace = true }
+            "--seed" => {
+                seed = n ?? -1
+                k += 1
+            }
+            "--max" => {
+                most = n ?? -1
+                if most == 0 { most = -1 }
+                k += 1
+            }
+            _ => { most = -1 }
+        }
+        k += 1
+    }
+    if seed < 0 or most < 0 {
+        eprint("usage: zepto test --mutate PATH [--all] [--json] [--seed N] [--max N]")
+        zx_poke1(zx_at_rt_in_test(), 0)
+        exit(2)
     }
     if len(p.tables) > 0 {
         let list = zx_peek(zx_at_program_tables() + 32)
@@ -2350,13 +2677,15 @@ fn zx_main() {
     # the tests without a mistake: which pass, and where each comes by
     let reach: [[bool]] = []
     let ticks: [int] = []
+    let spent: [int] = []
     let left: [str] = []
     z.watch = true
-    z.most = 2000000000
     let size = (len(p.routes) + 1) * p.places
     for t in range(len(p.tests)) {
         z.hit = [false] * size
-        let why = zx_test(z, t)
+        let start = now_ms()
+        let why = zx_test(z, t, 2000000000, 20000)
+        spent.append(now_ms() - start)
         if why != "" {
             left.append(f"{p.test_at[t]} {p.tests[t]}: {why}")
             z.hit = []
@@ -2366,16 +2695,17 @@ fn zx_main() {
     }
     z.watch = false
     let base = now_ms() - from
-    # with --max a part of the changes, chosen by the seed
+    zx_rt_rt_gc()
+    z.room = zx_peek(zx_at_st_mapped()) + 200000000
+    # with --max a part of the changes: they are taken in an order that the seed gives
     let take = list(range(len(p.changes)))
-    if most > 0 and most < len(take) {
+    if most > 0 {
         let r = seed % 2147483646 + 1
-        for i in range(most) {
+        for i in range(len(take)) {
             r = r * 48271 % 2147483647
             let j = i + r // 11 % (len(take) - i)
             take[i], take[j] = take[j], take[i]
         }
-        take = sorted(take[:most])
     }
     let state = [0] * len(p.changes)  # 1 noticed, 2 not noticed, 3 no test runs the place, 4 follows from another
     let ran: [[int]] = [[] for _ in p.changes]
@@ -2406,18 +2736,22 @@ fn zx_main() {
             }
             if here { ran[i].append(t) }
         }
+        z.only = ch.route
+        if len(ran[i]) == 0 and ch.route >= 0 {  # no test asks this route: a test may call the function itself
+            z.only = -1
+            ran[i] = [t for t in range(len(p.tests)) if len(reach[t]) > 0 and reach[t][ch.place]]
+        }
         if len(ran[i]) == 0 {
+            z.only = -1
             state[i] = 3
             return
         }
         z.sw = ch.sw
-        z.only = ch.route
         let back = if ch.poke != "" { zx_data(z, ch.poke) } else { [] }
         state[i] = 2
         let order = if killer in ran[i] { [killer] + [t for t in ran[i] if t != killer] } else { ran[i] }
         for t in order {
-            z.most = 10 * ticks[t] + 100000
-            let why = zx_test(z, t)
+            let why = zx_test(z, t, 10 * ticks[t] + 100000, 5000 + 100 * spent[t])
             if why != "" {
                 state[i] = 1
                 killer = t
@@ -2432,8 +2766,10 @@ fn zx_main() {
         z.only = -1
     }
     for i in take {
+        if most > 0 and len([s for s in state if s in [1, 2, 3]]) >= most { break }
         look(i)
     }
+    take = [i for i in range(len(state)) if state[i] != 0]  # with --max also those that a change follows from
     let ms = now_ms() - from
     let noticed = len([i for i in take if state[i] == 1])
     let not_run = [i for i in take if state[i] == 3]
@@ -2459,10 +2795,10 @@ fn zx_main() {
     let out: [ZxOut] = []
     for i in entries + not_run {
         let ch = p.changes[i]
-        out.append(ZxOut(ch.at, ch.level, ch.kind, if state[i] == 2 { routes(i) } else { [ch.where] }, ch.what, ch.source, ch.want, ch.test.replace("@", begin(i)), [p.tests[t] for t in ran[i]]))
+        out.append(ZxOut(if state[i] == 2 { "not noticed" } else { "not run" }, ch.at, ch.level, ch.kind, if state[i] == 2 { routes(i) } else { [ch.where] }, ch.what, ch.source, ch.want, ch.test.replace(chr(1), begin(i)), [p.tests[t] for t in ran[i]]))
     }
     if as_json {
-        print(to_json(ZxReport(1, seed, told, noticed, len(missed), len(not_run), left, out), indent=1))
+        print(to_json(ZxReport(1, seed, told, noticed, len(missed), len(not_run), left, p.aside, out), indent=1))
         zx_poke1(zx_at_rt_in_test(), 0)
         exit(if len(out) > 0 { 1 } else { 0 })
     }
@@ -2477,7 +2813,7 @@ fn zx_main() {
         print(f"  {zx_count(len(ran[i]), "test")} {if len(ran[i]) == 1 { "runs this and still passes" } else { "run this and still pass" }}. What would notice it: {ch.want}")
         if ch.test != "" and (k < 5 or every) {
             print("")
-            print("    " + ch.test.replace("@", begin(i)).rstrip().replace(chr(10), chr(10) + "    "))
+            print("    " + ch.test.replace(chr(1), begin(i)).rstrip().replace(chr(10), chr(10) + "    "))
         }
         print("")
     }
@@ -2493,8 +2829,9 @@ fn zx_main() {
         print(f"{ch.at}  {g.0}: no test runs it, or not this far: {zx_count(len(g.1), "change")} went unnoticed, such as: {ch.what}")
     }
     if len(worst) > 10 and not every { print(f"... and {len(worst) - 10} more places that no test runs (--all)") }
+    if len(p.aside) > 0 { print(f"Not changed, because no route runs them: {if every or len(p.aside) < 6 { ", ".join(p.aside) } else { ", ".join(p.aside[:5]) + f" and {len(p.aside) - 5} more" }}") }
     print(f"{zx_count(told, "change")}: {noticed} noticed, {len(missed)} not noticed by the tests that run them, {len(not_run)} where no test runs ({zx_count(len(p.tests), "test")}, {z.runs} runs, {ms} ms)")
-    if "--trace" in a {
+    if trace {
         for i in take {
             let ch = p.changes[i]
             print(state[i], ch.at, ch.level, ch.kind, ch.where, "|", ch.what, "|", if by[i] >= 0 { p.tests[by[i]] } else { "" }, len(ran[i]))

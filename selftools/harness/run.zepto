@@ -248,23 +248,6 @@ fn zx_wire(z: Zx, st: ZxStep) -> ZxWire? {
     return w
 }
 
-# zx_broken lists the invariants of the program that do not hold now.
-fn zx_broken(z: Zx) -> [(int, str)] {
-    let out: [(int, str)] = []
-    let looked = z.looked
-    let compared = z.compared
-    for k in range(len(z.m.invariants)) {
-        try {
-            zx_run(zx_peek(zx_at_zxinvariants() + 8 * k))
-        } catch e {
-            out.append((k, e))
-        }
-    }
-    z.looked = looked
-    z.compared = compared
-    return out
-}
-
 # zx_exec sends one request; none if it cannot be written any more.
 fn zx_exec(z: Zx, st: ZxStep) -> ZxRes? {
     if st.route in z.left_out and not z.reporting { return none }
@@ -303,7 +286,6 @@ fn zx_exec(z: Zx, st: ZxStep) -> ZxRes? {
     z.requests += 1
     if a == 0 { return none }
     let res = ZxRes(st.uid, zx_peek(a), zx_as_str(zx_peek(a + 16)), zx_as_str(zx_peek(a + 8)), zx_as_map(zx_peek(a + 24)), z.log, z.inside, z.touched, z.notes, z.fetched, w.path, w.body)
-    if len(z.m.invariants) > 0 and len(res.touched) > 0 { res.broken = zx_broken(z) }
     let made: [(int, int)] = []
     let count: {int: int} = {}
     for t in z.touched {

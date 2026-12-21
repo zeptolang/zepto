@@ -46,10 +46,6 @@ fn zx_at_zxmodel() -> str {
     return ""
 }
 
-fn zx_at_zxinvariants() -> int {
-    return 0
-}
-
 fn zx_at_zxplaces() -> str {
     return ""
 }

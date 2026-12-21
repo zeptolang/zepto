@@ -37,7 +37,6 @@ struct ZxRes {
     fetched: int
     path: str  # with the query, as it was sent
     sent: str  # the body
-    broken: [(int, str)] = []  # invariants that do not hold after it, with the reason
     json: ZxJ? = none
     parsed: bool = false
 

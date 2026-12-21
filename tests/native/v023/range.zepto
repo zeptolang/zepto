@@ -1,0 +1,42 @@
+# Zepto 0.2.1: range ends at the largest and the smallest int instead of wrapping around.
+fn main() {
+    let big = 9223372036854775807
+    let small = -9223372036854775807 - 1
+    for i in range(big - 10, big, 3) {
+        print(i)
+    }
+    for i in range(small + 10, small, -4) {
+        print(i)
+    }
+    let step = 5
+    for i in range(big - 12, big, step) {
+        print(i)
+    }
+    for i in range(big - 2, big) {
+        print(i)
+    }
+    for i in range(small + 2, small, -1) {
+        print(i)
+    }
+    for i in range(0, big, big) {
+        print(i)
+    }
+    for i in range(small, big, big) {
+        print(i)
+    }
+    print(list(range(big - 7, big, 2)), list(range(small + 7, small, -2)), len(list(range(10, 0, step - 8))))
+    let n = 0
+    for i in range(small, big, 4611686018427387904) {
+        n += 1
+        print(i)
+    }
+    print(n)
+    let zero = step - 5
+    try {
+        for i in range(0, 10, zero) {
+            print(i)
+        }
+    } catch e {
+        print(e)
+    }
+}

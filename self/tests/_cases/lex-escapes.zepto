@@ -1,0 +1,8 @@
+let s = "a\nb\tc\\d\"e\'f\0g\x41\u{1F600}\u00e9\U0001F600\b\f\a\v\{\}"
+let t = 'single "q"'
+let u = """multi
+line "quoted" """
+let r = r"raw\n{x}"
+let c = "cont\
+nued"
+let sur = "\u{D800}"

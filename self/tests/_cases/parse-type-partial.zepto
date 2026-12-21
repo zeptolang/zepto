@@ -1,0 +1,2 @@
+struct A { x: int }
+route PATCH "/a" (body: partial A) {}

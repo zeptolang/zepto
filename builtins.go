@@ -289,6 +289,7 @@ func methodGo(m *FnDecl) string { return "m_" + m.owner.String() + "_" + m.Name 
 // it returns is a copy, like everything that is read out of a row.
 func (e *Call) inRow(row *Field, changes bool) {
 	inner, table := e.emit, tableOf(row.X.Type()).Name
+	e.rowEmit, e.rowField, e.rowChanges = inner, row, changes
 	if changes {
 		e.Changes, e.Impure = true, true
 	}

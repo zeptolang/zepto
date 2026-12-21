@@ -1,0 +1,17 @@
+# Once a known difference: the Go build evaluated the right side of `in` first. Since Zepto 0.2.1 both
+# builds go left to right, as Python does, and must agree.
+fn left() -> str {
+    print("left")
+    return "a"
+}
+
+fn right() -> str {
+    print("right")
+    return "abc"
+}
+
+fn main() {
+    let x = 1e300
+    print(left() in right())
+    print(f"{x ** 2.0}" in "  x ".split("")[0])
+}

@@ -1,0 +1,114 @@
+# The text of a module, as native/irtext.go writes it (`zepto build --native --emit-ir OUT PATH`), and the
+# helpers the generator needs to fill a Module of selfnative/ir.zepto: bytes of the data, the bits of floats.
+
+let hex_digits = "0123456789abcdef"
+let hex_pairs = [hex_digits[i // 16] + hex_digits[i % 16] for i in range(256)]
+let cond_texts = ["eq", "ne", "lt", "le", "gt", "ge", "ult", "uge"]
+
+# ir_text is Text of irtext.go: the whole module, every field of every instruction.
+fn ir_text(m: Module, target: str) -> str {
+    let out: [str] = []
+    let opt = if m.opt { 1 } else { 0 }
+    out.append(f"zepto-ir 1\ntarget {target}\nmain {m.main_fn}\ninit {m.init_fn}\nbss {m.bss}\nopt {opt}\n")
+    if m.tls { out.append("tls 1\n") }
+    for f in m.files {
+        out.append(f"file {f}\n")
+    }
+    out.append(f"data {len(m.data)}\n")
+    let i = 0
+    while i < len(m.data) {
+        let line: [str] = ["x "]
+        for b in m.data[i:min(i + 64, len(m.data))] {
+            line.append(hex_pairs[b])
+        }
+        line.append("\n")
+        out.append("".join(line))
+        i += 64
+    }
+    for name in sorted(m.data_sym.keys()) {
+        out.append(f"sym {name} {m.data_sym[name]}\n")
+    }
+    for r in m.data_rel {
+        out.append(f"rel {r.off} {r.sym} {r.add}\n")
+    }
+    for f in m.funcs {
+        let cls = "".join([if c == 1 { "f" } else { "i" } for c in f.cls])
+        if cls == "" { cls = "-" }
+        out.append(f"func {f.name}\nregs {cls}\nparams")
+        for p in f.params {
+            out.append(f" {p}")
+        }
+        let noregs = if f.noregs { 1 } else { 0 }
+        out.append(f"\nframe {f.frame_words}\nnoregs {noregs}\nwhere {f.where_name}\n")
+        for bi, b in enumerate(f.blocks) {
+            out.append(f"block {bi}\n")
+            for x in b.ins {
+                let sym = if x.sym == "" { "-" } else { x.sym }
+                let hdr = if x.hdr { 1 } else { 0 }
+                let s = f"{x.op} {x.dst} {x.a} {x.b} {x.c} {x.imm} {cond_texts[x.cond]} {x.size} {hdr} {x.line} {x.file} {sym} {x.t} {x.e}"
+                if len(x.args) > 0 { s += " " + " ".join([str(a) for a in x.args]) }
+                out.append(s + "\n")
+            }
+        }
+        out.append("end\n")
+    }
+    return "".join(out)
+}
+
+# put_word writes n bytes of v, little-endian, at b[at:]; v is never negative here (sizes, kinds, numbers
+# of variants).
+fn put_word(b: [int], at: int, n: int, v: int) {
+    let x = v
+    for k in range(n) {
+        b[at + k] = x % 256
+        x = x // 256
+    }
+}
+
+let min_int = -9223372036854775807 - 1
+
+# float_bits is math.Float64bits as an int (the sign bit makes it negative). Zepto has no built-in for
+# it (notes/self-obstacles.md): the float is taken apart by halving and doubling, which is exact.
+fn float_bits(v: float) -> int {
+    if v != v { return 0x7ff8000000000000 }  # the NaN that ARM64 makes
+    let x = v
+    let sign = false
+    if x < 0.0 or x == 0.0 and str(x).startswith("-") {
+        sign = true
+        x = -x
+    }
+    let bits = 0
+    if x == inf {
+        bits = 0x7ff0000000000000
+    } elif x > 0.0 {
+        let e = 0
+        while x >= 2.0 {
+            x = x / 2.0
+            e += 1
+        }
+        while x < 1.0 {
+            x = x * 2.0
+            e -= 1
+        }
+        if e < -1022 {
+            let m = x
+            for _ in range(e + 1074) {
+                m = m * 2.0
+            }
+            bits = int(m)
+        } else {
+            let m = x - 1.0
+            for _ in range(52) {
+                m = m * 2.0
+            }
+            bits = (e + 1023) << 52 | int(m)
+        }
+    }
+    if sign { return bits + min_int }
+    return bits
+}
+
+# signbit tells whether a float is negative, -0.0 included.
+fn signbit(v: float) -> bool {
+    return v < 0.0 or v == 0.0 and str(v).startswith("-")
+}

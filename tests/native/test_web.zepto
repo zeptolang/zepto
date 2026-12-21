@@ -1,0 +1,285 @@
+# Comprehensive tests for call() across methods, bodies (JSON, form, raw, partial, Upload),
+# headers, token, cookies, status codes, = f params, error traces, lastCall truncation, serve, every.
+
+struct Item { id: int, owner: str, title: str, stock: int = 0 }
+struct NewItem { title: str(1..20), stock: int(0..1000) = 0 }
+struct PatchItem { title: str(1..20), stock: int(0..1000) = 0 }
+struct FormTask { title: str(1..40), hours: int(0..100) = 0, urgent: bool = false, tags: [str] = [] }
+
+let store: [Item] = []
+let served = 0
+let every_ran = 0
+let healthy = status_of_health() == 200
+
+fn status_of_health() -> int {
+    return call("GET", "/health").status
+}
+
+fn current_user(req: Request) -> str {
+    let tok = req.bearer()
+    if tok == "" {
+        let c = req.cookie("session") ?? ""
+        if c == "" { fail(401, "log in first") }
+        return c
+    }
+    if tok != "ann" and tok != "bob" { fail(401, "bad token") }
+    return tok
+}
+
+fn find_item(id: int) -> Item {
+    for it in store {
+        if it.id == id { return it }
+    }
+    fail(404, "no such item")
+}
+
+fn own_item(user: str, item: Item) -> Item {
+    if item.owner != user { fail(403, "not yours") }
+    return item
+}
+
+fn share_calc(x: int, among: int) -> int {
+    return x // among
+}
+
+every 0.01 {
+    every_ran += 1
+}
+
+route GET "/health" () -> str {
+    return "ok"
+}
+
+route GET "/empty" () {
+    served += 1
+}
+
+route GET "/not-modified" () -> Response {
+    return Response("ignored body", status=304)
+}
+
+route GET "/bad-status" () -> Response {
+    return Response("oops", status=999)
+}
+
+route POST "/items" (user: str = current_user, body: NewItem) -> 201 Item {
+    served += 1
+    let it = Item(len(store) + 1, user, body.title, body.stock)
+    store.append(it)
+    return it
+}
+
+route GET "/items" (min_stock: int = 0) -> [Item] {
+    return [i for i in store if i.stock >= min_stock]
+}
+
+route GET "/items/{id}" (id: int) -> Item {
+    return find_item(id)
+}
+
+route PATCH "/items/{id}" (user: str = current_user, item: Item = find_item, owned: Item = own_item, body: partial PatchItem) -> Item {
+    body.apply(owned)
+    return owned
+}
+
+route PUT "/items/{id}" (id: int, stock: int(0..1000) = body) -> Item {
+    let it = find_item(id)
+    it.stock = stock
+    return it
+}
+
+route DELETE "/items/{id}" (id: int) {
+    let it = find_item(id)
+    it.stock = -1
+}
+
+route GET "/items/{id}/share" (id: int, among: int) -> int {
+    return share_calc(find_item(id).stock, among)
+}
+
+route GET "/whoami" (req: Request) -> {str: str} {
+    return {
+        "method": req.method,
+        "path": req.path,
+        "url": req.url,
+        "host": req.header("host") ?? "none",
+        "token": req.bearer(),
+        "agent": req.header("x-agent") ?? "none",
+        "cookie": req.cookie("session") ?? "none",
+    }
+}
+
+route POST "/echo-raw" (body: str, req: Request) -> {str: str} {
+    return {"body": body, "ct": req.header("content-type") ?? "none"}
+}
+
+route POST "/form" (body: FormTask) -> FormTask {
+    return body
+}
+
+route POST "/upload" (file: Upload, note: str = "none") -> {str: str} {
+    return {"name": file.filename, "type": file.type, "data": file.data, "note": note}
+}
+
+route POST "/login" (name: str = body) -> Response {
+    let r = redirect("/items")
+    r.set_cookie("session", name, max_age=3600)
+    return r
+}
+
+route POST "/multi-cookie" () -> Response {
+    let r = Response("ok")
+    r.set_cookie("a", "1")
+    r.set_cookie("b", "2", max_age=0)
+    return r
+}
+
+route GET "/total" () -> Response {
+    return Response(str(len(store)), headers={"x-total": str(len(store)), "x-custom": "val"})
+}
+
+route GET "/nested" () -> int {
+    return status_of_health()
+}
+
+route GET "/long-ascii" () -> str {
+    return "0123456789" * 40
+}
+
+route GET "/long-utf8" () -> str {
+    return "a" * 299 + "ü" + "z" * 20
+}
+
+route GET "/html-page" () -> Html {
+    return html"<h1>{"a & b"}</h1>"
+}
+
+test "globals initialized with call do not leak lastCall and every does not run" {
+    assert healthy and served == 0 and every_ran == 0 and len(store) == 0
+    assert 1 == 2
+}
+
+test "CRUD methods, query, headers, token, partial, and canonical response headers" {
+    let c1 = call("POST", "/items", body=NewItem("tea", 5), token="ann")
+    assert c1.status == 201 and c1.type == "application/json"
+    let c2 = call("POST", "/items", body={"title": "cup", "stock": 1}, token="bob")
+    assert c2.status == 201
+    let filtered: [Item] = parse_json(call("GET", "/items?min_stock=3").body)
+    assert [i.title for i in filtered] == ["tea"]
+
+    let p = call("PATCH", "/items/1", body={"title": "green tea"}, token="ann")
+    assert p.status == 200 and parse_json(p.body)["title"] == "green tea"
+    let put_r = call("PUT", "/items/1", body={"stock": 12})
+    assert put_r.status == 200 and parse_json(put_r.body)["stock"] == 12
+    let del_r = call("DELETE", "/items/2")
+    assert del_r.status == 204 and del_r.body == ""
+
+    assert call("HEAD", "/health").body == ""
+    assert call("", "/health").body == "ok"
+    assert call("GET", "/not-modified").status == 304 and call("GET", "/not-modified").body == ""
+    assert call("GET", "/html-page").type == "text/html; charset=utf-8"
+    assert call("GET", "/html-page").body == "<h1>a &amp; b</h1>"
+
+    let tot = call("GET", "/total")
+    assert tot.headers == {"X-Total": "2", "X-Custom": "val"}
+
+    let who: {str: str} = parse_json(call("GET", "/whoami?k=1", token="secret", headers={"X-Agent": "bot", "Host": "ignored.test"}).body)
+    assert who == {
+        "method": "GET",
+        "path": "/whoami",
+        "url": "http://localhost/whoami?k=1",
+        "host": "localhost",
+        "token": "secret",
+        "agent": "bot",
+        "cookie": "none",
+    }
+}
+
+test "forms, cookies, uploads, raw body, str?, and 413 body limit" {
+    let login = call("POST", "/login", body={"name": "ann"})
+    assert login.status == 302 and login.headers["Location"] == "/items"
+    let sc = login.headers["Set-Cookie"]
+    assert sc == "session=ann; Path=/; Max-Age=3600; HttpOnly; SameSite=Lax; Secure", sc
+
+    let who: {str: str} = parse_json(call("GET", "/whoami", headers={"Cookie": "theme=dark; session=ann"}).body)
+    assert who["cookie"] == "ann"
+
+    let mc = call("POST", "/multi-cookie")
+    assert len(mc.headers["Set-Cookie"].split("\n")) == 2
+
+    let form_h = {"Content-Type": "application/x-www-form-urlencoded"}
+    let fr = call("POST", "/form", body="title=Tea+%C3%BC&hours=3&urgent=on&tags=a&tags=b", headers=form_h)
+    assert fr.status == 200, fr.body
+    let task: FormTask = parse_json(fr.body)
+    assert task.title == "Tea ü" and task.hours == 3 and task.urgent and task.tags == ["a", "b"]
+    assert call("POST", "/form", body="title=&hours=3", headers=form_h).status == 400
+
+    let mp = "--B\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.txt\"\r\nContent-Type: text/plain\r\n\r\nhello file\r\n--B--\r\n"
+    let ur = call("POST", "/upload?note=ok", body=mp, headers={"Content-Type": "multipart/form-data; boundary=B"})
+    assert ur.status == 200, ur.body
+    let udata: {str: str} = parse_json(ur.body)
+    assert udata == {"name": "a.txt", "type": "text/plain", "data": "hello file", "note": "ok"}
+
+    let some: str? = "raw text"
+    let nothing: str? = none
+    assert parse_json(call("POST", "/echo-raw", body=some).body) == {"body": "raw text", "ct": "text/plain; charset=utf-8"}
+    assert parse_json(call("POST", "/echo-raw", body=nothing).body) == {"body": "", "ct": "none"}
+    assert parse_json(call("POST", "/echo-raw").body) == {"body": "", "ct": "none"}
+
+    let huge = "x" * 1000001
+    assert call("POST", "/echo-raw", body=huge).status == 413
+}
+
+test "status precedence (401, 404, 403, 400, 405) and invalid call arguments" {
+    assert call("POST", "/items", body=NewItem("tea", 1), token="ann").status == 201
+    assert call("PATCH", "/items/x", body="{bad").status == 401
+    assert call("PATCH", "/items/9", body="{bad", token="bob").status == 404
+    assert call("PATCH", "/items/1", body="{bad", token="bob").status == 403
+    assert call("PATCH", "/items/1", body="{bad", token="ann").status == 400
+    assert call("GET", "/nowhere").status == 404
+    let m405 = call("DELETE", "/items")
+    assert m405.status == 405 and "GET" in m405.headers["Allow"] and "POST" in m405.headers["Allow"]
+    assert call("GET", "/items?min_stock=abc").status == 400
+    assert call("GET", "/items?a=%zz").status == 400
+
+    let errs: [str] = []
+    try { call("BAD METHOD", "/health") } catch e { errs.append(e) }
+    try { call("GET", "no-slash") } catch e { errs.append(e) }
+    try { call("GET", "/bad%ZZ") } catch e { errs.append(e) }
+    try { call("GET", "/bad\npath") } catch e { errs.append(e) }
+    assert len(errs) == 4
+    print(errs)
+}
+
+test "fails: route runtime error with stack trace and lastCall" {
+    assert call("POST", "/items", body=NewItem("tea", 6), token="ann").status == 201
+    assert call("GET", "/items/1/share?among=0").status == 200
+}
+
+test "fails: nested call inside route" {
+    assert call("GET", "/nested").status == 200
+}
+
+test "fails: invalid route response status" {
+    assert call("GET", "/bad-status").status == 200
+}
+
+test "fails: lastCall truncation ascii" {
+    assert call("GET", "/long-ascii").status == 201
+}
+
+test "fails: lastCall truncation utf8 boundary" {
+    assert call("GET", "/long-utf8").status == 201
+}
+
+test "fails: lastCall no body on 204" {
+    assert call("GET", "/empty").status == 200
+}
+
+test "fails: serve in test" {
+    serve(port=8000, data="data")
+}
+
+fn main() {
+    serve(port=8000, data="data")
+}

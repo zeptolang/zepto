@@ -12,16 +12,20 @@ until the problem is fixed.
 
 | command | what | time |
 |---|---|---|
-| `tests/run.sh zepto` | the last line runs the five fast hunts with `--quick` | +22 s |
-| `python3 tests/web/hunt_http.py zepto` | 66 broken or extreme raw requests (header of 2 MB, 100,000 headers, two Content-Length, chunked with bad sizes, NUL and `..` in paths, 200,000 query parameters, TLS and HTTP/2 bytes, body of exactly 1,000,000 and 1,000,001 bytes, 20 MB); bodies cut in the middle; 3,000 silent, slowloris, half-body and idle keep-alive connections; clients that do not read: never a 5xx, the service lives, `/health` answers within 0.5 s and writes go on | 2 s |
+| `tests/run.sh zepto hunts` | the five fast hunts with `--quick`, and the findings that are fixed | 30 s |
+| `python3 tests/web/hunt_http.py zepto` | 64 broken or extreme raw requests (header of 2 MB, 1,000 equal headers, two Content-Length, chunked with bad sizes, NUL and `..` in paths, TLS and HTTP/2 bytes, body of exactly 1,000,000 and 1,000,001 bytes, 20 MB); bodies cut in the middle; 3,000 silent, slowloris, half-body and idle keep-alive connections; clients that do not read: never a 5xx, the service lives, `/health` answers within 0.5 s and writes go on | 2 s |
 | `python3 tests/web/hunt_json.py zepto` | JSON: depth 10,000 and 500,000, ints of 1,000 digits, 2^53 ± 1, 2^63, `1e400`, `-0`, `01`, NaN, duplicate keys, lone and swapped surrogates, NUL, bad UTF-8, BOM; every field rule at and beyond its edges (characters, not bytes); query parameters | 1 s |
 | `python3 tests/web/hunt_escape.py zepto` | html"..." in text, attributes, links (`javascript:` in 12 spellings), comments, textarea, nested Html and lists of Html; csv_text with 20 kinds of formulas; line breaks in `redirect`, `Response(headers=...)` and `type` (response splitting); hash_password/check_password with broken hashes; random_token (all 62 characters, chi-square); `req.bearer()` with 11 kinds of headers | 1 s |
-| `python3 tests/web/hunt_atomic.py zepto` | built with the race detector: every failure of `/mess` leaves all tables, unique indexes, find/all and ids as before, also after a restart; then 16 clients buy (check, then four changes), transfer, count, fail and read for 15 s; every read is consistent, nothing lost or counted twice, stock never below 0, 20 equal registrations give one 201, no data race | 25 s |
+| `python3 tests/web/hunt_atomic.py zepto` | every failure of `/mess` leaves all tables, unique indexes, find/all and ids as before, also after a restart; then 16 clients buy (check, then four changes), transfer, count, fail and read for 15 s; every read is consistent, nothing lost or counted twice, stock never below 0, 20 equal registrations give one 201 | 25 s |
 | `python3 tests/web/hunt_kill.py zepto [--lose-ms=0]` | 25 times `kill -9` at a random moment under load from 6 clients, with an exact model (see the file); `kill -9` during 90 starts after much history (while the file is rewritten); a file cut at the end, zeros after the last line, empty files, read-only files, garbage in the middle; a data directory of 200 MB | 1 min |
-| `python3 tests/web/hunt_soak.py zepto --minutes=15` | long mixed load: RSS, live heap (gctrace), threads, descriptors, file size and latency every 15 s; goroutines at the end | 15 min |
-| `python3 tests/web/hunt_bench.py zepto path/to/zepto-bench` | the 60 web services that models wrote (zepto-bench `results/*web*`): race build, the task's tests and attacks, then about 4,000 generic malformed requests per service | 1 h |
+| `python3 tests/web/hunt_soak.py zepto --minutes=15` | long mixed load: RSS, threads, descriptors, file size and latency every 15 s | 15 min |
+| `python3 tests/web/hunt_bench.py zepto path/to/zepto-bench` | the 60 web services that models wrote (zepto-bench `results/*web*`): build, the task's tests and attacks, then about 4,000 generic malformed requests per service | 1 h |
 | `sh tests/web/found/run.sh zepto` | the findings: says "N of M reproduce" | 2 min |
 | `sh tests/web/hunt_all.sh zepto [--long] [--bench=DIR]` | all of the above for a branch such as `next` | 3 min (+15, +60) |
+
+Some tests make fsync fail or end the service at a named point. The runtime of a release does not have these switches:
+`tests/test_runtime.sh` makes one that has them, and the tests take it from `ZEPTO_TEST_RT` (`tests/run.sh` does both).
+Without it they leave these checks out and say so.
 
 `--lose-ms` of `hunt_kill.py`: how much of what a client was told is stored may be lost by `kill -9`.
 The default 0 holds both for the old promise ("a power failure loses at most the last second": a
@@ -30,6 +34,9 @@ confirmed to a client is on disk"). Only a runtime that keeps confirmed changes 
 needs `--lose-ms=1000`.
 
 ## What was run (20 December 2026, branch t6-web = main of 0.1, in the container)
+
+This and the findings below are about 0.1, whose runtime was written in Go: the race detector, gctrace and goroutines
+are tools of Go, and the files named as owners are its files.
 
 | test | result |
 |---|---|
@@ -82,3 +89,11 @@ Each has a test in `found/`.
 | 12 | 500 | a float query parameter accepts `inf`, `nan`, `1e999`: storing or returning it gives 500 | `runtime/web.go` `queryFloat()` |
 | 13 | data loss | a caught error in `row.tags.pop()` (or `remove`, map `pop`) drops the row from the indexes: find() misses it, a unique column takes a duplicate, which is stored | `runtime/table.go` `before()`, `builtins.go` |
 | 14 | data loss | after a full disk, the next confirmed change is written after half a line: the service no longer starts | `runtime/table.go` `commit()` |
+
+Found on 22 December 2026 in the runtime of 0.2.7, which is written in C; 0.2.6 did not have them:
+
+| # | importance | what | owner |
+|---|---|---|---|
+| 15 | other (DoS) | one request of 300 KB with 50,000 different query parameters or form fields, or with 50,000 headers of one name, keeps the service busy for 3 to 5 seconds, and all other clients wait; 700 KB: 10 s and more; 100,000 headers and 200,000 parameters are answered instead of refused | `native/rt/web.c` (parsing of a query, `web_request`) |
+| 16 | leak | `zepto backup` and `zepto repair` write files that every user of the machine can read (fixed before the release) | `selfgen/backup.zepto`, `release/zepto.sh` |
+| 17 | other | `zepto backup` copies into a folder on which a service runs, if its `tables.jsonl` was moved away meanwhile: it does not ask for the lock of the folder | `selfgen/backup.zepto` |

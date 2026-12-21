@@ -1,0 +1,9 @@
+fn main() {
+    if a { } elif b { } else if c { } else { }
+    if a {
+    }
+    elif b {
+    }
+    else {
+    }
+}

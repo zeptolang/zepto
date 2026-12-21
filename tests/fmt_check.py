@@ -1,10 +1,11 @@
-"""Format programs and check that nothing but their look changes.
+"""Format programs and check that nothing but their look changes: the compiler makes the same module of them (ir.py).
 
     python3 tests/fmt_check.py build/zepto FILE.zepto ...
 """
 import collections, random, re, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+import ir
 
 zepto, files = sys.argv[1], sys.argv[2:]
 tmp = Path(tempfile.mkdtemp())
@@ -12,9 +13,9 @@ tmp = Path(tempfile.mkdtemp())
 def run(*a):
     return subprocess.run([zepto, *map(str, a)], capture_output=True, text=True)
 
-def emit(p):  # the generated Go without line numbers
-    r = run("emit", p)
-    return r.returncode, [l for l in r.stdout.split("\n") if not l.startswith("//line")]
+def compiled(p):  # the exit status, and the module without the lines of its instructions
+    try: return 0, ir.emit(zepto, p).same()
+    except ir.Failed as e: return e.code, ""
 
 def comments(s):
     return sorted(m.strip("#/ ") for m in re.findall(r"(?m)^\s*(?:#|//).*$|  +#.*$", s) for m in [m.strip()])
@@ -34,12 +35,12 @@ def one(args):
     a, b, c = d / "main.zepto", d / "f" , d / "m"
     b.mkdir(); c.mkdir()
     a.write_text(src); (b / "main.zepto").write_text(src); (c / "main.zepto").write_text(mess_up(src, random.Random(i)))
-    code, before = emit(a)
+    code, before = compiled(a)
     f = run("fmt", b / "main.zepto")
     if f.returncode:
         return ("does not parse" if code and "internal" not in f.stderr else "FMT FAILED"), name, f.stderr[:300]
     text = (b / "main.zepto").read_text()
-    if emit(b / "main.zepto") != (code, before):
+    if compiled(b / "main.zepto") != (code, before):
         return "MEANING CHANGED", name, ""
     if comments(text) != comments(src):
         return "COMMENTS CHANGED", name, str(set(comments(src)) ^ set(comments(text)))[:300]

@@ -1,19 +1,49 @@
 #!/bin/sh
 # Compile and run every tests/*.zepto, compare with the .out file next to it; then the formatter, a web
-# service, programs of several files (tests/files), and a comparison with Python.
-# usage: tests/run.sh path/to/zepto [language|web]      only one half; both halves are independent
+# service, programs of several files (tests/files), a comparison with Python, and the tests of web services and tables.
+# usage: tests/run.sh path/to/zepto [PART ...]      without a part: everything. The parts do not depend on each other:
+#   language: programs folders python fuzz          web: storage tables hunts routes
+# path/to/zepto is the command of an installed Zepto or of an unpacked package (release/build.sh): some tests look at
+# lib/zepto beside it. Needs Python 3.12 or newer, and for some tests of storage and tables a runtime that fails when it is
+# told to: tests/test_runtime.sh makes it, or ZEPTO_TEST_RT names one. Where there is neither (a Mac), they are left out.
 # After each group of tests the script says how long it took. macOS is slower: there every fsync waits for the drive.
-part=${2:-all}
-case "$part" in all | language | web) ;; *) part= ;; esac
-[ -x "$1" ] && [ "$part" ] || { echo "usage: tests/run.sh path/to/zepto [language|web]"; exit 2; }
-zepto=$(cd "$(dirname "$1")" && pwd)/$(basename "$1") bad=0
+parts=" "
+command=$1; [ $# = 0 ] || shift
+for p in "${@:-all}"; do
+    case "$p" in
+    all) parts="$parts programs folders python fuzz storage tables hunts routes " ;;
+    language) parts="$parts programs folders python fuzz " ;;
+    web) parts="$parts storage tables hunts routes " ;;
+    programs | folders | python | fuzz | storage | tables | hunts | routes) parts="$parts $p " ;;
+    *) command= ;;
+    esac
+done
+[ -n "$command" ] && [ -x "$command" ] || { echo "usage: tests/run.sh path/to/zepto [language|web|programs|folders|python|fuzz|storage|tables|hunts|routes ...]"; exit 2; }
+zepto=$(cd "$(dirname "$command")" && pwd)/$(basename "$command") bad=0
+[ -z "$ZEPTO_TEST_RT" ] || ZEPTO_TEST_RT=$(cd "$(dirname "$ZEPTO_TEST_RT")" && pwd)/$(basename "$ZEPTO_TEST_RT")
 cd "$(dirname "$0")" || exit 1
 tmp=$(mktemp -d) && trap 'rm -rf "$tmp"' EXIT
+part() { case "$parts" in *" $1 "*) ;; *) return 1 ;; esac; }
 same() { cmp -s "$tmp/got" "$1" || { echo "FAIL $1"; diff "$tmp/got" "$1" | head -10; bad=1; }; }
+# try LINES COMMAND ...: a script that says itself what is wrong; the last lines of what it said are shown if it fails,
+# and always which checks it left out
+try() {
+    n=$1; shift
+    "$@" > "$tmp/said" 2>&1 || { echo "FAIL $2"; tail -n "$n" "$tmp/said"; bad=1; }
+    grep "^left out: " "$tmp/said" | sed "s|^|$2: |"
+}
 last=$(date +%s)
 mark() { now=$(date +%s); echo "  $((now - last)) s  $1"; last=$now; }
 
-if [ "$part" != web ]; then
+new() { "$1" -c 'import sys; sys.exit(sys.version_info < (3, 12))' 2> /dev/null; }
+if ! new python3; then
+    for v in 15 14 13 12; do
+        if new python3.$v; then mkdir "$tmp/bin"; ln -s "$(command -v python3.$v)" "$tmp/bin/python3"; PATH=$tmp/bin:$PATH; break; fi
+    done
+    new python3 || echo "python3 is older than 3.12: it adds floats in another way, so the comparisons with Python may fail"
+fi
+
+if part programs; then
 
 for f in *.zepto; do
     in=/dev/null; [ -f "${f%.zepto}.in" ] && in=${f%.zepto}.in
@@ -22,10 +52,20 @@ for f in *.zepto; do
 done
 cp fmt/messy.txt "$tmp/messy.zepto"; "$zepto" fmt "$tmp/messy.zepto"
 cmp -s "$tmp/messy.zepto" fmt/messy.out || { echo "FAIL fmt"; diff "$tmp/messy.zepto" fmt/messy.out | head -10; bad=1; }
-python3 fmt_check.py "$zepto" *.zepto > "$tmp/fmt" || { echo "FAIL fmt_check"; cat "$tmp/fmt"; bad=1; }
+try 20 python3 fmt_check.py "$zepto" *.zepto
 "$zepto" fmt --check example.zepto || { echo "FAIL the example in SPEC.md is not in the standard style"; bad=1; }
-"$zepto" emit words.zepto | grep -Eq "fetchAnswer|S_(Response|Request|Upload|Date|Json)|E_Json" && { echo "FAIL words.zepto: a word in a comment or a text added built-in text to the program"; bad=1; }
-mark "programs and formatter"
+try 20 python3 inside.py "$zepto"
+try 10 ./rebuild.sh "$zepto"
+# command lines that cannot be meant: a message and exit code 2
+for a in "check --json" "check example.zepto basic.zepto" "build -o" "build example.zepto -o" "check --nope example.zepto" "emit example.zepto"; do
+    "$zepto" $a > /dev/null 2> "$tmp/args"; code=$?
+    [ $code = 2 ] && grep -q "^zepto: " "$tmp/args" || { echo "FAIL zepto $a: exit $code"; head -3 "$tmp/args"; bad=1; }
+done
+mark "programs, formatter, command lines"
+
+fi
+if part folders; then
+
 # a folder is one program: files/shop and files/web have several files each, files/errors holds broken ones
 cp -R files/shop "$tmp/shop" && "$zepto" build "$tmp/shop" && for how in index none fail; do "$tmp/shop/shop" $how; done > "$tmp/got" 2>&1
 same files/shop.out
@@ -34,7 +74,7 @@ for d in files/errors/*/; do "$zepto" check "${d%/}" > "$tmp/got" 2>&1; same "${
 same files/alone.out
 cp -R files/shop "$tmp/two words" && "$zepto" check "$tmp/two words/users.zepto" 2>&1 | grep -q "build the folder: zepto check '.*/two words'$" || { echo "FAIL the folder in the help is not quoted"; bad=1; }
 "$zepto" fmt --check files/shop files/web > "$tmp/got" 2>&1 || { echo "FAIL fmt of a folder"; cat "$tmp/got"; bad=1; }
-"$zepto" build files/web -o "$tmp/fweb" && python3 files/test_web.py "$tmp/fweb" > "$tmp/web" || { echo "FAIL files/web"; cat "$tmp/web"; bad=1; }
+"$zepto" build files/web -o "$tmp/fweb" && python3 files/test_web.py "$tmp/fweb" > "$tmp/web" 2>&1 || { echo "FAIL files/web"; cat "$tmp/web"; bad=1; }
 # programs that must be refused, each with exactly this message
 for f in errors/*.zepto; do "$zepto" check "$f" > "$tmp/got" 2>&1; same "${f%.zepto}.out"; done
 for f in errors/*.json; do "$zepto" check --json "${f%.json}.zepto" > "$tmp/got"; echo "exit $?" >> "$tmp/got"; same "$f"; done
@@ -47,58 +87,90 @@ tested testing/shop "every test"; same testing/shop.some.out
 tested testing/shop "no such test"; same testing/shop.none.out
 ZEPTO_RUNTIME_TESTS=1 ZEPTO_TEST_SECONDS=1 tested testing/slow; same testing/slow.out
 for t in alias text page same fetch forms answers params rules refs events own; do tested testing/$t; same testing/$t.out; done
-"$zepto" emit testing/shop | grep -q "zeptoTests\|func test_\|fails: " && { echo "FAIL tests are in the built program"; bad=1; }
 "$zepto" test ../examples/polls > "$tmp/got" 2>&1 || { echo "FAIL the tests of examples/polls"; cat "$tmp/got"; bad=1; }
-python3 spec_example.py "$zepto" > "$tmp/got" 2>&1 || { echo "FAIL spec_example.py"; cat "$tmp/got"; bad=1; }
+try 20 python3 spec_example.py "$zepto"
 mark "folders, errors, zepto test"
+
+fi
+if part python; then
+
 python3 diff_python.py > "$tmp/diff.zepto"
 python3 diff_python.py --expected > "$tmp/want"
 "$zepto" run "$tmp/diff.zepto" > "$tmp/got" 2>&1
 cmp -s "$tmp/got" "$tmp/want" || { echo "FAIL diff_python"; diff "$tmp/got" "$tmp/want" | head -10; bad=1; }
-python3 test_bytes.py "$zepto" > "$tmp/bytes" 2>&1 || { echo "FAIL test_bytes.py"; tail -5 "$tmp/bytes"; bad=1; }
-python3 lost.py "$zepto" > "$tmp/lost" || { echo "FAIL lost.py"; cat "$tmp/lost"; bad=1; }
-for seed in 1 2; do python3 top_sort.py "$zepto" $seed > "$tmp/sort" || { echo "FAIL top_sort $seed"; cat "$tmp/sort"; bad=1; }; done
+try 5 python3 test_bytes.py "$zepto"
+try 20 python3 lost.py "$zepto"
+for seed in 1 2; do try 20 python3 top_sort.py "$zepto" $seed; done
 mark "comparison with Python, lost changes, sorting"
-python3 fuzz/zfuzz.py "$zepto" --quick --out "$tmp/fuzz" > "$tmp/fuzz.log" 2>&1 || { echo "FAIL fuzz: the programs are kept in tests/fuzz/last-failure (see tests/fuzz/README.md)"; rm -rf fuzz/last-failure; cp -r "$tmp/fuzz" fuzz/last-failure; cp "$tmp/fuzz.log" fuzz/last-failure/; tail -15 "$tmp/fuzz.log"; bad=1; }
-mark fuzzer
-# command lines that cannot be meant: a message and exit code 2
-for a in "check --json" "check example.zepto basic.zepto" "build -o" "build example.zepto -o" "check --nope example.zepto"; do
-    "$zepto" $a > /dev/null 2> "$tmp/args"; code=$?
-    [ $code = 2 ] && grep -q "^zepto: " "$tmp/args" || { echo "FAIL zepto $a: exit $code"; head -3 "$tmp/args"; bad=1; }
-done
 
 fi
-if [ "$part" != language ]; then
+if part fuzz; then
 
-ZEPTO_RUNTIME_TESTS=1 "$zepto" build web/store.zepto -o "$tmp/store" && python3 web/test_compact.py "$tmp/store" > "$tmp/web" && python3 web/test_store.py "$tmp/store" 7 400 >> "$tmp/web" &&
-    python3 web/test_crash.py "$tmp/store" >> "$tmp/web" && python3 web/test_backup.py "$zepto" >> "$tmp/web" || { echo "FAIL web"; cat "$tmp/web"; bad=1; }
-sh lock/run.sh > "$tmp/lock" 2>&1 || { echo "FAIL lock/run.sh"; tail -20 "$tmp/lock"; bad=1; }
-mark "storage, crashes, backup, lock"
-python3 web/test_schema_syntax.py "$zepto" > "$tmp/schema" || { echo "FAIL schema syntax"; cat "$tmp/schema"; bad=1; }
-"$zepto" build web/rows.zepto -o "$tmp/rows" && python3 web/test_rows.py "$tmp/rows" > "$tmp/web" || { echo "FAIL web/test_rows.py"; cat "$tmp/web"; bad=1; }
-mark "rows"
-for t in web/fixed/[0-9]*.py; do python3 "$t" "$zepto" > "$tmp/fixed" 2>&1 || { echo "FAIL $t (a finding that was fixed is back)"; tail -5 "$tmp/fixed"; bad=1; }; done
-mark "fixed findings"
-ZEPTO_RUNTIME_TESTS=1 python3 web/test_schema_cases.py "$zepto" > "$tmp/schema" && python3 web/test_schema.py "$zepto" 1 8 >> "$tmp/schema" || { echo "FAIL schema changes"; cat "$tmp/schema"; bad=1; }
+python3 fuzz/zfuzz.py "$zepto" --quick --out "$tmp/fuzz" > "$tmp/fuzz.log" 2>&1 || { echo "FAIL fuzz: the programs are kept in tests/fuzz/last-failure (see tests/fuzz/README.md)"; rm -rf fuzz/last-failure; cp -r "$tmp/fuzz" fuzz/last-failure; cp "$tmp/fuzz.log" fuzz/last-failure/; tail -15 "$tmp/fuzz.log"; bad=1; }
+mark fuzzer
+
+fi
+
+# the runtime for the tests that make fsync fail or end the program at a named point
+if [ -z "$ZEPTO_TEST_RT" ] && { part storage || part tables; }; then
+    case $(uname -m) in
+    x86_64) ZEPTO_TEST_RT=- ;; # programs are built through LLVM: the option that tests/web/hunt_lib.py adds is enough
+    *)
+        sh test_runtime.sh "$tmp/rt" > "$tmp/said" 2>&1; code=$?
+        case $code in
+        0) ZEPTO_TEST_RT=$tmp/rt/rt_arm64.elf ;;
+        3) echo "LEFT OUT: the tests that make fsync fail or end the program at a named point: they need a runtime of tests/test_runtime.sh, which cannot be made here; give one in ZEPTO_TEST_RT" ;;
+        *) echo "FAIL test_runtime.sh"; cat "$tmp/said"; bad=1 ;;
+        esac ;;
+    esac
+    mark "a runtime for the tests"
+fi
+export ZEPTO_TEST_RT
+
+if part storage; then
+
+"$zepto" build web/store.zepto -o "$tmp/store" || bad=1
+try 20 python3 web/test_compact.py "$tmp/store"
+try 20 python3 web/test_store.py "$tmp/store" 7 400
+try 20 python3 web/test_crash.py "$zepto"
+try 20 python3 web/test_backup.py "$zepto"
+mark "storage, crashes, backup"
+"$zepto" build web/rows.zepto -o "$tmp/rows" || bad=1
+try 20 python3 web/test_rows.py "$tmp/rows"
+for t in web/fixed/[0-9]*.py; do try 5 python3 "$t" "$zepto"; done # a finding that was fixed must stay fixed
+mark "rows, fixed findings"
+try 20 python3 web/test_reload.py "$zepto"
+try 20 python3 web/test_hooks.py "$zepto"
+try 20 python3 web/test_own_data.py "$zepto"
+mark "a disk that fails, the switches of the tests, own data"
+
+fi
+if part tables; then
+
+try 40 python3 web/test_schema_syntax.py "$zepto"
+try 20 python3 web/test_schema_cases.py "$zepto"
+try 20 python3 web/test_schema.py "$zepto" 1 8
+try 20 python3 web/test_migrate_place.py "$zepto"
+try 20 python3 web/test_rename_unique.py "$zepto"
 mark "changed tables"
-for t in http json escape atomic kill; do python3 web/hunt_$t.py "$zepto" --quick > "$tmp/hunt" 2>&1 || { echo "FAIL web/hunt_$t.py"; tail -5 "$tmp/hunt"; bad=1; }; mark "hunt_$t"; done
-python3 web/test_fetch.py "$zepto" > "$tmp/fetch" 2>&1 || { echo "FAIL web/test_fetch.py"; tail -20 "$tmp/fetch"; bad=1; }
-mark fetch
-python3 web/test_every.py "$zepto" > "$tmp/every" 2>&1 || { echo "FAIL web/test_every.py"; tail -20 "$tmp/every"; bad=1; }
-mark every
-python3 web/test_forms.py "$zepto" > "$tmp/forms" 2>&1 || { echo "FAIL web/test_forms.py"; tail -20 "$tmp/forms"; bad=1; }
+
+fi
+if part hunts; then
+
+for t in http json escape atomic kill; do try 10 python3 web/hunt_$t.py "$zepto" --quick; mark "hunt_$t"; done
 # findings of tests/web/found that are fixed must stay fixed
-python3 web/test_migrate_place.py "$zepto" > "$tmp/mplace" 2>&1 || { echo "FAIL web/test_migrate_place.py"; tail -20 "$tmp/mplace"; bad=1; }
-python3 web/test_reload.py "$zepto" > "$tmp/reload" 2>&1 || { echo "FAIL web/test_reload.py"; tail -20 "$tmp/reload"; bad=1; }
-python3 web/test_rename_unique.py "$zepto" > "$tmp/runique" 2>&1 || { echo "FAIL web/test_rename_unique.py"; tail -20 "$tmp/runique"; bad=1; }
-python3 web/test_hooks.py "$zepto" > "$tmp/hooks" 2>&1 || { echo "FAIL web/test_hooks.py"; tail -20 "$tmp/hooks"; bad=1; }
-python3 web/test_html.py "$zepto" > "$tmp/html" 2>&1 || { echo "FAIL web/test_html.py"; tail -20 "$tmp/html"; bad=1; }
-sh web/found/run.sh "$zepto" 07 10 12 > "$tmp/found" 2>&1 || { echo "FAIL a fixed finding is back"; cat "$tmp/found"; bad=1; }
-python3 web/test_params.py "$zepto" > "$tmp/params" 2>&1 || { echo "FAIL web/test_params.py"; tail -20 "$tmp/params"; bad=1; }
-python3 web/test_refs.py "$zepto" > "$tmp/refs" 2>&1 || { echo "FAIL web/test_refs.py"; tail -20 "$tmp/refs"; bad=1; }
-python3 web/test_own_data.py "$zepto" > "$tmp/own_data" 2>&1 || { echo "FAIL web/test_own_data.py"; tail -20 "$tmp/own_data"; bad=1; }
-python3 web/test_events.py "$zepto" > "$tmp/events" 2>&1 || { echo "FAIL web/test_events.py"; tail -20 "$tmp/events"; bad=1; }
-mark "forms, html, hooks, parameters, references, events"
+sh web/found/run.sh "$zepto" 07 10 12 16 > "$tmp/found" 2>&1 || { echo "FAIL a fixed finding is back"; cat "$tmp/found"; bad=1; }
+mark "found"
+
+fi
+if part routes; then
+
+try 20 python3 web/test_fetch.py "$zepto"
+mark fetch
+try 20 python3 web/test_every.py "$zepto"
+mark every
+for t in forms html params refs events; do try 20 python3 web/test_$t.py "$zepto"; done
+mark "forms, html, parameters, references, events"
 
 fi
 [ $bad = 0 ] && echo "all tests pass"

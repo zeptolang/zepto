@@ -1,0 +1,5 @@
+fn main() {
+    let x: int?
+    let (a, b), c = t
+    let p, q = 1, 2
+}

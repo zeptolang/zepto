@@ -1,0 +1,17 @@
+# Defaults and rules of fields read by parse_json, on the first field and on others, nested.
+enum Level { Low, High }
+struct Inner { tags: [str] = ["x"], n: int = 7 }
+struct Cfg { level: Level = High, inner: Inner = Inner(), name: str(1..10) = "anon", ratio: float = 0.5 }
+
+fn main() {
+    let a: Cfg = parse_json("{}")
+    print(a.level, a.inner.tags, a.inner.n, a.name, a.ratio)
+    let b: Cfg = parse_json("{\"inner\": {\"n\": 3}, \"name\": \"bo\"}")
+    print(b.inner.tags, b.inner.n, b.name)
+    try {
+        let c: Cfg = parse_json("{\"name\": \"\"}")
+        print(c.name)
+    } catch e {
+        print(e)
+    }
+}

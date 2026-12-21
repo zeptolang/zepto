@@ -1,51 +1,96 @@
 # Zepto
 
-A small language for backend services, designed for code that LLMs write. Routes, stored tables, input rules and escaped HTML are part of the language. A program compiles to one native binary.
+A small language for backend services, designed for code that LLMs write. Routes, stored tables, input rules and escaped HTML are part of the language. A program compiles to one native binary that needs nothing installed.
 
 ```
-table Note { owner_id: int, title: str, text: str }
-struct NewNote { title: str(1..200), text: str(..10000) = "" }
+table Item { name: str unique, stock: int(0..) }
+struct NewItem { name: str(1..80), stock: int(0..) }
 
-route POST "/notes" (me: User = auth, body: NewNote) -> 201 Note {
-    return Note.add(owner_id=me.id, title=body.title, text=body.text)
+route POST "/items" (body: NewItem) -> 201 Item {
+    return Item.add(name=body.name, stock=body.stock)
 }
 
-route GET "/notes/{id}" (me: User = auth, id: int) -> Note {
-    let n = Note.get(id)
-    if n == none or n.owner_id != me.id { fail(404, "no such note") }
-    return n
+route POST "/items/{id}/buy" (id: int, qty: int(1..10) = body) -> Item {
+    let item = Item.get(id) ?? fail(404, "no such item")
+    if item.stock < qty { fail(409, "not enough left") }
+    item.stock -= qty
+    return item
+}
+
+route GET "/items" (q: str = "") -> [Item] {
+    return [i for i in Item if q.lower() in i.name.lower()]
+}
+
+fn main() {
+    serve(port=8000, data="data")
 }
 ```
 
-(`auth` is an ordinary function of the program; [examples/polls](examples/polls) is a complete service with its tests.)
+This is the whole service. It checks its input, answers in JSON and keeps the rows in the folder `data`. A route runs alone and completely, so two buyers cannot take the last item, and an answer is sent only after its changes are on the disk.
 
 The question behind it: **can a model write a language it has never seen, from a description that fits in the prompt?** [SPEC.md](SPEC.md) is that description, the whole language in about 3,500 words. Paste it into the prompt and ask for a program.
 
-**Status: an experiment, version 0.2.6.** New in 0.2.6: changing tables no longer loses rows whose ids were stored out of order, a new column may be a struct with rules or a recursive enum, and a renamed column that a migrate reads but never sets is refused instead of starting empty. New in 0.2.5: the rules of struct fields inside a column are checked whenever a row is written, and a value nested too deeply to be read back is not stored (both could stop a service from starting on its own data). New in 0.2.4: a service with `unique(a, b)` over a column of an enum type starts again on its own data (it refused it before), and rows or requests that take a list from a default no longer share it. New in 0.2.3: what is stored into a row is the row's own (`row.tags = xs` shared the list with `xs` before). New in 0.2.2: columns refer to rows of other tables (`poll_id: Poll.id cascade`), routes can send events bit by bit (`-> Events`), and a long report no longer holds up the other requests. New in 0.2.1: tables enforce rules (`stock: int(0..)`, `unique(poll_id, user_id)`), and access checks stand in one place. New in 0.2: programs of several files, tests in the language, tables that change without losing data, answers only after the changes are on the disk, `fetch`, `every`, forms, cookies and uploads. There are no packages besides Go's standard library and no editor support. The language will change. What is known to be wrong is in [KNOWN-ISSUES.md](KNOWN-ISSUES.md).
+**An experiment, version 0.2.7.** The code was written with LLM agents, and nobody independent has audited it. Do not trust it with data you cannot lose, and do not put it on the open internet. The language will change.
+
+- All rows are in memory, so the data has to fit there.
+- A service has one thread and its routes run one at a time: one that computes for long holds up the others.
+- There are no packages and no editor support.
+- It runs on Macs with Apple processors and on Linux, not on Windows. On Linux with x86-64 every build needs clang and lld.
+- What is known to be wrong is in [KNOWN-ISSUES.md](KNOWN-ISSUES.md).
+
+New in 0.2.7: the compiler is written in Zepto and makes machine code itself, so nothing needs Go any more, and a program is built in milliseconds; `zepto build --release` lets LLVM optimize it. `import go` and `zepto emit` are gone. Data files of 0.2.6 open as they are.
 
 ## Try it
 
-You need [Go](https://go.dev/dl/) 1.27 or newer, also for compiling Zepto programs: the compiler translates to Go.
+```
+curl -fsSL https://raw.githubusercontent.com/zeptolang/zepto/main/install.sh | sh
+export PATH="$HOME/.zepto/bin:$PATH"
+```
+
+The script ([install.sh](install.sh)) downloads one archive from the [releases](https://github.com/zeptolang/zepto/releases), checks its SHA-256 sum and unpacks it into `~/.zepto`; delete that folder to uninstall. Save the program above as `shop.zepto`, start it, and call it from another terminal:
+
+```
+zepto run shop.zepto
+
+curl localhost:8000/items -d name=lamp -d stock=3    # {"id": 1, "name": "lamp", "stock": 3}
+curl localhost:8000/items/1/buy -d qty=5             # {"error": "not enough left"}
+```
+
+Or with the examples of this repository:
 
 ```
 git clone https://github.com/zeptolang/zepto
 cd zepto
-go build -o build/zepto .
-build/zepto run tests/example.zepto < tests/example.in
-build/zepto run examples/polls 8000 data
-build/zepto test examples/polls
+zepto run tests/example.zepto < tests/example.in
+zepto test examples/polls
+zepto run examples/polls 8000 data
 ```
 
 The last line starts a web service on port 8000 that keeps its tables in the folder `data`.
+
+What has to be installed besides Zepto depends on the system:
+
+| | `zepto build`, `run`, `test` | `zepto build --release` |
+|---|---|---|
+| macOS on Apple processors | nothing | clang 17 or newer, from `xcode-select --install` |
+| Linux on ARM64 | nothing | clang and lld 18 or newer: `apt install clang lld` |
+| Linux on x86-64 | clang and lld 18 or newer | the same; every build is a release build |
+
+Tested with clang 19 to 22. The x86-64 files were tested on an emulated processor only.
+
+Zepto has a generator of its own for ARM64 only: there `examples/shop.zepto` is built in about 20 ms, and with `--release` in 1 to 5 seconds, which is also what every build takes on x86-64. The first of these builds takes some seconds more, because it compiles the runtime once and keeps it in `~/.cache/zepto`. There is no Zepto for Intel Macs or Windows.
 
 | command | |
 |---|---|
 | `zepto run PATH` | compile and run; `PATH` is a file, or a folder whose `.zepto` files are one program |
 | `zepto build PATH -o PROGRAM` | compile to a native program |
+| `zepto build --release PATH -o PROGRAM` | the same, optimized by LLVM |
+| `zepto build --target linux/arm64 PATH -o PROGRAM` | compile for another system: `linux/arm64`, `darwin/arm64`, or `linux/amd64` (with clang and lld) |
 | `zepto check PATH` | only report errors |
 | `zepto test PATH` | run the `test` blocks of the program |
 | `zepto fmt PATH` | rewrite in the standard style, which has no options |
-| `zepto emit PATH` | print the generated Go |
+| `zepto backup DATA DEST` | copy the data of a service, also while it runs |
+| `zepto repair DATA` | copy a damaged data file without the lines that cannot be read |
 
 ## What the measurements say
 
@@ -58,20 +103,10 @@ Eight services that neither the language nor its designer had seen, written by C
 | lines per service | 350 | 333 | 394 | 612 |
 | attacks that found something, of 288 | 0 | 11 | 20 | 6 |
 
-Requests per second for the same service with 10,000 rows, 32 clients, one laptop:
-
-| | Zepto | Go + SQLite | Django | SQLModel |
-|---|---|---|---|---|
-| list the newest 20 | 9,300 | 22,300 | 480 | 460 |
-| search in all rows | 26,000 | 1,070 | 16 | 19 |
-| HTML page of one row | 202,000 | 63,700 | 780 | 1,300 |
-| create a row | 39,000 | 12,500 | 970 | 920 |
-| memory, MB | 180 | 30 | 81 | 117 |
-
 What to read into it:
 
 - **Django is as cheap and as short.** The difference in cost is within noise (1.04x, 0.88-1.22). Zepto's advantages over it are speed and a single binary, not tokens.
-- **The speed has a price.** Zepto keeps all rows in memory, so the data must fit into memory. The others store in SQLite. An answer waits until its changes are on the disk; requests that finish together share one `fsync`, so with a single client only about 4,100 rows per second are created, and on a Mac about 250, because macOS waits for the drive itself.
+- **The speed has a price.** Zepto keeps all rows in memory, so the data must fit into memory. The others store in SQLite. An answer waits until its changes are on the disk; requests that finish together share one `fsync`. Requests per second were measured with version 0.1, which compiled through Go, and not yet again.
 - **Outside web services the unfamiliar language costs more.** On plain algorithm tasks Haiku needs 1.48x the output tokens of Go and gets 44 of 48 right on the first try (Go 48).
 - It is one model, small programs and one run per comparison, made with version 0.1 and its description of 2,700 words. The language was designed by Claude, the family that was then measured.
 
@@ -79,20 +114,20 @@ All tasks, prompts, replies and scripts: [zepto-bench](https://github.com/zeptol
 
 ## Storage
 
-A route runs alone, or together with others that provably change nothing. If it fails, nothing it changed is stored. Changes are appended to `tables.jsonl` in the data folder, and the answer is sent after they are on the disk. The file records the tables it was written with: when the program's tables change, a start either carries every stored value into the new shape or refuses, changes nothing and prints the line to write ([SPEC.md](SPEC.md), "Changing tables"). `zepto backup DATA DEST` copies the data of a running service, `zepto repair DATA` deals with a damaged line ([SPEC-ops.md](SPEC-ops.md)). `tests/web/test_store.py` compares the storage with a model over random operations, restarts and kills; `test_schema.py` does the same for chains of table changes, and `test_crash.py` for a full disk and a failing `fsync`.
+A route runs alone. If it fails, nothing it changed is stored. Changes are appended to `tables.jsonl` in the data folder, and the answer is sent after they are on the disk. The file records the tables it was written with: when the program's tables change, a start either carries every stored value into the new shape or refuses, changes nothing and prints the line to write ([SPEC.md](SPEC.md), "Changing tables"). `zepto backup DATA DEST` copies the data of a running service, `zepto repair DATA` deals with a damaged line ([SPEC-ops.md](SPEC-ops.md)). `tests/web/test_store.py` compares the storage with a model over random operations, restarts and kills; `test_schema.py` does the same for chains of table changes, and `test_crash.py` for a full disk and a failing `fsync`.
 
 ## Speed of plain code
 
-Best of five runs, seconds, the same algorithms in three languages (`build` with default settings, GCC 14 with -O2, ARM64 container on a laptop):
+Best of seven runs, seconds, the same algorithms in three languages (Go 1.27, GCC 14 with -O2, Linux ARM64 container on a laptop):
 
-| | Zepto | Go | C | Zepto vs Go |
+| | `zepto build` | `--release` | Go | C |
 |---|---|---|---|---|
-| prime sieve | 0.19 | 0.19 | 0.17 | 1.0x |
-| matrix product | 0.09 | 0.07 | 0.03 | 1.4x |
-| counting in a map | 0.31 | 0.18 | 0.04 (hand-written table) | 1.7x |
-| longest common subsequence | 0.57 | 0.28 | 0.08 | 2.0x |
+| prime sieve | 0.40 | 0.35 | 0.42 | 0.43 |
+| matrix product | 0.10 | 0.04 | 0.07 | 0.03 |
+| counting in a map | 0.05 | 0.04 | 0.34 | 0.04 (hand-written table) |
+| longest common subsequence | 0.27 | 0.16 | 0.32 | 0.09 |
 
-`tests/perf` has the programs. The distance to Go is overflow checks and insertion-ordered maps. Four small kernels say little about other programs.
+`tests/perf` has the programs. Integer overflow and list indexes are checked in both kinds of build, and both give the same results and the same errors. Four small kernels say little about other programs: on programs that nobody tuned Zepto for, Go is ahead so far.
 
 ## Examples
 
@@ -100,14 +135,7 @@ Best of five runs, seconds, the same algorithms in three languages (`build` with
 |---|---|---|
 | [polls](examples/polls) a service of three files with accounts, polls and pages, and [its tests](examples/polls/tests.zepto) | Claude, with the language; the example in SPEC.md | 96 |
 | [shop.zepto](examples/shop.zepto) a shop with stock, coupons, orders and pages | Haiku 5.5 | 253 |
-| [notes.zepto](examples/notes.zepto) a notes service on Go's `net/http` | Haiku 5.5 | 130 |
-| [logstat.zepto](examples/logstat.zepto) a log analyser | Haiku 5.5 | 212 |
 | [site.zepto](examples/site.zepto) a static site generator | Haiku 5.5 | 276 |
-| [crawl.zepto](examples/crawl.zepto) a link checker | Haiku 5.5 | 122 |
-
-## Go packages
-
-`import go "net/http"` makes a package of the Go standard library available. The compiler reads its types from the Go toolchain, so there are no bindings to write (`golib.go`). Errors can't be ignored, pointers that may be nil are optionals, and functions that Go calls from several threads take turns under a lock, so Zepto code has no data races. What a Go library does inside is as safe as Go is.
 
 ## Design
 
@@ -119,24 +147,27 @@ Best of five runs, seconds, the same algorithms in three languages (`build` with
 
 ## Code
 
-| file | |
+| folder | |
 |---|---|
-| `lexer.go`, `parser.go`, `ast.go` | text to syntax tree |
-| `types.go`, `check.go`, `builtins.go` | type inference, optional tracking, built-ins |
-| `gen.go`, `runtime/rt.go` | Go output and its runtime |
-| `fmt.go` | the formatter |
-| `fast.go` | partial sorting, routes that may run in parallel |
-| `html.go` | where `html"..."` takes values, and how they are made safe |
-| `lost.go` | refuses changes of a copy of a part of a row that nobody would see |
-| `golib.go`, `json.go` | Go packages ([SPEC-go.md](SPEC-go.md)), JSON |
-| `web.go`, `runtime/web.go`, `runtime/table.go` | routes, tables, HTML |
-| `schema.go`, `runtime/schema.go`, `datafile.go` | changing tables, the data file, `backup` and `repair` |
-| `runtime/test.go` | `zepto test` |
+| `self/` | reading, checking and formatting a program |
+| `selfgen/` | the checked program becomes an intermediate representation; `backup` and `repair` |
+| `selfnative/` | from there to a program for Linux or macOS on ARM64, with its own linker |
+| `selfll/` | from there to LLVM, for `--release` and x86-64 |
+| `native/rt/` | the runtime, C without a libc: memory, text, tables, HTTP; `native/tls/`: https for `fetch`, rustls |
+| `release/` | the command `zepto`, and how a release is made |
 | [SPEC-ops.md](SPEC-ops.md), [SPEC-python.md](SPEC-python.md) | running a service; known differences from Python |
-| `tests/run.sh build/zepto` | all tests; needs Go and Python 3.12 |
+
+The compiler is built by an earlier Zepto. `release/bootstrap.sh` downloads the published one that `release/SEED` names, checks its SHA-256 sum, and builds this source with it, then with the result, until two in a row are the same bytes. It needs Python 3 and patch, on x86-64 also clang and lld:
+
+```
+release/bootstrap.sh
+tests/run.sh build/zepto/bin/zepto
+```
+
+The second line runs all tests, with Python 3.12.
 
 ## Name
 
 Search for "zeptolang". It has nothing to do with Zepto.js, the zepto Lisp or the delivery service.
 
-MIT license.
+MIT license; parts by others are listed in [THIRD-PARTY.md](THIRD-PARTY.md).

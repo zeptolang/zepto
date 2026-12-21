@@ -1,0 +1,37 @@
+# html"...": values in text, in quoted attributes, in raw text (textarea, title), in addresses (whole,
+# after fixed text, several values, after references such as &#106;), in SVG's values (a list of
+# addresses), Html and lists of Html inserted as they are, Response(Html), and int, float and
+# formatted values. webdiff.py sends random text as v: links, schemes, references, control characters.
+route GET "/t" (v: str) -> Html {
+    return html"<p>{v}</p><div title=\"{v}\" data-x='{v}'>x</div><textarea>{v}</textarea><title>{v}</title><!-- c -->"
+}
+
+route GET "/a" (v: str) -> Html {
+    return html"<a href=\"{v}\">1</a><a href=\"/p/{v}\">2</a><a href='{v}/x?{v}#{v}'>3</a><img src=\"{v}\"><form action=\"{v}\"></form><a href=\"https://site/{v}\">4</a>"
+}
+
+route GET "/b" (v: str, w: str = "x") -> Html {
+    return html"<a href=\"{v}{w}\">5</a><a href=\" {v}\">6</a><a href=\"&#106;{v}\">7</a><a href=\"j{v}:x\">8</a><a href=\"{w}:{v}\">9</a><video poster=\"{v}\"></video><q cite=\"#{v}\">q</q>"
+}
+
+route GET "/svg" (v: str) -> Html {
+    return html"<svg><animate attributeName=\"href\" values=\"{v};/ok;{v}\"/><title>{v}</title><a href=\"{v}\">s</a></svg><math><mi>{v}</mi></math>"
+}
+
+route GET "/list" (v: str, n: int(0..5) = 2) -> Html {
+    let items = [html"<li id=\"i{i}\">{v} {i * 2}</li>" for i in range(n)]
+    let inner = html"<b>{v:>6}</b>"
+    return html"<ul>{items}</ul>{inner}<span>{1.5 * float(n)}</span>"
+}
+
+route GET "/resp" (v: str) -> Response {
+    return Response(html"<i>{v}</i><a href=\"{v}\">r</a>", 201)
+}
+
+route GET "/empty" () -> Html {
+    return html""
+}
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1])
+}

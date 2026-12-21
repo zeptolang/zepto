@@ -1,0 +1,73 @@
+# Routes of every kind for tests/native/webload.py (memory under load): small and large answers,
+# JSON bodies (also a tree too deep for the reader: 400), pages, maps, fail, runtime errors, and one
+# route that changes a global.
+struct Item {
+    name: str(1..30)
+    qty: int(0..1000)
+    tags: [str] = []
+}
+
+struct Tree {
+    v: int
+    kids: [Tree] = []
+}
+
+let counter: [int] = [0]
+
+fn depth(t: Tree) -> int {
+    let m = 0
+    for k in t.kids {
+        m = max(m, depth(k))
+    }
+    return m + 1
+}
+
+route POST "/tree" (body: Tree) -> int {
+    return depth(body)
+}
+
+route GET "/small/{n}" (n: int) -> str {
+    return f"n={n}"
+}
+
+route GET "/big/{n}" (n: int(0..20000)) -> [str] {
+    return [f"item {i}" for i in range(n)]
+}
+
+route POST "/parse" (body: [Item]) -> int {
+    let total = 0
+    for it in body {
+        total += it.qty + len(it.tags)
+    }
+    return total
+}
+
+route GET "/page" (v: str = "x", n: int(0..500) = 50) -> Html {
+    let rows = [html"<tr><td>{i}</td><td><a href=\"/p/{v}\">{v}</a></td></tr>" for i in range(n)]
+    return html"<table>{rows}</table>"
+}
+
+route GET "/map" (k: int(0..5000) = 100) -> {str: int} {
+    let m: {str: int} = {}
+    for i in range(k) {
+        m[str(i)] = i * i
+    }
+    return m
+}
+
+route POST "/count" () -> int {
+    counter[0] += 1
+    return counter[0]
+}
+
+route GET "/fail" () -> str {
+    fail(409, "no")
+}
+
+route GET "/err" (n: int = 0) -> int {
+    return 10 // n
+}
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1])
+}

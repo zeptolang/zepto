@@ -1,0 +1,4 @@
+fn main() {
+    let x = 1 // a comment
+    let y = 2
+}

@@ -1,0 +1,4 @@
+# A name inside an f-string counts: Response brings the web prelude.
+fn main() {
+    print(f"{Response("x").status}")
+}

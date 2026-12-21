@@ -1,0 +1,61 @@
+# Zepto 0.2.1: fail(...) and exit(...) stand where a value of any type is expected; no return is needed after them.
+enum E { A(n: int), B }
+
+fn pick(n: int) -> str {
+    if n > 0 {
+        return "pos"
+    }
+    let s: str = fail("not positive")
+}
+
+fn loop_forever(n: int) -> int {
+    while true {
+        if n > 3 {
+            return n
+        }
+        n += 1
+    }
+}
+
+fn main() {
+    let xs = [1, 2]
+    let m: {str: int} = {}
+    print(pick(1), loop_forever(0))
+    try {
+        print(pick(0))
+    } catch e {
+        print(e)
+    }
+    try {
+        let k = {"a": 1, fail("key"): 2}
+        print(k)
+    } catch e {
+        print(e)
+    }
+    try {
+        let v = match xs[0] {
+            1 => fail("one")
+            _ => 0
+        }
+        print(v)
+    } catch e {
+        print(e)
+    }
+    try {
+        let e = if len(xs) > 5 { A(1) } else { fail("no E") }
+        print(e)
+    } catch e {
+        print(e)
+    }
+    try {
+        m["x"] = fail("value first")
+    } catch e {
+        print(e, len(m))
+    }
+    let t: (int, str) = (1, if len(xs) == 2 { "two" } else { exit(3) })
+    print(t)
+    let f: float = if len(xs) == 2 { 2.5 } else { fail("no") }
+    print(f * 2.0)
+    let n: int = exit(len(xs) + 5)
+    print(n)
+}

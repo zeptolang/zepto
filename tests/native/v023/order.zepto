@@ -1,0 +1,41 @@
+# Zepto 0.2.1: `in`, `not in`, map and filter compute the left side first; print computes its arguments,
+# then sep and end in the order they are written; & and | on bool compute both sides.
+fn say(s: str) -> str {
+    print("  " + s)
+    return s
+}
+
+fn yes(s: str) -> bool {
+    print("  " + s)
+    return true
+}
+
+fn bad(what: str) -> int {
+    return int(what)
+}
+
+fn main() {
+    print(say("needle") in say("haystack needle"))
+    print(say("x") not in [say("a"), say("x")])
+    print(say("k") in {say("k"): 1})
+    print(say("k") in {say("j")})
+    print(map((x) => x * 2, [len(say("list"))]))
+    print(filter((x) => x > 0, [len(say("list"))]))
+    print("a", "b", sep=say("sep"), end=say("end") + "\n")
+    print("a", "b", end=say("end") + "\n", sep=say("sep"))
+    eprint(say("e"), end=say("end2") + "\n", sep=say("sep2"))
+    print(yes("left") & yes("right"), not yes("l") | yes("r"))
+    print(false & yes("still runs"), true | yes("also runs"))
+    for f in [() => print(bad("x") in [bad("y")]), () => print(str(bad("a")) in str(bad("b"))), () => print(map((x) => x, [bad("l")]))] {
+        try {
+            f()
+        } catch e {
+            print(e)
+        }
+    }
+    try {
+        print(false & (bad("right side") > 0))
+    } catch e {
+        print(e)
+    }
+}

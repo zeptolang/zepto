@@ -1,0 +1,80 @@
+# More of the second stage: input, the less common built-ins, nested values, big integers.
+let seen: [str] = []
+let limit: int? = none
+
+fn mean(xs: [float]) -> float? {
+    if len(xs) == 0 { return none }
+    return sum(xs) / float(len(xs))
+}
+
+fn tokens(line: str) -> [(str, int)] {
+    let out: [(str, int)] = []
+    for i, w in enumerate(line.split(), 1) {
+        out.append((w, i * len(w)))
+    }
+    return out
+}
+
+fn fact(n: int) -> big {
+    let r = big(1)
+    for i in range(2, n + 1) { r = r * big(i) }
+    return r
+}
+
+fn main() {
+    let first = read_line()
+    print(first, first == none, first ?? "nothing")
+    let n = int(read_line()!)
+    let nums: [int] = []
+    for _ in range(n) { nums.append(int(input())) }
+    let rest = read_lines()
+    print(n, nums, len(rest), rest[-1], read_line(), read_all() == "")
+    print(divmod(17, 5), divmod(-17, 5), "a-b-c".partition("-"), "abc".partition("x"), zip([1, 2, 3], "ab", [1.5, 2.5]))
+    let h: [int] = []
+    for x in nums { heappush(h, x * 7 % 11) }
+    let order: [int] = []
+    while len(h) > 0 { order.append(heappop(h)) }
+    let pairs = [(len(w), w) for w in rest[0].split()]
+    pairs.sort()
+    print(order, pairs, sorted(pairs, reverse=true)[0], min(pairs), max("pear", "apple", "fig"), min("b", "a"))
+    print(tokens(rest[1]), mean([1.5, 2.5, 4.0]), mean([]), [mean([1.0]), none], [none, "x"], str(first))
+    print(rest[0][::-2], rest[0][2:-2:3], nums[::-1][1:], nums[5:1:-1], "héllo wörld".upper(), "ÀB".lower(), len("日本語"), list("日本"))
+    print("a,b,c,d".split(",", 2), "x".join(["1", "2"]), "aXbXc".replace("X", "-", 1), "hello".find("l", 3), "  x ".lstrip() + "|", "abc".rjust(6, ".") + "|")
+    print("%s" in "100%s", "abc" < "abd", "Z" < "a", ["b", "a"] < ["b", "b"], (1, "b") < (1, "c"), [1.5] == [1.5], [[1], [2]] == [[1], [2]], (1, [2]) == (1, [2]))
+    print(fact(25), fact(30) // fact(28), big(2) ** 100, fact(22) % big(1000007), -fact(21), int(fact(20)), big("123456789012345678901234567890") + 1)
+    print(f"{fact(21):,}|{fact(21):>30}|{12345.678:10.2f}|{-0.000123:.3e}|{1e21}|{1.0}|{100.0:g}|{'x':>3}|{true}|{nums[:3]}")
+    print(round(2.5), round(-0.5), round(1e15 + 0.5), round(123.456, -1), 7.0 // 2.0, -7.0 % 3.0, 2.0 ** 0.5, 10 ** 18, 3 ** 39, abs(-(2 ** 62)))
+    print(hex(-255), bin(10), oct(8), chr(0x1F600), ord("€"), int("ff", 16), int("-101", 2), int(" 42 "), float("1e-3"), parse_float("inf"), parse_int("1_000"))
+    seen.append(rest[0])
+    seen += ["x", "y"]
+    limit = len(seen)
+    if limit != none { print(limit + 1, seen) }
+    let words = rest[0].split()
+    let longest = ""
+    for w in words {
+        if len(w) > len(longest) { longest = w }
+    }
+    let counts = [0] * 26
+    for c in rest[0].lower() {
+        if c.isalpha() and ord(c) < 128 { counts[ord(c) - 97] += 1 }
+    }
+    print(longest, counts, sum(counts), [chr(97 + i) for i in range(26) if counts[i] > 2], any([c > 3 for c in counts]), all([c >= 0 for c in counts]))
+    try {
+        print(int(rest[2]))
+    } catch e {
+        print("error:", e)
+    }
+    try {
+        let a, b = rest[0].split()
+        print(a, b)
+    } catch e {
+        print("error:", e)
+    }
+    try {
+        print(mean([])!)
+    } catch e {
+        print("error:", e)
+    }
+    eprint("to stderr", 1)
+    exit(len(words))
+}

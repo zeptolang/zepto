@@ -1,0 +1,26 @@
+# The TLS client of `fetch`: rustls without Rust's standard library behind the C interface of
+# native/rt/tls.h. build.sh makes the blob tls_arm64.elf (and tls_x86.elf) from it.
+[package]
+name = "ztls"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+# Exact versions: a new one needs the tests of native/rt/test_tls (see README.md), and Cargo.lock holds their hashes.
+rustls = { version = "=0.23.47", default-features = false, features = ["ring", "tls12"] }
+webpki = { package = "rustls-webpki", version = "=0.103.17", default-features = false, features = ["ring", "alloc"] }
+ring = { version = "=0.17.14", default-features = false, features = ["alloc"] }
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+debug = false
+strip = false
+
+[workspace]

@@ -1,0 +1,7 @@
+route GET "/p" (s: str = "", n: int = 0) -> Html {
+    return html"<a href=\"{s}/edit\">x</a>"
+}
+
+fn main() {
+    serve(port=8000, data="d")
+}

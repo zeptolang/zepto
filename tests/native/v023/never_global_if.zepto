@@ -1,0 +1,6 @@
+# Zepto 0.2.1: untyped global let whose right side is an if-expression where both branches never return.
+let x = if true { fail("a") } else { fail("b") }
+
+fn main() {
+    print(1)
+}

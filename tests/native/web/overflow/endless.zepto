@@ -1,0 +1,32 @@
+# Endless recursion in a route: the native service answers 500 and lives on (the Go build ends with
+# "fatal error: stack overflow", so webdiff.py cannot compare this one; tests/native/weboverflow.py checks it).
+fn down(n: int) -> int {
+    return down(n + 1) + 1
+}
+
+fn deep(n: int, acc: [int]) -> int {
+    if n == 0 { return len(acc) }
+    acc.append(n)
+    return deep(n - 1, acc)
+}
+
+route GET "/endless" () -> int {
+    return down(0)
+}
+
+route GET "/caught" () -> str {
+    try {
+        return str(down(0))
+    } catch e {
+        return "caught " + e
+    }
+}
+
+route GET "/deep/{n}" (n: int(0..10000)) -> int {
+    return deep(n, [])
+}
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1])
+    print("stopped")
+}

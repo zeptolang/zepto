@@ -1,0 +1,25 @@
+# Zepto 0.2.2: ord of a one-character literal is a constant, s.split(sep, maxsplit=n), a lambda that ends in a
+# call that gives nothing has no result, names (not words in comments and texts) choose the built-in text.
+# fetch Response Request Json Date
+fn note(xs: [int], x: int) {
+    xs.append(x)
+}
+
+fn main() {
+    print(ord("{"), ord("é"), ord("€") - ord("a"))
+    let s = "a,b,,c"
+    print(s.split(",", maxsplit=1), s.split(",", maxsplit=0), s.split(",", maxsplit=-1), s.split(",", maxsplit=9))
+    let xs: [int] = []
+    let add = (x: int) => note(xs, x)
+    let both = (x: int) => {
+        if x > 1 {
+            print("big", x)
+        } else {
+            xs.append(x)
+        }
+    }
+    add(3)
+    both(1)
+    both(5)
+    print(xs, "fetch Response Json Date", f"fetch {len(xs)} Request")
+}

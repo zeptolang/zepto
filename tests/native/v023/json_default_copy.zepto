@@ -1,0 +1,36 @@
+# Zepto 0.2.4: the default of a field that parse_json fills in is copied when it can change, so two values
+# never share a list (or a map, a set, a struct) that is a global.
+struct Inner { tags: [str] = [] }
+
+let NONE: [int] = []
+let EMPTY: {str: [int]} = {}
+let SEEN: {int} = set()
+let BASE = Inner()
+let PAIR: ([int], int) = ([], 0)
+let MAYBE: [int]? = [7]
+
+struct Item {
+    name: str
+    xs: [int] = NONE
+    m: {str: [int]} = EMPTY
+    s: {int} = SEEN
+    inner: Inner = BASE
+    pair: ([int], int) = PAIR
+    maybe: [int]? = MAYBE
+    nested: [[int]] = [NONE, NONE]
+}
+
+fn main() {
+    let a: Item = parse_json("{\"name\": \"a\"}")
+    let b: Item = parse_json("{\"name\": \"b\"}")
+    a.xs.append(1)
+    a.m["k"] = [1]
+    a.s.add(1)
+    a.inner.tags.append("t")
+    a.pair[0].append(2)
+    a.maybe!.append(8)
+    a.nested[0].append(3)
+    print(a.xs, a.m, a.s, a.inner.tags, a.pair, a.maybe, a.nested)
+    print(b.xs, b.m, b.s, b.inner.tags, b.pair, b.maybe, b.nested)
+    print(NONE, EMPTY, SEEN, BASE.tags, PAIR, MAYBE)
+}

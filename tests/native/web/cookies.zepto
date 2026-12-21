@@ -1,0 +1,37 @@
+# Cookies: req.cookie(name) as http.ParseCookie reads the Cookie header (and the line again cookie by
+# cookie when one is bad), r.set_cookie with and without max_age, several cookies in one answer, and
+# names and values that set_cookie refuses (a 500 with its log line).
+route GET "/c/{name}" (req: Request, name: str) -> str {
+    let v = req.cookie(name)
+    if v == none {
+        return "none"
+    }
+    return "[" + v! + "]"
+}
+
+route GET "/both" (req: Request) -> [str?] {
+    return [req.cookie("a"), req.cookie("b"), req.cookie("sid")]
+}
+
+route POST "/login" (user: str, age: int?) -> Response {
+    let r = Response("hello " + user)
+    r.set_cookie("sid", user, max_age=age)
+    r.set_cookie("theme", "dark")
+    return r
+}
+
+route POST "/logout" () -> Response {
+    let r = redirect("/")
+    r.set_cookie("sid", "", max_age=0)
+    return r
+}
+
+route GET "/set" (name: str, value: str) -> Response {
+    let r = Response("set", 201, type="text/csv", headers={"X-A": "1"})
+    r.set_cookie(name, value)
+    return r
+}
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1])
+}

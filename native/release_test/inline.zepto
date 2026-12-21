@@ -1,0 +1,62 @@
+# The functions of core.c that llgen.go writes inline (inlined): every case that they leave to the function, caught,
+# and with an input inline-N.in the Nth of them not caught, so that its lines "at file:line in fn" are compared too.
+# Values come from the input, so that nothing is known when the program is compiled.
+fn fdiv(a: float, b: float) -> float { return a / b }
+fn root(a: float) -> float { return sqrt(a) }
+fn whole(a: float) -> int { return int(a) }
+fn quo(a: int, b: int) -> int { return a // b }
+fn rem(a: int, b: int) -> int { return a % b }
+fn shl(a: int, n: int) -> int { return a << n }
+fn shr(a: int, n: int) -> int { return a >> n }
+
+fn tries(z: int, one: int, f: float) {
+    let fz = float(z)
+    let ff = [f, -f, fz, -fz, 0.0 - fz, 1.0 / 3.0, 1e300 * 1e300, -(1e300 * 1e300), (1e300 * 1e300) - (1e300 * 1e300)]
+    for a in ff {
+        for b in ff {
+            try { print("div", a, b, fdiv(a, b)) } catch e { print("div", a, b, e) }
+        }
+        try { print("sqrt", a, root(a)) } catch e { print("sqrt", a, e) }
+        try { print("int", a, whole(a)) } catch e { print("int", a, e) }
+    }
+    for a in [9.2233720368547748e18, 9.223372036854775807e18, -9.223372036854775808e18, -9.2233720368547768e18, 4.5e18 * float(one + one)] {
+        try { print("int", a, whole(a)) } catch e { print("int", a, e) }
+    }
+    let big = 9223372036854775807 * one
+    let small = -big - one
+    let is = [z, one, -one, 7 * one, -7 * one, 3 * one, -3 * one, big, small, big - one, small + one, 63 * one, 64 * one]
+    for a in is {
+        for b in is {
+            try { print("quo", a, b, quo(a, b)) } catch e { print("quo", a, b, e) }
+            try { print("rem", a, b, rem(a, b)) } catch e { print("rem", a, b, e) }
+        }
+        for n in [z, one, -one, 2 * one, 62 * one, 63 * one, 64 * one, 65 * one, big, small] {
+            try { print("shl", a, n, shl(a, n)) } catch e { print("shl", a, n, e) }
+            try { print("shr", a, n, shr(a, n)) } catch e { print("shr", a, n, e) }
+        }
+    }
+    let xs = [1, 2, 3]
+    for i in [z, 2 * one, 3 * one, -one, -4 * one, small] {
+        try { print("at", i, xs[i]) } catch e { print("at", i, e) }
+    }
+}
+
+fn last(which: int, z: int, one: int) {
+    if which == 1 { print(fdiv(1.0, float(z))) }
+    if which == 2 { print(root(-float(one))) }
+    if which == 3 { print(whole(1e19 * float(one))) }
+    if which == 4 { print(quo(one, z)) }
+    if which == 5 { print(rem(one, z)) }
+    if which == 6 { print(quo(-9223372036854775807 - one, -one)) }
+    if which == 7 { print(shl(one, -one)) }
+    if which == 8 { print(shl(3 * one, 62 * one)) }
+    if which == 9 { print(shr(one, -one)) }
+}
+
+fn main() {
+    let p = read_lines()
+    let which = if len(p) > 0 { int(p[0]) } else { 0 }
+    tries(0, 1, 2.5)
+    last(which, 0, 1)
+    print("end")
+}

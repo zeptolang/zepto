@@ -1,0 +1,976 @@
+// The data file, tables.jsonl: opening the folder, reading and checking the file, appending one line per transaction,
+// knowing when a line is on the disk, and writing the file anew. It behaves as runtime/schema.go and writes the same
+// bytes. The server has one thread: it appends while routes run, and one fsync (data_sync) covers all lines of a turn.
+#include "journal.h"
+#include "files.h"
+#include "strings.h"
+
+struct TryFrame;
+typedef struct TryFrame {
+    struct TryFrame *prev;
+    u64 w[21];
+} TryFrame;
+__attribute__((returns_twice)) Str *rt_try_enter(TryFrame *f);
+void rt_try_leave(TryFrame *f);
+extern TryFrame *rt_try_top, *rt_fail_hook_frame;
+extern void (*rt_fail_hook)(Str *msg);
+extern i64 rt_fail_status, rt_caught_status, rt_fail_has, rt_caught_has;
+extern bool rt_arena_on;
+
+static _Noreturn void rethrow(Str *e) {
+    if (rt_caught_has) rt_fail_status = rt_caught_status, rt_fail_has = 1;
+    fail(e);
+}
+_Noreturn void badIndex(i64 i, i64 n);
+void flushOut(void);
+void rt_err_str(Str *s);
+void random_bytes(u8 *p, i64 n);
+i64 strEq(Str *a, Str *b);
+i64 strCmp(Str *a, Str *b);
+#ifdef ZEPTO_RUNTIME_TESTS
+Str *env_(Str *name);
+#endif
+
+enum { E_NOTSUP_DARWIN = 45 };
+
+static ProgramDecl *program;
+
+static struct {
+    bool open;
+    i64 fd;
+    Str *path;
+    i64 size;       // the length of the file: whole lines only
+    i64 lines;      // the lines of the file, to see when it is mostly history
+    i64 seq;        // the number of the last line
+    i64 done;       // the last line that an fsync covers
+    i64 done_size;  // the length of the file at that fsync
+    i64 lost_from, lost_to; // lines after the first up to the second were lost by the last fsync that failed
+    bool broken;    // an fsync failed, and no write has reached the disk since
+    i64 losses;     // the tables were read back so often
+    Str *why;       // the last line could not be written
+    RanList migrated;
+} journal;
+
+void journal_init(ProgramDecl *p) { program = p; }
+bool journal_open(void) { return journal.open; }
+i64 journal_last(void) { return journal.seq; }
+Str *journal_why(void) { return journal.why; }
+
+// --- system calls; the texts are those of Go's *PathError: "write d/tables.jsonl: no space left on device" ---
+
+enum { MAX_RW = 1 << 30, E_SHORT = -1000 }; // Go reads and writes at most 1 GB in one call; E_SHORT: write wrote nothing
+
+static Str *path_error(const char *op, Str *path, i64 e) {
+    return rt_sprintf("%c %s: %s", op, path, e == E_SHORT ? S("unexpected EOF") : rt_errno_text(-e));
+}
+
+i64 open_file(Str *path, i64 flags) {
+    const char *p = cpath(path);
+    return p ? sys_open(p, flags, 0600) : -E_INVAL;
+}
+
+static i64 sys_truncate(i64 fd, i64 size) { // and goes to the end
+    i64 r;
+    do r = sys_call(46, 201, fd, size, 0, 0, 0, 0);
+    while (r == -E_INTR);
+    if (r < 0) return r;
+    r = sys_call(62, 199, fd, size, 0, 0, 0, 0);
+    return r < 0 ? r : 0;
+}
+
+i64 write_fully(i64 fd, const u8 *p, i64 n) {
+    while (n > 0) {
+        i64 w = sys_write(fd, p, n < MAX_RW ? n : MAX_RW);
+        if (w == -E_INTR) continue;
+        if (w < 0) return w;
+        if (w == 0) return E_SHORT;
+        p += w, n -= w;
+    }
+    return 0;
+}
+
+// As Go's File.Sync: on macOS fsync does not reach the disk, F_FULLFSYNC does; not every file system there knows it.
+i64 sys_fsync(i64 fd) {
+    i64 r;
+    do {
+        if (rt_os == 0) r = sys_call(82, 0, fd, 0, 0, 0, 0, 0);
+        else {
+            r = sys_call(0, 92, fd, 51, 0, 0, 0, 0);
+            if (r == -E_NOTSUP_DARWIN) r = sys_call(0, 95, fd, 0, 0, 0, 0, 0);
+        }
+    } while (r == -E_INTR);
+    return r < 0 ? r : 0;
+}
+
+i64 sys_rename(const char *from, const char *to) {
+    if (rt_os == 0) return sys_call(38, 0, -100, (i64)from, -100, (i64)to, 0, 0);
+    return sys_call(0, 128, (i64)from, (i64)to, 0, 0, 0, 0);
+}
+
+// Makes the file last: 0, or what went wrong. The tests make it fail while the file named by ZEPTO_TEST_FSYNC exists.
+static Str *sync_file(i64 fd, Str *path) {
+#ifdef ZEPTO_RUNTIME_TESTS
+    Str *flag = env_(S("ZEPTO_TEST_FSYNC"));
+    i64 t = flag ? open_file(flag, 0) : -1;
+    if (t >= 0) {
+        sys_close(t);
+        return S("fsync failed (test)");
+    }
+#endif
+    i64 r = sys_fsync(fd);
+    return r < 0 ? path_error("sync", path, r) : 0;
+}
+
+void journal_kill(const char *point) {
+#ifdef ZEPTO_RUNTIME_TESTS
+    Str *at = env_(S("ZEPTO_TEST_KILL"));
+    if (at && strEq(at, str_c(point)))
+        for (;;) sys_call(129, 37, sys_call(172, 20, 0, 0, 0, 0, 0, 0), 9, 1, 0, 0, 0); // kill(getpid(), SIGKILL)
+#endif
+    (void)point;
+}
+
+static void remove_quietly(Str *path) {
+    const char *p = cpath(path);
+    if (p && sys_unlink(p) < 0) sys_rmdir(p);
+}
+
+// filepath.Join(dir, name) for a name without slashes: the result is as short as it can be.
+static Str *path_join(Str *dir, const char *name) {
+    if (dir->len == 0) return str_c(name);
+    Buf s = {0};
+    buf_str(&s, dir), buf_c(&s, "/"), buf_c(&s, name);
+    u8 *out;
+    Str *r = str_buf(s.n, &out);
+    bool rooted = s.p[0] == '/';
+    i64 w = 0, up = 0; // up: what stands before must stay ("/" or "../..")
+    if (rooted) out[w++] = '/', up = 1;
+    for (i64 i = 0; i < s.n;) {
+        i64 j = i;
+        while (j < s.n && s.p[j] != '/') j++;
+        i64 n = j - i;
+        if (n == 2 && s.p[i] == '.' && s.p[i + 1] == '.') {
+            if (w > up) {
+                for (w--; w > up && out[w] != '/'; w--) {}
+            } else if (!rooted) {
+                if (w > 0) out[w++] = '/';
+                out[w++] = '.', out[w++] = '.', up = w;
+            }
+        } else if (n > 0 && !(n == 1 && s.p[i] == '.')) {
+            if (w != (rooted ? 1 : 0)) out[w++] = '/';
+            memcpy(out + w, s.p + i, n), w += n;
+        }
+        i = j + 1;
+    }
+    r->len = w; // never empty: the name is there
+    return r;
+}
+
+Str *folder_of(Str *path) { // filepath.Dir of a path that path_join has made
+    i64 i = path->len;
+    while (i > 0 && path->p[i - 1] != '/') i--;
+    if (i == 0) return S(".");
+    return str_new(path->p, i > 1 ? i - 1 : 1);
+}
+
+// --- types, as the data file records them ---
+
+typedef struct TypeReader {
+    const u8 *s;
+    i64 n, i;
+    bool bad;
+} TypeReader;
+
+static bool eat(TypeReader *r, const char *tok) {
+    while (r->i < r->n && r->s[r->i] == ' ') r->i++;
+    i64 k = 0;
+    while (tok[k] && r->i + k < r->n && r->s[r->i + k] == (u8)tok[k]) k++;
+    if (tok[k]) return false;
+    r->i += k;
+    return true;
+}
+
+static void need(TypeReader *r, const char *tok) { r->bad = r->bad || !eat(r, tok); }
+
+static Str *word(TypeReader *r) {
+    eat(r, "");
+    i64 j = r->i;
+    for (; j < r->n; j++) {
+        u8 c = r->s[j];
+        if (!(c == '_' || c == '.' || (c >= '0' && c <= '9') || ((c | 32) >= 'a' && (c | 32) <= 'z'))) break;
+    }
+    Str *w = str_new(r->s + r->i, j - r->i);
+    r->i = j;
+    return w;
+}
+
+static void *grown(void *p, i64 n, i64 *cap, i64 size) { // room for one more
+    if (n < *cap) return p;
+    *cap = *cap ? *cap * 2 : 4;
+    void *b = rt_alloc(*cap * size, SCAN);
+    if (n) memcpy(b, p, n * size);
+    return b;
+}
+
+static SType *type_new(i64 k, Str *name) {
+    SType *t = rt_alloc(sizeof(SType), SCAN);
+    t->k = k, t->name = name;
+    return t;
+}
+
+static SType *type_arg(SType *t, SType *a) {
+    t->args = grown(t->args, t->n, &t->cap, 8);
+    t->args[t->n++] = a;
+    return t;
+}
+
+static SType *type(TypeReader *r) {
+    SType *t;
+    if (eat(r, "[")) {
+        t = type_arg(type_new('[', 0), type(r));
+        need(r, "]");
+    } else if (eat(r, "{")) {
+        SType *a = type(r);
+        if (eat(r, ":")) t = type_arg(type_arg(type_new('{', 0), a), type(r));
+        else t = type_arg(type_new('S', 0), a);
+        need(r, "}");
+    } else if (eat(r, "(")) {
+        t = type_new('(', 0);
+        do type_arg(t, type(r));
+        while (!r->bad && eat(r, ","));
+        need(r, ")");
+    } else {
+        static const char basic[5][6] = {"int", "float", "big", "bool", "str"};
+        Str *w = word(r);
+        t = type_new('N', w);
+        for (i64 i = 0; i < 5; i++)
+            if (strEq(w, str_c(basic[i]))) t->k = "ifgbs"[i];
+        r->bad = r->bad || w->len == 0;
+    }
+    while (eat(r, "?")) t = type_arg(type_new('?', 0), t);
+    return t;
+}
+
+static SFields fields(TypeReader *r, const char *end) {
+    SFields fs = {0};
+    while (!eat(r, end)) {
+        if (r->bad || r->i >= r->n) {
+            r->bad = true;
+            return fs;
+        }
+        SField f = {S(""), 0, false};
+        i64 save = r->i;
+        Str *w = word(r);
+        if (w->len && eat(r, ":")) f.name = w;
+        else r->i = save;
+        f.t = type(r);
+        f.def = eat(r, "=");
+        fs.f = grown(fs.f, fs.n, &fs.cap, sizeof(SField));
+        fs.f[fs.n++] = f;
+        if (!eat(r, ",")) {
+            need(r, end);
+            return fs;
+        }
+    }
+    return fs;
+}
+
+SType *read_type(Str *s) {
+    TypeReader r = {s->p, s->len, 0, false};
+    SType *t = type(&r);
+    eat(&r, "");
+    return !r.bad && r.i == r.n ? t : type_new('o', s);
+}
+
+SDef *read_def(Str *s) {
+    SDef *d = rt_alloc(sizeof(SDef), SCAN);
+    if (strEq(s, S("json"))) {
+        d->kind = 'j';
+        return d;
+    }
+    TypeReader r = {s->p, s->len, 0, false};
+    if (eat(&r, "struct{")) {
+        d->kind = 's', d->fields = fields(&r, "}");
+    } else if (eat(&r, "enum{")) {
+        d->kind = 'e';
+        while (!r.bad && !eat(&r, "}")) {
+            SVariant v = {word(&r), {0}};
+            r.bad = v.name->len == 0;
+            if (eat(&r, "(")) v.fields = fields(&r, ")");
+            d->variants = grown(d->variants, d->nvariants, &d->capvariants, sizeof(SVariant));
+            d->variants[d->nvariants++] = v;
+            if (!eat(&r, ",")) {
+                need(&r, "}");
+                break;
+            }
+        }
+    } else return 0;
+    return r.bad || r.i != r.n ? 0 : d;
+}
+
+static struct NamedType *env_find(TypeEnv *e, Str *name) {
+    for (i64 i = 0; i < e->n; i++)
+        if (strEq(e->t[i].name, name)) return &e->t[i];
+    return 0;
+}
+
+void env_add(TypeEnv *e, Str *name, Str *text) {
+    struct NamedType *t = env_find(e, name);
+    if (!t) {
+        e->t = grown(e->t, e->n, &e->cap, sizeof *e->t);
+        t = &e->t[e->n++];
+    }
+    *t = (struct NamedType){name, text, 0, false};
+}
+
+SDef *env_def(TypeEnv *e, Str *name) {
+    struct NamedType *t = env_find(e, name);
+    if (!t) return 0;
+    if (!t->read) t->def = read_def(t->text), t->read = true;
+    return t->def;
+}
+
+// --- the schema of the program and of the file ---
+
+static void reach(TypeEnv *all, TypeEnv *used, SType *t) {
+    for (i64 i = 0; i < t->n; i++) reach(all, used, t->args[i]);
+    if (t->k != 'N' || env_find(used, t->name)) return;
+    SDef *d = env_def(all, t->name);
+    if (!d || d->kind == 'j') return; // the file does not say what Json is
+    env_add(used, t->name, env_find(all, t->name)->text);
+    for (i64 i = 0; i < d->fields.n; i++) reach(all, used, d->fields.f[i].t);
+    for (i64 k = 0; k < d->nvariants; k++)
+        for (i64 i = 0; i < d->variants[k].fields.n; i++) reach(all, used, d->variants[k].fields.f[i].t);
+}
+
+StoredSchema *schema_declared(void) {
+    StoredSchema *s = rt_alloc(sizeof(StoredSchema), SCAN);
+    TypeEnv all = {0};
+    for (i64 i = 0; i < program->ntypes; i++) env_add(&all, program->types[i].name, program->types[i].text);
+    s->version = 2;
+    s->ntables = program->ntables;
+    s->tables = rt_alloc((s->ntables + 1) * sizeof(StoredTable), SCAN);
+    for (i64 i = 0; i < s->ntables; i++) {
+        TableDecl *d = program->tables[i];
+        StoredTable *t = &s->tables[i];
+        t->name = d->name, t->ncols = d->ncols;
+        t->cols = rt_alloc((d->ncols + 1) * sizeof(StoredCol), SCAN);
+        for (i64 c = 0; c < d->ncols; c++) {
+            t->cols[c] = (StoredCol){d->cols[c].name, d->cols[c].type, (d->cols[c].flags & COL_UNIQUE) != 0};
+            reach(&all, &s->types, read_type(d->cols[c].type));
+        }
+    }
+    return s;
+}
+
+Str *schema_text(StoredSchema *s) {
+    Buf b = {0};
+    buf_c(&b, "\"tables\": {");
+    for (i64 i = 0; i < s->ntables; i++) {
+        if (i > 0) buf_c(&b, ", ");
+        json_add_str(&b, s->tables[i].name), buf_c(&b, ": [");
+        for (i64 c = 0; c < s->tables[i].ncols; c++) {
+            StoredCol *col = &s->tables[i].cols[c];
+            buf_c(&b, c > 0 ? ", [" : "["), json_add_str(&b, col->name), buf_c(&b, ", "), json_add_str(&b, col->type);
+            buf_c(&b, col->unique ? ", \"unique\"]" : "]");
+        }
+        buf_c(&b, "]");
+    }
+    buf_c(&b, "}, \"types\": {");
+    Str *last = 0;
+    for (i64 i = 0; i < s->types.n; i++) { // sorted by name
+        struct NamedType *next = 0;
+        for (i64 k = 0; k < s->types.n; k++) {
+            struct NamedType *t = &s->types.t[k];
+            if ((!last || strCmp(t->name, last) > 0) && (!next || strCmp(t->name, next->name) < 0)) next = t;
+        }
+        if (i > 0) buf_c(&b, ", ");
+        json_add_str(&b, next->name), buf_c(&b, ": "), json_add_str(&b, next->text);
+        last = next->name;
+    }
+    buf_c(&b, "}");
+    return buf_done(&b);
+}
+
+// What Go says when the header has another shape than it expects.
+static JNode *there(JNode *n) {
+    if (!n) failc("invalid memory address or nil pointer dereference");
+    return n;
+}
+
+static JNode *item(JNode *n, i64 i) {
+    if (i >= n->n) badIndex(i, n->n);
+    return n->list[i];
+}
+
+static Str *key(JNode *n, i64 i) {
+    if (n->kind != '{') badIndex(i, 0);
+    return n->keys[i];
+}
+
+static JNode *body_field(JNode *n, const char *name) { return there(json_field(n, str_c(name))); }
+
+static void header_schema(JNode *h, StoredSchema *s) {
+    s->version = json_int(item(h, 1));
+    if (s->version != 2) return;
+    JNode *body = item(h, 2);
+    s->epoch = json_str(body_field(body, "file"));
+    JNode *ts = body_field(body, "tables");
+    s->tables = rt_alloc((ts->n + 1) * sizeof(StoredTable), SCAN);
+    for (i64 i = 0; i < ts->n; i++) {
+        StoredTable *t = &s->tables[s->ntables++];
+        JNode *cs = ts->list[i];
+        t->name = key(ts, i);
+        t->cols = rt_alloc((cs->n + 1) * sizeof(StoredCol), SCAN);
+        for (; t->ncols < cs->n; t->ncols++) {
+            JNode *c = cs->list[t->ncols];
+            Str *name = json_str(item(c, 0)), *typ = json_str(item(c, 1));
+            t->cols[t->ncols] = (StoredCol){name, typ, c->n > 2};
+        }
+    }
+    JNode *types = body_field(body, "types");
+    for (i64 i = 0; i < types->n; i++) {
+        Str *text = json_str(types->list[i]);
+        env_add(&s->types, key(types, i), text);
+    }
+    JNode *ran = body_field(body, "migrated");
+    s->migrated.m = rt_alloc((ran->n + 1) * sizeof(Ran), SCAN);
+    for (i64 i = 0; i < ran->n; i++) {
+        JNode *m = ran->list[i];
+        Ran one = {S(""), m->text}; // written before migrates had names
+        if (m->kind != '"') one.name = json_str(item(m, 0)), one.hash = json_str(item(m, 1));
+        s->migrated.m[s->migrated.n++] = one;
+    }
+}
+
+static Str *read_header(JNode *h, StoredSchema *s) { // 0 or what is wrong
+    TryFrame f;
+    Str *e = rt_try_enter(&f);
+    if (e) return rt_sprintf("line 1 is damaged: %s", e);
+    header_schema(h, s);
+    rt_try_leave(&f);
+    return 0;
+}
+
+static Str *header_line(RanList migrated) {
+    u8 r[8];
+    random_bytes(r, 8);
+    Buf b = {0};
+    buf_c(&b, "[\"zepto-data\", 2, {\"file\": \"");
+    for (i64 i = 0; i < 16; i++) buf_add(&b, (const u8 *)"0123456789abcdef" + (r[i / 2] >> (i % 2 ? 0 : 4) & 15), 1);
+    buf_c(&b, "\", "), buf_str(&b, schema_text(schema_declared())), buf_c(&b, ", \"migrated\": [");
+    for (i64 i = 0; i < migrated.n; i++) {
+        buf_c(&b, i > 0 ? ", [" : "["), json_add_str(&b, migrated.m[i].name), buf_c(&b, ", ");
+        json_add_str(&b, migrated.m[i].hash), buf_c(&b, "]");
+    }
+    buf_c(&b, "]}]\n");
+    return buf_done(&b);
+}
+
+// --- reading ---
+
+typedef struct Line { // what one line holds
+    JNode *hdr;
+    JournalRec *recs;
+    i64 n, cap;
+} Line;
+
+static void parse_line(Parser *p, i64 off, Str *where, Line *l) {
+    if (json_peek(p) != '[') json_fail(p, "expected `[`");
+    p->i++;
+    if (json_peek(p) == '"') {
+        p->i = 0;
+        JNode *h = l->hdr = json_value(p, where);
+        if (h->n != 3 || !h->list[0]->text || !strEq(h->list[0]->text, S("zepto-data")) || h->list[1]->kind != 'i' || h->list[2]->kind != '{')
+            json_fail(p, "expected [\"zepto-data\", version, {...}]");
+    } else if (json_peek(p) == ']') {
+        p->i++;
+    } else {
+        for (;;) {
+            if (json_peek(p) != '[') json_fail(p, "expected `[`");
+            p->i++;
+            JNode *name = json_value(p, where);
+            if (name->kind != '"' || json_peek(p) != ',') json_fail(p, "expected the name of a table and a row");
+            p->i++;
+            json_space(p);
+            i64 start = p->i;
+            JNode *v = json_value(p, where), *id = v->kind == '{' ? json_field(v, S("id")) : 0;
+            JournalRec r = {name->text, 0, 0, off + start, p->i - start};
+            if (v->kind == 'i') r.id = json_int(v);
+            else if (v->kind == '{' && id && id->kind == 'i') r.id = json_int(id), r.row = v;
+            else json_fail(p, "expected a row with an id, or an id");
+            if (json_peek(p) != ']') json_fail(p, "expected `]`");
+            p->i++;
+            l->recs = grown(l->recs, l->n, &l->cap, sizeof(JournalRec));
+            l->recs[l->n++] = r;
+            u8 c = json_peek(p);
+            if (c != ',' && c != ']') json_fail(p, "expected `,` or `]`");
+            p->i++;
+            if (c == ']') break;
+        }
+    }
+    json_space(p);
+    if (p->i < p->n) json_fail(p, "unexpected text after the end");
+}
+
+// Reads one line: 0 or what is wrong. l->hdr is there also if only the end of the header line is wrong.
+static Str *read_line(const u8 *s, i64 n, i64 off, Str *where, Line *l) {
+    TryFrame f;
+    Parser p = {s, n, 0, 0};
+    Str *e = rt_try_enter(&f);
+    if (e) return str_replace_(str_removeprefix(e, S("JSON: line 1, ")), S("the text ends"), S("the line ends"), 1);
+    parse_line(&p, off, where, l);
+    rt_try_leave(&f);
+    return 0;
+}
+
+// A file read line by line.
+typedef struct Input {
+    i64 fd;
+    u8 *b;
+    i64 cap, from, to; // what is read and not used yet
+    i64 left;          // bytes that may still be read
+} Input;
+
+// The next line with its line end: its length, 0 if there is no complete line any more, or a negative errno.
+static i64 next_line(Input *in, const u8 **line) {
+    for (i64 seen = in->from;;) {
+        for (; seen < in->to; seen++)
+            if (in->b[seen] == '\n') {
+                *line = in->b + in->from;
+                i64 n = seen + 1 - in->from;
+                in->from = seen + 1;
+                return n;
+            }
+        if (in->from > 0) {
+            memmove(in->b, in->b + in->from, in->to - in->from);
+            seen -= in->from, in->to -= in->from, in->from = 0;
+        }
+        if (in->to == in->cap) {
+            i64 cap = in->cap ? in->cap * 2 : 1 << 20;
+            u8 *b = rt_alloc(cap, ATOMIC);
+            if (in->to) memcpy(b, in->b, in->to);
+            in->b = b, in->cap = cap;
+        }
+        i64 room = in->cap - in->to, r;
+        if (room > in->left) room = in->left;
+        if (room > MAX_RW) room = MAX_RW;
+        if (room == 0) return 0;
+        do r = sys_read(in->fd, in->b + in->to, room);
+        while (r == -E_INTR);
+        if (r <= 0) return r;
+        in->to += r, in->left -= r;
+    }
+}
+
+static Str *where_is(Str *path, i64 line) { return rt_sprintf("%s line %d ", path, line); }
+
+static Str *read_lines(Input *in, Str *path, JournalReader f, void *with, i64 *whole) {
+    *whole = 0;
+    for (i64 no = 1;; no++) {
+        const u8 *s;
+        i64 n = next_line(in, &s);
+        if (n < 0) return path_error("read", path, n);
+        if (n == 0) return 0;
+        Str text = {n - 1, s};
+        if (str_strip(&text)->len > 0) {
+            Line l = {0};
+            Str *e = read_line(s, n - 1, *whole, where_is(path, no), &l);
+            if (e) return rt_sprintf("line %d is damaged: %s", no, e);
+            if (l.hdr && no > 1) return rt_sprintf("line %d is damaged: a second header", no);
+            if (!l.hdr) f(with, no, l.recs, l.n);
+        }
+        *whole += n;
+    }
+}
+
+Str *journal_read(Str *path, i64 limit, JournalReader f, void *with, i64 *whole) {
+    *whole = 0;
+    Input in = {open_file(path, oflags(L_CLOEXEC, D_CLOEXEC)), 0, 0, 0, 0, limit < 0 ? INT64_MAX : limit};
+    if (in.fd == -E_NOENT) return 0;
+    if (in.fd < 0) return path_error("open", path, in.fd);
+    Str *e = read_lines(&in, path, f, with, whole);
+    sys_close(in.fd);
+    return e;
+}
+
+// The schema in the first line of the file; without a header, or without a file, it has version 0.
+static Str *file_schema(Str *path, StoredSchema *s) {
+    Input in = {open_file(path, oflags(L_CLOEXEC, D_CLOEXEC)), 0, 0, 0, 0, INT64_MAX};
+    if (in.fd == -E_NOENT) return 0;
+    if (in.fd < 0) return path_error("open", path, in.fd);
+    const u8 *p;
+    i64 n = next_line(&in, &p);
+    sys_close(in.fd);
+    if (n < 0) return path_error("read", path, n);
+    if (n == 0) return 0;
+    Line l = {0};
+    read_line(p, n, 0, where_is(path, 1), &l); // what is wrong with the line is said when all lines are read
+    return l.hdr ? read_header(l.hdr, s) : 0;
+}
+
+// --- refusing to start ---
+
+_Noreturn void journal_refuse(Str *text) {
+    flushOut();
+    rt_err_str(strCat(text, S("The program did not start and the data was not changed.\n")));
+    sys_exit(1);
+}
+
+_Noreturn void journal_refuse_damaged(Str *path, Str *dir, Str *why) {
+    journal_refuse(rt_sprintf("%s: %s\n    `zepto repair %s` writes a copy without the lines that cannot be read and says what it left out.\n",
+                              path, why, dir));
+}
+
+// A failure on the way out of data_open: a row that is not what its table holds is a reason to refuse.
+static void refuse_row(Str *msg) {
+    if (!str_startswith(msg, S("JSON: "))) return;
+    Str *path = journal.path;
+    journal_refuse(rt_sprintf("%s: %s\n    the line can be read, but not as a row of its table: correct it or remove it by hand.\n", path,
+                              str_removeprefix(msg, rt_sprintf("JSON: %s ", path))));
+}
+
+void data_check(Str *path) {
+    for (i64 i = 0; i < program->ntables; i++) {
+        TableDecl *d = program->tables[i];
+        Clash cs[MAX_CLASHES], *c = cs;
+        i64 n = table_collisions(d, cs), id;
+        if (n > 0) {
+            Buf b = {0};
+            buf_str(&b, rt_sprintf("%s: rows %d and %d of `%s` have the same `%s` (%s), and ", path, c->a, c->b, d->name, c->col, c->value));
+            if (str_find(c->col, S(", ")) >= 0) buf_str(&b, rt_sprintf("the table says `unique(%s)`", c->col));
+            else buf_c(&b, "the column is `unique`");
+            buf_str(&b, rt_sprintf(" (%s).\n", d->at));
+            for (i64 k = 1; k < n; k++) buf_str(&b, rt_sprintf("    and rows %d and %d: `%s` (%s)\n", cs[k].a, cs[k].b, cs[k].col, cs[k].value));
+            buf_str(&b, rt_sprintf("    change or delete one of them, for example:    migrate \"one %s\" (row: %s) { if row.id == %d { row.delete() } }\n",
+                                   c->col, d->name, c->b));
+            journal_refuse(buf_done(&b));
+        }
+        Str *why, *fix;
+        if (table_broken(d, &id, &why, &fix))
+            journal_refuse(rt_sprintf("%s: row %d of `%s` breaks a rule of the table (%s): %s.\n"
+                                      "    change the rule, or the rows, for example:    %s\n", path, id, d->name, d->at, why, fix));
+    }
+}
+
+// --- opening the data ---
+
+// This program is the only one that works on the folder: a second one would not see the changes of the first and would
+// write over them. The lock ends with the program, however it ends.
+static void lock_folder(Str *dir) {
+    i64 fd = open_file(dir, oflags(L_CLOEXEC, D_CLOEXEC));
+    if (fd < 0) failf("%s: %s", dir, rt_errno_text(-fd));
+    if (sys_call(32, 131, fd, 2 | 4, 0, 0, 0, 0) < 0) // flock, LOCK_EX | LOCK_NB
+        journal_refuse(rt_sprintf("%s: another program is running on this data folder.\n    stop it first, or give this one a folder of its own\n", dir));
+} // fd stays open
+
+static TableDecl *table_named(Str *name) {
+    for (i64 i = 0; i < program->ntables; i++)
+        if (strEq(program->tables[i]->name, name)) return program->tables[i];
+    return 0;
+}
+
+typedef struct Loading {
+    i64 lines;
+    bool lenient; // rows of tables that are not there are left out
+} Loading;
+
+static void load_line(void *with, i64 line, JournalRec *recs, i64 n) {
+    Loading *l = with;
+    l->lines++;
+    for (i64 i = 0; i < n; i++) {
+        TableDecl *t = table_named(recs[i].table);
+        if (t && recs[i].row) table_load(t, recs[i].row);
+        else if (t) table_drop(t, recs[i].id);
+        else if (!l->lenient)
+            failf("JSON: %s line %d is damaged: the header does not name the table `%s`", journal.path, line, recs[i].table);
+    }
+}
+
+typedef struct Check {
+    StoredSchema *s;
+    i64 recs;
+    Str *bad;
+} Check;
+
+static void check_line(void *with, i64 line, JournalRec *recs, i64 n) {
+    Check *c = with;
+    c->recs += n;
+    for (i64 i = 0; i < n && c->s->version == 2 && !c->bad; i++) {
+        bool named = false;
+        for (i64 k = 0; k < c->s->ntables; k++) named = named || strEq(c->s->tables[k].name, recs[i].table);
+        if (!named) c->bad = rt_sprintf("line %d is damaged: the header does not name the table `%s`", line, recs[i].table);
+    }
+}
+
+void journal_warn_edited(SchemaChange *c) {
+    for (i64 i = 0; i < c->nedited; i++) {
+        Buf name = {0};
+        json_add_str(&name, c->edited[i]->name);
+        rt_err_str(rt_sprintf("%s: the migrate %s (%s) has changed since it ran on this data and will not run again; give it a new name to run it\n",
+                              c->path, buf_done(&name), c->edited[i]->at));
+    }
+}
+
+static i64 rows_in_tables(void) {
+    i64 n = 0;
+    for (i64 i = 0; i < program->ntables; i++) n += table_size(program->tables[i]);
+    return n;
+}
+
+static bool mostly_history(void) { return journal.lines > 2 * rows_in_tables() + 1000; }
+
+// Reads the file into the tables. Returns the length of what counts.
+static i64 open_journal(Str *dir, Str *path) {
+    remove_quietly(strCat(path, S(".new"))); // left by a start that was killed while it wrote the file anew
+    remove_quietly(strCat(path, S(".keep")));
+    StoredSchema *s = rt_alloc(sizeof(StoredSchema), SCAN);
+    Str *e = file_schema(path, s);
+    if (e) journal_refuse_damaged(path, dir, e);
+    if (s->version > 2)
+        journal_refuse(rt_sprintf("%s: the file was written by a newer Zepto (data format %d); this program reads format 2.\n", path, s->version));
+    SchemaChange c = {program, dir, path, s, 0, 0, 0, 0};
+    c.pending = rt_alloc(8 * (program->nmigrates + 1), SCAN), c.edited = rt_alloc(8 * (program->nmigrates + 1), SCAN);
+    for (i64 i = 0; i < program->nmigrates; i++) {
+        MigrateDecl *m = program->migrates[i];
+        Ran *ran = 0;
+        for (i64 k = 0; k < s->migrated.n && !ran; k++)
+            if (strEq(s->migrated.m[k].name, m->name)) ran = &s->migrated.m[k];
+        if (!ran) c.pending[c.npending++] = m;
+        else if (!strEq(ran->hash, m->hash)) c.edited[c.nedited++] = m;
+    }
+    // Which of the migrates in the source have run cannot be told if their names were not recorded.
+    bool named = s->migrated.n == 0 || s->migrated.m[0].name->len > 0;
+    if (!named && c.npending > 0)
+        journal_refuse(rt_sprintf("%s: this data was written by a preliminary build that did not record the names of the %d %c that ran on it.\n"
+                                  "    remove from the source, for good, every migrate that has already run on this data (it cannot come back for this folder),\n"
+                                  "    start the program once, and add new ones after that\n",
+                                  path, s->migrated.n, s->migrated.n == 1 ? "migrate" : "migrates"));
+    i64 whole;
+    if (s->version == 2 && named && c.npending == 0 && strEq(schema_text(s), schema_text(schema_declared()))) {
+        Loading l = {0, false};
+        e = journal_read(path, -1, load_line, &l, &whole);
+        if (e) journal_refuse_damaged(path, dir, e);
+        data_check(path);
+        journal_warn_edited(&c);
+        journal.lines = l.lines, journal.migrated = s->migrated;
+        if (mostly_history()) whole = journal_rewrite(path, s->migrated, 0);
+        return whole;
+    }
+    Check k = {s, 0, 0};
+    e = journal_read(path, -1, check_line, &k, &whole);
+    if (!e) e = k.bad;
+    if (e) journal_refuse_damaged(path, dir, e);
+    if (s->version != 0 || k.recs > 0) {
+        if (!named) s->migrated.n = 0;
+        return schema_change(&c);
+    }
+    // A new folder: there is nothing to change, and every migrate counts as run.
+    journal_kill("planned");
+    RanList all = {program->nmigrates, rt_alloc((program->nmigrates + 1) * sizeof(Ran), SCAN)};
+    for (i64 i = 0; i < program->nmigrates; i++) all.m[i] = (Ran){program->migrates[i]->name, program->migrates[i]->hash};
+    return journal_rewrite(path, all, 0);
+}
+
+void data_open(Str *dir) {
+    bool arena = rt_arena_on;
+    rt_arena_on = false;
+    TryFrame f;
+    Str *e = rt_try_enter(&f);
+    if (e) {
+        rt_fail_hook = 0, rt_fail_hook_frame = 0;
+        rt_arena_on = arena;
+        rethrow(e);
+    }
+    u64 ignore[4] = {1, 0, 0, 0}; // SIGXFSZ: a file that may not grow (ulimit -f) fails the write, and does not end the program
+    if (rt_os == 0) sys_linux(134, 25, (i64)ignore, 0, 8, 0, 0);
+    else sys_darwin(46, 25, (i64)ignore, 0, 0, 0, 0);
+    tables_opened();
+    make_dirs(dir, 0700);
+    for (i64 i = 0; i < program->ntables; i++)
+        if (table_size(program->tables[i]) > 0) failf("rows were added to `%s` before serve() opened the data", program->tables[i]->name);
+    Str *path = journal.path = path_join(dir, "tables.jsonl");
+    lock_folder(dir);
+    rt_fail_hook = refuse_row, rt_fail_hook_frame = &f;
+    i64 size = open_journal(dir, path);
+    rt_fail_hook = 0, rt_fail_hook_frame = 0;
+    journal.fd = open_file(path, oflags(L_CREAT | L_RDWR | L_CLOEXEC, D_CREAT | D_RDWR | D_CLOEXEC));
+    i64 r = journal.fd < 0 ? journal.fd : sys_truncate(journal.fd, size); // a half-written last line never happened
+    if (r < 0) {
+        if (journal.fd >= 0) sys_close(journal.fd), journal.fd = -1;
+        failf("%s: %s", path, rt_errno_text(-r));
+    }
+    journal.size = journal.done_size = size;
+    journal.open = true;
+    rt_try_leave(&f);
+    rt_arena_on = arena;
+}
+
+// --- writing ---
+
+void journal_row(JournalLine *l, TableDecl *t, i64 id, Row r) {
+    buf_c(&l->b, l->b.n == 0 ? "[[" : ", [");
+    json_add_str(&l->b, t->name), buf_c(&l->b, ", ");
+    if (r) json_add_at(&l->b, t->row, (u64)r, 2); // as deep as the Go build counts: [[ before the row
+    else buf_str(&l->b, rt_sprintf("%d", id));
+    buf_c(&l->b, "]");
+}
+
+// Brings the file back to a length, so that no half-written line stays: the next one would be glued to it.
+static bool cut_file(i64 size) {
+    if (sys_truncate(journal.fd, size) == 0) return true;
+    journal.broken = true;
+    return false;
+}
+
+i64 journal_write(JournalLine *l) {
+    bool was = journal.broken;
+    if (was && !cut_file(journal.size)) return -2;
+    buf_c(&l->b, "]\n");
+    i64 r = write_fully(journal.fd, l->b.p, l->b.n);
+    Str *e = r < 0 ? path_error("write", journal.path, r) : 0;
+    if (!e && was) e = sync_file(journal.fd, journal.path); // the disk must prove that it holds data again
+    if (e) {
+        cut_file(journal.size);
+        bool arena = rt_arena_on;
+        rt_arena_on = false;
+        journal.why = rt_sprintf("cannot store the data: %s", e);
+        rt_arena_on = arena;
+        return was ? -2 : -1;
+    }
+    journal.size += l->b.n;
+    journal.lines++, journal.seq++;
+    if (was) journal.broken = false, journal.done = journal.seq, journal.done_size = journal.size;
+    return journal.seq;
+}
+
+// Makes the tables hold what the file holds.
+static void reload_tables(void) {
+    TryFrame f;
+    Str *e = rt_try_enter(&f);
+    if (!e) {
+        tables_reset();
+        Loading l = {0, true};
+        i64 whole;
+        // only so far: if the file could not be cut, lines that are lost still stand behind it
+        e = journal_read(journal.path, journal.size, load_line, &l, &whole);
+        if (e) fail(e);
+        journal.lines = l.lines;
+        rt_try_leave(&f);
+        return;
+    }
+    rt_err_str(rt_sprintf("%s: cannot read the data back: %s\n", journal.path, e));
+    sys_exit(1);
+}
+
+i64 data_sync(void) {
+    if (!journal.open || journal.done == journal.seq) return journal.seq;
+    Str *e = sync_file(journal.fd, journal.path);
+    if (!e) {
+        journal.done = journal.seq, journal.done_size = journal.size;
+        return journal.done;
+    }
+    // The disk did not take the lines. Go back to what it holds. Routes that change something answer 503 until a write
+    // succeeds.
+    bool arena = rt_arena_on;
+    rt_arena_on = false;
+    rt_err_str(rt_sprintf("%s: cannot store the data: %s\n", journal.path, e));
+    cut_file(journal.done_size);
+    journal.size = journal.done_size;
+    journal.lost_from = journal.done, journal.lost_to = journal.seq;
+    journal.seq++; // what is read from here on is what the disk holds
+    journal.done = journal.seq, journal.broken = true;
+    journal.losses++;
+    reload_tables();
+    rt_arena_on = arena;
+    return -1;
+}
+
+i64 data_losses(void) { return journal.losses; }
+
+bool data_lost(i64 no) { return no > journal.lost_from && no <= journal.lost_to; }
+
+void data_close(void) {
+    if (!journal.open) return;
+    journal.open = false;
+    sys_fsync(journal.fd);
+    sys_close(journal.fd);
+}
+
+// --- writing the file anew ---
+
+typedef struct Output {
+    Str *path;
+    i64 fd, n;
+    Buf b;
+} Output;
+
+static i64 rewriting = -1; // the new file, while it is written
+
+static void put_out(Output *o) {
+    i64 r = write_fully(o->fd, o->b.p, o->b.n);
+    if (r < 0) fail(str_removeprefix(path_error("write", o->path, r), S("write "))); // check() of runtime/files.go
+    o->n += o->b.n, o->b.n = 0;
+}
+
+i64 journal_rewrite(Str *path, RanList migrated, void (*keep)(Str *path)) {
+    Output o = {strCat(path, S(".new")), 0, 0, {0}};
+    o.fd = open_file(o.path, oflags(L_CREAT | L_TRUNC | L_WRONLY | L_CLOEXEC, D_CREAT | D_TRUNC | D_WRONLY | D_CLOEXEC));
+    if (o.fd < 0) failf("%s: %s", o.path, rt_errno_text(-o.fd));
+    rewriting = o.fd;
+    buf_str(&o.b, header_line(migrated));
+    for (i64 i = 0; i < program->ntables; i++) {
+        TableDecl *t = program->tables[i];
+        buf_c(&o.b, "[["), json_add_str(&o.b, t->name), buf_str(&o.b, rt_sprintf(", %d]]\n", table_last(t)));
+        i64 pos = 0;
+        for (Row r; (r = table_next(t, &pos));) {
+            buf_c(&o.b, "[["), json_add_str(&o.b, t->name), buf_c(&o.b, ", ");
+            json_add(&o.b, t->row, (u64)r, true);
+            buf_c(&o.b, "]]\n");
+            if (o.b.n >= 1 << 20) put_out(&o);
+        }
+        if (i == 0) put_out(&o), journal_kill("half-written");
+    }
+    put_out(&o);
+    i64 r = sys_fsync(o.fd);
+    if (r < 0) failf("%s: %s", o.path, rt_errno_text(-r));
+    sys_close(o.fd);
+    rewriting = -1;
+    journal.lines = 1 + program->ntables + rows_in_tables(), journal.migrated = migrated;
+    journal_kill("written");
+    if (keep) keep(path);
+    journal_kill("kept");
+    r = sys_rename(cpath(o.path), cpath(path));
+    if (r < 0) failf("rename %s %s: %s", o.path, path, rt_errno_text(-r));
+    journal_kill("renamed");
+    i64 d = open_file(folder_of(path), oflags(L_CLOEXEC, D_CLOEXEC));
+    if (d >= 0) sys_fsync(d), sys_close(d); // make the new name last; as in Go, nothing is said if that fails
+    return o.n;
+}
+
+// The new file holds every change, also those that no fsync covers yet, and it is on the disk before it takes the place.
+void journal_compact(void) {
+    if (!journal.open || !mostly_history()) return;
+    bool arena = rt_arena_on;
+    rt_arena_on = false;
+    TryFrame f;
+    Str *e = rt_try_enter(&f);
+    if (e) { // no room for a second file: go on with the old one, and try again later
+        if (rewriting >= 0) sys_close(rewriting), rewriting = -1;
+        remove_quietly(strCat(journal.path, S(".new")));
+        journal.lines = 0;
+        rt_arena_on = arena;
+        return;
+    }
+    i64 n = journal_rewrite(journal.path, journal.migrated, 0);
+    rt_try_leave(&f);
+    i64 fd = open_file(journal.path, oflags(L_RDWR | L_CLOEXEC, D_RDWR | D_CLOEXEC)), r = fd;
+    if (fd >= 0) r = sys_truncate(fd, n);
+    if (r < 0) { // everything that was promised is in the new file
+        rt_err_str(rt_sprintf("%s: open %s: %s\n", journal.path, journal.path, rt_errno_text(-r)));
+        sys_exit(1);
+    }
+    sys_close(journal.fd);
+    journal.fd = fd, journal.size = journal.done_size = n, journal.done = journal.seq;
+    rt_arena_on = arena;
+}

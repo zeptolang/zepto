@@ -1,0 +1,16 @@
+fn main() {
+    let r = match x {
+        1 | 2 => "a", 3 => "b"
+        Point(a, _) if a > 0 => { "c" }
+        Shape.Circle(r) => r
+        (a, (b, c)) => a
+        -5 | 2.5 | "s" | true | none => 0
+        Op("+" | "-") => 1
+        _ => {}
+        y => return
+        z => x += 1
+        w => x = 2
+        v => break
+        u => return 3
+    }
+}

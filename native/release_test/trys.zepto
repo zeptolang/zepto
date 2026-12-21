@@ -1,0 +1,76 @@
+# Functions with try, for tryVolatile in llgen.go: the catch must see every value as the body left it when the error
+# came, for ints, floats, strings, lists and maps, in nested tries, tries in loops, and a try whose catch goes on.
+# The input chooses where the errors come, so that nothing is known when the program is compiled.
+struct Acc { n: int, f: float }
+
+fn boom(kind: int, xs: [int], m: {str: int}) -> int {
+    if kind == 0 { return xs[len(xs) + 3] }
+    if kind == 1 { return m["nope"] }
+    if kind == 2 { return 9223372036854775807 + len(xs) }
+    if kind == 3 { return len(xs) // (kind - 3) }
+    if kind == 4 { fail("by hand") }
+    return kind
+}
+
+fn loops(k: int, at: int, xs: [int], m: {str: int}) -> str {
+    let s = 0
+    let f = 0.5
+    let t = "a"
+    let ys: [int] = []
+    let a = Acc(0, 0.0)
+    let caught = 0
+    for r in range(4) {
+        try {
+            for i in range(50) {
+                s = (s * 31 + i + r) % 1000003
+                f = f * 1.5 + float(i)
+                if i % 7 == 0 { t = t + str(i % 10) }
+                ys.append(i * r)
+                a.n += i
+                a.f += 0.25
+                m["k"] = s
+                if i == at + r { s += boom((k + r) % 6, xs, m) }
+            }
+        } catch e {
+            caught += 1
+            t = t + "!"
+            print("caught", r, e, s, f, len(t), len(ys), a.n, a.f, m["k"])
+        }
+    }
+    return f"{s} {f} {t} {len(ys)} {a.n} {a.f} {caught}"
+}
+
+fn nested(k: int, at: int, xs: [int], m: {str: int}) -> int {
+    let outer = 1
+    let inner = 1
+    try {
+        for i in range(30) {
+            outer = outer * 3 % 1009
+            try {
+                inner = inner * 5 % 1013
+                if i == at { inner += boom(k % 6, xs, m) }
+                if i == at + 2 { outer += boom((k + 1) % 6, xs, m) }
+            } catch e {
+                print("inner", i, e, outer, inner)
+                inner = -inner
+            }
+        }
+    } catch e {
+        print("outer", e, outer, inner)
+        return outer - inner
+    }
+    return outer + inner
+}
+
+fn main() {
+    let p = read_lines()
+    let k = int(p[0])
+    let at = int(p[1])
+    let xs = [1, 2, 3]
+    let m = {"a": 1}
+    print(loops(k, at, xs, m))
+    print(nested(k, at, xs, m))
+    print(nested(k + 1, at + 1, xs, m))
+    if k == 5 { print(boom(0, xs, m)) }
+    print("end")
+}

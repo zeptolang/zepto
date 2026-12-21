@@ -1,0 +1,1 @@
+route GET "/a" () -> 99 str { return "" }

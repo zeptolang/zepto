@@ -1,0 +1,550 @@
+# Tables, schema, migrates and row-part ownership (nativeobj.go, native/rt/table.h).
+
+fn has_tables(g: NG) -> bool {
+    return any([s.table for s in g.c.prog.structs])
+}
+
+fn table_by_name(g: NG, name: str) -> StructDecl? {
+    for s in g.c.prog.structs {
+        if s.table and s.name == name { return s }
+    }
+    return none
+}
+
+fn table_ident_inner(g: NG, e: Expr) -> StructDecl? {
+    return match e {
+        Ident(p, name) => if g.sym_at(p, name) == none { table_by_name(g, name) } else { none }
+        _ => none
+    }
+}
+
+fn table_ident(g: NG, e: Expr) -> StructDecl? {
+    if not g.bare(e) { return none }
+    return table_ident_inner(g, e)
+}
+
+fn expr_table(g: NG, x: Expr) -> StructDecl? {
+    let k = expr_key(x)
+    if k not in g.syn and k not in g.c.types_at and g.convs_of(x) == none { return none }
+    return table_of(g.vty(x))
+}
+
+# row_field_info returns (row_expr, col_name, table_decl) when x starts at a column of a table row.
+fn row_field_info(g: NG, x: Expr) -> (Expr, str, StructDecl)? {
+    let e = x
+    while true {
+        match e {
+            Index(_, inner, _) => { e = inner }
+            Unwrap(_, inner) => { e = inner }
+            Field(_, inner, name, _) => {
+                let s = expr_table(g, inner)
+                if s != none { return (inner, name, s!) }
+                e = inner
+            }
+            _ => return none
+        }
+    }
+    return none
+}
+
+# copyable reports whether a value of type t can hold mutable data.
+fn copyable(t: Type) -> bool {
+    let seen: {str} = set()
+    let check = (x: Type) => false
+    check = (x: Type) => {
+        let p = prune(x)
+        if p.k == KList or p.k == KMap or p.k == KSet { return true }
+        if p.k == KStruct { return not p.sdecl!.table }
+        if p.k == KOpt or p.k == KTuple { return any([check(a) for a in p.args]) }
+        if p.k == KEnum {
+            let name = p.edecl!.name
+            if name in seen { return false }
+            seen.add(name)
+            for v in p.edecl!.variants {
+                for f in v.fields {
+                    if check(f.t!) { return true }
+                }
+            }
+        }
+        return false
+    }
+    return check(t)
+}
+
+# own copies a mutable value read out of a table row, unless it is borrowed in place.
+fn own(g: NG, e: Expr, borrowed: bool, v: NVal) -> NVal {
+    if not borrowed and row_field_info(g, e) != none and copyable(v.t) {
+        return g.unword(g.rt("value_copy", ty_int, [g.desc(v.t), g.word(v)]), v.t)
+    }
+    return v
+}
+
+# own_elem is own for an element that a loop takes out of a list or map of a row.
+fn own_elem(g: NG, of: Expr, arg: int, v: NVal) -> NVal {
+    if row_field_info(g, of) != none {
+        let et = prune(g.vty(of).args[arg])
+        if copyable(et) {
+            return g.unword(g.rt("value_copy", ty_int, [g.desc(et), g.word(v)]), v.t)
+        }
+    }
+    return v
+}
+
+fn reserve_tables(g: NG) {
+    for s in g.c.prog.structs {
+        if s.table { g.table_syms[s.name] = g.add_data([0] * 72) }
+    }
+}
+
+fn table_addr(g: NG, s: StructDecl) -> int {
+    let i = Ins("addr", new_reg(g.f, 0), sym=g.table_syms[s.name])
+    g.emit(i)
+    return i.dst
+}
+
+# n_table_call lowers T.add(...), T.get(id), T.find(...), T.all(...), T.count(...).
+fn n_table_call(g: NG, fname: str, named: [NamedArg], argv: [Expr], s: StructDecl, t: Type) -> NVal {
+    let a = g.operands(argv)
+    let td = table_addr(g, s)
+    if fname == "add" {
+        let ncols = len(s.fields)
+        let at = g.f.frame_words
+        g.f.frame_words += ncols
+        let fr = Ins("frame", new_reg(g.f, 0), imm=at)
+        g.emit(fr)
+        g.store(fr.dst, 0, g.konst(0))  # id filled by table_add
+        for i, v in enumerate(a) {
+            g.store(fr.dst, 8 * (i + 1), g.word(v))
+        }
+        return NVal(g.rt("table_add", t, [td, fr.dst]), t)
+    }
+    if fname == "get" { return NVal(g.rt("table_get", t, [td, a[0].r]), t) }
+    if fname == "find" or fname == "all" or fname == "count" {
+        let n = len(named)
+        let conds = no_reg
+        if n == 0 {
+            conds = g.konst(0)
+        } else {
+            let at = g.f.frame_words
+            g.f.frame_words += 2 * n
+            let fr = Ins("frame", new_reg(g.f, 0), imm=at)
+            g.emit(fr)
+            for k, nm in enumerate(named) {
+                let col = field_index(s, nm.name)
+                g.store(fr.dst, 16 * k, g.konst(col))
+                g.store(fr.dst, 16 * k + 8, g.word(a[k]))
+            }
+            conds = fr.dst
+        }
+        return NVal(g.rt("table_" + fname, t, [td, g.konst(n), conds]), t)
+    }
+    fail(refuse(f"table `{s.name}.{fname}`"))
+}
+
+# in_row_call lowers a method called on a part of a table row (builtins.go's Call.inRow).
+fn in_row_call(g: NG, e: Expr, t: Type) -> NVal {
+    match e {
+        Call(p, callee, args, _) => {
+            let info = g.c.calls.get(call_key(p, len(args)))
+            let argv = g.argv(e)
+            let a = g.operands(argv)
+            let row_changes = g.c.in_row_calls[expr_key(e)]
+            let rs: StructDecl? = none
+            let row = no_reg
+            if row_changes {
+                let rx, _, rsd = row_field_info(g, argv[0])!
+                rs = rsd
+                row = g.reg(g.vty(rx))
+                g.mov(row, g.expr(rx).r)
+                g.rt("table_before", none, [table_addr(g, rsd), row])
+            }
+            let is_method = info != none and info.method != none
+            let res = NVal(no_reg, ty_void)
+            if is_method {
+                let m = info!.method!
+                let regs = [v.r for v in a]
+                res = NVal(g.call(g.fnames[fn_key(m)], prune(m.t!).ret!, regs), t)
+            } else {
+                res = template_with(g, e, callee_name(callee), argv, a, t)
+            }
+            if t.k != KVoid and t.k != KErr and t.k != KNever and res.r != no_reg {
+                let need_copy = copyable(t)
+                if not is_method and (t.k == KList or t.k == KMap or t.k == KSet) and not copyable(t.args[-1]) {
+                    need_copy = false
+                }
+                if need_copy {
+                    res = g.unword(g.rt("value_copy", ty_int, [g.desc(t), g.word(res)]), t)
+                }
+                if row_changes and res.r in g.is_var {
+                    let tmp = g.reg(t)
+                    g.mov(tmp, res.r)
+                    res = NVal(tmp, res.t)
+                }
+            }
+            if row_changes { g.rt("table_after", none, [table_addr(g, rs!), row]) }
+            return res
+        }
+        _ => fail("native: internal error: in_row_call")
+    }
+}
+
+fn declared_at(g: NG, p: Pos) -> str {
+    return f"{g.m.files[p.file]}:{p.line}"
+}
+
+# schema_type writes a type the way tables.jsonl records it, collecting named definitions into g.schema_types.
+fn schema_type(g: NG, t0: Type) -> str {
+    let t = prune(t0)
+    let define = (name: str, def: fn() -> str) => {
+        if name not in g.schema_seen {
+            g.schema_seen.add(name)
+            let text = def()
+            g.schema_types.append((name, text))
+        }
+        return name
+    }
+    let fields = (fs: [Param]) => {
+        let s: [str] = []
+        for f in fs {
+            let x = schema_type(g, f.t!)
+            if f.name != "" { x = f.name + ": " + x }
+            if f.def != none { x += " =" }
+            s.append(x)
+        }
+        return ", ".join(s)
+    }
+    if t.k == KList { return "[" + schema_type(g, t.args[0]) + "]" }
+    if t.k == KSet { return "{" + schema_type(g, t.args[0]) + "}" }
+    if t.k == KMap {
+        return "{" + schema_type(g, t.args[0]) + ": " + schema_type(g, t.args[1]) + "}"
+    }
+    if t.k == KTuple { return "(" + ", ".join([schema_type(g, a) for a in t.args]) + ")" }
+    if t.k == KOpt { return schema_type(g, t.args[0]) + "?" }
+    if t.k == KStruct {
+        let sd = t.sdecl!
+        return define(sd.name, () => "struct{" + fields(sd.fields) + "}")
+    }
+    if t.k == KEnum {
+        let ed = t.edecl!
+        return define(ed.name, () => {
+            if ed.builtin { return "json" }
+            let vs: [str] = []
+            for v in ed.variants {
+                if len(v.fields) > 0 {
+                    vs.append(v.name + "(" + fields(v.fields) + ")")
+                } else {
+                    vs.append(v.name)
+                }
+            }
+            return "enum{" + ", ".join(vs) + "}"
+        })
+    }
+    return t.str()
+}
+
+fn schema_cols_data(g: NG, s: StructDecl, fs: [Param], is_table: bool) -> str {
+    if len(fs) == 0 { return "" }
+    let sym = g.add_data([0] * (56 * len(fs)))
+    let base = g.m.data_sym[sym]
+    let rel = (off: int, to: str) => { g.m.data_rel.append(DataRel(off, to, 0)) }
+    for i, f in enumerate(fs) {
+        let off = base + 56 * i
+        rel(off + 0, g.str_data(f.name))
+        rel(off + 8, g.str_data(schema_type(g, f.t!)))
+        if is_table and f.was != "" { rel(off + 16, g.str_data(f.was)) }
+        rel(off + 24, g.str_data(declared_at(g, f.pos)))
+        let flags = 0
+        if f.def != none { flags |= 1 }
+        if is_table {
+            if f.unique { flags |= 2 }
+            if indexable(f.t!) { flags |= 4 }
+            if f.cascade { flags |= 8 }
+            if f.ref != "" { rel(off + 40, g.table_syms[f.ref]) }
+            if f.te != none and has_rule(g, f.te!) { rel(off + 48, check_fn(g, s, f)) }
+        }
+        put_word(g.m.data, off + 32, 8, flags)
+    }
+    return sym
+}
+
+fn str_array_data(g: NG, xs: [str]) -> str {
+    if len(xs) == 0 { return "" }
+    let sym = g.add_data([0] * (8 * len(xs)))
+    let base = g.m.data_sym[sym]
+    for i, s in enumerate(xs) {
+        let to = g.str_data(s)
+        g.m.data_rel.append(DataRel(base + 8 * i, to, 0))
+    }
+    return sym
+}
+
+fn call_callee(g: NG, p: Pos, callee: Expr, args: [Expr]) -> FnDecl? {
+    match callee {
+        Ident(fp, name) => {
+            let s = g.sym_at(fp, name)
+            if s != none { return s.decl }
+        }
+        _ => {}
+    }
+    let info = g.c.calls.get(call_key(p, len(args)))
+    if info != none { return info.method }
+    return none
+}
+
+# migrate_touches mirrors nativeobj.go's migrateTouches, returning unquoted strings.
+fn migrate_touches(g: NG, m: MigrateDecl) -> ([str], [str]) {
+    let names: [str] = []
+    let changes: [str] = []
+    let add = (to: [str], s: str) => { if s not in to { to.append(s) } }
+    let column = (e: Expr) => {
+        let rf = row_field_info(g, e)
+        if rf != none {
+            let _, col, rs = rf!
+            add(changes, rs.name + "." + col)
+        }
+    }
+    let seen: {str} = set()
+    let look = (body: Block) => {}
+    look = (body: Block) => {
+        let w = Walk((st: Stmt) => {
+            match st {
+                AssignS(_, targets, _, _) => {
+                    for t in targets {
+                        column(t)
+                    }
+                }
+                _ => {}
+            }
+            return true
+        }, (e: Expr) => {
+            match e {
+                Ident(ip, name) => {
+                    if g.sym_at(ip, name) == none and table_by_name(g, name) != none {
+                        add(names, name)
+                    }
+                }
+                Call(p, callee, args, _) => {
+                    let info = g.c.calls.get(call_key(p, len(args)))
+                    let ch = "C" in g.c.call_flags.get(expr_key(e), "")
+                    match callee {
+                        Field(_, fx, fname, _) => {
+                            let is_tab_id = false
+                            match fx {
+                                Ident(xp, xname) => {
+                                    if g.sym_at(xp, xname) == none and table_by_name(g, xname) != none {
+                                        is_tab_id = true
+                                        if fname == "add" { add(changes, "+" + xname) }
+                                    }
+                                }
+                                _ => {}
+                            }
+                            if not is_tab_id {
+                                let ftb = expr_table(g, fx)
+                                if ftb != none and (info == none or info.method == none) and ch {
+                                    add(changes, ftb!.name + ".*")  # row.delete()
+                                } elif ch {
+                                    column(fx)  # row.tags.append(x)
+                                }
+                            }
+                            for a in args {
+                                if fname == "apply" {
+                                    let atb = expr_table(g, a)
+                                    if atb != none { add(changes, atb!.name + ".*") }
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                    let fn_ = call_callee(g, p, callee, args)
+                    if fn_ != none {
+                        let fk = fn_key(fn_!)
+                        if fk not in seen {
+                            seen.add(fk)
+                            look(fn_!.body)
+                        }
+                    }
+                }
+                _ => {}
+            }
+            return true
+        })
+        w.block(body)
+    }
+    look(m.body)
+    return (names, changes)
+}
+
+# tables_data emits ProgramDecl and all TableDecl, MigrateDecl, DropDecl, TypeDecl structs (table.h).
+fn tables_data(g: NG) -> str {
+    let p = g.c.prog
+    let rel = (off: int, to: str) => { g.m.data_rel.append(DataRel(off, to, 0)) }
+    let table_decls: [str] = []
+    for s in p.structs {
+        if not s.table { continue }
+        let td_sym = g.table_syms[s.name]
+        let td_off = g.m.data_sym[td_sym]
+        let cols_sym = schema_cols_data(g, s, s.fields, true)
+        let sets_sym = ""
+        if len(s.uniques) > 0 {
+            let words: [int] = []
+            for u in s.uniques {
+                words.append(len(u.cols))
+                for cname, _ in u.cols {
+                    words.append(field_index(s, cname))
+                }
+            }
+            let sb = [0] * (8 * len(words))
+            for i, w in enumerate(words) {
+                put_word(sb, 8 * i, 8, w)
+            }
+            sets_sym = g.add_data(sb)
+        }
+        rel(td_off + 8, g.str_data(s.name))
+        if s.was != "" { rel(td_off + 16, g.str_data(s.was)) }
+        rel(td_off + 24, g.str_data(declared_at(g, s.pos)))
+        rel(td_off + 32, desc_sym(g, s.t!))
+        put_word(g.m.data, td_off + 40, 8, len(s.fields))
+        if cols_sym != "" { rel(td_off + 48, cols_sym) }
+        put_word(g.m.data, td_off + 56, 8, len(s.uniques))
+        if sets_sym != "" { rel(td_off + 64, sets_sym) }
+        table_decls.append(td_sym)
+    }
+    let mig_decls: [str] = []
+    for i, m in enumerate(p.migrates) {
+        let fn_name = f"migrate_{i}"
+        g.function(fn_name, g.c.migrate_fns[pos_key(m.pos)])
+        let sets: [str] = []
+        let sw = Walk((st: Stmt) => {
+            match st {
+                AssignS(_, targets, _, _) => {
+                    for t in targets {
+                        match t {
+                            Field(_, fx, fname, _) => {
+                                let col = ""
+                                if m.row != none {
+                                    match fx {
+                                        Ident(ip, iname) => {
+                                            let isym = g.sym_at(ip, iname)
+                                            if isym != none and same_sym(isym, m.row!.sym) {
+                                                col = fname
+                                            }
+                                        }
+                                        _ => {}
+                                    }
+                                } else {
+                                    let ftb = expr_table(g, fx)
+                                    if ftb != none { col = ftb!.name + "." + fname }
+                                }
+                                if col != "" and col not in sets { sets.append(col) }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+            return true
+        }, (e: Expr) => true)
+        sw.block(m.body)
+        let names, changes = migrate_touches(g, m)
+        let old_desc_sym = ""
+        let old_cols_sym = ""
+        let n_old_cols = 0
+        if m.old != none {
+            let os = prune(m.old!.t!).sdecl!
+            old_desc_sym = desc_sym(g, m.old!.t!)
+            old_cols_sym = schema_cols_data(g, os, os.fields, false)
+            n_old_cols = len(os.fields)
+        }
+        let sets_sym = str_array_data(g, sets)
+        let names_sym = str_array_data(g, names)
+        let changes_sym = str_array_data(g, changes)
+        # MigrateDecl: 14 words = 112 bytes
+        let m_sym = g.add_data([0] * 112)
+        let mo = g.m.data_sym[m_sym]
+        rel(mo + 0, g.str_data(m.name))
+        if m.row != none { rel(mo + 8, g.table_syms[prune(m.row!.t!).sdecl!.name]) }
+        if old_desc_sym != "" { rel(mo + 16, old_desc_sym) }
+        if old_cols_sym != "" { rel(mo + 24, old_cols_sym) }
+        put_word(g.m.data, mo + 32, 8, n_old_cols)
+        rel(mo + 40, g.str_data(g.c.migrate_hashes[pos_key(m.pos)]))
+        rel(mo + 48, g.str_data(declared_at(g, m.pos)))
+        put_word(g.m.data, mo + 56, 8, len(sets))
+        put_word(g.m.data, mo + 64, 8, len(names))
+        put_word(g.m.data, mo + 72, 8, len(changes))
+        if sets_sym != "" { rel(mo + 80, sets_sym) }
+        if names_sym != "" { rel(mo + 88, names_sym) }
+        if changes_sym != "" { rel(mo + 96, changes_sym) }
+        rel(mo + 104, fn_name)
+        mig_decls.append(m_sym)
+    }
+    let tables_arr_sym = ""
+    let migs_arr_sym = ""
+    let drops_sym = ""
+    let types_sym = ""
+    if len(table_decls) > 0 {
+        tables_arr_sym = g.add_data([0] * (8 * len(table_decls)))
+        let base = g.m.data_sym[tables_arr_sym]
+        for i, s in enumerate(table_decls) {
+            rel(base + 8 * i, s)
+        }
+    }
+    if len(mig_decls) > 0 {
+        migs_arr_sym = g.add_data([0] * (8 * len(mig_decls)))
+        let base = g.m.data_sym[migs_arr_sym]
+        for i, s in enumerate(mig_decls) {
+            rel(base + 8 * i, s)
+        }
+    }
+    if len(p.drops) > 0 {
+        drops_sym = g.add_data([0] * (24 * len(p.drops)))
+        let base = g.m.data_sym[drops_sym]
+        for i, d in enumerate(p.drops) {
+            let off = base + 24 * i
+            rel(off + 0, g.str_data(d.table))
+            if d.col != "" { rel(off + 8, g.str_data(d.col)) }
+            rel(off + 16, g.str_data(declared_at(g, d.pos)))
+        }
+    }
+    if len(g.schema_types) > 0 {
+        types_sym = g.add_data([0] * (16 * len(g.schema_types)))
+        let base = g.m.data_sym[types_sym]
+        for i, td in enumerate(g.schema_types) {
+            let off = base + 16 * i
+            rel(off + 0, g.str_data(td.0))
+            rel(off + 8, g.str_data(td.1))
+        }
+    }
+    let serves = false
+    let look_serve = (f: FnDecl) => {
+        let w = Walk((st: Stmt) => true, (e: Expr) => {
+            match e {
+                Call(_, Ident(fp, name), _, _) => {
+                    if name == "serve" and g.sym_at(fp, name) == none { serves = true }
+                }
+                _ => {}
+            }
+            return true
+        })
+        w.block(f.body)
+    }
+    for f in p.fns {
+        look_serve(f)
+    }
+    for m in methods_of_program(g.c) {
+        look_serve(m)
+    }
+    # ProgramDecl: 9 words = 72 bytes
+    let p_sym = g.add_data([0] * 72)
+    let po = g.m.data_sym[p_sym]
+    put_word(g.m.data, po + 0, 8, len(table_decls))
+    put_word(g.m.data, po + 8, 8, len(mig_decls))
+    put_word(g.m.data, po + 16, 8, len(p.drops))
+    put_word(g.m.data, po + 24, 8, len(g.schema_types))
+    if tables_arr_sym != "" { rel(po + 32, tables_arr_sym) }
+    if migs_arr_sym != "" { rel(po + 40, migs_arr_sym) }
+    if drops_sym != "" { rel(po + 48, drops_sym) }
+    if types_sym != "" { rel(po + 56, types_sym) }
+    if serves and has_tables(g) { put_word(g.m.data, po + 64, 8, 1) }
+    return p_sym
+}

@@ -1,0 +1,27 @@
+# reviewer: urlencoded and multipart forms, uploads, checkboxes
+struct Signup {
+    name: str(1..10)
+    age: int(0..150) = 18
+    agree: bool = false
+    langs: [str] = []
+    score: float = 0.0
+}
+
+route POST "/signup" (body: Signup) -> Signup { return body }
+
+route POST "/file" (doc: Upload, title: str = body) -> str {
+    return f"{doc.filename}|{doc.type}|{len(doc.data)}|{title}|{doc.data[:16]}"
+}
+
+route POST "/files" (a: Upload?, b: Upload?, n: int = body) -> [str] {
+    let out = [str(n)]
+    if a != none { out.append(a!.filename + ":" + str(len(a!.data))) }
+    if b != none { out.append(b!.filename + ":" + b!.type) }
+    return out
+}
+
+route POST "/one" (v: str = body) -> str { return "<" + v + ">" }
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1], max_body=20000)
+}

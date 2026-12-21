@@ -1,0 +1,4 @@
+route GET "/a" () -> 201 {str: int} { return {} }
+route GET "/b" () -> {str: int}? { return none }
+route GET "/c" () { }
+route POST "/d" (x: int = 3, body: T) -> 0x0C9 str { return "" }

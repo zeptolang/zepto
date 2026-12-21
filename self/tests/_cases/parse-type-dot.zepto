@@ -1,0 +1,3 @@
+import go "net/http"
+import go "text/template" as tpl
+fn f(w: http.ResponseWriter, x: fn(a: int, str) -> bool, y: fn()) {}

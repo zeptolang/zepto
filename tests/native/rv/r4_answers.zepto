@@ -1,0 +1,33 @@
+# reviewer: Response with status, type and headers, redirect, cookies
+route GET "/r/{code}" (code: int, h: str = "v", t: str = "text/plain") -> Response {
+    return Response("code " + str(code), code, type=t, headers={"X-H": h, "x-dup": "1", "X-Dup": "2"})
+}
+
+route GET "/go" (to: str = "/x", s: int = 302) -> Response { return redirect(to, status=s) }
+
+route GET "/ck" (req: Request) -> Response {
+    let r = Response("cookies " + (req.cookie("a") ?? "-") + " " + (req.cookie("b") ?? "-"))
+    r.set_cookie("seen", "yes")
+    r.set_cookie("count", str(len(req.cookie("a") ?? "")), max_age=60)
+    return r
+}
+
+route POST "/setck" (name: str, value: str = "v", age: int?) -> Response {
+    let r = Response("ok", 201)
+    r.set_cookie(name, value, max_age=age)
+    return r
+}
+
+route GET "/hdr" (req: Request) -> [str?] {
+    return [req.header("X-A"), req.header("x-b"), req.header("Content-Type"), req.bearer()]
+}
+
+route GET "/nothing" () { }
+
+route POST "/created" () -> 201 [int] { return [1, 2, 3] }
+
+route GET "/html" (x: str = "a") -> Response { return Response(html"<b>{x}</b>", 203) }
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1])
+}

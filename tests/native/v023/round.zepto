@@ -1,0 +1,20 @@
+# Zepto 0.2.1: round(int, n) and round(big, n) give an int and a big; negative n rounds to tens, hundreds, ...
+# and halves go to the even side.
+fn main() {
+    print(round(1250, -2), round(1350, -2), round(7, 0), round(7, 3), round(-1250, -2), round(-1251, -2), round(15, -1), round(25, -1))
+    let n = parse_int("123456789")!
+    for d in [-1, -2, -5, -8, -9, -10, -30, -9223372036854775807 - 1] {
+        print(d, round(n, d), round(-n, d))
+    }
+    let b = big(10) ** 30 + big(5) * big(10) ** 20
+    print(round(b, -21), round(b, -20), round(-b, -21), round(b, -40), round(b, 2))
+    for big in [9223372036854775807, -9223372036854775807 - 1] {
+        for d in [-1, -18, -19, -20] {
+            try {
+                print(round(big, d))
+            } catch e {
+                print(d, e)
+            }
+        }
+    }
+}

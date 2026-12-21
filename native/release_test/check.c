@@ -1,0 +1,58 @@
+// Added to the end of gc.c for the check mode of llgen.go (rt.sh with CHECK=1). The block at i of page pg of an arena
+// knows how many bytes were asked for: want[pg * 1024 + i], 0 for a free one.
+#define WANT(a) (*(u16 **)((u8 *)(a) + HEAD_PAGES * PAGE - 8))
+
+static void want_set(void *p, u64 size) {
+    Arena *a = 0;
+    for (i64 k = 0; k < narenas; k++)
+        if ((u64)p - (u64)arenas[k]->base < arenas[k]->npages * PAGE) a = arenas[k];
+    if (a->npages != ARENA_PAGES) return;
+    if (!WANT(a)) WANT(a) = sys_mmap(ARENA_PAGES * 1024 * 2);
+    u64 off = (u64)p - (u64)a->base, pg = off / PAGE;
+    if (a->state[pg] == P_SMALL) WANT(a)[pg * 1024 + off % PAGE / class_size[a->cls[pg]]] = size ? size : 1;
+}
+
+static void want_clear(Arena *a, u64 pg, i64 i) {
+    if (!WANT(a)) return;
+    if (i >= 0) WANT(a)[pg * 1024 + i] = 0;
+    else memset(WANT(a) + pg * 1024, 0, 2048);
+}
+
+#ifdef __APPLE__
+extern char image_start[] __asm("segment$start$__TEXT"), data_start[] __asm("segment$start$__DATA"), data_end[] __asm("segment$end$__DATA");
+#else
+extern char image_start[] __asm("__ehdr_start"), data_start[] __asm("__data_start"), data_end[] __asm("_end");
+#endif
+
+// rt_check is 0 if the size bytes at p lie in one living block, in the program itself or on its stack.
+i64 rt_check(u64 p, u64 size, i64 store) {
+    if (p >= (u64)(store ? data_start : image_start) && p + size <= (u64)data_end) return 0;
+    // the stack that runs now: rt_stack_hi is the top of the main one or of a route's own (web.c)
+    if (p >= (u64)__builtin_frame_address(0) && p + size <= (u64)(rt_stack_hi ? rt_stack_hi : (u8 *)stack_top)) return 0;
+    if (rt_in_arena((void *)p)) { // the memory of a request (rt_arena_begin): the used part of an arena that is held
+        u64 off = p - (u64)ar_base, i = off / AR_SIZE;
+        return ar_held[i] && off % AR_SIZE + size <= ar_used[i] ? 0 : 6;
+    }
+    for (i64 k = 0; k < narenas; k++) {
+        Arena *a = arenas[k];
+        u64 off = p - (u64)a->base, pg = off / PAGE;
+        if (off >= a->npages * PAGE) continue;
+        if (a->npages != ARENA_PAGES) return pg >= HEAD_PAGES && off - HEAD_PAGES * PAGE + size <= a->lsize[HEAD_PAGES] ? 0 : 2;
+        if (a->state[pg] == P_SMALL) {
+            u64 cs = class_size[a->cls[pg]], i = off % PAGE / cs;
+            u64 want = WANT(a) && (i + 1) * cs <= PAGE ? WANT(a)[pg * 1024 + i] : 0;
+            return want && off % PAGE - i * cs + size <= want ? 0 : want ? 3 : 4;
+        }
+        if (a->state[pg] == P_CONT) pg -= a->back[pg];
+        return a->state[pg] == P_LARGE && off - pg * PAGE + size <= a->lsize[pg] ? 0 : 5;
+    }
+    return 1;
+}
+
+void flushOut(void);
+_Noreturn void rt_check_fail(const char *msg, i64 value) {
+    flushOut();
+    Str *s = rt_sprintf("llcheck: %c (value %d)\n", msg, value);
+    sys_write(2, s->p, s->len);
+    sys_exit(99);
+}

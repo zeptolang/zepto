@@ -1,0 +1,33 @@
+# Reads file operations from stdin, one per line: "op path data", path and data in hex ("-" for
+# none; tests/native/fuzz.py files makes them), runs each in the working folder and prints the
+# result or the error.
+fn unhex(h: str) -> str {
+    if h == "-" { return "" }
+    return bytes([int(h[i:i + 2], 16) for i in range(0, len(h), 2)])
+}
+
+fn main() {
+    let n = 0
+    for line in read_lines() {
+        n += 1
+        let f = line.split(" ")
+        let op = f[0]
+        let path = unhex(f[1])
+        let data = unhex(f[2])
+        try {
+            let r = match op {
+                "w" => { write_file(path, data); "ok" }
+                "a" => { append_file(path, data); "ok" }
+                "r" => { let t = read_file(path); f"{len(t)} {t.bytes()[:40]}" }
+                "l" => str(list_dir(path))
+                "m" => { make_dir(path); "ok" }
+                "rm" => { remove_file(path); "ok" }
+                "x" => { make_executable(path); "ok" }
+                _ => f"{file_exists(path)} {is_dir(path)}"
+            }
+            print(n, op, r)
+        } catch e {
+            print(n, op, "error:", e)
+        }
+    }
+}

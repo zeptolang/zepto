@@ -1,0 +1,804 @@
+# Structs, enums and match, function values, maps and sets (nativeobj.go). A struct is a pointer to its
+# fields, one word each. An enum value is a pointer to {number of the variant, values...}; a variant
+# without values is one object in the data. A function value is a pointer to {code, cells...}: every
+# variable that a function value uses lives in a cell on the heap, and the function gets its own pointer
+# as a hidden first argument. Maps and sets are objects of the runtime (native/rt/map.c).
+
+# free_vars lists the local variables of enclosing functions that a function value uses (freeVars), in the
+# order of their declarations.
+fn free_vars(g: NG, params: [Param], body: Block) -> [Sym] {
+    let declared: {str} = set()
+    let inner: {str} = set()
+    let used: {str: Sym} = {}
+    for q in params {
+        if q.sym != none { declared.add(q.sym.id) }
+    }
+    let pats = (l: LetPat) => {
+        for q in pat_names(l) {
+            if q.sym != none { declared.add(q.sym.id) }
+        }
+    }
+    let w = Walk((s: Stmt) => {
+        match s {
+            LetS(_, pat, _, _) => pats(pat)
+            ForS(_, pat, _, _) => pats(pat)
+            TryS(p, _, _, _) => {
+                let ts = g.c.try_syms.get(pos_key(p))
+                if ts != none { declared.add(ts.id) }
+            }
+            FnS(_, f) => {
+                inner.add(fn_key(f))
+                for q in f.params {
+                    if q.sym != none { declared.add(q.sym.id) }
+                }
+            }
+            _ => {}
+        }
+        return true
+    }, (e: Expr) => {
+        match e {
+            Ident(p, name) => {
+                let s = g.sym_at(p, name)
+                if s != none { used[s.id] = s! }
+            }
+            Lambda(_, ps2, _, _) => {
+                for q in ps2 {
+                    if q.sym != none { declared.add(q.sym.id) }
+                }
+            }
+            Comp(_, _, _, _, clauses) => {
+                for cl in clauses {
+                    pats(cl.names)
+                }
+            }
+            Match(_, _, arms) => {
+                for arm in arms {
+                    for q in arm.pats {
+                        declare_pattern(declared, q)
+                    }
+                }
+            }
+            _ => {}
+        }
+        return true
+    })
+    w.block(body)
+    let out = [s for s in used.values() if s.id not in declared and s.id not in g.gids and not (s.decl != none and (fn_key(s.decl!) in g.tops or fn_key(s.decl!) in inner))]
+    out.sort(key=(s: Sym) => (s.pos.file, s.pos.line, s.pos.col, s.name))
+    return out
+}
+
+# captured_in finds the variables of a function that function values inside it use.
+fn captured_in(g: NG, w_start: fn(Walk)) -> {str} {
+    let captured: {str} = set()
+    let w = Walk((s: Stmt) => {
+        match s {
+            FnS(_, f) => {
+                for s2 in free_vars(g, f.params, f.body) {
+                    captured.add(s2.id)
+                }
+            }
+            _ => {}
+        }
+        return true
+    }, (e: Expr) => {
+        match e {
+            Lambda(_, params, _, body) => {
+                for s2 in free_vars(g, params, body) {
+                    captured.add(s2.id)
+                }
+            }
+            _ => {}
+        }
+        return true
+    })
+    w_start(w)
+    return captured
+}
+
+fn no_regs_if_try(g: NG, body: Block) {
+    let w = Walk((s: Stmt) => {
+        match s {
+            TryS(_, _, _, _) => { g.f.noregs = true }
+            FnS(_, _) => return false
+            _ => {}
+        }
+        return true
+    }, (e: Expr) => match e {
+        Lambda(_, _, _, _) => false
+        _ => true
+    })
+    w.block(body)
+}
+
+# closure makes the function value: its code as a function of its own, and the object {code, cells}.
+fn closure(g: NG, params: [(str, Type)], body: Block, ret: Type, decl_params: [Param]) -> int {
+    let free = free_vars(g, decl_params, body)
+    g.lambdas += 1
+    let name = f"lambda.{g.lambdas}"
+    let clo = g.rt("rt_alloc", ty_int, [g.konst(8 * (1 + len(free))), g.konst(0)])
+    let code = Ins("addr", new_reg(g.f, 0), sym=name)
+    g.emit(code)
+    g.store(clo, 0, code.dst)
+    for i, s in enumerate(free) {
+        if s.id not in g.cell { fail(refuse(f"this use of `{s.name}` in a function value")) }
+        g.store(clo, 8 * (i + 1), g.vars[s.id])
+    }
+    let f = g.f
+    let b = g.b
+    let vars = g.vars
+    let is_var = g.is_var
+    let raw = g.raw
+    let cell = g.cell
+    let loops = g.loops
+    let tries = g.tries
+    let r = g.ret
+    let pos = g.pos
+    let quiet = g.quiet
+    let captured = g.captured
+    g.nsyn += 1
+    let me_id = f"function {g.nsyn}"
+    g.start(name, [(me_id, ty_int)] + params, ret)
+    g.f.where_name = f.where_name
+    no_regs_if_try(g, body)
+    let me = g.vars[me_id]
+    for i, s in enumerate(free) {
+        g.vars[s.id] = g.load(me, 8 * (i + 1), ty_int).r
+        g.cell.add(s.id)
+    }
+    g.box_params([id for id, _ in params])
+    g.block(body, no_reg)
+    g.finish()
+    g.f = f
+    g.b = b
+    g.vars = vars
+    g.is_var = is_var
+    g.raw = raw
+    g.cell = cell
+    g.loops = loops
+    g.tries = tries
+    g.ret = r
+    g.pos = pos
+    g.quiet = quiet
+    g.captured = captured
+    return clo
+}
+
+# fn_stmt is a function declared inside a function: a variable that holds a function value.
+fn fn_stmt(g: NG, f: FnDecl) {
+    let id = fn_sym_id(g, f)
+    g.declare(id, f.t!, no_reg)
+    let clo = closure(g, [(sym_id(q.sym), q.t!) for q in f.params], f.body, prune(f.t!).ret!, f.params)
+    g.set_var(id, clo)
+}
+
+# call_fnval calls a function value.
+fn call_fnval(g: NG, clo: int, args: [NVal], ret: Type) -> NVal {
+    let i = Ins("callr", a=g.load(clo, 0, ty_int).r)
+    i.args = [clo] + [a.r for a in args]
+    let k = prune(ret).k
+    if k != KVoid and k != KNever { i.dst = g.reg(ret) }
+    g.emit(i)
+    return NVal(i.dst, ret)
+}
+
+# --- enums and match ---
+
+fn variant_index(v: Variant) -> int {
+    for i, w in enumerate(v.edecl!.variants) {
+        if w == v { return i }
+    }
+    fail("native: internal error: variant")
+}
+
+fn variant_go(v: Variant) -> str {
+    return "v_" + v.edecl!.name + "_" + v.name
+}
+
+fn variant_obj(g: NG, v: Variant) -> int {
+    let i = Ins("addr", new_reg(g.f, 0), sym=variant_sym(g, v))
+    g.emit(i)
+    return i.dst
+}
+
+fn variant_sym(g: NG, v: Variant) -> str {
+    let key = "variant " + variant_go(v)
+    let found = g.strs.get(key)
+    if found != none { return found }
+    let b = [0] * 8
+    put_word(b, 0, 8, variant_index(v))
+    let sym = g.add_data(b)
+    g.strs[key] = sym
+    return sym
+}
+
+# variant_named is the variant a name stands for where the type t is expected.
+fn variant_named(g: NG, name: str, t: Type) -> Variant? {
+    let pt = prune(t)
+    if pt.k == KEnum {
+        for v in pt.edecl!.variants {
+            if v.name == name { return v }
+        }
+    }
+    for e in g.c.prog.enums {
+        for v in e.variants {
+            if v.name == name { return v }
+        }
+    }
+    return none
+}
+
+# variant_of tells which variant with values a call makes: Circle(2.0) or Shape.Circle(2.0).
+fn variant_of(g: NG, e: Expr, t: Type) -> Variant? {
+    if t.k != KEnum { return none }
+    let name = ""
+    match e {
+        Call(p, callee, args, _) => {
+            match callee {
+                Ident(fp, fname) => { if g.sym_at(fp, fname) == none { name = fname } }
+                Field(_, x, fname, _) => {
+                    match x {
+                        Ident(xp, xname) => {
+                            let info = g.c.calls.get(call_key(p, len(args)))
+                            if g.sym_at(xp, xname) == none and (info == none or info.method == none) {
+                                name = fname
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+    for v in t.edecl!.variants {
+        if v.name == name and len(v.fields) > 0 { return v }
+    }
+    return none
+}
+
+fn binds_in_alternatives(q: Pattern) -> bool {
+    return q.kind == "or" and binds_names(q) or any([binds_in_alternatives(s) for s in q.subs])
+}
+
+fn gen_match(g: NG, t: Type, x: Expr, arms: [Arm]) -> NVal {
+    let v = g.expr(x)
+    if v.r in g.is_var {
+        let r = g.reg(v.t)
+        g.mov(r, v.r)
+        v = NVal(r, v.t)
+    }
+    let res = no_reg
+    if t.k != KVoid and t.k != KNever { res = g.reg(t) }
+    let dn = g.new_block()
+    for a in arms {
+        let next = g.new_block()
+        let shared = len(a.pats) > 1 or binds_in_alternatives(a.pats[0])
+        if shared { pdeclare(g, a.pats[0]) }
+        if len(a.pats) == 1 {
+            ptest(g, a.pats[0], v, next)
+            pbind(g, a.pats[0], v, shared)
+        } else {
+            let bd = g.new_block()
+            for q in a.pats {
+                let alt = g.new_block()
+                ptest(g, q, v, alt)
+                pbind(g, q, v, true)
+                g.jmp(bd)
+                g.enter(alt)
+            }
+            g.jmp(next)
+            g.enter(bd)
+        }
+        if a.guard != none {
+            let ok = g.new_block()
+            g.br(g.expr(a.guard!).r, ok, next)
+            g.enter(ok)
+        }
+        g.block(a.body, res)
+        g.jmp(dn)
+        g.enter(next)
+    }
+    g.jmp(dn)
+    g.enter(dn)
+    return NVal(res, t)
+}
+
+# ptest goes on if the value matches the pattern, and jumps to fail_b if not.
+fn ptest(g: NG, q: Pattern, v0: NVal, fail_b: int) {
+    let v = v0
+    if q.kind == "or" {
+        let ok = g.new_block()
+        for sub in q.subs {
+            let alt = g.new_block()
+            ptest(g, sub, v, alt)
+            g.jmp(ok)
+            g.enter(alt)
+        }
+        g.jmp(fail_b)
+        g.enter(ok)
+        return
+    }
+    if q.opt {
+        let some = g.new_block()
+        g.br(v.r, some, fail_b)
+        g.enter(some)
+        v = g.unbox(v.r, prune(v.t).elem())
+    }
+    let ok = g.new_block()
+    if q.kind == "none" {
+        g.brc(0, v.r, no_reg, 0, ok, fail_b)
+        g.enter(ok)
+    } elif q.kind == "lit" {
+        let lit = g.expr(q.lit!)
+        let t = prune(q.t!)
+        let eq = no_reg
+        if t.k == KFloat {
+            eq = g.set(0, true, v.r, lit.r)
+        } elif t.k == KStr {
+            eq = g.rt("strEq", ty_bool, [v.r, lit.r])
+        } elif direct(t) and t.k != KTuple {
+            eq = g.set(0, false, v.r, lit.r)
+        } else {
+            eq = g.rt("rt_eq", ty_bool, [g.desc(t), g.word(v), g.word(lit)])
+        }
+        g.br(eq, ok, fail_b)
+        g.enter(ok)
+    } elif q.kind == "variant" {
+        let vr = q.variant!
+        g.brc(0, g.load(v.r, 0, ty_int).r, no_reg, variant_index(vr), ok, fail_b)
+        g.enter(ok)
+        for i, sub in enumerate(q.subs) {
+            if i < len(vr.fields) {
+                ptest(g, sub, g.load(v.r, 8 * (i + 1), prune(vr.fields[i].t!)), fail_b)
+            }
+        }
+    } elif q.kind == "tuple" {
+        for i, sub in enumerate(q.subs) {
+            ptest(g, sub, g.load(v.r, 8 * i, prune(prune(q.t!).args[i])), fail_b)
+        }
+    }
+}
+
+# pdeclare declares the names that a pattern binds, without values.
+fn pdeclare(g: NG, q: Pattern) {
+    if q.kind == "bind" { g.declare(sym_id(q.sym), q.sym!.t, no_reg) }
+    for i, s in enumerate(q.subs) {
+        if q.kind != "or" or i == 0 { pdeclare(g, s) }
+    }
+}
+
+# pbind gives the names of a pattern their values, after the pattern matched. If set_v, they are
+# declared already (pdeclare) and only assigned.
+fn pbind(g: NG, q: Pattern, v0: NVal, set_v: bool) {
+    let v = v0
+    if q.opt { v = g.unbox(v.r, prune(v.t).elem()) }
+    if q.kind == "bind" {
+        if q.some { v = g.unbox(v.r, prune(v.t).elem()) }
+        if set_v {
+            g.set_var(sym_id(q.sym), v.r)
+        } else {
+            g.declare(sym_id(q.sym), v.t, v.r)
+        }
+    } elif q.kind == "or" {
+        if not binds_names(q) { return }
+        let dn = g.new_block()
+        for i, sub in enumerate(q.subs) {
+            if i < len(q.subs) - 1 {
+                let other = g.new_block()
+                ptest(g, sub, v, other)
+                pbind(g, sub, v, set_v)
+                g.jmp(dn)
+                g.enter(other)
+            } else {
+                pbind(g, sub, v, set_v)
+                g.jmp(dn)
+            }
+        }
+        g.enter(dn)
+    } elif q.kind == "variant" {
+        let vr = q.variant!
+        for i, sub in enumerate(q.subs) {
+            if i < len(vr.fields) {
+                pbind(g, sub, g.load(v.r, 8 * (i + 1), prune(vr.fields[i].t!)), set_v)
+            }
+        }
+    } elif q.kind == "tuple" {
+        for i, sub in enumerate(q.subs) {
+            pbind(g, sub, g.load(v.r, 8 * i, prune(prune(q.t!).args[i])), set_v)
+        }
+    }
+}
+
+# --- structs ---
+
+fn field_index(s: StructDecl, name: str) -> int {
+    for i, f in enumerate(s.fields) {
+        if f.name == name { return i }
+    }
+    fail(refuse(f"the field `{name}`"))
+}
+
+fn field_expr(g: NG, e: Expr, x: Expr, name: str, t: Type) -> NVal {
+    let k = expr_key(e)
+    if g.c.partial_fields.get(k, false) { return n_partial_field(g, e, x, name) }
+    if k in g.c.fn_values { return alt_value(g, e, t) }
+    let n = g.c.tuple_fields.get(k)
+    match x {
+        Ident(xp, xname) => {
+            if g.sym_at(xp, xname) == none {  # Shape.Empty
+                for en in g.c.prog.enums {
+                    if en.name == xname {
+                        for v in en.variants {
+                            if v.name == name and len(v.fields) == 0 {
+                                return NVal(variant_obj(g, v), t)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    let br = g.c.borrowed.get(k, false)
+    if n != none { return own(g, e, br, g.load(g.expr(x).r, 8 * n!, t)) }
+    let st = g.vty(x)
+    if st.k != KStruct or g.c.partial_fields.get(k, false) {
+        fail(refuse(f"`.{name}` of {st.str()}"))
+    }
+    let i = field_index(st.sdecl!, name)
+    let v = g.load(g.expr(x).r, 8 * i, prune(st.sdecl!.fields[i].t!))
+    if g.c.unwraps.get(k, false) { v = g.unwrap(v) }
+    return own(g, e, br, v)
+}
+
+# --- type descriptions of structs and enums ---
+
+fn desc_named(g: NG, t: Type, key: str) -> str {
+    let rel = (sym: str, off: int, to: str) => {
+        g.m.data_rel.append(DataRel(g.m.data_sym[sym] + off, to, 0))
+    }
+    if t.k == KStruct {
+        let sd = t.sdecl!
+        let fs = sd.fields
+        let b = [0] * (16 + 8 * (1 + 4 * len(fs)))
+        put_word(b, 0, 8, 11)
+        put_word(b, 8, 8, len(fs))
+        let sym = g.add_data(b)
+        g.strs[key] = sym
+        rel(sym, 16, g.str_data(sd.name))
+        for i, f in enumerate(fs) {
+            rel(sym, 24 + 16 * i, g.str_data(f.name))
+            rel(sym, 32 + 16 * i, desc_sym(g, f.t!))
+        }
+        if g.json_parse {
+            for i, f in enumerate(fs) {
+                if f.def != none { rel(sym, 24 + 16 * len(fs) + 8 * i, default_fn(g, sd, f)) }
+                if f.te != none and has_rule(g, f.te!) and not sd.table {
+                    rel(sym, 24 + 24 * len(fs) + 8 * i, check_fn(g, sd, f))
+                }
+            }
+        }
+        return sym
+    }
+    let ed = t.edecl!
+    let vs = ed.variants
+    let b = [0] * (16 + 8 * (2 + len(vs)))
+    put_word(b, 0, 8, 12)
+    put_word(b, 8, 8, len(vs))
+    if ed.builtin { put_word(b, 24 + 8 * len(vs), 8, 1) }
+    let sym = g.add_data(b)
+    g.strs[key] = sym
+    rel(sym, 16, g.str_data(ed.name))
+    for i, v in enumerate(vs) {
+        let vb = [0] * (16 + 8 * (2 * len(v.fields) + 1))
+        put_word(vb, 0, 8, len(v.fields))
+        let vsym = g.add_data(vb)
+        rel(vsym, 8, g.str_data(v.name))
+        for j, f in enumerate(v.fields) {
+            rel(vsym, 16 + 8 * j, desc_sym(g, f.t!))
+            rel(vsym, 16 + 8 * (len(v.fields) + j), g.str_data(f.name))
+        }
+        if len(v.fields) == 0 { rel(vsym, 16, variant_sym(g, v)) }
+        rel(sym, 24 + 8 * i, vsym)
+    }
+    return sym
+}
+
+# default_fn returns the default value of a struct field as a word, for parse_json; it is written after
+# the functions of the program.
+fn default_fn(g: NG, s: StructDecl, f: Param) -> str {
+    let name = "default." + s.name + "." + f.name
+    if g.strs.get("fn " + name, "") == "" {
+        g.strs["fn " + name] = name
+        g.later.append(() => {
+            g.captured = captured_in(g, (w: Walk) => w.expr(f.def!))
+            g.start(name, [], ty_int)
+            let v = g.expr(f.def!)
+            if v.r == no_reg {
+                g.rt("rt_unreachable", none, [])
+                g.dead()
+                return
+            }
+            g.emit(Ins("ret", a=g.word(v)))
+        })
+    }
+    return name
+}
+
+# check_fn is a function of one word, the value of a struct field that parse_json has read, that returns
+# the message of the first rule of the field the value breaks, or 0 (gen.rules of web.go).
+fn check_fn(g: NG, s: StructDecl, f: Param) -> str {
+    let name = "check." + s.name + "." + f.name
+    if g.strs.get("fn " + name, "") == "" {
+        g.strs["fn " + name] = name
+        g.later.append(() => {
+            g.captured = set()
+            g.nsyn += 1
+            let x = f"x {g.nsyn}"
+            g.start(name, [(x, ty_int)], ty_int)
+            let ret = (m: int) => { g.emit(Ins("ret", a=m)) }
+            rules(g, f.te!, prune(f.t!), g.unword(g.vars[x], prune(f.t!)), ret)
+            ret(g.konst(0))
+        })
+    }
+    return name
+}
+
+fn has_rule(g: NG, te: TypeExpr) -> bool {
+    return match te {
+        RuleT(_, _, _, _, _, _, _) => true
+        GenT(_, _, args) => any([has_rule(g, a) for a in args])
+        NameT(_, name) => {
+            let a = alias_of(g, name)
+            a != none and has_rule(g, a!)
+        }
+        _ => false
+    }
+}
+
+fn alias_of(g: NG, name: str) -> TypeExpr? {
+    for d in g.c.prog.types {
+        if d.name == name { return d.te }
+    }
+    return none
+}
+
+fn rule_int(s: str) -> int {
+    let v = parse_int(s)  # the checker takes only decimal bounds (0x10 is "too large")
+    if v == none { fail(refuse(f"the bound {s} of a rule")) }
+    return v!
+}
+
+fn rule_float(s: str) -> float {
+    let v = parse_float(s)
+    if v == none { fail(refuse(f"the bound {s} of a rule")) }
+    return v!
+}
+
+# rules is gen.rules: fail_fn gets the message of a broken rule.
+fn rules(g: NG, te: TypeExpr, t0: Type, x: NVal, fail_fn: fn(int)) {
+    let t = prune(t0)
+    let check = (m: int) => {
+        let bad = g.new_block()
+        let ok = g.new_block()
+        g.br(m, bad, ok)
+        g.enter(bad)
+        fail_fn(m)
+        g.jmp(ok)
+        g.enter(ok)
+    }
+    let bound = (s: str, open: str) => g.konst(rule_int(if s == "" { open } else { s }))
+    match te {
+        NameT(_, name) => {
+            let a = alias_of(g, name)
+            if a != none { rules(g, a!, t, x, fail_fn) }
+        }
+        RuleT(_, base, lo_s, hi_s, pattern, format, values) => {
+            rules(g, base, t, x, fail_fn)
+            if len(values) > 0 {
+                let l = g.new_list(ty_str, 0)
+                for v in values {
+                    g.rt("list_push", none, [l, g.str(v)])
+                }
+                check(g.rt("rule_one_of", ty_int, [x.r, l]))
+            } elif format != "" {
+                let msg = {"date": "must be a date like 2026-05-01", "datetime": "must be a time like 2026-05-01T12:30"}.get(format, "")
+                check(g.rt("rule_time", ty_int, [x.r, g.konst(if format == "datetime" { 1 } else { 0 }), g.str(msg)]))
+            } elif t.k == KStr {
+                check(g.rt("rule_size", ty_int, [g.rt("rt_runecount", ty_int, [x.r]), bound(lo_s, "0"), bound(hi_s, "-1"), g.str("character")]))
+                if pattern != "" {
+                    check(g.rt("rule_pattern", ty_int, [x.r, g.str(regex_program(pattern)), g.str("must match " + pattern)]))
+                }
+            } elif t.k == KInt or t.k == KFloat {
+                let lo = [g.konst(0), g.konst(0)]
+                let hi = [g.konst(0), g.konst(0)]
+                for i, s in enumerate([lo_s, hi_s]) {
+                    if s == "" { continue }
+                    let r = [g.konst(1), g.konst(0)]
+                    if t.k == KInt {
+                        r[1] = g.konst(rule_int(s))
+                    } else {
+                        r[1] = g.konst(float_bits(rule_float(s)))
+                    }
+                    if i == 0 {
+                        lo = r
+                    } else {
+                        hi = r
+                    }
+                }
+                let fname = if t.k == KInt { "rule_range_int" } else { "rule_range_float" }
+                check(g.rt(fname, ty_int, [g.word(x), lo[0], lo[1], hi[0], hi[1]]))
+            } elif t.k == KBig {
+                let lo = g.konst(0)
+                let hi = g.konst(0)
+                if lo_s != "" { lo = g.rt("bigLit", ty_big, [g.str(lo_s)]) }
+                if hi_s != "" { hi = g.rt("bigLit", ty_big, [g.str(hi_s)]) }
+                check(g.rt("rule_big", ty_int, [x.r, lo, hi]))
+            } else {
+                let n = no_reg
+                n = g.load(x.r, 0, ty_int).r  # loaded also for a list, as in Go
+                if t.k == KList { n = g.list_len(x.r) }
+                check(g.rt("rule_size", ty_int, [n, bound(lo_s, "0"), bound(hi_s, "-1"), g.str("element")]))
+            }
+        }
+        GenT(_, _, args) => {
+            if not has_rule(g, te) { return }
+            if t.k == KOpt {
+                let some = g.new_block()
+                let dn = g.new_block()
+                g.br(x.r, some, dn)
+                g.enter(some)
+                rules(g, args[0], t.args[0], g.unbox(x.r, prune(t.args[0])), fail_fn)
+                g.jmp(dn)
+                g.enter(dn)
+            } elif t.k == KList {
+                let l = g.reg(t)
+                g.mov(l, x.r)
+                let i = new_reg(g.f, 0)
+                g.mov(i, g.konst(0))
+                let head = g.new_block()
+                let bd = g.new_block()
+                let after = g.new_block()
+                g.jmp(head)
+                g.enter(head)
+                g.brc(2, i, g.list_len(l), 0, bd, after)
+                g.enter(bd)
+                rules(g, args[0], t.args[0], g.elem_load(l, i, prune(t.args[0])), (m: int) => fail_fn(g.rt("at_index", ty_int, [i, m])))
+                g.emit(Ins("add", i, i, imm=1))
+                g.jmp(head)
+                g.enter(after)
+            } elif t.k == KMap {
+                map_loop(g, x.r, (m: int, j: int) => {
+                    rules(g, args[0], t.args[0], map_key(g, m, j, t), fail_fn)
+                    rules(g, args[1], t.args[1], map_val(g, m, j, t), fail_fn)
+                }, () => {})
+            }
+        }
+        _ => {}
+    }
+}
+
+# --- maps and sets ---
+
+fn new_map(g: NG, t: Type) -> int {
+    let vkind = 1
+    if t.k == KMap { vkind = kind_of(scalar(t.args[1])) }
+    return g.rt("map_new", t, [g.desc(t.args[0]), g.konst(kind_of(scalar(t.args[0]))), g.konst(vkind)])
+}
+
+# map_get is m.get(k): an optional. flat is for a map of optionals, where missing and none are the same.
+fn map_get(g: NG, m: NVal, k: NVal, flat: bool) -> NVal {
+    let vt = prune(prune(m.t).args[1])
+    let res = new_reg(g.f, 0)
+    let p = g.rt("map_find", ty_int, [m.r, g.word(k)])
+    g.mov(res, p)
+    let found = g.new_block()
+    let dn = g.new_block()
+    g.br(p, found, dn)
+    g.enter(found)
+    if flat or ptr_like(vt) {
+        g.mov(res, g.load(p, 0, ty_int).r)
+    } else {
+        g.mov(res, g.rt("rt_box", ty_int, [g.load(p, 0, ty_int).r]))
+    }
+    g.jmp(dn)
+    g.enter(dn)
+    if flat { return NVal(res, vt) }
+    return NVal(res, opt_of(vt))
+}
+
+fn map_loop(g: NG, m: int, bind: fn(int, int), body: fn()) {
+    let hold = new_reg(g.f, 0)
+    g.mov(hold, m)
+    let n = g.load(hold, 0, ty_int).r
+    let i = new_reg(g.f, 0)
+    let j = new_reg(g.f, 0)
+    g.mov(i, g.konst(0))
+    let head = g.new_block()
+    let bd = g.new_block()
+    let after = g.new_block()
+    g.jmp(head)
+    g.enter(head)
+    g.mov(j, g.rt("map_next", ty_int, [hold, i, n]))
+    g.brc(5, j, no_reg, 0, bd, after)
+    g.enter(bd)
+    g.emit(Ins("add", i, j, imm=1))
+    bind(hold, j)
+    g.loops.append(NLoop(after, head, len(g.tries)))
+    body()
+    g.loops.pop()
+    g.jmp(head)
+    g.enter(after)
+}
+
+fn map_key(g: NG, m: int, j: int, t: Type) -> NVal {
+    return g.unword(g.rt("map_key", ty_int, [m, j]), prune(t.args[0]))
+}
+
+fn map_val(g: NG, m: int, j: int, t: Type) -> NVal {
+    return g.unword(g.rt("map_val", ty_int, [m, j]), prune(t.args[1]))
+}
+
+# keys_of computes key(x) for every element of a list, for sort(key=...) and min(key=...).
+fn keys_of(g: NG, l: NVal, key: NVal) -> (int, Type) {
+    let kt = prune(prune(key.t).ret!)
+    let et = prune(l.t).elem()
+    let keys = no_reg
+    if elem_size(kt) != 8 {
+        keys = g.rt("list_new", list_of(kt), [g.konst(0), g.konst(8), g.konst(1)])
+    } else {
+        keys = g.new_list(kt, 0)
+    }
+    let n = g.load(l.r, list_len_off, ty_int).r
+    let i = new_reg(g.f, 0)
+    g.mov(i, g.konst(0))
+    let head = g.new_block()
+    let bd = g.new_block()
+    let after = g.new_block()
+    g.jmp(head)
+    g.enter(head)
+    g.brc(2, i, n, 0, bd, after)
+    g.enter(bd)
+    g.bound(i, g.load(l.r, list_len_off, ty_int).r)
+    let k = call_fnval(g, key.r, [g.elem_load(l.r, i, et)], kt)
+    g.rt("list_push", none, [keys, g.word(k)])
+    g.emit(Ins("add", i, i, imm=1))
+    g.jmp(head)
+    g.enter(after)
+    return (keys, kt)
+}
+
+# fn_value makes a function value of a top-level function: an object whose code drops the hidden first
+# argument and calls the function.
+fn fn_value(g: NG, f: FnDecl, name: str) -> int {
+    let adapter = name + ".value"
+    if g.strs.get("adapter " + name, "") == "" {
+        g.strs["adapter " + name] = adapter
+        let fn_ = Func(adapter)
+        g.m.funcs.append(fn_)
+        let b = IrBlock(0)
+        fn_.blocks.append(b)
+        let call = Ins("call", sym=name)
+        fn_.params.append(new_reg(fn_, 0))
+        for q in f.params {
+            let r = new_reg(fn_, cls_of(q.t!))
+            fn_.params.append(r)
+            call.args.append(r)
+        }
+        let ret = Ins("ret")
+        let rt_ = prune(prune(f.t!).ret!)
+        if rt_.k != KVoid and rt_.k != KNever {
+            call.dst = new_reg(fn_, cls_of(rt_))
+            ret.a = call.dst
+        }
+        b.ins.append(call)
+        b.ins.append(ret)
+    }
+    let clo = g.rt("rt_alloc", ty_int, [g.konst(8), g.konst(0)])
+    let code = Ins("addr", new_reg(g.f, 0), sym=adapter)
+    g.emit(code)
+    g.store(clo, 0, code.dst)
+    return clo
+}

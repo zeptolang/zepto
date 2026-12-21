@@ -1,0 +1,13 @@
+fn main() {
+    let x = 1
+    assert x == 1
+    assert x == 1, "one"
+    assert(x == 1)
+    assert (x == 1), "m"
+    assert [x][0] == 1
+    assert -x < 0
+    assert not false
+    assert x in [1, 2], f"{x}"
+    assert {1: 2}[1] == 2
+    assert ~x < 0
+}

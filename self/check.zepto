@@ -1,0 +1,1541 @@
+# The type checker: infers types, resolves names and tracks which optionals are known not to be none.
+# Expressions are immutable enum values, so the checker returns the type of each one instead of writing
+# it into the tree; conversions it would insert are only reported back (see conv).
+
+# A variable, parameter or function.
+struct Sym { name: str, id: str, t: Type, decl: FnDecl? = none, pos: Pos }
+
+struct FnCtx { ret: Type, loops: int = 0, brk: [bool] = [], route: bool = false }  # route: inside the body of a route
+
+# Raised when the program uses something this checker does not handle yet.
+let unsupported = ""
+
+fn not_yet(what: str) -> str {
+    unsupported = what
+    return "not supported: " + what
+}
+
+let builtin_names = """print eprint read_all read_lines read_line input exit fail
+len range enumerate zip sorted reversed min max sum any all abs round divmod pow ord chr bytes list set str int float big bool map filter
+parse_int parse_float sqrt floor ceil sin cos tan asin acos atan atan2 exp log log2 log10 isqrt gcd lcm hex bin oct
+heappush heappop heapify trunc_div trunc_mod wrap64
+args env read_file write_file append_file file_exists is_dir list_dir make_dir remove_file make_executable parse_json to_json
+serve call hash_password check_password random_token now now_ms iso_time csv_rows csv_text quote_url today add_days days_between weekday unix_time sha256
+send sleep __fetch __fake_fetch __cookie __set_cookie""".split()
+
+let builtin_set = set(builtin_names)
+
+fn is_builtin(n: str) -> bool {
+    return n in builtin_set
+}
+
+let type_names = {"Html": ty_html, "int": ty_int, "big": ty_big, "float": ty_float, "bool": ty_bool, "str": ty_str}
+
+let type_hints = {
+    "string": "str", "String": "str", "char": "str", "boolean": "bool", "Bool": "bool", "Int": "int", "Float": "float", "double": "float",
+    "i64": "int", "i32": "int", "u8": "int", "u32": "int", "u64": "int", "usize": "int", "int64": "int", "byte": "int", "f64": "float", "float64": "float",
+    "BigInt": "big", "bigint": "big", "list": "[T]", "dict": "{K: V}", "map": "{K: V}", "set": "{T}", "tuple": "(A, B)",
+}
+
+let maybe_none = "a value may be none: check `x != none` first, use `x!`, or give a default with `x ?? d`"
+
+fn is_none(e: Expr) -> bool {
+    return match e {
+        NoneLit(_) => true
+        _ => false
+    }
+}
+
+# breaks reports whether a loop body has a break that ends this loop.
+fn breaks(b: Block) -> bool {
+    let yes = false
+    Walk((s: Stmt) => {
+        match s {
+            BreakS(_) => { yes = true }
+            WhileS(_, _, _) | ForS(_, _, _, _) | FnS(_, _) => return false
+            _ => {}
+        }
+        return not yes
+    }, (e: Expr) => {
+        match e {
+            Lambda(_, _, _, _) => return false
+            _ => {}
+        }
+        return not yes
+    }).block(b)
+    return yes
+}
+
+# returns_value tells whether a block has a `return` with a value, outside the functions inside it.
+fn returns_value(b: Block) -> bool {
+    return any([stmt_returns(s) for s in b.stmts])
+}
+
+fn stmt_returns(s: Stmt) -> bool {
+    return match s {
+        ReturnS(_, x) => x != none
+        LetS(_, _, _, x) => expr_returns(x)
+        AssignS(_, targets, _, x) => expr_returns(x) or any([expr_returns(t) for t in targets])
+        ExprS(_, x) => expr_returns(x)
+        WhileS(_, c, body) => expr_returns(c) or returns_value(body)
+        ForS(_, _, x, body) => expr_returns(x) or returns_value(body)
+        TryS(_, body, _, handler) => returns_value(body) or returns_value(handler)
+        BlockS(_, b) => returns_value(b)
+        _ => false
+    }
+}
+
+fn expr_returns(e: Expr) -> bool {
+    return match e {
+        If(_, c, then, els) => expr_returns(c) or returns_value(then) or els != none and returns_value(els)
+        Match(_, x, arms) => expr_returns(x) or any([returns_value(a.body) for a in arms])
+        Call(_, f, args, named) => expr_returns(f) or any([expr_returns(a) for a in args]) or any([expr_returns(n.x) for n in named])
+        Binary(_, _, l, r) => expr_returns(l) or expr_returns(r)
+        Logic(_, _, l, r) => expr_returns(l) or expr_returns(r)
+        Unary(_, _, x) => expr_returns(x)
+        Unwrap(_, x) => expr_returns(x)
+        Field(_, x, _, _) => expr_returns(x)
+        Coalesce(_, x, d) => expr_returns(x) or expr_returns(d)
+        Index(_, x, i) => expr_returns(x) or expr_returns(i)
+        ListLit(_, xs) => any([expr_returns(x) for x in xs])
+        TupleLit(_, xs) => any([expr_returns(x) for x in xs])
+        SetLit(_, xs) => any([expr_returns(x) for x in xs])
+        Compare(_, xs, _) => any([expr_returns(x) for x in xs])
+        _ => false
+    }
+}
+
+fn binds_names(q: Pattern) -> bool {
+    return q.kind == "bind" or any([binds_names(s) for s in q.subs])
+}
+
+fn irrefutable(q: Pattern) -> bool {
+    return not q.opt and (q.kind == "wild" or q.kind == "bind" or q.kind == "tuple" and all([irrefutable(s) for s in q.subs]))
+}
+
+fn elem_of(x: Type) -> Type? {
+    let t = prune(x)
+    return match t.k {
+        KList | KSet | KMap => t.args[0]
+        KStr => ty_str
+        _ => none
+    }
+}
+
+# join finds a type both values convert to, or none.
+fn join(x: Type, y: Type) -> Type? {
+    let a = prune(x)
+    let b = prune(y)
+    if a.k == KNever or a.k == KErr { return b }
+    if b.k == KNever or b.k == KErr { return a }
+    if a.k == KInt and (b.k == KFloat or b.k == KBig) { return b }
+    if b.k == KInt and (a.k == KFloat or a.k == KBig) { return a }
+    if a.k == KOpt and b.k != KOpt and b.k != KVar {
+        let t = join(a.args[0], b)
+        if t == none { return none }
+        return opt_of(t)
+    }
+    if b.k == KOpt and a.k != KOpt and a.k != KVar { return join(b, a) }
+    if unify(a, b) { return a }
+    return none
+}
+
+fn distance(a: str, b: str) -> int {
+    let row = list(range(len(b) + 1))
+    for i in range(1, len(a) + 1) {
+        let prev = row[0]
+        row[0] = i
+        for j in range(1, len(b) + 1) {
+            let cost = if a[i - 1] == b[j - 1] { 0 } else { 1 }
+            let up = row[j]
+            row[j] = min(row[j] + 1, row[j - 1] + 1, prev + cost)
+            prev = up
+        }
+    }
+    return row[len(b)]
+}
+
+struct Checker {
+    d: Diags
+    prog: Program
+    scopes: [{str: Sym}] = [{}]
+    types: {str: Type} = {}
+    aliases: {str: TypeDecl} = {}
+    variants: {str: [Variant]} = {}
+    fn_ctx: FnCtx = FnCtx(ty_void)
+    non_none: {str: bool} = {}  # paths known not to be none here; never changed in place
+    n: int = 0
+    later: {str: Stmt} = {}  # global variables that are not checked yet, by name
+    busy: [LetPat] = []  # global variables whose first value is being checked
+    cur: Pos? = none  # where the innermost of them is declared
+    early: bool = false  # functions are not checked yet
+    let_of: {str: Stmt} = {}  # the declaration of each global variable, by the id of its Sym
+    hint: fn(str) -> str = (name: str) => ""
+    last_field_owner: Type? = none  # the type of x in the last x.name that was checked
+    last_field_tuple: bool = false  # it was an element of a tuple
+    files: [str] = []  # the names of the files, for messages
+    types_at: {str: Type} = {}  # the types of names, fields, indexes, ! and calls, by expr_key
+    ident_syms: {str: Sym} = {}  # what each name in the program means, by its place (for the order of globals)
+    calls: {str: CallInfo} = {}  # what each call turned out to be, by its place and number of arguments
+    # For the generator (see typed.zepto), by expr_key:
+    convs: {str: [(str, Type)]} = {}  # the conversions the value of an expression goes through, innermost first
+    unwraps: {str: bool} = {}  # names and fields of an optional value that is known not to be none there
+    cmp_ts: {str: [Type?]} = {}  # comparisons: the type the operands are compared as, for each operator
+    assign_ts: {str: Type} = {}  # x op= y: the type of the result, by the place of the statement
+    own_asserts: {str: bool} = {}  # `assert(...)` that calls the program's own `assert`, by place
+    init_order: [Stmt]? = none  # the global variables in the order their first values are computed, if not as written
+    tuple_fields: {str: int} = {}  # t.0, t.1: the number of the element
+    partial_fields: {str: bool} = {}  # fields of a partial value
+    borrowed: {str: bool} = {}  # parts of a row that are only looked at in place, so need no copy
+    looks: {str: bool} = {}  # loop variables over the elements of a row's list that are only looked at, by place
+    call_flags: {str: str} = {}  # calls: what the generator needs to know about them (see typed.zepto)
+    html_urls: {str: [str]} = {}  # html"...": where addresses with values begin and end
+    route_binds: {str: [str]} = {}  # routes, by place: where each parameter comes from
+    migrate_hashes: {str: str} = {}  # migrates, by place: the hash of their text and of the struct they read
+    absent: {str} = set()  # globals `let x: int? = 5` that a function may make none, by name: see forget_absent
+    present: {str} = set()  # the globals that count as present in functions, by the id of their Sym
+    noned: {str} = set()  # the variables that are given a value that may be none, by the id of their Sym
+    early_globals: {str} = set()  # globals that may be used before they have their first value, by the id of their Sym
+    value_calls: {str} = set()  # calls of a function value, by expr_key
+    best_calls: {str} = set()  # min and max of several values that the checker made a list of (the type was not known yet)
+    route_fns: {str: FnDecl} = {}  # routes, by place: the function of the body, as checked (for the generator)
+    migrate_fns: {str: FnDecl} = {}  # migrates, by place: the function of the body, as checked (for the generator)
+    test_fns: {str: FnDecl} = {}  # tests, by place: the function of the body, as checked (for the generator)
+    in_row_calls: {str: bool} = {}  # calls of methods on parts of a row, by expr_key: true if it may change the row
+    alts: AltNames? = none  # the alternatives of a pattern that are being checked
+    fn_values: {str} = set()  # a variant or a built-in used as a function value, by expr_key
+    try_syms: {str: Sym} = {}  # the variable of a `catch`, by the place of the try
+    uses_tables: bool = false
+    callbacks: bool = false  # Go may call functions of the program
+
+    # place names a position in a message: file and line.
+    fn place(self, p: Pos) -> str {
+        let f = if p.file < 0 { 0 } else { p.file }
+        return f"{self.files[f]}:{p.line}"
+    }
+
+    fn err(self, p: Pos, help: str, msg: str) -> Type {
+        self.d.add(p, help, msg)
+        return ty_err
+    }
+
+    # --- scopes ---
+
+    fn push(self) {
+        self.scopes.append({})
+    }
+
+    fn pop(self) {
+        self.scopes.pop()
+    }
+
+    fn define(self, name: str, p: Pos, t: Type) -> Sym {
+        self.n += 1
+        let s = Sym(name, f"v_{name}_{self.n}", t, pos=p)
+        if name != "_" { self.scopes[-1][name] = s }
+        return s
+    }
+
+    fn lookup(self, name: str) -> Sym? {
+        for i in range(len(self.scopes) - 1, 0, -1) {
+            let s = self.scopes[i].get(name)
+            if s != none { return s }
+        }
+        let s = self.scopes[0].get(name)
+        if not self.early { return s }
+        # While the first values of globals and the default values are checked, a global variable may be one
+        # that is declared further down, and not checked yet.
+        let l = self.global_of(name)
+        if l == none { return s }
+        let lp = let_pos(l)
+        let other = is_builtin(name) or name in self.variants or name in self.types or name in self.aliases or name == "pi" or name == "inf"
+        let cur = self.cur
+        if other and (cur == none or cur.file == lp.file and not before(lp, cur)) { return none }
+        if s == none {
+            self.global(l, true)
+            return self.scopes[0].get(name)
+        }
+        return s
+    }
+
+    fn global_of(self, name: str) -> Stmt? {
+        let l = self.later.get(name)
+        if l != none { return l }
+        let s = self.scopes[0].get(name)
+        if s == none { return none }
+        return self.let_of.get(s.id)
+    }
+
+    # global checks a global variable, unless that is done.
+    fn global(self, l: Stmt, lazy: bool) {
+        let pat = let_pat(l)
+        if pat.t != none { return }
+        let scopes = self.scopes
+        let fc = self.fn_ctx
+        let nn = self.non_none
+        let cur = self.cur
+        self.scopes = [scopes[0]]
+        self.fn_ctx = FnCtx(ty_void)
+        self.cur = let_pos(l)
+        if lazy { self.non_none = {} }
+        if any([b == pat for b in self.busy]) {  # its first value needs itself
+            self.bind(pat, ty_err)
+            pat.t = none
+        } else {
+            self.busy.append(pat)
+            self.let_stmt(l)
+            for q in pat_names(pat) {
+                let w = self.later.get(q.name)
+                if w != none and let_pat(w) == pat { self.later.pop(q.name) }
+            }
+        }
+        for q in pat_names(pat) {
+            if q.sym != none { self.let_of[q.sym.id] = l }
+        }
+        self.scopes = scopes
+        self.fn_ctx = fc
+        self.cur = cur
+        if lazy { self.non_none = nn }
+    }
+
+    # --- declarations ---
+
+    fn declare(self) {
+        let dup: {str: Pos} = {}
+        let name = (n: str, at: Pos) => {
+            let p = at
+            let q = dup.get(n)
+            if q != none {
+                let a = if before(p, q) { q } else { p }
+                let b = if before(p, q) { p } else { q }
+                self.d.add2(a, "also declared at", b, "", f"`{n}` is declared twice")
+                self.d.cause(a)
+                p = b
+            }
+            dup[n] = p
+        }
+        for s in self.prog.structs {
+            name(s.name, s.pos)
+            s.t = Type(KStruct, sdecl=s)
+            self.types[s.name] = s.t!
+        }
+        for e in self.prog.enums {
+            name(e.name, e.pos)
+            e.t = Type(KEnum, edecl=e)
+            self.types[e.name] = e.t!
+            for v in e.variants {
+                v.edecl = e
+                self.variants.setdefault(v.name, []).append(v)
+            }
+        }
+        for t in self.prog.types {
+            name(t.name, t.pos)
+            self.aliases[t.name] = t
+        }
+        let methods = (t: Type, ms: [FnDecl]) => {
+            let seen: {str} = set()
+            for m in ms {
+                if m.name in seen { self.err(m.pos, "", f"method `{m.name}` is declared twice") }
+                seen.add(m.name)
+                m.owner = t
+                self.signature(m)
+            }
+        }
+        for s in self.prog.structs {
+            for f in s.fields {
+                f.t = self.typ(f.te)
+            }
+            let seen: {str} = set()
+            for f in s.fields {
+                if f.name in seen { self.err(f.pos, "", f"field `{f.name}` is declared twice") }
+                seen.add(f.name)
+                if f.def == none and prune(f.t!).k == KOpt { f.def = NoneLit(f.pos) }
+            }
+            for m in s.methods {
+                if m.name in seen {
+                    self.err(m.pos, "", f"`{m.name}` is both a field and a method")
+                }
+            }
+            methods(s.t!, s.methods)
+        }
+        for e in self.prog.enums {
+            for v in e.variants {
+                for f in v.fields {
+                    f.t = self.typ(f.te)
+                }
+            }
+            methods(e.t!, e.methods)
+        }
+        for f in self.prog.fns {
+            name(f.name, f.pos)
+            self.signature(f)
+            let s = self.define(f.name, f.pos, f.t!)
+            s.decl = f
+        }
+        for l in self.prog.lets {
+            let pat = let_pat(l)
+            if len(pat.subs) == 0 { name(pat.name, pat.pos) }
+            for q in pat_names(pat) {
+                if q.name not in self.later { self.later[q.name] = l }
+            }
+        }
+        self.fn_ctx = FnCtx(ty_void)
+        let defaults = (ps: [Param]) => {
+            for q in ps {
+                let d = q.def
+                if d != none { self.check_to(d, q.t!, "the default value") }
+            }
+        }
+        for f in self.prog.fns {
+            defaults(f.params)
+        }
+        for s in self.prog.structs {
+            defaults(s.fields)
+            for m in s.methods {
+                defaults(m.params)
+            }
+        }
+        for e in self.prog.enums {
+            for v in e.variants {
+                defaults(v.fields)
+            }
+            for m in e.methods {
+                defaults(m.params)
+            }
+        }
+    }
+
+    fn signature(self, f: FnDecl) {
+        let ret = if f.ret == none { ty_void } else { self.typ(f.ret) }
+        for q in f.params {
+            q.t = self.typ(q.te)
+        }
+        f.t = fn_of(ret, [q.t! for q in f.params])
+    }
+
+    fn typ(self, te: TypeExpr?) -> Type {
+        if te == none { return ty_err }
+        return match te {
+            RuleT(p, base, lo, hi, pattern, format, values) => self.rule_type(p, base, lo, hi, pattern, format, values)
+            PartialT(p, of) => {
+                let t = prune(self.typ(of))
+                if t.k != KStruct or t.sdecl!.table {
+                    self.err(p, "", f"`partial` needs a struct, not {t.str()}")
+                } else {
+                    Type(KPartial, [t])
+                }
+            }
+            NameT(p, name) => self.name_type(p, name)
+            GenT(p, kind, args) => {
+                let ts = [self.typ(a) for a in args]
+                if kind == "list" {
+                    list_of(ts[0])
+                } elif kind == "set" {
+                    self.key(p, ts[0])
+                    set_of(ts[0])
+                } elif kind == "map" {
+                    self.key(p, ts[0])
+                    map_of(ts[0], ts[1])
+                } elif kind == "opt" {
+                    if prune(ts[0]).k == KOpt {
+                        ts[0]
+                    } else {
+                        opt_of(ts[0])
+                    }
+                } elif len(ts) < 2 or len(ts) > 8 {
+                    self.err(p, "", "a tuple has 2 to 8 elements")
+                } else {
+                    tuple_of(ts)
+                }
+            }
+            FnT(_, params, ret) => {
+                let r = if ret == none { ty_void } else { self.typ(ret) }
+                fn_of(r, [self.typ(a) for a in params])
+            }
+        }
+    }
+
+    fn rule_type(self, p: Pos, base: TypeExpr, lo: str, hi: str, pattern: str, format: str, values: [str]) -> Type {
+        let t = prune(self.typ(base))
+        let k = t.k
+        if k == KStr or k == KErr {} elif k == KInt or k == KFloat or k == KBig or k == KList or k == KSet or k == KMap {
+            if pattern != "" or len(values) > 0 or format != "" {
+                self.err(p, "", "only str can have a pattern, a format or a list of values")
+            }
+        } else {
+            self.err(p, "", "a rule does not fit the type " + t.str())
+        }
+        if k != KFloat and "." in lo + hi { self.err(p, "", "the limits must be whole numbers") }
+        for l in [lo, hi] {  # a limit is written into the generated code as a number of the type
+            let f = go_parse_float(l)
+            let whole = go_int_ok(l)
+            if l == "" or "." in l and k != KFloat {} elif k == KFloat and f == none {
+                self.err(p, "", f"the limit {l} is too large for a float")
+            } elif k == KFloat or whole and k == KBig {} elif f == none and k != KBig {  # 1e309
+                self.err(p, "", f"the limit {l} is too large")
+            } elif not whole and (k == KBig or f == none or f != float(floor(f))) {
+                self.err(p, "", f"the limits must be whole numbers: write {l} without an exponent")
+            } elif abs(f!) >= 2.0 ** 63 {
+                self.err(p, "", f"the limit {l} is too large")
+            }
+        }
+        return t
+    }
+
+    fn name_type(self, p: Pos, name: str) -> Type {
+        if name == "void" or name == "None" { return ty_void }
+        if name.endswith(".id") {
+            return self.err(p, "write `int` here", f"`{name}` is a type only for a column of a table, which then refers to a row of `{name.removesuffix(".id")}`")
+        }
+        if "." in name {  # a type of a Go package; the program has no `import go` (or it would not be checked here)
+            return self.err(p, "import it first: `import go \"...\"`", f"there is no package `{name.partition(".")[0]}`")
+        }
+        let t = self.types.get(name)
+        if t != none { return t }
+        let a = self.aliases.get(name)
+        if a != none {
+            self.aliases.pop(name)  # an alias that refers to itself ends up unknown
+            let u = self.typ(a.te)
+            self.types[name] = u
+            return u
+        }
+        let b = type_names.get(name)
+        if b != none { return b }
+        let help = self.hint(name)
+        if help != "" {} elif name == "Events" {
+            help = "it is only the result of a route that sends events: `route GET \"/live\" () -> Events { ... }`"
+        } elif name in type_hints {
+            help = f"the Zepto type is `{type_hints[name]}`"
+        } elif name in self.variants {
+            help = f"`{name}` is a variant; the type is `{self.variants[name][0].edecl!.name}`"
+        }
+        return self.err(p, help, f"unknown type `{name}`")
+    }
+
+    fn key(self, p: Pos, t: Type) {
+        if not hashable(t) {
+            let help = if prune(t).k == KBig {
+                "use `str(x)` as the key"
+            } else {
+                "use a tuple of ints, floats, bools and strs"
+            }
+            self.err(p, help, f"`{t.str()}` cannot be a map key or set element")
+        }
+    }
+
+    fn function(self, f: FnDecl) {
+        let saved = self.fn_ctx
+        let nn = self.non_none
+        let ft = f.t!
+        self.fn_ctx = FnCtx(ft.ret!, route=f.route or saved.route)
+        self.push()
+        if f.has_self and f.owner == none {  # fn show(self) outside a struct or enum: often a misplaced brace
+            self.err(f.pos, "move the function into the body of its struct or enum, or give the parameter another name and a type", f"`self` is the first parameter of a method, but `{f.name}` is not inside a struct or enum")
+            self.define("self", f.pos, ty_err)
+        } elif f.has_self {
+            f.self_sym = self.define("self", f.pos, f.owner!)
+        }
+        for q in f.params {
+            q.sym = self.define(q.name, q.pos, q.t!)
+        }
+        self.body(f.body, ft.ret!, f"`{f.name}`")
+        self.pop()
+        self.fn_ctx = saved
+        self.non_none = nn
+    }
+
+    # body checks a function body; a final expression is the result.
+    fn body(self, b: Block, ret: Type, what: str) {
+        let div = false
+        for i in range(len(b.stmts)) {
+            let s = b.stmts[i]
+            if i == len(b.stmts) - 1 and not div and prune(ret).k != KVoid {
+                let ok, val = self.tail(s)
+                if ok and val {
+                    match s {
+                        ExprS(p, x) => {
+                            s = ReturnS(p, x)
+                            b.stmts[i] = s
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            div = self.stmt(s) or div
+        }
+        let k = prune(ret).k
+        if not div and k != KVoid and k != KErr {
+            self.err(b.end, "end it with `return value`", f"{what} must return {ret.str()}, but its end can be reached without a `return`")
+        }
+    }
+
+    # --- none tracking ---
+
+    # path names a variable or a field reached from one: "x", "x.next".
+    fn path(self, e: Expr) -> str {
+        return match e {
+            Ident(_, name) => {
+                let s = self.lookup(name)
+                if s != none {
+                    s.id
+                } else {
+                    ""
+                }
+            }
+            Field(_, x, name, _) => {
+                let p = self.path(x)
+                if p != "" {
+                    p + "." + name
+                } else {
+                    ""
+                }
+            }
+            _ => ""
+        }
+    }
+
+    fn know(self, paths: [str]) {
+        if len(paths) == 0 { return }
+        let m = self.non_none.copy()
+        for p in paths {
+            m[p] = true
+        }
+        self.non_none = m
+    }
+
+    fn forget(self, target: Expr) {
+        let p = match target {
+            Ident(_, _) => self.path(target)
+            _ => ""
+        }
+        let field = match target {
+            Field(_, _, name, _) => name
+            _ => ""
+        }
+        if p == "" and field == "" { return }
+        let gone = (q: str) => if field != "" {
+            "." + field + "." in q + "."
+        } else {
+            q == p or q.startswith(p + ".")
+        }
+        if any([gone(q) for q in self.non_none]) {
+            self.non_none = {q: true for q in self.non_none if not gone(q)}
+        }
+    }
+
+    # forget_assigned drops what is known about anything assigned inside a loop body.
+    fn forget_assigned(self, b: Block) {
+        for s in b.stmts {
+            self.forget_in_stmt(s)
+        }
+    }
+
+    fn forget_in_stmt(self, s: Stmt) {
+        match s {
+            AssignS(_, targets, _, x) => {
+                for t in targets {
+                    self.forget(t)
+                }
+                self.forget_in_expr(x)
+            }
+            LetS(_, _, _, x) => self.forget_in_expr(x)
+            ExprS(_, x) => self.forget_in_expr(x)
+            WhileS(_, c, body) => {
+                self.forget_in_expr(c)
+                self.forget_assigned(body)
+            }
+            ForS(_, _, x, body) => {
+                self.forget_in_expr(x)
+                self.forget_assigned(body)
+            }
+            ReturnS(_, x) => { if x != none { self.forget_in_expr(x) } }
+            TryS(_, body, _, handler) => {
+                self.forget_assigned(body)
+                self.forget_assigned(handler)
+            }
+            BlockS(_, b) => self.forget_assigned(b)
+            FnS(_, f) => self.forget_assigned(f.body)
+            _ => {}
+        }
+    }
+
+    fn forget_in_expr(self, e: Expr) {
+        match e {
+            If(_, c, then, els) => {
+                self.forget_in_expr(c)
+                self.forget_assigned(then)
+                if els != none { self.forget_assigned(els) }
+            }
+            Match(_, x, arms) => {
+                self.forget_in_expr(x)
+                for a in arms {
+                    self.forget_assigned(a.body)
+                }
+            }
+            Lambda(_, _, _, body) => self.forget_assigned(body)
+            Call(_, f, args, named) => {
+                self.forget_in_expr(f)
+                for a in args {
+                    self.forget_in_expr(a)
+                }
+                for n in named {
+                    self.forget_in_expr(n.x)
+                }
+            }
+            _ => {}
+        }
+    }
+
+    # facts returns the paths that are not none when a condition is true, and when it is false.
+    fn facts(self, e: Expr) -> ([str], [str]) {
+        let nothing: ([str], [str]) = ([], [])
+        return match e {
+            Unary(_, "not", x) => {
+                let yes, no = self.facts(x)
+                (no, yes)
+            }
+            Call(_, Field(_, fx, "has", _), args, _) => {  # if body.has("title") { body.title ... }
+                if len(args) != 1 {
+                    nothing
+                } else {
+                    let yes: [str] = []
+                    let t = prune(self.check(fx, none))
+                    let p = self.path(fx)
+                    match args[0] {
+                        StrLit(_, v) if t.k == KPartial and p != "" => {
+                            for q in prune(t.args[0]).sdecl!.fields {
+                                if q.name == v and prune(q.t!).k != KOpt { yes = [p + "." + v] }
+                            }
+                        }
+                        _ => {}
+                    }
+                    (yes, [])
+                }
+            }
+            Logic(_, op, l, r) => {
+                let ly, ln = self.facts(l)
+                let ry, rn = self.facts(r)
+                if op == "and" {
+                    (ly + ry, [])
+                } else {
+                    ([], ln + rn)
+                }
+            }
+            Compare(_, xs, ops) => {
+                if len(ops) != 1 {
+                    nothing
+                } else {
+                    let x = xs[0]
+                    let other = xs[1]
+                    if is_none(x) {
+                        x = xs[1]
+                        other = xs[0]
+                    }
+                    let p = if is_none(other) { self.path(x) } else { "" }
+                    if p != "" and ops[0] == "!=" {
+                        ([p], [])
+                    } elif p != "" and ops[0] == "==" {
+                        ([], [p])
+                    } else {
+                        nothing
+                    }
+                }
+            }
+            _ => nothing
+        }
+    }
+
+    # --- statements: each returns true if control never gets past it ---
+
+    # tail says whether a statement can end a block that has a value: ok if every path ends
+    # with a value or leaves the block, val if some path gives a value.
+    fn tail(self, s: Stmt) -> (bool, bool) {
+        let block = (b: Block?) => if b == none or len(b.stmts) == 0 {
+            (false, false)
+        } else {
+            self.tail(b.stmts[-1])
+        }
+        return match s {
+            ReturnS(_, _) | BreakS(_) | ContinueS(_) => (true, false)
+            ExprS(_, x) => match x {
+                If(_, _, then, els) => {
+                    let ok1, v1 = block(then)
+                    let ok2, v2 = block(els)
+                    (ok1 and ok2, v1 or v2)
+                }
+                Match(_, _, arms) => {
+                    let ok = len(arms) > 0
+                    let val = false
+                    for a in arms {
+                        let o, v = block(a.body)
+                        ok = ok and o
+                        val = val or v
+                    }
+                    (ok, val)
+                }
+                _ => (true, not self.gone(x))
+            }
+            LetS(_, _, _, x) => (self.gone(x), false)
+            AssignS(_, _, _, x) => (self.gone(x), false)
+            WhileS(_, c, body) => match c {
+                BoolLit(_, v) => (v and not breaks(body), false)
+                _ => (false, false)
+            }
+            TryS(_, body, _, handler) => {
+                let ok1, v1 = block(body)
+                let ok2, v2 = block(handler)
+                (ok1 and ok2 and not v1 and not v2, false)
+            }
+            BlockS(_, b) => {
+                let ok, v = block(b)
+                (ok and not v, false)
+            }
+            _ => (false, false)
+        }
+    }
+
+    # gone tells fail(...) and exit(...), unless the program has a function of that name.
+    fn gone(self, e: Expr) -> bool {
+        return match e {
+            Call(_, Ident(_, name), _, _) => (name == "fail" or name == "exit") and self.lookup(name) == none
+            _ => false
+        }
+    }
+
+    # silent reports whether every value at the end of a function value (see tail) is a call that surely
+    # gives nothing: `() => { if x { print(1) } else { xs.append(2) } }` has no result.
+    fn silent(self, s: Stmt) -> bool {
+        let block = (b: Block?) => b != none and len(b.stmts) > 0 and self.silent(b.stmts[-1])
+        let _, val = self.tail(s)
+        if not val { return true }
+        let x = match s {
+            ExprS(_, x) => x
+            _ => return false
+        }
+        match x {
+            If(_, _, then, els) => return block(then) and block(els)
+            Match(_, _, arms) => return all([block(a.body) for a in arms])
+            Call(_, callee, _, _) => {
+                match callee {
+                    Ident(_, name) => {
+                        let sym = self.lookup(name)
+                        if sym != none {
+                            return sym.decl != none and prune(sym.decl.t!.ret!).k == KVoid
+                        }
+                        return name in "print eprint write_file append_file make_dir remove_file make_executable heappush heapify".split()
+                    }
+                    Field(_, fx, name, _) => {
+                        if type_name(self, fx) != none { return false }
+                        let found = name in "append extend insert remove sort reverse clear update add discard".split()
+                        for _, t in self.types.items() {  # the type of fx is not known yet: every method of that name must give nothing
+                            for m in methods_of(t) {
+                                if m.name == name and prune(m.t!.ret!).k != KVoid { return false }
+                                found = found or m.name == name
+                            }
+                        }
+                        return found
+                    }
+                    _ => return false
+                }
+            }
+            _ => return false
+        }
+    }
+
+    fn stmts(self, b: Block) -> bool {
+        let div = false
+        for s in b.stmts {
+            if self.stmt(s) { div = true }
+        }
+        return div
+    }
+
+    fn block(self, b: Block) -> bool {
+        self.push()
+        let div = self.stmts(b)
+        self.pop()
+        return div
+    }
+
+    # value_block checks a block whose last expression is its value: its type, whether it never ends,
+    # and whether it has a value.
+    fn value_block(self, b: Block, want: Type?) -> (Type, bool) {
+        self.push()
+        if len(b.stmts) == 0 { b.stmts.append(ExprS(b.pos, MapLit(b.pos, [], []))) }  # "{}" after => is an empty map
+        let div = false
+        for s in b.stmts[:len(b.stmts) - 1] {
+            div = self.stmt(s) or div
+        }
+        let res = match b.stmts[-1] {
+            ExprS(_, x) => {
+                let t = self.check(x, want)
+                if t.k == KNever {
+                    (ty_never, true)
+                } elif t.k == KVoid {
+                    (self.err(x.pos(), "", "this block must end with a value"), div)
+                } else {
+                    b.val_t = t
+                    (t, div)
+                }
+            }
+            s => if self.stmt(s) or div {
+                (ty_never, true)
+            } else {
+                (self.err(s.pos(), "", "this block must end with a value"), false)
+            }
+        }
+        self.pop()
+        return res
+    }
+
+    # conv_block converts the value of a block to t.
+    fn conv_block(self, b: Block, t: Type) {
+        let vt = b.val_t
+        if vt == none { return }
+        match b.stmts[-1] {
+            ExprS(_, x) => { self.conv(x, vt, t, "this value") }
+            _ => {}
+        }
+    }
+
+    # assert_stmt checks `assert x` and `assert x, "message"`.
+    fn assert_stmt(self, p: Pos, x: Expr?, msg: Expr?, call: Stmt?) -> bool {
+        if call != none and (x == none or self.lookup("assert") != none) {  # the program's own `assert`
+            self.own_asserts[pos_key(p)] = true
+            return self.stmt(call)
+        }
+        let cond = x!
+        match cond {
+            TupleLit(_, _) if msg == none => {  # assert(x, "message") is a tuple, which Python takes for true
+                self.check(cond, none)
+                self.err(p, "write it without the parentheses: `assert condition, \"message\"`", "`assert` is not a function: this would check a tuple, not the condition")
+                return false
+            }
+            _ => {}
+        }
+        self.cond(cond)
+        if msg != none { self.check_to(msg, ty_str, "the message of `assert`") }
+        let yes, _ = self.facts(cond)
+        self.know(yes)
+        return false
+    }
+
+    # tests checks the test blocks, which every build does, so that they keep up with the program.
+    fn tests(self) {
+        let seen: {str: Pos} = {}
+        for t in self.prog.tests {
+            let q = seen.get(t.name)
+            if q != none {
+                self.d.add2(t.pos, "also declared at", q, "", f"two tests are called {go_quote(t.name)}")
+            }
+            seen[t.name] = t.pos
+            let f = FnDecl(t.pos, "test", false, [], none, t.body)
+            f.t = fn_of(ty_void, [])
+            self.test_fns[pos_key(t.pos)] = f
+            self.function(f)
+        }
+    }
+
+    fn stmt(self, s: Stmt) -> bool {
+        match s {
+            AssertS(p, x, msg, call, _) => return self.assert_stmt(p, x, msg, call)
+            LetS(_, _, _, _) => return self.let_stmt(s)
+            AssignS(p, targets, op, x) => {
+                self.assign(p, targets, op, x)
+                let t = self.types_at.get(expr_key(x))
+                return op == "=" and t != none and prune(t).k == KNever
+            }
+            ExprS(_, x) => {
+                match x {
+                    If(p, c, then, els) => {
+                        let _, div = if_expr(self, p, c, then, els, none, false)
+                        self.types_at[expr_key(x)] = ty_void
+                        return div
+                    }
+                    Match(p, mx, arms) => {
+                        let _, div = match_expr(self, p, mx, arms, none, false)
+                        self.types_at[expr_key(x)] = ty_void
+                        return div
+                    }
+                    Compare(p, _, ops) => {
+                        if len(ops) == 1 and ops[0] == "==" {
+                            self.err(p, "use `=` to assign", "this comparison does nothing")
+                        }
+                    }
+                    Ident(p, name) => {
+                        if self.lookup(name) == none and foreign.get(name, "") != "" {
+                            self.err(p, foreign[name], f"unexpected `{name}`")
+                            return false
+                        }
+                    }
+                    _ => {}
+                }
+                return self.check(x, none).k == KNever
+            }
+            WhileS(_, c, body) => {
+                self.forget_assigned(body)
+                self.forget_in_expr(c)
+                self.cond(c)
+                let yes, no = self.facts(c)
+                let saved = self.non_none
+                self.know(yes)
+                let brk = self.loop_body(body)
+                self.non_none = saved
+                let forever = match c {
+                    BoolLit(_, v) => v
+                    _ => false
+                }
+                if forever and not brk { return true }
+                if not brk { self.know(no) }
+            }
+            ForS(_, pat, x, body) => {
+                self.forget_assigned(body)
+                let t = loop_elem(self, x)
+                let saved = self.non_none
+                self.push()
+                self.bind(pat, t)
+                self.loop_body(body)
+                self.pop()
+                self.non_none = saved
+            }
+            ReturnS(p, x) => {
+                let ret = prune(self.fn_ctx.ret)
+                if x == none {
+                    if ret.k != KVoid and not (ret.k == KVar and unify(ret, ty_void)) {
+                        self.err(p, "", f"`return` needs a value of type {ret.str()}")
+                    }
+                    return true
+                }
+                if ret.k == KVoid {
+                    let t = self.check(x, none)
+                    if t.k != KVoid and t.k != KNever {
+                        self.err(x.pos(), f"declare the result type: `fn name(...) -> {t.str()}`", "this function returns nothing")
+                    }
+                    return true
+                }
+                let t = self.check(x, ret)
+                if t.k == KVoid and ret.k == KVar {  # a function value that ends in a call
+                    unify(ret, ty_void)
+                    return true
+                }
+                self.conv(x, t, ret, "the returned value")
+                return true
+            }
+            BreakS(p) => {
+                if self.fn_ctx.loops == 0 {
+                    self.err(p, "", "`break` and `continue` only work inside a loop")
+                    return true
+                }
+                self.fn_ctx.brk[-1] = true
+                return true
+            }
+            ContinueS(p) => {
+                if self.fn_ctx.loops == 0 {
+                    self.err(p, "", "`break` and `continue` only work inside a loop")
+                }
+                return true
+            }
+            TryS(p, body, name, handler) => {
+                let saved = self.non_none
+                let div1 = self.block(body)
+                let after = self.non_none
+                self.non_none = saved
+                self.forget_assigned(body)
+                self.push()
+                if name != "" { self.try_syms[pos_key(p)] = self.define(name, p, ty_str) }
+                let div2 = self.block(handler)
+                self.pop()
+                self.merge(after, div1, self.non_none, div2)
+                return div1 and div2
+            }
+            BlockS(_, b) => return self.block(b)
+            FnS(_, f) => {
+                self.signature(f)
+                for q in f.params {
+                    let d = q.def
+                    if d != none { self.check_to(d, q.t!, "the default value") }
+                }
+                let sym = self.define(f.name, f.pos, f.t!)
+                sym.decl = f
+                self.function(f)
+            }
+        }
+        return false
+    }
+
+    # merge keeps what is known on both of two paths that meet; a path that ended does not count.
+    fn merge(self, a: {str: bool}, a_ends: bool, b: {str: bool}, b_ends: bool) {
+        if a_ends {
+            self.non_none = b
+        } elif b_ends {
+            self.non_none = a
+        } else {
+            self.non_none = {k: true for k in a if k in b}
+        }
+    }
+
+    fn loop_body(self, b: Block) -> bool {
+        self.fn_ctx.loops += 1
+        self.fn_ctx.brk.append(false)
+        self.block(b)
+        self.fn_ctx.loops -= 1
+        return self.fn_ctx.brk.pop()
+    }
+
+    fn cond(self, e: Expr) {
+        let t = self.check(e, ty_bool)
+        if t.k == KNever {
+            self.conv(e, t, ty_bool, "")
+            return
+        }
+        if t.k == KBool or t.k == KErr or t.k == KVar and unify(t, ty_bool) { return }
+        let help = match t.k {
+            KList | KMap | KSet | KStr => "write `len(x) > 0`"
+            KInt | KFloat | KBig => "write `x != 0`"
+            KOpt => "write `x != none`"
+            _ => ""
+        }
+        self.err(e.pos(), help, f"a condition must be bool, not {t.str()}")
+    }
+
+    # let_stmt checks a let; true if its value never ends (fail(...)).
+    fn let_stmt(self, s: Stmt) -> bool {
+        match s {
+            LetS(_, pat, te, x) => {
+                let t = ty_err
+                let kind = ""
+                let xt = ty_err
+                if te != none {
+                    t = self.typ(te)
+                    xt = self.check(x, t)
+                    kind = self.conv(x, xt, t, "the value")
+                } else {
+                    xt = self.check(x, none)
+                    t = xt
+                    if t.k == KVoid { t = self.err(x.pos(), "", "this expression has no value") }
+                    if t.k == KNever { t = new_var() }
+                }
+                self.bind(pat, t)
+                let sym = pat.sym
+                if sym != none and prune(t).k == KOpt and kind == "opt" { self.know([sym.id]) }
+                return prune(xt).k == KNever
+            }
+            _ => return false
+        }
+    }
+
+    # bind declares the names of a pattern for a value of type t.
+    fn bind(self, p: LetPat, x: Type) {
+        let t = prune(x)
+        p.t = t
+        if len(p.subs) == 0 {
+            p.sym = self.define(p.name, p.pos, t)
+            return
+        }
+        let ts: [Type]? = none
+        if t.k == KTuple {
+            ts = t.args
+            if len(t.args) != len(p.subs) {
+                self.err(p.pos, "", f"{len(p.subs)} names for a tuple of {len(t.args)} values")
+                ts = none
+            }
+        } elif t.k == KList {  # checked at run time
+            ts = [t.args[0] for _ in p.subs]
+        } elif t.k == KVar {
+            let vs = [new_var() for _ in p.subs]
+            unify(t, tuple_of(vs))
+            ts = vs
+        } elif t.k != KErr {
+            self.err(p.pos, "", f"cannot split {t.str()} into {len(p.subs)} names")
+        }
+        for i, q in enumerate(p.subs) {
+            self.bind(q, if ts != none { ts[i] } else { ty_err })
+        }
+    }
+
+    # target checks the left side of an assignment and returns its type.
+    fn target(self, e: Expr) -> Type {
+        match e {
+            Ident(p, name) => {
+                let s = self.lookup(name)
+                if s != none { self.ident_syms[pos_key(p)] = s }
+                if s == none {
+                    if name == "_" { return new_var() }
+                    let help = self.hint(name)
+                    if help == "" { help = f"declare it first: `let {name} = ...`" }
+                    self.err(p, help, f"`{name}` is not declared")
+                    return ty_err
+                }
+                if s.decl != none {
+                    return self.err(p, "", f"`{name}` is a function and cannot be assigned")
+                }
+            }
+            Field(p, x, name, _) => {
+                let t = self.raw(e, none)
+                let xt = self.last_field_owner
+                if xt != none and (table_of(xt) != none and name == "id" or prune(xt).k == KPartial) {
+                    return self.err(p, "", f"`{name}` cannot be changed")
+                }
+                if self.last_field_tuple {
+                    return self.err(p, "build a new tuple", "tuples cannot be changed")
+                }
+                return t
+            }
+            Index(p, x, _) => {
+                let t = self.check(x, none)
+                if t.k == KStr or t.k == KTuple {
+                    return self.err(p, "build a new one, or use a list", f"{t.str()} values cannot be changed")
+                }
+                return self.check(e, none)
+            }
+            _ => return self.err(e.pos(), "", "this cannot be assigned to")
+        }
+        return self.raw(e, none)
+    }
+
+    fn assign(self, p: Pos, targets: [Expr], op: str, x: Expr) {
+        if op != "=" {
+            let l = targets[0]
+            let t = self.target(l)
+            if t.k == KOpt and self.non_none.get(self.path(l), false) { t = t.elem() }
+            let rt = binary(self, p, op, l, x, none, t)
+            self.assign_ts[pos_key(p)] = rt
+            if t.k == KInt and rt.k == KFloat {
+                let help = if op == "/" {
+                    "use `//=` for integer division"
+                } else {
+                    "declare the variable as a float, for example `let x = 0.0`"
+                }
+                self.err(p, help, "the result is a float, but the variable is an int")
+                return
+            }
+            self.conv(Raw0(p), rt, t, "the result")
+            return
+        }
+        if len(targets) == 1 {
+            let t = self.target(targets[0])
+            let kind = self.check_to(x, t, "the value")
+            self.assigned(targets[0], t, kind)
+            return
+        }
+        let ts = [self.target(l) for l in targets]
+        match x {
+            TupleLit(_, xs) if len(xs) == len(ts) => {
+                let kinds = [self.check_to(xs[i], ts[i], "the value") for i in range(len(xs))]
+                for i, l in enumerate(targets) {
+                    self.assigned(l, ts[i], kinds[i])
+                }
+                return
+            }
+            _ => {}
+        }
+        let t = self.check(x, none)
+        if t.k == KList {
+            for u in ts {
+                self.same(x.pos(), t.args[0], u, "the value")
+            }
+        } elif t.k != KNever and not unify(tuple_of(ts), t) {
+            self.err(x.pos(), "", f"cannot assign {t.str()} to {len(ts)} targets of type {tuple_of(ts).str()}")
+        }
+        for i, l in enumerate(targets) {
+            self.assigned(l, ts[i], if t.k == KNever { "never" } else { "" })
+        }
+    }
+
+    fn assigned(self, target: Expr, t: Type, kind: str) {
+        self.forget(target)
+        if prune(t).k == KOpt and kind != "opt" and kind != "never" {
+            match target {
+                Ident(_, name) => {
+                    let s = self.lookup(name)
+                    if s != none { self.noned.add(s.id) }
+                }
+                _ => {}
+            }
+        }
+        if prune(t).k == KOpt and kind == "opt" {
+            let p = self.path(target)
+            if p != "" { self.know([p]) }
+        }
+    }
+
+    # --- conversions ---
+
+    # check_to checks e and converts it to `to`; it returns the kind of conversion (see conv).
+    fn check_to(self, e: Expr, to: Type, what: str) -> str {
+        let t = self.check(e, to)
+        return self.conv(e, t, to, what)
+    }
+
+    # conv makes e (of type from) a value of type to: it unifies the types, or reports the conversion
+    # the generated code needs: "float", "big", "opt", or "" for none.
+    fn conv(self, e: Expr, f: Type, t: Type, what: str) -> str {
+        let from = prune(f)
+        let to = prune(t)
+        if from.k == KErr or to.k == KErr { return "" }
+        if from.k == KNever {  # fail(...) stands for a value of any type
+            self.note_conv(e, "never", to)
+            return "never"
+        }
+        if to.k == KFloat and from.k == KInt {
+            self.note_conv(e, "float", ty_float)
+            return "float"
+        }
+        if to.k == KBig and from.k == KInt {
+            self.note_conv(e, "big", ty_big)
+            return "big"
+        }
+        if to.k == KOpt and from.k != KOpt and from.k != KVar {
+            self.conv(e, from, to.args[0], what)
+            self.note_conv(e, "opt", to)
+            return "opt"
+        }
+        if to.k == KVar and from.k == KVoid {
+            self.err(e.pos(), "", f"{what} is missing: this expression has no value")
+            return ""
+        }
+        self.same(e.pos(), from, to, what)
+        return ""
+    }
+
+    # forget_absent drops what is known at the start about the globals that may be none later.
+    fn forget_absent(self) {
+        for id, l in self.let_of.items() {
+            for q in pat_names(let_pat(l)) {
+                if q.sym != none and q.sym.id == id and q.name in self.absent and self.non_none.get(id, false) {
+                    self.forget(Ident(q.pos, q.name))
+                }
+            }
+        }
+    }
+
+    # borrow marks a value that is only looked at where it is. If it is a part of a row, such as row.tags
+    # or row.parts[0], reading it then needs no copy; every other reading of such a part gives a copy.
+    fn borrow(self, e: Expr) {
+        match e {
+            Field(_, _, _, _) | Index(_, _, _) | Unwrap(_, _) => {
+                self.borrowed[expr_key(e)] = true
+            }
+            _ => {}
+        }
+    }
+
+    # note_conv notes that the value of e is converted (Raw0 stands for no expression of the program).
+    fn note_conv(self, e: Expr, kind: str, t: Type) {
+        match e {
+            Ident(_, name) if name == " raw" => return
+            _ => {}
+        }
+        let k = expr_key(e)
+        if k not in self.convs { self.convs[k] = [] }
+        self.convs[k].append((kind, t))
+    }
+
+    fn same(self, p: Pos, f: Type, t: Type, what: str) {
+        if unify(f, t) { return }
+        let from = prune(f)
+        let to = prune(t)
+        let help = ""
+        if from.k == KOpt and from.elem().k == to.k {
+            help = "it may be none: check `x != none` first, use `x!`, or give a default with `x ?? d`"
+        } elif from.k == KFloat and to.k == KInt {
+            help = "use `int(x)` to cut off the fraction, or `//` for integer division"
+        } elif from.k == KBig and to.k == KInt {
+            help = "use `int(x)`"
+        } elif to.k == KStr and from.k != KVoid {
+            help = "use `str(x)` or an f-string"
+        } elif from.k == KStr and (to.k == KInt or to.k == KFloat or to.k == KBig) {
+            help = f"use `{to.str()}(x)`"
+        }
+        self.err(p, help, f"{what} should be {to.str()}, but it is {from.str()}")
+    }
+
+    # join_all gives several expressions one common type.
+    fn join_all(self, xs: [Expr], want: Type?, what: str) -> Type {
+        let fixed = want != none and prune(want).k != KVar
+        let t: Type? = if fixed { want } else { none }
+        let ts: [Type] = []
+        for x in xs {
+            let xt = prune(self.check(x, t))
+            ts.append(xt)
+            if fixed { continue }
+            if xt.k == KVoid { return self.err(x.pos(), "", "this expression has no value") }
+            if t == none {
+                t = xt
+            } else {
+                let j = join(t, xt)
+                if j == none {
+                    return self.err(x.pos(), "", f"{what} have different types: {t.str()} and {xt.str()}")
+                }
+                t = j
+            }
+        }
+        let res = t ?? new_var()
+        if prune(res).k == KNever { res = new_var() }
+        for i, x in enumerate(xs) {
+            self.conv(x, ts[i], res, "this value")
+        }
+        return prune(res)
+    }
+
+    # --- expressions ---
+
+    # check infers the type of e. want is a hint; the caller still converts to it.
+    fn check(self, e: Expr, want: Type?) -> Type {
+        let t = prune(self.raw(e, want))
+        if t.k == KOpt {
+            let p = self.path(e)
+            if p != "" and self.non_none.get(p, false) {
+                t = t.elem()
+                match e {
+                    Ident(_, _) | Field(_, _, _, _) => { self.unwraps[expr_key(e)] = true }
+                    _ => {}
+                }
+            }
+        }
+        let k = expr_key(e)
+        if k != "" { self.types_at[k] = t }
+        return t
+    }
+
+    # raw is check without using what is known about none.
+    fn raw(self, e: Expr, want: Type?) -> Type {
+        let w = want
+        if w != none {
+            w = prune(w)
+            if w.k == KOpt and not is_none(e) { w = w.elem() }
+        }
+        let t = prune(infer(self, e, w))
+        let k = expr_key(e)
+        if k != "" { self.types_at[k] = t }
+        return t
+    }
+}
+
+# Raw0 stands for the left side of x op= y, whose type is known: a name that no program can have.
+fn Raw0(p: Pos) -> Expr {
+    return Ident(p, " raw")
+}
+
+fn let_pat(l: Stmt) -> LetPat {
+    return match l {
+        LetS(_, pat, _, _) => pat
+        _ => LetPat(Pos(0, 0))
+    }
+}
+
+fn let_pos(l: Stmt) -> Pos {
+    return l.pos()
+}
+
+fn pat_names(p: LetPat) -> [LetPat] {
+    if len(p.subs) == 0 { return if p.name != "_" { [p] } else { [] } }
+    let out: [LetPat] = []
+    for q in p.subs {
+        out.extend(pat_names(q))
+    }
+    return out
+}
+
+fn before(a: Pos, b: Pos) -> bool {
+    return a.file < b.file or a.file == b.file and (a.line < b.line or a.line == b.line and a.col < b.col)
+}
+
+# go_quote writes a string as Go's %q does, for ASCII control characters at least.
+fn go_quote(s: str) -> str {
+    let named = {7: "\\a", 8: "\\b", 12: "\\f", 10: "\\n", 13: "\\r", 9: "\\t", 11: "\\v", 34: "\\\"", 92: "\\\\"}
+    let out = ["\""]
+    let plain = 0
+    let b = s.bytes()
+    for i in range(len(b)) {
+        let c = b[i]
+        if c in named or c < 32 or c == 127 {
+            out.append(s[plain:i])
+            out.append(named.get(c, f"\\x{c:02x}"))
+            plain = i + 1
+        }
+    }
+    out.append(s[plain:])
+    out.append("\"")
+    return "".join(out)
+}
+
+# go_parse_float reads a limit as Go's strconv.ParseFloat does: none for bad text or a number out of range.
+fn go_parse_float(s: str) -> float? {
+    if not float_text(s) { return none }
+    let f = float(s)
+    if f == inf or f == -inf { return none }
+    return f
+}
+
+# float_text tells whether s is a decimal number: [-+]?(digits[.digits?]|.digits)([eE][-+]?digits)?
+fn float_text(s: str) -> bool {
+    let b = s.bytes()
+    let i = 0
+    if i < len(b) and (b[i] == 45 or b[i] == 43) { i += 1 }
+    let digits = 0
+    while i < len(b) and is_digit(b[i]) {
+        i += 1
+        digits += 1
+    }
+    if i < len(b) and b[i] == 46 {
+        i += 1
+        while i < len(b) and is_digit(b[i]) {
+            i += 1
+            digits += 1
+        }
+    }
+    if digits == 0 { return false }
+    if i < len(b) and (b[i] == 101 or b[i] == 69) {
+        i += 1
+        if i < len(b) and (b[i] == 45 or b[i] == 43) { i += 1 }
+        let e = i
+        while i < len(b) and is_digit(b[i]) {
+            i += 1
+        }
+        if i == e { return false }
+    }
+    return i == len(b)
+}
+
+# go_int_ok tells whether Go's big.Int.SetString(s, 0) reads s: a sign, then 0x, 0b, 0o or a leading 0 for octal.
+fn go_int_ok(s: str) -> bool {
+    let t = s.removeprefix("-").removeprefix("+")
+    let p = t[:2].lower()
+    let base = {"0x": 16, "0b": 2, "0o": 8}.get(p, 0)
+    let digits = if base != 0 { t[2:] } else { t }
+    if base == 0 { base = if len(t) > 1 and t[0] == "0" { 8 } else { 10 } }
+    if digits == "" { return false }
+    return all(["0123456789abcdef"[:base].find(ch) >= 0 for ch in digits.lower()])
+}
+
+# expr_key names an expression by its kind and place, for what the checker notes about it.
+fn expr_key(e: Expr) -> str {
+    return match e {
+        Ident(p, _) => "i" + pos_key(p)
+        Field(p, _, _, _) => "f" + pos_key(p)
+        Index(p, _, _) => "x" + pos_key(p)
+        Unwrap(p, _) => "u" + pos_key(p)
+        Call(p, callee, args, _) => "c" + call_key(p, len(args)) + "/" + expr_key(callee)  # f(x)(y) is two calls at one place
+        Coalesce(p, _, _) => "q" + pos_key(p)
+        Slice(p, _, _, _, _) => "s" + pos_key(p)
+        Binary(p, _, _, _) => "b" + pos_key(p)
+        If(p, _, _, _) => "if" + pos_key(p)
+        Comp(p, _, _, val, _) => "comp" + pos_key(p) + "/" + expr_key(val)  # it stands where its value does
+        ListLit(p, _) => "l" + pos_key(p)
+        SetLit(p, _) => "set" + pos_key(p)
+        MapLit(p, _, _) => "m" + pos_key(p)
+        TupleLit(p, _) => "t" + pos_key(p)
+        Match(p, _, _) => "match" + pos_key(p)
+        Lambda(p, _, _, _) => "fn" + pos_key(p)
+        StrLit(p, _) => "str" + pos_key(p)
+        FStr(p, _, _) => "fstr" + pos_key(p)
+        IntLit(p, _) => "int" + pos_key(p)
+        FloatLit(p, _) => "float" + pos_key(p)
+        BoolLit(p, _) => "bool" + pos_key(p)
+        NoneLit(p) => "none" + pos_key(p)
+        Unary(p, _, _) => "unary" + pos_key(p)
+        Logic(p, _, _, _) => "logic" + pos_key(p)
+        Compare(p, _, _) => "cmp" + pos_key(p)
+    }
+}

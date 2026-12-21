@@ -1,0 +1,2003 @@
+# The parser: tokens to a syntax tree, and the layout the formatter needs. It stops at the first error.
+
+# What the formatter needs to know about the tokens, by token number.
+struct Layout {
+    starts: {int} = set()  # first token of a statement, member or match arm
+    blocks: {int: int} = {}  # "{" that opens a block, to its "}"
+    kinds: {int: str} = {}
+    spaced: {int} = set()  # "(" of a route
+    tight: {int} = set()  # "=" of a named argument, ":" of a slice
+    conds: {int: Cond} = {}  # a if c else b, by its first token
+    no_params: {int} = set()  # the path of a route that is written without ()
+    calls: {int} = set()  # "(" or "[" after `assert` where the line may also be a call of the program's own assert
+
+    # add takes over what another layout says about its tokens.
+    fn add(self, m: Layout) {
+        self.starts.update(m.starts)
+        self.spaced.update(m.spaced)
+        self.tight.update(m.tight)
+        self.calls.update(m.calls)
+        self.blocks.update(m.blocks)
+        self.kinds.update(m.kinds)
+        self.conds.update(m.conds)
+    }
+}
+
+struct Cond { if_tok: int, else_tok: int, end: int }
+
+# AssertMemo is what assert_stmt found at a token.
+struct AssertMemo { stmt: Stmt, end: int, lay: Layout, err: Diag? }
+
+let foreign = {
+    "def": "functions are declared with `fn`", "func": "functions are declared with `fn`", "function": "functions are declared with `fn`",
+    "class": "use `struct Name { field: type ... }`", "var": "use `let`", "const": "use `let`", "mut": "every variable can be changed; leave out `mut`",
+    "import": "the common functions are built in; Go packages are imported with `import go \"net/http\"`", "from": "there is nothing to import: everything is built in", "use": "there is nothing to import: everything is built in",
+    "pub": "there are no visibility modifiers", "static": "there is no `static`", "impl": "write methods inside the struct or enum body",
+    "switch": "use `match x { value => ..., _ => ... }`", "raise": "use `fail(\"message\")`", "throw": "use `fail(\"message\")`",
+    "except": "use `try { ... } catch e { ... }`", "pass": "write an empty block: { }", "loop": "use `while true { ... }`", "del": "",
+    "True": "write `true`", "False": "write `false`", "None": "write `none`", "null": "write `none`",
+    "interface": "there are no interfaces; use an enum", "trait": "there are no traits; use an enum", "lambda": "write `x => expression`",
+    "global": "global variables can be changed directly", "nonlocal": "outer variables can be changed directly",
+}
+
+# other_decls start a declaration in other languages. Each is an error of its own.
+let other_decls = "def func function class impl interface trait pub static const var".split()
+
+let migrate_form = "write `migrate \"what it does\" (row: Table) { ... }`, `migrate \"what it does\" (row: Table, old: Struct) { ... }` or, to work on all rows at once, `migrate \"what it does\" { ... }`"
+
+let levels = [["|"], ["^"], ["&"], ["<<", ">>"], ["+", "-"], ["*", "/", "//", "%"]]
+
+fn same_pos(a: Pos, b: Pos) -> bool {
+    return a.line == b.line and a.col == b.col
+}
+
+fn describe(t: Token) -> str {
+    return match t.kind {
+        TEOF => "the end of the file"
+        TNL => "the end of the line"
+        TStr | TFStr => "a string"
+        _ => f"`{t.text}`"
+    }
+}
+
+fn one_stmt(x: Expr) -> Block {
+    return Block(x.pos(), x.pos(), [ExprS(x.pos(), x)])
+}
+
+# int_value reads the text of an integer literal as Go's big.Int.SetString(text, 0) does, but with a
+# leading zero meaning decimal. none if it is not a number.
+fn int_value(text: str) -> big? {
+    let base = 10
+    let digits = text
+    let prefix = text[:2].lower()
+    if prefix == "0x" or prefix == "0b" or prefix == "0o" {
+        base = {"0x": 16, "0b": 2, "0o": 8}[prefix]
+        digits = text[2:]
+    }
+    if digits == "" { return none }
+    let v: big = 0
+    for c in digits.lower() {
+        let d = "0123456789abcdef".find(c)
+        if d < 0 or d >= base { return none }
+        v = v * base + d
+    }
+    return v
+}
+
+# status reads an HTTP status the way Go's fmt.Sscan reads an int; 0 if it cannot.
+fn status_value(text: str) -> int {
+    let v = int_value(text)
+    if len(text) > 1 and text[0] == "0" and text[1].isdigit() {  # octal, as far as the digits go
+        let n = 0
+        for c in text[1:] {
+            if c not in "01234567" { break }
+            n = n * 8 + int(c)
+        }
+        return n
+    }
+    if v == none or v > 999999 { return 0 }
+    return int(v)
+}
+
+struct Parser {
+    toks: [Token]
+    src: str = ""  # what the tokens were read from, if it is a whole file
+    errs: [Diag] = []  # one for each declaration of the top level that could not be read
+    asserts: {int: AssertMemo} = {}  # what assert_stmt found at a token
+    i: int = 0
+    nl: [bool] = [true]  # top is true where newlines end statements
+    no_lambda: bool = false  # inside a match guard, where "=>" belongs to the arm
+    col: bool = false  # the next param is a table column, which may say `was old`
+    lay: Layout = Layout()
+
+    # --- token helpers ---
+
+    fn significant(self) -> bool {
+        return self.nl[-1]
+    }
+
+    fn push(self, nl: bool) {
+        self.nl.append(nl)
+    }
+
+    fn pop(self) {
+        self.nl.pop()
+    }
+
+    fn skip_nl(self) {
+        while self.toks[self.i].kind == TNL {
+            self.i += 1
+        }
+    }
+
+    fn peek(self) -> Token {
+        if not self.significant() { self.skip_nl() }
+        let t = self.toks[self.i]
+        if t.kind == TErr {
+            syntax_error = t.err
+            fail(t.err!.msg)
+        }
+        return t
+    }
+
+    fn next(self) -> Token {
+        let t = self.peek()
+        if t.kind != TEOF { self.i += 1 }
+        return t
+    }
+
+    # idx is the number of the next token, for the layout.
+    fn idx(self) -> int {
+        self.peek()
+        return self.i
+    }
+
+    fn begin(self) {
+        self.lay.starts.add(self.idx())
+    }
+
+    # after returns the k-th token after the current one, ignoring newlines.
+    fn after(self, k: int) -> Token {
+        self.peek()
+        let j = self.i
+        let n = k
+        while n > 0 and self.toks[j].kind != TEOF {
+            j += 1
+            while self.toks[j].kind == TNL {
+                j += 1
+            }
+            n -= 1
+        }
+        return self.toks[j]
+    }
+
+    fn at(self, s: str) -> bool {
+        return self.peek().is(s)
+    }
+
+    fn accept(self, s: str) -> bool {
+        if self.at(s) {
+            self.next()
+            return true
+        }
+        return false
+    }
+
+    fn expect(self, s: str, where: str) -> Token {
+        let t = self.peek()
+        if not t.is(s) {
+            let w = where
+            let help = f"write `{s}` before {describe(t)}"
+            if s == "{" and t.kind == TOp and t.text == ":" {
+                help = "blocks use braces: { ... }"
+            } elif s == "{" and (t.kind == TNL or t.kind == TEOF) {
+                help = "the `{` stands on the same line, and nothing is declared without its body: `fn name() -> T { ... }`"
+            } elif where == "" and s in ") ] }" {  # the bracket that it closes was read some time ago
+                w = "to close the `" + {")": "(", "]": "[", "}": "{"}[s] + "` before it"
+                help = "close the bracket, or remove what stands in its way"
+            }
+            let o = self.open()
+            if o != none and (s == ")" and o.is("(") or s == "]" and o.is("[")) {
+                help = f"the `{o.text}` on line {o.pos.line}, column {o.pos.col} is not closed"
+            }
+            fail(syntax(t.pos, help, (f"expected `{s}` " + w).strip() + f", found {describe(t)}"))
+        }
+        return self.next()
+    }
+
+    # open returns the bracket that is still open where the parser stands, if there is one.
+    fn open(self) -> Token? {
+        let depth = 0
+        for j in range(self.i - 1, -1, -1) {
+            let t = self.toks[j]
+            if t.is(")") or t.is("]") or t.is("}") {
+                depth += 1
+            } elif t.is("(") or t.is("[") or t.is("{") {
+                if depth == 0 { return t }
+                depth -= 1
+            }
+        }
+        return none
+    }
+
+    fn ident(self, what: str) -> Token {
+        let t = self.peek()
+        if t.kind != TIdent {
+            let help = if t.kind == TKeyword {
+                f"`{t.text}` is a keyword; pick another name"
+            } else {
+                ""
+            }
+            fail(syntax(t.pos, help, f"expected {what}, found {describe(t)}"))
+        }
+        return self.next()
+    }
+
+    # continue_line moves to the next line if it starts with one of the given tokens.
+    fn continue_line(self, starts: [str]) {
+        if self.toks[self.i].kind != TNL { return }
+        let j = self.i
+        while self.toks[j].kind == TNL {
+            j += 1
+        }
+        for s in starts {
+            if self.toks[j].is(s) {
+                self.i = j
+                return
+            }
+        }
+    }
+
+    # --- declarations ---
+
+    fn program(self) -> Program {
+        let prog = Program()
+        while self.declaration(prog) {}
+        return prog
+    }
+
+    # declaration reads declarations of the top level into prog until the end of the file (false) or a
+    # syntax error. After an error it goes on at the next line that starts a declaration in its first
+    # column (true): there is one error for each declaration that is broken, and none for what follows.
+    fn declaration(self, prog: Program) -> bool {
+        let start = self.i
+        try {
+            while true {
+                self.skip_nl()
+                self.begin()
+                let t = self.peek()
+                start = self.i
+                if t.kind == TEOF {
+                    return false
+                } elif t.kind == TIdent and t.text == "import" and self.after(1).text == "go" and self.after(2).kind == TStr {
+                    self.next()
+                    self.next()
+                    let path = self.next().text
+                    let name = ""
+                    if self.peek().text == "as" {
+                        self.next()
+                        name = self.ident("a name for the package").text
+                    }
+                    prog.imports.append(ImportDecl(t.pos, path, name))
+                } elif t.is("fn") {
+                    prog.fns.append(self.fn_decl())
+                } elif t.kind == TIdent and t.text == "table" and self.after(1).kind == TIdent {
+                    prog.structs.append(self.table_decl())
+                } elif self.at_drop() {
+                    prog.drops.append(self.drop_decl())
+                } elif self.at_migrate() {
+                    prog.migrates.append(self.migrate_decl())
+                } elif self.at_every() {
+                    prog.everys.append(self.every_decl())
+                } elif t.kind == TIdent and t.text == "route" and self.after(1).kind == TIdent and self.after(2).kind == TStr {
+                    prog.routes.append(self.route_decl())
+                } elif t.kind == TIdent and t.text == "test" and (self.after(1).kind == TStr or self.after(1).kind == TFStr) and self.after(2).is("{") {
+                    self.next()
+                    let n = self.next()
+                    if n.kind == TFStr {
+                        fail(syntax(n.pos, "write the name without `f` and without `{...}`: test \"name\" { ... }", "the name of a test is a plain string"))
+                    }
+                    prog.tests.append(TestDecl(t.pos, n.text, self.block("fn")))
+                } elif t.is("struct") {
+                    prog.structs.append(self.struct_decl())
+                } elif t.is("enum") {
+                    prog.enums.append(self.enum_decl())
+                } elif t.kind == TIdent and t.text == "type" and self.after(1).kind == TIdent {
+                    self.next()
+                    let n = self.ident("a type name")
+                    self.expect("=", "after the type name")
+                    prog.types.append(TypeDecl(n.pos, n.text, self.type_expr()))
+                } elif t.is("let") {
+                    prog.lets.append(self.let_stmt())
+                } else {
+                    let h = foreign.get(t.text, "")
+                    if t.kind == TIdent and h != "" {
+                        fail(syntax(t.pos, h, f"unexpected `{t.text}`"))
+                    }
+                    if t.text == "main" {
+                        fail(syntax(t.pos, "`fn main()` is called automatically; remove this line", "statements must be inside a function"))
+                    }
+                    let n = self.after(1)
+                    if t.kind == TIdent and (n.is("=") or n.is(":")) {  # MAX = 100
+                        fail(syntax(t.pos, f"a global is declared with `let {t.text} = value`", "statements must be inside a function"))
+                    }
+                    if t.kind == TIdent and t.text == "route" and n.kind == TStr {  # route "/z" () -> ...
+                        fail(syntax(t.pos, f"write the method: `route GET {go_quote(n.text)} ...`", "a route needs its method"))
+                    }
+                    fail(syntax(t.pos, "put it inside `fn main() { ... }`", "statements must be inside a function"))
+                }
+                self.end_stmt("")
+            }
+        } catch e {
+            let err = syntax_error
+            if err == none { fail(e) }
+            syntax_error = none
+            let d = err!
+            let first = self.toks[start]
+            self.nl = [true]
+            self.no_lambda = false
+            # How the text is laid out says where the declaration ends: a `}` in the first column closes it, and a
+            # word in the first column then starts something new. A body that is itself written in the first
+            # column says nothing until its `}`.
+            let flat = false
+            let closed = false
+            let j = start + 1
+            while self.toks[j].kind != TEOF {
+                let t = self.toks[j]
+                if t.pos.line > first.pos.line and t.kind != TNL {
+                    flat = t.pos.col == 1 and not t.is("}") and self.toks[j - 1].kind == TNL and j >= 2 and self.toks[j - 2].is("{")
+                    break
+                }
+                j += 1
+            }
+            self.i = start + 1
+            while self.toks[self.i].kind != TEOF {
+                let t = self.toks[self.i]
+                let after = t.pos.line > d.pos.line
+                self.i += 1
+                if t.pos.col != 1 { continue }
+                if t.is("}") {
+                    closed = true
+                    continue
+                }
+                if t.kind == TErr and after {  # `@decorator` above a declaration is no part of the one before
+                    self.i -= 1
+                    break
+                }
+                if t.kind != TIdent and t.kind != TKeyword { continue }
+                let decl = t.text in decl_words or t.text in other_decls
+                if flat {
+                    if after and closed {
+                        self.i -= 1
+                        break
+                    }
+                    continue
+                }
+                # the error is at a line that starts a new declaration, or beyond one: the one above has no end
+                if not before(d.pos, t.pos) and decl and (closed or t.text != "let") and first.text in decl_words {
+                    let second = self.toks[start + 1]
+                    let name = second.text
+                    if second.kind == TStr {
+                        name = go_quote(name)
+                    } elif first.text == "route" and self.toks[start + 2].kind == TStr {
+                        name += " " + go_quote(self.toks[start + 2].text)
+                    }
+                    d = Diag(t.pos, f"`{first.text} {name}` on line {first.pos.line} is not finished, but this line starts a new declaration", "a `}` or `)` is missing above this line")
+                    self.i -= 1
+                    break
+                }
+                if after and (decl or closed) {
+                    self.i -= 1
+                    break
+                }
+            }
+            self.errs.append(d)
+            return true
+        }
+        return false
+    }
+
+    fn end_stmt(self, where: str) {
+        let t = self.peek()
+        if t.kind == TNL or t.kind == TEOF or t.is("}") { return }
+        let prev = self.toks[self.i - 1]
+        if prev.kind == TIdent and foreign.get(prev.text, "") != "" {
+            fail(syntax(prev.pos, foreign[prev.text], f"unexpected `{prev.text}`"))
+        }
+        let help = ""
+        if prev.kind == TIdent and prev.text == "every" and (t.kind == TInt or t.kind == TStr or t.kind == TIdent) {
+            help = "`every` stands at the top level, beside the functions, not inside one"
+        } elif t.is(":") and prev.kind == TIdent {
+            help = "declare variables with `let name: type = value`"
+        } elif t.is("++") {
+            help = "use `+= 1`"
+        } elif t.is("--") {
+            help = "use `-= 1`"
+        } elif t.is("..") {
+            help = "use `range(a, b)`"
+        } elif t.is("?") {
+            help = "a conditional is written `if c { a } else { b }`; a default for an optional is `x ?? d`"
+        } elif t.is("if") {
+            help = "a conditional is written `if c { a } else { b }`"
+        } elif t.is("::") {
+            help = "use `.` instead of `::`"
+        } else {
+            help = f"the statement is complete before {describe(t)}: an operator is missing there, or what follows belongs on a new line"
+        }
+        fail(syntax(t.pos, help, f"expected the end of the statement{where}, found {describe(t)}"))
+    }
+
+    fn fn_decl(self) -> FnDecl {
+        let pos = self.expect("fn", "").pos
+        let n = self.ident("a function name")
+        if self.at("<") or self.at("[") {
+            fail(syntax(self.peek().pos, "write the function for the concrete type", "there are no generic functions"))
+        }
+        self.expect("(", "after the function name")
+        self.push(false)
+        let has_self = false
+        let params: [Param] = []
+        while not self.at(")") {
+            let t = self.ident("a parameter name")
+            if t.text == "self" and len(params) == 0 and not has_self {
+                has_self = true
+                if self.accept(":") { self.type_expr() }
+            } else {
+                params.append(self.param(t, true))
+            }
+            if not self.accept(",") { break }
+        }
+        self.expect(")", "after the parameters")
+        self.pop()
+        let ret: TypeExpr? = none
+        if self.accept("->") {
+            ret = self.type_expr()
+        } elif self.at(":") {
+            fail(syntax(self.peek().pos, "write the result type as `-> T`", "unexpected `:`"))
+        }
+        return FnDecl(pos, n.text, has_self, params, ret, self.block("fn"))
+    }
+
+    fn route_decl(self) -> RouteDecl {
+        let pos = self.next().pos
+        let method = self.next().text
+        let path = self.next().text
+        let params: [Param] = []
+        if self.at("->") or self.at("{") {  # the same as (), which the formatter writes
+            self.lay.no_params.add(self.i - 1)
+        } else {
+            self.lay.spaced.add(self.idx())
+            self.expect("(", "after the path (write `()` if there are no parameters)")
+            self.push(false)
+            while not self.at(")") {
+                params.append(self.param(self.ident("a parameter name"), true))
+                if not self.accept(",") { break }
+            }
+            self.expect(")", "after the parameters")
+            self.pop()
+        }
+        let status = 0
+        let ret: TypeExpr? = none
+        if self.accept("->") {
+            let t = self.peek()
+            if t.kind == TInt {
+                self.next()
+                status = status_value(t.text)
+                if status < 100 or status > 599 {
+                    fail(syntax(t.pos, "a status is a number from 100 to 599, such as 201", f"`{t.text}` is not an HTTP status"))
+                }
+            }
+            if not self.at("{") or self.looks_like_type() { ret = self.type_expr() }
+        }
+        return RouteDecl(pos, method, path, params, status, ret, self.block("fn"))
+    }
+
+    # looks_like_type tells the map type in `-> 201 {str: int} {` from the body of the route.
+    fn looks_like_type(self) -> bool {
+        let depth = 0
+        for j in range(self.idx(), len(self.toks)) {
+            let t = self.toks[j]
+            if t.is("{") {
+                depth += 1
+            } elif t.is("}") {
+                depth -= 1
+                if depth == 0 {
+                    let k = j + 1
+                    while self.toks[k].is("?") {
+                        k += 1
+                    }
+                    return self.toks[k].is("{")
+                }
+            } elif t.kind == TNL {
+                return false
+            }
+        }
+        return false
+    }
+
+    fn param(self, t: Token, typed: bool) -> Param {
+        let q = Param(t.text, t.pos)
+        let col = self.col
+        self.col = false
+        if self.accept(":") {
+            q.te = self.type_expr()
+            let u = self.peek()
+            if u.kind == TIdent and u.text == "unique" {
+                self.next()
+                q.unique = true
+            }
+            if col { self.ref(q) }
+            self.was(q, col, false)
+        } elif typed {
+            fail(syntax(t.pos, f"write `{t.text}: type`", f"`{t.text}` needs a type"))
+        }
+        if typed and self.accept("=") {
+            q.def = self.expr()
+            self.was(q, col, true)
+        }
+        return q
+    }
+
+    fn members(self, add: fn(Token), method: fn(FnDecl)) {
+        let open = self.idx()
+        self.expect("{", "after the name")
+        self.push(true)
+        while true {
+            self.skip_nl()
+            while self.accept(",") {
+                self.skip_nl()
+            }
+            if self.at("}") { break }
+            self.begin()
+            if self.at("fn") {
+                method(self.fn_decl())
+            } else {
+                add(self.ident("a name"))
+            }
+            let t = self.peek()
+            if t.kind != TNL and not t.is(",") and not t.is("}") {
+                fail(syntax(t.pos, "put a comma between the names, or each on its own line", f"expected a comma or a new line, found {describe(t)}"))
+            }
+        }
+        self.pop()
+        self.close_block(open, "members")
+        self.expect("}", "")
+    }
+
+    fn struct_decl(self) -> StructDecl {
+        let lo = self.idx()
+        self.next()
+        let n = self.ident("a struct name")
+        let d = StructDecl(n.pos, n.text)
+        if self.at("<") {
+            fail(syntax(self.peek().pos, "write the struct for the concrete type", "there are no generic structs"))
+        }
+        self.members((t: Token) => {
+            if t.text == "unique" and self.at("(") {
+                d.uniques.append(self.unique_decl(t))
+            } else {
+                d.fields.append(self.param(t, true))
+            }
+        }, (f: FnDecl) => {
+            d.methods.append(f)
+        })
+        d.src = SrcRange(self, lo, self.i)
+        return d
+    }
+
+    # unique_decl reads `unique(a, b)` in a table: no two rows have all of these values in common.
+    fn unique_decl(self, t: Token) -> UniqueDecl {
+        let u = UniqueDecl(t.pos)
+        self.next()
+        self.push(false)
+        while not self.at(")") {
+            let n = self.ident("a column")
+            u.cols.append((n.text, n.pos))
+            if not self.accept(",") { break }
+        }
+        self.expect(")", "after the columns")
+        self.pop()
+        return u
+    }
+
+    fn enum_decl(self) -> EnumDecl {
+        self.next()
+        let n = self.ident("an enum name")
+        let d = EnumDecl(n.pos, n.text)
+        self.members((t: Token) => {
+            d.variants.append(self.variant(t))
+        }, (f: FnDecl) => {
+            d.methods.append(f)
+        })
+        return d
+    }
+
+    fn variant(self, t: Token) -> Variant {
+        let v = Variant(t.pos, t.text)
+        if self.accept("(") {
+            self.push(false)
+            while not self.at(")") {
+                # "name: type" or just "type"
+                if self.peek().kind == TIdent and self.after(1).is(":") {
+                    v.fields.append(self.param(self.next(), true))
+                } else {
+                    let at = self.peek().pos
+                    v.fields.append(Param("", at, te=self.type_expr()))
+                }
+                if not self.accept(",") { break }
+            }
+            self.expect(")", "after the fields")
+            self.pop()
+        } elif self.at("=") {
+            fail(syntax(self.peek().pos, "use a method with a `match` to give variants values", "variants have no numeric value"))
+        }
+        return v
+    }
+
+    # --- the syntax of stored tables: `table T was Old`, `col: T was old`, `drop`, `migrate` ---
+
+    fn table_decl(self) -> StructDecl {
+        self.next()
+        let n = self.ident("a table name")
+        let d = StructDecl(n.pos, n.text, table=true)
+        d.fields.append(Param("id", d.pos, te=NameT(d.pos, "int")))
+        let w = self.peek()
+        if w.kind == TIdent and w.text == "was" {
+            self.next()
+            let o = self.ident("the name the table had")
+            d.was = o.text
+            d.was_pos = o.pos
+        }
+        if self.at("<") {
+            fail(syntax(self.peek().pos, "write the struct for the concrete type", "there are no generic structs"))
+        }
+        self.members((t: Token) => {
+            if t.text == "was" and self.peek().kind == TIdent {
+                fail(syntax(t.pos, "write it after the type of its column, on the same line: `name: type was old`", "`was` is on a line of its own"))
+            }
+            self.col = true
+            if t.text == "unique" and self.at("(") {
+                d.uniques.append(self.unique_decl(t))
+                return
+            }
+            d.fields.append(self.param(t, true))
+        }, (f: FnDecl) => {
+            d.methods.append(f)
+        })
+        return d
+    }
+
+    # was reads `was old` after the type of a column; late says that the default was already read.
+    # ref reads what a column says about the table it refers to: `poll_id: Poll.id`, and `cascade` after it. The
+    # column is an int, so stored data does not change when a program starts to say this.
+    fn ref(self, q: Param) {
+        let te = q.te!
+        let inner = match te {
+            GenT(_, kind, args) => if kind == "opt" { args[0] } else { te }
+            _ => te
+        }
+        match inner {
+            NameT(np, name) => {
+                if name.endswith(".id") {
+                    q.ref = name.removesuffix(".id")
+                    q.ref_pos = np
+                    let int_t = NameT(np, "int")
+                    match te {
+                        GenT(_, kind, args) => {
+                            if kind == "opt" { args[0] = int_t } else { q.te = int_t }
+                        }
+                        _ => { q.te = int_t }
+                    }
+                }
+            }
+            _ => {}
+        }
+        let w = self.peek()
+        if w.kind == TIdent and w.text == "cascade" {
+            self.next()
+            if q.ref == "" {
+                fail(syntax(w.pos, f"write `{q.name}: Poll.id cascade`: the row is then deleted together with its Poll", "`cascade` needs a column that refers to a table"))
+            }
+            q.cascade = true
+            let u = self.peek()
+            if u.kind == TIdent and u.text == "unique" {
+                fail(syntax(u.pos, f"the order is `{q.name}: {q.ref}.id unique cascade`", "`unique` goes before `cascade`"))
+            }
+        }
+    }
+
+    fn was(self, q: Param, col: bool, late: bool) {
+        let w = self.peek()
+        let order = f"the order is `{q.name}: type unique was old = value` (each part may be left out)"
+        if col and late and w.kind == TIdent and w.text == "unique" {
+            fail(syntax(w.pos, order, "`unique` goes before the default value"))
+        }
+        if w.kind != TIdent or w.text != "was" { return }
+        if not col {
+            if self.after(1).kind != TIdent { return }
+            fail(syntax(w.pos, "only stored data has old names: `was` follows the type of a table column or the name of a table", "`was` cannot be used here"))
+        }
+        if late { fail(syntax(w.pos, order, "`was` goes before the default value")) }
+        self.next()
+        let o = self.ident("the name the column had")
+        q.was = o.text
+        q.was_pos = o.pos
+        let u = self.peek()
+        if u.kind == TIdent and u.text == "unique" {
+            fail(syntax(u.pos, order, "`unique` goes before `was`"))
+        }
+    }
+
+    # at_drop tells `drop Name` from a call or an assignment of something with that name. It looks at the
+    # very next token, not past a line end: `drop` alone on a line is not a declaration.
+    fn at_drop(self) -> bool {
+        let t = self.peek()
+        if t.kind != TIdent or t.text != "drop" { return false }
+        let n = self.toks[self.i + 1]
+        return n.kind == TIdent or n.kind == TInt or n.kind == TFloat or n.kind == TStr or n.kind == TKeyword
+    }
+
+    fn drop_decl(self) -> DropDecl {
+        let form = "write `drop Table` or `drop Table.column`"
+        let pos = self.next().pos
+        let n = self.peek()
+        if n.kind != TIdent {
+            fail(syntax(n.pos, form, f"expected the name of a table, found {describe(n)}"))
+        }
+        self.next()
+        let d = DropDecl(pos, n.text, n.pos)
+        if self.accept(".") {
+            let c = self.peek()
+            if c.kind != TIdent {
+                fail(syntax(c.pos, form, f"expected a column name, found {describe(c)}"))
+            }
+            self.next()
+            d.col = c.text
+            d.col_pos = c.pos
+        }
+        let t = self.peek()
+        if t.kind != TNL and t.kind != TEOF {
+            fail(syntax(t.pos, form, f"expected the end of the line after `drop`, found {describe(t)}"))
+        }
+        return d
+    }
+
+    # at_migrate tells `migrate (...) {` from a call of a function with that name.
+    fn at_migrate(self) -> bool {
+        let t = self.peek()
+        if t.kind == TIdent and t.text == "migrate" and self.toks[self.i + 1].kind == TStr {
+            return true
+        }
+        if t.kind != TIdent or t.text != "migrate" or not self.toks[self.i + 1].is("(") {
+            return false
+        }
+        let depth = 0
+        let j = self.i + 1
+        while self.toks[j].kind != TEOF {
+            let u = self.toks[j]
+            if u.is("(") {
+                depth += 1
+            } elif u.is(")") {
+                depth -= 1
+                if depth == 0 {
+                    let k = j + 1
+                    while self.toks[k].kind == TNL {
+                        k += 1
+                    }
+                    return self.toks[k].is("{") or self.toks[k].is("->")
+                }
+            }
+            j += 1
+        }
+        return false
+    }
+
+    # at_every: at the top level no line could start with `every` before 0.2, so the word is free there.
+    fn at_every(self) -> bool {
+        let t = self.peek()
+        return t.kind == TIdent and t.text == "every" and self.after(1).kind != TNL and self.after(1).kind != TEOF and not self.after(1).is("=")
+    }
+
+    fn every_decl(self) -> EveryDecl {
+        let pos = self.next().pos
+        if self.at("{") {
+            fail(syntax(self.peek().pos, "write for example `every 3600 { ... }` for once an hour", "expected the number of seconds after `every`"))
+        }
+        let x = self.expr()
+        if not self.at("{") {
+            fail(syntax(self.peek().pos, "write for example `every 3600 { ... }` for once an hour", f"expected `{{` after the seconds of `every`, found {describe(self.peek())}"))
+        }
+        return EveryDecl(pos, x, self.block("fn"))
+    }
+
+    fn migrate_param(self, what: str) -> Param {
+        let t = self.peek()
+        if t.kind != TIdent or not self.after(1).is(":") {
+            fail(syntax(t.pos, migrate_form, f"expected {what} and its type, found {describe(t)}"))
+        }
+        self.next()
+        self.next()
+        return Param(t.text, t.pos, te=self.type_expr())
+    }
+
+    fn migrate_decl(self) -> MigrateDecl {
+        let lo = self.idx()
+        let pos = self.next().pos
+        let n = self.peek()
+        if n.kind != TStr {
+            fail(syntax(n.pos, migrate_form, "a `migrate` needs a name: it runs once for its name on every data folder"))
+        }
+        self.next()
+        if n.text.strip() == "" {
+            fail(syntax(n.pos, migrate_form, "the name of a `migrate` is empty"))
+        }
+        if self.at("{") {  # one time, with all tables
+            let m = MigrateDecl(pos, n.text, n.pos, none, none, self.block("fn"))
+            m.src = SrcRange(self, lo, self.i)
+            return m
+        }
+        self.lay.spaced.add(self.idx())
+        if not self.at("(") {
+            fail(syntax(self.peek().pos, migrate_form, f"expected `(` or `{{` after the name of the `migrate`, found {describe(self.peek())}"))
+        }
+        self.next()
+        self.push(false)
+        let row = self.migrate_param("a name for the row")
+        let old: Param? = none
+        if self.accept(",") and not self.at(")") {
+            old = self.migrate_param("a name for the stored row")
+            self.accept(",")
+        }
+        if not self.at(")") {
+            fail(syntax(self.peek().pos, migrate_form, f"expected `)` after the parameters of `migrate`, found {describe(self.peek())}"))
+        }
+        self.next()
+        self.pop()
+        if self.at("->") {
+            fail(syntax(self.peek().pos, "remove the result type", "a `migrate` has no result"))
+        }
+        let m = MigrateDecl(pos, n.text, n.pos, row, old, self.block("fn"))
+        m.src = SrcRange(self, lo, self.i)
+        return m
+    }
+
+    # --- types ---
+
+    fn type_list(self, close: str, where: str, names: bool) -> [TypeExpr] {
+        let xs: [TypeExpr] = []
+        while not self.at(close) {
+            if names and self.peek().kind == TIdent and self.after(1).is(":") {
+                self.next()
+                self.next()
+            }
+            xs.append(self.type_expr())
+            if not self.accept(",") { break }
+        }
+        self.expect(close, where)
+        return xs
+    }
+
+    fn type_expr(self) -> TypeExpr {
+        let t = self.peek()
+        let te = NameT(t.pos, "")
+        if t.is("[") {
+            self.next()
+            self.push(false)
+            let e = self.type_expr()
+            self.expect("]", "after the element type")
+            self.pop()
+            te = GenT(t.pos, "list", [e])
+        } elif t.is("{") {
+            self.next()
+            self.push(false)
+            let k = self.type_expr()
+            te = if self.accept(":") {
+                GenT(t.pos, "map", [k, self.type_expr()])
+            } else {
+                GenT(t.pos, "set", [k])
+            }
+            self.expect("}", "after the type")
+            self.pop()
+        } elif t.is("(") {
+            self.next()
+            self.push(false)
+            let xs = self.type_list(")", "after the tuple type", false)
+            self.pop()
+            te = if len(xs) == 1 { xs[0] } else { GenT(t.pos, "tuple", xs) }
+        } elif t.is("fn") {
+            self.next()
+            self.expect("(", "after fn")
+            self.push(false)
+            let xs = self.type_list(")", "after the parameter types", true)
+            self.pop()
+            let ret: TypeExpr? = none
+            if self.accept("->") { ret = self.type_expr() }
+            return FnT(t.pos, xs, ret)
+        } elif t.kind == TIdent and t.text == "partial" and self.after(1).kind == TIdent {
+            self.next()
+            return PartialT(t.pos, self.type_expr())
+        } elif t.kind == TIdent {
+            self.next()
+            if self.at("<") or self.at("[") {
+                fail(syntax(t.pos, "types are written [T], {K: V}, {T}, (A, B) and T?", f"`{t.text}{self.peek().text}...` is not a Zepto type"))
+            }
+            let name = t.text
+            if self.at(".") and self.after(1).kind == TIdent {  # a type of a Go package
+                self.next()
+                name += "." + self.next().text
+            }
+            te = NameT(t.pos, name)
+        } else {
+            let help = if t.is("&") or t.is("*") {
+                "there are no pointers: structs, lists, maps and sets are references already"
+            } else {
+                ""
+            }
+            fail(syntax(t.pos, help, f"expected a type, found {describe(t)}"))
+        }
+        if self.toks[self.i].is("(") and same_pos(self.toks[self.i - 1].end, self.toks[self.i].pos) {  # str(1..200)
+            te = self.rule(te, t.pos)
+        }
+        while true {
+            if self.at("?") {
+                self.next()
+                te = GenT(t.pos, "opt", [te])
+            } elif self.at("??") {
+                fail(syntax(self.peek().pos, "use a single ?", "an optional of an optional is not allowed"))
+            } elif self.at("|") and self.after(1).is("none") {
+                fail(syntax(self.peek().pos, "write `T?`", "unexpected `|` in a type"))
+            } else {
+                return te
+            }
+        }
+        return te
+    }
+
+    fn rule_number(self) -> str {
+        let sign = if self.accept("-") { "-" } else { "" }
+        let n = self.peek()
+        if n.kind == TInt or n.kind == TFloat {
+            self.next()
+            return sign + n.text
+        }
+        return ""
+    }
+
+    # rule parses "(...)" after a type.
+    fn rule(self, base: TypeExpr, pos: Pos) -> TypeExpr {
+        self.expect("(", "")
+        self.push(false)
+        let lo = ""
+        let hi = ""
+        let pattern = ""
+        let format = ""
+        let values: [str] = []
+        let f = self.peek()
+        if f.kind == TIdent and (f.text == "date" or f.text == "datetime") {
+            format = self.next().text
+        } elif f.kind == TStr {
+            while true {
+                let v = self.peek()
+                if v.kind != TStr {
+                    fail(syntax(v.pos, "", f"expected a string, found {describe(v)}"))
+                }
+                values.append(self.next().text)
+                if not self.accept("|") and not self.accept(",") { break }
+            }
+        } else {
+            lo = self.rule_number()
+            if not self.at("..") {
+                fail(syntax(self.peek().pos, "write for example str(1..200), int(0..), str(3..20, \"[a-z]+\"), str(\"a\" | \"b\") or str(date)", "expected `..` in the rule of a type"))
+            }
+            self.lay.tight.add(self.idx())
+            self.next()
+            hi = self.rule_number()
+            if self.accept(",") {
+                if self.peek().kind != TStr {
+                    fail(syntax(self.peek().pos, "", "expected a regular expression in quotes"))
+                }
+                let re = self.next()
+                pattern = re.text
+                let bad = regex_error(pattern)
+                if bad != "" {
+                    fail(syntax(re.pos, "patterns use Go's syntax, without look-ahead and back-references", f"bad regular expression: {bad}"))
+                }
+            }
+        }
+        self.expect(")", "after the rule")
+        self.pop()
+        return RuleT(pos, base, lo, hi, pattern, format, values)
+    }
+
+    # --- statements ---
+
+    # close_block records a block whose "}" is the next token.
+    fn close_block(self, open: int, kind: str) {
+        self.lay.blocks[open] = self.idx()
+        self.lay.kinds[open] = kind
+    }
+
+    fn block(self, kind: str) -> Block {
+        let open = self.idx()
+        let t = self.expect("{", "to open a block")
+        let saved = self.no_lambda
+        self.no_lambda = false
+        self.push(true)
+        let stmts: [Stmt] = []
+        while true {
+            self.skip_nl()
+            if self.at("}") { break }
+            if self.peek().kind == TEOF {
+                fail(syntax(t.pos, "the file ends before its `}`", "this { is not closed"))
+            }
+            self.begin()
+            stmts.append(self.stmt())
+            self.end_stmt("")
+        }
+        self.pop()
+        self.close_block(open, kind)
+        let end = self.expect("}", "").pos
+        self.no_lambda = saved
+        return Block(t.pos, end, stmts)
+    }
+
+    # attempt parses with f from token i, with a layout of its own, and puts the parser back as it was.
+    # It returns the token at which f stopped and the layout it made, or -1 and the syntax error.
+    fn attempt(self, i: int, f: fn()) -> (int, Layout, Diag?) {
+        let at = self.i
+        let saved = self.lay
+        let depth = len(self.nl)
+        let no_lambda = self.no_lambda
+        self.i = i
+        self.lay = Layout()
+        let end = -1
+        let err: Diag? = none
+        try {
+            f()
+            end = self.i
+        } catch e {
+            err = syntax_error
+            if err == none { fail(e) }
+            syntax_error = none
+        }
+        let lay = self.lay
+        self.i = at
+        self.lay = saved
+        self.nl = self.nl[:depth]
+        self.no_lambda = no_lambda
+        return (end, lay, err)
+    }
+
+    # assert_stmt reads `assert x` and `assert x, "message"`, as in Python. `assert` is not a keyword: a
+    # line where it can only be a name is left alone (none). Before `(` or `[` it may be a function or a
+    # variable of the program, so the line is read both ways: the reading that gets further is taken, and
+    # if both get to the same place, the checker knows whether the program has its own `assert`.
+    fn assert_stmt(self) -> Stmt? {
+        let start = self.i
+        let n = self.toks[start + 1]
+        if n.kind == TOp and n.text not in "( [ { - ~" or n.kind == TKeyword and n.text in "and or in else" or n.kind == TNL or n.kind == TEOF {
+            return none
+        }
+        let m = self.asserts.get(start)  # a statement inside one that is read twice is still read once
+        if m == none {
+            let x: Expr? = none
+            let msg: Expr? = none
+            let call: Stmt? = none
+            let end, lay, err = self.attempt(start + 1, () => {
+                x = self.expr()
+                if self.accept(",") { msg = self.expr() }
+            })
+            if n.is("(") or n.is("[") {
+                let end_call, lay_call, _ = self.attempt(start, () => { call = self.simple() })
+                if end_call >= end and end_call >= 0 {
+                    if end_call > end {  # assert [0] = 5
+                        x = none
+                        msg = none
+                    }
+                    end = end_call
+                    lay = lay_call
+                    err = none
+                } else {
+                    call = none
+                }
+            }
+            let text = ""
+            if err == none {
+                if x != none and (call == none or not same_pos(n.pos, self.toks[start].end)) {  # as written, if it may be a call
+                    lay.spaced.add(start + 1)
+                } else {
+                    lay.spaced.discard(start + 1)
+                }
+                if x != none and call != none { lay.calls.add(start + 1) }
+                text = "assert"  # inside an f-string
+                if self.src != "" {
+                    let lines = self.src[self.toks[start].off:self.toks[end - 1].end_off].split("\n")
+                    text = " ".join([l.strip() for l in lines])
+                }
+            }
+            m = AssertMemo(AssertS(self.toks[start].pos, x, msg, call, text), end, lay, err)
+            self.asserts[start] = m
+        }
+        let e = m.err
+        if e != none {
+            syntax_error = e
+            fail(e.msg)
+        }
+        self.lay.add(m.lay)
+        if start + 1 not in m.lay.spaced { self.lay.spaced.discard(start + 1) }
+        self.i = m.end
+        return m.stmt
+    }
+
+    fn stmt(self) -> Stmt {
+        let t = self.peek()
+        let s = t.pos
+        if t.kind == TIdent and t.text == "assert" {
+            let a = self.assert_stmt()
+            if a != none { return a }
+        }
+        if t.is("let") {
+            return self.let_stmt()
+        } elif t.is("while") {
+            self.next()
+            let c = self.expr()
+            return WhileS(s, c, self.block("loop"))
+        } elif t.is("for") {
+            self.next()
+            let pat = self.let_pat()
+            self.expect("in", "after the loop variable")
+            let x = self.expr()
+            return ForS(s, pat, x, self.block("loop"))
+        } elif t.is("return") {
+            self.next()
+            let n = self.peek()
+            if n.kind == TNL or n.kind == TEOF or n.is("}") or n.is(",") { return ReturnS(s, none) }
+            return ReturnS(s, self.expr_or_tuple())
+        } elif t.is("break") {
+            self.next()
+            return BreakS(s)
+        } elif t.is("continue") {
+            self.next()
+            return ContinueS(s)
+        } elif t.is("try") {
+            self.next()
+            let body = self.block("try")
+            self.continue_line(["catch"])
+            self.expect("catch", "after the try block")
+            if self.at("(") {
+                fail(syntax(self.peek().pos, "write `catch e { ... }`", "unexpected `(`"))
+            }
+            let name = if self.peek().kind == TIdent { self.next().text } else { "" }
+            return TryS(s, body, name, self.block("try"))
+        } elif t.is("fn") and self.after(1).kind == TIdent {
+            return FnS(s, self.fn_decl())
+        } elif t.is("struct") or t.is("enum") or t.kind == TIdent and t.text == "type" and self.after(1).kind == TIdent and self.after(2).is("=") {
+            fail(syntax(t.pos, "move it out of the function", f"`{t.text}` must be at the top level of the file"))
+        } elif t.is("{") and not self.looks_like_literal() {
+            return BlockS(s, self.block("plain"))
+        } elif t.kind == TIdent and t.text == "del" and self.after(1).kind == TIdent {
+            fail(syntax(t.pos, "use `m.pop(key)` or `xs.pop(i)`", "there is no `del`"))
+        } elif t.kind == TIdent and foreign.get(t.text, "") != "" and self.after(1).kind != TOp {
+            fail(syntax(t.pos, foreign[t.text], f"unexpected `{t.text}`"))
+        }
+        return self.simple()
+    }
+
+    # looks_like_literal tells a map or set literal from a block at "{".
+    fn looks_like_literal(self) -> bool {
+        let a = self.after(1)
+        let b = self.after(2)
+        if a.is("-") and (b.kind == TInt or b.kind == TFloat) {  # {-7: "x"}
+            a = b
+            b = self.after(3)
+        }
+        let atom = a.kind == TStr or a.kind == TInt or a.kind == TFloat or a.kind == TIdent
+        if a.is("}") or atom and b.is(":") { return true }
+        if not atom or not b.is(",") { return false }
+        let depth = 0
+        let j = self.idx() + 1
+        while true {  # { a, b = b, a } is a block: there is an assignment on its first line
+            let t = self.toks[j]
+            if t.kind == TEOF or t.kind == TNL and depth == 0 and self.toks[j - 1].kind != TOp or t.is("}") and depth == 0 {
+                return true
+            } elif t.is("(") or t.is("[") or t.is("{") {
+                depth += 1
+            } elif t.is(")") or t.is("]") or t.is("}") {
+                depth -= 1
+            } elif depth == 0 and t.kind == TOp and t.text.endswith("=") and t.text not in ["==", "!=", "<=", ">="] {
+                return false
+            }
+            j += 1
+        }
+        return false
+    }
+
+    fn simple(self) -> Stmt {
+        let s = self.peek().pos
+        let x = self.expr_or_tuple()
+        let t = self.peek()
+        if t.kind == TOp and t.text == "=" {
+            let targets = match x {
+                TupleLit(_, xs) => xs
+                _ => [x]
+            }
+            self.next()
+            self.skip_nl()
+            return AssignS(s, targets, "=", self.expr_or_tuple())
+        }
+        if t.kind == TOp and len(t.text) >= 2 and t.text.endswith("=") and t.text in "**= //= <<= >>= += -= *= /= %= &= |= ^=" {
+            self.next()
+            self.skip_nl()
+            return AssignS(s, [x], t.text.removesuffix("="), self.expr())
+        }
+        return ExprS(s, x)
+    }
+
+    fn let_stmt(self) -> Stmt {
+        let pos = self.next().pos
+        let m = self.peek()
+        if m.kind == TIdent and m.text == "mut" and self.after(1).kind == TIdent {
+            fail(syntax(m.pos, foreign["mut"], "unexpected `mut`"))
+        }
+        let pat = self.let_pat()
+        let te: TypeExpr? = none
+        if self.accept(":") { te = self.type_expr() }
+        let t = self.peek()
+        if not t.is("=") {
+            if te != none {
+                match te {
+                    GenT(_, "opt", _) => { return LetS(pos, pat, te, NoneLit(t.pos)) }
+                    _ => {}
+                }
+            }
+            fail(syntax(t.pos, "every variable needs a first value: `let x = value`", f"expected `=`, found {describe(t)}"))
+        }
+        self.next()
+        self.skip_nl()
+        return LetS(pos, pat, te, self.expr_or_tuple())
+    }
+
+    fn let_pat(self) -> LetPat {
+        let first = self.let_pat1()
+        if not self.at(",") { return first }
+        let pat = LetPat(first.pos, subs=[first])
+        while self.accept(",") {
+            pat.subs.append(self.let_pat1())
+        }
+        return pat
+    }
+
+    fn let_pat1(self) -> LetPat {
+        if self.at("(") {
+            let pos = self.next().pos
+            self.push(false)
+            let q = self.let_pat()
+            self.expect(")", "")
+            self.pop()
+            q.pos = pos
+            return q
+        }
+        let t = self.ident("a variable name")
+        return LetPat(t.pos, t.text)
+    }
+
+    # --- expressions ---
+
+    fn expr_or_tuple(self) -> Expr {
+        let x = self.expr()
+        if not self.at(",") { return x }
+        let xs = [x]
+        while self.accept(",") {
+            self.skip_nl()
+            xs.append(self.expr())
+        }
+        return TupleLit(x.pos(), xs)
+    }
+
+    fn expr(self) -> Expr {
+        let l = self.lambda()
+        if l != none { return l }
+        let first = self.idx()
+        let x = self.or_expr()
+        let t = self.peek()
+        if t.is("if") and not self.no_lambda {  # a if c else b, as in Python
+            let if_tok = self.i
+            self.next()
+            let c = self.or_expr()
+            if not self.at("else") {
+                self.i = if_tok
+                let o = self.open()
+                if o != none and (o.is("(") or o.is("[")) and o.pos.line < t.pos.line {  # (1 + 2  and then a line with if
+                    fail(syntax(t.pos, f"the `{o.text}` on line {o.pos.line}, column {o.pos.col} is not closed", "unexpected `if`"))
+                }
+                fail(syntax(t.pos, "a conditional value is written `if c { a } else { b }`", "unexpected `if`"))
+            }
+            let else_tok = self.i
+            self.next()
+            let y = self.expr()
+            self.lay.conds[first] = Cond(if_tok, else_tok, self.i)
+            return If(t.pos, c, one_stmt(x), one_stmt(y))
+        }
+        return x
+    }
+
+    fn lambda(self) -> Expr? {
+        if self.no_lambda { return none }
+        let t = self.peek()
+        let params: [Param] = []
+        let ret: TypeExpr? = none
+        if t.kind == TIdent and self.toks[self.i + 1].is("=>") {
+            self.next()
+            params.append(Param(t.text, t.pos))
+        } elif t.is("(") and self.lambda_parens() {
+            self.next()
+            self.push(false)
+            while not self.at(")") {
+                params.append(self.param(self.ident("a parameter name"), false))
+                if not self.accept(",") { break }
+            }
+            self.expect(")", "")
+            self.pop()
+            if self.accept("->") { ret = self.type_expr() }
+        } elif t.is("fn") and self.after(1).is("(") {
+            fail(syntax(t.pos, "write `(a, b) => expression` or `(a, b) => { ... }`", "function values have no `fn`"))
+        } elif t.is("|") {
+            fail(syntax(t.pos, "write `x => expression` or `(a, b) => expression`", "expected an expression, found `|`"))
+        } else {
+            return none
+        }
+        self.expect("=>", "")
+        self.skip_nl()
+        if self.at("{") and not self.looks_like_literal() or self.at("{") and self.after(1).is("}") {
+            return Lambda(t.pos, params, ret, self.block("lambda"))
+        }
+        return Lambda(t.pos, params, ret, one_stmt(self.expr()))
+    }
+
+    # lambda_parens reports whether the "(" here opens lambda parameters: "( ... ) =>" or "( ... ) -> T =>".
+    fn lambda_parens(self) -> bool {
+        let depth = 0
+        for j in range(self.i, len(self.toks)) {
+            let t = self.toks[j]
+            if t.is("(") or t.is("[") or t.is("{") { depth += 1 }
+            if t.is(")") or t.is("]") or t.is("}") {
+                depth -= 1
+                if depth == 0 { return self.toks[j + 1].is("=>") or self.toks[j + 1].is("->") }
+            }
+        }
+        return false
+    }
+
+    fn or_expr(self) -> Expr {
+        let x = self.and_expr()
+        while true {
+            self.continue_line(["or"])
+            let t = self.peek()
+            if not t.is("or") { return x }
+            self.next()
+            self.skip_nl()
+            x = Logic(t.pos, "or", x, self.and_expr())
+        }
+        return x
+    }
+
+    fn and_expr(self) -> Expr {
+        let x = self.not_expr()
+        while true {
+            self.continue_line(["and"])
+            let t = self.peek()
+            if not t.is("and") { return x }
+            self.next()
+            self.skip_nl()
+            x = Logic(t.pos, "and", x, self.not_expr())
+        }
+        return x
+    }
+
+    fn not_expr(self) -> Expr {
+        let t = self.peek()
+        if t.is("not") {
+            self.next()
+            return Unary(t.pos, "not", self.not_expr())
+        }
+        return self.compare()
+    }
+
+    fn compare(self) -> Expr {
+        let x = self.coalesce()
+        let xs = [x]
+        let ops: [str] = []
+        let pos = x.pos()
+        while true {
+            let t = self.peek()
+            let op = ""
+            if t.is("not") and self.after(1).is("in") {
+                self.next()
+                op = "not in"
+            } elif t.is("==") or t.is("!=") or t.is("<") or t.is("<=") or t.is(">") or t.is(">=") or t.is("in") {
+                op = t.text
+            } elif t.kind == TIdent and t.text == "is" {
+                fail(syntax(t.pos, "use == or !=", "there is no `is`"))
+            } else {
+                break
+            }
+            self.next()
+            self.skip_nl()
+            if len(ops) == 0 { pos = t.pos }
+            ops.append(op)
+            xs.append(self.coalesce())
+        }
+        if len(ops) == 0 { return x }
+        return Compare(pos, xs, ops)
+    }
+
+    fn coalesce(self) -> Expr {
+        let x = self.binary(0)
+        self.continue_line(["??"])
+        let t = self.peek()
+        if t.is("??") {
+            self.next()
+            self.skip_nl()
+            return Coalesce(t.pos, x, self.coalesce())
+        }
+        return x
+    }
+
+    fn binary(self, level: int) -> Expr {
+        if level == len(levels) { return self.unary() }
+        let x = self.binary(level + 1)
+        while true {
+            if level == 4 { self.continue_line(["+"]) }
+            let t = self.peek()
+            if t.kind != TOp or t.text not in levels[level] { return x }
+            self.next()
+            self.skip_nl()
+            x = Binary(t.pos, t.text, x, self.binary(level + 1))
+        }
+        return x
+    }
+
+    fn unary(self) -> Expr {
+        let t = self.peek()
+        if t.is("!") { fail(syntax(t.pos, "write `not x`", "unexpected `!`")) }
+        if t.is("-") or t.is("+") or t.is("~") or t.is("--") {
+            self.next()
+            let x = self.unary()
+            if t.text == "+" or t.text == "--" { return x }
+            if t.text == "-" {
+                match x {
+                    IntLit(_, v) => { return IntLit(t.pos, -v) }
+                    FloatLit(_, text) if not text.startswith("-") => {
+                        return FloatLit(t.pos, "-" + text)
+                    }
+                    _ => {}
+                }
+            }
+            return Unary(t.pos, t.text, x)
+        }
+        let x = self.postfix(self.primary())
+        let s = self.peek()
+        if s.is("**") {
+            self.next()
+            self.skip_nl()
+            return Binary(s.pos, "**", x, self.unary())
+        }
+        return x
+    }
+
+    fn call(self, callee: Expr) -> Expr {
+        self.expect("(", "")
+        self.push(false)
+        let saved = self.no_lambda
+        self.no_lambda = false
+        let args: [Expr] = []
+        let named: [NamedArg] = []
+        while not self.at(")") {
+            let t = self.peek()
+            if t.kind == TIdent and (self.after(1).is("=") or self.after(1).is(":")) {
+                if self.after(1).is(":") {
+                    fail(syntax(self.after(1).pos, f"write `{t.text}=value`", "unexpected `:`"))
+                }
+                self.next()
+                self.lay.tight.add(self.idx())
+                self.next()
+                named.append(NamedArg(t.text, t.pos, self.expr()))
+            } else {
+                let x = self.expr()
+                if self.at("for") { x = self.comp("l", none, x) }
+                if len(named) > 0 {
+                    fail(syntax(x.pos(), "move it before the first `name=value`, or give it a name too", "plain arguments must come before named ones"))
+                }
+                args.append(x)
+            }
+            if not self.accept(",") { break }
+        }
+        self.expect(")", "after the arguments")
+        self.no_lambda = saved
+        self.pop()
+        return Call(callee.pos(), callee, args, named)
+    }
+
+    fn postfix(self, first: Expr) -> Expr {
+        let x = first
+        while true {
+            self.continue_line(["."])
+            let t = self.peek()
+            if t.is("(") {
+                x = self.call(x)
+            } elif t.is("[") {
+                x = self.index(x)
+            } elif t.is(".") {
+                self.next()
+                self.skip_nl()
+                let n = self.peek()
+                if n.kind != TIdent and n.kind != TInt {
+                    fail(syntax(n.pos, "after `.` stands the name of a field or method, or the number of a tuple element: `p.name`, `t.0`", f"expected a name after `.`, found {describe(n)}"))
+                }
+                self.next()
+                x = Field(t.pos, x, n.text, n.pos)
+            } elif t.is("!") {
+                self.next()
+                x = Unwrap(t.pos, x)
+            } elif t.is("?") and self.after(1).is(".") {
+                fail(syntax(t.pos, "check `x != none` first, or use `x!.field`", "there is no `?.`"))
+            } else {
+                return x
+            }
+        }
+        return x
+    }
+
+    fn index(self, x: Expr) -> Expr {
+        let t = self.expect("[", "")
+        self.push(false)
+        let saved = self.no_lambda
+        self.no_lambda = false
+        let part: [Expr?] = [none, none, none]
+        let n = 0
+        let colon = false
+        while not self.at("]") {
+            if self.at(":") or self.at("::") {
+                self.lay.tight.add(self.i)
+                n += if self.next().text == ":" { 1 } else { 2 }
+                colon = true
+                if n > 2 {
+                    fail(syntax(t.pos, "a slice is `x[start:end]` or `x[start:end:step]`", "too many `:` in a slice"))
+                }
+                continue
+            }
+            if part[n] != none {
+                fail(syntax(self.peek().pos, f"close the index with `]` before {describe(self.peek())}", f"expected `]`, found {describe(self.peek())}"))
+            }
+            part[n] = self.expr_or_tuple()
+        }
+        self.expect("]", "after the index")
+        self.pop()
+        self.no_lambda = saved
+        if colon { return Slice(t.pos, x, part[0], part[1], part[2]) }
+        let i = part[0]
+        if i == none {
+            fail(syntax(t.pos, "write an index or a slice between the brackets: `x[0]`, `x[1:]`", "the index is missing"))
+        }
+        return Index(t.pos, x, i)
+    }
+
+    fn primary(self) -> Expr {
+        let t = self.peek()
+        let at = t.pos
+        if t.kind == TInt {
+            self.next()
+            let v = int_value(t.text)  # a leading zero is decimal: 007
+            if v == none {
+                fail(syntax(t.pos, "numbers are written like 42, 1_000, 0xff, 0b101, 0o17, 3.5 and 1e9", f"bad number `{t.text}`"))
+            }
+            return IntLit(at, v)
+        } elif t.kind == TFloat {
+            self.next()
+            return FloatLit(at, t.text)
+        } elif t.kind == TStr {
+            self.next()
+            let s = [t.text]
+            while self.toks[self.i].kind == TStr {  # adjacent literals join, as in Python
+                s.append(self.next().text)
+            }
+            return StrLit(at, "".join(s))
+        } elif t.kind == TFStr {
+            self.next()
+            return FStr(at, t.text == "html", self.fparts(t.parts))
+        } elif t.kind == TIdent {
+            let h = foreign.get(t.text, "")
+            if h != "" and self.toks[self.i + 1].kind == TIdent {
+                fail(syntax(t.pos, h, f"unexpected `{t.text}`"))
+            }
+            self.next()
+            return Ident(at, t.text)
+        } elif t.is("true") or t.is("false") {
+            self.next()
+            return BoolLit(at, t.text == "true")
+        } elif t.is("none") {
+            self.next()
+            return NoneLit(at)
+        } elif t.is("if") {
+            return self.if_expr()
+        } elif t.is("match") {
+            return self.match_expr()
+        } elif t.is("(") {
+            return self.parens()
+        } elif t.is("[") {
+            return self.list_lit()
+        } elif t.is("{") {
+            return self.brace_lit()
+        }
+        let help = if t.is("*") { "there is no unpacking with `*`" } else { "" }
+        if t.is("//") or self.i > 0 and self.toks[self.i - 1].is("//") {
+            help = "comments start with #"
+        }
+        if t.is("fn") { help = "write function values as `(a, b) => { ... }`" }
+        let j = self.i - 1
+        while j >= 0 and help == "" {  # let a = b +   and then a new line
+            let last = self.toks[j]
+            if last.kind != TNL {
+                if (last.kind == TOp or last.kind == TKeyword) and last.pos.line < t.pos.line {
+                    help = f"line {last.pos.line} ends with `{last.text}`, so it goes on here: finish it there, or remove the `{last.text}`"
+                    let o = self.open()
+                    if last.is(",") and o != none and (o.is("(") or o.is("[")) {  # [1, 2,  and no ]
+                        help = f"the `{o.text}` on line {o.pos.line}, column {o.pos.col} is not closed"
+                    }
+                }
+                break
+            }
+            j -= 1
+        }
+        if t.kind == TEOF and self.src == "" {  # the tokens are those between { and } of an f-string
+            fail(syntax(t.pos, "finish the expression before the `}`, or remove what is left of it", "expected an expression, found the `}` that ends the f-string expression"))
+        }
+        if help == "" { help = f"a value is missing here: write it before {describe(t)}" }
+        fail(syntax(t.pos, help, f"expected an expression, found {describe(t)}"))
+    }
+
+    fn parens(self) -> Expr {
+        let t = self.next()
+        self.push(false)
+        let saved = self.no_lambda
+        self.no_lambda = false
+        if self.at(")") {
+            fail(syntax(t.pos, "there is no empty tuple: write `none` for no value, `[]` for an empty list", "empty parentheses are not a value"))
+        }
+        let x = self.expr()
+        if self.at("for") {
+            x = self.comp("l", none, x)
+        } elif self.at(",") {
+            let xs = [x]
+            while self.accept(",") {
+                if self.at(")") { break }
+                xs.append(self.expr())
+            }
+            if len(xs) == 1 {
+                fail(syntax(t.pos, "remove the comma: `(x)` is x itself, and a list of one element is `[x]`", "a tuple needs at least two elements"))
+            }
+            x = TupleLit(t.pos, xs)
+        }
+        self.expect(")", "")
+        self.no_lambda = saved
+        self.pop()
+        return x
+    }
+
+    fn fparts(self, parts: [FPart]) -> [FmtPart] {
+        let out: [FmtPart] = []
+        for q in parts {
+            if not q.hole {
+                out.append(FmtPart(q.lit))
+                continue
+            }
+            let sub = Parser(q.toks, nl=[false])
+            let x = sub.expr_or_tuple()
+            let t = sub.peek()
+            if t.kind != TEOF {
+                fail(syntax(t.pos, "between `{` and `}` stands one expression, and `:format` after it if needed; a brace itself is written `{{` or `}}`", f"unexpected {describe(t)} in an f-string expression"))
+            }
+            out.append(FmtPart(x=x, spec=self.fparts(q.spec), fmt=q.has_fmt))
+        }
+        return out
+    }
+
+    fn list_lit(self) -> Expr {
+        let t = self.next()
+        self.push(false)
+        let saved = self.no_lambda
+        self.no_lambda = false
+        let xs: [Expr] = []
+        let comp: Expr? = none
+        while not self.at("]") {
+            let e = self.expr()
+            if self.at("for") and len(xs) == 0 {
+                comp = self.comp("l", none, e)
+                break
+            }
+            xs.append(e)
+            if not self.accept(",") { break }
+        }
+        self.expect("]", "after the list")
+        self.no_lambda = saved
+        self.pop()
+        return comp ?? ListLit(t.pos, xs)
+    }
+
+    fn brace_lit(self) -> Expr {
+        let t = self.next()
+        self.push(false)
+        let saved = self.no_lambda
+        self.no_lambda = false
+        let keys: [Expr] = []
+        let vals: [Expr] = []
+        let elems: [Expr] = []
+        let comp: Expr? = none
+        while not self.at("}") {
+            let k = self.expr()
+            if self.accept(":") {
+                let v = self.expr()
+                if self.at("for") and len(keys) == 0 {
+                    comp = self.comp("m", k, v)
+                    break
+                }
+                keys.append(k)
+                vals.append(v)
+            } else {
+                if self.at("for") and len(elems) == 0 {
+                    comp = self.comp("s", none, k)
+                    break
+                }
+                elems.append(k)
+            }
+            if len(elems) > 0 and len(keys) > 0 {
+                fail(syntax(k.pos(), "in a map every element is `key: value`; in a set none is", "this literal mixes a map and a set"))
+            }
+            if not self.accept(",") { break }
+        }
+        self.expect("}", "after the literal")
+        self.no_lambda = saved
+        self.pop()
+        if comp != none { return comp }
+        return if len(elems) > 0 { SetLit(t.pos, elems) } else { MapLit(t.pos, keys, vals) }
+    }
+
+    fn comp(self, kind: str, k: Expr?, v: Expr) -> Expr {
+        let clauses: [CompClause] = []
+        while self.accept("for") {
+            let names = self.let_pat()
+            self.expect("in", "after the loop variable")
+            let source = self.or_expr()
+            let ifs: [Expr] = []
+            while self.accept("if") {
+                ifs.append(self.or_expr())
+            }
+            clauses.append(CompClause(names, source, ifs))
+        }
+        return Comp(v.pos(), kind, k, v, clauses)
+    }
+
+    fn if_expr(self) -> Expr {
+        let t = self.next()
+        if self.at("let") {
+            fail(syntax(self.peek().pos, "write `let x = ...` first, then `if x != none { ... }`", "there is no `if let`"))
+        }
+        let saved = self.no_lambda
+        self.no_lambda = false
+        let cond = self.expr()
+        let then = self.block("if")
+        self.no_lambda = saved
+        self.continue_line(["elif", "else"])
+        let e = self.peek()
+        let els: Block? = none
+        if e.is("elif") or e.is("else") and self.toks[self.i + 1].is("if") {
+            if e.is("else") { self.next() }
+            let sub = self.if_expr()  # consumes "elif" or "if"
+            els = Block(e.pos, e.pos, [ExprS(e.pos, sub)])
+        } elif e.is("else") {
+            self.next()
+            els = self.block("if")
+        }
+        return If(t.pos, cond, then, els)
+    }
+
+    # arm_body is what follows "=>": a block, or one statement, where a comma ends the arm.
+    fn arm_body(self) -> Block {
+        if self.at("{") and not self.looks_like_literal() or self.at("{") and self.after(1).is("}") {
+            return self.block("arm")
+        }
+        let saved = self.no_lambda
+        self.no_lambda = false
+        let s = self.arm_stmt()
+        self.no_lambda = saved
+        return Block(s.pos(), s.pos(), [s])
+    }
+
+    fn match_expr(self) -> Expr {
+        let t = self.next()
+        let x = self.expr_or_tuple()
+        let open_tok = self.idx()
+        let open = self.expect("{", "after the matched value")
+        self.push(true)
+        let arms: [Arm] = []
+        while true {
+            self.skip_nl()
+            while self.accept(",") {
+                self.skip_nl()
+            }
+            if self.at("}") { break }
+            if self.peek().kind == TEOF {
+                fail(syntax(open.pos, "the file ends before its `}`", "this { is not closed"))
+            }
+            if self.peek().kind == TIdent and self.peek().text == "case" and self.after(1).kind != TOp {
+                fail(syntax(self.peek().pos, "write `pattern => result`", "unexpected `case`"))
+            }
+            self.begin()
+            let pos = self.peek().pos
+            let pats: [Pattern] = []
+            while true {
+                pats.append(self.pattern())
+                self.continue_line(["|"])
+                if not self.accept("|") { break }
+                self.skip_nl()
+            }
+            let guard: Expr? = none
+            if self.accept("if") {
+                let saved = self.no_lambda
+                self.no_lambda = true
+                guard = self.or_expr()
+                self.no_lambda = saved
+            }
+            let n = self.peek()
+            if n.is(":") or n.is("->") {
+                fail(syntax(n.pos, "write `pattern => result`", f"expected `=>`, found {describe(n)}"))
+            }
+            if n.is(",") {
+                fail(syntax(n.pos, "separate alternatives with `|`; write a tuple pattern as `(a, b)`", "expected `=>`, found `,`"))
+            }
+            self.expect("=>", "after the pattern")
+            self.skip_nl()
+            arms.append(Arm(pats, guard, self.arm_body(), pos))
+            let e = self.peek()
+            if e.kind != TNL and not e.is(",") and not e.is("}") {
+                self.end_stmt(" after a match arm")
+            }
+        }
+        self.pop()
+        self.close_block(open_tok, "match")
+        self.expect("}", "")
+        return Match(t.pos, x, arms)
+    }
+
+    # arm_stmt is a statement after "=>", where a comma ends the arm.
+    fn arm_stmt(self) -> Stmt {
+        let t = self.peek()
+        if t.is("return") {
+            self.next()
+            let n = self.peek()
+            if n.kind == TNL or n.is(",") or n.is("}") { return ReturnS(t.pos, none) }
+            return ReturnS(t.pos, self.expr())
+        }
+        if t.kind == TKeyword and t.text not in ["if", "match", "not", "true", "false", "none"] {
+            return self.stmt()
+        }
+        let x = self.expr()
+        let n = self.peek()
+        if n.kind == TOp and n.text.endswith("=") and n.text not in ["==", "!=", "<=", ">="] {
+            self.next()
+            return AssignS(t.pos, [x], if n.text == "=" { "=" } else { n.text.removesuffix("=") }, self.expr())
+        }
+        return ExprS(t.pos, x)
+    }
+
+    # sub_pattern is a pattern inside another one, where alternatives are allowed: Op("+" | "-").
+    fn sub_pattern(self) -> Pattern {
+        let q = self.pattern()
+        if not self.at("|") { return q }
+        let alt = Pattern("or", q.pos, subs=[q])
+        while self.accept("|") {
+            alt.subs.append(self.pattern())
+        }
+        return alt
+    }
+
+    fn pattern(self) -> Pattern {
+        let t = self.peek()
+        let q = Pattern("", t.pos)
+        if t.is("none") {
+            self.next()
+            q.kind = "none"
+        } elif t.kind == TInt or t.kind == TFloat or t.kind == TStr or t.is("true") or t.is("false") or t.is("-") {
+            q.kind = "lit"
+            q.lit = self.unary()
+        } elif t.is("(") {
+            self.next()
+            self.push(false)
+            while not self.at(")") {
+                q.subs.append(self.sub_pattern())
+                if not self.accept(",") { break }
+            }
+            self.expect(")", "")
+            self.pop()
+            if len(q.subs) == 1 { return q.subs[0] }
+            q.kind = "tuple"
+        } elif t.kind == TIdent {
+            self.next()
+            q.name = t.text
+            q.kind = "bind"
+            if self.at(".") {
+                self.next()
+                q.enum_name = q.name
+                q.name = self.ident("a variant name").text
+                q.kind = "variant"
+            }
+            if self.at("(") {
+                q.kind = "variant"
+                q.parens = true
+                self.next()
+                self.push(false)
+                while not self.at(")") {
+                    if self.peek().kind == TIdent and (self.after(1).is(":") or self.after(1).is("=")) {
+                        fail(syntax(self.peek().pos, "list the fields in order: `Variant(a, b)`, with `_` for the ones you skip", "patterns have no field names"))
+                    }
+                    if self.at("..") or self.at("...") {
+                        fail(syntax(self.peek().pos, "leave out the parentheses to ignore the fields, or use `_` for each", "unexpected `..`"))
+                    }
+                    q.subs.append(self.sub_pattern())
+                    if not self.accept(",") { break }
+                }
+                self.expect(")", "after the pattern")
+                self.pop()
+            }
+            if q.name == "_" { q.kind = "wild" }
+        } else {
+            fail(syntax(t.pos, "a pattern is a value, a variant such as `Circle(r)`, a name, or `_` for everything else", f"expected a pattern, found {describe(t)}"))
+        }
+        return q
+    }
+}
+
+# parse reads one file. A syntax error fails, with syntax_error set.
+# parse reads one file. A syntax error fails, with syntax_error set to the first one.
+fn parse(src: str) -> Program {
+    let prog, errs = parse_file(src, 0)
+    if len(errs) > 0 {
+        syntax_error = errs[0]
+        fail(errs[0].msg)
+    }
+    return prog
+}
+
+# parse_file reads one file of a program; its positions carry the number of the file. A declaration that
+# cannot be read gives one error and is left out of the program.
+fn parse_file(src: str, file: int) -> (Program, [Diag]) {
+    let p = parse_tokens(lex(src, Pos(1, 1, file)).toks)
+    p.src = src
+    let prog = p.program()
+    mention(prog.words, p.toks)
+    return (prog, p.errs)
+}
+
+# mention notes the names that stand in a program, also inside f-strings, but not words in comments and texts.
+fn mention(words: {str}, toks: [Token]) {
+    for t in toks {
+        if t.kind == TIdent { words.add(t.text) }
+        mention_parts(words, t.parts)
+    }
+}
+
+fn mention_parts(words: {str}, parts: [FPart]) {
+    for q in parts {
+        mention(words, q.toks)
+        mention_parts(words, q.spec)
+    }
+}
+
+# uses reports whether one of the names stands in the program.
+fn uses(p: Program, names: [str]) -> bool {
+    return any([n in p.words for n in names])
+}
+
+fn parse_tokens(toks: [Token]) -> Parser {
+    return Parser(toks)
+}

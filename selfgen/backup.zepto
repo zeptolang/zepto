@@ -1,0 +1,986 @@
+# Pure Zepto implementation of `zepto backup DATA DEST` and `zepto repair DATA` (matching datafile.go).
+#
+# Notes on OS primitives not in Zepto's built-in file I/O:
+# - No `flock`: cannot detect a running service holding only a directory flock after `tables.jsonl` was
+# removed from DEST (existing DEST/tables.jsonl, including a dangling symlink, is refused with exit code 2).
+# - No atomic `rename` or `fsync`: all lines are validated and assembled in memory before writing; on any
+# validation error nothing is written, and a failed write only removes a newly created partial file (never
+# a pre-existing file, directory, or symlink).
+# - No `chmod`/mode parameter: `make_dir` and `write_file` in `native/rt/files.c` create directories with
+# mode `0755` and files with mode `0644` (subject to umask), whereas Go 0.2.6 `datafile.go` creates DEST
+# with `0700` and `tables.jsonl`/`tables.jsonl.repaired` with `0600`.
+# - No `getcwd`: same-folder check uses `go_clean(a) == go_clean(b)`, plus `env("PWD")` when verified
+# against `.` and `..` whenever either path is relative.
+
+let data_usage = "usage:\n  zepto backup DATA DEST   copy the data folder of a service, also while it runs\n  zepto repair DATA        write a copy of a damaged data file without the lines that cannot be read\n"
+
+fn data_command(a: [str]) -> int {
+    if len(a) < 2 {
+        eprint(zepto_usage, end="")
+        return 2
+    }
+    if a[0] == "backup" and len(a) == 3 { return df_backup(a[1], a[2]) }
+    if a[0] == "repair" and len(a) == 2 { return df_repair(a[1]) }
+    eprint(data_usage, end="")
+    return 2
+}
+
+fn df_fail(msg: str) -> int {
+    eprint(f"zepto: {msg}")
+    return 1
+}
+
+# df_join matches Go's filepath.Join(dir, name) for non-empty name.
+fn df_join(dir: str, name: str) -> str {
+    if dir == "" { return go_clean(name) }
+    return go_clean(dir + "/" + name)
+}
+
+fn df_pwd_matches_cwd(pwd: str) -> bool {
+    if not is_dir(pwd) { return false }
+    try {
+        if sorted(list_dir(".")) != sorted(list_dir(pwd)) { return false }
+        if sorted(list_dir("..")) != sorted(list_dir(pwd + "/..")) { return false }
+        return true
+    } catch _ {
+        return false
+    }
+}
+
+# df_entry_exists reports whether `name` exists in `dir`, including dangling symlinks (via list_dir).
+fn df_entry_exists(dir: str, name: str) -> bool {
+    if file_exists(df_join(dir, name)) { return true }
+    let d = if dir == "" { "." } else { dir }
+    if is_dir(d) {
+        try {
+            return name in list_dir(d)
+        } catch _ {}
+    }
+    return false
+}
+
+fn df_same_folder(a: str, b: str) -> bool {
+    let ca = go_clean(a)
+    let cb = go_clean(b)
+    if ca == cb { return true }
+    if not (ca.startswith("/") and cb.startswith("/")) {
+        let pwd = env("PWD")
+        if pwd != none and pwd!.startswith("/") and df_pwd_matches_cwd(pwd!) {
+            let aa = if ca.startswith("/") { ca } else { go_clean(pwd! + "/" + ca) }
+            let bb = if cb.startswith("/") { cb } else { go_clean(pwd! + "/" + cb) }
+            return aa == bb
+        }
+    }
+    return false
+}
+
+# --- UTF-8 and quoting helpers (matching Go encoding/json & unicode.IsSpace) ---
+
+fn df_utf8_decode(b: [int], pos: int, end: int) -> (int, int) {
+    let c = b[pos]
+    if c < 128 { return (c, 1) }
+    if 0xC2 <= c <= 0xDF and pos + 1 < end {
+        let c1 = b[pos + 1]
+        if 0x80 <= c1 <= 0xBF { return (((c & 0x1F) << 6) | (c1 & 0x3F), 2) }
+    } elif 0xE0 <= c <= 0xEF and pos + 2 < end {
+        let c1 = b[pos + 1]
+        let c2 = b[pos + 2]
+        let lo = if c == 0xE0 { 0xA0 } else { 0x80 }
+        let hi = if c == 0xED { 0x9F } else { 0xBF }
+        if lo <= c1 <= hi and 0x80 <= c2 <= 0xBF {
+            return (((c & 0x0F) << 12) | ((c1 & 0x3F) << 6) | (c2 & 0x3F), 3)
+        }
+    } elif 0xF0 <= c <= 0xF4 and pos + 3 < end {
+        let c1 = b[pos + 1]
+        let c2 = b[pos + 2]
+        let c3 = b[pos + 3]
+        let lo = if c == 0xF0 { 0x90 } else { 0x80 }
+        let hi = if c == 0xF4 { 0x8F } else { 0xBF }
+        if lo <= c1 <= hi and 0x80 <= c2 <= 0xBF and 0x80 <= c3 <= 0xBF {
+            return (((c & 0x07) << 18) | ((c1 & 0x3F) << 12) | ((c2 & 0x3F) << 6) | (c3 & 0x3F), 4)
+        }
+    }
+    return (-1, 1)
+}
+
+fn df_is_space_only(line: str) -> bool {
+    let b = line.bytes()
+    let n = len(b)
+    let i = 0
+    while i < n {
+        let c = b[i]
+        if c == 32 or c == 9 or c == 10 or c == 11 or c == 12 or c == 13 {
+            i += 1
+        } elif c >= 128 {
+            let r, w = df_utf8_decode(b, i, n)
+            if r == 0x85 or r == 0xA0 or r == 0x1680 or (0x2000 <= r <= 0x200A) or r == 0x2028 or r == 0x2029 or r == 0x202F or r == 0x205F or r == 0x3000 {
+                i += w
+            } else {
+                return false
+            }
+        } else {
+            return false
+        }
+    }
+    return true
+}
+
+fn df_is_nonprint_rune(r: int) -> bool {
+    return r < 0xA0 or r == 0xA0 or r == 0xAD or r == 0x1680 or (0x2000 <= r <= 0x200F) or (0x2028 <= r <= 0x202F) or (0x205F <= r <= 0x206F) or r == 0x3000 or r == 0xFEFF or (0xFFF9 <= r <= 0xFFFB) or (0xE0000 <= r <= 0xE0FFF)
+}
+
+fn df_escape_rune(r: int) -> str {
+    if r <= 0xFFFF { return f"\\u{r:04x}" }
+    return f"\\U{r:08x}"
+}
+
+fn df_quote_char(b: [int], pos: int) -> str {
+    let c = b[pos]
+    if c == 7 { return "'\\a'" }
+    if c == 8 { return "'\\b'" }
+    if c == 9 { return "'\\t'" }
+    if c == 10 { return "'\\n'" }
+    if c == 11 { return "'\\v'" }
+    if c == 12 { return "'\\f'" }
+    if c == 13 { return "'\\r'" }
+    if c == 39 { return "'\\''" }
+    if c == 92 { return "'\\\\'" }
+    if 32 <= c <= 126 { return f"'{chr(c)}'" }
+    if c < 32 or c == 127 { return f"'\\x{c:02x}'" }
+    let r, _ = df_utf8_decode(b, pos, len(b))
+    if r < 0 { return f"'\\x{c:02x}'" }
+    if df_is_nonprint_rune(r) { return f"'{df_escape_rune(r)}'" }
+    return f"'{chr(r)}'"
+}
+
+fn df_can_backquote(b: [int], start: int, end: int) -> bool {
+    let i = start
+    while i < end {
+        let c = b[i]
+        if c <= 32 or c == 96 or c == 127 { return false }
+        if c >= 128 {
+            let r, w = df_utf8_decode(b, i, end)
+            if r < 0 or df_is_nonprint_rune(r) { return false }
+            i += w
+        } else {
+            i += 1
+        }
+    }
+    return true
+}
+
+fn df_double_quote(s: str, b: [int], start: int, end: int) -> str {
+    let out = ["\""]
+    let i = start
+    while i < end {
+        let c = b[i]
+        if c == 7 {
+            out.append("\\a")
+            i += 1
+        } elif c == 8 {
+            out.append("\\b")
+            i += 1
+        } elif c == 9 {
+            out.append("\\t")
+            i += 1
+        } elif c == 10 {
+            out.append("\\n")
+            i += 1
+        } elif c == 11 {
+            out.append("\\v")
+            i += 1
+        } elif c == 12 {
+            out.append("\\f")
+            i += 1
+        } elif c == 13 {
+            out.append("\\r")
+            i += 1
+        } elif c == 34 {
+            out.append("\\\"")
+            i += 1
+        } elif c == 92 {
+            out.append("\\\\")
+            i += 1
+        } elif 32 <= c <= 126 {
+            out.append(chr(c))
+            i += 1
+        } elif c < 32 or c == 127 {
+            out.append(f"\\x{c:02x}")
+            i += 1
+        } else {
+            let r, w = df_utf8_decode(b, i, end)
+            if r < 0 {
+                out.append(f"\\x{c:02x}")
+                i += 1
+            } elif df_is_nonprint_rune(r) {
+                out.append(df_escape_rune(r))
+                i += w
+            } else {
+                out.append(s[i:i + w])
+                i += w
+            }
+        }
+    }
+    out.append("\"")
+    return "".join(out)
+}
+
+fn df_quote_esc(s: str, b: [int], start: int, end: int) -> str {
+    if df_can_backquote(b, start, end) { return f"`{s[start:end]}`" }
+    return df_double_quote(s, b, start, end)
+}
+
+fn df_is_hex(c: int) -> bool {
+    return (48 <= c <= 57) or (97 <= c <= 102) or (65 <= c <= 70)
+}
+
+fn df_hex_val(c: int) -> int {
+    if 48 <= c <= 57 { return c - 48 }
+    if 97 <= c <= 102 { return c - 87 }
+    return c - 55
+}
+
+fn df_push_utf8(out: [int], r: int) {
+    if r < 0x80 {
+        out.append(r)
+    } elif r < 0x800 {
+        out.append(0xC0 | (r >> 6))
+        out.append(0x80 | (r & 0x3F))
+    } elif r < 0x10000 {
+        out.append(0xE0 | (r >> 12))
+        out.append(0x80 | ((r >> 6) & 0x3F))
+        out.append(0x80 | (r & 0x3F))
+    } else {
+        out.append(0xF0 | (r >> 18))
+        out.append(0x80 | ((r >> 12) & 0x3F))
+        out.append(0x80 | ((r >> 6) & 0x3F))
+        out.append(0x80 | (r & 0x3F))
+    }
+}
+
+# df_decode_str decodes a syntactically valid JSON string s[a:e] (including quotes).
+fn df_decode_str(s: str, b: [int], a: int, e: int) -> str {
+    let bs = s.find("\\", a + 1)
+    if bs < 0 or bs >= e - 1 { return s[a + 1:e - 1] }
+    let out: [int] = []
+    let i = a + 1
+    let end = e - 1
+    while i < end {
+        let c = b[i]
+        if c != 92 {
+            out.append(c)
+            i += 1
+            continue
+        }
+        let esc = b[i + 1]
+        i += 2
+        if esc == 34 or esc == 92 or esc == 47 {
+            out.append(esc)
+        } elif esc == 98 {
+            out.append(8)
+        } elif esc == 102 {
+            out.append(12)
+        } elif esc == 110 {
+            out.append(10)
+        } elif esc == 114 {
+            out.append(13)
+        } elif esc == 116 {
+            out.append(9)
+        } elif esc == 117 {
+            let r = (df_hex_val(b[i]) << 12) | (df_hex_val(b[i + 1]) << 8) | (df_hex_val(b[i + 2]) << 4) | df_hex_val(b[i + 3])
+            i += 4
+            if 0xD800 <= r <= 0xDBFF and i + 6 <= end and b[i] == 92 and b[i + 1] == 117 {
+                let r2 = (df_hex_val(b[i + 2]) << 12) | (df_hex_val(b[i + 3]) << 8) | (df_hex_val(b[i + 4]) << 4) | df_hex_val(b[i + 5])
+                if 0xDC00 <= r2 <= 0xDFFF {
+                    r = 0x10000 + ((r - 0xD800) << 10) + (r2 - 0xDC00)
+                    i += 6
+                } else {
+                    r = 0xFFFD
+                }
+            } elif 0xD800 <= r <= 0xDFFF {
+                r = 0xFFFD
+            }
+            df_push_utf8(out, r)
+        }
+    }
+    return bytes(out)
+}
+
+# --- JSON scanner and validator matching Go's encoding/json.Decoder + checkLine ---
+
+struct DfJson {
+    s: str
+    b: [int]
+    n: int
+    i: int = 0
+    depth: int = 0
+    err: str = ""
+
+    fn skip_ws(self) {
+        while self.i < self.n {
+            let c = self.b[self.i]
+            if c == 32 or c == 9 or c == 13 or c == 10 {
+                self.i += 1
+            } else {
+                break
+            }
+        }
+    }
+
+    fn scan_string(self) -> bool {
+        self.i += 1
+        while self.i < self.n {
+            let c = self.b[self.i]
+            if c == 34 {
+                self.i += 1
+                return true
+            }
+            if c < 32 {
+                self.err = f"invalid character {df_quote_char(self.b, self.i)} in string"
+                return false
+            }
+            if c == 92 {
+                let esc = self.i
+                self.i += 1
+                if self.i >= self.n {
+                    self.err = "unexpected EOF"
+                    return false
+                }
+                let e = self.b[self.i]
+                if e == 34 or e == 92 or e == 47 or e == 98 or e == 102 or e == 110 or e == 114 or e == 116 {
+                    self.i += 1
+                } elif e == 117 {
+                    self.i += 1
+                    let ok = self.i + 4 <= self.n and df_is_hex(self.b[self.i]) and df_is_hex(self.b[self.i + 1]) and df_is_hex(self.b[self.i + 2]) and df_is_hex(self.b[self.i + 3])
+                    if ok {
+                        self.i += 4
+                    } else {
+                        let all_hex = true
+                        for k in range(self.i, self.n) {
+                            if not df_is_hex(self.b[k]) {
+                                all_hex = false
+                                break
+                            }
+                        }
+                        if self.i + 4 > self.n and all_hex {
+                            self.err = "unexpected EOF"
+                        } else {
+                            let end = min(self.n, esc + 6)
+                            self.err = f"invalid escape sequence {df_quote_esc(self.s, self.b, esc, end)} in string"
+                        }
+                        return false
+                    }
+                } else {
+                    self.err = f"invalid escape sequence {df_quote_esc(self.s, self.b, esc, self.i + 1)} in string"
+                    return false
+                }
+            } else {
+                self.i += 1
+            }
+        }
+        self.err = "unexpected EOF"
+        return false
+    }
+
+    fn scan_number(self) -> bool {
+        if self.i < self.n and self.b[self.i] == 45 { self.i += 1 }
+        if self.i >= self.n {
+            self.err = "unexpected EOF"
+            return false
+        }
+        if self.b[self.i] == 48 {
+            self.i += 1
+        } elif 49 <= self.b[self.i] <= 57 {
+            while self.i < self.n and 48 <= self.b[self.i] <= 57 {
+                self.i += 1
+            }
+        } else {
+            self.err = f"invalid character {df_quote_char(self.b, self.i)} in numeric literal"
+            return false
+        }
+        if self.i < self.n and self.b[self.i] == 46 {
+            self.i += 1
+            if self.i >= self.n {
+                self.err = "unexpected EOF"
+                return false
+            }
+            if not (48 <= self.b[self.i] <= 57) {
+                self.err = f"invalid character {df_quote_char(self.b, self.i)} in numeric literal"
+                return false
+            }
+            while self.i < self.n and 48 <= self.b[self.i] <= 57 {
+                self.i += 1
+            }
+        }
+        if self.i < self.n and (self.b[self.i] == 101 or self.b[self.i] == 69) {
+            self.i += 1
+            if self.i < self.n and (self.b[self.i] == 43 or self.b[self.i] == 45) { self.i += 1 }
+            if self.i >= self.n {
+                self.err = "unexpected EOF"
+                return false
+            }
+            if not (48 <= self.b[self.i] <= 57) {
+                self.err = f"invalid character {df_quote_char(self.b, self.i)} in numeric literal"
+                return false
+            }
+            while self.i < self.n and 48 <= self.b[self.i] <= 57 {
+                self.i += 1
+            }
+        }
+        return true
+    }
+
+    fn scan_literal(self, word: str) -> bool {
+        let wb = word.bytes()
+        for k in range(len(wb)) {
+            if self.i >= self.n {
+                self.err = "unexpected EOF"
+                return false
+            }
+            if self.b[self.i] != wb[k] {
+                self.err = f"invalid character {df_quote_char(self.b, self.i)} in literal {word} (expecting '{chr(wb[k])}')"
+                return false
+            }
+            self.i += 1
+        }
+        return true
+    }
+
+    fn scan_array(self) -> bool {
+        self.depth += 1
+        if self.depth > 10000 {
+            self.err = "exceeded max depth"
+            return false
+        }
+        self.i += 1
+        self.skip_ws()
+        if self.i >= self.n {
+            self.err = "unexpected EOF"
+            return false
+        }
+        if self.b[self.i] == 93 {
+            self.i += 1
+            self.depth -= 1
+            return true
+        }
+        while true {
+            if not self.scan_value() { return false }
+            self.skip_ws()
+            if self.i >= self.n {
+                self.err = "unexpected EOF"
+                return false
+            }
+            let c = self.b[self.i]
+            if c == 93 {
+                self.i += 1
+                self.depth -= 1
+                return true
+            }
+            if c == 44 {
+                self.i += 1
+                continue
+            }
+            self.err = f"invalid character {df_quote_char(self.b, self.i)} after array element"
+            return false
+        }
+        return false
+    }
+
+    fn scan_object(self) -> bool {
+        self.depth += 1
+        if self.depth > 10000 {
+            self.err = "exceeded max depth"
+            return false
+        }
+        self.i += 1
+        self.skip_ws()
+        if self.i >= self.n {
+            self.err = "unexpected EOF"
+            return false
+        }
+        if self.b[self.i] == 125 {
+            self.i += 1
+            self.depth -= 1
+            return true
+        }
+        while true {
+            self.skip_ws()
+            if self.i >= self.n {
+                self.err = "unexpected EOF"
+                return false
+            }
+            if self.b[self.i] != 34 {
+                self.err = f"invalid character {df_quote_char(self.b, self.i)} looking for beginning of object key string"
+                return false
+            }
+            if not self.scan_string() { return false }
+            self.skip_ws()
+            if self.i >= self.n {
+                self.err = "unexpected EOF"
+                return false
+            }
+            if self.b[self.i] != 58 {
+                self.err = f"invalid character {df_quote_char(self.b, self.i)} after object key"
+                return false
+            }
+            self.i += 1
+            if not self.scan_value() { return false }
+            self.skip_ws()
+            if self.i >= self.n {
+                self.err = "unexpected EOF"
+                return false
+            }
+            let c = self.b[self.i]
+            if c == 125 {
+                self.i += 1
+                self.depth -= 1
+                return true
+            }
+            if c == 44 {
+                self.i += 1
+                continue
+            }
+            self.err = f"invalid character {df_quote_char(self.b, self.i)} after object key:value pair"
+            return false
+        }
+        return false
+    }
+
+    fn scan_value(self) -> bool {
+        self.skip_ws()
+        if self.i >= self.n {
+            self.err = "unexpected EOF"
+            return false
+        }
+        let c = self.b[self.i]
+        if c == 34 { return self.scan_string() }
+        if c == 45 or (48 <= c <= 57) { return self.scan_number() }
+        if c == 116 { return self.scan_literal("true") }
+        if c == 102 { return self.scan_literal("false") }
+        if c == 110 { return self.scan_literal("null") }
+        if c == 91 { return self.scan_array() }
+        if c == 123 { return self.scan_object() }
+        self.err = f"invalid character {df_quote_char(self.b, self.i)} looking for beginning of value"
+        return false
+    }
+}
+
+# df_is_int64 checks whether a syntactically valid JSON number s[a:e] fits in a signed 64-bit integer.
+fn df_is_int64(s: str, b: [int], a: int, e: int) -> bool {
+    if a >= e { return false }
+    let i = a
+    let neg = false
+    if b[i] == 45 {
+        neg = true
+        i += 1
+    }
+    if i >= e { return false }
+    for k in range(i, e) {
+        if not (48 <= b[k] <= 57) { return false }
+    }
+    let digits = s[i:e]
+    let dlen = len(digits)
+    if dlen < 19 { return true }
+    if dlen > 19 { return false }
+    if neg { return digits <= "9223372036854775808" }
+    return digits <= "9223372036854775807"
+}
+
+# df_array_spans extracts element spans from a syntactically valid JSON array s[a:e].
+fn df_array_spans(s: str, b: [int], a: int, e: int) -> [(int, int)] {
+    let sc = DfJson(s, b, e, a + 1)
+    let spans: [(int, int)] = []
+    sc.skip_ws()
+    if sc.i < e and b[sc.i] == 93 { return spans }
+    while sc.i < e {
+        sc.skip_ws()
+        let es = sc.i
+        sc.scan_value()
+        spans.append((es, sc.i))
+        sc.skip_ws()
+        if sc.i < e and b[sc.i] == 44 {
+            sc.i += 1
+        } else {
+            break
+        }
+    }
+    return spans
+}
+
+# df_check_row_obj checks whether a syntactically valid JSON object s[a:e] unmarshals into struct{ ID *int } with ID != nil.
+fn df_check_row_obj(s: str, b: [int], a: int, e: int) -> bool {
+    let sc = DfJson(s, b, e, a + 1)
+    let has_id = false
+    sc.skip_ws()
+    if sc.i < e and b[sc.i] == 125 { return false }
+    while sc.i < e {
+        sc.skip_ws()
+        let ks = sc.i
+        sc.scan_string()
+        let ke = sc.i
+        sc.skip_ws()
+        sc.i += 1  # ':'
+        sc.skip_ws()
+        let vs = sc.i
+        sc.scan_value()
+        let ve = sc.i
+        let is_id = false
+        if ke - ks == 4 and b[ks + 1] != 92 and b[ks + 2] != 92 {
+            is_id = (b[ks + 1] | 32) == 105 and (b[ks + 2] | 32) == 100
+        } elif s.find("\\", ks + 1) >= 0 and s.find("\\", ks + 1) < ke - 1 {
+            let db = df_decode_str(s, b, ks, ke).bytes()
+            is_id = len(db) == 2 and (db[0] | 32) == 105 and (db[1] | 32) == 100
+        }
+        if is_id {
+            if b[vs] == 110 {
+                has_id = false
+            } elif df_is_int64(s, b, vs, ve) {
+                has_id = true
+            } else {
+                return false
+            }
+        }
+        sc.skip_ws()
+        if sc.i < e and b[sc.i] == 44 {
+            sc.i += 1
+        } else {
+            break
+        }
+    }
+    return has_id
+}
+
+# df_check_line checks one non-blank line of tables.jsonl, returning "" if valid or the problem text.
+fn df_check_line(line: str, first: bool) -> str {
+    let b = line.bytes()
+    let sc = DfJson(line, b, len(b))
+    sc.skip_ws()
+    if sc.i >= sc.n { return "EOF" }
+    let c = b[sc.i]
+    if c == 110 {
+        if not sc.scan_literal("null") { return sc.err }
+        sc.skip_ws()
+        if sc.i < sc.n and b[sc.i] != 93 and b[sc.i] != 125 { return "text after the end" }
+        return ""
+    }
+    if c != 91 {
+        let kind = if c == 123 {
+            "object"
+        } elif c == 34 {
+            "string"
+        } elif c == 116 or c == 102 {
+            "bool"
+        } elif c == 45 or (48 <= c <= 57) {
+            "number"
+        } else {
+            ""
+        }
+        if not sc.scan_value() { return sc.err }
+        return f"cannot unmarshal {kind} into Go value of type []jsontext.Value"
+    }
+    # Top-level array: validate and collect top-level element spans in one pass.
+    sc.depth = 1
+    sc.i += 1
+    let elems: [(int, int)] = []
+    sc.skip_ws()
+    if sc.i >= sc.n { return "unexpected EOF" }
+    if b[sc.i] == 93 {
+        sc.i += 1
+    } else {
+        while true {
+            sc.skip_ws()
+            let es = sc.i
+            if not sc.scan_value() { return sc.err }
+            elems.append((es, sc.i))
+            sc.skip_ws()
+            if sc.i >= sc.n { return "unexpected EOF" }
+            let d = b[sc.i]
+            if d == 93 {
+                sc.i += 1
+                break
+            }
+            if d == 44 {
+                sc.i += 1
+                continue
+            }
+            return f"invalid character {df_quote_char(b, sc.i)} after array element"
+        }
+    }
+    sc.skip_ws()
+    if sc.i < sc.n and b[sc.i] != 93 and b[sc.i] != 125 { return "text after the end" }
+    if first and len(elems) == 3 {
+        let h0s, h0e = elems[0]
+        if b[h0s] == 34 and df_decode_str(line, b, h0s, h0e) == "zepto-data" { return "" }
+    }
+    for es, ee in elems {
+        if b[es] != 91 { return "not a list of [table, row]" }
+        let pair = df_array_spans(line, b, es, ee)
+        if len(pair) != 2 { return "not a list of [table, row]" }
+        let p0s = pair[0].0
+        if b[p0s] != 34 and b[p0s] != 110 { return "not a list of [table, row]" }
+        let p1s, p1e = pair[1]
+        let k1 = b[p1s]
+        if k1 == 110 {
+            continue
+        } elif k1 == 45 or (48 <= k1 <= 57) {
+            if not df_is_int64(line, b, p1s, p1e) { return "a row without an id" }
+        } elif k1 == 123 {
+            if not df_check_row_obj(line, b, p1s, p1e) { return "a row without an id" }
+        } else {
+            return "a row without an id"
+        }
+    }
+    return ""
+}
+
+# --- mentions and newEpoch ---
+
+fn df_is_re2_ws(c: int) -> bool {
+    return c == 32 or c == 9 or c == 10 or c == 12 or c == 13
+}
+
+# df_mentions matches Go's regexp `\[\s*"([^"\\]+)"\s*,\s*(?:\{\s*"id"\s*:\s*)?(\d+)`.
+fn df_mentions(line: str) -> str {
+    let b = line.bytes()
+    let n = len(b)
+    let found: [str] = []
+    let i = 0
+    while i < n {
+        if b[i] != 91 {
+            i += 1
+            continue
+        }
+        let j = i + 1
+        while j < n and df_is_re2_ws(b[j]) {
+            j += 1
+        }
+        if j >= n or b[j] != 34 {
+            i += 1
+            continue
+        }
+        j += 1
+        let ns = j
+        while j < n and b[j] != 34 and b[j] != 92 {
+            j += 1
+        }
+        if j == ns or j >= n or b[j] != 34 {
+            i += 1
+            continue
+        }
+        let ne = j
+        j += 1
+        while j < n and df_is_re2_ws(b[j]) {
+            j += 1
+        }
+        if j >= n or b[j] != 44 {
+            i += 1
+            continue
+        }
+        j += 1
+        while j < n and df_is_re2_ws(b[j]) {
+            j += 1
+        }
+        if j < n and b[j] == 123 {
+            j += 1
+            while j < n and df_is_re2_ws(b[j]) {
+                j += 1
+            }
+            if j + 4 > n or b[j] != 34 or b[j + 1] != 105 or b[j + 2] != 100 or b[j + 3] != 34 {
+                i += 1
+                continue
+            }
+            j += 4
+            while j < n and df_is_re2_ws(b[j]) {
+                j += 1
+            }
+            if j >= n or b[j] != 58 {
+                i += 1
+                continue
+            }
+            j += 1
+            while j < n and df_is_re2_ws(b[j]) {
+                j += 1
+            }
+        }
+        let ds = j
+        while j < n and 48 <= b[j] <= 57 {
+            j += 1
+        }
+        if j == ds {
+            i += 1
+            continue
+        }
+        found.append(line[ns:ne] + " " + line[ds:j])
+        i = j
+    }
+    if len(found) == 0 { return "nothing in it can be read" }
+    return "it seems to change: " + ", ".join(found)
+}
+
+# df_new_epoch gives a repaired file a fresh 16-hex-char identity in its header line.
+fn df_new_epoch(content: str) -> str {
+    let end = content.find("\n")
+    if end < 0 or not content.startswith("[\"zepto-data\"") { return content }
+    let epoch = sha256(random_token(32))[:16]
+    let head = content[:end]
+    let hb = head.bytes()
+    let hn = len(hb)
+    let out: [str] = []
+    let i = 0
+    let pat = "\"file\": \""
+    while i < hn {
+        let pos = head.find(pat, i)
+        if pos < 0 {
+            out.append(head[i:])
+            break
+        }
+        let k = pos + 9
+        while k < hn and ((48 <= hb[k] <= 57) or (97 <= hb[k] <= 102)) {
+            k += 1
+        }
+        if k < hn and hb[k] == 34 {
+            out.append(head[i:pos])
+            out.append(f"\"file\": \"{epoch}\"")
+            i = k + 1
+        } else {
+            out.append(head[i:pos + 9])
+            i = pos + 9
+        }
+    }
+    return "".join(out) + content[end:]
+}
+
+# --- backup and repair commands ---
+
+fn df_backup(data: str, dest: str) -> int {
+    let from = df_join(data, "tables.jsonl")
+    let to = df_join(dest, "tables.jsonl")
+    if df_same_folder(data, dest) {
+        return df_fail(f"the copy needs a folder of its own, not {data}")
+    }
+    if df_entry_exists(dest, "tables.jsonl") {
+        eprint(f"zepto: {to} already holds data; nothing was copied")
+        eprint(f"    a copy goes into a new or empty folder: zepto backup {data} NEW_FOLDER")
+        return 2
+    }
+    try {
+        make_dir(dest)
+    } catch e {
+        return df_fail(f"mkdir {e}")
+    }
+    if is_dir(from) {
+        return df_fail(f"{from}: read {from}: is a directory\n    nothing was copied; `zepto repair {data}` writes a copy without the lines that cannot be read")
+    }
+    let raw = ""
+    try {
+        raw = read_file(from)
+    } catch e {
+        return df_fail(f"open {e}")
+    }
+    let lines = 0
+    let pos = 0
+    let n = len(raw)
+    while pos < n {
+        let nl = raw.find("\n", pos)
+        if nl < 0 { break }
+        lines += 1
+        let line = raw[pos:nl + 1]
+        if not df_is_space_only(line) {
+            let prob = df_check_line(line, lines == 1)
+            if prob != "" {
+                return df_fail(f"{from}: line {lines} cannot be read: {prob}\n    nothing was copied; `zepto repair {data}` writes a copy without the lines that cannot be read")
+            }
+        }
+        pos = nl + 1
+    }
+    let out = raw[:pos]
+    let existed = df_entry_exists(dest, "tables.jsonl")
+    if existed {
+        eprint(f"zepto: {to} already holds data; nothing was copied")
+        eprint(f"    a copy goes into a new or empty folder: zepto backup {data} NEW_FOLDER")
+        return 2
+    }
+    try {
+        write_file(to, out)
+    } catch e {
+        if not existed {
+            try {
+                if not is_dir(to) and file_exists(to) and not e.endswith(": permission denied") and not e.endswith(": is a directory") {
+                    remove_file(to)
+                }
+            } catch _ {}
+        }
+        return df_fail(f"{from}: open {e}\n    nothing was copied; `zepto repair {data}` writes a copy without the lines that cannot be read")
+    }
+    print(f"copied {lines} lines, {pos} bytes, to {to}")
+    return 0
+}
+
+fn df_repair(data: str) -> int {
+    let from = df_join(data, "tables.jsonl")
+    if is_dir(from) { return df_fail(f"read {from}: is a directory") }
+    let raw = ""
+    try {
+        raw = read_file(from)
+    } catch e {
+        return df_fail(f"open {e}")
+    }
+    let n = len(raw)
+    let pos = 0
+    let line_no = 0
+    let kept_lines = 0
+    let head = true
+    let kept: [str] = []
+    let msgs: [str] = []
+    let any_bad = false
+    while pos < n {
+        let nl = raw.find("\n", pos)
+        if nl < 0 { break }
+        line_no += 1
+        let line = raw[pos:nl + 1]
+        let prob = ""
+        if not df_is_space_only(line) { prob = df_check_line(line, line_no == 1) }
+        if prob != "" {
+            any_bad = true
+            if line_no == 1 { head = false }
+            msgs.append(f"left out line {line_no}: {prob}\n    {df_mentions(line)}\n")
+        } else {
+            kept.append(line)
+            kept_lines += 1
+        }
+        pos = nl + 1
+    }
+    if not any_bad {
+        print(f"{from}: all {kept_lines} lines can be read; nothing to repair")
+        return 0
+    }
+    if pos < n {
+        msgs.append(f"line {line_no + 1}: the last line was not written completely (a service ignores it)\n")
+    }
+    if not head {
+        msgs.append("    line 1 names the tables the file was written with; without it the service looks at the rows to find the columns\n")
+    }
+    let out = df_new_epoch("".join(kept))
+    let rep = from + ".repaired"
+    let existed = df_entry_exists(data, "tables.jsonl.repaired")
+    if existed and not file_exists(rep) {
+        return df_fail(f"open {rep}: refusing to follow dangling symlink")
+    }
+    try {
+        write_file(rep, out)
+    } catch e {
+        if not existed {
+            try {
+                if not is_dir(rep) and file_exists(rep) and not e.endswith(": permission denied") and not e.endswith(": is a directory") {
+                    remove_file(rep)
+                }
+            } catch _ {}
+        }
+        return df_fail(f"open {e}")
+    }
+    print("".join(msgs), end="")
+    print(f"{rep} has the other {kept_lines} lines. A line is one request: the rows named above keep what earlier lines say about them.")
+    print("To use it, stop the service and put the copy in place:")
+    print(f"    mv {from} {from}.damaged && mv {rep} {from}")
+    return 0
+}

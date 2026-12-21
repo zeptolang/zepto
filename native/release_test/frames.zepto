@@ -1,0 +1,45 @@
+# Linux: frame records that are only 8-aligned on the chain of a runtime error (lines.c must follow them).
+struct Box {
+    xs: [int], s: str?
+    fn at(self, i: int) -> int {
+        return self.xs[i]
+    }
+    fn text(self) -> str { return self.s! }
+}
+let table = {"a": 1, "b": 2}
+let big_one = 9223372036854775807
+fn apply(f: fn(int) -> int, x: int) -> int { return f(x) }
+fn ladder(n: int) -> int {
+    if n == 0 { return 1 }
+    if n == 4 { assert n != 4, "step four" }
+    return ladder(n - 1) + 1
+}
+fn g0(where: int, x: int) -> int {
+    let t = x
+    let v0 = (big_one // 2 * (2 + (if where == 0 { 1 } else { 0 })))
+    t += v0 % 10
+    for i in range(2) {
+        t = (len(Box([], if (if where == 1 { 1 } else { 0 }) == 1 { none } else { "text" }).text()) + i) % 1000
+    }
+    if where >= 0 { t = (t * 2 + ladder((if where == 2 { 1 } else { 0 }) * 9)) % 1000 }
+    for i in range(2) {
+        t = (int(sqrt(1.0 - 2.0 * float((if where == 3 { 1 } else { 0 })))) + i) % 1000
+    }
+    return t
+}
+fn g1(where: int, x: int) -> int {
+    let t = x
+    t = (t + g0(where,
+        t)) % 1000
+    if where >= 0 { t = (t * 2 + g0(where, t)) % 1000 }
+    let v2 = g0(where, t)
+    t += v2 % 10
+    let v3 = g0(where, t)
+    t += v3 % 10
+    return t
+}
+fn main() {
+    let where = int(read_all().strip())
+    print(g0(where, 0))
+    print(g1(where, 1))
+}

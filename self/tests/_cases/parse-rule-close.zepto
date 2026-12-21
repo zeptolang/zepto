@@ -1,0 +1,1 @@
+struct A { a: str(1..2 "x") }

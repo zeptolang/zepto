@@ -1,0 +1,7 @@
+table Poll { title: str }
+
+table Vote {
+    poll_id: Poll.id cascade unique
+}
+
+fn main() {}

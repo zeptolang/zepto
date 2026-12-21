@@ -1,12 +1,14 @@
 """every SECONDS { ... }: work on a schedule while serve runs. A run behaves like a route that changes
 tables (alone, undone when it fails, fetch only first); a failure is logged and the next run comes as
-planned; `zepto test` does not run the blocks; bad periods and places are refused. Also with the race
-detector.
+planned; `zepto test` does not run the blocks; bad periods and places are refused.
 
     python3 tests/web/test_every.py path/to/zepto
 """
-import os, subprocess, tempfile, time
-from hunt_lib import Checks, args, build, log_text, races, start
+import os, subprocess, sys, tempfile, time
+from pathlib import Path
+from hunt_lib import Checks, args, build, log_text, start
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import ir
 
 PROGRAM = r'''
 table Tick { at: int }
@@ -70,23 +72,19 @@ def main():
     zepto, _ = args()
     zepto = os.path.abspath(zepto)
     c = Checks("test_every")
-    for race in (False, True):
-        tag = " (race detector)" if race else ""
-        s = start(build(zepto, PROGRAM, race=race))
-        t0 = time.time()
-        time.sleep(2.2)
-        st = s.get("/stats").json()
-        alive = time.time() - t0
-        c(st["ticks"] == st["runs"] and 4 <= st["runs"] <= alive / 0.3 + 1, "every 0.3 s ran about every 0.3 s" + tag, (st, round(alive, 2)))
-        c(st["bad"] == 0 and st["fails"] >= 5, "a failing run is undone and the next one still comes" + tag, st)
-        c(st["fetched"] >= 1, "a block may fetch before it changes a table" + tag, st)
-        log = log_text(s)
-        c("every (" in log and "this block always fails" in log and ".zepto:" in log, "a failure is logged with the place" + tag, log[-500:])
-        s.restart()
-        c(s.get("/stats").json()["ticks"] >= st["ticks"], "the rows of the blocks were stored" + tag)
-        if race:
-            c(races(s) == 0, "the race detector finds nothing" + tag, log_text(s)[-2000:])
-        s.close()
+    s = start(build(zepto, PROGRAM))
+    t0 = time.time()
+    time.sleep(2.2)
+    st = s.get("/stats").json()
+    alive = time.time() - t0
+    c(st["ticks"] == st["runs"] and 4 <= st["runs"] <= alive / 0.3 + 1, "every 0.3 s ran about every 0.3 s", (st, round(alive, 2)))
+    c(st["bad"] == 0 and st["fails"] >= 5, "a failing run is undone and the next one still comes", st)
+    c(st["fetched"] >= 1, "a block may fetch before it changes a table", st)
+    log = log_text(s)
+    c("every (" in log and "this block always fails" in log and ".zepto:" in log, "a failure is logged with the place", log[-500:])
+    s.restart()
+    c(s.get("/stats").json()["ticks"] >= st["ticks"], "the rows of the blocks were stored")
+    s.close()
 
     code, out, _ = run(zepto, "test", src=PROGRAM)
     c(code == 0 and "1 test, 0 failed" in out, "zepto test does not run the blocks", out)
@@ -104,8 +102,8 @@ def main():
     with tempfile.TemporaryDirectory() as d:   # a program of several files keeps its blocks
         open(os.path.join(d, "jobs.zepto"), "w").write("every 1 {\n    print(1)\n}\n")
         open(os.path.join(d, "main.zepto"), "w").write('fn main() {\n    serve(port=8000, data="d")\n}\n')
-        r = subprocess.run([zepto, "emit", d], capture_output=True, text=True, timeout=300)
-        c(r.returncode == 0 and "everyJob{" in r.stdout, "every in another file of a folder", r.stderr[-300:])
+        at = ir.emit(zepto, d).everys()
+        c(at == ["jobs.zepto:1"], "every in another file of a folder", at)
 
     code, out, text = run(zepto, "fmt", src="every   60*60   {\n  print(1)\n}\nfn main() {\n}\n")
     c(code == 0 and text.startswith("every 60 * 60 {\n    print(1)\n}\n"), "zepto fmt writes every in the standard style", text)

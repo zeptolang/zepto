@@ -1,0 +1,19 @@
+# reviewer: recursion that allocates on every level, until the stack overflows
+fn g(n: int) -> str {
+    if n == 0 { return "" }
+    let s = str(n)
+    return g(n - 1) + s[:1]
+}
+
+fn h(n: int, xs: [int]) -> int {
+    if n == 0 { return len(xs) }
+    return h(n - 1, [n, n]) + xs[0]
+}
+
+route GET "/g/{n}" (n: int) -> int { return len(g(n)) }
+route GET "/h/{n}" (n: int) -> int { return h(n, [1]) }
+route POST "/w/{n}" (n: int) -> int { return len(g(n)) }
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1])
+}

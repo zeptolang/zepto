@@ -1,0 +1,9 @@
+fn main() {
+    try {
+        f()
+    }
+    catch e {
+        print(e)
+    }
+    try { g() } catch { }
+}

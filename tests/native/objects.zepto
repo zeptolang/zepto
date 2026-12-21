@@ -1,0 +1,114 @@
+# Structs, enums and match, function values, maps and sets: the third stage of the native backend.
+enum Shape {
+    Circle(r: float)
+    Rect(w: float, h: float)
+    Empty
+
+    fn area(self) -> float {
+        return match self {
+            Circle(r) => 3.0 * r * r
+            Rect(w, h) => w * h
+            Empty => 0.0
+        }
+    }
+}
+
+struct Point { x: int, y: int = 0, tags: [str] = [] }
+
+struct Counter {
+    n: int = 0
+    name: str = "c"
+
+    fn bump(self, by: int = 1) -> int {
+        self.n += by
+        return self.n
+    }
+
+    fn str(self) -> str {
+        return f"<{self.name}:{self.n}>"
+    }
+}
+
+fn apply(f: fn(int) -> int, x: int) -> int {
+    return f(x)
+}
+
+fn make_adder(k: int) -> fn(int) -> int {
+    return x => x + k
+}
+
+fn classify(n: int) -> str {
+    return match n {
+        0 => "zero"
+        1 | 2 | 3 => "small"
+        x if x < 0 => "negative"
+        _ => "big"
+    }
+}
+
+fn main() {
+    let shapes = [Circle(1.0), Rect(2.0, 3.0), Empty, Shape.Circle(0.5)]
+    for s in shapes { print(s, s.area()) }
+    print(shapes[0] == Circle(1.0), shapes[2] == Empty, shapes[1] != Rect(2.0, 3.0), shapes)
+    let p = Point(1, 2)
+    let q = p
+    q.x = 10
+    q.tags.append("moved")
+    let r = p.copy()
+    r.y = 99
+    print(p, q, r, p == q, p == r, p.x + p.y, Point(5))
+    let c = Counter()
+    print(c.bump(), c.bump(5), c, [c], str(c), f"{c}")
+    let total = 0
+    let add = (v: int) => {
+        total += v
+        return total
+    }
+    print(add(5), add(7), total, apply(add, 1), apply(x => x * x, 9), make_adder(3)(4))
+    fn fact(n: int) -> int {
+        if n <= 1 { return 1 }
+        return n * fact(n - 1)
+    }
+    print(fact(10), classify(0), classify(2), classify(-5), classify(100))
+    let words = ["pear", "fig", "banana", "kiwi", "apple"]
+    words.sort(key=w => (len(w), w))
+    print(words, sorted(words, key=w => w[-1], reverse=true), min(words, key=w => len(w)), max(words, key=w => w[1]))
+    print(map(w => w.upper(), words), filter(w => len(w) > 4, words), max([], key=x => x, default=0))
+    let ages: {str: int} = {"ann": 31, "bob": 25}
+    ages["cy"] = 40
+    ages["ann"] += 1
+    print(ages, len(ages), ages["bob"], ages.get("zed"), ages.get("cy"), ages.get("zed", -1), "bob" in ages, "x" not in ages)
+    for name in ages { total += len(name) }
+    for name, age in ages.items() { total += age }
+    print(total, ages.keys(), ages.values(), ages.items(), ages.pop("bob"), ages, sorted(ages.keys()))
+    let seen = {3, 1, 2}
+    seen.add(5)
+    seen.add(1)
+    seen.discard(9)
+    print(seen, 2 in seen, len(seen), seen | {9}, seen & {1, 5, 7}, seen - {1}, seen ^ {1, 100}, set([1, 1, 2]), set(), {x % 3 for x in range(10)})
+    let counts: {str: int} = {}
+    for w in "the quick brown the lazy the end".split() { counts[w] = counts.get(w, 0) + 1 }
+    let grid = {(x, y): x * y for x in range(2) for y in range(2)}
+    print(counts, grid, grid[(1, 1)], {k: v for k, v in counts.items() if v > 1}, counts == counts.copy())
+    let opt: Point? = none
+    let pick = match opt {
+        none => "no point"
+        pt => f"point {pt.x}"
+    }
+    let pair = (1, "one")
+    let what = match pair {
+        (1, s) => "first " + s
+        (_, _) => "other"
+    }
+    print(pick, what, match shapes[1] { Rect(w, _) if w > 1.0 => "wide", _ => "narrow" })
+    try {
+        print(ages["nobody"])
+    } catch e {
+        print("error:", e)
+    }
+    try {
+        for k in counts { counts[k + "!"] = 1 }
+    } catch e {
+        print("error:", e)
+    }
+}

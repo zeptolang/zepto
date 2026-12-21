@@ -1,0 +1,10 @@
+# The methods of sets that become calls of the runtime by their names.
+fn main() {
+    let a = {1, 2, 3}
+    let b = {2, 3, 4}
+    print(a.union(b), a.intersection(b), a.difference(b), a.issubset(b), {2}.issubset(a), a.issuperset({1}))
+    let c = a.copy()
+    c.update([7])
+    c.discard(1)
+    print(c, a ^ b, a & b, a - b, a | b)
+}

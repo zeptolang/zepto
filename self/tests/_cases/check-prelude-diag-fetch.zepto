@@ -1,0 +1,7 @@
+# A program's own Response with fetch triggers a diagnostic in a later prelude file (F1).
+struct Response { code: int }
+
+fn main() {
+    let r = fetch("http://example.com")
+    print(r.code)
+}

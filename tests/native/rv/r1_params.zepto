@@ -1,0 +1,27 @@
+# reviewer: route parameters of every kind and rules on them
+type Level = str("low" | "mid" | "high")
+
+route GET "/i/{a}/{b}" (a: int, b: int(-5..5), k: int = 3, f: float(0.0..1.0) = 0.5, on: bool = false) -> [str] {
+    return [str(a // (b + 10)), str(a % 7), str(k * a), f"{f:.3f}", str(on)]
+}
+
+route GET "/s/{w}" (w: str(1..6), lvl: Level = "low", d: str(date)?, t: str(datetime)?, opt: str?) -> {str: str} {
+    return {"w": w.upper(), "lvl": lvl, "d": d ?? "-", "t": t ?? "-", "opt": opt ?? "none", "n": str(len(w))}
+}
+
+route GET "/f" (x: float, y: float = 2.0) -> float {
+    return x / y
+}
+
+route GET "/m/{x}" (x: str) -> str { return "str " + x }
+route GET "/m/fixed" () -> str { return "fixed" }
+route POST "/m/{x}" (x: int) -> int { return x + 1 }
+route DELETE "/m/{x}" (x: int(1..)) -> 204 str { return "" }
+
+route GET "/q" (req: Request, a: str = "z") -> [str?] {
+    return [req.query.get("a"), req.query.get("b"), a, req.url, req.path]
+}
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1])
+}

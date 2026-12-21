@@ -1,0 +1,40 @@
+# exit(...) ends a block like fail(...): no return is needed after it (review of a03fcf2).
+fn a(x: int) -> int {
+    if x > 0 { return x }
+    exit(1)
+}
+
+fn b() -> int {
+    let n: int = exit(2)
+}
+
+fn c() -> int {
+    let n = 0
+    n = exit(3)
+}
+
+fn d(x: int) -> str {
+    let s = if x > 0 { "yes" } else { exit(4) }
+    return s
+}
+
+fn e(m: {str: int}) -> int {
+    return m.get("k") ?? exit(5)
+}
+
+fn main() {
+    print(a(1), b(), c(), d(1), e({"k": 1}), f2(), g2([1]))
+}
+
+fn f2() -> int {
+    let n = 0
+    n = fail("no")
+}
+
+fn g2(xs: [int]) -> [int] {
+    let y = 0
+    let f = (x: int) => {
+        if x > 0 { x } else { y = fail("no") }
+    }
+    return [f(x) for x in xs]
+}

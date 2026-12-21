@@ -247,9 +247,6 @@ func nativeLower(p *Program) *native.Module {
 	if p.usesTables || len(p.Migrates) > 0 || len(p.Drops) > 0 || p.tables() {
 		unsupported("tables")
 	}
-	if len(p.Everys) > 0 {
-		unsupported("`every`")
-	}
 	if len(p.Imports) > 0 {
 		unsupported("`import go`")
 	}
@@ -334,6 +331,8 @@ func nativeLower(p *Program) *native.Module {
 	}
 	routes := g.routes()
 	g.m.DataSym["routes"] = g.m.DataSym[routes] // what serve() passes to web_serve
+	everys := g.everys()
+	g.m.DataSym["everys"] = g.m.DataSym[everys]
 	for len(g.later) > 0 {
 		f := g.later[0]
 		g.later = g.later[1:]
@@ -361,6 +360,13 @@ func callsBuiltin(p *Program, name string) bool {
 	visitMethods(p, func(f *FnDecl) { look(f.Body) })
 	for _, l := range p.Lets {
 		look(l.X)
+	}
+	for _, r := range p.Routes {
+		look(r.Body)
+	}
+	for _, d := range p.Everys {
+		look(d.X)
+		look(d.Body)
 	}
 	for _, s := range p.Structs {
 		for _, f := range s.Fields {
@@ -1415,12 +1421,30 @@ func (g *ngen) callExpr(e *Call) nval {
 		x := g.expr(e.argv[0])
 		return g.unword(g.rt("json_parse", tyInt, x.r, g.desc(t)), t)
 	}
-	if id != nil && id.Sym == nil && id.Name == "serve" { // serve_(port, data, max_body, host) and the routes
+	if id != nil && id.Sym == nil && id.Name == "serve" { // serve_(port, data, max_body, host) and the routes + everys
 		a := g.operands(e.argv...)
-		i := native.NewIns(native.OpAddr)
-		i.Dst, i.Sym = g.f.NewReg(native.I), "routes"
-		g.emit(i)
-		g.rt("web_serve", nil, a[0].r, a[1].r, a[2].r, a[3].r, i.Dst)
+		ir := native.NewIns(native.OpAddr)
+		ir.Dst, ir.Sym = g.f.NewReg(native.I), "routes"
+		g.emit(ir)
+		ie := native.NewIns(native.OpAddr)
+		ie.Dst, ie.Sym = g.f.NewReg(native.I), "everys"
+		g.emit(ie)
+		g.rt("web_serve", nil, a[0].r, a[1].r, a[2].r, a[3].r, ir.Dst, ie.Dst)
+		return nval{native.NoReg, tyVoid}
+	}
+	if id != nil && id.Sym == nil && id.Name == "send" {
+		data := g.expr(e.argv[0])
+		dt := prune(e.argv[0].Type())
+		dataReg := data.r
+		if dt.K != kStr && dt.K != kHtml {
+			dataReg = g.rt("json_write", tyStr, g.desc(dt), g.word(data), g.konst(0))
+		} else if g.isVar[dataReg] {
+			tmp := g.f.NewReg(native.I)
+			g.mov(tmp, dataReg)
+			dataReg = tmp
+		}
+		ev := g.expr(e.argv[1])
+		g.rt("send_", nil, dataReg, ev.r)
 		return nval{native.NoReg, tyVoid}
 	}
 	if id != nil && id.Sym == nil && id.Name == "to_json" {

@@ -7,6 +7,21 @@
 #include "rt.h"
 #include "strings.h"
 #include "sys.h"
+#include "wait.h"
+
+#if defined(__SANITIZE_ADDRESS__)
+#define RT_ASAN 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define RT_ASAN 1
+#endif
+#endif
+#ifdef RT_ASAN
+void __sanitizer_start_switch_fiber(void **fake_stack_save, const void *bottom, size_t size);
+void __sanitizer_finish_switch_fiber(void *fake_stack_save, const void **bottom_old, size_t *size_old);
+void __asan_unpoison_memory_region(void const volatile *addr, size_t size);
+void __asan_handle_no_return(void);
+#endif
 
 void *map_new(Desc *kd, i64 kkind, i64 vkind);
 void map_set(void *m, u64 k, u64 v);
@@ -17,6 +32,8 @@ u64 map_val(void *m, i64 j);
 i64 strEq(Str *a, Str *b);
 i64 strCmp(Str *a, Str *b);
 Str *showInt(i64 v);
+Str *showFloat(f64 f);
+Str *formatFloat(f64 f, i64 fmt, i64 prec);
 Str *rt_http_date(void);
 Str *rt_errno_text(i64 e);
 void flushOut(void);
@@ -33,9 +50,22 @@ typedef struct TryFrame {
 } TryFrame;
 __attribute__((returns_twice)) Str *rt_try_enter(TryFrame *f);
 void rt_try_leave(TryFrame *f);
-extern TryFrame *rt_route_frame; // core.c: fail() keeps the trace of an error that ends a route
+_Noreturn void rt_unwind(TryFrame *f, Str *msg);
+extern TryFrame *rt_try_top, *rt_route_frame; // core.c: fail() keeps the trace of an error that ends a route
 extern Str *rt_route_trace;
+extern u64 *rt_trace_stop;
 extern i64 rt_fail_status, rt_caught_status, rt_fail_has, rt_caught_has;
+
+// --- table / journal hooks (table.h; zero by default when tables are not linked) ---
+
+void (*rt_data_open)(Str *dir);
+void (*rt_data_close)(void);
+i64 (*rt_tx_commit)(void);
+void (*rt_tx_undo)(void);
+i64 (*rt_data_sync)(void);
+bool (*rt_data_lost)(i64 no);
+i64 (*rt_data_losses)(void);
+i64 (*rt_tables_changing)(void);
 
 // --- system calls ---
 
@@ -43,17 +73,25 @@ extern i64 rt_fail_status, rt_caught_status, rt_fail_has, rt_caught_has;
 enum { EAGAIN_L = 11, EAGAIN_D = 35, EINTR_ = 4 };
 static bool again(i64 r) { return r == -(L ? EAGAIN_L : EAGAIN_D); }
 
+typedef struct EpollEvent {
+    u32 events;
+    u64 data;
+} EpollEvent;
+
 static i64 sc(i64 ln, i64 dn, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) { return sys_call(ln, dn, a, b, c, d, e, f); }
 static void sclose(i64 fd) { sc(57, 6, fd, 0, 0, 0, 0, 0); }
 static void nonblock(i64 fd) { L ? sc(25, 0, fd, 4, 0x800, 0, 0, 0) : sc(0, 92, fd, 4, 4, 0, 0, 0); }
 
-// --- the routes the compiler gives ---
+// --- the routes and everys the compiler gives ---
+
+enum { ROUTE_READS = 1, ROUTE_EVENTS = 2 };
 
 typedef struct Req Req;
 typedef struct Answer {
     i64 status;
     Str *kind, *body;
     void *headers; // {str: str} or 0
+    i64 wait;      // journal line from tx_commit
 } Answer;
 typedef Answer *(*Bind)(Req *);
 
@@ -61,12 +99,22 @@ typedef Answer *(*Bind)(Req *);
 typedef struct RouteDef {
     Str *method, *path;
     Bind bind;
-    i64 reads; // changes nothing that others see: its memory is that of the request (gc.c)
+    i64 reads; // ROUTE_READS: uses request arena; ROUTE_EVENTS: `-> Events`
 } RouteDef;
 typedef struct Routes {
     i64 n;
     RouteDef r[];
 } Routes;
+
+typedef struct EveryDef {
+    Str *at;
+    f64 (*period)(void);
+    void (*run)(void);
+} EveryDef;
+typedef struct Everys {
+    i64 n;
+    EveryDef e[];
+} Everys;
 
 typedef struct Route {
     RouteDef *d;
@@ -607,67 +655,40 @@ static Route *find_route(Req *q, List **allow) {
     return best;
 }
 
-// --- running a route (attempt in runtime/web.go) ---
+// --- connections, response queue, coroutines, every, events ---
 
-extern u64 *rt_trace_stop; // core.c: where the trace of a route ends, below the frames of the server
-bool rt_in_route; // runtime/web.go's inRoutes: true while a route runs (checked by files.c)
-
-extern u64 rt_stack_limit; // core.c
-extern i64 rt_stack_overflows;
-
-// After an overflow unwound a route, the pages of the stack below this frame go back to the system
-// (MADV_DONTNEED): the next request starts with a small resident stack again.
-static void release_stack(void) {
-    u64 lo = (rt_stack_limit + 16383) & ~(u64)16383, hi = ((u64)__builtin_frame_address(0) - (64 << 10)) & ~(u64)16383;
-    if (rt_stack_limit && hi > lo) sc(233, 75, (i64)lo, (i64)(hi - lo), 4, 0, 0, 0);
-}
-
-static Answer *attempt(Route *r, Req *q) {
-    volatile Answer *a = 0;
-    i64 overflows = rt_stack_overflows;
-    TryFrame f;
-    TryFrame *saved = rt_route_frame;
-    rt_route_frame = &f;
-    rt_trace_stop = __builtin_frame_address(0);
-    rt_route_trace = 0;
-    rt_fail_status = 0;
-    Str *msg = rt_try_enter(&f);
-    if (!msg) {
-        Answer *got = r->d->bind(q);
-        if (got->status < 200 || got->status > 599) {
-            q->inside = true;
-            failf("the status of an answer must be from 200 to 599, not %d", got->status);
-        }
-        a = got;
-        rt_try_leave(&f);
-        rt_route_frame = saved;
-        return (Answer *)a;
-    }
-    rt_route_frame = saved;
-    if (rt_stack_overflows != overflows) release_stack();
-    if (rt_caught_has) return json_error(rt_caught_status, msg);
-    if (!q->inside) { // a parameter could not be read
-        if (msg->len >= 6 && memcmp(msg->p, "JSON: ", 6) == 0) msg = str_new(msg->p + 6, msg->len - 6);
-        if (msg->len >= 1 && msg->p[0] == '.') msg = str_new(msg->p + 1, msg->len - 1);
-        return json_error(400, msg);
-    }
-    Str *line = rt_sprintf("%s %s: %s\n", q->method, q->path, msg);
-    rt_write_all(2, line->p, line->len);
-    if (rt_route_trace) rt_write_all(2, rt_route_trace->p, rt_route_trace->len);
-    return json_error(500, S("internal error"));
-}
-
-// --- connections ---
+typedef struct Coro Coro;
+typedef struct RespQ RespQ;
+typedef struct EveryState EveryState;
 
 enum { MAX_HEADER = (1 << 20) + 4096, CHUNK_OUT = 2048 };
+enum { CORO_STACK_SIZE = 4 << 20, CORO_GUARD = 1 << 16, CORO_RESERVE = 1 << 20, CORO_KEEP = 64 << 10, CORO_POOL_MAX = 64 };
+enum { TAG_LISTEN = 1, TAG_WAIT = 2, TAG_SIG = 3 };
+enum { CORO_ROUTE = 0, CORO_EVERY = 1 };
+
+struct RespQ {
+    RespQ *next;
+    bool is_raw;
+    Answer *a;
+    i64 wait;
+    i64 arena;
+    bool head, http10, keep10;
+    Str *raw;
+    bool close, waitclose, waits;
+};
 
 typedef struct Conn {
     i64 fd;
+    i64 idx;     // index in conns[] (-1 when closed)
+    u64 gen;     // monotonic connection generation ID
+    bool closed; // true after conn_close_ptr
+    bool poll_r, poll_w;
     Buf in;      // bytes read and not yet used
     i64 at;      // where the next request starts in in
     Buf out;     // to be written
     i64 sent;    // of out
-    bool closing; // close once out is written
+    bool closing;   // close once out is written (and qhead is empty)
+    bool stop_read; // a queued response will close: parse/read no more requests
     bool eof;    // the client will send nothing more
     i64 deadline; // seconds: of the request that is being read, or of idleness
     bool reading; // a request has begun
@@ -687,13 +708,112 @@ typedef struct Conn {
     bool hold;   // the answer waits until they are
     bool waitclose; // closeWriteAndWait of net/http: the writing side is shut, the socket closed 500 ms later
     i64 linger;  // the time in ms to close it, while it waits so (unread, out of the loop of events)
+    bool pending_work; // deferred pipelined work to kick on next loop turn
+    Coro *active; // active/suspended route coroutine for this connection, or 0
+    RespQ *qhead, *qtail; // per-connection FIFO response queue for data_sync
 } Conn;
+
+typedef struct WaitSlot {
+    Coro *coro;
+    i64 fd;
+    i64 added; // Linux: 0/1; macOS: WAIT_READ | WAIT_WRITE bitmask
+    bool active;
+} WaitSlot;
+
+struct EveryState {
+    EveryDef *d;
+    i64 period_ns;
+    i64 next_ns;
+    i64 started_ns;
+    Coro *active;
+};
+
+struct Coro {
+    Coro *prev, *next;
+    u8 *stack;
+    RtStack gc_stack;
+#ifdef RT_ASAN
+    void *asan_fake;
+#endif
+    // Per-route saved runtime globals (per wait.h contract):
+    TryFrame *try_top;
+    TryFrame *route_frame;
+    Str *route_trace;
+    u64 *trace_stop;
+    i64 fail_status, fail_has, caught_status, caught_has;
+    u64 stack_limit;
+    u8 *stack_lo, *stack_hi;
+    i64 arena;
+    bool arena_on;
+    bool in_route;
+    // Target:
+    i64 kind; // CORO_ROUTE or CORO_EVERY
+    bool done;
+    bool suspended; // true if this coroutine ever yielded
+    // Route fields:
+    Conn *conn;
+    u64 conn_gen;
+    Route *route;
+    Req *req;
+    bool req_close, req_waits;
+    bool req_head, req_http10, req_keep10;
+    bool is_events;
+    bool stream_begun;
+    bool stream_ended;
+    bool stream_500;
+    bool write_err;
+    bool client_gone;
+    // Every fields:
+    EveryState *every;
+    // Wait state:
+    bool waiting;
+    bool wait_sync;
+    bool wait_write;
+    bool wake_now;
+    bool cancel_now;
+    Str *cancel_why;
+    i64 wait_res;
+    FdWait *wait_w;
+    i64 wait_n, wait_nu;
+    i64 until_ns;
+    i64 sync_seq;
+    bool sync_lost;
+    WaitSlot slots[WAIT_MAX];
+};
+
+typedef struct LoopSaved {
+    TryFrame *try_top, *route_frame;
+    Str *route_trace;
+    u64 *trace_stop;
+    i64 fail_status, fail_has, caught_status, caught_has;
+    u64 stack_limit;
+    u8 *stack_lo, *stack_hi;
+    i64 arena;
+    bool arena_on, in_route;
+} LoopSaved;
+
+bool rt_in_route; // runtime/web.go's inRoutes: true while a route runs (checked by files.c)
 
 static Conn **conns;
 static i64 nconns, capconns;
-static i64 listen_fd = -1, poll_fd, sig_fd = -1;
+static u64 conn_gen_seq;
+static i64 listen_fd = -1, poll_fd = -1, sig_fd = -1;
 static i64 max_body;
-static bool shutting;
+static bool shutting, stop_expired;
+static i64 last_synced;
+static EveryState *everys_st;
+static i64 neverys;
+static u8 *stack_pool[CORO_POOL_MAX];
+static i64 pool_n;
+static RtStack main_gc_stack;
+static LoopSaved loop_saved;
+static Coro *coro_all, *coro_cur;
+static i64 ncoros;
+#ifdef RT_ASAN
+static const void *main_asan_bottom;
+static size_t main_asan_size;
+static void *main_asan_fake;
+#endif
 
 i64 now_ms_(void);
 
@@ -702,31 +822,618 @@ static i64 now_s(void) {
     return now_();
 }
 
+static bool conn_alive(Conn *c, u64 gen) { return c && !c->closed && c->gen == gen; }
+
 // a struct kevent of macOS: ident, filter | flags << 16, data, udata
-static void kev(i64 *e, i64 fd, i64 filter, i64 flags) {
-    e[0] = fd, e[1] = (i64)((u64)(u16)filter | (u64)flags << 16), e[2] = 0, e[3] = 0;
+static void kev_u(i64 *e, i64 fd, i64 filter, i64 flags, u64 udata) {
+    e[0] = fd, e[1] = (i64)((u64)(u16)filter | (u64)flags << 16), e[2] = 0, e[3] = (i64)udata;
 }
 
-// Watches a connection for reading, and for writing too if write.
-static void poll_add(i64 fd, bool write, bool add) {
+static void kev(i64 *e, i64 fd, i64 filter, i64 flags) { kev_u(e, fd, filter, flags, 0); }
+
+// Watches a connection for reading and/or writing.
+static void poll_conn(Conn *c, bool read, bool write, bool add) {
+    if (c->closed || c->fd < 0) return;
+    if (!add && c->poll_r == read && c->poll_w == write) return;
+    c->poll_r = read, c->poll_w = write;
     if (L) {
-        u64 ev[2] = {(u64)(1 | 0x2000 | (write ? 4 : 0)), (u64)fd};
-        sc(21, 0, poll_fd, add ? 1 : 3, fd, (i64)ev, 0, 0);
+        EpollEvent ev = {(u32)((read ? (1 | 0x2000) : 0) | (write ? 4 : 0)), (u64)c};
+        sc(21, 0, poll_fd, add ? 1 : 3, c->fd, (i64)&ev, 0, 0);
     } else {
         i64 e[8];
-        kev(e, fd, -1, 1);                      // EVFILT_READ, EV_ADD
-        kev(e + 4, fd, -2, write ? 1 | 4 : 1 | 8); // EVFILT_WRITE, EV_ADD and EV_ENABLE or EV_DISABLE
+        kev_u(e, c->fd, -1, read ? (1 | 4) : (1 | 8), (u64)c);      // EVFILT_READ, EV_ADD + ENABLE/DISABLE
+        kev_u(e + 4, c->fd, -2, write ? (1 | 4) : (1 | 8), (u64)c); // EVFILT_WRITE, EV_ADD + ENABLE/DISABLE
         sc(0, 363, poll_fd, (i64)e, 2, 0, 0, 0);
     }
 }
 
-static void conn_close(i64 i) {
-    Conn *c = conns[i];
-    sclose(c->fd);
-    conns[i] = conns[--nconns];
+static void conn_close_ptr(Conn *c) {
+    if (!c || c->closed) return;
+    c->closed = true;
+    for (RespQ *q = c->qhead; q; q = q->next)
+        if (!q->is_raw && q->arena >= 0) rt_arena_end(q->arena);
+    c->qhead = c->qtail = 0;
+    if (c->active) {
+        if (c->active->is_events) c->active->write_err = true, c->active->client_gone = true, c->active->wake_now = true;
+        c->active = 0;
+    }
+    if (c->fd >= 0) {
+        sclose(c->fd);
+        c->fd = -1;
+    }
+    i64 i = c->idx;
+    if (i >= 0 && i < nconns && conns[i] == c) {
+        conns[i] = conns[--nconns];
+        if (i < nconns) conns[i]->idx = i;
+    }
+    c->idx = -1;
 }
 
 static void out_add(Conn *c, Str *s) { buf_add(&c->out, s->p, s->len); }
+
+static void queue_raw(Conn *c, Str *s, bool close, bool waitclose) {
+    if (!c->qhead) {
+        bool was = rt_arena_on;
+        rt_arena_on = false;
+        out_add(c, s);
+        rt_arena_on = was;
+        if (waitclose) c->waitclose = true;
+        if (close) c->closing = true;
+        return;
+    }
+    bool was = rt_arena_on;
+    rt_arena_on = false;
+    RespQ *item = rt_alloc(sizeof(RespQ), SCAN);
+    item->is_raw = true;
+    item->raw = s;
+    item->arena = -1;
+    item->close = close;
+    item->waitclose = waitclose;
+    if (c->qtail) c->qtail->next = item;
+    else c->qhead = item;
+    c->qtail = item;
+    if (close) c->stop_read = true;
+    rt_arena_on = was;
+}
+
+static void queue_answer(Conn *c, Answer *a, i64 wait, i64 arena, bool head, bool http10, bool keep10, bool close, bool waitclose, bool waits) {
+    bool was = rt_arena_on;
+    rt_arena_on = false;
+    RespQ *item = rt_alloc(sizeof(RespQ), SCAN);
+    item->is_raw = false;
+    item->a = a;
+    item->wait = wait;
+    item->arena = arena;
+    item->head = head;
+    item->http10 = http10;
+    item->keep10 = keep10;
+    item->close = close;
+    item->waitclose = waitclose;
+    item->waits = waits;
+    if (c->qtail) c->qtail->next = item;
+    else c->qhead = item;
+    c->qtail = item;
+    if (close || (http10 && !keep10)) c->stop_read = true;
+    rt_arena_on = was;
+}
+
+static u8 *stack_take(void) {
+    if (pool_n > 0) return stack_pool[--pool_n];
+    u8 *s = sys_mmap(CORO_STACK_SIZE);
+    if (!s) failc("out of memory");
+    sc(226, 74, (i64)s, CORO_GUARD, 0, 0, 0, 0); // mprotect(PROT_NONE) guard
+    return s;
+}
+
+static void stack_give(u8 *s) {
+    if (!s) return;
+#ifdef RT_ASAN
+    __asan_unpoison_memory_region(s + CORO_GUARD, CORO_STACK_SIZE - CORO_GUARD);
+#endif
+    if (pool_n < CORO_POOL_MAX) {
+        sc(233, 75, (i64)(s + CORO_GUARD), (i64)(CORO_STACK_SIZE - CORO_GUARD - CORO_KEEP), 4, 0, 0, 0); // MADV_DONTNEED
+        stack_pool[pool_n++] = s;
+    } else {
+        sys_munmap(s, CORO_STACK_SIZE);
+    }
+}
+
+static Answer *attempt(Coro *co, Route *r, Req *q) {
+    volatile Answer *a = 0;
+    TryFrame f;
+    TryFrame *saved = rt_route_frame;
+    rt_route_frame = &f;
+    rt_trace_stop = __builtin_frame_address(0);
+    rt_route_trace = 0;
+    rt_fail_status = 0;
+    Str *msg = rt_try_enter(&f);
+    if (!msg) {
+        Answer *got = r->d->bind(q);
+        if (!co->stream_begun && (got->status < 200 || got->status > 599)) {
+            q->inside = true;
+            failf("the status of an answer must be from 200 to 599, not %d", got->status);
+        }
+        if (rt_tx_commit) got->wait = rt_tx_commit();
+        a = got;
+        rt_try_leave(&f);
+        rt_route_frame = saved;
+        return (Answer *)a;
+    }
+    rt_route_frame = saved;
+    if (rt_tx_undo) rt_tx_undo();
+    if (co->stream_ended) {
+        if (!co->stream_begun && co->stream_500) return json_error(500, S("internal error"));
+        return 0;
+    }
+    if (co->stream_begun) {
+        Str *line = rt_sprintf("%s %s: %s\n", q->method, q->path, msg);
+        rt_write_all(2, line->p, line->len);
+        if (rt_route_trace) rt_write_all(2, rt_route_trace->p, rt_route_trace->len);
+        return 0;
+    }
+    Answer *err;
+    if (rt_caught_has) {
+        err = json_error(rt_caught_status, msg);
+    } else if (!q->inside) { // a parameter could not be read
+        if (msg->len >= 6 && memcmp(msg->p, "JSON: ", 6) == 0) msg = str_new(msg->p + 6, msg->len - 6);
+        if (msg->len >= 1 && msg->p[0] == '.') msg = str_new(msg->p + 1, msg->len - 1);
+        err = json_error(400, msg);
+    } else {
+        Str *line = rt_sprintf("%s %s: %s\n", q->method, q->path, msg);
+        rt_write_all(2, line->p, line->len);
+        if (rt_route_trace) rt_write_all(2, rt_route_trace->p, rt_route_trace->len);
+        err = json_error(500, S("internal error"));
+    }
+    if (rt_tx_commit) err->wait = rt_tx_commit();
+    return err;
+}
+
+static void coro_enter(Coro *co) {
+    loop_saved.try_top = rt_try_top;
+    loop_saved.route_frame = rt_route_frame;
+    loop_saved.route_trace = rt_route_trace;
+    loop_saved.trace_stop = rt_trace_stop;
+    loop_saved.fail_status = rt_fail_status;
+    loop_saved.fail_has = rt_fail_has;
+    loop_saved.caught_status = rt_caught_status;
+    loop_saved.caught_has = rt_caught_has;
+    loop_saved.stack_limit = rt_stack_limit;
+    loop_saved.stack_lo = rt_stack_lo;
+    loop_saved.stack_hi = rt_stack_hi;
+    loop_saved.arena = rt_arena_cur;
+    loop_saved.arena_on = rt_arena_on;
+    loop_saved.in_route = rt_in_route;
+
+    rt_try_top = co->try_top;
+    rt_route_frame = co->route_frame;
+    rt_route_trace = co->route_trace;
+    rt_trace_stop = co->trace_stop;
+    rt_fail_status = co->fail_status;
+    rt_fail_has = co->fail_has;
+    rt_caught_status = co->caught_status;
+    rt_caught_has = co->caught_has;
+    rt_stack_limit = co->stack_limit;
+    rt_stack_lo = co->stack_lo;
+    rt_stack_hi = co->stack_hi;
+    rt_arena_cur = co->arena;
+    rt_arena_on = co->arena_on;
+    rt_in_route = co->in_route;
+
+    coro_cur = co;
+    void *to_sp = co->gc_stack.saved_sp;
+    co->gc_stack.saved_sp = 0;
+    rt_gc_set_stack(co->gc_stack.hi);
+#ifdef RT_ASAN
+    __sanitizer_start_switch_fiber(&main_asan_fake, co->stack + CORO_GUARD, CORO_STACK_SIZE - CORO_GUARD);
+#endif
+    rt_coro_switch(&main_gc_stack.saved_sp, to_sp);
+#ifdef RT_ASAN
+    __sanitizer_finish_switch_fiber(main_asan_fake, 0, 0);
+#endif
+
+    coro_cur = 0;
+    main_gc_stack.saved_sp = 0;
+    rt_gc_set_stack(main_gc_stack.hi);
+
+    rt_try_top = loop_saved.try_top;
+    rt_route_frame = loop_saved.route_frame;
+    rt_route_trace = loop_saved.route_trace;
+    rt_trace_stop = loop_saved.trace_stop;
+    rt_fail_status = loop_saved.fail_status;
+    rt_fail_has = loop_saved.fail_has;
+    rt_caught_status = loop_saved.caught_status;
+    rt_caught_has = loop_saved.caught_has;
+    rt_stack_limit = loop_saved.stack_limit;
+    rt_stack_lo = loop_saved.stack_lo;
+    rt_stack_hi = loop_saved.stack_hi;
+    rt_arena_cur = loop_saved.arena;
+    rt_arena_on = loop_saved.arena_on;
+    rt_in_route = loop_saved.in_route;
+}
+
+static void coro_yield(Coro *co) {
+    co->suspended = true;
+    co->try_top = rt_try_top;
+    co->route_frame = rt_route_frame;
+    co->route_trace = rt_route_trace;
+    co->trace_stop = rt_trace_stop;
+    co->fail_status = rt_fail_status;
+    co->fail_has = rt_fail_has;
+    co->caught_status = rt_caught_status;
+    co->caught_has = rt_caught_has;
+    co->stack_limit = rt_stack_limit;
+    co->stack_lo = rt_stack_lo;
+    co->stack_hi = rt_stack_hi;
+    co->arena = rt_arena_cur;
+    co->arena_on = rt_arena_on;
+    co->in_route = rt_in_route;
+
+    void *to_sp = main_gc_stack.saved_sp;
+    main_gc_stack.saved_sp = 0;
+    rt_gc_set_stack(main_gc_stack.hi);
+#ifdef RT_ASAN
+    __sanitizer_start_switch_fiber(&co->asan_fake, main_asan_bottom, main_asan_size);
+#endif
+    rt_coro_switch(&co->gc_stack.saved_sp, to_sp);
+#ifdef RT_ASAN
+    __sanitizer_finish_switch_fiber(co->asan_fake, 0, 0);
+#endif
+}
+
+static void coro_reap(Coro *co) {
+    if (co->prev) co->prev->next = co->next;
+    else if (coro_all == co) coro_all = co->next;
+    if (co->next) co->next->prev = co->prev;
+    co->prev = co->next = 0;
+    ncoros--;
+    stack_give(co->stack);
+    co->stack = 0;
+    if (co->kind == CORO_ROUTE) {
+        if (conn_alive(co->conn, co->conn_gen) && co->conn->active == co) co->conn->active = 0;
+    } else if (co->kind == CORO_EVERY && co->every) {
+        co->every->active = 0;
+        co->every->next_ns = co->every->started_ns + co->every->period_ns;
+    }
+}
+
+// --- rt_wait_loop (wait.h) ---
+
+static i64 wait_reg(WaitSlot *ws, i64 fd, i64 want) {
+    ws->fd = fd;
+    ws->added = 0;
+    ws->active = false;
+    if (L) {
+        EpollEvent ev = {(u32)((want & WAIT_READ ? 1 : 0) | (want & WAIT_WRITE ? 4 : 0)), (u64)ws | TAG_WAIT};
+        i64 r = sc(21, 0, poll_fd, 1, fd, (i64)&ev, 0, 0); // EPOLL_CTL_ADD
+        if (r < 0) return r;
+        ws->added = 1;
+        ws->active = true;
+        return 0;
+    }
+    i64 e[4];
+    if (want & WAIT_READ) {
+        kev_u(e, fd, -1, 1, (u64)ws | TAG_WAIT);
+        i64 r = sc(0, 363, poll_fd, (i64)e, 1, 0, 0, 0);
+        if (r < 0) return r;
+        ws->added |= WAIT_READ;
+    }
+    if (want & WAIT_WRITE) {
+        kev_u(e, fd, -2, 1, (u64)ws | TAG_WAIT);
+        i64 r = sc(0, 363, poll_fd, (i64)e, 1, 0, 0, 0);
+        if (r < 0) {
+            if (ws->added & WAIT_READ) {
+                kev(e, fd, -1, 2);
+                sc(0, 363, poll_fd, (i64)e, 1, 0, 0, 0);
+                ws->added = 0;
+            }
+            return r;
+        }
+        ws->added |= WAIT_WRITE;
+    }
+    if (ws->added) ws->active = true;
+    return 0;
+}
+
+static void wait_unreg(WaitSlot *ws) {
+    if (!ws->added) {
+        ws->active = false;
+        return;
+    }
+    if (L) {
+        sc(21, 0, poll_fd, 2, ws->fd, 0, 0, 0); // EPOLL_CTL_DEL
+    } else {
+        i64 e[8], m = 0;
+        if (ws->added & WAIT_READ) kev(e + 4 * m, ws->fd, -1, 2), m++;
+        if (ws->added & WAIT_WRITE) kev(e + 4 * m, ws->fd, -2, 2), m++;
+        if (m > 0) sc(0, 363, poll_fd, (i64)e, m, 0, 0, 0);
+    }
+    ws->added = 0;
+    ws->active = false;
+}
+
+static i64 web_wait(FdWait *w, i64 n, i64 ms) {
+    Coro *co = coro_cur;
+    if (!co) return rt_wait_poll(w, n, ms);
+    if (n < 0) n = 0;
+    if (n > WAIT_MAX) n = WAIT_MAX;
+    if (ms < 0) ms = 0;
+    if (ms > 1000000000) ms = 1000000000;
+    if (co->cancel_now) {
+        rt_wait_why = co->cancel_why ? co->cancel_why : S("the service stops");
+        return -1;
+    }
+    i64 ufd[WAIT_MAX], uwant[WAIT_MAX], nu = 0;
+    for (i64 i = 0; i < n; i++) {
+        w[i].ready = 0;
+        if (w[i].fd < 0 || !w[i].want) continue;
+        i64 j = 0;
+        while (j < nu && ufd[j] != w[i].fd) j++;
+        if (j == nu) ufd[nu] = w[i].fd, uwant[nu] = w[i].want, nu++;
+        else uwant[j] |= w[i].want;
+    }
+    i64 imm = 0;
+    for (i64 i = 0; i < nu; i++) {
+        co->slots[i].coro = co;
+        i64 r = wait_reg(&co->slots[i], ufd[i], uwant[i]);
+        if (r < 0) {
+            // Regular file (EPERM) or closed/bad fd (EBADF): immediately ready (like poll)
+            for (i64 j = 0; j < n; j++)
+                if (w[j].fd == ufd[i] && w[j].want) w[j].ready = w[j].want;
+            imm++;
+        }
+    }
+    if (imm > 0) {
+        for (i64 i = 0; i < nu; i++) wait_unreg(&co->slots[i]);
+        i64 k = 0;
+        for (i64 i = 0; i < n; i++) k += w[i].ready != 0;
+        return k;
+    }
+    co->wait_w = w;
+    co->wait_n = n;
+    co->wait_nu = nu;
+    co->wait_res = 0;
+    co->until_ns = rt_now() + ms * 1000000LL;
+    co->waiting = true;
+    co->wake_now = false;
+    coro_yield(co);
+    co->waiting = false;
+    for (i64 i = 0; i < nu; i++) wait_unreg(&co->slots[i]);
+    co->wait_w = 0;
+    co->wait_n = 0;
+    co->wait_nu = 0;
+    if (co->wait_res < 0) {
+        rt_wait_why = co->cancel_why ? co->cancel_why : S("the service stops");
+        return -1;
+    }
+    i64 k = 0;
+    for (i64 i = 0; i < n; i++) k += w[i].ready != 0;
+    return k;
+}
+
+// --- `-> Events`, send(), sleep() (runtime/stream.go) ---
+
+i64 web_events_begin(Req *q) {
+    if (coro_cur) coro_cur->is_events = true;
+    return strEq(q->method, S("HEAD")) ? 1 : 0;
+}
+
+_Noreturn static void stream_end(Coro *co) {
+    co->stream_ended = true;
+    TryFrame *f = rt_route_frame;
+    rt_fail_status = rt_fail_has = rt_caught_status = rt_caught_has = 0;
+    rt_try_top = f->prev;
+#ifdef RT_ASAN
+    __asan_handle_no_return();
+#endif
+    rt_unwind(f, S("stream ended"));
+}
+
+static bool stream_alive(Coro *co) {
+    return !shutting && !co->client_gone && conn_alive(co->conn, co->conn_gen) && !co->conn->eof;
+}
+
+static bool stream_flush_nb(Conn *c) {
+    while (c->sent < c->out.n) {
+        i64 w = L ? sc(206, 0, c->fd, (i64)(c->out.p + c->sent), c->out.n - c->sent, 0x4000, 0, 0) : sys_write(c->fd, c->out.p + c->sent, c->out.n - c->sent);
+        if (w == -EINTR_) continue;
+        if (again(w)) return true;
+        if (w <= 0) return false;
+        c->sent += w;
+    }
+    c->out.n = 0, c->sent = 0;
+    if (c->out.cap > (1 << 16)) {
+        bool was = rt_arena_on;
+        rt_arena_on = false;
+        c->out = (Buf){0};
+        rt_arena_on = was;
+    }
+    return true;
+}
+
+static bool stream_flush(Coro *co) {
+    if (!stream_alive(co)) return false;
+    Conn *c = co->conn;
+    for (;;) {
+        if (!stream_flush_nb(c)) {
+            c->eof = true, co->write_err = true, co->client_gone = true;
+            if (c->poll_w) poll_conn(c, c->poll_r, false, false);
+            return false;
+        }
+        if (c->sent == c->out.n) {
+            if (c->poll_w) poll_conn(c, c->poll_r, false, false);
+            return true;
+        }
+        poll_conn(c, c->poll_r, true, false);
+        co->wait_write = true;
+        co->wait_res = 0;
+        co->until_ns = rt_now() + 30000000000LL; // 30 s WriteDeadline (runtime/stream.go)
+        co->wake_now = false;
+        coro_yield(co);
+        co->wait_write = false;
+        if (co->wait_res < 0 || !stream_alive(co)) {
+            co->write_err = true;
+            co->client_gone = true;
+            if (conn_alive(co->conn, co->conn_gen)) {
+                Conn *cc = co->conn;
+                cc->out.n = 0, cc->sent = 0;
+                cc->closing = true;
+                if (cc->poll_w) poll_conn(cc, cc->poll_r, false, false);
+            }
+            return false;
+        }
+    }
+}
+
+static bool stream_begin(Coro *co) {
+    if (co->stream_begun) return true;
+    if (shutting || co->write_err || !conn_alive(co->conn, co->conn_gen)) return false;
+    co->stream_begun = true;
+    Conn *c = co->conn;
+    bool was = rt_arena_on;
+    rt_arena_on = false;
+    Buf b = {0};
+    buf_c(&b, co->req_http10 ? "HTTP/1.0 200 OK\r\n" : "HTTP/1.1 200 OK\r\n");
+    buf_c(&b, "Cache-Control: no-store\r\n");
+    buf_c(&b, "Content-Type: text/event-stream\r\n");
+    buf_c(&b, "X-Accel-Buffering: no\r\n");
+    buf_c(&b, "X-Content-Type-Options: nosniff\r\n");
+    buf_c(&b, "Date: ");
+    buf_str(&b, rt_http_date());
+    buf_c(&b, "\r\n");
+    if (!co->req_http10) {
+        if (co->req_close) buf_c(&b, "Connection: close\r\n");
+        buf_c(&b, "Transfer-Encoding: chunked\r\n");
+    }
+    buf_c(&b, "\r\n");
+    out_add(c, buf_done(&b));
+    rt_arena_on = was;
+    return stream_flush(co);
+}
+
+static bool stream_write_chunk(Coro *co, const u8 *p, i64 n) {
+    if (!stream_alive(co)) return false;
+    if (n == 0) return true;
+    Conn *c = co->conn;
+    bool was = rt_arena_on;
+    rt_arena_on = false;
+    if (!co->req_http10) {
+        static const char hx[] = "0123456789abcdef";
+        char h[20];
+        i64 k = 0;
+        for (i64 v = n; v; v >>= 4) h[k++] = hx[v & 15];
+        while (k) buf_add(&c->out, (const u8 *)&h[--k], 1);
+        buf_c(&c->out, "\r\n");
+        buf_add(&c->out, p, n);
+        buf_c(&c->out, "\r\n");
+    } else {
+        buf_add(&c->out, p, n);
+    }
+    rt_arena_on = was;
+    return stream_flush(co);
+}
+
+static void stream_step(Coro *co, const char *what, Str *payload, i64 sleep_ns) {
+    if (rt_tables_changing && rt_tables_changing() > 0)
+        failf("`%c` cannot run in the middle of a change to a row: compute the value first", what);
+    i64 seq = rt_tx_commit ? rt_tx_commit() : 0;
+    i64 losses = rt_data_losses ? rt_data_losses() : 0;
+    if ((rt_data_sync && seq > last_synced) || (conn_alive(co->conn, co->conn_gen) && co->conn->qhead)) {
+        co->wait_sync = true;
+        co->sync_seq = seq;
+        co->sync_lost = false;
+        coro_yield(co);
+        co->wait_sync = false;
+        if (co->sync_lost) {
+            if (!co->stream_begun) co->stream_500 = true;
+            stream_end(co);
+        }
+        if (!payload && rt_data_losses && rt_data_losses() != losses) {
+            if (!co->stream_begun) co->stream_500 = true;
+            stream_end(co);
+        }
+    }
+    if (!stream_begin(co)) stream_end(co);
+    if (payload) {
+        if (!stream_write_chunk(co, payload->p, payload->len)) stream_end(co);
+        if (rt_data_losses && rt_data_losses() != losses) stream_end(co);
+        if (rt_wait(0, 0, 0) < 0 || !stream_alive(co)) stream_end(co);
+    } else {
+        i64 now = rt_now();
+        i64 end_ns = now + sleep_ns;
+        i64 hb_ns = now + 15000000000LL; // 15 s heartbeat (runtime/stream.go)
+        if (sleep_ns <= 0) {
+            if (rt_wait(0, 0, 0) < 0 || !stream_alive(co)) stream_end(co);
+        } else {
+            for (;;) {
+                if (!stream_alive(co)) stream_end(co);
+                now = rt_now();
+                if (now >= end_ns) break;
+                if (now >= hb_ns) {
+                    if (!stream_write_chunk(co, (const u8 *)":\n\n", 3)) stream_end(co);
+                    hb_ns += 15000000000LL;
+                    continue;
+                }
+                i64 target = hb_ns < end_ns ? hb_ns : end_ns;
+                i64 rem = target - now;
+                i64 ms = (rem + 999999) / 1000000;
+                if (ms < 1) ms = 1;
+                if (ms > 1000000000) ms = 1000000000;
+                if (rt_wait(0, 0, ms) < 0 || !stream_alive(co)) stream_end(co);
+            }
+        }
+    }
+    if (rt_data_losses && rt_data_losses() != losses) stream_end(co);
+}
+
+void send_(Str *data, Str *event) {
+    if (!coro_cur || !coro_cur->is_events)
+        failc("`send` works only in a route with the result `Events`");
+    for (i64 i = 0; i < event->len; i++)
+        if (event->p[i] == '\r' || event->p[i] == '\n')
+            failc("the name of an event must be one line");
+    Buf b = {0};
+    if (event->len > 0) {
+        buf_c(&b, "event: ");
+        buf_str(&b, event);
+        buf_c(&b, "\n");
+    }
+    buf_c(&b, "data: ");
+    for (i64 i = 0; i < data->len; i++) {
+        u8 c = data->p[i];
+        if (c == '\r') {
+            if (i + 1 < data->len && data->p[i + 1] == '\n') i++;
+            buf_c(&b, "\ndata: ");
+        } else if (c == '\n') {
+            buf_c(&b, "\ndata: ");
+        } else {
+            buf_add(&b, &c, 1);
+        }
+    }
+    buf_c(&b, "\n\n");
+    stream_step(coro_cur, "send", buf_done(&b), 0);
+}
+
+void sleep_(f64 seconds) {
+    if (!(seconds >= 0.0) || seconds > 1e9)
+        failf("sleep: the seconds must be 0 or more, not %s", showFloat(seconds));
+    i64 dur_ns = (i64)(seconds * 1e9);
+    if (coro_cur && coro_cur->is_events) {
+        stream_step(coro_cur, "sleep", 0, dur_ns);
+        return;
+    }
+    if (rt_in_route || coro_cur)
+        failc("`sleep` would hold up all other requests: it works only in a route with the result `Events`, and outside of services");
+    if (dur_ns <= 0) return;
+    i64 end = rt_now() + dur_ns;
+    for (;;) {
+        i64 rem = end - rt_now();
+        if (rem <= 0) break;
+        i64 ms = (rem + 999999) / 1000000;
+        if (ms < 1) ms = 1;
+        if (ms > 1000000000) ms = 1000000000;
+        if (rt_wait(0, 0, ms) < 0) fail(rt_wait_why ? rt_wait_why : S("the service stops"));
+    }
+}
 
 // Go's statusText
 static const char *status_text(i64 code) {
@@ -810,10 +1517,9 @@ static bool read_limit(Conn *c) {
 
 static void bad_request(Conn *c, i64 code, const char *why) {
     if (code == 400 && !why && read_limit(c)) code = 431;
-    if (code == 431) c->waitclose = true; // closeWriteAndWait
     Str *pub = why ? rt_sprintf("%d %c: %c", code, status_text(code), why) : rt_sprintf("%d %c", code, status_text(code));
-    out_add(c, rt_sprintf("HTTP/1.1 %s\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n%s", pub, pub));
-    c->closing = true;
+    Str *msg = rt_sprintf("HTTP/1.1 %s\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n%s", pub, pub);
+    queue_raw(c, msg, true, code == 431);
 }
 
 static bool valid_field_value(Str *v) { // httpguts.ValidHeaderFieldValue
@@ -1017,7 +1723,7 @@ static i64 parse_resp_cl(Str *s) {
 }
 
 // The answer to a request, as net/http writes it after the handler.
-static void respond(Conn *c, Req *q, Answer *a, bool close) {
+static void respond_flags(Conn *c, bool head, bool http10, bool keep10, Answer *a, bool close) {
     if (a->status < 200 || a->status > 599) a = json_error(500, S("internal error"));
     // the headers of the handler: canonical keys, sorted
     Str **keys = rt_alloc(8 * 64, SCAN), **vals = rt_alloc(8 * 64, SCAN);
@@ -1067,7 +1773,6 @@ static void respond(Conn *c, Req *q, Answer *a, bool close) {
             Str *t = vals[j - 1];
             vals[j - 1] = vals[j], vals[j] = t;
         }
-    bool head = strEq(q->method, S("HEAD"));
     bool body_ok = a->status != 204 && a->status != 304;
     i64 cl_i = -1, te_i = -1, conn_i = -1;
     bool has_date = false, has_trailer = false, typed = false, encoded = false;
@@ -1094,8 +1799,6 @@ static void respond(Conn *c, Req *q, Answer *a, bool close) {
         auto_cl = true;
     }
     bool has_cl = cl_val >= 0;
-    bool http10 = q->minor == 0;
-    bool keep10 = http10 && go_has(header(q, "Connection"), "keep-alive"); // wantsHttp10KeepAlive
     const char *extra_conn = 0;
     if (keep10 && cl_i >= 0 && vals[cl_i]->len > 0 && conn_i >= 0 && strEq(vals[conn_i], S("keep-alive")))
         close = false;
@@ -1190,6 +1893,122 @@ static void respond(Conn *c, Req *q, Answer *a, bool close) {
     out_add(c, all);
     rt_arena_on = was;
     if (close || (!head && has_cl && body_ok && cl_val != written)) c->closing = true;
+}
+
+// Entry point for every route and every-block coroutine on its own stack.
+static _Noreturn void coro_main(void *arg) {
+#ifdef RT_ASAN
+    __sanitizer_finish_switch_fiber(0, &main_asan_bottom, &main_asan_size);
+#endif
+    Coro *co = arg;
+    if (co->kind == CORO_ROUTE) {
+        i64 overflows = rt_stack_overflows;
+        i64 arena = (co->route->d->reads & ROUTE_READS) ? rt_arena_begin() : -1;
+        rt_arena_cur = arena;
+        rt_arena_on = arena >= 0;
+        rt_in_route = true;
+        Answer *a = attempt(co, co->route, co->req);
+        rt_in_route = false;
+        if (shutting && stop_expired) {
+            rt_arena_on = false;
+            rt_arena_end(arena);
+        } else if (co->stream_begun) {
+            if (conn_alive(co->conn, co->conn_gen)) {
+                Conn *c = co->conn;
+                bool was = rt_arena_on;
+                rt_arena_on = false;
+                if (!co->write_err) {
+                    if (!co->req_http10) out_add(c, S("0\r\n\r\n"));
+                    if (co->req_close || co->req_http10 || shutting || c->eof || co->client_gone) c->closing = true;
+                } else {
+                    c->closing = true;
+                }
+                rt_arena_on = was;
+            }
+            rt_arena_on = false;
+            rt_arena_end(arena);
+        } else if (a && conn_alive(co->conn, co->conn_gen)) {
+            Conn *c = co->conn;
+            bool close = co->req_close || shutting;
+            if ((!rt_data_sync || a->wait <= last_synced) && !c->qhead) {
+                c->hold_at = c->out.n;
+                respond_flags(c, co->req_head, co->req_http10, co->req_keep10, a, close);
+                rt_arena_on = false;
+                rt_arena_end(arena);
+                unread(c, co->req_waits);
+            } else {
+                queue_answer(c, a, a->wait, arena, co->req_head, co->req_http10, co->req_keep10, close, false, co->req_waits);
+                rt_arena_on = false;
+                rt_arena_cur = -1;
+            }
+        } else {
+            if (conn_alive(co->conn, co->conn_gen)) co->conn->closing = true;
+            rt_arena_on = false;
+            rt_arena_end(arena);
+        }
+        if (rt_stack_overflows != overflows) rt_gc();
+    } else if (co->kind == CORO_EVERY) {
+        EveryState *ej = co->every;
+        i64 overflows = rt_stack_overflows;
+        rt_arena_cur = -1;
+        rt_arena_on = false;
+        rt_in_route = false;
+        TryFrame f;
+        TryFrame *saved = rt_route_frame;
+        rt_route_frame = &f;
+        rt_trace_stop = __builtin_frame_address(0);
+        rt_route_trace = 0;
+        rt_fail_status = 0;
+        Str *msg = rt_try_enter(&f);
+        if (!msg) {
+            ej->d->run();
+            if (rt_tx_commit) rt_tx_commit();
+            rt_try_leave(&f);
+            rt_route_frame = saved;
+        } else {
+            rt_route_frame = saved;
+            if (rt_tx_undo) rt_tx_undo();
+            if (!(shutting && stop_expired)) {
+                Str *line = rt_sprintf("every (%s): %s\n", ej->d->at, msg);
+                rt_write_all(2, line->p, line->len);
+                if (rt_route_trace) rt_write_all(2, rt_route_trace->p, rt_route_trace->len);
+            }
+        }
+        if (rt_stack_overflows != overflows) rt_gc();
+    }
+    co->done = true;
+    rt_gc_stack_del(&co->gc_stack);
+    void *to_sp = main_gc_stack.saved_sp;
+    main_gc_stack.saved_sp = 0;
+    rt_gc_set_stack(main_gc_stack.hi);
+    void *dummy_sp;
+#ifdef RT_ASAN
+    __sanitizer_start_switch_fiber(0, main_asan_bottom, main_asan_size);
+#endif
+    rt_coro_switch(&dummy_sp, to_sp);
+    __builtin_unreachable();
+}
+
+static Coro *coro_spawn(i64 kind) {
+    bool was = rt_arena_on;
+    rt_arena_on = false;
+    Coro *co = rt_alloc(sizeof(Coro), SCAN);
+    co->kind = kind;
+    co->stack = stack_take();
+    co->stack_lo = co->stack;
+    co->stack_hi = co->stack + CORO_STACK_SIZE;
+    co->stack_limit = (u64)(co->stack + CORO_GUARD + CORO_RESERVE);
+    co->arena = -1;
+    co->gc_stack.hi = co->stack_hi;
+    co->gc_stack.saved_sp = rt_coro_prep(co->stack_hi, coro_main, co);
+    rt_gc_stack_add(&co->gc_stack);
+    co->prev = 0;
+    co->next = coro_all;
+    if (coro_all) coro_all->prev = co;
+    coro_all = co;
+    ncoros++;
+    rt_arena_on = was;
+    return co;
 }
 
 // url.ParseRequestURI: origin-form (/...), *, or absolute URI (scheme:opaque or scheme://authority/path).
@@ -1480,8 +2299,7 @@ static bool serve_one(Conn *c) {
     if (nte > 0) {
         if (nte > 1 || !eqfold(header(q, "Transfer-Encoding"), "chunked")) {
             if (read_limit(c)) return bad_request(c, 431, 0), true;
-            out_add(c, S("HTTP/1.1 501 Not Implemented\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nUnsupported transfer encoding"));
-            c->closing = true;
+            queue_raw(c, S("HTTP/1.1 501 Not Implemented\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nUnsupported transfer encoding"), true, false);
             return true;
         }
         isch = true;
@@ -1520,8 +2338,7 @@ static bool serve_one(Conn *c) {
     bool cont = has_token(expect, "100-continue") && v11; // 100 Continue is sent when the route reads the body
     if (expect && expect->len && !has_token(expect, "100-continue")) { // net/http: 417 for any other expectation
         bool head = strEq(q->method, S("HEAD")); // an answer to HEAD without a body has no length in net/http
-        out_add(c, rt_sprintf("HTTP/1.%d 417 Expectation Failed\r\nConnection: close\r\nDate: %s\r\n%c\r\n", (i64)(v11 ? 1 : 0), rt_http_date(), head ? "" : "Content-Length: 0\r\n"));
-        c->closing = true;
+        queue_raw(c, rt_sprintf("HTTP/1.%d 417 Expectation Failed\r\nConnection: close\r\nDate: %s\r\n%c\r\n", (i64)(v11 ? 1 : 0), rt_http_date(), head ? "" : "Content-Length: 0\r\n"), true, false);
         return true;
     }
     List *allow;
@@ -1532,7 +2349,7 @@ static bool serve_one(Conn *c) {
     i64 reqend = end;
     bool close = false;
     if (r && cont && (isch || clen > 0) && !c->cont) {
-        out_add(c, S("HTTP/1.1 100 Continue\r\n\r\n"));
+        queue_raw(c, S("HTTP/1.1 100 Continue\r\n\r\n"), false, false);
         c->cont = true;
     }
     if (isch) {
@@ -1614,6 +2431,9 @@ static bool serve_one(Conn *c) {
     c->cont = false;
     // HTTP/1.0: keep-alive as wantsHttp10KeepAlive says (hasToken of the first line), close tokens or not (respond)
     if ((q->minor != 0 && wants_close(q)) || shutting) close = true;
+    bool req_head = strEq(q->method, S("HEAD"));
+    bool req_http10 = q->minor == 0;
+    bool req_keep10 = req_http10 && go_has(header(q, "Connection"), "keep-alive");
     Answer *a;
     if (!r) {
         if (allow) {
@@ -1629,13 +2449,22 @@ static bool serve_one(Conn *c) {
         } else {
             a = json_error(404, S("not found"));
         }
-        respond(c, q, a, close);
-        unread(c, waits);
+        if (c->qhead) {
+            queue_answer(c, a, 0, -1, req_head, req_http10, req_keep10, close, false, waits);
+        } else {
+            respond_flags(c, req_head, req_http10, req_keep10, a, close);
+            unread(c, waits);
+        }
         return true;
     }
     if (body.err) { // a broken chunked body: what follows is no request (body.Close sets earlyClose -> closeWriteAndWait)
-        if (isch) c->waitclose = true;
-        respond(c, q, json_error(400, S("the body could not be read")), isch || close);
+        Answer *ba = json_error(400, S("the body could not be read"));
+        if (c->qhead) {
+            queue_answer(c, ba, 0, -1, req_head, req_http10, req_keep10, isch || close, isch, false);
+        } else {
+            if (isch) c->waitclose = true;
+            respond_flags(c, req_head, req_http10, req_keep10, ba, isch || close);
+        }
         return true;
     }
     q->body = buf_done(&body.b);
@@ -1643,19 +2472,24 @@ static bool serve_one(Conn *c) {
     if (q->big) q->body = S("");
     q->vars = q->vars ? q->vars : list_new(0, 8, SCAN);
     q->no_query = !parse_query(q);
-    i64 overflows = rt_stack_overflows;
-    i64 arena = r->d->reads ? rt_arena_begin() : -1; // the memory of this request
-    rt_arena_on = arena >= 0;
-    rt_in_route = true;
-    a = attempt(r, q);
-    rt_in_route = false;
-    c->hold_at = c->out.n; // where this answer begins, should it have to say Connection: close later
-    respond(c, q, a, close);
-    rt_arena_on = false;
-    rt_arena_end(arena); // nothing of the request is used from here on
-    if (rt_stack_overflows != overflows) rt_gc();
-    unread(c, waits);
-    return true;
+    Coro *co = coro_spawn(CORO_ROUTE);
+    co->conn = c;
+    co->conn_gen = c->gen;
+    co->route = r;
+    co->req = q;
+    co->req_close = close;
+    co->req_waits = waits;
+    co->req_head = req_head;
+    co->req_http10 = req_http10;
+    co->req_keep10 = req_keep10;
+    c->active = co;
+    coro_enter(co);
+    if (co->done) {
+        coro_reap(co);
+        return true;
+    }
+    // Route suspended (rt_wait / sleep / send): freeze pipelining on c until it finishes.
+    return false;
 }
 
 // --- the loop ---
@@ -1669,18 +2503,20 @@ static void conn_new(i64 fd) {
     }
     Conn *c = rt_alloc(sizeof(Conn), SCAN);
     c->fd = fd;
+    c->idx = nconns;
+    c->gen = ++conn_gen_seq;
     c->t0 = now_s(), c->deadline = c->t0 + 10;
     conns[nconns++] = c;
     nonblock(fd);
     i64 one = 1;
     sc(208, 105, fd, 6, 1, (i64)&one, 4, 0); // TCP_NODELAY, as Go sets it
     if (!L) sc(0, 105, fd, 0xffff, 0x1022, (i64)&one, 4, 0); // SO_NOSIGPIPE
-    poll_add(fd, false, true);
+    poll_conn(c, true, false, true);
 }
 
 // Writes what can be written; false if the connection is finished and closed.
-static bool flush_conn(i64 idx) {
-    Conn *c = conns[idx];
+static bool flush_conn(Conn *c) {
+    if (!c || c->closed) return false;
     if (c->hold && c->drain && !c->eof) return true;
     c->hold = false;
     while (c->sent < c->out.n) {
@@ -1688,18 +2524,19 @@ static bool flush_conn(i64 idx) {
         i64 w = L ? sc(206, 0, c->fd, (i64)(c->out.p + c->sent), c->out.n - c->sent, 0x4000, 0, 0) : sys_write(c->fd, c->out.p + c->sent, c->out.n - c->sent);
         if (w == -EINTR_) continue;
         if (again(w)) {
-            poll_add(c->fd, true, false);
+            poll_conn(c, c->poll_r, true, false);
             return true;
         }
         if (w <= 0) {
-            conn_close(idx);
+            conn_close_ptr(c);
             return false;
         }
         c->sent += w;
     }
     c->out.n = 0, c->sent = 0;
     if (c->out.cap > 1 << 16) c->out = (Buf){0};
-    poll_add(c->fd, false, false);
+    if (c->poll_w) poll_conn(c, c->poll_r, false, false);
+    if (c->qhead || c->active) return true; // never close/linger while queued answers or active coroutine remain
     if (c->closing && c->drain && !c->eof) return true; // the rest of the body first
     if (c->closing && c->waitclose) { // shut the writing side, read nothing more, close after 500 ms
         sc(210, 134, c->fd, 1, 0, 0, 0, 0);
@@ -1713,13 +2550,21 @@ static bool flush_conn(i64 idx) {
         return false;
     }
     if (c->closing) {
-        conn_close(idx);
+        conn_close_ptr(c);
+        return false;
+    }
+    if (c->eof && !c->drain && c->in.n == c->at) {
+        conn_close_ptr(c);
         return false;
     }
     return true;
 }
 
 static void splice_close(Conn *c) {
+    if (c->qtail) {
+        c->qtail->close = true;
+        return;
+    }
     if (c->out.n - c->hold_at < 8) return;
     if (memcmp(c->out.p + c->hold_at, "HTTP/1.0", 8) == 0) {
         const char *ka = "\r\nConnection: keep-alive\r\n";
@@ -1748,8 +2593,8 @@ static void splice_close(Conn *c) {
         }
 }
 
-static void work(i64 idx) {
-    Conn *c = conns[idx];
+static void work(Conn *c) {
+    if (!c || c->closed || c->active) return;
     while (c->chd && c->ch_left != 0 && c->ch_budget > 0 && c->ch_left != -3) { // a chunked body (see serve_one)
         i64 avail = c->in.n - c->at;
         if (c->ch_left > 0) {
@@ -1790,8 +2635,9 @@ static void work(i64 idx) {
         c->reading = c->body_wait = true, c->t0 = c->t0 ? c->t0 : now_s();
     } else if (c->chd) { // the chunked body is read away: the answer goes
         if (c->ch_left != 0) { // 100 MB + 256 KB (tooBig: closeWriteAndWait) or broken: the answer says Connection: close
-            bool was_closing = c->closing;
-            c->closing = true, c->waitclose = c->ch_left != -3;
+            bool was_closing = c->closing || c->stop_read;
+            if (c->qtail) c->qtail->waitclose = c->ch_left != -3, c->stop_read = true;
+            else c->closing = true, c->waitclose = c->ch_left != -3;
             if (!was_closing) splice_close(c);
         }
         c->drain = 0, c->chd = false, c->ch_left = 0;
@@ -1802,16 +2648,18 @@ static void work(i64 idx) {
         if (c->drain && !c->eof) c->reading = c->body_wait = true, c->t0 = c->t0 ? c->t0 : now_s();
         else if (c->drain && c->eof) {
             if (c->hold && c->drain >= 256 << 10) {
-                bool was_closing = c->closing;
-                c->closing = true, c->waitclose = true;
+                bool was_closing = c->closing || c->stop_read;
+                if (c->qtail) c->qtail->waitclose = true, c->stop_read = true;
+                else c->closing = true, c->waitclose = true;
                 if (!was_closing) splice_close(c);
             }
             c->drain = 0;
         }
     }
-    while (!c->closing && !c->drain && serve_one(c)) {
+    while (!c->closed && !c->closing && !c->stop_read && !c->drain && !c->active && serve_one(c)) {
         if (c->out.n - c->sent > 1 << 20) break;
     }
+    if (c->closed) return;
     if (c->at > 0 && (c->at == c->in.n || c->at > 1 << 16)) { // drop what was used
         i64 rest = c->in.n - c->at;
         Buf nb = {0};
@@ -1823,16 +2671,72 @@ static void work(i64 idx) {
     i64 now = now_s();
     if (!c->t0 && c->in.n - c->at >= 4) c->t0 = now;
     c->deadline = c->t0 ? c->t0 + (c->body_wait ? 60 : 10) : c->idle_at + 120;
-    if (shutting && !c->reading && c->out.n == 0) c->closing = true;
-    flush_conn(idx);
+    if (shutting && !c->reading && !c->active && !c->qhead && c->out.n == 0) c->closing = true;
+    if (!c->active || !c->active->wait_write) flush_conn(c);
 }
 
-static void on_read(i64 idx) {
-    Conn *c = conns[idx];
+static void on_read_active(Conn *c, bool err_hup) {
+    Coro *co = c->active;
+    if (!co) return;
+    if (co->is_events) {
+        if (err_hup) {
+            c->eof = true, co->write_err = true, co->client_gone = true, co->wake_now = true;
+            poll_conn(c, false, c->poll_w, false);
+            return;
+        }
+        u8 tmp[4096];
+        for (;;) {
+            i64 r = sys_read(c->fd, tmp, sizeof tmp);
+            if (r == -EINTR_) continue;
+            if (again(r)) break;
+            if (r <= 0) {
+                c->eof = true, co->client_gone = true, co->wake_now = true;
+                if (r < 0) co->write_err = true;
+                poll_conn(c, false, c->poll_w, false);
+                return;
+            }
+            if (c->in.n - c->at < 65536) buf_add(&c->in, tmp, r);
+            if (r < (i64)sizeof tmp) break;
+        }
+        return;
+    }
+    // Non-Events route waiting: freeze pipelining, detect disconnect cleanly.
+    if (err_hup) {
+        conn_close_ptr(c);
+        return;
+    }
+    u8 tmp[4096];
+    for (;;) {
+        i64 have = c->in.n - c->at;
+        if (have >= 65536) {
+            poll_conn(c, false, c->poll_w, false);
+            return;
+        }
+        i64 want = 65536 - have;
+        if (want > (i64)sizeof tmp) want = (i64)sizeof tmp;
+        i64 r = sys_read(c->fd, tmp, want);
+        if (r == -EINTR_) continue;
+        if (again(r)) break;
+        if (r == 0) {
+            c->eof = true; // may be SHUT_WR while client waits for response: pause READ until route finishes
+            poll_conn(c, false, c->poll_w, false);
+            return;
+        }
+        if (r < 0) {
+            conn_close_ptr(c);
+            return;
+        }
+        buf_add(&c->in, tmp, r);
+        if (r < want) break;
+    }
+}
+
+static void on_read(Conn *c) {
     u8 tmp[65536];
     i64 total_read = 0;
     for (;;) {
-        if (c->closing && !c->drain) break;
+        if (c->closed || c->active) return;
+        if ((c->closing || c->stop_read) && !c->drain) break;
         i64 want;
         if (c->drain && !c->chd) {
             if (c->drain < 4096) want = 4096;
@@ -1866,7 +2770,7 @@ static void on_read(i64 idx) {
         if (again(r)) break;
         if (r <= 0) {
             c->eof = true;
-            work(idx);
+            work(c);
             break;
         }
         total_read += r;
@@ -1888,19 +2792,90 @@ static void on_read(i64 idx) {
         } else {
             buf_add(&c->in, tmp, r);
         }
-        work(idx);
-        if (idx >= nconns || conns[idx] != c) return;
-        if (c->closing && !c->drain) return;
+        work(c);
+        if (c->closed || c->active) return;
+        if ((c->closing || c->stop_read) && !c->drain) return;
         if (c->out.n - c->sent > (1 << 20)) break;
         if (r < want || total_read >= MAX_HEADER + (4 << 20)) break;
     }
-    if (idx < nconns && conns[idx] == c && c->eof && c->out.n == 0 && !c->linger) conn_close(idx);
+    if (!c->closed && !c->active && !c->qhead && c->eof && c->out.n == 0 && !c->linger) conn_close_ptr(c);
 }
 
-static i64 find_conn(i64 fd) {
-    for (i64 i = 0; i < nconns; i++)
-        if (conns[i]->fd == fd) return i;
-    return -1;
+static void finish_coro(Coro *co, bool run_next) {
+    Conn *resume_c = (co->kind == CORO_ROUTE && conn_alive(co->conn, co->conn_gen)) ? co->conn : 0;
+    coro_reap(co);
+    if (!resume_c || resume_c->closed) return;
+    if (!resume_c->eof && !resume_c->poll_r) poll_conn(resume_c, true, resume_c->poll_w, false);
+    if (!flush_conn(resume_c)) return;
+    if (!resume_c->closed && !resume_c->active && !resume_c->closing && !resume_c->stop_read && !resume_c->drain && !resume_c->qhead && resume_c->in.n > resume_c->at) {
+        if (run_next) work(resume_c);
+        else resume_c->pending_work = true;
+    }
+}
+
+static void flush_queued(Conn *c, i64 synced, bool lost_pass, bool run_next) {
+    if (!c || c->closed || !c->qhead) return;
+    while (c->qhead && (lost_pass || c->qhead->wait <= synced)) {
+        RespQ *q = c->qhead;
+        c->qhead = q->next;
+        if (!c->qhead) c->qtail = 0;
+        if (q->is_raw) {
+            out_add(c, q->raw);
+            if (q->waitclose) c->waitclose = true;
+            if (q->close) c->closing = true;
+        } else {
+            Answer *a = q->a;
+            if (lost_pass && rt_data_lost && rt_data_lost(q->wait)) a = json_error(500, S("internal error"));
+            c->hold_at = c->out.n;
+            respond_flags(c, q->head, q->http10, q->keep10, a, q->close);
+            if (q->arena >= 0) rt_arena_end(q->arena);
+            if (q->waitclose) c->waitclose = true;
+            unread(c, q->waits);
+        }
+    }
+    if (flush_conn(c) && !c->closed && !c->active && !c->closing && !c->stop_read && !c->drain && !c->qhead && c->in.n > c->at && !c->body_wait) {
+        if (run_next) work(c);
+        else c->pending_work = true;
+    }
+}
+
+static void sync_and_flush(void) {
+    if (!rt_data_sync) return;
+    i64 synced = rt_data_sync();
+    if (synced == -1) {
+        for (i64 i = nconns - 1; i >= 0; i--)
+            if (i < nconns) flush_queued(conns[i], 0, true, false);
+        // Before running any new route, resume every suspended coroutine (table.h & wait.h)
+        Str *why = S("the data was read again from the disk while the route waited");
+        for (Coro *co = coro_all, *next; co; co = next) {
+            next = co->next;
+            if (co->wait_sync) {
+                co->sync_lost = rt_data_lost && rt_data_lost(co->sync_seq);
+                co->wait_sync = false;
+                coro_enter(co);
+                if (co->done) finish_coro(co, false);
+            } else if (co->waiting || co->wait_write) {
+                co->wait_res = -1;
+                co->cancel_why = why;
+                rt_wait_why = why;
+                co->wait_write = false;
+                coro_enter(co);
+                if (co->done) finish_coro(co, false);
+            }
+        }
+        return;
+    }
+    last_synced = synced;
+    for (i64 i = nconns - 1; i >= 0; i--)
+        if (i < nconns) flush_queued(conns[i], synced, false, true);
+    for (Coro *co = coro_all, *next; co; co = next) {
+        next = co->next;
+        if (co->wait_sync && co->sync_seq <= synced && (!conn_alive(co->conn, co->conn_gen) || !co->conn->qhead)) {
+            co->wait_sync = false;
+            coro_enter(co);
+            if (co->done) finish_coro(co, true);
+        }
+    }
 }
 
 static void accept_all(void) {
@@ -1917,13 +2892,13 @@ static void sigs(void) {
     if (L) {
         sc(135, 0, 0, (i64)&mask, 0, 8, 0, 0); // rt_sigprocmask(SIG_BLOCK)
         sig_fd = sc(74, 0, -1, (i64)&mask, 8, 0x800 | 0x80000, 0, 0);
-        u64 ev[2] = {1, (u64)sig_fd};
-        sc(21, 0, poll_fd, 1, sig_fd, (i64)ev, 0, 0);
+        EpollEvent ev = {1, TAG_SIG};
+        sc(21, 0, poll_fd, 1, sig_fd, (i64)&ev, 0, 0);
     } else {
         u32 m = (u32)mask;
         sc(0, 48, 1, (i64)&m, 0, 0, 0, 0); // sigprocmask(SIG_BLOCK)
         i64 e[8];
-        kev(e, 2, -6, 1), kev(e + 4, 15, -6, 1); // EVFILT_SIGNAL
+        kev_u(e, 2, -6, 1, TAG_SIG), kev_u(e + 4, 15, -6, 1, TAG_SIG); // EVFILT_SIGNAL
         sc(0, 363, poll_fd, (i64)e, 2, 0, 0, 0);
     }
 }
@@ -1986,12 +2961,37 @@ static void listen_on(i64 port, Str *host) {
     if (!L) nonblock(listen_fd);
 }
 
+static void start_everys(Everys *es) {
+    neverys = 0, everys_st = 0;
+    if (!es || es->n <= 0) return;
+    everys_st = rt_alloc(sizeof(EveryState) * es->n, SCAN);
+    neverys = es->n;
+    for (i64 i = 0; i < es->n; i++) {
+        f64 secs = es->e[i].period();
+        if (!(secs > 0.0) || secs > 1e9)
+            failf("every (%s): the period must be more than 0 seconds, not %s", es->e[i].at, formatFloat(secs, 'g', -1));
+        i64 pns = (i64)(secs * 1e9);
+        if (pns < 1) pns = 1;
+        everys_st[i].d = &es->e[i];
+        everys_st[i].period_ns = pns;
+        everys_st[i].next_ns = rt_now() + pns;
+        everys_st[i].active = 0;
+    }
+}
+
 i64 file_exists(Str *path);
 void make_dir(Str *path);
 
-// serve_(port, data, max_body, host) with the routes of the program
-void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs) {
-    make_dir(data); // openData makes the folder; the journal of tables comes with the tables
+// serve_(port, data, max_body, host) with the routes and every blocks of the program
+void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *es) {
+    conns = 0, nconns = capconns = 0;
+    coro_all = 0, coro_cur = 0, ncoros = 0;
+    everys_st = 0, neverys = 0;
+    shutting = false, stop_expired = false, last_synced = 0;
+    listen_fd = -1, poll_fd = -1, sig_fd = -1;
+    if (rt_data_open) rt_data_open(data);
+    else make_dir(data);
+    start_everys(es);
     flushOut();
     prepare_routes(rs);
     max_body = maxBody;
@@ -1999,73 +2999,215 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs) {
     listen_on(port, host);
     sigs();
     if (L) {
-        u64 ev[2] = {1, (u64)listen_fd};
-        sc(21, 0, poll_fd, 1, listen_fd, (i64)ev, 0, 0);
+        EpollEvent ev = {1, TAG_LISTEN};
+        sc(21, 0, poll_fd, 1, listen_fd, (i64)&ev, 0, 0);
     } else {
         i64 e[4];
-        kev(e, listen_fd, -1, 1);
+        kev_u(e, listen_fd, -1, 1, TAG_LISTEN);
         sc(0, 363, poll_fd, (i64)e, 1, 0, 0, 0);
     }
-    i64 stop_at = 0;
+    main_gc_stack.hi = rt_stack_hi;
+    main_gc_stack.saved_sp = 0;
+    rt_gc_stack_add(&main_gc_stack);
+    i64 (*saved_wait_loop)(FdWait *, i64, i64) = rt_wait_loop;
+    rt_wait_loop = web_wait;
+    i64 stop_at_ns = 0;
     for (;;) {
+        i64 now_ns = rt_now();
         if (shutting) {
-            bool busy = false;
-            for (i64 i = 0; i < nconns; i++) busy = busy || conns[i]->reading || conns[i]->out.n > 0;
-            if (!busy || now_ms_() >= stop_at) break; // srv.Shutdown with a context of 1 s
+            bool busy = ncoros > 0;
+            for (i64 i = 0; i < nconns && !busy; i++)
+                busy = conns[i]->reading || conns[i]->out.n > 0 || conns[i]->active != 0 || conns[i]->qhead != 0;
+            if (!busy) break;
+            if (now_ns >= stop_at_ns) { // srv.Shutdown 1 s deadline expired: cancel remaining coroutines
+                stop_expired = true;
+                Str *why = S("the service stops");
+                for (i64 guard = 0; coro_all && guard < 100000; guard++) {
+                    Coro *co = coro_all;
+                    co->wait_res = -1;
+                    co->cancel_now = true;
+                    co->cancel_why = why;
+                    rt_wait_why = why;
+                    co->wait_write = false;
+                    co->wait_sync = false;
+                    co->sync_lost = true;
+                    coro_enter(co);
+                    if (co->done) coro_reap(co);
+                }
+                break;
+            }
         }
-        i64 evs[64 * 4];
+        // Compute earliest wakeup deadline across coroutines, every timers, lingering closes, SIGTERM, and queued answers
+        i64 wait_ns = 1000000000LL;
+        i64 ms_now = now_ms_();
+        for (i64 i = 0; i < nconns; i++) {
+            Conn *c = conns[i];
+            if (c->qhead || c->pending_work) { wait_ns = 0; break; }
+            if (c->linger) {
+                i64 rem = (c->linger - ms_now) * 1000000LL;
+                if (rem < wait_ns) wait_ns = rem;
+            }
+        }
+        if (shutting) {
+            i64 rem = stop_at_ns - now_ns;
+            if (rem < wait_ns) wait_ns = rem;
+        }
+        for (Coro *co = coro_all; co && wait_ns > 0; co = co->next) {
+            if (co->wake_now || co->wait_sync) {
+                wait_ns = 0;
+            } else if (co->waiting || co->wait_write) {
+                i64 rem = co->until_ns - now_ns;
+                if (rem < wait_ns) wait_ns = rem;
+            }
+        }
+        if (!shutting) {
+            for (i64 i = 0; i < neverys && wait_ns > 0; i++)
+                if (!everys_st[i].active) {
+                    i64 rem = everys_st[i].next_ns - now_ns;
+                    if (rem < wait_ns) wait_ns = rem;
+                }
+        }
+        if (wait_ns < 0) wait_ns = 0;
+        i64 evs[256 * 4];
         i64 n;
-        bool lingering = false;
-        for (i64 i = 0; i < nconns; i++) lingering = lingering || conns[i]->linger;
-        lingering = lingering || shutting; // the end of the second of Shutdown is not missed
         if (L) {
-            n = sc(22, 0, poll_fd, (i64)evs, 64, lingering ? 50 : 1000, 0, 8); // epoll_pwait, a second at most
+            i64 tms = wait_ns == 0 ? 0 : (wait_ns + 999999) / 1000000;
+            if (tms > 1000) tms = 1000;
+            n = sc(22, 0, poll_fd, (i64)evs, 256, tms, 0, 8); // epoll_pwait
         } else {
-            i64 ts[2] = {lingering ? 0 : 1, lingering ? 50000000 : 0};
-            n = sc(0, 363, poll_fd, 0, 0, (i64)evs, 64, (i64)ts);
+            i64 ts[2] = {wait_ns / 1000000000LL, wait_ns % 1000000000LL};
+            n = sc(0, 363, poll_fd, 0, 0, (i64)evs, 256, (i64)ts);
         }
         for (i64 k = 0; k < n; k++) {
-            i64 fd;
-            bool wr = false;
+            u64 tag;
+            bool rd = false, wr = false, err_hup = false;
+            i64 wready = 0;
             if (L) {
-                u64 *e = (u64 *)evs + 2 * k;
-                fd = (i64)e[1];
-                wr = (e[0] & 4) != 0;
+                EpollEvent *e = (EpollEvent *)evs + k;
+                tag = e->data;
+                u32 ev = e->events;
+                rd = (ev & (1 | 8 | 16 | 0x2000)) != 0;
+                wr = (ev & 4) != 0;
+                err_hup = (ev & (8 | 16)) != 0; // EPOLLERR | EPOLLHUP (not EPOLLRDHUP alone)
+                wready = (ev & 1 ? WAIT_READ : 0) | (ev & 4 ? WAIT_WRITE : 0);
+                if (ev & ~(u32)(1 | 4)) wready = WAIT_READ | WAIT_WRITE;
             } else {
                 i64 *e = evs + 4 * k;
-                fd = e[0];
                 short filt = (short)(e[1] & 0xffff);
-                if (filt == -6) fd = sig_fd; // a signal
+                u16 flags = (u16)((u64)e[1] >> 16);
+                u32 fflags = (u32)((u64)e[1] >> 32);
+                tag = filt == -6 ? TAG_SIG : (u64)e[3];
+                rd = filt == -1;
                 wr = filt == -2;
+                err_hup = (flags & 0x4000) != 0 || ((flags & 0x8000) != 0 && fflags != 0);
+                wready = filt == -1 ? WAIT_READ : (filt == -2 ? WAIT_WRITE : 0);
+                if (flags & (0x4000 | 0x8000)) wready = WAIT_READ | WAIT_WRITE;
             }
-            if (fd == sig_fd) {
+            if (tag == TAG_SIG) {
                 if (L) {
                     u8 info[128];
                     sys_read(sig_fd, info, sizeof info);
                 }
                 if (!shutting) {
                     shutting = true;
-                    stop_at = now_ms_() + 1000;
-                    sclose(listen_fd);
+                    stop_at_ns = rt_now() + 1000000000LL;
+                    if (listen_fd >= 0) sclose(listen_fd), listen_fd = -1;
+                    // End `-> Events` streams immediately on SIGTERM (runtime/web.go's closeStream)
+                    for (Coro *co = coro_all; co; co = co->next)
+                        if (co->is_events) co->wake_now = true;
                     for (i64 i = nconns - 1; i >= 0; i--)
-                        if (!conns[i]->reading && conns[i]->out.n == 0) conn_close(i);
+                        if (!conns[i]->reading && conns[i]->out.n == 0 && !conns[i]->active && !conns[i]->qhead) conn_close_ptr(conns[i]);
                 }
                 continue;
             }
-            if (fd == listen_fd && !shutting) {
-                accept_all();
+            if (tag == TAG_LISTEN) {
+                if (!shutting) accept_all();
                 continue;
             }
-            i64 idx = find_conn(fd);
-            if (idx < 0) continue;
-            if (wr) {
-                if (flush_conn(idx) && conns[idx]->out.n == 0 && conns[idx]->in.n > conns[idx]->at && !conns[idx]->body_wait && !conns[idx]->drain) work(idx);
-            } else on_read(idx);
+            if ((tag & 3) == TAG_WAIT) {
+                WaitSlot *ws = (WaitSlot *)(tag & ~(u64)3);
+                if (ws->active && ws->coro && ws->coro->waiting) {
+                    Coro *co = ws->coro;
+                    for (i64 i = 0; i < co->wait_n; i++)
+                        if (co->wait_w[i].fd == ws->fd) co->wait_w[i].ready |= wready & co->wait_w[i].want;
+                    co->wake_now = true;
+                }
+                continue;
+            }
+            Conn *c = (Conn *)tag;
+            if (!c || c->closed) continue;
+            if (wr && !c->closed) {
+                if (c->active && c->active->wait_write) {
+                    if (!stream_flush_nb(c)) {
+                        c->eof = true, c->active->write_err = true, c->active->client_gone = true, c->active->wait_write = false, c->active->wake_now = true;
+                        poll_conn(c, c->poll_r, false, false);
+                    } else if (c->sent == c->out.n) {
+                        poll_conn(c, c->poll_r, false, false);
+                        c->active->wait_write = false, c->active->wake_now = true;
+                    }
+                } else {
+                    if (flush_conn(c) && !c->closed && !c->active && c->out.n == 0 && !c->qhead && c->in.n > c->at && !c->body_wait && !c->drain) work(c);
+                }
+            }
+            if (rd && !c->closed) {
+                if (c->active) on_read_active(c, err_hup);
+                else on_read(c);
+            }
         }
+        // Kick any deferred pipelined work (e.g., after data_sync == -1 finished resuming paused coroutines)
+        for (i64 i = nconns - 1; i >= 0; i--) {
+            if (i >= nconns) continue;
+            Conn *c = conns[i];
+            if (c->pending_work) {
+                c->pending_work = false;
+                if (!c->closed && !c->active && !c->closing && !c->stop_read && !c->drain && !c->qhead) work(c);
+            }
+        }
+        // Resume ready coroutines (ready fds, timers, stream write completions, disconnects, SIGTERM on Events)
+        now_ns = rt_now();
+        for (Coro *co = coro_all, *next; co; co = next) {
+            next = co->next;
+            if (co->wait_sync) continue;
+            bool go = co->wake_now || (co->waiting && now_ns >= co->until_ns) || (co->wait_write && now_ns >= co->until_ns);
+            if (!go) continue;
+            if (co->wait_write && now_ns >= co->until_ns) co->write_err = true, co->client_gone = true, co->wait_write = false;
+            co->wake_now = false;
+            coro_enter(co);
+            if (co->done) finish_coro(co, true);
+        }
+        // Fire due `every` blocks (only while not shutting down)
+        if (!shutting && neverys > 0) {
+            now_ns = rt_now();
+            for (i64 i = 0; i < neverys; i++) {
+                EveryState *ej = &everys_st[i];
+                if (!ej->active && now_ns >= ej->next_ns) {
+                    Coro *co = coro_spawn(CORO_EVERY);
+                    co->every = ej;
+                    ej->started_ns = now_ns;
+                    ej->active = co;
+                    coro_enter(co);
+                    if (co->done) coro_reap(co);
+                }
+            }
+        }
+        // Sync journal writes and flush ready queued answers (and handle data_sync == -1)
+        sync_and_flush();
+        // Check idle/read/linger timeouts (disabled while a route coroutine or queued answer is pending)
         i64 now = now_s(), ms = now_ms_();
-        for (i64 i = nconns - 1; i >= 0; i--)
-            if (conns[i]->linger ? ms >= conns[i]->linger : now > conns[i]->deadline) conn_close(i);
+        for (i64 i = nconns - 1; i >= 0; i--) {
+            if (i >= nconns) continue;
+            Conn *c = conns[i];
+            if (c->active || c->qhead) continue;
+            if (c->linger ? ms >= c->linger : now > c->deadline) conn_close_ptr(c);
+        }
     }
-    for (i64 i = nconns - 1; i >= 0; i--) conn_close(i);
-    if (!shutting) sclose(listen_fd);
+    sync_and_flush();
+    while (nconns > 0) conn_close_ptr(conns[nconns - 1]);
+    if (listen_fd >= 0) sclose(listen_fd), listen_fd = -1;
+    if (sig_fd >= 0) sclose(sig_fd), sig_fd = -1;
+    if (poll_fd >= 0) sclose(poll_fd), poll_fd = -1;
+    while (pool_n > 0) sys_munmap(stack_pool[--pool_n], CORO_STACK_SIZE);
+    rt_wait_loop = saved_wait_loop;
+    rt_gc_stack_del(&main_gc_stack);
+    if (rt_data_close) rt_data_close();
 }

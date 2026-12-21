@@ -6,6 +6,7 @@
 i64 rt_os; // 0 Linux, 1 macOS
 
 // --- libc stand-ins ---
+#ifndef ZEPTO_RT_VISIBLE
 
 void *memcpy(void *d, const void *s, size_t n) {
     u8 *a = d;
@@ -52,6 +53,8 @@ int memcmp(const void *x, const void *y, size_t n) {
         if (a[i] != b[i]) return a[i] < b[i] ? -1 : 1;
     return 0;
 }
+
+#endif
 
 // --- output: stdout is buffered like bufio in rt.go ---
 
@@ -136,26 +139,78 @@ TryFrame *rt_try_top;
 
 // i64 rt_try_enter(TryFrame *f) returns 0 now, and the message (a Str *) when an error arrives.
 // void rt_unwind(TryFrame *f, Str *msg) goes back to where f was entered.
-__asm__(".text\n"
-        ".globl rt_try_enter\n.hidden rt_try_enter\n.type rt_try_enter,%function\n"
-        "rt_try_enter:\n"
-        "  adrp x9, rt_try_top\n  add x9, x9, :lo12:rt_try_top\n"
-        "  ldr x10, [x9]\n  str x10, [x0]\n  mov x10, sp\n  str x10, [x0, #8]\n"
-        "  stp x19, x20, [x0, #16]\n  stp x21, x22, [x0, #32]\n  stp x23, x24, [x0, #48]\n"
-        "  stp x25, x26, [x0, #64]\n  stp x27, x28, [x0, #80]\n  stp x29, x30, [x0, #96]\n"
-        "  stp d8, d9, [x0, #112]\n  stp d10, d11, [x0, #128]\n  stp d12, d13, [x0, #144]\n  stp d14, d15, [x0, #160]\n"
-        "  str x0, [x9]\n  mov x0, #0\n  ret\n"
-        ".globl rt_unwind\n.hidden rt_unwind\n.type rt_unwind,%function\n"
-        "rt_unwind:\n"
-        "  ldp x19, x20, [x0, #16]\n  ldp x21, x22, [x0, #32]\n  ldp x23, x24, [x0, #48]\n"
-        "  ldp x25, x26, [x0, #64]\n  ldp x27, x28, [x0, #80]\n  ldp x29, x30, [x0, #96]\n"
-        "  ldp d8, d9, [x0, #112]\n  ldp d10, d11, [x0, #128]\n  ldp d12, d13, [x0, #144]\n  ldp d14, d15, [x0, #160]\n"
-        "  ldr x10, [x0, #8]\n  mov sp, x10\n  mov x0, x1\n  ret\n"
-        ".globl rt_call_on\n.hidden rt_call_on\n.type rt_call_on,%function\n"
-        "rt_call_on:\n" // void rt_call_on(void *stack_top, void (*f)(void)): runs f on another stack, f does not return
-        "  mov sp, x0\n  mov x29, #0\n  mov x30, #0\n  br x1\n");
+#ifdef __APPLE__
+#define RT_FN(s) ".globl _" #s "\n.private_extern _" #s "\n.p2align 2\n_" #s ":\n"
+#define RT_ADRP(r, s) "  adrp " r ", _" #s "@PAGE\n  add " r ", " r ", _" #s "@PAGEOFF\n"
+#define RT_ADDR(var, sym) __asm__("adrp %0, _" #sym "@PAGE\n\tadd %0, %0, _" #sym "@PAGEOFF" : "=r"(var))
+#define RT_LADDR(var, sym) __asm__("adrp %0, " #sym "@PAGE\n\tadd %0, %0, " #sym "@PAGEOFF" : "=r"(var))
+#else
+#define RT_FN(s) ".globl " #s "\n.hidden " #s "\n.type " #s ",%function\n" #s ":\n"
+#define RT_ADRP(r, s) "  adrp " r ", " #s "\n  add " r ", " r ", :lo12:" #s "\n"
+#define RT_ADDR(var, sym) __asm__("adrp %0, " #sym "\n\tadd %0, %0, :lo12:" #sym : "=r"(var))
+#define RT_LADDR(var, sym) __asm__("adrp %0, " #sym "\n\tadd %0, %0, :lo12:" #sym : "=r"(var))
+#endif
+
+#if defined(__aarch64__)
+#define CPU_TRY_ASM \
+    ".text\n" \
+    RT_FN(rt_try_enter) \
+    RT_ADRP("x9", rt_try_top) \
+    "  ldr x10, [x9]\n  str x10, [x0]\n  mov x10, sp\n  str x10, [x0, #8]\n" \
+    "  stp x19, x20, [x0, #16]\n  stp x21, x22, [x0, #32]\n  stp x23, x24, [x0, #48]\n" \
+    "  stp x25, x26, [x0, #64]\n  stp x27, x28, [x0, #80]\n  stp x29, x30, [x0, #96]\n" \
+    "  stp d8, d9, [x0, #112]\n  stp d10, d11, [x0, #128]\n  stp d12, d13, [x0, #144]\n  stp d14, d15, [x0, #160]\n" \
+    "  str x0, [x9]\n  mov x0, #0\n  ret\n" \
+    RT_FN(rt_unwind) \
+    "  ldp x19, x20, [x0, #16]\n  ldp x21, x22, [x0, #32]\n  ldp x23, x24, [x0, #48]\n" \
+    "  ldp x25, x26, [x0, #64]\n  ldp x27, x28, [x0, #80]\n  ldp x29, x30, [x0, #96]\n" \
+    "  ldp d8, d9, [x0, #112]\n  ldp d10, d11, [x0, #128]\n  ldp d12, d13, [x0, #144]\n  ldp d14, d15, [x0, #160]\n" \
+    "  ldr x10, [x0, #8]\n  mov sp, x10\n  mov x0, x1\n  ret\n" \
+    RT_FN(rt_call_on) \
+    "  mov sp, x0\n  mov x29, #0\n  mov x30, #0\n  br x1\n"
+
+#define CPU_CORO_ASM \
+    ".text\n" \
+    RT_FN(rt_coro_switch) \
+    "  sub sp, sp, #160\n" \
+    "  stp x19, x20, [sp, #0]\n  stp x21, x22, [sp, #16]\n  stp x23, x24, [sp, #32]\n  stp x25, x26, [sp, #48]\n" \
+    "  stp x27, x28, [sp, #64]\n  stp x29, x30, [sp, #80]\n" \
+    "  stp d8, d9, [sp, #96]\n  stp d10, d11, [sp, #112]\n  stp d12, d13, [sp, #128]\n  stp d14, d15, [sp, #144]\n" \
+    "  mov x9, sp\n  str x9, [x0]\n  mov sp, x1\n" \
+    "  ldp x19, x20, [sp, #0]\n  ldp x21, x22, [sp, #16]\n  ldp x23, x24, [sp, #32]\n  ldp x25, x26, [sp, #48]\n" \
+    "  ldp x27, x28, [sp, #64]\n  ldp x29, x30, [sp, #80]\n" \
+    "  ldp d8, d9, [sp, #96]\n  ldp d10, d11, [sp, #112]\n  ldp d12, d13, [sp, #128]\n  ldp d14, d15, [sp, #144]\n" \
+    "  add sp, sp, #160\n  ret\n" \
+    RT_FN(rt_coro_entry) \
+    "  mov x0, x20\n  mov x29, #0\n  mov x30, #0\n  br x19\n"
+#endif
+
+__asm__(CPU_TRY_ASM);
+__asm__(CPU_CORO_ASM);
 _Noreturn void rt_unwind(TryFrame *f, Str *msg);
 void rt_call_on(void *stack_top, void (*f)(void));
+void rt_coro_entry(void);
+#if defined(__SANITIZE_ADDRESS__)
+#define CORE_ASAN 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define CORE_ASAN 1
+#endif
+#endif
+#ifdef CORE_ASAN
+void __asan_handle_no_return(void);
+#endif
+
+void *rt_coro_prep(u8 *hi, void (*entry)(void *), void *arg) {
+    u64 *f = (u64 *)(hi - 160);
+    memset(f, 0, 160);
+    f[0] = (u64)entry; // x19
+    f[1] = (u64)arg;   // x20
+    u64 tramp;
+    RT_ADDR(tramp, rt_coro_entry);
+    f[11] = tramp;     // x30
+    return f;
+}
 
 void rt_try_leave(TryFrame *f) { rt_try_top = f->prev; }
 
@@ -185,6 +240,9 @@ _Noreturn void fail(Str *msg) {
     if (f) {
         if (f == rt_route_frame) rt_route_trace = trace(false, rt_trace_stop);
         rt_try_top = f->prev;
+#ifdef CORE_ASAN
+        __asan_handle_no_return();
+#endif
         rt_unwind(f, msg);
     }
     flushOut();
@@ -481,7 +539,7 @@ typedef struct ProgInfo {
 } ProgInfo;
 
 static ProgInfo prog;
-static u8 *stack_lo, *stack_hi;
+u8 *rt_stack_lo, *rt_stack_hi;
 
 // trace gives "    at file:line in fn" for the calls that lead to the error, innermost first, as
 // rt.go does: the return addresses on the chain of frame records that the table knows, at most 8.
@@ -494,7 +552,7 @@ static Str *trace(bool names, u64 *stop) {
     const char *strs = (const char *)(es + 4 * n);
     u64 *fp = __builtin_frame_address(0);
     for (int shown = 0, steps = 0; shown < 8 && steps < 100000; steps++) {
-        if ((u8 *)fp < stack_lo || (u8 *)fp >= stack_hi || ((u64)fp & 15) || (stop && fp >= stop)) break;
+        if ((u8 *)fp < rt_stack_lo + (1u << 16) || (u8 *)fp >= rt_stack_hi || ((u64)fp & 15) || (stop && fp >= stop)) break;
         u64 lr = fp[1];
         if (lr >= (u64)prog.text && (lr - (u64)prog.text) % 4 == 0) {
             u64 at = (lr - (u64)prog.text) / 4;
@@ -529,8 +587,8 @@ void rt_gc_init(u8 *globals, u8 *globals_end, u8 *rtdata, u8 *rtdata_end, void *
 // calls rt_stack_overflow below it (native/arm64.go). That happens at a call, where nothing of the
 // runtime is half done, so it can unwind: the runtime code it calls from then on has the reserve.
 // Only runtime code that recurses by itself (printing a chain of a million enum values) can still
-// reach the guard; the signal handler (overflow_signal, on a stack of its own) reports that case and
-// ends the program, routes included: the runtime may be stopped in the middle of a change.
+// reach the guard; the signal handler (overflow_signal, on a stack of its own) unwinds only that
+// coroutine via rt_route_frame when inside a route, and ends the program with status 2 outside routes.
 //
 // What a program prints: "fatal error: stack overflow ..." and the lines "at file:line in fn" of the
 // innermost TOP and the outermost BOTTOM calls with the number of those between, exit status 2.
@@ -609,7 +667,7 @@ static i64 overflow_trace(u64 *fp, u64 lr, u64 *stop, bool names) {
             last[count % BOTTOM] = e;
             count++;
         }
-        if ((u8 *)fp < stack_lo || (u8 *)fp >= stack_hi || ((u64)fp & 15) || (stop && fp >= stop)) break;
+        if ((u8 *)fp < rt_stack_lo + GUARD || (u8 *)fp >= rt_stack_hi || ((u64)fp & 15) || (stop && fp >= stop)) break;
         lr = fp[1];
         u64 *next = (u64 *)fp[0];
         fp = next > fp ? next : 0;
@@ -646,13 +704,18 @@ _Noreturn void rt_stack_overflow(void) {
         rt_try_top = f->prev;
         static Str msg; // not initialized here: the image has no relocations (build.sh)
         msg.len = 14, msg.p = (const u8 *)"stack overflow";
+#ifdef CORE_ASAN
+        __asan_handle_no_return();
+#endif
         rt_unwind(f, &msg);
     }
     overflow_exit(fp, 0);
 }
 
 // The signal handler for SIGSEGV and SIGBUS, on the stack of its own. A fault at the guard (or with
-// sp in it) is a stack overflow; any other fault gets the default action back and happens again.
+// sp in it) is a stack overflow; inside a route/coroutine it unwinds only that coroutine via its
+// rt_route_frame (returning cleanly through sigreturn to rt_unwind); outside a route it exits with 2.
+// Any other fault gets the default action back and happens again.
 __attribute__((used)) static void overflow_signal(i64 sig, u8 *info, u8 *uc) {
     u64 addr, *r; // r: x0..x30, sp, pc of the interrupted code
     if (rt_os == 0) {
@@ -662,11 +725,32 @@ __attribute__((used)) static void overflow_signal(i64 sig, u8 *info, u8 *uc) {
         addr = *(u64 *)(info + 24);
         r = (u64 *)(*(u8 **)(uc + 48) + 16);
     }
-    u64 lo = (u64)stack_lo, sp = r[31], pc = r[32];
-    if ((addr >= lo - (16 << 20) && addr < lo + GUARD) || (sp >= lo - (16 << 20) && sp < lo + GUARD)) {
+    u64 lo = (u64)rt_stack_lo, sp = r[31], pc = r[32];
+    bool hit = rt_route_frame
+        ? ((addr >= lo && addr < lo + GUARD) || (sp >= lo - (1 << 20) && sp < lo + GUARD && addr >= lo - (1 << 20) && addr < lo + GUARD))
+        : ((addr >= lo - (16 << 20) && addr < lo + GUARD) || (sp >= lo - (16 << 20) && sp < lo + GUARD));
+    if (hit) {
         // A function stopped in "stp x29, x30, [sp, #-n]!" has no frame record yet: its caller's line is in lr.
         u32 w = *(u32 *)pc;
-        overflow_exit((u64 *)r[29], (w & 0xFFC07FFF) == 0xA9807BFD ? r[30] : 0);
+        u64 lr = (w & 0xFFC07FFF) == 0xA9807BFD ? r[30] : 0;
+        if (rt_route_frame) {
+            TryFrame *f = rt_route_frame;
+            rt_stack_overflows++;
+            ovf_str.p = ovf_buf, ovf_str.len = overflow_trace((u64 *)r[29], lr, rt_trace_stop, false);
+            rt_route_trace = &ovf_str;
+            rt_fail_status = rt_fail_has = rt_caught_status = rt_caught_has = 0;
+            rt_try_top = f->prev;
+            static Str msg; // not initialized here: the image has no relocations (build.sh)
+            msg.len = 14, msg.p = (const u8 *)"stack overflow";
+            u64 unwind;
+            RT_ADDR(unwind, rt_unwind);
+            r[0] = (u64)f;
+            r[1] = (u64)&msg;
+            r[31] = f->sp;
+            r[32] = unwind;
+            return;
+        }
+        overflow_exit((u64 *)r[29], lr);
     }
     if (rt_os == 0) {
         u64 act[4] = {0, 0, 0, 0}; // SIG_DFL
@@ -679,21 +763,26 @@ __attribute__((used)) static void overflow_signal(i64 sig, u8 *info, u8 *uc) {
 
 // Returns from handlers: rt_sigreturn on Linux; on macOS the kernel calls the trampoline with
 // (handler, style, sig, info, uc, token), and sigreturn(uc, style, token) goes back.
-__asm__(".text\n"
+__asm__(".text\n.p2align 2\n"
         "linux_restorer:\n  mov x8, #139\n  svc #0\n  brk #1\n"
+        ".p2align 2\n"
         "darwin_tramp:\n  mov x19, x1\n  mov x20, x4\n  mov x21, x5\n  mov x9, x0\n  mov x0, x2\n  mov x1, x3\n  mov x2, x4\n"
         "  blr x9\n  mov x0, x20\n  mov x1, x19\n  mov x2, x21\n  mov x16, #184\n  svc #0x80\n  brk #1\n");
 
-static void catch_overflow(void) {
+static bool overflow_installed;
+
+void rt_catch_overflow(void) {
+    if (overflow_installed) return;
+    overflow_installed = true;
     u8 *alt = sys_mmap(1 << 16);
     if (!alt) return;
     u64 handler, ret; // taken with adr: initialized arrays of addresses would need relocations
-    __asm__("adr %0, overflow_signal" : "=r"(handler));
+    RT_ADDR(handler, overflow_signal);
     if (rt_os == 0) {
         u64 ss[3] = {(u64)alt, 0, 1 << 16}; // ss_sp, ss_flags, ss_size
         sys_linux(132, (i64)ss, 0, 0, 0, 0, 0);
         // handler, SA_SIGINFO | SA_ONSTACK | SA_RESTORER, restorer, mask: a fault in the handler ends the process
-        __asm__("adr %0, linux_restorer" : "=r"(ret));
+        RT_LADDR(ret, linux_restorer);
         u64 act[4] = {handler, 4 | 0x08000000 | 0x04000000, ret, 0};
         sys_linux(134, 11, (i64)act, 0, 8, 0, 0);
         sys_linux(134, 7, (i64)act, 0, 8, 0, 0);
@@ -701,7 +790,7 @@ static void catch_overflow(void) {
         u64 ss[3] = {(u64)alt, 1 << 16, 0}; // ss_sp, ss_size, ss_flags
         sys_darwin(53, (i64)ss, 0, 0, 0, 0, 0);
         // handler, trampoline, {mask, SA_SIGINFO | SA_ONSTACK}
-        __asm__("adr %0, darwin_tramp" : "=r"(ret));
+        RT_LADDR(ret, darwin_tramp);
         u64 act[3] = {handler, ret, (u64)(0x40 | 0x1) << 32};
         sys_darwin(46, 11, (i64)act, 0, 0, 0, 0);
         sys_darwin(46, 10, (i64)act, 0, 0, 0, 0);
@@ -766,9 +855,9 @@ _Noreturn void rt_start(i64 argc, char **argv, char **envp, ProgInfo *info) {
         sys_exit(2);
     }
     sys_call(226, 74, (i64)stack, GUARD, 0, 0, 0, 0); // the guard: mprotect(PROT_NONE)
-    stack_lo = stack, stack_hi = stack + size;
+    rt_stack_lo = stack, rt_stack_hi = stack + size;
     rt_stack_limit = (u64)stack + GUARD + RESERVE;
-    catch_overflow();
+    rt_catch_overflow();
     rt_gc_init(prog.globals, prog.globals_end, prog.rtdata, prog.rtdata_end, stack + size);
     rt_call_on(stack + size, run);
     __builtin_unreachable();

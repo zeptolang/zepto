@@ -69,6 +69,24 @@ bool rt_in_arena(const void *p);
 i64 rt_arena_begin(void);
 void rt_arena_end(i64 h);
 
+// --- coroutines and stacks (core.c, gc.c) ---
+// Each live stack (main loop or coroutine) is registered with the collector; saved_sp is non-null
+// while that stack is suspended inside rt_coro_switch, and 0 while it is executing.
+typedef struct RtStack {
+    u8 *hi;
+    void *saved_sp;
+    struct RtStack *prev, *next;
+} RtStack;
+void rt_gc_set_stack(u8 *top);
+void rt_gc_stack_add(RtStack *s);
+void rt_gc_stack_del(RtStack *s);
+void rt_coro_switch(void **save_sp, void *to_sp);
+void *rt_coro_prep(u8 *hi, void (*entry)(void *), void *arg);
+void rt_catch_overflow(void);
+extern u8 *rt_stack_lo, *rt_stack_hi;
+extern u64 rt_stack_limit;
+extern i64 rt_stack_overflows;
+
 // --- strings (str.c) ---
 Str *str_new(const u8 *p, i64 len);        // a copy of the bytes
 Str *str_buf(i64 len, u8 **p);             // a new string whose bytes the caller fills in right away

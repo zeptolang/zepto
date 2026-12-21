@@ -95,4 +95,4 @@ Found on 22 December 2026 in the runtime of 0.2.7, which is written in C; 0.2.6 
 | # | importance | what | owner |
 |---|---|---|---|
 | 15 | other (DoS) | one request of 300 KB with 50,000 different query parameters or form fields, or with 50,000 headers of one name, keeps the service busy for 3 to 5 seconds, and all other clients wait; 700 KB: 10 s and more | `native/rt/web.c` (parsing of a query, `web_request`) |
-| 16 | leak | `zepto backup` and `zepto repair` write files that every user of the machine can read | `selfgen/backup.zepto`, `native/rt/files.c` |
+| 16 | leak | `zepto backup` and `zepto repair` write files that every user of the machine can read (fixed before the release) | `selfgen/backup.zepto`, `release/zepto.sh` |

@@ -159,7 +159,7 @@ if part hunts; then
 
 for t in http json escape atomic kill; do try 10 python3 web/hunt_$t.py "$zepto" --quick; mark "hunt_$t"; done
 # findings of tests/web/found that are fixed must stay fixed
-sh web/found/run.sh "$zepto" 07 10 12 > "$tmp/found" 2>&1 || { echo "FAIL a fixed finding is back"; cat "$tmp/found"; bad=1; }
+sh web/found/run.sh "$zepto" 07 10 12 16 > "$tmp/found" 2>&1 || { echo "FAIL a fixed finding is back"; cat "$tmp/found"; bad=1; }
 mark "found"
 
 fi

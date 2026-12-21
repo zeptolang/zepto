@@ -292,27 +292,33 @@ fn bind_route(g: NG, i: int, r: RouteDecl, rf: FnDecl) {
             let f = p.call_fn
             let fname = if f != none { g.fnames.get(fn_key(f!)) } else { none }
             if fname == none { fail(refuse(f"the function `{p.name}` of a parameter")) }
-            let call_args: [int] = []
-            for a in p.fills {
+            # Match web.go: path parts are read and validated first (inside == false), then 413 if
+            # the function reads the body, then inside = true before default expressions and the call.
+            let path_regs = [no_reg] * len(p.fills)
+            for k, a in enumerate(p.fills) {
+                if a.kind == "path" { path_regs[k] = path_part(g, q, a.p) }
+            }
+            if reads_body(g, f!) { g.rt("web_check_size", none, [q]) }
+            g.rt("web_inside", none, [q, g.konst(1)])
+            let call_args = [no_reg] * len(p.fills)
+            for k, a in enumerate(p.fills) {
                 if a.kind == "req" {
-                    call_args.append(g.rt("web_request", ty_int, [q, g.desc(ty_str)]))
+                    call_args[k] = g.rt("web_request", ty_int, [q, g.desc(ty_str)])
                 } elif a.kind == "param" {
-                    call_args.append(route_param_arg(g, a, args, r.params).r)
+                    call_args[k] = route_param_arg(g, a, args, r.params).r
                 } elif a.kind == "path" {
-                    call_args.append(path_part(g, q, a.p))
+                    call_args[k] = path_regs[k]
                 } elif a.kind == "default" {
                     let d = g.expr(a.p.def!)
                     let dr = d.r
                     if dr == no_reg {
                         dr = if cls_of(prune(a.p.t!)) == 1 { g.fconst(0.0) } else { g.konst(0) }
                     }
-                    call_args.append(dr)
+                    call_args[k] = dr
                 } else {
                     fail(refuse(f"a route parameter `= {f!.name}`"))
                 }
             }
-            if reads_body(g, f!) { g.rt("web_check_size", none, [q]) }
-            g.rt("web_inside", none, [q, g.konst(1)])
             g.mov(v, g.call(fname!, t, call_args))
             g.rt("web_inside", none, [q, g.konst(0)])
         } elif how == "upload" {

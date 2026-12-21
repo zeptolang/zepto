@@ -11,7 +11,8 @@
 unset ZEPTO_RECORD ZEPTO_REPLAY # the compiler is a Zepto program too
 root=$(cd "$(dirname "$0")/.." && pwd)
 zc=${ZEPTO_ZC:-$root/build/zc}
-rt=${ZEPTO_RT:-$root/native/rt/rt_arm64.elf}
+case ${ZEPTO_TARGET:-$(uname -m)} in *amd64 | x86_64) arch=amd64 ;; *) arch=arm64 ;; esac
+rt=${ZEPTO_RT:-$root/native/rt/rt_$arch.elf}
 
 usage() {
     cat >&2 <<'END'

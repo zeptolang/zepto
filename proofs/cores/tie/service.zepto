@@ -1,0 +1,115 @@
+# The service of history.py. History.lean has the same routes: what they answer, and what they leave in the table.
+table Item {
+    name: str unique
+    n: int
+    tags: [str]
+}
+
+fn show(r: Item) -> str { return f"{r.id} {r.name} {r.n} {len(r.tags)}" }
+fn item(id: int) -> Item { return Item.get(id) ?? fail(404, "no such item") }
+
+route GET "/health" () -> str { return "ok" }
+
+# --- changes ---
+
+route POST "/add" (name: str, n: int) -> str { return show(Item.add(name=name, n=n, tags=[])) }
+
+route POST "/stamp" (name: str) -> str { # the clock and the order of the changes
+    let t = now_ms()
+    return f"{t} {Item.add(name=name, n=0, tags=[]).id}"
+}
+
+route POST "/set" (id: int, name: str, n: int) -> str { # the first change is undone if the second one fails
+    let r = item(id)
+    r.n = n
+    r.name = name
+    return show(r)
+}
+
+route POST "/tag" (id: int, name: str) -> str {
+    let r = item(id)
+    r.tags.append(name)
+    return show(r)
+}
+
+route POST "/move" (id: int, to: int, n: int) -> str {
+    let a = item(id)
+    let b = item(to)
+    a.n -= n
+    b.n += n
+    if a.n < 0 { fail(409, "too little") }
+    return f"{a.n} {b.n}"
+}
+
+route POST "/many" (name: str, n: int) -> str { # three new rows and ids, or none
+    for i in range(3) { Item.add(name=f"{name}.{i}", n=i, tags=[]) }
+    if n % 2 == 1 { fail(418, "refused") }
+    return str(len(Item))
+}
+
+route POST "/del" (id: int) -> str {
+    item(id).delete()
+    return str(len(Item))
+}
+
+route POST "/once" (name: str) -> str { # seldom changes something: runs on a snapshot first
+    let r = Item.find(name=name)
+    if r != none { return f"old {r.id}" }
+    return f"new {Item.add(name=name, n=1, tags=[]).id}"
+}
+
+# --- reading ---
+
+route GET "/get" (id: int) -> str { return show(item(id)) }
+
+route GET "/find" (name: str) -> str {
+    let r = Item.find(name=name) ?? fail(404, "no such name")
+    return show(r)
+}
+
+route GET "/sum" () -> str {
+    let h = 0
+    for r in Item { h = (h * 31 + r.id * 7 + r.n + len(r.name) + len(r.tags)) % 1000000007 }
+    return f"{len(Item)} {h}"
+}
+
+route GET "/now" () -> str { return f"{now_ms()} {len(Item)}" }
+
+route GET "/dump" () -> str { return "".join([f"{show(r)}\n" for r in Item]) }
+
+# --- in several parts ---
+
+route POST "/pay" (port: int, name: str) -> str {
+    let n = len(Item)
+    fetch(f"http://127.0.0.1:{port}/", method="POST", body=f"{name} {n}")
+    return f"{n} {Item.add(name=name, n=n, tags=[]).id}"
+}
+
+route POST "/ask" (port: int, name: str) -> str { # changes nothing, but the compiler does not count it as reading
+    let n = len(Item)
+    fetch(f"http://127.0.0.1:{port}/", method="POST", body=f"{name} {n}")
+    return f"{n} {len(Item)}"
+}
+
+route GET "/live" (name: str) -> Events {
+    let r = Item.add(name=name, n=0, tags=[])
+    send(str(r.id))
+    let q = Item.add(name=name + "+", n=1, tags=[])
+    send(f"{q.id} {len(Item)}")
+}
+
+route GET "/feed" () -> Events {
+    send(str(len(Item)))
+    sleep(0.002)
+    send(str(len(Item)))
+}
+
+# A mistake of the prototype (run.sh, known 1): an equal list is stored, then the route fails.
+route POST "/patch" (id: int, name: str) -> str {
+    let r = item(id)
+    r.tags = [t for t in r.tags]
+    r.name = name
+    return show(r)
+}
+
+fn main() { serve(port=int(args()[0]), data=args()[1]) }

@@ -1,0 +1,233 @@
+# What a processor with instructions of two addresses needs after opt.zepto: every copy that opt.zepto leaves is an instruction
+# here, and often a second one for the operation behind it. A variable that changes has more than one assignment, so that
+# opt.zepto keeps `t = x; u = t + 1; x = u` as it is; x86_tidy makes `x = x + 1` of it. Then the jumps: none to a jump,
+# none to the next instruction, and one instead of two per round of a loop.
+
+let x86_near = 64  # how many instructions a search inside a block looks at
+
+fn x86_tidy(f: Func) {
+    x86_blocks(f)
+    let defs = count_defs(f)
+    let uses = count_uses(f)
+    for b in f.blocks {
+        x86_powers(b, defs, uses)
+        x86_copies(f, b, defs, uses)
+    }
+    x86_loops(f)
+}
+
+# x86_can_fail: the instruction may leave the block for a catch.
+fn x86_can_fail(op: str) -> bool {
+    return is_call(op) or op == "bound" or op == "addv" or op == "subv" or op == "mulv" or op == "negv"
+}
+
+# x86_reads is how often the instruction reads r.
+fn x86_reads(i: Ins, r: int) -> int {
+    let n = 0
+    if i.a == r { n += 1 }
+    if i.b == r { n += 1 }
+    if i.c == r { n += 1 }
+    for x in i.args {
+        if x == r { n += 1 }
+    }
+    return n
+}
+
+# x86_powers: `l // c` and `l % c`, as gen.zepto writes them (the division toward zero, then its correction), are one
+# instruction if c is a power of two.
+fn x86_powers(b: IrBlock, defs: [int], uses: [int]) {
+    let ins = b.ins
+    let once = (i: Ins, op: str, reads: int) => i.op == op and defs[i.dst] == 1 and uses[i.dst] == reads
+    for k in range(len(ins) - 4) {
+        let q = ins[k]
+        if q.op != "sdiv" or q.b != -1 or q.imm <= 0 or q.imm & (q.imm - 1) != 0 { continue }
+        let m = ins[k + 1]
+        let r = ins[k + 2]
+        let s = ins[k + 3]
+        let last = ins[k + 4]
+        if q.dst == q.a or not once(m, "mul", 1) or m.a != q.dst or m.b != -1 or m.imm != q.imm { continue }
+        if r.op != "sub" or r.a != q.a or r.b != m.dst or r.dst == q.a or s.op != "sar" or s.a != r.dst or s.b != -1 or s.imm != 63 { continue }
+        if once(q, "sdiv", 2) and once(r, "sub", 1) and once(s, "sar", 1) and last.op == "add" and last.a == q.dst and last.b == s.dst {
+            let n = 0
+            while 1 << n != q.imm {
+                n += 1
+            }
+            ins[k + 4] = Ins("sar", last.dst, q.a, imm=n)
+        } elif k + 5 < len(ins) and once(q, "sdiv", 1) and once(r, "sub", 2) and once(s, "sar", 1) and once(last, "and", 1) and last.a == s.dst and last.b == -1 and last.imm == q.imm and ins[k + 5].op == "add" and ins[k + 5].a == r.dst and ins[k + 5].b == last.dst {
+            ins[k + 5] = Ins("and", ins[k + 5].dst, q.a, imm=q.imm - 1)
+            ins[k + 4] = new_ins("nop")
+        } else {
+            continue
+        }
+        for j in range(k, k + 4) {
+            ins[j] = new_ins("nop")
+        }
+        uses[q.a] -= 1
+    }
+}
+
+fn x86_copies(f: Func, b: IrBlock, defs: [int], uses: [int]) {
+    let ins = b.ins
+    let n = len(ins)
+    for i in range(n) {
+        let m = ins[i]
+        if m.op != "mov" or m.hdr or m.dst == m.a or f.cls[m.dst] != f.cls[m.a] { continue }
+        let t = m.dst
+        let x = m.a
+        # t = x, and everybody who reads t does so in this block before x changes: they can read x.
+        if defs[t] == 1 and uses[t] > 0 {
+            let left = uses[t]
+            let j = i
+            while left > 0 and j + 1 < n and j - i < x86_near {
+                j += 1
+                left -= x86_reads(ins[j], t)
+                if ins[j].dst == x { break }
+            }
+            if left == 0 {
+                for k in range(i + 1, j + 1) {
+                    let u = ins[k]
+                    if u.a == t { u.a = x }
+                    if u.b == t { u.b = x }
+                    if u.c == t { u.c = x }
+                    for q in range(len(u.args)) {
+                        if u.args[q] == t { u.args[q] = x }
+                    }
+                }
+                uses[x] += uses[t] - 1
+                uses[t] = 0
+                ins[i] = new_ins("nop")
+                continue
+            }
+        }
+        # t = x where only this reads x, which was computed in this block, and t is not touched since: it is computed into t.
+        # In a function with try, t must keep its old value if something fails before the copy.
+        if defs[x] == 1 and uses[x] == 1 {
+            let j = i - 1
+            while j >= 0 and i - j <= x86_near {
+                let d = ins[j]
+                if d.dst == x {
+                    d.dst = t
+                    uses[x] = 0
+                    ins[i] = new_ins("nop")
+                        break
+                }
+                if d.dst == t or x86_reads(d, t) > 0 or (f.noregs and x86_can_fail(d.op)) { break }
+                j -= 1
+            }
+        }
+    }
+    b.ins = [i for i in ins if i.op != "nop"]
+}
+
+# x86_blocks drops the nops, leads every jump to where it ends, drops blocks that nobody reaches, joins a block to the
+# only one that jumps to it, and numbers the rest from 0.
+fn x86_blocks(f: Func) {
+    let n = len(f.blocks)
+    if n == 0 { return }
+    let at: {int: int} = {}  # by the number of a block: its place
+    for k, b in enumerate(f.blocks) {
+        at[b.id] = k
+        b.ins = [i for i in b.ins if i.op != "nop"]
+    }
+    let end = (id: int) => {
+        let x = id
+        let steps = 0
+        while steps < n and x in at {
+            let b = f.blocks[at[x]]
+            if len(b.ins) != 1 or b.ins[0].op != "jmp" { break }
+            x = b.ins[0].t
+            steps += 1
+        }
+        return x
+    }
+    let from = [0] * n  # by place: how many jumps lead there
+    let todo = [0]
+    from[0] = 2
+    while len(todo) > 0 {
+        let k = todo.pop()
+        let b = f.blocks[k]
+        if len(b.ins) == 0 or not is_term(b.ins[-1].op) { fail(f"native: block b{b.id} of {f.name} has no end") }
+        let last = b.ins[-1]
+        if last.t != -1 { last.t = end(last.t) }
+        if last.e != -1 { last.e = end(last.e) }
+        for s in [last.t, last.e] {
+            if s == -1 { continue }
+            if not (s in at) { fail("native: jump to a block that is not in " + f.name) }
+            let p = at[s]
+            from[p] += 1
+            if from[p] == 1 { todo.append(p) }
+        }
+    }
+    let out: [IrBlock] = []
+    for k, b in enumerate(f.blocks) {
+        if from[k] == 0 { continue }
+        if len(out) > 0 and from[k] == 1 {
+            let last = out[-1].ins[-1]
+            if last.op == "jmp" and last.t == b.id {
+                out[-1].ins.pop()
+                out[-1].ins.extend(b.ins)
+                continue
+            }
+        }
+        out.append(b)
+    }
+    let number: {int: int} = {}
+    for k, b in enumerate(out) {
+        number[b.id] = k
+    }
+    for k, b in enumerate(out) {
+        b.id = k
+        let last = b.ins[-1]
+        if last.t != -1 { last.t = number[last.t] }
+        if last.e != -1 { last.e = number[last.e] }
+    }
+    f.blocks = out
+}
+
+# x86_loops: a jump back to a short block that ends with a branch becomes a copy of that block.
+fn x86_loops(f: Func) {
+    for k, b in enumerate(f.blocks) {
+        let last = b.ins[-1]
+        if last.op != "jmp" or last.t > k { continue }
+        let head = f.blocks[last.t].ins
+        if len(head) > 4 or (head[-1].op != "br" and head[-1].op != "fbr") { continue }
+        let calls = false
+        for i in head {
+            if is_call(i.op) { calls = true }
+        }
+        if calls { continue }
+        b.ins.pop()
+        b.ins.extend([copy_ins(i) for i in head])
+    }
+}
+
+# x86_wishes says where a value would best live: an argument where the call wants it, a parameter where it comes, and the
+# result of an operation where the first operand is. No wish: -1.
+fn x86_wishes(f: Func, pools: Pools) {
+    let n = len(f.cls)
+    let want = [-1] * n
+    let like = [-1] * n
+    let apart = [-1] * n
+    let place = (args: [int]) => {
+        let k = [0, 0]
+        for r in args {
+            let c = f.cls[r]
+            if k[c] < (if c == 1 { 8 } else { 6 }) and want[r] < 0 { want[r] = if c == 1 { k[1] } else { x86_args[k[0]] } }
+            k[c] += 1
+        }
+    }
+    place(f.params)
+    for b in f.blocks {
+        for i in b.ins {
+            if is_call(i.op) {
+                place(i.args)
+            } elif i.dst != -1 and i.a != -1 and f.cls[i.a] == f.cls[i.dst] and i.op != "load" {
+                like[i.dst] = i.a
+                if i.op == "sub" or i.op == "subv" or i.op == "fsub" or i.op == "fdiv" { apart[i.dst] = i.b }
+            }
+        }
+    }
+    pools.want = want
+    pools.like = like
+    pools.apart = apart
+}

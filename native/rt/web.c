@@ -812,8 +812,20 @@ void mc_effect(void);
 void mc_idle(bool on);
 extern bool mc_trying;
 Str *mc_holds(void);
-enum { MC_DURABLE, MC_PIPE_R, MC_PIPE_W, MC_JPIPE_R, MC_JPIPE_W, MC_WAITING, MC_JSLEEP, MC_WORK, MC_CONNS, MC_WRITES, MC_READS, MC_RERUNS, MC_LIVE, MC_TOP };
-enum { TAG_PIPE = 5 };
+enum { MC_DURABLE, MC_PIPE_R, MC_PIPE_W, MC_JPIPE_R, MC_JPIPE_W, MC_WAITING, MC_JSLEEP, MC_WORK, MC_CONNS, MC_WRITES, MC_READS, MC_RERUNS, MC_LIVE, MC_TOP, MC_PID, MC_BOX_R, MC_BOX_W, MC_GIVEN, MC_TAKEN, MC_SIGNALS };
+enum { TAG_PIPE = 5, TAG_BOX = 9 };
+void mc_route_on(void);
+void mc_route_off(void);
+bool mc_watch(i64 *stuck, i64 *n);
+void mc_watch_sleeps(bool on);
+i64 mc_target(bool idle_only);
+void mc_conns_add(i64 i, i64 n);
+void mc_moved(i64 given, i64 taken);
+bool mc_ring_put(i64 i, i64 fd);
+i64 mc_ring_get(void);
+static bool mc_threads;               // the workers are threads of this process
+static bool mc_move;                  // ZEPTO_MC_MOVE=1: connections leave a worker that is stuck
+static volatile bool mc_may_give;     // the code of a route runs: the connections of the loop are at rest
 static bool mc_show_pos, mc_arenas; // mc_arenas: request arenas for routes that change something too (0 only to measure)
 static bool mc_hashes[256]; // per route: it hashes a password before it changes something, so it is always tried first
 static u8 mc_score[256]; // per route that may write: high if it seldom does, then it is first tried on a snapshot
@@ -893,7 +905,7 @@ static void conn_close_ptr(Conn *c) {
         if (i < nconns) conns[i]->idx = i;
     }
     c->idx = -1;
-    if (mc_on) mc_set(MC_CONNS, mc_me, nconns);
+    if (mc_on) mc_conns_add(mc_me, -1);
 }
 
 static void out_add(Conn *c, Str *s) { buf_add(&c->out, s->p, s->len); }
@@ -1069,7 +1081,9 @@ static Answer *attempt_(Coro *co, Route *r, Req *q) {
         mc_first = mc_last = 0;
         u64 mc_0 = mc_t();
 #endif
+        if (mc_move) mc_route_on(), mc_may_give = true;
         Answer *got = r->d->bind(q);
+        if (mc_move) mc_may_give = false, mc_route_off();
 #ifdef MC_PROF
         u64 mc_1 = mc_t();
         i64 mc_i = r - routes;
@@ -1091,6 +1105,7 @@ static Answer *attempt_(Coro *co, Route *r, Req *q) {
         rt_trace_stop = saved_stop;
         return (Answer *)a;
     }
+    if (mc_move) mc_may_give = false, mc_route_off();
     rt_route_frame = saved;
     rt_trace_stop = saved_stop;
     if (mc_restarting) return 0;
@@ -1187,7 +1202,9 @@ static void coro_enter(Coro *co) {
 
 static void coro_yield(Coro *co) {
     i64 mode = mc_mode;
+    bool may_give = mc_may_give;
     if (mc_on) mc_end();
+    if (may_give) mc_may_give = false, mc_route_off();
     co->suspended = true;
     co->try_top = rt_try_top;
     co->route_frame = rt_route_frame;
@@ -1215,6 +1232,7 @@ static void coro_yield(Coro *co) {
     __sanitizer_finish_switch_fiber(co->asan_fake, 0, 0);
 #endif
     if (mc_on) mc_begin(mode);
+    if (may_give) mc_route_on(), mc_may_give = true;
 }
 
 static void coro_reap(Coro *co) {
@@ -1352,6 +1370,7 @@ static i64 web_wait(FdWait *w, i64 n, i64 ms) {
 // --- `-> Events`, send(), sleep() (runtime/stream.go) ---
 
 i64 web_events_begin(Req *q) {
+    mc_may_give = false; // a stream works on connections inside of its route
     if (coro_cur) coro_cur->is_events = true;
     return strEq(q->method, S("HEAD")) ? 1 : 0;
 }
@@ -2716,6 +2735,121 @@ static bool flush_conn(Conn *c) {
     return true;
 }
 
+// --- mc-threads: connections that move to another worker ---
+//
+// A connection at rest (nothing read that is not answered, nothing to be written) is only a file descriptor. It may move when
+// its worker is stuck in a route (the watcher sends a signal, give_signal), or when another worker has nothing to do and
+// clearly fewer (give_some, from the loop). Nothing here allocates.
+#ifdef __APPLE__
+typedef struct MsgHdr { void *name; u32 namelen; void *iov; i32 iovlen; void *ctl; u32 ctllen; i32 flags; } MsgHdr;
+typedef struct Cmsg { u32 len; i32 level, type; } Cmsg;
+enum { SOL_SOCK = 0xffff, CTL_ALIGN = 4 };
+#else
+typedef struct MsgHdr { void *name; u32 namelen; void *iov; u64 iovlen; void *ctl; u64 ctllen; i32 flags; } MsgHdr;
+typedef struct Cmsg { u64 len; i32 level, type; } Cmsg;
+enum { SOL_SOCK = 1, CTL_ALIGN = 8 };
+#endif
+enum { GIVE_MAX = 64 };
+
+static bool at_rest(Conn *c) {
+    return !c->closed && !c->active && !c->qhead && !c->closing && !c->stop_read && !c->drain && !c->linger && !c->eof && !c->body_wait && !c->pending_work
+        && !c->reading && c->in.n == c->at && c->out.n == 0 && c->served > 0;
+}
+
+static i64 give(i64 to, i64 max) {
+    i64 n = 0, fds[GIVE_MAX];
+    if (max > GIVE_MAX) max = GIVE_MAX;
+    Conn *gone[GIVE_MAX];
+    for (i64 i = nconns - 1; i >= 0 && n < max; i--)
+        if (at_rest(conns[i])) gone[n] = conns[i], fds[n++] = conns[i]->fd;
+    if (!n) return 0;
+    if (mc_threads) {
+        i64 e[4 * 2 * GIVE_MAX];
+        for (i64 i = 0; i < n; i++) {
+            if (L) sc(21, 0, poll_fd, 2, fds[i], 0, 0, 0); // EPOLL_CTL_DEL
+            else kev(e + 8 * i, fds[i], -1, 2), kev(e + 8 * i + 4, fds[i], -2, 2);
+        }
+        if (!L) sc(0, 363, poll_fd, (i64)e, 2 * n, 0, 0, 0);
+        i64 k = 0;
+        while (k < n && mc_ring_put(to, fds[k])) k++;
+        for (i64 i = k; i < n; i++) gone[i]->poll_r = false, poll_conn(gone[i], true, false, true); // the ring is full: they stay
+        n = k;
+        u8 b = 1;
+        sys_write(mc_get(MC_PIPE_W, to), &b, 1);
+    } else {
+        i32 b[1 + GIVE_MAX]; // who gives, and under which numbers: macOS may lose a descriptor that its sender closes before it has
+        b[0] = (i32)mc_me;   // arrived, so the taker says when (Chromium does the same)
+        for (i64 i = 0; i < n; i++) b[1 + i] = (i32)fds[i];
+        u64 iov[2] = {(u64)b, 4 + 4 * n};
+        u64 ctl[(sizeof(Cmsg) + 4 * GIVE_MAX + 15) / 8];
+        Cmsg *h = (Cmsg *)ctl;
+        h->len = sizeof(Cmsg) + 4 * n, h->level = SOL_SOCK, h->type = 1; // SCM_RIGHTS
+        for (i64 i = 0; i < n; i++) ((i32 *)(h + 1))[i] = (i32)fds[i];
+        MsgHdr m = {0, 0, iov, 1, ctl, (sizeof(Cmsg) + 4 * n + CTL_ALIGN - 1) & ~(u64)(CTL_ALIGN - 1), 0};
+        if (sc(211, 28, mc_get(MC_BOX_W, to), (i64)&m, 0, 0, 0, 0) < 0) return 0;
+        i64 e[4 * 2 * GIVE_MAX];
+        for (i64 i = 0; i < n; i++) {
+            if (L) sc(21, 0, poll_fd, 2, fds[i], 0, 0, 0), sclose(fds[i]);
+            else kev(e + 8 * i, fds[i], -1, 2), kev(e + 8 * i + 4, fds[i], -2, 2);
+        }
+        if (!L) sc(0, 363, poll_fd, (i64)e, 2 * n, 0, 0, 0);
+    }
+    for (i64 i = 0; i < n; i++) {
+        Conn *c = gone[i];
+        c->closed = true, c->fd = -1;
+        i64 x = c->idx;
+        conns[x] = conns[--nconns], conns[x]->idx = x, c->idx = -1;
+    }
+    mc_conns_add(to, n), mc_conns_add(mc_me, -n);
+    mc_moved(n, 0);
+    return n;
+}
+
+static void take(void) { // connections that others gave
+    i64 n = 0;
+    if (mc_threads) {
+        for (i64 fd; (fd = mc_ring_get()) >= 0; n++) conn_new(fd), conns[nconns - 1]->served = 1, conns[nconns - 1]->t0 = 0, conns[nconns - 1]->deadline = now_s() + 120;
+    } else {
+        for (;;) {
+            i32 b[1 + GIVE_MAX];
+            u64 iov[2] = {(u64)b, sizeof b};
+            u64 ctl[(sizeof(Cmsg) + 4 * GIVE_MAX + 31) / 8];
+            MsgHdr m = {0, 0, iov, 1, ctl, sizeof ctl, 0};
+            if (sc(212, 27, mc_get(MC_BOX_R, mc_me), (i64)&m, L ? 0x40000000 : 0, 0, 0, 0) <= 0) break;
+            Cmsg *h = (Cmsg *)ctl;
+            if (m.ctllen < sizeof *h || h->type != 1) continue;
+            i64 k = ((i64)h->len - (i64)sizeof *h) / 4;
+            for (i64 i = 0; i < k; i++) conn_new(((i32 *)(h + 1))[i]), conns[nconns - 1]->served = 1, conns[nconns - 1]->t0 = 0, conns[nconns - 1]->deadline = now_s() + 120;
+            if (!L)
+                for (i64 i = 0; i < k; i++) mc_ring_put(b[0], b[1 + i]);
+            n += k;
+        }
+    }
+    mc_moved(0, n);
+}
+
+static void give_some(i64 ready, i64 now) { // from the loop: requests wait here for each other and another one has nothing to do
+    static i64 last;
+    if (ready < 2 || nconns < 4 || now - last < 20000000) return;
+    i64 to = mc_target(true);
+    if (to < 0) return;
+    i64 d = nconns - mc_get(MC_CONNS, to);
+    if (d >= 4) give(to, d / 2), last = now;
+}
+
+__attribute__((used)) static void give_signal(i64 sig, u8 *info, u8 *uc) {
+    (void)sig, (void)info, (void)uc;
+    if (!mc_may_give) return; // the next one comes in 2 ms
+    mc_may_give = false;
+    for (i64 k = 0; k < 64 && nconns > 1; k++) {
+        i64 to = mc_target(false);
+        if (to < 0 || !give(to, 4)) break;
+    }
+    mc_may_give = true;
+}
+
+void rt_catch_signal(i64 sig, u64 handler);
+
 static void splice_close(Conn *c) {
     if (c->qtail) {
         c->qtail->close = true;
@@ -3051,7 +3185,7 @@ static void accept_all(void) {
         if (fd == -EINTR_) continue;
         if (fd < 0) return;
         conn_new(fd);
-        if (mc_on) mc_set(MC_CONNS, mc_me, nconns);
+        if (mc_on) mc_conns_add(mc_me, 1); // only ever added to: another worker adds what it gives
     }
 }
 
@@ -3155,7 +3289,6 @@ static Routes *call_routes_src;
 // serve_(port, data, max_body, host) with the routes and every blocks of the program
 static void serve_loop(i64 workers);
 static i64 mc_env(const char *name, i64 not_set);
-static bool mc_threads; // the workers are threads of this process
 
 static void listen_close(void) {
     if (listen_fd >= 0 && !mc_threads) sclose(listen_fd); // threads share it: it goes with the process
@@ -3179,6 +3312,7 @@ static void watch(i64 fd, u64 tag) {
 // The copy is the __DATA segment; x28 holds its address, and tstate.py has made every access to a changing global relative to
 // x28. So the source is the same for threads and processes. What lies in the heap of the start is not copied: it is frozen.
 #ifdef __APPLE__
+int pthread_kill(void *t, int sig);
 int pthread_create(void **t, const void *attr, void *(*f)(void *), void *arg);
 int pthread_attr_init(void *a);
 int pthread_attr_setstacksize(void *a, u64 n);
@@ -3242,6 +3376,7 @@ static void mct_start(i64 workers) {
         void *t;
         pthread_attr_init(attr), pthread_attr_setstacksize(attr, 16 << 20), pthread_attr_setdetachstate(attr, 2);
         if (pthread_create(&t, attr, mct_entry, &st[i])) failc("no thread");
+        mc_set(MC_PID, i, (i64)t);
     }
 }
 #endif
@@ -3266,7 +3401,7 @@ static void mc_parent(i64 *pids, i64 n, bool stats) {
     poll_fd = L ? sc(20, 0, 0x80000, 0, 0, 0, 0, 0) : sc(0, 362, 0, 0, 0, 0, 0, 0);
     sigs();
     watch(mc_get(MC_JPIPE_R, 0), TAG_PIPE);
-    i64 alive = n;
+    i64 alive = n, quiet = 0;
     for (u64 turn = 0; mc_threads ? __atomic_load_n(&mct_alive, __ATOMIC_SEQ_CST) > 0 : alive > 0;) {
         i64 did = mc_batch(mc_append);
         if (did < 0) {
@@ -3274,10 +3409,25 @@ static void mc_parent(i64 *pids, i64 n, bool stats) {
             for (i64 i = 0; i < n; i++) sc(129, 37, pids[i], 9, 1, 0, 0, 0);
             sys_exit(1);
         }
+        bool busy = false;
+        if (mc_move) {
+            i64 stuck[64], k;
+            busy = mc_watch(stuck, &k);
+            for (i64 i = 0; i < k; i++) {
+#ifdef __APPLE__
+                if (mc_threads) pthread_kill((void *)mc_get(MC_PID, stuck[i]), 16);
+                else
+#endif
+                    sc(129, 37, mc_get(MC_PID, stuck[i]), L ? 23 : 16, 1, 0, 0, 0);
+            }
+            quiet = busy ? 0 : quiet + 1;
+            if (quiet == 5) mc_watch_sleeps(true); // 10 ms without a route: from now on the next route wakes the watcher
+            if (quiet && quiet < 5) busy = true;
+        }
         if (did && (++turn & 63)) continue;
         i64 evs[64], k;
         if (!did) mc_set(MC_JSLEEP, 0, 1);
-        i64 ms = did || mc_get(MC_WORK, 0) ? 0 : mc_threads && shutting ? 5 : 200;
+        i64 ms = did || mc_get(MC_WORK, 0) ? 0 : busy ? 2 : mc_threads && shutting ? 5 : 200;
         if (L) k = sc(22, 0, poll_fd, (i64)evs, 16, ms, 0, 8);
         else {
             i64 ts[2] = {0, ms * 1000000};
@@ -3315,7 +3465,9 @@ static void mc_parent(i64 *pids, i64 n, bool stats) {
     }
     if (stats)
         for (i64 i = 0; i < n; i++) {
-            Str *l = rt_sprintf("worker %d: reads %d writes %d reruns %d; shared memory: %d live, %d taken\n", i, mc_get(MC_READS, i), mc_get(MC_WRITES, i), mc_get(MC_RERUNS, i), mc_get(MC_LIVE, 0), mc_get(MC_TOP, 0));
+            Str *l = rt_sprintf("worker %d: gave %d connections, took %d, signals %d\n", i, mc_get(MC_GIVEN, i), mc_get(MC_TAKEN, i), mc_get(MC_SIGNALS, i));
+            rt_write_all(2, l->p, l->len);
+            l = rt_sprintf("worker %d: reads %d writes %d reruns %d; shared memory: %d live, %d taken\n", i, mc_get(MC_READS, i), mc_get(MC_WRITES, i), mc_get(MC_RERUNS, i), mc_get(MC_LIVE, 0), mc_get(MC_TOP, 0));
             rt_write_all(2, l->p, l->len);
         }
 }
@@ -3358,6 +3510,15 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
         mc_open(workers);
         mc_pipe(MC_JPIPE_R, 0);
         for (i64 i = 0; i < workers; i++) mc_pipe(MC_PIPE_R, i);
+        mc_move = mc_env("ZEPTO_MC_MOVE", 0) && workers > 1;
+        if (mc_move && !mc_env("ZEPTO_MC_THREADS", 0))
+            for (i64 i = 0; i < workers; i++) {
+                i32 p[2] = {-1, -1};
+                i64 big = 1 << 18;
+                if (sc(199, 135, 1, 2, 0, (i64)p, 0, 0) < 0) failc("no sockets"); // socketpair(AF_UNIX, SOCK_DGRAM)
+                for (i64 k = 0; k < 2; k++) nonblock(p[k]), sc(208, 105, p[k], SOL_SOCK, L ? 7 : 0x1001, (i64)&big, 4, 0), sc(208, 105, p[k], SOL_SOCK, L ? 8 : 0x1002, (i64)&big, 4, 0);
+                mc_set(MC_BOX_R, i, p[0]), mc_set(MC_BOX_W, i, p[1]);
+            }
         i64 pids[64] = {0};
         if (mc_env("ZEPTO_MC_THREADS", 0)) {
             mct_start(workers);
@@ -3376,6 +3537,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
             pids[i] = sc(220, 0, 17, 0, 0, 0, 0, 0);
 #endif
             if (pids[i] < 0) failc("no process");
+            if (pids[i]) mc_set(MC_PID, i, pids[i]);
             if (pids[i] == 0) {
                 mc_me = i;
                 break;
@@ -3402,6 +3564,12 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
 static void serve_loop(i64 workers) {
     poll_fd = L ? sc(20, 0, 0x80000, 0, 0, 0, 0, 0) : sc(0, 362, 0, 0, 0, 0, 0, 0);
     if (workers) watch(mc_get(MC_PIPE_R, mc_me), TAG_PIPE);
+    if (mc_move) {
+        if (!mc_threads) watch(mc_get(MC_BOX_R, mc_me), TAG_BOX);
+        u64 h;
+        CPU_ADDR(h, give_signal);
+        rt_catch_signal(L ? 23 : 16, h); // SIGURG
+    }
     sigs();
     if (L) {
         EpollEvent ev = {1, TAG_LISTEN};
@@ -3495,6 +3663,9 @@ static void serve_loop(i64 workers) {
             n = sc(0, 363, poll_fd, 0, 0, (i64)evs, 256, (i64)ts);
         }
         if (mc_on) mc_idle(false);
+        if (mc_move && !shutting) give_some(n, now_ns);
+        if (mc_move && !mc_threads && !L)
+            for (i64 fd; (fd = mc_ring_get()) >= 0;) sclose(fd);
         if (mc_on && n == 0 && !mc_threads) mc_orphan();
         for (i64 k = 0; k < n; k++) {
             u64 tag;
@@ -3541,6 +3712,11 @@ static void serve_loop(i64 workers) {
             if (tag == TAG_PIPE) {
                 u8 b[64];
                 if (sys_read(mc_get(MC_PIPE_R, mc_me), b, sizeof b) == 0) sys_exit(1); // the journal process has died
+                if (mc_threads && mc_move) take();
+                continue;
+            }
+            if (tag == TAG_BOX) {
+                take();
                 continue;
             }
             if (tag == TAG_LISTEN) {

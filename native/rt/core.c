@@ -991,6 +991,20 @@ void rt_catch_overflow(void) {
     }
 }
 
+// Prototype mc-threads: handler(sig, info, uc) runs on the stack for signals and goes back to where it interrupted.
+void rt_catch_signal(i64 sig, u64 handler) {
+    u64 ret;
+    if (rt_os == 0) {
+        CPU_ADDR(ret, linux_restorer);
+        u64 act[4] = {handler, 4 | 0x08000000 | 0x04000000 | 0x10000000, ret, 0}; // SA_RESTART
+        sys_linux(134, sig, (i64)act, 0, 8, 0, 0);
+    } else {
+        CPU_ADDR(ret, darwin_tramp);
+        u64 act[3] = {handler, ret, (u64)(0x40 | 0x1 | 0x2) << 32}; // SA_RESTART
+        sys_darwin(46, sig, (i64)act, 0, 0, 0, 0);
+    }
+}
+
 // Prototype mc-threads: the state of a new thread that runs on the stack lo..hi.
 void rt_thread_state(u8 *lo, u8 *hi) {
     rt_stack_lo = lo, rt_stack_hi = hi, rt_stack_limit = (u64)lo + GUARD + RESERVE;

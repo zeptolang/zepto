@@ -58,6 +58,14 @@ typedef struct McWorker {
     i64 conns;
     i64 pipe[2];
     u64 reads, writes, reruns, lockns, pad[8];
+    // mc-threads: connections that move to another worker
+    u64 since __attribute__((aligned(128)));  // when the route that runs now took over (ticks of the counter), 0: none runs
+    i64 pid;    // the process or the thread
+    i64 box[2]; // processes: a pair of sockets, connections come through [0]
+    u64 given, taken, signals;
+    u64 qh __attribute__((aligned(128))); // threads: a ring of connections, many put, the worker takes
+    u64 qt __attribute__((aligned(128)));
+    u64 q[1024];
 } McWorker;
 enum { HOLD_NS = 50, HOLDS = 20000 };
 typedef struct McCtl {
@@ -74,6 +82,7 @@ typedef struct McCtl {
     u8 *jb[2];
     i64 jn, jwhich;
     u32 jsleep;
+    u32 watch; // 1: the watcher sleeps long, and the next worker that starts a route has to wake it
     i64 jpipe[2];
     u64 top;
     u64 bump[80], end[80];
@@ -1257,7 +1266,7 @@ i64 mc_batch(i64 (*sync)(const u8 *p, i64 n)) {
 
 // --- for web.c ---
 
-enum { MC_DURABLE, MC_PIPE_R, MC_PIPE_W, MC_JPIPE_R, MC_JPIPE_W, MC_WAITING, MC_JSLEEP, MC_WORK, MC_CONNS, MC_WRITES, MC_READS, MC_RERUNS, MC_LIVE, MC_TOP };
+enum { MC_DURABLE, MC_PIPE_R, MC_PIPE_W, MC_JPIPE_R, MC_JPIPE_W, MC_WAITING, MC_JSLEEP, MC_WORK, MC_CONNS, MC_WRITES, MC_READS, MC_RERUNS, MC_LIVE, MC_TOP, MC_PID, MC_BOX_R, MC_BOX_W, MC_GIVEN, MC_TAKEN, MC_SIGNALS };
 
 i64 mc_get(i64 what, i64 i) {
     switch (what) {
@@ -1273,6 +1282,12 @@ i64 mc_get(i64 what, i64 i) {
     case MC_WRITES: return M->w[i].writes;
     case MC_READS: return M->w[i].reads;
     case MC_RERUNS: return M->w[i].reruns;
+    case MC_PID: return M->w[i].pid;
+    case MC_BOX_R: return M->w[i].box[0];
+    case MC_BOX_W: return M->w[i].box[1];
+    case MC_GIVEN: return M->w[i].given;
+    case MC_TAKEN: return M->w[i].taken;
+    case MC_SIGNALS: return M->w[i].signals;
     case MC_LIVE: return M->live;
     case MC_TOP: return M->top;
     }
@@ -1289,10 +1304,88 @@ void mc_set(i64 what, i64 i, i64 v) {
     case MC_JSLEEP: __atomic_store_n(&M->jsleep, (u32)v, SEQ); break;
     case MC_CONNS: __atomic_store_n(&M->w[i].conns, v, __ATOMIC_RELAXED); break;
     case MC_RERUNS: M->w[i].reruns = v; break;
+    case MC_PID: M->w[i].pid = v; break;
+    case MC_BOX_R: M->w[i].box[0] = v; break;
+    case MC_BOX_W: M->w[i].box[1] = v; break;
     }
 }
 
 bool mc_shared(const void *p) { return mc_in(p); }
+
+// --- mc-threads: which worker is stuck, and who takes its connections ---
+
+static inline u64 mc_ticks(void) {
+    u64 t;
+    __asm__ volatile("mrs %0, cntvct_el0" : "=r"(t));
+    return t;
+}
+static inline u64 mc_ticks_us(u64 us) {
+    u64 f;
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(f));
+    return f / 1000000 * us;
+}
+enum { STUCK_US = 3000 };
+
+void mc_route_on(void) { // a route gets the processor
+    __atomic_store_n(&M->w[mc_me].since, mc_ticks(), __ATOMIC_RELAXED);
+    if (__atomic_load_n(&M->watch, __ATOMIC_RELAXED) && __atomic_exchange_n(&M->watch, 0, SEQ)) {
+        u8 b = 1;
+        sys_write(M->jpipe[1], &b, 1);
+    }
+}
+void mc_route_off(void) { __atomic_store_n(&M->w[mc_me].since, 0, __ATOMIC_RELAXED); }
+
+static bool mc_is_stuck(i64 i, u64 now) {
+    u64 s = __atomic_load_n(&M->w[i].since, __ATOMIC_RELAXED);
+    return s && now > s && now - s > mc_ticks_us(STUCK_US);
+}
+
+// The watcher (the journal process or thread), every 2 ms while routes run: which of the workers are stuck with connections
+// that could go elsewhere? Returns whether any route runs.
+bool mc_watch(i64 *stuck, i64 *n) {
+    u64 now = mc_ticks();
+    bool any = false;
+    *n = 0;
+    for (i64 i = 0; i < M->nworkers; i++) {
+        if (!__atomic_load_n(&M->w[i].since, __ATOMIC_RELAXED)) continue;
+        any = true;
+        if (mc_is_stuck(i, now) && __atomic_load_n(&M->w[i].conns, __ATOMIC_RELAXED) > 1) stuck[(*n)++] = i, M->w[i].signals++;
+    }
+    return any;
+}
+void mc_watch_sleeps(bool on) { __atomic_store_n(&M->watch, on, SEQ); }
+
+i64 mc_target(bool idle_only) { // the worker with the fewest connections that is not stuck; -1: none
+    i64 best = -1, least = INT64_MAX;
+    u64 now = mc_ticks();
+    for (i64 i = 0; i < M->nworkers; i++) {
+        if (i == mc_me || mc_is_stuck(i, now) || (idle_only && !__atomic_load_n(&M->w[i].idle, __ATOMIC_RELAXED))) continue;
+        i64 c = __atomic_load_n(&M->w[i].conns, __ATOMIC_RELAXED);
+        if (c < least) least = c, best = i;
+    }
+    return best;
+}
+void mc_conns_add(i64 i, i64 n) { __atomic_fetch_add(&M->w[i].conns, n, __ATOMIC_RELAXED); }
+void mc_moved(i64 given, i64 taken) { M->w[mc_me].given += given, M->w[mc_me].taken += taken; }
+
+// threads: the ring of worker i holds a connection as fd + 1
+bool mc_ring_put(i64 i, i64 fd) {
+    McWorker *w = &M->w[i];
+    u64 t = __atomic_load_n(&w->qt, SEQ);
+    do {
+        if (t - __atomic_load_n(&w->qh, SEQ) >= 1024) return false;
+    } while (!__atomic_compare_exchange_n(&w->qt, &t, t + 1, false, SEQ, SEQ));
+    __atomic_store_n(&w->q[t & 1023], (u64)fd + 1, SEQ);
+    return true;
+}
+i64 mc_ring_get(void) { // of this worker; processes: descriptors that another has received, so that they may be closed here. -1: nothing there (or not yet: a wake-up follows)
+    McWorker *w = &M->w[mc_me];
+    u64 h = w->qh, v = __atomic_load_n(&w->q[h & 1023], SEQ);
+    if (!v) return -1;
+    __atomic_store_n(&w->q[h & 1023], 0, SEQ);
+    __atomic_store_n(&w->qh, h + 1, SEQ);
+    return (i64)v - 1;
+}
 
 void mc_idle(bool on) { __atomic_store_n(&M->w[mc_me].idle, (u32)on, __ATOMIC_RELAXED); }
 

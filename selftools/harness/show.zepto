@@ -1,0 +1,231 @@
+# A sequence of requests as a `test` of the program.
+
+fn zx_lit(s: str, inside: bool) -> str {
+    let t = s.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t").replace("\0", "\\0")
+    if inside { t = t.replace("{", "{{").replace("}", "}}") }
+    return t
+}
+
+struct ZxShow { z: Zx, clock: bool, names: {str: str} = {} }  # names: the variable that holds a part of an answer
+
+fn zx_part_key(uid: int, path: [str], cut: str) -> str {
+    return f"{uid} {path} {cut}"
+}
+
+# zx_ref is the expression for a value that is only known when the test runs, "" for others.
+fn zx_ref(w: ZxShow, v: ZxJ) -> str {
+    return match v {
+        ZDay(n, _) => if not w.clock {
+            ""
+        } elif n == 0 {
+            "today()"
+        } else {
+            f"add_days(today(), {n})"
+        }
+        ZAns(uid, path, cut) => w.names.get(zx_part_key(uid, path, cut), "")
+        _ => ""
+    }
+}
+
+# zx_code writes a value as JSON inside an f-string with ' around it, an expression between \0 and \x01; the
+# bool tells whether it needs the f.
+fn zx_code(w: ZxShow, v: ZxJ, f: [bool]) -> str {
+    let e = zx_ref(w, v)
+    if e != "" {
+        f[0] = true
+        return match v {
+            ZDay(_, rest) => "\"\0" + e + "\x01" + rest + "\""
+            _ => match zx_known(w.z, v) ?? ZNull {
+                ZNum(_) => "\0" + e + "\x01"
+                _ => "\"\0" + e + "\x01\""
+            }
+        }
+    }
+    return match v {
+        ZArr(xs) => "[" + ", ".join([zx_code(w, x, f) for x in xs]) + "]"
+        ZObj(ks, vs) => "{" + ", ".join([zx_quote(k) + ": " + zx_code(w, x, f) for k, x in zip(ks, vs)]) + "}"
+        _ => zx_write(zx_known(w.z, v) ?? v)
+    }
+}
+
+fn zx_done(s: str, f: bool) -> str {
+    if not f { return "'" + zx_lit(s, false) + "'" }
+    let out: [str] = []
+    for i, part in enumerate(s.split("\0")) {
+        if i == 0 {
+            out.append(zx_lit(part, true))
+        } else {
+            let e, rest = part.split("\x01")
+            out.append("{" + e + "}" + zx_lit(rest, true))
+        }
+    }
+    return "f'" + "".join(out) + "'"
+}
+
+fn zx_uses(v: ZxJ, out: [ZxJ]) {
+    match v {
+        ZAns(_, _, _) => { if not any([zx_same(v, x) for x in out]) { out.append(v) } }
+        ZArr(xs) => {
+            for x in xs {
+                zx_uses(x, out)
+            }
+        }
+        ZObj(_, vs) => {
+            for x in vs {
+                zx_uses(x, out)
+            }
+        }
+        _ => {}
+    }
+}
+
+# zx_show writes the test. The steps have just run, so what they refer to is known.
+fn zx_show(z: Zx, name: str, steps: [ZxStep], want: str) -> str {
+    let refs: [ZxJ] = []
+    for s in steps {
+        for a in s.args {
+            zx_uses(a.v, refs)
+        }
+        for c in s.creds {
+            zx_uses(c.v, refs)
+        }
+    }
+    let w = ZxShow(z, any([r.clock for r in z.m.routes]))
+    let out = [f"test {zx_quote(name)} {{\n"]
+    let n = 0
+    for i, s in enumerate(steps) {
+        let r = z.m.routes[s.route]
+        let res = zx_res(z, s.uid)!
+        if r.every {
+            out.append(f"    # here the block `every` at {r.at} runs\n")
+            continue
+        }
+        if r.fetches and s.net != 1 {
+            let k = if s.net == 0 {
+                f"Response('{zx_lit(zx_net_body(z, s.uid), false)}', type=\"application/json\")"
+            } elif s.net == 2 {
+                "Response(\"try later\", status=503)"
+            } else {
+                "Response(\"<html>\", type=\"text/html\")"
+            }
+            out.append(f"    fake_fetch(\"http\", {k})\n")
+        }
+        let call = zx_call(w, s, r, res)
+        let mine = [v for v in refs if match v {
+            ZAns(uid, _, _) => uid == s.uid
+            _ => false
+        }]
+        if i == len(steps) - 1 {
+            if want != "" { call = "let r = " + call }
+            out.append(f"    {call}\n")
+        } elif len(mine) > 0 {
+            n += 1
+            let typed = if r.ret >= 0 and z.m.types[r.ret].k in ["struct", "map"] and all([match v {
+                ZAns(_, path, cut) => len(path) == 1 and cut == ""
+                _ => false
+            } for v in mine]) { z.m.types[r.ret] } else { ZxType("") }
+            if typed.k == "map" and z.m.types[typed.of[1]].k != "str" { typed = ZxType("") }
+            if typed.k != "" {
+                out.append(f"    let a{n}: {if typed.k == "map" { "{str: str}" } else { typed.name }} = parse_json({call}.body)\n")
+            } else {
+                out.append(f"    let a{n} = {call}\n")
+            }
+            for v in mine {
+                match v {
+                    ZAns(uid, path, cut) => {
+                        let e = if typed.k == "struct" {
+                            f"a{n}.{path[0]}"
+                        } elif typed.k == "map" {
+                            f"a{n}[\"{path[0]}\"]"
+                        } elif cut != "" {
+                            f"a{n}.headers[\"Set-Cookie\"].split(\"{cut}=\")[1].split(\";\")[0]"
+                        } elif len(path) == 0 {
+                            f"a{n}.body"
+                        } else {
+                            let key = path[len(path) - 1]
+                            let sep = if f"\"{key}\":\"" in res.body { "" } else { " " }
+                            f"a{n}.body.split('\"{key}\":{sep}\"')[1].split('\"')[0]"
+                        }
+                        let name = f"token{if len(w.names) > 0 { str(len(w.names) + 1) } else { "" }}"
+                        w.names[zx_part_key(uid, path, cut)] = name
+                        out.append(f"    let {name} = {e}\n")
+                    }
+                    _ => {}
+                }
+            }
+        } else {
+            out.append(f"    {call}  # {res.status}\n")
+        }
+    }
+    if want != "" { out.append(f"    assert {want}\n") }
+    out.append("}\n")
+    return "".join(out)
+}
+
+fn zx_call(w: ZxShow, s: ZxStep, r: ZxRoute, res: ZxRes) -> str {
+    let z = w.z
+    let path = r.path
+    let q: [str] = []
+    let f = [false]
+    let ks: [str] = []
+    let vs: [ZxJ] = []
+    let body = ""
+    let part = (v: ZxJ) => {
+        let e = zx_ref(w, v)
+        if e != "" {
+            f[0] = true
+            return "\0" + e + "\x01" + match v {
+                ZDay(_, rest) => quote_url(rest)
+                _ => ""
+            }
+        }
+        return quote_url(zx_plain(zx_known(z, v) ?? v))
+    }
+    let form = any([a.from == "file" for a in s.args])
+    for a in s.args {
+        if a.from == "path" {
+            path = path.replace("{" + a.name + "}", part(a.v))
+        } elif a.from == "query" and not form {
+            q.append(a.name + "=" + part(a.v))
+        } elif a.from == "field" {
+            ks.append(a.name)
+            vs.append(a.v)
+        } elif a.from == "body" or a.from == "raw" {
+            let g = [false]
+            let text = match a.v {
+                ZStr(t) => if a.from == "raw" { t } else { zx_quote(t) }
+                _ => zx_code(w, a.v, g)
+            }
+            body = zx_done(text, g[0])
+        }
+    }
+    if len(ks) > 0 {
+        let g = [false]
+        let text = zx_code(w, ZObj(ks, vs), g)
+        body = zx_done(text, g[0])
+    }
+    let headers: [str] = []
+    if form {
+        body = zx_done(res.sent, false)
+        headers.append("\"Content-Type\": \"multipart/form-data; boundary=zxpart\"")
+    }
+    if len(q) > 0 { path += "?" + "&".join(q) }
+    let shown = if f[0] { zx_done(path, true) } else { zx_quote(path) }
+    let token = ""
+    for c in s.creds {
+        let e = zx_ref(w, c.v)
+        let text = if e != "" { e } else { zx_quote(zx_plain(zx_known(z, c.v) ?? c.v)) }
+        if c.kind == "bearer" {
+            token = text
+        } elif c.kind == "cookie" {
+            headers.append(f"\"Cookie\": \"{c.name}=\" + {text}")
+        } else {
+            headers.append(f"{zx_quote(c.name)}: {text}")
+        }
+    }
+    let out = f"call(\"{r.method}\", {shown}"
+    if body != "" { out += ", body=" + body }
+    if token != "" { out += ", token=" + token }
+    if len(headers) > 0 { out += ", headers={" + ", ".join(headers) + "}" }
+    return out + ")"
+}

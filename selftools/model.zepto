@@ -1,0 +1,76 @@
+# What `zepto explore` knows about a program before it runs it. The compiler fills a ZxModel from the checked
+# program (explore.zepto) and writes it as JSON into the program it builds; the harness there reads it back.
+# This file is therefore part of both programs. Names start with Zx because a program shares one set of names.
+
+struct ZxField {
+    name: str
+    t: int  # number of the type in ZxModel.types
+    opt: bool = false  # may be left out
+    ref: str = ""  # columns: the table whose rows it names
+    unique: bool = false
+    cascade: bool = false
+}
+
+struct ZxVariant { name: str, fields: [ZxField] }
+
+struct ZxType {
+    k: str  # int float big bool str any list set map tuple opt struct enum html response events other
+    name: str = ""
+    of: [int] = []
+    fields: [ZxField] = []
+    variants: [ZxVariant] = []
+    lo: str = ""  # rules: limits of the number, or of the length
+    hi: str = ""
+    values: [str] = []
+    format: str = ""  # date datetime
+    samples: [str] = []  # texts that match the regular expression of the rule
+}
+
+struct ZxParam {
+    name: str
+    from: str  # path query body field upload call req
+    t: int
+    opt: bool = false
+    partial: bool = false
+    table: str = ""  # from == call: the table of the row that the function gives
+    login: bool = false  # from == call: the function reads the token, a cookie or a key
+}
+
+struct ZxFail { status: int, msg: str }
+
+struct ZxRoute {
+    method: str
+    path: str
+    at: str
+    params: [ZxParam]
+    status: int
+    ret: int  # number of the type, -1 without an answer
+    bearer: bool
+    cookies: [str]
+    headers: [str]
+    raw: [int]  # reads the raw body: the types it may be parsed as
+    raw_body: bool
+    fails: [ZxFail]
+    answers: [int]
+    reads: [str]
+    adds: [str]
+    changes: [str]
+    deletes: [str]
+    fetches: bool
+    clock: bool
+    events: bool
+    every: bool = false  # a block `every`, which explore may run between requests
+}
+
+struct ZxTable { name: str, cols: [ZxField], uniques: [[int]] }
+
+struct ZxModel {
+    routes: [ZxRoute]
+    types: [ZxType]
+    tables: [ZxTable]
+    words: [str]  # texts in the program, as guesses for values
+    nums: [int]
+    envs: [str]
+    places: [str]  # file:line of each part of the program whose use is counted
+    parsed: [int]  # types that the program reads with parse_json: what other servers may answer
+}

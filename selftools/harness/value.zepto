@@ -1,0 +1,263 @@
+# Values of requests and answers. ZDay, ZAns and ZRow are values that are only known when the request is sent:
+# so a sequence of requests still makes sense after others were left out of it.
+
+enum ZxJ {
+    ZNull
+    ZBool(b: bool)
+    ZNum(t: str)
+    ZStr(s: str)
+    ZArr(xs: [ZxJ])
+    ZObj(ks: [str], vs: [ZxJ])
+    ZDay(n: int, rest: str)  # a date, n days from today; rest is the time after it
+    ZAns(step: int, path: [str], cut: str)  # a text in the answer to an earlier request; cut: the name of a cookie
+    ZRow(step: int, table: int, nth: int)  # the id of the nth row that an earlier request added to the table
+}
+
+struct ZxParse { p: int, n: int, i: int = 0, ok: bool = true }
+
+fn zx_space(q: ZxParse) {
+    while q.i < q.n {
+        let c = zx_peek1(q.p + q.i)
+        if c != 32 and c != 10 and c != 13 and c != 9 { return }
+        q.i += 1
+    }
+}
+
+fn zx_parse_str(s: str, q: ZxParse) -> str {
+    q.i += 1
+    let from = q.i
+    let plain = true
+    while q.i < q.n {
+        let c = zx_peek1(q.p + q.i)
+        if c == 34 { break }
+        if c == 92 {
+            plain = false
+            q.i += 1
+        }
+        q.i += 1
+    }
+    q.i += 1
+    if q.i > q.n {
+        q.ok = false
+        return ""
+    }
+    let raw = s[from:q.i - 1]
+    if plain { return raw }
+    let out: [str] = []
+    let i = 0
+    while i < len(raw) {
+        let c = raw[i]
+        if c != "\\" {
+            out.append(c)
+            i += 1
+            continue
+        }
+        let e = raw[i + 1]
+        i += 2
+        if e == "u" {
+            let r = int(raw[i:i + 4], 16)
+            i += 4
+            if 0xd800 <= r < 0xdc00 and i + 6 <= len(raw) and raw[i] == "\\" {
+                r = 0x10000 + (r - 0xd800) * 1024 + int(raw[i + 2:i + 6], 16) - 0xdc00
+                i += 6
+            }
+            out.append(chr(r))
+        } else {
+            out.append({"n": "\n", "t": "\t", "r": "\r", "b": "\x08", "f": "\x0c"}.get(e, e))
+        }
+    }
+    return "".join(out)
+}
+
+fn zx_parse_value(s: str, q: ZxParse) -> ZxJ {
+    zx_space(q)
+    if q.i >= q.n {
+        q.ok = false
+        return ZNull
+    }
+    let c = zx_peek1(q.p + q.i)
+    if c == 34 { return ZStr(zx_parse_str(s, q)) }
+    if c == 123 {
+        let ks: [str] = []
+        let vs: [ZxJ] = []
+        q.i += 1
+        zx_space(q)
+        if q.i < q.n and zx_peek1(q.p + q.i) == 125 {
+            q.i += 1
+            return ZObj(ks, vs)
+        }
+        while q.ok {
+            zx_space(q)
+            if q.i >= q.n or zx_peek1(q.p + q.i) != 34 { break }
+            ks.append(zx_parse_str(s, q))
+            zx_space(q)
+            if q.i >= q.n or zx_peek1(q.p + q.i) != 58 { break }
+            q.i += 1
+            vs.append(zx_parse_value(s, q))
+            zx_space(q)
+            if q.i >= q.n { break }
+            let d = zx_peek1(q.p + q.i)
+            q.i += 1
+            if d == 125 { return ZObj(ks, vs) }
+            if d != 44 { break }
+        }
+        q.ok = false
+        return ZNull
+    }
+    if c == 91 {
+        let xs: [ZxJ] = []
+        q.i += 1
+        zx_space(q)
+        if q.i < q.n and zx_peek1(q.p + q.i) == 93 {
+            q.i += 1
+            return ZArr(xs)
+        }
+        while q.ok {
+            xs.append(zx_parse_value(s, q))
+            zx_space(q)
+            if q.i >= q.n { break }
+            let d = zx_peek1(q.p + q.i)
+            q.i += 1
+            if d == 93 { return ZArr(xs) }
+            if d != 44 { break }
+        }
+        q.ok = false
+        return ZNull
+    }
+    let from = q.i
+    while q.i < q.n {
+        let d = zx_peek1(q.p + q.i)
+        if d <= 32 or d == 44 or d == 125 or d == 93 or d == 58 { break }
+        q.i += 1
+    }
+    let w = s[from:q.i]
+    if w == "true" { return ZBool(true) }
+    if w == "false" { return ZBool(false) }
+    if w == "null" { return ZNull }
+    if w == "" or not (w[0].isdigit() or w[0] == "-") { q.ok = false }
+    return ZNum(w)
+}
+
+# zx_json reads JSON; none if the text is no JSON.
+fn zx_json(s: str) -> ZxJ? {
+    let q = ZxParse(zx_peek(zx_as_ptr(s) + 8), len(s))
+    let v = zx_parse_value(s, q)
+    zx_space(q)
+    if not q.ok or q.i != q.n { return none }
+    return v
+}
+
+fn zx_quote(s: str) -> str {
+    return to_json(s)
+}
+
+# zx_write writes a value whose parts are all known as JSON.
+fn zx_write(v: ZxJ) -> str {
+    return match v {
+        ZNull => "null"
+        ZBool(b) => if b { "true" } else { "false" }
+        ZNum(t) => t
+        ZStr(s) => zx_quote(s)
+        ZArr(xs) => "[" + ",".join([zx_write(x) for x in xs]) + "]"
+        ZObj(ks, vs) => "{" + ",".join([zx_quote(k) + ":" + zx_write(x) for k, x in zip(ks, vs)]) + "}"
+        ZDay(n, rest) => zx_quote(f"day {n}{rest}")
+        ZAns(i, p, c) => zx_quote(f"answer {i} {p} {c}")
+        ZRow(i, t, k) => zx_quote(f"row {i} {t} {k}")
+    }
+}
+
+# zx_plain is a value as it stands in a path or a query, "" for lists and objects.
+fn zx_plain(v: ZxJ) -> str {
+    return match v {
+        ZBool(b) => if b { "true" } else { "false" }
+        ZNum(t) => t
+        ZStr(s) => s
+        _ => ""
+    }
+}
+
+fn zx_field(v: ZxJ, name: str) -> ZxJ? {
+    match v {
+        ZObj(ks, vs) => {
+            for i, k in enumerate(ks) {
+                if k == name { return vs[i] }
+            }
+            return none
+        }
+        _ => return none
+    }
+}
+
+fn zx_part_at(v: ZxJ, path: [str]) -> ZxJ? {
+    let x = v
+    for k in path {
+        let y: ZxJ? = match x {
+            ZObj(_, _) => zx_field(x, k)
+            ZArr(xs) => {
+                let i = parse_int(k)
+                if i != none and i < len(xs) {
+                    xs[i]
+                } else {
+                    none
+                }
+            }
+            _ => none
+        }
+        if y == none { return none }
+        x = y
+    }
+    return x
+}
+
+# zx_leaves calls f for every text, number and bool in the value, with the way to it.
+fn zx_leaves(v: ZxJ, path: [str], f: fn([str], ZxJ)) {
+    match v {
+        ZArr(xs) => {
+            for i, x in enumerate(xs) {
+                zx_leaves(x, path + [str(i)], f)
+            }
+        }
+        ZObj(ks, vs) => {
+            for k, x in zip(ks, vs) {
+                zx_leaves(x, path + [k], f)
+            }
+        }
+        _ => f(path, v)
+    }
+}
+
+# zx_with is the value with the part at path replaced (or left out, if x is none).
+fn zx_with(v: ZxJ, path: [str], x: ZxJ?) -> ZxJ {
+    if len(path) == 0 { return x ?? ZNull }
+    match v {
+        ZObj(ks, vs) => {
+            let nk: [str] = []
+            let nv: [ZxJ] = []
+            for k, y in zip(ks, vs) {
+                if k != path[0] {
+                    nk.append(k)
+                    nv.append(y)
+                } elif len(path) > 1 or x != none {
+                    nk.append(k)
+                    nv.append(if len(path) > 1 { zx_with(y, path[1:], x) } else { x! })
+                }
+            }
+            return ZObj(nk, nv)
+        }
+        ZArr(xs) => {
+            let i = int(path[0])
+            let out: [ZxJ] = []
+            for j, y in enumerate(xs) {
+                if j != i {
+                    out.append(y)
+                } elif len(path) > 1 {
+                    out.append(zx_with(y, path[1:], x))
+                } elif x != none {
+                    out.append(x)
+                }
+            }
+            return ZArr(out)
+        }
+        _ => return v
+    }
+}

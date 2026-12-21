@@ -1,0 +1,230 @@
+# The search: walks of requests, from the empty state or after a sequence that was worth keeping, and the
+# shortening of what they find.
+
+fn zx_new_parts(z: Zx) -> int {
+    let n = 0
+    let base = zx_at_zxseen()
+    for i in range(len(z.seen)) {
+        if not z.seen[i] and zx_peek1(base + i) != 0 {
+            z.seen[i] = true
+            n += 1
+        }
+    }
+    return n
+}
+
+# zx_pick chooses the next route: rather one that was seldom accepted.
+fn zx_pick(z: Zx) -> int {
+    let best = 0
+    let score = -1
+    for _ in range(3) {
+        let i = z.rnd(len(z.m.routes))
+        let r = z.m.routes[i]
+        let s = 1000 // (1 + z.ok_count[i]) + 300 // (1 + z.try_count[i] // 20) + z.rnd(300)
+        if r.events { s = s // 3 }
+        if s > score {
+            best = i
+            score = s
+        }
+    }
+    return best
+}
+
+# zx_step sends a request, learns from it and judges it. False if the walk should end.
+fn zx_step(z: Zx, st: ZxStep) -> ZxRes? {
+    let res = zx_exec(z, st)
+    if res == none { return none }
+    z.try_count[st.route] += 1
+    zx_learn(z, st, res)
+    zx_learn_creds(z, st, res)
+    let fresh = zx_new_parts(z)
+    if res.ok() {
+        z.ok_count[st.route] += 1
+        let g = z.good[st.route]
+        if len(g) < 4 {
+            g.append(ZxEntry(z.steps[:]))
+        } else {
+            let k = z.rnd(4)
+            if len(z.steps) < len(g[k].steps) { g[k] = ZxEntry(z.steps[:]) }
+        }
+    }
+    let kinds = z.statuses[st.route]
+    let shape = res.status * 10 + if res.inside { 1 } else { 0 }
+    kinds[shape] = kinds.get(shape, 0) + 1
+    if fresh > 0 or kinds[shape] == 1 { z.corpus.append(ZxEntry(z.steps[:])) }
+    for b in zx_judge(z, st, res) {
+        if b.key in z.found { continue }
+        z.found.add(b.key)
+        let key = b.key
+        zx_report(z, ZxFind(b.level, b.kind, b.key, b.title, b.more, z.steps[:], b.want, (z2: Zx, steps: [ZxStep], rs: [ZxRes]) => any([x.key == key for x in zx_judge(z2, steps[len(steps) - 1], rs[len(rs) - 1])])))
+        return none
+    }
+    return res
+}
+
+# zx_repair sends the request again with the text that the program compared a sent text with.
+fn zx_repair(z: Zx, st: ZxStep, res: ZxRes) -> ZxStep? {
+    if res.status < 400 or len(z.compared) == 0 { return none }
+    let options: [ZxStep] = []
+    for c in z.compared {
+        for i, a in enumerate(st.args) {
+            zx_leaves(a.v, [], (path: [str], x: ZxJ) => {
+                let v = zx_known(z, x)
+                if v == none or zx_plain(v) == "" { return }
+                let other = if zx_plain(v) == c.0 {
+                    c.1
+                } elif zx_plain(v) == c.1 {
+                    c.0
+                } else {
+                    return
+                }
+                let to = zx_text_known(z, other)
+                if to == none { return }
+                let s = ZxStep(z.next_uid(), st.route, st.args[:], st.creds, st.net)
+                s.args[i] = ZxArg(a.from, a.name, zx_with(a.v, path, to))
+                options.append(s)
+            })
+        }
+    }
+    if len(options) == 0 { return none }
+    return options[z.rnd(len(options))]
+}
+
+fn zx_search(z: Zx, until: int) {
+    while z.requests < until {
+        if len(z.corpus) > 0 and z.chance(85) {
+            let n = len(z.corpus)
+            let e = z.corpus[if z.chance(40) { n - 1 - z.rnd(min(n, 12)) } else { z.rnd(n) }]
+            if not zx_replay(z, e.steps) { continue }
+        } else {
+            zx_reset(z)
+        }
+        for _ in range(4 + z.rnd(14)) {
+            if len(z.steps) > 40 { break }
+            let st = zx_make(z, zx_pick(z))
+            let res = zx_step(z, st)
+            if res == none { break }
+            if z.chance(60) {
+                let again = zx_repair(z, st, res)
+                if again != none and zx_step(z, again) == none { break }
+            }
+        }
+    }
+}
+
+# --- shortening ---
+
+fn zx_still(z: Zx, f: ZxFind, steps: [ZxStep]) -> bool {
+    if not zx_replay(z, steps) { return false }
+    return f.again(z, steps, z.res)
+}
+
+# zx_shorten leaves out requests, then fields and values, as long as the finding stays.
+fn zx_shorten(z: Zx, f: ZxFind) -> bool {
+    if not zx_still(z, f, f.steps) { return false }
+    let size = max(1, len(f.steps) // 2)
+    while size >= 1 {
+        let i = len(f.steps) - 1 - size
+        while i > 0 - size {
+            let from = max(i, 0)
+            let to = i + size
+            if to > from {
+                let less = f.steps[:from] + f.steps[to:]
+                if zx_still(z, f, less) { f.steps = less }
+            }
+            i -= size
+        }
+        size = size // 2
+    }
+    for i in range(len(f.steps)) {
+        let try_step = (s: ZxStep) => {
+            let steps = f.steps[:i] + [s] + f.steps[i + 1:]
+            if zx_still(z, f, steps) { f.steps = steps }
+        }
+        let now_step = () => f.steps[i]
+        if now_step().net != 0 {
+            try_step(ZxStep(now_step().uid, now_step().route, now_step().args, now_step().creds))
+        }
+        let k = 0
+        while k < len(now_step().creds) {
+            let s = now_step()
+            let n = len(s.creds)
+            try_step(ZxStep(s.uid, s.route, s.args, s.creds[:k] + s.creds[k + 1:], s.net))
+            if len(now_step().creds) == n { k += 1 }
+        }
+        let r = z.m.routes[now_step().route]
+        k = 0
+        while k < len(now_step().args) {
+            let s = now_step()
+            let a = s.args[k]
+            let n = len(s.args)
+            if a.from != "path" {
+                try_step(ZxStep(s.uid, s.route, s.args[:k] + s.args[k + 1:], s.creds, s.net))
+            }
+            if len(now_step().args) < n { continue }
+            let ways: [([str], ZxJ)] = []
+            zx_nodes(a.v, [], (path: [str], x: ZxJ) => ways.append((path, x)))
+            for path, x in reversed(ways) {
+                let set = (y: ZxJ?) => {
+                    let s2 = now_step()
+                    let args = s2.args[:]
+                    args[k] = ZxArg(a.from, a.name, zx_with(args[k].v, path, y))
+                    if zx_write(args[k].v) == zx_write(s2.args[k].v) { return false }
+                    let before = f.steps
+                    try_step(ZxStep(s2.uid, s2.route, args, s2.creds, s2.net))
+                    return f.steps != before
+                }
+                if len(path) > 0 and set(none) { continue }
+                match x {
+                    ZNum(t) => {
+                        for y in ["1", "0", "2", "10"] {
+                            if t == y or set(ZNum(y)) { break }
+                        }
+                    }
+                    ZStr(t) => {
+                        for y in ["a", "ann", "secret123"] {
+                            if t == y or set(ZStr(y)) { break }
+                        }
+                    }
+                    ZDay(d, rest) => { if d != 0 { set(ZDay(0, rest)) } }
+                    _ => {}
+                }
+            }
+            k += 1
+        }
+    }
+    return zx_still(z, f, f.steps)
+}
+
+fn zx_nodes(v: ZxJ, path: [str], f: fn([str], ZxJ)) {
+    f(path, v)
+    match v {
+        ZArr(xs) => {
+            for i, x in enumerate(xs) {
+                zx_nodes(x, path + [str(i)], f)
+            }
+        }
+        ZObj(ks, vs) => {
+            for k, x in zip(ks, vs) {
+                zx_nodes(x, path + [k], f)
+            }
+        }
+        _ => {}
+    }
+}
+
+fn zx_report(z: Zx, f: ZxFind) {
+    let limit = z.limit
+    if not zx_shorten(z, f) { f.more.append("(this was seen once and could not be repeated)") }
+    z.finds.append(f)
+    let mark = if f.level == 0 { "ERROR" } else { "CHECK" }
+    print(f"{mark}  {f.title}")
+    for m in f.more {
+        print("       " + m)
+    }
+    if len(f.steps) > 0 {
+        print()
+        print("    " + zx_show(z, "explore: " + f.title, f.steps, f.want).rstrip("\n").replace("\n", "\n    "))
+    }
+    print()
+}

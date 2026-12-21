@@ -1,3 +1,53 @@
+# zepto explore PATH -o OUT: builds the program that explores the service in PATH (see patch.zepto).
+
+fn build_explorer(path: str, out: str, target: str, rt_path: str, tls_path: str) -> int {
+    let c, files, dir = checked_program(path)
+    if len(c.prog.routes) == 0 {
+        eprint("zepto explore: the program has no routes")
+        return 1
+    }
+    let model = to_json(service_model(c, files))
+    let rt = read_runtime(rt_path)
+    let both = files + [Source("harness.zepto", explore_harness)]
+    let res = compile_source(both, true, (name: str) => "", rt.syms, true)
+    if res.errors != "" {
+        eprint(res.errors, end="")
+        return res.status
+    }
+    let m = res.m!
+    m.target = target
+    Patcher(m, len(files)).run(model)
+    write_executable(out, read_ir(ir_text(m, target)), rt, rt_path, tls_path)
+    return 0
+}
+
 fn explore_command(a: [str]) -> int {
-    return len(explore_harness)
+    let path = ""
+    let out = ""
+    let rt_path = env("ZEPTO_RT") ?? "native/rt/rt_arm64.elf"
+    let tls_path = ""
+    let target = host_target()
+    let i = 1
+    while i < len(a) {
+        let x = a[i]
+        if x in ["-o", "--rt", "--tls", "--target"] and i + 1 < len(a) {
+            let v = a[i + 1]
+            if x == "-o" { out = v }
+            if x == "--rt" { rt_path = v }
+            if x == "--tls" { tls_path = v }
+            if x == "--target" { target = v }
+            i += 2
+        } elif x.startswith("-") or path != "" {
+            path = ""
+            break
+        } else {
+            path = x
+            i += 1
+        }
+    }
+    if path == "" or out == "" {
+        eprint("usage: zc explore PATH -o OUT [--target T] [--rt RUNTIME] [--tls TLS]   then run OUT [--seed N] [--requests N]")
+        return 2
+    }
+    return build_explorer(path, out, target, rt_path, tls_path)
 }

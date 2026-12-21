@@ -1,0 +1,414 @@
+# The harness of `zepto explore`: compiled together with the program it looks at (see selftools/patch.zepto).
+# This file: what stands for functions, data and memory of the runtime. The bodies here are only there for the
+# types; patch.zepto replaces them.
+
+fn zx_peek(p: int) -> int {
+    return 0
+}
+
+fn zx_peek1(p: int) -> int {
+    return 0
+}
+
+fn zx_poke(p: int, v: int) {}
+fn zx_poke1(p: int, v: int) {}
+fn zx_run(f: int) {}
+
+fn zx_state() -> Zx {
+    fail("")
+}
+
+fn zx_as_int(z: Zx) -> int {
+    return 0
+}
+
+fn zx_as_str(p: int) -> str {
+    return ""
+}
+
+fn zx_as_map(p: int) -> {str: str} {
+    return {}
+}
+
+fn zx_as_ptr(s: str) -> int {
+    return 0
+}
+
+fn zx_str_desc() -> int {
+    return len(to_json(""))
+}
+
+fn zx_at_zxstate() -> int {
+    return 0
+}
+
+fn zx_at_zxmodel() -> str {
+    return ""
+}
+
+fn zx_at_zxplaces() -> str {
+    return ""
+}
+
+fn zx_at_zxseen() -> int {
+    return 0
+}
+
+fn zx_at_zxroutes() -> int {
+    return 0
+}
+
+fn zx_at_program_tables() -> int {
+    return 0
+}
+
+fn zx_at_rt_in_test() -> int {
+    return 0
+}
+
+fn zx_at_rt_out_hook() -> int {
+    return 0
+}
+
+fn zx_at_rt_err_log_hook() -> int {
+    return 0
+}
+
+fn zx_at_f_zx_out() -> int {
+    return 0
+}
+
+fn zx_at_f_zx_err() -> int {
+    return 0
+}
+
+fn zx_rt_tables_reset() {}
+fn zx_rt_web_call_reset() {}
+fn zx_rt_rt_fetch_test() {}
+fn zx_rt_rt_globals_zero() {}
+fn zx_rt_init_globals() {}
+fn zx_rt_rt_gc() {}
+
+fn zx_rt_web_call(method: str, path: str, body: str, kind: str, token: str, headers: {str: str}, routes: int, desc: int) -> int {
+    return 0
+}
+
+fn zx_rt_json_write(desc: int, v: int, indent: int) -> str {
+    return ""
+}
+
+fn zx_rt_json_request(text: str, form: int, keys: int, values: int) -> int {
+    return 0
+}
+
+fn zx_rt_table_load(d: int, node: int) {}
+
+fn zx_rt_table_row(d: int, id: int) -> int {
+    return 0
+}
+
+fn zx_rt_table_size(d: int) -> int {
+    return 0
+}
+
+fn zx_rt_table_last(d: int) -> int {
+    return 0
+}
+
+fn zx_rt_table_set_last(d: int, id: int) {}
+
+fn zx_rt_table_list(d: int) -> int {
+    return 0
+}
+
+fn zx_rt_table_get(d: int, id: int) -> int {
+    return 0
+}
+
+fn zx_rt_table_find(d: int, n: int, conds: int) -> int {
+    return 0
+}
+
+fn zx_rt_table_all(d: int, n: int, conds: int) -> int {
+    return 0
+}
+
+fn zx_rt_table_add(d: int, row: int) -> int {
+    return 0
+}
+
+fn zx_rt_table_delete(d: int, row: int) {}
+fn zx_rt_table_before(d: int, row: int) {}
+
+fn zx_rt_strEq(a: str, b: str) -> bool {
+    return false
+}
+
+fn zx_rt_sha256_(s: str) -> str {
+    return ""
+}
+
+fn zx_rt_iso_time_(s: int) -> str {
+    return ""
+}
+
+fn zx_rt_env_(name: str) -> int {
+    return 0
+}
+
+fn zx_rt_fetch_(url: str, method: str, body: str, headers: {str: str}, timeout: float) -> int {
+    return 0
+}
+
+fn zx_rt_fake_fetch_(prefix: str, body: str, status: int, kind: str, headers: {str: str}) {}
+
+# --- what the program calls instead of the runtime ---
+
+# The clock stands still during a request and goes on one second with every request. It starts on a Wednesday.
+fn zx_on_now_() -> int {
+    return zx_state().clock
+}
+
+fn zx_on_now_ms_() -> int {
+    return zx_state().clock * 1000
+}
+
+fn zx_on_today_() -> str {
+    return zx_rt_iso_time_(zx_state().clock)[:10]
+}
+
+fn zx_on_random_token_(n: int) -> str {
+    let z = zx_state()
+    z.tokens += 1
+    let s = "zq" + zx_rt_sha256_(f"token {z.tokens}")
+    while len(s) < n {
+        s += zx_rt_sha256_(s)
+    }
+    s = s[:max(n, 0)]
+    if n >= 6 { z.secrets.append(s) }
+    return s
+}
+
+fn zx_on_sha256_(s: str) -> str {
+    let z = zx_state()
+    let h = zx_rt_sha256_(s)
+    if len(z.hashes) < 40 { z.hashes.append(h) }
+    return h
+}
+
+# A real hash takes as long as thousands of requests. This one can be told from other texts in an answer.
+fn zx_on_hash_password_(p: str) -> str {
+    return "$zxpw$" + p
+}
+
+fn zx_on_check_password_(p: str, hash: str) -> bool {
+    if not hash.startswith("$zxpw$") { return false }
+    return zx_on_strEq(p, hash[6:])
+}
+
+fn zx_on_strEq(a: str, b: str) -> bool {
+    let same = zx_rt_strEq(a, b)
+    if not same {
+        let z = zx_state()
+        if z.busy and len(z.compared) < 60 { z.compared.append((a, b)) }
+    }
+    return same
+}
+
+fn zx_on_env_(name: str) -> int {
+    let real = zx_rt_env_(name)
+    if real != 0 { return real }
+    let n = name.upper()
+    for w in ["KEY", "TOKEN", "SECRET", "PASS", "USER", "ADMIN"] {
+        if w in n { return zx_as_ptr("env-" + name) }
+    }
+    return 0
+}
+
+fn zx_on_args_() -> [str] {
+    return ["8080", "data"]
+}
+
+fn zx_on_exit_(code: int) {
+    fail(f"the program ends with exit({code})")
+}
+
+fn zx_tick() {
+    let z = zx_state()
+    z.ticks += 1
+    if z.ticks > z.most_ticks and z.busy { fail("a loop does not end") }
+}
+
+# Files are kept in memory: explore changes nothing on the disk.
+fn zx_on_read_file(path: str) -> str {
+    let z = zx_state()
+    let t = z.files.get(path)
+    if t != none { return t }
+    if path in z.gone { fail(f"open {path}: no such file or directory") }
+    return read_file(path)
+}
+
+fn zx_on_write_file(path: str, text: str) {
+    zx_state().files[path] = text
+    zx_state().gone.discard(path)
+}
+
+fn zx_on_append_file(path: str, text: str) {
+    let z = zx_state()
+    let old = z.files.get(path) ?? if path not in z.gone and file_exists(path) {
+        read_file(path)
+    } else {
+        ""
+    }
+    zx_on_write_file(path, old + text)
+}
+
+fn zx_on_file_exists(path: str) -> bool {
+    let z = zx_state()
+    return path in z.files or path not in z.gone and file_exists(path)
+}
+
+fn zx_on_is_dir(path: str) -> bool {
+    let p = path.rstrip("/") + "/"
+    let z = zx_state()
+    return path in z.dirs or any([f.startswith(p) for f in z.files]) or is_dir(path)
+}
+
+fn zx_on_list_dir(path: str) -> [str] {
+    let p = path.rstrip("/") + "/"
+    let z = zx_state()
+    let out: {str} = set()
+    for f in z.files {
+        if f.startswith(p) { out.add(f[len(p):].split("/")[0]) }
+    }
+    if is_dir(path) {
+        for f in list_dir(path) {
+            if p + f not in z.gone { out.add(f) }
+        }
+    } elif len(out) == 0 and path not in z.dirs {
+        fail(f"open {path}: no such file or directory")
+    }
+    return sorted(list(out))
+}
+
+fn zx_on_make_dir(path: str) {
+    zx_state().dirs.add(path)
+}
+
+fn zx_on_remove_file(path: str) {
+    if not zx_on_file_exists(path) { fail(f"remove {path}: no such file or directory") }
+    zx_state().files.pop(path, "")
+    zx_state().gone.add(path)
+}
+
+fn zx_on_make_executable(path: str) {}
+
+# Another server answers as the step says: with data that fits, not at all, with an error, or with nonsense.
+fn zx_on_fetch_(url: str, method: str, body: str, headers: {str: str}, timeout: float) -> int {
+    let z = zx_state()
+    z.fetched += 1
+    if url.startswith("http") {
+        if z.net == 0 {
+            zx_rt_fake_fetch_(url, z.net_body, 200, "application/json", {})
+        } elif z.net == 2 {
+            zx_rt_fake_fetch_(url, "try later", 503, "text/plain", {})
+        } elif z.net == 3 {
+            zx_rt_fake_fetch_(url, "<html>", 200, "text/html", {})
+        } else {
+            fail(f"fetch {url}: connection refused")
+        }
+    }
+    return zx_rt_fetch_(url, method, body, headers, timeout)
+}
+
+fn zx_on_table_get(d: int, id: int) -> int {
+    let r = zx_rt_table_get(d, id)
+    let z = zx_state()
+    if z.busy and len(z.looked) < 200 { z.looked.append(ZxLook(d, 0, id, "", r != 0)) }
+    return r
+}
+
+fn zx_looks(z: Zx, d: int, n: int, conds: int, found: bool) {
+    if not z.busy or len(z.looked) >= 200 { return }
+    for i in range(n) {
+        let col = zx_peek(conds + 16 * i)
+        let word = zx_peek(conds + 16 * i + 8)
+        let k = zx_col_kind(d, col)
+        if k == 4 {
+            z.looked.append(ZxLook(d, col, 0, zx_as_str(word), found))
+        } elif k == 1 {
+            z.looked.append(ZxLook(d, col, word, "", found))
+        } elif k == 10 and word != 0 and zx_col_kind_in(d, col) == 1 {
+            z.looked.append(ZxLook(d, col, zx_peek(word), "", found))
+        }
+    }
+}
+
+fn zx_on_table_find(d: int, n: int, conds: int) -> int {
+    let r = zx_rt_table_find(d, n, conds)
+    zx_looks(zx_state(), d, n, conds, r != 0)
+    return r
+}
+
+fn zx_on_table_all(d: int, n: int, conds: int) -> int {
+    let r = zx_rt_table_all(d, n, conds)
+    if n > 0 { zx_looks(zx_state(), d, n, conds, zx_peek(r) > 0) }
+    return r
+}
+
+# Which rows a request adds, changes and deletes; for the others, what they were before.
+fn zx_on_table_add(d: int, row: int) -> int {
+    let r = zx_rt_table_add(d, row)
+    zx_state().touched.append(ZxTouch("add", d, zx_peek(r), ""))
+    return r
+}
+
+fn zx_on_table_before(d: int, row: int) {
+    let z = zx_state()
+    let id = zx_peek(row)
+    if not any([t.d == d and t.id == id for t in z.touched]) and len(z.touched) < 300 {
+        z.touched.append(ZxTouch("change", d, id, zx_rt_json_write(zx_peek(d + 32), row, 0)))
+    }
+    zx_rt_table_before(d, row)
+}
+
+fn zx_on_table_delete(d: int, row: int) {
+    let z = zx_state()
+    if len(z.touched) < 300 {
+        z.touched.append(ZxTouch("delete", d, zx_peek(row), zx_rt_json_write(zx_peek(d + 32), row, 0)))
+    }
+    zx_rt_table_delete(d, row)
+}
+
+# note is called when a function filled a parameter of a route with a value, inside when all are filled.
+fn zx_note(k: int, value: int) {
+    zx_state().notes.append((k, value))
+}
+
+fn zx_inside() {
+    zx_state().inside = true
+}
+
+fn zx_out(p: int, n: int) {}
+
+fn zx_err(p: int, n: int) {
+    let z = zx_state()
+    let b: [int] = []
+    for i in range(min(n, 2000)) {
+        b.append(zx_peek1(p + i))
+    }
+    z.log += bytes(b)
+}
+
+# The kind of a column (native/rt/desc.h): 1 int, 4 str, 10 optional, and what is in an optional.
+fn zx_col_desc(d: int, col: int) -> int {
+    return zx_peek(zx_peek(d + 32) + 32 + 16 * col)
+}
+
+fn zx_col_kind(d: int, col: int) -> int {
+    return zx_peek(zx_col_desc(d, col))
+}
+
+fn zx_col_kind_in(d: int, col: int) -> int {
+    return zx_peek(zx_peek(zx_col_desc(d, col) + 16))
+}

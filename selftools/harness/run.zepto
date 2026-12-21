@@ -1,0 +1,292 @@
+# Running requests and sequences of them.
+
+fn zx_reset(z: Zx) {
+    zx_rt_web_call_reset()
+    if len(z.decls) > 0 { zx_rt_tables_reset() }
+    zx_rt_rt_fetch_test()
+    zx_rt_rt_globals_zero()
+    z.tokens = 0
+    z.clock = zx_clock_start()
+    z.secrets = []
+    z.hashes = []
+    z.files = {}
+    z.gone = set()
+    z.dirs = set()
+    z.steps = []
+    z.res = []
+    z.toks = [t for t in z.toks if t.kind == "env"]
+    z.made = {}
+    z.who = {}
+    zx_rt_init_globals()
+}
+
+fn zx_clock_start() -> int {
+    return 1781690400
+}  # 2026-06-17T10:00:00Z
+
+fn zx_rows(z: Zx, t: int) -> [int] {
+    let l = zx_rt_table_list(z.decls[t])
+    let data = zx_peek(l + 16)
+    return [zx_peek(data + 8 * i) for i in range(zx_peek(l))]
+}
+
+fn zx_row_text(z: Zx, t: int, row: int) -> str {
+    return zx_rt_json_write(zx_peek(z.decls[t] + 32), row, 0)
+}
+
+# zx_restart does what a stop and a start of the program do: the variables get their first values again, and
+# the rows are read back from the text that is stored of them.
+fn zx_restart(z: Zx) {
+    let kept: [([str], int)] = []
+    for t, d in enumerate(z.decls) {
+        kept.append(([zx_row_text(z, t, r) for r in zx_rows(z, t)], zx_rt_table_last(d)))
+    }
+    zx_rt_web_call_reset()
+    if len(z.decls) > 0 { zx_rt_tables_reset() }
+    zx_rt_rt_globals_zero()
+    zx_rt_init_globals()
+    for t, k in enumerate(kept) {
+        for text in k.0 {
+            zx_rt_table_load(z.decls[t], zx_rt_json_request(text, 0, 0, 0))
+        }
+        zx_rt_table_set_last(z.decls[t], k.1)
+    }
+}
+
+fn zx_dump(z: Zx) -> [str] {
+    let out: [str] = []
+    for t in range(len(z.decls)) {
+        for r in zx_rows(z, t) {
+            out.append(z.m.tables[t].name + " " + zx_row_text(z, t, r))
+        }
+    }
+    return out
+}
+
+# zx_res is the answer to the step with this uid.
+fn zx_res(z: Zx, uid: int) -> ZxRes? {
+    for r in z.res {
+        if r.uid == uid { return r }
+    }
+    return none
+}
+
+fn zx_cookie_of(r: ZxRes, name: str) -> str? {
+    for line in (r.headers.get("Set-Cookie") ?? "").split("\n") {
+        if line.startswith(name + "=") { return line[len(name) + 1:].split(";")[0] }
+    }
+    return none
+}
+
+# zx_known puts in what a value refers to; none if the step it needs is gone or gave something else.
+fn zx_known(z: Zx, v: ZxJ) -> ZxJ? {
+    match v {
+        ZDay(n, rest) => return ZStr(add_days(zx_rt_iso_time_(zx_clock_start())[:10], n) + rest)
+        ZRow(uid, t, nth) => {
+            let k = 0
+            for a in z.made.get(uid) ?? [] {
+                if a.0 == t {
+                    if k == nth { return ZNum(str(a.1)) }
+                    k += 1
+                }
+            }
+            return none
+        }
+        ZAns(uid, path, cut) => {
+            let r = zx_res(z, uid)
+            if r == none { return none }
+            if cut != "" {
+                let c = zx_cookie_of(r, cut)
+                if c == none { return none }
+                return ZStr(c)
+            }
+            if len(path) == 0 { return ZStr(r.body) }
+            let d = r.data()
+            if d == none { return none }
+            let x = zx_part_at(d, path)
+            if x == none { return none }
+            return match x {
+                ZStr(_) | ZNum(_) => x
+                _ => none
+            }
+        }
+        ZArr(xs) => {
+            let out: [ZxJ] = []
+            for x in xs {
+                let y = zx_known(z, x)
+                if y == none { return none }
+                out.append(y)
+            }
+            return ZArr(out)
+        }
+        ZObj(ks, vs) => {
+            let out: [ZxJ] = []
+            for x in vs {
+                let y = zx_known(z, x)
+                if y == none { return none }
+                out.append(y)
+            }
+            return ZObj(ks, out)
+        }
+        _ => return v
+    }
+}
+
+struct ZxWire { path: str, body: str, kind: str, token: str, headers: {str: str} }
+
+# zx_wire writes the request of a step as it is sent.
+fn zx_wire(z: Zx, st: ZxStep) -> ZxWire? {
+    let r = z.m.routes[st.route]
+    let w = ZxWire(if r.every { f"/zx/every/{st.route - len([x for x in z.m.routes if not x.every])}" } else { r.path }, "", "", "", {})
+    let query: [str] = []
+    let ks: [str] = []
+    let vs: [ZxJ] = []
+    let form = any([a.from == "file" for a in st.args])
+    let parts: [str] = []
+    for a in st.args {
+        let v = zx_known(z, a.v)
+        if v == none { return none }
+        if a.from == "path" {
+            let s = zx_plain(v)
+            if s == "" { return none }
+            w.path = w.path.replace("{" + a.name + "}", quote_url(s))
+        } elif a.from == "query" and not form {
+            query.append(a.name + "=" + quote_url(zx_plain(v)))
+        } elif a.from == "field" {
+            ks.append(a.name)
+            vs.append(v)
+        } elif a.from == "body" {
+            w.body = zx_write(v)
+            w.kind = "application/json"
+        } elif a.from == "raw" {
+            w.body = match v {
+                ZStr(s) => s
+                _ => zx_write(v)
+            }
+            w.kind = "application/json"
+        } elif a.from == "file" {
+            parts.append(f"--zxpart\r\nContent-Disposition: form-data; name=\"{a.name}\"; filename=\"a.txt\"\r\nContent-Type: text/plain\r\n\r\n{zx_plain(v)}\r\n")
+        } else {
+            parts.append(f"--zxpart\r\nContent-Disposition: form-data; name=\"{a.name}\"\r\n\r\n{zx_plain(v)}\r\n")
+        }
+    }
+    if len(ks) > 0 {
+        w.body = zx_write(ZObj(ks, vs))
+        w.kind = "application/json"
+    }
+    if form {
+        w.body = "".join(parts) + "--zxpart--\r\n"
+        w.kind = "multipart/form-data; boundary=zxpart"
+    }
+    if len(query) > 0 { w.path += "?" + "&".join(query) }
+    for c in st.creds {
+        let v = zx_known(z, c.v)
+        if v == none { return none }
+        let s = zx_plain(v)
+        if c.kind == "bearer" {
+            w.token = s
+        } elif c.kind == "cookie" {
+            w.headers["Cookie"] = (if "Cookie" in w.headers { w.headers["Cookie"] + "; " } else { "" }) + c.name + "=" + s
+        } else {
+            w.headers[c.name] = s
+        }
+    }
+    return w
+}
+
+# zx_exec sends one request; none if it cannot be written any more.
+fn zx_exec(z: Zx, st: ZxStep) -> ZxRes? {
+    let w = zx_wire(z, st)
+    if w == none { return none }
+    let r = z.m.routes[st.route]
+    z.clock += 1
+    z.compared = []
+    z.looked = []
+    z.touched = []
+    z.notes = []
+    z.inside = false
+    z.log = ""
+    z.ticks = 0
+    z.fetched = 0
+    z.net = st.net
+    if r.fetches { z.net_body = zx_net_body(z, st.uid) }
+    z.busy = true
+    let a = 0
+    try {
+        a = zx_rt_web_call(r.method, w.path, w.body, w.kind, w.token, w.headers, zx_at_zxroutes(), zx_str_desc())
+    } catch e {
+        if z.trouble == "" { z.trouble = f"{r.method} {w.path}: {e}" }
+        a = 0
+    }
+    z.busy = false
+    z.requests += 1
+    if a == 0 { return none }
+    let res = ZxRes(st.uid, zx_peek(a), zx_as_str(zx_peek(a + 16)), zx_as_str(zx_peek(a + 8)), zx_as_map(zx_peek(a + 24)), z.log, z.inside, z.touched, z.notes, z.fetched, w.path, w.body)
+    let made: [(int, int)] = []
+    let count: {int: int} = {}
+    for t in z.touched {
+        if t.what == "add" and zx_rt_table_row(t.d, t.id) != 0 {
+            let no = z.table_no[t.d]
+            z.who[f"{no}:{t.id}"] = (st.uid, count.get(no, 0))
+            count[no] = count.get(no, 0) + 1
+            made.append((no, t.id))
+        }
+    }
+    z.made[st.uid] = made
+    z.steps.append(st)
+    z.res.append(res)
+    zx_harvest(z, res)
+    return res
+}
+
+# zx_harvest keeps the texts of an answer that look like a token.
+fn zx_harvest(z: Zx, r: ZxRes) {
+    let note = (path: [str], text: str) => {
+        if any([t.text == text for t in z.toks]) { return }
+        for s in z.secrets {
+            if s in text {
+                z.toks.append(ZxToken(ZAns(r.uid, path, ""), "answer", if len(path) > 0 { path[len(path) - 1] } else { "" }, text, r.uid))
+                return
+            }
+        }
+        if len(text) >= 32 {
+            for h in z.hashes {
+                if h in text {
+                    z.toks.append(ZxToken(ZAns(r.uid, path, ""), "answer", if len(path) > 0 { path[len(path) - 1] } else { "" }, text, r.uid))
+                    return
+                }
+            }
+        }
+    }
+    if len(z.toks) > 60 or not r.ok() { return }
+    if "Set-Cookie" in r.headers {
+        for line in r.headers["Set-Cookie"].split("\n") {
+            let name = line.split("=")[0]
+            let c = zx_cookie_of(r, name)
+            if c != none and len(c) >= 6 {
+                z.toks.append(ZxToken(ZAns(r.uid, [], name), "cookie", name, c, r.uid))
+            }
+        }
+    }
+    if len(z.secrets) == 0 and len(z.hashes) == 0 { return }
+    let d = r.data()
+    if d == none {
+        if len(r.body) < 200 and not r.kind.startswith("text/html") { note([], r.body) }
+        return
+    }
+    zx_leaves(d, [], (path: [str], x: ZxJ) => {
+        match x {
+            ZStr(s) => { if len(s) >= 6 { note(path, s) } }
+            _ => {}
+        }
+    })
+}
+
+# zx_replay runs a sequence from the empty state; false if a step makes no sense any more.
+fn zx_replay(z: Zx, steps: [ZxStep]) -> bool {
+    zx_reset(z)
+    for s in steps {
+        if zx_exec(z, s) == none { return false }
+    }
+    return true
+}

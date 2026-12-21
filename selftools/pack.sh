@@ -16,5 +16,5 @@ text() { # NAME FILE...
 {
     echo "# Written by selftools/pack.sh."
     text language_sheet SPEC.md
-    text explore_harness selftools/harness/*.zepto
+    text explore_harness selftools/model.zepto selftools/harness/*.zepto
 } > "$1/texts.zepto"

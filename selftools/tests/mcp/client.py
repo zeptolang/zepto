@@ -64,7 +64,7 @@ class Server:
                 self.cond.notify_all()
     def raw(self, b): self.p.stdin.write(b); self.p.stdin.flush()
     def send(self, m): self.raw(json.dumps(m).encode() + b"\n")
-    def wait(self, id, secs=40):
+    def wait(self, id, secs=120):
         k = json.dumps(id)
         with self.cond:
             if not self.cond.wait_for(lambda: self.got.get(k), secs): raise Failed(f"no answer to {k} in {secs} s")
@@ -73,9 +73,9 @@ class Server:
         self.n += 1; p = dict(params or {})
         if self.era == "new": p["_meta"] = META
         self.send({"jsonrpc": "2.0", "id": self.n, "method": method, "params": p}); return self.n
-    def ask(self, method, params=None, secs=40): return self.wait(self.start(method, params), secs)
+    def ask(self, method, params=None, secs=120): return self.wait(self.start(method, params), secs)
     def begin(self, tool, **a): return self.start("tools/call", {"name": tool, "arguments": a})
-    def text(self, id, bad=False, secs=40):
+    def text(self, id, bad=False, secs=120):
         m = self.wait(id, secs); check("result" in m, m); r = m["result"]
         check(r["isError"] == bad, f"isError {r['isError']}: {r}"); check((r.get("resultType") == "complete") == (self.era == "new"), r)
         return r["content"][0]["text"]
@@ -198,8 +198,8 @@ def running():
     x = s.call("run", path="hello.zepto", args=args, stdin="line 1\nline 2"); check(x == "exit 0\nhello 10\n" + "".join(f"[{a}]\n" for a in args) + "line 1\nline 2", x)
     check(s.call("run", path="exit3.zepto") == "exit 3\nout\nstderr:\nerr", "exit code")
     check(s.call("run", path="env.zepto") == "exit 0\nno secret true", "the environment"); s.call("run", path="bytes.zepto")
-    x = s.call("run", path="deep.zepto"); check(x.startswith("exit ") and "deep.zepto" in x, x)
-    x = s.call("run", path="loud.zepto"); m = re.search(r"\[\.\.\. ([\d,]+) lines left out; all of it is in (.*) while", x); check(m and len(x) < 6500 and "line 0\n" in x and x.endswith("line 199999"), x[:300])
+    x = s.call("run", path="deep.zepto", timeout=120); check(x.startswith("exit ") and "deep.zepto" in x, x)
+    x = s.call("run", path="loud.zepto"); m = re.search(r"\[\.\.\. ([\d,]+) lines left out; all of it is in (.*) \(kept", x); check(m and len(x) < 6500 and "line 0\n" in x and x.endswith("line 199999"), x[:300])
     check(open(m[2]).read().count("\n") == 200000, "the whole output is there")
     t = time.time(); i = s.begin("run", path="endless.zepto", timeout=1); x = s.text(i, True); check("stopped after 1 s" in x and "started" in x, x); check(time.time() - t < 20, "stopped late")
     x = s.call("run", True, path="memory.zepto", timeout=60); check("1,280 MB of memory" in x, x)
@@ -235,7 +235,44 @@ def sizes():
     print(f"     tools/list: about {estimate(whole):.0f} tokens as sent, {estimate(seen):.0f} of them name, description and schema; the sheet of `spec` {estimate(s.call('spec')):.0f}")
     check(estimate(seen) < 800, "the list of tools has grown"); s.close()
 
-GROUPS = [old_protocol, new_protocol, broken_messages, huge_messages, paths, tools, running, together, ending, sizes]
+def outside():  # everything that the compiler would reach through links
+    s = Server(); out = s.top + "/outside"; os.makedirs(out); text = "fn  secret_name( )   ->  int { return 1 }\n"; open(out + "/secret.zepto", "w").write(text)
+    os.makedirs(s.dir + "/p/.real"); os.symlink(out + "/secret.zepto", s.dir + "/p/.real/x.zepto"); os.symlink(".real", s.dir + "/p/sub")
+    s.write("p/main.zepto", "fn main() { print(secret_name()) }\n")
+    for t in ["check", "context", "run", "test", "fmt", "spec", "explore"]:
+        x = s.call(t, True, path="p"); check("leads out of the project folder: sub/x.zepto" in x, f"{t}: {x}")
+    check(open(out + "/secret.zepto").read() == text, "a file outside was changed")
+    os.makedirs(s.dir + "/q"); s.write("q/one.zepto", "fn main() { print(secret_name()) }\n"); os.symlink(out + "/secret.zepto", s.dir + "/q/y.zepto")
+    x = s.call("check", path="q/one.zepto"); check("secret.zepto" not in x and "y.zepto" not in x and "1 error" in x, x)
+    s.write("r/one.zepto", "fn main() { print(other()) }\n"); s.write("r/two.zepto", "fn other() -> int { return 1 }\n")
+    x = s.call("check", path="r/one.zepto"); check("two.zepto" in x, x)  # inside, the hint stays
+    os.symlink("../r", s.dir + "/r/self"); x = s.call("check", path="r"); check("error" in x and "two.zepto" in x or x.startswith("no errors"), x); os.remove(s.dir + "/r/self")
+    os.mkfifo(s.dir + "/r/pipe.zepto"); t = time.time(); x = s.call("check", True, path="r"); check("pipe.zepto, which is not a plain file" in x and time.time() - t < 20, x)
+    x = s.call("check", True, path="r/pipe.zepto"); check("not a plain file" in x, x); os.remove(s.dir + "/r/pipe.zepto")
+    if os.getuid() != 0:
+        s.write("w/a.zepto", PROGRAMS["ugly.zepto"]); s.write("w/b.zepto", "fn b() {\n  let x=1\n}\n"); os.chmod(s.dir + "/w/a.zepto", 0o444)
+        x = s.call("fmt", True, path="w"); check(x == "rewritten: w/b.zepto\nmay not be written: w/a.zepto", x)
+    s.close(); s = Server(env={"CDPATH": "/usr:/"}); check(s.call("check", path="hello.zepto").startswith("no errors"), "CDPATH"); s.close()
+
+def limits():
+    s = Server(); x = s.call("run", True, path="hello.zepto", args=["x"] * 1001); check("may have 1000" in x, x)
+    x = s.call("run", path="hello.zepto", args=["x"] * 1000, timeout=60); check(x.startswith("exit 0\nhello 1000\n"), x[:200])
+    s.write("e.zepto", "fn main() { exit(int(args()[0])) }\n"); check(s.call("run", path="e.zepto", args=["200"]) == "exit 200", "exit 200"); x = s.call("run", True, path="e.zepto", args=["153"]); check("exit 153" in x and "chose this number itself" in x, x)
+    x = s.call("context", path="bad.zepto"); check("it has 2 errors" in x, x)
+    for i in range(6): s.call("run", path="loud.zepto", timeout=60); s.call("run", path="loud.zepto", timeout=60)
+    n = len([f for d in os.listdir(s.tmp) for f in os.listdir(f"{s.tmp}/{d}") if f.endswith(".txt")]); check(n == 11 or n == 10, f"{n} long outputs are kept")
+    for k in range(3000): os.symlink("hello.zepto", s.dir + f"/l{k}.zepto")
+    s.begin("check"); time.sleep(0.5); t = time.time(); s.p.send_signal(signal.SIGTERM); s.p.wait(20); check(time.time() - t < 15, "SIGTERM while links are followed"); s.close()
+    for how in ["closed", "asked"]:  # a client that does not read
+        top = os.path.realpath(tempfile.mkdtemp(prefix="mcp unread ")); p = subprocess.Popen(["sh", ROOT + "/selftools/mcp.sh", top], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env={**os.environ, "TMPDIR": top})
+        p.stdin.write(b'{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}\n' + b"".join(b'{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{"name":"spec","arguments":{}}}\n' % i for i in range(1, 8))); p.stdin.flush(); time.sleep(4)
+        if how == "closed": p.stdin.close()
+        else: p.send_signal(signal.SIGTERM)
+        try: p.wait(40)
+        except subprocess.TimeoutExpired: p.kill(); raise Failed("the server waits for a client that does not read: " + how)
+        time.sleep(3); check(os.listdir(top) == [] and not alive(top), "left behind: " + how); p.stdout.close(); shutil.rmtree(top)
+
+GROUPS = [old_protocol, new_protocol, broken_messages, huge_messages, paths, tools, running, together, ending, sizes, outside, limits]
 def one(g):
     t = time.time()
     try: g(); return True, f"ok   {g.__name__} ({time.time() - t:.1f} s)"

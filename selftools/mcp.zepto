@@ -12,6 +12,8 @@ let mcp_most_input = 4000000  # bytes of one message
 let mcp_most_jobs = 32  # calls that run or wait
 let mcp_most_output = 6000  # bytes of the output of a program in an answer
 let mcp_most_seconds = 300
+let mcp_most_args = 1000  # of a program
+let mcp_most_kept = 8000000  # bytes of a long output that stay in a file, for the last 10 of them
 
 let mcp_about = "Zepto is a small typed language for backend services. A program is a file or a folder; `path` starts at the project folder and is all of it if left out. Read `spec` before you write Zepto; after a change use `check`, then `test`."
 
@@ -20,8 +22,8 @@ struct McpTool { name: str, about: str, takes: [str], reads: bool = false }
 
 let mcp_tools = [
     McpTool("check", "Errors of a program, with file, line and help.", ["path string"], true),
-    McpTool("test", "Run its tests, or those with `filter` in their name.", ["path string", "filter string", "timeout integer"]),
-    McpTool("run", "Compile and run it in the project folder. For services use test.", ["path string", "args array", "stdin string", "timeout integer"]),
+    McpTool("test", "Run its tests, or those with `filter` in their name. `timeout` is in seconds.", ["path string", "filter string", "timeout integer"]),
+    McpTool("run", "Compile and run it in the project folder. For services use test. `timeout` is in seconds.", ["path string", "args array", "stdin string", "timeout integer"]),
     McpTool("fmt", "Rewrite files in the standard style.", ["path string"]),
     McpTool("spec", "The Zepto language sheet (9,000 tokens). With `path`: what that service offers its callers.", ["path string"], true),
     McpTool("context", "A large program in at most `budget` tokens (default 4000): tables, routes, types, signatures, then bodies. `focus` puts a route (\"GET /x\"), function, type or table first, with its callers.", ["path string", "budget integer", "focus string"], true),
@@ -315,9 +317,12 @@ struct Mcp {
         if id == none { return }
         let want = to_json(id!)
         for f in list_dir(self.dir) {
-            if f.endswith(".id") and read_file(f"{self.dir}/{f}") == want {
-                write_file(f"{self.dir}/{f.removesuffix(".id")}.stop", "cancelled\n")
-            }
+            if not f.endswith(".id") { continue }
+            try {
+                if read_file(f"{self.dir}/{f}") == want {
+                    write_file(f"{self.dir}/{f.removesuffix(".id")}.stop", "cancelled\n")
+                }
+            } catch e {}  # the call has just ended, and its files are gone
         }
     }
 }
@@ -375,6 +380,9 @@ fn mcp_arguments(call: McpCall, t: McpTool, m: {str: Json}) -> str {
             }
             JList(xs) => {
                 if type != "array" { wrong = true }
+                if len(xs) > mcp_most_args {
+                    return f"`{k}` may have {mcp_most_args} elements; send long input by `stdin`"
+                }
                 for x in xs {
                     let s = mcp_str(x)
                     if s == none { return "`args` is a list of strings" }
@@ -412,10 +420,12 @@ fn mcp_job(at: str, path: str) {
         say(text, bad)
         return
     }
-    let c, d = check_sources(files, dir, if dir { (name: str) => "" } else { elsewhere(path) })
+    # a file that is checked alone may use names of the files next to it, unless one of them is outside the project
+    let alone = dir or file_exists(at + ".alone")
+    let c, d = check_sources(files, dir, if alone { (name: str) => "" } else { elsewhere(path) })
     if call.tool == "context" and c != none {
         try {
-            say(context_text(c, files, go_base(path).removesuffix(".zepto"), call.budget, call.focus), false)
+            say(context_text(c, files, go_base(path).removesuffix(".zepto"), call.budget, call.focus, len(d.list)), false)
         } catch e {
             say(e, true)
         }
@@ -483,16 +493,30 @@ fn mcp_fmt(files: [Source], base: str, shown: str) -> (str, bool) {
     }
     if len(d.list) > 0 { return ("no file was changed: " + mcp_errors(d, files, shown), true) }
     let done: [str] = []
+    let not_done: [str] = []
     for i, f in enumerate(files) {
-        if news[i] != f.text {
+        if news[i] == f.text { continue }
+        try {
             write_file(base + f.name, news[i])
             done.append(shown + f.name)
+        } catch e {
+            not_done.append(shown + f.name)
         }
     }
-    if len(done) == 0 {
+    if len(done) + len(not_done) == 0 {
         return (f"in the standard style already ({if len(files) == 1 { "1 file" } else { f"{len(files)} files" }})", false)
     }
-    return ("rewritten: " + ", ".join(done[:20]) + if len(done) > 20 { f" and {len(done) - 20} more" } else { "" }, false)
+    let names = (xs: [str]) => ", ".join(xs[:20]) + if len(xs) > 20 {
+        f" and {len(xs) - 20} more"
+    } else {
+        ""
+    }
+    let parts = (if len(done) > 0 { ["rewritten: " + names(done)] } else { [] }) + if len(not_done) > 0 {
+        ["may not be written: " + names(not_done)]
+    } else {
+        []
+    }
+    return ("\n".join(parts), len(not_done) > 0)
 }
 
 # mcp_errors lists the first errors of a program: place, message, the line of the source, help.
@@ -521,14 +545,20 @@ fn mcp_errors(d: Diags, files: [Source], shown: str) -> str {
 # mcp_cut keeps the start and the end of a long output, by lines, and says where all of it is.
 fn mcp_cut(text: str, file: str) -> str {
     if len(text) <= mcp_most_output { return text }
-    write_file(file, text)
+    write_file(file, if len(text) <= mcp_most_kept { text } else { text[:mcp_most_kept // 2] + "\n[...]\n" + text[len(text) - mcp_most_kept // 2:] })
+    let dir = file[:file.rfind("/")]
+    let kept = sorted([(int(f.split(".")[0]), f) for f in list_dir(dir) if f.endswith(".txt")])
+    for f in kept[:max(0, len(kept) - 10)] {
+        remove_file(f"{dir}/{f.1}")
+    }
     let from = text[:mcp_most_output * 2 // 3]
     let to = text[len(text) - mcp_most_output // 3:]
     if "\n" in from { from = from[:from.rfind("\n") + 1] }
     if "\n" in to { to = to[to.find("\n") + 1:] }
     let gone = text[len(from):len(text) - len(to)]
     let what = if "\n" in gone { f"{gone.count("\n"):,} lines" } else { f"{len(gone):,} bytes" }
-    return f"{from}{if from.endswith("\n") { "" } else { "\n" }}[... {what} left out; all of it is in {file} while this server runs]\n{to}"
+    let where = if len(text) <= mcp_most_kept { "all of it is" } else { "its start and end are" }
+    return f"{from}{if from.endswith("\n") { "" } else { "\n" }}[... {what} left out; {where} in {file} (kept for a while)]\n{to}"
 }
 
 # mcp_end answers a call whose program has ended with `status`, or that was stopped: why is time, memory or "".
@@ -556,22 +586,22 @@ fn mcp_end(at: str, status: int, why: str) {
         }
     } elif why == "memory" {
         head = "stopped: it used more than 1,280 MB of memory"
-    } elif status == 153 {
-        head = "stopped: it wrote more than 64 MB into a file"
-    } elif status > 128 {
-        head = f"stopped by signal {status - 128}"
+    } elif 128 < status < 160 {  # the shell gives the same number for both
+        head = f"exit {status}: stopped by signal {status - 128}{if status == 153 { " (it wrote more than 64 MB into a file)" } else { "" }}, or it chose this number itself"
     }
     if call.tool != "run" {
         if why == "" and status in [0, 1] { head = "" }
         # the tests that went well are only counted
-        out = "".join([l + "\n" for l in out.rstrip("\n").split("\n") if not l.startswith("ok    ")]).lstrip("\n")
+        if len(out) < mcp_most_kept {
+            out = "".join([l + "\n" for l in out.rstrip("\n").split("\n") if not l.startswith("ok    ")]).lstrip("\n")
+        }
     }
     let parts = if head == "" { [] } else { [head] }
     if out.strip() != "" { parts.append(mcp_cut(out, at + ".stdout.txt").rstrip("\n")) }
     if err.strip() != "" {
         parts.append("stderr:\n" + mcp_cut(err, at + ".stderr.txt").rstrip("\n"))
     }
-    say("\n".join(parts), why != "" or status > 128)
+    say("\n".join(parts), why != "" or 128 < status < 160)
 }
 
 fn mcp_command(a: [str]) -> int {

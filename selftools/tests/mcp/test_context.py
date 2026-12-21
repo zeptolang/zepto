@@ -42,4 +42,24 @@ with tempfile.TemporaryDirectory() as d:
     code, o, e = of("# " + "é世" * 20000 + "\nfn main() {}\n", "--budget", 300); test("a long comment that is not ASCII", code == 0 and estimate(o) <= 300, (code, o[:500], e))
     code, o, e = of("fn main() {}\nstruct " + "A" * 5000 + " { a: int }\n", "--budget", 300); test("a name of 5,000 letters", code == 0 and estimate(o) <= 300, (code, o[:500], e))
     code, o, e = of('# ### x.zepto (5 lines)\nfn main() { let s = """\n### fake.zepto (1 lines)\n"""\n print(s) }\n'); test("a text that looks like a heading", code == 0, (code, o, e))
+    wide = "table Wide {\n" + "".join(f"    column_number_{i}: str = \"\"\n" for i in range(60)) + "}\nfn main() {}\n"
+    many = "fn base_rate(n: int) -> int { return n }\n" + "".join(f"fn recompute_monthly_invoice_totals_for_customer_{i}(n: int) -> int {{ return base_rate(n) }}\n" for i in range(20)) + "fn main() {}\n"
+    long = "fn wide(" + ", ".join(f"parameter_{i}: {{str: [int]}}" for i in range(90)) + ") {\n    print(1)\n}\nfn main() {}\n"
+    for name, text, focus in [("a table of 60 columns", wide, "Wide"), ("a function with 20 long callers", many, "base_rate"), ("a function of 90 parameters", long, "wide"), ("a program with errors", wide + "fn f() { print(nothing) }\n", "f")]:
+        got = [(b, estimate(of(text, "--budget", b, "--focus", focus)[1])) for b in (300, 400, 500, 800, 1000)]
+        test("no budget is exceeded by the focus: " + name, all(0 < n <= b for b, n in got), got)
+    code, o, e = of(many, "--budget", 300, "--focus", "base_rate"); test("the focus itself is there", "fn base_rate(n: int) -> int { return n }" in o, o)
+    code, o, e = of("fn main() {\n    print(nothing)\n    print(none_too)\n}\n"); test("a program with errors says so", "it has 2 errors" in o, o)
+
+# everything.zepto: what is said of it must be true
+def about(name):
+    code, o, e = run("--budget", 900, "--focus", name, os.path.join(os.path.dirname(os.path.abspath(__file__)), "everything.zepto")); return o.split("\n### ")[0].split("\n\n", 1)[-1] if code == 0 else e
+for name, wants in [("Box", ["Box is used by: kind_no, m2, main\nBox uses: Kind, start\n", "struct Box {\n    a: int\n    b: int = start()  # the second\n    c: Kind = Red\n}"]),
+                    ("Kind", ["Kind is used by: Box, by_match, kind_no, m2\n"]), ("Green", ["Kind is used by"]), ("start", ["start is used by: Box, every 60\n"]), ("only_tested", ["only_tested is used by: 1 of the tests\n"]),
+                    ("OldRow", ["OldRow is used by: migrate m\n"]), ("second", ["is used by: main\n", "let first, second = (1, 2)"])]:
+    x = about(name); test("what is said of " + name, all(w in x for w in wants), x)
+code, o, e = run("--budget", 300, os.path.join(os.path.dirname(os.path.abspath(__file__)), "everything.zepto"))
+test("a signature over several lines, with a comment and a text that looks like one", 'fn Box.two(self, sep: str = "( ", n: int = 1) -> str' in run("--budget", 420, os.path.join(os.path.dirname(os.path.abspath(__file__)), "everything.zepto"))[1], run("--budget", 420, os.path.join(os.path.dirname(os.path.abspath(__file__)), "everything.zepto"))[1])
+test("what is left out is counted", "other declarations" in o and "tests" in o and "Bodies left out: " in o, o)
+code, o, e = run("--budget", 700, polls); test("deletes by cascade are changes", re.search(r'route DELETE "/polls/\{id\}".*# reads .*; changes Poll, Vote', o), o)
 sys.exit(bad > 0)

@@ -39,18 +39,30 @@ struct Context {
     used: int = 0  # hundredths of a token
     heads: [str] = []  # the headings of the files
     paid: {int} = set()  # the files whose heading is counted in `used`
+    ends: {(int, int): int} = {}  # where the last word of a line ends (file, line), without its comment
 
     # text_of_lines is a part of a file, lines a to b.
     fn text_of_lines(self, file: int, a: int, b: int) -> str {
         return "\n".join(self.lines[file][a - 1:b])
     }
 
-    # until is the source from line a to the place p, on one line: the signature that ends before a `{`.
+    # until is the source from line a to the place p, on one line and without comments: the signature that ends
+    # before a `{`.
     fn until(self, a: int, p: Pos) -> str {
-        let ls = self.lines[p.file][a - 1:p.line]
-        if len(ls) == 0 { return "" }
-        ls[len(ls) - 1] = ls[len(ls) - 1][:p.col - 1]
-        return " ".join([no_comment(l) for l in ls if not l.strip().startswith("#")]).replace("( ", "(").replace(", )", ")").replace(" )", ")").strip()
+        let out = ""
+        for n in range(a, p.line + 1) {
+            let end = if n == p.line { p.col } else { self.ends.get((p.file, n), 1) }
+            let l = self.lines[p.file][n - 1][:end - 1].strip()
+            if l == "" { continue }
+            if out == "" or out.endswith("(") {
+                out += l
+            } elif l.startswith(")") {
+                out = out.removesuffix(",") + l
+            } else {
+                out += " " + l
+            }
+        }
+        return out
     }
 
     # comment_above is the first line of the comment that ends right above line n, or n.
@@ -88,6 +100,7 @@ struct Context {
             if t.kind == TOp and t.text in ["}", ")", "]"] { depth -= 1 }
             fresh = false
             last = t.end.line
+            if t.kind != TEOF { self.ends[(file, t.end.line)] = t.end.col }
             if t.kind == TEOF { last = max(1, t.pos.line - 1) }
         }
         if len(self.items) > first {
@@ -105,9 +118,22 @@ struct Context {
             it.head = self.text_of_lines(it.file, it.at, it.end)
             return
         }
-        let from = self.comment_above(it.file, min([m.pos.line for m in own])) - 1
-        it.head = self.text_of_lines(it.file, it.at, max(it.line, from)).rstrip() + "\n}"
-        if from < it.line { it.head = self.text_of_lines(it.file, it.at, it.end) }  # all on one line
+        # the fields: every line that does not belong to a method
+        let ls = self.lines[it.file]
+        let cut: {int} = set()
+        let mixed = false  # a line holds a method and something else
+        for m in own {
+            for n in range(self.comment_above(it.file, m.pos.line), m.body.end.line + 1) {
+                cut.add(n)
+            }
+            let after = ls[m.body.end.line - 1][m.body.end.col - 1:].strip().removeprefix("}").strip()
+            mixed = mixed or not ls[m.pos.line - 1].strip().startswith("fn ") or after != "" and not after.startswith("#")
+        }
+        it.head = self.text_of_lines(it.file, it.at, it.end)
+        if not mixed {
+            let rest = [ls[n - 1] for n in range(it.at, it.end + 1) if n not in cut and (n < it.line or ls[n - 1].strip() != "")]
+            it.head = "\n".join(rest)
+        }
         for m in own {
             self.methods[fn_key(m)] = len(self.items)
             let at = self.comment_above(it.file, m.pos.line)
@@ -145,8 +171,8 @@ struct Context {
             let i = self.names.get(s.name, -1)
             if s.pos.line > 0 and i >= 0 {
                 self.with_methods(i, s.methods)
+                bodies.append((i, s.fields, none, Block(s.pos, s.pos, [])))
                 for f in s.fields {
-                    if f.te != none { self.name_refs(i, f.te!) }
                     if f.ref != "" and f.ref in self.names { self.link(i, self.names[f.ref]) }
                 }
             }
@@ -157,9 +183,7 @@ struct Context {
                 self.with_methods(i, e.methods)
                 for v in e.variants {
                     self.names.setdefault(v.name, i)
-                    for f in v.fields {
-                        if f.te != none { self.name_refs(i, f.te!) }
-                    }
+                    bodies.append((i, v.fields, none, Block(v.pos, v.pos, [])))
                 }
             }
         }
@@ -177,11 +201,11 @@ struct Context {
                 if i >= 0 { self.names.setdefault(q.name, i) }
             }
         }
-        for at, b in [(q.pos, q.body) for q in p.everys] + [(q.pos, q.body) for q in p.migrates] + [(q.pos, q.body) for q in p.tests] {
+        for at, b, ps in [(q.pos, q.body, [none]) for q in p.everys] + [(q.pos, q.body, [q.row, q.old]) for q in p.migrates] + [(q.pos, q.body, [none]) for q in p.tests] {
             let i = at_line.get((at.file, at.line), -1)
             if i >= 0 {
                 self.items[i].head = self.until(self.items[i].line, b.pos)
-                bodies.append((i, [], none, b))
+                bodies.append((i, [q! for q in ps if q != none], none, b))
             }
         }
         for l in p.lets {
@@ -240,6 +264,16 @@ struct Context {
         for s in rs {
             for it in self.items {
                 if it.kind == "route" and it.file == s.r.pos.file and it.line == s.r.pos.line {
+                    let more = list(s.use.deletes)  # a row takes the rows with it that refer to it with `cascade`
+                    while len(more) > 0 {
+                        let gone = more.pop()
+                        for t in self.c.prog.structs {
+                            if t.table and t.name not in s.use.deletes and any([f.cascade and f.ref == gone for f in t.fields]) {
+                                s.use.deletes.add(t.name)
+                                more.append(t.name)
+                            }
+                        }
+                    }
                     let changed: {str} = set()
                     for ts in [s.use.adds, s.use.changes, s.use.deletes] {
                         for t in ts {
@@ -275,14 +309,20 @@ struct Context {
 
     # body_refs finds the functions, types, tables and globals that a piece of code names.
     fn body_refs(self, i: int, params: [Param], ret: TypeExpr?, body: Block) {
+        let types = (ps: [Param], result: TypeExpr?) => {
+            for q in ps {
+                if q.te != none { self.name_refs(i, q.te!) }
+            }
+            if result != none { self.name_refs(i, result!) }
+        }
+        types(params, ret)
         for q in params {
-            if q.te != none { self.name_refs(i, q.te!) }
             if q.call_fn != none { self.link(i, self.methods.get(fn_key(q.call_fn!), i)) }
         }
-        if ret != none { self.name_refs(i, ret!) }
         let w = Walk((s: Stmt) => {
             match s {
                 LetS(_, _, te, _) => { if te != none { self.name_refs(i, te!) } }
+                FnS(_, f) => types(f.params, f.ret)
                 _ => {}
             }
             return true
@@ -306,6 +346,12 @@ struct Context {
                         self.link(i, self.methods.get(fn_key(info.method!), i))
                     }
                 }
+                Lambda(_, ps, result, _) => types(ps, result)
+                Match(_, _, arms) => {
+                    for a in arms {
+                        self.pattern_refs(i, a.pats)
+                    }
+                }
                 _ => {}
             }
             return true
@@ -314,6 +360,14 @@ struct Context {
             w.opt(q.def)
         }
         w.block(body)
+    }
+
+    fn pattern_refs(self, i: int, pats: [Pattern]) {
+        for q in pats {
+            let j = self.names.get(q.name, -1)
+            if q.kind == "variant" and j >= 0 { self.link(i, j) }
+            self.pattern_refs(i, q.subs)
+        }
     }
 
     # --- choosing ---
@@ -405,6 +459,7 @@ struct Context {
         if len(found) == 0 {
             found = [i for i, it in enumerate(self.items) if it.kind == "fn" and it.name.endswith("." + want)]
         }
+        if len(found) == 0 and want in self.names { found = [self.names[want]] }  # a variant, or b of `let a, b`
         if len(found) == 0 or len(set([self.items[i].name for i in found])) > 1 {
             let like = [it.name for it in self.items if len(found) == 0 and want.lower() in it.name.lower()] + [self.items[i].name for i in found]
             let help = if len(like) == 0 {
@@ -467,7 +522,21 @@ struct Context {
 
     fn names_near(self, xs: {int}) -> str {
         let ns = [self.items[i].name for i in sorted(list(xs)) if self.items[i].kind != "test"]
-        return ", ".join(ns[:12]) + if len(ns) > 12 { f" and {len(ns) - 12} more" } else { "" }
+        let tests = len(xs) - len(ns)  # with the functions that only they use
+        let n = min(12, len(ns))
+        while n > 1 and tokens100(", ".join(ns[:n])) > self.budget * 12 {
+            n -= 1
+        }
+        let out = ns[:n] + if len(ns) > n {
+            [f"{len(ns) - n} more"]
+        } else {
+            []
+        } + if tests > 0 {
+            [f"{tests} of the tests"]
+        } else {
+            []
+        }
+        return if len(out) == 0 { "nothing" } else { ", ".join(out) }
     }
 
     # body writes what was chosen: the focus, then the files with their declarations in the order of the source.
@@ -475,7 +544,7 @@ struct Context {
         let out: [str] = []
         for i, it in enumerate(self.items) {
             if it.near == 0 {
-                out.append(f"\n{it.name} is used by: {self.names_near(it.users)}\n{it.name} uses: {self.names_near(it.refs)}\n".replace(": \n", ": nothing\n"))
+                out.append(f"\n{it.name} is used by: {self.names_near(it.users)}\n{it.name} uses: {self.names_near(it.refs)}\n")
                 if len(self.files) > 1 { out.append(f"### {self.files[it.file].name}\n") }
                 out.append(it.text() + "\n")
             }
@@ -505,12 +574,6 @@ fn cut_text(s: str, n: int) -> str {
     let cut = "".join(list(s)[:n])
     let to = cut.rfind(" ")
     return (if to > n // 2 { cut[:to] } else { cut }) + " ..."
-}
-
-# no_comment is a line of a signature without the comment at its end.
-fn no_comment(line: str) -> str {
-    let at = line.rfind("  # ")
-    return (if at >= 0 and "\"" not in line[at:] { line[:at] } else { line }).strip()
 }
 
 # tokens100 estimates the tokens of a text, in hundredths: 1 for a word (and for every ten letters more), 1 for
@@ -553,10 +616,6 @@ fn tokens100(s: str) -> int {
     return n
 }
 
-fn tokens_of(s: str) -> int {
-    return (tokens100(s) + 50) // 100
-}
-
 # round_tokens writes an estimate with two digits that mean something: 12,300.
 fn round_tokens(n: int) -> str {
     let step = 1
@@ -566,8 +625,8 @@ fn round_tokens(n: int) -> str {
     return f"{(n + step // 2) // step * step:,}"
 }
 
-# context_text describes a program in at most `budget` tokens.
-fn context_text(c: Checker, files: [Source], name: str, budget: int, focus: str) -> str {
+# context_text describes a program in at most `budget` tokens. errors: how many errors the program has.
+fn context_text(c: Checker, files: [Source], name: str, budget: int, focus: str, errors: int) -> str {
     let x = Context(c, files, [f.text.rstrip("\n").split("\n") for f in files], budget=budget)
     for i in range(len(files)) {
         x.collect(i)
@@ -576,19 +635,48 @@ fn context_text(c: Checker, files: [Source], name: str, budget: int, focus: str)
     let lines = sum([len(ls) for ls in x.lines])
     let size = sum([tokens100(f.text) for f in files]) // 100
     let title = f"# {name}: {if len(files) == 1 { "1 file" } else { f"{len(files)} files" }}, {lines:,} lines, about {round_tokens(size)} tokens"
+    if errors > 0 {
+        title += f"; it has {if errors == 1 { "an error" } else { f"{errors} errors" }} (see `zepto check`), so some of this may be missing"
+    }
     if focus != "" { x.set_focus(focus) }
     let whole = "".join([f"\n### {f.name}\n{f.text.rstrip()}\n" for f in files])
-    if focus == "" and tokens_of(whole) + 40 <= budget { return f"{title}. All of it:\n{whole}" }
+    let all = f"{title}. All of it:\n{whole}"
+    if focus == "" and tokens100(all) <= budget * 100 { return all }
     x.headings()
     let spare = 90  # for the first lines; more if the text turns out too long
     while true {
         x.choose(spare)
         let text = context_lines(x, title)
-        let over = tokens_of(text) - budget
-        if over <= 0 or spare >= budget { return text }
-        spare += over
+        let over = tokens100(text) - budget * 100
+        if over <= 0 { return text }
+        if spare >= budget { return cut_lines(text, budget) }
+        spare += over // 100 + 1
     }
     return ""
+}
+
+# cut_lines cuts a text that even with nothing but the focus is too long after the last line that fits.
+fn cut_lines(text: str, budget: int) -> str {
+    let last = f"... cut here; whole, this takes about {round_tokens(tokens100(text) // 100)} tokens\n"
+    let room = budget * 100 - tokens100(last) - 330
+    let out = ""
+    for l in text.split("\n") {
+        let n = tokens100(l + "\n") + 125
+        if n > room {
+            # of a very long line, as much as fits
+            if out.count("\n") < 8 {
+                while n > room and l != "" {
+                    l = "".join(list(l)[:len(list(l)) * 3 // 4])
+                    n = tokens100(l + "\n") + 125
+                }
+                if l != "" { out += l + "\n" }
+            }
+            break
+        }
+        room -= n
+        out += l + "\n"
+    }
+    return out + last
 }
 
 # context_lines is the text for what is chosen, with what is missing at its start.
@@ -599,10 +687,15 @@ fn context_lines(x: Context, title: str) -> str {
         if n > 0 { left.append(f"{n} {if n == 1 { q.1.removesuffix("s") } else { q.1 }}") }
     }
     let named = len([it for it in x.items if it.level == 1])
-    let short = len([it for it in x.items if it.level == 2 and it.whole != "" and it.kind in ["fn", "route"]])
+    let short = len([it for it in x.items if it.level == 2 and it.whole != "" and it.kind != "test"])
+    let tests = len([it for it in x.items if it.level == 2 and it.whole != "" and it.kind == "test"])
     let what = if len(left) == 0 { "" } else { f"Left out: {", ".join(left)}. " }
     if named > 0 { what += f"{named} are only named, after `# also:`. " }
-    let bodies = if short == 0 { "" } else { f"Bodies left out: {short}. " }
+    let bodies = if short + tests == 0 {
+        ""
+    } else {
+        f"Bodies left out: {short}{if tests == 0 { "" } else { f", and {tests} of tests" }}. "
+    }
     return f"{title}. This is what fits into {x.budget:,}.\n{what}{bodies}`--focus NAME` puts a route (\"GET /path\"), function, type or table first.\n{x.not_shown()}{x.body()}"
 }
 
@@ -637,11 +730,7 @@ fn context_command(a: [str]) -> int {
     }
     let name = go_base(go_clean(path)).removesuffix(".zepto")
     try {
-        let text = context_text(c, files, if name in [".", "src"] { "program" } else { name }, budget, focus)
-        if len(d.list) > 0 {
-            print(f"# The program has {if len(d.list) == 1 { "an error" } else { f"{len(d.list)} errors" }} (`zepto check`), so some of this may be missing.")
-        }
-        print(text, end="")
+        print(context_text(c, files, if name in [".", "src"] { "program" } else { name }, budget, focus, len(d.list)), end="")
     } catch e {
         eprint("zepto context: " + e)
         return 1

@@ -11,12 +11,13 @@ memory=1280        # MB for the compiler, and for a program: more than the stack
 file_blocks=131072 # of 512 bytes: 64 MB for a file that a program writes
 at_once=4          # calls; others wait
 grace=2            # seconds for running calls after the end of the input
+unread=10          # seconds more for a client that does not read the answers
 
 # guard SECONDS COMMAND...: runs it with the input and outputs named by $in, $out and $err, and stops it when it
 # takes too long, uses too much memory or is no longer wanted. Sets $status and $why (time, memory, stop or "").
 guard() {
     secs=$1; shift
-    rm -f "$d/$n.why"
+    [ ! -e "$d/$n.why" ] || rm -f "$d/$n.why"
     "$@" < "$in" > "$out" 2> "$err" &
     pid=$!
     (
@@ -53,40 +54,67 @@ program() {
     exec env -i HOME="$HOME" PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" "$d/$n.prog" "$@"
 }
 
-# locate finds the real place of the path, links followed. It must be in the project folder, and so must
-# everything that links inside of it lead to: the compiler follows them.
+# sources prints the real place of every file that the compiler reads for the folder $real, links followed, and ?NAME
+# for one that is no plain file: opening a pipe would wait for ever.
+sources() {
+    cd "$real" || exit 2
+    exec find -L . \( -name '.?*' -o -name '_*' \) -prune -o -name '*.zepto' \( \
+        -type f -exec "$@" {} + -o ! -type f ! -type d ! -type l -exec printf '?%s\n' {} + \)
+}
+
+# strange prints the number of the first line of FILE that is not a place in the project folder.
+strange() {
+    awk 'index($0, ENVIRON["root"] "/") != 1 { print NR; exit }' "$1"
+}
+
+# locate finds the real place of the path, links followed. It must be in the project folder, and so must every file
+# that the compiler reads there.
 locate() {
     IFS= read -r p < "$d/$n.path"
     case $p in /*) full=$p ;; *) full=$root/$p ;; esac
     real=$(readlink -f "$full" 2> /dev/null)
-    case $real in
-    "$root" | "$root"/*) [ ! -e "$real" ] || away=$(
-        [ -d "$real" ] && cd "$real" && find . \( -name '.?*' -o -name '_*' \) -prune -o -type l -exec sh -c '
-            for f; do
-                to=$(readlink -f "$f") || continue
-                case $to in "$root" | "$root"/*) ;; *) printf "%s\n" "$f"; exit ;; esac
-            done' sh {} + 2> /dev/null | head -n 1) ;;
-    *) real= ;;
-    esac
+    case $real in "$root" | "$root"/*) ;; *) real= ;; esac
     if [ -z "$real" ] || [ ! -e "$real" ]; then # the same words for what is missing and what is outside
         printf '%s\n' "there is no file or folder $p in the project folder ($root)" > "$d/$n.bad"
-    elif [ -n "$away" ]; then
-        printf '%s\n' "$p holds a link that leads out of the project folder: $away" > "$d/$n.bad"
+        return
     fi
+    folder=$real
+    if [ ! -d "$real" ]; then
+        [ -f "$real" ] || { printf '%s\n' "$p is not a plain file" > "$d/$n.bad"; return; }
+        real=${real%/*} # the files next to it are read for hints
+    fi
+    in=/dev/null out=$d/$n.places err=$d/$n.err
+    guard 20 sources readlink -f
+    line=$(strange "$d/$n.places")
+    if [ "$folder" != "$real" ]; then
+        [ -z "$why$line" ] || : > "$d/$n.alone"
+        [ "$why" = stop ] || why=
+    elif [ -n "$why" ]; then
+        printf '%s\n' "looking for the files of $p needed too much $why" > "$d/$n.bad"
+    elif [ -n "$line" ]; then
+        guard 20 sources printf '%s\n'
+        name=$(sed -n "${line}p" "$d/$n.places")
+        case $name in
+        '?'*) name="${name#?./}, which is not a plain file" ;;
+        *) name="a link that leads out of the project folder: ${name#./}" ;;
+        esac
+        printf '%s\n' "$p holds $name" > "$d/$n.bad"
+    fi
+    real=$folder
 }
 
 # work does call N and prints N when its answer is there.
 work() {
-    n=$1 real= away= status=0 why=
+    n=$1 real= status=0 why=
     [ -n "$n" ] || return
     if ! [ -e "$d/$n.stop" ] && ! [ -e "$d/stop" ]; then
         [ ! -e "$d/$n.path" ] || locate
-        if ! [ -e "$d/$n.bad" ]; then
+        if ! [ -e "$d/$n.bad" ] && [ -z "$why" ]; then
             in=/dev/null out=$d/$n.log err=$d/$n.err
             guard 60 "$zc" mcp job "$d" "$n" "$real"
             if [ -z "$why" ] && [ $status = 0 ] && [ -e "$d/$n.seconds" ]; then
                 set --
-                while IFS= read -r x; do set -- "$@" "$x"; done < "$d/$n.args"
+                while IFS= read -r x; do set -- "$@" "$x"; done < "$d/$n.args" # at most 1000
                 read -r secs < "$d/$n.seconds"
                 in=$d/$n.stdin out=$d/$n.1 err=$d/$n.2
                 guard "$secs" program "$@"
@@ -95,9 +123,18 @@ work() {
             fi
         fi
         [ -z "$why" ] && [ $status = 0 ] || rm -f "$d/$n.out" # perhaps only a part of it was written
-        [ "$why" = stop ] || [ -e "$d/$n.out" ] || "$zc" mcp end "$d" "$n" $status $why
+        if [ "$why" != stop ] && [ ! -e "$d/$n.out" ]; then
+            in=/dev/null out=$d/$n.log err=$d/$n.end
+            guard 30 "$zc" mcp end "$d" "$n" $status $why
+            [ "$status$why" = 0 ] || [ "$why" = stop ] || { # the last resort: every call gets an answer
+                read -r id < "$d/$n.id"
+                printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32603,"message":"Internal error: the answer could not be written"}}\n' "$id" > "$d/$n.out"
+            }
+        fi
     fi
-    for x in id req path bad log err prog args stdin seconds 1 2 why; do rm -f "$d/$n.$x"; done
+    set -- # one rm for all: on a busy Mac each start of a program takes 20 ms
+    for x in id req path places alone bad log err end prog args stdin seconds 1 2 why; do set -- "$@" "$d/$n.$x"; done
+    rm -f "$@"
     if [ -e "$d/$n.stop" ]; then rm -f "$d/$n.stop" "$d/$n.out"; elif [ -e "$d/$n.out" ]; then echo "$n"; fi
 }
 
@@ -112,15 +149,27 @@ read_input() {
     while ! [ -e "$d/stop" ]; do
         dd bs=65536 count=1 <&3 > "$d/in" 2> /dev/null 4>&- &
         echo $! > "$d/reader"
-        wait $!
+        wait $! 2> /dev/null
         [ -s "$d/in" ] || break
         "$zc" mcp take "$d" | while read -r kind n; do
             if [ "$kind" = answer ]; then echo "$n" >&4; else echo "$n"; fi
         done
     done
-    (sleep $grace; : > "$d/stop") > /dev/null 2>&1 3<&- 4>&- &
+    (sleep $grace; : > "$d/stop"; give_up $unread) > /dev/null 2>&1 3<&- 4>&- &
 }
 
+# give_up SECONDS: after that time the answers that the client has not read are dropped.
+give_up() {
+    end=$(($(date +%s) + $1))
+    while [ "$(date +%s)" -lt "$end" ]; do
+        sleep 0.2
+        [ -d "$d" ] || return
+    done
+    : > "$d/over"
+    read -r w < "$d/writer" && kill "$w"
+}
+
+unset CDPATH
 case $1 in -*) echo 'usage: zepto mcp [FOLDER]' >&2; exit 2 ;; esac
 root=$(cd "${1:-.}" 2> /dev/null && pwd -P) || { echo "zepto mcp: there is no folder $1" >&2; exit 2; }
 [ "$root" != / ] || { echo 'zepto mcp: name the folder of the project: zepto mcp FOLDER' >&2; exit 2; }
@@ -135,11 +184,16 @@ export root zc d ZEPTO_RT
 quit() { # the client wants the server to end now
     : > "$d/stop"
     read -r r < "$d/reader" && kill "$r" 2> /dev/null
+    give_up 1 > /dev/null 2>&1 3<&- &
 }
 trap quit HUP INT TERM
 exec 3<&0
 { { read_input | xargs -n 1 -P $at_once sh "$0" --work >&4; } 4>&1; } | while read -r n; do
-    cat "$d/$n.out"
+    [ ! -e "$d/over" ] || break
+    cat "$d/$n.out" 2> /dev/null &
+    echo $! > "$d/writer"
+    wait $! 2> /dev/null
+    : > "$d/writer"
     rm -f "$d/$n.out"
 done &
 end=$!

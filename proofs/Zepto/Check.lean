@@ -163,7 +163,7 @@ def armCuts (f : Fn) (S T : Prog) (entryT : Nat) (sites : List (Nat × Nat)) : E
   if !junk.isEmpty then  -- that is, after the parameters went to their homes
     if let (_, y) :: _ ← go cuts entryT entry then
       let facts := junk.filterMap fun r => match y.getT (home r) with | some t => if t = .reg r then none else some (r, t) | none => none
-      cuts := cuts.set! entryT (some { entry with facts })
+      cuts := cuts.set! entryT (some { entry with facts, rel := rel.filter fun (_, t) => facts.all fun (r, _) => t ≠ .reg r })
   -- from the entry on, so that the active tries of every block are known
   let mut seen : HashSet Nat := HashSet.ofList [entryT]
   let mut todo := [entryT]

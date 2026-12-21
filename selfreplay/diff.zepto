@@ -1,0 +1,369 @@
+# `zepto diff OLD NEW RECORDING`: both programs answered the same recorded requests; what is different, by route.
+
+# rp_json_diff lists where two JSON values differ: `items[2].total: 300 -> 320`.
+fn rp_json_diff(a: Json, b: Json, at: str, out: [str]) {
+    let here = if at == "" { "" } else { at + ": " }
+    match (a, b) {
+        (JMap(x), JMap(y)) => {
+            for k, v in x.items() {
+                if k in y {
+                    rp_json_diff(v, y[k], if at == "" { k } else { f"{at}.{k}" }, out)
+                } else {
+                    out.append(f"{here}{k} is gone")
+                }
+            }
+            for k, v in y.items() {
+                if k not in x {
+                    out.append(f"{here}{k} is new: {rp_cut(to_json(rp_hide(k, v)), 80)}")
+                }
+            }
+            if len(out) == 0 and to_json(a) != to_json(b) {
+                out.append(f"{here}another order of the keys")
+            }
+        }
+        (JList(x), JList(y)) => {
+            for i in range(min(len(x), len(y))) {
+                rp_json_diff(x[i], y[i], f"{at}[{i}]", out)
+            }
+            if len(x) != len(y) { out.append(f"{here}{rp_count(len(x), "element")} -> {len(y)}") }
+        }
+        _ => {
+            let name = at.split(".")[-1]
+            let s = to_json(a)
+            let t = to_json(b)
+            if s != t {
+                out.append(f"{here}{rp_cut(to_json(rp_hide(name, a)), 80)} -> {rp_cut(to_json(rp_hide(name, b)), 80)}")
+            }
+        }
+    }
+}
+
+# rp_text_diff shows two texts around the first place where they differ.
+fn rp_text_diff(a: str, b: str) -> str {
+    let i = 0
+    while i < len(a) and i < len(b) and a[i] == b[i] {
+        i += 1
+    }
+    let from = max(0, i - 30)
+    let part = (s: str) => {
+        let bs = s.bytes()
+        let lo = min(from, len(bs))
+        while lo > 0 and lo < len(bs) and bs[lo] >= 0x80 and bs[lo] < 0xC0 {
+            lo -= 1
+        }
+        let hi = min(i + 50, len(bs))
+        while hi < len(bs) and bs[hi] >= 0x80 and bs[hi] < 0xC0 {
+            hi += 1
+        }
+        return to_json(bytes(bs[lo:hi]))
+    }
+    return f"at byte {i}: {part(a)} -> {part(b)}"
+}
+
+fn rp_body_diff(a: str, b: str) -> [str] {
+    let out: [str] = []
+    if a[:1] in ["{", "["] and b[:1] in ["{", "["] {
+        try {
+            let x: Json = parse_json(a)
+            let y: Json = parse_json(b)
+            rp_json_diff(x, y, "", out)
+        } catch _ {
+            out = []
+        }
+    }
+    if len(out) == 0 { out.append(rp_text_diff(a, b)) }
+    return out
+}
+
+fn rp_answer_diff(o: RpRun, n: RpRun) -> [str] {
+    let out: [str] = []
+    if o.status != n.status { out.append(f"status {rp_status(o)} -> {rp_status(n)}") }
+    let ha, a = rp_split_http(o.text + "".join(o.part_texts))
+    let hb, b = rp_split_http(n.text + "".join(n.part_texts))
+    if len(o.parts) + len(n.parts) > 0 {
+        a = "".join(o.part_texts)
+        b = "".join(n.part_texts)
+        if len(o.parts) != len(n.parts) {
+            out.append(f"{rp_count(len(o.parts), "event")} -> {len(n.parts)}")
+        }
+    }
+    let hx = {k: v for k, v in rp_headers(ha)}
+    let hy = {k: v for k, v in rp_headers(hb)}
+    for k, v in hx.items() {
+        let w = hy.get(k)
+        if k == "Content-Length" { continue }
+        if w == none {
+            out.append(f"header {k} is gone")
+        } elif w != v {
+            out.append(f"header {k}: " + if rp_secret(k) { "(hidden)" } else { f"{rp_cut(v, 60)} -> {rp_cut(w, 60)}" })
+        }
+    }
+    for k, _ in hy.items() {
+        if k not in hx { out.append(f"header {k} is new") }
+    }
+    if a != b { out.extend(rp_body_diff(a, b)) }
+    return out
+}
+
+fn rp_status(r: RpRun) -> str {
+    return if r.status >= 0 {
+        str(r.status)
+    } elif len(r.parts) > 0 {
+        "events"
+    } else {
+        "no answer"
+    }
+}
+
+# rp_common is a line of the data file without the columns that only one of the programs has.
+fn rp_common(line: str, both: {str: {str}}) -> str {
+    let out: [str] = []
+    rp_changes(line, (name, id, row) => {
+        let cols = both.get(name)
+        if cols == none { return }
+        out.append(if row == none { f"{name} {id}" } else { f"{name} {to_json(JMap({k: row[k] for k in sorted(row.keys()) if k in cols}))}" })
+    })
+    return "\n".join(out)
+}
+
+struct RpGroup {
+    label: str
+    total: int = 0
+    first: int = -1
+    answers: [int] = []  # runs with another answer
+    writes: [int] = []  # runs that store something else
+    errors: [int] = []  # every: runs that fail in only one of the programs
+    missing: {str: int} = {}
+    only: str = ""
+}
+
+struct RpDiff {
+    old: RpReport
+    new: RpReport
+    groups: {str: RpGroup} = {}
+    both: {str: {str}} = {}  # by table: the columns that both programs have
+}
+
+fn rp_columns(a: RpState, b: RpState) -> {str: {str}} {
+    return {t: {c for c, _ in cols if c in {d for d, _ in b.cols[t]}} for t, cols in a.cols.items() if t in b.cols}
+}
+
+fn rp_compare(old: RpReport, new: RpReport, both: {str: {str}}, op: RpProgram, np: RpProgram) -> RpDiff {
+    let d = RpDiff(old, new, both=both)
+    for no, o in old.runs.items() {
+        let n = new.runs.get(no) ?? RpRun(no)
+        let label = if o.every < 0 and o.route == "" and n.route != "" {
+            rp_label(np, n)
+        } else {
+            rp_label(op, o)
+        }
+        let g = d.groups.setdefault(label, RpGroup(label))
+        g.total += 1
+        if (o.route == "") != (n.route == "") and o.every < 0 {
+            g.only = if n.route == "" {
+                "only the old program has this route"
+            } else {
+                "only the new program has this route"
+            }
+        }
+        let other = false
+        if o.status != n.status or o.hash != n.hash or o.parts != n.parts {
+            g.answers.append(no)
+            other = true
+        }
+        if o.wrote != n.wrote and "\n".join([rp_common(l, both) for l in o.lines]) != "\n".join([rp_common(l, both) for l in n.lines]) {
+            g.writes.append(no)
+            other = true
+        }
+        if o.every >= 0 and (o.why == "") != (n.why == "") {
+            g.errors.append(no)
+            other = true
+        }
+        for m in n.missing {
+            if m not in o.missing { g.missing[m] = g.missing.get(m, 0) + 1 }
+        }
+        if other and g.first < 0 { g.first = no }
+    }
+    return d
+}
+
+fn rp_examples(d: RpDiff) -> [int] {
+    let out: [int] = []
+    for g in d.groups.values() {
+        for no in g.answers[:2] + g.writes[:2] {
+            if no not in out and len(out) < 60 { out.append(no) }
+        }
+        # one of each kind of change of the status
+        let kinds: {str} = set()
+        for no in g.answers {
+            let kind = f"{rp_status(d.old.runs[no])} {rp_status(d.new.runs.get(no) ?? RpRun(no))}"
+            if kind not in kinds and len(out) < 60 {
+                kinds.add(kind)
+                if no not in out { out.append(no) }
+            }
+        }
+    }
+    return out
+}
+
+fn rp_table_diff(a: RpState, b: RpState, both: {str: {str}}) -> [str] {
+    let out: [str] = []
+    for t in a.cols.keys() {
+        if t not in b.cols {
+            out.append(f"{t}: only the old program has this table ({rp_count(len(a.rows.get(t, {})), "row")})")
+        }
+    }
+    for t, cols in b.cols.items() {
+        if t not in a.cols {
+            out.append(f"{t}: only the new program has this table ({rp_count(len(b.rows.get(t, {})), "row")})")
+            continue
+        }
+        let gone = [c for c, _ in a.cols[t] if c not in both[t]]
+        let added = [c for c, _ in cols if c not in both[t]]
+        if len(gone) > 0 {
+            out.append(f"{t}: only the old program has the column {", ".join(gone)}")
+        }
+        if len(added) > 0 {
+            out.append(f"{t}: only the new program has the column {", ".join(added)}")
+        }
+        let x = a.rows.get(t, {})
+        let y = b.rows.get(t, {})
+        let less = sorted([id for id in x.keys() if id not in y])
+        let more = sorted([id for id in y.keys() if id not in x])
+        let ids = (l: [int]) => ", ".join([str(i) for i in l[:8]]) + if len(l) > 8 {
+            ", ..."
+        } else {
+            ""
+        }
+        if len(less) > 0 {
+            out.append(f"{t}: {rp_count(len(less), "row")} only after the old program (id {ids(less)})")
+        }
+        if len(more) > 0 {
+            out.append(f"{t}: {rp_count(len(more), "row")} only after the new program (id {ids(more)})")
+        }
+        let changed: {str: [int]} = {}
+        for id, row in x.items() {
+            let other = y.get(id)
+            if other == none { continue }
+            for c in both[t] {
+                if to_json(row.get(c, JNull)) != to_json(other.get(c, JNull)) {
+                    changed.setdefault(c, []).append(id)
+                }
+            }
+        }
+        for c, l in changed.items() {
+            let id = l[0]
+            let v = (r: {str: Json}) => rp_cut(to_json(rp_hide(c, r.get(c, JNull))), 60)
+            out.append(f"{t}.{c}: {rp_count(len(l), "row")} with another value (id {ids(l)}); {id}: {v(x[id])} -> {v(y[id])}")
+        }
+    }
+    return out
+}
+
+# rp_diff_show prints the differences and gives how many routes have some.
+fn rp_diff_show(d: RpDiff, tables: [str]) -> int {
+    let bad = sorted([g for g in d.groups.values() if g.first >= 0], key=g => g.first)
+    let runs = len(d.old.runs)
+    let differ = sum([len(set(g.answers + g.writes + g.errors)) for g in bad])
+    if len(bad) == 0 and len(tables) == 0 {
+        print(f"log {d.old.log}: no difference in {rp_count(runs, "run")} of {rp_count(len(d.groups), "route")}, and the same rows in all tables")
+        return 0
+    }
+    print(f"log {d.old.log}: {differ} of {rp_count(runs, "run")} differ, in {len(bad)} of {rp_count(len(d.groups), "route")}")
+    for i, g in enumerate(bad) {
+        print("")
+        let parts: [str] = []
+        if len(g.answers) > 0 {
+            parts.append(f"{rp_count(len(g.answers), "answer")} of {g.total} differ" + if len(g.answers) == 1 { "s" } else { "" })
+        }
+        if len(g.writes) > 0 {
+            parts.append(f"{rp_count(len(g.writes), "run")} stored something else")
+        }
+        if len(g.errors) > 0 {
+            parts.append(f"{rp_count(len(g.errors), "run")} failed in only one of the programs")
+        }
+        print(f"{g.label}: {", ".join(parts)}" + if i > 0 { f" (first in run {g.first})" } else { f" (first in run {g.first}: the first difference of all, others may follow from it)" })
+        if g.only != "" { print(f"  {g.only}") }
+        let changes: {str: int} = {}
+        for no in g.answers {
+            let o = rp_status(d.old.runs[no])
+            let n = rp_status(d.new.runs.get(no) ?? RpRun(no))
+            if o != n { changes[f"{o} -> {n}"] = changes.get(f"{o} -> {n}", 0) + 1 }
+        }
+        if len(changes) > 0 {
+            print("  status: " + ", ".join([f"{k} ({v} x)" for k, v in changes.items()]))
+        }
+        let said: {str} = set()
+        let shown = 0
+        for no in g.answers {
+            let o = d.old.runs[no]
+            let n = d.new.runs.get(no) ?? RpRun(no)
+            if o.head == "" or shown >= 3 { continue }
+            let what = rp_answer_diff(o, n)
+            if n.why != "" {
+                what.append(f"error in the new program: {n.why}, {n.trace.strip().split("\n")[0]}")
+            }
+            if o.why != "" and o.why != n.why {
+                what.append(f"error in the old program: {o.why}, {o.trace.strip().split("\n")[0]}")
+            }
+            let key = "\n".join(what)
+            if key in said { continue }
+            said.add(key)
+            shown += 1
+            let first = o.head.split("\r\n")[0].split(" ")
+            print(f"  run {no}: {first[0]} {rp_cut(if len(first) > 1 { first[1] } else { "" }, 100)} {rp_body(o.body, 120)}".rstrip())
+            for w in what[:6] {
+                print(f"    {w}")
+            }
+            if len(what) > 6 { print(f"    and {len(what) - 6} more") }
+        }
+        if len(g.writes) > 0 and (shown == 0 or len(g.answers) < len(g.writes)) {
+            let no = g.writes[0]
+            let text = (r: RpRun) => {
+                let all = "\n".join([rp_common(l, d.both) for l in r.lines])
+                return if all == "" { "nothing" } else { rp_cut(all, 160) }
+            }
+            print(f"  run {no} stored:")
+            print(f"    old: {text(d.old.runs[no])}")
+            print(f"    new: {text(d.new.runs.get(no) ?? RpRun(no))}")
+        }
+    }
+    let missing: {str: int} = {}
+    for g in d.groups.values() {
+        for m, n in g.missing.items() {
+            missing[f"{g.label}: {m}"] = missing.get(f"{g.label}: {m}", 0) + n
+        }
+    }
+    if len(missing) > 0 {
+        print("\nThe new program asked for what the recording does not hold; its answers there say little:")
+        for m, n in list(missing.items())[:10] {
+            print(f"  {m} ({n} x)")
+        }
+    }
+    if len(tables) > 0 {
+        print("\ntables at the end:")
+        for t in tables[:20] {
+            print(f"  {t}")
+        }
+        if len(tables) > 20 { print(f"  and {len(tables) - 20} more") }
+    }
+    return max(1, len(bad))
+}
+
+# zc diff pick OLD NEW DIR: DIR/old.out and DIR/new.out are the reports, DIR/old and DIR/new the data folders; it names the
+# runs to look at. zc diff show OLD NEW DIR prints the differences; the exit code is 1 if there are some.
+fn diff_command(a: [str]) -> int {
+    if len(a) != 5 or a[1] not in ["pick", "show"] {
+        eprint("usage: zc diff pick|show OLD NEW DIR")
+        return 2
+    }
+    let x = rp_state(a[4] + "/old/tables.jsonl")
+    let y = rp_state(a[4] + "/new/tables.jsonl")
+    let both = rp_columns(x, y)
+    let d = rp_compare(rp_read(a[4] + "/old.out"), rp_read(a[4] + "/new.out"), both, rp_program(a[2]), rp_program(a[3]))
+    if a[1] == "pick" {
+        print(",".join([str(n) for n in rp_examples(d)]))
+        return 0
+    }
+    return if rp_diff_show(d, rp_table_diff(x, y, both)) > 0 { 1 } else { 0 }
+}

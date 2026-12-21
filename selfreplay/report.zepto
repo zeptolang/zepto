@@ -1,0 +1,328 @@
+# What `zepto replay` and `zepto diff` read: the report that a program writes while it plays a recording back
+# (native/rt/record.c, one JSON object per line), and its data file.
+
+struct RpLine {
+    begins: int = -1  # the number of the run before the first one in this recording: 0 if it begins with the program
+    log: int = 0
+    request: int = -1
+    every: int = -1
+    index: int = 0
+    ms: int = 0
+    method: str = ""
+    path: str = ""
+    route: str = ""
+    shown: int = -1
+    head: str = ""
+    body: str = ""
+    answer: int = -1
+    status: int = 0
+    hash: str = ""
+    sent: int = -1
+    text: str = ""
+    done: int = -1
+    failed: int = -1
+    is: int = 0
+    why: str = ""
+    trace: str = ""
+    wrote: int = -1
+    line: str = ""
+    fetched: int = -1
+    url: str = ""
+    type: str = ""
+    error: str = ""
+    checked: int = -1
+    saw: int = -1
+    table: str = ""
+    id: int = 0
+    missing: int = -1
+    what: str = ""
+    differs: int = -1
+    end: int = -1
+    unanswered: int = 0
+    stopped: int = 0
+}
+
+struct RpRun {
+    no: int
+    ms: int = 0
+    every: int = -1  # the number of the `every`, or -1 for a request
+    method: str = ""
+    path: str = ""
+    route: str = ""
+    status: int = -1  # -1 without an answer
+    hash: str = ""
+    text: str = ""  # the answer as it was sent, only of runs that were asked for
+    parts: [str] = []  # hashes of what an event stream sent
+    part_texts: [str] = []
+    done: bool = false
+    why: str = ""  # an error that nobody caught
+    trace: str = ""
+    wrote: [str] = []  # hashes of the lines for the data file
+    lines: [str] = []
+    head: str = ""
+    body: str = ""
+    fetched: [RpLine] = []
+    checked: [bool] = []
+    saw: [(str, int)] = []
+    missing: [str] = []
+}
+
+struct RpReport {
+    runs: {int: RpRun} = {}
+    begins: int = 0
+    log: int = 0
+    differs: int = -1
+    what: str = ""
+    ended: bool = false
+    stopped: bool = false
+}
+
+fn rp_read(path: str) -> RpReport {
+    let r = RpReport()
+    for s in read_file(path).split("\n") {
+        if s == "" { continue }
+        let l: RpLine = parse_json(s)
+        let run = (n: int) => {
+            if n not in r.runs { r.runs[n] = RpRun(n) }
+            return r.runs[n]
+        }
+        if l.begins >= 0 {
+            r.begins = l.begins
+            r.log = l.log
+        } elif l.request >= 0 {
+            let x = run(l.request)
+            x.ms = l.ms
+            x.method = l.method
+            x.path = l.path
+            x.route = l.route
+        } elif l.every >= 0 {
+            let x = run(l.every)
+            x.ms = l.ms
+            x.every = l.index
+        } elif l.shown >= 0 {
+            let x = run(l.shown)
+            x.head = l.head
+            x.body = l.body
+        } elif l.answer >= 0 {
+            let x = run(l.answer)
+            x.status = l.status
+            x.hash = l.hash
+            x.text = l.text
+        } elif l.done >= 0 {
+            run(l.done).done = true
+        } elif l.failed >= 0 {
+            let x = run(l.failed)
+            x.why = l.why
+            x.trace = l.trace
+        } elif l.wrote >= 0 {
+            let x = run(l.wrote)
+            x.wrote.append(l.hash)
+            x.lines.append(l.line)
+        } elif l.fetched >= 0 {
+            run(l.fetched).fetched.append(l)
+        } elif l.checked >= 0 {
+            run(l.checked).checked.append(l.is != 0)
+        } elif l.saw >= 0 {
+            run(l.saw).saw.append((l.table, l.id))
+        } elif l.missing >= 0 {
+            run(l.missing).missing.append(l.what)
+        } elif l.differs >= 0 {
+            r.differs = l.differs
+            r.what = l.what
+        } elif l.end >= 0 {
+            r.ended = true
+            r.stopped = l.stopped != 0
+        } elif l.sent >= 0 {
+            let x = run(l.sent)
+            x.parts.append(l.hash)
+            if l.text != "" { x.part_texts.append(l.text) }
+        }
+    }
+    return r
+}
+
+# --- the data file ---
+
+struct RpState {
+    cols: {str: [(str, str)]} = {}  # by table: the names and types of its columns
+    rows: {str: {int: {str: Json}}} = {}
+}
+
+fn rp_str(j: Json) -> str {
+    return match j {
+        JStr(s) => s
+        _ => ""
+    }
+}
+
+fn rp_list(j: Json) -> [Json] {
+    return match j {
+        JList(xs) => xs
+        _ => []
+    }
+}
+
+fn rp_map(j: Json) -> {str: Json} {
+    return match j {
+        JMap(m) => m
+        _ => {}
+    }
+}
+
+# rp_changes calls f(table, id, row) for every change in a line of the data file, with none for a deleted row.
+fn rp_changes(line: str, f: fn(str, int, {str: Json}?)) {
+    let j: Json = parse_json(line)
+    for c in rp_list(j) {
+        let two = rp_list(c)
+        if len(two) != 2 { continue }
+        let name = rp_str(two[0])
+        match two[1] {
+            JInt(n) => f(name, n, none)
+            JMap(m) => {
+                match m.get("id", JNull) {
+                    JInt(n) => f(name, n, m)
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn rp_state(path: str) -> RpState {
+    let st = RpState()
+    if not file_exists(path) { return st }
+    for i, line in enumerate(read_file(path).split("\n")) {
+        if line == "" { continue }
+        if i == 0 {
+            let head: Json = parse_json(line)
+            let h = rp_list(head)
+            if len(h) < 3 { continue }
+            for name, cols in rp_map(rp_map(h[2]).get("tables", JNull)).items() {
+                st.rows[name] = {}
+                st.cols[name] = [(rp_str(rp_list(c)[0]), rp_str(rp_list(c)[1])) for c in rp_list(cols)]
+            }
+            continue
+        }
+        try {
+            rp_changes(line, (name, id, row) => {
+                let t = st.rows.setdefault(name, {})
+                if row == none {
+                    if id in t { t.pop(id) }
+                } else {
+                    t[id] = row
+                }
+            })
+        } catch e {
+            eprint(f"the data file cannot be read in line {i + 1}: {e}")
+        }
+    }
+    return st
+}
+
+# --- texts ---
+
+# rp_secret says whether a value of this name is not shown.
+fn rp_secret(name: str) -> bool {
+    let n = name.lower().replace("-", "_")
+    return any([w in n for w in ["passw", "pwd", "secret", "token", "hash", "authorization", "cookie", "api_key", "apikey", "session"]]) and not n.endswith("_id")
+}
+
+fn rp_hide(name: str, j: Json) -> Json {
+    return match j {
+        JStr(s) => if rp_secret(name) and s != "" { JStr("(hidden)") } else { j }
+        JList(xs) => JList([rp_hide(name, x) for x in xs])
+        JMap(m) => JMap({k: rp_hide(k, v) for k, v in m.items()})
+        _ => j
+    }
+}
+
+fn rp_cut(s: str, n: int) -> str {
+    let t = s.replace("\r", "").replace("\n", " ")
+    if len(t) <= n { return t }
+    let k = n
+    while k > 0 and t.bytes()[k] >= 0x80 and t.bytes()[k] < 0xC0 {
+        k -= 1
+    }  # not inside a character
+    return t[:k] + f"... ({len(s)} bytes)"
+}
+
+# rp_body is a body for people: JSON without its secrets, anything else as it is.
+fn rp_body(s: str, n: int) -> str {
+    if s[:1] in ["{", "["] {
+        try {
+            let j: Json = parse_json(s)
+            return rp_cut(to_json(rp_hide("", j)), n)
+        } catch _ {
+            return rp_cut(s, n)
+        }
+    }
+    return rp_cut(s, n)
+}
+
+fn rp_split_http(t: str) -> (str, str) {
+    let i = t.find("\r\n\r\n")
+    if i < 0 { return (t, "") }
+    return (t[:i], t[i + 4:])
+}
+
+fn rp_headers(head: str) -> [(str, str)] {
+    let out: [(str, str)] = []
+    for l in head.split("\r\n")[1:] {
+        let i = l.find(":")
+        if i > 0 { out.append((l[:i], l[i + 1:].strip())) }
+    }
+    return out
+}
+
+fn rp_time(ms: int) -> str {
+    return iso_time(ms // 1000)[:19].replace("T", " ") + f".{ms % 1000:03d}"
+}
+
+fn rp_count(n: int, one: str, many: str = "") -> str {
+    if n == 1 { return f"1 {one}" }
+    return f"{n} {if many == "" { one + "s" } else { many }}"
+}
+
+# --- the program ---
+
+struct RpProgram { prog: Program, files: [Source] }
+
+fn rp_program(path: str) -> RpProgram {
+    let files, _ = load_files(path)
+    let prog = Program()
+    for i, f in enumerate(files) {
+        let one, _ = parse_file(f.text, i)
+        add_program(prog, one)
+    }
+    return RpProgram(prog, files)
+}
+
+fn rp_place(p: RpProgram, pos: Pos) -> str {
+    return f"{p.files[pos.file].name}:{pos.line}"
+}
+
+# rp_label names what ran: `POST /orders`, or `every` with its place.
+fn rp_label(p: RpProgram, r: RpRun) -> str {
+    if r.every >= 0 {
+        if r.every < len(p.prog.everys) {
+            return f"every ({rp_place(p, p.prog.everys[r.every].pos)})"
+        }
+        return f"every {r.every + 1}"
+    }
+    return if r.route != "" { r.route } else { "requests without a route" }
+}
+
+fn rp_route(p: RpProgram, r: RpRun) -> RouteDecl? {
+    for d in p.prog.routes {
+        if f"{d.method} {d.path}" == r.route { return d }
+    }
+    return none
+}
+
+# rp_player makes the runtime's functions for tables the ones that also tell which rows a run reads.
+fn rp_player(syms: {str: int}) {
+    for name, at in syms.copy().items() {
+        if name.startswith("rec_table_") { syms[name.removeprefix("rec_")] = at }
+    }
+}

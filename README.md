@@ -1,6 +1,6 @@
 # Zepto
 
-A small language for backend services, designed for code that LLMs write. Routes, stored tables, input rules and escaped HTML are part of the language. A program compiles to one native binary that needs nothing installed.
+A small language for backend services, designed for code that LLMs write. Routes, stored tables, input rules and escaped HTML are part of the language. A program compiles to one native binary that needs nothing installed (only `fetch` over https reads the root certificates of the system).
 
 ```
 table Item { name: str unique, stock: int(0..) }
@@ -47,7 +47,7 @@ curl -fsSL https://raw.githubusercontent.com/zeptolang/zepto/main/install.sh | s
 export PATH="$HOME/.zepto/bin:$PATH"
 ```
 
-The script ([install.sh](install.sh)) downloads one archive from the [releases](https://github.com/zeptolang/zepto/releases), checks its SHA-256 sum and unpacks it into `~/.zepto`; delete that folder to uninstall. Save the program above as `shop.zepto`, start it, and call it from another terminal:
+The script ([install.sh](install.sh)) downloads one archive from the [releases](https://github.com/zeptolang/zepto/releases), checks its SHA-256 sum and unpacks it into `~/.zepto`; to uninstall, delete that folder and `~/.cache/zepto`. Save the program above as `shop.zepto`, start it, and call it from another terminal:
 
 ```
 zepto run shop.zepto

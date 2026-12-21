@@ -17,6 +17,8 @@ cp "$rt"/*.c "$rt"/*.h "$out/src/" && rm "$out/src/gc.c" && cp "$here"/*.c "$her
 cd "$out/src" || exit 1
 # the one cache of the runtime that lives as long as the program: host.c empties it after each run
 sed -i '' 's/^static DescCache \*copy_cache;/DescCache *copy_cache;/; s/^static i64 ncopy_cache, capcopy_cache;/i64 ncopy_cache, capcopy_cache;/' table.c
+# the limit of answers that a client leaves unread, small enough for the inputs of a fuzzer to reach it
+sed -i '' 's/OUT_MAX = 1 << 20 /OUT_MAX = 2000 /' web.c
 flags="-isysroot $sdk -std=gnu11 -g -O1 -DZEPTO_RT_VISIBLE -D_FORTIFY_SOURCE=0 -fno-omit-frame-pointer -fno-math-errno -ffp-contract=off -Wno-everything -Werror=implicit-function-declaration
     -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-sanitize=nonnull-attribute,pointer-overflow"
 if [ -n "$OLD" ]; then

@@ -66,6 +66,14 @@ fn doc(id: int) -> Doc {
     return Doc.get(id) ?? fail(404, "no such doc")
 }
 
+# Another row every time that it is called: a change has to ask for its row one time.
+let asked = 0
+
+fn next_doc(id: int) -> Doc {
+    asked += 1
+    return Doc.get(id + asked % 2) ?? fail(404, "no such doc")
+}
+
 fn number(d: Doc?) -> str {
     return if d == none { " none" } else { f" {d.id}" }
 }
@@ -125,6 +133,24 @@ fn one(o: Op) -> str {
     if k == "part mark" { doc(o.id).parts[o.n].mark(o.s) }
     if k == "part gone" { return doc(o.id).parts.pop(o.n).name }
     if k == "see" { doc(o.id).seen.add(o.s) }
+    if k == "see more" { doc(o.id).seen |= {o.s, o.t} }
+    if k == "see all" {
+        let more: {str} = set()
+        more |= doc(o.id).seen
+        more |= {o.t}
+        doc(o.id).seen = more
+    }
+    if k == "see none" { doc(o.id).seen.clear() }
+    if k == "tags more" { doc(o.id).tags += [o.s, o.t] }
+    if k == "tags none" { doc(o.id).tags.clear() }
+    if k == "by join" { doc(o.id).by.update({o.s: [o.n], o.t: [o.m, o.n]}) }
+    if k == "by none" { doc(o.id).by = {} }
+    if k == "next tag" { next_doc(o.id).tags.append(o.s) }
+    if k == "next mark" { next_doc(o.id).parts[0].marks += [o.s] }
+    if k == "next by" { next_doc(o.id).by[o.s] = [o.n] }
+    if k == "next see" { next_doc(o.id).seen |= {o.s} }
+    if k == "next qty" { next_doc(o.id).parts[0].qty += o.m }
+    if k == "next owner" { next_doc(o.id).owner += o.m }
     if k == "unsee" { doc(o.id).seen.remove(o.s) }
     if k == "state" { doc(o.id).state = if o.n == 0 { New } elif o.n == 1 { Named(o.s) } else { Pair(o.m, [o.s, o.t]) } }
     if k == "total" { doc(o.id).total = doc(o.id).total * big(1000000007) + big(o.n) }

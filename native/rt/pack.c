@@ -18,6 +18,8 @@ typedef struct MapHead { // the beginning of the struct in map.c
     Desc *kd;
     i64 kkind, vkind;
     u64 *dead;
+    u32 last;
+    u8 how, pair;
 } MapHead;
 
 typedef struct Job { // a value whose word belongs at an offset
@@ -138,6 +140,7 @@ static bool put(Desc *d, u64 v, u64 at) {
         MapHead *m = (MapHead *)(image.p + o);
         u64 es = (u64)((u8 *)m->es - image.p), idx = (u64)((u8 *)m->idx - image.p);
         i64 n = m->n, step = d->kind == K_MAP ? 2 : 1;
+        if (n && m->pair != step - 1) failc("internal error: a set with the entries of a map"); // its keys would stay in the heap unseen
         if (m->idx && !link(o + offsetof(MapHead, idx), idx)) return false;
         m = (MapHead *)(image.p + o);
         if (n == 0) m->es = 0;

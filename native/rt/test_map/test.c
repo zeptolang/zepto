@@ -653,6 +653,18 @@ static void corners(void) {
         CHECK(((u8 *)ks->data)[0] == 1 && ((u8 *)ks->data)[1] == 0);
     }
 
+    // s |= t with an empty s: it stays a set (its entries are keys alone: `pair`, offset 93 in Map, is 0)
+    for (int strings = 0; strings < 2; strings++) {
+        Desc *d = strings ? &D_str : &D_int;
+        Map *t = map_new(d, strings ? SCAN : ATOMIC, ATOMIC), *u = map_new(d, strings ? SCAN : ATOMIC, ATOMIC);
+        for (i64 i = 0; i < 40; i++) set_add(t, strings ? (u64)rt_sprintf("%d", i) : (u64)i);
+        map_update(u, t);
+        CHECK(map_len(u) == 40 && eqSet(u, t) && eqSet(t, u));
+        CHECK(((u8 *)u)[93] == 0 && ((u8 *)t)[93] == 0);
+        map_update(u, u);
+        CHECK(map_len(u) == 40 && eqSet(u, t));
+    }
+
     // map_clear must reset m->last to NONE (offset 88 in Map)
     {
         Map *cm = map_new(&D_int, ATOMIC, ATOMIC);

@@ -107,8 +107,8 @@ static void unmap_arena(SArena *a) {
     sys_munmap(a, a->a.npages * PAGE);
 }
 
-static void advise(SArena *a, u64 first, u64 n, i64 linux, i64 darwin) {
-    sys_call(233, 75, (i64)((u8 *)a + first * PAGE), (i64)(n * PAGE), rt_os ? darwin : linux, 0, 0, 0);
+static void advise(SArena *a, u64 first, u64 n, i64 on_linux, i64 on_mac) {
+    sys_call(233, 75, (i64)((u8 *)a + first * PAGE), (i64)(n * PAGE), rt_os ? on_mac : on_linux, 0, 0, 0);
 }
 
 static void list_arena(SArena *a) {

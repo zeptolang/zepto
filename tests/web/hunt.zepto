@@ -103,7 +103,7 @@ route POST "/transfer" (me: Account = auth, body: Transfer) -> {str: int} {
     if me.balance < body.amount { fail(409, "not enough money") }
     me.balance -= body.amount
     to.balance += body.amount
-    to.prefs.setdefault("got", []).append(body.amount)
+    to.prefs["got"] = (to.prefs.get("got", []) + [body.amount])[-20:]
     return {"balance": me.balance}
 }
 

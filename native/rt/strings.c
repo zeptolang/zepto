@@ -885,6 +885,7 @@ i64 strHasLower(Str *s, Str *sub) {
             i64 j = 1;
             for (; j < sub->len; j++) {
                 u8 d = s->p[i + j];
+                if (d >= 0x80) return has_lower_slow(s, sub);
                 if (d >= 'A' && d <= 'Z') d += 'a' - 'A';
                 if (d != sub->p[j]) break;
             }

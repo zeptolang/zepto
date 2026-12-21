@@ -44,7 +44,7 @@ bad() {
 
 temp() {
     tmp=$(mktemp -d "${TMPDIR:-/tmp}/zepto-XXXXXX") || exit 2
-    trap 'rm -rf "$tmp"' EXIT
+    trap 'rm -rf "$tmp"; [ -z "$new" ] || rm -f "$new"' EXIT
     trap 'exit 129' HUP
     trap 'exit 130' INT
     trap 'exit 143' TERM
@@ -73,9 +73,10 @@ program() {
 
 cmd=$1
 [ $# = 0 ] || shift
-release= target=$host file= out=
+release= target=$host file= out= new=
 case $cmd in
 version | --version) [ $# = 0 ] || bad; echo "Zepto $version" ;;
+help | --help | -h) usage ;;
 backup | repair) umask 077; exec "$lib/zc" "$cmd" "$@" ;; # the copy is as private as the data
 check | build | run)
     json=
@@ -110,12 +111,18 @@ check | build | run)
             printf 'zepto: cannot write the program to %s: it is a folder\n    help: choose another name with -o\n' "$out" >&2
             exit 2
         fi
+        case $out in *.zepto) same=yes ;; *) same=; [ ! "$out" -ef "$file" ] || same=yes ;; esac
+        if [ -n "$same" ]; then
+            printf 'zepto: the program would replace a source file: %s\n    help: choose another name: zepto build %s -o PROGRAM\n' "$out" "$file" >&2
+            exit 2
+        fi
         case $out in */*) [ ! -e "$file" ] || mkdir -p "${out%/*}" || exit 2 ;; esac
         temp
         compile build "$file" "$tmp/prog" || exit
         # Never written over the old program: that one may be running, and macOS kills a program whose file was changed.
-        cp "$tmp/prog" "$out.new" 2> "$tmp/log" && mv -f "$out.new" "$out" 2> "$tmp/log" ||
-            { rm -f "$out.new"; echo "zepto: cannot write the program to $out: $(sed 's/.*: //' "$tmp/log")" >&2; exit 2; } ;;
+        new=$out.new-$$
+        [ ! -e "$new" ] && cp "$tmp/prog" "$new" 2> "$tmp/log" && mv -f "$new" "$out" 2> "$tmp/log" ||
+            { echo "zepto: cannot write the program to $out: $(sed 's/.*: //' "$tmp/log")" >&2; exit 2; } ;;
     run)
         temp
         compile build "$file" "$tmp/prog" || exit

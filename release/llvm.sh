@@ -32,6 +32,8 @@ tool() {
     true
 }
 
+[ -z "$ZEPTO_CLANG" ] || install="ZEPTO_CLANG must name a program: correct it, or unset it to take clang from PATH"
+[ -z "$ZEPTO_LLD" ] || lldhelp="ZEPTO_LLD must name a program: correct it, or unset it to take ld.lld from PATH"
 clang=$(tool clang "$ZEPTO_CLANG")
 [ -n "$clang" ] || die "$why, and ${ZEPTO_CLANG:-the command \`clang\`} was not found" "$install"
 full=$("$clang" --version 2> /dev/null | head -n 1) || true
@@ -68,11 +70,16 @@ F="-target $triple -O2 -ffp-contract=off -flto"
 C="-std=gnu11 -w -fno-strict-aliasing -fno-math-errno -fwrapv -ffreestanding -fvisibility=hidden -fno-stack-protector
    -fno-omit-frame-pointer -fno-asynchronous-unwind-tables $ZEPTO_RT_FLAGS"
 stamp=$( (cat "$lib/VERSION" "$lib/rt-src.sum" "$0"; echo "$full $clang $F $C") | cksum | tr -cs '0-9\n' -)
-cache=${ZEPTO_CACHE:-${XDG_CACHE_HOME:-${HOME:-/tmp}/.cache}/zepto}
+if [ -n "$ZEPTO_CACHE" ]; then cache=$ZEPTO_CACHE
+elif [ -n "$XDG_CACHE_HOME$HOME" ]; then cache=${XDG_CACHE_HOME:-$HOME/.cache}/zepto
+else cache=$tmp # for this build only; never a folder like /tmp, where somebody else can have put a runtime of his own
+fi
 rt=$cache/rt-$os-$arch-$stamp
 if [ ! -f "$rt/done" ]; then
-    mkdir -p "$cache" 2> /dev/null || cache=$tmp rt=$tmp/rt # no home folder to write to: for this build only
-    new=$(mktemp -d "$cache/new-XXXXXX") || exit 2
+    mkdir -p "$cache" 2> /dev/null && new=$(mktemp -d "$cache/new-XXXXXX" 2> /dev/null) || { # not a folder to write to
+        rt=$tmp/rt cache=$tmp
+        new=$(mktemp -d "$tmp/new-XXXXXX") || exit 2
+    }
     n=0
     for f in "$lib"/rt-src/*.c; do
         [ $os = linux ] || [ "${f##*/}" != start.c ] || continue

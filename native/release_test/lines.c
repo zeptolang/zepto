@@ -27,7 +27,7 @@ static Str *trace(bool names, u64 *stop) {
     const char *strs = (const char *)(prog.lines + 8) + 16 * *(u64 *)prog.lines;
     u64 *fp = __builtin_frame_address(0);
     for (int shown = 0, steps = 0; shown < 8 && steps < 100000; steps++) {
-        if ((u8 *)fp < rt_stack_lo + (1u << 16) || (u8 *)fp >= rt_stack_hi || ((u64)fp & 15) || (stop && fp >= stop)) break;
+        if ((u8 *)fp < rt_stack_lo + (1u << 16) || (u8 *)fp >= rt_stack_hi || ((u64)fp & 7) || (stop && fp >= stop)) break;
         i64 k;
         const u32 *e = places(fp[1], &k);
         for (; k > 0 && shown < 8; k--, e += 4, shown++)
@@ -52,7 +52,7 @@ static i64 overflow_trace(u64 *fp, u64 lr, u64 *stop, bool names) {
             last[count % BOTTOM] = e;
             count++;
         }
-        if ((u8 *)fp < rt_stack_lo + GUARD || (u8 *)fp >= rt_stack_hi || ((u64)fp & 15) || (stop && fp >= stop)) break;
+        if ((u8 *)fp < rt_stack_lo + GUARD || (u8 *)fp >= rt_stack_hi || ((u64)fp & 7) || (stop && fp >= stop)) break;
         lr = fp[1];
         u64 *next = (u64 *)fp[0];
         fp = next > fp ? next : 0;

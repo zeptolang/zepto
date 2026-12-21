@@ -17,7 +17,8 @@ one() {
     n=$(basename "$f" .zepto)
     "$zc" mutate "$f" -o "$out/$n" || { bad "$n" "does not build"; return; }
     mkdir "$out/in_$n"  # they run in an empty folder: files of the program are in memory, but real ones are seen too
-    run() { (cd "$out/in_$n" && "$out/$n" "$@"); }
+    # 60 seconds at most: a broken tool may not end
+    run() { (cd "$out/in_$n" && perl -e 'alarm 60; exec @ARGV' "$out/$n" "$@"); }
     run --all --trace >"$out/$n.txt" 2>&1
     code=$?
     if grep -q '^# expect: ' "$f"; then want=1; else want=0; fi
@@ -43,6 +44,11 @@ sys.exit([r["changes"], r["noticed"], r["unnoticed"], r["not_run"]] != [int(x) f
 P
     for i in 1 2; do run --seed 5 --max 6 --json >"$out/$n.same.$i"; done
     cmp -s "$out/$n.same.1" "$out/$n.same.2" || bad "$n" "not the same twice"
+    python3 - "$out/$n.same.1" "$out/$n.json" <<'P' || bad "$n" "--max 6 judges fewer than 6"
+import json, sys
+a, b = [json.load(open(p))["changes"] for p in sys.argv[1:]]
+sys.exit(a < min(6, b))
+P
     run --max x 2>/dev/null; [ $? = 2 ] || bad "$n" "exit code of --max x"
     [ -z "$(ls -A "$out/in_$n")" ] || bad "$n" "a real file was written"
     echo "done $n"

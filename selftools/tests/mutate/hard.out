@@ -47,7 +47,6 @@ hard.zepto:84  GET /items: `limit` takes any value: the rule `int(..100)` is mis
         assert r.status == 400, r.body
     }
 
-Not changed, because no route runs them: two
 37 changes: 32 noticed, 5 not noticed by the tests that run them, 0 where no test runs (4 tests, 44 runs)
 2 hard.zepto:8 2 unique User | two rows of User may have the same `name`: `unique` is missing |  4
 1 hard.zepto:14 4 none auth | answers 500 instead of 401 when `User.find(name=req.bearer())` is none | items: { and " in a name 1

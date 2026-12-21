@@ -124,7 +124,6 @@ shop.zepto:56  GET /items: `items` is not sorted
     }
 
 shop.zepto:38  PUT /items/{id}/price: no test runs it, or not this far: 4 changes went unnoticed, such as: the check `i.owner_id != me.id` is missing
-Not changed, because no route runs them: login, items
 38 changes: 23 noticed, 11 not noticed by the tests that run them, 4 where no test runs (3 tests, 44 runs)
 2 shop.zepto:21 2 unique Item | two rows of Item may have the same (owner_id, name): `unique` is missing |  3
 1 shop.zepto:24 3 rule Login | `name` takes any value: the rule `str(2..20, "[a-z]+")` is missing | accounts 3

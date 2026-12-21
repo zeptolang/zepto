@@ -582,12 +582,29 @@ struct MuFinder {
 
     # aside names the code that is not changed because no route and no start of the program runs it.
     fn aside(self) -> [str] {
-        let missed = (f: FnDecl) => f.name != "main" and not f.prelude and f.pos.file >= 0 and f.pos.line > 0 and fn_key(f) not in self.reach
+        # what the tests use to ask the routes or to make rows is part of the tests
+        let by_routes = self.reach
+        self.reach = {}
+        for t in self.c.prog.tests {
+            self.look(FnDecl(t.pos, "", false, [], none, t.body), -1)
+        }
+        let by_tests = self.reach
+        self.reach = by_routes
+        let helper = (f: FnDecl) => {
+            let asks = false
+            Walk((s: Stmt) => true, (e: Expr) => {
+                if call_name(e) == "call" { asks = true }
+                return true
+            }).fn_decl(f)
+            return fn_key(f) in by_tests and (asks or self.stores(f.body))
+        }
+        let missed = (f: FnDecl) => f.name != "main" and not f.prelude and f.pos.file >= 0 and f.pos.line > 0 and fn_key(f) not in self.reach and not helper(f)
         let out = [f.name for f in self.c.prog.fns if missed(f)]
         for s in self.c.prog.structs {
             out.extend([s.name + "." + f.name for f in s.methods if missed(f)])
         }
         out.extend([f"every (line {d.pos.line})" for d in self.c.prog.everys])
+        if len(self.c.prog.migrates) > 0 { out.append(f"migrate ({len(self.c.prog.migrates)})") }
         return out
     }
 
@@ -852,7 +869,7 @@ struct MuFinder {
         }
         if no != none {
             if no.status in [401, 403, 404, 302] { self.sense = -1 }
-            let lv = if self.sense != 0 and self.about_me(cond) or no.status == 400 and self.right(cond) {
+            let lv = if self.sense != 0 and self.about_me(cond) or no.status == 400 and self.right(cond) and self.as_if_gone(no) {
                 1
             } else {
                 mu_level(no.status)
@@ -918,6 +935,18 @@ struct MuFinder {
         }
     }
 
+    # as_if_gone tells whether the function refuses a row that is not there with the very same words.
+    fn as_if_gone(self, no: MuRefusal) -> bool {
+        let n = 0
+        Walk((s: Stmt) => true, (e: Expr) => {
+            if no.call != none and call_name(e) == "fail" and mu_show(e) == mu_show(no.call!) {
+                n += 1
+            }
+            return true
+        }).block(self.host.f.body)
+        return n > 1
+    }
+
     # right tells whether a condition asks a function what the user who asks may do: `not can_read(me, p)`.
     fn right(self, cond: Expr) -> bool {
         return match cond {
@@ -946,7 +975,7 @@ struct MuFinder {
                 BoolLit(_, false) => true
                 _ => false
             }
-            if not off { continue }
+            if not off or self.assigned(q.name) { continue }
             let given: {int} = set()
             for h in self.hosts {
                 Walk((s: Stmt) => true, (e: Expr) => {
@@ -967,6 +996,20 @@ struct MuFinder {
             if len(given) > 0 { return [r for r in self.host.routes if r not in given] }
         }
         return []
+    }
+
+    fn assigned(self, name: str) -> bool {
+        let found = false
+        Walk((s: Stmt) => {
+            match s {
+                AssignS(_, targets, _, _) => {
+                    if name in [mu_show(x) for x in targets] { found = true }
+                }
+                _ => {}
+            }
+            return true
+        }, (e: Expr) => true).block(self.host.f.body)
+        return found
     }
 
     # there tells whether a row must be there: the column names a row, and such rows are never deleted.
@@ -1264,7 +1307,7 @@ struct MuFinder {
         }
         return id and match from {
             Call(_, Field(_, Ident(_, t), "all", _), _, _) => is_table(self.c, t)
-            Comp(_, _, _, _, cl) => match cl[0].source {
+            Comp(_, _, _, v, cl) => len(cl) == 1 and mu_show(v) == cl[0].names.name and match cl[0].source {
                 Call(_, Field(_, Ident(_, t), "all", _), _, _) => is_table(self.c, t)
                 _ => is_table(self.c, mu_name(cl[0].source))
             }
@@ -1920,10 +1963,18 @@ fn mu_part_body(c: Checker, name: str, ch: MuChange) -> str {
 
 struct MuPart { sw: int, sym: str }
 
-# mu_only is the text of a file with empty lines for all that stands before the function, and without what follows.
-fn mu_only(lines: [str], h: MuHost) -> str {
-    if h.owner != "" { return "\n".join(lines) }  # a method is read with its struct
-    return "\n" * (h.pos.line - 1) + "\n".join(lines[h.pos.line - 1:h.f.body.end.line]) + "\n"
+# mu_only is the text of a file with empty lines for all that is not the function.
+fn mu_only(lines: [str], h: MuHost, prog: Program) -> str {
+    let first = h.pos.line
+    let last = h.f.body.end.line
+    if h.owner == "" { return "\n" * (first - 1) + "\n".join(lines[first - 1:last]) + "\n" }
+    # a method needs the beginning of its struct or enum: what stands before the first method
+    let of = [(s.pos, s.methods) for s in prog.structs if s.name == h.owner] + [(e.pos, e.methods) for e in prog.enums if e.name == h.owner]
+    if len(of) != 1 { return "\n".join(lines) }
+    let from = of[0].0 .line
+    let to = min([m.pos.line for m in of[0].1 if m.pos.file == h.pos.file])
+    if to <= from or lines[last - 1][h.f.body.end.col:].strip() != "" { return "\n".join(lines) }
+    return "\n" * (from - 1) + "\n".join(lines[from - 1:to - 1]) + "\n" * (first - to + 1) + "\n".join(lines[first - 1:last]) + "\n}\n"
 }
 
 # mu_copy adds the copy of the function or route with the mistake to the program.
@@ -1985,7 +2036,7 @@ fn mu_checked(files: [Source], dir: bool, changes: [MuChange]) -> (Checker, [Sou
             if not ch.copied() or ch.n >= len(ch.edits) { continue }
             ch.file = len(all)
             all.append(files[ch.pos.file])
-            mu_copy(prog, ch, mu_only(lines[ch.host.pos.file], ch.host))
+            mu_copy(prog, ch, mu_only(lines[ch.host.pos.file], ch.host, prog))
         }
         let c = checked(prog, all, dir, "".join(src), (name: str) => "", absent)
         if len(c.d.list) > 0 {
@@ -2063,6 +2114,9 @@ struct MuPatch {
             let out: [Ins] = []
             for i in b.ins {
                 if i.op == "call" and "f_zx_on_" + i.sym in self.has { i.sym = "f_zx_on_" + i.sym }
+                if i.op == "call" and i.sym.rstrip("_") in ["str_ljust", "str_rjust", "str_center", "str_zfill"] {
+                    out.append(Ins("call", sym="f_zx_wide", args=[i.args[1]]))
+                }
                 out.append(i)
                 if i.op == "call" and i.sym == "web_call" {
                     let r = new_reg(f, 0)
@@ -2338,9 +2392,9 @@ fn mutate_command(a: [str]) -> int {
 # --- what is compiled into the program ---
 
 # mu_harness is the text below with what it shares with the harness of `zepto explore`: the functions that stand for
-# those of the runtime, and files that are kept in memory.
+# those of the runtime.
 fn mu_harness() -> str {
-    let shared = "zx_peek zx_peek1 zx_poke zx_poke1 zx_run zx_state zx_as_int zx_at_zxstate zx_at_zxmodel zx_at_program_tables zx_at_rt_in_test zx_at_rt_out_hook zx_at_rt_err_log_hook zx_rt_tables_reset zx_rt_web_call_reset zx_rt_rt_fetch_test zx_rt_rt_globals_zero zx_rt_init_globals zx_rt_rt_gc zx_rt_sha256_ zx_rt_iso_time_ zx_on_exit_ zx_on_read_file zx_on_append_file zx_on_file_exists zx_on_is_dir zx_on_list_dir zx_on_remove_file zx_on_make_executable".split()
+    let shared = "zx_peek zx_peek1 zx_poke zx_poke1 zx_run zx_state zx_as_int zx_at_zxstate zx_at_zxmodel zx_at_program_tables zx_at_rt_in_test zx_at_rt_out_hook zx_at_rt_err_log_hook zx_rt_tables_reset zx_rt_web_call_reset zx_rt_rt_fetch_test zx_rt_rt_globals_zero zx_rt_init_globals zx_rt_rt_gc zx_rt_sha256_ zx_rt_iso_time_ zx_on_exit_".split()
     let out: [str] = []
     for n in shared {
         let at = explore_harness.find("\nfn " + n + "(")
@@ -2375,6 +2429,26 @@ fn zx_at_since_gc() -> int {
 }
 
 fn zx_at_rt_try_top() -> int {
+    return 0
+}
+
+fn zx_rt_strRepeat(s: str, n: int) -> str {
+    return ""
+}
+
+fn zx_rt_listRepeat(l: int, n: int) -> int {
+    return 0
+}
+
+fn zx_rt_rangeList(lo: int, hi: int, step: int) -> int {
+    return 0
+}
+
+fn zx_rt_bigMul(a: int, b: int) -> int {
+    return 0
+}
+
+fn zx_rt_bigPow(a: int, b: int) -> int {
     return 0
 }
 
@@ -2451,10 +2525,11 @@ struct Zx {
     until: int = 0  # when it must be done, in milliseconds
     room: int = 0  # how much memory there may be
     asked: int = 0
+    peak: int = 0  # the most memory that a test without a mistake had
     stop: str = ""  # why it was stopped
     route: int = -1
     sw: int = 0
-    only: int = -1
+    only: int = -1  # the route in which the change is on; -1: everywhere, -2: only while no route runs
     watch: bool = false
     hit: [bool] = []
     files: {str: str} = {}
@@ -2466,25 +2541,109 @@ struct Zx {
 
 fn zx_quiet(p: int, n: int) {}
 
-fn zx_path_used(path: str) {}
+# --- files: what the program writes stays in memory, on top of the real files, which are only read ---
 
-# explore notes here what a request changes; the tests of a program do not need it.
-fn zx_before(path: str) {}
+# zx_path writes a path in one way: `a//b/`, `./a/b` and `a/c/../b` are `a/b`.
+fn zx_path(path: str) -> str {
+    let out: [str] = []
+    for name in path.split("/") {
+        if name == "" or name == "." { continue }
+        if name == ".." and len(out) > 0 and out[-1] != ".." {
+            out.pop()
+        } else {
+            out.append(name)
+        }
+    }
+    let p = if path.startswith("/") { "/" } else { "" } + "/".join(out)
+    return if p == "" and path != "" { "." } else { p }
+}
+
+fn zx_is_file(p: str) -> bool {
+    let z = zx_state()
+    return p in z.files or p not in z.gone and file_exists(p) and not is_dir(p)
+}
+
+fn zx_on_is_dir(path: str) -> bool {
+    let z = zx_state()
+    let p = zx_path(path)
+    return p in z.dirs or p not in z.gone and p not in z.files and is_dir(p)
+}
+
+fn zx_on_file_exists(path: str) -> bool {
+    return zx_is_file(zx_path(path)) or zx_on_is_dir(path)
+}
+
+fn zx_on_read_file(path: str) -> str {
+    let z = zx_state()
+    let p = zx_path(path)
+    if zx_on_is_dir(p) { fail(f"{path}: is a directory") }
+    let t = z.files.get(p)
+    if t != none { return t }
+    if p in z.gone { fail(f"{path}: no such file or directory") }
+    return read_file(path)
+}
 
 fn zx_on_write_file(path: str, text: str) {
     let z = zx_state()
-    let dir = "/".join(path.split("/")[:-1])
-    if dir != "" and not zx_on_is_dir(dir) { fail(f"{path}: no such file or directory") }
-    z.files[path] = text
-    z.gone.discard(path)
+    let p = zx_path(path)
+    if zx_on_is_dir(p) { fail(f"{path}: is a directory") }
+    let end = p.rfind("/")
+    if end > 0 and not zx_on_is_dir(p[:end]) {
+        fail(f"{path}: {if zx_is_file(p[:end]) { "not a directory" } else { "no such file or directory" }}")
+    }
+    if p == "" { fail(": no such file or directory") }
+    z.files[p] = text
+    z.gone.discard(p)
+}
+
+fn zx_on_append_file(path: str, text: str) {
+    zx_on_write_file(path, if zx_is_file(zx_path(path)) { zx_on_read_file(path) } else { "" } + text)
 }
 
 fn zx_on_make_dir(path: str) {
-    let dir = ""
-    for i, name in enumerate(path.rstrip("/").split("/")) {
-        dir += if i == 0 { name } else { "/" + name }
-        zx_state().dirs.add(dir)
+    let z = zx_state()
+    let p = zx_path(path)
+    for i in range(1, len(p) + 1) {
+        if i < len(p) and p[i] != "/" { continue }
+        if zx_is_file(p[:i]) { fail(f"{path}: not a directory") }
+        z.dirs.add(p[:i])
+        z.gone.discard(p[:i])
     }
+}
+
+fn zx_on_list_dir(path: str) -> [str] {
+    let z = zx_state()
+    let p = zx_path(path)
+    if not zx_on_is_dir(p) { fail(f"{path}: {if zx_is_file(p) { "not a directory" } else { "no such file or directory" }}") }
+    let head = if p == "." { "" } elif p == "/" { p } else { p + "/" }
+    let out: {str} = set()
+    for f in list(z.files) + list(z.dirs) {
+        if f != p and f.startswith(head) and (head != "" or not f.startswith("/")) { out.add(f[len(head):].split("/")[0]) }
+    }
+    if is_dir(p) {
+        for f in list_dir(p) {
+            if head + f not in z.gone { out.add(f) }
+        }
+    }
+    return sorted(list(out))
+}
+
+fn zx_on_remove_file(path: str) {
+    let z = zx_state()
+    let p = zx_path(path)
+    if zx_on_is_dir(p) {
+        if len(zx_on_list_dir(p)) > 0 { fail(f"{path}: directory not empty") }
+        z.dirs.discard(p)
+    } elif zx_is_file(p) {
+        z.files.pop(p, "")
+    } else {
+        fail(f"{path}: no such file or directory")
+    }
+    z.gone.add(p)
+}
+
+fn zx_on_make_executable(path: str) {
+    if not zx_on_file_exists(path) { fail(f"{path}: no such file or directory") }
 }
 
 fn zx_on_args_() -> [str] {
@@ -2494,13 +2653,15 @@ fn zx_on_args_() -> [str] {
 fn zx_enter(route: int) {
     let z = zx_state()
     z.route = route
-    if z.only >= 0 { zx_poke(zx_at_zxon(), if z.only == route { z.sw } else { 0 }) }
+    if z.only != -1 { zx_poke(zx_at_zxon(), if z.only == route or z.only == -2 and route < 0 { z.sw } else { 0 }) }
 }
 
 fn zx_reach(place: int) {
     let z = zx_state()
     if z.watch { z.hit[(z.route + 1) * z.p.places + place] = true }
 }
+
+let zx_late = "it takes too long"
 
 # zx_stop ends a test, also when the program catches the failure.
 fn zx_stop(why: str) {
@@ -2512,20 +2673,58 @@ fn zx_stop(why: str) {
 
 # zx_tick is called in every round of a loop and at the start of every function. The number of rounds ends nearly all
 # that does not end, and always at the same place. Time and memory are looked at now and then, and whenever much
-# memory was asked for: `s = s + s` and `n = n * n` need few rounds.
+# memory was asked for: `s = s + s` needs few rounds.
 fn zx_tick() {
     let z = zx_state()
     z.ticks += 1
     if z.ticks > z.most { zx_stop("a loop or a recursion does not end") }
     let asked = zx_peek(zx_at_since_gc())
     if asked - z.asked > 65536 or z.ticks & 1023 == 0 {
-        if now_ms() > z.until { zx_stop("it takes too long") }
+        if z.watch { z.peak = max(z.peak, zx_peek(zx_at_st_mapped())) }
+        if now_ms() > z.until { zx_stop(zx_late) }
         if z.room > 0 and zx_peek(zx_at_st_mapped()) > z.room {
             zx_rt_rt_gc()
             if zx_peek(zx_at_st_mapped()) > z.room { zx_stop("it needs too much memory") }
         }
     }
     z.asked = zx_peek(zx_at_since_gc())
+}
+
+# zx_work is called before a single step that may be huge, such as `"x" * n`: it counts like so many rounds.
+fn zx_work(n: int) {
+    let z = zx_state()
+    z.ticks += max(n, 0)
+    if z.ticks > z.most { zx_stop("it needs too much time or memory") }
+}
+
+fn zx_wide(n: int) {
+    zx_work(n // 1000)
+}
+
+fn zx_on_strRepeat(s: str, n: int) -> str {
+    if len(s) > 0 { zx_work(n // (1 + 1000 // len(s))) }
+    return zx_rt_strRepeat(s, n)
+}
+
+fn zx_on_listRepeat(l: int, n: int) -> int {
+    if zx_peek(l) > 0 { zx_work(n // (1 + 125 // zx_peek(l))) }
+    return zx_rt_listRepeat(l, n)
+}
+
+fn zx_on_rangeList(lo: int, hi: int, step: int) -> int {
+    if step > 0 and hi > lo or step < 0 and hi < lo { zx_work((hi // 125 - lo // 125) // step) }
+    return zx_rt_rangeList(lo, hi, step)
+}
+
+# a big begins with the number of its parts of 64 bits, its sign and the parts
+fn zx_on_bigMul(a: int, b: int) -> int {
+    zx_work(zx_peek(a) + zx_peek(b))
+    return zx_rt_bigMul(a, b)
+}
+
+fn zx_on_bigPow(a: int, b: int) -> int {
+    if zx_peek(b) == 1 and zx_peek(b + 8) == 0 { zx_work(min(zx_peek(a), 1000000) * min(zx_peek(b + 16) & 0xffffffff, 1000000000) // 8) }
+    return zx_rt_bigPow(a, b)
 }
 
 fn zx_on_now_ms_() -> int {
@@ -2545,7 +2744,14 @@ fn zx_on_today_() -> str {
 fn zx_on_random_token_(n: int) -> str {
     let z = zx_state()
     z.tokens += 1
-    let s = "zq" + zx_rt_sha256_(f"token {z.tokens}")
+    # the first eight letters are different for every token, also when a program asks for fewer
+    let letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+    let k = z.tokens * 48271 + 11
+    let s = ""
+    while len(s) < 8 {
+        s += letters[k % 62]
+        k = k // 62
+    }
     while len(s) < n {
         s += zx_rt_sha256_(s)
     }
@@ -2679,13 +2885,18 @@ fn zx_main() {
     let reach: [[bool]] = []
     let ticks: [int] = []
     let spent: [int] = []
+    let need: [int] = []  # and how much memory
     let left: [str] = []
     z.watch = true
     let size = (len(p.routes) + 1) * p.places
     for t in range(len(p.tests)) {
         z.hit = [false] * size
+        zx_rt_rt_gc()
+        let floor = zx_peek(zx_at_st_mapped())
+        z.peak = floor
         let start = now_ms()
-        let why = zx_test(z, t, 2000000000, 20000)
+        let why = zx_test(z, t, 500000000, 20000)
+        need.append(max(z.peak, zx_peek(zx_at_st_mapped())) - floor)
         spent.append(now_ms() - start)
         if why != "" {
             left.append(f"{p.test_at[t]} {p.tests[t]}: {why}")
@@ -2697,7 +2908,7 @@ fn zx_main() {
     z.watch = false
     let base = now_ms() - from
     zx_rt_rt_gc()
-    z.room = zx_peek(zx_at_st_mapped()) + 200000000
+    let floor = zx_peek(zx_at_st_mapped())
     # with --max a part of the changes: they are taken in an order that the seed gives
     let take = list(range(len(p.changes)))
     if most > 0 {
@@ -2739,7 +2950,7 @@ fn zx_main() {
         }
         z.only = ch.route
         if len(ran[i]) == 0 and ch.route >= 0 {  # no test asks this route: a test may call the function itself
-            z.only = -1
+            z.only = -2
             ran[i] = [t for t in range(len(p.tests)) if len(reach[t]) > 0 and reach[t][ch.place]]
         }
         if len(ran[i]) == 0 {
@@ -2752,7 +2963,10 @@ fn zx_main() {
         state[i] = 2
         let order = if killer in ran[i] { [killer] + [t for t in ran[i] if t != killer] } else { ran[i] }
         for t in order {
+            if zx_peek(zx_at_st_mapped()) > floor + 50000000 { zx_rt_rt_gc() }
+            z.room = zx_peek(zx_at_st_mapped()) + 200000000 + 2 * need[t]
             let why = zx_test(z, t, 10 * ticks[t] + 100000, 5000 + 100 * spent[t])
+            if why == zx_late { why = zx_test(z, t, 10 * ticks[t] + 100000, 5000 + 100 * spent[t]) }  # the machine may have slept
             if why != "" {
                 state[i] = 1
                 killer = t

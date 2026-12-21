@@ -45,7 +45,6 @@ after.zepto:51  GET /tags/{id}/name: answers 400 instead of 404
         assert r.status == 404, r.body
     }
 
-Not changed, because no route runs them: two
 16 changes: 12 noticed, 4 not noticed by the tests that run them, 0 where no test runs (3 tests, 19 runs)
 1 after.zepto:8 2 unique Tag | two rows of Tag may have the same `name`: `unique` is missing | a name is taken once 3
 1 after.zepto:11 4 none auth | answers 500 instead of 401 when `User.find(name=req.bearer())` is none | a request, then the function itself 1

@@ -39,7 +39,8 @@ partial=; [ -n "$BENCH" ] || partial=" (WITHOUT the collected programs: set BENC
 # what self says on purpose otherwise than the Go compiler: the fix of an error in the JSON, and one help
 as_go() {
     sed -E -e 's/,"fix":\{"line":[0-9]+,"col":[0-9]+,"end_line":[0-9]+,"end_col":[0-9]+,"text":"([^"\\]|\\.)*"\}\}/}/g' \
-        -e 's/write `x \?\? false` for its value, or `x != none` for whether it has one/write `x != none`/' "$1" > "$1.go" && mv "$1.go" "$1"
+        -e 's/(must be bool, not bool\?","help":")write `x \?\? false` for its value, or `x != none` for whether it has one"/\1write `x != none`"/g' \
+        -e '/must be bool, not bool\?$/,/^    help: /s/^(    help: )write `x \?\? false` for its value, or `x != none` for whether it has one$/\1write `x != none`/' "$1" > "$1.go" && mv "$1.go" "$1"
 }
 # the programs whose source declares `import go`, found by their tokens
 has_go() { grep -qxF -- "$1" "$tmp/go"; }

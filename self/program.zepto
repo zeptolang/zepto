@@ -45,13 +45,23 @@ struct Diags {
         }
     }
 
-    # fix gives the error at a place its exact edit. No two fixes overlap, so all of them can be applied at once.
+    # fix gives the error at a place its exact edit (once: the checker may come to a place again).
     fn fix(self, p: Pos, f: Fix) {
         let q = diag_pos(p)
-        if any([x.fix != none and overlap(x.fix!, f) for x in self.list]) { return }
         for x in self.list {
-            if x.pos.file == q.file and x.pos.line == q.line and x.pos.col == q.col { x.fix = f }
+            if x.pos.file == q.file and x.pos.line == q.line and x.pos.col == q.col and x.fix == none {
+                x.fix = self.free(f)
+            }
         }
+    }
+
+    # free returns f if no other fix changes the same place, so that all fixes can be applied at once.
+    fn free(self, f: Fix?) -> Fix? {
+        if f == none { return none }
+        for x in self.list {
+            if x.fix != none and overlap(x.fix, f) { return none }
+        }
+        return f
     }
 
     # sorted lists the errors as they are shown: the causes first, then by place.
@@ -293,7 +303,7 @@ fn check_sources(files: [Source], dir: bool, hint: fn(str) -> str) -> (Checker?,
             add_program(prog, one)
             src.append(f.text + "\n")
             for s in errs {
-                d.list.append(Report(s.pos, s.msg, s.help, fix=s.fix))
+                d.list.append(Report(s.pos, s.msg, s.help, fix=d.free(s.fix)))
             }
         }
         if len(d.list) > 0 { return (none, d) }
@@ -371,7 +381,7 @@ fn checked(prog: Program, files: [Source], dir: bool, src: str, hint: fn(str) ->
     } elif len(m.decl.params) > 0 or prune(m.decl.t!.ret!).k != KVoid {
         c.d.add(m.decl.pos, "use `exit(code)` to set the exit status", "`main` takes no parameters and returns nothing")
     }
-    if len(c.d.list) > 0 { add_fixes(c) }
+    if len(c.d.list) > 0 { twice_fixes(c) }
     return c
 }
 

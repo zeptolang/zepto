@@ -5,9 +5,9 @@ usage: fixes.py ZC PATH OUT              repairs a copy of PATH (a .zepto file o
                                          exit status 0 if the result compiles
        fixes.py ZC --spoil FILE... | @LIST   LIST: a file with one path per line
 --spoil puts the mistakes that models make into programs that compile and lets the fixes undo them. For each kind
-it prints how many came back as they were, how many have an error without a fix, and how many already compiled with
-the mistake (`/` gives a float, which is no error everywhere). A program that compiles after a fix and is not the
-one it was is WRONG: it is shown, and the exit status is 1.
+it prints how many came back as they were and how many keep an error without a fix. If a fix changed anything but
+such a mistake, or a mistake into something else than what stood there, the program is WRONG: it is shown, and the
+exit status is 1.
 """
 import concurrent.futures, json, os, pathlib, re, shutil, subprocess, sys, tempfile
 
@@ -35,7 +35,7 @@ def edit(data, fixes):
 def repair(zc, path):
     """Edits path in place until no fix is left. Returns the errors that remain, and those that had a fix."""
     path, made = pathlib.Path(path), []
-    for _ in range(100):  # the lexer reports one `||` for each declaration, so this may take some rounds
+    while True:  # the lexer reports one `||` for each declaration, so this may take many rounds
         errors = check(zc, path)
         by_file = {}
         for e in errors:
@@ -47,7 +47,7 @@ def repair(zc, path):
             f = path / name if path.is_dir() else path
             f.write_bytes(edit(f.read_bytes(), [e["fix"] for e in es]))
             made += es
-    raise RuntimeError(f"{path}: there are always more fixes")
+        assert len(made) < 10000, f"{path}: there are always more fixes"
 
 
 def tokens(zc, path, data):
@@ -95,12 +95,6 @@ def small(data, ts):
     yield [(a, b, new[t]) for k, a, b, t, _ in ts if k == "keyword" and t in new]
 
 
-def slash(data, ts):  # one at a time: `/` is an error only here and there
-    for k, a, b, t, _ in ts:
-        if k == "op" and t == "//":
-            yield [(a, b, "/")]
-
-
 def delete(data, ts):  # the statement x.pop(k)
     es = []
     for i, (k, a, b, t, inside) in enumerate(ts):
@@ -119,16 +113,26 @@ def forward(data, ts):  # declares every function before the first line of code,
     heads = [h[:-1].rstrip() for h in heads if h.endswith("{") and not h.startswith("fn main(")]
     first = min((t[1] for t in ts if any(top(data, t, w) for w in ("fn", "struct", "enum", "let"))), default=0)
     if heads:
-        yield [(first, first, "\n".join(heads) + "\n\n")]
+        yield [(first, first, h + "\n") for h in sorted(heads)]
 
 
 def twice(data, ts):
     found = [data[t[1]:ts[closing(ts, i + 2)][2]].decode() for i, t in enumerate(ts) if top(data, t, "struct") and ts[i + 2][3] == "{"]
     if found:
-        yield [(len(data), len(data), "\n" + "\n".join(found) + "\n")]
+        yield [(len(data), len(data), "\n" + s) for s in sorted(found)] + [(len(data), len(data), "\n")]
 
 
-KINDS = [and_or, glued, bang, small, slash, delete, forward, twice]
+KINDS = [and_or, glued, bang, small, delete, forward, twice]
+
+
+def undone(data, edits, now):
+    """Whether now is data in which each edit still stands or is undone. Spaces do not count."""
+    bare = lambda b: re.sub(rb"\s", b"", b)
+    at, pattern = 0, b""
+    for a, b, text in edits:
+        pattern += re.escape(bare(data[at:a])) + b"(?:" + re.escape(bare(text.encode())) + b"|" + re.escape(bare(data[a:b])) + b")"
+        at = b
+    return re.fullmatch(pattern + re.escape(bare(data[at:])), bare(now)) is not None
 
 
 def spoil(zc, path):
@@ -136,24 +140,23 @@ def spoil(zc, path):
     if check(zc, path):
         return out
     ts = tokens(zc, path, data)
-    plain = lambda ts: [(k, re.sub(r"\s", "", t)) for k, _, _, t, _ in ts if k != "nl"]
+    plain = lambda ts: [t[3] for t in ts if t[0] != "nl"]
     with tempfile.TemporaryDirectory() as d:
         f = pathlib.Path(d) / "main.zepto"
         for kind in KINDS:
             for edits in kind(data, ts):
-                bad = data
-                for a, b, text in sorted(edits, reverse=True):
+                bad, edits = data, sorted(edits)
+                for a, b, text in reversed(edits):
                     bad = bad[:a] + text.encode() + bad[b:]
                 if bad == data:
                     continue
                 f.write_bytes(bad)
                 left, made = repair(zc, f)
-                if plain(tokens(zc, f, f.read_bytes())) == plain(ts) and not left:
+                now = f.read_bytes()
+                if not left and plain(tokens(zc, f, now)) == plain(ts):
                     how = "as before"
-                elif left:
-                    how = "error without a fix"
                 else:
-                    how = "WRONG" if made else "no error"
+                    how = "with an error without a fix" if left and undone(data, edits, now) else "WRONG"
                 out.append((kind.__name__, how, path))
     return out
 
@@ -167,7 +170,7 @@ def main(args):
             rows = [r for rs in pool.map(lambda f: spoil(zc, f), files) for r in rs]
         for kind in KINDS:
             of = [how for k, how, _ in rows if k == kind.__name__]
-            print(f"{kind.__name__:8} {len(of):5} spoiled:", ", ".join(f"{of.count(h)} {h}" for h in ("as before", "error without a fix", "no error", "WRONG") if h in of))
+            print(f"{kind.__name__:8} {len(of):5} spoiled:", ", ".join(f"{of.count(h)} {h}" for h in ("as before", "with an error without a fix", "WRONG") if h in of))
         wrong = [r for r in rows if r[1] == "WRONG"]
         for k, _, path in wrong:
             print("WRONG:", k, path)

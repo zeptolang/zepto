@@ -787,6 +787,7 @@ typedef struct Conn {
     i64 drain;   // bytes of a body still to be read away before the connection is closed
     bool chd;    // a chunked body is read away
     i64 hold_at; // where the answer that waits for it begins in out
+    i64 ch_excess; // Body.excess of a chunked body read away
     i64 ch_left, ch_budget; // a chunked body read away: bytes left of its chunk (-1, -2 as Body.left), of the 100 MB
     bool hold;   // the answer waits until they are
     bool waitclose; // closeWriteAndWait of net/http: the writing side is shut, the socket closed 500 ms later
@@ -2619,7 +2620,7 @@ static bool serve_one(Conn *c) {
             bool done = body.done || body.err;
             n = c->in.n - c->at;
             if (!done && !c->eof) { // past the limit: answer() drains 100 MB + body.Close() drains up to 256 KB more
-                c->ch_left = body.left, c->ch_budget = (i64)(100 << 20) + (256 << 10) + 1 - (body.total - (max_body + 1));
+                c->ch_excess = body.excess, c->ch_left = body.left, c->ch_budget = (i64)(100 << 20) + (256 << 10) + 1 - (body.total - (max_body + 1));
                 c->drain = 1, c->hold = c->chd = true; // until the chunks end (keep-alive), break (close) or budget runs out
             } else
             if (!done) body.err = true, reqend = n; // the body ends early
@@ -2788,6 +2789,14 @@ static void conn_new(i64 fd) {
     poll_conn(c, true, false, true);
 }
 
+// The next request, the rest of one, or idleness: the time for it begins now.
+static void time_next(Conn *c) {
+    i64 now = now_s();
+    if (c->t0) c->t0 = now;
+    else c->idle_at = now;
+    c->deadline = now + (!c->t0 ? 120 : c->body_wait ? 60 : 10);
+}
+
 static bool held(Conn *c) { return c->hold && c->drain && !c->eof; }
 
 // Writes what can be written; false if the connection is finished and closed.
@@ -2814,13 +2823,7 @@ static bool flush_conn(Conn *c) {
         // and then does not hold the connection, and what is to be written, for ever.
         if (c->due) c->paid += w, c->due += c->paid >> 10, c->paid &= 1023;
     }
-    if (c->due) { // the next request is waited for, or read, from now on
-        i64 now = now_s();
-        c->due = c->paid = 0;
-        if (c->t0) c->t0 = now;
-        else c->idle_at = now;
-        c->deadline = now + (!c->t0 ? 120 : c->body_wait ? 60 : 10);
-    }
+    if (c->due) c->due = c->paid = 0, time_next(c);
     if (held(c)) {
         if (c->poll_w) poll_conn(c, c->poll_r || !c->active, false, false);
         return true;
@@ -2889,10 +2892,10 @@ static void splice_close(Conn *c) {
 static void work(Conn *c) {
     if (!c || c->closed || c->active) return;
     if (c->chd && c->ch_left != 0 && c->ch_budget > 0 && c->ch_left != BROKEN) { // a chunked body (see serve_one)
-        Body y = {.left = c->ch_left};
+        Body y = {.left = c->ch_left, .excess = c->ch_excess};
         i64 n = c->in.n - c->at;
         if (y.left > 0 && n > c->ch_budget) n = c->ch_budget;
-        c->at += chunks(&y, c->in.p + c->at, n, 0), c->ch_budget -= y.total;
+        c->at += chunks(&y, c->in.p + c->at, n, 0), c->ch_budget -= y.total, c->ch_excess = y.excess;
         c->ch_left = y.err ? BROKEN : y.done && c->ch_budget > 0 ? 0 : y.done ? AT_SIZE : y.left;
     }
     if (c->chd && c->ch_left != 0 && c->ch_budget > 0 && c->ch_left != BROKEN && !c->eof) {
@@ -3103,6 +3106,7 @@ static void finish_coro(Coro *co, bool run_next) {
     Conn *resume_c = (co->kind == CORO_ROUTE && conn_alive(co->conn, co->conn_gen)) ? co->conn : 0;
     coro_reap(co);
     if (!resume_c || resume_c->closed) return;
+    time_next(resume_c); // not from the start of a route that waited long
     if (!resume_c->eof && !resume_c->poll_r) poll_conn(resume_c, true, resume_c->poll_w, false);
     if (!flush_conn(resume_c)) return;
     if (ready(resume_c)) {

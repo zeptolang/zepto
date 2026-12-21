@@ -114,10 +114,10 @@ static void chacha(const u32 key[8], const u32 nonce[3], u32 counter, u8 out[KS]
     V4 *o = (V4 *)out;
     for (int i = 0; i < 16; i++) v[i] += s[i];
     for (int i = 0; i < 16; i += 4) { // four words of each block stand together
-        V4 a = __builtin_shuffle(v[i], v[i + 1], (V4){0, 4, 1, 5}), b = __builtin_shuffle(v[i], v[i + 1], (V4){2, 6, 3, 7});
-        V4 c4 = __builtin_shuffle(v[i + 2], v[i + 3], (V4){0, 4, 1, 5}), d = __builtin_shuffle(v[i + 2], v[i + 3], (V4){2, 6, 3, 7});
-        o[i / 4] = __builtin_shuffle(a, c4, (V4){0, 1, 4, 5}), o[4 + i / 4] = __builtin_shuffle(a, c4, (V4){2, 3, 6, 7});
-        o[8 + i / 4] = __builtin_shuffle(b, d, (V4){0, 1, 4, 5}), o[12 + i / 4] = __builtin_shuffle(b, d, (V4){2, 3, 6, 7});
+        V4 a = __builtin_shufflevector(v[i], v[i + 1], 0, 4, 1, 5), b = __builtin_shufflevector(v[i], v[i + 1], 2, 6, 3, 7);
+        V4 c4 = __builtin_shufflevector(v[i + 2], v[i + 3], 0, 4, 1, 5), d = __builtin_shufflevector(v[i + 2], v[i + 3], 2, 6, 3, 7);
+        o[i / 4] = __builtin_shufflevector(a, c4, 0, 1, 4, 5), o[4 + i / 4] = __builtin_shufflevector(a, c4, 2, 3, 6, 7);
+        o[8 + i / 4] = __builtin_shufflevector(b, d, 0, 1, 4, 5), o[12 + i / 4] = __builtin_shufflevector(b, d, 2, 3, 6, 7);
     }
 }
 
@@ -314,6 +314,7 @@ static void end(void) {
     }
     u64 len = (u64)(w.pos - w.head_at - 8);
     check_to((w.pos + 7) & ~(i64)7);
+    w.hash = mix(w.hash, len);
     u64 h = (len | (w.hash ^ w.hash >> 29) << 32) ^ w.head_ks;
     __asm__ volatile("" ::: "memory"); // the length last
     *(volatile u64 *)w.head = h;
@@ -816,6 +817,7 @@ static struct {
     i64 nkept;
     u64 last_hash;
     i64 sent_n; u64 sent;
+    i64 damaged; // the place in the last log that was read, or 0
 } pl;
 
 typedef struct In {
@@ -928,17 +930,22 @@ static void read_log(const u8 *f, i64 n, bool follows) {
 }
 
 // Decrypts the frames in place, up to the last whole one; what follows becomes zero.
-static void decrypt(u8 *f, i64 n, Cipher *c) {
-    i64 at = PLAIN;
+// Gives the place of a record that is damaged, or 0. (A record that a crash cut off has no length yet.)
+static i64 decrypt(u8 *f, i64 n, Cipher *c) {
+    i64 at = PLAIN, damaged = 0;
     while (at + 8 <= n) {
         i64 k = at & (KS - 1);
         stream_at(c, at - k);
         u64 raw = word(f + at), h = raw ^ word(c->ks + k);
         i64 len = (i64)(u32)h, pad = (len + 7) & ~(i64)7;
-        if (raw == 0 || len == 0 || len > n - at - 8) break;
+        if (raw == 0) break;
+        damaged = at;
+        if (len == 0 || len > n - at - 8) break;
         u64 sum = 0xA4093822299F31D0ull ^ (u64)(at + 8);
         for (i64 i = 0; i < pad; i += 8) sum = mix(sum, word(f + at + 8 + i)); // zeros stand behind the file
+        sum = mix(sum, (u64)len);
         if ((u32)(h >> 32) != (u32)(sum ^ sum >> 29)) break;
+        damaged = 0;
         memcpy(f + at, &h, 8);
         for (i64 i = at + 8, e = at + 8 + len; i < e;) {
             i64 o = i & (KS - 1), m = KS - o < e - i ? KS - o : e - i;
@@ -949,6 +956,7 @@ static void decrypt(u8 *f, i64 n, Cipher *c) {
         at += 8 + pad;
     }
     if (at < n) memset(f + at, 0, (size_t)(n - at));
+    return damaged;
 }
 
 static void keep(const u8 *p, i64 n) {
@@ -1001,8 +1009,11 @@ static void play_start(Str *log) {
         if (nfiles == 0) process = word(f + 24);
         if (word(f + 24) != process) break;
         memcpy(c.nonce, f + 8, 12), c.at = -1;
-        decrypt(f, n, &c);
         files[nfiles] = f, sizes[nfiles] = n;
+        if ((pl.damaged = decrypt(f, n, &c))) { // what later logs say does not follow from what is known: they are played by themselves
+            nfiles++;
+            break;
+        }
     }
     for (int pass = 0; pass < 2; pass++) { // counted first, then read
         pl.nev = 1; // 0: no event
@@ -1847,6 +1858,7 @@ void rec_finish(void) {
     Buf b = {0};
     buf_c(&b, "{");
     say_num(&b, "end", pl.nruns - 1), say_num(&b, "first", pl.first), say_num(&b, "unanswered", left), say_num(&b, "logs", pl.bases + 1), say_num(&b, "stopped", !pl.ended);
+    if (pl.damaged) say_num(&b, "damaged", pl.damaged);
     buf_c(&b, "}");
     say(&b);
 }

@@ -12,7 +12,7 @@ let started = now_ms()
 let secret = random_token(12)
 
 struct Creds { email: str(3..80), password: str(6..80) }
-struct NewNote { text: str(1..2000), tag: str? = none }
+struct NewNote { text: str(1..20000), tag: str? = none }
 
 fn me(req: Request) -> User {
     let s = Session.find(token=req.header("X-Token") ?? "")

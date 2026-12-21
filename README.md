@@ -76,7 +76,7 @@ What has to be installed besides Zepto depends on the system:
 | Linux on ARM64 | nothing | clang and lld 18 or newer: `apt install clang lld` |
 | Linux on x86-64 | clang and lld 18 or newer | the same; every build is a release build |
 
-Tested with clang 19 to 22. The x86-64 files were tested on an emulated processor only.
+Tested with clang 18 (Ubuntu 24.04) to 22. The x86-64 files were tested on an emulated processor only.
 
 Zepto has a generator of its own for ARM64 only: there `examples/shop.zepto` is built in about 20 ms, and with `--release` in 1 to 5 seconds, which is also what every build takes on x86-64. The first of these builds takes some seconds more, because it compiles the runtime once and keeps it in `~/.cache/zepto`. There is no Zepto for Intel Macs or Windows.
 

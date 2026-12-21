@@ -5,6 +5,7 @@
 #   TARGET  darwin/arm64 (the default), darwin/amd64, linux/arm64 or linux/amd64 (linked with the ld.lld of rustup, LLD)
 #   RT      where the compiled runtime is kept between builds (DIR-TARGET, -lto, -check); RT_FLAGS go to its compilation
 #   VIA=ll  (default) straight to LLVM IR; VIA=c through C with the same clang and the same objects of the runtime
+#   TLS_BLOB  the TLS part of fetch (default: native/rt/tls_arm64.elf or tls_amd64.elf, by TARGET)
 #   LTO=0   no link-time optimization with the bitcode of the runtime (it is on by default: format, lcs, trees and
 #           words of wt/postbench run 5-12% faster, the others the same, and a program takes about 0.5 s to build)
 #   CHECK=1 the check mode of llgen.go: the program tests every promise of the translator and the optimizer
@@ -44,19 +45,22 @@ else
     if [ -n "$zc" ]; then
         export ZEPTO_RT="${ZEPTO_RT:-$here/../rt/rt_arm64.elf}"
         "$z" build "$src" -o "$out.native"
-        "$z" build --release "$src" -o "$out.ll"
+        # the TLS part of fetch is code for the processor of the target
+        "$z" build --release --tls "${TLS_BLOB:-$here/../rt/tls_${TARGET#*/}.elf}" "$src" -o "$out.ll"
     else
         ZEPTO_LL=$out.ll "$z" build --native "$src" -o "$out.native"
+        case $TARGET in */amd64) ! grep -q '^@ztls.text = ' "$out.ll" || { echo "ll.sh: $src uses fetch, whose TLS part exists only for ARM64 in the Go translator: no release build for $TARGET" >&2; exit 1; } ;; esac
     fi
-    case $TARGET in */amd64) ! grep -q '^@ztls.text = ' "$out.ll" || { echo "ll.sh: $src uses fetch, whose TLS part exists only for ARM64: no release build for $TARGET" >&2; exit 1; } ;; esac
     # The processor that clang compiles for, as it writes it into the functions of the runtime: LLVM inlines a function
     # only into one that has the same.
     cpu=$rt/cpu.txt
     [ -f "$cpu" ] || echo 'void f(void) {}' | clang -target $triple -O2 -S -emit-llvm -x c - -o - | grep -o '"target-[a-z]*"="[^"]*"' | tr '\n' ' ' > "$cpu"
     sed -i '' "s/ \"disable-tail-calls\"/ $(cat "$cpu")&/" "$out.ll"
-    # splitting cold code would move the failing parts of a function into one of their own, without their places
+    # splitting cold code would move the failing parts of a function into one of their own, without their places (only
+    # Apple's clang does it at -O2 and knows the switch)
+    case $(clang --version) in *Apple*) nosplit='-Xclang -fno-split-cold-code' ;; *) nosplit= ;; esac
     # -ffp-contract=off: the .ll asks for no fusing, and nothing may add any (the same objects as without it today)
-    clang -target $triple -O2 -Wno-override-module -Xclang -fno-split-cold-code -ffp-contract=off $lto -c "$out.ll" -o "$out.o"
+    clang -target $triple -O2 -Wno-override-module $nosplit -ffp-contract=off $lto -c "$out.ll" -o "$out.o"
 fi
 lines=yes
 [ "$VIA" != c ] && [ "$ZEPTO_LL_LINES" != 0 ] || lines=

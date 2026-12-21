@@ -868,8 +868,8 @@ struct LLGen {
     }
 
     # tls_blob puts the TLS blob of fetch into memory, as the own linker does when it maps the file
-    # (release_test/tlsmap.c), and its address into the TlsLink "$tls", before rt_start. The blob is code for ARM64:
-    # ll.sh builds such a program for x86-64 not at all.
+    # (release_test/tlsmap.c), and its address into the TlsLink "$tls", before rt_start. The blob is code for one
+    # processor: whoever builds for x86-64 gives the one for it (--tls native/rt/tls_amd64.elf, as ll.sh does).
     fn tls_blob(self) {
         if self.tls == none { fail("llgen: the program uses fetch: the TLS blob is needed (--tls, ZEPTO_TLS)") }
         let t = self.tls!

@@ -262,11 +262,14 @@ if __name__ == '__main__':
             open(p + '.ir', 'w').write(module(k, f'{system}/{arch}'))
             b = subprocess.run([zc, 'link', p + '.ir', '-o', p], cwd=root, capture_output=True, text=True)
             if b.returncode: return f'{k} {arch}: {b.stderr[-300:]}'
+    again = []
     def run(k):
         res = []
         for arch in ('arm64', 'amd64'):
             try: p = subprocess.run([f'{work}/{k}.{arch}'], capture_output=True, timeout=60)
             except subprocess.TimeoutExpired: return f'{k}: {arch} runs over 60 s'
+            if system == 'linux' and arch == 'amd64' and (p.returncode, p.stdout, p.stderr) == (-11, b'', b''):  # the emulator falls over now and then
+                again.append(k); p = subprocess.run([f'{work}/{k}.{arch}'], capture_output=True, timeout=60)
             res.append((p.stdout, p.returncode, p.stderr))
         if res[0] != res[1]: return f'{k}: arm64 {str(res[0])[-400:]}\n    x86-64 {str(res[1])[-400:]}'
         for arch in ('arm64', 'amd64'):
@@ -283,4 +286,5 @@ if __name__ == '__main__':
     bad = [o for o in out if isinstance(o, str)]
     print(f'{system}: {n} modules from {seed}: {len(bad)} differ; exit status 0: {out.count(0)}, 1: {out.count(1)}')
     for b in bad[:6]: print(b)
+    if again: print('repeated once because the emulator fell over (signal 11, no output):', *sorted(again))
     print('IRRAND OK' if not bad else 'IRRAND FAILED'); sys.exit(bool(bad))

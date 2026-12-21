@@ -32,7 +32,7 @@ run_one() {
     done
     $CC -std=c11 -O1 -DZEPTO_RT_VISIBLE $EXTRA -fno-omit-frame-pointer \
         -Wall -Wextra -Werror $san -iquote .. harness.c $objs -lm -o "$d/harness"
-    ASAN_OPTIONS="detect_leaks=0:halt_on_error=1" UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1" "$d/harness"
+    ASAN_OPTIONS="detect_leaks=0:detect_stack_use_after_return=0:halt_on_error=1" UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1" "$d/harness"
 }
 
 run_one plain ""

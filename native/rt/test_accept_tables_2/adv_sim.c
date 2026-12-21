@@ -141,6 +141,8 @@ void *map_new(Desc *kd, i64 kkind, i64 vkind);
 void map_set(void *m, u64 k, u64 v);
 u64 map_pop(void *m, u64 k);
 u64 *map_find(void *m, u64 k);
+i64 map_next(void *m, i64 i, i64 n);
+u64 map_val(void *m, i64 i);
 i64 strEq(Str *a, Str *b);
 Str *rule_range_int(i64 x, i64 haslo, i64 lo, i64 hashi, i64 hi);
 Str *rule_size(i64 n, i64 lo, i64 hi, Str *what);
@@ -1558,6 +1560,7 @@ static void test_nan_index_oom(void) {
         }
         printf("  7a (table_after float NaN): idx_corrupt=%lld, bricked_unique=%lld, arena_leaked=%lld\n",
                (long long)idx_corrupt, (long long)bricked_unique, (long long)arena_leaked);
+        CHECK(idx_corrupt == 0 && bricked_unique == 0 && arena_leaked == 0, "7a float NaN table_after OOM");
     }
 
     // 7b: table_add with score = NaN under try + OOM when t->index[score] has size=16, used=7!
@@ -1646,6 +1649,7 @@ static void test_nan_index_oom(void) {
         }
         printf("  7b (table_add float NaN): ghost_row=%lld, disk_mismatch=%lld, arena_leaked=%lld\n",
                (long long)ghost_row, (long long)disk_mismatch, (long long)arena_leaked);
+        CHECK(ghost_row == 0 && disk_mismatch == 0 && arena_leaked == 0, "7b float NaN table_add OOM");
     }
 
     // 7c: float? = some(NaN) AND (float, bool) = (NaN, true) in table_after under try + OOM!
@@ -1701,6 +1705,7 @@ static void test_nan_index_oom(void) {
             tx_undo();
         }
         printf("  7c (%s NaN): idx_corrupt=%lld\n", variant == 0 ? "float?" : "(float, bool)", (long long)corrupt);
+        CHECK(corrupt == 0, "7c %s NaN table_after OOM", variant == 0 ? "float?" : "(float, bool)");
     }
 
     // 7d: Unrelated column edit `r.name = "new"` when `r.score` ALREADY holds NaN!
@@ -1761,6 +1766,50 @@ static void test_nan_index_oom(void) {
             tx_undo();
         }
         printf("  7d (unrelated col edit on NaN row): name_corrupt=%lld\n", (long long)name_corrupt);
+        CHECK(name_corrupt == 0, "7d unrelated col edit on NaN row OOM");
+    }
+
+    // 7e: Reverse transition NaN -> 1.0 under 409 clash & OOM + non-OOM NaN slot-leak check!
+    {
+        TableDecl *td = rt_alloc(sizeof(TableDecl), SCAN);
+        td->name = S("FR"), td->at = S("t:1"), td->ncols = 2;
+        td->cols = rt_alloc(2 * sizeof(ColumnDecl), SCAN);
+        td->row = mk_desc(K_STRUCT, 2, 1 + 4 * 2); td->row->args[0] = (Desc *)S("FR");
+        td->cols[0] = (ColumnDecl){S("id"), S("int"), 0, td->at, COL_INDEX, 0, 0};
+        td->cols[1] = (ColumnDecl){S("score"), S("float"), 0, td->at, COL_INDEX | COL_UNIQUE, 0, 0};
+        td->row->args[1] = (Desc *)S("id"); td->row->args[2] = d_int;
+        td->row->args[3] = (Desc *)S("score"); td->row->args[4] = d_flt;
+        ProgramDecl *prog = rt_alloc(sizeof(ProgramDecl), SCAN);
+        TableDecl **tabs = rt_alloc(8, SCAN); tabs[0] = td;
+        prog->ntables = 1, prog->tables = tabs, prog->serves = 0;
+        tables_init(prog);
+
+        u64 r1d[2] = {0, float_bits(1.0)}, r2d[2] = {0, nan_bits};
+        Row r1 = table_add(td, r1d);
+        Row r2 = table_add(td, r2d);
+        tx_commit();
+        // Reverse NaN -> 1.0 hits 409 unique clash; must restore r2 to NaN and keep r1 under 1.0!
+        TryFrame tf;
+        Str *e = rt_try_enter(&tf);
+        if (!e) {
+            table_before(td, r2); r2[1] = float_bits(1.0); table_after(td, r2);
+            rt_try_leave(&tf);
+            CHECK(false, "7e expected 409 on NaN -> 1.0 clash");
+        } else {
+            CHECK(rt_caught_has == 1 && rt_caught_status == 409, "7e 409 status");
+        }
+        u64 c1[2] = {1, float_bits(1.0)}, cn[2] = {1, nan_bits};
+        CHECK(bits_float(r2[1]) != bits_float(r2[1]), "7e r2 restored to NaN");
+        CHECK(table_find(td, 1, c1) == r1 && table_count(td, 1, c1) == 1, "7e r1 still unique under 1.0");
+        CHECK(table_find(td, 1, cn) == 0 && table_count(td, 1, cn) == 0, "7e find(NaN)==none");
+        // Non-OOM add+delete of NaN 60 times must NOT rehash/grow the score index!
+        for (i64 i = 0; i < 60; i++) {
+            u64 rx[2] = {0, nan_bits};
+            Row rr = table_add(td, rx);
+            table_delete(td, rr);
+            tx_commit();
+        }
+        CHECK(table_find(td, 1, c1) == r1 && table_size(td) == 2, "7e 60 NaN add/delete clean");
     }
     clear_errs();
     printf("  TEST 7 done (failures so far: %lld)\n", (long long)failures);
@@ -2061,9 +2110,7 @@ static void test_r2_oom_and_rollback(void) {
             rt_try_leave(&tf);
         }
         oom_armed = false;
-        if (oom_hit && !rt_arena_on) {
-            printf("  [REMARK!] 8f: table_give_up() OOM left rt_arena_on=false (missing TryFrame at table.c:639)!\n");
-        }
+        CHECK(!oom_hit || rt_arena_on, "8f table_give_up() OOM restored rt_arena_on=true");
         rt_arena_on = false;
         tx_undo();
         arena_wipe();
@@ -2389,7 +2436,7 @@ static void test_r2_enum_copy_json_files(void) {
         sim_write_zero = false;
     }
 
-    // 10d: value_copy on {float: [int]} with NaN key (table.c:216 map_copy + map_set doubles map size & aliases list!)
+    // 10d: value_copy on {float: [int]} with NaN key must preserve count==1 and deep-copy list!
     {
         Desc *d_mfi = mk_bin(K_MAP, d_flt, d_lint);
         void *m = map_new(d_flt, ATOMIC, SCAN);
@@ -2397,10 +2444,12 @@ static void test_r2_enum_copy_json_files(void) {
         map_set(m, float_bits((f64)NAN), (u64)orig);
         void *mc = (void *)value_copy(d_mfi, (u64)m);
         i64 cnt = *(i64 *)mc;
-        if (cnt != 1) {
-            printf("  [REMARK!] 10d: value_copy({float:[int]}) with NaN key DOUBLED map count (1 -> %lld) and retained aliased list!\n",
-                   (long long)cnt);
-        }
+        list_push(orig, 999);
+        i64 idx = map_next(mc, 0, cnt);
+        List *copied_l = idx >= 0 ? (List *)map_val(mc, idx) : 0;
+        CHECK(cnt == 1 && copied_l && copied_l->len == 1 && list_get(copied_l, 0) == 5,
+              "10d value_copy({float:[int]}) NaN key: cnt=%lld copied_len=%lld",
+              (long long)cnt, copied_l ? (long long)copied_l->len : -1LL);
     }
     printf("  TEST 10 done (failures so far: %lld)\n", (long long)failures);
 }

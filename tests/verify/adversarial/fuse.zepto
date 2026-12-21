@@ -1,0 +1,46 @@
+# m[k] = m.get(k, d) op x and s[i] == t[j]: what stands between the reading and the writing changes the map, fails, or is evaluated in an order one can see.
+struct S { m: {str: int}, s: str, i: int = 0 }
+let g: {int: int} = {1: 10, 2: 20}
+fn t(name: str, f: fn() -> str) { try { print(name, f()) } catch e { print(name, "ERR", e, g) } }
+fn say(x: int, what: str) -> int { print("  ", what, x); return x }
+fn text(s: str, what: str) -> str { print("  ", what); return s }
+fn drop(k: int) -> int { g.pop(k); return 1 }
+fn fill(n: int) -> int { for i in range(n) { g[i + 100] = i }; return 1 }
+fn wipe() -> int { g.clear(); return 5 }
+fn put() -> int { g[1] = 100; return 1 }
+fn boom() -> int { fail("boom") }
+fn main() {
+    let k = 1
+    t("drop", () => { g[k] = g.get(k, 0) + drop(1); return str(g) })
+    t("dropd", () => { g[1] = g.get(1, 5) + drop(2); return str(g) })
+    t("miss", () => { g[7] = g.get(7, 0) + drop(2); return str(g) })
+    t("over", () => { g[8] = g.get(8, 9223372036854775807) + 1; return str(g) })
+    t("over2", () => { g[1] = g.get(1, 0) + 9223372036854775807; return str(g) })
+    t("boom", () => { g[9] = g.get(9, 0) + boom(); return str(g) })
+    t("fill", () => { g[3] = g.get(3, 0) + fill(500); return str(len(g)) + str(g[3]) + str(g.keys()[:4]) })
+    t("fill2", () => { g[3] = g.get(3, 0) + fill(900) * 2; return str(len(g)) + str(g[3]) + str(g.keys()[-2:]) })
+    t("clear", () => { g[3] = g.get(3, 0) + wipe(); return str(g) })
+    t("keys", () => { g[say(1, "kw")] = g.get(say(2, "kr"), say(3, "d")) + say(4, "x"); return str(g) })
+    t("same", () => { g[say(1, "kw")] = g.get(say(1, "kr"), say(3, "d")) * say(4, "x"); return str(g) })
+    t("other", () => { let a = 1; let b = 2; g[a] = g.get(b, 0) + 1; g[b] = g.get(a, 0) - 1; a = b; g[a] = g.get(b, 0) * 3; return str(g) })
+    t("plus", () => { g[1] += g[1]; g[1] += put(); g[2] -= g.get(5, 1); return str(g) })
+    t("nokey", () => { g[55] += 1; return "" })
+    t("div", () => { g[66] = g.get(66, 1) // g.get(67, 0); return "" })
+    t("nested", () => { let m: {str: {str: int}} = {"a": {}}; m["a"]["b"] = m["a"].get("b", 0) + 1; m["a"]["b"] = m["a"].get("b", 0) + 1; m["c"] = m.get("c", {"z": 1}); m["c"]["z"] += 1; return str(m) })
+    t("float", () => { let m: {float: float} = {}; let nan = inf - inf; m[nan] = m.get(nan, 1.0) + 1.0; m[nan] = m.get(nan, 1.0) + 1.0; m[0.0] = m.get(0.0, 0.5) + 1.0; m[-0.0] = m.get(-0.0, 0.5) + 1.0; return str(m) })
+    t("alias", () => { let a = {"k": 1}; let b = a; a["k"] = b.get("k", 0) + 1; b["k"] = a.get("k", 0) + 1; return str(a) + str(b) })
+    t("strs", () => { let m: {str: str} = {}; for c in "abca" { m[c] = m.get(c, "-") + c }; let l: {str: [int]} = {}; for c in "aba" { l[c] = l.get(c, []) + [1] }; return str(m) + str(l) })
+    t("loop", () => { let m = {1: 1}; let out = ""; for i in range(5) { m[i] = m.get(i - 1, 0) + m.get(i, 7) }; for x in m { out += f"{x}:{m[x]} " }; return out })
+    let s = S({}, "héllo")
+    t("field", () => { s.m["a"] = s.m.get("a", 0) + 1; s.m[s.s[0]] = s.m.get(s.s[0], 0) + 1; return str(s.m) })
+    t("order", () => str(text("ab", "left")[say(0, "i")] == text("ba", "right")[say(1, "j")]))
+    t("oob", () => str(text("ab", "left")[say(2, "i")] == text("ba", "right")[say(5, "j")]))
+    t("oob2", () => str("ab"[say(1, "i")] == "ba"[say(5, "j")]))
+    t("oob3", () => str(s.s[k + 9] == "x")); t("oob4", () => str("x" == s.s[k - 2])); t("neg", () => str(s.s[-1] == "o") + str(s.s[-6] == "h"))
+    t("bytes", () => str(s.s[1] == s.s[2]) + str(s.s[1] < s.s[2]) + str(s.s[1] == "\xc3") + str(s.s[0] == "") + str(s.s[0] == "he") + str(s.s[1] == "é") + str(s.s[0] != "h") + str(s.s[1] > "z") + str("é" > s.s[1]))
+    t("in", () => str(s.s[0] in "xyh") + str(s.s[1] in "é") + str(s.s[1] in ["é"]) + str(s.s[0:1] == s.s[0]) + str("" in s.s))
+    t("match", () => match s.s[4] { "l" | "m" => "yes", _ => "no" })
+    t("while", () => { let i = 0; let w = "   x"; while w[i] == " " { i += 1 }; return str(i) })
+    t("while2", () => { let i = 0; let w = "    "; while w[i] == " " { i += 1 }; return str(i) })
+    t("empty", () => str(""[k - 1] == "a"))
+}

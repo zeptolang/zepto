@@ -27,13 +27,17 @@ static void wall(i64 *sec, i64 *nsec) {
     *sec = tv[0], *nsec = tv[1] * 1000;
 }
 
+void mc_clock_read(void); // the clock and the order of the changes must agree
+
 i64 now_(void) {
+    mc_clock_read();
     i64 s, ns;
     wall(&s, &ns);
     return s;
 }
 
 i64 now_ms_(void) {
+    mc_clock_read();
     i64 s, ns;
     wall(&s, &ns);
     return s * 1000 + ns / 1000000;

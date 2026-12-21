@@ -84,7 +84,10 @@ static i64 sys_chmod(const char *p, i64 mode) { return rt_os == 0 ? retry(53, 0,
 
 // --- reading and writing ---
 
+void mc_alone(void);
+
 Str *read_file(Str *path) {
+    mc_alone();
     const char *p = cpath(path);
     if (!p) path_fail(path, E_INVAL);
     i64 fd = sys_open(p, oflags(L_CLOEXEC, D_CLOEXEC), 0);
@@ -136,22 +139,26 @@ static void write_to(Str *path, Str *text, i64 flags) {
 }
 
 void write_file(Str *path, Str *text) {
+    mc_alone();
     write_to(path, text, oflags(L_WRONLY | L_CREAT | L_TRUNC | L_CLOEXEC, D_WRONLY | D_CREAT | D_TRUNC | D_CLOEXEC));
 }
 
 void append_file(Str *path, Str *text) {
+    mc_alone();
     write_to(path, text, oflags(L_WRONLY | L_CREAT | L_APPEND | L_CLOEXEC, D_WRONLY | D_CREAT | D_APPEND | D_CLOEXEC));
 }
 
 // --- asking ---
 
 i64 file_exists(Str *path) {
+    mc_alone();
     const char *p = cpath(path);
     u32 mode;
     return p && sys_stat(p, true, &mode) == 0;
 }
 
 i64 is_dir(Str *path) {
+    mc_alone();
     const char *p = cpath(path);
     u32 mode;
     return p && sys_stat(p, true, &mode) == 0 && (mode & S_IFMT_) == S_IFDIR_;
@@ -161,6 +168,7 @@ i64 is_dir(Str *path) {
 void sortList(List *l, Desc *d, i64 rev);
 
 List *list_dir(Str *path) {
+    mc_alone();
     const char *p = cpath(path);
     if (!p) path_fail(path, E_INVAL);
     i64 fd = sys_open(p, oflags(L_CLOEXEC, D_CLOEXEC), 0);
@@ -251,6 +259,7 @@ void make_dir(Str *path) { make_dirs(path, 0755); }
 
 // os.Remove: unlink, else rmdir, and the error of rmdir unless it is ENOTDIR.
 void remove_file(Str *path) {
+    mc_alone();
     const char *p = cpath(path);
     if (!p) path_fail(path, E_INVAL);
     i64 e = sys_unlink(p);

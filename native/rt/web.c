@@ -808,10 +808,14 @@ void mc_set(i64 what, i64 i, i64 v);
 bool mc_shared(const void *p);
 i64 mc_conn_room(i64 mine);
 void mc_orphan(void);
+void mc_effect(void);
+void mc_idle(bool on);
+extern bool mc_trying;
 Str *mc_holds(void);
 enum { MC_DURABLE, MC_PIPE_R, MC_PIPE_W, MC_JPIPE_R, MC_JPIPE_W, MC_WAITING, MC_JSLEEP, MC_WORK, MC_CONNS, MC_WRITES, MC_READS, MC_RERUNS, MC_LIVE, MC_TOP };
 enum { TAG_PIPE = 5 };
 static bool mc_show_pos;
+static bool mc_hashes[256]; // per route: it hashes a password before it changes something, so it is always tried first
 static u8 mc_score[256]; // per route that may write: high if it seldom does, then it is first tried on a snapshot
 
 bool rt_in_route; // runtime/web.go's inRoutes: true while a route runs (checked by files.c)
@@ -1020,11 +1024,11 @@ static Answer *attempt(Coro *co, Route *r, Req *q) {
         return attempt_(co, r, q);
     }
     static u8 tries;
-    if (reads || (mc_opt && (mc_score[i] >= 8 || (++tries & 63) == 0))) {
+    if (reads || (mc_opt && (mc_hashes[i] || mc_score[i] >= 8 || (++tries & 63) == 0))) {
         mc_begin(1);
-        pw_memo = 1, pw_n = 0;
+        pw_memo = 1, pw_n = 0, mc_trying = !reads;
         Answer *a = attempt_(co, r, q);
-        pw_memo = 0;
+        pw_memo = 0, mc_trying = false;
         if (!mc_restarting) {
             if (mc_score[i] < 15) mc_score[i]++;
             return a;
@@ -1035,6 +1039,7 @@ static Answer *attempt(Coro *co, Route *r, Req *q) {
         mc_score[i] = pw_n ? 15 : mc_score[i] > 4 ? mc_score[i] - 4 : 0; // hashing a password belongs outside the lock
         q->inside = false;
         if (pw_n) {
+            mc_hashes[i] = true;
             pw_memo = 2, pw_i = 0;
             mc_begin(2);
             a = attempt_(co, r, q);
@@ -1529,6 +1534,7 @@ static void stream_step(Coro *co, const char *what, Str *payload, i64 sleep_ns) 
 }
 
 void send_(Str *data, Str *event) {
+    mc_effect();
     if (!coro_cur || !coro_cur->is_events)
         failc("`send` works only in a route with the result `Events`");
     for (i64 i = 0; i < event->len; i++)
@@ -2123,6 +2129,7 @@ static _Noreturn void coro_main(void *arg) {
                 if (rt_route_trace) rt_write_all(2, rt_route_trace->p, rt_route_trace->len);
             }
         }
+        if (mc_on) mc_end();
         if (rt_stack_overflows != overflows) rt_gc();
     }
     co->done = true;
@@ -2805,7 +2812,7 @@ static void work(Conn *c) {
             c->drain = 0;
         }
     }
-    while (!c->closed && !c->closing && !c->stop_read && !c->drain && !c->active && serve_one(c)) {
+    while (!c->closed && !c->closing && !c->stop_read && !c->drain && !c->active && !(mc_on && c->qhead) && serve_one(c)) { // the next request may see what waits for the disk
         if (c->out.n - c->sent > 1 << 20) break;
     }
     if (c->closed) return;
@@ -3385,6 +3392,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
         if (wait_ns < 0) wait_ns = 0;
         i64 evs[256 * 4];
         i64 n;
+        if (mc_on) mc_idle(true);
         if (L) {
             i64 tms = wait_ns == 0 ? 0 : (wait_ns + 999999) / 1000000;
             if (tms > 1000) tms = 1000;
@@ -3393,6 +3401,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
             i64 ts[2] = {wait_ns / 1000000000LL, wait_ns % 1000000000LL};
             n = sc(0, 363, poll_fd, 0, 0, (i64)evs, 256, (i64)ts);
         }
+        if (mc_on) mc_idle(false);
         if (mc_on && n == 0) mc_orphan();
         for (i64 k = 0; k < n; k++) {
             u64 tag;

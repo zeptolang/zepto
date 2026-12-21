@@ -1625,7 +1625,10 @@ static Response *fake_answer(Str *url) {
     return r;
 }
 
+void mc_effect(void);
+
 Response *fetch_(Str *url, Str *method, Str *body, void *headers, f64 timeout) {
+    mc_effect();
     if (rt_fetch_changed && rt_fetch_changed()) failc("fetch must come before the first change to a table: call fetch first, then change rows");
     if (!(timeout > 0)) failc("fetch: the timeout must be more than 0 seconds");
     return in_test ? fake_answer(url) : fetch_now(url, method, body, headers, timeout);

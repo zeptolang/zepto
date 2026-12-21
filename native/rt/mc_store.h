@@ -54,6 +54,7 @@ typedef struct Ret {
 typedef struct McWorker {
     u64 reading;  // the epoch of its oldest snapshot, or 0
     u32 waiting;  // it has answers that wait for the disk
+    u32 idle;     // it waits for something to do
     i64 conns;
     i64 pipe[2];
     u64 reads, writes, reruns, lockns, pad[8];
@@ -89,6 +90,7 @@ McCtl *mc;
 #define M mc
 i64 mc_mode;        // 1 reads a snapshot, 2 writes
 bool mc_locked, mc_opt, mc_restarting;
+bool mc_trying; // the route is tried on a snapshot and may still change something
 i64 mc_me = -1;
 static Snap *mc_snap;
 static TRoot *mc_t;
@@ -532,14 +534,33 @@ extern struct TryFrame *rt_try_top, *rt_route_frame;
 _Noreturn void rt_unwind(struct TryFrame *f, Str *msg);
 extern i64 rt_fail_status, rt_fail_has;
 
+static void mc_once_more(void) { // a route on a snapshot starts again, alone
+    mc_restarting = true;
+    struct TryFrame *f = rt_route_frame;
+    rt_fail_status = rt_fail_has = rt_caught_status = rt_caught_has = 0;
+    rt_try_top = *(struct TryFrame **)f; // prev
+    rt_unwind(f, S("again"));
+}
+
+// What cannot be done twice (fetch, send, print): a route that may still change something must not be run again after it.
+// So it runs again now, before it.
+void mc_effect(void) {
+    if (mc_on && mc_mode == 1 && mc_trying) mc_once_more();
+}
+
+// Files are not in the snapshot, and the clock must agree with the order of the changes: such a route is alone from here on.
+void mc_alone(void) {
+    if (!mc_on) return;
+    if (mc_mode == 1) mc_once_more();
+    mc_need();
+}
+
+void mc_clock_read(void) {
+    if (mc_on && mc_mode == 2) mc_need();
+}
+
 static void mc_write(void) { // before a change
-    if (mc_mode == 1) { // it was tried as a reader: again from the start, alone
-        mc_restarting = true;
-        struct TryFrame *f = rt_route_frame;
-        rt_fail_status = rt_fail_has = rt_caught_status = rt_caught_has = 0;
-        rt_try_top = *(struct TryFrame **)f; // prev
-        rt_unwind(f, S("again"));
-    }
+    if (mc_mode == 1) mc_once_more(); // it was tried as a reader
     mc_need();
 }
 
@@ -1273,8 +1294,10 @@ void mc_set(i64 what, i64 i, i64 v) {
 
 bool mc_shared(const void *p) { return mc_in(p); }
 
-i64 mc_conn_room(i64 mine) {
+void mc_idle(bool on) { __atomic_store_n(&M->w[mc_me].idle, (u32)on, __ATOMIC_RELAXED); }
+
+i64 mc_conn_room(i64 mine) { // not if a worker that has nothing to do has fewer
     for (i64 i = 0; i < M->nworkers; i++)
-        if (__atomic_load_n(&M->w[i].conns, __ATOMIC_RELAXED) < mine) return 0;
+        if (__atomic_load_n(&M->w[i].idle, __ATOMIC_RELAXED) && __atomic_load_n(&M->w[i].conns, __ATOMIC_RELAXED) < mine) return 0;
     return 1;
 }

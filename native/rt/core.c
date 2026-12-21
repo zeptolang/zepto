@@ -246,7 +246,10 @@ void flushOut(void) {
 
 void (*rt_out_hook)(const u8 *p, i64 n);
 
+void mc_effect(void);
+
 void rt_out(const u8 *p, i64 n) {
+    mc_effect();
     if (rt_out_hook) {
         rt_out_hook(p, n);
         return;

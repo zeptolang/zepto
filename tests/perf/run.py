@@ -15,5 +15,5 @@ with tempfile.TemporaryDirectory() as t:
             times = []
             for _ in range(7):
                 s = time.perf_counter(); out = subprocess.run([f'{t}/{n}', k], capture_output=True, text=True, check=True).stdout; times.append(time.perf_counter() - s)
-            best.append(min(times)); said.add(out.strip().split('.')[0][:6])
+            best.append(min(times)); said.add(f'{float(out.split()[0]):.6g}')
         print(f'{k:8}' + ''.join(f'{x:8.2f}' for x in best), '' if len(said) == 1 else f'DIFFERENT ANSWERS {said}')

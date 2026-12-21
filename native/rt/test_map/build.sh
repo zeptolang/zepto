@@ -6,7 +6,7 @@ out=$1 src=$2 map=${3:-$here/../map.c}
 [ $# -gt 3 ] && shift 3 || shift $#
 t=$(mktemp -d) && trap 'rm -rf "$t"' EXIT
 FLAGS="-std=gnu11 -D_FORTIFY_SOURCE=0 -O2 -DZEPTO_RT_VISIBLE -ffp-contract=off -fno-math-errno -fno-stack-protector -fno-omit-frame-pointer -Wall -Wextra"
-[ "$(uname)" = Darwin ] && sed '/^__asm__(/,/);$/d' "$here/../gc.c" > "$t/gc.c" || cp "$here/../gc.c" "$t/gc.c"
+[ "$(uname)" = Darwin ] && sed -e '/^__asm__(.*);/d' -e '/^__asm__(/,/);/d' "$here/../gc.c" > "$t/gc.c" || cp "$here/../gc.c" "$t/gc.c"
 echo 'u64 rt_live(void) { rt_gc(); return live_bytes; }' >> "$t/gc.c"   # for the test programs
 cp "$map" "$t/map.c"
 # map_weak gives every key the same hash (for x > 0 the two halves of x * (2^64-1) are each other's complement)

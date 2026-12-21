@@ -8,6 +8,7 @@ struct TlsImage {
     data: [int]  # the writable part in the file
     data_at: int  # the address of data, with text at 0
     mem_end: int  # the end of data with its zero bytes
+    machine: int = 183  # e_machine of the ELF file: 183 is ARM64, 62 x86-64
 }
 
 # load_tls reads the ELF file of the TLS blob, as loadTLS in native/link.go.
@@ -15,7 +16,7 @@ fn load_tls(img: [int]) -> TlsImage {
     if len(img) < 64 or img[0] != 0x7f or bytes(img[1:4]) != "ELF" or img[4] != 2 or img[5] != 1 {
         fail("native: the TLS blob is not a 64-bit ELF file")
     }
-    let t = TlsImage([], [], 0, 0)
+    let t = TlsImage([], [], 0, 0, get_le(img, 18, 2))
     let phoff = get_le(img, 32, 8)
     let phentsize = get_le(img, 54, 2)
     let phnum = get_le(img, 56, 2)
@@ -60,6 +61,15 @@ struct RtImage {
     data_off: int  # its offset in file
     text_end: int  # end of the read-only part in file and in memory
     text_start: int  # where its code starts; the bytes before it are not used
+    machine: int = 183  # as in TlsImage
+}
+
+# check_images refuses a runtime or a TLS blob that was made for the other processor.
+fn check_images(m: Module, rt: RtImage, tls: TlsImage?, machine: int) {
+    if rt.machine != machine { fail(f"native: the runtime is not one for {m.target}") }
+    if tls != none {
+        if tls.machine != machine { fail(f"native: the TLS blob is not one for {m.target}") }
+    }
 }
 
 # c_name is the NUL-terminated name at b[at:].
@@ -76,7 +86,7 @@ fn load_rt(img: [int]) -> RtImage {
     if len(img) < 64 or img[0] != 0x7f or bytes(img[1:4]) != "ELF" or img[4] != 2 {
         fail("native: the runtime is not a 64-bit ELF file")
     }
-    let r = RtImage([], {}, 0, 0, 0, 0, 0)
+    let r = RtImage([], {}, 0, 0, 0, 0, 0, get_le(img, 18, 2))
     let phoff = get_le(img, 32, 8)
     let shoff = get_le(img, 40, 8)
     let phentsize = get_le(img, 54, 2)

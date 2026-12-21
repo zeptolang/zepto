@@ -37,6 +37,7 @@ table Doc {
 struct Op { k: str, id: int = 0, n: int = 0, m: int = 0, s: str = "", t: str = "" }
 
 let kept: [str] = []
+let held: [Doc] = []
 
 fn doc(id: int) -> Doc {
     return Doc.get(id) ?? fail(404, "no such doc")
@@ -81,6 +82,9 @@ fn one(o: Op) -> str {
         kept.extend(doc(o.id).tags)
         while len(kept) > 200 { kept.pop(0) }
     }
+    if k == "by many" { for i in range(o.n * 9) { doc(o.id).by[f"{o.s}{i}"] = [i] } }
+    if k == "by has" { return str([f"{o.s}{i}" in doc(o.id).by for i in range(o.n * 9)]) }
+    if k == "hold" { held.append(doc(o.id)) }
     if k == "find" { return str([d.id for d in Doc.all(owner=o.n)]) + number(Doc.find(key=o.s)) + number(Doc.find(team_id=o.id, title=o.t)) }
     if k == "count" { return str([len(Doc), len(Team), len(Doc.all(team_id=o.id))]) }
     if k == "fail" { fail(418, "undone") }
@@ -113,6 +117,11 @@ route GET "/teams" () -> [Team] {
 
 route GET "/kept" () -> [str] {
     return kept
+}
+
+# Rows that a global variable has: as they are now, or as they were when they were deleted.
+route GET "/held" () -> [(int, str, [str], {str: [int]})] {
+    return [(d.id, d.title, d.tags, d.by) for d in held]
 }
 
 # n changes of random size in one request, for churn.py: the rows stay as many as they are.

@@ -419,7 +419,7 @@ fn zx_search_all(z: Zx, from: int) -> bool {
             last = z.requests
         }
         let wait = if is.1 < len(z.ok_count) { 160000 } else { 80000 }
-        if z.requests >= 1000000 or z.requests >= 120000 and z.requests - last >= max(wait, last // 2) {
+        if z.requests >= 1000000 or z.requests >= 250000 and z.requests - last >= max(wait, last // 2) {
             return false
         }
         if now_ms() - from > 60000 { return true }

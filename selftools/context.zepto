@@ -178,9 +178,9 @@ struct Context {
             }
         }
         for x in [(q.pos, q.body) for q in p.everys] + [(q.pos, q.body) for q in p.migrates] + [(q.pos, q.body) for q in p.tests] {
-            let i = at_line.get((x.0.file, x.0.line), -1)
+            let i = at_line.get((x.0 .file, x.0 .line), -1)
             if i >= 0 {
-                self.items[i].head = self.until(self.items[i].line, x.1.pos)
+                self.items[i].head = self.until(self.items[i].line, x.1 .pos)
                 bodies.append((i, [], none, x.1))
             }
         }
@@ -201,7 +201,9 @@ struct Context {
                 it.head = cut_text(self.lines[it.file][it.line - 1], 100)
             }
             if it.head == "" { it.head = self.lines[it.file][it.line - 1] }
-            if it.whole == "" and it.kind not in ["table", "type"] and it.head != text { it.whole = text }
+            if it.whole == "" and it.kind not in ["table", "type"] and it.head != text {
+                it.whole = text
+            }
         }
         for b in bodies {
             self.body_refs(b.0, b.1, b.2, b.3)
@@ -245,7 +247,9 @@ struct Context {
                         }
                     }
                     let ns: [str] = []
-                    if len(s.use.reads) > 0 { ns.append("reads " + ", ".join(sorted_list(s.use.reads))) }
+                    if len(s.use.reads) > 0 {
+                        ns.append("reads " + ", ".join(sorted_list(s.use.reads)))
+                    }
                     if len(changed) > 0 { ns.append("changes " + ", ".join(sorted_list(changed))) }
                     if s.use.fetches { ns.append("asks other servers") }
                     it.note = "; ".join(ns)
@@ -291,7 +295,9 @@ struct Context {
                     } else {
                         let j = self.names.get(name, -1)
                         # a variable of the function may have the name of a global; then it has another place
-                        if j >= 0 and (s == none or s.pos.file == self.items[j].file and self.items[j].line <= s.pos.line <= self.items[j].end) { self.link(i, j) }
+                        if j >= 0 and (s == none or s.pos.file == self.items[j].file and self.items[j].line <= s.pos.line <= self.items[j].end) {
+                            self.link(i, j)
+                        }
                     }
                 }
                 Call(p, _, args, _) => {
@@ -338,7 +344,7 @@ struct Context {
     # weight is how useful it is to see a function whole, per token.
     fn weight(self, it: CxItem) -> int {
         let uses = it.uses + if it.kind == "route" or it.name == "main" { 2 } else { 1 }
-        return -(uses * 1000000 // (tokens100(it.whole) + 1000))
+        return - (uses * 1000000 // (tokens100(it.whole) + 1000))
     }
 
     # choose fills the budget except `spare` tokens: the focus and what is next to it; the names of tables and routes
@@ -355,7 +361,9 @@ struct Context {
         by_use.sort()
         let whole = sorted([(it.kind == "test", it.near, self.weight(it), i) for i, it in enumerate(self.items) if it.whole != ""])
         for x in by_use {
-            if x.0 == 0 and not self.take(self.items[x.2], 3, limit) { self.take(self.items[x.2], 2, limit) }
+            if x.0 == 0 and not self.take(self.items[x.2], 3, limit) {
+                self.take(self.items[x.2], 2, limit)
+            }
         }
         for x in by_use {
             if x.0 == 1 and self.items[x.2].kind in ["table", "type"] {
@@ -363,7 +371,9 @@ struct Context {
             }
         }
         for x in whole {
-            if x.1 == 1 and not x.0 { self.take(self.items[x.3], 3, self.used + (limit - self.used) * 3 // 4) }
+            if x.1 == 1 and not x.0 {
+                self.take(self.items[x.3], 3, self.used + (limit - self.used) * 3 // 4)
+            }
         }
         for part in [(["table", "route"], 2), (["type", "fn"], 4)] {
             let most = self.used + (limit - self.used) // part.1
@@ -372,7 +382,11 @@ struct Context {
             }
         }
         for again in [false, true] {
-            for kind in ["table", "route", "type", "fn", "let", "other"] + if again { ["test"] } else { [] } {
+            for kind in ["table", "route", "type", "fn", "let", "other"] + if again {
+                ["test"]
+            } else {
+                []
+            } {
                 let most = if again { limit } else { self.used + (limit - self.used) // 2 }
                 for x in by_use {
                     if self.items[x.2].kind == kind { self.take(self.items[x.2], 2, most) }
@@ -441,7 +455,9 @@ struct Context {
         let dirs: {str: [str]} = {}
         for i, f in enumerate(self.files) {
             let cut = f.name.rfind("/") + 1
-            if i not in self.paid { dirs.setdefault(f.name[:cut], []).append(f"{f.name[cut:].removesuffix(".zepto")} {len(self.lines[i])}") }
+            if i not in self.paid {
+                dirs.setdefault(f.name[:cut], []).append(f"{f.name[cut:].removesuffix(".zepto")} {len(self.lines[i])}")
+            }
         }
         if len(dirs) == 0 { return "" }
         let text = "Nothing is shown of these files (with their lines): " + "; ".join([d + ", ".join(xs) for d, xs in dirs.items()]) + ".\n"
@@ -597,7 +613,11 @@ fn context_command(a: [str]) -> int {
     let i = 1
     while i < len(a) {
         if a[i] in ["--budget", "--focus"] and i + 1 < len(a) {
-            if a[i] == "--focus" { focus = a[i + 1] } else { budget = parse_int(a[i + 1]) ?? 0 }
+            if a[i] == "--focus" {
+                focus = a[i + 1]
+            } else {
+                budget = parse_int(a[i + 1]) ?? 0
+            }
             i += 2
             continue
         }

@@ -1,0 +1,128 @@
+# expect: 7 tests pass as they are
+# expect: the program restarts before every request * 1 of 6 tests  (1 not tried
+# expect: every request comes twice (the answer got lost) * 1 of 7 tests
+# expect: a request with half of its body comes first * 1 of 7 tests
+# expect: no other server can be reached * 1 of 7 tests
+# expect: every other server answers 503 * 1 of 7 tests
+# expect: every other server answers with a page in HTML * 1 of 7 tests
+# expect: 31 January * 1 of 7 tests
+# expect: slow clients: two seconds between requests * 1 of 7 tests
+# expect: the last minute of a year * ok
+# expect: 29 February * ok
+# expect: midnight * ok
+# expect: memory is collected at every step * ok
+
+table User { name: str unique }
+
+table Order { no: str, state: str = "new" }
+
+let logins: {str: int} = {}  # mistake: a restart forgets who is logged in
+let served = 0
+
+route POST "/login" (body: {str: str}) -> {str: str} {
+    let name = body.get("name") ?? fail(400, "name is missing")
+    let u = User.find(name=name) ?? User.add(name=name)
+    let token = random_token()
+    logins[token] = u.id
+    return {"token": token}
+}
+
+route GET "/me" (req: Request) -> {str: str} {
+    let id = logins.get(req.bearer()) ?? fail(401, "log in first")
+    return {"name": User.get(id)!.name}
+}
+
+route POST "/orders" (body: {str: str}) -> {str: str} {
+    let o = Order.add(no=body.get("no") ?? fail(400, "no is missing"))
+    return {"no": o.no}
+}
+
+# mistake: a second request finds the order in another state and takes that for impossible
+route POST "/orders/{no}/pay" (no: str) -> {str: str} {
+    let next = {"new": "paid"}
+    let o = Order.find(no=no) ?? fail(404, "no such order")
+    o.state = next[o.state]
+    return {"state": o.state}
+}
+
+# mistake: every line is taken to have two cells
+route POST "/import" (req: Request) -> int {
+    let n = 0
+    for line in req.text().strip().split("\n") {
+        let cells = line.split(";")
+        n += int(cells[1])
+    }
+    return n
+}
+
+# mistake: another server always answers, and well
+route GET "/rate" () -> float {
+    let r: {str: float} = parse_json(fetch("https://rates.test/usd").body)
+    return r["usd"]
+}
+
+# mistake: the same day of the next month is not always there
+fn a_month_later(day: str) -> str {
+    let m = int(day[5:7])
+    return if m == 12 { f"{int(day[:4]) + 1}-01{day[7:]}" } else { f"{day[:5]}{m + 1:02}{day[7:]}" }
+}
+
+route GET "/due" () -> int {
+    return days_between(today(), a_month_later(today()))
+}
+
+let codes: {str: int} = {}
+
+route POST "/codes" () -> {str: str} {
+    let c = random_token(6)
+    codes[c] = now_ms()
+    return {"code": c}
+}
+
+fn valid(code: str) -> bool {
+    return code in codes and now_ms() - codes[code] < 1500
+}
+
+route GET "/codes/{code}" (code: str) -> bool {
+    served += 1
+    return valid(code)
+}
+
+test "who logged in is known" {
+    let r: {str: str} = parse_json(call("POST", "/login", body={"name": "ann"}).body)
+    let me = call("GET", "/me", token=r["token"])
+    assert me.status == 200
+}
+
+test "an order is paid" {
+    call("POST", "/orders", body={"no": "A1"})
+    assert call("POST", "/orders/A1/pay").status == 200
+    assert Order.find(no="A1")!.state == "paid"
+}
+
+test "an import counts" {
+    assert call("POST", "/import", body="a;1\nb;2\nc;3").body == "6"
+}
+
+test "the rate comes from another server" {
+    fake_fetch("https://rates.test/", Response("{\"usd\": 1.5}"))
+    assert call("GET", "/rate").body == "1.5"
+}
+
+test "something is due in a month" {
+    let r = call("GET", "/due")
+    assert r.status == 200, r.body
+}
+
+test "a code is valid for a while" {
+    codes["abc"] = now_ms()
+    assert call("GET", "/codes/abc").body == "true"
+}
+
+test "nothing special" {
+    assert call("GET", "/nothing").status == 404
+}
+
+fn main() {
+    serve(port=8080, data="data")
+}

@@ -1,8 +1,20 @@
 # A program without mistakes that the tools know: they must stay silent.
 table User { name: str(2..20) unique, password: str }
 table Session { hash: str unique, user_id: User.id cascade }
-table Poll { owner_id: User.id cascade, title: str(1..100), closes: str, votes: int }
-table Vote { poll_id: Poll.id cascade, user_id: User.id cascade, yes: bool, unique(poll_id, user_id) }
+
+table Poll {
+    owner_id: User.id cascade
+    title: str(1..100)
+    closes: str
+    votes: int
+}
+
+table Vote {
+    poll_id: Poll.id cascade
+    user_id: User.id cascade
+    yes: bool
+    unique(poll_id, user_id)
+}
 
 struct Login { name: str(2..20), password: str(6..50) }
 struct Token { token: str }
@@ -14,7 +26,9 @@ fn auth(req: Request) -> User {
     return User.get(s.user_id)!
 }
 
-fn find_poll(id: int) -> Poll { return Poll.get(id) ?? fail(404, "no such poll") }
+fn find_poll(id: int) -> Poll {
+    return Poll.get(id) ?? fail(404, "no such poll")
+}
 
 fn own(me: User, p: Poll) -> Poll {
     if p.owner_id != me.id { fail(403, "not your poll") }
@@ -28,7 +42,9 @@ route POST "/users" (body: Login) -> 201 {str: int} {
 
 route POST "/login" (body: Login) -> Token {
     let u = User.find(name=body.name)
-    if u == none or not check_password(body.password, u.password) { fail(401, "wrong name or password") }
+    if u == none or not check_password(body.password, u.password) {
+        fail(401, "wrong name or password")
+    }
     let t = random_token()
     Session.add(hash=sha256(t), user_id=u.id)
     return Token(t)

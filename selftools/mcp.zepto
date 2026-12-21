@@ -1,9 +1,9 @@
 # zepto mcp [FOLDER]: the commands of Zepto as tools for agents, by the Model Context Protocol (JSON-RPC, one
 # message per line on stdin and stdout). Zepto cannot read its input line by line while a program runs, nor start
 # one, so selftools/mcp.sh does these two things and nothing else; it calls this file for every step:
-#   zc mcp take DIR            reads DIR/in, the next piece of the input; prints "answer N" or "job N" for its messages
-#   zc mcp job DIR N           does tool call N: writes its answer, or the program to run and what it gets
-#   zc mcp end DIR N STATUS [WHY]   writes the answer of a call whose program has ended, or that could not be done
+# zc mcp take DIR            reads DIR/in, the next piece of the input; prints "answer N" or "job N" for its messages
+# zc mcp job DIR N           does tool call N: writes its answer, or the program to run and what it gets
+# zc mcp end DIR N STATUS [WHY]   writes the answer of a call whose program has ended, or that could not be done
 # An answer is the file DIR/N.out. Each message is served by itself, as the version of 2026-07-28 wants it; the
 # older versions, which begin with `initialize`, are served too.
 
@@ -196,14 +196,18 @@ struct Mcp {
                 JInt(_) | JStr(_) => true
                 _ => false
             }
-            if not known { return mcp_error(none, -32600, "Invalid request: `id` is a number or a string") }
+            if not known {
+                return mcp_error(none, -32600, "Invalid request: `id` is a number or a string")
+            }
         }
         let method = mcp_str(mcp_get(m, "method"))
         if method == none {
             if mcp_get(m, "result") != none or mcp_get(m, "error") != none { return "" }  # an answer: nothing was asked
             return mcp_error(id, -32600, "Invalid request: there is no `method`")
         }
-        if mcp_str(mcp_get(m, "jsonrpc")) != "2.0" { return mcp_error(id, -32600, "Invalid request: `jsonrpc` must be \"2.0\"") }
+        if mcp_str(mcp_get(m, "jsonrpc")) != "2.0" {
+            return mcp_error(id, -32600, "Invalid request: `jsonrpc` must be \"2.0\"")
+        }
         let params = mcp_get(m, "params") ?? JMap({})
         if id == none {
             if method == "notifications/cancelled" { self.cancel(mcp_get(params, "requestId")) }
@@ -224,7 +228,9 @@ struct Mcp {
         if method == "ping" { return mcp_line(id, JMap({})) }
         if method == "initialize" {
             let v = mcp_str(mcp_get(params, "protocolVersion"))
-            if v == none { return mcp_error(id, -32602, "Invalid params: `protocolVersion` is missing") }
+            if v == none {
+                return mcp_error(id, -32602, "Invalid params: `protocolVersion` is missing")
+            }
             self.state.ready = true
             return mcp_line(id, JMap({
                 "protocolVersion": JStr(if v! in mcp_versions[1:] { v! } else { mcp_versions[1] }),
@@ -243,7 +249,9 @@ struct Mcp {
                 JMap(_) => true
                 _ => false
             }
-            if not can { return mcp_error(id, -32602, "Invalid params: `_meta` needs `io.modelcontextprotocol/clientCapabilities`, an object") }
+            if not can {
+                return mcp_error(id, -32602, "Invalid params: `_meta` needs `io.modelcontextprotocol/clientCapabilities`, an object")
+            }
         }
         let known = method in ["server/discover", "tools/list", "tools/call"]
         if known and not modern and (method == "server/discover" or not self.state.ready) {
@@ -271,7 +279,9 @@ struct Mcp {
     # call checks the arguments of a tool call and puts it in line.
     fn call(self, id: Json, modern: bool, params: Json) -> str {
         let name = mcp_str(mcp_get(params, "name"))
-        if name == none { return mcp_error(id, -32602, "Invalid params for tools/call: `name` must be a string") }
+        if name == none {
+            return mcp_error(id, -32602, "Invalid params for tools/call: `name` must be a string")
+        }
         let tool: McpTool? = none
         for t in mcp_tools {
             if t.name == name { tool = t }
@@ -283,7 +293,9 @@ struct Mcp {
             JMap(m) => mcp_arguments(call, tool!, m)
             _ => "-"
         }
-        if bad == "-" { return mcp_error(id, -32602, "Invalid params for tools/call: `arguments` must be an object") }
+        if bad == "-" {
+            return mcp_error(id, -32602, "Invalid params for tools/call: `arguments` must be an object")
+        }
         if bad != "" { return mcp_line(id, mcp_text(modern, bad, true)) }
         let files = list_dir(self.dir)
         let stopped = {f.removesuffix(".stop") + ".req": true for f in files if f.endswith(".stop")}
@@ -324,7 +336,9 @@ fn mcp_arguments(call: McpCall, t: McpTool, m: {str: Json}) -> str {
     }
     for k, v in m.items() {
         let type = types.get(k)
-        if type == none { return f"`{t.name}` has no argument `{cut_text(k, 60)}`; it takes {", ".join(types.keys())}" }
+        if type == none {
+            return f"`{t.name}` has no argument `{cut_text(k, 60)}`; it takes {", ".join(types.keys())}"
+        }
         let wrong = false
         match v {
             JNull => {}  # as if it was left out
@@ -345,7 +359,9 @@ fn mcp_arguments(call: McpCall, t: McpTool, m: {str: Json}) -> str {
             }
             JInt(n) => {
                 if k == "timeout" {
-                    if not 1 <= n <= mcp_most_seconds { return f"`timeout` is in seconds, 1 to {mcp_most_seconds}" }
+                    if not 1 <= n <= mcp_most_seconds {
+                        return f"`timeout` is in seconds, 1 to {mcp_most_seconds}"
+                    }
                     call.timeout = n
                 } elif k == "budget" {
                     if not 300 <= n <= 100000 { return "`budget` is in tokens, 300 to 100000" }
@@ -362,13 +378,17 @@ fn mcp_arguments(call: McpCall, t: McpTool, m: {str: Json}) -> str {
                 for x in xs {
                     let s = mcp_str(x)
                     if s == none { return "`args` is a list of strings" }
-                    if "\n" in s! or "\0" in s! { return "an argument of a program may not hold a line break here; send long texts by `stdin`" }
+                    if "\n" in s! or "\0" in s! {
+                        return "an argument of a program may not hold a line break here; send long texts by `stdin`"
+                    }
                     call.args.append(s!)
                 }
             }
             _ => { wrong = true }
         }
-        if wrong { return f"`{k}` must be {if type == "array" { "a list of strings" } elif type == "integer" { "a whole number" } else { "a string" }}" }
+        if wrong {
+            return f"`{k}` must be {if type == "array" { "a list of strings" } elif type == "integer" { "a whole number" } else { "a string" }}"
+        }
     }
     if "\n" in call.filter { return "no test has a line break in its name" }
     return ""
@@ -422,7 +442,7 @@ fn mcp_job(at: str, path: str) {
             say("the program has no routes: there is nothing to explore", true)
             return
         }
-        let code = build_explorer(path, out, host_target(), rt_path, "")
+        let code = build_with_harness("explore", path, out, host_target(), rt_path, "")
         if code != 0 { exit(code) }
         call.args = ["--requests", str(call.requests)]
     } else {
@@ -455,7 +475,9 @@ fn mcp_fmt(files: [Source], base: str, shown: str) -> (str, bool) {
         }
         if len(errs) == 0 {
             let new = format_source(f.text)
-            if format_source(new) != new { return (f"internal error: formatting {shown}{f.name} is not stable; no file was changed", true) }
+            if format_source(new) != new {
+                return (f"internal error: formatting {shown}{f.name} is not stable; no file was changed", true)
+            }
             news.append(new)
         }
     }
@@ -467,7 +489,9 @@ fn mcp_fmt(files: [Source], base: str, shown: str) -> (str, bool) {
             done.append(shown + f.name)
         }
     }
-    if len(done) == 0 { return (f"in the standard style already ({if len(files) == 1 { "1 file" } else { f"{len(files)} files" }})", false) }
+    if len(done) == 0 {
+        return (f"in the standard style already ({if len(files) == 1 { "1 file" } else { f"{len(files)} files" }})", false)
+    }
     return ("rewritten: " + ", ".join(done[:20]) + if len(done) > 20 { f" and {len(done) - 20} more" } else { "" }, false)
 }
 
@@ -485,7 +509,9 @@ fn mcp_errors(d: Diags, files: [Source], shown: str) -> str {
                 out.append("  | " + cut_text(ls[r.pos.line - 1].strip(), 120))
             }
         }
-        if r.also != "" { out.append(f"  {r.also} {shown}{files[r.also_pos.file].name}:{r.also_pos.line}:{r.also_pos.col}") }
+        if r.also != "" {
+            out.append(f"  {r.also} {shown}{files[r.also_pos.file].name}:{r.also_pos.line}:{r.also_pos.col}")
+        }
         if r.help != "" { out.append("  help: " + r.help) }
     }
     if len(rs) > 10 { out.append(f"... and {len(rs) - 10} more") }
@@ -526,7 +552,9 @@ fn mcp_end(at: str, status: int, why: str) {
     let head = f"exit {status}"
     if why == "time" {
         head = f"stopped after {call.timeout} s, the limit (`timeout` sets it); output that the program had not written yet is lost"
-        if call.tool == "run" and call.service { head = f"stopped after {call.timeout} s: a service runs until it is stopped; try its routes with `test`" }
+        if call.tool == "run" and call.service {
+            head = f"stopped after {call.timeout} s: a service runs until it is stopped; try its routes with `test`"
+        }
     } elif why == "memory" {
         head = "stopped: it used more than 1,280 MB of memory"
     } elif status == 153 {
@@ -541,7 +569,9 @@ fn mcp_end(at: str, status: int, why: str) {
     }
     let parts = if head == "" { [] } else { [head] }
     if out.strip() != "" { parts.append(mcp_cut(out, at + ".stdout.txt").rstrip("\n")) }
-    if err.strip() != "" { parts.append("stderr:\n" + mcp_cut(err, at + ".stderr.txt").rstrip("\n")) }
+    if err.strip() != "" {
+        parts.append("stderr:\n" + mcp_cut(err, at + ".stderr.txt").rstrip("\n"))
+    }
     say("\n".join(parts), why != "" or status > 128)
 }
 

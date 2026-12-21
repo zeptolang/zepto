@@ -9,11 +9,17 @@ struct NewEvent { title: str(1..20) }
 struct NewTable { label: str(1..20), seats: int(1..5) }
 struct Name { name: str(1..20) }
 
-fn find_event(id: int) -> Event { return Event.get(id) ?? fail(404, "no such event") }
+fn find_event(id: int) -> Event {
+    return Event.get(id) ?? fail(404, "no such event")
+}
 
-fn find_booking(id: int) -> Booking { return Booking.get(id) ?? fail(404, "no such booking") }
+fn find_booking(id: int) -> Booking {
+    return Booking.get(id) ?? fail(404, "no such booking")
+}
 
-fn find_table(id: int) -> Table { return Table.get(id) ?? fail(404, "no such table") }
+fn find_table(id: int) -> Table {
+    return Table.get(id) ?? fail(404, "no such table")
+}
 
 route POST "/events" (body: NewEvent) -> 201 Event {
     return Event.add(title=body.title, booked=0)

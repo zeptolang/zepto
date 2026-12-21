@@ -1,0 +1,288 @@
+# zepto spec: without a path the language sheet (SPEC.md of this version); with a path what a service offers:
+# its routes with input, answer, login and errors, the types they use, and the tables. The order does not depend
+# on the order of the source, so two descriptions can be compared line by line. --json gives the same as data.
+
+struct SpecParam { name: str, from: str, type: str, default: str? = none }
+struct SpecError { status: int, message: str }
+
+struct SpecRoute {
+    method: str
+    path: str
+    at: str
+    input: [SpecParam]
+    status: int
+    answer: str
+    login: [str]
+    checks: [str]
+    errors: [SpecError]
+    reads: [str]
+    changes: [str]
+    fetches: bool
+}
+
+struct SpecType { name: str, is: str }
+
+struct SpecColumn {
+    name: str
+    type: str
+    unique: bool
+    refers: str
+    cascade: bool
+    default: str? = none
+}
+
+struct SpecTable { name: str, columns: [SpecColumn], unique: [[str]] }
+
+struct ServiceSpec {
+    spec: int
+    routes: [SpecRoute]
+    types: [SpecType]
+    tables: [SpecTable]
+    every: [str]
+}
+
+# te_text writes a type as the source does, with its rules in the standard form.
+fn te_text(te: TypeExpr) -> str {
+    return match te {
+        NameT(_, n) => n
+        GenT(_, kind, args) => {
+            let xs = [te_text(a) for a in args]
+            match kind {
+                "list" => "[" + xs[0] + "]"
+                "set" => "{" + xs[0] + "}"
+                "map" => "{" + xs[0] + ": " + xs[1] + "}"
+                "opt" => xs[0] + "?"
+                _ => "(" + ", ".join(xs) + ")"
+            }
+        }
+        FnT(_, ps, r) => "fn(" + ", ".join([te_text(p) for p in ps]) + ")" + if r != none {
+            " -> " + te_text(r!)
+        } else {
+            ""
+        }
+        RuleT(_, base, lo, hi, pattern, format, values) => {
+            let inner: [str] = []
+            if len(values) > 0 { inner.append(" | ".join([json_text(v) for v in values])) }
+            if format != "" { inner.append(format) }
+            if lo != "" or hi != "" { inner.append(lo + ".." + hi) }
+            if pattern != "" { inner.append(json_text(pattern)) }
+            te_text(base) + "(" + ", ".join(inner) + ")"
+        }
+        PartialT(_, of) => "partial " + te_text(of)
+    }
+}
+
+# type_names_in collects the names in a type.
+fn type_names_in(te: TypeExpr, out: [str]) {
+    match te {
+        NameT(_, n) => out.append(n)
+        GenT(_, _, args) => {
+            for a in args {
+                type_names_in(a, out)
+            }
+        }
+        RuleT(_, base, _, _, _, _, _) => type_names_in(base, out)
+        PartialT(_, of) => type_names_in(of, out)
+        _ => {}
+    }
+}
+
+# col_type is the type of a field or column as it is written: `User.id` for a column that refers to a table.
+fn col_type(f: Param) -> str {
+    if f.ref != "" { return f.ref + ".id" + if prune(f.t!).k == KOpt { "?" } else { "" } }
+    return if f.te == none { f.t!.str() } else { te_text(f.te!) }
+}
+
+# default_of is the default value of a field as text; `T?` has `none` by itself, which is not repeated.
+fn default_of(f: Param) -> str? {
+    if f.def == none or is_none(f.def!) { return none }
+    return short_expr(f.def!)
+}
+
+fn field_text(f: Param) -> str {
+    let d = default_of(f)
+    return f.name + ": " + col_type(f) + if d != none { " = " + d } else { "" }
+}
+
+fn sorted_list(xs: {str}) -> [str] {
+    return sorted(list(xs))
+}
+
+fn service_spec(c: Checker, files: [Source]) -> ServiceSpec {
+    let out = ServiceSpec(1, [], [], [], [])
+    let want: [str] = []
+    let order = {"GET": 0, "POST": 1, "PUT": 2, "PATCH": 3, "DELETE": 4}
+    for s in sorted(service_routes(c), key=s => (s.r.path, order.get(s.r.method, 9))) {
+        let r = s.r
+        let input: [SpecParam] = []
+        let checks: [str] = []
+        for i, p in enumerate(r.params) {
+            let from = s.binds[i]
+            if from == "req" { continue }
+            if from == "call" {
+                if p.call_fn != none { checks.append(p.call_fn!.name) }
+                for a in p.fills {  # a part of the path that only the function reads
+                    if a.kind == "path" and not any([x.name == a.p.name for x in input]) {
+                        input.append(SpecParam(a.p.name, "path", if a.p.te == none { a.p.t!.str() } else { te_text(a.p.te!) }))
+                    }
+                }
+                continue
+            }
+            if p.te != none { type_names_in(p.te!, want) }
+            let d: str? = none
+            if p.def != none and from == "query" { d = short_expr(p.def!) }
+            input.append(SpecParam(p.name, {"body": "body", "field": "field", "path": "path", "upload": "file"}.get(from, "query"), if p.te == none { p.t!.str() } else { te_text(p.te!) }, d))
+        }
+        let answer = if r.events { "Events" } elif r.ret == none { "" } else { te_text(r.ret!) }
+        if r.ret != none { type_names_in(r.ret!, want) }
+        let status = if r.status != 0 { r.status } elif r.ret == none { 204 } else { 200 }
+        let login: [str] = []
+        if s.use.bearer { login.append("bearer token") }
+        for n in s.use.cookies {
+            login.append("cookie " + n)
+        }
+        for n in s.use.headers {
+            login.append("header " + n)
+        }
+        let changed: {str} = set()
+        for ts in [s.use.adds, s.use.changes, s.use.deletes] {
+            for t in ts {
+                changed.add(t)
+            }
+        }
+        let errors = [SpecError(q.0, q.1) for q in sorted(s.use.fails)]
+        out.routes.append(SpecRoute(r.method, r.path, f"{files[r.pos.file].name}:{r.pos.line}", input, status, answer, login, checks, errors, sorted_list(s.use.reads), sorted_list(changed), s.use.fetches))
+    }
+    # the types that routes and tables name, and those that these name
+    let tables = [s for s in c.prog.structs if s.table]
+    for t in tables {
+        for f in t.fields {
+            if f.te != none { type_names_in(f.te!, want) }
+        }
+    }
+    let done: {str: str} = {}
+    let i = 0
+    while i < len(want) {
+        let n = want[i]
+        i += 1
+        if n in done { continue }
+        for s in c.prog.structs {
+            if s.name == n and not s.table and s.pos.line > 0 {
+                done[n] = "{ " + ", ".join([field_text(f) for f in s.fields]) + " }"
+                for f in s.fields {
+                    if f.te != none { type_names_in(f.te!, want) }
+                }
+            }
+        }
+        for e in c.prog.enums {
+            if e.name == n and not e.builtin {
+                let vs: [str] = []
+                for v in e.variants {
+                    vs.append(v.name + if len(v.fields) > 0 { "(" + ", ".join([field_text(f) for f in v.fields]) + ")" } else { "" })
+                    for f in v.fields {
+                        if f.te != none { type_names_in(f.te!, want) }
+                    }
+                }
+                done[n] = " | ".join(vs)
+            }
+        }
+        for a in c.prog.types {
+            if a.name == n {
+                done[n] = te_text(a.te)
+                type_names_in(a.te, want)
+            }
+        }
+    }
+    out.types = [SpecType(n, done[n]) for n in sorted(done.keys())]
+    for t in sorted(tables, key=s => s.name) {
+        let cols: [SpecColumn] = []
+        for f in t.fields {
+            if f.name == "id" { continue }
+            cols.append(SpecColumn(f.name, col_type(f), f.unique, f.ref, f.cascade, default_of(f)))
+        }
+        out.tables.append(SpecTable(t.name, cols, [[x.0 for x in u.cols] for u in t.uniques]))
+    }
+    out.every = [short_expr(e.x) for e in c.prog.everys]
+    return out
+}
+
+# spec_text is the short form for people and models: the syntax of the language where it has one.
+fn spec_text(s: ServiceSpec, name: str) -> str {
+    let out = [f"# {name}: {len(s.routes)} routes, {len(s.tables)} tables. Input that does not fit its type or rule is answered with 400.\n"]
+    for r in s.routes {
+        let ps = [f"{p.name}: {p.type}" + if p.from == "field" { " = body" } elif p.from == "file" { "" } elif p.default != none { " = " + p.default! } else { "" } for p in r.input]
+        let ans = if r.answer == "" {
+            str(r.status)
+        } elif r.status == 200 {
+            r.answer
+        } else {
+            f"{r.status} {r.answer}"
+        }
+        out.append(f"\n{r.method} {r.path} ({", ".join(ps)}) -> {ans}\n")
+        if len(r.login) > 0 { out.append(f"    reads: {", ".join(r.login)}\n") }
+        if len(r.errors) > 0 {
+            out.append(f"    errors: {"; ".join([f"{e.status} {e.message}" for e in r.errors])}\n")
+        }
+        if len(r.changes) > 0 { out.append(f"    changes: {", ".join(r.changes)}\n") }
+        if r.fetches { out.append("    asks other servers\n") }
+    }
+    if len(s.types) > 0 { out.append("\n") }
+    for t in s.types {
+        out.append(f"{t.name} = {t.is}\n")
+    }
+    if len(s.tables) > 0 { out.append("\n") }
+    for t in s.tables {
+        let cs: [str] = []
+        for q in t.columns {
+            cs.append(f"{q.name}: {q.type}{if q.unique { " unique" } else { "" }}{if q.cascade { " cascade" } else { "" }}{if q.default != none { " = " + q.default! } else { "" }}")
+        }
+        for u in t.unique {
+            cs.append(f"unique({", ".join(u)})")
+        }
+        out.append(f"table {t.name} {{ {", ".join(cs)} }}\n")
+    }
+    for e in s.every {
+        out.append(f"every {e} seconds: work of its own\n")
+    }
+    return "".join(out)
+}
+
+# checked_program reads and checks a program for a tool, and ends with its errors if it has any.
+fn checked_program(path: str) -> (Checker, [Source], bool) {
+    let files, dir = load_files(path)
+    let hint = if dir { (name: str) => "" } else { elsewhere(path) }
+    let c, d = check_sources(files, dir, hint)
+    if c == none or len(d.list) > 0 {
+        eprint(d.render(files), end="")
+        exit(1)
+    }
+    return (c!, files, dir)
+}
+
+fn spec_command(a: [str]) -> int {
+    let path = ""
+    let as_json = false
+    for x in a[1:] {
+        if x == "--json" {
+            as_json = true
+        } elif x.startswith("-") or path != "" {
+            eprint("usage: zepto spec [--json] [PATH]   without PATH: the language in one sheet; with PATH: what the service offers")
+            return 2
+        } else {
+            path = x
+        }
+    }
+    if path == "" {
+        print(language_sheet, end="")
+        return 0
+    }
+    let c, files, dir = checked_program(path)
+    let s = service_spec(c, files)
+    if as_json {
+        print(to_json(s, indent=1))
+    } else {
+        let name = go_base(go_clean(path)).removesuffix(".zepto")
+        print(spec_text(s, if name in [".", "src"] { "service" } else { name }), end="")
+    }
+    return 0
+}

@@ -1,0 +1,244 @@
+# What a checked program is as a service, for the tools (spec.zepto, explore.zepto): its routes with what
+# each reads from a request, how it can fail and which tables it touches, and the types and tables.
+
+# SvcUse is what a route, with everything it calls, does.
+struct SvcUse {
+    bearer: bool = false
+    cookies: [str] = []
+    headers: [str] = []
+    raw_body: bool = false  # req.text()
+    fails: [(int, str)] = []  # fail(status, message), in the order of the code
+    answers: [int] = []  # the status of Response(...) where it is written as a number
+    reads: {str} = set()  # tables
+    adds: {str} = set()
+    changes: {str} = set()
+    deletes: {str} = set()
+    fetches: bool = false
+    clock: bool = false  # now(), now_ms(), today()
+}
+
+struct SvcRoute { r: RouteDecl, binds: [str], use: SvcUse }
+
+fn call_name(e: Expr) -> str {
+    return match e {
+        Call(_, Ident(_, n), _, _) => n
+        _ => ""
+    }
+}
+
+fn int_lit(e: Expr) -> int? {
+    return match e {
+        IntLit(_, v) => if v < 1000000000 { int(v) } else { none }
+        _ => none
+    }
+}
+
+# text_of is what a message looks like: the text, with {...} where a value is put in.
+fn text_of(e: Expr) -> str {
+    return match e {
+        StrLit(_, v) => v
+        FStr(_, _, parts) => "".join([if q.x == none { q.lit } else { "{" + short_expr(q.x!) + "}" } for q in parts])
+        _ => "..."
+    }
+}
+
+# short_expr writes simple expressions as they stand in the source, and "..." for others.
+fn short_expr(e: Expr) -> str {
+    return match e {
+        IntLit(_, v) => str(v)
+        FloatLit(_, t) => t
+        StrLit(_, v) => json_text(v)
+        BoolLit(_, v) => if v { "true" } else { "false" }
+        NoneLit(_) => "none"
+        Ident(_, n) => n
+        Unary(_, op, x) => op + short_expr(x)
+        Field(_, x, n, _) => short_expr(x) + "." + n
+        ListLit(_, xs) => "[" + ", ".join([short_expr(x) for x in xs]) + "]"
+        MapLit(_, ks, _) => if len(ks) == 0 { "{}" } else { "{...}" }
+        Call(_, f, xs, named) => short_expr(f) + if len(xs) + len(named) == 0 {
+            "()"
+        } else {
+            "(...)"
+        }
+        _ => "..."
+    }
+}
+
+fn add_new(xs: [str], x: str) {
+    if x not in xs { xs.append(x) }
+}
+
+# table_name_of is the table whose rows the expression gives (also T?), or "".
+fn table_name_of(c: Checker, e: Expr) -> str {
+    let t0 = c.types_at.get(expr_key(e))
+    if t0 == none { return "" }
+    let t = prune(t0)
+    if t.k == KOpt { t = prune(t.args[0]) }
+    return if t.k == KStruct and t.sdecl!.table { t.sdecl!.name } else { "" }
+}
+
+# visit_code calls f for every expression and g for every statement of the function and of all it calls.
+fn visit_code(c: Checker, start: FnDecl, f: fn(Expr), g: fn(Stmt)) {
+    let seen: {str} = set()
+    fn visit(d: FnDecl) {
+        let k = fn_key(d)
+        if k in seen { return }
+        seen.add(k)
+        let w = Walk((s: Stmt) => {
+            g(s)
+            return true
+        }, (e: Expr) => {
+            f(e)
+            match e {
+                Ident(p, name) => {
+                    let s = c.ident_syms.get(pos_key(p))
+                    if s != none and s.name == name and s.decl != none { visit(s.decl!) }
+                }
+                Call(p, _, args, _) => {
+                    let info = c.calls.get(call_key(p, len(args)))
+                    if info != none and info.method != none { visit(info.method!) }
+                }
+                _ => {}
+            }
+            return true
+        })
+        w.fn_decl(d)
+    }
+    visit(start)
+}
+
+fn is_table(c: Checker, name: str) -> bool {
+    let t = c.types.get(name)
+    return t != none and prune(t).k == KStruct and prune(t).sdecl!.table
+}
+
+# root_table follows row.a.b[0] to the row: the name of its table, or "".
+fn root_table(c: Checker, e: Expr) -> str {
+    let n = table_name_of(c, e)
+    if n != "" { return n }
+    return match e {
+        Field(_, x, _, _) => root_table(c, x)
+        Index(_, x, _) => root_table(c, x)
+        _ => ""
+    }
+}
+
+fn use_of(c: Checker, fns: [FnDecl]) -> SvcUse {
+    let u = SvcUse()
+    let on_expr = (e: Expr) => {
+        match e {
+            Ident(p, name) => {
+                if c.ident_syms.get(pos_key(p)) == none and is_table(c, name) { u.reads.add(name) }
+            }
+            Call(p, Ident(ip, name), args, named) => {
+                if c.ident_syms.get(pos_key(ip)) == none {
+                    if name == "fail" and len(args) == 2 {
+                        let s = int_lit(args[0])
+                        if s != none and (s, text_of(args[1])) not in u.fails {
+                            u.fails.append((s, text_of(args[1])))
+                        }
+                    } elif name == "Response" or name == "redirect" {
+                        let s = named_x(named, "status")
+                        let v = if s != none {
+                            int_lit(s)
+                        } elif len(args) > 1 {
+                            int_lit(args[1])
+                        } elif name == "redirect" {
+                            302
+                        } else {
+                            200
+                        }
+                        if v != none and v not in u.answers { u.answers.append(v) }
+                    } elif name == "now" or name == "now_ms" or name == "today" {
+                        u.clock = true
+                    } elif name == "__fetch" {
+                        u.fetches = true
+                    }
+                }
+            }
+            Call(p, Field(_, x, name, _), args, named) => {
+                let t = match x {
+                    Ident(ip, n) => if c.ident_syms.get(pos_key(ip)) == none and is_table(c, n) {
+                        n
+                    } else {
+                        ""
+                    }
+                    _ => ""
+                }
+                if t != "" {
+                    if name == "add" { u.adds.add(t) }
+                } elif name == "delete" and len(args) == 0 and table_name_of(c, x) != "" {
+                    u.deletes.add(table_name_of(c, x))
+                } elif name == "apply" and len(args) == 1 and table_name_of(c, args[0]) != "" {
+                    u.changes.add(table_name_of(c, args[0]))
+                } elif c.in_row_calls.get(expr_key(e), false) and root_table(c, x) != "" {
+                    u.changes.add(root_table(c, x))
+                } elif is_request(c, x) {
+                    if name == "bearer" { u.bearer = true }
+                    if name == "text" { u.raw_body = true }
+                    if (name == "header" or name == "cookie") and len(args) == 1 {
+                        let n = match args[0] {
+                            StrLit(_, v) => v
+                            _ => ""
+                        }
+                        if n != "" {
+                            if name == "header" and n.lower() != "authorization" {
+                                add_new(u.headers, n)
+                            } elif name == "header" {
+                                u.bearer = true
+                            } else {
+                                add_new(u.cookies, n)
+                            }
+                        }
+                    }
+                }
+            }
+            Field(_, x, name, _) => { if name == "body" and is_request(c, x) { u.raw_body = true } }
+            _ => {}
+        }
+    }
+    let on_stmt = (s: Stmt) => {
+        match s {
+            AssignS(_, targets, _, _) => {
+                for t in targets {
+                    match t {
+                        Field(_, _, _, _) | Index(_, _, _) => {
+                            let n = root_table(c, t)
+                            if n != "" { u.changes.add(n) }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    for f in fns {
+        visit_code(c, f, on_expr, on_stmt)
+    }
+    for ts in [u.adds, u.changes, u.deletes] {
+        for t in ts {
+            u.reads.discard(t)
+        }
+    }
+    return u
+}
+
+fn is_request(c: Checker, x: Expr) -> bool {
+    let t = c.types_at.get(expr_key(x))
+    return t != none and prune(t).k == KStruct and prune(t).sdecl!.name == "Request" and prune(t).sdecl!.pos.line == 0
+}
+
+# service_routes lists the routes by path and method, with what they do.
+fn service_routes(c: Checker) -> [SvcRoute] {
+    let out: [SvcRoute] = []
+    for r in c.prog.routes {
+        let fns: [FnDecl] = []
+        for q in r.params {
+            if q.call_fn != none { fns.append(q.call_fn!) }
+        }
+        fns.append(c.route_fns[pos_key(r.pos)])
+        out.append(SvcRoute(r, c.route_binds.get(pos_key(r.pos), []), use_of(c, fns)))
+    }
+    return out
+}

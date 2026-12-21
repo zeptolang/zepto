@@ -1,0 +1,3 @@
+fn explore_command(a: [str]) -> int {
+    return len(explore_harness)
+}

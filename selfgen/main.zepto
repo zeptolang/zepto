@@ -7,6 +7,7 @@
 # zc link IR -o OUT [--rt RUNTIME] [--tls TLS]                                             the executable of a text of a module (selfnative)
 # zc build --release PATH -o OUT.ll | zc lltable DSYM OUT | zc lltable -code PROGRAM       the release build (selfll/, native/release_test/ll.sh)
 # zc check|typed|tokens|ast|fmt ...                                                        the commands of self/
+# zc spec|explore ... | zc test --hostile ...                                              the tools of selftools/
 # zc backup DATA DEST | zc repair DATA                                                     copy or repair a service's tables.jsonl
 # RUNTIME is native/rt/rt_arm64.elf (or ZEPTO_RT); TLS defaults to ZEPTO_TLS or tls_arm64.elf next to RUNTIME;
 # the target is ZEPTO_TARGET or the system it runs on.
@@ -42,6 +43,7 @@ fn main() {
     }
     if cmd == "backup" or cmd == "repair" { exit(data_command(a)) }
     if cmd == "lltable" { exit(ll_table_main(a)) }  # selfll/lltable.zepto
+    if is_tool(a) { exit(tools_command(a)) }  # selftools/main.zepto: spec, explore, test --hostile
     if cmd != "build" and cmd != "test" and cmd != "emit-ir" and cmd != "link" { zc_usage() }
     let path = ""
     let out = ""

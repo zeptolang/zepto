@@ -287,4 +287,5 @@ if __name__ == '__main__':
     print(f'{system}: {n} modules from {seed}: {len(bad)} differ; exit status 0: {out.count(0)}, 1: {out.count(1)}')
     for b in bad[:6]: print(b)
     if again: print('repeated once because the emulator fell over (signal 11, no output):', *sorted(again))
+    if len(again) > max(3, n * .03): bad.append('crashes'); print('the emulator fails in 0.5% of the runs: this is too often for it')
     print('IRRAND OK' if not bad else 'IRRAND FAILED'); sys.exit(bool(bad))

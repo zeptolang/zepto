@@ -6,7 +6,7 @@ usage: [TARGETS=darwin,linux] [REL=1 RT=DIR [LL=another ll.sh]] [JOBS=6] same.py
 Every program runs with its .in (a FILE.zepto also with FILE-*.in) or nothing; models with up to INPUTS (6) inputs.
 On the Mac a program that takes more than GB (3) gigabytes is stopped by wt/bin/memcap and counts as `too slow`, as after SLOW (20) seconds. A long run
 at low priority: `memcap -g 6 taskpolicy -c background env GB=0 SLOW=120 same.py ...`, for a memcap per program starts too slowly there.
-Exit status 1 on any difference, and when a program was too slow to be compared."""
+Exit status 1 on any difference, when a program was too slow to be compared, and when nothing was."""
 import base64, glob, json, os, re, subprocess, sys, threading, time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -89,7 +89,7 @@ def run(prog, inp, linux, emulated):
     cwd = prog + '.cwd'
     os.makedirs(cwd, exist_ok=True)
     r = execute(prog, inp, cwd, SLOW * (4 if emulated else 1), linux)
-    if r and r[2] == -11 and not r[1] and linux and emulated:  # the emulator itself fell over: once more
+    if r and r[2] == -11 and not r[0] and not r[1] and linux and emulated:  # the emulator itself fell over: once more
         again[prog] += 1
         r = execute(prog, inp, cwd, SLOW * 4, linux)
     if r is None: return None
@@ -149,6 +149,8 @@ for s in targets:
         bad += r[1] not in ('same', 'refused', 'too slow')
 if again: print('runs repeated because the emulator fell over:', sum(again.values()))
 slow = sum(r[1] == 'too slow' for _, rs in results for r in rs)
-print(f'SAME86 FAILED: {bad}' if bad else f'SAME86 INCOMPLETE: {slow} programs not compared' if slow else 'SAME86 OK', f'{time.time() - t:.0f} s, load {os.getloadavg()[0]:.1f}')
+runs = sum(r[3] for _, rs in results for r in rs)
+if sum(again.values()) > max(3, runs * .03): bad += 1; print('the emulator fails in 0.5% of the runs: this is too often for it')
+print(f'SAME86 FAILED: {bad}' if bad else f'SAME86 INCOMPLETE: {slow} programs not compared' if slow else 'SAME86 INCOMPLETE: nothing compared' if not runs else 'SAME86 OK', f'{time.time() - t:.0f} s, load {os.getloadavg()[0]:.1f}')
 if runner: runner.stdin.close(); runner.wait()
-sys.exit(bad != 0 or slow != 0)
+sys.exit(bad != 0 or slow != 0 or not runs)

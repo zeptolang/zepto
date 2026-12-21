@@ -3,7 +3,7 @@ answers compared byte for byte (Date aside): requests cut at every byte, pipelin
 places, bodies and heads around 4 KB, 64 KB, 256 KB and max_body with Content-Length and chunked, Expect,
 HTTP/1.0 keep-alive, HEAD, malformed heads, routes that wait while more requests come, clients that vanish.
 
-    python3 tests/verify-web/webab.py BEFORE AFTER [--seed N] [--n N] [--only NAME]
+    python3 tests/verify-web/webab.py BEFORE AFTER [--seed N] [--n N] [--only NAME] [--rt RT_OF_AFTER.elf (Linux)]
 
 Ends with WEBAB OK or WEBAB FAILED."""
 import asyncio, hashlib, os, random, re, resource, shutil, signal, socket, subprocess, sys, tempfile, time, zlib
@@ -192,10 +192,27 @@ def cases(r, n, only):
             yield "size", [H(b"POST", b"/echo?q=" + b"q" * z, b"b" * 70000)[:z], H(b"POST", b"/echo?q=" + b"q" * z, b"b" * 70000)[z:] + END], [0.01], "read", []
     if want("over"):
         for k in range(24): yield "over", [H(b"POST", b"/over", b"o" * 1000) + H(b"POST", b"/deep/20000", b"d" * (k * 500)) + small(r) + END], [], "read", []
+    if want("queue"):  # answers behind a row that goes to the disk hold their arenas until it is there: more than there are
+        for k in range(n // 10):
+            m = r.choice([5, 63, 64, 65, 90, 150])
+            bodies = [b"%d:" % j + bytes([r.randrange(97, 123)]) * r.choice([1, 50, 3000]) for j in range(m)]
+            raw = b"".join((H(b"POST", b"/keep", b) if j % r.choice([1, 40, 200]) == 0 else H(b"POST", b"/echo?q=%d" % j, b)) for j, b in enumerate(bodies))
+            i = r.randrange(len(raw)); yield "queue", [raw[:i], raw[i:] + END], [r.choice([0, 0.002])], "read", []
+            yield "queue", [raw[:i]], [], r.choice(["rst", "fin"]), []
     if want("gone"):
         for _ in range(n // 2):
             raw = r.choice([H(b"POST", b"/fetch", b"f" * r.choice([5, 90000])), H(b"PUT", b"/sha", b"s" * r.choice([5, 200000, 500000]), chunk=r.choice([0, 7000])), H(b"GET", b"/ev?n=20"), H(b"POST", b"/echo", b"e" * 300000), H(b"GET", b"/head/100000") * 9])
             i = r.choice([len(raw), r.randrange(1, len(raw))]); yield "gone", [raw[:i]], [], r.choice(["rst", "fin"]), []
+
+def inside(pid, blob):
+    """Linux: the runtime's own books when nothing runs: no arena held, none current, no coroutine left."""
+    at = {l.split()[2]: int(l.split()[0], 16) + 0x400000 for l in subprocess.run(["nm", blob], capture_output=True, text=True).stdout.splitlines() if len(l.split()) == 3}
+    with open("/proc/%d/mem" % pid, "rb") as f:
+        def rd(n, k): f.seek(at[n]); return f.read(k)
+        num = lambda n: int.from_bytes(rd(n, 8), "little", signed=True)
+        held, cur, on, coros, conns, pool = sum(rd("ar_held", 64)), num("rt_arena_cur"), rd("rt_arena_on", 1)[0], num("ncoros"), num("nconns"), num("pool_n")
+    print("inside: arenas held %d, current %d, on %d, coroutines %d, connections %d, stacks in the pool %d" % (held, cur, on, coros, conns, pool))
+    return (held, cur, on, coros) != (0, -1, 0, 0) or conns > 1
 
 async def main():
     a = sys.argv[1:]; opt = dict(zip(a[2::2], a[3::2]))
@@ -203,17 +220,18 @@ async def main():
     soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE); resource.setrlimit(resource.RLIMIT_NOFILE, (min(hard, 8192), hard))
     up = await asyncio.start_server(upstream, "127.0.0.1", 0, limit=1 << 22); upp = up.sockets[0].getsockname()[1]
     t = tempfile.mkdtemp(); sv = [Server(os.path.abspath(x), t + "/%d" % i, upp) for i, x in enumerate(a[:2])]
-    bad, count, seen, sem = 0, {}, {}, asyncio.Semaphore(48)
+    bad, count, seen, skipped, sem = 0, {}, {}, [0], asyncio.Semaphore(48)
     async def one(c):
         nonlocal bad
         name, parts, gap, end, ok = c
         async with sem:
             got = [norm(x) for x in await asyncio.gather(*(talk(s.port, parts, gap, end) for s in sv))]
             for _ in range(4):  # a timing of the client (an early answer, a reset) must not count: only what differs five times
-                if got[0] == got[1]: break
+                if got[0] == got[1] != b"(reset)": break
                 got = [norm(x) for x in await asyncio.gather(*(talk(s.port, parts, gap, end) for s in sv))]
         count[name] = count.get(name, 0) + 1
         for x in re.findall(rb"HTTP/1.[01] (\d+)", got[1]) or [got[1][:9]]: seen[x] = seen.get(x, 0) + 1
+        if b"(reset)" in got: skipped[0] += 1; return  # the client wrote after the server had closed: the answer may be lost on the way
         miss = [x for x in ok if x not in got[1]]
         if got[0] != got[1] or miss or b"(timeout)" in got[1]:
             bad += 1
@@ -229,7 +247,8 @@ async def main():
     if "mix" in count and norm(ends[0]) != norm(ends[1]): print("rows %r %r (retries of a write count twice)" % tuple(x[-80:] for x in ends))
     if b"200 OK" not in ends[1]: bad += 1
     print("answers", " ".join("%s:%d" % (k.decode(), v) for k, v in sorted(seen.items())))
-    print("cases", count, "different", bad, "rss KB", [s.rss() for s in sv])
+    print("cases", count, "not compared (reset)", skipped[0], "different", bad, "rss KB", [s.rss() for s in sv])
+    if "--rt" in opt: bad += inside(sv[1].p.pid, opt["--rt"])
     st = [s.stop() for s in sv]
     errs = [sorted(re.sub(rb"0x[0-9a-f]+", b"", e).split(b"\n")) for _, e in st]
     print("exit", [c for c, _ in st], "stderr lines", [len(e) for e in errs], "same kinds" if set(errs[0]) == set(errs[1]) else "KINDS DIFFER %r" % list(set(errs[0]) ^ set(errs[1]))[:6])

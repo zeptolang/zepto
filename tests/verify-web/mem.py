@@ -1,5 +1,6 @@
 """Resident memory of a service (tests/verify-web/svc.zepto) built with one runtime or another:
   idle     N connections that stay open after one GET each, and after one POST of 200 KB each
+  promise  N connections that send only the head of a body of 250 KB
   stacks   50 routes at once that use N levels of recursion and then wait: what stays afterwards, at once,
            after 0.5 s and 3 s without requests, and while small requests go on
   soak     20,000 small requests, then 300 uploads of 2.5 MB, on 8 connections
@@ -48,7 +49,22 @@ def idle(exe, n):
             time.sleep(0.5); r1 = rss(s.p)
             c = s.conn()
             for _ in range(3000): c.sendall(GET); answer(c)
-            print("  idle: %4d open connections after one %-12s start %5.1f MB, then %6.1f MB, after 3,000 more GETs %6.1f MB" % (n, what, r0, r1, rss(s.p)), flush=True)
+            r2, top = rss(s.p), 0
+            for i in range(200):
+                c.sendall(b"PUT" + post(b"/sha", 1500000)[4:]); answer(c)
+                if i % 5 == 0: top = max(top, rss(s.p))
+            print("  idle: %4d open connections after one %-12s start %5.1f MB, then %6.1f MB, after 3,000 more GETs %6.1f MB, during 200 uploads of 1.5 MB on one more at most %6.1f MB" % (n, what, r0, r1, r2, top), flush=True)
+
+def promise(exe, n):
+    """Connections that send the head of a body of 250,000 bytes, 1 byte of it, and nothing more."""
+    for before in (0, 40):  # 40: after requests whose buffers were given back to the heap
+        with Svc(exe) as s:
+            for _ in range(before): c = s.conn(); c.sendall(b"PUT" + post(b"/sha", 250000)[4:]); answer(c); c.close()
+            r0 = rss(s.p); cs = []
+            for _ in range(n): c = s.conn(); c.sendall(b"PUT" + post(b"/sha", 250000)[4:-249999]); cs.append(c)
+            time.sleep(0.7)
+            v = int(re.search(r"VmSize:\s+(\d+)", open("/proc/%d/status" % s.p.pid).read()).group(1)) / 1024 if sys.platform != "darwin" else 0
+            print("  promise: %4d heads of 250,000 bytes after %d uploads: %5.1f MB, then %6.1f MB (address space %.0f MB)" % (n, before, r0, rss(s.p), v), flush=True)
 
 def stacks(exe, deep):
     with Svc(exe) as s:
@@ -79,4 +95,4 @@ if "--only" in a: i = a.index("--only"); only = a[i + 1]; del a[i:i + 2]
 if "--conns" in a: i = a.index("--conns"); n = int(a[i + 1]); del a[i:i + 2]
 soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE); resource.setrlimit(resource.RLIMIT_NOFILE, (min(hard, 8192), hard))
 for exe in a:
-    print(os.path.basename(exe)); [f() for k, f in (('idle', lambda: idle(exe, n)), ('stacks', lambda: stacks(exe, 40000)), ('soak', lambda: soak(exe))) if only in k]
+    print(os.path.basename(exe)); [f() for k, f in (('idle', lambda: idle(exe, n)), ('promise', lambda: promise(exe, n)), ('stacks', lambda: stacks(exe, 40000)), ('soak', lambda: soak(exe))) if only in k]

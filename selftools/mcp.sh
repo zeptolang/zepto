@@ -26,7 +26,12 @@ guard() {
             if [ -e "$d/$n.stop" ] || [ -e "$d/stop" ]; then why=stop
             elif [ "$(date +%s)" -ge $end ]; then why=time
             else
-                used=$(ps -o rss= -p $pid)
+                used=0
+                if [ -e /proc/$pid/status ]; then
+                    while read -r key kb _; do [ "$key" != VmRSS: ] || used=$kb; done < /proc/$pid/status
+                else
+                    used=$(ps -o rss= -p $pid)
+                fi
                 [ "${used:-0}" -le $((memory * 1024)) ] || why=memory
             fi
             [ -z "$why" ] || { echo $why > "$d/$n.why"; kill -9 $pid; break; }

@@ -29,7 +29,14 @@ PROGRAMS = {
 class Failed(Exception): pass
 def check(ok, what):
     if not ok: raise Failed(what)
-def alive(pattern): return subprocess.run(["pgrep", "-f", pattern], capture_output=True, text=True).stdout.split()
+def alive(pattern):  # the processes whose command line holds the pattern
+    if not os.path.isdir("/proc/self"): return subprocess.run(["pgrep", "-f", pattern], capture_output=True, text=True).stdout.split()
+    out = []
+    for p in filter(str.isdigit, os.listdir("/proc")):
+        try: line = open(f"/proc/{p}/cmdline", "rb").read().replace(b"\0", b" ").decode("utf8", "replace")
+        except OSError: continue
+        if re.search(pattern, line): out.append(p)
+    return out
 
 class Server:
     def __init__(self, era="old", folder=None, env=None, start=None):

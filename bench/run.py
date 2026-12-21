@@ -626,6 +626,17 @@ def format_raw_http(method: str, path: str, headers: Dict[str, str], body: bytes
     return ("\r\n".join(lines) + "\r\n\r\n").encode("utf-8") + body
 
 
+def _read_stderr_tail(path: str, max_bytes: int = 4096) -> str:
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            f.seek(max(0, size - max_bytes))
+            return f.read().decode("utf-8", errors="replace").strip()
+    except OSError:
+        return ""
+
+
 def start_server(
     binary: str,
     port: int,
@@ -654,16 +665,21 @@ def start_server(
     health_path = scenario.get("health", "/health")
     health_any = bool(scenario.get("health_any_status", False))
 
+    stderr_path = os.path.join(os.path.dirname(os.path.abspath(data_dir)), os.path.basename(data_dir) + ".stderr")
+    stderr_f = open(stderr_path, "wb")
     t0 = time.monotonic()
-    proc = subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    try:
+        proc = subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL, stderr=stderr_f)
+    finally:
+        stderr_f.close()
     _ACTIVE_PROCS.append(proc)
 
     deadline = t0 + 15.0
     last_err = ""
     while time.monotonic() < deadline:
         if proc.poll() is not None:
-            stderr = proc.stderr.read().decode("utf-8", errors="replace") if proc.stderr else ""
-            raise RuntimeError(f"Server exited early (rc={proc.returncode}): {stderr[:400]}")
+            stderr = _read_stderr_tail(stderr_path, 400)
+            raise RuntimeError(f"Server exited early (rc={proc.returncode}): {stderr}")
         try:
             conn = http.client.HTTPConnection("127.0.0.1", port, timeout=1.0)
             conn.request("GET", health_path)
@@ -678,12 +694,7 @@ def start_server(
             last_err = str(e)
             time.sleep(0.002)
     stop_server_and_rusage(proc)
-    stderr = ""
-    if proc.stderr:
-        try:
-            stderr = proc.stderr.read().decode("utf-8", errors="replace")[:300]
-        except Exception:
-            pass
+    stderr = _read_stderr_tail(stderr_path, 400)
     raise RuntimeError(f"Server did not become ready on 127.0.0.1:{port}{health_path} within 15s (last_err={last_err!r}, stderr={stderr!r})")
 
 
@@ -1165,6 +1176,11 @@ def measure_one_repeat(
 
     data_bytes = dir_size_bytes(run_dir)
     shutil.rmtree(run_dir, ignore_errors=True)
+    stderr_path = os.path.join(os.path.dirname(os.path.abspath(run_dir)), os.path.basename(run_dir) + ".stderr")
+    try:
+        os.unlink(stderr_path)
+    except OSError:
+        pass
 
     allowed = set(scenario.get("expected_status_classes", ["2xx"]))
     unexpected_status = 0
@@ -1238,6 +1254,15 @@ def geomean(ratios: List[float]) -> Optional[float]:
 
 
 # ---------------- Markdown Formatting ----------------
+
+def fmt_md_code(text: str) -> str:
+    clean = str(text).replace("\r", " ").replace("\n", " ").replace("|", "\\|")
+    if "`" not in clean:
+        return f"`{clean}`"
+    max_run = max(len(m.group(0)) for m in re.finditer(r"`+", clean))
+    delim = "`" * (max_run + 1)
+    return f"{delim} {clean} {delim}"
+
 
 def fmt_ratio(a: Optional[float], b: Optional[float]) -> Tuple[Optional[float], str]:
     if a is None or b is None or a <= 0 or b <= 0:
@@ -1333,7 +1358,7 @@ def format_markdown(report: Dict[str, Any]) -> str:
         lines.append("|---|---|---:|---|")
         for s in skipped:
             ca_ms = s.get("compile", {}).get("a", {}).get("compile_ms", 0)
-            lines.append(f"| {s['name']} | {s['status']} | {ca_ms:.0f} | `{s.get('reason', '')}` |")
+            lines.append(f"| {s['name']} | {s['status']} | {ca_ms:.0f} | {fmt_md_code(s.get('reason', ''))} |")
         lines.append("")
 
     return "\n".join(lines)
@@ -1598,7 +1623,9 @@ def main() -> int:
         with open(args.md, "w") as f:
             f.write(md + "\n")
     print("\n" + md)
-    return 1 if any_bug else 0
+    ok_statuses = {"OK", "BUILD_B_UNSUPPORTED", "COMPILED"}
+    failed = any(s["status"] not in ok_statuses for s in report["services"])
+    return 1 if (any_bug or failed) else 0
 
 
 if __name__ == "__main__":

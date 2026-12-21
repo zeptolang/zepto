@@ -7,7 +7,7 @@
  * - N concurrent HTTP/1.1 keep-alive connections across T non-blocking poll() threads
  * - Warm-up duration followed by fixed measurement duration
  * - Weighted multi-request scenarios loaded from a length-prefixed request file
- * - Fixed-width {{SEQ000000}} (11 bytes) in-place unique sequence substitution
+ * - Fixed-width {{SEQ000000}} (13 bytes) in-place unique sequence substitution
  * - Closed-loop mode (--rate 0) and coordinated-omission-free open-loop mode (--rate RPS)
  * - Log-linear HDR-style microsecond latency histogram (p50, p90, p95, p99, p99.9, max, mean)
  * - Separate 2xx/3xx/4xx/5xx/non-2xx and transport/timeout/parse error counters
@@ -488,15 +488,17 @@ static int parse_headers(conn_t *c, size_t hdr_end) {
     const char *p = c->rbuf + c->rpos;
     size_t len = hdr_end - c->rpos;
 
-    /* Find end of status line */
+    /* Find end of status line (may be headerless: HTTP/1.1 204 No Content\r\n\r\n) */
+    const char *end = p + len;
     const char *nl = memchr(p, '\n', len);
-    if (!nl) return -1;
-    size_t slen = (size_t)(nl - p);
+    size_t slen = nl ? (size_t)(nl - p) : len;
+    if (slen > 0 && p[slen - 1] == '\r') slen--;
     if (slen < 12 || memcmp(p, "HTTP/1.", 7) != 0) return -1;
     int http_minor = p[7] - '0';
     const char *sp = memchr(p, ' ', slen);
-    if (!sp || (size_t)(sp - p) + 4 > slen) return -1;
-    while (*sp == ' ' && sp < nl) sp++;
+    if (!sp) return -1;
+    while (sp < p + slen && *sp == ' ') sp++;
+    if ((size_t)((p + slen) - sp) < 3) return -1;
     if (!isdigit((unsigned char)sp[0]) || !isdigit((unsigned char)sp[1]) || !isdigit((unsigned char)sp[2]))
         return -1;
     c->status_code = (sp[0] - '0') * 100 + (sp[1] - '0') * 10 + (sp[2] - '0');
@@ -505,8 +507,7 @@ static int parse_headers(conn_t *c, size_t hdr_end) {
     int has_cl = 0;
     uint64_t cl_val = 0;
 
-    const char *cur = nl + 1;
-    const char *end = p + len;
+    const char *cur = nl ? (nl + 1) : end;
     while (cur < end) {
         const char *lnl = memchr(cur, '\n', (size_t)(end - cur));
         if (!lnl) lnl = end;
@@ -538,7 +539,7 @@ static int parse_headers(conn_t *c, size_t hdr_end) {
                 }
             }
         }
-        cur = lnl + 1;
+        cur = (lnl < end) ? (lnl + 1) : end;
     }
 
     c->rpos = hdr_end + 4; /* advance past \r\n\r\n */

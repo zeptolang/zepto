@@ -119,8 +119,6 @@ def op1Of : String → Option Op1
 def op3Of : String → Option Op3
   | "fmadd" => some .fmadd | "fmsub" => some .fmsub | "fnmsub" => some .fnmsub | "fnmadd" => some .fnmadd | _ => none
 
-def frameSym : String := "$frame"
-
 /-- What one instruction does. A division, a shift by 64 or more and so on mean what the ARM64 instruction does. With
 `plain`, a load of a header word is a load like any other and `map_find` a call like any other. -/
 def Ins.ops (plain : Bool) (i : Ins) : Except String (List Op) := do
@@ -165,6 +163,8 @@ def Ins.ops (plain : Bool) (i : Ins) : Except String (List Op) := do
     | _, _, some o => return [.set (← need i.dst) (.op3 o (r (← need i.a)) (r (← need i.b)) (r (← need i.c)))]
     | _, _, _ => throw s!"no meaning for {op}"
 
+def Ins.isEnter (i : Ins) : Bool := i.op == "call" && i.sym == "rt_try_enter"
+
 /-- `extra`: what a function gives back besides its result (registers that it must leave as they were). -/
 def Ins.exit? (extra : List Term) (i : Ins) : Option Exit :=
   let b : Term := match i.b with | some b => .reg b | none => .cst (BitVec.ofInt 64 i.imm)
@@ -178,15 +178,24 @@ def Ins.exit? (extra : List Term) (i : Ins) : Option Exit :=
 
 def Code.prog (plain : Bool) (extra : List Term) (c : Code) : Except String Prog := do
   let mut blocks := #[]
+  let mut more : Array Block := #[]  -- behind them: after an rt_try_enter, then where its errors arrive
   for b in c.blocks do
     let some last := b.back? | throw "an empty block"
     let some exit := last.exit? extra | throw s!"a block ends in {last.op}"
-    let mut ops : Array Op := #[]
-    for i in b[0:b.size - 1] do
+    let mut out : Block := { ops := [], exit }
+    for i in b.pop.reverse do
       if (i.exit? extra).isSome then throw s!"{i.op} inside a block"
-      for o in ← i.ops plain do ops := ops.push o
-    blocks := blocks.push { ops := ops.toList, exit }
-  return { blocks := blocks.push { ops := [], exit := .jmp 0 } }  -- the last block is where the function begins
+      if i.isEnter then
+        let (some d, [a]) := (i.dst, i.args) | throw "rt_try_enter with other arguments"
+        let t := c.blocks.size + more.size
+        more := (more.push { out with ops := .set d (.cst 0) :: out.ops }).push { out with ops := .set d (.reg excLoc) :: out.ops }
+        out := { ops := [], exit := .enter (.reg a) i.pos t (t + 1) }
+      else out := { out with ops := (← i.ops plain) ++ out.ops }
+    blocks := blocks.push out
+  return { blocks := (blocks ++ more).push { ops := [], exit := .jmp 0 } }  -- the last block is where the function begins
+
+/-- The blocks that catch errors, in the order of the tries. -/
+def Prog.handlers (p : Prog) : List Nat := p.blocks.toList.filterMap fun b => match b.exit with | .enter _ _ _ h => some h | _ => none
 
 def Ins.uses (i : Ins) : List Nat := i.a.toList ++ i.b.toList ++ i.c.toList ++ i.args
 

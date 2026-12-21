@@ -4,24 +4,54 @@ import Zepto.IR
 namespace Zepto
 open Std (HashMap HashSet)
 
-/-- The registers that each block needs at its start. -/
-def liveIn (c : Code) : Array (HashSet Nat) := Id.run do
-  let n := c.blocks.size
+def Op.uses : Op → List Nat
+  | .set _ e => e.regs
+  | .store _ a v => a.regs ++ v.regs
+  | .guard c _ args _ => c.regs ++ args.flatMap Term.regs
+  | .call _ args _ _ => args.flatMap Term.regs
+
+def Op.dst? : Op → Option Nat
+  | .set d _ => some d
+  | .call _ _ d _ => d
+  | _ => none
+
+def Exit.uses : Exit → List Nat
+  | .br c _ _ => c.regs
+  | .ret vs => vs.flatMap Term.regs
+  | .enter a _ _ _ => a.regs
+  | _ => []
+
+def Exit.next : Exit → List Nat
+  | .jmp t => [t]
+  | .br _ t e | .enter _ _ t e => [t, e]
+  | _ => []
+
+/-- Where a block goes on. The two blocks behind an `rt_try_enter` test its result, which is known there. -/
+def Block.next (b : Block) : List Nat :=
+  let known (v : W) (d : Nat) : List Nat := match b.exit with
+    | .br (.op2 (.cmp c) (.reg r) (.cst 0)) t e => if r = d ∧ (c = .eq ∨ c = .ne) then [if c.eval v 0 then t else e] else [t, e]
+    | x => x.next
+  match b.ops with
+  | [.set d (.cst v)] => known v d
+  | [.set d (.reg r)] => if r = excLoc then known 1 d else b.exit.next
+  | _ => b.exit.next
+
+/-- The locations that each block needs at its start; what an error inside a try needs is not among them. -/
+def liveIn (p : Prog) : Array (HashSet Nat) := Id.run do
+  let n := p.blocks.size
   let mut gen : Array (HashSet Nat) := #[]
   let mut kill : Array (HashSet Nat) := #[]
-  for b in c.blocks do
+  for b in p.blocks do
     let mut g : HashSet Nat := {}
     let mut k : HashSet Nat := {}
-    for i in b do
-      for r in i.uses do if !k.contains r then g := g.insert r
-      if let some d := i.dst then k := k.insert d
+    for o in b.ops do
+      for r in o.uses do if !k.contains r then g := g.insert r
+      if let some d := o.dst? then k := k.insert d
+    for r in b.exit.uses do if !k.contains r then g := g.insert r
     gen := gen.push g
     kill := kill.push k
-  let succ (j : Nat) : List Nat := match c.blocks[j]!.back? with
-    | some i => match i.op with | "jmp" => [i.t] | "br" | "fbr" => [i.t, i.e] | _ => []
-    | none => []
   let mut pred : Array (List Nat) := Array.replicate n []
-  for j in [0:n] do for s in succ j do pred := pred.modify s (j :: ·)
+  for j in [0:n] do for s in p.blocks[j]!.next do pred := pred.modify s (j :: ·)
   let mut live := gen
   let mut todo : Array Nat := Array.range n
   let mut queued : Array Bool := Array.replicate n true
@@ -62,6 +92,7 @@ def oneDefs (f : Code) (params : List Nat) : HashMap Nat Term := Id.run do
       | "mov" => if copy.contains d then
           let r := root d
           out := out.insert d (match const[r]? with | some v => .cst v | none => .reg r)
+      | "frame" => out := out.insert d (.sym frameSym (8 * i.imm))
       | "const" | "fconst" => out := out.insert d (.cst (BitVec.ofInt 64 i.imm))
       | "load" => if i.hdr && i.b.isNone then
           if let some a := i.a then if one a then out := out.insert d (.hdr 0 (mkAdd (.reg (root a)) (BitVec.ofInt 64 i.imm)))
@@ -120,7 +151,8 @@ assigned once; `liveS`, `liveT`: what a cut has to speak about; the
 source has `nS` registers, those from there on are new in the target. -/
 def findCuts (S T : Prog) (places : Array (Option (Nat × Nat))) (liveS liveT : Nat → List Nat)
     (one oneT : HashMap Nat Term) (nS entry : Nat) (entryRel : List (Nat × Term)) : Except String Cuts := do
-  let mut cuts : Cuts := places.map fun p => p.map fun p => { at_ := p }
+  let catching := T.handlers
+  let mut cuts : Cuts := places.mapIdx fun j p => p.map fun p => { at_ := p, catches := catching.contains j }
   let mut same : HashMap Nat (List Same) := {}  -- by target block
   let pos (j : Nat) : Option (Nat × Nat) := (places[j]?).join
   let some p0 := pos entry | throw "no entry"
@@ -155,7 +187,7 @@ def findCuts (S T : Prog) (places : Array (Option (Nat × Nat))) (liveS liveT : 
       if changed then
         same := same.insert k cs
         let (facts, rel) := claims cs
-        cuts := cuts.set! k (some { d with facts, rel })
+        cuts := cuts.set! k (some { d with facts, rel, tries := y.tries })
         if !todo.contains k then todo := todo.push k
   -- blocks that nothing reaches claim nothing and are not checked
   return cuts.mapIdx fun j c => if j == entry || same.contains j then c else none

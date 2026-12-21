@@ -9,6 +9,8 @@ open Std (HashMap HashSet)
 def flagsLoc : Nat := 64
 def slotLoc (k : Nat) : Nat := 100 + k
 def inLoc (k : Nat) : Nat := 100000 + k
+/-- Where the value of l stands that `rt_try_enter` at word `site` kept in its frame. Generated code does not write there. -/
+def snapLoc (site l : Nat) : Nat := 3000000 + 100 * site + l
 def keptReg (l : Nat) : Nat := 1000000 + l
 def keptLocs : List Nat := (List.range 10).map (· + 19) ++ (List.range 8).map (· + 40)
 
@@ -199,8 +201,10 @@ def moveSp (op size : Nat) : List Nat :=
   else one (size >>> 12) 1 :: (if size % 4096 = 0 then [] else [one (size % 4096) 0])
 
 /-- The machine code of f as a program: block w begins at word w, the last block is where the function begins. The stack is taken to
-suffice: the check of `rt_stack_limit` at the start is read and left out. -/
-def armProg (f : Fn) : Except String (Prog × Nat) := do
+suffice: the check of `rt_stack_limit` at the start is read and left out. After `rt_try_enter` the code goes on with 0 in x0, or, after an
+error, with the message in x0 and x19-x28, d8-d15 as they were (`CPU_TRY_ASM` in `native/rt/sys_arm64.h`). Also given: the block where the function
+begins, and for each try the block that catches and the word of its `rt_try_enter`. -/
+def armProg (f : Fn) : Except String (Prog × Nat × List (Nat × Nat)) := do
   let c := f.code
   let size := c.size
   let mut rel : HashMap Nat Rel := {}
@@ -235,6 +239,7 @@ def armProg (f : Fn) : Except String (Prog × Nat) := do
     if let some (t, cnd) := target k c[k]! then
       leads := leads.insert t
       if cnd then leads := leads.insert (k + 1)
+    if (rel[k]?).any (·.sym == "rt_try_enter") then leads := leads.insert (k + 1)
   -- the calls of the IR, block by block, in the order in which the code has them
   let cls (r : Nat) : Bool := f.after.float[r]?.getD false
   let mut sigs : HashMap Nat (List Sig) := {}  -- by first word of the block
@@ -256,6 +261,8 @@ def armProg (f : Fn) : Except String (Prog × Nat) := do
   let mut ops : List Op := []
   let mut todo : List Sig := []
   let mut ret : Option (List Nat) := none
+  let mut more : Array Block := #[]
+  let mut sites : List (Nat × Nat) := []
   let close (blocks : Array Block) (cur : Option Nat) (ops : List Op) (exit : Exit) : Array Block :=
     match cur with | some s => blocks.set! s { ops := ops.reverse, exit } | none => blocks
   for _ in [0:size] do
@@ -293,7 +300,14 @@ def armProg (f : Fn) : Except String (Prog × Nat) := do
       match todo with
       | s :: r =>
         if s.sym ≠ sym then throw s!"{repr sym} is called instead of {repr s.sym}"
-        ops := .call sym (target ++ s.args.map .reg) (some s.dst) pos :: ops
+        if sym = some "rt_try_enter" then
+          let t := size + 1 + more.size
+          more := (more.push { ops := [.set 0 (.cst 0)], exit := .jmp (i + 1) }).push
+            { ops := keptLocs.map (fun l => .set l (.reg (snapLoc i l))) ++ [.set 0 (.reg excLoc)], exit := .jmp (i + 1) }
+          sites := (t + 1, i) :: sites
+          blocks := close blocks cur (keptLocs.map (fun l => .set (snapLoc i l) (.reg l)) ++ ops) (.enter (.reg 0) pos t (t + 1))
+          cur := none; ops := []
+        else ops := .call sym (target ++ s.args.map .reg) (some s.dst) pos :: ops
         todo := r
       | [] => match sym with
         | some "overflow" => ops := .call sym [] none pos :: ops
@@ -306,6 +320,6 @@ def armProg (f : Fn) : Except String (Prog × Nat) := do
       | none => ops := (← ctx.word i).reverse ++ ops; i := i + 1
   blocks := close blocks cur ops .trap
   if !todo.isEmpty then throw "calls are missing"
-  return ({ blocks := blocks.set! size { ops := [], exit := .jmp start }, killed := killedByCall f.out }, size)
+  return ({ blocks := blocks.set! size { ops := [], exit := .jmp start } ++ more, killed := killedByCall f.out }, size, sites.reverse)
 
 end Zepto

@@ -6,7 +6,8 @@ open Std (HashMap)
 
 /-- What is known at a pair of places: the value of every location of the source (`reg r` itself if it is not in the map) and of the
 target (nothing if it is not in the map), how often the memory changed (`ew`), the last change by a call (`eh`), how many calls gave
-a result, and conditions passed on the way: `(u, b)` says that u ≠ 0 is b. -/
+a result, conditions passed on the way: `(u, b)` says that u ≠ 0 is b; and the active tries, the innermost first: where the frame of
+each is (`.sym frameSym` and this offset) and the block of the target that catches (the source has its block where that cut stands). -/
 structure Sym where
   s : HashMap Nat Term := {}
   t : HashMap Nat Term := {}
@@ -14,6 +15,7 @@ structure Sym where
   eh : Nat := 0
   nr : Nat := 0
   facts : List (Term × Bool) := []
+  tries : List (Int × Nat) := []
 
 def Sym.getS (y : Sym) (r : Nat) : Option Term := some (y.s.getD r (.reg r))
 def Sym.getT (y : Sym) (r : Nat) : Option Term := y.t[r]?
@@ -58,6 +60,26 @@ def eraseAll (m : HashMap Nat Term) : List Nat → HashMap Nat Term
 def setDst (m : HashMap Nat Term) (dst : Option Nat) (v : Term) : HashMap Nat Term :=
   match dst with | some d => m.insert d v | none => m
 
+/-- An error at an event in y: the block that catches, with what is known there. -/
+def Sym.thrown (killed : List Nat) (y : Sym) : List (Nat × Sym) :=
+  match y.tries with
+  | [] => []
+  | (_, h) :: r => [(h, { y with
+      s := y.s.insert excLoc (.res y.nr), t := (eraseAll y.t killed).insert excLoc (.res y.nr), ew := y.ew + 1, eh := y.ew + 1, nr := y.nr + 1
+      facts := (.op2 (.cmp .eq) (.res y.nr) (.cst 0), false) :: y.facts, tries := r })]
+
+def sameOffset (a b : Int) : Bool := BitVec.ofInt 64 a == BitVec.ofInt 64 b
+
+/-- The tries that are still active after a call that returned. -/
+def Sym.leave (y : Sym) (f : Option String) (args : Option (List Term)) : Option (List (Int × Nat)) :=
+  if f = some "rt_try_leave" then match args with
+    | some [.sym s a] => if s = frameSym then go a y.tries else none
+    | _ => none
+  else some y.tries
+where go (a : Int) : List (Int × Nat) → Option (List (Int × Nat))
+  | [] => none
+  | (b, _) :: r => if sameOffset a b then some r else go a r
+
 /-- Both programs do the same thing to the world. `ok none`: it does not return. -/
 def sameEvent (killed : List Nat) (y : Sym) (s t : Op) : Except String (Option Sym) :=
   match s, t with
@@ -82,10 +104,11 @@ def sameEvent (killed : List Nat) (y : Sym) (s t : Op) : Except String (Option S
         | some "map_at", some [m, k] => y.found m k false
         | some g, _ => noret g
         | none, _ => false
-      if stops then .ok none else
-        .ok (some { y with
+      if stops then .ok none else match y.leave f (args.mapM y.ofS) with
+        | none => .error "rt_try_leave: not a try that is active"
+        | some tries => .ok (some { y with
           s := setDst y.s dst (.res y.nr), t := setDst (eraseAll y.t killed) dst' (.res y.nr)
-          ew := y.ew + 1, eh := y.ew + 1, nr := y.nr + 1 })
+          ew := y.ew + 1, eh := y.ew + 1, nr := y.nr + 1, tries })
     else .error s!"call differs: {repr f} {repr (args.mapM y.ofS)} {repr pos} / {repr f'} {repr (args'.mapM y.ofT)} {repr pos'}"
   | s, t => .error s!"not the same: {repr s} / {repr t}"
 
@@ -138,8 +161,10 @@ def walk (S T : Prog) (cut : Nat → Option (Nat × Nat)) : Nat → Bool → Sym
         | [] => .error s!"block {i} of the source ends, the target goes on with {repr op}"
         | sop :: sr => match sameEvent T.killed y sop op with
           | .error e => .error e
-          | .ok none => .ok []
-          | .ok (some y') => walk S T cut n true y' i (p + 1) sr sx r tx
+          | .ok none => .ok (y.thrown T.killed)
+          | .ok (some y') => match walk S T cut n true y' i (p + 1) sr sx r tx with
+            | .error m => .error m
+            | .ok l => .ok (l ++ match sop with | .store .. => [] | _ => y.thrown T.killed)
     | [] => match tx with
       | .jmp j => match cut j with
         | some c =>
@@ -176,7 +201,8 @@ def walk (S T : Prog) (cut : Nat → Option (Nat × Nat)) : Nat → Bool → Sym
         | some x => x
         | none => match sops, sx with
           | [], .ret vs' =>
-            if (vs.mapM y.ofT).isSome ∧ vs.mapM y.ofT = vs'.mapM y.ofS then .ok []
+            if !y.tries.isEmpty then .error "a return inside a try"
+            else if (vs.mapM y.ofT).isSome ∧ vs.mapM y.ofT = vs'.mapM y.ofS then .ok []
             else .error s!"result differs: {repr (vs'.mapM y.ofS)} / {repr (vs.mapM y.ofT)}"
           | _, _ => .error s!"the target returns, the source stands at {i}:{p}"
       | .trap => match alone () with
@@ -184,13 +210,26 @@ def walk (S T : Prog) (cut : Nat → Option (Nat × Nat)) : Nat → Bool → Sym
         | none => match sops, sx with
           | [], .trap => .ok []
           | _, _ => .error s!"the target stops, the source stands at {i}:{p}"
+      | .enter a pos t h => match alone () with
+        | some x => x
+        | none => match sops, sx with
+          | [], .enter a' pos' t' h' => match y.ofT a with
+            | some (.sym s o) =>
+              if s = frameSym ∧ y.ofS a' = some (.sym s o) ∧ pos = pos' ∧ cut h = some (h', 0) ∧ y.tries.all (fun (b, _) => !sameOffset o b) then
+                walk S T cut n true { y with t := eraseAll y.t T.killed, ew := y.ew + 1, eh := y.ew + 1, tries := (o, h) :: y.tries }
+                  t' 0 S.blocks[t']!.ops S.blocks[t']!.exit [] (.jmp t)
+              else .error s!"rt_try_enter differs: {repr (y.ofS a')} / {repr (y.ofT a)}"
+            | _ => .error "rt_try_enter: not a frame of the function"
+          | _, _ => .error s!"the target enters a try, the source stands at {i}:{p}"
 
 /-- What holds whenever the target enters a block: where the source stands, and values of locations in both programs as terms over the
-registers of the source and the present memory. -/
+registers of the source and the present memory, the active tries, and that the message of an error is not null (a block that catches). -/
 structure Cut where
   at_ : Nat × Nat
   facts : List (Nat × Term) := []
   rel : List (Nat × Term) := []
+  tries : List (Int × Nat) := []
+  catches : Bool := false
 
 abbrev Cuts := Array (Option Cut)
 
@@ -200,11 +239,12 @@ def Cuts.pos (cs : Cuts) (j : Nat) : Option (Nat × Nat) := match cs[j]? with
 
 def Cut.start (c : Cut) : Sym :=
   let s : HashMap Nat Term := c.facts.foldl (fun m (r, t) => m.insert r t) {}
-  let y : Sym := { s }
+  let y : Sym := { s, tries := c.tries, facts := if c.catches then [(.op2 (.cmp .eq) (.reg excLoc) (.cst 0), false)] else [] }
   { y with t := c.rel.foldl (fun m (l, t) => match y.ofS t with | some v => m.insert l v | none => m) {} }
 
 /-- What a cut point claims holds in the state that `walk` ends in. -/
 def Cut.holds (c : Cut) (y : Sym) : Bool :=
+  c.tries == y.tries && (!c.catches || (y.getS excLoc).any fun m => y.knows (.op2 (.cmp .eq) m (.cst 0)) false) &&
   c.facts.all (fun (r, t) => y.ofS t == y.getS r) && c.rel.all (fun (l, t) => (y.ofS t).isSome && y.ofS t == y.getT l)
 
 def fuel : Nat := 1000000
@@ -217,7 +257,7 @@ def checkCut (S T : Prog) (cs : Cuts) (j : Nat) (c : Cut) : Except String Unit :
       | some (some c') => if c'.holds y then none else
         let f := c'.facts.filter fun (r, t) => y.ofS t != y.getS r
         let l := c'.rel.filter fun (l, t) => (y.ofS t).isNone || y.ofS t != y.getT l
-        some s!"at block {j'} (source {c'.at_}): facts {repr f}, locations {repr (l.map fun (l, t) => (l, t, y.getT l, y.ofS t))}"
+        some s!"at block {j'} (source {c'.at_}): tries {repr y.tries} {repr c'.tries}, facts {repr f}, locations {repr (l.map fun (l, t) => (l, t, y.getT l, y.ofS t))}"
       | _ => some s!"block {j'} is no cut"
     throw s!"block {j}: does not hold {wrong}"
 

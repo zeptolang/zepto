@@ -90,7 +90,7 @@ def main():
             for l in out: print(l)
     if not keep: shutil.rmtree(tmp)
     for item, m in crashed: print(f"irdump failed: {item}: {m}")
-    print(f"{len(items)} programs ({len(refused)} refused by the front end), {fn} functions, {bad} not accepted, {tries} with try not looked at")
+    print(f"{len(items)} programs ({len(refused)} refused by the front end), {fn} functions, {bad} not accepted, {tries} with try")
     sys.exit(1 if bad or crashed or not fn else 0)
 
 

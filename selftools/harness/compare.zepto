@@ -265,6 +265,8 @@ fn zx_try_list(z: Zx, i: int, path: [ZxArg], creds: [ZxCred]) -> [ZxOff] {
             let v = zx_field(x, n)
             if v == none or t.k not in ["str", "int", "bool"] { continue }
             let text = zx_plain(v)
+            # low=false says "all of them" when nothing is asked for otherwise
+            if t.k == "bool" and text == "false" { continue }
             if text == "" or len(t.values) > 0 and text not in t.values { continue }
             let args = base + [ZxArg("query", n, v)]
             let part = zx_get(z, i, args, creds)
@@ -486,6 +488,8 @@ fn zx_rules(z: Zx) {
         if only or q.same > 0 or q.other < 4 or q.lost < q.other - 1 or q.sample == none {
             continue
         }
+        # the version that the writer has seen is compared, not stored
+        if zx_any_name(w[2], ["version", "revision", "etag", "expect"]) { continue }
         let t = z.m.tables[int(w[1])]
         let f = w[2]
         let is = q.is
@@ -510,6 +514,10 @@ fn zx_rules(z: Zx) {
                     }
                     let k3 = f"class {t} {w[1]}"
                     if k3 in z.found { continue }
+                    if w[2] == "0" and "/" not in w[1] {
+                        let ty = zx_field_type(z, b, w[1])
+                        if ty != none and ty.lo == "0" { continue }
+                    }
                     let st = zx_last(z.first[k2].steps)
                     let field = w[1]
                     let class = w[2]
@@ -713,6 +721,8 @@ fn zx_static(z: Zx) {
                     continue
                 }
                 let o = other.1
+                # 1..50 for a new one and 0..50 for a change: somebody chose the 0
+                if o.hi == ty.hi and o.lo != ty.lo and "0" in [o.lo, ty.lo] { continue }
                 if o.k != ty.k or o.lo == ty.lo and o.hi == ty.hi and o.values == ty.values and len(o.samples) == len(ty.samples) and o.format == ty.format {
                     continue
                 }

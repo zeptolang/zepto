@@ -311,7 +311,12 @@ fn constant_columns(c: Checker, files: [Source]) -> [str] {
     for s in c.prog.structs {
         if not s.table or len(c.prog.migrates) > 0 { continue }
         for i, f in enumerate(s.fields) {
-            if i == 0 or f.def == none or f.name in set_names or counts.get(s.name, 0) >= i or f"{s.name}.{f.name}" not in read {
+            # what holds other values is changed without an assignment: picture.likes.add(me.id)
+            let holds = match f.def ?? NoneLit(f.pos) {
+                ListLit(_, _) | MapLit(_, _, _) | SetLit(_, _) | Call(_, _, _, _) => true
+                _ => false
+            }
+            if i == 0 or f.def == none or holds or f.name in set_names or counts.get(s.name, 0) >= i or f"{s.name}.{f.name}" not in read {
                 continue
             }
             out.append(f"the program reads {s.name}.{f.name} and never sets it: it always has its default ({files[f.pos.file].name}:{f.pos.line})")

@@ -206,6 +206,7 @@ fn zx_count_values(z: Zx, st: ZxStep, res: ZxRes) {
             let v = zx_plain(zx_known(z, x) ?? ZNull)
             if v == "" or len(m.asked) > 200 { return }
             let name = if len(path) > 0 { path[len(path) - 1] } else { a.name }
+            if name.endswith("id") { return }  # who may name a row of somebody else is asked elsewhere
             let mean = name
             let now = (me, route, mean, v, res.ok())
             if not res.ok() and not res.inside { return }

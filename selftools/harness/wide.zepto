@@ -312,7 +312,7 @@ fn zx_counted(z: Zx, st: ZxStep, res: ZxRes) -> (bool, [str]) {
             let c = [f.name for f in z.m.tables[no].cols].index(n)
             if no == at.0 and t.id == at.1 {
                 if zx_col_kind(t.d, c) != 1 { moved = true }
-            } elif zx_is_count(z, no, c) {
+            } elif zx_is_count(z, no, c) and zx_number(z, no, zx_rt_table_row(t.d, t.id), c) < 1000000000 {  # no time
                 nums.append(f"{z.m.tables[no].name}.{n}")
             }
         }

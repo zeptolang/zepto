@@ -547,7 +547,9 @@ fn zx_people(z: Zx) {
         # an id that does not exist
         if w.missing > 0 {
             let same = [x.missing for k, x in enumerate(ws) if k != i and x.missing > 0]
-            if w.missing < 300 {
+            # deleting what is gone may be no error, unless another DELETE says 404
+            let mild = r.method == "DELETE" and not any([k != i and z.m.routes[k].method == "DELETE" and x.missing == 404 for k, x in enumerate(ws)])
+            if w.missing < 300 and not mild {
                 zx_find(z, ZxFind(1, "missing", f"missing {i}", f"{zx_name(r)} answers {w.missing} for an id that does not exist", [], w.missing_at, "r.status == 404", (z2: Zx, steps: [ZxStep], rs: [ZxRes]) => zx_last_ok(rs) and zx_nobody(z2, zx_last(steps))))
             } elif 400 <= w.missing < 500 and w.missing not in [404, 401] and len(same) > 1 and same.count(404) * 4 >= len(same) * 3 {
                 let is = w.missing

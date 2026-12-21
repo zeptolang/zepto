@@ -333,7 +333,7 @@ fn zx_facts_report(z: Zx) {
                 }
             }
             # one over the limit, and never more than one
-            if over >= 6 and t.far == 0 and len(t.limits) >= (if g.b < 0 { 4 } else { 2 }) and t.full >= 6 {
+            if over >= 6 and t.far == 0 and len(t.limits) >= 4 and t.full >= 6 {
                 for r in t.over.keys() {
                     zx_fact_find(z, a, t, true, r, [], t.over_at[r])
                     break

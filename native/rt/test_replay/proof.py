@@ -173,7 +173,7 @@ def one(name):
     """Again after a while if the computer had no free port left: closed connections keep theirs for some seconds."""
     for k in range(6):
         res = one_try(name)
-        if not any("requested address" in b for b in res["bad"]): return res
+        if not any("requested address" in b or b.startswith("no traffic") for b in res["bad"]): return res
         shutil.rmtree(res["folder"], ignore_errors=True); time.sleep(5 + 5 * k)
     return res
 
@@ -260,6 +260,7 @@ def one_try(name):
                 res["streams"] += 1
             elif t.encode("utf-8") != raw.decode("utf-8", "replace").encode("utf-8"): res["bad"].append(f"request {u}: another answer\n   got    {raw[:300]!r}\n   played {t[:300]!r}")
             res["answers"] += 1
+        if not res["answers"]: res["bad"].append("no traffic: " + open(w + "/err").read()[-300:])
         if up: B.stop_mock_server(up)
     except Exception as e:
         if srv and srv.poll() is None: srv.kill()

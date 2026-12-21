@@ -1,5 +1,7 @@
 name: CI
 
+# Every job starts from the published files that release/SEED names: a branch with a new SEED is pushed after its release.
+
 on:
   push:
     branches: ["**"] # not for tags: the files of a release are published after its tag

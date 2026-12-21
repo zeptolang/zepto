@@ -1,4 +1,4 @@
-# Known issues of Zepto 0.2.5
+# Known issues of Zepto 0.2.6
 
 Tests for most of them are in `tests/fuzz/found` and `tests/web/found`. Differences from Python that are meant to stay are in [SPEC-python.md](SPEC-python.md).
 

@@ -460,6 +460,7 @@ func (g *gen) schema(p *Program) {
 		if s.Table {
 			g.emit("func init() { declared.tables = append(declared.tables, &schemaTable{name: %q, was: %q, at: %q, cols: []schemaCol{%s}}) }",
 				s.Name, s.Was, g.declaredAt(s.Pos), g.schemaCols(s.Fields))
+			g.emit("func init() { T_%s.fill = %s }", s.Name, g.schemaRead(s))
 		}
 	}
 	for _, d := range p.Drops {
@@ -640,4 +641,155 @@ func (g *gen) schemaType(t *Type) string {
 		})
 	}
 	return t.String()
+}
+
+// schemaRead returns a function like jsonTo_Table that also fills missing columns marked empty with an
+// empty value directly, without checking the rules of structs inside those placeholder values.
+func (g *gen) schemaRead(s *StructDecl) string {
+	name := "schemaRead_" + s.Name
+	g.once(name, func() {
+		g.emit("func %s(n *jsonNode, empty []bool) *S_%s {", name, s.Name)
+		g.emit("n.want('{', \"an object\"); x := &S_%s{}", s.Name)
+		for i, f := range s.Fields {
+			g.emit("if c := n.field(%q); c != nil { x.F_%s = %s(c)", f.Name, f.Name, g.fromJSON(f.t))
+			if f.Def != nil {
+				g.emit("} else {")
+				def := g.expr(f.Def)
+				if cl := g.clone(f.t); cl != "" {
+					def = cl + "(" + def + ")"
+				}
+				g.emit("x.F_%s = %s", f.Name, def)
+				g.emit("}")
+			} else if f.Name == "id" {
+				g.emit("} else { n.missing(%q) }", f.Name)
+			} else {
+				g.emit("} else if empty[%d] {", i)
+				v, fallible := g.emptyExpr(f.t, "nil")
+				if fallible {
+					g.emit("if v, ok := %s; ok { x.F_%s = v } else { fail(\"a value of this type cannot be made\") }", v, f.Name)
+				} else {
+					g.emit("x.F_%s = %s", f.Name, v)
+				}
+				g.emit("} else { n.missing(%q) }", f.Name)
+			}
+		}
+		g.emit("return x }")
+	})
+	return name
+}
+
+// emptyExpr returns Go code for the empty value of type t: what a new column without a default holds
+// until a migrate assigns it. fallible is true when the expression returns (T, bool) because making the
+// value may hit a cycle through within.
+func (g *gen) emptyExpr(t *Type, within string) (string, bool) {
+	t = prune(t)
+	switch t.K {
+	case kInt, kVar:
+		return "0", false
+	case kFloat:
+		return "float64(0)", false
+	case kBig:
+		return "bigOf(0)", false
+	case kBool:
+		return "false", false
+	case kStr:
+		return `""`, false
+	case kList, kSet, kMap:
+		return g.empty(t), false
+	case kOpt:
+		return "(" + g.typ(t) + "{})", false
+	case kTuple:
+		var vals []string
+		fall := make([]bool, len(t.Args))
+		anyFall := false
+		for i, a := range t.Args {
+			v, f := g.emptyExpr(a, "w")
+			vals = append(vals, v)
+			fall[i] = f
+			anyFall = anyFall || f
+		}
+		if !anyFall {
+			return "(" + g.typ(t) + "{" + strings.Join(vals, ", ") + "})", false
+		}
+		var b strings.Builder
+		typ := g.typ(t)
+		fmt.Fprintf(&b, "func(w *emptyWithin) (%s, bool) { var r %s\n", typ, typ)
+		for i, v := range vals {
+			if fall[i] {
+				fmt.Fprintf(&b, "if v, ok := %s; ok { r.F%d = v } else { return r, false }\n", v, i)
+			} else {
+				fmt.Fprintf(&b, "r.F%d = %s\n", i, v)
+			}
+		}
+		b.WriteString("return r, true }(" + within + ")")
+		return b.String(), true
+	case kStruct:
+		name := "emptyOf_" + t.Struct.Name
+		s := t.Struct
+		g.once(name, func() {
+			g.emit("func %s(within *emptyWithin) (*S_%s, bool) {", name, s.Name)
+			g.emit("if within.has(%q) { return nil, false }", "s:"+s.Name)
+			g.emit("here := &emptyWithin{%q, within}; _ = here", "s:"+s.Name)
+			g.emit("x := &S_%s{}", s.Name)
+			for _, f := range s.Fields {
+				if f.Def != nil {
+					continue
+				}
+				v, fallible := g.emptyExpr(f.t, "here")
+				if fallible {
+					g.emit("if v, ok := %s; ok { x.F_%s = v } else { return nil, false }", v, f.Name)
+				} else {
+					g.emit("x.F_%s = %s", f.Name, v)
+				}
+			}
+			for _, f := range s.Fields {
+				if f.Def == nil {
+					continue
+				}
+				def := g.expr(f.Def)
+				if cl := g.clone(f.t); cl != "" {
+					def = cl + "(" + def + ")"
+				}
+				g.emit("x.F_%s = %s", f.Name, def)
+			}
+			g.emit("return x, true }")
+		})
+		return name + "(" + within + ")", true
+	case kEnum:
+		if t.Enum.Builtin {
+			return variantGo(t.Enum.Variants[0]), false
+		}
+		name := "emptyOf_" + t.Enum.Name
+		e := t.Enum
+		g.once(name, func() {
+			g.emit("func %s(within *emptyWithin) (E_%s, bool) {", name, e.Name)
+			g.emit("if within.has(%q) { return nil, false }", "e:"+e.Name)
+			g.emit("here := &emptyWithin{%q, within}; _ = here", "e:"+e.Name)
+			done := false
+			for _, v := range e.Variants {
+				if len(v.Fields) == 0 {
+					g.emit("return %s, true", variantGo(v))
+					done = true
+					break
+				}
+				g.emit("if x, ok := func() (E_%s, bool) {", e.Name)
+				g.emit("x := &%s{}", variantStruct(v))
+				for i, f := range v.Fields {
+					val, fallible := g.emptyExpr(f.t, "here")
+					if fallible {
+						g.emit("if v, ok := %s; ok { x.F%d = v } else { return nil, false }", val, i)
+					} else {
+						g.emit("x.F%d = %s", i, val)
+					}
+				}
+				g.emit("return x, true }(); ok { return x, true }")
+			}
+			if !done {
+				g.emit("return nil, false")
+			}
+			g.emit("}")
+		})
+		return name + "(" + within + ")", true
+	}
+	return "(*new(" + g.typ(t) + "))", false
 }

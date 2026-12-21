@@ -2688,8 +2688,9 @@ static bool serve_one(Conn *c) {
     c->scanned = c->nl_from = c->hl = c->hj = 0, c->line_seen = false;
     c->served++;
     c->last_post = eq_c(q->method, "POST");
-    c->t0 = 0, c->idle_at = 0, c->body_wait = c->isch_wait = false, c->body_need = 0;
-    c->reading = false;
+    c->idle_at = 0, c->isch_wait = false, c->body_need = 0;
+    c->reading = c->body_wait = c->drain > 0; // the rest of a body has to come within the minute of its request
+    c->t0 = !c->drain ? 0 : c->t0 ? c->t0 : now_s();
     c->cont = false;
     // HTTP/1.0: keep-alive as wantsHttp10KeepAlive says (hasToken of the first line), close tokens or not (respond)
     if ((q->minor != 0 && wants_close(q)) || shutting) close = true;
@@ -2923,6 +2924,7 @@ static void work(Conn *c) {
             c->drain = 0;
         }
     }
+    if (c->hold && !c->drain) c->reading = c->body_wait = false, c->t0 = c->idle_at = 0; // the body is read away
     if (c->body && !chunked_on(c)) c->body_need = c->body->left > 0 ? c->body->left : 0;
     else
         while (!full(c) && !c->closed && !c->closing && !c->stop_read && !c->drain && !c->active && serve_one(c)) {}
@@ -3099,7 +3101,7 @@ static void on_read(Conn *c) {
         if (full(c)) break;
         if (r < want || total_read >= MAX_HEADER + (4 << 20)) break;
     }
-    if (!c->closed && !c->active && !c->qhead && c->eof && c->out.n == 0 && !c->linger) conn_close_ptr(c);
+    if (!c->closed && !c->active && !c->qhead && !c->pending_work && c->eof && c->out.n == 0 && !c->linger) conn_close_ptr(c);
 }
 
 static void finish_coro(Coro *co, bool run_next) {

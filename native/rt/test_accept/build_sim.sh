@@ -29,8 +29,8 @@ assert s.count(a) == 1, s.count(a); open(sys.argv[1], "w").write(s.replace(a, b)
 PY
 fi
 cd "$out/src" || exit 1
-for f in table journal json desc map list strings str float big files misc form schema math fmt acc sim; do
+for f in table journal json desc map list strings str float big files misc form schema schema_types math fmt acc sim; do
     clang -std=c11 -g -O1 -DZEPTO_RT_VISIBLE -fno-omit-frame-pointer -Wno-everything ${SAN--fsanitize=address,undefined,local-bounds -fno-sanitize-recover=undefined} -c $f.c -o $f.o || exit 1 &
 done
 wait
-clang ${SAN--fsanitize=address,undefined} -Wl,-stack_size,0x10000000 -o "$out/sim" table.o journal.o json.o desc.o map.o list.o strings.o str.o float.o big.o files.o misc.o form.o schema.o math.o fmt.o acc.o sim.o
+clang ${SAN--fsanitize=address,undefined} -Wl,-stack_size,0x10000000 -o "$out/sim" table.o journal.o json.o desc.o map.o list.o strings.o str.o float.o big.o files.o misc.o form.o schema.o schema_types.o math.o fmt.o acc.o sim.o

@@ -62,18 +62,19 @@ static u64 no_zips(void) { return (u64)list_new(0, 8, ATOMIC); }
 static Str *age(u64 v) { return rule_range_int((i64)v, 1, 0, 1, 150); }
 static Str *floor50(u64 v) { return rule_range_int((i64)v, 1, 0, 1, 50); }
 
-static void table(i64 at, const char *name, const Col *cs, i64 n, const i64 *sets, i64 nsets) {
+static void table(i64 at, const char *name, i64 line, bool multi, const Col *cs, i64 n, const i64 *sets, i64 nsets) {
     TableDecl *t = T[at];
-    t->name = str_c(name), t->at = S("acc.zepto"), t->ncols = n + 1;
+    t->name = str_c(name), t->at = rt_sprintf("main.zepto:%d", line), t->ncols = n + 1;
     t->cols = rt_alloc((n + 1) * sizeof(ColumnDecl), SCAN);
     t->row = mk(K_STRUCT, n + 1, 1 + 4 * (n + 1));
     t->row->args[0] = (Desc *)t->name;
     for (i64 c = 0; c <= n; c++) {
         Col k = c ? cs[c - 1] : (Col){"id", "int", COL_INDEX, 0};
-        t->cols[c].name = str_c(k.name), t->cols[c].type = str_c(k.type), t->cols[c].at = t->at, t->cols[c].flags = k.flags;
+        t->cols[c].name = str_c(k.name), t->cols[c].type = str_c(k.type), t->cols[c].flags = k.flags;
+        t->cols[c].at = multi && c ? rt_sprintf("main.zepto:%d", line + c) : t->at;
         if (k.ref) t->cols[c].ref = T[k.ref - 1];
         t->row->args[1 + 2 * c] = (Desc *)t->cols[c].name, t->row->args[2 + 2 * c] = desc(read_type(t->cols[c].type));
-        if (t->row->args[2 + 2 * c]->kind == K_OPT) t->row->args[1 + 2 * (n + 1) + c] = (Desc *)none;
+        if (t->row->args[2 + 2 * c]->kind == K_OPT) t->row->args[1 + 2 * (n + 1) + c] = (Desc *)none, t->cols[c].flags |= COL_DEFAULT;
     }
     t->nsets = nsets;
     i64 words = 0;
@@ -99,7 +100,7 @@ void acc_declare(void) {
         {"of", "float?", COL_INDEX, 0}, {"tt", "(float, bool)?", COL_INDEX, 0}, {"mi", "{int: str}", 0, 0}, {"oo", "[int?]", 0, 0}, {"os", "{str}?", 0, 0},
         {"ls", "[[str]]", 0, 0}, {"mj", "{str: Json}", 0, 0}};
     static const i64 psets[] = {2, 2, 4, 3, 7, 5, 13}, pairsets[] = {2, 1, 2};
-    table(0, "Team", team, 2, 0, 0), table(1, "Person", person, 13, psets, 2), table(2, "Pair", pair, 2, pairsets, 1), table(3, "Wide", wide, 12, 0, 0);
+    table(0, "Team", 8, false, team, 2, 0, 0), table(1, "Person", 10, true, person, 13, psets, 2), table(2, "Pair", 28, false, pair, 2, pairsets, 1), table(3, "Wide", 30, true, wide, 12, 0, 0);
     T[1]->cols[5].check = age;
     Desc *a = by_name(S("Address"));
     a->args[1 + 2 * 3 + 1] = (Desc *)no_zips, a->args[1 + 2 * 3 + 2] = (Desc *)none, a->args[1 + 3 * 3 + 2] = (Desc *)floor50;

@@ -24,7 +24,9 @@ void __asan_handle_no_return(void);
 _Noreturn void sim_exit(i64 code);
 
 // --- the parts of core.c and gc.c ---
-TryFrame *rt_try_top, *rt_fail_hook_frame;
+TryFrame *rt_try_top, *rt_fail_hook_frame, *rt_route_frame;
+Str *rt_route_trace;
+u64 *rt_trace_stop;
 void (*rt_fail_hook)(Str *msg);
 i64 rt_fail_status, rt_caught_status, rt_fail_has, rt_caught_has, rt_os = 0;
 bool rt_arena_on;

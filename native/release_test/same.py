@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 here = os.path.dirname(os.path.abspath(__file__))
 root = os.path.dirname(os.path.dirname(here))
 bench = os.path.dirname(os.path.dirname(root))  # the folder that holds wt, zepto-bench and langbench
-VARIANTS = {'ll': {}, 'lto': {'LTO': '1'}, 'c': {'VIA': 'c'}}  # through C with LTO does not link on a Mac: cgen.go names the runtime by asm labels
+VARIANTS = {'ll': {'LTO': '0'}, 'lto': {'LTO': '1'}, 'c': {'VIA': 'c', 'LTO': '0'}}  # through C with LTO does not link on a Mac: cgen.go names the runtime by asm labels
 zepto, work = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
 variants = [a for a in sys.argv[3:] if a in VARIANTS] or ['ll']
 jobs = []

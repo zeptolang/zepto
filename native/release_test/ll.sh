@@ -5,7 +5,8 @@
 #   TARGET  darwin/arm64 (the default), darwin/amd64, linux/arm64 or linux/amd64 (linked with the ld.lld of rustup, LLD)
 #   RT      where the compiled runtime is kept between builds (DIR-TARGET, -lto, -check); RT_FLAGS go to its compilation
 #   VIA=ll  (default) straight to LLVM IR; VIA=c through C with the same clang and the same objects of the runtime
-#   LTO=1   link-time optimization with the bitcode of the runtime
+#   LTO=0   no link-time optimization with the bitcode of the runtime (it is on by default: format, lcs, trees and
+#           words of wt/postbench run 5-12% faster, the others the same, and a program takes about 0.5 s to build)
 #   CHECK=1 the check mode of llgen.go: the program tests every promise of the translator and the optimizer
 #   LLTABLE=PROGRAM  writes the table of the lines "at file:line in fn" (lltable/main.go; default: lltable beside zepto);
 #           ZEPTO_LL_LINES=0 builds without them
@@ -23,7 +24,7 @@ linux/arm64) triple=aarch64-linux-gnu ;; linux/amd64) triple=x86_64-linux-gnu ;;
 *) echo "ll.sh: no target $TARGET" >&2; exit 1 ;;
 esac
 rt=${RT:?}-$os-${TARGET#*/}; lto=
-[ -z "$LTO" ] || { rt=$rt-lto; lto=-flto; }
+[ "${LTO:-1}" = 0 ] || { rt=$rt-lto; lto=-flto; }
 [ -z "$CHECK" ] || { rt=$rt-check; export ZEPTO_LL_CHECK=1; }
 want=$(sh "$here/rt.sh" --stamp $lto $RT_FLAGS)
 if [ ! -f "$rt/web.o" ]; then
@@ -76,7 +77,7 @@ link() {
 # the objects, as the arguments of the script (the paths may have spaces)
 set -- "$out.o"
 for f in "$rt"/*.o; do [ "$f" = "$rt/start.o" ] || set -- "$@" "$f"; done
-if [ -n "$LTO" ] && [ "$os" = darwin ]; then # the first link of LTO is only there for the object file that it makes of everything
+if [ -n "$lto" ] && [ "$os" = darwin ]; then # the first link of LTO is only there for the object file that it makes of everything
     clang -target $triple -O2 -flto -Wl,-mllvm,-hot-cold-split=false -Wl,-dead_strip -Wl,-object_path_lto,"$out.lto.o" "$@" -o "$out"
     set -- "$out.lto.o"
 fi

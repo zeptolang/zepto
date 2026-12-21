@@ -81,7 +81,7 @@ static bool later(Desc *d, u64 v, u64 at) {
 
 static void put_text(u8 *to, u8 *stands, Str *s) { // the struct at `to`; its block is, or will be, at `stands`
     Str *r = (Str *)to;
-    r->len = s->len, r->p = stands + sizeof(Str);
+    r->len = s->len, r->p = (u8 *)((u64)stands + sizeof(Str));
     u64 end = (sizeof(Str) + (u64)s->len + 7) & ~(u64)7;
     *(u64 *)(to + end - 8) = 0; // the bytes behind the text
     memcpy(to + sizeof(Str), s->p, s->len);
@@ -197,7 +197,7 @@ bool store_pack(Desc *d, u64 v, u64 *out) {
             *out = (u64)str_new(s->p, s->len);
             return true;
         }
-        u8 *b = store_alloc(sizeof(Str) + (u64)s->len);
+        u8 *b = store_alloc((sizeof(Str) + (u64)s->len + 7) & ~(u64)7);
         if (!b) return false;
         put_text(b, b, s);
         *out = (u64)b;

@@ -239,9 +239,9 @@ static void set(TableDecl *t, JNode *o, i64 c, u64 v) {
 }
 
 static void dump_table(Buf *b, TableDecl *t) {
-    i64 pos = 0;
+    i64 pos = 0, n = 0;
     buf_c(b, "[");
-    for (Row r; (r = table_next(t, &pos));) buf_c(b, pos > 1 ? ", " : ""), json_add(b, t->row, (u64)r, false);
+    for (Row r; (r = table_next(t, &pos));) buf_c(b, n++ ? ", " : ""), json_add(b, t->row, (u64)r, false);
     buf_c(b, "]");
 }
 
@@ -402,33 +402,11 @@ static i64 nwaiting;
 static bool arena_mode;
 static i64 wiped;
 
-// The memory of requests (gc.c) is cut from chunks of 1 MB, one block after the other. What the requests of one turn have
-// used is wiped when the answers are out, if it lies in one chunk: between two chunks there is memory of others.
-static u8 *chunk, *from;
-
-static u8 *request_memory(void) {
-    rt_arena_on = true;
-    u8 *p = rt_alloc(8, SCAN);
-    rt_arena_on = false;
-    return p;
-}
-
-static void turn_begins(void) {
-    from = request_memory();
-    while (!chunk || from < chunk || from >= chunk + (1 << 20)) { // the next chunk: the first block that does not follow the last one
-        u8 *last = from;
-        from = request_memory();
-        if (from != last + 16) chunk = from;
-    }
-}
-
-static void turn_ends(void) {
-    u8 *to = request_memory();
-    if (to > from && to < chunk + (1 << 20)) memset(from, 0xEE, to - from), wiped++;
-}
+// The requests of one turn share an arena (gc.c); it is wiped when the answers are out.
+static i64 arena = -1;
 
 static void run(Str *line) {
-    if (arena_mode && nwaiting == 0) turn_begins();
+    if (arena_mode && nwaiting == 0) arena = rt_arena_begin();
     Answer *a = &waiting[nwaiting++];
     TryFrame f;
     Str *e = rt_try_enter(&f);
@@ -466,7 +444,8 @@ static void turn(void) { // what the server does at the end of a turn of its loo
     }
     nwaiting = 0;
     flushOut();
-    if (arena_mode) turn_ends();
+    if (arena >= 0) rt_arena_end(arena), wiped++;
+    arena = -1;
 }
 
 static void jail(i64 call) {

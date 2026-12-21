@@ -3,7 +3,7 @@
 Every case is one misbehaving client on this machine. The service must refuse it, or carry it at little cost: LIMIT
 seconds of CPU time and MEMORY megabytes, and it must still answer another client. --slow adds what takes minutes.
 """
-import http.client, os, resource, socket, sys, threading, time
+import http.client, os, resource, signal, socket, struct, sys, threading, time
 from costs import ask, build, cpu, dial, guard, memory, request
 from webtest import Server
 
@@ -153,14 +153,15 @@ def answers(k, count, seconds):
     return count
 
 
-def peer():
-    """A server on this machine for fetch that answers every request at once; returns its port."""
+def peer(delay=0):
+    """A server on this machine for fetch that answers every request after so many seconds; returns its port."""
     l = socket.create_server(("127.0.0.1", 0), backlog=100)
 
     def one(c):
         with c:
             try:
                 while c.recv(65536):
+                    time.sleep(delay)
                     c.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi")
             except OSError:
                 pass
@@ -245,6 +246,74 @@ def body_behind_unread_answer(s):
     return None, None if got == [1] * len(ks) else f"answers {got}", used
 
 
+def post(path, body, chunked):
+    head = b"POST %s HTTP/1.1\r\nHost: x\r\n" % path.encode()
+    if chunked:
+        return head + b"Transfer-Encoding: chunked\r\n\r\n%x\r\n" % len(body) + body + b"\r\n0\r\n\r\n"
+    return head + b"Content-Length: %d\r\n\r\n" % len(body) + body
+
+
+def request_behind_long_body(s):
+    """a body over the limit, a big answer that is read late, and the next request behind it: both are answered"""
+    bad = []
+    for chunked in (False, True):
+        with connect(s, True) as k:
+            push(k, post("/size?n=5000000", b"b" * 3_000_000, chunked) + get("/health"), 5)
+            time.sleep(1)
+            if (got := answers(k, 2, 4)) != 2:
+                bad.append(f"{got} of 2 answers, chunked {chunked}")
+    return None, "; ".join(bad) or None
+
+
+def gone_before_accept(s):
+    """clients that send a request and reset the connection before the server takes it: nothing happens (macOS: SIGPIPE)"""
+    for _ in range(5):
+        s.proc.send_signal(signal.SIGSTOP)
+        time.sleep(0.02)
+        for _ in range(10):
+            k = connect(s)
+            k.sendall(get("/health"))
+            k.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+            k.close()
+        time.sleep(0.02)
+        s.proc.send_signal(signal.SIGCONT)
+        time.sleep(0.1)
+        if s.proc.poll() is not None:
+            return None, f"the service ended with status {s.proc.returncode}"
+    with connect(s) as k:
+        k.sendall(get("/health"))
+        return None, None if answers(k, 1, 5) == 1 else "no answer"
+
+
+def half_closed_pipeline(s):
+    """the client ends its side behind many requests and reads at once: every answer comes"""
+    bad = []
+    for n, size in ((8, 600_000), (30, 100_000), (400, 5000)):
+        for _ in range(3):
+            with connect(s) as k:
+                k.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 << 20)
+                k.sendall(get(f"/size?n={size}") * n)
+                k.shutdown(socket.SHUT_WR)
+                if (got := answers(k, n, 5)) != n:
+                    bad.append(f"{got} of {n} answers with {size} bytes")
+    return None, "; ".join(bad) or None
+
+
+def long_body_while_fetch_waits(s):
+    """the end of a body over the limit comes while the route waits in fetch: it and the next request are answered"""
+    bad, port = [], peer(1)
+    for chunked in (False, True):
+        for size, late in ((1_030_000, 100), (1_030_000, 20_000), (1_100_000, 60_000)):
+            data = post(f"/late?port={port}", b"b" * size, chunked)
+            with connect(s) as k:
+                k.sendall(data[:-late])
+                time.sleep(0.4)
+                k.sendall(data[-late:] + get("/health"))
+                if (got := answers(k, 2, 4)) != 2:
+                    bad.append(f"{got} of 2 answers, {size} bytes, the last {late} late, chunked {chunked}")
+    return None, "; ".join(bad) or None
+
+
 def more_than_files(s):
     """more connections than the service may have files (limited to 64 here): it waits without burning time"""
     ks = []
@@ -311,7 +380,9 @@ def slow_download(s):
 
 CASES = [tiny_after_long_line, tiny_chunked_after_long_head, one_byte_chunks, chunk_extensions, trailers, bare_lf_in_chunks, many_header_lines,
          pipelined_without_reading, unread_after_write, unread_after_fetch, request_behind_big_answer, half_closed_unread,
-         bytes_after_the_last_request, body_behind_unread_answer, more_than_files, soft_limit_of_files]
+         bytes_after_the_last_request, body_behind_unread_answer, request_behind_long_body, half_closed_pipeline,
+         long_body_while_fetch_waits, gone_before_accept,
+         more_than_files, soft_limit_of_files]
 
 
 def files(soft, hard):

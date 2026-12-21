@@ -3,13 +3,15 @@
 #define ZEPTO_JPROC_H
 #include "rt.h"
 
+bool jproc_wanted(void); // ZEPTO_WORKERS is a number and not 0
+
 // Forks the process if ZEPTO_WORKERS asks for it. Called before the data is read, so the process stays small. False: there
 // is none, and the caller writes and syncs itself.
 bool jproc_start(void);
 
-// Lines belong to this file from here on, the first one at `size`; everything before is on the disk. Nothing may be on its
-// way (jproc_settle), or it has failed.
-void jproc_open(Str *path, i64 fd, i64 size);
+// Lines belong to this file from here on, the first one at `size`; everything before, up to line `no`, is on the disk. Nothing
+// may be on its way (jproc_settle), or it has failed.
+void jproc_open(Str *path, i64 fd, i64 size, i64 no);
 
 // Takes a line, whole. 0, or a negative errno if the file cannot take it (no room on the disk): the caller cuts the file, as
 // when it writes itself. E_LOST: earlier lines are lost, and jproc_done will say so. E_GONE: there is no process (any more),
@@ -25,7 +27,6 @@ void jproc_go(i64 no);
 // If the process has died, the server has written the rest itself.
 i64 jproc_done(i64 *size, i64 *err, bool *sync);
 
-bool jproc_lost(void);
 void jproc_forget(void);
 void jproc_settle(void); // waits until nothing is on its way
 void jproc_leave(void);  // the program ends at once: what was taken is still written

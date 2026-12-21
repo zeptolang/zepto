@@ -1,11 +1,12 @@
 """The checks of run_journal.sh:  test_journal.py FOLDER [seeds] [lines] [damaged], with ref, refm and harness in FOLDER."""
-import atexit, http.client, json, os, random, re, resource, shutil, signal, socket, subprocess, sys, tempfile, threading, time
+import atexit, fcntl, http.client, json, os, random, re, resource, shutil, signal, socket, subprocess, sys, tempfile, threading, time
 
 T = os.path.abspath(sys.argv[1])
 SEEDS, LINES, DAMAGED = (int(x) for x in (sys.argv[2:] + ["4", "400", "150"][len(sys.argv) - 2:]))
 BOX = tempfile.mkdtemp(prefix="journal-")
 FLAG = os.path.join(BOX, "fsync-fails")
 ENV = dict(os.environ, ZEPTO_TEST_FSYNC=FLAG)
+WORKERS = os.environ.get("ZEPTO_WORKERS", "0") != "0"  # the server has a journal process
 bad = []
 counts = {}
 started = []
@@ -387,6 +388,8 @@ def kills(writer, reader, seed):
             except (OSError, http.client.HTTPException): pass
         t = threading.Thread(target=work); t.start(); time.sleep(r.random() * .3); w.p.kill(); t.join(); w.kill(); count("kills in the middle")
         x = reader(w.d)
+        if WORKERS and reader is Go: # it does not wait for the journal process of the one before, as a new build does
+            fd = os.open(w.d, os.O_RDONLY); fcntl.flock(fd, fcntl.LOCK_EX); os.close(fd)
         if not check(x.start() is None, f"{x.name} opens what {w.name} left after kill -9", x.err and x.stderr()): return
         lists = rows_of(x.run(DUMP)[1])
         n = len(lists[1])
@@ -504,7 +507,8 @@ def calls(base):
     n.run(name(1)); n.run(DUMP); n.send(b"~" + name(2)); n.send(b"~" + DUMP); n.run(name(3)); n.answer(); n.answer()
     seen = open(n.trace).read().splitlines()[opened:]
     line = ["write tables.jsonl", "fsync tables.jsonl", "write answer"]
-    check(seen[:8] == line + ["write answer"] + line[:1] * 2 + line[1:], "the calls of a transaction, of a reader, and of three in one turn", seen)
+    # with the journal process the lines of a turn are one write
+    check(seen[:8 - WORKERS] == line + ["write answer"] + line[:1] * (2 - WORKERS) + line[1:], "the calls of a transaction, of a reader, and of three in one turn", seen)
     at = len(seen) + opened; put_to = [n.run(name(i)) for i in range(4, 12)]
     seen = open(n.trace).read().splitlines()[at:]; i = seen.index("rename ") if "rename " in seen else 0
     new = [x for x in seen if x.endswith("tables.jsonl.new")]

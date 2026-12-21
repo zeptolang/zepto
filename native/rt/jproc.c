@@ -10,7 +10,9 @@
 //
 // What the two share is in Shared, and all of it follows two steps, each with a model whose interleavings are all explored
 // (tests/workers/steps.py):
-//   hand-over  one side writes data, then a counter with release; the other reads the counter with acquire, then the data
+//   hand-over  one side writes data, then a counter with release; the other reads the counter with acquire, then the data. A
+//              counter is a place in the file together with the number of the file (it is written anew now and then), in one
+//              word: apart, an old place could be taken for one in the new file
 //   bell       who has nothing to do says so (asleep), looks once more, and sleeps at its socket; who has news stores it, then
 //              looks at asleep, and writes a byte. Both orders are sequentially consistent, so one of the two sees the other
 //
@@ -24,13 +26,12 @@
 #define TURNS 64
 
 typedef struct Shared {
-    __attribute__((aligned(128))) i64 put; // the server: the lines before this place are taken
+    __attribute__((aligned(128))) i64 put; // the server: the lines before this place are taken. word()
     i64 direct;                            // before this place the server has written itself
-    i64 opened;                            // the number of the file, from 1
-    i64 start;                             // where its first line comes
-    __attribute__((aligned(128))) i64 done; // the process: everything before this place is on the disk
-    i64 ready;                              // the number of the file that it has open
-    i64 error, sync;                        // why it has stopped; it waits for another file then
+    i64 start;                             // where the first line of the file comes
+    __attribute__((aligned(128))) i64 done; // the process: everything before this place is on the disk. word()
+    i64 error;                              // why it has stopped, with the number of the file; it waits for another file then
+    i64 sync;                               // it was the fsync
     __attribute__((aligned(128))) i64 server_asleep;
     __attribute__((aligned(128))) i64 process_asleep;
     char path[8192];
@@ -42,11 +43,12 @@ static Shared *J;
 static struct {
     i64 pid;       // 0: no process
     i64 bell;      // a socket to the process; in the process, one to the server
+    i64 file;      // the number of the file, from 1
     i64 fd;        // the file, as the server has it open
+    i64 start;     // J->start
     i64 at;        // where the next line comes; J->put is moved there by jproc_go
     i64 reserved;  // the disk has room up to here
     i64 chunk;     // so much is reserved next time; 0: this file system cannot
-    i64 limit;     // ulimit -f
     i64 dead_error; // when the server had to do the rest itself
     bool dead_sync;
     i64 nturns, first; // batches on their way: the end of the last line of each, and its number
@@ -62,6 +64,11 @@ void rt_err_str(Str *s);
 
 static i64 get(i64 *p) { return __atomic_load_n(p, __ATOMIC_ACQUIRE); }
 static void set(i64 *p, i64 v) { __atomic_store_n(p, v, __ATOMIC_RELEASE); }
+
+enum { PLACE = 47 }; // bits of a place in the file: 128 TB
+static i64 word(i64 file, i64 place) { return file << PLACE | place; }
+static i64 file_of(i64 w) { return w >> PLACE; }
+static i64 place_of(i64 w) { return w & (((i64)1 << PLACE) - 1); }
 
 // --- the bell ---
 
@@ -96,26 +103,27 @@ static i64 later(i64 a, i64 b) { return a > b ? a : b; }
 static _Noreturn void process(void) {
     i64 fd = -1, done = 0, error = 0, file = 0;
     for (;;) {
-        // `put` first: jproc_open moves it after `opened`, so a place in the new file is never taken for one in the old
-        i64 put = get(&J->put), opened = get(&J->opened);
-        if (opened != file) {
+        i64 w = get(&J->put), put = place_of(w);
+        if (file_of(w) != file) {
             if (fd >= 0) sys_close(fd);
             fd = sys_open(J->path, oflags(L_RDWR | L_CLOEXEC, D_RDWR | D_CLOEXEC), 0);
-            file = opened, done = J->start, error = fd < 0 ? fd : 0;
-            J->sync = 0, set(&J->error, error), set(&J->done, done), set(&J->ready, file);
-            if (error) ring_bell(&J->server_asleep);
+            file = file_of(w), done = J->start, error = fd < 0 ? fd : 0;
+            if (error) set(&J->error, word(file, -error));
+            set(&J->done, word(file, done));
+            ring_bell(&J->server_asleep);
             continue;
         }
         if (put > done && !error) {
             error = write_out(fd, later(done, J->direct), put);
             if (!error && (error = journal_sync_fd(fd))) J->sync = 1;
-            if (error) set(&J->error, error);
-            else set(&J->done, done = put);
+            if (error) set(&J->error, word(file, -error));
+            else set(&J->done, word(file, done = put));
             ring_bell(&J->server_asleep);
             continue;
         }
         lie_down(&J->process_asleep);
-        if (get(&J->opened) == file && (error || get(&J->put) <= done)) {
+        w = get(&J->put);
+        if (file_of(w) == file && (error || place_of(w) <= done)) {
             u8 b[64];
             i64 n = sys_read(P.bell, b, sizeof b);
             if (n <= 0 && n != -E_INTR) sys_exit(0); // the server has ended
@@ -141,18 +149,35 @@ static void ignore_signal(i64 sig) {
     else sys_darwin(46, sig, (i64)act, 0, 0, 0, 0);
 }
 
+// ulimit -f. The server asks for each line: it may be changed from outside while the program runs.
+static i64 file_limit(void) {
+    u64 r[2] = {0, 0};
+    i64 e = rt_os == 0 ? sys_linux(261, 0, 1, 0, (i64)r, 0, 0) : sys_darwin(194, 1 | 0x1000, (i64)r, 0, 0, 0, 0);
+    return e < 0 || r[0] >> 63 ? INT64_MAX : (i64)r[0];
+}
+
+static void no_file_limit(void) { // the server has asked already, and says which line does not fit
+    u64 r[2] = {0, 0};
+    if (rt_os == 0 && sys_linux(261, 0, 1, 0, (i64)r, 0, 0) >= 0) r[0] = r[1], sys_linux(261, 0, 1, (i64)r, 0, 0, 0);
+    if (rt_os != 0 && sys_darwin(194, 1 | 0x1000, (i64)r, 0, 0, 0, 0) >= 0) r[0] = r[1], sys_darwin(195, 1 | 0x1000, (i64)r, 0, 0, 0, 0);
+}
+
 Str *env_(Str *name);
 
-bool jproc_start(void) {
+bool jproc_wanted(void) {
     Str *v = env_(S("ZEPTO_WORKERS"));
-    P.pid = 0;
     if (!v || v->len > 4) return false;
     i64 n = 0;
     for (i64 i = 0; i < v->len; i++) {
         if (v->p[i] < '0' || v->p[i] > '9') return false;
         n = n * 10 + v->p[i] - '0';
     }
-    if (n == 0) return false;
+    return n > 0;
+}
+
+bool jproc_start(void) {
+    P.pid = 0;
+    if (!jproc_wanted()) return false;
     i64 m = rt_os == 0 ? sys_linux(222, 0, sizeof(Shared), 3, 0x21, -1, 0) : sys_darwin(197, 0, sizeof(Shared), 3, 0x1001, -1, 0);
     if (m < 0 && m > -4096) return false;
     J = (Shared *)m;
@@ -167,6 +192,7 @@ bool jproc_start(void) {
         sys_close(s[0]);
         // It ends with the server and not before: what stops the server (also Ctrl-C in a terminal) is not for the process.
         ignore_signal(1), ignore_signal(2), ignore_signal(3), ignore_signal(15);
+        no_file_limit();
         P.bell = s[1];
         process();
     }
@@ -175,30 +201,38 @@ bool jproc_start(void) {
     return true;
 }
 
-static i64 file_limit(void) {
-    u64 r[2] = {0, 0};
-    i64 e = rt_os == 0 ? sys_linux(261, 0, 1, 0, (i64)r, 0, 0) : sys_darwin(194, 1 | 0x1000, (i64)r, 0, 0, 0, 0);
-    return e < 0 || r[0] >> 63 ? INT64_MAX : (i64)r[0];
+static void publish(void) {
+    set(&J->put, word(P.file, P.at));
+    ring_bell(&J->process_asleep);
 }
 
-void jproc_open(Str *path, i64 fd, i64 size) {
+// The process has read what is written here before it takes the file, and everything is on the disk before the next one is
+// opened (jproc_settle), or it has stopped: so nobody reads while this writes.
+void jproc_open(Str *path, i64 fd, i64 size, i64 no) {
     if (!P.pid) return;
     const char *p = cpath(path);
     i64 n = 0;
     while (p[n]) n++;
     if (n >= (i64)sizeof J->path) return jproc_stop();
     memcpy(J->path, p, n + 1);
-    P.fd = fd, P.at = P.reserved = P.last_end = size, P.chunk = 1 << 16, P.limit = file_limit();
-    P.nturns = P.first = P.dead_error = 0;
-    J->start = J->direct = size;
-    set(&J->opened, J->opened + 1);
-    set(&J->put, size);
-    ring_bell(&J->process_asleep);
+    P.fd = fd, P.at = P.reserved = P.last_end = size, P.chunk = 1 << 16;
+    P.last_no = no, P.nturns = P.first = P.dead_error = 0;
+    J->error = J->sync = 0;
+    J->start = J->direct = P.start = size;
+    P.file = P.file % 65535 + 1;
+    publish();
 }
 
-static bool answered(void) { return get(&J->ready) == J->opened; } // else done and error are about the file before
-static bool failed(void) { return answered() && get(&J->error); }
-static i64 on_disk(void) { return answered() ? get(&J->done) : J->start; }
+// What the process says about the file before does not count.
+static i64 failed(void) { // 0 or a negative errno
+    i64 w = get(&J->error);
+    return w && file_of(w) == P.file ? -place_of(w) : 0;
+}
+static bool answered(void) { return file_of(get(&J->done)) == P.file; }
+static i64 on_disk(void) {
+    i64 w = get(&J->done);
+    return file_of(w) == P.file ? place_of(w) : P.start;
+}
 
 i64 jproc_fd(void) { return P.pid ? P.bell : -1; }
 
@@ -206,17 +240,17 @@ i64 jproc_fd(void) { return P.pid ? P.bell : -1; }
 static void take_over(void) {
     i64 st;
     while (sys_call(260, 7, P.pid, (i64)&st, 0, 0, 0, 0) == -E_INTR) {} // wait4: from here on it writes nothing more
-    bool lost = failed();
+    i64 lost = failed();
     P.pid = 0;
     sys_close(P.bell);
     rt_err_str(S("the journal process has ended: the service writes its data itself from here on\n"));
-    if (!J->opened) return;
-    if (lost) P.dead_error = J->error, P.dead_sync = J->sync;
+    if (!P.file) return;
+    if (lost) P.dead_error = lost, P.dead_sync = J->sync;
     i64 done = on_disk(), put = P.at; // also what jproc_go has not passed on yet
     if (lost || put == done) return;
     i64 e = write_out(P.fd, later(done, J->direct), put);
     P.dead_error = e ? e : journal_sync_fd(P.fd), P.dead_sync = !e && P.dead_error;
-    if (!P.dead_error) J->done = put, J->ready = J->opened;
+    if (!P.dead_error) J->done = word(P.file, put);
 }
 
 void jproc_news(void) {
@@ -245,7 +279,7 @@ static void wait_for(i64 place) {
 
 // Room on the disk up to this place. The file keeps its length, only its blocks are there already.
 static i64 reserve(i64 end) {
-    if (end > P.limit) return -27; // EFBIG
+    if (end > file_limit()) return -27; // EFBIG
     while (P.reserved < end) {
         i64 n = later(P.chunk, end - P.reserved), r;
         if (rt_os == 0) r = sys_linux(47, P.fd, 1, P.reserved, n, 0, 0); // fallocate(FALLOC_FL_KEEP_SIZE)
@@ -267,16 +301,11 @@ static i64 reserve(i64 end) {
 
 i64 write_fully(i64 fd, const u8 *p, i64 n);
 
-static void publish(void) {
-    set(&J->put, P.at);
-    ring_bell(&J->process_asleep);
-}
-
 // Whether lines can still go this way, now that the server has waited: 0, or what jproc_put answers.
 static i64 state(void) { return P.dead_error || (P.pid && failed()) ? E_LOST : P.pid ? 0 : E_GONE; }
 
 i64 jproc_put(const u8 *p, i64 n) {
-    i64 r = P.pid && !J->opened ? E_GONE : state();
+    i64 r = P.pid && !P.file ? E_GONE : state();
     if (r) return r;
     if (n <= RING && reserve(P.at + n) == 0) {
         if (P.at + n - on_disk() > RING) {
@@ -321,22 +350,26 @@ i64 jproc_done(i64 *size, i64 *err, bool *sync) {
         P.first = (P.first + 1) % TURNS, P.nturns--;
     }
     *size = P.last_end;
-    *err = P.dead_error ? P.dead_error : failed() ? get(&J->error) : 0;
+    *err = P.dead_error ? P.dead_error : failed();
     *sync = P.dead_error ? P.dead_sync : J->sync;
     return P.last_no;
 }
 
 void jproc_settle(void) {
-    if (!P.pid || !J->opened) return;
-    if (J->put != P.at) publish();
+    if (!P.pid || !P.file) return;
+    if (J->put != word(P.file, P.at)) publish();
     wait_for(P.at);
+    while (P.pid && !answered()) { // it has not even opened the file yet
+        lie_down(&J->server_asleep);
+        if (!answered()) jproc_news();
+        set(&J->server_asleep, 0);
+    }
 }
 
 void jproc_leave(void) {
-    if (P.pid && J->opened) publish();
+    if (P.pid && P.file) publish();
 }
 
-bool jproc_lost(void) { return state() == E_LOST; }
 void jproc_forget(void) { P.nturns = 0, P.at = P.last_end, P.dead_error = 0; }
 
 void jproc_stop(void) {

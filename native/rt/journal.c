@@ -669,11 +669,24 @@ void data_check(Str *path) {
 
 // This program is the only one that works on the folder: a second one would not see the changes of the first and would
 // write over them. The lock ends with the program, however it ends.
+static void sleep_ms(i64 ms) {
+    if (rt_os == 0) {
+        i64 t[2] = {ms / 1000, ms % 1000 * 1000000};
+        sys_linux(101, (i64)t, 0, 0, 0, 0, 0); // nanosleep
+    } else {
+        i64 t[2] = {ms / 1000, ms % 1000 * 1000}; // the second one is an i32, and little-endian
+        sys_darwin(93, 0, 0, 0, 0, (i64)t, 0); // select
+    }
+}
+
+// After kill -9 of a server its journal process still writes what it has, and holds the lock until then.
 static void lock_folder(Str *dir) {
     i64 fd = open_file(dir, oflags(L_CLOEXEC, D_CLOEXEC));
     if (fd < 0) failf("%s: %s", dir, rt_errno_text(-fd));
-    if (sys_call(32, 131, fd, 2 | 4, 0, 0, 0, 0) < 0) // flock, LOCK_EX | LOCK_NB
+    for (i64 waits = jproc_wanted() ? 500 : 0; sys_call(32, 131, fd, 2 | 4, 0, 0, 0, 0) < 0; waits--) { // flock, LOCK_EX | LOCK_NB
+        if (waits > 0) { sleep_ms(10); continue; }
         journal_refuse(rt_sprintf("%s: another program is running on this data folder.\n    stop it first, or give this one a folder of its own\n", dir));
+    }
 } // fd stays open
 
 static TableDecl *table_named(Str *name) {
@@ -815,7 +828,7 @@ void data_open(Str *dir) {
     }
     journal.size = journal.done_size = size;
     journal.open = true;
-    jproc_open(path, journal.fd, size);
+    jproc_open(path, journal.fd, size, journal.seq);
     rt_try_leave(&f);
     rt_arena_on = arena;
 }
@@ -862,7 +875,7 @@ i64 journal_write(JournalLine *l) {
     journal.lines++, journal.seq++;
     if (was) {
         journal.broken = false, journal.done = journal.seq, journal.done_size = journal.size;
-        jproc_open(journal.path, journal.fd, journal.size);
+        jproc_open(journal.path, journal.fd, journal.size, journal.seq);
     }
     return journal.seq;
 }
@@ -993,7 +1006,6 @@ i64 journal_rewrite(Str *path, RanList migrated, void (*keep)(Str *path)) {
 void journal_compact(void) {
     if (!journal.open || !mostly_history()) return;
     jproc_settle();
-    if (jproc_lost()) return; // data_sync is going to say so
     bool arena = rt_arena_on;
     rt_arena_on = false;
     TryFrame f;
@@ -1016,6 +1028,6 @@ void journal_compact(void) {
     sys_close(journal.fd);
     journal.fd = fd, journal.size = journal.done_size = n, journal.done = journal.given = journal.seq;
     journal.moved = false;
-    jproc_open(journal.path, fd, n);
+    jproc_open(journal.path, fd, n, journal.seq);
     rt_arena_on = arena;
 }

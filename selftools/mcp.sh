@@ -4,8 +4,8 @@
 # Zepto cannot do: wait for the next piece of input, start programs, and stop them. Nothing that a client sends is
 # ever read by this shell as a command: it gets numbers of calls, and paths and arguments as lines of files.
 #   ZEPTO_ZC is the compiler (default build/zc), ZEPTO_RT and ZEPTO_TLS its runtime.
-# DIR/N.* belong to call N: path (what the client named), bad (why it is refused), prog args stdin seconds (a program
-# to run), 1 2 (its output), stop (the client has cancelled), out (the answer).
+# DIR/N.* belong to call N: path and old (what the client named), bad (why it is refused), prog args stdin seconds (a
+# program to run), 1 2 (its output), stop (the client has cancelled), out (the answer).
 
 memory=1280        # MB for the compiler, and for a program: more than the stack of 1 GB, whose overflow has a better message
 file_blocks=131072 # of 512 bytes: 64 MB for a file that a program writes
@@ -67,10 +67,10 @@ strange() {
     awk 'index($0, ENVIRON["root"] "/") != 1 { print NR; exit }' "$1"
 }
 
-# locate finds the real place of the path, links followed. It must be in the project folder, and so must every file
-# that the compiler reads there.
+# locate finds the real place of the path in the file $1, links followed. It must be in the project folder, and so must
+# every file that the compiler reads there.
 locate() {
-    IFS= read -r p < "$d/$n.path"
+    IFS= read -r p < "$1"
     case $p in /*) full=$p ;; *) full=$root/$p ;; esac
     real=$(readlink -f "$full" 2> /dev/null)
     case $real in "$root" | "$root"/*) ;; *) real= ;; esac
@@ -103,13 +103,41 @@ locate() {
     real=$folder
 }
 
+# compare does `diff` of $old and $real with the steps of changes.sh, but each of them under guard.
+compare() {
+    x=$d/$n.diff
+    mkdir "$x"
+    echo 60 > "$d/$n.seconds"
+    in=/dev/null out=$d/$n.1 err=$d/$n.2
+    guard 60 "$zc" changes plan --alone "$old" "$real" "$x"
+    if [ "$status$why" = 0 ] && [ -e "$x/new" ]; then
+        guard 20 env -i "$x/old" "$x/data"
+        if [ "$status$why" = 0 ]; then
+            cat "$x/rows" >> "$x/data/tables.jsonl"
+            err=$x/said
+            guard 20 env -i "$x/new" "$x/data"
+            status=0 err=$d/$n.2
+        fi
+    fi
+    if [ "$status$why" = 0 ]; then
+        guard 60 "$zc" changes show --alone "$old" "$real" "$x"
+    else
+        status=2
+    fi
+    rm -rf -- "${x:?}"
+}
+
 # work does call N and prints N when its answer is there.
 work() {
     n=$1 real= status=0 why=
     [ -n "$n" ] || return
     if ! [ -e "$d/$n.stop" ] && ! [ -e "$d/stop" ]; then
-        [ ! -e "$d/$n.path" ] || locate
-        if ! [ -e "$d/$n.bad" ] && [ -z "$why" ]; then
+        old=
+        [ ! -e "$d/$n.old" ] || { locate "$d/$n.old"; old=$real; }
+        [ ! -e "$d/$n.path" ] || [ -e "$d/$n.bad" ] || [ -n "$why" ] || locate "$d/$n.path"
+        if [ -n "$old" ] && ! [ -e "$d/$n.bad" ] && [ -z "$why" ]; then
+            compare
+        elif ! [ -e "$d/$n.bad" ] && [ -z "$why" ]; then
             in=/dev/null out=$d/$n.log err=$d/$n.err
             guard 60 "$zc" mcp job "$d" "$n" "$real"
             if [ -z "$why" ] && [ $status = 0 ] && [ -e "$d/$n.seconds" ]; then
@@ -133,7 +161,7 @@ work() {
         fi
     fi
     set -- # one rm for all: on a busy Mac each start of a program takes 20 ms
-    for x in id req path places alone bad log err end prog args stdin seconds 1 2 why; do set -- "$@" "$d/$n.$x"; done
+    for x in id req path old places alone bad log err end prog args stdin seconds 1 2 why; do set -- "$@" "$d/$n.$x"; done
     rm -f "$@"
     if [ -e "$d/$n.stop" ]; then rm -f "$d/$n.stop" "$d/$n.out"; elif [ -e "$d/$n.out" ]; then echo "$n"; fi
 }
@@ -150,6 +178,7 @@ read_input() {
         dd bs=65536 count=1 <&3 > "$d/in" 2> /dev/null 4>&- &
         echo $! > "$d/reader"
         wait $! 2> /dev/null
+        : > "$d/reader" # its id may soon belong to another program
         [ -s "$d/in" ] || break
         "$zc" mcp take "$d" | while read -r kind n; do
             if [ "$kind" = answer ]; then echo "$n" >&4; else echo "$n"; fi

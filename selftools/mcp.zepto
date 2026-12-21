@@ -27,7 +27,8 @@ let mcp_tools = [
     McpTool("fmt", "Rewrite files in the standard style.", ["path string"]),
     McpTool("spec", "The Zepto language sheet (9,000 tokens). With `path`: what that service offers its callers.", ["path string"], true),
     McpTool("context", "A large program in at most `budget` tokens (default 4000): tables, routes, types, signatures, then bodies. `focus` puts a route (\"GET /x\"), function, type or table first, with its callers.", ["path string", "budget integer", "focus string"], true),
-    McpTool("explore", "Send a service generated requests and report crashes, 500s and broken rules, each with a test that shows it.", ["path string", "requests integer"], true)
+    McpTool("explore", "Send a service generated requests and report crashes, 500s and broken rules, each with a test that shows it.", ["path string", "requests integer"], true),
+    McpTool("diff", "What a change means: stored data that would be lost, wider rights, what breaks clients. `old`: a copy of the program from before the change.", ["old string", "path string"], true)
 ]
 
 # McpState is what is kept between the pieces of the input.
@@ -44,6 +45,7 @@ struct McpCall {
     modern: bool
     tool: str
     path: str = "."
+    old: str = ""
     filter: str = ""
     args: [str] = []
     stdin: str = ""
@@ -117,7 +119,9 @@ fn mcp_tool_list() -> Json {
             let name, type = x.split(" ")
             ps[name] = JMap(if type == "array" { {"type": JStr(type), "items": JMap({"type": JStr("string")})} } else { {"type": JStr(type)} })
         }
-        let m: {str: Json} = {"name": JStr(t.name), "description": JStr(t.about), "inputSchema": JMap({"type": JStr("object"), "properties": JMap(ps)})}
+        let schema: {str: Json} = {"type": JStr("object"), "properties": JMap(ps)}
+        if t.name == "diff" { schema["required"] = JList([JStr("old")]) }
+        let m: {str: Json} = {"name": JStr(t.name), "description": JStr(t.about), "inputSchema": JMap(schema)}
         if t.reads { m["annotations"] = JMap({"readOnlyHint": JBool(true)}) }
         out.append(JMap(m))
     }
@@ -308,6 +312,7 @@ struct Mcp {
         write_file(at + ".req", to_json(call))
         write_file(at + ".id", to_json(id))
         if call.path != "" { write_file(at + ".path", call.path + "\n") }
+        if call.old != "" { write_file(at + ".old", call.old + "\n") }
         print("job " + at[at.rfind("/") + 1:])
         return ""
     }
@@ -349,9 +354,10 @@ fn mcp_arguments(call: McpCall, t: McpTool, m: {str: Json}) -> str {
             JNull => {}  # as if it was left out
             JStr(s) => {
                 if "\0" in s and k != "stdin" { return f"`{k}` holds a character with the code 0" }
-                if k == "path" {
+                if k in ["path", "old"] {
                     if "\n" in s { return "no path has a line break" }
-                    call.path = if s == "" { "." } else { s }
+                    if k == "old" { call.old = s }
+                    if k == "path" { call.path = if s == "" { "." } else { s } }
                 } elif k == "filter" {
                     call.filter = s
                 } elif k == "stdin" {
@@ -397,6 +403,9 @@ fn mcp_arguments(call: McpCall, t: McpTool, m: {str: Json}) -> str {
         if wrong {
             return f"`{k}` must be {if type == "array" { "a list of strings" } elif type == "integer" { "a whole number" } else { "a string" }}"
         }
+    }
+    if t.name == "diff" and call.old == "" {
+        return "`old` is missing: a copy of the program from before the change, in the project folder"
     }
     if "\n" in call.filter { return "no test has a line break in its name" }
     return ""
@@ -578,6 +587,10 @@ fn mcp_end(at: str, status: int, why: str) {
     }
     let out = part(".1")
     let err = part(".2")
+    if call.tool == "diff" and why == "" and status == 2 {
+        say(cut_text(err.strip().removeprefix("zepto diff: "), 4000), true)
+        return
+    }
     let head = f"exit {status}"
     if why == "time" {
         head = f"stopped after {call.timeout} s, the limit (`timeout` sets it); output that the program had not written yet is lost"

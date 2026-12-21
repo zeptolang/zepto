@@ -202,6 +202,15 @@ def itself():  # the program itself differs, before any request
     with s: s.ask("POST", "/n?text=a")
     code, out = tool("replay", s.rec, s.other(("random_token(3)", "now()"))); assert code == 3, out; has(out, "The program itself, not a request:"); lacks(out, "There is no run")
 
+def pauses():  # the time before and after a pause: a run that waits must not get the time of what comes behind it
+    s = Service("pauses", 'table Tick { n: int, at: int }\nroute GET "/live" () -> Events {\n    for i in range(4) {\n        Tick.add(n=i, at=now_ms())\n        send(str(i))\n        sleep(0.02 * i)\n    }\n}\nroute POST "/far" (url: str) -> str {\n    Tick.add(n=10, at=now_ms())\n    let r = fetch(url).body\n    Tick.add(n=11, at=now_ms())\n    return r\n}\n' + MAIN)
+    with s:
+        ts = [threading.Thread(target=s.ask, args=a) for _ in range(4) for a in (("GET", "/live"), ("POST", "/far", {"url": f"http://127.0.0.1:{upstream}/"}))]
+        for t in ts: t.start(); time.sleep(0.007)
+        for t in ts: t.join()
+    code, out = tool("replay", s.rec, s.main); assert code == 0, out
+    code, out = tool("diff", s.main, s.main, s.rec); assert code == 0, out; lacks(out, "NOT JUDGED")
+
 class Up(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         n = int(self.headers.get("Content-Length") or 0); b = str(len(self.rfile.read(n))).encode()
@@ -210,7 +219,7 @@ class Up(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
 up = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Up); upstream = up.server_address[1]; threading.Thread(target=up.serve_forever, daemon=True).start()
 
-ALL = [rows, killed, tests, secrets, passwords, bodies, files, limit, folder, endless, later, everys, exported, itself]
+ALL = [rows, killed, tests, secrets, passwords, bodies, files, limit, folder, endless, later, everys, exported, itself, pauses]
 def one(f):
     for k in range(8):
         try: f(); return None

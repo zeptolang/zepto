@@ -24,7 +24,9 @@ if name == 'webfetch-linux':
     for n, text in (('cli', webfetch.CLI_PROG), ('svc', webfetch.SVC_PROG), ('nof', webfetch.NONFETCH_PROG)):
         open(f'{sys.argv[2]}/{n}.zepto', 'w').write(text); release(f'{sys.argv[2]}/{n}.zepto', f'{sys.argv[2]}/{n}-nat', 'linux')
     sys.exit()
-sys.argv = [f'{native}/{name}.py', here + '/x86-as-zepto.sh'] + sys.argv[2:]
+link = root + '/build/x86-as-zepto.sh'  # the suites make their folders beside the compiler
+if not os.path.islink(link): os.symlink('../selfx86/tests/x86-as-zepto.sh', link)
+sys.argv = [f'{native}/{name}.py', link] + sys.argv[2:]
 if name == 'webdiff': sys.exit(webdiff.main())
 if name == 'webfetch':
     import webfetch

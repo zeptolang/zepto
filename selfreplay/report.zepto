@@ -43,6 +43,7 @@ struct RpLine {
     end: int = -1
     unanswered: int = 0
     cut: int = -1
+    gap: int = -1  # 1: the playback ends here, 2: it goes on without something
     stopped: int = 0
     damaged: int = 0
 }
@@ -86,6 +87,9 @@ struct RpReport {
     ended: bool = false
     stopped: bool = false
     damaged: int = 0  # the place in the last log, or 0
+    early: str = ""  # why the playback ended before the recording did
+    without: [str] = []  # what it had to do without
+    unanswered: int = 0  # answers of the recording that the playback did not come to
 }
 
 fn rp_read(path: str) -> RpReport {
@@ -140,6 +144,9 @@ fn rp_read(path: str) -> RpReport {
         } elif l.cut >= 0 {
             run(l.cut).cut = true
             run(l.cut).gap = l.what
+            if l.what != "" { r.early = l.what }
+        } elif l.gap >= 0 {
+            if l.gap == 1 { r.early = l.what } else { r.without.append(l.what) }
         } elif l.made >= 0 {
             run(l.made).made.append(l.text)
         } elif l.missing >= 0 {
@@ -152,6 +159,7 @@ fn rp_read(path: str) -> RpReport {
             r.ended = true
             r.stopped = l.stopped != 0
             r.damaged = l.damaged
+            r.unanswered = l.unanswered
         } elif l.sent >= 0 {
             let x = run(l.sent)
             x.parts.append(l.hash)
@@ -160,6 +168,21 @@ fn rp_read(path: str) -> RpReport {
         }
     }
     return r
+}
+
+# rp_unplayed says what of the recording was not played, and why. An empty list: nothing is missing.
+fn rp_unplayed(r: RpReport) -> [str] {
+    let out: [str] = []
+    if r.damaged > 0 {
+        out.append(f"the recording is damaged at byte {r.damaged} of a log: what stands behind it cannot be read (later logs can be played by themselves)")
+    }
+    if r.early != "" { out.append(f"the playback ends early: {r.early}") }
+    if not r.ended { out.append("the playback did not come to its end") }
+    if r.unanswered > 0 {
+        out.append(f"{rp_count(r.unanswered, "recorded answer")} {if r.unanswered == 1 { "was" } else { "were" }} not reached")
+    }
+    out.extend(r.without[:5])
+    return out
 }
 
 # --- the data file ---
@@ -277,12 +300,22 @@ fn rp_state(path: str) -> RpState {
 # rp_secret says whether a value of this name is not shown.
 fn rp_secret(name: str) -> bool {
     let n = name.lower().replace("-", "_")
-    return any([w in n for w in ["passw", "pwd", "secret", "token", "hash", "authorization", "cookie", "api_key", "apikey", "session", "credential", "otp", "signature"]]) and not n.endswith("_id") or n in ["pass", "pin", "auth", "x_auth", "sig"]
+    if any([w in n for w in ["passw", "pwd", "secret", "token", "hash", "authorization", "cookie", "api_key", "apikey", "access_key", "private_key", "session", "credential", "signature", "csrf", "xsrf"]]) {
+        return not n.endswith("_id")
+    }
+    return n in ["pass", "pin", "auth", "x_auth", "sig", "otp"] or n.startswith("otp_") or n.endswith("_otp")
+}
+
+# rp_secret_number: a number under this name is a code that somebody types, not a count.
+fn rp_secret_number(name: str) -> bool {
+    let n = name.lower().replace("-", "_")
+    return any([n == w or n.endswith("_" + w) for w in ["pin", "otp", "passcode", "password", "token", "secret"]])
 }
 
 fn rp_hide(name: str, j: Json) -> Json {
     return match j {
         JStr(s) => if rp_secret(name) and s != "" { JStr("(hidden)") } else { j }
+        JInt(_) => if rp_secret_number(name) { JStr("(hidden)") } else { j }
         JList(xs) => JList([rp_hide(name, x) for x in xs])
         JMap(m) => JMap({k: rp_hide(k, v) for k, v in m.items()})
         _ => j
@@ -330,10 +363,93 @@ fn rp_words(s: str) -> [(int, int)] {
     return out
 }
 
+# rp_swap puts b in the place of a. A short text or a number counts only as a word of its own.
+fn rp_swap(t: str, a: str, b: str) -> str {
+    if a == "" or a not in t { return t }
+    if len(a) >= 8 and not a.isdigit() { return t.replace(a, b) }
+    let out: [str] = []
+    let last = ""
+    for i, part in enumerate(t.split(a)) {
+        if i > 0 { out.append(if last.isalnum() or part[:1].isalnum() { a } else { b }) }
+        out.append(part)
+        last = if part != "" { part[len(part) - 1:] } else { "" }
+    }
+    return "".join(out)
+}
+
+# rp_userinfo hides the password in postgres://app:password@host/db.
+fn rp_userinfo(s: str) -> str {
+    if "://" not in s { return s }
+    let parts = s.split("://")
+    for i in range(1, len(parts)) {
+        let pw = rp_url_password(parts[i])
+        if pw != "" { parts[i] = parts[i].replace(f":{pw}@", ":(hidden)@", 1) }
+    }
+    return "://".join(parts)
+}
+
+# What stands between : and @ at the beginning of a text that follows ://
+fn rp_url_password(s: str) -> str {
+    let host = s
+    for c in ["/", " ", "\"", "'", "\n", "?", "\\"] { host = host.split(c)[0] }
+    if "@" not in host or ":" not in host { return "" }
+    let user = host[:host.rfind("@")]
+    return if ":" in user { user[user.find(":") + 1:] } else { "" }
+}
+
+# rp_unescape is a text of a URL or a form without its %XX and +.
+fn rp_unescape(s: str) -> str {
+    if "%" not in s and "+" not in s { return s }
+    let bs = s.bytes()
+    let out: [int] = []
+    let i = 0
+    while i < len(bs) {
+        let c = bs[i]
+        i += 1
+        if c == ord("+") {
+            out.append(32)
+        } elif c == ord("%") and i + 1 < len(bs) and rp_hex(bs[i]) >= 0 and rp_hex(bs[i + 1]) >= 0 {
+            out.append(rp_hex(bs[i]) * 16 + rp_hex(bs[i + 1]))
+            i += 2
+        } else {
+            out.append(c)
+        }
+    }
+    try { return bytes(out) } catch _ { return s }
+}
+
+fn rp_hex(c: int) -> int {
+    if c >= 48 and c <= 57 { return c - 48 }
+    if c >= 65 and c <= 70 { return c - 55 }
+    return if c >= 97 and c <= 102 { c - 87 } else { -1 }
+}
+
+# rp_base64 decodes what stands behind "Basic " in a header.
+fn rp_base64(s: str) -> str {
+    let abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".bytes()
+    let out: [int] = []
+    let v = 0
+    let n = 0
+    for c in s.bytes() {
+        let k = abc.index(c) if c in abc else -1
+        if k < 0 { break }
+        v = v * 64 + k
+        n += 6
+        if n >= 8 {
+            n -= 8
+            let p = 1
+            for _ in range(n) { p *= 2 }
+            out.append(v // p)
+            v = v % p
+        }
+    }
+    try { return bytes(out) } catch _ { return "" }
+}
+
 # rp_safe is a text for people: without the secrets that are known, and without what looks like one.
 fn rp_safe(s: str, secrets: {str}) -> str {
-    let t = s
-    for x in secrets { t = t.replace(x, "(hidden)") }
+    let t = rp_userinfo(s)
+    for x in sorted(list(secrets), key=x => -len(x)) { t = rp_swap(t, x, "(hidden)") }
     let out: [str] = []
     let from = 0
     for a, e in rp_words(t) {
@@ -382,12 +498,19 @@ struct RpSecrets {
 
     fn add(self, name: str, v: str) {
         if rp_masked(name) and v not in self.passwords { self.passwords.append(v) }
-        if len(v) >= 6 and rp_secret(name) and (self.masked or not rp_masked(name)) { self.found.add(v) }
+        if not rp_secret(name) or (rp_masked(name) and not self.masked) { return }
+        for x in [v, rp_unescape(v)] {
+            if len(x) >= 4 and x not in ["true", "false", "null", "none"] { self.found.add(x) }
+        }
     }
 
     fn json(self, name: str, j: Json) {
         match j {
-            JStr(s) => self.add(name, s)
+            JStr(s) => {
+                self.add(name, s)
+                if s[:1] in ["{", "["] { self.text(s) }
+            }
+            JInt(n) => { if rp_secret_number(name) { self.add(name, str(n)) } }
             JList(xs) => { for x in xs { self.json(name, x) } }
             JMap(m) => { for k, v in m.items() { self.json(k, v) } }
             _ => {}
@@ -399,16 +522,54 @@ struct RpSecrets {
             try {
                 let j: Json = parse_json(s)
                 self.json("", j)
+                return
             } catch _ {}
-        } elif rp_is_form(s) {
-            for k, v in rp_pairs(s) {
-                self.add(k, v)
+        }
+        for k, v in rp_pairs(s) {
+            self.add(k.strip(), v)
+        }
+        # parts of JSON: "name": "value" or "name": 123
+        let words = s.split("\"")
+        for i in range(1, len(words) - 1) {
+            let after = words[i + 1].strip()
+            if after[:1] != ":" { continue }
+            let v = after[1:].strip()
+            if v == "" and i + 2 < len(words) {
+                self.add(words[i], words[i + 2])
+            } elif rp_secret_number(words[i]) {
+                self.add(words[i], v.split(",")[0].split("}")[0].strip())
             }
+        }
+        # parts of a form with files: name="value"
+        for part in s.split("name=\"")[1:] {
+            let at = part.find("\r\n\r\n")
+            if at >= 0 and "\"" in part[:at] { self.add(part[:part.find("\"")], part[at + 4:].split("\r\n--")[0]) }
         }
     }
 
     fn url(self, s: str) {
         if "?" in s { self.text(s[s.find("?") + 1:]) }
+        self.addresses(s)
+    }
+
+    # http://user:password@host/path?token=..., wherever it stands
+    fn addresses(self, s: str) {
+        for part in s.split("://")[1:] {
+            let pw = rp_url_password(part)
+            if len(pw) >= 4 { self.found.add(pw) }
+            let url = part
+            for c in [" ", "\"", "'", "\n", "\\", "<", ">", "#"] { url = url.split(c)[0] }
+            while url != "" and url[len(url) - 1:] in [":", ",", ".", ";", ")"] { url = url[:len(url) - 1] }
+            if "?" in url { self.text(url[url.find("?") + 1:]) }
+        }
+    }
+
+    # /reset/abc of the route /reset/{token}
+    fn path(self, path: str, route: str) {
+        let names = route.split(" ")[-1].split("/")
+        for i, v in enumerate(path.split("?")[0].split("/")) {
+            if i < len(names) and names[i].startswith("{") { self.add(names[i][1:len(names[i]) - 1], v) }
+        }
     }
 
     fn headers(self, head: str) {
@@ -420,6 +581,11 @@ struct RpSecrets {
                 }
             } else {
                 self.add(k, if v.lower().startswith("bearer ") { v[7:].strip() } else { v })
+                if v.lower().startswith("basic ") {
+                    let user = rp_base64(v[6:].strip())
+                    self.add("secret", v[6:].strip())
+                    if ":" in user { self.add("secret", user[user.find(":") + 1:]) }
+                }
             }
         }
     }
@@ -432,9 +598,12 @@ fn rp_secrets(x: RpRun) -> {str} {
 fn rp_all_secrets(x: RpRun, masked: bool) -> RpSecrets {
     let out = RpSecrets(masked)
     for t in x.made { out.add("token", t) }
-    out.url((x.head.split("\r\n")[0].split(" ") + ["", ""])[1])
+    let url = (x.head.split("\r\n")[0].split(" ") + ["", ""])[1]
+    out.url(url)
+    out.path(url, x.route)
     out.headers(x.head)
     out.text(x.body)
+    for s in [x.why, x.body, x.text] { out.addresses(s) }
     let head, body = rp_split_http(x.text)
     out.headers(head)
     out.text(body)
@@ -446,16 +615,18 @@ fn rp_all_secrets(x: RpRun, masked: bool) -> RpSecrets {
 }
 
 # rp_body is a body for people: JSON and forms without what stands under the names of secrets.
-fn rp_body(s: str, n: int) -> str {
+# (Hidden first and cut then: half a secret would not be recognised.)
+fn rp_body(s: str, n: int, secrets: {str}) -> str {
+    let t = s
     if s[:1] in ["{", "["] {
         try {
             let j: Json = parse_json(s)
-            return rp_cut(to_json(rp_hide("", j)), n)
-        } catch _ {
-            return rp_cut(s, n)
-        }
+            t = to_json(rp_hide("", j))
+        } catch _ {}
+    } elif rp_is_form(s) {
+        t = rp_query(s)
     }
-    return rp_cut(if rp_is_form(s) { rp_query(s) } else { s }, n)
+    return rp_cut(rp_safe(t, secrets), n)
 }
 
 fn rp_split_http(t: str) -> (str, str) {

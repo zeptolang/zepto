@@ -155,7 +155,7 @@ route GET "/big" () -> int { return len(read_file("big.bin")) }
 def files():
     s = Service("files", FILES, mb=4); open(s.w + "/big.bin", "wb").write(b"x" * 3000000)
     with s: s.ask("GET", "/w?v=one"); s.ask("GET", "/r"); s.ask("GET", "/w?v=two"); s.ask("GET", "/big"); s.ask("GET", "/r")
-    code, out = tool("replay", s.rec, s.main); assert code == 0, out; has(out, "The playback ends early: the file big.bin (3000000 bytes) was too large", "up to there")
+    code, out = tool("replay", s.rec, s.main); assert code == 0, out; has(out, "the playback ends early: the file big.bin (3000000 bytes) was too large", "2 recorded answers were not reached", "that was played")
     code, out = tool("diff", s.main, s.other(('"is " + v', '"was " + v')), s.rec); assert code == 1, out; has(out, "GET /r: 1 answer of 1 differs", "7 -> 8" if "7 -> 8" in out else "\"7\" -> \"8\"")
 
 def limit():  # ulimit -f must not end the service
@@ -211,6 +211,50 @@ def pauses():  # the time before and after a pause: a run that waits must not ge
     code, out = tool("replay", s.rec, s.main); assert code == 0, out
     code, out = tool("diff", s.main, s.main, s.rec); assert code == 0, out; lacks(out, "NOT JUDGED")
 
+def pruned():  # requests that began in a log that is gone store rows: the playback has these rows too, and goes on
+    s = Service("pruned", 'table N { v: str }\nroute GET "/slow" () -> Events {\n    send("a")\n    sleep(0.4)\n    N.add(v="slow")\n    send("b")\n}\nroute POST "/n" (req: Request) -> int { return N.add(v=req.body).id }\nroute GET "/bug" () -> int { return [1][len(N)] }\n' + MAIN, mb=4)
+    with s:
+        ts = []
+        for i in range(260):
+            if i % 6 == 0: ts.append(threading.Thread(target=s.ask, args=("GET", "/slow"))); ts[-1].start()
+            s.ask("POST", "/n", os.urandom(20000).hex().encode())
+        for t in ts: t.join()
+        s.ask("GET", "/bug")
+    assert "000001.zrec" not in os.listdir(s.rec), "nothing was deleted"
+    code, out = tool("replay", s.rec, s.main); assert code == 0, out; has(out, "GET /bug  (route", "index out of range"); lacks(out, "NOT ALL")
+    code, out = tool("diff", s.main, s.main, s.rec); assert code == 0, out
+    code, out = tool("diff", s.main, s.other(("return N.add(v=req.body).id", "return N.add(v=req.body).id + 1")), s.rec); assert code == 1, out; lacks(out, "NOT ALL"); m = re.search(r"POST /n: (\d+) answers of (\d+) differ", out); assert m and m[1] == m[2], out
+
+def places():  # a test is good only if it fails at the same place, and for fail(500, "text") with this text
+    s = Service("places", 'let rates: [int] = []\ntable Order { items: [int] = [] }\nroute POST "/o" () -> int { return Order.add().id }\nroute GET "/total" (id: int) -> int {\n    let o = Order.get(id)!\n    let rate = rates[0]\n    return rate * o.items[0]\n}\nroute GET "/disk" () -> int { fail(500, "the disk is gone") }\n' + MAIN.replace("{ serve", "{\n    rates = [3]\n    serve").replace(" }", "\n}"))
+    with s: s.ask("POST", "/o"); s.ask("GET", "/total?id=1"); s.ask("GET", "/disk")
+    code, out = tool("replay", "--at", "2", "--test", s.w + "/a_test.zepto", s.rec, s.main); has(out, "IT DOES NOT DO WHAT THE RUN DID")
+    code, out = tool("replay", "--at", "3", "--test", s.w + "/b_test.zepto", s.rec, s.main); has(out, "with the same error at the same place (tried)")
+
+def open_stream():  # the new program asks for more in a stream that was open to the end: only this run ends there
+    s = Service("open_stream", 'route GET "/live" () -> Events {\n    send("a")\n    sleep(60.0)\n    send("b")\n}\nroute GET "/a" (n: int) -> int { return n }\n' + MAIN)
+    with s:
+        c = socket.create_connection(("127.0.0.1", s.port)); c.sendall(b"GET /live HTTP/1.1\r\nHost: x\r\n\r\n"); c.recv(1000); time.sleep(0.2)
+        for i in range(20): s.ask("GET", f"/a?n={i}")
+        s.p.kill()
+    code, out = tool("diff", s.main, s.other(('send("a")\n', 'send("a")\n    let x = random_token(5)\n')), s.rec); assert code == 0, out; has(out, "no difference in 21 runs")
+
+def kept():  # a password that is stored as it is, and a later request that changes the same row
+    s = Service("kept", 'table Mail { host: str = "", smtp_password: str = "" }\nstruct MailIn { host: str, smtp_password: str = "" }\nroute PUT "/mail" (body: MailIn) -> str {\n    if len(Mail) == 0 { Mail.add() }\n    let m = Mail.get(1)!\n    m.host = body.host\n    if body.smtp_password != "" { m.smtp_password = body.smtp_password }\n    return m.host\n}\nroute GET "/bug" () -> int { return [1][len(Mail)] }\n' + MAIN)
+    with s: s.ask("PUT", "/mail", {"host": "a", "smtp_password": "Plain-Text-77"}); s.ask("PUT", "/mail", {"host": "b"}); s.ask("GET", "/bug")
+    code, out = tool("replay", s.rec, s.main); assert code == 0, out; has(out, "2 runs stored other rows", "GET /bug  (route"); lacks(out, "Is this its source", "Plain-Text-77")
+
+def forms():  # secrets in other forms than whole JSON: not printed, and not in a test
+    s = Service("forms", 'table Code { otp: int, at: int = 0 }\nroute GET "/reset" (token: str) -> int { fail(f"no {token}") }\nroute GET "/reset/{token}" (token: str) -> int { fail(f"no {token}") }\nroute POST "/raw" (req: Request) -> int { fail("cannot read " + req.body) }\nroute POST "/otp" (otp: int = body) -> int {\n    let c = Code.add(otp=otp)\n    fail(f"wrong {c.otp}")\n}\nroute GET "/out" (key: str) -> int { return fetch(f"http://127.0.0.1:1/x?api_key={key}").status }\nroute GET "/db" (id: str) -> int { fail(f"postgres://app:{id}@db/x is down") }\n' + MAIN)
+    F = {"Content-Type": "application/x-www-form-urlencoded"}; M = {"Content-Type": "multipart/form-data; boundary=B"}; J = {"Content-Type": "application/json"}
+    A = [(("GET", "/reset?token=ab%2Fcd%2Bq9"), ["ab/cd+q9", "ab%2Fcd%2Bq9"]), (("GET", "/reset/PATHTOK7"), ["PATHTOK7"]), (("POST", "/raw", b'{"token": "BROKEN77x", "x": }', J), ["BROKEN77x"]), (("POST", "/raw", b"token=FORMTOK77&note=a b", F), ["FORMTOK77"]),
+         (("POST", "/raw", b'--B\r\nContent-Disposition: form-data; name="token"\r\n\r\nMULTITOK77\r\n--B--\r\n', M), ["MULTITOK77"]), (("POST", "/raw", b'{"a":1}\n{"token":"LINETOK77"}', J), ["LINETOK77"]), (("POST", "/otp", {"otp": 482913}), ["482913"]), (("GET", "/db?id=DBPW4711"), ["DBPW4711"]), (("GET", "/out?key=OUTKEY77"), ["OUTKEY77"])]
+    with s:
+        for a, _ in A: assert s.ask(*a)[0] == 500, a
+    for i, (a, words) in enumerate(A):
+        t = f"{s.w}/{i}_test.zepto"; code, out = tool("replay", "--at", str(i + 1), "--test", t, s.rec, s.main); assert code == 0, out; lacks(out + open(t).read(), *words)
+    code, out = tool("diff", s.main, s.other(('fail(f"no {token}")', 'fail(400, f"nope {token}")'), ('"cannot read "', '"cannot use "'), ('fail(f"wrong', 'fail(400, f"wrong'), ('fail(f"postgres', 'fail(400, f"postgres')), s.rec); assert code == 1, out; lacks(out, *[w for _, ws in A for w in ws])
+
 class Up(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         n = int(self.headers.get("Content-Length") or 0); b = str(len(self.rfile.read(n))).encode()
@@ -219,7 +263,7 @@ class Up(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
 up = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Up); upstream = up.server_address[1]; threading.Thread(target=up.serve_forever, daemon=True).start()
 
-ALL = [rows, killed, tests, secrets, passwords, bodies, files, limit, folder, endless, later, everys, exported, itself, pauses]
+ALL = [rows, killed, tests, secrets, passwords, bodies, files, limit, folder, endless, later, everys, exported, itself, pauses, pruned, places, open_stream, kept, forms]
 def one(f):
     for k in range(8):
         try: f(); return None

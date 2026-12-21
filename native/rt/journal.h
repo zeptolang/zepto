@@ -22,6 +22,7 @@ void journal_row(JournalLine *l, TableDecl *t, i64 id, Row r);
 // Appends the line and returns its number; -1 if it cannot be written (journal_why says why), -2 if the disk does not
 // hold data since an earlier failure. Nothing of it stays in the file then.
 i64 journal_write(JournalLine *l);
+Str *journal_take(const u8 *line, i64 n);
 void journal_peek(Str **path, i64 *size, i64 **lines); // for record.c: the open file (path 0: none) and its counter
 Str *journal_why(void); // "cannot store the data: write d/tables.jsonl: no space left on device"
 

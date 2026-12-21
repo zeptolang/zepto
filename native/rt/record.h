@@ -29,6 +29,7 @@ void rec_salt(u8 *p);                     // played back, for a hash that is not
 void rec_text(int kind, Str *s);          // recording: keeps the text
 void rec_failed(Str *why);                // played back: a run failed for a reason that nobody caught
 void rec_wrote(const u8 *line, i64 n);    // a line goes to the data file
+void rec_stored(const u8 *line, i64 n);   // it is there
 Str *rec_sha(Str *s, Str *sum);           // before sha256 with sum 0: the recorded sum, or 0; after it with the sum
 bool rec_env(Str *name, Str **v);         // played back: true, and the value
 void rec_env_put(Str *name, Str *v);
@@ -55,8 +56,8 @@ void rec_loop_end(void);
 void rec_turn(bool busy);         // at the end of a turn, when everything is on the disk
 i64 rec_req(u64 conn, const u8 *head, i64 nhead, const u8 *body, i64 nbody, i64 flags); // the number of its run
 i64 rec_every(i64 i);
-void rec_enter(i64 now, i64 rec); // a coroutine goes on
-void rec_leave(i64 rec);
+void rec_enter(i64 now);          // a coroutine goes on
+void rec_leave(void);
 void rec_done(i64 rec, Str *why, bool every); // the code of the program has ended
 void rec_date(i64 *s);            // the second in a Date header
 void rec_answering(i64 rec);

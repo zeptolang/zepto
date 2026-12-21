@@ -112,6 +112,11 @@ def torture_requests(port, rnd):
     out += [(5, js("GET", f"/files/f{i}", None)) for i in range(4)]
     return out
 
+def middle_requests(port, rnd):
+    js = lambda m, p: B.format_raw_http(m, p, {}, b"")
+    out = [(4, B.format_raw_http("POST", f"/pay/k{i % 25}", {"Content-Type": "text/plain"}, os.urandom(rnd.randrange(100, 9000)).hex().encode())) for i in range(60)]
+    return out + [(6, js("GET", f"/live/l{i}")) for i in range(6)] + [(5, js("DELETE", "/old")), (20, js("GET", "/sum"))]
+
 def service_requests(sc, port, rnd):
     ctx, _ = B.run_setup(port, sc, A.rows, False)
     out = [(w, raw) for w, _, raw in B.expand_load_requests(sc, ctx)]
@@ -182,8 +187,8 @@ def one_try(name):
     res = {"name": name, "answers": 0, "runs": 0, "streams": 0, "s500": 0, "processes": 0, "logs": 0, "bad": [], "data_same": 0, "data_prefix": 0, "unsent": 0}
     srv = None
     try:
-        torture = name == "torture"
-        src = here + "/torture" if torture else f"{A.bench}/services/{name}/src"
+        torture = name in ("torture", "middle")
+        src = f"{here}/{name}" if torture else f"{A.bench}/services/{name}/src"
         sc = {} if torture else json.load(open(f"{A.bench}/services/{name}/scenario.json"))
         app = w + "/app"
         p = subprocess.run([A.zc, "build", src, "-o", app, "--rt", rt + "/rt_arm64.elf"], capture_output=True, text=True)
@@ -196,7 +201,8 @@ def one_try(name):
         port, data, rec = B.pick_free_port(), w + "/data", w + "/rec"
         args = [app, str(port), data] + ([url] if url else [])
         # (s01 changes a global: without its first logs it cannot be played back exactly, a limit that zepto replay tells about)
-        env = dict(os.environ, ZEPTO_RECORD=rec, PASSWORD_MIN_LENGTH="8", SERVICE_PASSWORD="Env-Pass-9", ZEPTO_RECORD_MB=str(4000 if name == "s01-load" else A.mb), **{k: str(v) for k, v in sc.get("env", {}).items()})
+        mb = 4000 if name == "s01-load" else 8 if name == "middle" else A.mb
+        env = dict(os.environ, ZEPTO_RECORD=rec, PASSWORD_MIN_LENGTH="8", SERVICE_PASSWORD="Env-Pass-9", ZEPTO_RECORD_MB=str(mb), **{k: str(v) for k, v in sc.get("env", {}).items()})
         if url and sc.get("mock_server", {}).get("env"): env[sc["mock_server"]["env"]] = url
         answers, reqs, left = {}, None, []
         for r in range(A.rounds):
@@ -205,7 +211,7 @@ def one_try(name):
                 try: socket.create_connection(("127.0.0.1", port), 1).close(); break
                 except OSError: time.sleep(0.01)
                 if srv.poll() is not None: break
-            if reqs is None: reqs = torture_requests(port, rnd) if torture else service_requests(sc, port, rnd)
+            if reqs is None: reqs = (torture_requests if name == "torture" else middle_requests)(port, rnd) if torture else service_requests(sc, port, rnd)
             until = [time.time() + A.seconds * rnd.uniform(0.6, 1.4)]
             ts = [threading.Thread(target=client, args=(port, reqs, until, answers, rnd.random())) for _ in range(6)]
             for t in ts: t.start()
@@ -220,7 +226,7 @@ def one_try(name):
         if len(g) != A.rounds and not pruned: res["bad"].append(f"{len(g)} processes in the recording, not {A.rounds}")
         left = left[len(left) - len(g):]
         size = sum(os.path.getsize(p) for p in glob.glob(rec + "/*.zrec"))
-        if size > (A.mb << 20) * 1.1: res["bad"].append(f"the folder has {size} bytes of logs")
+        if size > (mb << 20) * 1.1: res["bad"].append(f"the folder has {size} bytes of logs")
         seen = {}
         for i, logs in enumerate(g):
             out = f"{w}/out{i}"
@@ -245,6 +251,14 @@ def one_try(name):
                 if x == y: res["data_same"] += 1
                 elif x.startswith(y): res["data_prefix"] += 1
                 else: res["bad"].append(f"log {logs[0]}: another data file ({len(x)} bytes, recorded {len(y)})")
+        for i, logs in enumerate(g): # from the middle of a process: what older runs stored comes from the recording
+            for no in logs[1:] if name != "s01-load" else []:
+                out = f"{w}/out{i}"
+                p = play(app, rec, no, f"{w}/played{i}", out)
+                last = json.loads(open(out, encoding="utf-8").read().strip().split("\n")[-1])
+                res["middle"] = res.get("middle", 0) + 1
+                x, y = open(f"{w}/played{i}/tables.jsonl", "rb").read(), open(left[i], "rb").read()
+                if p.returncode or last.get("unanswered") or "end" not in last or not x.startswith(y): res["bad"].append(f"from log {no} on: exit {p.returncode} {str(last)[:600]} data {len(x)} bytes, recorded {len(y)}")
         first = {} # by client: the first request that the logs hold; those before it stood in logs that are gone
         for u in sorted(seen): first.setdefault(owner.get(u), u)
         for u, raw in answers.items():
@@ -271,7 +285,7 @@ def one_try(name):
     elif not A.keep: shutil.rmtree(w)
     return res
 
-names = sorted(d for d in os.listdir(A.bench + "/services") if os.path.isdir(f"{A.bench}/services/{d}")) + ["torture"]
+names = sorted(d for d in os.listdir(A.bench + "/services") if os.path.isdir(f"{A.bench}/services/{d}")) + ["torture", "middle"]
 if A.only: names = [n for n in names if any(n.startswith(x) for x in A.only.split(","))]
 if __name__ == "__main__":
     t0 = time.time(); bad = 0; tot = {}

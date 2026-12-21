@@ -847,8 +847,31 @@ i64 journal_write(JournalLine *l) {
     }
     journal.size += l->b.n;
     journal.lines++, journal.seq++;
+    if (rec_run) rec_stored(l->b.p, l->b.n);
     if (was) journal.broken = false, journal.done = journal.seq, journal.done_size = journal.size;
     return journal.seq;
+}
+
+// record.c, a recording is played back: a line that a run stored which the recording does not hold. 0, or what is wrong.
+Str *journal_take(const u8 *line, i64 n) {
+    bool arena = rt_arena_on;
+    rt_arena_on = false;
+    TryFrame f;
+    Line l = {0};
+    Str *e = read_line(line, n - 1, 0, S("the recording "), &l);
+    if (!e) e = rt_try_enter(&f);
+    if (!e) {
+        Loading to = {0, true};
+        load_line(&to, 0, l.recs, l.n);
+        i64 r = write_whole(journal.fd, line, n);
+        if (r < 0) fail(path_error("write", journal.path, r));
+        journal.size += n;
+        journal.lines++, journal.seq++;
+        journal_compact();
+        rt_try_leave(&f);
+    }
+    rt_arena_on = arena;
+    return e;
 }
 
 // Makes the tables hold what the file holds.

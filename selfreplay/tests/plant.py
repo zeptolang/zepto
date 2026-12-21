@@ -46,7 +46,7 @@ CHANGES = [ # service, old text, new text, routes (or tables) that must be named
 w = tempfile.mkdtemp(prefix="replay-plant-")
 
 def source(name):
-    return os.path.join(A.bench, "services", name, "src") if name != "torture" else os.path.join(os.environ["ZEPTO_RT"].rsplit("/", 1)[0], "test_replay/torture")
+    return os.path.join(A.bench, "services", name, "src") if name not in ("torture", "middle") else os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../native/rt/test_replay", name)
 
 def changed(name, tag, f):
     d = f"{w}/{tag}"; shutil.copytree(source(name), d); n = 0

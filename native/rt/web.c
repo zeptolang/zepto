@@ -1109,7 +1109,7 @@ static void coro_enter(Coro *co) {
 
     coro_cur = co;
     i64 ov = rt_stack_overflows;
-    if (co->rec) rec_enter(co->rec_now, co->rec);
+    if (co->rec) rec_enter(co->rec_now);
     void *to_sp = co->gc_stack.saved_sp;
     co->gc_stack.saved_sp = 0;
     rt_gc_set_stack(co->gc_stack.hi);
@@ -1123,7 +1123,7 @@ static void coro_enter(Coro *co) {
     if (rt_stack_overflows != ov) co->stack_dirty = true;
 
     coro_cur = 0;
-    if (co->rec) rec_leave(co->rec);
+    if (co->rec) rec_leave();
     main_gc_stack.saved_sp = 0;
     rt_gc_set_stack(main_gc_stack.hi);
 

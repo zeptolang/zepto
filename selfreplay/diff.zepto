@@ -1,20 +1,21 @@
 # `zepto diff OLD NEW RECORDING`: both programs answered the same recorded requests; what is different, by route.
 
 # rp_json_diff lists where two JSON values differ: `items[2].total: 300 -> 320`.
-fn rp_json_diff(a: Json, b: Json, at: str, out: [str]) {
+fn rp_json_diff(a: Json, b: Json, at: str, secrets: {str}, out: [str]) {
+    let show = (name: str, j: Json) => rp_cut(rp_safe(to_json(rp_hide(name, j)), secrets), 80)
     let here = if at == "" { "" } else { at + ": " }
     match (a, b) {
         (JMap(x), JMap(y)) => {
             for k, v in x.items() {
                 if k in y {
-                    rp_json_diff(v, y[k], if at == "" { k } else { f"{at}.{k}" }, out)
+                    rp_json_diff(v, y[k], if at == "" { k } else { f"{at}.{k}" }, secrets, out)
                 } else {
                     out.append(f"{here}{k} is gone")
                 }
             }
             for k, v in y.items() {
                 if k not in x {
-                    out.append(f"{here}{k} is new: {rp_cut(to_json(rp_hide(k, v)), 80)}")
+                    out.append(f"{here}{k} is new: {show(k, v)}")
                 }
             }
             if len(out) == 0 and to_json(a) != to_json(b) {
@@ -23,7 +24,7 @@ fn rp_json_diff(a: Json, b: Json, at: str, out: [str]) {
         }
         (JList(x), JList(y)) => {
             for i in range(min(len(x), len(y))) {
-                rp_json_diff(x[i], y[i], f"{at}[{i}]", out)
+                rp_json_diff(x[i], y[i], f"{at}[{i}]", secrets, out)
             }
             if len(x) != len(y) { out.append(f"{here}{rp_count(len(x), "element")} -> {len(y)}") }
         }
@@ -32,7 +33,7 @@ fn rp_json_diff(a: Json, b: Json, at: str, out: [str]) {
             let s = to_json(a)
             let t = to_json(b)
             if s != t {
-                out.append(f"{here}{rp_cut(to_json(rp_hide(name, a)), 80)} -> {rp_cut(to_json(rp_hide(name, b)), 80)}")
+                out.append(f"{here}{show(name, a)} -> {show(name, b)}")
             }
         }
     }
@@ -60,18 +61,22 @@ fn rp_text_diff(a: str, b: str) -> str {
     return f"at byte {i}: {part(a)} -> {part(b)}"
 }
 
-fn rp_body_diff(a: str, b: str) -> [str] {
+fn rp_body_diff(a: str, b: str, secrets: {str}) -> [str] {
     let out: [str] = []
     if a[:1] in ["{", "["] and b[:1] in ["{", "["] {
         try {
             let x: Json = parse_json(a)
             let y: Json = parse_json(b)
-            rp_json_diff(x, y, "", out)
+            rp_json_diff(x, y, "", secrets, out)
         } catch _ {
             out = []
         }
     }
-    if len(out) == 0 { out.append(rp_text_diff(a, b)) }
+    if len(out) == 0 {
+        let x = rp_safe(a, secrets)
+        let y = rp_safe(b, secrets)
+        out.append(if x != y { rp_text_diff(x, y) } else { "another text in a place that is hidden here" })
+    }
     return out
 }
 
@@ -95,16 +100,14 @@ fn rp_answer_diff(o: RpRun, n: RpRun, secrets: {str}) -> [str] {
         if w == none {
             out.append(f"header {k} is gone")
         } elif w != v {
-            out.append(f"header {k}: " + if rp_secret(k) { "(hidden)" } else { f"{rp_cut(v, 60)} -> {rp_cut(w, 60)}" })
+            out.append(f"header {k}: " + if rp_secret(k) { "(hidden)" } else { f"{rp_cut(rp_safe(v, secrets), 60)} -> {rp_cut(rp_safe(w, secrets), 60)}" })
         }
     }
     for k, _ in hy.items() {
         if k not in hx { out.append(f"header {k} is new") }
     }
     if a != b {
-        let x = rp_safe(a, secrets)
-        let y = rp_safe(b, secrets)
-        out.extend(if x != y or a[:1] in ["{", "["] { rp_body_diff(a, b) } else { ["another text in a place that is hidden here"] })
+        out.extend(rp_body_diff(a, b, secrets))
     }
     return [rp_safe(s, secrets) for s in out]
 }
@@ -264,7 +267,7 @@ fn rp_table_diff(a: RpState, b: RpState, both: {str: {str}}) -> [str] {
         }
         for c, l in changed.items() {
             let id = l[0]
-            let v = (r: {str: Json}) => rp_cut(to_json(rp_hide(c, r.get(c, JNull))), 60)
+            let v = (r: {str: Json}) => rp_cut(rp_safe(to_json(rp_hide(c, r.get(c, JNull))), set()), 60)
             out.append(f"{t}.{c}: {rp_count(len(l), "row")} with another value (id {ids(l)}); {id}: {v(x[id])} -> {v(y[id])}")
         }
     }
@@ -276,7 +279,13 @@ fn rp_diff_show(d: RpDiff, tables: [str]) -> int {
     let bad = sorted([g for g in d.groups.values() if g.first >= 0], key=g => g.first)
     let runs = len(d.old.runs)
     let unlike = sum([g.unlike for g in d.groups.values()])
+    let unplayed = rp_unplayed(d.old)
+    for s in rp_unplayed(d.new) {
+        if s not in unplayed and not s.endswith("not reached") { unplayed.append(s + " (the new program)") }
+    }
     let warn = () => {
+        if len(unplayed) > 0 { print("\nNOT ALL OF THE RECORDING WAS PLAYED:") }
+        for s in unplayed { print(f"  {s}") }
         if unlike == 0 { return }
         print("")
         print(f"NOT JUDGED: {rp_count(unlike, "run")} of {runs}. The old program itself does not do there what was recorded:")
@@ -289,7 +298,7 @@ fn rp_diff_show(d: RpDiff, tables: [str]) -> int {
     if len(bad) == 0 and len(tables) == 0 {
         print(f"log {d.old.log}: no difference in {rp_count(runs, "run")} of {rp_count(len(d.groups), "route")}, and the same rows in all tables")
         warn()
-        return if unlike > 0 { -1 } else { 0 }
+        return if unlike > 0 or len(unplayed) > 0 { -1 } else { 0 }
     }
     print(f"log {d.old.log}: {differ} of {rp_count(runs, "run")} differ, in {len(bad)} of {rp_count(len(d.groups), "route")}")
     for i, g in enumerate(bad) {
@@ -335,7 +344,7 @@ fn rp_diff_show(d: RpDiff, tables: [str]) -> int {
             said.add(key)
             shown += 1
             let first = o.head.split("\r\n")[0].split(" ")
-            print(rp_safe(f"  run {no}: {first[0]} {rp_cut(if len(first) > 1 { rp_url(first[1]) } else { "" }, 100)} {rp_body(o.body, 120)}", secrets).rstrip())
+            print(rp_safe(f"  run {no}: {first[0]} {rp_cut(rp_safe(if len(first) > 1 { rp_url(first[1]) } else { "" }, secrets), 100)} {rp_body(o.body, 120, secrets)}", secrets).rstrip())
             for w in what[:6] {
                 print(f"    {w}")
             }
@@ -405,7 +414,7 @@ fn rp_everys(a: RpProgram, b: RpProgram) -> [int] {
 # zc diff pick OLD NEW DIR: DIR/old.out and DIR/new.out are the reports, DIR/old and DIR/new the data folders, DIR/was.out the
 # report of the old program with the recorded clock, to see whether it does what was recorded; it names the
 # runs to look at. zc diff show OLD NEW DIR prints the differences; the exit code is 1 if there are some, 3 if there are none
-# but some runs could not be judged.
+# but some runs could not be judged or played.
 fn diff_command(a: [str]) -> int {
     if len(a) == 4 and a[1] == "everys" {
         print(",".join([str(n) for n in rp_everys(rp_program(a[2]), rp_program(a[3]))]))

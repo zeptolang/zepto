@@ -47,6 +47,22 @@ logs() {
     done | sort -r
 }
 
+# snapshot copies the logs as they are now: a service that still records writes them, and deletes the oldest.
+# The states (*.tables) are linked: only their beginning counts.
+snapshot() {
+    dir=$recording only=
+    [ -d "$dir" ] || { only=$(basename "$recording") dir=$(dirname "$recording"); }
+    [ -f "$dir.key" ] || say "there is no $dir.key; without it the recording cannot be read"
+    mkdir "$tmp/rec"
+    for f in "$dir"/*.zrec; do
+        t=${f%.zrec}.tables
+        [ ! -f "$t" ] || ln "$t" "$tmp/rec/" 2> /dev/null || ln -s "$(cd "$dir" && pwd)/$(basename "$t")" "$tmp/rec/"
+        [ ! -f "$f" ] || cp "$f" "$tmp/rec/" 2> /dev/null || rm -f "$tmp/rec/$(basename "$f")"
+    done
+    cp "$dir.key" "$tmp/rec.key" || exit 2
+    shown=$dir recording=$tmp/rec${only:+/$only}
+}
+
 # play PROGRAM LOG DATA REPORT MODE RUNS: the program gets nothing else of this environment.
 play() {
     rm -rf "$3"
@@ -76,7 +92,7 @@ play() {
         cat "$tmp/err" >&2
         exit 2
     fi
-    echo "zepto $cmd: the program ended with $code while it played $2 back:" >&2
+    echo "zepto $cmd: the program ended with $code while it played ${2##*/} back:" >&2
     tail -n 5 "$tmp/err" >&2
 }
 
@@ -106,8 +122,9 @@ trap '[ -z "$player" ] || kill $player $guard 2> /dev/null; rm -rf "$tmp"' EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
+snapshot
 logs > "$tmp/logs"
-[ -s "$tmp/logs" ] || say "$recording holds no recording (*.zrec)"
+[ -s "$tmp/logs" ] || say "$shown holds no recording (*.zrec)"
 
 if [ "$cmd" = diff ]; then
     compile "$first" "$tmp/old-program"
@@ -134,14 +151,17 @@ if [ "$cmd" = diff ]; then
 fi
 
 compile "$path" "$tmp/program" --player
-while read -r log <&3; do
+processes=$(wc -l < "$tmp/logs")
+[ $processes -le 1 ] || printf '%s processes are recorded, the last one first. A log of one of them, given instead of the folder, plays that one.\n' $processes
+while read -r next <&3; do # the last process in which something failed
+    log=$next
     play "$tmp/program" "$log" "$tmp/data" "$tmp/out" strict ''
     run=${at:-$("$zc" replay pick "$tmp/out")} || exit 2
+    [ $processes -le 1 ] || printf '\n%s/%s:\n' "$shown" "$(basename "$log")"
+    "$zc" replay summary "$path" "$tmp/out" "$run"
     [ "$run" = -1 ] || break
 done 3< "$tmp/logs"
-[ $(wc -l < "$tmp/logs") -le 1 ] || printf '%s processes are recorded, this is the one of %s\n' $(wc -l < "$tmp/logs") "$log"
-"$zc" replay summary "$path" "$tmp/out" "$run"
-[ "$run" != -1 ] || exit 0
+[ "${run:--1}" != -1 ] || exit 0
 play "$tmp/program" "$log" "$tmp/data" "$tmp/out" strict "$run"
 "$zc" replay show "$path" "$tmp/out" "$tmp/data" "$run"
 code=$?
@@ -150,6 +170,10 @@ code=$?
 
 # The test: tried with the rows that the run read, then with all rows. It has to end as the run did, with the same error.
 echo
+there() { # WORDS PLACE: the first "at" behind the words
+    WORDS=$1 awk 'index($0, ": " ENVIRON["WORDS"]) { on = 1; next } on && $1 == "at" { print $2; exit }' "$tmp/log" > "$tmp/at"
+    [ "$(cat "$tmp/at")" = "$2" ]
+}
 try() { # [all]
     rm -rf "$tmp/check"
     mkdir "$tmp/check"
@@ -162,16 +186,21 @@ try() { # [all]
     else
         cp "$path" "$tmp/check/main.zepto"
     fi
-    "$zc" replay test "$path" "$tmp/out" "$tmp/data" "$run" "$tmp/check/recorded_test.zepto" "$@" > "$tmp/why" || return 2
+    "$zc" replay test "$path" "$tmp/out" "$tmp/data" "$run" "$tmp/check/recorded_test.zepto" "$@" > "$tmp/why"
+    case $? in 0) ;; 4) return 2 ;; *) exit 2 ;; esac
     "$zc" test "$tmp/check" -o "$tmp/test" --rt "$rt" > "$tmp/log" 2>&1 || return 3
     (cd "$tmp/check" && "$tmp/test" recorded: > "$tmp/log" 2>&1)
     code=$?
-    if [ -s "$tmp/why" ] && [ -n "$(cat "$tmp/why")" ]; then
-        [ $code = 1 ] && grep -qF -- ": $(cat "$tmp/why")" "$tmp/log" || return 4
+    words=$(sed -n 1p "$tmp/why") place=$(sed -n 2p "$tmp/why")
+    if [ -n "$words" ]; then # the same words, and from the same place
+        [ $code = 1 ] && grep -qF -- ": $words" "$tmp/log" || return 4
+        [ -d "$path" ] || place=main.zepto:${place##*:}
+        [ "${place#main.zepto:}" = '' ] || there "$words" "$place" || return 4
         return 1
     fi
     [ $code = 0 ] || return 4
 }
+words=
 try; code=$?
 if [ $code = 2 ]; then
     echo 'A test cannot do what this run did: tests call routes, not `every`, and see an event stream only as a whole.'
@@ -184,7 +213,7 @@ if [ $code -gt 2 ]; then
     if [ $code -gt 2 ]; then
         cp "$tmp/first.zepto" "$test" || exit 2
         echo "$test: a test with this request and the rows that it read, but IT DOES NOT DO WHAT THE RUN DID."
-        [ ! -s "$tmp/why" ] || [ -z "$(cat "$tmp/why")" ] || printf 'The run ended with: %s\n' "$(cat "$tmp/why")"
+        [ -z "$words" ] || printf 'The run ended with: %s  %s\n' "$(sed -n 3p "$tmp/why")" "$(sed -n 2p "$tmp/why")"
         echo 'It depended on something else: a global, the time, an argument, the environment, a file, or a password. The test said:'
         sed -n '1,8s/^/  /p' "$tmp/first.log"
         exit 0
@@ -192,7 +221,7 @@ if [ $code -gt 2 ]; then
 fi
 cp "$tmp/check/recorded_test.zepto" "$test" || exit 2
 if [ $code = 1 ]; then
-    echo "$test: a test that fails as the run did, with the same error (tried). Put it next to your program; it passes when the bug is gone."
+    echo "$test: a test that fails as the run did, with the same error at the same place (tried). Put it next to your program; it passes when the bug is gone."
 else
     echo "$test: a test that passes with the answer of the run (tried)."
 fi

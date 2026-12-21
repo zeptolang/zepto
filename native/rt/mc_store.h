@@ -487,7 +487,7 @@ static inline u64 mc_clock(void) { // ns
     u64 t, f;
     __asm__ volatile("mrs %0, cntvct_el0" : "=r"(t));
     __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(f));
-    return (u64)((unsigned __int128)t * 1000000000 / f);
+    return t / f * 1000000000 + t % f * 1000000000 / f;
 }
 
 Str *mc_holds(void) {
@@ -533,7 +533,14 @@ void mc_unlock(void) {
     }
 }
 
+#ifdef __APPLE__
 int usleep(unsigned);
+#else
+i64 usleep(u32 us) { // no C library there
+    i64 t[2] = {us / 1000000, us % 1000000 * 1000};
+    return sys_linux(101, (i64)t, 0, 0, 0, 0, 0);
+}
+#endif
 
 static void mc_need(void) {
     if (mc_mode != 2 || mc_locked) return;

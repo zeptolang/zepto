@@ -3322,19 +3322,34 @@ int pthread_attr_setstacksize(void *a, u64 n);
 int pthread_attr_setdetachstate(void *a, int s);
 void *pthread_self(void);
 void *pthread_get_stackaddr_np(void *t);
+extern u8 seg_lo[] __asm__("segment$start$__DATA"), seg_hi[] __asm__("segment$end$__DATA");
+#else
+static u8 *seg_lo, *seg_hi; // everything that can be written, as the program headers say
+extern u8 __ehdr_start[];
+__asm__(".text\n.globl _tstart\n_tstart:\n  adrp x28, .\n  b _start\n"); // tstate_elf.py puts the page of seg_lo here and makes it the entry
+// A thread without a C library: clone(2), and the function runs on the new stack.
+i64 mct_clone(void *top, void *arg, void *(*f)(void *));
+__asm__(".text\n.globl mct_clone\nmct_clone:\n  mov x9, x1\n  mov x10, x2\n  mov x1, x0\n  mov w0, #0x0f00\n  movk w0, #0x5, lsl #16\n" // VM FS FILES SIGHAND THREAD SYSVSEM
+        "  mov x2, #0\n  mov x3, #0\n  mov x4, #0\n  mov x8, #220\n  svc #0\n  cbz x0, 1f\n  ret\n"
+        "1: mov x29, #0\n  mov x30, #0\n  mov x0, x9\n  blr x10\n  mov x0, #0\n  mov x8, #93\n  svc #0\n");
+#endif
 void rt_gc_fresh(u8 *top, u64 *lo, u64 *hi);
 i64 rt_gc_arena_list(u64 *out, i64 max);
 void rt_thread_state(u8 *lo, u8 *hi);
-extern u8 seg_lo[] __asm__("segment$start$__DATA"), seg_hi[] __asm__("segment$end$__DATA");
 typedef struct Start {
     u8 *block;
     i64 me, workers;
+    u8 *hi; // Linux: the end of its stack
 } Start;
 static i64 mct_alive; // only of the first thread
 static i64 *mct_left; // the address of the first thread's mct_alive
 
 static __attribute__((noinline)) void mct_run(Start *a) {
+#ifdef __APPLE__
     u8 *hi = pthread_get_stackaddr_np(pthread_self());
+#else
+    u8 *hi = a->hi;
+#endif
     rt_thread_state(hi - (16 << 20), hi);
     rt_gc_fresh(hi, 0, 0);
     mc_me = a->me;
@@ -3355,6 +3370,15 @@ static __attribute__((noinline)) void *mct_entry(void *arg) {
 }
 
 static void mct_start(i64 workers) {
+#ifndef __APPLE__
+    typedef struct Ph { u32 type, flags; u64 off, vaddr, paddr, filesz, memsz, align; } Ph;
+    Ph *ph = (Ph *)(__ehdr_start + *(u64 *)(__ehdr_start + 32));
+    i64 nph = *(u16 *)(__ehdr_start + 56);
+    u64 lo = ~(u64)0, hi = 0;
+    for (i64 i = 0; i < nph; i++)
+        if (ph[i].type == 1 && ph[i].flags & 2) lo = ph[i].vaddr < lo ? ph[i].vaddr : lo, hi = ph[i].vaddr + ph[i].memsz > hi ? ph[i].vaddr + ph[i].memsz : hi;
+    seg_lo = (u8 *)(lo & ~(u64)4095), seg_hi = (u8 *)hi;
+#endif
     u64 x28, size = (u64)(seg_hi - seg_lo), heap[2 * 512];
     __asm__("mov %0, x28" : "=r"(x28));
     if (x28 != (u64)seg_lo) failc("this program was not built for threads (tstate.py)");
@@ -3366,7 +3390,12 @@ static void mct_start(i64 workers) {
     for (i64 i = 0; i < workers; i++) {
         u8 *b = sys_mmap(size);
         if (!b) failc("out of memory");
+#ifdef __APPLE__
         memcpy(b, seg_lo, size);
+#else
+        for (i64 k = 0; k < nph; k++) // between two of them nothing may be there
+            if (ph[k].type == 1 && ph[k].flags & 2) memcpy(b + (ph[k].vaddr - (u64)seg_lo), (void *)ph[k].vaddr, ph[k].memsz);
+#endif
         for (u64 *p = (u64 *)b; p < (u64 *)(b + size); p++) // addresses of globals in globals
             if (*p - (u64)seg_lo <= size && *p != 0) // also the end: the last root of the collector ends there
                 *p += (u64)(b - seg_lo);
@@ -3375,14 +3404,21 @@ static void mct_start(i64 workers) {
     }
     rt_gc_fresh(rt_stack_hi, 0, 0); // this thread too leaves the old blocks alone
     for (i64 i = 0; i < workers; i++) {
+#ifndef __APPLE__
+        u8 *stack = sys_mmap(16 << 20);
+        if (!stack) failc("no thread");
+        st[i].hi = stack + (16 << 20);
+        i64 t = mct_clone(st[i].hi, &st[i], mct_entry);
+        if (t < 0) failc("no thread");
+#else
         u64 attr[16];
         void *t;
         pthread_attr_init(attr), pthread_attr_setstacksize(attr, 16 << 20), pthread_attr_setdetachstate(attr, 2);
         if (pthread_create(&t, attr, mct_entry, &st[i])) failc("no thread");
+#endif
         mc_set(MC_PID, i, (i64)t);
     }
 }
-#endif
 
 static void mc_pipe(i64 what, i64 i) {
 #ifdef __APPLE__
@@ -3400,7 +3436,11 @@ static void mc_pipe(i64 what, i64 i) {
 }
 
 // The process that was started: it keeps the journal, passes signals on and ends when the workers have.
+#ifdef __APPLE__
 int usleep(unsigned);
+#else
+i64 usleep(u32 us);
+#endif
 static i64 mc_fork(void) {
 #ifdef __APPLE__
     int fork(void);
@@ -3430,6 +3470,9 @@ static i64 mc_parent(i64 *pids, i64 n, bool stats) { // -1: the service has ende
 #ifdef __APPLE__
                 if (mc_threads) pthread_kill((void *)mc_get(MC_PID, stuck[i]), 16);
                 else
+#else
+                if (mc_threads) sc(131, 0, sc(172, 0, 0, 0, 0, 0, 0, 0), mc_get(MC_PID, stuck[i]), 23, 0, 0, 0); // tgkill
+                else
 #endif
                     sc(129, 37, mc_get(MC_PID, stuck[i]), L ? 23 : 16, 1, 0, 0, 0);
             }
@@ -3457,6 +3500,7 @@ static i64 mc_parent(i64 *pids, i64 n, bool stats) { // -1: the service has ende
             if (L) sys_read(sig_fd, b, sizeof b);
             for (i64 j = 0; j < n; j++)
                 if (pids[j]) sc(129, 37, pids[j], 15, 1, 0, 0, 0);
+                else if (L && mc_threads && !shutting) sc(131, 0, sc(172, 0, 0, 0, 0, 0, 0, 0), mc_get(MC_PID, j), 15, 0, 0, 0); // each thread its own
             shutting = true;
         }
         for (i64 i = 0; i < n; i++) {
@@ -3547,15 +3591,15 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
                 mc_set(MC_BOX_R, i, p[0]), mc_set(MC_BOX_W, i, p[1]);
             }
         i64 pids[64] = {0};
+        u32 m = (1 << (2 - 1)) | (1 << (15 - 1));
+        u64 mask = m;
+        L ? sc(135, 0, 0, (i64)&mask, 0, 8, 0, 0) : sc(0, 48, 1, (i64)&m, 0, 0, 0, 0);
         if (mc_env("ZEPTO_MC_THREADS", 0) && !mc_super) {
             mct_start(workers);
             mc_parent(pids, workers, mc_env("ZEPTO_MC_STATS", 0));
             if (rt_data_close) rt_data_close();
             return;
         }
-        u32 m = (1 << (2 - 1)) | (1 << (15 - 1));
-        u64 mask = m;
-        L ? sc(135, 0, 0, (i64)&mask, 0, 8, 0, 0) : sc(0, 48, 1, (i64)&m, 0, 0, 0, 0);
         for (i64 i = 0; i < (mc_super ? 1 : workers); i++) {
             pids[i] = mc_fork();
             if (pids[i] < 0) failc("no process");
@@ -3732,6 +3776,10 @@ static void serve_loop(i64 workers) {
                     sys_read(sig_fd, info, sizeof info);
                 }
                 if (!shutting) {
+                    if (L && mc_threads) { // only one thread gets a signal to the process: the first one tells the others
+                        i64 pid = sc(172, 0, 0, 0, 0, 0, 0, 0);
+                        sc(131, 0, pid, pid, 15, 0, 0, 0);
+                    }
                     shutting = true;
                     stop_at_ns = rt_now() + 1000000000LL;
                     listen_close();

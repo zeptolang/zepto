@@ -6,7 +6,7 @@ set -e
 abs() { echo "$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")"; }
 tag=$1 src=$(abs "$2") out=$(abs "$3")
 cd "$(dirname "$0")/.."
-R=$(pwd -P) T=$R/../../mc-threads
+R=$(pwd -P) T=${MCT:-$R/../../mc-threads}
 case $tag in b*) fl= ;; *) fl="-ffixed-x28 -DTHREAD_REG" ;; esac
 RT=$R/build/rt$tag RT_FLAGS="$fl $RTX" ZC=1 sh "$T/native/release_test/ll.sh" "$R/../bin/zc" "$src" "$out" > "$out.log" 2>&1 || { tail -5 "$out.log"; exit 1; }
 case $tag in t*)

@@ -16,6 +16,10 @@
 #include "desc.h"
 #include "files.h"
 Str *rule_range_int(i64 x, i64 haslo, i64 lo, i64 hashi, i64 hi);
+void *map_new(Desc *kd, i64 kkind, i64 vkind);
+void map_set(void *m, u64 k, u64 v);
+i64 map_next(void *m, i64 i, i64 n);
+u64 map_val(void *m, i64 i);
 void __asan_handle_no_return(void);
 _Noreturn void sim_exit(i64 code);
 
@@ -742,7 +746,99 @@ static void regress_all(void) {
         list_push((List *)got[0], 99);
         if (reg_def_list->len != 1) { printf("FOUND: regress json_conv shared mutable struct default\n"); bad++; return; }
     }
-    printf("regress: all 5 checks ok\n");
+    // 6. NaN index_room -> index_add OOM (table_add & table_after), table_give_up arena guard, {float:[int]} NaN value_copy.
+    {
+        Desc *d_int = reg_desc(K_INT, 0, 0), *d_str = reg_desc(K_STR, 0, 0), *d_flt = reg_desc(K_FLOAT, 0, 0);
+        Desc *d_li = reg_desc(K_LIST, 1, 1); d_li->args[0] = d_int;
+        u64 nan_bits = float_bits(__builtin_nan(""));
+        TableDecl *td = rt_alloc(sizeof(TableDecl), SCAN);
+        td->name = S("F"), td->at = S("t:1"), td->ncols = 3;
+        td->cols = rt_alloc(3 * sizeof(ColumnDecl), SCAN);
+        td->cols[0] = (ColumnDecl){S("id"), S("int"), 0, td->at, COL_INDEX, 0, 0};
+        td->cols[1] = (ColumnDecl){S("name"), S("str"), 0, td->at, COL_INDEX | COL_UNIQUE, 0, 0};
+        td->cols[2] = (ColumnDecl){S("score"), S("float"), 0, td->at, COL_INDEX | COL_UNIQUE, 0, 0};
+        td->row = reg_desc(K_STRUCT, 3, 1 + 4 * 3);
+        td->row->args[0] = (Desc *)S("F");
+        td->row->args[1] = (Desc *)S("id"), td->row->args[2] = d_int;
+        td->row->args[3] = (Desc *)S("name"), td->row->args[4] = d_str;
+        td->row->args[5] = (Desc *)S("score"), td->row->args[6] = d_flt;
+        ProgramDecl p = {1, 0, 0, 0, &td, 0, 0, 0, 0};
+        // 6a: table_after r1.score = NaN & 6b: table_add(score = NaN) at used=7/size=16 under try + OOM + arena=true.
+        for (int is_add = 0; is_add < 2; is_add++) {
+            for (i64 at = 1; at <= 30; at++) {
+                tables_init(&p);
+                Row r1 = 0;
+                for (i64 i = 1; i <= 7; i++) {
+                    u64 rw[3] = {0, (u64)rt_sprintf("u%d", i), float_bits((f64)i)};
+                    Row r = table_add(td, rw);
+                    if (i == 1) r1 = r;
+                }
+                tx_commit();
+                rt_arena_on = true;
+                allocs = 0, alloc_fails_at = at;
+                TryFrame f;
+                i64 open = tables_changing();
+                Str *e = rt_try_enter(&f);
+                if (!e) {
+                    if (is_add) {
+                        u64 fresh[3] = {0, (u64)S("ghost"), nan_bits};
+                        table_add(td, fresh);
+                    } else {
+                        table_before(td, r1), r1[2] = nan_bits, table_after(td, r1);
+                    }
+                    rt_try_leave(&f);
+                } else {
+                    alloc_fails_at = -1;
+                    table_give_up(open);
+                }
+                bool hit = alloc_fails_at < 0;
+                alloc_fails_at = -1;
+                bool arena_ok = rt_arena_on;
+                rt_arena_on = false;
+                request_over();
+                if (!arena_ok) { printf("FOUND: regress NaN is_add=%d at %lld leaked rt_arena_on\n", is_add, (long long)at); bad++; return; }
+                if (!hit) { tx_undo(); break; }
+                if (is_add && table_size(td) != 7) { printf("FOUND: regress NaN table_add left ghost row at %lld\n", (long long)at); bad++; return; }
+                u64 c1[2] = {2, float_bits(1.0)};
+                if (!is_add && table_find(td, 1, c1) != r1) { printf("FOUND: regress NaN table_after corrupted index at %lld\n", (long long)at); bad++; return; }
+                tx_undo();
+            }
+        }
+        // 6c: table_give_up OOM with rt_arena_on=true restores rt_arena_on.
+        {
+            tables_init(&p);
+            u64 rw[3] = {0, (u64)S("a"), float_bits(1.0)};
+            Row r1 = table_add(td, rw);
+            tx_commit();
+            rt_arena_on = true;
+            i64 open = tables_changing();
+            table_before(td, r1);
+            r1[1] = (u64)S("b");
+            allocs = 0, alloc_fails_at = 1;
+            TryFrame f;
+            if (!rt_try_enter(&f)) { table_give_up(open); rt_try_leave(&f); }
+            alloc_fails_at = -1;
+            bool arena_ok = rt_arena_on;
+            rt_arena_on = false;
+            tx_undo();
+            request_over();
+            if (!arena_ok) { printf("FOUND: regress table_give_up OOM leaked rt_arena_on\n"); bad++; return; }
+        }
+        // 6d: value_copy({float: [int]}) with NaN key keeps count==1 and isolates copied list.
+        {
+            Desc *d_mfi = reg_desc(K_MAP, 2, 2);
+            d_mfi->args[0] = d_flt, d_mfi->args[1] = d_li;
+            void *m = map_new(d_flt, ATOMIC, SCAN);
+            List *orig = list_new(0, 8, ATOMIC); list_push(orig, 5);
+            map_set(m, nan_bits, (u64)orig);
+            void *mc = (void *)value_copy(d_mfi, (u64)m);
+            if (*(i64 *)mc != 1) { printf("FOUND: regress NaN map value_copy count=%lld\n", (long long)*(i64 *)mc); bad++; return; }
+            list_push(orig, 99);
+            i64 j = map_next(mc, 0, *(i64 *)mc);
+            if (j < 0 || ((List *)map_val(mc, j))->len != 1) { printf("FOUND: regress NaN map value_copy aliased list\n"); bad++; return; }
+        }
+    }
+    printf("regress: all 6 checks ok\n");
 }
 
 int main(int argc, char **argv) {

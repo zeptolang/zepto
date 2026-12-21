@@ -212,18 +212,8 @@ static u64 copy_val(Desc *root_d, u64 root_v, bool keep) {
         case K_SET:
         case K_MAP: {
             Map *from = (Map *)v;
-            if (!keep && !copies(d->args[0])) {
-                Map *m = map_copy(from);
-                *w.dst = (u64)m;
-                if (d->kind == K_MAP && copies(d->args[1]) && m->count > 0) {
-                    u64 *ks = rt_alloc(8 * m->count, m->kkind), *vs = rt_alloc(8 * m->count, m->vkind);
-                    copy_push(&st, (CopyWork){0, (u64)m->count, (u64 *)m, ks, vs});
-                    i64 k = 0;
-                    for (i64 i = map_next(m, 0, m->count); i >= 0; i = map_next(m, i + 1, m->count), k++) {
-                        ks[k] = map_key(m, i);
-                        copy_push(&st, (CopyWork){d->args[1], map_val(m, i), &vs[k], 0, 0});
-                    }
-                }
+            if (!keep && !copies(d->args[0]) && (d->kind == K_SET || !copies(d->args[1]))) {
+                *w.dst = (u64)map_copy(from);
                 break;
             }
             Map *to = map_new(from->kd, from->kkind, from->vkind);
@@ -234,7 +224,8 @@ static u64 copy_val(Desc *root_d, u64 root_v, bool keep) {
                 copy_push(&st, (CopyWork){0, (u64)from->count, (u64 *)to, ks, vs});
                 i64 k = 0;
                 for (i64 i = map_next(from, 0, from->count); i >= 0; i = map_next(from, i + 1, from->count), k++) {
-                    copy_push(&st, (CopyWork){d->args[0], map_key(from, i), &ks[k], 0, 0});
+                    if (keep || copies(d->args[0])) copy_push(&st, (CopyWork){d->args[0], map_key(from, i), &ks[k], 0, 0});
+                    else ks[k] = map_key(from, i);
                     if (vs) copy_push(&st, (CopyWork){d->args[1], map_val(from, i), &vs[k], 0, 0});
                 }
             }
@@ -348,8 +339,46 @@ static u64 hash_of(Desc *d, u64 v) {
     return rt_hash(d, v) | TOP;
 }
 
+// Reports whether v == v (false for NaN and any value holding NaN, or a function).
+// Non-reflexive values can never match a lookup or unique check, so indexes never store slots for them.
+static bool reflexive(Desc *d, u64 v) {
+    switch (d->kind) {
+    case K_INT: case K_BOOL: case K_STR: case K_BIG: case K_STRUCT:
+        return true;
+    case K_FLOAT: {
+        f64 f = bits_float(v);
+        return f == f;
+    }
+    case K_OPT:
+        return v == 0 || reflexive(d->args[0], boxed(d->args[0]) ? *(u64 *)v : v);
+    case K_TUPLE:
+        for (i64 i = 0; i < d->n; i++)
+            if (!reflexive(d->args[i], ((u64 *)v)[i])) return false;
+        return true;
+    case K_ENUM: {
+        u64 *e = (u64 *)v;
+        Variant *k = (Variant *)d->args[1 + e[0]];
+        for (i64 i = 0; i < k->n; i++)
+            if (!reflexive(k->args[i], e[1 + i])) return false;
+        return true;
+    }
+    case K_LIST: {
+        List *l = (List *)v;
+        for (i64 i = 0; i < l->len; i++)
+            if (!reflexive(d->args[0], list_get(l, i))) return false;
+        return true;
+    }
+    case K_FN:
+        return false;
+    default:
+        return rt_eq(d, v, v) != 0;
+    }
+}
+
 // A value that is there is found without allocating: undoing and moving a row that has room (index_room) never fail.
+// Returns 0 (even when make is true) for non-reflexive values like NaN, which are never stored in indexes.
 static Slot *index_find(Index *x, u64 v, bool make) {
+    if (!reflexive(x->d, v)) return 0;
     u64 h = hash_of(x->d, v);
     for (i64 at = h & (x->size - 1); x->size; at = (at + 1) & (x->size - 1)) {
         Slot *s = &x->s[at];
@@ -412,6 +441,7 @@ static void cut(Row *rows, i64 *n, i64 at) {
 
 static void index_add(Index *x, u64 v, Row r) {
     Slot *s = index_find(x, v, true);
+    if (!s) return;
     if (s->n == 0) {
         s->key = v, s->one = r, s->rows = 0, s->n = 1, s->cap = 0; // the key is a value that a row holds now
         return;
@@ -427,6 +457,7 @@ static void index_add(Index *x, u64 v, Row r) {
 
 // Like index_add, but never allocates: returns false if the index would need a new slot or a bigger list.
 static bool index_try_add(Index *x, u64 v, Row r) {
+    if (!reflexive(x->d, v)) return true; // non-reflexive keys are never stored in indexes
     Slot *s = index_find(x, v, false);
     if (!s) return false;
     if (s->n == 0) {
@@ -446,7 +477,7 @@ static bool index_try_add(Index *x, u64 v, Row r) {
 // Room for one more row with this value, so that index_add allocates nothing.
 static void index_room(Index *x, u64 v) {
     Slot *s = index_find(x, v, true);
-    if (s->n == 0) return; // the row goes into one
+    if (!s || s->n == 0) return; // non-reflexive (not stored) or the row goes into one
     if (!s->rows) {
         Row *b = rt_alloc(4 * 8, SCAN);
         b[0] = s->one, s->rows = b, s->cap = 4, s->one = 0;
@@ -637,12 +668,19 @@ static void move(Table *t, Row from, Row to, Row r);
 void table_give_up(i64 changing) {
     bool arena = rt_arena_on;
     rt_arena_on = false;
+    TryFrame f;
+    Str *err = rt_try_enter(&f);
+    if (err) {
+        rt_arena_on = arena;
+        refuse(rt_caught_has ? rt_caught_status : -1, err);
+    }
     while (tx.nopen > changing) {
         Open o = tx.open[tx.nopen - 1];
         own(o.t, o.r, arena); // what the change has stored before it failed stays, as in the Go build
         move(o.t, (Row)HEADER(o.r)[H_WAS], o.r, o.r); // and the row is found under what it holds now
         HEADER(o.r)[H_WAS] = 0, tx.nopen--;
     }
+    rt_try_leave(&f);
     rt_arena_on = arena;
 }
 

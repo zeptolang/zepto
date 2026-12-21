@@ -14,7 +14,13 @@ __attribute__((returns_twice)) Str *rt_try_enter(TryFrame *f);
 void rt_try_leave(TryFrame *f);
 extern TryFrame *rt_try_top, *rt_fail_hook_frame;
 extern void (*rt_fail_hook)(Str *msg);
+extern i64 rt_fail_status, rt_caught_status, rt_fail_has, rt_caught_has;
 extern bool rt_arena_on;
+
+static _Noreturn void rethrow(Str *e) {
+    if (rt_caught_has) rt_fail_status = rt_caught_status, rt_fail_has = 1;
+    fail(e);
+}
 _Noreturn void badIndex(i64 i, i64 n);
 void flushOut(void);
 void rt_err_str(Str *s);
@@ -769,6 +775,13 @@ static i64 open_journal(Str *dir, Str *path) {
 void data_open(Str *dir) {
     bool arena = rt_arena_on;
     rt_arena_on = false;
+    TryFrame f;
+    Str *e = rt_try_enter(&f);
+    if (e) {
+        rt_fail_hook = 0, rt_fail_hook_frame = 0;
+        rt_arena_on = arena;
+        rethrow(e);
+    }
     u64 ignore[4] = {1, 0, 0, 0}; // SIGXFSZ: a file that may not grow (ulimit -f) fails the write, and does not end the program
     if (rt_os == 0) sys_linux(134, 25, (i64)ignore, 0, 8, 0, 0);
     else sys_darwin(46, 25, (i64)ignore, 0, 0, 0, 0);
@@ -778,14 +791,18 @@ void data_open(Str *dir) {
         if (table_size(program->tables[i]) > 0) failf("rows were added to `%s` before serve() opened the data", program->tables[i]->name);
     Str *path = journal.path = path_join(dir, "tables.jsonl");
     lock_folder(dir);
-    rt_fail_hook = refuse_row, rt_fail_hook_frame = rt_try_top;
+    rt_fail_hook = refuse_row, rt_fail_hook_frame = &f;
     i64 size = open_journal(dir, path);
-    rt_fail_hook = 0;
+    rt_fail_hook = 0, rt_fail_hook_frame = 0;
     journal.fd = open_file(path, oflags(L_CREAT | L_RDWR | L_CLOEXEC, D_CREAT | D_RDWR | D_CLOEXEC));
     i64 r = journal.fd < 0 ? journal.fd : sys_truncate(journal.fd, size); // a half-written last line never happened
-    if (r < 0) failf("%s: %s", path, rt_errno_text(-r));
+    if (r < 0) {
+        if (journal.fd >= 0) sys_close(journal.fd), journal.fd = -1;
+        failf("%s: %s", path, rt_errno_text(-r));
+    }
     journal.size = journal.done_size = size;
     journal.open = true;
+    rt_try_leave(&f);
     rt_arena_on = arena;
 }
 

@@ -18,7 +18,13 @@ void rt_try_leave(TryFrame *f);
 extern TryFrame *rt_route_frame;
 extern Str *rt_route_trace;
 extern u64 *rt_trace_stop;
+extern i64 rt_fail_status, rt_caught_status, rt_fail_has, rt_caught_has;
 void rt_err_str(Str *s);
+
+static _Noreturn void rethrow(Str *e) {
+    if (rt_caught_has) rt_fail_status = rt_caught_status, rt_fail_has = 1;
+    fail(e);
+}
 i64 strEq(Str *a, Str *b);
 i64 now_(void);
 List *list_dir(Str *path);
@@ -696,19 +702,32 @@ static void carry_line(void *with, i64 line, JournalRec *recs, i64 n) {
 
 static void carry_rows(Job *j) {
     Desc **was = rt_alloc(8 * (j->nfrom + 1), SCAN);
-    i64 widest = 0, whole;
+    i64 widest = 0;
     for (i64 i = 0; i < j->nfrom; i++) {
         From *f = j->from[i];
         if (!f->to) continue;
-        was[i] = f->to->row, f->to->row = row_filling(f);
+        was[i] = f->to->row;
         if (f->to->ncols > widest) widest = f->to->ncols;
     }
-    filling.types = rt_alloc(8 * (widest + 1), SCAN);
+    Desc **types = rt_alloc(8 * (widest + 1), SCAN);
+    TryFrame tf;
+    Str *err = rt_try_enter(&tf);
+    if (err) {
+        filling.types = 0, filling.n = filling.next = 0;
+        for (i64 i = 0; i < j->nfrom; i++)
+            if (j->from[i]->to) j->from[i]->to->row = was[i];
+        rethrow(err);
+    }
+    for (i64 i = 0; i < j->nfrom; i++)
+        if (j->from[i]->to) j->from[i]->to->row = row_filling(j->from[i]);
+    filling.types = types;
+    i64 whole;
     Str *e = journal_read(j->c->path, -1, carry_line, j, &whole);
-    if (e) journal_refuse_damaged(j->c->path, j->c->dir, e);
-    filling.types = 0;
+    rt_try_leave(&tf);
+    filling.types = 0, filling.n = filling.next = 0;
     for (i64 i = 0; i < j->nfrom; i++)
         if (j->from[i]->to) j->from[i]->to->row = was[i], table_set_last(j->from[i]->to, j->from[i]->max);
+    if (e) journal_refuse_damaged(j->c->path, j->c->dir, e);
 }
 
 // --- the migrates ---
@@ -791,8 +810,16 @@ static void run_for_rows(Job *j, MigrateDecl *m, From *f, i64 fd) {
 // Runs every migrate that this data has not seen, for the rows that were stored: first all tables were carried over, now
 // the code of the author changes them, in the order of the source.
 static void run_migrates(Job *j) {
+    volatile i64 fd = -1;
+    TryFrame tf;
+    Str *err = rt_try_enter(&tf);
+    if (err) {
+        tables_migrating = false;
+        if (fd >= 0) sys_close(fd);
+        rethrow(err);
+    }
     SchemaChange *c = j->c;
-    i64 stored = 0, fd = -1;
+    i64 stored = 0;
     for (i64 i = 0; i < j->nfrom; i++) stored += j->from[i]->rows;
     tables_migrating = true;
     for (i64 k = 0; k < c->npending; k++) {
@@ -805,12 +832,14 @@ static void run_migrates(Job *j) {
             From *f = j->from[i];
             if (f->to != m->table || f->rows == 0) continue;
             if (m->old && fd < 0) {
-                fd = open_file(c->path, oflags(L_CLOEXEC, D_CLOEXEC));
-                if (fd < 0) failf("%s: %s", c->path, rt_errno_text(-fd));
+                i64 opened = open_file(c->path, oflags(L_CLOEXEC, D_CLOEXEC));
+                if (opened < 0) failf("%s: %s", c->path, rt_errno_text(-opened));
+                fd = opened;
             }
             run_for_rows(j, m, f, fd);
         }
     }
+    rt_try_leave(&tf);
     tables_migrating = false;
     if (fd >= 0) sys_close(fd);
 }
@@ -829,35 +858,69 @@ static i64 read_some(i64 fd, u8 *b, i64 n) { // as much as there is, up to n
     return got;
 }
 
-enum { PIECE = 1 << 16 };
+enum { PIECE = 1 << 16, E_SHORT = -1000 };
+
+static i64 fd_size(i64 fd) {
+    i64 n = sys_call(62, 199, fd, 0, 2, 0, 0, 0); // lseek(fd, 0, SEEK_END)
+    if (n < 0 || sys_call(62, 199, fd, 0, 0, 0, 0, 0) < 0) return -1;
+    return n;
+}
 
 static bool same_content(Str *a, Str *b) {
-    i64 fa = open_file(a, oflags(L_CLOEXEC, D_CLOEXEC)), fb = open_file(b, oflags(L_CLOEXEC, D_CLOEXEC));
-    bool same = fa >= 0 && fb >= 0;
+    i64 fb = open_file(b, oflags(L_CLOEXEC, D_CLOEXEC));
+    if (fb < 0) return false;
+    i64 fa = open_file(a, oflags(L_CLOEXEC, D_CLOEXEC));
+    if (fa < 0) {
+        sys_close(fb);
+        return false;
+    }
+    i64 sa = fd_size(fa), sb = fd_size(fb);
+    if (sa < 0 || sb != sa) {
+        sys_close(fa), sys_close(fb);
+        return false;
+    }
+    TryFrame tf;
+    Str *err = rt_try_enter(&tf);
+    if (err) {
+        sys_close(fa), sys_close(fb);
+        rethrow(err);
+    }
+    bool same = true;
     u8 *x = rt_alloc(PIECE, ATOMIC), *y = rt_alloc(PIECE, ATOMIC);
     for (i64 n = PIECE; same && n == PIECE;) {
         n = read_some(fa, x, PIECE);
         same = n >= 0 && read_some(fb, y, PIECE) == n && memcmp(x, y, n) == 0;
     }
-    if (fa >= 0) sys_close(fa);
-    if (fb >= 0) sys_close(fb);
+    rt_try_leave(&tf);
+    sys_close(fa), sys_close(fb);
     return same;
 }
 
 static void copy_file(Str *from, Str *to) {
-    i64 in = open_file(from, oflags(L_CLOEXEC, D_CLOEXEC));
-    if (in < 0) failf("%s: %s", from, rt_errno_text(-in));
-    i64 out = open_file(to, oflags(L_CREAT | L_TRUNC | L_WRONLY | L_CLOEXEC, D_CREAT | D_TRUNC | D_WRONLY | D_CLOEXEC));
-    if (out < 0) failf("%s: %s", to, rt_errno_text(-out));
+    volatile i64 in = -1, out = -1;
+    TryFrame tf;
+    Str *err = rt_try_enter(&tf);
+    if (err) {
+        if (out >= 0) sys_close(out);
+        if (in >= 0) sys_close(in);
+        rethrow(err);
+    }
+    i64 f = open_file(from, oflags(L_CLOEXEC, D_CLOEXEC));
+    if (f < 0) failf("%s: %s", from, rt_errno_text(-f));
+    in = f;
+    f = open_file(to, oflags(L_CREAT | L_TRUNC | L_WRONLY | L_CLOEXEC, D_CREAT | D_TRUNC | D_WRONLY | D_CLOEXEC));
+    if (f < 0) failf("%s: %s", to, rt_errno_text(-f));
+    out = f;
     u8 *b = rt_alloc(PIECE, ATOMIC);
     for (i64 n = PIECE; n == PIECE;) {
         n = read_some(in, b, PIECE);
         if (n < 0) failf("%s: %s", from, rt_errno_text(-n));
         i64 r = write_fully(out, b, n);
-        if (r < 0) failf("%s: %s", to, rt_errno_text(-r));
+        if (r < 0) failf("%s: %s", to, r == E_SHORT ? S("unexpected EOF") : rt_errno_text(-r));
     }
     i64 r = sys_fsync(out);
     if (r < 0) failf("%s: %s", to, rt_errno_text(-r));
+    rt_try_leave(&tf);
     sys_close(in), sys_close(out);
 }
 

@@ -265,6 +265,20 @@ def request_behind_long_body(s):
     return None, "; ".join(bad) or None
 
 
+def half_closed_pipeline(s):
+    """the client ends its side behind many requests and reads at once: every answer comes"""
+    bad = []
+    for n, size in ((8, 600_000), (30, 100_000), (400, 5000)):
+        for _ in range(3):
+            with connect(s) as k:
+                k.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 << 20)
+                k.sendall(get(f"/size?n={size}") * n)
+                k.shutdown(socket.SHUT_WR)
+                if (got := answers(k, n, 5)) != n:
+                    bad.append(f"{got} of {n} answers with {size} bytes")
+    return None, "; ".join(bad) or None
+
+
 def long_body_while_fetch_waits(s):
     """the end of a body over the limit comes while the route waits in fetch: it and the next request are answered"""
     bad, port = [], peer(1)
@@ -346,7 +360,8 @@ def slow_download(s):
 
 CASES = [tiny_after_long_line, tiny_chunked_after_long_head, one_byte_chunks, chunk_extensions, trailers, bare_lf_in_chunks, many_header_lines,
          pipelined_without_reading, unread_after_write, unread_after_fetch, request_behind_big_answer, half_closed_unread,
-         bytes_after_the_last_request, body_behind_unread_answer, request_behind_long_body, long_body_while_fetch_waits,
+         bytes_after_the_last_request, body_behind_unread_answer, request_behind_long_body, half_closed_pipeline,
+         long_body_while_fetch_waits,
          more_than_files, soft_limit_of_files]
 
 

@@ -1178,15 +1178,27 @@ func (g *ngen) bind(i int, r *RouteDecl) {
 			if !ok {
 				unsupported("the function `%s` of a parameter", p.Name)
 			}
-			var callArgs []native.Reg
-			for _, a := range p.args {
+			// Match web.go: path parts are read and validated first (inside == false), then 413 if
+			// the function reads the body, then inside = true before default expressions and the call.
+			pathRegs := make([]native.Reg, len(p.args))
+			for k, a := range p.args {
+				if a.kind == "path" {
+					pathRegs[k] = g.pathPart(q, a.p)
+				}
+			}
+			if readsBody(p.callFn) {
+				g.rt("web_check_size", nil, q)
+			}
+			g.rt("web_inside", nil, q, g.konst(1))
+			callArgs := make([]native.Reg, len(p.args))
+			for k, a := range p.args {
 				switch a.kind {
 				case "req":
-					callArgs = append(callArgs, g.rt("web_request", tyInt, q, g.desc(tyStr)))
+					callArgs[k] = g.rt("web_request", tyInt, q, g.desc(tyStr))
 				case "param":
-					callArgs = append(callArgs, g.routeParamArg(a.x, args, r.Params).r)
+					callArgs[k] = g.routeParamArg(a.x, args, r.Params).r
 				case "path":
-					callArgs = append(callArgs, g.pathPart(q, a.p))
+					callArgs[k] = pathRegs[k]
 				case "default":
 					d := g.expr(a.p.Def)
 					if d.r == native.NoReg {
@@ -1196,15 +1208,11 @@ func (g *ngen) bind(i int, r *RouteDecl) {
 							d.r = g.konst(0)
 						}
 					}
-					callArgs = append(callArgs, d.r)
+					callArgs[k] = d.r
 				default:
 					unsupported("a route parameter `= %s`", p.callFn.Name)
 				}
 			}
-			if readsBody(p.callFn) {
-				g.rt("web_check_size", nil, q)
-			}
-			g.rt("web_inside", nil, q, g.konst(1))
 			g.mov(v, g.call(fn, t, callArgs...))
 			g.rt("web_inside", nil, q, g.konst(0))
 		case "upload":

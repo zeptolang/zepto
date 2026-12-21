@@ -25,6 +25,40 @@ struct Line {
 
 let USERS: {str: User} = {"ann": User(1, "ann"), "bob": User(2, "bob")}
 let ITEMS: {int: Item} = {1: Item(1, 1, "Tea"), 2: Item(2, 2, "Milk")}
+let side_count = 0
+
+fn def_boom() -> int {
+    fail("default boom")
+}
+
+fn def_401() -> int {
+    fail(401, "from default")
+}
+
+fn def_inc() -> int {
+    side_count += 1
+    return side_count
+}
+
+fn f_def_plain(x: int = def_boom()) -> int {
+    return x
+}
+
+fn f_div0(x: int = 1 // 0) -> int {
+    return x
+}
+
+fn f_def_413(req: Request, x: int = def_401()) -> str {
+    return req.body
+}
+
+fn f_def_inc(req: Request, x: int = def_inc()) -> str {
+    return f"{x}:{len(req.body)}"
+}
+
+fn f_def_before_path(x: int = def_401(), id: int(1..5)) -> int {
+    return x + id
+}
 
 fn auth(req: Request) -> User {
     let u = USERS.get(req.bearer())
@@ -135,6 +169,30 @@ route GET "/file_try/{name}" (name: str) -> str {
 
 route GET "/lost" () -> str {
     return read_file("./no_such_dir_025/x")
+}
+
+route GET "/def_plain" (a: int = f_def_plain) -> int {
+    return a
+}
+
+route GET "/fdiv0" (n: int = f_div0) -> int {
+    return n
+}
+
+route POST "/def_413" (s: str = f_def_413) -> str {
+    return s
+}
+
+route POST "/def_inc" (s: str = f_def_inc) -> str {
+    return s
+}
+
+route GET "/side" () -> int {
+    return side_count
+}
+
+route GET "/def_path/{id}" (n: int = f_def_before_path) -> int {
+    return n
 }
 
 fn main() {

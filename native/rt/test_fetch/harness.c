@@ -141,6 +141,12 @@ Str *showBool(i64 v) { return v ? S("true") : S("false"); }
 
 // only for the other runtime files, never called here
 _Noreturn void badIndex(i64 i, i64 n) { failf("index %d of %d", i, n); }
+_Noreturn void overflow(void) { failc("integer overflow"); }
+_Noreturn void failStatus(i64 status, Str *m) { (void)status; fail(m); }
+bool rt_in_route;
+#ifndef main
+void tls_wire(Wire *w) { (void)w; failc("native: https is not supported in test_fetch"); }
+#endif
 i64 iadd(i64 a, i64 b) { return a + b; }
 i64 idiv(i64 a, i64 b) { return a / b; }
 i64 imod(i64 a, i64 b) { return a % b; }

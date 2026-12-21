@@ -1,0 +1,546 @@
+# A built-in or a variant used as a function value, where its arguments or its result need a conversion:
+# int to float or big, a value to an optional one. (selfgen/ncalls.zepto, alt_value)
+enum Shape {
+    Circle(r: float)
+    Tag(name: str?)
+    Pair(a: float, b: int?)
+    Big(x: big)
+    Any(x: float?)
+    Dot
+}
+
+fn show(s: Shape?) -> str {
+    if s == none { return "none" }
+    return match s! {
+        Circle(r) => f"circle {r}"
+        Tag(n) => f"tag {n ?? "-"}"
+        Pair(a, b) => f"pair {a} {b ?? -1}"
+        Big(x) => f"big {x}"
+        Any(x) => f"any {x ?? -1.0}"
+        Dot => "dot"
+    }
+}
+
+fn t_sqrt_opt() {
+    let f: fn(float) -> float? = sqrt
+    print("sqrt_opt", f(9.0), f(9.0)!)
+}
+
+fn t_len_opt() {
+    let f: fn([int]) -> int? = len
+    print("len_opt", f([1, 2]), f([])!)
+}
+
+fn t_len_float() {
+    let f: fn(str) -> float = len
+    print("len_float", f("abcd"))
+}
+
+fn t_len_float_opt() {
+    let f: fn(str) -> float? = len
+    print("len_float_opt", f("abcd"), f("")!)
+}
+
+fn t_len_big() {
+    let f: fn(str) -> big = len
+    print("len_big", f("abcde") + 1)
+}
+
+fn t_len_big_opt() {
+    let f: fn(str) -> big? = len
+    print("len_big_opt", f("abcde")! + 1)
+}
+
+fn t_int_opt() {
+    let f: fn(float) -> int? = int
+    print("int_opt", f(3.7))
+}
+
+fn t_int_float() {
+    let f: fn(float) -> float = int
+    print("int_float", f(3.7))
+}
+
+fn t_int_str() {
+    let f: fn(str) -> int? = int
+    print("int_str", f("12"))
+}
+
+fn t_str_opt() {
+    let f: fn(int) -> str? = str
+    print("str_opt", f(5))
+}
+
+fn t_str_float() {
+    let f: fn(float) -> str? = str
+    print("str_float", f(5.0))
+}
+
+fn t_round_opt() {
+    let f: fn(float) -> int? = round
+    print("round_opt", f(2.5), f(3.5))
+}
+
+fn t_floor_opt() {
+    let f: fn(float) -> int? = floor
+    print("floor_opt", f(2.5))
+}
+
+fn t_abs_float() {
+    let f: fn(int) -> float = abs
+    print("abs_float", f(-3))
+}
+
+fn t_abs_opt() {
+    let f: fn(int) -> int? = abs
+    print("abs_opt", f(-3))
+}
+
+fn t_abs_float_opt() {
+    let f: fn(int) -> float? = abs
+    print("abs_float_opt", f(-3))
+}
+
+fn t_abs_big() {
+    let f: fn(int) -> big = abs
+    print("abs_big", f(-3))
+}
+
+fn t_max_opt() {
+    let f: fn(int, int) -> int? = max
+    print("max_opt", f(3, 9))
+}
+
+fn t_max_mixed() {
+    let f: fn(int, float) -> float = max
+    print("max_mixed", f(3, 2.5))
+}
+
+fn t_max_mixed_opt() {
+    let f: fn(int, float) -> float? = max
+    print("max_mixed_opt", f(3, 2.5))
+}
+
+fn t_max_mixed2() {
+    let f: fn(float, int) -> float = max
+    print("max_mixed2", f(2.5, 3))
+}
+
+fn t_max_int_float() {
+    let f: fn(int, int) -> float = max
+    print("max_int_float", f(3, 4))
+}
+
+fn t_sorted_opt() {
+    let f: fn([int]) -> [int]? = sorted
+    print("sorted_opt", f([3, 1, 2]))
+}
+
+fn t_sum_float() {
+    let f: fn([int]) -> float = sum
+    print("sum_float", f([1, 2]))
+}
+
+fn t_sum_opt() {
+    let f: fn([int]) -> int? = sum
+    print("sum_opt", f([1, 2]))
+}
+
+fn t_pow_opt() {
+    let f: fn(int, int) -> float? = pow
+    print("pow_opt", f(2, 10))
+}
+
+fn t_pow_int() {
+    let f: fn(int, int) -> int? = pow
+    print("pow_int", f(2, 10))
+}
+
+fn t_pow_ff() {
+    let f: fn(float, int) -> float? = pow
+    print("pow_ff", f(2.0, 10))
+}
+
+fn t_pow_plain() {
+    let f: fn(int, int) -> float = pow
+    print("pow_plain", f(2, 10))
+}
+
+fn t_bool_opt() {
+    let f: fn([bool]) -> bool? = any
+    print("bool_opt", f([true]), f([]))
+}
+
+fn t_ord_opt() {
+    let f: fn(str) -> int? = ord
+    print("ord_opt", f("a"))
+}
+
+fn t_chr_opt() {
+    let f: fn(int) -> str? = chr
+    print("chr_opt", f(97))
+}
+
+fn t_parse_int() {
+    let f: fn(str) -> int? = parse_int
+    print("parse_int", f("12"), f("x"))
+}
+
+fn t_parse_int_float() {
+    let f: fn(str) -> float? = float
+    print("parse_int_float", f("12"))
+}
+
+fn t_tojson_opt() {
+    let f: fn([int]) -> str? = to_json
+    print("tojson_opt", f([1]))
+}
+
+fn t_sqrt_int() {
+    let f: fn(int) -> float = sqrt
+    print("sqrt_int", f(9))
+}
+
+fn t_sqrt_int_opt() {
+    let f: fn(int) -> float? = sqrt
+    print("sqrt_int_opt", f(9))
+}
+
+fn t_v_opt() {
+    let f: fn(float) -> Shape? = Circle
+    print("v_opt", show(f(2.5)))
+}
+
+fn t_v_int() {
+    let f: fn(int) -> Shape = Circle
+    print("v_int", show(f(2)))
+}
+
+fn t_v_int_opt() {
+    let f: fn(int) -> Shape? = Circle
+    print("v_int_opt", show(f(2)))
+}
+
+fn t_v_str_opt() {
+    let f: fn(str) -> Shape = Tag
+    print("v_str_opt", show(f("x")))
+}
+
+fn t_v_pair() {
+    let f: fn(int, int) -> Shape = Pair
+    print("v_pair", show(f(1, 2)))
+}
+
+fn t_v_pair2() {
+    let f: fn(float, int?) -> Shape = Pair
+    print("v_pair2", show(f(1.0, none)))
+}
+
+fn t_v_big() {
+    let f: fn(int) -> Shape = Big
+    print("v_big", show(f(7)))
+}
+
+fn t_v_any() {
+    let f: fn(int) -> Shape = Any
+    print("v_any", show(f(7)))
+}
+
+fn t_q_plain() {
+    let f: fn(float) -> Shape = Shape.Circle
+    print("q_plain", show(f(2.5)))
+}
+
+fn t_q_opt() {
+    let f: fn(float) -> Shape? = Shape.Circle
+    print("q_opt", show(f(2.5)))
+}
+
+fn t_q_int() {
+    let f: fn(int) -> Shape = Shape.Circle
+    print("q_int", show(f(2)))
+}
+
+fn t_q_pair() {
+    let f: fn(int, int) -> Shape? = Shape.Pair
+    print("q_pair", show(f(1, 2)))
+}
+
+fn t_min_list() {
+    let f: fn([float]) -> float? = min
+    print("min_list", f([2.5, 1.5]))
+}
+
+fn t_max_list_if() {
+    let f: fn([int]) -> float? = max
+    print("max_list_if", f([2, 7]))
+}
+
+fn t_round_d() {
+    let f: fn(float, int) -> float? = round
+    print("round_d", f(2.345, 2))
+}
+
+fn t_round_di() {
+    let f: fn(int, int) -> float? = round
+    print("round_di", f(2345, -2))
+}
+
+fn t_range1() {
+    let f: fn(int) -> [int]? = range
+    print("range1", f(3))
+}
+
+fn t_range2() {
+    let f: fn(int, int) -> [int] = range
+    print("range2", f(3, 6))
+}
+
+fn t_enumerate() {
+    let f: fn([str]) -> [(int, str)]? = enumerate
+    print("enumerate", f(["a", "b"]))
+}
+
+fn t_zip2() {
+    let f: fn([int], [str]) -> [(int, str)]? = zip
+    print("zip2", f([1], ["b"]))
+}
+
+fn t_divmod() {
+    let f: fn(int, int) -> (int, int)? = divmod
+    print("divmod", f(-7, 2))
+}
+
+fn t_divmod_big() {
+    let f: fn(int, big) -> (big, big) = divmod
+    print("divmod_big", f(-7, big(2)))
+}
+
+fn t_gcd_big() {
+    let f: fn(big, int) -> big? = gcd
+    print("gcd_big", f(big(12), 8))
+}
+
+fn t_pow3() {
+    let f: fn(int, int, int) -> int? = pow
+    print("pow3", f(2, 10, 7))
+}
+
+fn t_pow_big() {
+    let f: fn(big, int) -> big? = pow
+    print("pow_big", f(big(2), 100))
+}
+
+fn t_pow_int_big() {
+    let f: fn(int, int) -> big = pow
+    print("pow_int_big", f(2, 10))
+}
+
+fn t_big_opt() {
+    let f: fn(int) -> big? = big
+    print("big_opt", f(4))
+}
+
+fn t_float_opt() {
+    let f: fn(int) -> float? = float
+    print("float_opt", f(4))
+}
+
+fn t_float_big() {
+    let f: fn(big) -> float? = float
+    print("float_big", f(big(4)))
+}
+
+fn t_sorted_key() {
+    let f: fn([str]) -> [str]? = sorted
+    print("sorted_key", f(["b", "a"]))
+}
+
+fn t_reversed() {
+    let f: fn([int]) -> [int]? = reversed
+    print("reversed", f([1, 2]))
+}
+
+fn t_all_o() {
+    let f: fn([bool]) -> bool? = all
+    print("all_o", f([true]))
+}
+
+fn t_list_o() {
+    let f: fn(str) -> [str]? = list
+    print("list_o", f("ab"))
+}
+
+fn t_shadow_later() {
+    let f: fn(int) -> Shape? = Circle
+    print("shadow_later", show(f(2)))
+}
+
+fn t_trunc_div() {
+    let f: fn(int, int) -> float? = trunc_div
+    print("trunc_div", f(-7, 2))
+}
+
+fn t_log_i() {
+    let f: fn(int) -> float? = log
+    print("log_i", f(1))
+}
+
+fn t_sin_i() {
+    let f: fn(int) -> float? = sin
+    print("sin_i", f(0))
+}
+
+fn t_atan2() {
+    let f: fn(int, float) -> float? = atan2
+    print("atan2", f(1, 1.0))
+}
+
+struct Holder { x: int, f: fn(int) -> float? = sqrt }
+
+enum Other { Ring(v: int?), Nothing }
+
+enum Pay { F(f: fn(int) -> float?), G }
+
+fn apply(x: int, f: fn(int) -> float? = sqrt) -> float? {
+    return f(x)
+}
+
+fn make() -> fn(float) -> float? {
+    return sqrt
+}
+
+let early: fn(int) -> float? = sqrt
+
+fn t_places() {
+    print("argument", apply(9), apply(-2, abs))
+    print("result", make()(36.0))
+    print("global", early(16))
+    print("field", Holder(4).f(25))
+    print("payload", match F(sqrt) {
+        F(f) => f(4)
+        G => none
+    })
+    let fs: [fn(float) -> float?] = [sqrt, abs]
+    print("list", [f(2.25) for f in fs])
+    let m: {str: fn(int) -> float?} = {"a": sqrt, "b": abs}
+    for k, f in m.items() {
+        print("map", k, f(4))
+    }
+    let o: (fn(int) -> float?)? = sqrt
+    print("optional", o!(9))
+    let n = len(fs)
+    let c: fn(int) -> float? = if n > 1 { sqrt } else { abs }
+    print("if", c(49))
+    let s: fn(int) -> Other? = Other.Ring
+    print("other enum", match s(3)! {
+        Ring(v) => v
+        Nothing => none
+    })
+    let a: fn(int) -> float? = abs
+    let abs = 5
+    print("later name", a(-2), abs)
+    let p: fn(int, str) = print
+    p(1, "printed")
+}
+
+fn t_errors() {
+    let i: fn(str) -> int? = int
+    try {
+        print(i("12"), i("x"))
+    } catch e {
+        print("caught", e)
+    }
+    let g: fn([int]) -> float? = max
+    try {
+        print(g([]))
+    } catch e {
+        print("caught", e)
+    }
+    let w: fn(str) -> float = fail
+    try {
+        print(w("gone"))
+    } catch e {
+        print("caught", e)
+    }
+}
+
+fn main() {
+    t_sqrt_opt()
+    t_len_opt()
+    t_len_float()
+    t_len_float_opt()
+    t_len_big()
+    t_len_big_opt()
+    t_int_opt()
+    t_int_float()
+    t_int_str()
+    t_str_opt()
+    t_str_float()
+    t_round_opt()
+    t_floor_opt()
+    t_abs_float()
+    t_abs_opt()
+    t_abs_float_opt()
+    t_abs_big()
+    t_max_opt()
+    t_max_mixed()
+    t_max_mixed_opt()
+    t_max_mixed2()
+    t_max_int_float()
+    t_sorted_opt()
+    t_sum_float()
+    t_sum_opt()
+    t_pow_opt()
+    t_pow_int()
+    t_pow_ff()
+    t_pow_plain()
+    t_bool_opt()
+    t_ord_opt()
+    t_chr_opt()
+    t_parse_int()
+    t_parse_int_float()
+    t_tojson_opt()
+    t_sqrt_int()
+    t_sqrt_int_opt()
+    t_v_opt()
+    t_v_int()
+    t_v_int_opt()
+    t_v_str_opt()
+    t_v_pair()
+    t_v_pair2()
+    t_v_big()
+    t_v_any()
+    t_q_plain()
+    t_q_opt()
+    t_q_int()
+    t_q_pair()
+    t_min_list()
+    t_max_list_if()
+    t_round_d()
+    t_round_di()
+    t_range1()
+    t_range2()
+    t_enumerate()
+    t_zip2()
+    t_divmod()
+    t_divmod_big()
+    t_gcd_big()
+    t_pow3()
+    t_pow_big()
+    t_pow_int_big()
+    t_big_opt()
+    t_float_opt()
+    t_float_big()
+    t_sorted_key()
+    t_reversed()
+    t_all_o()
+    t_list_o()
+    t_shadow_later()
+    t_trunc_div()
+    t_log_i()
+    t_sin_i()
+    t_atan2()
+    t_places()
+    t_errors()
+}

@@ -81,8 +81,8 @@ inductive Phase (R L : Type)
   | ready (r : R) (l : L) (sec : Nat) (must : Bool) (clk : Option Nat)
   /-- it runs on snapshot `k` (mc_store.h `mc_begin(1)`) -/
   | snap (r : R) (l : L) (sec : Nat) (k : Nat) (before : List Id)
-  /-- it has had the lock since `t0` (mc_store.h `mc_need`) -/
-  | locked (r : R) (l : L) (sec : Nat) (t0 : Nat) (clk : Option Nat) (before : List Id)
+  /-- it has had the lock since `t0` (mc_store.h `mc_need`); `k`: what was shown to readers then (only for the proof) -/
+  | locked (r : R) (l : L) (sec : Nat) (k : Nat) (t0 : Nat) (clk : Option Nat) (before : List Id)
   deriving Repr, BEq, Hashable
 
 /-- What has been computed and has not left yet (web.c `RespQ`, `queue_answer`). `free`: it need not wait. `k`, `gen`: it
@@ -174,7 +174,7 @@ def St.readClock (rules : Rules) (s : St R D L O) (k : Nat) : Nat :=
   match (s.segs[k]?).bind (·.cap) with
   | some c => min s.now c
   | none => match s.lock.bind (s.conn? ·) with
-    | some { phase := .locked _ _ _ t0 _ _, .. } => if k = s.last then min s.now t0 else s.now
+    | some { phase := .locked _ _ _ _ t0 _ _, .. } => if k = s.last then min s.now t0 else s.now
     | _ => s.now
 
 /-- After a section: its output waits, and the route goes on or is over. -/
@@ -243,7 +243,7 @@ def step (p : Prog R D L O) (rules : Rules) (s : St R D L O) : Act → Option (S
     match x.phase with
     | .ready r l sec _ clk =>
       if goesOn rules x && s.lock.isNone then
-        some { s.setConn c { x with phase := .locked r l sec s.now clk (s.seen x) } with lock := some c }
+        some { s.setConn c { x with phase := .locked r l sec s.cur s.now clk (s.seen x) } with lock := some c }
       else none
     | _ => none
   | .run c => do
@@ -259,7 +259,7 @@ def step (p : Prog R D L O) (rules : Rules) (s : St R D L O) : Act → Option (S
         let e : Exec R L O := ⟨(c, x.req, sec), r, l, t, false, a.out, a.next, before⟩
         let x := x.after rules ⟨e.id, a.out, true, k, s.gen, false⟩ r sec (!p.reads r && rules.tryStops) a.next
         some { s.setConn c x with segs := modifyAt s.segs k fun g => { g with reads := g.reads ++ [e] } }
-    | .locked r l sec t0 clk before =>
+    | .locked r l sec _ t0 clk before =>
       let g ← s.segs[s.last]?
       let t := clk.getD s.now
       let a := p.sect r l g.d t

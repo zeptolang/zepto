@@ -70,7 +70,7 @@ def Run.op (now : Nat) (s : Run) (o : Op) : Run :=
   if s.failed then s else match o.k with
   | 0 | 1 => { s with acc := t.mix (fun _ => true) s.acc }
   | 2 => say t.rows.size.toUInt64
-  | 3 => say (t.rows.foldl (fun n _ r => if r.key = o.x then n + 1 else n) 0).toUInt64
+  | 3 => say (t.rows.foldl (fun n _ (r : Row) => if r.key = o.x then n + 1 else n) 0 : Nat).toUInt64
   | 4 => { s with acc := t.mix (·.key = o.x) s.acc }
   | 5 => one t.ids[o.y]?
   | 6 => one (some o.i)

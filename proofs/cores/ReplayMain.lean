@@ -15,7 +15,7 @@ def main : IO UInt32 := do
     let line := (← stdin.getLine)
     if line.isEmpty then going := false
     else
-      let line := line.trimRight
+      let line := (line.splitOn "\n").headD ""
       match line.splitOn " " with
       | ["case", k, conns] =>
         name := k; lines := #[]; cases := cases + 1

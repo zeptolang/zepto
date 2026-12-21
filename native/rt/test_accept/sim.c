@@ -80,6 +80,9 @@ i64 iadd(i64 a, i64 b) { return a + b; }
 i64 idiv(i64 a, i64 b) { i64 q = a / b; return a % b && (a < 0) != (b < 0) ? q - 1 : q; }
 i64 imod(i64 a, i64 b) { i64 m = a % b; return m && (m < 0) != (b < 0) ? m + b : m; }
 void rt_gc(void) {}
+bool rt_in_test;
+bool rt_in_route;
+_Noreturn void overflow(void) { failc("integer overflow (use big for larger values)"); }
 Str *env_(Str *name) { (void)name; return 0; }
 i64 valid_utf8_str(Str *s) { (void)s; abort(); }
 
@@ -98,7 +101,51 @@ void *rt_alloc(u64 size, int kind) {
     }
     return p;
 }
-static void request_over(void) { while (nrequest) free(request[--nrequest]); } // use after this is an error that ASan reports
+
+// The memory of the tables (store.h). What is freed is gone at once, and what is retired is gone when the request is over, as
+// if a collection ran there and found no pointer to it.
+typedef struct Block { u64 size, retired, x[2]; } Block;
+static void **waiting;
+static i64 nwaiting, capwaiting, blocks;
+void *store_alloc(u64 size) {
+    if (alloc_fails_always) return 0;
+    if (rt_try_top && ++allocs == alloc_fails_at) { alloc_fails_at = -1; return 0; }
+    Block *b = malloc(sizeof(Block) + size);
+    memset(b + 1, 0xa5, size);
+    *b = (Block){size, 0};
+    blocks++;
+    return b + 1;
+}
+u64 store_size(u64 size) { return size; }
+void store_free(void *p) {
+    Block *b = (Block *)p - 1;
+    if (b->retired) { fprintf(stderr, "sim: a block that waits was freed\n"); abort(); }
+    blocks--, free(b);
+}
+void store_retire(void *p) {
+    Block *b = (Block *)p - 1;
+    if (b->retired) { fprintf(stderr, "sim: a block was retired twice\n"); abort(); }
+    b->retired = 1;
+    if (nwaiting == capwaiting) capwaiting = capwaiting ? capwaiting * 2 : 1024, waiting = realloc(waiting, capwaiting * sizeof *waiting);
+    waiting[nwaiting++] = b;
+}
+void (*rt_gc_more)(void);
+void rt_gc_scan(void *from, void *to) { (void)from, (void)to; }
+void rt_gc_poll(void) {}
+
+static void request_over(void) { // use after this is an error that ASan reports
+    while (nrequest) free(request[--nrequest]);
+    while (nwaiting) free(waiting[--nwaiting]), blocks--;
+}
+
+// Every block that the tables took is given back once they are empty (three buffers of pack.c may stay).
+static bool blocks_left(const char *when) {
+    tables_reset();
+    request_over();
+    if (blocks <= 3) return false;
+    printf("FOUND: %lld blocks are left %s\n", (long long)blocks, when);
+    return true;
+}
 
 // --- the simulated files ---
 enum { CAP = 1 << 21, NFILES = 24, NPEND = 4096, NDIR = 64, NSTATES = 4096 };
@@ -863,6 +910,7 @@ int main(int argc, char **argv) {
             D->nbytes = 0;
             for (i64 k = 0; k < NFILES; k++) D->f[k].npend = 0;
         }
+        blocks_left("after the script");
         fflush(stdout);
         return 0;
     }

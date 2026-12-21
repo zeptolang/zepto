@@ -1,78 +1,89 @@
-hard.zepto:62  GET /items/{id}: the check `i.owner_id != me.id` is missing
+hard.zepto:67  GET /items/{id}: the check `i.owner_id != me.id` is missing
       if i.owner_id != me.id { fail(403, "not yours") }
   1 test runs this and still passes. What would notice it: somebody who may not do it asks for it and is answered with 403, "not yours"
 
     test "GET /items/{id}: is not for everybody" {
-        # begin like the test "items: { and \" in a name" (hard.zepto:97)
+        # begin like the test "items: { and \" in a name" (hard.zepto:106)
         let id = 1  # a row that belongs to somebody else
         let token = ""  # the login of somebody who may not do this
         let r = call("GET", f"/items/{id}", token=token)
         assert r.status == 403, r.body
     }
 
-hard.zepto:7  User: two rows of User may have the same `name`: `unique` is missing
+hard.zepto:8  User: two rows of User may have the same `name`: `unique` is missing
       table User { name: str unique }
   4 tests run this and still pass. What would notice it: a second row with the same value is refused
 
-hard.zepto:56  save: what follows `if not is_dir("out_dir")` is done always
+hard.zepto:61  save: what follows `if not is_dir("out_dir")` is done always
       if not is_dir("out_dir") { make_dir("out_dir") }
   1 test runs this and still passes. What would notice it: the case in which the condition does not hold
 
     test "GET /work: the case in which the condition does not hold (3)" {
-        # begin like the test "work" (hard.zepto:91)
+        # begin like the test "work" (hard.zepto:100)
         let r = call("GET", f"/work?n={1}")
         assert r.status < 300, r.body
         # and assert here: the case in which the condition does not hold
     }
 
-hard.zepto:75  GET /items: `limit` takes any value: the rule `int(..100)` is missing
+hard.zepto:57  is_email: the condition `"@" in s and len(s) > 3` does not look at `"@" in s`
+      return "@" in s and len(s) > 3
+  1 test runs this and still passes. What would notice it: a case that only `"@" in s` decides
+
+    test "GET /work: a case that only \"@\" in s decides" {
+        # begin like the test "work" (hard.zepto:100)
+        let r = call("GET", f"/work?n={1}")
+        assert r.status < 300, r.body
+        # and assert here: a case that only `"@" in s` decides
+    }
+
+hard.zepto:84  GET /items: `limit` takes any value: the rule `int(..100)` is missing
       route GET "/items" (me: User = auth, limit: int(..100) = 2) -> [str] {
   1 test runs this and still passes. What would notice it: a request with a wrong value is answered with 400
 
     test "GET /items: a wrong limit is refused" {
-        # begin like the test "items: { and \" in a name" (hard.zepto:97)
+        # begin like the test "items: { and \" in a name" (hard.zepto:106)
         let token = ""  # a login that may do this
         let r = call("GET", f"/items?limit={101}", token=token)
         assert r.status == 400, r.body
     }
 
 Not changed, because no route runs them: two
-37 changes: 33 noticed, 4 not noticed by the tests that run them, 0 where no test runs (4 tests, 44 runs)
-2 hard.zepto:7 2 unique User | two rows of User may have the same `name`: `unique` is missing |  4
-1 hard.zepto:12 4 none auth | answers 500 instead of 401 when `User.find(name=req.bearer())` is none | items: { and " in a name 1
-1 hard.zepto:12 5 status auth | answers 403 instead of 401 | items: { and " in a name 1
-1 hard.zepto:17 4 bound double | `<=` instead of `<` in `i < n` | work 1
-1 hard.zepto:18 4 assign double | `s = s + s` is missing | work 1
-1 hard.zepto:19 4 assign double | `i += 1` is missing | work 1
-1 hard.zepto:26 4 bound power | `<=` instead of `<` in `i < n` | work 1
-1 hard.zepto:27 4 assign power | `x = x * x` is missing | work 1
-1 hard.zepto:28 4 assign power | `i += 1` is missing | work 1
-1 hard.zepto:34 4 if ways | what follows `if n <= 1` is never done | work 1
-1 hard.zepto:34 4 always ways | what follows `if n <= 1` is done always | work 1
-1 hard.zepto:34 4 bound ways | `<` instead of `<=` in `n <= 1` | work 1
-1 hard.zepto:35 4 if ways | what follows `if n in memo` is never done | work 1
-1 hard.zepto:35 4 always ways | what follows `if n in memo` is done always | work 1
-1 hard.zepto:37 4 assign ways | `memo[n] = r` is missing | work 1
-1 hard.zepto:44 4 bound quiet | `<=` instead of `<` in `i < n` | work 1
-1 hard.zepto:44 4 assign quiet | `i += 1` is missing | work 1
-1 hard.zepto:52 4 part is_email | the condition `"@" in s and len(s) > 3` does not look at `"@" in s` | work 1
-1 hard.zepto:52 4 part is_email | the condition `"@" in s and len(s) > 3` does not look at `len(s) > 3` | work 1
-1 hard.zepto:52 4 bound is_email | `>=` instead of `>` in `len(s) > 3` | work 1
-1 hard.zepto:56 4 if save | what follows `if not is_dir("out_dir")` is never done | work 1
-2 hard.zepto:56 4 always save | what follows `if not is_dir("out_dir")` is done always |  1
-1 hard.zepto:56 2 call save | `make_dir("out_dir")` is missing | work 1
-1 hard.zepto:57 2 call save | `write_file("out_dir/" + name, text)` is missing | work 1
-1 hard.zepto:61 4 none own | answers 500 instead of 404 when `Item.get(id)` is none | items: { and " in a name 2
-1 hard.zepto:61 5 status own | answers 400 instead of 404 | items: { and " in a name 2
-2 hard.zepto:62 1 check GET /items/{id} | the check `i.owner_id != me.id` is missing |  1
-1 hard.zepto:62 1 check DELETE /items/{id} | the check `i.owner_id != me.id` is missing | items: { and " in a name 1
-1 hard.zepto:62 5 status own | answers 404 instead of 403 | items: { and " in a name 2
-1 hard.zepto:67 4 call GET /work | `save("a", "x")` is missing | work 1
-1 hard.zepto:73 2 delete DELETE /items/{id} | `own(me, id)` is not deleted | items: { and " in a name 1
-2 hard.zepto:75 5 rule GET /items | `limit` takes any value: the rule `int(..100)` is missing |  1
-1 hard.zepto:76 1 filter GET /items | `Item.all(owner_id=me.id)` does not look at `owner_id` | items: { and " in a name 1
-1 hard.zepto:77 5 sort GET /items | `out` is not sorted | items: { and " in a name 1
-1 hard.zepto:77 5 sort GET /items | sorted the other way round: `reverse` is missing | items: { and " in a name 1
-1 hard.zepto:78 4 call GET /items | `seen.append(me.name)` is missing | items: { and " in a name 1
-1 hard.zepto:79 5 limit GET /items | the end of `out[:limit]` is missing: more than asked for | items: { and " in a name 1
+37 changes: 32 noticed, 5 not noticed by the tests that run them, 0 where no test runs (4 tests, 44 runs)
+2 hard.zepto:8 2 unique User | two rows of User may have the same `name`: `unique` is missing |  4
+1 hard.zepto:14 4 none auth | answers 500 instead of 401 when `User.find(name=req.bearer())` is none | items: { and " in a name 1
+1 hard.zepto:14 5 status auth | answers 403 instead of 401 | items: { and " in a name 1
+1 hard.zepto:20 4 bound double | `<=` instead of `<` in `i < n` | work 1
+1 hard.zepto:21 4 assign double | `s = s + s` is missing | work 1
+1 hard.zepto:22 4 assign double | `i += 1` is missing | work 1
+1 hard.zepto:29 4 bound power | `<=` instead of `<` in `i < n` | work 1
+1 hard.zepto:30 4 assign power | `x = x * x` is missing | work 1
+1 hard.zepto:31 4 assign power | `i += 1` is missing | work 1
+1 hard.zepto:37 4 if ways | what follows `if n <= 1` is never done | work 1
+1 hard.zepto:37 4 always ways | what follows `if n <= 1` is done always | work 1
+1 hard.zepto:37 4 bound ways | `<` instead of `<=` in `n <= 1` | work 1
+1 hard.zepto:38 4 if ways | what follows `if n in memo` is never done | work 1
+1 hard.zepto:38 4 always ways | what follows `if n in memo` is done always | work 1
+1 hard.zepto:40 4 assign ways | `memo[n] = r` is missing | work 1
+1 hard.zepto:47 4 bound quiet | `<=` instead of `<` in `i < n` | work 1
+1 hard.zepto:48 4 assign quiet | `i += 1` is missing | work 1
+2 hard.zepto:57 4 part is_email | the condition `"@" in s and len(s) > 3` does not look at `"@" in s` |  1
+1 hard.zepto:57 4 part is_email | the condition `"@" in s and len(s) > 3` does not look at `len(s) > 3` | work 1
+1 hard.zepto:57 4 bound is_email | `>=` instead of `>` in `len(s) > 3` | work 1
+1 hard.zepto:61 4 if save | what follows `if not is_dir("out_dir")` is never done | work 1
+2 hard.zepto:61 4 always save | what follows `if not is_dir("out_dir")` is done always |  1
+1 hard.zepto:61 2 call save | `make_dir("out_dir")` is missing | work 1
+1 hard.zepto:62 2 call save | `write_file("out_dir/" + name, text)` is missing | work 1
+1 hard.zepto:66 4 none own | answers 500 instead of 404 when `Item.get(id)` is none | items: { and " in a name 2
+1 hard.zepto:66 5 status own | answers 400 instead of 404 | items: { and " in a name 2
+2 hard.zepto:67 1 check GET /items/{id} | the check `i.owner_id != me.id` is missing |  1
+1 hard.zepto:67 1 check DELETE /items/{id} | the check `i.owner_id != me.id` is missing | items: { and " in a name 1
+1 hard.zepto:67 5 status own | answers 404 instead of 403 | items: { and " in a name 2
+1 hard.zepto:72 4 call GET /work | `save("a", "x")` is missing | work 1
+1 hard.zepto:81 2 delete DELETE /items/{id} | `own(me, id)` is not deleted | items: { and " in a name 1
+2 hard.zepto:84 5 rule GET /items | `limit` takes any value: the rule `int(..100)` is missing |  1
+1 hard.zepto:85 1 filter GET /items | `Item.all(owner_id=me.id)` does not look at `owner_id` | items: { and " in a name 1
+1 hard.zepto:86 5 sort GET /items | `out` is not sorted | items: { and " in a name 1
+1 hard.zepto:86 5 sort GET /items | sorted the other way round: `reverse` is missing | items: { and " in a name 1
+1 hard.zepto:87 4 call GET /items | `seen.append(me.name)` is missing | items: { and " in a name 1
+1 hard.zepto:88 5 limit GET /items | the end of `out[:limit]` is missing: more than asked for | items: { and " in a name 1
 0 places left alone

@@ -1,6 +1,7 @@
 # Mistakes that make a test endless or huge, and what a harness gets wrong easily.
 # expect: 1 check GET /items/{id}: the check `i.owner_id != me.id` is missing
 # expect: 2 unique User: two rows of User may have the same `name`: `unique` is missing
+# expect: 4 part is_email: the condition `"@" in s and len(s) > 3` does not look at `"@" in s`
 # expect: 4 always save: what follows `if not is_dir("out_dir")` is done always
 # expect: 5 rule GET /items: `limit` takes any value: the rule `int(..100)` is missing
 
@@ -9,7 +10,9 @@ table Item { owner_id: User.id, name: str }
 
 let seen: [str] = []
 
-fn auth(req: Request) -> User { return User.find(name=req.bearer()) ?? fail(401, "log in") }
+fn auth(req: Request) -> User {
+    return User.find(name=req.bearer()) ?? fail(401, "log in")
+}
 
 # every change here must be noticed, although the function never ends or fills the memory
 fn double(s: str, n: int) -> str {
@@ -41,7 +44,9 @@ fn ways(n: int, memo: {int: int}) -> int {
 fn quiet(n: int) -> int {
     let i = 0
     try {
-        while i < n { i += 1 }
+        while i < n {
+            i += 1
+        }
     } catch e {
         return n
     }
@@ -68,9 +73,13 @@ route GET "/work" (n: int) -> str {
     return f"{double("ab", n)} {power(big(3), n)} {ways(n, {})} {quiet(n)} {is_email("a@b.c")} {read_file("out_dir/a")}"
 }
 
-route GET "/items/{id}" (me: User = auth, id: int) -> Item { return own(me, id) }
+route GET "/items/{id}" (me: User = auth, id: int) -> Item {
+    return own(me, id)
+}
 
-route DELETE "/items/{id}" (me: User = auth, id: int) { own(me, id).delete() }
+route DELETE "/items/{id}" (me: User = auth, id: int) {
+    own(me, id).delete()
+}
 
 route GET "/items" (me: User = auth, limit: int(..100) = 2) -> [str] {
     let out = [i.name for i in Item.all(owner_id=me.id)]
@@ -90,7 +99,7 @@ fn two() {
 
 test "work" {
     assert call("GET", "/work?n=3").body == "abababababababab 6561 3 3 true x"
-    assert not is_email("me@") and not is_email("somebody")
+    assert not is_email("me@")
     assert ways(70, {}) == 308061521170129
 }
 
@@ -122,4 +131,6 @@ test "a password has the usual form, and there are no arguments" {
     assert h != hash_password("secret") and len(args()) == 0
 }
 
-fn main() { serve(port=8080, data="data") }
+fn main() {
+    serve(port=8080, data="data")
+}

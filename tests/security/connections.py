@@ -4,10 +4,11 @@ Every case is one misbehaving client on this machine. The service must refuse it
 seconds of CPU time and MEMORY megabytes, and it must still answer another client. --slow adds what takes minutes.
 """
 import http.client, os, resource, socket, sys, threading, time
-from costs import ask, build, cpu, guard, request, memory
+from costs import ask, build, cpu, dial, guard, memory, request
 from webtest import Server
 
 LIMIT, MEMORY = 0.5, 80
+SLOW = 150  # seconds for the answer of slow_download; --slow=N
 HEAD = b"POST /raw HTTP/1.1\r\nHost: x\r\n"
 CHUNKED = HEAD + b"Transfer-Encoding: chunked\r\n\r\n"
 
@@ -21,8 +22,7 @@ def connect(s, small=False):
     k = Client()
     if small:
         k.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
-    k.settimeout(30)
-    k.connect(("127.0.0.1", s.port))
+    dial(s.port, 30, k)
     k.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     return k
 
@@ -287,11 +287,11 @@ def slow_download(s):
             while size < 30_000_001 and (b := k.recv(1 << 17)):
                 size, tail = size + len(b), (tail + b)[-300:]
                 spent = time.time() - t
-                if early and spent > 100 and not sent:
+                if early and spent > SLOW * 2 / 3 and not sent:
                     sent = True
                     k.sendall(get("/health"))
-                if spent < 150:
-                    time.sleep(150 / (30_000_000 / (1 << 17)))
+                if spent < SLOW:
+                    time.sleep(SLOW / (30_000_000 / (1 << 17)))
             if not sent:
                 time.sleep(3)
                 k.sendall(get("/health"))
@@ -321,7 +321,8 @@ def files(soft, hard):
 def main():
     opts = dict(a.lstrip("-").partition("=")[::2] for a in sys.argv[2:])
     binary = os.path.abspath(sys.argv[1] if opts.get("binary") is not None else build(os.path.abspath(sys.argv[1])))
-    bad = 0
+    global SLOW
+    SLOW, bad = int(opts.get("slow") or SLOW), 0
     for case in CASES + [slow_download] * ("slow" in opts):
         if opts.get("only") and case.__name__ not in opts["only"].split(","):
             continue
@@ -339,12 +340,13 @@ def main():
             k, want, *used = case(s)
             said = answer(k) if k and want else ""
             used = used[0] if used else cpu(s.proc.pid)
-            health = ask(s.port, request("GET", "/health"), 10)[1].endswith(b"ok")
+            other = ask(s.port, request("GET", "/health"), 10)[1]
+            health = other.endswith(b"ok")
             stop.set()
             w.join()
             wrong = [f"answered {said}, not {want}"] if k and want and said != want else [want] if want and not k else []
             most = MEMORY + 160 * (case is slow_download)  # two answers of 30 MB
-            wrong += [f"{used:.2f} s of CPU"] * (used > LIMIT) + [f"{peak[0]:.0f} MB"] * (peak[0] > most) + ["no answer to others"] * (not health)
+            wrong += [f"{used:.2f} s of CPU"] * (used > LIMIT) + [f"{peak[0]:.0f} MB"] * (peak[0] > most) + [f"no answer to others: {other[-80:]}"] * (not health)
             bad += bool(wrong)
             print(f"{'FAIL' if wrong else 'ok  '} {case.__name__:30} {said:4} cpu {used:6.2f} s  mem {peak[0]:7.1f} MB  {'; '.join(wrong)}", flush=True)
             if k:

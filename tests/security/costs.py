@@ -4,7 +4,7 @@ Every case sends one request of about 1 MB (what a service accepts unless told o
 some part of the runtime repeat work. The service must answer after at most LIMIT seconds of CPU time: a quadratic
 loop over 1 MB takes minutes. `zepto` may be zc, zc with --release in ZEPTO_FLAGS, or the Go build.
 """
-import ctypes, os, socket, subprocess, sys, tempfile, threading, time
+import ctypes, errno, os, socket, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -226,10 +226,27 @@ def build(zepto, program="service.zepto"):
     return out
 
 
+def dial(port, timeout, k=None):
+    """A connection to the service. A busy Mac may have no free port for the client's side: that says nothing about the service."""
+    until = time.time() + 40
+    while True:
+        k = k or socket.socket()
+        k.settimeout(timeout)
+        try:
+            k.connect(("127.0.0.1", port))
+            return k
+        except OSError as e:
+            if e.errno != errno.EADDRNOTAVAIL or time.time() > until:
+                k.close()
+                raise
+            time.sleep(0.1)
+
+
 def ask(port, data, timeout):
     t, out = time.time(), b""
     try:
-        with socket.create_connection(("127.0.0.1", port), timeout) as k:
+        with dial(port, timeout) as k:
+            t = time.time()
             k.settimeout(timeout)
             try:
                 k.sendall(data)

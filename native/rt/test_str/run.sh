@@ -1,15 +1,14 @@
 #!/bin/sh
-# Tests native/rt/strings.c and native/rt/fmt.c against Go (strings, unicode, strconv, runtime/rt.go).
-# Run it in the dev container from the working copy:   bin/heavy sh native/rt/test_str/run.sh
-# STR_N (default 300000) is the number of cases per group, STR_SEED (default 1) picks them.
+# Tests native/rt/strings.c and native/rt/fmt.c against Go (strings, unicode, strconv, and the runtime of Zepto 0.2.6), on
+# Linux ARM64 with GCC:   sh native/rt/test_str/run.sh
+# cases.gz has the answers of Go 1.27 (every character that has a case among them); the generator went with the Go source
+# (../../../README.md, "Code").
 # STR_SRC is the folder with strings.c and fmt.c: by default native/rt, or this folder while they
 # wait there for list.c (list_new, list_push, rt_box), without which the runtime blob cannot link.
 # The last line is STR OK or STR FAILED.
 cd "$(dirname "$0")" || exit 1
 t=$(mktemp -d) || exit 1
 trap 'rm -rf "$t"' EXIT
-n=${STR_N:-300000}
-seed=${STR_SEED:-1}
 src=..
 [ -f ../strings.c ] || src=.
 src=${STR_SRC:-$src}
@@ -65,11 +64,10 @@ else
     failed "cannot link a shared object"
 fi
 
-# 3. The hosted harness and the Go reference.
+# 3. The hosted harness.
 gcc -std=c11 -O2 -fno-tree-loop-distribute-patterns -fno-builtin -Wall -Wextra -Werror $INC -c harness.c -o "$t/harness.o" &&
     gcc -o "$t/harness" "$t/harness.o" "$t/strings.o" "$t/fmt.o" "$t/big.o" "$t/float.o" "$t/math.o" -lm ||
     failed "cannot build the harness"
-go build -o "$t/gen" gen.go || failed "cannot build gen.go"
 
 # The harness must notice wrong answers: three wrong cases.
 if [ $status -eq 0 ]; then
@@ -82,11 +80,11 @@ fi
 
 # 4. Every case, byte for byte.
 if [ $status -eq 0 ]; then
-    echo "== cases (seed $seed, $n per group) $(elapsed)"
-    "$t/gen" -seed "$seed" -n "$n" | "$t/harness" || failed "mismatches"
+    echo "== cases $(elapsed)"
+    gzip -dc cases.gz | "$t/harness" || failed "mismatches"
 fi
 
-# 5. Fewer cases again, with the address and undefined-behaviour sanitizers.
+# 5. The same, with the address and undefined-behaviour sanitizers.
 if [ $status -eq 0 ]; then
     echo "== sanitizers $(elapsed)"
     SAN="-fsanitize=address,undefined -fno-sanitize-recover=all -g"
@@ -97,7 +95,7 @@ if [ $status -eq 0 ]; then
         gcc $SAN -o "$t/san-harness" "$t/san-harness.o" "$t/san-strings.o" "$t/san-fmt.o" "$t/big.o" "$t/float.o" "$t/math.o" -lm ||
         failed "cannot build the sanitizer harness"
     if [ $status -eq 0 ]; then
-        "$t/gen" -seed $((seed + 1)) -n $((n / 20 + 1)) | ASAN_OPTIONS=detect_leaks=0 "$t/san-harness" ||
+        gzip -dc cases.gz | ASAN_OPTIONS=detect_leaks=0 "$t/san-harness" ||
             failed "sanitizer run"
     fi
 fi

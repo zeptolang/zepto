@@ -1,4 +1,4 @@
-"""compare.py SERVER BLOB HARNESS [-q] [PROGRAM..]: every case of server/main.go through tls.c and through the http.Client of the
+"""compare.py SERVER BLOB HARNESS [-q] [PROGRAM..]: every case of the frozen SERVER through tls.c and through the http.Client of the
 Go build. Both must accept and refuse the same; a difference needs a reason in KNOWN. -q: only what is wrong.
 PROGRAM: prog.zepto as built by `zepto build`, with or without --native: it must answer the cases of localhost and
 127.0.0.1 (other names lead here only in the harness and in the client) as the harness or as the client do."""

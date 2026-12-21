@@ -157,6 +157,8 @@ Best of seven runs, seconds, the same algorithms in three languages (Go 1.27, GC
 | `release/` | the command `zepto`, and how a release is made |
 | [SPEC-ops.md](SPEC-ops.md), [SPEC-python.md](SPEC-python.md) | running a service; known differences from Python |
 
+Zepto was first written in Go. That source is in the history of this repository, last in version 0.2.7; comments that name files such as `runtime/web.go` mean it. Some tests compare with it: they take the last compiler of that kind, 0.2.6, from the variable `ZEPTO_REF`, and are not part of `tests/run.sh`.
+
 The compiler is built by an earlier Zepto. `release/bootstrap.sh` downloads the published one that `release/SEED` names, checks its SHA-256 sum, and builds this source with it, then with the result, until two in a row are the same bytes. It needs Python 3 and patch, on x86-64 also clang and lld:
 
 ```

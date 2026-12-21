@@ -1,4 +1,4 @@
-// Checks native/rt/regex.c against the cases of gen.go (stdin):
+// Checks native/rt/regex.c against the answers of Go's regexp in *.gz (stdin):
 //
 //	P pattern program              the pattern of the next lines
 //	T text 0|1                     does it match?

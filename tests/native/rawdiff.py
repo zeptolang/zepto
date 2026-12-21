@@ -1,6 +1,6 @@
 """The reviewer's differential test on raw sockets (copied from the review of native-web; run it with rawdiff.sh).
     python3 rawdiff.py SBIN NAME N SEED
-SBIN/NAME.ref is the Go build, SBIN/NAME.nat the native build of svc/NAME.zepto. N requests are made
+SBIN/NAME.ref is the service rv/NAME.zepto built by the frozen reference, SBIN/NAME.nat built by the compiler under test. N requests are made
 from the routes of the service (table SPECS below), sent to both servers in the same order, and the
 answers compared byte for byte except the Date header. Modes: plain, pipelined, slow (bytes in pieces
 with pauses), cut (half a request, then the writing side closed), HEAD, Expect: 100-continue, HTTP/1.0,
@@ -389,9 +389,11 @@ def main():
         for l in list(difflib.unified_diff(re_.decode(errors="replace").splitlines(), ne.decode(errors="replace").splitlines(), lineterm=""))[:12]: print("  ", l)
     if rc != nc or ro != no or re_ != ne: bad += 1
     print("RAWDIFF OK" if bad == 0 else "RAWDIFF FAILED")
+    return 1 if bad else 0
 
 try:
-    main()
+    status = main()
 finally:
     for sv in list(SERVERS):
         if sv.alive(): sv.p.kill()
+sys.exit(status)

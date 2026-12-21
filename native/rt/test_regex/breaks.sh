@@ -1,16 +1,11 @@
 #!/bin/sh
-# Breaks password.c, regex.c and program.go on purpose, one place at a time, in a copy (build/breaks), and checks that run.sh notices.
-#   native/rt/test_regex/breaks.sh [regex]        after test_password/run.sh and test_regex/run.sh (it uses their cases), on the
-# Mac. With an argument: only regex.c and program.go. The last line is BREAKS OK or BREAKS FAILED.
+# Breaks password.c and regex.c on purpose, one place at a time, in a copy (build/breaks), and checks that run.sh notices.
+#   native/rt/test_regex/breaks.sh [regex]        on a Mac. With an argument: only regex.c. The last line is BREAKS OK or
+# BREAKS FAILED.
 cd "$(dirname "$0")/../../.." || exit 1
 c=build/breaks missed=0 made=0
-export DX="${DX-$(cd ../bin && pwd)/dx}"
-mkdir -p "$c/native/rt" "$c/build/test_password" "$c/build/test_regex" "$c/runtime" "$c/tests" "$c/examples" || exit 1
+mkdir -p "$c/native/rt" || exit 1
 cp -R native/rt/*.h native/rt/password.c native/rt/regex.c native/rt/test_regex native/rt/test_password "$c/native/rt/"
-cp runtime/web.go "$c/runtime/"
-cp native/rt/test_regex/rules.zepto "$c/tests/"
-cp build/test_regex/random build/test_regex/files build/test_regex/hostile "$c/build/test_regex/"
-{ grep '^K' build/test_password/cases | head -2000; grep '^C' build/test_password/cases | head -60; tail -6 build/test_password/cases; } >"$c/build/test_password/cases"
 
 # whole part settings: without a change the test must pass
 whole() {
@@ -38,9 +33,9 @@ broken() {
     cp "$c/saved" "$f"
 }
 
-pw() { broken test_password password.c "$1" "SKIP_GO=1 PW_VARIANTS=${2:-fast}"; }
+pw() { broken test_password password.c "$1" "PW_VARIANTS=${2:-fast}"; }
 if [ -z "$1" ]; then
-whole test_password SKIP_GO=1
+whole test_password
 pw 's/0xc67178f2/0xc67178f3/'
 pw 's/96 \* 8}/64 * 8}/'
 pw 's/r < 56 ? 64/r < 57 ? 64/'
@@ -62,8 +57,8 @@ pw 's/m\[nsalt + 3\] = 1/m[nsalt + 2] = 1/'
 pw 's/return j->left == 0/return j->left <= 100/'
 fi
 
-rx() { broken test_regex regex.c "$1" SKIP_GO=1; }
-whole test_regex SKIP_GO=1
+rx() { broken test_regex regex.c "$1"; }
+whole test_regex
 rx 's/r > word(set, 6/r >= word(set, 6/'
 rx 's/word(set, 4) - 1/word(set, 4) - 2/'
 rx 's/word(set, 4) - 1/word(set, 4)/'
@@ -81,15 +76,5 @@ rx 's/t->todo\[k++\] = x >> 3, t->todo/t->todo/'
 rx 's/== (u32)r : in_set/== ((u32)r \& 0xffff) : in_set/'
 rx 's/if (nlist == 0) return 0;/& for (volatile i64 q = 0; q < at \/ 1024; q++);/' # time that grows with the square
 
-whole test_regex RX_N=24000
-pg() { broken test_regex test_regex/program.go "$1" RX_N=24000; }
-pg 's/syntax.FoldCase != 0/syntax.FoldCase == 99/'
-pg 's/f != r; f =/f == 0; f =/'
-pg 's/p\[1\] >= 0x80/p[1] > 0x80/'
-pg 's/opAlt|to(in.Arg)/opAlt|to(in.Out)/'
-pg 's/	*looks = 1$//'
-pg 's/r <= p\[1\] \&\& r < 0x80/r < p[1] \&\& r < 0x80/'
-pg 's/key := fmt.Sprint(set)/key := fmt.Sprint(set[:5])/'
-pg 's/uint32(3+len(code)+u.set)/uint32(4+len(code)+u.set)/'
 echo "$made places broken, $missed not noticed"
 [ $missed -eq 0 ] && echo "BREAKS OK" || { echo "BREAKS FAILED"; exit 1; }

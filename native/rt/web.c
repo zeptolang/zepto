@@ -3677,6 +3677,11 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
         }
         if (mc_me != 0) neverys = 0;
         last_synced = mc_get(MC_DURABLE, 0);
+        if (mc_env("ZEPTO_MC_FRESH", 0)) { // as the threads do: the heap of the start is left as it is, the collector of this worker never visits it
+            rt_gc_fresh(rt_stack_hi, 0, 0);
+            EveryState *es = everys_st;
+            if (neverys) everys_st = rt_alloc(sizeof *es * neverys, SCAN), memcpy(everys_st, es, sizeof *es * neverys);
+        }
     }
     if (!workers) listen_on(port, host);
     serve_loop(workers);

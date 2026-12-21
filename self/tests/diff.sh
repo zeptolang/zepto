@@ -83,7 +83,9 @@ for stage in $stages; do
             j=; [ $stage = json ] && j=--json
             if has_go "$f"; then skipped=$((skipped + 1)); continue; fi
             build/zepto check $j "$f" > "$tmp/want" 2>&1; echo "exit $?" >> "$tmp/want"
-            build/self check $j "$f" > "$tmp/got" 2>&1; echo "exit $?" >> "$tmp/got" ;;
+            build/self check $j "$f" > "$tmp/got" 2>&1; echo "exit $?" >> "$tmp/got"
+            # the Go compiler knows no warnings (self/early.zepto), and self shows them only where there are no errors
+            if [ "$(tail -1 "$tmp/got")" = "exit 0" ]; then { [ -z "$j" ] || echo "[]"; echo "exit 0"; } > "$tmp/got"; fi ;;
         mangled)
             build/zepto emit --fmt "$f" > "$tmp/want" 2>&1; echo "exit $?" >> "$tmp/want"
             build/self fmt "$f" > "$tmp/got" 2>&1; echo "exit $?" >> "$tmp/got" ;;

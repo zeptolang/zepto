@@ -1,0 +1,16 @@
+early.zepto:7:25: warning: if `u` is none the answer comes at once, else only after the slow check, so the time tells which ones exist
+        if u == none or not check_password(body.password, u.password) {
+                            ^
+    help: `check_password(p, none)` takes as long as with a hash, so write `let hash = if u != none { u.password } else { none }`, then `if not check_password(p, hash) or u == none { ... }`
+early.zepto:15:22: warning: if `u` is none the answer comes at once, else only after the slow check, so the time tells which ones exist
+        if u != none and check_password(body.password, u.password) { return u.name }
+                         ^
+    help: `check_password(p, none)` takes as long as with a hash, so write `let hash = if u != none { u.password } else { none }`, then `if not check_password(p, hash) or u == none { ... }`
+early.zepto:21:12: warning: if `u` is none the answer comes at once, else only after the slow check, so the time tells which ones exist
+        if not check_password(body.password, u.password) { fail(401, "wrong name or password") }
+               ^
+    help: do not refuse before the password is checked: `check_password(p, none)` takes as long as with a hash, so write `let hash = if u != none { u.password } else { none }`, then `if not check_password(p, hash) or u == none { ... }`
+early.zepto:28:12: warning: if `u` is none the answer comes at once, else only after the slow check, so the time tells which ones exist
+        if not check_password(password, u.password) { return none }
+               ^
+    help: do not refuse before the password is checked: `check_password(p, none)` takes as long as with a hash, so write `let hash = if u != none { u.password } else { none }`, then `if not check_password(p, hash) or u == none { ... }`

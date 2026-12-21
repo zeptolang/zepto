@@ -435,8 +435,6 @@ struct LLGen {
         return true
     }
 
-    # call writes a call. nobuiltin (#3) says that a function of the runtime is not the one of the C library with
-    # the same name: fmod is the % of Zepto, and LLVM would compute the fmod of C when it knows the arguments.
     # fuse finds in block n m[k] = m.get(k, d) op x: a call of map_getOr, a call of map_set with the same registers for
     # the map and the key, and between them nothing that calls, stores or assigns either register. The two calls become
     # one lookup: map_find (map.c) gives the address of the value or 0 and sets the last entry of the map as map_getOr
@@ -447,6 +445,7 @@ struct LLGen {
             if get.op != "call" or get.sym != "map_getOr" or len(get.args) != 3 or get.dst == -1 or self.f.cls[get.dst] != 0 or self.f.cls[get.args[2]] != 0 { continue }
             let m = get.args[0]
             let key = get.args[1]
+            if get.dst == m or get.dst == key { continue }  # the call itself changes the map or the key
             for j in range(k + 1, len(b.ins)) {
                 let x = b.ins[j]
                 if x.op == "call" and x.sym == "map_set" and len(x.args) == 3 and x.args[0] == m and x.args[1] == key and x.dst == -1 and self.f.cls[x.args[2]] == 0 {
@@ -493,6 +492,8 @@ struct LLGen {
         self.label(f"set{k}.done")
     }
 
+    # call writes a call. nobuiltin (#3) says that a function of the runtime is not the one of the C library with
+    # the same name: fmod is the % of Zepto, and LLVM would compute the fmod of C when it knows the arguments.
     fn call(self, i: Ins) {
         if self.at_ins in self.fused {
             self.fused_call(self.fuses[self.fused[self.at_ins]], i)

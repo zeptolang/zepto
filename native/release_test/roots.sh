@@ -14,7 +14,7 @@ try() { # try PROGRAM NAME expected(right|wrong)
 }
 for p in roots static; do
     for lto in "" 1; do
-        LTO=$lto sh "$here/ll.sh" "$z" "$here/$p.zepto" "$w/$p" || exit 1
+        LTO=${lto:-0} sh "$here/ll.sh" "$z" "$here/$p.zepto" "$w/$p" || exit 1
         "$w/$p.native" < "$w/in.txt" > "$w/own.txt"
         try $p "$p${lto:+ with LTO}" right
     done

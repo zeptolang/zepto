@@ -420,7 +420,8 @@ fn fuse_map_updates(f: Func) {
             }
             let st_ins = Ins("store", a=p, b=-1, c=set_ins.args[2], imm=0, size=8, line=set_ins.line, file=set_ins.file)
             let ms_ins = copy_ins(set_ins)
-            if len(middle) <= 16 {
+            let has_fma = any([x.op in ["fmadd", "fmsub", "fnmsub", "fnmadd"] for x in middle])
+            if len(middle) <= 16 and not has_fma {
                 let hit_ins: [Ins] = [load_ins]
                 hit_ins.extend(middle)
                 hit_ins.append(st_ins)

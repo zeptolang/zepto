@@ -1,0 +1,91 @@
+sqrt_opt 3.0 3.0
+len_opt 2 0
+len_float 4.0
+len_float_opt 4.0 0.0
+len_big 6
+len_big_opt 6
+int_opt 3
+int_float 3.0
+int_str 12
+str_opt 5
+str_float 5.0
+round_opt 2 4
+floor_opt 2
+abs_float 3.0
+abs_opt 3
+abs_float_opt 3.0
+abs_big 3
+max_opt 9
+max_mixed 3.0
+max_mixed_opt 3.0
+max_mixed2 3.0
+max_int_float 4.0
+sorted_opt [1, 2, 3]
+sum_float 3.0
+sum_opt 3
+pow_opt 1024.0
+pow_int 1024
+pow_ff 1024.0
+pow_plain 1024.0
+bool_opt true false
+ord_opt 97
+chr_opt a
+parse_int 12 none
+parse_int_float 12.0
+tojson_opt [1]
+sqrt_int 3.0
+sqrt_int_opt 3.0
+v_opt circle 2.5
+v_int circle 2.0
+v_int_opt circle 2.0
+v_str_opt tag x
+v_pair pair 1.0 2
+v_pair2 pair 1.0 -1
+v_big big 7
+v_any any 7.0
+q_plain circle 2.5
+q_opt circle 2.5
+q_int circle 2.0
+q_pair pair 1.0 2
+min_list 1.5
+max_list_if 7.0
+round_d 2.35
+round_di 2300.0
+range1 [0, 1, 2]
+range2 [3, 4, 5]
+enumerate [(0, 'a'), (1, 'b')]
+zip2 [(1, 'b')]
+divmod (-4, 1)
+divmod_big (-4, 1)
+gcd_big 4
+pow3 2
+pow_big 1267650600228229401496703205376
+pow_int_big 1024
+big_opt 4
+float_opt 4.0
+float_big 4.0
+sorted_key ['a', 'b']
+reversed [2, 1]
+all_o true
+list_o ['a', 'b']
+shadow_later circle 2.0
+trunc_div -3.0
+log_i 0.0
+sin_i 0.0
+atan2 0.7853981633974483
+argument 3.0 2.0
+result 6.0
+global 4.0
+field 5.0
+payload 2.0
+list [1.5, 2.25]
+map a 2.0
+map b 4.0
+optional 3.0
+if 7.0
+other enum 3
+later name 2.0 5
+1 printed
+caught invalid number for int: 'x'
+caught min or max of an empty list
+caught gone

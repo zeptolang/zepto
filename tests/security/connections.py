@@ -203,7 +203,8 @@ def main():
             stop.set()
             w.join()
             wrong = [f"answered {said}, not {want}"] if k and want and said != want else [want] if want and not k else []
-            wrong += [f"{used:.2f} s of CPU"] * (used > LIMIT) + [f"{peak[0]:.0f} MB"] * (peak[0] > MEMORY) + ["no answer to others"] * (not health)
+            most = MEMORY + 60 * (case is slow_download)  # the answer itself has 30 MB
+            wrong += [f"{used:.2f} s of CPU"] * (used > LIMIT) + [f"{peak[0]:.0f} MB"] * (peak[0] > most) + ["no answer to others"] * (not health)
             bad += bool(wrong)
             print(f"{'FAIL' if wrong else 'ok  '} {case.__name__:30} {said:4} cpu {used:6.2f} s  rss {peak[0]:7.1f} MB  {'; '.join(wrong)}", flush=True)
             if k:

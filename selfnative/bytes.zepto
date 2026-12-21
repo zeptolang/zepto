@@ -1,0 +1,56 @@
+# Byte buffers are lists of ints 0..255. Little-endian (le) and big-endian (be) words.
+
+fn put_le(b: [int], at: int, v: int, n: int) {
+    for k in range(n) {
+        b[at + k] = (v >> (8 * k)) & 255
+    }
+}
+
+fn app_le(b: [int], v: int, n: int) {
+    for k in range(n) {
+        b.append((v >> (8 * k)) & 255)
+    }
+}
+
+fn app_be(b: [int], v: int, n: int) {
+    for k in range(n - 1, -1, -1) {
+        b.append((v >> (8 * k)) & 255)
+    }
+}
+
+# get_le reads an unsigned word of n bytes; a word of 8 bytes must be below 2^63.
+fn get_le(b: [int], at: int, n: int) -> int {
+    let v = 0
+    for k in range(n - 1, -1, -1) {
+        v = (v << 8) | b[at + k]
+    }
+    return v
+}
+
+fn app_str(b: [int], s: str) {
+    b.extend(s.bytes())
+}
+
+# copy_into copies src[from:to] to b[at:], as far as b reaches (Go's copy).
+fn copy_into(b: [int], at: int, src: [int], from: int, to: int) {
+    let n = min(to - from, len(b) - at)
+    for k in range(n) {
+        b[at + k] = src[from + k]
+    }
+}
+
+fn pad_to(b: [int], a: int) {
+    while len(b) % a != 0 {
+        b.append(0)
+    }
+}
+
+fn align_up(n: int, a: int) -> int {
+    return (n + a - 1) & ~(a - 1)
+}
+
+# sha256_bytes is the SHA-256 of b[from:to] as 32 bytes.
+fn sha256_bytes(b: [int], from: int, to: int) -> [int] {
+    let h = sha256(bytes(b[from:to])).bytes()
+    return [hex_value(h[k]) * 16 + hex_value(h[k + 1]) for k in range(0, 64, 2)]
+}

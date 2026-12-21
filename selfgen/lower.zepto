@@ -1,0 +1,176 @@
+# lower is nativeLower of nativegen.go: the whole checked program as a Module, in the same order.
+
+fn lower(c: Checker, files: [Source], rts: {str: int}) -> Module {
+    let p = c.prog
+    let g = NG(c, Module(main_fn="f_main", init_fn="init_globals"), rts)
+    if c.uses_tables or len(p.migrates) > 0 or len(p.drops) > 0 or any([s.table for s in p.structs]) { fail(refuse("tables")) }
+    if len(p.everys) > 0 { fail(refuse("`every`")) }
+    for s in p.structs {
+        for m in s.methods {
+            g.fnames[fn_key(m)] = method_go(m)
+        }
+    }
+    for e in p.enums {
+        for m in e.methods {
+            g.fnames[fn_key(m)] = method_go(m)
+        }
+    }
+    let lets = c.init_order ?? p.lets
+    for l in lets {
+        global_slots(g, let_pat(l))
+    }
+    for f in p.fns {
+        g.tops.add(fn_key(f))
+    }
+    for m in methods_of_program(c) {
+        g.tops.add(fn_key(m))
+    }
+    let has_main = false
+    for f in p.fns {
+        g.fnames[fn_key(f)] = "f_" + f.name
+        has_main = has_main or f.name == "main"
+    }
+    if not has_main { fail(refuse("a program without `fn main()`")) }
+    for s in c.ident_syms.values() {
+        if s.decl != none and fn_key(s.decl!) not in g.tops { g.fn_syms[fn_key(s.decl!)] = s }
+    }
+    g.json_parse = calls_builtin(g, "parse_json") or len(p.routes) > 0
+    g.captured = set()
+    for l in lets {
+        match l {
+            LetS(_, _, _, x) => {
+                for id in captured_in(g, (w: Walk) => w.expr(x)) {
+                    g.captured.add(id)
+                }
+            }
+            _ => {}
+        }
+    }
+    for f in files {
+        g.m.files.append(f.name)
+    }
+    g.start("init_globals", [], ty_void)
+    g.f.where_name = "initGlobals"
+    for l in lets {
+        match l {
+            LetS(lp, pat, _, x) => {
+                g.at(lp)
+                g.assign_pat(pat, g.expr(x), true)
+            }
+            _ => {}
+        }
+    }
+    g.at(Pos(0, 0))
+    g.finish()
+    for f in p.fns {
+        g.function(g.fnames[fn_key(f)], f)
+    }
+    for s in p.structs {
+        for m in s.methods {
+            g.function(g.fnames[fn_key(m)], m)
+        }
+    }
+    for e in p.enums {
+        for m in e.methods {
+            g.function(g.fnames[fn_key(m)], m)
+        }
+    }
+    let routes = routes_table(g)
+    g.m.data_sym["routes"] = g.m.data_sym[routes]
+    while len(g.later) > 0 {
+        let f = g.later[0]
+        g.later = g.later[1:]
+        f()
+    }
+    # the blocks were named by their number in g.made; the text names them by their place in the function
+    for f in g.m.funcs {
+        for b in f.blocks {
+            for i in b.ins {
+                if i.t >= 0 { i.t = g.made[i.t].id }
+                if i.e >= 0 { i.e = g.made[i.e].id }
+            }
+        }
+    }
+    return g.m
+}
+
+fn global_slots(g: NG, q: LetPat) {
+    if len(q.subs) == 0 and q.name != "_" {
+        g.globals[sym_id(q.sym)] = g.m.bss
+        g.gids.add(sym_id(q.sym))
+        g.m.bss += 8
+    }
+    for s in q.subs {
+        global_slots(g, s)
+    }
+}
+
+fn method_go(m: FnDecl) -> str {
+    return "m_" + m.owner!.str() + "_" + m.name
+}
+
+# calls_builtin tells whether the program calls the built-in function of this name.
+fn calls_builtin(g: NG, name: str) -> bool {
+    let found = false
+    let w = Walk((s: Stmt) => not found, (e: Expr) => {
+        match e {
+            Call(_, callee, _, _) => {
+                match callee {
+                    Ident(p, n) => {
+                        if n == name and g.sym_at(p, n) == none { found = true }
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        return not found
+    })
+    let p = g.c.prog
+    for f in p.fns {
+        w.block(f.body)
+    }
+    for m in methods_of_program(g.c) {
+        w.block(m.body)
+    }
+    for l in p.lets {
+        w.stmt(l)
+    }
+    for s in p.structs {
+        for f in s.fields {
+            if f.def != none { w.expr(f.def!) }
+        }
+    }
+    return found
+}
+
+# compile_source is the whole front: read, check and lower a program; the errors of the checker as
+# `zepto` prints them, or the refusal.
+struct NCompiled { m: Module? = none, errors: str = "", status: int = 0 }
+
+fn compile_source(files: [Source], dir: bool, hint: fn(str) -> str, rts: {str: int}) -> NCompiled {
+    let prog = Program()
+    let src: [str] = []
+    let d = Diags()
+    for i, f in enumerate(files) {
+        let one, errs = parse_file(f.text, i)
+        add_program(prog, one)
+        src.append(f.text + "\n")
+        for s in errs {
+            d.list.append(Report(s.pos, s.msg, s.help))
+        }
+    }
+    if len(d.list) > 0 { return NCompiled(errors=d.render(files), status=1) }
+    if len(prog.imports) > 0 { return NCompiled(errors="native: `import go` is not supported yet\n", status=4) }
+    let c = checked(prog, files, dir, "".join(src), hint)
+    if len(c.d.list) > 0 { return NCompiled(errors=c.d.render(files), status=1) }
+    gen_refused = ""
+    try {
+        return NCompiled(lower(c, files, rts))
+    } catch e {
+        if env("ZC_DEBUG") != none { eprint(f"zc: in {gen_func}, line {gen_line}: {e}") }
+        if gen_refused != "" { return NCompiled(errors=f"native: {gen_refused} is not supported yet\n", status=4) }
+        if e.startswith("native: ") { return NCompiled(errors=e + "\n", status=4) }
+        return NCompiled(errors=f"native: internal error: {e}\n", status=4)
+    }
+}

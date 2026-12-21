@@ -1,0 +1,8 @@
+# parse_json only in the default value of a field.
+struct Inner { n: int = 5, tag: str = "t" }
+struct Outer { inner: Inner = parse_json("{\"tag\": \"x\"}"), k: int = 1 }
+
+fn main() {
+    let o = Outer()
+    print(o.inner.n, o.inner.tag, o.k)
+}

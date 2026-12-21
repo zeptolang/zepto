@@ -64,6 +64,9 @@ func nativeMain(args []string) int {
 		if args[i] == "-o" && i+1 < len(args) {
 			i++
 			out = args[i]
+		} else if args[i] == "--emit-ir" && i+1 < len(args) { // the text of the module too (native/irtext.go)
+			i++
+			native.EmitIR = args[i]
 		} else if file == "" {
 			file = args[i]
 		}
@@ -151,6 +154,11 @@ func nativeCompile(files []*Source, dir bool, hint func(name string) string) (bi
 	native.Opt = os.Getenv("ZEPTO_NATIVE_OPT") != "0"
 	if os.Getenv("ZEPTO_NATIVE_IR") != "" {
 		native.Debug = func(text string) { fmt.Fprint(os.Stderr, text) }
+	}
+	if native.EmitIR != "" {
+		if err := native.WriteText(m, nativeTarget(), native.EmitIR); err != nil {
+			return nil, err.Error() + "\n"
+		}
 	}
 	bin, err := native.Build(m, nativeTarget())
 	if err != nil {

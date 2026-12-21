@@ -1,0 +1,291 @@
+# The runtime image, the machine code of a module, its addresses, and the executable for Linux:
+# native/link.go step by step.
+
+# RtImage is the runtime, compiled from native/rt/*.c: one position-independent image without
+# relocations, copied into every program; its symbol table gives the addresses to call.
+struct RtImage {
+    file: [int]  # the bytes of the loadable part
+    syms: {str: int}
+    data: int  # the writable part: [data, data_end), also the end of the image in memory
+    data_end: int
+    data_off: int  # its offset in file
+    text_end: int  # end of the read-only part in file and in memory
+    text_start: int  # where its code starts; the bytes before it are not used
+}
+
+# c_name is the NUL-terminated name at b[at:].
+fn c_name(b: [int], at: int) -> str {
+    let e = at
+    while b[e] != 0 {
+        e += 1
+    }
+    return bytes(b[at:e])
+}
+
+# load_rt reads the ELF file of the runtime, as Go's debug/elf reads it in native/link.go.
+fn load_rt(img: [int]) -> RtImage {
+    if len(img) < 64 or img[0] != 0x7f or bytes(img[1:4]) != "ELF" or img[4] != 2 {
+        fail("native: the runtime is not a 64-bit ELF file")
+    }
+    let r = RtImage([], {}, 0, 0, 0, 0, 0)
+    let phoff = get_le(img, 32, 8)
+    let shoff = get_le(img, 40, 8)
+    let phentsize = get_le(img, 54, 2)
+    let phnum = get_le(img, 56, 2)
+    let shentsize = get_le(img, 58, 2)
+    let shnum = get_le(img, 60, 2)
+    let shstrndx = get_le(img, 62, 2)
+    let end = 0
+    for k in range(phnum) {
+        let p = phoff + k * phentsize
+        if get_le(img, p, 4) != 1 { continue }  # PT_LOAD
+        let flags = get_le(img, p + 4, 4)
+        let off = get_le(img, p + 8, 8)
+        let vaddr = get_le(img, p + 16, 8)
+        let filesz = get_le(img, p + 32, 8)
+        let memsz = get_le(img, p + 40, 8)
+        if off + filesz > end { end = off + filesz }
+        if flags & 2 != 0 {  # PF_W
+            r.data = vaddr
+            r.data_end = vaddr + memsz
+            r.data_off = off
+        } else {
+            r.text_end = off + filesz
+        }
+    }
+    r.file = img[:end]
+    let names = shoff + shstrndx * shentsize
+    let str_at = get_le(img, names + 24, 8)
+    let symtab = -1
+    let text_found = false
+    for k in range(shnum) {
+        let s = shoff + k * shentsize
+        if not text_found and c_name(img, str_at + get_le(img, s, 4)) == ".text" {
+            r.text_start = get_le(img, s + 24, 8)
+            text_found = true
+        }
+        if symtab < 0 and get_le(img, s + 4, 4) == 2 { symtab = s }  # SHT_SYMTAB
+    }
+    if symtab < 0 { fail("native: the runtime has no symbol table") }
+    let strs = get_le(img, shoff + get_le(img, symtab + 40, 4) * shentsize + 24, 8)
+    let at = get_le(img, symtab + 24, 8)
+    let n = get_le(img, symtab + 32, 8) // 24
+    for k in range(1, n) {  # the first symbol is the empty one
+        let e = at + k * 24
+        let name = c_name(img, strs + get_le(img, e, 4))
+        if get_le(img, e + 6, 2) != 0 and name != "" { r.syms[name] = get_le(img, e + 8, 8) }
+    }
+    return r
+}
+
+struct Placed {
+    at: int  # word index in the text
+    rels: [Rel]
+}
+
+# MachProgram is the machine code of a module before its addresses are known.
+struct MachProgram {
+    m: Module
+    text: [int]  # the start stub, then the functions
+    all: [Placed]
+    fn_at: {str: int}
+}
+
+# start_stub is the entry point: it calls rt_start(argc, argv, envp, &info) with a ProgInfo on the stack.
+# Linux leaves argc and argv on the stack; dyld calls the entry like a C main, with them in x0-x2.
+fn start_stub(m: Module, darwin: bool) -> Code {
+    let c = Code()
+    if not darwin {
+        emit(c, x_mem(LDR_X, 0, SP, 0))  # ldr x0, [sp]             argc
+        emit(c, x_imm12(ADD_I, 1, SP, 8, false))  # add x1, sp, #8           argv
+        emit(c, x_imm12(ADD_I, 2, 0, 1, false))  # add x2, x0, #1
+        emit(c, x_add_lsl3(2, 1, 2))  # add x2, x1, x2, lsl #3   envp
+    }
+    emit(c, x_imm12(SUB_I, SP, SP, 80, false))  # sub sp, sp, #80
+    for i, s in enumerate([m.main_fn, m.init_fn, "$bss", "$bss_end", "$rtdata", "$rtdata_end", "", "$text", "$lines"]) {
+        if s == "" { continue }  # the system, below
+        rel(c, REL_PAGE, s, 0)
+        emit(c, x_adrp(9))
+        rel(c, REL_LO12, s, 0)
+        emit(c, x_imm12(ADD_I, 9, 9, 0, false))
+        mem(c, STR_X, 9, SP, i * 8, 8)
+    }
+    if darwin {
+        emit(c, x_movz(9, 0, 1))  # mov x9, #1
+        emit(c, x_mem(STR_X, 9, SP, 6))  # str x9, [sp, #48]        os = macOS
+    } else {
+        emit(c, x_mem(STR_X, 31, SP, 6))  # str xzr, [sp, #48]       os = Linux
+    }
+    emit(c, x_imm12(ADD_I, 3, SP, 0, false))  # mov x3, sp
+    call_sym(c, "rt_start")
+    return c
+}
+
+struct LineEntry {
+    at: int  # word index in the text of the return address
+    line: int
+    file: int
+    fn_name: str
+}
+
+fn compile_module(m: Module, stub: Code) -> MachProgram {
+    let p = MachProgram(m, stub.w, [Placed(0, stub.rels)], {})
+    let lines: [LineEntry] = []
+    for f in m.funcs {
+        if m.opt { optimize(f) }
+        let out = compile_arm64(f)
+        p.fn_at[f.name] = len(p.text)
+        if f.where_name != "" {
+            for l in out.lines {
+                lines.append(LineEntry(len(p.text) + l.at, l.line, l.file, f.where_name))
+            }
+        }
+        p.all.append(Placed(len(p.text), out.rels))
+        p.text.extend(out.w)
+    }
+    line_table(m, lines)
+    return p
+}
+
+# add_data appends an object to the data, aligned to 8 bytes, and returns its symbol.
+fn add_data(m: Module, b: [int]) -> str {
+    pad_to(m.data, 8)
+    let name = f"d.{len(m.data_sym)}"
+    m.data_sym[name] = len(m.data)
+    m.data.extend(b)
+    return name
+}
+
+# line_table adds the data "$lines" that the runtime reads for the "at file:line in fn" lines of an
+# error nothing catches: {n, n entries {return address in words from $text, line, offset of the file
+# name, offset of the function name}, the names}, names ending in a NUL.
+fn line_table(m: Module, es: [LineEntry]) {
+    let names: {str: int} = {}
+    let pool: [int] = []
+    let name = (s: str) => {
+        if s in names { return names[s] }
+        names[s] = len(pool)
+        app_str(pool, s)
+        pool.append(0)
+        return names[s]
+    }
+    let b: [int] = []
+    app_le(b, len(es), 8)
+    for e in es {
+        let file = if e.file < len(m.files) { m.files[e.file] } else { "" }
+        app_le(b, e.at, 4)
+        app_le(b, e.line, 4)
+        app_le(b, name(file), 4)
+        app_le(b, name(e.fn_name), 4)
+    }
+    b.extend(pool)
+    let sym = add_data(m, b)
+    m.data_sym["$lines"] = m.data_sym[sym]
+}
+
+# MemLayout says where the pieces of a program are in memory.
+struct MemLayout {
+    rt: int  # offset 0 of the runtime image
+    text: int
+    data: int
+    bss: int
+    bss_end: int  # the zeroed globals
+}
+
+# link fills in the calls and addresses of the code, and returns the data with its absolute addresses
+# for the program loaded at l.
+fn link(p: MachProgram, rt: RtImage, l: MemLayout) -> [int] {
+    let m = p.m
+    let resolve = (sym: str) => {
+        if sym == "bss" or sym == "$bss" { return l.bss }
+        if sym == "$bss_end" { return l.bss_end }
+        if sym == "$rtdata" { return l.rt + rt.data }
+        if sym == "$rtdata_end" { return l.rt + rt.data_end }
+        if sym == "$text" { return l.text }
+        if sym in p.fn_at { return l.text + p.fn_at[sym] * 4 }
+        if sym in m.data_sym { return l.data + m.data_sym[sym] }
+        if sym in rt.syms { return l.rt + rt.syms[sym] }
+        fail(f"native: the runtime has no `{sym}`")
+    }
+    let text = p.text
+    for pl in p.all {
+        for r in pl.rels {
+            let target = resolve(r.sym) + r.add
+            let at = pl.at + r.at
+            let pc = l.text + at * 4
+            if r.kind == REL_CALL {
+                let d = (target - pc) >> 2
+                if d >= 1 << 25 or d < -(1 << 25) { fail("native: the program is too large for a direct call") }
+                text[at] = text[at] | (d & 0x3ffffff)
+            } elif r.kind == REL_PAGE {
+                let d = (target >> 12) - (pc >> 12)
+                text[at] = text[at] | ((d & 3) << 29) | (((d >> 2) & 0x7ffff) << 5)
+            } elif r.kind == REL_LO12 {
+                text[at] = text[at] | ((target & 0xfff) << 10)
+            } else {
+                if target % 8 != 0 { fail("native: misaligned global") }
+                text[at] = text[at] | (((target & 0xfff) // 8) << 10)
+            }
+        }
+    }
+    let data = m.data.copy()
+    for r in m.data_rel {
+        put_le(data, r.off, resolve(r.sym) + r.add, 8)
+    }
+    return data
+}
+
+let page_size = 0x10000  # the largest page size of ARM64 systems
+
+# build_elf writes the executable for Linux: the runtime image at the start of the file (its unused
+# ELF header becomes ours), then code, then data, at a fixed address.
+fn build_elf(p: MachProgram, rt: RtImage) -> [int] {
+    let base = 0x400000
+    let text_off = align_up(len(rt.file), 16)
+    let text_addr = align_up(base + rt.data_end, page_size) + text_off % page_size
+    let text_size = len(p.text) * 4
+    let data_off = align_up(text_off + text_size, 16)
+    let data_addr = align_up(text_addr + text_size, page_size) + data_off % page_size
+    let bss_addr = align_up(data_addr + len(p.m.data), 16)
+    let bss_end = bss_addr + align_up(p.m.bss, 16)
+    let data = link(p, rt, MemLayout(base, text_addr, data_addr, bss_addr, bss_end))
+    let out = [0] * data_off
+    copy_into(out, 0, rt.file, 0, len(rt.file))
+    for i, w in enumerate(p.text) {
+        put_le(out, text_off + i * 4, w, 4)
+    }
+    out.extend(data)
+    # The ELF header and five program headers must fit before the code of the runtime.
+    let hs = [
+        [1, 5, 0, base, base, rt.text_end, rt.text_end, page_size],
+        [1, 6, rt.data_off, base + rt.data, base + rt.data, len(rt.file) - rt.data_off, rt.data_end - rt.data, page_size],
+        [1, 5, text_off, text_addr, text_addr, text_size, text_size, page_size],
+        [1, 6, data_off, data_addr, data_addr, len(data), bss_end - data_addr, page_size],
+        [0x6474e551, 6, 0, 0, 0, 0, 0, 16],  # PT_GNU_STACK: the stack is not executable
+    ]
+    let head = [0] * (64 + 56 * len(hs))
+    if len(head) > 0x400 or rt.text_start < 0x400 { fail("native: no room for the program headers") }
+    copy_into(head, 0, [0x7f, 69, 76, 70, 2, 1, 1], 0, 7)
+    put_le(head, 16, 2, 2)  # ET_EXEC
+    put_le(head, 18, 183, 2)  # EM_AARCH64
+    put_le(head, 20, 1, 4)
+    put_le(head, 24, text_addr, 8)  # entry: the stub
+    put_le(head, 32, 64, 8)  # program headers follow
+    put_le(head, 52, 64, 2)
+    put_le(head, 54, 56, 2)
+    put_le(head, 56, len(hs), 2)
+    put_le(head, 58, 64, 2)
+    for i, h in enumerate(hs) {
+        let at = 64 + 56 * i
+        put_le(head, at, h[0], 4)
+        put_le(head, at + 4, h[1], 4)
+        for j in range(6) {
+            put_le(head, at + 8 + 8 * j, h[2 + j], 8)
+        }
+    }
+    for i in range(0x400) {
+        out[i] = 0
+    }
+    copy_into(out, 0, head, 0, len(head))
+    return out
+}

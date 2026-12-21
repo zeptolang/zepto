@@ -1,0 +1,242 @@
+# The optimisations of native/opt.go, step by step: header words of lists and strings (length, data
+# pointer) are loaded once per block and before loops that call nothing, an index is checked once per
+# block, copies and small constants are folded, and what nobody reads is dropped.
+
+fn optimize(f: Func) {
+    simplify(f)
+    hoist(f)
+    for b in f.blocks {
+        local_cse(b)
+    }
+    simplify(f)
+}
+
+fn is_call(op: str) -> bool {
+    return op == "call" or op == "callr"
+}
+
+fn local_cse(b: IrBlock) {
+    let avail: {(int, int): int} = {}
+    let alias: {int: int} = {}  # the register holds the same value as another one
+    let checked: {(int, int)} = set()
+    let canon = (r: int) => alias.get(r, r)
+    let kill = (r: int) => {  # r gets a new value
+        if r in alias { alias.pop(r) }
+        for k in [k for k, v in alias.items() if v == r] { alias.pop(k) }
+        for k in [k for k, v in avail.items() if k.0 == r or v == r] { avail.pop(k) }
+        for k in [k for k in checked if k.0 == r or k.1 == r] { checked.remove(k) }
+    }
+    for i in range(len(b.ins)) {
+        let ins = b.ins[i]
+        if is_call(ins.op) {
+            avail.clear()
+        } elif ins.op == "load" and ins.hdr {
+            let k = (canon(ins.a), ins.imm)
+            let dst = ins.dst
+            let prev = avail.get(k, -1)
+            if prev >= 0 and prev != dst {
+                let mv = new_ins("mov")
+                mv.dst = dst
+                mv.a = prev
+                b.ins[i] = mv
+                kill(dst)
+                alias[dst] = canon(prev)
+            } else {
+                kill(dst)
+                avail[k] = dst
+            }
+            continue
+        } elif ins.op == "mov" {
+            let a = canon(ins.a)
+            kill(ins.dst)
+            if a != ins.dst { alias[ins.dst] = a }
+            continue
+        } elif ins.op == "bound" and ins.b != -1 {
+            let k = (canon(ins.a), canon(ins.b))
+            if k in checked {
+                b.ins[i] = new_ins("nop")
+            } else {
+                checked.add(k)
+            }
+            continue
+        }
+        if ins.dst != -1 { kill(ins.dst) }
+    }
+}
+
+# hoist moves header loads out of loops that call nothing. Loops are found as jumps back to an
+# earlier block; the blocks of a loop are contiguous because the translator places them in order.
+fn hoist(f: Func) {
+    let last: {int: int} = {}
+    for j, b in enumerate(f.blocks) {
+        if len(b.ins) == 0 { continue }
+        let t = b.ins[-1]
+        for to in [t.t, t.e] {
+            if to != -1 and to <= j and j + 1 > last.get(to, 0) {
+                last[to] = j + 1  # the loop that starts at to reaches at least to here
+            }
+        }
+    }
+    let loops = [(h, e) for h, e in last.items()]
+    loops.sort(key=l => (l.1 - l.0, l.0))  # inner loops first, so that their loads can move out again
+    for l in loops {
+        let head, end = l
+        if head == 0 { continue }
+        let pre = f.blocks[head - 1]
+        let n = len(pre.ins)
+        if n == 0 or pre.ins[n - 1].op != "jmp" or pre.ins[n - 1].t != head { continue }
+        let ok = true
+        let assigned: {int} = set()
+        for j, b in enumerate(f.blocks) {
+            let inside = j >= head and j < end
+            if len(b.ins) == 0 { continue }
+            let t = b.ins[-1]
+            if not inside {
+                if j != head - 1 and (t.t == head or t.e == head) {
+                    ok = false  # entered from somewhere else
+                }
+                continue
+            }
+            for ins in b.ins {
+                if is_call(ins.op) and t.op != "dead" {
+                    ok = false  # a call that returns may change any list
+                }
+                if ins.dst != -1 { assigned.add(ins.dst) }
+            }
+        }
+        if not ok { continue }
+        let moved: {(int, int): int} = {}
+        let out: [Ins] = []
+        for j in range(head, end) {
+            let b = f.blocks[j]
+            for i in range(len(b.ins)) {
+                let ins = b.ins[i]
+                if ins.op != "load" or not ins.hdr or ins.a in assigned { continue }
+                let k = (ins.a, ins.imm)
+                let h = moved.get(k, -1)
+                if h < 0 {
+                    h = new_reg(f, 0)
+                    moved[k] = h
+                    let load = copy_ins(ins)
+                    load.dst = h
+                    out.append(load)
+                }
+                let mv = new_ins("mov")
+                mv.dst = ins.dst
+                mv.a = h
+                b.ins[i] = mv
+            }
+        }
+        if len(out) > 0 {
+            let jump = pre.ins.pop()
+            pre.ins.extend(out)
+            pre.ins.append(jump)
+        }
+    }
+}
+
+# counts gives how often every register is assigned (parameters count) and read.
+fn count_defs(f: Func) -> [int] {
+    let defs = [0] * len(f.cls)
+    for p in f.params {
+        defs[p] += 1
+    }
+    for b in f.blocks {
+        for ins in b.ins {
+            if ins.dst != -1 { defs[ins.dst] += 1 }
+        }
+    }
+    return defs
+}
+
+fn count_uses(f: Func) -> [int] {
+    let uses = [0] * len(f.cls)
+    for b in f.blocks {
+        for ins in b.ins {
+            if ins.a != -1 { uses[ins.a] += 1 }
+            if ins.b != -1 { uses[ins.b] += 1 }
+            if ins.c != -1 { uses[ins.c] += 1 }
+            for r in ins.args {
+                uses[r] += 1
+            }
+        }
+    }
+    return uses
+}
+
+let immediate_ops = {"add", "sub", "mul", "and", "or", "xor", "shl", "shr", "sar", "sdiv", "addv", "subv", "mulv", "set", "br", "bound"}
+
+# simplify cleans up after the translator and the passes above: a copy of a register that is
+# assigned once is replaced by its source, a small constant becomes an immediate operand, and what
+# nobody reads any more is dropped.
+fn simplify(f: Func) {
+    let defs = count_defs(f)
+    let repl: {int: int} = {}
+    let konst: {int: int} = {}
+    for b in f.blocks {
+        for ins in b.ins {
+            if ins.op == "mov" and not ins.hdr and defs[ins.dst] == 1 and defs[ins.a] == 1 and ins.dst != ins.a and f.cls[ins.dst] == f.cls[ins.a] {
+                repl[ins.dst] = ins.a
+            } elif ins.op == "const" and defs[ins.dst] == 1 {
+                konst[ins.dst] = ins.imm
+            }
+        }
+    }
+    let find = (r: int) => {
+        let x = r
+        while x in repl {
+            x = repl[x]
+        }
+        return x
+    }
+    for b in f.blocks {
+        for i in range(len(b.ins)) {
+            let ins = b.ins[i]
+            if ins.op == "mov" and ins.dst in repl {
+                b.ins[i] = new_ins("nop")
+                continue
+            }
+            if ins.a != -1 { ins.a = find(ins.a) }
+            if ins.b != -1 { ins.b = find(ins.b) }
+            if ins.c != -1 { ins.c = find(ins.c) }
+            for k in range(len(ins.args)) {
+                ins.args[k] = find(ins.args[k])
+            }
+            if ins.b != -1 and ins.b in konst and ins.op in immediate_ops {
+                ins.imm = konst[ins.b]
+                ins.b = -1
+            }
+        }
+    }
+    let uses = count_uses(f)
+    for b in f.blocks {  # a comparison that only feeds the branch after it becomes the branch
+        for i in range(len(b.ins) - 1) {
+            let st = b.ins[i]
+            let br = b.ins[i + 1]
+            if (st.op != "set" and st.op != "fset") or br.op != "br" or br.a != st.dst or br.b != -1 or br.imm != 0 or uses[st.dst] != 1 or defs[st.dst] != 1 {
+                continue
+            }
+            if br.cond != 1 and br.cond != 0 { continue }
+            let t = br.t
+            let e = br.e
+            if br.cond == 0 {  # branch if the comparison is false
+                t, e = e, t
+            }
+            let nb = copy_ins(st)
+            nb.dst = -1
+            nb.t = t
+            nb.e = e
+            nb.op = if st.op == "fset" { "fbr" } else { "br" }
+            b.ins[i + 1] = nb
+            b.ins[i] = new_ins("nop")
+        }
+    }
+    uses = count_uses(f)
+    for b in f.blocks {
+        for i in range(len(b.ins)) {
+            let ins = b.ins[i]
+            let pure = ins.op == "const" or ins.op == "fconst" or ins.op == "addr" or ins.op == "mov" or ins.op == "load" and ins.hdr
+            if pure and uses[ins.dst] == 0 { b.ins[i] = new_ins("nop") }
+        }
+    }
+}

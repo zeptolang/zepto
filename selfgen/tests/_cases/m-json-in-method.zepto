@@ -1,0 +1,13 @@
+# parse_json only inside a method: the descriptions of structs still name the defaults of fields.
+struct Opts { width: int = 80, mode: str = "plain" }
+struct Loader {
+    text: str
+    fn load(self) -> Opts {
+        return parse_json(self.text)
+    }
+}
+
+fn main() {
+    let o = Loader("{\"mode\": \"wide\"}").load()
+    print(o.width, o.mode)
+}

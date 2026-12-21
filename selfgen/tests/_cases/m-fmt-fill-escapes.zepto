@@ -1,0 +1,5 @@
+# Fills of format specs that the checker of self/ keeps quoted with \u and \U escapes (unquote_fill).
+fn main() {
+    let n = 42
+    print(f"[{n:\u{200b}>6}]", f"[{n:\u{e0001}<5}]", f"[{"ab":\u{7f}^6}]")
+}

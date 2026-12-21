@@ -822,6 +822,9 @@ i64 mc_target(bool idle_only);
 void mc_conns_add(i64 i, i64 n);
 void mc_moved(i64 given, i64 taken);
 bool mc_ring_put(i64 i, i64 fd);
+bool mc_worker_died(i64 i, bool all);
+i64 mc_gen(i64 i);
+static bool mc_respawn, mc_super; // a dead worker is replaced; all threads live in one child of the journal process
 i64 mc_ring_get(void);
 static bool mc_threads;               // the workers are threads of this process
 static bool mc_move;                  // ZEPTO_MC_MOVE=1: connections leave a worker that is stuck
@@ -2778,7 +2781,7 @@ static i64 give(i64 to, i64 max) {
         sys_write(mc_get(MC_PIPE_W, to), &b, 1);
     } else {
         i32 b[1 + GIVE_MAX]; // who gives, and under which numbers: macOS may lose a descriptor that its sender closes before it has
-        b[0] = (i32)mc_me;   // arrived, so the taker says when (Chromium does the same)
+        b[0] = (i32)(mc_me | mc_gen(mc_me) << 8);   // arrived, so the taker says when (Chromium does the same)
         for (i64 i = 0; i < n; i++) b[1 + i] = (i32)fds[i];
         u64 iov[2] = {(u64)b, 4 + 4 * n};
         u64 ctl[(sizeof(Cmsg) + 4 * GIVE_MAX + 15) / 8];
@@ -2821,7 +2824,7 @@ static void take(void) { // connections that others gave
             i64 k = ((i64)h->len - (i64)sizeof *h) / 4;
             for (i64 i = 0; i < k; i++) conn_new(((i32 *)(h + 1))[i]), conns[nconns - 1]->served = 1, conns[nconns - 1]->t0 = 0, conns[nconns - 1]->deadline = now_s() + 120;
             if (!L)
-                for (i64 i = 0; i < k; i++) mc_ring_put(b[0], b[1 + i]);
+                for (i64 i = 0; i < k; i++) mc_ring_put(b[0] & 255, (i64)(b[0] >> 8) << 32 | b[1 + i]);
             n += k;
         }
     }
@@ -3397,11 +3400,21 @@ static void mc_pipe(i64 what, i64 i) {
 }
 
 // The process that was started: it keeps the journal, passes signals on and ends when the workers have.
-static void mc_parent(i64 *pids, i64 n, bool stats) {
+int usleep(unsigned);
+static i64 mc_fork(void) {
+#ifdef __APPLE__
+    int fork(void);
+    return fork();
+#else
+    return sc(220, 0, 17, 0, 0, 0, 0, 0);
+#endif
+}
+
+static i64 mc_parent(i64 *pids, i64 n, bool stats) { // -1: the service has ended; else this is a new process for worker i
     poll_fd = L ? sc(20, 0, 0x80000, 0, 0, 0, 0, 0) : sc(0, 362, 0, 0, 0, 0, 0, 0);
     sigs();
     watch(mc_get(MC_JPIPE_R, 0), TAG_PIPE);
-    i64 alive = n, quiet = 0;
+    i64 alive = mc_super ? 1 : n, quiet = 0;
     for (u64 turn = 0; mc_threads ? __atomic_load_n(&mct_alive, __ATOMIC_SEQ_CST) > 0 : alive > 0;) {
         i64 did = mc_batch(mc_append);
         if (did < 0) {
@@ -3410,7 +3423,7 @@ static void mc_parent(i64 *pids, i64 n, bool stats) {
             sys_exit(1);
         }
         bool busy = false;
-        if (mc_move) {
+        if (mc_move && !mc_super) {
             i64 stuck[64], k;
             busy = mc_watch(stuck, &k);
             for (i64 i = 0; i < k; i++) {
@@ -3427,7 +3440,7 @@ static void mc_parent(i64 *pids, i64 n, bool stats) {
         if (did && (++turn & 63)) continue;
         i64 evs[64], k;
         if (!did) mc_set(MC_JSLEEP, 0, 1);
-        i64 ms = did || mc_get(MC_WORK, 0) ? 0 : busy ? 2 : mc_threads && shutting ? 5 : 200;
+        i64 ms = did || mc_get(MC_WORK, 0) ? 0 : busy ? 2 : mc_threads && shutting ? 5 : mc_respawn ? 10 : 200;
         if (L) k = sc(22, 0, poll_fd, (i64)evs, 16, ms, 0, 8);
         else {
             i64 ts[2] = {0, ms * 1000000};
@@ -3453,6 +3466,17 @@ static void mc_parent(i64 *pids, i64 n, bool stats) {
             if (st == 0 && shutting) continue;
             Str *l = rt_sprintf("worker %d ended with status %d\n", i, (i64)st);
             rt_write_all(2, l->p, l->len);
+            if (mc_respawn && !shutting && mc_worker_died(i, mc_super)) {
+                i64 pid = mc_fork();
+                if (pid == 0) {
+                    sclose(poll_fd), poll_fd = -1;
+                    if (L) sclose(sig_fd), sig_fd = -1;
+                    return i;
+                }
+                pids[i] = pid, alive++;
+                mc_set(MC_PID, i, pid);
+                continue;
+            }
             for (i64 j = 0; j < n; j++)
                 if (pids[j]) sc(129, 37, pids[j], 9, 1, 0, 0, 0);
             sys_exit(1);
@@ -3470,6 +3494,7 @@ static void mc_parent(i64 *pids, i64 n, bool stats) {
             l = rt_sprintf("worker %d: reads %d writes %d reruns %d; shared memory: %d live, %d taken\n", i, mc_get(MC_READS, i), mc_get(MC_WRITES, i), mc_get(MC_RERUNS, i), mc_get(MC_LIVE, 0), mc_get(MC_TOP, 0));
             rt_write_all(2, l->p, l->len);
         }
+    return -1;
 }
 
 static i64 mc_env(const char *name, i64 not_set) {
@@ -3510,6 +3535,8 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
         mc_open(workers);
         mc_pipe(MC_JPIPE_R, 0);
         for (i64 i = 0; i < workers; i++) mc_pipe(MC_PIPE_R, i);
+        mc_respawn = mc_env("ZEPTO_MC_RESPAWN", 0);
+        mc_super = mc_env("ZEPTO_MC_THREADS", 0) && mc_env("ZEPTO_MC_SUPER", 0);
         mc_move = mc_env("ZEPTO_MC_MOVE", 0) && workers > 1;
         if (mc_move && !mc_env("ZEPTO_MC_THREADS", 0))
             for (i64 i = 0; i < workers; i++) {
@@ -3520,7 +3547,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
                 mc_set(MC_BOX_R, i, p[0]), mc_set(MC_BOX_W, i, p[1]);
             }
         i64 pids[64] = {0};
-        if (mc_env("ZEPTO_MC_THREADS", 0)) {
+        if (mc_env("ZEPTO_MC_THREADS", 0) && !mc_super) {
             mct_start(workers);
             mc_parent(pids, workers, mc_env("ZEPTO_MC_STATS", 0));
             if (rt_data_close) rt_data_close();
@@ -3529,13 +3556,8 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
         u32 m = (1 << (2 - 1)) | (1 << (15 - 1));
         u64 mask = m;
         L ? sc(135, 0, 0, (i64)&mask, 0, 8, 0, 0) : sc(0, 48, 1, (i64)&m, 0, 0, 0, 0);
-        for (i64 i = 0; i < workers; i++) {
-#ifdef __APPLE__
-            int fork(void);
-            pids[i] = fork();
-#else
-            pids[i] = sc(220, 0, 17, 0, 0, 0, 0, 0);
-#endif
+        for (i64 i = 0; i < (mc_super ? 1 : workers); i++) {
+            pids[i] = mc_fork();
             if (pids[i] < 0) failc("no process");
             if (pids[i]) mc_set(MC_PID, i, pids[i]);
             if (pids[i] == 0) {
@@ -3544,10 +3566,21 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
             }
         }
         if (mc_me < 0) {
-            sclose(listen_fd), listen_fd = -1;
-            mc_parent(pids, workers, mc_env("ZEPTO_MC_STATS", 0));
-            if (rt_data_close) rt_data_close();
-            return;
+            if (!mc_respawn) sclose(listen_fd), listen_fd = -1;
+            mc_me = mc_parent(pids, workers, mc_env("ZEPTO_MC_STATS", 0));
+            if (mc_me < 0) {
+                if (rt_data_close) rt_data_close();
+                return;
+            }
+        }
+        if (mc_super) { // the child with all the threads; its first one only waits for them
+            mc_me = -1;
+            mct_start(workers);
+            while (__atomic_load_n(&mct_alive, __ATOMIC_SEQ_CST) > 0) {
+                usleep(20000);
+                if (sc(173, 39, 0, 0, 0, 0, 0, 0) == 1) sys_exit(1);
+            }
+            sys_exit(0);
         }
         sclose(mc_get(MC_JPIPE_R, 0));
         for (i64 i = 0; i < workers; i++) { // only the journal process may hold the other ends: then their end is seen when it dies
@@ -3665,7 +3698,8 @@ static void serve_loop(i64 workers) {
         if (mc_on) mc_idle(false);
         if (mc_move && !shutting) give_some(n, now_ns);
         if (mc_move && !mc_threads && !L)
-            for (i64 fd; (fd = mc_ring_get()) >= 0;) sclose(fd);
+            for (i64 fd; (fd = mc_ring_get()) >= 0;)
+                if (fd >> 32 == mc_gen(mc_me)) sclose(fd & 0xffffffff);
         if (mc_on && n == 0 && !mc_threads) mc_orphan();
         for (i64 k = 0; k < n; k++) {
             u64 tag;

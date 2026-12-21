@@ -62,7 +62,7 @@ typedef struct McWorker {
     u64 since __attribute__((aligned(128)));  // when the route that runs now took over (ticks of the counter), 0: none runs
     i64 pid;    // the process or the thread
     i64 box[2]; // processes: a pair of sockets, connections come through [0]
-    u64 given, taken, signals;
+    u64 given, taken, signals, gen; // gen: how often it was replaced after a crash
     u64 qh __attribute__((aligned(128))); // threads: a ring of connections, many put, the worker takes
     u64 qt __attribute__((aligned(128)));
     u64 q[1024];
@@ -70,6 +70,7 @@ typedef struct McWorker {
 enum { HOLD_NS = 50, HOLDS = 20000 };
 typedef struct McCtl {
     u32 lock __attribute__((aligned(128)));
+    u32 owner; // the worker that holds the lock, + 1
     Snap *cur __attribute__((aligned(128)));
     i64 durable;
     u64 epoch __attribute__((aligned(128)));
@@ -510,6 +511,7 @@ void mc_lock(void) {
     }
     while (__atomic_exchange_n(l, 2, __ATOMIC_ACQUIRE)) mc_wait(l, 2);
 have:
+    __atomic_store_n(&M->owner, (u32)(mc_me + 1), __ATOMIC_RELAXED);
     mc_locked = true;
     mc_t0 = mc_clock();
     tx.no = ++M->txno;
@@ -521,6 +523,7 @@ void mc_unlock(void) {
         u64 k = (mc_clock() - mc_t0) / HOLD_NS;
         M->hold[k < HOLDS ? k : HOLDS - 1]++; // under the lock
     }
+    __atomic_store_n(&M->owner, 0, __ATOMIC_RELAXED);
     if (__atomic_exchange_n(&M->lock, 0, __ATOMIC_RELEASE) == 2) {
 #ifdef __APPLE__
         __ulock_wake(3, &M->lock, 0);
@@ -1386,6 +1389,22 @@ i64 mc_ring_get(void) { // of this worker; processes: descriptors that another h
     __atomic_store_n(&w->qh, h + 1, SEQ);
     return (i64)v - 1;
 }
+
+// A worker (one: false: all of them, threads of one process) has died. True: it did not hold the lock, so what the others see is whole,
+// and its place is free again; what it had taken from the shared memory and not yet used is lost until the next start.
+bool mc_worker_died(i64 i, bool all) {
+    u32 o = __atomic_load_n(&M->owner, SEQ);
+    if (all ? o != 0 : o == (u32)i + 1) return false;
+    if (all && M->lock) M->lock = 0; // between the lock and its owner's name nothing has been changed
+    for (i64 k = all ? 0 : i; k < (all ? M->nworkers : i + 1); k++) {
+        McWorker *w = &M->w[k];
+        w->gen++, w->waiting = 0, w->idle = 0, w->conns = 0, w->since = 0, w->qh = w->qt = 0;
+        memset(w->q, 0, sizeof w->q);
+        __atomic_store_n(&w->reading, 0, SEQ);
+    }
+    return true;
+}
+i64 mc_gen(i64 i) { return (i64)M->w[i].gen; }
 
 void mc_idle(bool on) { __atomic_store_n(&M->w[mc_me].idle, (u32)on, __ATOMIC_RELAXED); }
 

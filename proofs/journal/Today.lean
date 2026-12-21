@@ -1,4 +1,4 @@
-import Model
+import Theorems
 /-!
 # What today's code does not keep
 
@@ -61,6 +61,55 @@ theorem without_dirSyncs : Lost { fixed with dirSyncs := false } :=
 theorem without_fetchWaits : Lost { fixed with fetchWaits := false } :=
   lost ([.commit 1 [.ok], .fetch, .power [] false, .start [.ok, .ok, .ok]]) ([]) ([1]) (by decide)
 
+/-- The assumption `Fair` (1) is needed as well: killed between a failed fsync and the cut, on a system that forgets that the lines are
+not stored (Linux): the next start believes its own fsync. -/
+theorem without_fair : Lost fixed :=
+  lost [.commit 1 [.ok], .sync [.no false], .start [.ok, .ok, .ok], .read, .sync [], .power [] false, .start [.ok, .ok, .ok]] [] [1] (by decide)
+
+/-- And (2) for `starts_again`: if a later write of the file reaches the disk without the one before it, the program does not start. Nothing
+is lost then, but somebody has to repair the file. -/
+theorem out_of_order : ∃ s : S Nat, Reach fixed (fun _ _ => True) s ∧ s.mem = none ∧ read s.disk.main.cells = none := by
+  have : (play fixed init [.commit 1 [.ok], .commit 2 [.ok], .power [.torn, .done] false]).any (fun s => s.mem = none ∧ read s.disk.main.cells = none) = true := by decide
+  obtain ⟨s, h1, h2⟩ := (Option.any_eq_true _ _).mp this
+  exact ⟨s, play_reach .init h1, of_decide_eq_true h2⟩
+
+/-- `Fair True`, computed for one step. -/
+def fair (s : S Nat) (a : Act Nat) : Bool :=
+  (match step fixed s a with | some s' => s'.mem.isSome || !s'.disk.main.lies | none => true) && (match a with | .power fs _ => inOrder fs | _ => true)
+
+theorem fair_ok {s : S Nat} {a : Act Nat} (h : fair s a = true) : Fair True s a := by
+  simp only [fair, Bool.and_eq_true] at h
+  refine ⟨fun s' hs hm => ?_, fun _ fs o ha => by subst ha; exact h.2⟩
+  have := h.1
+  rw [hs] at this
+  simpa [hm] using this
+
+def playFair (s : S Nat) : List (Act Nat) → Option (S Nat)
+  | [] => some s
+  | a :: as => if fair s a then (step fixed s a).bind (playFair · as) else none
+
+theorem playFair_reach {s s' : S Nat} {as : List (Act Nat)} (h : Reach fixed (Fair True) s) (hp : playFair s as = some s') : Reach fixed (Fair True) s' := by
+  induction as generalizing s with
+  | nil => simp only [playFair, Option.some.injEq] at hp; exact hp ▸ h
+  | cons a as ih =>
+    simp only [playFair] at hp
+    split at hp
+    · rename_i hf
+      obtain ⟨s₁, h1, h2⟩ := Option.bind_eq_some_iff.mp hp
+      exact ih (.step a h (fair_ok hf) h1) h2
+    · simp at hp
+
+/-- The theorems are not about nothing: a stored change; two more whose fsync fails, and the fsync after the cut too (both requests are
+told so, 500); a change that comes when the disk works again; the file is written anew, and the program killed between the
+rename and the fsync of the folder; the power fails, the old file comes back with half a line; a new start, one more change, an answer.
+At the end the tables hold what was told, in its order, and nothing that was refused. -/
+theorem something_happens : ∃ s : S Nat, Reach fixed (Fair True) s ∧ s.mem = some [1, 5] ∧ s.told = [[1], [1, 5]] ∧ s.refused = [2, 3] := by
+  have : (playFair init [.commit 1 [.ok], .sync [.ok], .commit 2 [.ok], .commit 3 [.ok], .sync [.no false, .ok, .no false], .commit 4 [.ok, .ok, .ok],
+      .compact [.ok, .ok, .ok, .ok], .power [.torn] true, .start [.ok, .ok, .ok], .commit 5 [.ok], .sync [.ok]]).any
+      (fun s => s.mem = some [1, 5] ∧ s.told = [[1], [1, 5]] ∧ s.refused = [2, 3]) = true := by decide
+  obtain ⟨s, h1, h2⟩ := (Option.any_eq_true _ _).mp this
+  exact ⟨s, playFair_reach .init h1, of_decide_eq_true h2⟩
+
 end Journal
 
 #print axioms Journal.without_openSyncs
@@ -68,3 +117,5 @@ end Journal
 #print axioms Journal.without_cutSyncs'
 #print axioms Journal.without_dirSyncs
 #print axioms Journal.without_fetchWaits
+#print axioms Journal.without_fair
+#print axioms Journal.something_happens

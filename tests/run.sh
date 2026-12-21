@@ -14,7 +14,7 @@ last=$(date +%s)
 mark() { now=$(date +%s); echo "  $((now - last)) s  $1"; last=$now; }
 
 # What the compiler written in Zepto does right and the older one in Go does not: that one gets no more fixes, so it skips these.
-newer=" int_times.zepto join_method.zepto lower_in.zepto errors/rows_temp.zepto "
+newer=" int_times.zepto join_method.zepto lower_in.zepto password_none.zepto errors/rows_temp.zepto "
 [ "$("$zepto" version 2> /dev/null)" = "Zepto 0.2.6" ] || newer=
 skip() { case "$newer" in *" $1 "*) echo "  skipped, only for the compiler in Zepto: $1" ;; *) return 1 ;; esac; }
 

@@ -938,8 +938,8 @@ fn service_builtin(c: Checker, e: CallX, name: str) -> Type? {
     }
     if name == "__fetch" {
         let resp = c.types.get("Response")
-        if not count(c, e, name, 5, 5, []) or resp == none { return ty_err }
-        for i, at in enumerate([ty_str, ty_str, ty_str, map_of(ty_str, ty_str), ty_float]) {
+        if not count(c, e, name, 6, 6, []) or resp == none { return ty_err }
+        for i, at in enumerate([ty_str, ty_str, ty_str, map_of(ty_str, ty_str), ty_float, ty_bool]) {
             c.check_to(a[i], at, "an argument of `fetch`")
         }
         c.call_flags[e.key] = "IC"

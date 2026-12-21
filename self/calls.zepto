@@ -505,7 +505,7 @@ fn builtin(c: Checker, e: CallX, name: str, want: Type?) -> Type {
         return res
     }
     if name in ["sha256", "today", "add_days", "days_between", "weekday", "unix_time", "hash_password", "check_password", "random_token", "now", "now_ms", "iso_time", "csv_rows", "csv_text", "quote_url"] {
-        let sig = {"hash_password": [ty_str], "check_password": [ty_str, ty_str], "iso_time": [ty_int], "csv_rows": [ty_str], "csv_text": [list_of(list_of(ty_str))], "quote_url": [ty_str], "sha256": [ty_str], "random_token": [ty_int], "add_days": [ty_str, ty_int], "days_between": [ty_str, ty_str], "weekday": [ty_str], "unix_time": [ty_str]}.get(name, [])
+        let sig = {"hash_password": [ty_str], "check_password": [ty_str, opt_of(ty_str)], "iso_time": [ty_int], "csv_rows": [ty_str], "csv_text": [list_of(list_of(ty_str))], "quote_url": [ty_str], "sha256": [ty_str], "random_token": [ty_int], "add_days": [ty_str, ty_int], "days_between": [ty_str, ty_str], "weekday": [ty_str], "unix_time": [ty_str]}.get(name, [])
         let res = {"check_password": ty_bool, "days_between": ty_int, "weekday": ty_int, "unix_time": ty_int, "now": ty_int, "now_ms": ty_int, "csv_rows": list_of(list_of(ty_str))}.get(name, ty_str)
         let e2 = e
         if name == "random_token" and len(a) == 0 {

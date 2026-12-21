@@ -1,0 +1,96 @@
+# Maps and sets where a faster table could show: sizes around the one that gets an index, removed entries, loops
+# that change the map and keep its size, nan and -0.0, keys of every kind, copies that go on by themselves.
+enum Color { Red, Green, Blue }
+
+fn fill(n: int, step: int) -> {int: int} {
+    let m: {int: int} = {}
+    for i in range(n) { m[i * step] = i }
+    return m
+}
+
+fn attempt(f: fn()) {
+    try { f() } catch e { print("error:", e) }
+}
+
+fn main() {
+    for n in [0, 1, 7, 8, 9, 15, 16, 17, 31, 33, 100] {
+        let m = fill(n, 1048576)
+        for i in range(0, n, 2) { m.pop(i * 1048576) }
+        for i in range(0, n, 3) { m[i * 1048576] = -i }
+        print(n, len(m), m, 1048576 in m, m.get(0, 7))
+    }
+
+    # a loop that removes and adds: the size is the same, the new entries come at the end
+    for n in [5, 8, 12, 17, 40] {
+        let m = fill(n, 1)
+        let seen: [int] = []
+        for k, v in m.items() {
+            seen.append(k)
+            if len(seen) > 100 { break }
+            if k % 3 == 0 {
+                m.pop(k)
+                m[k + 1000] = v
+            }
+        }
+        print(seen)
+    }
+    let m = fill(20, 1)
+    attempt(() => { for k in m { m[k + 100] = 1 } })
+    attempt(() => { for k in m { m.pop(k) } })
+    print(m)
+    attempt(() => { print(m[12345]) })
+    attempt(() => { m.pop(-5) })
+
+    # a queue and a stack
+    let q: {str: int} = {}
+    for i in range(3000) {
+        q[f"job {i}"] = i
+        if len(q) > 12 { q.pop(f"job {i - 12}") }
+    }
+    print(q)
+
+    let zero = 0.0
+    let nan = float("nan")
+    let f: {float: str} = {0.0: "zero", 1.5: "x"}
+    f[-zero] = "minus zero"
+    f[nan] = "a"
+    f[nan] = "b"
+    print(f, nan in f, f.get(nan, "none"), len(f), f == f.copy())
+    f.update(f)
+    print(f, len(f))
+    f.clear()
+    f[2.0] = "two"
+    print(f)
+
+    let pairs: {(int, str): int} = {}
+    for i in range(50) {
+        let k = (i % 7, "ab"[:i % 3])
+        pairs[k] = pairs.get(k, 0) + i
+    }
+    print(pairs, (3, "a") in pairs, (3, "x") in pairs)
+    attempt(() => { print(pairs[(9, "q")]) })
+    let colors: {Color: int} = {}
+    for c in [Red, Blue, Red, Green, Red] { colors[c] = colors.get(c, 0) + 1 }
+    print(colors, colors[Red])
+    let flags: {bool: int} = {true: 1}
+    flags[false] = 2
+    flags[true] += 5
+    print(flags, list(flags), sorted(flags.keys()), flags.values())
+
+    let words: {str: int} = {}
+    let text = "the cat and the dog and the bird: the end, the very end"
+    for w in text.split(" ") { words[w] = words.get(w, 0) + 1 }
+    for i in range(1, len(text)) { words[text[:i]] = words.get(text[:i], 0) + 1 }
+    print(words)
+
+    let a = {i * i % 101 for i in range(60)}
+    let b = {i * 3 for i in range(40)}
+    print(a | b, a & b, a - b, a ^ b, sep="\n")
+    let c = a.copy()
+    c.add(-1)
+    c.discard(0)
+    print(len(a), len(c), 0 in a, -1 in a, a == c, a == a.copy())
+    attempt(() => a.remove(102))
+    while len(c) > 3 { c.pop() }
+    print(c)
+}

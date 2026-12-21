@@ -250,7 +250,7 @@ func (g *ngen) exprData(e Expr) nval {
 	case *Index:
 		xt := prune(e.X.Type())
 		if xt.K == kTuple {
-			return g.load(g.expr(e.X).r, 8*e.I.(*IntLit).V.Int64(), t)
+			return g.own(e, e.borrowed, g.load(g.expr(e.X).r, 8*e.I.(*IntLit).V.Int64(), t))
 		}
 		a := g.operands(e.X, e.I)
 		lit, _ := e.I.(*IntLit)
@@ -264,9 +264,9 @@ func (g *ngen) exprData(e Expr) nval {
 			if lit == nil && !computedIndex(e.I) { // as gen.go's listAt: the error names the length also for a negative index
 				g.rt("listAtCheck", tyInt, a[1].r, g.listLen(a[0].r))
 			}
-			return g.elemLoad(a[0].r, g.listIndex(a[0].r, a[1], e.I), t)
+			return g.own(e, e.borrowed, g.elemLoad(a[0].r, g.listIndex(a[0].r, a[1], e.I), t))
 		case kMap:
-			return g.unword(g.rt("map_at", tyInt, a[0].r, g.word(a[1])), t)
+			return g.own(e, e.borrowed, g.unword(g.rt("map_at", tyInt, a[0].r, g.word(a[1])), t))
 		}
 		unsupported("an index on %s", xt)
 	case *Slice:
@@ -307,7 +307,7 @@ func (g *ngen) exprData(e Expr) nval {
 		case g.variants[e.code] != nil:
 			return nval{g.variant(g.variants[e.code]), t}
 		case e.tuple >= 0 && e.code == "":
-			return g.load(g.expr(e.X).r, int64(8*e.tuple), t)
+			return g.own(e, e.borrowed, g.load(g.expr(e.X).r, int64(8*e.tuple), t))
 		}
 		return g.field(e)
 	case *Match:
@@ -333,7 +333,7 @@ func (g *ngen) exprData(e Expr) nval {
 		}
 		return nval{m, t}
 	case *Unwrap:
-		return g.unwrap(g.expr(e.X))
+		return g.own(e, e.borrowed, g.unwrap(g.expr(e.X)))
 	case *Coalesce:
 		x := g.expr(e.X)
 		res := g.reg(t)
@@ -515,7 +515,7 @@ func (g *ngen) loopData(e Expr, pat *LetPat, body func()) {
 		mt := prune(m.t)
 		g.mapLoop(m.r, func(held, j native.Reg) {
 			g.assignPat(pat.Subs[0], g.mapKey(held, j, mt), true)
-			g.assignPat(pat.Subs[1], g.mapVal(held, j, mt), true)
+			g.assignPat(pat.Subs[1], g.ownElem(c.argv[0], 1, g.mapVal(held, j, mt)), true)
 		}, body)
 	case prune(e.Type()).K == kList:
 		l := hold(g.expr(e))
@@ -524,7 +524,11 @@ func (g *ngen) loopData(e Expr, pat *LetPat, body func()) {
 		g.enter(head)
 		g.brc(native.LT, i, g.listLen(l), 0, bodyB, after)
 		g.enter(bodyB)
-		g.assignPat(pat, g.elemLoad(l, i, prune(e.Type()).elem()), true)
+		elem := g.elemLoad(l, i, prune(e.Type()).elem())
+		if !pat.looks {
+			elem = g.ownElem(e, 0, elem)
+		}
+		g.assignPat(pat, elem, true)
 		run(inc)
 	case prune(e.Type()).K == kStr:
 		s := hold(g.expr(e))
@@ -607,6 +611,23 @@ func (g *ngen) place(e Expr) nplace {
 		g.mov(x, g.expr(e.X).r)
 		i := fieldIndex(st.Struct, e.Name)
 		ft := prune(st.Struct.Fields[i].t)
+		if s := tableOf(st); s != nil {
+			return nplace{func() nval { return g.load(x, int64(8*i), ft) }, func(v nval) {
+				g.rt("table_before", nil, g.tableAddr(s), x)
+				g.store(x, int64(8*i), v.r)
+				g.rt("table_after", nil, g.tableAddr(s), x)
+			}}
+		}
+		if rf := rowField(e); rf != nil { // row.parts[0].qty = 1 changes the row too
+			rs := tableOf(rf.X.Type())
+			row := g.reg(rf.X.Type())
+			g.mov(row, g.expr(rf.X).r)
+			return nplace{func() nval { return g.load(x, int64(8*i), ft) }, func(v nval) {
+				g.rt("table_before", nil, g.tableAddr(rs), row)
+				g.store(x, int64(8*i), v.r)
+				g.rt("table_after", nil, g.tableAddr(rs), row)
+			}}
+		}
 		return nplace{func() nval { return g.load(x, int64(8*i), ft) }, func(v nval) { g.store(x, int64(8*i), v.r) }}
 	case *Index:
 		xt := prune(e.X.Type())
@@ -616,6 +637,16 @@ func (g *ngen) place(e Expr) nplace {
 			g.mov(m, a[0].r)
 			g.mov(k, g.word(a[1]))
 			vt := prune(xt.Args[1])
+			if rf := rowField(e.X); rf != nil {
+				rs := tableOf(rf.X.Type())
+				row := g.reg(rf.X.Type())
+				g.mov(row, g.expr(rf.X).r)
+				return nplace{func() nval { return g.unword(g.rt("map_at", tyInt, m, k), vt) }, func(v nval) {
+					g.rt("table_before", nil, g.tableAddr(rs), row)
+					g.rt("map_set", nil, m, k, g.word(v))
+					g.rt("table_after", nil, g.tableAddr(rs), row)
+				}}
+			}
 			return nplace{func() nval { return g.unword(g.rt("map_at", tyInt, m, k), vt) }, func(v nval) { g.rt("map_set", nil, m, k, g.word(v)) }}
 		}
 		if xt.K != kList {
@@ -627,6 +658,16 @@ func (g *ngen) place(e Expr) nplace {
 		g.mov(idx, a[1].r)
 		et := xt.elem()
 		at := func() native.Reg { return g.listIndex(l, nval{idx, tyInt}, e.I) }
+		if rf := rowField(e.X); rf != nil {
+			rs := tableOf(rf.X.Type())
+			row := g.reg(rf.X.Type())
+			g.mov(row, g.expr(rf.X).r)
+			return nplace{func() nval { return g.elemLoad(l, at(), et) }, func(v nval) {
+				g.rt("table_before", nil, g.tableAddr(rs), row)
+				g.elemStore(l, at(), v, et)
+				g.rt("table_after", nil, g.tableAddr(rs), row)
+			}}
+		}
 		return nplace{func() nval { return g.elemLoad(l, at(), et) }, func(v nval) { g.elemStore(l, at(), v, et) }}
 	}
 	unsupported("assignment to %s", nativeWhat(e))
@@ -666,11 +707,31 @@ func (g *ngen) assignPlace(s *AssignStmt) {
 		}
 	}
 	if s.Op == "+" && prune(r.t).K == kList {
-		g.rt("list_extend", nil, pl.get().r, g.expr(s.bin.R).r)
+		rhs := g.expr(s.bin.R).r
+		if rf := rowField(target); rf != nil {
+			rs := tableOf(rf.X.Type())
+			row := g.reg(rf.X.Type())
+			g.mov(row, g.expr(rf.X).r)
+			g.rt("table_before", nil, g.tableAddr(rs), row)
+			g.rt("list_extend", nil, pl.get().r, rhs)
+			g.rt("table_after", nil, g.tableAddr(rs), row)
+			return
+		}
+		g.rt("list_extend", nil, pl.get().r, rhs)
 		return
 	}
 	if s.Op == "|" && prune(r.t).K == kSet {
-		g.rt("map_update", nil, pl.get().r, g.expr(s.bin.R).r)
+		rhs := g.expr(s.bin.R).r
+		if rf := rowField(target); rf != nil {
+			rs := tableOf(rf.X.Type())
+			row := g.reg(rf.X.Type())
+			g.mov(row, g.expr(rf.X).r)
+			g.rt("table_before", nil, g.tableAddr(rs), row)
+			g.rt("map_update", nil, pl.get().r, rhs)
+			g.rt("table_after", nil, g.tableAddr(rs), row)
+			return
+		}
+		g.rt("map_update", nil, pl.get().r, rhs)
 		return
 	}
 	if ot := prune(target.Type()); ot.K == kOpt { // the value inside, and an optional again

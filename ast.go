@@ -133,21 +133,24 @@ type (
 	}
 	Call struct {
 		node
-		Fn        Expr
-		Args      []Expr
-		Named     []*NamedArg
-		argv      []Expr // what is evaluated, in order, after checking
-		emit      func(g *gen, a []string) string
-		rng       bool    // builtin range(): loops turn it into a counting loop
-		enum      bool    // builtin enumerate()
-		items     bool    // map.items()
-		Impure    bool    // may change something other operands read
-		Changes   bool    // may change something that other requests see
-		method    *FnDecl // the method of the program that is called
-		sortsList bool    // xs.sort(...) or sorted(xs, ...)
-		isLen     bool
-		freshList bool // the result is a new list
-		top       Expr // sorting: only so many elements are needed
+		Fn         Expr
+		Args       []Expr
+		Named      []*NamedArg
+		argv       []Expr // what is evaluated, in order, after checking
+		emit       func(g *gen, a []string) string
+		rowEmit    func(g *gen, a []string) string // inner emit before inRow wrapped it
+		rowField   *Field                          // inRow: the row field accessed/mutated by this call
+		rowChanges bool                            // inRow: whether the call changes the row
+		rng        bool                            // builtin range(): loops turn it into a counting loop
+		enum       bool                            // builtin enumerate()
+		items      bool                            // map.items()
+		Impure     bool                            // may change something other operands read
+		Changes    bool                            // may change something that other requests see
+		method     *FnDecl                         // the method of the program that is called
+		sortsList  bool                            // xs.sort(...) or sorted(xs, ...)
+		isLen      bool
+		freshList  bool // the result is a new list
+		top        Expr // sorting: only so many elements are needed
 	}
 	Lambda struct {
 		node

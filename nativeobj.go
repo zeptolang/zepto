@@ -12,10 +12,12 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+	"regexp/syntax"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/zeptolang/zepto/native"
 )
@@ -478,6 +480,9 @@ func (g *ngen) partialCall(e *Call, f *Field) nval {
 		return nval{res, tyBool}
 	case "apply":
 		to := prune(e.argv[1].Type()).Struct
+		if to.Table {
+			g.rt("table_before", nil, g.tableAddr(to), a[1].r)
+		}
 		for i, fd := range s.Fields {
 			j := fieldIndex(to, fd.Name)
 			at, bt := prune(fd.t), prune(to.Fields[j].t)
@@ -492,6 +497,9 @@ func (g *ngen) partialCall(e *Call, f *Field) nval {
 			}
 			g.jmp(next)
 			g.enter(next)
+		}
+		if to.Table {
+			g.rt("table_after", nil, g.tableAddr(to), a[1].r)
 		}
 		return nval{native.NoReg, tyVoid}
 	}
@@ -511,9 +519,9 @@ func (g *ngen) field(e *Field) nval {
 	i := fieldIndex(st.Struct, e.Name)
 	v := g.load(g.expr(e.X).r, int64(8*i), prune(st.Struct.Fields[i].t))
 	if e.Unwrap {
-		return g.unwrap(v)
+		v = g.unwrap(v)
 	}
-	return v
+	return g.own(e, e.borrowed, v)
 }
 
 // --- type descriptions of structs, enums, maps and sets ---
@@ -676,7 +684,7 @@ func (g *ngen) rules(te TypeExpr, t *Type, x nval, fail func(m native.Reg)) {
 		case t.K == kStr:
 			check(g.rt("rule_size", tyInt, g.rt("rt_runecount", tyInt, x.r), bound(te.Min, "0"), bound(te.Max, "-1"), g.str("character")))
 			if te.Pattern != "" {
-				unsupported("the pattern of a rule (regular expressions)")
+				check(g.rt("rule_pattern", tyInt, x.r, g.str(regexProgram(te.Pattern)), g.str("must match "+te.Pattern)))
 			}
 		case t.K == kInt || t.K == kFloat:
 			lo, hi := []native.Reg{g.konst(0), g.konst(0)}, []native.Reg{g.konst(0), g.konst(0)}
@@ -1434,4 +1442,742 @@ func (g *ngen) htmlStr(e *FStr) nval {
 		}
 	}
 	return nval{g.concat(out), tyHtml}
+}
+
+// --- regex programs for rule_pattern (native/rt/regex.c) ---
+
+// regexProgram translates the pattern of a rule, which the checker has accepted, into the program
+// that rule_pattern runs: the bytes of a string constant, in the format described in native/rt/regex.c.
+func regexProgram(pattern string) string {
+	re, err := syntax.Parse(pattern, syntax.Perl)
+	if err != nil {
+		panic(err)
+	}
+	prog, err := syntax.Compile(re.Simplify())
+	if err != nil {
+		panic(err)
+	}
+	const (
+		opFail = iota
+		opMatch
+		opChar
+		opSet
+		opAlt
+		opLook
+	)
+	skip := func(i uint32) uint32 {
+		for prog.Inst[i].Op == syntax.InstNop || prog.Inst[i].Op == syntax.InstCapture {
+			i = prog.Inst[i].Out
+		}
+		return i
+	}
+	order := []uint32{skip(uint32(prog.Start))}
+	number := map[uint32]uint32{order[0]: 0}
+	to := func(i uint32) uint32 {
+		i = skip(i)
+		n, ok := number[i]
+		if !ok {
+			n = uint32(len(order))
+			number[i] = n
+			order = append(order, i)
+		}
+		return n
+	}
+	var code, sets []uint32
+	type use struct{ code, set int }
+	var uses []use
+	known := map[string]int{}
+	looks := uint32(0)
+	for k := 0; k < len(order); k++ {
+		in := prog.Inst[order[k]]
+		switch in.Op {
+		case syntax.InstFail:
+			code = append(code, opFail, 0)
+		case syntax.InstMatch:
+			code = append(code, opMatch, 0)
+		case syntax.InstAlt, syntax.InstAltMatch:
+			code = append(code, opAlt|to(in.Arg)<<3, to(in.Out))
+		case syntax.InstEmptyWidth:
+			looks = 1
+			code = append(code, opLook|in.Arg<<3, to(in.Out))
+		default:
+			rs := in.Rune
+			if len(rs) == 1 {
+				r := rs[0]
+				rs = []rune{r, r}
+				if syntax.Flags(in.Arg)&syntax.FoldCase != 0 {
+					for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+						rs = append(rs, f, f)
+					}
+				}
+			}
+			if len(rs) == 2 && rs[0] == rs[1] {
+				code = append(code, opChar|uint32(rs[0])<<3, to(in.Out))
+				continue
+			}
+			set := runeSet(rs)
+			key := fmt.Sprint(set)
+			at, ok := known[key]
+			if !ok {
+				at = len(sets)
+				known[key] = at
+				sets = append(sets, set...)
+			}
+			uses = append(uses, use{len(code), at})
+			code = append(code, opSet, to(in.Out))
+		}
+	}
+	for _, u := range uses {
+		code[u.code] |= uint32(3+len(code)+u.set) << 3
+	}
+	var b []byte
+	for _, w := range slices.Concat([]uint32{uint32(len(order)), 0, looks}, code, sets) {
+		b = binary.LittleEndian.AppendUint32(b, w)
+	}
+	return string(b)
+}
+
+func runeSet(rs []rune) []uint32 {
+	var pairs [][2]rune
+	for i := 0; i < len(rs); i += 2 {
+		pairs = append(pairs, [2]rune{rs[i], rs[i+1]})
+	}
+	slices.SortFunc(pairs, func(a, b [2]rune) int { return int(a[0] - b[0]) })
+	set := make([]uint32, 5)
+	for _, p := range pairs {
+		for r := p[0]; r <= p[1] && r < 0x80; r++ {
+			set[r/32] |= 1 << (r % 32)
+		}
+		if p[1] >= 0x80 {
+			set = append(set, uint32(max(p[0], 0x80)), uint32(p[1]))
+			set[4]++
+		}
+	}
+	return set
+}
+
+// --- tables, schema and migrates (native/rt/table.h) ---
+
+// reachableFns returns the top-level functions reachable from main, globals, routes, everys, migrates,
+// methods and struct defaults (ignoring test blocks, which nativeCompile drops).
+func reachableFns(p *Program) map[*FnDecl]bool {
+	reach := map[*FnDecl]bool{}
+	var queue []*FnDecl
+	add := func(f *FnDecl) {
+		if f != nil && !reach[f] {
+			reach[f] = true
+			queue = append(queue, f)
+		}
+	}
+	scan := func(v any) {
+		nvisit(v, func(n any) bool {
+			if id, ok := n.(*Ident); ok && id.Sym != nil && id.Sym.fn != nil {
+				add(id.Sym.fn)
+			}
+			return true
+		})
+	}
+	for _, f := range p.Fns {
+		if f.Name == "main" {
+			add(f)
+		}
+	}
+	for _, l := range p.Lets {
+		scan(l.X)
+	}
+	for _, r := range p.Routes {
+		scan(r.Body)
+		for _, q := range r.Params {
+			if q.Def != nil {
+				scan(q.Def)
+			}
+			add(q.callFn)
+		}
+	}
+	for _, d := range p.Everys {
+		scan(d.X)
+		scan(d.Body)
+	}
+	for _, m := range p.Migrates {
+		scan(m.Body)
+	}
+	for _, s := range p.Structs {
+		for _, f := range s.Fields {
+			if f.Def != nil {
+				scan(f.Def)
+			}
+		}
+		for _, m := range s.Methods {
+			scan(m.Body)
+		}
+	}
+	for _, e := range p.Enums {
+		for _, m := range e.Methods {
+			scan(m.Body)
+		}
+	}
+	for len(queue) > 0 {
+		f := queue[0]
+		queue = queue[1:]
+		scan(f.Body)
+	}
+	return reach
+}
+
+func usesTestBuiltin(body any) bool {
+	found := false
+	nvisit(body, func(n any) bool {
+		if c, ok := n.(*Call); ok {
+			if id, ok := c.Fn.(*Ident); ok && id.Sym == nil && (id.Name == "call" || id.Name == "fake_fetch") {
+				found = true
+			}
+		}
+		return !found
+	})
+	return found
+}
+
+// copyable reports whether a value of type t can hold mutable data (lists, maps, sets, non-table structs,
+// or tuples/optionals/enums containing them).
+func copyable(t *Type) bool {
+	var check func(t *Type, seen map[any]bool) bool
+	check = func(t *Type, seen map[any]bool) bool {
+		if t = prune(t); t == nil {
+			return false
+		}
+		switch t.K {
+		case kList, kMap, kSet:
+			return true
+		case kStruct:
+			return !t.Struct.Table
+		case kOpt, kTuple:
+			return slices.ContainsFunc(t.Args, func(a *Type) bool { return check(a, seen) })
+		case kEnum:
+			if seen[t.Enum] {
+				return false
+			}
+			seen[t.Enum] = true
+			for _, v := range t.Enum.Variants {
+				for _, f := range v.Fields {
+					if check(f.t, seen) {
+						return true
+					}
+				}
+			}
+		}
+		return false
+	}
+	return check(t, map[any]bool{})
+}
+
+// own copies a mutable value read out of a table row, unless it is borrowed in place (gen.own).
+func (g *ngen) own(e Expr, borrowed bool, v nval) nval {
+	if !borrowed && rowField(e) != nil && copyable(v.t) {
+		return g.unword(g.rt("value_copy", tyInt, g.desc(v.t), g.word(v)), v.t)
+	}
+	return v
+}
+
+// ownElem is own for an element that a loop takes out of a list or map of a row (gen.ownElem).
+func (g *ngen) ownElem(of Expr, arg int, v nval) nval {
+	if rowField(of) != nil {
+		et := prune(of.Type()).Args[arg]
+		if copyable(et) {
+			return g.unword(g.rt("value_copy", tyInt, g.desc(et), g.word(v)), v.t)
+		}
+	}
+	return v
+}
+
+func (g *ngen) tableByName(name string) *StructDecl {
+	for _, s := range g.prog.Structs {
+		if s.Table && s.Name == name {
+			return s
+		}
+	}
+	return nil
+}
+
+// tableIdent returns the table when e is an *Ident referring to a table as a list (check.go:2232).
+func (g *ngen) tableIdent(e Expr) *StructDecl {
+	if id, ok := e.(*Ident); ok && id.Sym == nil && id.code == "T_"+id.Name+".list()" {
+		return g.tableByName(id.Name)
+	}
+	return nil
+}
+
+func (g *ngen) reserveTables() {
+	for _, s := range g.prog.Structs {
+		if s.Table {
+			// TableDecl is 9 words = 72 bytes; word 0 (table) is zero in file and filled by tables_init.
+			g.tableSyms[s] = g.m.AddData(make([]byte, 72))
+		}
+	}
+}
+
+func (g *ngen) tableAddr(s *StructDecl) native.Reg {
+	i := native.NewIns(native.OpAddr)
+	i.Dst, i.Sym = g.f.NewReg(native.I), g.tableSyms[s]
+	g.emit(i)
+	return i.Dst
+}
+
+// tableCall lowers T.add(...), T.get(id), T.find(...), T.all(...), T.count(...).
+func (g *ngen) tableCall(e *Call, f *Field, s *StructDecl) nval {
+	t := prune(e.Type())
+	a := g.operands(e.argv...)
+	td := g.tableAddr(s)
+	switch f.Name {
+	case "add":
+		ncols := len(s.Fields)
+		at := int64(g.f.FrameWords)
+		g.f.FrameWords += ncols
+		fr := native.NewIns(native.OpFrame)
+		fr.Dst, fr.Imm = g.f.NewReg(native.I), at
+		g.emit(fr)
+		g.store(fr.Dst, 0, g.konst(0)) // id filled by table_add
+		for i, v := range a {
+			g.store(fr.Dst, int64(8*(i+1)), g.word(v))
+		}
+		return nval{g.rt("table_add", t, td, fr.Dst), t}
+	case "get":
+		return nval{g.rt("table_get", t, td, a[0].r), t}
+	case "find", "all", "count":
+		n := len(e.Named)
+		var conds native.Reg
+		if n == 0 {
+			conds = g.konst(0)
+		} else {
+			at := int64(g.f.FrameWords)
+			g.f.FrameWords += 2 * n
+			fr := native.NewIns(native.OpFrame)
+			fr.Dst, fr.Imm = g.f.NewReg(native.I), at
+			g.emit(fr)
+			for k, named := range e.Named {
+				col := int64(fieldIndex(s, named.Name))
+				g.store(fr.Dst, int64(16*k), g.konst(col))
+				g.store(fr.Dst, int64(16*k+8), g.word(a[k]))
+			}
+			conds = fr.Dst
+		}
+		return nval{g.rt("table_"+f.Name, t, td, g.konst(int64(n)), conds), t}
+	}
+	unsupported("table `%s.%s`", s.Name, f.Name)
+	panic("unreachable")
+}
+
+// inRowCall lowers a method called on a part of a table row (builtins.go's Call.inRow).
+func (g *ngen) inRowCall(e *Call) nval {
+	t := prune(e.Type())
+	a := g.operands(e.argv...)
+	var rs *StructDecl
+	var row native.Reg
+	if e.rowChanges {
+		rs = tableOf(e.rowField.X.Type())
+		row = g.reg(e.rowField.X.Type())
+		g.mov(row, g.expr(e.rowField.X).r)
+		g.rt("table_before", nil, g.tableAddr(rs), row)
+	}
+	var res nval
+	if e.method != nil {
+		regs := make([]native.Reg, len(a))
+		for i := range a {
+			regs[i] = a[i].r
+		}
+		res = nval{g.call(g.fnames[e.method], e.method.t.Ret, regs...), t}
+	} else {
+		f := e.Fn.(*Field)
+		res = g.templateWith(e, e.rowEmit, a, f.Name)
+	}
+	if t.K != kVoid && t.K != kErr && t.K != kNever && res.r != native.NoReg {
+		needCopy := copyable(t)
+		if e.method == nil && (t.K == kList || t.K == kMap || t.K == kSet) && !copyable(t.Args[len(t.Args)-1]) {
+			needCopy = false
+		}
+		if needCopy {
+			res = g.unword(g.rt("value_copy", tyInt, g.desc(t), g.word(res)), t)
+		}
+		if e.rowChanges && g.isVar[res.r] {
+			tmp := g.reg(t)
+			g.mov(tmp, res.r)
+			res.r = tmp
+		}
+	}
+	if e.rowChanges {
+		g.rt("table_after", nil, g.tableAddr(rs), row)
+	}
+	return res
+}
+
+func (g *ngen) declaredAt(p Pos) string {
+	return g.prog.Files[p.File].Name + ":" + strconv.Itoa(p.Line)
+}
+
+// schemaType writes a type the way tables.jsonl records it (schema.go's schemaType),
+// collecting every named struct/enum definition into g.schemaTypes.
+func (g *ngen) schemaType(t *Type) string {
+	t = prune(t)
+	list := func(ts []*Type) string {
+		var s []string
+		for _, a := range ts {
+			s = append(s, g.schemaType(a))
+		}
+		return strings.Join(s, ", ")
+	}
+	define := func(name string, def func() string) string {
+		if !g.schemaSeen[name] {
+			g.schemaSeen[name] = true
+			g.schemaTypes = append(g.schemaTypes, schemaTypeDef{name, def()})
+		}
+		return name
+	}
+	fields := func(fs []*Param) string {
+		var s []string
+		for _, f := range fs {
+			x := g.schemaType(f.t)
+			if f.Name != "" {
+				x = f.Name + ": " + x
+			}
+			if f.Def != nil {
+				x += " ="
+			}
+			s = append(s, x)
+		}
+		return strings.Join(s, ", ")
+	}
+	switch t.K {
+	case kList:
+		return "[" + g.schemaType(t.Args[0]) + "]"
+	case kSet:
+		return "{" + g.schemaType(t.Args[0]) + "}"
+	case kMap:
+		return "{" + g.schemaType(t.Args[0]) + ": " + g.schemaType(t.Args[1]) + "}"
+	case kTuple:
+		return "(" + list(t.Args) + ")"
+	case kOpt:
+		return g.schemaType(t.Args[0]) + "?"
+	case kStruct:
+		return define(t.Struct.Name, func() string { return "struct{" + fields(t.Struct.Fields) + "}" })
+	case kEnum:
+		return define(t.Enum.Name, func() string {
+			if t.Enum.Builtin {
+				return "json"
+			}
+			var vs []string
+			for _, v := range t.Enum.Variants {
+				if len(v.Fields) > 0 {
+					vs = append(vs, v.Name+"("+fields(v.Fields)+")")
+				} else {
+					vs = append(vs, v.Name)
+				}
+			}
+			return "enum{" + strings.Join(vs, ", ") + "}"
+		})
+	}
+	return t.String()
+}
+
+func (g *ngen) schemaColsData(s *StructDecl, fs []*Param, isTable bool) string {
+	if len(fs) == 0 {
+		return ""
+	}
+	const (
+		colDefault = 1
+		colUnique  = 2
+		colIndex   = 4
+		colCascade = 8
+	)
+	b := make([]byte, 56*len(fs))
+	sym := g.m.AddData(b)
+	base := g.m.DataSym[sym]
+	rel := func(off int, to string) {
+		g.m.DataRel = append(g.m.DataRel, native.DataRel{Off: off, Sym: to})
+	}
+	for i, f := range fs {
+		off := base + 56*i
+		rel(off+0, g.strSym(f.Name))
+		rel(off+8, g.strSym(g.schemaType(f.t)))
+		if isTable && f.Was != "" {
+			rel(off+16, g.strSym(f.Was))
+		}
+		rel(off+24, g.strSym(g.declaredAt(f.Pos)))
+		var flags uint64
+		if f.Def != nil {
+			flags |= colDefault
+		}
+		if isTable {
+			if f.Unique {
+				flags |= colUnique
+			}
+			if indexable(f.t) {
+				flags |= colIndex
+			}
+			if f.Cascade {
+				flags |= colCascade
+			}
+			if f.Ref != "" {
+				rel(off+40, g.tableSyms[g.tableByName(f.Ref)])
+			}
+			if f.TE != nil && g.tg.hasRule(f.TE) {
+				rel(off+48, g.checkFn(s, f))
+			}
+		}
+		binary.LittleEndian.PutUint64(g.m.Data[off+32:], flags)
+	}
+	return sym
+}
+
+func (g *ngen) strArrayData(xs []string) string {
+	if len(xs) == 0 {
+		return ""
+	}
+	sym := g.m.AddData(make([]byte, 8*len(xs)))
+	base := g.m.DataSym[sym]
+	for i, s := range xs {
+		g.m.DataRel = append(g.m.DataRel, native.DataRel{Off: base + 8*i, Sym: g.strSym(s)})
+	}
+	return sym
+}
+
+// migrateTouches mirrors schema.go's migrateTouches, returning unquoted strings.
+func (g *ngen) migrateTouches(m *MigrateDecl) (names, changes []string) {
+	isTable := func(name string) bool { return g.tableByName(name) != nil }
+	add := func(to *[]string, s string) {
+		if !slices.Contains(*to, s) {
+			*to = append(*to, s)
+		}
+	}
+	column := func(e Expr) {
+		if f := rowField(e); f != nil {
+			add(&changes, tableOf(f.X.Type()).Name+"."+f.Name)
+		}
+	}
+	seen := map[*FnDecl]bool{}
+	var look func(body any)
+	look = func(body any) {
+		visit(body, func(n any) bool {
+			switch n := n.(type) {
+			case *Ident:
+				if n.Sym == nil && isTable(n.Name) {
+					add(&names, n.Name)
+				}
+			case *Call:
+				if f, ok := n.Fn.(*Field); ok {
+					if id, _ := f.X.(*Ident); id != nil && id.Sym == nil && isTable(id.Name) {
+						if f.Name == "add" {
+							add(&changes, "+"+id.Name)
+						}
+					} else if f.X.Type() != nil && tableOf(f.X.Type()) != nil && n.method == nil && n.Changes {
+						add(&changes, tableOf(f.X.Type()).Name+".*") // row.delete()
+					} else if n.Changes {
+						column(f.X) // row.tags.append(x)
+					}
+					for _, a := range n.Args {
+						if f.Name == "apply" && a.Type() != nil && tableOf(a.Type()) != nil {
+							add(&changes, tableOf(a.Type()).Name+".*")
+						}
+					}
+				}
+				if fn := callee(n); fn != nil && !seen[fn] {
+					seen[fn] = true
+					look(fn.Body)
+				}
+			case *AssignStmt:
+				for _, t := range n.Targets {
+					column(t)
+				}
+			}
+			return true
+		})
+	}
+	look(m.Body)
+	return names, changes
+}
+
+// tables emits ProgramDecl and all TableDecl, MigrateDecl, DropDecl, TypeDecl structs (table.h).
+func (g *ngen) tables() string {
+	p := g.prog
+	rel := func(off int, to string) {
+		g.m.DataRel = append(g.m.DataRel, native.DataRel{Off: off, Sym: to})
+	}
+	var tableDecls []string
+	for _, s := range p.Structs {
+		if !s.Table {
+			continue
+		}
+		tdSym := g.tableSyms[s]
+		tdOff := g.m.DataSym[tdSym]
+		colsSym := g.schemaColsData(s, s.Fields, true)
+		var setsSym string
+		if len(s.Uniques) > 0 {
+			var words []uint64
+			for _, u := range s.Uniques {
+				words = append(words, uint64(len(u.Cols)))
+				for _, c := range u.Cols {
+					words = append(words, uint64(fieldIndex(s, c.Name)))
+				}
+			}
+			sb := make([]byte, 8*len(words))
+			for i, w := range words {
+				binary.LittleEndian.PutUint64(sb[8*i:], w)
+			}
+			setsSym = g.m.AddData(sb)
+		}
+		rel(tdOff+8, g.strSym(s.Name))
+		if s.Was != "" {
+			rel(tdOff+16, g.strSym(s.Was))
+		}
+		rel(tdOff+24, g.strSym(g.declaredAt(s.Pos)))
+		rel(tdOff+32, g.descSym(s.t))
+		binary.LittleEndian.PutUint64(g.m.Data[tdOff+40:], uint64(len(s.Fields)))
+		if colsSym != "" {
+			rel(tdOff+48, colsSym)
+		}
+		binary.LittleEndian.PutUint64(g.m.Data[tdOff+56:], uint64(len(s.Uniques)))
+		if setsSym != "" {
+			rel(tdOff+64, setsSym)
+		}
+		tableDecls = append(tableDecls, tdSym)
+	}
+	var migDecls []string
+	for i, m := range p.Migrates {
+		fnName := fmt.Sprintf("migrate_%d", i)
+		g.function(fnName, m.fn)
+		var sets []string
+		visit(m.Body, func(n any) bool {
+			if a, ok := n.(*AssignStmt); ok {
+				for _, t := range a.Targets {
+					f, _ := t.(*Field)
+					if f == nil {
+						continue
+					}
+					col := ""
+					if id, _ := f.X.(*Ident); m.Row != nil && id != nil && id.Sym == m.Row.sym {
+						col = f.Name
+					} else if m.Row == nil && f.X.Type() != nil && tableOf(f.X.Type()) != nil {
+						col = tableOf(f.X.Type()).Name + "." + f.Name
+					}
+					if col != "" && !slices.Contains(sets, col) {
+						sets = append(sets, col)
+					}
+				}
+			}
+			return true
+		})
+		names, changes := g.migrateTouches(m)
+		var oldDescSym, oldColsSym string
+		var nOldCols int
+		if m.Old != nil {
+			os := prune(m.Old.t).Struct
+			oldDescSym = g.descSym(m.Old.t)
+			oldColsSym = g.schemaColsData(os, os.Fields, false)
+			nOldCols = len(os.Fields)
+		}
+		setsSym := g.strArrayData(sets)
+		namesSym := g.strArrayData(names)
+		changesSym := g.strArrayData(changes)
+		// MigrateDecl: 14 words = 112 bytes
+		mSym := g.m.AddData(make([]byte, 112))
+		mo := g.m.DataSym[mSym]
+		rel(mo+0, g.strSym(m.Name))
+		if m.Row != nil {
+			rel(mo+8, g.tableSyms[m.table])
+		}
+		if oldDescSym != "" {
+			rel(mo+16, oldDescSym)
+		}
+		if oldColsSym != "" {
+			rel(mo+24, oldColsSym)
+		}
+		binary.LittleEndian.PutUint64(g.m.Data[mo+32:], uint64(nOldCols))
+		rel(mo+40, g.strSym(m.hash))
+		rel(mo+48, g.strSym(g.declaredAt(m.Pos)))
+		binary.LittleEndian.PutUint64(g.m.Data[mo+56:], uint64(len(sets)))
+		binary.LittleEndian.PutUint64(g.m.Data[mo+64:], uint64(len(names)))
+		binary.LittleEndian.PutUint64(g.m.Data[mo+72:], uint64(len(changes)))
+		if setsSym != "" {
+			rel(mo+80, setsSym)
+		}
+		if namesSym != "" {
+			rel(mo+88, namesSym)
+		}
+		if changesSym != "" {
+			rel(mo+96, changesSym)
+		}
+		rel(mo+104, fnName)
+		migDecls = append(migDecls, mSym)
+	}
+	var tablesArrSym, migsArrSym, dropsSym, typesSym string
+	if len(tableDecls) > 0 {
+		tablesArrSym = g.m.AddData(make([]byte, 8*len(tableDecls)))
+		base := g.m.DataSym[tablesArrSym]
+		for i, s := range tableDecls {
+			rel(base+8*i, s)
+		}
+	}
+	if len(migDecls) > 0 {
+		migsArrSym = g.m.AddData(make([]byte, 8*len(migDecls)))
+		base := g.m.DataSym[migsArrSym]
+		for i, s := range migDecls {
+			rel(base+8*i, s)
+		}
+	}
+	if len(p.Drops) > 0 {
+		dropsSym = g.m.AddData(make([]byte, 24*len(p.Drops)))
+		base := g.m.DataSym[dropsSym]
+		for i, d := range p.Drops {
+			off := base + 24*i
+			rel(off+0, g.strSym(d.Table))
+			if d.Col != "" {
+				rel(off+8, g.strSym(d.Col))
+			}
+			rel(off+16, g.strSym(g.declaredAt(d.Pos)))
+		}
+	}
+	if len(g.schemaTypes) > 0 {
+		typesSym = g.m.AddData(make([]byte, 16*len(g.schemaTypes)))
+		base := g.m.DataSym[typesSym]
+		for i, td := range g.schemaTypes {
+			off := base + 16*i
+			rel(off+0, g.strSym(td.name))
+			rel(off+8, g.strSym(td.text))
+		}
+	}
+	serves := false
+	look := func(f *FnDecl) {
+		visit(f.Body, func(n any) bool {
+			if c, ok := n.(*Call); ok {
+				id, _ := c.Fn.(*Ident)
+				serves = serves || id != nil && id.Name == "serve" && id.Sym == nil
+			}
+			return true
+		})
+	}
+	for _, f := range p.Fns {
+		look(f)
+	}
+	visitMethods(p, look)
+	// ProgramDecl: 9 words = 72 bytes
+	pSym := g.m.AddData(make([]byte, 72))
+	po := g.m.DataSym[pSym]
+	binary.LittleEndian.PutUint64(g.m.Data[po+0:], uint64(len(tableDecls)))
+	binary.LittleEndian.PutUint64(g.m.Data[po+8:], uint64(len(migDecls)))
+	binary.LittleEndian.PutUint64(g.m.Data[po+16:], uint64(len(p.Drops)))
+	binary.LittleEndian.PutUint64(g.m.Data[po+24:], uint64(len(g.schemaTypes)))
+	if tablesArrSym != "" {
+		rel(po+32, tablesArrSym)
+	}
+	if migsArrSym != "" {
+		rel(po+40, migsArrSym)
+	}
+	if dropsSym != "" {
+		rel(po+48, dropsSym)
+	}
+	if typesSym != "" {
+		rel(po+56, typesSym)
+	}
+	if serves && p.tables() {
+		binary.LittleEndian.PutUint64(g.m.Data[po+64:], 1)
+	}
+	return pSym
 }

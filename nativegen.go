@@ -228,24 +228,24 @@ type ngen struct {
 	jsonParse bool              // the program calls parse_json: descriptions of structs name the defaults of fields
 	deep      map[string]string // the functions of deepRules, by type string
 	later     []func()          // functions to write after those of the program
+	// tables and schema (native/rt/table.h)
+	tableSyms   map[*StructDecl]string // TableDecl data symbols
+	schemaSeen  map[string]bool        // named types already recorded in schemaTypes
+	schemaTypes []schemaTypeDef        // TypeDecl entries for ProgramDecl
 	// the place that runtime errors report, as gen.go's g.at sets it; none in prelude functions
 	pos   Pos
 	quiet bool
 }
 
+type schemaTypeDef struct{ name, text string }
+
 func nativeLower(p *Program) *native.Module {
-	g := &ngen{prog: p, m: &native.Module{Main: "f_main", Init: "init_globals"}, globals: map[*Sym]int64{}, has: map[*Sym]int64{}, fnames: map[*FnDecl]string{}, strs: map[string]string{}, variants: map[string]*Variant{}, deep: map[string]string{}}
+	g := &ngen{prog: p, m: &native.Module{Main: "f_main", Init: "init_globals"}, globals: map[*Sym]int64{}, has: map[*Sym]int64{}, fnames: map[*FnDecl]string{}, strs: map[string]string{}, variants: map[string]*Variant{}, deep: map[string]string{}, tableSyms: map[*StructDecl]string{}, schemaSeen: map[string]bool{}}
 	g.tg = &gen{prog: p, tuples: map[int]bool{}, helper: map[string]bool{}, imported: map[string]string{}}
-	if p.usesTables || len(p.Migrates) > 0 || len(p.Drops) > 0 || p.tables() {
-		unsupported("tables")
-	}
 	if len(p.Imports) > 0 {
 		unsupported("`import go`")
 	}
 	for _, s := range p.Structs {
-		if s.Table {
-			unsupported("table %s", s.Name)
-		}
 		for _, m := range s.Methods {
 			g.fnames[m] = methodGo(m)
 		}
@@ -285,7 +285,11 @@ func nativeLower(p *Program) *native.Module {
 	if !hasMain {
 		unsupported("a program without `fn main()`")
 	}
-	g.jsonParse = callsBuiltin(p, "parse_json") || len(p.Routes) > 0
+	g.jsonParse = callsBuiltin(p, "parse_json") || len(p.Routes) > 0 || p.tables() || len(p.Migrates) > 0
+	hasSchema := p.tables() || len(p.Migrates) > 0 || len(p.Drops) > 0
+	if hasSchema {
+		g.reserveTables()
+	}
 	g.captured = map[*Sym]bool{}
 	for _, l := range p.Lets {
 		for s := range g.capturedIn(l.X) {
@@ -297,6 +301,12 @@ func nativeLower(p *Program) *native.Module {
 	}
 	g.start("init_globals", nil, tyVoid)
 	g.f.Where = "initGlobals"
+	if hasSchema {
+		ip := native.NewIns(native.OpAddr)
+		ip.Dst, ip.Sym = g.f.NewReg(native.I), "program_tables"
+		g.emit(ip)
+		g.rt("tables_init", nil, ip.Dst)
+	}
 	for _, l := range p.Lets {
 		g.at(l.pos)
 		g.assignPat(l.Pat, g.expr(l.X), true)
@@ -308,7 +318,11 @@ func nativeLower(p *Program) *native.Module {
 	}
 	g.at(Pos{})
 	g.finish()
+	reach := reachableFns(p)
 	for _, f := range p.Fns {
+		if !reach[f] && usesTestBuiltin(f.Body) { // e.g. helpers in tests.zepto that only tests call
+			continue
+		}
 		g.function(g.fnames[f], f)
 	}
 	for _, s := range p.Structs {
@@ -325,6 +339,10 @@ func nativeLower(p *Program) *native.Module {
 	g.m.DataSym["routes"] = g.m.DataSym[routes] // what serve() passes to web_serve
 	everys := g.everys()
 	g.m.DataSym["everys"] = g.m.DataSym[everys]
+	if hasSchema {
+		pt := g.tables()
+		g.m.DataSym["program_tables"] = g.m.DataSym[pt]
+	}
 	for len(g.later) > 0 {
 		f := g.later[0]
 		g.later = g.later[1:]
@@ -708,6 +726,10 @@ func (g *ngen) leaveTries(depth int) {
 }
 
 func (g *ngen) try(s *TryStmt) {
+	var savedChanging native.Reg
+	if g.prog.tables() {
+		savedChanging = g.rt("tables_changing", tyInt)
+	}
 	at := int64(g.f.FrameWords)
 	g.f.FrameWords += tryFrameWords
 	i := native.NewIns(native.OpFrame)
@@ -725,6 +747,9 @@ func (g *ngen) try(s *TryStmt) {
 	g.tries = g.tries[:len(g.tries)-1]
 	g.jmp(after)
 	g.enter(catch)
+	if g.prog.tables() {
+		g.rt("table_give_up", nil, savedChanging)
+	}
 	if s.sym != nil {
 		g.declare(s.sym, tyStr, msg)
 	}
@@ -1085,6 +1110,8 @@ func (g *ngen) expr(e Expr) nval {
 			return nval{g.fconst(math.Inf(1)), t}
 		case g.variants[e.code] != nil:
 			return nval{g.variant(g.variants[e.code]), t}
+		case g.tableIdent(e) != nil:
+			return nval{g.rt("table_list", t, g.tableAddr(g.tableIdent(e))), t}
 		case e.code != "":
 			unsupported("`%s`", e.Name)
 		}
@@ -1391,6 +1418,9 @@ func (g *ngen) compare1(e *Compare, i int, op string, l, r nval) native.Reg {
 // --- calls ---
 
 func (g *ngen) callExpr(e *Call) nval {
+	if e.rowField != nil {
+		return g.inRowCall(e)
+	}
 	t := prune(e.Type())
 	args := func() []native.Reg {
 		a := g.operands(e.argv...)
@@ -1402,6 +1432,11 @@ func (g *ngen) callExpr(e *Call) nval {
 	}
 	if e.method != nil { // a method of the program; the receiver is the first argument
 		return nval{g.call(g.fnames[e.method], e.method.t.Ret, args()...), t}
+	}
+	if e.isLen && len(e.argv) == 1 {
+		if s := g.tableIdent(e.argv[0]); s != nil {
+			return nval{g.rt("table_count", tyInt, g.tableAddr(s), g.konst(0), g.konst(0)), tyInt}
+		}
 	}
 	if len(e.argv) > 0 && e.argv[0] == e.Fn { // a function value
 		a := g.operands(e.argv...)
@@ -1495,8 +1530,20 @@ func (g *ngen) callExpr(e *Call) nval {
 		return nval{p, t}
 	}
 	if f, ok := e.Fn.(*Field); ok {
-		if xt := f.X.Type(); xt != nil && prune(xt).K == kPartial { // body.has(...), body.apply(...)
-			return g.partialCall(e, f)
+		if id, ok := f.X.(*Ident); ok && id.Sym == nil {
+			if s := g.tableByName(id.Name); s != nil {
+				return g.tableCall(e, f, s)
+			}
+		}
+		if xt := f.X.Type(); xt != nil {
+			if s := tableOf(xt); s != nil && f.Name == "delete" {
+				r := g.expr(e.argv[0]).r
+				g.rt("table_delete", nil, g.tableAddr(s), r)
+				return nval{native.NoReg, tyVoid}
+			}
+			if prune(xt).K == kPartial { // body.has(...), body.apply(...)
+				return g.partialCall(e, f)
+			}
 		}
 		return g.template(e, f.Name)
 	}
@@ -1572,7 +1619,11 @@ type tnode struct {
 	args []*tnode
 }
 
-func (g *ngen) template(e *Call, name string) (v nval) {
+func (g *ngen) template(e *Call, name string) nval {
+	return g.templateWith(e, e.emit, g.operands(e.argv...), name)
+}
+
+func (g *ngen) templateWith(e *Call, emitFn func(g *gen, a []string) string, a []nval, name string) (v nval) {
 	ph := make([]string, len(e.argv))
 	for i := range ph {
 		ph[i] = "$" + strconv.Itoa(i)
@@ -1586,17 +1637,16 @@ func (g *ngen) template(e *Call, name string) (v nval) {
 				unsupported("`%s`", name)
 			}
 		}()
-		if e.emit == nil {
+		if emitFn == nil {
 			unsupported("`%s`", name)
 		}
-		return e.emit(g.tg, ph)
+		return emitFn(g.tg, ph)
 	}()
 	p := &tparser{s: code}
 	n := p.expr()
 	if p.bad || p.i != len(p.s) {
 		unsupported("`%s`", name)
 	}
-	a := g.operands(e.argv...)
 	t := prune(e.Type())
 	v = g.tnode(n, a, name, t)
 	v.t = t

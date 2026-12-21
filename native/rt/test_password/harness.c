@@ -2,6 +2,7 @@
 //
 //	harness check <cases     harness make N SEED     harness bench
 #include "../password.c"
+#include "../test_replay/off.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -30,6 +31,13 @@ Str *str_buf(i64 len, u8 **p) {
     Str *s = rt_alloc(sizeof(Str), SCAN);
     *p = rt_alloc((u64)len, ATOMIC);
     s->len = len, s->p = *p;
+    return s;
+}
+
+Str *str_new(const u8 *b, i64 len) {
+    u8 *p;
+    Str *s = str_buf(len, &p);
+    memcpy(p, b, (size_t)len);
     return s;
 }
 

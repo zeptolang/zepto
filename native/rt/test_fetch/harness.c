@@ -29,6 +29,7 @@
 #endif
 
 #include "../fetch.c"
+#include "../test_replay/off.h"
 
 #ifdef __APPLE__
 i64 rt_os = 1;

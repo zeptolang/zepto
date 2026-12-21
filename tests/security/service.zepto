@@ -31,5 +31,6 @@ route GET "/fetch" (port: int) -> str {
 }
 
 route GET "/big" -> str { return "x" * 200000 }
+route GET "/huge" -> str { return "x" * 30000001 }
 
 fn main() { serve(port=int(args()[0]), data=args()[1]) }

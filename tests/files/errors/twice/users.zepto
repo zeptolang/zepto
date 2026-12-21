@@ -1,6 +1,3 @@
-import go "strings"
-import go "path" as web
-
 let limit = 4
 
 fn auth() -> int {

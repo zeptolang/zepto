@@ -1,5 +1,4 @@
-import go "strings"
-
+# Who orders: used by the files below this folder too.
 struct User {
     name: str
     level: Level
@@ -24,5 +23,5 @@ enum Level {
 let base = rate * 2
 
 fn shout(s: str) -> str {
-    return strings.Repeat(s, 2) + "!"
+    return s * 2 + "!"
 }

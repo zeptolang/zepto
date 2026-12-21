@@ -15,12 +15,13 @@ from webtest import Server
 zepto = os.path.abspath(sys.argv[1])
 work = tempfile.mkdtemp(prefix="backup-")
 subprocess.run([zepto, "build", str(Path(__file__).resolve().parent / "store.zepto"), "-o", work + "/store"], check=True)
-checks = 0
+checks, failed = 0, 0
 
 def check(ok, what, *more):
-    global checks
+    """A failure is said and counted, and the rest is checked all the same."""
+    global checks, failed
     checks += 1
-    if not ok: print("FAILED:", what, *more); s.close(); shutil.rmtree(work, ignore_errors=True); sys.exit(1)
+    if not ok: failed += 1; print("FAILED:", what, *more)
 
 def tool(*args): return subprocess.run([zepto, *args], capture_output=True, text=True, timeout=120)
 
@@ -114,4 +115,5 @@ s.stop()
 p = tool("repair", s.dir)
 check(p.returncode == 0 and "nothing to repair" in p.stdout and not Path(s.dir, "tables.jsonl.repaired").exists(), "a file that can be read needs no repair", p.stdout, p.stderr)
 s.close(); shutil.rmtree(work, ignore_errors=True)
-print(f"backup and repair: {checks} checks pass, {len(copies)} copies under load of {len(confirmed)} new items and {counted[0]} increments")
+print(f"backup and repair: {checks} checks, {failed} failed, {len(copies)} copies under load of {len(confirmed)} new items and {counted[0]} increments")
+sys.exit(bool(failed))

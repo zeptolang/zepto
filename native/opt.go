@@ -73,7 +73,9 @@ func localCSE(b *Block) {
 				alias[dst] = canon(prev)
 			} else {
 				kill(dst)
-				avail[k] = dst
+				if k.base != dst {
+					avail[k] = dst
+				}
 			}
 			continue
 		case ins.Op == OpMov:
@@ -139,16 +141,18 @@ func hoist(f *Func) {
 			if len(b.Ins) == 0 {
 				continue
 			}
-			t := &b.Ins[len(b.Ins)-1]
 			if !inside {
-				if j != l.head-1 && (t.T == f.Blocks[l.head] || t.E == f.Blocks[l.head]) {
-					ok = false // entered from somewhere else
+				t := &b.Ins[len(b.Ins)-1]
+				for _, to := range [...]*Block{t.T, t.E} {
+					if to != nil && to.ID >= l.head && to.ID < l.end && !(j == l.head-1 && to.ID == l.head) {
+						ok = false // entered from somewhere else, or a block of the loop lies outside its range
+					}
 				}
 				continue
 			}
 			for i := range b.Ins {
 				ins := &b.Ins[i]
-				if (ins.Op == OpCall || ins.Op == OpCallR) && t.Op != OpDead {
+				if (ins.Op == OpCall || ins.Op == OpCallR) && (i+1 >= len(b.Ins) || b.Ins[i+1].Op != OpDead) {
 					ok = false // a call that returns may change any list
 				}
 				if ins.Dst != NoReg {
@@ -218,7 +222,7 @@ func simplify(f *Func) {
 		for i := range b.Ins {
 			ins := &b.Ins[i]
 			switch {
-			case ins.Op == OpMov && defs[ins.Dst] == 1 && defs[ins.A] == 1 && ins.Dst != ins.A && f.Class[ins.Dst] == f.Class[ins.A]:
+			case ins.Op == OpMov && !ins.Hdr && defs[ins.Dst] == 1 && defs[ins.A] == 1 && ins.Dst != ins.A && f.Class[ins.Dst] == f.Class[ins.A]:
 				repl[ins.Dst] = ins.A
 			case ins.Op == OpConst && defs[ins.Dst] == 1:
 				konst[ins.Dst] = ins.Imm

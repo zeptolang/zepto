@@ -1,0 +1,237 @@
+# Optimizations that rest on a fact true on one path only (native/opt.go): a narrowed optional,
+# narrowing by continue or break, unwrap with !, match on an optional and on variants, a guard of an
+# index or a divisor inside a loop. Each function is called with the value that breaks the fact.
+# Before the fix the copy of a narrowed optional was replaced by the optional itself, and its header
+# load was then moved before the loop: with none the program crashed.
+fn total_1(xs: [int]?, n: int) -> int {
+    let t = 0
+    for i in range(n) {
+        if xs != none { t += len(xs) }
+        t += i
+    }
+    return t
+}
+
+fn total_2(xs: [int]?, n: int) -> int {
+    let t = 0
+    for i in range(n) {
+        if i > 100 { t += len(xs!) }
+        t += i
+    }
+    return t
+}
+
+fn total_3(s: str?, n: int) -> int {
+    let t = 0
+    let i = 0
+    while i < n {
+        if s != none and len(s) > 1 { t += len(s) }
+        t += i
+        i += 1
+    }
+    return t
+}
+fn total2_3(xs: [int]?, n: int) -> int {
+    let t = 0
+    for i in range(n) {
+        t += match xs { none => 0, v => v[0] + len(v) }
+        t += len(xs ?? [])
+    }
+    return t
+}
+
+enum E4 {
+    L(xs: [int])
+    S(s: str)
+    N
+}
+fn f_4(es: [E4]) -> int {
+    let t = 0
+    for e in es {
+        for i in range(3) {
+            match e {
+                L(xs) => { t += len(xs) }
+                S(s) => { t += len(s) }
+                N => { t += 1 }
+            }
+        }
+    }
+    return t
+}
+fn g_4(e: E4, n: int) -> int {
+    let t = 0
+    for i in range(n) {
+        if i > 1000 {
+            match e { L(xs) => { t += xs[0] }, _ => {} }
+        }
+        t += i
+    }
+    return t
+}
+struct P4 { xs: [int]? = none }
+fn h_4(p: P4, n: int) -> int {
+    let t = 0
+    for i in range(n) {
+        if p.xs != none { t += len(p.xs) }
+        let ys = p.xs
+        if ys != none { t += len(ys) }
+    }
+    return t
+}
+
+fn div_5(a: int, b: int, n: int, xs: [int]) -> int {
+    let t = 0
+    for i in range(n) {
+        if b != 0 { t += a // b }
+        if i < len(xs) { t += xs[i] }
+        if len(xs) > 5 { t += xs[5] }
+    }
+    return t
+}
+
+fn a_6(xs: [int]?, n: int) -> int {
+    let t = 0
+    for i in range(n) {
+        t += i
+        if xs == none { continue }
+        t += len(xs)
+    }
+    return t
+}
+fn b_6(xs: [int]?, n: int) -> int {
+    let t = 0
+    let i = 0
+    while i < n {
+        i += 1
+        if xs == none { break }
+        t += len(xs) + xs[0]
+    }
+    return t
+}
+fn c_6(s: str?, n: int) -> int {
+    let t = 0
+    for i in range(n) {
+        if s == none or i > 2 { t += 1 } else { t += len(s) }
+    }
+    return t
+}
+fn d_6(xs: [int]?, n: int) -> int {
+    let t = 0
+    for i in range(n) {
+        if i > 10 and xs != none { t += xs[0] }
+        t += i
+    }
+    return t
+}
+
+fn pops_7(xs: [int]) -> int {
+    let t = 0
+    for i in range(5) {
+        if len(xs) > 0 {
+            t += xs[len(xs) - 1]
+            xs.pop()
+        }
+    }
+    return t
+}
+
+fn zero_7(xs: [int]?, n: int) -> int {
+    let t = 0
+    for i in range(n) {
+        t += len(xs ?? [1, 2, 3])
+    }
+    if xs != none {
+        for i in range(n) {
+            t += len(xs)
+        }
+    }
+    return t
+}
+
+fn after_call_7(xs: [int], i: int) -> int {
+    let a = xs[i]
+    xs.clear()
+    return a + xs[i]
+}
+
+# localCSE drops a bounds check that was made in the same block with the same registers; an index
+# that is reassigned between the two must be checked again.
+fn again_8(xs: [int], i: int) -> int {
+    let j = i
+    let a = xs[j]
+    j += 5
+    let b = xs[j]
+    return a + b
+}
+
+# hoist must ignore only a call immediately followed by OpDead, not earlier calls in the same block.
+fn mutate_before_fail_9a(xs: [int], n: int) -> int {
+    let t = 0
+    for i in range(n) {
+        if i == 1 {
+            xs.clear()
+            print("after clear:", len(xs))
+            fail("oops")
+        }
+        t += len(xs)
+    }
+    return t
+}
+
+fn mutate_before_fail_9b(xs: [int], n: int) -> int {
+    let t = 0
+    for i in range(n) {
+        if i == 1 {
+            xs.clear()
+            t += xs[0]
+            fail("oops")
+        }
+        t += len(xs)
+    }
+    return t
+}
+
+fn nested_narrow_10(xs: [int]?, n: int) -> int {
+    let t = 0
+    for i in range(n) {
+        if xs != none {
+            for j in range(n) {
+                t += len(xs) + j
+            }
+        }
+        if i > 100 {
+            let ys = xs ?? fail("missing")
+            t += len(ys)
+        }
+    }
+    return t
+}
+
+fn main() {
+    print(total_1([1, 2], 4))
+    print(total_1(none, 4))
+    print(total_2([1, 2], 4))
+    print(total_2(none, 4))
+    print(total_3("ab", 4), total_3(none, 4))
+    print(total2_3([1, 2], 3), total2_3(none, 3))
+    print(f_4([L([1, 2]), S("abc"), N]), g_4(N, 3), g_4(S("x"), 3), h_4(P4(), 3), h_4(P4([1]), 3))
+    print(div_5(7, 2, 3, [1, 2]), div_5(7, 0, 3, []))
+    print(a_6([1, 2], 3), a_6(none, 3))
+    print(b_6([1, 2], 3), b_6(none, 3))
+    print(c_6("abc", 4), c_6(none, 4))
+    print(d_6([5], 3), d_6(none, 3))
+    print(pops_7([1, 2, 3]), zero_7(none, 0), zero_7(none, 3), zero_7([1], 3))
+    print(again_8([1, 2, 3, 4, 5, 6, 7], 1))
+    print(nested_narrow_10([1, 2], 3), nested_narrow_10(none, 3))
+    try {
+        print(mutate_before_fail_9a([10, 20], 3))
+    } catch e {
+        print("caught1:", e)
+    }
+    try {
+        print(mutate_before_fail_9b([10, 20], 3))
+    } catch e {
+        print("caught2:", e)
+    }
+    print(after_call_7([4, 5], 1))
+}

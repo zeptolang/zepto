@@ -1,0 +1,118 @@
+# Lists produced by maps and sets (list(m), m.keys(), m.values(), list(s)), especially bool
+# elements whose lists have 1-byte stride (native/rt/map.c).
+enum Color {
+    Red
+    Green
+    Blue
+}
+
+fn main() {
+    # Exact reproducer: {bool: int} list(m), indexing, pop
+    let m0: {bool: int} = {false: 45, true: 74}
+    let ks0 = list(m0)
+    print(ks0, ks0[0], ks0[1], ks0[-1], m0.pop(ks0[1]), m0)
+
+    # {bool: int}: keys(), values(), items(), iteration, mutation, concat, extend, sort, slice
+    let m1: {bool: int} = {true: 10, false: 20}
+    let ks1 = m1.keys()
+    let vs1 = m1.values()
+    print(ks1, ks1[0], ks1[1], ks1[1:], ks1 + [true], sorted(ks1), reversed(ks1))
+    print(vs1, vs1[0], vs1[1], m1.items())
+    ks1[0] = false
+    ks1.append(true)
+    ks1.extend([false, true])
+    print(ks1, ks1[0], ks1[1], ks1[2], ks1[3], ks1[4])
+    for k in m1 { print("k:", k, m1[k]) }
+    for k in list(m1) { print("pop:", k, m1.pop(k)) }
+    print(m1, list(m1), m1.keys(), m1.values())
+
+    # Empty {bool: int}: keys() still has 1-byte stride
+    let me: {bool: int} = {}
+    let kse = me.keys()
+    kse.append(false)
+    kse.append(true)
+    kse.append(false)
+    print(kse, kse[0], kse[1], kse[2])
+
+    # {int: bool}: values(), indexing, slice, sort, concat, tombstones & compaction
+    let mb: {int: bool} = {1: false, 2: true, 3: false, 4: true}
+    let vmb = mb.values()
+    print(vmb, vmb[0], vmb[1], vmb[2], vmb[3], vmb[-1], vmb[1:3], sorted(vmb), reversed(vmb), vmb + [false])
+    vmb[0] = true
+    vmb.append(false)
+    vmb.extend([true, false])
+    print(vmb, vmb[0], vmb[4], vmb[5], vmb[6])
+
+    # Empty {int: bool}: values() still has 1-byte stride
+    let mbe: {int: bool} = {}
+    let vmbe = mbe.values()
+    vmbe.append(false)
+    vmbe.append(true)
+    vmbe.append(true)
+    print(vmbe, vmbe[0], vmbe[1], vmbe[2])
+
+    # {int: bool} after pops and compaction (>16 entries)
+    let big: {int: bool} = {}
+    for i in range(24) { big[i] = i % 3 == 1 }
+    for i in range(18) { big.pop(i) }
+    let vbig = big.values()
+    print(vbig, [vbig[i] for i in range(len(vbig))])
+
+    # {bool: bool}
+    let mbb: {bool: bool} = {false: true, true: false}
+    let kbb = mbb.keys()
+    let vbb = mbb.values()
+    print(kbb[0], kbb[1], vbb[0], vbb[1], mbb.items(), kbb == [false, true], vbb == [true, false])
+
+    # {bool} set: list(s), sorted(s), reversed(s), indexing, discard in loop
+    let sb: {bool} = {false, true}
+    let lsb = list(sb)
+    print(lsb, lsb[0], lsb[1], lsb[-1], sorted(sb), reversed(list(sb)))
+    for x in list(sb) {
+        print("discard:", x)
+        sb.discard(x)
+    }
+    print(sb, list(sb))
+
+    # Empty {bool} set: list(s) still has 1-byte stride
+    let sbe: {bool} = set()
+    let lsbe = list(sbe)
+    lsbe.append(false)
+    lsbe.append(true)
+    print(lsbe, lsbe[0], lsbe[1])
+
+    # parse_json into {str: bool} and {bool}
+    let jm: {str: bool} = parse_json("{\"a\": false, \"b\": true, \"c\": false}")
+    let jvs = jm.values()
+    print(jvs, jvs[0], jvs[1], jvs[2])
+    let js: {bool} = parse_json("[false, true, false]")
+    let jks = list(js)
+    print(jks, jks[0], jks[1])
+
+    # Other key/value types: str, float, int, tuple, enum
+    let ms: {str: bool} = {"x": false, "y": true}
+    print(list(ms)[1], ms.keys()[1], ms.values()[1], ms.pop(list(ms)[1]))
+
+    let mf: {float: int} = {1.5: 10, -0.0: 20, 2.25: 30}
+    let ksf = list(mf)
+    print(ksf, ksf[0], ksf[1], ksf[2], mf.values()[1], mf.pop(ksf[1]))
+
+    let mi: {int: str} = {10: "a", 20: "b", 30: "c"}
+    print(list(mi)[1], mi.keys()[2], mi.values()[1], mi.pop(list(mi)[0]))
+
+    let mt: {(bool, int): bool} = {(false, 1): true, (true, 2): false}
+    let kst = mt.keys()
+    let vst = mt.values()
+    print(kst, kst[1], vst, vst[0], vst[1], mt.pop(kst[1]))
+
+    let mc: {Color: bool} = {Red: false, Green: true, Blue: false}
+    let ksc = list(mc)
+    let vsc = mc.values()
+    print(ksc, ksc[1], vsc, vsc[1], mc.pop(ksc[1]))
+
+    let sc: {Color} = {Blue, Red, Green}
+    print(list(sc), list(sc)[1], list(sc)[2])
+
+    let st: {(bool, Color)} = {(false, Red), (true, Blue)}
+    print(list(st), list(st)[0], list(st)[1])
+}

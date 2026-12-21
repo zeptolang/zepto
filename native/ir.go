@@ -118,7 +118,9 @@ type Ins struct {
 	Sym          string
 	Args         []Reg
 	T, E         *Block
-	Hdr          bool // OpLoad of a list's or string's length or data pointer, see Optimize
+	// OpLoad of a list's or string's length or data pointer, see Optimize. OpMov of an optional that was found not to be
+	// none: the copy is never none, its source may be on another path, so the one must not stand for the other.
+	Hdr bool
 	// The place in the program that a runtime error here reports (calls, checks): a line and the
 	// number of the file in Module.Files; Line is 0 where there is none.
 	Line, File int32
@@ -256,6 +258,9 @@ func (f *Func) String() string {
 			}
 			if i.Size != 0 {
 				fmt.Fprintf(&s, " size %d", i.Size)
+			}
+			if i.Hdr {
+				s.WriteString(" hdr")
 			}
 			if i.T != nil {
 				fmt.Fprintf(&s, " -> b%d", i.T.ID)

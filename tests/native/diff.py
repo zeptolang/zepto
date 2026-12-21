@@ -2,7 +2,7 @@
 and with --native, both are run on the same input, and stdout, the exit status and the message of a
 runtime error must be the same.
 
-usage: diff.py ZEPTO [--ref ZEPTO2] [--jobs N] [--inputs K] [--args "A B"] [--tasks DIR]... [--show N] [--cache DIR] PATH...
+usage: diff.py ZEPTO [--noopt] [--ref ZEPTO2] [--jobs N] [--inputs K] [--args "A B"] [--tasks DIR]... [--show N] [--cache DIR] PATH...
 
 ZEPTO builds the native program. The reference is the Go build of ZEPTO2 (--ref, or the environment
 variable ZEPTO_REF, default ZEPTO itself): tests/native/ref.sh builds the compiler of branch `next`
@@ -94,6 +94,7 @@ def main():
         elif a[i] == "--show": show = int(a[i + 1]); i += 2
         elif a[i] == "--cache": cache = a[i + 1]; i += 2
         elif a[i] == "--ref": ref = a[i + 1]; i += 2
+        elif a[i] == "--noopt": global NOOPT; NOOPT = True; i += 1
         else: paths.append(a[i]); i += 1
     progs = []
     for p in paths:
@@ -275,6 +276,12 @@ def go_index(w, g):
         if x != y and not (x[1] and 0 <= int(x[0]) <= int(x[2]) and y[2] in ("", x[2]) and not 0 <= int(y[0]) < int(x[2])): return False
     return True
 
+def natenv():
+    """The environment of the native build: --noopt (or ZEPTO_NATIVE_OPT=0) builds without native/opt.go."""
+    return dict(os.environ, ZEPTO_NATIVE_OPT="0") if NOOPT else os.environ
+
+NOOPT = os.environ.get("ZEPTO_NATIVE_OPT") == "0"
+
 def one(prog, ctx):
     try:
         return one_(prog, ctx)
@@ -302,7 +309,7 @@ def one_(prog, ctx):
             src = os.path.join(t, "p"); shutil.copytree(prog, src, ignore=lambda d, fs: [f for f in fs if not f.endswith(".zepto") and not os.path.isdir(os.path.join(d, f))])
         else:
             src = os.path.join(t, "p.zepto"); open(src, "wb").write(open(prog, "rb").read())
-        nat = subprocess.run([zepto, "build", "--native", src, "-o", t + "/nat"], capture_output=True, timeout=60)
+        nat = subprocess.run([zepto, "build", "--native", src, "-o", t + "/nat"], capture_output=True, timeout=60, env=natenv())
         if nat.returncode == 4:
             if os.environ.get("DIFF_LIST"): print("UNSUPPORTED %s: %s" % (prog, nat.stderr.decode().strip()), flush=True)
             return prog, "unsupported", nat.stderr.decode().strip().removeprefix("native: ").removesuffix(" is not supported yet"), None

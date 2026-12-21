@@ -1,6 +1,6 @@
 """Random programs for the differential test of the native backend.
 
-usage: rand.py ZEPTO N [--ref ZEPTO2] [--seed S] [--bundle K] [--jobs J] [--keep DIR] [--print I]
+usage: rand.py ZEPTO N [--noopt] [--ref ZEPTO2] [--seed S] [--bundle K] [--jobs J] [--keep DIR] [--print I]
 
 Makes N random programs from the seed, built only from what the finished stages of the native backend
 translate, and compares the Go build with the native build of each (stdout, exit status, error message).
@@ -526,6 +526,57 @@ class Gen:
         return c or "(%s < %s)" % (self.expr("int", d), self.expr("int", d))
 
     # --- statements ---
+    def narrow_stmt(self):
+        """An optional list, string, map or struct that is none on some runs, narrowed inside and outside a
+        loop (if, and, continue, break, while, match, ??, !), in a function value called both with none and
+        with a value; and guards of an index, a divisor and a variant inside loops. These are the facts on
+        one path that native/opt.go must not carry to another (tests/native/opt_facts.zepto)."""
+        r = self.r
+        e = self.emit
+        t, a, b = r.choice([("[int]", self.expr("[int]", 3), "len(o) + o[0]"), ("str", self.expr("str", 3), "len(o) + len(o.upper())"),
+                            ("{str: int}", self.expr("{str: int}", 3), "len(o) + (o.get(\"a\") ?? 1)"), ("%sRec" % self.p, self.expr("Rec", 3), "len(o.tags) + o.id")])
+        f, t_, n = self.name("f"), self.name(), r.choice(["0", "1", "3", "5"])
+        guard = r.choice(["i > 100", "i == 1", "i < 2", "true", "false"])
+        use = r.choice([
+            "if o != none { t += %s }" % b,
+            "if o == none { continue }\n        t += %s" % b,
+            "if o == none { break }\n        t += %s" % b,
+            "if %s and o != none { t += %s }" % (guard, b),
+            "if o != none and %s { t += %s }" % (guard, b),
+            "t += len(o ?? %s)" % {"[int]": "[1, 2]", "str": '"xy"', "{str: int}": '{"k": 1}'}.get(t, "[1]") if t != "%sRec" % self.p else "t += (o ?? %sRec(7)).id" % self.p,
+            "t += match o { none => 0, v => %s }" % b.replace("o.", "v.").replace("(o", "(v").replace("len(o)", "len(v)").replace("o[", "v["),
+            "if %s { t += %s }" % (guard, b.replace("o", "o!", 1) if not b.startswith("len(o)") else b.replace("len(o)", "len(o!)", 1)),
+        ])
+        loop = r.choice(["for", "while"])
+        e("let %s = (o: %s?) => {" % (f, t))
+        e("    let t = 0")
+        if r.random() < 0.3:
+            e("    if o != none { t += %s }" % b)
+        if loop == "for":
+            e("    for i in range(%s) {" % n)
+            e("        " + use)
+        else:
+            e("    let i = 0")
+            e("    while i < %s {" % n)
+            e("        i += 1")
+            e("        " + use)
+        e("    }")
+        e("    return t")
+        e("}")
+        e("print(%s(none), %s(%s), %s(none))" % (f, f, a, f))
+        # guards of an index, a divisor and a variant inside loops
+        xs, d, kd = self.expr("[int]", 3), self.expr("int", 3), self.expr("Kind", 3)
+        g = self.name()
+        e("let %s = %s" % (g, xs))
+        e("let %s = 0" % t_)
+        e("for i in range(%s) {" % r.choice(["3", "6"]))
+        e("    " + r.choice(["if i < len(%s) and %s[i] != 0 { %s += 100 // %s[i] }" % (g, g, t_, g),
+                             "if len(%s) > 4 { %s += %s[4] }" % (g, t_, g),
+                             "if %s != 0 { %s += i // %s }" % (d, t_, d),
+                             "%s += match %s { %sB(m) => (if m != 0 { 10 // m } else { 0 }), %sC(s, _) => len(s), _ => 1 }" % (t_, kd, self.p, self.p)]))
+        e("}")
+        e("print(%s)" % t_)
+
     def block(self, n):
         self.scopes.append([])
         self.depth += 1
@@ -537,8 +588,10 @@ class Gen:
     def stmt(self):
         r = self.r
         self.fuel = 12
-        k = r.randint(0, 33)
+        k = r.randint(0, 36)
         nest = self.depth < 5
+        if k > 33:
+            return self.narrow_stmt()
         if k > 27:
             return self.object_stmt(nest)
         if k > 22:
@@ -776,6 +829,7 @@ def main():
         elif argv[i] == "--keep": keep = argv[i + 1]
         elif argv[i] == "--print": show = int(argv[i + 1])
         elif argv[i] == "--ref": ref = argv[i + 1]
+        elif argv[i] == "--noopt": zdiff.NOOPT = True; i -= 1
         i += 2
     if show is not None:
         print(program(seed, show, ""), end="")

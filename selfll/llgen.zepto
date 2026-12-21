@@ -919,6 +919,18 @@ fn ll_literal(m: Module, off: int, end: int, d: [int], rel_of: {int: DataRel}) -
     return true
 }
 
+# ll_release is zc build --release: the .ll of the module m for target into out. A target that zc build refuses, a
+# missing TLS blob or a file that cannot be written are told as zc build tells them, with exit status 1.
+fn ll_release(out: str, m: Module, target: str, rt_path: str, tls_path: str) {
+    try {
+        if target != "linux/arm64" and target != "darwin/arm64" { fail(f"native: target {target} is not supported yet") }
+        write_file(out, ll_text(m, target.startswith("darwin/"), load_tls_for(m, rt_path, tls_path)))
+    } catch e {
+        eprint(e)
+        exit(1)
+    }
+}
+
 # ll_text is the module as LLVM IR (LL in llgen.go). tls is the blob of fetch, needed when the module uses it.
 fn ll_text(m: Module, darwin: bool, tls: TlsImage?) -> str {
     let g = LLGen(darwin, m, ll_new_places(m), tls)

@@ -6,8 +6,8 @@ every mode: darwin and linux (ZEPTO_TARGET), check (ZEPTO_LL_CHECK=1, darwin), n
 hints (every hint switched, linux; not in the default MODES).
 A program that both refuse counts as refused; one that only one of them builds, or a different text, as DIFFERS.
 In the check mode llcheck.go writes a test for each fact of a Go map in Go's random order: a difference there is told
-apart ("check order") when the texts are the same but for the registers that the tests read, and the lines
-"llcheck: ..." on stderr are compared too (as sorted lines).
+apart ("check order") when the texts differ only in loads of registers, the same loads in each function, and the
+lines "llcheck: ..." on stderr are compared too (as sorted lines).
 Exit 1 on any difference, 3 when a set was asked for but is empty."""
 import glob, os, re, subprocess, sys
 from collections import Counter
@@ -48,6 +48,20 @@ for a in asked:
     jobs += ps
 os.makedirs(work, exist_ok=True)
 
+LOAD = re.compile(rb'  %t\d+ = load (volatile )?(i64|double), ptr %v\d+, align 8')
+
+def order_only(x, y):
+    # the same lines but for loads of registers, and in each function the same loads (Go's random order of the tests)
+    a, b = x.split(b'\n'), y.split(b'\n')
+    if len(a) != len(b): return False
+    fa, fb = [], []
+    for p, q in zip(a, b):
+        if p.startswith(b'define '): fa.append([]); fb.append([])
+        if p != q:
+            if not (LOAD.fullmatch(p) and LOAD.fullmatch(q)) or not fa: return False
+            fa[-1].append(p.split(b' = ')[1]); fb[-1].append(q.split(b' = ')[1])
+    return all(sorted(u) == sorted(v) for u, v in zip(fa, fb))
+
 def one(arg):
     n, prog = arg
     res = {}
@@ -68,7 +82,7 @@ def one(arg):
             told = lambda s: sorted(l for l in s.split('\n') if l.startswith('llcheck:'))
             if x == y and told(g.stderr) == told(z.stderr):
                 res[mode] = ('same', '')
-            elif mode == 'check' and re.sub(rb'%v\d+', b'%v', x) == re.sub(rb'%v\d+', b'%v', y) and told(g.stderr) == told(z.stderr):
+            elif mode == 'check' and order_only(x, y) and told(g.stderr) == told(z.stderr):
                 res[mode] = ('check order', '')
             else:
                 res[mode] = ('DIFFERS', f'{len(x)} vs {len(y)} bytes; diff {a} {b}')

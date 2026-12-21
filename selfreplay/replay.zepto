@@ -12,6 +12,9 @@ fn rp_pick(r: RpReport) -> int {
     if r.differs >= 0 { return r.differs }
     let failed = rp_failed(r)
     if len(failed) > 0 { return failed[0] }
+    for x in r.runs.values() {
+        if x.cut { return x.no }
+    }
     let waiting = [no for no, x in r.runs.items() if x.every < 0 and x.status < 0 and len(x.parts) == 0]
     if len(waiting) > 0 and not r.stopped { return waiting[-1] }
     return -1
@@ -31,7 +34,7 @@ fn rp_summary(p: RpProgram, r: RpReport) {
         } elif len(x.parts) > 0 {
             "events"
         } else {
-            "no answer"
+            if x.cut { "cut off" } else { "no answer" }
         }
         let m = by.setdefault(rp_label(p, x), {})
         m[what] = m.get(what, 0) + 1
@@ -84,7 +87,7 @@ fn rp_show(p: RpProgram, r: RpReport, no: int, st: RpState) {
     } elif len(x.parts) > 0 {
         print(f"sent {rp_count(len(x.parts), "event")}")
     } elif x.every < 0 {
-        print("never answered: the program ended before")
+        print(if x.cut { "still running when the recording ended: the program was killed or crashed during this request" } else { "never answered: the program ended before" })
     }
     if x.why != "" {
         print(f"error: {x.why}")

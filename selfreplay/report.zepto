@@ -39,6 +39,7 @@ struct RpLine {
     differs: int = -1
     end: int = -1
     unanswered: int = 0
+    cut: int = -1
     stopped: int = 0
     damaged: int = 0
 }
@@ -66,6 +67,7 @@ struct RpRun {
     checked: [bool] = []
     saw: [(str, int)] = []
     missing: [str] = []
+    cut: bool = false  # it was going on when the recording ended
 }
 
 struct RpReport {
@@ -126,6 +128,8 @@ fn rp_read(path: str) -> RpReport {
             run(l.checked).checked.append(l.is != 0)
         } elif l.saw >= 0 {
             run(l.saw).saw.append((l.table, l.id))
+        } elif l.cut >= 0 {
+            run(l.cut).cut = true
         } elif l.missing >= 0 {
             run(l.missing).missing.append(l.what)
         } elif l.differs >= 0 {

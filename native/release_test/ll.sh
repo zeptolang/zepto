@@ -1,5 +1,7 @@
 #!/bin/sh
 # The trial of the release build, on a Mac: RT=DIR ll.sh zepto PROGRAM.zepto OUT
+#   zepto   the compiler: zc (selfll/, also when ZC=1) writes the .ll with `zc build --release` and the table of lines
+#           with `zc lltable`; a zepto of branch release-full (the Go translator, frozen) with ZEPTO_LL and lltable
 #   TARGET  darwin/arm64 (the default), darwin/amd64, linux/arm64 or linux/amd64 (linked with the ld.lld of rustup, LLD)
 #   RT      where the compiled runtime is kept between builds (DIR-TARGET, -lto, -check); RT_FLAGS go to its compilation
 #   VIA=ll  (default) straight to LLVM IR; VIA=c through C with the same clang and the same objects of the runtime
@@ -12,6 +14,7 @@
 # same system on ARM64 (it has no x86-64).
 set -e
 here=$(cd "$(dirname "$0")" && pwd) z=$1 src=$2 out=$3
+case ${ZC:-$(basename "$z")} in zc* | 1) zc=1 ;; *) zc= ;; esac
 export TARGET=${TARGET:-darwin/arm64}
 os=${TARGET%/*}
 case $TARGET in
@@ -33,10 +36,17 @@ lld=${LLD:-$(ls "$HOME"/.rustup/toolchains/stable-*/lib/rustlib/*/bin/rust-lld 2
 [ "$os" = darwin ] || [ -x "$lld" ] || { echo "ll.sh: no ld.lld (LLD)" >&2; exit 1; }
 export ZEPTO_TARGET=$os/arm64
 if [ "$VIA" = c ]; then
+    [ -z "$zc" ] || { echo "ll.sh: zc has no translator to C (VIA=c)" >&2; exit 1; }
     ZEPTO_C=$out.c "$z" build --native "$src" -o "$out.native"
     clang -target $triple -O2 -std=gnu11 -w -fno-strict-aliasing -ffp-contract=off -fno-math-errno -fwrapv -fno-omit-frame-pointer $lto -c "$out.c" -o "$out.o"
 else
-    ZEPTO_LL=$out.ll "$z" build --native "$src" -o "$out.native"
+    if [ -n "$zc" ]; then
+        export ZEPTO_RT="${ZEPTO_RT:-$here/../rt/rt_arm64.elf}"
+        "$z" build "$src" -o "$out.native"
+        "$z" build --release "$src" -o "$out.ll"
+    else
+        ZEPTO_LL=$out.ll "$z" build --native "$src" -o "$out.native"
+    fi
     case $TARGET in */amd64) ! grep -q '^@ztls.text = ' "$out.ll" || { echo "ll.sh: $src uses fetch, whose TLS part exists only for ARM64: no release build for $TARGET" >&2; exit 1; } ;; esac
     # The processor that clang compiles for, as it writes it into the functions of the runtime: LLVM inlines a function
     # only into one that has the same.
@@ -77,14 +87,16 @@ fi
 # Link, read the debug information (on macOS after dsymutil has linked it), make the table, and link again with it:
 # the addresses of the first program hold for the second.
 table=${LLTABLE:-$(dirname "$z")/lltable}
-[ -x "$table" ] || { echo "ll.sh: no program for the table of lines: $table (LLTABLE, or ZEPTO_LL_LINES=0)" >&2; exit 1; }
+# tab FILE OUT / tab -code PROGRAM: the table of lines, or where the code is
+tab() { if [ -n "$zc" ]; then "$z" lltable "$@"; else "$table" "$@"; fi; }
+[ -n "$zc" ] || [ -x "$table" ] || { echo "ll.sh: no program for the table of lines: $table (LLTABLE, or ZEPTO_LL_LINES=0)" >&2; exit 1; }
 echo > "$out.lines"
 link "$out" "$out.lines" "$@"
 if [ "$os" = darwin ]; then
     dsymutil -f "$out" -o "$out.dwarf" 2> /dev/null
-    "$table" "$out.dwarf" "$out.lines"
+    tab "$out.dwarf" "$out.lines"
 else
-    "$table" "$out" "$out.lines"
+    tab "$out" "$out.lines"
 fi
 [ "$(wc -c < "$out.lines")" -ge 24 ] && [ "$(od -An -tu8 -N8 "$out.lines" | tr -d ' ')" -gt 0 ] || { echo "ll.sh: the table of lines is empty" >&2; exit 1; }
 cp "$out" "$out.first"
@@ -92,5 +104,5 @@ strip=--strip-debug
 link "$out" "$out.lines" "$@"
 if [ "$os" = darwin ]; then strip -S "$out" 2> /dev/null || true; fi
 # The code must not have moved.
-code() { "$table" -code "$1"; }
+code() { tab -code "$1"; }
 [ "$(code "$out")" = "$(code "$out.first")" ] || { echo "ll.sh: the code moved when the table of lines was added" >&2; exit 1; }

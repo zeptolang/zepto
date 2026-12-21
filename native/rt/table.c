@@ -1027,13 +1027,27 @@ static Str *conflict(Table *t, Row r) {
 
 // --- what programs call ---
 
+#ifdef MC_PROF
+u64 mc_first, mc_last; // ticks of the first and of the last table operation of the route that runs
+static inline void mc_touch(void) {
+    u64 t;
+    __asm__ volatile("mrs %0, cntvct_el0" : "=r"(t));
+    if (!mc_first) mc_first = t;
+    mc_last = t;
+}
+#else
+#define mc_touch() ((void)0)
+#endif
+
 static Table *ready(TableDecl *d) {
+    mc_touch();
     if (program->serves && !data_is_open && !tables_in_test && !rt_in_test)
         failf("table `%s` is used before serve() has read the stored rows, so it would look empty: use tables in routes, and write a `migrate` to change stored rows at the start", d->name);
     return d->table;
 }
 
 static Table *alive(TableDecl *d, Row r) {
+    mc_touch();
     Table *t = d->table;
     if (by_id(t, (i64)r[0]) != r) failf("this row of %s was deleted", d->name);
     return t;
@@ -1193,6 +1207,7 @@ void table_after(TableDecl *d, Row r) {
     }
     change_over(r);
     rt_arena_on = arena;
+    mc_touch();
 }
 
 typedef struct Gone {

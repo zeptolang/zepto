@@ -882,6 +882,8 @@ static void reload_tables(void) {
     sys_exit(1);
 }
 
+bool mc_dirty(void) { return journal.open && journal.done != journal.seq; }
+
 i64 data_sync(void) {
     if (!journal.open || journal.done == journal.seq) return journal.seq;
     Str *e = sync_file(journal.fd, journal.path);

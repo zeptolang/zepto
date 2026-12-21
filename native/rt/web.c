@@ -945,6 +945,31 @@ static void err_log(Str *s) {
     else rt_write_all(2, s->p, s->len);
 }
 
+#ifdef MC_PROF
+// ZEPTO_PROF: per route the time in the code of the route, from its first to its last table operation, in the commit
+// (journal line and write), and of the program in fsync.
+extern u64 mc_first, mc_last;
+static struct { u64 n, bind, win, commit, answer; } mc_r[256];
+static u64 mc_sync_t, mc_sync_n, mc_turns;
+static inline u64 mc_t(void) {
+    u64 t;
+    __asm__ volatile("mrs %0, cntvct_el0" : "=r"(t));
+    return t;
+}
+static void mc_dump(void) {
+    u64 f;
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(f));
+    for (i64 i = 0; i < nroutes && i < 256; i++) {
+        if (!mc_r[i].n) continue;
+        Str *l = rt_sprintf("PROF %s %s reads=%d n=%d bind=%d win=%d commit=%d answer=%d\n", routes[i].d->method, routes[i].d->path, routes[i].d->reads & 1, (i64)mc_r[i].n,
+                            (i64)(mc_r[i].bind * 1000000000 / f / mc_r[i].n), (i64)(mc_r[i].win * 1000000000 / f / mc_r[i].n), (i64)(mc_r[i].commit * 1000000000 / f / mc_r[i].n), mc_r[i].answer / (i64)mc_r[i].n);
+        rt_write_all(2, l->p, l->len);
+    }
+    Str *l = rt_sprintf("PROFSYNC turns=%d syncs=%d us=%d\n", (i64)mc_turns, (i64)mc_sync_n, (i64)(mc_sync_t * 1000000 / f));
+    rt_write_all(2, l->p, l->len);
+}
+#endif
+
 static Answer *attempt(Coro *co, Route *r, Req *q) {
     volatile Answer *a = 0;
     TryFrame f;
@@ -956,13 +981,25 @@ static Answer *attempt(Coro *co, Route *r, Req *q) {
     rt_fail_status = 0;
     Str *msg = rt_try_enter(&f);
     if (!msg) {
+#ifdef MC_PROF
+        mc_first = mc_last = 0;
+        u64 mc_0 = mc_t();
+#endif
         Answer *got = r->d->bind(q);
+#ifdef MC_PROF
+        u64 mc_1 = mc_t();
+        i64 mc_i = r - routes;
+        if (mc_i < 256) mc_r[mc_i].n++, mc_r[mc_i].bind += mc_1 - mc_0, mc_r[mc_i].win += mc_last - mc_first, mc_r[mc_i].answer += got->body->len;
+#endif
         if (co->in_call && co->is_events && !strEq(q->method, S("HEAD"))) got->body = buf_done(&co->call_stream);
         if (!co->stream_begun && (got->status < 200 || got->status > 599)) {
             q->inside = true;
             failf("the status of an answer must be from 200 to 599, not %d", got->status);
         }
         if (rt_tx_commit) got->wait = rt_tx_commit();
+#ifdef MC_PROF
+        if (mc_i < 256) mc_r[mc_i].commit += mc_t() - mc_1;
+#endif
         a = got;
         rt_try_leave(&f);
         rt_route_frame = saved;
@@ -2864,7 +2901,16 @@ static void flush_queued(Conn *c, i64 synced, bool lost_pass, bool run_next) {
 
 static void sync_and_flush(void) {
     if (!rt_data_sync) return;
+#ifdef MC_PROF
+    extern bool mc_dirty(void);
+    bool mc_d = mc_dirty();
+    u64 mc_0 = mc_t();
+#endif
     i64 synced = rt_data_sync();
+#ifdef MC_PROF
+    mc_turns++;
+    if (mc_d) mc_sync_t += mc_t() - mc_0, mc_sync_n++;
+#endif
     if (synced == -1) {
         for (i64 i = nconns - 1; i >= 0; i--)
             if (i < nconns) flush_queued(conns[i], 0, true, false);
@@ -3240,6 +3286,9 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
     rt_fetch_changed = saved_fetch_changed;
     rt_gc_stack_del(&main_gc_stack);
     if (rt_data_close) rt_data_close();
+#ifdef MC_PROF
+    mc_dump();
+#endif
 }
 
 // --- in-process call() for `zepto test` and programs that call routes directly ---

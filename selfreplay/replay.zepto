@@ -13,18 +13,22 @@ fn rp_pick(r: RpReport) -> int {
     let failed = rp_failed(r)
     if len(failed) > 0 { return failed[0] }
     for x in r.runs.values() {
-        if x.cut { return x.no }
+        if x.cut and x.gap == "" { return x.no }
     }
-    let waiting = [no for no, x in r.runs.items() if x.every < 0 and x.status < 0 and len(x.parts) == 0]
+    let waiting = [no for no, x in r.runs.items() if x.every < 0 and x.status < 0 and len(x.parts) == 0 and x.gap == ""]
     if len(waiting) > 0 and not r.stopped { return waiting[-1] }
     return -1
 }
 
-fn rp_summary(p: RpProgram, r: RpReport) {
+fn rp_summary(p: RpProgram, r: RpReport, no: int) {
     let requests = 0
+    let gap = ""
+    let stored = 0
     let by: {str: {str: int}} = {}
     for x in r.runs.values() {
         if x.every < 0 { requests += 1 }
+        if x.gap != "" { gap = x.gap }
+        if x.other and r.differs != x.no { stored += 1 }
         let what = if x.why != "" and x.status < 0 {
             "failed"
         } elif x.status >= 0 {
@@ -44,6 +48,16 @@ fn rp_summary(p: RpProgram, r: RpReport) {
         print(f"  {name:<40} " + ", ".join([f"{n} x {what}" for what, n in sorted(m.items(), key=kv => kv[0])]))
     }
     if r.damaged > 0 { print(f"The recording is damaged at byte {r.damaged} of a log: what stands behind it was not read. Later logs can be played by themselves.") }
+    if gap != "" { print(f"The playback ends early: {gap}.") }
+    if stored > 0 { print(f"{rp_count(stored, "run")} stored a password, or something made of it: the rows hold another text there, as the recording does.") }
+    if gap == "" and r.ended and not r.stopped and r.damaged == 0 {
+        print("The recording ends before the program did: it was killed, it still runs, or it could not write the recording any more (then it said so).")
+    }
+    if r.differs >= 0 and r.differs != no { print(f"The playback stopped at run {r.differs}, which does something else than the recorded one: {r.what}.") }
+    if no < 0 {
+        print("")
+        print(f"Every answer and every stored row {if gap != "" { "up to there " } else { "" }}is the one of the recording{if stored > 0 { " apart from that" } else { "" }}, and no run failed. zepto replay --at RUN shows a run.")
+    }
     if r.begins > 0 {
         let globals: [str] = []
         for s in p.prog.lets {
@@ -59,12 +73,34 @@ fn rp_summary(p: RpProgram, r: RpReport) {
     }
 }
 
+fn rp_differs(r: RpReport) {
+    print(f"DIFFERENT FROM THE RECORDING: {r.what}")
+    print("")
+    if r.held % 2 == 1 {
+        print("This request held a password. A recording has another text in its place, so a program that does more with it than")
+        print("hash_password() and check_password(), such as comparing it with a name, goes another way here. That is no error of the program.")
+    } elif r.held & 2 != 0 {
+        print("The body of this request was too large for the recording, so another one stands in its place. ZEPTO_RECORD_MB sets the limit.")
+    } else {
+        print("Here the program does something else than the recorded one. Is this its source, unchanged? `zepto diff` compares two versions.")
+        if r.held & 4 != 0 { print("(Or it uses a password from the environment: the recording has another text in its place.)") }
+    }
+}
+
 fn rp_show(p: RpProgram, r: RpReport, no: int, st: RpState) {
     let x = r.runs.get(no)
     if x == none {
-        print(f"There is no run {no} in this recording.")
+        if r.differs == no {
+            print("")
+            print("The program itself, not a request:")
+            rp_differs(r)
+        } else {
+            print(f"There is no run {no} in this recording" + if r.differs >= 0 { ", or it comes after the place where the playback stopped." } else { "." })
+        }
         return
     }
+    let secrets = rp_secrets(x)
+    let print = (s: str) => print(rp_safe(s, secrets))
     print("")
     if x.every >= 0 {
         print(f"run {no}, {rp_time(x.ms)}: {rp_label(p, x)}")
@@ -72,7 +108,7 @@ fn rp_show(p: RpProgram, r: RpReport, no: int, st: RpState) {
         let d = rp_route(p, x)
         let place = if d == none { "no route" } else { f"route {x.route}, {rp_place(p, d.pos)}" }
         let first = x.head.split("\r\n")[0].split(" ")
-        print(f"request {no}, {rp_time(x.ms)}: {x.method} {if len(first) > 1 { first[1] } else { x.path }}  ({place})")
+        print(f"request {no}, {rp_time(x.ms)}: {x.method} {rp_url(if len(first) > 1 { first[1] } else { x.path })}  ({place})")
         for k, v in rp_headers(x.head) {
             if k.lower() in ["host", "connection", "content-length", "user-agent", "accept", "accept-encoding", "accept-language"] {
                 continue
@@ -87,13 +123,12 @@ fn rp_show(p: RpProgram, r: RpReport, no: int, st: RpState) {
     } elif len(x.parts) > 0 {
         print(f"sent {rp_count(len(x.parts), "event")}")
     } elif x.every < 0 {
-        print(if x.cut { "still running when the recording ended: the program was killed or crashed during this request" } else { "never answered: the program ended before" })
+        print(if x.cut { if x.gap != "" { x.gap } else { "still running when the recording ended: the program was killed or crashed during this request" } } else { "never answered: the program ended before" })
     }
     if x.why != "" {
         print(f"error: {x.why}")
-        print(x.trace, end="")
+        print(x.trace.rstrip())
     }
-    if r.differs == no { print(f"DIFFERENT FROM THE RECORDING: {r.what}") }
     let by: {str: [int]} = {}
     for t, id in x.saw {
         let ids = by.setdefault(t, [])
@@ -112,13 +147,13 @@ fn rp_show(p: RpProgram, r: RpReport, no: int, st: RpState) {
         if len(ids) > 8 { print(f"  {t}: {len(ids) - 8} more") }
     }
     for f in x.fetched {
-        print(if f.error != "" { f"fetch {f.url} failed: {f.error}" } else { f"fetch {f.url} answered {f.is}: {rp_body(f.body, 200)}" })
+        print(if f.error != "" { f"fetch {rp_url(f.url)} failed: {f.error}" } else { f"fetch {rp_url(f.url)} answered {f.is}: {rp_body(f.body, 200)}" })
     }
     if len(x.lines) > 0 { print("it stored:") }
     for l in x.lines[:8] {
-        let j: Json = parse_json(l)
-        print("  " + rp_cut(to_json(rp_hide("", j)), 300))
+        print("  " + rp_cut(to_json(rp_hide("", rp_json(l))), 300))
     }
+    if r.differs == no { rp_differs(r) }
 }
 
 # --- a test ---
@@ -162,10 +197,26 @@ fn rp_types(s: str) -> [str] {
 
 struct RpTest {
     fakes: {str: str} = {}  # texts that must not stand in a test, and the code that stands there instead
+    plain: {str: str} = {}  # the same for parts of texts: a secret, and the made-up one
     lets: [str] = []
 
     fn text(self, s: str) -> str {
-        return self.fakes.get(s) ?? rp_quote(s)
+        return self.fakes.get(s) ?? rp_quote(self.clean(s))
+    }
+
+    fn clean(self, s: str) -> str {
+        let t = s
+        for a, b in self.plain.items() { t = t.replace(a, b) }
+        return t
+    }
+
+    # A secret becomes a made-up one of the same length, wherever it stands, also where a row holds its sha256.
+    fn fake(self, s: str) {
+        if s in self.plain or s == "" { return }
+        let f = f"made-up-token-{len(self.plain) + 1}-" + "x" * len(s)
+        f = f[:max(len(s), 16)]
+        self.plain[s] = f
+        self.fakes[sha256(s)] = f"sha256({rp_quote(f)})"
     }
 
     # The value of a column as Zepto writes it. Structs and enums are read from their JSON.
@@ -183,7 +234,10 @@ struct RpTest {
             }
             JFloat(x) => { if ty == "float" { return str(x) } }
             JBool(b) => { if ty == "bool" { return if b { "true" } else { "false" } } }
-            JStr(s) => { if ty == "str" { return self.text(s) } }
+            JStr(s) => {
+                if ty == "str" { return self.text(s) }
+                if ty == "big" { return s }
+            }
             JList(xs) => {
                 if ty.startswith("[") {
                     return "[" + ", ".join([self.value(x, ty[1:len(ty) - 1]) for x in xs]) + "]"
@@ -202,7 +256,7 @@ struct RpTest {
             _ => {}
         }
         let name = f"value{len(self.lets) + 1}"
-        self.lets.append(f"let {name}: {ty} = parse_json({rp_quote(to_json(j))})")
+        self.lets.append(f"let {name}: {ty} = parse_json({rp_quote(self.clean(to_json(j)))})")
         return name
     }
 }
@@ -249,34 +303,30 @@ struct RpRows {
     }
 }
 
-fn rp_test(p: RpProgram, x: RpRun, st: RpState, all_rows: bool) -> str {
+# rp_test is the text of a test, and the error that it has to end with ("": it passes).
+fn rp_test(p: RpProgram, x: RpRun, st: RpState, all_rows: bool) -> (str, str) {
     let t = RpTest()
     let first = x.head.split("\r\n")[0].split(" ")
-    let args = [rp_quote(first[0]), rp_quote(first[1])]
     let headers: [str] = []
     let notes: [str] = []
-    # Secrets of the request become made-up ones, there and in the rows, also where a row holds their sha256.
-    let fake = (s: str) => {
-        if s not in t.fakes and s != "" {
-            let f = f"made-up-token-{len(t.fakes) // 2 + 1}"
-            t.fakes[s] = rp_quote(f)
-            t.fakes[sha256(s)] = f"sha256({rp_quote(f)})"
+    # Secrets of the request become made-up ones, there and in the rows.
+    let known = rp_all_secrets(x, false)
+    for s in known.found { t.fake(s) }
+    for text in [first[1], x.body] + [v for _, v in rp_headers(x.head)] {
+        for a, e in rp_words(text) {
+            if rp_token(text[a:e]) { t.fake(text[a:e]) }
         }
-        return t.fakes.get(s, "\"\"")
     }
-    let bare = (s: str) => fake(s).strip("\"")
-    if x.body != "" { args.append("body=" + rp_quote(x.body)) }
+    let args = [rp_quote(first[0]), t.text(first[1])]
+    if x.body != "" { args.append("body=" + t.text(x.body)) }
     for k, v in rp_headers(x.head) {
         let n = k.lower()
         if n == "authorization" and v.lower().startswith("bearer ") {
-            args.append(f"token={fake(v[7:].strip())}")
-        } elif n == "cookie" {
-            let cs = [c.strip() for c in v.split(";")]
-            headers.append(f"{rp_quote(k)}: " + rp_quote("; ".join([if "=" in c { c[:c.find("=") + 1] + bare(c[c.find("=") + 1:]) } else { c } for c in cs])))
+            args.append(f"token={t.text(v[7:].strip())}")
         } elif n in ["host", "connection", "content-length", "transfer-encoding", "user-agent", "accept", "accept-encoding", "accept-language", "expect"] {
             continue
         } else {
-            headers.append(f"{rp_quote(k)}: {if rp_secret(k) { fake(v) } else { rp_quote(v) }}")
+            headers.append(f"{rp_quote(k)}: {if rp_secret(k) and v not in t.plain and n != "cookie" { rp_quote("made-up") } else { t.text(v) }}")
         }
     }
     if len(headers) > 0 { args.append("headers={" + ", ".join(headers) + "}") }
@@ -294,16 +344,13 @@ fn rp_test(p: RpProgram, x: RpRun, st: RpState, all_rows: bool) -> str {
         }
     }
     # The recording does not hold passwords, only others in their place: a right one is made right again.
-    if true in x.checked and x.body[:1] == "{" {
-        let body: Json = parse_json(x.body)
-        for k, v in rp_map(body).items() {
-            if "passw" in k.lower() or "pwd" in k.lower() {
-                for name, ids in rows.want.items() {
-                    for id in ids {
-                        for col, w in st.rows[name][id].items() {
-                            if rp_secret(col) and len(rp_str(w)) > 50 and rp_str(w) not in t.fakes and "$" in rp_str(w) {
-                                t.fakes[rp_str(w)] = f"hash_password({rp_quote(rp_str(v))})"
-                            }
+    if true in x.checked {
+        for v in known.passwords {
+            for name, ids in rows.want.items() {
+                for id in ids {
+                    for col, w in st.rows[name][id].items() {
+                        if rp_secret(col) and len(rp_str(w)) > 50 and rp_str(w) not in t.fakes and "$" in rp_str(w) {
+                            t.fakes[rp_str(w)] = f"hash_password({t.text(v)})"
                         }
                     }
                 }
@@ -316,7 +363,7 @@ fn rp_test(p: RpProgram, x: RpRun, st: RpState, all_rows: bool) -> str {
         for id in ids {
             for col, w in st.rows[name][id].items() {
                 let v = rp_str(w)
-                if v == "" or not rp_secret(col) or v in t.fakes { continue }
+                if v == "" or not (rp_secret(col) or rp_token(v)) or v in t.fakes or t.clean(v) != v { continue }
                 made += 1
                 t.fakes[v] = if v.startswith("pbkdf2-sha256$") and v.count("$") == 3 {
                     rp_quote(f"pbkdf2-sha256$600000${made:032d}$" + "0" * 64)
@@ -343,17 +390,17 @@ fn rp_test(p: RpProgram, x: RpRun, st: RpState, all_rows: bool) -> str {
     let faked: {str} = set()
     for f in x.fetched {
         if f.error != "" {
-            notes.append(f"# fetch {f.url} failed there ({f.error}): a test cannot do that")
+            notes.append(f"# fetch {rp_url(f.url)} failed there ({t.clean(f.error)}): a test cannot do that")
         } elif f.url not in faked {
             faked.add(f.url)
-            adds.append(f"fake_fetch({rp_quote(f.url)}, Response({rp_quote(f.body)}, status={f.is}, type={rp_quote(f.type)}))")
+            adds.append(f"fake_fetch({t.text(f.url)}, Response({t.text(f.body)}, status={f.is}, type={rp_quote(f.type)}))")
         }
     }
     let bad = x.status == 500 or x.why != ""
     let name = f"recorded: {x.route} answers {x.status}" + (if x.why != "" { f" ({x.why})" } else { "" })
     let out = [
         "# Made by `zepto replay` from a recording. Look for personal data before you keep it.",
-        f"test {rp_quote(rp_cut(name, 160).replace("\"", "'"))} " + "{"
+        f"test {rp_quote(rp_cut(t.clean(name), 160).replace("\"", "'"))} " + "{"
     ]
     out.extend(["    " + s for s in notes])
     out.extend(["    " + s for s in t.lets])
@@ -361,11 +408,11 @@ fn rp_test(p: RpProgram, x: RpRun, st: RpState, all_rows: bool) -> str {
     out.append(f"    let r = call({", ".join(args)})")
     out.append(if bad { "    assert r.status != 500, r.body" } else { f"    assert r.status == {x.status}, r.body" })
     out.append("}")
-    return "\n".join(out) + "\n"
+    return ("\n".join(out) + "\n", t.clean(x.why))
 }
 
 fn rp_usage() -> int {
-    eprint("usage: zc replay pick REPORT | zc replay summary PATH REPORT | zc replay show PATH REPORT DATA RUN | zc replay test PATH REPORT DATA RUN OUT [all]")
+    eprint("usage: zc replay pick REPORT | zc replay summary PATH REPORT RUN | zc replay show PATH REPORT DATA RUN | zc replay test PATH REPORT DATA RUN OUT [all]")
     return 2
 }
 
@@ -374,8 +421,8 @@ fn replay_command(a: [str]) -> int {
         print(rp_pick(rp_read(a[2])))
         return 0
     }
-    if len(a) == 4 and a[1] == "summary" {
-        rp_summary(rp_program(a[2]), rp_read(a[3]))
+    if len(a) == 5 and a[1] == "summary" {
+        rp_summary(rp_program(a[2]), rp_read(a[3]), int(a[4]))
         return 0
     }
     if len(a) < 6 or a[1] not in ["show", "test"] { return rp_usage() }
@@ -391,11 +438,13 @@ fn replay_command(a: [str]) -> int {
             print("")
             print(f"{rp_count(len(others), "other run")} failed (show one with --at): {", ".join([str(n) for n in others[:12]])}{more}")
         }
-        return 0
+        return if r.differs == no { 3 } else { 0 }
     }
     if len(a) < 7 { return rp_usage() }
     let x = r.runs.get(no)
     if x == none or x.every >= 0 or x.route == "" or x.head == "" or len(x.parts) > 0 { return 1 }  # nothing that a test can call
-    write_file(a[6], rp_test(p, x, st, len(a) > 7))
+    let text, why = rp_test(p, x, st, len(a) > 7)
+    write_file(a[6], text)
+    print(if x.status == 500 and why == "" { "\"internal error\"" } else { why.split("\n")[0] })
     return 0
 }

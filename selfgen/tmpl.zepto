@@ -148,6 +148,7 @@ fn builtin_code(g: NG, e: Expr, name: str, argv: [Expr], t: Type) -> str {
             if name == "wrap64" { return "wrap64($0)" }
             if name == "isqrt" { return {KInt: "isqrt($0)", KBig: "bigSqrt($0)"}.get(at(0).k, "") }
             if name == "sqrt" { return "fsqrt($0)" }
+            if name == "fma" { return "fma(float64($0), float64($1), float64($2))" }
             if name == "atan2" { return "math2(\"atan2\", math.Atan2, $0, $1)" }
             if name in ["sin", "cos", "tan", "asin", "acos", "atan", "exp", "log2", "log10"] {
                 return f"math1(\"{name}\", math.{math_titles[name]}, $0)"
@@ -444,6 +445,11 @@ fn tnode(g: NG, n: TNode, a: [NVal], name: str, want: Type?) -> NVal {
         if n.name == "math.Abs" { return one("fabs", 1, ty_float) }
         if n.name == "math.Floor" { return one("ffloor", 1, ty_float) }
         if n.name == "math.Ceil" { return one("fceil", 1, ty_float) }
+        if n.name == "fma" {
+            let dst = new_reg(g.f, 1)
+            g.emit(Ins("fmadd", dst, regs[0], regs[1], regs[2]))
+            return NVal(dst, ty_float)
+        }
         if n.name == "min" or n.name == "max" { return minmax(g, n.name, args) }
         let ret = ty_int
         if n.name in float_result or n.name.startswith("math.") {

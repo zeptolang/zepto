@@ -93,7 +93,7 @@ def one(job):
         b = subprocess.run(['sh', here + '/ll.sh', zepto, f, out], env={**os.environ, **VARIANTS[v]}, capture_output=True, text=True, errors='replace')
         took = time.time() - t
         if b.returncode:
-            refused = 'native:' in b.stderr or not os.path.exists(out + '.native')
+            refused = 'native:' in b.stderr or 'exists only for ARM64' in b.stderr or not os.path.exists(out + '.native')  # fetch on x86-64
             res[v] = ('refused' if refused else 'NOT BUILT', b.stderr.strip()[-300:], took, 0, 0, 0)
             continue
         told = [l for l in b.stderr.split('\n') if l.startswith('llcheck:')]  # CHECK=1: what could not be proved

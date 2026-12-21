@@ -1,0 +1,23 @@
+# expect: ERROR  GET /level: the answer.percent is 101, but the declared type allows no more than 100
+table Tank { used: int(0..1000), size: int(1..1000) }
+
+struct NewTank { used: int(0..1000), size: int(1..1000) }
+struct Level { percent: int(0..100) }
+
+route POST "/tanks" (body: NewTank) -> 201 Tank {
+    return Tank.add(used=body.used, size=body.size)
+}
+
+route GET "/level" () -> Level {
+    let used = 0
+    let size = 1
+    for t in Tank.all() {
+        used += t.used
+        size += t.size
+    }
+    return Level(if used > size { 101 } else { used * 100 // size })
+}
+
+fn main() {
+    serve(port=8080, data="data")
+}

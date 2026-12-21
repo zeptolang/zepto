@@ -9,7 +9,7 @@ fn runtime_tests() -> bool {
 # entry at test_main -> rt_run_tests(&tests) with a no-op startup init so init_globals runs fresh
 # inside each test's TryFrame.
 fn lower_tests(g: NG, has_schema: bool) {
-    let ts = g.c.prog.tests
+    let ts = [t for t in g.c.prog.tests if not t.always]
     # struct Tests { i64 n; i64 hooks; void (*init)(void); TestDef t[n]; }
     # struct TestDef { Str *name; Str *at; void (*run)(void); }
     let b = [0] * (24 + 24 * len(ts))
@@ -26,6 +26,20 @@ fn lower_tests(g: NG, has_schema: bool) {
         g.m.data_rel.append(DataRel(at, g.str_data(t.name), 0))
         g.m.data_rel.append(DataRel(at + 8, g.str_data(at_str), 0))
         g.m.data_rel.append(DataRel(at + 16, name, 0))
+    }
+    let always = [t for t in g.c.prog.tests if t.always]
+    if len(always) > 0 {
+        for i, t in enumerate(always) {
+            g.function(f"invariant_{i}", g.c.test_fns[pos_key(t.pos)])
+        }
+        g.captured = set()
+        g.start("invariants", [], ty_void)
+        g.quiet = true
+        for i in range(len(always)) {
+            g.emit(Ins("call", sym=f"invariant_{i}"))
+        }
+        g.finish()
+        g.quiet = false
     }
     g.captured = set()
     g.start("test_noop_init", [], ty_void)
@@ -95,6 +109,7 @@ fn call_route(g: NG, args: [Expr], named: [NamedArg], argv: [Expr], t: Type) -> 
     let ir = Ins("addr", new_reg(g.f, 0), sym="routes")
     g.emit(ir)
     let ans = g.rt("web_call", ty_int, [a[0].r, a[1].r, body_reg, kind_reg, a[3].r, a[4].r, ir.dst, g.desc(ty_str)])
+    if any([q.always for q in g.c.prog.tests]) { g.emit(Ins("call", sym="invariants")) }
     # Build Response { body, status, type, headers } from Answer { status(0), kind(8), body(16), headers(24) }.
     let p = g.rt("rt_alloc", pt, [g.konst(32), g.konst(0)])
     g.store(p, 8 * field_index(pt.sdecl!, "status"), g.load(ans, 0, ty_int).r)

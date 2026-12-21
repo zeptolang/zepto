@@ -1,0 +1,19 @@
+# expect: ERROR  GET /top answers something else after a restart of the program
+table Score { player: str(1..20), points: int(0..1000) }
+
+struct NewScore { player: str(1..20), points: int(0..1000) }
+
+let best = 0
+
+route POST "/scores" (body: NewScore) -> 201 Score {
+    best = max(best, body.points)
+    return Score.add(player=body.player, points=body.points)
+}
+
+route GET "/top" () -> {str: int} {
+    return {"best": best, "scores": len(Score.all())}
+}
+
+fn main() {
+    serve(port=8080, data="data")
+}

@@ -1,0 +1,339 @@
+# More of what a program shows by itself: numbers that are given twice, columns that repeat a part of another one,
+# rows of somebody else that a request names, deletes that delete nothing.
+
+struct ZxDetail {
+    nothing: {str: ZxSeen} = {}  # route: a DELETE that was accepted and changed nothing
+    numbers: {str: ZxSeen} = {}  # route, table and column: two rows with the same number
+    parts: {str: ZxSeen} = {}  # table and two columns: the first one is the beginning of the second one after an add
+    part_values: {str: {str}} = {}
+    behind: {str: ZxSeen} = {}  # route, table and two columns: a change moved the second one alone
+    small: {str: int} = {}  # route, table and column: how often a text was stored in small letters
+    as_sent: {str: ZxSeen} = {}  # and how often with its capitals
+    alien: {str: ZxSeen} = {}  # route, field and table: a field names a row of another login; good is refused
+    own: {str: int} = {}  # the same for rows of the login itself, accepted
+}
+
+fn zx_is_number_name(n: str) -> bool {
+    return (n in ["number", "no", "nr"] or n.endswith("_number") or n.endswith("_no") or n.endswith("_nr")) and not zx_any_name(n, ["last", "next", "max", "count", "date", "day", "due", "return", "week", "month", "year", "time"])
+}
+
+# zx_same_number: another row that belongs to the same one has the same number.
+fn zx_same_number(z: Zx, t: ZxTouch, c: int) -> bool {
+    let no = z.table_no[t.d]
+    let cols = z.m.tables[no].cols
+    let row = zx_rt_table_row(t.d, t.id)
+    if row == 0 { return false }
+    let is = zx_cell_text(t.d, row, c)
+    if is in ["", "0", "none", "some"] { return false }
+    let of = [k for k, f in enumerate(cols) if k > 0 and (f.ref != "" or f.name.endswith("_id"))][:1]
+    let apart = of + [k for k, f in enumerate(cols) if zx_any_name(f.name, ["year", "month", "period", "series", "prefix", "kind", "type"])]
+    return any([zx_peek(r) != t.id and zx_cell_text(t.d, r, c) == is and all([zx_cell_text(t.d, r, k) == zx_cell_text(t.d, row, k) for k in apart]) for r in zx_rows(z, no)])
+}
+
+# zx_number_cols are the columns of a touched row that hold a number that the program gave, and not the request.
+fn zx_number_cols(z: Zx, st: ZxStep, t: ZxTouch) -> [int] {
+    if t.what == "delete" { return [] }
+    let cols = z.m.tables[z.table_no[t.d]].cols
+    let names = [c for c, f in enumerate(cols) if c > 0 and zx_is_number_name(f.name)]
+    if len(names) == 0 { return [] }
+    let sent = zx_fields(st)
+    let moved = if t.what == "add" { [f.name for f in cols] } else { zx_changes(z, t) }
+    return [c for c in names if cols[c].name not in sent and cols[c].name in moved]
+}
+
+fn zx_text_at(d: int, row: int, c: int) -> str {
+    return if zx_col_kind(d, c) == 4 { zx_as_str(zx_peek(row + 8 * c)) } else { "" }
+}
+
+fn zx_begins(a: str, b: str) -> bool {
+    return len(a) >= 7 and len(b) > len(a) and b.startswith(a)
+}
+
+fn zx_count_parts(z: Zx, st: ZxStep, t: ZxTouch) {
+    let m = z.detail
+    let no = z.table_no[t.d]
+    let cols = z.m.tables[no].cols
+    let row = zx_rt_table_row(t.d, t.id)
+    if row == 0 or t.what == "delete" { return }
+    if t.what == "add" {
+        let texts = [zx_text_at(t.d, row, c) for c in range(len(cols))]
+        for a, x in enumerate(texts) {
+            if len(x) < 7 { continue }
+            for b, y in enumerate(texts) {
+                if a == b or len(y) < 7 { continue }
+                let key = f"{no} {a} {b}"
+                let is = zx_begins(x, y)
+                if not is and key not in m.parts { continue }
+                zx_mark(z, m.parts, key, not is, "")
+                let v = m.part_values.get(key) ?? set()
+                if len(v) < 5 { v.add(x) }
+                m.part_values[key] = v
+            }
+        }
+        return
+    }
+    let was = zx_json(t.was) ?? ZNull
+    let moved = zx_changes(z, t)
+    for key in m.parts.keys() {
+        let w = [int(x) for x in key.split(" ")]
+        if w[0] != no or cols[w[2]].name not in moved { continue }
+        if not zx_begins(zx_plain(zx_field(was, cols[w[1]].name) ?? ZNull), zx_plain(zx_field(was, cols[w[2]].name) ?? ZNull)) {
+            continue
+        }
+        zx_mark(z, m.behind, f"{st.route} {key}", not zx_begins(zx_text_at(t.d, row, w[1]), zx_text_at(t.d, row, w[2])), "")
+    }
+}
+
+# zx_spelling tells for each field that was sent with capitals how it is stored: "small", "sent" or "".
+fn zx_spelling(z: Zx, st: ZxStep, t: ZxTouch) -> [(int, str)] {
+    let out: [(int, str)] = []
+    let row = zx_rt_table_row(t.d, t.id)
+    if row == 0 or t.what == "delete" { return out }
+    let no = z.table_no[t.d]
+    let now: ZxJ? = none
+    let sent = zx_fields(st)
+    for c, f in enumerate(z.m.tables[no].cols) {
+        if f.name not in sent { continue }
+        let x = zx_write(zx_known(z, sent[f.name]) ?? ZNull)
+        if x.lower() == x or "\\u" in x { continue }
+        if now == none { now = zx_json(zx_row_text(z, no, row)) }
+        let is = zx_write(zx_field(now ?? ZNull, f.name) ?? ZNull)
+        if is == x {
+            out.append((c, "sent"))
+        } elif is == x.lower() {
+            out.append((c, "small"))
+        }
+    }
+    return out
+}
+
+# zx_stranger: a row that this request names was added by another login. The table and the step, or none.
+fn zx_stranger(steps: [ZxStep], st: ZxStep, v: ZxJ) -> (int, bool)? {
+    return match v {
+        ZRow(uid, t, _) => {
+            let s = zx_step_of(steps, uid)
+            if s == none { return none }
+            let a = zx_actor(steps, s)
+            let b = zx_actor(steps, st)
+            if a == "" or b == "" or a.startswith("key ") or b.startswith("key ") { return none }
+            (t, a != b)
+        }
+        _ => none
+    }
+}
+
+fn zx_count_detail(z: Zx, st: ZxStep, res: ZxRes) {
+    let m = z.detail
+    let r = z.m.routes[st.route]
+    if r.every { return }
+    # rows of others in the fields
+    if len(st.creds) > 0 and len(r.adds) + len(r.changes) > 0 and (res.ok() or res.inside and res.status in [400, 403, 404, 409, 422]) {
+        for n, v in zx_fields(st).items() {
+            let x = zx_stranger(z.steps, st, v)
+            if x == none { continue }
+            let key = f"{st.route} {x.0} {n}"
+            if x.1 {
+                zx_mark(z, m.alien, key, res.ok(), "")
+            } elif res.ok() {
+                m.own[key] = m.own.get(key, 0) + 1
+            }
+        }
+    }
+    if not res.ok() { return }
+    if r.method == "DELETE" and len(r.deletes) > 0 and "{" in r.path {
+        zx_mark(z, m.nothing, str(st.route), len(res.touched) == 0, "")
+    }
+    for t in res.touched {
+        let no = z.table_no[t.d]
+        for c in zx_number_cols(z, st, t) {
+            zx_mark(z, m.numbers, f"{st.route} {no} {c}", zx_same_number(z, t, c), "")
+        }
+        zx_count_parts(z, st, t)
+        for x in zx_spelling(z, st, t) {
+            let key = f"{st.route} {no} {x.0}"
+            if x.1 == "small" {
+                m.small[key] = m.small.get(key, 0) + 1
+            } else {
+                zx_mark(z, m.as_sent, key, true, "")
+            }
+        }
+    }
+}
+
+# zx_try_deletes deletes rows that others name: the search alone seldom does it at the right moment.
+fn zx_try_deletes(z: Zx) {
+    for i, r in enumerate(z.m.routes) {
+        if r.method != "DELETE" or r.path.count("{") != 1 { continue }
+        let name = [p.name for p in r.params if p.from == "path"]
+        if len(name) != 1 { continue }
+        let c = zx_best(z, zx_slot(i, "path", name[0], []))
+        if c < 0 or c % 1000 != 0 { continue }
+        let a = c // 1000
+        for k, q in enumerate(z.m.routes) {
+            if k == i or len([t for t in q.adds if z.tables[t] != a]) == 0 { continue }
+            for g in z.good[k][:4] {
+                let tried: {str} = set()
+                for s in g.steps {
+                    if s.creds == [] or not any([x.0 == a for x in z.made.get(s.uid) ?? []]) and s.uid in z.made {
+                        continue
+                    }
+                    let who = zx_me(s.creds)
+                    if who in tried { continue }
+                    tried.add(who)
+                    let st = ZxStep(z.next_uid(), i, [ZxArg("path", name[0], ZRow(s.uid, a, 0))], s.creds)
+                    let res = zx_exec_after(z, g.steps, st)
+                    if res == none or not res.ok() { continue }
+                    for t in res.touched {
+                        for x in zx_leftover(z, t) {
+                            zx_mark(z, z.more.left, f"{i} {z.table_no[t.d]} {x.0} {x.1}", true, "")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn zx_gives_twice(z: Zx, st: ZxStep, w: [int]) -> bool {
+    let res = z.res[len(z.res) - 1]
+    return res.ok() and any([z.table_no[t.d] == w[1] and w[2] in zx_number_cols(z, st, t) and zx_same_number(z, t, w[2]) for t in res.touched])
+}
+
+# zx_number_restart restarts the program before the last n steps, which make another number.
+fn zx_number_restart(z: Zx, steps: [ZxStep], n: int, w: [int]) {
+    let t = z.m.tables[w[1]]
+    let c = t.cols[w[2]].name
+    zx_find_if(z, ZxFind(0, "numberagain", f"numberagain {w[1]} {w[2]}", f"{zx_name(z.m.routes[w[0]])} gives a {c} of {t.name} a second time after a restart of the program", ["what a variable outside tables holds is gone after a restart", "to see it, stop and start the program before the last row is made (`zepto test` cannot do that)"], steps, "", (z2: Zx, ss: [ZxStep], rs: [ZxRes]) => {
+        let l = zx_last(ss)
+        if len(ss) <= n or l.route != w[0] or not zx_replay(z2, ss) or not zx_last_ok(z2.res) or zx_gives_twice(z2, l, w) {
+            return false
+        }
+        if not zx_replay(z2, ss[:len(ss) - n]) { return false }
+        zx_restart(z2)
+        for s in ss[len(ss) - n:] {
+            if zx_exec(z2, s) == none { return false }
+        }
+        return zx_gives_twice(z2, l, w)
+    }))
+}
+
+# zx_try_numbers makes two rows with a number, does something to the first one and makes a third one: a number that
+# comes from counting the rows is then given twice.
+fn zx_try_numbers(z: Zx) {
+    for key in list(z.detail.numbers) {
+        let w = [int(x) for x in key.split(" ")]
+        for g in z.good[w[0]][:4] {
+            let last = zx_last(g.steps)
+            let made = zx_made_by(g.steps, last)
+            # the row is made by this request, or by an earlier one that this one names
+            let first = if made != none and made.0 == w[1] { made.1 } else { last }
+            let again = () => {
+                let a = ZxStep(z.next_uid(), first.route, first.args, first.creds, first.net)
+                if first.uid == last.uid { return [a] }
+                let args = [match x.v {
+                    ZRow(u, t, n) => if u == first.uid {
+                        ZxArg(x.from, x.name, ZRow(a.uid, t, n))
+                    } else {
+                        x
+                    }
+                    _ => x
+                } for x in last.args]
+                return [a, ZxStep(z.next_uid(), last.route, args, last.creds, last.net)]
+            }
+            let two = g.steps + again()
+            if not zx_replay(z, two) or not zx_last_ok(z.res) { continue }
+            zx_number_restart(z, two + again(), if first.uid == last.uid { 1 } else { 2 }, w)
+            for i, r in enumerate(z.m.routes) {
+                let path = [p.name for p in r.params if p.from == "path"]
+                if len(path) != 1 or r.method == "GET" or i == w[0] or zx_best(z, zx_slot(i, "path", path[0], [])) != w[1] * 1000 {
+                    continue
+                }
+                for _ in range(3) {
+                    let q = zx_make(z, i)
+                    let act = ZxStep(q.uid, i, [if a.from == "path" { ZxArg("path", path[0], ZRow(first.uid, w[1], 0)) } else { a } for a in q.args], last.creds)
+                    let steps = two + [act] + again()
+                    if not zx_replay(z, steps) or not z.res[len(two)].ok() or not zx_last_ok(z.res) {
+                        continue
+                    }
+                    zx_mark(z, z.detail.numbers, key, zx_gives_twice(z, zx_last(steps), w), "")
+                    break
+                }
+            }
+        }
+    }
+}
+
+# --- the report ---
+
+fn zx_detail_report(z: Zx) {
+    let m = z.detail
+    for key, s in m.nothing.items() {
+        let i = int(key)
+        if f"missing {key}" in z.found { continue }
+        let others = [int(k) for k, x in m.nothing.items() if k != key and x.bad == 0 and x.good >= 5]
+        if s.bad < 2 or s.good < 2 or z.m.routes[i].status != 204 or len(others) == 0 or len(others) * 2 < len(m.nothing) {
+            continue
+        }
+        let status = z.m.routes[i].status
+        zx_find(z, ZxFind(1, "nothing", f"nothing {key}", f"{zx_name(z.m.routes[i])} answers {status} although there is nothing to delete", [f"{zx_names(z, others)} never do{if len(others) == 1 { "es" } else { "" }}"], s.at!.steps, "r.status == 404", (z2: Zx, steps: [ZxStep], rs: [ZxRes]) => zx_last_ok(rs) and len(rs[len(rs) - 1].touched) == 0))
+    }
+    for key, s in m.numbers.items() {
+        if s.good < 5 or s.bad == 0 { continue }
+        let w = [int(x) for x in key.split(" ")]
+        let t = z.m.tables[w[1]]
+        let n = t.cols[w[2]].name
+        zx_find(z, ZxFind(1, "number", f"number {w[1]} {w[2]}", f"{zx_name(z.m.routes[w[0]])} gives two rows of {t.name} the same {n}", [], s.at!.steps, "", (z2: Zx, steps: [ZxStep], rs: [ZxRes]) => zx_last_ok(rs) and any([z2.table_no[x.d] == w[1] and w[2] in zx_number_cols(z2, zx_last(steps), x) and zx_same_number(z2, x, w[2]) for x in rs[len(rs) - 1].touched])))
+    }
+    for key, s in m.behind.items() {
+        let w = [int(x) for x in key.split(" ")]
+        let all = m.parts[f"{w[1]} {w[2]} {w[3]}"]
+        if s.bad < 2 or s.good > s.bad or all.bad > 0 or all.good < 8 or len(m.part_values[f"{w[1]} {w[2]} {w[3]}"]) < 3 {
+            continue
+        }
+        let t = z.m.tables[w[1]]
+        let a = t.cols[w[2]].name
+        let b = t.cols[w[3]].name
+        zx_find(z, ZxFind(1, "behind", f"behind {key}", f"{zx_name(z.m.routes[w[0]])} changes {t.name}.{b}, but leaves {t.name}.{a} as it was", [f"in a new row {a} is always the beginning of {b}"], s.at!.steps, "", (z2: Zx, steps: [ZxStep], rs: [ZxRes]) => {
+            if not zx_last_ok(rs) { return false }
+            for x in rs[len(rs) - 1].touched {
+                if z2.table_no[x.d] != w[1] or x.what != "change" or b not in zx_changes(z2, x) {
+                    continue
+                }
+                let was = zx_json(x.was) ?? ZNull
+                let row = zx_rt_table_row(x.d, x.id)
+                if zx_begins(zx_plain(zx_field(was, a) ?? ZNull), zx_plain(zx_field(was, b) ?? ZNull)) and not zx_begins(zx_text_at(x.d, row, w[2]), zx_text_at(x.d, row, w[3])) {
+                    return true
+                }
+            }
+            return false
+        }))
+    }
+    for key, s in m.as_sent.items() {
+        let w = [int(x) for x in key.split(" ")]
+        let small = [k for k, n in m.small.items() if k.split(" ")[1:] == key.split(" ")[1:] and n >= 5 and k not in m.as_sent]
+        if s.bad < 3 or key in m.small or len(small) == 0 { continue }
+        let f = z.m.tables[w[1]].cols[w[2]].name
+        zx_find(z, ZxFind(1, "letters", f"letters {key}", f"{zx_name(z.m.routes[w[0]])} stores `{f}` with the capitals that were sent", [f"{zx_name(z.m.routes[int(small[0].split(" ")[0])])} stores it in small letters"], s.at!.steps, "", (z2: Zx, steps: [ZxStep], rs: [ZxRes]) => zx_last_ok(rs) and any([z2.table_no[x.d] == w[1] and (w[2], "sent") in zx_spelling(z2, zx_last(steps), x) for x in rs[len(rs) - 1].touched])))
+    }
+    for key, s in m.alien.items() {
+        let w = key.split(" ", 2)
+        let i = int(w[0])
+        if s.bad < 3 { continue }
+        for k2, q in m.alien.items() {
+            let v = k2.split(" ", 2)
+            let k = int(v[0])
+            if k == i or v[1:] != w[1:] or q.bad > 0 or q.good < 8 or m.own.get(k2, 0) < 3 {
+                continue
+            }
+            let r = z.m.routes[k]
+            if not any([t in r.adds + r.changes for t in z.m.routes[i].adds + z.m.routes[i].changes]) {
+                continue
+            }
+            zx_find(z, ZxFind(1, "alien", f"alien {key}", f"{zx_name(z.m.routes[i])} takes a `{w[2]}` that names a {z.m.tables[int(w[1])].name} of somebody else", [f"{zx_name(r)} refuses that"], s.at!.steps, "r.status >= 400", (z2: Zx, steps: [ZxStep], rs: [ZxRes]) => {
+                let x = zx_stranger(steps, zx_last(steps), zx_fields(zx_last(steps)).get(w[2]) ?? ZNull)
+                return zx_last_ok(rs) and x != none and x.1
+            }))
+            break
+        }
+    }
+}

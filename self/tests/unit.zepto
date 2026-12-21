@@ -138,8 +138,8 @@ fn typed_lines(src: str) -> [str] {
 
 test "the typed tree keeps two calls at one place apart" {
     let ls = typed_lines("fn add(a: int) -> fn(int) -> int {\n    return (b: int) => a + b\n}\nfn main() {\n    print(add(1)(2))\n}")
-    assert "5:11 call t=fn(int) -> int f=fn add a=5:15 x=I" in ls
-    assert "5:11 call t=int f=value a=5:11,5:18 x=I" in ls
+    assert "5:11 call t=fn(int) -> int f=fn add a=5:15:int=1 x=I" in ls
+    assert "5:11 call t=int f=value a=5:11:call,5:18:int=2 x=I" in ls
 }
 
 test "the typed tree has the conversions and the unwrapped optionals" {

@@ -248,6 +248,8 @@ table Vote{k} {{
 
 route GET "/live{k}" -> Events {{
     send({k})
+    send("x")
+    send([1, 2])
     send("x", event="tick")
     send(Edit{k}("t"))
     sleep(0.5)

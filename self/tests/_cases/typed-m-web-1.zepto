@@ -17,6 +17,8 @@ table Vote1 {
 
 route GET "/live1" -> Events {
     send(1)
+    send("x")
+    send([1, 2])
     send("x", event="tick")
     send(Edit1("t"))
     sleep(0.5)

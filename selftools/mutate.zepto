@@ -1,4 +1,4 @@
-# zepto test --mutate PATH -o OUT: do the tests of a program notice when the program is wrong? OUT is the program
+# zepto test --mutate (zc mutate PATH -o OUT): do the tests of a program notice when it is wrong? OUT is the program
 # with its tests and with all the mistakes that this file puts into it, each asleep until it is switched on by its
 # number: one executable instead of one for every mistake. OUT runs the tests without a mistake, notes which places
 # each test reaches, and then for every mistake the tests that reach its place, until one of them fails.
@@ -350,6 +350,7 @@ struct MuFinder {
     host: MuHost
     dull: int = 0  # places left alone because the change would make no difference
     skip: {str} = set()  # nodes that the node above has dealt with
+    equal: {str} = set()  # comparisons where it does not matter what happens when both are equal
     guard: [MuChange] = []  # the changes of the whole `if` in whose condition we are
     order: [MuChange] = []  # the same for a sort, in its key
     sorts: {str: MuChange} = {}  # the sort that a whole statement is, by the key of the call
@@ -689,9 +690,32 @@ struct MuFinder {
         return MuEdit(mu_key(at), level, kind, what, want, status, expr=to)
     }
 
+    # least tells whether an `if` takes the smaller or larger of two values, so that it does not matter what happens
+    # when they are equal: `if a < b { a } else { b }`, `if x > most { most = x }`.
+    fn least(self, cond: Expr, then: Block, els: Block?) -> bool {
+        let two = match cond {
+            Compare(_, xs, _) => [mu_show(x) for x in xs]
+            _ => return false
+        }
+        if len(then.stmts) != 1 { return false }
+        let is = (b: Block) => if len(b.stmts) != 1 { "" } else {
+            match b.stmts[0] {
+                ExprS(_, x) => mu_show(x)
+                ReturnS(_, x) => if x != none { mu_show(x) } else { "" }
+                _ => ""
+            }
+        }
+        if els != none { return sorted([is(then), is(els)]) == sorted(two) }
+        return match then.stmts[0] {
+            AssignS(_, targets, "=", x) => sorted([mu_show(targets[0]), mu_show(x)]) == sorted(two)
+            _ => false
+        }
+    }
+
     # cond deals with the condition of an `if`.
     fn cond(self, e: Expr, cond: Expr, then: Block, els: Block?) {
         self.skip.add(mu_key(cond))
+        if self.least(cond, then, els) { self.equal.add(mu_key(cond)) }
         let no = mu_block_refusal(then)
         let never = (x: Expr) => {
             return match x {
@@ -708,7 +732,7 @@ struct MuFinder {
                 self.dull += 1
                 return
             }
-            if no.status == 401 and self.host.route < 0 and self.empty(cond) and len([q for q in self.use_fn(self.host.f).fails if q.0 == 401]) > 1 {
+            if no.status == 401 and self.host.route < 0 and self.empty(cond) and self.refusals(401) > 1 {
                 self.dull += 1  # `if token == "" { fail(401) }` before the search for the token says the same
                 return
             }
@@ -796,6 +820,17 @@ struct MuFinder {
         }
     }
 
+    # refusals counts the places in the function that answer with a status.
+    fn refusals(self, status: int) -> int {
+        let n = 0
+        Walk((s: Stmt) => true, (e: Expr) => {
+            let no = mu_refusal(e)
+            if no != none and no.status == status { n += 1 }
+            return true
+        }).block(self.host.f.body)
+        return n
+    }
+
     # empty tells whether a condition asks for a text that is not there: `x == ""`, `not x`, `len(x) == 0`.
     fn empty(self, cond: Expr) -> bool {
         return match cond {
@@ -870,7 +905,7 @@ struct MuFinder {
                     let to = {"<": "<=", "<=": "<", ">": ">=", ">=": ">"}.get(op, "")
                     if to != "" {
                         let t = self.tyof(xs[i])
-                        if mu_clock(xs[i]) or mu_clock(xs[i + 1]) or t != none and t.k == KFloat or self.found(xs[i]) and int_lit(xs[i + 1]) == 0 {
+                        if mu_key(e) in self.equal or mu_clock(xs[i]) or mu_clock(xs[i + 1]) or t != none and t.k == KFloat or self.found(xs[i]) and int_lit(xs[i + 1]) == 0 {
                             self.dull += 1
                             continue
                         }
@@ -1197,6 +1232,7 @@ struct MuFinder {
         for t, s in enumerate(c.prog.structs) {
             if s.pos.line == 0 { continue }
             let routes = read.get(s.name) ?? []
+            if s.table { routes = [i for i, r in enumerate(c.prog.routes) if s.name in self.use_fn(c.route_fns[pos_key(r.pos)]).adds] }
             if not s.table and len(routes) == 0 { continue }
             self.host = MuHost(s.name, "", s.pos, FnDecl(s.pos, s.name, false, [], none, Block(s.pos, s.pos, [])), routes=routes)
             for j, f in enumerate(s.fields) {
@@ -1385,7 +1421,8 @@ fn mu_good(c: Checker, te: TypeExpr, depth: int = 0) -> str {
         GenT(_, kind, args) => match kind {
             "opt" => mu_good(c, args[0], depth)
             "map" => "{}"
-            "list" | "set" => "[" + mu_good(c, args[0], depth) + "]"
+            "list" => "[" + mu_good(c, args[0], depth) + "]"
+            "set" => "set([" + mu_good(c, args[0], depth) + "])"
             _ => "none"
         }
         NameT(_, name) => {
@@ -1393,13 +1430,14 @@ fn mu_good(c: Checker, te: TypeExpr, depth: int = 0) -> str {
             if name == "int" or name == "big" { return "1" }
             if name == "float" { return "1.5" }
             if name == "bool" { return "true" }
+            if name == "Json" { return "JInt(1)" }
             let a = mu_alias(c, name)
             if a != none { return mu_good(c, a, depth) }
             for s in c.prog.structs {
                 if s.name == name and depth < 3 { return mu_fields(c, s, "", "", depth) }
             }
             for e in c.prog.enums {
-                if e.name == name and len(e.variants) > 0 and len(e.variants[0].fields) == 0 { return json_text(e.variants[0].name) }
+                if e.name == name and len(e.variants) > 0 and len(e.variants[0].fields) == 0 { return e.variants[0].name }
             }
             "none"
         }
@@ -1408,27 +1446,51 @@ fn mu_good(c: Checker, te: TypeExpr, depth: int = 0) -> str {
     }
 }
 
+# mu_fields is a value of a struct, with a bad value in one field.
 fn mu_fields(c: Checker, s: StructDecl, field: str, bad: str, depth: int) -> str {
     let out: [str] = []
     for f in s.fields {
         if f.te == none { continue }
         if f.name == field and bad != "" {
-            out.append(f"\"{f.name}\": {bad}")
+            out.append(f"{f.name}={bad}")
         } elif f.def == none and prune(f.t!).k != KOpt {
-            out.append(f"\"{f.name}\": {mu_good(c, f.te!, depth + 1)}")
+            out.append(f"{f.name}={mu_good(c, f.te!, depth + 1)}")
         }
     }
-    return "{" + ", ".join(out) + "}"
+    return f"{s.name}({", ".join(out)})"
+}
+
+# mu_title is a short name for that test.
+fn mu_title(ed: MuEdit, field: str) -> str {
+    return match ed.status {
+        0 => mu_cut(ed.want, 70)
+        401 => "needs a login"
+        403 => "is not for everybody"
+        404 => "404 for what is not there"
+        400 => if field != "" { f"a wrong {field} is refused" } else { "a wrong value is refused" }
+        409 => "409 when it does not fit"
+        _ => f"the case with the answer {ed.status}"
+    }
+}
+
+# mu_once makes the name of a test different from those before.
+fn mu_once(name: str, used: {str: int}) -> str {
+    let s = name.replace("`", "")
+    used[s] = used.get(s, 0) + 1
+    return if used[s] == 1 { s } else { f"{s} ({used[s]})" }
 }
 
 # mu_test writes the skeleton of a test that would notice the mistake: the request, and what to assert.
-fn mu_test(c: Checker, ch: MuChange, ri: int) -> str {
+fn mu_test(c: Checker, ch: MuChange, ri: int, used: {str: int}) -> str {
     let ed = ch.edit()
     if ri < 0 {
         if len(ch.host.f.params) == 0 and ch.host.f.body.stmts == [] { return "" }
-        let ps = [if p.te == none { "none" } else { mu_good(c, p.te!) } for p in ch.host.f.params]
-        if ch.host.owner != "" or "none" in ps { return "" }
-        return f"test {json_text(mu_cut(ch.host.name + ": " + ed.want.replace("`", ""), 90))} {{\n    # choose values for: {ed.want}\n    assert {ch.host.name}({", ".join(ps)}) == ...\n}}\n"
+        let f = ch.host.f
+        let ps = [if p.te == none { "none" } else { mu_good(c, p.te!) } for p in f.params]
+        if ch.host.owner != "" or any(["none" in p or "Request" in p for p in ps]) { return "" }
+        let is = if f.ret == none { "" } else { mu_good(c, f.ret!) }
+        let told = if is == "" or "none" in is { "" } else { f" == {is}  # put in what is right" }
+        return f"test {json_text(mu_once(ch.host.name + ": " + mu_title(ed, ch.field), used))} {{\n    # choose values for: {ed.want}\n    {if told == "" { "" } else { "assert " }}{f.name}({", ".join(ps)}){told}\n}}\n"
     }
     let r = c.prog.routes[ri]
     let binds = c.route_binds.get(pos_key(r.pos), [])
@@ -1451,32 +1513,39 @@ fn mu_test(c: Checker, ch: MuChange, ri: int) -> str {
         } elif how == "body" and q.te != none {
             body = match q.te! {
                 NameT(_, name) => mu_struct_body(c, name, ch)
-                PartialT(_, NameT(_, name)) => if ch.field != "" { "{\"" + ch.field + "\": " + ch.bad + "}" } else { mu_struct_body(c, name, ch) }
+                PartialT(_, NameT(_, name)) => mu_part_body(c, name, ch)
                 _ => v
             }
         } elif how == "upload" {
             plain = true
         }
     }
-    if len(fields) > 0 { body = "{" + ", ".join(fields) + "}" }
+    if len(fields) == 1 {
+        body = "{" + fields[0] + "}"
+    } elif len(fields) > 1 {
+        # the values may be of different types: as text
+        body = "'{" + ", ".join([x.replace("'", "\\'").replace("JInt(1)", "1") for x in fields]) + "}', headers={\"Content-Type\": \"application/json\"}"
+    }
     for seg in r.path.split("/") {
         if seg.startswith("{") and seg.endswith("}") {
             let n = seg[1:len(seg) - 1]
-            out.append(f"    let {n} = {if ed.status == 404 { "999" } elif ed.level == 1 { "1  # a row that belongs to somebody else" } else { "1" }}\n")
+            out.append(f"    let {n} = {if ed.status == 404 { "999" } elif ed.level == 1 and ed.status != 401 { "1  # a row that belongs to somebody else" } else { "1" }}\n")
         }
     }
     let login = u.bearer
     if login and ed.status != 401 {
-        out.append(f"    let token = \"\"  # {if ed.level == 1 { "the login of somebody who may not do this" } else { "a login that may do this" }}\n")
+        out.append(f"    let token = \"\"  # {if ed.status == 403 { "the login of somebody who may not do this" } else { "a login that may do this" }}\n")
     }
     let full = path + if len(query) > 0 { "?" + "&".join(query) } else { "" }
     let at = if "{" in full { "f\"" + full.replace("\"", "'") + "\"" } else { "\"" + full + "\"" }
     let req = f"call(\"{r.method}\", {at}{if login and ed.status != 401 { ", token=token" } else { "" }}{if body != "" { ", body=" + body } else { "" }})"
-    let name = mu_cut(f"{r.method} {r.path}: {ed.want.replace("`", "")}", 100)
-    let head = f"test {json_text(name).replace("{", "(").replace("}", ")")} {{\n    # begin like @\n"
+    let name = mu_once(f"{r.method} {r.path}: {mu_title(ed, ch.field)}", used)
+    let head = f"test {json_text(name)} {{\n    # begin like @\n"
+    if ed.kind == "unique" { out.append(f"    {req}\n") }
     out.append(f"    let r = {req}\n")
     if ed.status != 0 {
         out.append(f"    assert r.status == {ed.status}, r.body\n")
+        if ed.kind == "rollback" { out.append(f"    # and assert here: {ed.want}\n") }
     } else {
         out.append("    assert r.status < 300, r.body\n")
         out.append(f"    # and assert here: {ed.want}\n")
@@ -1491,7 +1560,17 @@ fn mu_struct_body(c: Checker, name: str, ch: MuChange) -> str {
             return mu_fields(c, s, if ch.host.name == name { ch.field } else { "" }, ch.bad, 0)
         }
     }
-    return "{}"
+    let a = mu_alias(c, name)
+    return if a != none { mu_good(c, a) } else { "none" }
+}
+
+# mu_part_body is one field of a struct, for a route that takes a part of it.
+fn mu_part_body(c: Checker, name: str, ch: MuChange) -> str {
+    if ch.field != "" and ch.bad != "" { return f"{{\"{ch.field}\": {ch.bad}}}" }
+    for s in c.prog.structs {
+        if s.name == name and len(s.fields) > 0 and s.fields[0].te != none { return f"{{\"{s.fields[0].name}\": {mu_good(c, s.fields[0].te!)}}}" }
+    }
+    return "none"
 }
 
 # --- the program with all mistakes in it ---
@@ -1607,7 +1686,6 @@ struct MuPlan {
 struct MuPatch {
     m: Module
     harness: int  # the number of its file
-    user_files: int
     p: Patcher
     has: {str} = set()
     by: {str: Func} = {}
@@ -1626,16 +1704,9 @@ struct MuPatch {
     # code puts calls of the harness into a function of the program: at the start of every round of a loop, and
     # instead of the functions of the runtime that the harness has itself.
     fn code(self, f: Func) {
-        let place: {int: int} = {}
-        for k, b in enumerate(f.blocks) {
-            place[b.id] = k
-        }
-        let heads: {int} = set()
-        for k, b in enumerate(f.blocks) {
+        let heads = loop_heads(f)
+        for b in f.blocks {
             for i in b.ins {
-                for t in [i.t, i.e] {
-                    if t >= 0 and place[t] <= k { heads.add(t) }
-                }
                 if i.op == "call" and "f_zx_on_" + i.sym in self.has { i.sym = "f_zx_on_" + i.sym }
             }
         }
@@ -1736,7 +1807,7 @@ fn build_mutants(path: str, out: str, target: str, rt_path: str, tls_path: str) 
         if i >= nroutes { copy_of[r.pos.file] = i }
     }
     if "routes" in m.data_sym { put_word(m.data, m.data_sym["routes"], 8, nroutes) }
-    let mp = MuPatch(m, harness, harness, Patcher(m, 0))
+    let mp = MuPatch(m, harness, Patcher(m, 0))
     for f in m.funcs {
         mp.has.add(f.name)
         mp.p.has.add(f.name)
@@ -1833,12 +1904,13 @@ fn build_mutants(path: str, out: str, target: str, rt_path: str, tls_path: str) 
         ch.first = n
         n += len(routes_of(ch))
     }
+    let used: {str: int} = {}
     for i, ch in enumerate(changes) {
         let ed = ch.edit()
         for r in routes_of(ch) {
             let ri = if r >= 0 { r } elif len(ch.host.routes) > 0 { ch.host.routes[0] } else { -1 }
             let where = if r >= 0 { plan.routes[r] } else { ch.host.name }
-            plan.changes.append(MuPlanned(f"{files[ch.pos.file].name}:{ch.pos.line}", ed.level, ed.kind, where, ed.what, ed.want, mu_source(files, ch.pos), mu_test(c0, ch, ri), ch.sw, r, [x.first for x in ch.after if x.first >= 0], place_at[i], ch.poke))
+            plan.changes.append(MuPlanned(f"{files[ch.pos.file].name}:{ch.pos.line}", ed.level, ed.kind, where, ed.what, ed.want, mu_source(files, ch.pos), mu_test(c0, ch, ri, used), ch.sw, r, [x.first for x in ch.after if x.first >= 0], place_at[i], ch.poke))
         }
     }
     m.data_sym["zxon"] = m.data_sym[add_data(m, [0] * 8)]
@@ -1871,8 +1943,6 @@ fn mutate_command(a: [str]) -> int {
             if x == "--tls" { tls_path = v }
             if x == "--target" { target = v }
             i += 2
-        } elif x == "--mutate" {
-            i += 1
         } elif x.startswith("-") or path != "" {
             path = ""
             break
@@ -1882,7 +1952,7 @@ fn mutate_command(a: [str]) -> int {
         }
     }
     if path == "" or out == "" {
-        eprint("usage: zc test --mutate PATH -o OUT [--target T] [--rt RUNTIME] [--tls TLS]   then run OUT [--seed N] [--max N] [--all] [--json]")
+        eprint("usage: zc mutate PATH -o OUT [--target T] [--rt RUNTIME] [--tls TLS]   then run OUT [--seed N] [--max N] [--all] [--json]")
         return 2
     }
     return build_mutants(path, out, target, rt_path, tls_path)
@@ -1893,7 +1963,7 @@ fn mutate_command(a: [str]) -> int {
 # mu_harness is the text below with what it shares with the harness of `zepto explore`: the functions that stand for
 # those of the runtime, and files that are kept in memory.
 fn mu_harness() -> str {
-    let shared = "zx_peek zx_peek1 zx_poke zx_poke1 zx_run zx_state zx_as_int zx_at_zxstate zx_at_zxmodel zx_at_program_tables zx_at_rt_in_test zx_at_rt_out_hook zx_at_rt_err_log_hook zx_rt_tables_reset zx_rt_web_call_reset zx_rt_rt_fetch_test zx_rt_rt_globals_zero zx_rt_init_globals zx_rt_rt_gc zx_rt_strEq zx_rt_sha256_ zx_rt_iso_time_ zx_on_read_file zx_on_write_file zx_on_append_file zx_on_file_exists zx_on_is_dir zx_on_list_dir zx_on_make_dir zx_on_remove_file zx_on_make_executable".split()
+    let shared = "zx_peek zx_peek1 zx_poke zx_poke1 zx_run zx_state zx_as_int zx_at_zxstate zx_at_zxmodel zx_at_program_tables zx_at_rt_in_test zx_at_rt_out_hook zx_at_rt_err_log_hook zx_rt_tables_reset zx_rt_web_call_reset zx_rt_rt_fetch_test zx_rt_rt_globals_zero zx_rt_init_globals zx_rt_rt_gc zx_rt_strEq zx_rt_sha256_ zx_rt_iso_time_ zx_on_exit_ zx_on_read_file zx_on_write_file zx_on_append_file zx_on_file_exists zx_on_is_dir zx_on_list_dir zx_on_make_dir zx_on_remove_file zx_on_make_executable".split()
     let out: [str] = []
     for n in shared {
         let at = explore_harness.find("\nfn " + n + "(")
@@ -2251,7 +2321,7 @@ fn zx_main() {
         let ch = p.changes[i]
         print(f"{ch.at}  {where(i)}: {ch.what}")
         print(f"      {ch.source}")
-        print(f"  {zx_count(len(ran[i]), "test")} {if len(ran[i]) == 1 { "runs" } else { "run" }} this and still pass. What would notice it: {ch.want}")
+        print(f"  {zx_count(len(ran[i]), "test")} {if len(ran[i]) == 1 { "runs this and still passes" } else { "run this and still pass" }}. What would notice it: {ch.want}")
         if ch.test != "" and (k < 5 or every) {
             print("")
             print("    " + ch.test.replace("@", begin(i)).rstrip().replace(chr(10), chr(10) + "    "))

@@ -1,0 +1,108 @@
+# A service with everything that could go another way when a recording is played back: the clock, random tokens, passwords,
+# fetch, `every` that writes, streams that write between two sends, globals, files, rollbacks, and two waiting routes that
+# change the same row. Arguments: port, data folder, address of the other server.
+
+table User { email: str unique, hash: str, seen: int = 0 }
+table Note { user_id: User.id cascade, text: str, at: int = now_ms(), tag: str? = none }
+table Session { token: str unique, user_id: User.id cascade }
+table Tick { n: int, at: int }
+
+let hits: {str: int} = {}
+let started = now_ms()
+let secret = random_token(12)
+
+struct Creds { email: str(3..80), password: str(6..80) }
+struct NewNote { text: str(1..2000), tag: str? = none }
+
+fn me(req: Request) -> User {
+    let s = Session.find(token=req.header("X-Token") ?? "")
+    if s == none { fail(401, "log in") }
+    return User[s!.user_id]
+}
+
+fn hit(what: str) { hits[what] = hits.get(what, 0) + 1 }
+
+route GET "/health" () -> str { return "ok" }
+
+route POST "/signup" (body: Creds) -> 201 int {
+    return User.add(email=body.email, hash=sha256(body.password + secret)).id
+}
+
+route POST "/slow-signup" (body: Creds) -> 201 int {
+    return User.add(email=body.email, hash=hash_password(body.password)).id
+}
+
+route POST "/login" (body: Creds) -> str {
+    let u = User.find(email=body.email)
+    if u == none { fail(401, "no") }
+    if u!.hash.startswith("pbkdf2") and not check_password(body.password, u!.hash) { fail(401, "no") }
+    if not u!.hash.startswith("pbkdf2") and u!.hash != sha256(body.password + secret) { fail(401, "no") }
+    let t = random_token(20)
+    Session.add(token=t, user_id=u!.id)
+    u!.seen = now()
+    return t
+}
+
+route POST "/notes" (req: Request, body: NewNote) -> 201 int {
+    let u = me(req)
+    hit("notes")
+    let n = Note.add(user_id=u.id, text=body.text, tag=body.tag)
+    if body.text.startswith("bad") {       # a bug: the row above must not stay
+        let q = [1]
+        print(q[len(body.text)])
+    }
+    if len(Note) > 400 {
+        for old in Note.all()[:200] { old.delete() }
+    }
+    return n.id
+}
+
+route GET "/notes" (q: str = "") -> [str] { return [f"{n.id} {n.text} {n.at}" for n in Note if q in n.text] }
+
+route GET "/hits" () -> str { return f"{hits} {started} {secret} {today()}" }
+
+route GET "/up/{n}" (n: int) -> str {      # waits; then it changes what others change too
+    hit("up")
+    let before = hits["up"]
+    let r = fetch(f"{args()[2]}/x{n}", timeout=5)
+    let u = User.all()
+    if len(u) > 0 { u[n % len(u)].seen = now_ms() }
+    return f"{r.status} {before} {hits["up"]} {len(r.body)} {random_token(4)}"
+}
+
+route GET "/down" () -> str {
+    try { return fetch("http://127.0.0.1:1/nobody").body } catch e { return e }
+}
+
+route GET "/live" () -> Events {
+    for i in range(4) {
+        Tick.add(n=i, at=now_ms())
+        send(f"{i} {len(Tick)} {len(Note)}", event="tick")
+        sleep(0.03 * i)
+    }
+    if len(Tick) % 3 == 0 { fail("a stream that breaks") }
+}
+
+route POST "/files/{name}" (name: str(1..20), req: Request) -> 201 str {
+    make_dir("files")
+    write_file(f"files/{name}", req.body)
+    return str(list_dir("files"))
+}
+
+route GET "/files/{name}" (name: str(1..20)) -> str {
+    if not file_exists(f"files/{name}") { fail(404, "no such file") }
+    return read_file(f"files/{name}")
+}
+
+every 0.05 {
+    hit("tick")
+    if hits["tick"] % 5 == 0 { Tick.add(n=hits["tick"], at=now_ms()) }
+    if hits["tick"] % 7 == 0 { fail("every seventh breaks") }
+    if len(Tick) > 100 { for t in Tick.all()[:80] { t.delete() } }
+}
+
+fn main() {
+    print("starts at", now())
+    serve(port=int(args()[0]), data=args()[1])
+    print("stopped at", now())
+}

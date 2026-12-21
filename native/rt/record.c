@@ -54,7 +54,7 @@ bool rec_no_compact, rec_opening;
 
 enum {
     K_HEAD = 1, K_ARGS, K_TIME, /* REC_TOKEN 4 */ K_BYTES = 5, /* REC_HASH 6, REC_CHECK 7, REC_STDIN 8 */
-    K_ENV = 9, K_FILE, K_ASK, K_GOT, K_SENT, K_STEP, K_IOFAIL, K_IOFAIL_SERVER,
+    K_ENV = 9, K_FILE, K_ASK, K_GOT, K_SENT, K_STEP, K_IOFAIL, K_IOFAIL_SERVER, K_SHA,
     K_REQ = 32, K_EVERY, K_ANSWER, K_DONE, K_SYNC, K_LOST, K_STOP, K_BASE, K_SERVE, K_LOOP_END, K_FOREIGN, K_EXIT,
 };
 
@@ -185,6 +185,9 @@ static struct {
     u64 process;
     Cipher c;
     u32 mask_key[8];     // never stored
+    i64 masked;          // passwords masked so far
+    i64 secret_runs[64]; // runs whose requests held one, at their number modulo 64
+    bool secret_env;     // an environment variable held one
     u8 *map, *hold;      // the window of the file that is written, and an earlier one that holds the start of the frame
     i64 at, pos;         // where the window begins; where the next byte goes
     u8 *head;            // of the frame that is written, or 0
@@ -367,6 +370,7 @@ static bool secret_name(const u8 *p, i64 n) {
 // A text of the same length with the same kinds of characters, so that the rules of the program for passwords say the
 // same. style '"': JSON, escapes stay; '&': form or query, %XX and + stay.
 static void mask(u8 *p, i64 n, u8 style) {
+    w.masked++;
     u64 h = rec_hash(p, n);
     u32 nonce[3] = {(u32)h, (u32)(h >> 32), (u32)n};
     u8 r[KS];
@@ -776,7 +780,7 @@ static struct {
     i64 log, bases, base_size, base_lines;
     bool base_there, ended, stopped;
     i64 show[64], nshow;
-    bool trace;
+    bool show_all;
     struct Kept { u64 hash; const u8 *p; i64 n; } *kept;
     i64 nkept;
     u64 last_hash;
@@ -924,17 +928,18 @@ static void keep(const u8 *p, i64 n) {
     pl.kept[i] = (struct Kept){h, p, n}, pl.nkept++;
 }
 
-static bool shown(i64 rec) {
+static bool shown(i64 rec) { // with everything there is to say about it; and with copies of the data file, unless all are
     for (i64 i = 0; i < pl.nshow; i++)
         if (pl.show[i] == rec - 1) return true;
-    return false;
+    return pl.show_all;
 }
 
 static void play_start(Str *log) {
     rec_on = REC_PLAY;
     Str *mode = env_(S("ZEPTO_REPLAY_MODE")), *out = env_(S("ZEPTO_REPLAY_OUT")), *k = env_(S("ZEPTO_REPLAY_KEY")), *show = env_(S("ZEPTO_REPLAY_SHOW"));
     pl.loose = mode && strEq(mode, S("loose"));
-    for (i64 i = 0; show && i < show->len && pl.nshow < 64;) {
+    pl.show_all = show && strEq(show, S("all"));
+    for (i64 i = 0; show && !pl.show_all && i < show->len && pl.nshow < 64;) {
         i64 v = 0;
         while (i < show->len && show->p[i] != ',') v = v * 10 + (show->p[i++] - '0');
         pl.show[pl.nshow++] = v, i++;
@@ -1021,6 +1026,7 @@ static const char *kind_name(int k) {
     case K_BYTES: return "wrote the data file anew";
     case REC_HASH: return "hashed a password";
     case REC_CHECK: return "checked a password";
+    case K_SHA: return "used sha256 on another text";
     case REC_STDIN: return "read its input";
     case K_ENV: return "asked for an environment variable";
     case K_FILE: return "used a file";
@@ -1119,6 +1125,30 @@ Str *rec_token(i64 n) {
     return out;
 }
 
+// A password may also go into sha256: then the masked one would give another text than the program stored. So runs that
+// saw a password keep what sha256 gave them.
+Str *rec_sha(Str *s, Str *sum) {
+    if (rec_on == REC_WRITE) {
+        if (!sum || (w.secret_runs[rec_run % 64] != rec_run && !w.secret_env) || !begin(K_SHA)) return 0;
+        Small b = {0};
+        num(&b, (u64)s->len), put_small(&b), put_str(sum);
+        end();
+        return 0;
+    }
+    if (rec_on != REC_PLAY || sum) return 0;
+    for (i64 i = pl.head[rec_run]; i; i = pl.ev[i].next) {
+        Ev *e = &pl.ev[i];
+        In in = in_of(e);
+        if (!e->used && e->kind == K_SHA && (i64)rnum(&in) == s->len) {
+            if (pl.loose) e->used = true;
+            else pl.head[rec_run] = e->next;
+            return rstr(&in);
+        }
+        if (!pl.loose) break;
+    }
+    return 0;
+}
+
 void rec_bytes(u8 *p, i64 n) {
     if (rec_on == REC_WRITE) {
         if (begin(K_BYTES)) put(p, n), end();
@@ -1141,7 +1171,7 @@ void rec_env_put(Str *name, Str *v) {
     if (v) {
         if (secret_name(name->p, name->len)) {
             v = str_new(v->p, v->len);
-            mask((u8 *)v->p, v->len, ' ');
+            mask((u8 *)v->p, v->len, ' '), w.secret_env = true;
         }
         put_str(v);
     }
@@ -1477,8 +1507,10 @@ i64 rec_req(u64 conn, const u8 *head, i64 nhead, const u8 *body, i64 nbody, i64 
     memcpy(t, head, (size_t)nhead);
     if (nbody) memcpy(t + nhead, body, (size_t)nbody);
     HEAP_END;
+    i64 masked = w.masked;
     mask_head(t, nhead);
     if (nbody) mask_body(t + nhead, nbody);
+    if (w.masked != masked) w.secret_runs[(run + 1) % 64] = run + 1;
     if (!begin(K_REQ)) return 0;
     Small b = {0};
     num(&b, (u64)run), num(&b, (u64)ms), num(&b, conn), num(&b, (u64)flags), num(&b, (u64)nhead), num(&b, (u64)nbody), put_small(&b);
@@ -1573,7 +1605,7 @@ void rec_answer(i64 rec, i64 status, Str *wire) {
     if (want) say_str(&b, "text", wire);
     buf_c(&b, "}");
     say(&b);
-    if (want) copy_file(pl.data ? pl.data : S(""), rt_sprintf("%s.after-%d", pl.data ? pl.data : S("state"), rec - 1), -1);
+    if (want && !pl.show_all) copy_file(pl.data ? pl.data : S(""), rt_sprintf("%s.after-%d", pl.data ? pl.data : S("state"), rec - 1), -1);
     if (!pl.loose && pl.ans[rec] && was != h)
         play_differs(rec, was_status != status ? rt_sprintf("the answer has the status %d; when it was recorded it was %d", status, was_status)
                                                : rt_sprintf("the answer has the same status but another text (%d bytes, recorded %d)", wire->len, was_len));
@@ -1702,7 +1734,7 @@ void play_req_info(i64 rec, Str *method, Str *path, Str *route) {
     say_num(&b, "shown", rec - 1), say_num(&b, "flags", flags), say_str(&b, "head", str_new(in.p, nhead)), say_str(&b, "body", str_new(in.p + nhead, nbody));
     buf_c(&b, "}");
     say(&b);
-    if (pl.data) copy_file(pl.data, rt_sprintf("%s.before-%d", pl.data, rec - 1), -1);
+    if (pl.data && !pl.show_all) copy_file(pl.data, rt_sprintf("%s.before-%d", pl.data, rec - 1), -1);
 }
 
 static void play_end(void) {
@@ -1737,7 +1769,7 @@ void rec_finish(void) {
 // --- what a run saw: the tool links the program that it plays back to these instead of the functions of table.c ---
 
 static void saw(TableDecl *t, i64 id) {
-    if (rec_on != REC_PLAY || !shown(rec_run)) return;
+    if (rec_on != REC_PLAY || pl.show_all || !shown(rec_run)) return;
     Buf b = {0};
     buf_c(&b, "{");
     say_num(&b, "saw", rec_run - 1), say_str(&b, "table", t->name), say_num(&b, "id", id);

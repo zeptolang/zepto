@@ -352,6 +352,8 @@ static void sha_block(u32 *h, const u8 *p) {
 }
 
 Str *sha256_(Str *s) {
+    Str *known = rec_run ? rec_sha(s, 0) : 0;
+    if (known) return known;
     u32 h[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
     i64 n = s->len, i = 0;
     for (; i + 64 <= n; i += 64) sha_block(h, s->p + i);
@@ -371,6 +373,7 @@ Str *sha256_(Str *s) {
         u8 byte = (u8)(h[k / 4] >> (24 - 8 * (k % 4)));
         q[2 * k] = (u8)hx[byte >> 4], q[2 * k + 1] = (u8)hx[byte & 15];
     }
+    if (rec_run) rec_sha(s, out);
     return out;
 }
 

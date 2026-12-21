@@ -80,6 +80,13 @@ where go (a : Int) : List (Int × Nat) → Option (List (Int × Nat))
   | [] => none
   | (b, _) :: r => if sameOffset a b then some r else go a r
 
+/-- A call that does not come back. -/
+def Sym.stops (y : Sym) (f : Option String) (args : Option (List Term)) : Bool :=
+  match f, args with
+  | some "map_at", some [m, k] => y.found m k false
+  | some g, _ => noret g
+  | none, _ => false
+
 /-- Both programs do the same thing to the world. `ok none`: it does not return. -/
 def sameEvent (killed : List Nat) (y : Sym) (s t : Op) : Except String (Option Sym) :=
   match s, t with
@@ -100,11 +107,7 @@ def sameEvent (killed : List Nat) (y : Sym) (s t : Op) : Except String (Option S
     | _, _ => .error "check: unknown value"
   | .call f args dst pos, .call f' args' dst' pos' =>
     if f = f' ∧ pos = pos' ∧ (args.mapM y.ofS).isSome ∧ args.mapM y.ofS = args'.mapM y.ofT then
-      let stops := match f, args.mapM y.ofS with
-        | some "map_at", some [m, k] => y.found m k false
-        | some g, _ => noret g
-        | none, _ => false
-      if stops then .ok none else match y.leave f (args.mapM y.ofS) with
+      if y.stops f (args.mapM y.ofS) then .ok none else match y.leave f (args.mapM y.ofS) with
         | none => .error "rt_try_leave: not a try that is active"
         | some tries => .ok (some { y with
           s := putDst y.s dst (.res y.nr), t := putDst (eraseAll y.t killed) dst' (.res y.nr)

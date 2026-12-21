@@ -45,6 +45,7 @@ inductive Result (E : Env)
   | ret (vs : List W) (w : E.World)
   | thrown (v : W) (w : E.World)
   | trap (w : E.World)
+  | stopped (w : E.World)
   /-- A function returned inside a try, or left a try that was not active. -/
   | wrong
 
@@ -83,9 +84,11 @@ def stepOp {E : Env} (P : Prog) (op : Op) (s : State E) : Next E :=
   | .guard c sym args pos => if s.val c = 0 then .go s else
     match E.call s.world (some sym) (args.map s.val) pos with
     | .thrown v w => throw_ P v w s
+    | .stop w => .done (.stopped w)
     | .ret _ w => .done (.trap w)
   | .call f args dst pos => match E.call s.world f (args.map s.val) pos with
     | .thrown v w => throw_ P v w s
+    | .stop w => .done (.stopped w)
     | .ret v w => match triesAfter f (args.map s.val) s.tries with
       | some tries => .go ⟨setDst (killLocs w P.killed s.loc) dst v, w, tries⟩
       | none => .done .wrong
@@ -105,5 +108,6 @@ def run {E : Env} (P : Prog) : Nat → List Op → Exit → State E → Option (
     | .enter a pos t h => match E.call s.world (some "rt_try_enter") [s.val a] pos with
       | .ret _ w => run P n P.blocks[t]!.ops P.blocks[t]!.exit ⟨killLocs w P.killed s.loc, w, (s.val a, h) :: s.tries⟩
       | .thrown v w => some (.thrown v w)
+      | .stop w => some (.stopped w)
 
 end Zepto

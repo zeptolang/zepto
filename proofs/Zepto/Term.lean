@@ -51,8 +51,11 @@ deriving DecidableEq
 
 abbrev Pos := Nat × Nat
 
-/-- `thrown v w`: an error; v is its message, as `rt_unwind` hands it to `catch`. -/
-inductive Outcome (World : Type) | ret (v : W) (w : World) | thrown (v : W) (w : World)
+/-- `thrown v w`: an error; v is its message, as `rt_unwind` hands it to `catch`. `stop w`: the process ends in the call, by `exit`, a
+crash, or because someone who watches has seen enough: with it the theorems speak of programs that run forever, too (`Env.watch`). -/
+inductive Outcome (World : Type) | ret (v : W) (w : World) | thrown (v : W) (w : World) | stop (w : World)
+
+def Outcome.returns {World : Type} : Outcome World → Bool | .ret .. => true | _ => false
 
 /-- Runtime functions that never return (`selfnative/arm64.zepto` lets the code behind their calls run on into the next one). -/
 def noret (s : String) : Bool := s == "overflow" || s == "badIndex"
@@ -76,14 +79,14 @@ structure Env where
   /-- A `store` of the generated code never changes a header word (only the runtime does). -/
   hdr_store : ∀ w s a v x, hdr (store w s a v) x = hdr w x
   /-- `overflow` and `badIndex` do not return. -/
-  noret_call : ∀ s w args pos, noret s = true → ∃ v w', call w (some s) args pos = .thrown v w'
+  noret_call : ∀ s w args pos, noret s = true → (call w (some s) args pos).returns = false
   /-- The message of an error is a text, never null. -/
   thrown_ne : ∀ w f args pos v w', call w f args pos = .thrown v w' → v ≠ 0
   /-- The contract of the maps of the runtime for keys and values of one word (`native/rt/map.c`). -/
   getOr_hit : ∀ w m k d pos, find w m k ≠ 0 → call w (some "map_getOr") [m, k, d] pos = .ret (load w 8 (find w m k)) w
   getOr_miss : ∀ w m k d pos, find w m k = 0 → call w (some "map_getOr") [m, k, d] pos = .ret d w
   /-- A key that is not there: `map_at` fails. -/
-  at_miss : ∀ w m k pos, find w m k = 0 → ∃ v w', call w (some "map_at") [m, k] pos = .thrown v w'
+  at_miss : ∀ w m k pos, find w m k = 0 → (call w (some "map_at") [m, k] pos).returns = false
   at_hit : ∀ w m k pos, find w m k ≠ 0 → call w (some "map_at") [m, k] pos = .ret (load w 8 (find w m k)) w
   set_hit : ∀ w m k v pos, find w m k ≠ 0 → ∃ x, call w (some "map_set") [m, k, v] pos = .ret x (store w 8 (find w m k) v)
 

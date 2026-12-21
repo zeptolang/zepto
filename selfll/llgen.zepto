@@ -561,9 +561,9 @@ struct LLGen {
         let two = len(i.args) == 2
         let known = (i.sym == "fdiv" and two) or (i.sym == "fsqrt" and len(i.args) == 1) or (i.sym == "floatToInt" and len(i.args) == 1) or
             ((i.sym == "idiv" or i.sym == "imod" or i.sym == "ishl" or i.sym == "ishr" or i.sym == "listAtCheck") and two)
+        if not known { return false }
         let x = self.get(i.args[0])
         let y = if len(i.args) > 1 { self.get(i.args[1]) } else { "" }
-        if not known { return false }
         let bad = ""
         let fast = ""  # computed in the fast block, unless a value of the check is the result
         let sym = i.sym

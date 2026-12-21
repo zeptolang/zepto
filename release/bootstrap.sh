@@ -20,7 +20,9 @@ version=${name#zepto-} version=${version%-"$system"}
 dir=build/seed-$version
 mkdir -p "$dir"
 if [ -n "${ZEPTO_SEED:-}" ]; then cp "$ZEPTO_SEED/$archive" "$dir/$archive"
-elif [ ! -f "$dir/$archive" ]; then curl -fsSL -o "$dir/$archive" "https://github.com/zeptolang/zepto/releases/download/v$version/$archive"
+elif [ ! -f "$dir/$archive" ]; then
+    url=https://github.com/zeptolang/zepto/releases/download/v$version/$archive
+    curl -fsSL -o "$dir/$archive" "$url" || { echo "bootstrap.sh: cannot download $url (ZEPTO_SEED=DIR takes it from a folder)" >&2; exit 1; }
 fi
 if command -v sha256sum > /dev/null; then sum=$(sha256sum "$dir/$archive"); else sum=$(shasum -a 256 "$dir/$archive"); fi
 [ "${sum%% *}" = "$want" ] || { echo "bootstrap.sh: $dir/$archive has the SHA-256 sum ${sum%% *}, but release/SEED says $want" >&2; exit 1; }

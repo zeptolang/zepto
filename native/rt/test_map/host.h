@@ -117,6 +117,7 @@ void *rt_alloc(u64 size, int kind) {
 void rt_gc(void) {}
 static void host_init(void *top) { (void)top; }
 #else
+i64 rt_now(void) { return 0; } // the collector measures its pauses with it
 void rt_gc(void);
 void rt_gc_init(u8 *globals, u8 *globals_end, u8 *rtdata, u8 *rtdata_end, void *top);
 u64 host_roots[64]; // what a test keeps alive beside its stack

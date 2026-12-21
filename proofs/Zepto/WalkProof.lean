@@ -1195,6 +1195,5 @@ theorem checked_sound {S T : Prog} {cs : Cuts} (h : Checked S T cs) {j : Nat} {c
         obtain ⟨m, hm⟩ := ih k hk h1 h2 hr
         exact ⟨m + a, by rw [h5 m]; exact hm⟩
 
-#print axioms checked_sound
 
 end Zepto

@@ -1,8 +1,11 @@
 name = "proofs"
-defaultTargets = ["Zepto", "zcheck"]
+defaultTargets = ["zcheck", "Proofs"]
 
 [[lean_lib]]
 name = "Zepto"
+
+[[lean_lib]]
+name = "Proofs"
 
 [[lean_exe]]
 name = "zcheck"

@@ -9,7 +9,7 @@ inductive Op
   | guard (c : Term) (sym : String) (args : List Term) (pos : Pos)
   /-- `f = none` calls the address that is the first argument. The locations in `Prog.killed` hold nothing known after it. -/
   | call (f : Option String) (args : List Term) (dst : Option Nat) (pos : Pos)
-deriving Repr, Inhabited
+deriving DecidableEq, Repr, Inhabited
 
 inductive Exit
   | jmp (t : Nat)
@@ -18,7 +18,7 @@ inductive Exit
   | trap
   /-- `rt_try_enter(frame)`: on to block t; an error while this try is active leads to block h, with the message in `excLoc`. -/
   | enter (frame : Term) (pos : Pos) (t h : Nat)
-deriving Repr, Inhabited
+deriving DecidableEq, Repr, Inhabited
 
 structure Block where
   ops : List Op := []

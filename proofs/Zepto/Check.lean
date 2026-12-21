@@ -4,14 +4,59 @@ import Zepto.Arm
 namespace Zepto
 open Std (HashMap HashSet)
 
-/-- All cut points hold, and the first one claims no more than `entryRel`. -/
-def checkAll (S T : Prog) (cs : Cuts) : Except String Unit := do
-  for h : j in [0:cs.size] do
-    match cs[j] with
-    | some c => match checkCut S T cs j c with
-      | .ok _ => pure ()
-      | .error m => throw s!"cut {j}: {m}"
-    | none => pure ()
+/-- The first cut point that does not hold. -/
+def badCut (S T : Prog) (cs : Cuts) : Option String :=
+  (List.range cs.size).findSome? fun j => match cs[j]? with
+    | some (some c) => match checkCut S T cs j c with
+      | .ok _ => none
+      | .error m => some s!"cut {j}: {m}"
+    | _ => none
+
+/-- The registers of the source whose value at the start the claims take from another register: read before they are written. -/
+def Cut.given (c : Cut) (r : Nat) : Bool := c.facts.any (·.1 == r)
+
+/-- At the start the claims are no more than names for the locations of the target, `start` among them: whatever these hold, there are
+values for the registers of the source with which the claims are true. -/
+def entryOk (S : Prog) (c : Cut) (start : List (Nat × Nat)) : Bool :=
+  c.at_ == (S.blocks.size - 1, 0) && c.tries.isEmpty && !c.catches && start.all (fun (l, r) => c.rel.contains (l, .reg r)) &&
+  c.rel.all (fun (l, t) => match t with | .reg r => !c.given r && c.rel.find? (·.2 == .reg r) == some (l, .reg r) | _ => false) &&
+  c.facts.all (fun (r, t) => t.regs.all (fun r => !c.given r) && c.facts.find? (·.1 == r) == some (r, t))
+
+/-- Everything that the theorems need (`CheckProof.lean`); how the claims were found does not matter. -/
+def accept (S T : Prog) (cs : Cuts) (entry : Nat) (start : List (Nat × Nat)) : Except String Unit :=
+  match (cs[entry]?).join with
+  | none => .error "no entry"
+  | some c =>
+    if !S.killed.isEmpty then .error "calls change locations of the source"
+    else if !entryOk S c start then .error "the claims at the start are too strong"
+    else match badCut S T cs with
+      | some m => .error m
+      | none => .ok ()
+
+/-- P with loads of headers and `map_find`, Q with plain loads and calls: otherwise the same (`Ins.ops`). -/
+def sameOp : Op → Op → Bool
+  | .set d (.hdr _ a), .set d' (.load _ 8 a') => d == d' && a == a'
+  | .set d (.find _ m k), .call (some "map_find") [m', k'] (some d') _ => d == d' && m == m' && k == k'
+  | o, o' => o == o'
+
+def sameOps : List Op → List Op → Bool
+  | [], [] => true
+  | a :: r, b :: r' => sameOp a b && sameOps r r'
+  | _, _ => false
+
+def sameExit (kept : List Nat) : Exit → Exit → Bool
+  | .ret vs, x => x == .ret (vs ++ kept.map .reg)
+  | x, x' => x' == x
+
+/-- The two readings of the instructions after `optimize` go together, and none of them writes the registers `kept`, which Q gives back
+in addition. -/
+def bridge (P Q : Prog) (kept : List Nat) : Bool :=
+  P.killed.isEmpty && Q.killed.isEmpty && !kept.contains excLoc && P.blocks.size == Q.blocks.size &&
+  (List.range P.blocks.size).all fun i =>
+    let p := P.blocks[i]!
+    let q := Q.blocks[i]!
+    sameOps p.ops q.ops && p.ops.all (fun o => o.dst?.all fun d => !kept.contains d) &&
+    sameExit kept p.exit q.exit
 
 /-- The registers that a program needs from operation p of block k on (or more), if `live` is what the blocks need. -/
 def liveAt (S : Prog) (live : Array (HashSet Nat)) (k p : Nat) : List Nat :=
@@ -50,10 +95,8 @@ def placesOf (S T : Prog) (place : Array Nat) : Array (Option (Nat × Nat)) := I
       | _ => break
   return out
 
-/-- Step 1: the instructions before `optimize` and after it mean the same. -/
-def checkOpt (f : Fn) : Except String Unit := do
-  let S ← f.before.prog false []
-  let T ← f.after.prog false []
+/-- The claims for step 1. -/
+def optCuts (f : Fn) (S T : Prog) : Except String Cuts := do
   if f.place.size ≠ f.before.blocks.size || f.place[0]? ≠ some 0 then throw "no places for the blocks"
   let entryT := T.blocks.size - 1
   let mut places := (placesOf S T f.place).set! entryT (some (S.blocks.size - 1, 0))
@@ -65,17 +108,27 @@ def checkOpt (f : Fn) : Except String Unit := do
   -- in a try the blocks that catch may need more: it does no harm to look at too much
   let more := (S.handlers.flatMap fun h => ls[h]!.toList) ++ T.handlers.flatMap fun h => lt[h]!.toList
   let with_ (l : List Nat) : List Nat := if more.isEmpty then l else ((HashSet.ofList l).insertMany more).toList
-  let entry := (lt[0]!.toList ++ f.params).map fun p => (p, Term.reg p)  -- both start from the same registers
-  let cs ← findCuts S T places (fun j => match places[j]! with | some (k, p) => with_ (liveAt S ls k p) | none => []) (fun j => with_ lt[j]!.toList)
+  let entry := (HashSet.ofList (lt[0]!.toList ++ f.params)).toList.map fun p => (p, Term.reg p)  -- both start from the same registers
+  findCuts S T places (fun j => match places[j]! with | some (k, p) => with_ (liveAt S ls k p) | none => []) (fun j => with_ lt[j]!.toList)
     one oneT f.before.float.size entryT entry
-  checkAll S T cs
 
-/-- Step 2: the machine code means what the instructions after `optimize` mean. A cut is a block of the IR; there every register of the IR
+/-- Step 1: the instructions before `optimize` and after it mean the same, started with the same registers. -/
+def checkOpt (f : Fn) : Except String Unit := do
+  let S ← f.before.prog false []
+  let T ← f.after.prog false []
+  let cs ← optCuts f S T
+  if !((cs[T.blocks.size - 1]?).join.any fun c => c.facts.isEmpty && c.rel.all fun (l, t) => t == .reg l) then throw "the claims at the start"
+  accept S T cs (T.blocks.size - 1) []
+
+/-- Where the calling convention puts the parameters, and the registers that the function must leave as they were: location of the machine,
+register of the source. -/
+def armStart (f : Fn) : List (Nat × Nat) :=
+  (argLocs inLoc (f.params.map fun p => f.after.float[p]!)).zip f.params ++ keptLocs.map fun l => (l, keptReg l)
+
+/-- The claims for step 2. A cut is a block of the IR; there every register of the IR
 that is needed is in its home, and what the function must keep is where the prologue put it. In a try, what the block that catches needs is
 where it will find it: in the frame, or among the registers that `rt_try_enter` kept. -/
-def checkArm (f : Fn) : Except String Unit := do
-  let S ← f.after.prog true (keptLocs.map fun l => .reg (keptReg l))
-  let (T, entryT, sites) ← armProg f
+def armCuts (f : Fn) (S T : Prog) (entryT : Nat) (sites : List (Nat × Nat)) : Except String Cuts := do
   let n := f.after.blocks.size
   let live := liveIn S
   let home (r : Nat) : Nat :=
@@ -99,7 +152,7 @@ def checkArm (f : Fn) : Except String Unit := do
   let mut cuts : Cuts := Array.replicate T.blocks.size none
   for j in [0:n] do cuts := cuts.set! f.at_[j]! (some { at_ := (j, 0) })  -- of blocks that begin at the same word the last: those before it have no code
   for ((h, _), k) in sites.zip S.handlers do cuts := cuts.set! h (some { at_ := (k, 0), catches := true })
-  let mut rel := (argLocs inLoc (f.params.map fun p => f.after.float[p]!)).zip (f.params.map Term.reg) ++ keptLocs.map fun l => (l, Term.reg (keptReg l))
+  let mut rel := (armStart f).map fun (l, r) => (l, Term.reg r)
   -- a register that is read before it is written holds whatever its home holds
   let junk := live[0]!.toList.filter fun r => r < f.home.size && !f.params.contains r
   for r in junk do if (rel.lookup (home r)).isNone then rel := (home r, .reg r) :: rel
@@ -132,6 +185,20 @@ def checkArm (f : Fn) : Except String Unit := do
         seen := seen.insert k
         todo := k :: todo
         cuts := cuts.set! k (some { d with facts := factsAt d.at_.1, rel := own ++ outer, tries := y.tries })
-  checkAll S T (cuts.mapIdx fun j c => if seen.contains j then c else none)
+  return cuts.mapIdx fun j c => if seen.contains j then c else none
+
+/-- The machine code means what the instructions after `optimize` mean. -/
+def checkArm (f : Fn) : Except String Unit := do
+  let P ← f.after.prog false []
+  let S ← f.after.prog true (keptLocs.map fun l => .reg (keptReg l))
+  if !bridge P S (keptLocs.map keptReg) then throw "the two readings of the instructions do not go together"
+  let (T, entryT, sites) ← armProg f
+  let cs ← armCuts f S T entryT sites
+  accept S T cs entryT (armStart f)
+
+/-- Both steps: `zcheck` says nothing about a function for which this is `ok`. -/
+def checkFn (f : Fn) : Except String Unit := do
+  checkOpt f
+  checkArm f
 
 end Zepto

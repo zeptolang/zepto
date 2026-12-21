@@ -78,6 +78,8 @@ structure Env where
   find : World → W → W → W
   /-- A `store` of the generated code never changes a header word (only the runtime does). -/
   hdr_store : ∀ w s a v x, hdr (store w s a v) x = hdr w x
+  /-- `map_find` only looks. -/
+  find_call : ∀ w m k pos, call w (some "map_find") [m, k] pos = .ret (find w m k) w
   /-- `overflow` and `badIndex` do not return. -/
   noret_call : ∀ s w args pos, noret s = true → (call w (some s) args pos).returns = false
   /-- The message of an error is a text, never null. -/

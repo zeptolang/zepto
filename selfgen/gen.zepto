@@ -1076,6 +1076,8 @@ struct NG {
         if len(ops) == 1 {
             let fast = self.str_index_cmp(e, xs, ops)
             if fast != no_reg { return NVal(fast, ty_bool) }
+            let fast2 = in_lower_cmp(self, xs, ops[0])
+            if fast2 != no_reg { return NVal(fast2, ty_bool) }
             let a = self.operands(xs)
             return NVal(self.compare1(xs, ts, 0, ops[0], a[0], a[1]), ty_bool)
         }

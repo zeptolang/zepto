@@ -228,8 +228,12 @@ fn expr_data(g: NG, e: Expr, t: Type) -> NVal {
             g.jmp(dn)
             g.enter(nb)
             let dv = g.expr(d)
-            if dv.r != no_reg { g.mov(res, dv.r) }
-            g.jmp(dn)
+            if not g.ends_in(d) {
+                if dv.r != no_reg { g.mov(res, dv.r) }
+                g.jmp(dn)
+            } else {
+                g.dead()
+            }
             g.enter(dn)
             return NVal(res, t)
         }
@@ -337,6 +341,7 @@ fn gen_fstr(g: NG, html: bool, parts: [FmtPart]) -> NVal {
 fn concat(g: NG, out: [int]) -> int {
     if len(out) == 0 { return g.str("") }
     if len(out) == 1 { return out[0] }
+    if len(out) == 2 { return g.rt("rt_cat", ty_str, [out[0], out[1]]) }
     let fat = g.f.frame_words
     g.f.frame_words += len(out)
     let i = Ins("frame", new_reg(g.f, 0), imm=fat)
@@ -639,6 +644,56 @@ fn assign_many(g: NG, targets: [Expr], x: Expr) {
     for i, e in enumerate(targets) {
         place_of(g, e).set(vs[i])
     }
+}
+
+# has_str_lit tells whether e contains a string literal outside statement-forming subexpressions,
+# matching gen.go:1735's closes() guard on str_lower(...) -> strHasLower.
+fn has_str_lit(e: Expr) -> bool {
+    let found = false
+    let w = Walk((s: Stmt) => false, (x: Expr) => {
+        match x {
+            StrLit(_, _) | FStr(_, _, _) => { found = true }
+            If(_, _, _, _) | Match(_, _, _) | Comp(_, _, _, _, _) | Lambda(_, _, _, _) | Coalesce(_, _, _) => return false
+            _ => {}
+        }
+        return not found
+    })
+    w.expr(e)
+    return found
+}
+
+# str_lower_arg returns s if e is a bare s.lower() call on a str eligible for strHasLower.
+fn str_lower_arg(g: NG, e: Expr) -> Expr? {
+    if not g.bare(e) or g.c.in_row_calls.get(expr_key(e), false) { return none }
+    return match e {
+        Call(_, callee, args, named) => {
+            if len(args) != 0 or len(named) != 0 { return none }
+            match callee {
+                Field(_, x, name, _) => {
+                    if name == "lower" and g.vty(x).k == KStr and not has_str_lit(x) {
+                        x
+                    } else {
+                        none
+                    }
+                }
+                _ => none
+            }
+        }
+        _ => none
+    }
+}
+
+# in_lower_cmp lowers `needle in s.lower()` / `needle not in s.lower()` to strHasLower(s, needle)
+# while preserving left-to-right evaluation order (needle before s).
+fn in_lower_cmp(g: NG, xs: [Expr], op: str) -> int {
+    if op != "in" and op != "not in" { return no_reg }
+    let s = str_lower_arg(g, xs[1])
+    if s == none { return no_reg }
+    if g.ends_in(xs[0]) or g.ends_in(s!) { return no_reg }
+    let a = g.operands([xs[0], s!])
+    let has = g.rt("strHasLower", ty_bool, [a[1].r, a[0].r])
+    if op == "not in" { return g.opi("xor", has, 1) }
+    return has
 }
 
 # in_data is x in ys for a string, a list, a map or a set.

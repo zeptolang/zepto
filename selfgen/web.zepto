@@ -628,8 +628,23 @@ fn html_span(s: str) -> HSpan {
     return HSpan(int(a[0]), int(a[1]), int(b[0]), int(b[1]), list)
 }
 
-# html_str makes the text of an html string: values escaped unless they are Html, addresses with values
-# checked as a whole by address().
+# html_safe_text tells whether formatting q produces only valid ASCII free of & ' < > ".
+fn html_safe_text(q: FmtPart, t: Type) -> bool {
+    if t.k != KInt and t.k != KFloat and t.k != KBool and t.k != KBig { return false }
+    if q.fs == "-" { return true }
+    let fill, at = unquote_fill(q.fs)
+    let p = q.fs[at + 1:].split("|")
+    if (t.k == KInt or t.k == KBig) and p[7] == "c" { return false }
+    for b in fill.bytes() {
+        if b >= 128 or b == 38 or b == 39 or b == 60 or b == 62 or b == 34 { return false }
+    }
+    return true
+}
+
+# html_str makes the text of an html string: values escaped unless they are Html (or guaranteed
+# HTML-safe numbers/bools outside URL spans), addresses with values checked as a whole by address().
+# Repeated escapeHTML(r) on the same SSA register and identical address() spans within the same
+# template are reused without re-allocating or rescanning.
 fn html_str(g: NG, at: Pos, parts: [FmtPart]) -> NVal {
     let xs: [Expr] = []
     for q in parts {
@@ -643,12 +658,24 @@ fn html_str(g: NG, at: Pos, parts: [FmtPart]) -> NVal {
     let a = g.operands(xs)
     let k = 0
     let out: [int] = []
-    let addr: [int] = []
+    let addr: [(int, str)] = []
+    let esc_cache: {int: int} = {}
+    let addr_cache: {str: int} = {}
     let spans = [html_span(s) for s in g.c.html_urls.get("fstr" + pos_key(at), [])]
     let inside = false
-    let put = (r: int) => {
-        let to = if inside { addr } else { out }
-        to.append(r)
+    let put_reg = (r: int) => {
+        if inside {
+            addr.append((r, ""))
+        } else {
+            out.append(r)
+        }
+    }
+    let put_lit = (s: str) => {
+        if inside {
+            addr.append((no_reg, s))
+        } else {
+            out.append(g.str(s))
+        }
     }
     for i, q in enumerate(parts) {
         if q.x != none {
@@ -656,18 +683,25 @@ fn html_str(g: NG, at: Pos, parts: [FmtPart]) -> NVal {
             k += 1
             let t = g.vty(q.x!)
             if t.k == KHtml {
-                put(v.r)
+                put_reg(v.r)
             } elif is_html_t(t) {
-                put(g.rt("joinHtml", ty_str, [v.r]))
+                put_reg(g.rt("joinHtml", ty_str, [v.r]))
+            } elif not inside and html_safe_text(q, t) {
+                put_reg(v.r)
             } else {
-                put(g.rt("escapeHTML", ty_str, [v.r]))
+                let er = esc_cache.get(v.r)
+                if er == none {
+                    er = g.rt("escapeHTML", ty_str, [v.r])
+                    esc_cache[v.r] = er!
+                }
+                put_reg(er!)
             }
             continue
         }
         let done = 0
         let up_to = (to: int) => {
             if to > done {
-                put(g.str(q.lit[done:to]))
+                put_lit(q.lit[done:to])
                 done = to
             }
         }
@@ -678,7 +712,15 @@ fn html_str(g: NG, at: Pos, parts: [FmtPart]) -> NVal {
             } elif inside and spans[0].to_part == i {
                 up_to(spans[0].to_at)
                 inside = false
-                out.append(g.rt("address", ty_str, [g.konst(if spans[0].list { 1 } else { 0 }), concat(g, addr)]))
+                let list_flag = if spans[0].list { 1 } else { 0 }
+                let key = f"{list_flag}|" + "|".join([if p.0 != no_reg { f"r{p.0}" } else { f"s{len(p.1)}:{p.1}" } for p in addr])
+                let ar = addr_cache.get(key)
+                if ar == none {
+                    let addr_regs = [if p.0 != no_reg { p.0 } else { g.str(p.1) } for p in addr]
+                    ar = g.rt("address", ty_str, [g.konst(list_flag), concat(g, addr_regs)])
+                    addr_cache[key] = ar!
+                }
+                out.append(ar!)
                 addr = []
                 spans = spans[1:]
             } else {

@@ -3274,6 +3274,11 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
             if (rt_data_close) rt_data_close();
             return;
         }
+        sclose(mc_get(MC_JPIPE_R, 0));
+        for (i64 i = 0; i < workers; i++) { // only the journal process may hold the other ends: then their end is seen when it dies
+            sclose(mc_get(MC_PIPE_W, i));
+            if (i != mc_me) sclose(mc_get(MC_PIPE_R, i));
+        }
         if (mc_me != 0) neverys = 0;
         last_synced = mc_get(MC_DURABLE, 0);
     }
@@ -3416,7 +3421,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
             }
             if (tag == TAG_PIPE) {
                 u8 b[64];
-                sys_read(mc_get(MC_PIPE_R, mc_me), b, sizeof b);
+                if (sys_read(mc_get(MC_PIPE_R, mc_me), b, sizeof b) == 0) sys_exit(1); // the journal process has died
                 continue;
             }
             if (tag == TAG_LISTEN) {

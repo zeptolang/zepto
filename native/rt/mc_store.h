@@ -1176,6 +1176,7 @@ i64 mc_get(i64 what, i64 i) {
     switch (what) {
     case MC_DURABLE: return __atomic_load_n(&M->durable, SEQ);
     case MC_PIPE_R: return M->w[i].pipe[0];
+    case MC_PIPE_W: return M->w[i].pipe[1];
     case MC_JPIPE_R: return M->jpipe[0];
     case MC_WORK: return __atomic_load_n(&M->jn, SEQ) || __atomic_load_n(&M->want_any, SEQ);
     case MC_WRITES: return M->w[i].writes;

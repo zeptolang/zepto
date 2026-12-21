@@ -17,7 +17,7 @@ struct NewNote { text: str(1..20000), tag: str? = none }
 fn me(req: Request) -> User {
     let s = Session.find(token=req.header("X-Token") ?? "")
     if s == none { fail(401, "log in") }
-    return User[s!.user_id]
+    return User.get(s!.user_id)!
 }
 
 fn hit(what: str) { hits[what] = hits.get(what, 0) + 1 }

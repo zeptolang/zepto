@@ -77,11 +77,11 @@ KNOWN = {
         "existing Go map m.idx without recreating it; because NaN != NaN, each compaction adds a duplicate NaN "
         "entry in m.idx, inflating len(m) (and Set.len via Set.remove) while m.es/keys() stay at 1. Native "
         "map.c squeeze()/reindex() rebuilds a fresh index table and keeps count == 1. Recognized narrowly: "
-        "both exit 0 with empty stderr; source declares a float map/set, constructs NaN, and calls pop/remove/"
-        "discard; every differing stdout line prints a `{...nan...}` map/set with byte-for-byte identical "
-        "non-integer text, and differs ONLY on `len:` integer token(s) where Go > native >= 1 (and if "
-        "`keys:` or `list:` is printed on the same line, native len equals it while Go exceeds it) "
-        "(tests/native/known/nan_pop_compaction.zepto)."),
+        "both exit 0 with empty stderr; source declares a float-keyed map or float set (`{float:` / `{float}`), "
+        "constructs NaN, and calls pop/remove/discard; every differing stdout line prints `nan` in key/element "
+        "position inside `{...}` with byte-for-byte identical non-integer text, prints an identical `keys:`/"
+        "`list:` count on both sides, and differs on exactly one `len:`/`len=` integer token where "
+        "Go > native >= 1 and native == keys/list (tests/native/known/nan_pop_compaction.zepto)."),
 }
 OVERFLOW = "fatal error: stack overflow (the calls are nested deeper than the stack of 1 GB allows)\n"
 
@@ -235,7 +235,7 @@ def _known_nan_pop_compaction(src, w, g):
         return False
     files = [os.path.join(d, x) for d, _, fs in os.walk(src) for x in fs] if os.path.isdir(src) else [src]
     text = "\n".join(open(f, errors="replace").read() for f in files)
-    if not (re.search(r"\{[^}\n]*\bfloat\b", text)
+    if not (re.search(r"\{\s*float\s*[:}]", text)
             and re.search(r'\bfloat\s*\(\s*"[+-]?nan"\s*\)', text, re.I)
             and re.search(r"\.(pop|remove|discard)\s*\(", text)):
         return False
@@ -244,14 +244,19 @@ def _known_nan_pop_compaction(src, w, g):
         if wl == gl:
             continue
         diff_lines += 1
-        if not (re.search(r"\{[^{}]*\bnan\b", wl) and re.search(r"\{[^{}]*\bnan\b", gl)):
+        if not (re.search(r"\{(?:[^{}]*,\s*)?nan(?:\s*[:},])", wl)
+                and re.search(r"\{(?:[^{}]*,\s*)?nan(?:\s*[:},])", gl)):
             return False
         wt = re.findall(r"\d+|\D+", wl)
         gt = re.findall(r"\d+|\D+", gl)
         if len(wt) != len(gt):
             return False
-        seen_len_diff = False
-        m_count = re.search(r"\b(?:keys|list):\s*(\d+)\b", gl)
+        wm_count = re.search(r"\b(?:keys|list)[:=]\s*(\d+)\b", wl)
+        gm_count = re.search(r"\b(?:keys|list)[:=]\s*(\d+)\b", gl)
+        if not (wm_count and gm_count and wm_count.group(0) == gm_count.group(0)):
+            return False
+        count_val = int(gm_count.group(1))
+        len_diffs = 0
         for idx, (a, b) in enumerate(zip(wt, gt)):
             if a == b:
                 continue
@@ -261,12 +266,10 @@ def _known_nan_pop_compaction(src, w, g):
             if not re.search(r"\blen[:=]\s*$", prev):
                 return False
             wi, gi = int(a), int(b)
-            if not (wi > gi >= 1):
+            if not (wi > gi >= 1 and gi == count_val):
                 return False
-            if m_count and gi != int(m_count.group(1)):
-                return False
-            seen_len_diff = True
-        if not seen_len_diff:
+            len_diffs += 1
+        if len_diffs != 1:
             return False
     return diff_lines >= 1
 

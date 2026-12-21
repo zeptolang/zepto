@@ -295,7 +295,10 @@ static void *arena_alloc(u64 size) {
     return ar_base + (u64)h * AR_SIZE + u;
 }
 
+void *mc_alloc(u64 size);
+
 static __attribute__((noinline)) void *alloc_slow(u64 size, int kind) {
+    if (__builtin_expect(rt_arena_on && rt_arena_cur == AR_STORE, 0)) return mc_alloc(size);
     if (rt_arena_on && size <= AR_MAX_BLOCK) {
         void *r = arena_alloc(size);
         if (r) return r;

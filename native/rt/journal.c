@@ -995,3 +995,11 @@ void journal_compact(void) {
     journal.fd = fd, journal.size = journal.done_size = n, journal.done = journal.seq;
     rt_arena_on = arena;
 }
+
+// Prototype (mc-proto): the journal process stores the lines of many transactions at once.
+i64 mc_append(const u8 *p, i64 n) {
+    i64 r = write_fully(journal.fd, p, n);
+    if (r < 0) return r;
+    journal.size += n;
+    return mc_sync(journal.fd);
+}

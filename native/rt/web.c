@@ -671,6 +671,7 @@ struct RespQ {
     Answer *a;
     i64 wait;
     i64 arena;
+    i64 pos;
     bool head, http10, keep10;
     Str *raw;
     bool close, waitclose, waits;
@@ -794,6 +795,24 @@ typedef struct LoopSaved {
     bool arena_on, in_route;
 } LoopSaved;
 
+// Prototype (mc-proto, mc_store.h): several worker processes, one writer at a time, readers on snapshots.
+extern bool mc_on, mc_locked, mc_opt, mc_restarting;
+extern i64 mc_mode, mc_me, mc_pos;
+void mc_open(i64 workers);
+void mc_begin(i64 mode);
+void mc_end(void);
+i64 mc_batch(i64 (*sync)(const u8 *p, i64 n));
+i64 mc_append(const u8 *p, i64 n);
+i64 mc_get(i64 what, i64 i);
+void mc_set(i64 what, i64 i, i64 v);
+bool mc_shared(const void *p);
+i64 mc_conn_room(i64 mine);
+void mc_orphan(void);
+enum { MC_DURABLE, MC_PIPE_R, MC_PIPE_W, MC_JPIPE_R, MC_JPIPE_W, MC_WAITING, MC_JSLEEP, MC_WORK, MC_CONNS, MC_WRITES, MC_READS, MC_RERUNS, MC_LIVE, MC_TOP };
+enum { TAG_PIPE = 5 };
+static bool mc_show_pos;
+static u8 mc_score[256]; // per route that may write: high if it seldom does, then it is first tried on a snapshot
+
 bool rt_in_route; // runtime/web.go's inRoutes: true while a route runs (checked by files.c)
 
 static Conn **conns;
@@ -869,6 +888,7 @@ static void conn_close_ptr(Conn *c) {
         if (i < nconns) conns[i]->idx = i;
     }
     c->idx = -1;
+    if (mc_on) mc_set(MC_CONNS, mc_me, nconns);
 }
 
 static void out_add(Conn *c, Str *s) { buf_add(&c->out, s->p, s->len); }
@@ -906,6 +926,7 @@ static void queue_answer(Conn *c, Answer *a, i64 wait, i64 arena, bool head, boo
     item->a = a;
     item->wait = wait;
     item->arena = arena;
+    item->pos = mc_pos;
     item->head = head;
     item->http10 = http10;
     item->keep10 = keep10;
@@ -970,7 +991,52 @@ static void mc_dump(void) {
 }
 #endif
 
+static Str *mc_own_str(Str *s) { return s && (mc_shared(s) || mc_shared(s->p)) ? str_new(s->p, s->len) : s; }
+
+// Nothing of an answer may lie in the shared memory once the lock or the snapshot is given back.
+static void mc_flatten(Answer *a) {
+    if (!a) return;
+    a->body = mc_own_str(a->body), a->kind = mc_own_str(a->kind);
+    if (!a->headers) return;
+    i64 n = *(i64 *)a->headers;
+    for (i64 i = map_next(a->headers, 0, n); i >= 0; i = map_next(a->headers, i + 1, n)) {
+        Str *k = (Str *)map_key(a->headers, i), *v = (Str *)map_val(a->headers, i);
+        if (mc_shared(v) || mc_shared(v->p)) map_set(a->headers, (u64)k, (u64)mc_own_str(v));
+    }
+}
+
+static Answer *attempt_(Coro *co, Route *r, Req *q);
+
 static Answer *attempt(Coro *co, Route *r, Req *q) {
+    if (!mc_on) return attempt_(co, r, q);
+    i64 i = r - routes;
+    bool reads = r->d->reads & ROUTE_READS;
+    if (reads || i >= 256) {
+        mc_begin(reads ? 1 : 2);
+        return attempt_(co, r, q);
+    }
+    static u8 tries;
+    if (mc_opt && (mc_score[i] >= 8 || (++tries & 63) == 0)) {
+        mc_begin(1);
+        Answer *a = attempt_(co, r, q);
+        if (!mc_restarting) {
+            if (mc_score[i] < 15) mc_score[i]++;
+            return a;
+        }
+        mc_restarting = false;
+        mc_end();
+        mc_set(MC_RERUNS, mc_me, mc_get(MC_RERUNS, mc_me) + 1);
+        mc_score[i] = mc_score[i] > 4 ? mc_score[i] - 4 : 0;
+        q->inside = false;
+    }
+    mc_begin(2);
+    i64 w = mc_get(MC_WRITES, mc_me);
+    Answer *a = attempt_(co, r, q);
+    if (mc_opt && mc_get(MC_WRITES, mc_me) == w && mc_score[i] < 15) mc_score[i]++;
+    return a;
+}
+
+static Answer *attempt_(Coro *co, Route *r, Req *q) {
     volatile Answer *a = 0;
     TryFrame f;
     TryFrame *saved = rt_route_frame;
@@ -996,6 +1062,7 @@ static Answer *attempt(Coro *co, Route *r, Req *q) {
             q->inside = true;
             failf("the status of an answer must be from 200 to 599, not %d", got->status);
         }
+        if (mc_on && mc_locked) mc_flatten(got);
         if (rt_tx_commit) got->wait = rt_tx_commit();
 #ifdef MC_PROF
         if (mc_i < 256) mc_r[mc_i].commit += mc_t() - mc_1;
@@ -1008,6 +1075,7 @@ static Answer *attempt(Coro *co, Route *r, Req *q) {
     }
     rt_route_frame = saved;
     rt_trace_stop = saved_stop;
+    if (mc_restarting) return 0;
     if (rt_tx_undo) rt_tx_undo();
     if (co->stream_ended) {
         if (!co->stream_begun && co->stream_500) return json_error(500, S("internal error"));
@@ -1100,6 +1168,8 @@ static void coro_enter(Coro *co) {
 }
 
 static void coro_yield(Coro *co) {
+    i64 mode = mc_mode;
+    if (mc_on) mc_end();
     co->suspended = true;
     co->try_top = rt_try_top;
     co->route_frame = rt_route_frame;
@@ -1126,6 +1196,7 @@ static void coro_yield(Coro *co) {
 #ifdef RT_ASAN
     __sanitizer_finish_switch_fiber(co->asan_fake, 0, 0);
 #endif
+    if (mc_on) mc_begin(mode);
 }
 
 static void coro_reap(Coro *co) {
@@ -1926,6 +1997,7 @@ static void respond_flags(Conn *c, bool head, bool http10, bool keep10, Answer *
         buf_str(&b, rt_http_date());
         buf_c(&b, "\r\n");
     }
+    if (mc_show_pos) buf_str(&b, rt_sprintf("X-Pos: %d\r\n", mc_pos));
     if (auto_cl) buf_str(&b, rt_sprintf("Content-Length: %d\r\n", cl_val));
     if (sniffed) buf_str(&b, rt_sprintf("Content-Type: %c\r\n", sniffed));
     if (extra_conn) buf_str(&b, rt_sprintf("Connection: %c\r\n", extra_conn));
@@ -1963,7 +2035,7 @@ static _Noreturn void coro_main(void *arg) {
     Coro *co = arg;
     if (co->kind == CORO_ROUTE) {
         i64 overflows = rt_stack_overflows;
-        i64 arena = (co->route->d->reads & ROUTE_READS) ? rt_arena_begin() : -1;
+        i64 arena = mc_on || (co->route->d->reads & ROUTE_READS) ? rt_arena_begin() : -1;
         rt_arena_cur = arena;
         rt_arena_on = arena >= 0;
         rt_in_route = true;
@@ -1990,6 +2062,7 @@ static _Noreturn void coro_main(void *arg) {
         } else if (a && conn_alive(co->conn, co->conn_gen)) {
             Conn *c = co->conn;
             bool close = co->req_close || shutting;
+            if (mc_on) last_synced = mc_get(MC_DURABLE, 0);
             if ((!rt_data_sync || a->wait <= last_synced) && !c->qhead) {
                 c->hold_at = c->out.n;
                 respond_flags(c, co->req_head, co->req_http10, co->req_keep10, a, close);
@@ -1997,6 +2070,7 @@ static _Noreturn void coro_main(void *arg) {
                 rt_arena_end(arena);
                 unread(c, co->req_waits);
             } else {
+                if (mc_on) mc_flatten(a);
                 queue_answer(c, a, a->wait, arena, co->req_head, co->req_http10, co->req_keep10, close, false, co->req_waits);
                 rt_arena_on = false;
                 rt_arena_cur = -1;
@@ -2006,8 +2080,10 @@ static _Noreturn void coro_main(void *arg) {
             rt_arena_on = false;
             rt_arena_end(arena);
         }
+        if (mc_on) mc_end();
         if (rt_stack_overflows != overflows) rt_gc();
     } else if (co->kind == CORO_EVERY) {
+        if (mc_on) mc_begin(2);
         EveryState *ej = co->every;
         i64 overflows = rt_stack_overflows;
         rt_arena_cur = -1;
@@ -2887,6 +2963,7 @@ static void flush_queued(Conn *c, i64 synced, bool lost_pass, bool run_next) {
             Answer *a = q->a;
             if (lost_pass && rt_data_lost && rt_data_lost(q->wait)) a = json_error(500, S("internal error"));
             c->hold_at = c->out.n;
+            mc_pos = q->pos;
             respond_flags(c, q->head, q->http10, q->keep10, a, q->close);
             if (q->arena >= 0) rt_arena_end(q->arena);
             if (q->waitclose) c->waitclose = true;
@@ -2906,7 +2983,7 @@ static void sync_and_flush(void) {
     bool mc_d = mc_dirty();
     u64 mc_0 = mc_t();
 #endif
-    i64 synced = rt_data_sync();
+    i64 synced = mc_on ? mc_get(MC_DURABLE, 0) : rt_data_sync();
 #ifdef MC_PROF
     mc_turns++;
     if (mc_d) mc_sync_t += mc_t() - mc_0, mc_sync_n++;
@@ -2949,10 +3026,12 @@ static void sync_and_flush(void) {
 
 static void accept_all(void) {
     for (;;) {
+        if (mc_on && !mc_conn_room(nconns)) return; // another worker has fewer
         i64 fd = L ? sc(242, 0, listen_fd, 0, 0, 0x800 | 0x80000, 0, 0) : sc(0, 30, listen_fd, 0, 0, 0, 0, 0);
         if (fd == -EINTR_) continue;
         if (fd < 0) return;
         conn_new(fd);
+        if (mc_on) mc_set(MC_CONNS, mc_me, nconns);
     }
 }
 
@@ -3054,6 +3133,100 @@ void make_dir(Str *path);
 static Routes *call_routes_src;
 
 // serve_(port, data, max_body, host) with the routes and every blocks of the program
+static void watch(i64 fd, u64 tag) {
+    if (L) {
+        EpollEvent ev = {1, tag};
+        sc(21, 0, poll_fd, 1, fd, (i64)&ev, 0, 0);
+    } else {
+        i64 e[4];
+        kev_u(e, fd, -1, 1, tag);
+        sc(0, 363, poll_fd, (i64)e, 1, 0, 0, 0);
+    }
+}
+
+static void mc_pipe(i64 what, i64 i) {
+#ifdef __APPLE__
+    int pipe(int *);
+#endif
+    i32 p[2] = {-1, -1};
+#ifdef __APPLE__
+    pipe(p);
+#else
+    sc(59, 0, (i64)p, 0, 0, 0, 0, 0);
+#endif
+    if (p[0] < 0) failc("no pipe");
+    nonblock(p[0]), nonblock(p[1]);
+    mc_set(what, i, p[0]), mc_set(what + 1, i, p[1]);
+}
+
+// The process that was started: it keeps the journal, passes signals on and ends when the workers have.
+static void mc_parent(i64 *pids, i64 n, bool stats) {
+    poll_fd = L ? sc(20, 0, 0x80000, 0, 0, 0, 0, 0) : sc(0, 362, 0, 0, 0, 0, 0, 0);
+    sigs();
+    watch(mc_get(MC_JPIPE_R, 0), TAG_PIPE);
+    i64 alive = n;
+    for (u64 turn = 0; alive;) {
+        i64 did = mc_batch(mc_append);
+        if (did < 0) {
+            rt_write_all(2, (const u8 *)"cannot store the data (prototype: stop)\n", 40);
+            for (i64 i = 0; i < n; i++) sc(129, 37, pids[i], 9, 1, 0, 0, 0);
+            sys_exit(1);
+        }
+        if (did && (++turn & 63)) continue;
+        i64 evs[64], k;
+        if (!did) mc_set(MC_JSLEEP, 0, 1);
+        i64 ms = did || mc_get(MC_WORK, 0) ? 0 : 200;
+        if (L) k = sc(22, 0, poll_fd, (i64)evs, 16, ms, 0, 8);
+        else {
+            i64 ts[2] = {0, ms * 1000000};
+            k = sc(0, 363, poll_fd, 0, 0, (i64)evs, 16, (i64)ts);
+        }
+        mc_set(MC_JSLEEP, 0, 0);
+        for (i64 i = 0; i < k; i++) {
+            bool sig = L ? ((EpollEvent *)evs + i)->data == TAG_SIG : (short)(evs[4 * i + 1] & 0xffff) == -6;
+            u8 b[128];
+            if (!sig) {
+                sys_read(mc_get(MC_JPIPE_R, 0), b, sizeof b);
+                continue;
+            }
+            if (L) sys_read(sig_fd, b, sizeof b);
+            for (i64 j = 0; j < n; j++)
+                if (pids[j]) sc(129, 37, pids[j], 15, 1, 0, 0, 0);
+            shutting = true;
+        }
+        for (i64 i = 0; i < n; i++) {
+            i32 st = 0;
+            if (!pids[i] || sc(260, 7, pids[i], (i64)&st, 1, 0, 0, 0) != pids[i]) continue;
+            pids[i] = 0, alive--;
+            if (st == 0 && shutting) continue;
+            Str *l = rt_sprintf("worker %d ended with status %d\n", i, (i64)st);
+            rt_write_all(2, l->p, l->len);
+            for (i64 j = 0; j < n; j++)
+                if (pids[j]) sc(129, 37, pids[j], 9, 1, 0, 0, 0);
+            sys_exit(1);
+        }
+    }
+    while (mc_batch(mc_append) > 0) {}
+    if (stats)
+        for (i64 i = 0; i < n; i++) {
+            Str *l = rt_sprintf("worker %d: reads %d writes %d reruns %d; shared memory: %d live, %d taken\n", i, mc_get(MC_READS, i), mc_get(MC_WRITES, i), mc_get(MC_RERUNS, i), mc_get(MC_LIVE, 0), mc_get(MC_TOP, 0));
+            rt_write_all(2, l->p, l->len);
+        }
+}
+
+static i64 mc_env(const char *name, i64 not_set) {
+    extern char **rt_envp;
+    i64 n = 0;
+    while (name[n]) n++;
+    for (char **e = rt_envp; e && *e; e++)
+        if (memcmp(*e, name, n) == 0 && (*e)[n] == '=') {
+            i64 v = 0;
+            for (char *c = *e + n + 1; *c >= '0' && *c <= '9'; c++) v = v * 10 + (*c - '0');
+            return v;
+        }
+    return not_set;
+}
+
 void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *es) {
     if (rt_in_test) failc("serve() does not run in a test: reach the routes with call(method, path)");
     conns = 0, nconns = capconns = 0;
@@ -3068,8 +3241,45 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
     prepare_routes(rs);
     call_routes_src = rs;
     max_body = maxBody;
+    i64 workers = mc_env("ZEPTO_THREADS", 0);
+    if (workers > 64) workers = 64;
+    if (workers) {
+        mc_show_pos = mc_env("ZEPTO_MC_POS", 0);
+        mc_opt = mc_env("ZEPTO_MC_OPT", 1);
+        for (i64 i = 0; i < 256; i++) mc_score[i] = 8;
+        listen_on(port, host);
+        mc_open(workers);
+        mc_pipe(MC_JPIPE_R, 0);
+        for (i64 i = 0; i < workers; i++) mc_pipe(MC_PIPE_R, i);
+        i64 pids[64] = {0};
+        u32 m = (1 << (2 - 1)) | (1 << (15 - 1));
+        u64 mask = m;
+        L ? sc(135, 0, 0, (i64)&mask, 0, 8, 0, 0) : sc(0, 48, 1, (i64)&m, 0, 0, 0, 0);
+        for (i64 i = 0; i < workers; i++) {
+#ifdef __APPLE__
+            int fork(void);
+            pids[i] = fork();
+#else
+            pids[i] = sc(220, 0, 17, 0, 0, 0, 0, 0);
+#endif
+            if (pids[i] < 0) failc("no process");
+            if (pids[i] == 0) {
+                mc_me = i;
+                break;
+            }
+        }
+        if (mc_me < 0) {
+            sclose(listen_fd), listen_fd = -1;
+            mc_parent(pids, workers, mc_env("ZEPTO_MC_STATS", 0));
+            if (rt_data_close) rt_data_close();
+            return;
+        }
+        if (mc_me != 0) neverys = 0;
+        last_synced = mc_get(MC_DURABLE, 0);
+    }
     poll_fd = L ? sc(20, 0, 0x80000, 0, 0, 0, 0, 0) : sc(0, 362, 0, 0, 0, 0, 0, 0);
-    listen_on(port, host);
+    if (!workers) listen_on(port, host);
+    else watch(mc_get(MC_PIPE_R, mc_me), TAG_PIPE);
     sigs();
     if (L) {
         EpollEvent ev = {1, TAG_LISTEN};
@@ -3115,9 +3325,11 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
         // Compute earliest wakeup deadline across coroutines, every timers, lingering closes, SIGTERM, and queued answers
         i64 wait_ns = 1000000000LL;
         i64 ms_now = now_ms_();
+        bool mc_waits = false;
         for (i64 i = 0; i < nconns; i++) {
             Conn *c = conns[i];
-            if (c->qhead || c->pending_work) { wait_ns = 0; break; }
+            if ((c->qhead && !mc_on) || c->pending_work) { wait_ns = 0; break; }
+            mc_waits = mc_waits || c->qhead;
             if (c->linger) {
                 i64 rem = (c->linger - ms_now) * 1000000LL;
                 if (rem < wait_ns) wait_ns = rem;
@@ -3128,7 +3340,9 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
             if (rem < wait_ns) wait_ns = rem;
         }
         for (Coro *co = coro_all; co && wait_ns > 0; co = co->next) {
-            if (co->wake_now || co->wait_sync) {
+            if (co->wait_sync && mc_on) {
+                mc_waits = true;
+            } else if (co->wake_now || co->wait_sync) {
                 wait_ns = 0;
             } else if (co->waiting || co->wait_write) {
                 i64 rem = co->until_ns - now_ns;
@@ -3142,6 +3356,10 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
                     if (rem < wait_ns) wait_ns = rem;
                 }
         }
+        if (mc_waits) {
+            mc_set(MC_WAITING, mc_me, 1);
+            if (mc_get(MC_DURABLE, 0) > last_synced) wait_ns = 0;
+        }
         if (wait_ns < 0) wait_ns = 0;
         i64 evs[256 * 4];
         i64 n;
@@ -3153,6 +3371,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
             i64 ts[2] = {wait_ns / 1000000000LL, wait_ns % 1000000000LL};
             n = sc(0, 363, poll_fd, 0, 0, (i64)evs, 256, (i64)ts);
         }
+        if (mc_on && n == 0) mc_orphan();
         for (i64 k = 0; k < n; k++) {
             u64 tag;
             bool rd = false, wr = false, err_hup = false;
@@ -3193,6 +3412,11 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
                     for (i64 i = nconns - 1; i >= 0; i--)
                         if (!conns[i]->reading && conns[i]->out.n == 0 && !conns[i]->active && !conns[i]->qhead) conn_close_ptr(conns[i]);
                 }
+                continue;
+            }
+            if (tag == TAG_PIPE) {
+                u8 b[64];
+                sys_read(mc_get(MC_PIPE_R, mc_me), b, sizeof b);
                 continue;
             }
             if (tag == TAG_LISTEN) {
@@ -3285,6 +3509,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
     rt_wait_loop = saved_wait_loop;
     rt_fetch_changed = saved_fetch_changed;
     rt_gc_stack_del(&main_gc_stack);
+    if (workers) flushOut(), sys_exit(0);
     if (rt_data_close) rt_data_close();
 #ifdef MC_PROF
     mc_dump();

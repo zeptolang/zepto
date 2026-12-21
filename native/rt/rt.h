@@ -65,6 +65,7 @@ void *rt_alloc(u64 size, int kind);
 // rt_arena_on switched off, or copies it out.
 extern bool rt_arena_on;
 extern i64 rt_arena_cur;
+enum { AR_STORE = -2 }; // rt_arena_cur: the memory that processes share (mc_store.h)
 bool rt_in_arena(const void *p);
 i64 rt_arena_begin(void);
 void rt_arena_end(i64 h);

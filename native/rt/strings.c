@@ -1039,6 +1039,12 @@ static List *split_make_small_pos(const u8 *p, i64 slen, const i64 *pos, i64 k) 
 // it is ATOMIC: the lines of the input, which most programs keep for their whole run, cost every collection one word
 // each (the list) instead of three, and a piece that is kept keeps its chunk alive, not the whole text. A piece of
 // more than half a chunk stays a slice of the text.
+// Of a text of more than SB_COPY all pieces stay slices (headers in a SCAN block, as many as before): copies beside a
+// large text that lives on would be felt as memory, while up to there a split costs at most that much more. It is the
+// size of the smallest heap, from which on the collector lets the heap grow with what is alive.
+#ifndef SB_COPY // (the test sets a small one)
+#define SB_COPY (16 << 20)
+#endif
 #define SB_BLOCK 8192
 #define SB_MAX (SB_BLOCK / (i64)(sizeof(Str) + 1) + 1) // headers in a chunk: every further piece adds at least one byte
 typedef struct {
@@ -1051,16 +1057,23 @@ typedef struct {
     i64 nchunks, ccap, total;
     const u8 *from, *to; // the bytes of the pieces collected for the next chunk
     i64 n;
+    bool copy;
     u32 at[SB_MAX], len[SB_MAX]; // and where they lie, from `from`
 } SplitBuf;
 
-static void sb_init(SplitBuf *sb) {
+static void sb_init(SplitBuf *sb, i64 text) {
+    sb->copy = text <= SB_COPY;
     sb->chunks = sb->stack;
     sb->nchunks = 0;
     sb->ccap = 64;
     sb->total = 0;
     sb->from = sb->to = 0;
     sb->n = 0;
+    // Most of this frame may stay unused for the whole split, and the collector would find in it what stood there before:
+    // the list that a join just read, for example, and with it all its texts.
+    memset(sb->stack, 0, sizeof sb->stack);
+    memset(sb->at, 0, sizeof sb->at);
+    memset(sb->len, 0, sizeof sb->len);
 }
 
 static void sb_add(SplitBuf *sb, Str *hs, i64 n) {
@@ -1078,9 +1091,15 @@ static void sb_add(SplitBuf *sb, Str *hs, i64 n) {
 static __attribute__((noinline)) void sb_flush(SplitBuf *sb) {
     i64 n = sb->n, bytes = sb->to - sb->from;
     if (n == 0) return;
-    Str *hs = rt_alloc((u64)n * sizeof(Str) + (u64)bytes, ATOMIC);
-    u8 *b = (u8 *)(hs + n);
-    if (bytes > 0) memcpy(b, sb->from, (size_t)bytes);
+    const u8 *b = sb->from;
+    Str *hs;
+    if (sb->copy) {
+        hs = rt_alloc((u64)n * sizeof(Str) + (u64)bytes, ATOMIC);
+        if (bytes > 0) memcpy(hs + n, b, (size_t)bytes);
+        b = (const u8 *)(hs + n);
+    } else {
+        hs = rt_alloc((u64)n * sizeof(Str), SCAN);
+    }
     for (i64 i = 0; i < n; i++) hs[i].len = sb->len[i], hs[i].p = b + sb->at[i];
     sb_add(sb, hs, n);
     sb->n = 0;
@@ -1146,9 +1165,9 @@ static List *split_byte(Str *s, u8 sep, i64 n) {
         if (k == 0) return split_single(s);
         return split_make_small_pos(p, slen, pos, k);
     }
-    // > 64 splits: continue in a single pass using 256-entry Str chunks.
+    // > 64 splits: continue in a single pass, with the pieces in chunks.
     SplitBuf sb;
-    sb_init(&sb);
+    sb_init(&sb, slen);
     i64 prev = 0;
     for (i64 i = 0; i < k; i++) {
         sb_push(&sb, p + prev, pos[i] - prev);
@@ -1250,7 +1269,7 @@ List *str_split(Str *s) {
             if (i < n && p[i] == ' ') i++;
         } else {
             SplitBuf sb;
-            sb_init(&sb);
+            sb_init(&sb, n);
             for (i64 t = 0; t < 64; t++) sb_push(&sb, p + st[t], en[t] - st[t]);
             sb_push(&sb, p + start, i - start);
             if (i < n && p[i] == ' ') i++;
@@ -1335,7 +1354,7 @@ List *str_splitlines(Str *s) {
             at = next;
         } else {
             SplitBuf sb;
-            sb_init(&sb);
+            sb_init(&sb, n);
             for (i64 t = 0; t < 64; t++) sb_push(&sb, p + st[t], en[t] - st[t]);
             sb_push(&sb, p + at, i - at);
             at = next;

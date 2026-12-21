@@ -1,0 +1,213 @@
+# The reference for harness_journal.c: a service with every type of column. A request is one transaction: a JSON list of
+# operations, run in order; {"k": "fail"} makes it fail, so that everything is undone and nothing is written.
+struct Addr { city: str, zip: int(0..99999) = 0, tags: [str] = [] }
+
+struct RecA { b: RecB?, x: int(0..5) = 0 }
+
+struct RecB { a: RecA? }
+
+enum Shape { Dot, Circle(r: float), Pair(int, int), At(a: Addr, note: str?), Wrap(Addr) }
+
+enum Side { Left, Right }
+
+table All {
+    i: int = 7
+    f: float
+    g: big
+    b: bool
+    s: str = "dflt"
+    li: [int] = [1, 2]
+    ls: [str]
+    lb: [bool]
+    lf: [float]
+    si: {int}
+    ss: {str}
+    ms: {str: float}
+    mi: {int: [str]}
+    tu: (int, str)
+    to: (float, bool)?
+    oi: int?
+    os: str?
+    ol: [big]?
+    ad: Addr
+    oa: Addr?
+    la: [Addr]
+    sh: Shape
+    oh: Shape?
+    side: Side
+    j: Json
+    mj: {str: Json}
+    ta: (int, Addr)
+    ma: {str: Addr}
+    mia: {int: Addr}
+    ra: RecA?
+    rb: RecB?
+}
+
+table Key { name: str unique, n: int(0..9), x: str(1..3), f: float = 0.5, unique(n, x) }
+
+table Ref { key: Key.id cascade, up: Ref.id?, note: str = "" }
+
+struct V {
+    i: int = 0
+    f: float = 0.0
+    g: big = 0
+    b: bool = false
+    s: str = ""
+    li: [int] = []
+    ls: [str] = []
+    lb: [bool] = []
+    lf: [float] = []
+    si: {int} = {}
+    ss: {str} = {}
+    ms: {str: float} = {}
+    mi: {int: [str]} = {}
+    tu: (int, str) = (0, "")
+    to: (float, bool)? = none
+    oi: int? = none
+    os: str? = none
+    ol: [big]? = none
+    ad: Addr = Addr("")
+    oa: Addr? = none
+    la: [Addr] = []
+    sh: Shape = Shape.Dot
+    oh: Shape? = none
+    side: Side = Side.Left
+    j: Json = Json.JNull
+    mj: {str: Json} = {}
+    ta: (int, Addr) = (0, Addr(""))
+    ma: {str: Addr} = {}
+    mia: {int: Addr} = {}
+    ra: RecA? = none
+    rb: RecB? = none
+}
+
+struct Op { k: str, t: str = "", id: int = 0, up: int? = none, n: int = 0, s: str = "", x: str = "", v: V = V(), try_: bool = false }
+
+fn set(r: All, c: str, v: V) {
+    match c {
+        "i" => { r.i = v.i }
+        "f" => { r.f = v.f }
+        "g" => { r.g = v.g }
+        "b" => { r.b = v.b }
+        "s" => { r.s = v.s }
+        "li" => { r.li = v.li }
+        "ls" => { r.ls = v.ls }
+        "lb" => { r.lb = v.lb }
+        "lf" => { r.lf = v.lf }
+        "si" => { r.si = v.si }
+        "ss" => { r.ss = v.ss }
+        "ms" => { r.ms = v.ms }
+        "mi" => { r.mi = v.mi }
+        "tu" => { r.tu = v.tu }
+        "to" => { r.to = v.to }
+        "oi" => { r.oi = v.oi }
+        "os" => { r.os = v.os }
+        "ol" => { r.ol = v.ol }
+        "ad" => { r.ad = v.ad }
+        "oa" => { r.oa = v.oa }
+        "la" => { r.la = v.la }
+        "sh" => { r.sh = v.sh }
+        "oh" => { r.oh = v.oh }
+        "side" => { r.side = v.side }
+        "j" => { r.j = v.j }
+        "mj" => { r.mj = v.mj }
+        "ta" => { r.ta = v.ta }
+        "ma" => { r.ma = v.ma }
+        "mia" => { r.mia = v.mia }
+        "ra" => { r.ra = v.ra }
+        "rb" => { r.rb = v.rb }
+        _ => { fail("no column " + c) }
+    }
+}
+
+fn dump() -> str { return to_json([r for r in All]) + to_json([r for r in Key]) + to_json([r for r in Ref]) }
+
+fn op(o: Op) -> str {
+    let v = o.v
+    match o.k {
+        "all" => {
+            return str(All.add(i=v.i, f=v.f, g=v.g, b=v.b, s=v.s, li=v.li, ls=v.ls, lb=v.lb, lf=v.lf, si=v.si, ss=v.ss, ms=v.ms, mi=v.mi, tu=v.tu,
+                to=v.to, oi=v.oi, os=v.os, ol=v.ol, ad=v.ad, oa=v.oa, la=v.la, sh=v.sh, oh=v.oh, side=v.side, j=v.j, mj=v.mj,
+                ta=v.ta, ma=v.ma, mia=v.mia, ra=v.ra, rb=v.rb).id)
+        }
+        "set" => { set(All.get(o.id)!, o.t, v) }
+        "app" => { All.get(o.id)!.ls.append(o.s) }
+        "appi" => { All.get(o.id)!.li.append(o.n) }
+        "put" => { All.get(o.id)!.mi[o.n] = [o.s] }
+        "city" => { All.get(o.id)!.ad.city = o.s }
+        "nest" => {
+            let a = Addr(city=o.s, zip=o.n)
+            if o.t == "add" {
+                return str(All.add(i=v.i, f=v.f, g=v.g, b=v.b, s=v.s, li=v.li, ls=v.ls, lb=v.lb, lf=v.lf, si=v.si, ss=v.ss, ms=v.ms, mi=v.mi, tu=v.tu,
+                    to=v.to, oi=v.oi, os=v.os, ol=v.ol, ad=a, oa=v.oa, la=v.la, sh=v.sh, oh=v.oh, side=v.side, j=v.j, mj=v.mj,
+                    ta=v.ta, ma=v.ma, mia=v.mia, ra=v.ra, rb=v.rb).id)
+            }
+            let r = All.get(o.id)!
+            if o.t == "ad" { r.ad.zip = o.n }
+            if o.t == "oa" { r.oa = a }
+            if o.t == "la" { r.la = [Addr("ok", 1), a] }
+            if o.t == "sh_at" { r.sh = Shape.At(a, none) }
+            if o.t == "sh_wrap" { r.sh = Shape.Wrap(a) }
+            if o.t == "oh" { r.oh = Shape.Wrap(a) }
+            if o.t == "ta" { r.ta = (7, a) }
+            if o.t == "ma" { r.ma = {o.x: a} }
+            if o.t == "mia" { r.mia = {-5: a} }
+            if o.t == "rb" { r.rb = RecB(RecA(none, o.n)) }
+        }
+        "deep" => {
+            let r = All.get(o.id)!
+            if o.t == "rec" {
+                let a: RecA? = none
+                for i in range(o.n) { a = RecA(RecB(a), 1) }
+                r.ra = a
+                return ""
+            }
+            let j: Json = Json.JNull
+            for i in range(o.n) {
+                if o.t == "map" {
+                    let m: {str: Json} = {}
+                    if i > 0 { m["a"] = j }
+                    j = Json.JMap(m)
+                } else {
+                    if i > 0 { j = Json.JList([j]) } else { j = Json.JList([]) }
+                }
+            }
+            r.j = j
+        }
+        "key" => { return str(Key.add(name=o.s, n=o.n, x=o.x).id) }
+        "name" => { Key.get(o.id)!.name = o.s }
+        "n" => { Key.get(o.id)!.n = o.n }
+        "f" => { Key.get(o.id)!.f = v.f }
+        "nan" => { Key.get(o.id)!.f = float("nan") }
+        "ref" => { return str(Ref.add(key=o.id, up=o.up, note=o.s).id) }
+        "up" => { Ref.get(o.id)!.up = o.up }
+        "note" => { Ref.get(o.id)!.note = o.s }
+        "del" => {
+            if o.t == "All" { All.get(o.id)!.delete() }
+            if o.t == "Key" { Key.get(o.id)!.delete() }
+            if o.t == "Ref" { Ref.get(o.id)!.delete() }
+        }
+        "dump" => { return dump() }
+        "fail" => { fail(418, "undone") }
+        _ => { fail("unknown " + o.k) }
+    }
+    return "ok"
+}
+
+route POST "/run" (req: Request) -> str {
+    let ops: [Op] = parse_json(req.text())
+    let out: [str] = []
+    for o in ops {
+        if o.try_ {
+            try { out.append(op(o)) } catch e { out.append("caught " + e) }
+        } else {
+            out.append(op(o))
+        }
+    }
+    return " | ".join(out)
+}
+
+route GET "/health" () -> str { return "ok" }
+
+fn main() { serve(port=int(args()[0]), data=args()[1]) }

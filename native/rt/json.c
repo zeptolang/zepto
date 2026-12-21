@@ -2,10 +2,9 @@
 // conversion into the type that is asked for, by its type description, and the same writer.
 // Where json.go generates a function per type (json.go of the compiler), this walks the description.
 #include "desc.h"
+#include "json.h"
 #include "rt.h"
 #include "strings.h"
-
-u64 rt_clone(Desc *d, u64 v);
 
 List *list_new(i64 len, i64 esz, int kind);
 void *map_new(Desc *kd, i64 kkind, i64 vkind);
@@ -16,25 +15,11 @@ u64 map_key(void *m, i64 j);
 u64 map_val(void *m, i64 j);
 Str *showInt(i64 v);
 i64 strEq(Str *a, Str *b);
+u64 value_copy(Desc *d, u64 v);
+
+enum { DEPTH = 10000 }; // how deep JSON may be nested, in requests and in the data file
 
 // --- the tree ---
-
-typedef struct JNode {
-    i64 kind; // n b i f " [ {
-    Str *text;
-    i64 n, cap;
-    struct JNode **list;
-    Str **keys;
-    struct JNode *parent;
-    Str *at;
-    bool request; // the root of the body of a request: ints up to 2^53
-    bool form;    // a text field of an HTML form: its type is the one asked for
-} JNode;
-
-typedef struct {
-    const u8 *s;
-    i64 n, i, depth;
-} Parser;
 
 static _Noreturn void pfail(Parser *p, const char *what, Str *more) {
     i64 line = 1, last = -1;
@@ -189,13 +174,11 @@ static i64 rune_width(const u8 *s, i64 n) { // the width of the first rune, as u
     return need;
 }
 
-enum { JSON_DEPTH = 10000 }; // runtime/json.go's jsonDepth
-
 static JNode *pvalue(Parser *p, JNode *parent, Str *at) {
     JNode *n = rt_alloc(sizeof(JNode), SCAN);
     n->parent = parent, n->at = at;
     u8 c = peek(p);
-    if (++p->depth > JSON_DEPTH) pfail(p, "nested too deeply", 0);
+    if (++p->depth > DEPTH) pfail(p, "nested too deeply", 0);
     if (c == '{' || c == '[') {
         n->kind = c;
         p->i++;
@@ -458,7 +441,7 @@ static u64 conv(JNode *n, Desc *d) {
                 x[i] = conv(c, d->args[2 + 2 * i]);
                 Str *m = struct_check(d, i) ? struct_check(d, i)(x[i]) : 0;
                 if (m) broken(c, m);
-            } else if (struct_default(d, i)) x[i] = rt_clone(d->args[2 + 2 * i], struct_default(d, i)()); // a value of its own (0.2.4)
+            } else if (struct_default(d, i)) x[i] = value_copy(d->args[2 + 2 * i], struct_default(d, i)()); // a value of its own (0.2.4)
             else missing(n, name);
         }
         return (u64)x;
@@ -583,7 +566,10 @@ typedef struct {
     Buf b;
     i64 indent, level;
     bool empty;
+    bool stored; // for the data file, which keeps text only
 } Writer;
+
+_Noreturn void failStatus(i64 status, Str *msg);
 
 static void line(Writer *w) {
     if (w->indent <= 0) return;
@@ -593,7 +579,7 @@ static void line(Writer *w) {
 
 static void wopen(Writer *w, const char *c) {
     buf_c(&w->b, c);
-    w->level++;
+    if (++w->level >= DEPTH - 1 && w->stored) failf("a value nested more than %d deep cannot be stored", (i64)DEPTH - 10); // it could not be read back
     w->empty = true;
 }
 
@@ -646,6 +632,7 @@ static void wstr(Writer *w, Str *s) {
         }
         i64 k = rune_width(s->p + i, s->len - i);
         if (k == 1) { // not UTF-8: Go 1.27 writes U+FFFD in its place
+            if (w->stored) failStatus(400, S("a table keeps only text, and this str is not UTF-8: save bytes with `write_file`"));
             buf_add(b, s->p + start, i - start);
             buf_c(b, "\xEF\xBF\xBD");
             start = ++i;
@@ -671,7 +658,7 @@ static void wkey(Writer *w, Str *k) {
 }
 
 static void wvalue(Writer *w, Desc *d, u64 v) {
-    switch (d->kind) {
+    for (;;) switch (d->kind) {
     case K_INT:
         buf_str(&w->b, showInt((i64)v));
         return;
@@ -719,9 +706,12 @@ static void wvalue(Writer *w, Desc *d, u64 v) {
         return;
     }
     case K_OPT:
-        if (v == 0) buf_c(&w->b, "null");
-        else wvalue(w, d->args[0], boxed(d->args[0]) ? *(u64 *)v : v);
-        return;
+        if (v == 0) {
+            buf_c(&w->b, "null");
+            return;
+        }
+        v = boxed(d->args[0]) ? *(u64 *)v : v, d = d->args[0];
+        continue;
     case K_TUPLE:
         wopen(w, "[");
         for (i64 i = 0; i < d->n; i++) {
@@ -742,9 +732,12 @@ static void wvalue(Writer *w, Desc *d, u64 v) {
         u64 *x = (u64 *)v;
         Variant *vd = (Variant *)d->args[1 + x[0]];
         if (enum_builtin(d)) {
-            if (vd->n == 0) buf_c(&w->b, "null");
-            else wvalue(w, vd->args[0], x[1]);
-            return;
+            if (vd->n == 0) {
+                buf_c(&w->b, "null");
+                return;
+            }
+            d = vd->args[0], v = x[1];
+            continue;
         }
         if (vd->n == 0) {
             wstr(w, vd->name);
@@ -763,15 +756,47 @@ static void wvalue(Writer *w, Desc *d, u64 v) {
         wclose(w, "}");
         return;
     }
+    default:
+        failc("JSON: a value of this type has no JSON form");
     }
-    failc("JSON: a value of this type has no JSON form");
 }
 
 // to_json(v, indent) for a value of the type d describes.
 Str *json_write(Desc *d, u64 v, i64 indent) {
-    Writer w = {{0}, indent, 0, false};
+    Writer w = {{0}, indent, 0, false, false};
     wvalue(&w, d, v);
     return buf_done(&w.b);
+}
+
+// --- for the data file (json.h) ---
+
+u8 json_peek(Parser *p) { return peek(p); }
+void json_space(Parser *p) { space(p); }
+_Noreturn void json_fail(Parser *p, const char *what) { pfail(p, what, 0); }
+JNode *json_value(Parser *p, Str *at) { return pvalue(p, 0, at); }
+
+i64 json_int(JNode *n) {
+    static const Desc d = {K_INT, 0};
+    return (i64)conv(n, (Desc *)&d);
+}
+
+Str *json_str(JNode *n) {
+    want(n, '"', "a string");
+    return n->text;
+}
+
+void json_add(Buf *b, Desc *d, u64 v, bool stored) { json_add_at(b, d, v, stored ? 0 : -1); }
+
+void json_add_at(Buf *b, Desc *d, u64 v, i64 level) {
+    Writer w = {*b, 0, level < 0 ? 0 : level, false, level >= 0};
+    wvalue(&w, d, v);
+    *b = w.b;
+}
+
+void json_add_str(Buf *b, Str *s) {
+    Writer w = {*b, 0, 0, false, false};
+    wstr(&w, s);
+    *b = w.b;
 }
 
 // --- the rules of fields (runtime/web.go): a message, or 0 when the value follows the rule ---

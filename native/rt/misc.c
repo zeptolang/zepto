@@ -389,7 +389,7 @@ Str *quote_url_(Str *s) {
     return buf_done(&b);
 }
 
-static void random_bytes(u8 *p, i64 n) {
+void random_bytes(u8 *p, i64 n) {
     while (n > 0) {
         i64 k = n > 256 ? 256 : n, r;
         if (rt_os == 0) r = sys_call(278, 0, (i64)p, k, 0, 0, 0, 0); // getrandom

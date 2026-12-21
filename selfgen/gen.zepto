@@ -379,7 +379,7 @@ struct NG {
                 let after = self.new_block()
                 self.jmp(head)
                 self.enter(head)
-                self.br(self.expr(cond).r, bd, after)
+                self.branch_cond(cond, bd, after)
                 self.enter(bd)
                 self.loops.append(NLoop(after, head, len(self.tries)))
                 self.block(body, no_reg)
@@ -451,7 +451,7 @@ struct NG {
         self.enter(cb)
         if tbls { self.rt("table_give_up", none, [saved_changing]) }
         let ts = self.c.try_syms.get(pos_key(p))
-        if ts != none { self.declare(ts.id, ty_str, msg) }
+        if ts != none { self.declare(ts.id, ty_str, self.unbox(msg, ty_str).r) }
         self.block(handler, no_reg)
         self.jmp(after)
         self.enter(after)
@@ -871,7 +871,7 @@ struct NG {
                 let th = self.new_block()
                 let el = self.new_block()
                 let dn = self.new_block()
-                self.br(self.expr(cond).r, th, el)
+                self.branch_cond(cond, th, el)
                 self.enter(th)
                 self.block(then, res)
                 self.jmp(dn)
@@ -985,19 +985,97 @@ struct NG {
         }
     }
 
+    fn branch_cond(self, cond: Expr, th: int, el: int) {
+        if self.bare(cond) {
+            match cond {
+                Compare(_, xs, ops) => {
+                    if self.str_index_cmp_br(cond, xs, ops, th, el) { return }
+                }
+                _ => {}
+            }
+        }
+        self.br(self.expr(cond).r, th, el)
+    }
+
+    fn str_index_cmp(self, e: Expr, xs: [Expr], ops: [str]) -> int {
+        if len(ops) != 1 { return no_reg }
+        let ts = self.c.cmp_ts.get(expr_key(e), [])
+        let c = cond_of(ops[0])
+        if c < 0 or len(ts) == 0 or ts[0] == none or prune(ts[0]!).k != KStr { return no_reg }
+        if one_byte(self, xs[0]) and one_byte(self, xs[1]) {
+            let l = byte_of(self, xs[0])
+            if l in self.is_var and assigns(xs[1:]) {
+                let t = new_reg(self.f, 0)
+                self.mov(t, l)
+                l = t
+            }
+            return self.set(c, false, l, byte_of(self, xs[1]))
+        }
+        if ops[0] != "==" and ops[0] != "!=" { return no_reg }
+        let l_idx = is_str_index(self, xs[0])
+        let r_idx = is_str_index(self, xs[1])
+        if not l_idx and not r_idx { return no_reg }
+        if self.ends_in(xs[0]) or self.ends_in(xs[1]) { return no_reg }
+        let is_ne = ops[0] == "!="
+        if r_idx {
+            let lv = str_lit_val(self, xs[0])
+            if lv != none and len(lv!) != 1 {
+                str_index_byte(self, xs[1], false)
+                return self.konst(if is_ne { 1 } else { 0 })
+            }
+            let xv = self.hold(self.expr(xs[0]), [xs[1]])
+            let b = str_index_byte(self, xs[1], true)
+            return str_eq_byte(self, xv.r, b, is_ne)
+        }
+        let rv = str_lit_val(self, xs[1])
+        if rv != none and len(rv!) != 1 {
+            str_index_byte(self, xs[0], false)
+            return self.konst(if is_ne { 1 } else { 0 })
+        }
+        let b = str_index_byte(self, xs[0], true)
+        let xv = self.expr(xs[1])
+        return str_eq_byte(self, xv.r, b, is_ne)
+    }
+
+    fn str_index_cmp_br(self, e: Expr, xs: [Expr], ops: [str], th: int, el: int) -> bool {
+        if len(ops) != 1 or (ops[0] != "==" and ops[0] != "!=") { return false }
+        let ts = self.c.cmp_ts.get(expr_key(e), [])
+        if len(ts) == 0 or ts[0] == none or prune(ts[0]!).k != KStr { return false }
+        if one_byte(self, xs[0]) and one_byte(self, xs[1]) { return false }
+        let l_idx = is_str_index(self, xs[0])
+        let r_idx = is_str_index(self, xs[1])
+        if not l_idx and not r_idx { return false }
+        if self.ends_in(xs[0]) or self.ends_in(xs[1]) { return false }
+        let is_ne = ops[0] == "!="
+        if r_idx {
+            let lv = str_lit_val(self, xs[0])
+            if lv != none and len(lv!) != 1 {
+                str_index_byte(self, xs[1], false)
+                self.jmp(if is_ne { th } else { el })
+                return true
+            }
+            let xv = self.hold(self.expr(xs[0]), [xs[1]])
+            let b = str_index_byte(self, xs[1], true)
+            str_eq_byte_br(self, xv.r, b, is_ne, th, el)
+            return true
+        }
+        let rv = str_lit_val(self, xs[1])
+        if rv != none and len(rv!) != 1 {
+            str_index_byte(self, xs[0], false)
+            self.jmp(if is_ne { th } else { el })
+            return true
+        }
+        let b = str_index_byte(self, xs[0], true)
+        let xv = self.expr(xs[1])
+        str_eq_byte_br(self, xv.r, b, is_ne, th, el)
+        return true
+    }
+
     fn compare(self, e: Expr, xs: [Expr], ops: [str]) -> NVal {
         let ts = self.c.cmp_ts.get(expr_key(e), [])
         if len(ops) == 1 {
-            let c = cond_of(ops[0])
-            if c >= 0 and len(ts) > 0 and ts[0] != none and prune(ts[0]!).k == KStr and one_byte(self, xs[0]) and one_byte(self, xs[1]) {
-                let l = byte_of(self, xs[0])
-                if l in self.is_var and assigns(xs[1:]) {
-                    let t = new_reg(self.f, 0)
-                    self.mov(t, l)
-                    l = t
-                }
-                return NVal(self.set(c, false, l, byte_of(self, xs[1])), ty_bool)
-            }
+            let fast = self.str_index_cmp(e, xs, ops)
+            if fast != no_reg { return NVal(fast, ty_bool) }
             let a = self.operands(xs)
             return NVal(self.compare1(xs, ts, 0, ops[0], a[0], a[1]), ty_bool)
         }

@@ -264,7 +264,7 @@ fn comp_level(g: NG, kind: str, key: Expr?, val: Expr, clauses: [CompClause], i:
         let skip = g.new_block()
         for c in cl.ifs {
             let ok = g.new_block()
-            g.br(g.expr(c).r, ok, skip)
+            g.branch_cond(c, ok, skip)
             g.enter(ok)
         }
         comp_level(g, kind, key, val, clauses, i + 1, res)
@@ -736,37 +736,93 @@ fn computed_index(g: NG, i: Expr) -> bool {
     return computed
 }
 
+# is_str_index tells whether e is a bare string index s[i] (including negative literal s[-k]).
+fn is_str_index(g: NG, e: Expr) -> bool {
+    if not g.bare(e) { return false }
+    return match e {
+        Index(_, x, _) => g.vty(x).k == KStr
+        _ => false
+    }
+}
+
+# str_lit_val returns the string value if e is a bare string literal.
+fn str_lit_val(g: NG, e: Expr) -> str? {
+    if not g.bare(e) { return none }
+    return match e {
+        StrLit(_, v) => v
+        _ => none
+    }
+}
+
 # one_byte tells whether e is a str of one byte whose byte can be read directly (gen.oneByte).
 fn one_byte(g: NG, e: Expr) -> bool {
     if not g.bare(e) { return false }
     match e {
-        StrLit(_, v) => return len(v) == 1 and v.bytes()[0] < 128
-        Index(_, x, ie) => {
-            let lit = g.int_lit(ie)
-            return g.vty(x).k == KStr and not (lit != none and lit! < 0)
-        }
+        StrLit(_, v) => return len(v) == 1
+        Index(_, x, _) => return g.vty(x).k == KStr
         _ => return false
+    }
+}
+
+# str_index_byte evaluates s[i] (including negative literal s[-k]), bounds-checks with strAt on
+# failure, and if need_byte is true loads the single byte (0..255); otherwise returns no_reg.
+fn str_index_byte(g: NG, e: Expr, need_byte: bool) -> int {
+    match e {
+        Index(_, x, ie) => {
+            let a = g.operands([x, ie])
+            let s = a[0].r
+            let n = g.hdr(s, 0)
+            let idx = a[1].r
+            let lit = g.int_lit(ie)
+            if lit != none and lit! < 0 { idx = g.op("add", 0, n, idx) }
+            let bad = g.new_block()
+            let ok = g.new_block()
+            g.brc(6, idx, n, 0, ok, bad)
+            g.enter(bad)
+            g.rt("strAt", none, [s, idx])
+            g.dead()
+            g.enter(ok)
+            if not need_byte { return no_reg }
+            let i = Ins("load", new_reg(g.f, 0), g.hdr(s, 8), idx, size=1)
+            g.emit(i)
+            return i.dst
+        }
+        _ => fail("native: internal error: str_index_byte")
     }
 }
 
 fn byte_of(g: NG, e: Expr) -> int {
     match e {
         StrLit(_, v) => return g.konst(v.bytes()[0])
-        Index(_, x, ie) => {
-            let a = g.operands([x, ie])
-            let bad = g.new_block()
-            let ok = g.new_block()
-            g.brc(6, a[1].r, g.hdr(a[0].r, 0), 0, ok, bad)
-            g.enter(bad)
-            g.rt("strAt", none, [a[0].r, a[1].r])
-            g.dead()
-            g.enter(ok)
-            let i = Ins("load", new_reg(g.f, 0), g.hdr(a[0].r, 8), a[1].r, size=1)
-            g.emit(i)
-            return i.dst
-        }
+        Index(_, _, _) => return str_index_byte(g, e, true)
         _ => fail("native: internal error: byte_of")
     }
+}
+
+# str_eq_byte compares str x against a single byte b (0..255) for == (is_ne=false) or != (is_ne=true).
+fn str_eq_byte(g: NG, x: int, b: int, is_ne: bool) -> int {
+    let res = new_reg(g.f, 0)
+    let eq_len = g.new_block()
+    let dn = g.new_block()
+    g.mov(res, g.konst(if is_ne { 1 } else { 0 }))
+    g.brc(0, g.hdr(x, 0), no_reg, 1, eq_len, dn)
+    g.enter(eq_len)
+    let xb = Ins("load", new_reg(g.f, 0), g.hdr(x, 8), imm=0, size=1)
+    g.emit(xb)
+    g.mov(res, g.set(if is_ne { 1 } else { 0 }, false, xb.dst, b))
+    g.jmp(dn)
+    g.enter(dn)
+    return res
+}
+
+# str_eq_byte_br branches to th if (x == b) / (x != b), else to el.
+fn str_eq_byte_br(g: NG, x: int, b: int, is_ne: bool, th: int, el: int) {
+    let eq_len = g.new_block()
+    g.brc(0, g.hdr(x, 0), no_reg, 1, eq_len, if is_ne { th } else { el })
+    g.enter(eq_len)
+    let xb = Ins("load", new_reg(g.f, 0), g.hdr(x, 8), imm=0, size=1)
+    g.emit(xb)
+    g.brc(if is_ne { 1 } else { 0 }, xb.dst, b, 0, th, el)
 }
 
 struct FSpec {

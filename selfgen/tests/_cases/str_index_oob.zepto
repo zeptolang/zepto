@@ -1,0 +1,9 @@
+# Uncaught OOB panic test for string-index comparison (verifies exit status, error message, and stack trace line).
+fn check_it(x: str, s: str, j: int) -> bool {
+    if x == s[j] { return true }
+    return false
+}
+
+fn main() {
+    print(check_it("a", "ab", 5))
+}

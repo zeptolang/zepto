@@ -98,6 +98,17 @@ def main():
             ("file try long name -> 200 caught", req("GET", "/file_try/" + "a" * 300), 200),
             ("file try nul byte -> 200 caught", req("GET", "/file_try/a%00b"), 200),
             ("file missing dir -> 500", req("GET", "/lost"), 500),
+            # (e) `= f` default evaluation order & inside=true (F1 regressions 1a/1b/1c)
+            ("f default plain fail -> 500", req("GET", "/def_plain"), 500),
+            ("f default div0 -> 500", req("GET", "/fdiv0"), 500),
+            ("f readsBody 413 before default 401", req("POST", "/def_413", big), 413),
+            ("f readsBody 413 does not run default side effect", req("POST", "/def_inc", big), 413),
+            ("f side_count still 0 after 413", req("GET", "/side"), 200),
+            ("f readsBody small runs default side effect", req("POST", "/def_inc", b"ok"), 200),
+            ("f side_count now 1", req("GET", "/side"), 200),
+            ("f path rule 400 before earlier default 401", req("GET", "/def_path/99"), 400),
+            ("f path non-int 404 before earlier default 401", req("GET", "/def_path/abc"), 404),
+            ("f path ok then default 401", req("GET", "/def_path/3"), 401),
         ]
 
         for label, raw, want_status in cases:

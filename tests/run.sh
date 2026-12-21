@@ -95,6 +95,15 @@ tested testing/shop "no such test"; same testing/shop.none.out
 ZEPTO_RUNTIME_TESTS=1 ZEPTO_TEST_SECONDS=1 tested testing/slow; same testing/slow.out
 for t in alias text page same fetch forms answers params rules refs events own; do tested testing/$t; same testing/$t.out; done
 "$zepto" test ../examples/polls > "$tmp/got" 2>&1 || { echo "FAIL the tests of examples/polls"; cat "$tmp/got"; bad=1; }
+# the same through LLVM, the only way on x86-64: the module is written everywhere, and compiled where clang is
+lib=$(dirname "$zepto")/../lib/zepto
+if command -v clang > /dev/null && { [ "$(uname -s)" = Darwin ] || command -v ld.lld > /dev/null; }; then
+    sh "$lib/llvm.sh" test testing/shop "$tmp/shoptest" "$(cat "$lib/TARGET")" > "$tmp/got" 2>&1 && "$tmp/shoptest" > "$tmp/got" 2>&1
+    echo "exit $?" >> "$tmp/got"; same testing/shop.out
+else
+    "$lib/zc" test --release testing/shop -o "$tmp/shop.ll" --rt "$lib/rt_arm64.elf" --tls "$lib/tls_arm64.elf" && grep -q "^define" "$tmp/shop.ll" ||
+        { echo "FAIL zc test --release"; bad=1; }
+fi
 try 20 python3 spec_example.py "$zepto"
 mark "folders, errors, zepto test"
 

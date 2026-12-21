@@ -494,7 +494,7 @@ fn zx_big_text(z: Zx) -> ZxJ {
 
 # zx_raw_text is a body that is no JSON: lines of CSV with one of the headers that the program names.
 fn zx_raw_text(z: Zx, g: ZxGen) -> ZxJ {
-    if z.chance(3) { return zx_big_text(z) }
+    if z.chance(1) { return zx_big_text(z) }
     if len(z.m.heads) == 0 or z.chance(15) { return zx_text(z, g, ZxType("str"), "") }
     let head = z.m.heads[z.rnd(len(z.m.heads))]
     let lines = [head]
@@ -506,7 +506,9 @@ fn zx_raw_text(z: Zx, g: ZxGen) -> ZxJ {
 
 fn zx_cell(z: Zx, g: ZxGen, name: str) -> str {
     let mem = z.sent_as.get(name) ?? []
-    let v = if len(mem) > 0 and z.chance(50) {
+    let v = if z.chance(2) {
+        ZStr("9" * 20)
+    } elif len(mem) > 0 and z.chance(50) {
         mem[z.rnd(len(mem))]
     } elif zx_any_name(name, ["amount", "price", "cost", "total", "qty", "quantity", "count", "number", "stock"]) or z.chance(15) {
         ZNum(str(zx_int_in(z, "", "", g.odd)) + if z.chance(30) { ".50" } else { "" })

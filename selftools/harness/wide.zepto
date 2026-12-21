@@ -139,6 +139,21 @@ fn zx_kept_null(z: Zx, st: ZxStep, res: ZxRes) -> [(str, bool)] {
     return out
 }
 
+# zx_elsewhere tells whether a text stands in a row of another table too, or is part of one.
+fn zx_elsewhere(z: Zx, t: int, s: str) -> bool {
+    for o, u in enumerate(z.m.tables) {
+        if o == t { continue }
+        for row in zx_rows(z, o) {
+            for k in range(len(u.cols)) {
+                if zx_col_kind(z.decls[o], k) == 4 and s in zx_as_str(zx_peek(row + 8 * k)) {
+                    return true
+                }
+            }
+        }
+    }
+    return false
+}
+
 # zx_hidden finds the text of a row that is marked as private in an answer to somebody without a login.
 fn zx_hidden(z: Zx, st: ZxStep, res: ZxRes) -> [(int, int, str)] {
     let out: [(int, int, str)] = []
@@ -157,9 +172,11 @@ fn zx_hidden(z: Zx, st: ZxStep, res: ZxRes) -> [(int, int, str)] {
                         continue
                     }
                     let s = zx_as_str(zx_peek(row + 8 * k))
-                    if len(s) < 6 or s not in res.body or s in res.path { continue }
+                    if len(s) < 6 or s not in res.body or s in res.path or s in z.m.words {
+                        continue
+                    }
                     # not if a row that is not private has the same text
-                    if any([zx_as_str(zx_peek(r + 8 * k)) == s and (zx_peek(r + 8 * c) & 255 != 0) != closed for r in rows]) {
+                    if zx_elsewhere(z, t, s) or any([zx_as_str(zx_peek(r + 8 * k)) == s and (zx_peek(r + 8 * c) & 255 != 0) != closed for r in rows]) {
                         continue
                     }
                     out.append((t, k, s))
@@ -204,7 +221,10 @@ fn zx_off(z: Zx, st: ZxStep, res: ZxRes) -> str {
     let who = zx_who_asks(z, st, res)
     if who == none { return "" }
     let row = zx_rt_table_row(z.decls[who.0], zx_peek(who.1))
-    if row == 0 { return "" }
+    # not the request that switches the user off
+    if row == 0 or any([z.table_no[t.d] == who.0 and t.id == zx_peek(who.1) for t in res.touched]) {
+        return ""
+    }
     for c, f in enumerate(z.m.tables[who.0].cols) {
         let n = f.name.lower().removeprefix("is_")
         if zx_flag_col(z, who.0, c) {
@@ -493,6 +513,25 @@ fn zx_same_key(z: Zx) {
             if not any(["idempot" in c.name.lower() for c in st.creds]) { continue }
             let first = zx_exec_after(z, e.steps, ZxStep(z.next_uid(), i, st.args, st.creds))
             if first == none or not first.ok() or len(first.touched) > 0 { continue }
+            if zx_replay(z, e.steps) {
+                zx_restart(z)
+                let late = zx_exec(z, ZxStep(z.next_uid(), i, st.args, st.creds))
+                if late != none and late.ok() and len(late.touched) > 0 {
+                    zx_find_if(z, ZxFind(0, "keyagain", f"keyagain {i}", f"{zx_name(r)} carries out a request with the same key again after a restart of the program", ["what a variable outside tables holds is gone after a restart", "to see it, send the last request, restart the program and send it again (`zepto test` cannot do that)"], e.steps, "", (z2: Zx, steps: [ZxStep], rs: [ZxRes]) => {
+                        let l = zx_last(steps)
+                        if l.route != i or not zx_last_ok(rs) or not any(["idempot" in c.name.lower() for c in l.creds]) {
+                            return false
+                        }
+                        let a = zx_exec_after(z2, steps, ZxStep(z2.next_uid(), i, l.args, l.creds))
+                        if a == none or not a.ok() or len(a.touched) > 0 or not zx_replay(z2, steps) {
+                            return false
+                        }
+                        zx_restart(z2)
+                        let b = zx_exec(z2, ZxStep(z2.next_uid(), i, l.args, l.creds))
+                        return b != none and b.ok() and len(b.touched) > 0
+                    }))
+                }
+            }
             for _ in range(8) {
                 let v = zx_vary(z, st)
                 let next = ZxStep(v.uid, i, v.args, st.creds)

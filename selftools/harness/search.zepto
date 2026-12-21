@@ -222,6 +222,7 @@ fn zx_step(z: Zx, st: ZxStep) -> ZxRes? {
     zx_count(z, st, res)
     zx_count_more(z, st, res)
     zx_count_wide(z, st, res)
+    zx_count_detail(z, st, res)
     if z.watching { zx_watch(z, st, res) }
     let fresh = zx_new_parts(z)
     if res.ok() {

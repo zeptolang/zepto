@@ -434,7 +434,8 @@ fn zx_people(z: Zx) {
             let t = w.of
             let name = z.m.tables[t].name
             let changing = t in w.sets
-            let showing = t in w.shows and r.method == "GET"
+            let below = [q for q in z.m.routes if q.method == "GET" and r.path.startswith(q.path + "/") and q.path.endswith("}")]
+            let showing = r.method == "GET" and (t in w.shows or len(below) > 0)
             let why: [str] = []
             let status = 403
             if changing or showing {
@@ -469,22 +470,11 @@ fn zx_people(z: Zx) {
         # an id that does not exist
         if w.missing > 0 {
             let same = [x.missing for k, x in enumerate(ws) if k != i and x.missing > 0]
-            if w.missing < 400 {
+            if w.missing < 300 {
                 zx_find(z, ZxFind(1, "missing", f"missing {i}", f"{zx_name(r)} answers {w.missing} for an id that does not exist", [], w.missing_at, "r.status == 404", accepted))
-            } elif w.missing < 500 and w.missing not in [404, 401] and len(same) > 1 and same.count(404) * 4 >= len(same) * 3 {
+            } elif 400 <= w.missing < 500 and w.missing not in [404, 401] and len(same) > 1 and same.count(404) * 4 >= len(same) * 3 {
                 let is = w.missing
                 zx_find(z, ZxFind(1, "missing", f"missing {i}", f"{zx_name(r)} answers {is} for an id that does not exist", ["the other routes answer 404"], w.missing_at, "r.status == 404", (z2: Zx, steps: [ZxStep], rs: [ZxRes]) => rs[len(rs) - 1].status == is))
-            }
-        }
-        # what somebody else is told
-        if w.other in [403, 404] and not w.other_ok and w.of >= 0 {
-            let same = [k for k, x in enumerate(ws) if k != i and x.other in [403, 404] and not x.other_ok and x.of != w.of]
-            let most = 807 - w.other
-            let agree = len([k for k in same if ws[k].other == most])
-            let own = [x.other for k, x in enumerate(ws) if x.of == w.of and x.other in [403, 404] and not x.other_ok]
-            if agree >= 4 and agree * 5 >= len(same) * 4 and own.count(w.other) == len(own) {
-                let is = w.other
-                zx_find(z, ZxFind(1, "status", f"stranger {w.of}", f"{zx_name(r)} answers {is} for a row that somebody else added", [f"{agree} routes for other tables answer {most}"], w.other_at, f"r.status == {most}", (z2: Zx, steps: [ZxStep], rs: [ZxRes]) => rs[len(rs) - 1].status == is))
             }
         }
         # the status without a login

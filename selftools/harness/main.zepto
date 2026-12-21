@@ -70,8 +70,11 @@ fn zx_main() {
     zx_roles(z)
     zx_facts_report(z)
     zx_values(z)
+    zx_try_deletes(z)
+    zx_try_numbers(z)
     zx_more_report(z)
     zx_wide_report(z)
+    zx_detail_report(z)
     zx_logout(z)
     zx_self_role(z)
     for x in m.lints {

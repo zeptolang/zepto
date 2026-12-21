@@ -159,6 +159,8 @@ struct Zx {
     facts: ZxFacts = ZxFacts()
     more: ZxMore = ZxMore()
     wide: ZxWide = ZxWide()
+    detail: ZxDetail = ZxDetail()
+    body_ticks: int = 0  # a long body may take longer
     wrote: {str: str?} = {}  # files that this request changed, with what was in them
     uses_files: bool = false
     escaped: str = ""  # a path of a file with .. in it that this request used

@@ -36,7 +36,7 @@ struct ZxFacts {
 }
 
 fn zx_is_count(z: Zx, t: int, c: int) -> bool {
-    return c > 0 and (zx_col_kind(z.decls[t], c) == 1 or zx_col_kind(z.decls[t], c) == 10 and zx_col_kind_in(z.decls[t], c) == 1) and z.m.tables[t].cols[c].ref == "" and not z.m.tables[t].cols[c].name.endswith("id")
+    return c > 0 and (zx_col_kind(z.decls[t], c) == 1 or zx_col_kind(z.decls[t], c) == 10 and zx_col_kind_in(z.decls[t], c) == 1) and z.m.tables[t].cols[c].ref == "" and not z.m.tables[t].cols[c].name.endswith("id") and not zx_is_number_name(z.m.tables[t].cols[c].name)
 }
 
 # zx_number is the number in a column, 0 where an optional one is none.

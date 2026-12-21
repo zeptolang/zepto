@@ -153,7 +153,7 @@ fn zx_count_more(z: Zx, st: ZxStep, res: ZxRes) {
     let m = z.more
     let route = st.route
     for l in z.looked {
-        if l.col == 0 { continue }
+        if l.col == 0 or l.text in z.m.words { continue }
         let key = f"{z.table_no[l.d]} {l.col}"
         let n = m.looks.get(key) ?? (0, 0)
         m.looks[key] = (n.0 + 1, n.1 + if l.found { 1 } else { 0 })

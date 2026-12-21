@@ -241,6 +241,7 @@ fn zx_exec(z: Zx, st: ZxStep) -> ZxRes? {
     z.inside = false
     z.log = ""
     z.ticks = 0
+    z.body_ticks = 100 * len(w.body)
     z.fetched = 0
     z.escaped = ""
     z.wrote = {}

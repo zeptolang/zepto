@@ -30,6 +30,17 @@ fn zx_differs(z: Zx, st: ZxStep) -> (ZxRes, ZxRes)? {
     return (a, c)
 }
 
+# zx_in_groups: low, middle and high are sorted by their meaning if equal ones stand together.
+fn zx_in_groups(xs: [str]) -> bool {
+    let seen: {str} = set()
+    for i, x in enumerate(xs) {
+        if i > 0 and x == xs[i - 1] { continue }
+        if x in seen { return false }
+        seen.add(x)
+    }
+    return len(seen) < len(xs)
+}
+
 struct ZxLost { route: int, steps: [ZxStep], more: [str] }
 
 # zx_restarts restarts the program after kept sequences and asks the same questions before and after it.
@@ -311,7 +322,7 @@ fn zx_try_list(z: Zx, i: int, path: [ZxArg], creds: [ZxCred]) -> [ZxOff] {
                     if o == -1 { up = true }
                     if o == 1 { down = true }
                 }
-                if up and down and up2 and down2 {
+                if up and down and up2 and down2 and not zx_in_groups([zx_plain(zx_field(x, f) ?? ZNull) for x in part]) {
                     out.append(ZxOff(f"sort {i} {value}", f"{name} is not sorted for {n}={value}", "", args))
                 }
             }
@@ -469,7 +480,11 @@ fn zx_rules(z: Zx) {
     for key, q in z.stored.items() {
         let w = key.split(" ")
         let i = int(w[0])
-        if q.same > 0 or q.other < 4 or q.lost < q.other - 1 or q.sample == none { continue }
+        # an action may use the value for something else: it stores no other field either
+        let only = z.m.routes[i].method == "POST" and z.m.routes[i].path.count("{") > 0 and not any([k != key and k.startswith(f"{i} {w[1]} ") and x.same > 0 for k, x in z.stored.items()])
+        if only or q.same > 0 or q.other < 4 or q.lost < q.other - 1 or q.sample == none {
+            continue
+        }
         let t = z.m.tables[int(w[1])]
         let f = w[2]
         let is = q.is
@@ -642,7 +657,7 @@ fn zx_static(z: Zx) {
     for msg, m in by.items() {
         if len(m) != 2 { continue }
         let xs = sorted(list(m.items()), key=x => len(x.1))
-        if len(xs[1].1) < 2 { continue }
+        if len(xs[1].1) < 2 or xs[1].0 == 401 or 404 in m and (400 in m or 409 in m) { continue }
         zx_say(z, f"static {msg}", f"{xs[0].1[0]} answers {xs[0].0} with {zx_quote(msg)}", [f"{xs[1].1[0]} and {len(xs[1].1) - 1} more answer {xs[1].0} with it"])
     }
     let kinds = [("404", ["no such", "not found", "does not exist", "unknown "]), ("401", ["log in", "login first", "not logged in", "missing token", "bad token"]), ("403", ["not your", "not yours", "not allowed", "only the ", "only admins"]), ("409", ["taken", "already"])]
@@ -659,7 +674,8 @@ fn zx_static(z: Zx) {
                 }
             }
         }
-        if good < 3 or len(bad) * 4 > good { continue }
+        let taken = status == "409" and good > 0 and len(bad) == 1 and bad[0].0 == 400 and (" taken" in bad[0].1 or "already exists" in bad[0].1)
+        if not taken and (good < 3 or len(bad) * 4 > good) { continue }
         for s, msg in bad {
             if status == "404" and s in [401, 403] { continue }
             let who = by[msg][s]
@@ -667,7 +683,7 @@ fn zx_static(z: Zx) {
         }
     }
     # 200 where the other routes that add answer 201
-    let adds = [r for r in z.m.routes if r.method == "POST" and len(r.adds) > 0 and "{" not in r.path and not r.every and not (r.adds == ["Session"])]
+    let adds = [r for r in z.m.routes if r.method == "POST" and len(r.adds) > 0 and "{" not in r.path and not r.every and not (r.adds == ["Session"]) and r.path.endswith("s")]
     let created = [r for r in adds if r.status == 201]
     let plain = [r for r in adds if r.status == 200 and len(r.answers) == 0 and not any([z.m.routes[g] == r for g in z.givers])]
     if len(created) >= 2 and len(plain) == 1 {

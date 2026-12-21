@@ -297,6 +297,12 @@ fn constant_columns(c: Checker, files: [Source]) -> [str] {
     }
     for r in c.prog.routes {
         w.block(r.body)
+        for p in r.params {
+            # body.apply(row) sets every field that may be sent
+            if p.t != none and prune(p.t!).k == KPartial {
+                set_names.update(set([f.name for f in prune(prune(p.t!).args[0]).sdecl!.fields]))
+            }
+        }
     }
     for e in c.prog.everys {
         w.block(e.body)

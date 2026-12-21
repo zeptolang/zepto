@@ -101,18 +101,10 @@ static inline void copy_bytes(u8 *d, const u8 *s, i64 n) {
     memcpy(d, s, (size_t)n);
 }
 
-// A slice of n bytes, more than one. A short one is a copy, its bytes behind its header in one ATOMIC block: a
-// collection marks it without reading it, and it does not keep the whole text alive.
-#define VIEW_COPY 16
+// A slice of n bytes. (A copy of the short ones, behind their headers, was not faster and took 12% more memory where a
+// program keeps many: the compiler's own names.)
 static inline Str *view_alloc(const u8 *p, i64 n) {
-    Str *s;
-    if (n <= VIEW_COPY) {
-        s = rt_alloc(sizeof(Str) + (u64)n, ATOMIC);
-        copy_bytes((u8 *)(s + 1), p, n);
-        p = (const u8 *)(s + 1);
-    } else {
-        s = rt_alloc(sizeof(Str), SCAN);
-    }
+    Str *s = rt_alloc(sizeof(Str), SCAN);
     s->len = n;
     s->p = p;
     return s;

@@ -5,11 +5,14 @@
            after 0.5 s and 3 s without requests, and while small requests go on
   soak     20,000 small requests, then 300 uploads of 2.5 MB, on 8 connections
 
-    python3 tests/verify-web/mem.py SERVICE... [--conns 500]"""
-import os, re, resource, shutil, signal, socket, subprocess, sys, tempfile, time
+    python3 tests/verify-web/mem.py SERVICE... [--conns 500] [--only idle|promise|stacks|soak]
+
+MEM FAILED at the end if the idle connections hold more than 40 MB and 20 KB each."""
+import ctypes, os, re, resource, shutil, signal, socket, subprocess, sys, tempfile, time
 
 def rss(p):
-    if sys.platform == "darwin": return int(subprocess.run(["ps", "-o", "rss=", "-p", str(p.pid)], capture_output=True, text=True).stdout) / 1024
+    if sys.platform == "darwin":  # the footprint: resident and compressed, as the Activity Monitor shows it
+        b = (ctypes.c_uint64 * 64)(); ctypes.CDLL("/usr/lib/libproc.dylib").proc_pid_rusage(p.pid, 2, ctypes.byref(b)); return b[9] / 2 ** 20
     return int(re.search(r"VmRSS:\s+(\d+)", open("/proc/%d/status" % p.pid).read()).group(1)) / 1024
 
 class Svc:
@@ -50,6 +53,7 @@ def idle(exe, n):
             c = s.conn()
             for _ in range(3000): c.sendall(GET); answer(c)
             r2, top = rss(s.p), 0
+            if r1 > 40 + n * 0.02: bad.append("%d idle connections hold %.0f MB" % (n, r1))
             for i in range(200):
                 c.sendall(b"PUT" + post(b"/sha", 1500000)[4:]); answer(c)
                 if i % 5 == 0: top = max(top, rss(s.p))
@@ -90,9 +94,10 @@ def soak(exe):
         for i in range(300): c = cs[i % 8]; c.sendall(up); answer(c); top = max(top, rss(s.p)) if i % 10 == 0 else top
         print("  soak: after 20,000 GETs %6.1f MB, during 300 uploads of 2.5 MB at most %6.1f MB, after %6.1f MB" % (r1, top, rss(s.p)), flush=True)
 
-a = sys.argv[1:]; n = 500; only = ""
+bad = []; a = sys.argv[1:]; n = 500; only = ""
 if "--only" in a: i = a.index("--only"); only = a[i + 1]; del a[i:i + 2]
 if "--conns" in a: i = a.index("--conns"); n = int(a[i + 1]); del a[i:i + 2]
 soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE); resource.setrlimit(resource.RLIMIT_NOFILE, (min(hard, 8192), hard))
 for exe in a:
     print(os.path.basename(exe)); [f() for k, f in (('idle', lambda: idle(exe, n)), ('promise', lambda: promise(exe, n)), ('stacks', lambda: stacks(exe, 40000)), ('soak', lambda: soak(exe))) if only in k]
+print("MEM FAILED: " + "; ".join(bad) if bad else "MEM OK"); sys.exit(bool(bad))

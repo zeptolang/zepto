@@ -3,7 +3,7 @@ answers compared byte for byte (Date aside): requests cut at every byte, pipelin
 places, bodies and heads around 4 KB, 64 KB, 256 KB and max_body with Content-Length and chunked, Expect,
 HTTP/1.0 keep-alive, HEAD, malformed heads, routes that wait while more requests come, clients that vanish.
 
-    python3 tests/verify-web/webab.py BEFORE AFTER [--seed N] [--n N] [--only NAME] [--rt RT_OF_AFTER.elf (Linux)]
+    python3 tests/verify-web/webab.py BEFORE AFTER [--seed N] [--n N] [--only NAME] [--rt0 RT_BEFORE.elf --rt RT_AFTER.elf (Linux)]
 
 Ends with WEBAB OK or WEBAB FAILED."""
 import asyncio, hashlib, os, random, re, resource, shutil, signal, socket, subprocess, sys, tempfile, time, zlib
@@ -204,14 +204,14 @@ def cases(r, n, only):
             raw = r.choice([H(b"POST", b"/fetch", b"f" * r.choice([5, 90000])), H(b"PUT", b"/sha", b"s" * r.choice([5, 200000, 500000]), chunk=r.choice([0, 7000])), H(b"GET", b"/ev?n=20"), H(b"POST", b"/echo", b"e" * 300000), H(b"GET", b"/head/100000") * 9])
             i = r.choice([len(raw), r.randrange(1, len(raw))]); yield "gone", [raw[:i]], [], r.choice(["rst", "fin"]), []
 
-def inside(pid, blob):
+def inside(pid, blob, show):
     """Linux: the runtime's own books when nothing runs: no arena held, none current, no coroutine left."""
     at = {l.split()[2]: int(l.split()[0], 16) + 0x400000 for l in subprocess.run(["nm", blob], capture_output=True, text=True).stdout.splitlines() if len(l.split()) == 3}
     with open("/proc/%d/mem" % pid, "rb") as f:
         def rd(n, k): f.seek(at[n]); return f.read(k)
         num = lambda n: int.from_bytes(rd(n, 8), "little", signed=True)
         held, cur, on, coros, conns, pool = sum(rd("ar_held", 64)), num("rt_arena_cur"), rd("rt_arena_on", 1)[0], num("ncoros"), num("nconns"), num("pool_n")
-    print("inside: arenas held %d, current %d, on %d, coroutines %d, connections %d, stacks in the pool %d" % (held, cur, on, coros, conns, pool))
+    if show: print("inside: arenas held %d, current %d, on %d, coroutines %d, connections %d, stacks in the pool %d" % (held, cur, on, coros, conns, pool))
     return (held, cur, on, coros) != (0, -1, 0, 0) or conns > 1
 
 async def main():
@@ -248,7 +248,11 @@ async def main():
     if b"200 OK" not in ends[1]: bad += 1
     print("answers", " ".join("%s:%d" % (k.decode(), v) for k, v in sorted(seen.items())))
     print("cases", count, "not compared (reset)", skipped[0], "different", bad, "rss KB", [s.rss() for s in sv])
-    if "--rt" in opt: bad += inside(sv[1].p.pid, opt["--rt"])
+    for k, o in enumerate(("--rt0", "--rt")):
+        if o in opt:
+            until = time.time() + 5  # a connection that lingers is closed after 0.5 s
+            while inside(sv[k].p.pid, opt[o], False) and time.time() < until: await asyncio.sleep(0.2)
+            bad += inside(sv[k].p.pid, opt[o], True)
     st = [s.stop() for s in sv]
     errs = [sorted(re.sub(rb"0x[0-9a-f]+", b"", e).split(b"\n")) for _, e in st]
     print("exit", [c for c, _ in st], "stderr lines", [len(e) for e in errs], "same kinds" if set(errs[0]) == set(errs[1]) else "KINDS DIFFER %r" % list(set(errs[0]) ^ set(errs[1]))[:6])

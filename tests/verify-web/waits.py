@@ -1,7 +1,7 @@
 """When a connection is closed, and what it still answers, on two builds of tests/verify-web/svc.zepto (as for
 webab.py): idle, with a part of a request, after and during routes that wait, behind rows that go to the disk.
 
-    python3 tests/verify-web/waits.py BEFORE AFTER [--short]      135 s, or 20 s without the idle limits
+    python3 tests/verify-web/waits.py BEFORE AFTER [--short]      135 s, or 25 s without the idle limits
 
 Every case runs at the same time on both; the answers must be the same and the times within 2.5 s. WAITS OK at the end."""
 import http.server, os, re, signal, socket, subprocess, sys, tempfile, threading, time, shutil
@@ -55,7 +55,7 @@ def run(port, steps, out):
             try: s.sendall(x)
             except OSError: got += b"(send failed)"; ok = False
         else: ok = read(time.time() + x)
-    if ok and read(t + 134): got += b"(open)"
+    if ok and read(t + (20 if "--short" in sys.argv else 134)): got += b"(open)"
     out += [time.time() - t, re.sub(rb"\r\nDate: [^\r]*", b"", got)]
 
 def main():

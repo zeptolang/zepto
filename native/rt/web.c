@@ -2288,8 +2288,20 @@ static bool bad_lines(Conn *c, const u8 *p, i64 n, i64 i) {
     return false;
 }
 
+// The largest input buffer that a connection has emptied, for the next one that reads a body: a connection that
+// waits for a request keeps no more than IN_KEEP, or a thousand idle ones would hold 256 MB.
+static Buf in_spare;
+enum { IN_KEEP = 4096 };
+
 static void in_reserve(Conn *c, i64 need) {
     if (need <= c->in.cap) return;
+    if (in_spare.cap >= need) {
+        Buf b = in_spare;
+        in_spare = (Buf){0};
+        if (c->in.n) memcpy(b.p, c->in.p, (size_t)c->in.n);
+        b.n = c->in.n, c->in = b;
+        return;
+    }
     i64 cap = (need + 16383) & ~(i64)16383;
     if (cap < 64) cap = 64;
     u8 *q = rt_alloc((u64)cap, ATOMIC);
@@ -2831,6 +2843,10 @@ static void work(Conn *c) {
         if (c->in.cap <= (256 << 10)) {
             if (rest) memmove(c->in.p, c->in.p + c->at, (size_t)rest);
             c->in.n = rest, c->at = 0;
+            if (!rest && c->in.cap > IN_KEEP) {
+                if (c->in.cap > in_spare.cap) in_spare = c->in;
+                c->in = (Buf){0};
+            }
         } else {
             Buf nb = {0};
             if (rest) buf_add(&nb, c->in.p + c->at, rest);
@@ -3174,7 +3190,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
     if (rt_in_test) failc("serve() does not run in a test: reach the routes with call(method, path)");
     conns = 0, nconns = capconns = 0;
     coro_all = 0, coro_cur = 0, ncoros = 0;
-    stack_give_n = 0;
+    stack_give_n = 0, in_spare = (Buf){0};
     everys_st = 0, neverys = 0;
     shutting = false, stop_expired = false, last_synced = 0;
     listen_fd = -1, poll_fd = -1, sig_fd = -1;

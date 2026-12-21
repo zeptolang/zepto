@@ -3,6 +3,8 @@
 A thread is a list of steps; `x` below is a dict of its own variables, F a function of it.
   ('store', LOC, F)     release store           ('load', VAR, LOC)    acquire load
   ('fence',)            sequentially consistent fence
+  ('swap', VAR, LOC, F) x[VAR] = the last value, and stores F(x) at once behind it (an atomic addition or exchange; only for places that
+                        nothing else stores to)
   ('write', LOC, F)     plain memory            ('read', VAR, LOC)    plain memory: a data race is an error
   ('do', F)             changes x               ('sys', F)            F(x, world): a system call; the world is one for all
   ('send', CH)          a byte                  ('recv', CH)          waits for bytes and takes them; x['eof'] if the other side has died.
@@ -80,7 +82,8 @@ class Model:
 
     def forget(self, s):
         mem, threads, fence, world, chans = s
-        low = list(map(min, *[v for _, _, v in threads], fence)) if len(threads) > 0 else list(fence)
+        live = [v for (pc, _, v), code in zip(threads, self.code) if pc >= 0 and code[pc][0] != 'end']  # who has ended reads nothing more
+        low = list(map(min, *live, fence)) if live else list(fence)
         if not any(low): return s
         cut = lambda w: tuple(max(a - b, 0) for a, b in zip(w, low))
         return (tuple(tuple((v, cut(w)) for v, w in l[k:]) for l, k in zip(mem, low)), tuple((a, b, cut(c)) for a, b, c in threads), cut(fence), world, tuple((a, cut(v)) for a, v in chans))
@@ -116,11 +119,18 @@ class Model:
         elif k == 'store':
             p = place(op[1]); v = op[2](x)
             for i in range(view[p] + 1, len(mem[p]) + 1): yield self.put(s, t, p, i, v, x, f'= {v}' + ('' if i == len(mem[p]) else ' (ordered before others)'), op)
+        elif k == 'swap':
+            p = place(op[2]); v, known = mem[p][-1]; y = {**x, op[1]: v}; nv = tuple(map(max, view, known)); nv = nv[:p] + (len(mem[p]) - 1,) + nv[p + 1:]
+            s2 = (mem, threads[:t] + ((pc, vs, nv),) + threads[t + 1:], fence, world, chans)
+            yield self.put(s2, t, p, len(mem[p]), op[3](y), y, f'= {v} -> {op[3](y)}', op)
         elif k == 'read':
             p = place(op[2])
             if view[p] != len(mem[p]) - 1: raise Bad(f'data race: {self.names[t]} reads {self.places[p]} and does not know the last write')
             q = self.no[('seen', self.places[p], t)]
-            yield self.put(s, t, q, len(mem[q]), 1, {**x, op[1]: mem[p][-1][0]}, f'= {mem[p][-1][0]}', op, squash=True)
+            i = len(mem[q]) - 1  # an earlier read of this thread that nobody else has heard of: this one takes its place
+            if i > 0 and view[q] == i and not any(w[q] == i for w in (fence, *(v for u, (_, _, v) in enumerate(threads) if u != t), *(v for _, v in chans), *(w for l in mem for _, w in l if l is not mem[q]))):
+                yield out(x={**x, op[1]: mem[p][-1][0]}, mem=mem[:q] + (mem[q][:i] + ((1, view),),) + mem[q + 1:], note=f'= {mem[p][-1][0]}')
+            else: yield self.put(s, t, q, len(mem[q]), 1, {**x, op[1]: mem[p][-1][0]}, f'= {mem[p][-1][0]}', op)
         elif k == 'write':
             p = place(op[1]); v = op[2](x)
             if view[p] != len(mem[p]) - 1: raise Bad(f'data race: {self.names[t]} writes {self.places[p]} and does not know the last write')
@@ -137,7 +147,7 @@ class Model:
                 yield out(x={**x, 'eof': True}, view=tuple(map(max, view, threads[other][2])))
         elif k != 'end': raise SystemExit(f'what is {op}?')
 
-    def put(self, s, t, p, i, v, x, note, op, squash=False):
+    def put(self, s, t, p, i, v, x, note, op):
         """Thread t stores v into place p as value number i; who knows later values has to count one more."""
         mem, threads, fence, world, chans = s; pc, vs, view = threads[t]
         last = i == len(mem[p])

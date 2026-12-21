@@ -199,8 +199,11 @@ WAITING = {"query", "urlencoded", "folded_header"}
 def memory(pid):
     """Megabytes that the process uses now. On a Mac with what the system has compressed (the "memory" of the Activity Monitor): what
     ps calls rss stays small there while a process fills the machine."""
-    if os.path.exists(f"/proc/{pid}/statm"):
-        return int(open(f"/proc/{pid}/statm").read().split()[1]) * os.sysconf("SC_PAGE_SIZE") / MB
+    if sys.platform != "darwin":
+        try:
+            return int(open(f"/proc/{pid}/statm").read().split()[1]) * os.sysconf("SC_PAGE_SIZE") / MB
+        except OSError:
+            return 0  # it has ended
     b = (ctypes.c_uint64 * 64)()
     return b[9] / MB if ctypes.CDLL("/usr/lib/libproc.dylib").proc_pid_rusage(pid, 2, ctypes.byref(b)) == 0 else 0
 

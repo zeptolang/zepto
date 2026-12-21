@@ -30,6 +30,17 @@ route GET "/fetch" (port: int) -> str {
     return f"{r.status} {len(r.body)}"
 }
 
+route GET "/late" (port: int) -> str {
+    let r = fetch(f"http://127.0.0.1:{port}/", timeout=20.0)
+    return "x" * 1000000
+}
+
+route POST "/note" (req: Request) -> str {
+    Note.add(text=req.text())
+    return "saved"
+}
+
+route GET "/size" (n: int) -> str { return "x" * n }
 route GET "/big" -> str { return "x" * 200000 }
 route GET "/huge" -> str { return "x" * 30000001 }
 

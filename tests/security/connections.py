@@ -3,7 +3,7 @@
 Every case is one misbehaving client on this machine. The service must refuse it, or carry it at little cost: LIMIT
 seconds of CPU time and MEMORY megabytes, and it must still answer another client. --slow adds what takes minutes.
 """
-import os, resource, socket, sys, threading, time
+import http.client, os, resource, socket, sys, threading, time
 from costs import ask, build, cpu, guard, request, memory
 from webtest import Server
 
@@ -12,8 +12,17 @@ HEAD = b"POST /raw HTTP/1.1\r\nHost: x\r\n"
 CHUNKED = HEAD + b"Transfer-Encoding: chunked\r\n\r\n"
 
 
-def connect(s):
-    k = socket.create_connection(("127.0.0.1", s.port), 30)
+class Client(socket.socket):
+    """a socket with room for attributes (see answers)"""
+
+
+def connect(s, small=False):
+    """small: the client's side takes few bytes that nobody reads"""
+    k = Client()
+    if small:
+        k.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+    k.settimeout(30)
+    k.connect(("127.0.0.1", s.port))
     k.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     return k
 
@@ -123,6 +132,119 @@ def pipelined_without_reading(s):
     return k, None
 
 
+def get(path, *headers):
+    """a request after which the connection stays open"""
+    return b"\r\n".join([b"GET %s HTTP/1.1" % path.encode(), b"Host: x", *headers, b"", b""])
+
+
+def answers(k, count, seconds):
+    """Reads until so many answers have come whole, nothing comes for so many seconds, or the end; returns how many came."""
+    k.settimeout(seconds)
+    f = k.makefile("rb")
+    f.close = lambda: None  # one reader for all answers: what it has read ahead belongs to the next
+    k.makefile = lambda *_: f
+    for n in range(count):
+        try:
+            r = http.client.HTTPResponse(k)
+            r.begin()
+            r.read()
+        except (OSError, http.client.HTTPException):
+            return n
+    return count
+
+
+def peer():
+    """A server on this machine for fetch that answers every request at once; returns its port."""
+    l = socket.create_server(("127.0.0.1", 0), backlog=100)
+
+    def one(c):
+        with c:
+            try:
+                while c.recv(65536):
+                    c.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi")
+            except OSError:
+                pass
+
+    def run():
+        while True:
+            threading.Thread(target=one, args=(l.accept()[0],), daemon=True).start()
+    threading.Thread(target=run, daemon=True).start()
+    return l.getsockname()[1]
+
+
+def unread_after_write(s):
+    """a change of the data, then 2,500 requests for 200 KB in one go: the answers wait for the data file, and nobody reads them"""
+    k = connect(s, True)
+    push(k, b"POST /note HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\n\r\nx" + get("/big") * 2500, 3)
+    time.sleep(1)
+    return k, None
+
+
+def unread_after_fetch(s):
+    """400 requests in one go to a route that waits in fetch and answers 1 MB, and nobody reads the answers"""
+    k = connect(s, True)
+    push(k, get(f"/late?port={peer()}") * 400, 3)
+    time.sleep(3)
+    return k, None
+
+
+def request_behind_big_answer(s):
+    """a request in the same packet as one for a big answer is answered too"""
+    bad = []
+    for n in (900_000, 1_100_000, 2_000_000, 5_000_000):
+        with connect(s) as k:
+            k.sendall(get(f"/size?n={n}") + get("/health") + get(f"/size?n={n}") + get("/health"))
+            if (got := answers(k, 4, 4)) != 4:
+                bad.append(f"{got} of 4 answers with {n} bytes")
+    return None, "; ".join(bad) or None
+
+
+SIZES = range(500_000, 5_500_000, 500_000)  # some of it stays in the service, whatever the system takes
+
+
+def half_closed_unread(s):
+    """clients that end their side and do not read: waiting for them costs nothing"""
+    ks = [connect(s, True) for _ in SIZES]
+    for k, n in zip(ks, SIZES):
+        k.sendall(get(f"/size?n={n}"))
+    time.sleep(0.5)
+    [k.shutdown(socket.SHUT_WR) for k in ks]
+    time.sleep(2)
+    used = cpu(s.proc.pid)
+    got = [answers(k, 1, 4) for k in ks]
+    [k.close() for k in ks]
+    return None, None if got == [1] * len(ks) else f"answers {got}", used
+
+
+def bytes_after_the_last_request(s):
+    """the same with bytes that come after a request with Connection: close"""
+    ks = [connect(s, True) for _ in SIZES]
+    for k, n in zip(ks, SIZES):
+        k.sendall(get(f"/size?n={n}", b"Connection: close"))
+    time.sleep(0.5)
+    for k in ks:
+        push(k, b"garbage" * 100, 1)
+    time.sleep(2)
+    used = cpu(s.proc.pid)
+    [k.close() for k in ks]
+    return None, None, used
+
+
+def body_behind_unread_answer(s):
+    """an answer is not read yet, and a body over the limit begins: no spinning, and the answer comes whole before the body ends"""
+    ks = [connect(s, True) for _ in SIZES]
+    for k, n in zip(ks, SIZES):
+        k.sendall(get(f"/size?n={n}"))
+    time.sleep(0.3)
+    for k in ks:
+        push(k, HEAD + b"Content-Length: 50000000\r\n\r\n" + b"a" * 1_500_000, 1)
+    time.sleep(1)
+    used = cpu(s.proc.pid)
+    got = [answers(k, 1, 2) for k in ks]
+    [k.close() for k in ks]
+    return None, None if got == [1] * len(ks) else f"answers {got}", used
+
+
 def more_than_files(s):
     """more connections than the service may have files (limited to 64 here): it waits without burning time"""
     ks = []
@@ -142,36 +264,54 @@ def soft_limit_of_files(s):
     """300 connections although the soft limit is 64: a service takes the hard limit, as programs of 0.2.6 do"""
     ks = [connect(s) for _ in range(300)]
     bad = 0
-    for k in ks:
+    for k in reversed(ks):  # all stay open: a client that leaves would make room for another
         push(k, request("GET", "/health"))
-    for k in ks:
         bad += answer(k, 2) != "200"
-        k.close()
         if bad > 3:
             break
+    [k.close() for k in ks]
     return None, None if bad == 0 else "some clients got no answer"
 
 
 def slow_download(s):
-    """a client that needs 150 s for one answer gets all of it"""
-    k = connect(s)
-    k.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
-    k.sendall(request("GET", "/huge"))
-    got, t = 0, time.time()
-    k.settimeout(20)
-    try:
-        while b := k.recv(1 << 17):
-            got += len(b)
-            if time.time() - t < 150:
-                time.sleep(150 / (30_000_000 / (1 << 17)))
-    except OSError:
-        pass
-    print(f"     {got} bytes in {time.time() - t:.0f} s")
-    return None, None if got > 30_000_000 else "the answer was cut"
+    """a client that needs 150 s for one answer gets all of it, and an answer to its next request, sent after the first
+    answer or 50 s before its end. (0.2.6 cuts an answer after 60 s.)"""
+    bad = []
+
+    def one(early):
+        k = connect(s, True)
+        k.sendall(get("/huge"))
+        t, sent, size, tail = time.time(), False, 0, b""
+        k.settimeout(20)
+        try:
+            while size < 30_000_001 and (b := k.recv(1 << 17)):
+                size, tail = size + len(b), (tail + b)[-300:]
+                spent = time.time() - t
+                if early and spent > 100 and not sent:
+                    sent = True
+                    k.sendall(get("/health"))
+                if spent < 150:
+                    time.sleep(150 / (30_000_000 / (1 << 17)))
+            if not sent:
+                time.sleep(3)
+                k.sendall(get("/health"))
+            while not tail.endswith(b"\r\n\r\nok") and (b := k.recv(4096)):
+                tail = (tail + b)[-300:]
+        except OSError as e:
+            bad.append(repr(e))
+        print(f"     {size} bytes in {time.time() - t:.0f} s, next request sent {'early' if early else 'after'}: {'answered' if tail.endswith(b'ok') else 'no answer'}")
+        if size < 30_000_001 or not tail.endswith(b"ok"):
+            bad.append("the answer was cut" if size < 30_000_001 else "no answer to the next request")
+        k.close()
+    ts = [threading.Thread(target=one, args=(early,)) for early in (False, True)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    return None, "; ".join(bad) or None
 
 
 CASES = [tiny_after_long_line, tiny_chunked_after_long_head, one_byte_chunks, chunk_extensions, trailers, bare_lf_in_chunks, many_header_lines,
-         pipelined_without_reading, more_than_files, soft_limit_of_files]
+         pipelined_without_reading, unread_after_write, unread_after_fetch, request_behind_big_answer, half_closed_unread,
+         bytes_after_the_last_request, body_behind_unread_answer, more_than_files, soft_limit_of_files]
 
 
 def files(soft, hard):
@@ -203,7 +343,7 @@ def main():
             stop.set()
             w.join()
             wrong = [f"answered {said}, not {want}"] if k and want and said != want else [want] if want and not k else []
-            most = MEMORY + 60 * (case is slow_download)  # the answer itself has 30 MB
+            most = MEMORY + 160 * (case is slow_download)  # two answers of 30 MB
             wrong += [f"{used:.2f} s of CPU"] * (used > LIMIT) + [f"{peak[0]:.0f} MB"] * (peak[0] > most) + ["no answer to others"] * (not health)
             bad += bool(wrong)
             print(f"{'FAIL' if wrong else 'ok  '} {case.__name__:30} {said:4} cpu {used:6.2f} s  mem {peak[0]:7.1f} MB  {'; '.join(wrong)}", flush=True)

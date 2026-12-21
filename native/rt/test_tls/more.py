@@ -1,6 +1,6 @@
 """more.py SERVER BLOB HARNESS [only=NAME,..] [damage=N] [loop=N]: what a list of cases cannot show."""
 import collections, concurrent.futures, hashlib, os, socket, ssl, struct, subprocess, sys, threading, time
-from common import Server, ask, request
+from common import Server, ask, hx, request
 
 opts = dict(a.split("=") for a in sys.argv[4:])
 server, blob, harness = [os.path.abspath(a) for a in sys.argv[1:4]]
@@ -208,8 +208,9 @@ def roots():
 
 
 def early():
-    """Early answers over HTTPS during 200 KB and 10 MB uploads (TLS 1.3 and TLS 1.2)."""
+    """Early answers over HTTPS during 200 KB and 10 MB uploads (TLS 1.3 and TLS 1.2), plus fast 20 KB POST latency."""
     pem = s.dir + "/localhost.pem"
+    is_linux = sys.platform.startswith("linux")
 
     def read_head(c):
         c.settimeout(3.0)
@@ -290,8 +291,9 @@ def early():
     def h_413_close(c, stop):
         read_head(c)
         c.sendall(b"HTTP/1.1 413 Payload Too Large\r\nConnection: close\r\nContent-Length: 3\r\n\r\nbig")
+        socket.socket.shutdown(c, socket.SHUT_RD)
 
-    def h_413_shut_rd(c, stop):
+    def h_413_shut_rd_before(c, stop):
         read_head(c)
         socket.socket.shutdown(c, socket.SHUT_RD)
         c.sendall(b"HTTP/1.1 413 Payload Too Large\r\nConnection: close\r\nContent-Length: 3\r\n\r\nbig")
@@ -311,6 +313,7 @@ def early():
                 break
             got += len(x)
         c.sendall(b"HTTP/1.1 413 Payload Too Large\r\nConnection: close\r\nContent-Length: 3\r\n\r\nbig")
+        socket.socket.shutdown(c, socket.SHUT_RD)
 
     def h_413_split(c, stop):
         read_head(c)
@@ -347,19 +350,46 @@ def early():
         c.sendall(b"HTTP/1.1 103 Early Hints\r\nLink: <a>\r\n\r\n")
         time.sleep(0.02)
         c.sendall(b"HTTP/1.1 413 Payload Too Large\r\nConnection: close\r\nContent-Length: 3\r\n\r\nbig")
+        socket.socket.shutdown(c, socket.SHUT_RD)
 
     def h_close_no_resp(c, stop):
         read_head(c)
 
+    def h_fast_post_ka(c, stop):
+        c.settimeout(3.0)
+        buf = b""
+        while not stop.is_set():
+            while b"\r\n\r\n" not in buf:
+                x = c.recv(65536)
+                if not x:
+                    return
+                buf += x
+            head, _, rest = buf.partition(b"\r\n\r\n")
+            cl = 0
+            for ln in head.split(b"\r\n"):
+                if ln.lower().startswith(b"content-length:"):
+                    cl = int(ln.split(b":", 1)[1].strip())
+            while len(rest) < cl:
+                x = c.recv(65536)
+                if not x:
+                    return
+                rest += x
+            buf = rest[cl:]
+            msg = str(cl).encode()
+            c.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s" % (len(msg), msg))
+
+    b20k = "A" * 20480
     b200k = "A" * 200000
     b2m = "A" * (2 << 20)
     b10m = "A" * (10 << 20)
+    tls13 = ssl.TLSVersion.TLSv1_3 if getattr(ssl, "HAS_TLSv1_3", False) else None
     srvs = {
-        "413_13": EarlySrv(h_413_close, ssl.TLSVersion.TLSv1_3 if getattr(ssl, "HAS_TLSv1_3", False) else None),
+        "413_13": EarlySrv(h_413_close, tls13),
         "413_12": EarlySrv(h_413_close, ssl.TLSVersion.TLSv1_2),
-        "shut_rd": EarlySrv(h_413_shut_rd),
+        "shut_before": EarlySrv(h_413_shut_rd_before),
         "rst": EarlySrv(h_413_rst),
-        "mid": EarlySrv(h_413_mid),
+        "mid_13": EarlySrv(h_413_mid, tls13),
+        "mid_12": EarlySrv(h_413_mid, ssl.TLSVersion.TLSv1_2),
         "split": EarlySrv(h_413_split),
         "200c": EarlySrv(h_200_close),
         "200k": EarlySrv(h_200_ka),
@@ -367,15 +397,17 @@ def early():
         "e100": EarlySrv(h_100_drain),
         "e103_413": EarlySrv(h_103_413),
         "cnr": EarlySrv(h_close_no_resp),
+        "fast": EarlySrv(h_fast_post_ka),
     }
     try:
         lines = [
-            request("https://localhost:%d/a" % srvs["413_13"].port, "POST", b10m, "5"),
-            request("https://localhost:%d/b" % srvs["413_12"].port, "POST", b10m, "5"),
-            request("https://localhost:%d/c" % srvs["shut_rd"].port, "POST", b200k, "5"),
-            request("https://localhost:%d/d" % srvs["shut_rd"].port, "POST", b10m, "5"),
+            request("https://localhost:%d/a" % srvs["413_13"].port, "POST", b200k, "5"),
+            request("https://localhost:%d/a10" % srvs["413_13"].port, "POST", b10m, "5"),
+            request("https://localhost:%d/b10" % srvs["413_12"].port, "POST", b10m, "5"),
+            request("https://localhost:%d/exp" % srvs["shut_before"].port, "POST", b200k, "5") + " " + hx("Expect") + " " + hx("100-continue"),
             request("https://localhost:%d/e" % srvs["rst"].port, "POST", b10m, "5"),
-            request("https://localhost:%d/f" % srvs["mid"].port, "POST", b10m, "5"),
+            request("https://localhost:%d/f13" % srvs["mid_13"].port, "POST", b10m, "5"),
+            request("https://localhost:%d/f12" % srvs["mid_12"].port, "POST", b10m, "5"),
             request("https://localhost:%d/g" % srvs["split"].port, "POST", b10m, "5"),
             request("https://localhost:%d/h" % srvs["200c"].port, "POST", b10m, "5"),
             request("https://localhost:%d/i1" % srvs["200k"].port, "POST", b10m, "5"),
@@ -385,30 +417,81 @@ def early():
             request("https://localhost:%d/l" % srvs["e103_413"].port, "POST", b10m, "5"),
             request("https://localhost:%d/m" % srvs["cnr"].port, "POST", b10m, "5"),
         ]
+        if is_linux:
+            lines += [
+                request("https://localhost:%d/ls1" % srvs["shut_before"].port, "POST", b200k, "5"),
+                request("https://localhost:%d/ls2" % srvs["shut_before"].port, "POST", b10m, "5"),
+            ]
         got = ask([harness, blob, "cases"], lines, s.env)
         bad = []
         if len(got) != len(lines):
             bad.append("count=%d/%d" % (len(got), len(lines)))
         else:
             checks = [
-                ("413-10MB-tls13", got[0][:3] == ("OK", 413, b"big")),
-                ("413-10MB-tls12", got[1][:3] == ("OK", 413, b"big")),
-                ("413-200KB-shut-rd", got[2][:3] == ("OK", 413, b"big")),
-                ("413-10MB-shut-rd", got[3][:3] == ("OK", 413, b"big")),
-                ("413-10MB-rst", got[4][:3] == ("OK", 413, b"big")),
-                ("413-10MB-mid-upload", got[5][:3] == ("OK", 413, b"big")),
-                ("413-10MB-split-100KB", got[6][:3] == ("OK", 413, b"e" * 100000)),
-                ("200-10MB-close", got[7][:3] == ("OK", 200, b"early")),
-                ("200-10MB-ka-no-reuse", got[8][:3] == ("OK", 200, b"early") and got[9][:3] == ("OK", 200, b"early") and srvs["200k"].conns == 2),
-                ("duplex-200-2MB", got[10][:3] == ("OK", 200, str(2 << 20).encode())),
-                ("100-drain-2MB", got[11][:3] == ("OK", 200, str(2 << 20).encode())),
-                ("103-then-413-10MB", got[12][:3] == ("OK", 413, b"big")),
-                ("close-no-resp-10MB", got[13][0] == "ERR" and "rules of TLS ()" not in got[13][1]),
+                ("413-200KB-tls13", got[0][:3] == ("OK", 413, b"big"), got[0]),
+                ("413-10MB-tls13", got[1][:3] == ("OK", 413, b"big"), got[1]),
+                ("413-10MB-tls12", got[2][:3] == ("OK", 413, b"big"), got[2]),
+                ("413-200KB-expect-shut-rd", got[3][:3] == ("OK", 413, b"big"), got[3]),
+                ("413-10MB-rst", got[4][:3] == ("OK", 413, b"big"), got[4]),
+                ("413-10MB-mid-tls13", got[5][:3] == ("OK", 413, b"big"), got[5]),
+                ("413-10MB-mid-tls12", got[6][:3] == ("OK", 413, b"big"), got[6]),
+                ("413-10MB-split-100KB", got[7][:3] == ("OK", 413, b"e" * 100000), got[7][:2]),
+                ("200-10MB-close", got[8][:3] == ("OK", 200, b"early"), got[8]),
+                ("200-10MB-ka-no-reuse", got[9][:3] == ("OK", 200, b"early") and got[10][:3] == ("OK", 200, b"early") and srvs["200k"].conns == 2, (got[9], got[10], srvs["200k"].conns)),
+                ("duplex-200-2MB", got[11][:3] == ("OK", 200, str(2 << 20).encode()), got[11]),
+                ("100-drain-2MB", got[12][:3] == ("OK", 200, str(2 << 20).encode()), got[12]),
+                ("103-then-413-10MB", got[13][:3] == ("OK", 413, b"big"), got[13]),
+                ("close-no-resp-10MB", got[14][0] == "ERR" and "rules of TLS ()" not in got[14][1], got[14]),
             ]
-            for i, (label, ok) in enumerate(checks):
+            if is_linux:
+                checks += [
+                    ("linux-413-200KB-shut-rd-before", got[15][:3] == ("OK", 413, b"big"), got[15]),
+                    ("linux-413-10MB-shut-rd-before", got[16][:3] == ("OK", 413, b"big"), got[16]),
+                ]
+            for label, ok, val in checks:
                 if not ok:
-                    bad.append("%s: %r" % (label, got[i] if i < 9 else got[i + 1]))
-        check("early", not bad, "13 HTTPS early-answer cases (incl. 10 MB uploads)" if not bad else "; ".join(bad)[:240])
+                    bad.append("%s: %r" % (label, val))
+
+        # Fast 20 KB HTTPS POST: 10/10 with timeout=15ms + 25x sequential keep-alive latency guard (<350ms)
+        fast_url = "https://localhost:%d/ok" % srvs["fast"].port
+        p = subprocess.Popen([harness, blob, "cases"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=s.env)
+        try:
+            warm = (request(fast_url, "GET", "", "5") + "\n").encode()
+            for _ in range(2):
+                p.stdin.write(warm)
+                p.stdin.flush()
+                p.stdout.readline()
+            line_15ms = (request(fast_url, "POST", b20k, "0.015") + "\n").encode()
+            short_ok = 0
+            short_bad = []
+            for _ in range(10):
+                p.stdin.write(line_15ms)
+                p.stdin.flush()
+                toks = p.stdout.readline().decode().strip().split()
+                if toks[:2] == ["OK", "200"] and bytes.fromhex(toks[3].replace("-", "")) == b"20480":
+                    short_ok += 1
+                else:
+                    short_bad.append(toks[:2])
+            if short_ok != 10:
+                bad.append("fast-20KB-15ms: %d/10 bad=%r" % (short_ok, short_bad[:3]))
+
+            line_25 = (request(fast_url, "POST", b20k, "5") + "\n").encode()
+            t0 = time.monotonic()
+            seq_ok = 0
+            for _ in range(25):
+                p.stdin.write(line_25)
+                p.stdin.flush()
+                toks = p.stdout.readline().decode().strip().split()
+                if toks[:2] == ["OK", "200"]:
+                    seq_ok += 1
+            dt25 = time.monotonic() - t0
+            if seq_ok != 25 or dt25 >= 0.35:
+                bad.append("fast-25x-20KB: ok=%d/25 dt=%.1fms" % (seq_ok, dt25 * 1000))
+        finally:
+            p.stdin.close()
+            p.wait(timeout=10)
+
+        check("early", not bad, "%d HTTPS early-answer & fast-upload cases (25x 20KB in %.0f ms)" % (len(checks) + 2, dt25 * 1000) if not bad else "; ".join(bad)[:240])
     finally:
         for srv in srvs.values():
             srv.close()

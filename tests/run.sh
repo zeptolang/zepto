@@ -13,9 +13,15 @@ same() { cmp -s "$tmp/got" "$1" || { echo "FAIL $1"; diff "$tmp/got" "$1" | head
 last=$(date +%s)
 mark() { now=$(date +%s); echo "  $((now - last)) s  $1"; last=$now; }
 
+# What the compiler written in Zepto does right and the older one in Go does not: that one gets no more fixes, so it skips these.
+newer=" int_times.zepto join_method.zepto lower_in.zepto password_none.zepto errors/early.zepto errors/early.json errors/rows_temp.zepto "
+[ "$("$zepto" version 2> /dev/null)" = "Zepto 0.2.6" ] || newer=
+skip() { case "$newer" in *" $1 "*) echo "  skipped, only for the compiler in Zepto: $1" ;; *) return 1 ;; esac; }
+
 if [ "$part" != web ]; then
 
 for f in *.zepto; do
+    skip "$f" && continue
     in=/dev/null; [ -f "${f%.zepto}.in" ] && in=${f%.zepto}.in
     "$zepto" run "$f" > "$tmp/got" 2>&1 < "$in"
     cmp -s "$tmp/got" "${f%.zepto}.out" || { echo "FAIL $f"; diff "$tmp/got" "${f%.zepto}.out" | head -10; bad=1; }
@@ -36,8 +42,8 @@ cp -R files/shop "$tmp/two words" && "$zepto" check "$tmp/two words/users.zepto"
 "$zepto" fmt --check files/shop files/web > "$tmp/got" 2>&1 || { echo "FAIL fmt of a folder"; cat "$tmp/got"; bad=1; }
 "$zepto" build files/web -o "$tmp/fweb" && python3 files/test_web.py "$tmp/fweb" > "$tmp/web" || { echo "FAIL files/web"; cat "$tmp/web"; bad=1; }
 # programs that must be refused, each with exactly this message
-for f in errors/*.zepto; do "$zepto" check "$f" > "$tmp/got" 2>&1; same "${f%.zepto}.out"; done
-for f in errors/*.json; do "$zepto" check --json "${f%.json}.zepto" > "$tmp/got"; echo "exit $?" >> "$tmp/got"; same "$f"; done
+for f in errors/*.zepto; do skip "$f" && continue; "$zepto" check "$f" > "$tmp/got" 2>&1; same "${f%.zepto}.out"; done
+for f in errors/*.json; do skip "$f" && continue; "$zepto" check --json "${f%.json}.zepto" > "$tmp/got"; echo "exit $?" >> "$tmp/got"; same "$f"; done
 "$zepto" check files/errors/twice --json > "$tmp/got"; same files/errors/twice.json
 "$zepto" check --json example.zepto > "$tmp/got"; echo "exit $?" >> "$tmp/got"; same errors/none.json.out
 # tests in the language: testing/shop has tests that pass and tests that fail in every way, testing/slow one that never ends

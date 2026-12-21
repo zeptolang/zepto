@@ -1,0 +1,992 @@
+# Code generation for x86-64, the same for Linux and macOS, from the IR that arm64.zepto also reads: BIG-selfx86.md
+# has the rules. rax, r11 and xmm13-xmm15 are scratch for single instructions. A value lives in a register or in the
+# frame (home, as regalloc.zepto writes it); [rbp - 8] and down are the saved registers, then the slots of values, then
+# the words of the function ("frame"), and at rsp the arguments of calls that go on the stack.
+
+let x86_saved = [15, 14, 13, 12, 3]  # survive a call, the last is given out first
+let x86_scratch = [7, 6, 2, 1, 8, 9, 10]  # first those that carry no arguments
+let x86_scratch_float = [12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0]
+let x86_args = [7, 6, 2, 1, 8, 9]
+let x86_cc = [CC_E, CC_NE, CC_L, CC_LE, CC_G, CC_GE, CC_B, CC_AE]  # eq ne lt le gt ge ult uge
+
+let REL_PC32 = 4  # four bytes: the distance from the end of these bytes; after the kinds of arm64.zepto
+
+struct X86Bound {
+    label: int
+    a: int  # the index and the length, as registers of the IR; b < 0 means the constant imm
+    b: int
+    imm: int
+    line: int
+    file: int
+}
+
+struct X86Code {
+    w: [int] = []  # the bytes without the jumps between blocks
+    cls: [int] = []
+    home: [int] = []
+    ns: int = 0  # saved registers at the top of the frame
+    nslots: int = 0
+    frame_words: int = 0
+    saved: [int] = []
+    low8: {str} = set()  # functions of the runtime whose result is only in al
+    # The jumps: before which byte of w, on which condition (-1: always), to which label. Labels are the blocks, then
+    # the failures behind them; a label has its place in w and the number of jumps before it.
+    jump_at: [int] = []
+    jump_cc: [int] = []
+    jump_to: [int] = []
+    label_at: [int] = []
+    label_jumps: [int] = []
+    rels: [Rel] = []
+    rel_jumps: [int] = []
+    lines: [LineAt] = []
+    line_jumps: [int] = []
+    ovf: {(int, int): int} = {}  # the label of the call of overflow for a place in the program
+    bounds: [X86Bound] = []
+    # What was stored last: the register kept still has the value of the slot kept_home while no byte follows.
+    kept: int = 0
+    kept_home: int = 0
+    kept_at: int = -1
+}
+
+fn x86_label(c: X86Code) -> int {
+    c.label_at.append(-1)
+    c.label_jumps.append(0)
+    return len(c.label_at) - 1
+}
+
+fn x86_place(c: X86Code, label: int) {
+    c.label_at[label] = len(c.w)
+    c.label_jumps[label] = len(c.jump_at)
+    c.kept_at = -1  # others jump here
+}
+
+fn x86_jump(c: X86Code, cc: int, label: int) {
+    c.jump_at.append(len(c.w))
+    c.jump_cc.append(cc)
+    c.jump_to.append(label)
+}
+
+# x86_branch ends a block: to t if the flags say cc, else to e.
+fn x86_branch(c: X86Code, cc: int, t: int, e: int, next: int) {
+    if t == next {
+        x86_jump(c, cc ^ 1, e)
+        return
+    }
+    x86_jump(c, cc, t)
+    if e != next { x86_jump(c, -1, e) }
+}
+
+fn x86_where(c: X86Code, line: int, file: int) {
+    if line > 0 {
+        c.lines.append(LineAt(len(c.w), line, file))
+        c.line_jumps.append(len(c.jump_at))
+    }
+}
+
+# x86_sym writes an instruction whose memory operand is the symbol sym + add.
+fn x86_sym(c: X86Code, op: int, reg: int, sym: str, add: int) {
+    x86_rip(c.w, op, reg)
+    c.rels.append(Rel(len(c.w) - 4, REL_PC32, sym, add))
+    c.rel_jumps.append(len(c.jump_at))
+}
+
+fn x86_call_sym(c: X86Code, sym: str) {
+    c.w.extend([0xe8, 0, 0, 0, 0])
+    c.rels.append(Rel(len(c.w) - 4, REL_PC32, sym, 0))
+    c.rel_jumps.append(len(c.jump_at))
+}
+
+# --- where values live ---
+
+fn x86_slot(c: X86Code, h: int) -> int {
+    return -8 * (c.ns + ~h + 1)
+}
+
+fn x86_kept(c: X86Code, h: int) -> bool {
+    return c.kept_home == h and c.kept_at == len(c.w)
+}
+
+# x86_src writes `op reg, r`; r is read from the frame if it lives there.
+fn x86_src(c: X86Code, op: int, reg: int, r: int) {
+    let h = c.home[r]
+    if h >= 0 {
+        x86_rr(c.w, op, reg, h)
+    } elif x86_kept(c, h) {
+        x86_rr(c.w, op, reg, c.kept)
+    } else {
+        x86_rm(c.w, op, reg, RBP, x86_slot(c, h))
+    }
+}
+
+# x86_get puts r into the machine register reg.
+fn x86_get(c: X86Code, reg: int, r: int) {
+    let h = c.home[r]
+    if h == reg { return }
+    if h < 0 and x86_kept(c, h) {
+        if c.kept != reg { x86_rr(c.w, if c.cls[r] == 1 { X_MOVAPS } else { X_MOV }, reg, c.kept) }
+    } elif h < 0 {
+        x86_rm(c.w, if c.cls[r] == 1 { X_MOVSD } else { X_MOV }, reg, RBP, x86_slot(c, h))
+    } else {
+        x86_rr(c.w, if c.cls[r] == 1 { X_MOVAPS } else { X_MOV }, reg, h)
+    }
+}
+
+# x86_use is the machine register that holds r, or the scratch register s after loading r into it.
+fn x86_use(c: X86Code, r: int, s: int) -> int {
+    let h = c.home[r]
+    if h >= 0 { return h }
+    x86_get(c, s, r)
+    return s
+}
+
+# x86_def is the register to compute r into; x86_put must follow.
+fn x86_def(c: X86Code, r: int, s: int) -> int {
+    let h = c.home[r]
+    return if h >= 0 { h } else { s }
+}
+
+# x86_put stores reg as the value of r.
+fn x86_put(c: X86Code, r: int, reg: int) {
+    let h = c.home[r]
+    if h == reg { return }
+    if h < 0 {
+        x86_rm(c.w, if c.cls[r] == 1 { X_MOVSD_M } else { X_MOV_M }, reg, RBP, x86_slot(c, h))
+        c.kept = reg
+        c.kept_home = h
+        c.kept_at = len(c.w)
+    } else {
+        x86_rr(c.w, if c.cls[r] == 1 { X_MOVAPS } else { X_MOV }, h, reg)
+    }
+}
+
+fn is_i32(v: int) -> bool {
+    return v >= -(1 << 31) and v < 1 << 31
+}
+
+# x86_imm writes `op reg, v` for the operations of group 1 (add or and sub xor cmp); v has 32 bits.
+fn x86_imm(b: [int], ext: int, reg: int, v: int) {
+    if v >= -128 and v < 128 {
+        x86_rr(b, X_GRP1_I8, ext, reg)
+        x86_disp(b, v, 1)
+    } else {
+        x86_rr(b, X_GRP1_I32, ext, reg)
+        x86_disp(b, v, 4)
+    }
+}
+
+# x86_moves copies registers into registers as if all at once: a register that is still to be read is not overwritten,
+# and a cycle is opened by the scratch register.
+fn x86_moves(c: X86Code, dst: [int], src: [int], float: bool) {
+    let mov = if float { X_MOVAPS } else { X_MOV }
+    let left = [k for k in range(len(dst)) if dst[k] != src[k]]
+    while len(left) > 0 {
+        let next: [int] = []
+        for k in left {
+            let free = true
+            for j in left {
+                if j != k and src[j] == dst[k] and dst[j] != -1 { free = false }
+            }
+            if free {
+                x86_rr(c.w, mov, dst[k], src[k])
+                dst[k] = -1  # done
+            } else {
+                next.append(k)
+            }
+        }
+        if len(next) == len(left) {
+            let spare = if float { 15 } else { RAX }
+            let d = dst[next[0]]
+            x86_rr(c.w, mov, spare, d)
+            for j in next {
+                if src[j] == d { src[j] = spare }
+            }
+        }
+        left = next
+    }
+}
+
+# x86_stack_args is stack_args of arm64.zepto for System V: the values after the sixth integer or the eighth float.
+fn x86_stack_args(cls: [int], args: [int]) -> [int] {
+    let at: [int] = []
+    if len(args) <= 6 { return at }
+    let ni = 0
+    let nf = 0
+    for k, r in enumerate(args) {
+        if cls[r] == 1 {
+            nf += 1
+            if nf > 8 { at.append(k) }
+        } else {
+            ni += 1
+            if ni > 6 { at.append(k) }
+        }
+    }
+    return at
+}
+
+# --- one function ---
+
+fn compile_x86(f: Func, low8: {str}) -> Compiled {
+    x86_lower(f)
+    let c = X86Code(low8=low8)
+    c.cls = f.cls
+    c.frame_words = f.frame_words
+    let calls = false
+    let out = 0
+    let shifts = false
+    let divides = false
+    for b in f.blocks {
+        for ins in b.ins {
+            if is_call(ins.op) {
+                calls = true
+                if len(ins.args) > 6 { out = max(out, len(x86_stack_args(f.cls, ins.args))) }
+            } elif ins.b != -1 and (ins.op == "shl" or ins.op == "shr" or ins.op == "sar") {
+                shifts = true
+            } elif ins.op == "sdiv" {
+                divides = true
+            }
+        }
+    }
+    let scratch = [r for r in x86_scratch if not (shifts and r == RCX or divides and r == RDX)]
+    let pools = Pools([x86_saved, []], [scratch, x86_scratch_float], [[], []])
+    x86_wishes(f, pools)
+    let al = allocate(f, pools)
+    c.home = al.home
+    c.nslots = al.nslots
+    for r in [RBX, 12, 13, 14, 15] {
+        if r in al.used[0] { c.saved.append(r) }
+    }
+    c.ns = len(c.saved)
+    let words = (c.ns + c.nslots + f.frame_words + out + 1) & ~1
+    let b = c.w
+    # Prologue. The runtime knows a function that a signal stops in its first instruction by this push (sys_x86.h).
+    x86_push(b, RBP)
+    x86_rr(b, X_MOV_M, RSP, RBP)
+    for k in range(len(f.blocks)) {
+        x86_label(c)
+    }
+    # A function that calls something checks the stack: below rt_stack_limit it calls rt_stack_overflow.
+    let overflow = -1
+    if calls or words >= 512 {
+        overflow = x86_label(c)
+        x86_sym(c, X_CMP, RSP, "rt_stack_limit", 0)
+        x86_jump(c, CC_B, overflow)
+    }
+    for r in c.saved {
+        x86_push(b, r)
+    }
+    if words > c.ns { x86_imm(b, G1_SUB, RSP, 8 * (words - c.ns)) }
+    x86_params(c, f)
+    for bi, bl in enumerate(f.blocks) {
+        x86_place(c, bl.id)
+        let next = if bi + 1 < len(f.blocks) { f.blocks[bi + 1].id } else { -1 }
+        for ins in bl.ins {
+            x86_ins(c, ins, next, words)
+        }
+        if len(bl.ins) == 0 or not is_term(bl.ins[-1].op) { fail(f"native: block b{bl.id} of {f.name} has no end") }
+    }
+    # Failures, behind the code.
+    if overflow >= 0 {
+        x86_place(c, overflow)
+        x86_call_sym(c, "rt_stack_overflow")
+    }
+    for at, label in c.ovf.items() {
+        x86_place(c, label)
+        x86_call_sym(c, "overflow")
+        x86_where(c, at.0, at.1)
+    }
+    for s in c.bounds {
+        x86_place(c, s.label)
+        let dst: [int] = []
+        let src: [int] = []
+        for k, r in enumerate([s.a, s.b]) {
+            if r >= 0 and c.home[r] >= 0 {
+                dst.append(x86_args[k])
+                src.append(c.home[r])
+            }
+        }
+        x86_moves(c, dst, src, false)
+        if c.home[s.a] < 0 { x86_get(c, RDI, s.a) }
+        if s.b < 0 {
+            x86_mov_imm(b, RSI, s.imm)
+        } elif c.home[s.b] < 0 {
+            x86_get(c, RSI, s.b)
+        }
+        x86_call_sym(c, "badIndex")
+        x86_where(c, s.line, s.file)
+    }
+    return x86_finish(c, f.name)
+}
+
+# x86_params moves the parameters from the registers and the caller's frame to where they live.
+fn x86_params(c: X86Code, f: Func) {
+    let on_stack = x86_stack_args(f.cls, f.params)
+    let dst: [[int]] = [[], []]
+    let src: [[int]] = [[], []]
+    let n = [0, 0]
+    for at, p in enumerate(f.params) {
+        if at in on_stack { continue }
+        let cl = f.cls[p]
+        let reg = if cl == 1 { n[1] } else { x86_args[n[0]] }
+        n[cl] += 1
+        if c.home[p] < 0 {
+            x86_put(c, p, reg)
+        } else {
+            dst[cl].append(c.home[p])
+            src[cl].append(reg)
+        }
+    }
+    x86_moves(c, dst[0], src[0], false)
+    x86_moves(c, dst[1], src[1], true)
+    for k, at in enumerate(on_stack) {  # above the return address and the saved rbp
+        let p = f.params[at]
+        let float = f.cls[p] == 1
+        let d = x86_def(c, p, if float { 15 } else { RAX })
+        x86_rm(c.w, if float { X_MOVSD } else { X_MOV }, d, RBP, 16 + 8 * k)
+        x86_put(c, p, d)
+    }
+}
+
+# x86_finish puts the jumps between the bytes, each in its short form (2 bytes) if it reaches its label with that. All begin short; one that
+# does not reach becomes long (5 bytes, or 6 with a condition), which may move others out of reach, until nothing changes.
+fn x86_finish(c: X86Code, name: str) -> Compiled {
+    let n = len(c.jump_at)
+    let long = [false] * n
+    let before = [0] * (n + 1)  # the bytes of the first k jumps
+    let from = [0] * n  # without the jumps: the distance to the label
+    for k in range(n) {
+        let l = c.jump_to[k]
+        if l < 0 or c.label_at[l] < 0 { fail("native: jump to a block that is not in " + name) }
+        from[k] = c.label_at[l] - c.jump_at[k]
+    }
+    let changed = true
+    while changed {
+        let sum = 0
+        for k in range(n) {
+            before[k] = sum
+            sum += if not long[k] { 2 } elif c.jump_cc[k] < 0 { 5 } else { 6 }
+        }
+        before[n] = sum
+        changed = false
+        for k in range(n) {
+            if long[k] { continue }
+            let d = from[k] + before[c.label_jumps[c.jump_to[k]]] - before[k] - 2
+            if d < -128 or d > 127 {
+                long[k] = true
+                changed = true
+            }
+        }
+    }
+    let w = c.w
+    if n > 0 {
+        w = []
+        let at = 0
+        for k in range(n) {
+            w.extend(c.w[at:c.jump_at[k]])
+            at = c.jump_at[k]
+            let size = before[k + 1] - before[k]
+            let d = from[k] + before[c.label_jumps[c.jump_to[k]]] - before[k] - size
+            let cc = c.jump_cc[k]
+            if size == 2 {
+                w.append(if cc < 0 { 0xeb } else { 0x70 | cc })
+                x86_disp(w, d, 1)
+            } else {
+                if cc < 0 {
+                    w.append(0xe9)
+                } else {
+                    w.append(0x0f)
+                    w.append(0x80 | cc)
+                }
+                x86_disp(w, d, 4)
+            }
+        }
+        w.extend(c.w[at:])
+        for k, r in enumerate(c.rels) {
+            r.at += before[c.rel_jumps[k]]
+        }
+        for k, l in enumerate(c.lines) {
+            l.at += before[c.line_jumps[k]]
+        }
+    }
+    return Compiled(w, c.rels, c.lines)
+}
+
+# x86_lower rewrites what this processor has no instruction for: the fused multiply-adds become calls of fma.
+fn x86_lower(f: Func) {
+    for b in f.blocks {
+        let has = false
+        for ins in b.ins {
+            if ins.op in a64fma { has = true }
+        }
+        if not has { continue }
+        let out: [Ins] = []
+        for ins in b.ins {
+            if not (ins.op in a64fma) {
+                out.append(ins)
+                continue
+            }
+            # fmadd c + a*b, fmsub c - a*b, fnmsub a*b - c, fnmadd -a*b - c
+            let neg = (r: int) => {
+                let d = new_reg(f, 1)
+                out.append(Ins("fneg", d, r))
+                return d
+            }
+            let a = if ins.op == "fmsub" or ins.op == "fnmadd" { neg(ins.a) } else { ins.a }
+            let x = if ins.op == "fnmsub" or ins.op == "fnmadd" { neg(ins.c) } else { ins.c }
+            out.append(Ins("call", ins.dst, sym="fma", args=[a, ins.b, x], line=ins.line, file=ins.file))
+        }
+        b.ins = out
+    }
+}
+
+# --- instructions ---
+
+# x86_ovf: after an instruction that sets the overflow flag.
+fn x86_ovf(c: X86Code, i: Ins) {
+    let at = (i.line, i.file)
+    let l = c.ovf.get(at, -1)
+    if l < 0 {
+        l = x86_label(c)
+        c.ovf[at] = l
+    }
+    x86_jump(c, CC_O, l)
+}
+
+# x86_cmp compares register a of the IR with register b or, if b < 0, with imm.
+fn x86_cmp(c: X86Code, a: int, b: int, imm: int) {
+    let ha = c.home[a]
+    if b >= 0 {
+        let hb = c.home[b]
+        if ha < 0 and hb >= 0 {
+            x86_rm(c.w, X_CMP_M, hb, RBP, x86_slot(c, ha))
+        } else {
+            x86_src(c, X_CMP, x86_use(c, a, RAX), b)
+        }
+    } elif not is_i32(imm) {
+        x86_mov_imm(c.w, R11, imm)
+        x86_src(c, X_CMP_M, R11, a)
+    } elif ha < 0 {
+        let small = imm >= -128 and imm < 128
+        x86_rm(c.w, if small { X_GRP1_I8 } else { X_GRP1_I32 }, G1_CMP, RBP, x86_slot(c, ha))
+        x86_disp(c.w, imm, if small { 1 } else { 4 })
+    } elif imm == 0 {
+        x86_rr(c.w, X_TEST, ha, ha)
+    } else {
+        x86_imm(c.w, G1_CMP, ha, imm)
+    }
+}
+
+# x86_set makes d 0 or 1 by the flags.
+fn x86_set(c: X86Code, i: Ins, cc: int) {
+    let d = x86_def(c, i.dst, RAX)
+    x86_rr(c.w, X_SETCC + cc, 0, d)
+    x86_rr(c.w, X_MOVZB, d, d)
+    x86_put(c, i.dst, d)
+}
+
+# x86_fcmp compares two floats and gives the condition; it is false when one is NaN. eq and ne are not among them:
+# they need the parity flag too.
+fn x86_fcmp(c: X86Code, i: Ins) -> int {
+    let a = i.a
+    let b = i.b
+    if i.cond == 2 or i.cond == 3 { a, b = b, a }
+    x86_src(c, X_UCOMISD, x86_use(c, a, 15), b)
+    return if i.cond == 2 or i.cond == 4 { CC_A } elif i.cond == 0 { CC_E } elif i.cond == 1 { CC_NE } else { CC_AE }
+}
+
+# x86_two is d = a op b for an operation of two addresses. The result is computed in a register that is not b; checked says
+# that an overflow leaves before the result reaches the frame.
+fn x86_two(c: X86Code, i: Ins, op: int, ext: int, commutes: bool, checked: bool) {
+    let b = c.w
+    let d = x86_def(c, i.dst, RAX)
+    let imm = i.b == -1
+    if imm and is_i32(i.imm) {
+        if op == X_IMUL {
+            let small = i.imm >= -128 and i.imm < 128
+            x86_src(c, if small { X_IMUL_I8 } else { X_IMUL_I32 }, d, i.a)
+            x86_disp(b, i.imm, if small { 1 } else { 4 })
+        } else {
+            x86_get(c, d, i.a)
+            x86_imm(b, ext, d, i.imm)
+        }
+    } elif imm {
+        x86_mov_imm(b, R11, i.imm)
+        x86_get(c, d, i.a)
+        x86_rr(b, op, d, R11)
+    } elif d != c.home[i.b] or d == c.home[i.a] {
+        x86_get(c, d, i.a)
+        x86_src(c, op, d, i.b)
+    } elif commutes {
+        x86_src(c, op, d, i.a)
+    } else {
+        d = RAX
+        x86_get(c, d, i.a)
+        x86_src(c, op, d, i.b)
+    }
+    if checked { x86_ovf(c, i) }
+    x86_put(c, i.dst, d)
+}
+
+# x86_sum is an addition or subtraction that is not checked, with lea where that saves a copy.
+fn x86_sum(c: X86Code, i: Ins, sub: bool) {
+    let ha = c.home[i.a]
+    let d = x86_def(c, i.dst, RAX)
+    if ha >= 0 and ha != d {
+        if i.b == -1 and i.imm > -(1 << 31) and i.imm < 1 << 31 {
+            x86_rm(c.w, X_LEA, d, ha, if sub { -i.imm } else { i.imm })
+            x86_put(c, i.dst, d)
+            return
+        }
+        if i.b != -1 and not sub and c.home[i.b] >= 0 and c.home[i.b] != d {
+            x86_rx(c.w, X_LEA, d, ha, c.home[i.b], 0, 0)
+            x86_put(c, i.dst, d)
+            return
+        }
+    }
+    if sub {
+        x86_two(c, i, X_SUB, G1_SUB, false, false)
+    } else {
+        x86_two(c, i, X_ADD, G1_ADD, true, false)
+    }
+}
+
+# The bits of the magic number for the division by d > 2, not a power of two: m = ceil(2^(64+s) / d) for 2^s < d < 2^(s+1)
+# has 64 bits with the highest set, and trunc(x / d) = (x * m >> (64 + s)) + (x < 0) for every x of 64 bits: the error
+# x * (m*d - 2^(64+s)) is below 2^63 * 2^(s+1).
+fn x86_magic(d: int) -> (int, int) {
+    let s = 0
+    while d >> (s + 1) != 0 {
+        s += 1
+    }
+    let m = ((big(1) << (64 + s)) + d - 1) // d
+    return (wrap64(m), s)
+}
+
+# x86_div is the division of ARM64: toward zero, x / 0 is 0, and the smallest number by -1 is itself.
+fn x86_div(c: X86Code, i: Ins) {
+    let b = c.w
+    if i.b == -1 {
+        let v = i.imm
+        if v > 0 and v & (v - 1) == 0 {
+            let s = 0
+            while 1 << s != v {
+                s += 1
+            }
+            x86_get(c, RAX, i.a)
+            if s > 0 {  # a negative number needs v - 1 more to round toward zero
+                x86_rr(b, X_MOV, R11, RAX)
+                if s > 1 {
+                    x86_shift(b, G2_SAR, R11, 63)
+                }
+                x86_shift(b, G2_SHR, R11, 64 - s)
+                x86_rr(b, X_ADD, RAX, R11)
+                x86_shift(b, G2_SAR, RAX, s)
+            }
+            x86_put(c, i.dst, RAX)
+            return
+        }
+        if v > 0 {
+            let m, s = x86_magic(v)
+            let a = x86_use(c, i.a, R11)
+            x86_mov_imm(b, RAX, m)
+            x86_rr(b, X_GRP3, G3_IMUL, a)
+            x86_rr(b, X_ADD, RDX, a)  # m is above 2^63: as a signed factor it is 2^64 too small
+            x86_shift(b, G2_SAR, RDX, s)
+            x86_rr(b, X_MOV, RAX, a)
+            x86_shift(b, G2_SAR, RAX, 63)
+            x86_rr(b, X_SUB, RDX, RAX)
+            x86_put(c, i.dst, RDX)
+            return
+        }
+        x86_mov_imm(b, R11, v)
+    } else {
+        x86_get(c, R11, i.b)
+    }
+    # r11 + 1 is 0 or 1 for the two divisors that the processor may refuse
+    x86_get(c, RAX, i.a)
+    x86_rm(b, X_LEA, RDX, R11, 1)
+    x86_imm(b, G1_CMP, RDX, 1)
+    let special = x86_label(c)
+    let done = x86_label(c)
+    x86_jump(c, CC_BE, special)
+    b.append(0x48)  # cqo
+    b.append(0x99)
+    x86_rr(b, X_GRP3, G3_IDIV, R11)
+    x86_jump(c, -1, done)
+    x86_place(c, special)
+    x86_rr(b, X_IMUL, RAX, R11)  # by 0: 0; by -1: the number with the other sign
+    x86_place(c, done)
+    x86_put(c, i.dst, RAX)
+}
+
+# x86_minmax: the smaller or larger float; NaN if one is NaN, and -0 is below 0, neither of which minsd does.
+fn x86_minmax(c: X86Code, i: Ins, least: bool) {
+    let b = c.w
+    x86_get(c, 15, i.a)
+    let y = x86_use(c, i.b, 14)
+    let ordered = x86_label(c)
+    let nan = x86_label(c)
+    let done = x86_label(c)
+    x86_rr(b, X_UCOMISD, 15, y)
+    x86_jump(c, CC_NE, ordered)
+    x86_jump(c, CC_P, nan)
+    x86_rr(b, if least { X_ORPS } else { X_ANDPS }, 15, y)
+    x86_jump(c, -1, done)
+    x86_place(c, nan)
+    x86_rr(b, X_ADDSD, 15, y)
+    x86_jump(c, -1, done)
+    x86_place(c, ordered)
+    x86_rr(b, if least { X_MINSD } else { X_MAXSD }, 15, y)
+    x86_place(c, done)
+    x86_put(c, i.dst, 15)
+}
+
+# x86_round is floor or ceil: through an integer when the number has a fraction at all.
+fn x86_round(c: X86Code, i: Ins, up: bool) {
+    let b = c.w
+    x86_get(c, 14, i.a)
+    let done = x86_label(c)
+    let whole = x86_label(c)
+    x86_rr(b, X_CVTTSD2SI, RAX, 14)
+    x86_imm(b, G1_CMP, RAX, 1)
+    x86_jump(c, CC_O, done)  # from 2^63 on, or NaN: itself
+    x86_rr(b, X_XORPS, 15, 15)
+    x86_rr(b, X_CVTSI2SD, 15, RAX)
+    if up {
+        x86_rr(b, X_UCOMISD, 14, 15)
+    } else {
+        x86_rr(b, X_UCOMISD, 15, 14)
+    }
+    x86_jump(c, CC_BE, whole)
+    x86_mov_imm(b, RAX, 0x3ff0000000000000)  # 1.0
+    x86_rr(b, X_MOVQ_XR, 13, RAX)
+    x86_rr(b, if up { X_ADDSD } else { X_SUBSD }, 15, 13)
+    x86_place(c, whole)
+    # the sign of the number: floor(-0.0) and ceil(-0.5) are -0.0
+    x86_rr(b, X_PSHIFT_I, 2, 14)
+    b.append(63)
+    x86_rr(b, X_PSHIFT_I, 6, 14)
+    b.append(63)
+    x86_rr(b, X_ORPS, 14, 15)
+    x86_place(c, done)
+    x86_put(c, i.dst, 14)
+}
+
+# x86_to_int is fcvtzs: toward zero, a number out of range becomes the nearest int, NaN 0. The processor gives the smallest int for all three.
+fn x86_to_int(c: X86Code, i: Ins) {
+    let b = c.w
+    let a = x86_use(c, i.a, 15)
+    let done = x86_label(c)
+    let nan = x86_label(c)
+    x86_rr(b, X_CVTTSD2SI, RAX, a)
+    x86_imm(b, G1_CMP, RAX, 1)
+    x86_jump(c, CC_O ^ 1, done)
+    x86_rr(b, X_XORPS, 14, 14)
+    x86_rr(b, X_UCOMISD, a, 14)
+    x86_jump(c, CC_P, nan)
+    x86_jump(c, CC_BE, done)
+    x86_rr(b, X_GRP3, G3_NOT, RAX)
+    x86_jump(c, -1, done)
+    x86_place(c, nan)
+    x86_mov_imm(b, RAX, 0)
+    x86_place(c, done)
+    x86_put(c, i.dst, RAX)
+}
+
+# x86_sign is fneg or fabs: xmm15 becomes the mask of the sign or of everything else.
+fn x86_sign(c: X86Code, i: Ins, neg: bool) {
+    let b = c.w
+    let d = x86_def(c, i.dst, 14)
+    x86_get(c, d, i.a)
+    x86_rr(b, X_PCMPEQD, 15, 15)
+    x86_rr(b, X_PSHIFT_I, if neg { 6 } else { 2 }, 15)
+    b.append(if neg { 63 } else { 1 })
+    x86_rr(b, if neg { X_XORPS } else { X_ANDPS }, d, 15)
+    x86_put(c, i.dst, d)
+}
+
+fn x86_memory(c: X86Code, i: Ins) {
+    let b = c.w
+    let store = i.op == "store"
+    let v = if store { i.c } else { i.dst }
+    let float = c.cls[v] == 1
+    let base = x86_use(c, i.a, RAX)
+    let index = if i.b != -1 { x86_use(c, i.b, R11) } else { -1 }
+    let scale = if i.size == 1 { 0 } else { 3 }
+    let op = X_MOV
+    if store {
+        op = if float { X_MOVSD_M } elif i.size == 1 { X_MOVB_M } else { X_MOV_M }
+    } elif float {
+        op = X_MOVSD
+    } elif i.size == 1 {
+        op = X_MOVZB
+    }
+    let r = 0
+    if not store {
+        r = x86_def(c, v, if float { 15 } else { RAX })
+    } elif float {
+        r = x86_use(c, v, 15)
+    } elif base != RAX {
+        r = x86_use(c, v, RAX)
+    } elif index != R11 {
+        r = x86_use(c, v, R11)
+    } elif c.home[v] >= 0 {
+        r = c.home[v]
+    } else {  # all three in the frame
+        x86_rx(b, X_LEA, RAX, base, index, scale, 0)
+        index = -1
+        r = x86_use(c, v, R11)
+    }
+    if index >= 0 {
+        x86_rx(b, op, r, base, index, scale, 0)
+    } else {
+        x86_rm(b, op, r, base, if i.b != -1 { 0 } else { i.imm })
+    }
+    if not store { x86_put(c, v, r) }
+}
+
+fn x86_calls(c: X86Code, i: Ins) {
+    let b = c.w
+    if i.op == "callr" { x86_get(c, R11, i.a) }
+    let on_stack = x86_stack_args(c.cls, i.args)
+    for k, at in enumerate(on_stack) {
+        let r = i.args[at]
+        let float = c.cls[r] == 1
+        x86_rm(b, if float { X_MOVSD_M } else { X_MOV_M }, x86_use(c, r, if float { 15 } else { RAX }), RSP, 8 * k)
+    }
+    let dst: [[int]] = [[], []]
+    let src: [[int]] = [[], []]
+    let load: [(int, int)] = []
+    let n = [0, 0]
+    for at, r in enumerate(i.args) {
+        if len(on_stack) > 0 and at in on_stack { continue }
+        let cl = c.cls[r]
+        let reg = if cl == 1 { n[1] } else { x86_args[n[0]] }
+        n[cl] += 1
+        if c.home[r] < 0 {
+            load.append((reg, r))
+        } else {
+            dst[cl].append(reg)
+            src[cl].append(c.home[r])
+        }
+    }
+    if n[0] > 0 { x86_moves(c, dst[0], src[0], false) }
+    if n[1] > 0 { x86_moves(c, dst[1], src[1], true) }
+    for l in load {
+        x86_get(c, l.0, l.1)
+    }
+    if i.op == "call" {
+        x86_call_sym(c, i.sym)
+    } else {
+        x86_rr(b, X_CALL_RM, 2, R11)
+    }
+    x86_where(c, i.line, i.file)
+    if i.dst != -1 {
+        if i.op == "call" and i.sym in c.low8 { x86_rr(b, X_MOVZB, RAX, RAX) }
+        x86_put(c, i.dst, 0)  # rax or xmm0
+    }
+}
+
+fn x86_epilogue(c: X86Code, words: int) {
+    let b = c.w
+    if c.ns > 0 {
+        if words > c.ns { x86_rm(b, X_LEA, RSP, RBP, -8 * c.ns) }
+        for k in range(c.ns - 1, -1, -1) {
+            x86_pop(b, c.saved[k])
+        }
+        x86_pop(b, RBP)
+    } elif words > 0 {
+        b.append(0xc9)  # leave
+    } else {
+        x86_pop(b, RBP)
+    }
+    b.append(0xc3)
+}
+
+let x86_float_ops = {"fadd": X_ADDSD, "fsub": X_SUBSD, "fmul": X_MULSD, "fdiv": X_DIVSD}
+
+fn x86_ins(c: X86Code, i: Ins, next: int, words: int) {
+    let b = c.w
+    let op = i.op
+    if op == "nop" {
+        return
+    } elif op == "load" or op == "store" {
+        x86_memory(c, i)
+    } elif op == "call" or op == "callr" {
+        x86_calls(c, i)
+    } elif op == "mov" {
+        let ha = c.home[i.a]
+        if ha >= 0 {
+            x86_put(c, i.dst, ha)
+        } else {
+            let d = x86_def(c, i.dst, if c.cls[i.dst] == 1 { 15 } else { RAX })
+            x86_get(c, d, i.a)
+            x86_put(c, i.dst, d)
+        }
+    } elif op == "const" {
+        let h = c.home[i.dst]
+        if h < 0 and is_i32(i.imm) {
+            x86_rm(b, X_MOV_I32, 0, RBP, x86_slot(c, h))
+            x86_disp(b, i.imm, 4)
+        } else {
+            let d = x86_def(c, i.dst, RAX)
+            x86_mov_imm(b, d, i.imm)
+            x86_put(c, i.dst, d)
+        }
+    } elif op == "br" {
+        x86_cmp(c, i.a, i.b, i.imm)
+        x86_branch(c, x86_cc[i.cond], i.t, i.e, next)
+    } elif op == "jmp" {
+        if i.t != next { x86_jump(c, -1, i.t) }
+    } elif op == "bound" {
+        x86_cmp(c, i.a, i.b, i.imm)
+        let l = x86_label(c)
+        c.bounds.append(X86Bound(l, i.a, i.b, i.imm, i.line, i.file))
+        x86_jump(c, CC_AE, l)
+    } elif op == "addv" {
+        x86_two(c, i, X_ADD, G1_ADD, true, true)
+    } elif op == "subv" {
+        x86_two(c, i, X_SUB, G1_SUB, false, true)
+    } elif op == "mulv" {
+        x86_two(c, i, X_IMUL, 0, true, true)
+    } elif op == "add" {
+        x86_sum(c, i, false)
+    } elif op == "sub" {
+        x86_sum(c, i, true)
+    } elif op == "mul" {
+        x86_two(c, i, X_IMUL, 0, true, false)
+    } elif op == "and" {
+        x86_two(c, i, X_AND, G1_AND, true, false)
+    } elif op == "or" {
+        x86_two(c, i, X_OR, G1_OR, true, false)
+    } elif op == "xor" {
+        x86_two(c, i, X_XOR, G1_XOR, true, false)
+    } elif op == "shl" or op == "shr" or op == "sar" {
+        let ext = if op == "shl" { G2_SHL } elif op == "shr" { G2_SHR } else { G2_SAR }
+        if i.b == -1 {
+            let d = x86_def(c, i.dst, RAX)
+            x86_get(c, d, i.a)
+            x86_shift(b, ext, d, i.imm & 63)
+            x86_put(c, i.dst, d)
+        } else {
+            x86_get(c, RAX, i.a)
+            x86_get(c, RCX, i.b)
+            x86_rr(b, X_SHIFT_CL, ext, RAX)
+            x86_put(c, i.dst, RAX)
+        }
+    } elif op == "addr" {
+        let d = x86_def(c, i.dst, RAX)
+        x86_sym(c, X_LEA, d, i.sym, i.imm)
+        x86_put(c, i.dst, d)
+    } elif op == "set" {
+        x86_cmp(c, i.a, i.b, i.imm)
+        x86_set(c, i, x86_cc[i.cond])
+    } elif op == "loadg" {
+        let float = c.cls[i.dst] == 1
+        let d = x86_def(c, i.dst, if float { 15 } else { RAX })
+        x86_sym(c, if float { X_MOVSD } else { X_MOV }, d, i.sym, i.imm)
+        x86_put(c, i.dst, d)
+    } elif op == "storeg" {
+        let float = c.cls[i.a] == 1
+        let v = x86_use(c, i.a, if float { 15 } else { RAX })
+        x86_sym(c, if float { X_MOVSD_M } else { X_MOV_M }, v, i.sym, i.imm)
+    } elif op == "frame" {
+        let d = x86_def(c, i.dst, RAX)
+        x86_rm(b, X_LEA, d, RBP, 8 * (i.imm - c.ns - c.nslots - c.frame_words))
+        x86_put(c, i.dst, d)
+    } elif op == "ret" {
+        if i.a != -1 { x86_get(c, 0, i.a) }  # rax or xmm0
+        x86_epilogue(c, words)
+    } elif op == "dead" {
+        b.append(0x0f)  # ud2
+        b.append(0x0b)
+    } elif op == "neg" or op == "negv" or op == "not" {
+        let d = x86_def(c, i.dst, RAX)
+        x86_get(c, d, i.a)
+        x86_rr(b, X_GRP3, if op == "not" { G3_NOT } else { G3_NEG }, d)
+        if op == "negv" { x86_ovf(c, i) }
+        x86_put(c, i.dst, d)
+    } elif op == "min" or op == "max" {
+        let d = x86_def(c, i.dst, RAX)
+        let y = i.b
+        if d == c.home[y] {
+            y = i.a
+        } else {
+            x86_get(c, d, i.a)
+        }
+        x86_src(c, X_CMP, d, y)
+        x86_src(c, X_CMOV + (if op == "min" { CC_G } else { CC_L }), d, y)
+        x86_put(c, i.dst, d)
+    } elif op == "sdiv" {
+        x86_div(c, i)
+    } elif op == "fconst" {
+        let d = x86_def(c, i.dst, 15)
+        if i.imm == 0 {
+            x86_rr(b, X_XORPS, d, d)
+        } else {
+            x86_mov_imm(b, RAX, i.imm)
+            x86_rr(b, X_MOVQ_XR, d, RAX)
+        }
+        x86_put(c, i.dst, d)
+    } elif op in x86_float_ops {
+        let o = x86_float_ops[op]
+        let d = x86_def(c, i.dst, 15)
+        if d != c.home[i.b] or d == c.home[i.a] {
+            x86_get(c, d, i.a)
+            x86_src(c, o, d, i.b)
+        } elif op == "fadd" or op == "fmul" {
+            x86_src(c, o, d, i.a)
+        } else {
+            d = 15
+            x86_get(c, d, i.a)
+            x86_src(c, o, d, i.b)
+        }
+        x86_put(c, i.dst, d)
+    } elif op == "fbr" {
+        let cc = x86_fcmp(c, i)
+        if i.cond == 0 {
+            x86_jump(c, CC_P, i.e)
+        } elif i.cond == 1 {
+            x86_jump(c, CC_P, i.t)
+        }
+        x86_branch(c, cc, i.t, i.e, next)
+    } elif op == "fset" {
+        if i.cond <= 1 {
+            x86_get(c, 15, i.a)
+            x86_src(c, X_CMPSD, 15, i.b)
+            b.append(if i.cond == 0 { 0 } else { 4 })
+            let d = x86_def(c, i.dst, RAX)
+            x86_rr(b, X_MOVQ_RX, 15, d)
+            x86_imm(b, G1_AND, d, 1)
+            x86_put(c, i.dst, d)
+        } else {
+            x86_set(c, i, x86_fcmp(c, i))
+        }
+    } elif op == "itof" {
+        let d = x86_def(c, i.dst, 15)
+        x86_rr(b, X_XORPS, d, d)  # the instruction keeps the upper half, and so waits for the old value
+        x86_src(c, X_CVTSI2SD, d, i.a)
+        x86_put(c, i.dst, d)
+    } elif op == "ftoi" {
+        x86_to_int(c, i)
+    } elif op == "fbits" {
+        let d = x86_def(c, i.dst, RAX)
+        x86_rr(b, X_MOVQ_RX, x86_use(c, i.a, 15), d)
+        x86_put(c, i.dst, d)
+    } elif op == "bitsf" {
+        let d = x86_def(c, i.dst, 15)
+        x86_src(c, if c.home[i.a] < 0 and not x86_kept(c, c.home[i.a]) { X_MOVSD } else { X_MOVQ_XR }, d, i.a)
+        x86_put(c, i.dst, d)
+    } elif op == "fneg" or op == "fabs" {
+        x86_sign(c, i, op == "fneg")
+    } elif op == "fsqrt" {
+        let d = x86_def(c, i.dst, 15)
+        x86_src(c, X_SQRTSD, d, i.a)
+        x86_put(c, i.dst, d)
+    } elif op == "fmin" or op == "fmax" {
+        x86_minmax(c, i, op == "fmin")
+    } elif op == "ffloor" or op == "fceil" {
+        x86_round(c, i, op == "fceil")
+    } else {
+        fail(f"native: no code for {op}")
+    }
+}

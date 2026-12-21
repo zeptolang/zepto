@@ -1,15 +1,16 @@
 # The Zepto compiler written in Zepto: self/ (reading and checking), selfgen/ (the checked program
 # becomes the intermediate representation) and selfnative/ (from there to the executable file), one
 # program put together by selfgen/build.sh. The commands:
-# zc build PATH [-o OUT] [--target linux/arm64|darwin/arm64] [--rt RUNTIME] [--tls TLS]   an executable, as `zepto build --native`
-# zc test PATH -o OUT [--target linux/arm64|darwin/arm64] [--rt RUNTIME] [--tls TLS]      a test executable, as `zepto test --native`
+# zc build PATH [-o OUT] [--target T] [--rt RUNTIME] [--tls TLS]                           an executable, as `zepto build --native`
+# zc test PATH -o OUT [--target T] [--rt RUNTIME] [--tls TLS]                              a test executable, as `zepto test --native`
 # zc emit-ir [--test] PATH -o OUT [--target T] [--rt RUNTIME]                              the text of the module, as `zepto build --native --emit-ir OUT`
 # zc link IR -o OUT [--rt RUNTIME] [--tls TLS]                                             the executable of a text of a module (selfnative)
 # zc build|test --release PATH -o OUT.ll | zc lltable DSYM OUT | zc lltable -code PROGRAM  the release build (selfll/, native/release_test/ll.sh)
 # zc check|typed|tokens|ast|fmt ...                                                        the commands of self/
 # zc backup DATA DEST | zc repair DATA                                                     copy or repair a service's tables.jsonl
-# RUNTIME is native/rt/rt_arm64.elf (or ZEPTO_RT); TLS defaults to ZEPTO_TLS or tls_arm64.elf next to RUNTIME;
-# the target is ZEPTO_TARGET or the system it runs on.
+# T is linux/arm64, darwin/arm64, linux/amd64 or darwin/amd64 (selfx86/), else ZEPTO_TARGET or the system it runs on.
+# RUNTIME is native/rt/rt_arm64.elf or rt_amd64.elf (or ZEPTO_RT); TLS defaults to ZEPTO_TLS or tls_arm64.elf
+# (tls_amd64.elf) next to RUNTIME.
 
 fn zc_usage() {
     eprint("usage: zc build PATH [-o OUT] [--target T] [--rt RUNTIME] [--tls TLS] | zc test PATH -o OUT [--target T] [--rt RUNTIME] [--tls TLS] | zc emit-ir [--test] PATH -o OUT [--target T] [--rt RUNTIME] | zc link IR -o OUT [--rt RUNTIME] [--tls TLS] | zc check|typed|tokens|ast|fmt|backup|repair ...")
@@ -19,7 +20,15 @@ fn zc_usage() {
 fn host_target() -> str {
     let t = env("ZEPTO_TARGET")
     if t != none { return t! }
-    if is_dir("/System/Library") { return "darwin/arm64" }  # Zepto cannot ask for the system: macOS has this folder
+    # Zepto cannot ask for the system. macOS has this folder, and on ARM64 the cache of dyld for it (since macOS 13
+    # at the first path); Linux on x86-64 tells the maker of the processor.
+    if is_dir("/System/Library") {
+        for d in ["/System/Cryptexes/OS", ""] {
+            if file_exists(d + "/System/Library/dyld/dyld_shared_cache_arm64e") { return "darwin/arm64" }
+        }
+        return "darwin/amd64"
+    }
+    if file_exists("/proc/cpuinfo") and "vendor_id" in read_file("/proc/cpuinfo") { return "linux/amd64" }
     return "linux/arm64"
 }
 
@@ -46,7 +55,7 @@ fn main() {
     let path = ""
     let out = ""
     let target = host_target()
-    let rt_path = env("ZEPTO_RT") ?? "native/rt/rt_arm64.elf"
+    let rt_path = env("ZEPTO_RT") ?? ""
     let tls_path = ""
     let testing = cmd == "test"
     let release = false  # build or test --release: the module as LLVM IR in OUT, for native/release_test/ll.sh (selfll/)
@@ -79,10 +88,12 @@ fn main() {
         }
     }
     if path == "" { zc_usage() }
+    let linked = if cmd == "link" { read_ir(read_file(path)) } else { Module(target=target) }
+    if rt_path == "" { rt_path = if linked.target.endswith("/amd64") and not release { "native/rt/rt_amd64.elf" } else { "native/rt/rt_arm64.elf" } }
     let rt = read_runtime(rt_path)
     if cmd == "link" {
         if out == "" { zc_usage() }
-        write_executable(out, read_ir(read_file(path)), rt, rt_path, tls_path)
+        write_executable(out, linked, rt, rt_path, tls_path)
         return
     }
     if (cmd == "emit-ir" or cmd == "test") and out == "" { zc_usage() }
@@ -137,7 +148,7 @@ fn main() {
 fn write_executable(out: str, m: Module, rt: RtImage, rt_path: str, tls_path: str) {
     try {
         let tls = load_tls_for(m, rt_path, tls_path)
-        let bin = build(m, rt, tls)
+        let bin = if m.target.endswith("/amd64") { build_x86(m, rt, tls) } else { build(m, rt, tls) }  # selfx86/
         # A new file, not new bytes in the old one: macOS kills a program whose file was changed while it ran, Linux refuses.
         if file_exists(out) and not is_dir(out) and not out.startswith("/dev/") { remove_file(out) }
         write_file(out, bytes(bin))

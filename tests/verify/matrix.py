@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Every operator, built-in, method and format with every type, literal and variable, compared between the builds.
-usage: matrix.py ZC REF WORKDIR [ops|aug|calls|calls2|methods|forms|...]
+usage: matrix.py ZC REF WORKDIR [ops|chain|calls|calls2|index|methods|formats|forms|aug, or one part: ops:19]
 The expressions that both checkers accept (REF: zepto-026, in the container; the two must refuse the same ones with the same
 words) are put into programs of 400 lines each, every line in its own try. Then own, ll, lto and REF run them."""
 import concurrent.futures as cf, itertools, json, os, re, subprocess, sys
@@ -128,8 +128,9 @@ def main():
 
     jobs = []
     for k in kinds:
+        k, _, only = k.partition(":")  # ops:19 is one part of ops
         es = list(dict.fromkeys(exprs(k))); step = 2400 if k != "formats" else 500
-        jobs += [(k, i // step, es[i:i + step]) for i in range(0, len(es), step)]
+        jobs += [(k, i // step, es[i:i + step]) for i in range(0, len(es), step) if only in ("", str(i // step))]
     with cf.ThreadPoolExecutor(int(os.environ.get("JOBS", "4"))) as ex:
         ran = 0
         for j, (n, k, out) in zip(jobs, ex.map(one, jobs)):

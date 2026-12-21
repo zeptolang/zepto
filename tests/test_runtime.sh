@@ -14,7 +14,7 @@ rt=$(cd "$(dirname "$0")/../native/rt" && pwd)
 mkdir -p "$1/rt"
 cd "$1/rt"
 cp "$rt"/*.c "$rt"/*.h "$rt/build.sh" .
-sed 's/^CFLAGS="/&-DZEPTO_RUNTIME_TESTS /' "$rt/build.sh" > build.sh
+sed 's/^CFLAGS="/&-DZEPTO_RUNTIME_TESTS /; s/ -Werror"$/"/' "$rt/build.sh" > build.sh # another GCC may warn of more
 grep -q '^CFLAGS="-DZEPTO_RUNTIME_TESTS ' build.sh || { echo "test_runtime.sh: native/rt/build.sh has no line CFLAGS=\"...\"" >&2; exit 1; }
 # ZEPTO_TEST_CUT, a disk that does not take back half a line either, is not in journal.c yet: it is added to the copy.
 if ! grep -q ZEPTO_TEST_CUT journal.c; then

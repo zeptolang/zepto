@@ -1,3 +1,5 @@
+//go:build ignore
+
 // The cases of bench.c for Go's own map (without the order that Zepto's maps keep).   usage: go run bench.go [repeats=5] [part of a name]
 package main
 

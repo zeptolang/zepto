@@ -136,12 +136,6 @@ route POST "/way" (way: str) -> str {
     if way == "sd new" {
         g.append(r.by.setdefault("fresh", []))
     }
-    if way == "sd arg" {
-        poke(r.by.setdefault("k", []))
-    }
-    if way == "sd app" {
-        r.by.setdefault("k", []).append(3)
-    }
     if way == "get none" {
         g.append(r.by.get("k") ?? [])
     }

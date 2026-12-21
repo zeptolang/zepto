@@ -187,6 +187,19 @@ fn hints(text: str, heads: {str}, times: {str}) {
     }
 }
 
+# examples finds the quoted values in the comments of the program: # "0.9350" is stored as 9350.
+fn examples(text: str, words: {str}) {
+    for line in text.split("\n") {
+        let at = line.find("#")
+        if at < 0 { continue }
+        for i, w in enumerate(line[at:].split("\"")) {
+            if i % 2 == 1 and 0 < len(w) <= 24 and " " not in w and any(["0" <= x <= "9" for x in list(w)]) {
+                words.add(w)
+            }
+        }
+    }
+}
+
 # service_model is the model of the whole program.
 fn service_model(c: Checker, files: [Source]) -> ZxModel {
     let m = Modeler(c, ZxModel([], [], [], [], [], [], [], [], [], []))
@@ -227,6 +240,9 @@ fn service_model(c: Checker, files: [Source]) -> ZxModel {
             }
             _ => {}
         }
+    }
+    for f in files {
+        examples(f.text, words)
     }
     let quiet = (s: Stmt) => {}
     for s in c.prog.structs {

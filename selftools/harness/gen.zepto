@@ -4,6 +4,8 @@ struct ZxGen {
     route: int
     like: {str: ZxJ} = {}  # fields that an earlier request sent together
     day: int? = none  # the last date that was chosen
+    rest: str? = none  # and the time that follows the dates of this request
+    me: str = ""  # who sends it
     odd: int = 0  # how many percent of the values are unusual
 }
 
@@ -33,12 +35,41 @@ fn zx_day_value(z: Zx, g: ZxGen, name: str, time: bool) -> ZxJ {
     let last = g.day
     if last != none and z.chance(80) { n = last + [0, 1, 1, 2, 3, 7][z.rnd(6)] }
     g.day = n
-    let rest = if time {
-        "T" + ["00:00", "08:00", "09:00", "10:00", "10:30", "12:00", "15:00", "23:59"][z.rnd(8)]
-    } else {
-        ""
+    if time { return ZDay(n, zx_time(z)) }
+    # what follows the date: as in a request that was accepted, or as in the messages of the program
+    let old = g.rest
+    if old != none and z.chance(95) {
+        return ZDay(n, if old.startswith("T") { zx_time(z) + old[6:] } else { old })
     }
+    let rest = ""
+    let k = z.rnd(100)
+    let known = [x for x in z.sent_as.get(name) ?? [] if match x {
+        ZDay(_, _) => true
+        _ => false
+    }]
+    if len(known) > 0 and k < 80 {
+        match known[z.rnd(len(known))] {
+            ZDay(_, r) => { rest = r }
+            _ => {}
+        }
+    } elif zx_any_name(name, ["month"]) and k < 95 {
+        rest = "#7"
+    } elif k >= 60 and len(z.m.times) > 0 {
+        rest = z.m.times[z.rnd(len(z.m.times))]
+    } elif k >= 92 or k >= 50 and zx_any_name(name, ["time", "_at"]) {
+        rest = zx_time(z)
+    }
+    if rest != "#7" { g.rest = rest }
+    if len(rest) >= 6 and rest[0] == "T" { rest = zx_time(z) + rest[6:] }
     return ZDay(n, rest)
+}
+
+fn zx_time(z: Zx) -> str {
+    return "T" + ["00:00", "08:00", "09:00", "09:30", "10:00", "10:30", "12:00", "15:00", "23:45", "23:59"][z.rnd(10)]
+}
+
+fn zx_day_name(name: str) -> bool {
+    return zx_any_name(name, ["date", "day", "from", "until", "due", "start", "end", "deadline", "month", "since"]) or name in ["to", "till", "on", "at", "when", "before", "after"]
 }
 
 fn zx_any_name(name: str, words: [str]) -> bool {
@@ -61,17 +92,11 @@ fn zx_text(z: Zx, g: ZxGen, t: ZxType, name: str) -> ZxJ {
         s = f"{["ann", "bob", "cid", "dora"][z.rnd(4)]}{z.rnd(5)}@example.com"
     } elif zx_any_name(name, ["url", "link", "website"]) {
         s = f"https://example.com/{z.rnd(9)}"
-    } elif zx_any_name(name, ["date", "day", "from", "until", "due", "start", "end", "deadline"]) and k < 75 {
+    } elif zx_day_name(name) and k < 85 {
         if most < 10 or z.chance(10) {  # a time of day
             return ZStr(["08:00", "09:00", "09:30", "10:00", "10:15", "12:00", "15:00", "23:45"][z.rnd(8)])
         }
-        let v = zx_day_value(z, g, name, zx_any_name(name, ["time", "_at"]) or z.chance(20))
-        if len(z.m.times) == 0 or z.chance(40) { return v }
-        let time = z.m.times[z.rnd(len(z.m.times))]
-        return match v {
-            ZDay(n, _) => ZDay(n, if len(time) >= 6 { "T" + ["08:00", "09:00", "09:30", "10:00", "12:00", "15:00"][z.rnd(6)] + time[6:] } else { time })
-            _ => v
-        }
+        return zx_day_value(z, g, name, false)
     } elif k >= 88 {  # digits, or a length that the program has a number for
         let n = if len(z.m.nums) > 0 and z.chance(70) {
             z.m.nums[z.rnd(len(z.m.nums))]
@@ -97,9 +122,21 @@ fn zx_text(z: Zx, g: ZxGen, t: ZxType, name: str) -> ZxJ {
 }
 
 # zx_column is a value that a row of the table has in the column, or one that no row has.
-fn zx_column(z: Zx, t: int, col: int) -> ZxJ? {
+fn zx_column(z: Zx, g: ZxGen, t: int, col: int) -> ZxJ? {
     let rows = zx_rows(z, t)
     if len(rows) == 0 { return none }
+    if len(rows) > 1 and g.me != "" and z.chance(75) {  # rather rows of the same login
+        if t in (z.mine.get(g.me) ?? set()) {
+            let own: [int] = []
+            for s in z.steps_that_add {
+                if zx_me(s.creds) == g.me {
+                    own.extend([x.1 for x in z.made.get(s.uid) ?? [] if x.0 == t])
+                }
+            }
+            rows = [r for r in rows if zx_peek(r) in own]
+            if len(rows) == 0 { rows = zx_rows(z, t) }
+        }
+    }
     let i = if z.chance(50) { len(rows) - 1 - z.rnd(min(3, len(rows))) } else { z.rnd(len(rows)) }
     let row = rows[i]
     let d = z.decls[t]
@@ -144,7 +181,9 @@ fn zx_gen(z: Zx, g: ZxGen, ti: int, slot: str, name: str, depth: int) -> ZxJ {
     let k = t.k
     if k == "int" or k == "str" or k == "float" or k == "big" {
         let old = g.like.get(name)
-        if old != none and z.chance(92) { return old }
+        if old != none and z.chance(if g.route in z.givers { 98 } else { 92 }) {
+            return old
+        }
         if k == "str" and z.chance(60) {
             for t2 in reversed(z.toks) {
                 if t2.name == name and t2.kind == "answer" { return t2.v }
@@ -157,7 +196,7 @@ fn zx_gen(z: Zx, g: ZxGen, ti: int, slot: str, name: str, depth: int) -> ZxJ {
                 if best < 0 or n > l[best] or n == l[best] and z.chance(50) { best = c }
             }
             if best >= 0 {
-                let v = zx_column(z, best // 1000, best % 1000)
+                let v = zx_column(z, g, best // 1000, best % 1000)
                 if v != none { return v }
             }
         }
@@ -266,6 +305,10 @@ fn zx_creds(z: Zx, i: int) -> [ZxCred] {
     return out
 }
 
+fn zx_me(creds: [ZxCred]) -> str {
+    return if len(creds) == 0 { "" } else { zx_write(creds[0].v) }
+}
+
 fn zx_cred(z: Zx, i: int, kind: str, name: str, out: [ZxCred]) {
     if z.chance(4) { return }
     if z.chance(2) {
@@ -274,6 +317,14 @@ fn zx_cred(z: Zx, i: int, kind: str, name: str, out: [ZxCred]) {
     }
     let best: ZxToken? = none
     let score = -1000000
+    let wants: {int} = set()  # tables of which the route needs a row
+    if len(z.mine) > 1 {
+        for s in z.needs[i] {
+            for c in (z.links.get(s) ?? {}).keys() {
+                wants.add(c // 1000)
+            }
+        }
+    }
     for t in z.toks {
         if kind == "cookie" and t.kind == "cookie" and t.name != name { continue }
         if kind != "cookie" and t.kind == "cookie" { continue }
@@ -283,6 +334,7 @@ fn zx_cred(z: Zx, i: int, kind: str, name: str, out: [ZxCred]) {
         } else {
             0
         }
+        if len(wants) > 0 { s += 15 * min(3, len(wants & (z.mine.get(zx_write(t.v)) ?? set()))) }
         if s > score {
             score = s
             best = t
@@ -361,8 +413,10 @@ fn zx_like(z: Zx, names: [str]) -> {str: ZxJ} {
 fn zx_make(z: Zx, i: int) -> ZxStep {
     let r = z.m.routes[i]
     let g = ZxGen(i, odd=3)
+    let creds = zx_creds(z, i)
+    g.me = zx_me(creds)
     let names = zx_field_names(z, r)
-    if len(names) >= 2 and z.chance(if len(r.adds) > 0 { 25 } else { 75 }) {
+    if len(names) >= 2 and z.chance(if i in z.givers { 95 } elif len(r.adds) > 0 { 25 } else { 75 }) {
         g.like = zx_like(z, names)
     }
     let args: [ZxArg] = []
@@ -396,7 +450,32 @@ fn zx_make(z: Zx, i: int) -> ZxStep {
         args.append(ZxArg("raw", "", v))
     }
     let net = if r.fetches and z.chance(25) { 1 + z.rnd(3) } else { 0 }
-    return ZxStep(z.next_uid(), i, args, zx_owner_creds(z, r, args) ?? zx_creds(z, i), net)
+    return ZxStep(z.next_uid(), i, args, zx_owner_creds(z, r, args) ?? creds, net)
+}
+
+# zx_vary makes the request again with most of what it had.
+fn zx_vary(z: Zx, st: ZxStep) -> ZxStep {
+    let s = zx_make(z, st.route)
+    let old = {a.from + " " + a.name: a.v for a in st.args}
+    let args: [ZxArg] = []
+    let keep = [50, 70, 85, 95][z.rnd(4)]
+    for a in s.args {
+        let was = old.get(a.from + " " + a.name)
+        if was == none {
+            args.append(a)
+            continue
+        }
+        let v = a.v
+        match (a.v, was) {
+            (ZObj(ks, vs), ZObj(ks2, vs2)) => {
+                let before = {k: x for k, x in zip(ks2, vs2)}
+                v = ZObj(ks, [if z.chance(keep) { before.get(k) ?? x } else { x } for k, x in zip(ks, vs)])
+            }
+            _ => { if z.chance(keep) { v = was } }
+        }
+        args.append(ZxArg(a.from, a.name, v))
+    }
+    return ZxStep(s.uid, s.route, args, if z.chance(keep) { st.creds } else { s.creds }, s.net)
 }
 
 # zx_raw_text is a body that is no JSON: lines of CSV with one of the headers that the program names.
@@ -484,7 +563,16 @@ fn zx_learn(z: Zx, st: ZxStep, res: ZxRes) {
         }
     }
     if not res.ok() { return }
-    for k, x in zx_fields(st).items() {
+    let accepted = zx_fields(st)
+    for a in st.args {
+        if a.from == "query" or a.from == "path" {
+            match a.v {
+                ZDay(_, _) => { accepted[a.name] = a.v }
+                _ => {}
+            }
+        }
+    }
+    for k, x in accepted.items() {
         match x {
             ZStr(_) | ZNum(_) | ZDay(_, _) => {
                 let l = z.sent_as.get(k) ?? []

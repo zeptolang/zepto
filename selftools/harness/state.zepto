@@ -58,6 +58,18 @@ struct ZxToken {
 
 struct ZxEntry { steps: [ZxStep], uses: int = 0 }
 
+# A sequence that is worth keeping, once what does not matter in it is left out.
+struct ZxKeep {
+    steps: [ZxStep]
+    fresh: [int]
+    status: int
+    body: str
+    front: ZxFront?
+}
+
+# A refusal, to go on from the state in which it came.
+struct ZxFront { steps: [ZxStep], depth: int, uses: int = 0 }
+
 struct ZxFind {
     level: int  # 0 must never happen, 1 looks wrong compared with the rest of the program
     kind: str
@@ -100,6 +112,8 @@ struct Zx {
     res: [ZxRes] = []
     toks: [ZxToken] = []  # tokens that answers of this sequence gave
     made: {int: [(int, int)]} = {}  # by step: the table and id of each row it added
+    mine: {str: {int}} = {}  # by login: the tables to which it added rows
+    steps_that_add: [ZxStep] = []
     who: {str: (int, int)} = {}  # (table, id) of the row that added it: "table:id" -> (step, nth)
 
     requests: int = 0
@@ -120,9 +134,12 @@ struct Zx {
     main_said: str = ""  # "serve", or why the main of the program stopped before it
     givers: {int} = set()  # routes that gave a token
     needs: [[str]] = []  # for each route the slots of the values that it cannot do without
+    about: [{str}] = []  # for each route the tables that it needs or adds to
     tally: {str: (int, int)} = {}  # route, field and kind of value -> accepted, refused
     first: {str: ZxEntry} = {}  # the first sequence in which it was accepted
     stored: {str: ZxField2} = {}  # route, table and column -> whether what was sent is what is stored
+    todo: [ZxKeep] = []
+    front: [{str: ZxFront}] = []  # for each route the ways in which it refused
     notes_end: [str] = []
     trouble: str = ""  # why a request could not be sent, for the tests of this tool
 

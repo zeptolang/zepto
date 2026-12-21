@@ -32,12 +32,22 @@ fn zx_main() {
     z.good = [[] for _ in m.routes]
     z.statuses = [{} for _ in m.routes]
     z.refused = [{} for _ in m.routes]
+    z.front = [{} for _ in m.routes]
     for n in m.envs {
         let v = zx_on_env_(n)
         if v != 0 { z.toks.append(ZxToken(ZStr(zx_as_str(v)), "env", n, zx_as_str(v), -1)) }
     }
     zx_guess_links(z)
     z.needs = [zx_needs(z, i) for i in range(len(m.routes))]
+    for i, r in enumerate(m.routes) {
+        let about = set(r.adds + r.changes + r.deletes)
+        for s in z.needs[i] {
+            for c in (z.links.get(s) ?? {}).keys() {
+                about.add(m.tables[c // 1000].name)
+            }
+        }
+        z.about.append(about)
+    }
     let from = now_ms()
     zx_search(z, z.limit)
     let searched = now_ms() - from
@@ -70,6 +80,11 @@ fn zx_main() {
             for k, v in z.refused[i].items() {
                 print(f"      {k}   <- {v}")
             }
+        }
+    }
+    if "--counts" in a {
+        for i, r in enumerate(m.routes) {
+            print(f"  {zx_name(r)}: {z.ok_count[i]} of {z.try_count[i]} {z.statuses[i]} fronts {[(k, f.depth, f.uses, len(f.steps)) for k, f in z.front[i].items()]}")
         }
     }
     if "--parts" in a {

@@ -15,12 +15,14 @@ fn zx_part_key(uid: int, path: [str], cut: str) -> str {
 # zx_ref is the expression for a value that is only known when the test runs, "" for others.
 fn zx_ref(w: ZxShow, v: ZxJ) -> str {
     return match v {
-        ZDay(n, _) => if not w.clock {
+        ZDay(n, rest) => if not w.clock {
             ""
-        } elif n == 0 {
-            "today()"
         } else {
-            f"add_days(today(), {n})"
+            (if n == 0 { "today()" } else { f"add_days(today(), {n})" }) + if rest == "#7" {
+                "[:7]"
+            } else {
+                ""
+            }
         }
         ZAns(uid, path, cut) => w.names.get(zx_part_key(uid, path, cut), "")
         _ => ""
@@ -34,7 +36,7 @@ fn zx_code(w: ZxShow, v: ZxJ, f: [bool]) -> str {
     if e != "" {
         f[0] = true
         return match v {
-            ZDay(_, rest) => "\"\0" + e + "\x01" + rest + "\""
+            ZDay(_, rest) => "\"\0" + e + "\x01" + rest.replace("#7", "") + "\""
             _ => match zx_known(w.z, v) ?? ZNull {
                 ZNum(_) => "\0" + e + "\x01"
                 _ => "\"\0" + e + "\x01\""
@@ -175,7 +177,7 @@ fn zx_call(w: ZxShow, s: ZxStep, r: ZxRoute, res: ZxRes) -> str {
         if e != "" {
             f[0] = true
             return "\0" + e + "\x01" + match v {
-                ZDay(_, rest) => quote_url(rest)
+                ZDay(_, rest) => quote_url(rest.replace("#7", ""))
                 _ => ""
             }
         }

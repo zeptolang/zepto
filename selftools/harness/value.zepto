@@ -8,7 +8,7 @@ enum ZxJ {
     ZStr(s: str)
     ZArr(xs: [ZxJ])
     ZObj(ks: [str], vs: [ZxJ])
-    ZDay(n: int, rest: str)  # a date, n days from today; rest is the time after it
+    ZDay(n: int, rest: str)  # a date, n days from today; rest is the time after it, or "#7": only the month
     ZAns(step: int, path: [str], cut: str)  # a text in the answer to an earlier request; cut: the name of a cookie
     ZRow(step: int, table: int, nth: int)  # the id of the nth row that an earlier request added to the table
 }

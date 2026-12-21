@@ -108,7 +108,7 @@ fn chained_fixups(nseg: int, seg: int, seg_off: int, starts: [int], imports: [st
 
 fn build_macho(p: MachProgram, rt: RtImage, tls_img: TlsImage? = none) -> [int] {
     let m = p.m
-    let text_size = len(p.text) * 4
+    let text_size = len(p.text) * p.unit
     # The runtime's adrp instructions need it at the same offset in a 4 KB page as in its image.
     # If ld placed rt.data on a 64 KB boundary right after rt.text_end, align rt_at to a 16 KB page
     # so __TEXT and __RTDATA do not share a macOS page.
@@ -230,7 +230,8 @@ fn build_macho(p: MachProgram, rt: RtImage, tls_img: TlsImage? = none) -> [int] 
 
     let head: [int] = []
     app_le(head, 0xfeedfacf, 4)  # MH_MAGIC_64
-    for v in [0x0100000c, 0, 2, c.n, len(c.b)] {  # arm64, MH_EXECUTE
+    let cpu = if p.unit == 1 { [0x01000007, 3] } else { [0x0100000c, 0] }  # x86-64, arm64
+    for v in [cpu[0], cpu[1], 2, c.n, len(c.b)] {  # MH_EXECUTE
         app_le(head, v, 4)
     }
     app_le(head, 0x200085, 4)  # MH_NOUNDEFS|MH_DYLDLINK|MH_TWOLEVEL|MH_PIE
@@ -241,7 +242,7 @@ fn build_macho(p: MachProgram, rt: RtImage, tls_img: TlsImage? = none) -> [int] 
     let out = [0] * sig_at
     copy_into(out, 0, head, 0, len(head))
     for i, w in enumerate(p.text) {
-        put_le(out, macho_head + i * 4, w, 4)
+        put_le(out, macho_head + i * p.unit, w, p.unit)
     }
     copy_into(out, rt_at + rt.text_start, rt.file, rt.text_start, rt.text_end)
     copy_into(out, rt_data_off + rt_at + rt.data - rt_data, rt.file, rt.data_off, len(rt.file))

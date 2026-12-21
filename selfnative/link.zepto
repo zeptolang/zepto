@@ -138,6 +138,7 @@ struct MachProgram {
     text: [int]  # the start stub, then the functions
     all: [Placed]
     fn_at: {str: int}
+    unit: int = 4  # the bytes of one element of text: 4 for ARM64, 1 for x86-64 (selfx86/)
 }
 
 # start_stub is the entry point: it calls rt_start(argc, argv, envp, &info) with a ProgInfo on the stack.
@@ -253,7 +254,7 @@ fn link(p: MachProgram, rt: RtImage, l: MemLayout) -> [int] {
         if sym == "$rtdata_end" { return l.rt + rt.data_end }
         if sym == "$text" { return l.text }
         if sym == "$tlsimage" { return l.tls }
-        if sym in p.fn_at { return l.text + p.fn_at[sym] * 4 }
+        if sym in p.fn_at { return l.text + p.fn_at[sym] * p.unit }
         if sym in m.data_sym { return l.data + m.data_sym[sym] }
         if sym in rt.syms { return l.rt + rt.syms[sym] }
         fail(f"native: the runtime has no `{sym}`")
@@ -263,8 +264,10 @@ fn link(p: MachProgram, rt: RtImage, l: MemLayout) -> [int] {
         for r in pl.rels {
             let target = resolve(r.sym) + r.add
             let at = pl.at + r.at
-            let pc = l.text + at * 4
-            if r.kind == REL_CALL {
+            let pc = l.text + at * p.unit
+            if p.unit == 1 {
+                put_le(text, at, target - (pc + 4), 4)  # REL_PC32 of selfx86/amd64.zepto
+            } elif r.kind == REL_CALL {
                 let d = (target - pc) >> 2
                 if d >= 1 << 25 or d < - (1 << 25) {
                     fail("native: the program is too large for a direct call")
@@ -296,7 +299,7 @@ fn build_elf(p: MachProgram, rt: RtImage, tls_img: TlsImage? = none) -> [int] {
     let base = 0x400000
     let text_off = align_up(len(rt.file), 16)
     let text_addr = align_up(base + rt.data_end, page_size) + text_off % page_size
-    let text_size = len(p.text) * 4
+    let text_size = len(p.text) * p.unit
     let data_off = align_up(text_off + text_size, 16)
     let data_addr = align_up(text_addr + text_size, page_size) + data_off % page_size
     let bss_addr = align_up(data_addr + len(p.m.data), 16)
@@ -315,7 +318,7 @@ fn build_elf(p: MachProgram, rt: RtImage, tls_img: TlsImage? = none) -> [int] {
     let out = [0] * data_off
     copy_into(out, 0, rt.file, 0, len(rt.file))
     for i, w in enumerate(p.text) {
-        put_le(out, text_off + i * 4, w, 4)
+        put_le(out, text_off + i * p.unit, w, p.unit)
     }
     out.extend(data)
     if tls != none {
@@ -345,7 +348,7 @@ fn build_elf(p: MachProgram, rt: RtImage, tls_img: TlsImage? = none) -> [int] {
     }
     copy_into(head, 0, [0x7f, 69, 76, 70, 2, 1, 1], 0, 7)
     put_le(head, 16, 2, 2)  # ET_EXEC
-    put_le(head, 18, 183, 2)  # EM_AARCH64
+    put_le(head, 18, if p.unit == 1 { 62 } else { 183 }, 2)  # EM_X86_64, EM_AARCH64
     put_le(head, 20, 1, 4)
     put_le(head, 24, text_addr, 8)  # entry: the stub
     put_le(head, 32, 64, 8)  # program headers follow

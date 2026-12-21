@@ -5,11 +5,11 @@
 # Steps: read_ir (ir.zepto), optimize (opt.zepto), allocate (regalloc.zepto), compile_arm64
 # (arm64.zepto, encode.zepto), link and build_elf (link.zepto), build_macho with its signature (macho.zepto).
 
-# default_tls_path is tls_arm64.elf next to rt_path.
-fn default_tls_path(rt_path: str) -> str {
+# default_tls_path is tls_arm64.elf (or tls_amd64.elf) next to rt_path.
+fn default_tls_path(rt_path: str, arch: str = "arm64") -> str {
     let parts = rt_path.split("/")
-    if len(parts) <= 1 { return "tls_arm64.elf" }
-    parts[len(parts) - 1] = "tls_arm64.elf"
+    if len(parts) <= 1 { return f"tls_{arch}.elf" }
+    parts[len(parts) - 1] = f"tls_{arch}.elf"
     return "/".join(parts)
 }
 
@@ -18,7 +18,7 @@ fn load_tls_for(m: Module, rt_path: str, tls_path: str) -> TlsImage? {
     if not m.tls { return none }
     let p = tls_path
     if p == "" { p = env("ZEPTO_TLS") ?? "" }
-    if p == "" { p = default_tls_path(rt_path) }
+    if p == "" { p = default_tls_path(rt_path, m.target.split("/")[-1]) }
     if not file_exists(p) { fail(f"native: TLS blob not found: {p}") }
     return load_tls(read_file(p).bytes())
 }

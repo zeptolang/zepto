@@ -333,6 +333,29 @@ fn zx_search(z: Zx, until: int) {
     }
 }
 
+# zx_search_all goes on as long as the search still reaches something new. True if the clock stopped it.
+fn zx_search_all(z: Zx, from: int) -> bool {
+    if z.limit > 0 {
+        zx_search(z, z.limit)
+        return false
+    }
+    let last = 0
+    let state = (0, 0)
+    while true {
+        zx_search(z, z.requests + 20000)
+        let is = (len([s for s in z.seen if s]), len([n for n in z.ok_count if n > 0]))
+        if is != state {
+            state = is
+            last = z.requests
+        }
+        if z.requests >= 1500000 or z.requests >= 120000 and z.requests - last >= max(80000, last // 2) {
+            return false
+        }
+        if now_ms() - from > 20000 { return true }
+    }
+    return false
+}
+
 # --- shortening ---
 
 fn zx_still(z: Zx, f: ZxFind, steps: [ZxStep]) -> bool {
@@ -438,6 +461,7 @@ fn zx_report(z: Zx, f: ZxFind) {
     let limit = z.limit
     if not zx_shorten(z, f) { f.more.append("(this was seen once and could not be repeated)") }
     z.finds.append(f)
+    if len(f.steps) > 0 { f.shown = zx_show(z, "explore: " + f.title, f.steps, f.want) }
     let mark = if f.level == 0 { "ERROR" } else { "CHECK" }
     print(f"{mark}  {f.title}")
     for m in f.more {
@@ -445,7 +469,7 @@ fn zx_report(z: Zx, f: ZxFind) {
     }
     if len(f.steps) > 0 {
         print()
-        print("    " + zx_show(z, "explore: " + f.title, f.steps, f.want).rstrip("\n").replace("\n", "\n    "))
+        print("    " + f.shown.rstrip("\n").replace("\n", "\n    "))
     }
     print()
 }

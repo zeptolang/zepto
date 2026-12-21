@@ -79,6 +79,7 @@ struct ZxFind {
     steps: [ZxStep]
     want: str  # what the test asserts about the last answer
     again: fn(Zx, [ZxStep], [ZxRes]) -> bool  # whether the steps still show it
+    shown: str = ""  # as a test
 }
 
 struct Zx {

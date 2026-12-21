@@ -7,12 +7,14 @@ fn zx_main() {
     zx_poke1(zx_at_rt_in_test(), 1)
     let out_hook = zx_peek(zx_at_rt_out_hook())
     zx_poke(zx_at_rt_err_log_hook(), zx_at_f_zx_err())
-    z.limit = 60000
+    z.limit = 0
+    let tests = ""
     let i = 1
     let a = args()
     while i < len(a) {
         if a[i - 1] == "--seed" { z.seed = int(a[i]) % 2147483646 + 1 }
         if a[i - 1] == "--requests" { z.limit = int(a[i]) }
+        if a[i - 1] == "--tests" { tests = a[i] }
         i += 1
     }
     let decls = zx_at_program_tables()
@@ -50,7 +52,7 @@ fn zx_main() {
         z.about.append(about)
     }
     let from = now_ms()
-    zx_search(z, z.limit)
+    let late = zx_search_all(z, from)
     let searched = now_ms() - from
     zx_people(z)
     zx_leaks(z)
@@ -90,6 +92,12 @@ fn zx_main() {
         for i, r in enumerate(m.routes) {
             print(f"  {zx_name(r)}: {z.ok_count[i]} of {z.try_count[i]} {z.statuses[i]} fronts {[(k, f.depth, f.uses, len(f.steps)) for k, f in z.front[i].items()]}")
         }
+    }
+    if late {
+        print("  stopped by the clock: with the same seed the next run may see more or less")
+    }
+    if tests != "" {
+        write_file(tests, "\n".join([f.shown for f in z.finds if f.want != "" and f.shown != ""]))
     }
     if "--parts" in a {
         for i, p in enumerate(z.places) {

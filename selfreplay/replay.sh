@@ -81,8 +81,10 @@ play() {
     guard=$!
     wait $player 2> /dev/null
     code=$?
+    player= # ended: its number may soon belong to another program, so nothing may send it a signal
     kill $guard 2> /dev/null
     wait $guard 2> /dev/null
+    guard=
     if [ -f "$tmp/stuck" ]; then
         echo "zepto $cmd: stopped after $wait s without progress; the last run did not end:" >&2
         return 0

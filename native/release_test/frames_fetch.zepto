@@ -1,0 +1,10 @@
+# Linux: a runtime error in a function whose frame record clang placed at sp+8 (fetch_fail): its lines "at" must be there.
+fn get(url: str) -> int {
+    let r = fetch(url)
+    return r.status
+}
+
+fn main() {
+    print("before")
+    print(get("http://127.0.0.1:1/x"))
+}

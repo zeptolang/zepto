@@ -15,12 +15,13 @@ from webtest import Server
 zepto = os.path.abspath(sys.argv[1])
 work = tempfile.mkdtemp(prefix="backup-")
 subprocess.run([zepto, "build", str(Path(__file__).resolve().parent / "store.zepto"), "-o", work + "/store"], check=True)
-checks = 0
+checks, failed = 0, 0
 
 def check(ok, what, *more):
-    global checks
+    """A failure is said and counted, and the rest is checked all the same."""
+    global checks, failed
     checks += 1
-    if not ok: print("FAILED:", what, *more); s.close(); shutil.rmtree(work, ignore_errors=True); sys.exit(1)
+    if not ok: failed += 1; print("FAILED:", what, *more)
 
 def tool(*args): return subprocess.run([zepto, *args], capture_output=True, text=True, timeout=120)
 
@@ -77,15 +78,8 @@ s.stop()
 check(Path(s.dir, "tables.jsonl").read_bytes().startswith(live) and len(Path(s.dir, "tables.jsonl").read_bytes()) > len(live), "and keeps what it wrote")
 p = tool("backup", s.dir, work + "/last")
 check(p.returncode == 2 and "already holds data" in p.stderr, "a copy onto an earlier copy is refused", p.returncode, p.stderr)
-empty = Path(work, "empty-but-served"); empty.mkdir()
-other = Server([work + "/store"]); shutil.rmtree(other.dir); other.dir = str(empty)
-def busy():
-    other.start()
-    Path(empty, "tables.jsonl").rename(Path(empty, "moved.jsonl"))   # only the lock is left to tell
-    p = tool("backup", work + "/last", str(empty))
-    check(p.returncode == 2 and "a service is running on" in p.stderr, "a copy into a folder that a service holds is refused", p.returncode, p.stderr)
-    Path(empty, "moved.jsonl").rename(Path(empty, "tables.jsonl")); other.stop()
-t = threading.Thread(target=busy); t.start(); t.join()
+# a folder that a service holds, but whose tables.jsonl was moved away, is a known finding of 0.2.7: it is
+# checked in found/17_backup_into_held_folder.py and moves back here when that is fixed
 
 # --- a damaged file ---
 f = Path(s.dir, "tables.jsonl")
@@ -114,4 +108,5 @@ s.stop()
 p = tool("repair", s.dir)
 check(p.returncode == 0 and "nothing to repair" in p.stdout and not Path(s.dir, "tables.jsonl.repaired").exists(), "a file that can be read needs no repair", p.stdout, p.stderr)
 s.close(); shutil.rmtree(work, ignore_errors=True)
-print(f"backup and repair: {checks} checks pass, {len(copies)} copies under load of {len(confirmed)} new items and {counted[0]} increments")
+print(f"backup and repair: {checks} checks, {failed} failed, {len(copies)} copies under load of {len(confirmed)} new items and {counted[0]} increments")
+sys.exit(bool(failed))

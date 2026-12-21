@@ -814,7 +814,8 @@ extern bool mc_trying;
 Str *mc_holds(void);
 enum { MC_DURABLE, MC_PIPE_R, MC_PIPE_W, MC_JPIPE_R, MC_JPIPE_W, MC_WAITING, MC_JSLEEP, MC_WORK, MC_CONNS, MC_WRITES, MC_READS, MC_RERUNS, MC_LIVE, MC_TOP };
 enum { TAG_PIPE = 5 };
-static bool mc_show_pos, mc_arenas; // mc_arenas: request arenas for routes that change something too (0 only to measure)
+extern bool mc_show_pos;
+static bool mc_arenas; // mc_arenas: request arenas for routes that change something too (0 only to measure)
 static bool mc_hashes[256]; // per route: it hashes a password before it changes something, so it is always tried first
 static u8 mc_score[256]; // per route that may write: high if it seldom does, then it is first tried on a snapshot
 
@@ -2046,6 +2047,12 @@ static void respond_flags(Conn *c, bool head, bool http10, bool keep10, Answer *
     if (close || (!head && has_cl && body_ok && cl_val != written)) c->closing = true;
 }
 
+// For the test: the place of a run of an `every` block in the order (bench/INTERFACE.md).
+static void mc_every_ran(i64 i) {
+    Str *l = rt_sprintf("every %d %d\n", mc_pos, i);
+    rt_write_all(2, l->p, l->len);
+}
+
 // Entry point for every route and every-block coroutine on its own stack.
 static _Noreturn void coro_main(void *arg) {
 #ifdef RT_ASAN
@@ -2118,11 +2125,16 @@ static _Noreturn void coro_main(void *arg) {
         if (!msg) {
             ej->d->run();
             if (rt_tx_commit) rt_tx_commit();
+            if (mc_show_pos) mc_every_ran(ej - everys_st);
             rt_try_leave(&f);
             rt_route_frame = saved;
         } else {
             rt_route_frame = saved;
             if (rt_tx_undo) rt_tx_undo();
+            if (mc_show_pos) {
+                if (rt_tx_commit) rt_tx_commit(); // of nothing: only its place
+                mc_every_ran(ej - everys_st);
+            }
             if (!(shutting && stop_expired)) {
                 Str *line = rt_sprintf("every (%s): %s\n", ej->d->at, msg);
                 rt_write_all(2, line->p, line->len);

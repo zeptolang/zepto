@@ -956,9 +956,19 @@ static void mc_check(const char *at) { // every index has exactly the rows of it
 }
 #endif
 
+bool mc_show_pos; // the test asks for the order (ZEPTO_MC_POS)
+
 i64 mc_commit(void) {
     if (mc_mode == 1) return 0; // what a snapshot shows is on the disk
-    if (!mc_locked) return 0;   // no table was used
+    if (!mc_locked) {           // no table was used: for the test it stands at the newest snapshot
+        if (mc_show_pos) {
+            i64 mode = mc_mode;
+            mc_begin(1);
+            __atomic_store_n(&M->w[mc_me].reading, 0, SEQ);
+            mc_mode = mode, mc_t = M->work;
+        }
+        return 0;
+    }
     bool changed = tx.nchanges > 0;
     if (changed) {
         JournalLine l = {0};

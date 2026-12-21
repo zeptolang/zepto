@@ -8,7 +8,8 @@
 #
 # The compiler is built three times: by ZEPTO, by the result, and by the result of that. The last two must be the same
 # file, else nothing is written. The files are in build/release/: one archive for each target and SHA256SUMS. The same
-# checkout gives the same bytes, whichever Zepto and system it started from; for linux/amd64 also the clang must be the same.
+# checkout gives the same bytes, whichever Zepto and system it started from; for linux/amd64 also clang and lld must
+# be the same: the published file was made with LLVM and lld 22.1.8 of Homebrew.
 set -e
 cd "$(dirname "$0")/.."
 say() { printf '%s\n' "$*"; }

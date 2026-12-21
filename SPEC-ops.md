@@ -6,7 +6,7 @@ An addition to [SPEC.md](SPEC.md): details that most programs do not need.
 
 `zepto build PATH -o PROGRAM` makes one file that needs nothing on the server, no libc either. Copy it there and start it; SIGTERM stops it after the requests that run have been answered (it waits one second for those that wait for something else).
 
-**`--release`** lets LLVM optimize the program. Results and errors are the same; plain code is up to twice as fast, and the file is smaller. It takes seconds and needs clang, and for Linux also `ld.lld`: Apple's clang on a Mac for the Mac itself, LLVM's for the rest. `ZEPTO_CLANG` and `ZEPTO_LLD` name other ones than those in `PATH`. The compiled runtime is kept in `~/.cache/zepto` (or `ZEPTO_CACHE`), which can be deleted at any time.
+**`--release`** lets LLVM optimize the program. Results and errors are the same; plain code is up to twice as fast, and the file is smaller. It takes seconds and needs clang, and for Linux also `ld.lld`: Apple's clang on a Mac for the Mac itself, LLVM's for the rest. `ZEPTO_CLANG` and `ZEPTO_LLD` name other ones than those in `PATH`. The compiled runtime is kept in `~/.cache/zepto` (or `ZEPTO_CACHE`), which can be deleted at any time; without a home folder it is compiled for every build.
 
 **`--target linux/arm64`, `linux/amd64` or `darwin/arm64`** builds for another system. For `linux/amd64` every build goes through LLVM, with or without `--release`.
 
@@ -28,11 +28,13 @@ An addition to [SPEC.md](SPEC.md): details that most programs do not need.
 
 ## Services
 
+**Who can reach it.** `serve` listens on `127.0.0.1`: only programs on the same machine reach the service, such as a proxy that speaks `https` to the world. In a container, or to be reached from other machines, give it all addresses: `serve(port=8000, data="data", host="0.0.0.0")`. `host` takes `localhost`, an IPv4 address, `::` or `::1`, and no other names. A service speaks plain `http`; `max_body` is the largest body in bytes (default 1 MB).
+
 **`fetch`.** A `body` without a `Content-Type` in `headers` is sent as `application/json`. Redirects are not followed: a 3xx is an answer like any other (following it could send the body to another host); read `headers["Location"]` if you mean to go on. `timeout` covers the whole request, the body included. An answer over 10 MB, an address that is not `http://` or `https://`, a network error and a timeout fail with a message that starts with `fetch URL:`. The `headers` of the answer have canonical names (`Content-Type`, `Set-Cookie`, `Location`), as those of `call`, several values joined with `, `.
 
 **`every`.** The seconds are computed once, when `serve` starts, so they may name a global. The first run comes one period after the start, the next one a period after the previous run started; a run that takes longer is followed right away by the next, never by two at once, and missed runs are not made up. A failing run is undone, written to the log with its place, and the next run comes as planned. A run that is going on when the service is stopped finishes first; one that waits for `fetch` has one second for it.
 
-**One thread.** A service handles one request at a time, on one processor; only waiting for `fetch`, for the disk and for slow clients happens beside other requests. So a route that computes for a second holds up every other request for a second, and a second program cannot share the data folder. `serve` listens on names and addresses of this machine only as `localhost`, IPv4 addresses, `::` and `::1`.
+**One thread.** A service handles one request at a time, on one processor; only waiting for `fetch`, for the disk and for slow clients happens beside other requests. So a route that computes for a second holds up every other request for a second, and a second program cannot share the data folder.
 
 **Passwords.** `hash_password` uses PBKDF2-SHA256 with 600,000 rounds (OWASP's advice of 2023): one hash or check costs about 25 ms on a fast ARM64 processor, and all other requests wait for it. On x86-64 it takes about seven times as long or more: the runtime does not use the SHA instructions of these processors yet. So a service checks at most about 40 logins a second; limit the attempts per address in front of it. Hashes made by older versions still check. Known: a login whose name does not exist answers faster than one with a wrong password, so the time tells whether a name is taken.
 

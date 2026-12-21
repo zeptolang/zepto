@@ -157,6 +157,8 @@ Best of seven runs, seconds, the same algorithms in three languages (Go 1.27, GC
 | `release/` | the command `zepto`, and how a release is made |
 | [SPEC-ops.md](SPEC-ops.md), [SPEC-python.md](SPEC-python.md) | running a service; known differences from Python |
 
+The files `*.go` and the folder `runtime/` are the first version of the compiler, which was written in Go. Nothing uses it any more, and it will be removed. The files `BIG-*.md` are notes from the work on its successor.
+
 The compiler is built by an earlier Zepto. `release/bootstrap.sh` downloads the published one that `release/SEED` names, checks its SHA-256 sum, and builds this source with it, then with the result, until two in a row are the same bytes. It needs Python 3 and patch, on x86-64 also clang and lld:
 
 ```
@@ -164,7 +166,9 @@ release/bootstrap.sh
 tests/run.sh build/zepto/bin/zepto
 ```
 
-The second line runs all tests, with Python 3.12.
+The second line runs the tests, with Python 3.12, and says which it leaves out: those that make the disk fail need GCC for ARM64 Linux.
+
+Three files in `native/rt/` are compiled ones, and the bootstrap takes them as they are: `rt_arm64.elf`, which `native/rt/build.sh` makes again from the C beside it (with GCC 14.2 the same bytes), and `tls_arm64.elf` and `tls_amd64.elf`, which `native/tls/build.sh` makes with Rust.
 
 ## Name
 

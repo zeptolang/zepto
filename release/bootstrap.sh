@@ -1,5 +1,5 @@
 #!/bin/sh
-# From the source alone to a compiler: fetches the published Zepto that release/SEED names for this system, checks its
+# From a checkout to a compiler: fetches the published Zepto that release/SEED names for this system, checks its
 # SHA-256 sum, and builds the compiler of this checkout with it (release/build.sh): build/zepto/bin/zepto.
 #   release/bootstrap.sh                 the compiler
 #   release/bootstrap.sh all             and the files of a release

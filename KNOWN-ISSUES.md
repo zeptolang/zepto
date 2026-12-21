@@ -6,7 +6,7 @@ Tests for most of them are in `tests/fuzz/found` and `tests/web/found`. Differen
 
 - The example login answers faster for a name that does not exist, so names can be guessed by measuring time.
 - A login hash holds up all other requests for about 25 ms on ARM64 and for some tenths of a second on x86-64, so a flood of logins makes a service slow for everybody.
-- **One client can stall a service, without a login.** One request with tens of thousands of parameters, form fields or headers keeps it busy for seconds; so do bodies sent in very many small chunks. The number of header lines and the length of chunk extensions have no limit, and neither have answers that a client asks for and does not read. 0.2.6 refused most of this. Until it is fixed, put a proxy in front that limits headers, addresses, forms and connections, and reads bodies completely before it passes them on.
+- **One client can stall a service, without a login.** One request with 50,000 different parameters, form fields or headers keeps it busy for some seconds, one with 200,000, which fits into a form of 1 MB, for a minute; so do bodies sent in very many small chunks. The number of header lines and the length of chunk extensions have no limit, and neither have answers that a client asks for and does not read. 0.2.6 refused most of this. Until it is fixed, put a proxy in front that limits headers, addresses, forms and connections, and reads bodies completely before it passes them on.
 - `fetch` with an address from a request reaches whatever the server can reach (see [SPEC-ops.md](SPEC-ops.md)).
 
 ## Services
@@ -26,6 +26,7 @@ Tests for most of them are in `tests/fuzz/found` and `tests/web/found`. Differen
 - A `migrate` that has run can stop the program from compiling after a later change of the table. It can then be deleted, but the message does not say so.
 - An edit of a `migrate` that has run is refused if it assigns a column that is renamed or converted in the same start and no new `migrate` assigns it: the edit may only follow the new name, but it may also be a conversion that would never run.
 - `zepto test` can't start from old data, so migrations can't be tested in the language.
+- Bytes in a stored text that are not UTF-8, which only a damaged disk or another program can write, are noticed neither at the start nor by `zepto repair`. A `tables.jsonl` of 0 bytes is taken as a new one.
 - `zepto repair` does not notice a line that is valid JSON but no row of the table, and offers an empty copy if no line can be read.
 - Copies `tables.jsonl.before-*` are kept forever.
 - `zepto backup` does not notice a service that runs on `DEST` if its `tables.jsonl` was moved away while it ran.

@@ -33,13 +33,13 @@ struct FPart {
 struct Comment { text: str, tok: int, own_line: bool, line: int }
 
 # The error that stopped the lexer or the parser. fail() carries only a message, so the rest waits here.
-struct Diag { pos: Pos, msg: str, help: str }
+struct Diag { pos: Pos, msg: str, help: str, fix: Fix? = none }
 
 let syntax_error: Diag? = none
 
 # syntax records an error and returns its message, for `fail(syntax(...))`.
-fn syntax(p: Pos, help: str, msg: str) -> str {
-    syntax_error = Diag(p, msg, help)
+fn syntax(p: Pos, help: str, msg: str, fix: Fix? = none) -> str {
+    syntax_error = Diag(p, msg, help, fix)
     return msg
 }
 
@@ -225,8 +225,12 @@ struct Lexer {
             for op in ops {
                 if self.at(op) {
                     self.advance(len(op))
-                    if op == "&&" { fail(syntax(p, "write `and`", "unexpected `&&`")) }
-                    if op == "||" { fail(syntax(p, "write `or`", "unexpected `||`")) }
+                    if op == "&&" {
+                        fail(syntax(p, "write `and`", "unexpected `&&`", word_fix(self, p, "and")))
+                    }
+                    if op == "||" {
+                        fail(syntax(p, "write `or`", "unexpected `||`", word_fix(self, p, "or")))
+                    }
                     self.emit(TOp, op, p)
                     return true
                 }

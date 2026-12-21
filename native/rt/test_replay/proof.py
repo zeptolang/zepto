@@ -13,7 +13,7 @@ ap.add_argument("--zc", required=True); ap.add_argument("--bench", required=True
 ap.add_argument("--rounds", type=int, default=4); ap.add_argument("--seconds", type=float, default=1.5)
 ap.add_argument("--jobs", type=int, default=6); ap.add_argument("--seed", type=int, default=1)
 ap.add_argument("--keep", action="store_true"); ap.add_argument("--mb", type=int, default=64)
-ap.add_argument("--rows", type=int, default=60)
+ap.add_argument("--rows", type=int, default=60); ap.add_argument("--spoil", type=float, default=0.12, help="how many requests are changed somewhere"); ap.add_argument("--save", help="keep the recordings in this folder, by service")
 A = ap.parse_args()
 here = os.path.dirname(os.path.abspath(__file__)); rt = os.path.dirname(here)
 sys.path.insert(0, A.bench); sys.dont_write_bytecode = True
@@ -71,12 +71,22 @@ def spoil(raw, rnd):
     """A request like this one, but wrong or different somewhere."""
     head, body = raw.split(b"\r\n\r\n", 1)
     lines = head.split(b"\r\n")
-    k = rnd.randrange(6)
+    k = rnd.randrange(10)
+    other = lambda m: b"%d" % rnd.choice([0, 1, 2, 7, 17, 33, 50, 99, 101, 149, 250, 777, 1001, 4999, 12345, int(m.group(0)[:9]) + 1, int(m.group(0)[:9]) * 3])
+    def one_number(t, more=0):
+        at = [m for m in re.finditer(rb"(?<![\w%.-])\d{1,9}(?![\w%])", t)]
+        if not at: return t
+        m = rnd.choice(at); return t[:m.start()] + other(m) + t[m.end():]
     if k == 0: lines = [l for l in lines if not l.lower().startswith((b"authorization", b"cookie", b"x-token"))]
     if k == 1: lines[0] = re.sub(rb"/\d+", lambda m: b"/%d" % rnd.randrange(1, 90), lines[0])
     if k == 2 and body: body = bytearray(body); body[rnd.randrange(len(body))] = rnd.choice(b'"x{}0,:'); body = bytes(body)
     if k == 3: lines[0] = lines[0].replace(b" /", b" /nothing/", 1)
     if k == 4: lines[0] = rnd.choice([b"GET", b"POST", b"DELETE", b"PUT", b"PATCH", b"HEAD"]) + lines[0][lines[0].index(b" "):]
+    if k in (6, 7): body = one_number(body)
+    if k == 8: q = lines[0].find(b"?"); lines[0] = lines[0] if q < 0 else lines[0][:q] + one_number(lines[0][q:-9]) + lines[0][-9:]
+    if k == 9 and b"?" in lines[0]: # without one parameter
+        q = lines[0].index(b"?"); ps = lines[0][q + 1:-9].split(b"&"); ps.pop(rnd.randrange(len(ps))); lines[0] = lines[0][:q] + (b"?" + b"&".join(ps) if ps else b"") + lines[0][-9:]
+    if k in (6, 7) and body: lines = [l if not l.lower().startswith(b"content-length") else b"Content-Length: %d" % len(body) for l in lines]
     if k == 5 and body: # the same body, but chunked
         lines = [l for l in lines if not l.lower().startswith(b"content-length")] + [b"Transfer-Encoding: chunked"]
         cut = rnd.randrange(len(body) + 1)
@@ -128,7 +138,7 @@ def client(port, reqs, until, answers, seed):
                 batch = []
                 for _ in range(n):
                     raw = rnd.choices(raws, ws)[0]
-                    if rnd.random() < 0.12: raw = spoil(raw, rnd)
+                    if rnd.random() < A.spoil: raw = spoil(raw, rnd)
                     u = uid(); batch.append((u, tagged(raw, u)))
                 data = b"".join(r for _, r in batch)
                 if rnd.random() < 0.1: # in pieces
@@ -160,6 +170,14 @@ def groups(rec):
     return out
 
 def one(name):
+    """Again after a while if the computer had no free port left: closed connections keep theirs for some seconds."""
+    for k in range(6):
+        res = one_try(name)
+        if not any("requested address" in b for b in res["bad"]): return res
+        shutil.rmtree(res["folder"], ignore_errors=True); time.sleep(5 + 5 * k)
+    return res
+
+def one_try(name):
     rnd = random.Random(f"{A.seed} {name}"); w = tempfile.mkdtemp(prefix="replay-" + name + "-")
     res = {"name": name, "answers": 0, "runs": 0, "streams": 0, "s500": 0, "processes": 0, "logs": 0, "bad": [], "data_same": 0, "data_prefix": 0, "unsent": 0}
     try:
@@ -241,6 +259,8 @@ def one(name):
         if up: B.stop_mock_server(up)
     except Exception as e:
         import traceback; res["bad"].append(traceback.format_exc())
+    if A.save and os.path.isdir(w + "/rec"):
+        d = f"{A.save}/{name}"; shutil.rmtree(d, ignore_errors=True); os.makedirs(d); shutil.move(w + "/rec", d + "/rec"); shutil.copy(w + "/rec.key", d + "/rec.key")
     if res["bad"]: res["folder"] = w
     elif not A.keep: shutil.rmtree(w)
     return res

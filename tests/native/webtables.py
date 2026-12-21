@@ -616,6 +616,100 @@ def test_cli_and_preserve(zepto, native_only, tmp, c):
             "table used before serve() refused", (rp.returncode, rp.stderr))
 
 
+# ---------------------------------------------------------------------------
+# 5. Test-helper reachability regressions (F1 & F2 from review-tables-int)
+# ---------------------------------------------------------------------------
+def test_helper_reachability(zepto, native_only, tmp, c):
+    # F1: multi-file project with transitive test-only helpers (direct + fn value) and test-only struct method calling call()
+    f1_dir = os.path.join(tmp, "f1_pkg")
+    os.makedirs(f1_dir, exist_ok=True)
+    open(os.path.join(f1_dir, "app.zepto"), "w").write(r'''
+table Item { name: str }
+route GET "/ok" () -> str { return "ok" }
+fn ok_def() -> int { return 42 }
+fn use_ok_def(x: int = ok_def()) -> int { return x }
+fn main() { print("ran", use_ok_def()) }
+''')
+    open(os.path.join(f1_dir, "tests.zepto"), "w").write(r'''
+struct TestHelper {
+    prefix: str
+    fn get_ok(self) -> int {
+        return call("GET", self.prefix).status
+    }
+}
+fn helper_inner() -> int {
+    let r = call("GET", "/ok")
+    assert r.status == 200
+    return r.status
+}
+fn helper_outer() -> int { return helper_inner() }
+fn helper_fnval() -> int {
+    let f = helper_inner
+    return f()
+}
+fn helper_method() -> int {
+    let h = TestHelper("/ok")
+    return h.get_ok()
+}
+test "t" {
+    assert helper_outer() == 200
+    assert helper_fnval() == 200
+    assert helper_method() == 200
+}
+''')
+    f1_nat = os.path.join(tmp, "f1_nat")
+    build(zepto, f1_dir, f1_nat, native=True)
+    rn = subprocess.run([f1_nat], capture_output=True, text=True)
+    c.check(rn.returncode == 0 and rn.stdout == "ran 42\n", "F1 transitive test helpers & methods + F2 ok default", (rn.returncode, rn.stdout, rn.stderr))
+    if not native_only:
+        f1_ref = os.path.join(tmp, "f1_ref")
+        build(zepto, f1_dir, f1_ref, native=False)
+        rr = subprocess.run([f1_ref], capture_output=True, text=True)
+        c.check(rn.stdout == rr.stdout and rn.returncode == rr.returncode, "F1 diff vs Go", (rn.stdout, rr.stdout))
+
+    # F2a: reachable function default param calling call(...) builds and matches Go
+    f2a_src = os.path.join(tmp, "f2a.zepto")
+    open(f2a_src, "w").write(r'''
+fn bad_def() -> int { return call("GET", "/x").status }
+fn use_def(x: int = bad_def()) -> int { return x }
+route GET "/x" () -> str { return "ok" }
+fn main() { print(use_def()) }
+''')
+    f2a_nat = os.path.join(tmp, "f2a_nat")
+    build(zepto, f2a_src, f2a_nat, native=True)
+    r2a = subprocess.run([f2a_nat], capture_output=True, text=True)
+    c.check(r2a.returncode == 0 and r2a.stdout == "200\n", "F2a reachable fn default param calling call() runs", (r2a.returncode, r2a.stdout, r2a.stderr))
+    if not native_only:
+        f2a_ref = os.path.join(tmp, "f2a_ref")
+        build(zepto, f2a_src, f2a_ref, native=False)
+        r2a_ref = subprocess.run([f2a_ref], capture_output=True, text=True)
+        c.check(r2a.stdout == r2a_ref.stdout and r2a.returncode == r2a_ref.returncode, "F2a diff vs Go", (r2a.stdout, r2a_ref.stdout))
+
+    # F2b: reachable method default param calling call(...) builds and matches Go
+    f2b_src = os.path.join(tmp, "f2b.zepto")
+    open(f2b_src, "w").write(r'''
+fn bad_mdef() -> int { return call("GET", "/x").status }
+struct Box {
+    n: int
+    fn get_or(self, x: int = bad_mdef()) -> int { return self.n + x }
+}
+route GET "/x" () -> str { return "ok" }
+fn main() {
+    let b = Box(1)
+    print(b.get_or())
+}
+''')
+    f2b_nat = os.path.join(tmp, "f2b_nat")
+    build(zepto, f2b_src, f2b_nat, native=True)
+    r2b = subprocess.run([f2b_nat], capture_output=True, text=True)
+    c.check(r2b.returncode == 0 and r2b.stdout == "201\n", "F2b reachable method default param calling call() runs", (r2b.returncode, r2b.stdout, r2b.stderr))
+    if not native_only:
+        f2b_ref = os.path.join(tmp, "f2b_ref")
+        build(zepto, f2b_src, f2b_ref, native=False)
+        r2b_ref = subprocess.run([f2b_ref], capture_output=True, text=True)
+        c.check(r2b.stdout == r2b_ref.stdout and r2b.returncode == r2b_ref.returncode, "F2b diff vs Go", (r2b.stdout, r2b_ref.stdout))
+
+
 def main():
     if len(sys.argv) < 2:
         print("usage: webtables.py path/to/zepto [--native-only]")
@@ -629,6 +723,7 @@ def main():
         test_table_ops(zepto, native_only, tmp, c)
         test_schema_migration(zepto, native_only, tmp, c)
         test_cli_and_preserve(zepto, native_only, tmp, c)
+        test_helper_reachability(zepto, native_only, tmp, c)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print(f"webtables ({'native-only' if native_only else 'diff vs Go'}): {c.ok} passed, {c.bad} failed")

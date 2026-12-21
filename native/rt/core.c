@@ -10,63 +10,211 @@ i64 rt_os; // 0 Linux, 1 macOS
 // --- libc stand-ins ---
 #ifndef ZEPTO_RT_VISIBLE
 
+static inline void memset_impl(void *d, int c, size_t n) {
+    u8 *a = d;
+    u64 w = (u8)c * 0x0101010101010101ull;
+    if (n <= 16) {
+        if (n >= 8) {
+            __builtin_memcpy(a, &w, 8);
+            __builtin_memcpy(a + n - 8, &w, 8);
+            return;
+        }
+        if (n >= 4) {
+            u32 w32 = (u32)w;
+            __builtin_memcpy(a, &w32, 4);
+            __builtin_memcpy(a + n - 4, &w32, 4);
+            return;
+        }
+        if (n >= 2) {
+            u16 w16 = (u16)w;
+            __builtin_memcpy(a, &w16, 2);
+            __builtin_memcpy(a + n - 2, &w16, 2);
+            return;
+        }
+        if (n) *a = (u8)c;
+        return;
+    }
+    if (n <= 32) {
+        __builtin_memcpy(a, &w, 8);
+        __builtin_memcpy(a + 8, &w, 8);
+        __builtin_memcpy(a + n - 16, &w, 8);
+        __builtin_memcpy(a + n - 8, &w, 8);
+        return;
+    }
+    u8 *end = a + n;
+    for (u8 *e = end - 32; a < e; a += 32) {
+        __builtin_memcpy(a, &w, 8);
+        __builtin_memcpy(a + 8, &w, 8);
+        __builtin_memcpy(a + 16, &w, 8);
+        __builtin_memcpy(a + 24, &w, 8);
+    }
+    __builtin_memcpy(end - 32, &w, 8);
+    __builtin_memcpy(end - 24, &w, 8);
+    __builtin_memcpy(end - 16, &w, 8);
+    __builtin_memcpy(end - 8, &w, 8);
+}
+
 void *memcpy(void *d, const void *s, size_t n) {
     u8 *a = d;
     const u8 *b = s;
-    while (n >= 8) {
-        u64 w;
-        __builtin_memcpy(&w, b, 8);
-        __builtin_memcpy(a, &w, 8);
-        a += 8, b += 8, n -= 8;
+    if (n <= 16) {
+        if (n >= 8) {
+            u64 w0, w1;
+            __builtin_memcpy(&w0, b, 8);
+            __builtin_memcpy(&w1, b + n - 8, 8);
+            __builtin_memcpy(a, &w0, 8);
+            __builtin_memcpy(a + n - 8, &w1, 8);
+            return d;
+        }
+        if (n >= 4) {
+            u32 w0, w1;
+            __builtin_memcpy(&w0, b, 4);
+            __builtin_memcpy(&w1, b + n - 4, 4);
+            __builtin_memcpy(a, &w0, 4);
+            __builtin_memcpy(a + n - 4, &w1, 4);
+            return d;
+        }
+        if (n >= 2) {
+            u16 w0, w1;
+            __builtin_memcpy(&w0, b, 2);
+            __builtin_memcpy(&w1, b + n - 2, 2);
+            __builtin_memcpy(a, &w0, 2);
+            __builtin_memcpy(a + n - 2, &w1, 2);
+            return d;
+        }
+        if (n) *a = *b;
+        return d;
     }
-    while (n--) *a++ = *b++;
+    if (n <= 32) {
+        u64 w0, w1, w2, w3;
+        __builtin_memcpy(&w0, b, 8);
+        __builtin_memcpy(&w1, b + 8, 8);
+        __builtin_memcpy(&w2, b + n - 16, 8);
+        __builtin_memcpy(&w3, b + n - 8, 8);
+        __builtin_memcpy(a, &w0, 8);
+        __builtin_memcpy(a + 8, &w1, 8);
+        __builtin_memcpy(a + n - 16, &w2, 8);
+        __builtin_memcpy(a + n - 8, &w3, 8);
+        return d;
+    }
+    u8 *end = a + n;
+    const u8 *send = b + n;
+    for (u8 *e = end - 32; a < e; a += 32, b += 32) {
+        u64 w0, w1, w2, w3;
+        __builtin_memcpy(&w0, b, 8);
+        __builtin_memcpy(&w1, b + 8, 8);
+        __builtin_memcpy(&w2, b + 16, 8);
+        __builtin_memcpy(&w3, b + 24, 8);
+        __builtin_memcpy(a, &w0, 8);
+        __builtin_memcpy(a + 8, &w1, 8);
+        __builtin_memcpy(a + 16, &w2, 8);
+        __builtin_memcpy(a + 24, &w3, 8);
+    }
+    u64 w0, w1, w2, w3;
+    __builtin_memcpy(&w0, send - 32, 8);
+    __builtin_memcpy(&w1, send - 24, 8);
+    __builtin_memcpy(&w2, send - 16, 8);
+    __builtin_memcpy(&w3, send - 8, 8);
+    __builtin_memcpy(end - 32, &w0, 8);
+    __builtin_memcpy(end - 24, &w1, 8);
+    __builtin_memcpy(end - 16, &w2, 8);
+    __builtin_memcpy(end - 8, &w3, 8);
     return d;
 }
 
 void *memmove(void *d, const void *s, size_t n) {
     u8 *a = d;
     const u8 *b = s;
-    if (a <= b || a >= b + n) return memcpy(d, s, n);
+    if (n == 0 || a == b) return d;
+    if ((a > b && (size_t)(a - b) >= n) || (b > a && (size_t)(b - a) >= n)) return memcpy(d, s, n);
+    if (a < b) {
+        if ((size_t)(b - a) >= 8) {
+            while (n >= 8) {
+                u64 w;
+                __builtin_memcpy(&w, b, 8);
+                __builtin_memcpy(a, &w, 8);
+                a += 8, b += 8, n -= 8;
+            }
+        }
+        while (n--) *a++ = *b++;
+        return d;
+    }
     a += n, b += n;
-    while (n >= 8) {
-        u64 w;
-        a -= 8, b -= 8, n -= 8;
-        __builtin_memcpy(&w, b, 8);
-        __builtin_memcpy(a, &w, 8);
+    if ((size_t)(a - b) >= 8) {
+        while (n >= 8) {
+            u64 w;
+            a -= 8, b -= 8, n -= 8;
+            __builtin_memcpy(&w, b, 8);
+            __builtin_memcpy(a, &w, 8);
+        }
     }
     while (n--) *--a = *--b;
     return d;
 }
 
 void *memset(void *d, int c, size_t n) {
-    u8 *a = d;
-    u64 w = (u8)c * 0x0101010101010101ull;
-    while (n >= 8) {
-        __builtin_memcpy(a, &w, 8);
-        a += 8, n -= 8;
-    }
-    while (n--) *a++ = (u8)c;
+    memset_impl(d, c, n);
     return d;
 }
 
 int memcmp(const void *x, const void *y, size_t n) {
     const u8 *a = x, *b = y;
+    if (n >= 8) {
+        for (; n >= 8; a += 8, b += 8, n -= 8) {
+            u64 p, q;
+            __builtin_memcpy(&p, a, 8);
+            __builtin_memcpy(&q, b, 8);
+            if (p != q) {
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+                p = __builtin_bswap64(p);
+                q = __builtin_bswap64(q);
+#endif
+                return p < q ? -1 : 1;
+            }
+        }
+        if (n == 0) return 0;
+        u64 p, q;
+        __builtin_memcpy(&p, a + n - 8, 8);
+        __builtin_memcpy(&q, b + n - 8, 8);
+        if (p != q) {
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+            p = __builtin_bswap64(p);
+            q = __builtin_bswap64(q);
+#endif
+            return p < q ? -1 : 1;
+        }
+        return 0;
+    }
+    if (n >= 4) {
+        u32 p, q;
+        __builtin_memcpy(&p, a, 4);
+        __builtin_memcpy(&q, b, 4);
+        if (p != q) {
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+            p = __builtin_bswap32(p);
+            q = __builtin_bswap32(q);
+#endif
+            return p < q ? -1 : 1;
+        }
+        __builtin_memcpy(&p, a + n - 4, 4);
+        __builtin_memcpy(&q, b + n - 4, 4);
+        if (p != q) {
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+            p = __builtin_bswap32(p);
+            q = __builtin_bswap32(q);
+#endif
+            return p < q ? -1 : 1;
+        }
+        return 0;
+    }
     for (size_t i = 0; i < n; i++)
         if (a[i] != b[i]) return a[i] < b[i] ? -1 : 1;
     return 0;
 }
 
 #ifdef __APPLE__
-void bzero(void *d, size_t n) {
-    u8 *a = d;
-    u64 w = 0;
-    while (n >= 8) {
-        __builtin_memcpy(a, &w, 8);
-        a += 8, n -= 8;
-    }
-    while (n--) *a++ = 0;
-}
-void __bzero(void *d, size_t n) { bzero(d, n); }
+void bzero(void *d, size_t n) { memset_impl(d, 0, n); }
+void __bzero(void *d, size_t n) { memset_impl(d, 0, n); }
 #endif
 
 #endif
@@ -111,13 +259,32 @@ void rt_out(const u8 *p, i64 n) {
 
 void rt_out_str(Str *s) { rt_out(s->p, s->len); }
 
+static const char digits200[201] =
+    "0001020304050607080910111213141516171819"
+    "2021222324252627282930313233343536373839"
+    "4041424344454647484950515253545556575859"
+    "6061626364656667686970717273747576777879"
+    "8081828384858687888990919293949596979899";
+
 static i64 fmt_int(u8 *end, i64 v) { // writes backwards from end, returns the length
     u8 *p = end;
     u64 u = v < 0 ? 0 - (u64)v : (u64)v;
-    do {
-        *--p = '0' + u % 10;
-        u /= 10;
-    } while (u);
+    while (u >= 100) {
+        u64 q = u / 100;
+        u64 r = (u - q * 100) * 2;
+        u = q;
+        p -= 2;
+        p[0] = (u8)digits200[r];
+        p[1] = (u8)digits200[r + 1];
+    }
+    if (u >= 10) {
+        u64 r = u * 2;
+        p -= 2;
+        p[0] = (u8)digits200[r];
+        p[1] = (u8)digits200[r + 1];
+    } else {
+        *--p = (u8)('0' + u);
+    }
     if (v < 0) *--p = '-';
     return end - p;
 }
@@ -140,12 +307,62 @@ void rt_out_float(f64 f) { rt_out_str(showFloat(f)); }
 void rt_err_str(Str *s) { write_all(2, s->p, s->len); }
 
 Str *showInt(i64 v) {
+    if ((u64)v < 100) {
+        static Str small_ints[100]; // populated lazily: zero static relocations
+        Str *s = &small_ints[v];
+        if (!s->p) {
+            s->len = v < 10 ? 1 : 2;
+            s->p = (const u8 *)(digits200 + 2 * v + (v < 10));
+        }
+        return s;
+    }
     u8 b[24];
     i64 n = fmt_int(b + 24, v);
-    return str_new(b + 24 - n, n);
+    const u8 *src = b + 24 - n;
+    u8 *dst;
+    Str *s = str_buf(n, &dst);
+    // 2 <= n <= 20 for all i64 outside [0, 99]
+    if (n <= 8) {
+        if (n >= 4) {
+            u32 w0, w1;
+            __builtin_memcpy(&w0, src, 4);
+            __builtin_memcpy(&w1, src + n - 4, 4);
+            __builtin_memcpy(dst, &w0, 4);
+            __builtin_memcpy(dst + n - 4, &w1, 4);
+        } else {
+            u16 w0;
+            __builtin_memcpy(&w0, src, 2);
+            __builtin_memcpy(dst, &w0, 2);
+            dst[n - 1] = src[n - 1];
+        }
+    } else if (n <= 16) {
+        u64 w0, w1;
+        __builtin_memcpy(&w0, src, 8);
+        __builtin_memcpy(&w1, src + n - 8, 8);
+        __builtin_memcpy(dst, &w0, 8);
+        __builtin_memcpy(dst + n - 8, &w1, 8);
+    } else {
+        u64 w0, w1;
+        u32 w2;
+        __builtin_memcpy(&w0, src, 8);
+        __builtin_memcpy(&w1, src + 8, 8);
+        __builtin_memcpy(&w2, src + n - 4, 4);
+        __builtin_memcpy(dst, &w0, 8);
+        __builtin_memcpy(dst + 8, &w1, 8);
+        __builtin_memcpy(dst + n - 4, &w2, 4);
+    }
+    return s;
 }
 
-Str *showBool(i64 v) { return v ? S("true") : S("false"); }
+Str *showBool(i64 v) {
+    static Str bool_strs[2]; // populated lazily: zero static relocations
+    if (v) {
+        if (!bool_strs[1].p) bool_strs[1].len = 4, bool_strs[1].p = (const u8 *)"true";
+        return &bool_strs[1];
+    }
+    if (!bool_strs[0].p) bool_strs[0].len = 5, bool_strs[0].p = (const u8 *)"false";
+    return &bool_strs[0];
+}
 
 // --- errors and try ---
 
@@ -338,12 +555,14 @@ i64 iRem(i64 a, i64 b) {
 }
 
 i64 idiv(i64 a, i64 b) {
+    if (__builtin_expect(a >= 0 && b > 0, 1)) return a / b;
     i64 q = iQuo(a, b);
     if (b != -1 && a % b != 0 && (a < 0) != (b < 0)) q--;
     return q;
 }
 
 i64 imod(i64 a, i64 b) {
+    if (__builtin_expect(a >= 0 && b > 0, 1)) return a % b;
     i64 m = iRem(a, b);
     if (m != 0 && (m < 0) != (b < 0)) m += b;
     return m;

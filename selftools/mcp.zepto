@@ -533,7 +533,6 @@ fn mcp_cut(text: str, file: str) -> str {
 
 # mcp_end answers a call whose program has ended with `status`, or that was stopped: why is time, memory or "".
 fn mcp_end(at: str, status: int, why: str) {
-    if file_exists(at + ".out") { return }
     let call: McpCall = parse_json(read_file(at + ".req"))
     let say = (text: str, bad: bool) => write_file(at + ".out", mcp_line(call.id, mcp_text(call.modern, text, bad)))
     let part = (name: str) => if file_exists(at + name) { read_file(at + name) } else { "" }

@@ -94,7 +94,8 @@ work() {
                 rm -f "$d/$n.seconds"
             fi
         fi
-        [ "$why" = stop ] || "$zc" mcp end "$d" "$n" $status $why
+        [ -z "$why" ] && [ $status = 0 ] || rm -f "$d/$n.out" # perhaps only a part of it was written
+        [ "$why" = stop ] || [ -e "$d/$n.out" ] || "$zc" mcp end "$d" "$n" $status $why
     fi
     for x in id req path bad log err prog args stdin seconds 1 2 why; do rm -f "$d/$n.$x"; done
     if [ -e "$d/$n.stop" ]; then rm -f "$d/$n.stop" "$d/$n.out"; elif [ -e "$d/$n.out" ]; then echo "$n"; fi

@@ -172,12 +172,39 @@ Big *bigMod(Big *a, Big *b) { (void)a; (void)b; return 0; }
 void rt_bounds(i64 n, i64 a, i64 ka, i64 b, i64 kb, i64 step, i64 *lo, i64 *hi) {
     (void)n; (void)a; (void)ka; (void)b; (void)kb; (void)step; *lo = *hi = 0;
 }
-void *map_new(Desc *kd, i64 kkind, i64 vkind) { (void)kd; (void)kkind; (void)vkind; return rt_alloc(8, ATOMIC); }
-void map_set(void *m, u64 k, u64 v) { (void)m; (void)k; (void)v; }
+typedef struct {
+    i64 n; // must be first word (json.c reads *(i64 *)m)
+    i64 is_int;
+    u64 k[16];
+    u64 v[16];
+} MockMap;
+
+extern i64 strEq(Str *a, Str *b);
+
+void *map_new(Desc *kd, i64 kkind, i64 vkind) {
+    (void)kkind; (void)vkind;
+    MockMap *m = rt_alloc(sizeof(MockMap), SCAN);
+    m->is_int = kd->kind == K_INT;
+    return m;
+}
+static i64 mock_find(MockMap *m, u64 k) {
+    for (i64 i = 0; i < m->n; i++) {
+        if (m->is_int ? m->k[i] == k : strEq((Str *)m->k[i], (Str *)k)) return i;
+    }
+    return -1;
+}
+i64 map_has(void *mp, u64 k) { return mock_find((MockMap *)mp, k) >= 0; }
+void map_set(void *mp, u64 k, u64 v) {
+    MockMap *m = (MockMap *)mp;
+    i64 i = mock_find(m, k);
+    if (i >= 0) { m->v[i] = v; return; }
+    if (m->n >= 16) abort();
+    m->k[m->n] = k, m->v[m->n] = v, m->n++;
+}
 void *setFrom(List *l, Desc *kd, i64 kkind) { (void)kd; (void)kkind; return l; }
-i64 map_next(void *m, i64 i, i64 n) { (void)m; (void)i; (void)n; return -1; }
-u64 map_key(void *m, i64 j) { (void)m; (void)j; return 0; }
-u64 map_val(void *m, i64 j) { (void)m; (void)j; return 0; }
+i64 map_next(void *mp, i64 i, i64 n) { (void)mp; return i < n ? i : -1; }
+u64 map_key(void *mp, i64 j) { return ((MockMap *)mp)->k[j]; }
+u64 map_val(void *mp, i64 j) { return ((MockMap *)mp)->v[j]; }
 f64 math_Pow(f64 a, f64 b) { return pow(a, b); }
 f64 math_RoundToEven(f64 x) { return rint(x); }
 
@@ -475,11 +502,103 @@ static void test_structs_and_deferred_defaults(void) {
     printf("structs, deferred defaults, duplicates & lists OK\n");
 }
 
+static u64 def_boom_outer(void) { failc("outer"); }
+static u64 def_boom_inner(void) { failc("inner"); }
+
+static void check_json_eq(Desc *d, const char *input, const char *want_json, i64 want_calls) {
+    def_calls = 0;
+    Str *ex = exact_c(input);
+    u64 v = json_parse(ex, d);
+    Str *got = json_write(d, v, 0);
+    CHECK(got->len == (i64)strlen(want_json) && memcmp(got->p, want_json, (size_t)got->len) == 0,
+          "default-order mismatch for %s:\n  want: %s\n  got:  %.*s",
+          input, want_json, (int)got->len, got->p);
+    CHECK(def_calls == want_calls, "default call count mismatch for %s: want=%lld got=%lld",
+          input, (long long)want_calls, (long long)def_calls);
+    free_exact(ex);
+}
+
+static void test_default_order_regressions(void) {
+    // struct Inner { v: int = def_counter() }
+    struct { i64 kind, n; void *args[1 + 4 * 1]; } d_inner = {
+        K_STRUCT, 1, {S("Inner"), S("v"), &d_int, (void *)def_counter, 0}
+    };
+    // struct OuterPre { a: int = def_counter(), b: Inner }
+    struct { i64 kind, n; void *args[1 + 4 * 2]; } d_outer_pre = {
+        K_STRUCT, 2, {S("OuterPre"), S("a"), &d_int, S("b"), &d_inner, (void *)def_counter, 0, 0, 0}
+    };
+    // struct OuterSib { a: Inner, b: Inner }
+    struct { i64 kind, n; void *args[1 + 4 * 2]; } d_outer_sib = {
+        K_STRUCT, 2, {S("OuterSib"), S("a"), &d_inner, S("b"), &d_inner, 0, 0, 0, 0}
+    };
+    // struct BoomInner { v: int = boom("inner") }; struct BoomOuter { a: int = boom("outer"), b: BoomInner }
+    struct { i64 kind, n; void *args[1 + 4 * 1]; } d_boom_inner = {
+        K_STRUCT, 1, {S("BoomInner"), S("v"), &d_int, (void *)def_boom_inner, 0}
+    };
+    struct { i64 kind, n; void *args[1 + 4 * 2]; } d_boom_outer = {
+        K_STRUCT, 2, {S("BoomOuter"), S("a"), &d_int, S("b"), &d_boom_inner, (void *)def_boom_outer, 0, 0, 0}
+    };
+    // enum NamedInnerEnum { PairE(first: Inner, second: Inner) }
+    struct { i64 n; Str *name; void *args[2 * 2 + 1]; } v_paire = {
+        2, S("PairE"), {&d_inner, &d_inner, S("first"), S("second"), 0}
+    };
+    struct { i64 kind, n; void *args[1 + 1 + 1]; } d_named_enum = {
+        K_ENUM, 1, {S("NamedInnerEnum"), &v_paire, (void *)0}
+    };
+    // {str: Inner} and {int: Inner}
+    struct { i64 kind, n; Desc *args[2]; } d_map_str = {K_MAP, 0, {&d_str, (Desc *)&d_inner}};
+    struct { i64 kind, n; Desc *args[2]; } d_map_int = {K_MAP, 0, {&d_int, (Desc *)&d_inner}};
+    // struct OuterList { a: [Inner], b: [Inner] }
+    struct { i64 kind, n; Desc *args[1]; } d_list_inner = {K_LIST, 0, {(Desc *)&d_inner}};
+    struct { i64 kind, n; void *args[1 + 4 * 2]; } d_outer_list = {
+        K_STRUCT, 2, {S("OuterList"), S("a"), &d_list_inner, S("b"), &d_list_inner, 0, 0, 0, 0}
+    };
+
+    // Case 1: OuterPre on {"b": {}} -> a before b.v
+    check_json_eq((Desc *)&d_outer_pre, "{\"b\": {}}", "{\"a\": 1, \"b\": {\"v\": 2}}", 2);
+
+    // Case 2: OuterSib on {"b": {}, "a": {}} -> a.v before b.v
+    check_json_eq((Desc *)&d_outer_sib, "{\"b\": {}, \"a\": {}}", "{\"a\": {\"v\": 1}, \"b\": {\"v\": 2}}", 2);
+
+    // Case 3: BoomOuter on {"b": {}} -> fails with "outer"
+    Str *ex3 = exact_c("{\"b\": {}}");
+    CHECK(try_parse_fail(ex3, (Desc *)&d_boom_outer) && strcmp(last_err, "outer") == 0,
+          "BoomOuter wrong error: %s", last_err);
+    free_exact(ex3);
+
+    // Case 4: NamedInnerEnum on {"PairE": {"second": {}, "first": {}}} -> first.v before second.v
+    check_json_eq((Desc *)&d_named_enum,
+                  "{\"PairE\": {\"second\": {}, \"first\": {}}}",
+                  "{\"PairE\": {\"first\": {\"v\": 1}, \"second\": {\"v\": 2}}}", 2);
+
+    // Case 5: Duplicate struct / named-enum keys overwriting nested struct with default
+    check_json_eq((Desc *)&d_outer_sib,
+                  "{\"a\": {}, \"a\": {\"v\": 99}, \"b\": {}}",
+                  "{\"a\": {\"v\": 99}, \"b\": {\"v\": 1}}", 1);
+    check_json_eq((Desc *)&d_named_enum,
+                  "{\"PairE\": {\"first\": {}, \"first\": {\"v\": 99}, \"second\": {}}}",
+                  "{\"PairE\": {\"first\": {\"v\": 99}, \"second\": {\"v\": 1}}}", 1);
+
+    // Case 6: Map {str: Inner} & {int: Inner} ordering and duplicate key with deferred default
+    check_json_eq((Desc *)&d_map_str, "{\"b\": {}, \"a\": {}}", "{\"b\": {\"v\": 1}, \"a\": {\"v\": 2}}", 2);
+    check_json_eq((Desc *)&d_map_str, "{\"k\": {}, \"k\": {\"v\": 99}}", "{\"k\": {\"v\": 99}}", 1);
+    check_json_eq((Desc *)&d_map_int, "{\"1\": {}, \"01\": {\"v\": 99}}", "{\"1\": {\"v\": 99}}", 1);
+
+    // Case 7: Nested struct inside list inside out-of-order struct
+    check_json_eq((Desc *)&d_outer_list,
+                  "{\"b\": [{}], \"a\": [{}]}",
+                  "{\"a\": [{\"v\": 1}], \"b\": [{\"v\": 2}]}", 2);
+
+    reset_allocs();
+    printf("default order & duplicate-key regressions OK\n");
+}
+
 int main(void) {
     test_floats();
     test_ints();
     test_strings_swar();
     test_structs_and_deferred_defaults();
+    test_default_order_regressions();
     free(allocs);
     printf("JSON UNIT TESTS OK\n");
     return 0;

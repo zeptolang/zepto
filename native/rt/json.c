@@ -9,6 +9,7 @@
 List *list_new(i64 len, i64 esz, int kind);
 void *map_new(Desc *kd, i64 kkind, i64 vkind);
 void map_set(void *m, u64 k, u64 v);
+i64 map_has(void *m, u64 k);
 void *setFrom(List *l, Desc *kd, i64 kkind);
 i64 map_next(void *m, i64 i, i64 n);
 u64 map_key(void *m, i64 j);
@@ -1213,7 +1214,7 @@ static bool fp_parse_struct(FastParser *fp, Desc *d, bool all_scalar, bool has_c
     if (fn > 64) return false;
     u64 *x = rt_alloc(8 * (u64)(fn > 0 ? fn : 1), all_scalar ? ATOMIC : SCAN);
     u64 seen = 0;
-    i64 hint = 0;
+    i64 hint = 0, max_def_idx = -1, d0_struct = fp->ndefs;
     fp_space(fp);
     if (fp->p < fp->end && *fp->p == '}') {
         fp->p++;
@@ -1275,9 +1276,15 @@ static bool fp_parse_struct(FastParser *fp, Desc *d, bool all_scalar, bool has_c
                 case K_BOOL:
                     if (!fp_bool(fp, &val)) return false;
                     break;
-                default:
+                default: {
+                    i64 d0 = fp->ndefs;
                     if (!fp_parse_into(fp, fd, &val)) return false;
+                    if (__builtin_expect(fp->ndefs != d0, 0)) {
+                        if (idx < max_def_idx) return false;
+                        max_def_idx = idx;
+                    }
                     break;
+                }
                 }
                 x[idx] = val;
             } else {
@@ -1291,6 +1298,7 @@ static bool fp_parse_struct(FastParser *fp, Desc *d, bool all_scalar, bool has_c
         }
     }
     fp->depth--;
+    if (__builtin_expect(has_checks && fp->ndefs != d0_struct, 0)) return false;
     u64 all_mask = fn == 64 ? ~0ULL : ((1ULL << fn) - 1);
     if (__builtin_expect(seen == all_mask, 1)) {
         if (__builtin_expect(has_checks, 0)) {
@@ -1307,6 +1315,7 @@ static bool fp_parse_struct(FastParser *fp, Desc *d, bool all_scalar, bool has_c
             } else {
                 Default def = struct_default(d, i);
                 if (!def) return false;
+                if (__builtin_expect(i < max_def_idx, 0)) return false;
                 fp_defer_default(fp, &x[i], d->args[2 + 2 * i], def);
             }
         }
@@ -1470,6 +1479,7 @@ static bool fp_parse_into(FastParser *fp, Desc *d, u64 *out) {
         fp->p++;
         Desc *kd = d->args[0], *vd = d->args[1];
         void *m = map_new(kd, scalar(kd) ? ATOMIC : SCAN, scalar(vd) ? ATOMIC : SCAN);
+        i64 d0_map = fp->ndefs;
         fp_space(fp);
         if (fp->p < fp->end && *fp->p == '}') {
             fp->p++;
@@ -1496,6 +1506,7 @@ static bool fp_parse_into(FastParser *fp, Desc *d, u64 *out) {
             fp->p++;
             u64 val;
             if (!fp_parse_into(fp, vd, &val)) return false;
+            if (__builtin_expect(fp->ndefs != d0_map && map_has(m, k), 0)) return false;
             map_set(m, k, val);
             fp_space(fp);
             if (fp->p >= fp->end) return false;
@@ -1658,7 +1669,7 @@ static bool fp_parse_into(FastParser *fp, Desc *d, u64 *out) {
                     if (++fp->depth > FAST_DEPTH) return false;
                     fp->p++;
                     u64 seen = 0;
-                    i64 hint = 0;
+                    i64 hint = 0, max_def_idx = -1;
                     fp_space(fp);
                     if (fp->p < fp->end && *fp->p == '}') {
                         fp->p++;
@@ -1690,7 +1701,12 @@ static bool fp_parse_into(FastParser *fp, Desc *d, u64 *out) {
                                 if (seen & bit) return false;
                                 seen |= bit;
                                 hint = idx + 1;
+                                i64 d0 = fp->ndefs;
                                 if (!fp_parse_into(fp, v->args[idx], &x[1 + idx])) return false;
+                                if (__builtin_expect(fp->ndefs != d0, 0)) {
+                                    if (idx < max_def_idx) return false;
+                                    max_def_idx = idx;
+                                }
                             } else {
                                 if (!fp_skip(fp)) return false;
                             }

@@ -34,7 +34,6 @@ Tests for most of them are in `tests/fuzz/found` and `tests/web/found`. Differen
 
 ## Compiler
 
-- **An `int` on the left of `*` with a `str` or a list (`3 * "ab"`) compiles, but gives a wrong result or ends the program**, a service with all its requests. Write `"ab" * 3`. `+` on two `Html` values is refused: write `html"{a}{b}"`.
 - A change of a copy of a part of a row is refused if nobody can see it. If the copy was also put somewhere else, for example into a list, the compiler says nothing.
 - There is no generator for x86-64 yet: every build there needs clang and lld and takes seconds.
 - `import go` of 0.2.6 is gone, and the message only says "not supported yet".

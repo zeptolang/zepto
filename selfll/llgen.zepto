@@ -5,14 +5,18 @@
 # start and the end of the writable data.
 #
 # Virtual registers are allocas of the entry block, which LLVM turns into SSA values at once. In a function with
-# noregs an error can come back (rt_try_enter returns twice): there every access is volatile, so each value is in
-# its own place in the frame whenever something is called.
+# noregs an error can come back (rt_try_enter returns twice): there the accesses of the registers that the catch can
+# read after the body changed them are volatile, so that each such value is in its own place in the frame whenever
+# something is called (ll_try_volatile).
 #
 # The hints (ZEPTO_LL_HINTS=tbaa,-const,... switches them on and off). On are the two that helped or were free on
 # the kernels of release_test/macperf.py; the others changed nothing there, or made a kernel slower:
 #   const     a string literal is constant: nothing ever writes to one. (Other data is written by the runtime:
 #             tables_init fills in the Table of every TableDecl.)
 #   cold      overflow, badIndex and all that do not return are rare: they end the program or reach a try.
+#   fuse      m[k] = m.get(k, d) op x: one lookup, see LLGen.fuse.
+#   inline    the small functions of core.c that check their arguments and then do what an instruction does (fdiv,
+#             idiv, ishl and others, see LLGen.inlined) are written here; they are called only when the check fails.
 #   tbaa      the kinds of memory below do not overlap.
 #   range     a length is at least 0 and below 2^60: rt_alloc could not give more.
 #   alloc     rt_alloc and list_new return a block that nothing else points to.
@@ -144,10 +148,14 @@ struct LLGen {
     # the function being written
     f: Func = Func("")
     valid: {int} = set()
-    vol: str = ""
+    vol: {int} = set()  # the registers whose accesses are volatile (ll_try_volatile)
     n: int = 0
     ovf: {str} = set()  # the blocks that call overflow
     dead: bool = false  # the block has its terminator
+    cur: str = ""  # the label of the block being written
+    at_ins: (int, int) = (0, 0)  # the block and the instruction being written
+    fused: {(int, int): int} = {}  # (block, instruction) of a call of a pair that fuse found -> its number in fuses
+    fuses: [LLFuse] = []
     rare: [str] = []  # the blocks of failures, after the others
     checking: bool = false
     check: LLCheck = LLCheck()
@@ -170,6 +178,7 @@ struct LLGen {
     fn label(self, l: str) {
         self.out.append(l + ":\n")
         self.dead = false
+        self.cur = l
     }
 
     # objects gives every object of the data an LLVM global of its own; two symbols may name the same object.
@@ -300,10 +309,10 @@ struct LLGen {
         self.n = 0
         self.ovf = set()
         self.rare = []
-        self.vol = ""
+        self.vol = set()
         let attrs = "#0"
         if f.noregs {
-            self.vol = "volatile "
+            self.vol = ll_try_volatile(f)
             attrs = "#1"
         }
         let ps = [f"{ll_type(f.cls[p])} %a{p}" for p in f.params]
@@ -327,10 +336,10 @@ struct LLGen {
         let param: {int} = set()
         for p in f.params {
             param.add(p)
-            self.p(f"  store {self.vol}{ll_type(f.cls[p])} %a{p}, ptr %v{p}, align 8\n")
+            self.p(f"  store {self.volatile(p)}{ll_type(f.cls[p])} %a{p}, ptr %v{p}, align 8\n")
         }
         for r, c in enumerate(f.cls) {
-            if r not in param { self.p(f"  store {self.vol}{ll_type(c)} {ll_zero(c)}, ptr %v{r}, align 8\n") }
+            if r not in param { self.p(f"  store {self.volatile(r)}{ll_type(c)} {ll_zero(c)}, ptr %v{r}, align 8\n") }
         }
         let calls = false
         for b in f.blocks {
@@ -350,6 +359,13 @@ struct LLGen {
         } else {
             self.p(f"  br label %b{f.blocks[0].id}\n")
         }
+        self.fused = {}
+        self.fuses = []
+        if self.hints.get("fuse", false) {
+            for n, b in enumerate(f.blocks) {
+                self.fuse(n, b)
+            }
+        }
         for n, b in enumerate(f.blocks) {
             self.label(f"b{b.id}")
             let checks = self.checking and self.check.reached(n)
@@ -364,6 +380,7 @@ struct LLGen {
             for k, i in enumerate(b.ins) {
                 if self.dead { break }
                 if checks { self.check.before(self, i, b, k) }
+                self.at_ins = (n, k)
                 self.ins(i)
                 if checks { self.check.after(self, i, b, k) }
             }
@@ -382,12 +399,16 @@ struct LLGen {
         return self.hint("cold", ", !prof !0")
     }
 
+    fn volatile(self, r: int) -> str {
+        return if r in self.vol { "volatile " } else { "" }
+    }
+
     fn get(self, r: int) -> str {
-        return self.tmp(f"load {self.vol}{ll_type(self.f.cls[r])}, ptr %v{r}, align 8")
+        return self.tmp(f"load {self.volatile(r)}{ll_type(self.f.cls[r])}, ptr %v{r}, align 8")
     }
 
     fn put(self, r: int, v: str) {
-        self.p(f"  store {self.vol}{ll_type(self.f.cls[r])} {v}, ptr %v{r}, align 8\n")
+        self.p(f"  store {self.volatile(r)}{ll_type(self.f.cls[r])} {v}, ptr %v{r}, align 8\n")
     }
 
     # convert makes a value of LLVM type from into one of type to; every type here has at most 64 bits.
@@ -416,7 +437,67 @@ struct LLGen {
 
     # call writes a call. nobuiltin (#3) says that a function of the runtime is not the one of the C library with
     # the same name: fmod is the % of Zepto, and LLVM would compute the fmod of C when it knows the arguments.
+    # fuse finds in block n m[k] = m.get(k, d) op x: a call of map_getOr, a call of map_set with the same registers for
+    # the map and the key, and between them nothing that calls, stores or assigns either register. The two calls become
+    # one lookup: map_find (map.c) gives the address of the value or 0 and sets the last entry of the map as map_getOr
+    # does, and map_set of a key that is there does nothing but write that value, so writing it through the address
+    # is the same. No call in between: nothing can change the map, or collect, before the value is written.
+    fn fuse(self, n: int, b: IrBlock) {
+        for k, get in enumerate(b.ins) {
+            if get.op != "call" or get.sym != "map_getOr" or len(get.args) != 3 or get.dst == -1 or self.f.cls[get.dst] != 0 or self.f.cls[get.args[2]] != 0 { continue }
+            let m = get.args[0]
+            let key = get.args[1]
+            for j in range(k + 1, len(b.ins)) {
+                let x = b.ins[j]
+                if x.op == "call" and x.sym == "map_set" and len(x.args) == 3 and x.args[0] == m and x.args[1] == key and x.dst == -1 and self.f.cls[x.args[2]] == 0 {
+                    self.fused[(n, k)] = len(self.fuses)
+                    self.fused[(n, j)] = len(self.fuses)
+                    self.fuses.append(LLFuse((n, k)))
+                    break
+                }
+                if x.op == "call" or x.op == "callr" or x.op == "store" or x.op == "storeg" or is_term(x.op) or x.dst == m or x.dst == key { break }
+            }
+        }
+    }
+
+    # fused_call writes one of the two calls of an LLFuse.
+    fn fused_call(self, f: LLFuse, i: Ins) {
+        let k = self.n
+        if self.at_ins == f.get {
+            self.declare("map_find")
+            let m = self.convert(self.get(i.args[0]), "i64", "ptr")
+            let key = self.get(i.args[1])
+            let d = self.get(i.args[2])
+            f.place = self.tmp(f"call ptr @map_find(ptr {m}, i64 {key}) #3" + ll_at(self, i))
+            f.found = self.tmp(f"icmp ne ptr {f.place}, null")
+            let from = self.cur
+            self.p(f"  br i1 {f.found}, label %get{k}.old, label %get{k}.new\n")
+            self.label(f"get{k}.old")
+            let v = self.tmp(f"load i64, ptr {f.place}, align 8")
+            self.p(f"  br label %get{k}.new\n")
+            self.label(f"get{k}.new")
+            self.put(i.dst, self.tmp(f"phi i64 [ {v}, %get{k}.old ], [ {d}, %{from} ]"))
+            return
+        }
+        let v = self.get(i.args[2])
+        self.p(f"  br i1 {f.found}, label %set{k}.old, label %set{k}.new\n")
+        self.label(f"set{k}.old")
+        self.p(f"  store i64 {v}, ptr {f.place}, align 8" + self.hint("tbaa", ", !tbaa !7") + "\n")
+        self.p(f"  br label %set{k}.done\n")
+        self.label(f"set{k}.new")
+        self.declare("map_set")
+        let m = self.convert(self.get(i.args[0]), "i64", "ptr")
+        let key = self.get(i.args[1])
+        self.p(f"  call void @map_set(ptr {m}, i64 {key}, i64 {v}) #3" + ll_at(self, i) + "\n")
+        self.p(f"  br label %set{k}.done\n")
+        self.label(f"set{k}.done")
+    }
+
     fn call(self, i: Ins) {
+        if self.at_ins in self.fused {
+            self.fused_call(self.fuses[self.fused[self.at_ins]], i)
+            return
+        }
         if i.sym == "rt_try_enter" {
             self.declare(i.sym)
             let at = ll_at(self, i)
@@ -444,6 +525,7 @@ struct LLGen {
         } else {
             let known = self.declare(i.sym)
             fn_ = "@\"" + i.sym + "\""
+            if known and self.fits(self.sigs[i.sym], i) and self.inlined(i, self.sigs[i.sym]) { return }
             if known and self.fits(self.sigs[i.sym], i) {
                 let s = self.sigs[i.sym]
                 for k, a in enumerate(i.args) {
@@ -467,6 +549,84 @@ struct LLGen {
         }
         let v = self.tmp("call " + ret + " " + fn_ + "(" + ", ".join(as) + ") #3" + ll_at(self, i))
         if i.dst != -1 { self.put(i.dst, self.convert(v, ret, ll_type(self.f.cls[i.dst]))) }
+    }
+
+    # inlined writes a call of one of the small functions of core.c that check their arguments and otherwise do what
+    # one instruction does: the check, and the instruction, here; the function itself only where the check says that
+    # it would do something else (fail, or compute a case of its own), so that it does that with its own message and
+    # lines. A call would keep values out of registers and loads in loops. It must say exactly what the function does
+    # in the cases that it leaves out; native/release_test/inline.zepto tries them.
+    fn inlined(self, i: Ins, s: LLSig) -> bool {
+        if not self.hints.get("inline", false) or i.dst == -1 or len(i.args) == 0 { return false }
+        let two = len(i.args) == 2
+        let known = (i.sym == "fdiv" and two) or (i.sym == "fsqrt" and len(i.args) == 1) or (i.sym == "floatToInt" and len(i.args) == 1) or
+            ((i.sym == "idiv" or i.sym == "imod" or i.sym == "ishl" or i.sym == "ishr" or i.sym == "listAtCheck") and two)
+        let x = self.get(i.args[0])
+        let y = if len(i.args) > 1 { self.get(i.args[1]) } else { "" }
+        if not known { return false }
+        let bad = ""
+        let fast = ""  # computed in the fast block, unless a value of the check is the result
+        let sym = i.sym
+        if sym == "fdiv" {  # b == 0 fails, else a / b
+            bad = self.tmp(f"fcmp oeq double {y}, 0.0")
+        } elif sym == "fsqrt" {  # a < 0 fails; NaN and -0 are their own roots
+            bad = self.tmp(f"fcmp olt double {x}, 0.0")
+        } elif sym == "floatToInt" {  # outside of [-2^63, 2^63), or NaN, fails
+            let lo = self.tmp(f"fcmp oge double {x}, 0xC3E0000000000000")
+            let inr = self.tmp(f"and i1 {lo}, " + self.tmp(f"fcmp olt double {x}, 0x43E0000000000000"))
+            bad = self.tmp(f"xor i1 {inr}, true")
+        } elif sym == "idiv" or sym == "imod" {  # Python's // and %; by 0 and -1 in core.c
+            let z = self.tmp(f"icmp eq i64 {y}, 0")
+            bad = self.tmp(f"or i1 {z}, " + self.tmp(f"icmp eq i64 {y}, -1"))
+        } elif sym == "ishl" {  # a count below 0 or over 63 or bits that fall out: core.c
+            let n = self.tmp(f"and i64 {y}, 63")  # no poison for the comparison when the count is out of range
+            fast = self.tmp(f"shl i64 {x}, {n}")
+            let big = self.tmp(f"icmp ugt i64 {y}, 63")
+            let back = self.tmp(f"ashr i64 {fast}, {n}")
+            bad = self.tmp(f"or i1 {big}, " + self.tmp(f"icmp ne i64 {back}, {x}"))
+        } elif sym == "ishr" {  # a count below 0 or over 63: core.c
+            bad = self.tmp(f"icmp ugt i64 {y}, 63")
+        } else {  # listAtCheck: i < 0 or i >= n fails
+            let neg = self.tmp(f"icmp slt i64 {x}, 0")
+            bad = self.tmp(f"or i1 {neg}, " + self.tmp(f"icmp sge i64 {x}, {y}"))
+            fast = x
+        }
+        let k = self.n
+        self.p(f"  br i1 {bad}, label %slow{k}, label %fast{k}{self.weights()}\n")
+        self.label(f"fast{k}")
+        if sym == "fdiv" {
+            fast = self.tmp(f"fdiv double {x}, {y}")
+        } elif sym == "fsqrt" {
+            self.decl["@llvm.sqrt.f64"] = "declare double @llvm.sqrt.f64(double)"
+            fast = self.tmp(f"call double @llvm.sqrt.f64(double {x})")
+        } elif sym == "floatToInt" {
+            fast = self.tmp(f"fptosi double {x} to i64")
+        } elif sym == "idiv" or sym == "imod" {
+            let r = self.tmp(f"srem i64 {x}, {y}")
+            if sym == "imod" {  # m != 0 and (m < 0) != (b < 0): m + b
+                let nz = self.tmp(f"icmp ne i64 {r}, 0")
+                let rn = self.tmp(f"icmp slt i64 {r}, 0")
+                let adj = self.tmp(f"and i1 {nz}, " + self.tmp(f"xor i1 {rn}, " + self.tmp(f"icmp slt i64 {y}, 0")))
+                let sum = self.tmp(f"add i64 {r}, {y}")
+                fast = self.tmp(f"select i1 {adj}, i64 {sum}, i64 {r}")
+            } else {  # a % b != 0 and (a < 0) != (b < 0): q - 1
+                let q = self.tmp(f"sdiv i64 {x}, {y}")
+                let nz = self.tmp(f"icmp ne i64 {r}, 0")
+                let xn = self.tmp(f"icmp slt i64 {x}, 0")
+                let adj = self.tmp(f"and i1 {nz}, " + self.tmp(f"xor i1 {xn}, " + self.tmp(f"icmp slt i64 {y}, 0")))
+                fast = self.tmp(f"sub i64 {q}, " + self.tmp(f"zext i1 {adj} to i64"))
+            }
+        } elif sym == "ishr" {
+            fast = self.tmp(f"ashr i64 {x}, " + self.tmp(f"and i64 {y}, 63"))
+        }
+        self.put(i.dst, fast)
+        self.p(f"  br label %join{k}\n")
+        let as = [s.params[0] + " " + x]
+        if two { as.append(s.params[1] + " " + y) }
+        let t = ll_type(self.f.cls[i.dst])
+        self.rare.append(f"slow{k}:\n  %slow{k}.r = call {t} @\"{sym}\"(" + ", ".join(as) + ") #3" + ll_at(self, i) + f"\n  store {self.volatile(i.dst)}{t} %slow{k}.r, ptr %v{i.dst}, align 8\n  br label %join{k}\n")
+        self.label(f"join{k}")
+        return true
     }
 
     # b is the register B, or Imm in its place.
@@ -732,6 +892,14 @@ struct LLGen {
     }
 }
 
+# LLFuse is a pair of calls that LLGen.fuse finds: map_getOr, then map_set of the same map and key. The first one
+# becomes a map_find, whose result the second one uses.
+struct LLFuse {
+    get: (int, int)  # the block and the instruction of map_getOr
+    place: str = ""  # the address of the value
+    found: str = ""  # and whether there is one
+}
+
 # the one-byte strings of the bytes 0..255, for writing bytes as text
 let ll_chars = [bytes([c]) for c in range(256)]
 
@@ -754,7 +922,7 @@ fn ll_literal(m: Module, off: int, end: int, d: [int], rel_of: {int: DataRel}) -
 # ll_text is the module as LLVM IR (LL in llgen.go). tls is the blob of fetch, needed when the module uses it.
 fn ll_text(m: Module, darwin: bool, tls: TlsImage?) -> str {
     let g = LLGen(darwin, m, ll_new_places(m), tls)
-    g.hints = {"const": true, "cold": true}
+    g.hints = {"const": true, "cold": true, "inline": true, "fuse": true}
     for h in (env("ZEPTO_LL_HINTS") ?? "").split(",") {  # to measure them: "tbaa,-const"
         if h == "" { continue }
         g.hints[h.removeprefix("-")] = not h.startswith("-")
@@ -782,4 +950,93 @@ fn ll_text(m: Module, darwin: bool, tls: TlsImage?) -> str {
     g.p(ll_tail)
     g.out.extend(g.places.out)
     return "".join(g.out)
+}
+
+# ll_try_volatile is the rule of C for setjmp, for the registers of a function with try: rt_try_enter keeps the stack
+# pointer and the callee-saved registers as setjmp does, and the frame stays where it is, so a value that the body
+# of a try does not change comes back intact when an error returns to the catch. Only a register that is written in
+# a block that the body reaches (the try again too, in a loop) and read in a block that the catch reaches has to be in
+# its place in the frame at every call: its loads and stores are volatile. If a try is not of the shape that selfgen
+# writes (the call, then a branch on its result against 0), every register is.
+fn ll_try_volatile(f: Func) -> {int} {
+    let all: {int} = set(range(len(f.cls)))
+    let succ = ll_successors(f)
+    let reach = (start: int) => {
+        let seen = [false] * len(f.blocks)
+        seen[start] = true
+        let todo = [start]
+        while len(todo) > 0 {
+            let k = todo.pop()
+            for s in succ[k] {
+                if not seen[s] {
+                    seen[s] = true
+                    todo.append(s)
+                }
+            }
+        }
+        return seen
+    }
+    let index: {int: int} = {}
+    for k, b in enumerate(f.blocks) {
+        index[b.id] = k
+    }
+    let vol: {int} = set()
+    for b in f.blocks {
+        for k, i in enumerate(b.ins) {
+            if i.op != "call" or i.sym != "rt_try_enter" { continue }
+            if k + 1 >= len(b.ins) { return all }
+            let br = b.ins[k + 1]
+            if br.op != "br" or i.dst == -1 or br.a != i.dst or br.b != -1 or br.imm != 0 or (br.cond != 0 and br.cond != 1) { return all }
+            let catch_ = if br.cond == 1 { br.t } else { br.e }  # the message of the error is not 0
+            let body = if br.cond == 1 { br.e } else { br.t }
+            if catch_ not in index or body not in index { return all }
+            let w = reach(index[body])
+            let r = reach(index[catch_])
+            let later: {int} = set()  # read where the catch leads
+            for j, c in enumerate(f.blocks) {
+                if r[j] {
+                    for x in c.ins {
+                        for y in ins_uses(x) { later.add(y) }
+                    }
+                }
+            }
+            for j, c in enumerate(f.blocks) {
+                if w[j] {
+                    for x in c.ins {
+                        if x.dst != -1 and x.dst in later { vol.add(x.dst) }
+                    }
+                }
+            }
+        }
+    }
+    return vol
+}
+
+# ll_successors are the blocks (by their number in f.blocks) that each block can go to, as LLGen.function writes them:
+# the targets of its first terminator, or the next block where it has none.
+fn ll_successors(f: Func) -> [[int]] {
+    let index: {int: int} = {}
+    for k, b in enumerate(f.blocks) {
+        index[b.id] = k
+    }
+    let succ: [[int]] = []
+    for k, b in enumerate(f.blocks) {
+        let out: [int] = []
+        let ended = false
+        for i in b.ins {
+            if i.op == "jmp" {
+                out.append(index[i.t])
+            } elif i.op == "br" or i.op == "fbr" {
+                out.append(index[i.t])
+                out.append(index[i.e])
+            }
+            if is_term(i.op) {
+                ended = true
+                break
+            }
+        }
+        if not ended and k + 1 < len(f.blocks) { out.append(k + 1) }
+        succ.append(out)
+    }
+    return succ
 }

@@ -7,6 +7,9 @@
 # (native/rt/web.c): {n, n * {method, path, bind_N, reads}}.
 fn routes_table(g: NG) -> str {
     let rs = g.c.prog.routes
+    for r in rs {
+        if r.events { fail(refuse("routes that send events (`-> Events`)")) }
+    }
     let b = [0] * (8 + 32 * len(rs))
     put_word(b, 0, 8, len(rs))
     let rc = ReadCheck(g, constant_globals(g))
@@ -125,7 +128,7 @@ struct ReadCheck {
         let binds = self.g.c.route_binds.get(pos_key(r.pos), [])
         for j, q in enumerate(r.params) {
             if j < len(binds) and binds[j] == "call" {
-                let f = call_fn(self.g, q)
+                let f = q.call_fn
                 if f != none { self.visit_fn(f!) }
             }
         }
@@ -183,18 +186,83 @@ struct ReadCheck {
     }
 }
 
-# call_fn is the function of a parameter `x: T = f`, called with the Request.
-fn call_fn(g: NG, q: Param) -> FnDecl? {
-    if q.def == none { return none }
-    match q.def! {
-        Ident(_, name) => {
-            for f in g.c.prog.fns {
-                if f.name == name { return f }
-            }
-        }
-        _ => {}
+# path_part reads the part of the path that fills a parameter and checks its rules (web.go's pathPart).
+fn path_part(g: NG, q: int, p: Param) -> int {
+    let t = prune(p.t!)
+    let name = g.str(p.name)
+    let bad_param = (m: int) => {
+        g.rt("web_bad_param", none, [name, m])
+        g.dead()
     }
-    return none
+    let v = g.reg(t)
+    if t.k == KInt {
+        g.mov(v, g.rt("web_path_int", ty_int, [q, name]))
+    } else {
+        g.mov(v, g.rt("web_path_str", ty_str, [q, name]))
+    }
+    if p.te != none { rules(g, p.te!, t, NVal(v, t), bad_param) }
+    return v
+}
+
+# route_param_arg turns an earlier route parameter into the type a `= f` function expects.
+fn route_param_arg(g: NG, a: RouteArg, args: [int], params: [Param]) -> NVal {
+    let idx = -1
+    for j in range(len(args)) {
+        if idx < 0 and params[j].name == a.from { idx = j }
+    }
+    if idx < 0 { fail(refuse("a route parameter argument")) }
+    let x = NVal(args[idx], prune(params[idx].t!))
+    for kind, ct in conv_types(x.t, prune(a.p.t!)) {
+        let t = prune(ct)
+        if kind == "float" {
+            x = NVal(g.op("itof", 1, x.r, no_reg), t)
+        } elif kind == "big" {
+            x = NVal(g.rt("bigOf", t, [x.r]), t)
+        } elif kind == "bigfloat" {
+            x = NVal(g.rt("bigToFloat", t, [x.r]), t)
+        } else {
+            x = conv_data(g, kind, t, x)
+        }
+    }
+    return x
+}
+
+fn is_request_expr(g: NG, x: Expr) -> bool {
+    let k = expr_key(x)
+    if k not in g.syn and k not in g.c.types_at and g.convs_of(x) == none { return false }
+    let t = g.vty(x)
+    return t.k == KStruct and t.sdecl!.name == "Request"
+}
+
+# reads_body reports whether f or anything it calls reads req.body (web.go's readsBody).
+fn reads_body(g: NG, start: FnDecl) -> bool {
+    let yes = false
+    let seen: {str} = set()
+    fn visit_f(f: FnDecl) {
+        let k = fn_key(f)
+        if k in seen or yes { return }
+        seen.add(k)
+        let w = Walk((s: Stmt) => not yes, (e: Expr) => {
+            match e {
+                Ident(p, name) => {
+                    let s = g.sym_at(p, name)
+                    if s != none and s.decl != none { visit_f(s.decl!) }
+                }
+                Call(p, _, args, _) => {
+                    let info = g.c.calls.get(call_key(p, len(args)))
+                    if info != none and info.method != none { visit_f(info.method!) }
+                }
+                Field(_, x, name, _) => {
+                    if name == "body" and is_request_expr(g, x) { yes = true }
+                }
+                _ => {}
+            }
+            return not yes
+        })
+        w.block(f.body)
+    }
+    visit_f(start)
+    return yes
 }
 
 # bind_route reads the parameters of route i from the request, calls the route and makes its answer, as
@@ -216,21 +284,36 @@ fn bind_route(g: NG, i: int, r: RouteDecl, rf: FnDecl) {
         let v = g.reg(t)
         let how = binds[j]
         if how == "path" {
-            if t.k == KInt {
-                g.mov(v, g.rt("web_path_int", ty_int, [q, name]))
-            } else {
-                g.mov(v, g.rt("web_path_str", ty_str, [q, name]))
-            }
-            if p.te != none { rules(g, p.te!, t, NVal(v, t), bad_param) }
+            g.mov(v, path_part(g, q, p))
         } elif how == "req" {
+            g.rt("web_check_size", none, [q])
             g.mov(v, g.rt("web_request", t, [q, g.desc(ty_str)]))
         } elif how == "call" {
-            let f = call_fn(g, p)
+            let f = p.call_fn
             let fname = if f != none { g.fnames.get(fn_key(f!)) } else { none }
             if fname == none { fail(refuse(f"the function `{p.name}` of a parameter")) }
+            let call_args: [int] = []
+            for a in p.fills {
+                if a.kind == "req" {
+                    call_args.append(g.rt("web_request", ty_int, [q, g.desc(ty_str)]))
+                } elif a.kind == "param" {
+                    call_args.append(route_param_arg(g, a, args, r.params).r)
+                } elif a.kind == "path" {
+                    call_args.append(path_part(g, q, a.p))
+                } elif a.kind == "default" {
+                    let d = g.expr(a.p.def!)
+                    let dr = d.r
+                    if dr == no_reg {
+                        dr = if cls_of(prune(a.p.t!)) == 1 { g.fconst(0.0) } else { g.konst(0) }
+                    }
+                    call_args.append(dr)
+                } else {
+                    fail(refuse(f"a route parameter `= {f!.name}`"))
+                }
+            }
+            if reads_body(g, f!) { g.rt("web_check_size", none, [q]) }
             g.rt("web_inside", none, [q, g.konst(1)])
-            let req = g.rt("web_request", ty_int, [q, g.desc(ty_str)])
-            g.mov(v, g.call(fname!, t, [req]))
+            g.mov(v, g.call(fname!, t, call_args))
             g.rt("web_inside", none, [q, g.konst(0)])
         } elif how == "upload" {
             let opt = if t.k == KOpt { 1 } else { 0 }
@@ -310,6 +393,7 @@ fn bind_route(g: NG, i: int, r: RouteDecl, rf: FnDecl) {
         }
         args.append(v)
     }
+    g.rt("web_check_query", none, [q])
     g.rt("web_inside", none, [q, g.konst(1)])
     let ret = prune(prune(rf.t!).ret!)
     let res = g.call(g.fnames[fn_key(rf)], ret, args)

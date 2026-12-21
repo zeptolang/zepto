@@ -56,6 +56,10 @@ fn lower(c: Checker, files: [Source], rts: {str: int}) -> Module {
             LetS(lp, pat, _, x) => {
                 g.at(lp)
                 g.assign_pat(pat, g.expr(x), true)
+                for q in pat_names(pat) {
+                    let off = g.has.get(sym_id(q.sym))
+                    if off != none { g.store_global(off!, g.konst(1)) }
+                }
             }
             _ => {}
         }
@@ -96,9 +100,14 @@ fn lower(c: Checker, files: [Source], rts: {str: int}) -> Module {
 
 fn global_slots(g: NG, q: LetPat) {
     if len(q.subs) == 0 and q.name != "_" {
-        g.globals[sym_id(q.sym)] = g.m.bss
-        g.gids.add(sym_id(q.sym))
+        let id = sym_id(q.sym)
+        g.globals[id] = g.m.bss
+        g.gids.add(id)
         g.m.bss += 8
+        if id in g.c.early_globals {
+            g.has[id] = g.m.bss
+            g.m.bss += 8
+        }
     }
     for s in q.subs {
         global_slots(g, s)
@@ -149,24 +158,33 @@ fn calls_builtin(g: NG, name: str) -> bool {
 struct NCompiled { m: Module? = none, errors: str = "", status: int = 0 }
 
 fn compile_source(files: [Source], dir: bool, hint: fn(str) -> str, rts: {str: int}) -> NCompiled {
-    let prog = Program()
-    let src: [str] = []
-    let d = Diags()
-    for i, f in enumerate(files) {
-        let one, errs = parse_file(f.text, i)
-        add_program(prog, one)
-        src.append(f.text + "\n")
-        for s in errs {
-            d.list.append(Report(s.pos, s.msg, s.help))
+    let absent: {str} = set()
+    let c: Checker? = none
+    while true {
+        let n = len(absent)
+        let prog = Program()
+        let src: [str] = []
+        let d = Diags()
+        for i, f in enumerate(files) {
+            let one, errs = parse_file(f.text, i)
+            add_program(prog, one)
+            src.append(f.text + "\n")
+            for s in errs {
+                d.list.append(Report(s.pos, s.msg, s.help))
+            }
+        }
+        if len(d.list) > 0 { return NCompiled(errors=d.render(files), status=1) }
+        if len(prog.imports) > 0 { return NCompiled(errors="native: `import go` is not supported yet\n", status=4) }
+        let ch = checked(prog, files, dir, "".join(src), hint, absent)
+        if len(absent) == n {
+            c = ch
+            break
         }
     }
-    if len(d.list) > 0 { return NCompiled(errors=d.render(files), status=1) }
-    if len(prog.imports) > 0 { return NCompiled(errors="native: `import go` is not supported yet\n", status=4) }
-    let c = checked(prog, files, dir, "".join(src), hint)
-    if len(c.d.list) > 0 { return NCompiled(errors=c.d.render(files), status=1) }
+    if len(c!.d.list) > 0 { return NCompiled(errors=c!.d.render(files), status=1) }
     gen_refused = ""
     try {
-        return NCompiled(lower(c, files, rts))
+        return NCompiled(lower(c!, files, rts))
     } catch e {
         if env("ZC_DEBUG") != none { eprint(f"zc: in {gen_func}, line {gen_line}: {e}") }
         if gen_refused != "" { return NCompiled(errors=f"native: {gen_refused} is not supported yet\n", status=4) }

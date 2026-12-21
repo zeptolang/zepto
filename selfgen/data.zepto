@@ -265,34 +265,24 @@ fn comp_level(g: NG, kind: str, key: Expr?, val: Expr, clauses: [CompClause], i:
     })
 }
 
-# fstr translates an f-string: the values first, then their texts in order, then one joined string.
+# fstr translates an f-string: each field is evaluated and formatted before the next, then joined.
 fn gen_fstr(g: NG, html: bool, parts: [FmtPart]) -> NVal {
-    let xs: [Expr] = []
-    let specs: [FSpec?] = []
-    for q in parts {
-        if q.x != none {
-            xs.append(q.x!)
-            let fs = fmt_spec(g, q)
-            specs.append(fs)
-            if fs != none {
-                if fs.width != none { xs.append(fs.width!) }
-                if fs.prec != none { xs.append(fs.prec!) }
-            }
-        }
-    }
-    let a = g.operands(xs)
-    let at = 0
-    let k = 0
     let out: [int] = []
     for q in parts {
         if q.x == none {
             out.append(g.str(q.lit))
             continue
         }
+        let xs: [Expr] = [q.x!]
+        let fs = fmt_spec(g, q)
+        if fs != none {
+            if fs.width != none { xs.append(fs.width!) }
+            if fs.prec != none { xs.append(fs.prec!) }
+        }
+        let a = g.operands(xs)
+        let at = 0
         let v = a[at]
         at += 1
-        let fs = specs[k]
-        k += 1
         if fs == none {
             out.append(to_str(g, v))
             continue
@@ -422,7 +412,14 @@ fn loop_data(g: NG, e: Expr, pat: LetPat, body: fn()) {
 }
 
 fn unpack(g: NG, p: LetPat, v: NVal, declare: bool) {
-    if v.r == no_reg { return }
+    if v.r == no_reg {
+        if declare {
+            for q in p.subs {
+                g.assign_pat(q, v, true)
+            }
+        }
+        return
+    }
     let t = prune(p.t!)
     if t.k == KList {
         g.rt("splitCheck", none, [g.list_len(v.r), g.konst(len(p.subs))])
@@ -443,7 +440,10 @@ fn place_of(g: NG, e: Expr) -> NPlace {
             if s == none { return NPlace(() => NVal(no_reg, ty_void), (v: NVal) => {}) }
             let sym = s!
             let off = g.globals.get(sym.id)
-            if off != none { return NPlace(() => g.expr(e), (v: NVal) => g.store_global(off!, v.r)) }
+            if off != none {
+                g.has_value(sym.id, sym.name)
+                return NPlace(() => g.expr(e), (v: NVal) => g.store_global(off!, v.r))
+            }
             return NPlace(() => {
                 if sym.id in g.cell { return g.load(g.vars[sym.id], 0, sym.t) }
                 let t = g.reg(sym.t)

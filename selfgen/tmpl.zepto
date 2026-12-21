@@ -8,6 +8,25 @@ let str_method_sigs = {"split": "?si", "strip": "?s", "lstrip": "?s", "rstrip": 
     "isalpha": "", "isalnum": "", "isspace": "", "isupper": "", "islower": "", "ljust": "i?s", "rjust": "i?s", "center": "i?s", "zfill": "i", "partition": "s",
     "bytes": ""}
 
+# one_valid_rune returns the code point if s is one valid UTF-8 character, else -1.
+fn one_valid_rune(s: str) -> int {
+    let bs = s.bytes()
+    let n = len(bs)
+    if n == 1 and bs[0] < 0x80 { return bs[0] }
+    if n == 2 and 0xc2 <= bs[0] <= 0xdf and 0x80 <= bs[1] <= 0xbf {
+        return (bs[0] & 0x1f) << 6 | (bs[1] & 0x3f)
+    }
+    if n == 3 and 0xe0 <= bs[0] <= 0xef and 0x80 <= bs[1] <= 0xbf and 0x80 <= bs[2] <= 0xbf {
+        let r = (bs[0] & 0x0f) << 12 | (bs[1] & 0x3f) << 6 | (bs[2] & 0x3f)
+        if r >= 0x800 and not (0xd800 <= r <= 0xdfff) { return r }
+    }
+    if n == 4 and 0xf0 <= bs[0] <= 0xf4 and 0x80 <= bs[1] <= 0xbf and 0x80 <= bs[2] <= 0xbf and 0x80 <= bs[3] <= 0xbf {
+        let r = (bs[0] & 0x07) << 18 | (bs[1] & 0x3f) << 12 | (bs[2] & 0x3f) << 6 | (bs[3] & 0x3f)
+        if 0x10000 <= r <= 0x10ffff { return r }
+    }
+    return -1
+}
+
 fn dollars(n: int, from: int) -> str {
     return ", ".join([f"${i}" for i in range(from, from + n)])
 }
@@ -29,20 +48,24 @@ fn builtin_code(g: NG, e: Expr, name: str, argv: [Expr], t: Type) -> str {
                 let fname = if name == "args" or name == "env" { name + "_" } else { name }
                 return fname + "(" + all_ops + ")"
             }
-            if name in ["sha256", "today", "add_days", "days_between", "weekday", "unix_time", "hash_password", "check_password", "random_token", "now", "now_ms", "iso_time", "csv_rows", "csv_text", "quote_url"] {
+            if name in ["sha256", "today", "add_days", "days_between", "weekday", "unix_time", "hash_password", "check_password", "random_token", "now", "now_ms", "iso_time", "csv_rows", "csv_text", "quote_url", "sleep"] {
                 return name + "_(" + all_ops + ")"
             }
+            if name == "send" {
+                if at(0).k == KStr or at(0).k == KHtml { return "send_(string($0), $1)" }
+                return ""
+            }
             if name == "call" { return "call_($0, $1, $2, \"\", $3, $4)" }
-            if name == "__c\x6fokie" or name == "__set_c\x6fokie" { return name[2:] + "_(" + all_ops + ")" }
-            if name == "__fake_f\x65tch" { return "fake_f\x65tch_($0, $1, $2, $3, $4)" }
-            if name == "__f\x65tch" { return "f\x65tchAnswer(f\x65tch_(" + all_ops + "))" }
+            if name == "__cookie" or name == "__set_cookie" { return name[2:] + "_(" + all_ops + ")" }
+            if name == "__fake_fetch" { return "fake_fetch_($0, $1, $2, $3, $4)" }
+            if name == "__fetch" { return "fetchAnswer(fetch_(" + all_ops + "))" }
             if name == "exit" { return if n == 1 { "exit_($0)" } else { "exit_(0)" } }
             if name == "fail" { return if n == 2 { "failStatus($0, $1)" } else { "fail($0)" } }
             if name == "len" { return if at(0).k == KStr { "len($0)" } else { "$0.len()" } }
             if name == "range" { return ["rangeList(0, $0, 1)", "rangeList($0, $1, 1)", "rangeList($0, $1, $2)"][n - 1] }
             if name == "enumerate" { return "enumerate($0, $1)" }
             if name == "zip" { return if n == 2 { "zip2($0, $1)" } else { "zip3($0, $1, $2)" } }
-            if name == "map" or name == "filter" { return name + "List($1, $0)" }
+            if name == "map" or name == "filter" { return name + "List($0, $1)" }
             if name == "reversed" { return "reversed($0)" }
             if name == "sorted" {
                 if len(argv) == 3 { return "sortedBy($0, $2, cmp, $1)" }
@@ -65,7 +88,11 @@ fn builtin_code(g: NG, e: Expr, name: str, argv: [Expr], t: Type) -> str {
             if name == "any" or name == "all" { return name + "Of($0)" }
             if name == "abs" { return {KInt: "iabs($0)", KFloat: "math.Abs($0)", KBig: "bigAbs($0)"}.get(at(0).k, "") }
             if name == "round" {
-                if n == 2 { return "roundTo($0, $1)" }
+                if n == 2 {
+                    if at(0).k == KInt { return "roundIntTo($0, $1)" }
+                    if at(0).k == KBig { return "bigRoundTo($0, $1)" }
+                    return "roundTo($0, $1)"
+                }
                 if at(0).k == KFloat { return "roundInt($0)" }
                 return "$0"
             }
@@ -78,7 +105,19 @@ fn builtin_code(g: NG, e: Expr, name: str, argv: [Expr], t: Type) -> str {
                 if n == 2 { return "$0" }
                 return if t.k == KBig { "bigPowMod($0, $1, $2)" } else { "ipowMod($0, $1, $2)" }
             }
-            if name == "ord" or name == "chr" or name == "hex" or name == "bin" or name == "oct" or name == "parse_int" or name == "parse_float" { return name + "($0)" }
+            if name == "ord" {
+                if g.bare(a[0]) {
+                    match a[0] {
+                        StrLit(_, v) => {
+                            let r = one_valid_rune(v)
+                            if r >= 0 { return f"int({r})" }
+                        }
+                        _ => {}
+                    }
+                }
+                return "ord($0)"
+            }
+            if name == "chr" or name == "hex" or name == "bin" or name == "oct" or name == "parse_int" or name == "parse_float" { return name + "($0)" }
             if name == "bytes" { return "bytes_($0)" }
             if name == "list" { return "$0.copy()" }
             if name == "set" { return "setFrom($0)" }
@@ -376,6 +415,7 @@ fn tnode(g: NG, n: TNode, a: [NVal], name: str, want: Type?) -> NVal {
             return one("itof", 1, ty_float)
         }
         if n.name == "boolInt" { return NVal(regs[0], ty_int) }
+        if n.name == "int" and len(n.args) == 1 and n.args[0].kind == "int" { return NVal(regs[0], ty_int) }
         if n.name == "math.Abs" { return one("fabs", 1, ty_float) }
         if n.name == "math.Floor" { return one("ffloor", 1, ty_float) }
         if n.name == "math.Ceil" { return one("fceil", 1, ty_float) }
@@ -453,7 +493,7 @@ fn tmethod(g: NG, n: TNode, a: [NVal], name: str) -> NVal {
         if m == "getOr" or m == "setdefault" or m == "popOr" { return g.unword(g.rt("map_" + m, ty_int, [recv.r, g.word(args[0]), g.word(args[1])]), vt) }
         if m == "pop" { return g.unword(g.rt("map_pop", ty_int, [recv.r, g.word(args[0])]), vt) }
         if m == "keys" { return NVal(g.rt("map_keys", ty_int, [recv.r]), list_of(kt)) }
-        if m == "values" { return NVal(g.rt("map_values", ty_int, [recv.r]), list_of(vt)) }
+        if m == "values" { return NVal(g.rt("map_values", ty_int, [recv.r, g.konst(elem_size(vt))]), list_of(vt)) }
         if m == "update" {
             g.rt("map_update", none, [recv.r, args[0].r])
             return void
@@ -612,8 +652,8 @@ fn tcall(g: NG, n: TNode, a: [NVal], name: str) -> NVal? {
         return NVal(res, et)
     }
     if f == "mapList" or f == "filterList" {
-        let l = arg(0)
-        let fv = arg(1)
+        let fv = arg(0)
+        let l = arg(1)
         let et = prune(l.t).elem()
         let rt = if f == "mapList" { prune(prune(fv.t).ret!) } else { et }
         let res = g.new_list(rt, 0)

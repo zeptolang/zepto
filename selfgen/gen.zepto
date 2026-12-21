@@ -25,6 +25,7 @@ struct NG {
     m: Module
     rts: {str: int}  # the symbols of the runtime
     globals: {str: int} = {}  # the place in bss of each global variable, by the id of its Sym
+    has: {str: int} = {}  # globals that may be used before their first value (c.early_globals): a word that says it is there
     fnames: {str: str} = {}  # the symbol of each function of the program, by fn_key
     strs: {str: str} = {}
     made: [IrBlock] = []  # every block made; instructions name blocks by their number here
@@ -335,36 +336,10 @@ struct NG {
         self.at(f.pos)
         no_regs_if_try(self, f.body)
         self.box_params([id for id, _ in ps])
-        self.body(f.body)
+        self.block(f.body, no_reg)
         self.finish()
         self.quiet = false
         self.pos = Pos(0, 0)
-    }
-
-    # body is a function body: the Go checker made a final expression with a value its `return`.
-    fn body(self, b: Block) {
-        let n = len(b.stmts)
-        if self.ret.k == KVoid or n == 0 {
-            self.block(b, no_reg)
-            return
-        }
-        let ok, val = tail(b.stmts[n - 1])
-        let last = b.stmts[n - 1]
-        match last {
-            ExprS(p, x) => {
-                if ok and val {
-                    let outer = self.pos
-                    for s in b.stmts[:n - 1] {
-                        self.stmt(s)
-                    }
-                    self.stmt(ReturnS(p, x))
-                    self.at(outer)
-                    return
-                }
-            }
-            _ => {}
-        }
-        self.block(b, no_reg)
     }
 
     fn block(self, b: Block, target: int) {
@@ -504,36 +479,27 @@ struct NG {
         let i = new_reg(self.f, 0)
         let end = new_reg(self.f, 0)
         self.mov(i, lo)
-        self.mov(end, hi)
         let head = self.new_block()
         let bd = self.new_block()
         let next = self.new_block()
         let after = self.new_block()
-        if not is_const {
-            let zero = self.new_block()
-            let ok = self.new_block()
-            self.brc(0, step, no_reg, 0, zero, ok)
-            self.enter(zero)
-            self.rt("fail", none, [self.str("the step of range cannot be 0")])
-            self.dead()
-            self.enter(ok)
+        let counted = not is_const or step_const != 1 and step_const != -1
+        if counted {
+            if is_const { step = self.konst(step_const) }
+            self.mov(end, self.rt("rangeCount", ty_int, [lo, hi, step]))
             let st = new_reg(self.f, 0)
             self.mov(st, step)
             step = st
+        } else {
+            self.mov(end, hi)
         }
         self.jmp(head)
         self.enter(head)
-        if is_const and step_const > 0 {
+        if counted {
+            self.brc(1, end, no_reg, 0, bd, after)
+        } elif step_const > 0 {
             self.brc(2, i, end, 0, bd, after)
-        } elif is_const {
-            self.brc(4, i, end, 0, bd, after)
         } else {
-            let up = self.new_block()
-            let down = self.new_block()
-            self.brc(4, step, no_reg, 0, up, down)
-            self.enter(up)
-            self.brc(2, i, end, 0, bd, after)
-            self.enter(down)
             self.brc(4, i, end, 0, bd, after)
         }
         self.enter(bd)
@@ -544,8 +510,14 @@ struct NG {
         self.jmp(next)
         self.enter(next)
         let ins = Ins("add", i, i)
-        if is_const { ins.imm = step_const } else { ins.b = step }
-        self.emit(ins)
+        if counted {
+            ins.b = step
+            self.emit(ins)
+            self.emit(Ins("add", end, end, imm=-1))
+        } else {
+            ins.imm = step_const
+            self.emit(ins)
+        }
         self.jmp(head)
         self.enter(after)
     }
@@ -559,7 +531,7 @@ struct NG {
         let id = sym_id(p.sym)
         let off = self.globals.get(id)
         if off != none {
-            self.store_global(off, v.r)
+            if v.r != no_reg { self.store_global(off, v.r) }
             return
         }
         if declare {
@@ -567,6 +539,21 @@ struct NG {
         } elif v.r != no_reg {
             self.set_var(id, v.r)
         }
+    }
+
+    # has_value checks the use of a global that a first value above it may reach through a function value.
+    fn has_value(self, id: str, name: str) {
+        let off = self.has.get(id)
+        if off == none { return }
+        let i = Ins("loadg", new_reg(self.f, 0), sym="bss", imm=off!)
+        self.emit(i)
+        let no = self.new_block()
+        let yes = self.new_block()
+        self.brc(0, i.dst, no_reg, 0, no, yes)
+        self.enter(no)
+        self.rt("fail", none, [self.str(f"the global `{name}` is used before it has its first value")])
+        self.dead()
+        self.enter(yes)
     }
 
     fn store_global(self, off: int, v: int) {
@@ -578,7 +565,17 @@ struct NG {
         return self.mk(Ident(self.syn_pos(), " raw"), t)
     }
 
+    fn ends_in(self, e: Expr) -> bool {
+        let k = expr_key(e)
+        let t = self.syn.get(k) ?? self.c.types_at.get(k)
+        return t != none and prune(t!).k == KNever
+    }
+
     fn assign(self, p: Pos, targets: [Expr], op: str, x: Expr) {
+        if op == "=" and self.ends_in(x) {  # x, y = fail(...): only the value runs, as in gen.assign
+            self.expr0(x)
+            return
+        }
         if len(targets) != 1 {
             assign_many(self, targets, x)
             return
@@ -630,6 +627,7 @@ struct NG {
         if v.r == no_reg { return }
         let off = self.globals.get(id_sym.id)
         if off != none {
+            self.has_value(id_sym.id, id_sym.name)
             self.store_global(off, v.r)
             return
         }
@@ -651,6 +649,9 @@ struct NG {
         let out: [NVal] = []
         for i, x in enumerate(xs) {
             let v = self.expr(x)
+            if v.r == no_reg and self.vty(x).k == KNever {  # print(fail("x")): what follows never runs
+                v = NVal(self.konst(0), ty_int)
+            }
             if i + 1 < len(xs) and v.r in self.is_var and assigns(xs[i + 1:]) {
                 let t = self.reg(v.t)
                 self.mov(t, v.r)
@@ -671,6 +672,11 @@ struct NG {
         if n == 0 { return self.expr0(e) }
         let kind, ct = cs[n - 1]
         let t = prune(ct)
+        if kind == "never" {  # fail(...) or exit(...) where a value of any type stands: it never gets there
+            self.conv_at(e, cs, n - 1)
+            if cls_of(t) == 1 { return NVal(self.fconst(0.0), t) }
+            return NVal(self.konst(0), t)
+        }
         if t.k == KFloat {
             let v, k = self.gck(e, n)
             if k != 0 { return NVal(self.fconst(v), t) }
@@ -741,6 +747,7 @@ struct NG {
                 }
             }
             Unary(_, op, x) => {
+                if self.const_float(e) == none { return (0.0, 0) }
                 if op == "-" and is_float {
                     let v, k = self.gck(x, self.nconv(x))
                     if k == 1 { return (fix_zero(-v), 1) }
@@ -749,6 +756,7 @@ struct NG {
             }
             Binary(_, op, l, r) => {
                 if not is_float or self.vty(l).k != KFloat or op != "+" and op != "-" and op != "*" { return (0.0, 0) }
+                if self.const_float(e) == none { return (0.0, 0) }
                 let lv, kl = self.gck(l, self.nconv(l))
                 let rv, kr = self.gck(r, self.nconv(r))
                 if kl == 0 or kr == 0 { return (0.0, 0) }
@@ -884,6 +892,7 @@ struct NG {
         let off = self.globals.get(sym.id)
         let r = self.vars.get(sym.id)
         if off != none {
+            self.has_value(sym.id, sym.name)
             let i = Ins("loadg", self.reg(vt), sym="bss", imm=off)
             self.emit(i)
             v = NVal(i.dst, vt)
@@ -902,19 +911,6 @@ struct NG {
 
     fn binary(self, t: Type, op: str, le: Expr, re: Expr) -> NVal {
         let lt = self.vty(le)
-        if lt.k == KBool and (op == "&" or op == "|") {
-            let res = new_reg(self.f, 0)
-            self.mov(res, self.expr(le).r)
-            let more = self.new_block()
-            let dn = self.new_block()
-            if op == "&" { self.br(res, more, dn) } else { self.br(res, dn, more) }
-            self.enter(more)
-            let rv = self.expr(re)
-            if rv.r != no_reg { self.mov(res, rv.r) }
-            self.jmp(dn)
-            self.enter(dn)
-            return NVal(res, t)
-        }
         let a = self.operands([le, re])
         let l = a[0].r
         let r = a[1].r

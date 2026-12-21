@@ -18,17 +18,19 @@ fn callee_name(callee: Expr) -> str {
     }
 }
 
-# plain_args are the arguments as the Go checker keeps them: m.get(k, none) is m.get(k).
+# plain_args are the arguments as the Go checker keeps them: m.get(k, none) is m.get(k), and
+# s.split(sep, maxsplit=n) becomes s.split(sep, n).
 fn plain_args(g: NG, e: Expr) -> [Expr] {
     match e {
-        Call(_, callee, args, _) => {
-            if len(args) == 2 and is_none(args[1]) {
-                match callee {
-                    Field(_, x, name, _) => {
-                        if name == "get" and g.vty(x).k == KMap { return args[:1] }
+        Call(_, callee, args, named) => {
+            match callee {
+                Field(_, x, name, _) => {
+                    if len(args) == 2 and is_none(args[1]) and name == "get" and g.vty(x).k == KMap { return args[:1] }
+                    if name == "split" and len(args) == 1 and len(named) == 1 and named[0].name == "maxsplit" and g.vty(x).k == KStr {
+                        return args + [named[0].x]
                     }
-                    _ => {}
                 }
+                _ => {}
             }
             return args
         }
@@ -67,7 +69,13 @@ fn argv_of(g: NG, e: Expr) -> [Expr] {
                 return recv + a
             }
             let name = callee_name(callee)
-            if name == "print" or name == "eprint" { return a + [given(n("sep"), g.syn_str(" ")), given(n("end"), g.syn_str("\n"))] }
+            if name == "print" or name == "eprint" {
+                let sep = given(n("sep"), g.syn_str(" "))
+                let end = given(n("end"), g.syn_str("\n"))
+                if len(named) > 0 and named[0].name == "end" { return a + [end, sep] }
+                return a + [sep, end]
+            }
+            if name == "send" { return [a[0], given(n("event"), g.syn_str(""))] }
             if name == "to_json" or name == "int" or name == "float" or name == "big" {
                 let extra = n(if name == "to_json" { "indent" } else { "base" })
                 return a + if extra != none { [extra!] } else { [] }
@@ -211,7 +219,7 @@ fn call_expr(g: NG, e: Expr, t: Type) -> NVal {
             }
             let vo = variant_of(g, e, t)
             if is_id and id_sym == none and is_builtin(id_name) and vo == none and not (t.k == KStruct and t.sdecl!.name == id_name) {
-                if id_name == "print" or id_name == "eprint" { return print_call(g, argv, id_name) }
+                if id_name == "print" or id_name == "eprint" { return print_call(g, argv, named, id_name) }
                 if id_name == "str" { return NVal(to_str(g, g.expr(argv[0])), t) }
                 if (id_name == "list" or id_name == "set") and len(argv) == 0 { return empty_of(g, t) }
                 return template(g, e, id_name, argv, t)
@@ -267,9 +275,12 @@ fn to_str(g: NG, v: NVal) -> int {
     return g.rt("rt_show", ty_str, [g.desc(v.t), g.word(v)])
 }
 
-fn print_call(g: NG, argv: [Expr], name: str) -> NVal {
+fn print_call(g: NG, argv: [Expr], named: [NamedArg], name: str) -> NVal {
     let n = len(argv) - 2
     let a = g.operands(argv)
+    if len(named) > 0 and named[0].name == "end" {
+        a[n], a[n + 1] = a[n + 1], a[n]
+    }
     for i in range(n) {
         let k = prune(a[i].t).k
         if name == "eprint" or k != KStr and k != KInt and k != KFloat and k != KBool { a[i] = NVal(to_str(g, a[i]), ty_str) }
@@ -310,7 +321,8 @@ fn alt_value(g: NG, e: Expr, t: Type) -> NVal {
     }
     let ret = prune(ft.ret!)
     let call = g.mk(Call(g.syn_pos(), g.mk(Ident(g.syn_pos(), name), ft), args, []), ret)
-    return NVal(closure(g, params, Block(p, p, [ExprS(p, call)]), ret, []), t)
+    let st = if ret.k != KVoid and ret.k != KNever { ReturnS(p, call) } else { ExprS(p, call) }
+    return NVal(closure(g, params, Block(p, p, [st]), ret, []), t)
 }
 
 # fn_sym_id is the id of the variable that holds a function declared inside another.

@@ -147,7 +147,7 @@ fn closure(g: NG, params: [(str, Type)], body: Block, ret: Type, decl_params: [P
         g.cell.add(s.id)
     }
     g.box_params([id for id, _ in params])
-    g.body(body)
+    g.block(body, no_reg)
     g.finish()
     g.f = f
     g.b = b
@@ -258,6 +258,10 @@ fn variant_of(g: NG, e: Expr, t: Type) -> Variant? {
     return none
 }
 
+fn binds_in_alternatives(q: Pattern) -> bool {
+    return q.kind == "or" and binds_names(q) or any([binds_in_alternatives(s) for s in q.subs])
+}
+
 fn gen_match(g: NG, t: Type, x: Expr, arms: [Arm]) -> NVal {
     let v = g.expr(x)
     if v.r in g.is_var {
@@ -270,14 +274,17 @@ fn gen_match(g: NG, t: Type, x: Expr, arms: [Arm]) -> NVal {
     let dn = g.new_block()
     for a in arms {
         let next = g.new_block()
+        let shared = len(a.pats) > 1 or binds_in_alternatives(a.pats[0])
+        if shared { pdeclare(g, a.pats[0]) }
         if len(a.pats) == 1 {
             ptest(g, a.pats[0], v, next)
-            pbind(g, a.pats[0], v)
+            pbind(g, a.pats[0], v, shared)
         } else {
             let bd = g.new_block()
             for q in a.pats {
                 let alt = g.new_block()
                 ptest(g, q, v, alt)
+                pbind(g, q, v, true)
                 g.jmp(bd)
                 g.enter(alt)
             }
@@ -352,21 +359,50 @@ fn ptest(g: NG, q: Pattern, v0: NVal, fail_b: int) {
     }
 }
 
-# pbind gives the names of a pattern their values, after the pattern matched.
-fn pbind(g: NG, q: Pattern, v0: NVal) {
+# pdeclare declares the names that a pattern binds, without values.
+fn pdeclare(g: NG, q: Pattern) {
+    if q.kind == "bind" { g.declare(sym_id(q.sym), q.sym!.t, no_reg) }
+    for i, s in enumerate(q.subs) {
+        if q.kind != "or" or i == 0 { pdeclare(g, s) }
+    }
+}
+
+# pbind gives the names of a pattern their values, after the pattern matched. If set_v, they are
+# declared already (pdeclare) and only assigned.
+fn pbind(g: NG, q: Pattern, v0: NVal, set_v: bool) {
     let v = v0
     if q.opt { v = g.unbox(v.r, prune(v.t).elem()) }
     if q.kind == "bind" {
         if q.some { v = g.unbox(v.r, prune(v.t).elem()) }
-        g.declare(sym_id(q.sym), v.t, v.r)
+        if set_v {
+            g.set_var(sym_id(q.sym), v.r)
+        } else {
+            g.declare(sym_id(q.sym), v.t, v.r)
+        }
+    } elif q.kind == "or" {
+        if not binds_names(q) { return }
+        let dn = g.new_block()
+        for i, sub in enumerate(q.subs) {
+            if i < len(q.subs) - 1 {
+                let other = g.new_block()
+                ptest(g, sub, v, other)
+                pbind(g, sub, v, set_v)
+                g.jmp(dn)
+                g.enter(other)
+            } else {
+                pbind(g, sub, v, set_v)
+                g.jmp(dn)
+            }
+        }
+        g.enter(dn)
     } elif q.kind == "variant" {
         let vr = q.variant!
         for i, sub in enumerate(q.subs) {
-            if i < len(vr.fields) { pbind(g, sub, g.load(v.r, 8 * (i + 1), prune(vr.fields[i].t!))) }
+            if i < len(vr.fields) { pbind(g, sub, g.load(v.r, 8 * (i + 1), prune(vr.fields[i].t!)), set_v) }
         }
     } elif q.kind == "tuple" {
         for i, sub in enumerate(q.subs) {
-            pbind(g, sub, g.load(v.r, 8 * i, prune(prune(q.t!).args[i])))
+            pbind(g, sub, g.load(v.r, 8 * i, prune(prune(q.t!).args[i])), set_v)
         }
     }
 }

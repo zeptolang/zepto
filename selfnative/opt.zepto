@@ -43,7 +43,9 @@ fn local_cse(b: IrBlock) {
                 alias[dst] = canon(prev)
             } else {
                 kill(dst)
-                avail[k] = dst
+                if k.0 != dst {
+                    avail[k] = dst
+                }
             }
             continue
         } elif ins.op == "mov" {
@@ -90,15 +92,18 @@ fn hoist(f: Func) {
         for j, b in enumerate(f.blocks) {
             let inside = j >= head and j < end
             if len(b.ins) == 0 { continue }
-            let t = b.ins[-1]
             if not inside {
-                if j != head - 1 and (t.t == head or t.e == head) {
-                    ok = false  # entered from somewhere else
+                let t = b.ins[-1]
+                for to in [t.t, t.e] {
+                    if to != -1 and to >= head and to < end and not (j == head - 1 and to == head) {
+                        ok = false  # entered from somewhere else, or a block of the loop lies outside its range
+                    }
                 }
                 continue
             }
-            for ins in b.ins {
-                if is_call(ins.op) and t.op != "dead" {
+            for i in range(len(b.ins)) {
+                let ins = b.ins[i]
+                if is_call(ins.op) and (i + 1 >= len(b.ins) or b.ins[i + 1].op != "dead") {
                     ok = false  # a call that returns may change any list
                 }
                 if ins.dst != -1 { assigned.add(ins.dst) }

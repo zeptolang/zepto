@@ -43,7 +43,10 @@ bad() {
 }
 
 temp() {
-    tmp=$(mktemp -d "${TMPDIR:-/tmp}/zepto-XXXXXX") || exit 2
+    tmp=$(mktemp -d "${TMPDIR:-/tmp}/zepto-XXXXXX" 2> /dev/null) || {
+        printf 'zepto: cannot make a folder for temporary files in %s\n    help: set TMPDIR to a folder that can be written\n' "${TMPDIR:-/tmp}" >&2
+        exit 2
+    }
     trap 'rm -rf "$tmp"; [ -z "$new" ] || rm -f "$new"' EXIT
     trap 'exit 129' HUP
     trap 'exit 130' INT
@@ -74,10 +77,18 @@ program() {
 cmd=$1
 [ $# = 0 ] || shift
 release= target=$host file= out= new=
+[ $# != 1 ] || case $1 in --help | -h) cmd=help ;; esac
 case $cmd in
-version | --version) [ $# = 0 ] || bad; echo "Zepto $version" ;;
+version | --version) [ $# = 0 ] || bad '`zepto version` takes no arguments'; echo "Zepto $version" ;;
 help | --help | -h) usage ;;
-backup | repair) umask 077; exec "$lib/zc" "$cmd" "$@" ;; # the copy is as private as the data
+backup | repair)
+    case $cmd$# in
+    backup2 | repair1) ;;
+    backup*) bad '`zepto backup` takes two folders: the data and the new copy' ;;
+    *) bad '`zepto repair` takes one folder: the data' ;;
+    esac
+    umask 077 # the copy is as private as the data
+    exec "$lib/zc" "$cmd" "$@" ;;
 check | build | run)
     json=
     while [ $# -gt 0 ]; do
@@ -116,7 +127,10 @@ check | build | run)
             printf 'zepto: the program would replace a source file: %s\n    help: choose another name: zepto build %s -o PROGRAM\n' "$out" "$file" >&2
             exit 2
         fi
-        case $out in */*) [ ! -e "$file" ] || mkdir -p "${out%/*}" || exit 2 ;; esac
+        case $out in */*) [ ! -e "$file" ] || mkdir -p "${out%/*}" 2> /dev/null || {
+            printf 'zepto: cannot write the program to %s: there is no folder %s, and it cannot be made\n' "$out" "${out%/*}" >&2
+            exit 2
+        } ;; esac
         temp
         compile build "$file" "$tmp/prog" || exit
         # Never written over the old program: that one may be running, and macOS kills a program whose file was changed.
@@ -129,7 +143,7 @@ check | build | run)
         program "$tmp/prog" "$@" ;;
     esac ;;
 test) # the path may be left out: one argument that is no file or folder is the filter
-    [ $# -le 2 ] || bad
+    [ $# -le 2 ] || bad '`zepto test` takes a PATH and a FILTER, both may be left out; a FILTER of several words needs quotes'
     for a in "$@"; do
         case $a in -?*) bad "\`zepto test\` has no option $a" ;; esac
     done
@@ -147,9 +161,16 @@ test) # the path may be left out: one argument that is no file or folder is the 
     compile test "$file" "$tmp/prog" || exit
     program "$tmp/prog" "$@" ;;
 fmt)
-    [ $# -gt 0 ] || bad
+    check= status=0 paths=
+    for a in "$@"; do # all options before any file is touched
+        case $a in
+        --check) check=yes ;;
+        -?*) bad "\`zepto fmt\` has no option $a" ;;
+        *) paths=yes ;;
+        esac
+    done
+    [ -n "$paths" ] || bad '`zepto fmt` needs a PATH: files or folders'
     temp
-    check= status=0
     one() { # one file: rewritten, or named with --check
         "$lib/zc" fmt "$1" > "$tmp/new.zepto" || { status=2; return; }
         if head -n 1 "$tmp/new.zepto" | grep -Eq '^error [0-9]+:[0-9]+ "'; then # it cannot be read: say why
@@ -168,7 +189,6 @@ fmt)
             cat "$tmp/new.zepto" > "$1" || status=2
         fi
     }
-    for a in "$@"; do [ "$a" != --check ] || check=yes; done
     for a in "$@"; do
         if [ "$a" = --check ]; then
             continue
@@ -181,5 +201,6 @@ fmt)
     done
     exit $status ;;
 emit) echo 'zepto: `emit` printed the Go code of a program; since 0.2.7 the compiler makes machine code and there is none' >&2; exit 2 ;;
-*) bad ;;
+'') bad ;;
+*) bad "there is no command \`$cmd\`" ;;
 esac

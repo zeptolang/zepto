@@ -57,10 +57,13 @@ try 20 python3 fmt_check.py "$zepto" *.zepto
 try 20 python3 inside.py "$zepto"
 try 10 ./rebuild.sh "$zepto"
 # command lines that cannot be meant: a message and exit code 2
-for a in "check --json" "check example.zepto basic.zepto" "build -o" "build example.zepto -o" "check --nope example.zepto" "emit example.zepto"; do
+for a in "check --json" "check example.zepto basic.zepto" "build -o" "build example.zepto -o" "check --nope example.zepto" "emit example.zepto" \
+    "" nonsense "version x" fmt "fmt --check" "test a b c" backup "backup a" "repair a b" "build example.zepto -o example.zepto/x"; do
     "$zepto" $a > /dev/null 2> "$tmp/args"; code=$?
-    [ $code = 2 ] && grep -q "^zepto: " "$tmp/args" || { echo "FAIL zepto $a: exit $code"; head -3 "$tmp/args"; bad=1; }
+    [ $code = 2 ] && grep -q "^zepto: \|^usage:" "$tmp/args" || { echo "FAIL zepto $a: exit $code"; head -3 "$tmp/args"; bad=1; }
 done
+printf 'fn  main() {}\n' > "$tmp/ugly.zepto"; "$zepto" fmt --chek "$tmp/ugly.zepto" 2> /dev/null
+grep -q "fn  main" "$tmp/ugly.zepto" || { echo "FAIL zepto fmt with a wrong option rewrote the file"; bad=1; }
 # a program never takes the place of its source, nor of a file beside it that is not a program of ours
 printf 'fn main() {}\n' > "$tmp/source"; cp "$tmp/source" "$tmp/one.zepto"; echo mine > "$tmp/one.new"
 for a in "$tmp/source" "$tmp/one.zepto -o $tmp/one.zepto" "$tmp/one.zepto -o $tmp/two.zepto"; do

@@ -177,7 +177,7 @@ List *listConcat(List *a, List *b) {
 }
 
 List *listRepeat(List *a, i64 n) {
-    if (n < 0) n = 0;
+    if (n < 0 || a->len == 0) n = 0;
     if (a->len != 0 && n > ((i64)1 << 40) / a->len) failc("out of memory");
     List *r = list_new(a->len * n, a->esz, a->kind);
     if (a->len == 1) {

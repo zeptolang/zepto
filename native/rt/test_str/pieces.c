@@ -1,0 +1,205 @@
+// The functions of strings.c and str.c that make many strings at once or put the bytes of a string behind its header,
+// against plain models: split, splitlines, characters, slices, strConcatN and s + x in a loop, comparisons.
+//   clang -std=gnu11 -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -Inative/rt \
+//       native/rt/test_str/pieces.c native/rt/strings.c native/rt/str.c -o build/pieces && build/pieces [CASES] [SEED]
+// Every block comes from calloc, so a byte outside of one is an error. A string is also checked as the collector sees
+// it: if the bytes are in another block than the header, the block of the header has to be one that is read (SCAN).
+#include <setjmp.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "rt.h"
+#include "strings.h"
+
+i64 strEq(Str *a, Str *b);
+i64 strCmp(Str *a, Str *b);
+Str *strConcatN(Str **parts, i64 n);
+void rt_cat_forget(u8 *lo, u8 *hi);
+
+typedef struct { u8 *p; u64 n; int kind; } Block;
+static Block *bl;
+static i64 nbl, cbl;
+void *rt_alloc(u64 size, int kind) {
+    if (nbl == cbl) bl = realloc(bl, (size_t)(cbl = cbl * 2 + 64) * sizeof(Block));
+    u8 *p = calloc(1, size ? size : 1);
+    bl[nbl++] = (Block){p, size, kind};
+    return p;
+}
+static Block *block_of(const void *q) {
+    for (i64 i = nbl - 1; i >= 0; i--)
+        if ((const u8 *)q >= bl[i].p && (const u8 *)q < bl[i].p + bl[i].n) return &bl[i];
+    return 0;
+}
+List *list_new(i64 len, i64 esz, int kind) {
+    List *l = rt_alloc(sizeof(List), SCAN);
+    l->len = l->cap = len, l->esz = esz, l->kind = kind;
+    if (len > 0) l->data = rt_alloc((u64)(len * esz), kind);
+    return l;
+}
+void list_push(List *l, u64 w) {
+    if (l->len == l->cap) {
+        i64 c = l->cap ? l->cap * 2 : 8;
+        u64 *d = rt_alloc((u64)c * 8, (int)l->kind);
+        if (l->len) memcpy(d, l->data, (size_t)l->len * 8);
+        l->data = d, l->cap = c;
+    }
+    ((u64 *)l->data)[l->len++] = w;
+}
+#define DIE { fprintf(stderr, "a function failed that must not\n"); abort(); }
+_Noreturn void fail(Str *m) { (void)m; DIE }
+_Noreturn void failc(const char *m) { (void)m; DIE }
+_Noreturn void failf(const char *f, ...) { (void)f; DIE }
+_Noreturn void overflow(void) DIE
+Str *rt_sprintf(const char *f, ...) { (void)f; DIE }
+void *rt_box(u64 w) { u64 *b = rt_alloc(8, SCAN); *b = w; return b; }
+
+i64 rt_parse_float(const u8 *p, i64 n, f64 *out) { (void)p, (void)n, (void)out; DIE }
+
+static u64 rs = 1;
+static u64 rnd(u64 n) { rs ^= rs << 13, rs ^= rs >> 7, rs ^= rs << 17; return rs % n; }
+static i64 cases, bad;
+static void check(bool ok, const char *what) {
+    cases++;
+    if (!ok && ++bad < 20) printf("WRONG: %s, case %lld\n", what, (long long)cases);
+}
+static bool is(Str *s, const u8 *p, i64 n) {
+    if (s->len != n || memcmp(s->p, p, (size_t)n)) return false;
+    Block *h = block_of(s), *b = n ? block_of(s->p) : 0;
+    return !h || !b || h == b || h->kind == SCAN;
+}
+static u8 text[70000];
+static i64 make(i64 max) { // some text: mostly short pieces, sometimes long ones, wide characters and broken ones
+    static const char *w[] = {"\xD0\xB6", "\xC3\xA9", "\xE4\xB8\xAD", "\xF0\x9F\x8C\x8D", "\xE2\x94\x80", "\xC2", "\xE2\x94", "\xFF", "\xED\xA0\x80",
+                              "\xC0\x80", "\xE0\x80\x80", "\xF4\x90\x80\x80", "\xF0\x9F\x8C", "\xC2\xA0", "\xE2\x80\x83", "\x80"};
+    i64 n = 0, len = (i64)rnd((u64)max) + (rnd(8) ? 0 : 1);
+    u64 wide = rnd(3), sep = 2 + rnd(40);
+    while (n < len) {
+        if (rnd(sep) == 0) text[n++] = (u8)" \n\r,\t "[rnd(6)];
+        else if (rnd(400) == 0) { i64 k = (i64)rnd(9000); while (k-- && n < len) text[n++] = 'x'; }
+        else if (wide && rnd(wide == 1 ? 3 : 20) == 0) { const char *c = w[rnd(16)]; while (*c && n < len) text[n++] = (u8)*c++; }
+        else text[n++] = (u8)('a' + rnd(26));
+    }
+    return n;
+}
+// The width of the character at p as Go counts it: 1 for a byte that starts none.
+static i64 width(const u8 *p, i64 n) {
+    static const struct { u8 a, b, c, d; int n; } t[] = {{0xC2, 0xDF, 0x80, 0xBF, 2}, {0xE0, 0xE0, 0xA0, 0xBF, 3}, {0xE1, 0xEC, 0x80, 0xBF, 3},
+        {0xED, 0xED, 0x80, 0x9F, 3}, {0xEE, 0xEF, 0x80, 0xBF, 3}, {0xF0, 0xF0, 0x90, 0xBF, 4}, {0xF1, 0xF3, 0x80, 0xBF, 4}, {0xF4, 0xF4, 0x80, 0x8F, 4}};
+    for (int i = 0; i < 8; i++)
+        if (p[0] >= t[i].a && p[0] <= t[i].b) {
+            if (n < t[i].n || p[1] < t[i].c || p[1] > t[i].d) return 1;
+            for (int k = 2; k < t[i].n; k++)
+                if ((p[k] & 0xC0) != 0x80) return 1;
+            return t[i].n;
+        }
+    return 1;
+}
+static Str *lit(const u8 *p, i64 n) { return str_new(p, n); }
+static Str *at(List *l, i64 i) { return i < l->len ? ((Str **)l->data)[i] : 0; }
+
+int main(int argc, char **argv) {
+    i64 rounds = argc > 1 ? atoll(argv[1]) : 3000;
+    rs = argc > 2 ? strtoull(argv[2], 0, 10) * 2654435761u + 1 : 88172645463325252ull;
+    for (i64 r = 0; r < rounds; r++) {
+        static const i64 sizes[] = {4, 20, 100, 600, 3000, 60000};
+        i64 n = make(sizes[r % 40 == 0 ? 5 : rnd(5)]);
+        Str *s = lit(text, n);
+        // split at one byte, all pieces and at most k
+        i64 k = rnd(2) ? -1 : (i64)rnd(90);
+        List *l = k < 0 ? str_split_(s, lit((const u8 *)",", 1)) : str_split__(s, lit((const u8 *)",", 1), k);
+        i64 i = 0, a = 0;
+        bool ok = true;
+        for (;; i++) {
+            i64 e = a;
+            while (e < n && text[e] != ',') e++;
+            if (k >= 0 && i == k) e = n;
+            Str *x = at(l, i);
+            if (!x || !is(x, text + a, e - a)) { ok = false; break; }
+            if (e == n) break;
+            a = e + 1;
+        }
+        check(ok && l->len == i + 1, "split");
+        // lines
+        l = str_splitlines(s), i = 0, a = 0, ok = true;
+        while (a < n) {
+            i64 e = a;
+            while (e < n && text[e] != '\n' && text[e] != '\r') e++;
+            Str *x = at(l, i++);
+            if (!x || !is(x, text + a, e - a)) { ok = false; break; }
+            a = e + 1 < n && text[e] == '\r' && text[e + 1] == '\n' ? e + 2 : e + 1;
+        }
+        check(ok && l->len == i, "splitlines");
+        // words; white space beyond ASCII: U+00A0 and U+2003 are in the texts
+        l = str_split(s), i = 0, a = 0, ok = true;
+        for (;;) {
+#define SP(q) (text[q] == ' ' || (text[q] >= 9 && text[q] <= 13) ? 1 : n - (q) >= 2 && !memcmp(text + (q), "\xC2\xA0", 2) ? 2 : n - (q) >= 3 && !memcmp(text + (q), "\xE2\x80\x83", 3) ? 3 : 0)
+            while (a < n && SP(a)) a += SP(a);
+            if (a >= n) break;
+            i64 e = a;
+            while (e < n && !SP(e)) e += width(text + e, n - e);
+            Str *x = at(l, i++);
+            if (!x || !is(x, text + a, e - a)) { ok = false; break; }
+            a = e;
+        }
+        check(ok && l->len == i, "words");
+        // characters
+        l = strChars(s), i = 0, a = 0, ok = true;
+        while (a < n) {
+            i64 w = width(text + a, n - a);
+            Str *x = at(l, i++);
+            if (!x || !is(x, text + a, w) || strRuneLen(s, a) != w || !is(strSub(s, a, w), text + a, w)) { ok = false; break; }
+            a += w;
+        }
+        check(ok && l->len == i && rt_runecount(s) == i, "characters");
+        // slices, prefixes, comparisons
+        i64 p = (i64)rnd((u64)n + 1), q = p + (i64)rnd((u64)(n - p) + 1);
+        if (rnd(2) && q > p + 20) q = p + (i64)rnd(20);
+        Str *x = strSlice(s, p, FROM_START, q, FROM_START, 1), *y = lit(text + p, q - p);
+        check(is(x, text + p, q - p), "slice");
+        check(strEq(x, y) == 1 && strCmp(x, y) == 0, "equal");
+        check(str_startswith(s, x) == !memcmp(text, text + p, (size_t)(q - p)), "startswith");
+        check(str_endswith(s, x) == !memcmp(text + n - (q - p), text + p, (size_t)(q - p)), "endswith");
+        if (q > p) {
+            u8 *c = malloc((size_t)(q - p));
+            memcpy(c, text + p, (size_t)(q - p));
+            i64 d = (i64)rnd((u64)(q - p));
+            c[d] ^= 1;
+            Str *z = lit(c, q - p);
+            check(strEq(x, z) == 0 && strEq(z, x) == 0, "one byte differs");
+            check(strCmp(x, z) == (text[p + d] < c[d] ? -1 : 1), "order");
+            check(str_startswith(z, x) == 0 && (d == 0 || str_startswith(z, lit(text + p, d)) == 1), "prefix with one byte that differs");
+            free(c);
+        }
+        // a + b + c, and a text that grows
+        Str *parts[9];
+        i64 np = 2 + (i64)rnd(7), len = 0;
+        static u8 want[700000];
+        for (i64 j = 0; j < np; j++) {
+            i64 u = (i64)rnd((u64)n + 1), v = u + (i64)rnd((u64)(n - u) + 1);
+            if (rnd(3)) v = u + (i64)rnd((u64)(v - u) + 1) % 40;
+            parts[j] = strSlice(s, u, FROM_START, v, FROM_START, 1);
+            memcpy(want + len, text + u, (size_t)(v - u));
+            len += v - u;
+        }
+        check(is(strConcatN(parts, np), want, len), "strConcatN");
+        Str *g = lit(text, 0), *old = g;
+        i64 gl = 0, ol = 0;
+        for (i64 j = 0; j < 60; j++) {
+            i64 u = (i64)rnd((u64)n + 1), v = u + (i64)(rnd((u64)(n - u) + 1) % 90);
+            Str *t[3] = {g, strSlice(s, u, FROM_START, v, FROM_START, 1), s->len ? strAt(s, (i64)rnd((u64)n)) : g};
+            if (!s->len) break;
+            memcpy(want + gl, text + u, (size_t)(v - u));
+            gl += v - u;
+            want[gl++] = t[2]->p[0];
+            if (rnd(3) == 0) old = g, ol = g->len;
+            g = rnd(4) ? strConcatN(t, 3) : strCat(strCat(g, t[1]), t[2]);
+            if (rnd(9) == 0) strCat(old, t[2]); // a second text grows from an older one: the first must not change
+            check(is(g, want, gl) && is(old, want, ol), "a text that grows");
+        }
+        for (i64 j = 0; j < nbl; j++) free(bl[j].p);
+        nbl = 0;
+        rt_cat_forget(0, (u8 *)~0ull);
+    }
+    printf("%lld cases, %lld wrong\n%s\n", (long long)cases, (long long)bad, bad ? "PIECES FAILED" : "PIECES OK");
+    return bad != 0;
+}

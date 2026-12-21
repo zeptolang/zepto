@@ -1,0 +1,18 @@
+# Workshops. The currency (EUR or CHF) is chosen when the workshop is made; without it, EUR.
+
+route POST "/workshops" (me: User = auth, boss: User = need_admin, body: NewWorkshop) -> 201 WorkshopOut {
+    if Workshop.find(organisation_id=me.organisation_id, code=body.code) != none { fail(409, "this code is taken") }
+    let before = audit_snapshot()
+    let w = Workshop.add(organisation_id=me.organisation_id, code=body.code, name=body.name, address=body.address, currency=body.currency)
+    let out = workshop_out(w)
+    audit_end(before, me.id, "workshop", w.id)
+    return out
+}
+
+route GET "/workshops" (me: User = auth) -> [WorkshopOut] {
+    return [workshop_out(w) for w in Workshop.all(organisation_id=me.organisation_id)]
+}
+
+route GET "/workshops/{id}" (me: User = auth, ws: Workshop = find_workshop) -> WorkshopOut {
+    return workshop_out(ws)
+}

@@ -1,0 +1,101 @@
+# Contacts: the people to talk to at a customer. A customer has a primary contact: the first contact added,
+# or another one chosen with PUT /customers/{id}/primary-contact.
+
+fn find_contact(me: User, id: int) -> Contact {
+    let k = Contact.get(id) ?? fail(404, "no such contact")
+    if k.organisation_id != me.organisation_id { fail(404, "no such contact") }
+    return k
+}
+
+fn contact_out(k: Contact) -> ContactOut {
+    return ContactOut(id=k.id, customer_id=k.customer_id, name=k.name, email=k.email, phone=k.phone)
+}
+
+# True if the name or the email of one contact of the customer contains the text (needle is in lower case).
+fn contact_has_text(customer_id: int, needle: str) -> bool {
+    for k in Contact.all(customer_id=customer_id) {
+        if needle in ascii_lower(k.name) or needle in ascii_lower(k.email) { return true }
+    }
+    return false
+}
+
+# After the primary contact was deleted: the remaining contact with the lowest id, or none.
+fn reset_primary(cust: Customer) {
+    let rows = Contact.all(customer_id=cust.id)
+    if len(rows) == 0 {
+        cust.primary_contact_id = none
+        return
+    }
+    rows.sort(key=k => k.id)
+    cust.primary_contact_id = rows[0].id
+}
+
+route POST "/customers/{id}/contacts" (me: User = auth, cust: Customer = find_customer, body: NewContact) -> 201 ContactOut {
+    if cust.archived { fail(409, "this customer is in the archive") }
+    if not valid_email(body.email) { fail(400, "the email is not valid") }
+    let before = audit_snapshot()
+    let first = Contact.find(customer_id=cust.id) == none
+    let k = Contact.add(organisation_id=cust.organisation_id, customer_id=cust.id, name=body.name, email=body.email, phone=body.phone)
+    if first { cust.primary_contact_id = k.id }
+    let out = contact_out(k)
+    audit_end(before, me.id, "contact", k.id)
+    return out
+}
+
+route GET "/customers/{id}/contacts" (me: User = auth, cust: Customer = find_customer) -> [ContactOut] {
+    let rows = Contact.all(customer_id=cust.id)
+    rows.sort(key=k => k.id)
+    return [contact_out(k) for k in rows]
+}
+
+route PATCH "/contacts/{id}" (me: User = auth, k: Contact = find_contact, body: partial ContactChanges) -> ContactOut {
+    let owner = find_customer(me, k.customer_id)
+    if owner.archived { fail(409, "this customer is in the archive") }
+    if not (body.has("name") or body.has("email") or body.has("phone")) { fail(400, "nothing to change") }
+    if body.has("email") {
+        if not valid_email(body.email) { fail(400, "the email is not valid") }
+    }
+    let before = audit_snapshot()
+    if body.has("name") { k.name = body.name }
+    if body.has("email") { k.email = body.email }
+    if body.has("phone") { k.phone = body.phone }
+    let out = contact_out(k)
+    audit_end(before, me.id, "contact", k.id)
+    return out
+}
+
+route DELETE "/contacts/{id}" (me: User = auth, k: Contact = find_contact) -> ContactOut {
+    let owner = find_customer(me, k.customer_id)
+    if owner.archived { fail(409, "this customer is in the archive") }
+    let before = audit_snapshot()
+    let out = contact_out(k)
+    k.delete()
+    let cust = find_customer(me, out.customer_id)
+    if (cust.primary_contact_id ?? 0) == out.id {
+        reset_primary(cust)
+    }
+    audit_end(before, me.id, "contact", out.id)
+    return out
+}
+
+route PUT "/customers/{id}/primary-contact" (me: User = auth, cust: Customer = find_customer, body: PrimaryBody) -> CustomerOut {
+    if cust.archived { fail(409, "this customer is in the archive") }
+    let k = find_contact(me, body.contact_id)
+    if k.customer_id != cust.id { fail(409, "this contact belongs to another customer") }
+    let before = audit_snapshot()
+    cust.primary_contact_id = k.id
+    let out = customer_out(cust)
+    audit_end(before, me.id, "customer", cust.id)
+    return out
+}
+
+struct OldCustomer { name: str, email: str, phone: str }
+
+# Existing data: a customer whose email or phone is set gets one contact with its name, email and phone,
+# and this contact is its primary contact. Customers where both are empty get no contact.
+migrate "contacts of customers" (row: Customer, old: OldCustomer) {
+    if old.email != "" or old.phone != "" {
+        let k = Contact.add(customer_id=row.id, name=old.name, email=old.email, phone=old.phone)
+        row.primary_contact_id = k.id
+    }
+}

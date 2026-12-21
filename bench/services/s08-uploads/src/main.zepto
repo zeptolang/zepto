@@ -1,0 +1,40 @@
+# Files and fields of multipart/form-data forms (Upload, Upload?, fields with = body, a struct from the
+# form), and a query parameter that is missing in a route that takes a file.
+struct Profile {
+    name: str(1..20)
+    age: int = 0
+    tags: [str] = []
+    agree: bool = false
+}
+
+route POST "/upload" (photo: Upload) -> str {
+    return f"{photo.filename}|{photo.type}|{len(photo.data)}|{photo.data[:40]}"
+}
+
+route POST "/maybe" (photo: Upload?, note: str = body) -> str {
+    if photo == none {
+        return "no file: " + note
+    }
+    return f"{photo!.filename} {len(photo!.data)} {note}"
+}
+
+route POST "/two" (a: Upload, b: Upload?, title: str) -> [str] {
+    let out = [a.filename, a.type, a.data]
+    if b != none {
+        out.append(b!.data)
+    }
+    out.append(title)
+    return out
+}
+
+route POST "/profile" (body: Profile) -> Profile {
+    return body
+}
+
+route POST "/field" (name: str = body, n: int = body) -> str {
+    return f"{name}:{n}"
+}
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1])
+}

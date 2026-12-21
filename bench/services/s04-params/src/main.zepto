@@ -1,0 +1,46 @@
+# Parameters of every kind: path, query (with defaults, optionals and rules), the body, one field of
+# the body, the Request and a function of the Request.
+type Color = str("red" | "green")
+
+route GET "/n/{id}" (id: int, scale: float = 1.0, up: bool = false, name: str?) -> str {
+    let v = float(id) * scale
+    return f"{id} {v} {up} {name ?? "-"}"
+}
+
+route GET "/s/{word}/{n}" (word: str(..8), n: int(0..5), color: Color = "red", tag: str(1..3)?) -> [str] {
+    return [word] * n + [color, tag ?? "none"]
+}
+
+route POST "/sum" (a: int = body, b: int? = body, xs: [int](..4) = body) -> int {
+    return a + (b ?? 0) + sum(xs)
+}
+
+route POST "/echo" (body: str) -> str {
+    return body.upper()
+}
+
+route GET "/req/{rest}" (req: Request, rest: str) -> str {
+    return f"{req.method} {req.path} {req.url} {req.header("x-a")} {req.bearer()} {req.query.get("q")} {len(req.text())} {rest}"
+}
+
+fn who(req: Request) -> str {
+    let t = req.bearer()
+    if t == "" {
+        fail(401, "no token")
+    }
+    return t.lower()
+}
+
+route GET "/me" (me: str = who, times: int = 1) -> str {
+    return me * times
+}
+
+route GET "/a/b" () -> str { return "plain" }
+
+route GET "/a/{x}" (x: str) -> str { return "var " + x }
+
+route PUT "/a/{x}" (x: int) -> int { return x * 2 }
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1])
+}

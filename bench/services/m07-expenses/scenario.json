@@ -1,0 +1,124 @@
+{
+  "name": "m07-expenses",
+  "category": "write-heavy-csv-table",
+  "source": "zepto-bench/results/20261220-204942-web-zrefs/code/w8-expenses/zepto/s0/a2",
+  "src": "src",
+  "health": "/health",
+  "expected_status_classes": [
+    "2xx"
+  ],
+  "ignore_json_fields": [
+    "token"
+  ],
+  "setup": [
+    {
+      "method": "POST",
+      "path": "/register",
+      "json": {
+        "username": "alice",
+        "password": "Password123!"
+      },
+      "expect_status": [
+        201
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/login",
+      "json": {
+        "username": "alice",
+        "password": "Password123!"
+      },
+      "expect_status": [
+        200
+      ],
+      "save_json": {
+        "token": "token"
+      }
+    },
+    {
+      "method": "PUT",
+      "path": "/budget",
+      "headers": {
+        "Authorization": "Bearer ${token}"
+      },
+      "json": {
+        "monthly": 999999999
+      },
+      "expect_status": [
+        200
+      ]
+    },
+    {
+      "repeat": "rows",
+      "correctness_repeat": 2,
+      "batch_size": 500,
+      "parallel": false,
+      "method": "POST",
+      "path": "/expenses/import",
+      "headers": {
+        "Authorization": "Bearer ${token}"
+      },
+      "csv_batch": {
+        "header": "date,amount,category,comment",
+        "count": 500,
+        "row": "2026-${g_month}-${g_day},1200,cat${g_mod10},seed item ${g}"
+      },
+      "expect_status": [
+        200,
+        201
+      ]
+    }
+  ],
+  "requests": [
+    {
+      "weight": 40,
+      "method": "POST",
+      "path": "/expenses",
+      "headers": {
+        "Authorization": "Bearer ${token}"
+      },
+      "json": {
+        "amount": 1500,
+        "category": "cat0",
+        "date": "2026-05-15",
+        "comment": "exp {{SEQ000000}}"
+      }
+    },
+    {
+      "weight": 25,
+      "method": "GET",
+      "path": "/expenses?category=cat3&from=2026-01-01&to=2026-12-31",
+      "headers": {
+        "Authorization": "Bearer ${token}"
+      }
+    },
+    {
+      "weight": 15,
+      "method": "GET",
+      "path": "/reports/monthly?year=2026",
+      "headers": {
+        "Authorization": "Bearer ${token}"
+      }
+    },
+    {
+      "weight": 10,
+      "method": "GET",
+      "path": "/expenses/export?category=cat7",
+      "headers": {
+        "Authorization": "Bearer ${token}"
+      }
+    },
+    {
+      "weight": 10,
+      "method": "PUT",
+      "path": "/budget",
+      "headers": {
+        "Authorization": "Bearer ${token}"
+      },
+      "json": {
+        "monthly": 999999999
+      }
+    }
+  ]
+}

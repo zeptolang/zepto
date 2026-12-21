@@ -1,0 +1,114 @@
+# Who may do what in a workshop. Admins may do everything in their own organisation. Members (managers and
+# mechanics) may do the daily work; managers may also do the management work. A deputy (see deputies.zepto) has the
+# rights of a mechanic in the workshop, and in addition the rights listed in the appointment: "stock", "billing",
+# "credits". Those rights are given to managers too, and to admins.
+
+# True if the workshop belongs to the organisation of the user.
+fn same_org(me: User, workshop_id: int) -> bool {
+    let w = Workshop.get(workshop_id)
+    if w == none { return false }
+    let ws = w!
+    return ws.organisation_id == me.organisation_id
+}
+
+# True if the user is a member of the workshop with the role "manager".
+fn is_manager_role(workshop_id: int, user_id: int) -> bool {
+    let m = Member.find(workshop_id=workshop_id, user_id=user_id)
+    if m == none { return false }
+    let found = m!
+    return found.role == "manager"
+}
+
+# True if the user is a deputy in the workshop with the right, for any manager.
+fn deputy_has(user_id: int, workshop_id: int, right: str) -> bool {
+    for d in Deputy.all(workshop_id=workshop_id, user_id=user_id) {
+        if right in d.rights { return true }
+    }
+    return false
+}
+
+# Mechanic rights: members of the workshop, deputies of the workshop, and admins of the organisation.
+fn is_member(me: User, workshop_id: int) -> bool {
+    if not same_org(me, workshop_id) { return false }
+    if me.role == "admin" { return true }
+    if Member.find(workshop_id=workshop_id, user_id=me.id) != none { return true }
+    return Deputy.find(workshop_id=workshop_id, user_id=me.id) != none
+}
+
+fn check_member(me: User, workshop_id: int) -> User {
+    if not is_member(me, workshop_id) { fail(403, "you are not a member of this workshop") }
+    return me
+}
+
+# Management rights: admins of the organisation and managers of the workshop.
+fn check_manager(me: User, workshop_id: int) -> User {
+    if not same_org(me, workshop_id) { fail(403, "only a manager of the workshop may do this") }
+    if me.role == "admin" { return me }
+    let m = Member.find(workshop_id=workshop_id, user_id=me.id) ?? fail(403, "only a manager of the workshop may do this")
+    if m.role != "manager" { fail(403, "only a manager of the workshop may do this") }
+    return me
+}
+
+# A right that managers and admins have, and a deputy has if it is in the appointment.
+fn right_ok(me: User, workshop_id: int, right: str) -> bool {
+    if not same_org(me, workshop_id) { return false }
+    if me.role == "admin" { return true }
+    if is_manager_role(workshop_id, me.id) { return true }
+    return deputy_has(me.id, workshop_id, right)
+}
+
+fn check_right(me: User, workshop_id: int, right: str) -> User {
+    if not right_ok(me, workshop_id, right) {
+        fail(403, "only a manager of the workshop or a deputy with the right may do this")
+    }
+    return me
+}
+
+fn ws_member(me: User, ws: Workshop) -> User {
+    return check_member(me, ws.id)
+}
+
+fn ws_manager(me: User, ws: Workshop) -> User {
+    return check_manager(me, ws.id)
+}
+
+# Deliveries, stock counts and transfers of a workshop.
+fn ws_stock(me: User, ws: Workshop) -> User {
+    return check_right(me, ws.id, "stock")
+}
+
+# Invoices, payments, the report and the export of a workshop.
+fn ws_billing(me: User, ws: Workshop) -> User {
+    return check_right(me, ws.id, "billing")
+}
+
+fn job_member(me: User, job: Job) -> User {
+    return check_member(me, job.workshop_id)
+}
+
+fn job_billing(me: User, job: Job) -> User {
+    return check_right(me, job.workshop_id, "billing")
+}
+
+fn inv_member(me: User, inv: Invoice) -> User {
+    return check_member(me, inv.workshop_id)
+}
+
+fn inv_billing(me: User, inv: Invoice) -> User {
+    return check_right(me, inv.workshop_id, "billing")
+}
+
+fn booking_member(me: User, bk: Booking) -> User {
+    let job = find_job(me, bk.job_id)
+    return check_member(me, job.workshop_id)
+}
+
+# Admins, users who manage at least one workshop, and deputies with the right billing, may see customer accounts.
+fn account_viewer(me: User) -> User {
+    if me.role == "admin" { return me }
+    if Member.find(user_id=me.id, role="manager") != none { return me }
+    for d in Deputy.all(user_id=me.id) {
+        if "billing" in d.rights { return me }
+    }
+    fail(403, "only admins, managers of a workshop and deputies with the billing right may see accounts")
+}

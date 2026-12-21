@@ -1,0 +1,124 @@
+{
+  "name": "m11-rooms",
+  "category": "html-booking-table",
+  "source": "zepto-bench/results/20261220-005315-web-exam/code/x1-rooms/zepto/s1/a1",
+  "src": "src",
+  "health": "/health",
+  "env": {
+    "ADMIN_KEY": "bench-admin-key"
+  },
+  "expected_status_classes": [
+    "2xx"
+  ],
+  "ignore_json_fields": [
+    "token"
+  ],
+  "setup": [
+    {
+      "method": "POST",
+      "path": "/register",
+      "json": {
+        "username": "alice",
+        "password": "Password123!"
+      },
+      "expect_status": [
+        201
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/login",
+      "json": {
+        "username": "alice",
+        "password": "Password123!"
+      },
+      "expect_status": [
+        200
+      ],
+      "save_json": {
+        "token": "token"
+      }
+    },
+    {
+      "repeat": 20,
+      "correctness_repeat": 5,
+      "parallel": false,
+      "method": "POST",
+      "path": "/rooms",
+      "headers": {
+        "X-Admin-Key": "bench-admin-key"
+      },
+      "json": {
+        "name": "Room ${i}",
+        "capacity": 20
+      },
+      "expect_status": [
+        201
+      ],
+      "save_first_id": "room1_id"
+    },
+    {
+      "repeat": "rows",
+      "max_rows": 2000,
+      "correctness_repeat": 10,
+      "parallel": true,
+      "method": "POST",
+      "path": "/rooms/${room1_id}/bookings",
+      "headers": {
+        "Authorization": "Bearer ${token}"
+      },
+      "json": {
+        "start": "${slot_start}",
+        "end": "${slot_end}",
+        "title": "Meeting ${i}",
+        "private": false
+      },
+      "expect_status": [
+        201
+      ],
+      "save_first_id": "first_bk_id"
+    }
+  ],
+  "requests": [
+    {
+      "weight": 35,
+      "method": "GET",
+      "path": "/rooms/${room1_id}/screen?date=2031-01-01"
+    },
+    {
+      "weight": 25,
+      "method": "GET",
+      "path": "/rooms?people=10&free_from=2031-01-01T14:00&free_to=2031-01-01T15:00",
+      "headers": {
+        "Authorization": "Bearer ${token}"
+      }
+    },
+    {
+      "weight": 20,
+      "method": "GET",
+      "path": "/bookings?sort=start&q=Meeting%201",
+      "headers": {
+        "Authorization": "Bearer ${token}"
+      }
+    },
+    {
+      "weight": 10,
+      "method": "GET",
+      "path": "/rooms/${room1_id}/bookings?date=2031-01-01",
+      "headers": {
+        "Authorization": "Bearer ${token}"
+      }
+    },
+    {
+      "weight": 10,
+      "method": "PATCH",
+      "path": "/bookings/${first_bk_id}",
+      "headers": {
+        "Authorization": "Bearer ${token}"
+      },
+      "json": {
+        "title": "Sync {{SEQ000000}}"
+      }
+    }
+  ]
+}

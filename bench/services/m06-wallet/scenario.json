@@ -1,0 +1,189 @@
+{
+  "name": "m06-wallet",
+  "category": "write-heavy-journal-fsync",
+  "source": "zepto-bench/results/20261220-204942-web-zrefs/code/w2-wallet/zepto/s0/a1",
+  "src": "src",
+  "health": "/health",
+  "expected_status_classes": [
+    "2xx"
+  ],
+  "ignore_json_fields": [
+    "token",
+    "created_at"
+  ],
+  "setup": [
+    {
+      "method": "POST",
+      "path": "/register",
+      "json": {
+        "username": "alice",
+        "password": "Password123!"
+      },
+      "expect_status": [
+        201
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/register",
+      "json": {
+        "username": "bob",
+        "password": "Password123!"
+      },
+      "expect_status": [
+        201
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/login",
+      "json": {
+        "username": "alice",
+        "password": "Password123!"
+      },
+      "expect_status": [
+        200
+      ],
+      "save_json": {
+        "tok_a": "token"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/login",
+      "json": {
+        "username": "bob",
+        "password": "Password123!"
+      },
+      "expect_status": [
+        200
+      ],
+      "save_json": {
+        "tok_b": "token"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/deposits",
+      "headers": {
+        "Authorization": "Bearer ${tok_a}"
+      },
+      "json": {
+        "amount": 100000000
+      },
+      "expect_status": [
+        201
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/deposits",
+      "headers": {
+        "Authorization": "Bearer ${tok_a}"
+      },
+      "json": {
+        "amount": 100000000
+      },
+      "expect_status": [
+        201
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/deposits",
+      "headers": {
+        "Authorization": "Bearer ${tok_b}"
+      },
+      "json": {
+        "amount": 100000000
+      },
+      "expect_status": [
+        201
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/deposits",
+      "headers": {
+        "Authorization": "Bearer ${tok_b}"
+      },
+      "json": {
+        "amount": 100000000
+      },
+      "expect_status": [
+        201
+      ]
+    },
+    {
+      "repeat": "rows",
+      "max_rows": 5000,
+      "correctness_repeat": 20,
+      "method": "POST",
+      "path": "/transfers",
+      "headers": {
+        "Authorization": "Bearer ${tok_a}"
+      },
+      "json": {
+        "to": "bob",
+        "amount": 1,
+        "note": "seed ${i}"
+      },
+      "expect_status": [
+        201
+      ],
+      "save_first_id": "first_tx_id",
+      "save_last_id": "last_tx_id"
+    }
+  ],
+  "requests": [
+    {
+      "weight": 35,
+      "method": "POST",
+      "path": "/transfers",
+      "headers": {
+        "Authorization": "Bearer ${tok_a}",
+        "Idempotency-Key": "a{{SEQ000000}}"
+      },
+      "json": {
+        "to": "bob",
+        "amount": 1,
+        "note": "tx {{SEQ000000}}"
+      }
+    },
+    {
+      "weight": 35,
+      "method": "POST",
+      "path": "/transfers",
+      "headers": {
+        "Authorization": "Bearer ${tok_b}",
+        "Idempotency-Key": "b{{SEQ000000}}"
+      },
+      "json": {
+        "to": "alice",
+        "amount": 1,
+        "note": "tx {{SEQ000000}}"
+      }
+    },
+    {
+      "weight": 15,
+      "method": "GET",
+      "path": "/account",
+      "headers": {
+        "Authorization": "Bearer ${tok_a}"
+      }
+    },
+    {
+      "weight": 15,
+      "method": "GET",
+      "path": "/transfers/${id_sample}",
+      "id_range": [
+        "first_tx_id",
+        "last_tx_id"
+      ],
+      "samples": 32,
+      "headers": {
+        "Authorization": "Bearer ${tok_a}"
+      }
+    }
+  ]
+}

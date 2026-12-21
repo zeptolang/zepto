@@ -1,0 +1,99 @@
+{
+  "name": "m14-files",
+  "category": "large-body-files-table",
+  "source": "zepto-bench/results/20261220-204942-web-zrefs/code/w3-files/zepto/s0/a1",
+  "src": "src",
+  "health": "/health",
+  "expected_status_classes": [
+    "2xx"
+  ],
+  "ignore_json_fields": [
+    "token",
+    "modified_at"
+  ],
+  "setup": [
+    {
+      "method": "POST",
+      "path": "/register",
+      "json": {
+        "username": "alice",
+        "password": "Password123!"
+      },
+      "expect_status": [
+        201
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/login",
+      "json": {
+        "username": "alice",
+        "password": "Password123!"
+      },
+      "expect_status": [
+        200
+      ],
+      "save_json": {
+        "token": "token"
+      }
+    },
+    {
+      "repeat": 5,
+      "correctness_repeat": 5,
+      "parallel": false,
+      "method": "PUT",
+      "path": "/files/big${i}.bin",
+      "headers": {
+        "Authorization": "Bearer ${token}"
+      },
+      "body_repeat": {
+        "pattern": "filedata-0123456",
+        "bytes": 131072,
+        "content_type": "application/octet-stream"
+      },
+      "expect_status": [
+        200,
+        201
+      ]
+    }
+  ],
+  "requests": [
+    {
+      "weight": 45,
+      "method": "GET",
+      "path": "/files/big0.bin",
+      "headers": {
+        "Authorization": "Bearer ${token}"
+      }
+    },
+    {
+      "weight": 25,
+      "method": "GET",
+      "path": "/files/big1.bin",
+      "headers": {
+        "Authorization": "Bearer ${token}"
+      }
+    },
+    {
+      "weight": 20,
+      "method": "GET",
+      "path": "/files?sort=size",
+      "headers": {
+        "Authorization": "Bearer ${token}"
+      }
+    },
+    {
+      "weight": 10,
+      "method": "PUT",
+      "path": "/files/big4.bin",
+      "headers": {
+        "Authorization": "Bearer ${token}"
+      },
+      "body_repeat": {
+        "pattern": "updated-01234567",
+        "bytes": 131072,
+        "content_type": "application/octet-stream"
+      }
+    }
+  ]
+}

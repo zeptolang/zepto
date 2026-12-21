@@ -1,0 +1,100 @@
+# Who changed what. Every change of a customer, contact, vehicle, item or workshop is written to AuditEntry of the
+# organisation of the object: one entry for each object that a request creates, changes or deletes.
+# Each organisation counts its entries 1, 2, 3 ... without gaps.
+#
+# A route that may change one of these objects takes a snapshot before its first change, and calls audit_end
+# after its last change and before it answers, naming the object the request is about:
+#     let before = audit_snapshot()
+#     ... changes ...
+#     audit_end(before, me.id, "customer", cust.id)
+# A route that fails writes nothing: its changes to the tables, the entries included, are undone.
+
+struct AuditShot { object: str, id: int, org: int, text: str }
+
+# The JSON of every watched object, by "object:id".
+fn audit_snapshot() -> {str: AuditShot} {
+    let out: {str: AuditShot} = {}
+    for c in Customer {
+        out[f"customer:{c.id}"] = AuditShot(object="customer", id=c.id, org=c.organisation_id, text=to_json(customer_out(c)))
+    }
+    for k in Contact {
+        out[f"contact:{k.id}"] = AuditShot(object="contact", id=k.id, org=k.organisation_id, text=to_json(contact_out(k)))
+    }
+    for v in Vehicle {
+        out[f"vehicle:{v.id}"] = AuditShot(object="vehicle", id=v.id, org=v.organisation_id, text=to_json(vehicle_out(v)))
+    }
+    for i in Item {
+        out[f"item:{i.id}"] = AuditShot(object="item", id=i.id, org=i.organisation_id, text=to_json(item_out(i)))
+    }
+    for w in Workshop {
+        out[f"workshop:{w.id}"] = AuditShot(object="workshop", id=w.id, org=w.organisation_id, text=to_json(workshop_out(w)))
+    }
+    return out
+}
+
+# The fields that have another value in the new JSON than in the old one: {"from": old, "to": new} per field.
+fn audit_changes(old_text: str, new_text: str) -> {str: Json} {
+    let old_map: {str: Json} = parse_json(old_text)
+    let new_map: {str: Json} = parse_json(new_text)
+    let out: {str: Json} = {}
+    for name, value in new_map.items() {
+        let was = old_map.get(name) ?? JNull
+        if value != was {
+            out[name] = JMap({"from": was, "to": value})
+        }
+    }
+    return out
+}
+
+fn audit_write(org: int, user_id: int, object: str, object_id: int, action: str, changes: str) {
+    AuditEntry.add(organisation_id=org, seq=len(AuditEntry.all(organisation_id=org)) + 1, user_id=user_id, object=object, object_id=object_id, action=action, changes=changes)
+}
+
+# Compares the watched objects with the snapshot taken before the request. The object the request is about comes
+# first, the others follow sorted by id.
+fn audit_end(before: {str: AuditShot}, user_id: int, object: str, object_id: int) {
+    let now = audit_snapshot()
+    let keys: {str} = set()
+    for k in before { keys.add(k) }
+    for k in now { keys.add(k) }
+    let order: [(int, int, str)] = []
+    for k in keys {
+        let shot = now.get(k) ?? before[k]
+        let rank = 1
+        if shot.object == object and shot.id == object_id { rank = 0 }
+        order.append((rank, shot.id, k))
+    }
+    order.sort()
+    for t in order {
+        let rank, oid, k = t
+        if k not in before {
+            audit_write(now[k].org, user_id, now[k].object, now[k].id, "create", "{}")
+        } elif k not in now {
+            audit_write(before[k].org, user_id, before[k].object, before[k].id, "delete", "{}")
+        } else {
+            let changes = audit_changes(before[k].text, now[k].text)
+            if len(changes) > 0 {
+                audit_write(now[k].org, user_id, now[k].object, now[k].id, "change", to_json(changes))
+            }
+        }
+    }
+}
+
+fn audit_json(e: AuditEntry) -> str {
+    return '{"seq": ' + str(e.seq) + ', "user_id": ' + str(e.user_id) + ', "object": ' + to_json(e.object) + ', "object_id": ' + str(e.object_id) + ', "action": ' + to_json(e.action) + ', "changes": ' + e.changes + "}"
+}
+
+# Admins only, and only the entries of their own organisation. object and object_id narrow the list.
+route GET "/audit" (me: User = auth, boss: User = need_admin, object: str("customer" | "contact" | "vehicle" | "item" | "workshop")?, object_id: int(1..)?) -> Response {
+    let want = object ?? ""
+    let want_id = object_id ?? 0
+    let rows: [AuditEntry] = []
+    for e in AuditEntry.all(organisation_id=me.organisation_id) {
+        if want != "" and e.object != want { continue }
+        if want_id != 0 and e.object_id != want_id { continue }
+        rows.append(e)
+    }
+    rows.sort(key=e => e.seq)
+    let parts = [audit_json(e) for e in rows]
+    return Response("[" + ", ".join(parts) + "]", type="application/json")
+}

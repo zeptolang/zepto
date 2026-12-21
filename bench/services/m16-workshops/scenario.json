@@ -1,0 +1,201 @@
+{
+  "name": "m16-workshops",
+  "category": "multifile-large-project-tables-html",
+  "source": "zepto-bench/results/20261220-172615-project-workshops/code/zepto/s0/step_20/a1/src",
+  "src": "src",
+  "health": "/health",
+  "expected_status_classes": [
+    "2xx"
+  ],
+  "ignore_json_fields": [
+    "token"
+  ],
+  "setup": [
+    {
+      "method": "POST",
+      "path": "/users",
+      "json": {
+        "login": "admin1",
+        "password": "Password123!",
+        "name": "Workshop Admin"
+      },
+      "expect_status": [
+        201
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/sessions",
+      "json": {
+        "login": "admin1",
+        "password": "Password123!"
+      },
+      "expect_status": [
+        200
+      ],
+      "save_json": {
+        "token": "token"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/workshops",
+      "headers": {
+        "Authorization": "Bearer ${token}"
+      },
+      "json": {
+        "code": "MAIN",
+        "name": "Main Garage",
+        "address": "42 Auto Ln",
+        "currency": "EUR"
+      },
+      "expect_status": [
+        201
+      ],
+      "save_json": {
+        "ws_id": "id"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/workshops/${ws_id}/bays",
+      "headers": {
+        "Authorization": "Bearer ${token}"
+      },
+      "json": {
+        "name": "Bay 1"
+      },
+      "expect_status": [
+        201
+      ],
+      "save_json": {
+        "bay_id": "id"
+      }
+    },
+    {
+      "repeat": 30,
+      "correctness_repeat": 10,
+      "parallel": false,
+      "method": "POST",
+      "path": "/items",
+      "headers": {
+        "Authorization": "Bearer ${token}"
+      },
+      "json": {
+        "kind": "part",
+        "code": "PRT-${i}",
+        "name": "Spare Part ${i}",
+        "price": 2500,
+        "valid_from": "2026-01-01"
+      },
+      "expect_status": [
+        201
+      ]
+    },
+    {
+      "repeat": "rows",
+      "max_rows": 2000,
+      "correctness_repeat": 20,
+      "method": "POST",
+      "path": "/customers",
+      "headers": {
+        "Authorization": "Bearer ${token}"
+      },
+      "json": {
+        "name": "Customer ${i}"
+      },
+      "expect_status": [
+        201
+      ],
+      "save_first_id": "cust_id"
+    },
+    {
+      "method": "POST",
+      "path": "/customers/${cust_id}/vehicles",
+      "headers": {
+        "Authorization": "Bearer ${token}"
+      },
+      "json": {
+        "plate": "AB-123-CD",
+        "model": "Sedan 2024"
+      },
+      "expect_status": [
+        201
+      ],
+      "save_json": {
+        "veh_id": "id"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/workshops/${ws_id}/jobs",
+      "headers": {
+        "Authorization": "Bearer ${token}"
+      },
+      "json": {
+        "vehicle_id": "${veh_id}",
+        "description": "Annual service",
+        "date": "2026-06-15"
+      },
+      "expect_status": [
+        201
+      ],
+      "save_json": {
+        "job_id": "id"
+      }
+    }
+  ],
+  "requests": [
+    {
+      "weight": 25,
+      "method": "GET",
+      "path": "/customers/${cust_id}/statement.html",
+      "headers": {
+        "Authorization": "Bearer ${token}"
+      }
+    },
+    {
+      "weight": 20,
+      "method": "GET",
+      "path": "/workshops/${ws_id}/plan.html?date=2026-06-15",
+      "headers": {
+        "Authorization": "Bearer ${token}"
+      }
+    },
+    {
+      "weight": 20,
+      "method": "GET",
+      "path": "/items?kind=part",
+      "headers": {
+        "Authorization": "Bearer ${token}"
+      }
+    },
+    {
+      "weight": 15,
+      "method": "GET",
+      "path": "/workshops/${ws_id}/jobs",
+      "headers": {
+        "Authorization": "Bearer ${token}"
+      }
+    },
+    {
+      "weight": 10,
+      "method": "GET",
+      "path": "/jobs/${job_id}",
+      "headers": {
+        "Authorization": "Bearer ${token}"
+      }
+    },
+    {
+      "weight": 10,
+      "method": "POST",
+      "path": "/customers",
+      "headers": {
+        "Authorization": "Bearer ${token}"
+      },
+      "json": {
+        "name": "Live Cust {{SEQ000000}}"
+      }
+    }
+  ]
+}

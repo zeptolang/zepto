@@ -1,0 +1,76 @@
+# Step 13: credits. A credit lowers what a customer has to pay on an invoice. A member of the workshop requests it;
+# it takes effect only when a manager (or an admin, or a deputy with the right credits) other than the one who
+# requested it approves it. A credit is in the currency of its invoice.
+
+struct NewCredit { amount: int(1..), reason: str(1..500), date: str }
+struct CreditOut { id: int, invoice_id: int, amount: int, reason: str, date: str, status: str, requested_by: int, decided_by: int?, currency: str }
+
+fn credit_out(c: Credit) -> CreditOut {
+    return CreditOut(id=c.id, invoice_id=c.invoice_id, amount=c.amount, reason=c.reason, date=c.date, status=c.status, requested_by=c.requested_by, decided_by=c.decided_by, currency=c.currency)
+}
+
+fn find_credit(me: User, id: int) -> Credit {
+    let cr = Credit.get(id) ?? fail(404, "no such credit")
+    if cr.organisation_id != me.organisation_id { fail(404, "no such credit") }
+    return cr
+}
+
+fn credit_member(me: User, cr: Credit) -> User {
+    return check_member(me, cr.workshop_id)
+}
+
+# Managers, admins and deputies with the right credits may decide, but never the user who requested the credit.
+# A deputy may not decide about a credit that the manager they stand in for requested; the same user may still
+# decide in the name of another manager who has appointed them with the right credits.
+fn credit_decider(me: User, cr: Credit) -> User {
+    if cr.requested_by == me.id { fail(403, "you can not decide about a credit you requested") }
+    if not same_org(me, cr.workshop_id) {
+        fail(403, "only a manager of the workshop or a deputy with the right credits may do this")
+    }
+    if me.role == "admin" { return me }
+    if is_manager_role(cr.workshop_id, me.id) { return me }
+    for d in Deputy.all(workshop_id=cr.workshop_id, user_id=me.id) {
+        if "credits" in d.rights and d.manager_id != cr.requested_by { return me }
+    }
+    fail(403, "only a manager of the workshop or a deputy with the right credits may do this")
+}
+
+route POST "/invoices/{id}/credits" (me: User = auth, inv: Invoice = find_invoice, ok: User = inv_member, body: NewCredit) -> 201 CreditOut {
+    if not valid_day(body.date) { fail(400, "the date is not a valid day") }
+    check_open(inv.workshop_id, body.date)
+    if body.amount > open_of(inv) { fail(409, "more than the open amount") }
+    let cr = Credit.add(organisation_id=inv.organisation_id, invoice_id=inv.id, workshop_id=inv.workshop_id, amount=body.amount, reason=body.reason, date=body.date, status="pending", requested_by=me.id, currency=inv.currency)
+    return credit_out(cr)
+}
+
+route GET "/credits/{id}" (me: User = auth, cr: Credit = find_credit, ok: User = credit_member) -> CreditOut {
+    return credit_out(cr)
+}
+
+route GET "/workshops/{id}/credits" (me: User = auth, ws: Workshop = find_workshop, ok: User = ws_member, status: str("pending" | "approved" | "rejected")?) -> [CreditOut] {
+    let want = status ?? ""
+    let rows = Credit.all(workshop_id=ws.id)
+    rows.sort(key=c => c.id)
+    let out: [CreditOut] = []
+    for c in rows {
+        if want == "" or c.status == want { out.append(credit_out(c)) }
+    }
+    return out
+}
+
+route POST "/credits/{id}/approve" (me: User = auth, cr: Credit = find_credit, boss: User = credit_decider) -> CreditOut {
+    if cr.status != "pending" { fail(409, "this credit is not pending any more") }
+    let inv = find_invoice(me, cr.invoice_id)
+    if cr.amount > open_of(inv) { fail(409, "more than the open amount") }
+    add_posting(cr.workshop_id, inv.customer_id, cr.date, "credit", -cr.amount, inv.id)
+    cr.status = "approved"
+    cr.decided_by = me.id
+    return credit_out(cr)
+}
+
+route POST "/credits/{id}/reject" (me: User = auth, cr: Credit = find_credit, boss: User = credit_decider) -> CreditOut {
+    if cr.status != "pending" { fail(409, "this credit is not pending any more") }
+    cr.status = "rejected"
+    cr.decided_by = me.id
+    return credit_out(cr)
+}

@@ -1,0 +1,105 @@
+struct ApplicationOut { id: int, site_id: int, user_id: int, status: str, position: int?, plot_id: int? }
+struct OfferBody { plot_id: int }
+
+fn find_application(id: int) -> Application {
+    return Application.get(id) ?? fail(404, "no such application")
+}
+
+# Only the applicant may answer an offer.
+fn applicant_only(me: User, app: Application) -> User {
+    if me.id != app.user_id { fail(403, "only the applicant can do this") }
+    return me
+}
+
+# The caller may withdraw this application: the applicant, admins and the coordinators of its site.
+fn may_withdraw(me: User, app: Application) -> User {
+    if me.id != app.user_id and not manages(me, app.site_id) {
+        fail(403, "only the applicant, admins and the coordinators of this site can do this")
+    }
+    return me
+}
+
+# Admins and the coordinators of the site of this application.
+fn application_manager(me: User, app: Application) -> User {
+    if not manages(me, app.site_id) {
+        fail(403, "only admins and the coordinators of this site can do this")
+    }
+    return me
+}
+
+# The place of a waiting application among the waiting applications of its site, or none.
+fn position_of(app: Application) -> int? {
+    if app.status != "waiting" { return none }
+    let place = 0
+    for b in Application {
+        if b.site_id == app.site_id and b.status == "waiting" and b.id <= app.id {
+            place += 1
+        }
+    }
+    return place
+}
+
+fn application_out(app: Application) -> ApplicationOut {
+    return ApplicationOut(app.id, app.site_id, app.user_id, app.status, position_of(app), app.plot_id)
+}
+
+route POST "/sites/{id}/applications" (me: User = auth, site: Site = find_site) -> 201 ApplicationOut {
+    for a in Application {
+        if a.user_id == me.id and a.site_id == site.id and (a.status == "waiting" or a.status == "offered") {
+            fail(409, "you already have an application for this site")
+        }
+    }
+    if len([p for p in Plot if p.site_id == site.id and me.id in p.holders]) > 0 {
+        fail(409, "you already hold a plot in this site")
+    }
+    let a = Application.add(site_id=site.id, user_id=me.id, status="waiting", plot_id=none)
+    return application_out(a)
+}
+
+route GET "/sites/{id}/applications" (me: User = auth, site: Site = find_site, viewer: User = site_viewer, status: str("waiting" | "offered" | "accepted" | "declined" | "withdrawn")?) -> [ApplicationOut] {
+    let want = status ?? ""
+    let found = [a for a in Application if a.site_id == site.id and (want == "" or a.status == want)]
+    found.sort(key=a => a.id)
+    return [application_out(a) for a in found]
+}
+
+route GET "/me/applications" (me: User = auth) -> [ApplicationOut] {
+    let found = [a for a in Application if a.user_id == me.id]
+    found.sort(key=a => a.id)
+    return [application_out(a) for a in found]
+}
+
+route POST "/applications/{id}/offer" (me: User = auth, app: Application = find_application, manager: User = application_manager, body: OfferBody) -> ApplicationOut {
+    let plot = Plot.get(body.plot_id) ?? fail(404, "no such plot")
+    if app.status != "waiting" { fail(409, "only a waiting application can get an offer") }
+    if plot.site_id != app.site_id { fail(409, "this plot belongs to another site") }
+    if len(plot.holders) >= 2 { fail(409, "this plot already has two holders") }
+    app.status = "offered"
+    app.plot_id = plot.id
+    return application_out(app)
+}
+
+route POST "/applications/{id}/accept" (me: User = auth, app: Application = find_application, applicant: User = applicant_only) -> ApplicationOut {
+    if app.status != "offered" { fail(409, "only an offered application can be accepted") }
+    let plot = Plot.get(app.plot_id!) ?? fail(404, "no such plot")
+    if len(plot.holders) >= 2 { fail(409, "this plot already has two holders") }
+    if me.id in plot.holders { fail(409, "you already hold this plot") }
+    plot.holders.append(app.user_id)
+    record_event(plot, "assigned", app.user_id, me.id)
+    app.status = "accepted"
+    return application_out(app)
+}
+
+route POST "/applications/{id}/decline" (me: User = auth, app: Application = find_application, applicant: User = applicant_only) -> ApplicationOut {
+    if app.status != "offered" { fail(409, "only an offered application can be declined") }
+    app.status = "declined"
+    return application_out(app)
+}
+
+route POST "/applications/{id}/withdraw" (me: User = auth, app: Application = find_application, leaver: User = may_withdraw) -> ApplicationOut {
+    if app.status != "waiting" and app.status != "offered" {
+        fail(409, "only a waiting or offered application can be withdrawn")
+    }
+    app.status = "withdrawn"
+    return application_out(app)
+}

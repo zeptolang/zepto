@@ -1,0 +1,86 @@
+# Step 19: one payment for several invoices. A payment of a customer goes to the invoices of one workshop: its
+# allocations say how much goes to which invoice. A cancelled payment no longer counts (see paid_sum).
+
+fn find_payment(me: User, id: int) -> Payment {
+    let p = Payment.get(id) ?? fail(404, "no such payment")
+    if p.organisation_id != me.organisation_id { fail(404, "no such payment") }
+    return p
+}
+
+fn payment_member(me: User, pay: Payment) -> User {
+    return check_member(me, pay.workshop_id)
+}
+
+# Recording and cancelling payments: managers, and deputies with the right billing.
+fn payment_billing(me: User, pay: Payment) -> User {
+    return check_right(me, pay.workshop_id, "billing")
+}
+
+# The invoices of the customer at the workshop that have an open amount, the first by date and then by id.
+fn open_invoices(workshop_id: int, customer_id: int) -> [Invoice] {
+    let out: [Invoice] = []
+    for inv in Invoice.all(customer_id=customer_id) {
+        if inv.workshop_id == workshop_id and open_of(inv) > 0 { out.append(inv) }
+    }
+    out.sort(key=i => (i.date, i.id))
+    return out
+}
+
+# Spreads the amount over the invoices in their order: each one is paid as far as its open amount allows.
+# Every part is one allocation and one posting of the kind payment.
+fn allocate_payment(pay: Payment, invs: [Invoice], amount: int) {
+    let left = amount
+    for inv in invs {
+        if left == 0 { break }
+        let part = open_of(inv)
+        if part > left { part = left }
+        if part <= 0 { continue }
+        Allocation.add(payment_id=pay.id, invoice_id=inv.id, amount=part)
+        add_posting(inv.workshop_id, inv.customer_id, pay.date, "payment", -part, inv.id)
+        left -= part
+    }
+}
+
+route POST "/workshops/{id}/payments" (me: User = auth, ws: Workshop = find_workshop, boss: User = ws_billing, body: NewCustomerPayment) -> 201 PaymentOut {
+    if not valid_day(body.date) { fail(400, "the date is not a valid day") }
+    let cust = find_customer(me, body.customer_id)
+    check_open(ws.id, body.date)
+    let invs = open_invoices(ws.id, cust.id)
+    let open_total = 0
+    for inv in invs {
+        open_total += open_of(inv)
+    }
+    if body.amount > open_total { fail(409, "more than the open amount") }
+    let pay = Payment.add(organisation_id=ws.organisation_id, workshop_id=ws.id, customer_id=cust.id, date=body.date, amount=body.amount, method=body.method, currency=ws.currency)
+    allocate_payment(pay, invs, body.amount)
+    return payment_out(pay)
+}
+
+route GET "/payments/{id}" (me: User = auth, pay: Payment = find_payment, ok: User = payment_member) -> PaymentOut {
+    return payment_out(pay)
+}
+
+# Cancels a payment: for each allocation, in order, a posting payment_cancelled with the amount back.
+route POST "/payments/{id}/cancel" (me: User = auth, pay: Payment = find_payment, boss: User = payment_billing, body: DateBody) -> PaymentOut {
+    if not valid_day(body.date) { fail(400, "the date is not a valid day") }
+    if pay.cancelled_on != none { fail(409, "this payment is cancelled already") }
+    if body.date < pay.date { fail(409, "the date is before the date of the payment") }
+    check_open(pay.workshop_id, body.date)
+    for a in allocation_rows(pay.id) {
+        add_posting(pay.workshop_id, pay.customer_id, body.date, "payment_cancelled", a.amount, a.invoice_id)
+    }
+    pay.cancelled_on = body.date
+    return payment_out(pay)
+}
+
+# Existing data: each payment becomes one with a single allocation of its whole amount to its invoice. Its customer
+# and workshop are those of the invoice.
+struct OldPayment { invoice_id: int }
+
+migrate "payment allocations" (row: Payment, old: OldPayment) {
+    let inv = Invoice.get(old.invoice_id)!
+    row.organisation_id = inv.organisation_id
+    row.workshop_id = inv.workshop_id
+    row.customer_id = inv.customer_id
+    Allocation.add(payment_id=row.id, invoice_id=inv.id, amount=row.amount)
+}

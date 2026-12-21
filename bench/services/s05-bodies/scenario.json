@@ -1,0 +1,106 @@
+{
+  "name": "s05-bodies",
+  "category": "stateless-json-structs",
+  "source": "tests/native/web/bodies.zepto",
+  "src": "src",
+  "health": "/",
+  "health_any_status": true,
+  "expected_status_classes": [
+    "2xx"
+  ],
+  "setup": [],
+  "requests": [
+    {
+      "weight": 35,
+      "method": "POST",
+      "path": "/orders",
+      "json": {
+        "customer": "Alice",
+        "lines": [
+          {
+            "name": "widget",
+            "qty": 3,
+            "price": 12.5
+          },
+          {
+            "name": "gadget",
+            "qty": 2,
+            "price": 24.0
+          },
+          {
+            "name": "bolt",
+            "qty": 10,
+            "price": 0.75
+          }
+        ],
+        "notes": {
+          "priority": "normal",
+          "region": "eu"
+        },
+        "gift": true,
+        "when": "2026-05-01",
+        "rush": 2
+      }
+    },
+    {
+      "weight": 30,
+      "method": "POST",
+      "path": "/total",
+      "json": {
+        "customer": "Bob",
+        "lines": [
+          {
+            "name": "p1",
+            "qty": 4,
+            "price": 9.99
+          },
+          {
+            "name": "p2",
+            "qty": 1,
+            "price": 199.5
+          },
+          {
+            "name": "p3",
+            "qty": 6,
+            "price": 3.25
+          },
+          {
+            "name": "p4",
+            "qty": 2,
+            "price": 45.0
+          },
+          {
+            "name": "p5",
+            "qty": 8,
+            "price": 1.5
+          }
+        ]
+      }
+    },
+    {
+      "weight": 20,
+      "method": "POST",
+      "path": "/names",
+      "json": [
+        "alpha",
+        "beta",
+        "gamma",
+        "delta",
+        "epsilon",
+        "zeta"
+      ]
+    },
+    {
+      "weight": 15,
+      "method": "PATCH",
+      "path": "/flags",
+      "json": {
+        "a": true,
+        "b": false,
+        "c": true,
+        "d": true,
+        "e": false
+      }
+    }
+  ]
+}

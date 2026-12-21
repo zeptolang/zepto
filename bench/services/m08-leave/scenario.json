@@ -1,0 +1,154 @@
+{
+  "name": "m08-leave",
+  "category": "write-heavy-partial-csv",
+  "source": "zepto-bench/results/20261220-012441-web-strong-b/code/y8-leave/zepto/s0/a1",
+  "src": "src",
+  "health": "/health",
+  "env": {
+    "ADMIN_KEY": "bench-hr-key"
+  },
+  "expected_status_classes": [
+    "2xx"
+  ],
+  "ignore_json_fields": [
+    "api_key"
+  ],
+  "setup": [
+    {
+      "method": "POST",
+      "path": "/employees",
+      "headers": {
+        "X-Admin-Key": "bench-hr-key"
+      },
+      "json": {
+        "name": "Boss Manager",
+        "email": "boss@bench.test",
+        "manager_id": null,
+        "days": 30
+      },
+      "expect_status": [
+        201
+      ],
+      "save_json": {
+        "mgr_id": "id",
+        "mgr_key": "api_key"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/employees",
+      "headers": {
+        "X-Admin-Key": "bench-hr-key"
+      },
+      "json": {
+        "name": "Alice Staff",
+        "email": "alice@bench.test",
+        "manager_id": "${mgr_id}",
+        "days": 30
+      },
+      "expect_status": [
+        201
+      ],
+      "save_json": {
+        "emp_id": "id",
+        "emp_key": "api_key"
+      }
+    },
+    {
+      "method": "PUT",
+      "path": "/holidays/2026-01-01",
+      "headers": {
+        "X-Admin-Key": "bench-hr-key"
+      },
+      "expect_status": [
+        200
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/requests",
+      "headers": {
+        "X-Api-Key": "${emp_key}"
+      },
+      "json": {
+        "type": "vacation",
+        "from": "2026-06-01",
+        "to": "2026-06-05",
+        "comment": "summer"
+      },
+      "expect_status": [
+        201
+      ]
+    },
+    {
+      "repeat": "rows",
+      "max_rows": 2000,
+      "correctness_repeat": 20,
+      "method": "POST",
+      "path": "/employees",
+      "headers": {
+        "X-Admin-Key": "bench-hr-key"
+      },
+      "json": {
+        "name": "Employee ${i}",
+        "email": "emp${i}@bench.test",
+        "manager_id": "${mgr_id}",
+        "days": 25
+      },
+      "expect_status": [
+        201
+      ]
+    }
+  ],
+  "requests": [
+    {
+      "weight": 40,
+      "method": "POST",
+      "path": "/employees",
+      "headers": {
+        "X-Admin-Key": "bench-hr-key"
+      },
+      "json": {
+        "name": "Hire {{SEQ000000}}",
+        "email": "u{{SEQ000000}}@b.test",
+        "manager_id": "${mgr_id}",
+        "days": 25
+      }
+    },
+    {
+      "weight": 25,
+      "method": "PATCH",
+      "path": "/employees/${emp_id}",
+      "headers": {
+        "X-Admin-Key": "bench-hr-key"
+      },
+      "json": {
+        "days": 28
+      }
+    },
+    {
+      "weight": 20,
+      "method": "GET",
+      "path": "/me?year=2026",
+      "headers": {
+        "X-Api-Key": "${emp_key}"
+      }
+    },
+    {
+      "weight": 10,
+      "method": "GET",
+      "path": "/requests",
+      "headers": {
+        "X-Api-Key": "${emp_key}"
+      }
+    },
+    {
+      "weight": 5,
+      "method": "GET",
+      "path": "/report.csv?year=2026",
+      "headers": {
+        "X-Admin-Key": "bench-hr-key"
+      }
+    }
+  ]
+}

@@ -1,0 +1,71 @@
+# Step 20: deputies. A manager gives some of their rights in a workshop to a deputy, for example during a holiday.
+# A deputy stands in for the manager: the rights are those of a mechanic plus the ones listed (see rights.zepto).
+# A deputy ends as soon as the manager is no longer a manager of the workshop, or the deputy becomes one (see
+# end_deputies). The row is then removed, so the deputy does not come back if the membership changes again.
+
+struct NewDeputy { user_id: int, rights: [str("stock" | "billing" | "credits")](1..3) }
+struct DeputyOut { id: int, workshop_id: int, manager_id: int, user_id: int, rights: [str] }
+
+fn deputy_out(d: Deputy) -> DeputyOut {
+    return DeputyOut(id=d.id, workshop_id=d.workshop_id, manager_id=d.manager_id, user_id=d.user_id, rights=d.rights)
+}
+
+fn find_deputy(me: User, id: int) -> Deputy {
+    let d = Deputy.get(id) ?? fail(404, "no such deputy")
+    if d.organisation_id != me.organisation_id { fail(404, "no such deputy") }
+    return d
+}
+
+# Only a manager of the workshop may appoint a deputy: not an admin, and not a deputy.
+fn deputy_giver(me: User, ws: Workshop) -> User {
+    if not is_manager_role(ws.id, me.id) { fail(403, "only a manager of the workshop may appoint a deputy") }
+    return me
+}
+
+# The managers of the workshop and the admins may end a deputy.
+fn deputy_ender(me: User, d: Deputy) -> User {
+    return check_manager(me, d.workshop_id)
+}
+
+# Ends the deputies of the workshop that no longer fit: the manager is no longer a manager there, or the deputy has
+# become a manager there. They are removed, so that they do not come back when the membership changes again.
+# Called after every change of the memberships of the workshop.
+fn end_deputies(workshop_id: int) {
+    for d in Deputy.all(workshop_id=workshop_id) {
+        if not is_manager_role(workshop_id, d.manager_id) or is_manager_role(workshop_id, d.user_id) {
+            d.delete()
+        }
+    }
+}
+
+route POST "/workshops/{id}/deputies" (me: User = auth, ws: Workshop = find_workshop, boss: User = deputy_giver, body: NewDeputy) -> 201 DeputyOut {
+    let seen: {str} = set()
+    for r in body.rights {
+        if r in seen { fail(400, "a right is given twice") }
+        seen.add(r)
+    }
+    let rights: [str] = []
+    for r in ["stock", "billing", "credits"] {
+        if r in seen { rights.append(r) }
+    }
+    let target = find_user(me, body.user_id)
+    if target.role == "admin" { fail(409, "an admin can not be a deputy") }
+    if is_manager_role(ws.id, target.id) { fail(409, "a manager of this workshop can not be a deputy") }
+    if Deputy.find(workshop_id=ws.id, manager_id=me.id, user_id=target.id) != none {
+        fail(409, "this user is a deputy of you already")
+    }
+    let d = Deputy.add(organisation_id=ws.organisation_id, workshop_id=ws.id, manager_id=me.id, user_id=target.id, rights=rights)
+    return deputy_out(d)
+}
+
+route GET "/workshops/{id}/deputies" (me: User = auth, ws: Workshop = find_workshop, ok: User = ws_member) -> [DeputyOut] {
+    let rows = Deputy.all(workshop_id=ws.id)
+    rows.sort(key=d => d.id)
+    return [deputy_out(d) for d in rows]
+}
+
+route DELETE "/deputies/{id}" (me: User = auth, d: Deputy = find_deputy, boss: User = deputy_ender) -> DeputyOut {
+    let out = deputy_out(d)
+    d.delete()
+    return out
+}

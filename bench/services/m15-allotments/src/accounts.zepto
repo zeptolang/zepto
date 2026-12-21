@@ -1,0 +1,171 @@
+struct NewUser { login: str(3..20, "[A-Za-z0-9_]+"), password: str(6..), first_name: str(1..50, "[^ ]+"), last_name: str(..50) }
+struct Credentials { login: str, password: str }
+struct UserOut { id: int, login: str, first_name: str, last_name: str, full_name: str, role: str, active: bool }
+struct UserPublic { id: int, login: str }
+struct TokenOut { token: str }
+struct PatchUser { active: bool, first_name: str(1..50, "[^ ]+"), last_name: str(..50), role: str("admin" | "member" | "auditor") }
+
+# The name shown to people: the first name, and the last name after it when there is one.
+fn full_name_of(u: User) -> str {
+    if u.last_name == "" { return u.first_name }
+    return u.first_name + " " + u.last_name
+}
+
+fn user_out(u: User) -> UserOut {
+    return UserOut(u.id, u.login, u.first_name, u.last_name, full_name_of(u), u.role, u.active)
+}
+
+fn auth(req: Request) -> User {
+    let s = Session.find(hash=sha256(req.bearer()))
+    if s == none { fail(401, "log in first") }
+    let u = User.get(s.user_id)!
+    if not u.active { fail(401, "this account is deactivated") }
+    return u
+}
+
+fn admin_only(me: User) -> User {
+    if me.role != "admin" { fail(403, "only admins can do this") }
+    return me
+}
+
+# Admins and auditors may read every user; for routes that only read.
+fn admin_or_auditor(me: User) -> User {
+    if me.role != "admin" and me.role != "auditor" { fail(403, "only admins and auditors can do this") }
+    return me
+}
+
+fn find_user(id: int) -> User {
+    return User.get(id) ?? fail(404, "no such user")
+}
+
+# True if the request body is a JSON object that has the key key, whatever its value.
+# The body is read here, before the body parameter of the route, so that a non-admin who sends
+# "active" or "role" gets 403 even when its value has the wrong type.
+fn sends_field(req: Request, key: str) -> bool {
+    let found = false
+    try {
+        let j: Json = parse_json(req.text())
+        found = match j {
+            JMap(items) => key in items
+            _ => false
+        }
+    } catch e {
+        found = false
+    }
+    return found
+}
+
+# Admins may change any user; everybody may change their own names. Only admins may send
+# "active" or "role".
+fn patch_rights(req: Request, me: User, target: User) -> User {
+    if me.role != "admin" and me.id != target.id {
+        fail(403, "only admins can change other users")
+    }
+    if me.role != "admin" and sends_field(req, "active") {
+        fail(403, "only admins can change whether an account is active")
+    }
+    if me.role != "admin" and sends_field(req, "role") {
+        fail(403, "only admins can change roles")
+    }
+    return me
+}
+
+# The full profile is shown to admins, auditors, to the user, and to the coordinators of a site in
+# which the user holds a plot or has a waiting or offered application.
+fn sees_full_profile(me: User, target: User) -> bool {
+    if me.id == target.id or me.role == "admin" or me.role == "auditor" { return true }
+    if coordinates_holder(me, target.id) { return true }
+    for a in Application {
+        if a.user_id == target.id and (a.status == "waiting" or a.status == "offered") and manages(me, a.site_id) {
+            return true
+        }
+    }
+    return false
+}
+
+# Removes a user from all plot holderships and all coordinator roles, and withdraws the
+# applications of the user that are still open (waiting or offered). Each removal from a plot
+# is recorded in the history of that plot, with by as the user who caused it.
+fn drop_memberships(user_id: int, by: int) {
+    for p in [q for q in Plot if user_id in q.holders] {
+        p.holders.remove(user_id)
+        record_event(p, "released", user_id, by)
+    }
+    for a in [x for x in Application if x.user_id == user_id] {
+        if a.status == "waiting" or a.status == "offered" {
+            a.status = "withdrawn"
+        }
+    }
+    for s in [h for h in Site if user_id in h.coordinators] {
+        s.coordinators.remove(user_id)
+    }
+}
+
+# Logins are stored in lower case, so that they are not case-sensitive.
+route POST "/users" (body: NewUser) -> 201 UserOut {
+    let login = body.login.lower()
+    if User.find(login=login) != none { fail(409, "this login is taken") }
+    let role = if len(User) == 0 { "admin" } else { "member" }
+    let u = User.add(login=login, password_hash=hash_password(body.password), first_name=body.first_name, last_name=body.last_name, role=role)
+    return user_out(u)
+}
+
+route GET "/users" (me: User = auth, viewer: User = admin_or_auditor) -> [UserOut] {
+    return [user_out(u) for u in User]
+}
+
+route GET "/users/{id}" (me: User = auth, target: User = find_user) -> Response {
+    if sees_full_profile(me, target) {
+        return Response(to_json(user_out(target)), type="application/json")
+    }
+    return Response(to_json(UserPublic(target.id, target.login)), type="application/json")
+}
+
+route POST "/sessions" (body: Credentials) -> TokenOut {
+    let u = User.find(login=body.login.lower())
+    if u == none { fail(401, "wrong login or password") }
+    if not check_password(body.password, u.password_hash) { fail(401, "wrong login or password") }
+    if not u.active { fail(401, "this account is deactivated") }
+    let token = random_token()
+    Session.add(hash=sha256(token), user_id=u.id)
+    return TokenOut(token)
+}
+
+route GET "/me" (me: User = auth) -> UserOut {
+    return user_out(me)
+}
+
+route PATCH "/users/{id}" (me: User = auth, target: User = find_user, rights: User = patch_rights, body: partial PatchUser) -> UserOut {
+    if not body.has("active") and not body.has("first_name") and not body.has("last_name") and not body.has("role") {
+        fail(400, "send active, first_name, last_name or role")
+    }
+    if body.has("active") {
+        if me.role != "admin" {
+            fail(403, "only admins can change whether an account is active")
+        }
+        let active = body.active!
+        if not active and target.id == me.id {
+            fail(409, "you cannot deactivate yourself")
+        }
+        target.active = active
+        if not active {
+            drop_memberships(target.id, me.id)
+        }
+    }
+    if body.has("role") {
+        if me.role != "admin" {
+            fail(403, "only admins can change roles")
+        }
+        if target.id == me.id {
+            fail(409, "you cannot change your own role")
+        }
+        target.role = body.role!
+    }
+    if body.has("first_name") {
+        target.first_name = body.first_name!
+    }
+    if body.has("last_name") {
+        target.last_name = body.last_name!
+    }
+    return user_out(target)
+}

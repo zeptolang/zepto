@@ -1,0 +1,120 @@
+# The catalogue: parts and services are items with one code space (per organisation). A part has a stock and is
+# counted in pieces; a service is charged by the minute (see POST /jobs/{id}/lines). An item has prices, each valid
+# from a date (see PUT /items/{id}/prices).
+
+route POST "/items" (me: User = auth, boss: User = need_admin, body: NewItem) -> 201 ItemOut {
+    if not valid_day(body.valid_from) { fail(400, "the date is not a valid day") }
+    if Item.find(organisation_id=me.organisation_id, code=body.code, archived=false) != none {
+        fail(409, "this code is taken")
+    }
+    let before = audit_snapshot()
+    let it = Item.add(organisation_id=me.organisation_id, kind=body.kind, code=body.code, name=body.name)
+    ItemPrice.add(item_id=it.id, valid_from=body.valid_from, price=body.price)
+    let out = item_out(it)
+    audit_end(before, me.id, "item", it.id)
+    return out
+}
+
+# Without archived=true: the items that are not in the archive. With archived=true: only those in the archive.
+# With date: each item also gets the price valid on that date (null if there is none).
+route GET "/items" (me: User = auth, kind: str("part" | "service")?, date: str?, archived: str("true" | "false") = "false") -> Response {
+    let want = kind ?? ""
+    let shown = archived == "true"
+    if date == none {
+        let plain: [ItemOut] = []
+        for i in Item.all(organisation_id=me.organisation_id) {
+            if i.archived != shown { continue }
+            if want == "" or i.kind == want { plain.append(item_out(i)) }
+        }
+        return Response(to_json(plain), type="application/json")
+    }
+    let day = date!
+    if not valid_day(day) { fail(400, "the date is not a valid day") }
+    let dated: [ItemDateOut] = []
+    for i in Item.all(organisation_id=me.organisation_id) {
+        if i.archived != shown { continue }
+        if want == "" or i.kind == want { dated.append(item_date_out(i, day)) }
+    }
+    return Response(to_json(dated), type="application/json")
+}
+
+route GET "/items/{id}" (me: User = auth, item: Item = find_item) -> ItemOut {
+    return item_out(item)
+}
+
+# Only the name can be changed; prices are set with PUT /items/{id}/prices.
+route PATCH "/items/{id}" (me: User = auth, item: Item = find_item, boss: User = need_admin, body: ItemChanges) -> ItemOut {
+    if item.archived { fail(409, "this item is in the archive") }
+    let before = audit_snapshot()
+    item.name = body.name
+    let out = item_out(item)
+    audit_end(before, me.id, "item", item.id)
+    return out
+}
+
+# Adds a price valid from the given date; a price with the same date is replaced.
+route PUT "/items/{id}/prices" (me: User = auth, item: Item = find_item, boss: User = need_admin, body: NewPrice) -> ItemOut {
+    if item.archived { fail(409, "this item is in the archive") }
+    if not valid_day(body.valid_from) { fail(400, "the date is not a valid day") }
+    let before = audit_snapshot()
+    let known = ItemPrice.find(item_id=item.id, valid_from=body.valid_from)
+    if known != none {
+        known.price = body.price
+    } else {
+        ItemPrice.add(item_id=item.id, valid_from=body.valid_from, price=body.price)
+    }
+    let out = item_out(item)
+    audit_end(before, me.id, "item", item.id)
+    return out
+}
+
+# The codes of the services after the conversion, by old service id. A service keeps its code, unless a part has the
+# same sku: then "-S" is appended, or "-S2", "-S3" ... the first one that is free. Codes of parts and of all
+# services that exist, and codes made earlier in this list, count as taken. Services are handled by ascending id.
+fn service_codes() -> {int: str} {
+    let parts: {str} = set()
+    for p in Item {
+        if p.kind == "part" { parts.add(p.code) }
+    }
+    let services = [s for s in Service]
+    let taken: {str} = set()
+    for code in parts { taken.add(code) }
+    for s in services { taken.add(s.code) }
+    let out: {int: str} = {}
+    for s in services {
+        let code = s.code
+        if code in parts {
+            let n = 1
+            code = s.code + "-S"
+            while code in taken {
+                n += 1
+                code = s.code + "-S" + str(n)
+            }
+            taken.add(code)
+        }
+        out[s.id] = code
+    }
+    return out
+}
+
+struct OldItem { price: int }
+
+# Existing data: the present price of every item becomes its only price, valid from 2000-01-01.
+# This includes the items that were made from services by the earlier migration "services become items".
+migrate "item prices" (row: Item, old: OldItem) {
+    ItemPrice.add(item_id=row.id, valid_from="2000-01-01", price=old.price)
+}
+
+struct OldJobLine { part_id: int?, service_id: int? }
+
+# Existing data: a part line keeps the part id (parts became items with the same id); a service line points to the
+# item that was made from its service.
+migrate "job lines point to items" (row: JobLine, old: OldJobLine) {
+    if row.kind == "part" {
+        row.item_id = old.part_id!
+    } else {
+        let codes = service_codes()
+        let item = Item.find(code=codes[old.service_id!])!
+        row.item_id = item.id
+    }
+}

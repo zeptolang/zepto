@@ -1,0 +1,289 @@
+# Leave requests: employees ask for days off, their manager decides,
+# HR keeps the overview. Everything is stored in tables in the data directory.
+
+table Employee {
+    name: str
+    email: str unique
+    manager_id: int?
+    days: int
+    key_hash: str unique
+}
+
+table Holiday { day: str unique }
+
+table Leave {
+    employee_id: int
+    kind: str
+    start: str
+    stop: str
+    days: int
+    comment: str
+    status: str
+    decided_by: str?
+}
+
+# Input bodies
+struct EmployeeIn { name: str(1..80), email: str(3..100, ".*@.*"), manager_id: int?, days: int(0..60) }
+struct EmployeePatch { manager_id: int?, days: int(0..60) }
+struct ReqIn { type: str("vacation" | "unpaid" | "sick"), from: str(date), to: str(date), comment: str(..500) = "" }
+struct Decision { approve: bool }
+struct Caller { hr: bool, me: Employee? }
+
+# Output shapes
+struct EmployeeOut { id: int, name: str, email: str, manager_id: int?, days: int }
+struct EmployeeNew { id: int, name: str, email: str, manager_id: int?, days: int, api_key: str }
+struct LeaveOut { id: int, employee: str, type: str, from: str, to: str, days: int, comment: str?, status: str, decided_by: str? }
+struct MeOut { id: int, name: str, email: str, manager_id: int?, days: int, taken: int, pending: int, remaining: int }
+
+# ---------- access ----------
+
+fn admin_ok(req: Request) -> bool {
+    let want = env("ADMIN_KEY")
+    let got = req.header("X-Admin-Key")
+    if want == none { return false }
+    if got == none { return false }
+    return got == want
+}
+
+fn gate_hr(req: Request) -> bool {
+    if not admin_ok(req) { fail(403, "HR only") }
+    return true
+}
+
+fn find_me(req: Request) -> Employee? {
+    let key = req.header("X-Api-Key")
+    if key == none { return none }
+    return Employee.find(key_hash=sha256(key))
+}
+
+fn auth(req: Request) -> Employee {
+    let me = find_me(req)
+    if me == none { fail(401, "send a valid X-Api-Key") }
+    return me
+}
+
+fn who_calls(req: Request) -> Caller {
+    if admin_ok(req) { return Caller(true, none) }
+    let me = find_me(req)
+    if me == none { fail(401, "send a valid X-Api-Key or X-Admin-Key") }
+    return Caller(false, me)
+}
+
+# ---------- helpers ----------
+
+fn count_days(a: str, b: str) -> int {
+    let n = 0
+    let d = a
+    while d <= b {
+        if weekday(d) < 5 and Holiday.find(day=d) == none {
+            n += 1
+        }
+        d = add_days(d, 1)
+    }
+    return n
+}
+
+fn overlaps(r: Leave, a: str, b: str) -> bool {
+    let live = r.status == "pending" or r.status == "approved"
+    return live and r.start <= b and a <= r.stop
+}
+
+fn vacation_totals(emp_id: int, year: str) -> (int, int) {
+    let taken = 0
+    let pending = 0
+    for r in Leave.all(employee_id=emp_id, kind="vacation") {
+        if r.start[:4] == year {
+            if r.status == "approved" { taken += r.days }
+            if r.status == "pending" { pending += r.days }
+        }
+    }
+    return (taken, pending)
+}
+
+fn keep(r: Leave, status: str, kind: str) -> bool {
+    if status != "" and r.status != status { return false }
+    if kind != "" and r.kind != kind { return false }
+    return true
+}
+
+fn leave_out(r: Leave, see: bool) -> LeaveOut {
+    let boss = Employee.get(r.employee_id)!
+    let comment: str? = r.comment
+    if r.kind == "sick" and not see {
+        comment = none
+    }
+    return LeaveOut(r.id, boss.name, r.kind, r.start, r.stop, r.days, comment, r.status, r.decided_by)
+}
+
+fn out_emp(e: Employee) -> EmployeeOut {
+    return EmployeeOut(e.id, e.name, e.email, e.manager_id, e.days)
+}
+
+# true if target is start itself or one of start's managers (directly or further up)
+fn in_chain(start: int, target: int) -> bool {
+    let cur: int? = start
+    while cur != none {
+        let c = cur!
+        if c == target { return true }
+        let row = Employee.get(c)
+        if row == none { return false }
+        cur = row.manager_id
+    }
+    return false
+}
+
+# ---------- health ----------
+
+route GET "/health" () -> str {
+    return "ok"
+}
+
+# ---------- employees (HR) ----------
+
+route POST "/employees" (hr: bool = gate_hr, body: EmployeeIn) -> 201 EmployeeNew {
+    if Employee.find(email=body.email) != none { fail(409, "this e-mail is already used") }
+    let mid = body.manager_id
+    if mid != none {
+        if Employee.get(mid!) == none { fail(400, "no such manager") }
+    }
+    let key = random_token()
+    let e = Employee.add(name=body.name, email=body.email, manager_id=mid, days=body.days, key_hash=sha256(key))
+    return EmployeeNew(e.id, e.name, e.email, e.manager_id, e.days, key)
+}
+
+route GET "/employees" (hr: bool = gate_hr, q: str = "") -> [EmployeeOut] {
+    let found = [out_emp(e) for e in Employee if q.lower() in e.name.lower()]
+    found.sort(key=e => (e.name, e.id))
+    return found
+}
+
+route PATCH "/employees/{id}" (hr: bool = gate_hr, id: int, body: partial EmployeePatch) -> EmployeeOut {
+    let e = Employee.get(id) ?? fail(404, "no such employee")
+    if body.has("manager_id") {
+        let m = body.manager_id
+        if m != none {
+            if Employee.get(m!) == none { fail(400, "no such manager") }
+            if in_chain(m!, id) { fail(409, "nobody may be their own manager") }
+        }
+        e.manager_id = m
+    }
+    if body.has("days") {
+        e.days = body.days
+    }
+    return out_emp(e)
+}
+
+route POST "/employees/{id}/key" (hr: bool = gate_hr, id: int) -> {str: str} {
+    let e = Employee.get(id) ?? fail(404, "no such employee")
+    let key = random_token()
+    e.key_hash = sha256(key)
+    return {"api_key": key}
+}
+
+route PUT "/holidays/{date}" (hr: bool = gate_hr, date: str(date)) -> {str: str} {
+    if Holiday.find(day=date) == none {
+        Holiday.add(day=date)
+    }
+    return {"date": date}
+}
+
+# ---------- requests ----------
+
+route POST "/requests" (me: Employee = auth, body: ReqIn) -> 201 LeaveOut {
+    if body.from[:4] != body.to[:4] { fail(400, "from and to must be in the same year") }
+    if body.from > body.to { fail(400, "from is after to") }
+    let days = count_days(body.from, body.to)
+    if days < 1 { fail(400, "the period has no working days") }
+    for r in Leave.all(employee_id=me.id) {
+        if overlaps(r, body.from, body.to) {
+            fail(409, "this overlaps another request of yours")
+        }
+    }
+    if body.type == "vacation" {
+        let taken, pending = vacation_totals(me.id, body.from[:4])
+        if taken + pending + days > me.days {
+            fail(409, "not enough vacation days left")
+        }
+    }
+    let status = "pending"
+    if body.type == "sick" { status = "approved" }
+    let r = Leave.add(employee_id=me.id, kind=body.type, start=body.from, stop=body.to, days=days, comment=body.comment, status=status)
+    return leave_out(r, true)
+}
+
+route GET "/requests" (me: Employee = auth, status: str("pending" | "approved" | "rejected" | "cancelled" | "") = "", type: str("vacation" | "unpaid" | "sick" | "") = "") -> [LeaveOut] {
+    let out: [LeaveOut] = []
+    for r in Leave.all(employee_id=me.id) {
+        if keep(r, status, type) {
+            out.append(leave_out(r, true))
+        }
+    }
+    out.sort(key=o => (o.from, o.id))
+    return out
+}
+
+route GET "/team/requests" (me: Employee = auth, status: str("pending" | "approved" | "rejected" | "cancelled" | "") = "", type: str("vacation" | "unpaid" | "sick" | "") = "") -> [LeaveOut] {
+    let out: [LeaveOut] = []
+    for e in Employee.all(manager_id=me.id) {
+        for r in Leave.all(employee_id=e.id) {
+            if keep(r, status, type) {
+                out.append(leave_out(r, false))
+            }
+        }
+    }
+    out.sort(key=o => (o.from, o.id))
+    return out
+}
+
+route POST "/requests/{id}/decision" (who: Caller = who_calls, id: int, body: Decision) -> LeaveOut {
+    let r = Leave.get(id) ?? fail(404, "no such request")
+    let boss = Employee.get(r.employee_id)!
+    let by = "HR"
+    if not who.hr {
+        let me = who.me ?? fail(401, "send a valid X-Api-Key")
+        if boss.manager_id != me.id {
+            fail(403, "only the manager of this employee can decide")
+        }
+        by = me.name
+    }
+    if r.status != "pending" { fail(409, "this request is not pending") }
+    if body.approve {
+        r.status = "approved"
+    } else {
+        r.status = "rejected"
+    }
+    r.decided_by = by
+    return leave_out(r, who.hr)
+}
+
+route POST "/requests/{id}/cancel" (me: Employee = auth, id: int) -> LeaveOut {
+    let r = Leave.get(id) ?? fail(404, "no such request")
+    if r.employee_id != me.id { fail(403, "this is not your request") }
+    if r.status != "pending" and r.status != "approved" {
+        fail(409, "only pending or approved requests can be cancelled")
+    }
+    r.status = "cancelled"
+    return leave_out(r, true)
+}
+
+# ---------- overview ----------
+
+route GET "/me" (me: Employee = auth, year: int(1000..9999)) -> MeOut {
+    let taken, pending = vacation_totals(me.id, str(year))
+    return MeOut(me.id, me.name, me.email, me.manager_id, me.days, taken, pending, me.days - taken - pending)
+}
+
+route GET "/report.csv" (hr: bool = gate_hr, year: int(1000..9999)) -> Response {
+    let rows: [[str]] = [["name", "email", "days", "taken", "pending", "remaining"]]
+    let staff = [e for e in Employee]
+    staff.sort(key=e => (e.name, e.id))
+    for e in staff {
+        let taken, pending = vacation_totals(e.id, str(year))
+        rows.append([e.name, e.email, str(e.days), str(taken), str(pending), str(e.days - taken - pending)])
+    }
+    return Response(csv_text(rows), status=200, type="text/csv")
+}
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1])
+}

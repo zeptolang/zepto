@@ -1,0 +1,110 @@
+{
+  "name": "m04-library",
+  "category": "read-heavy-catalog-table",
+  "source": "zepto-bench/results/20261220-005315-web-exam/code/x4-library/zepto/s0/a1",
+  "src": "src",
+  "health": "/health",
+  "env": {
+    "ADMIN_KEY": "bench-staff-key"
+  },
+  "expected_status_classes": [
+    "2xx"
+  ],
+  "ignore_json_fields": [
+    "token"
+  ],
+  "setup": [
+    {
+      "method": "POST",
+      "path": "/readers",
+      "headers": {
+        "X-Admin-Key": "bench-staff-key"
+      },
+      "json": {
+        "name": "Alice Reader",
+        "email": "alice@example.com",
+        "password": "Password123!"
+      },
+      "expect_status": [
+        201
+      ],
+      "save_json": {
+        "reader_id": "id"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/login",
+      "json": {
+        "email": "alice@example.com",
+        "password": "Password123!"
+      },
+      "expect_status": [
+        200
+      ],
+      "save_json": {
+        "token": "token"
+      }
+    },
+    {
+      "repeat": "rows",
+      "correctness_repeat": 25,
+      "method": "POST",
+      "path": "/books",
+      "headers": {
+        "X-Admin-Key": "bench-staff-key"
+      },
+      "json": {
+        "isbn": "${isbn13}",
+        "title": "Book Title ${i} alpha${mod10}",
+        "author": "Author ${mod50}",
+        "copies": 5
+      },
+      "expect_status": [
+        201
+      ],
+      "save_first_id": "first_book_id",
+      "save_last_id": "last_book_id"
+    },
+    {
+      "method": "POST",
+      "path": "/loans",
+      "headers": {
+        "X-Admin-Key": "bench-staff-key"
+      },
+      "json": {
+        "book_id": "${first_book_id}",
+        "reader_id": "${reader_id}",
+        "date": "2026-05-01"
+      },
+      "expect_status": [
+        201
+      ]
+    }
+  ],
+  "requests": [
+    {
+      "weight": 35,
+      "method": "GET",
+      "path": "/books?q=alpha3&sort=title"
+    },
+    {
+      "weight": 30,
+      "method": "GET",
+      "path": "/books?q=Author%207&available=true"
+    },
+    {
+      "weight": 20,
+      "method": "GET",
+      "path": "/me",
+      "headers": {
+        "Authorization": "Bearer ${token}"
+      }
+    },
+    {
+      "weight": 15,
+      "method": "GET",
+      "path": "/books?q=Title%2010&sort=author"
+    }
+  ]
+}

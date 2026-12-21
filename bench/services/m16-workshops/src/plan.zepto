@@ -1,0 +1,32 @@
+# The plan of a day: all bays of a workshop with their bookings.
+
+struct PlanBay { bay_id: int, name: str, bookings: [BookingOut] }
+struct PlanOut { date: str, bays: [PlanBay] }
+
+route GET "/workshops/{id}/plan" (me: User = auth, ws: Workshop = find_workshop, ok: User = ws_member, date: str) -> PlanOut {
+    if not valid_day(date) { fail(400, "the date is not a valid day") }
+    let bays: [PlanBay] = []
+    for bay in bays_of(ws.id) {
+        let bks = [booking_out(b) for b in day_bookings(bay.id, date)]
+        bays.append(PlanBay(bay_id=bay.id, name=bay.name, bookings=bks))
+    }
+    return PlanOut(date=date, bays=bays)
+}
+
+fn plan_row(me: User, bay_name: str, bk: Booking) -> Html {
+    let job = find_job(me, bk.job_id)
+    let v = find_vehicle(me, job.vehicle_id)
+    let owner = find_customer(me, v.customer_id)
+    return html"<tr class=\"booking\"><td>{bay_name}</td><td>{bk.start}</td><td>{bk.end}</td><td>{v.plate}</td><td>{owner.name}</td><td>{job.description}</td></tr>"
+}
+
+route GET "/workshops/{id}/plan.html" (me: User = auth, ws: Workshop = find_workshop, ok: User = ws_member, date: str) -> Html {
+    if not valid_day(date) { fail(400, "the date is not a valid day") }
+    let rows: [Html] = []
+    for bay in bays_of(ws.id) {
+        for bk in day_bookings(bay.id, date) {
+            rows.append(plan_row(me, bay.name, bk))
+        }
+    }
+    return html"<!doctype html><meta charset=\"utf-8\"><title>{ws.name}</title><h1>{ws.name}</h1><p>{date}</p><table><thead><tr><th>Bay</th><th>Start</th><th>End</th><th>Plate</th><th>Owner</th><th>Job</th></tr></thead><tbody>{rows}</tbody></table>"
+}

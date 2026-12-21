@@ -1,0 +1,21 @@
+struct HistoryOut { seq: int, type: str, user_id: int, by: int? }
+
+# Adds an event to the history of a plot. The seq continues the count of the events of this plot.
+fn record_event(plot: Plot, kind: str, user_id: int, by: int?) {
+    let seq = len(PlotEvent.all(plot_id=plot.id)) + 1
+    PlotEvent.add(plot_id=plot.id, seq=seq, kind=kind, user_id=user_id, by=by)
+}
+
+# The history of a plot may be read by admins, auditors, the coordinators of its site and its current holders.
+fn history_reader(me: User, plot: Plot) -> User {
+    if not may_view(me, plot.site_id) and not (me.id in plot.holders) {
+        fail(403, "only admins, auditors, the site's coordinators and the holders can see this history")
+    }
+    return me
+}
+
+route GET "/plots/{id}/history" (me: User = auth, plot: Plot = find_plot, reader: User = history_reader) -> [HistoryOut] {
+    let found = [HistoryOut(e.seq, e.kind, e.user_id, e.by) for e in PlotEvent if e.plot_id == plot.id]
+    found.sort(key=h => h.seq)
+    return found
+}

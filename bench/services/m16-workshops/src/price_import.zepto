@@ -1,0 +1,216 @@
+# Step 12: import of a price list (POST /items/import?valid_from=DATE with the CSV file as the body).
+# Items in the archive do not exist for the import: a code of an archived item can be used again.
+
+struct ImportParsed { error: str, lines: [int], rows: [ImportLine] }
+struct ImportLine { code: str, kind: str, name: str, price: int }
+struct ImportProblem { error: str, lines: [int] }
+struct ImportOut { created: int, changed: int, unchanged: int }
+
+# True if the bytes are valid UTF-8.
+fn import_utf8_ok(text: str) -> bool {
+    let b = text.bytes()
+    let n = len(b)
+    let i = 0
+    while i < n {
+        let c = b[i]
+        let extra = 0
+        if c < 128 {
+            extra = 0
+        } elif c >= 194 and c <= 223 {
+            extra = 1
+        } elif c >= 224 and c <= 239 {
+            extra = 2
+        } elif c >= 240 and c <= 244 {
+            extra = 3
+        } else {
+            return false
+        }
+        if extra > 0 {
+            if i + extra >= n { return false }
+            let lo = 128
+            let hi = 191
+            if c == 224 { lo = 160 }
+            if c == 237 { hi = 159 }
+            if c == 240 { lo = 144 }
+            if c == 244 { hi = 143 }
+            if b[i + 1] < lo or b[i + 1] > hi { return false }
+            for j in range(2, extra + 1) {
+                if b[i + j] < 128 or b[i + j] > 191 { return false }
+            }
+        }
+        i += extra + 1
+    }
+    return true
+}
+
+# Splits one line into its fields (double quotes around a field, "" for a double quote).
+# Returns an empty list if the quotes are wrong.
+fn import_split(line: str) -> [str] {
+    let b = line.bytes()
+    let n = len(b)
+    let fields: [str] = []
+    let i = 0
+    while true {
+        let cur: [int] = []
+        if i < n and b[i] == 34 {
+            i += 1
+            let closed = false
+            while i < n and not closed {
+                if b[i] == 34 {
+                    if i + 1 < n and b[i + 1] == 34 {
+                        cur.append(34)
+                        i += 2
+                    } else {
+                        closed = true
+                        i += 1
+                    }
+                } else {
+                    cur.append(b[i])
+                    i += 1
+                }
+            }
+            if not closed { return [] }
+            if i < n and b[i] != 44 { return [] }
+        } else {
+            while i < n and b[i] != 44 {
+                if b[i] == 34 { return [] }
+                cur.append(b[i])
+                i += 1
+            }
+        }
+        fields.append(bytes(cur))
+        if i >= n { break }
+        i += 1
+    }
+    return fields
+}
+
+# The price in cents of "12.50" (exactly two decimals, at most 10000.00), or -1.
+fn import_price(s: str) -> int {
+    let dot = s.find(".")
+    if dot < 1 or len(s) - dot != 3 { return -1 }
+    let whole = s[:dot]
+    let frac = s[dot + 1:]
+    if len(whole) > 9 or not whole.isdigit() or not frac.isdigit() { return -1 }
+    let cents = int(whole) * 100 + int(frac)
+    if cents > 1000000 { return -1 }
+    return cents
+}
+
+# A code: 1 to 20 characters from A-Z, 0-9 and "-".
+fn import_code_ok(c: str) -> bool {
+    if len(c) < 1 or len(c) > 20 { return false }
+    for n in c.bytes() {
+        if not ((n >= 48 and n <= 57) or (n >= 65 and n <= 90) or n == 45) { return false }
+    }
+    return true
+}
+
+# A name: 1 to 100 characters.
+fn import_name_ok(name: str) -> bool {
+    let n = len(list(name))
+    return n >= 1 and n <= 100
+}
+
+# Checks the whole file. error is "" when every line is fine; rows are then the items in file order.
+# org: the organisation of the user; codes are looked up within it, among the items that are not in the archive.
+fn import_parse(org: int, valid_from: str, text: str, readable: bool) -> ImportParsed {
+    if not valid_day(valid_from) {
+        return ImportParsed(error="the date is not a valid day", lines=[], rows=[])
+    }
+    if not readable or not import_utf8_ok(text) {
+        return ImportParsed(error="the file must be UTF-8 text", lines=[], rows=[])
+    }
+    let lines = text.split("\n")
+    if lines[0].removesuffix("\r") != "code,kind,name,price" {
+        return ImportParsed(error="the first line must be code,kind,name,price", lines=[1], rows=[])
+    }
+    let wrong: [int] = []
+    let rows: [ImportLine] = []
+    let seen: {str} = set()
+    for k in range(1, len(lines)) {
+        let raw = lines[k].removesuffix("\r")
+        if raw == "" { continue }
+        let no = k + 1
+        let fields = import_split(raw)
+        let bad = len(fields) != 4 or "\x0d" in raw
+        if len(fields) > 0 {
+            if fields[0] in seen { bad = true }
+            seen.add(fields[0])
+        }
+        if len(fields) == 4 {
+            let code = fields[0]
+            let kind = fields[1]
+            let name = fields[2]
+            let cents = import_price(fields[3])
+            if not import_code_ok(code) or (kind != "part" and kind != "service") { bad = true }
+            if not import_name_ok(name) or cents < 0 { bad = true }
+            if not bad {
+                let it = Item.find(organisation_id=org, code=code, archived=false)
+                if it != none {
+                    if it.kind != kind { bad = true }
+                }
+            }
+            rows.append(ImportLine(code=code, kind=kind, name=name, price=cents))
+        }
+        if bad { wrong.append(no) }
+    }
+    if len(wrong) > 0 {
+        return ImportParsed(error="the price list has wrong lines", lines=wrong, rows=[])
+    }
+    return ImportParsed(error="", lines=[], rows=rows)
+}
+
+route POST "/items/import" (me: User = auth, boss: User = need_admin, valid_from: str, req: Request) -> Response {
+    let text = ""
+    let readable = true
+    try {
+        text = req.text()
+    } catch e {
+        readable = false
+    }
+    let res = import_parse(me.organisation_id, valid_from, text, readable)
+    if res.error != "" {
+        return Response(to_json(ImportProblem(error=res.error, lines=res.lines)), status=400, type="application/json")
+    }
+    let created = 0
+    let changed = 0
+    let unchanged = 0
+    # Each line is applied in file order; its audit entry is written right after it.
+    for ln in res.rows {
+        let item = Item.find(organisation_id=me.organisation_id, code=ln.code, archived=false)
+        if item != none {
+            let it = item!
+            let old_text = to_json(item_out(it))
+            let changed_here = false
+            if it.name != ln.name {
+                it.name = ln.name
+                changed_here = true
+            }
+            if (price_on(it.id, valid_from) ?? -1) != ln.price {
+                let same_day = ItemPrice.find(item_id=it.id, valid_from=valid_from)
+                if same_day != none {
+                    same_day.price = ln.price
+                } else {
+                    ItemPrice.add(item_id=it.id, valid_from=valid_from, price=ln.price)
+                }
+                changed_here = true
+            }
+            if changed_here {
+                changed += 1
+                let changes = audit_changes(old_text, to_json(item_out(it)))
+                if len(changes) > 0 {
+                    audit_write(me.organisation_id, me.id, "item", it.id, "change", to_json(changes))
+                }
+            } else {
+                unchanged += 1
+            }
+        } else {
+            let made = Item.add(organisation_id=me.organisation_id, kind=ln.kind, code=ln.code, name=ln.name)
+            ItemPrice.add(item_id=made.id, valid_from=valid_from, price=ln.price)
+            audit_write(me.organisation_id, me.id, "item", made.id, "create", "{}")
+            created += 1
+        }
+    }
+    return Response(to_json(ImportOut(created=created, changed=changed, unchanged=unchanged)), type="application/json")
+}

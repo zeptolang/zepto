@@ -1,0 +1,46 @@
+{
+  "name": "s06-cookies",
+  "category": "stateless-cookies",
+  "source": "tests/native/web/cookies.zepto",
+  "src": "src",
+  "health": "/c/none",
+  "expected_status_classes": [
+    "2xx",
+    "3xx"
+  ],
+  "check_cookies": true,
+  "setup": [],
+  "requests": [
+    {
+      "weight": 30,
+      "method": "GET",
+      "path": "/c/sid",
+      "headers": {
+        "Cookie": "a=1; sid=user42; theme=dark"
+      }
+    },
+    {
+      "weight": 25,
+      "method": "GET",
+      "path": "/both",
+      "headers": {
+        "Cookie": "a=foo; b=bar; sid=xyz"
+      }
+    },
+    {
+      "weight": 20,
+      "method": "POST",
+      "path": "/login?user=alice&age=3600"
+    },
+    {
+      "weight": 10,
+      "method": "POST",
+      "path": "/logout"
+    },
+    {
+      "weight": 15,
+      "method": "GET",
+      "path": "/set?name=pref&value=compact"
+    }
+  ]
+}

@@ -1,0 +1,57 @@
+{
+  "name": "s04-params",
+  "category": "stateless-query-large-body",
+  "source": "tests/native/web/params.zepto",
+  "src": "src",
+  "health": "/n/1",
+  "expected_status_classes": [
+    "2xx"
+  ],
+  "setup": [],
+  "requests": [
+    {
+      "weight": 25,
+      "method": "GET",
+      "path": "/n/42?scale=2.5&up=true&name=zepto"
+    },
+    {
+      "weight": 25,
+      "method": "GET",
+      "path": "/s/hello/4?color=green&tag=ab"
+    },
+    {
+      "weight": 20,
+      "method": "POST",
+      "path": "/sum",
+      "json": {
+        "a": 10,
+        "b": 25,
+        "xs": [
+          1,
+          2,
+          3,
+          4
+        ]
+      }
+    },
+    {
+      "weight": 20,
+      "method": "GET",
+      "path": "/req/abc?q=findme",
+      "headers": {
+        "X-A": "val1",
+        "Authorization": "Bearer tok123"
+      }
+    },
+    {
+      "weight": 10,
+      "method": "POST",
+      "path": "/echo",
+      "body_repeat": {
+        "pattern": "zepto-bench-body-",
+        "bytes": 131072,
+        "content_type": "text/plain"
+      }
+    }
+  ]
+}

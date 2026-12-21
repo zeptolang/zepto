@@ -1,0 +1,95 @@
+route POST "/workshops/{id}/jobs" (me: User = auth, ws: Workshop = find_workshop, ok: User = ws_member, body: NewJob) -> 201 JobOut {
+    if not valid_day(body.date) { fail(400, "the date is not a valid day") }
+    let v = find_vehicle(me, body.vehicle_id)
+    if v.archived { fail(409, "this vehicle is in the archive") }
+    let job = Job.add(organisation_id=ws.organisation_id, workshop_id=ws.id, vehicle_id=v.id, description=body.description, date=body.date, opened_by=me.id, status="open", currency=ws.currency)
+    return job_out(job)
+}
+
+route GET "/workshops/{id}/jobs" (me: User = auth, ws: Workshop = find_workshop, ok: User = ws_member, status: str("open" | "finished" | "cancelled" | "invoiced")?) -> [JobOut] {
+    let want = status ?? ""
+    let out: [JobOut] = []
+    for j in Job.all(workshop_id=ws.id) {
+        if want == "" or j.status == want { out.append(job_out(j)) }
+    }
+    return out
+}
+
+route GET "/jobs/{id}" (me: User = auth, job: Job = find_job, ok: User = job_member) -> JobOut {
+    return job_out(job)
+}
+
+# The unit price is the price of the item valid on the date of the line (in euros). In a workshop in francs it is
+# turned into francs with the rate valid on the date of the line, rounded half up.
+# A service is billed in started quarters of an hour: the quantity rounded up to a multiple of 15 minutes.
+route POST "/jobs/{id}/lines" (me: User = auth, job: Job = find_job, ok: User = job_member, body: NewLine) -> 201 JobOut {
+    if not valid_day(body.date) { fail(400, "the date is not a valid day") }
+    check_open(job.workshop_id, body.date)
+    let item = find_item(me, body.item_id)
+    if item.archived { fail(409, "this item is in the archive") }
+    if job.status != "open" { fail(409, "the job is not open") }
+    let price = price_on(item.id, body.date) ?? fail(409, "the item has no price on that date")
+    let unit = price
+    if job.currency == "CHF" {
+        let rate = rate_on(me.organisation_id, body.date) ?? fail(409, "there is no exchange rate on that date")
+        unit = div_round(price * rate, 10000)
+    }
+    if item.kind == "part" {
+        let st = Stock.find(workshop_id=job.workshop_id, item_id=item.id) ?? fail(409, "the part is not in stock")
+        if st.quantity < body.quantity { fail(409, "not enough of the part in stock") }
+        JobLine.add(job_id=job.id, kind="part", item_id=item.id, quantity=body.quantity, unit_price=unit, amount=unit * body.quantity, date=body.date)
+        move_stock(job.workshop_id, item.id, -body.quantity, "job", body.date, job.id)
+    } else {
+        let billed = ((body.quantity + 14) // 15) * 15
+        let amount = (unit * billed * 2 + 60) // 120
+        JobLine.add(job_id=job.id, kind="service", item_id=item.id, quantity=body.quantity, unit_price=unit, amount=amount, date=body.date, billed_minutes=billed)
+    }
+    return job_out(job)
+}
+
+route DELETE "/jobs/{id}/lines/{line_id}" (me: User = auth, job: Job = find_job, ok: User = job_member, ln: JobLine = find_line) -> JobOut {
+    if job.status != "open" { fail(409, "the job is not open") }
+    check_open(job.workshop_id, ln.date)
+    if ln.kind == "part" { move_stock(job.workshop_id, ln.item_id, ln.quantity, "return", ln.date, job.id) }
+    ln.delete()
+    return job_out(job)
+}
+
+route POST "/jobs/{id}/finish" (me: User = auth, job: Job = find_job, ok: User = job_member) -> JobOut {
+    if job.status != "open" { fail(409, "the job is not open") }
+    if len(job_lines(job.id)) == 0 { fail(409, "the job has no lines") }
+    job.status = "finished"
+    return job_out(job)
+}
+
+# Cancelling books the return of the parts: refused if a part line has a date in the closed time.
+route POST "/jobs/{id}/cancel" (me: User = auth, job: Job = find_job, ok: User = job_member) -> JobOut {
+    if job.status != "open" and job.status != "finished" { fail(409, "the job can not be cancelled") }
+    for ln in job_lines(job.id) {
+        if ln.kind == "part" { check_open(job.workshop_id, ln.date) }
+    }
+    for ln in job_lines(job.id) {
+        if ln.kind == "part" { move_stock(job.workshop_id, ln.item_id, ln.quantity, "return", ln.date, job.id) }
+    }
+    for b in Booking.all(job_id=job.id) {
+        b.delete()
+    }
+    job.status = "cancelled"
+    return job_out(job)
+}
+
+# Existing data: the service lines of open and finished jobs are billed in started quarters of an hour, and their
+# amounts are calculated anew with the unit price of the line. Service lines of invoiced and cancelled jobs keep their
+# amounts; their billed time is the quantity. Part lines have no billed time.
+migrate "billed time of service lines" (row: JobLine) {
+    if row.kind == "service" {
+        let job = Job.get(row.job_id)!
+        if job.status == "open" or job.status == "finished" {
+            let billed = ((row.quantity + 14) // 15) * 15
+            row.billed_minutes = billed
+            row.amount = (row.unit_price * billed * 2 + 60) // 120
+        } else {
+            row.billed_minutes = row.quantity
+        }
+    }
+}

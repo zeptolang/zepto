@@ -1,0 +1,270 @@
+# Meeting rooms: rooms, employee bookings and a screen page per room.
+
+table User { username: str unique, password: str }
+table Session { token: str unique, user_id: int }
+table Room { name: str unique, capacity: int }
+table Booking { room_id: int, user_id: int, booked_by: str, start: str, end: str, title: str, private: bool }
+
+struct Register { username: str(3..30, "[A-Za-z0-9_-]+"), password: str(8..100) }
+struct Login { username: str, password: str }
+struct NewRoom { name: str(1..60), capacity: int(1..500) }
+struct NewBooking { start: str, end: str, title: str(1..100), private: bool = false, weeks: int(1..12) = 1 }
+struct BookingPatch { start: str, end: str, title: str(1..100), private: bool }
+struct UserOut { id: int, username: str }
+struct BookingOut { id: int, room_id: int, start: str, end: str, title: str, private: bool, booked_by: str }
+
+# ---------- dates (civil calendar arithmetic, no library needed) ----------
+
+fn days_from_civil(y: int, m: int, d: int) -> int {
+    let yy = y
+    if m <= 2 { yy = y - 1 }
+    let era = yy // 400
+    let yoe = yy - era * 400
+    let mp = (m + 9) % 12
+    let doy = (153 * mp + 2) // 5 + d - 1
+    let doe = yoe * 365 + yoe // 4 - yoe // 100 + doy
+    return era * 146097 + doe - 719468
+}
+
+fn civil_from_days(z0: int) -> (int, int, int) {
+    let z = z0 + 719468
+    let era = z // 146097
+    let doe = z - era * 146097
+    let yoe = (doe - doe // 1460 + doe // 36524 - doe // 146096) // 365
+    let y = yoe + era * 400
+    let doy = doe - (365 * yoe + yoe // 4 - yoe // 100)
+    let mp = (5 * doy + 2) // 153
+    let d = doy - (153 * mp + 2) // 5 + 1
+    let m = mp + 3
+    if mp >= 10 { m = mp - 9 }
+    if m <= 2 { y = y + 1 }
+    return (y, m, d)
+}
+
+# "2031-05-20" is a real calendar date
+fn valid_date(d: str) -> bool {
+    if len(d) != 10 or d[4] != "-" or d[7] != "-" { return false }
+    if not (d[0:4].isdigit() and d[5:7].isdigit() and d[8:10].isdigit()) { return false }
+    let y = int(d[0:4])
+    let m = int(d[5:7])
+    let dd = int(d[8:10])
+    if m < 1 or m > 12 or dd < 1 or dd > 31 { return false }
+    let n = days_from_civil(y, m, dd)
+    let yy, mm, ddd = civil_from_days(n)
+    return yy == y and mm == m and ddd == dd
+}
+
+# "2031-05-20T09:30" is a valid local time
+fn valid_local(s: str) -> bool {
+    if len(s) != 16 { return false }
+    if s[4] != "-" or s[7] != "-" or s[10] != "T" or s[13] != ":" { return false }
+    if not (s[11:13].isdigit() and s[14:16].isdigit()) { return false }
+    if not valid_date(s[0:10]) { return false }
+    return int(s[11:13]) <= 23 and int(s[14:16]) <= 59
+}
+
+# move the date part of a local time by k days, keeping the clock time
+fn shift_day(s: str, k: int) -> str {
+    let n = days_from_civil(int(s[0:4]), int(s[5:7]), int(s[8:10])) + k
+    let y, m, d = civil_from_days(n)
+    return f"{y:04d}-{m:02d}-{d:02d}" + s[10:]
+}
+
+fn minutes(s: str) -> int {
+    return int(s[11:13]) * 60 + int(s[14:16])
+}
+
+# fails with 400 unless the slot is allowed
+fn check_slot(start: str, end: str) {
+    if not valid_local(start) or not valid_local(end) { fail(400, "times look like 2031-05-20T09:30") }
+    if start[0:10] != end[0:10] { fail(400, "a booking must start and end on the same day") }
+    let s = minutes(start)
+    let e = minutes(end)
+    if s % 15 != 0 or e % 15 != 0 { fail(400, "times must be full quarter hours") }
+    if s < 420 or e > 1200 { fail(400, "bookings are between 07:00 and 20:00") }
+    if e - s < 15 or e - s > 240 { fail(400, "a booking lasts 15 minutes to 4 hours") }
+}
+
+# is the room booked at some time between s and e (bookings touching at an end do not clash)
+fn clash(room_id: int, s: str, e: str, skip: int) -> bool {
+    for b in Booking.all(room_id=room_id) {
+        if b.id != skip and b.start < e and s < b.end { return true }
+    }
+    return false
+}
+
+# total minutes a user has booked on a day, in all rooms
+fn day_minutes(user_id: int, day: str, skip: int) -> int {
+    let total = 0
+    for b in Booking.all(user_id=user_id) {
+        if b.id != skip and b.start[0:10] == day {
+            total += minutes(b.end) - minutes(b.start)
+        }
+    }
+    return total
+}
+
+fn screen_title(b: Booking) -> str {
+    if b.private { return "Private" }
+    return b.title
+}
+
+fn view(b: Booking, me: User) -> BookingOut {
+    let t = b.title
+    if b.private and b.user_id != me.id { t = "Private" }
+    return BookingOut(id=b.id, room_id=b.room_id, start=b.start, end=b.end, title=t, private=b.private, booked_by=b.booked_by)
+}
+
+# ---------- access ----------
+
+fn session_of(req: Request) -> Session {
+    return Session.find(token=req.bearer()) ?? fail(401, "log in first")
+}
+
+fn auth(req: Request) -> User {
+    let s = session_of(req)
+    return User.get(s.user_id)!
+}
+
+fn check_admin(req: Request) {
+    let key = env("ADMIN_KEY") ?? ""
+    let given = req.header("X-Admin-Key") ?? ""
+    if key == "" or given != key { fail(403, "managers only") }
+}
+
+# ---------- health and accounts ----------
+
+route GET "/health" () -> str { return "ok" }
+
+route POST "/register" (body: Register) -> 201 UserOut {
+    if User.find(username=body.username) != none { fail(409, "this name is taken") }
+    let u = User.add(username=body.username, password=hash_password(body.password))
+    return UserOut(id=u.id, username=u.username)
+}
+
+route POST "/login" (body: Login) -> {str: str} {
+    let u = User.find(username=body.username)
+    if u == none or not check_password(body.password, u.password) { fail(401, "wrong name or password") }
+    let s = Session.add(token=random_token(length=48), user_id=u.id)
+    return {"token": s.token}
+}
+
+route POST "/logout" (req: Request) {
+    let s = session_of(req)
+    s.delete()
+}
+
+# ---------- rooms ----------
+
+route POST "/rooms" (req: Request, body: NewRoom) -> 201 Room {
+    check_admin(req)
+    if Room.find(name=body.name) != none { fail(409, "a room with this name exists") }
+    return Room.add(name=body.name, capacity=body.capacity)
+}
+
+route GET "/rooms" (me: User = auth, people: int? = none, free_from: str = "", free_to: str = "") -> [Room] {
+    if people != none {
+        if people! < 1 or people! > 500 { fail(400, "people must be 1 to 500") }
+    }
+    if (free_from == "") != (free_to == "") { fail(400, "give free_from and free_to together") }
+    if free_from != "" {
+        if not valid_local(free_from) or not valid_local(free_to) { fail(400, "times look like 2031-05-20T09:30") }
+        if free_from >= free_to { fail(400, "free_from must be before free_to") }
+    }
+    let need = people ?? 0
+    let rooms = [r for r in Room if r.capacity >= need]
+    if free_from != "" {
+        rooms = [r for r in rooms if not clash(r.id, free_from, free_to, 0)]
+    }
+    rooms.sort(key=r => r.name)
+    return rooms
+}
+
+route DELETE "/rooms/{id}" (req: Request, id: int) {
+    check_admin(req)
+    let r = Room.get(id) ?? fail(404, "no such room")
+    for b in Booking.all(room_id=id) {
+        b.delete()
+    }
+    r.delete()
+}
+
+# ---------- bookings ----------
+
+route POST "/rooms/{id}/bookings" (me: User = auth, id: int, body: NewBooking) -> 201 [BookingOut] {
+    let room = Room.get(id) ?? fail(404, "no such room")
+    check_slot(body.start, body.end)
+    let made: [BookingOut] = []
+    for k in range(body.weeks) {
+        let s = shift_day(body.start, 7 * k)
+        let e = shift_day(body.end, 7 * k)
+        check_slot(s, e)
+        if clash(room.id, s, e, 0) { fail(409, "the room is already booked then") }
+        if day_minutes(me.id, s[0:10], 0) + minutes(e) - minutes(s) > 360 {
+            fail(409, "more than 6 hours of bookings on one day")
+        }
+        let b = Booking.add(room_id=room.id, user_id=me.id, booked_by=me.username, start=s, end=e, title=body.title, private=body.private)
+        made.append(view(b, me))
+    }
+    return made
+}
+
+route GET "/rooms/{id}/bookings" (me: User = auth, id: int, date: str) -> [BookingOut] {
+    Room.get(id) ?? fail(404, "no such room")
+    if not valid_date(date) { fail(400, "date looks like 2031-05-20") }
+    let found = [view(b, me) for b in Booking.all(room_id=id) if b.start[0:10] == date]
+    found.sort(key=b => b.start)
+    return found
+}
+
+route GET "/bookings" (me: User = auth, sort: str("start" | "-start" | "title") = "start", q: str = "") -> [BookingOut] {
+    let found = [view(b, me) for b in Booking.all(user_id=me.id) if q.lower() in b.title.lower()]
+    if sort == "title" {
+        found.sort(key=b => b.title)
+    } elif sort == "-start" {
+        found.sort(key=b => b.start, reverse=true)
+    } else {
+        found.sort(key=b => b.start)
+    }
+    return found
+}
+
+route PATCH "/bookings/{id}" (me: User = auth, id: int, body: partial BookingPatch) -> BookingOut {
+    let b = Booking.get(id) ?? fail(404, "no such booking")
+    if b.user_id != me.id { fail(403, "this is not your booking") }
+    let s = if body.has("start") { body.start } else { b.start }
+    let e = if body.has("end") { body.end } else { b.end }
+    let t = if body.has("title") { body.title } else { b.title }
+    let p = if body.has("private") { body.private } else { b.private }
+    check_slot(s, e)
+    if clash(b.room_id, s, e, b.id) { fail(409, "the room is already booked then") }
+    if day_minutes(me.id, s[0:10], b.id) + minutes(e) - minutes(s) > 360 {
+        fail(409, "more than 6 hours of bookings on one day")
+    }
+    b.start = s
+    b.end = e
+    b.title = t
+    b.private = p
+    return view(b, me)
+}
+
+route DELETE "/bookings/{id}" (me: User = auth, id: int) {
+    let b = Booking.get(id) ?? fail(404, "no such booking")
+    if b.user_id != me.id { fail(403, "this is not your booking") }
+    b.delete()
+}
+
+# ---------- screen for the door ----------
+
+route GET "/rooms/{id}/screen" (id: int, date: str) -> Html {
+    let room = Room.get(id) ?? fail(404, "no such room")
+    if not valid_date(date) { fail(400, "date looks like 2031-05-20") }
+    let bs = [b for b in Booking.all(room_id=id) if b.start[0:10] == date]
+    bs.sort(key=b => b.start)
+    let rows = [html"<tr><td>{b.start[11:16]} - {b.end[11:16]}</td><td>{screen_title(b)}</td><td>{b.booked_by}</td></tr>" for b in bs]
+    return html"<!doctype html><html><head><meta charset=utf-8><title>{room.name}</title></head><body><h1>{room.name}</h1><p>{date}</p><table>{rows}</table></body></html>"
+}
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1])
+}

@@ -1,0 +1,34 @@
+# Step 11: the invoices of a workshop as CSV (GET /workshops/{id}/invoices.csv?from=DATE&to=DATE).
+
+# A CSV field: put in double quotes, with each double quote doubled, if it has a comma, a double quote, CR or LF.
+fn csv_field(s: str) -> str {
+    if "," in s or "\"" in s or "\n" in s or "\x0d" in s {
+        return "\"" + s.replace("\"", "\"\"") + "\""
+    }
+    return s
+}
+
+route GET "/workshops/{id}/invoices.csv" (me: User = auth, ws: Workshop = find_workshop, boss: User = ws_billing, from: str, to: str) -> Response {
+    if not valid_day(from) or not valid_day(to) { fail(400, "from and to must be valid days") }
+    if from > to { fail(400, "from must not be later than to") }
+    let rows: [Invoice] = []
+    for inv in Invoice.all(workshop_id=ws.id) {
+        if inv.date >= from and inv.date <= to { rows.append(inv) }
+    }
+    # The number is CODE-YEAR-COUNT: sorted by the year first, then by the count.
+    rows.sort(key=i => (i.date[:4], int(i.number.split("-")[2])))
+    let out = "number,date,customer,job,total,paid,credited,currency\n"
+    for inv in rows {
+        let cust = find_customer(me, inv.customer_id)
+        let name = csv_field(cust.name)
+        let total = money(inv.total)
+        let paid = money(paid_sum(inv.id))
+        let cred = money(credited_sum(inv.id))
+        let num = inv.number
+        let date = inv.date
+        let job_id = inv.job_id
+        let cur = inv.currency
+        out += f"{num},{date},{name},{job_id},{total},{paid},{cred},{cur}\n"
+    }
+    return Response(out, type="text/csv; charset=utf-8")
+}

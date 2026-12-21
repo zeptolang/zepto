@@ -1,0 +1,155 @@
+# Wallet service: accounts, deposits, transfers and idempotent transfers.
+
+table User {
+    username: str unique
+    password: str
+    balance: int(0..1000000000) = 0
+}
+
+table Session {
+    hash: str unique
+    user_id: User.id cascade
+}
+
+table Transfer {
+    sender: str
+    receiver: str
+    amount: int(1..100000000)
+    note: str(..200) = ""
+    created_at: int
+    key: str? = none
+}
+
+struct Register { username: str(3..30, "[A-Za-z0-9_]+"), password: str(8..200) }
+struct Login { username: str, password: str }
+struct LoginOut { token: str }
+struct AccountOut { username: str, balance: int }
+struct Deposit { amount: int(1..100000000) }
+struct DepositOut { amount: int, balance: int }
+struct NewTransfer { to: str, amount: int(1..100000000), note: str(..200) = "" }
+struct TransferOut { id: int, from: str, to: str, amount: int, note: str, created_at: int }
+struct TransfersOut { transfers: [TransferOut] }
+
+fn idem_key(req: Request) -> str? {
+    let k = req.header("Idempotency-Key")
+    if k == none { return none }
+    if len(list(k)) < 1 or len(list(k)) > 100 {
+        fail(400, "Idempotency-Key must have 1 to 100 characters")
+    }
+    return k
+}
+
+fn to_view(t: Transfer) -> TransferOut {
+    return TransferOut(t.id, t.sender, t.receiver, t.amount, t.note, t.created_at)
+}
+
+fn auth(req: Request) -> User {
+    let tok = req.bearer()
+    if tok == "" { fail(401, "log in first") }
+    let s = Session.find(hash=sha256(tok))
+    if s == none { fail(401, "log in first") }
+    return User.get(s.user_id) ?? fail(401, "log in first")
+}
+
+route GET "/health" () -> str {
+    return "ok"
+}
+
+route POST "/register" (body: Register) -> 201 AccountOut {
+    if User.find(username=body.username) != none {
+        fail(409, "this username is taken")
+    }
+    let u = User.add(username=body.username, password=hash_password(body.password))
+    return AccountOut(u.username, u.balance)
+}
+
+route POST "/login" (body: Login) -> LoginOut {
+    let u = User.find(username=body.username)
+    if u == none or not check_password(body.password, u.password) {
+        fail(401, "wrong username or password")
+    }
+    let token = random_token()
+    Session.add(hash=sha256(token), user_id=u.id)
+    return LoginOut(token)
+}
+
+route GET "/account" (me: User = auth) -> AccountOut {
+    return AccountOut(me.username, me.balance)
+}
+
+route POST "/deposits" (me: User = auth, body: Deposit) -> 201 DepositOut {
+    if me.balance + body.amount > 1000000000 {
+        fail(409, "the balance would be too high")
+    }
+    me.balance += body.amount
+    return DepositOut(body.amount, me.balance)
+}
+
+route POST "/transfers" (me: User = auth, body: NewTransfer, req: Request) -> 201 TransferOut {
+    let key = idem_key(req)
+    if key != none {
+        let old = Transfer.find(sender=me.username, key=key)
+        if old != none {
+            if old.receiver == body.to and old.amount == body.amount and old.note == body.note {
+                return to_view(old)
+            }
+            fail(422, "this key was already used for another transfer")
+        }
+    }
+    if body.to == me.username {
+        fail(400, "you cannot send money to yourself")
+    }
+    let dest = User.find(username=body.to)
+    if dest == none { fail(404, "no such user") }
+    if me.balance < body.amount {
+        fail(409, "not enough money")
+    }
+    if dest.balance + body.amount > 1000000000 {
+        fail(409, "the receiver's balance would be too high")
+    }
+    me.balance -= body.amount
+    dest.balance += body.amount
+    let t = Transfer.add(sender=me.username, receiver=dest.username, amount=body.amount, note=body.note, created_at=now_ms(), key=key)
+    return to_view(t)
+}
+
+route GET "/transfers/{id}" (me: User = auth, id: int) -> TransferOut {
+    let t = Transfer.get(id) ?? fail(404, "no such transfer")
+    if t.sender != me.username and t.receiver != me.username {
+        fail(404, "no such transfer")
+    }
+    return to_view(t)
+}
+
+route GET "/transfers" (
+    me: User = auth,
+    direction: str("in" | "out" | "all") = "all",
+    with: str? = none,
+    sort: str("created_at" | "amount") = "created_at",
+    order: str("desc" | "asc") = "desc",
+    limit: int(1..100) = 50,
+    offset: int(0..) = 0
+) -> TransfersOut {
+    let rows: [Transfer] = []
+    if direction != "in" {
+        rows.extend(Transfer.all(sender=me.username))
+    }
+    if direction != "out" {
+        rows.extend(Transfer.all(receiver=me.username))
+    }
+    if with != none {
+        let w = with
+        rows = [t for t in rows if t.sender == w or t.receiver == w]
+    }
+    if sort == "amount" {
+        rows.sort(key=t => (t.amount, t.id), reverse=(order == "desc"))
+    } else {
+        rows.sort(key=t => (t.created_at, t.id), reverse=(order == "desc"))
+    }
+    let page = rows[offset:offset + limit]
+    return TransfersOut([to_view(t) for t in page])
+}
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1])
+}

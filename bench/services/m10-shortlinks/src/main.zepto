@@ -1,0 +1,234 @@
+# Short links: users create short links to web addresses, everybody can follow
+# them, and the owner sees how often they were followed and from where.
+
+table User { username: str unique, password: str }
+
+table Session { hash: str unique, user_id: User.id cascade }
+
+table Link {
+    owner_id: User.id cascade
+    slug: str unique
+    url: str
+    title: str = ""
+    clicks: int = 0
+    max_clicks: int?
+    created_at: int
+    expires_at: int?
+}
+
+table Referrer {
+    link_id: Link.id cascade
+    referrer: str
+    clicks: int = 0
+    unique(link_id, referrer)
+}
+
+struct Register {
+    username: str(3..30, "[A-Za-z0-9_-]+")
+    password: str(8..100)
+}
+
+struct Login {
+    username: str
+    password: str
+}
+
+struct UserOut {
+    id: int
+    username: str
+}
+
+struct TokenOut {
+    token: str
+}
+
+struct NewLink {
+    url: str(1..2000, "https?://.+")
+    slug: str(3..30, "[A-Za-z0-9_-]+")?
+    title: str(..100) = ""
+    max_clicks: int(1..1000000)?
+    expires_in: int(1..31536000)?
+}
+
+struct LinkChanges {
+    url: str(1..2000, "https?://.+")
+    title: str(..100)
+    max_clicks: int(1..1000000)?
+    expires_in: int(1..31536000)?
+}
+
+struct LinkOut {
+    slug: str
+    url: str
+    title: str
+    clicks: int
+    max_clicks: int?
+    created_at: str
+    expires_at: str?
+}
+
+struct RefOut {
+    referrer: str
+    clicks: int
+}
+
+struct StatsOut {
+    clicks: int
+    referrers: [RefOut]
+}
+
+# ---------- helpers ----------
+
+fn auth(req: Request) -> User {
+    let s = Session.find(hash=sha256(req.bearer()))
+    if s == none { fail(401, "log in first") }
+    return User.get(s.user_id)!
+}
+
+fn own_link(me: User, slug: str) -> Link {
+    let l = Link.find(slug=slug) ?? fail(404, "no such link")
+    if l.owner_id != me.id { fail(404, "no such link") }
+    return l
+}
+
+fn fresh_slug() -> str {
+    let s = random_token(8)
+    while Link.find(slug=s) != none {
+        s = random_token(8)
+    }
+    return s
+}
+
+fn expiry(secs: int?) -> int? {
+    if secs == none { return none }
+    return now() + secs
+}
+
+fn expires_text(l: Link) -> str? {
+    let e = l.expires_at
+    if e == none { return none }
+    return iso_time(e)
+}
+
+fn link_out(l: Link) -> LinkOut {
+    return LinkOut(slug=l.slug, url=l.url, title=l.title, clicks=l.clicks, max_clicks=l.max_clicks, created_at=iso_time(l.created_at), expires_at=expires_text(l))
+}
+
+fn gone(l: Link) -> bool {
+    let limit = l.max_clicks
+    if limit != none {
+        if l.clicks >= limit { return true }
+    }
+    let until = l.expires_at
+    if until != none {
+        if now() >= until { return true }
+    }
+    return false
+}
+
+# The first n characters (not bytes) of s.
+fn first_chars(s: str, n: int) -> str {
+    return "".join(list(s)[:n])
+}
+
+fn referrer_rows(link: Link) -> [Referrer] {
+    let rows = Referrer.all(link_id=link.id)
+    rows.sort(key=r => r.clicks, reverse=true)
+    return rows
+}
+
+fn ref_row(r: Referrer) -> Html {
+    let text = r.referrer
+    if text.startswith("http://") or text.startswith("https://") {
+        return html"<tr><td><a href=\"{text}\">{text}</a></td><td>{r.clicks}</td></tr>"
+    }
+    return html"<tr><td>{text}</td><td>{r.clicks}</td></tr>"
+}
+
+# ---------- users ----------
+
+route GET "/health" () -> {str: str} {
+    return {"status": "ok"}
+}
+
+route POST "/register" (body: Register) -> 201 UserOut {
+    if User.find(username=body.username) != none { fail(409, "this name is taken") }
+    let u = User.add(username=body.username, password=hash_password(body.password))
+    return UserOut(id=u.id, username=u.username)
+}
+
+route POST "/login" (body: Login) -> TokenOut {
+    let u = User.find(username=body.username)
+    if u == none { fail(401, "wrong name or password") }
+    if not check_password(body.password, u.password) { fail(401, "wrong name or password") }
+    let token = random_token()
+    Session.add(hash=sha256(token), user_id=u.id)
+    return TokenOut(token=token)
+}
+
+# ---------- links (owner only) ----------
+
+route POST "/links" (me: User = auth, body: NewLink) -> 201 LinkOut {
+    let slug = body.slug ?? fresh_slug()
+    if Link.find(slug=slug) != none { fail(409, "this slug is taken") }
+    let l = Link.add(owner_id=me.id, slug=slug, url=body.url, title=body.title, max_clicks=body.max_clicks, created_at=now(), expires_at=expiry(body.expires_in))
+    return link_out(l)
+}
+
+route GET "/links" (me: User = auth, q: str = "", sort: str("created" | "clicks" | "slug") = "created") -> [LinkOut] {
+    let found = [l for l in Link.all(owner_id=me.id) if q.lower() in l.title.lower()]
+    if sort == "clicks" {
+        found.sort(key=l => (l.clicks, l.id), reverse=true)
+    } elif sort == "slug" {
+        found.sort(key=l => l.slug)
+    } else {
+        found.sort(key=l => l.id, reverse=true)
+    }
+    return [link_out(l) for l in found]
+}
+
+route GET "/links/{slug}" (me: User = auth, link: Link = own_link) -> LinkOut {
+    return link_out(link)
+}
+
+route PATCH "/links/{slug}" (me: User = auth, link: Link = own_link, body: partial LinkChanges) -> LinkOut {
+    if body.has("url") { link.url = body.url }
+    if body.has("title") { link.title = body.title }
+    if body.has("max_clicks") { link.max_clicks = body.max_clicks }
+    if body.has("expires_in") { link.expires_at = expiry(body.expires_in) }
+    return link_out(link)
+}
+
+route DELETE "/links/{slug}" (me: User = auth, link: Link = own_link) {
+    link.delete()
+}
+
+route GET "/links/{slug}/stats" (me: User = auth, link: Link = own_link) -> StatsOut {
+    let refs = [RefOut(referrer=r.referrer, clicks=r.clicks) for r in referrer_rows(link)]
+    return StatsOut(clicks=link.clicks, referrers=refs)
+}
+
+route GET "/links/{slug}/page" (me: User = auth, link: Link = own_link) -> Html {
+    let rows = [ref_row(r) for r in referrer_rows(link)]
+    return html"<!doctype html><meta charset=\"utf-8\"><title>{link.title}</title><h1>{link.title}</h1><p>Target: <a href=\"{link.url}\">{link.url}</a></p><p>Clicks: {link.clicks}</p><table><tr><th>Referrer</th><th>Clicks</th></tr>{rows}</table>"
+}
+
+# ---------- following a link (no login) ----------
+
+route GET "/s/{slug}" (slug: str, req: Request) -> Response {
+    let link = Link.find(slug=slug) ?? fail(404, "no such link")
+    if gone(link) { fail(410, "this link is no longer available") }
+    link.clicks += 1
+    let ref = first_chars(req.header("Referer") ?? "", 500)
+    let r = Referrer.find(link_id=link.id, referrer=ref)
+    if r == none {
+        Referrer.add(link_id=link.id, referrer=ref, clicks=1)
+    } else {
+        r.clicks += 1
+    }
+    return redirect(link.url)
+}
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1])
+}

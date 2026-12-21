@@ -1,0 +1,281 @@
+# Tables: the data kept between starts.
+
+# An organisation: everything that belongs to one customer of the service (see organisations.zepto).
+table Organisation {
+    name: str
+}
+
+# organisation_id: the organisation of the user. operator: the person who runs the service.
+table User {
+    organisation_id: int = 0
+    login: str unique
+    password: str
+    name: str
+    role: str
+    operator: bool = false
+}
+
+table Session {
+    hash: str unique
+    user_id: int
+}
+
+# closed_until: the books are closed up to and including this date; null while they are open.
+# code is unique within the organisation.
+# currency: "EUR" or "CHF", the currency of everything that belongs to the workshop. It is set when the workshop is
+# made and never changed. Existing workshops are "EUR".
+table Workshop {
+    organisation_id: int = 0
+    code: str
+    name: str
+    address: str
+    closed_until: str?
+    currency: str("EUR" | "CHF") = "EUR"
+    unique(organisation_id, code)
+}
+
+# primary_contact_id: the contact that is used first; null while the customer has no contact.
+# archived: the customer is in the archive (see archive.zepto).
+table Customer {
+    organisation_id: int = 0
+    name: str
+    credit_limit: int?
+    primary_contact_id: int?
+    archived: bool = false
+}
+
+# The people to talk to at a customer.
+table Contact {
+    organisation_id: int = 0
+    customer_id: int
+    name: str
+    email: str
+    phone: str
+}
+
+# archived: the vehicle is in the archive (see archive.zepto). archived_with_customer: it was archived together with
+# its customer and comes back with it.
+table Vehicle {
+    organisation_id: int = 0
+    customer_id: int
+    plate: str
+    model: str
+    archived: bool = false
+    archived_with_customer: bool = false
+}
+
+# The catalogue: parts and services are items. This table was Part: its rows keep their ids, and sku became code.
+# kind: "part" (kept in stock, counted in pieces) or "service" (charged by the minute).
+# The prices are in ItemPrice; the migration "item prices" reads the old price column.
+# code is unique within the organisation among the items that are not in the archive (the routes check it).
+table Item was Part {
+    organisation_id: int = 0
+    code: str was sku
+    name: str
+    kind: str("part" | "service") = "part"
+    archived: bool = false
+}
+
+# The price of an item from a date (valid_from, "YYYY-MM-DD") until the day before the next price of the item.
+# Prices are in euro cents.
+table ItemPrice {
+    item_id: int
+    valid_from: str
+    price: int
+    unique(item_id, valid_from)
+}
+
+# The exchange rates of an organisation (see rates.zepto): francs per euro in ten-thousandths, "0.9350" is 9350,
+# valid from the date on until the next date with a rate.
+table Rate {
+    organisation_id: int = 0
+    date: str
+    rate: int
+    unique(organisation_id, date)
+}
+
+# The services before the catalogue. Only the migration "job lines point to items" reads them (through service_codes).
+table Service {
+    code: str unique
+    name: str
+    price: int
+}
+
+table Stock {
+    workshop_id: int
+    item_id: int was part_id
+    quantity: int
+}
+
+# Every change of a stock quantity. The quantity in Stock is the sum of the changes of the item in the workshop.
+# transfer_id: the transfer the change belongs to (see transfers.zepto), null for all others.
+table Movement {
+    workshop_id: int
+    item_id: int was part_id
+    date: str
+    change: int
+    reason: str
+    job_id: int?
+    quantity_after: int
+    transfer_id: int?
+}
+
+# Parts sent from one workshop to another (see transfers.zepto). While a transfer is sent, its parts are in neither
+# stock. status: "sent", "received" or "cancelled"; received_on is the date of the arrival.
+table Transfer {
+    organisation_id: int = 0
+    from_workshop_id: int
+    to_workshop_id: int
+    item_id: int
+    quantity: int
+    date: str
+    status: str("sent" | "received" | "cancelled")
+    received_on: str?
+}
+
+# currency: the currency of the workshop of the job (see POST /workshops/{id}/jobs).
+table Job {
+    organisation_id: int = 0
+    workshop_id: int
+    vehicle_id: int
+    description: str
+    date: str
+    opened_by: int
+    status: str
+    invoice_id: int?
+    currency: str("EUR" | "CHF") = "EUR"
+}
+
+# item_id: the item of a line (a part or a service).
+# billed_minutes: the billed time of a service line in quarters of an hour (quantity rounded up to 15 minutes);
+# null for parts.
+# unit_price and amount are in the currency of the job.
+table JobLine {
+    job_id: int
+    kind: str
+    item_id: int
+    quantity: int
+    unit_price: int
+    amount: int
+    date: str
+    billed_minutes: int?
+}
+
+# number: "CODE-YEAR-COUNT", counted per workshop and year (see POST /jobs/{id}/invoice).
+# old_number: the number the invoice had before step 16; null for new invoices.
+table Invoice {
+    organisation_id: int = 0
+    old_number: int?
+    number: str = ""
+    job_id: int
+    workshop_id: int
+    customer_id: int
+    date: str
+    total: int
+    currency: str("EUR" | "CHF") = "EUR"
+}
+
+# A payment of a customer to a workshop. Its amount goes to one or more invoices: the allocations say how much goes to
+# which invoice (see Allocation). organisation_id: the organisation of the workshop. cancelled_on: the date the payment
+# was cancelled, null while it is not (see payments.zepto). Payments are never removed.
+table Payment {
+    organisation_id: int = 0
+    workshop_id: int
+    customer_id: int
+    date: str
+    amount: int
+    currency: str("EUR" | "CHF") = "EUR"
+    method: str
+    cancelled_on: str?
+}
+
+# One part of a payment: the amount of the payment that goes to one invoice. The allocations of a payment are in the
+# order of their ids; together they are the whole amount of the payment.
+table Allocation {
+    payment_id: int
+    invoice_id: int
+    amount: int
+}
+
+# The account of a customer: every invoice (plus), every payment (minus) and every cancelled payment (plus again) is
+# one posting. Never changed or removed.
+# currency: the currency of the invoice or payment (the workshop's currency).
+table Posting {
+    customer_id: int
+    seq: int
+    date: str
+    kind: str
+    amount: int
+    invoice_id: int
+    currency: str("EUR" | "CHF") = "EUR"
+    unique(customer_id, seq)
+}
+
+# A credit: part of an invoice that the customer does not have to pay. It is pending until a manager other than the
+# one who requested it approves it (see credits.zepto). Only approved credits count.
+table Credit {
+    organisation_id: int = 0
+    invoice_id: int
+    workshop_id: int
+    amount: int
+    reason: str
+    date: str
+    status: str("pending" | "approved" | "rejected")
+    requested_by: int
+    decided_by: int?
+    currency: str("EUR" | "CHF") = "EUR"
+}
+
+table Bay {
+    organisation_id: int = 0
+    workshop_id: int
+    name: str
+    unique(workshop_id, name)
+}
+
+table Booking {
+    organisation_id: int = 0
+    job_id: int
+    bay_id: int
+    date: str
+    start: str
+    end: str
+}
+
+table Member {
+    workshop_id: int
+    user_id: int
+    role: str
+    unique(workshop_id, user_id)
+}
+
+# A deputy: the user stands in for the manager in this workshop, with the rights listed (see deputies.zepto).
+# The row is removed as soon as the manager is no longer a manager of the workshop, or the user becomes one.
+table Deputy {
+    organisation_id: int = 0
+    workshop_id: int
+    manager_id: int
+    user_id: int
+    rights: [str]
+    unique(workshop_id, manager_id, user_id)
+}
+
+# Who changed what, per organisation (see audit.zepto). seq counts 1, 2, 3 ... within the organisation.
+# Rows are never changed or removed.
+table AuditEntry {
+    organisation_id: int = 0
+    seq: int
+    user_id: int
+    object: str
+    object_id: int
+    action: str
+    changes: str
+}
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1])
+}
+
+route GET "/health" () -> str {
+    return "ok"
+}

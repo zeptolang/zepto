@@ -1,0 +1,52 @@
+{
+  "name": "s03-forms",
+  "category": "stateless-forms",
+  "source": "tests/native/web/forms.zepto",
+  "src": "src",
+  "health": "/",
+  "health_any_status": true,
+  "expected_status_classes": [
+    "2xx"
+  ],
+  "setup": [],
+  "requests": [
+    {
+      "weight": 60,
+      "method": "POST",
+      "path": "/signup",
+      "form": {
+        "name": "Alice Smith",
+        "age": "32",
+        "height": "1.75",
+        "agree": "on",
+        "tags": [
+          "alpha",
+          "beta",
+          "gamma"
+        ],
+        "city": "Oslo"
+      }
+    },
+    {
+      "weight": 20,
+      "method": "POST",
+      "path": "/signup",
+      "form": {
+        "name": "Bob",
+        "age": "45",
+        "tags": [
+          "solo"
+        ]
+      }
+    },
+    {
+      "weight": 20,
+      "method": "POST",
+      "path": "/one",
+      "form": {
+        "age": "42",
+        "ok": "true"
+      }
+    }
+  ]
+}

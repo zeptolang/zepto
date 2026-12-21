@@ -1,0 +1,189 @@
+# File store: every user has a private folder of files.
+# Metadata lives in tables in DATADIR; file contents live at DATADIR/files/USERNAME/NAME.
+
+table User { username: str unique, password: str }
+table Session { hash: str unique, user_id: User.id cascade }
+
+table StoredFile {
+    owner_id: User.id cascade
+    name: str
+    size: int
+    content_type: str
+    modified_at: int
+    unique(owner_id, name)
+}
+
+let LIMIT = 1000000
+
+struct Register { username: str(3..30, "[A-Za-z0-9_]+"), password: str(8..200) }
+struct Login { username: str, password: str }
+struct Rename { new_name: str }
+struct FileOut { name: str, size: int, modified_at: int }
+struct FileList { files: [FileOut], used: int, limit: int }
+
+fn files_root() -> str {
+    return args()[1] + "/files"
+}
+
+fn ensure_dirs(username: str) {
+    if not is_dir(files_root()) { make_dir(files_root()) }
+    let d = files_root() + "/" + username
+    if not is_dir(d) { make_dir(d) }
+}
+
+fn file_path(username: str, name: str) -> str {
+    return files_root() + "/" + username + "/" + name
+}
+
+# Fails with 400 unless the name is a legal file name.
+fn valid_name(name: str) {
+    let n = len(list(name))
+    if n < 1 or n > 100 { fail(400, "file name must have 1 to 100 characters") }
+    if name == "." or name == ".." { fail(400, "bad file name") }
+    for c in name {
+        let o = ord(c)
+        if c == "/" or c == "\\" or c == "\"" or o < 32 or (o >= 127 and o < 160) {
+            fail(400, "bad file name")
+        }
+    }
+}
+
+fn checked_name(name: str) -> str {
+    valid_name(name)
+    return name
+}
+
+fn login_session(req: Request) -> Session {
+    let s = Session.find(hash=sha256(req.bearer()))
+    if s == none { fail(401, "log in first") }
+    return s
+}
+
+fn auth(req: Request) -> User {
+    let s = login_session(req)
+    return User.get(s.user_id)!
+}
+
+fn find_file(me: User, name: str) -> StoredFile {
+    valid_name(name)
+    let f = StoredFile.find(owner_id=me.id, name=name)
+    if f == none { fail(404, "no such file") }
+    return f
+}
+
+fn file_out(f: StoredFile) -> FileOut {
+    return FileOut(name=f.name, size=f.size, modified_at=f.modified_at)
+}
+
+fn used_by(me: User) -> int {
+    return sum([f.size for f in StoredFile.all(owner_id=me.id)])
+}
+
+fn disposition(name: str) -> str {
+    let plain = ""
+    for c in name {
+        if ord(c) >= 32 and ord(c) < 127 {
+            plain += c
+        } else {
+            plain += "_"
+        }
+    }
+    return "attachment; filename=\"" + plain + "\"; filename*=UTF-8''" + quote_url(name)
+}
+
+route GET "/health" () -> str {
+    return "ok"
+}
+
+route POST "/register" (body: Register) -> 201 {str: str} {
+    if User.find(username=body.username) != none {
+        fail(409, "this name is taken")
+    }
+    ensure_dirs(body.username)
+    let u = User.add(username=body.username, password=hash_password(body.password))
+    return {"username": u.username}
+}
+
+route POST "/login" (body: Login) -> {str: str} {
+    let u = User.find(username=body.username)
+    if u == none or not check_password(body.password, u.password) {
+        fail(401, "wrong name or password")
+    }
+    let token = random_token()
+    Session.add(hash=sha256(token), user_id=u.id)
+    return {"token": token}
+}
+
+route POST "/logout" (s: Session = login_session) {
+    s.delete()
+}
+
+route GET "/files" (me: User = auth, sort: str("name" | "size" | "modified_at") = "name", order: str("asc" | "desc") = "asc") -> FileList {
+    let rows = StoredFile.all(owner_id=me.id)
+    let desc = order == "desc"
+    if sort == "name" {
+        rows.sort(key=f => f.name, reverse=desc)
+    } else {
+        let sign = 1
+        if desc { sign = -1 }
+        if sort == "size" {
+            rows.sort(key=f => (sign * f.size, f.name))
+        } else {
+            rows.sort(key=f => (sign * f.modified_at, f.name))
+        }
+    }
+    let files = [file_out(f) for f in rows]
+    return FileList(files=files, used=sum([f.size for f in rows]), limit=LIMIT)
+}
+
+route PUT "/files/{name}" (me: User = auth, nm: str = checked_name, req: Request) -> Response {
+    let content = req.text()
+    let ct = req.header("Content-Type") ?? ""
+    if ct == "" { ct = "application/octet-stream" }
+    let size = len(content)
+    let old = StoredFile.find(owner_id=me.id, name=nm)
+    let replaced = 0
+    if old != none { replaced = old.size }
+    if used_by(me) - replaced + size > LIMIT {
+        fail(413, "your files would be bigger than 1000000 bytes")
+    }
+    ensure_dirs(me.username)
+    write_file(file_path(me.username, nm), content)
+    let now = now_ms()
+    if old == none {
+        let f = StoredFile.add(owner_id=me.id, name=nm, size=size, content_type=ct, modified_at=now)
+        return Response(to_json(file_out(f)), status=201, type="application/json")
+    }
+    old.size = size
+    old.content_type = ct
+    old.modified_at = now
+    return Response(to_json(file_out(old)), status=200, type="application/json")
+}
+
+route GET "/files/{name}" (me: User = auth, f: StoredFile = find_file) -> Response {
+    let content = read_file(file_path(me.username, f.name))
+    return Response(content, type=f.content_type, headers={"Content-Disposition": disposition(f.name)})
+}
+
+route DELETE "/files/{name}" (me: User = auth, f: StoredFile = find_file) {
+    let p = file_path(me.username, f.name)
+    if file_exists(p) { remove_file(p) }
+    f.delete()
+}
+
+route POST "/files/{name}/rename" (me: User = auth, f: StoredFile = find_file, body: Rename) -> FileOut {
+    valid_name(body.new_name)
+    if StoredFile.find(owner_id=me.id, name=body.new_name) != none {
+        fail(409, "you already have a file with this name")
+    }
+    let old_path = file_path(me.username, f.name)
+    let content = read_file(old_path)
+    write_file(file_path(me.username, body.new_name), content)
+    remove_file(old_path)
+    f.name = body.new_name
+    return file_out(f)
+}
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1])
+}

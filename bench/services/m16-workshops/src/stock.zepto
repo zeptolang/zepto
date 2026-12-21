@@ -1,0 +1,45 @@
+route POST "/workshops/{id}/deliveries" (me: User = auth, ws: Workshop = find_workshop, boss: User = ws_stock, body: NewDelivery) -> 201 StockOut {
+    if not valid_day(body.date) { fail(400, "the date is not a valid day") }
+    check_open(ws.id, body.date)
+    let item = find_item(me, body.item_id)
+    if item.archived { fail(409, "this item is in the archive") }
+    if item.kind != "part" { fail(409, "only a part can be delivered") }
+    let q = move_stock(ws.id, item.id, body.quantity, "delivery", body.date, none)
+    return StockOut(item_id=item.id, quantity=q)
+}
+
+route GET "/workshops/{id}/stock" (me: User = auth, ws: Workshop = find_workshop, ok: User = ws_member) -> [StockOut] {
+    let out: [StockOut] = []
+    for s in Stock.all(workshop_id=ws.id) {
+        out.append(StockOut(item_id=s.item_id, quantity=s.quantity))
+    }
+    out.sort(key=x => x.item_id)
+    return out
+}
+
+route POST "/workshops/{id}/stock-counts" (me: User = auth, ws: Workshop = find_workshop, boss: User = ws_stock, body: NewCount) -> StockOut {
+    if not valid_day(body.date) { fail(400, "the date is not a valid day") }
+    let item = find_item(me, body.item_id)
+    if item.archived { fail(409, "this item is in the archive") }
+    if item.kind != "part" { fail(409, "only a part can be counted") }
+    let st = Stock.find(workshop_id=ws.id, item_id=item.id) ?? fail(409, "the part is not in the stock list of the workshop")
+    let diff = body.counted - st.quantity
+    if diff == 0 { return StockOut(item_id=item.id, quantity=st.quantity) }
+    check_open(ws.id, body.date)
+    let q = move_stock(ws.id, item.id, diff, "count", body.date, none)
+    return StockOut(item_id=item.id, quantity=q)
+}
+
+route GET "/workshops/{id}/stock/{item_id}/movements" (me: User = auth, ws: Workshop = find_workshop, ok: User = ws_member, item_id: int) -> [MovementOut] {
+    find_item(me, item_id)
+    let rows: [Movement] = []
+    for m in Movement.all(workshop_id=ws.id) {
+        if m.item_id == item_id { rows.append(m) }
+    }
+    rows.sort(key=m => m.id)
+    return [movement_out(m) for m in rows]
+}
+
+fn movement_out(m: Movement) -> MovementOut {
+    return MovementOut(id=m.id, date=m.date, change=m.change, reason=m.reason, job_id=m.job_id, quantity_after=m.quantity_after, transfer_id=m.transfer_id)
+}

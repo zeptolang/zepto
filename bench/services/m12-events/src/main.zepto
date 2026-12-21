@@ -1,0 +1,311 @@
+# Event sign-up: events with guest lists, a waiting list, secret keys and a public page.
+
+table Event {
+    code: str unique,
+    title: str,
+    description: str,
+    website: str?,
+    starts_at: str,
+    seats: int,
+    listed: bool,
+    host_key: str
+}
+
+table Guest {
+    event_id: int,
+    name: str,
+    email: str,
+    email_lc: str,
+    seats: int,
+    note: str,
+    status: str,
+    guest_key: str
+}
+
+struct NewEvent {
+    title: str(1..100),
+    description: str(..2000) = "",
+    website: str(..300, "https?://.*")? = none,
+    starts_at: str(16..16, "[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]"),
+    seats: int(1..1000),
+    listed: bool = true
+}
+
+struct EventChanges {
+    title: str(1..100),
+    description: str(..2000),
+    website: str(..300, "https?://.*")?,
+    starts_at: str(16..16, "[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]"),
+    seats: int(1..1000),
+    listed: bool
+}
+
+struct EventOut {
+    id: str,
+    title: str,
+    description: str,
+    website: str?,
+    starts_at: str,
+    seats: int,
+    listed: bool,
+    seats_left: int,
+    waiting: int
+}
+
+struct EventNew {
+    id: str,
+    title: str,
+    description: str,
+    website: str?,
+    starts_at: str,
+    seats: int,
+    listed: bool,
+    seats_left: int,
+    waiting: int,
+    host_key: str
+}
+
+struct NewGuest {
+    name: str(1..60),
+    email: str(..100, "[^@]+@[^@]+"),
+    seats: int(1..5) = 1,
+    note: str(..300) = ""
+}
+
+struct GuestChanges {
+    name: str(1..60),
+    seats: int(1..5),
+    note: str(..300)
+}
+
+struct GuestOut {
+    id: int,
+    name: str,
+    email: str,
+    seats: int,
+    note: str,
+    status: str
+}
+
+struct GuestNew {
+    id: int,
+    name: str,
+    email: str,
+    seats: int,
+    note: str,
+    status: str,
+    guest_key: str
+}
+
+fn days_in(y: int, m: int) -> int {
+    if m == 2 {
+        if y % 4 == 0 and (y % 100 != 0 or y % 400 == 0) {
+            return 29
+        }
+        return 28
+    }
+    if m == 4 or m == 6 or m == 9 or m == 11 {
+        return 30
+    }
+    return 31
+}
+
+# The regex has checked the shape of starts_at; this checks that the date exists.
+fn check_start(s: str) {
+    let y = int(s[0:4])
+    let m = int(s[5:7])
+    let d = int(s[8:10])
+    if y < 1 or d > days_in(y, m) {
+        fail(400, "starts_at is not a real date and time")
+    }
+}
+
+fn event_or_404(id: str) -> Event {
+    return Event.find(code=id) ?? fail(404, "no such event")
+}
+
+fn guest_or_404(e: Event, gid: int) -> Guest {
+    let g = Guest.get(gid) ?? fail(404, "no such guest")
+    if g.event_id != e.id {
+        fail(404, "no such guest")
+    }
+    return g
+}
+
+fn host_auth(req: Request, e: Event) {
+    if req.bearer() != e.host_key {
+        fail(403, "the host key is needed")
+    }
+}
+
+fn guest_auth(req: Request, e: Event, g: Guest) {
+    let key = req.bearer()
+    if key != g.guest_key and key != e.host_key {
+        fail(403, "the guest key is needed")
+    }
+}
+
+fn confirmed_seats(eid: int) -> int {
+    let total = 0
+    for g in Guest.all(event_id=eid) {
+        if g.status == "confirmed" {
+            total += g.seats
+        }
+    }
+    return total
+}
+
+# Confirms waiting guests in order of sign-up, whoever fits into the free seats.
+fn promote(e: Event) {
+    let free = e.seats - confirmed_seats(e.id)
+    for g in Guest.all(event_id=e.id) {
+        if g.status == "waiting" and g.seats <= free {
+            g.status = "confirmed"
+            free -= g.seats
+        }
+    }
+}
+
+fn event_out(e: Event) -> EventOut {
+    let taken = 0
+    let waiting = 0
+    for g in Guest.all(event_id=e.id) {
+        if g.status == "confirmed" {
+            taken += g.seats
+        } else {
+            waiting += 1
+        }
+    }
+    return EventOut(id=e.code, title=e.title, description=e.description, website=e.website, starts_at=e.starts_at, seats=e.seats, listed=e.listed, seats_left=e.seats - taken, waiting=waiting)
+}
+
+fn guest_out(g: Guest) -> GuestOut {
+    return GuestOut(id=g.id, name=g.name, email=g.email, seats=g.seats, note=g.note, status=g.status)
+}
+
+route GET "/health" () -> str {
+    return "ok"
+}
+
+route POST "/events" (body: NewEvent) -> 201 EventNew {
+    check_start(body.starts_at)
+    let key = random_token(40)
+    let e = Event.add(code=random_token(10), title=body.title, description=body.description, website=body.website, starts_at=body.starts_at, seats=body.seats, listed=body.listed, host_key=key)
+    let o = event_out(e)
+    return EventNew(id=o.id, title=o.title, description=o.description, website=o.website, starts_at=o.starts_at, seats=o.seats, listed=o.listed, seats_left=o.seats_left, waiting=o.waiting, host_key=key)
+}
+
+route GET "/events" (sort: str("starts_at" | "title") = "starts_at", q: str = "") -> [EventOut] {
+    let found = [e for e in Event if e.listed and (q.lower() in e.title.lower())]
+    if sort == "title" {
+        found.sort(key=e => e.title)
+    } else {
+        found.sort(key=e => e.starts_at)
+    }
+    return [event_out(e) for e in found]
+}
+
+route GET "/events/{id}" (id: str) -> EventOut {
+    return event_out(event_or_404(id))
+}
+
+route PATCH "/events/{id}" (req: Request, id: str, body: partial EventChanges) -> EventOut {
+    let e = event_or_404(id)
+    host_auth(req, e)
+    if body.has("starts_at") {
+        check_start(body.starts_at)
+    }
+    if body.has("seats") and body.seats < confirmed_seats(e.id) {
+        fail(409, "more seats are taken than the new number")
+    }
+    body.apply(e)
+    promote(e)
+    return event_out(e)
+}
+
+route DELETE "/events/{id}" (req: Request, id: str) {
+    let e = event_or_404(id)
+    host_auth(req, e)
+    for g in Guest.all(event_id=e.id) {
+        g.delete()
+    }
+    e.delete()
+}
+
+route POST "/events/{id}/guests" (id: str, body: NewGuest) -> 201 GuestNew {
+    let e = event_or_404(id)
+    let mail = body.email.lower()
+    if Guest.find(event_id=e.id, email_lc=mail) != none {
+        fail(409, "this email has already signed up")
+    }
+    let free = e.seats - confirmed_seats(e.id)
+    let status = "waiting"
+    if body.seats <= free {
+        status = "confirmed"
+    }
+    let key = random_token(40)
+    let g = Guest.add(event_id=e.id, name=body.name, email=body.email, email_lc=mail, seats=body.seats, note=body.note, status=status, guest_key=key)
+    return GuestNew(id=g.id, name=g.name, email=g.email, seats=g.seats, note=g.note, status=g.status, guest_key=key)
+}
+
+route GET "/events/{id}/guests" (req: Request, id: str) -> [GuestOut] {
+    let e = event_or_404(id)
+    host_auth(req, e)
+    return [guest_out(g) for g in Guest.all(event_id=e.id)]
+}
+
+route GET "/events/{id}/guests.csv" (req: Request, id: str) -> Response {
+    let e = event_or_404(id)
+    host_auth(req, e)
+    let rows = [["name", "email", "seats", "note", "status"]]
+    for g in Guest.all(event_id=e.id) {
+        rows.append([g.name, g.email, str(g.seats), g.note, g.status])
+    }
+    return Response(csv_text(rows), type="text/csv; charset=utf-8")
+}
+
+route GET "/events/{id}/guests/{guest_id}" (req: Request, id: str, guest_id: int) -> GuestOut {
+    let e = event_or_404(id)
+    let g = guest_or_404(e, guest_id)
+    guest_auth(req, e, g)
+    return guest_out(g)
+}
+
+route PATCH "/events/{id}/guests/{guest_id}" (req: Request, id: str, guest_id: int, body: partial GuestChanges) -> GuestOut {
+    let e = event_or_404(id)
+    let g = guest_or_404(e, guest_id)
+    guest_auth(req, e, g)
+    if body.has("seats") and g.status == "confirmed" and body.seats > g.seats {
+        let free = e.seats - confirmed_seats(e.id)
+        if body.seats - g.seats > free {
+            fail(409, "not enough free seats for this change")
+        }
+    }
+    body.apply(g)
+    promote(e)
+    return guest_out(Guest.get(guest_id)!)
+}
+
+route DELETE "/events/{id}/guests/{guest_id}" (req: Request, id: str, guest_id: int) {
+    let e = event_or_404(id)
+    let g = guest_or_404(e, guest_id)
+    guest_auth(req, e, g)
+    g.delete()
+    promote(e)
+}
+
+route GET "/e/{id}" (id: str) -> Html {
+    let e = event_or_404(id)
+    let o = event_out(e)
+    let names = [html"<li>{g.name}</li>" for g in Guest.all(event_id=e.id) if g.status == "confirmed"]
+    let w = e.website ?? ""
+    let link = html""
+    if w != "" {
+        link = html"<p>Website: <a href='{w}'>{w}</a></p>"
+    }
+    return html"<!doctype html><html><head><meta charset='utf-8'><title>{e.title}</title></head><body><h1>{e.title}</h1><p>{e.description}</p>{link}<p>Start: {e.starts_at}</p><p>Seats left: {o.seats_left}</p><h2>Guests</h2><ul>{names}</ul></body></html>"
+}
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1])
+}

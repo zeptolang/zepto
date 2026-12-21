@@ -1,0 +1,115 @@
+struct NewPlot { code: str(1..10, "[A-Za-z0-9-]+"), area_m2: float(0.1..10000.0), kind: str("bed" | "greenhouse" | "orchard") }
+struct AssignBody { user_id: int }
+struct ReleaseBody { user_id: int }
+struct PlotChanges { kind: str("bed" | "greenhouse" | "orchard"), area_m2: float(0.1..10000.0) }
+struct PlotOut { id: int, site_id: int, code: str, area_m2: float, holders: [int], kind: str }
+
+fn plot_out(p: Plot) -> PlotOut {
+    return PlotOut(p.id, p.site_id, p.code, p.area_m2, p.holders, p.kind)
+}
+
+fn find_plot(id: int) -> Plot {
+    return Plot.get(id) ?? fail(404, "no such plot")
+}
+
+fn plot_manager(me: User, plot: Plot) -> User {
+    let site = find_site(plot.site_id)
+    return site_manager(me, site)
+}
+
+# The caller may release holders of this plot: admins, coordinators of its site and its holders.
+fn release_rights(me: User, plot: Plot) -> User {
+    if not manages(me, plot.site_id) and not (me.id in plot.holders) {
+        fail(403, "only admins, the site's coordinators and the holders can release this plot")
+    }
+    return me
+}
+
+# True if the caller coordinates a site in which this user holds a plot.
+fn coordinates_holder(me: User, user_id: int) -> bool {
+    for p in Plot {
+        if user_id in p.holders and manages(me, p.site_id) {
+            return true
+        }
+    }
+    return false
+}
+
+# The area in tenths of a square metre, rounded to the nearest tenth.
+fn tenths_of(area: float) -> int {
+    return floor(area * 10.0 + 0.5)
+}
+
+# True if the area is a multiple of 0.1. The small tolerance absorbs the rounding of the decimal input.
+fn is_tenths(area: float) -> bool {
+    return abs(area * 10.0 - float(tenths_of(area))) < 0.000001
+}
+
+fn check_area(area: float) {
+    if not is_tenths(area) { fail(400, "the area must be a multiple of 0.1") }
+}
+
+route POST "/sites/{id}/plots" (me: User = auth, site: Site = find_site, manager: User = site_manager, body: NewPlot) -> 201 PlotOut {
+    check_area(body.area_m2)
+    if Plot.find(site_id=site.id, code=body.code) != none { fail(409, "this code is taken in the site") }
+    return plot_out(Plot.add(site_id=site.id, code=body.code, area_m2=body.area_m2, kind=body.kind))
+}
+
+route GET "/sites/{id}/plots" (me: User = auth, site: Site = find_site, kind: str("bed" | "greenhouse" | "orchard")?) -> [PlotOut] {
+    let want = kind ?? ""
+    let found = [plot_out(p) for p in Plot if p.site_id == site.id and (want == "" or p.kind == want)]
+    found.sort(key=q => q.code)
+    return found
+}
+
+route GET "/plots/{id}" (me: User = auth, plot: Plot = find_plot) -> PlotOut {
+    return plot_out(plot)
+}
+
+route PATCH "/plots/{id}" (me: User = auth, plot: Plot = find_plot, manager: User = plot_manager, body: partial PlotChanges) -> PlotOut {
+    if not body.has("kind") and not body.has("area_m2") {
+        fail(400, "send kind or area_m2")
+    }
+    if body.has("area_m2") {
+        check_area(body.area_m2!)
+    }
+    if body.has("kind") {
+        plot.kind = body.kind!
+    }
+    if body.has("area_m2") {
+        plot.area_m2 = body.area_m2!
+    }
+    return plot_out(plot)
+}
+
+route POST "/plots/{id}/assign" (me: User = auth, plot: Plot = find_plot, manager: User = plot_manager, body: AssignBody) -> PlotOut {
+    let target = User.get(body.user_id) ?? fail(404, "no such user")
+    if not target.active { fail(409, "this user is deactivated") }
+    if target.id in plot.holders { fail(409, "this user already holds this plot") }
+    if len(plot.holders) >= 2 { fail(409, "this plot already has two holders") }
+    plot.holders.append(target.id)
+    record_event(plot, "assigned", target.id, me.id)
+    for a in [x for x in Application if x.site_id == plot.site_id and x.user_id == target.id] {
+        if a.status == "waiting" or a.status == "offered" {
+            a.status = "withdrawn"
+        }
+    }
+    return plot_out(plot)
+}
+
+route POST "/plots/{id}/release" (me: User = auth, plot: Plot = find_plot, rights: User = release_rights, body: ReleaseBody) -> PlotOut {
+    if not manages(me, plot.site_id) and body.user_id != me.id {
+        fail(403, "a holder may only release themselves")
+    }
+    if not (body.user_id in plot.holders) { fail(409, "this user does not hold this plot") }
+    plot.holders.remove(body.user_id)
+    record_event(plot, "released", body.user_id, me.id)
+    return plot_out(plot)
+}
+
+route GET "/users/{id}/plots" (me: User = auth, owner: User = find_user) -> [PlotOut] {
+    if me.id != owner.id and me.role != "admin" and me.role != "auditor" and not coordinates_holder(me, owner.id) {
+        fail(403, "you may only see your own plots, or the plots of holders in your sites")
+    }
+    return [plot_out(p) for p in Plot if owner.id in p.holders]
+}

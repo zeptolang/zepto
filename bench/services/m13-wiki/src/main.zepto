@@ -1,0 +1,464 @@
+# Team wiki: pages with versions, links between pages, and an HTML view.
+
+table Page {
+    name: str unique
+    title: str
+    text: str
+    author: str
+    tags: [str]
+    version: int
+    updated: str
+    locked: bool = false
+}
+
+table Revision {
+    page_name: str
+    version: int
+    title: str
+    text: str
+    author: str
+    tags: [str]
+    updated: str
+}
+
+struct PageIn {
+    title: str(1..100)
+    text: str(..50000)
+    author: str(1..50)
+    tags: [str] = []
+    version: int? = none
+}
+
+struct RestoreIn { version: int, author: str(1..50) }
+
+struct LockIn { locked: bool }
+
+struct PageOut {
+    name: str
+    title: str
+    text: str
+    author: str
+    tags: [str]
+    version: int
+    updated: str
+    locked: bool
+}
+
+struct PageSummary {
+    name: str
+    title: str
+    author: str
+    tags: [str]
+    version: int
+    updated: str
+    locked: bool
+}
+
+struct PageList { total: int, pages: [PageSummary] }
+
+struct VersionSummary { version: int, title: str, author: str, updated: str }
+
+struct RevisionOut {
+    version: int
+    title: str
+    text: str
+    author: str
+    tags: [str]
+    updated: str
+}
+
+struct PageRef { name: str, title: str }
+
+struct Wanted { name: str, pages: int }
+
+struct TagCount { tag: str, pages: int }
+
+# ---------- helpers ----------
+
+fn now_iso() -> str {
+    return iso_time(now())
+}
+
+fn valid_slug(s: str, most: int) -> bool {
+    if len(s) < 1 or len(s) > most { return false }
+    for c in s {
+        if c not in "abcdefghijklmnopqrstuvwxyz0123456789-" { return false }
+    }
+    return true
+}
+
+fn valid_name(s: str) -> bool {
+    return valid_slug(s, 60)
+}
+
+fn check_name(name: str) {
+    if not valid_name(name) {
+        fail(400, "page names are 1-60 lower-case letters, digits and hyphens")
+    }
+}
+
+fn clean_tags(tags: [str]) -> [str] {
+    if len(tags) > 10 { fail(400, "at most 10 tags") }
+    let out: [str] = []
+    for t in tags {
+        if not valid_slug(t, 30) { fail(400, f"bad tag: {t}") }
+        if t not in out { out.append(t) }
+    }
+    out.sort()
+    return out
+}
+
+fn is_editor(req: Request) -> bool {
+    let want = env("EDITOR_KEY")
+    if want == none { return false }
+    return req.header("X-Editor-Key") == want
+}
+
+# Used as a route parameter default: editor-only endpoints answer 403 first.
+fn gate(req: Request) -> bool {
+    if not is_editor(req) { fail(403, "editor key required") }
+    return true
+}
+
+fn page_out(p: Page) -> PageOut {
+    return PageOut(name=p.name, title=p.title, text=p.text, author=p.author, tags=p.tags.copy(), version=p.version, updated=p.updated, locked=p.locked)
+}
+
+fn page_summary(p: Page) -> PageSummary {
+    return PageSummary(name=p.name, title=p.title, author=p.author, tags=p.tags.copy(), version=p.version, updated=p.updated, locked=p.locked)
+}
+
+fn json_reply(value: PageOut, status: int) -> Response {
+    return Response(to_json(value), status=status, type="application/json")
+}
+
+fn snapshot(p: Page) {
+    Revision.add(page_name=p.name, version=p.version, title=p.title, text=p.text, author=p.author, tags=p.tags.copy(), updated=p.updated)
+}
+
+# Finds every [[target]] or [[target|label]] in a text; only valid names are returned.
+fn link_targets(text: str) -> [str] {
+    let out: [str] = []
+    let rest = text
+    while true {
+        let start = rest.find("[[")
+        if start < 0 { break }
+        let after = rest[start + 2:]
+        let end = after.find("]]")
+        if end < 0 { break }
+        let inner = after[:end]
+        let target = inner.split("|")[0]
+        if valid_name(target) { out.append(target) }
+        rest = after[end + 2:]
+    }
+    return out
+}
+
+# ---------- HTML rendering ----------
+
+fn safe_url(u: str) -> bool {
+    let scheme = ""
+    for c in u {
+        if c == ":" { return scheme.lower() in ["http", "https", "mailto"] }
+        if c == "/" or c == "?" or c == "#" { return true }
+        scheme += c
+    }
+    return true
+}
+
+fn wiki_link(rest: str, parts: [Html]) -> str {
+    let end = rest.find("]]")
+    if end < 0 {
+        parts.append(html"[[")
+        return rest[2:]
+    }
+    let inner = rest[2:end]
+    let bits = inner.split("|")
+    let target = bits[0]
+    let label = target
+    if len(bits) > 1 { label = bits[1] }
+    let after = rest[end + 2:]
+    if valid_name(target) {
+        parts.append(html"<a href=\"/wiki/{target}\">{label}</a>")
+    } else {
+        parts.append(html"{label}")
+    }
+    return after
+}
+
+fn bold(rest: str, parts: [Html]) -> str {
+    let inner = rest[2:]
+    let end = inner.find("**")
+    if end < 0 {
+        parts.append(html"**")
+        return inner
+    }
+    let piece = inner[:end]
+    parts.append(html"<b>{piece}</b>")
+    return inner[end + 2:]
+}
+
+fn md_link(rest: str, parts: [Html]) -> str {
+    let close = rest.find("](")
+    if close < 0 {
+        parts.append(html"[")
+        return rest[1:]
+    }
+    let after = rest[close + 2:]
+    let endp = after.find(")")
+    if endp < 0 {
+        parts.append(html"[")
+        return rest[1:]
+    }
+    let text = rest[1:close]
+    let url = after[:endp]
+    if safe_url(url) {
+        parts.append(html"<a href=\"{url}\">{text}</a>")
+    } else {
+        parts.append(html"{text}")
+    }
+    return after[endp + 1:]
+}
+
+fn inline(s: str) -> Html {
+    let parts: [Html] = []
+    let rest = s
+    while rest != "" {
+        let i = rest.find("[")
+        let j = rest.find("**")
+        if i < 0 and j < 0 {
+            parts.append(html"{rest}")
+            break
+        }
+        let cut = i
+        if cut < 0 or (j >= 0 and j < cut) { cut = j }
+        if cut > 0 {
+            let piece = rest[:cut]
+            parts.append(html"{piece}")
+        }
+        rest = rest[cut:]
+        if rest.startswith("[[") {
+            rest = wiki_link(rest, parts)
+        } elif rest.startswith("**") {
+            rest = bold(rest, parts)
+        } else {
+            rest = md_link(rest, parts)
+        }
+    }
+    return html"{parts}"
+}
+
+fn flush(para: [Html], out: [Html]) {
+    if len(para) > 0 {
+        out.append(html"<p>{para}</p>")
+        para.clear()
+    }
+}
+
+fn render_text(text: str) -> Html {
+    let out: [Html] = []
+    let para: [Html] = []
+    for line in text.replace("\r", "").split("\n") {
+        if line.strip() == "" {
+            flush(para, out)
+        } elif line.startswith("# ") {
+            flush(para, out)
+            let title = line[2:]
+            out.append(html"<h2>{title}</h2>")
+        } else {
+            if len(para) > 0 { para.append(html"<br>") }
+            para.append(inline(line))
+        }
+    }
+    flush(para, out)
+    return html"{out}"
+}
+
+fn page_frame(title: str, body: Html) -> Html {
+    return html"<!doctype html><html><head><meta charset=\"utf-8\"><title>{title}</title></head><body>{body}<p><a href=\"/wiki\">All pages</a></p></body></html>"
+}
+
+fn page_html(p: Page) -> Html {
+    let tags: [Html] = []
+    for t in p.tags {
+        tags.append(html"<span class=\"tag\">{t}</span> ")
+    }
+    let body = render_text(p.text)
+    return page_frame(p.title, html"<h1>{p.title}</h1><p>by {p.author} | tags: {tags}</p>{body}")
+}
+
+fn html_reply(h: Html, status: int) -> Response {
+    return Response(str(h), status=status, type="text/html; charset=utf-8")
+}
+
+# ---------- pages ----------
+
+route PUT "/api/pages/{name}" (req: Request, name: str, body: PageIn) -> Response {
+    check_name(name)
+    let tags = clean_tags(body.tags)
+    let page = Page.find(name=name)
+    if page == none {
+        let created = Page.add(name=name, title=body.title, text=body.text, author=body.author, tags=tags, version=1, updated=now_iso(), locked=false)
+        snapshot(created)
+        return json_reply(page_out(created), 201)
+    }
+    if page.locked and not is_editor(req) { fail(403, "this page is locked") }
+    if body.version != page.version { fail(409, "the page was changed; reload it and try again") }
+    page.title = body.title
+    page.text = body.text
+    page.author = body.author
+    page.tags = tags
+    page.version = page.version + 1
+    page.updated = now_iso()
+    snapshot(page)
+    return json_reply(page_out(page), 200)
+}
+
+route GET "/api/pages/{name}" (name: str) -> PageOut {
+    let p = Page.find(name=name) ?? fail(404, "no such page")
+    return page_out(p)
+}
+
+route GET "/api/pages" (tag: str = "", q: str = "", sort: str("name" | "title" | "-version") = "name", limit: int(1..100) = 20, offset: int(0..) = 0) -> PageList {
+    let ql = q.lower()
+    let found: [Page] = []
+    for p in Page {
+        if tag != "" and tag not in p.tags { continue }
+        if ql != "" and ql not in p.title.lower() and ql not in p.text.lower() { continue }
+        found.append(p)
+    }
+    if sort == "title" {
+        found.sort(key=p => (p.title, p.name))
+    } elif sort == "-version" {
+        found.sort(key=p => (-p.version, p.name))
+    } else {
+        found.sort(key=p => p.name)
+    }
+    let part = found[offset:offset + limit]
+    let items = [page_summary(p) for p in part]
+    return PageList(total=len(found), pages=items)
+}
+
+route DELETE "/api/pages/{name}" (ok: bool = gate, name: str) {
+    let p = Page.find(name=name) ?? fail(404, "no such page")
+    for r in Revision.all(page_name=name) {
+        r.delete()
+    }
+    p.delete()
+}
+
+route GET "/api/tags" () -> [TagCount] {
+    let counts: {str: int} = {}
+    for p in Page {
+        for t in p.tags {
+            counts[t] = counts.get(t, 0) + 1
+        }
+    }
+    let out: [TagCount] = []
+    for t, n in counts.items() {
+        out.append(TagCount(tag=t, pages=n))
+    }
+    out.sort(key=c => (-c.pages, c.tag))
+    return out
+}
+
+route PUT "/api/pages/{name}/lock" (ok: bool = gate, name: str, body: LockIn) -> PageOut {
+    let p = Page.find(name=name) ?? fail(404, "no such page")
+    p.locked = body.locked
+    return page_out(p)
+}
+
+# ---------- versions ----------
+
+route GET "/api/pages/{name}/versions" (name: str) -> [VersionSummary] {
+    if Page.find(name=name) == none { fail(404, "no such page") }
+    let revs = Revision.all(page_name=name)
+    revs.sort(key=r => -r.version)
+    return [VersionSummary(version=r.version, title=r.title, author=r.author, updated=r.updated) for r in revs]
+}
+
+route GET "/api/pages/{name}/versions/{version}" (name: str, version: int) -> RevisionOut {
+    let r = Revision.find(page_name=name, version=version) ?? fail(404, "no such version")
+    return RevisionOut(version=r.version, title=r.title, text=r.text, author=r.author, tags=r.tags.copy(), updated=r.updated)
+}
+
+route POST "/api/pages/{name}/restore" (req: Request, name: str, body: RestoreIn) -> PageOut {
+    let page = Page.find(name=name) ?? fail(404, "no such page")
+    if page.locked and not is_editor(req) { fail(403, "this page is locked") }
+    let old = Revision.find(page_name=name, version=body.version) ?? fail(404, "no such version")
+    page.title = old.title
+    page.text = old.text
+    page.tags = old.tags.copy()
+    page.author = body.author
+    page.version = page.version + 1
+    page.updated = now_iso()
+    snapshot(page)
+    return page_out(page)
+}
+
+# ---------- links ----------
+
+route GET "/api/pages/{name}/backlinks" (name: str) -> [PageRef] {
+    let out: [PageRef] = []
+    for p in Page {
+        if name in link_targets(p.text) {
+            out.append(PageRef(name=p.name, title=p.title))
+        }
+    }
+    out.sort(key=r => r.name)
+    return out
+}
+
+route GET "/api/wanted" () -> [Wanted] {
+    let counts: {str: int} = {}
+    for p in Page {
+        let seen: [str] = []
+        for t in link_targets(p.text) {
+            if t not in seen {
+                seen.append(t)
+                counts[t] = counts.get(t, 0) + 1
+            }
+        }
+    }
+    let out: [Wanted] = []
+    for t, n in counts.items() {
+        if Page.find(name=t) == none {
+            out.append(Wanted(name=t, pages=n))
+        }
+    }
+    out.sort(key=w => (-w.pages, w.name))
+    return out
+}
+
+# ---------- HTML pages ----------
+
+route GET "/wiki/{name}" (name: str) -> Response {
+    let p = Page.find(name=name)
+    if p == none {
+        let msg = html"<p>There is no page called {name}.</p>"
+        return html_reply(page_frame("Not found", msg), 404)
+    }
+    return html_reply(page_html(p), 200)
+}
+
+route GET "/wiki" (q: str = "") -> Response {
+    let ql = q.lower()
+    let rows: [Html] = []
+    for p in Page {
+        if ql == "" or ql in p.title.lower() or ql in p.text.lower() {
+            rows.append(html"<li><a href=\"/wiki/{p.name}\">{p.title}</a></li>")
+        }
+    }
+    let body = html"<form action=\"/wiki\"><input name=\"q\" value=\"{q}\"><button>Search</button></form><ul>{rows}</ul>"
+    return html_reply(page_frame("Wiki", body), 200)
+}
+
+# ---------- health and start ----------
+
+route GET "/health" () -> {str: str} {
+    return {"status": "ok"}
+}
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1])
+}

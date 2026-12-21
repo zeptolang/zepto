@@ -1,0 +1,95 @@
+# Step 15: moving parts between workshops. While a transfer is sent, its parts are in neither stock.
+
+struct NewTransfer { to_workshop_id: int, item_id: int, quantity: int(1..100000), date: str }
+struct TransferOut { id: int, from_workshop_id: int, to_workshop_id: int, item_id: int, quantity: int, date: str, status: str, received_on: str? }
+
+fn transfer_out(t: Transfer) -> TransferOut {
+    return TransferOut(id=t.id, from_workshop_id=t.from_workshop_id, to_workshop_id=t.to_workshop_id, item_id=t.item_id, quantity=t.quantity, date=t.date, status=t.status, received_on=t.received_on)
+}
+
+fn find_transfer(me: User, id: int) -> Transfer {
+    let tr = Transfer.get(id) ?? fail(404, "no such transfer")
+    if tr.organisation_id != me.organisation_id { fail(404, "no such transfer") }
+    return tr
+}
+
+# The stock rights of the sending workshop (managers, or deputies with stock) may take a transfer back.
+fn transfer_sender(me: User, tr: Transfer) -> User {
+    return check_right(me, tr.from_workshop_id, "stock")
+}
+
+# The stock rights of the receiving workshop (managers, or deputies with stock) may confirm the arrival.
+fn transfer_receiver(me: User, tr: Transfer) -> User {
+    return check_right(me, tr.to_workshop_id, "stock")
+}
+
+# Members of either of the two workshops may see a transfer.
+fn transfer_member(me: User, tr: Transfer) -> User {
+    if is_member(me, tr.from_workshop_id) or is_member(me, tr.to_workshop_id) { return me }
+    return check_member(me, tr.to_workshop_id)
+}
+
+# Changes the stock of an item in a workshop for a transfer, and records the movement with the transfer id.
+# Returns the quantity after the change.
+fn transfer_stock(workshop_id: int, item_id: int, change: int, reason: str, date: str, transfer_id: int) -> int {
+    check_open(workshop_id, date)
+    let st = Stock.find(workshop_id=workshop_id, item_id=item_id)
+    let before = 0
+    if st != none {
+        before = st.quantity
+        st.quantity = before + change
+    } else {
+        Stock.add(workshop_id=workshop_id, item_id=item_id, quantity=change)
+    }
+    let after = before + change
+    Movement.add(workshop_id=workshop_id, item_id=item_id, date=date, change=change, reason=reason, job_id=none, quantity_after=after, transfer_id=transfer_id)
+    return after
+}
+
+route POST "/workshops/{id}/transfers" (me: User = auth, ws: Workshop = find_workshop, boss: User = ws_stock, body: NewTransfer) -> 201 TransferOut {
+    if not valid_day(body.date) { fail(400, "the date is not a valid day") }
+    let dest = find_workshop(me, body.to_workshop_id)
+    if dest.id == ws.id { fail(409, "the parts can not be sent to the same workshop") }
+    let item = find_item(me, body.item_id)
+    if item.archived { fail(409, "this item is in the archive") }
+    if item.kind != "part" { fail(409, "only a part can be sent") }
+    check_open(ws.id, body.date)
+    let st = Stock.find(workshop_id=ws.id, item_id=item.id) ?? fail(409, "not enough of the part in stock")
+    if st.quantity < body.quantity { fail(409, "not enough of the part in stock") }
+    let tr = Transfer.add(organisation_id=ws.organisation_id, from_workshop_id=ws.id, to_workshop_id=dest.id, item_id=item.id, quantity=body.quantity, date=body.date, status="sent")
+    transfer_stock(ws.id, item.id, -body.quantity, "transfer_out", body.date, tr.id)
+    return transfer_out(tr)
+}
+
+route POST "/transfers/{id}/receive" (me: User = auth, tr: Transfer = find_transfer, boss: User = transfer_receiver, body: DateBody) -> TransferOut {
+    if not valid_day(body.date) { fail(400, "the date is not a valid day") }
+    if tr.status != "sent" { fail(409, "only a sent transfer can be received") }
+    if body.date < tr.date { fail(409, "the date is before the date of the transfer") }
+    transfer_stock(tr.to_workshop_id, tr.item_id, tr.quantity, "transfer_in", body.date, tr.id)
+    tr.status = "received"
+    tr.received_on = body.date
+    return transfer_out(tr)
+}
+
+route POST "/transfers/{id}/cancel" (me: User = auth, tr: Transfer = find_transfer, boss: User = transfer_sender) -> TransferOut {
+    if tr.status != "sent" { fail(409, "only a sent transfer can be cancelled") }
+    transfer_stock(tr.from_workshop_id, tr.item_id, tr.quantity, "transfer_back", tr.date, tr.id)
+    tr.status = "cancelled"
+    return transfer_out(tr)
+}
+
+route GET "/transfers/{id}" (me: User = auth, tr: Transfer = find_transfer, ok: User = transfer_member) -> TransferOut {
+    return transfer_out(tr)
+}
+
+route GET "/workshops/{id}/transfers" (me: User = auth, ws: Workshop = find_workshop, ok: User = ws_member) -> [TransferOut] {
+    let rows: [Transfer] = []
+    for t in Transfer.all(from_workshop_id=ws.id) {
+        rows.append(t)
+    }
+    for t in Transfer.all(to_workshop_id=ws.id) {
+        rows.append(t)
+    }
+    rows.sort(key=t => t.id)
+    return [transfer_out(t) for t in rows]
+}

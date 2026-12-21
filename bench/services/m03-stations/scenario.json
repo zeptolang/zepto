@@ -1,0 +1,126 @@
+{
+  "name": "m03-stations",
+  "category": "read-heavy-timeseries-table",
+  "source": "zepto-bench/results/20261220-005315-web-exam/code/x3-stations/zepto/s0/a1",
+  "src": "src",
+  "health": "/health",
+  "env": {
+    "ADMIN_KEY": "bench-admin-key"
+  },
+  "expected_status_classes": [
+    "2xx"
+  ],
+  "ignore_json_fields": [
+    "key"
+  ],
+  "setup": [
+    {
+      "method": "POST",
+      "path": "/stations",
+      "headers": {
+        "X-Key": "bench-admin-key"
+      },
+      "json": {
+        "name": "Station-Alpha",
+        "unit": "C"
+      },
+      "expect_status": [
+        201
+      ],
+      "save_json": {
+        "st1_id": "id",
+        "st1_key": "key"
+      }
+    },
+    {
+      "method": "PUT",
+      "path": "/stations/${st1_id}/limits",
+      "headers": {
+        "X-Key": "bench-admin-key"
+      },
+      "json": {
+        "low": 0.0,
+        "high": 55.0
+      },
+      "expect_status": [
+        200
+      ]
+    },
+    {
+      "repeat": "rows",
+      "correctness_repeat": 2,
+      "batch_size": 500,
+      "parallel": false,
+      "method": "POST",
+      "path": "/stations/${st1_id}/measurements",
+      "headers": {
+        "X-Key": "${st1_key}"
+      },
+      "json_batch": {
+        "key": "measurements",
+        "count": 500,
+        "template": {
+          "time": "${g_time}",
+          "value": "${g_val}"
+        }
+      },
+      "expect_status": [
+        200
+      ]
+    }
+  ],
+  "requests": [
+    {
+      "weight": 35,
+      "method": "GET",
+      "path": "/stations/${st1_id}/measurements?from=1700000000&to=1700600000&limit=100",
+      "headers": {
+        "X-Key": "${st1_key}"
+      }
+    },
+    {
+      "weight": 25,
+      "method": "GET",
+      "path": "/stations/${st1_id}/summary?from=1700000000&to=1700360000&step=3600",
+      "headers": {
+        "X-Key": "${st1_key}"
+      }
+    },
+    {
+      "weight": 20,
+      "method": "GET",
+      "path": "/stations",
+      "headers": {
+        "X-Key": "bench-admin-key"
+      }
+    },
+    {
+      "weight": 10,
+      "method": "GET",
+      "path": "/stations/${st1_id}/alarms",
+      "headers": {
+        "X-Key": "${st1_key}"
+      }
+    },
+    {
+      "weight": 10,
+      "method": "POST",
+      "path": "/stations/${st1_id}/measurements",
+      "headers": {
+        "X-Key": "${st1_key}"
+      },
+      "json": {
+        "measurements": [
+          {
+            "time": 1700999900,
+            "value": 21.5
+          },
+          {
+            "time": 1700999960,
+            "value": 22.0
+          }
+        ]
+      }
+    }
+  ]
+}

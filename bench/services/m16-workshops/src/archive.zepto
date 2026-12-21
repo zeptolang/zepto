@@ -1,0 +1,126 @@
+# Step 18: the archive. Customers, vehicles and items that are not needed any more are put into the archive, and can
+# come back from there. Nothing is deleted: an object in the archive keeps its id and everything that refers to it.
+
+# Admins and managers of a workshop may archive and restore customers and vehicles.
+fn archive_manager(me: User) -> User {
+    if me.role == "admin" { return me }
+    if Member.find(user_id=me.id, role="manager") == none {
+        fail(403, "only admins and managers of a workshop may do this")
+    }
+    return me
+}
+
+# True if the vehicle has a job that is open or finished.
+fn vehicle_busy(vehicle_id: int) -> bool {
+    for j in Job.all(vehicle_id=vehicle_id) {
+        if j.status == "open" or j.status == "finished" { return true }
+    }
+    return false
+}
+
+# True if a vehicle that is not in the archive has this plate in the organisation.
+fn plate_in_use(org: int, plate: str) -> bool {
+    return Vehicle.find(organisation_id=org, plate=plate, archived=false) != none
+}
+
+# True if an item that is not in the archive has this code in the organisation.
+fn code_in_use(org: int, code: str) -> bool {
+    return Item.find(organisation_id=org, code=code, archived=false) != none
+}
+
+route DELETE "/customers/{id}" (me: User = auth, boss: User = archive_manager, cust: Customer = find_customer) -> CustomerOut {
+    if cust.archived { fail(409, "this customer is in the archive already") }
+    let bal = balances_of(cust.id)
+    if bal["EUR"] != 0 or bal["CHF"] != 0 { fail(409, "the customer has a balance that is not zero") }
+    for v in Vehicle.all(customer_id=cust.id) {
+        if vehicle_busy(v.id) { fail(409, "a vehicle of the customer has an open or finished job") }
+    }
+    let before = audit_snapshot()
+    cust.archived = true
+    for v in Vehicle.all(customer_id=cust.id) {
+        if not v.archived {
+            v.archived = true
+            v.archived_with_customer = true
+        }
+    }
+    let out = customer_out(cust)
+    audit_end(before, me.id, "customer", cust.id)
+    return out
+}
+
+route POST "/customers/{id}/restore" (me: User = auth, boss: User = archive_manager, cust: Customer = find_customer) -> CustomerOut {
+    if not cust.archived { fail(409, "this customer is not in the archive") }
+    let back: [Vehicle] = []
+    let plates: {str} = set()
+    for v in Vehicle.all(customer_id=cust.id) {
+        if v.archived_with_customer {
+            if plate_in_use(me.organisation_id, v.plate) or v.plate in plates {
+                fail(409, f"the plate {v.plate} is used by another vehicle")
+            }
+            plates.add(v.plate)
+            back.append(v)
+        }
+    }
+    let before = audit_snapshot()
+    for v in back {
+        v.archived = false
+        v.archived_with_customer = false
+    }
+    cust.archived = false
+    let out = customer_out(cust)
+    audit_end(before, me.id, "customer", cust.id)
+    return out
+}
+
+route DELETE "/vehicles/{id}" (me: User = auth, boss: User = archive_manager, v: Vehicle = find_vehicle) -> VehicleOut {
+    if v.archived { fail(409, "this vehicle is in the archive already") }
+    if vehicle_busy(v.id) { fail(409, "the vehicle has an open or finished job") }
+    let before = audit_snapshot()
+    v.archived = true
+    let out = vehicle_out(v)
+    audit_end(before, me.id, "vehicle", v.id)
+    return out
+}
+
+route POST "/vehicles/{id}/restore" (me: User = auth, boss: User = archive_manager, v: Vehicle = find_vehicle) -> VehicleOut {
+    if not v.archived { fail(409, "this vehicle is not in the archive") }
+    let owner = find_customer(me, v.customer_id)
+    if owner.archived { fail(409, "the customer of this vehicle is in the archive") }
+    if plate_in_use(me.organisation_id, v.plate) { fail(409, "the plate is used by another vehicle") }
+    let before = audit_snapshot()
+    v.archived = false
+    v.archived_with_customer = false
+    let out = vehicle_out(v)
+    audit_end(before, me.id, "vehicle", v.id)
+    return out
+}
+
+route DELETE "/items/{id}" (me: User = auth, boss: User = need_admin, item: Item = find_item) -> ItemOut {
+    if item.archived { fail(409, "this item is in the archive already") }
+    for st in Stock.all(item_id=item.id) {
+        if st.quantity != 0 { fail(409, "a workshop has this item in stock") }
+    }
+    for t in Transfer.all(item_id=item.id) {
+        if t.status == "sent" { fail(409, "this item is in a transfer that is sent") }
+    }
+    let before = audit_snapshot()
+    item.archived = true
+    let out = item_out(item)
+    audit_end(before, me.id, "item", item.id)
+    return out
+}
+
+route POST "/items/{id}/restore" (me: User = auth, boss: User = need_admin, item: Item = find_item) -> ItemOut {
+    if not item.archived { fail(409, "this item is not in the archive") }
+    if code_in_use(me.organisation_id, item.code) { fail(409, "this code is used by another item") }
+    let before = audit_snapshot()
+    item.archived = false
+    let out = item_out(item)
+    audit_end(before, me.id, "item", item.id)
+    return out
+}
+
+# Existing data: nothing to change. An item in the archive may keep the code of an item that is not in the archive,
+# so the code is no longer unique in the table; the routes check the codes of the items that are not in the archive.
+migrate "codes of archived items" {
+}

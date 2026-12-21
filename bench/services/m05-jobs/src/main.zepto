@@ -1,0 +1,367 @@
+# Job queue service: producers enqueue jobs, workers claim and report them.
+# Everything lives in tables under DATADIR, so it survives a restart.
+# Routes run one at a time, so the checks and changes inside a route are safe.
+
+table ApiKey {
+    name: str
+    role: str
+    queues: [str]
+    key_hash: str unique
+}
+
+table Job {
+    queue: str
+    payload: {str: Json}
+    priority: int
+    max_attempts: int
+    uniq: str?
+    state: str
+    attempts: int
+    result: Json?
+    error: str?
+    lease: str?
+    lease_until: int
+    run_after: int
+}
+
+struct Caller {
+    role: str
+    queues: [str]
+}
+
+struct NewKey {
+    name: str(1..50)
+    role: str("producer" | "worker")
+    queues: [str(1..40, "[a-z0-9-]+")](1..20)
+}
+
+struct KeyOut {
+    id: int
+    name: str
+    role: str
+    queues: [str]
+    key: str
+}
+
+struct KeyView {
+    id: int
+    name: str
+    role: str
+    queues: [str]
+}
+
+struct NewJob {
+    queue: str
+    payload: {str: Json}
+    priority: int(0..9) = 5
+    delay: int(0..3600) = 0
+    max_attempts: int(1..10) = 3
+    unique: str(1..100)?
+}
+
+struct JobOut {
+    id: int
+    queue: str
+    payload: {str: Json}
+    priority: int
+    max_attempts: int
+    unique: str?
+    state: str
+    attempts: int
+    result: Json?
+    error: str?
+}
+
+struct ClaimOut {
+    id: int
+    queue: str
+    payload: {str: Json}
+    priority: int
+    max_attempts: int
+    unique: str?
+    state: str
+    attempts: int
+    result: Json?
+    error: str?
+    lease: str
+}
+
+struct ClaimIn {
+    queue: str
+    seconds: int(1..3600) = 60
+}
+
+struct ExtendIn {
+    lease: str
+    seconds: int(1..3600) = 60
+}
+
+struct DoneIn {
+    lease: str
+    result: Json?
+}
+
+struct FailIn {
+    lease: str
+    error: str(1..500)
+    retry_in: int(0..3600) = 0
+}
+
+struct StatView {
+    queue: str
+    waiting: int
+    running: int
+    done: int
+    failed: int
+    cancelled: int
+}
+
+# ---------- keys and roles ----------
+
+fn who(req: Request) -> Caller {
+    let token = req.bearer()
+    if token == "" { fail(401, "missing key") }
+    let admin_key = env("ADMIN_KEY")
+    if admin_key != none and token == admin_key! {
+        return Caller(role="admin", queues=[])
+    }
+    let found = ApiKey.find(key_hash=sha256(token))
+    if found == none { fail(401, "unknown key") }
+    let row = found!
+    return Caller(role=row.role, queues=row.queues.copy())
+}
+
+fn admin_only(req: Request) -> Caller {
+    let c = who(req)
+    if c.role != "admin" { fail(403, "only the administrator may do this") }
+    return c
+}
+
+fn producer_only(req: Request) -> Caller {
+    let c = who(req)
+    if c.role != "producer" { fail(403, "only producers may do this") }
+    return c
+}
+
+fn worker_only(req: Request) -> Caller {
+    let c = who(req)
+    if c.role != "worker" { fail(403, "only workers may do this") }
+    return c
+}
+
+fn any_role(req: Request) -> Caller {
+    let c = who(req)
+    if c.role != "producer" and c.role != "worker" {
+        fail(403, "only producers and workers may do this")
+    }
+    return c
+}
+
+fn check_queue(me: Caller, queue: str) {
+    if queue not in me.queues {
+        fail(403, f"this key may not use the queue {queue}")
+    }
+}
+
+fn key_view(k: ApiKey) -> KeyView {
+    return KeyView(id=k.id, name=k.name, role=k.role, queues=k.queues)
+}
+
+# ---------- jobs ----------
+
+# Lazily applies lease timeouts: an attempt whose lease ran out has failed with "timeout".
+fn expire() {
+    let now = now_ms()
+    for j in Job.all(state="running") {
+        let deadline = j.lease_until
+        if deadline <= now {
+            j.error = "timeout"
+            j.lease = none
+            j.lease_until = 0
+            if j.attempts >= j.max_attempts {
+                j.state = "failed"
+            } else {
+                j.state = "waiting"
+                j.run_after = now
+            }
+        }
+    }
+}
+
+fn job_view(j: Job) -> JobOut {
+    return JobOut(id=j.id, queue=j.queue, payload=j.payload, priority=j.priority, max_attempts=j.max_attempts, unique=j.uniq, state=j.state, attempts=j.attempts, result=j.result, error=j.error)
+}
+
+fn claim_view(j: Job, lease: str) -> ClaimOut {
+    return ClaimOut(id=j.id, queue=j.queue, payload=j.payload, priority=j.priority, max_attempts=j.max_attempts, unique=j.uniq, state=j.state, attempts=j.attempts, result=j.result, error=j.error, lease=lease)
+}
+
+# The job must exist and belong to one of the caller's queues; otherwise 404.
+fn own_job(me: Caller, id: int) -> Job {
+    let j = Job.get(id) ?? fail(404, "no such job")
+    if j.queue not in me.queues { fail(404, "no such job") }
+    return j
+}
+
+fn check_lease(j: Job, lease: str) {
+    let cur = j.lease
+    if j.state != "running" or cur == none or cur! != lease {
+        fail(409, "this lease does not belong to the current attempt")
+    }
+}
+
+fn find_active(queue: str, uniq: str) -> Job? {
+    for j in Job.all(queue=queue, uniq=uniq) {
+        if j.state == "waiting" or j.state == "running" {
+            return j
+        }
+    }
+    return none
+}
+
+fn count_state(queue: str, state: str) -> int {
+    return len(Job.all(queue=queue, state=state))
+}
+
+# ---------- routes ----------
+
+route GET "/health" () -> str {
+    return "ok"
+}
+
+route POST "/keys" (me: Caller = admin_only, body: NewKey) -> 201 KeyOut {
+    let key = random_token(40)
+    let k = ApiKey.add(name=body.name, role=body.role, queues=body.queues, key_hash=sha256(key))
+    return KeyOut(id=k.id, name=k.name, role=k.role, queues=k.queues, key=key)
+}
+
+route GET "/keys" (me: Caller = admin_only) -> [KeyView] {
+    return [key_view(k) for k in ApiKey]
+}
+
+route DELETE "/keys/{id}" (me: Caller = admin_only, id: int) {
+    let k = ApiKey.get(id) ?? fail(404, "no such key")
+    k.delete()
+}
+
+route POST "/jobs" (me: Caller = producer_only, body: NewJob) -> Response {
+    expire()
+    check_queue(me, body.queue)
+    let now = now_ms()
+    let uq = body.unique
+    if uq != none {
+        let same = find_active(body.queue, uq!)
+        if same != none {
+            return Response(to_json(job_view(same!)), status=200, type="application/json")
+        }
+    }
+    let j = Job.add(queue=body.queue, payload=body.payload, priority=body.priority, max_attempts=body.max_attempts, uniq=uq, state="waiting", attempts=0, result=none, error=none, lease=none, lease_until=0, run_after=now + body.delay * 1000)
+    return Response(to_json(job_view(j)), status=201, type="application/json")
+}
+
+route GET "/jobs/{id}" (me: Caller = any_role, id: int) -> JobOut {
+    expire()
+    return job_view(own_job(me, id))
+}
+
+route GET "/jobs" (me: Caller = any_role, queue: str = "", state: str = "", sort: str("id" | "-id" | "-priority") = "id", limit: int(1..100) = 50) -> [JobOut] {
+    expire()
+    if state != "" and state not in ["waiting", "running", "done", "failed", "cancelled"] {
+        fail(400, "unknown state")
+    }
+    let qs: [str] = sorted(set(me.queues))
+    if queue != "" {
+        check_queue(me, queue)
+        qs = [queue]
+    }
+    let found: [Job] = []
+    for q in qs {
+        if state == "" {
+            found.extend(Job.all(queue=q))
+        } else {
+            found.extend(Job.all(queue=q, state=state))
+        }
+    }
+    if sort == "-id" {
+        found.sort(key=j => -j.id)
+    } elif sort == "-priority" {
+        found.sort(key=j => (-j.priority, j.id))
+    } else {
+        found.sort(key=j => j.id)
+    }
+    return [job_view(j) for j in found[:limit]]
+}
+
+route POST "/jobs/{id}/cancel" (me: Caller = producer_only, id: int) -> JobOut {
+    expire()
+    let j = own_job(me, id)
+    if j.state != "waiting" { fail(409, "only waiting jobs can be cancelled") }
+    j.state = "cancelled"
+    return job_view(j)
+}
+
+route GET "/stats" (me: Caller = any_role) -> [StatView] {
+    expire()
+    let out: [StatView] = []
+    for q in sorted(set(me.queues)) {
+        out.append(StatView(queue=q, waiting=count_state(q, "waiting"), running=count_state(q, "running"), done=count_state(q, "done"), failed=count_state(q, "failed"), cancelled=count_state(q, "cancelled")))
+    }
+    return out
+}
+
+route POST "/claim" (me: Caller = worker_only, body: ClaimIn) -> Response {
+    expire()
+    check_queue(me, body.queue)
+    let now = now_ms()
+    let cands = [c for c in Job.all(queue=body.queue, state="waiting") if c.run_after <= now]
+    if len(cands) == 0 {
+        return Response("", status=204)
+    }
+    cands.sort(key=c => (-c.priority, c.id))
+    let j = cands[0]
+    let lease = random_token(32)
+    j.state = "running"
+    j.attempts += 1
+    j.lease = lease
+    j.lease_until = now + body.seconds * 1000
+    return Response(to_json(claim_view(j, lease)), status=200, type="application/json")
+}
+
+route POST "/jobs/{id}/extend" (me: Caller = worker_only, id: int, body: ExtendIn) -> JobOut {
+    expire()
+    let j = own_job(me, id)
+    check_lease(j, body.lease)
+    j.lease_until = now_ms() + body.seconds * 1000
+    return job_view(j)
+}
+
+route POST "/jobs/{id}/done" (me: Caller = worker_only, id: int, body: DoneIn) -> JobOut {
+    expire()
+    let j = own_job(me, id)
+    check_lease(j, body.lease)
+    j.state = "done"
+    j.result = body.result
+    j.lease = none
+    j.lease_until = 0
+    return job_view(j)
+}
+
+route POST "/jobs/{id}/fail" (me: Caller = worker_only, id: int, body: FailIn) -> JobOut {
+    expire()
+    let j = own_job(me, id)
+    check_lease(j, body.lease)
+    j.error = body.error
+    j.lease = none
+    j.lease_until = 0
+    if j.attempts >= j.max_attempts {
+        j.state = "failed"
+    } else {
+        j.state = "waiting"
+        j.run_after = now_ms() + body.retry_in * 1000
+    }
+    return job_view(j)
+}
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1], max_body=100000)
+}

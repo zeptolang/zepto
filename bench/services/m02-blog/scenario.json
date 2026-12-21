@@ -1,0 +1,97 @@
+{
+  "name": "m02-blog",
+  "category": "read-heavy-json-html-table",
+  "source": "zepto-bench/results/20261220-204942-web-zrefs/code/w4-blog/zepto/s0/a1",
+  "src": "src",
+  "health": "/health",
+  "env": {
+    "ADMIN_PASSWORD": "bench-admin-secret"
+  },
+  "expected_status_classes": [
+    "2xx"
+  ],
+  "ignore_json_fields": [
+    "created_at"
+  ],
+  "ignore_regex": [
+    "\"created_at\":\\s*\\d+"
+  ],
+  "setup": [
+    {
+      "repeat": "rows",
+      "correctness_repeat": 25,
+      "method": "POST",
+      "path": "/api/posts",
+      "json": {
+        "title": "Post ${i}",
+        "author": "author${mod20}",
+        "text": "Blog post ${i} content alpha${mod10} with detail."
+      },
+      "expect_status": [
+        201
+      ],
+      "save_first_id": "first_id",
+      "save_last_id": "last_id"
+    },
+    {
+      "repeat": 5,
+      "correctness_repeat": 3,
+      "parallel": false,
+      "method": "POST",
+      "path": "/api/posts/${first_id}/comments",
+      "json": {
+        "author": "reader${i}",
+        "text": "Comment ${i} on first post"
+      },
+      "expect_status": [
+        201
+      ]
+    }
+  ],
+  "requests": [
+    {
+      "weight": 35,
+      "method": "GET",
+      "path": "/api/posts/${id_sample}",
+      "id_range": [
+        "first_id",
+        "last_id"
+      ],
+      "samples": 64
+    },
+    {
+      "weight": 25,
+      "method": "GET",
+      "path": "/api/posts?author=author5&limit=20"
+    },
+    {
+      "weight": 20,
+      "method": "GET",
+      "path": "/posts/${id_sample}",
+      "id_range": [
+        "first_id",
+        "last_id"
+      ],
+      "samples": 32
+    },
+    {
+      "weight": 10,
+      "method": "POST",
+      "path": "/api/posts/${first_id}/comments",
+      "json": {
+        "author": "guest",
+        "text": "Comment {{SEQ000000}}"
+      }
+    },
+    {
+      "weight": 10,
+      "method": "POST",
+      "path": "/api/posts",
+      "json": {
+        "title": "Article {{SEQ000000}}",
+        "author": "writer",
+        "text": "Body {{SEQ000000}} ${pad_4k}"
+      }
+    }
+  ]
+}

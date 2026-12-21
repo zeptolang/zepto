@@ -1,0 +1,61 @@
+struct ReportOut {
+    site_id: int,
+    plots: int,
+    free_plots: int,
+    area_m2: float,
+    held_area_m2: float,
+    holders: int,
+    waiting: int,
+    by_kind: {str: int}
+}
+
+# The plots of a site, sorted by code, as in GET /sites/{id}/plots.
+fn site_plots(site: Site) -> [Plot] {
+    let found = [p for p in Plot if p.site_id == site.id]
+    found.sort(key=q => q.code)
+    return found
+}
+
+route GET "/sites/{id}/report" (me: User = auth, site: Site = find_site, viewer: User = site_viewer) -> ReportOut {
+    let plots = site_plots(site)
+    let by_kind = {"bed": 0, "greenhouse": 0, "orchard": 0}
+    let free_plots = 0
+    # The areas are summed in tenths of a square metre, so that the sums are exact.
+    let area = 0
+    let held_area = 0
+    let holder_ids: {int} = set()
+    for p in plots {
+        let tenths = tenths_of(p.area_m2)
+        area += tenths
+        if p.kind in by_kind {
+            by_kind[p.kind] += 1
+        }
+        if len(p.holders) == 0 {
+            free_plots += 1
+        } else {
+            held_area += tenths
+        }
+        for h in p.holders {
+            holder_ids.add(h)
+        }
+    }
+    let waiting = len([a for a in Application if a.site_id == site.id and a.status == "waiting"])
+    return ReportOut(site.id, len(plots), free_plots, float(area) / 10.0, float(held_area) / 10.0, len(holder_ids), waiting, by_kind)
+}
+
+route GET "/sites/{id}/plots.csv" (me: User = auth, site: Site = find_site, viewer: User = site_viewer) -> Response {
+    let out = "id,code,kind,area_m2,holders\n"
+    for p in site_plots(site) {
+        let names: [str] = []
+        for h in p.holders {
+            let u = User.get(h)
+            if u != none {
+                names.append(u.login)
+            }
+        }
+        let joined = ";".join(names)
+        let line = f"{p.id},{p.code},{p.kind},{p.area_m2:.1f},{joined}"
+        out += line + "\n"
+    }
+    return Response(out, type="text/csv")
+}

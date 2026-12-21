@@ -1,0 +1,117 @@
+{
+  "name": "m01-notes",
+  "category": "read-heavy-json-table",
+  "source": "zepto-bench/results/20261220-204942-web-zrefs/code/w1-notes/zepto/s0/a1",
+  "src": "src",
+  "health": "/health",
+  "expected_status_classes": [
+    "2xx"
+  ],
+  "ignore_json_fields": [
+    "token",
+    "created_at",
+    "updated_at"
+  ],
+  "setup": [
+    {
+      "method": "POST",
+      "path": "/register",
+      "json": {
+        "username": "alice",
+        "password": "Password123!"
+      },
+      "expect_status": [
+        201
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/login",
+      "json": {
+        "username": "alice",
+        "password": "Password123!"
+      },
+      "expect_status": [
+        200
+      ],
+      "save_json": {
+        "token": "token"
+      }
+    },
+    {
+      "repeat": "rows",
+      "correctness_repeat": 25,
+      "method": "POST",
+      "path": "/notes",
+      "headers": {
+        "Authorization": "Bearer ${token}"
+      },
+      "json": {
+        "title": "Note ${i}",
+        "text": "Body text for note ${i} keyword alpha${mod10}",
+        "tag": "t${mod10}"
+      },
+      "expect_status": [
+        201
+      ],
+      "save_first_id": "first_id",
+      "save_last_id": "last_id"
+    }
+  ],
+  "requests": [
+    {
+      "weight": 40,
+      "method": "GET",
+      "path": "/notes/${id_sample}",
+      "id_range": [
+        "first_id",
+        "last_id"
+      ],
+      "samples": 64,
+      "headers": {
+        "Authorization": "Bearer ${token}"
+      }
+    },
+    {
+      "weight": 30,
+      "method": "GET",
+      "path": "/notes?tag=t3&limit=20",
+      "headers": {
+        "Authorization": "Bearer ${token}"
+      }
+    },
+    {
+      "weight": 15,
+      "method": "GET",
+      "path": "/notes?q=alpha5&sort=title&limit=20",
+      "headers": {
+        "Authorization": "Bearer ${token}"
+      }
+    },
+    {
+      "weight": 10,
+      "method": "PUT",
+      "path": "/notes/${first_id}",
+      "headers": {
+        "Authorization": "Bearer ${token}"
+      },
+      "json": {
+        "title": "Upd {{SEQ000000}}",
+        "text": "Fresh text {{SEQ000000}}"
+      }
+    },
+    {
+      "weight": 5,
+      "method": "POST",
+      "path": "/notes",
+      "headers": {
+        "Authorization": "Bearer ${token}"
+      },
+      "json": {
+        "title": "New {{SEQ000000}}",
+        "text": "Created {{SEQ000000}}",
+        "tag": "load"
+      }
+    }
+  ]
+}

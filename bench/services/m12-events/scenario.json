@@ -1,0 +1,103 @@
+{
+  "name": "m12-events",
+  "category": "html-csv-events-table",
+  "source": "zepto-bench/results/20261220-005315-web-exam/code/x2-events/zepto/s1/a2",
+  "src": "src",
+  "health": "/health",
+  "expected_status_classes": [
+    "2xx"
+  ],
+  "ignore_json_fields": [
+    "id",
+    "host_key",
+    "guest_key"
+  ],
+  "setup": [
+    {
+      "method": "POST",
+      "path": "/events",
+      "json": {
+        "title": "Main Summit",
+        "description": "Annual conference",
+        "starts_at": "2026-09-15T09:00",
+        "seats": 1000,
+        "listed": true
+      },
+      "expect_status": [
+        201
+      ],
+      "save_json": {
+        "ev1_id": "id",
+        "ev1_host": "host_key"
+      }
+    },
+    {
+      "repeat": "rows",
+      "max_rows": 2000,
+      "correctness_repeat": 20,
+      "method": "POST",
+      "path": "/events/${ev1_id}/guests",
+      "json": {
+        "name": "Guest ${i}",
+        "email": "g${i}@bench.test",
+        "seats": 1,
+        "note": "note ${mod10}"
+      },
+      "expect_status": [
+        201
+      ]
+    },
+    {
+      "repeat": 200,
+      "correctness_repeat": 10,
+      "method": "POST",
+      "path": "/events",
+      "json": {
+        "title": "Conf${mod10} Session ${i}",
+        "description": "Track ${mod10}",
+        "starts_at": "2026-10-01T10:00",
+        "seats": 100,
+        "listed": true
+      },
+      "expect_status": [
+        201
+      ]
+    }
+  ],
+  "requests": [
+    {
+      "weight": 30,
+      "method": "GET",
+      "path": "/events/${ev1_id}"
+    },
+    {
+      "weight": 25,
+      "method": "GET",
+      "path": "/e/${ev1_id}"
+    },
+    {
+      "weight": 20,
+      "method": "GET",
+      "path": "/events?q=Conf3"
+    },
+    {
+      "weight": 15,
+      "method": "GET",
+      "path": "/events/${ev1_id}/guests.csv",
+      "headers": {
+        "Authorization": "Bearer ${ev1_host}"
+      }
+    },
+    {
+      "weight": 10,
+      "method": "POST",
+      "path": "/events/${ev1_id}/guests",
+      "json": {
+        "name": "New {{SEQ000000}}",
+        "email": "n{{SEQ000000}}@b.test",
+        "seats": 1,
+        "note": "live"
+      }
+    }
+  ]
+}

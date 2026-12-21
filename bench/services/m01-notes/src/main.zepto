@@ -1,0 +1,172 @@
+# Notes service: accounts, personal notes and sharing.
+
+table User { username: str unique, password: str }
+
+table Session {
+    token_hash: str unique
+    user_id: User.id cascade
+}
+
+table Note {
+    owner_id: User.id
+    title: str
+    text: str
+    tag: str
+    created_at: int
+    updated_at: int
+}
+
+table Share {
+    note_id: Note.id cascade
+    user_id: User.id cascade
+    unique(note_id, user_id)
+}
+
+struct Credentials { username: str(3..30, "[A-Za-z0-9_]+"), password: str(8..200) }
+struct LoginIn { username: str, password: str }
+struct Account { id: int, username: str }
+struct NewNote { title: str(1..200), text: str(..10000) = "", tag: str(..30) = "" }
+struct NoteEdit { title: str(1..200), text: str(..10000), tag: str(..30) }
+struct NoteOut { id: int, title: str, text: str, tag: str, owner: str, created_at: int, updated_at: int }
+struct NoteList { notes: [NoteOut] }
+struct ShareIn { username: str }
+struct ShareOut { username: str }
+struct ShareList { usernames: [str] }
+
+fn current_session(req: Request) -> Session {
+    return Session.find(token_hash=sha256(req.bearer())) ?? fail(401, "log in first")
+}
+
+fn auth(req: Request) -> User {
+    let s = current_session(req)
+    return User.get(s.user_id) ?? fail(401, "log in first")
+}
+
+fn name_of(user_id: int) -> str {
+    let u = User.get(user_id) ?? fail(500, "missing user")
+    return u.username
+}
+
+fn out(n: Note) -> NoteOut {
+    return NoteOut(n.id, n.title, n.text, n.tag, name_of(n.owner_id), n.created_at, n.updated_at)
+}
+
+fn visible_note(me: User, id: int) -> Note {
+    let n = Note.get(id) ?? fail(404, "no such note")
+    if n.owner_id == me.id {
+        return n
+    }
+    if Share.find(note_id=n.id, user_id=me.id) == none {
+        fail(404, "no such note")
+    }
+    return n
+}
+
+fn owned_note(me: User, id: int) -> Note {
+    let n = visible_note(me, id)
+    if n.owner_id != me.id {
+        fail(403, "only the owner may do that")
+    }
+    return n
+}
+
+fn matches(n: Note, needle: str, tag: str?) -> bool {
+    if n.tag != (tag ?? n.tag) {
+        return false
+    }
+    return needle in n.title.lower() or needle in n.text.lower()
+}
+
+route GET "/health" () -> str {
+    return "ok"
+}
+
+route POST "/register" (body: Credentials) -> 201 Account {
+    if User.find(username=body.username) != none {
+        fail(409, "this username is taken")
+    }
+    let u = User.add(username=body.username, password=hash_password(body.password))
+    return Account(u.id, u.username)
+}
+
+route POST "/login" (body: LoginIn) -> {str: str} {
+    let u = User.find(username=body.username)
+    if u == none or not check_password(body.password, u.password) {
+        fail(401, "wrong name or password")
+    }
+    let token = random_token(48)
+    Session.add(token_hash=sha256(token), user_id=u.id)
+    return {"token": token}
+}
+
+route POST "/logout" (s: Session = current_session) {
+    s.delete()
+}
+
+route GET "/me" (me: User = auth) -> Account {
+    return Account(me.id, me.username)
+}
+
+route POST "/notes" (me: User = auth, body: NewNote) -> 201 NoteOut {
+    let now = now_ms()
+    let n = Note.add(owner_id=me.id, title=body.title, text=body.text, tag=body.tag, created_at=now, updated_at=now)
+    return out(n)
+}
+
+route GET "/notes" (me: User = auth, q: str = "", tag: str? = none, sort: str("created_at" | "updated_at" | "title") = "created_at", order: str("asc" | "desc") = "asc", limit: int(1..100) = 50, offset: int(0..) = 0) -> NoteList {
+    let needle = q.lower()
+    let rows = [n for n in Note if n.owner_id == me.id and matches(n, needle, tag)]
+    let desc = order == "desc"
+    if sort == "title" {
+        rows.sort(key=n => (n.title, n.id), reverse=desc)
+    } elif sort == "updated_at" {
+        rows.sort(key=n => (n.updated_at, n.id), reverse=desc)
+    } else {
+        rows.sort(key=n => (n.created_at, n.id), reverse=desc)
+    }
+    return NoteList([out(n) for n in rows[offset:offset + limit]])
+}
+
+route GET "/notes/{id}" (me: User = auth, id: int, note: Note = visible_note) -> NoteOut {
+    return out(note)
+}
+
+route PUT "/notes/{id}" (me: User = auth, id: int, note: Note = owned_note, body: partial NoteEdit) -> NoteOut {
+    body.apply(note)
+    note.updated_at = now_ms()
+    return out(note)
+}
+
+route DELETE "/notes/{id}" (me: User = auth, id: int, note: Note = owned_note) {
+    note.delete()
+}
+
+route POST "/notes/{id}/shares" (me: User = auth, id: int, note: Note = owned_note, body: ShareIn) -> 201 ShareOut {
+    let u = User.find(username=body.username) ?? fail(404, "no such user")
+    if u.id == me.id {
+        fail(400, "you cannot share a note with yourself")
+    }
+    if Share.find(note_id=note.id, user_id=u.id) == none {
+        Share.add(note_id=note.id, user_id=u.id)
+    }
+    return ShareOut(u.username)
+}
+
+route GET "/notes/{id}/shares" (me: User = auth, id: int, note: Note = owned_note) -> ShareList {
+    return ShareList([name_of(s.user_id) for s in Share.all(note_id=note.id)])
+}
+
+route DELETE "/notes/{id}/shares/{username}" (me: User = auth, id: int, note: Note = owned_note, username: str) {
+    let u = User.find(username=username) ?? fail(404, "not shared with that user")
+    let s = Share.find(note_id=note.id, user_id=u.id) ?? fail(404, "not shared with that user")
+    s.delete()
+}
+
+route GET "/shared" (me: User = auth) -> NoteList {
+    let ids = set([s.note_id for s in Share.all(user_id=me.id)])
+    return NoteList([out(n) for n in Note if n.id in ids])
+}
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1], max_body=1000000)
+}

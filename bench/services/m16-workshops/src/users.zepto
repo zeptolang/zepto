@@ -1,0 +1,31 @@
+# Users. The first POST /users (no user exists yet) creates the organisation Main with this user as admin and
+# operator. Later, an admin creates users in the own organisation.
+
+fn may_create_user(req: Request) -> bool {
+    if len(User) == 0 { return true }
+    need_admin(auth(req))
+    return true
+}
+
+route POST "/users" (allowed: bool = may_create_user, req: Request, body: NewUser) -> 201 UserOut {
+    if User.find(login=body.login) != none { fail(409, "this login is taken") }
+    if len(User) == 0 {
+        let org = Organisation.add(name="Main")
+        return user_out(User.add(organisation_id=org.id, login=body.login, password=hash_password(body.password), name=body.name, role="admin", operator=true))
+    }
+    let me = auth(req)
+    let role = body.role
+    return user_out(User.add(organisation_id=me.organisation_id, login=body.login, password=hash_password(body.password), name=body.name, role=role, operator=false))
+}
+
+route GET "/users" (me: User = auth, boss: User = need_admin) -> [UserOut] {
+    return [user_out(u) for u in User.all(organisation_id=me.organisation_id)]
+}
+
+route POST "/sessions" (body: Credentials) -> TokenOut {
+    let u = User.find(login=body.login) ?? fail(401, "wrong login or password")
+    if not check_password(body.password, u.password) { fail(401, "wrong login or password") }
+    let token = random_token()
+    Session.add(hash=sha256(token), user_id=u.id)
+    return TokenOut(token=token)
+}

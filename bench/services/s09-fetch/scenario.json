@@ -1,0 +1,46 @@
+{
+  "name": "s09-fetch",
+  "category": "fetch-local-fake",
+  "source": "bench/services/s09-fetch/src/main.zepto",
+  "src": "src",
+  "health": "/health",
+  "max_conns": 2,
+  "expected_status_classes": [
+    "2xx"
+  ],
+  "mock_server": {
+    "pass_arg": true,
+    "routes": {}
+  },
+  "setup": [],
+  "requests": [
+    {
+      "weight": 50,
+      "method": "GET",
+      "path": "/quote/ZPT?qty=10"
+    },
+    {
+      "weight": 30,
+      "method": "POST",
+      "path": "/batch",
+      "json": {
+        "symbols": [
+          "ZPT",
+          "GO",
+          "RS"
+        ],
+        "qty": 5
+      }
+    },
+    {
+      "weight": 20,
+      "method": "POST",
+      "path": "/echo-upstream",
+      "body_repeat": {
+        "pattern": "upstream-payload-",
+        "bytes": 4096,
+        "content_type": "text/plain"
+      }
+    }
+  ]
+}

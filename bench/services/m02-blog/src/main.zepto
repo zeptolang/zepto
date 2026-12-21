@@ -1,0 +1,213 @@
+# Blog with guestbook: a public blog with comments, a JSON API and HTML pages.
+
+table Post {
+    title: str
+    author: str
+    text: str
+    website: str?
+    email: str?
+    created_at: int
+}
+
+table Comment {
+    post_id: Post.id cascade
+    author: str
+    text: str
+    website: str?
+    email: str?
+    created_at: int
+}
+
+struct NewPost {
+    title: str(1..200)
+    author: str(1..50)
+    text: str(1..10000)
+    website: str(..300, "https?://.*")?
+    email: str(..100)?
+}
+
+struct NewComment {
+    author: str(1..50)
+    text: str(1..2000)
+    website: str(..300, "https?://.*")?
+    email: str(..100)?
+}
+
+# ---------- helpers: responses and escaping ----------
+
+fn json_response(text: str, code: int) -> Response {
+    return Response(text, status=code, type="application/json")
+}
+
+fn html_response(text: str, code: int) -> Response {
+    return Response(text, status=code, type="text/html; charset=utf-8")
+}
+
+fn esc(s: str) -> str {
+    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#x27;")
+}
+
+fn multi(s: str) -> str {
+    return esc(s.replace("\r\n", "\n")).replace("\n", "<br>")
+}
+
+fn json_safe(s: str) -> str {
+    return s.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+}
+
+fn page(title: str, extra: str, body: str) -> str {
+    return "<!doctype html><html><head><meta charset=\"utf-8\"><title>" + esc(title) + "</title>" + extra + "</head><body>" + body + "</body></html>"
+}
+
+fn author_html(name: str, website: str?) -> str {
+    if website == none { return esc(name) }
+    return "<a href=\"" + esc(website!) + "\" rel=\"nofollow noopener\">" + esc(name) + "</a>"
+}
+
+# ---------- admin ----------
+
+fn is_admin(req: Request) -> bool {
+    let pw = env("ADMIN_PASSWORD")
+    if pw == none { return false }
+    return req.header("X-Admin-Password") == pw
+}
+
+fn need_admin(req: Request) {
+    if not is_admin(req) { fail(401, "administrator password needed") }
+}
+
+# ---------- JSON output (email only for the administrator) ----------
+
+fn post_fields(p: Post, admin: bool) -> str {
+    let s = "\"id\": " + str(p.id) + ", \"title\": " + to_json(p.title) + ", \"author\": " + to_json(p.author) + ", \"text\": " + to_json(p.text) + ", \"website\": " + to_json(p.website) + ", \"created_at\": " + str(p.created_at)
+    if admin {
+        s += ", \"email\": " + to_json(p.email)
+    }
+    return s
+}
+
+fn post_json(p: Post, admin: bool) -> str {
+    return "{" + post_fields(p, admin) + "}"
+}
+
+fn comment_json(c: Comment, admin: bool) -> str {
+    let s = "{\"id\": " + str(c.id) + ", \"post_id\": " + str(c.post_id) + ", \"author\": " + to_json(c.author) + ", \"text\": " + to_json(c.text) + ", \"website\": " + to_json(c.website) + ", \"created_at\": " + str(c.created_at)
+    if admin {
+        s += ", \"email\": " + to_json(c.email)
+    }
+    return s + "}"
+}
+
+fn post_detail_json(p: Post, admin: bool) -> str {
+    let items: [str] = []
+    let cs = Comment.all(post_id=p.id)
+    cs.sort(key=c => c.id)
+    for c in cs {
+        items.append(comment_json(c, admin))
+    }
+    return "{" + post_fields(p, admin) + ", \"comments\": [" + ", ".join(items) + "]}"
+}
+
+# ---------- querying and sorting ----------
+
+fn matches(p: Post, author: str?, q: str?) -> bool {
+    let who = author ?? p.author
+    if p.author != who { return false }
+    let needle = (q ?? "").lower()
+    return needle in p.title.lower() or needle in p.text.lower()
+}
+
+fn sort_posts(found: [Post], field: str, descending: bool) {
+    if field == "title" {
+        found.sort(key=p => (p.title, p.id), reverse=descending)
+    } elif field == "author" {
+        found.sort(key=p => (p.author, p.id), reverse=descending)
+    } else {
+        found.sort(key=p => (p.created_at, p.id), reverse=descending)
+    }
+}
+
+# ---------- JSON API ----------
+
+route GET "/health" () -> str {
+    return "ok"
+}
+
+route GET "/api/posts" (req: Request, author: str? = none, q: str? = none, sort: str("created_at" | "title" | "author") = "created_at", order: str("desc" | "asc") = "desc", limit: int(1..100) = 20, offset: int(0..) = 0) -> Response {
+    let found = [p for p in Post if matches(p, author, q)]
+    sort_posts(found, sort, order == "desc")
+    let admin = is_admin(req)
+    let items: [str] = []
+    for p in found[offset:offset + limit] {
+        items.append(post_json(p, admin))
+    }
+    return json_response("{\"posts\": [" + ", ".join(items) + "]}", 200)
+}
+
+route POST "/api/posts" (body: NewPost) -> Response {
+    let p = Post.add(title=body.title, author=body.author, text=body.text, website=body.website, email=body.email, created_at=now_ms())
+    return json_response(post_json(p, false), 201)
+}
+
+route GET "/api/posts/{id}" (req: Request, id: int) -> Response {
+    let p = Post.get(id) ?? fail(404, "no such post")
+    return json_response(post_detail_json(p, is_admin(req)), 200)
+}
+
+route POST "/api/posts/{id}/comments" (id: int, body: NewComment) -> Response {
+    if Post.get(id) == none { fail(404, "no such post") }
+    let c = Comment.add(post_id=id, author=body.author, text=body.text, website=body.website, email=body.email, created_at=now_ms())
+    return json_response(comment_json(c, false), 201)
+}
+
+route DELETE "/api/posts/{id}" (req: Request, id: int) {
+    need_admin(req)
+    let p = Post.get(id) ?? fail(404, "no such post")
+    p.delete()
+}
+
+route DELETE "/api/comments/{id}" (req: Request, id: int) {
+    need_admin(req)
+    let c = Comment.get(id) ?? fail(404, "no such comment")
+    c.delete()
+}
+
+# ---------- HTML pages ----------
+
+route GET "/" (q: str? = none) -> Response {
+    let found = [p for p in Post if matches(p, none, q)]
+    sort_posts(found, "created_at", true)
+    let rows = ""
+    for p in found[:20] {
+        rows += "<li><a href=\"/posts/" + str(p.id) + "\">" + esc(p.title) + "</a> by " + esc(p.author) + "</li>\n"
+    }
+    let info = ""
+    if q != none {
+        info = "<p>Results for: " + esc(q!) + "</p>"
+    }
+    let form = "<form method=\"get\" action=\"/\"><input type=\"text\" name=\"q\" value=\"" + esc(q ?? "") + "\"><button type=\"submit\">Search</button></form>"
+    let body = "<h1>Blog</h1>" + form + info + "<ul>" + rows + "</ul>"
+    return html_response(page("Blog", "", body), 200)
+}
+
+route GET "/posts/{id}" (id: int) -> Response {
+    let found = Post.get(id)
+    if found == none {
+        return html_response(page("Not found", "", "<h1>Not found</h1>"), 404)
+    }
+    let post = found!
+    let comments = ""
+    let cs = Comment.all(post_id=post.id)
+    cs.sort(key=c => c.id)
+    for c in cs {
+        comments += "<div class=\"comment\"><p><b>" + author_html(c.author, c.website) + "</b></p><p>" + multi(c.text) + "</p></div>\n"
+    }
+    let desc = "".join(list(post.text)[:150])
+    let extra = "<meta name=\"description\" content=\"" + esc(desc) + "\">"
+    let body = "<h1>" + esc(post.title) + "</h1><p>by " + author_html(post.author, post.website) + "</p><div class=\"text\">" + multi(post.text) + "</div><h2>Comments</h2>" + comments + "<p><a href=\"/\">Back to the blog</a></p>" + "<script type=\"application/json\" id=\"post-data\">" + json_safe(post_detail_json(post, false)) + "</script>"
+    return html_response(page(post.title, extra, body), 200)
+}
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1], max_body=1000000)
+}

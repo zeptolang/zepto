@@ -1,0 +1,76 @@
+# Vehicles: a plate belongs to one vehicle only within an organisation, among the vehicles that are not in the archive.
+# Plates are kept in their normal form (see plate_key).
+
+# The normal form of a plate: letters in upper case, without spaces and hyphens. "b-ar 12" becomes "BAR12".
+fn plate_key(plate: str) -> str {
+    let out: [int] = []
+    for n in plate.bytes() {
+        if n == 32 or n == 45 { continue }
+        if n >= 97 and n <= 122 {
+            out.append(n - 32)
+        } else {
+            out.append(n)
+        }
+    }
+    return bytes(out)
+}
+
+struct VehicleOwnerBody { customer_id: int }
+
+# The vehicles with this plate in the organisation: one or none. The text is brought into the normal form first.
+# Without archived=true: the vehicles that are not in the archive; with archived=true: only those in the archive.
+route GET "/vehicles" (me: User = auth, plate: str, archived: str("true" | "false") = "false") -> [VehicleOut] {
+    let key = plate_key(plate)
+    let shown = archived == "true"
+    let out: [VehicleOut] = []
+    for v in Vehicle.all(plate=key) {
+        if v.organisation_id == me.organisation_id and v.archived == shown {
+            out.append(vehicle_out(v))
+        }
+    }
+    return out
+}
+
+# Gives the vehicle to another customer. Invoices that exist already keep their customer.
+route PUT "/vehicles/{id}/owner" (me: User = auth, v: Vehicle = find_vehicle, body: VehicleOwnerBody) -> VehicleOut {
+    if v.archived { fail(409, "this vehicle is in the archive") }
+    let current = find_customer(me, v.customer_id)
+    if current.archived { fail(409, "the customer of this vehicle is in the archive") }
+    let target = find_customer(me, body.customer_id)
+    if target.archived { fail(409, "the new customer is in the archive") }
+    let before = audit_snapshot()
+    v.customer_id = body.customer_id
+    let out = vehicle_out(v)
+    audit_end(before, me.id, "vehicle", v.id)
+    return out
+}
+
+# Existing data: every plate gets its normal form. Vehicles that then have the same plate are one vehicle: the one
+# with the lowest id stays, with the customer and the model of the one with the highest id. The jobs of the others
+# move to the one that stays; the others are removed. Invoices keep their customer.
+migrate "one vehicle per plate" {
+    let groups: {str: [Vehicle]} = {}
+    for v in Vehicle {
+        let key = plate_key(v.plate)
+        v.plate = key
+        if key in groups {
+            let g = groups[key]
+            g.append(v)
+        } else {
+            groups[key] = [v]
+        }
+    }
+    for vs in groups.values() {
+        if len(vs) < 2 { continue }
+        let keep = vs[0]
+        let newest = vs[len(vs) - 1]
+        keep.customer_id = newest.customer_id
+        keep.model = newest.model
+        for dup in vs[1:] {
+            for j in Job.all(vehicle_id=dup.id) {
+                j.vehicle_id = keep.id
+            }
+            dup.delete()
+        }
+    }
+}

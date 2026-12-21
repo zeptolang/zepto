@@ -1,0 +1,127 @@
+{
+  "name": "m05-jobs",
+  "category": "queue-json-table",
+  "source": "zepto-bench/results/20261220-013653-web-strong-a/code/y4-jobs/zepto/s0/a1",
+  "src": "src",
+  "health": "/health",
+  "env": {
+    "ADMIN_KEY": "bench-admin-key"
+  },
+  "expected_status_classes": [
+    "2xx"
+  ],
+  "ignore_json_fields": [
+    "key",
+    "lease"
+  ],
+  "setup": [
+    {
+      "method": "POST",
+      "path": "/keys",
+      "headers": {
+        "Authorization": "Bearer bench-admin-key"
+      },
+      "json": {
+        "name": "prod",
+        "role": "producer",
+        "queues": [
+          "main"
+        ]
+      },
+      "expect_status": [
+        201
+      ],
+      "save_json": {
+        "prod_key": "key"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/keys",
+      "headers": {
+        "Authorization": "Bearer bench-admin-key"
+      },
+      "json": {
+        "name": "work",
+        "role": "worker",
+        "queues": [
+          "main"
+        ]
+      },
+      "expect_status": [
+        201
+      ],
+      "save_json": {
+        "work_key": "key"
+      }
+    },
+    {
+      "repeat": "rows",
+      "correctness_repeat": 25,
+      "method": "POST",
+      "path": "/jobs",
+      "headers": {
+        "Authorization": "Bearer ${prod_key}"
+      },
+      "json": {
+        "queue": "main",
+        "payload": {
+          "task": "job${i}",
+          "n": "${mod10}"
+        },
+        "priority": 5
+      },
+      "expect_status": [
+        201
+      ],
+      "save_first_id": "first_id",
+      "save_last_id": "last_id"
+    }
+  ],
+  "requests": [
+    {
+      "weight": 35,
+      "method": "GET",
+      "path": "/jobs/${id_sample}",
+      "id_range": [
+        "first_id",
+        "last_id"
+      ],
+      "samples": 64,
+      "headers": {
+        "Authorization": "Bearer ${prod_key}"
+      }
+    },
+    {
+      "weight": 25,
+      "method": "GET",
+      "path": "/jobs?queue=main&state=waiting&limit=20",
+      "headers": {
+        "Authorization": "Bearer ${prod_key}"
+      }
+    },
+    {
+      "weight": 20,
+      "method": "GET",
+      "path": "/stats",
+      "headers": {
+        "Authorization": "Bearer ${prod_key}"
+      }
+    },
+    {
+      "weight": 20,
+      "method": "POST",
+      "path": "/jobs",
+      "headers": {
+        "Authorization": "Bearer ${prod_key}"
+      },
+      "json": {
+        "queue": "main",
+        "payload": {
+          "task": "live-{{SEQ000000}}"
+        },
+        "priority": 6
+      }
+    }
+  ]
+}

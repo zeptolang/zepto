@@ -1,0 +1,19 @@
+# Step 11: the printed invoice (GET /invoices/{id}/invoice.html).
+
+route GET "/invoices/{id}/invoice.html" (me: User = auth, inv: Invoice = find_invoice, ok: User = inv_member) -> Html {
+    let cust = find_customer(me, inv.customer_id)
+    let rows: [Html] = []
+    for ln in job_lines(inv.job_id) {
+        let item = find_item(me, ln.item_id)
+        let name = item.name
+        let qty = ln.quantity
+        let unit = money(ln.unit_price)
+        let amount = money(ln.amount)
+        rows.append(html"<tr class=\"line\"><td>{name}</td><td>{qty}</td><td>{unit}</td><td>{amount}</td></tr>")
+    }
+    let number = inv.number
+    let cust_name = cust.name
+    let total = money(inv.total) + " " + inv.currency
+    let open_amount = money(open_of(inv)) + " " + inv.currency
+    return html"<!doctype html><meta charset=\"utf-8\"><title>Invoice {number}</title><h1>Invoice {number}</h1><p>Customer: <span id=\"customer\">{cust_name}</span></p><table><tbody>{rows}</tbody></table><p>Total: <span id=\"total\">{total}</span></p><p>Open: <span id=\"open\">{open_amount}</span></p>"
+}

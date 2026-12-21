@@ -1,0 +1,129 @@
+{
+  "name": "m15-allotments",
+  "category": "multifile-project-tables",
+  "source": "zepto-bench/results/20261220-161328-project-trial-routes/code/zepto/s0/step_15/a1/src",
+  "src": "src",
+  "health": "/health",
+  "expected_status_classes": [
+    "2xx"
+  ],
+  "ignore_json_fields": [
+    "token"
+  ],
+  "setup": [
+    {
+      "method": "POST",
+      "path": "/users",
+      "json": {
+        "login": "admin1",
+        "password": "Password123!",
+        "first_name": "Ada",
+        "last_name": "Admin"
+      },
+      "expect_status": [
+        201
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/sessions",
+      "json": {
+        "login": "admin1",
+        "password": "Password123!"
+      },
+      "expect_status": [
+        200
+      ],
+      "save_json": {
+        "token": "token"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/sites",
+      "headers": {
+        "Authorization": "Bearer ${token}"
+      },
+      "json": {
+        "name": "North Gardens",
+        "address": "1 Park Way"
+      },
+      "expect_status": [
+        201
+      ],
+      "save_json": {
+        "site_id": "id"
+      }
+    },
+    {
+      "repeat": "rows",
+      "max_rows": 5000,
+      "correctness_repeat": 25,
+      "method": "POST",
+      "path": "/sites/${site_id}/plots",
+      "headers": {
+        "Authorization": "Bearer ${token}"
+      },
+      "json": {
+        "code": "P-${i}",
+        "area_m2": 25.5,
+        "kind": "bed"
+      },
+      "expect_status": [
+        201
+      ],
+      "save_first_id": "first_plot_id",
+      "save_last_id": "last_plot_id"
+    }
+  ],
+  "requests": [
+    {
+      "weight": 35,
+      "method": "GET",
+      "path": "/plots/${id_sample}",
+      "id_range": [
+        "first_plot_id",
+        "last_plot_id"
+      ],
+      "samples": 64,
+      "headers": {
+        "Authorization": "Bearer ${token}"
+      }
+    },
+    {
+      "weight": 25,
+      "method": "GET",
+      "path": "/sites/${site_id}/plots?kind=bed",
+      "headers": {
+        "Authorization": "Bearer ${token}"
+      }
+    },
+    {
+      "weight": 15,
+      "method": "GET",
+      "path": "/sites/${site_id}/report",
+      "headers": {
+        "Authorization": "Bearer ${token}"
+      }
+    },
+    {
+      "weight": 15,
+      "method": "GET",
+      "path": "/me",
+      "headers": {
+        "Authorization": "Bearer ${token}"
+      }
+    },
+    {
+      "weight": 10,
+      "method": "PATCH",
+      "path": "/plots/${first_plot_id}",
+      "headers": {
+        "Authorization": "Bearer ${token}"
+      },
+      "json": {
+        "area_m2": 30.0
+      }
+    }
+  ]
+}

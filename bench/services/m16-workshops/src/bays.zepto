@@ -1,0 +1,29 @@
+# Bays: the places in a workshop where vehicles are worked on.
+
+struct NewBay { name: str(1..50) }
+struct BayOut { id: int, workshop_id: int, name: str }
+
+fn find_bay(me: User, id: int) -> Bay {
+    let b = Bay.get(id) ?? fail(404, "no such bay")
+    if b.organisation_id != me.organisation_id { fail(404, "no such bay") }
+    return b
+}
+
+fn bay_out(b: Bay) -> BayOut {
+    return BayOut(id=b.id, workshop_id=b.workshop_id, name=b.name)
+}
+
+fn bays_of(workshop_id: int) -> [Bay] {
+    let rows = Bay.all(workshop_id=workshop_id)
+    rows.sort(key=b => b.id)
+    return rows
+}
+
+route POST "/workshops/{id}/bays" (me: User = auth, ws: Workshop = find_workshop, boss: User = ws_manager, body: NewBay) -> 201 BayOut {
+    if Bay.find(workshop_id=ws.id, name=body.name) != none { fail(409, "this name is taken in the workshop") }
+    return bay_out(Bay.add(organisation_id=ws.organisation_id, workshop_id=ws.id, name=body.name))
+}
+
+route GET "/workshops/{id}/bays" (me: User = auth, ws: Workshop = find_workshop, ok: User = ws_member) -> [BayOut] {
+    return [bay_out(b) for b in bays_of(ws.id)]
+}

@@ -1,0 +1,48 @@
+struct Credentials { login: str, password: str }
+struct TokenOut { token: str }
+
+struct NewUser { login: str(3..20, "[a-z0-9_]+"), password: str(6..), name: str(1..100), role: str("admin" | "staff") = "staff" }
+struct UserOut { id: int, login: str, name: str, role: str, organisation_id: int, operator: bool }
+
+struct NewWorkshop { code: str(2..5, "[A-Z]+"), name: str(1..100), address: str(..200), currency: str("EUR" | "CHF") = "EUR" }
+struct WorkshopOut { id: int, code: str, name: str, address: str, closed_until: str?, currency: str }
+struct ClosingBody { closed_until: str }
+
+struct NewCustomer { name: str(1..100) }
+struct CustomerChanges { name: str(1..100) }
+struct CustomerOut { id: int, name: str, credit_limit: int?, primary_contact_id: int?, archived: bool }
+struct CreditLimitBody { credit_limit: int(0..100000000)? }
+struct NewContact { name: str(1..100), email: str(..100), phone: str(..30) }
+struct ContactChanges { name: str(1..100), email: str(..100), phone: str(..30) }
+struct ContactOut { id: int, customer_id: int, name: str, email: str, phone: str }
+struct PrimaryBody { contact_id: int }
+struct PostingOut { seq: int, date: str, kind: str, amount: int, currency: str, invoice_id: int }
+struct AccountOut { customer_id: int, balances: {str: int}, postings: [PostingOut] }
+
+struct NewVehicle { plate: str(1..12, "[A-Za-z0-9 -]+"), model: str(1..100) }
+struct VehicleOut { id: int, customer_id: int, plate: str, model: str, archived: bool }
+
+struct NewItem { kind: str("part" | "service"), code: str(1..20, "[A-Z0-9-]+"), name: str(1..100), price: int(0..1000000), valid_from: str = "2000-01-01" }
+struct ItemChanges { name: str(1..100) }
+struct NewPrice { valid_from: str, price: int(0..1000000) }
+struct PriceOut { valid_from: str, price: int }
+struct ItemOut { id: int, kind: str, code: str, name: str, prices: [PriceOut], archived: bool }
+struct ItemDateOut { id: int, kind: str, code: str, name: str, prices: [PriceOut], price: int?, archived: bool }
+
+struct NewDelivery { item_id: int, quantity: int(1..100000), date: str }
+struct NewCount { item_id: int, counted: int(0..1000000), date: str }
+struct StockOut { item_id: int, quantity: int }
+struct MovementOut { id: int, date: str, change: int, reason: str, job_id: int?, quantity_after: int, transfer_id: int? }
+
+struct NewJob { vehicle_id: int, description: str(1..500), date: str }
+struct NewLine { item_id: int, quantity: int(1..6000), date: str }
+struct LineOut { id: int, kind: str, item_id: int, quantity: int, unit_price: int, amount: int, date: str, billed_minutes: int? }
+struct JobOut { id: int, workshop_id: int, vehicle_id: int, description: str, date: str, opened_by: int, status: str, lines: [LineOut], total: int, invoice_id: int?, currency: str }
+
+struct DateBody { date: str }
+struct InvoiceOut { id: int, number: str, old_number: int?, job_id: int, workshop_id: int, customer_id: int, date: str, total: int, paid: int, credited: int, currency: str }
+
+struct NewPayment { amount: int(1..), date: str, method: str("cash" | "card" | "transfer") }
+struct NewCustomerPayment { customer_id: int, amount: int(1..), date: str, method: str("cash" | "card" | "transfer") }
+struct AllocationOut { invoice_id: int, amount: int }
+struct PaymentOut { id: int, workshop_id: int, customer_id: int, date: str, amount: int, currency: str, method: str, allocations: [AllocationOut], cancelled_on: str? }

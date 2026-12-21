@@ -1,0 +1,60 @@
+# Step 17: exchange rates. A rate says how many francs one euro costs, from its date on, until the next date with a
+# rate. A rate is kept in ten-thousandths: "0.9350" is stored as 9350. Each organisation has its own rates.
+
+struct RateBody { rate: str }
+struct RateOut { date: str, rate: str }
+
+# The text of a stored rate: 9350 -> "0.9350".
+fn rate_text(r: int) -> str {
+    return f"{r // 10000}.{r % 10000:04d}"
+}
+
+# The stored rate of a text such as "0.9350" (one to three digits, a point, exactly four digits, greater than zero),
+# or -1 if the text is not like that.
+fn parse_rate(s: str) -> int {
+    let dot = s.find(".")
+    if dot < 1 or dot > 3 { return -1 }
+    if len(s) - dot != 5 { return -1 }
+    let whole = s[:dot]
+    let frac = s[dot + 1:]
+    if not whole.isdigit() or not frac.isdigit() { return -1 }
+    let r = int(whole) * 10000 + int(frac)
+    if r <= 0 { return -1 }
+    return r
+}
+
+# a divided by b (b greater than zero), in whole numbers, rounded half up (half away from zero for negative a).
+fn div_round(a: int, b: int) -> int {
+    if a < 0 { return -((-2 * a + b) // (2 * b)) }
+    return (2 * a + b) // (2 * b)
+}
+
+# The rate valid on a date (the last one from a date up to it), or none.
+fn rate_on(org: int, date: str) -> int? {
+    let rows = Rate.all(organisation_id=org)
+    rows.sort(key=r => r.date)
+    let found: int? = none
+    for r in rows {
+        if r.date <= date { found = r.rate }
+    }
+    return found
+}
+
+route PUT "/rates/{date}" (me: User = auth, boss: User = need_admin, date: str, body: RateBody) -> RateOut {
+    if not valid_day(date) { fail(404, "no such date") }
+    let r = parse_rate(body.rate)
+    if r <= 0 { fail(400, "the rate must be a number with one to three digits, a point and four digits, above zero") }
+    let known = Rate.find(organisation_id=me.organisation_id, date=date)
+    if known != none {
+        known.rate = r
+    } else {
+        Rate.add(organisation_id=me.organisation_id, date=date, rate=r)
+    }
+    return RateOut(date=date, rate=rate_text(r))
+}
+
+route GET "/rates" (me: User = auth) -> [RateOut] {
+    let rows = Rate.all(organisation_id=me.organisation_id)
+    rows.sort(key=r => r.date)
+    return [RateOut(date=r.date, rate=rate_text(r.rate)) for r in rows]
+}

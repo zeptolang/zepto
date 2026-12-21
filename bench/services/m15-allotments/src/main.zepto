@@ -1,0 +1,115 @@
+table User {
+    login: str unique
+    password_hash: str
+    first_name: str
+    last_name: str
+    role: str
+    prev_login: str = ""
+    active: bool = true
+}
+
+table Session { hash: str, user_id: int }
+
+table Site was Garden { name: str, address: str, coordinators: [int] = [] }
+
+table Plot { site_id: int was garden_id, code: str, area_m2: float, holders: [int] = [], kind: str }
+
+# Kept only for the migrate at the end, which moves its rows to applications. It stays empty after that.
+table WaitEntry { user_id: int, site_id: int was garden_id }
+
+table Application { site_id: int, user_id: int, status: str, plot_id: int? }
+
+# The history of the holders of a plot: one row per assignment or release, numbered per plot by seq.
+table PlotEvent { plot_id: int, seq: int, kind: str, user_id: int, by: int? }
+
+struct OldUser { login: str }
+
+struct OldNames { full_name: str }
+
+# The area column that plots had before they were kept in square metres.
+struct OldPlotArea { area: int }
+
+# Logins become lower case. The first step keeps every old login in prev_login and gives the row
+# a temporary login that no user can have, so that the new logins never collide with logins
+# that have not been changed yet.
+migrate "keep the old logins" (row: User, old: OldUser) {
+    row.prev_login = old.login
+    row.login = "~" + str(row.id)
+}
+
+# The login that the stored user with this id gets. Users are handled in ascending id: each gets
+# the lower-case form of its old login, or that form followed by _K for the smallest K from 2
+# such that the result is neither the lower-case form of an existing login nor already given.
+fn migrated_login(id: int) -> str {
+    let users = [u for u in User]
+    let existing: {str} = set()
+    for u in users {
+        existing.add(u.prev_login.lower())
+    }
+    let given: {str} = set()
+    let result = ""
+    for u in users {
+        let base = u.prev_login.lower()
+        let name = base
+        if base in given {
+            let k = 2
+            let cand = base + "_2"
+            while cand in existing or cand in given {
+                k += 1
+                cand = base + "_" + str(k)
+            }
+            name = cand
+        }
+        given.add(name)
+        if u.id == id {
+            result = name
+        }
+    }
+    return result
+}
+
+migrate "lower-case logins" (row: User) {
+    row.login = migrated_login(row.id)
+}
+
+# Plots get their kind from their area: 100 or more is an orchard, anything smaller a bed.
+# The area is read from the stored column, which the table no longer has.
+migrate "plot kinds" (row: Plot, old: OldPlotArea) {
+    row.kind = if old.area >= 100 { "orchard" } else { "bed" }
+}
+
+# Areas are kept in square metres with one decimal place. The stored whole number keeps its value.
+migrate "plot areas in square metres" (row: Plot, old: OldPlotArea) {
+    row.area_m2 = float(old.area)
+}
+
+# Holders that existed before the history was kept get one assigned event each, in holders order.
+# Earlier changes are not reconstructed, so these events have no cause.
+migrate "plot history" (row: Plot) {
+    for i, h in enumerate(row.holders) {
+        PlotEvent.add(plot_id=row.id, seq=i + 1, kind="assigned", user_id=h, by=none)
+    }
+}
+
+# Waiting list entries become applications with the status waiting. They are moved in ascending
+# id, so the new applications keep the order of the old list.
+migrate "waiting list to applications" (row: WaitEntry) {
+    Application.add(site_id=row.site_id, user_id=row.user_id, status="waiting", plot_id=none)
+    row.delete()
+}
+
+# The stored full name is split at its first space: the part before it is the first name,
+# the rest the last name. Without a space the whole name is the first name.
+migrate "split full names" (row: User, old: OldNames) {
+    let parts = old.full_name.split(" ", 1)
+    row.first_name = parts[0]
+    row.last_name = if len(parts) == 2 { parts[1] } else { "" }
+}
+
+route GET "/health" () -> str {
+    return "ok"
+}
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1])
+}

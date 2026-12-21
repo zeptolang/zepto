@@ -1,0 +1,105 @@
+{
+  "name": "m13-wiki",
+  "category": "html-large-body-wiki-table",
+  "source": "zepto-bench/results/20261220-013653-web-strong-a/code/y2-wiki/zepto/s0/a1",
+  "src": "src",
+  "health": "/health",
+  "env": {
+    "EDITOR_KEY": "bench-editor-key"
+  },
+  "expected_status_classes": [
+    "2xx"
+  ],
+  "ignore_json_fields": [
+    "updated"
+  ],
+  "setup": [
+    {
+      "method": "PUT",
+      "path": "/api/pages/bigpage",
+      "json": {
+        "title": "Big Wiki Article",
+        "text": "Intro with [[page0]] link.\n\n${pad_32k}",
+        "author": "alice",
+        "tags": [
+          "tech",
+          "large"
+        ]
+      },
+      "expect_status": [
+        201
+      ]
+    },
+    {
+      "method": "PUT",
+      "path": "/api/pages/livepage",
+      "json": {
+        "title": "Live Page",
+        "text": "Initial content",
+        "author": "alice",
+        "tags": [
+          "live"
+        ]
+      },
+      "expect_status": [
+        201
+      ]
+    },
+    {
+      "repeat": "rows",
+      "max_rows": 2000,
+      "correctness_repeat": 20,
+      "method": "PUT",
+      "path": "/api/pages/page${i}",
+      "json": {
+        "title": "Wiki Page ${i}",
+        "text": "Content for page ${i} referencing [[page0]] and [[bigpage]].\n\n${pad_1k}",
+        "author": "author${mod10}",
+        "tags": [
+          "t${mod10}",
+          "tech"
+        ]
+      },
+      "expect_status": [
+        201
+      ]
+    }
+  ],
+  "requests": [
+    {
+      "weight": 30,
+      "method": "GET",
+      "path": "/wiki/page${sample}",
+      "sample_count": 20,
+      "samples": 20
+    },
+    {
+      "weight": 30,
+      "method": "GET",
+      "path": "/api/pages/bigpage"
+    },
+    {
+      "weight": 20,
+      "method": "GET",
+      "path": "/api/pages?tag=t3&limit=20"
+    },
+    {
+      "weight": 15,
+      "method": "GET",
+      "path": "/api/pages/page0/versions"
+    },
+    {
+      "weight": 5,
+      "method": "PUT",
+      "path": "/api/pages/live-{{SEQ000000}}",
+      "json": {
+        "title": "Live {{SEQ000000}}",
+        "text": "Rev {{SEQ000000}} ${pad_1k}",
+        "author": "editor",
+        "tags": [
+          "live"
+        ]
+      }
+    }
+  ]
+}

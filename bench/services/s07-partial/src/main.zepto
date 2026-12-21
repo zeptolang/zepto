@@ -1,0 +1,41 @@
+# partial bodies: has(), fields as optionals, apply() to a struct, rules of the fields, a global that
+# routes change.
+struct Note {
+    title: str(1..20)
+    body: str = ""
+    stars: int(0..5) = 0
+    tag: str? = none
+}
+
+let notes: [Note] = [Note("first"), Note("second", "text", 3)]
+
+route PATCH "/notes/{i}" (i: int, body: partial Note) -> Note {
+    if i < 0 or i >= len(notes) {
+        fail(404, "no such note")
+    }
+    let n = notes[i]
+    body.apply(n)
+    return n
+}
+
+route POST "/check" (body: partial Note, field: str = "title") -> [str] {
+    let out: [str] = []
+    for f in ["title", "body", "stars", "tag", "other", field] {
+        out.append(f + "=" + str(body.has(f)))
+    }
+    let t = body.title
+    out.append(if t == none { "no title" } else { "title " + t! })
+    let s = body.stars
+    out.append(if s == none { "no stars" } else { "stars " + str(s! + 1) })
+    let g = body.tag
+    out.append(if g == none { "no tag" } else { "tag " + g! })
+    return out
+}
+
+route GET "/notes" () -> [Note] {
+    return notes
+}
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1])
+}

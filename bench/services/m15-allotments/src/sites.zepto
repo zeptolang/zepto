@@ -1,0 +1,73 @@
+struct NewSite { name: str(1..100), address: str }
+struct SiteOut { id: int, name: str, address: str, coordinators: [int] }
+struct CoordinatorIn { user_id: int }
+
+fn site_out(s: Site) -> SiteOut {
+    return SiteOut(s.id, s.name, s.address, s.coordinators)
+}
+
+fn find_site(id: int) -> Site {
+    return Site.get(id) ?? fail(404, "no such site")
+}
+
+# True for admins and for the coordinators of the site with this id.
+fn manages(me: User, site_id: int) -> bool {
+    if me.role == "admin" { return true }
+    let s = Site.get(site_id)
+    if s == none { return false }
+    return me.id in s.coordinators
+}
+
+fn site_manager(me: User, site: Site) -> User {
+    if not manages(me, site.id) {
+        fail(403, "only admins and the coordinators of this site can do this")
+    }
+    return me
+}
+
+# True for admins, auditors and the coordinators of the site with this id. Auditors only read.
+fn may_view(me: User, site_id: int) -> bool {
+    return me.role == "auditor" or manages(me, site_id)
+}
+
+# Like site_manager, but for routes that only read: auditors pass too.
+fn site_viewer(me: User, site: Site) -> User {
+    if not may_view(me, site.id) {
+        fail(403, "only admins, auditors and the coordinators of this site can do this")
+    }
+    return me
+}
+
+fn listed_coordinator(site: Site, user_id: int) -> int {
+    if not (user_id in site.coordinators) {
+        fail(404, "this user is not a coordinator of this site")
+    }
+    return user_id
+}
+
+route POST "/sites" (me: User = auth, admin: User = admin_only, body: NewSite) -> 201 SiteOut {
+    if Site.find(name=body.name) != none { fail(409, "this site name is taken") }
+    return site_out(Site.add(name=body.name, address=body.address))
+}
+
+route GET "/sites" (me: User = auth) -> [SiteOut] {
+    return [site_out(s) for s in Site]
+}
+
+route GET "/sites/{id}" (me: User = auth, site: Site = find_site) -> SiteOut {
+    return site_out(site)
+}
+
+route POST "/sites/{id}/coordinators" (me: User = auth, site: Site = find_site, admin: User = admin_only, body: CoordinatorIn) -> SiteOut {
+    let target = User.get(body.user_id) ?? fail(404, "no such user")
+    if not target.active { fail(409, "this user is deactivated") }
+    if target.id in site.coordinators { fail(409, "this user is already a coordinator of this site") }
+    site.coordinators.append(target.id)
+    site.coordinators.sort()
+    return site_out(site)
+}
+
+route DELETE "/sites/{id}/coordinators/{user_id}" (me: User = auth, site: Site = find_site, user_id: int, listed: int = listed_coordinator, admin: User = admin_only) -> SiteOut {
+    site.coordinators.remove(user_id)
+    return site_out(site)
+}

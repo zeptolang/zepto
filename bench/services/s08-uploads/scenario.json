@@ -1,0 +1,82 @@
+{
+  "name": "s08-uploads",
+  "category": "stateless-multipart-large",
+  "source": "tests/native/web/uploads.zepto",
+  "src": "src",
+  "health": "/",
+  "health_any_status": true,
+  "expected_status_classes": [
+    "2xx"
+  ],
+  "setup": [],
+  "requests": [
+    {
+      "weight": 30,
+      "method": "POST",
+      "path": "/upload",
+      "multipart": {
+        "files": [
+          {
+            "field": "photo",
+            "filename": "big.bin",
+            "content_type": "application/octet-stream",
+            "pattern": "0123456789abcdef",
+            "bytes": 131072
+          }
+        ]
+      }
+    },
+    {
+      "weight": 30,
+      "method": "POST",
+      "path": "/maybe",
+      "multipart": {
+        "fields": {
+          "note": "hello-world"
+        },
+        "files": [
+          {
+            "field": "photo",
+            "filename": "small.txt",
+            "content_type": "text/plain",
+            "pattern": "abcdefgh",
+            "bytes": 16384
+          }
+        ]
+      }
+    },
+    {
+      "weight": 20,
+      "method": "POST",
+      "path": "/maybe",
+      "multipart": {
+        "fields": {
+          "note": "text-only-form"
+        }
+      }
+    },
+    {
+      "weight": 20,
+      "method": "POST",
+      "path": "/two?title=pair",
+      "multipart": {
+        "files": [
+          {
+            "field": "a",
+            "filename": "a.txt",
+            "content_type": "text/plain",
+            "pattern": "aaaa",
+            "bytes": 4096
+          },
+          {
+            "field": "b",
+            "filename": "b.txt",
+            "content_type": "text/plain",
+            "pattern": "bbbb",
+            "bytes": 4096
+          }
+        ]
+      }
+    }
+  ]
+}

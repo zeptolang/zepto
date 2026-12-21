@@ -1,0 +1,33 @@
+{
+  "name": "s02-pages",
+  "category": "stateless-html",
+  "source": "tests/native/web/pages.zepto",
+  "src": "src",
+  "health": "/a?v=ok",
+  "expected_status_classes": [
+    "2xx"
+  ],
+  "setup": [],
+  "requests": [
+    {
+      "weight": 30,
+      "method": "GET",
+      "path": "/a?v=hello%3Cb%3Eworld"
+    },
+    {
+      "weight": 25,
+      "method": "GET",
+      "path": "/b?v=javascript:alert(1)&w=https"
+    },
+    {
+      "weight": 20,
+      "method": "GET",
+      "path": "/svg?v=test%26amp"
+    },
+    {
+      "weight": 25,
+      "method": "GET",
+      "path": "/list?v=item&n=5"
+    }
+  ]
+}

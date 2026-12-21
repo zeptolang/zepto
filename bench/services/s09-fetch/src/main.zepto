@@ -1,0 +1,69 @@
+# Benchmark service: HTTP proxy & JSON aggregator using fetch() against a local fake upstream.
+# Upstream base URL is passed as args()[2] (e.g. http://127.0.0.1:PORT).
+
+struct UpstreamQuote {
+    symbol: str
+    price: float
+    volume: int
+}
+
+struct QuoteSummary {
+    symbol: str
+    price: float
+    total: float
+    status: int
+}
+
+struct BatchIn {
+    symbols: [str](1..8)
+    qty: int(1..1000) = 1
+}
+
+struct BatchOut {
+    count: int
+    total: float
+    items: [QuoteSummary]
+}
+
+let upstream = ""
+
+route GET "/health" () -> str {
+    return "ok"
+}
+
+route GET "/quote/{symbol}" (symbol: str(1..16), qty: int(1..1000) = 1) -> QuoteSummary {
+    let r = fetch(f"{upstream}/quote?symbol={quote_url(symbol)}", timeout=5.0)
+    if r.status != 200 {
+        fail(502, f"upstream returned {r.status}")
+    }
+    let q: UpstreamQuote = parse_json(r.body)
+    return QuoteSummary(q.symbol, q.price, q.price * float(qty), r.status)
+}
+
+route POST "/batch" (body: BatchIn) -> BatchOut {
+    let items: [QuoteSummary] = []
+    let grand = 0.0
+    for sym in body.symbols {
+        let r = fetch(f"{upstream}/quote?symbol={quote_url(sym)}", timeout=5.0)
+        if r.status != 200 {
+            fail(502, f"upstream failed for {sym}")
+        }
+        let q: UpstreamQuote = parse_json(r.body)
+        let tot = q.price * float(body.qty)
+        grand += tot
+        items.append(QuoteSummary(q.symbol, q.price, tot, r.status))
+    }
+    return BatchOut(len(items), grand, items)
+}
+
+route POST "/echo-upstream" (body: str) -> Response {
+    let r = fetch(f"{upstream}/echo", method="POST", body=body, headers={"Content-Type": "text/plain"}, timeout=5.0)
+    return Response(r.body, status=r.status, type="text/plain")
+}
+
+fn main() {
+    if len(args()) > 2 {
+        upstream = args()[2]
+    }
+    serve(port=int(args()[0]), data=args()[1])
+}

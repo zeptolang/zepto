@@ -1,0 +1,239 @@
+# Lookups, conversions and checks shared by the routes.
+# A lookup by id gives 404 for an object of another organisation: for a user it does not exist.
+
+fn auth(req: Request) -> User {
+    let s = Session.find(hash=sha256(req.bearer())) ?? fail(401, "log in first")
+    return User.get(s.user_id) ?? fail(401, "log in first")
+}
+
+fn need_admin(me: User) -> User {
+    if me.role != "admin" { fail(403, "only admins may do this") }
+    return me
+}
+
+fn find_workshop(me: User, id: int) -> Workshop {
+    let w = Workshop.get(id) ?? fail(404, "no such workshop")
+    if w.organisation_id != me.organisation_id { fail(404, "no such workshop") }
+    return w
+}
+
+fn find_customer(me: User, id: int) -> Customer {
+    let c = Customer.get(id) ?? fail(404, "no such customer")
+    if c.organisation_id != me.organisation_id { fail(404, "no such customer") }
+    return c
+}
+
+fn find_vehicle(me: User, id: int) -> Vehicle {
+    let v = Vehicle.get(id) ?? fail(404, "no such vehicle")
+    if v.organisation_id != me.organisation_id { fail(404, "no such vehicle") }
+    return v
+}
+
+fn find_item(me: User, id: int) -> Item {
+    let i = Item.get(id) ?? fail(404, "no such item")
+    if i.organisation_id != me.organisation_id { fail(404, "no such item") }
+    return i
+}
+
+fn find_job(me: User, id: int) -> Job {
+    let j = Job.get(id) ?? fail(404, "no such job")
+    if j.organisation_id != me.organisation_id { fail(404, "no such job") }
+    return j
+}
+
+fn find_invoice(me: User, id: int) -> Invoice {
+    let inv = Invoice.get(id) ?? fail(404, "no such invoice")
+    if inv.organisation_id != me.organisation_id { fail(404, "no such invoice") }
+    return inv
+}
+
+fn find_line(job: Job, line_id: int) -> JobLine {
+    let ln = JobLine.get(line_id) ?? fail(404, "no such line")
+    if ln.job_id != job.id { fail(404, "no such line in this job") }
+    return ln
+}
+
+fn workshop_out(w: Workshop) -> WorkshopOut {
+    return WorkshopOut(id=w.id, code=w.code, name=w.name, address=w.address, closed_until=w.closed_until, currency=w.currency)
+}
+
+fn customer_out(c: Customer) -> CustomerOut {
+    return CustomerOut(id=c.id, name=c.name, credit_limit=c.credit_limit, primary_contact_id=c.primary_contact_id, archived=c.archived)
+}
+
+fn vehicle_out(v: Vehicle) -> VehicleOut {
+    return VehicleOut(id=v.id, customer_id=v.customer_id, plate=v.plate, model=v.model, archived=v.archived)
+}
+
+# The prices of an item, sorted by the date from which they are valid.
+fn prices_of(item_id: int) -> [PriceOut] {
+    let rows = ItemPrice.all(item_id=item_id)
+    rows.sort(key=r => r.valid_from)
+    return [PriceOut(valid_from=r.valid_from, price=r.price) for r in rows]
+}
+
+# The price valid on a date (the last one from a date up to it), or none.
+fn price_on(item_id: int, date: str) -> int? {
+    let rows = ItemPrice.all(item_id=item_id)
+    rows.sort(key=r => r.valid_from)
+    let found: int? = none
+    for r in rows {
+        if r.valid_from <= date { found = r.price }
+    }
+    return found
+}
+
+fn item_out(i: Item) -> ItemOut {
+    return ItemOut(id=i.id, kind=i.kind, code=i.code, name=i.name, prices=prices_of(i.id), archived=i.archived)
+}
+
+fn item_date_out(i: Item, date: str) -> ItemDateOut {
+    return ItemDateOut(id=i.id, kind=i.kind, code=i.code, name=i.name, prices=prices_of(i.id), price=price_on(i.id, date), archived=i.archived)
+}
+
+fn user_out(u: User) -> UserOut {
+    return UserOut(id=u.id, login=u.login, name=u.name, role=u.role, organisation_id=u.organisation_id, operator=u.operator)
+}
+
+# The allocations of a payment, in their order.
+fn allocation_rows(payment_id: int) -> [Allocation] {
+    let rows = Allocation.all(payment_id=payment_id)
+    rows.sort(key=a => a.id)
+    return rows
+}
+
+fn payment_out(p: Payment) -> PaymentOut {
+    let allocs = [AllocationOut(invoice_id=a.invoice_id, amount=a.amount) for a in allocation_rows(p.id)]
+    return PaymentOut(id=p.id, workshop_id=p.workshop_id, customer_id=p.customer_id, date=p.date, amount=p.amount, currency=p.currency, method=p.method, allocations=allocs, cancelled_on=p.cancelled_on)
+}
+
+fn job_lines(job_id: int) -> [JobLine] {
+    let rows = JobLine.all(job_id=job_id)
+    rows.sort(key=l => l.id)
+    return rows
+}
+
+fn line_out(l: JobLine) -> LineOut {
+    return LineOut(id=l.id, kind=l.kind, item_id=l.item_id, quantity=l.quantity, unit_price=l.unit_price, amount=l.amount, date=l.date, billed_minutes=l.billed_minutes)
+}
+
+fn lines_total(job_id: int) -> int {
+    let total = 0
+    for ln in job_lines(job_id) {
+        total += ln.amount
+    }
+    return total
+}
+
+fn job_out(j: Job) -> JobOut {
+    let lines: [LineOut] = []
+    let total = 0
+    for ln in job_lines(j.id) {
+        lines.append(line_out(ln))
+        total += ln.amount
+    }
+    return JobOut(id=j.id, workshop_id=j.workshop_id, vehicle_id=j.vehicle_id, description=j.description, date=j.date, opened_by=j.opened_by, status=j.status, lines=lines, total=total, invoice_id=j.invoice_id, currency=j.currency)
+}
+
+# The sum of the payments on an invoice (the allocations to it), without the cancelled payments.
+fn paid_sum(invoice_id: int) -> int {
+    let paid = 0
+    for a in Allocation.all(invoice_id=invoice_id) {
+        let p = Payment.get(a.payment_id)!
+        if p.cancelled_on == none { paid += a.amount }
+    }
+    return paid
+}
+
+# The sum of the approved credits of an invoice.
+fn credited_sum(invoice_id: int) -> int {
+    let sum = 0
+    for c in Credit.all(invoice_id=invoice_id) {
+        if c.status == "approved" { sum += c.amount }
+    }
+    return sum
+}
+
+# What is still open on an invoice: the total minus the payments minus the approved credits.
+fn open_of(inv: Invoice) -> int {
+    return inv.total - paid_sum(inv.id) - credited_sum(inv.id)
+}
+
+fn invoice_out(inv: Invoice) -> InvoiceOut {
+    return InvoiceOut(id=inv.id, number=inv.number, old_number=inv.old_number, job_id=inv.job_id, workshop_id=inv.workshop_id, customer_id=inv.customer_id, date=inv.date, total=inv.total, paid=paid_sum(inv.id), credited=credited_sum(inv.id), currency=inv.currency)
+}
+
+# Refuses a booking on a date up to and including the closed date of the workshop. Every booking calls this.
+fn check_open(workshop_id: int, date: str) {
+    let ws = Workshop.get(workshop_id) ?? fail(404, "no such workshop")
+    let closed = ws.closed_until ?? ""
+    if closed != "" and date <= closed {
+        fail(409, f"the books are closed until {closed}")
+    }
+}
+
+# Changes the stock of an item in a workshop and records the change as a movement.
+# Returns the quantity after the change.
+fn move_stock(workshop_id: int, item_id: int, change: int, reason: str, date: str, job_id: int?) -> int {
+    check_open(workshop_id, date)
+    let st = Stock.find(workshop_id=workshop_id, item_id=item_id)
+    let before = 0
+    if st != none {
+        before = st.quantity
+        st.quantity = before + change
+    } else {
+        Stock.add(workshop_id=workshop_id, item_id=item_id, quantity=change)
+    }
+    let after = before + change
+    Movement.add(workshop_id=workshop_id, item_id=item_id, date=date, change=change, reason=reason, job_id=job_id, quantity_after=after)
+    return after
+}
+
+fn valid_day(d: str) -> bool {
+    let b = d.bytes()
+    if len(b) != 10 { return false }
+    for i in range(10) {
+        if i == 4 or i == 7 {
+            if b[i] != 45 { return false }
+        } else {
+            if b[i] < 48 or b[i] > 57 { return false }
+        }
+    }
+    let y = (b[0] - 48) * 1000 + (b[1] - 48) * 100 + (b[2] - 48) * 10 + (b[3] - 48)
+    let m = (b[5] - 48) * 10 + (b[6] - 48)
+    let dd = (b[8] - 48) * 10 + (b[9] - 48)
+    if y < 2000 or y > 2099 { return false }
+    if m < 1 or m > 12 { return false }
+    let days = 31
+    if m == 4 or m == 6 or m == 9 or m == 11 { days = 30 }
+    if m == 2 { days = 28 }
+    if m == 2 and y % 4 == 0 { days = 29 }
+    return dd >= 1 and dd <= days
+}
+
+fn valid_email(e: str) -> bool {
+    if e == "" { return true }
+    if " " in e { return false }
+    let parts = e.split("@")
+    if len(parts) != 2 { return false }
+    return parts[0] != "" and parts[1] != ""
+}
+
+fn has_alnum(s: str) -> bool {
+    for n in s.bytes() {
+        if (n >= 48 and n <= 57) or (n >= 65 and n <= 90) or (n >= 97 and n <= 122) { return true }
+    }
+    return false
+}
+
+fn ascii_lower(s: str) -> str {
+    let out: [int] = []
+    for n in s.bytes() {
+        if n >= 65 and n <= 90 {
+            out.append(n + 32)
+        } else {
+            out.append(n)
+        }
+    }
+    return bytes(out)
+}

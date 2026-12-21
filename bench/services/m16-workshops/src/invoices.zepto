@@ -1,0 +1,101 @@
+route POST "/jobs/{id}/invoice" (me: User = auth, job: Job = find_job, boss: User = job_billing, body: DateBody) -> 201 InvoiceOut {
+    if not valid_day(body.date) { fail(400, "the date is not a valid day") }
+    if job.status != "finished" { fail(409, "only a finished job can be invoiced") }
+    check_open(job.workshop_id, body.date)
+    let v = find_vehicle(me, job.vehicle_id)
+    let cust = find_customer(me, v.customer_id)
+    let total = lines_total(job.id)
+    # The credit limit is in euros. The balances of the customer, with this invoice added in its currency, are
+    # turned into euros with the rate on the date of the invoice (rounded half up).
+    if cust.credit_limit != none {
+        let bal = balances_of(cust.id)
+        let eur_sum = bal["EUR"]
+        let chf_sum = bal["CHF"]
+        if job.currency == "CHF" {
+            chf_sum += total
+        } else {
+            eur_sum += total
+        }
+        let in_eur = eur_sum
+        if chf_sum != 0 {
+            let rate = rate_on(me.organisation_id, body.date) ?? fail(409, "there is no exchange rate on that date")
+            in_eur += div_round(chf_sum * 10000, rate)
+        }
+        if in_eur > cust.credit_limit! {
+            fail(409, "the invoice would take the customer over the credit limit")
+        }
+    }
+    # The number: the code of the workshop, the year of the invoice and the count of the invoices of the workshop
+    # in that year, including this one.
+    let ws = Workshop.get(job.workshop_id) ?? fail(404, "no such workshop")
+    let year = body.date[:4]
+    let count = 1
+    for prev in Invoice.all(workshop_id=job.workshop_id) {
+        if prev.date[:4] == year { count += 1 }
+    }
+    let number = f"{ws.code}-{year}-{count:04d}"
+    let inv = Invoice.add(organisation_id=job.organisation_id, number=number, job_id=job.id, workshop_id=job.workshop_id, customer_id=v.customer_id, date=body.date, total=total, currency=job.currency)
+    add_posting(job.workshop_id, cust.id, body.date, "invoice", total, inv.id)
+    job.status = "invoiced"
+    job.invoice_id = inv.id
+    return invoice_out(inv)
+}
+
+route GET "/invoices/{id}" (me: User = auth, inv: Invoice = find_invoice, ok: User = inv_member) -> InvoiceOut {
+    return invoice_out(inv)
+}
+
+route GET "/customers/{id}/invoices" (me: User = auth, cust: Customer = find_customer) -> [InvoiceOut] {
+    let out: [InvoiceOut] = []
+    for i in Invoice.all(customer_id=cust.id) {
+        if is_member(me, i.workshop_id) { out.append(invoice_out(i)) }
+    }
+    return out
+}
+
+# Step 19: a payment for this invoice alone: one allocation of its whole amount.
+route POST "/invoices/{id}/payments" (me: User = auth, inv: Invoice = find_invoice, boss: User = inv_billing, body: NewPayment) -> 201 PaymentOut {
+    if not valid_day(body.date) { fail(400, "the date is not a valid day") }
+    check_open(inv.workshop_id, body.date)
+    let open_amount = open_of(inv)
+    if body.amount > open_amount { fail(409, "more than the open amount") }
+    let pay = Payment.add(organisation_id=inv.organisation_id, workshop_id=inv.workshop_id, customer_id=inv.customer_id, date=body.date, amount=body.amount, method=body.method, currency=inv.currency)
+    Allocation.add(payment_id=pay.id, invoice_id=inv.id, amount=body.amount)
+    add_posting(inv.workshop_id, inv.customer_id, body.date, "payment", -body.amount, inv.id)
+    return payment_out(pay)
+}
+
+# Step 19: every payment with an allocation to the invoice, cancelled ones too, by id.
+route GET "/invoices/{id}/payments" (me: User = auth, inv: Invoice = find_invoice, ok: User = inv_member) -> [PaymentOut] {
+    let ids = [a.payment_id for a in Allocation.all(invoice_id=inv.id)]
+    ids.sort()
+    return [payment_out(Payment.get(pid)!) for pid in ids]
+}
+
+# The number an invoice had before step 16 (a number, stored as int) becomes old_number.
+struct OldInvoice { number: int }
+
+migrate "keep old invoice numbers" (row: Invoice, old: OldInvoice) {
+    row.old_number = old.number
+}
+
+# Existing data: every invoice gets its number CODE-YEAR-COUNT, counted per workshop and year in the order of the old
+# numbers.
+migrate "invoice numbers by workshop and year" {
+    let rows: [(int, int, int)] = []
+    for inv in Invoice {
+        rows.append((inv.workshop_id, inv.old_number ?? 0, inv.id))
+    }
+    rows.sort()
+    let counts: {(int, str): int} = {}
+    for r in rows {
+        let ws_id, old_no, inv_id = r
+        let inv = Invoice.get(inv_id)!
+        let year = inv.date[:4]
+        let key = (ws_id, year)
+        let count = counts.get(key, 0) + 1
+        counts[key] = count
+        let ws = Workshop.get(ws_id)!
+        inv.number = f"{ws.code}-{year}-{count:04d}"
+    }
+}

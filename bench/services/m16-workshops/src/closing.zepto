@@ -1,0 +1,14 @@
+# Closing the books: nothing may be booked in a workshop on or before its closed_until date (see check_open).
+
+route PUT "/workshops/{id}/closing" (me: User = auth, ws: Workshop = find_workshop, boss: User = ws_manager, body: ClosingBody) -> WorkshopOut {
+    if not valid_day(body.closed_until) { fail(400, "the date is not a valid day") }
+    let before = ws.closed_until ?? ""
+    if before != "" and body.closed_until < before {
+        fail(409, f"the books are already closed until {before}")
+    }
+    let snap = audit_snapshot()
+    ws.closed_until = body.closed_until
+    let out = workshop_out(ws)
+    audit_end(snap, me.id, "workshop", ws.id)
+    return out
+}

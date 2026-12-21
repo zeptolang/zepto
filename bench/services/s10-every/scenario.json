@@ -1,0 +1,55 @@
+{
+  "name": "s10-every",
+  "category": "every-background",
+  "source": "bench/services/s10-every/src/main.zepto",
+  "src": "src",
+  "health": "/health",
+  "expected_status_classes": [
+    "2xx"
+  ],
+  "ignore_json_fields": [
+    "ticks"
+  ],
+  "setup": [
+    {
+      "repeat": 10,
+      "correctness_repeat": 10,
+      "parallel": false,
+      "method": "POST",
+      "path": "/events",
+      "json": {
+        "kind": "k${mod10}",
+        "value": 100
+      },
+      "expect_status": [
+        201
+      ]
+    }
+  ],
+  "requests": [
+    {
+      "weight": 40,
+      "method": "GET",
+      "path": "/stats"
+    },
+    {
+      "weight": 30,
+      "method": "GET",
+      "path": "/kind/k0"
+    },
+    {
+      "weight": 15,
+      "method": "GET",
+      "path": "/summary"
+    },
+    {
+      "weight": 15,
+      "method": "POST",
+      "path": "/events",
+      "json": {
+        "kind": "k0",
+        "value": 5
+      }
+    }
+  ]
+}

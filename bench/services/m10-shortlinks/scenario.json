@@ -1,0 +1,109 @@
+{
+  "name": "m10-shortlinks",
+  "category": "redirect-html-table",
+  "source": "zepto-bench/results/20261220-204942-web-zrefs/code/w6-shortlinks/zepto/s0/a1",
+  "src": "src",
+  "health": "/health",
+  "expected_status_classes": [
+    "2xx",
+    "3xx"
+  ],
+  "ignore_json_fields": [
+    "token",
+    "created_at",
+    "expires_at"
+  ],
+  "setup": [
+    {
+      "method": "POST",
+      "path": "/register",
+      "json": {
+        "username": "alice",
+        "password": "Password123!"
+      },
+      "expect_status": [
+        201
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/login",
+      "json": {
+        "username": "alice",
+        "password": "Password123!"
+      },
+      "expect_status": [
+        200
+      ],
+      "save_json": {
+        "token": "token"
+      }
+    },
+    {
+      "repeat": "rows",
+      "correctness_repeat": 25,
+      "method": "POST",
+      "path": "/links",
+      "headers": {
+        "Authorization": "Bearer ${token}"
+      },
+      "json": {
+        "slug": "lnk${i}",
+        "url": "https://example.com/p/${i}",
+        "title": "Link ${i} cat${mod10}"
+      },
+      "expect_status": [
+        201
+      ]
+    }
+  ],
+  "requests": [
+    {
+      "weight": 40,
+      "method": "GET",
+      "path": "/s/lnk${sample}",
+      "sample_count": 25,
+      "samples": 25,
+      "headers": {
+        "Referer": "https://news.example/"
+      }
+    },
+    {
+      "weight": 20,
+      "method": "GET",
+      "path": "/links/lnk0/page",
+      "headers": {
+        "Authorization": "Bearer ${token}"
+      }
+    },
+    {
+      "weight": 20,
+      "method": "GET",
+      "path": "/links/lnk0/stats",
+      "headers": {
+        "Authorization": "Bearer ${token}"
+      }
+    },
+    {
+      "weight": 10,
+      "method": "GET",
+      "path": "/links?q=cat3&sort=clicks",
+      "headers": {
+        "Authorization": "Bearer ${token}"
+      }
+    },
+    {
+      "weight": 10,
+      "method": "POST",
+      "path": "/links",
+      "headers": {
+        "Authorization": "Bearer ${token}"
+      },
+      "json": {
+        "slug": "n{{SEQ000000}}",
+        "url": "https://example.com/new",
+        "title": "New link"
+      }
+    }
+  ]
+}

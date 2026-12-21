@@ -1,0 +1,54 @@
+{
+  "name": "s01-load",
+  "category": "stateless-json-html-large",
+  "source": "tests/native/web/load.zepto",
+  "src": "src",
+  "health": "/small/0",
+  "expected_status_classes": [
+    "2xx"
+  ],
+  "setup": [],
+  "requests": [
+    {
+      "weight": 30,
+      "method": "GET",
+      "path": "/small/7"
+    },
+    {
+      "weight": 15,
+      "method": "GET",
+      "path": "/big/500"
+    },
+    {
+      "weight": 15,
+      "method": "POST",
+      "path": "/parse",
+      "json_items": {
+        "count": 1500,
+        "template": {
+          "name": "item${i}",
+          "qty": "${i_mod100}",
+          "tags": [
+            "a",
+            "b"
+          ]
+        }
+      }
+    },
+    {
+      "weight": 20,
+      "method": "GET",
+      "path": "/page?v=hello%26world&n=100"
+    },
+    {
+      "weight": 15,
+      "method": "GET",
+      "path": "/map?k=250"
+    },
+    {
+      "weight": 5,
+      "method": "POST",
+      "path": "/count"
+    }
+  ]
+}

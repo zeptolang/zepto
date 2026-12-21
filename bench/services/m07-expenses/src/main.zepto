@@ -1,0 +1,326 @@
+# Expense reports: users record business expenses, by hand or by CSV import.
+
+table User {
+    username: str unique
+    password: str
+    budget: int?
+}
+
+table Session {
+    hash: str unique
+    user_id: User.id cascade
+}
+
+table Expense {
+    user_id: User.id cascade
+    amount: int
+    category: str
+    date: str
+    comment: str = ""
+}
+
+struct Register { username: str(3..30, "[A-Za-z0-9_-]+"), password: str(8..100) }
+struct Credentials { username: str, password: str }
+struct UserOut { id: int, username: str }
+struct TokenOut { token: str }
+struct ExpenseIn { amount: int(1..100000000), category: str(1..50), date: str(date), comment: str(..500) = "" }
+struct ExpenseOut { id: int, amount: int, category: str, date: str, comment: str }
+struct ExpenseList { total: int, items: [ExpenseOut] }
+struct MonthRow { month: str, count: int, total: int }
+struct BudgetIn { monthly: int(1..1000000000)? }
+struct BudgetOut { monthly: int? }
+struct ImportOut { imported: int }
+struct ImportError { error: str, line: int }
+struct Parsed { date: str, amount: int, category: str, comment: str }
+struct Health { status: str }
+
+# ---------- helpers ----------
+
+fn auth(req: Request) -> User {
+    let s = Session.find(hash=sha256(req.bearer()))
+    if s == none { fail(401, "log in first") }
+    return User.get(s.user_id)!
+}
+
+fn own_expense(me: User, id: int) -> Expense {
+    let e = Expense.get(id) ?? fail(404, "no such expense")
+    if e.user_id != me.id { fail(404, "no such expense") }
+    return e
+}
+
+fn to_out(e: Expense) -> ExpenseOut {
+    return ExpenseOut(e.id, e.amount, e.category, e.date, e.comment)
+}
+
+fn check_range(d: str) {
+    if d < "2000-01-01" or d > "2099-12-31" {
+        fail(400, "the date must be a day from 2000 to 2099")
+    }
+}
+
+fn is_leap(y: int) -> bool {
+    return y % 4 == 0 and (y % 100 != 0 or y % 400 == 0)
+}
+
+fn valid_date(d: str) -> bool {
+    if len(d) != 10 or d[4] != "-" or d[7] != "-" { return false }
+    if not (d[0:4].isdigit() and d[5:7].isdigit() and d[8:10].isdigit()) { return false }
+    let y = int(d[0:4])
+    let m = int(d[5:7])
+    let day = int(d[8:10])
+    if m < 1 or m > 12 or day < 1 { return false }
+    let dim = 31
+    if m == 4 or m == 6 or m == 9 or m == 11 { dim = 30 }
+    if m == 2 {
+        dim = 28
+        if is_leap(y) { dim = 29 }
+    }
+    return day <= dim
+}
+
+# Euro text like "12.50" or "12" to cents. Returns 0 when the text is invalid.
+fn parse_cents(text: str) -> int {
+    let parts = text.strip().split(".")
+    if len(parts) > 2 { return 0 }
+    let whole = parts[0]
+    if len(whole) < 1 or len(whole) > 12 or not whole.isdigit() { return 0 }
+    let cents = int(whole) * 100
+    if len(parts) == 2 {
+        let frac = parts[1]
+        if len(frac) < 1 or len(frac) > 2 or not frac.isdigit() { return 0 }
+        if len(frac) == 1 { cents += int(frac) * 10 } else { cents += int(frac) }
+    }
+    return cents
+}
+
+fn cents_text(c: int) -> str {
+    return f"{c // 100}.{c % 100:02d}"
+}
+
+fn char_len(s: str) -> int {
+    return len(list(s))
+}
+
+fn safe_name(n: str) -> str {
+    let out = ""
+    for c in n {
+        if c.isalnum() or c == "-" or c == "_" { out += c }
+    }
+    if out == "" { return "expenses" }
+    return out
+}
+
+fn bad_line(line: int, msg: str) -> Response {
+    return Response(to_json(ImportError(msg, line)), status=400, type="application/json")
+}
+
+# True if spending `extra` more in `month` keeps the user within the budget.
+# `skip` is an expense id to leave out of the sum (-1 for none).
+fn budget_ok(me: User, month: str, extra: int, skip: int) -> bool {
+    let b = me.budget
+    if b == none { return true }
+    let used = sum([e.amount for e in Expense.all(user_id=me.id) if e.date[0:7] == month and e.id != skip])
+    return used + extra <= b!
+}
+
+fn filtered(me: User, cat: str?, d_from: str?, d_to: str?, lo: int?, hi: int?) -> [Expense] {
+    let c = cat ?? ""
+    let f = d_from ?? ""
+    let t = d_to ?? "9999-12-31"
+    let a = lo ?? 0
+    let b = hi ?? 1000000000
+    let found: [Expense] = []
+    for e in Expense.all(user_id=me.id) {
+        if c != "" and e.category != c { continue }
+        if e.date < f or e.date > t { continue }
+        if e.amount < a or e.amount > b { continue }
+        found.append(e)
+    }
+    return found
+}
+
+fn sort_rows(rows: [Expense], by: str, desc: bool) {
+    if by == "amount" {
+        rows.sort(key=e => (e.amount, e.id), reverse=desc)
+    } elif by == "category" {
+        rows.sort(key=e => (e.category, e.id), reverse=desc)
+    } else {
+        rows.sort(key=e => (e.date, e.id), reverse=desc)
+    }
+}
+
+# ---------- users ----------
+
+route GET "/health" -> Health {
+    return Health("ok")
+}
+
+route POST "/register" (body: Register) -> 201 UserOut {
+    if User.find(username=body.username) != none { fail(409, "this username is taken") }
+    let u = User.add(username=body.username, password=hash_password(body.password))
+    return UserOut(u.id, u.username)
+}
+
+route POST "/login" (body: Credentials) -> TokenOut {
+    let u = User.find(username=body.username)
+    if u == none or not check_password(body.password, u.password) {
+        fail(401, "wrong username or password")
+    }
+    let token = random_token()
+    Session.add(hash=sha256(token), user_id=u.id)
+    return TokenOut(token)
+}
+
+# ---------- budget ----------
+
+route GET "/budget" (me: User = auth) -> BudgetOut {
+    return BudgetOut(me.budget)
+}
+
+route PUT "/budget" (me: User = auth, body: partial BudgetIn) -> BudgetOut {
+    if not body.has("monthly") { fail(400, "monthly is missing") }
+    me.budget = body.monthly
+    return BudgetOut(me.budget)
+}
+
+# ---------- expenses ----------
+
+route POST "/expenses" (me: User = auth, body: ExpenseIn) -> 201 ExpenseOut {
+    check_range(body.date)
+    if not budget_ok(me, body.date[0:7], body.amount, -1) {
+        fail(409, "this expense would put the month over the budget")
+    }
+    let e = Expense.add(user_id=me.id, amount=body.amount, category=body.category, date=body.date, comment=body.comment)
+    return to_out(e)
+}
+
+route GET "/expenses" (
+    me: User = auth,
+    category: str(1..50)?,
+    from: str(date)?,
+    to: str(date)?,
+    min: int(0..)?,
+    max: int(0..)?,
+    sort: str("date" | "amount" | "category") = "date",
+    order: str("asc" | "desc") = "desc",
+    limit: int(1..200) = 50,
+    offset: int(0..) = 0
+) -> ExpenseList {
+    let rows = filtered(me, category, from, to, min, max)
+    sort_rows(rows, sort, order == "desc")
+    let total = len(rows)
+    let page = rows[offset:offset + limit]
+    return ExpenseList(total, [to_out(e) for e in page])
+}
+
+# Must come before the /expenses/{id} routes so "export" is not read as an id.
+route GET "/expenses/export" (
+    me: User = auth,
+    category: str(1..50)?,
+    from: str(date)?,
+    to: str(date)?,
+    min: int(0..)?,
+    max: int(0..)?,
+    name: str(1..50)?
+) -> Response {
+    let rows = filtered(me, category, from, to, min, max)
+    rows.sort(key=e => (e.date, e.id))
+    let table = [["date", "amount", "category", "comment"]]
+    for e in rows {
+        table.append([e.date, cents_text(e.amount), e.category, e.comment])
+    }
+    let base = safe_name(name ?? "")
+    let disposition = "attachment; filename=\"" + base + ".csv\""
+    return Response(csv_text(table), type="text/csv; charset=utf-8", headers={"Content-Disposition": disposition})
+}
+
+route POST "/expenses/import" (me: User = auth, req: Request) -> Response {
+    let rows = csv_rows(req.text())
+    if len(rows) == 0 or [c.strip().lower() for c in rows[0]] != ["date", "amount", "category", "comment"] {
+        return bad_line(1, "the first line must be date,amount,category,comment")
+    }
+    let items: [Parsed] = []
+    for i, r in enumerate(rows) {
+        if i == 0 { continue }
+        let line = i + 1
+        if len(r) == 1 and r[0].strip() == "" { continue }
+        if len(r) < 3 or len(r) > 4 {
+            return bad_line(line, "expected the columns date,amount,category,comment")
+        }
+        let date = r[0].strip()
+        if not valid_date(date) or date < "2000-01-01" or date > "2099-12-31" {
+            return bad_line(line, "bad date: " + date)
+        }
+        let amount = parse_cents(r[1])
+        if amount < 1 or amount > 100000000 {
+            return bad_line(line, "bad amount: " + r[1])
+        }
+        let category = r[2]
+        if char_len(category) < 1 or char_len(category) > 50 {
+            return bad_line(line, "category must be 1 to 50 characters")
+        }
+        let comment = if len(r) == 4 { r[3] } else { "" }
+        if char_len(comment) > 500 {
+            return bad_line(line, "comment must be at most 500 characters")
+        }
+        if len(items) >= 1000 {
+            return bad_line(line, "at most 1000 expenses per file")
+        }
+        items.append(Parsed(date, amount, category, comment))
+    }
+    # Check the budget for the whole file before storing anything.
+    let added: {str: int} = {}
+    for it in items {
+        let m = it.date[0:7]
+        added[m] = added.get(m, 0) + it.amount
+    }
+    for m in added.keys() {
+        if not budget_ok(me, m, added[m], -1) {
+            fail(409, f"this import would put {m} over the budget")
+        }
+    }
+    for it in items {
+        Expense.add(user_id=me.id, amount=it.amount, category=it.category, date=it.date, comment=it.comment)
+    }
+    return Response(to_json(ImportOut(len(items))), status=201, type="application/json")
+}
+
+route GET "/expenses/{id}" (me: User = auth, e: Expense = own_expense) -> ExpenseOut {
+    return to_out(e)
+}
+
+route PUT "/expenses/{id}" (me: User = auth, e: Expense = own_expense, body: ExpenseIn) -> ExpenseOut {
+    check_range(body.date)
+    if not budget_ok(me, body.date[0:7], body.amount, e.id) {
+        fail(409, "this change would put the month over the budget")
+    }
+    e.amount = body.amount
+    e.category = body.category
+    e.date = body.date
+    e.comment = body.comment
+    return to_out(e)
+}
+
+route DELETE "/expenses/{id}" (me: User = auth, e: Expense = own_expense) {
+    e.delete()
+}
+
+# ---------- reports ----------
+
+route GET "/reports/monthly" (me: User = auth, year: int(2000..2099)) -> [MonthRow] {
+    let ys = f"{year:04d}"
+    let totals: {str: int} = {}
+    let counts: {str: int} = {}
+    for e in Expense.all(user_id=me.id) {
+        if e.date[0:4] == ys {
+            let m = e.date[0:7]
+            totals[m] = totals.get(m, 0) + e.amount
+            counts[m] = counts.get(m, 0) + 1
+        }
+    }
+    return [MonthRow(m, counts[m], totals[m]) for m in sorted(totals.keys())]
+}
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1], max_body=1048576)
+}

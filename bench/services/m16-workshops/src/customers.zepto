@@ -1,0 +1,65 @@
+route POST "/customers" (me: User = auth, body: NewCustomer) -> 201 CustomerOut {
+    let before = audit_snapshot()
+    let cust = Customer.add(organisation_id=me.organisation_id, name=body.name)
+    let out = customer_out(cust)
+    audit_end(before, me.id, "customer", cust.id)
+    return out
+}
+
+# Without archived=true: the customers that are not in the archive. With archived=true: only those in the archive.
+route GET "/customers" (me: User = auth, q: str = "", archived: str("true" | "false") = "false") -> [CustomerOut] {
+    let needle = ascii_lower(q)
+    let shown = archived == "true"
+    let out: [CustomerOut] = []
+    for c in Customer.all(organisation_id=me.organisation_id) {
+        if c.archived != shown { continue }
+        if needle in ascii_lower(c.name) or contact_has_text(c.id, needle) {
+            out.append(customer_out(c))
+        }
+    }
+    return out
+}
+
+route GET "/customers/{id}" (me: User = auth, cust: Customer = find_customer) -> CustomerOut {
+    return customer_out(cust)
+}
+
+route PATCH "/customers/{id}" (me: User = auth, cust: Customer = find_customer, body: partial CustomerChanges) -> CustomerOut {
+    if cust.archived { fail(409, "this customer is in the archive") }
+    if not body.has("name") { fail(400, "nothing to change") }
+    let before = audit_snapshot()
+    cust.name = body.name
+    let out = customer_out(cust)
+    audit_end(before, me.id, "customer", cust.id)
+    return out
+}
+
+# The plate is kept in its normal form (see plate_key), and a plate belongs to one vehicle only within the organisation
+# among the vehicles that are not in the archive.
+route POST "/customers/{id}/vehicles" (me: User = auth, cust: Customer = find_customer, body: NewVehicle) -> 201 VehicleOut {
+    if cust.archived { fail(409, "this customer is in the archive") }
+    if not has_alnum(body.plate) { fail(400, "the plate needs a letter or a digit") }
+    let plate = plate_key(body.plate)
+    if Vehicle.find(organisation_id=me.organisation_id, plate=plate, archived=false) != none {
+        fail(409, "this plate belongs to a vehicle already")
+    }
+    let before = audit_snapshot()
+    let v = Vehicle.add(organisation_id=cust.organisation_id, customer_id=cust.id, plate=plate, model=body.model)
+    let out = vehicle_out(v)
+    audit_end(before, me.id, "vehicle", v.id)
+    return out
+}
+
+# Without archived=true: the vehicles that are not in the archive. With archived=true: only those in the archive.
+route GET "/customers/{id}/vehicles" (me: User = auth, cust: Customer = find_customer, archived: str("true" | "false") = "false") -> [VehicleOut] {
+    let shown = archived == "true"
+    let out: [VehicleOut] = []
+    for v in Vehicle.all(customer_id=cust.id) {
+        if v.archived == shown { out.append(vehicle_out(v)) }
+    }
+    return out
+}
+
+route GET "/vehicles/{id}" (me: User = auth, v: Vehicle = find_vehicle) -> VehicleOut {
+    return vehicle_out(v)
+}

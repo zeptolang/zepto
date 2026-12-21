@@ -1,0 +1,67 @@
+# Step 11: the monthly report of a workshop (GET /workshops/{id}/report?month=YYYY-MM).
+# The amounts are in the currency of the workshop.
+
+struct PartUsed { item_id: int, quantity: int }
+struct ReportOut { workshop_id: int, currency: str, month: str, invoices: int, invoiced: int, parts: int, labour: int, paid: int, credited: int, open: int, parts_used: [PartUsed] }
+
+# True for "YYYY-MM" from 2000-01 to 2099-12.
+fn valid_month(m: str) -> bool {
+    let b = m.bytes()
+    if len(b) != 7 { return false }
+    if b[4] != 45 { return false }
+    for i in [0, 1, 2, 3, 5, 6] {
+        if b[i] < 48 or b[i] > 57 { return false }
+    }
+    let y = (b[0] - 48) * 1000 + (b[1] - 48) * 100 + (b[2] - 48) * 10 + (b[3] - 48)
+    let mo = (b[5] - 48) * 10 + (b[6] - 48)
+    return y >= 2000 and y <= 2099 and mo >= 1 and mo <= 12
+}
+
+# The figures of one month. "The invoices of the month" are the invoices of the workshop dated in the month.
+route GET "/workshops/{id}/report" (me: User = auth, ws: Workshop = find_workshop, boss: User = ws_billing, month: str) -> ReportOut {
+    if not valid_month(month) { fail(400, "month must be YYYY-MM, from 2000-01 to 2099-12") }
+    let invoices = 0
+    let invoiced = 0
+    let open_sum = 0
+    let parts = 0
+    let labour = 0
+    let used: {int: int} = {}
+    for inv in Invoice.all(workshop_id=ws.id) {
+        if inv.date[:7] != month { continue }
+        invoices += 1
+        invoiced += inv.total
+        open_sum += open_of(inv)
+        for ln in job_lines(inv.job_id) {
+            if ln.kind == "part" {
+                parts += ln.amount
+                used[ln.item_id] = used.get(ln.item_id, 0) + ln.quantity
+            } else {
+                labour += ln.amount
+            }
+        }
+    }
+    # Step 19: every payment of the workshop dated in the month counts, also one cancelled later; a payment cancelled
+    # in the month is taken away again.
+    let paid = 0
+    for p in Payment.all(workshop_id=ws.id) {
+        if p.date[:7] == month { paid += p.amount }
+        let cx = p.cancelled_on ?? ""
+        if cx != "" and cx[:7] == month { paid -= p.amount }
+    }
+    # The approved credits of the workshop's invoices that are dated in the month, whatever the date of the invoice.
+    let credited = 0
+    for c in Credit.all(workshop_id=ws.id) {
+        if c.status == "approved" and c.date[:7] == month { credited += c.amount }
+    }
+    let rows: [(int, int)] = []
+    for item_id, qty in used.items() {
+        rows.append((-qty, item_id))
+    }
+    rows.sort()
+    let parts_used: [PartUsed] = []
+    for r in rows {
+        let neg, iid = r
+        parts_used.append(PartUsed(item_id=iid, quantity=-neg))
+    }
+    return ReportOut(workshop_id=ws.id, currency=ws.currency, month=month, invoices=invoices, invoiced=invoiced, parts=parts, labour=labour, paid=paid, credited=credited, open=open_sum, parts_used=parts_used)
+}

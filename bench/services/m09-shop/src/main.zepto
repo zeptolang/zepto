@@ -1,0 +1,333 @@
+# Small shop: customers, products, coupons and orders.
+
+table Customer {
+    username: str unique
+    password_hash: str
+}
+
+table Session {
+    hash: str unique
+    customer_id: Customer.id cascade
+}
+
+table Product {
+    name: str
+    description: str
+    price: int
+    stock: int
+}
+
+table Coupon {
+    code: str unique
+    percent: int
+    single_use: bool
+    uses: int
+}
+
+table Order {
+    customer_id: Customer.id
+    lines: [Line]
+    subtotal: int
+    discount: int
+    total: int
+    coupon: str?
+    note: str
+    status: str
+    created_at: str
+}
+
+struct Register {
+    username: str(3..30, "[A-Za-z0-9_-]+")
+    password: str(8..100)
+}
+
+struct Login {
+    username: str
+    password: str
+}
+
+struct CustomerOut {
+    id: int
+    username: str
+}
+
+struct ProductIn {
+    name: str(1..100)
+    description: str(..2000) = ""
+    price: int(1..10000000)
+    stock: int(0..1000000)
+}
+
+struct ProductOut {
+    id: int
+    name: str
+    description: str
+    price: int
+    stock: int
+}
+
+struct CouponIn {
+    code: str(3..30, "[A-Za-z0-9-]+")
+    percent: int(1..100)
+    single_use: bool = false
+}
+
+struct CouponOut {
+    code: str
+    percent: int
+    single_use: bool
+}
+
+struct Line {
+    product_id: int
+    name: str
+    quantity: int
+    price: int
+}
+
+struct OrderItemIn {
+    product_id: int
+    quantity: int(1..1000)
+}
+
+struct OrderIn {
+    items: [OrderItemIn](1..50)
+    coupon: str?
+    note: str(..500) = ""
+}
+
+struct OrderOut {
+    id: int
+    items: [Line]
+    subtotal: int
+    discount: int
+    total: int
+    coupon: str?
+    note: str
+    status: str
+    created_at: str
+}
+
+# ---------- helpers ----------
+
+fn money(c: int) -> str {
+    return f"{c // 100}.{c % 100:02d}"
+}
+
+fn check_admin(req: Request) -> bool {
+    let want = env("ADMIN_KEY") ?? ""
+    let got = req.header("X-Admin-Key") ?? ""
+    if want == "" or got != want {
+        fail(403, "admin key needed")
+    }
+    return true
+}
+
+fn auth(req: Request) -> Customer {
+    let s = Session.find(hash=sha256(req.bearer()))
+    if s == none { fail(401, "log in first") }
+    return Customer.get(s.customer_id)!
+}
+
+fn find_product(id: int) -> Product {
+    return Product.get(id) ?? fail(404, "no such product")
+}
+
+fn own_order(me: Customer, id: int) -> Order {
+    let o = Order.get(id)
+    if o == none or o.customer_id != me.id {
+        fail(404, "no such order")
+    }
+    return o
+}
+
+fn product_out(p: Product) -> ProductOut {
+    return ProductOut(p.id, p.name, p.description, p.price, p.stock)
+}
+
+fn order_out(o: Order) -> OrderOut {
+    return OrderOut(o.id, o.lines, o.subtotal, o.discount, o.total, o.coupon, o.note, o.status, o.created_at)
+}
+
+fn product_row(p: Product) -> Html {
+    return html"<tr><td>{p.name}</td><td>{p.description}</td><td>{money(p.price)}</td></tr>"
+}
+
+fn order_row(o: Order) -> Html {
+    let c = Customer.get(o.customer_id)!
+    let who = c.username
+    let names = ", ".join([l.name for l in o.lines])
+    let qtys = ", ".join([str(l.quantity) for l in o.lines])
+    let coupon = o.coupon ?? ""
+    return html"<tr><td>{o.id}</td><td>{who}</td><td>{names}</td><td>{qtys}</td><td>{money(o.total)}</td><td>{coupon}</td><td>{o.note}</td><td>{o.status}</td></tr>"
+}
+
+# ---------- health ----------
+
+route GET "/health" -> {str: str} {
+    return {"status": "ok"}
+}
+
+# ---------- customers ----------
+
+route POST "/register" (body: Register) -> 201 CustomerOut {
+    if Customer.find(username=body.username) != none {
+        fail(409, "this name is taken")
+    }
+    let c = Customer.add(username=body.username, password_hash=hash_password(body.password))
+    return CustomerOut(c.id, c.username)
+}
+
+route POST "/login" (body: Login) -> {str: str} {
+    let c = Customer.find(username=body.username)
+    if c == none or not check_password(body.password, c.password_hash) {
+        fail(401, "wrong name or password")
+    }
+    let token = random_token()
+    Session.add(hash=sha256(token), customer_id=c.id)
+    return {"token": token}
+}
+
+# ---------- products ----------
+
+route POST "/products" (admin: bool = check_admin, body: ProductIn) -> 201 ProductOut {
+    let p = Product.add(name=body.name, description=body.description, price=body.price, stock=body.stock)
+    return product_out(p)
+}
+
+route PATCH "/products/{id}" (admin: bool = check_admin, p: Product = find_product, body: partial ProductIn) -> ProductOut {
+    body.apply(p)
+    return product_out(p)
+}
+
+route GET "/products/{id}" (p: Product = find_product) -> ProductOut {
+    return product_out(p)
+}
+
+route GET "/products" (q: str = "", sort: str("name" | "price" | "-price")?) -> [ProductOut] {
+    let found = [p for p in Product if q.lower() in p.name.lower()]
+    let how = sort ?? ""
+    if how == "name" {
+        found.sort(key=p => p.name)
+    } elif how == "price" {
+        found.sort(key=p => p.price)
+    } elif how == "-price" {
+        found.sort(key=p => -p.price)
+    }
+    return [product_out(p) for p in found]
+}
+
+route GET "/shop" (q: str = "") -> Html {
+    let found = [p for p in Product if q.lower() in p.name.lower()]
+    let rows = [product_row(p) for p in found]
+    return html"<!doctype html><title>Shop</title><form method='get' action='/shop'><input name='q' value='{q}'> <button>Search</button></form><table><tr><th>Name</th><th>Description</th><th>Price</th></tr>{rows}</table>"
+}
+
+# ---------- coupons ----------
+
+route POST "/coupons" (admin: bool = check_admin, body: CouponIn) -> 201 CouponOut {
+    if Coupon.find(code=body.code) != none {
+        fail(409, "this coupon code exists")
+    }
+    Coupon.add(code=body.code, percent=body.percent, single_use=body.single_use, uses=0)
+    return CouponOut(body.code, body.percent, body.single_use)
+}
+
+# ---------- orders ----------
+
+route POST "/orders" (me: Customer = auth, body: OrderIn) -> 201 OrderOut {
+    # 1. every product must exist; add up the wanted quantity per product
+    let need: {int: int} = {}
+    for it in body.items {
+        if Product.get(it.product_id) == none {
+            fail(400, f"unknown product {it.product_id}")
+        }
+        need[it.product_id] = need.get(it.product_id, 0) + it.quantity
+    }
+
+    # 2. the coupon must exist and be usable
+    let pct = 0
+    let code: str? = none
+    if body.coupon != none {
+        let c = Coupon.find(code=body.coupon!)
+        if c == none { fail(400, "unknown coupon") }
+        if c.single_use and c.uses > 0 {
+            fail(409, "this coupon was already used")
+        }
+        pct = c.percent
+        code = c.code
+    }
+
+    # 3. enough stock for everything
+    for pid, qty in need.items() {
+        let p = Product.get(pid)!
+        if p.stock < qty {
+            fail(409, f"not enough stock for {p.name}")
+        }
+    }
+
+    # 4. build the lines with the current prices
+    let lines: [Line] = []
+    let subtotal = 0
+    for it in body.items {
+        let p = Product.get(it.product_id)!
+        lines.append(Line(p.id, p.name, it.quantity, p.price))
+        subtotal += p.price * it.quantity
+    }
+
+    # 5. take the goods out of stock and count the coupon use
+    for pid, qty in need.items() {
+        let p = Product.get(pid)!
+        p.stock -= qty
+    }
+    if code != none {
+        let used = Coupon.find(code=code!)!
+        used.uses += 1
+    }
+
+    # 6. store the order
+    let discount = (subtotal * pct) // 100
+    let o = Order.add(
+        customer_id=me.id,
+        lines=lines,
+        subtotal=subtotal,
+        discount=discount,
+        total=subtotal - discount,
+        coupon=code,
+        note=body.note,
+        status="placed",
+        created_at=iso_time(now())
+    )
+    return order_out(o)
+}
+
+route GET "/orders" (me: Customer = auth) -> [OrderOut] {
+    let mine = Order.all(customer_id=me.id)
+    mine.sort(key=o => -o.id)
+    return [order_out(o) for o in mine]
+}
+
+route GET "/orders/{id}" (me: Customer = auth, o: Order = own_order) -> OrderOut {
+    return order_out(o)
+}
+
+route POST "/orders/{id}/cancel" (me: Customer = auth, o: Order = own_order) -> OrderOut {
+    if o.status == "cancelled" {
+        fail(409, "this order is already cancelled")
+    }
+    for ln in o.lines {
+        let p = Product.get(ln.product_id)!
+        p.stock += ln.quantity
+    }
+    o.status = "cancelled"
+    return order_out(o)
+}
+
+route GET "/admin/orders" (admin: bool = check_admin) -> Html {
+    let rows = [order_row(o) for o in Order]
+    return html"<!doctype html><title>Orders</title><h1>Orders</h1><table><tr><th>id</th><th>customer</th><th>products</th><th>quantities</th><th>total</th><th>coupon</th><th>note</th><th>status</th></tr>{rows}</table>"
+}
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1])
+}

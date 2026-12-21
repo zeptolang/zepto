@@ -1,0 +1,75 @@
+# Step 2: the staff of a workshop. A member is a user with a role ("manager" or "mechanic") in one workshop.
+
+struct SetMember { role: str("manager" | "mechanic") }
+struct MemberOut { workshop_id: int, user_id: int, role: str }
+
+fn member_out(m: Member) -> MemberOut {
+    return MemberOut(workshop_id=m.workshop_id, user_id=m.user_id, role=m.role)
+}
+
+# A user of the organisation of me; users of other organisations do not exist for me.
+fn find_user(me: User, user_id: int) -> User {
+    let u = User.get(user_id) ?? fail(404, "no such user")
+    if u.organisation_id != me.organisation_id { fail(404, "no such user") }
+    return u
+}
+
+fn find_member(id: int, user_id: int) -> Member {
+    return Member.find(workshop_id=id, user_id=user_id) ?? fail(404, "this user is not a member of the workshop")
+}
+
+route GET "/workshops/{id}/members" (me: User = auth, ws: Workshop = find_workshop, ok: User = ws_member) -> [MemberOut] {
+    let rows = Member.all(workshop_id=ws.id)
+    rows.sort(key=m => m.user_id)
+    return [member_out(m) for m in rows]
+}
+
+route PUT "/workshops/{id}/members/{user_id}" (me: User = auth, ws: Workshop = find_workshop, boss: User = ws_manager, target: User = find_user, body: SetMember) -> MemberOut {
+    if target.role == "admin" { fail(409, "an admin can not be a member of a workshop") }
+    let m = Member.find(workshop_id=ws.id, user_id=target.id)
+    if m != none {
+        m.role = body.role
+        end_deputies(ws.id)
+        return member_out(m)
+    }
+    let added = Member.add(workshop_id=ws.id, user_id=target.id, role=body.role)
+    end_deputies(ws.id)
+    return member_out(added)
+}
+
+route DELETE "/workshops/{id}/members/{user_id}" (me: User = auth, ws: Workshop = find_workshop, boss: User = ws_manager, m: Member = find_member) -> MemberOut {
+    let out = member_out(m)
+    m.delete()
+    end_deputies(ws.id)
+    return out
+}
+
+# Existing data: a staff user becomes a member of every workshop in which they opened a job.
+# In each workshop the one who opened the most jobs (ties: lowest user id) is the manager, the others are mechanics.
+migrate "staff of the workshops" {
+    let counts: {(int, int): int} = {}
+    for u in User {
+        if u.role == "staff" {
+            for j in Job.all(opened_by=u.id) {
+                let key = (j.workshop_id, u.id)
+                counts[key] = counts.get(key, 0) + 1
+            }
+        }
+    }
+    let rows: [(int, int, int)] = []
+    for key, n in counts.items() {
+        let ws, uid = key
+        rows.append((ws, -n, uid))
+    }
+    rows.sort()
+    let done: {int} = set()
+    for r in rows {
+        let ws, neg, uid = r
+        if ws in done {
+            Member.add(workshop_id=ws, user_id=uid, role="mechanic")
+        } else {
+            done.add(ws)
+            Member.add(workshop_id=ws, user_id=uid, role="manager")
+        }
+    }
+}

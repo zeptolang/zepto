@@ -1,0 +1,59 @@
+# Step 14: organisations. Everything belongs to an organisation: the users and all that they create. Organisations
+# never notice each other. The operator (the user who runs the service) creates organisations.
+
+struct NewOrgAdmin { login: str(3..20, "[a-z0-9_]+"), password: str(6..), name: str(1..100) }
+struct NewOrganisation { name: str(1..100), admin: NewOrgAdmin }
+struct OrganisationOut { id: int, name: str }
+struct OrganisationChanges { name: str(1..100) }
+
+fn need_operator(me: User) -> User {
+    if not me.operator { fail(403, "only the operator may do this") }
+    return me
+}
+
+fn organisation_out(o: Organisation) -> OrganisationOut {
+    return OrganisationOut(id=o.id, name=o.name)
+}
+
+route POST "/organisations" (me: User = auth, boss: User = need_operator, body: NewOrganisation) -> 201 OrganisationOut {
+    if User.find(login=body.admin.login) != none { fail(409, "this login is taken") }
+    let org = Organisation.add(name=body.name)
+    User.add(organisation_id=org.id, login=body.admin.login, password=hash_password(body.admin.password), name=body.admin.name, role="admin", operator=false)
+    return organisation_out(org)
+}
+
+route GET "/organisation" (me: User = auth) -> OrganisationOut {
+    let org = Organisation.get(me.organisation_id) ?? fail(404, "no such organisation")
+    return organisation_out(org)
+}
+
+route PUT "/organisation" (me: User = auth, boss: User = need_admin, body: OrganisationChanges) -> OrganisationOut {
+    let org = Organisation.get(me.organisation_id) ?? fail(404, "no such organisation")
+    org.name = body.name
+    return organisation_out(org)
+}
+
+# Existing data: everything belongs to the organisation Main; the first user (lowest id) is the operator.
+# Without any user there is no data, and the first POST /users creates Main.
+migrate "organisations" {
+    if len(User) > 0 {
+        let org = Organisation.add(name="Main")
+        let first = true
+        for u in User {
+            u.organisation_id = org.id
+            if first { u.operator = true }
+            first = false
+        }
+        for w in Workshop { w.organisation_id = org.id }
+        for c in Customer { c.organisation_id = org.id }
+        for k in Contact { k.organisation_id = org.id }
+        for v in Vehicle { v.organisation_id = org.id }
+        for i in Item { i.organisation_id = org.id }
+        for j in Job { j.organisation_id = org.id }
+        for inv in Invoice { inv.organisation_id = org.id }
+        for cr in Credit { cr.organisation_id = org.id }
+        for b in Bay { b.organisation_id = org.id }
+        for bk in Booking { bk.organisation_id = org.id }
+        for e in AuditEntry { e.organisation_id = org.id }
+    }
+}

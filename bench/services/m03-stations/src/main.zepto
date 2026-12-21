@@ -1,0 +1,201 @@
+# Weather station service.
+# Operator key: env ADMIN_KEY. Each station has its own secret key.
+
+table Station { name: str unique, unit: str, secret: str unique, high: float?, low: float? }
+table Measurement { station_id: int, time: int, value: float }
+
+struct NewStation { name: str(1..60), unit: str(1..10) }
+struct Reading { time: int(0..4102444800), value: float(-1000000.0..1000000.0) }
+struct ReadingBatch { measurements: [Reading](1..1000) }
+struct Limits { high: float(-1000000.0..1000000.0), low: float(-1000000.0..1000000.0) }
+
+struct StationCreated { id: int, name: str, unit: str, key: str }
+struct KeyOut { key: str }
+struct StationOut { id: int, name: str, unit: str, last_time: int?, last_value: float? }
+struct Received { received: int }
+struct ReadingOut { time: int, value: float }
+struct Bucket { start: int, count: int, min: float, max: float, mean: float, median: float }
+struct Alarm { start: int, end: int?, peak: float }
+
+fn admin_key() -> str {
+    return env("ADMIN_KEY") ?? ""
+}
+
+fn caller_key(req: Request) -> str {
+    return req.header("X-Key") ?? ""
+}
+
+# Only the operator may call this.
+fn require_admin(req: Request) {
+    let key = caller_key(req)
+    if key == "" { fail(401, "missing X-Key header") }
+    if key == admin_key() { return }
+    if Station.find(secret=key) != none { fail(403, "station keys cannot do this") }
+    fail(401, "unknown key")
+}
+
+# The operator, or the key of this very station.
+fn require_station(req: Request, id: int) {
+    let key = caller_key(req)
+    if key == "" { fail(401, "missing X-Key header") }
+    if key == admin_key() {
+        if Station.get(id) == none { fail(404, "no such station") }
+        return
+    }
+    let s = Station.find(secret=key) ?? fail(401, "unknown key")
+    if s.id != id { fail(403, "this key belongs to another station") }
+}
+
+fn last_measurement(station_id: int) -> Measurement? {
+    let rows = Measurement.all(station_id=station_id)
+    if len(rows) == 0 { return none }
+    let best = rows[0]
+    for m in rows {
+        if m.time > best.time { best = m }
+    }
+    return best
+}
+
+fn station_out(s: Station) -> StationOut {
+    let last = last_measurement(s.id)
+    if last == none { return StationOut(s.id, s.name, s.unit, none, none) }
+    return StationOut(s.id, s.name, s.unit, last!.time, last!.value)
+}
+
+route GET "/health" () -> str { return "ok" }
+
+route POST "/stations" (req: Request, body: NewStation) -> 201 StationCreated {
+    require_admin(req)
+    if Station.find(name=body.name) != none { fail(409, "this name is taken") }
+    let key = random_token(length=40)
+    let s = Station.add(name=body.name, unit=body.unit, secret=key)
+    return StationCreated(s.id, s.name, s.unit, key)
+}
+
+route GET "/stations" (req: Request, sort: str("name" | "-name") = "name", q: str = "") -> [StationOut] {
+    require_admin(req)
+    let found = [s for s in Station if q.lower() in s.name.lower()]
+    let desc = sort == "-name"
+    found.sort(key=s => s.name, reverse=desc)
+    return [station_out(s) for s in found]
+}
+
+route POST "/stations/{id}/key" (req: Request, id: int) -> KeyOut {
+    require_admin(req)
+    let s = Station.get(id) ?? fail(404, "no such station")
+    let key = random_token(length=40)
+    s.secret = key
+    return KeyOut(key)
+}
+
+route DELETE "/stations/{id}" (req: Request, id: int) {
+    require_admin(req)
+    let s = Station.get(id) ?? fail(404, "no such station")
+    for m in Measurement.all(station_id=id) {
+        m.delete()
+    }
+    s.delete()
+}
+
+route POST "/stations/{id}/measurements" (req: Request, id: int, body: ReadingBatch) -> Received {
+    require_station(req, id)
+    for r in body.measurements {
+        let old = Measurement.find(station_id=id, time=r.time)
+        if old == none {
+            Measurement.add(station_id=id, time=r.time, value=r.value)
+        } else {
+            let m = old!
+            m.value = r.value
+        }
+    }
+    return Received(len(body.measurements))
+}
+
+route GET "/stations/{id}/measurements" (req: Request, id: int, from: int(0..4102444800) = 0, to: int(0..4102444801) = 4102444801, limit: int(1..1000) = 100) -> [ReadingOut] {
+    require_station(req, id)
+    let rows = Measurement.all(station_id=id)
+    let picked = [m for m in rows if m.time >= from and m.time < to]
+    picked.sort(key=m => m.time)
+    let out: [ReadingOut] = []
+    for m in picked {
+        if len(out) >= limit { break }
+        out.append(ReadingOut(m.time, m.value))
+    }
+    return out
+}
+
+route GET "/stations/{id}/summary" (req: Request, id: int, from: int(0..4102444800), to: int(0..4102444800), step: int(60..86400)) -> [Bucket] {
+    require_station(req, id)
+    if from >= to { fail(400, "from must be before to") }
+    let pieces = (to - from + step - 1) // step
+    if pieces > 1000 { fail(400, "too many pieces, use a larger step") }
+    let groups: {int: [float]} = {}
+    for m in Measurement.all(station_id=id) {
+        if m.time >= from and m.time < to {
+            let k = (m.time - from) // step
+            if k not in groups { groups[k] = [] }
+            groups[k].append(m.value)
+        }
+    }
+    let keys = sorted(groups.keys())
+    let out: [Bucket] = []
+    for k in keys {
+        let vals = groups[k]
+        vals.sort()
+        let n = len(vals)
+        let total = sum(vals)
+        let med = 0.0
+        if n % 2 == 1 {
+            med = vals[n // 2]
+        } else {
+            med = (vals[n // 2 - 1] + vals[n // 2]) / 2
+        }
+        out.append(Bucket(from + k * step, n, vals[0], vals[n - 1], round(total / n, 3), round(med, 3)))
+    }
+    return out
+}
+
+route PUT "/stations/{id}/limits" (req: Request, id: int, body: Limits) -> Limits {
+    require_admin(req)
+    let s = Station.get(id) ?? fail(404, "no such station")
+    if body.low > body.high { fail(400, "low must not be greater than high") }
+    s.high = body.high
+    s.low = body.low
+    return Limits(body.high, body.low)
+}
+
+route GET "/stations/{id}/alarms" (req: Request, id: int) -> [Alarm] {
+    require_station(req, id)
+    let s = Station.get(id) ?? fail(404, "no such station")
+    let out: [Alarm] = []
+    let hi = s.high
+    let lo = s.low
+    if hi == none or lo == none { return out }
+    let h = hi!
+    let l = lo!
+    let rows = Measurement.all(station_id=id)
+    rows.sort(key=m => m.time)
+    let inside = false
+    let start = 0
+    let peak = 0.0
+    for m in rows {
+        if not inside {
+            if m.value > h {
+                inside = true
+                start = m.time
+                peak = m.value
+            }
+        } elif m.value < l {
+            out.append(Alarm(start, m.time, peak))
+            inside = false
+        } else {
+            if m.value > peak { peak = m.value }
+        }
+    }
+    if inside { out.append(Alarm(start, none, peak)) }
+    return out
+}
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1], max_body=1000000)
+}

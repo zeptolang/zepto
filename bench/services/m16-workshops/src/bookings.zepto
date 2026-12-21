@@ -1,0 +1,66 @@
+# Bookings: a job books a bay for a time on a day.
+
+struct NewBooking { bay_id: int, date: str, start: str(5..5), end: str(5..5) }
+struct BookingOut { id: int, job_id: int, bay_id: int, date: str, start: str, end: str }
+
+# True for "HH:MM" from 00:00 to 23:45 on a quarter of an hour.
+fn valid_time(t: str) -> bool {
+    let b = t.bytes()
+    if len(b) != 5 { return false }
+    if b[2] != 58 { return false }
+    for i in [0, 1, 3, 4] {
+        if b[i] < 48 or b[i] > 57 { return false }
+    }
+    let h = (b[0] - 48) * 10 + (b[1] - 48)
+    let m = (b[3] - 48) * 10 + (b[4] - 48)
+    if h > 23 { return false }
+    return m == 0 or m == 15 or m == 30 or m == 45
+}
+
+fn find_booking(me: User, id: int) -> Booking {
+    let bk = Booking.get(id) ?? fail(404, "no such booking")
+    if bk.organisation_id != me.organisation_id { fail(404, "no such booking") }
+    return bk
+}
+
+fn booking_out(b: Booking) -> BookingOut {
+    return BookingOut(id=b.id, job_id=b.job_id, bay_id=b.bay_id, date=b.date, start=b.start, end=b.end)
+}
+
+fn day_bookings(bay_id: int, date: str) -> [Booking] {
+    let out: [Booking] = []
+    for b in Booking.all(bay_id=bay_id) {
+        if b.date == date { out.append(b) }
+    }
+    out.sort(key=b => (b.start, b.id))
+    return out
+}
+
+route POST "/jobs/{id}/bookings" (me: User = auth, job: Job = find_job, ok: User = job_member, body: NewBooking) -> 201 BookingOut {
+    if not valid_day(body.date) { fail(400, "the date is not a valid day") }
+    if not valid_time(body.start) or not valid_time(body.end) {
+        fail(400, "the times must be HH:MM on a quarter of an hour")
+    }
+    if body.end <= body.start { fail(400, "the end must be later than the start") }
+    let bay = find_bay(me, body.bay_id)
+    if job.status != "open" { fail(409, "the job is not open") }
+    if bay.workshop_id != job.workshop_id { fail(409, "the bay belongs to another workshop") }
+    for o in day_bookings(bay.id, body.date) {
+        if o.start < body.end and body.start < o.end {
+            fail(409, "the bay is already booked at that time")
+        }
+    }
+    return booking_out(Booking.add(organisation_id=job.organisation_id, job_id=job.id, bay_id=bay.id, date=body.date, start=body.start, end=body.end))
+}
+
+route GET "/jobs/{id}/bookings" (me: User = auth, job: Job = find_job, ok: User = job_member) -> [BookingOut] {
+    let rows = Booking.all(job_id=job.id)
+    rows.sort(key=b => (b.date, b.start, b.id))
+    return [booking_out(b) for b in rows]
+}
+
+route DELETE "/bookings/{id}" (me: User = auth, bk: Booking = find_booking, ok: User = booking_member) -> BookingOut {
+    let out = booking_out(bk)
+    bk.delete()
+    return out
+}

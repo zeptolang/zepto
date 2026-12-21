@@ -1,0 +1,147 @@
+{
+  "name": "m09-shop",
+  "category": "html-ecommerce-table",
+  "source": "zepto-bench/results/20261220-204942-web-zrefs/code/w5-shop/zepto/s0/a1",
+  "src": "src",
+  "health": "/health",
+  "env": {
+    "ADMIN_KEY": "bench-admin-key"
+  },
+  "expected_status_classes": [
+    "2xx"
+  ],
+  "ignore_json_fields": [
+    "token",
+    "created_at"
+  ],
+  "setup": [
+    {
+      "method": "POST",
+      "path": "/register",
+      "json": {
+        "username": "alice",
+        "password": "Password123!"
+      },
+      "expect_status": [
+        201
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/login",
+      "json": {
+        "username": "alice",
+        "password": "Password123!"
+      },
+      "expect_status": [
+        200
+      ],
+      "save_json": {
+        "token": "token"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/coupons",
+      "headers": {
+        "X-Admin-Key": "bench-admin-key"
+      },
+      "json": {
+        "code": "SAVE10",
+        "percent": 10,
+        "single_use": false
+      },
+      "expect_status": [
+        201
+      ]
+    },
+    {
+      "repeat": "rows",
+      "correctness_repeat": 25,
+      "method": "POST",
+      "path": "/products",
+      "headers": {
+        "X-Admin-Key": "bench-admin-key"
+      },
+      "json": {
+        "name": "Product ${i} cat${mod10}",
+        "description": "Quality item ${i}",
+        "price": 1000,
+        "stock": 1000000
+      },
+      "expect_status": [
+        201
+      ],
+      "save_first_id": "first_id",
+      "save_last_id": "last_id"
+    },
+    {
+      "method": "POST",
+      "path": "/orders",
+      "headers": {
+        "Authorization": "Bearer ${token}"
+      },
+      "json": {
+        "items": [
+          {
+            "product_id": "${first_id}",
+            "quantity": 1
+          }
+        ],
+        "coupon": "SAVE10",
+        "note": "first"
+      },
+      "expect_status": [
+        201
+      ]
+    }
+  ],
+  "requests": [
+    {
+      "weight": 30,
+      "method": "GET",
+      "path": "/products/${id_sample}",
+      "id_range": [
+        "first_id",
+        "last_id"
+      ],
+      "samples": 64
+    },
+    {
+      "weight": 25,
+      "method": "GET",
+      "path": "/products?q=cat3&sort=price"
+    },
+    {
+      "weight": 20,
+      "method": "GET",
+      "path": "/shop?q=Product%2010"
+    },
+    {
+      "weight": 15,
+      "method": "POST",
+      "path": "/orders",
+      "headers": {
+        "Authorization": "Bearer ${token}"
+      },
+      "json": {
+        "items": [
+          {
+            "product_id": "${first_id}",
+            "quantity": 1
+          }
+        ],
+        "coupon": "SAVE10",
+        "note": "ord {{SEQ000000}}"
+      }
+    },
+    {
+      "weight": 10,
+      "method": "GET",
+      "path": "/orders",
+      "headers": {
+        "Authorization": "Bearer ${token}"
+      }
+    }
+  ]
+}

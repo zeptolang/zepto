@@ -1,0 +1,41 @@
+{
+  "name": "s07-partial",
+  "category": "stateless-partial",
+  "source": "tests/native/web/partial.zepto",
+  "src": "src",
+  "health": "/",
+  "health_any_status": true,
+  "expected_status_classes": [
+    "2xx"
+  ],
+  "setup": [],
+  "requests": [
+    {
+      "weight": 35,
+      "method": "PATCH",
+      "path": "/notes/0",
+      "json": {
+        "title": "T-{{SEQ000000}}",
+        "stars": 4
+      }
+    },
+    {
+      "weight": 35,
+      "method": "PATCH",
+      "path": "/notes/1",
+      "json": {
+        "body": "Updated {{SEQ000000}}",
+        "tag": "v2"
+      }
+    },
+    {
+      "weight": 30,
+      "method": "POST",
+      "path": "/check?field=stars",
+      "json": {
+        "title": "Hello",
+        "stars": 5
+      }
+    }
+  ]
+}

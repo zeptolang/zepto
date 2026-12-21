@@ -1,0 +1,72 @@
+# Customer accounts: every invoice and every payment is a posting in the account of its customer.
+# Amounts are in cents of the currency of the posting (EUR or CHF). Postings are never changed or removed.
+
+# The sums of the postings of a customer, per currency: always both "EUR" and "CHF".
+fn balances_of(customer_id: int) -> {str: int} {
+    let out: {str: int} = {"EUR": 0, "CHF": 0}
+    for p in Posting.all(customer_id=customer_id) {
+        out[p.currency] += p.amount
+    }
+    return out
+}
+
+# Adds the next posting (seq counts 1, 2, 3 ... per customer) to the account. Its currency is the currency of the
+# workshop the posting is booked in.
+# The date must be open in the workshop the posting is booked in.
+fn add_posting(workshop_id: int, customer_id: int, date: str, kind: str, amount: int, invoice_id: int) {
+    check_open(workshop_id, date)
+    let ws = Workshop.get(workshop_id) ?? fail(404, "no such workshop")
+    let seq = len(Posting.all(customer_id=customer_id)) + 1
+    Posting.add(customer_id=customer_id, seq=seq, date=date, kind=kind, amount=amount, invoice_id=invoice_id, currency=ws.currency)
+}
+
+fn account_of(cust: Customer) -> AccountOut {
+    let rows = Posting.all(customer_id=cust.id)
+    rows.sort(key=p => p.seq)
+    let out: [PostingOut] = []
+    for p in rows {
+        out.append(PostingOut(seq=p.seq, date=p.date, kind=p.kind, amount=p.amount, currency=p.currency, invoice_id=p.invoice_id))
+    }
+    return AccountOut(customer_id=cust.id, balances=balances_of(cust.id), postings=out)
+}
+
+# Cents as full units with two decimals: 1250 -> "12.50", 5 -> "0.05", -125000 -> "-1250.00".
+fn money(cents: int) -> str {
+    let sign = ""
+    let c = cents
+    if c < 0 {
+        sign = "-"
+        c = -c
+    }
+    let whole = c // 100
+    let frac = c % 100
+    return f"{sign}{whole}.{frac:02d}"
+}
+
+fn posting_row(p: PostingOut) -> Html {
+    let amount = money(p.amount) + " " + p.currency
+    return html"<tr class=\"posting\"><td>{p.date}</td><td>{p.kind}</td><td>{amount}</td></tr>"
+}
+
+route GET "/customers/{id}/account" (me: User = auth, cust: Customer = find_customer, ok: User = account_viewer) -> AccountOut {
+    return account_of(cust)
+}
+
+route GET "/customers/{id}/statement.html" (me: User = auth, cust: Customer = find_customer, ok: User = account_viewer) -> Html {
+    let acc = account_of(cust)
+    let rows: [Html] = [posting_row(p) for p in acc.postings]
+    let bal_eur = money(acc.balances["EUR"]) + " EUR"
+    let bal_chf = money(acc.balances["CHF"]) + " CHF"
+    return html"<!doctype html><meta charset=\"utf-8\"><title>{cust.name}</title><h1>{cust.name}</h1><table><tbody>{rows}</tbody></table><p>Balance: <span id=\"balance-EUR\">{bal_eur}</span> <span id=\"balance-CHF\">{bal_chf}</span></p>"
+}
+
+# The field must be sent; null means no limit. The limit is in euros.
+route PUT "/customers/{id}/credit-limit" (me: User = auth, boss: User = need_admin, cust: Customer = find_customer, body: partial CreditLimitBody) -> CustomerOut {
+    if cust.archived { fail(409, "this customer is in the archive") }
+    if not body.has("credit_limit") { fail(400, "credit_limit is missing") }
+    let before = audit_snapshot()
+    cust.credit_limit = body.credit_limit
+    let out = customer_out(cust)
+    audit_end(before, me.id, "customer", cust.id)
+    return out
+}

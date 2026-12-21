@@ -1,0 +1,263 @@
+# Town library: books, readers, loans and reservations.
+
+table Reader { name: str, email: str, email_key: str unique, password: str, owed: int = 0 }
+table Session { token: str unique, reader_id: int }
+table Book { isbn: str unique, title: str, author: str, copies: int }
+table Loan { book_id: int, reader_id: int, lent_on: int, due_on: int, returned_on: int?, fine: int, renewals: int }
+table Reservation { book_id: int, reader_id: int, status: str }
+
+struct NewReader { name: str(1..80), email: str(1..100), password: str(8..100) }
+struct ReaderOut { id: int, name: str, email: str }
+struct LoginIn { email: str, password: str }
+struct TokenOut { token: str }
+struct NewBook { isbn: str(1..40), title: str(1..200), author: str(1..200), copies: int(1..100) }
+struct BookOut { id: int, isbn: str, title: str, author: str, copies: int, available: int }
+struct LoanIn { book_id: int, reader_id: int, date: str }
+struct DateIn { date: str }
+struct LoanOut { id: int, book_id: int, reader_id: int, date: str, due: str, returned: str?, fine: int }
+struct ReserveIn { book_id: int }
+struct ResOut { id: int, book_id: int, status: str }
+struct PayIn { amount: int(1..) }
+struct OwedOut { owed: int }
+struct MeOut { id: int, name: str, email: str, owed: int, loans: [LoanOut], reservations: [ResOut] }
+
+# ---------- access ----------
+
+fn is_staff(req: Request) -> bool {
+    let key = req.header("X-Admin-Key") ?? ""
+    let want = env("ADMIN_KEY") ?? ""
+    return want != "" and key == want
+}
+
+fn staff(req: Request) -> bool {
+    if not is_staff(req) { fail(403, "staff only") }
+    return true
+}
+
+fn auth(req: Request) -> Reader {
+    let s = Session.find(token=req.bearer())
+    if s == none { fail(401, "log in first") }
+    return Reader.get(s.reader_id) ?? fail(401, "log in first")
+}
+
+# ---------- dates (day numbers, days since 1970-01-01) ----------
+
+fn day_number(y0: int, m: int, d: int) -> int {
+    let y = y0
+    if m <= 2 { y -= 1 }
+    let era = y // 400
+    let yoe = y - era * 400
+    let mp = (m + 9) % 12
+    let doy = (153 * mp + 2) // 5 + d - 1
+    let doe = yoe * 365 + yoe // 4 - yoe // 100 + doy
+    return era * 146097 + doe - 719468
+}
+
+fn civil(n: int) -> (int, int, int) {
+    let z = n + 719468
+    let era = z // 146097
+    let doe = z - era * 146097
+    let yoe = (doe - doe // 1460 + doe // 36524 - doe // 146096) // 365
+    let y = yoe + era * 400
+    let doy = doe - (365 * yoe + yoe // 4 - yoe // 100)
+    let mp = (5 * doy + 2) // 153
+    let d = doy - (153 * mp + 2) // 5 + 1
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    if m <= 2 { y += 1 }
+    return (y, m, d)
+}
+
+fn parse_day(s: str) -> int {
+    let d = parse_date(s)
+    if d == none { fail(400, "dates look like 2031-05-20") }
+    return day_number(d.year, d.month, d.day)
+}
+
+fn fmt_day(n: int) -> str {
+    let y, m, d = civil(n)
+    return f"{y:04d}-{m:02d}-{d:02d}"
+}
+
+# ---------- helpers ----------
+
+fn clean_isbn(raw: str) -> str {
+    let s = raw.replace("-", "")
+    if len(s) != 13 or not s.isdigit() { fail(400, "an ISBN has 13 digits") }
+    let total = 0
+    for i, c in enumerate(s) {
+        let d = int(c)
+        if i % 2 == 0 {
+            total += d
+        } else {
+            total += 3 * d
+        }
+    }
+    if total % 10 != 0 { fail(400, "this ISBN is wrong") }
+    return s
+}
+
+# Copies neither lent nor set aside.
+fn free_copies(b: Book) -> int {
+    let lent = len([l for l in Loan.all(book_id=b.id) if l.returned_on == none])
+    let held = len([r for r in Reservation.all(book_id=b.id) if r.status == "ready"])
+    return b.copies - lent - held
+}
+
+# The waiting reservation of the reader who has waited longest.
+fn next_waiting(book_id: int) -> Reservation? {
+    let rs = [r for r in Reservation.all(book_id=book_id) if r.status == "waiting"]
+    if len(rs) == 0 { return none }
+    rs.sort(key=r => r.id)
+    return rs[0]
+}
+
+fn book_out(b: Book) -> BookOut {
+    return BookOut(b.id, b.isbn, b.title, b.author, b.copies, free_copies(b))
+}
+
+fn loan_out(l: Loan) -> LoanOut {
+    let returned: str? = none
+    if l.returned_on != none { returned = fmt_day(l.returned_on!) }
+    return LoanOut(l.id, l.book_id, l.reader_id, fmt_day(l.lent_on), fmt_day(l.due_on), returned, l.fine)
+}
+
+fn res_out(r: Reservation) -> ResOut {
+    return ResOut(r.id, r.book_id, r.status)
+}
+
+# ---------- readers and login ----------
+
+route GET "/health" () -> str { return "ok" }
+
+route POST "/readers" (ok: bool = staff, body: NewReader) -> 201 ReaderOut {
+    if "@" not in body.email { fail(400, "the e-mail needs an @") }
+    let key = body.email.lower()
+    if Reader.find(email_key=key) != none { fail(409, "this e-mail is taken") }
+    let r = Reader.add(name=body.name, email=body.email, email_key=key, password=hash_password(body.password), owed=0)
+    return ReaderOut(r.id, r.name, r.email)
+}
+
+route POST "/login" (body: LoginIn) -> TokenOut {
+    let r = Reader.find(email_key=body.email.lower())
+    if r == none { fail(401, "wrong e-mail or password") }
+    if not check_password(body.password, r.password) { fail(401, "wrong e-mail or password") }
+    let s = Session.add(token=random_token(), reader_id=r.id)
+    return TokenOut(s.token)
+}
+
+route GET "/me" (me: Reader = auth) -> MeOut {
+    let loans = [l for l in Loan.all(reader_id=me.id) if l.returned_on == none]
+    loans.sort(key=l => (l.lent_on, l.id))
+    let ress = Reservation.all(reader_id=me.id)
+    ress.sort(key=r => r.id)
+    return MeOut(me.id, me.name, me.email, me.owed, [loan_out(l) for l in loans], [res_out(r) for r in ress])
+}
+
+# ---------- books ----------
+
+route POST "/books" (ok: bool = staff, body: NewBook) -> 201 BookOut {
+    let isbn = clean_isbn(body.isbn)
+    if Book.find(isbn=isbn) != none { fail(409, "this book is already in the catalogue") }
+    let b = Book.add(isbn=isbn, title=body.title, author=body.author, copies=body.copies)
+    return book_out(b)
+}
+
+route GET "/books" (q: str = "", sort: str("title" | "author") = "title", available: bool = false) -> [BookOut] {
+    let needle = q.lower()
+    let found = [b for b in Book if needle in b.title.lower() or needle in b.author.lower()]
+    if sort == "author" {
+        found.sort(key=b => (b.author, b.id))
+    } else {
+        found.sort(key=b => (b.title, b.id))
+    }
+    let out = [book_out(b) for b in found]
+    if available { return [o for o in out if o.available > 0] }
+    return out
+}
+
+# ---------- loans ----------
+
+route POST "/loans" (ok: bool = staff, body: LoanIn) -> 201 LoanOut {
+    let day = parse_day(body.date)
+    let book = Book.get(body.book_id) ?? fail(404, "no such book")
+    let reader = Reader.get(body.reader_id) ?? fail(404, "no such reader")
+    let active = [l for l in Loan.all(reader_id=reader.id) if l.returned_on == none]
+    if len(active) >= 5 { fail(409, "the reader has 5 books already") }
+    if len([l for l in active if l.book_id == book.id]) > 0 { fail(409, "the reader has this book already") }
+    if reader.owed > 500 { fail(409, "the reader owes more than 5.00") }
+    let ready = Reservation.find(book_id=book.id, reader_id=reader.id, status="ready")
+    if ready != none {
+        ready.delete()
+    } else if free_copies(book) <= 0 {
+        fail(409, "no copy is available")
+    }
+    let loan = Loan.add(book_id=book.id, reader_id=reader.id, lent_on=day, due_on=day + 21, returned_on=none, fine=0, renewals=0)
+    return loan_out(loan)
+}
+
+route POST "/loans/{id}/return" (ok: bool = staff, id: int, body: DateIn) -> LoanOut {
+    let day = parse_day(body.date)
+    let loan = Loan.get(id) ?? fail(404, "no such loan")
+    if loan.returned_on != none { fail(409, "this book is already back") }
+    if day < loan.lent_on { fail(400, "the return date is before the loan") }
+    let fine = 0
+    let late = day - loan.due_on
+    if late > 0 { fine = min(1000, 20 * late) }
+    loan.returned_on = day
+    loan.fine = fine
+    let reader = Reader.get(loan.reader_id) ?? fail(404, "no such reader")
+    reader.owed += fine
+    # The copy goes to the reader who has waited longest.
+    let nxt = next_waiting(loan.book_id)
+    if nxt != none { nxt.status = "ready" }
+    return loan_out(loan)
+}
+
+route POST "/loans/{id}/renew" (me: Reader = auth, id: int) -> LoanOut {
+    let loan = Loan.get(id) ?? fail(404, "no such loan")
+    if loan.reader_id != me.id { fail(404, "no such loan") }
+    if loan.returned_on != none { fail(409, "this book is already back") }
+    if loan.renewals >= 2 { fail(409, "renewed twice already") }
+    if next_waiting(loan.book_id) != none { fail(409, "somebody is waiting for this book") }
+    loan.due_on += 21
+    loan.renewals += 1
+    return loan_out(loan)
+}
+
+# ---------- payments ----------
+
+route POST "/readers/{id}/payments" (ok: bool = staff, id: int, body: PayIn) -> OwedOut {
+    let reader = Reader.get(id) ?? fail(404, "no such reader")
+    if body.amount > reader.owed { fail(409, "more than is owed") }
+    reader.owed -= body.amount
+    return OwedOut(reader.owed)
+}
+
+# ---------- reservations ----------
+
+route POST "/reservations" (me: Reader = auth, body: ReserveIn) -> 201 ResOut {
+    let book = Book.get(body.book_id) ?? fail(404, "no such book")
+    if free_copies(book) > 0 { fail(409, "a copy is free, borrow it") }
+    let active = [l for l in Loan.all(reader_id=me.id, book_id=book.id) if l.returned_on == none]
+    if len(active) > 0 { fail(409, "you have this book already") }
+    if Reservation.find(reader_id=me.id, book_id=book.id) != none { fail(409, "you have reserved this book already") }
+    let r = Reservation.add(book_id=book.id, reader_id=me.id, status="waiting")
+    return res_out(r)
+}
+
+route DELETE "/reservations/{id}" (me: Reader = auth, id: int) {
+    let r = Reservation.get(id) ?? fail(404, "no such reservation")
+    if r.reader_id != me.id { fail(404, "no such reservation") }
+    let was_ready = r.status == "ready"
+    let book_id = r.book_id
+    r.delete()
+    # A copy that was set aside goes to the next waiting reader.
+    if was_ready {
+        let nxt = next_waiting(book_id)
+        if nxt != none { nxt.status = "ready" }
+    }
+}
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1])
+}

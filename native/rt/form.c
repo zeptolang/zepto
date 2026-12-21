@@ -623,18 +623,44 @@ static i64 scan_until(const u8 *buf, i64 n, Str *dash, Str *nlDash, i64 total, i
         }
         if (dash->len >= n && memcmp(dash->p, buf, n) == 0) return *err = readErr, 0;
     }
-    for (i64 i = 0; i + nlDash->len <= n; i++)
-        if (memcmp(buf + i, nlDash->p, nlDash->len) == 0) {
-            switch (match_after(buf + i, n - i, nlDash, readErr)) {
-            case -1: return i + nlDash->len;
-            case 0: return i;
-            case 1: return *err = E_EOF, i;
+    i64 m = nlDash->len;
+    if (m > 0 && m <= n) {
+        u8 c0 = nlDash->p[0];
+        i64 lim = n - m;
+        u64 needle = (u64)c0 * 0x0101010101010101ull;
+        for (i64 i = 0; i <= lim; i++) {
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+            while (i + 8 <= lim + 1) {
+                u64 w;
+                __builtin_memcpy(&w, buf + i, 8);
+                u64 v = w ^ needle;
+                u64 has0 = (v - 0x0101010101010101ull) & ~v & 0x8080808080808080ull;
+                if (has0) {
+                    i += (i64)(__builtin_ctzll(has0) >> 3);
+                    goto check_nl;
+                }
+                i += 8;
+            }
+            if (i > lim) break;
+#endif
+            if (buf[i] != c0) continue;
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+        check_nl:
+#endif
+            if (memcmp(buf + i, nlDash->p, (size_t)m) == 0) {
+                switch (match_after(buf + i, n - i, nlDash, readErr)) {
+                case -1: return i + m;
+                case 0: return i;
+                case 1: return *err = E_EOF, i;
+                }
             }
         }
-    if (nlDash->len >= n && memcmp(nlDash->p, buf, n) == 0) return *err = readErr, 0;
-    for (i64 i = n - 1; i >= 0; i--)
+    }
+    if (m >= n && memcmp(nlDash->p, buf, (size_t)n) == 0) return *err = readErr, 0;
+    i64 lo = n > m ? n - m : 0;
+    for (i64 i = n - 1; i >= lo; i--)
         if (buf[i] == nlDash->p[0]) {
-            if (nlDash->len >= n - i && memcmp(nlDash->p, buf + i, n - i) == 0) return i;
+            if (m >= n - i && memcmp(nlDash->p, buf + i, (size_t)(n - i)) == 0) return i;
             break;
         }
     return *err = readErr, n;

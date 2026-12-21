@@ -160,6 +160,9 @@ void *memset(void *d, int c, size_t n) {
 
 int memcmp(const void *x, const void *y, size_t n) {
     const u8 *a = x, *b = y;
+    if (n == 0) return 0;
+    if (a[0] != b[0]) return a[0] < b[0] ? -1 : 1;
+    if (n == 1) return 0;
     if (n >= 8) {
         for (; n >= 8; a += 8, b += 8, n -= 8) {
             u64 p, q;

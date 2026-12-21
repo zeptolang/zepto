@@ -1,0 +1,1189 @@
+# What every route and every `every` block reads and changes: `zc effects PATH` prints it as one JSON document.
+# It is ReadCheck of web.zepto taken further: the same code is followed (parameters `= function`, methods,
+# functions used as values, default values), but tables, columns and the way a row was reached are kept apart.
+# Nothing is generated from it. It claims too much rather than too little; the places are marked "claims more".
+#
+# The code is run in the head, in the order of evaluation. `w` says whether a table may have been changed by
+# now, so that reads after the first change can be told from those before it. A value has tags that say how the
+# row (or the id) in it was reached; only plain rows, numbers and strings, optional or not, carry them:
+# path:id       the row whose id is the part {id} of the path; as an int or str, that part itself, or its number
+# path.slug:s   a row whose column slug has the value of the part {s} of the path
+# new           a row this route has added itself (newid:T is its id)
+# via:S.c       the row whose id stands in the column c of a row of S (or that id)
+# cond, scan    found by other conditions, or by going over the table
+# ?             not known
+# The tags are collected over the whole route until nothing changes: a variable has the tags of all its values.
+
+struct FxHappened {
+    w: bool = false
+    look: bool = false
+    read: bool = false
+    hash: bool = false
+}
+
+struct FxFrame { ret: {str} = set(), returned: bool = false, ret_w: bool = false }
+
+struct FxMemo {
+    done: bool = false
+    w: bool = false
+    dead: bool = false
+    h: FxHappened = FxHappened()
+}
+
+struct FxOut {
+    reads: {str: {str}} = {}
+    own: {str: {str}} = {}  # columns read of rows that the route has just added: nobody else can see or change them
+    own_w: {str: {str}} = {}  # and columns changed of such rows
+    exists: {str: {str}} = {}  # rows that a stored reference needs, with the tags of their ids
+    conds: {str: {str}} = {}  # columns the program searches by
+    checks: {str: {str}} = {}  # columns the runtime searches by: unique, and who refers to a deleted row
+    gets: {str} = set()
+    scans: {str} = set()
+    adds: {str} = set()
+    deletes: {str} = set()
+    updates: {str: {str}} = {}
+    key_r: {str: {str}} = {}
+    key_w: {str: {str}} = {}
+    other: {str} = set()
+    global_r: {str} = set()
+    global_w: {str} = set()
+    late_look: bool = false
+    late_read: bool = false
+    late_hash: bool = false
+}
+
+let fx_unknown = set(["?"])  # never changed in place
+
+let fx_builtins = {
+    "print": "print", "eprint": "print", "read_all": "stdin", "read_lines": "stdin", "read_line": "stdin", "input": "stdin",
+    "write_file": "files", "append_file": "files", "make_dir": "files", "remove_file": "files", "make_executable": "files",
+    "read_file": "files_read", "file_exists": "files_read", "is_dir": "files_read", "list_dir": "files_read",
+    "args": "env", "env": "env", "exit": "exit", "serve": "serve", "call": "call", "__fake_fetch": "call",
+    "hash_password": "password", "check_password": "password", "now": "time", "now_ms": "time", "today": "time",
+    "random_token": "random", "__fetch": "fetch", "send": "events", "sleep": "events",
+}
+
+fn fx_add(m: {str: {str}}, k: str, v: str) {
+    if k not in m { m[k] = set() }
+    m[k].add(v)
+}
+
+fn fx_tables_in(t: Type, seen: {str}, out: {str}) {
+    let p = prune(t)
+    if p.k == KStruct {
+        let sd = p.sdecl!
+        if sd.table { out.add(sd.name) }
+        if sd.name in seen { return }
+        seen.add(sd.name)
+        for f in sd.fields {
+            if f.t != none { fx_tables_in(f.t!, seen, out) }
+        }
+    } elif p.k == KEnum {
+        if p.edecl!.name in seen { return }
+        seen.add(p.edecl!.name)
+        for v in p.edecl!.variants {
+            for f in v.fields {
+                if f.t != none { fx_tables_in(f.t!, seen, out) }
+            }
+        }
+    }
+    for a in p.args {
+        fx_tables_in(a, seen, out)
+    }
+}
+
+fn fx_holds_fn(t: Type, seen: {str}) -> bool {
+    let p = prune(t)
+    if p.k == KFn { return true }
+    let fields: [Param] = []
+    if p.k == KStruct and p.sdecl!.name not in seen {
+        seen.add(p.sdecl!.name)
+        fields = p.sdecl!.fields
+    } elif p.k == KEnum and p.edecl!.name not in seen {
+        seen.add(p.edecl!.name)
+        fields = [f for v in p.edecl!.variants for f in v.fields]
+    }
+    return any([f.t != none and fx_holds_fn(f.t!, seen) for f in fields]) or any([fx_holds_fn(a, seen) for a in p.args])
+}
+
+# fx_plain tells whether a value of the type carries tags: a row, a number or a text, optional or not.
+fn fx_plain(t: Type?) -> bool {
+    if t == none { return false }
+    let p = prune(t!)
+    if p.k == KOpt { p = prune(p.args[0]) }
+    return p.k == KInt or p.k == KStr or p.k == KStruct and p.sdecl!.table
+}
+
+struct Fx {
+    g: NG
+    consts: {str}
+    o: FxOut = FxOut()
+    w: bool = false
+    dead: bool = false  # this place is not reached
+    h: FxHappened = FxHappened()  # what has happened since the last function or function value began
+    fv: FxHappened = FxHappened()  # what calling some function value of this route may do
+    env: {str: {str}} = {}  # the tags of variables, by the id of their Sym
+    rets: {str: {str}} = {}  # and of what functions give back, by fn_key
+    fn_w: {str: bool} = {}  # functions that may change a table
+    col_w: {str} = set()  # columns that the route may change, as T.c
+    memo: {str: FxMemo} = {}
+    frames: [FxFrame] = []
+    brk: [bool] = []  # for each loop: a table may have been changed at a break or continue
+    missing: {str} = set()  # variables that were used and have no tags yet
+    changed: bool = false
+    looks: {str: bool} = {}
+    global_ws: {str: [str]} = {}  # the globals that a function may change, by fn_key
+
+    # --- what happens ---
+
+    fn read(self, t: str, col: str, tags: {str}) {
+        if len(tags) == 1 and "new" in tags {
+            fx_add(self.o.own, t, col)
+            return
+        }
+        fx_add(self.o.reads, t, col)
+        self.keys(self.o.key_r, t, tags)
+        self.h.read = true
+        if self.w and not self.dead { self.o.late_read = true }
+    }
+
+    fn keys(self, m: {str: {str}}, t: str, tags: {str}) {
+        if len(tags) == 0 { fx_add(m, t, "?") }
+        for s in tags {
+            fx_add(m, t, s)
+        }
+    }
+
+    # look is a search in a table: which rows there are.
+    fn look(self, t: str) {
+        fx_add(self.o.reads, t, "id")
+        self.h.look = true
+        if self.w and not self.dead { self.o.late_look = true }
+    }
+
+    fn change(self) {
+        self.w = true
+        self.h.w = true
+    }
+
+    fn hash(self) {
+        self.h.hash = true
+        if self.w and not self.dead { self.o.late_hash = true }
+    }
+
+    # checks notes what the runtime looks at before a new value of a column is accepted.
+    fn checked(self, s: StructDecl, f: Param, id_tags: {str}) {
+        if f.ref != "" { self.keys(self.o.exists, f.ref, id_tags) }
+        let cols: [str] = if f.unique { [f.name] } else { [] }
+        for u in s.uniques {
+            if any([c.0 == f.name for c in u.cols]) { cols.extend([c.0 for c in u.cols]) }
+        }
+        for c in cols {
+            fx_add(self.o.checks, s.name, c)
+            fx_add(self.o.reads, s.name, c)
+        }
+    }
+
+    fn update(self, s: StructDecl, col: str, tags: {str}, id_tags: {str}) {
+        if len(tags) == 1 and "new" in tags {
+            fx_add(self.o.own_w, s.name, col)
+        } else {
+            fx_add(self.o.updates, s.name, col)
+            self.keys(self.o.key_w, s.name, tags)
+        }
+        for f in s.fields {
+            if f.name == col { self.checked(s, f, id_tags) }
+        }
+        if f"{s.name}.{col}" not in self.col_w {
+            self.col_w.add(f"{s.name}.{col}")
+            self.changed = true
+        }
+        self.change()
+    }
+
+    fn delete(self, s: StructDecl, tags: {str}) {
+        self.o.deletes.add(s.name)
+        self.keys(self.o.key_w, s.name, tags)
+        self.change()
+        for r in self.g.c.prog.structs {
+            if not r.table { continue }
+            for f in r.fields {
+                if f.ref != s.name { continue }
+                fx_add(self.o.checks, r.name, f.name)
+                fx_add(self.o.reads, r.name, f.name)
+                if f.cascade {
+                    fx_add(self.o.key_w, r.name, "cascade")
+                    if r.name not in self.o.deletes { self.delete(r, {"cascade"}) }
+                }
+            }
+        }
+    }
+
+    # --- types and tags ---
+
+    fn ty(self, e: Expr) -> Type? {
+        if expr_key(e) not in self.g.c.types_at and self.g.convs_of(e) == none { return none }
+        return self.g.vty(e)
+    }
+
+    fn row(self, e: Expr) -> StructDecl? {
+        let t = self.ty(e)
+        if t == none { return none }
+        return table_of(t!)
+    }
+
+    fn tag(self, id: str, t: Type?, tags: {str}) {
+        let old = self.env.get(id)
+        let more = if fx_plain(t) { tags } else { fx_unknown }
+        if old == none {
+            self.env[id] = more.copy()
+            self.changed = true
+            return
+        }
+        for s in more {
+            if s not in old! {
+                old!.add(s)
+                self.changed = true
+            }
+        }
+    }
+
+    fn bind_let(self, q: LetPat, tags: {str}) {
+        if q.sym != none { self.tag(q.sym!.id, q.sym!.t, tags) }
+        for s in q.subs {
+            self.bind_let(s, fx_unknown)
+        }
+    }
+
+    fn bind_pattern(self, q: Pattern, tags: {str}) {
+        if q.sym != none { self.tag(q.sym!.id, q.sym!.t, tags) }
+        for s in q.subs {
+            self.bind_pattern(s, if q.kind == "or" { tags } else { fx_unknown })
+        }
+    }
+
+    fn bind_params(self, f: FnDecl, tags: [{str}]) {
+        for i, q in enumerate(f.params) {
+            if q.sym != none {
+                self.tag(q.sym!.id, q.t, if i < len(tags) { tags[i] } else { fx_unknown })
+            }
+        }
+    }
+
+    # id_tags are the tags of the row T.get(x) for an x with these tags.
+    fn row_tags(self, t: str, tags: {str}) -> {str} {
+        let out: {str} = set()
+        for s in tags {
+            if s.startswith("path:") or s.startswith("via:") {
+                out.add(s)
+            } elif s == "newid:" + t {
+                out.add("new")
+            } else {
+                out.add("?")
+            }
+        }
+        return out
+    }
+
+    # elem_tags are the tags of the elements of a list that is gone over where it is made. Lists in variables
+    # have none: something else may have been put into them.
+    fn elem_tags(self, source: Expr, tags: {str}) -> {str} {
+        match source {
+            Ident(_, _) => { if table_ident_inner(self.g, source) != none { return {"scan"} } }
+            Call(_, Field(_, x, name, _), _, _) => {
+                if name == "all" and table_ident_inner(self.g, x) != none { return tags }
+            }
+            _ => {}
+        }
+        return fx_unknown
+    }
+
+    # --- paths through the code ---
+
+    fn branch(self, code: fn() -> {str}) -> {str} {  # code that may not run
+        let w = self.w
+        let dead = self.dead
+        let tags = code()
+        self.meet(w, dead)
+        return tags
+    }
+
+    fn meet(self, w: bool, dead: bool) {  # the path that arrives here meets another
+        if self.dead {
+            self.w = w
+            self.dead = dead
+        } elif not dead {
+            self.w = self.w or w
+        }
+    }
+
+    fn loop(self, body: fn()) {
+        let w = self.w
+        let dead = self.dead
+        self.brk.append(false)
+        body()
+        let after = w or not self.dead and self.w or self.brk[-1]
+        if after and not w {  # the next time round a table has been changed
+            self.w = true
+            self.dead = dead
+            body()
+        }
+        self.brk.pop()
+        self.w = after
+        self.dead = dead
+    }
+
+    # fresh runs code and tells what happened in it.
+    fn fresh(self, code: fn()) -> FxHappened {
+        let h = self.h
+        self.h = FxHappened()
+        code()
+        let now = self.h
+        self.h = FxHappened(h.w or now.w, h.look or now.look, h.read or now.read, h.hash or now.hash)
+        return now
+    }
+
+    # function_value is code that is handed on as a value. Claims more: it is taken to run where it is written, any
+    # number of times (sorted(key=...)), and again at every call of a function value of the route.
+    fn function_value(self, code: fn()) {
+        let w = self.w
+        let dead = self.dead
+        let now = self.fresh(() => {
+            self.loop(() => {
+                self.frames.append(FxFrame())
+                code()
+                let f = self.frames.pop()
+                self.w = self.w and not self.dead or f.ret_w or w
+                self.dead = false
+            })
+        })
+        self.dead = dead
+        let v = self.fv
+        let sum = FxHappened(v.w or now.w, v.look or now.look, v.read or now.read, v.hash or now.hash)
+        if sum.w != v.w or sum.look != v.look or sum.read != v.read or sum.hash != v.hash {
+            self.fv = sum
+            self.changed = true
+        }
+    }
+
+    fn call_value(self) {
+        let v = self.fv
+        if v.w { self.change() }
+        if self.w and not self.dead {
+            self.o.late_look = self.o.late_look or v.look
+            self.o.late_read = self.o.late_read or v.read
+            self.o.late_hash = self.o.late_hash or v.hash
+        }
+        self.h.look = self.h.look or v.look
+        self.h.read = self.h.read or v.read
+        self.h.hash = self.h.hash or v.hash
+    }
+
+    # visit runs a function of the program whose parameters have their tags.
+    fn visit(self, f: FnDecl) -> {str} {
+        let k = fn_key(f)
+        let mk = f"{k} {self.w}"
+        let m = self.memo.get(mk)
+        if m == none {
+            m = FxMemo()
+            self.memo[mk] = m!
+            for name in self.writes_globals(k, (w: Walk) => w.block(f.body)) {
+                self.o.global_w.add(name)
+            }
+            let w = self.w
+            let dead = self.dead
+            let brk = self.brk
+            self.brk = []
+            self.dead = false
+            self.frames.append(FxFrame())
+            let last: {str} = set()
+            let now = self.fresh(() => { last = self.block(f.body) })
+            let fr = self.frames.pop()
+            m!.h = now
+            m!.w = w or fr.ret_w or not self.dead and self.w
+            m!.dead = self.dead and not fr.returned
+            m!.done = true
+            self.brk = brk
+            self.dead = dead
+            if now.w and not self.fn_w.get(k, false) {
+                self.fn_w[k] = true
+                self.changed = true
+            }
+            let ret = if f.t != none { prune(f.t!).ret } else { none }
+            let tags = if fx_plain(ret) { fr.ret | last } else { fx_unknown }
+            let old = self.rets.get(k, set())
+            if len(tags - old) > 0 or k not in self.rets {
+                self.rets[k] = old | tags
+                self.changed = true
+            }
+        } elif not m!.done {  # it calls itself
+            if self.fn_w.get(k, false) { self.change() }
+            return self.rets.get(k, set())
+        } else {
+            let h = m!.h
+            self.h = FxHappened(self.h.w or h.w, self.h.look or h.look, self.h.read or h.read, self.h.hash or h.hash)
+        }
+        self.w = m!.w
+        self.dead = self.dead or m!.dead
+        return self.rets.get(k, set())
+    }
+
+    # writes_globals names the globals of a type that can change in place that code may change. Claims more:
+    # whatever does not plainly only look at such a variable counts as changing it.
+    fn writes_globals(self, k: str, code: fn(Walk)) -> [str] {
+        let have = self.global_ws.get(k)
+        if have != none { return have! }
+        let g = self.g
+        let found: {str: Sym} = {}
+        code(Walk((s: Stmt) => true, (e: Expr) => {
+            match e {
+                Ident(p, name) => {
+                    let s = g.sym_at(p, name)
+                    if s != none and s!.decl == none and s!.id in g.gids and not n_immutable(s!.t) {
+                        found[s!.id] = s!
+                    }
+                }
+                _ => {}
+            }
+            return true
+        }))
+        let method = (m: FnDecl) => false
+        method = (m: FnDecl) => {
+            let mk = fn_key(m)
+            if mk in self.looks { return self.looks[mk] }
+            self.looks[mk] = false
+            self.looks[mk] = m.self_sym != none and looks_only(g.c, (w: Walk) => w.block(m.body), m.self_sym!, method, true)
+            return self.looks[mk]
+        }
+        let out = [s.name for s in found.values() if not looks_only(g.c, code, s, method, false)]
+        self.global_ws[k] = out
+        return out
+    }
+
+    # --- expressions: their tags ---
+
+    fn all(self, xs: [Expr]) -> [{str}] {
+        return [self.expr(x) for x in xs]
+    }
+
+    fn opt(self, x: Expr?) {
+        if x != none { self.expr(x!) }
+    }
+
+    fn block(self, b: Block) -> {str} {
+        let last: {str} = set()
+        for s in b.stmts {
+            last = self.stmt(s)
+        }
+        return last
+    }
+
+    fn expr(self, e: Expr) -> {str} {
+        match e {
+            NoneLit(_) => return set()
+            FStr(_, _, parts) => self.parts(parts)
+            Ident(p, name) => return self.ident(e, p, name)
+            ListLit(_, xs) => self.all(xs)
+            TupleLit(_, xs) => self.all(xs)
+            SetLit(_, xs) => self.all(xs)
+            MapLit(_, keys, vals) => {
+                self.all(keys)
+                self.all(vals)
+            }
+            Unary(_, _, x) => self.expr(x)
+            Binary(_, _, l, r) => self.all([l, r])
+            Logic(_, _, l, r) => {
+                self.expr(l)
+                self.branch(() => self.expr(r))
+            }
+            Compare(_, xs, _) => {
+                let tags = [self.expr(xs[0]), self.expr(xs[1])]
+                for x in xs[2:] {
+                    tags.append(self.branch(() => self.expr(x)))
+                }
+                # Rows are compared by what they are, not by what is in them. Claims more: all columns are read.
+                let n = 0
+                for x in xs {
+                    if not is_none(x) and self.has_rows(x) { n += 1 }
+                }
+                if n > 1 {
+                    for i, x in enumerate(xs) {
+                        self.shown(x, tags[i], false)
+                    }
+                }
+            }
+            Coalesce(_, x, d) => {
+                let a = self.expr(x)
+                return a | self.branch(() => self.expr(d))
+            }
+            Unwrap(_, x) => return self.expr(x)
+            Index(_, x, i) => self.all([x, i])
+            Slice(_, x, a, b, step) => {
+                self.expr(x)
+                self.opt(a)
+                self.opt(b)
+                self.opt(step)
+            }
+            Field(_, x, name, _) => {
+                let sd = self.row(x)
+                let tags = self.expr(x)
+                if sd != none { return self.column(sd!, name, tags) }
+            }
+            Call(_, _, _, _) => return self.call(e)
+            Lambda(_, params, _, body) => {
+                for q in params {
+                    if q.sym != none { self.tag(q.sym!.id, q.t, fx_unknown) }
+                }
+                self.function_value(() => { self.block(body) })
+            }
+            If(_, cond, then, els) => {
+                self.expr(cond)
+                let w = self.w
+                let dead = self.dead
+                let a = self.block(then)
+                let w1 = self.w
+                let dead1 = self.dead
+                self.w = w
+                self.dead = dead
+                let b: {str} = if els != none { self.block(els!) } else { set() }
+                self.meet(w1, dead1)
+                return a | b
+            }
+            Match(_, x, arms) => {
+                let tags = self.expr(x)
+                let w = self.w
+                let dead = self.dead
+                let out: {str} = set()
+                let w1 = false
+                let dead1 = true
+                for a in arms {
+                    self.w = w
+                    self.dead = dead
+                    for q in a.pats {
+                        self.bind_pattern(q, tags)
+                    }
+                    self.opt(a.guard)
+                    w = self.w  # a guard that is false has been computed
+                    out = out | self.block(a.body)
+                    self.meet(w1, dead1)
+                    w1 = self.w
+                    dead1 = self.dead
+                }
+                return out
+            }
+            Comp(_, _, key, val, clauses) => {
+                let first = clauses[0]
+                let tags = self.expr(first.source)
+                self.loop(() => {
+                    for i, cl in enumerate(clauses) {
+                        let t = if i == 0 { tags } else { self.expr(cl.source) }
+                        self.bind_let(cl.names, self.elem_tags(cl.source, t))
+                        self.all(cl.ifs)
+                    }
+                    self.opt(key)
+                    self.expr(val)
+                })
+            }
+            _ => {}
+        }
+        return fx_unknown
+    }
+
+    fn parts(self, ps: [FmtPart]) {
+        for q in ps {
+            if q.x != none { self.shown(q.x!, self.expr(q.x!), true) }
+            self.parts(q.spec)
+        }
+    }
+
+    fn column(self, s: StructDecl, name: str, tags: {str}) -> {str} {
+        if name == "id" {
+            let out: {str} = set()
+            for t in tags {
+                if t.startswith("path:") or t.startswith("via:") {
+                    out.add(t)
+                } elif t == "new" {
+                    out.add("newid:" + s.name)
+                } else {
+                    out.add("?")
+                }
+            }
+            return out
+        }
+        self.read(s.name, name, tags)
+        let found = f"path.{name}:"  # the column by which the row was found still has that value
+        if f"{s.name}.{name}" not in self.col_w and len(tags) > 0 and all([t.startswith(found) for t in tags]) {
+            return {"path:" + t.removeprefix(found) for t in tags}
+        }
+        if any([f.name == name and f.ref != "" for f in s.fields]) {
+            return {f"via:{s.name}.{name}"}
+        }
+        return fx_unknown
+    }
+
+    fn ident(self, e: Expr, p: Pos, name: str) -> {str} {
+        let g = self.g
+        let s = g.sym_at(p, name)
+        if s == none {
+            let tb = table_by_name(g, name)
+            if tb != none {  # the table as a list
+                self.o.scans.add(name)
+                self.look(name)
+                return {"scan"}
+            }
+            if expr_key(e) in g.c.fn_values and is_builtin(name) {  # map(str, xs)
+                if name in fx_builtins {
+                    self.o.other.add(fx_builtins[name])
+                    if fx_builtins[name] == "password" { self.hash() }
+                }
+                self.shown(e, fx_unknown, true)
+            }
+            return fx_unknown
+        }
+        if s!.decl != none {  # a function as a value
+            self.bind_params(s!.decl!, [])
+            self.function_value(() => { self.visit(s!.decl!) })
+            return fx_unknown
+        }
+        if s!.id in g.gids {
+            if s!.id not in self.consts {
+                self.o.other.add("global_read")
+                self.o.global_r.add(name)
+                if fx_holds_fn(s!.t, set()) { self.o.other.add("unknown") }  # claims more: a function in a global may do anything
+            }
+            return fx_unknown
+        }
+        let tags = self.env.get(s!.id)
+        if tags == none {
+            self.missing.add(s!.id)
+            return set()
+        }
+        return tags!
+    }
+
+    fn has_rows(self, x: Expr) -> bool {
+        let t = self.ty(x)
+        if t == none { return false }
+        let found: {str} = set()
+        fx_tables_in(t!, set(), found)
+        return len(found) > 0
+    }
+
+    # shown is a value that is printed or becomes JSON: every column of the rows in it is read. The method `str` of
+    # its type is called when it is printed.
+    fn shown(self, x: Expr, tags: {str}, text: bool) {
+        let t = self.ty(x)
+        if t == none { return }
+        self.shown_type(t!, tags)
+        if not text { return }
+        for m in methods_of(t!) {
+            if m.name == "str" and m.has_self and len(m.params) == 0 {
+                if m.self_sym != none { self.tag(m.self_sym!.id, m.self_sym!.t, tags) }
+                self.visit(m)
+            }
+        }
+    }
+
+    fn shown_type(self, t: Type, tags: {str}) {
+        let found: {str} = set()
+        fx_tables_in(t, set(), found)
+        for name in found {
+            self.read(name, "*", if fx_plain(t) { tags } else { fx_unknown })
+        }
+    }
+
+    # defaults are the default values of the structs in a type that is read from JSON.
+    fn defaults(self, t: Type, seen: {str}) {
+        let p = prune(t)
+        let fields: [Param] = []
+        if p.k == KStruct and p.sdecl!.name not in seen {
+            seen.add(p.sdecl!.name)
+            fields = p.sdecl!.fields
+        } elif p.k == KEnum and p.edecl!.name not in seen {
+            seen.add(p.edecl!.name)
+            fields = [f for v in p.edecl!.variants for f in v.fields]
+        }
+        for f in fields {
+            if f.def != none { self.branch(() => self.expr(f.def!)) }
+            if f.t != none { self.defaults(f.t!, seen) }
+        }
+        for a in p.args {
+            self.defaults(a, seen)
+        }
+    }
+
+    # part_changed is a change of a part of a row that is made where it is: row.tags.append(x).
+    fn part_changed(self, x: Expr) {
+        let rf = row_field_info(self.g, x)
+        if rf == none { return }
+        let rx, col, sd = rf!
+        self.update(sd, col, self.expr(rx), fx_unknown)
+    }
+
+    fn call(self, e: Expr) -> {str} {
+        match e {
+            Call(p, callee, args, named) => {
+                let c = self.g.c
+                let k = expr_key(e)
+                let info = c.calls.get(call_key(p, len(args))) ?? CallInfo()
+                let given = args + [n.x for n in named]
+                let bound = {expr_key(a) for a in info.argv}
+                let argv = info.argv + [a for a in given if expr_key(a) not in bound]
+                match callee {
+                    Ident(fp, name) => {
+                        let s = self.g.sym_at(fp, name)
+                        if s != none and s!.decl != none {
+                            self.bind_params(s!.decl!, self.all(argv))
+                            return self.visit(s!.decl!)
+                        }
+                        if s != none {
+                            self.expr(callee)
+                            self.all(argv)
+                            self.call_value()
+                        } elif is_builtin(name) and name not in c.variants and name not in c.types {
+                            return self.builtin(e, name, argv)
+                        } else {
+                            self.all(argv)  # a struct or a variant
+                        }
+                        return fx_unknown
+                    }
+                    Field(_, x, name, _) => {
+                        if info.method != none {
+                            let m = info.method!
+                            if info.recv != none {
+                                let tags = self.expr(info.recv!)
+                                if m.self_sym != none {
+                                    self.tag(m.self_sym!.id, m.self_sym!.t, tags)
+                                }
+                            }
+                            self.bind_params(m, self.all(argv))
+                            let tags = self.visit(m)
+                            if c.in_row_calls.get(k, false) { self.part_changed(x) }
+                            return tags
+                        }
+                        let tb = table_ident_inner(self.g, x)
+                        if tb != none { return self.table_call(tb!, name, args, named, argv) }
+                        let sd = self.row(x)
+                        let tags = self.expr(x)
+                        let ats = self.all(argv)
+                        if sd != none and name == "delete" {
+                            self.delete(sd!, tags)
+                            return set()
+                        }
+                        if k in c.value_calls {
+                            self.call_value()
+                            return fx_unknown
+                        }
+                        let t = self.ty(x)
+                        if t != none and prune(t!).k == KPartial and name == "apply" {
+                            let to = self.row(args[0])
+                            if to != none {
+                                for f in prune(prune(t!).args[0]).sdecl!.fields {
+                                    self.update(to!, f.name, ats[0], fx_unknown)
+                                }
+                            } else {
+                                self.part_changed(args[0])
+                            }
+                        } elif c.in_row_calls.get(k, false) or "C" in c.call_flags.get(k, "") {
+                            self.part_changed(x)
+                        }
+                        return fx_unknown
+                    }
+                    _ => {
+                        self.expr(callee)
+                        self.all(argv)
+                        self.call_value()
+                        return fx_unknown
+                    }
+                }
+            }
+            _ => {}
+        }
+        return fx_unknown
+    }
+
+    fn table_call(self, s: StructDecl, name: str, args: [Expr], named: [NamedArg], argv: [Expr]) -> {str} {
+        let ats = self.all(argv)
+        if name == "add" {
+            for i, f in enumerate(s.fields[1:]) {
+                let absent = i < len(argv) and is_none(argv[i])
+                if f.ref != "" and absent { continue }
+                self.checked(s, f, if i < len(ats) { ats[i] } else { fx_unknown })
+            }
+            self.o.adds.add(s.name)
+            self.change()
+            return {"new"}
+        }
+        if name == "get" {
+            self.o.gets.add(s.name)
+            self.look(s.name)
+            let tags = self.row_tags(s.name, ats[0])
+            self.keys(self.o.key_r, s.name, tags)
+            return tags
+        }
+        self.look(s.name)
+        if len(named) == 0 {
+            self.o.scans.add(s.name)
+            fx_add(self.o.key_r, s.name, "scan")
+            return {"scan"}
+        }
+        let out = {"cond"}
+        let by_path = false
+        for i, n in enumerate(named) {
+            let tags: {str} = if i < len(ats) { ats[i] } else { fx_unknown }
+            if n.name == "id" {
+                self.o.gets.add(s.name)
+                out = self.row_tags(s.name, tags)
+                break
+            }
+            fx_add(self.o.conds, s.name, n.name)
+            fx_add(self.o.reads, s.name, n.name)
+            if len(tags) == 1 and not by_path {
+                for t in tags {
+                    if t.startswith("path:") {
+                        out = {f"path.{n.name}:{t[5:]}"}
+                        by_path = true
+                    }
+                }
+            }
+        }
+        self.keys(self.o.key_r, s.name, out)
+        return out
+    }
+
+    fn builtin(self, e: Expr, name: str, argv: [Expr]) -> {str} {
+        let ats = self.all(argv)
+        if name == "fail" or name == "exit" {
+            if name == "exit" { self.o.other.add("exit") }
+            self.dead = true
+            return set()
+        }
+        if name in fx_builtins {
+            self.o.other.add(fx_builtins[name])
+            if fx_builtins[name] == "password" { self.hash() }
+        }
+        if name in ["print", "eprint", "str", "to_json", "send"] {
+            for i, a in enumerate(argv) {
+                self.shown(a, ats[i], name != "to_json" and name != "send")
+            }
+        } elif name.startswith("heap") and len(argv) > 0 {
+            self.part_changed(argv[0])
+        } elif name == "parse_json" {
+            let t = self.ty(e)
+            if t != none { self.defaults(t!, set()) }
+        } elif (name == "int" or name == "parse_int") and len(argv) == 1 {
+            return {if t.startswith("path:") { t } else { "?" } for t in ats[0]}
+        }
+        return fx_unknown
+    }
+
+    # --- statements: the tags of the value of a block, if it is the last one ---
+
+    fn stmt(self, s: Stmt) -> {str} {
+        match s {
+            LetS(_, pat, _, x) => self.bind_let(pat, self.expr(x))
+            AssignS(_, targets, op, x) => self.assign(targets, op, x)
+            ExprS(_, x) => return self.expr(x)
+            WhileS(_, cond, body) => self.loop(() => {
+                self.expr(cond)
+                self.block(body)
+            })
+            ForS(_, pat, source, body) => {
+                self.bind_let(pat, self.elem_tags(source, self.expr(source)))
+                self.loop(() => { self.block(body) })
+            }
+            ReturnS(_, x) => {
+                let tags: {str} = if x != none { self.expr(x!) } else { set() }
+                if len(self.frames) > 0 {
+                    let f = self.frames[-1]
+                    for t in tags {
+                        f.ret.add(t)
+                    }
+                    if not self.dead {
+                        f.returned = true
+                        f.ret_w = f.ret_w or self.w
+                    }
+                }
+                self.dead = true
+            }
+            BreakS(_) | ContinueS(_) => {
+                if len(self.brk) > 0 and not self.dead and self.w { self.brk[-1] = true }
+                self.dead = true
+            }
+            TryS(_, body, _, handler) => {
+                let w = self.w
+                let dead = self.dead
+                let now = self.fresh(() => { self.block(body) })
+                let w1 = self.w
+                let dead1 = self.dead
+                self.w = w or now.w
+                self.dead = dead
+                self.block(handler)
+                self.meet(w1, dead1)
+            }
+            BlockS(_, b) => return self.block(b)
+            AssertS(_, x, msg, call, _) => {
+                if x != none {
+                    self.expr(x!)
+                    match x! {
+                        Compare(_, xs, _) => {  # a failed comparison shows both sides
+                            for y in xs {
+                                self.shown(y, fx_unknown, true)
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                self.opt(msg)
+                if call != none { self.stmt(call!) }
+            }
+            _ => {}
+        }
+        return set()
+    }
+
+    fn assign(self, targets: [Expr], op: str, x: Expr) {
+        # what the targets need, then the value, then the changes
+        let places: [{str}] = []
+        for t in targets {
+            match t {
+                Ident(_, _) => places.append(set())
+                Field(_, inner, name, _) => {
+                    let sd = self.row(inner)
+                    let tags = self.expr(inner)
+                    if sd != none and op != "=" { self.column(sd!, name, tags) }
+                    places.append(tags)
+                }
+                _ => {
+                    self.expr(t)
+                    places.append(set())
+                }
+            }
+        }
+        let tags = self.expr(x)
+        if len(targets) > 1 or op != "=" { tags = fx_unknown }
+        for i, t in enumerate(targets) {
+            match t {
+                Ident(p, name) => {
+                    let s = self.g.sym_at(p, name)
+                    if s == none { continue }
+                    if s!.id in self.g.gids {
+                        self.o.global_w.add(name)
+                        if op != "=" {
+                            self.o.global_r.add(name)
+                            self.o.other.add("global_read")
+                        }
+                    } else {
+                        self.tag(s!.id, s!.t, tags)
+                    }
+                    continue
+                }
+                Field(_, inner, name, _) => {
+                    let sd = self.row(inner)
+                    if sd != none {
+                        self.update(sd!, name, places[i], tags)
+                        continue
+                    }
+                }
+                _ => {}
+            }
+            self.part_changed(t)
+        }
+    }
+
+    # --- routes ---
+
+    # run repeats code until the tags of all variables are known, and leaves what the last time found.
+    fn run(self, code: fn()) -> FxOut {
+        self.env = {}
+        self.rets = {}
+        self.fn_w = {}
+        self.col_w = set()
+        self.fv = FxHappened()
+        while true {
+            self.o = FxOut()
+            self.w = false
+            self.dead = false
+            self.h = FxHappened()
+            self.memo = {}
+            self.frames = []
+            self.brk = []
+            self.missing = set()
+            self.changed = false
+            code()
+            if self.changed { continue }
+            let more = [id for id in self.missing if id not in self.env]
+            if len(more) == 0 { break }
+            for id in more {
+                self.env[id] = fx_unknown.copy()
+            }
+        }
+        if len(self.o.global_w) > 0 { self.o.other.add("global_write") }
+        return self.o
+    }
+
+    fn route(self, r: RouteDecl) -> FxOut {
+        let c = self.g.c
+        let f = c.route_fns[pos_key(r.pos)]
+        let binds = c.route_binds.get(pos_key(r.pos), [])
+        return self.run(() => {
+            for j, q in enumerate(r.params) {
+                let how = if j < len(binds) { binds[j] } else { "" }
+                let tags = fx_unknown
+                if how == "path" {
+                    tags = {"path:" + q.name}
+                } elif how == "call" and q.call_fn != none {
+                    let ats: [{str}] = []
+                    for a in q.fills {
+                        if a.kind == "path" {
+                            ats.append({"path:" + a.p.name})
+                        } elif a.kind == "param" {
+                            let from = [x for x in r.params if x.name == a.from][0]
+                            ats.append(if from.sym != none { self.env.get(from.sym!.id, fx_unknown) } else { fx_unknown })
+                        } elif a.kind == "default" {
+                            ats.append(self.expr(a.p.def!))
+                        } else {
+                            ats.append(fx_unknown)
+                        }
+                    }
+                    self.bind_params(q.call_fn!, ats)
+                    tags = self.visit(q.call_fn!)
+                } else {
+                    if how == "body" or how == "field" { self.defaults(q.t!, set()) }
+                    if how == "query" and q.def != none { self.branch(() => self.expr(q.def!)) }
+                }
+                if q.sym != none { self.tag(q.sym!.id, q.t, tags) }
+            }
+            let ret = prune(prune(f.t!).ret!)
+            let tags = self.visit(f)
+            self.dead = false
+            self.shown_type(ret, tags)  # the answer is written when the route is over
+            if r.events { self.o.other.add("events") }
+        })
+    }
+
+    fn every(self, d: EveryDecl) -> FxOut {
+        return self.run(() => {
+            self.expr(d.x)
+            for name in self.writes_globals("every " + pos_key(d.pos), (w: Walk) => w.block(d.body)) {
+                self.o.global_w.add(name)
+            }
+            self.frames.append(FxFrame())
+            self.block(d.body)
+        })
+    }
+}
+
+# --- the JSON ---
+
+fn fx_strs(xs: {str}) -> str {
+    return "[" + ", ".join([to_json(x) for x in sorted(list(xs))]) + "]"
+}
+
+fn fx_map(m: {str: {str}}) -> str {
+    return "\{" + ", ".join([to_json(k) + ": " + if "*" in m[k] { "\"*\"" } else { fx_strs(m[k]) } for k in sorted(m.keys())]) + "\}"
+}
+
+fn fx_bool(b: bool) -> str {
+    return if b { "true" } else { "false" }
+}
+
+fn fx_json(o: FxOut, read_check: bool) -> str {
+    let access: [str] = []
+    for t in sorted(list(set(o.reads.keys()) | o.gets | o.scans | set(o.checks.keys()))) {
+        let how = if t in o.scans {
+            "scan"
+        } elif t in o.gets or t in o.conds or t in o.checks {
+            "key"
+        } else {
+            "row"
+        }
+        access.append(f"{to_json(t)}: \{\"how\": \"{how}\", \"get\": {fx_bool(t in o.gets)}, \"scan\": {fx_bool(t in o.scans)}, \"conds\": {fx_strs(o.conds.get(t, set()))}, \"checks\": {fx_strs(o.checks.get(t, set()))}\}")
+    }
+    let quiet = ["print", "stdin", "files", "exit", "serve", "call", "password", "fetch", "events", "global_read", "global_write", "unknown"]
+    let still = len(o.adds) == 0 and len(o.deletes) == 0 and len(o.updates) == 0
+    let parts = [
+        "\"reads\": " + fx_map(o.reads),
+        "\"exists\": " + fx_strs(set(o.exists.keys())),
+        "\"adds\": " + fx_strs(o.adds),
+        "\"deletes\": " + fx_strs(o.deletes),
+        "\"updates\": " + fx_map(o.updates),
+        "\"access\": \{" + ", ".join(access) + "\}",
+        "\"other\": " + fx_strs(o.other),
+        "\"globals_read\": " + fx_strs(o.global_r),
+        "\"globals_changed\": " + fx_strs(o.global_w),
+        "\"read_of_new_rows\": " + fx_map(o.own),
+        "\"changes_of_new_rows\": " + fx_map(o.own_w),
+        "\"keys\": \{\"reads\": " + fx_map(o.key_r) + ", \"writes\": " + fx_map(o.key_w) + ", \"exists\": " + fx_map(o.exists) + "\}",
+        "\"after_first_change\": \{\"search\": " + fx_bool(o.late_look) + ", \"read\": " + fx_bool(o.late_read) + ", \"password\": " + fx_bool(o.late_hash) + "\}",
+        "\"writes_tables\": " + fx_bool(not still),
+        "\"read_only\": " + fx_bool(still and not any([x in quiet for x in o.other])),
+        "\"read_check\": " + fx_bool(read_check),
+    ]
+    return ",\n   ".join(parts)
+}
+
+fn fx_table(s: StructDecl) -> str {
+    let refs = [f"{to_json(f.name)}: \{\"table\": {to_json(f.ref)}, \"cascade\": {fx_bool(f.cascade)}\}" for f in s.fields if f.ref != ""]
+    let sets = [fx_strs({c.0 for c in u.cols}) for u in s.uniques]
+    return f"{to_json(s.name)}: \{\"columns\": {to_json([f.name for f in s.fields])}, \"unique\": {to_json([f.name for f in s.fields if f.unique])}, \"unique_sets\": [{", ".join(sets)}], \"refs\": \{{", ".join(refs)}\}\}"
+}
+
+# effects_document is what `zc effects` prints for a checked program.
+fn effects_document(c: Checker, files: [Source]) -> str {
+    let g = NG(c, Module(main_fn="f_main", init_fn="init_globals"), {})
+    for l in c.prog.lets {
+        global_slots(g, let_pat(l))
+    }
+    let consts = constant_globals(g)
+    let rc = ReadCheck(g, consts)
+    let fx = Fx(g, consts)
+    let at = (p: Pos) => to_json(f"{files[p.file].name}:{p.line}")
+    let routes: [str] = []
+    for r in c.prog.routes {
+        let flag = not r.events and rc.route(r)
+        routes.append(f"  \{\"method\": {to_json(r.method)}, \"path\": {to_json(r.path)}, \"at\": {at(r.pos)},\n   {fx_json(fx.route(r), flag)}\}")
+    }
+    let everys: [str] = []
+    for d in c.prog.everys {
+        everys.append(f"  \{\"at\": {at(d.pos)},\n   {fx_json(fx.every(d), false)}\}")
+    }
+    let tables = [fx_table(s) for s in c.prog.structs if s.table]
+    let nl = ",\n"
+    return f"\{\"tables\": \{\n  {(nl + "  ").join(tables)}\n \},\n \"routes\": [\n{nl.join(routes)}\n ],\n \"every\": [\n{nl.join(everys)}\n ]\n\}"
+}
+
+# effects_command is `zc effects PATH`.
+fn effects_command(a: [str]) -> int {
+    if len(a) != 2 { zc_usage() }
+    let files, dir = load_files(a[1])
+    let hint = elsewhere(a[1])
+    let absent: {str} = set()
+    while true {
+        let n = len(absent)
+        let prog = Program()
+        let src: [str] = []
+        let d = Diags()
+        for i, f in enumerate(files) {
+            let one, errs = parse_file(f.text, i)
+            add_program(prog, one)
+            src.append(f.text + "\n")
+            for s in errs {
+                d.list.append(Report(s.pos, s.msg, s.help))
+            }
+        }
+        if len(d.list) > 0 {
+            eprint(d.render(files), end="")
+            return 1
+        }
+        let c = checked(prog, files, dir, "".join(src), hint, absent)
+        if len(absent) != n { continue }  # as compile_source of lower.zepto
+        if len(c.d.list) > 0 {
+            eprint(c.d.render(files), end="")
+            return 1
+        }
+        print(effects_document(c, files))
+        return 0
+    }
+    return 0
+}

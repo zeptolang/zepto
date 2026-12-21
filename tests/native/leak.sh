@@ -1,12 +1,12 @@
 #!/bin/sh
 # The native program must not keep what it no longer uses (in the dev container from the working copy):
-#   bin/heavy tests/native/leak.sh build/zepto
+#   bin/heavy tests/native/leak.sh path/to/zepto
 # leak.zepto allocates several GB; the collector reports its totals with ZEPTO_GC_STATS=1. The check: the
 # output is right, at most 64 MB were alive after any collection and at most 256 MB were ever mapped.
 [ -x "$1" ] || { echo "usage: tests/native/leak.sh path/to/zepto"; exit 2; }
 here=$(cd "$(dirname "$0")" && pwd)
-t=$(mktemp -d "$(dirname "$1")/leak.XXXXXX") && trap 'rm -rf "$t"' EXIT
-"$1" build --native "$here/leak.zepto" -o "$t/leak" || exit 1
+t=$(mktemp -d) && trap 'rm -rf "$t"' EXIT
+"$1" build "$here/leak.zepto" -o "$t/leak" || exit 1
 ZEPTO_GC_STATS=1 "$t/leak" > "$t/out" 2> "$t/err" || { echo "LEAK FAILED: the program failed"; cat "$t/err"; exit 1; }
 cat "$t/out" "$t/err"
 python3 - "$t/out" "$t/err" <<'PY'

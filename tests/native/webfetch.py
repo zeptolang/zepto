@@ -1,5 +1,5 @@
 """End-to-end tests for native `fetch` (HTTP + HTTPS via rustls) and `fake_fetch`:
-  1. CLI HTTP `fetch` differential tests vs Go 0.2.6 (GET/POST/PUT/HEAD, headers,
+  1. CLI HTTP `fetch` differential tests vs the frozen reference, Go 0.2.6 (GET/POST/PUT/HEAD, headers,
      gzip, chunked, redirect, 404/500/204, timeouts, refused connection, fake_fetch),
      plus DNS failure and password redaction.
   2. Mach-O / ELF layout check: fetch binaries carry TLS segments (+ _dlopen/_dlsym on
@@ -13,8 +13,7 @@
      GET/POST parity vs Go, and 10 concurrent HTTPS fetches inside HTTP routes.
 
 Usage (Linux container or macOS host):
-    python3 tests/native/webfetch.py build/zepto
-    python3 tests/native/webfetch.py build/zepto-darwin
+    ZEPTO_REF=path/to/zepto-026 python3 tests/native/webfetch.py path/to/zepto      (the reference: reference.py)
 
 Ends with WEBFETCH OK or WEBFETCH FAILED."""
 import concurrent.futures
@@ -22,7 +21,6 @@ import gzip
 import http.server
 import os
 import re
-import shlex
 import shutil
 import signal
 import socket
@@ -30,12 +28,12 @@ import ssl
 import statistics
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import reference
 import webdiff
 
 CLI_PROG = r'''
@@ -133,48 +131,6 @@ fn main() {
     print(1 + 2)
 }
 '''
-
-
-def is_macho(path):
-    with open(path, "rb") as f:
-        return f.read(4) in (b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf")
-
-
-def find_dx():
-    here = os.path.dirname(os.path.abspath(__file__))
-    for rel in (("..", "..", "..", "bin", "dx"), ("..", "..", "..", "..", "bin", "dx")):
-        p = os.path.normpath(os.path.join(here, *rel))
-        if os.path.exists(p):
-            return p
-    return None
-
-
-def build_pair(zepto, src_path, out_nat, out_ref, workdir):
-    """Build native binary (out_nat) and Go reference binary (out_ref)."""
-    if sys.platform != "darwin":
-        webdiff.build([zepto, "build", "--native", src_path], out_nat)
-        webdiff.build([zepto, "build", src_path], out_ref)
-        return
-    # On macOS: build native directly if zepto is Mach-O, else via bin/dx with ZEPTO_TARGET=darwin/arm64.
-    # Go reference is always built in the container with GOOS=darwin GOARCH=arm64.
-    dx = find_dx()
-    if is_macho(zepto):
-        webdiff.build([zepto, "build", "--native", src_path], out_nat)
-        linux_zepto = os.path.join(os.path.dirname(zepto), "zepto")
-    else:
-        linux_zepto = zepto
-        assert dx, "bin/dx not found"
-        cmd = "cd %s && ZEPTO_TARGET=darwin/arm64 %s build --native %s -o %s" % (
-            shlex.quote(workdir), shlex.quote(linux_zepto), shlex.quote(src_path), shlex.quote(out_nat))
-        p = subprocess.run([dx, "sh", "-c", cmd], capture_output=True, text=True)
-        if p.returncode != 0:
-            sys.exit("WEBFETCH FAILED: %s\n%s%s" % (cmd, p.stdout, p.stderr))
-    if dx and os.path.exists(linux_zepto):
-        cmd = "cd %s && GOOS=darwin GOARCH=arm64 %s build %s -o %s" % (
-            shlex.quote(workdir), shlex.quote(linux_zepto), shlex.quote(src_path), shlex.quote(out_ref))
-        p = subprocess.run([dx, "sh", "-c", cmd], capture_output=True, text=True)
-        if p.returncode != 0:
-            sys.exit("WEBFETCH FAILED: %s\n%s%s" % (cmd, p.stdout, p.stderr))
 
 
 class QuietThreadingHTTPServer(http.server.ThreadingHTTPServer):
@@ -376,7 +332,7 @@ def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__)
     zepto = os.path.abspath(sys.argv[1])
-    t = tempfile.mkdtemp(dir=os.path.dirname(zepto))
+    t = reference.temp()
     stop_event = threading.Event()
     servers = []
     bad = 0
@@ -389,13 +345,10 @@ def main():
         open(nof_src, "w").write(NONFETCH_PROG)
 
         cli_nat, cli_ref = os.path.join(t, "cli-nat"), os.path.join(t, "cli-ref")
-        svc_nat, svc_ref = os.path.join(t, "svc-nat"), os.path.join(t, "svc-ref")
-        nof_nat, nof_ref = os.path.join(t, "nof-nat"), os.path.join(t, "nof-ref")
-
-        build_pair(zepto, cli_src, cli_nat, cli_ref, t)
-        build_pair(zepto, svc_src, svc_nat, svc_ref, t)
-        build_pair(zepto, nof_src, nof_nat, nof_ref, t)
-        has_ref = os.path.exists(cli_ref)
+        svc_nat, nof_nat = os.path.join(t, "svc-nat"), os.path.join(t, "nof-nat")
+        reference.both(zepto, cli_src, cli_nat, cli_ref)
+        subprocess.run([zepto, "build", svc_src, "-o", svc_nat], check=True)
+        subprocess.run([zepto, "build", nof_src, "-o", nof_nat], check=True)
 
         # 1. Binary layout checks
         bad += check_binary_layout(cli_nat, nof_nat)
@@ -427,15 +380,13 @@ def main():
         if p_nat.returncode != 0:
             print("FAIL cli-nat http rc=%d stderr=%s" % (p_nat.returncode, p_nat.stderr))
             bad += 1
-        elif has_ref:
+        else:
             p_ref = subprocess.run([cli_ref, "http", http_base, closed_base], capture_output=True, text=True, timeout=15)
             if (p_nat.returncode, p_nat.stdout, p_nat.stderr) != (p_ref.returncode, p_ref.stdout, p_ref.stderr):
                 print("FAIL cli HTTP diff vs Go:\n--- ref ---\n%s\n--- nat ---\n%s" % (p_ref.stdout, p_nat.stdout))
                 bad += 1
             else:
                 print("2. CLI HTTP fetch (15 cases: GET/POST/PUT/HEAD/gzip/chunked/redir/404/500/204/timeout/refused/fake_fetch) exact parity vs Go: OK")
-        else:
-            print("2. CLI HTTP fetch (native only, no ref): OK")
 
         # 2b. Password redaction + DNS failure
         p_red = subprocess.run([cli_nat, "redact", "127.0.0.1:%d" % closed_port], capture_output=True, text=True, timeout=10)
@@ -485,7 +436,7 @@ def main():
                 print("FAIL HTTPS %s with custom CA: rc=%d\n  want: %r\n  got:  %r\n  err:  %r" % (
                     m, pn.returncode, want, pn.stdout, pn.stderr))
                 bad += 1
-            elif has_ref and sys.platform != "darwin":
+            elif sys.platform != "darwin":
                 pr = subprocess.run([cli_ref, "https", url, m, b], capture_output=True, text=True, env=ca_env, timeout=10)
                 if pn.stdout != pr.stdout:
                     print("FAIL HTTPS %s diff vs Go:\n  ref: %r\n  nat: %r" % (m, pr.stdout, pn.stdout))
@@ -495,8 +446,8 @@ def main():
 
         # 3d. Early 413 on large (256 KB) HTTP & HTTPS POST uploads (Task E1 regression)
         for label, url, check_go in (
-            ("HTTP", http_base + "/early413", has_ref),
-            ("HTTPS", "https://localhost:%d/early413" % tls_port, has_ref and sys.platform != "darwin"),
+            ("HTTP", http_base + "/early413", True),
+            ("HTTPS", "https://localhost:%d/early413" % tls_port, sys.platform != "darwin"),
         ):
             want = "OK 413 ct=text/plain; charset=utf-8 xr=early413 body=too large\n"
             pn = subprocess.run([cli_nat, "upload413", url, "262144"],

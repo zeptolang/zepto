@@ -1,35 +1,33 @@
-"""Differential test of the native backend: every program is built twice, through Go (the reference)
-and with --native, both are run on the same input, and stdout, the exit status and the message of a
-runtime error must be the same.
+"""Differential test of the compiler: every program is built twice, by the compiler under test and by the frozen
+reference (reference.py: Zepto 0.2.6, which builds through Go), both are run on the same input, and stdout, the exit
+status and the whole of stderr (eprint, the runtime error and its lines "    at file:line in fn") must be the same.
 
-usage: diff.py ZEPTO [--noopt] [--ref ZEPTO2] [--jobs N] [--inputs K] [--args "A B"] [--tasks DIR]... [--show N] [--cache DIR] PATH...
+usage: ZEPTO_REF=path/to/zepto-026 diff.py ZEPTO [--noopt] [--jobs N] [--inputs K] [--args "A B"] [--tasks DIR]... [--show N] [--cache DIR] PATH...
 
-ZEPTO builds the native program. The reference is the Go build of ZEPTO2 (--ref, or the environment
-variable ZEPTO_REF, default ZEPTO itself): tests/native/ref.sh builds the compiler of branch `next`
-for this as build/zepto-next.
+In the dev container, or on a Mac: there the reference builds for macOS in the container, and all programs run on the Mac.
 
-PATH is a program (.zepto, .pith) or a directory that is searched for programs. The input of a
-program is the .in file next to it, or every tests/*.in (the first K with --inputs K) of the task
-directory with the program's task name found under a --tasks directory, or nothing. Programs of a
-task that has no inputs (langbench's tasks make theirs with gen.py) run on empty input and are
-counted on a line of their own.
-
-Compared: stdout, the exit status and the whole of stderr (eprint, the runtime error and its lines
-"    at file:line in fn"). When the native build is refused by the checker (status 1), the reference
-build must be refused with the same status and text.
+PATH is a program (.zepto, .pith) or a directory that is searched for programs. The input of a program is the .in file
+next to it, or NAME-*.in there, or every tests/*.in (the first K with --inputs K) of the task directory with the
+program's task name found under a --tasks directory, or nothing. Programs of a task that has no inputs (langbench's
+tasks make theirs with gen.py) run on empty input and are counted on a line of their own. A service runs only up to its
+`serve`: webdiff.py does the rest.
 
 Counted separately, not as differences:
-  unsupported       the native backend refuses the program ("native: X is not supported yet")
-  refused           the checker refuses the program (the same message in both builds)
-  reference broken  the Go build fails (an internal compiler error of the reference) or times out
+  refused           both compilers refuse the program, with the same status and text
+  import go         the program uses a package of Go, which only the reference has
+  reference broken  the reference does not build the program (an internal error), or its program runs out of time
+  unstable          the program prints the time or random text: only lines differ that also differ between two runs of the
+                    program of the reference; each is named
   known             a difference of the list KNOWN below: each is named with its program when it happens
                     and counted by kind, so that none passes for agreement silently and none fails the run.
-Answers of the reference are cached by the generated Go code in native-ref/ next to the compiler;
-Go's own build cache for these builds is native-gocache/ there, kept small.
-The last line is DIFF OK or DIFF FAILED; the exit status is 1 if any program differs."""
-import concurrent.futures, hashlib, json, os, re, shutil, subprocess, sys, tempfile, threading, time, collections
+Answers of the reference are cached by the Go code that it generates in build/native-ref/; Go's own build cache for these
+builds is build/native-gocache/, kept small. The last line is DIFF OK or DIFF FAILED; the exit status is 1 if any
+program differs."""
+import collections, concurrent.futures, glob, hashlib, json, os, re, shutil, subprocess, sys, tempfile, threading, time
+import reference
 
-# The known differences between the native build and the Go build, with an example and the reason.
+# The known differences between the compiler (its programs are called native here) and the reference, which builds
+# through Go, with an example and the reason.
 # Each has a test in known(): it must hold for every input on which the two differ.
 # Gone since Zepto 0.2.1-0.2.3, where the Go build was fixed, so that the two must agree again: the order of
 # `in`, `not in`, map and filter (tests/native/order_in.zepto), the negative zero of constants
@@ -71,20 +69,13 @@ KNOWN = {
         "runs out of time: near the limit its collector runs again and again (9 s for rand.py seed 1021, "
         "program 3188, where Go stops after 2 s). Recognized: so, and the native stdout begins with the Go "
         "one (rand.py seed 1019, program 2539)."),
-    "fused multiply-add in the reference": (
-        "x * y + z with floats",
-        "Only with --ref: the native program differs from the reference but agrees with the Go build of ZEPTO "
-        "itself. ZEPTO writes float products so that Go does not fuse x*y + z into one rounding on ARM64 "
-        "(gen.go); an older reference fuses, the native backend never does. See native/DECISION.md."),
 }
 OVERFLOW = "fatal error: stack overflow (the calls are nested deeper than the stack of 1 GB allows)\n"
 
 def main():
     a = sys.argv[1:]
     if not a: sys.exit(__doc__)
-    zepto = os.path.abspath(a[0]); jobs = 3; inputs = 0; args = []; tasks = []; show = 10; paths = []
-    ref = os.environ.get("ZEPTO_REF")
-    cache = None
+    zepto = os.path.abspath(a[0]); jobs = 3; inputs = 0; args = []; tasks = []; show = 10; paths = []; cache = None
     i = 1
     while i < len(a):
         if a[i] == "--jobs": jobs = int(a[i + 1]); i += 2
@@ -93,29 +84,26 @@ def main():
         elif a[i] == "--tasks": tasks.append(a[i + 1]); i += 2
         elif a[i] == "--show": show = int(a[i + 1]); i += 2
         elif a[i] == "--cache": cache = a[i + 1]; i += 2
-        elif a[i] == "--ref": ref = a[i + 1]; i += 2
         elif a[i] == "--noopt": global NOOPT; NOOPT = True; i += 1
         else: paths.append(a[i]); i += 1
     progs = []
     for p in paths:
         if os.path.isdir(p): progs += programs(p, True)
         else: progs.append(p)
-    ctx = context(zepto, inputs, args, tasks, cache, jobs, ref)
-    count = collections.Counter(); why = collections.Counter(); bad = []; known_ = collections.Counter(); empty = collections.Counter()
+    ctx = context(zepto, inputs, args, tasks, cache, jobs)
+    count = collections.Counter(); bad = []; known_ = collections.Counter(); empty = collections.Counter()
     with concurrent.futures.ThreadPoolExecutor(jobs) as ex:
         for prog, kind, detail, _ in ex.map(lambda p: one(p, ctx), progs):
             count[kind] += 1
             if prog in ctx["empty"]: empty[kind] += 1
-            if kind == "unsupported": why[detail] += 1
             if kind == "different": bad.append((prog, detail))
             if kind == "known":
                 known_[detail] += 1
                 print("KNOWN %s: %s" % (detail, prog), flush=True)
     for prog, detail in bad[:show]: print("DIFFERENT %s\n%s" % (prog, detail))
     if len(bad) > show: print("... and %d more:" % (len(bad) - show), " ".join(p for p, _ in bad[show:show + 40]))
-    if why: print("unsupported because:", ", ".join("%s (%d)" % kv for kv in why.most_common(12)))
-    print("programs %d: same %d, different %d, known %d, unsupported %d, refused %d, reference broken %d" % (
-        len(progs), count["same"], count["different"], count["known"], count["unsupported"], count["refused"], count["reference broken"]))
+    print("programs %d: same %d, different %d, known %d, refused %d, import go %d, unstable %d, reference broken %d" % (
+        len(progs), count["same"], count["different"], count["known"], count["refused"], count["import go"], count["unstable"], count["reference broken"]))
     if empty: print("on empty input (their tasks have no inputs) %d of them: %s" % (sum(empty.values()), ", ".join("%s %d" % kv for kv in sorted(empty.items()))))
     if known_: print("known differences (see KNOWN in diff.py):", ", ".join("%s %d" % kv for kv in known_.most_common()))
     print("DIFF OK" if not bad else "DIFF FAILED")
@@ -139,22 +127,22 @@ def programs(d, root):
     return out
 
 class GoCache:
-    """A Go build cache of our own, next to the compiler. Every program built through Go leaves a few MB
-    in the cache, so what is newer than the standard library is deleted after every 40 builds."""
-    def __init__(self, zepto, jobs):
-        self.dir = os.path.join(os.path.dirname(zepto), "native-gocache"); self.jobs = jobs
+    """A Go build cache of our own. Every program that the reference builds leaves a few MB in it, so what is newer
+    than the standard library is deleted after every 40 builds."""
+    def __init__(self, jobs):
+        self.dir = os.path.join(reference.root, "build", "native-gocache"); self.jobs = jobs
         self.sem = threading.BoundedSemaphore(jobs); self.lock = threading.Lock(); self.n = 0; self.mark = None
-        self.env = dict(os.environ, GOCACHE=self.dir)
-    def build(self, cmd, timeout):
+        self.env = {"GOCACHE": self.dir}
+    def build(self, src, exe):
         with self.lock:
             if self.mark is None:  # warm up: the standard library, kept
                 os.makedirs(self.dir, exist_ok=True)
                 with tempfile.TemporaryDirectory(dir=os.path.dirname(self.dir)) as t:
                     open(t + "/w.zepto", "w").write("fn main() {\n    print(1)\n}\n")
-                    subprocess.run([cmd[0], "build", t + "/w.zepto", "-o", t + "/w"], capture_output=True, env=self.env, timeout=600)
+                    reference.build(t + "/w.zepto", t + "/w", self.env, 900)
                 time.sleep(1.1); self.mark = time.time(); time.sleep(0.1)
         with self.sem:
-            r = subprocess.run(cmd, capture_output=True, timeout=timeout, env=self.env)
+            r = reference.build(src, exe, self.env)
         with self.lock:
             self.n += 1
             if self.n % 40 == 0: self.trim()
@@ -171,26 +159,22 @@ class GoCache:
         finally:
             for _ in range(self.jobs): self.sem.release()
 
-def context(zepto, inputs, args, tasks, cache, jobs=3, ref=None):
-    cache = cache or os.path.join(os.path.dirname(zepto), "native-ref")
+def context(zepto, inputs, args, tasks, cache, jobs=3):
+    cache = cache or os.path.join(reference.root, "build", "native-ref")
     os.makedirs(cache, exist_ok=True)
     taskdirs = {}
     for t in tasks:
         for d, ds, fs in os.walk(t):
             if "tests" in ds: taskdirs.setdefault(os.path.basename(d), os.path.join(d, "tests"))
             elif "task.md" in fs: taskdirs.setdefault(os.path.basename(d), None)  # a task without inputs
-    rt = hashlib.sha256()
-    rtdir = os.path.join(os.path.dirname(zepto), "..", "runtime")
-    for f in sorted(os.listdir(rtdir)): rt.update(open(os.path.join(rtdir, f), "rb").read())
-    ref = os.path.abspath(ref) if ref else zepto
-    refid = ""
-    if ref != zepto: refid = hashlib.sha256(open(ref, "rb").read()).hexdigest()
-    return dict(zepto=zepto, inputs=inputs, args=args, taskdirs=taskdirs, cache=cache, rt=rt.hexdigest(), go=GoCache(zepto, jobs),
-                tmp=os.path.dirname(zepto), ref=ref, refid=refid, empty=set())
+    refid = hashlib.sha256(open(reference.path(), "rb").read()).hexdigest() + sys.platform
+    return dict(zepto=zepto, inputs=inputs, args=args, taskdirs=taskdirs, cache=cache, refid=refid, go=GoCache(jobs),
+                tmp=os.path.join(reference.root, "build"), empty=set())
 
 def inputs_of(prog, ctx):
     base = os.path.splitext(prog)[0]
-    if os.path.exists(base + ".in"): return [base + ".in"]
+    own = [f for f in [base + ".in"] + sorted(glob.glob(glob.escape(base) + "-*.in")) if os.path.exists(f)]
+    if own: return own
     for part in prog.split(os.sep):
         if part not in ctx["taskdirs"]: continue
         t = ctx["taskdirs"][part]
@@ -217,7 +201,7 @@ def run(cmd, stdin, timeout=20):
     def limit():
         import resource
         resource.setrlimit(resource.RLIMIT_FSIZE, (OUT_LIMIT, OUT_LIMIT))
-        resource.setrlimit(resource.RLIMIT_AS, (MEM_LIMIT, MEM_LIMIT))
+        if not reference.MAC: resource.setrlimit(resource.RLIMIT_AS, (MEM_LIMIT, MEM_LIMIT))  # macOS has no such limit
     try:
         with open(io + "/out", "wb") as o, open(io + "/err", "wb") as e:
             p = subprocess.run(cmd, input=stdin, stdout=o, stderr=e, timeout=timeout, cwd=cwd, preexec_fn=limit)
@@ -262,9 +246,6 @@ def known(src, w, g):
     if ge[1].startswith(oor) and not we[1].startswith(oor) and "[" in line: return "left index, right call"
     return None
 
-def norm(res):
-    return res  # nothing is left out of the comparison: see KNOWN, "constant index"
-
 INDEX = re.compile(r"index out of range \[(-?\d+)\]( with length (\d+))?")
 
 def go_index(w, g):
@@ -277,7 +258,7 @@ def go_index(w, g):
     return True
 
 def natenv():
-    """The environment of the native build: --noopt (or ZEPTO_NATIVE_OPT=0) builds without native/opt.go."""
+    """The environment of the native build: --noopt (or ZEPTO_NATIVE_OPT=0) builds without selfnative/opt.zepto."""
     return dict(os.environ, ZEPTO_NATIVE_OPT="0") if NOOPT else os.environ
 
 NOOPT = os.environ.get("ZEPTO_NATIVE_OPT") == "0"
@@ -288,62 +269,61 @@ def one(prog, ctx):
     except Exception as e:
         return prog, "different", "the test itself failed: %r" % e, None
 
-def go_answers(compiler, compid, src, t, datas, ctx):
-    """What the program built through Go by this compiler prints for every input (cached), or None."""
-    emit = subprocess.run([compiler, "emit", src], capture_output=True, timeout=60)
-    key = hashlib.sha256(b"surrogateescape, all of stderr and the index, big output hashed" + emit.stdout + compid.encode() + " ".join(ctx["args"]).encode())
+def answers(src, t, datas, ctx):
+    """What the program built by the reference prints for every input (cached), or None if it does not build."""
+    emit = reference.run(["emit", src], timeout=60)
+    key = hashlib.sha256(b"all of stderr and the index, big output hashed" + emit.stdout + ctx["refid"].encode() + " ".join(ctx["args"]).encode())
     for d in datas: key.update(hashlib.sha256(d).digest())
     cached = os.path.join(ctx["cache"], key.hexdigest())
     if os.path.exists(cached): return json.load(open(cached))
-    exe = os.path.join(t, "ref" + compid[:8])
-    ref = ctx["go"].build([compiler, "build", src, "-o", exe], 300)
-    want = None if ref.returncode != 0 else [run([exe] + ctx["args"], d) for d in datas]
+    ref = ctx["go"].build(src, t + "/ref")
+    want = None if ref.returncode != 0 else [run([t + "/ref"] + ctx["args"], d) for d in datas]
     if want is not None and None not in want:  # a failed build or a run out of time may be the machine's fault: try again next time
         tmp = cached + ".%d.%d" % (os.getpid(), threading.get_ident()); json.dump(want, open(tmp, "w")); os.replace(tmp, cached)
     return want
 
+def unstable(src, t, datas, want, got, ctx):
+    """Whether got differs from want only in lines of stdout that change when the reference's program runs once more."""
+    if None in got or [x[1:] for x in want] != [x[1:] for x in got]: return False
+    if ctx["go"].build(src, t + "/ref").returncode: return False
+    for d, w, g in zip(datas, want, got):
+        again = run([t + "/ref"] + ctx["args"], d)
+        if again is None: return False
+        a, b, c = (x[0].split("\n") for x in (w, again, g))
+        if not len(a) == len(b) == len(c) or any(x == y != z for x, y, z in zip(a, b, c)): return False
+    return True
+
 def one_(prog, ctx):
-    zepto = ctx["zepto"]
     with tempfile.TemporaryDirectory(dir=ctx["tmp"]) as t:
         if os.path.isdir(prog):
             src = os.path.join(t, "p"); shutil.copytree(prog, src, ignore=lambda d, fs: [f for f in fs if not f.endswith(".zepto") and not os.path.isdir(os.path.join(d, f))])
         else:
             src = os.path.join(t, "p.zepto"); open(src, "wb").write(open(prog, "rb").read())
-        nat = subprocess.run([zepto, "build", "--native", src, "-o", t + "/nat"], capture_output=True, timeout=60, env=natenv())
-        if nat.returncode == 4:
-            err = nat.stderr.decode("utf-8", "surrogateescape").strip()
-            if "native: internal error:" in err:
-                return prog, "different", "the native build hit an internal error:\n" + err[:2000], None
-            if os.environ.get("DIFF_LIST"): print("UNSUPPORTED %s: %s" % (prog, err), flush=True)
-            return prog, "unsupported", err.removeprefix("native: ").removesuffix(" is not supported yet"), None
-        if nat.returncode == 1:  # the checker: the reference must say the same
-            ref = subprocess.run([ctx["ref"], "build", src, "-o", t + "/ref"], capture_output=True, timeout=300)
-            if (ref.returncode, ref.stderr) == (1, nat.stderr): return prog, "refused", "", None
-            return prog, "different", "refused by the checker natively, not the same way through Go (status %d):\n  native: %r\n  reference: %r" % (
-                ref.returncode, nat.stderr.decode("utf-8", "surrogateescape")[:600], ref.stderr.decode("utf-8", "surrogateescape")[:600]), None
-        if nat.returncode != 0:
-            ref = subprocess.run([ctx["ref"], "build", src, "-o", t + "/ref"], capture_output=True, timeout=300)
-            if (ref.returncode, ref.stderr) == (nat.returncode, nat.stderr): return prog, "refused", "", None  # refused the same way
-            return prog, "different", "the native build failed:\n" + nat.stderr.decode("utf-8", "surrogateescape")[:2000], None
+        for f in [src] if src.endswith(".zepto") else glob.glob(src + "/**/*.zepto", recursive=True):
+            text = open(f, "rb").read(); new = reference.service(text)
+            if new != text: open(f, "wb").write(new)
+        nat = subprocess.run([ctx["zepto"], "build", src, "-o", t + "/nat"], capture_output=True, timeout=60, env=natenv())
+        if nat.returncode == 4 and nat.stderr == b"native: `import go` is not supported yet\n": return prog, "import go", "", None
+        if nat.returncode != 0:  # the reference must refuse it the same way
+            ref = reference.build(src, t + "/ref")
+            if (ref.returncode, ref.stderr) == (nat.returncode, nat.stderr): return prog, "refused", "", None
+            return prog, "different", "  not built, by the reference neither or not in this way:\n  native: status %d, %r\n  reference: status %d, %r" % (
+                nat.returncode, nat.stderr.decode("utf-8", "surrogateescape")[:1000], ref.returncode, ref.stderr.decode("utf-8", "surrogateescape")[:1000]), None
         ins = inputs_of(prog, ctx)
         datas = [open(f, "rb").read() if f else b"" for f in ins]
-        own = ctx["ref"] == zepto
-        want = go_answers(ctx["ref"], ctx["rt"] if own else ctx["refid"], src, t, datas, ctx)
+        want = answers(src, t, datas, ctx)
         if want is None or None in want:
             if os.environ.get("DIFF_LIST"): print("REFERENCE BROKEN %s" % prog, flush=True)
             return prog, "reference broken", "", None
-        want = [norm(w) for w in want]
-        got = [norm(run([t + "/nat"] + ctx["args"], d)) for d in datas]
+        got = [run([t + "/nat"] + ctx["args"], d) for d in datas]
         if got == want: return prog, "same", "", None
-        detail = ""
-        for f, w, g in zip(ins, want, got):
-            if g != w: detail = "  input %s\n%s" % (f, explain(w, g)); break
         kinds = {known(src, w, g) for w, g in zip(want, got) if w != g}
         if len(kinds) == 1 and None not in kinds: return prog, "known", kinds.pop(), (want, got)
-        if not own:
-            want2 = go_answers(zepto, ctx["rt"], src, t, datas, ctx)
-            if want2 is not None and [norm(w) for w in want2] == got: return prog, "known", "fused multiply-add in the reference", (want, got)
-        return prog, "different", detail, (want, got)
+        if unstable(src, t, datas, want, got, ctx):
+            print("UNSTABLE %s" % prog, flush=True)
+            return prog, "unstable", "", None
+        f, w, g = next(x for x in zip(ins, want, got) if x[1] != x[2])
+        return prog, "different", "  input %s\n%s" % (f, explain(w, g)), (want, got)
 
 def explain(w, got):
     if got is None: return "  the native program ran out of time"

@@ -1,9 +1,11 @@
 #!/bin/sh
-# Compares what `zepto check` and `self check` answer to bad command lines and to paths that cannot be read:
-# missing files, empty folders, files and folders without permission to read, a file used as a folder, and
-# missing, unknown or extra arguments. Prints "env: N of M match"; exit code 1 if any differ.
-#   usage: self/tests/env.sh ZEPTO SELF     (diff.sh runs it as the stage `env`)
-zepto=$1 self=$2
+# Compares what `zepto check` of the frozen reference and of this compiler answer to bad command lines and to paths
+# that cannot be read: missing files, empty folders, files and folders without permission to read, a file used as a folder, and
+# missing, unknown or extra arguments. The usage itself is left out: each version has lines of its own
+# (and `zepto check` alone, where only this version says what is missing).
+# Prints "env: N of M match"; exit code 1 if any differ.
+#   usage: self/tests/env.sh REFERENCE ZEPTO     (diff.sh runs it as the stage `env`)
+ref=$1 zepto=$2
 t=$(mktemp -d) && trap 'chmod -R u+rwx "$t"; rm -rf "$t"' EXIT
 mkdir "$t/empty" "$t/noread" "$t/subnoread" "$t/subnoread/sub"
 echo 'fn main() {}' > "$t/subnoread/main.zepto"
@@ -13,12 +15,13 @@ mkdir "$t/brokenlink" && echo 'fn main() {}' > "$t/brokenlink/main.zepto" && ln 
 mkdir "$t/dirlink" "$t/other" && echo 'fn main() { helper() }' > "$t/dirlink/main.zepto" && echo 'fn helper() {}' > "$t/other/lib.zepto" && ln -s ../other "$t/dirlink/linked"
 n=0 same=0
 for args in "check $t/nope.zepto" "check $t/empty" "check $t/noperm.zepto" "check $t/noread" "check $t/subnoread" \
-    "check $t/noperm.zepto/x" "check" "check a b" "check -x a" "check --json" "check -o a" "check --json $t/nope.zepto" \
+    "check $t/noperm.zepto/x" "check a b" "check -x a" "check --json" "check -o a" "check --json $t/nope.zepto" \
     "check $t/empty/" "check $t/./empty" "check $t/brokenlink" "check $t/dirlink"; do
     n=$((n + 1))
-    "$zepto" $args > "$t/want" 2>&1; echo "exit $?" >> "$t/want"
-    "$self" $args > "$t/got" 2>&1; echo "exit $?" >> "$t/got"
-    if cmp -s "$t/want" "$t/got"; then same=$((same + 1)); else echo "--- env differs: $args (< go, > self)"; diff "$t/want" "$t/got" | head -8; fi
+    "$ref" $args > "$t/want" 2>&1; echo "exit $?" >> "$t/want"
+    "$zepto" $args > "$t/got" 2>&1; echo "exit $?" >> "$t/got"
+    for f in want got; do sed '/^usage:$/,/^PATH is /d' "$t/$f" > "$t/$f.said"; done
+    if cmp -s "$t/want.said" "$t/got.said"; then same=$((same + 1)); else echo "--- env differs: $args (< reference, > this compiler)"; diff "$t/want.said" "$t/got.said" | head -8; fi
 done
 echo "env: $same of $n match"
 [ $same = $n ]

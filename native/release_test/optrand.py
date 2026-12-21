@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Random programs for the check mode of llgen.go: optional lists, strings, maps and structs that are tested inside of
+"""Random programs for the check mode of llgen.zepto: optional lists, strings, maps and structs that are tested inside of
 loops, nested loops, break and continue, values that change on one path only. Few of them call anything in their loops,
 because only such loops are changed by the optimizer.
 usage: optrand.py zepto DIR FILES [SEED]      writes DIR/optSEED-N.zepto, 20 functions each; functions that the checker
@@ -155,7 +155,7 @@ def main():
                 a = text.count('\n') + 1; text += t; at.append((a, text.count('\n')))
             text += 'fn main() {\n' + ''.join(f'    try {{ print("{c.split("(")[0]}", {c}) }} catch e {{ print(e) }}\n' for _, cs in fns for c in cs) + '}\n'
             open(path, 'w').write(text)
-            p = subprocess.run([zepto, 'check', '--native', path], capture_output=True, text=True)
+            p = subprocess.run([zepto, 'check', path], capture_output=True, text=True)
             if not p.returncode: break
             lines = {int(x) for x in re.findall(r':(\d+):\d+: error', p.stderr)}
             good = [f for f, (a, b) in zip(fns, at) if not any(a <= l <= b for l in lines)]

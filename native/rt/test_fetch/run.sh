@@ -1,30 +1,29 @@
 #!/bin/sh
 # All tests of fetch (fetch.c, dns.c, wait.c): on the Mac, or in the dev container through bin/heavy.
 #     sh native/rt/test_fetch/run.sh WORK [SEED]
-# WORK is a folder for programs and data, in the working copy so that the container sees it. The parts that
-# need Go are made in the container first (on the Mac too):
-#     bin/dx sh native/rt/test_fetch/run.sh WORK go
+# WORK is a folder for programs and data, in the working copy so that the container sees it. prog.zepto is built by the frozen
+# Zepto 0.2.6, whose fetch was Go's net/http, for both systems, in the container first (it needs Go there):
+#     bin/dx env ZEPTO_REF=path/to/zepto-026 sh native/rt/test_fetch/run.sh WORK ref
+# answers.*.gz and urls.*.gz have what Go 1.27 made of 6,000 answers and 12,000 addresses at random (gen.py).
+# ZEPTO_GOCHECK names the frozen gocheck, which was written in Go: its resolver answers the names of dns_test.py too.
 # Nothing leaves the computer: see compare.py. The last line is FETCH OK or FETCH FAILED.
 mkdir -p "$1"
 work=$(cd "$1" && pwd)
+ref=$ZEPTO_REF
+[ -z "$ref" ] || ref=$(cd "$(dirname "$ref")" && pwd)/$(basename "$ref")
 cd "$(dirname "$0")" || exit 1
-here=$PWD
-root=$here/../../..
 seed=${2:-1}
-if [ "$2" = go ]; then
+if [ "$2" = ref ]; then
+    [ -x "$ref" ] || { echo "run.sh: set ZEPTO_REF to the frozen Zepto 0.2.6"; exit 2; }
     set -e
-    (cd "$root" && go build -o "$work/zepto" .)
-    (cd gocheck && go build -o "$work/gocheck" main.go)
     cp prog.zepto "$work/prog.zepto"
     cd "$work"
-    GOOS=darwin GOARCH=arm64 ./zepto build prog.zepto -o prog-mac
-    ./zepto build prog.zepto -o prog-linux
-    (cd "$here" && python3 gen.py answers "${COUNT:-60000}" "${SEED:-1}" >"$work/a.txt" && python3 gen.py urls 100000 "${SEED:-1}" >"$work/u.txt")
-    export GODEBUG=urlstrictcolons=0 # as in programs of the Go build (their go.mod says go 1.24)
-    ./gocheck answers <a.txt >a.go
-    ./gocheck urls <u.txt >u.go
+    GOOS=darwin GOARCH=arm64 "$ref" build prog.zepto -o prog-mac
+    "$ref" build prog.zepto -o prog-linux
     exit
 fi
+gzip -dc answers.in.gz >"$work/a.txt"; gzip -dc answers.want.gz >"$work/a.go"
+gzip -dc urls.in.gz >"$work/u.txt"; gzip -dc urls.want.gz >"$work/u.go"
 status=0
 part() {
     echo "== $*"
@@ -41,7 +40,7 @@ part python3 same.py "$work/u.txt" "$work/u.go" "$work/u.c"
 part python3 compare.py "$work/$prog" "$work/ha" --random 600 --seed "$seed" $names 2>/dev/null
 part python3 reuse_test.py "$work/ha"
 part python3 regress_test.py "$work/ha" "$work/h"
-if [ "$names" ]; then part python3 dns_test.py "$work/ha" --go "$work/gocheck"; else part python3 dns_test.py "$work/ha"; fi
+part python3 dns_test.py "$work/ha" ${ZEPTO_GOCHECK:+--go "$ZEPTO_GOCHECK"} # the frozen gocheck, where there is one (Linux)
 part python3 many.py "$work/ha"
 part python3 many.py "$work/h"
 [ $status = 0 ] && echo "FETCH OK" || echo "FETCH FAILED"

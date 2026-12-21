@@ -56,10 +56,10 @@ def main():
     a = [x for x in a if x != "--each"]
     zepto, svc, n = os.path.abspath(a[0]), a[1], int(a[2])
     specs = a[3:] or DEFAULT
-    t = tempfile.mkdtemp(dir=os.path.dirname(zepto))
+    t = tempfile.mkdtemp()
     ok = True
     try:
-        subprocess.run([zepto, "build", "--native", svc, "-o", t + "/s"], check=True)
+        subprocess.run([zepto, "build", svc, "-o", t + "/s"], check=True)
         for group in ([[s] for s in specs] if each else [specs]):
             k, marks = run(zepto, svc, n, [request(s) for s in group], t)
             grew = marks[-1] - marks[0]

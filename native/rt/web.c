@@ -67,6 +67,9 @@ bool (*rt_tx_changed)(void);
 i64 (*rt_data_sync)(void);
 bool (*rt_data_lost)(i64 no);
 i64 (*rt_data_losses)(void);
+i64 (*rt_data_fd)(void);
+bool (*rt_data_rest)(void);
+void (*rt_data_news)(void), (*rt_data_settle)(void);
 i64 (*rt_tables_changing)(void);
 
 // --- system calls ---
@@ -662,7 +665,7 @@ typedef struct EveryState EveryState;
 
 enum { MAX_HEADER = (1 << 20) + 4096, CHUNK_OUT = 2048 };
 enum { CORO_STACK_SIZE = 4 << 20, CORO_GUARD = 1 << 16, CORO_RESERVE = 1 << 20, CORO_KEEP = 64 << 10, CORO_POOL_MAX = 64 };
-enum { TAG_LISTEN = 1, TAG_WAIT = 2, TAG_SIG = 3 };
+enum { TAG_LISTEN = 1, TAG_WAIT = 2, TAG_SIG = 3, TAG_DATA = 5 };
 enum { CORO_ROUTE = 0, CORO_EVERY = 1 };
 
 struct RespQ {
@@ -3033,6 +3036,15 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
         kev_u(e, listen_fd, -1, 1, TAG_LISTEN);
         sc(0, 363, poll_fd, (i64)e, 1, 0, 0, 0);
     }
+    i64 data_fd = rt_data_fd ? rt_data_fd() : -1; // the journal process
+    if (data_fd >= 0 && L) {
+        EpollEvent ev = {1, TAG_DATA};
+        sc(21, 0, poll_fd, 1, data_fd, (i64)&ev, 0, 0);
+    } else if (data_fd >= 0) {
+        i64 e[4];
+        kev_u(e, data_fd, -1, 1, TAG_DATA);
+        sc(0, 363, poll_fd, (i64)e, 1, 0, 0, 0);
+    }
     main_gc_stack.hi = rt_stack_hi;
     main_gc_stack.saved_sp = 0;
     rt_gc_stack_add(&main_gc_stack);
@@ -3069,9 +3081,10 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
         // Compute earliest wakeup deadline across coroutines, every timers, lingering closes, SIGTERM, and queued answers
         i64 wait_ns = 1000000000LL;
         i64 ms_now = now_ms_();
+        bool on_way = data_fd >= 0 && rt_data_rest(); // answers wait for the journal process, and it will wake this loop
         for (i64 i = 0; i < nconns; i++) {
             Conn *c = conns[i];
-            if (c->qhead || c->pending_work) { wait_ns = 0; break; }
+            if ((c->qhead && !on_way) || c->pending_work) { wait_ns = 0; break; }
             if (c->linger) {
                 i64 rem = (c->linger - ms_now) * 1000000LL;
                 if (rem < wait_ns) wait_ns = rem;
@@ -3082,7 +3095,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
             if (rem < wait_ns) wait_ns = rem;
         }
         for (Coro *co = coro_all; co && wait_ns > 0; co = co->next) {
-            if (co->wake_now || co->wait_sync) {
+            if (co->wake_now || (co->wait_sync && !on_way)) {
                 wait_ns = 0;
             } else if (co->waiting || co->wait_write) {
                 i64 rem = co->until_ns - now_ns;
@@ -3151,6 +3164,10 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
             }
             if (tag == TAG_LISTEN) {
                 if (!shutting) accept_all();
+                continue;
+            }
+            if (tag == TAG_DATA) {
+                rt_data_news();
                 continue;
             }
             if ((tag & 3) == TAG_WAIT) {
@@ -3230,6 +3247,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
             if (c->linger ? ms >= c->linger : now > c->deadline) conn_close_ptr(c);
         }
     }
+    if (rt_data_settle) rt_data_settle();
     sync_and_flush();
     while (nconns > 0) conn_close_ptr(conns[nconns - 1]);
     if (listen_fd >= 0) sclose(listen_fd), listen_fd = -1;

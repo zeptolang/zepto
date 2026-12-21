@@ -1,8 +1,10 @@
 // The data file, tables.jsonl: opening the folder, reading and checking the file, appending one line per transaction,
 // knowing when a line is on the disk, and writing the file anew. It behaves as runtime/schema.go and writes the same
 // bytes. The server has one thread: it appends while routes run, and one fsync (data_sync) covers all lines of a turn.
+// With ZEPTO_WORKERS a second process appends and syncs (jproc.c); `given` is the last line that it got.
 #include "journal.h"
 #include "files.h"
+#include "jproc.h"
 #include "strings.h"
 
 struct TryFrame;
@@ -48,6 +50,8 @@ static struct {
     bool broken;    // an fsync failed, and no write has reached the disk since
     i64 losses;     // the tables were read back so often
     Str *why;       // the last line could not be written
+    i64 given;      // the last line that went to the journal process
+    bool moved;     // since then fd does not stand at the end of the file
     RanList migrated;
 } journal;
 
@@ -108,17 +112,25 @@ i64 sys_rename(const char *from, const char *to) {
 }
 
 // Makes the file last: 0, or what went wrong. The tests make it fail while the file named by ZEPTO_TEST_FSYNC exists.
-static Str *sync_file(i64 fd, Str *path) {
+enum { E_TEST = -2000 };
+
+i64 journal_sync_fd(i64 fd) {
 #ifdef ZEPTO_RUNTIME_TESTS
     Str *flag = env_(S("ZEPTO_TEST_FSYNC"));
     i64 t = flag ? open_file(flag, 0) : -1;
     if (t >= 0) {
         sys_close(t);
-        return S("fsync failed (test)");
+        return E_TEST;
     }
 #endif
-    i64 r = sys_fsync(fd);
-    return r < 0 ? path_error("sync", path, r) : 0;
+    return sys_fsync(fd);
+}
+
+static Str *sync_error(Str *path, i64 r) { return r == E_TEST ? S("fsync failed (test)") : path_error("sync", path, r); }
+
+static Str *sync_file(i64 fd, Str *path) {
+    i64 r = journal_sync_fd(fd);
+    return r < 0 ? sync_error(path, r) : 0;
 }
 
 void journal_kill(const char *point) {
@@ -791,6 +803,7 @@ void data_open(Str *dir) {
         if (table_size(program->tables[i]) > 0) failf("rows were added to `%s` before serve() opened the data", program->tables[i]->name);
     Str *path = journal.path = path_join(dir, "tables.jsonl");
     lock_folder(dir);
+    jproc_start();
     rt_fail_hook = refuse_row, rt_fail_hook_frame = &f;
     i64 size = open_journal(dir, path);
     rt_fail_hook = 0, rt_fail_hook_frame = 0;
@@ -802,6 +815,7 @@ void data_open(Str *dir) {
     }
     journal.size = journal.done_size = size;
     journal.open = true;
+    jproc_open(path, journal.fd, size);
     rt_try_leave(&f);
     rt_arena_on = arena;
 }
@@ -827,7 +841,13 @@ i64 journal_write(JournalLine *l) {
     bool was = journal.broken;
     if (was && !cut_file(journal.size)) return -2;
     buf_c(&l->b, "]\n");
-    i64 r = write_fully(journal.fd, l->b.p, l->b.n);
+    i64 r = was ? E_GONE : jproc_put(l->b.p, l->b.n);
+    if (r == E_LOST) return -2;
+    if (r == E_GONE) {
+        if (journal.moved && !cut_file(journal.size)) return -2;
+        journal.moved = false;
+        r = write_fully(journal.fd, l->b.p, l->b.n);
+    } else if (r == 0) journal.moved = true, journal.given = journal.seq + 1;
     Str *e = r < 0 ? path_error("write", journal.path, r) : 0;
     if (!e && was) e = sync_file(journal.fd, journal.path); // the disk must prove that it holds data again
     if (e) {
@@ -840,7 +860,10 @@ i64 journal_write(JournalLine *l) {
     }
     journal.size += l->b.n;
     journal.lines++, journal.seq++;
-    if (was) journal.broken = false, journal.done = journal.seq, journal.done_size = journal.size;
+    if (was) {
+        journal.broken = false, journal.done = journal.seq, journal.done_size = journal.size;
+        jproc_open(journal.path, journal.fd, journal.size);
+    }
     return journal.seq;
 }
 
@@ -865,7 +888,18 @@ static void reload_tables(void) {
 
 i64 data_sync(void) {
     if (!journal.open || journal.done == journal.seq) return journal.seq;
-    Str *e = sync_file(journal.fd, journal.path);
+    Str *e = 0;
+    if (journal.done < journal.given) { // lines are with the journal process
+        i64 err;
+        bool sync;
+        jproc_go(journal.given);
+        journal.done = jproc_done(&journal.done_size, &err, &sync);
+        if (err) {
+            e = sync ? sync_error(journal.path, err) : path_error("write", journal.path, err);
+            sys_fsync(journal.fd); // Linux tells each descriptor once of a failed write: this one is told now
+        } else if (journal.done < journal.given || journal.done == journal.seq) return journal.done;
+    }
+    if (!e) e = sync_file(journal.fd, journal.path);
     if (!e) {
         journal.done = journal.seq, journal.done_size = journal.size;
         return journal.done;
@@ -879,7 +913,8 @@ i64 data_sync(void) {
     journal.size = journal.done_size;
     journal.lost_from = journal.done, journal.lost_to = journal.seq;
     journal.seq++; // what is read from here on is what the disk holds
-    journal.done = journal.seq, journal.broken = true;
+    journal.done = journal.given = journal.seq, journal.broken = true;
+    jproc_forget();
     journal.losses++;
     reload_tables();
     rt_arena_on = arena;
@@ -890,8 +925,14 @@ i64 data_losses(void) { return journal.losses; }
 
 bool data_lost(i64 no) { return no > journal.lost_from && no <= journal.lost_to; }
 
+i64 data_fd(void) { return journal.open ? jproc_fd() : -1; }
+bool data_rest(void) { return jproc_rest(); }
+void data_news(void) { jproc_news(); }
+void data_settle(void) { jproc_settle(); }
+
 void data_close(void) {
     if (!journal.open) return;
+    jproc_settle(), jproc_stop();
     journal.open = false;
     sys_fsync(journal.fd);
     sys_close(journal.fd);
@@ -951,6 +992,8 @@ i64 journal_rewrite(Str *path, RanList migrated, void (*keep)(Str *path)) {
 // The new file holds every change, also those that no fsync covers yet, and it is on the disk before it takes the place.
 void journal_compact(void) {
     if (!journal.open || !mostly_history()) return;
+    jproc_settle();
+    if (jproc_lost()) return; // data_sync is going to say so
     bool arena = rt_arena_on;
     rt_arena_on = false;
     TryFrame f;
@@ -971,6 +1014,8 @@ void journal_compact(void) {
         sys_exit(1);
     }
     sys_close(journal.fd);
-    journal.fd = fd, journal.size = journal.done_size = n, journal.done = journal.seq;
+    journal.fd = fd, journal.size = journal.done_size = n, journal.done = journal.given = journal.seq;
+    journal.moved = false;
+    jproc_open(journal.path, fd, n);
     rt_arena_on = arena;
 }

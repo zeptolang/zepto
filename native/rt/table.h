@@ -185,6 +185,15 @@ bool data_lost(i64 no); // among the lines that the last -1 was about
 // come becomes 500): the tables were read back meanwhile, the rows that it holds are objects of before (they may hold
 // changes that were lost), and ids that it has seen may be given to other rows. Go goes on there.
 i64 data_losses(void); // how often the tables were read back from the disk
+
+// With a journal process (ZEPTO_WORKERS) data_sync does not wait: it passes the lines on and gives the last one that is on the
+// disk by now. The loop of the server watches data_fd() (-1: there is no such process), calls data_news when it can be read,
+// and asks data_rest before it sleeps: true if lines are on their way, so that the descriptor will wake it. data_settle waits
+// until none is.
+i64 data_fd(void);
+bool data_rest(void);
+void data_news(void);
+void data_settle(void);
 void data_close(void); // at the end of serve, after the last data_sync; tables live only in memory from here on
 
 // For `zepto test`: all tables empty, ids from 1.

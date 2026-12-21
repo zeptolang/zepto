@@ -1,0 +1,44 @@
+# About boxes. More.
+
+# A box.
+struct Box {
+    a: int
+    # doubles it
+    fn one(self) -> int { return self.a * 2 }
+
+    b: int = start()  # the second
+    fn two(self,
+        sep: str = "( ",  # the "sep"
+        n: int = 1,
+    ) -> str {
+        return sep
+    }
+    c: Kind = Red
+}
+enum Kind { Red, Green(n: int) }
+struct Tiny { x: int }
+struct OldRow { v: int }
+table Row { v: int = 0 }
+migrate "m" (row: Row, old: OldRow) { row.v = old.v }
+fn start() -> int { return 1 }
+drop Row.w
+fn only_tested() -> int { return 2 }
+fn by_match(k: Kind) -> int { return 1 }
+fn kind_no(x: int) -> int {
+    let f = (b: Box) => b.a
+    return f(Box(1, 2, Green(3)))
+}
+fn m2(b: Box) -> int {
+    return match b.c {
+        Red => 1
+        Green(n) => n
+    }
+}
+let first, second = (1, 2)
+every 60 { print(start()) }
+test "t" { assert only_tested() == 2 }
+fn main() {
+    print(m2(Box(1, 2)))
+    print(second)
+    serve(port=1, data="d")
+}

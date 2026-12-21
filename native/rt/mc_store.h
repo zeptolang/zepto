@@ -1072,6 +1072,23 @@ static List *mc_all(Table *t, i64 n, const u64 *conds) {
     Query q;
     q_start(&q, t, n, conds);
     List *l = list_new(0, 8, SCAN);
+    if (q.how == 1 && !q.check) { // all entries of the index with this hash, a node at a time
+        BNode *root = q.w->idx[conds[0]];
+        i64 len = b_rank(root, (BK){q.h + 1, 0}) - b_rank(root, (BK){q.h, 0}), k = 0;
+        if (!len) return l;
+        l = list_new(len, 8, SCAN);
+        u64 *out = l->data;
+        while (k < len) {
+            BK key;
+            if (!cur_next(&q.c, &key)) break;
+            out[k++] = (u64)mc_out(q_get(&q, key.id));
+            BNode *b = q.c.b[q.c.d];
+            u32 x = q.c.i[q.c.d];
+            for (; x < b->n && k < len; x++) out[k++] = (u64)mc_out(q_get(&q, b->k[x].id));
+            q.c.i[q.c.d] = x;
+        }
+        return l;
+    }
     for (Row r; (r = q_next(&q));) list_push(l, (u64)r);
     return l;
 }

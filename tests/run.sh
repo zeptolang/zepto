@@ -61,6 +61,13 @@ for a in "check --json" "check example.zepto basic.zepto" "build -o" "build exam
     "$zepto" $a > /dev/null 2> "$tmp/args"; code=$?
     [ $code = 2 ] && grep -q "^zepto: " "$tmp/args" || { echo "FAIL zepto $a: exit $code"; head -3 "$tmp/args"; bad=1; }
 done
+# a program never takes the place of its source, nor of a file beside it that is not a program of ours
+printf 'fn main() {}\n' > "$tmp/source"; cp "$tmp/source" "$tmp/one.zepto"; echo mine > "$tmp/one.new"
+for a in "$tmp/source" "$tmp/one.zepto -o $tmp/one.zepto" "$tmp/one.zepto -o $tmp/two.zepto"; do
+    "$zepto" build $a > /dev/null 2> "$tmp/args"; code=$?
+    [ $code = 2 ] && grep -q "would replace a source file" "$tmp/args" || { echo "FAIL zepto build $a: exit $code"; bad=1; }
+done
+"$zepto" build "$tmp/one.zepto" && cmp -s "$tmp/source" "$tmp/one.zepto" && [ "$(cat "$tmp/one.new")" = mine ] || { echo "FAIL zepto build changed a file that is not its program"; bad=1; }
 mark "programs, formatter, command lines"
 
 fi

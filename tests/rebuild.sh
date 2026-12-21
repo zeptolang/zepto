@@ -3,10 +3,10 @@
 # file was written over, Linux refuses to write it: zepto build must put a new file in its place.)
 #   usage: tests/rebuild.sh path/to/zepto      the last line is REBUILD OK or REBUILD FAILED
 zepto=$1 bad=0 t=$(mktemp -d) || exit 1
-old= new=
-trap 'kill $old $new 2> /dev/null; rm -rf "$t"' EXIT
+old=
+trap '[ -z "$old" ] || kill $old 2> /dev/null; rm -rf "$t"' EXIT
 say() { printf 'fn main() {\n    print("%s")\n    for line in read_lines() { print(line, "%s") }\n}\n' "$1" "$1" > "$t/p.zepto"; "$zepto" build "$t/p.zepto" -o "$t/p" || bad=1; }
-mkfifo "$t/a" "$t/b"
+mkfifo "$t/a"
 say one
 "$t/p" < "$t/a" > "$t/one" 2>&1 & old=$!
 exec 3> "$t/a"
@@ -18,6 +18,7 @@ for v in two three four; do
 done
 echo still >&3; exec 3>&-
 wait $old || { echo "FAIL the first program ended with status $?"; bad=1; }
+old= # it is gone, and its number may belong to another program now
 [ "$(cat "$t/one")" = "one
 still one" ] || { echo "FAIL the first program said: $(cat "$t/one")"; bad=1; }
 [ $bad = 0 ] && echo "REBUILD OK" || echo "REBUILD FAILED"

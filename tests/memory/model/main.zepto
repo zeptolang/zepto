@@ -82,7 +82,10 @@ fn one(o: Op) -> str {
         kept.extend(doc(o.id).tags)
         while len(kept) > 200 { kept.pop(0) }
     }
-    if k == "by many" { for i in range(o.n * 9) { doc(o.id).by[f"{o.s}{i}"] = [i] } }
+    if k == "by many" {
+        let d = doc(o.id)
+        for i in range(o.n * 9) { d.by[f"{o.s}{i}"] = [i] }
+    }
     if k == "by has" {
         let d = doc(o.id)
         return str([f"{o.s}{i}" in d.by for i in range(o.n * 9)])

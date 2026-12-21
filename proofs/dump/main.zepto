@@ -1,0 +1,63 @@
+# irdump IR OUT: what the back half of the compiler does to every function of a module, as text for the checker in Lean
+# (proofs/README.md). The code that runs is that of selfnative/, copied by proofs/dump/build.sh; nothing is written again here.
+# For every function: the instructions before optimize, those after it, the homes of the registers, and the machine code.
+
+let dump_code: [Code] = []  # what compile_arm64 worked with (build.sh adds the line that fills it)
+
+let dump_conds = ["eq", "ne", "lt", "le", "gt", "ge", "ult", "uge"]
+
+fn dump_nums(xs: [int]) -> str {
+    return " ".join([str(x) for x in xs])
+}
+
+fn dump_blocks(out: [str], f: Func) {
+    out.append("regs " + "".join([if c == 1 { "f" } else { "i" } for c in f.cls]) + "\n")
+    for bi, b in enumerate(f.blocks) {
+        if b.id != bi { fail(f"irdump: block {b.id} of {f.name} is at place {bi}") }
+        out.append("block\n")
+        for x in b.ins {
+            let sym = if x.sym == "" { "-" } else { x.sym }
+            let hdr = if x.hdr { 1 } else { 0 }
+            let s = f"{x.op} {x.dst} {x.a} {x.b} {x.c} {x.imm} {dump_conds[x.cond]} {x.size} {hdr} {x.line} {x.file} {sym} {x.t} {x.e}"
+            if len(x.args) > 0 { s += " " + dump_nums(x.args) }
+            out.append(s + "\n")
+        }
+    }
+}
+
+fn dump_function(out: [str], f: Func, opt: bool) {
+    let noregs = if f.noregs { 1 } else { 0 }
+    out.append(f"func {f.name}\nparams {dump_nums(f.params)}\nnoregs {noregs}\nframe {f.frame_words}\nbefore\n")
+    dump_blocks(out, f)
+    let old = [b for b in f.blocks]
+    if opt { optimize(f) }
+    out.append(f"place {dump_nums([b.id for b in old])}\n")  # where the blocks from before are now: optimize numbers them anew
+    out.append("after\n")
+    dump_blocks(out, f)
+    dump_code.clear()
+    let done = compile_arm64(f)
+    let c = dump_code[0]
+    out.append(f"home {dump_nums(c.home)}\nout {c.out}\nslots {c.nslots}\nsaved {dump_nums(c.saved)}\nat {dump_nums(c.block_at)}\n")
+    out.append(f"code {dump_nums(done.w)}\n")
+    for r in done.rels {
+        out.append(f"rel {r.at} {r.kind} {r.sym} {r.add}\n")
+    }
+    for l in done.lines {
+        out.append(f"line {l.at} {l.line} {l.file}\n")
+    }
+    out.append("end\n")
+}
+
+fn main() {
+    let a = args()
+    if len(a) != 2 {
+        eprint("usage: irdump IR OUT")
+        exit(2)
+    }
+    let m = read_ir(read_file(a[0]))
+    let out: [str] = []
+    for f in m.funcs {
+        dump_function(out, f, m.opt)
+    }
+    write_file(a[1], "".join(out))
+}

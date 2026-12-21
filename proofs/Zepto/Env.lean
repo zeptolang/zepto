@@ -1,0 +1,83 @@
+import Zepto.Core
+/-! About the assumptions in `Env`: something fulfils them, and what they say about programs that never end. -/
+namespace Zepto
+
+/-- A call that the laws of the maps speak about. -/
+def mapCall (f : Option String) : Bool := f == some "map_getOr" || f == some "map_at" || f == some "map_set" || f == some "map_find"
+
+/-- E with someone who watches the calls and ends the process at the first one that `stop` picks: by its function, its arguments and
+the world, which may well hold a record of all calls before. The theorems hold for every `Env`, so for this one, too: a program that
+runs forever and its machine code do the same calls with the same arguments in the same worlds in the same order. (The calls of the
+maps that are only a load or a store of one word are not seen, their effect on the world is.) -/
+def Env.watch (E : Env) (stop : E.World → Option String → List W → Pos → Bool) : Env :=
+  { E with
+    call := fun w f args pos => if !mapCall f && stop w f args pos then .stop w else E.call w f args pos
+    find_call := fun w m k pos => by simp [mapCall, E.find_call]
+    noret_call := fun s w args pos h => by
+      split
+      · rfl
+      · exact E.noret_call s w args pos h
+    thrown_ne := fun w f args pos v w' h => by
+      split at h
+      · simp at h
+      · exact E.thrown_ne w f args pos v w' h
+    getOr_hit := fun w m k d pos h => by simp [mapCall, E.getOr_hit w m k d pos h]
+    getOr_miss := fun w m k d pos h => by simp [mapCall, E.getOr_miss w m k d pos h]
+    at_miss := fun w m k pos h => by simp [mapCall, E.at_miss w m k pos h]
+    at_hit := fun w m k pos h => by simp [mapCall, E.at_hit w m k pos h]
+    set_hit := fun w m k v pos h => by simpa [mapCall] using E.set_hit w m k v pos h }
+
+/-- A small world that fulfils all laws, so they do not contradict each other: a memory of words, where the addresses 8, 24, 40 ... are
+headers, which no store of the program changes, and every address is a map with one entry. -/
+def Env.small : Env :=
+  let isHeader (a : W) : Bool := a &&& 15 == 8
+  let store (w : W → W) (a v : W) : W → W := if isHeader a then w else fun x => if x = a then v else w x
+  let find (w : W → W) (m k : W) : W := if w m = k then m + 16 else 0
+  { World := W → W
+    symAddr := fun s => BitVec.ofNat 64 (16 * s.length), pageAddr := fun s _ => BitVec.ofNat 64 (16 * s.length)
+    load := fun w _ a => w a
+    hdr := fun w a => if isHeader a then w a else 0
+    store := fun w _ a v => store w a v
+    call := fun w f args _ => match f, args with
+      | some "map_getOr", [m, k, d] => if find w m k ≠ 0 then .ret (w (find w m k)) w else .ret d w
+      | some "map_at", [m, k] => if find w m k ≠ 0 then .ret (w (find w m k)) w else .thrown 1 w
+      | some "map_set", [m, k, v] => .ret 0 (if find w m k ≠ 0 then store w (find w m k) v else w)
+      | some "map_find", [m, k] => .ret (find w m k) w
+      | some "overflow", _ => .thrown 1 w
+      | some "badIndex", _ => .thrown 1 w
+      | _, _ => .ret 0 w
+    junk := fun _ _ => 0, f1 := fun _ a => a, f2 := fun _ a _ => a, f3 := fun _ a _ _ => a, frel := fun _ _ => .un, find := find
+    hdr_store := by
+      intro w _ a v x
+      dsimp only [store]
+      by_cases hx : isHeader x = true
+      · by_cases ha : isHeader a = true
+        · simp [ha]
+        · have : x ≠ a := by intro h; subst h; exact ha hx
+          simp [hx, ha, this]
+      · simp [hx]
+    find_call := by intros; rfl
+    noret_call := by
+      intro s w args pos h
+      simp only [noret, Bool.or_eq_true, beq_iff_eq] at h
+      rcases h with rfl | rfl <;> rfl
+    thrown_ne := by
+      intro w f args pos v w' h
+      split at h <;> (try split at h) <;> simp at h <;> (rw [← h.1]; decide)
+    getOr_hit := by intro w m k d pos h; exact ite_eq_left h
+    getOr_miss := by intro w m k d pos h; exact ite_eq_right (fun h' => h' h)
+    at_miss := by
+      intro w m k pos h
+      have : (if find w m k ≠ 0 then Outcome.ret (w (find w m k)) w else Outcome.thrown 1 w) = Outcome.thrown 1 w := ite_eq_right (fun h' => h' h)
+      show (if find w m k ≠ 0 then Outcome.ret (w (find w m k)) w else Outcome.thrown 1 w).returns = false
+      rw [this]; rfl
+    at_hit := by intro w m k pos h; exact ite_eq_left h
+    set_hit := by
+      intro w m k v pos h
+      exact ⟨0, congrArg (Outcome.ret 0) (ite_eq_left h)⟩ }
+
+/-- And stores can be seen in it. -/
+example : ∃ (w : Env.small.World) (a v : W), Env.small.load (Env.small.store w 8 a v) 8 a ≠ Env.small.load w 8 a :=
+  ⟨fun _ => 0, 0, 1, by decide⟩
+
+end Zepto

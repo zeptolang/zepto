@@ -70,6 +70,18 @@ KNOWN = {
         "Only with --ref: the native program differs from the reference but agrees with the Go build of ZEPTO "
         "itself. ZEPTO writes float products so that Go does not fuse x*y + z into one rounding on ARM64 "
         "(gen.go); an older reference fuses, the native backend never does. See native/DECISION.md."),
+    "Map.pop compaction duplicates NaN key": (
+        'let m: {float: int} = {}; for i in range(16) { m[float(i)] = i }; m[float("nan")] = 99; '
+        'for i in range(16) { m.pop(float(i)) }; print("map1 len:", len(m), "keys:", len(m.keys()), "items:", m)',
+        "Go 0.2.6 Map.pop compaction (runtime/rt.go:1538, pre-0.2.6 :1488) re-inserts live entries into the "
+        "existing Go map m.idx without recreating it; because NaN != NaN, each compaction adds a duplicate NaN "
+        "entry in m.idx, inflating len(m) (and Set.len via Set.remove) while m.es/keys() stay at 1. Native "
+        "map.c squeeze()/reindex() rebuilds a fresh index table and keeps count == 1. Recognized narrowly: "
+        "both exit 0 with empty stderr; source declares a float map/set, constructs NaN, and calls pop/remove/"
+        "discard; every differing stdout line prints a `{...nan...}` map/set with byte-for-byte identical "
+        "non-integer text, and differs ONLY on `len:` integer token(s) where Go > native >= 1 (and if "
+        "`keys:` or `list:` is printed on the same line, native len equals it while Go exceeds it) "
+        "(tests/native/known/nan_pop_compaction.zepto)."),
 }
 OVERFLOW = "fatal error: stack overflow (the calls are nested deeper than the stack of 1 GB allows)\n"
 
@@ -214,8 +226,54 @@ def error_of(err):
     m = re.search(r"^runtime error: [^\n]*\n?", err, re.M)
     return m and (err[:m.start()], m.group(0), err[m.end():])
 
+def _known_nan_pop_compaction(src, w, g):
+    """Exact narrow recognizer for Go 0.2.6 Map.pop/Set.remove NaN compaction duplicating m.idx entries."""
+    if w[1] != 0 or g[1] != 0 or w[2] != "" or g[2] != "" or w[0] == g[0]:
+        return False
+    w_lines, g_lines = w[0].split("\n"), g[0].split("\n")
+    if len(w_lines) != len(g_lines):
+        return False
+    files = [os.path.join(d, x) for d, _, fs in os.walk(src) for x in fs] if os.path.isdir(src) else [src]
+    text = "\n".join(open(f, errors="replace").read() for f in files)
+    if not (re.search(r"\{[^}\n]*\bfloat\b", text)
+            and re.search(r'\bfloat\s*\(\s*"[+-]?nan"\s*\)', text, re.I)
+            and re.search(r"\.(pop|remove|discard)\s*\(", text)):
+        return False
+    diff_lines = 0
+    for wl, gl in zip(w_lines, g_lines):
+        if wl == gl:
+            continue
+        diff_lines += 1
+        if not (re.search(r"\{[^{}]*\bnan\b", wl) and re.search(r"\{[^{}]*\bnan\b", gl)):
+            return False
+        wt = re.findall(r"\d+|\D+", wl)
+        gt = re.findall(r"\d+|\D+", gl)
+        if len(wt) != len(gt):
+            return False
+        seen_len_diff = False
+        m_count = re.search(r"\b(?:keys|list):\s*(\d+)\b", gl)
+        for idx, (a, b) in enumerate(zip(wt, gt)):
+            if a == b:
+                continue
+            if not (a.isdigit() and b.isdigit()):
+                return False
+            prev = gt[idx - 1] if idx > 0 else ""
+            if not re.search(r"\blen[:=]\s*$", prev):
+                return False
+            wi, gi = int(a), int(b)
+            if not (wi > gi >= 1):
+                return False
+            if m_count and gi != int(m_count.group(1)):
+                return False
+            seen_len_diff = True
+        if not seen_len_diff:
+            return False
+    return diff_lines >= 1
+
 def known(src, w, g):
     """The name of the difference of KNOWN that explains reference answer w and native answer g, or None."""
+    if _known_nan_pop_compaction(src, w, g):
+        return "Map.pop compaction duplicates NaN key"
     if g[1] == 2 and w[1] == 2 and "\nfatal error: stack overflow\n" in "\n" + w[2] and g[0].startswith(w[0]):
         before = g[2].split(OVERFLOW)[0]
         if OVERFLOW in g[2] and w[2].startswith(before): return "stack overflow"

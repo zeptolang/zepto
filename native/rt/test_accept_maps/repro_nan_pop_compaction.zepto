@@ -1,0 +1,39 @@
+# Known Go 0.2.6 reference diff (runtime/rt.go:1538, pre-0.2.6 :1488; see wt/KNOWN-DIFF.md):
+# Go's Map.pop compaction re-inserts live entries into the existing Go map m.idx without
+# recreating it. Because NaN != NaN, each compaction inserts a duplicate NaN entry into m.idx,
+# inflating len(m) (and len(s) for Set, which delegates to Map.pop) while m.es / keys() keep 1.
+# Native C map.c squeeze()/reindex() rebuilds a fresh index table and keeps count == 1.
+fn main() {
+    let nan = float("nan")
+
+    # 1. Single Map.pop compaction with a live NaN key: C len == 1, Go 0.2.6 len == 2
+    let m: {float: int} = {}
+    for i in range(16) { m[float(i)] = i }
+    m[nan] = 99
+    for i in range(16) { m.pop(float(i)) }
+    print("map1 len:", len(m), "keys:", len(m.keys()), "items:", m)
+    let mc = m.copy()
+    print("map1 copy len:", len(mc), "keys:", len(mc.keys()), "items:", mc)
+
+    # 2. Second compaction on the same map: C len == 1, Go 0.2.6 len == 3
+    for i in range(16) { m[float(i)] = i }
+    for i in range(16) { m.pop(float(i)) }
+    print("map2 len:", len(m), "keys:", len(m.keys()), "items:", m)
+
+    # 3. Set.remove compaction with a live NaN element: C len == 1, Go 0.2.6 len == 2
+    let s: {float} = set()
+    for i in range(16) { s.add(float(i)) }
+    s.add(nan)
+    for i in range(16) { s.remove(float(i)) }
+    print("set1 len:", len(s), "list:", len(list(s)), "items:", s)
+
+    # 4. Control: finite/special non-NaN float keys under identical compaction must agree exactly
+    let ok: {float: int} = {}
+    for i in range(1, 17) { ok[float(i)] = i }
+    ok[-0.0] = 7
+    ok[0.0] = 70
+    ok[inf] = 8
+    ok[-inf] = 9
+    for i in range(1, 17) { ok.pop(float(i)) }
+    print("ctrl len:", len(ok), "keys:", len(ok.keys()), "items:", ok)
+}

@@ -1,0 +1,33 @@
+# A known difference (tests/native/diff.py, KNOWN): Go 0.2.6 Map.pop (runtime/rt.go:1538,
+# pre-0.2.6 :1488) compacts by writing live entries into the existing Go map m.idx without
+# recreating it. Since NaN != NaN, each compaction inserts a duplicate NaN into m.idx,
+# inflating len(m) while m.es and keys() keep 1. Native map.c reindex() keeps count == 1.
+fn main() {
+    let nan = float("nan")
+    let m: {float: int} = {}
+    for i in range(16) { m[float(i)] = i }
+    m[nan] = 99
+    for i in range(16) { m.pop(float(i)) }
+    print("map1 len:", len(m), "keys:", len(m.keys()), "items:", m)
+    let mc = m.copy()
+    print("map1 copy len:", len(mc), "keys:", len(mc.keys()), "items:", mc)
+
+    for i in range(16) { m[float(i)] = i }
+    for i in range(16) { m.pop(float(i)) }
+    print("map2 len:", len(m), "keys:", len(m.keys()), "items:", m)
+
+    let s: {float} = set()
+    for i in range(16) { s.add(float(i)) }
+    s.add(nan)
+    for i in range(16) { s.remove(float(i)) }
+    print("set1 len:", len(s), "list:", len(list(s)), "items:", s)
+
+    let ok: {float: int} = {}
+    for i in range(1, 17) { ok[float(i)] = i }
+    ok[-0.0] = 7
+    ok[0.0] = 70
+    ok[inf] = 8
+    ok[-inf] = 9
+    for i in range(1, 17) { ok.pop(float(i)) }
+    print("ctrl len:", len(ok), "keys:", len(ok.keys()), "items:", ok)
+}

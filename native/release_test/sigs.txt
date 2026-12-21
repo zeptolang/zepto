@@ -139,7 +139,7 @@ json_add_str	void	ptr,ptr	nounwind
 json_broken	void	ptr,ptr	noreturn nounwind
 json_conv	i64	ptr,ptr	nounwind
 json_fail	void	ptr,ptr	noreturn nounwind
-json_field	ptr	ptr,ptr	nounwind
+json_field	ptr	ptr,ptr	nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 json_int	i64	ptr	nounwind
 json_missing	void	ptr,ptr	noreturn nounwind
 json_object	ptr	ptr	nounwind
@@ -185,7 +185,7 @@ map_keys	ptr	ptr	nounwind
 map_new	ptr	ptr,i64,i64	nounwind
 map_next	i64	ptr,i64,i64	nounwind
 map_pop	i64	ptr,i64	nounwind
-map_popOr	i64	ptr,i64,i64	nounwind
+map_popOr	i64	ptr,i64,i64	cold nounwind
 map_set	void	ptr,i64,i64	nounwind
 map_setdefault	i64	ptr,i64,i64	nounwind
 map_update	void	ptr,ptr	nounwind
@@ -313,6 +313,8 @@ rt_show_map	void	ptr,ptr,i64,ptr	nounwind
 rt_show_optstr	ptr	ptr	nounwind
 rt_stack_overflow	void		noreturn nounwind
 rt_start	void	i64,ptr,ptr,ptr	noreturn nounwind
+rt_str_init_empty	ptr		cold nofree norecurse nosync nounwind memory(write, inaccessiblemem: none)
+rt_str_init_one	ptr	i8	cold nofree norecurse nosync nounwind memory(write, inaccessiblemem: none)
 rt_tls_link	void	ptr	nofree norecurse nosync nounwind willreturn memory(write, argmem: none, inaccessiblemem: none)
 rt_try_leave	void	ptr	nofree norecurse nosync nounwind willreturn memory(write, argmem: read, inaccessiblemem: none)
 rt_unreachable	void		noreturn nounwind
@@ -337,18 +339,18 @@ set_add	void	ptr,i64	nounwind
 set_cookie_	void	ptr,ptr,ptr,ptr	nounwind
 set_copy	ptr	ptr	nounwind
 set_difference	ptr	ptr,ptr	nounwind
-set_discard	void	ptr,i64	nounwind
+set_discard	void	ptr,i64	cold nounwind
 set_intersection	ptr	ptr,ptr	nounwind
 set_issubset	i64	ptr,ptr	nounwind
 set_issuperset	i64	ptr,ptr	nounwind
 set_pop	i64	ptr	nounwind
-set_remove	void	ptr,i64	nounwind
+set_remove	void	ptr,i64	cold nounwind
 set_symmetric	ptr	ptr,ptr	nounwind
 set_union	ptr	ptr,ptr	nounwind
 set_update	void	ptr,ptr	nounwind
 sha256_	ptr	ptr	nounwind
 showBig	ptr	ptr	nounwind
-showBool	ptr	i64	nounwind
+showBool	ptr	i64	nofree norecurse nosync nounwind willreturn memory(readwrite, argmem: none, inaccessiblemem: none)
 showFloat	ptr	double	nounwind
 showInt	ptr	i64	nounwind
 sleep_	void	double	nounwind
@@ -372,10 +374,10 @@ strAt	ptr	ptr,i64	nounwind
 strBack	ptr	ptr,i64	nounwind
 strCat	ptr	ptr,ptr	nounwind
 strChars	ptr	ptr	nounwind
-strCmp	i64	ptr,ptr	nounwind
+strCmp	i64	ptr,ptr	nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 strConcatN	ptr	ptr,i64	nounwind
-strEq	i64	ptr,ptr	nounwind
-strHas	i64	ptr,ptr	nounwind
+strEq	i64	ptr,ptr	nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
+strHas	i64	ptr,ptr	nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 strHasLower	i64	ptr,ptr	nounwind
 strRepeat	ptr	ptr,i64	nounwind
 strRuneLen	i64	ptr,i64	nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
@@ -391,9 +393,9 @@ str_c	ptr	ptr	nounwind
 str_capitalize	ptr	ptr	nounwind
 str_center	ptr	ptr,i64	nounwind
 str_center_	ptr	ptr,i64,ptr	nounwind
-str_count	i64	ptr,ptr	nounwind
-str_endswith	i64	ptr,ptr	nounwind
-str_find	i64	ptr,ptr	nounwind
+str_count	i64	ptr,ptr	nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
+str_endswith	i64	ptr,ptr	nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
+str_find	i64	ptr,ptr	nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 str_find_	i64	ptr,ptr,i64	nounwind
 str_isalnum	i64	ptr	nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 str_isalpha	i64	ptr	nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
@@ -408,12 +410,12 @@ str_lower	ptr	ptr	nounwind
 str_lstrip	ptr	ptr	nounwind
 str_lstrip_	ptr	ptr,ptr	nounwind
 str_new	ptr	ptr,i64	nounwind
-str_partition	ptr	ptr,ptr	nounwind
+str_partition	ptr	ptr,ptr	cold nounwind
 str_removeprefix	ptr	ptr,ptr	nounwind
 str_removesuffix	ptr	ptr,ptr	nounwind
 str_replace	ptr	ptr,ptr,ptr	nounwind
 str_replace_	ptr	ptr,ptr,ptr,i64	nounwind
-str_rfind	i64	ptr,ptr	nounwind
+str_rfind	i64	ptr,ptr	nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 str_rjust	ptr	ptr,i64	nounwind
 str_rjust_	ptr	ptr,i64,ptr	nounwind
 str_rstrip	ptr	ptr	nounwind
@@ -422,7 +424,7 @@ str_split	ptr	ptr	nounwind
 str_split_	ptr	ptr,ptr	nounwind
 str_split__	ptr	ptr,ptr,i64	nounwind
 str_splitlines	ptr	ptr	nounwind
-str_startswith	i64	ptr,ptr	nounwind
+str_startswith	i64	ptr,ptr	nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 str_strip	ptr	ptr	nounwind
 str_strip_	ptr	ptr,ptr	nounwind
 str_trim_space	ptr	ptr	nounwind

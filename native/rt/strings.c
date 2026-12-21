@@ -12,49 +12,246 @@
 
 // --- small helpers ---
 
-static Str *view(const u8 *p, i64 n) {
+// Lazily initialized .bss table for the empty string and all 256 one-byte strings.
+// Zero initialized writable .data and zero pointer relocations.
+RtStrTab rt_str_tab;
+
+static __attribute__((noinline, cold)) void one_init(void) {
+    for (i64 i = 1; i < 256; i++) {
+        rt_str_tab.bytes[i] = (u8)i;
+        rt_str_tab.one[i].len = 1;
+        rt_str_tab.one[i].p = &rt_str_tab.bytes[i];
+    }
+    rt_str_tab.bytes[0] = 0;
+    rt_str_tab.empty.len = 0;
+    rt_str_tab.empty.p = &rt_str_tab.bytes[0];
+    rt_str_tab.one[0].p = &rt_str_tab.bytes[0];
+    rt_str_tab.one[0].len = 1;
+}
+
+__attribute__((noinline, cold)) Str *rt_str_init_empty(void) {
+    one_init();
+    return &rt_str_tab.empty;
+}
+
+__attribute__((noinline, cold)) Str *rt_str_init_one(u8 c) {
+    one_init();
+    return &rt_str_tab.one[c];
+}
+
+static inline Str *empty(void) {
+    if (__builtin_expect(!rt_str_tab.one[0].len, 0)) return rt_str_init_empty();
+    return &rt_str_tab.empty;
+}
+
+static inline Str *one_byte(u8 c) {
+    if (__builtin_expect(!rt_str_tab.one[0].len, 0)) return rt_str_init_one(c);
+    return &rt_str_tab.one[c];
+}
+
+static inline Str *view_alloc(const u8 *p, i64 n) {
     Str *s = rt_alloc(sizeof(Str), SCAN);
     s->len = n;
     s->p = p;
     return s;
 }
 
-// s[a:b]
-static Str *slice(Str *s, i64 a, i64 b) {
-    if (a == 0 && b == s->len) return s;
-    return view(s->p + a, b - a);
+static inline Str *view(const u8 *p, i64 n) {
+    if (n == 0) return empty();
+    if (n == 1) return one_byte(p[0]);
+    return view_alloc(p, n);
 }
 
-static Str *empty(void) { return view((const u8 *)"", 0); }
+// s[a:b]
+static inline Str *slice(Str *s, i64 a, i64 b) {
+    i64 n = b - a;
+    if (n == 0) return empty();
+    if (n == 1) return one_byte(s->p[a]);
+    if (a == 0 && b == s->len) return s;
+    return view_alloc(s->p + a, n);
+}
+
+// Batched Str header pool for split/splitlines/strChars: allocates <= 256 Str headers
+// (<= 4 KB, one P_SMALL block) at a time to cut rt_alloc and GC scan overhead while
+// bounding slice-header retention.
+typedef struct {
+    Str *cur;
+    i64 rem;
+} StrPool;
+
+static inline Str *pool_slice(StrPool *pool, const u8 *base, i64 a, i64 b, i64 total_rem) {
+    i64 n = b - a;
+    if (n == 0) return empty();
+    if (n == 1) return one_byte(base[a]);
+    if (pool->rem == 0) {
+        i64 take = total_rem < 256 ? total_rem : 256;
+        if (take < 1) take = 1;
+        pool->cur = rt_alloc((u64)take * sizeof(Str), SCAN);
+        pool->rem = take;
+    }
+    Str *r = pool->cur++;
+    pool->rem--;
+    r->len = n;
+    r->p = base + a;
+    return r;
+}
+
+static inline void copy_bytes(u8 *d, const u8 *s, i64 n) {
+    if (n <= 8) {
+        if (n >= 4) {
+            u32 a, b;
+            __builtin_memcpy(&a, s, 4);
+            __builtin_memcpy(&b, s + n - 4, 4);
+            __builtin_memcpy(d, &a, 4);
+            __builtin_memcpy(d + n - 4, &b, 4);
+        } else if (n > 0) {
+            d[0] = s[0];
+            d[n >> 1] = s[n >> 1];
+            d[n - 1] = s[n - 1];
+        }
+        return;
+    }
+    if (n <= 32) {
+        u64 a, b;
+        __builtin_memcpy(&a, s, 8);
+        __builtin_memcpy(&b, s + n - 8, 8);
+        __builtin_memcpy(d, &a, 8);
+        __builtin_memcpy(d + n - 8, &b, 8);
+        if (n > 16) {
+            __builtin_memcpy(&a, s + 8, 8);
+            __builtin_memcpy(&b, s + n - 16, 8);
+            __builtin_memcpy(d + 8, &a, 8);
+            __builtin_memcpy(d + n - 16, &b, 8);
+        }
+        return;
+    }
+    memcpy(d, s, (size_t)n);
+}
+
+static inline int eq_bytes(const u8 *p, const u8 *q, i64 n) {
+    if (n == 0) return 1;
+    if (n == 1) return p[0] == q[0];
+    if (n >= 8) {
+        i64 i = 0;
+        for (; i + 8 <= n; i += 8) {
+            u64 x, y;
+            __builtin_memcpy(&x, p + i, 8);
+            __builtin_memcpy(&y, q + i, 8);
+            if (x != y) return 0;
+        }
+        if (i < n) {
+            u64 x, y;
+            __builtin_memcpy(&x, p + n - 8, 8);
+            __builtin_memcpy(&y, q + n - 8, 8);
+            if (x != y) return 0;
+        }
+        return 1;
+    }
+    if (n >= 4) {
+        u32 x, y, x2, y2;
+        __builtin_memcpy(&x, p, 4);
+        __builtin_memcpy(&y, q, 4);
+        __builtin_memcpy(&x2, p + n - 4, 4);
+        __builtin_memcpy(&y2, q + n - 4, 4);
+        return ((x ^ y) | (x2 ^ y2)) == 0;
+    }
+    u16 x, y;
+    __builtin_memcpy(&x, p, 2);
+    __builtin_memcpy(&y, q, 2);
+    return x == y && p[n - 1] == q[n - 1];
+}
 
 Str *rt_cat(Str *a, Str *b) {
-    if (b->len == 0) return a;
-    if (a->len == 0) return b;
+    i64 al = a->len, bl = b->len;
+    if (bl == 0) return a;
+    if (al == 0) return b;
     u8 *p;
-    Str *r = str_buf(a->len + b->len, &p);
-    memcpy(p, a->p, a->len);
-    memcpy(p + a->len, b->p, b->len);
+    Str *r = str_buf(al + bl, &p);
+    copy_bytes(p, a->p, al);
+    copy_bytes(p + al, b->p, bl);
     return r;
+}
+
+static inline i64 find_byte(const u8 *s, i64 n, u8 c) {
+    i64 i = 0;
+    u64 mask = (u64)c * 0x0101010101010101ull;
+    for (; i + 8 <= n; i += 8) {
+        u64 w;
+        __builtin_memcpy(&w, s + i, 8);
+        u64 x = w ^ mask;
+        u64 has0 = (x - 0x0101010101010101ull) & ~x & 0x8080808080808080ull;
+        if (has0) {
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+            return i + (__builtin_ctzll(has0) >> 3);
+#else
+            return i + (__builtin_clzll(has0) >> 3);
+#endif
+        }
+    }
+    for (; i < n; i++)
+        if (s[i] == c) return i;
+    return -1;
+}
+
+// Borrow-free SWAR byte count: accumulates 8 lanes per iteration up to 255 rounds before horizontal sum.
+static i64 count_byte(const u8 *s, i64 n, u8 c) {
+    i64 total = 0, i = 0;
+    u64 mask = (u64)c * 0x0101010101010101ull;
+    while (i + 8 <= n) {
+        i64 end = i + 255 * 8;
+        if (end > n) end = n;
+        u64 acc = 0;
+        for (; i + 8 <= end; i += 8) {
+            u64 w;
+            __builtin_memcpy(&w, s + i, 8);
+            u64 x = w ^ mask;
+            u64 lo = x & 0x7F7F7F7F7F7F7F7Full;
+            u64 nz = ((lo + 0x7F7F7F7F7F7F7F7Full) | x) & 0x8080808080808080ull;
+            acc += (nz ^ 0x8080808080808080ull) >> 7;
+        }
+        acc = (acc & 0x00FF00FF00FF00FFull) + ((acc >> 8) & 0x00FF00FF00FF00FFull);
+        acc += acc >> 16;
+        acc += acc >> 32;
+        total += (i64)(acc & 0xFFFF);
+    }
+    for (; i < n; i++) total += (s[i] == c);
+    return total;
 }
 
 static i64 index_of(const u8 *s, i64 n, const u8 *t, i64 m) {
     if (m == 0) return 0;
     if (m > n) return -1;
+    if (m == 1) return find_byte(s, n, t[0]);
     u8 c = t[0], z = t[m - 1];
-    for (i64 i = 0, last = n - m; i <= last; i++)
-        if (s[i] == c && s[i + m - 1] == z && memcmp(s + i, t, m) == 0) return i;
+    i64 i = 0, last = n - m;
+    while (i <= last) {
+        i64 d = find_byte(s + i, last - i + 1, c);
+        if (d < 0) return -1;
+        i += d;
+        if (s[i + m - 1] == z && eq_bytes(s + i, t, m)) return i;
+        i++;
+    }
     return -1;
 }
 
 static i64 last_index_of(const u8 *s, i64 n, const u8 *t, i64 m) {
     if (m == 0) return n;
+    if (m > n) return -1;
+    if (m == 1) {
+        u8 c = t[0];
+        for (i64 i = n - 1; i >= 0; i--)
+            if (s[i] == c) return i;
+        return -1;
+    }
+    u8 c = t[0], z = t[m - 1];
     for (i64 i = n - m; i >= 0; i--)
-        if (s[i] == t[0] && memcmp(s + i, t, m) == 0) return i;
+        if (s[i] == c && s[i + m - 1] == z && eq_bytes(s + i, t, m)) return i;
     return -1;
 }
 
 // strings.Count for a non-empty sep: non-overlapping matches from the left.
 static i64 count_of(const u8 *s, i64 n, const u8 *t, i64 m) {
+    if (m == 1) return count_byte(s, n, t[0]);
     i64 c = 0;
     for (;;) {
         i64 i = index_of(s, n, t, m);
@@ -163,11 +360,41 @@ static i64 encode(i32 r, u8 *p) {
 }
 
 i64 rt_runecount(Str *s) {
-    i64 c = 0;
+    const u8 *p = s->p;
+    i64 n = s->len, i = 0;
+    for (; i + 8 <= n; i += 8) {
+        u64 w;
+        __builtin_memcpy(&w, p + i, 8);
+        if (w & 0x8080808080808080ull) break;
+    }
+    for (; i < n; i++)
+        if (p[i] >= 0x80) break;
+    if (i == n) return n;
+    i64 c = i;
     i32 r;
-    for (i64 i = 0; i < s->len; c++) i += s->p[i] < 0x80 ? 1 : decode(s->p + i, s->len - i, &r);
+    for (; i < n; c++) i += p[i] < 0x80 ? 1 : decode(p + i, n - i, &r);
     return c;
 }
+
+// 0 = ASCII non-space, 1 = ASCII space (' ', '\t'..'\r'), 2 = non-ASCII (>= 0x80)
+static const u8 space_cls[256] = {
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+};
 
 // unicode.IsSpace
 static int is_space(i32 r) {
@@ -295,17 +522,34 @@ Str *quote(Str *s) {
 
 static _Noreturn void bad_index(i64 i, i64 n) { failf("index out of range [%d] with length %d", i, n); }
 
+static __attribute__((noinline, cold)) Str *bad_index_str(i64 i, i64 n) { bad_index(i, n); }
+
+static __attribute__((noinline, cold)) i64 bad_index_i64(i64 i, i64 n) { bad_index(i, n); }
+
 Str *strAt(Str *s, i64 i) {
-    if ((u64)i >= (u64)s->len) bad_index(i, s->len);
-    return view(s->p + i, 1);
+    i64 n = s->len;
+    if (__builtin_expect((u64)i >= (u64)n, 0)) return bad_index_str(i, n);
+    u8 c = s->p[i];
+    Str *base = rt_str_tab.one;
+    if (__builtin_expect(!base[0].len, 0)) return rt_str_init_one(c);
+    return &base[c];
 }
 
 i64 byteAt(Str *s, i64 i) {
-    if ((u64)i >= (u64)s->len) bad_index(i, s->len);
+    i64 n = s->len;
+    if (__builtin_expect((u64)i >= (u64)n, 0)) return bad_index_i64(i, n);
     return s->p[i];
 }
 
-Str *strBack(Str *s, i64 i) { return strAt(s, (i64)((u64)s->len + (u64)i)); }
+Str *strBack(Str *s, i64 i) {
+    i64 n = s->len;
+    i64 idx = (i64)((u64)n + (u64)i);
+    if (__builtin_expect((u64)idx >= (u64)n, 0)) return bad_index_str(idx, n);
+    u8 c = s->p[idx];
+    Str *base = rt_str_tab.one;
+    if (__builtin_expect(!base[0].len, 0)) return rt_str_init_one(c);
+    return &base[c];
+}
 
 static i64 fix_bound(i64 n, i64 x, i64 k, i64 def, i64 low, i64 high) {
     if (k == NO_BOUND) return def;
@@ -333,14 +577,36 @@ Str *strSlice(Str *s, i64 a, i64 ka, i64 b, i64 kb, i64 step) {
     rt_bounds(s->len, a, ka, b, kb, step, &lo, &hi);
     if (step == 1) return hi <= lo ? empty() : slice(s, lo, hi);
     if (step == -1 && ka == NO_BOUND && kb == NO_BOUND) { // reverse whole characters
+        i64 n = s->len;
+        if (n <= 1) return s;
+        const u8 *p = s->p;
+        i64 i = 0;
+        for (; i + 8 <= n; i += 8) {
+            u64 w;
+            __builtin_memcpy(&w, p + i, 8);
+            if (w & 0x8080808080808080ull) break;
+        }
+        for (; i < n; i++)
+            if (p[i] >= 0x80) break;
         u8 *q;
-        Str *res = str_buf(s->len, &q);
+        Str *res = str_buf(n, &q);
+        if (i == n) {
+            i64 k = 0;
+            for (; k + 8 <= n; k += 8) {
+                u64 w;
+                __builtin_memcpy(&w, p + n - k - 8, 8);
+                w = __builtin_bswap64(w);
+                __builtin_memcpy(q + k, &w, 8);
+            }
+            for (; k < n; k++) q[k] = p[n - 1 - k];
+            return res;
+        }
         i32 r;
-        for (i64 n = s->len; n > 0;) {
-            i64 w = decode_last(s->p, n, &r);
-            memcpy(q, s->p + n - w, w);
+        for (i64 m = n; m > 0;) {
+            i64 w = decode_last(p, m, &r);
+            memcpy(q, p + m - w, w);
             q += w;
-            n -= w;
+            m -= w;
         }
         return res;
     }
@@ -349,6 +615,8 @@ Str *strSlice(Str *s, i64 a, i64 ka, i64 b, i64 kb, i64 step) {
         if (i < 0) failf("index out of range [%d]", i); // i + step wrapped around, as in Go
         cnt++;
     }
+    if (cnt == 0) return empty();
+    if (cnt == 1) return one_byte(s->p[lo]);
     u8 *q;
     Str *res = str_buf(cnt, &q);
     for (i64 j = 0; j < cnt; j++) q[j] = s->p[(i64)((u64)lo + (u64)j * (u64)step)];
@@ -365,12 +633,21 @@ i64 strRuneLen(Str *s, i64 i) {
 Str *strSub(Str *s, i64 i, i64 n) { return view(s->p + i, n); }
 
 List *strChars(Str *s) {
-    List *l = list_new(rt_runecount(s), 8, SCAN);
+    i64 rc = rt_runecount(s);
+    List *l = list_new(rc, 8, SCAN);
     Str **a = l->data;
+    const u8 *p = s->p;
+    i64 n = s->len;
+    if (rc == n) {
+        if (n > 0 && __builtin_expect(!rt_str_tab.one[0].len, 0)) one_init();
+        for (i64 i = 0; i < n; i++) a[i] = &rt_str_tab.one[p[i]];
+        return l;
+    }
+    StrPool pool = {0, 0};
     i32 r;
-    for (i64 i = 0, k = 0; i < s->len; k++) {
-        i64 w = s->p[i] < 0x80 ? 1 : decode(s->p + i, s->len - i, &r);
-        a[k] = view(s->p + i, w);
+    for (i64 i = 0, k = 0; i < n; k++) {
+        i64 w = p[i] < 0x80 ? 1 : decode(p + i, n - i, &r);
+        a[k] = w == 1 ? one_byte(p[i]) : pool_slice(&pool, p, i, i + w, rc - k);
         i += w;
     }
     return l;
@@ -393,10 +670,19 @@ void rt_cat_forget(u8 *lo, u8 *hi) {
 }
 
 Str *strCat(Str *a, Str *b) {
-    if (a->len < 256 || b->len == 0) return rt_cat(a, b);
+    i64 al = a->len, bl = b->len;
+    if (bl == 0) return a;
+    if (al == 0) return b;
+    if (al < 256) {
+        u8 *p;
+        Str *r = str_buf(al + bl, &p);
+        copy_bytes(p, a->p, al);
+        copy_bytes(p + al, b->p, bl);
+        return r;
+    }
     for (i64 i = 0; i < NCAT; i++) {
-        if (cat_p[i] == a->p && cat_len[i] == a->len && cat_p[i]) {
-            i64 n = a->len + b->len;
+        if (cat_p[i] == a->p && cat_len[i] == al && cat_p[i]) {
+            i64 n = al + bl;
             if (n > cat_cap[i]) { // as Go's append: a bigger buffer
                 i64 c = 2 * n;
                 u8 *p = rt_alloc(c, ATOMIC);
@@ -404,20 +690,20 @@ Str *strCat(Str *a, Str *b) {
                 cat_p[i] = p;
                 cat_cap[i] = c;
             }
-            memcpy(cat_p[i] + cat_len[i], b->p, b->len);
+            copy_bytes(cat_p[i] + cat_len[i], b->p, bl);
             cat_len[i] = n;
-            return view(cat_p[i], n);
+            return view_alloc(cat_p[i], n);
         }
     }
-    i64 n = a->len + b->len, c = 2 * n;
+    i64 n = al + bl, c = 2 * n;
     u8 *p = rt_alloc(c, ATOMIC);
-    memcpy(p, a->p, a->len);
-    memcpy(p + a->len, b->p, b->len);
+    memcpy(p, a->p, al);
+    copy_bytes(p + al, b->p, bl);
     cat_p[cat_next] = p;
     cat_len[cat_next] = n;
     cat_cap[cat_next] = c;
     cat_next = (cat_next + 1) % NCAT;
-    return view(p, n);
+    return view_alloc(p, n);
 }
 
 // strings.Repeat's checks: the length of count copies of a string of len bytes.
@@ -432,8 +718,18 @@ static i64 repeat_len(i64 len, i64 count) {
 }
 
 static u8 *put_repeat(u8 *q, Str *s, i64 count) {
-    if (s->len == 0) return q;
-    for (i64 i = 0; i < count; i++, q += s->len) memcpy(q, s->p, s->len);
+    i64 sl = s->len;
+    if (sl == 0 || count == 0) return q;
+    if (sl == 1) {
+        u8 c = s->p[0];
+        if (count <= 8) {
+            for (i64 i = 0; i < count; i++) q[i] = c;
+        } else {
+            memset(q, c, (size_t)count);
+        }
+        return q + count;
+    }
+    for (i64 i = 0; i < count; i++, q += sl) copy_bytes(q, s->p, sl);
     return q;
 }
 
@@ -452,20 +748,47 @@ Str *strRepeat(Str *s, i64 n) {
 // --- searching ---
 
 Str *str_join(Str *sep, List *l) {
+    i64 n = l->len;
+    if (n == 0) return empty();
     Str **a = l->data;
-    if (l->len == 0) return empty();
-    if (l->len == 1) return a[0];
-    i64 len = sep->len * (l->len - 1);
-    for (i64 i = 0; i < l->len; i++) len += a[i]->len;
+    if (n == 1) return a[0];
+    i64 sl = sep->len;
+    i64 len = sl * (n - 1);
+    for (i64 i = 0; i < n; i++) len += a[i]->len;
+    if (len == 0) return empty();
     u8 *q;
     Str *r = str_buf(len, &q);
-    for (i64 i = 0; i < l->len; i++) {
-        if (i > 0) {
-            memcpy(q, sep->p, sep->len);
-            q += sep->len;
+    if (sl == 0) {
+        for (i64 i = 0; i < n; i++) {
+            i64 al = a[i]->len;
+            copy_bytes(q, a[i]->p, al);
+            q += al;
         }
-        memcpy(q, a[i]->p, a[i]->len);
-        q += a[i]->len;
+        return r;
+    }
+    if (sl == 1) {
+        u8 sb = sep->p[0];
+        i64 al0 = a[0]->len;
+        copy_bytes(q, a[0]->p, al0);
+        q += al0;
+        for (i64 i = 1; i < n; i++) {
+            *q++ = sb;
+            i64 al = a[i]->len;
+            copy_bytes(q, a[i]->p, al);
+            q += al;
+        }
+        return r;
+    }
+    i64 al0 = a[0]->len;
+    copy_bytes(q, a[0]->p, al0);
+    q += al0;
+    const u8 *sp = sep->p;
+    for (i64 i = 1; i < n; i++) {
+        copy_bytes(q, sp, sl);
+        q += sl;
+        i64 al = a[i]->len;
+        copy_bytes(q, a[i]->p, al);
+        q += al;
     }
     return r;
 }
@@ -513,9 +836,9 @@ i64 str_count(Str *s, Str *x) {
     return count_of(s->p, s->len, x->p, x->len);
 }
 
-i64 str_startswith(Str *s, Str *x) { return s->len >= x->len && memcmp(s->p, x->p, x->len) == 0; }
+i64 str_startswith(Str *s, Str *x) { return s->len >= x->len && eq_bytes(s->p, x->p, x->len); }
 i64 str_endswith(Str *s, Str *x) {
-    return s->len >= x->len && memcmp(s->p + s->len - x->len, x->p, x->len) == 0;
+    return s->len >= x->len && eq_bytes(s->p + s->len - x->len, x->p, x->len);
 }
 Str *str_removeprefix(Str *s, Str *x) { return str_startswith(s, x) ? slice(s, x->len, s->len) : s; }
 Str *str_removesuffix(Str *s, Str *x) { return str_endswith(s, x) ? slice(s, 0, s->len - x->len) : s; }
@@ -567,21 +890,212 @@ Str *str_replace(Str *s, Str *a, Str *b) { return str_replace_(s, a, b, -1); }
 
 // --- splitting ---
 
+static inline List *split_single(Str *s) {
+    u8 *mem = rt_alloc(sizeof(List) + sizeof(Str *), SCAN);
+    List *l = (List *)mem;
+    Str **a = (Str **)(mem + sizeof(List));
+    l->len = l->cap = 1;
+    l->esz = 8;
+    l->kind = SCAN;
+    l->data = a;
+    a[0] = s;
+    return l;
+}
+
+static List *split_make_small_ranges(const u8 *p, const i64 *st, const i64 *en, i64 cnt) {
+    List *l;
+    Str **a;
+    Str *strs;
+    if (cnt <= 3) {
+        u8 *mem = rt_alloc(sizeof(List) + (u64)cnt * (sizeof(Str *) + sizeof(Str)), SCAN);
+        l = (List *)mem;
+        a = (Str **)(mem + sizeof(List));
+        strs = (Str *)(a + cnt);
+    } else {
+        l = rt_alloc(sizeof(List), SCAN);
+        u8 *mem = rt_alloc((u64)cnt * (sizeof(Str *) + sizeof(Str)), SCAN);
+        a = (Str **)mem;
+        strs = (Str *)(a + cnt);
+    }
+    l->len = l->cap = cnt;
+    l->esz = 8;
+    l->kind = SCAN;
+    l->data = a;
+    for (i64 i = 0; i < cnt; i++) {
+        i64 len = en[i] - st[i];
+        if (len == 0) {
+            a[i] = empty();
+        } else if (len == 1) {
+            a[i] = one_byte(p[st[i]]);
+        } else {
+            strs[i].len = len;
+            strs[i].p = p + st[i];
+            a[i] = &strs[i];
+        }
+    }
+    return l;
+}
+
+static List *split_make_small_pos(const u8 *p, i64 slen, const i64 *pos, i64 k) {
+    i64 cnt = k + 1;
+    List *l;
+    Str **a;
+    Str *strs;
+    if (cnt <= 3) {
+        u8 *mem = rt_alloc(sizeof(List) + (u64)cnt * (sizeof(Str *) + sizeof(Str)), SCAN);
+        l = (List *)mem;
+        a = (Str **)(mem + sizeof(List));
+        strs = (Str *)(a + cnt);
+    } else {
+        l = rt_alloc(sizeof(List), SCAN);
+        u8 *mem = rt_alloc((u64)cnt * (sizeof(Str *) + sizeof(Str)), SCAN);
+        a = (Str **)mem;
+        strs = (Str *)(a + cnt);
+    }
+    l->len = l->cap = cnt;
+    l->esz = 8;
+    l->kind = SCAN;
+    l->data = a;
+    i64 prev = 0;
+    for (i64 i = 0; i < k; i++) {
+        i64 len = pos[i] - prev;
+        if (len == 0) {
+            a[i] = empty();
+        } else if (len == 1) {
+            a[i] = one_byte(p[prev]);
+        } else {
+            strs[i].len = len;
+            strs[i].p = p + prev;
+            a[i] = &strs[i];
+        }
+        prev = pos[i] + 1;
+    }
+    i64 len = slen - prev;
+    if (len == 0) {
+        a[k] = empty();
+    } else if (len == 1) {
+        a[k] = one_byte(p[prev]);
+    } else {
+        strs[k].len = len;
+        strs[k].p = p + prev;
+        a[k] = &strs[k];
+    }
+    return l;
+}
+
+// Single-pass chunked list builder for large splits (> 64 tokens):
+// stores Str headers in 256-entry (4 KB P_SMALL) chunks while scanning once,
+// then builds the exact-sized List in one allocation.
+typedef struct {
+    Str *stack[64];
+    Str **chunks;
+    i64 nchunks, ccap;
+    Str *cur;
+    i64 cur_n;
+} SplitBuf;
+
+static void sb_init(SplitBuf *sb) {
+    sb->chunks = sb->stack;
+    sb->nchunks = 0;
+    sb->ccap = 64;
+    sb->cur = rt_alloc(256 * sizeof(Str), SCAN);
+    sb->cur_n = 0;
+}
+
+static __attribute__((noinline)) void sb_next_chunk(SplitBuf *sb) {
+    if (sb->nchunks == sb->ccap) {
+        i64 nc = sb->ccap * 2;
+        Str **p = rt_alloc((u64)nc * sizeof(Str *), SCAN);
+        memcpy(p, sb->chunks, (size_t)sb->nchunks * sizeof(Str *));
+        sb->chunks = p;
+        sb->ccap = nc;
+    }
+    sb->chunks[sb->nchunks++] = sb->cur;
+    sb->cur = rt_alloc(256 * sizeof(Str), SCAN);
+    sb->cur_n = 0;
+}
+
+static inline void sb_push(SplitBuf *sb, const u8 *p, i64 len) {
+    if (__builtin_expect(sb->cur_n == 256, 0)) sb_next_chunk(sb);
+    Str *s = &sb->cur[sb->cur_n++];
+    s->len = len;
+    s->p = p;
+}
+
+static List *sb_finish(SplitBuf *sb) {
+    i64 total = sb->nchunks * 256 + sb->cur_n;
+    List *l = list_new(total, 8, SCAN);
+    Str **dst = l->data;
+    for (i64 c = 0; c < sb->nchunks; c++) {
+        Str *ch = sb->chunks[c];
+        for (i64 j = 0; j < 256; j++) dst[j] = &ch[j];
+        dst += 256;
+    }
+    Str *ch = sb->cur;
+    for (i64 j = 0; j < sb->cur_n; j++) dst[j] = &ch[j];
+    return l;
+}
+
+static List *split_byte(Str *s, u8 sep, i64 n) {
+    if (n == 0) return list_new(0, 8, SCAN);
+    const u8 *p = s->p;
+    i64 slen = s->len;
+    if (n == 1) return split_single(s);
+    i64 pos[64];
+    i64 max_splits = n < 0 ? slen : (n - 1 < slen ? n - 1 : slen);
+    i64 cap = max_splits < 64 ? max_splits : 64;
+    i64 k = 0, at = 0;
+    while (k < cap) {
+        i64 m = find_byte(p + at, slen - at, sep);
+        if (m < 0) {
+            if (k == 0) return split_single(s);
+            return split_make_small_pos(p, slen, pos, k);
+        }
+        pos[k++] = at + m;
+        at += m + 1;
+    }
+    if (k == max_splits) {
+        if (k == 0) return split_single(s);
+        return split_make_small_pos(p, slen, pos, k);
+    }
+    // > 64 splits: continue in a single pass using 256-entry Str chunks.
+    SplitBuf sb;
+    sb_init(&sb);
+    i64 prev = 0;
+    for (i64 i = 0; i < k; i++) {
+        sb_push(&sb, p + prev, pos[i] - prev);
+        prev = pos[i] + 1;
+    }
+    i64 splits = k;
+    while (splits < max_splits) {
+        i64 m = find_byte(p + prev, slen - prev, sep);
+        if (m < 0) break;
+        sb_push(&sb, p + prev, m);
+        prev += m + 1;
+        splits++;
+    }
+    sb_push(&sb, p + prev, slen - prev);
+    return sb_finish(&sb);
+}
+
 static List *gen_split(Str *s, Str *sep, i64 n) {
+    if (sep->len == 1) return split_byte(s, sep->p[0], n);
     if (n == 0) return list_new(0, 8, SCAN);
     if (n < 0) n = count_of(s->p, s->len, sep->p, sep->len) + 1;
     if (n > s->len + 1) n = s->len + 1;
     List *l = list_new(n, 8, SCAN);
     Str **a = l->data;
+    StrPool pool = {0, 0};
     n--;
     i64 i = 0, at = 0;
     while (i < n) {
         i64 m = index_of(s->p + at, s->len - at, sep->p, sep->len);
         if (m < 0) break;
-        a[i++] = slice(s, at, at + m);
+        a[i] = pool_slice(&pool, s->p, at, at + m, n + 1 - i);
+        i++;
         at += m + sep->len;
     }
-    a[i] = slice(s, at, s->len);
+    a[i] = i == 0 ? s : pool_slice(&pool, s->p, at, s->len, 1);
     l->len = i + 1;
     return l;
 }
@@ -591,71 +1105,195 @@ List *str_split__(Str *s, Str *sep, i64 n) {
     return gen_split(s, sep, n < 0 ? -1 : (i64)((u64)n + 1));
 }
 
-List *str_split_(Str *s, Str *sep) { return str_split__(s, sep, -1); }
+List *str_split_(Str *s, Str *sep) {
+    if (sep->len == 0) failc("empty separator (use list(s) for the characters)");
+    return gen_split(s, sep, -1);
+}
 
-// strings.Fields
+// strings.Fields: single-pass with zero-table ASCII fast path and inline UTF-8 fallback.
 List *str_split(Str *s) {
-    List *l = list_new(0, 8, SCAN);
-    i64 start = -1;
-    i32 r;
-    for (i64 i = 0; i < s->len;) {
-        i64 w = decode(s->p + i, s->len - i, &r);
-        if (is_space(r)) {
-            if (start >= 0) list_push(l, (u64)slice(s, start, i));
-            start = -1;
-        } else if (start < 0) {
-            start = i;
+    const u8 *p = s->p;
+    i64 n = s->len;
+    i64 st[64], en[64];
+    i64 k = 0, i = 0;
+    while (i < n) {
+        while (i < n) {
+            u8 c = p[i];
+            if (c == ' ') {
+                i++;
+                continue;
+            }
+            if ((u8)(c - 0x21) < 0x5F) break;
+            if (c < 0x80) {
+                if ((u8)(c - 9) <= 4) {
+                    i++;
+                    continue;
+                }
+                break;
+            }
+            i32 r;
+            i64 w = decode(p + i, n - i, &r);
+            if (!is_space(r)) break;
+            i += w;
         }
-        i += w;
+        if (i == n) break;
+        i64 start = i;
+        while (i < n) {
+            u8 c = p[i];
+            if ((u8)(c - 0x21) < 0x5F) {
+                i++;
+                continue;
+            }
+            if (c == ' ') break;
+            if (c < 0x80) {
+                if ((u8)(c - 9) <= 4) break;
+                i++;
+                continue;
+            }
+            i32 r;
+            i64 w = decode(p + i, n - i, &r);
+            if (is_space(r)) break;
+            i += w;
+        }
+        if (k < 64) {
+            st[k] = start;
+            en[k] = i;
+            k++;
+            if (i < n && p[i] == ' ') i++;
+        } else {
+            SplitBuf sb;
+            sb_init(&sb);
+            for (i64 t = 0; t < 64; t++) sb_push(&sb, p + st[t], en[t] - st[t]);
+            sb_push(&sb, p + start, i - start);
+            if (i < n && p[i] == ' ') i++;
+            while (i < n) {
+                while (i < n) {
+                    u8 c = p[i];
+                    if (c == ' ') {
+                        i++;
+                        continue;
+                    }
+                    if ((u8)(c - 0x21) < 0x5F) break;
+                    if (c < 0x80) {
+                        if ((u8)(c - 9) <= 4) {
+                            i++;
+                            continue;
+                        }
+                        break;
+                    }
+                    i32 r;
+                    i64 w = decode(p + i, n - i, &r);
+                    if (!is_space(r)) break;
+                    i += w;
+                }
+                if (i == n) break;
+                i64 ws = i;
+                while (i < n) {
+                    u8 c = p[i];
+                    if ((u8)(c - 0x21) < 0x5F) {
+                        i++;
+                        continue;
+                    }
+                    if (c == ' ') break;
+                    if (c < 0x80) {
+                        if ((u8)(c - 9) <= 4) break;
+                        i++;
+                        continue;
+                    }
+                    i32 r;
+                    i64 w = decode(p + i, n - i, &r);
+                    if (is_space(r)) break;
+                    i += w;
+                }
+                sb_push(&sb, p + ws, i - ws);
+                if (i < n && p[i] == ' ') i++;
+            }
+            return sb_finish(&sb);
+        }
     }
-    if (start >= 0) list_push(l, (u64)slice(s, start, s->len));
-    return l;
+    if (k == 0) return list_new(0, 8, SCAN);
+    if (k == 1 && st[0] == 0 && en[0] == n) return split_single(s);
+    return split_make_small_ranges(p, st, en, k);
 }
 
 // A line ends with \n, \r\n or \r.
 List *str_splitlines(Str *s) {
-    List *l = list_new(0, 8, SCAN);
-    for (i64 at = 0; at < s->len;) {
+    const u8 *p = s->p;
+    i64 n = s->len;
+    if (n == 0) return list_new(0, 8, SCAN);
+    i64 st[64], en[64];
+    i64 k = 0, at = 0;
+    while (at < n) {
         i64 i = at;
-        while (i < s->len && s->p[i] != '\n' && s->p[i] != '\r') i++;
-        list_push(l, (u64)slice(s, at, i));
-        if (i == s->len) break;
-        if (s->p[i] == '\r' && i + 1 < s->len && s->p[i + 1] == '\n') i++;
-        at = i + 1;
+        while (i < n && p[i] != '\n' && p[i] != '\r') i++;
+        i64 next = i == n ? n : (p[i] == '\r' && i + 1 < n && p[i + 1] == '\n' ? i + 2 : i + 1);
+        if (k < 64) {
+            st[k] = at;
+            en[k] = i;
+            k++;
+            at = next;
+        } else {
+            SplitBuf sb;
+            sb_init(&sb);
+            for (i64 t = 0; t < 64; t++) sb_push(&sb, p + st[t], en[t] - st[t]);
+            sb_push(&sb, p + at, i - at);
+            at = next;
+            while (at < n) {
+                i64 e = at;
+                while (e < n && p[e] != '\n' && p[e] != '\r') e++;
+                sb_push(&sb, p + at, e - at);
+                if (e == n) break;
+                if (p[e] == '\r' && e + 1 < n && p[e + 1] == '\n') e++;
+                at = e + 1;
+            }
+            return sb_finish(&sb);
+        }
     }
-    return l;
+    if (k == 1 && st[0] == 0 && en[0] == n) return split_single(s);
+    return split_make_small_ranges(p, st, en, k);
 }
 
 // --- stripping ---
 
-static i64 left_space(Str *s) {
+static i64 left_space_p(const u8 *p, i64 n) {
     i64 i = 0;
-    i32 r;
-    while (i < s->len) {
-        i64 w = decode(s->p + i, s->len - i, &r);
-        if (!is_space(r)) break;
-        i += w;
+    while (i < n) {
+        u8 b = p[i];
+        if (b < 0x80) {
+            if (!space_cls[b]) break;
+            i++;
+        } else {
+            i32 r;
+            i64 w = decode(p + i, n - i, &r);
+            if (!is_space(r)) break;
+            i += w;
+        }
     }
     return i;
 }
 
-static i64 right_space(Str *s, i64 lo) { // the end after trimming white space from s[lo:]
-    i64 n = s->len;
-    i32 r;
+static i64 right_space_p(const u8 *p, i64 lo, i64 n) { // the end after trimming white space from p[lo:n]
     while (n > lo) {
-        i64 w = decode_last(s->p + lo, n - lo, &r);
-        if (!is_space(r)) break;
-        n -= w;
+        u8 b = p[n - 1];
+        if (b < 0x80) {
+            if (!space_cls[b]) break;
+            n--;
+        } else {
+            i32 r;
+            i64 w = decode_last(p + lo, n - lo, &r);
+            if (!is_space(r)) break;
+            n -= w;
+        }
     }
     return n;
 }
 
 Str *str_strip(Str *s) {
-    i64 a = left_space(s);
-    return slice(s, a, right_space(s, a));
+    i64 a = left_space_p(s->p, s->len);
+    return slice(s, a, right_space_p(s->p, a, s->len));
 }
-Str *str_lstrip(Str *s) { return slice(s, left_space(s), s->len); }
-Str *str_rstrip(Str *s) { return slice(s, 0, right_space(s, 0)); }
+Str *str_lstrip(Str *s) { return slice(s, left_space_p(s->p, s->len), s->len); }
+Str *str_rstrip(Str *s) { return slice(s, 0, right_space_p(s->p, 0, s->len)); }
 
 // strings.ContainsRune(cutset, r) for a decoded r
 static int in_cutset(Str *c, i32 r) {
@@ -763,12 +1401,32 @@ i64 str_islower(Str *s) { return has_byte(s, is_lower) && !has_byte(s, is_upper)
 // --- padding ---
 
 static Str *pad3(i64 left, Str *fill, Str *s, i64 right) {
+    if (fill->len == 1 && (u64)left < ((u64)1 << 40) && (u64)right < ((u64)1 << 40)) {
+        if (left == 0 && right == 0) return s;
+        u8 fc = fill->p[0];
+        u8 *q;
+        Str *r = str_buf(left + s->len + right, &q);
+        if (left <= 8) {
+            for (i64 i = 0; i < left; i++) q[i] = fc;
+        } else {
+            memset(q, fc, (size_t)left);
+        }
+        q += left;
+        copy_bytes(q, s->p, s->len);
+        q += s->len;
+        if (right <= 8) {
+            for (i64 i = 0; i < right; i++) q[i] = fc;
+        } else {
+            memset(q, fc, (size_t)right);
+        }
+        return r;
+    }
     i64 a = repeat_len(fill->len, left), b = repeat_len(fill->len, right);
     if (a == 0 && b == 0) return s;
     u8 *q;
     Str *r = str_buf(a + s->len + b, &q);
     q = put_repeat(q, fill, left);
-    memcpy(q, s->p, s->len);
+    copy_bytes(q, s->p, s->len);
     put_repeat(q + s->len, fill, right);
     return r;
 }
@@ -781,7 +1439,7 @@ Str *rt_pad(Str *s, Str *fill, i64 align, i64 width) {
     return pad3(n, fill, s, 0);
 }
 
-static Str *space(void) { return view((const u8 *)" ", 1); }
+static inline Str *space(void) { return one_byte(' '); }
 
 Str *str_ljust(Str *s, i64 n) { return rt_pad(s, space(), '<', n); }
 Str *str_rjust(Str *s, i64 n) { return rt_pad(s, space(), '>', n); }
@@ -798,7 +1456,7 @@ Str *str_center_(Str *s, i64 w, Str *f) {
 }
 
 Str *str_zfill(Str *s, i64 n) {
-    Str *zero = view((const u8 *)"0", 1);
+    Str *zero = one_byte('0');
     if (s->len && (s->p[0] == '-' || s->p[0] == '+'))
         return rt_cat(slice(s, 0, 1), rt_pad(slice(s, 1, s->len), zero, '>', (i64)((u64)n - 1)));
     return rt_pad(s, zero, '>', n);
@@ -815,6 +1473,7 @@ i64 ord(Str *s) {
 }
 
 Str *chr(i64 n) {
+    if (__builtin_expect((u64)n < 0x80, 1)) return one_byte((u8)n);
     if (n < 0 || n > 0x10FFFF) failf("chr: %d is not a code point", n);
     u8 b[4];
     i64 w = encode((i32)n, b);
@@ -839,6 +1498,74 @@ Str *hex(i64 n) { return base_text(n, 16, "0x"); }
 Str *bin(i64 n) { return base_text(n, 2, "0b"); }
 Str *oct(i64 n) { return base_text(n, 8, "0o"); }
 
+static const u8 hex_val[256] = {
+    255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,
+    255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,
+    255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,
+      0,  1,  2,  3,  4,  5,  6,  7,  8,  9,255,255,255,255,255,255,
+    255, 10, 11, 12, 13, 14, 15,255,255,255,255,255,255,255,255,255,
+    255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,
+    255, 10, 11, 12, 13, 14, 15,255,255,255,255,255,255,255,255,255,
+    255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,
+    255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,
+    255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,
+    255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,
+    255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,
+    255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,
+    255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,
+    255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,
+    255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,
+};
+
+static const u64 cutoff_tab[37] = {
+    0, 0,
+    (u64)-1 / 2 + 1,  (u64)-1 / 3 + 1,  (u64)-1 / 4 + 1,  (u64)-1 / 5 + 1,
+    (u64)-1 / 6 + 1,  (u64)-1 / 7 + 1,  (u64)-1 / 8 + 1,  (u64)-1 / 9 + 1,
+    (u64)-1 / 10 + 1, (u64)-1 / 11 + 1, (u64)-1 / 12 + 1, (u64)-1 / 13 + 1,
+    (u64)-1 / 14 + 1, (u64)-1 / 15 + 1, (u64)-1 / 16 + 1, (u64)-1 / 17 + 1,
+    (u64)-1 / 18 + 1, (u64)-1 / 19 + 1, (u64)-1 / 20 + 1, (u64)-1 / 21 + 1,
+    (u64)-1 / 22 + 1, (u64)-1 / 23 + 1, (u64)-1 / 24 + 1, (u64)-1 / 25 + 1,
+    (u64)-1 / 26 + 1, (u64)-1 / 27 + 1, (u64)-1 / 28 + 1, (u64)-1 / 29 + 1,
+    (u64)-1 / 30 + 1, (u64)-1 / 31 + 1, (u64)-1 / 32 + 1, (u64)-1 / 33 + 1,
+    (u64)-1 / 34 + 1, (u64)-1 / 35 + 1, (u64)-1 / 36 + 1,
+};
+
+static inline int fast_dec(const u8 *p, i64 n, i64 *out) {
+    if (n == 0) return 0;
+    int neg = 0;
+    i64 i = 0;
+    u8 c0 = p[0];
+    if (c0 == '-' || c0 == '+') {
+        neg = (c0 == '-');
+        i = 1;
+        if (n == 1) return 0;
+    }
+    if (n - i > 18) return 0;
+    u64 v = 0;
+    for (; i < n; i++) {
+        u8 d = (u8)(p[i] - '0');
+        if (d > 9) return 0;
+        v = v * 10 + d;
+    }
+    *out = neg ? (i64)(0 - v) : (i64)v;
+    return 1;
+}
+
+static inline int fast_hex(const u8 *p, i64 n, i64 *out) {
+    if (n == 0) return 0;
+    i64 i = 0;
+    if (n >= 3 && p[0] == '0' && (p[1] | 0x20) == 'x') i = 2;
+    if (n - i > 15) return 0;
+    u64 v = 0;
+    for (; i < n; i++) {
+        u8 d = hex_val[p[i]];
+        if (d >= 16) return 0;
+        v = (v << 4) | d;
+    }
+    *out = (i64)v;
+    return 1;
+}
+
 // strconv.ParseInt(s, base, 64) for 2 <= base <= 36: 1 and *out, or 0 on any error.
 static int parse_int64(const u8 *p, i64 n, i64 base, i64 *out) {
     if (n == 0) return 0;
@@ -849,17 +1576,35 @@ static int parse_int64(const u8 *p, i64 n, i64 base, i64 *out) {
         n--;
     }
     if (n == 0) return 0;
-    u64 cutoff = (u64)-1 / (u64)base + 1, v = 0;
-    for (i64 i = 0; i < n; i++) {
-        u8 c = p[i], l = c | 0x20;
-        u64 d;
-        if (c >= '0' && c <= '9') d = c - '0';
-        else if (l >= 'a' && l <= 'z') d = l - 'a' + 10;
-        else return 0;
-        if (d >= (u64)base || v >= cutoff) return 0;
-        v *= (u64)base;
-        if (v + d < v) return 0;
-        v += d;
+    u64 cutoff = cutoff_tab[base], v = 0;
+    if (base == 10) {
+        for (i64 i = 0; i < n; i++) {
+            u8 d = (u8)(p[i] - '0');
+            if (d > 9 || v >= cutoff) return 0;
+            v *= 10;
+            if (v + d < v) return 0;
+            v += d;
+        }
+    } else if (base == 16) {
+        for (i64 i = 0; i < n; i++) {
+            u8 d = hex_val[p[i]];
+            if (d >= 16 || v >= cutoff) return 0;
+            v <<= 4;
+            if (v + d < v) return 0;
+            v += d;
+        }
+    } else {
+        for (i64 i = 0; i < n; i++) {
+            u8 c = p[i], l = c | 0x20;
+            u64 d;
+            if (c >= '0' && c <= '9') d = c - '0';
+            else if (l >= 'a' && l <= 'z') d = l - 'a' + 10;
+            else return 0;
+            if (d >= (u64)base || v >= cutoff) return 0;
+            v *= (u64)base;
+            if (v + d < v) return 0;
+            v += d;
+        }
     }
     if (!neg && v >= (u64)1 << 63) return 0;
     if (neg && v > (u64)1 << 63) return 0;
@@ -867,54 +1612,91 @@ static int parse_int64(const u8 *p, i64 n, i64 base, i64 *out) {
     return 1;
 }
 
-// rt.go's parseInt
-static int parse_int_base(Str *s0, i64 base, i64 *out) {
-    Str *s = str_strip(s0);
+// rt.go's parseInt on an already-trimmed byte range (p, n)
+static int parse_int_raw(const u8 *p, i64 n, i64 base, i64 *out) {
     if (base < 2 || base > 36) failc("the base must be from 2 to 36");
-    const u8 *p = s->p;
-    i64 n = s->len;
     char letter = base == 16 ? 'x' : base == 2 ? 'b' : base == 8 ? 'o' : 0;
     if (letter && n >= 2 && p[0] == '0' && (p[1] | 0x20) == letter) p += 2, n -= 2;
     return parse_int64(p, n, base, out);
 }
 
 // whether new(Big).SetString(t, base) would succeed
-static int big_syntax(Str *t, i64 base) {
+static int big_syntax(const u8 *p, i64 len, i64 base) {
     i64 i = 0;
-    if (t->len && (t->p[0] == '+' || t->p[0] == '-')) i = 1;
-    if (i == t->len) return 0;
-    for (; i < t->len; i++) {
-        u8 c = t->p[i], l = c | 0x20;
+    if (len && (p[0] == '+' || p[0] == '-')) i = 1;
+    if (i == len) return 0;
+    for (; i < len; i++) {
+        u8 c = p[i], l = c | 0x20;
         i64 d = c >= '0' && c <= '9' ? c - '0' : l >= 'a' && l <= 'z' ? l - 'a' + 10 : 99;
         if (d >= base) return 0;
     }
     return 1;
 }
 
-static bool has_underscore(Str *s) {
-    for (i64 i = 0; i < s->len; i++)
-        if (s->p[i] == '_') return true;
+static bool has_underscore(const u8 *p, i64 len) {
+    for (i64 i = 0; i < len; i++)
+        if (p[i] == '_') return true;
     return false;
 }
 
-i64 intBase(Str *s, i64 base) {
-    i64 n;
-    Str *plain = uni_plain_digits(str_strip(s));
-    if (!parse_int_base(plain, base, &n)) {
-        Str *t = str_strip(s);
-        if (big_syntax(plain, base) && !has_underscore(plain)) failf("%s does not fit in an int (use big)", t);
+static int parse_int_slow(Str *s, i64 base, i64 *out, const u8 **plain_p, i64 *plain_n, i64 *trim_a, i64 *trim_b) {
+    i64 a = left_space_p(s->p, s->len);
+    i64 b = right_space_p(s->p, a, s->len);
+    *trim_a = a;
+    *trim_b = b;
+    const u8 *p = s->p + a;
+    i64 n = b - a;
+    bool special = false;
+    for (i64 i = 0; i < n; i++)
+        if (p[i] == '_' || p[i] >= 0x80) {
+            special = true;
+            break;
+        }
+    if (!special) {
+        *plain_p = p;
+        *plain_n = n;
+        return parse_int_raw(p, n, base, out);
+    }
+    Str *plain = uni_plain_digits(slice(s, a, b));
+    i64 pa = left_space_p(plain->p, plain->len);
+    i64 pb = right_space_p(plain->p, pa, plain->len);
+    *plain_p = plain->p;
+    *plain_n = plain->len;
+    return parse_int_raw(plain->p + pa, pb - pa, base, out);
+}
+
+static __attribute__((noinline)) i64 intBase_slow(Str *s, i64 base) {
+    i64 n, plain_n, a, b;
+    const u8 *plain_p;
+    if (!parse_int_slow(s, base, &n, &plain_p, &plain_n, &a, &b)) {
+        if (big_syntax(plain_p, plain_n, base) && !has_underscore(plain_p, plain_n))
+            failf("%s does not fit in an int (use big)", slice(s, a, b));
         failf("invalid number for int: %s", quote(s));
     }
     return n;
 }
 
+i64 intBase(Str *s, i64 base) {
+    i64 n;
+    if (base == 10 && fast_dec(s->p, s->len, &n)) return n;
+    if (base == 16 && fast_hex(s->p, s->len, &n)) return n;
+    return intBase_slow(s, base);
+}
+
 // strconv.Atoi(s) succeeds only where intBase(s, 10) gives the same number.
-i64 strToInt(Str *s) { return intBase(s, 10); }
-i64 strToIntBase(Str *s) { return intBase(s, 10); }
+i64 strToInt(Str *s) {
+    i64 n;
+    if (__builtin_expect(fast_dec(s->p, s->len, &n), 1)) return n;
+    return intBase_slow(s, 10);
+}
+i64 strToIntBase(Str *s) { return strToInt(s); }
 
 void *parse_int(Str *s) {
     i64 n;
-    return parse_int_base(uni_plain_digits(str_strip(s)), 10, &n) ? rt_box((u64)n) : 0;
+    if (__builtin_expect(fast_dec(s->p, s->len, &n), 1)) return rt_box((u64)n);
+    i64 plain_n, a, b;
+    const u8 *plain_p;
+    return parse_int_slow(s, 10, &n, &plain_p, &plain_n, &a, &b) ? rt_box((u64)n) : 0;
 }
 
 static int parse_float_(Str *s0, f64 *out) {

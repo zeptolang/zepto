@@ -78,6 +78,17 @@ Str *rt_pad(Str *s, Str *fill, i64 align, i64 width);
 i64 rt_runecount(Str *s);
 Str *rt_cat(Str *a, Str *b); // a + b
 
+// Shared with str.c: lazily initialized .bss table of the empty string and all 256 one-byte strings.
+// one[0].len is 0 before initialization and 1 once initialized (no separate flag needed).
+typedef struct RtStrTab {
+    Str one[256];
+    Str empty;
+    u8 bytes[256];
+} RtStrTab;
+extern RtStrTab rt_str_tab;
+Str *rt_str_init_empty(void);
+Str *rt_str_init_one(u8 c);
+
 // --- fmt.c ---
 // flags = align | sign << 8 | typ << 16 | comma << 24 | alt << 32 | zero << 33 (the bytes of rt.go's
 // spec, 0 when absent); prec is -1 when absent.

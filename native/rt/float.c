@@ -74,7 +74,77 @@ static inline f64 b2f(u64 u) {
     return b.f;
 }
 
-static inline i64 bitlen64(u64 x) { return x ? 64 - __builtin_clzll(x) : 0; }
+static const char dec200[] =
+    "0001020304050607080910111213141516171819"
+    "2021222324252627282930313233343536373839"
+    "4041424344454647484950515253545556575859"
+    "6061626364656667686970717273747576777879"
+    "8081828384858687888990919293949596979899";
+
+static inline void copy_bytes(u8 *dst, const u8 *src, i64 n) {
+    if (n <= 8) {
+        if (n >= 4) {
+            u32 a, b;
+            __builtin_memcpy(&a, src, 4);
+            __builtin_memcpy(&b, src + n - 4, 4);
+            __builtin_memcpy(dst, &a, 4);
+            __builtin_memcpy(dst + n - 4, &b, 4);
+            return;
+        }
+        if (n >= 2) {
+            u16 a;
+            __builtin_memcpy(&a, src, 2);
+            __builtin_memcpy(dst, &a, 2);
+            dst[n - 1] = src[n - 1];
+            return;
+        }
+        if (n == 1) dst[0] = src[0];
+        return;
+    }
+    if (n <= 16) {
+        u64 a, b;
+        __builtin_memcpy(&a, src, 8);
+        __builtin_memcpy(&b, src + n - 8, 8);
+        __builtin_memcpy(dst, &a, 8);
+        __builtin_memcpy(dst + n - 8, &b, 8);
+        return;
+    }
+    if (n <= 32) {
+        u64 a, b, c, d;
+        __builtin_memcpy(&a, src, 8);
+        __builtin_memcpy(&b, src + 8, 8);
+        __builtin_memcpy(&c, src + n - 16, 8);
+        __builtin_memcpy(&d, src + n - 8, 8);
+        __builtin_memcpy(dst, &a, 8);
+        __builtin_memcpy(dst + 8, &b, 8);
+        __builtin_memcpy(dst + n - 16, &c, 8);
+        __builtin_memcpy(dst + n - 8, &d, 8);
+        return;
+    }
+    memcpy(dst, src, (size_t)n);
+}
+
+static inline void fill_zero(u8 *dst, i64 n) {
+    if (n <= 16) {
+        if (n <= 0) return;
+        if (n >= 8) {
+            u64 w = 0x3030303030303030ULL;
+            __builtin_memcpy(dst, &w, 8);
+            __builtin_memcpy(dst + n - 8, &w, 8);
+            return;
+        }
+        if (n >= 4) {
+            u32 w = 0x30303030U;
+            __builtin_memcpy(dst, &w, 4);
+            __builtin_memcpy(dst + n - 4, &w, 4);
+            return;
+        }
+        for (i64 i = 0; i < n; i++) dst[i] = '0';
+        return;
+    }
+    memset(dst, '0', (size_t)n);
+}
+
 static inline i64 imax(i64 a, i64 b) { return a > b ? a : b; }
 static inline i64 imin(i64 a, i64 b) { return a < b ? a : b; }
 static inline u8 lower(u8 c) { return c | ('x' - 'X'); }
@@ -87,7 +157,11 @@ typedef u64 unrounded;
 static inline u64 unfloor(unrounded u) { return u >> 2; }
 static inline u64 unround(unrounded u) { return (u + 1 + ((u >> 2) & 1)) >> 2; }
 static inline u64 unceil(unrounded u) { return (u + 3) >> 2; }
-static inline unrounded undiv(unrounded u, u64 d) { return (u / d) | (u & 1) | (u % d != 0); }
+static inline unrounded undiv(unrounded u, u64 d) {
+    u64 q = u / d;
+    u64 r = u - q * d;
+    return q | (u & 1) | (r != 0);
+}
 static inline unrounded unmin(u64 x) { return (x << 2) - 2; }
 
 // Signed right shifts are arithmetic in GCC, as in Go.
@@ -108,17 +182,17 @@ static inline void prescale(Scaler *c, i64 e, i64 p, i64 lp) {
 
 // unround(x * 2^e * 10^p) for x with its top bit set.
 static inline unrounded uscale(u64 x, const Scaler *c) {
-    u128 t = (u128)x * c->hi;
-    u64 hi = (u64)(t >> 64), mid = (u64)t;
+    u64 hi = (u64)(((u128)x * c->hi) >> 64);
     int s = (int)(c->s & 63);
     if ((hi >> s) << s != hi) return (hi >> s) | 1;
+    u64 mid = x * c->hi;
     u64 mid2 = (u64)(((u128)x * c->lo) >> 64);
     hi -= mid < mid2;
     return (hi >> s) | (mid - mid2 > 1);
 }
 
-// The n-digit decimal form of m * 2^e as d * 10^(*pout); n <= 18.
-static u64 fixedWidthFloat(u64 m, i64 e, i64 n, i64 prec, int fmt, i64 *pout) {
+// The n-digit decimal form of m * 2^e as d * 10^(*pout); n <= 18 (for %e and %g).
+static inline u64 fixedWidthFloat(u64 m, i64 e, i64 n, i64 *pout) {
     i64 p = n - 1 - log10Pow2(e + 63);
     Scaler pre;
     prescale(&pre, e, p, log2Pow10(p));
@@ -127,17 +201,23 @@ static u64 fixedWidthFloat(u64 m, i64 e, i64 n, i64 prec, int fmt, i64 *pout) {
         u = undiv(u, 10);
         p--;
     }
-    if (fmt == 'f') {
-        while (p > prec) {
-            u = undiv(u, 10);
-            p--;
-        }
-    }
     *pout = -p;
     return unround(u);
 }
 
-static u64 pack64(u64 m, i64 e, int *range) {
+// round_to_even(m * 2^e * 10^prec) directly for %f when digits <= 18 (1 <= s always).
+static inline u64 fixedPrecF(u64 m, i64 e, i64 prec) {
+    i64 lp = log2Pow10(prec);
+    i64 s = -(e + lp + 3);
+    if (s >= 63) return 0;
+    Scaler pre;
+    pre.hi = pow10tab[prec - POW10MIN][0];
+    pre.lo = pow10tab[prec - POW10MIN][1];
+    pre.s = s;
+    return unround(uscale(m, &pre));
+}
+
+static inline u64 pack64(u64 m, i64 e, int *range) {
     if ((m & ((u64)1 << 52)) == 0) return m;
     if (e >= 0x7FF - 1075) {
         *range = 1;
@@ -147,14 +227,15 @@ static u64 pack64(u64 m, i64 e, int *range) {
 }
 
 // d * 10^p rounded to the nearest float64, as bits with the given sign; d has at most 19 digits.
-static u64 parseFloat64(u64 d, i64 p, u64 sign, int *range) {
-    i64 b = bitlen64(d);
+static inline u64 parseFloat64(u64 d, i64 p, u64 sign, int *range) {
+    i64 lz = __builtin_clzll(d);
+    i64 b = 64 - lz;
     i64 lp = log2Pow10(p);
     i64 e = imin(1074, 53 - b - lp);
     Scaler pre;
-    prescale(&pre, e - (64 - b), p, lp);
+    prescale(&pre, e - lz, p, lp);
     if (pre.s >= 64) return sign;
-    unrounded u = uscale(d << (64 - b), &pre);
+    unrounded u = uscale(d << lz, &pre);
     i64 s = u >= unmin((u64)1 << 53);
     u = (u >> s) | (u & 1);
     e -= s;
@@ -162,7 +243,7 @@ static u64 parseFloat64(u64 d, i64 p, u64 sign, int *range) {
 }
 
 // The shortest decimal d * 10^(*pout) that reads back as m * 2^e (m has its top bit set).
-static u64 shortFloat(u64 m, i64 e, i64 *pout) {
+static inline u64 shortFloat(u64 m, i64 e, i64 *pout) {
     const i64 mantBits = 52, minExp = -1085;
     u64 min, max, d;
     i64 odd, p;
@@ -197,20 +278,133 @@ static u64 shortFloat(u64 m, i64 e, i64 *pout) {
     return d;
 }
 
-// Writes the nd decimal digits of d into s; returns the decimal point and trims trailing zeros.
-static void setDigits(u8 *s, u64 d, i64 p, i64 nd, i64 *dp, i64 *ndout) {
-    for (i64 i = nd - 1; i >= 0; i--) {
-        s[i] = (u8)('0' + d % 10);
-        d /= 10;
+// Writes u32 v < 10^8 backwards into q, returning start pointer.
+static inline u8 *write_u32_back(u8 *q, u32 v) {
+    while (v >= 100) {
+        u32 t = v / 100U;
+        u32 r = (v - t * 100U) * 2U;
+        v = t;
+        q -= 2;
+        q[0] = (u8)dec200[r];
+        q[1] = (u8)dec200[r + 1];
     }
-    *dp = nd + p;
-    while (nd > 0 && s[nd - 1] == '0') nd--;
-    *ndout = nd;
+    if (v >= 10) {
+        u32 r = v * 2U;
+        q -= 2;
+        q[0] = (u8)dec200[r];
+        q[1] = (u8)dec200[r + 1];
+    } else {
+        *--q = (u8)('0' + v);
+    }
+    return q;
 }
 
-static i64 numDigits(u64 d) {
-    i64 nd = log10Pow2(bitlen64(d));
-    return nd + (d >= uint64pow10[nd]);
+// Writes exactly 8 decimal digits of v < 10^8 into dst[0..7] using parallel 4->2 splitting.
+static inline void write_8dig(u8 *dst, u32 v) {
+    u32 b0 = v / 10000U;
+    u32 b1 = v - b0 * 10000U;
+    u32 c0 = b0 / 100U, c1 = b0 - c0 * 100U;
+    u32 c2 = b1 / 100U, c3 = b1 - c2 * 100U;
+    dst[0] = (u8)dec200[c0 * 2];
+    dst[1] = (u8)dec200[c0 * 2 + 1];
+    dst[2] = (u8)dec200[c1 * 2];
+    dst[3] = (u8)dec200[c1 * 2 + 1];
+    dst[4] = (u8)dec200[c2 * 2];
+    dst[5] = (u8)dec200[c2 * 2 + 1];
+    dst[6] = (u8)dec200[c3 * 2];
+    dst[7] = (u8)dec200[c3 * 2 + 1];
+}
+
+// Writes u64 v backwards from end (at least 20 bytes available), returning start pointer.
+static inline __attribute__((always_inline)) u8 *write_u64_back(u8 *end, u64 v) {
+    if (v < 100000000ULL) return write_u32_back(end, (u32)v);
+    u64 hi = v / 100000000ULL;
+    u32 lo = (u32)(v - hi * 100000000ULL);
+    u8 *q = end - 8;
+    write_8dig(q, lo);
+    if (hi < 100000000ULL) return write_u32_back(q, (u32)hi);
+    u64 hi2 = hi / 100000000ULL;
+    u32 mid = (u32)(hi - hi2 * 100000000ULL);
+    q -= 8;
+    write_8dig(q, mid);
+    return write_u32_back(q, (u32)hi2);
+}
+
+// Converts positive d * 10^p into trimmed decimal digits in buf[..20]; sets *dpout and *ndout.
+static inline u8 *u64_digits_trimmed(u8 *buf, u64 d, i64 p, i64 *dpout, i64 *ndout) {
+    u8 *end = buf + 20;
+    u64 hi = d / 100000000ULL;
+    u32 lo = (u32)(d - hi * 100000000ULL);
+    if (lo == 0) {
+        p += 8;
+        if (hi < 1000000000ULL) {
+            u32 v = (u32)hi;
+            u32 q4 = v / 10000U;
+            if (v == q4 * 10000U) {
+                v = q4;
+                p += 4;
+            }
+            u32 q2 = v / 100U;
+            if (v == q2 * 100U) {
+                v = q2;
+                p += 2;
+            }
+            u32 q1 = v / 10U;
+            if (v == q1 * 10U) {
+                v = q1;
+                p += 1;
+            }
+            u8 *q = write_u32_back(end, v);
+            i64 nd = end - q;
+            *dpout = nd + p;
+            while (nd > 0 && q[nd - 1] == '0') nd--;
+            *ndout = nd;
+            return q;
+        }
+        d = hi;
+        u64 q4 = d / 10000ULL;
+        if (d == q4 * 10000ULL) {
+            d = q4;
+            p += 4;
+        }
+        u64 q2 = d / 100ULL;
+        if (d == q2 * 100ULL) {
+            d = q2;
+            p += 2;
+        }
+        u64 q1 = d / 10ULL;
+        if (d == q1 * 10ULL) {
+            d = q1;
+            p += 1;
+        }
+        u8 *q = write_u64_back(end, d);
+        i64 nd = end - q;
+        *dpout = nd + p;
+        while (nd > 0 && q[nd - 1] == '0') nd--;
+        *ndout = nd;
+        return q;
+    }
+    u8 *q;
+    if (hi == 0) {
+        q = write_u32_back(end, lo);
+    } else {
+        q = end - 8;
+        write_8dig(q, lo);
+        if (hi < 100000000ULL) {
+            q = write_u32_back(q, (u32)hi);
+        } else {
+            u64 hi2 = hi / 100000000ULL;
+            u32 mid = (u32)(hi - hi2 * 100000000ULL);
+            q -= 8;
+            write_8dig(q, mid);
+            q = write_u32_back(q, (u32)hi2);
+        }
+    }
+    i64 nd = end - q;
+    *dpout = nd + p;
+    while (nd > 0 && q[nd - 1] == '0') nd--;
+    *ndout = nd;
+    return q;
 }
 
 // --- decimal.go ---
@@ -389,7 +583,97 @@ static u64 droundedInteger(Decimal *a) {
 
 // --- ftoa.go ---
 
-// Output that counts every byte and stores those that fit.
+static inline Str *fmtEFG_str(bool neg, const u8 *s, i64 dp, i64 nd, i64 prec, int fmt, bool shortest) {
+    if (fmt == 'g' || fmt == 'G') {
+        i64 eprec = prec;
+        if (eprec > nd && nd >= dp) eprec = nd;
+        if (shortest) eprec = 6;
+        i64 exp = dp - 1;
+        if (exp < -4 || exp >= eprec) {
+            if (prec > nd) prec = nd;
+            prec--;
+            fmt = fmt + 'e' - 'g';
+        } else {
+            if (prec > dp) prec = nd;
+            prec = imax(prec - dp, 0);
+            fmt = 'f';
+        }
+    }
+    if (fmt == 'e' || fmt == 'E') {
+        i64 exp = nd == 0 ? 0 : dp - 1;
+        bool eneg = exp < 0;
+        if (eneg) exp = -exp;
+        i64 elen = exp >= 100 ? 3 : 2;
+        i64 len = neg + 1 + (prec > 0 ? 1 + prec : 0) + 2 + elen;
+        u8 *out_p;
+        Str *res = str_buf(len, &out_p);
+        u8 *out = out_p;
+        if (neg) *out++ = '-';
+        *out++ = nd != 0 ? s[0] : '0';
+        if (prec > 0) {
+            *out++ = '.';
+            i64 c = nd > 1 ? imin(nd - 1, prec) : 0;
+            if (c > 0) {
+                copy_bytes(out, s + 1, c);
+                out += c;
+            }
+            i64 tz = prec - c;
+            if (tz > 0) {
+                fill_zero(out, tz);
+                out += tz;
+            }
+        }
+        *out++ = (u8)fmt;
+        *out++ = eneg ? '-' : '+';
+        if (exp >= 100) {
+            i64 h = exp / 100;
+            *out++ = (u8)('0' + h);
+            exp -= h * 100;
+        }
+        out[0] = (u8)dec200[exp * 2];
+        out[1] = (u8)dec200[exp * 2 + 1];
+        return res;
+    }
+    // fmt == 'f'
+    i64 intlen = dp > 0 ? dp : 1;
+    i64 len = neg + intlen + (prec > 0 ? 1 + prec : 0);
+    u8 *out_p;
+    Str *res = str_buf(len, &out_p);
+    u8 *out = out_p;
+    if (neg) *out++ = '-';
+    if (dp > 0) {
+        i64 m = imin(nd, dp);
+        if (m > 0) {
+            copy_bytes(out, s, m);
+            out += m;
+        }
+        if (dp > m) {
+            fill_zero(out, dp - m);
+            out += dp - m;
+        }
+    } else {
+        *out++ = '0';
+    }
+    if (prec > 0) {
+        *out++ = '.';
+        i64 lz = imin(prec, imax(0, -dp));
+        i64 off = dp + lz;
+        i64 m = imin(prec - lz, imax(0, nd - off));
+        i64 tz = prec - lz - m;
+        if (lz > 0) {
+            fill_zero(out, lz);
+            out += lz;
+        }
+        if (m > 0) {
+            copy_bytes(out, s + off, m);
+            out += m;
+        }
+        if (tz > 0) fill_zero(out, tz);
+    }
+    return res;
+}
+
+// Output that counts every byte and stores those that fit (used for %b and %x).
 typedef struct {
     u8 *p;
     i64 n, cap;
@@ -408,80 +692,6 @@ static void putuint(Out *o, u64 v) {
         v /= 10;
     } while (v);
     while (n) put(o, b[--n]);
-}
-
-static void fmtEFG(Out *o, bool neg, const u8 *s, i64 dp, i64 nd, i64 prec, int fmt, bool shortest) {
-    if (fmt == 'g' || fmt == 'G') {
-        i64 eprec = prec;
-        if (eprec > nd && nd >= dp) eprec = nd;
-        if (shortest) eprec = 6;
-        i64 exp = dp - 1;
-        if (exp < -4 || exp >= eprec) {
-            if (prec > nd) prec = nd;
-            prec--;
-            fmt = fmt + 'e' - 'g';
-        } else {
-            if (prec > dp) prec = nd;
-            prec = imax(prec - dp, 0);
-            fmt = 'f';
-        }
-    }
-    switch (fmt) {
-    case 'e':
-    case 'E': {
-        if (neg) put(o, '-');
-        put(o, nd != 0 ? s[0] : '0');
-        if (prec > 0) {
-            put(o, '.');
-            i64 i = 1, m = imin(nd, prec + 1);
-            for (; i < m; i++) put(o, s[i]);
-            for (i64 j = 0; j < prec + 1 - i; j++) put(o, '0');
-        }
-        put(o, fmt);
-        i64 exp = nd == 0 ? 0 : dp - 1;
-        if (exp < 0) {
-            put(o, '-');
-            exp = -exp;
-        } else {
-            put(o, '+');
-        }
-        if (exp < 10) {
-            put(o, '0');
-            put(o, '0' + exp);
-        } else if (exp < 100) {
-            put(o, '0' + exp / 10);
-            put(o, '0' + exp % 10);
-        } else {
-            put(o, '0' + exp / 100);
-            put(o, '0' + (exp / 10) % 10);
-            put(o, '0' + exp % 10);
-        }
-        return;
-    }
-    case 'f': {
-        if (neg) put(o, '-');
-        if (dp > 0) {
-            i64 m = imin(nd, dp);
-            for (i64 i = 0; i < m; i++) put(o, s[i]);
-            for (i64 i = 0; i < dp - m; i++) put(o, '0');
-        } else {
-            put(o, '0');
-        }
-        if (prec > 0) {
-            put(o, '.');
-            i64 lz = imin(prec, imax(0, -dp));
-            i64 off = dp + lz;
-            i64 m = imin(prec - lz, imax(0, nd - off));
-            i64 tz = imax(0, prec - lz - m);
-            for (i64 i = 0; i < lz; i++) put(o, '0');
-            for (i64 i = 0; i < m; i++) put(o, s[off + i]);
-            for (i64 i = 0; i < tz; i++) put(o, '0');
-        }
-        return;
-    }
-    }
-    put(o, '%');
-    put(o, fmt);
 }
 
 // %b: -ddddp±ddd
@@ -559,147 +769,141 @@ static void fmtX(Out *o, i64 prec, int fmt, bool neg, u64 mant, i64 exp) {
     }
 }
 
-// The digits of one FormatFloat call, computed once and written out by ftoaemit.
-typedef struct {
-    Decimal dec;
-    u8 small[32];
-    const u8 *s;
-    i64 dp, nd, prec, exp;
-    u64 mant;
-    int fmt;
-    int kind; // 0 NaN, 1 +Inf, 2 -Inf, 3 %e %f %g, 4 %b, 5 %x
-    bool neg, shortest;
-} Ftoa;
-
-static void ftoaprep(Ftoa *f, f64 val, int fmt, i64 prec) {
-    u64 bits = f2b(val);
-    bool neg = bits >> 63;
-    i64 exp = (i64)(bits >> 52) & 0x7ff;
-    u64 mant = bits & (((u64)1 << 52) - 1);
-    f->fmt = fmt;
-    f->neg = neg;
-    f->prec = prec;
-    f->shortest = false;
-    f->s = f->small;
-    f->dp = f->nd = 0;
-    if (exp == 0x7ff) {
-        f->kind = mant ? 0 : neg ? 2 : 1;
-        return;
-    }
-    if (exp == 0)
-        exp++;
-    else
-        mant |= (u64)1 << 52;
-    exp += -1023;
-    if (fmt == 'b') {
-        f->kind = 4;
-        f->mant = mant;
-        f->exp = exp - 52;
-        return;
-    }
-    if (fmt == 'x' || fmt == 'X') {
-        f->kind = 5;
-        f->mant = mant;
-        f->exp = exp;
-        return;
-    }
-    f->kind = 3;
-    if (mant == 0) {
-        f->shortest = prec < 0;
-        return;
-    }
-    if (prec < 0) {
-        i64 sh = 64 - bitlen64(mant), p;
-        u64 d = shortFloat(mant << sh, exp - sh - 52, &p);
-        setDigits(f->small, d, p, numDigits(d), &f->dp, &f->nd);
-        switch (fmt) {
-        case 'e':
-        case 'E': prec = imax(f->nd - 1, 0); break;
-        case 'f': prec = imax(f->nd - f->dp, 0); break;
-        case 'g':
-        case 'G': prec = f->nd; break;
-        }
-        f->prec = prec;
-        f->shortest = true;
-        return;
-    }
-    i64 digits = prec;
-    switch (fmt) {
-    case 'f': digits = exp >= 0 ? 1 + log10Pow2(1 + exp) + prec : 1 + prec - log10Pow2(-exp); break;
-    case 'e':
-    case 'E': digits++; break;
-    case 'g':
-    case 'G':
-        if (prec == 0) prec = 1;
-        digits = prec;
-        break;
-    default: digits = 1;
-    }
-    f->prec = prec;
-    if (digits <= 18) {
-        // digits <= 0 happens for %f on very small numbers: all zeros
-        if (digits > 0) {
-            i64 sh = 64 - bitlen64(mant), p;
-            u64 d = fixedWidthFloat(mant << sh, exp - sh - 52, digits, prec, fmt, &p);
-            if (d != 0) setDigits(f->small, d, p, numDigits(d), &f->dp, &f->nd);
-        }
-        return;
-    }
-    // slow exact path
-    Decimal *d = &f->dec;
-    d->nd = d->dp = 0;
-    d->neg = d->trunc = false;
-    dassign(d, mant);
-    dshift(d, exp - 52);
-    switch (fmt) {
-    case 'e':
-    case 'E': dround(d, prec + 1); break;
-    case 'f': dround(d, d->dp + prec); break;
-    case 'g':
-    case 'G':
-        if (prec == 0) prec = 1;
-        dround(d, prec);
-        break;
-    }
-    f->prec = prec;
-    f->s = d->d;
-    f->dp = d->dp;
-    f->nd = d->nd;
-}
-
-static void ftoaemit(Ftoa *f, Out *o) {
-    switch (f->kind) {
-    case 0:
-        put(o, 'N');
-        put(o, 'a');
-        put(o, 'N');
-        return;
-    case 1:
-    case 2:
-        put(o, f->kind == 1 ? '+' : '-');
-        put(o, 'I');
-        put(o, 'n');
-        put(o, 'f');
-        return;
-    case 4: fmtB(o, f->neg, f->mant, f->exp); return;
-    case 5: fmtX(o, f->prec, f->fmt, f->neg, f->mant, f->exp); return;
-    }
-    fmtEFG(o, f->neg, f->s, f->dp, f->nd, f->prec, f->fmt, f->shortest);
-}
-
-Str *formatFloat(f64 f, i64 fmt, i64 prec) {
-    if (prec > ((i64)1 << 40)) failc("out of memory");
-    Ftoa ft;
-    ftoaprep(&ft, f, (u8)fmt, prec);
+static __attribute__((noinline)) Str *formatFloatBX(bool neg, u64 mant, i64 exp, int fmt, i64 prec) {
     u8 buf[128];
     Out o = {buf, 0, sizeof buf};
-    ftoaemit(&ft, &o);
+    if (fmt == 'b') fmtB(&o, neg, mant, exp - 52);
+    else fmtX(&o, prec, fmt, neg, mant, exp);
     if (o.n <= o.cap) return str_new(buf, o.n);
     u8 *p;
     Str *s = str_buf(o.n, &p);
     Out o2 = {p, 0, o.n};
-    ftoaemit(&ft, &o2);
+    if (fmt == 'b') fmtB(&o2, neg, mant, exp - 52);
+    else fmtX(&o2, prec, fmt, neg, mant, exp);
     return s;
+}
+
+static __attribute__((noinline)) Str *formatFloatSlow(bool neg, u64 mant, i64 exp, int fmt, i64 prec) {
+    Decimal d;
+    d.nd = d.dp = 0;
+    d.neg = d.trunc = false;
+    dassign(&d, mant);
+    dshift(&d, exp - 52);
+    switch (fmt) {
+    case 'e':
+    case 'E': dround(&d, prec + 1); break;
+    case 'f': dround(&d, d.dp + prec); break;
+    case 'g':
+    case 'G':
+        if (prec == 0) prec = 1;
+        dround(&d, prec);
+        break;
+    }
+    return fmtEFG_str(neg, d.d, d.dp, d.nd, prec, fmt, false);
+}
+
+static __attribute__((noinline)) Str *formatFloatShortest(bool neg, u64 mant, i64 exp, i64 sh, int fmt) {
+    i64 p, dp, nd;
+    u64 d = shortFloat(mant << sh, exp - sh - 52, &p);
+    u8 buf[20];
+    u8 *s = u64_digits_trimmed(buf, d, p, &dp, &nd);
+    i64 sprec;
+    if (fmt == 'f') sprec = imax(nd - dp, 0);
+    else if (fmt == 'e' || fmt == 'E') sprec = imax(nd - 1, 0);
+    else sprec = nd;
+    return fmtEFG_str(neg, s, dp, nd, sprec, fmt, true);
+}
+
+static __attribute__((noinline)) Str *formatFloatEG(bool neg, u64 mant, i64 exp, i64 sh, int fmt, i64 prec) {
+    i64 digits;
+    if (fmt == 'e' || fmt == 'E') {
+        digits = prec + 1;
+    } else {
+        if (prec == 0) prec = 1;
+        digits = prec;
+    }
+    if (digits > 18) return formatFloatSlow(neg, mant, exp, fmt, prec);
+    i64 p, dp = 0, nd = 0;
+    u64 d = fixedWidthFloat(mant << sh, exp - sh - 52, digits, &p);
+    u8 buf[20];
+    u8 *s = buf;
+    if (d != 0) s = u64_digits_trimmed(buf, d, p, &dp, &nd);
+    return fmtEFG_str(neg, s, dp, nd, prec, fmt, false);
+}
+
+Str *formatFloat(f64 f, i64 fmt_in, i64 prec) {
+    if (prec > ((i64)1 << 40)) failc("out of memory");
+    int fmt = (u8)fmt_in;
+    u64 bits = f2b(f);
+    bool neg = bits >> 63;
+    i64 exp = (i64)(bits >> 52) & 0x7ff;
+    u64 mant = bits & (((u64)1 << 52) - 1);
+    if (exp == 0x7ff) {
+        if (mant) return S("NaN");
+        return neg ? S("-Inf") : S("+Inf");
+    }
+    i64 sh;
+    if (exp != 0) {
+        mant |= (u64)1 << 52;
+        exp -= 1023;
+        sh = 11;
+    } else {
+        exp = -1022;
+        if (mant == 0) {
+            if (fmt == 'b' || fmt == 'x' || fmt == 'X') return formatFloatBX(neg, 0, exp, fmt, prec);
+            if (fmt != 'f' && fmt != 'e' && fmt != 'E' && fmt != 'g' && fmt != 'G') {
+                u8 b[2] = {'%', (u8)fmt};
+                return str_new(b, 2);
+            }
+            return fmtEFG_str(neg, NULL, 0, 0, prec < 0 ? 0 : prec, fmt, prec < 0);
+        }
+        sh = __builtin_clzll(mant);
+    }
+    if (fmt == 'f' && prec >= 0) {
+        i64 digits = exp >= 0 ? 1 + log10Pow2(1 + exp) + prec : 1 + prec - log10Pow2(-exp);
+        if (digits > 18) return formatFloatSlow(neg, mant, exp, 'f', prec);
+        u64 d = digits > 0 ? fixedPrecF(mant << sh, exp - sh - 52, prec) : 0;
+        u8 tmp[24];
+        u8 *end = tmp + 24;
+        u8 *q = write_u64_back(end, d);
+        i64 nd = end - q;
+        if (nd > prec) {
+            i64 intlen = nd - prec;
+            i64 len = neg + nd + (prec > 0);
+            u8 *out_p;
+            Str *res = str_buf(len, &out_p);
+            u8 *out = out_p;
+            if (neg) *out++ = '-';
+            copy_bytes(out, q, intlen);
+            out += intlen;
+            if (prec > 0) {
+                *out++ = '.';
+                copy_bytes(out, q + intlen, prec);
+            }
+            return res;
+        }
+        i64 len = neg + 2 + prec;
+        u8 *out_p;
+        Str *res = str_buf(len, &out_p);
+        u8 *out = out_p;
+        if (neg) *out++ = '-';
+        *out++ = '0';
+        *out++ = '.';
+        i64 lz = prec - nd;
+        if (lz > 0) {
+            fill_zero(out, lz);
+            out += lz;
+        }
+        copy_bytes(out, q, nd);
+        return res;
+    }
+    if (fmt == 'b' || fmt == 'x' || fmt == 'X') return formatFloatBX(neg, mant, exp, fmt, prec);
+    if (fmt != 'f' && fmt != 'e' && fmt != 'E' && fmt != 'g' && fmt != 'G') {
+        u8 b[2] = {'%', (u8)fmt};
+        return str_new(b, 2);
+    }
+    if (prec < 0) return formatFloatShortest(neg, mant, exp, sh, fmt);
+    return formatFloatEG(neg, mant, exp, sh, fmt, prec);
 }
 
 // --- atof.go ---
@@ -1003,25 +1207,26 @@ out:;
 }
 
 // mantissa * 10^exp exactly in floating point when that is possible.
-static bool atof64exact(u64 mantissa, i64 exp, bool neg, f64 *out) {
-    if (mantissa >> 52 != 0) return false;
+static inline bool atof64exact(u64 mantissa, i64 exp, bool neg, f64 *out) {
+    if (mantissa >> 53 != 0) return false;
     f64 f = (f64)mantissa;
     if (neg) f = -f;
     if (exp == 0) {
         *out = f;
         return true;
     }
-    if (exp > 0 && exp <= 15 + 22) {
-        if (exp > 22) {
-            f *= float64pow10[exp - 22];
-            exp = 22;
-        }
-        if (f > 1e15 || f < -1e15) return false;
+    if (exp < 0 && exp >= -22) {
+        *out = f / float64pow10[-exp];
+        return true;
+    }
+    if (exp > 0 && exp <= 22) {
         *out = f * float64pow10[exp];
         return true;
     }
-    if (exp < 0 && exp >= -22) {
-        *out = f / float64pow10[-exp];
+    if (mantissa >> 52 == 0 && exp > 22 && exp <= 15 + 22) {
+        f *= float64pow10[exp - 22];
+        if (f > 1e15 || f < -1e15) return false;
+        *out = f * float64pow10[22];
         return true;
     }
     return false;
@@ -1068,113 +1273,386 @@ static u64 atofHex(u64 mantissa, i64 exp, bool neg, bool trunc, int *range) {
     return bits;
 }
 
-// strconv.ParseFloat(s, 64) as bits: 0 ok, 1 out of range, 2 bad syntax (bits 0).
-static i64 atof64(const u8 *s, i64 n, u64 *bits) {
+// Full fallback for hex floats, underscores, >19-digit decimals, and special words.
+static __attribute__((noinline)) i64 atof64_slow(const u8 *s, i64 n, f64 *out) {
     i64 used;
-    *bits = 0;
-    if (special(s, n, bits, &used)) {
-        if (used == n) return 0;
-        *bits = 0;
+    u64 bits = 0;
+    if (special(s, n, &bits, &used)) {
+        if (used == n) {
+            *out = b2f(bits);
+            return 0;
+        }
+        *out = 0.0;
         return 2;
     }
     ReadF r;
     readFloat(s, n, &r);
-    if (!r.ok || r.n != n) return 2;
+    if (!r.ok || r.n != n) {
+        *out = 0.0;
+        return 2;
+    }
     int range = 0;
     if (r.hex) {
-        *bits = atofHex(r.mant, r.exp, r.neg, r.trunc, &range);
+        *out = b2f(atofHex(r.mant, r.exp, r.neg, r.trunc, &range));
         return range;
     }
     u64 sign = (u64)r.neg << 63, d = r.mant;
     i64 p = r.exp;
     if (d == 0) {
-        *bits = sign;
+        *out = b2f(sign);
         return 0;
     }
     if (p > 310) {
-        *bits = sign | (u64)0x7ff << 52;
+        *out = b2f(sign | (u64)0x7ff << 52);
         return 1;
     }
     if (p < -345) {
-        *bits = sign;
+        *out = b2f(sign);
         return 0;
     }
     if (!r.trunc) {
-        f64 f;
-        if (atof64exact(d, p, r.neg, &f)) {
-            *bits = f2b(f);
-            return 0;
-        }
+        if (atof64exact(d, p, r.neg, out)) return 0;
     }
     u64 f = parseFloat64(d, p, sign, &range);
     if (!r.trunc) {
-        *bits = f;
+        *out = b2f(f);
         return range;
     }
     // Digits were dropped from d, but if d+1 gives the same float they do not matter.
     int range1 = 0;
     u64 f1 = parseFloat64(d + 1, p, sign, &range1);
     if (b2f(f) == b2f(f1)) {
-        *bits = f;
+        *out = b2f(f);
         return range;
     }
     Decimal dec;
     dec.nd = dec.dp = 0;
-    if (!dset(&dec, s, n)) return 2;
+    if (!dset(&dec, s, n)) {
+        *out = 0.0;
+        return 2;
+    }
     int ovf = 0;
-    *bits = dfloatBits(&dec, &ovf);
+    *out = b2f(dfloatBits(&dec, &ovf));
     return ovf;
 }
 
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+static inline bool is_8digits(u64 v) {
+    u64 a = v + 0x4646464646464646ULL;
+    u64 b = v - 0x3030303030303030ULL;
+    return ((a | b) & 0x8080808080808080ULL) == 0;
+}
+
+static inline u64 parse_8digits(u64 v) {
+    v -= 0x3030303030303030ULL;
+    v = (v * 10 + (v >> 8)) & 0x00ff00ff00ff00ffULL;
+    v = (v * 100 + (v >> 16)) & 0x0000ffff0000ffffULL;
+    return (v * 10000 + (v >> 32)) & 0x00000000ffffffffULL;
+}
+#endif
+
+// strconv.ParseFloat(s, 64): 0 ok, 1 out of range, 2 bad syntax (*out = 0).
 i64 rt_parse_float(const u8 *s, i64 n, f64 *out) {
-    u64 bits;
-    i64 r = atof64(s, n, &bits);
-    *out = b2f(bits);
-    return r;
+    if (n <= 0) {
+        *out = 0.0;
+        return 2;
+    }
+    i64 i = 0;
+    bool neg = false;
+    if (s[0] == '-') {
+        neg = true;
+        i = 1;
+    } else if (s[0] == '+') {
+        i = 1;
+    }
+    if (i >= n) {
+        *out = 0.0;
+        return 2;
+    }
+    u8 c = s[i];
+    if ((u8)(c - '0') > 9 && c != '.') return atof64_slow(s, n, out);
+    if (c == '0' && i + 2 < n && lower(s[i + 1]) == 'x') return atof64_slow(s, n, out);
+
+    bool sawdigits = false;
+    u64 d = 0;
+    i64 nd = 0;
+    // Leading zeros before decimal point.
+    while (i < n && s[i] == '0') {
+        sawdigits = true;
+        i++;
+    }
+    // Significant integer digits.
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    while (i + 8 <= n && nd <= 11) {
+        u64 chunk;
+        __builtin_memcpy(&chunk, s + i, 8);
+        if (!is_8digits(chunk)) break;
+        d = d * 100000000ULL + parse_8digits(chunk);
+        sawdigits = true;
+        nd += 8;
+        i += 8;
+    }
+#endif
+    while (i < n) {
+        u8 dig = (u8)(s[i] - '0');
+        if (dig > 9) break;
+        if (nd == 19) return atof64_slow(s, n, out);
+        sawdigits = true;
+        d = d * 10 + dig;
+        nd++;
+        i++;
+    }
+    i64 dp = nd;
+    // Fractional part.
+    if (i < n && s[i] == '.') {
+        i++;
+        if (nd == 0) {
+            while (i < n && s[i] == '0') {
+                sawdigits = true;
+                dp--;
+                i++;
+            }
+        }
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+        while (i + 8 <= n && nd <= 11) {
+            u64 chunk;
+            __builtin_memcpy(&chunk, s + i, 8);
+            if (!is_8digits(chunk)) break;
+            d = d * 100000000ULL + parse_8digits(chunk);
+            sawdigits = true;
+            nd += 8;
+            i += 8;
+        }
+#endif
+        while (i < n) {
+            u8 dig = (u8)(s[i] - '0');
+            if (dig > 9) break;
+            if (nd == 19) return atof64_slow(s, n, out);
+            sawdigits = true;
+            d = d * 10 + dig;
+            nd++;
+            i++;
+        }
+    }
+    if (!sawdigits) {
+        if (i < n && s[i] == '_') return atof64_slow(s, n, out);
+        *out = 0.0;
+        return 2;
+    }
+    // Optional decimal exponent.
+    if (i < n && (s[i] == 'e' || s[i] == 'E')) {
+        i++;
+        if (i >= n) {
+            *out = 0.0;
+            return 2;
+        }
+        i64 esign = 1;
+        if (s[i] == '+') {
+            i++;
+        } else if (s[i] == '-') {
+            i++;
+            esign = -1;
+        }
+        if (i >= n || (u8)(s[i] - '0') > 9) {
+            if (i < n && s[i] == '_') return atof64_slow(s, n, out);
+            *out = 0.0;
+            return 2;
+        }
+        i64 e = 0;
+        while (i < n) {
+            u8 dig = (u8)(s[i] - '0');
+            if (dig > 9) break;
+            if (e < 10000) e = e * 10 + dig;
+            i++;
+        }
+        dp += e * esign;
+    }
+    if (i != n) {
+        if (s[i] == '_') return atof64_slow(s, n, out);
+        *out = 0.0;
+        return 2;
+    }
+    u64 sign = (u64)neg << 63;
+    if (d == 0) {
+        *out = b2f(sign);
+        return 0;
+    }
+    i64 p = dp - nd;
+    if (atof64exact(d, p, neg, out)) return 0;
+    if (p > 310) {
+        *out = b2f(sign | ((u64)0x7ff << 52));
+        return 1;
+    }
+    if (p < -345) {
+        *out = b2f(sign);
+        return 0;
+    }
+    int range = 0;
+    *out = b2f(parseFloat64(d, p, sign, &range));
+    return range;
 }
 
 // --- rt.go ---
 
 Str *showFloat(f64 f) {
     u64 b = f2b(f);
-    if ((b & 0x7ff0000000000000ULL) == 0x7ff0000000000000ULL) {
+    bool neg = b >> 63;
+    u64 au = b & 0x7fffffffffffffffULL;
+    if (au >= 0x7ff0000000000000ULL) {
         if (b << 12) return S("nan");
-        return b >> 63 ? S("-inf") : S("inf");
+        return neg ? S("-inf") : S("inf");
     }
-    f64 a = b2f(b & ~((u64)1 << 63));
-    u8 buf[64];
-    Out o = {buf, 0, 60};
-    Ftoa ft;
-    bool e = a != 0 && (a < 1e-4 || a >= 1e16);
-    ftoaprep(&ft, f, e ? 'e' : 'f', -1);
-    ftoaemit(&ft, &o);
-    if (!e) {
-        bool dot = false;
-        for (i64 i = 0; i < o.n; i++) dot |= buf[i] == '.';
-        if (!dot) {
-            buf[o.n++] = '.';
-            buf[o.n++] = '0';
+    if (au == 0) return neg ? S("-0.0") : S("0.0");
+
+    i64 exp = (i64)(au >> 52);
+    u64 mant = au & (((u64)1 << 52) - 1);
+
+    // Exact integer fast path for 1 <= |f| < 2^53: shortest fixed form is always [-]digits.0.
+    if (exp >= 1023 && exp <= 1075) {
+        int frac = 1075 - exp;
+        if (frac == 0 || (mant & (((u64)1 << frac) - 1)) == 0) {
+            u64 iv = (mant | ((u64)1 << 52)) >> frac;
+            u8 tmp[24];
+            u8 *end = tmp + 24;
+            u8 *q = write_u64_back(end, iv);
+            i64 nd = end - q;
+            u8 *out_p;
+            Str *res = str_buf(neg + nd + 2, &out_p);
+            u8 *out = out_p;
+            if (neg) *out++ = '-';
+            copy_bytes(out, q, nd);
+            out[nd] = '.';
+            out[nd + 1] = '0';
+            return res;
         }
     }
-    return str_new(buf, o.n);
+
+    i64 sh;
+    if (exp != 0) {
+        mant |= (u64)1 << 52;
+        exp -= 1023;
+        sh = 11;
+    } else {
+        exp = -1022;
+        sh = __builtin_clzll(mant);
+    }
+
+    i64 p, dp, nd;
+    u64 d = shortFloat(mant << sh, exp - sh - 52, &p);
+    u8 buf[20];
+    u8 *s = u64_digits_trimmed(buf, d, p, &dp, &nd);
+
+    // Positive IEEE-754 bits preserve order: 1e-4 = 0x3f1a36e2eb1c432d, 1e16 = 0x4341c37937e08000.
+    if (au < 0x3f1a36e2eb1c432dULL || au >= 0x4341c37937e08000ULL) {
+        i64 exp10 = dp - 1;
+        bool eneg = exp10 < 0;
+        if (eneg) exp10 = -exp10;
+        i64 elen = exp10 >= 100 ? 3 : 2;
+        i64 len = neg + 1 + (nd > 1 ? nd : 0) + 2 + elen;
+        u8 *out_p;
+        Str *res = str_buf(len, &out_p);
+        u8 *out = out_p;
+        if (neg) *out++ = '-';
+        *out++ = s[0];
+        if (nd > 1) {
+            *out++ = '.';
+            copy_bytes(out, s + 1, nd - 1);
+            out += nd - 1;
+        }
+        *out++ = 'e';
+        *out++ = eneg ? '-' : '+';
+        if (exp10 >= 100) {
+            i64 h = exp10 / 100;
+            *out++ = (u8)('0' + h);
+            exp10 -= h * 100;
+        }
+        out[0] = (u8)dec200[exp10 * 2];
+        out[1] = (u8)dec200[exp10 * 2 + 1];
+        return res;
+    }
+
+    if (dp <= 0) {
+        i64 lz = -dp;
+        u8 *out_p;
+        Str *res = str_buf(neg + 2 + lz + nd, &out_p);
+        u8 *out = out_p;
+        if (neg) *out++ = '-';
+        *out++ = '0';
+        *out++ = '.';
+        if (lz > 0) {
+            fill_zero(out, lz);
+            out += lz;
+        }
+        copy_bytes(out, s, nd);
+        return res;
+    }
+    if (dp < nd) {
+        u8 *out_p;
+        Str *res = str_buf(neg + nd + 1, &out_p);
+        u8 *out = out_p;
+        if (neg) *out++ = '-';
+        copy_bytes(out, s, dp);
+        out[dp] = '.';
+        copy_bytes(out + dp + 1, s + dp, nd - dp);
+        return res;
+    }
+    // dp >= nd: integer value with trailing zeros, append ".0"
+    u8 *out_p;
+    Str *res = str_buf(neg + dp + 2, &out_p);
+    u8 *out = out_p;
+    if (neg) *out++ = '-';
+    copy_bytes(out, s, nd);
+    if (dp > nd) fill_zero(out + nd, dp - nd);
+    out[dp] = '.';
+    out[dp + 1] = '0';
+    return res;
+}
+
+static __attribute__((noinline)) f64 roundToSlow(bool neg, u64 mant, i64 exp, i64 n) {
+    Decimal d;
+    d.nd = d.dp = 0;
+    d.neg = d.trunc = false;
+    dassign(&d, mant);
+    dshift(&d, exp - 52);
+    dround(&d, d.dp + n);
+    // Exact ParseFloat(FormatFloat(f, 'f', n)): formatted text has no truncated digits beyond d.nd.
+    d.trunc = false;
+    d.neg = neg;
+    int ovf = 0;
+    return b2f(dfloatBits(&d, &ovf));
 }
 
 f64 roundTo(f64 f, i64 n) {
     u64 b = f2b(f);
-    if ((b & 0x7ff0000000000000ULL) == 0x7ff0000000000000ULL || n > 300) return f;
+    u64 au = b & 0x7fffffffffffffffULL;
+    if (au >= 0x7ff0000000000000ULL || n > 300) return f;
     if (n < 0) {
         f64 p = math_Pow(10, (f64)(i64)(0 - (u64)n)); // float64(-n), wrapping like Go
         return math_RoundToEven(f / p) * p;
     }
-    // ParseFloat(FormatFloat(f, 'f', n)): at most 1 + 309 + 1 + 300 bytes
-    Ftoa ft;
-    ftoaprep(&ft, f, 'f', n);
-    u8 buf[640];
-    Out o = {buf, 0, sizeof buf};
-    ftoaemit(&ft, &o);
-    f64 r;
-    rt_parse_float(buf, o.n, &r);
-    return r;
+    if (au == 0) return f;
+    bool neg = b >> 63;
+    i64 exp = (i64)(au >> 52);
+    u64 mant = au & (((u64)1 << 52) - 1);
+    i64 sh;
+    if (exp != 0) {
+        mant |= (u64)1 << 52;
+        exp -= 1023;
+        sh = 11;
+    } else {
+        exp = -1022;
+        sh = __builtin_clzll(mant);
+    }
+    i64 digits = exp >= 0 ? 1 + log10Pow2(1 + exp) + n : 1 + n - log10Pow2(-exp);
+    if (digits > 18) return roundToSlow(neg, mant, exp, n);
+    u64 sign = b & ((u64)1 << 63);
+    if (digits <= 0) return b2f(sign);
+    u64 d = fixedPrecF(mant << sh, exp - sh - 52, n);
+    if (d == 0) return b2f(sign);
+    f64 out;
+    if (atof64exact(d, -n, neg, &out)) return out;
+    int range = 0;
+    return b2f(parseFloat64(d, -n, sign, &range));
 }
 
 // pow10tab[i] is 10^(i-348) as a 128-bit mantissa {hi, lo} (Go internal/strconv/pow10tab.go).

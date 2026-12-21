@@ -2771,6 +2771,12 @@ static bool serve_one(Conn *c) {
 // --- the loop ---
 
 static void conn_new(i64 fd) {
+    i64 one = 1;
+    // SO_NOSIGPIPE: fails if the client has gone away already, and then the first write would end the program
+    if (!L && sc(0, 105, fd, 0xffff, 0x1022, (i64)&one, 4, 0) < 0) {
+        sclose(fd);
+        return;
+    }
     if (nconns == capconns) {
         i64 cap = capconns ? capconns * 2 : 64;
         Conn **nc = rt_alloc(8 * cap, SCAN);
@@ -2784,9 +2790,7 @@ static void conn_new(i64 fd) {
     c->t0 = now_s(), c->deadline = c->t0 + 10;
     conns[nconns++] = c;
     nonblock(fd);
-    i64 one = 1;
     sc(208, 105, fd, 6, 1, (i64)&one, 4, 0); // TCP_NODELAY, as Go sets it
-    if (!L) sc(0, 105, fd, 0xffff, 0x1022, (i64)&one, 4, 0); // SO_NOSIGPIPE
     poll_conn(c, true, false, true);
 }
 

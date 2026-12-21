@@ -155,6 +155,9 @@ fn ident(c: Checker, p: Pos, name: str, want: Type?) -> Type {
         if s2 != "" { help = f"did you mean `{s2}`?" }
     }
     c.err(p, help, f"`{name}` is not declared")
+    if name in small_words and help == foreign[name] {
+        c.d.fix(p, in_line(p, len(name), small_words[name]))
+    }
     return ty_err
 }
 

@@ -207,6 +207,7 @@ struct Checker {
     try_syms: {str: Sym} = {}  # the variable of a `catch`, by the place of the try
     uses_tables: bool = false
     callbacks: bool = false  # Go may call functions of the program
+    cut: [(Expr, str)] = []  # floats that stand where an int is needed, and what they are there (for whole_fix)
 
     # place names a position in a message: file and line.
     fn place(self, p: Pos) -> str {
@@ -1092,7 +1093,11 @@ struct Checker {
         let help = match t.k {
             KList | KMap | KSet | KStr => "write `len(x) > 0`"
             KInt | KFloat | KBig => "write `x != 0`"
-            KOpt => "write `x != none`"
+            KOpt => if t.elem().k == KBool {
+                "write `x ?? false` for its value, or `x != none` for whether it has one"
+            } else {
+                "write `x != none`"
+            }
             _ => ""
         }
         self.err(e.pos(), help, f"a condition must be bool, not {t.str()}")
@@ -1294,6 +1299,7 @@ struct Checker {
             self.err(e.pos(), "", f"{what} is missing: this expression has no value")
             return ""
         }
+        if from.k == KFloat and to.k == KInt { self.cut.append((e, what)) }
         self.same(e.pos(), from, to, what)
         return ""
     }

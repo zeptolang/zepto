@@ -9,6 +9,7 @@ struct Report {
     also_pos: Pos = Pos(0, 0)
     no_pos: bool = false  # about the program as a whole
     cause: bool = false  # other errors are probably its consequences: it is shown first
+    fix: Fix? = none  # the exact edit, where there is one (see fix.zepto); only in the JSON
 }
 
 # Source is one file of a program. name is what messages call it: its path inside the folder that was given.
@@ -44,13 +45,23 @@ struct Diags {
         }
     }
 
+    # fix gives the error at a place its exact edit. No two fixes overlap, so all of them can be applied at once.
+    fn fix(self, p: Pos, f: Fix) {
+        let q = diag_pos(p)
+        if any([x.fix != none and overlap(x.fix!, f) for x in self.list]) { return }
+        for x in self.list {
+            if x.pos.file == q.file and x.pos.line == q.line and x.pos.col == q.col { x.fix = f }
+        }
+    }
+
     # sorted lists the errors as they are shown: the causes first, then by place.
     fn in_order(self) -> [Report] {
         return sorted(self.list, key=r => (not r.cause, r.pos.file, r.pos.line, r.pos.col))
     }
 
     # json writes all errors as one JSON list, in the same order, as `zepto check --json` does. An error
-    # about the program as a whole has no file and line 0.
+    # about the program as a whole has no file and line 0. An error with a certain repair has a fix: text goes
+    # in place of what stands from line:col up to end_line:end_col in the file of the error.
     fn json(self, files: [Source]) -> str {
         let out: [str] = []
         for e in self.in_order() {
@@ -61,7 +72,12 @@ struct Diags {
             if e.also != "" {
                 msg += f" ({e.also} {files[e.also_pos.file].name}:{e.also_pos.line}:{e.also_pos.col})"
             }
-            out.append(f"{{\"file\":{json_text(file)},\"line\":{line},\"col\":{col},\"severity\":\"error\",\"message\":{json_text(msg)},\"help\":{json_text(e.help)}}}")
+            let fix = ""
+            if e.fix != none {
+                let f = e.fix!
+                fix = f",\"fix\":{{\"line\":{f.pos.line},\"col\":{f.pos.col},\"end_line\":{f.end.line},\"end_col\":{f.end.col},\"text\":{json_text(f.text)}}}"
+            }
+            out.append(f"{{\"file\":{json_text(file)},\"line\":{line},\"col\":{col},\"severity\":\"error\",\"message\":{json_text(msg)},\"help\":{json_text(e.help)}{fix}}}")
         }
         return "[" + ",".join(out) + "]"
     }
@@ -277,7 +293,7 @@ fn check_sources(files: [Source], dir: bool, hint: fn(str) -> str) -> (Checker?,
             add_program(prog, one)
             src.append(f.text + "\n")
             for s in errs {
-                d.list.append(Report(s.pos, s.msg, s.help))
+                d.list.append(Report(s.pos, s.msg, s.help, fix=s.fix))
             }
         }
         if len(d.list) > 0 { return (none, d) }
@@ -355,6 +371,7 @@ fn checked(prog: Program, files: [Source], dir: bool, src: str, hint: fn(str) ->
     } elif len(m.decl.params) > 0 or prune(m.decl.t!.ret!).k != KVoid {
         c.d.add(m.decl.pos, "use `exit(code)` to set the exit status", "`main` takes no parameters and returns nothing")
     }
+    if len(c.d.list) > 0 { add_fixes(c) }
     return c
 }
 

@@ -29,6 +29,24 @@ fn errors(src: str) -> [str] {
     return [f"{r.pos.line}:{r.pos.col} {r.msg}" for r in sorted(d.list, key=r => (r.pos.line, r.pos.col))]
 }
 
+# fixed applies the exact fixes of all errors, round after round until there is none, and returns the program.
+fn fixed(src: str) -> str {
+    let text = src
+    while true {
+        let _, d = check_sources([Source("t.zepto", text)], false, (name: str) => "")
+        let fixes = sorted([r.fix! for r in d.list if r.fix != none], key=f => (-f.pos.line, -f.pos.col))
+        if len(fixes) == 0 { return text }
+        for f in fixes {
+            text = text[:offset(text, f.pos)] + f.text + text[offset(text, f.end):]
+        }
+    }
+    return text
+}
+
+fn offset(text: str, p: Pos) -> int {
+    return sum([len(l) + 1 for l in text.split("\n")[:p.line - 1]]) + p.col - 1
+}
+
 test "the lexer tells keywords, names, numbers and operators apart" {
     assert kinds("let x = 1_000 + 2.5e3 ** y.0") == "keyword:let ident:x op:= int:1000 op:+ float:2.5e3 op:** ident:y op:. int:0"
     assert kinds("a //= b; c") == "ident:a op://= ident:b nl:; ident:c"
@@ -173,4 +191,61 @@ test "fma typechecks three floats, int promotion, function values, shadowing and
     assert errors("fn main() {\n    let fma = 42\n    print(fma + 1)\n}") == []
     assert errors("fn fma(x: int) -> int {\n    return x + 1\n}\nfn main() {\n    print(fma(5))\n}") == []
     assert errors("let fma = 10\nfn main() {\n    print(fma(1, 2, 3))\n}") == ["3:11 int is not a function"]
+}
+
+test "a fix writes and, or and not" {
+    let f = (cond: str) => fixed("fn f(a: bool, b: bool, xs: [bool]) {\n    if " + cond + " { print(1) }\n}\nfn main() {}")
+    let to = (cond: str) => "fn f(a: bool, b: bool, xs: [bool]) {\n    if " + cond + " { print(1) }\n}\nfn main() {}"
+    assert f("a && b || !a") == to("a and b or not a")
+    assert f("a&&!b||xs[0]") == to("a and not b or xs[0]"), "with spaces where words need them"
+    assert f("!!a && !(a || b) && !xs[0]") == to("not not a and not (a or b) and not xs[0]")
+    assert f("(!xs.contains(a||b)) == b") == to("(not xs.contains(a or b)) == b")
+    assert f("a ||\n        b") == to("a or\n        b")
+    assert fixed("fn main() {\n    let a = true\n    print(f\"{!a} {a||a}\")\n}") == "fn main() {\n    let a = true\n    print(f\"{not a} {a or a}\")\n}"
+    # `!` binds tighter than `not`: no fix where that makes a difference, and none without two values
+    for cond in ["!a == b", "a == !b", "!a in xs", "a in !xs", "!a != b", "!1", "|| a", "a ||= b", "a ||| b", "a &&& b", "f(|| a)"] {
+        assert f(cond) == to(cond), cond
+    }
+}
+
+test "a fix writes pop for del" {
+    let f = (body: str) => fixed("fn f(m: {str: [int]}, t: {(int, int): int}) {\n    " + body + "\n}\nfn main() {}")
+    let to = (body: str) => "fn f(m: {str: [int]}, t: {(int, int): int}) {\n    " + body + "\n}\nfn main() {}"
+    assert f("del m[\"a\"]") == to("m.pop(\"a\")")
+    assert f("if len(m) > 1 { del m[\"a\"][len(m[\"b\"])] }  # gone") == to("if len(m) > 1 { m[\"a\"].pop(len(m[\"b\"])) }  # gone")
+    assert f("del t[(1, 2)]") == to("del t[(1, 2)]"), "pop would take two arguments"
+    for body in ["del t[1, 2]", "del m[\"a\"][1:2]", "del m", "del m[\"a\"], m[\"b\"]", "del m[\"a\"] + 1"] {
+        assert f(body) == to(body), body
+    }
+}
+
+test "a fix writes // where a quotient of ints is only an index" {
+    let f = (body: str) => fixed("fn f(xs: [int], n: int) {\n    " + body + "\n}\nfn main() {}")
+    let to = (body: str) => "fn f(xs: [int], n: int) {\n    " + body + "\n}\nfn main() {}"
+    assert f("print(xs[(n + 1) / 2])") == to("print(xs[(n + 1) // 2])")
+    assert f("let i = n / 2\n    print(xs[i], xs[n % 2], xs[i])") == to("let i = n // 2\n    print(xs[i], xs[n % 2], xs[i])")
+    # no fix: rounded below zero, used as a float too, declared as one, changed, not two ints
+    for body in ["print(xs[(n - 1) / 2])", "print(xs[-n / 2])", "let i = n / 2\n    print(xs[i], i)", "let i = n / 2\n    print(f\"{xs[i]} {i}\")", "let i: float = n / 2\n    print(xs[i])", "let i = n / 2\n    i += 1\n    print(xs[i])", "print(xs[n / 2.0])", "let i, j = n / 2, 1\n    print(xs[i], j)"] {
+        assert f(body) == to(body), body
+    }
+}
+
+test "a fix removes a declaration that the program has again" {
+    assert fixed("fn f(n: int) -> int\n\nfn main() {\n    print(f(1))\n}\nfn f(n: int) -> int {\n    return n\n}") == "\nfn main() {\n    print(f(1))\n}\nfn f(n: int) -> int {\n    return n\n}"
+    assert fixed("fn f() {}\nfn main() {}\nfn f()") == "fn f() {}\nfn main() {}\n"
+    assert fixed("struct A { x: int }\nfn main() {}\nstruct A { x: int }\n") == "struct A { x: int }\nfn main() {}\n"
+    for src in ["fn f(n: int) -> int\nfn main() {}", "fn f(n: int)\nfn f(n: str) {}\nfn main() {}", "struct A { x: int }\nstruct A { x: int, y: int }\nfn main() {}", "struct A { x: int }\nstruct A { x:  int }\nfn main() {}", "fn f() {}\nfn f() {}\nfn main() {}"] {
+        assert fixed(src) == src, src
+    }
+}
+
+test "a fix writes true, false and none" {
+    assert fixed("fn main() {\n    let a: int? = None\n    print(a == null, True, False)\n}") == "fn main() {\n    let a: int? = none\n    print(a == none, true, false)\n}"
+    assert fixed("let True = 1\nfn main() {\n    print(True)\n}") == "let True = 1\nfn main() {\n    print(True)\n}"
+}
+
+test "check --json gives a fix only where there is one" {
+    let src = "fn main() {\n    let a = !true\n}\nfn b() {\n    x = 1 +\n}\n"
+    let _, d = check_sources([Source("t.zepto", src)], false, (name: str) => "")
+    assert d.json([Source("t.zepto", src)]) == "[{\"file\":\"t.zepto\",\"line\":2,\"col\":13,\"severity\":\"error\",\"message\":\"unexpected `!`\",\"help\":\"write `not x`\",\"fix\":{\"line\":2,\"col\":13,\"end_line\":2,\"end_col\":14,\"text\":\"not \"}},{\"file\":\"t.zepto\",\"line\":6,\"col\":1,\"severity\":\"error\",\"message\":\"expected an expression, found `}`\",\"help\":\"line 5 ends with `+`, so it goes on here: finish it there, or remove the `+`\"}]"
 }

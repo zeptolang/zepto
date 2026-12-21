@@ -68,15 +68,26 @@ def C.upTo (s : C R D L O) (k : Nat) : List (Exec R L O) := flat (s.segs.take (k
 def C.front (s : C R D L O) (k : Nat) (g : Seg R D L O) (pre : List (Exec R L O)) : List (Exec R L O) := flat (s.segs.take k) ++ g.made.toList ++ pre
 def C.behind (s : C R D L O) (k : Nat) (post : List (Exec R L O)) : List (Exec R L O) := post ++ flat (s.segs.drop (k + 1))
 
+/-- What an answer has seen was not lost. -/
+def Wait.alive (s : C R D L O) (w : Wait O) : Prop := w.free = true ∨ w.gen = s.gen ∨ w.k ≤ s.ends.getD w.gen 0
+
+/-- The number of the section that is to begin or runs. -/
+def Phase.sec? : Phase R L → Option Nat
+  | .ready _ _ sec _ _ | .snap _ _ sec _ _ => some sec
+  | _ => none
+
 variable (p : Prog R D L O)
 
 inductive Move (s : C R D L O) : C R D L O → Prop
   | tick {n} (h : s.now ≤ n) : Move s { s with now := n }
-  | start {c x r rest} (hx : s.conns[c]? = some x) (hp : x.phase = .idle) (ht : x.todo = r :: rest) (hq : x.queue = []) (must) :
+  /-- a request; answers of the same connection may still wait -/
+  | start {c x r rest} (hx : s.conns[c]? = some x) (hp : x.phase = .idle) (ht : x.todo = r :: rest) (must) :
       Move s (s.setConn c { x with todo := rest, req := x.req + 1, phase := .ready r (p.start r) 0 must none })
-  /-- a section begins; it may stand anywhere behind what is stored now -/
-  | begin {c x r l sec must clk} (hx : s.conns[c]? = some x) (hp : x.phase = .ready r l sec must clk) (hq : x.queue = []) :
-      Move s (s.setConn c { x with phase := .snap r l sec s.cur (s.delivered.map (·.1)) })
+  /-- a section begins. It will stand behind the tables after `k` changes at least: all that is stored, and all that waiting answers
+  of its connection have seen; a section after a pause begins when the output before the pause has left -/
+  | begin {c x r l sec must clk k} (hx : s.conns[c]? = some x) (hp : x.phase = .ready r l sec must clk) (hk : s.cur ≤ k ∧ k ≤ s.last)
+      (hq : 0 < sec → x.queue = []) (hw : ∀ w ∈ x.queue, w.alive s ∧ w.k ≤ k) :
+      Move s (s.setConn c { x with phase := .snap r l sec k (s.delivered.map (·.1) ++ x.queue.map (·.id)) })
   /-- a run is thrown away; that is possible as long as nothing of the route has left -/
   | again {c x r l k b} (hx : s.conns[c]? = some x) (hp : x.phase = .snap r l 0 k b) (must) :
       Move s (s.setConn c { x with phase := .ready r (p.start r) 0 must none })
@@ -104,13 +115,14 @@ inductive Move (s : C R D L O) : C R D L O → Prop
       Move s { s.setConn c { x with queue := rest, phase := if w.more then .idle else x.phase } with refused := s.refused ++ [w.id] }
   /-- 500 or 503: a run is given up that has changed nothing yet. The answer says nothing but that: an answer with a content (400, 404,
   409, ...) is the output of a section and waits like all others -/
-  | refuse {c x r l sec k b} (hx : s.conns[c]? = some x) (hp : x.phase = .snap r l sec k b) :
+  | refuse {c x sec} (hx : s.conns[c]? = some x) (hp : x.phase.sec? = some sec) (hq : ∀ w ∈ x.queue, w.more = false) :
       Move s { s.setConn c { x with phase := .idle } with refused := s.refused ++ [(c, x.req, sec)] }
   /-- the connection is gone -/
   | hangup {c x} (hx : s.conns[c]? = some x) : Move s (s.setConn c { x with phase := .idle, queue := [] })
   | stored {m} (h : s.cur ≤ m ∧ m ≤ s.last) : Move s { s with cur := m }
-  /-- what is not stored is lost, the service goes on -/
-  | back : Move s { s with segs := s.segs.take (s.cur + 1), gen := s.gen + 1, ends := s.ends ++ [s.cur] }
+  /-- what is not stored is lost, the service goes on; runs that have seen some of it were thrown away before -/
+  | back (h : ∀ (c : Nat) (x : Conn R L O) r l sec k b, s.conns[c]? = some x → x.phase = .snap r l sec k b → k ≤ s.cur) :
+      Move s { s with segs := s.segs.take (s.cur + 1), gen := s.gen + 1, ends := s.ends ++ [s.cur] }
   /-- a new start from the file: it holds what was stored, and perhaps more -/
   | restart {m} (h : s.cur ≤ m ∧ m ≤ s.last) :
       Move s { s with segs := s.segs.take (m + 1), cur := m, gen := 0, ends := [], conns := s.conns.map fun x => { x with phase := .idle, queue := [] } }

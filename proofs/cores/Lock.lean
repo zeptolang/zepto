@@ -724,6 +724,7 @@ theorem LMove.sim (hreads : ∀ r l d t, p.reads r = true → (p.sect r l d t).n
   have nb := n.batch
   have one : ∀ {a : C R D L O}, Move p s.abs a → a = s'.abs → Moves p s.abs s'.abs := fun m h => h ▸ .step .refl m
   have at_ : ∀ {c : Nat} {x : Conn R L O}, s.conns[c]? = some x → s.abs.conns[c]? = some x.abs := fun h => by simp [St.abs, h]
+  have hcur : s.abs.cur ≤ s.cur ∧ s.cur ≤ s.abs.last := ⟨Nat.le_refl _, by rw [abs_last]; grind⟩
   have hcut : ∀ {m}, s.cur ≤ m ∧ m ≤ s.last → ∀ x, s' = s.restart (s.segs.take (m + 1)) x → Moves p s.abs s'.abs := by
     intro m hm x hs
     refine one (.restart (m := m) (by rw [abs_last]; exact hm)) ?_
@@ -738,20 +739,22 @@ theorem LMove.sim (hreads : ∀ r l d t, p.reads r = true → (p.sect r l d t).n
     refine one (.again (c := c) (x := x.abs) (r := r) (l := l) (k := k) (b := before) (at_ hx) (by simp only [Conn.abs, hp]) true) ?_
     rw [abs_setConn]; rfl
   case refuse c x r l sec k₀ t0 clk before hx hp =>
-    refine one (.refuse (c := c) (x := x.abs) (r := r) (l := l) (sec := sec) (k := k₀) (b := before) (at_ hx) (by simp only [Conn.abs, hp])) ?_
+    have hq := (lk.held c x r l sec k₀ t0 clk before hx hp).2.2.2
+    refine one (.refuse (c := c) (x := x.abs) (sec := sec) (at_ hx) (by simp only [Conn.abs, hp, Phase.sec?]) (by simp [Conn.abs, hq])) ?_
     simp only [St.abs, C.setConn, St.setConn, List.map_set]; rfl
   case close c x hx hp =>
     refine one (.hangup (c := c) (x := x.abs) (at_ hx)) ?_
     rw [abs_setConn]; rfl
   case start c x r rest hx hp ht hq =>
-    refine one (.start (c := c) (x := x.abs) (r := r) (rest := rest) (at_ hx) (by simp [Conn.abs, hp]) ht hq false) ?_
+    refine one (.start (c := c) (x := x.abs) (r := r) (rest := rest) (at_ hx) (by simp [Conn.abs, hp]) ht false) ?_
     rw [abs_setConn]; rfl
   case snap c x r l sec clk hx hp hq =>
-    refine one (.begin (c := c) (x := x.abs) (r := r) (l := l) (sec := sec) (must := false) (clk := clk) (at_ hx) (by simp only [Conn.abs, hp]) hq) ?_
-    rw [abs_setConn]; rfl
+    refine one (.begin (c := c) (x := x.abs) (r := r) (l := l) (sec := sec) (must := false) (clk := clk) (k := s.cur) (at_ hx) (by simp only [Conn.abs, hp]) hcur (fun _ => hq) (by simp [Conn.abs, hq])) ?_
+    rw [abs_setConn]; simp [Conn.abs, hq, St.abs]
   case lock c x r l sec must clk hx hp hq hl =>
-    refine one (.begin (c := c) (x := x.abs) (r := r) (l := l) (sec := sec) (must := must) (clk := clk) (at_ hx) (by simp only [Conn.abs, hp]) hq) ?_
-    exact (abs_setConn s c { x with phase := .locked r l sec s.cur s.now clk (s.delivered.map (·.1)) }).symm
+    refine one (.begin (c := c) (x := x.abs) (r := r) (l := l) (sec := sec) (must := must) (clk := clk) (k := s.cur) (at_ hx) (by simp only [Conn.abs, hp]) hcur (fun _ => hq) (by simp [Conn.abs, hq])) ?_
+    refine Eq.trans ?_ (abs_setConn s c { x with phase := .locked r l sec s.cur s.now clk (s.delivered.map (·.1)) }).symm
+    simp [Conn.abs, hq, St.abs]
   case again c x r l sec k before g hx hp hg ha =>
     have hs : sec = 0 := by
       rcases Nat.eq_zero_or_pos sec with h | h
@@ -766,7 +769,8 @@ theorem LMove.sim (hreads : ∀ r l d t, p.reads r = true → (p.sect r l d t).n
   case saw c x r l sec k before g o nx hx hp hg ha =>
     obtain ⟨t1, t2, t3, _⟩ := cl.read lk hg
     have hp' : x.abs.phase = .snap r l sec k before := by simp only [Conn.abs, hp]
-    obtain ⟨h1, h2, h3, h4⟩ := (i.told.conns c x.abs (at_ hx)).snap _ _ _ _ _ hp'
+    obtain ⟨_, h3, h4⟩ := (i.told.conns c x.abs (at_ hx)).snap _ _ _ _ _ hp'
+    have h2 := tr.place c x r l sec k before hx hp
     have hg' : s.abs.segs[k]? = some g.strip := by simp [St.abs, hg]
     have hs : g.strip.reads = g.reads ++ [] := by simp [Seg.strip]
     have hf : s.abs.front k g.strip g.reads = s.abs.upTo k := by rw [upTo_front hg' hs, List.append_nil]
@@ -789,7 +793,7 @@ theorem LMove.sim (hreads : ∀ r l d t, p.reads r = true → (p.sect r l d t).n
     obtain ⟨_, h2, _, h4⟩ := lk.held c x r l sec k₀ t0 clk before hx hp
     subst h2
     have hp' : x.abs.phase = .snap r l sec k₀ before := by simp only [Conn.abs, hp]
-    obtain ⟨_, _, h3, _⟩ := (i.told.conns c x.abs (at_ hx)).snap _ _ _ _ _ hp'
+    obtain ⟨_, h3, _⟩ := (i.told.conns c x.abs (at_ hx)).snap _ _ _ _ _ hp'
     have hg' : s.abs.segs[s.last]? = some g.strip := by simp [St.abs, hg]
     have hs : g.strip.reads = g.reads ++ [] := by simp [Seg.strip]
     have hf : s.abs.front s.last g.strip g.reads = s.order := by rw [← abs_order, ← Cores.upTo_last s.abs (Nat.le_of_eq (abs_last s)), upTo_front hg' hs, List.append_nil]
@@ -821,7 +825,16 @@ theorem LMove.sim (hreads : ∀ r l d t, p.reads r = true → (p.sect r l d t).n
   case show1 k hb =>
     exact one (.stored (m := k) (by rw [abs_last]; simp only [St.abs]; grind)) rfl
   case rollback k hb hl =>
-    refine one .back ?_
+    refine one (.back fun c y r l sec k b hy hp => ?_) ?_
+    · obtain ⟨x, hx, rfl⟩ : ∃ x, s.conns[c]? = some x ∧ x.abs = y := by simpa [St.abs] using hy
+      cases hph : x.phase with
+      | locked r' l' sec' k' t0 clk b' => have := (lk.held c x r' l' sec' k' t0 clk b' hx hph).1; simp [hl] at this
+      | snap r' l' sec' k' b' =>
+        simp only [Conn.abs, hph, Phase.snap.injEq] at hp
+        obtain ⟨_, _, _, h4, _⟩ := hp
+        subst h4
+        exact tr.place c x r' l' sec' k' b' hx hph
+      | _ => simp [Conn.abs, hph] at hp
     have : s.cur = s.dur := by grind
     simp only [St.abs, strip_cap, List.map_take, this]
   case kill m h => exact hcut (m := m) (by simp only [St.inFile] at h; grind) _ rfl

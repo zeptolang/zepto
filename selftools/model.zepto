@@ -60,6 +60,7 @@ struct ZxRoute {
     clock: bool
     events: bool
     every: bool = false  # a block `every`, which explore may run between requests
+    unused: [str] = []  # parameters that the route never uses
 }
 
 struct ZxTable { name: str, cols: [ZxField], uniques: [[int]] }

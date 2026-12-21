@@ -441,6 +441,37 @@ fn zx_people(z: Zx) {
     }
 }
 
+# zx_leaks looks for answers that show a token with which somebody is logged in, or what is stored of it.
+fn zx_leaks(z: Zx) {
+    let kinds: {str: (int, int)} = {}
+    for k, n in z.classes.items() {
+        let w = k.split(" ", 3)
+        if w[1] == "header" { continue }
+        let x = kinds.get(w[3]) ?? (0, 0)
+        kinds[w[3]] = (x.0 + n.0, x.1 + n.1)
+    }
+    let shown = (z2: Zx, res: ZxRes) => {
+        for t in z2.toks {
+            let n = kinds.get(f"{t.kind} {t.name} {t.by}") ?? (0, 0)
+            if t.kind == "env" or n.0 < 20 or n.0 < 3 * n.1 { continue }
+            if t.text in res.body { return "the token of a login" }
+            for h, s in z2.hash_of.items() {
+                if s == t.text and h in res.body { return "the stored hash of a login's token" }
+            }
+        }
+        return ""
+    }
+    for i, r in enumerate(z.m.routes) {
+        if i in z.givers { continue }
+        for e in z.good[i] {
+            if not zx_replay(z, e.steps) { continue }
+            let s = shown(z, z.res[len(z.res) - 1])
+            if s == "" { continue }
+            zx_find(z, ZxFind(1, "token", f"token {i}", f"{zx_name(r)} shows {s}", [], e.steps, "", (z2: Zx, steps: [ZxStep], rs: [ZxRes]) => shown(z2, rs[len(rs) - 1]) != ""))
+        }
+    }
+}
+
 # zx_find reports a finding once.
 fn zx_find(z: Zx, f: ZxFind) {
     if f.key in z.found { return }

@@ -79,7 +79,36 @@ fn zx_count(z: Zx, st: ZxStep, res: ZxRes) {
             }
         }
     }
+    zx_count_role(z, st, res)
+    if st.route in z.givers {
+        for l in z.looked {
+            if l.text == "" or l.col == 0 { continue }
+            let t = z.table_no[l.d]
+            let u = z.m.tables[t]
+            let key = f"{t} {l.col}"
+            if key in z.login_keys or [l.col] in u.uniques or not any(["pass" in c.name.lower() for c in u.cols]) {
+                continue
+            }
+            if l.col < len(u.cols) and "$zxpw$" not in l.text and zx_col_kind(l.d, l.col) == 4 {
+                z.login_keys.add(key)
+                for i, x in enumerate(z.m.routes) {
+                    if u.name in x.adds { z.adds_login.add(i) }
+                }
+            }
+        }
+    }
     if not res.ok() { return }
+    if r.method == "DELETE" {
+        let n = z.deletes.get(st.route) ?? (0, 0)
+        if any([match a.v {
+            ZRow(_, _, _) => a.from == "path"
+            _ => false
+        } for a in st.args]) {
+            z.deletes[st.route] = (n.0 + 1, n.1 + if len(res.touched) > 0 { 1 } else { 0 })
+            if st.route not in z.deletes_at { z.deletes_at[st.route] = ZxEntry(z.steps[:]) }
+        }
+    }
+    zx_count_stale(z, st, res)
     # a field that was sent, and the column with its name
     for t in res.touched {
         if t.what == "delete" { continue }
@@ -113,7 +142,7 @@ fn zx_count(z: Zx, st: ZxStep, res: ZxRes) {
                 z.stored[key] = q
             }
             let elsewhere = is != sent and any([zx_col_text(z, x, f.name) == sent for x in res.touched])
-            if is == sent or elsewhere or is.startswith("$zxpw$") or len(is) == 64 {
+            if zx_alike(is, sent) or elsewhere or is.startswith("$zxpw$") or len(is) == 64 {
                 q.same += 1
             } else {
                 q.other += 1
@@ -129,6 +158,89 @@ fn zx_count(z: Zx, st: ZxStep, res: ZxRes) {
             }
         }
     }
+}
+
+# zx_count_role notes what the row of who asks has in columns like role, and whether the route took the request.
+fn zx_count_role(z: Zx, st: ZxStep, res: ZxRes) {
+    if not res.ok() and res.status != 403 { return }
+    let params = z.m.routes[st.route].params
+    let calls = [p for p in params if p.from == "call"]
+    let own = false
+    for a in st.args {
+        match a.v {
+            ZRow(uid, _, _) => {
+                let s = zx_step_of(z.steps, uid)
+                if a.from == "path" and s != none and zx_me(s.creds) == zx_me(st.creds) {
+                    own = true
+                }
+            }
+            _ => {}
+        }
+    }
+    for n in res.notes {
+        if n.0 >= len(params) or n.1 == 0 { continue }
+        let p = params[n.0]
+        if not p.login or p.table == "" { continue }
+        let t = z.tables[p.table]
+        for c, f in enumerate(z.m.tables[t].cols) {
+            let k = z.m.types[f.t]
+            if zx_col_kind(z.decls[t], c) != 4 or len(k.values) < 2 or len(k.values) > 6 {
+                continue
+            }
+            let key = f"{st.route} {t} {c} {zx_as_str(zx_peek(n.1 + 8 * c))}"
+            let x = z.roles.get(key) ?? (0, 0)
+            if res.ok() {
+                if own { continue }
+                z.roles[key] = (x.0 + 1, x.1)
+                if key not in z.roles_at or len(z.steps) < len(z.roles_at[key].steps) {
+                    z.roles_at[key] = ZxEntry(z.steps[:])
+                }
+            } else {
+                z.roles[key] = (x.0, x.1 + 1)
+            }
+        }
+    }
+}
+
+# zx_count_stale compares the row that the answer shows with the row as it is now and as it was.
+fn zx_count_stale(z: Zx, st: ZxStep, res: ZxRes) {
+    let d = res.data()
+    if d == none { return }
+    let id = zx_field(d, "id")
+    if id == none { return }
+    for t in res.touched {
+        if t.what != "change" or zx_plain(id) != str(t.id) { continue }
+        let no = z.table_no[t.d]
+        let row = zx_rt_table_row(t.d, t.id)
+        let was = zx_json(t.was)
+        if row == 0 or was == none { continue }
+        let now = zx_json(zx_row_text(z, no, row)) ?? ZNull
+        for f in z.m.tables[no].cols {
+            let x = zx_field(d, f.name)
+            let a = zx_field(was, f.name)
+            let b = zx_field(now, f.name)
+            if x == none or a == none or b == none or zx_same(a, b) { continue }
+            let key = f"{st.route} {no} {f.name}"
+            let n = z.stale.get(key) ?? (0, 0)
+            if zx_same(x, b) { z.stale[key] = (n.0 + 1, n.1) }
+            if zx_same(x, a) {
+                z.stale[key] = (n.0, n.1 + 1)
+                if key not in z.stale_at or len(z.steps) < len(z.stale_at[key].steps) {
+                    z.stale_at[key] = ZxEntry(z.steps[:])
+                }
+            }
+        }
+    }
+}
+
+# zx_alike tells whether a stored value may come from the sent one: the program may cut spaces or store "0.50" as 50.
+fn zx_alike(is: str, sent: str) -> bool {
+    if is == sent or is.lower().strip() == sent.lower().strip() { return true }
+    if len(is) >= 3 and (is.lower() in sent.lower() or sent.strip() != "" and sent.lower().strip() in is.lower()) {
+        return true
+    }
+    let digits = (s: str) => "".join([x for x in list(s) if "0" <= x <= "9"]).lstrip("0")
+    return "." in sent and digits(is) != "" and digits(is).rstrip("0") == digits(sent).rstrip("0")
 }
 
 # zx_col_text is the value of a column of a touched row as text, "" if there is none.

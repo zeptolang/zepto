@@ -143,6 +143,34 @@ fn zx_judge(z: Zx, st: ZxStep, res: ZxRes) -> [ZxBad] {
             }
         }
     }
+    for t in res.touched {
+        if t.what == "delete" { continue }
+        let row = zx_rt_table_row(t.d, t.id)
+        if row == 0 { continue }
+        for c, f in enumerate(z.m.tables[z.table_no[t.d]].cols) {
+            if not zx_any_name(f.name, ["passw", "passphrase", "pwd"]) or zx_col_kind(t.d, c) != 4 {
+                continue
+            }
+            let is = zx_as_str(zx_peek(row + 8 * c))
+            let table = z.m.tables[z.table_no[t.d]].name
+            if is in z.hashes {
+                out.append(ZxBad(1, "password", f"weak {table}", f"{name} stores a password as a plain SHA-256", ["`hash_password` is made for passwords"], ""))
+            }
+            if len(is) < 6 { continue }
+            for k, v in zx_fields(st).items() {
+                if zx_any_name(k, ["passw", "passphrase", "pwd"]) and zx_plain(zx_known(z, v) ?? ZNull) == is {
+                    out.append(ZxBad(0, "password", f"plain {table}", f"{name} stores a password as it was sent", [f"in {table}.{f.name}"], f"not any([x.{f.name} == '{zx_lit(is, false)}' for x in {table}.all()])"))
+                }
+            }
+        }
+    }
+    for t in z.toks {
+        if t.kind != "env" { break }
+        if t.text in res.body {
+            out.append(ZxBad(0, "token", f"token {st.route}", f"{name} shows the value of {t.name}", [], ""))
+            break
+        }
+    }
     if "$zxpw$" in res.body {
         out.append(ZxBad(0, "password", f"hash {st.route}", f"{name} shows the hash of a password", [], ""))
     }

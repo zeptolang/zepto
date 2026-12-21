@@ -221,7 +221,10 @@ fn zx_on_random_token_(n: int) -> str {
 fn zx_on_sha256_(s: str) -> str {
     let z = zx_state()
     let h = zx_rt_sha256_(s)
-    if len(z.hashes) < 40 { z.hashes.append(h) }
+    if len(z.hashes) < 40 {
+        z.hashes.append(h)
+        z.hash_of[h] = s
+    }
     return h
 }
 

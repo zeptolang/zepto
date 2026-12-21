@@ -273,12 +273,14 @@ fn service_model(c: Checker, files: [Source]) -> ZxModel {
             params.append(ZxParam(p.name, from, if p.te == none { m.of_type(t) } else { m.of_te(p.te!) }, opt, t.k == KPartial))
         }
         let raw: {int} = set()
+        let named: {str} = set()
         let fns = [q.call_fn! for q in r.params if q.call_fn != none]
         fns.append(c.route_fns[pos_key(r.pos)])
         for f in fns {
             visit_code(c, f, (e: Expr) => {
                 note(e)
                 match e {
+                    Ident(_, name) => named.add(name)
                     Call(_, Ident(_, "parse_json"), _, _) => {
                         let t = c.types_at.get(expr_key(e))
                         if t != none and prune(t).k != KVar { raw.add(m.of_type(t)) }
@@ -288,7 +290,7 @@ fn service_model(c: Checker, files: [Source]) -> ZxModel {
             }, quiet)
         }
         let u = s.use
-        m.m.routes.append(ZxRoute(r.method, r.path, f"{files[r.pos.file].name}:{r.pos.line}", params, if r.status != 0 { r.status } elif r.ret == none { 204 } else { 200 }, if r.ret == none or r.events { -1 } else { m.of_te(r.ret!) }, u.bearer, u.cookies, u.headers, if u.raw_body { sorted(list(raw)) } else { [] }, u.raw_body, [ZxFail(q.0, q.1) for q in u.fails], u.answers, sorted_list(u.reads), sorted_list(u.adds), sorted_list(u.changes), sorted_list(u.deletes), u.fetches, u.clock, r.events))
+        m.m.routes.append(ZxRoute(r.method, r.path, f"{files[r.pos.file].name}:{r.pos.line}", params, if r.status != 0 { r.status } elif r.ret == none { 204 } else { 200 }, if r.ret == none or r.events { -1 } else { m.of_te(r.ret!) }, u.bearer, u.cookies, u.headers, if u.raw_body { sorted(list(raw)) } else { [] }, u.raw_body, [ZxFail(q.0, q.1) for q in u.fails], u.answers, sorted_list(u.reads), sorted_list(u.adds), sorted_list(u.changes), sorted_list(u.deletes), u.fetches, u.clock, r.events, unused=[p.name for p in params if p.from in ["query", "field", "body"] and p.name not in named]))
     }
     for e in c.prog.everys {
         let f = FnDecl(e.pos, "every", false, [], none, e.body)

@@ -38,6 +38,7 @@ fn zx_main() {
         if v != 0 { z.toks.append(ZxToken(ZStr(zx_as_str(v)), "env", n, zx_as_str(v), -1)) }
     }
     zx_guess_links(z)
+    zx_facts_init(z)
     z.needs = [zx_needs(z, i) for i in range(len(m.routes))]
     for i, r in enumerate(m.routes) {
         let about = set(r.adds + r.changes + r.deletes)
@@ -52,9 +53,12 @@ fn zx_main() {
     zx_search(z, z.limit)
     let searched = now_ms() - from
     zx_people(z)
+    zx_leaks(z)
     zx_restarts(z)
     zx_lists(z)
     zx_rules(z)
+    zx_roles(z)
+    zx_facts_report(z)
     zx_static(z)
     for n in z.notes_end {
         print("NOTE   " + n)

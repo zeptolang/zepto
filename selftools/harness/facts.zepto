@@ -1,0 +1,353 @@
+# Facts about the tables that the search learns: a counter that equals the number of rows that belong to it, a
+# limit that is kept. A fact that most routes keep and one breaks is reported.
+
+# A number for each row of table a: the rows of table b that refer to it (with a filter), counted or summed; or,
+# with b = -1, another column of the row itself.
+struct ZxAgg {
+    a: int
+    b: int
+    ref: int
+    fcol: int = -1
+    fval: str = ""
+    sum: int = 0
+}
+
+struct ZxTie {
+    agg: int
+    col: int  # the column of a that is compared with it
+    kept: {int: int} = {}  # by route: how often both changed and were equal again
+    values: {int} = set()
+    broke: {int: int} = {}
+    at: {int: ZxEntry} = {}
+    full: int = 0  # how often the number reached the column
+    limits: {int} = set()
+    over: {int: int} = {}  # by route: how often it went one over it
+    over_at: {int: ZxEntry} = {}
+    far: int = 0  # more than one over it
+}
+
+struct ZxFacts {
+    aggs: [[ZxAgg]] = []  # for each table
+    ties: [[ZxTie]] = []
+    before: {str: [int]} = {}  # table and row -> its numbers, then its columns
+    below: {str: {int: int}} = {}  # table and column -> by route: how often it went below zero
+    below_at: {str: ZxEntry} = {}
+    twice: {str: ZxEntry} = {}  # table and column that a login looks up, with two equal rows
+}
+
+fn zx_is_count(z: Zx, t: int, c: int) -> bool {
+    return c > 0 and zx_col_kind(z.decls[t], c) == 1 and z.m.tables[t].cols[c].ref == "" and not z.m.tables[t].cols[c].name.endswith("id")
+}
+
+fn zx_facts_init(z: Zx) {
+    let f = z.facts
+    for a in range(len(z.decls)) {
+        let aggs: [ZxAgg] = []
+        for b, t in enumerate(z.m.tables) {
+            for r, col in enumerate(t.cols) {
+                if col.ref != z.m.tables[a].name or zx_col_kind(z.decls[b], r) != 1 { continue }
+                let filters: [(int, str)] = [(-1, "")]
+                for k, c in enumerate(t.cols) {
+                    if k == 0 { continue }
+                    let ty = z.m.types[c.t]
+                    if ty.k == "str" and 1 < len(ty.values) < 8 {
+                        filters.extend([(k, v) for v in ty.values])
+                    }
+                    if ty.k == "opt" { filters.append((k, "none")) }
+                }
+                let sums = [0] + [k for k in range(len(t.cols)) if zx_is_count(z, b, k)]
+                for x in filters {
+                    for s in sums {
+                        if len(aggs) < 60 { aggs.append(ZxAgg(a, b, r, x.0, x.1, s)) }
+                    }
+                }
+            }
+        }
+        for c in range(len(z.m.tables[a].cols)) {
+            if zx_is_count(z, a, c) { aggs.append(ZxAgg(a, -1, 0, sum=c)) }
+        }
+        let ties: [ZxTie] = []
+        for i, g in enumerate(aggs) {
+            for c in range(len(z.m.tables[a].cols)) {
+                if zx_is_count(z, a, c) and not (g.b == -1 and g.sum == c) {
+                    ties.append(ZxTie(i, c))
+                }
+            }
+        }
+        f.aggs.append(aggs)
+        f.ties.append(ties)
+    }
+}
+
+fn zx_passes(z: Zx, g: ZxAgg, row: int) -> bool {
+    if g.fcol < 0 { return true }
+    let w = zx_peek(row + 8 * g.fcol)
+    if g.fval == "none" and z.m.types[z.m.tables[g.b].cols[g.fcol].t].k == "opt" { return w == 0 }
+    return zx_as_str(w) == g.fval
+}
+
+# zx_numbers are the numbers of one table: for each row what belongs to it, then its own columns.
+fn zx_numbers(z: Zx, a: int) -> {int: [int]} {
+    let out: {int: [int]} = {}
+    let aggs = z.facts.aggs[a]
+    if len(aggs) == 0 { return out }
+    let rows = zx_rows(z, a)
+    for row in rows[max(0, len(rows) - 12):] {
+        out[zx_peek(row)] = [0] * len(aggs)
+    }
+    for i, g in enumerate(aggs) {
+        if g.b == -1 {
+            for row in rows[max(0, len(rows) - 12):] {
+                out[zx_peek(row)][i] = zx_peek(row + 8 * g.sum)
+            }
+            continue
+        }
+        for row in zx_rows(z, g.b) {
+            let l = out.get(zx_peek(row + 8 * g.ref))
+            if l != none and zx_passes(z, g, row) {
+                l[i] += if g.sum == 0 { 1 } else { zx_peek(row + 8 * g.sum) }
+            }
+        }
+    }
+    let n = len(z.m.tables[a].cols)
+    for row in rows[max(0, len(rows) - 12):] {
+        for c in range(n) {
+            out[zx_peek(row)].append(if zx_is_count(z, a, c) { zx_peek(row + 8 * c) } else { 0 })
+        }
+    }
+    return out
+}
+
+fn zx_bump(m: {int: int}, k: int) {
+    m[k] = m.get(k, 0) + 1
+}
+
+fn zx_watch_start(z: Zx) {
+    z.facts.before = {}
+    for a in range(len(z.decls)) {
+        for id, l in zx_numbers(z, a).items() {
+            z.facts.before[f"{a}:{id}"] = l
+        }
+    }
+}
+
+# zx_watch looks at the tables after a request that changed them.
+fn zx_watch(z: Zx, st: ZxStep, res: ZxRes) {
+    if len(res.touched) == 0 { return }
+    let f = z.facts
+    let route = st.route
+    let touched = set([z.table_no[t.d] for t in res.touched])
+    for a in range(len(z.decls)) {
+        if a not in touched and not any([g.b in touched for g in f.aggs[a]]) { continue }
+        let n = len(f.aggs[a])
+        for id, l in zx_numbers(z, a).items() {
+            let key = f"{a}:{id}"
+            let old = f.before.get(key)
+            f.before[key] = l
+            for c in range(len(l) - n) {
+                let v = l[n + c]
+                if v < 0 and (old == none or old[n + c] >= 0) {
+                    let k = f"{a} {c}"
+                    let m = f.below.get(k) ?? {}
+                    zx_bump(m, route)
+                    f.below[k] = m
+                    if k not in f.below_at or len(z.steps) < len(f.below_at[k].steps) {
+                        f.below_at[k] = ZxEntry(z.steps[:])
+                    }
+                }
+            }
+            let b = old ?? [0] * len(l)
+            if b == l { continue }
+            for t in f.ties[a] {
+                let v = l[t.agg]
+                let x = l[n + t.col]
+                let v0 = b[t.agg]
+                let x0 = b[n + t.col]
+                if v == v0 and x == x0 { continue }
+                if old != none and v0 == x0 {
+                    if v == x {
+                        zx_bump(t.kept, route)
+                        if len(t.values) < 9 { t.values.add(v) }
+                    } else {
+                        zx_bump(t.broke, route)
+                        if route not in t.at or len(z.steps) < len(t.at[route].steps) {
+                            t.at[route] = ZxEntry(z.steps[:])
+                        }
+                    }
+                }
+                if x > 0 and v == x and v0 < v {
+                    t.full += 1
+                    if len(t.limits) < 9 { t.limits.add(x) }
+                }
+                if x > 0 and v > x {
+                    if v == x + 1 and v0 == x and x0 == x {
+                        zx_bump(t.over, route)
+                        if route not in t.over_at or len(z.steps) < len(t.over_at[route].steps) {
+                            t.over_at[route] = ZxEntry(z.steps[:])
+                        }
+                    } else {
+                        t.far += 1
+                    }
+                }
+            }
+        }
+    }
+    if st.route in z.adds_login {
+        for key in z.login_keys {
+            if key in f.twice { continue }
+            let w = key.split(" ")
+            let seen: {str} = set()
+            for row in zx_rows(z, int(w[0])) {
+                let s = zx_as_str(zx_peek(row + 8 * int(w[1])))
+                if s in seen {
+                    f.twice[key] = ZxEntry(z.steps[:])
+                    break
+                }
+                seen.add(s)
+            }
+        }
+    }
+}
+
+# --- the report ---
+
+fn zx_agg_text(z: Zx, g: ZxAgg, id: int) -> str {
+    let a = z.m.tables[g.a]
+    if g.b == -1 { return f"{a.name}.get({id})!.{a.cols[g.sum].name}" }
+    let b = z.m.tables[g.b]
+    let by = f"{b.cols[g.ref].name}={id}"
+    let opt = g.fcol >= 0 and g.fval == "none" and z.m.types[b.cols[g.fcol].t].k == "opt"
+    if g.fcol >= 0 and not opt { by += f", {b.cols[g.fcol].name}={zx_quote(g.fval)}" }
+    let rows = f"{b.name}.all({by})"
+    let cond = if opt { f" if x.{b.cols[g.fcol].name} == none" } else { "" }
+    if g.sum > 0 { return f"sum([x.{b.cols[g.sum].name} for x in {rows}{cond}])" }
+    return if opt { f"len([x for x in {rows}{cond}])" } else { f"len({rows})" }
+}
+
+fn zx_agg_words(z: Zx, g: ZxAgg) -> str {
+    let a = z.m.tables[g.a]
+    if g.b == -1 { return a.cols[g.sum].name }
+    let b = z.m.tables[g.b]
+    let with = if g.fcol < 0 {
+        ""
+    } else {
+        f" with {b.cols[g.fcol].name} {if g.fval == "" { "\"\"" } else { g.fval }}"
+    }
+    return if g.sum > 0 {
+        f"the sum of {b.name}.{b.cols[g.sum].name}{with}"
+    } else {
+        f"the number of {b.name} rows{with}"
+    }
+}
+
+# zx_breaks runs the steps and gives the id of a row for which the last one breaks the fact.
+fn zx_breaks(z: Zx, a: int, t: ZxTie, limit: bool, steps: [ZxStep]) -> (int, int, int)? {
+    if len(steps) == 0 or not zx_replay(z, steps[:len(steps) - 1]) { return none }
+    let n = len(z.facts.aggs[a])
+    let before = zx_numbers(z, a)
+    if zx_exec(z, steps[len(steps) - 1]) == none { return none }
+    for id, l in zx_numbers(z, a).items() {
+        let b = before.get(id)
+        if b == none { continue }
+        let v = l[t.agg]
+        let x = l[n + t.col]
+        if limit {
+            if b[t.agg] <= b[n + t.col] and v > x and x > 0 { return (id, v, x) }
+        } elif b[t.agg] == b[n + t.col] and v != x {
+            return (id, v, x)
+        }
+    }
+    return none
+}
+
+fn zx_fact_find(z: Zx, a: int, t: ZxTie, limit: bool, route: int, others: [int], e: ZxEntry) {
+    let g = z.facts.aggs[a][t.agg]
+    let col = z.m.tables[a].name + "." + z.m.tables[a].cols[t.col].name
+    let what = zx_agg_words(z, g)
+    let name = zx_name(z.m.routes[route])
+    let title = if limit {
+        f"{name} takes {what} over {col}"
+    } else {
+        f"{name} brings {col} and {what} apart"
+    }
+    let f = ZxFind(1, "fact", f"fact {a} {t.col} {g.b}", title, [], e.steps, "", (z2: Zx, steps: [ZxStep], rs: [ZxRes]) => true)
+    f.again = (z2: Zx, steps: [ZxStep], rs: [ZxRes]) => {
+        if len(steps) == 0 or zx_last(steps).route != route { return false }
+        let x = zx_breaks(z2, a, t, limit, steps)
+        if x == none { return false }
+        f.more = [f"{col} is {x.2}, {what} is {x.1}"]
+        if len(others) > 0 {
+            f.more.append(f"{zx_names(z2, others)} keep{if len(others) == 1 { "s" } else { "" }} {if limit { "the limit" } else { "them equal" }}")
+        }
+        f.want = f"{zx_agg_text(z2, g, x.0)} {if limit { "<=" } else { "==" }} {z2.m.tables[a].name}.get({x.0})!.{z2.m.tables[a].cols[t.col].name}"
+        return true
+    }
+    zx_find(z, f)
+}
+
+fn zx_facts_report(z: Zx) {
+    let f = z.facts
+    for a in range(len(z.decls)) {
+        for t in f.ties[a] {
+            let g = f.aggs[a][t.agg]
+            let kept = sum(list(t.kept.values()))
+            # equal most of the time
+            if g.b >= 0 and kept >= 8 and len(t.values) >= 3 {
+                let keep = [r for r, n in t.kept.items() if n >= 4 and t.broke.get(r, 0) == 0]
+                for r, n in t.broke.items() {
+                    if len(keep) == 0 or n < 2 or n < t.kept.get(r, 0) { continue }
+                    zx_fact_find(z, a, t, false, r, keep, t.at[r])
+                }
+            }
+            # one over the limit, and never more than one
+            let over = sum(list(t.over.values()))
+            if over >= 6 and t.far == 0 and len(t.limits) >= (if g.b < 0 { 4 } else { 2 }) and t.full >= 6 {
+                for r in t.over.keys() {
+                    zx_fact_find(z, a, t, true, r, [], t.over_at[r])
+                    break
+                }
+            }
+        }
+    }
+    for k, m in f.below.items() {
+        let w = k.split(" ")
+        let t = z.m.tables[int(w[0])]
+        let c = int(w[1])
+        let n = t.cols[c].name
+        if not zx_any_name(n, ["stock", "quantity", "qty", "balance", "seat", "available", "remaining", "left", "count", "points", "capacity", "spots"]) {
+            continue
+        }
+        let r = sorted(list(m.keys()), key=x => 0 - m[x])[0]
+        let no = int(w[0])
+        let find = ZxFind(1, "below", f"below {k}", f"{zx_name(z.m.routes[r])} takes {t.name}.{n} below zero", [], f.below_at[k].steps, "", (z2: Zx, steps: [ZxStep], rs: [ZxRes]) => true)
+        find.again = (z2: Zx, steps: [ZxStep], rs: [ZxRes]) => {
+            for row in zx_rows(z2, no) {
+                let v = zx_peek(row + 8 * c)
+                if v < 0 {
+                    find.title = f"{zx_name(z2.m.routes[zx_last(steps).route])} takes {t.name}.{n} below zero"
+                    find.more = [f"it is {v}"]
+                    find.want = f"{t.name}.get({zx_peek(row)})!.{n} >= 0"
+                    return true
+                }
+            }
+            return false
+        }
+        zx_find(z, find)
+    }
+    for k, e in f.twice.items() {
+        let w = k.split(" ")
+        let t = z.m.tables[int(w[0])]
+        let no = int(w[0])
+        let c = int(w[1])
+        let n = t.cols[c].name
+        zx_find(z, ZxFind(1, "twice", f"twice {k}", f"two rows of {t.name} can have the same {n}, by which a login looks them up", [], e.steps, f"len(set([x.{n} for x in {t.name}.all()])) == len({t.name}.all())", (z2: Zx, steps: [ZxStep], rs: [ZxRes]) => {
+            let seen: {str} = set()
+            for row in zx_rows(z2, no) {
+                let s = zx_as_str(zx_peek(row + 8 * c))
+                if s in seen { return true }
+                seen.add(s)
+            }
+            return false
+        }))
+    }
+}

@@ -9,6 +9,7 @@ fn zx_reset(z: Zx) {
     z.clock = zx_clock_start()
     z.secrets = []
     z.hashes = []
+    z.hash_of = {}
     z.files = {}
     z.gone = set()
     z.dirs = set()

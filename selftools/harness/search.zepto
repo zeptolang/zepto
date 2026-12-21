@@ -195,6 +195,7 @@ fn zx_step(z: Zx, st: ZxStep) -> ZxRes? {
     zx_learn(z, st, res)
     zx_learn_creds(z, st, res)
     zx_count(z, st, res)
+    if z.watching { zx_watch(z, st, res) }
     let fresh = zx_new_parts(z)
     if res.ok() {
         z.ok_count[st.route] += 1
@@ -307,6 +308,7 @@ fn zx_push(z: Zx) -> bool {
 
 fn zx_search(z: Zx, until: int) {
     while z.requests < until {
+        z.watching = false
         zx_keep(z)
         if z.requests > 3000 and z.chance(40) and zx_push(z) { continue }
         if len(z.corpus) > 0 and z.chance(85) {
@@ -316,6 +318,8 @@ fn zx_search(z: Zx, until: int) {
         } else {
             zx_reset(z)
         }
+        z.watching = len(z.decls) > 0 and z.chance(30)
+        if z.watching { zx_watch_start(z) }
         for _ in range(4 + z.rnd(14)) {
             if len(z.steps) > 40 { break }
             let st = zx_make(z, zx_pick(z, -1))

@@ -31,20 +31,21 @@ fn zx_on_hash_password_(p: str) -> str {
     return l[len(l) - 1]
 }
 
-fn zx_on_check_password_(p: str, hash: str) -> bool {
+fn zx_on_check_password_(p: str, hash: str?) -> bool {
+    if hash == none { return false }  # the runtime spends the time of a real check, a test need not
     let z = zx_state()
     let key = hash + " " + p
     if key not in z.checked { z.checked[key] = zx_rt_check_password_(p, hash) }
     return z.checked[key]
 }
 
-fn zx_on_fetch_(url: str, method: str, body: str, headers: {str: str}, timeout: float) -> int {
+fn zx_on_fetch_(url: str, method: str, body: str, headers: {str: str}, timeout: float, public: bool) -> int {
     let z = zx_state()
     z.fetches += 1
     if z.mode == "down" { fail(f"fetch {url}: connection refused") }
     if z.mode == "busy" { zx_rt_fake_fetch_(url, "try later", 503, "text/plain", {}) }
     if z.mode == "odd" { zx_rt_fake_fetch_(url, "<html>", 200, "text/html", {}) }
-    return zx_rt_fetch_(url, method, body, headers, timeout)
+    return zx_rt_fetch_(url, method, body, headers, timeout, public)
 }
 
 # zx_tick is called in every round of a loop.

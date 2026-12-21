@@ -3,9 +3,10 @@ and the service has one thread. No route has to use the names, and nobody has to
  - 50,000 different query parameters (350 KB) or fields of a form: every name is compared with all before it;
  - 50,000 headers of one name (300 KB) to a route that takes the Request: their values are joined one by one.
 Zepto 0.2.6 refused both at once: 431 above about 500 headers, 400 above 10,000 parameters.
-While the service works on such a request, another client must be answered in 0.5 s (as in hunt_http.py)."""
+While the service works on such a request, another client must be answered in 0.5 s (as in hunt_http.py).
+The last two requests are checks of hunt_http.py, which move back there when this is fixed: they must be refused."""
 import socket, threading, time
-from found import Checks, compile_or_fixed, service, start, verdict
+from found import Checks, compile_or_fixed, raw, service, start, status_of, verdict
 
 prog = compile_or_fixed(service('''
 struct Form { a: int = 0 }
@@ -38,5 +39,11 @@ for what, data in CASES:
     status, waited = ask(s.port, b"GET /health HTTP/1.1\r\n" + END + b"\r\n")
     t.join()
     c("200" in status and waited < .5, f"{N} {what} ({len(data) // 1000} KB): another client is answered in 0.5 s", (status, f"{waited:.2f} s", big))
+for what, data, allowed in [
+    ("100,000 headers", b"GET /health HTTP/1.1\r\n" + END + b"X: a\r\n" * 100000 + b"\r\n", {431, 400, 0}),
+    ("query of 200,000 parameters", b"GET /health?" + b"a=1&" * 200000 + b" HTTP/1.1\r\n" + END + b"\r\n", {400, 414, 431}),
+]:
+    got = status_of(raw(s.port, data))
+    c(got in allowed, f"{what}: status in {sorted(allowed)}", got)
 s.close()
 verdict(c)

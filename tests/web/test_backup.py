@@ -78,7 +78,8 @@ s.stop()
 check(Path(s.dir, "tables.jsonl").read_bytes().startswith(live) and len(Path(s.dir, "tables.jsonl").read_bytes()) > len(live), "and keeps what it wrote")
 p = tool("backup", s.dir, work + "/last")
 check(p.returncode == 2 and "already holds data" in p.stderr, "a copy onto an earlier copy is refused", p.returncode, p.stderr)
-# a folder that a service holds, but whose tables.jsonl was moved away: found/17
+# a folder that a service holds, but whose tables.jsonl was moved away, is a known finding of 0.2.7: it is
+# checked in found/17_backup_into_held_folder.py and moves back here when that is fixed
 
 # --- a damaged file ---
 f = Path(s.dir, "tables.jsonl")

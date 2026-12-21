@@ -680,15 +680,35 @@ void data_check(Str *path) {
 
 // --- opening the data ---
 
+// flock on a file or folder that is open: whether this program holds it now.
+enum { SHARED = 1, ALONE = 2 };
+static i64 hold(i64 fd, i64 how) { return sys_call(32, 131, fd, how | 4, 0, 0, 0, 0); } // LOCK_NB
+static bool taken(i64 r) { return r == -(rt_os == 0 ? 11 : 35); } // EWOULDBLOCK
+
+// A running server holds its data file as well as the folder. Its journal process holds only the folder.
+static void hold_file(i64 fd) {
+    for (i64 i = 0; i < 100 && taken(hold(fd, ALONE)); i++) sleep_ms(1); // a second program may be looking just now
+}
+
+static bool server_runs(Str *path) {
+    i64 fd = open_file(path, oflags(L_CLOEXEC, D_CLOEXEC));
+    if (fd < 0) return false;
+    bool runs = taken(hold(fd, SHARED));
+    sys_close(fd);
+    return runs;
+}
+
 // This program is the only one that works on the folder: a second one would not see the changes of the first and would
-// write over them. The lock ends with the program, however it ends.
-// After kill -9 of a server its journal process still writes what it has, and holds the lock until then.
-static void lock_folder(Str *dir) {
+// write over them. The lock ends with the program, however it ends. After kill -9 of a server its journal process still
+// writes what it has, and holds the folder until then: that is worth waiting for, a server that runs is not.
+static void lock_folder(Str *dir, Str *path) {
     i64 fd = open_file(dir, oflags(L_CLOEXEC, D_CLOEXEC));
     if (fd < 0) failf("%s: %s", dir, rt_errno_text(-fd));
-    for (i64 waits = jproc_wanted() ? 500 : 0; sys_call(32, 131, fd, 2 | 4, 0, 0, 0, 0) < 0; waits--) { // flock, LOCK_EX | LOCK_NB
-        if (waits > 0) { sleep_ms(10); continue; }
-        journal_refuse(rt_sprintf("%s: another program is running on this data folder.\n    stop it first, or give this one a folder of its own\n", dir));
+    i64 r;
+    for (i64 i = 0; (r = hold(fd, ALONE)) < 0; i++) {
+        if (!taken(r) || i == 500 || server_runs(path))
+            journal_refuse(rt_sprintf("%s: another program is running on this data folder.\n    stop it first, or give this one a folder of its own\n", dir));
+        sleep_ms(10);
     }
 } // fd stays open
 
@@ -818,8 +838,10 @@ void data_open(Str *dir) {
     for (i64 i = 0; i < program->ntables; i++)
         if (table_size(program->tables[i]) > 0) failf("rows were added to `%s` before serve() opened the data", program->tables[i]->name);
     Str *path = journal.path = path_join(dir, "tables.jsonl");
-    lock_folder(dir);
+    lock_folder(dir, path);
     jproc_start();
+    i64 early = open_file(path, oflags(L_CLOEXEC, D_CLOEXEC)); // reading it can take a while
+    if (early >= 0) hold_file(early);
     rt_fail_hook = refuse_row, rt_fail_hook_frame = &f;
     i64 size = open_journal(dir, path);
     rt_fail_hook = 0, rt_fail_hook_frame = 0;
@@ -829,6 +851,8 @@ void data_open(Str *dir) {
         if (journal.fd >= 0) sys_close(journal.fd), journal.fd = -1;
         failf("%s: %s", path, rt_errno_text(-r));
     }
+    if (early >= 0) sys_close(early); // it may be another file by now
+    hold_file(journal.fd);
     journal.size = journal.done_size = size;
     journal.open = true;
     jproc_open(path, journal.fd, size, journal.seq);
@@ -1028,6 +1052,7 @@ void journal_compact(void) {
         rt_err_str(rt_sprintf("%s: open %s: %s\n", journal.path, journal.path, rt_errno_text(-r)));
         sys_exit(1);
     }
+    hold_file(fd);
     sys_close(journal.fd);
     journal.fd = fd, journal.size = journal.done_size = n, journal.done = journal.given = journal.seq;
     journal.moved = false;

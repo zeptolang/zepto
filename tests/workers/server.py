@@ -149,8 +149,7 @@ def server_killed(exe, test, w):
     d = folder("sk"); s = Server(exe, d, w); s.add("one"); total = 0; slow = 0; done = []
     for i in range(ROUNDS * 2):
         l = Load(s, big=i % 2); time.sleep(.05 + random.random() * .4); s.kill(); l.end(); t = time.time()
-        old = s; s = Server(exe if i % 3 else test, d, w); slow = max(slow, time.time() - t); old.gone(); done += l.done; l.done = done; total = holds(s, l, "server killed")
-        if i % 4 == 3: s.kill(); s.gone(); s = Server(exe, d, 1 - w); holds(s, l, "opened the other way"); s.stop(); s = Server(exe, d, w)
+        old = s; s = Server(exe if i % 3 else test, d, w if i % 4 else 1 - w); slow = max(slow, time.time() - t); old.gone(); done += l.done; l.done = done; total = holds(s, l, "server killed")
     s.stop(); return f"{total} answers, start after a kill at most {slow:.2f} s"
 
 def big_lines(exe, test, w):
@@ -185,8 +184,8 @@ def stopped(exe, test, w):
     try: a = s.ask("POST", "/leave?key=last", {})
     except (OSError, http.client.HTTPException): pass
     check(s.p.wait(10) == 3 and a is None, f"{w}: exit(3) in a route", a, s.p.returncode); s.gone(); s = Server(exe, d, w); check(set(done) <= s.items().keys(), f"{w}: after exit"); s.stop()
-    s = Server(exe, d, w); t = time.time(); r = subprocess.run([exe, str(s.port + 1), d], env={**os.environ, "ZEPTO_WORKERS": str(w)}, capture_output=True, text=True, timeout=60)
-    check(r.returncode == 1 and "another program is running" in r.stderr, f"{w}: a second one", r); took = time.time() - t; s.stop(); return f"a second one gives up after {took:.1f} s"
+    s = Server(exe, d, w); t = time.time(); r = subprocess.run([exe, str(s.port + 1), d], env={**os.environ, "ZEPTO_WORKERS": str(w)}, capture_output=True, text=True, timeout=60); took = time.time() - t
+    check(r.returncode == 1 and "another program is running" in r.stderr, f"{w}: a second one", r); check(took < 2, f"{w}: a second one gives up at once", took); s.stop(); return f"a second one gives up after {took:.1f} s"
 
 def full(exe, test, w):
     """A disk that is really full (Linux: /dev/shm): only the request that finds it full fails."""

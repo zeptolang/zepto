@@ -12,7 +12,7 @@ cat "$t/out" "$t/err"
 python3 - "$t/out" "$t/err" <<'PY'
 import re, sys
 out, err = open(sys.argv[1]).read().split(), open(sys.argv[2]).read()
-n = [int(x) for x in re.findall(r"\d+", err)]
+n = [int(x) for x in re.findall(r"\d+", err.split("\n")[0])]
 ok = out == ["18000049", "80000780"] and len(n) == 5 and n[1] > 2 << 30 and n[2] < 64 << 20 and n[4] < 256 << 20
 print("LEAK OK: %.1f GB allocated in all, %.1f MB alive at most, %.1f MB mapped" % (n[1] / 2**30, n[2] / 2**20, n[4] / 2**20) if ok else "LEAK FAILED")
 sys.exit(0 if ok else 1)

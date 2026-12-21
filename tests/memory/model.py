@@ -11,7 +11,7 @@ def need(ok, status):
     if not ok: raise Refused(status)
 
 class Model:
-    def __init__(self): self.teams, self.docs, self.last, self.kept, self.held, self.born = {}, {}, [0, 0], [], [], []
+    def __init__(self): self.teams, self.docs, self.last, self.kept, self.held, self.born = {}, {}, [0, 0], [], [], []; self.asked = 0
 
     def doc(self, i): need(i in self.docs, 404); return self.docs[i]
 
@@ -44,6 +44,9 @@ class Model:
             return str([j for j, d in self.docs.items() if d["owner"] == n]) + self.number(lambda d: d["key"] == s) + self.number(lambda d: (d["team_id"], d["title"]) == (i, t))
         if k == "count": return str([len(self.docs), len(self.teams), sum(d["team_id"] == i for d in self.docs.values())])
         if k == "fail": raise Refused(418)
+        if k.startswith("next "):
+            self.asked += 1; i += self.asked % 2; k = {"next tag": "tag", "next mark": "mark", "next by": "by", "next see": "see", "next qty": "part qty", "next owner": "owner more"}[k]
+            if k == "part qty": n = 0
         d = self.doc(i)
         if k == "gone": del self.docs[i]
         elif k == "key": self.unique(d, key=s); d["key"] = s
@@ -84,6 +87,14 @@ class Model:
         elif k == "part mark": need(n < len(d["parts"]), 500); d["parts"][n]["marks"].append(s); d["parts"][n]["qty"] += 1
         elif k == "part gone": need(n < len(d["parts"]), 500); return d["parts"].pop(n)["name"]
         elif k == "see": d["seen"] += [s] * (s not in d["seen"])
+        elif k in ("see more", "see all"): d["seen"] += [x for x in dict.fromkeys((s, t) if k == "see more" else (t,)) if x not in d["seen"]]
+        elif k == "see none": d["seen"] = []
+        elif k == "tags more": d["tags"] += [s, t]
+        elif k == "tags none": d["tags"].clear()
+        elif k == "by join": d["by"].update({s: [n], t: [m, n]})
+        elif k == "by none": d["by"] = {}
+        elif k == "mark": need(d["parts"], 500); d["parts"][0]["marks"].append(s)
+        elif k == "owner more": d["owner"] += m
         elif k == "unsee": need(s in d["seen"], 500); d["seen"].remove(s)
         elif k == "state": d["state"] = "New" if n == 0 else {"Named": [s]} if n == 1 else {"Pair": [m, [s, t]]}
         elif k == "total": d["total"] = d["total"] * 1000000007 + n
@@ -112,7 +123,7 @@ class Model:
 
 WORDS = ["a", "b", "", "é", "x y", "line\nbreak", "\"q\"", "ten chars.", "w" * 40, "long " * 60, "z" * 9000]
 OPS = ("doc doc doc gone key owner owner move title title opt opt tag tag tag,at tags untag sort by by by,more by,more by,less part part part,qty part,qty "
-       "part,mark part,mark part,gone by,many by,has same,tag swap reverse touch touch nothing there there part,swap tally tally tally num num num,at num,at num,pop num,pop int int int int,pop int,pop by,at by,at flag flag flag,at flag,at pair maybe maybe,at by,again see see unsee state state total keep find count team team,name team,note").split()
+       "part,mark part,mark part,gone by,many by,has same,tag swap reverse touch touch nothing there there part,swap tally tally tally num num num,at num,at num,pop num,pop int int int int,pop int,pop by,at by,at flag flag flag,at flag,at pair maybe maybe,at by,again see see see,more see,more see,all see,none tags,more tags,none by,join by,none next,tag next,mark next,by next,see next,qty next,owner unsee state state total keep find count team team,name team,note").split()
 
 def op(r, m):
     k = r.choice(OPS).replace(",", " ")
@@ -127,7 +138,7 @@ def op(r, m):
     o = {"k": k, "id": r.choice(teams if k.startswith("team") or k in ("doc", "count", "find") else docs), "n": r.randrange(6), "m": r.randrange(5), "s": word(), "t": word()}
     if r.random() < .01: o["id"] = r.randrange(1, 60)
     if k == "move": o["n"] = r.choice(teams)
-    if k in ("by", "by more", "by less", "by again", "by at", "tally", "see", "unsee", "by many", "by has"): o["s"] = r.choice("abcdefghij") * r.choice((1, 1, 30))
+    if k in ("by", "by more", "by less", "by again", "by at", "tally", "see", "see more", "see all", "unsee", "next by", "by many", "by has"): o["s"] = r.choice("abcdefghij") * r.choice((1, 1, 30))
     if k.startswith(("num", "int", "flag")): o["n"], o["m"] = r.choice((0, 0, 1)), r.choice((0, 0, 1)) # what is taken out is often 0, and only a length tells
     if k == "team note" or k == "opt": o["n"] = r.choice((0, 1, 2, 50))
     if r.random() < .8: o["k"] = "try " + k
@@ -184,7 +195,7 @@ def play(a, seed, port, bad):
             if status == 200: same(f"answer to {ops}", ["caught" if x.startswith("caught ") else x for x in json.loads(b)], out)
             if step % 7 == 0: look(True)
             if r.random() < .02:
-                s.stop(r.choice((signal.SIGTERM, signal.SIGKILL))); s.start(); m.kept, m.held = [], []; look(True); counts["starts"] = counts.get("starts", 0) + 1
+                s.stop(r.choice((signal.SIGTERM, signal.SIGKILL))); s.start(); m.kept, m.held, m.asked = [], [], 0; look(True); counts["starts"] = counts.get("starts", 0) + 1
         look(True)
         print(f"seed {seed}: {a.steps} transactions agree, {len(m.docs)} rows at the end, {counts}")
     except Exception as e:

@@ -1128,11 +1128,14 @@ List *mapItems(Map *m) {
     return l;
 }
 
-void map_update(Map *m, Map *o) {
+void set_add(Map *s, u64 x);
+
+void map_update(Map *m, Map *o) { // of two sets as well: s |= t
     i64 n = o->n; // o may be m, and a nan in it is added once more: go over the entries it has now
     for (i64 i = live(o, 0); i < n; i = live(o, i + 1)) {
         u64 *e = entry(o, i);
-        map_set(m, e[0], e[o->pair]);
+        if (o->pair) map_set(m, e[0], e[1]);
+        else set_add(m, e[0]);
     }
 }
 

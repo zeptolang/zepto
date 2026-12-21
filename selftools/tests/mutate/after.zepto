@@ -1,0 +1,99 @@
+# What one mistake or one request leaves behind must not change the verdict on the next.
+# expect: 1 check GET /tags/{id}: the check `t.owner_id != me.id` is missing
+# expect: 1 check GET /tags/{id}/name: the check `t.owner_id != me.id` is missing
+# expect: 4 bound short: `<=` instead of `<` in `len(s) < 10`
+# expect: 5 status GET /tags/{id}/name: answers 400 instead of 404
+
+table User { name: str }
+table Tag { name: str unique, owner_id: int }
+
+fn auth(req: Request) -> User {
+    return User.find(name=req.bearer()) ?? fail(401, "log in")
+}
+
+fn own(me: User, id: int) -> Tag {
+    let t = Tag.get(id) ?? fail(404, "no such tag")
+    if t.owner_id != me.id { fail(403, "not yours") }
+    return t
+}
+
+fn short(s: str) -> bool {
+    return len(s) < 10
+}
+
+# the failure that stops an endless loop is caught here, and the answer is right all the same
+fn settle(n: int) -> int {
+    let i = 0
+    try {
+        while i < n {
+            i += 1
+        }
+    } catch e {
+        return n
+    }
+    return i
+}
+
+route GET "/tags/{id}" (me: User = auth, id: int) -> Tag {
+    return own(me, id)
+}
+
+route DELETE "/tags/{id}" (me: User = auth, id: int) {
+    own(me, id).delete()
+}
+
+route GET "/short" (s: str) -> str {
+    return f"{short(s)} {settle(len(s))}"
+}
+
+route GET "/tags/{id}/name" (me: User = auth, id: int) -> str {
+    let t = Tag.get(id) ?? fail(404, "no such tag")
+    if t.owner_id != me.id { fail(404, "no such tag") }
+    return t.name
+}
+
+fn two() {
+    User.add(name="ann")
+    User.add(name="bob")
+    Tag.add(name="red", owner_id=1)
+}
+
+# notices that `unique` is missing; `short` comes later and must not be noticed because of it
+test "a name is taken once" {
+    two()
+    let why = ""
+    try {
+        Tag.add(name="red", owner_id=2)
+    } catch e {
+        why = e
+    }
+    assert why != ""
+    assert short("red") and not short("a very long name")
+}
+
+# the request passes with and without the check; the call after it is none of the route
+test "a request, then the function itself" {
+    two()
+    assert call("GET", "/tags/1", token="ann").status == 200
+    assert call("GET", "/tags/1/name", token="ann").body == "red"
+    assert call("GET", "/tags/9", token="ann").status == 404
+    assert call("GET", "/tags/9/name", token="ann").status == 404
+    assert call("GET", "/tags/1", token="eve").status == 401
+    assert call("DELETE", "/tags/1", token="bob").status == 403
+    let why = ""
+    try {
+        own(User.get(2)!, 1)
+    } catch e {
+        why = e
+    }
+    assert why == "not yours"
+    assert call("DELETE", "/tags/1", token="ann").status == 204 and Tag.get(1) == none
+}
+
+test "settle" {
+    assert settle(3) == 3
+}
+
+fn main() {
+    serve(port=8080, data="data")
+}

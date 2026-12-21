@@ -815,7 +815,7 @@ Str *mc_holds(void);
 enum { MC_DURABLE, MC_PIPE_R, MC_PIPE_W, MC_JPIPE_R, MC_JPIPE_W, MC_WAITING, MC_JSLEEP, MC_WORK, MC_CONNS, MC_WRITES, MC_READS, MC_RERUNS, MC_LIVE, MC_TOP };
 enum { TAG_PIPE = 5 };
 extern bool mc_show_pos;
-static bool mc_arenas; // mc_arenas: request arenas for routes that change something too (0 only to measure)
+static bool mc_arenas; // mc_arenas: request arenas for routes that change something too; only to measure: what a global grows into would go with the arena
 static bool mc_hashes[256]; // per route: it hashes a password before it changes something, so it is always tried first
 static u8 mc_score[256]; // per route that may write: high if it seldom does, then it is first tried on a snapshot
 
@@ -3282,7 +3282,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
     if (workers) {
         mc_show_pos = mc_env("ZEPTO_MC_POS", 0);
         mc_opt = mc_env("ZEPTO_MC_OPT", 1);
-        mc_arenas = mc_env("ZEPTO_MC_ARENA", 1);
+        mc_arenas = mc_env("ZEPTO_MC_ARENA", 0);
         for (i64 i = 0; i < 256; i++) mc_score[i] = 8;
         listen_on(port, host);
         mc_open(workers);

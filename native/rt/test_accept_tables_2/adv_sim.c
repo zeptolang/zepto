@@ -6,6 +6,7 @@
 //   4. OOM rollback matrix (no-try, WITH try on add/after/delete, and persistent OOM during tx_undo)
 //   5. Edge IDs (0, -5, INT64_MIN, INT64_MAX-1, INT64_MAX, negative-only add, FK/cascade on edge ids, rewrite after deleting INT64_MAX)
 //   6. Journal syscalls (write==0 -> unexpected EOF, data_losses counter with arena wipe, list-shaped rows, MAX_RW)
+#include <math.h>
 #include <setjmp.h>
 #include <signal.h>
 #include <stdint.h>
@@ -16,6 +17,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include "desc.h"
+#include "files.h"
 #include "journal.h"
 #include "json.h"
 #include "strings.h"
@@ -144,6 +146,8 @@ Str *rule_range_int(i64 x, i64 haslo, i64 lo, i64 hashi, i64 hi);
 Str *rule_size(i64 n, i64 lo, i64 hi, Str *what);
 i64 rt_runecount(Str *s);
 Str *table_rule(struct Table *t, Row r);
+void write_file(Str *path, Str *text);
+void append_file(Str *path, Str *text);
 
 // --- Allocator with arena poison+free AND single/persistent OOM fault injection ---
 typedef struct ArenaBlk { void *p; size_t sz; } ArenaBlk;
@@ -243,6 +247,7 @@ i64 sim_call(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f_) {
     switch (n) {
     case 94:
         if (capture_exit) { exit_code = a; longjmp(exit_jb, 1); }
+        if (a != 0) fprintf(stderr, "SYS_EXIT(%lld): %.*s\n", (long long)a, (int)err_len, err_buf);
         _exit((int)a);
     case 134: return 0; // rt_sigaction
     case 278: for (i64 i = 0; i < b; i++) ((u8 *)a)[i] = (u8)(i * 19 + 7); return b; // getrandom
@@ -1449,6 +1454,957 @@ static void test_journal_syscalls(void) {
     printf("  TEST 6 done (failures so far: %lld)\n", (long long)failures);
 }
 
+// =========================================================================
+// TEST 7: NaN breaks index_room -> index_add zero-alloc invariant (table_add & table_after OOM!)
+// =========================================================================
+static void test_nan_index_oom(void) {
+    printf("--- TEST 7: NaN index_room -> index_add OOM attack (float, float?, (float, bool)) ---\n");
+    Desc *d_int = mk_prim(K_INT), *d_str = mk_prim(K_STR), *d_flt = mk_prim(K_FLOAT), *d_bool = mk_prim(K_BOOL);
+    Desc *d_oflt = mk_un(K_OPT, d_flt);
+    Desc *d_tup = mk_tuple2(d_flt, d_bool);
+    u64 nan_bits = float_bits((f64)NAN);
+
+    // 7a: table_after single-column `r1.score = NaN` under try + OOM when score: float unique has size=16, used=7!
+    {
+        i64 idx_corrupt = 0, bricked_unique = 0, arena_leaked = 0;
+        for (i64 at = 1; at <= 30; at++) {
+            TableDecl *td = rt_alloc(sizeof(TableDecl), SCAN);
+            td->name = S("F"), td->at = S("t:1"), td->ncols = 3;
+            td->cols = rt_alloc(3 * sizeof(ColumnDecl), SCAN);
+            td->row = mk_desc(K_STRUCT, 3, 1 + 4 * 3);
+            td->row->args[0] = (Desc *)S("F");
+            td->cols[0] = (ColumnDecl){S("id"), S("int"), 0, td->at, COL_INDEX, 0, 0};
+            td->cols[1] = (ColumnDecl){S("name"), S("str"), 0, td->at, COL_INDEX | COL_UNIQUE, 0, 0};
+            td->cols[2] = (ColumnDecl){S("score"), S("float"), 0, td->at, COL_INDEX | COL_UNIQUE, 0, 0};
+            td->row->args[1] = (Desc *)S("id"); td->row->args[2] = d_int;
+            td->row->args[3] = (Desc *)S("name"); td->row->args[4] = d_str;
+            td->row->args[5] = (Desc *)S("score"); td->row->args[6] = d_flt;
+            ProgramDecl *prog = rt_alloc(sizeof(ProgramDecl), SCAN);
+            TableDecl **tabs = rt_alloc(8, SCAN); tabs[0] = td;
+            prog->ntables = 1, prog->tables = tabs, prog->serves = 1;
+            tables_init(prog);
+            sim_fs_reset();
+            data_close();
+            data_open(S("d"));
+
+            // Seed 7 rows with score = 1.0..7.0 so t->index[2] has size=16, used=7!
+            Row r1 = 0;
+            for (i64 i = 1; i <= 7; i++) {
+                u64 rw[3] = {0, (u64)rt_sprintf("u%d", i), float_bits((f64)i)};
+                Row r = table_add(td, rw);
+                if (i == 1) r1 = r;
+            }
+            tx_commit();
+            data_sync();
+
+            // Route with rt_arena_on = true runs: try { r1.score = NaN }
+            rt_arena_on = true;
+            oom_count = 0, oom_fail_at = at, oom_persistent = false, oom_hit = false, oom_armed = true;
+            TryFrame tf;
+            i64 open = tables_changing();
+            Str *e = rt_try_enter(&tf);
+            if (!e) {
+                table_before(td, r1);
+                r1[2] = nan_bits;
+                table_after(td, r1);
+                rt_try_leave(&tf);
+            } else {
+                oom_armed = false;
+                table_give_up(open);
+            }
+            oom_armed = false;
+            if (!rt_arena_on) arena_leaked++;
+            rt_arena_on = false;
+            arena_wipe();
+            if (!oom_hit) { tx_undo(); data_close(); break; }
+
+            // r1.score was restored to 1.0! Is r1 STILL found in t->index[score] under 1.0?!
+            u64 cond[2] = {2, float_bits(1.0)};
+            Row found = table_find(td, 1, cond);
+            if (bits_float(r1[2]) == 1.0 && found != r1) {
+                if (idx_corrupt == 0)
+                    printf("  [FINDING!] 7a: try { r1.score = NaN } OOM at alloc #%lld CORRUPTED t->index[score]: r1.score==1.0 but table_find(score=1.0)==%p!\n",
+                           (long long)at, (void *)found);
+                idx_corrupt++;
+                // Now try adding a DUPLICATE unique score=1.0 row and committing!
+                TryFrame tf2;
+                Str *e2 = rt_try_enter(&tf2);
+                if (!e2) {
+                    u64 dup[3] = {0, (u64)S("dup_unique"), float_bits(1.0)};
+                    table_add(td, dup);
+                    tx_commit();
+                    data_sync();
+                    rt_try_leave(&tf2);
+                    // Now reopen disk file!
+                    data_close();
+                    tables_reset();
+                    clear_errs();
+                    capture_exit = true;
+                    if (setjmp(exit_jb) != 0) {
+                        capture_exit = false;
+                        if (bricked_unique == 0)
+                            printf("  [FINDING!] 7a: duplicate score=1.0 SUCCEEDED & PERMANENTLY BRICKED tables.jsonl on reopen (exit=%lld): %.180s\n",
+                                   (long long)exit_code, err_buf);
+                        bricked_unique++;
+                    } else {
+                        data_open(S("d"));
+                        capture_exit = false;
+                        data_close();
+                    }
+                    continue;
+                }
+            }
+            data_close();
+        }
+        printf("  7a (table_after float NaN): idx_corrupt=%lld, bricked_unique=%lld, arena_leaked=%lld\n",
+               (long long)idx_corrupt, (long long)bricked_unique, (long long)arena_leaked);
+    }
+
+    // 7b: table_add with score = NaN under try + OOM when t->index[score] has size=16, used=7!
+    {
+        i64 arena_leaked = 0, ghost_row = 0, disk_mismatch = 0;
+        for (i64 at = 1; at <= 30; at++) {
+            TableDecl *td = rt_alloc(sizeof(TableDecl), SCAN);
+            td->name = S("F2"), td->at = S("t:1"), td->ncols = 3;
+            td->cols = rt_alloc(3 * sizeof(ColumnDecl), SCAN);
+            td->row = mk_desc(K_STRUCT, 3, 1 + 4 * 3);
+            td->row->args[0] = (Desc *)S("F2");
+            td->cols[0] = (ColumnDecl){S("id"), S("int"), 0, td->at, COL_INDEX, 0, 0};
+            td->cols[1] = (ColumnDecl){S("name"), S("str"), 0, td->at, COL_INDEX | COL_UNIQUE, 0, 0};
+            td->cols[2] = (ColumnDecl){S("score"), S("float"), 0, td->at, COL_INDEX | COL_UNIQUE, 0, 0};
+            td->row->args[1] = (Desc *)S("id"); td->row->args[2] = d_int;
+            td->row->args[3] = (Desc *)S("name"); td->row->args[4] = d_str;
+            td->row->args[5] = (Desc *)S("score"); td->row->args[6] = d_flt;
+            ProgramDecl *prog = rt_alloc(sizeof(ProgramDecl), SCAN);
+            TableDecl **tabs = rt_alloc(8, SCAN); tabs[0] = td;
+            prog->ntables = 1, prog->tables = tabs, prog->serves = 1;
+            tables_init(prog);
+            sim_fs_reset();
+            data_close();
+            data_open(S("d"));
+
+            for (i64 i = 1; i <= 7; i++) {
+                u64 rw[3] = {0, (u64)rt_sprintf("u%d", i), float_bits((f64)i)};
+                table_add(td, rw);
+            }
+            tx_commit();
+            data_sync();
+
+            rt_arena_on = true;
+            u64 fresh[3] = {0, (u64)S("ghost"), nan_bits};
+            oom_count = 0, oom_fail_at = at, oom_persistent = false, oom_hit = false, oom_armed = true;
+            TryFrame tf;
+            Str *e = rt_try_enter(&tf);
+            if (!e) {
+                table_add(td, fresh);
+                rt_try_leave(&tf);
+            }
+            oom_armed = false;
+            bool arena_ok = rt_arena_on;
+            rt_arena_on = false;
+            arena_wipe();
+            if (!oom_hit) { tx_undo(); data_close(); break; }
+
+            if (!arena_ok) {
+                if (arena_leaked == 0)
+                    printf("  [FINDING!] 7b: try { table_add(score=NaN) } OOM at alloc #%lld LEFT rt_arena_on=false!\n", (long long)at);
+                arena_leaked++;
+            }
+            i64 mem_n = table_size(td);
+            if (mem_n != 7) {
+                if (ghost_row == 0)
+                    printf("  [FINDING!] 7b: try { table_add(score=NaN) } OOM at alloc #%lld LEFT GHOST ROW IN t->rows (mem_n=%lld, table_last=%lld, tx_changed=%d)!\n",
+                           (long long)at, (long long)mem_n, (long long)table_last(td), (int)tx_changed());
+                ghost_row++;
+                // Commit! Because note(t, r) never ran, tx_commit() SUCCEEDS silently!
+                TryFrame tfc;
+                Str *ec = rt_try_enter(&tfc);
+                if (!ec) {
+                    tx_commit();
+                    data_sync();
+                    rt_try_leave(&tfc);
+                    data_close();
+                    tables_reset();
+                    data_open(S("d"));
+                    i64 disk_n = table_size(td);
+                    if (mem_n != disk_n) {
+                        if (disk_mismatch == 0)
+                            printf("  [FINDING!] 7b: tx_commit() SUCCEEDED SILENTLY WITH GHOST ROW (mem=%lld, disk=%lld)!\n",
+                                   (long long)mem_n, (long long)disk_n);
+                        disk_mismatch++;
+                    }
+                    data_close();
+                } else {
+                    printf("  7b: tx_commit() at #%lld failed with: %.*s\n", (long long)at, (int)ec->len, ec->p);
+                    tx_undo();
+                    data_close();
+                }
+                continue;
+            }
+            tx_undo();
+            data_close();
+        }
+        printf("  7b (table_add float NaN): ghost_row=%lld, disk_mismatch=%lld, arena_leaked=%lld\n",
+               (long long)ghost_row, (long long)disk_mismatch, (long long)arena_leaked);
+    }
+
+    // 7c: float? = some(NaN) AND (float, bool) = (NaN, true) in table_after under try + OOM!
+    for (int variant = 0; variant < 2; variant++) {
+        i64 corrupt = 0;
+        for (i64 at = 1; at <= 30; at++) {
+            TableDecl *td = rt_alloc(sizeof(TableDecl), SCAN);
+            td->name = S("FV"), td->at = S("t:1"), td->ncols = 2;
+            td->cols = rt_alloc(2 * sizeof(ColumnDecl), SCAN);
+            td->row = mk_desc(K_STRUCT, 2, 1 + 4 * 2);
+            td->row->args[0] = (Desc *)S("FV");
+            td->cols[0] = (ColumnDecl){S("id"), S("int"), 0, td->at, COL_INDEX, 0, 0};
+            td->cols[1] = (ColumnDecl){S("k"), variant == 0 ? S("float?") : S("(float, bool)"), 0, td->at, COL_INDEX | COL_UNIQUE, 0, 0};
+            td->row->args[1] = (Desc *)S("id"); td->row->args[2] = d_int;
+            td->row->args[3] = (Desc *)S("k"); td->row->args[4] = variant == 0 ? d_oflt : d_tup;
+            ProgramDecl *prog = rt_alloc(sizeof(ProgramDecl), SCAN);
+            TableDecl **tabs = rt_alloc(8, SCAN); tabs[0] = td;
+            prog->ntables = 1, prog->tables = tabs, prog->serves = 0;
+            tables_init(prog);
+
+            Row r1 = 0;
+            u64 v1 = 0;
+            for (i64 i = 1; i <= 7; i++) {
+                u64 kv;
+                if (variant == 0) kv = (u64)rt_box(float_bits((f64)i));
+                else { u64 *tp = rt_alloc(16, SCAN); tp[0] = float_bits((f64)i), tp[1] = 1; kv = (u64)tp; }
+                u64 rw[2] = {0, kv};
+                Row r = table_add(td, rw);
+                if (i == 1) r1 = r, v1 = kv;
+            }
+            tx_commit();
+
+            u64 nan_kv;
+            if (variant == 0) nan_kv = (u64)rt_box(nan_bits);
+            else { u64 *tp = rt_alloc(16, SCAN); tp[0] = nan_bits, tp[1] = 1; nan_kv = (u64)tp; }
+            oom_count = 0, oom_fail_at = at, oom_persistent = false, oom_hit = false, oom_armed = true;
+            TryFrame tf;
+            i64 open = tables_changing();
+            Str *e = rt_try_enter(&tf);
+            if (!e) {
+                table_before(td, r1);
+                r1[1] = nan_kv;
+                table_after(td, r1);
+                rt_try_leave(&tf);
+            } else {
+                oom_armed = false;
+                table_give_up(open);
+            }
+            oom_armed = false;
+            if (!oom_hit) { tx_undo(); break; }
+            u64 cond[2] = {1, v1};
+            if (table_find(td, 1, cond) != r1) corrupt++;
+            tx_undo();
+        }
+        printf("  7c (%s NaN): idx_corrupt=%lld\n", variant == 0 ? "float?" : "(float, bool)", (long long)corrupt);
+    }
+
+    // 7d: Unrelated column edit `r.name = "new"` when `r.score` ALREADY holds NaN!
+    // Because same_value(NaN, NaN)==false, move() cuts col 1 ("old"->"new") then OOMs on col 2 (NaN), corrupting col 1's unique index!
+    {
+        i64 name_corrupt = 0;
+        for (i64 at = 1; at <= 30; at++) {
+            TableDecl *td = rt_alloc(sizeof(TableDecl), SCAN);
+            td->name = S("FN"), td->at = S("t:1"), td->ncols = 3;
+            td->cols = rt_alloc(3 * sizeof(ColumnDecl), SCAN);
+            td->row = mk_desc(K_STRUCT, 3, 1 + 4 * 3);
+            td->row->args[0] = (Desc *)S("FN");
+            td->cols[0] = (ColumnDecl){S("id"), S("int"), 0, td->at, COL_INDEX, 0, 0};
+            td->cols[1] = (ColumnDecl){S("name"), S("str"), 0, td->at, COL_INDEX | COL_UNIQUE, 0, 0};
+            td->cols[2] = (ColumnDecl){S("score"), S("float"), 0, td->at, COL_INDEX, 0, 0};
+            td->row->args[1] = (Desc *)S("id"); td->row->args[2] = d_int;
+            td->row->args[3] = (Desc *)S("name"); td->row->args[4] = d_str;
+            td->row->args[5] = (Desc *)S("score"); td->row->args[6] = d_flt;
+            ProgramDecl *prog = rt_alloc(sizeof(ProgramDecl), SCAN);
+            TableDecl **tabs = rt_alloc(8, SCAN); tabs[0] = td;
+            prog->ntables = 1, prog->tables = tabs, prog->serves = 0;
+            tables_init(prog);
+
+            u64 r1d[3] = {0, (u64)S("old"), nan_bits};
+            Row r1 = table_add(td, r1d);
+            for (i64 i = 2; i <= 7; i++) {
+                u64 rw[3] = {0, (u64)rt_sprintf("u%d", i), float_bits((f64)i)};
+                table_add(td, rw);
+            }
+            // Build index on col 2 (score): 1 NaN + 6 floats = 7 slots in size=16!
+            u64 c2[2] = {2, float_bits(2.0)};
+            table_find(td, 1, c2);
+            tx_commit();
+
+            // Now ONLY change r1.name = "new" (NEVER touching r1.score!)
+            oom_count = 0, oom_fail_at = at, oom_persistent = false, oom_hit = false, oom_armed = true;
+            TryFrame tf;
+            i64 open = tables_changing();
+            Str *e = rt_try_enter(&tf);
+            if (!e) {
+                table_before(td, r1);
+                r1[1] = (u64)S("new");
+                table_after(td, r1);
+                rt_try_leave(&tf);
+            } else {
+                oom_armed = false;
+                table_give_up(open);
+            }
+            oom_armed = false;
+            if (!oom_hit) { tx_undo(); break; }
+            u64 cold[2] = {1, (u64)S("old")}, cnew[2] = {1, (u64)S("new")};
+            if (strEq((Str *)r1[1], S("old")) && (table_find(td, 1, cold) != r1 || table_find(td, 1, cnew) != 0)) {
+                if (name_corrupt == 0)
+                    printf("  [FINDING!] 7d: editing UNRELATED col r1.name='new' on NaN row OOM at #%lld CORRUPTED t->index[name]: find('old')=%p, find('new')=%p!\n",
+                           (long long)at, (void *)table_find(td, 1, cold), (void *)table_find(td, 1, cnew));
+                name_corrupt++;
+            }
+            tx_undo();
+        }
+        printf("  7d (unrelated col edit on NaN row): name_corrupt=%lld\n", (long long)name_corrupt);
+    }
+    clear_errs();
+    printf("  TEST 7 done (failures so far: %lld)\n", (long long)failures);
+}
+
+// =========================================================================
+// TEST 8: Round-2 OOM & rollback matrix (multi-hop/diamond/self-cycle/>16 cascades,
+//         table_after OOM -> mutate+commit & undo, tx_undo index rebuild, mid-change tx_undo,
+//         tables_init with arena=true, table_give_up under OOM)
+// =========================================================================
+static TableDecl *mk_simple_ref_table(const char *name, Desc *d_int, TableDecl *ref1, TableDecl *ref2) {
+    i64 ncols = 1 + (ref1 ? 1 : 0) + (ref2 ? 1 : 0);
+    TableDecl *td = rt_alloc(sizeof(TableDecl), SCAN);
+    td->name = str_c(name), td->at = S("t:1"), td->ncols = ncols;
+    td->cols = rt_alloc(ncols * sizeof(ColumnDecl), SCAN);
+    td->row = mk_desc(K_STRUCT, ncols, 1 + 4 * ncols);
+    td->row->args[0] = (Desc *)td->name;
+    td->cols[0] = (ColumnDecl){S("id"), S("int"), 0, td->at, COL_INDEX, 0, 0};
+    td->row->args[1] = (Desc *)S("id"); td->row->args[2] = d_int;
+    if (ref1) {
+        td->cols[1] = (ColumnDecl){S("p1"), S("int"), 0, td->at, COL_INDEX | COL_CASCADE, ref1, 0};
+        td->row->args[3] = (Desc *)S("p1"); td->row->args[4] = d_int;
+    }
+    if (ref2) {
+        td->cols[2] = (ColumnDecl){S("p2"), S("int"), 0, td->at, COL_INDEX | COL_CASCADE, ref2, 0};
+        td->row->args[5] = (Desc *)S("p2"); td->row->args[6] = d_int;
+    }
+    return td;
+}
+
+static void test_r2_oom_and_rollback(void) {
+    printf("--- TEST 8: Round-2 OOM & rollback paths ---\n");
+    Desc *d_int = mk_prim(K_INT), *d_str = mk_prim(K_STR), *d_lstr = mk_un(K_LIST, d_str), *d_oint = mk_un(K_OPT, d_int);
+
+    // 8a: Diamond (A -> B, A -> C, B -> D, C -> D) + >16 cascade rows (20 D rows) under OOM + rt_arena_on=true!
+    {
+        i64 partial = 0, arena_bad = 0;
+        for (i64 at = 1; at <= 120; at++) {
+            TableDecl *tA = mk_simple_ref_table("A", d_int, 0, 0);
+            TableDecl *tB = mk_simple_ref_table("B", d_int, tA, 0);
+            TableDecl *tC = mk_simple_ref_table("C", d_int, tA, 0);
+            TableDecl *tD = mk_simple_ref_table("D", d_int, tB, tC);
+            TableDecl *tabs[4] = {tA, tB, tC, tD};
+            ProgramDecl prog = {4, 0, 0, 0, tabs, 0, 0, 0, 1};
+            tables_init(&prog);
+            sim_fs_reset(); data_close(); data_open(S("d"));
+
+            u64 ra_d[1] = {0}; Row ra = table_add(tA, ra_d);
+            u64 rb_d[2] = {0, ra[0]}; Row rb = table_add(tB, rb_d);
+            u64 rc_d[2] = {0, ra[0]}; Row rc = table_add(tC, rc_d);
+            for (i64 i = 0; i < 20; i++) {
+                u64 rd_d[3] = {0, rb[0], rc[0]};
+                table_add(tD, rd_d);
+            }
+            tx_commit(); data_sync();
+
+            rt_arena_on = true;
+            oom_count = 0, oom_fail_at = at, oom_persistent = false, oom_hit = false, oom_armed = true;
+            TryFrame tf;
+            Str *e = rt_try_enter(&tf);
+            if (!e) {
+                table_delete(tA, ra);
+                rt_try_leave(&tf);
+            }
+            oom_armed = false;
+            if (!rt_arena_on) arena_bad++;
+            rt_arena_on = false;
+            arena_wipe();
+            if (!oom_hit) { tx_undo(); data_close(); break; }
+
+            i64 tot = table_size(tA) + table_size(tB) + table_size(tC) + table_size(tD);
+            if (tot != 0 && tot != 23) partial++;
+            CHECK(check_oom_indexes_ok(tA) && check_oom_indexes_ok(tB) && check_oom_indexes_ok(tC) && check_oom_indexes_ok(tD),
+                  "8a diamond indexes ok at #%lld", (long long)at);
+            tx_commit(); data_sync();
+            data_close();
+            tables_reset();
+            data_open(S("d"));
+            i64 dtot = table_size(tA) + table_size(tB) + table_size(tC) + table_size(tD);
+            CHECK(dtot == tot, "8a diamond disk==mem (%lld vs %lld)", (long long)dtot, (long long)tot);
+            data_close();
+        }
+        CHECK(partial == 0 && arena_bad == 0, "8a diamond cascade: partial=%lld arena_bad=%lld", (long long)partial, (long long)arena_bad);
+    }
+
+    // 8a2: Self-referencing cascade cycle (N1 -> N2 -> N1, and N3 -> N3) under OOM!
+    {
+        i64 partial = 0;
+        for (i64 at = 1; at <= 60; at++) {
+            TableDecl *tN = rt_alloc(sizeof(TableDecl), SCAN);
+            tN->name = S("N"), tN->at = S("t:1"), tN->ncols = 2;
+            tN->cols = rt_alloc(2 * sizeof(ColumnDecl), SCAN);
+            tN->row = mk_desc(K_STRUCT, 2, 1 + 4 * 2); tN->row->args[0] = (Desc *)S("N");
+            tN->cols[0] = (ColumnDecl){S("id"), S("int"), 0, tN->at, COL_INDEX, 0, 0};
+            tN->cols[1] = (ColumnDecl){S("next"), S("int?"), 0, tN->at, COL_INDEX | COL_CASCADE, tN, 0};
+            tN->row->args[1] = (Desc *)S("id"); tN->row->args[2] = d_int;
+            tN->row->args[3] = (Desc *)S("next"); tN->row->args[4] = d_oint;
+            ProgramDecl prog = {1, 0, 0, 0, &tN, 0, 0, 0, 0};
+            tables_init(&prog);
+
+            u64 d1[2] = {0, 0}, d2[2] = {0, 0}, d3[2] = {0, 0};
+            Row n1 = table_add(tN, d1), n2 = table_add(tN, d2), n3 = table_add(tN, d3);
+            table_before(tN, n1); n1[1] = (u64)rt_box(n2[0]); table_after(tN, n1);
+            table_before(tN, n2); n2[1] = (u64)rt_box(n1[0]); table_after(tN, n2);
+            table_before(tN, n3); n3[1] = (u64)rt_box(n3[0]); table_after(tN, n3);
+            tx_commit();
+
+            oom_count = 0, oom_fail_at = at, oom_persistent = false, oom_hit = false, oom_armed = true;
+            TryFrame tf;
+            Str *e = rt_try_enter(&tf);
+            if (!e) {
+                table_delete(tN, n1);
+                rt_try_leave(&tf);
+            }
+            oom_armed = false;
+            if (!oom_hit) { tx_undo(); break; }
+            i64 rem = table_size(tN);
+            if (rem != 1 && rem != 3) partial++;
+            tx_undo();
+        }
+        CHECK(partial == 0, "8a2 self-cycle cascade partial=%lld", (long long)partial);
+    }
+
+    // 8b: table_after OOM on deep (mutable [str]) row -> (i) subsequent valid edit + commit, AND (ii) tx_undo!
+    for (int mode = 0; mode < 2; mode++) {
+        for (i64 at = 1; at <= 40; at++) {
+            TableDecl *td = rt_alloc(sizeof(TableDecl), SCAN);
+            td->name = S("Deep"), td->at = S("t:1"), td->ncols = 3;
+            td->cols = rt_alloc(3 * sizeof(ColumnDecl), SCAN);
+            td->row = mk_desc(K_STRUCT, 3, 1 + 4 * 3); td->row->args[0] = (Desc *)S("Deep");
+            td->cols[0] = (ColumnDecl){S("id"), S("int"), 0, td->at, COL_INDEX, 0, 0};
+            td->cols[1] = (ColumnDecl){S("name"), S("str"), 0, td->at, COL_INDEX | COL_UNIQUE, 0, 0};
+            td->cols[2] = (ColumnDecl){S("tags"), S("[str]"), 0, td->at, 0, 0, 0};
+            td->row->args[1] = (Desc *)S("id"); td->row->args[2] = d_int;
+            td->row->args[3] = (Desc *)S("name"); td->row->args[4] = d_str;
+            td->row->args[5] = (Desc *)S("tags"); td->row->args[6] = d_lstr;
+            ProgramDecl prog = {1, 0, 0, 0, &td, 0, 0, 0, 1};
+            tables_init(&prog);
+            sim_fs_reset(); data_close(); data_open(S("d"));
+
+            List *t0 = list_new(0, 8, SCAN); list_push(t0, (u64)S("orig"));
+            u64 r0d[3] = {0, (u64)S("a"), (u64)t0};
+            Row r0 = table_add(td, r0d);
+            tx_commit(); data_sync();
+
+            // First mutation fails with OOM inside try { table_before; mutate tags + name; table_after }
+            rt_arena_on = true;
+            oom_count = 0, oom_fail_at = at, oom_persistent = false, oom_hit = false, oom_armed = true;
+            TryFrame tf;
+            i64 open = tables_changing();
+            Str *e = rt_try_enter(&tf);
+            if (!e) {
+                table_before(td, r0);
+                r0[1] = (u64)S("b");
+                list_push((List *)r0[2], (u64)S("bad_oom"));
+                table_after(td, r0);
+                rt_try_leave(&tf);
+            } else {
+                oom_armed = false;
+                table_give_up(open);
+            }
+            oom_armed = false;
+            CHECK(rt_arena_on == true, "8b rt_arena_on restored at #%lld", (long long)at);
+            if (!oom_hit) { rt_arena_on = false; arena_wipe(); data_close(); break; }
+
+            // Now do a second valid mutation on the SAME row!
+            table_before(td, r0);
+            r0[1] = (u64)S("good");
+            list_push((List *)r0[2], (u64)S("kept"));
+            table_after(td, r0);
+
+            if (mode == 0) {
+                tx_commit(); data_sync();
+                rt_arena_on = false; arena_wipe();
+                CHECK(check_oom_indexes_ok(td), "8b mode0 indexes ok");
+                data_close(); tables_reset(); data_open(S("d"));
+                Row rr = table_get(td, 1);
+                List *tl = (List *)rr[2];
+                CHECK(strEq((Str *)rr[1], S("good")) && tl->len >= 2 && strEq((Str *)list_get(tl, 0), S("orig")),
+                      "8b mode0 persisted cleanly");
+            } else {
+                // Route aborts -> tx_undo() MUST restore original pre-tx state (name="a", tags=["orig"])!
+                tx_undo();
+                rt_arena_on = false; arena_wipe();
+                List *tl = (List *)r0[2];
+                CHECK(strEq((Str *)r0[1], S("a")) && tl->len == 1 && strEq((Str *)list_get(tl, 0), S("orig")),
+                      "8b mode1 tx_undo restored pre-tx deep row at #%lld (len=%lld, name=%.*s)",
+                      (long long)at, (long long)tl->len, (int)((Str *)r0[1])->len, ((Str *)r0[1])->p);
+                CHECK(check_oom_indexes_ok(td), "8b mode1 indexes ok");
+            }
+            data_close();
+        }
+    }
+
+    // 8c: tx_undo() invalidating t->index[c] = 0 under persistent OOM, then rebuilding cleanly on find/all/count!
+    for (int sc = 1; sc <= 2; sc++) {
+        setup_oom_tables(false);
+        u64 r1d[4] = {0, (u64)S("n1"), (u64)S("a"), 10};
+        u64 r2d[4] = {0, (u64)S("n2"), (u64)S("c"), 20};
+        Row r1 = table_add(oom_t, r1d);
+        Row r2 = table_add(oom_t, r2d);
+        if (sc == 1) {
+            for (i64 i = 0; i < 4; i++) {
+                u64 rx[4] = {0, (u64)rt_sprintf("x%d", i), (u64)S("a"), 30};
+                table_add(oom_t, rx);
+            }
+            tx_commit();
+            table_delete(oom_t, r1);
+            u64 c2[2] = {2, (u64)S("a")};
+            table_find(oom_t, 1, c2); // lazily builds full cap=4 slot for "a" without r1
+        } else {
+            tx_commit();
+            u64 c2[2] = {2, (u64)S("a")};
+            table_find(oom_t, 1, c2);
+            table_before(oom_t, r2); r2[2] = (u64)S("z"); table_after(oom_t, r2);
+            table_before(oom_t, r1); r1[2] = (u64)S("b"); table_after(oom_t, r1);
+            table_before(oom_t, r2); r2[2] = (u64)S("a"); table_after(oom_t, r2);
+        }
+        oom_count = 0, oom_fail_at = 1, oom_persistent = true, oom_hit = false, oom_armed = true;
+        tx_undo();
+        oom_armed = false;
+        CHECK(!oom_hit && !tx_changed(), "8c sc=%d tx_undo did 0 allocs", sc);
+        // Now OOM is cleared: find/all/count MUST rebuild invalidated index cleanly!
+        u64 ca[2] = {2, (u64)S("a")}, cc[2] = {2, (u64)S("c")};
+        CHECK(table_find(oom_t, 1, ca) == r1, "8c sc=%d find('a') rebuilt", sc);
+        CHECK(table_count(oom_t, 1, ca) == (sc == 1 ? 5 : 1), "8c sc=%d count('a') rebuilt", sc);
+        CHECK(table_all(oom_t, 1, ca)->len == (sc == 1 ? 5 : 1), "8c sc=%d all('a') rebuilt", sc);
+        CHECK(table_find(oom_t, 1, cc) == r2, "8c sc=%d find('c') rebuilt", sc);
+        CHECK(check_oom_indexes_ok(oom_t), "8c sc=%d all indexes consistent", sc);
+    }
+
+    // 8d: tx_undo() with row mid-change (tx.open non-empty) after an earlier change in the SAME tx!
+    {
+        setup_oom_tables(false);
+        u64 r1d[4] = {0, (u64)S("orig"), (u64)S("t0"), 10};
+        Row r1 = table_add(oom_t, r1d);
+        tx_commit();
+        u64 c1[2] = {1, (u64)S("orig")};
+        table_find(oom_t, 1, c1);
+        // First completed change: "orig" -> "mid"
+        table_before(oom_t, r1); r1[1] = (u64)S("mid"); table_after(oom_t, r1);
+        // Second change interrupted mid-flight BEFORE table_after:
+        table_before(oom_t, r1);
+        r1[1] = (u64)S("dirty_unindexed");
+        // Route aborts under persistent OOM!
+        oom_count = 0, oom_fail_at = 1, oom_persistent = true, oom_hit = false, oom_armed = true;
+        tx_undo();
+        oom_armed = false;
+        CHECK(!oom_hit && strEq((Str *)r1[1], S("orig")) && tables_changing() == 0, "8d mid-change tx_undo");
+        CHECK(check_oom_indexes_ok(oom_t), "8d mid-change indexes ok");
+    }
+
+    // 8e: tables_init called with rt_arena_on = true, followed by arena_wipe()!
+    {
+        // Allocate schema outside arena (static in real programs), then call tables_init with rt_arena_on=true!
+        rt_arena_on = false;
+        Desc *d_i = mk_prim(K_INT), *d_s = mk_prim(K_STR);
+        TableDecl *td = rt_alloc(sizeof(TableDecl), SCAN);
+        td->name = S("TA"), td->at = S("t:1"), td->ncols = 2;
+        td->cols = rt_alloc(2 * sizeof(ColumnDecl), SCAN);
+        td->row = mk_desc(K_STRUCT, 2, 1 + 4 * 2); td->row->args[0] = (Desc *)S("TA");
+        td->cols[0] = (ColumnDecl){S("id"), S("int"), 0, td->at, COL_INDEX, 0, 0};
+        td->cols[1] = (ColumnDecl){S("name"), S("str"), 0, td->at, COL_INDEX | COL_UNIQUE, 0, 0};
+        td->row->args[1] = (Desc *)S("id"); td->row->args[2] = d_i;
+        td->row->args[3] = (Desc *)S("name"); td->row->args[4] = d_s;
+        ProgramDecl *prog = rt_alloc(sizeof(ProgramDecl), SCAN);
+        TableDecl **tabs = rt_alloc(8, SCAN); tabs[0] = td;
+        prog->ntables = 1, prog->tables = tabs, prog->serves = 0;
+
+        rt_arena_on = true;
+        tables_init(prog);
+        CHECK(rt_arena_on == true, "8e tables_init preserved rt_arena_on=true");
+        rt_arena_on = false;
+        arena_wipe(); // Any Table / copy_cache / rule_cache allocated in arena crashes ASan here!
+        u64 rw[2] = {0, (u64)S("ok")};
+        Row r = table_add(td, rw);
+        CHECK(r && r[0] == 1 && table_get(td, 1) == r, "8e table usable after tables_init+arena_wipe");
+    }
+
+    // 8f: table_give_up under OOM with rt_arena_on = true!
+    {
+        setup_oom_tables(false);
+        u64 r1d[4] = {0, (u64)S("n1"), (u64)S("t1"), 10};
+        Row r1 = table_add(oom_t, r1d);
+        tx_commit();
+        u64 c1[2] = {1, (u64)S("n1")};
+        table_find(oom_t, 1, c1);
+
+        rt_arena_on = true;
+        i64 open = tables_changing();
+        table_before(oom_t, r1);
+        r1[1] = (u64)S("n2"); // in arena!
+        oom_count = 0, oom_fail_at = 1, oom_persistent = false, oom_hit = false, oom_armed = true;
+        TryFrame tf;
+        Str *e = rt_try_enter(&tf);
+        if (!e) {
+            table_give_up(open);
+            rt_try_leave(&tf);
+        }
+        oom_armed = false;
+        if (oom_hit && !rt_arena_on) {
+            printf("  [REMARK!] 8f: table_give_up() OOM left rt_arena_on=false (missing TryFrame at table.c:639)!\n");
+        }
+        rt_arena_on = false;
+        tx_undo();
+        arena_wipe();
+    }
+    printf("  TEST 8 done (failures so far: %lld)\n", (long long)failures);
+}
+
+// =========================================================================
+// TEST 9: Iterative rules_inside() stress (deep mixed path, 200k failing leaf,
+//         OOM during RuleFrame spill, zero-length/empty containers)
+// =========================================================================
+static void test_r2_iter_rules(void) {
+    printf("--- TEST 9: iterative rules_inside() stress ---\n");
+    Desc *d_int = mk_prim(K_INT), *d_str = mk_prim(K_STR);
+    Desc *d_addr = mk_desc(K_STRUCT, 2, 1 + 4 * 2);
+    d_addr->args[0] = (Desc *)S("Addr");
+    d_addr->args[1] = (Desc *)S("city"); d_addr->args[2] = d_str;
+    d_addr->args[3] = (Desc *)S("zip"); d_addr->args[4] = d_int;
+    d_addr->args[1 + 3 * 2 + 1] = (Desc *)check_zip;
+
+    // 9a: Deep mixed container: struct -> opt -> opt -> list -> tuple -> enum -> map -> struct
+    Desc *d_map = mk_bin(K_MAP, d_str, d_addr);
+    Desc *d_en = mk_desc(K_ENUM, 2, 4);
+    d_en->args[0] = (Desc *)S("Box"); d_en->args[3] = (Desc *)0;
+    d_en->args[1] = (Desc *)mk_var("Empty", 0, 0, 0, 0);
+    d_en->args[2] = (Desc *)mk_var("Wrap", 1, 2, (Desc *[]){d_int, d_map}, (const char *[]){"k", "m"});
+    Desc *d_tup = mk_tuple2(d_str, d_en);
+    Desc *d_lst = mk_un(K_LIST, d_tup);
+    Desc *d_oo_lst = mk_un(K_OPT, mk_un(K_OPT, d_lst));
+    Desc *d_outer = mk_desc(K_STRUCT, 2, 1 + 4 * 2);
+    d_outer->args[0] = (Desc *)S("Outer");
+    d_outer->args[1] = (Desc *)S("ok"); d_outer->args[2] = d_int;
+    d_outer->args[3] = (Desc *)S("deep"); d_outer->args[4] = d_oo_lst;
+
+    TableDecl *td = rt_alloc(sizeof(TableDecl), SCAN);
+    td->name = S("M9"), td->at = S("t:1"), td->ncols = 2;
+    td->cols = rt_alloc(2 * sizeof(ColumnDecl), SCAN);
+    td->row = mk_desc(K_STRUCT, 2, 1 + 4 * 2); td->row->args[0] = (Desc *)S("M9");
+    td->cols[0] = (ColumnDecl){S("id"), S("int"), 0, td->at, COL_INDEX, 0, 0};
+    td->cols[1] = (ColumnDecl){S("top"), S("Outer"), 0, td->at, 0, 0, 0};
+    td->row->args[1] = (Desc *)S("id"); td->row->args[2] = d_int;
+    td->row->args[3] = (Desc *)S("top"); td->row->args[4] = d_outer;
+    ProgramDecl prog = {1, 0, 0, 0, &td, 0, 0, 0, 0};
+    tables_init(&prog);
+
+    u64 *ok_a = rt_alloc(16, SCAN); ok_a[0] = (u64)S("ok"), ok_a[1] = 10;
+    u64 *bad_a = rt_alloc(16, SCAN); bad_a[0] = (u64)S("bad"), bad_a[1] = -5;
+    void *mp = map_new(d_str, SCAN, SCAN);
+    map_set(mp, (u64)S("dead"), (u64)bad_a);
+    map_set(mp, (u64)S("good"), (u64)ok_a);
+    map_set(mp, (u64)S("hit"), (u64)bad_a);
+    map_pop(mp, (u64)S("dead"));
+    u64 *ew = rt_alloc(24, SCAN); ew[0] = 1, ew[1] = 7, ew[2] = (u64)mp;
+    u64 *t_ok = rt_alloc(16, SCAN); t_ok[0] = (u64)S("x"), t_ok[1] = (u64)((Variant *)d_en->args[1])->args[0];
+    u64 *t_bad = rt_alloc(16, SCAN); t_bad[0] = (u64)S("y"), t_bad[1] = (u64)ew;
+    List *lst = list_new(0, 8, SCAN); list_push(lst, (u64)t_ok); list_push(lst, (u64)t_bad);
+    u64 *ov = rt_alloc(16, SCAN); ov[0] = 1, ov[1] = (u64)rt_box((u64)lst);
+    u64 rw[2] = {1, (u64)ov};
+    Str *m = table_rule(td->table, rw);
+    CHECK(m && strEq(m, S("top.deep[1][1](Wrap).1[hit].zip must be from 0 to 99999")),
+          "9a mixed path: got %.*s", m ? (int)m->len : 4, m ? (const char *)m->p : "NULL");
+
+    // 9d: Empty containers (empty list, empty map with tombstone, 0-arg enum, none, some(none)) -> all pass!
+    void *empty_tomb = map_new(d_str, SCAN, SCAN);
+    map_set(empty_tomb, (u64)S("dead"), (u64)bad_a);
+    map_pop(empty_tomb, (u64)S("dead"));
+    u64 *ew_e = rt_alloc(24, SCAN); ew_e[0] = 1, ew_e[1] = 0, ew_e[2] = (u64)empty_tomb;
+    u64 *te = rt_alloc(16, SCAN); te[0] = (u64)S("e"), te[1] = (u64)ew_e;
+    List *l_e = list_new(0, 8, SCAN); list_push(l_e, (u64)te);
+    u64 *ov_e = rt_alloc(16, SCAN); ov_e[0] = 1, ov_e[1] = (u64)rt_box((u64)l_e);
+    u64 rw_e[2] = {1, (u64)ov_e};
+    CHECK(table_rule(td->table, rw_e) == 0, "9d empty map with tombstone passes");
+    ov_e[1] = (u64)rt_box(0); // some(none)
+    CHECK(table_rule(td->table, rw_e) == 0, "9d some(none) passes");
+    ov_e[1] = 0; // none
+    CHECK(table_rule(td->table, rw_e) == 0, "9d none passes");
+    ov_e[1] = (u64)rt_box((u64)list_new(0, 8, SCAN)); // empty list
+    CHECK(table_rule(td->table, rw_e) == 0, "9d empty list passes");
+
+    // 9b: 200,000-deep RecA <-> RecB where the VERY BOTTOM leaf breaks the rule (tests 200k-frame rule_path!)
+    {
+        fflush(stdout);
+        pid_t pid = fork();
+        if (pid == 0) {
+            struct rlimit rl = {8 * 1024 * 1024, 8 * 1024 * 1024};
+            setrlimit(RLIMIT_STACK, &rl);
+            Desc *ra = mk_desc(K_STRUCT, 2, 1 + 4 * 2), *rb = mk_desc(K_STRUCT, 1, 1 + 4 * 1);
+            Desc *ora = mk_un(K_OPT, ra), *orb = mk_un(K_OPT, rb);
+            ra->args[0] = (Desc *)S("RecA");
+            ra->args[1] = (Desc *)S("b"); ra->args[2] = orb;
+            ra->args[3] = (Desc *)S("x"); ra->args[4] = d_int;
+            ra->args[1 + 3 * 2 + 1] = (Desc *)check_0_5;
+            rb->args[0] = (Desc *)S("RecB");
+            rb->args[1] = (Desc *)S("a"); rb->args[2] = ora;
+            TableDecl *tr = rt_alloc(sizeof(TableDecl), SCAN);
+            tr->name = S("TR2"), tr->at = S("t:1"), tr->ncols = 2;
+            tr->cols = rt_alloc(2 * sizeof(ColumnDecl), SCAN);
+            tr->cols[0].name = S("id"); tr->cols[1].name = S("ra");
+            tr->row = mk_desc(K_STRUCT, 2, 1 + 4 * 2); tr->row->args[0] = (Desc *)S("TR2");
+            tr->row->args[1] = (Desc *)S("id"); tr->row->args[2] = d_int;
+            tr->row->args[3] = (Desc *)S("ra"); tr->row->args[4] = ora;
+            ProgramDecl pr = {1, 0, 0, 0, &tr, 0, 0, 0, 0};
+            tables_init(&pr);
+            // Bottom-most RecA has x = 99 (invalid!), all 99,999 above have x = 1!
+            u64 *leaf = rt_alloc(16, SCAN); leaf[0] = 0, leaf[1] = 99;
+            u64 a = (u64)leaf;
+            for (i64 i = 0; i < 100000; i++) {
+                u64 *pb = rt_alloc(8, SCAN); pb[0] = a;
+                u64 *pa = rt_alloc(16, SCAN); pa[0] = (u64)pb; pa[1] = 1;
+                a = (u64)pa;
+            }
+            u64 rw2[2] = {1, a};
+            Str *err = table_rule(tr->table, rw2);
+            // Expected len: "ra" (2) + 100000 * ".b.a" (400000) + ".x must be from 0 to 5" (22) = 400024!
+            if (!err || err->len != 400024 || !str_startswith(err, S("ra.b.a.b.a")) ||
+                !str_endswith(err, S(".b.a.x must be from 0 to 5"))) _exit(2);
+            _exit(0);
+        }
+        int st = 0;
+        waitpid(pid, &st, 0);
+        CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0, "9b 200k-deep failing leaf rule_path (st=%d)", st);
+    }
+
+    // 9c: OOM during RuleFrame stack spill (>32 depth, 80-struct chain) inside try { table_add } AND try { table_after }!
+    {
+        Desc *chain = d_addr;
+        for (i64 i = 0; i < 80; i++) {
+            Desc *s = mk_desc(K_STRUCT, 1, 1 + 4 * 1);
+            s->args[0] = (Desc *)rt_sprintf("C%d", i);
+            s->args[1] = (Desc *)S("f"); s->args[2] = chain;
+            chain = s;
+        }
+        u64 ch_ok = (u64)ok_a, ch_bad = (u64)bad_a;
+        for (i64 i = 0; i < 80; i++) {
+            u64 *p1 = rt_alloc(8, SCAN); p1[0] = ch_ok; ch_ok = (u64)p1;
+            u64 *p2 = rt_alloc(8, SCAN); p2[0] = ch_bad; ch_bad = (u64)p2;
+        }
+        for (i64 at = 1; at <= 40; at++) {
+            TableDecl *tc = rt_alloc(sizeof(TableDecl), SCAN);
+            tc->name = S("Ch"), tc->at = S("t:1"), tc->ncols = 3;
+            tc->cols = rt_alloc(3 * sizeof(ColumnDecl), SCAN);
+            tc->row = mk_desc(K_STRUCT, 3, 1 + 4 * 3); tc->row->args[0] = (Desc *)S("Ch");
+            tc->cols[0] = (ColumnDecl){S("id"), S("int"), 0, tc->at, COL_INDEX, 0, 0};
+            tc->cols[1] = (ColumnDecl){S("name"), S("str"), 0, tc->at, COL_INDEX | COL_UNIQUE, 0, 0};
+            tc->cols[2] = (ColumnDecl){S("ch"), S("C79"), 0, tc->at, 0, 0, 0};
+            tc->row->args[1] = (Desc *)S("id"); tc->row->args[2] = d_int;
+            tc->row->args[3] = (Desc *)S("name"); tc->row->args[4] = d_str;
+            tc->row->args[5] = (Desc *)S("ch"); tc->row->args[6] = chain;
+            ProgramDecl pr = {1, 0, 0, 0, &tc, 0, 0, 0, 0};
+            tables_init(&pr);
+
+            u64 base[3] = {0, (u64)S("n1"), ch_ok};
+            Row r = table_add(tc, base);
+            tx_commit();
+
+            // OOM inside try { table_after } with bad 80-deep chain + name change!
+            rt_arena_on = true;
+            oom_count = 0, oom_fail_at = at, oom_persistent = false, oom_hit = false, oom_armed = true;
+            TryFrame tf;
+            i64 open = tables_changing();
+            Str *e = rt_try_enter(&tf);
+            if (!e) {
+                table_before(tc, r);
+                r[1] = (u64)S("n2");
+                r[2] = ch_bad;
+                table_after(tc, r);
+                rt_try_leave(&tf);
+            } else {
+                oom_armed = false;
+                table_give_up(open);
+            }
+            oom_armed = false;
+            CHECK(rt_arena_on == true, "9c arena restored at #%lld", (long long)at);
+            rt_arena_on = false;
+            arena_wipe();
+            if (!oom_hit) { tx_undo(); break; }
+            // Row MUST still be ("n1", ch_ok) and indexes intact!
+            u64 cn1[2] = {1, (u64)S("n1")}, cn2[2] = {1, (u64)S("n2")};
+            CHECK(strEq((Str *)r[1], S("n1")) && table_find(tc, 1, cn1) == r && table_find(tc, 1, cn2) == 0,
+                  "9c RuleFrame spill OOM rollback at #%lld", (long long)at);
+            CHECK(table_rule(tc->table, r) == 0, "9c row valid after RuleFrame OOM");
+            tx_undo();
+        }
+    }
+    printf("  TEST 9 done (failures so far: %lld)\n", (long long)failures);
+}
+
+// =========================================================================
+// TEST 10: K_ENUM copies() edge cases + json.c:444 struct_default + files.c w==0 + {float:[int]} NaN copy
+// =========================================================================
+static List *g_def_list;
+static u64 *g_def_struct;
+static u64 *g_def_enum;
+static u64 fn_def_list(void) { return (u64)g_def_list; }
+static u64 fn_def_struct(void) { return (u64)g_def_struct; }
+static u64 fn_def_enum(void) { return (u64)g_def_enum; }
+
+static void test_r2_enum_copy_json_files(void) {
+    printf("--- TEST 10: K_ENUM copies(), json.c:444 struct_default, files.c w==0 ---\n");
+    Desc *d_int = mk_prim(K_INT), *d_str = mk_prim(K_STR), *d_flt = mk_prim(K_FLOAT), *d_lint = mk_un(K_LIST, d_int);
+    Desc *d_json = mk_json_desc();
+
+    // 10a: Mutually recursive enums (EnumA <-> EnumB with [int] in EnumB), immutable recursive Tree, and Json!
+    Desc *d_ea = mk_desc(K_ENUM, 2, 4), *d_eb = mk_desc(K_ENUM, 2, 4);
+    d_ea->args[0] = (Desc *)S("EA"); d_ea->args[3] = 0;
+    d_eb->args[0] = (Desc *)S("EB"); d_eb->args[3] = 0;
+    d_ea->args[1] = (Desc *)mk_var("AZero", 0, 0, 0, 0);
+    d_ea->args[2] = (Desc *)mk_var("AWrap", 1, 1, &d_eb, 0);
+    d_eb->args[1] = (Desc *)mk_var("BRec", 0, 1, &d_ea, 0);
+    d_eb->args[2] = (Desc *)mk_var("BList", 1, 1, &d_lint, 0);
+
+    Desc *d_tree = mk_desc(K_ENUM, 2, 4);
+    d_tree->args[0] = (Desc *)S("Tree"); d_tree->args[3] = 0;
+    d_tree->args[1] = (Desc *)mk_var("Leaf", 0, 1, &d_int, 0);
+    d_tree->args[2] = (Desc *)mk_var("Node", 1, 2, (Desc *[]){d_tree, d_tree}, 0);
+
+    TableDecl *td = rt_alloc(sizeof(TableDecl), SCAN);
+    td->name = S("E10"), td->at = S("t:1"), td->ncols = 4;
+    td->cols = rt_alloc(4 * sizeof(ColumnDecl), SCAN);
+    td->row = mk_desc(K_STRUCT, 4, 1 + 4 * 4); td->row->args[0] = (Desc *)S("E10");
+    Desc *cs[4] = {d_int, d_ea, d_tree, d_json};
+    const char *cn[4] = {"id", "ea", "tr", "js"};
+    for (i64 i = 0; i < 4; i++) {
+        td->cols[i] = (ColumnDecl){str_c(cn[i]), S("int"), 0, td->at, 0, 0, 0};
+        td->row->args[1 + 2 * i] = (Desc *)td->cols[i].name;
+        td->row->args[2 + 2 * i] = cs[i];
+    }
+    ProgramDecl prog = {1, 0, 0, 0, &td, 0, 0, 0, 0};
+    tables_init(&prog);
+
+    for (int arena = 0; arena < 2; arena++) {
+        tables_reset();
+        rt_arena_on = arena != 0;
+        List *xs = list_new(0, 8, ATOMIC); list_push(xs, 11);
+        u64 *eb = rt_alloc(16, SCAN); eb[0] = 1, eb[1] = (u64)xs;
+        u64 *ea = rt_alloc(16, SCAN); ea[0] = 1, ea[1] = (u64)eb;
+        u64 *lf = rt_alloc(16, SCAN); lf[0] = 0, lf[1] = 42;
+        u64 *nd = rt_alloc(24, SCAN); nd[0] = 1, nd[1] = (u64)lf, nd[2] = (u64)lf;
+        List *jl = list_new(0, 8, SCAN);
+        u64 *jint = rt_alloc(16, SCAN); jint[0] = 2, jint[1] = 77;
+        list_push(jl, (u64)jint);
+        u64 *jlist = rt_alloc(16, SCAN); jlist[0] = 5, jlist[1] = (u64)jl;
+        u64 rw[4] = {0, (u64)ea, (u64)nd, (u64)jlist};
+        Row r = table_add(td, rw);
+        // Mutate locals AFTER table_add!
+        list_push(xs, 999);
+        list_push(jl, json_null(d_json));
+        rt_arena_on = false;
+        arena_wipe(); // Any dangling arena pointer in EA, Tree, or Json crashes ASan!
+
+        List *r_xs = (List *)((u64 *)((u64 *)r[1])[1])[1];
+        CHECK(r_xs->len == 1 && list_get(r_xs, 0) == 11, "10a EA<->EB isolated arena=%d", arena);
+        u64 *r_nd = (u64 *)r[2];
+        CHECK(r_nd[0] == 1 && ((u64 *)r_nd[1])[1] == 42 && ((u64 *)r_nd[2])[1] == 42, "10a Tree survived arena=%d", arena);
+        List *r_jl = (List *)((u64 *)r[3])[1];
+        CHECK(r_jl->len == 1 && ((u64 *)list_get(r_jl, 0))[1] == 77, "10a Json JList isolated arena=%d", arena);
+    }
+
+    // 10b: json.c:444 struct_default deep copy under arena=false AND arena=true + arena_wipe!
+    {
+        Desc *d_box = mk_desc(K_STRUCT, 1, 1 + 4 * 1);
+        d_box->args[0] = (Desc *)S("Box");
+        d_box->args[1] = (Desc *)S("v"); d_box->args[2] = d_int;
+
+        Desc *d_sh = mk_desc(K_ENUM, 2, 4);
+        d_sh->args[0] = (Desc *)S("Sh"); d_sh->args[3] = 0;
+        d_sh->args[1] = (Desc *)mk_var("NoneSh", 0, 0, 0, 0);
+        d_sh->args[2] = (Desc *)mk_var("HasBox", 1, 1, &d_box, (const char *[]){"b"});
+
+        Desc *d_cfg = mk_desc(K_STRUCT, 3, 1 + 4 * 3);
+        d_cfg->args[0] = (Desc *)S("Cfg");
+        d_cfg->args[1] = (Desc *)S("xs"); d_cfg->args[2] = d_lint;
+        d_cfg->args[3] = (Desc *)S("bx"); d_cfg->args[4] = d_box;
+        d_cfg->args[5] = (Desc *)S("sh"); d_cfg->args[6] = d_sh;
+        d_cfg->args[1 + 2 * 3 + 0] = (Desc *)fn_def_list;
+        d_cfg->args[1 + 2 * 3 + 1] = (Desc *)fn_def_struct;
+        d_cfg->args[1 + 2 * 3 + 2] = (Desc *)fn_def_enum;
+
+        // Global defaults live on the heap!
+        g_def_list = list_new(0, 8, ATOMIC); list_push(g_def_list, 10);
+        g_def_struct = rt_alloc(8, SCAN); g_def_struct[0] = 20;
+        u64 *eb = rt_alloc(8, SCAN); eb[0] = 30;
+        g_def_enum = rt_alloc(16, SCAN); g_def_enum[0] = 1, g_def_enum[1] = (u64)eb;
+
+        for (int arena = 0; arena < 2; arena++) {
+            rt_arena_on = arena != 0;
+            Parser jp = {(const u8 *)"{}", 2, 0, 0};
+            JNode *jn = json_value(&jp, S(""));
+            u64 *parsed = (u64 *)json_conv(jn, d_cfg);
+            // Mutate every default field in parsed!
+            list_push((List *)parsed[0], 999);
+            ((u64 *)parsed[1])[0] = 888;
+            ((u64 *)((u64 *)parsed[2])[1])[0] = 777;
+            // Also copy into a table row while arena=true to verify promotion!
+            u64 cfg_kept = value_copy(d_cfg, (u64)parsed);
+            (void)cfg_kept;
+            rt_arena_on = false;
+            arena_wipe();
+            // Global defaults MUST be 100% untouched AND survive arena_wipe!
+            CHECK(g_def_list->len == 1 && list_get(g_def_list, 0) == 10, "10b global list untouched arena=%d", arena);
+            CHECK(g_def_struct[0] == 20, "10b global struct untouched arena=%d", arena);
+            CHECK(((u64 *)g_def_enum[1])[0] == 30, "10b global enum untouched arena=%d", arena);
+        }
+    }
+
+    // 10c: files.c write_file & append_file with sys_write returning 0 -> unexpected EOF (no hang!)
+    {
+        sim_fs_reset();
+        sim_write_zero = true;
+        for (int app = 0; app < 2; app++) {
+            TryFrame tf;
+            Str *e = rt_try_enter(&tf);
+            if (!e) {
+                if (app == 0) write_file(S("d/out.txt"), S("hello"));
+                else append_file(S("d/out.txt"), S("hello"));
+                rt_try_leave(&tf);
+                CHECK(false, "10c %s should fail on write==0", app == 0 ? "write_file" : "append_file");
+            } else {
+                CHECK(strEq(e, S("d/out.txt: unexpected EOF")), "10c %s msg: %.*s",
+                      app == 0 ? "write_file" : "append_file", (int)e->len, e->p);
+            }
+        }
+        sim_write_zero = false;
+    }
+
+    // 10d: value_copy on {float: [int]} with NaN key (table.c:216 map_copy + map_set doubles map size & aliases list!)
+    {
+        Desc *d_mfi = mk_bin(K_MAP, d_flt, d_lint);
+        void *m = map_new(d_flt, ATOMIC, SCAN);
+        List *orig = list_new(0, 8, ATOMIC); list_push(orig, 5);
+        map_set(m, float_bits((f64)NAN), (u64)orig);
+        void *mc = (void *)value_copy(d_mfi, (u64)m);
+        i64 cnt = *(i64 *)mc;
+        if (cnt != 1) {
+            printf("  [REMARK!] 10d: value_copy({float:[int]}) with NaN key DOUBLED map count (1 -> %lld) and retained aliased list!\n",
+                   (long long)cnt);
+        }
+    }
+    printf("  TEST 10 done (failures so far: %lld)\n", (long long)failures);
+}
+
 int main(void) {
     test_deep_copy();
     test_nested_rules();
@@ -1456,6 +2412,10 @@ int main(void) {
     test_oom_matrix();
     test_edge_ids();
     test_journal_syscalls();
+    test_nan_index_oom();
+    test_r2_oom_and_rollback();
+    test_r2_iter_rules();
+    test_r2_enum_copy_json_files();
     printf("=== ADV_SIM FINISHED: %lld assertion failures ===\n", (long long)failures);
     return failures != 0;
 }

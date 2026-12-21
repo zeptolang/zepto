@@ -231,6 +231,10 @@ static Str *run_op(JNode *o) {
     } else if (IS("deep_reca")) {
         Row r = need(Adv, jnum(o, "id"));
         u64 cur = 0;
+        if (jbool(o, "leaf")) {
+            u64 *lf = rt_alloc(16, SCAN); lf[0] = 0, lf[1] = 99;
+            cur = (u64)lf;
+        }
         for (i64 i = 0; i < jnum(o, "n"); i++) {
             u64 *pb = rt_alloc(8, SCAN); pb[0] = cur;
             u64 *pa = rt_alloc(16, SCAN); pa[0] = (u64)pb, pa[1] = 1;
@@ -396,6 +400,35 @@ static void gc_stress_copy(bool arena) {
         }
     }
     if (cur != def_jnull()) failc("gc_stress bottom corrupt");
+    // Also exercise iterative rules_inside() RuleFrame stack spill (>32 depth) under ACC_STRESS=1 GC!
+    u64 ra = 0;
+    {
+        u64 *lf = rt_alloc(16, SCAN); lf[0] = 0, lf[1] = 99;
+        ra = (u64)lf;
+    }
+    for (i64 i = 0; i < 60; i++) {
+        u64 *pb = rt_alloc(8, SCAN); pb[0] = ra;
+        u64 *pa = rt_alloc(16, SCAN); pa[0] = (u64)pb, pa[1] = 1;
+        ra = (u64)pa;
+    }
+    rt_arena_on = arena;
+    TryFrame tf;
+    Str *re = rt_try_enter(&tf);
+    if (!re) {
+        table_before(Adv, r), r[5] = ra, table_after(Adv, r);
+        rt_try_leave(&tf);
+        failc("gc_stress expected 409 from 120-deep RecA rule");
+    }
+    if (rt_caught_status != 409 || !str_endswith(re, S(".b.a.x must be from 0 to 5")))
+        failf("gc_stress unexpected deep rule err: %s", re);
+    // Also exercise K_ENUM Shape.At2 copy isolation under ACC_STRESS=1 GC!
+    u64 *ad = mk_addr(S("c"), 10);
+    u64 *sh = rt_alloc(24, SCAN); sh[0] = 1, sh[1] = 0, sh[2] = (u64)ad;
+    table_before(Adv, r), r[7] = (u64)sh, table_after(Adv, r);
+    ad[1] = 999999; // mutate local after table_after
+    rt_arena_on = false;
+    rt_gc();
+    if (((u64 *)((u64 *)r[7])[2])[1] != 10) failc("gc_stress enum payload not isolated");
     acc_stress = 0;
     tx_undo();
 }

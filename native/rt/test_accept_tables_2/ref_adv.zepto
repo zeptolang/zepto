@@ -87,8 +87,8 @@ fn build_chain(depth: int) -> Chain {
     return cur
 }
 
-fn build_reca(pairs: int) -> RecA? {
-    let cur: RecA? = none
+fn build_reca(pairs: int, bad_leaf: bool) -> RecA? {
+    let cur: RecA? = RecA(none, 99) if bad_leaf else none
     for i in range(pairs) { cur = RecA(RecB(cur), 1) }
     return cur
 }
@@ -114,7 +114,7 @@ fn run_op(o: Op) -> str {
         }
         "deep_reca" => {
             let r = Adv.get(o.id)!
-            r.ra = build_reca(o.n)
+            r.ra = build_reca(o.n, o.leaf)
         }
         "deep_mixed" => {
             # row({) + ta([) + Addr({) -> wait: test mixed nesting of depth o.n inside Json inside msa?

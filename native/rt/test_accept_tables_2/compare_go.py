@@ -171,23 +171,25 @@ for d in (9996, 9997, 9998, 9999, 10000):
 # =========================================================================
 # 2. Production -O2 (no ASan!) deep RecA <-> RecB (100,000 deep) Go vs C!
 # =========================================================================
-print("=== 2. Production -O2 deep RecA<->RecB (100k & 200k) Go vs C ===", flush=True)
+print("=== 2. Production -O2 deep RecA<->RecB (100k & 200k, valid & failing bottom leaf) Go vs C ===", flush=True)
 for pairs in (50000, 100000):
-    dg, dn = fdir(f"reca_g_{pairs}"), fdir(f"reca_n_{pairs}")
-    g, n = GoProc(dg), CProc(dn)
-    assert g.start() is None and n.start() is None
-    assert g.run([{"k": "init"}]) == n.run([{"k": "init"}]) == (200, b"1")
-    ag = g.run([{"k": "deep_reca", "id": 1, "n": pairs}])
-    an = n.run([{"k": "deep_reca", "id": 1, "n": pairs}])
-    if an is None:
-        rc, err = n.wait_err()
-        msg = f"RecA {pairs*2}-deep: Go returned {ag}, C CRASHED with rc={rc} (signal {-rc if rc < 0 else 0})!"
-        print("  [FINDING!]", msg, flush=True)
-        findings.append(msg)
-        g.stop()
-    else:
-        check(ag == an, f"deep_reca {pairs*2}", ag, an)
-        g.stop(); n.stop()
+    for bad_leaf in (False, True):
+        dg, dn = fdir(f"reca_g_{pairs}_{bad_leaf}"), fdir(f"reca_n_{pairs}_{bad_leaf}")
+        g, n = GoProc(dg), CProc(dn)
+        assert g.start() is None and n.start() is None
+        assert g.run([{"k": "init"}]) == n.run([{"k": "init"}]) == (200, b"1")
+        ag = g.run([{"k": "deep_reca", "id": 1, "n": pairs, "leaf": bad_leaf}])
+        an = n.run([{"k": "deep_reca", "id": 1, "n": pairs, "leaf": bad_leaf}])
+        if an is None:
+            rc, err = n.wait_err()
+            msg = f"RecA {pairs*2}-deep (bad_leaf={bad_leaf}): Go returned {ag}, C CRASHED with rc={rc} (signal {-rc if rc < 0 else 0})!"
+            print("  [FINDING!]", msg, flush=True)
+            findings.append(msg)
+            g.stop()
+        else:
+            want_st = 409 if bad_leaf else 500
+            check(ag == an and ag[0] == want_st, f"deep_reca {pairs*2} bad_leaf={bad_leaf}", (ag[0], len(ag[1])), (an[0], len(an[1])))
+            g.stop(); n.stop()
 
 # =========================================================================
 # 3. Nested rules edge cases (Go 0.2.5 vs C, arena=False & True)

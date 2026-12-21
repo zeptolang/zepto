@@ -1,0 +1,3066 @@
+# zepto test --mutate (zc mutate PATH -o OUT): do the tests of a program notice when it is wrong? OUT is the program
+# with its tests and with all the mistakes that this file puts into it, each asleep until it is switched on by its
+# number: one executable instead of one for every mistake. OUT runs the tests without a mistake, notes which places
+# each test reaches, and then for every mistake the tests that reach its place, until one of them fails.
+#
+# A mistake is a copy of one function or route, read again from the same source, with one node of its tree changed
+# (MuTree), so it is checked like any other code: what does not compile is no mistake that a program could have. At the
+# start of the function a jump leads to the copy whose number is switched on (mu_dispatch). Rules of fields and
+# `unique` live in functions and data of their own and are switched off there.
+#
+# The mistakes are those that models make in services: a missing check of the login or the
+# owner, a rule or a list of allowed values that is not there, a change that is not stored, a filter left out.
+
+# MuEdit is one way to put a mistake into the copy. at names the node (mu_key), "" for a route as a whole.
+struct MuEdit {
+    at: str
+    level: int  # 1 rights, 2 data, 3 input, 4 behaviour, 5 form
+    kind: str
+    what: str
+    want: str = ""  # what a test should expect, in words
+    status: int = 0  # the answer that the right program gives, for the skeleton of a test
+    expr: fn(Expr) -> Expr = (e: Expr) => e
+    stmt: fn(Stmt) -> [Stmt] = (s: Stmt) => [s]
+    route: fn(RouteDecl, Program) = (r: RouteDecl, p: Program) => {}
+    is_stmt: bool = false
+}
+
+struct MuHost {
+    name: str  # as a person says it: "DELETE /polls/{id}", "own_poll"
+    sym: str  # the function in the intermediate representation
+    pos: Pos
+    f: FnDecl
+    route: int = -1  # the number of the route, if it is one
+    owner: str = ""  # the struct or enum of a method
+    routes: [int] = []  # the routes that run it
+}
+
+struct MuChange {
+    host: MuHost
+    pos: Pos
+    edits: [MuEdit]  # the first that compiles is taken
+    n: int = 0  # which of them
+    file: int = -1  # the file of the copy
+    sw: int = 0  # the number that switches it on
+    after: [MuChange] = []  # only of interest if these are noticed: they break the same place in a coarser way
+    each_route: bool = false  # one mistake for every route that runs the function
+    off: [int] = []  # but not for these: there the condition never holds
+    shut: str = ""  # the function that this mistake makes answer 0: the check of a rule
+    poke: str = ""  # or the data it changes: "u TABLE COLUMN", "s TABLE SET"
+    bad: str = ""  # a value that breaks the rule, for the skeleton
+    field: str = ""
+    first: int = -1  # its number in the plan
+
+    fn edit(self) -> MuEdit {
+        return self.edits[self.n]
+    }
+
+    # copied tells whether the mistake is in a copy of code; else it is in the rule of a field or in a table.
+    fn copied(self) -> bool {
+        return self.host.sym != ""
+    }
+}
+
+fn call_name(e: Expr) -> str {
+    return match e {
+        Call(_, Ident(_, n), _, _) => n
+        _ => ""
+    }
+}
+
+# mu_key names a node by kind and place without the file, so that it is found again in a copy.
+fn mu_key(e: Expr) -> str {
+    let p = e.pos()
+    let more = match e {
+        Call(_, callee, args, _) => f"/{len(args)}/{mu_key(callee)}"
+        Comp(_, _, _, val, _) => "/" + mu_key(val)
+        _ => ""
+    }
+    return f"{expr_kind(e)} {p.line}:{p.col}{more}"
+}
+
+fn mu_stmt_key(s: Stmt) -> str {
+    let p = s.pos()
+    return f"s {p.line}:{p.col}"
+}
+
+# MuTree writes a tree again with the node `at` changed.
+struct MuTree {
+    ed: MuEdit
+    done: bool = false
+
+    fn block(self, b: Block) {
+        let out: [Stmt] = []
+        for s in b.stmts {
+            out.extend(self.stmt(s))
+        }
+        b.stmts = out
+    }
+
+    fn stmt(self, s: Stmt) -> [Stmt] {
+        if self.done { return [s] }
+        if self.ed.is_stmt and mu_stmt_key(s) == self.ed.at {
+            self.done = true
+            return self.ed.stmt(s)
+        }
+        return [match s {
+            LetS(p, pat, te, x) => LetS(p, pat, te, self.expr(x))
+            AssignS(p, targets, op, x) => AssignS(p, self.exprs(targets), op, self.expr(x))
+            ExprS(p, x) => ExprS(p, self.expr(x))
+            WhileS(p, c, body) => {
+                let c2 = self.expr(c)
+                self.block(body)
+                WhileS(p, c2, body)
+            }
+            ForS(p, pat, x, body) => {
+                let x2 = self.expr(x)
+                self.block(body)
+                ForS(p, pat, x2, body)
+            }
+            ReturnS(p, x) => ReturnS(p, self.opt(x))
+            TryS(p, body, name, handler) => {
+                self.block(body)
+                self.block(handler)
+                s
+            }
+            BlockS(_, b) => {
+                self.block(b)
+                s
+            }
+            FnS(_, f) => {
+                self.block(f.body)
+                s
+            }
+            _ => s
+        }]
+    }
+
+    fn opt(self, x: Expr?) -> Expr? {
+        if x == none { return none }
+        return self.expr(x)
+    }
+
+    fn exprs(self, xs: [Expr]) -> [Expr] {
+        return [self.expr(x) for x in xs]
+    }
+
+    fn parts(self, ps: [FmtPart]) {
+        for q in ps {
+            q.x = self.opt(q.x)
+            self.parts(q.spec)
+        }
+    }
+
+    fn expr(self, e: Expr) -> Expr {
+        if self.done { return e }
+        if not self.ed.is_stmt and mu_key(e) == self.ed.at {
+            self.done = true
+            return self.ed.expr(e)
+        }
+        return match e {
+            FStr(_, _, parts) => {
+                self.parts(parts)
+                e
+            }
+            ListLit(p, xs) => ListLit(p, self.exprs(xs))
+            TupleLit(p, xs) => TupleLit(p, self.exprs(xs))
+            SetLit(p, xs) => SetLit(p, self.exprs(xs))
+            MapLit(p, ks, vs) => MapLit(p, self.exprs(ks), self.exprs(vs))
+            Unary(p, op, x) => Unary(p, op, self.expr(x))
+            Binary(p, op, l, r) => Binary(p, op, self.expr(l), self.expr(r))
+            Logic(p, op, l, r) => Logic(p, op, self.expr(l), self.expr(r))
+            Compare(p, xs, ops) => Compare(p, self.exprs(xs), ops)
+            Coalesce(p, x, d) => Coalesce(p, self.expr(x), self.expr(d))
+            Unwrap(p, x) => Unwrap(p, self.expr(x))
+            Index(p, x, i) => Index(p, self.expr(x), self.expr(i))
+            Slice(p, x, a, b, step) => Slice(p, self.expr(x), self.opt(a), self.opt(b), self.opt(step))
+            Field(p, x, name, np) => Field(p, self.expr(x), name, np)
+            Call(p, callee, args, named) => {
+                let c2 = self.expr(callee)
+                let a2 = self.exprs(args)
+                for q in named {
+                    q.x = self.expr(q.x)
+                }
+                Call(p, c2, a2, named)
+            }
+            Lambda(p, params, ret, body) => {
+                self.block(body)
+                e
+            }
+            If(p, cond, then, els) => {
+                let c2 = self.expr(cond)
+                self.block(then)
+                if els != none { self.block(els) }
+                If(p, c2, then, els)
+            }
+            Match(p, x, arms) => {
+                let x2 = self.expr(x)
+                for a in arms {
+                    a.guard = self.opt(a.guard)
+                    self.block(a.body)
+                }
+                Match(p, x2, arms)
+            }
+            Comp(p, kind, key, val, clauses) => {
+                let k2 = self.opt(key)
+                let v2 = self.expr(val)
+                for cl in clauses {
+                    cl.source = self.expr(cl.source)
+                    cl.ifs = self.exprs(cl.ifs)
+                }
+                Comp(p, kind, k2, v2, clauses)
+            }
+            _ => e
+        }
+    }
+}
+
+# --- the text of code, for the messages ---
+
+# mu_rank is how tightly the parts of an expression hold together.
+fn mu_rank(e: Expr) -> int {
+    return match e {
+        If(_, _, _, _) | Lambda(_, _, _, _) | Match(_, _, _) => 0
+        Coalesce(_, _, _) => 5
+        Logic(_, op, _, _) => if op == "or" { 1 } else { 2 }
+        Unary(_, op, _) => if op == "not" { 3 } else { 8 }
+        Compare(_, _, _) => 4
+        Binary(_, op, _, _) => if op in ["*", "/", "//", "%"] { 7 } else { 6 }
+        _ => 9
+    }
+}
+
+# mu_show writes an expression about as it stands in the source.
+fn mu_show(e: Expr) -> str {
+    let in_it = (x: Expr, rank: int) => if mu_rank(x) < rank {
+        "(" + mu_show(x) + ")"
+    } else {
+        mu_show(x)
+    }
+    let both = (l: Expr, op: str, r: Expr) => in_it(l, mu_rank(e)) + " " + op + " " + in_it(r, mu_rank(e) + 1)
+    return match e {
+        Compare(_, xs, ops) => {
+            let s = in_it(xs[0], 5)
+            for i, op in enumerate(ops) {
+                s += " " + op + " " + in_it(xs[i + 1], 5)
+            }
+            s
+        }
+        Binary(_, op, l, r) => both(l, op, r)
+        Logic(_, op, l, r) => both(l, op, r)
+        Coalesce(_, x, d) => both(x, "??", d)
+        Unary(_, op, x) => if op == "not" { "not " + in_it(x, 3) } else { op + in_it(x, 8) }
+        Unwrap(_, x) => in_it(x, 9) + "!"
+        Index(_, x, i) => mu_show(x) + "[" + mu_show(i) + "]"
+        Slice(_, x, a, b, _) => mu_show(x) + "[" + if a != none {
+            mu_show(a)
+        } else {
+            ""
+        } + ":" + if b != none {
+            mu_show(b) + "]"
+        } else {
+            "]"
+        }
+        Field(_, x, n, _) => mu_show(x) + "." + n
+        Call(_, f, xs, named) => mu_show(f) + "(" + ", ".join([mu_show(x) for x in xs] + [q.name + "=" + mu_show(q.x) for q in named]) + ")"
+        ListLit(_, xs) => "[" + ", ".join([mu_show(x) for x in xs]) + "]"
+        TupleLit(_, xs) => "(" + ", ".join([mu_show(x) for x in xs]) + ")"
+        _ => short_expr(e)
+    }
+}
+
+fn mu_cut(s: str, n: int) -> str {
+    let t = " ".join(s.split())
+    if len(t) <= n { return t }
+    return "".join(list(t)[:n - 3]) + "..."
+}
+
+fn mu_code(e: Expr) -> str {
+    return "`" + mu_cut(mu_show(e), 90) + "`"
+}
+
+# --- finding the places ---
+
+fn mu_name(e: Expr) -> str {
+    return match e {
+        Ident(_, n) => n
+        Field(_, _, n, _) => n
+        _ => ""
+    }
+}
+
+# MuRefusal is how a block says no: fail(status, message), or an answer with such a status.
+struct MuRefusal { status: int, msg: str, call: Expr? }
+
+fn mu_refusal(e: Expr) -> MuRefusal? {
+    match e {
+        Call(_, Ident(_, "fail"), args, _) => {
+            if len(args) == 2 { return MuRefusal(int_lit(args[0]) ?? 0, text_of(args[1]), e) }
+            if len(args) == 1 { return MuRefusal(500, text_of(args[0]), e) }
+        }
+        Call(_, Ident(_, "Response"), args, named) => {
+            let s = named_x(named, "status")
+            let v = if s != none { int_lit(s) } elif len(args) > 1 { int_lit(args[1]) } else { 200 }
+            if v != none and v >= 400 {
+                return MuRefusal(v, if len(args) > 0 { text_of(args[0]) } else { "" }, none)
+            }
+        }
+        Call(_, Ident(_, "redirect"), args, _) => {
+            if len(args) > 0 {
+                let to = text_of(args[0])
+                if "login" in to or "signin" in to {
+                    return MuRefusal(302, "redirect to " + to, none)
+                }
+            }
+        }
+        _ => {}
+    }
+    return none
+}
+
+fn mu_block_refusal(b: Block) -> MuRefusal? {
+    if len(b.stmts) == 0 { return none }
+    match b.stmts[-1] {
+        ExprS(_, x) => return mu_refusal(x)
+        ReturnS(_, x) => { if x != none { return mu_refusal(x) } }
+        _ => {}
+    }
+    return none
+}
+
+fn mu_level(status: int) -> int {
+    return if status in [401, 403, 302] {
+        1
+    } elif status == 404 or status == 0 or status >= 500 {
+        4
+    } else {
+        3
+    }
+}
+
+fn mu_wrong_status(s: int) -> int {
+    return {401: 403, 403: 404, 404: 400, 400: 409, 409: 400, 422: 400}.get(s, 400)
+}
+
+# mu_unnamed is fail(message) for fail(status, message): the answer 500 of a program that does not expect the case.
+fn mu_unnamed(e: Expr) -> Expr {
+    return match e {
+        Call(p, callee, args, named) => if len(args) == 2 {
+            Call(p, callee, args[1:], named)
+        } else {
+            e
+        }
+        _ => e
+    }
+}
+
+fn mu_restatus(e: Expr, to: int) -> Expr {
+    return match e {
+        Call(p, callee, args, named) => Call(p, callee, [IntLit(args[0].pos(), big(to))] + args[1:], named)
+        _ => e
+    }
+}
+
+# mu_clock tells whether an expression reads the clock: `<` or `<=` makes no difference there.
+fn mu_clock(e: Expr) -> bool {
+    let yes = false
+    let w = Walk((s: Stmt) => true, (x: Expr) => {
+        if call_name(x) in ["now", "now_ms"] { yes = true }
+        return true
+    })
+    w.expr(e)
+    return yes
+}
+
+struct MuFinder {
+    c: Checker
+    files: [Source]
+    hosts: [MuHost] = []
+    out: [MuChange] = []
+    host: MuHost
+    dull: int = 0  # places left alone because the change would make no difference
+    skip: {str} = set()  # nodes that the node above has dealt with
+    equal: {str} = set()  # comparisons where it does not matter what happens when both are equal
+    guard: [MuChange] = []  # the changes of the whole `if` in whose condition we are
+    order: [MuChange] = []  # the same for a sort, in its key
+    sorts: {str: MuChange} = {}  # the sort that a whole statement is, by the key of the call
+    changed: bool = false  # whether something in the tables has been changed when the code comes to this point
+    inits: {str: Expr} = {}  # what the `let`s of the function give their names
+    said: {str} = set()  # tables with the columns that a check looks up before a row is added
+    freed: {str} = set()  # tables of which rows are deleted
+    guard_status: int = 0
+    uses: {str: SvcUse} = {}
+    login: {str} = set()  # tables whose rows are who asks
+    callers: {str} = set(["me", "who", "caller", "actor", "viewer"])  # and what they are called
+    given: {str} = set()  # parameters of functions that are given the user who asks: the function and the name
+    sense: int = 0  # 1 in a condition that lets the user who asks do something, -1 in one that refuses it
+    reach: {str: MuHost} = {}  # the functions of the program, by their key
+    tops: {str} = set()
+
+    fn tyof(self, e: Expr) -> Type? {
+        let t = self.c.types_at.get(expr_key(e))
+        if t == none { return none }
+        return prune(t)
+    }
+
+    fn use_fn(self, f: FnDecl) -> SvcUse {
+        let k = fn_key(f)
+        let u = self.uses.get(k)
+        if u != none { return u }
+        let v = use_of(self.c, [f])
+        self.uses[k] = v
+        return v
+    }
+
+    fn add(self, pos: Pos, edits: [MuEdit]) -> MuChange {
+        let ch = MuChange(self.host, pos, edits)
+        ch.after = self.guard + self.order
+        self.out.append(ch)
+        return ch
+    }
+
+    # callee is the function of the program that a call runs.
+    fn callee(self, e: Expr) -> FnDecl? {
+        match e {
+            Call(p, f, args, _) => {
+                match f {
+                    Ident(ip, name) => {
+                        let s = self.c.ident_syms.get(pos_key(ip))
+                        if s != none and s.name == name and s.decl != none { return s.decl }
+                    }
+                    _ => {}
+                }
+                let info = self.c.calls.get(call_key(p, len(args)))
+                if info != none and info.method != none { return info.method }
+            }
+            _ => {}
+        }
+        return none
+    }
+
+    # asks tells whether a value is the user who asks: `me`, or a parameter that is given it.
+    fn asks(self, x: Expr) -> bool {
+        let n = match x {
+            Ident(_, n) => n
+            _ => return false
+        }
+        return (n in self.callers or fn_key(self.host.f) + " " + n in self.given) and table_name_of(self.c, x) in self.login
+    }
+
+    # is_me tells whether a value is the id of the user who asks.
+    fn is_me(self, e: Expr) -> bool {
+        return match e {
+            Field(_, x, "id", _) => self.asks(x)
+            Ident(_, n) => n in ["me_id", "viewer_id"]
+            _ => false
+        }
+    }
+
+    # about_me tells whether a condition is about what the user who asks may do: `p.owner_id == me.id`, `can_read(me, p)`.
+    fn about_me(self, e: Expr) -> bool {
+        let yes = false
+        Walk((s: Stmt) => true, (x: Expr) => {
+            match x {
+                Field(_, y, n, _) => {
+                    if n in ["id", "role", "roles", "admin", "is_admin", "scopes"] and self.asks(y) {
+                        yes = true
+                    }
+                }
+                Call(_, _, args, _) => { if any([self.asks(y) for y in args]) { yes = true } }
+                _ => { if self.is_me(x) { yes = true } }
+            }
+            return true
+        }).expr(e)
+        return yes
+    }
+
+    # allows tells whether the function answers whether the user who asks may do something.
+    fn allows(self) -> bool {
+        let f = self.host.f
+        return self.host.route < 0 and f.ret != none and te_text(f.ret!) == "bool" and any([fn_key(f) + " " + q.name in self.given for q in f.params])
+    }
+
+    # visit notes a function that a route (or, with -1, the start of the program) calls, and what it calls in turn.
+    fn visit(self, d: FnDecl, route: int) {
+        let k = fn_key(d)
+        if d.prelude or d.pos.file < 0 or d.pos.line == 0 { return }
+        let h = self.reach.get(k)
+        if h == none {
+            let owner = if d.owner != none { d.owner!.str() } else { "" }
+            let sym = if owner == "" { "f_" + d.name } else { "m_" + owner + "_" + d.name }
+            h = MuHost(if owner == "" { d.name } else { owner + "." + d.name }, sym, d.pos, d, owner=owner)
+            self.reach[k] = h
+        } elif route < 0 or route in h.routes {
+            return
+        }
+        if route >= 0 { h.routes.append(route) }
+        self.look(d, route)
+    }
+
+    fn look(self, d: FnDecl, route: int) {
+        let c = self.c
+        Walk((s: Stmt) => true, (e: Expr) => {
+            match e {
+                Ident(p, name) => {
+                    let s = c.ident_syms.get(pos_key(p))
+                    if s != none and s.name == name and s.decl != none and s.decl!.name in self.tops {
+                        self.visit(s.decl!, route)
+                    }
+                }
+                Call(p, _, args, _) => {
+                    let info = c.calls.get(call_key(p, len(args)))
+                    if info != none and info.method != none { self.visit(info.method!, route) }
+                }
+                _ => {}
+            }
+            return true
+        }).fn_decl(d)
+    }
+
+    fn all(self) {
+        let c = self.c
+        self.tops = set([f.name for f in c.prog.fns if f.name != "main"])
+        let routes: [MuHost] = []
+        for i, r in enumerate(c.prog.routes) {
+            let f = c.route_fns[pos_key(r.pos)]
+            routes.append(MuHost(r.method + " " + r.path, f"bind_{i}", r.pos, f, i, routes=[i]))
+            for q in r.params {
+                if q.call_fn != none {
+                    self.visit(q.call_fn!, i)
+                    let u = self.use_fn(q.call_fn!)
+                    if (u.bearer or len(u.cookies) > 0) and prune(q.t!).k == KStruct and prune(q.t!).sdecl!.table {
+                        self.login.add(prune(q.t!).sdecl!.name)
+                        self.callers.add(q.name)
+                    }
+                }
+            }
+            self.look(f, i)
+        }
+        for f in c.prog.fns {
+            if f.name == "main" { self.look(f, -1) }
+        }
+        for l in c.prog.lets {
+            self.look(FnDecl(l.pos(), "", false, [], none, Block(l.pos(), l.pos(), [l])), -1)
+        }
+        for d in c.prog.everys {
+            self.look(FnDecl(d.pos, "", false, [], none, d.body), -1)
+        }
+        self.hosts = routes + sorted([h for h in self.reach.values()], key=h => (h.pos.file, h.pos.line))
+        self.before(routes)
+        let n = -1
+        while n < len(self.given) {
+            n = len(self.given)
+            for h in self.hosts {
+                self.host = h
+                Walk((s: Stmt) => true, (e: Expr) => {
+                    match e {
+                        Call(_, _, args, _) => {
+                            let f = self.callee(e)
+                            if f != none and not f.prelude {
+                                for x, q in zip(args, f.params) {
+                                    if self.asks(x) { self.given.add(fn_key(f) + " " + q.name) }
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                    return true
+                }).block(h.f.body)
+            }
+        }
+        for h in self.hosts {
+            self.host = h
+            self.changed = false
+            self.inits = {}
+            Walk((s: Stmt) => {
+                match s {
+                    LetS(_, pat, _, x) => { if pat.name != "" { self.inits[pat.name] = x } }
+                    _ => {}
+                }
+                return true
+            }, (e: Expr) => true).block(h.f.body)
+            if h.route >= 0 { self.params(c.prog.routes[h.route]) }
+            self.walk().block(h.f.body)
+        }
+        self.host = MuHost("", "", Pos(0, 0), FnDecl(Pos(0, 0), "", false, [], none, Block(Pos(0, 0), Pos(0, 0), [])))
+        self.structs()
+        self.out.sort(key=ch => (ch.pos.file, ch.pos.line, ch.pos.col))
+    }
+
+    # aside names the code that is not changed because no route and no start of the program runs it.
+    fn aside(self) -> [str] {
+        # what the tests use to ask the routes or to make rows is part of the tests
+        let by_routes = self.reach
+        self.reach = {}
+        for t in self.c.prog.tests {
+            self.look(FnDecl(t.pos, "", false, [], none, t.body), -1)
+        }
+        let by_tests = self.reach
+        self.reach = by_routes
+        let helper = (f: FnDecl) => {
+            let asks = false
+            Walk((s: Stmt) => true, (e: Expr) => {
+                if call_name(e) == "call" { asks = true }
+                return true
+            }).fn_decl(f)
+            return fn_key(f) in by_tests and (asks or self.stores(f.body))
+        }
+        let missed = (f: FnDecl) => f.name != "main" and not f.prelude and f.pos.file >= 0 and f.pos.line > 0 and fn_key(f) not in self.reach and not helper(f)
+        let out = [f.name for f in self.c.prog.fns if missed(f)]
+        for s in self.c.prog.structs {
+            out.extend([s.name + "." + f.name for f in s.methods if missed(f)])
+        }
+        out.extend([f"every (line {d.pos.line})" for d in self.c.prog.everys])
+        if len(self.c.prog.migrates) > 0 { out.append(f"migrate ({len(self.c.prog.migrates)})") }
+        return out
+    }
+
+    # stores tells whether a piece of code changes tables, by itself or in what it calls.
+    fn stores(self, b: Block) -> bool {
+        let u = self.use_fn(FnDecl(b.pos, "", false, [], none, b))
+        return len(u.adds) + len(u.changes) + len(u.deletes) > 0
+    }
+
+    # before looks at the program as a whole: which tables are asked whether a row is there before it is added (said),
+    # and of which rows are deleted (freed).
+    fn before(self, routes: [MuHost]) {
+        let c = self.c
+        for h in routes {
+            let finds: {str} = set()
+            let adds: {str} = set()
+            visit_code(c, h.f, (e: Expr) => {
+                match e {
+                    Call(_, Field(_, Ident(_, t), name, _), _, named) => {
+                        if name in ["find", "count", "all"] {
+                            finds.add(t + " " + ",".join(sorted([q.name for q in named])))
+                        }
+                        if name == "add" { adds.add(t) }
+                    }
+                    _ => {}
+                }
+            }, (s: Stmt) => {})
+            for q in finds {
+                if q.split(" ")[0] in adds { self.said.add(q) }
+            }
+            for t in self.use_fn(h.f).deletes {
+                self.freed.add(t)
+            }
+        }
+        for h in self.hosts {
+            for t in self.use_fn(h.f).deletes {
+                self.freed.add(t)
+            }
+        }
+    }
+
+    # note and did follow the order of the code: has something been changed in the tables when it comes here? In a loop
+    # that changes something, also at its beginning.
+    fn note(self, s: Stmt) {
+        match s {
+            ForS(_, _, _, b) => { if self.stores(b) { self.changed = true } }
+            WhileS(_, _, b) => { if self.stores(b) { self.changed = true } }
+            AssignS(_, targets, _, _) => {
+                if root_table(self.c, targets[0]) != "" { self.changed = true }
+            }
+            _ => {}
+        }
+    }
+
+    fn did(self, e: Expr) {
+        match e {
+            Call(_, callee, _, _) => {
+                let f = self.callee(e)
+                if f != none {
+                    let u = self.use_fn(f)
+                    if len(u.adds) + len(u.changes) + len(u.deletes) > 0 { self.changed = true }
+                    return
+                }
+                match callee {
+                    Field(_, on, name, _) => {
+                        if name in ["add", "delete", "apply"] and (table_name_of(self.c, on) != "" or is_table(self.c, mu_name(on))) {
+                            self.changed = true
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn walk(self) -> Walk {
+        return Walk((s: Stmt) => self.stmt(s), (e: Expr) => self.expr(e))
+    }
+
+    # --- statements that a model forgets ---
+
+    fn gone(self, s: Stmt, level: int, kind: str, what: str, want: str) -> MuChange {
+        return self.add(s.pos(), [MuEdit(mu_stmt_key(s), level, kind, what, want, stmt=(x: Stmt) => [], is_stmt=true)])
+    }
+
+    fn stmt(self, s: Stmt) -> bool {
+        self.note(s)
+        self.sense = match s {
+            ReturnS(_, _) => if self.allows() { 1 } else { 0 }
+            _ => 0
+        }
+        let saved = self.guard
+        self.guard = []
+        match s {
+            AssignS(_, targets, op, x) => {
+                let t = targets[0]
+                let row = root_table(self.c, t)
+                if row != "" {
+                    let col = mu_col(t)
+                    self.gone(s, 2, "update", f"{mu_code(t)} is not stored", f"after the request the row of {row} has the new value of `{col}`")
+                } else {
+                    let left = ", ".join([mu_show(q) for q in targets])
+                    self.gone(s, 4, "assign", f"`{mu_cut(left + " " + if op == "=" { "" } else { op } + "= " + mu_show(x), 90)}` is missing", f"what {mu_code(t)} is needed for comes out right")
+                }
+            }
+            ExprS(_, x) => self.call_stmt(s, x)
+            _ => {}
+        }
+        self.guard = saved
+        return true
+    }
+
+    fn call_stmt(self, s: Stmt, x: Expr) {
+        let f = self.callee(x)
+        match x {
+            Call(_, callee, args, named) => {
+                if f != none {
+                    if f.prelude and f.name != "set_cookie" { return }
+                    let u = self.use_fn(f)
+                    let no = [q for q in u.fails if q.0 >= 400]
+                    let stores = len(u.adds) + len(u.changes) + len(u.deletes) > 0
+                    if len(no) > 0 and not stores {
+                        let st = no[0][0]
+                        for q in no {
+                            if q[0] in [401, 403] { st = q[0] }
+                        }
+                        let ch = self.add(s.pos(), [MuEdit(mu_stmt_key(s), mu_level(st), "check", f"the check {mu_code(x)} is missing", mu_want(st, no[0][1]), st, stmt=(y: Stmt) => [], is_stmt=true)])
+                        return
+                    }
+                    self.gone(s, if stores { 2 } else { 4 }, "call", f"{mu_code(x)} is missing", if stores { "the rows that it changes are as they should be" } else { "what it does can be seen in an answer" })
+                    return
+                }
+                match callee {
+                    Field(_, on, name, _) => {
+                        let t = match on {
+                            Ident(ip, n) => if self.c.ident_syms.get(pos_key(ip)) == none and is_table(self.c, n) {
+                                n
+                            } else {
+                                ""
+                            }
+                            _ => ""
+                        }
+                        if t != "" and name == "add" {
+                            self.gone(s, 2, "add", f"no row is added to {t}", f"after the request {t} has one row more")
+                        } elif name == "delete" and len(args) == 0 and table_name_of(self.c, on) != "" {
+                            self.gone(s, 2, "delete", f"{mu_code(on)} is not deleted", f"after the request {table_name_of(self.c, on)} no longer has the row")
+                        } elif name == "apply" and len(args) == 1 {
+                            self.gone(s, 2, "update", f"{mu_code(x)} is missing: the change is not stored", "after the request the row has the new values")
+                        } elif name == "sort" and self.by_id(on, named) {
+                            self.dull += 1
+                        } elif name == "sort" or name == "reverse" {
+                            self.sorts[mu_key(x)] = self.gone(s, 5, "sort", f"{mu_code(on)} is not {if name == "sort" { "sorted" } else { "turned round" }}", "several entries come in the right order")
+                        } elif t == "" {
+                            let row = root_table(self.c, on)
+                            if row != "" {
+                                self.gone(s, 2, "update", f"{mu_code(x)} is missing: the change is not stored", f"after the request the row of {row} has changed")
+                            } else {
+                                self.gone(s, 4, "call", f"{mu_code(x)} is missing", f"what {mu_code(on)} is needed for comes out right")
+                            }
+                        }
+                    }
+                    Ident(_, "fail") => {
+                        if self.changed and len(args) == 2 {
+                            # what fail undoes, an answer keeps; it compiles where the route returns a Response
+                            let st = int_lit(args[0]) ?? 0
+                            self.add(s.pos(), [MuEdit(mu_stmt_key(s), 2, "rollback", f"answers with Response(status={st}) instead of `fail`: what was stored before stays", f"after the answer {st} the tables are as before", st, stmt=(y: Stmt) => {
+                                return match y {
+                                    ExprS(p, Call(cp, _, ca, _)) => [ReturnS(p, Call(cp, Ident(cp, "Response"), [ca[1]], [NamedArg("status", cp, ca[0])]))]
+                                    _ => [y]
+                                }
+                            }, is_stmt=true)])
+                        }
+                    }
+                    Ident(_, name) => {
+                        if name in ["write_file", "append_file", "remove_file", "make_dir", "heappush"] {
+                            self.gone(s, 2, "call", f"{mu_code(x)} is missing", "what it writes is there afterwards")
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+
+    # --- conditions, filters, orders, statuses ---
+
+    fn to_cond(self, at: Expr, level: int, kind: str, what: str, want: str, status: int, to: fn(Expr) -> Expr) -> MuEdit {
+        return MuEdit(mu_key(at), level, kind, what, want, status, expr=to)
+    }
+
+    # least tells whether an `if` takes the smaller or larger of two values, so that it does not matter what happens
+    # when they are equal: `if a < b { a } else { b }`, `if x > most { most = x }`.
+    fn least(self, cond: Expr, then: Block, els: Block?) -> bool {
+        let two = match cond {
+            Compare(_, xs, _) => [mu_show(x) for x in xs]
+            _ => return false
+        }
+        if len(then.stmts) != 1 { return false }
+        let is = (b: Block) => if len(b.stmts) != 1 { "" } else {
+            match b.stmts[0] {
+                ExprS(_, x) => mu_show(x)
+                ReturnS(_, x) => if x != none { mu_show(x) } else { "" }
+                _ => ""
+            }
+        }
+        if els != none { return sorted([is(then), is(els)]) == sorted(two) }
+        return match then.stmts[0] {
+            AssignS(_, targets, "=", x) => sorted([mu_show(targets[0]), mu_show(x)]) == sorted(two)
+            _ => false
+        }
+    }
+
+    # refusal is how a block says no, also with `return not_found_page()`.
+    fn refusal(self, b: Block, depth: int = 0) -> MuRefusal? {
+        let no = mu_block_refusal(b)
+        if no != none or len(b.stmts) == 0 or depth > 2 { return no }
+        match b.stmts[-1] {
+            ReturnS(_, x) => {
+                let f = if x != none { self.callee(x) } else { none }
+                if f != none and not f.prelude {
+                    let r = self.refusal(f.body, depth + 1)
+                    if r != none { return MuRefusal(r.status, r.msg, none) }
+                }
+            }
+            _ => {}
+        }
+        return none
+    }
+
+    # idle tells whether it makes no difference when the body is done although the condition does not hold: `if q != ""`
+    # before a search for q, `if x != y { x = y }`.
+    fn idle(self, cond: Expr, then: Block) -> bool {
+        let x, y = match cond {
+            Compare(_, xs, ops) => {
+                if ops != ["!="] and ops != [">"] { return false }
+                (mu_show(xs[0]), mu_show(xs[1]))
+            }
+            Unary(_, "not", z) => (mu_show(z), "true")
+            _ => return false
+        }
+        if y == "\"\"" or y == "0" and x.startswith("len(") { return true }
+        if len(then.stmts) != 1 { return false }
+        return match then.stmts[0] {
+            AssignS(_, targets, "=", z) => mu_show(targets[0]) == x and mu_show(z) == y
+            _ => false
+        }
+    }
+
+    # cond deals with the condition of an `if`.
+    fn cond(self, e: Expr, cond: Expr, then: Block, els: Block?) {
+        self.skip.add(mu_key(cond))
+        if self.least(cond, then, els) { self.equal.add(mu_key(cond)) }
+        let no = self.refusal(then)
+        self.sense = 0
+        let never = (x: Expr) => {
+            return match x {
+                If(p, c, t, el) => If(p, BoolLit(c.pos(), false), t, el)
+                _ => x
+            }
+        }
+        if no != none {
+            if no.status in [401, 403, 404, 302] { self.sense = -1 }
+            let lv = if self.sense != 0 and self.about_me(cond) or no.status == 400 and self.right(cond) and self.as_if_gone(no) {
+                1
+            } else {
+                mu_level(no.status)
+            }
+            let want = if lv == 1 and no.status in [400, 404] {
+                f"somebody who may not see it asks for it and gets {no.status}, as if it were not there"
+            } else {
+                mu_want(no.status, no.msg)
+            }
+            let edits = [self.to_cond(e, lv, "check", f"the check {mu_code(cond)} is missing", want, no.status, never)]
+            if no.call != none and no.status != 500 {
+                edits.append(self.to_cond(no.call!, 4, "none", f"answers 500 instead of {no.status} when {mu_code(cond)}", want, no.status, mu_unnamed))
+            }
+            if self.gone_row(cond) {
+                self.dull += 1
+                return
+            }
+            if no.status == 401 and self.host.route < 0 and self.empty(cond) and self.refusals(401) > 1 {
+                self.dull += 1  # `if token == "" { fail(401) }` before the search for the token says the same
+                return
+            }
+            let ch = self.add(e.pos(), edits)
+            ch.poke = self.told_twice(cond, no.status)
+            ch.off = self.no_matter(cond)
+            ch.each_route = (no.status == 403 or lv == 1 and no.status == 404) and self.host.route < 0
+            self.guard = [ch]
+            self.guard_status = no.status
+        } elif els == none and self.empty(cond) and self.no_login(then) {
+            self.dull += 1  # `if token == "" { return none }`: such a login is not found either
+        } elif els == none {
+            # `if is_admin(u) { return true }` in a function that says what somebody may do: one way it allows too much
+            let says = if not self.allows() or not self.about_me(cond) or len(then.stmts) != 1 {
+                0
+            } else {
+                match then.stmts[0] {
+                    ReturnS(_, BoolLit(_, true)) => 1
+                    ReturnS(_, BoolLit(_, false)) => -1
+                    _ => 0
+                }
+            }
+            self.sense = says
+            self.guard = [self.add(e.pos(), [self.to_cond(e, if says < 0 { 1 } else { 4 }, "if", f"what follows `if {mu_cut(mu_show(cond), 80)}` is never done", "the case in which the condition holds", 0, never)])]
+            self.guard_status = 0
+            if self.idle(cond, then) {
+                self.dull += 1
+            } else {  # told only when a test notices the first: one gap of a condition at a time
+                self.guard.append(self.add(e.pos(), [self.to_cond(e, if says > 0 { 1 } else { 4 }, "always", f"what follows `if {mu_cut(mu_show(cond), 80)}` is done always", "the case in which the condition does not hold", 0, (x: Expr) => {
+                    return match x {
+                        If(p, c, t, el) => If(p, BoolLit(c.pos(), true), t, el)
+                        _ => x
+                    }
+                })]))
+            }
+        } else {
+            let a = self.add(e.pos(), [self.to_cond(e, 4, "turned", f"the condition {mu_code(cond)} is turned round", "both cases of the condition", 0, (x: Expr) => {
+                return match x {
+                    If(p, c, t, el) => If(p, Unary(c.pos(), "not", c), t, el)
+                    _ => x
+                }
+            })])
+            self.guard = [a]
+            self.guard_status = 0
+        }
+    }
+
+    # as_if_gone tells whether the function refuses a row that is not there with the very same words.
+    fn as_if_gone(self, no: MuRefusal) -> bool {
+        let n = 0
+        Walk((s: Stmt) => true, (e: Expr) => {
+            if no.call != none and call_name(e) == "fail" and mu_show(e) == mu_show(no.call!) {
+                n += 1
+            }
+            return true
+        }).block(self.host.f.body)
+        return n > 1
+    }
+
+    # right tells whether a condition asks a function what the user who asks may do: `not can_read(me, p)`.
+    fn right(self, cond: Expr) -> bool {
+        return match cond {
+            Unary(_, "not", Call(_, _, args, _)) => any([self.asks(x) for x in args])
+            _ => false
+        }
+    }
+
+    # no_matter gives the routes that leave out a parameter without which the condition never holds: `write` in
+    # `if me.role == "reader" and write { fail(403) }`, where it is `write: bool = false`.
+    fn no_matter(self, cond: Expr) -> [int] {
+        let f = self.host.f
+        if self.host.route >= 0 or self.host.owner != "" { return [] }
+        let parts = [cond]
+        let i = 0
+        while i < len(parts) {
+            match parts[i] {
+                Logic(_, "and", l, r) => parts.extend([l, r])
+                _ => {}
+            }
+            i += 1
+        }
+        let names = [mu_name(x) for x in parts]
+        for j, q in enumerate(f.params) {
+            let off = q.name in names and q.def != none and match q.def! {
+                BoolLit(_, false) => true
+                _ => false
+            }
+            if not off or self.assigned(q.name) { continue }
+            let given: {int} = set()
+            for h in self.hosts {
+                Walk((s: Stmt) => true, (e: Expr) => {
+                    match e {
+                        Call(_, _, args, named) => {
+                            let g = self.callee(e)
+                            if g != none and fn_key(g) == fn_key(f) and (len(args) > j or named_x(named, q.name) != none) {
+                                for r in h.routes {
+                                    given.add(r)
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                    return true
+                }).block(h.f.body)
+            }
+            if len(given) > 0 { return [r for r in self.host.routes if r not in given] }
+        }
+        return []
+    }
+
+    fn assigned(self, name: str) -> bool {
+        let found = false
+        Walk((s: Stmt) => {
+            match s {
+                AssignS(_, targets, _, _) => {
+                    if name in [mu_show(x) for x in targets] { found = true }
+                }
+                _ => {}
+            }
+            return true
+        }, (e: Expr) => true).block(self.host.f.body)
+        return found
+    }
+
+    # there tells whether a row must be there: the column names a row, and such rows are never deleted.
+    fn there(self, x: Expr) -> bool {
+        match x {
+            Call(_, Field(_, Ident(_, t), "get", _), args, _) => {
+                if len(args) != 1 or not is_table(self.c, t) { return false }
+                let id = match args[0] {
+                    Unwrap(_, y) => y
+                    _ => args[0]
+                }
+                match id {
+                    Field(_, row, col, _) => {
+                        let of = table_name_of(self.c, row)
+                        for s in self.c.prog.structs {
+                            if not s.table or s.name != of { continue }
+                            for f in s.fields {
+                                if f.name == col { return f.ref == t or t not in self.freed }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        return false
+    }
+
+    # gone_row: `let u = User.get(s.user_id)` and then `if u == none`, where the row must be there.
+    fn gone_row(self, cond: Expr) -> bool {
+        match cond {
+            Compare(_, xs, ops) => {
+                if ops != ["=="] { return false }
+                match xs[1] {
+                    NoneLit(_) => {}
+                    _ => return false
+                }
+                return match xs[0] {
+                    Ident(_, n) => n in self.inits and self.there(self.inits[n])
+                    _ => false
+                }
+            }
+            _ => return false
+        }
+    }
+
+    # found tells whether a value is the place where something was found, so that 0 is not a border of anything.
+    fn found(self, x: Expr) -> bool {
+        let y = match x {
+            Ident(_, n) => self.inits.get(n) ?? x
+            _ => x
+        }
+        return match y {
+            Call(_, Field(_, _, "find", _), args, _) => len(args) > 0
+            _ => false
+        }
+    }
+
+    # no_login: a function that looks for the login of a request says that there is none.
+    fn no_login(self, then: Block) -> bool {
+        let u = self.use_fn(self.host.f)
+        return (u.bearer or len(u.cookies) > 0 or "Cookie" in u.headers) and len(then.stmts) == 1 and match then.stmts[0] {
+            ReturnS(_, NoneLit(_)) => true
+            _ => false
+        }
+    }
+
+    # refusals counts the places in the function that answer with a status.
+    fn refusals(self, status: int) -> int {
+        let n = 0
+        Walk((s: Stmt) => true, (e: Expr) => {
+            let no = mu_refusal(e)
+            if no != none and no.status == status { n += 1 }
+            return true
+        }).block(self.host.f.body)
+        return n
+    }
+
+    # empty tells whether a condition asks for a text that is not there: `x == ""`, `not x`, `len(x) == 0`.
+    fn empty(self, cond: Expr) -> bool {
+        return match cond {
+            Compare(_, xs, ops) => ops == ["=="] and (text_of(xs[1]) == "" and mu_show(xs[1]) == "\"\"" or call_name(xs[0]) == "len" and int_lit(xs[1]) == 0)
+            Unary(_, "not", x) => mu_name(x) == "startswith"
+            _ => false
+        }
+    }
+
+    # told_twice: before a table with `name: str unique`, `if T.find(name=x) != none { fail(409) }` says it again, so
+    # the mistake is that both are missing. It returns what switches `unique` off, or "".
+    fn told_twice(self, cond: Expr, status: int) -> str {
+        if status != 409 { return "" }
+        match cond {
+            Compare(_, xs, ops) => {
+                if ops != ["!="] { return "" }
+                match xs[0] {
+                    Call(_, Field(_, Ident(_, t), "find", _), _, named) => {
+                        let names = sorted([q.name for q in named])
+                        for s in self.c.prog.structs {
+                            if not s.table or s.name != t { continue }
+                            for j, f in enumerate(s.fields) {
+                                if f.unique and names == [f.name] { return f"u {t} {j}" }
+                            }
+                            for k, u in enumerate(s.uniques) {
+                                if sorted([q.0 for q in u.cols]) == names { return f"s {t} {k}" }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        return ""
+    }
+
+    fn expr(self, e: Expr) -> bool {
+        let handled = mu_key(e) in self.skip
+        match e {
+            If(p, cond, then, els) => {
+                let saved = self.guard
+                let sense = self.sense
+                self.guard = []
+                self.cond(e, cond, then, els)
+                self.walk().expr(cond)
+                self.sense = sense
+                self.guard = saved
+                self.walk().block(then)
+                if els != none { self.walk().block(els) }
+                return false
+            }
+            Logic(p, op, l, r) => {
+                let own = (x: Expr) => match x {
+                    Logic(_, o, _, _) => o == op
+                    _ => false
+                }
+                let sides = [(l, true), (r, false)]
+                for side, left in sides {
+                    self.skip.add(mu_key(side))
+                    if own(side) { continue }
+                    let lv = if len(self.guard) > 0 and self.guard_status != 0 {
+                        mu_level(self.guard_status)
+                    } else {
+                        4
+                    }
+                    let more = self.sense > 0 and op == "and" or self.sense < 0 and op == "or"  # it allows more
+                    if self.sense != 0 and not more { lv = 4 }
+                    if self.about_me(side) and (more or self.sense == 0 and op == "and") { lv = 1 }
+                    self.add(side.pos(), [self.to_cond(e, lv, "part", f"the condition {mu_code(e)} does not look at {mu_code(side)}", f"a case that only {mu_code(side)} decides", self.guard_status, (x: Expr) => {
+                        return match x {
+                            Logic(_, _, a, b) => if left { b } else { a }
+                            _ => x
+                        }
+                    })])
+                }
+            }
+            Compare(p, xs, ops) => {
+                for i, op in enumerate(ops) {
+                    let to = {"<": "<=", "<=": "<", ">": ">=", ">=": ">"}.get(op, "")
+                    if to != "" {
+                        let t = self.tyof(xs[i])
+                        let always = op == ">" and call_name(xs[i]) == "len" and int_lit(xs[i + 1]) == 0  # as `if true`
+                        if always or mu_key(e) in self.equal or mu_clock(xs[i]) or mu_clock(xs[i + 1]) or t != none and t.k == KFloat or self.found(xs[i]) and int_lit(xs[i + 1]) == 0 {
+                            self.dull += 1
+                            continue
+                        }
+                        self.add(p, [self.to_cond(e, 4, "bound", f"`{to}` instead of `{op}` {if len(ops) > 1 { f"between {mu_code(xs[i])} and {mu_code(xs[i + 1])} " } else { "" }}in {mu_code(e)}", f"the case in which {mu_code(xs[i])} is exactly {mu_code(xs[i + 1])}", 0, (x: Expr) => {
+                            return match x {
+                                Compare(cp, ys, os) => Compare(cp, ys, os[:i] + [to] + os[i + 1:])
+                                _ => x
+                            }
+                        })])
+                    } elif not handled and len(ops) == 1 and op in ["==", "!=", "in", "not in"] {
+                        let other = {"==": "!=", "!=": "==", "in": "not in", "not in": "in"}[op]
+                        self.add(p, [self.to_cond(e, if self.about_me(e) { 1 } else { 4 }, "turned", f"`{other}` instead of `{op}` in {mu_code(e)}", "both cases of the comparison", 0, (x: Expr) => {
+                            return match x {
+                                Compare(cp, ys, _) => Compare(cp, ys, [other])
+                                _ => x
+                            }
+                        })])
+                    }
+                }
+            }
+            Unary(_, "not", x) => {
+                if handled { self.skip.add(mu_key(x)) }
+                self.sense = -self.sense
+                self.walk().expr(x)
+                self.sense = -self.sense
+                return false
+            }
+            Coalesce(p, x, d) => {
+                let no = mu_refusal(d)
+                if no != none and self.there(x) {
+                    self.dull += 1
+                    self.walk().expr(x)
+                    return false
+                }
+                if no != none {
+                    if no.status != 500 {
+                        let ch = self.add(p, [self.to_cond(e, 4, "none", f"answers 500 instead of {no.status} when {mu_code(x)} is none", mu_want(no.status, no.msg), no.status, (y: Expr) => {
+                            return match y {
+                                Coalesce(cp, cx, _) => Unwrap(cp, cx)
+                                _ => y
+                            }
+                        })])
+                        self.guard = [ch]
+                    }
+                } else {
+                    self.add(p, [self.to_cond(e, 4, "none", f"fails when {mu_code(x)} is none, instead of taking {mu_code(d)}", f"the case in which {mu_code(x)} is none", 0, (y: Expr) => {
+                        return match y {
+                            Coalesce(cp, cx, _) => Unwrap(cp, cx)
+                            _ => y
+                        }
+                    })])
+                }
+                let g = self.guard
+                self.guard = []
+                self.walk().expr(x)
+                self.guard = g
+                self.walk().expr(d)
+                self.guard = []
+                return false
+            }
+            Comp(_, _, _, _, clauses) => {
+                for k, cl in enumerate(clauses) {
+                    for j, cond in enumerate(cl.ifs) {
+                        self.skip.add(mu_key(cond))
+                        let me = self.about_me(cond)
+                        self.add(cond.pos(), [self.to_cond(e, if me { 1 } else { 4 }, "filter", f"the filter {mu_code(cond)} is missing", if me { "somebody else has such rows too, and they do not show" } else { "there is also an entry that must not show" }, 0, (x: Expr) => {
+                            match x {
+                                Comp(_, _, _, _, cs) => {
+                                    cs[k].ifs = cs[k].ifs[:j] + cs[k].ifs[j + 1:]
+                                }
+                                _ => {}
+                            }
+                            return x
+                        })])
+                    }
+                }
+            }
+            Slice(_, x, a, b, step) => {
+                if step == none and self.tyof(x) != none and self.tyof(x)!.k == KList {
+                    if b != none and int_lit(b) == none {
+                        self.add(b.pos(), [self.to_cond(e, 5, "limit", f"the end of {mu_code(e)} is missing: more than asked for", "there are more entries than the limit", 0, (y: Expr) => {
+                            return match y {
+                                Slice(sp, sx, sa, _, st) => Slice(sp, sx, sa, none, st)
+                                _ => y
+                            }
+                        })])
+                    }
+                    if a != none and int_lit(a) == none {
+                        self.add(a.pos(), [self.to_cond(e, 5, "limit", f"the start of {mu_code(e)} is missing: always from the first", "a second page differs from the first", 0, (y: Expr) => {
+                            return match y {
+                                Slice(sp, sx, _, sb, st) => Slice(sp, sx, none, sb, st)
+                                _ => y
+                            }
+                        })])
+                    }
+                }
+            }
+            Call(_, callee, args, named) => {
+                let order = self.order
+                let sort = self.sorts.get(mu_key(e))
+                self.order = if sort != none { [sort] } else { [] }
+                self.call(e, callee, args, named)
+                self.did(e)
+                if len(self.order) > 0 {
+                    self.walk().expr(callee)
+                    self.walk().exprs(args + [q.x for q in named])
+                    self.order = order
+                    return false
+                }
+                self.order = order
+            }
+            _ => {}
+        }
+        return true
+    }
+
+    # by_id: rows come in the order of their ids already.
+    fn by_id(self, x: Expr, named: [NamedArg]) -> bool {
+        let key = named_x(named, "key")
+        if len(named) != 1 or key == none { return false }
+        let id = match key {
+            Lambda(_, _, _, b) => len(b.stmts) == 1 and match b.stmts[0] {
+                ExprS(_, x) => mu_col(x) == "id"
+                ReturnS(_, x) => x != none and mu_col(x) == "id"
+                _ => false
+            }
+            _ => false
+        }
+        let from = match x {
+            Ident(_, n) => self.inits.get(n) ?? x
+            _ => x
+        }
+        return id and match from {
+            Call(_, Field(_, Ident(_, t), "all", _), _, _) => is_table(self.c, t)
+            Comp(_, _, _, v, cl) => len(cl) == 1 and mu_show(v) == cl[0].names.name and match cl[0].source {
+                Call(_, Field(_, Ident(_, t), "all", _), _, _) => is_table(self.c, t)
+                _ => is_table(self.c, mu_name(cl[0].source))
+            }
+            _ => false
+        }
+    }
+
+    fn call(self, e: Expr, callee: Expr, args: [Expr], named: [NamedArg]) {
+        match callee {
+            Field(_, Ident(ip, t), name, _) => {
+                if name in ["find", "all", "count"] and self.c.ident_syms.get(pos_key(ip)) == none and is_table(self.c, t) {
+                    if len(named) >= 2 or len(named) == 1 and name != "find" {
+                        for i, q in enumerate(named) {
+                            let me = self.is_me(q.x)
+                            self.add(q.pos, [self.to_cond(e, if me { 1 } else { 4 }, "filter", f"{mu_code(e)} does not look at `{q.name}`", if me { f"somebody else has rows of {t} too" } else { f"there are rows of {t} with another `{q.name}`" }, 0, (x: Expr) => {
+                                return match x {
+                                    Call(cp, cc, ca, cn) => Call(cp, cc, ca, cn[:i] + cn[i + 1:])
+                                    _ => x
+                                }
+                            })])
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        let name = mu_name(callee)
+        if name in ["sort", "sorted"] {
+            for i, q in enumerate(named) {
+                if q.name != "reverse" { continue }
+                self.add(q.pos, [self.to_cond(e, 5, "sort", "sorted the other way round: `reverse` is missing", "several entries come in the right order", 0, (x: Expr) => {
+                    return match x {
+                        Call(cp, cc, ca, cn) => Call(cp, cc, ca, cn[:i] + cn[i + 1:])
+                        _ => x
+                    }
+                })])
+            }
+            if name == "sorted" and len(args) == 1 and self.by_id(args[0], named) {
+                self.dull += 1
+            } elif name == "sorted" and len(args) == 1 {
+                let all = self.add(e.pos(), [self.to_cond(e, 5, "sort", f"{mu_code(args[0])} is not sorted", "several entries come in the right order", 0, (x: Expr) => {
+                    return match x {
+                        Call(_, _, ca, _) => ca[0]
+                        _ => x
+                    }
+                })])
+                self.order = [all]
+            }
+            let key = named_x(named, "key")
+            if key != none {
+                match key {
+                    Lambda(_, _, _, b) => {
+                        if len(b.stmts) == 1 {
+                            match b.stmts[0] {
+                                ExprS(_, kx) => self.sort_key(kx)
+                                ReturnS(_, kx) => self.sort_key(kx)
+                                _ => {}
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        match callee {
+            Ident(_, "fail") => {
+                if len(args) == 2 and int_lit(args[0]) != none {
+                    let s = int_lit(args[0])!
+                    let to = mu_wrong_status(s)
+                    self.add(e.pos(), [self.to_cond(e, 5, "status", f"answers {to} instead of {s}", mu_want(s, text_of(args[1])), s, (x: Expr) => mu_restatus(x, to))])
+                }
+            }
+            _ => {}
+        }
+    }
+
+    # sort_key turns the first part of the key round: `-x` and `x`.
+    fn sort_key(self, kx: Expr?) {
+        if kx == none { return }
+        let first = match kx {
+            TupleLit(_, xs) => xs[0]
+            _ => kx
+        }
+        match first {
+            Unary(_, "-", x) => {
+                self.add(first.pos(), [self.to_cond(first, 5, "sort", f"sorted by {mu_code(x)} the other way round", "several entries come in the right order", 0, (y: Expr) => {
+                    return match y {
+                        Unary(_, _, z) => z
+                        _ => y
+                    }
+                })])
+            }
+            _ => {}
+        }
+    }
+
+    # --- what stands in front of a route ---
+
+    fn params(self, r: RouteDecl) {
+        let c = self.c
+        let used: {str} = set()
+        Walk((s: Stmt) => true, (e: Expr) => {
+            match e {
+                Ident(_, n) => used.add(n)
+                _ => {}
+            }
+            return true
+        }).block(r.body)
+        for q in r.params {
+            for a in q.fills {
+                if a.kind == "param" { used.add(a.from) }
+            }
+        }
+        let binds = c.route_binds.get(pos_key(r.pos), [])
+        for i, q in enumerate(r.params) {
+            if i >= len(binds) { break }
+            if binds[i] == "call" and q.call_fn != none and q.name not in used {
+                let u = self.use_fn(q.call_fn!)
+                let no = [x for x in u.fails if x.0 >= 400]
+                if len(no) == 0 { continue }
+                let st = no[-1][0]
+                for x in no {
+                    if x[0] == 401 or x[0] == 403 and st != 401 { st = x[0] }
+                }
+                let login = u.bearer or len(u.cookies) > 0
+                if any([p.call_fn != none and p.pos != q.pos and any([x.0 == st for x in self.use_fn(p.call_fn!).fails]) for p in r.params]) {
+                    self.dull += 1  # another of them says the same
+                    continue
+                }
+                let msg = [x[1] for x in no if x[0] == st][0]
+                self.add(q.pos, [MuEdit("", mu_level(st), "check", if login and st == 401 { f"anybody may do it: `{q.name}` = `{q.call_fn!.name}` is missing" } else { f"the check `{q.name}` = `{q.call_fn!.name}` is missing" }, mu_want(st, msg), st, route=(x: RouteDecl, p: Program) => {
+                    x.params = x.params[:i] + x.params[i + 1:]
+                })])
+            }
+            if q.te != none and binds[i] in ["path", "query", "field"] {
+                for k in range(mu_rules(c, q.te!)) {
+                    let bad = mu_bad(c, q.te!)
+                    let ch = self.add(q.pos, [MuEdit("", mu_rule_level(c, q.te!), "rule", f"`{q.name}` takes any value: the rule `{mu_cut(te_text(q.te!), 70)}` is missing", mu_want(400, ""), 400, route=(x: RouteDecl, p: Program) => {
+                        x.params[i].te = mu_strip(c, x.params[i].te!, [k])
+                    })])
+                    ch.bad = bad
+                    ch.field = q.name
+                }
+            }
+            match q.te ?? NameT(q.pos, "") {
+                PartialT(_, NameT(_, name)) => self.partial_rules(r, i, name)
+                _ => {}
+            }
+        }
+        if r.status != 0 and r.status != 200 {
+            self.add(r.pos, [MuEdit("", 5, "status", f"answers {if r.ret == none { 204 } else { 200 }} instead of {r.status}", f"the status is {r.status}", r.status, route=(x: RouteDecl, p: Program) => {
+                x.status = 0
+            })])
+        }
+    }
+
+    # partial_rules: a route with `partial S` checks the rules of S itself, so its copy gets a struct of its own.
+    fn partial_rules(self, r: RouteDecl, i: int, name: str) {
+        for s in self.c.prog.structs {
+            if s.name != name or s.table { continue }
+            for j, f in enumerate(s.fields) {
+                if f.te == none or mu_rules(self.c, f.te!) == 0 { continue }
+                let c = self.c
+                let ch = self.add(f.pos, [MuEdit("", mu_rule_level(c, f.te!), "rule", f"`{f.name}` takes any value: the rule `{mu_cut(te_text(f.te!), 70)}` is missing", mu_want(400, ""), 400, route=(x: RouteDecl, p: Program) => {
+                    let own = StructDecl(Pos(s.pos.line, s.pos.col, x.pos.file), f"{name}__zx{x.pos.file}")
+                    for k, g in enumerate(s.fields) {
+                        let h = Param(g.name, Pos(g.pos.line, g.pos.col, x.pos.file), mu_retype(g.te!, x.pos.file), g.def)
+                        if k == j { h.te = mu_strip(c, h.te!, [0]) }
+                        own.fields.append(h)
+                    }
+                    p.structs.append(own)
+                    x.params[i].te = PartialT(x.params[i].pos, NameT(x.params[i].pos, own.name))
+                })])
+                ch.bad = mu_bad(c, f.te!)
+                ch.field = f.name
+            }
+        }
+    }
+
+    # --- rules of structs that requests are read into, and of tables ---
+
+    fn structs(self) {
+        let c = self.c
+        let read: {str: [int]} = {}
+        for i, r in enumerate(c.prog.routes) {
+            for q in r.params {
+                if q.te != none { mu_named(c, q.te!, i, read) }
+            }
+        }
+        for t, s in enumerate(c.prog.structs) {
+            if s.pos.line == 0 { continue }
+            let routes = read.get(s.name) ?? []
+            if s.table {
+                routes = [i for i, r in enumerate(c.prog.routes) if s.name in self.use_fn(c.route_fns[pos_key(r.pos)]).adds]
+            }
+            if not s.table and len(routes) == 0 { continue }
+            self.host = MuHost(s.name, "", s.pos, FnDecl(s.pos, s.name, false, [], none, Block(s.pos, s.pos, [])), routes=routes)
+            for j, f in enumerate(s.fields) {
+                if f.te != none and mu_rules(c, f.te!) > 0 {
+                    let ch = self.add(f.pos, [MuEdit("", mu_rule_level(c, f.te!), "rule", f"`{f.name}` takes any value: the rule `{mu_cut(te_text(f.te!), 70)}` is missing", mu_want(if s.table { 409 } else { 400 }, ""), if s.table { 409 } else { 400 })])
+                    ch.shut = "check." + s.name + "." + f.name
+                    ch.bad = mu_bad(c, f.te!)
+                    ch.field = f.name
+                }
+                if s.table and f.unique and (f"{s.name} {f.name}" in self.said or any([w in f.name for w in ["hash", "token", "secret"]])) {
+                    self.dull += 1  # a check says the same (told_twice), or no two are ever the same
+                } elif s.table and f.unique {
+                    let ch = self.add(f.pos, [MuEdit("", 2, "unique", f"two rows of {s.name} may have the same `{f.name}`: `unique` is missing", "a second row with the same value is refused", 409)])
+                    ch.poke = f"u {s.name} {j}"
+                }
+            }
+            for k, u in enumerate(s.uniques) {
+                let names = ", ".join([q.0 for q in u.cols])
+                if s.name + " " + ",".join(sorted([q.0 for q in u.cols])) in self.said {
+                    self.dull += 1
+                    continue
+                }
+                let ch = self.add(u.pos, [MuEdit("", 2, "unique", f"two rows of {s.name} may have the same ({names}): `unique` is missing", "a second row with the same values is refused", 409)])
+                ch.poke = f"s {s.name} {k}"
+            }
+        }
+    }
+}
+
+fn mu_col(e: Expr) -> str {
+    return match e {
+        Field(_, x, n, _) => n
+        Index(_, x, _) => mu_col(x)
+        _ => ""
+    }
+}
+
+fn mu_want(status: int, msg: str) -> str {
+    let m = if msg == "" or msg == "..." { "" } else { ", " + json_text(mu_cut(msg, 60)) }
+    return match status {
+        401 => "a request without a login (or with a wrong one) is answered with 401" + m
+        403 => "somebody who may not do it asks for it and is answered with 403" + m
+        302 => "somebody who is not logged in is sent to the login" + m
+        404 => "a request for something that is not there is answered with 404" + m
+        400 => "a request with a wrong value is answered with 400" + m
+        409 => "a request that does not fit what is stored is answered with 409" + m
+        0 => "the case in which it says no" + m
+        _ => f"the case that is answered with {status}{m}"
+    }
+}
+
+fn mu_alias(c: Checker, name: str) -> TypeExpr? {
+    for d in c.prog.types {
+        if d.name == name { return d.te }
+    }
+    return none
+}
+
+# mu_rules counts the rules in a type.
+fn mu_rules(c: Checker, te: TypeExpr) -> int {
+    return match te {
+        RuleT(_, base, _, _, _, _, _) => 1 + mu_rules(c, base)
+        GenT(_, _, args) => sum([mu_rules(c, a) for a in args])
+        NameT(_, name) => {
+            let a = mu_alias(c, name)
+            if a != none {
+                mu_rules(c, a)
+            } else {
+                0
+            }
+        }
+        _ => 0
+    }
+}
+
+# mu_rule_level: a rule that only says how long or large a value may be at most comes last.
+fn mu_rule_level(c: Checker, te: TypeExpr) -> int {
+    return match te {
+        RuleT(_, base, lo, _, pattern, format, values) => if lo in ["", "0"] and pattern == "" and format == "" and len(values) == 0 {
+            mu_rule_level(c, base)
+        } else {
+            3
+        }
+        GenT(_, _, args) => if len(args) == 0 {
+            5
+        } else {
+            min([mu_rule_level(c, a) for a in args])
+        }
+        NameT(_, name) => {
+            let a = mu_alias(c, name)
+            if a != none {
+                mu_rule_level(c, a)
+            } else {
+                5
+            }
+        }
+        _ => 5
+    }
+}
+
+# mu_strip leaves out the rule with the number n[0].
+fn mu_strip(c: Checker, te: TypeExpr, n: [int]) -> TypeExpr {
+    return match te {
+        RuleT(p, base, lo, hi, pattern, format, values) => {
+            n[0] -= 1
+            if n[0] == -1 { return base }
+            RuleT(p, mu_strip(c, base, n), lo, hi, pattern, format, values)
+        }
+        GenT(p, kind, args) => GenT(p, kind, [mu_strip(c, a, n) for a in args])
+        NameT(p, name) => {
+            let a = mu_alias(c, name)
+            if a == none or mu_rules(c, te) == 0 { return te }
+            mu_retype(mu_strip(c, a, n), p.file)
+        }
+        _ => te
+    }
+}
+
+# mu_retype is the same type as if it stood in another file.
+fn mu_retype(te: TypeExpr, file: int) -> TypeExpr {
+    let q = (p: Pos) => Pos(p.line, p.col, file)
+    return match te {
+        NameT(p, name) => NameT(q(p), name)
+        GenT(p, kind, args) => GenT(q(p), kind, [mu_retype(a, file) for a in args])
+        RuleT(p, base, lo, hi, pattern, format, values) => RuleT(q(p), mu_retype(base, file), lo, hi, pattern, format, values)
+        PartialT(p, of) => PartialT(q(p), mu_retype(of, file))
+        _ => te
+    }
+}
+
+# mu_named notes the structs that a request is read into.
+fn mu_named(c: Checker, te: TypeExpr, route: int, out: {str: [int]}) {
+    match te {
+        NameT(_, name) => {
+            for s in c.prog.structs {
+                if s.name != name or s.table or s.pos.line == 0 { continue }
+                let l = out.setdefault(name, [])
+                if route in l { continue }
+                l.append(route)
+                for f in s.fields {
+                    if f.te != none { mu_named(c, f.te!, route, out) }
+                }
+            }
+            let a = mu_alias(c, name)
+            if a != none { mu_named(c, a, route, out) }
+        }
+        GenT(_, _, args) => {
+            for a in args {
+                mu_named(c, a, route, out)
+            }
+        }
+        RuleT(_, base, _, _, _, _, _) => mu_named(c, base, route, out)
+        _ => {}
+    }
+}
+
+# --- values for the skeletons of tests ---
+
+# mu_bad is a value, as Zepto writes it, that breaks the first rule of the type, "" if none comes to mind.
+fn mu_bad(c: Checker, te: TypeExpr) -> str {
+    return match te {
+        RuleT(_, base, lo, hi, pattern, format, values) => {
+            if len(values) > 0 { return "\"something else\"" }
+            if format == "date" { return "\"2026-02-30\"" }
+            if format != "" { return "\"2026-02-30T10:00\"" }
+            let text = match base {
+                NameT(_, "str") => true
+                _ => false
+            }
+            let list = match base {
+                GenT(_, _, _) => true
+                _ => false
+            }
+            if text {
+                if lo != "" and lo != "0" { return "\"\"" }
+                if hi != "" { return f"\"x\" * {int(hi) + 1}" }
+                return if pattern != "" { "\"?!\"" } else { "" }
+            }
+            if list {
+                if lo != "" and lo != "0" { return "[]" }
+                let one = mu_good(c, base)
+                return if hi != "" and one.startswith("[") and one != "[none]" {
+                    f"{one} * {int(hi) + 1}"
+                } else {
+                    ""
+                }
+            }
+            let n = parse_int(if lo != "" { lo } else { hi })
+            if n == none { return "" }
+            return str(if lo != "" { n - 1 } else { n + 1 })
+        }
+        GenT(_, kind, args) => if len(args) == 0 { "" } else {
+            let x = mu_bad(c, args[-1])
+            if x == "" {
+                ""
+            } elif kind == "map" {
+                "{" + mu_good(c, args[0]) + ": " + x + "}"
+            } elif kind == "opt" {
+                x
+            } else {
+                "[" + x + "]"
+            }
+        }
+        NameT(_, name) => {
+            let a = mu_alias(c, name)
+            if a != none {
+                mu_bad(c, a)
+            } else {
+                ""
+            }
+        }
+        _ => ""
+    }
+}
+
+# mu_good is a value that fits.
+fn mu_good(c: Checker, te: TypeExpr, depth: int = 0) -> str {
+    return match te {
+        RuleT(_, base, lo, _, pattern, format, values) => {
+            if len(values) > 0 { return json_text(values[0]) }
+            if format == "date" { return "\"2026-05-01\"" }
+            if format != "" { return "\"2026-05-01T12:30\"" }
+            let n = parse_int(lo) ?? 1
+            match base {
+                NameT(_, "str") => "\"" + "abcdefghijklmnopqrstuvwxyz"[:min(26, max(n, 3))] + "\""
+                NameT(_, "int") | NameT(_, "float") => str(max(n, 1))
+                _ => {
+                    let x = mu_good(c, base, depth)
+                    if n <= 1 or not x.startswith("[") {
+                        x
+                    } else {
+                        "[" + ", ".join([x[1:len(x) - 1]] * min(n, 3)) + "]"
+                    }
+                }
+            }
+        }
+        GenT(_, kind, args) => match kind {
+            "opt" => mu_good(c, args[0], depth)
+            "map" => "{}"
+            "list" => "[" + mu_good(c, args[0], depth) + "]"
+            "set" => "set([" + mu_good(c, args[0], depth) + "])"
+            _ => "none"
+        }
+        NameT(_, name) => {
+            if name == "str" { return "\"text\"" }
+            if name == "int" or name == "big" { return "1" }
+            if name == "float" { return "1.5" }
+            if name == "bool" { return "true" }
+            if name == "Json" { return "JInt(1)" }
+            let a = mu_alias(c, name)
+            if a != none { return mu_good(c, a, depth) }
+            for s in c.prog.structs {
+                if s.name == name and depth < 3 { return mu_fields(c, s, "", "", depth) }
+            }
+            for e in c.prog.enums {
+                if e.name == name and len(e.variants) > 0 and len(e.variants[0].fields) == 0 {
+                    return e.variants[0].name
+                }
+            }
+            "none"
+        }
+        PartialT(_, of) => mu_good(c, of, depth)
+        _ => "none"
+    }
+}
+
+# mu_fields is a value of a struct, with a bad value in one field.
+fn mu_fields(c: Checker, s: StructDecl, field: str, bad: str, depth: int) -> str {
+    let out: [str] = []
+    for f in s.fields {
+        if f.te == none { continue }
+        if f.name == field and bad != "" {
+            out.append(f"{f.name}={bad}")
+        } elif f.def == none and prune(f.t!).k != KOpt {
+            out.append(f"{f.name}={mu_good(c, f.te!, depth + 1)}")
+        }
+    }
+    return f"{s.name}({", ".join(out)})"
+}
+
+# mu_title is a short name for that test.
+fn mu_title(ed: MuEdit, field: str) -> str {
+    return match ed.status {
+        0 => mu_cut(ed.want, 70)
+        401 => "needs a login"
+        403 => "is not for everybody"
+        404 => if ed.level == 1 {
+            "404 for somebody who may not see it"
+        } else {
+            "404 for what is not there"
+        }
+        400 => if ed.level == 1 {
+            "not for somebody who may not see it"
+        } elif field != "" {
+            f"a wrong {field} is refused"
+        } else {
+            "a wrong value is refused"
+        }
+        409 => "409 when it does not fit"
+        _ => f"the case with the answer {ed.status}"
+    }
+}
+
+# mu_once makes the name of a test different from those before.
+fn mu_once(name: str, used: {str: int}) -> str {
+    let s = name.replace("`", "")
+    used[s] = used.get(s, 0) + 1
+    return if used[s] == 1 { s } else { f"{s} ({used[s]})" }
+}
+
+# mu_uniques counts the `unique` of the table in "u TABLE COLUMN" or "s TABLE SET".
+fn mu_uniques(c: Checker, poke: str) -> int {
+    for s in c.prog.structs {
+        if s.table and s.name == poke.split(" ")[1] {
+            return len([f for f in s.fields if f.unique]) + len(s.uniques)
+        }
+    }
+    return 0
+}
+
+# mu_test writes the skeleton of a test that would notice the mistake: the request, and what to assert.
+fn mu_test(c: Checker, ch: MuChange, ri: int, used: {str: int}) -> str {
+    let ed = ch.edit()
+    if ri < 0 {
+        if len(ch.host.f.params) == 0 and ch.host.f.body.stmts == [] { return "" }
+        let f = ch.host.f
+        let ps = [if p.te == none { "none" } else { mu_good(c, p.te!) } for p in f.params]
+        if ch.host.owner != "" or any(["none" in p or "Request" in p for p in ps]) { return "" }
+        let is = if f.ret == none { "" } else { mu_good(c, f.ret!) }
+        let told = if is == "" or "none" in is { "" } else { f" == {is}  # put in what is right" }
+        return f"test {json_text(mu_once(ch.host.name + ": " + mu_title(ed, ch.field), used))} {{\n    # choose values for: {ed.want}\n    {if told == "" { "" } else { "assert " }}{f.name}({", ".join(ps)}){told}\n}}\n"
+    }
+    let r = c.prog.routes[ri]
+    let binds = c.route_binds.get(pos_key(r.pos), [])
+    let u = use_of(c, [q.call_fn! for q in r.params if q.call_fn != none] + [c.route_fns[pos_key(r.pos)]])
+    let out: [str] = []
+    let path = r.path
+    let query: [str] = []
+    let body = ""
+    let fields: [str] = []
+    let plain = false
+    # is it a request that must be refused because of who asks?
+    let refuse = ed.level == 1 and ed.status not in [401, 302] and ed.kind != "filter"
+    let texts: {str: str} = {}  # a value for each part of the path
+    for i, q in enumerate(r.params) {
+        let how = if i < len(binds) { binds[i] } else { "" }
+        let v = if q.te == none { "none" } else { mu_good(c, q.te!) }
+        let bad = ch.field == q.name and ch.bad != "" and ch.host.route >= 0
+        if bad { v = ch.bad }
+        texts[q.name] = if ed.status == 404 and not refuse {
+            if v.startswith("\"") {
+                "\"nothing\""
+            } else {
+                "999"
+            }
+        } else { v }
+        if how == "query" and (q.def == none and prune(q.t!).k != KOpt or bad) {
+            query.append(q.name + "=" + if v.startswith("\"") and v.endswith("\"") { quote_url(v[1:len(v) - 1]) } else { "{" + v + "}" })
+        } elif how == "field" and (prune(q.t!).k != KOpt or bad) {
+            fields.append(f"\"{q.name}\": {v}")
+        } elif how == "body" and q.te != none {
+            body = match q.te! {
+                NameT(_, name) => mu_struct_body(c, name, ch)
+                PartialT(_, NameT(_, name)) => mu_part_body(c, name, ch)
+                _ => v
+            }
+        } elif how == "upload" {
+            plain = true
+        }
+    }
+    if len(fields) == 1 {
+        body = "{" + fields[0] + "}"
+    } elif len(fields) > 1 {
+        # the values may be of different types: as text
+        let parts = [x.replace("'", "\\'").replace("JInt(1)", "1") for x in fields]
+        for k, x in enumerate(parts) {
+            let at = x.find(": ")
+            if " * " in x { parts[k] = x[:at + 2] + "' + to_json(" + x[at + 2:] + ") + '" }
+        }
+        body = "'{" + ", ".join(parts) + "}', headers={\"Content-Type\": \"application/json\"}"
+    }
+    for seg in r.path.split("/") {
+        if seg.startswith("{") and seg.endswith("}") {
+            let n = seg[1:len(seg) - 1]
+            out.append(f"    let {n} = {texts.get(n, "1")}{if refuse { "  # a row that belongs to somebody else" } else { "" }}\n")
+        }
+    }
+    let token = if "token" in texts { "login" } else { "token" }
+    let whose = if refuse {
+        "the login of somebody who may not do this"
+    } else {
+        "a login that may do this"
+    }
+    let login = u.bearer and ed.status not in [401, 302]
+    if login {
+        out.append(f"    let {token} = \"\"  # {whose}\n")
+    } elif len(u.cookies) > 0 and ed.status not in [401, 302] {
+        out.append(f"    # send with headers={{\"Cookie\": ...}}: {whose}\n")
+    }
+    let put = ch.bad != "" and (ch.host.route >= 0 and ch.field in [q.name for q in r.params] or ch.bad in body)
+    if ed.kind == "rule" and not put {
+        out.append(f"    # put in a value that the rule for {ch.field} refuses\n")
+    }
+    let full = path + if len(query) > 0 { "?" + "&".join(query) } else { "" }
+    let at = if "{" in full { "f\"" + full.replace("\"", "'") + "\"" } else { "\"" + full + "\"" }
+    let req = f"call(\"{r.method}\", {at}{if login { ", token=" + token } else { "" }}{if body != "" { ", body=" + body } else { "" }})"
+    let name = mu_once(f"{r.method} {r.path}: {mu_title(ed, ch.field)}", used)
+    let answer = if "r" in texts { "answer" } else { "r" }
+    let head = f"test {json_text(name)} {{\n    # begin like {chr(1)}\n"
+    if ed.kind == "unique" {
+        out.append(f"    {req}\n")
+        if mu_uniques(c, ch.poke) > 1 {
+            out.append("    # and once more with the same value there, but with everything else different\n")
+        }
+    }
+    out.append(f"    let {answer} = {req}\n")
+    if ed.status != 0 {
+        out.append(f"    assert {answer}.status == {ed.status}, {answer}.body\n")
+        if ed.kind == "rollback" { out.append(f"    # and assert here: {ed.want}\n") }
+    } elif refuse {
+        out.append(f"    assert {answer}.status in [401, 403, 404], {answer}.body\n")
+    } else {
+        out.append(f"    assert {answer}.status < 300, {answer}.body\n")
+        out.append(f"    # and assert here: {ed.want}\n")
+    }
+    if plain { out.insert(0, "    # the file goes in as multipart/form-data\n") }
+    return head + "".join(out) + "}\n"
+}
+
+# mu_struct_body is a value of a struct with the bad value in it, also when that is in a struct inside.
+fn mu_struct_body(c: Checker, name: str, ch: MuChange) -> str {
+    for s in c.prog.structs {
+        if s.name != name { continue }
+        let body = mu_fields(c, s, if ch.host.name == name { ch.field } else { "" }, ch.bad, 0)
+        for q in c.prog.structs {
+            if q.name == ch.host.name and q.name != name {
+                body = body.replace(mu_fields(c, q, "", "", 1), mu_fields(c, q, ch.field, ch.bad, 1))
+            }
+        }
+        return body
+    }
+    let a = mu_alias(c, name)
+    return if a != none { mu_good(c, a) } else { "none" }
+}
+
+# mu_part_body is one field of a struct, for a route that takes a part of it.
+fn mu_part_body(c: Checker, name: str, ch: MuChange) -> str {
+    if ch.field != "" and ch.bad != "" { return f"{{\"{ch.field}\": {ch.bad}}}" }
+    for s in c.prog.structs {
+        if s.name == name and len(s.fields) > 0 and s.fields[0].te != none {
+            return f"{{\"{s.fields[0].name}\": {mu_good(c, s.fields[0].te!)}}}"
+        }
+    }
+    return "none"
+}
+
+# --- the program with all mistakes in it ---
+
+struct MuPart { sw: int, sym: str }
+
+# mu_only is the text of a file with empty lines for all that is not the function.
+fn mu_only(lines: [str], h: MuHost, prog: Program) -> str {
+    let first = h.pos.line
+    let last = h.f.body.end.line
+    if h.owner == "" { return "\n" * (first - 1) + "\n".join(lines[first - 1:last]) + "\n" }
+    # a method needs the beginning of its struct or enum: what stands before the first method
+    let of = [(s.pos, s.methods) for s in prog.structs if s.name == h.owner] + [(e.pos, e.methods) for e in prog.enums if e.name == h.owner]
+    if len(of) != 1 { return "\n".join(lines) }
+    let from = of[0].0 .line
+    let to = min([m.pos.line for m in of[0].1 if m.pos.file == h.pos.file])
+    if to <= from or lines[last - 1][h.f.body.end.col:].strip() != "" { return "\n".join(lines) }
+    return "\n" * (from - 1) + "\n".join(lines[from - 1:to - 1]) + "\n" * (first - to + 1) + "\n".join(lines[first - 1:last]) + "\n}\n"
+}
+
+# mu_copy adds the copy of the function or route with the mistake to the program.
+fn mu_copy(prog: Program, ch: MuChange, text: str) {
+    let one, _ = parse_file(text, ch.file)
+    let at = ch.host.pos
+    let same = (p: Pos) => p.line == at.line and p.col == at.col
+    let ed = ch.edit()
+    let tree = MuTree(ed)
+    if ch.host.route >= 0 {
+        for r in one.routes {
+            if not same(r.pos) { continue }
+            r.path = f"/zx{ch.file}" + r.path
+            ed.route(r, prog)
+            if ed.at != "" { tree.block(r.body) }
+            prog.routes.append(r)
+        }
+    } else {
+        let name = (f: FnDecl) => f"{f.name}__zx{ch.file}"
+        if ch.host.owner == "" {
+            for f in one.fns {
+                if not same(f.pos) { continue }
+                f.name = name(f)
+                tree.block(f.body)
+                prog.fns.append(f)
+            }
+        }
+        for f in [m for s in one.structs for m in s.methods] + [m for e in one.enums for m in e.methods] {
+            if ch.host.owner == "" or not same(f.pos) { continue }
+            f.name = name(f)
+            tree.block(f.body)
+            for s in prog.structs {
+                if s.name == ch.host.owner { s.methods.append(f) }
+            }
+            for e in prog.enums {
+                if e.name == ch.host.owner { e.methods.append(f) }
+            }
+        }
+    }
+    if ed.at != "" and not tree.done { fail(f"mutate: no node {ed.at} in {ch.host.name}") }
+}
+
+# mu_checked checks the program with the copies, and once more without those that do not compile, until none is left.
+fn mu_checked(files: [Source], dir: bool, changes: [MuChange]) -> (Checker, [Source]) {
+    let absent: {str} = set()
+    let lines = [f.text.split("\n") for f in files]
+    while true {
+        let n = len(absent)
+        let prog = Program()
+        let src: [str] = []
+        for i, f in enumerate(files) {
+            let one, _ = parse_file(f.text, i)
+            add_program(prog, one)
+            src.append(f.text + "\n")
+        }
+        let all = files[:]
+        for ch in changes {
+            ch.file = -1
+            if not ch.copied() or ch.n >= len(ch.edits) { continue }
+            ch.file = len(all)
+            all.append(files[ch.pos.file])
+            mu_copy(prog, ch, mu_only(lines[ch.host.pos.file], ch.host, prog))
+        }
+        let c = checked(prog, all, dir, "".join(src), (name: str) => "", absent)
+        if len(c.d.list) > 0 {
+            let wrong: {int} = set()
+            for r in c.d.list {
+                if r.pos.file < len(files) {
+                    eprint(c.d.render(all), end="")
+                    fail("mutate: a change breaks the rest of the program")
+                }
+                wrong.add(r.pos.file)
+            }
+            for ch in changes {
+                if ch.file in wrong { ch.n += 1 }
+            }
+            continue
+        }
+        if len(absent) == n { return (c, all) }
+    }
+    fail("")
+}
+
+struct MuPlanned {
+    at: str
+    level: int
+    kind: str
+    where: str
+    what: str
+    want: str
+    source: str
+    test: str
+    sw: int
+    route: int
+    after: [int]
+    place: int
+    poke: str
+}
+
+struct MuPlan {
+    tests: [str]
+    test_at: [str]
+    routes: [str]
+    places: int
+    tables: [str]
+    dull: int
+    aside: [str]
+    changes: [MuPlanned]
+}
+
+struct MuPatch {
+    m: Module
+    harness: int  # the number of its file
+    p: Patcher
+    has: {str} = set()
+    by: {str: Func} = {}
+
+    fn ours(self, f: Func) -> bool {
+        if f.name.startswith("f_zx_") or f.name.startswith("m_Zx") or f.name == "test_main" {
+            return true
+        }
+        if not f.name.startswith("lambda.") { return false }
+        for b in f.blocks {
+            for i in b.ins {
+                if i.line > 0 { return i.file == self.harness }
+            }
+        }
+        return false
+    }
+
+    # code puts calls of the harness into a function of the program: at its start and at the start of every round of a
+    # loop, after a request (then no route runs any more), and instead of the functions of the runtime that the
+    # harness has itself.
+    fn code(self, f: Func) {
+        let heads = loop_heads(f)
+        for b in f.blocks {
+            let out: [Ins] = []
+            for i in b.ins {
+                if i.op == "call" and "f_zx_on_" + i.sym in self.has { i.sym = "f_zx_on_" + i.sym }
+                if i.op == "call" and i.sym.rstrip("_") in ["str_ljust", "str_rjust", "str_center", "str_zfill"] {
+                    out.append(Ins("call", sym="f_zx_wide", args=[i.args[1]]))
+                }
+                out.append(i)
+                if i.op == "call" and i.sym == "web_call" {
+                    let r = new_reg(f, 0)
+                    out.extend([Ins("const", r, imm=-1), Ins("call", sym="f_zx_enter", args=[r])])
+                }
+            }
+            b.ins = out
+        }
+        let written = any([i.line > 0 and i.file >= 0 and i.file != self.harness for b in f.blocks for i in b.ins])
+        for k, b in enumerate(f.blocks) {
+            if k == 0 and written or b.id in heads { b.ins.insert(0, Ins("call", sym="f_zx_tick")) }
+        }
+    }
+
+    # before puts new blocks in front of a function; the numbers of the old ones go up by one.
+    fn before(self, f: Func, first: [Ins], more: fn(int) -> [IrBlock]) {
+        for b in f.blocks {
+            b.id += 1
+            for i in b.ins {
+                if i.t >= 0 { i.t += 1 }
+                if i.e >= 0 { i.e += 1 }
+            }
+        }
+        f.blocks = [IrBlock(0, first)] + f.blocks + more(len(f.blocks) + 1)
+    }
+
+    fn result(self, f: Func) -> int {
+        for b in f.blocks {
+            for i in b.ins {
+                if i.op == "ret" { return if i.a >= 0 { f.cls[i.a] } else { -1 } }
+            }
+        }
+        return -1
+    }
+
+    # dispatch makes a function jump to its copy whose number is switched on. sym "" answers 0.
+    fn dispatch(self, f: Func, to: [MuPart], route: int) {
+        let ret = self.result(f)
+        let first: [Ins] = []
+        if route >= 0 {
+            let r = new_reg(f, 0)
+            first.extend([Ins("const", r, imm=route), Ins("call", sym="f_zx_enter", args=[r])])
+        }
+        let a = new_reg(f, 0)
+        let v = new_reg(f, 0)
+        first.extend([Ins("addr", a, sym="zxon"), Ins("load", v, a, size=8)])
+        let n = len(f.blocks) + 1
+        first.append(if len(to) == 0 { Ins("jmp", t=1) } else { Ins("br", a=v, cond=1, t=n, e=1) })
+        self.before(f, first, (at: int) => {
+            let out: [IrBlock] = []
+            for i, q in enumerate(to) {
+                let k = new_reg(f, 0)
+                let next = if i + 1 < len(to) { at + 2 * (i + 1) } else { 1 }
+                out.append(IrBlock(at + 2 * i, [Ins("const", k, imm=q.sw), Ins("br", a=v, b=k, cond=0, t=at + 2 * i + 1, e=next)]))
+                let run: [Ins] = []
+                if q.sym == "" {
+                    let z = new_reg(f, 0)
+                    run = [Ins("const", z), Ins("ret", a=z)]
+                } elif ret < 0 {
+                    run = [Ins("call", sym=q.sym, args=f.params[:]), Ins("ret")]
+                } else {
+                    let d = new_reg(f, ret)
+                    run = [Ins("call", d, sym=q.sym, args=f.params[:]), Ins("ret", a=d)]
+                }
+                out.append(IrBlock(at + 2 * i + 1, run))
+            }
+            return out
+        })
+    }
+}
+
+fn mu_source(files: [Source], p: Pos) -> str {
+    let ls = files[p.file].text.split("\n")
+    return if 1 <= p.line <= len(ls) { ls[p.line - 1].strip() } else { "" }
+}
+
+fn build_mutants(path: str, out: str, target: str, rt_path: str, tls_path: str) -> int {
+    let c0, files, dir = checked_program(path)
+    if len(c0.prog.tests) == 0 {
+        eprint("zepto test --mutate: the program has no `test \"name\" { ... }`")
+        return 1
+    }
+    let none_host = MuHost("", "", Pos(0, 0), FnDecl(Pos(0, 0), "", false, [], none, Block(Pos(0, 0), Pos(0, 0), [])))
+    let find = MuFinder(c0, files, host=none_host)
+    find.all()
+    let harness = len(files)
+    let both = files + [Source("harness.zepto", mu_harness())]
+    let c, all = mu_checked(both, dir, find.out)
+    let changes = [ch for ch in find.out if ch.n < len(ch.edits)]
+    if len(changes) == 0 {
+        eprint("zepto test --mutate: nothing to change here (only code that a route or `main` runs is changed)")
+        return 1
+    }
+    let rt = read_runtime(rt_path)
+    let m = Module()
+    gen_refused = ""
+    try {
+        m = lower(c, all, rt.syms, true)
+    } catch e {
+        eprint(e)
+        return 4
+    }
+    m.target = target
+    # the copies of the routes stand after the routes of the program: they are no routes for a request
+    let nroutes = len(c0.prog.routes)
+    let copy_of: {int: int} = {}  # the file of a copy -> the number of its route
+    for i, r in enumerate(c.prog.routes) {
+        if i >= nroutes { copy_of[r.pos.file] = i }
+    }
+    if "routes" in m.data_sym { put_word(m.data, m.data_sym["routes"], 8, nroutes) }
+    let mp = MuPatch(m, harness, Patcher(m, 0))
+    for f in m.funcs {
+        mp.has.add(f.name)
+        mp.p.has.add(f.name)
+        mp.by[f.name] = f
+    }
+    let jumps: {str: [MuPart]} = {}
+    for i, ch in enumerate(changes) {
+        ch.sw = i + 1
+        if ch.shut != "" {
+            jumps.setdefault(ch.shut, []).append(MuPart(ch.sw, ""))
+        } elif ch.copied() {
+            let sym = if ch.host.route >= 0 {
+                f"bind_{copy_of[ch.file]}"
+            } else {
+                f"{ch.host.sym}__zx{ch.file}"
+            }
+            jumps.setdefault(ch.host.sym, []).append(MuPart(ch.sw, sym))
+        }
+    }
+    # places: the block that begins the line of a change, or the start of the function
+    let nplaces = 0
+    let place_of: {str: int} = {}
+    let blocks: {str: [str]} = {}  # the blocks of a line, as function:block
+    for f in m.funcs {
+        if mp.ours(f) or f.name.startswith("test_") { continue }
+        for b in f.blocks {
+            for i in b.ins {
+                if i.line > 0 and i.file < harness {
+                    let l = blocks.setdefault(f"{i.file}:{i.line}", [])
+                    let at = f"{f.name}:{b.id}"
+                    if len(l) == 0 or f.name.startswith("lambda.") and l[-1] != at { l.append(at) }
+                }
+            }
+        }
+    }
+    let marks: {str: [int]} = {}
+    let place_at: [int] = []
+    for ch in changes {
+        let key = ""
+        if ch.shut != "" {
+            key = ch.shut
+        } elif ch.copied() and ch.edit().at == "" {
+            key = ch.host.sym
+        } elif ch.copied() {
+            let l = ch.pos.line
+            while l > ch.host.pos.line and f"{ch.pos.file}:{l}" not in blocks {
+                l -= 1
+            }
+            key = if f"{ch.pos.file}:{l}" in blocks and l > ch.host.pos.line or ch.host.route < 0 and f"{ch.pos.file}:{l}" in blocks {
+                f"{ch.pos.file}:{l}"
+            } else {
+                ch.host.sym
+            }
+        }
+        if key == "" {
+            place_at.append(-1)
+            continue
+        }
+        if key not in place_of {
+            place_of[key] = nplaces
+            if key in blocks {
+                for at in blocks[key] {
+                    marks.setdefault(at, []).append(nplaces)
+                }
+            } elif key in mp.by {
+                marks.setdefault(f"{key}:{mp.by[key].blocks[0].id}", []).append(nplaces)
+            }
+            nplaces += 1
+        }
+        place_at.append(place_of[key])
+    }
+    for f in m.funcs {
+        if mp.ours(f) {
+            mp.p.stub(f)
+            continue
+        }
+        for b in f.blocks {
+            for place in marks.get(f"{f.name}:{b.id}") ?? [] {
+                let r = new_reg(f, 0)
+                b.ins.insert(0, Ins("call", sym="f_zx_reach", args=[r]))
+                b.ins.insert(0, Ins("const", r, imm=place))
+            }
+        }
+        mp.code(f)
+    }
+    for name, to in jumps.items() {
+        if name in mp.by and not name.startswith("bind_") { mp.dispatch(mp.by[name], to, -1) }
+    }
+    for i in range(nroutes) {
+        mp.dispatch(mp.by[f"bind_{i}"], jumps.get(f"bind_{i}") ?? [], i)
+    }
+    # the plan
+    let plan = MuPlan([], [], [f"{r.method} {r.path}" for r in c0.prog.routes], nplaces, [s.name for s in c0.prog.structs if s.table], find.dull, find.aside(), [])
+    for t in c0.prog.tests {
+        plan.tests.append(t.name)
+        plan.test_at.append(f"{files[t.pos.file].name}:{t.pos.line}")
+    }
+    let routes_of = (ch: MuChange) => if ch.each_route and ch.edit().kind == "check" and len(ch.host.routes) > 1 {
+        sorted([r for r in ch.host.routes if r not in ch.off])
+    } else {
+        [-1]
+    }
+    let n = 0
+    for ch in changes {
+        ch.first = n
+        n += len(routes_of(ch))
+    }
+    let used = {t.name: 1 for t in c0.prog.tests}
+    for i, ch in enumerate(changes) {
+        let ed = ch.edit()
+        for r in routes_of(ch) {
+            let ri = if r >= 0 { r } elif len(ch.host.routes) > 0 { ch.host.routes[0] } else { -1 }
+            let where = if r >= 0 { plan.routes[r] } else { ch.host.name }
+            plan.changes.append(MuPlanned(f"{files[ch.pos.file].name}:{ch.pos.line}", ed.level, ed.kind, where, ed.what, ed.want, mu_source(files, ch.pos), mu_test(c0, ch, ri, used), ch.sw, r, [x.first for x in ch.after if x.first >= 0], place_at[i], ch.poke))
+        }
+    }
+    m.data_sym["zxon"] = m.data_sym[add_data(m, [0] * 8)]
+    m.data_sym["zxstate"] = m.data_sym[add_data(m, [0] * 8)]
+    m.data_sym["zxmodel"] = m.data_sym[mp.p.text(to_json(plan))]
+    let ts = add_data(m, [0] * (8 * len(plan.tests)))
+    for i in range(len(plan.tests)) {
+        m.data_rel.append(DataRel(m.data_sym[ts] + 8 * i, f"test_{i}", 0))
+    }
+    m.data_sym["zxtests"] = m.data_sym[ts]
+    m.main_fn = "f_zx_main"
+    m.init_fn = "test_noop_init"
+    write_executable(out, read_ir(ir_text(m, target)), rt, rt_path, tls_path)
+    return 0
+}
+
+fn mutate_command(a: [str]) -> int {
+    let path = ""
+    let out = ""
+    let rt_path = env("ZEPTO_RT") ?? "native/rt/rt_arm64.elf"
+    let tls_path = ""
+    let target = host_target()
+    let i = 1
+    while i < len(a) {
+        let x = a[i]
+        if x in ["-o", "--rt", "--tls", "--target"] and i + 1 < len(a) {
+            let v = a[i + 1]
+            if x == "-o" { out = v }
+            if x == "--rt" { rt_path = v }
+            if x == "--tls" { tls_path = v }
+            if x == "--target" { target = v }
+            i += 2
+        } elif x.startswith("-") or path != "" {
+            path = ""
+            break
+        } else {
+            path = x
+            i += 1
+        }
+    }
+    if path == "" or out == "" {
+        eprint("usage: zc mutate PATH -o OUT [--target T] [--rt RUNTIME] [--tls TLS]   then run OUT [--seed N] [--max N] [--all] [--json] [--trace]")
+        return 2
+    }
+    return build_mutants(path, out, target, rt_path, tls_path)
+}
+
+# --- what is compiled into the program ---
+
+# mu_harness is the text below with what it shares with the harness of `zepto explore`: the functions that stand for
+# those of the runtime.
+fn mu_harness() -> str {
+    let shared = "zx_peek zx_peek1 zx_poke zx_poke1 zx_run zx_state zx_as_int zx_at_zxstate zx_at_zxmodel zx_at_program_tables zx_at_rt_in_test zx_at_rt_out_hook zx_at_rt_err_log_hook zx_rt_tables_reset zx_rt_web_call_reset zx_rt_rt_fetch_test zx_rt_rt_globals_zero zx_rt_init_globals zx_rt_rt_gc zx_rt_sha256_ zx_rt_iso_time_ zx_on_exit_".split()
+    let out: [str] = []
+    for n in shared {
+        let at = explore_harness.find("\nfn " + n + "(")
+        if at < 0 { fail(f"mutate: selftools/harness has no {n}") }
+        let line = explore_harness[at + 1:explore_harness.find("\n", at + 1)]
+        let end = if line.endswith("}") {
+            at + 1 + len(line)
+        } else {
+            explore_harness.find("\n}", at + 1) + 2
+        }
+        out.append(explore_harness[at + 1:end] + "\n")
+    }
+    return "".join(out) + mutate_harness
+}
+
+let mutate_harness = """
+fn zx_at_zxon() -> int {
+    return 0
+}
+
+fn zx_at_zxtests() -> int {
+    return 0
+}
+
+# how much memory the program has from the system, and how much it has asked for since the last collection
+fn zx_at_st_mapped() -> int {
+    return 0
+}
+
+fn zx_at_since_gc() -> int {
+    return 0
+}
+
+fn zx_at_rt_try_top() -> int {
+    return 0
+}
+
+fn zx_rt_strRepeat(s: str, n: int) -> str {
+    return ""
+}
+
+fn zx_rt_listRepeat(l: int, n: int) -> int {
+    return 0
+}
+
+fn zx_rt_rangeList(lo: int, hi: int, step: int) -> int {
+    return 0
+}
+
+fn zx_rt_bigMul(a: int, b: int) -> int {
+    return 0
+}
+
+fn zx_rt_bigPow(a: int, b: int) -> int {
+    return 0
+}
+
+fn zx_at_rt_route_frame() -> int {
+    return 0
+}
+
+fn zx_at_f_zx_quiet() -> int {
+    return 0
+}
+
+# within a level, the coarse mistakes first
+let zx_kinds = "check rule rollback unique update delete add call filter if always turned assign none part bound sort limit status".split()
+
+struct ZxChange {
+    at: str
+    level: int
+    kind: str
+    where: str
+    what: str
+    want: str
+    source: str
+    test: str
+    sw: int
+    route: int
+    after: [int]
+    place: int
+    poke: str
+}
+
+struct ZxPlan {
+    tests: [str]
+    test_at: [str]
+    routes: [str]
+    places: int
+    tables: [str]
+    dull: int
+    aside: [str]  # the functions that no route runs
+    changes: [ZxChange]
+}
+
+struct ZxOut {
+    state: str  # "not noticed" or "not run"
+    at: str
+    level: int
+    kind: str
+    where: [str]  # the routes or the function
+    what: str
+    source: str
+    notice: str
+    test: str
+    ran: [str]  # the tests that run the place and still pass
+}
+
+struct ZxReport {
+    mutate: int
+    seed: int
+    changes: int
+    noticed: int
+    unnoticed: int
+    not_run: int
+    left_out: [str]  # tests that fail without any change
+    not_changed: [str]  # functions that no route runs
+    found: [ZxOut]
+}
+
+struct Zx {
+    p: ZxPlan
+    clock: int
+    ms: int = 0
+    tokens: int = 0
+    ticks: int = 0  # rounds of loops and calls of functions in this test
+    most: int = 0  # and how many there may be
+    until: int = 0  # when it must be done, in milliseconds
+    room: int = 0  # how much memory there may be
+    asked: int = 0
+    peak: int = 0  # the most memory that a test without a mistake had
+    stop: str = ""  # why it was stopped
+    route: int = -1
+    sw: int = 0
+    only: int = -1  # the route in which the change is on; -1: everywhere, -2: only while no route runs
+    watch: bool = false
+    hit: [bool] = []
+    files: {str: str} = {}
+    gone: {str} = set()
+    dirs: {str} = set()
+    decls: [int] = []
+    runs: int = 0
+}
+
+fn zx_quiet(p: int, n: int) {}
+
+# --- files: what the program writes stays in memory, on top of the real files, which are only read ---
+
+# zx_path writes a path in one way: `a//b/`, `./a/b` and `a/c/../b` are `a/b`.
+fn zx_path(path: str) -> str {
+    let out: [str] = []
+    for name in path.split("/") {
+        if name == "" or name == "." { continue }
+        if name == ".." and len(out) > 0 and out[-1] != ".." {
+            out.pop()
+        } else {
+            out.append(name)
+        }
+    }
+    let p = if path.startswith("/") { "/" } else { "" } + "/".join(out)
+    return if p == "" and path != "" { "." } else { p }
+}
+
+fn zx_is_file(p: str) -> bool {
+    let z = zx_state()
+    return p in z.files or p not in z.gone and file_exists(p) and not is_dir(p)
+}
+
+fn zx_on_is_dir(path: str) -> bool {
+    let z = zx_state()
+    let p = zx_path(path)
+    return p in z.dirs or p not in z.gone and p not in z.files and is_dir(p)
+}
+
+fn zx_on_file_exists(path: str) -> bool {
+    return zx_is_file(zx_path(path)) or zx_on_is_dir(path)
+}
+
+fn zx_on_read_file(path: str) -> str {
+    let z = zx_state()
+    let p = zx_path(path)
+    if zx_on_is_dir(p) { fail(f"{path}: is a directory") }
+    let t = z.files.get(p)
+    if t != none { return t }
+    if p in z.gone { fail(f"{path}: no such file or directory") }
+    return read_file(path)
+}
+
+fn zx_on_write_file(path: str, text: str) {
+    let z = zx_state()
+    let p = zx_path(path)
+    if zx_on_is_dir(p) { fail(f"{path}: is a directory") }
+    let end = p.rfind("/")
+    if end > 0 and not zx_on_is_dir(p[:end]) {
+        fail(f"{path}: {if zx_is_file(p[:end]) { "not a directory" } else { "no such file or directory" }}")
+    }
+    if p == "" { fail(": no such file or directory") }
+    z.files[p] = text
+    z.gone.discard(p)
+}
+
+fn zx_on_append_file(path: str, text: str) {
+    zx_on_write_file(path, if zx_is_file(zx_path(path)) { zx_on_read_file(path) } else { "" } + text)
+}
+
+fn zx_on_make_dir(path: str) {
+    let z = zx_state()
+    let p = zx_path(path)
+    for i in range(1, len(p) + 1) {
+        if i < len(p) and p[i] != "/" { continue }
+        if zx_is_file(p[:i]) { fail(f"{path}: not a directory") }
+        z.dirs.add(p[:i])
+        z.gone.discard(p[:i])
+    }
+}
+
+fn zx_on_list_dir(path: str) -> [str] {
+    let z = zx_state()
+    let p = zx_path(path)
+    if not zx_on_is_dir(p) { fail(f"{path}: {if zx_is_file(p) { "not a directory" } else { "no such file or directory" }}") }
+    let head = if p == "." { "" } elif p == "/" { p } else { p + "/" }
+    let out: {str} = set()
+    for f in list(z.files) + list(z.dirs) {
+        if f != p and f.startswith(head) and (head != "" or not f.startswith("/")) { out.add(f[len(head):].split("/")[0]) }
+    }
+    if is_dir(p) {
+        for f in list_dir(p) {
+            if head + f not in z.gone { out.add(f) }
+        }
+    }
+    return sorted(list(out))
+}
+
+fn zx_on_remove_file(path: str) {
+    let z = zx_state()
+    let p = zx_path(path)
+    if zx_on_is_dir(p) {
+        if len(zx_on_list_dir(p)) > 0 { fail(f"{path}: directory not empty") }
+        z.dirs.discard(p)
+    } elif zx_is_file(p) {
+        z.files.pop(p, "")
+    } else {
+        fail(f"{path}: no such file or directory")
+    }
+    z.gone.add(p)
+}
+
+fn zx_on_make_executable(path: str) {
+    if not zx_on_file_exists(path) { fail(f"{path}: no such file or directory") }
+}
+
+fn zx_on_args_() -> [str] {
+    return []
+}
+
+fn zx_enter(route: int) {
+    let z = zx_state()
+    z.route = route
+    if z.only != -1 { zx_poke(zx_at_zxon(), if z.only == route or z.only == -2 and route < 0 { z.sw } else { 0 }) }
+}
+
+fn zx_reach(place: int) {
+    let z = zx_state()
+    if z.watch { z.hit[(z.route + 1) * z.p.places + place] = true }
+}
+
+let zx_late = "it takes too long"
+
+# zx_stop ends a test, also when the program catches the failure.
+fn zx_stop(why: str) {
+    let z = zx_state()
+    if z.stop == "" { z.stop = why }
+    z.most = 0
+    fail(why)
+}
+
+# zx_tick is called in every round of a loop and at the start of every function. The number of rounds ends nearly all
+# that does not end, and always at the same place. Time and memory are looked at now and then, and whenever much
+# memory was asked for: `s = s + s` needs few rounds.
+fn zx_tick() {
+    let z = zx_state()
+    z.ticks += 1
+    if z.ticks > z.most { zx_stop("a loop or a recursion does not end") }
+    let asked = zx_peek(zx_at_since_gc())
+    if asked - z.asked > 65536 or z.ticks & 1023 == 0 {
+        if z.watch { z.peak = max(z.peak, zx_peek(zx_at_st_mapped())) }
+        if now_ms() > z.until { zx_stop(zx_late) }
+        if z.room > 0 and zx_peek(zx_at_st_mapped()) > z.room {
+            zx_rt_rt_gc()
+            if zx_peek(zx_at_st_mapped()) > z.room { zx_stop("it needs too much memory") }
+        }
+    }
+    z.asked = zx_peek(zx_at_since_gc())
+}
+
+# zx_work is called before a single step that may be huge, such as `"x" * n`: it counts like so many rounds.
+fn zx_work(n: int) {
+    let z = zx_state()
+    z.ticks += max(n, 0)
+    if z.ticks > z.most { zx_stop("it needs too much time or memory") }
+}
+
+fn zx_wide(n: int) {
+    zx_work(n // 1000)
+}
+
+fn zx_on_strRepeat(s: str, n: int) -> str {
+    if len(s) > 0 { zx_work(n // (1 + 1000 // len(s))) }
+    return zx_rt_strRepeat(s, n)
+}
+
+fn zx_on_listRepeat(l: int, n: int) -> int {
+    if zx_peek(l) > 0 { zx_work(n // (1 + 125 // zx_peek(l))) }
+    return zx_rt_listRepeat(l, n)
+}
+
+fn zx_on_rangeList(lo: int, hi: int, step: int) -> int {
+    if step > 0 and hi > lo or step < 0 and hi < lo { zx_work((hi // 125 - lo // 125) // step) }
+    return zx_rt_rangeList(lo, hi, step)
+}
+
+# a big begins with the number of its parts of 64 bits, its sign and the parts
+fn zx_on_bigMul(a: int, b: int) -> int {
+    zx_work(zx_peek(a) + zx_peek(b))
+    return zx_rt_bigMul(a, b)
+}
+
+fn zx_on_bigPow(a: int, b: int) -> int {
+    if zx_peek(b) == 1 and zx_peek(b + 8) == 0 { zx_work(min(zx_peek(a), 1000000) * min(zx_peek(b + 16) & 0xffffffff, 1000000000) // 8) }
+    return zx_rt_bigPow(a, b)
+}
+
+fn zx_on_now_ms_() -> int {
+    let z = zx_state()
+    z.ms += 1
+    return z.clock * 1000 + z.ms
+}
+
+fn zx_on_now_() -> int {
+    return zx_on_now_ms_() // 1000
+}
+
+fn zx_on_today_() -> str {
+    return zx_rt_iso_time_(zx_state().clock)[:10]
+}
+
+fn zx_on_random_token_(n: int) -> str {
+    let z = zx_state()
+    z.tokens += 1
+    # the first eight letters are different for every token, also when a program asks for fewer
+    let letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+    let k = z.tokens * 48271 + 11
+    let s = ""
+    while len(s) < 8 {
+        s += letters[k % 62]
+        k = k // 62
+    }
+    while len(s) < n {
+        s += zx_rt_sha256_(s)
+    }
+    return s[:max(n, 0)]
+}
+
+# a quick hash of the same form; one that was not made here is checked as usual
+let zx_salt = "pbkdf2-sha256$600000$7a78"
+
+fn zx_on_hash_password_(p: str) -> str {
+    let z = zx_state()
+    z.tokens += 1
+    let head = zx_salt + str(z.tokens).rjust(28, "0") + "$"
+    return head + zx_rt_sha256_(head + p)
+}
+
+fn zx_on_check_password_(p: str, hash: str?) -> bool {
+    if hash == none { return false }
+    if not hash.startswith(zx_salt) { return check_password(p, hash) }
+    let head = hash[:54]
+    return hash == head + zx_rt_sha256_(head + p)
+}
+
+# zx_test runs one test and gives the reason why it fails, or "".
+fn zx_test(z: Zx, t: int, most: int, ms: int) -> str {
+    z.runs += 1
+    z.most = most
+    z.until = now_ms() + ms
+    z.stop = ""
+    z.asked = zx_peek(zx_at_since_gc())
+    zx_rt_web_call_reset()
+    if len(z.decls) > 0 { zx_rt_tables_reset() }
+    zx_rt_rt_fetch_test()
+    zx_rt_rt_globals_zero()
+    z.ticks = 0
+    z.ms = 0
+    z.tokens = 0
+    z.route = -1
+    z.files = {}
+    z.gone = set()
+    z.dirs = set()
+    zx_poke(zx_at_zxon(), if z.only >= 0 { 0 } else { z.sw })
+    let why = ""
+    let out = zx_peek(zx_at_rt_out_hook())
+    try {
+        zx_poke(zx_at_rt_route_frame(), zx_peek(zx_at_rt_try_top()))
+        zx_poke(zx_at_rt_out_hook(), zx_at_f_zx_quiet())
+        zx_rt_init_globals()
+        zx_run(zx_peek(zx_at_zxtests() + 8 * t))
+    } catch e {
+        why = if e == "" { "failed" } else { e }
+    }
+    zx_poke(zx_at_rt_route_frame(), 0)
+    zx_poke(zx_at_rt_out_hook(), out)
+    zx_poke(zx_at_zxon(), 0)
+    return if z.stop != "" { z.stop } else { why }
+}
+
+# zx_data switches off a `unique`: "u TABLE COLUMN" or "s TABLE SET". It returns what puts it back. The numbers are the
+# places in TableDecl and Column of native/rt/table.h.
+fn zx_data(z: Zx, poke: str) -> [(int, int)] {
+    let w = poke.split()
+    let d = z.decls[z.p.tables.index(w[1])]
+    let n = int(w[2])
+    let out: [(int, int)] = []
+    if w[0] == "u" {
+        let at = zx_peek(d + 48) + 56 * n + 32
+        if zx_peek(at) & 2 == 0 { fail(f"mutate: column {n} of {w[1]} has no `unique`: native/rt/table.h has changed") }
+        out.append((at, zx_peek(at)))
+        zx_poke(at, zx_peek(at) & ~2)
+    } else {
+        let at = zx_peek(d + 64)
+        for _ in range(n) {
+            at += 8 * (1 + zx_peek(at))
+        }
+        for k in range(zx_peek(at)) {
+            out.append((at + 8 + 8 * k, zx_peek(at + 8 + 8 * k)))
+            zx_poke(at + 8 + 8 * k, 0)
+        }
+    }
+    return out
+}
+
+fn zx_count(n: int, one: str) -> str {
+    return f"{n} {one}{if n == 1 { "" } else { "s" }}"
+}
+
+fn zx_main() {
+    let p: ZxPlan = parse_json(zx_at_zxmodel())
+    let z = Zx(p, now() // 86400 * 86400 + 43200)
+    zx_poke(zx_at_zxstate(), zx_as_int(z))
+    zx_poke1(zx_at_rt_in_test(), 1)
+    zx_poke(zx_at_rt_err_log_hook(), zx_at_f_zx_quiet())
+    let seed = 1
+    let most = 0
+    let as_json = false
+    let every = false
+    let trace = false
+    let a = args()
+    let k = 0
+    while k < len(a) {
+        let n = if k + 1 < len(a) { parse_int(a[k + 1]) } else { none }
+        match a[k] {
+            "--json" => { as_json = true }
+            "--all" => { every = true }
+            "--trace" => { trace = true }
+            "--seed" => {
+                seed = n ?? -1
+                k += 1
+            }
+            "--max" => {
+                most = n ?? -1
+                if most == 0 { most = -1 }
+                k += 1
+            }
+            _ => { most = -1 }
+        }
+        k += 1
+    }
+    if seed < 0 or most < 0 {
+        eprint("usage: zepto test --mutate PATH [--all] [--json] [--seed N] [--max N]")
+        zx_poke1(zx_at_rt_in_test(), 0)
+        exit(2)
+    }
+    if len(p.tables) > 0 {
+        let list = zx_peek(zx_at_program_tables() + 32)
+        z.decls = [zx_peek(list + 8 * t) for t in range(len(p.tables))]
+    }
+    let from = now_ms()
+    # the tests without a mistake: which pass, and where each comes by
+    let reach: [[bool]] = []
+    let ticks: [int] = []
+    let spent: [int] = []
+    let need: [int] = []  # and how much memory
+    let left: [str] = []
+    z.watch = true
+    let size = (len(p.routes) + 1) * p.places
+    for t in range(len(p.tests)) {
+        z.hit = [false] * size
+        zx_rt_rt_gc()
+        let floor = zx_peek(zx_at_st_mapped())
+        z.peak = floor
+        let start = now_ms()
+        let why = zx_test(z, t, 500000000, 20000)
+        need.append(max(z.peak, zx_peek(zx_at_st_mapped())) - floor)
+        spent.append(now_ms() - start)
+        if why != "" {
+            left.append(f"{p.test_at[t]} {p.tests[t]}: {why}")
+            z.hit = []
+        }
+        reach.append(z.hit)
+        ticks.append(z.ticks)
+    }
+    z.watch = false
+    let base = now_ms() - from
+    zx_rt_rt_gc()
+    let floor = zx_peek(zx_at_st_mapped())
+    # with --max a part of the changes: they are taken in an order that the seed gives
+    let take = list(range(len(p.changes)))
+    if most > 0 {
+        let r = seed % 2147483646 + 1
+        for i in range(len(take)) {
+            r = r * 48271 % 2147483647
+            let j = i + r // 11 % (len(take) - i)
+            take[i], take[j] = take[j], take[i]
+        }
+    }
+    let state = [0] * len(p.changes)  # 1 noticed, 2 not noticed, 3 no test runs the place, 4 follows from another
+    let ran: [[int]] = [[] for _ in p.changes]
+    let by: [int] = [-1] * len(p.changes)
+    let killer = 0
+    fn look(i: int) {
+        if state[i] != 0 { return }
+        let ch = p.changes[i]
+        for q in ch.after {
+            look(q)
+            if state[q] != 1 {
+                state[i] = 4
+                return
+            }
+        }
+        for t in range(len(p.tests)) {
+            if len(reach[t]) == 0 and size > 0 { continue }
+            let here = ch.place < 0
+            if not here and ch.route >= 0 {
+                here = reach[t][(ch.route + 1) * p.places + ch.place]
+            } elif not here {
+                for r in range(len(p.routes) + 1) {
+                    if reach[t][r * p.places + ch.place] {
+                        here = true
+                        break
+                    }
+                }
+            }
+            if here { ran[i].append(t) }
+        }
+        z.only = ch.route
+        if len(ran[i]) == 0 and ch.route >= 0 {  # no test asks this route: a test may call the function itself
+            z.only = -2
+            ran[i] = [t for t in range(len(p.tests)) if len(reach[t]) > 0 and reach[t][ch.place]]
+        }
+        if len(ran[i]) == 0 {
+            z.only = -1
+            state[i] = 3
+            return
+        }
+        z.sw = ch.sw
+        let back = if ch.poke != "" { zx_data(z, ch.poke) } else { [] }
+        state[i] = 2
+        let order = if killer in ran[i] { [killer] + [t for t in ran[i] if t != killer] } else { ran[i] }
+        for t in order {
+            if zx_peek(zx_at_st_mapped()) > floor + 50000000 { zx_rt_rt_gc() }
+            z.room = zx_peek(zx_at_st_mapped()) + 200000000 + 2 * need[t]
+            let why = zx_test(z, t, 10 * ticks[t] + 100000, 5000 + 100 * spent[t])
+            if why == zx_late { why = zx_test(z, t, 10 * ticks[t] + 100000, 5000 + 100 * spent[t]) }  # the machine may have slept
+            if why != "" {
+                state[i] = 1
+                killer = t
+                by[i] = t
+                break
+            }
+        }
+        for q in back {
+            zx_poke(q.0, q.1)
+        }
+        z.sw = 0
+        z.only = -1
+    }
+    for i in take {
+        if most > 0 and len([s for s in state if s in [1, 2, 3]]) >= most { break }
+        look(i)
+    }
+    take = [i for i in range(len(state)) if state[i] != 0]  # with --max also those that a change follows from
+    let ms = now_ms() - from
+    let noticed = len([i for i in take if state[i] == 1])
+    let not_run = [i for i in take if state[i] == 3]
+    let missed = sorted([i for i in take if state[i] == 2], key=i => (p.changes[i].level, zx_kinds.index(p.changes[i].kind), i))
+    let told = noticed + len(not_run) + len(missed)
+    let begin = (i: int) => {
+        let l = ran[i]
+        return if len(l) == 0 { "one of the other tests" } else { f"the test {to_json(p.tests[l[0]])} ({p.test_at[l[0]]})" }
+    }
+    # one entry for a check that is missing in several routes
+    let entries: [int] = []
+    let with: {int: [int]} = {}
+    for i in missed {
+        let sw = p.changes[i].sw
+        if sw not in with { entries.append(i) }
+        with.setdefault(sw, []).append(i)
+    }
+    let routes = (i: int) => [p.changes[k].where for k in with.get(p.changes[i].sw) ?? [i]]
+    let where = (i: int) => {
+        let l = routes(i)
+        return ", ".join(l[:3]) + if len(l) > 3 { f" and {zx_count(len(l) - 3, "more route")}" } else { "" }
+    }
+    let out: [ZxOut] = []
+    for i in entries + not_run {
+        let ch = p.changes[i]
+        out.append(ZxOut(if state[i] == 2 { "not noticed" } else { "not run" }, ch.at, ch.level, ch.kind, if state[i] == 2 { routes(i) } else { [ch.where] }, ch.what, ch.source, ch.want, ch.test.replace(chr(1), begin(i)), [p.tests[t] for t in ran[i]]))
+    }
+    if as_json {
+        print(to_json(ZxReport(1, seed, told, noticed, len(missed), len(not_run), left, p.aside, out), indent=1))
+        zx_poke1(zx_at_rt_in_test(), 0)
+        exit(if len(out) > 0 { 1 } else { 0 })
+    }
+    for l in left {
+        print(f"LEFT OUT  this test fails without any change: {l}")
+    }
+    let limit = if every { len(entries) } else { 10 }
+    for k, i in enumerate(entries[:limit]) {
+        let ch = p.changes[i]
+        print(f"{ch.at}  {where(i)}: {ch.what}")
+        print(f"      {ch.source}")
+        print(f"  {zx_count(len(ran[i]), "test")} {if len(ran[i]) == 1 { "runs this and still passes" } else { "run this and still pass" }}. What would notice it: {ch.want}")
+        if ch.test != "" and (k < 5 or every) {
+            print("")
+            print("    " + ch.test.replace(chr(1), begin(i)).rstrip().replace(chr(10), chr(10) + "    "))
+        }
+        print("")
+    }
+    if len(entries) > limit { print(f"... and {len(entries) - limit} more (--all shows them)") }
+    # what no test runs at all: one line for each route or function
+    let groups: {str: [int]} = {}
+    for i in not_run {
+        groups.setdefault(p.changes[i].where, []).append(i)
+    }
+    let worst = sorted(groups.items(), key=g => (min([p.changes[i].level for i in g.1]), -len(g.1), g.0))
+    for g in worst[:if every { len(worst) } else { 10 }] {
+        let ch = p.changes[g.1[0]]
+        print(f"{ch.at}  {g.0}: no test runs it, or not this far: {zx_count(len(g.1), "change")} went unnoticed, such as: {ch.what}")
+    }
+    if len(worst) > 10 and not every { print(f"... and {len(worst) - 10} more places that no test runs (--all)") }
+    if len(p.aside) > 0 { print(f"Not changed, because no route runs them: {if every or len(p.aside) < 6 { ", ".join(p.aside) } else { ", ".join(p.aside[:5]) + f" and {len(p.aside) - 5} more" }}") }
+    print(f"{zx_count(told, "change")}: {noticed} noticed, {len(missed)} not noticed by the tests that run them, {len(not_run)} where no test runs ({zx_count(len(p.tests), "test")}, {z.runs} runs, {ms} ms)")
+    if trace {
+        for i in take {
+            let ch = p.changes[i]
+            print(state[i], ch.at, ch.level, ch.kind, ch.where, "|", ch.what, "|", if by[i] >= 0 { p.tests[by[i]] } else { "" }, len(ran[i]))
+        }
+        print(f"base {base} ms, {p.dull} places left alone")
+    }
+    zx_poke1(zx_at_rt_in_test(), 0)
+    exit(if len(out) > 0 { 1 } else { 0 })
+}
+"""

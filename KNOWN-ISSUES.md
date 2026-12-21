@@ -7,6 +7,7 @@ Tests for most of them are in `tests/fuzz/found` and `tests/web/found`. Differen
 - The example login answers faster for a name that does not exist, so names can be guessed by measuring time.
 - A login hash holds up all other requests for about 25 ms on ARM64 and for some tenths of a second on x86-64, so a flood of logins makes a service slow for everybody.
 - **One client can stall a service, without a login.** One request with 50,000 different parameters, form fields or headers keeps it busy for some seconds, one with 200,000, which fits into a form of 1 MB, for a minute; so do bodies sent in very many small chunks. The number of header lines and the length of chunk extensions have no limit, and neither have answers that a client asks for and does not read. 0.2.6 refused most of this. Until it is fixed, put a proxy in front that limits headers, addresses, forms and connections, and reads bodies completely before it passes them on.
+- **On a Mac one client can end a service**: if it sends a request and resets the connection before the service has accepted it, the program ends without a message (SIGPIPE). Linux is not concerned.
 - `fetch` with an address from a request reaches whatever the server can reach (see [SPEC-ops.md](SPEC-ops.md)).
 
 ## Services

@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+"""Random transactions on model/main.zepto against a simple model of its tables, over HTTP: answers, all rows, what the
+program has kept of older rows, undone transactions, and what is there after a stop, a kill and a new start.
+  model.py SERVICE [--seeds 1-8] [--steps 400] [--port 8650] [--dir D]
+Seeds run side by side, each with its own port and folder. The last line is MODEL OK or MODEL FAILED."""
+import argparse, copy, http.client, json, os, random, shutil, signal, subprocess, sys, tempfile, threading, time
+
+class Refused(Exception): pass
+
+def need(ok, status):
+    if not ok: raise Refused(status)
+
+class Model:
+    def __init__(self): self.teams, self.docs, self.last, self.kept = {}, {}, [0, 0], []
+
+    def doc(self, i): need(i in self.docs, 404); return self.docs[i]
+
+    def unique(self, me, key=None, pair=None):
+        for d in self.docs.values():
+            if d is me: continue
+            need(key is None or d["key"] != key, 409); need(pair is None or (d["team_id"], d["title"]) != pair, 409)
+
+    def one(self, o):
+        k, i, n, m, s, t = (o.get(x, 0 if x in "inm" or x == "id" else "") for x in ("k", "id", "n", "m", "s", "t"))
+        if k.startswith("team"):
+            if k == "team":
+                need(all(x["name"] != s for x in self.teams.values()), 409)
+                self.last[0] += 1; self.teams[self.last[0]] = {"id": self.last[0], "name": s, "note": t}
+                return str(self.last[0])
+            need(i in self.teams, 500); x = self.teams[i]
+            if k == "team name": need(all(y is x or y["name"] != s for y in self.teams.values()), 409); x["name"] = s
+            if k == "team note": x["note"] = t * n
+            if k == "team gone": del self.teams[i]; self.docs = {j: d for j, d in self.docs.items() if d["team_id"] != i}
+            return "ok"
+        if k == "doc":
+            need(i in self.teams, 409); self.unique(None, s, (i, t))
+            self.last[1] += 1
+            self.docs[self.last[1]] = {"id": self.last[1], "key": s, "team_id": i, "owner": n, "title": t, "opt": None, "tags": [s, t], "by": {},
+                                       "parts": [{"name": t, "qty": n, "marks": []}], "seen": [], "state": "New", "total": 0}
+            return str(self.last[1])
+        if k == "find":
+            return str([j for j, d in self.docs.items() if d["owner"] == n]) + self.number(lambda d: d["key"] == s) + self.number(lambda d: (d["team_id"], d["title"]) == (i, t))
+        if k == "count": return str([len(self.docs), len(self.teams), sum(d["team_id"] == i for d in self.docs.values())])
+        if k == "fail": raise Refused(418)
+        d = self.doc(i)
+        if k == "gone": del self.docs[i]
+        elif k == "key": self.unique(d, key=s); d["key"] = s
+        elif k == "owner": d["owner"] = n
+        elif k == "move": need(n in self.teams, 409); self.unique(d, pair=(n, d["title"])); d["team_id"] = n
+        elif k == "title": self.unique(d, pair=(d["team_id"], t)); d["title"] = t
+        elif k == "opt": d["opt"] = s * n if n else None
+        elif k == "tag": d["tags"].append(s)
+        elif k == "tag at": need(n < len(d["tags"]), 500); d["tags"][n] = s * m
+        elif k == "tags": d["tags"] = [f"{s}{j}" for j in range(n)]
+        elif k == "untag": need(d["tags"], 500); return d["tags"].pop()
+        elif k == "sort": d["tags"].sort()
+        elif k == "by": d["by"][s] = [n]
+        elif k == "by more": need(s in d["by"], 500); d["by"][s].append(n)
+        elif k == "by less": need(s in d["by"], 500); return str(d["by"].pop(s))
+        elif k == "part": d["parts"].append({"name": s, "qty": n, "marks": [t]})
+        elif k == "part qty": need(n < len(d["parts"]), 500); d["parts"][n]["qty"] += m
+        elif k == "part mark": need(n < len(d["parts"]), 500); d["parts"][n]["marks"].append(s); d["parts"][n]["qty"] += 1
+        elif k == "part gone": need(n < len(d["parts"]), 500); return d["parts"].pop(n)["name"]
+        elif k == "see": d["seen"] += [s] * (s not in d["seen"])
+        elif k == "unsee": need(s in d["seen"], 500); d["seen"].remove(s)
+        elif k == "state": d["state"] = "New" if n == 0 else {"Named": [s]} if n == 1 else {"Pair": [m, [s, t]]}
+        elif k == "total": d["total"] = d["total"] * 1000000007 + n
+        elif k == "keep": self.kept = (self.kept + [d["title"], "-" if d["opt"] is None else d["opt"]] + d["tags"])[-200:]
+        else: raise Exception(k)
+        return "ok"
+
+    def number(self, f): return next((f" {j}" for j, d in self.docs.items() if f(d)), " none")
+
+    def run(self, ops):
+        before = copy.deepcopy((self.teams, self.docs, self.last)); out = []
+        for o in ops:
+            tried = o["k"].startswith("try ")
+            try: out.append(self.one({**o, "k": o["k"].removeprefix("try ")}))
+            except Refused as e:
+                if tried: out.append("caught"); continue
+                self.teams, self.docs, self.last = before
+                return e.args[0], None
+        return 200, out
+
+WORDS = ["a", "b", "", "é", "x y", "line\nbreak", "\"q\"", "ten chars.", "w" * 40, "long " * 60, "z" * 9000]
+OPS = ("doc doc doc gone key owner owner move title title opt opt tag tag tag,at tags untag sort by by by,more by,more by,less part part part,qty part,qty "
+       "part,mark part,mark part,gone see see unsee state state total keep find count team team,name team,note").split()
+
+def op(r, m):
+    k = r.choice(OPS).replace(",", " ")
+    if r.random() < .004: k = "team gone"
+    if len(m.teams) < 3: k = "team"
+    elif len(m.docs) < 5: k = "doc"
+    teams, docs = list(m.teams) or [1], list(m.docs) or [1]
+    word = lambda: r.choice(WORDS[:-2] if r.random() < .9 else WORDS) + (str(r.randrange(30)) if r.random() < .5 else "")
+    o = {"k": k, "id": r.choice(teams if k.startswith("team") or k in ("doc", "count", "find") else docs), "n": r.randrange(6), "m": r.randrange(5), "s": word(), "t": word()}
+    if r.random() < .01: o["id"] = r.randrange(1, 60)
+    if k == "move": o["n"] = r.choice(teams)
+    if k in ("by", "by more", "by less", "see", "unsee"): o["s"] = r.choice("abcdefghij") * r.choice((1, 1, 30))
+    if k == "team note" or k == "opt": o["n"] = r.choice((0, 1, 2, 50))
+    if r.random() < .8: o["k"] = "try " + k
+    return o
+
+running = []
+def stopped(*_): # by a signal: no service stays behind
+    for s in running:
+        if s.p and s.p.poll() is None: s.p.kill()
+    os._exit(1)
+
+class Server:
+    def __init__(self, a, port, folder): self.a, self.port, self.folder, self.p, self.c = a, port, folder, None, None
+
+    def start(self):
+        running.append(self)
+        self.p = subprocess.Popen([self.a.service, str(self.port), self.folder], stderr=open(self.folder + ".err", "ab"))
+        for _ in range(600):
+            try: return self.ask("GET", "/health")
+            except (ConnectionError, http.client.HTTPException, OSError):
+                if self.p.poll() is not None: raise Exception(f"the service ended with {self.p.returncode}")
+                self.c = None; time.sleep(.05)
+        raise Exception("the service does not answer")
+
+    def ask(self, method, path, body=None):
+        if not self.c: self.c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=a.wait)
+        self.c.request(method, path, None if body is None else json.dumps(body), {"Content-Type": "application/json"} if body is not None else {})
+        r = self.c.getresponse(); b = r.read()
+        return r.status, b
+
+    def stop(self, sig): self.p.send_signal(sig); self.p.wait(60); self.c = None
+
+def play(a, seed, port, bad):
+    r = random.Random(seed); folder = tempfile.mkdtemp(dir=a.dir); s = Server(a, port, folder); m = Model(); step = 0; counts = {}
+    def same(what, got, want):
+        if got == want: return
+        raise Exception(f"seed {seed}, step {step}, {what}:\n  got  {str(got)[:700]}\n  want {str(want)[:700]}")
+    def look(kept):
+        same("docs", [ordered(x) for x in json.loads(s.ask("GET", "/docs")[1])], [ordered(x) for x in m.docs.values()])
+        same("teams", json.loads(s.ask("GET", "/teams")[1]), list(m.teams.values()))
+        if kept: same("kept", json.loads(s.ask("GET", "/kept")[1]), m.kept)
+    def ordered(d): return {**d, "by": list(d["by"].items())}
+    try:
+        s.start()
+        for step in range(a.steps):
+            ops = [op(r, m) for _ in range(r.choice((1, 1, 2, 5, 12)))]
+            if r.random() < .15: ops.append({"k": "fail"})
+            status, out = m.run(ops); got, b = s.ask("POST", "/run", ops); counts[status] = counts.get(status, 0) + 1
+            same(f"status of {ops}", got, status)
+            if status == 200: same(f"answer to {ops}", ["caught" if x.startswith("caught ") else x for x in json.loads(b)], out)
+            if step % 7 == 0: look(True)
+            if r.random() < .02:
+                s.stop(r.choice((signal.SIGTERM, signal.SIGKILL))); s.start(); m.kept = []; look(True); counts["starts"] = counts.get("starts", 0) + 1
+        look(True)
+        print(f"seed {seed}: {a.steps} transactions agree, {len(m.docs)} rows at the end, {counts}")
+    except Exception as e:
+        bad.append(seed); print(f"FOUND: {type(e).__name__}: {e}\n  " + open(folder + ".err").read()[-400:])
+    finally:
+        if s.p and s.p.poll() is None: s.p.kill(); s.p.wait()
+        shutil.rmtree(folder, ignore_errors=True); os.path.exists(folder + ".err") and os.remove(folder + ".err")
+
+ap = argparse.ArgumentParser(); ap.add_argument("service"); ap.add_argument("--seeds", default="1-8"); ap.add_argument("--steps", type=int, default=400)
+ap.add_argument("--port", type=int, default=8650); ap.add_argument("--dir"); ap.add_argument("--wait", type=float, default=15); a = ap.parse_args(); a.service = os.path.abspath(a.service)
+signal.signal(signal.SIGTERM, stopped); signal.signal(signal.SIGINT, stopped)
+lo, hi = map(int, a.seeds.split("-")); bad = []
+ts = [threading.Thread(target=play, args=(a, s, a.port + s - lo, bad)) for s in range(lo, hi + 1)]
+for t in ts: t.start()
+for t in ts: t.join()
+print("MODEL FAILED" if bad else "MODEL OK"); sys.exit(bool(bad))

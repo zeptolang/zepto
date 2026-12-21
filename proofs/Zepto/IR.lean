@@ -122,7 +122,7 @@ def op3Of : String → Option Op3
 def frameSym : String := "$frame"
 
 /-- What one instruction does. A division, a shift by 64 or more and so on mean what the ARM64 instruction does. With
-`plain`, a load of a header word is a load like any other. -/
+`plain`, a load of a header word is a load like any other and `map_find` a call like any other. -/
 def Ins.ops (plain : Bool) (i : Ins) : Except String (List Op) := do
   let need : Option Nat → Except String Nat := fun r => match r with | some r => .ok r | none => .error s!"{i.op}: an operand is missing"
   let r : Nat → Term := Term.reg
@@ -154,7 +154,7 @@ def Ins.ops (plain : Bool) (i : Ins) : Except String (List Op) := do
   | "loadg" => return [.set (← need i.dst) (.load 0 8 (.sym i.sym i.imm))]
   | "storeg" => return [.store 8 (.sym i.sym i.imm) (r (← need i.a))]
   | "call" =>
-    if i.sym == "map_find" then match i.args, i.dst with
+    if i.sym == "map_find" && !plain then match i.args, i.dst with
       | [m, k], some d => return [.set d (.find 0 (r m) (r k))]  -- it only looks (native/rt/map.c)
       | _, _ => throw "map_find with other arguments"
     return [.call (some i.sym) (i.args.map r) i.dst i.pos]
@@ -186,7 +186,7 @@ def Code.prog (plain : Bool) (extra : List Term) (c : Code) : Except String Prog
       if (i.exit? extra).isSome then throw s!"{i.op} inside a block"
       for o in ← i.ops plain do ops := ops.push o
     blocks := blocks.push { ops := ops.toList, exit }
-  return { blocks }
+  return { blocks := blocks.push { ops := [], exit := .jmp 0 } }  -- the last block is where the function begins
 
 def Ins.uses (i : Ins) : List Nat := i.a.toList ++ i.b.toList ++ i.c.toList ++ i.args
 

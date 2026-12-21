@@ -39,7 +39,7 @@ def sMove (y : Sym) : Op → SMove
   | .guard c sym args pos => match y.ofS c with
     | some v =>
       let (u, b) := normCond v
-      if y.knows u (!b) then .go y else if y.knows u b then .fails sym args pos else .no
+      if y.knows u (!b) then .go y else if y.knows u b && noret sym then .fails sym args pos else .no
     | none => .no
   | .call (some "map_getOr") [m, k, d] (some r) _ => match y.ofS m, y.ofS k, y.ofS d with
     | some m, some k, some d =>
@@ -97,50 +97,52 @@ def known? (y : Sym) : Op → Bool
   | _ => false
 
 /-- `walk` gives the cut points at which both programs arrive, with what is known there, or an error. The source stands at
-operation p of block i with `sops` and `sx` before it. -/
-def walk (S T : Prog) (cut : Nat → Option (Nat × Nat)) : Nat → Sym → (i p : Nat) → List Op → Exit → List Op → Exit →
+operation p of block i with `sops` and `sx` before it; `moved`: it made a step since the last cut point (it must: a target that only turns
+in a circle is not the same as anything). -/
+def walk (S T : Prog) (cut : Nat → Option (Nat × Nat)) : Nat → Bool → Sym → (i p : Nat) → List Op → Exit → List Op → Exit →
     Except String (List (Nat × Sym))
-  | 0, _, _, _, _, _, _, _ => .error "too long"
-  | n + 1, y, i, p, sops, sx, tops, tx =>
+  | 0, _, _, _, _, _, _, _, _ => .error "too long"
+  | n + 1, moved, y, i, p, sops, sx, tops, tx =>
     -- the source alone goes one step; `none`: it stands before an event or at an end that both must reach
     let alone : Unit → Option (Except String (List (Nat × Sym))) := fun _ =>
       match sops with
       | op :: r => match sMove y op with
         | .no => none
-        | .go y' => some (walk S T cut n y' i (p + 1) r sx tops tx)
-        | .fails sym args pos => some (walk S T cut n y i (p + 1) [.call (some sym) args none pos] .trap tops tx)
+        | .go y' => some (walk S T cut n true y' i (p + 1) r sx tops tx)
+        -- it is nowhere in the program then: `moved` is false, so that this cannot count as an arrival
+        | .fails sym args pos => some (walk S T cut n false y i p [.call (some sym) args none pos] .trap tops tx)
       | [] => match sx with
-        | .jmp i' => some (walk S T cut n y i' 0 S.blocks[i']!.ops S.blocks[i']!.exit tops tx)
+        | .jmp i' => some (walk S T cut n true y i' 0 S.blocks[i']!.ops S.blocks[i']!.exit tops tx)
         | .br c t e => match (y.ofS c).map normCond with
           | some (u, b) =>
-            if y.knows u b then some (walk S T cut n y t 0 S.blocks[t]!.ops S.blocks[t]!.exit tops tx)
-            else if y.knows u (!b) then some (walk S T cut n y e 0 S.blocks[e]!.ops S.blocks[e]!.exit tops tx)
+            if y.knows u b then some (walk S T cut n true y t 0 S.blocks[t]!.ops S.blocks[t]!.exit tops tx)
+            else if y.knows u (!b) then some (walk S T cut n true y e 0 S.blocks[e]!.ops S.blocks[e]!.exit tops tx)
             else none
           | none => none
         | _ => none
     match tops with
     | .set d e :: r =>
-      walk S T cut n { y with t := match y.ofT e with | some v => y.t.insert d v | none => y.t.erase d } i p sops sx r tx
-    | op :: r => if known? y op then walk S T cut n y i p sops sx r tx else match alone () with
+      walk S T cut n moved { y with t := match y.ofT e with | some v => y.t.insert d v | none => y.t.erase d } i p sops sx r tx
+    | op :: r => if known? y op then walk S T cut n moved y i p sops sx r tx else match alone () with
       | some x => x
       | none => match sops with
         | [] => .error s!"block {i} of the source ends, the target goes on with {repr op}"
         | sop :: sr => match sameEvent T.killed y sop op with
           | .error e => .error e
           | .ok none => .ok []
-          | .ok (some y') => walk S T cut n y' i (p + 1) sr sx r tx
+          | .ok (some y') => walk S T cut n true y' i (p + 1) sr sx r tx
     | [] => match tx with
       | .jmp j => match cut j with
         | some c =>
-          if c = (i, p) then .ok [(j, y)] else match alone () with
+          if moved && c = (i, p) then .ok [(j, y)] else match alone () with
             | some x => x
             | none => .error s!"the target goes to its block {j}, the source stands at {i}:{p}"
-        | none => walk S T cut n y i p sops sx T.blocks[j]!.ops T.blocks[j]!.exit
+        | none => walk S T cut n moved y i p sops sx T.blocks[j]!.ops T.blocks[j]!.exit
       | .br c t e => match (y.ofT c).map normCond with
         | none => .error s!"branch on an unknown value {repr c}"
         | some (u, b) =>
-          if y.knows u b then walk S T cut n y i p sops sx [] (.jmp t)
-          else if y.knows u (!b) then walk S T cut n y i p sops sx [] (.jmp e)
+          if y.knows u b then walk S T cut n moved y i p sops sx [] (.jmp t)
+          else if y.knows u (!b) then walk S T cut n moved y i p sops sx [] (.jmp e)
           else match alone () with
           | some x => x
           | none => match sops, sx with
@@ -149,16 +151,16 @@ def walk (S T : Prog) (cut : Nat → Option (Nat × Nat)) : Nat → Sym → (i p
               | some (u', b') =>
                 if u = u' then
                   let (t', e') := if b = b' then (t', e') else (e', t')
-                  match walk S T cut n y t' 0 S.blocks[t']!.ops S.blocks[t']!.exit [] (.jmp t) with
+                  match walk S T cut n true y t' 0 S.blocks[t']!.ops S.blocks[t']!.exit [] (.jmp t) with
                   | .error m => .error m
-                  | .ok l => match walk S T cut n y e' 0 S.blocks[e']!.ops S.blocks[e']!.exit [] (.jmp e) with
+                  | .ok l => match walk S T cut n true y e' 0 S.blocks[e']!.ops S.blocks[e']!.exit [] (.jmp e) with
                     | .error m => .error m
                     | .ok l' => .ok (l ++ l')
                 else .error s!"branch differs: {repr (y.ofS c')} / {repr (y.ofT c)}"
             | _, _ =>
-              match walk S T cut n { y with facts := (u, b) :: y.facts } i p sops sx [] (.jmp t) with
+              match walk S T cut n moved { y with facts := (u, b) :: y.facts } i p sops sx [] (.jmp t) with
               | .error m => .error m
-              | .ok l => match walk S T cut n { y with facts := (u, !b) :: y.facts } i p sops sx [] (.jmp e) with
+              | .ok l => match walk S T cut n moved { y with facts := (u, !b) :: y.facts } i p sops sx [] (.jmp e) with
                 | .error m => .error m
                 | .ok l' => .ok (l ++ l')
       | .ret vs => match alone () with
@@ -200,8 +202,15 @@ def fuel : Nat := 1000000
 
 def checkCut (S T : Prog) (cs : Cuts) (j : Nat) (c : Cut) : Except String Unit := do
   let b := S.blocks[c.at_.1]!
-  let es ← walk S T cs.pos fuel c.start c.at_.1 c.at_.2 (b.ops.drop c.at_.2) b.exit T.blocks[j]!.ops T.blocks[j]!.exit
-  if es.all (fun (j', y) => match cs[j']? with | some (some c') => c'.holds y | _ => false) then pure () else throw s!"block {j}: a claim about a block after it does not hold"
+  let es ← walk S T cs.pos fuel false c.start c.at_.1 c.at_.2 (b.ops.drop c.at_.2) b.exit T.blocks[j]!.ops T.blocks[j]!.exit
+  if es.all (fun (j', y) => match cs[j']? with | some (some c') => c'.holds y | _ => false) then pure () else
+    let wrong := es.filterMap fun (j', y) => match cs[j']? with
+      | some (some c') => if c'.holds y then none else
+        let f := c'.facts.filter fun (r, t) => y.ofS t != y.getS r
+        let l := c'.rel.filter fun (l, t) => (y.ofS t).isNone || y.ofS t != y.getT l
+        some s!"at block {j'} (source {c'.at_}): facts {repr f}, locations {repr (l.map fun (l, t) => (l, t, y.getT l, y.ofS t))}"
+      | _ => some s!"block {j'} is no cut"
+    throw s!"block {j}: does not hold {wrong}"
 
 end Zepto
 /-! The checker: it walks through a source and a target program side by side, from one cut point to the next, on terms instead of

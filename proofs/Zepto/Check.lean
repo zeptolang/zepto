@@ -1,4 +1,5 @@
 import Zepto.Gen
+import Zepto.Arm
 /-! What `zcheck` does with one function. -/
 namespace Zepto
 open Std (HashMap HashSet)
@@ -60,14 +61,43 @@ def placesOf (S T : Prog) (place : Array Nat) : Array (Option (Nat × Nat)) := I
 def checkOpt (f : Fn) : Except String Unit := do
   let S ← f.before.prog false []
   let T ← f.after.prog false []
-  if f.place.size ≠ S.blocks.size || f.place[0]? ≠ some 0 then throw "no places for the blocks"
-  let places := placesOf S T f.place
+  if f.place.size ≠ f.before.blocks.size || f.place[0]? ≠ some 0 then throw "no places for the blocks"
+  let entryT := f.after.blocks.size
+  let places := (placesOf S T f.place).set! entryT (some (f.before.blocks.size, 0))
   let one := oneDefs f.before f.params
   let oneT := oneDefs f.after f.params
   let ls := liveIn f.before
   let lt := liveIn f.after
   let entry := (lt[0]!.toList ++ f.params).map fun p => (p, Term.reg p)  -- both start from the same registers
-  let cs ← findCuts S T places (fun j => match places[j]! with | some (k, 0) => ls[k]!.toList | some (k, p) => liveAt S ls k p | none => []) (fun j => lt[j]!.toList) one oneT f.before.float.size 0 entry
+  let cs ← findCuts S T places (fun j => match places[j]! with | some (k, 0) => ls[k]!.toList | some (k, p) => if k < ls.size then liveAt S ls k p else [] | none => []) (fun j => (lt[j]?.getD {}).toList) one oneT f.before.float.size entryT entry
   checkAll S T cs
+
+/-- Step 2: the machine code means what the instructions after `optimize` mean. A cut is a block of the IR; there every register of the IR
+that is needed is in its home, and what the function must keep is where the prologue put it. -/
+def checkArm (f : Fn) : Except String Unit := do
+  let S ← f.after.prog true (keptLocs.map fun l => .reg (keptReg l))
+  let (T, entryT) ← armProg f
+  let n := f.after.blocks.size
+  let live := liveIn f.after
+  let home (r : Nat) : Nat :=
+    let h := f.home[r]!
+    if h < 0 then slotLoc (f.out + (-h - 1).toNat) else if f.after.float[r]! then 32 + h.toNat else h.toNat
+  let saveAt := f.out + f.slots + f.frameWords
+  let kept := keptLocs.map fun l => match f.saved.idxOf? l with
+    | some k => (slotLoc (saveAt + k), Term.reg (keptReg l))
+    | none => (l, Term.reg (keptReg l))
+  let mut cuts : Cuts := Array.replicate T.blocks.size none
+  for j in [0:n] do  -- of blocks that begin at the same word the last: those before it have no code
+    cuts := cuts.set! f.at_[j]! (some { at_ := (j, 0), rel := kept ++ live[j]!.toList.map fun r => (home r, Term.reg r) })
+  let params := (argLocs inLoc (f.params.map fun p => f.after.float[p]!)).zip (f.params.map Term.reg)
+  -- a register that is read before it is written holds whatever its home holds
+  let mut rel := params ++ keptLocs.map fun l => (l, Term.reg (keptReg l))
+  let mut facts := []
+  for r in live[0]!.toList do if !f.params.contains r then
+    match rel.lookup (home r) with
+    | some t => facts := (r, t) :: facts
+    | none => rel := (home r, .reg r) :: rel
+  cuts := cuts.set! entryT (some { at_ := (n, 0), facts, rel })
+  checkAll S T cuts
 
 end Zepto

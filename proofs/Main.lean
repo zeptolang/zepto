@@ -13,8 +13,9 @@ def main (args : List String) : IO UInt32 := do
       for f in fs do
         if f.hasTry then skipped := skipped + 1; continue
         n := n + 1
-        match checkOpt f with
-        | .ok _ => pure ()
-        | .error m => IO.println s!"{path}: {f.name}: {(m.take 1500).toString}"; bad := bad + 1
+        let mut ok := true
+        for (step, r) in [("optimizer", checkOpt f), ("machine code", checkArm f)] do
+          if let .error m := r then IO.println s!"{path}: {f.name}: {step}: {(m.take 1500).toString}"; ok := false
+        if !ok then bad := bad + 1
   IO.println s!"{n} functions, {bad} not accepted, {skipped} with try not looked at"
   return if bad = 0 then 0 else 1

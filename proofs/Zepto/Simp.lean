@@ -15,12 +15,16 @@ def fltCond : Nat → Option Cond
   | 0 => some .eq | 1 => some .ne | 4 => some .lt | 9 => some .le | 12 => some .gt | 10 => some .ge
   | _ => none
 
-/-- The operations computed when both operands are known. -/
+/-- The operations computed when both operands are known; not those on floats. -/
 def fold2 : Op2 → W → W → Option W
-  | .add, a, b => some (a + b) | .sub, a, b => some (a - b) | .mul, a, b => some (a * b)
+  | .add, a, b => some (a + b) | .sub, a, b => some (a - b) | .mul, a, b => some (a * b) | .smulh, a, b => some (smulh a b)
+  | .sdiv, a, b => some (sdiv64 a b)
   | .and, a, b => some (a &&& b) | .or, a, b => some (a ||| b) | .xor, a, b => some (a ^^^ b)
+  | .shl, a, b => some (a <<< (b &&& 63)) | .shr, a, b => some (a >>> (b &&& 63)) | .sar, a, b => some (a.sshiftRight' (b &&& 63))
+  | .nzcvAdd, a, b => some (addFlags a b) | .nzcvSub, a, b => some (subFlags a b)
+  | .ovfAdd, a, b => some (b2w (a.saddOverflow b)) | .ovfSub, a, b => some (b2w (a.ssubOverflow b))
+  | .ovfMul, a, b => some (b2w (a.smulOverflow b))
   | .cmp c, a, b => some (b2w (c.eval a b))
-  | .shl, a, b => some (a <<< (b &&& 63)) | .shr, a, b => some (a >>> (b &&& 63))
   | _, _, _ => none
 
 def mkAdd (a : Term) (c : W) : Term :=
@@ -32,6 +36,8 @@ def mkAdd (a : Term) (c : W) : Term :=
 
 def mk1 (o : Op1) (a : Term) : Term :=
   match o, a with
+  | .not, .cst v => .cst (~~~v)
+  | .flag n, .cst v => .cst (b2w (condHolds n v))
   | .flag 6, .op2 .nzcvAdd x y => .op2 .ovfAdd x y
   | .flag 6, .op2 .nzcvSub x (.cst v) => if v = 0x8000000000000000 then .op2 .ovfSub x (.cst v) else .op2 .ovfAdd x (.cst (-v))
   | .flag 6, .op2 .nzcvSub x y => .op2 .ovfSub x y

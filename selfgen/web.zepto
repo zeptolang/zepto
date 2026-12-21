@@ -4,17 +4,20 @@
 # --- routes (runtime/web.go and the code gen.go's routes writes) ---
 
 # routes_table writes route_N and bind_N for every route, and the table of routes that web_serve takes
-# (native/rt/web.c): {n, n * {method, path, bind_N, reads}}.
+# (native/rt/web.c): {n, n * {method, path, bind_N, flags}}.
 fn routes_table(g: NG) -> str {
     let rs = g.c.prog.routes
-    for r in rs {
-        if r.events { fail(refuse("routes that send events (`-> Events`)")) }
-    }
     let b = [0] * (8 + 32 * len(rs))
     put_word(b, 0, 8, len(rs))
     let rc = ReadCheck(g, constant_globals(g))
     for i, r in enumerate(rs) {
-        if rc.route(r) { put_word(b, 8 + 32 * i + 24, 8, 1) }
+        let flags = 0
+        if r.events {
+            flags = 2  # ROUTE_EVENTS
+        } elif rc.route(r) {
+            flags = 1  # ROUTE_READS
+        }
+        if flags != 0 { put_word(b, 8 + 32 * i + 24, 8, flags) }
     }
     let sym = g.add_data(b)
     for i, r in enumerate(rs) {
@@ -29,6 +32,33 @@ fn routes_table(g: NG) -> str {
         g.m.data_rel.append(DataRel(at, ms, 0))
         g.m.data_rel.append(DataRel(at + 8, ps, 0))
         g.m.data_rel.append(DataRel(at + 16, f"bind_{i}", 0))
+    }
+    return sym
+}
+
+# everys_table writes every_N and everyPeriod_N for every `every` block, and the table that web_serve takes
+# (native/rt/web.c): {n, n * {at, period_fn, run_fn}}.
+fn everys_table(g: NG) -> str {
+    let es = g.c.prog.everys
+    let b = [0] * (8 + 24 * len(es))
+    put_word(b, 0, 8, len(es))
+    let sym = g.add_data(b)
+    for i, d in enumerate(es) {
+        let run = f"every_{i}"
+        let period = f"everyPeriod_{i}"
+        let run_fn = FnDecl(d.pos, "every", false, [], none, d.body, route=true)
+        run_fn.t = fn_of(ty_void, [])
+        let xp = d.x.pos()
+        let period_fn = FnDecl(d.pos, "every", false, [], none, Block(xp, xp, [ReturnS(xp, d.x)]))
+        period_fn.t = fn_of(ty_float, [])
+        g.function(run, run_fn)
+        g.function(period, period_fn)
+        let at_str = f"{g.m.files[d.pos.file]}:{d.pos.line}"
+        let at = g.m.data_sym[sym] + 8 + 24 * i
+        let ats = g.str_data(at_str)
+        g.m.data_rel.append(DataRel(at, ats, 0))
+        g.m.data_rel.append(DataRel(at + 8, period, 0))
+        g.m.data_rel.append(DataRel(at + 16, run, 0))
     }
     return sym
 }
@@ -88,6 +118,13 @@ fn constant_globals(g: NG) -> {str} {
     }
     for r in p.routes {
         w.fn_decl(g.c.route_fns[pos_key(r.pos)])
+    }
+    for ev in p.everys {
+        w.expr(ev.x)
+        w.block(ev.body)
+    }
+    for t in p.tests {
+        w.block(t.body)
     }
     for d in field_defaults(g) {
         w.expr(d)
@@ -401,6 +438,21 @@ fn bind_route(g: NG, i: int, r: RouteDecl, rf: FnDecl) {
     }
     g.rt("web_check_query", none, [q])
     g.rt("web_inside", none, [q, g.konst(1)])
+    if r.events {
+        let is_head = g.rt("web_events_begin", ty_int, [q])
+        let run = g.new_block()
+        let done = g.new_block()
+        g.br(is_head, done, run)
+        g.enter(run)
+        g.call(g.fnames[fn_key(rf)], ty_void, args)
+        g.jmp(done)
+        g.enter(done)
+        let a = g.rt("web_answer", ty_int, [g.konst(200), g.str("text/event-stream"), g.str(""), g.konst(0)])
+        g.emit(Ins("ret", a=a))
+        g.finish()
+        g.quiet = false
+        return
+    }
     let ret = prune(prune(rf.t!).ret!)
     let res = g.call(g.fnames[fn_key(rf)], ret, args)
     let status = r.status

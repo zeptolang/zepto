@@ -197,11 +197,28 @@ fn call_expr(g: NG, e: Expr, t: Type) -> NVal {
                 let x = g.expr(argv[0])
                 return g.unword(g.rt("json_parse", ty_int, [x.r, g.desc(t)]), t)
             }
-            if is_id and id_sym == none and id_name == "serve" {  # serve_(port, data, max_body, host) and the routes
+            if is_id and id_sym == none and id_name == "serve" {  # serve_(port, data, max_body, host) and the routes + everys
                 let a = g.operands(argv)
-                let i = Ins("addr", new_reg(g.f, 0), sym="routes")
-                g.emit(i)
-                g.rt("web_serve", none, [a[0].r, a[1].r, a[2].r, a[3].r, i.dst])
+                let ir = Ins("addr", new_reg(g.f, 0), sym="routes")
+                g.emit(ir)
+                let ie = Ins("addr", new_reg(g.f, 0), sym="everys")
+                g.emit(ie)
+                g.rt("web_serve", none, [a[0].r, a[1].r, a[2].r, a[3].r, ir.dst, ie.dst])
+                return NVal(no_reg, ty_void)
+            }
+            if is_id and id_sym == none and id_name == "send" {
+                let data = g.expr(argv[0])
+                let dt = g.vty(argv[0])
+                let data_reg = data.r
+                if dt.k != KStr and dt.k != KHtml {
+                    data_reg = g.rt("json_write", ty_str, [g.desc(dt), g.word(data), g.konst(0)])
+                } elif data_reg in g.is_var {
+                    let tmp = new_reg(g.f, 0)
+                    g.mov(tmp, data_reg)
+                    data_reg = tmp
+                }
+                let ev = g.expr(argv[1])
+                g.rt("send_", none, [data_reg, ev.r])
                 return NVal(no_reg, ty_void)
             }
             if is_id and id_sym == none and id_name == "to_json" {

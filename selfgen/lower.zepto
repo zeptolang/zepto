@@ -4,7 +4,6 @@ fn lower(c: Checker, files: [Source], rts: {str: int}) -> Module {
     let p = c.prog
     let g = NG(c, Module(main_fn="f_main", init_fn="init_globals"), rts)
     if c.uses_tables or len(p.migrates) > 0 or len(p.drops) > 0 or any([s.table for s in p.structs]) { fail(refuse("tables")) }
-    if len(p.everys) > 0 { fail(refuse("`every`")) }
     for s in p.structs {
         for m in s.methods {
             g.fnames[fn_key(m)] = method_go(m)
@@ -81,6 +80,8 @@ fn lower(c: Checker, files: [Source], rts: {str: int}) -> Module {
     }
     let routes = routes_table(g)
     g.m.data_sym["routes"] = g.m.data_sym[routes]
+    let everys = everys_table(g)
+    g.m.data_sym["everys"] = g.m.data_sym[everys]
     while len(g.later) > 0 {
         let f = g.later[0]
         g.later = g.later[1:]
@@ -144,6 +145,13 @@ fn calls_builtin(g: NG, name: str) -> bool {
     }
     for l in p.lets {
         w.stmt(l)
+    }
+    for r in p.routes {
+        w.block(r.body)
+    }
+    for d in p.everys {
+        w.expr(d.x)
+        w.block(d.body)
     }
     for s in p.structs {
         for f in s.fields {

@@ -10,6 +10,7 @@ fn ir_text(m: Module, target: str) -> str {
     let out: [str] = []
     let opt = if m.opt { 1 } else { 0 }
     out.append(f"zepto-ir 1\ntarget {target}\nmain {m.main_fn}\ninit {m.init_fn}\nbss {m.bss}\nopt {opt}\n")
+    if m.tls { out.append("tls 1\n") }
     for f in m.files {
         out.append(f"file {f}\n")
     }

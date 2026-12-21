@@ -1,6 +1,55 @@
 # The runtime image, the machine code of a module, its addresses, and the executable for Linux:
 # native/link.go step by step.
 
+# TlsImage is the TLS blob for fetch (native/tls/build.sh): an image of the same shape, with
+# relocations of its own that the runtime applies at the first https request (rt/tls.c).
+struct TlsImage {
+    text: [int]  # the read-only part
+    data: [int]  # the writable part in the file
+    data_at: int  # the address of data, with text at 0
+    mem_end: int  # the end of data with its zero bytes
+}
+
+# load_tls reads the ELF file of the TLS blob, as loadTLS in native/link.go.
+fn load_tls(img: [int]) -> TlsImage {
+    if len(img) < 64 or img[0] != 0x7f or bytes(img[1:4]) != "ELF" or img[4] != 2 {
+        fail("native: the TLS blob is not a 64-bit ELF file")
+    }
+    let t = TlsImage([], [], 0, 0)
+    let phoff = get_le(img, 32, 8)
+    let phentsize = get_le(img, 54, 2)
+    let phnum = get_le(img, 56, 2)
+    if phoff < 0 or phentsize < 56 or phnum <= 0 or phoff + phnum * phentsize > len(img) {
+        fail("native: invalid TLS blob program headers")
+    }
+    let has_text = false
+    let has_data = false
+    for k in range(phnum) {
+        let p = phoff + k * phentsize
+        if get_le(img, p, 4) != 1 { continue }  # PT_LOAD
+        let flags = get_le(img, p + 4, 4)
+        let off = get_le(img, p + 8, 8)
+        let vaddr = get_le(img, p + 16, 8)
+        let filesz = get_le(img, p + 32, 8)
+        let memsz = get_le(img, p + 40, 8)
+        if off < 0 or filesz < 0 or memsz < filesz or off + filesz > len(img) {
+            fail("native: truncated TLS blob")
+        }
+        let b = img[off:off + filesz]
+        if flags & 2 != 0 {  # PF_W
+            t.data = b
+            t.data_at = vaddr
+            t.mem_end = vaddr + memsz
+            has_data = true
+        } else {
+            t.text = b
+            has_text = true
+        }
+    }
+    if not has_text or not has_data { fail("native: the TLS blob is missing a PT_LOAD segment") }
+    return t
+}
+
 # RtImage is the runtime, compiled from native/rt/*.c: one position-independent image without
 # relocations, copied into every program; its symbol table gives the addresses to call.
 struct RtImage {
@@ -190,6 +239,7 @@ struct MemLayout {
     data: int
     bss: int
     bss_end: int  # the zeroed globals
+    tls: int = 0  # offset 0 of the TLS blob
 }
 
 # link fills in the calls and addresses of the code, and returns the data with its absolute addresses
@@ -202,6 +252,7 @@ fn link(p: MachProgram, rt: RtImage, l: MemLayout) -> [int] {
         if sym == "$rtdata" { return l.rt + rt.data }
         if sym == "$rtdata_end" { return l.rt + rt.data_end }
         if sym == "$text" { return l.text }
+        if sym == "$tlsimage" { return l.tls }
         if sym in p.fn_at { return l.text + p.fn_at[sym] * 4 }
         if sym in m.data_sym { return l.data + m.data_sym[sym] }
         if sym in rt.syms { return l.rt + rt.syms[sym] }
@@ -239,7 +290,7 @@ let page_size = 0x10000  # the largest page size of ARM64 systems
 
 # build_elf writes the executable for Linux: the runtime image at the start of the file (its unused
 # ELF header becomes ours), then code, then data, at a fixed address.
-fn build_elf(p: MachProgram, rt: RtImage) -> [int] {
+fn build_elf(p: MachProgram, rt: RtImage, tls_img: TlsImage? = none) -> [int] {
     let base = 0x400000
     let text_off = align_up(len(rt.file), 16)
     let text_addr = align_up(base + rt.data_end, page_size) + text_off % page_size
@@ -248,14 +299,30 @@ fn build_elf(p: MachProgram, rt: RtImage) -> [int] {
     let data_addr = align_up(text_addr + text_size, page_size) + data_off % page_size
     let bss_addr = align_up(data_addr + len(p.m.data), 16)
     let bss_end = bss_addr + align_up(p.m.bss, 16)
-    let data = link(p, rt, MemLayout(base, text_addr, data_addr, bss_addr, bss_end))
+    # The blob starts at a multiple of 4 KB in the file and in memory, at the same place of a 64 KB page.
+    let tls: TlsImage? = none
+    let tls_off = 0
+    let tls_addr = 0
+    if p.m.tls {
+        if tls_img == none { fail("native: the program needs the TLS blob") }
+        tls = tls_img
+        tls_off = align_up(data_off + len(p.m.data), 0x1000)
+        tls_addr = align_up(bss_end, page_size) + tls_off % page_size
+    }
+    let data = link(p, rt, MemLayout(base, text_addr, data_addr, bss_addr, bss_end, tls_addr))
     let out = [0] * data_off
     copy_into(out, 0, rt.file, 0, len(rt.file))
     for i, w in enumerate(p.text) {
         put_le(out, text_off + i * 4, w, 4)
     }
     out.extend(data)
-    # The ELF header and five program headers must fit before the code of the runtime.
+    if tls != none {
+        let t = tls!
+        out.extend([0] * (tls_off - len(out)))
+        out.extend(t.text)
+        out.extend(t.data)
+    }
+    # The ELF header and five to seven program headers must fit before the code of the runtime.
     let hs = [
         [1, 5, 0, base, base, rt.text_end, rt.text_end, page_size],
         [1, 6, rt.data_off, base + rt.data, base + rt.data, len(rt.file) - rt.data_off, rt.data_end - rt.data, page_size],
@@ -263,8 +330,17 @@ fn build_elf(p: MachProgram, rt: RtImage) -> [int] {
         [1, 6, data_off, data_addr, data_addr, len(data), bss_end - data_addr, page_size],
         [0x6474e551, 6, 0, 0, 0, 0, 0, 16],  # PT_GNU_STACK: the stack is not executable
     ]
+    if tls != none {
+        let t = tls!
+        let n = len(t.text)
+        let d = len(t.data)
+        hs.append([1, 5, tls_off, tls_addr, tls_addr, n, n, page_size])
+        hs.append([1, 6, tls_off + n, tls_addr + t.data_at, tls_addr + t.data_at, d, t.mem_end - t.data_at, page_size])
+    }
     let head = [0] * (64 + 56 * len(hs))
-    if len(head) > 0x400 or rt.text_start < 0x400 { fail("native: no room for the program headers") }
+    if len(head) > 0x400 or rt.text_start < 0x400 {
+        fail("native: no room for the program headers")
+    }
     copy_into(head, 0, [0x7f, 69, 76, 70, 2, 1, 1], 0, 7)
     put_le(head, 16, 2, 2)  # ET_EXEC
     put_le(head, 18, 183, 2)  # EM_AARCH64

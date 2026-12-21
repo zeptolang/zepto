@@ -177,7 +177,8 @@ type Module struct {
 	Data    []byte         // constants: string literals, type descriptions
 	DataSym map[string]int // name -> offset in Data
 	DataRel []DataRel
-	BSS     int // bytes of zeroed memory for global variables, addressed as "bss" + offset
+	TLS     bool // the program uses fetch: the TLS blob goes into the file, and the data "$tls" names it
+	BSS     int  // bytes of zeroed memory for global variables, addressed as "bss" + offset
 	Main    string
 	Init    string
 	Files   []string // the names of the files of the program, as the lines of runtime errors give them

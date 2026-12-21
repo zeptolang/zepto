@@ -7,6 +7,7 @@
 # zc link IR -o OUT [--rt RUNTIME] [--tls TLS]                                             the executable of a text of a module (selfnative)
 # zc build|test --release PATH -o OUT.ll | zc lltable DSYM OUT | zc lltable -code PROGRAM  the release build (selfll/, native/release_test/ll.sh)
 # zc check|typed|tokens|ast|fmt ...                                                        the commands of self/
+# zc replay ... | zc diff ...                                                              the reports of recordings that are played back (selfreplay/)
 # zc backup DATA DEST | zc repair DATA                                                     copy or repair a service's tables.jsonl
 # RUNTIME is native/rt/rt_arm64.elf (or ZEPTO_RT); TLS defaults to ZEPTO_TLS or tls_arm64.elf next to RUNTIME;
 # the target is ZEPTO_TARGET or the system it runs on.
@@ -41,6 +42,8 @@ fn main() {
         return
     }
     if cmd == "backup" or cmd == "repair" { exit(data_command(a)) }
+    if cmd == "replay" { exit(replay_command(a)) }  # selfreplay/
+    if cmd == "diff" { exit(diff_command(a)) }
     if cmd == "lltable" { exit(ll_table_main(a)) }  # selfll/lltable.zepto
     if cmd != "build" and cmd != "test" and cmd != "emit-ir" and cmd != "link" { zc_usage() }
     let path = ""
@@ -50,6 +53,7 @@ fn main() {
     let tls_path = ""
     let testing = cmd == "test"
     let release = false  # build or test --release: the module as LLVM IR in OUT, for native/release_test/ll.sh (selfll/)
+    let player = false
     let i = 1
     while i < len(a) {
         let x = a[i]
@@ -68,6 +72,9 @@ fn main() {
         } elif x == "--release" and (cmd == "build" or cmd == "test") {
             release = true
             i += 1
+        } elif x == "--player" and cmd == "build" {  # the program tells which rows a run reads (selfreplay/)
+            player = true
+            i += 1
         } elif x == "--test" and cmd == "emit-ir" {
             testing = true
             i += 1
@@ -80,6 +87,7 @@ fn main() {
     }
     if path == "" { zc_usage() }
     let rt = read_runtime(rt_path)
+    if player { rp_player(rt.syms) }
     if cmd == "link" {
         if out == "" { zc_usage() }
         write_executable(out, read_ir(read_file(path)), rt, rt_path, tls_path)

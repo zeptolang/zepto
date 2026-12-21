@@ -10,7 +10,7 @@ cd "$(dirname "$0")/.." || exit 2
 dir=${1:-build/zc-src}
 case "$dir" in build/*) ;; *) echo "build.sh: the folder must be under build/" >&2; exit 2 ;; esac
 [ -d "$dir" ] && rm -r "$dir"
-mkdir -p "$dir/self" "$dir/selfnative" "$dir/selfgen" "$dir/selfll"
+mkdir -p "$dir/self" "$dir/selfnative" "$dir/selfgen" "$dir/selfll" "$dir/selfreplay"
 for f in self/*.zepto; do
     sed 's/^fn main() {$/fn self_main() {/' "$f" > "$dir/$f"
 done
@@ -19,6 +19,7 @@ for f in selfnative/*.zepto; do
 done
 cp selfgen/*.zepto "$dir/selfgen/"
 cp selfll/*.zepto "$dir/selfll/"  # the release build through LLVM (selfll/llgen.zepto)
+cp selfreplay/*.zepto "$dir/selfreplay/"  # zepto replay and zepto diff
 if [ -n "$ZEPTO" ] && [ "$VIA" = go ]; then  # VIA=go: through the Go backend of zepto (for work on the generator)
     "$ZEPTO" build "$dir" -o "${OUT:-build/zc}" || exit 1
 elif [ -n "$ZEPTO" ]; then

@@ -249,7 +249,7 @@ def checkCut (S T : Prog) (cs : Cuts) (j : Nat) (c : Cut) : Except String Unit :
       | some (some c') => if c'.holds y then none else
         let f := c'.facts.filter fun (r, t) => y.ofS t != y.getS r
         let l := c'.rel.filter fun (l, t) => (y.ofS t).isNone || y.ofS t != y.getT l
-        some s!"at block {j'} (source {c'.at_}): tries {repr y.tries} {repr c'.tries}, facts {repr f}, locations {repr (l.map fun (l, t) => (l, t, y.getT l, y.ofS t))}"
+        some s!"at block {j'} (source {c'.at_}): tries {repr y.tries} {repr c'.tries}, facts {repr (f.map fun (r, t) => (r, t, y.getS r))}, locations {repr (l.map fun (l, t) => (l, t, y.getT l, y.ofS t))}"
       | _ => some s!"block {j'} is no cut"
     throw s!"block {j}: does not hold {wrong}"
 

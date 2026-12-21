@@ -506,7 +506,7 @@ theorem Inv.facts_mono (I : Inv cut y ρ ss ts) (w : E.World) (l : List W) :
 
 /-- What one event of both leads to. -/
 def Event (S T : Prog) (cut : Nat → Option (Nat × Nat)) (y : Sym) (o : Option Sym) (sop op : Op) (ss ts : State E) : Prop :=
-  (∃ r, stepOp S sop ss = .done r ∧ stepOp T op ts = .done r) ∨
+  (∃ r, r ≠ .wrong ∧ stepOp S sop ss = .done r ∧ stepOp T op ts = .done r) ∨
   (∃ i j y' ρ' ss' ts', (j, y') ∈ y.thrown T.killed ∧ op.throws = true ∧ cut j = some (i, 0) ∧
     stepOp S sop ss = .catch_ i ss' ∧ stepOp T op ts = .catch_ j ts' ∧ Inv cut y' ρ' ss' ts') ∨
   (∃ y' ρ' ss' ts', o = some y' ∧ stepOp S sop ss = .go ss' ∧ stepOp T op ts = .go ts' ∧ Inv cut y' ρ' ss' ts')
@@ -521,7 +521,7 @@ theorem thrown_sound {S T : Prog} (hk : S.killed = []) (I : Inv cut y ρ ss ts) 
   generalize ht' : ts.tries = lt at htr
   generalize hy : y.tries = ly at htr
   match ly, ls, lt, htr with
-  | [], [], [], _ => intro h1 h2; exact .inl ⟨_, h1, h2⟩
+  | [], [], [], _ => intro h1 h2; exact .inl ⟨_, by simp, h1, h2⟩
   | (o', h) :: r, (a, hs') :: rs, (b, ht'') :: rt, ⟨_, _, hj, hc, hr⟩ =>
     subst hj
     intro h1 h2
@@ -682,9 +682,9 @@ theorem sameEvent_sound {S T : Prog} (hk : S.killed = []) (I : Inv cut y ρ ss t
             · simp only [stepOp, h0, ite_false, hr]
             · simp only [stepOp, h0', ite_false, hs, I.world, hr]
           | stop w =>
-            exact .inl ⟨.stopped w, by simp only [stepOp, h0, ite_false, hr], by simp only [stepOp, h0', ite_false, hs, I.world, hr]⟩
+            exact .inl ⟨.stopped w, by simp, by simp only [stepOp, h0, ite_false, hr], by simp only [stepOp, h0', ite_false, hs, I.world, hr]⟩
           | ret v w =>
-            exact .inl ⟨.trap w, by simp only [stepOp, h0, ite_false, hr], by simp only [stepOp, h0', ite_false, hs, I.world, hr]⟩
+            exact .inl ⟨.trap w, by simp, by simp only [stepOp, h0, ite_false, hr], by simp only [stepOp, h0', ite_false, hs, I.world, hr]⟩
       · simp at h
     · simp at h
   · -- call
@@ -698,7 +698,7 @@ theorem sameEvent_sound {S T : Prog} (hk : S.killed = []) (I : Inv cut y ρ ss t
         refine thrown_sound hk I (E.thrown_ne _ _ _ _ _ _ hr) (w := w) ?_ ?_ rfl
         · simp [stepOp, hr]
         · simp [stepOp, hs, I.world, hr]
-      | stop w => exact .inl ⟨.stopped w, by simp [stepOp, hr], by simp [stepOp, hs, I.world, hr]⟩
+      | stop w => exact .inl ⟨.stopped w, by simp, by simp [stepOp, hr], by simp [stepOp, hs, I.world, hr]⟩
       | ret v w =>
         split at h
         · rename_i hstop
@@ -717,16 +717,16 @@ theorem sameEvent_sound {S T : Prog} (hk : S.killed = []) (I : Inv cut y ρ ss t
 
 /-! ## The walk -/
 
-/-- The programs come to the same end, or to places that `es` names and that match; the source made a step on the way if it had not (`m`). -/
+/-- The programs come to the same end, which is no `wrong`, or to places that `es` names and that match; the source made a step on the way if it had not (`m`). -/
 def Meet (S T : Prog) (cut : Nat → Option (Nat × Nat)) (es : List (Nat × Sym)) (m : Bool) (cs ct : Conf E) : Prop :=
-  (∃ r, Finishes S cs r ∧ Finishes T ct r) ∨
+  (∃ r, r ≠ .wrong ∧ Finishes S cs r ∧ Finishes T ct r) ∨
   (∃ j y i p ρ ss ts a b, (j, y) ∈ es ∧ cut j = some (i, p) ∧ Inv cut y ρ ss ts ∧
     Steps S a cs (S.blocks[i]!.ops.drop p, S.blocks[i]!.exit, ss) ∧ (m = true ∨ a ≥ 1) ∧ Steps T b ct (at_ T j ts) ∧ b ≥ 1)
 
 theorem Meet.stepS {S T : Prog} {es m m' a} {cs cs' ct : Conf E} (h : Steps S a cs cs') (hm : m' = true → m = true ∨ a ≥ 1)
     (M : Meet S T cut es m' cs' ct) : Meet S T cut es m cs ct := by
-  rcases M with ⟨r, h1, h2⟩ | ⟨j, y, i, p, ρ, ss, ts, a', b, h1, h2, h3, h4, h5, h6, h7⟩
-  · exact .inl ⟨r, h.finishes h1, h2⟩
+  rcases M with ⟨r, h0, h1, h2⟩ | ⟨j, y, i, p, ρ, ss, ts, a', b, h1, h2, h3, h4, h5, h6, h7⟩
+  · exact .inl ⟨r, h0, h.finishes h1, h2⟩
   · refine .inr ⟨j, y, i, p, ρ, ss, ts, a' + a, b, h1, h2, h3, h.trans h4, ?_, h6, h7⟩
     rcases h5 with h5 | h5
     · rcases hm h5 with h | h
@@ -735,8 +735,8 @@ theorem Meet.stepS {S T : Prog} {es m m' a} {cs cs' ct : Conf E} (h : Steps S a 
     · exact .inr (by omega)
 
 theorem Meet.stepT {S T : Prog} {es m a} {cs ct ct' : Conf E} (h : Steps T a ct ct') (M : Meet S T cut es m cs ct') : Meet S T cut es m cs ct := by
-  rcases M with ⟨r, h1, h2⟩ | ⟨j, y, i, p, ρ, ss, ts, a', b, h1, h2, h3, h4, h5, h6, h7⟩
-  · exact .inl ⟨r, h1, h.finishes h2⟩
+  rcases M with ⟨r, h0, h1, h2⟩ | ⟨j, y, i, p, ρ, ss, ts, a', b, h1, h2, h3, h4, h5, h6, h7⟩
+  · exact .inl ⟨r, h0, h1, h.finishes h2⟩
   · exact .inr ⟨j, y, i, p, ρ, ss, ts, a', b + a, h1, h2, h3, h4, h5, h.trans h6, by omega⟩
 
 theorem Meet.mono {S T : Prog} {es es' : List (Nat × Sym)} {m} {cs ct : Conf E} (h : ∀ x ∈ es, x ∈ es') (M : Meet S T cut es m cs ct) :
@@ -822,15 +822,15 @@ theorem walk_sound {S T : Prog} (hk : S.killed = []) : ∀ n {y : Sym} {ρ : Rho
               · simp at h
               · rename_i he
                 simp only [Except.ok.injEq] at h; subst h
-                rcases sameEvent_sound hk I he with ⟨r, h1, h2⟩ | ⟨i, j, y', ρ', ss', ts', h1, h2, h3, h4, h5, h6⟩ | ⟨y', ρ', ss', ts', h1, _⟩
-                · rw [ho]; exact .inl ⟨r, step_done h1, step_done h2⟩
+                rcases sameEvent_sound hk I he with ⟨r, h0, h1, h2⟩ | ⟨i, j, y', ρ', ss', ts', h1, h2, h3, h4, h5, h6⟩ | ⟨y', ρ', ss', ts', h1, _⟩
+                · rw [ho]; exact .inl ⟨r, h0, step_done h1, step_done h2⟩
                 · rw [ho]; exact .inr ⟨j, y', i, 0, ρ', ss', ts', 1, 1, h1, h3, h6, step_catch h4, .inr (Nat.le_refl _), step_catch h5, Nat.le_refl _⟩
                 · simp at h1
               · rename_i ys he
                 obtain ⟨l, l', hl, hw, rfl⟩ := both_ok h
                 simp only [Except.ok.injEq] at hl
-                rcases sameEvent_sound hk I he with ⟨r, h1, h2⟩ | ⟨i, j, y', ρ', ss', ts', h1, h2, h3, h4, h5, h6⟩ | ⟨y', ρ', ss', ts', h1, h2, h3, h4⟩
-                · rw [ho]; exact .inl ⟨r, step_done h1, step_done h2⟩
+                rcases sameEvent_sound hk I he with ⟨r, h0, h1, h2⟩ | ⟨i, j, y', ρ', ss', ts', h1, h2, h3, h4, h5, h6⟩ | ⟨y', ρ', ss', ts', h1, h2, h3, h4⟩
+                · rw [ho]; exact .inl ⟨r, h0, step_done h1, step_done h2⟩
                 · rw [h2] at hl; simp only [ite_true] at hl; subst hl
                   rw [ho]; exact .inr ⟨j, y', i, 0, ρ', ss', ts', 1, 1, List.mem_append_left _ h1, h3, h6, step_catch h4, .inr (Nat.le_refl _), step_catch h5, Nat.le_refl _⟩
                 · simp only [Option.some.injEq] at h1; subst h1
@@ -940,7 +940,7 @@ theorem walk_sound {S T : Prog} (hk : S.killed = []) : ∀ n {y : Sym} {ρ : Rho
                 rw [hy] at htr
                 have hs : ss.tries = [] ∧ ts.tries = [] := by
                   revert htr; cases ss.tries <;> cases ts.tries <;> simp [TriesOk]
-                refine .inl ⟨.ret (vs'.map ss.val) ss.world, ⟨1, fun k => ?_⟩, ⟨1, fun k => ?_⟩⟩
+                refine .inl ⟨.ret (vs'.map ss.val) ss.world, by simp, ⟨1, fun k => ?_⟩, ⟨1, fun k => ?_⟩⟩
                 · simp [ho, hx, run, hs.1]
                 · simp [run, hs.2, I.sames (hc.2 ▸ hc.1) hc.2, I.world]
               · simp at h
@@ -955,7 +955,7 @@ theorem walk_sound {S T : Prog} (hk : S.killed = []) : ∀ n {y : Sym} {ρ : Rho
         · split at h
           · simp_all
           · rename_i ho hx _
-            exact .inl ⟨.trap ss.world, ⟨1, fun k => by simp [ho, hx, run]⟩, ⟨1, fun k => by simp [run, I.world]⟩⟩
+            exact .inl ⟨.trap ss.world, by simp, ⟨1, fun k => by simp [ho, hx, run]⟩, ⟨1, fun k => by simp [run, I.world]⟩⟩
           · simp_all
           · simp at h
       | enter a pos t h' =>
@@ -978,9 +978,9 @@ theorem walk_sound {S T : Prog} (hk : S.killed = []) : ∀ n {y : Sym} {ρ : Rho
                 rw [ho, hx]
                 cases hr : E.call ss.world (some "rt_try_enter") [ss.val a'] pos' with
                 | thrown v w =>
-                  exact .inl ⟨.thrown v w, ⟨1, fun k => by simp [run, hr]⟩, ⟨1, fun k => by simp [run, I.world, ← e1, e2, hr]⟩⟩
+                  exact .inl ⟨.thrown v w, by simp, ⟨1, fun k => by simp [run, hr]⟩, ⟨1, fun k => by simp [run, I.world, ← e1, e2, hr]⟩⟩
                 | stop w =>
-                  exact .inl ⟨.stopped w, ⟨1, fun k => by simp [run, hr]⟩, ⟨1, fun k => by simp [run, I.world, ← e1, e2, hr]⟩⟩
+                  exact .inl ⟨.stopped w, by simp, ⟨1, fun k => by simp [run, hr]⟩, ⟨1, fun k => by simp [run, I.world, ← e1, e2, hr]⟩⟩
                 | ret v w =>
                   have I' := I.entered w T.killed (tr := (o, h') :: y.tries) (trs := (ss.val a', hh) :: ss.tries)
                     (trt := (ts.val a, h') :: ts.tries) ⟨e2.symm, by rw [← e1, e2], rfl, hcut, I.tries⟩
@@ -1145,7 +1145,7 @@ def Checked (S T : Prog) (cs : Cuts) : Prop :=
 
 theorem checkCut_meet {S T : Prog} {cs : Cuts} (hk : S.killed = []) {j : Nat} {c : Cut} {u : Unit} (h : checkCut S T cs j c = .ok u)
     (ht : c.True cs.pos ss ts) :
-    (∃ r, Finishes S (c.conf S ss) r ∧ Finishes T (at_ T j ts) r) ∨
+    (∃ r, r ≠ .wrong ∧ Finishes S (c.conf S ss) r ∧ Finishes T (at_ T j ts) r) ∨
     (∃ j' c' ss' ts' a b, cs[j']? = some (some c') ∧ c'.True cs.pos ss' ts' ∧ a ≥ 1 ∧ b ≥ 1 ∧
       Steps S a (c.conf S ss) (c'.conf S ss') ∧ Steps T b (at_ T j ts) (at_ T j' ts')) := by
   unfold checkCut at h
@@ -1180,7 +1180,7 @@ theorem checked_sound {S T : Prog} {cs : Cuts} (h : Checked S T cs) {j : Nat} {c
     induction n using Nat.strongRecOn generalizing j c ss ts with
     | ind n ih =>
       obtain ⟨u, hu⟩ := h.2 j c hc
-      rcases checkCut_meet h.1 hu ht with ⟨r', ⟨a, h1⟩, ⟨b, h2⟩⟩ | ⟨j', c', ss', ts', a, b, h1, h2, h3, h4, h5, h6⟩
+      rcases checkCut_meet h.1 hu ht with ⟨r', _, ⟨a, h1⟩, ⟨b, h2⟩⟩ | ⟨j', c', ss', ts', a, b, h1, h2, h3, h4, h5, h6⟩
       · obtain rfl := run_det hn (h1 0); exact ⟨_, h2 0⟩
       · obtain ⟨k, hk, hr⟩ := h5.rest hn h3
         obtain ⟨m, hm⟩ := ih k hk h1 h2 hr
@@ -1189,11 +1189,22 @@ theorem checked_sound {S T : Prog} {cs : Cuts} (h : Checked S T cs) {j : Nat} {c
     induction n using Nat.strongRecOn generalizing j c ss ts with
     | ind n ih =>
       obtain ⟨u, hu⟩ := h.2 j c hc
-      rcases checkCut_meet h.1 hu ht with ⟨r', ⟨a, h1⟩, ⟨b, h2⟩⟩ | ⟨j', c', ss', ts', a, b, h1, h2, h3, h4, h5, h6⟩
+      rcases checkCut_meet h.1 hu ht with ⟨r', _, ⟨a, h1⟩, ⟨b, h2⟩⟩ | ⟨j', c', ss', ts', a, b, h1, h2, h3, h4, h5, h6⟩
       · obtain rfl := run_det hn (h2 0); exact ⟨_, h1 0⟩
       · obtain ⟨k, hk, hr⟩ := h6.rest hn h4
         obtain ⟨m, hm⟩ := ih k hk h1 h2 hr
         exact ⟨m + a, by rw [h5 m]; exact hm⟩
 
+/-- It never ends `wrong`: no return inside a try, and no try is left that is not active. -/
+theorem checked_ends {S T : Prog} {cs : Cuts} (h : Checked S T cs) {j : Nat} {c : Cut} (hc : cs[j]? = some (some c))
+    (ht : c.True cs.pos ss ts) : ¬ EndsWith S (c.conf S ss) .wrong := by
+  rintro ⟨n, hn⟩
+  induction n using Nat.strongRecOn generalizing j c ss ts with
+  | ind n ih =>
+    obtain ⟨u, hu⟩ := h.2 j c hc
+    rcases checkCut_meet h.1 hu ht with ⟨r', h0, ⟨a, h1⟩, _⟩ | ⟨j', c', ss', ts', a, b, h1, h2, h3, h4, h5, h6⟩
+    · exact h0 (run_det hn (h1 0)).symm
+    · obtain ⟨k, hk, hr⟩ := h5.rest hn h3
+      exact ih k hk h1 h2 hr
 
 end Zepto

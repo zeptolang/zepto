@@ -1,7 +1,8 @@
 """Random modules of the IR: every operation in every shape of operands, many live values, calls of up to 24 arguments, tries whose bodies
 change values and fail. Taken from selfx86/tests/irrand.py (which compares the two processors), but all results are printed as whole numbers.
-`module(seed)` is one of them; `table()` calls every operation with every pair of awkward values.
-usage: irgen.py DIR SEED N"""
+`module(seed)` is one of them; `table()` calls every operation with every pair of awkward values. `wild(seed)` cannot be run: it is
+full of what the optimizer looks for (headers of lists, bounds, maps, loops with and without calls, failing blocks, closures) in every order.
+usage: irgen.py [--wild] DIR SEED N"""
 import random, struct, sys
 INTS = [0, 1, 2, 3, 5, 7, 8, 63, 64, 100, 127, 128, 129, 255, 256, 4095, 4096, 65535, 65536, 2**31 - 1, 2**31, 2**31 + 1, 2**32 - 1, 2**32, 2**53, 2**62, 2**63 - 1,
         -1, -2, -3, -7, -127, -128, -129, -4096, -65536, -65537, -2**31, -2**31 - 1, -2**32, -2**62, -2**63 + 1, -2**63]
@@ -226,6 +227,98 @@ class Fn:
         for k, b in enumerate(self.blocks): out += [f'block {k}'] + [' '.join(map(str, i)) for i in b]
         return '\n'.join(out + ['end'])
 
+class Wild(Fn):
+    def make(self):
+        self.quiet = 0  # inside a loop that calls nothing: only then may headers move out of it
+        self.pairs, self.lists = [], []
+        return super().make()
+
+    def body(self):
+        if not self.lists:
+            self.lists = [self.reg('i') for _ in range(3)]
+            for l in self.lists: self.new_list(l)
+        before = list(self.pairs)
+        super().body()
+        self.pairs = [p for p in self.pairs if p in before]  # as with `once`
+
+    def base_(self): return self.r.choice(self.lists)  # a register that holds a list
+
+    def new_list(self, l):  # an address from memory: a list never stands at a constant
+        self.ins('load', l, self.base, imm=8 * self.r.randint(0, 15), size=8)
+
+    def header(self, d=None):
+        a = self.base_()
+        if d is None: d = a if self.r.random() < .06 else self.d()
+        self.ins('load', d, a, imm=self.r.choice([8, 8, 8, 0, 16]), size=8); self.blocks[self.cur][-1][8] = 1
+        return d
+
+    def step(self):
+        r = self.r; x = r.random()
+        if x < .16: self.budget -= 1; self.header(); return
+        if x < .24:
+            self.budget -= 1; n = self.header(self.reg('i') if r.random() < .5 else None); a = self.i()
+            if self.pairs and r.random() < .5: a, n = r.choice(self.pairs)
+            self.pairs = self.pairs[-3:] + [(a, n)]
+            return self.ins('bound', a=a, b=n)
+        if x < .27: self.budget -= 1; return self.ins('mov', self.base_(), self.base_()) if r.random() < .6 else self.new_list(self.base_())
+        if x < .30: self.budget -= 1; return self.failing()
+        if x < .36 and not self.quiet: self.budget -= 1; return self.map_()
+        super().step()
+
+    def call(self):
+        if self.quiet: return self.int_op()
+        super().call()
+
+    def trying(self):
+        if self.quiet: return self.int_op()
+        super().trying()
+
+    def failing(self):  # a block that ends in a call that does not return, perhaps behind one that does
+        at = self.cur; b = self.block(); self.enter(b); once, pairs = list(self.once), list(self.pairs)
+        for _ in range(self.r.randint(0, 2)): self.int_op() if self.r.random() < .5 else self.header()
+        if self.r.random() < .3: self.ins('call', sym='rt_out_int', args=[self.i()]); self.header()
+        self.ins('call', sym='rt_fail', args=[self.i()]); self.ins('dead'); self.once, self.pairs = once, pairs
+        join = self.block(); self.enter(at); self.cond_jump(b, join); self.enter(join)
+
+    def loop(self):
+        r = self.r; quiet = r.random() < .7
+        if quiet: self.quiet += 1
+        if r.random() < .5: super().loop()
+        else:  # the question at the head
+            self.depth += 1; head = self.block(); self.ins('jmp', t=head); self.enter(head)
+            if r.random() < .7: self.header()
+            body = self.block(); self.enter(body); self.body(); last = self.cur; out = self.block()
+            self.enter(head); self.cond_jump(body, out); self.enter(last); self.ins('jmp', t=head); self.enter(out); self.depth -= 1
+        if quiet: self.quiet -= 1
+
+    def map_(self):  # m[k] = m.get(k, d) op x, nearly
+        r = self.r; m, k = self.base_(), self.i()
+        self.pairs = []  # the checker does not remember a check over a fused update; the front end reads the length anew there
+        if r.random() < .3: v = self.f(); k = self.reg('i') if r.random() < .5 else self.d(); self.ins('fbits', k, v)
+        def copy(x):
+            if r.random() < .3: y = self.reg('i') if r.random() < .5 else self.d(); self.ins('mov', y, x); return y
+            return x
+        d = self.reg('i') if r.random() < .6 else self.d()
+        if r.random() < .6: self.ins('call', d, sym='map_getOr', args=[m, k, self.i()])
+        else: self.ins('call', d, sym='map_at', args=[m, k])
+        m2, k2 = copy(m), copy(k)
+        for _ in range(r.choice([0, 1, 1, 2, 4, 18])):
+            x = r.random()
+            if x < .6: self.int_op()
+            elif x < .8: self.floats()
+            elif x < .9: self.header()
+            elif x < .95: self.memory()
+            else: self.ins('storeg', a=self.i(), imm=8 * r.randint(0, 40), sym='bss')
+        if r.random() < .08: m2 = self.base_()
+        if r.random() < .08: k2 = self.i()
+        self.ins('call', sym='map_set', args=[m2, k2, d if r.random() < .5 else self.i()])
+
+def wild(seed, target='darwin/arm64'):
+    r = random.Random(seed); fns = []
+    for k in range(r.randint(2, 5)): fns.append(Wild(r, f'f_{chr(97 + k)}', list(fns)).make())
+    m = Fn(r, 'f_main', []); m.cls, m.params, m.np = [], [], 0; m.enter(m.block()); m.ins('ret')
+    return text(fns + [m], 1, target)
+
 def module(seed, target):
     r = random.Random(seed); fns = []
     for k in range(r.randint(2, 7)): fns.append(Fn(r, f'f_{chr(97 + k)}', list(fns)).make())
@@ -320,5 +413,6 @@ def table(target='darwin/arm64'):
 
 
 if __name__ == '__main__':
-    work, seed, n = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
-    for k in range(seed * 100000, seed * 100000 + n): open(f'{work}/{k}.ir', 'w').write(module(k, 'darwin/arm64'))
+    make = wild if '--wild' in sys.argv else module
+    work, seed, n = [a for a in sys.argv[1:] if a != '--wild']
+    for k in range(int(seed) * 100000, int(seed) * 100000 + int(n)): open(f'{work}/{k}.ir', 'w').write(make(k, 'darwin/arm64'))

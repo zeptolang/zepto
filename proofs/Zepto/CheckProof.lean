@@ -46,7 +46,7 @@ def begin_ (P : Prog) (s : State E) : Conf E := at_ P (P.blocks.size - 1) s
 /-- Started with the same registers. -/
 theorem same_sound {S T : Prog} {cs : Cuts} {entry : Nat} {u : Unit} (h : accept S T cs entry [] = .ok u)
     (hs : ((cs[entry]?).join.any fun c => c.facts.isEmpty && c.rel.all fun (l, t) => t == .reg l) = true) (s : State E) (ht : s.tries = [])
-    (r : Result E) : EndsWith S (begin_ S s) r ↔ EndsWith T (at_ T entry s) r := by
+    : (∀ r, EndsWith S (begin_ S s) r ↔ EndsWith T (at_ T entry s) r) ∧ ¬ EndsWith S (begin_ S s) .wrong := by
   obtain ⟨c, hc, hch, he⟩ := accept_ok h
   simp only [entryOk, Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at he
   obtain ⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, _⟩, _⟩, _⟩ := he
@@ -54,9 +54,10 @@ theorem same_sound {S T : Prog} {cs : Cuts} {entry : Nat} {u : Unit} (h : accept
   have : c.True cs.pos s s :=
     { world := rfl, facts := by simp [hs.1], catches := by simp [h3], tries := by rw [h2, ht]; trivial
       rel := by intro l t hm; have := hs.2 _ hm; simp only at this; subst this; rfl }
-  have := checked_sound hch hc this r
-  simp only [Cut.conf, h1, List.drop_zero] at this
-  exact this
+  have h7 := fun r => checked_sound hch hc this r
+  have h8 := checked_ends hch hc this
+  simp only [Cut.conf, h1, List.drop_zero] at h7 h8
+  exact ⟨h7, h8⟩
 
 /-- For any state of the target there is one of the source in which the claims at the start are true: `start` says where its registers
 stand; registers that are read before they are written hold what the target finds in their places. -/
@@ -344,11 +345,13 @@ theorem bridge_sound {P Q : Prog} {kept : List Nat} (h : bridge P Q kept = true)
 /-- **What `zcheck` says about a function.** If `checkFn f` is `ok`, then for every environment and every state of the machine at the entry
 of f there is a state of the source with the same memory, in which the parameters hold what the calling convention put into their
 places, and from there on: the machine code ends with r if and only if the instructions before `optimize` do, and besides it gives back
-the registers that calls keep as it found them. `HeadersOk` is the assumption on the instructions. -/
+the registers that calls keep as it found them. It never ends `wrong`: no return inside a try, no leaving of a try that is not active.
+`HeadersOk` is the assumption on the instructions. -/
 theorem checkFn_sound {f : Fn} (h : checkFn f = .ok ()) : ∃ (S P T : Prog) (entry : Nat) (sites : List (Nat × Nat)),
     f.before.prog false [] = .ok S ∧ f.after.prog false [] = .ok P ∧ armProg f = .ok (T, entry, sites) ∧
     ∀ (E : Env) (m : State E), m.tries = [] →
       ∃ s : State E, s.world = m.world ∧ s.tries = [] ∧ (∀ l r, (l, r) ∈ armStart f → s.loc r = m.loc l) ∧
+        ¬ EndsWith S (begin_ S s) .wrong ∧
         (HeadersOk P (begin_ P s) → ∀ r, EndsWith T (at_ T entry m) r ↔
           ∃ r', EndsWith S (begin_ S s) r' ∧ r = r'.with_ (keptLocs.map m.loc)) := by
   simp only [checkFn, bind, Except.bind] at h
@@ -385,7 +388,8 @@ theorem checkFn_sound {f : Fn} (h : checkFn f = .ok ()) : ∃ (S P T : Prog) (en
   rename_i cs' hcs'
   refine ⟨S, P, T, entry, sites, hS, hP, hT, fun E m hm => ?_⟩
   obtain ⟨s, h1, h2, h3, h4⟩ := start_sound h m hm
-  refine ⟨s, h1, h2, h3, fun hh r => ?_⟩
+  obtain ⟨same, never⟩ := same_sound hopt (by simpa using hsame) s h2
+  refine ⟨s, h1, h2, h3, never, fun hh r => ?_⟩
   have hk : (keptLocs.map keptReg).map s.loc = keptLocs.map m.loc := by
     rw [List.map_map]
     refine List.map_congr_left fun l hl => h3 l (keptReg l) ?_
@@ -393,9 +397,9 @@ theorem checkFn_sound {f : Fn} (h : checkFn f = .ok ()) : ∃ (S P T : Prog) (en
   rw [← h4 r, bridge_sound (by simpa using hbridge) hh r, hk]
   constructor
   · rintro ⟨r', h5, h6⟩
-    exact ⟨r', (same_sound hopt (by simpa using hsame) s h2 r').2 h5, h6⟩
+    exact ⟨r', (same r').2 h5, h6⟩
   · rintro ⟨r', h5, h6⟩
-    exact ⟨r', (same_sound hopt (by simpa using hsame) s h2 r').1 h5, h6⟩
+    exact ⟨r', (same r').1 h5, h6⟩
 
 
 end Zepto

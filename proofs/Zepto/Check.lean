@@ -182,9 +182,10 @@ def armCuts (f : Fn) (S T : Prog) (entryT : Nat) (sites : List (Nat × Nat)) : E
         let outer := y.tries.flatMap fun (_, h) => match place h with
           | some (k', some site) => kept (snap site) ++ homes (snap site) k'
           | _ => []
+        let outerFacts := y.tries.flatMap fun (_, h) => match place h with | some (k', _) => factsAt k' | none => []
         seen := seen.insert k
         todo := k :: todo
-        cuts := cuts.set! k (some { d with facts := factsAt d.at_.1, rel := own ++ outer, tries := y.tries })
+        cuts := cuts.set! k (some { d with facts := (factsAt d.at_.1 ++ outerFacts).eraseDups, rel := own ++ outer, tries := y.tries })
   return cuts.mapIdx fun j c => if seen.contains j then c else none
 
 /-- The machine code means what the instructions after `optimize` mean. -/

@@ -142,8 +142,11 @@ def claims (cs : List Same) : List (Nat × Term) × List (Nat × Term) := Id.run
     if let some t := t then
       for r in c.s do if t ≠ .reg r then fs := (r, t) :: fs
       for l in c.t do rel := (l, t) :: rel
-  let y : Sym := { s := .ofList (fs.filter fun (_, t) => match t with | .reg _ => true | _ => false) }
-  return (fs.map fun (r, t) => (r, (y.ofS t).getD t), rel)
+  -- what is known of a register goes into the values of the others
+  for _ in [0:3] do
+    let y : Sym := { s := .ofList fs }
+    fs := fs.map fun (r, t) => (r, if t.regs.contains r then t else (y.ofS t).getD t)
+  return (fs, rel)
 
 /-- The cuts for a target whose blocks begin at `places` of the source: what holds on the first way into a cut is claimed, and what does
 not hold on another way is taken away, until nothing changes. `known`, `oneT`: values of registers of source and target that are

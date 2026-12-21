@@ -14,7 +14,13 @@ __attribute__((returns_twice)) Str *rt_try_enter(TryFrame *f);
 void rt_try_leave(TryFrame *f);
 extern TryFrame *rt_try_top, *rt_fail_hook_frame;
 extern void (*rt_fail_hook)(Str *msg);
+extern i64 rt_fail_status, rt_caught_status, rt_fail_has, rt_caught_has;
 extern bool rt_arena_on;
+
+static _Noreturn void rethrow(Str *e) {
+    if (rt_caught_has) rt_fail_status = rt_caught_status, rt_fail_has = 1;
+    fail(e);
+}
 _Noreturn void badIndex(i64 i, i64 n);
 void flushOut(void);
 void rt_err_str(Str *s);
@@ -40,6 +46,7 @@ static struct {
     i64 done_size;  // the length of the file at that fsync
     i64 lost_from, lost_to; // lines after the first up to the second were lost by the last fsync that failed
     bool broken;    // an fsync failed, and no write has reached the disk since
+    i64 losses;     // the tables were read back so often
     Str *why;       // the last line could not be written
     RanList migrated;
 } journal;
@@ -51,7 +58,11 @@ Str *journal_why(void) { return journal.why; }
 
 // --- system calls; the texts are those of Go's *PathError: "write d/tables.jsonl: no space left on device" ---
 
-static Str *path_error(const char *op, Str *path, i64 e) { return rt_sprintf("%c %s: %s", op, path, rt_errno_text(-e)); }
+enum { MAX_RW = 1 << 30, E_SHORT = -1000 }; // Go reads and writes at most 1 GB in one call; E_SHORT: write wrote nothing
+
+static Str *path_error(const char *op, Str *path, i64 e) {
+    return rt_sprintf("%c %s: %s", op, path, e == E_SHORT ? S("unexpected EOF") : rt_errno_text(-e));
+}
 
 i64 open_file(Str *path, i64 flags) {
     const char *p = cpath(path);
@@ -69,9 +80,10 @@ static i64 sys_truncate(i64 fd, i64 size) { // and goes to the end
 
 i64 write_fully(i64 fd, const u8 *p, i64 n) {
     while (n > 0) {
-        i64 w = sys_write(fd, p, n);
+        i64 w = sys_write(fd, p, n < MAX_RW ? n : MAX_RW);
         if (w == -E_INTR) continue;
         if (w < 0) return w;
+        if (w == 0) return E_SHORT;
         p += w, n -= w;
     }
     return 0;
@@ -482,7 +494,7 @@ static void parse_line(Parser *p, i64 off, Str *where, Line *l) {
             p->i++;
             json_space(p);
             i64 start = p->i;
-            JNode *v = json_value(p, where), *id = json_field(v, S("id"));
+            JNode *v = json_value(p, where), *id = v->kind == '{' ? json_field(v, S("id")) : 0;
             JournalRec r = {name->text, 0, 0, off + start, p->i - start};
             if (v->kind == 'i') r.id = json_int(v);
             else if (v->kind == '{' && id && id->kind == 'i') r.id = json_int(id), r.row = v;
@@ -542,6 +554,7 @@ static i64 next_line(Input *in, const u8 **line) {
         }
         i64 room = in->cap - in->to, r;
         if (room > in->left) room = in->left;
+        if (room > MAX_RW) room = MAX_RW;
         if (room == 0) return 0;
         do r = sys_read(in->fd, in->b + in->to, room);
         while (r == -E_INTR);
@@ -762,6 +775,13 @@ static i64 open_journal(Str *dir, Str *path) {
 void data_open(Str *dir) {
     bool arena = rt_arena_on;
     rt_arena_on = false;
+    TryFrame f;
+    Str *e = rt_try_enter(&f);
+    if (e) {
+        rt_fail_hook = 0, rt_fail_hook_frame = 0;
+        rt_arena_on = arena;
+        rethrow(e);
+    }
     u64 ignore[4] = {1, 0, 0, 0}; // SIGXFSZ: a file that may not grow (ulimit -f) fails the write, and does not end the program
     if (rt_os == 0) sys_linux(134, 25, (i64)ignore, 0, 8, 0, 0);
     else sys_darwin(46, 25, (i64)ignore, 0, 0, 0, 0);
@@ -771,14 +791,18 @@ void data_open(Str *dir) {
         if (table_size(program->tables[i]) > 0) failf("rows were added to `%s` before serve() opened the data", program->tables[i]->name);
     Str *path = journal.path = path_join(dir, "tables.jsonl");
     lock_folder(dir);
-    rt_fail_hook = refuse_row, rt_fail_hook_frame = rt_try_top;
+    rt_fail_hook = refuse_row, rt_fail_hook_frame = &f;
     i64 size = open_journal(dir, path);
-    rt_fail_hook = 0;
+    rt_fail_hook = 0, rt_fail_hook_frame = 0;
     journal.fd = open_file(path, oflags(L_CREAT | L_RDWR | L_CLOEXEC, D_CREAT | D_RDWR | D_CLOEXEC));
     i64 r = journal.fd < 0 ? journal.fd : sys_truncate(journal.fd, size); // a half-written last line never happened
-    if (r < 0) failf("%s: %s", path, rt_errno_text(-r));
+    if (r < 0) {
+        if (journal.fd >= 0) sys_close(journal.fd), journal.fd = -1;
+        failf("%s: %s", path, rt_errno_text(-r));
+    }
     journal.size = journal.done_size = size;
     journal.open = true;
+    rt_try_leave(&f);
     rt_arena_on = arena;
 }
 
@@ -787,7 +811,7 @@ void data_open(Str *dir) {
 void journal_row(JournalLine *l, TableDecl *t, i64 id, Row r) {
     buf_c(&l->b, l->b.n == 0 ? "[[" : ", [");
     json_add_str(&l->b, t->name), buf_c(&l->b, ", ");
-    if (r) json_add(&l->b, t->row, (u64)r, true);
+    if (r) json_add_at(&l->b, t->row, (u64)r, 2); // as deep as the Go build counts: [[ before the row
     else buf_str(&l->b, rt_sprintf("%d", id));
     buf_c(&l->b, "]");
 }
@@ -856,10 +880,13 @@ i64 data_sync(void) {
     journal.lost_from = journal.done, journal.lost_to = journal.seq;
     journal.seq++; // what is read from here on is what the disk holds
     journal.done = journal.seq, journal.broken = true;
+    journal.losses++;
     reload_tables();
     rt_arena_on = arena;
     return -1;
 }
+
+i64 data_losses(void) { return journal.losses; }
 
 bool data_lost(i64 no) { return no > journal.lost_from && no <= journal.lost_to; }
 
@@ -882,7 +909,7 @@ static i64 rewriting = -1; // the new file, while it is written
 
 static void put_out(Output *o) {
     i64 r = write_fully(o->fd, o->b.p, o->b.n);
-    if (r < 0) failf("%s: %s", o->path, rt_errno_text(-r));
+    if (r < 0) fail(str_removeprefix(path_error("write", o->path, r), S("write "))); // check() of runtime/files.go
     o->n += o->b.n, o->b.n = 0;
 }
 
@@ -917,7 +944,7 @@ i64 journal_rewrite(Str *path, RanList migrated, void (*keep)(Str *path)) {
     if (r < 0) failf("rename %s %s: %s", o.path, path, rt_errno_text(-r));
     journal_kill("renamed");
     i64 d = open_file(folder_of(path), oflags(L_CLOEXEC, D_CLOEXEC));
-    if (d >= 0) sys_fsync(d), sys_close(d); // make the new name last
+    if (d >= 0) sys_fsync(d), sys_close(d); // make the new name last; as in Go, nothing is said if that fails
     return o.n;
 }
 

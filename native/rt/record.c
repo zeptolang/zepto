@@ -611,10 +611,15 @@ static void prune(void) {
         Str *name = (Str *)list_get(l, i);
         i64 no = number_of(name);
         if (!no || no == w.no || in_use(no)) continue;
-        sys_unlink(cpath(rt_cat(rt_cat(w.dir, S("/")), name)));
-        total -= size[i];
-        // both files of a log go together
-        if (i + 1 < l->len && number_of((Str *)list_get(l, i + 1)) == no) total = total > w.limit ? total : w.limit + 1;
+        // Both files of a log go together, and its state after it: a kill between the two must not leave a log that has none.
+        bool two = i + 1 < l->len && number_of((Str *)list_get(l, i + 1)) == no;
+        if (two && sys_unlink(cpath(numbered(w.dir, no, ".zrec"))) < 0) { // (names are sorted: the state comes first)
+            i++;
+            continue;
+        }
+        if (two) total -= size[i + 1];
+        if (sys_unlink(cpath(rt_cat(rt_cat(w.dir, S("/")), name))) == 0) total -= size[i];
+        i += two;
     }
     HEAP_END;
 }

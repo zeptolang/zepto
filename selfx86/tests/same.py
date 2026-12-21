@@ -2,8 +2,9 @@
 """Programs of the own generator for x86-64 against those of the own generator for ARM64, and against the release build for
 x86-64 with REL=1: output, exit status and error text (with the lines "    at ...") byte for byte. On a Mac; programs for Linux run in the
 container (x86-64 there through the emulator of its kernel).
-usage: [TARGETS=darwin,linux] [REL=1 RT=DIR] [JOBS=6] same.py ZC WORKDIR tests|models|postbench|random:N:SEED|FILE.zepto...
+usage: [TARGETS=darwin,linux] [REL=1 RT=DIR] [JOBS=6] same.py ZC WORKDIR tests|models[:K/N]|postbench|random:N:SEED|FILE.zepto...
 Every program runs with its .in (a FILE.zepto also with FILE-*.in) or nothing; models with up to INPUTS (6) inputs.
+On the Mac a program that takes more than GB (3) gigabytes is stopped by wt/bin/memcap and counts as `too slow`, as after SLOW (20) seconds.
 Exit status 1 on any difference."""
 import base64, glob, json, os, re, subprocess, sys, threading, time
 from collections import Counter
@@ -17,6 +18,7 @@ targets = os.environ.get('TARGETS', 'darwin,linux').split(',')
 rel = os.environ.get('REL')
 JOBS = int(os.environ.get('JOBS', '6'))
 SLOW = float(os.environ.get('SLOW', '20'))
+cap = [top + '/wt/bin/memcap', '-g', os.environ.get('GB', '3')]  # stops a program on the Mac that takes more memory
 os.makedirs(work, exist_ok=True)
 jobs = []
 for a in sys.argv[3:]:
@@ -24,8 +26,9 @@ for a in sys.argv[3:]:
         for f in sorted(sum((glob.glob(f'{root}/{p}/*.zepto') for p in ('tests/native', 'tests', 'examples', 'native/release_test', 'selfnative/tests/_cases')), [])):
             i = [x for x in [f[:-6] + '.in'] + sorted(glob.glob(glob.escape(f[:-6]) + '-*.in')) if os.path.exists(x)]
             if not f.endswith('test_events.zepto'): jobs.append((os.path.relpath(f, root), f, i or ['/dev/null']))  # test_events waits for events
-    elif a == 'models':
-        for f in sorted(glob.glob(f'{top}/zepto-bench/results/*/code/*/zepto/*/s*/a1/main.zepto')):
+    elif a.startswith('models'):  # models:K/N is every Nth, from K
+        k, n = map(int, a[7:].split('/')) if ':' in a else (0, 1)
+        for f in sorted(glob.glob(f'{top}/zepto-bench/results/*/code/*/zepto/*/s*/a1/main.zepto'))[k::n]:
             task = f.split('/code/')[1].split('/')[0]
             jobs.append((task + ' ' + '/'.join(f.split('/')[-4:-1]), f, sorted(glob.glob(f'{top}/langbench/tasks/{task}/tests/*.in'))[:int(os.environ.get('INPUTS', '6'))] or ['/dev/null']))
     elif a == 'postbench':
@@ -66,9 +69,10 @@ def reader():
 
 def execute(prog, inp, cwd, timeout, linux):
     if not linux:
-        try: p = subprocess.run([prog], stdin=open(inp), capture_output=True, timeout=timeout, cwd=cwd, env={'PATH': '/usr/bin:/bin'})
-        except subprocess.TimeoutExpired: return None
-        return p.stdout, p.stderr, p.returncode
+        p = subprocess.Popen(cap + [prog], stdin=open(inp), stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=cwd, env={'PATH': '/usr/bin:/bin'})
+        try: o, e = p.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired: p.terminate(); p.communicate(); return None  # memcap hands this signal on
+        return None if p.returncode == 137 and b'memcap: stopped' in e else (o, e, p.returncode)
     e = [threading.Event(), 'lost']
     with lock:
         k = len(waiting); waiting[k] = e

@@ -4,8 +4,9 @@ x86-64 with REL=1: output, exit status and error text (with the lines "    at ..
 container (x86-64 there through the emulator of its kernel).
 usage: [TARGETS=darwin,linux] [REL=1 RT=DIR [LL=another ll.sh]] [JOBS=6] same.py ZC WORKDIR tests|models[:K/N]|postbench|random:N:SEED|FILE.zepto...
 Every program runs with its .in (a FILE.zepto also with FILE-*.in) or nothing; models with up to INPUTS (6) inputs.
-On the Mac a program that takes more than GB (3) gigabytes is stopped by wt/bin/memcap and counts as `too slow`, as after SLOW (20) seconds.
-Exit status 1 on any difference."""
+On the Mac a program that takes more than GB (3) gigabytes is stopped by wt/bin/memcap and counts as `too slow`, as after SLOW (20) seconds. A long run
+at low priority: `memcap -g 6 taskpolicy -c background env GB=0 SLOW=120 same.py ...`, for a memcap per program starts too slowly there.
+Exit status 1 on any difference, and when a program was too slow to be compared."""
 import base64, glob, json, os, re, subprocess, sys, threading, time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -19,7 +20,8 @@ rel = os.environ.get('REL')
 LL = os.environ.get('LL', root + '/native/release_test/ll.sh')
 JOBS = int(os.environ.get('JOBS', '6'))
 SLOW = float(os.environ.get('SLOW', '20'))
-cap = [top + '/wt/bin/memcap', '-g', os.environ.get('GB', '3')]  # stops a program on the Mac that takes more memory
+GB = os.environ.get('GB', '3')
+cap = [top + '/wt/bin/memcap', '-g', GB] if GB != '0' else []  # stops a program on the Mac that takes more memory
 os.makedirs(work, exist_ok=True)
 jobs = []
 for a in sys.argv[3:]:
@@ -146,6 +148,7 @@ for s in targets:
         if r[1] not in ('same', 'refused'): print('  ', r[1], name, r[2])
         bad += r[1] not in ('same', 'refused', 'too slow')
 if again: print('runs repeated because the emulator fell over:', sum(again.values()))
-print('SAME86 OK' if not bad else f'SAME86 FAILED: {bad}', f'{time.time() - t:.0f} s, load {os.getloadavg()[0]:.1f}')
+slow = sum(r[1] == 'too slow' for _, rs in results for r in rs)
+print(f'SAME86 FAILED: {bad}' if bad else f'SAME86 INCOMPLETE: {slow} programs not compared' if slow else 'SAME86 OK', f'{time.time() - t:.0f} s, load {os.getloadavg()[0]:.1f}')
 if runner: runner.stdin.close(); runner.wait()
-sys.exit(bad != 0)
+sys.exit(bad != 0 or slow != 0)

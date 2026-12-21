@@ -18,7 +18,8 @@ main() { # a function, so that a download that breaks off runs nothing
     Linux/x86_64) system=linux-amd64 ;;
     *) die "there is no Zepto for $(uname -s) on $(uname -m), only for macOS (arm64) and Linux (arm64, x86-64)" ;;
     esac
-    home=${ZEPTO_HOME:-${HOME:?}/.zepto}
+    [ -n "${ZEPTO_HOME:-}${HOME:-}" ] || die "HOME is not set; set ZEPTO_HOME to the folder for Zepto"
+    home=${ZEPTO_HOME:-${HOME:-}/.zepto}
     github=https://github.com/zeptolang/zepto/releases
     if [ -n "${ZEPTO_FROM:-}" ]; then from=$ZEPTO_FROM
     elif [ -n "${ZEPTO_VERSION:-}" ]; then from=$github/download/v$ZEPTO_VERSION
@@ -56,6 +57,7 @@ main() { # a function, so that a download that breaks off runs nothing
     mv "$new" "$home/$name"
     rm -rf "$old"
     ln -sf "../$name/bin/zepto" "$home/bin/zepto"
+    "$home/$name/lib/zepto/zc" > /dev/null 2>&1 || [ $? -lt 126 ] || die "Zepto is in $home/$name, but this system does not run its compiler"
     echo "Installed $("$home/bin/zepto" version) in $home/$name"
     if [ $system = linux-amd64 ] && ! { command -v clang && command -v ld.lld; } > /dev/null; then
         echo "Programs for x86-64 are compiled with clang and ld.lld, version 18 or newer, which are missing: apt install clang lld"

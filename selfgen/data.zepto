@@ -352,6 +352,15 @@ fn concat(g: NG, out: [int]) -> int {
     return g.rt("strConcatN", ty_str, [i.dst, g.konst(len(out))])
 }
 
+# is_call_of: e is a call of the built-in function with this name (and not of something the program calls so).
+fn is_call_of(g: NG, e: Expr, want: str) -> bool {
+    if not g.bare(e) { return false }
+    return match e {
+        Call(_, Ident(_, name), _, _) => name == want and call_form(g, e) == "builtin"
+        _ => false
+    }
+}
+
 # loop_data is a loop over a list, the characters of a string, a map or a set.
 fn loop_data(g: NG, e: Expr, pat: LetPat, body: fn()) {
     let fl = g.flags(e)
@@ -400,6 +409,19 @@ fn loop_data(g: NG, e: Expr, pat: LetPat, body: fn()) {
             g.assign_pat(pat.subs[0], map_key(g, held, j, mt), true)
             g.assign_pat(pat.subs[1], own_elem(g, m_arg, 1, map_val(g, held, j, mt)), true)
         }, body)
+    } elif is_call_of(g, e, "read_lines") {  # one line at a time instead of a list of all
+        let text = hold(NVal(g.rt("read_all_", ty_str, []), ty_str))
+        let at = Ins("frame", new_reg(g.f, 0), imm=g.f.frame_words)
+        g.f.frame_words += 1
+        g.emit(at)
+        g.store(at.dst, 0, g.konst(0))
+        g.jmp(head)
+        g.enter(head)
+        let line = g.rt("str_next_line", ty_str, [text, at.dst])
+        g.br(line, bd, after)
+        g.enter(bd)
+        g.assign_pat(pat, NVal(line, ty_str), true)
+        run(() => {})
     } elif et.k == KList {
         let l = hold(g.expr(e))
         g.mov(i, g.konst(0))

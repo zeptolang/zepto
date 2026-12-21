@@ -4,7 +4,7 @@ or in the container: x86-as-zepto.sh in place of the compiler, and no builds thr
 usage: suite.py webdiff SERVICE.zepto... [--random N] [--seed S] | webcoro | webfetch | weboverflow | webtables --native-only | nativetest
 With REL=.../native/release_test/ll.sh RT=DIR (on a Mac) webdiff and webfetch take the release build for x86-64. It cannot be
 made in the container, so first, on the Mac, `REL=... RT=... suite.py webfetch-linux DIR`, then there REL=DIR suite.py webfetch."""
-import os, runpy, shutil, subprocess, sys, time
+import os, runpy, shutil, socket, subprocess, sys, time
 here = os.path.dirname(os.path.abspath(__file__)); native = os.path.dirname(os.path.dirname(here)) + '/tests/native'
 sys.path.insert(0, native)
 root = os.path.dirname(os.path.dirname(here)); mac = sys.platform == 'darwin'; rel = os.environ.get('REL')
@@ -33,6 +33,11 @@ if name == 'webfetch':
     webfetch.build_pair = lambda zepto, src, nat, ref, workdir: both(zepto, src, nat, ref)
     if rel: webfetch.check_binary_layout = lambda *a: 0  # it is about the files that the own linker writes
     sys.exit(webfetch.main())
-wait = time.sleep
-time.sleep = lambda s: wait(4 if s == 0.5 else s)  # the first start of a program for another processor takes longer: it is translated
+connect = socket.create_connection
+def patient(*a, **k):  # the first start of a program for another processor takes seconds: it is translated
+    for _ in range(300):
+        try: return connect(*a, **k)
+        except ConnectionRefusedError: time.sleep(0.1)
+    return connect(*a, **k)
+if name == 'weboverflow': socket.create_connection = patient
 runpy.run_path(sys.argv[0], run_name='__main__')

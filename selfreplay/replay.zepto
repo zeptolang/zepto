@@ -1,13 +1,17 @@
 # `zepto replay RECORDING [PATH]`: what the failing request was, what it saw, and a test that fails in the same way.
 # The shell script around it (selfreplay/replay.sh) lets the program play the recording back and passes the reports.
 
+# The runs that failed: requests first, then runs of every, each in the order in which they came.
+fn rp_failed(r: RpReport) -> [int] {
+    let bad = [x for x in r.runs.values() if x.status == 500 or x.why != ""]
+    return [x.no for x in bad if x.every < 0] + [x.no for x in bad if x.every >= 0]
+}
+
 # rp_pick is the run to look at: the first one that failed, else the last request that never got its answer.
 fn rp_pick(r: RpReport) -> int {
     if r.differs >= 0 { return r.differs }
-    for no in r.runs.keys() {
-        let x = r.runs[no]
-        if x.status == 500 or x.why != "" { return no }
-    }
+    let failed = rp_failed(r)
+    if len(failed) > 0 { return failed[0] }
     let waiting = [no for no, x in r.runs.items() if x.every < 0 and x.status < 0 and len(x.parts) == 0]
     if len(waiting) > 0 and not r.stopped { return waiting[-1] }
     return -1
@@ -378,6 +382,12 @@ fn replay_command(a: [str]) -> int {
     let st = rp_state(f"{a[4]}/tables.jsonl.before-{no}")
     if a[1] == "show" {
         rp_show(p, r, no, st)
+        let others = [n for n in rp_failed(r) if n != no]
+        if len(others) > 0 {
+            let more = if len(others) > 12 { ", ..." } else { "" }
+            print("")
+            print(f"{rp_count(len(others), "other run")} failed (show one with --at): {", ".join([str(n) for n in others[:12]])}{more}")
+        }
         return 0
     }
     if len(a) < 7 { return rp_usage() }

@@ -923,8 +923,26 @@ struct NG {
         return v
     }
 
+    # plus_parts are the texts of a + b + c, from left to right.
+    fn plus_parts(self, e: Expr) -> [Expr] {
+        if self.bare(e) {
+            match e {
+                Binary(_, op, l, r) => {
+                    if op == "+" and self.vty(l).k == KStr { return self.plus_parts(l) + self.plus_parts(r) }
+                }
+                _ => {}
+            }
+        }
+        return [e]
+    }
+
     fn binary(self, t: Type, op: str, le: Expr, re: Expr) -> NVal {
         let lt = self.vty(le)
+        if lt.k == KStr and op == "+" {
+            let parts = [v.r for v in self.operands(self.plus_parts(le) + self.plus_parts(re))]
+            if len(parts) == 2 { return NVal(self.rt("strCat", t, parts), t) }
+            return NVal(concat(self, parts), t)  # one new text, not one per +
+        }
         let a = self.operands([le, re])
         let l = a[0].r
         let r = a[1].r
@@ -963,7 +981,6 @@ struct NG {
             let o = {"&": "and", "|": "or", "^": "xor"}.get(op, "nop")
             return NVal(self.op(o, 0, l, r), t)
         } elif lt.k == KStr {
-            if op == "+" { return NVal(self.rt("strCat", t, [l, r]), t) }
             return NVal(self.rt("strRepeat", t, [l, r]), t)
         } elif lt.k == KList {
             if op == "+" { return NVal(self.rt("listConcat", t, [l, r]), t) }

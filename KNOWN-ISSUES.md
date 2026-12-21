@@ -6,7 +6,7 @@ Tests for most of them are in `tests/fuzz/found` and `tests/web/found`. Differen
 
 - The example login answers faster for a name that does not exist, so names can be guessed by measuring time.
 - A login hash holds up all other requests for about 25 ms, so a flood of logins makes a service slow for everybody.
-- A request with very many headers or query parameters is not refused as long as it stays below the limits in bytes.
+- **One request can stop a service for seconds.** 50,000 different query parameters or form fields, or as many headers of one name, are not refused, and the work grows with the square of their number. No login is needed. Until this is fixed, put a proxy in front that limits the number of headers and the length of the address and of forms.
 - `fetch` with an address from a request reaches whatever the server can reach (see [SPEC-ops.md](SPEC-ops.md)).
 
 ## Services
@@ -28,6 +28,7 @@ Tests for most of them are in `tests/fuzz/found` and `tests/web/found`. Differen
 - `zepto test` can't start from old data, so migrations can't be tested in the language.
 - `zepto repair` does not notice a line that is valid JSON but no row of the table, and offers an empty copy if no line can be read.
 - Copies `tables.jsonl.before-*` are kept forever.
+- `zepto backup` does not notice a service that runs on `DEST` if its `tables.jsonl` was moved away while it ran.
 - While the file is rewritten to get rid of old lines, requests wait: about 0.35 s for a file of 190 MB.
 
 ## Compiler

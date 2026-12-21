@@ -20,7 +20,7 @@ An addition to [SPEC.md](SPEC.md): details that most programs do not need.
 
 **Changed tables.** When a start changes stored rows, the file as it was is kept as `tables.jsonl.before-<unix time>`; delete these files when you no longer need them. An older build of the program does not start on data of a newer one unless it says what to do with the new columns. A program of Zepto 0.1 stops at a file of 0.2; a file of 0.1 is converted at the first start of 0.2. Programs built with 0.2.6 and 0.2.7 open each other's files.
 
-**`zepto backup DIR DEST`** copies the data of a service to a new or empty folder, also while the service runs. The copy is a state the service was in: whole requests only. It refuses, with exit code 2 and without touching anything, when `DEST` already holds a `tables.jsonl` or a service runs on it: to put a copy back, stop the service and move the file by hand.
+**`zepto backup DIR DEST`** copies the data of a service to a new or empty folder, also while the service runs. The copy is a state the service was in: whole requests only. It refuses, with exit code 2 and without touching anything, when `DEST` already holds a `tables.jsonl`: to put a copy back, stop the service and move the file by hand.
 
 **`zepto repair DIR`** is for a file with a line that cannot be read (the service refuses to start and names the line). It writes `tables.jsonl.repaired` without such lines, says which rows each one was about, and prints the two `mv` commands that put the copy in place. It never changes the file itself. Exit code 0 when the copy is written or nothing needs repair, 1 when it cannot be done.
 

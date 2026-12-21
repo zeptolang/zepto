@@ -5,6 +5,7 @@
 #include "rt.h"
 
 i64 rt_os = 0;
+i64 rt_now(void) { return 0; }
 _Noreturn void failc(const char *m) { fprintf(stderr, "%s\n", m); __builtin_trap(); }
 Str *rt_sprintf(const char *f, ...) { (void)f; return 0; }
 void rt_cat_forget(u8 *lo, u8 *hi) { (void)lo, (void)hi; }

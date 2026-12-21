@@ -5,7 +5,7 @@ zepto=$(cd "$(dirname "$1")" && pwd)/$(basename "$1") seeds=${2:-5} lines=${3:-4
 cd "$(dirname "$0")" || exit 1
 t=$(mktemp -d) && trap 'rm -rf "$t"' EXIT
 mkdir "$t/ref" && cp ref.zepto "$t/ref/main.zepto"
-CFLAGS="-std=c11 -O2 -ffreestanding -fno-builtin-printf -fPIC -fvisibility=hidden -ffixed-x18 -ffp-contract=off -fno-stack-protector -fno-omit-frame-pointer -fno-math-errno -Wall -Wextra -Werror"
+CFLAGS="-std=c11 -O2 -ffreestanding -fno-builtin-printf -fPIC -fvisibility=hidden -ffixed-x18 -ffp-contract=off -fno-stack-protector -fno-omit-frame-pointer -fno-math-errno -Wall -Wextra -Werror -DSTORE_POISON"
 for f in ../*.c harness.c; do gcc $CFLAGS -c "$f" -o "$t/$(basename "$f" .c).o" & done
 wait
 gcc -o "$t/harness" "$t"/*.o || exit 1

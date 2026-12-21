@@ -9,7 +9,7 @@ promise is not broken silently any more.
 import os, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from hunt_lib import BuildError, Checks, build, log_text, races, raw, start, status_of  # noqa: F401
+from hunt_lib import BuildError, Checks, build, log_text, raw, start, status_of  # noqa: F401
 
 
 def zepto():
@@ -18,10 +18,10 @@ def zepto():
     return sys.argv[1]
 
 
-def compile_or_fixed(source, race=False):
+def compile_or_fixed(source):
     """Builds the program; if the compiler refuses it with a normal error, the finding is fixed."""
     try:
-        return build(zepto(), source, race=race)
+        return build(zepto(), source)
     except BuildError as e:
         if "internal compiler error" in str(e):
             print("REPRODUCES: internal compiler error:", str(e)[:300]); sys.exit(1)

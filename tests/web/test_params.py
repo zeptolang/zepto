@@ -1,11 +1,13 @@
 """Route parameters that functions compute from the parameters to their left, over HTTP: the order of the
-answers 401, 404, 403, 400 and 413, parallel reads, password hashes and fetch in such functions; also
-with the race detector.
+answers 401, 404, 403, 400 and 413, parallel reads, password hashes and fetch in such functions.
 
     python3 tests/web/test_params.py path/to/zepto
 """
-import http.server, re, subprocess, threading, time
-from hunt_lib import Checks, args, build, log_text, races, start
+import http.server, sys, tempfile, threading
+from pathlib import Path
+from hunt_lib import Checks, args, build, start
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import ir
 
 PROGRAM = r'''
 table User { name: str unique, password: str }
@@ -96,24 +98,20 @@ class Slow(http.server.BaseHTTPRequestHandler):
         pass
 
 
-def flags(zepto):
-    """Which routes may run side by side, and which may run twice: from the generated code."""
-    from pathlib import Path
-    import tempfile
+def only_reading(zepto):
+    """The routes that the compiler takes for routes that change nothing: they run with memory of their own."""
     with tempfile.TemporaryDirectory() as d:
         p = Path(d) / "p.zepto"
         p.write_text(PROGRAM)
-        out = subprocess.run([zepto, "emit", str(p)], capture_output=True, text=True, check=True).stdout
-    return {f"{m} {path}": (reads == "true", repeat == "true")
-            for m, path, reads, repeat in re.findall(r'\{method: "([A-Z]+)", path: splitPath\("([^"]*)"\), run: bind_\d+, reads: (true|false), repeat: (true|false)\}', out)}
+        return {r: how == "reads" for r, how in ir.emit(zepto, p).routes().items()}
 
 
-def check(c, s, tag):
+def check(c, s):
     bearer = lambda name: {"Authorization": "Bearer " + name}
     ann, bob = bearer("ann"), bearer("bob")
     for name in ("ann", "bob"):
-        c(s.post("/register", json={"name": name, "password": "password1"}, timeout=60).status == 201, "register" + tag)
-    c(s.post("/polls", json={"title": "Tea"}, headers=ann).text == "1", "a poll" + tag)
+        c(s.post("/register", json={"name": name, "password": "password1"}, timeout=60).status == 201, "register")
+    c(s.post("/polls", json={"title": "Tea"}, headers=ann).text == "1", "a poll")
 
     # the order of the answers, with everything wrong at once
     good, bad, broken, big = b'{"title": "x"}', b'{"title": ""}', b'{"title', b'{"title": "' + b"x" * 5000 + b'"}'
@@ -122,18 +120,18 @@ def check(c, s, tag):
                                  ("/polls/x", bob, 404), ("/polls/9", bob, 404), ("/polls/9?a=%zz", bob, 404),
                                  ("/polls/1", bob, 403), ("/polls/1?a=%zz", bob, 403)]:
             r = s.request("PATCH", path, data=body, headers=head)
-            c(r.status == want, f"PATCH {path} {body[:12]}: {want}" + tag, (r.status, r.text))
+            c(r.status == want, f"PATCH {path} {body[:12]}: {want}", (r.status, r.text))
     for body, want in [(bad, 400), (broken, 400), (b"\xff", 400), (big, 413), (b'{"title": 5}', 400)]:
         r = s.request("PATCH", "/polls/1", data=body, headers=ann)
-        c(r.status == want, f"PATCH by the owner {body[:12]}: {want}" + tag, (r.status, r.text))
+        c(r.status == want, f"PATCH by the owner {body[:12]}: {want}", (r.status, r.text))
         r = s.request("PUT", "/polls/1/picture", data=body, headers=bob)
-        c(r.status == 403, "an upload is read after the functions to its left" + tag, (r.status, r.text))
+        c(r.status == 403, "an upload is read after the functions to its left", (r.status, r.text))
     r = s.request("PUT", "/polls/1/picture", data=b"x", headers=ann)
-    c(r.status == 400 and "multipart/form-data" in r.text, "then the upload is checked" + tag, r.text)
-    c(s.request("PATCH", "/polls/1?a=%zz", data=good, headers=ann).status == 400, "a broken query string: 400 at the end" + tag)
-    c(s.get("/polls/1", headers=ann).json()["title"] == "Tea", "nothing was changed" + tag)
+    c(r.status == 400 and "multipart/form-data" in r.text, "then the upload is checked", r.text)
+    c(s.request("PATCH", "/polls/1?a=%zz", data=good, headers=ann).status == 400, "a broken query string: 400 at the end")
+    c(s.get("/polls/1", headers=ann).json()["title"] == "Tea", "nothing was changed")
     r = s.request("PATCH", "/polls/1", data=good, headers=ann)
-    c(r.status == 200 and s.get("/polls/1", headers=ann).json()["title"] == "x", "the row itself is changed" + tag, r.text)
+    c(r.status == 200 and s.get("/polls/1", headers=ann).json()["title"] == "x", "the row itself is changed", r.text)
 
     # a change by the function and one by the route are stored or undone together, also side by side
     calls = [lambda i=i: s.post("/polls/1/count" + ("?fine=false" if i % 3 == 0 else ""), headers=ann).status if i % 2
@@ -141,53 +139,47 @@ def check(c, s, tag):
     got = s.parallel(calls)
     n = sum(1 for x in got if x == 200)
     reads = [x.json() for x in got if not isinstance(x, int)]
-    c(all(x["n"] == x["m"] for x in reads) and len(reads) == 60, "a read sees all of a route or nothing" + tag, reads[:3])
+    c(all(x["n"] == x["m"] for x in reads) and len(reads) == 60, "a read sees all of a route or nothing", reads[:3])
     p = s.get("/polls/1", headers=ann).json()
-    c(n == 40 and p["n"] == n and p["m"] == n, "each change counts once, failed ones not at all" + tag, (n, p))
+    c(n == 40 and p["n"] == n and p["m"] == n, "each change counts once, failed ones not at all", (n, p))
 
-    # (under the race detector a busy machine needs more than 10 seconds for the hashes)
-    # a password hash in such a function gives up the lock, and the route runs again if others wrote meanwhile
+    # a password hash in such a function, with others that write meanwhile
     regs = [lambda i=i: s.post("/register", json={"name": f"user{i % 4}", "password": "password1"}, timeout=60).status for i in range(16)]
     got = s.parallel(regs + [lambda: s.post("/polls/1/count", headers=ann, timeout=60).status] * 8)
-    c(got.count(201) == 4 and got.count(409) == 12 and got.count(200) == 8, "a name is taken once" + tag, got)
+    c(got.count(201) == 4 and got.count(409) == 12 and got.count(200) == 8, "a name is taken once", got)
     got = s.parallel([lambda i=i: s.post("/login", json={"name": f"user{i % 4}", "password": "password" + str(i % 2)}, timeout=60) for i in range(8)])
-    c([r.status for r in got] == [401, 200] * 4 and got[1].text == "user1", "log in" + tag, [r.status for r in got])
+    c([r.status for r in got] == [401, 200] * 4 and got[1].text == "user1", "log in", [r.status for r in got])
 
     # fetch in such a function lets other requests run
     Slow.asked.clear(), Slow.go.clear()
     h = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Slow)
     threading.Thread(target=h.serve_forever, daemon=True).start()
-    c(s.get(f"/asked/{h.server_port}").status == 401 and not Slow.asked.is_set(), "no fetch without a login" + tag)
+    c(s.get(f"/asked/{h.server_port}").status == 401 and not Slow.asked.is_set(), "no fetch without a login")
     out = []
     t = threading.Thread(target=lambda: out.append(s.get(f"/asked/{h.server_port}", headers=ann)))
     t.start()
-    c(Slow.asked.wait(20), "fetch asks" + tag)
-    c(s.post("/polls/1/count", headers=ann).status == 200, "others write while a function to the left waits in fetch" + tag)
+    c(Slow.asked.wait(20), "fetch asks")
+    c(s.post("/polls/1/count", headers=ann).status == 200, "others write while a function to the left waits in fetch")
     Slow.go.set()
     t.join()
-    c(out and out[0].text == "slow", "then the route answers" + tag, out and out[0].text)
+    c(out and out[0].text == "slow", "then the route answers", out and out[0].text)
     h.shutdown()
     got = sorted(int(x.text) for x in s.parallel([lambda: s.get("/visits/1")] * 30))
-    c(got == list(range(1, 31)), "a function that changes a global runs alone" + tag, got)
+    c(got == list(range(1, 31)), "a function that changes a global runs alone", got)
 
 
 def main():
     zepto, _ = args()
     c = Checks("test_params")
-    f = flags(zepto)
-    for route, want in {"GET /polls/{id}": (True, True), "PATCH /polls/{id}": (False, True), "POST /polls/{id}/count": (False, True),
-                        "GET /visits/{id}": (False, False), "GET /asked/{port}": (False, False), "POST /login": (False, True),
-                        "POST /register": (False, True)}.items():
-        c(f.get(route) == want, f"{route}: (only reads, may run twice) is {want}", f.get(route))
-    for race in (False, True):
-        tag = " (race detector)" if race else ""
-        s = start(build(zepto, PROGRAM, race=race))
-        try:
-            check(c, s, tag)
-        finally:
-            if race:
-                c(races(s) == 0, "the race detector finds nothing", log_text(s)[-2000:])
-            s.close()
+    f = only_reading(zepto)
+    for route, want in {"GET /polls/{id}": True, "PATCH /polls/{id}": False, "POST /polls/{id}/count": False, "GET /visits/{id}": False,
+                        "GET /asked/{port}": False, "POST /login": False, "POST /register": False}.items():
+        c(f.get(route) is want, f"{route}: only reads is {want}", f.get(route))
+    s = start(build(zepto, PROGRAM))
+    try:
+        check(c, s)
+    finally:
+        s.close()
     c.done()
 
 

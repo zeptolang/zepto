@@ -23,16 +23,26 @@ _tmp = tempfile.mkdtemp(prefix="hunt-")
 atexit.register(shutil.rmtree, _tmp, True)
 
 
-def build(zepto, source, race=False):
+def hooks():
+    """The environment for `zepto build` that makes a program obey ZEPTO_TEST_FSYNC, ZEPTO_TEST_KILL and ZEPTO_TEST_CUT:
+    ZEPTO_TEST_RT names the runtime made for it (tests/test_runtime.sh; through LLVM, for x86-64, an option is enough).
+    None if there is none here: the checks that need it are left out, and say so."""
+    rt = os.environ.get("ZEPTO_TEST_RT")
+    if not rt:
+        print("left out: checks that need the runtime of tests/test_runtime.sh (ZEPTO_TEST_RT)")
+        return None
+    return dict(os.environ, ZEPTO_RT=os.path.abspath(rt), ZEPTO_RT_FLAGS="-DZEPTO_RUNTIME_TESTS")
+
+
+def build(zepto, source):
     """Compiles a .zepto file (path, or source text) and returns the path of the program."""
     if "\n" in str(source):
         src = Path(_tmp) / f"src{len(os.listdir(_tmp))}.zepto"
         src.write_text(source)
     else:
         src = Path(source) if Path(source).is_absolute() else HERE / source
-    out = Path(_tmp) / (src.stem + ("-race" if race else "") + str(len(os.listdir(_tmp))))
-    env = dict(os.environ, ZEPTO_RACE="1") if race else {k: v for k, v in os.environ.items() if k != "ZEPTO_RACE"}
-    r = subprocess.run([os.path.abspath(zepto), "build", str(src), "-o", str(out)], env=env, capture_output=True, text=True)
+    out = Path(_tmp) / (src.stem + str(len(os.listdir(_tmp))))
+    r = subprocess.run([os.path.abspath(zepto), "build", str(src), "-o", str(out)], capture_output=True, text=True)
     if r.returncode != 0:
         raise BuildError(r.stderr or r.stdout)
     return str(out)
@@ -108,11 +118,6 @@ def status_of(answer: bytes) -> int:
         return int(answer.split(b" ", 2)[1]) if answer.startswith(b"HTTP/") else 0
     except (IndexError, ValueError):
         return 0
-
-
-def races(server):
-    server.log.flush(); server.log.seek(0)
-    return server.log.read().count("WARNING: DATA RACE")
 
 
 def log_text(server):

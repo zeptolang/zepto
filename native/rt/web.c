@@ -2976,6 +2976,10 @@ static void on_read_active(Conn *c, bool err_hup) {
         }
         u8 tmp[4096];
         for (;;) {
+            if (c->in.n - c->at >= 65536) { // the rest is read after the stream; a client that goes away is noticed by writing
+                poll_conn(c, false, c->poll_w, false);
+                return;
+            }
             i64 r = sys_read(c->fd, tmp, sizeof tmp);
             if (r == -EINTR_) continue;
             if (again(r)) break;
@@ -2985,7 +2989,7 @@ static void on_read_active(Conn *c, bool err_hup) {
                 poll_conn(c, false, c->poll_w, false);
                 return;
             }
-            if (c->in.n - c->at < 65536) buf_add(&c->in, tmp, r);
+            buf_add(&c->in, tmp, r);
             if (r < (i64)sizeof tmp) break;
         }
         return;

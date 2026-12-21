@@ -30,8 +30,8 @@ for a in sys.argv[3:]:
         jobs.append((a, os.path.abspath(a), i or ['/dev/null']))
 
 TARGET = os.environ.get('TARGET', 'darwin/arm64')
-# Programs for Linux run in the container (bin/dx), x86-64 there through the emulator of its kernel: each thread keeps a
-# runner there that takes one program at a time.
+# Programs for Linux run in the container, x86-64 there through the emulator of its kernel: a runner there takes one
+# program at a time.
 RUNNER = r'''
 import base64, json, subprocess, sys
 for line in sys.stdin:
@@ -43,7 +43,8 @@ for line in sys.stdin:
         r = None
     print(json.dumps(r), flush=True)
 '''
-local = threading.local()
+# All threads share one runner, started through bin/heavy: a long comparison is one job in the queue of the container.
+runner, runner_lock = None, threading.Lock()
 emulator_again = Counter()
 
 def execute(prog, inp, cwd, timeout):
@@ -53,10 +54,12 @@ def execute(prog, inp, cwd, timeout):
         except subprocess.TimeoutExpired:
             return None
         return p.stdout, p.stderr, p.returncode
-    if not hasattr(local, 'runner'):
-        local.runner = subprocess.Popen([os.path.join(bench, 'wt', 'bin', 'dx'), 'python3', '-u', '-c', RUNNER], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, cwd=root)
-    local.runner.stdin.write(json.dumps({'exe': prog, 'inp': inp, 'cwd': cwd, 'timeout': timeout}) + '\n'); local.runner.stdin.flush()
-    r = json.loads(local.runner.stdout.readline())
+    global runner
+    with runner_lock:
+        if runner is None:
+            runner = subprocess.Popen([os.path.join(bench, 'wt', 'bin', 'heavy'), 'python3', '-u', '-c', RUNNER], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, cwd=root)
+        runner.stdin.write(json.dumps({'exe': prog, 'inp': inp, 'cwd': cwd, 'timeout': timeout}) + '\n'); runner.stdin.flush()
+        r = json.loads(runner.stdout.readline())
     return None if r is None else (base64.b64decode(r[0]), base64.b64decode(r[1]), r[2])
 
 def run(prog, inp):

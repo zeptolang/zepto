@@ -1,0 +1,595 @@
+# zepto context [--budget N] [--focus NAME] PATH: what a model has to know to change a program that it does not
+# see in full, in at most N tokens: tables with their rules, routes, types, signatures and globals, then whole
+# functions, the most used per token first. A program that fits is given whole. `zepto spec PATH` says what a
+# service does for those who call it; this is the code itself, as much of it as the budget holds.
+# --focus names a route ("GET /polls/{id}"), function, method (Poll.show), type or table: it comes first and
+# whole, then its callers, what it calls and the tables and types it uses. The same program and options always
+# give the same text.
+
+# CxItem is one declaration. Its text is lines `at` to `end` of its file, with the comment above it.
+struct CxItem {
+    kind: str  # table route type fn let other test; test also for functions that only tests use
+    name: str
+    file: int
+    at: int
+    line: int
+    end: int
+    head: str = ""  # the short form: a signature, the fields of a type
+    whole: str = ""  # the text in the source; "" if the short form already says everything
+    note: str = ""  # routes: the tables they read and change
+    refs: {int} = set()  # the numbers of the declarations it names
+    users: {int} = set()  # and of those that name it
+    uses: int = 0  # how many of these are not tests
+    near: int = 9  # 0 the focus, 1 next to it, 2 one step further
+    level: int = 0  # 0 left out, 1 the short form, 2 whole
+}
+
+struct Context {
+    c: Checker
+    files: [Source]
+    lines: [[str]]
+    items: [CxItem] = []
+    methods: {str: int} = {}  # numbers of the functions and methods, by fn_key
+    names: {str: int} = {}  # and of tables, types and globals, by name
+    budget: int = 0
+    used: int = 0  # hundredths of a token
+    heads: [str] = []  # the headings of the files
+    paid: {int} = set()  # the files whose heading is counted in `used`
+
+    # text_of_lines is a part of a file, lines a to b.
+    fn text_of_lines(self, file: int, a: int, b: int) -> str {
+        return "\n".join(self.lines[file][a - 1:b])
+    }
+
+    # until is the source from line a to the place p, on one line: the signature that ends before a `{`.
+    fn until(self, a: int, p: Pos) -> str {
+        let ls = self.lines[p.file][a - 1:p.line]
+        if len(ls) == 0 { return "" }
+        ls[len(ls) - 1] = ls[len(ls) - 1][:p.col - 1]
+        return " ".join([no_comment(l) for l in ls if not l.strip().startswith("#")]).replace("( ", "(").replace(", )", ")").replace(" )", ")").strip()
+    }
+
+    # comment_above is the first line of the comment that ends right above line n, or n.
+    fn comment_above(self, file: int, n: int) -> int {
+        let at = n
+        while at > 1 and self.lines[file][at - 2].strip().startswith("#") {
+            at -= 1
+        }
+        # the comment at the top of a file with an empty line after it is about the file, not about what follows
+        return at
+    }
+
+    # collect lists the declarations of a file from its tokens: each reaches to the token before the next one.
+    fn collect(self, file: int) {
+        let toks = [t for t in lex(self.files[file].text, Pos(1, 1, file)).toks]
+        let depth = 0
+        let fresh = true  # a declaration may start here
+        let last = 0
+        let first = len(self.items)
+        for i, t in enumerate(toks) {
+            if t.kind == TNL {
+                fresh = true
+                continue
+            }
+            if depth == 0 and fresh and t.text in decl_words and (t.kind == TIdent or t.kind == TKeyword) {
+                if len(self.items) > first { self.items[len(self.items) - 1].end = last }
+                let n = toks[min(i + 1, len(toks) - 1)]
+                let name = n.text
+                if t.text == "route" { name = f"{n.text} {toks[min(i + 2, len(toks) - 1)].text}" }
+                let kind = {"struct": "type", "enum": "type", "type": "type", "table": "table", "route": "route", "fn": "fn", "let": "let", "test": "test"}.get(t.text, "other")
+                if kind == "other" { name = f"{t.text} {name}" }
+                self.items.append(CxItem(kind, name, file, self.comment_above(file, t.pos.line), t.pos.line, t.end.line))
+            }
+            if t.kind == TOp and t.text in ["{", "(", "["] { depth += 1 }
+            if t.kind == TOp and t.text in ["}", ")", "]"] { depth -= 1 }
+            fresh = false
+            last = t.end.line
+            if t.kind == TEOF { last = max(1, t.pos.line - 1) }
+        }
+        if len(self.items) > first {
+            let it = self.items[len(self.items) - 1]
+            let ends = [t.end.line for t in toks if t.kind != TNL and t.kind != TEOF]
+            it.end = max(it.line, ends[len(ends) - 1])
+        }
+    }
+
+    # with_methods makes the short form of a type (its fields) and items of their own for its methods.
+    fn with_methods(self, i: int, methods: [FnDecl]) {
+        let it = self.items[i]
+        let own = [m for m in methods if m.pos.line > 0 and not m.prelude and m.pos.file == it.file]
+        if len(own) == 0 {
+            it.head = self.text_of_lines(it.file, it.at, it.end)
+            return
+        }
+        let from = self.comment_above(it.file, min([m.pos.line for m in own])) - 1
+        it.head = self.text_of_lines(it.file, it.at, max(it.line, from)).rstrip() + "\n}"
+        if from < it.line { it.head = self.text_of_lines(it.file, it.at, it.end) }  # all on one line
+        for m in own {
+            self.methods[fn_key(m)] = len(self.items)
+            let at = self.comment_above(it.file, m.pos.line)
+            let head = self.until(m.pos.line, m.body.pos)
+            let sig = "fn " + it.name + "." + head[head.find("fn ") + 3:]
+            self.items.append(CxItem("fn", it.name + "." + m.name, it.file, at, m.pos.line, m.body.end.line, sig, self.text_of_lines(it.file, at, m.body.end.line)))
+        }
+    }
+
+    # fill gives every declaration its short form and what it refers to.
+    fn fill(self) {
+        let p = self.c.prog
+        let at_line: {(int, int): int} = {}
+        for i, it in enumerate(self.items) {
+            for n in range(it.line, it.end + 1) {
+                at_line.setdefault((it.file, n), i)
+            }
+            if it.kind in ["table", "type", "let"] { self.names.setdefault(it.name, i) }
+        }
+        let bodies: [(int, [Param], TypeExpr?, Block)] = []
+        for f in p.fns {
+            let i = at_line.get((f.pos.file, f.pos.line), -1)
+            if f.prelude or i < 0 or self.items[i].kind != "fn" { continue }
+            self.methods[fn_key(f)] = i
+            self.items[i].head = self.until(self.items[i].line, f.body.pos)
+            bodies.append((i, f.params, f.ret, f.body))
+        }
+        for r in p.routes {
+            let i = at_line.get((r.pos.file, r.pos.line), -1)
+            if i < 0 { continue }
+            self.items[i].head = self.until(self.items[i].line, r.body.pos)
+            bodies.append((i, r.params, r.ret, r.body))
+        }
+        for s in p.structs {
+            let i = self.names.get(s.name, -1)
+            if s.pos.line > 0 and i >= 0 {
+                self.with_methods(i, s.methods)
+                for f in s.fields {
+                    if f.te != none { self.name_refs(i, f.te!) }
+                    if f.ref != "" and f.ref in self.names { self.link(i, self.names[f.ref]) }
+                }
+            }
+        }
+        for e in p.enums {
+            let i = self.names.get(e.name, -1)
+            if e.pos.line > 0 and i >= 0 and not e.builtin {
+                self.with_methods(i, e.methods)
+                for v in e.variants {
+                    self.names.setdefault(v.name, i)
+                    for f in v.fields {
+                        if f.te != none { self.name_refs(i, f.te!) }
+                    }
+                }
+            }
+        }
+        for m in methods_of_program(self.c) {
+            let i = self.methods.get(fn_key(m), -1)
+            if i >= 0 { bodies.append((i, m.params, m.ret, m.body)) }
+        }
+        for a in p.types {
+            let i = self.names.get(a.name, -1)
+            if i >= 0 { self.name_refs(i, a.te) }
+        }
+        for l in p.lets {
+            for q in all_pat_names(let_pat(l)) {
+                let i = at_line.get((q.pos.file, q.pos.line), -1)
+                if i >= 0 { self.names.setdefault(q.name, i) }
+            }
+        }
+        for x in [(q.pos, q.body) for q in p.everys] + [(q.pos, q.body) for q in p.migrates] + [(q.pos, q.body) for q in p.tests] {
+            let i = at_line.get((x.0.file, x.0.line), -1)
+            if i >= 0 {
+                self.items[i].head = self.until(self.items[i].line, x.1.pos)
+                bodies.append((i, [], none, x.1))
+            }
+        }
+        for l in p.lets {
+            match l {
+                LetS(pos, _, _, x) => {
+                    let i = at_line.get((pos.file, pos.line), -1)
+                    if i >= 0 { bodies.append((i, [], none, Block(pos, pos, [ExprS(pos, x)]))) }
+                }
+                _ => {}
+            }
+        }
+        for it in self.items {
+            let text = self.text_of_lines(it.file, it.at, it.end)
+            if it.kind in ["let", "other"] and len(text) <= 200 and it.head == "" {
+                it.head = text
+            } elif it.kind == "let" {
+                it.head = cut_text(self.lines[it.file][it.line - 1], 100)
+            }
+            if it.head == "" { it.head = self.lines[it.file][it.line - 1] }
+            if it.whole == "" and it.kind not in ["table", "type"] and it.head != text { it.whole = text }
+        }
+        for b in bodies {
+            self.body_refs(b.0, b.1, b.2, b.3)
+        }
+        self.of_tests()
+        self.touches()
+    }
+
+    # of_tests counts functions that only tests use as tests.
+    fn of_tests(self) {
+        let more = true
+        while more {
+            more = false
+            for it in self.items {
+                if it.kind == "fn" and len(it.users) > 0 and all([self.items[j].kind == "test" for j in it.users]) {
+                    it.kind = "test"
+                    more = true
+                }
+            }
+        }
+        for it in self.items {
+            it.uses = len([j for j in it.users if self.items[j].kind != "test"])
+        }
+    }
+
+    # touches notes for each route which tables it reads and changes, with everything it calls.
+    fn touches(self) {
+        let rs: [SvcRoute] = []
+        try {
+            rs = service_routes(self.c)
+        } catch e {
+            return  # a program with errors: what the checker did not get to is not known
+        }
+        for s in rs {
+            for it in self.items {
+                if it.kind == "route" and it.file == s.r.pos.file and it.line == s.r.pos.line {
+                    let changed: {str} = set()
+                    for ts in [s.use.adds, s.use.changes, s.use.deletes] {
+                        for t in ts {
+                            changed.add(t)
+                        }
+                    }
+                    let ns: [str] = []
+                    if len(s.use.reads) > 0 { ns.append("reads " + ", ".join(sorted_list(s.use.reads))) }
+                    if len(changed) > 0 { ns.append("changes " + ", ".join(sorted_list(changed))) }
+                    if s.use.fetches { ns.append("asks other servers") }
+                    it.note = "; ".join(ns)
+                }
+            }
+        }
+    }
+
+    fn link(self, i: int, j: int) {
+        if i == j { return }
+        self.items[i].refs.add(j)
+        self.items[j].users.add(i)
+    }
+
+    fn name_refs(self, i: int, te: TypeExpr) {
+        let ns: [str] = []
+        type_names_in(te, ns)
+        for n in ns {
+            let j = self.names.get(n, -1)
+            if j >= 0 { self.link(i, j) }
+        }
+    }
+
+    # body_refs finds the functions, types, tables and globals that a piece of code names.
+    fn body_refs(self, i: int, params: [Param], ret: TypeExpr?, body: Block) {
+        for q in params {
+            if q.te != none { self.name_refs(i, q.te!) }
+            if q.call_fn != none { self.link(i, self.methods.get(fn_key(q.call_fn!), i)) }
+        }
+        if ret != none { self.name_refs(i, ret!) }
+        let w = Walk((s: Stmt) => {
+            match s {
+                LetS(_, _, te, _) => { if te != none { self.name_refs(i, te!) } }
+                _ => {}
+            }
+            return true
+        }, (e: Expr) => {
+            match e {
+                Ident(p, name) => {
+                    let s = self.c.ident_syms.get(pos_key(p))
+                    if s != none and s.decl != none {
+                        self.link(i, self.methods.get(fn_key(s.decl!), i))
+                    } else {
+                        let j = self.names.get(name, -1)
+                        # a variable of the function may have the name of a global; then it has another place
+                        if j >= 0 and (s == none or s.pos.file == self.items[j].file and self.items[j].line <= s.pos.line <= self.items[j].end) { self.link(i, j) }
+                    }
+                }
+                Call(p, _, args, _) => {
+                    let info = self.c.calls.get(call_key(p, len(args)))
+                    if info != none and info.method != none {
+                        self.link(i, self.methods.get(fn_key(info.method!), i))
+                    }
+                }
+                _ => {}
+            }
+            return true
+        })
+        for q in params {
+            w.opt(q.def)
+        }
+        w.block(body)
+    }
+
+    # --- choosing ---
+
+    # price is what an item costs at a level, in hundredths of a token.
+    fn price(self, it: CxItem, level: int) -> int {
+        if level == 0 { return 0 }
+        return 330 + tokens100(if level == 2 { it.whole } else { it.head + note_text(it) })
+    }
+
+    # take raises an item to a level if that fits into the limit (hundredths of a token), and tells whether it did.
+    fn take(self, it: CxItem, level: int, limit: int) -> bool {
+        let to = if it.whole == "" { 1 } else { level }
+        if it.level >= to { return true }
+        let n = self.price(it, to) - self.price(it, it.level)
+        if it.file not in self.paid { n += tokens100(self.heads[it.file]) }
+        if self.used + n > limit { return false }
+        self.used += n
+        self.paid.add(it.file)
+        it.level = to
+        return true
+    }
+
+    # weight is how useful it is to see a function whole, per token.
+    fn weight(self, it: CxItem) -> int {
+        let uses = it.uses + if it.kind == "route" or it.name == "main" { 2 } else { 1 }
+        return -(uses * 1000000 // (tokens100(it.whole) + 1000))
+    }
+
+    # choose fills the budget: the focus and what is next to it, then all declarations in short form (no kind
+    # takes more than half of what is left while others wait), then whole functions.
+    fn choose(self) {
+        let limit = self.budget * 100
+        let by_use = [(it.near, -it.uses, i) for i, it in enumerate(self.items)]
+        by_use.sort()
+        let whole = sorted([(it.kind == "test", it.near, self.weight(it), i) for i, it in enumerate(self.items) if it.whole != ""])
+        for x in by_use {
+            if x.0 == 0 { self.take(self.items[x.2], 2, limit) or self.take(self.items[x.2], 1, limit) }
+        }
+        for x in by_use {
+            if x.0 == 1 and self.items[x.2].kind in ["table", "type"] {
+                self.take(self.items[x.2], 1, self.used + (limit - self.used) // 2)
+            }
+        }
+        for x in whole {
+            if x.1 == 1 and not x.0 { self.take(self.items[x.3], 2, self.used + (limit - self.used) * 3 // 4) }
+        }
+        for again in [false, true] {
+            for kind in ["table", "route", "type", "fn", "let", "other"] + if again { ["test"] } else { [] } {
+                let most = if again { limit } else { self.used + (limit - self.used) // 2 }
+                for x in by_use {
+                    if self.items[x.2].kind == kind { self.take(self.items[x.2], 1, most) }
+                }
+            }
+        }
+        for x in whole {
+            self.take(self.items[x.3], 2, limit)
+        }
+    }
+
+    # set_focus finds the declaration that is meant and how near the others are to it.
+    fn set_focus(self, name: str) {
+        let want = " ".join(name.split())
+        let found = [i for i, it in enumerate(self.items) if it.name == want]
+        if len(found) == 0 {
+            found = [i for i, it in enumerate(self.items) if it.kind == "fn" and it.name.endswith("." + want)]
+        }
+        if len(found) == 0 or len(set([self.items[i].name for i in found])) > 1 {
+            let like = [it.name for it in self.items if len(found) == 0 and want.lower() in it.name.lower()] + [self.items[i].name for i in found]
+            let help = if len(like) == 0 {
+                "a route is written \"GET /path\", a method Type.name"
+            } else {
+                "do you mean " + ", ".join(sorted_list(set(like))[:8]) + "?"
+            }
+            fail(f"no route, function, type or table is called `{want}`: {help}")
+        }
+        for i in found {
+            self.items[i].near = 0
+        }
+        for step in [1, 2] {
+            for i, it in enumerate(self.items) {
+                if it.near != step - 1 or step == 2 and it.kind not in ["fn", "route"] { continue }
+                for j in list(it.refs) + list(it.users) {
+                    self.items[j].near = min(self.items[j].near, step)
+                }
+            }
+        }
+    }
+
+    # --- writing ---
+
+    fn file_doc(self, file: int) -> str {
+        let ls = self.lines[file]
+        if len(ls) == 0 or not ls[0].startswith("#") { return "" }
+        let s = ls[0].lstrip("# ")
+        if len(ls) > 1 and ls[1].startswith("#") { s += " " + ls[1].lstrip("# ") }
+        let cut = s.find(". ")
+        return cut_text(if cut > 0 { s[:cut] } else { s }, 110)
+    }
+
+    # headings writes the line above each file: with its first comment if there is room for that.
+    fn headings(self) {
+        for most in [110, 0] {
+            self.heads = []
+            for i, f in enumerate(self.files) {
+                let doc = if most > 0 { self.file_doc(i) } else { "" }
+                self.heads.append(f"\n### {f.name} ({len(self.lines[i])} lines){if doc == "" { "" } else { ": " + doc }}\n")
+            }
+            if sum([tokens100(h) for h in self.heads]) <= self.budget * 20 { return }
+        }
+    }
+
+    # not_shown names the files of which nothing is shown, with their lines.
+    fn not_shown(self) -> str {
+        let dirs: {str: [str]} = {}
+        for i, f in enumerate(self.files) {
+            let cut = f.name.rfind("/") + 1
+            if i not in self.paid { dirs.setdefault(f.name[:cut], []).append(f"{f.name[cut:].removesuffix(".zepto")} {len(self.lines[i])}") }
+        }
+        if len(dirs) == 0 { return "" }
+        let text = "Nothing is shown of these files (with their lines): " + "; ".join([d + ", ".join(xs) for d, xs in dirs.items()]) + ".\n"
+        if tokens100(text) <= self.budget * 20 { return text }
+        return f"Nothing is shown of {len(self.files) - len(self.paid)} files.\n"
+    }
+
+    fn names_near(self, xs: {int}) -> str {
+        let ns = [self.items[i].name for i in sorted(list(xs)) if self.items[i].kind != "test"]
+        return ", ".join(ns[:12]) + if len(ns) > 12 { f" and {len(ns) - 12} more" } else { "" }
+    }
+
+    # body writes what was chosen: the focus, then the files with their declarations in the order of the source.
+    fn body(self) -> str {
+        let out: [str] = []
+        for i, it in enumerate(self.items) {
+            if it.near == 0 {
+                out.append(f"\n{it.name} is used by: {self.names_near(it.users)}\n{it.name} uses: {self.names_near(it.refs)}\n")
+                if len(self.files) > 1 { out.append(f"### {self.files[it.file].name}\n") }
+                out.append(if it.level == 2 { it.whole } else { it.head + note_text(it) } + "\n")
+            }
+        }
+        for f in range(len(self.files)) {
+            let its = sorted([x for x in self.items if x.level > 0 and x.near > 0 and x.file == f], key=x => x.line)
+            if len(its) == 0 { continue }
+            out.append(self.heads[f])
+            for k, it in enumerate(its) {
+                if k > 0 and (it.level == 2 or its[k - 1].level == 2) { out.append("\n") }
+                out.append(if it.level == 2 { it.whole } else { it.head + note_text(it) } + "\n")
+            }
+        }
+        return "".join(out)
+    }
+}
+
+fn note_text(it: CxItem) -> str {
+    return if it.note == "" { "" } else { "  # " + it.note }
+}
+
+# cut_text shortens a text to about n characters.
+fn cut_text(s: str, n: int) -> str {
+    if len(s) <= n { return s }
+    let cut = "".join(list(s)[:n])
+    let to = cut.rfind(" ")
+    return (if to > n // 2 { cut[:to] } else { cut }) + " ..."
+}
+
+# no_comment is a line of a signature without the comment at its end.
+fn no_comment(line: str) -> str {
+    let at = line.rfind("  # ")
+    return (if at >= 0 and "\"" not in line[at:] { line[:at] } else { line }).strip()
+}
+
+# tokens100 estimates the tokens of a text, in hundredths: 1 for a word (and for every ten letters more), 1 for
+# three digits, 1.25 for a punctuation mark, 3.3 for a line end with its indentation, 0.5 for a byte that is not
+# ASCII. The numbers come from prompts whose tokens a model of Claude 5.5 had counted (sheets, services in Zepto
+# and Python): half of the differences were within 2 to 4%, nine of ten within 8%. "Four bytes are a token" is
+# far off for Zepto: it is about 2.5.
+fn tokens100(s: str) -> int {
+    let n = 0
+    let word = 0
+    let digits = 0
+    let space = false  # after a line end
+    for b in s.bytes() {
+        let letter = 97 <= b <= 122 or 65 <= b <= 90
+        let digit = 48 <= b <= 57
+        if letter {
+            if word % 10 == 0 { n += 100 }
+            word += 1
+        } else {
+            word = 0
+        }
+        if digit {
+            if digits % 3 == 0 { n += 100 }
+            digits += 1
+        } else {
+            digits = 0
+        }
+        if b == 10 {
+            if not space { n += 330 }
+            space = true
+        } elif b != 32 and b != 9 and b != 13 {
+            space = false
+            if b >= 128 {
+                n += 50
+            } elif not letter and not digit and b > 32 {
+                n += 125
+            }
+        }
+    }
+    return n
+}
+
+fn tokens_of(s: str) -> int {
+    return (tokens100(s) + 50) // 100
+}
+
+# round_tokens writes an estimate with two digits that mean something: 12,300.
+fn round_tokens(n: int) -> str {
+    let step = 1
+    while n // step >= 1000 {
+        step *= 10
+    }
+    return f"{(n + step // 2) // step * step:,}"
+}
+
+# context_text describes a program in at most `budget` tokens.
+fn context_text(c: Checker, files: [Source], name: str, budget: int, focus: str) -> str {
+    let x = Context(c, files, [f.text.rstrip("\n").split("\n") for f in files], budget=budget)
+    for i in range(len(files)) {
+        x.collect(i)
+    }
+    x.fill()
+    let lines = sum([len(ls) for ls in x.lines])
+    let size = sum([tokens100(f.text) for f in files]) // 100
+    let title = f"# {name}: {if len(files) == 1 { "1 file" } else { f"{len(files)} files" }}, {lines:,} lines, about {round_tokens(size)} tokens"
+    if focus != "" { x.set_focus(focus) }
+    let whole = "".join([f"\n### {f.name}\n{f.text.rstrip()}\n" for f in files])
+    if focus == "" and tokens_of(whole) + 40 <= budget { return f"{title}. All of it:\n{whole}" }
+    x.used = 9000  # the first lines
+    x.headings()
+    x.choose()
+    let left: [str] = []
+    for q in [("table", "tables"), ("route", "routes"), ("type", "types"), ("fn", "functions"), ("let", "globals"), ("other", "other declarations"), ("test", "tests")] {
+        let n = len([it for it in x.items if it.kind == q.0 and it.level == 0])
+        if n > 0 { left.append(f"{n} {if n == 1 { q.1.removesuffix("s") } else { q.1 }}") }
+    }
+    let short = len([it for it in x.items if it.level == 1 and it.whole != "" and it.kind in ["fn", "route"]])
+    let what = if len(left) == 0 { "" } else { f"Left out: {", ".join(left)}. " }
+    let bodies = if short == 0 { "" } else { f"{short} functions and routes stand without their body. " }
+    return f"{title}. This is what fits into {budget:,}.\n{what}{bodies}`--focus NAME` puts a route (\"GET /path\"), function, type or table first.\n{x.not_shown()}{x.body()}"
+}
+
+fn context_command(a: [str]) -> int {
+    let path = ""
+    let focus = ""
+    let budget = 4000
+    let i = 1
+    while i < len(a) {
+        if a[i] in ["--budget", "--focus"] and i + 1 < len(a) {
+            if a[i] == "--focus" { focus = a[i + 1] } else { budget = parse_int(a[i + 1]) ?? 0 }
+            i += 2
+            continue
+        }
+        if a[i].startswith("-") or path != "" { budget = 0 }
+        path = a[i]
+        i += 1
+    }
+    if path == "" or budget < 300 {
+        eprint("usage: zepto context [--budget N] [--focus NAME] PATH   the program in at most N tokens (4000 if not given, at least 300)")
+        return 2
+    }
+    let files, dir = load_files(path)
+    let c, d = check_sources(files, dir, (name: str) => "")
+    if c == none {
+        eprint(d.render(files), end="")
+        return 1
+    }
+    let name = go_base(go_clean(path)).removesuffix(".zepto")
+    try {
+        let text = context_text(c, files, if name in [".", "src"] { "program" } else { name }, budget, focus)
+        if len(d.list) > 0 {
+            print(f"# The program has {if len(d.list) == 1 { "an error" } else { f"{len(d.list)} errors" }} (`zepto check`), so some of this may be missing.")
+        }
+        print(text, end="")
+    } catch e {
+        eprint("zepto context: " + e)
+        return 1
+    }
+    return 0
+}

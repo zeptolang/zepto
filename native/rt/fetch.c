@@ -341,6 +341,8 @@ static Address *address_parse(Str *s) {
 
 enum { R_EOF = -200010, R_TOO_LONG = -200011, R_TEXT = -200012 };
 
+#define WRITE_CHUNK (16 << 10) // send large bodies in 16 KB steps so read() runs between chunks
+
 typedef struct Http {
     Wire w;
     Str *local, *remote; // of the connection, for messages
@@ -348,13 +350,15 @@ typedef struct Http {
     const u8 *out[2];    // head and body of the request
     i64 outn[2], sent;   // sent: of out[seg]
     i64 seg;             // 0, 1, or 2 when all has been written
-    i64 hold;            // Expect: 100-continue: the body waits for an answer or for this time; 0: no
+    i64 hold;            // Expect: 100-continue: deadline while seg == 1 waits; 0: no
     i64 werr;            // writing failed with this; the answer may have come before that
     i64 rerr;            // reading ended with this (R_EOF or < 0); never read or wait again
     u8 *in;
     i64 a, b, cap;       // in[a..b) has not been used yet
     i64 limit;           // bytes that may still be read
     bool any;            // something has come
+    bool expects;        // Expect: 100-continue with a non-empty body
+    bool stop_write;     // a final answer arrived that wants no more request bytes
     bool reused;         // the connection has served a request before
     bool keep;           // and can serve another one
     Str *why;            // the message of R_TEXT
@@ -365,22 +369,46 @@ static i64 text_error(Http *h, Str *why) {
     return R_TEXT;
 }
 
-static void write_some(Http *h, i64 *want) {
-    while (h->seg < 2 && !h->werr && !(h->seg == 1 && h->hold)) {
+static void seg_advance(Http *h) {
+    h->seg++, h->sent = 0;
+    if (h->seg == 1) {
+        if (h->outn[1] == 0) h->seg = 2;
+        else if (h->expects) h->hold = rt_now() + SECOND;
+    }
+}
+
+// Writes at most one bounded step of the request. Returns true when it made progress (or hit werr)
+// so fill() immediately checks read() before writing any more.
+static bool write_step(Http *h, i64 *want) {
+    if (h->werr || h->stop_write) return false;
+    bool progress = false;
+    while (h->seg < 2 && !(h->seg == 1 && h->hold)) {
         if (h->sent == h->outn[h->seg]) {
-            h->seg++, h->sent = 0;
-            if (h->seg == 1 && h->hold) h->hold = rt_now() + SECOND;
+            seg_advance(h);
             continue;
         }
-        i64 r = h->w.write(&h->w, h->out[h->seg] + h->sent, h->outn[h->seg] - h->sent);
-        if (r > 0) h->sent += r;
-        else if (r == WIRE_WANT_WRITE || r == WIRE_WANT_READ) {
+        i64 left = h->outn[h->seg] - h->sent;
+        if (left > WRITE_CHUNK) left = WRITE_CHUNK;
+        i64 r = h->w.write(&h->w, h->out[h->seg] + h->sent, left);
+        if (r > 0) {
+            h->sent += r;
+            progress = true;
+            if (h->sent == h->outn[h->seg]) {
+                seg_advance(h);
+                if (h->seg == 1 && !h->hold && h->outn[1] <= WRITE_CHUNK) continue; // small body: send right after head
+            }
+            return true;
+        }
+        if (r == WIRE_WANT_WRITE || r == WIRE_WANT_READ) {
             *want |= r == WIRE_WANT_WRITE ? WAIT_WRITE : WAIT_READ;
-            return;
-        } else if (r != -4) {
+            return progress;
+        }
+        if (r != -4) {
             h->werr = r ? r : -32; // EPIPE
+            return true;           // check read() once more in case an early answer arrived first
         }
     }
+    return progress;
 }
 
 // What an error of the connection says. Reading: the one of net.OpError.
@@ -410,7 +438,7 @@ static i64 fill(Http *h) {
     if (room > h->limit) room = h->limit;
     for (;;) {
         i64 want = 0, r;
-        write_some(h, &want);
+        if (h->seg == 0 && h->sent == 0 && !h->werr && !h->reused && write_step(h, &want)) continue;
         do r = h->w.read(&h->w, h->in + h->b, room);
         while (r == -4);
         if (r > 0) {
@@ -419,7 +447,8 @@ static i64 fill(Http *h) {
         }
         if (r != WIRE_WANT_READ && r != WIRE_WANT_WRITE) return h->rerr = r ? r : R_EOF, r;
         want |= r == WIRE_WANT_READ ? WAIT_READ : WAIT_WRITE;
-        bool held = h->seg == 1 && h->hold;
+        if ((h->seg > 0 || h->sent > 0 || h->reused) && write_step(h, &want)) continue;
+        bool held = !h->werr && !h->stop_write && h->seg == 1 && h->hold;
         FdWait w = {h->w.fd, want, 0};
         r = net_wait(&w, 1, held && h->hold < h->until ? h->hold : h->until);
         if (r == NET_STOP) return h->rerr = r;
@@ -731,7 +760,8 @@ static i64 read_answer(Http *h, Head *d, bool head_method) {
         if (d->status == 100 && h->hold) h->hold = 0; // go on with the body
     } while (d->status / 100 == 1 && d->status != 101);
     h->limit = (i64)1 << 62;
-    if (h->hold) h->hold = (i64)1 << 62; // a final answer instead of 100 Continue: the body is not wanted
+    if ((h->expects && (h->seg == 0 || h->hold)) || d->close || d->status >= 300) h->stop_write = true;
+    else h->hold = 0;
     Field *f = field(d, "Upgrade"), *c = field(d, "Connection");
     if (d->status == 101 && f && f->first->len && c && has_token(field_all(c), "Upgrade")) d->raw = true;
     return 1;
@@ -1416,7 +1446,7 @@ static Response *answer_of(Head *d, Str *body) {
 static i64 converse(Http *h, Str *head, Str *body, bool head_method, bool expects, bool gzip, Response **a, Str **why) {
     Head *d = rt_alloc(sizeof(Head), SCAN);
     h->out[0] = head->p, h->outn[0] = head->len, h->out[1] = body->p, h->outn[1] = body->len;
-    if (expects && body->len) h->hold = (i64)1 << 62;
+    h->expects = expects && body->len;
     h->cap = 4096, h->in = rt_alloc(h->cap, ATOMIC);
     i64 r;
     while (!h->reused && (r = h->w.start(&h->w)) < 0) {
@@ -1431,7 +1461,7 @@ static i64 converse(Http *h, Str *head, Str *body, bool head_method, bool expect
         }
     }
     r = read_answer(h, d, head_method);
-    if (r == R_EOF && !h->any && h->werr) {
+    if ((r == R_EOF || r == WIRE_CUT) && !h->any && h->werr) {
         *why = wire_error(h, h->werr, "write"); // nothing has come: the first error is the one of writing
         return r;
     }

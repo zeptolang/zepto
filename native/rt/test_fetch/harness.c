@@ -591,7 +591,7 @@ static i64 stop_wait(FdWait *w, i64 n, i64 ms) {
     return r;
 }
 
-static void test_netstop(i64 delay_ms, const char *url, f64 timeout) {
+static void test_netstop(i64 delay_ms, const char *url, f64 timeout, i64 body_len) {
     int base = open_fds();
     cur = arena_take(), rt_arena_on = true;
     stop_delay_ms = delay_ms, stop_t0 = rt_now(), stop_fired = false, stop_after_calls = 0;
@@ -602,7 +602,13 @@ static void test_netstop(i64 delay_ms, const char *url, f64 timeout) {
         drain_pool();
         printf("ERR fd_delta=%d calls_after_stop=%d msg=%.*s\n", open_fds() - base, stop_after_calls, (int)caught->len, caught->p);
     } else {
-        Response *r = fetch_(str_c(url), S("GET"), S(""), new_headers(), timeout);
+        Str *body = S("");
+        if (body_len > 0) {
+            u8 *p;
+            body = str_buf(body_len, &p);
+            memset(p, 'A', (size_t)body_len);
+        }
+        Response *r = fetch_(str_c(url), body_len > 0 ? S("POST") : S("GET"), body, new_headers(), timeout);
         drain_pool();
         printf("OK %lld fd_delta=%d calls_after_stop=%d\n", (long long)r->status, open_fds() - base, stop_after_calls);
     }
@@ -683,7 +689,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(what, "answers")) answers();
     else if (!strcmp(what, "urls")) urls();
     else if (!strcmp(what, "fakes")) test_fakes();
-    else if (!strcmp(what, "netstop") && argc == 5) test_netstop(atoll(argv[2]), argv[3], strtod(argv[4], 0));
+    else if (!strcmp(what, "netstop") && (argc == 5 || argc == 6)) test_netstop(atoll(argv[2]), argv[3], strtod(argv[4], 0), argc == 6 ? atoll(argv[5]) : 0);
     else if (!strcmp(what, "fakeerr") && argc == 3) test_fakeerr(argv[2]);
     else if (!strcmp(what, "wire")) test_wire();
     else if (!strcmp(what, "safeurl")) test_safeurl();

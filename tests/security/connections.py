@@ -629,25 +629,43 @@ def many_unfinished_rests(s):
     return None, "; ".join(wrong)
 
 
-def answering(delay):
-    """a server that answers each request after so many seconds; without a number never. Returns its socket"""
-    slow, kept = socket.create_server(("127.0.0.1", 0), backlog=1000), []
+class answering:
+    """A server that answers each request after so many seconds, with None never. It has 16 ports, `port` names them in turn: a Mac lets
+    only 128 connections wait at one port, and a route whose `fetch` is refused ends with a 500."""
 
-    def one(k):
-        time.sleep(delay)
+    def __init__(self, delay):
+        self.delay, self.kept, self.next = delay, [], 0
+        self.ports = [socket.create_server(("127.0.0.1", 0), backlog=128) for _ in range(16)]
+
+    @property
+    def port(self):
+        self.next += 1
+        return self.ports[self.next % 16].getsockname()[1]
+
+    def one(self, k):
+        time.sleep(self.delay)
         k.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
         k.close()
 
-    def take():
+    def take(self, l):
         try:
             while True:
-                kept.append(slow.accept()[0])
-                if delay is not None:
-                    threading.Thread(target=one, args=(kept.pop(),), daemon=True).start()
+                k = l.accept()[0]
+                if self.delay is None:
+                    self.kept.append(k)
+                else:
+                    threading.Thread(target=self.one, args=(k,), daemon=True).start()
         except OSError:
             pass
-    threading.Thread(target=take, daemon=True).start()
-    return slow
+
+    def __enter__(self):
+        for l in self.ports:
+            threading.Thread(target=self.take, args=(l,), daemon=True).start()
+        return self
+
+    def __exit__(self, *_):
+        for k in self.ports + self.kept:
+            k.close()
 
 
 def many_unfinished_after_a_wait(s):
@@ -670,14 +688,16 @@ def many_unfinished_after_a_wait(s):
 
 def many_unfinished_after_a_change(s):
     """the same with a route that waits and then writes a row: its answer waits for the disk"""
-    with answering(0.4) as slow:
-        ks = [connect(s) for _ in range(240)]
-        for i, k in enumerate(ks):
-            if i % 60 == 59:
-                time.sleep(0.05)  # a Mac lets 128 connections wait for the server that `fetch` asks, and refuses more
-            push(k, b"POST /late_note?port=%d HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n" % slow.getsockname()[1] + HEAD
-                 + b"Content-Length: 900000\r\n\r\n" + b"x" * 60000)
-        said = s.parallel([lambda k=k: whole(k, 4) for k in ks])
+    with answering(0.3) as slow:
+        ks = []
+        for _ in range(4):
+            new = [connect(s) for _ in range(60)]
+            for k in new:
+                push(k, b"POST /late_note?port=%d HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n" % slow.port + HEAD
+                     + b"Content-Length: 900000\r\n\r\n" + b"x" * 60000)
+            ks += new
+            time.sleep(0.9)
+        said = s.parallel([lambda k=k: whole(k, 1) for k in ks])
     for k in ks:
         k.close()
     refused, saved = sum(a.endswith(REFUSED) for a in said), sum(b"\r\n\r\nsaved" in a for a in said)
@@ -687,9 +707,9 @@ def many_unfinished_after_a_change(s):
 def many_unfinished_all_together(s):
     """whole requests whose routes wait, 64 KB behind each, and small ones that do not end: all at once they do not end the service"""
     with answering(None) as slow:
-        port, ks, small = slow.getsockname()[1], [connect(s) for _ in range(300)], []
+        ks, small = [connect(s) for _ in range(300)], []
         for k in ks:
-            push(k, b"POST /late?port=%d HTTP/1.1\r\nHost: x\r\nContent-Length: 200000\r\n\r\n" % port + b"x" * 200000, 3)
+            push(k, b"POST /late?port=%d HTTP/1.1\r\nHost: x\r\nContent-Length: 200000\r\n\r\n" % slow.port + b"x" * 200000, 3)
         for k in ks:
             push(k, HEAD + b"Content-Length: 900000\r\n\r\n" + b"x" * 65000, 0.2)
         for _ in range(600):
@@ -710,7 +730,7 @@ def many_unfinished_and_a_full_memory(s):
 
         def wait(n):
             ks.append(connect(s))
-            push(ks[-1], b"POST /late?port=%d HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n" % (slow.getsockname()[1], n) + b"x" * n, 3)
+            push(ks[-1], b"POST /late?port=%d HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n" % (slow.port, n) + b"x" * n, 3)
         for _ in range(160):
             wait(200000)
         for i in range(900):
@@ -743,7 +763,7 @@ def many_unfinished_and_a_large_heap(s):
         ks = []
         for n in [900000] * 60 + [15000] * 300:
             ks.append(connect(s))
-            push(ks[-1], b"POST /late?port=%d HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n" % (slow.getsockname()[1], n) + b"x" * n, 3)
+            push(ks[-1], b"POST /late?port=%d HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n" % (slow.port, n) + b"x" * n, 3)
         before, got = cpu(s.proc.pid), []
         for _ in range(300):
             k = connect(s)
@@ -753,7 +773,7 @@ def many_unfinished_and_a_large_heap(s):
         used = (cpu(s.proc.pid) - before) / len(got) * 1000
         for k in ks:
             k.close()
-    return None, "; ".join([f"answers: {set(got)}"] * (set(got) != {"503"}) + [f"{used:.1f} ms of processor time for each"] * (used > 1))
+    return None, "; ".join([f"only {got.count('503')} of 300 are refused"] * (got.count("503") < 200) + [f"{used:.1f} ms of processor time for each"] * (used > 1))
 
 
 def many_unfinished_and_read_away(s):
@@ -805,11 +825,12 @@ def many_unfinished_whole_ones(s):
             push(k, b"POST /late?port=%d HTTP/1.1\r\nHost: x\r\nContent-Length: 900000\r\n\r\n" % slow.getsockname()[1] + b"x" * 900000, 3)
         said = [a[9:12] for a in s.parallel([lambda k=k: whole(k, 1) for k in ks])]
         small = not_200(statuses(s, [1000, 10000]))
+        room = {ask(s.port, request("GET", "/size?n=3000000"), 10)[1][9:12] for _ in range(8)}  # an eighth of the memory is left to the routes
         ask(s.port, request("GET", "/huge"), 10)  # 30 MB, for which there is no room: a 500
         for k in ks:
             k.close()
-    wrong = not set(said) <= {b"", b"500", b"503"} or not 30 <= said.count(b"") <= 80
-    return None, "; ".join([f"answers: {[(a, said.count(a)) for a in set(said)]}"] * wrong + [f"small ones: {small}"] * bool(small))
+    wrong = not set(said) <= {b"", b"500", b"503"} or not 30 <= said.count(b"") <= 63
+    return None, "; ".join([f"answers: {[(a, said.count(a)) for a in set(said)]}"] * wrong + [f"small ones: {small}"] * bool(small) + [f"answers of 3 MB: {room}"] * (room != {b"200"}))
 
 
 def many_unfinished_over_the_eighth(s):

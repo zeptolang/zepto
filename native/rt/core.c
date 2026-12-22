@@ -249,20 +249,29 @@ void (*rt_out_hook)(const u8 *p, i64 n);
 bool rt_seen;
 void rt_mark(void) { rt_seen = true; } // the program calls it where it may change a global variable (selfgen/web.zepto)
 
+static __attribute__((noinline)) void out_full(const u8 *p, i64 n) { // rt_out when the buffer has no room for p
+    flushOut();
+    if (n >= (i64)sizeof out_buf) {
+        write_all(1, p, n);
+        return;
+    }
+    memcpy(out_buf, p, n);
+    out_n = n;
+}
+
 void rt_out(const u8 *p, i64 n) {
     rt_seen = true;
     if (rt_out_hook) {
         rt_out_hook(p, n);
         return;
     }
-    if (n >= (i64)sizeof out_buf) {
-        flushOut();
-        write_all(1, p, n);
+    i64 at = out_n;
+    if (n >= (i64)sizeof out_buf || at + n > (i64)sizeof out_buf) {
+        out_full(p, n);
         return;
     }
-    if (out_n + n > (i64)sizeof out_buf) flushOut();
-    memcpy(out_buf + out_n, p, n);
-    out_n += n;
+    out_n = at + n;
+    memcpy(out_buf + at, p, n); // the last thing it does: so no compiler has to save a register for it
 }
 
 void rt_out_str(Str *s) { rt_out(s->p, s->len); }

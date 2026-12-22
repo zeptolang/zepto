@@ -339,7 +339,8 @@ static __attribute__((noinline)) void *large(u64 size, int kind) {
     return a->base + HEAD_PAGES * PAGE;
 }
 
-static __attribute__((noinline)) void *refill(int c, int kind) {
+// refill and alloc_slow are not static: rt_alloc is inlined into programs too (release/rt_inline.sh)
+__attribute__((noinline)) void *refill(int c, int kind) {
     if (since_gc >= threshold) {
         collect(0);
         u64 *f = freelist[c][kind];
@@ -451,7 +452,7 @@ static __attribute__((noinline)) void *arena_more(u64 size, int kind) {
 }
 
 // Nothing here may be more than a last call: a route that reads comes through here for every block.
-static __attribute__((noinline)) void *alloc_slow(u64 size, int kind) {
+__attribute__((noinline)) void *alloc_slow(u64 size, int kind) {
     i64 h = rt_arena_cur;
     if (rt_arena_on && size <= AR_MAX_BLOCK && h >= 0) {
         u64 u = ar_used[h], used = u + ((size + 15) & ~(u64)15);

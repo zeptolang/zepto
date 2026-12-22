@@ -36,15 +36,19 @@ last, and no line is written before that has worked), `dirSyncs` (a failed fsync
 
 ## What is assumed
 
-| assumption | why it holds, or what happens if not |
-|---|---|
-| An fsync that says "ok" has stored everything written before it, except lines whose fsync has failed earlier | `F_FULLFSYNC` on macOS, `fsync` on Linux; a disk that lies breaks every database |
-| `Fair` (1): the program is not killed between a failed fsync and the cut behind it (a few microseconds) | needed: `without_fair`. Linux forgets which lines it did not store, so the next start cannot know it either |
-| `Fair` (2), only for `starts_again`: after a power loss no later write of a file is there without the ones before it | needed: `out_of_order`. Then the program refuses to start, and nothing is lost |
-| `rename` is all or nothing; a cut is not overtaken by later writes at the same place | what journaling file systems do |
-| One program at a time works on a folder | `lock_folder` (flock) |
-| A file that was written anew gives the same tables as the lines before | not proven: `tie/` compares the tables, last ids included, after every rewriting |
-| The text of a line is read as it was written | not proven: json.c has its own tests |
+`check.sh` looks up the places that are named here (`file:name`) and fails when one is gone.
+
+| assumption | why it holds, and what happens if not | what fails when it no longer does |
+|---|---|---|
+| An fsync that says "ok" has stored everything written before it, except lines whose fsync has failed earlier | `journal.c:sys_fsync`: on macOS `F_FULLFSYNC` (`journal.c:fd, 51`), on Linux `fsync`; a disk that lies breaks every database | only the place: no test can pull the plug |
+| `Fair` (1): the program is not killed between a failed fsync and the cut behind it (`journal.c:data_sync`, a few microseconds) | needed: `without_fair`. Linux forgets which lines it did not store, so the next start cannot know it either, unless the file says up to where it is safe | - |
+| `Fair` (2), only for `starts_again`: after a power loss no later write of a file is there without the ones before it | needed: `out_of_order`. Then the program refuses to start, and nothing is lost | - |
+| `rename` is all or nothing; a cut is not overtaken by later writes at the same place | what journaling file systems do | - |
+| The folder can be synced | most file systems can. Where the system says that it cannot, the service goes on; then a power loss may bring back the file from before it was written anew | - |
+| One program at a time works on a folder | `journal.c:lock_folder` (flock; it ends with the program) | `tests/web/test_crash.py`, `native/rt/test_accept/folder.py` |
+| No answer leaves before the fsync that covers what it has seen | `web.c:queue_answer`, `web.c:flush_queued`; in the model it is the step `leave` | `tests/web/test_crash.py`: while an fsync fails, nobody gets 201 |
+| A file that was written anew gives the same tables as the lines before | not proven: `journal.c:journal_rewrite` | `tie/`: the tables, last ids included, after every rewriting; `native/rt/test_table/test_journal.py` |
+| The text of a line is read as it was written | not proven: json.c | `native/rt/test_table/test_journal.py`, `native/rt/test_accept/exchange.py` |
 
 ## What the model leaves out
 

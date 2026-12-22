@@ -262,6 +262,10 @@ fn use_of(c: Checker, fns: [FnDecl]) -> SvcUse {
             _ => {}
         }
     }
+    let changed = (t: Expr) => {
+        let n = root_table(c, t)
+        if n != "" { u.changes.add(n) }
+    }
     let on_stmt = (s: Stmt) => {
         match s {
             AssignS(_, targets, _, value) => {
@@ -271,11 +275,9 @@ fn use_of(c: Checker, fns: [FnDecl]) -> SvcUse {
                             if is_builtin_struct(c, x, "Response") {
                                 note_answers(u, statuses_of(value))
                             }
+                            changed(t)  # a column with this name
                         }
-                        Field(_, _, _, _) | Index(_, _, _) => {
-                            let n = root_table(c, t)
-                            if n != "" { u.changes.add(n) }
-                        }
+                        Field(_, _, _, _) | Index(_, _, _) => changed(t)
                         _ => {}
                     }
                 }

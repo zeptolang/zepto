@@ -34,6 +34,8 @@ struct NG {
     vars: {str: int} = {}
     is_var: {int} = set()
     raw: {str: NVal} = {}  # the left side of x op= y, by the expr_key of its node
+    move_cols: {str: [int]} = {}  # see move_columns, by the name of the table
+    once: {str: NVal} = {}  # the row that is being changed and indexes in it, by the expr_key of what gives them (row_of)
     loops: [NLoop] = []
     tries: [int] = []
     ret: Type = ty_void
@@ -676,6 +678,7 @@ struct NG {
     }
 
     fn expr(self, e: Expr) -> NVal {
+        if len(self.once) > 0 and expr_key(e) in self.once { return self.once[expr_key(e)] }
         let cs = self.convs_of(e)
         if cs == none or len(cs) == 0 { return self.expr0(e) }
         return self.conv_at(e, cs, len(cs))
@@ -1242,7 +1245,7 @@ struct NG {
         let n = self.list_len(l)
         let i = idx.r
         let lit = self.int_lit(ie)
-        if lit != none and lit! < 0 { i = self.op("add", 0, n, i) }
+        if lit != none and lit! < 0 and expr_key(ie) not in self.once { i = self.op("add", 0, n, i) }  # row_of holds one from the front
         self.bound(i, n)
         return i
     }

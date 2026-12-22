@@ -265,6 +265,75 @@ def request_behind_long_body(s):
     return None, "; ".join(bad) or None
 
 
+def together(f, items):
+    """f of all items at the same time; what they return, without the empty ones"""
+    out = []
+    ts = [threading.Thread(target=lambda x=x: out.append(f(x))) for x in items]
+    [t.start() for t in ts], [t.join() for t in ts]
+    return "; ".join(x for x in out if x) or None
+
+
+def long_body_ends_early(s):
+    """a body over the limit ends early while the route waits in fetch: its answer comes whole, and the connection is closed"""
+    port = peer(0.5)
+
+    def one(x):
+        chunked, n, more = x
+        head = b"GET /late?port=%d&n=%d HTTP/1.1\r\nHost: x\r\n" % (port, n)
+        head += b"Transfer-Encoding: chunked\r\n\r\n400000\r\n" if chunked else b"Content-Length: 4000000\r\n\r\n"
+        with connect(s, True) as k:
+            k.sendall(head + b"b" * 1_000_001)
+            time.sleep(0.2)  # the route has begun
+            k.sendall(b"b" * more)
+            k.shutdown(socket.SHUT_WR)
+            time.sleep(1.2)
+            k.settimeout(4)
+            r = http.client.HTTPResponse(k)
+            try:
+                r.begin()
+                body = r.read()
+                end = r.getheader("Connection"), k.recv(9)
+            except (OSError, http.client.HTTPException) as e:
+                return f"{n} bytes, chunked {chunked}, {more} more: {e!r:.60}"
+            return None if body == b"x" * n and end == ("close", b"") else f"{n} bytes, chunked {chunked}, {more} more: {len(body)} came, {end}"
+
+    return None, together(one, [(c, n, more) for c in (False, True) for n in (10, 1000, 3_500_000) for more in (1, 0, 100_000)])
+
+
+def next_body_behind_held_answer(s):
+    """behind a body over the limit and its big answer comes a body with a pause of 12 s, for which there are 60: it is answered"""
+    def one(n):
+        with connect(s, True) as k:
+            push(k, post(f"/size?n={n}", b"b" * 1_500_000, False) + HEAD + b"Transfer-Encoding: chunked\r\n\r\n", 5)
+            time.sleep(1)
+            k.sendall(b"1\r\na\r\n")
+            time.sleep(0.4)
+            got = answers(k, 1, 5)
+            time.sleep(12)
+            try:
+                k.sendall(b"1\r\nb\r\n0\r\n\r\n")
+            except OSError:
+                pass
+            got += answers(k, 1, 4)
+        return None if got == 2 else f"{got} of 2 answers, the first with {n} bytes"
+
+    return None, together(one, range(1_200_000, 4_200_000, 250_000))
+
+
+def body_behind_events(s):
+    """a big body that comes while an event stream runs is not cut: it and the next request are answered"""
+    def one(x):
+        size, chunked = x
+        with connect(s) as k:
+            push(k, get("/events"), 5)
+            time.sleep(0.2)
+            push(k, post("/raw", b"b" * size, chunked) + get("/health"), 5)
+            got = answers(k, 3, 4)
+        return None if got == 3 else f"{got} of 3 answers, {size} bytes, chunked {chunked}"
+
+    return None, together(one, [(n, c) for n in (1000, 60_000, 100_000, 900_000) for c in (False, True)])
+
+
 def gone_before_accept(s):
     """clients that send a request and reset the connection before the server takes it: nothing happens (macOS: SIGPIPE)"""
     for _ in range(5):
@@ -381,7 +450,8 @@ def slow_download(s):
 CASES = [tiny_after_long_line, tiny_chunked_after_long_head, one_byte_chunks, chunk_extensions, trailers, bare_lf_in_chunks, many_header_lines,
          pipelined_without_reading, unread_after_write, unread_after_fetch, request_behind_big_answer, half_closed_unread,
          bytes_after_the_last_request, body_behind_unread_answer, request_behind_long_body, half_closed_pipeline,
-         long_body_while_fetch_waits, gone_before_accept,
+         long_body_while_fetch_waits, gone_before_accept, long_body_ends_early,
+         next_body_behind_held_answer, body_behind_events,
          more_than_files, soft_limit_of_files]
 
 

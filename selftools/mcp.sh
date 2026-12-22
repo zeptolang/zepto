@@ -1,6 +1,7 @@
 #!/bin/sh
-# zepto mcp [FOLDER]: a server for agents (Model Context Protocol) on stdin and stdout. Its tools see only FOLDER,
-# the current one if none is given. Everything is decided in selftools/mcp.zepto; here is only what a program in
+# zepto mcp [FOLDER]: a server for agents (Model Context Protocol) on stdin and stdout. Its tools take only
+# paths in FOLDER, the current one if none is given; a program that they run may do all that its user may.
+# Everything is decided in selftools/mcp.zepto; here is only what a program in
 # Zepto cannot do: wait for the next piece of input, start programs, and stop them. Nothing that a client sends is
 # ever read by this shell as a command: it gets numbers of calls, and paths and arguments as lines of files.
 #   ZEPTO_ZC is the compiler (default build/zc), ZEPTO_RT and ZEPTO_TLS its runtime.
@@ -207,7 +208,8 @@ give_up() {
 
 unset CDPATH real
 case $1 in -*) echo 'usage: zepto mcp [FOLDER]' >&2; exit 2 ;; esac
-for x in cat date dd dirname env mktemp readlink rm sleep wc xargs; do
+[ -e /proc/self/status ] && ps= || ps=ps # it tells how much memory a program has
+for x in cat date dd dirname env mkdir mktemp readlink rm sleep wc xargs $ps; do
     command -v $x > /dev/null || { echo "zepto mcp: it needs the program $x, which is not on the PATH" >&2; exit 2; }
 done
 [ -d "${1:-.}" ] || { echo "zepto mcp: there is no folder $1" >&2; exit 2; }
@@ -217,19 +219,28 @@ root=$real
 [ "$root" != / ] || { echo 'zepto mcp: name the folder of the project: zepto mcp FOLDER' >&2; exit 2; }
 here=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 zc=${ZEPTO_ZC:-$here/build/zc}
-: "${ZEPTO_RT:=$here/native/rt/rt_arm64.elf}"
+case $(uname -m) in x86_64 | amd64) cpu=amd64 ;; *) cpu=arm64 ;; esac
+: "${ZEPTO_RT:=$here/native/rt/rt_$cpu.elf}"
 exec 3<&0 # fails if there is no input at all, and nothing is left behind
 umask 077
+early=
+trap 'early=yes' HUP INT TERM # nothing may stay behind
 d=$(mktemp -d "${TMPDIR:-/tmp}/zepto-mcp-XXXXXX") && d=$(cd "$d" && pwd -P) || exit 2
 export root zc d ZEPTO_RT
 [ -z "$ZEPTO_TLS" ] || export ZEPTO_TLS
 
 quit() { # the client wants the server to end now
     : > "$d/stop"
-    read -r r < "$d/reader" && kill "$r" 2> /dev/null
-    give_up 1 > /dev/null 2>&1 3<&- &
+    (
+        for i in 1 2 3 4 5 6 7 8 9 10; do # `dd` may have started without its id being there yet
+            read -r r < "$d/reader" && kill "$r" && break
+            sleep 0.1
+        done
+        give_up 1
+    ) > /dev/null 2>&1 3<&- &
 }
 trap quit HUP INT TERM
+[ -z "$early" ] || { rm -rf -- "${d:?}"; exit 0; }
 { { read_input | xargs -n 1 -P $at_once sh "$0" --work >&4; } 4>&1; } | while read -r n; do
     [ ! -e "$d/over" ] || break
     cat "$d/$n.out" 2> /dev/null &
@@ -240,4 +251,8 @@ trap quit HUP INT TERM
 done &
 end=$!
 while kill -0 $end 2> /dev/null; do wait $end; done # a signal ends the wait, not the server
-rm -rf -- "${d:?}"
+for i in 1 2 3; do # a helper that is about to end may write a last file while rm is at work
+    rm -rf -- "${d:?}" 2> /dev/null
+    [ -e "$d" ] || break
+    sleep 0.3
+done

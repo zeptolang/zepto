@@ -57,6 +57,7 @@ typedef struct TableDecl {
     ColumnDecl *cols;
     i64 nsets;  // unique(a, b): numbers of columns, each set as its length and then the numbers
     i64 *sets;
+    i64 nmoves; // so many words follow the columns of a row; only the code of the program uses them (note_move in selfgen/tables.zepto)
 } TableDecl;
 
 typedef struct MigrateDecl {

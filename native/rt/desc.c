@@ -1206,6 +1206,7 @@ static void msort_gen(KV64 *dst, KV64 *src, i64 n, Desc *kd, i64 rev) {
 
 void sortByKeys(List *l, List *keys, Desc *kd, i64 rev) {
     i64 n = l->len;
+    if (n != keys->len) failc("the list was changed while the keys to sort it were calculated");
     if (n < 2) return;
     if (kd->kind == K_INT) {
         sort_by_int(l, keys, rev);

@@ -35,10 +35,11 @@ done
 [ -n "$path" ] || usage
 [ "$cmd" = test ] && [ $hostile = 0 ] && usage
 
-tmp=$(mktemp -d) || exit 1
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/zepto-XXXXXX") || exit 2
 trap 'rm -rf "$tmp"' EXIT
 child=
 guard=
+trap 'stop; exit 129' HUP
 trap 'stop; exit 130' INT TERM
 stop() {
     [ -z "$child" ] || kill -9 "$child" 2>/dev/null
@@ -50,7 +51,7 @@ limited() {
     most=$1; shift
     "$@" </dev/null &
     child=$!
-    ( sleep "$most" & nap=$!; trap 'kill $nap 2>/dev/null; exit' TERM; wait $nap; echo "zt: no end after $most seconds, stopped" >&2; kill -9 $child 2>/dev/null ) &
+    ( sleep "$most" & nap=$!; trap 'kill $nap 2>/dev/null; exit' TERM; wait $nap; echo "zepto: no end after $most seconds, stopped" >&2; kill -9 $child 2>/dev/null ) &
     guard=$!
     wait "$child" 2>/dev/null
     code=$?

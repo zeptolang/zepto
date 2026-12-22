@@ -189,7 +189,7 @@ def main():
         c(got == "1 3 1 true", "the service starts again on what it stored", got)
         s.stop()
 
-        hooked = hooks("ZEPTO_TEST_CUT")
+        hooked = hooks()
         if hooked:
             os.environ["ZEPTO_TEST_CUT"] = "1"
             s = Server([build("lost", LOST, hooked)]).start()

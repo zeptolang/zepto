@@ -30,14 +30,21 @@ route GET "/fetch" (port: int) -> str {
     return f"{r.status} {len(r.body)}"
 }
 
-route GET "/late" (port: int) -> str {
+route GET "/late" (port: int, n: int = 1000000) -> str {
     let r = fetch(f"http://127.0.0.1:{port}/", timeout=20.0)
-    return "x" * 1000000
+    return "x" * n
 }
 
 route POST "/late" (port: int) -> str {
     let r = fetch(f"http://127.0.0.1:{port}/", timeout=20.0)
     return "late"
+}
+
+route GET "/events" -> Events {
+    for i in range(3) {
+        send("e")
+        sleep(0.2)
+    }
 }
 
 route POST "/note" (req: Request) -> str {

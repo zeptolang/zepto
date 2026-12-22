@@ -4,7 +4,8 @@
   python3 selftools/tests/changes/test_changes.py [-v] [NAME ...]     (needs build/zc; ZEPTO_ZC for another one)
 
 A case is a name, replacements in the program, and what must be said: lines that must stand in the output (the whole
-line, without what is in the last brackets, the places), or SAME: nothing but the line of counts.
+line, without what is in the last brackets, the places), or SAME: nothing but the line of counts. If there is a fourth
+part, it holds replacements for both programs, before the others.
 """
 import concurrent.futures as cf
 import json, os, re, subprocess, sys, tempfile
@@ -52,6 +53,7 @@ cases = [
     ("two lists put together", [("    return [n.title for n in Note.all(owner_id=me.id) if least <= n.id < most]", "    let first: [Note] = []\n    let low = [n for n in Note.all(owner_id=me.id) if least <= n.id < most and n.stars == 0]\n    let rest = [n for n in Note.all(owner_id=me.id) if least <= n.id < most and n.stars != 0]\n    return [n.title for n in first + low + rest]")], SAME),
     ("a filter in two returns", [("    found.sort(key=n => -n.id)\n    return [show(n, me) for n in found[:limit]]", "    found.sort(key=n => -n.id)\n    if limit == 1 { return [show(n, me) for n in found[:1]] }\n    return [show(n, me) for n in found[:limit]]")], SAME),
     ("a check that has the row by another way", [("    if s.until < now() { fail(401, \"log in again\") }\n    return User.get(s.user_id)!", "    if s.until < now() { fail(401, \"log in again\") }\n    let u = User.get(s.user_id)!\n    if u.id == s.user_id { return u }\n    return User.get(s.user_id)!")], SAME),
+    ("a check that the rule of the table makes too", [("    if Share.find(note_id=id, user_id=u.id) != none { fail(409, \"shared already\") }\n", "")], SAME, [("fn main() {", "route POST \"/shares/{id}\" (me: User = auth, id: int, name: str = body) {\n    let u = User.find(name=name) ?? fail(404, \"nobody has this name\")\n    if Share.find(note_id=id, user_id=u.id) != none { fail(409, \"shared already\") }\n    Share.add(note_id=id, user_id=u.id)\n}\n\nfn main() {")]),
     ("any for a search", [("Share.find(note_id=n.id, user_id=me.id) != none", "len(Share.all(note_id=n.id, user_id=me.id)) > 0")], SAME),
     ("both conditions in the search", [("let s = Share.find(note_id=n.id, user_id=u.id) ?? fail(404, \"not shared with this user\")", "let of_note = Share.all(note_id=n.id)\n    let s: Share? = none\n    for x in of_note {\n        if x.user_id == u.id { s = x }\n    }\n    if s == none { fail(404, \"not shared with this user\") }")], SAME),
     ("a header with a default", [("(req.header(\"X-Staff-Key\") ?? \"\") == key", "req.header(\"X-Staff-Key\") == key")], SAME),
@@ -111,6 +113,8 @@ cases = [
     # --- interface ---
     ("one row more in a list", [("least <= n.id < most", "least <= n.id <= most")], ["INTERFACE: 1 of 1 can break a client"]),
     ("a key of a map is gone", [("return {\"token\": token}", "return {\"key\": token}")], ["  BREAKS POST /login: answer.token: is gone", "  POST /login: answer.key: is new"]),
+    ("a partial body with one field more", [("struct Name { title: str(1..200) }", "struct Name { title: str(1..200), text: str }")], ["  PATCH /titles/{id}: body.text: is new and may be left out", "  PATCH /titles/{id}: a request can set Note.text now, which it could not"], [("fn main() {", "struct Name { title: str(1..200) }\n\nroute PATCH \"/titles/{id}\" (me: User = auth, id: int, body: partial Name) {\n    let n = find_note(id)\n    if n.owner_id != me.id { fail(403, \"this is not your note\") }\n    body.apply(n)\n}\n\nfn main() {")]),
+    ("neither a rule of the table nor a check", [(", unique(note_id, user_id) }", " }")], ["  POST /shares/{id}: no longer refuses with 409 \"unique(note_id, user_id)\" if Share is there"], [("fn main() {", "route POST \"/shares/{id}\" (me: User = auth, id: int, name: str = body) {\n    let u = User.find(name=name) ?? fail(404, \"nobody has this name\")\n    if Share.find(note_id=id, user_id=u.id) != none { fail(409, \"shared already\") }\n    Share.add(note_id=id, user_id=u.id)\n}\n\nfn main() {"), ("    if Share.find(note_id=id, user_id=u.id) != none { fail(409, \"shared already\") }\n", "")]),
     ("a route is gone", [("route GET \"/weather\"", "route GET \"/forecast\"")], ["  BREAKS GET /weather: is gone", "  GET /forecast: is new, and open to everybody"]),
     ("a field renamed", [("mine: bool }", "own: bool }")], ["  BREAKS GET /notes: answer[].mine: is gone", "  GET /notes: answer[].own: is new"]),
     ("a new field that must be sent", [("tags: [str(1..20)](..10) = [] }", "tags: [str(1..20)](..10) = [], color: str }"), ("    body.apply(n)\n", "    if body.has(\"title\") { n.title = body.title }\n")], ["  BREAKS POST /notes: body.color: is new and must be sent (str)"]),
@@ -129,16 +133,21 @@ def run(args, env=None):
 
 
 def one(case):
-    name, edits, want = case
+    name, edits, want = case[:3]
+    texts = []
     text = base
-    for a, b in edits:
-        if a not in text:
-            return name, "the text to replace is not there: " + a, ""
-        text = text.replace(a, b)
+    for step in [case[3] if len(case) > 3 else [], edits]:
+        for a, b in step:
+            if a not in text:
+                return name, "the text to replace is not there: " + a, ""
+            text = text.replace(a, b)
+        texts.append(text)
     with tempfile.TemporaryDirectory() as t:
-        new = os.path.join(t, "base.zepto")
-        open(new, "w").write(text)
-        r = run([os.path.join(here, "base.zepto"), new])
+        paths = [os.path.join(t, d, "base.zepto") for d in ("old", "new")]
+        for p, text in zip(paths, texts):
+            os.mkdir(os.path.dirname(p))
+            open(p, "w").write(text)
+        r = run(paths)
     out = r.stdout
     said = [re.sub(r" \((old|new) [^()]*\)$", "", l) for l in out.split("\n")]
     why = ""

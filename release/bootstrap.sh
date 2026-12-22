@@ -4,7 +4,7 @@
 #   release/bootstrap.sh                 the compiler
 #   release/bootstrap.sh all             and the files of a release
 #   ZEPTO_SEED=DIR release/bootstrap.sh  takes the archive from a folder instead of from GitHub; the sum must be the same
-# Needs Python 3, patch and curl; on x86-64 also clang and ld.lld.
+# Needs Python 3, patch and curl.
 set -eu
 cd "$(dirname "$0")/.."
 case $(uname -s)/$(uname -m) in

@@ -314,6 +314,7 @@ struct LostFinder {
                             if name in changing and t != none and prune(t).k in [KList, KMap, KSet] {
                                 r.append(fx)
                             }
+                            if name == "apply" and t != none and prune(t).k == KPartial { r += args }  # body.apply(part)
                             return r
                         }
                     }

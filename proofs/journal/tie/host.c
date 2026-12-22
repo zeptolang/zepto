@@ -70,9 +70,37 @@ void *rt_alloc(u64 size, int kind) {
     if (b->n == b->cap) b->cap = b->cap ? b->cap * 2 : 1024, b->p = realloc(b->p, b->cap * sizeof *b->p);
     return b->p[b->n++] = calloc(1, size ? size : 1);
 }
+// The memory of the tables, if the runtime has a store for them: plain blocks, freed at the end of a run at the latest.
+static struct Blocks stored;
+#ifdef STORE
+typedef struct Kept { u64 size; i64 at; } Kept;
+void *store_alloc(u64 size) {
+    if (stored.n == stored.cap) stored.cap = stored.cap ? stored.cap * 2 : 1024, stored.p = realloc(stored.p, stored.cap * sizeof *stored.p);
+    Kept *k = malloc(sizeof(Kept) + size);
+    *k = (Kept){size, stored.n};
+    memset(k + 1, 0xa5, size), stored.p[stored.n++] = k;
+    return k + 1;
+}
+u64 store_size(u64 size) { return size; }
+u64 store_room(void *p) { return ((Kept *)p - 1)->size; }
+void store_free(void *p) {
+    Kept *k = (Kept *)p - 1;
+    stored.p[k->at] = stored.p[--stored.n], ((Kept *)stored.p[k->at])->at = k->at, free(k);
+}
+void store_retire(void *p) { (void)p; } // a variable may still have it
+u64 rt_limit = (u64)1 << 60, rt_limit_grow = (u64)1 << 60, rt_held = 0;
+bool rt_room_to_grow(void) { return true; }
+u64 store_held(void) { return 0; }
+Str *rt_size_text(u64 bytes) { return rt_sprintf("%d bytes", (i64)bytes); }
+Str *rt_limit_text(void) { return S("none"); }
+_Noreturn void rt_no_memory(void) { failc("out of memory"); }
+void (*rt_gc_more)(void);
+void rt_gc_scan(void *from, void *to) { (void)from, (void)to; }
+void rt_gc_poll(void) {}
+#endif
 static void free_all(struct Blocks *b) { while (b->n) free(b->p[--b->n]); }
 void request_over(void) { free_all(&request), rt_cat_forget(0, (u8 *)-1); }
-void run_over(void) { request_over(), free_all(&others); }
+void run_over(void) { request_over(), free_all(&stored), free_all(&others); }
 void new_process(void) { // globals as at the start of a program
     rt_try_top = rt_fail_hook_frame = 0, rt_fail_hook = 0, rt_arena_on = false;
     rt_fail_status = rt_caught_status = rt_fail_has = rt_caught_has = 0;

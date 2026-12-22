@@ -37,6 +37,9 @@ today|a line is written although the cut before it failed|if (was && !cut_file(j
 today|the tables are not emptied before they are read back|tables_reset();~        Loading=>Loading
 today|a row whose deletion is read back stays|else if (t) table_drop(t, recs[i].id);=>else if (t) {}
 today|the start keeps the old length after writing the file anew|if (mostly_history()) whole = journal_rewrite=>if (mostly_history()) journal_rewrite
+today|an empty line does not count in the length of the file|        }~        *whole += n;=>            *whole += n;~        }
+today|the start forgets which migrates have run|journal.lines = l.lines, journal.migrated = s->migrated;=>journal.lines = l.lines;
+today|a big table: what went out before does not count|if (o.b.n >= 200) put_out(&o);=>if (o.b.n >= 200) { write_fully(o.fd, o.b.p, o.b.n); o.b.n = 0; }
 fixed|a repair is tried while lines wait|(journal.done != journal.seq || !repair())=>!repair()
 fixed|repair: the fsync before the cut|if (cut_file(journal.size)) journal.broken = sync_file(journal.fd, journal.path) != 0;=>if (!sync_file(journal.fd, journal.path)) journal.broken = !cut_file(journal.size);
 fixed|repair: no fsync|if (cut_file(journal.size)) journal.broken = sync_file(journal.fd, journal.path) != 0;=>if (cut_file(journal.size)) journal.broken = false;

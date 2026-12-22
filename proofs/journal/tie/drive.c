@@ -16,8 +16,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#include "journal.c" // its variables are compared; build.sh has put tie_limit() in the place of the 1000 of mostly_history
+#include "journal.c" // its variables are compared; build.sh has put tie_limit() in the place of the 1000 of mostly_history, and small pieces
 void request_over(void), run_over(void), new_process(void), tx_new_process(void);
+#ifdef STORE // build.sh
+void pack_new_process(void);
+#else
+static void pack_new_process(void) {}
+#endif
 Str *showInt(i64 v);
 void __sanitizer_set_death_callback(void (*f)(void));
 #define N(a) (i64)(sizeof(a) / sizeof *(a))
@@ -77,16 +82,18 @@ static i64 line_at(File *f, i64 at) {
 }
 static i64 lines_to(File *f, i64 end) { // how many lines after the beginning, or -1 if it is not the end of one
     i64 at = f->start, n = 0;
-    for (i64 t; at < end && (t = line_at(f, at)); n++) at += line[t].n;
+    for (i64 t; at < end; n += t > 0) // an empty line (by_hand) is none
+        if ((t = line_at(f, at))) at += line[t].n; else if (f->now[at] == '\n') at++; else break;
     return at == end ? n : -1;
 }
 static void show_lines(File *f) {
     const char *comma = "";
-    for (i64 at = f->start, t; at < f->len; comma = ",") {
-        if ((t = line_at(f, at))) { at += line[t].n, printf("%s%lld", comma, (long long)t); continue; }
+    for (i64 at = f->start, t; at < f->len;) {
+        if (f->now[at] == '\n') { at++; continue; }
+        if ((t = line_at(f, at))) { at += line[t].n, printf("%s%lld", comma, (long long)t), comma = ","; continue; }
         bool end = false;
         while (at < f->len && !end && !line_at(f, at)) end = f->now[at++] == '\n';
-        printf("%s%c", comma, end ? 'b' : 'h');
+        printf("%s%c", comma, end ? 'b' : 'h'), comma = ",";
     }
 }
 static File image; // with other bytes, to show them
@@ -275,7 +282,16 @@ static i64 lose_power(char *fates) {
     return name;
 }
 
-// --- the program: two tables ---
+static void by_hand(File *f) { // while nothing runs, somebody has put an empty line somewhere into the file: it means nothing
+    if (!f->there || f->nops || f->lies || !f->safe || f->len + 1 >= CAP) return;
+    i64 ends = 0, at = 0;
+    for (i64 i = 0; i < f->len; i++) ends += f->now[i] == '\n';
+    if (!ends) return;
+    for (i64 k = 1 + rnd(ends); k > 0; k -= f->now[at++] == '\n') {}
+    memmove(f->now + at + 1, f->now + at, f->len++ - at), f->now[at] = '\n', f->start += at < f->start, settled(f);
+}
+
+// --- the program: two tables, and a migrate that ran before the first run began ---
 
 static TableDecl Item, Mark;
 static ProgramDecl prog;
@@ -352,9 +368,11 @@ static void open_data(void) { data_open(S("d")); }
 static void new_program(void) {
     static const char *const items[] = {"id:int", "name:str", "n:int"}, *const marks[] = {"id:int", "no:int"};
     static TableDecl *both[] = {&Item, &Mark};
-    memset(&journal, 0, sizeof journal), rewriting = -1, new_process(), tx_new_process();
+    static MigrateDecl ran, *migrates[] = {&ran}; // if the file forgets it, the next start wants to run it, which the model does not know
+    memset(&journal, 0, sizeof journal), rewriting = -1, new_process(), tx_new_process(), pack_new_process();
     declare(&Item, "Item", N(items), items), declare(&Mark, "Mark", N(marks), marks);
-    prog = (ProgramDecl){.ntables = 2, .tables = both, .serves = 1}, tables_init(&prog);
+    ran = (MigrateDecl){.name = S("first \"one\""), .hash = S("0123456789abcdef"), .at = S("main.zepto:9")};
+    prog = (ProgramDecl){.ntables = 2, .tables = both, .nmigrates = 1, .migrates = migrates, .serves = 1}, tables_init(&prog);
 }
 
 static i64 now_t, compacting; // which transaction runs; how often a line is followed by writing the file anew
@@ -421,6 +439,7 @@ static void run(i64 no) {
             i64 name = lose_power(fates);
             step(OTHER, "power %s %lld", fates, (long long)name), done("ok", "", "");
         } else if (!running) {
+            if (chance(60)) by_hand(file);
             anew = !file->len || chance(compacting), new_program(), step(START, anew ? "startNew" : "start");
             if (ran(open_data)) running = true, done("ok", "", "");
         } else if (dice < 50) now_t++, ran(transaction);
@@ -429,7 +448,7 @@ static void run(i64 no) {
         else over(), step(OTHER, "kill"), done("ok", "", "");
         request_over();
     }
-    tx_new_process(), run_over();
+    tx_new_process(), pack_new_process(), run_over();
 }
 
 int main(int argc, char **argv) {

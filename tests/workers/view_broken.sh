@@ -93,5 +93,9 @@ try "after a loss the first line still counts" journal.c 'journal.lost_from + jo
 try "after a loss the attempt that failed still counts" journal.c '    journal.tried = 0;
     i64 back' '    i64 back'
 try "the lines of the new file count before it has its place" journal.c '    r = sys_rename(cpath(o.path), cpath(path));' '    journal.lines = 1 + program->ntables + rows_in_tables(), r = sys_rename(cpath(o.path), cpath(path));'
+try "a second folder is read while the view is on" table.c '    view_on = false;
+}' '}'
+try "the versions for a second folder do not hear what is stored" view.c 'versions_synced(SYNCS, (u64)(told = stored));' 'view_synced(stored);'
+try "what was changed after serve() is written into the next folder" table.c '    tx_commit(); // what the program' '    // what the program'
 seq "$n" | xargs -P "${JOBS:-3}" -n 1 sh "$here/tests/workers/view_broken.sh" "$zc" one "$t" > "$t/found"
 sort "$t/found"; [ $bad = 0 ] && [ "$(grep -c "^caught: " "$t/found")" = "$n" ] && echo "ALL $n CAUGHT" || { echo "SOME NOT CAUGHT"; exit 1; }

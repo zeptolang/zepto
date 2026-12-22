@@ -176,6 +176,15 @@ route POST "/long" (n: int) -> int { Log.get(1)!.text = "x" * (200000 + n); retu
 
 fn main() {
     serve(port=int(args()[0]), data=args()[1], max_body=20000000)
+    if len(args()) > 2 { # and now another folder: the tables must be empty for it
+        if later == 0 { call("POST", "/set?n=5") } # half of the deletes are stored nowhere, the other half is not even over
+        for l in Log { l.delete() }
+        for l in Leaf { l.delete() }
+        for n in Node { n.link_id = none; n.parent_id = none }
+        if later == 0 { call("GET", "/logs") }
+        for n in [n for n in Node] { n.delete() }
+        return serve(port=int(args()[0]), data=args()[2])
+    }
     # The data is stored and the folder is closed. What happens now lives on in the memory only.
     let n = Node.add(name="after serve", qty=3, pos=(-1, ""))
     print(len(Node), [x.name for x in Node.all(qty=3)], Node.get(n.id) == n)

@@ -17,12 +17,12 @@ BOX = tempfile.mkdtemp(prefix="same-"); running = set(); resource.setrlimit(reso
 class Different(Exception): pass
 
 class Server:
-    def __init__(self, exe, folder, workers, **env):
+    def __init__(self, exe, folder, workers, second=None, **env):
         self.folder, self.file, self.flag, self.workers = folder, folder + "/tables.jsonl", folder + ".flag", workers
         if os.path.exists(self.flag): os.remove(self.flag) # nothing had to be stored any more
         with socket.socket() as s: s.bind(("127.0.0.1", 0)); self.port = s.getsockname()[1]
         self.out, self.err = open(folder + ".out", "ab"), open(folder + ".err", "ab")
-        self.p = subprocess.Popen([BOX + "/" + exe, str(self.port), folder], stdout=self.out, stderr=self.err,
+        os.makedirs(folder, exist_ok=True); self.p = subprocess.Popen([BOX + "/" + exe, str(self.port), folder] + [second] * (second is not None), stdout=self.out, stderr=self.err,
                                   env={**os.environ, "ZEPTO_WORKERS": str(workers), "ZEPTO_TEST_FSYNC": self.flag, **{k: str(v) for k, v in env.items()}})
         running.add(self.p); self.c = None; end = time.time() + 60
         while self.p.poll() is None and time.time() < end:
@@ -41,9 +41,11 @@ class Server:
     def rows(self): return [self.ask("GET", p) for p in ("/nodes", "/leaves", "/logs", "/held", "/held2")]
     def lose(self): open(self.flag, "w").write("x") # the next fsync fails
     def stop(self):
-        if self.p.poll() is None: self.p.send_signal(signal.SIGTERM)
-        late = threading.Timer(60, self.p.kill); late.start(); _, code, used = os.wait4(self.p.pid, 0); late.cancel()
-        self.p.returncode = os.waitstatus_to_exitcode(code); self.mb = used.ru_maxrss >> (20 if sys.platform == "darwin" else 10) # at most
+        self.mb = 0
+        if self.p.poll() is None:
+            self.p.send_signal(signal.SIGTERM)
+            late = threading.Timer(60, self.p.kill); late.start(); _, code, used = os.wait4(self.p.pid, 0); late.cancel()
+            self.p.returncode = os.waitstatus_to_exitcode(code); self.mb = used.ru_maxrss >> (20 if sys.platform == "darwin" else 10) # at most
         running.discard(self.p); self.out.close(), self.err.close(); return self.p.returncode
 
 def lines(path): return open(path, "rb").read().split(b"\n", 1)[-1] # the first one has a key of its own in every folder
@@ -103,6 +105,25 @@ def half_stored(): # one line is on the disk, the fsync of the next one fails, a
         if there != want[:len(there)] or [r["name"] for r in rows] != want or len({r["id"] for r in rows}) != len(rows) or code: raise Different(f"half stored: answered {got}, {more}; there were {there}, after a new start {rows} ({code})")
         if got["A"][0] == 200 != got["B"][0]: return
     raise Different("half stored: this is no test: the fsync did not fail at the right moment in 6 goes")
+
+def second_folder(): # serve() again with another folder, on which the migrates have to run; then a disk that fails at the first change
+    for what, first in (("nothing before", []), ("one row before", [o("node", s="p1")]), ("many before", FIVE + [o("leaf", 1, 1), o("link", 2, o=1), o("log", s="x", o=1)])):
+        for lose in (False, True):
+            d = two("second"); b = [x + ".b" for x in d]; both("the old data", b, lambda s: [s.run(*FIVE, o("leaf", 1, 1), o("link", 3, o=5))], exe="old")
+            def go(w):
+                s = Server("new", d[w], w, second=b[w]); out = [s.run(*first)] if first else []
+                if lose: out.append(s.ask("POST", "/set?n=-1"))
+                s.p.send_signal(signal.SIGTERM); end = time.time() + 30; s.c.close(); a = (0, "")
+                while s.p.poll() is None and time.time() < end and "from migrate" not in str(a[1]): time.sleep(.02); a = s.ask("GET", "/nodes")
+                out += s.rows()
+                if lose: s.lose()
+                out += [s.run(o("node", s="new", n=7))] + s.rows() + [s.run(o("node", s="newer", n=8), o("by kind", n=0), o("node gone", 2))] + s.rows(); code = s.stop()
+                s = Server("new", b[w], w); out += s.rows(); s.stop(); return out, code, lines(b[w] + "/tables.jsonl")
+            with ThreadPoolExecutor(2) as pool: x, y = pool.map(go, (0, 1))
+            if x != y:
+                i = next((i for i, (p, q) in enumerate(zip(x[0], y[0])) if p != q), -1); raise Different(f"a second folder, {what}, disk fails {lose}: answer {i}, exit codes {x[1], y[1]}\n    without: {str(x[0][i])[:300]}\n    with:    {str(y[0][i])[:300]}\n    {open(d[1] + '.err').read()[-300:]}")
+            names = [r["name"] for r in json.loads(x[0][-5][1])]; want = ["p1", "p3", "p4", "p5", "from migrate"] + ["new"] * (not lose) + ["newer"]
+            if names != want: raise Different(f"a second folder, {what}, disk fails {lose}: there are {names}, not {want}")
 
 def anew(): # at which change is the file written anew, if lines are lost before, or the new file cannot take the place?
     def fill(s, k):
@@ -164,7 +185,7 @@ def main():
     text = open(HERE + "/same.zepto").read(); old = "\n".join(l for l in text.split("\n") if not l.startswith("migrate "))
     def build(name, t): os.mkdir(f"{BOX}/{name}.src"); open(f"{BOX}/{name}.src/main.zepto", "w").write(t); subprocess.run([ZC, "build", f"{BOX}/{name}.src", "-o", f"{BOX}/{name}", "--rt", RT, "--tls", TLS], check=True)
     for name, t in (("new", text), ("old", old)): build(name, t)
-    lo, hi = map(int, SEEDS.split("-")); cases = [(f.__name__, f) for f in (first_search, migrated, after_serve, half_stored, anew)] + [(f"seed {s}", lambda s=s: play(s)) for s in range(lo, hi + 1)]
+    lo, hi = map(int, SEEDS.split("-")); cases = [(f.__name__, f) for f in (first_search, migrated, after_serve, second_folder, half_stored, anew)] + [(f"seed {s}", lambda s=s: play(s)) for s in range(lo, hi + 1)]
     cases = [c for c in cases if ONLY in c[0]]; bad = []
     def one(c):
         t = time.time()

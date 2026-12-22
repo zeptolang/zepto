@@ -222,8 +222,9 @@ Index *view_index(Table *t, i64 c, Rec *changes) {
 
 // --- the disk ---
 
+static i64 told;
+
 void view_synced(i64 no) {
-    static i64 told;
     if (no != told) versions_synced(SYNCS, (u64)(told = no));
 }
 
@@ -282,7 +283,7 @@ static bool move(Table *t, u64 end) {
 bool view_open(Table **all, i64 n, i64 stored) {
     if (!shared_open((u64)16 << 30) || !versions_open(HOLDERS, n)) return false;
     tables = all, ntables = n;
-    view_synced(stored);
+    versions_synced(SYNCS, (u64)(told = stored)); // always: these versions are new, also if another folder was open before
     for (i64 i = 0; i < n; i++) {
         tables[i]->v.no = i, tables[i]->v.touched = true;
         if (!move(tables[i], (u64)stored)) return false;

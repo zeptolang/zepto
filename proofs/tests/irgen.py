@@ -450,6 +450,20 @@ def table(part=0, parts=1, target='darwin/arm64'):
     for o in ['fmadd', 'fmsub', 'fnmsub', 'fnmadd']:
         def fused(g, o=o): r = g.reg('f'); g.ins(o, r, 0, 1, 2); x = g.reg('i'); g.bits(x, r); g.ins('ret', a=x)
         fn('fff', 'i', fused)
+    for ended in (0, 1, 2, None):  # three tries, one in the other: leaving one ends those inside it as well; says which one catches
+        def nested(g, ended=ended):
+            g.words = 66; fs = []
+            for k in range(3):
+                f, m = g.reg('i'), g.reg('i'); g.ins('frame', f, imm=22 * k); g.ins('call', m, sym='rt_try_enter', args=[f]); fs.append(f)
+                on, bad = g.block(), g.block(); g.ins('br', a=m, imm=0, cond='ne', t=bad, e=on)
+                r = g.reg('i'); g.enter(bad); g.ins('const', r, imm=100 + k)
+                if k: g.ins('call', sym='rt_try_leave', args=[fs[0]])
+                g.ins('ret', a=r); g.enter(on)
+            if ended is not None: g.ins('call', sym='rt_try_leave', args=[fs[ended]])
+            if ended != 0:
+                g.ins('bound', a=0, imm=5); g.ins('call', sym='rt_try_leave', args=[fs[0]])
+            r = g.reg('i'); g.ins('const', r, imm=7); g.ins('ret', a=r)
+        fn('i', 'i', nested)
     def many(g):  # more values at a time than one instruction reaches in the frame (32 KB)
         vs = []
         for k in range(4300):

@@ -27,7 +27,7 @@ which a generator chooses another instruction. If the compiler changes and somet
 | by hand: `tests/rules.py` | every rule of the checker is needed: without it a wrong pair in `Zepto/Cases.lean` is accepted |
 | by hand: `tests/planted.py` | mistakes planted in the compiler (`tests/planted/`) are found |
 
-**Assumed**, each with its place in our code and its test in `handoff` form at the top of `tests/laws.py`: the laws of `Env` in
+**Assumed** (`COVERAGE.md` has each with its place in our code and the test that fails when it no longer holds): the laws of `Env` in
 `Zepto/Term.lean` (only a call changes the length or data pointer of a list; `map_find`, `map_getOr`, `map_at`, `map_set` mean the same slot;
 `overflow` and `badIndex` do not return; no program sees the bits of a NaN); loads marked `hdr` read headers; `rt_try_enter` and `rt_unwind`
 keep the registers they should; the stack suffices (its check is read and left out); generated code writes through a pointer only to objects.

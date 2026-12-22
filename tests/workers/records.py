@@ -1,5 +1,5 @@
 """The lock-free steps of native/rt/versions.c as models, step by step as the code has them; explore.py runs all their interleavings.
-   python3 tests/workers/records.py [N]      about 10 minutes; one of them (N = 11) needs 3 GB
+   python3 tests/workers/records.py [N]      about 10 minutes; one of them (N = 12) needs 3 GB
 versions.py has the rules with numbers of versions. Here a version is a record that is found through its address, and records and blocks are
 used again as soon as the code would do so. A record: no{r}, part{r} (the block with its content), next{r}, end{r} (how many lines the
 journal has with it). `disk`: how many of them are on the disk. 0 is no address. What is given back is
@@ -12,10 +12,11 @@ JUNK = -1
 n = [0]
 def label(): n[0] += 1; return f'l{n[0]}'
 
-def commits(plan, records, blocks, holders, fence=True, late=False, lines=(), junk=0, end=JUNK, backwards=False, begun=False, settle=True, **how):
+def commits(plan, records, blocks, holders, fence=True, late=False, lines=(), junk=0, end=JUNK, backwards=False, begun=False, settle=True, undone=False, **how):
     """give_back, commit_begin and commit_publish with what follows it, for the versions from 2 on. plan: whether each one changes the block; if
     not it shares it with the one before. lines: the versions that have a line in the journal; `stored` reaches the others at once.
     junk, end: the numbers that stand in a record that has been given back. backwards: the words of a holder are read in the other order.
+    undone: at the end, one more begins, overwrites what is given back, and never counts.
     begun: versions 1 and 2 are there already, and the reader has gone from one to the other (reader(begun=True))."""
     R, B = range(1, records + 1), range(1, blocks + 1)
     # rec, blk: which version made it and which one dropped it; None: never used, 0: given back
@@ -28,7 +29,7 @@ def commits(plan, records, blocks, holders, fence=True, late=False, lines=(), ju
         x['rec'] = tuple(g if keep(g) or g is None else 0 for g in x['rec']); x['blk'] = tuple(g if keep(g) or g is None else 0 for g in x['blk'])
     def first(l): return (l.index(None) if None in l else l.index(0)) + 1  # new ones first: what has been given back keeps its JUNK for a while
     stored = [('load', 'S', 'stored'), ('rload', 's', lambda x: f"no{x['S']}"), ('claim', lambda x: x['s'] >= x['s_'], '`stored` never moves back'), ('do', lambda x: x.update(s_=x['s']))]
-    for i, changes in enumerate(plan):
+    for i, changes in enumerate(plan + (0,) * undone):
         if begun and i == 0: continue
         v = i + 2; again = label()
         s += [('at', again), *([('fence',)] if late and fence else []), *stored, *([('fence',)] if fence and not late else [])]
@@ -41,6 +42,7 @@ def commits(plan, records, blocks, holders, fence=True, late=False, lines=(), ju
         for r in R:
             skip = label()
             s += [('if', lambda x, r=r: not x['had'][r - 1] or x['rec'][r - 1] != 0, skip), ('store', f'next{r}', lambda x: JUNK), ('store', f'end{r}', lambda x: end), ('store', f'no{r}', lambda x: junk), ('at', skip)]
+        if i == len(plan): break
         s += [('do', lambda x: x.update(had=0)), ('if', lambda x, c=changes: all(x['rec']) or (c and all(x['blk'])), again)]  # (the code would take more memory)
         def take(x, v=v, c=changes):
             x['old'] = x['r']; r = first(x['rec']); rec = list(x['rec']); rec[x['r'] - 1] = (rec[x['r'] - 1][0], v); rec[r - 1] = (v, 0); x['rec'] = tuple(rec); x['r'] = r
@@ -86,18 +88,18 @@ def reader(plan, rounds=1, newest=False, forward=1, begun=False, **how):
         s += leave(0) + [('do', lambda x: [x.pop(k, 0) for k in ('v', 'u0', 'u1', 'n', 'old')])]
     return s + [('end',)]
 
-def walk(h, x_='', compare=True, looks=True, walk_fence=True, hold=True):
+def walk(h, x_='', compare=True, looks=True, again=True, walk_fence=True, hold=True):
     """walk() of the code: moves `stored` as far as the disk is. h: None for who commits: he holds nothing, and has a fence of his own before."""
-    v, m, e, d = 'v' + x_, 'm' + x_, 'e' + x_, 'd' + x_; out, top = label(), label()
+    v, m, e, d = 'v' + x_, 'm' + x_, 'e' + x_, 'd' + x_; out, top, go = label(), label(), label()
     return [*([('fence',)] if h is None and walk_fence else []), *([('load', d, 'disk')] if h is None else []), ('at', top), *([('load', v, 'stored')] if h is None or not hold else announce(h, 'stored', v)),
             ('load', m, lambda x: f'next{x[v]}'), ('claim', lambda x: x[m] != JUNK, 'the version whose next one is read is still there'), ('if', lambda x: not x[m], out),
-            *([('load', e, lambda x: f'end{x[m]}'), ('if', lambda x: x[e] > x[d], out)] if looks else []),
+            *([('load', e, lambda x: f'end{x[m]}'), ('if', lambda x: x[e] <= x[d], go), *([('load', e, 'stored'), ('if', lambda x: x[e] != x[v], top)] if again else []), ('go', out)] if looks else []), ('at', go),
             *([('cas', e, 'stored', lambda x: x[v], lambda x: x[m])] if compare else [('store', 'stored', lambda x: x[m])]), ('go', top),
             ('at', out), *([] if h is None else [('store', f'coming{h}', lambda x: 0)]), ('do', lambda x: x.update({v: 0, m: 0, e: 0}))]
 
-def synced(h, disks, **how):
-    """versions_synced, for each time that the disk has got further."""
-    s = []
+def synced(h, disks, died=0, **how):
+    """versions_synced, for each time that the disk has got further. died: so far the one before had stored it, but he died before he looked."""
+    s = [('store', 'disk', lambda x: died)] if died else []
     for d in disks: s += [('do', lambda x, d=d: x.update(d=d)), ('store', 'disk', lambda x: x['d'])] + walk(h, **how)
     return s
 
@@ -131,6 +133,7 @@ if __name__ == '__main__':
           model('a reader of the newest version, `stored` stays behind', three, reader(three, newest=True), lines=(2, 4)),
           model('who syncs and who commits both move `stored`', four, blocks=1, lines=(2, 3), disks=(1, 2)),
           model('the same, and a high number stands in what is given back', four, blocks=1, lines=(2, 3), disks=(1, 2), end=99),
+          model('who syncs has died, the next one goes on, and a commit is undone', four, blocks=1, records=5, lines=(2, 3, 4), disks=(3,), end=99, undone=True, sync=dict(died=2)),
           model('the same, the last line is not on the disk', four, blocks=1, lines=(2, 4, 5), disks=(1, 2), end=99),
           model('a reader, one who syncs, one who commits, 3 versions in 2 records', two, reader(two, forward=0), records=2, blocks=2, lines=(2,), disks=(1,), settle=False, all_moved=False)],
          [model('the reader has no fence', three, reader(three, fence=False)),
@@ -142,6 +145,7 @@ if __name__ == '__main__':
           model('who syncs does not hold the version whose next one he reads', four, records=2, blocks=1, lines=(2, 3), disks=(1, 2), sync=dict(hold=False)),
           model('`stored` is moved without looking whether somebody else has done so', four, blocks=1, lines=(2, 3), disks=(1, 2), sync=dict(compare=False)),
           model('who syncs does not look how far the version goes', four, blocks=1, lines=(2, 3), disks=(1,), sync=dict(looks=False)),
+          model('who syncs stops at a high number, although `stored` has gone on', four, blocks=1, records=5, lines=(2, 3, 4), disks=(3,), end=99, undone=True, sync=dict(died=2, again=False)),
           model('who commits has no fence before he looks how far the disk is', none, blocks=1, lines=(2,), disks=(1,), walk_fence=False),
           model('who commits does not move `stored`', none, blocks=1, lines=(2,), disks=(1,), settle=False)])
     if len(sys.argv) > 1: k = int(sys.argv[1]); todo = ([(todo[0] + todo[1])[k]], [])

@@ -24,7 +24,7 @@ void *shared_area(void); // zeroed memory of this size for the words of others, 
 
 // One commit, under the lock.
 void shared_begin(u64 version);   // the number that will be published
-void *shared_take(u64 size);      // a block, to be written; not zeroed; 0: no memory, then shared_repair must follow
+void *shared_take(u64 size);      // a block, to be written; not zeroed; 0: no memory, then shared_repair must follow. (In a commit of versions.h: commit_take)
 bool shared_give(const void *p);  // a block at the address where it is read. False: not now, there is no room for more notes
 bool shared_note(u64 *word);      // before a word that others look after is changed. False: no memory, as with shared_take
 bool shared_busy(void);           // half of the room for notes is used: a commit that can end here should do so

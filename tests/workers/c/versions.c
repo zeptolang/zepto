@@ -37,8 +37,13 @@ static u64 rnd(void) { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17
 u64 LITTLE = 8 << 20; // (of versions.c)
 static i64 countdown = -1; static jmp_buf death;
 static const Version *only_after; // stores count only when this is not the newest version any more
-void shared_step(void) { if (countdown >= 0 && area->cur != only_after && countdown-- == 0) longjmp(death, 1); }
-static i64 meanwhile; static u64 mix; static i64 mix_ids; // while who syncs looks at the next version, others commit
+static const Version *squeeze_after; static u64 squeeze; // from this version on there is room for so few notes
+void shared_step(void) {
+#ifndef COST // (commit_cost.c: it is not in the product)
+    if (squeeze && area->cur != squeeze_after) most_notes = squeeze; if (countdown >= 0 && area->cur != only_after && countdown-- == 0) longjmp(death, 1);
+#endif
+}
+static i64 meanwhile; static u64 mix, mix_disk; static i64 mix_ids; // while who syncs looks at the next version, others commit
 
 enum { TABLES = 3, HOLDERS = 8, SUM = 1000 };
 typedef struct Row { u64 made; i64 id; u64 h; i64 amount; u8 rest[]; } Row;
@@ -51,7 +56,7 @@ static bool scarce, must_fail;
 static bool put_row(Space *s, Version *w, i64 t, i64 id, u64 h, i64 amount) {
     Table *r = commit_part(w, t, sizeof(Table)); if (!r || !s->ready(s, TREE_NODES)) return false;
     const Row *was = byid_get(&r->rows, id); u64 old = was ? was->h : 0, size = sizeof(Row) + rnd() % (rnd() % 32 ? 100 : 20000);
-    Row *n = shared_take(size); if (!n) return false; *n = (Row){now, id, h, amount}; memset(n->rest, (int)(now & 255), size - sizeof(Row));
+    Row *n = commit_take(size); if (!n) return false; if (n->made != now) DIE("a new block does not say who has made it"); *n = (Row){now, id, h, amount}; memset(n->rest, (int)(now & 255), size - sizeof(Row));
     if (was) { // at times there is no memory just here. Who goes on hears it from commit_publish
         u64 all = most_notes; bool none = scarce && rnd() % 500 == 0; if (none) most_notes = head->notes;
         bool good = commit_drop(was, was->made); most_notes = all; if (good && none && was->made == now) DIE("a block was given back without room for notes"); must_fail |= !good; if (!good && rnd() % 2) return false;
@@ -90,11 +95,17 @@ static bool try_commit(u64 how, i64 ids) {
     bool good = commit_publish(w); if (good && must_fail) DIE("a commit counts although a block is lost"); return good;
 }
 static bool commit(u64 how, i64 ids) { // at times there is room for few notes: then what is given back needs many small commits
-    u64 all = most_notes; if (scarce && how % 8 == 0) most_notes = 4 * CALM + how / 8 % 1000; bool good = try_commit(how, ids); most_notes = all; return good;
+    u64 all = most_notes, few = 4 * CALM + how / 8 % 1000; if (scarce && how % 8 == 0) most_notes = few; if (scarce && how % 8 < 3) squeeze = few, squeeze_after = area->cur;
+    bool good = try_commit(how, ids); squeeze = 0, most_notes = all; return good;
 }
 void versions_walk(void) {
     if (!mix_ids || meanwhile || (mix = mix * 0x5851F42D4C957F2Dull + 99) >> 62) return;
-    u64 was = seed; meanwhile = 1; for (u64 k = mix >> 40 & 7; k > 0; k--) commit(mix * k, mix_ids); meanwhile = 0, seed = was;
+    u64 was = seed, disk = area->disk; meanwhile = 1; for (u64 k = mix >> 40 & 7; k > 0; k--) {
+        if (mix >> 45 & 1 && mix_disk <= disk) area->disk = mix_disk; // who commits has read this word before
+        commit(mix * k, mix_ids); area->disk = disk;
+        if (mix >> 46 & 1) { Space s; if (!commit_begin(&s)) continue; for (i64 i = 0; i < 40; i++) { u64 *p = commit_take(sizeof(Version) + 8 * TABLES); if (p) memset(p, i % 2 ? 0xFF : 0, sizeof(Version)); } commit_undo(); break; } // what is given back is overwritten, and that never counts
+    }
+    meanwhile = 0, seed = was;
 }
 
 // `stored` is the last version that is on the disk, and from there a way leads to the newest one.
@@ -143,7 +154,15 @@ static void own_it(const void *p) { if (nmine == MOST) DIE("MOST is too small");
 static void collect(Space *s, const void *node) { (void)s; own_it(node); }
 static void collect_row(void *arg, const void *row) { (void)arg; own_it(row); }
 static void collect_gone(void *arg, const void *p, bool later) { (void)arg, (void)later; own_it(p); }
-static void no_waste(void) { const Queue *q = &area->state.due; u64 at = q->at; for (const Chunk *c = chunk(q->first); c; c = (u64)c == q->last ? 0 : c->next, at = 0) for (u64 i = at; i < ((u64)c == q->last ? q->end : GONE); i++) if (c->g[i].made == c->g[i].until) DIE("a block waits that nobody has ever seen"); }
+static void no_waste(void) {
+    for (i64 k = 0; k < 2; k++) {
+        const Queue *q = k ? &area->state.slow : &area->state.due; u64 at = q->at, count = 0, bytes = 0, until = 0;
+        for (const Chunk *c = chunk(q->first); c; c = (u64)c == q->last ? 0 : c->next, at = 0) for (u64 i = at; i < ((u64)c == q->last ? q->end : GONE); i++) {
+            const Gone *g = &c->g[i]; count++; if (g->made == g->until) DIE("a block waits that nobody has ever seen"); if (!k && g->until < until) DIE("the list is not in order"); until = g->until; if (g->block) bytes += shared_size(g->block);
+        }
+        if (count != q->count || bytes != q->bytes) DIE("a list has %llu blocks with %llu bytes, and not %llu with %llu", (unsigned long long)count, (unsigned long long)bytes, (unsigned long long)q->count, (unsigned long long)q->bytes);
+    }
+}
 static void see(void *arg, const void *p, u64 size) { (void)arg, (void)size; if (nseen >= nmine || mine[nseen] != p) DIE("block %lld of %lld is lost, or belongs to nobody", (long long)nseen, (long long)nmine); nseen++; }
 static void places(void) {
     const Version *v = area->cur; Space s = {.drop = collect}; nmine = nseen = 0; versions_blocks(collect_gone, 0); // (with the newest version)
@@ -178,7 +197,7 @@ static void ask(void) {
 static bool step_back(void) { // the disk has failed
     const Version *b = area->stored, *v = area->cur;
     u64 print = sum_of(b, "what is stored"), no = v->no, from = b->no, end = b->end, waits = no; for (i64 i = 0; i < nasked; i++) if (asked[i] < waits) waits = asked[i];
-    if (!commit_back(waits, newer, 0)) return false;
+    u64 all = most_notes; if (scarce && rnd() % 8 == 0) most_notes = 4 * CALM + rnd() % 1000; bool good = commit_back(waits, newer, 0); most_notes = all; if (!good) return false;
     for (i64 i = 0; i < nasked; i++) if (asked[i] > from && asked[i] <= no) gone[i] = true;
     if (area->stored != area->cur || sum_of(area->cur, "after stepping back") != print) DIE("after stepping back the content is another one"); if (from < no && (area->cur->no != no + 1 || area->cur->back != from)) DIE("another version after stepping back"); if (area->cur->end != end || area->disk != end) DIE("the journal goes on at the wrong place"); if (from < no && nasked < ASK) asked[nasked] = no + 1, gone[nasked++] = false; // never lost, also if the disk fails again
    
@@ -186,14 +205,15 @@ static bool step_back(void) { // the disk has failed
 }
 
 // A commit for which there is no memory: afterwards only that waits which somebody holds, or which the disk does not know to be gone.
-static void none_left(const char *when) {
+static void none_left(const char *when, bool chunks) {
     for (i64 i = 0; i < HOLDERS; i++) if (area->holder[i].coming == &stale) area->holder[i].coming = area->holder[i].last;
-    u64 all = most_notes; if (rnd() % 2) most_notes = 4 * CALM + rnd() % 1000; Space s; Version *w = commit_begin(&s); if (w) { if (shared_take(1ull << 40)) DIE("more memory than there is"); failed = true; if (rnd() % 2) commit_undo(); else if (commit_publish(w)) DIE("a commit without memory counts"); } most_notes = all;
+    u64 all = most_notes; if (rnd() % 2) most_notes = 4 * CALM + rnd() % 1000; Space s; Version *w = commit_begin(&s); if (w) { if (commit_take(1ull << 40)) DIE("more memory than there is"); if (rnd() % 2) commit_undo(); else if (commit_publish(w)) DIE("a commit without memory counts"); } most_notes = all;
     for (i64 k = 0; k < 2; k++) {
         const Queue *q = k ? &area->state.slow : &area->state.due; u64 at = q->at;
         for (const Chunk *c = chunk(q->first); c; c = (u64)c == q->last ? 0 : c->next, at = 0) for (u64 i = at; i < ((u64)c == q->last ? q->end : GONE); i++) {
             const Gone *g = &c->g[i]; bool on = g->until > area->stored->no; for (i64 h = 0; h < HOLDERS && !on; h++) { const Version *a = area->holder[h].first, *b = area->holder[h].last; on = a && a->no < g->until && g->made <= b->no; }
-            if (q->used != q->first) DIE("%s: a commit had no memory, and still a chunk waits that is used up", when);
+            if (!c->g[i].block) { if (chunks) DIE("%s: a commit had no memory, and still a list has holes", when); continue; }
+            if (chunks && q->used != q->first) DIE("%s: a commit had no memory, and still a chunk waits that is used up", when);
             if (!on) DIE("%s: a commit had no memory, and still %llu + %llu blocks wait, and this one for nothing", when, (unsigned long long)area->state.due.count, (unsigned long long)area->state.slow.count);
         }
     }
@@ -206,10 +226,11 @@ static void model(u64 start, i64 commits, i64 ids) {
         if (!good) no++; else if (nasked < ASK) asked[nasked] = area->cur->no, gone[nasked++] = false;
         seed = (start ^ (u64)c * 77) | 1; for (i64 k = (i64)(rnd() % 4); k > 0; k--) some_holder();
         if (rnd() % 8 == 0) { const Version *v = area->stored; for (i64 k = (i64)(rnd() % 40); k > 0 && v->next; k--) v = v->next; u64 no = v->no, end = v->end; if (v->next && v->next->end > end) end += rnd() % (v->next->end - end); // (at times a part of the next line, too)
-            mix_ids = rnd() % 2 ? ids : 0; versions_synced(0, end); mix_ids = 0; if (area->stored->no < no) DIE("stored has not moved to what is on the disk"); way(); ask(); }
+            mix_ids = rnd() % 2 ? ids : 0; mix_disk = area->disk + rnd() % (end - area->disk + 1); // (who has synced so far is dead, and nobody has looked at it)
+            versions_synced(0, end); mix_ids = 0; if (area->stored->no < no) DIE("stored has not moved to what is on the disk"); way(); ask(); }
         if (rnd() % 40 == 0) { i64 many = rnd() % 3 ? 1 : 1 + (i64)(rnd() % 5); for (; many > 0; many--) { if (step_back()) back++; else no++; places(); if (rnd() % 2) ask(); if (many > 1) commit(rnd(), ids); } }
         if (c % 64 == 0) places();
-        if (rnd() % 64 == 0) none_left("model"), way();
+        if (rnd() % 64 == 0) none_left("model", true), way();
         if (shared_used() > most) most = shared_used();
     }
     scarce = false;
@@ -253,13 +274,14 @@ static void waiting(u64 *held, u64 *waste) {
     for (i64 k = 0; k < 2; k++) {
         const Queue *q = k ? &area->state.slow : &area->state.due; u64 at = q->at;
         for (const Chunk *c = chunk(q->first); c; c = (u64)c == q->last ? 0 : c->next, at = 0) for (u64 i = at; i < ((u64)c == q->last ? q->end : GONE); i++) {
-            const Gone *g = &c->g[i]; bool on = false;
+            const Gone *g = &c->g[i]; bool on = false; if (!g->block) continue;
             for (i64 h = 0; h < HOLDERS; h++) { const Version *a = area->holder[h].first, *b = area->holder[h].last; on |= a && a->no < g->until && g->made <= b->no; }
             *(on ? held : waste) += shared_size(g->block);
         }
     }
 }
 
+static void commit_many(i64 ids, i64 many) { Space s; Version *w = commit_begin(&s); if (!w) return; if (changes(&s, w, ids, many)) commit_publish(w); else commit_undo(); }
 static bool some(i64 many) { Space s; Version *w = commit_begin(&s); if (!w) return false; w->end++; return changes(&s, w, 5000, many) && commit_publish(w); }
 static void slow(u64 start, i64 commits, i64 ids) {
     u64 most = 0, most_held = 0, most_waste = 0; i64 at = 0; const Version *old = 0; u64 print = 0;
@@ -282,6 +304,7 @@ static void slow(u64 start, i64 commits, i64 ids) {
     version_hold(2, true); for (i64 c = 0; c < 10; c++) { if (!some(3)) DIE("no memory"); versions_synced(0, ~(u64)0); }
     version_leave(2); LITTLE = 8 << 20; if (!area->state.left || area->state.left == area->state.slow.count) DIE("somebody should have held something while the look goes on");
     for (i64 c = 0; c < 4000; c++) { versions_synced(0, ~(u64)0); if (!commit(start + (u64)c, 1)) DIE("no memory"); } places(); if (area->state.slow.count) DIE("nobody holds anything, but %llu blocks still wait", (unsigned long long)area->state.slow.count);
+    squeeze = 300, squeeze_after = area->cur; if (!some(ids)) DIE("no memory"); squeeze = 0; if (area->state.due.count) DIE("nobody holds anything, but %llu blocks still wait after a commit with few notes", (unsigned long long)area->state.due.count);
     printf("slow: %lld commits, %llu MB at most (commit %lld), waiting at the end %llu + %llu MB; %llu blocks of large commits are gone after %lld more\n", (long long)commits, (unsigned long long)most >> 20, (long long)at, (unsigned long long)area->state.due.bytes >> 20, (unsigned long long)area->state.slow.bytes >> 20, (unsigned long long)behind, (long long)took);
 }
 
@@ -319,6 +342,7 @@ static void kills(u64 start, i64 seconds, i64 ids) {
     }
     for (i64 i = 0; i < MANY; i++) { int st; pid_t bad = waitpid(p[i], &st, WNOHANG); if (bad > 0) DIE("a process ended by itself: %x", st); kill(p[i], SIGKILL); waitpid(p[i], &st, 0); }
     versions_repair(); for (i64 i = 0; i < HOLDERS; i++) version_leave(i);
+    versions_synced(0, area->disk); // the next one who syncs begins with this: the last one may have died before he looked
     places(); u64 used = shared_used(); for (i64 c = 0; c < 5000 && (area->state.slow.count || area->state.due.count > 2000); c++) { versions_synced(0, ~(u64)0); if (!commit(start + (u64)c, 1)) DIE("no memory at the end"); }
     places(); if (area->state.slow.count) DIE("%llu blocks still wait", (unsigned long long)area->state.slow.count);
     printf("kills: committer %lld (%lld in a commit, %lld just after one was published), syncer %lld, readers %lld; %llu commits, %llu reads, %llu moves, %llu syncs, %llu times back, %llu MB, then %llu\n", (long long)dead[1], (long long)inside, (long long)just, (long long)dead[0], (long long)dead[2],
@@ -328,18 +352,33 @@ static void kills(u64 start, i64 seconds, i64 ids) {
 // Somebody holds a version until what waits has filled the memory; then everything that is still free goes, too, and he leaves. From
 // then on commits must work again with nothing but what they give back themselves.
 static const void *ballast[1 << 15]; static i64 nballast;
+static void fill_up(void) { // more than once: a commit gives back the chunks that the one before has used up
+    for (i64 k = 0; k < 3; k++) { i64 had = nballast; Space s; Version *w = commit_begin(&s); if (!w) return; for (void *q; (q = shared_take(4096)); ) ballast[nballast++] = to_read(q); if (!commit_publish(w)) nballast = had; }
+}
+static void empty_again(void) { Space s; Version *w = commit_begin(&s); if (!w && !(w = commit_begin(&s))) DIE("no memory, and nobody holds anything"); // the first one may fail: then it gives back what the second one needs
+    while (nballast) shared_give(ballast[--nballast]); if (!commit_publish(w)) DIE("no memory"); }
+
+// Blocks that somebody needs stand before others that nobody needs, in the first list or in that of the slow ones, and there is no
+// memory for a chunk, so that they cannot be moved out of the way.
+static void narrow(i64 ids, bool in_slow) {
+    u64 little = LITTLE; LITTLE = in_slow ? 0 : 1ull << 40; i64 many = 20 + (i64)(rnd() % 300);
+    version_hold(1, true); for (i64 c = 0; c < 2; c++) commit_many(ids, many);
+    version_hold(2, true); for (i64 c = 0; c < 4; c++) commit_many(ids, many);
+    fill_up(); version_leave(2); none_left("the first ones are needed", false); version_leave(1); if (nballast) empty_again(); LITTLE = little;
+}
 static void full(u64 start, i64 rounds, i64 ids) {
     i64 none = 0; if (!commit(start, ids)) DIE("no memory");
     for (i64 c = 0; c < 400 && shared_used() < (npages * SPAGE) / 4; c++) { if (!commit(rnd(), ids)) DIE("no memory"); versions_synced(0, ~(u64)0); }
     for (i64 r = 0; r < rounds; r++) {
-        seed = start + (u64)r * 0x9E3779B97F4A7C15ull; version_hold(1, true); for (i64 c = 0, fails = 0; fails < 5 && c < 300000; c++) { if (!commit(rnd(), ids)) fails++, none++; versions_synced(0, ~(u64)0); }
+        seed = start + (u64)r * 0x9E3779B97F4A7C15ull; narrow(ids, r % 2); seed = start + (u64)r * 0x9E3779B97F4A7C15ull; version_hold(1, true); for (i64 c = 0, fails = 0; fails < 5 && c < 300000; c++) { if (!commit(rnd(), ids)) fails++, none++; versions_synced(0, ~(u64)0); }
+        if (r % 2) none_left("full, and somebody holds a version", false);
         Space s; Version *w = commit_begin(&s); bool aligned = false;
         if (w) { // the last chunk has room for ten more blocks, and there is no memory for another chunk
             for (void *p; !failed && st.due.end != GONE - 10 && (p = shared_take(32)); ) { *(u64 *)p = now - 1; commit_drop(to_read(p), now - 1); }
             for (void *p; (p = shared_take(4096)); ) ballast[nballast++] = to_read(p); aligned = commit_publish(w); if (!aligned) nballast = 0;
         }
         if (aligned) { u64 little = LITTLE; if (r % 4 < 2) LITTLE = 0; for (i64 c = 0; c < (r % 2 ? 20 : 400); c++) { Version *v = commit_begin(&s); if (v) commit_publish(v); versions_synced(0, ~(u64)0); } LITTLE = little; }
-        version_leave(1); i64 works = 0, tries = 0; u64 waits = area->state.due.count + area->state.slow.count; if (r % 3 == 0) none_left("full");
+        version_leave(1); i64 works = 0, tries = 0; u64 waits = area->state.due.count + area->state.slow.count; if (r % 3 == 0) none_left("full", true);
         for (; tries < 400; tries++) { Space s2; Version *v = commit_begin(&s2); if (v && commit_publish(v)) works++; versions_synced(0, ~(u64)0); }
         if (works < 390) DIE("round %lld: nobody holds anything any more, %llu blocks waited, and only %lld of %lld empty commits work", (long long)r, (unsigned long long)waits, (long long)works, (long long)tries);
         w = commit_begin(&s); for (void *q; w && (q = shared_take(4096)); ) ballast[nballast++] = to_read(q); if (!w || !commit_publish(w)) DIE("no memory"); // the same when what lives has filled it

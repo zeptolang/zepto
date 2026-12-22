@@ -38,10 +38,11 @@ void version_leave(i64 me);                       // also for one who has died
 
 // --- the commit, under the lock ---
 
-// No memory at any of these: nothing has happened, and all that nobody needs has been given back. So once more may work, or else
-// when the disk has come further or somebody has left. Between ready() and the change of the tree nothing else may be taken.
+// If one of these has no memory the commit will not count; commit_undo, or commit_publish, which then says false, must follow. They
+// give back all that nobody needs. So once more may work, or else when the disk has come further or somebody has left.
 Version *commit_begin(Space *s); // the next version, to be written, and a space for its trees; 0: no memory
 void *commit_part(Version *w, i64 i, u64 size); // to be written: a copy of the part, or zeros if there is none; its size never changes; 0: no memory
+void *commit_take(u64 size); // a new block, to be written, for a row or a global: the first word has the number of the version, the rest anything; 0: no memory
 bool commit_drop(const void *block, u64 made); // the next version no longer has this block, made in that version. False: no memory;
                                                // who does not look at that learns it from commit_publish
 bool commit_publish(Version *w);               // now it counts; w->end and w->time are filled in. False: no memory. From here on the
@@ -51,7 +52,8 @@ void commit_undo(void);                        // instead of commit_publish: not
 // After a failed fsync, by who syncs, and under the lock: what is not stored is lost. The next version has the content of the stored
 // one, and counts as stored at once. newer has to drop all in a part that was made at `since` or later, but not the part itself; it is called for
 // parts of the newest version. Nobody waits any more for a change that he made before the version `waits`. False: no memory,
-// nothing has happened; then the service must start again from its file.
+// nothing has happened; then the service must start again from its file. Who syncs has to leave word of the failed fsync before, where
+// the next one finds it if he dies here: he would have to begin with this.
 bool commit_back(u64 waits, void (*newer)(Space *s, i64 i, const void *part, u64 since, void *arg), void *arg);
 bool version_lost(const Version *stored, u64 no); // whether the change that made this version is lost. The stored version has reached it
 void versions_repair(void);                    // after the death of the one who had the lock, before anybody else gets it

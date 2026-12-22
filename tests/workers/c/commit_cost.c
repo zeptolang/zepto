@@ -1,5 +1,6 @@
 // What a commit costs under the lock, without the journal line and without checking what a run has looked at (macOS counts instructions):
 //   cc -std=gnu11 -O2 -Wno-misleading-indentation -D_FORTIFY_SOURCE=0 -DZEPTO_RT_VISIBLE -I native/rt -o build/commit-cost tests/workers/c/commit_cost.c native/rt/trees.c
+#define COST
 #define main test_main
 #include "versions.c"
 #undef main

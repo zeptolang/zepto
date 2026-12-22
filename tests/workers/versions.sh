@@ -30,15 +30,15 @@ P
     if all "$t/bad" 2 > "$t/why"; then echo "NOT FOUND: $1"; bad=1; else echo "found: $1: $(cut -c1-140 "$t/why")"; fi
 }
 try "a block goes before the disk has the version that dropped it" 'if (g.until > stored) break;' 'if (g.until > stored + 1) break;'
-try "only the first version of a run is held" 'g.made <= held[i].last' 'g.made <= held[i].first'
-try "only the last version of a run is held" 'held[i].first < g.until' 'held[i].last < g.until'
-try "the last version that has a block does not hold it" 'held[i].first < g.until' 'held[i].first + 1 < g.until'
-try "a block made in the version that is held" 'g.made <= held[i].last' 'g.made < held[i].last'
+try "only the first version of a run is held" 'g->made <= held[i].last' 'g->made <= held[i].first'
+try "only the last version of a run is held" 'held[i].first < g->until' 'held[i].last < g->until'
+try "the last version that has a block does not hold it" 'held[i].first < g->until' 'held[i].first + 1 < g->until'
+try "a block made in the version that is held" 'g->made <= held[i].last' 'g->made < held[i].last'
 try "the last version of a run does not count" 'if (to < number(b)) to = number(b);' ''
 try "the number in the record that is coming counts alone" 'if (to < number(b)) to = number(b);' 'to = number(c);'
 try "the number in the record that is coming counts as the first one" '            from = number(a);
 ' ''
-try "slow ones are forgotten" 'needed ? !add(&st.slow, g) : !shared_give(g.block)' 'needed ? false : !shared_give(g.block)'
+try "slow ones are forgotten" 'stays ? !add(&st.slow, g) : g.block' 'stays ? false : g.block'
 try "slow ones are never looked at again" 'if (!st.left && st.slow.count &&' 'if (!st.left && st.slow.count && !now &&'
 try "slow ones are not looked at when there are many" ' || st.slow.bytes > st.kept + st.kept / 2 + little)' ')'
 try "some slow ones stay when nobody holds anything" '(!n || oldest' '(oldest'
@@ -49,17 +49,30 @@ try "a chunk that is used up is given back without a note" '        shared_note(
 try "chunks that are used up stay" 'tidy(&st.due), tidy(&st.slow);' 'tidy(&st.due);'
 try "the chunk of an empty queue is never filled anew" 'if (st.due.first == st.due.last && st.due.at == st.due.end) st.due.at = st.due.end = 0;' ''
 try "it does not stop when the room for notes is used" '        if (shared_busy()) return true;
-' ''
+        Gone g' '        Gone g'
 try "it stops for the notes and does not go on" '        if (shared_busy()) return true;
-' '        if (shared_busy()) return false;
-'
+        Gone g' '        if (shared_busy()) return false;
+        Gone g'
 try "a full memory stays full" '    if (failed) clean(true);
 ' ''
+try "a full memory: what is needed hides the rest" 'holes = all; more;)' 'holes = false; more;)'
+try "a full memory: only what is due is given back" 'empty(&st.slow, stored, held, n) || empty' 'empty'
+try "a full memory: only what is slow is given back" ' || empty(&st.due, stored, held, n));' ');'
+try "a full memory: it stops for the notes and does not go on" '            if (shared_busy()) return true;
+' '            if (shared_busy()) return false;
+'
+try "a full memory: it does not stop when the room for notes is used" '            if (shared_busy()) return true;
+' ''
+try "a full memory: a block goes before the disk has the version that dropped it" 'if (c->g[i].until > stored) return false;' 'if (c->g[i].until > stored + 1) return false;'
+try "a full memory: it does not see that somebody has left" 'for (i64 i = 0; i < n; i++) seen = ' 'for (i64 i = 0; i < n * 0; i++) seen = '
+try "a full memory: the lists never get shorter" 'little = all ? 0 : LITTLE' 'little = LITTLE'
 try "a full memory: the chunks of its lists stay" ' || (all && (st.due.used != st.due.first || st.slow.used != st.slow.first));' ';'
-try "a full memory: only what is due is given back" 'if (all && first) st.left' 'if (all && first && !now) st.left'
-try "a full memory: what a slow run holds keeps the rest" 'little = all ? 0 : LITTLE' 'little = LITTLE'
-try "no memory for a node is not noticed" '    failed = true;
-    return (u8 *)' '    return (u8 *)'
+try "a hole is not noted" 'if (!shared_note((u64 *)to_write(&g->block))) return false;' ''
+try "a hole still counts with its block" 'q->bytes -= shared_size(g->block);' 'q->bytes -= 0 * shared_size(g->block);'
+try "no memory for a row is not noticed" '    failed |= !p;
+    if (p) *p = now;' '    if (p) *p = now;'
+try "a new block does not say who has made it" '    if (p) *p = now;
+' ''
 try "the lists are not noted" 'if (!shared_note(&to[i])) failed = true;' ''
 try "the lists change after the version is published" '    settle();
     shared_done();
@@ -80,13 +93,14 @@ try "the version before is not forgotten when it is given back" '    area->befor
 }' '}'
 try "a version without a line waits for the next one" '    else walk(0);
 ' ''
-try "who syncs moves on whatever he finds" '> disk) return;' '> disk && !h) return;'
+try "who syncs moves on whatever he finds" '<= disk) atomic' '<= disk || h) atomic'
+try "who syncs stops at a record that is something else by now" 'else if (atomic_load_explicit(&area->stored, memory_order_acquire) == v) return;' 'else return;'
 try "the old record of a version is lost" 'if (!w || !commit_drop(v, v->no)) {' 'if (!w) {'
 try "the old part is lost" '(was && !commit_drop(was, *was))' '(was && !*was)'
 try "what was made in this commit waits like the others" 'made == now ? shared_give(block) : add' 'made > now ? shared_give(block) : add'
 try "no memory in the middle is not noticed" 'failed |= !good;' ''
-try "stepping back: what lives again stays in the queue" 'if (g.made <= stored->no && stored->no < g.until' 'if (0 && g.made <= stored->no && stored->no < g.until'
-try "stepping back: the record of the stored version is lost" ' && g.block != stored) continue;' ') continue;'
+try "stepping back: what lives again stays in the queue" 'if (g->block && g->block != stored' 'if (0 && g->block && g->block != stored'
+try "stepping back: the record of the stored version is lost" ' && g->block != stored' ''
 try "stepping back: what is newer is lost" '        newer(&s, (i64)i, part, since, arg);
 ' '        (void)newer, (void)arg;
 '

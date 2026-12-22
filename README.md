@@ -92,6 +92,8 @@ These look for mistakes, or tell a model what it has to know:
 | `zepto test --hostile PATH` | run the tests again with a restart before every request, every request twice, other servers that are down or answer nonsense, at other dates |
 | `zepto spec PATH` | what a service offers: routes, input, answers, tables, who may do what; without `PATH` the language, [SPEC.md](SPEC.md) |
 | `zepto context PATH` | the program in few tokens (`--budget N`), the most important parts first |
+| `zepto replay RECORDING PATH` | play back what a service recorded (started with `ZEPTO_RECORD=FOLDER`), show the request that failed and the rows it read; `--test FILE` writes a test that fails in the same way |
+| `zepto diff OLD NEW RECORDING` | run two versions on the recorded requests and list the answers and rows that differ |
 | `zepto mcp FOLDER` | `check`, `test`, `run`, `fmt`, `spec`, `context` and `explore` as tools for an agent (Model Context Protocol, on stdin and stdout). They take only paths in `FOLDER`; a program that they run may do all that you may |
 
 They do not replace a review. Of 30 mistakes that somebody else had planted in 15 real programs `explore` found 12: most crashes, some missing rights and checks, and hardly ever a wrong calculation, because the program does not contradict itself there.
@@ -158,6 +160,7 @@ Best of seven runs, seconds, the same algorithms in three languages (Go 1.27, GC
 | `selfnative/`, `selfx86/` | from there to a program for ARM64 and for x86-64, with its own linker |
 | `selfll/` | from there to LLVM, for `--release` |
 | `selftools/` | `explore`, `test --hostile`, `spec`, `context`, `mcp` |
+| `selfreplay/` | `replay`, `diff`; the runtime's part is `native/rt/record.c` |
 | `native/rt/` | the runtime, C without a libc: memory, text, tables, HTTP; `native/tls/`: https for `fetch`, rustls |
 | `release/` | the command `zepto`, and how a release is made |
 | [SPEC-ops.md](SPEC-ops.md), [SPEC-python.md](SPEC-python.md) | running a service; known differences from Python |

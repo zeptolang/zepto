@@ -1,5 +1,6 @@
 // Input, arguments and the environment, as in runtime/rt.go and runtime/files.go.
 #include "files.h"
+#include "record.h"
 #include "rt.h"
 #include "strings.h"
 
@@ -16,9 +17,16 @@ static void rest(void) {
     extern bool rt_arena_on;
     bool was = rt_arena_on; // stdin is kept for the whole program, not for a request
     rt_arena_on = false;
+    Str *known = rec_run ? rec_known(REC_STDIN) : 0;
+    if (known || rec_on == REC_PLAY) {
+        if (known) in_p = known->p, in_n = known->len;
+        rt_arena_on = was;
+        return;
+    }
     i64 e; // what came before an error counts
     Str *s = rt_read_to_end(0, 1 << 16, &e);
     in_p = s->p, in_n = s->len;
+    if (rec_run) rec_text(REC_STDIN, s);
     rt_arena_on = was;
 }
 
@@ -59,12 +67,13 @@ Str *input_(void) {
 }
 
 List *args_(void) {
+    if (rec_on == REC_PLAY) return rec_args();
     List *l = list_new(0, 8, SCAN);
     for (i64 i = 1; i < rt_argc; i++) list_push(l, (u64)str_c(rt_argv[i]));
     return l;
 }
 
-Str *env_(Str *name) { // a str?: 0 if the variable is missing or empty
+static Str *env_get(Str *name) {
     for (i64 i = 0; i < name->len; i++)
         if (name->p[i] == '=' || name->p[i] == 0) return 0; // no name of the environment holds these
     if (name->len == 0) return 0;
@@ -75,6 +84,14 @@ Str *env_(Str *name) { // a str?: 0 if the variable is missing or empty
         if (i == name->len && v[i] == '=') return v[i + 1] ? str_c((const char *)v + i + 1) : 0;
     }
     return 0;
+}
+
+Str *env_(Str *name) { // a str?: 0 if the variable is missing or empty
+    Str *v;
+    if (rec_run && rec_env(name, &v)) return v;
+    v = env_get(name);
+    if (rec_run) rec_env_put(name, v);
+    return v;
 }
 
 i64 rt_none_check(u64 v) {

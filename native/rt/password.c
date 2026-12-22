@@ -2,6 +2,7 @@
 // output. One round is two blocks of SHA-256 whose second half never changes. ARM64 and most x86-64 processors
 // have instructions for SHA-256; the plain version beside them runs everywhere and gives the same bytes.
 #include "password.h"
+#include "record.h"
 #include "sys.h"
 
 enum { ROUNDS = 600000 }; // passwordRounds of runtime/web.go. Hashes keep their number of rounds.
@@ -232,6 +233,7 @@ static void random_salt(u8 *p) {
         else r = sys_call(0, 500, (i64)p, 16, 0, 0, 0, 0) == 0 ? 16 : -1; // getentropy
     } while (r == -4);
     if (r != 16) failc("hash_password: the system gives no random numbers");
+    if (rec_on == REC_PLAY) rec_salt(p);
 }
 
 PwJob *pw_begin_hash(Str *p) {
@@ -366,8 +368,22 @@ static u64 password(i64 kind, Str *p, Str *hash) {
     return pw_result(&here, j);
 }
 
-Str *hash_password_(Str *p) { return (Str *)password(PW_HASH, p, 0); }
-i64 check_password_(Str *p, Str *hash) { return (i64)password(PW_CHECK, p, hash); }
+// (A recording gets the result from every run of a route: only the last one counts.)
+Str *hash_password_(Str *p) {
+    Str *h = rec_run ? rec_known(REC_HASH) : 0;
+    if (h) return h;
+    h = (Str *)password(PW_HASH, p, 0);
+    if (rec_run) rec_text(REC_HASH, h);
+    return h;
+}
+
+i64 check_password_(Str *p, Str *hash) {
+    Str *known = rec_run ? rec_known(REC_CHECK) : 0;
+    if (known) return known->p[0] == '1';
+    i64 ok = (i64)password(PW_CHECK, p, hash);
+    if (rec_run) rec_text(REC_CHECK, ok ? S("1") : S("0"));
+    return ok;
+}
 
 Str *pw_token(i64 n) {
     PwKept *k = next_kept();

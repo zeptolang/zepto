@@ -5,6 +5,7 @@
 #include "files.h"
 #include "gc.h"
 #include "limit.h"
+#include "record.h"
 #include "strings.h"
 
 struct TryFrame;
@@ -57,6 +58,7 @@ void journal_init(ProgramDecl *p) { program = p; }
 bool journal_open(void) { return journal.open; }
 i64 journal_last(void) { return journal.seq; }
 Str *journal_why(void) { return journal.why; }
+void journal_peek(Str **path, i64 *size, i64 **lines) { *path = journal.open ? journal.path : 0, *size = journal.size, *lines = &journal.lines; }
 
 // --- system calls; the texts are those of Go's *PathError: "write d/tables.jsonl: no space left on device" ---
 
@@ -68,19 +70,18 @@ static Str *path_error(const char *op, Str *path, i64 e) {
 
 i64 open_file(Str *path, i64 flags) {
     const char *p = cpath(path);
-    return p ? sys_open(p, flags, 0600) : -E_INVAL;
+    return p ? rec_io(sys_open(p, flags, 0600)) : -E_INVAL;
 }
 
 static i64 sys_truncate(i64 fd, i64 size) { // and goes to the end
     i64 r;
     do r = sys_call(46, 201, fd, size, 0, 0, 0, 0);
     while (r == -E_INTR);
-    if (r < 0) return r;
-    r = sys_call(62, 199, fd, size, 0, 0, 0, 0);
-    return r < 0 ? r : 0;
+    if (r >= 0) r = sys_call(62, 199, fd, size, 0, 0, 0, 0);
+    return rec_io(r < 0 ? r : 0);
 }
 
-i64 write_fully(i64 fd, const u8 *p, i64 n) {
+static i64 write_whole(i64 fd, const u8 *p, i64 n) {
     while (n > 0) {
         i64 w = sys_write(fd, p, n < MAX_RW ? n : MAX_RW);
         if (w == -E_INTR) continue;
@@ -91,9 +92,12 @@ i64 write_fully(i64 fd, const u8 *p, i64 n) {
     return 0;
 }
 
+i64 write_fully(i64 fd, const u8 *p, i64 n) { return rec_io(write_whole(fd, p, n)); }
+
 // As Go's File.Sync: on macOS fsync does not reach the disk, F_FULLFSYNC does; not every file system there knows it.
 i64 sys_fsync(i64 fd) {
     i64 r;
+    if (rec_on == REC_PLAY) return rec_io(0); // a recording that is played back need not last
     do {
         if (rt_os == 0) r = sys_call(82, 0, fd, 0, 0, 0, 0, 0);
         else {
@@ -101,25 +105,26 @@ i64 sys_fsync(i64 fd) {
             if (r == -E_NOTSUP_DARWIN) r = sys_call(0, 95, fd, 0, 0, 0, 0, 0);
         }
     } while (r == -E_INTR);
-    return r < 0 ? r : 0;
+    return rec_io(r < 0 ? r : 0);
 }
 
 i64 sys_rename(const char *from, const char *to) {
-    if (rt_os == 0) return sys_call(38, 0, -100, (i64)from, -100, (i64)to, 0, 0);
-    return sys_call(0, 128, (i64)from, (i64)to, 0, 0, 0, 0);
+    if (rt_os == 0) return rec_io(sys_call(38, 0, -100, (i64)from, -100, (i64)to, 0, 0));
+    return rec_io(sys_call(0, 128, (i64)from, (i64)to, 0, 0, 0, 0));
 }
 
 // Makes the file last: 0, or what went wrong. The tests make it fail while the file named by ZEPTO_TEST_FSYNC exists; only
 // once if there is something in it.
 static Str *sync_file(i64 fd, Str *path) {
 #ifdef ZEPTO_RUNTIME_TESTS
-    Str *flag = env_(S("ZEPTO_TEST_FSYNC"));
-    i64 t = flag ? open_file(flag, 0) : -1;
+    Str *flag = test_switch(S("ZEPTO_TEST_FSYNC"));
+    i64 t = flag && cpath(flag) ? sys_open(cpath(flag), 0, 0) : -1;
     if (t >= 0) {
         u8 c;
         bool once = sys_read(t, &c, 1) == 1;
         sys_close(t);
         if (once) sys_unlink(cpath(flag));
+        rec_io(-5); // EIO
         return S("fsync failed (test)");
     }
 #endif
@@ -129,7 +134,7 @@ static Str *sync_file(i64 fd, Str *path) {
 
 void journal_kill(const char *point) {
 #ifdef ZEPTO_RUNTIME_TESTS
-    Str *at = env_(S("ZEPTO_TEST_KILL"));
+    Str *at = test_switch(S("ZEPTO_TEST_KILL"));
     if (at && strEq(at, str_c(point)))
         for (;;) sys_call(129, 37, sys_call(172, 20, 0, 0, 0, 0, 0, 0), 9, 1, 0, 0, 0); // kill(getpid(), SIGKILL)
 #endif
@@ -477,6 +482,7 @@ static Str *read_header(JNode *h, StoredSchema *s) { // 0 or what is wrong
 static Str *header_line(RanList migrated) {
     u8 r[8];
     random_bytes(r, 8);
+    if (rec_on) rec_bytes(r, 8);
     Buf b = {0};
     buf_c(&b, "[\"zepto-data\", 2, {\"file\": \"");
     for (i64 i = 0; i < 16; i++) buf_add(&b, (const u8 *)"0123456789abcdef" + (r[i / 2] >> (i % 2 ? 0 : 4) & 15), 1);
@@ -832,7 +838,7 @@ static i64 rows_in_tables(void) {
     return n;
 }
 
-static bool mostly_history(void) { return journal.lines > 2 * rows_in_tables() + 1000; }
+static bool mostly_history(void) { return !rec_no_compact && journal.lines > 2 * rows_in_tables() + 1000; }
 
 // Reads the file into the tables. Returns the length of what counts.
 static i64 open_journal(Str *dir, Str *path) {
@@ -946,7 +952,7 @@ void journal_row(JournalLine *l, TableDecl *t, i64 id, Row r) {
 // Brings the file back to a length, so that no half-written line stays: the next one would be glued to it.
 static bool cut_file(i64 size) {
 #ifdef ZEPTO_RUNTIME_TESTS
-    if (env_(S("ZEPTO_TEST_CUT"))) return !(journal.broken = true);
+    if (test_switch(S("ZEPTO_TEST_CUT"))) return rec_io(-5), !(journal.broken = true);
 #endif
     if (sys_truncate(journal.fd, size) == 0) return true;
     journal.broken = true;
@@ -964,6 +970,7 @@ i64 journal_write(JournalLine *l) {
     // An fsync that fails here is not reported again to data_sync, so none is tried while lines of others wait for theirs.
     if (journal.broken && (journal.done != journal.seq || !repair())) return -2;
     buf_c(&l->b, "]\n");
+    if (rec_run) rec_wrote(l->b.p, l->b.n);
     i64 r = write_fully(journal.fd, l->b.p, l->b.n);
     if (r < 0) {
         Str *e = path_error("write", journal.path, r);
@@ -976,7 +983,30 @@ i64 journal_write(JournalLine *l) {
     }
     journal.size += l->b.n;
     journal.lines++, journal.seq++;
+    if (rec_run) rec_stored(l->b.p, l->b.n);
     return journal.seq;
+}
+
+// record.c, a recording is played back: a line that a run stored which the recording does not hold. 0, or what is wrong.
+Str *journal_take(const u8 *line, i64 n) {
+    bool arena = rt_arena_on;
+    rt_arena_on = false;
+    TryFrame f;
+    Line l = {0};
+    Str *e = read_line(line, n - 1, 0, S("the recording "), &l);
+    if (!e) e = rt_try_enter(&f);
+    if (!e) {
+        Loading to = {0, true};
+        load_line(&to, 0, l.recs, l.n);
+        i64 r = write_whole(journal.fd, line, n);
+        if (r < 0) fail(path_error("write", journal.path, r));
+        journal.size += n;
+        journal.lines++, journal.seq++;
+        journal_compact();
+        rt_try_leave(&f);
+    }
+    rt_arena_on = arena;
+    return e;
 }
 
 // Makes the tables hold what the file holds.
@@ -1093,6 +1123,10 @@ i64 journal_rewrite(Str *path, RanList migrated, void (*keep)(Str *path)) {
 // The new file holds every change, also those that no fsync covers yet, and it is on the disk before it takes the place.
 void journal_compact(void) {
     if (!journal.open || !mostly_history()) return;
+    if (rec_on && rec_compact()) { // it is recorded that there was no room
+        journal.lines = 0;
+        return;
+    }
     bool arena = rt_arena_on;
     rt_arena_on = false;
     TryFrame f;
@@ -1102,10 +1136,12 @@ void journal_compact(void) {
         remove_quietly(strCat(journal.path, S(".new")));
         journal.lines = 0;
         rt_arena_on = arena;
+        if (rec_on) rec_compacted(e);
         return;
     }
     i64 n = journal_rewrite(journal.path, journal.migrated, 0);
     rt_try_leave(&f);
+    if (rec_on) rec_compacted(0);
     i64 fd = open_file(journal.path, oflags(L_RDWR | L_CLOEXEC, D_RDWR | D_CLOEXEC)), r = fd;
     if (fd >= 0) r = sys_truncate(fd, n);
     if (r < 0) { // everything that was promised is in the new file

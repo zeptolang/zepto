@@ -11,7 +11,7 @@ from webtest import Server
 OPTS = dict(a.lstrip("-").partition("=")[::2] for a in sys.argv[2:])
 BESIDE = ["nothing", "reads", "table", "failed", "tokens"]
 ONCE = ["scalar", "in a function", "pattern", "append", "argument", "result", "other name", "default", "map", "map +=", "set", "nested", "field",
-        "method", "own get", "function value", "literal", "caught", "print", "eprint", "file", "remove", "fetch"]
+        "method", "own get", "function value", "literal", "caught", "print", "eprint", "file", "remove", "folder", "fetch"]
 
 
 def hash_ms(s, of=statistics.median):
@@ -55,6 +55,7 @@ def once(s):
         bad.append(f"the file has {t!r}")
     if t:
         os.unlink(s.dir + ".txt")
+    shutil.rmtree(s.dir + ".d", ignore_errors=True)
     r = s.get("/events", timeout=60)
     if not re.fullmatch(r"data: one\n\ndata: \d+\n\n", r.text):
         bad.append(f"events: {r.status} {r.text!r}")

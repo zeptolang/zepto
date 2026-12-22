@@ -4,6 +4,7 @@
 #include "desc.h"
 #include "errno.h"
 #include "files.h"
+#include "record.h"
 #include "rt.h"
 #include "strings.h"
 #include "sys.h"
@@ -26,7 +27,16 @@ extern bool rt_in_route; // web.c: true while a route runs (runtime/web.go's inR
 _Noreturn void failStatus(i64 status, Str *msg);
 
 // files.go's check of a *fs.PathError: "path: text", or 400 in a route for names no file can have.
+static int rec_op;   // record.c: what the program does with files, and with which path
+static Str *rec_path;
+static bool replayed(int op, Str *path, Str *text, u64 *known) {
+    if (rec_file(op, path, text, known)) return true;
+    rec_op = op, rec_path = path;
+    return false;
+}
+
 static _Noreturn void path_fail(Str *path, i64 e) {
+    if (rec_run && rec_path) rec_file_put(rec_op, rec_path, e, path == rec_path ? 0 : path, 0);
     if (rt_in_route) {
         if (e == (rt_os == 0 ? E_NAMETOOLONG_L : E_NAMETOOLONG_D))
             failStatus(400, S("the file name is too long"));
@@ -35,6 +45,8 @@ static _Noreturn void path_fail(Str *path, i64 e) {
     }
     failf("%s: %s", path, errno_text(e));
 }
+
+_Noreturn void rec_path_fail(Str *path, i64 e) { path_fail(path, e); }
 
 // A copy of the path with a NUL at the end, or 0 if the path holds a NUL (Go: EINVAL).
 const char *cpath(Str *p) {
@@ -126,6 +138,8 @@ Str *rt_read_to_end(i64 fd, i64 first, i64 *e) {
 }
 
 Str *read_file(Str *path) {
+    u64 known;
+    if (rec_run && replayed(REC_READ, path, 0, &known)) return (Str *)known;
     const char *p = cpath(path);
     if (!p) path_fail(path, E_INVAL);
     u32 mode;
@@ -136,6 +150,7 @@ Str *read_file(Str *path) {
     Str *s = rt_read_to_end(fd, 512, &e);
     sys_close(fd);
     if (e) path_fail(path, e);
+    if (rec_run) rec_file_put(REC_READ, path, 0, s, 0);
     return s;
 }
 
@@ -164,31 +179,55 @@ static void write_to(Str *path, Str *text, i64 flags) {
 }
 
 void write_file(Str *path, Str *text) {
+    u64 known;
+    if (rec_run && replayed(REC_WRITE_FILE, path, text, &known)) return;
     write_to(path, text, oflags(L_WRONLY | L_CREAT | L_TRUNC | L_CLOEXEC, D_WRONLY | D_CREAT | D_TRUNC | D_CLOEXEC));
+    if (rec_run) rec_file_put(REC_WRITE_FILE, path, 0, text, 0);
 }
 
 void append_file(Str *path, Str *text) {
+    u64 known;
+    if (rec_run && replayed(REC_APPEND, path, text, &known)) return;
     write_to(path, text, oflags(L_WRONLY | L_CREAT | L_APPEND | L_CLOEXEC, D_WRONLY | D_CREAT | D_APPEND | D_CLOEXEC));
+    if (rec_run) rec_file_put(REC_APPEND, path, 0, text, 0);
 }
 
 // --- asking ---
 
 i64 file_exists(Str *path) {
+    u64 known;
+    if (rec_run && replayed(REC_EXISTS, path, 0, &known)) return (i64)known;
     const char *p = cpath(path);
     u32 mode;
-    return p && sys_stat(p, true, &mode) == 0;
+    bool there = p && sys_stat(p, true, &mode) == 0;
+    if (rec_run) rec_file_put(REC_EXISTS, path, 0, 0, there);
+    return there;
 }
 
 i64 is_dir(Str *path) {
+    u64 known;
+    if (rec_run && replayed(REC_ISDIR, path, 0, &known)) return (i64)known;
     const char *p = cpath(path);
     u32 mode;
-    return p && sys_stat(p, true, &mode) == 0 && (mode & S_IFMT_) == S_IFDIR_;
+    bool dir = p && sys_stat(p, true, &mode) == 0 && (mode & S_IFMT_) == S_IFDIR_;
+    if (rec_run) rec_file_put(REC_ISDIR, path, 0, 0, dir);
+    return dir;
 }
 
 // os.ReadDir: the names without . and .., sorted by their bytes.
 void sortList(List *l, Desc *d, i64 rev);
 
 List *list_dir(Str *path) {
+    u64 known;
+    if (rec_run && !rec_opening && replayed(REC_LIST, path, 0, &known)) { // the names, each with a NUL behind it
+        List *l = list_new(0, 8, SCAN);
+        Str *all = (Str *)known;
+        for (i64 i = 0, k; i < all->len; i = k + 1) {
+            for (k = i; k < all->len && all->p[k]; k++) {}
+            list_push(l, (u64)str_new(all->p + i, k - i));
+        }
+        return l;
+    }
     const char *p = cpath(path);
     if (!p) path_fail(path, E_INVAL);
     i64 fd = sys_open(p, oflags(L_CLOEXEC, D_CLOEXEC), 0);
@@ -237,6 +276,11 @@ List *list_dir(Str *path) {
     sys_close(fd);
     static const Desc str_desc = {K_STR, 0};
     sortList(l, (Desc *)&str_desc, 0);
+    if (rec_run && !rec_opening) {
+        Buf b = {0};
+        for (i64 i = 0; i < l->len; i++) buf_str(&b, (Str *)list_get(l, i)), buf_add(&b, (const u8 *)"", 1);
+        rec_file_put(REC_LIST, path, 0, buf_done(&b), 0);
+    }
     return l;
 }
 
@@ -269,32 +313,47 @@ static i64 mkdir_all(Str *path, i64 perm, Str **bad) {
     return 0;
 }
 
-void make_dirs(Str *path, i64 mode) {
+void make_dirs(Str *path, i64 mode) { // of the data; make_dir is for programs
+    rec_path = 0;
     rt_seen = true;
     Str *bad = path;
     i64 e = mkdir_all(path, mode, &bad);
     if (e) path_fail(bad, e);
 }
 
-void make_dir(Str *path) { make_dirs(path, 0755); }
+void make_dir(Str *path) {
+    u64 known;
+    if (rec_run && replayed(REC_MKDIR, path, 0, &known)) return;
+    rt_seen = true;
+    Str *bad = path;
+    i64 e = mkdir_all(path, 0755, &bad);
+    if (e) path_fail(bad, e);
+    if (rec_run) rec_file_put(REC_MKDIR, path, 0, 0, 0);
+}
 
 // os.Remove: unlink, else rmdir, and the error of rmdir unless it is ENOTDIR.
 void remove_file(Str *path) {
+    u64 known;
+    if (rec_run && replayed(REC_REMOVE, path, 0, &known)) return;
     const char *p = cpath(path);
     if (!p) path_fail(path, E_INVAL);
     rt_seen = true;
-    i64 e = sys_unlink(p);
-    if (e == 0) return;
-    i64 e1 = sys_rmdir(p);
-    if (e1 == 0) return;
+    i64 e = sys_unlink(p), e1 = e == 0 ? 0 : sys_rmdir(p);
+    if (e1 == 0) {
+        if (rec_run) rec_file_put(REC_REMOVE, path, 0, 0, 0);
+        return;
+    }
     if (-e1 != E_NOTDIR) e = e1;
     path_fail(path, -e);
 }
 
 void make_executable(Str *path) {
+    u64 known;
+    if (rec_run && replayed(REC_CHMOD, path, 0, &known)) return;
     const char *p = cpath(path);
     if (!p) path_fail(path, E_INVAL);
     rt_seen = true;
     i64 r = sys_chmod(p, 0755);
     if (r < 0) path_fail(path, -r);
+    if (rec_run) rec_file_put(REC_CHMOD, path, 0, 0, 0);
 }

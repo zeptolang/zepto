@@ -17,6 +17,7 @@
 // (refused), and HTTP_PROXY (ignored: the connection is made directly).
 #include "desc.h"
 #include "fetch.h"
+#include "record.h"
 #include "tls.h"
 #include "rt.h"
 #include "sys.h"
@@ -1601,7 +1602,7 @@ static void connect_to(Http *h, Str *url, Str *name, i64 port, f64 timeout, bool
     h->local = net_local(r), h->remote = net_remote(r);
 }
 
-static Response *fetch_now(Str *url, Str *method, Str *body, void *headers, f64 timeout, bool public) {
+Response *fetch_now(Str *url, Str *method, Str *body, void *headers, f64 timeout, bool public) {
     Str *shown = safe_url(url);
     Address *a = address_parse(url);
     if (!a || (!is(a->scheme, "http") && !is(a->scheme, "https"))) failf("fetch %s: the address must start with http:// or https://", shown);
@@ -1710,9 +1711,10 @@ Response *fetch_(Str *url, Str *method, Str *body, void *headers, f64 timeout, i
     if (rt_fetch_changed && rt_fetch_changed()) failc("fetch must come before the first change to a table: call fetch first, then change rows");
     if (!(timeout > 0)) failc("fetch: the timeout must be more than 0 seconds");
     rt_seen = true; // the other side sees it, even if its answer comes before this route has to wait
-    if (!in_test) return fetch_now(url, method, body, headers, timeout, public);
-    Address *a = address_parse(url); // a test needs no fake answer to see that an address is refused
+    Response *r = in_test ? 0 : rec_run ? rec_fetch(url, method, body, headers, timeout, public) : fetch_now(url, method, body, headers, timeout, public);
+    if (r && rec_on != REC_PLAY) return r;
+    Address *a = address_parse(url); // a test needs no fake answer to see that an address is refused, and a playback does not ask for it
     NetAddr to;
     if (a && net_parse_ip(a->name->p, a->name->len, &to) == 1) allowed(&to, 1, public, safe_url(url));
-    return fake_answer(url);
+    return r ? r : fake_answer(url);
 }

@@ -2,6 +2,7 @@
 // route-error capture, global/table/fetch isolation, per-test timeouts, same-failure collapsing,
 // and exact output parity with runtime/test.go.
 #include "desc.h"
+#include "record.h"
 #include "rt.h"
 #include "strings.h"
 #include "sys.h"
@@ -605,6 +606,7 @@ static bool ends_with_c(Str *s, const char *suf) {
 
 _Noreturn void rt_run_tests(Tests *tests) {
     rt_in_test = true;
+    rec_on = rec_run = 0; // tests are not recorded
     rt_catch_alrm();
     Str *filter = rt_argc > 1 ? str_c(rt_argv[1]) : S("");
     i64 limit = 30;

@@ -192,7 +192,10 @@ fn compile_module(m: Module, stub: Code) -> MachProgram {
     let p = MachProgram(m, stub.w, [Placed(0, stub.rels)], {})
     let lines: [LineEntry] = []
     for f in m.funcs {
-        if m.opt { optimize(f) }
+        if m.opt {
+            optimize(f)
+            tidy(f)
+        }
         let out = compile_arm64(f)
         p.fn_at[f.name] = len(p.text)
         if f.where_name != "" {

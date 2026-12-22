@@ -108,11 +108,16 @@ def main (args : List String) : IO UInt32 := do
   if args = ["--forms"] then
     for s in accepted do IO.println s
     return 0
-  let [ir, dump] := args | IO.eprintln "usage: zmean IR DUMP | zmean --forms"; return 2
-  let fs ← match parseDump (← IO.FS.readFile dump) with | .ok fs => pure fs | .error m => IO.eprintln m; return 1
-  if ir = "-" then
-    for s in fs.foldl (fun all f => all.insertMany (used f)) ({} : HashSet String) do IO.println s
+  if args.head? = some "--used" then
+    let mut all : HashSet String := {}
+    for path in args.tail do
+      match parseDump (← IO.FS.readFile path) with
+      | .ok fs => for f in fs do all := all.insertMany (used f)
+      | .error m => IO.eprintln s!"{path}: {m}"; return 1
+    for s in all do IO.println s
     return 0
+  let [ir, dump] := args | IO.eprintln "usage: zmean IR DUMP | zmean --forms | zmean --used DUMP..."; return 2
+  let fs ← match parseDump (← IO.FS.readFile dump) with | .ok fs => pure fs | .error m => IO.eprintln m; return 1
   -- the data of the module at 0x10000, zeros at 0x20000, functions from 0x100000 on
   let mut syms : HashMap String W := HashMap.ofList [("bss", 0x20000)]
   let mut names : HashMap W String := {}

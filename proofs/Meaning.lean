@@ -110,7 +110,34 @@ def used (f : Fn) : HashSet String := Id.run do
       if begins.contains i then break
   return all
 
+/-! ### What the theorems assume of the marks (`HeadersOk`) -/
+
+/-- Where on its way the program comes for the first time to the claim that there is a header at an address: the block, the number of the
+instruction before which one could read it, the address. Before `optimize`. -/
+def early (f : Fn) : Except String (List (Nat × Nat × Term)) := do
+  let S ← f.before.prog true []
+  let hs := headsOf S
+  let mut out := []
+  for h : j in [0:f.before.blocks.size] do
+    let b := f.before.blocks[j]
+    let mut l := (S.blocks[j]!.exit.ahead ++ (b.back?.bind (·.exit? (fun _ => false) [])).elim [] Exit.ahead).flatMap fun t => (hs[t]?.getD []).map (·.1)
+    for k in (List.range (b.size - 1)).reverse do
+      let i := b[k]!
+      out := (l.eraseDups.filter (·.regs.any (i.dst == some ·))).map (j, k + 1, ·) ++ out
+      l := (← i.ops true fun _ => false).foldr (fun op l => op.reads.filterMap (fun (k, a) => if k == .header then some a else none) ++ l.filterMap op.back) l
+    out := l.eraseDups.map (j, 0, ·) ++ out
+  return out
+
 def main (args : List String) : IO UInt32 := do
+  if let ["--early", path] := args then
+    let fs ← match parseDump (← IO.FS.readFile path) with | .ok fs => pure fs | .error m => IO.eprintln m; return 1
+    for f in fs do
+      match early f with
+      | .error m => IO.eprintln s!"{f.name}: {m}"; return 1
+      | .ok l => for (j, k, a) in l do match a with
+        | .op2 .add (.reg r) (.cst o) => IO.println s!"{f.name} {j} {k} {r} {o.toInt}"
+        | a => IO.eprintln s!"{f.name}: a header at {repr a}"; return 1
+    return 0
   if args = ["--forms"] then
     for s in accepted do IO.println s
     return 0
@@ -122,7 +149,7 @@ def main (args : List String) : IO UInt32 := do
       | .error m => IO.eprintln s!"{path}: {m}"; return 1
     for s in all do IO.println s
     return 0
-  let [ir, dump] := args | IO.eprintln "usage: zmean IR DUMP | zmean --forms | zmean --used DUMP..."; return 2
+  let [ir, dump] := args | IO.eprintln "usage: zmean IR DUMP | zmean --early DUMP | zmean --forms | zmean --used DUMP..."; return 2
   let fs ← match parseDump (← IO.FS.readFile dump) with | .ok fs => pure fs | .error m => IO.eprintln m; return 1
   -- the data of the module at 0x10000, zeros at 0x20000, functions from 0x100000 on
   let mut syms : HashMap String W := HashMap.ofList [("bss", 0x20000)]

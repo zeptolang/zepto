@@ -250,9 +250,11 @@ def framesOk (f : Fn) : Bool :=
 /-- **Another test, not a part of the theorem.** The collector finds the values that it must keep in the frame and in the registers x19-x28
 (rbx, r12-r15), not in those of floats: no step may put a value there that the program did not. -/
 def rootsOk (f : Fn) : Bool :=
-  let casts (c : Code) : Nat := c.blocks.foldl (init := 0) fun n b => n + b.countP fun i =>
-    i.op == "bitsf" || i.op == "mov" && i.dst.any c.isFloat && !i.a.any c.isFloat
-  casts f.after ≤ casts f.before && casts f.tidy ≤ casts f.before
+  let casts (c : Code) : List (String × Nat × Nat) := c.blocks.toList.flatMap fun b => b.toList.filterMap fun i =>
+    if i.op == "bitsf" || i.op == "mov" && i.dst.any c.isFloat && !i.a.any c.isFloat then some (i.op, i.pos) else none
+  let same (c : Code) : Bool :=  -- the registers of the program keep their class, and only what it moved to those of floats is moved there
+    (casts c).all (casts f.before).contains && (List.range f.before.float.size).all fun r => c.isFloat r == f.before.isFloat r
+  same f.after && (f.tidy.blocks.isEmpty || same f.tidy)
 
 /-- Both steps: `zcheck` says nothing about a function for which this is `ok`. -/
 def checkFn (f : Fn) : Except String Unit := do

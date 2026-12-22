@@ -230,6 +230,7 @@ def throws (o : Op) := !ok (prog [([o, .set 9 (n 6), leave_ 0], ret []), ([], re
 -- it reads at null, or through what is no header, and the source does not; the source read it, but before a call that changed what is there
 #guard one ([], ret []) ([look 0], ret [])
 #guard one ([.set 9 (.hdr 0 (n 0x1000))], ret []) ([.set 9 (.hdr 0 (n 0x1008))], ret [])
+#guard one ([.set 9 (mem 0x1008)], ret []) ([.set 9 (.hdr 0 (n 0x1008))], ret [])
 def twice (between : List Op) := prog [([.set 4 (.hdr 0 (n 0x1000))] ++ between, ret [r 4])]
 def again (between : List Op) := prog [([.set 4 (.hdr 0 (n 0x1000))] ++ between ++ [.set 5 (.hdr 0 (n 0x1000))], ret [r 4])]
 #guard good (twice [.store 8 (n 64) (n 1)]) (again [.store 8 (n 64) (n 1)]) [at_ 0]
@@ -249,6 +250,9 @@ def early_ (copy : List Op) (by_ : Nat := 0) (heads : Prog → Heads := headsOf)
 #guard !early_ [.set 2 (.op1 .known (r 0))] 2                 -- the translator says that it is a list only from here on
 #guard !early_ [.set 0 (n 0x1000)] && !early_ [] 7
 #guard !ok (lengths [] 0) once lengthCuts                     -- a step that may not read headers earlier
+-- where a header is, a load of another size is no load of the header
+def once1 := { once with blocks := once.blocks.set! 3 ⟨[.set 5 (.hdr 0 (r 0)), .set 6 (.load 0 1 (r 0))], .jmp 0⟩ }
+#guard !ok (lengths [] 0) once1 lengthCuts [] (some (headsOf (lengths [] 0)))
 -- claims that are not so: nothing is read, another register is; a circle that never comes to the load
 #guard !early_ [] 0 fun _ => #[[(r 7, 9)], [(r 0, 0)], [], [(r 0, 10)]]
 #guard early_ [] 0 fun _ => #[[(r 0, 1)], [(r 0, 0)], [], [(r 0, 2)]]
@@ -342,12 +346,18 @@ def framed (n : Nat) (k imm : Int) (enter : Bool) : Fn :=
 
 /-! ## Values where the collector does not look (`rootsOk`, a test) -/
 
-def cast (before after : Nat) : Fn :=
+def cast (before after : Nat) (tidy := after) : Fn :=
   let i : Ins := { op := "bitsf", dst := some 1, a := some 0, b := none, c := none, imm := 0, cond := .eq, size := 0, hdr := false, pos := (1, 0), sym := "", t := 0, e := 0, args := [] }
   let code (k : Nat) : Code := { blocks := #[Array.replicate k i ++ #[{ i with op := "mov" }, { i with op := "ret" }]], float := #[true, true] }
-  { before := code before, after := code after }
-#guard rootsOk (cast 1 1) && !rootsOk (cast 0 1)
-#guard !rootsOk { cast 0 0 with after := { (cast 0 0).after with float := #[false, true] } }
+  { before := code before, after := code after, tidy := code tidy }
+#guard rootsOk (cast 1 1) && rootsOk (cast 1 2) && !rootsOk (cast 0 1) && !rootsOk (cast 0 0 1)
+-- the class of a register: of one that the program has, and of a new one
+def reclass (float : Array Bool) : Fn := { cast 0 0 with after := { (cast 0 0).after with float } }
+#guard rootsOk (reclass #[true, true]) && !rootsOk (reclass #[true, false]) && !rootsOk (reclass #[false, true])
+def newReg (op : String) (float : Array Bool) : Fn :=
+  let f := cast 0 0
+  { f with after := { blocks := f.after.blocks.map (·.map fun i => if i.op == "mov" then { i with op, dst := some 3, a := some 2 } else i), float } }
+#guard rootsOk (newReg "mov" #[true, true, true, true]) && !rootsOk (newReg "mov" #[true, true, false, true])
 #guard (match checkFn (cast 0 1) with | .error m => m == "a value where the collector does not look" | .ok _ => false)
 
 end Zepto.Cases

@@ -89,6 +89,29 @@ def lost (f : Fn) : Fn := { f with rels := f.rels.filter (·.sym != "rt_stack_ov
 #guard !readsArm { arm with rels := arm.rels.map fun r => if r.at_ == 2 then { r with add := 4096 } else r }
 #guard !readsArm { arm with rels := arm.rels.map fun r => if r.at_ == 3 then { r with add := 8 } else r }
 
+-- addresses that the linker writes where no instruction has its place for one, twice at one place, or of the frame under its name
+def withRels (f : Fn) (g : List Rel → List Rel) : Fn := { f with rels := (g f.rels.toList).toArray }
+def address (at_ : Nat) (sym := "f_tell") : Rel := { arm.rels[3]! with at_, sym }
+#guard readsArm (withRels arm id) && !readsArm (withRels arm (· ++ [address 102])) && !readsX86 (withRels x86 (· ++ [address 321]))
+#guard !readsArm (withRels arm (address 0 :: ·)) && !readsX86 (withRels x86 (address 0 :: ·))
+#guard !readsArm (withRels arm fun l => l.map fun r => if r.at_ = 49 then { r with kind := 1 } else r)
+#guard !readsArm (withRels arm fun l => l.map fun r => if r.at_ = 49 then { r with sym := frameSym } else r)
+#guard !readsX86 (withRels x86 fun l => l.map fun r => if r.at_ = 146 then { r with sym := frameSym } else r)
+-- the table of lines: the runtime searches it by halves
+#guard !readsArm { arm with lines := arm.lines.reverse } && !readsX86 { x86 with lines := x86.lines.reverse }
+-- a load by the stack pointer and an index; what the system may have put into x18
+#guard readsArm (put arm 62 [0xF8617800]) && !readsArm (put arm 62 [0xF8617BE0])
+#guard readsArm (put arm 62 [0xAA1103E0]) && !readsArm (put arm 62 [0xAA1203E0])
+-- a call with more arguments than the frame has room for
+def many : Fn := { arm with after := { arm.after with blocks := arm.after.blocks.map (·.map fun i => if i.sym == "f_tell" then { i with args := List.replicate 9 1 } else i) } }
+#guard match armProg many with | .error m => m == "no room for the arguments of calls" | .ok _ => false
+-- a function of C that leaves its result in the lowest 8 bits only
+#guard !readsX86 { x86 with low8 := ["f_tell"] }
+-- behind the last instruction there is nothing
+def ends (code : Except String (Prog × Nat × List (Nat × Nat))) (n : Nat) : Bool :=
+  match code with | .ok (T, _, _) => (List.range n).any fun j => let b : Block := T.blocks[j]!; !b.ops.isEmpty && b.exit == .nowhere | .error _ => false
+#guard ends (armProg arm) arm.code.size && ends (x86Prog x86) x86.code.size
+
 /-- `work` without its check of the stack, everything else right. -/
 def unchecked : Fn := { arm with
   code := (arm.code.extract 0 2 ++ arm.code.extract 6 arm.code.size).set! 87 0xD4200020, at_ := arm.at_.map (· - 4)
@@ -99,5 +122,9 @@ def unchecked : Fn := { arm with
 /-- The IR of `work` with another jump at the end of its first block. -/
 def jumps (t : Nat) : Except String Prog := { arm.before with blocks := arm.before.blocks.modify 0 fun b => b.modify (b.size - 1) ({ · with t }) }.prog true []
 #guard (jumps 1).toBool && !(jumps 8).toBool && !(jumps nowhere).toBool
+#guard !(({} : Code).prog true []).toBool
+/-- An instruction that takes the address of a symbol. -/
+def named (sym : String) : Ins := { arm.before.blocks[0]![0]! with op := "addr", dst := some 0, sym }
+#guard ((named "d.0").ops true fun _ => false).toBool && !((named frameSym).ops true fun _ => false).toBool
 
 end Zepto.Example

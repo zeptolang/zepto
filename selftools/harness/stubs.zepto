@@ -90,6 +90,16 @@ fn zx_rt_init_globals() {}
 fn zx_rt_f_main() {}
 fn zx_rt_rt_gc() {}
 
+fn zx_rt_flushOut() {}
+
+fn zx_rt_strToInt(s: str) -> int {
+    return 0
+}
+
+fn zx_rt_strToFloat(s: str) -> float {
+    return 0.0
+}
+
 fn zx_rt_web_call(method: str, path: str, body: str, kind: str, token: str, headers: {str: str}, routes: int, desc: int) -> int {
     return 0
 }

@@ -15,7 +15,7 @@ struct SpecRoute {
     login: [str]
     checks: [str]
     errors: [SpecError]
-    answers: [int]  # the statuses that a Response in the code names
+    answers: [int]  # the statuses that a Response in the code names, 0 for one that it works out
     reads: [str]
     changes: [str]
     fetches: bool
@@ -156,7 +156,11 @@ fn service_spec(c: Checker, files: [Source]) -> ServiceSpec {
             }
         }
         let errors = [SpecError(q.0, q.1) for q in sorted(s.use.fails)] + [SpecError(0, m) for m in sorted(s.use.computed)]
-        let answers = if answer == "Response" { sorted(s.use.answers) } else { [] }
+        let answers = if answer == "Response" {
+            sorted(s.use.answers) + if s.use.more_answers { [0] } else { [] }
+        } else {
+            []
+        }
         out.routes.append(SpecRoute(r.method, r.path, f"{files[r.pos.file].name}:{r.pos.line}", input, status, answer, login, checks, errors, answers, sorted_list(s.use.reads), sorted_list(changed), s.use.fetches))
     }
     # the types that routes and tables name, and those that these name
@@ -239,7 +243,7 @@ fn spec_text(s: ServiceSpec, name: str) -> str {
             out.append(f"    errors: {"; ".join([error_text(e) for e in r.errors])}\n")
         }
         if len(r.answers) > 0 and r.answers != [200] {
-            out.append(f"    answers: {", ".join([str(n) for n in r.answers])}\n")
+            out.append(f"    answers: {", ".join([if n == 0 { "a status that the code works out" } else { str(n) } for n in r.answers])}\n")
         }
         if len(r.changes) > 0 { out.append(f"    changes: {", ".join(r.changes)}\n") }
         if r.fetches { out.append("    asks other servers\n") }

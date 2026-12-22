@@ -77,6 +77,7 @@ struct ZxModel {
     envs: [str]
     places: [str]  # file:line of each part of the program whose use is counted
     parsed: [int]  # types that the program reads with parse_json: what other servers may answer
-    lints: [str] = []  # what looks like a mistake in the text itself
     writes_files: bool = false  # it calls write_file or the like
+    numbers: [str] = []  # variables of the environment that it turns into numbers
+    lints: [str] = []  # what looks like a mistake in the text itself
 }

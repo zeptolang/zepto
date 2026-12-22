@@ -97,6 +97,7 @@ struct Zx {
     clock: int = 0
     tokens: int = 0
     secrets: [str] = []  # random tokens of this sequence
+    asked_env: {str} = set()  # variables of the environment that the program has got a made-up value for
     hashes: [str] = []
     hash_of: {str: str} = {}
     busy: bool = false  # a request runs

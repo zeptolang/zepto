@@ -333,14 +333,10 @@ fn service_model(c: Checker, files: [Source]) -> ZxModel {
     let times: {str} = set()
     let nums: {int} = set()
     let envs: {str} = set()
+    let numbers: {str} = set()
     let parsed: {int} = set()
     let note = (e: Expr) => {
         match e {
-            Ident(_, name) => {
-                if name in ["write_file", "append_file", "remove_file", "make_dir", "make_executable"] {
-                    m.m.writes_files = true
-                }
-            }
             StrLit(_, v) => {
                 hints(v, heads, times)
                 if 0 < len(v) <= 40 and v.count(" ") < 3 and "\n" not in v and "<" not in v {
@@ -358,6 +354,9 @@ fn service_model(c: Checker, files: [Source]) -> ZxModel {
                 }
             }
             IntLit(_, v) => { if v < 100000000 { nums.add(int(v)) } }
+            Call(_, Ident(_, "int" | "float" | "big" | "parse_int" | "parse_float" | "parse_big"), args, _) => {
+                if len(args) > 0 and env_in(args[0]) != "" { numbers.add(env_in(args[0])) }
+            }
             Call(_, Ident(_, "env"), args, _) => {
                 match args[0] {
                     StrLit(_, v) => envs.add(v)
@@ -452,6 +451,21 @@ fn service_model(c: Checker, files: [Source]) -> ZxModel {
     m.m.times = sorted_list(times)
     m.m.nums = sorted(list(nums))
     m.m.envs = sorted_list(envs)
+    m.m.writes_files = any([n in c.prog.words for n in ["write_file", "append_file", "remove_file", "make_dir", "make_executable"]])
+    m.m.numbers = sorted_list(numbers)
     m.m.parsed = sorted(list(parsed))
     return m.m
+}
+
+# env_in is the variable that `env("X")`, `env("X") ?? "5"` or `env("X")!` reads, "" for anything else.
+fn env_in(e: Expr) -> str {
+    return match e {
+        Coalesce(_, x, _) => env_in(x)
+        Unwrap(_, x) => env_in(x)
+        Call(_, Ident(_, "env"), args, _) => match args[0] {
+            StrLit(_, v) => v
+            _ => ""
+        }
+        _ => ""
+    }
 }

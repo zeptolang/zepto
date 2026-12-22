@@ -48,25 +48,62 @@ def unwritable(v):
 
 
 class Model:
-    def __init__(self): self.rows, self.last = {t: {} for t in COLS}, {t: 0 for t in COLS}
+    def __init__(self): self.rows, self.last, self.open, self.good = {t: {} for t in COLS}, {t: 0 for t in COLS}, {}, {}
 
     def wrong(self, t, r):
         for c, (to, _) in REFS[t].items():
             if r[c] is not None and r[c] not in self.rows[to]: raise Fail(f"{c}: there is no {to} {r[c]}", 409)
         if t == "Person" and not 0 <= r["age"] <= 150: raise Fail("age must be from 0 to 150", 409)
+        if t == "Person" and not 0 <= r["addr"]["floor"] <= 50: raise Fail("addr.floor must be from 0 to 50", 409)
         for cs in UNIQUE[t]:
             for o in self.rows[t].values():
                 if o["id"] != r["id"] and all(same(o[c], r[c]) for c in cs):
                     raise Fail(f"this {cs[0]} is already taken" if len(cs) == 1 else f"this {' and '.join(cs)} are already taken together", 409)
 
-    def put(self, t, r, new):  # stores a changed row or nothing
+    def put(self, t, r, new, replaced=()):  # stores a changed row or nothing; a list or struct that is changed stays the same one
         self.wrong(t, new)
-        self.rows[t][r["id"]] = new
+        for c in new:
+            if c in replaced or type(new[c]) not in (list, dict) or type(r[c]) != type(new[c]): r[c] = new[c]
+            elif c in ("tags",): r[c][:] = new[c]
+            elif c in ("by", "addr"): self.same_object(r[c], new[c])
+
+    def same_object(self, old, new):
+        for k in [k for k in old if k not in new]: del old[k]
+        for k, v in new.items():
+            if isinstance(v, list) and isinstance(old.get(k), list): old[k][:] = v
+            else: old[k] = v
 
     def row(self, o):
         r = self.rows[o["t"]].get(o["id"])
         if r is None: raise Fail("the value is none")
         return r
+
+    def change(self, t, r, body, ends=False):  # table_before, body, table_after. ends: the body changes the row itself, put() was not asked
+        key = (t, r["id"]); inside = self.open.get(key, 0)
+        if inside: self.wrong(t, r)  # what the outer change has done so far
+        self.good[key], self.open[key], held = copy.deepcopy(r), inside + 1, dict(r)
+        there = lambda: self.rows[t].get(r["id"]) is r
+        def check():
+            try: self.wrong(t, r)
+            except Fail:  # the program's own lists and structs again, not copies of them
+                for c, v in self.good[key].items():
+                    v, r[c] = copy.deepcopy(v), held[c]
+                    if canon(r[c]) == canon(v): pass
+                    elif c == "tags": r[c][:] = v
+                    elif c in ("by", "addr"): r[c].clear(), r[c].update(v)
+                    else: r[c] = v
+                raise
+        try: out = body()
+        except Fail:
+            if not inside and there():  # the outermost change has failed on its way: the row keeps what it may keep
+                try: check()
+                except Fail: pass
+            raise
+        finally: self.open[key] -= 1
+        if there():
+            if ends: check()
+            self.good[key] = copy.deepcopy(r)
+        return out
 
     def touch(self, t, i):
         if (t, i) not in self.touched: self.touched.append((t, i))
@@ -97,6 +134,7 @@ class Model:
         elif f == "by": r["by"].setdefault(x, []).append(1)
         elif f == "city": r["addr"]["city"] = x
         elif f == "zips": r["addr"]["zips"].append(x)
+        elif f == "floor": r["addr"]["floor"] = x
 
     def op(self, o):
         k, t = o["k"], o.get("t")
@@ -114,24 +152,39 @@ class Model:
         if k == "share":
             q = self.rows["Person"].get(o["id2"])
             if q is None: raise Fail("the value is none")
-            for z in (r, q): self.touch(t, z["id"]); z["tags"] = [o["x"]]
+            for z in (r, q): self.touch(t, z["id"]); self.change(t, z, lambda: z.update(tags=[o["x"]]), True)
             return "ok"
         if k == "del": self.delete(t, r); return "ok"
         if k == "stale": self.delete(t, r); raise Fail(f"this row of {t} was deleted")
         self.touch(t, r["id"])
-        if k == "half": self.nest(r, o); raise Fail("half")
-        new = copy.deepcopy(r)
-        if k == "set": new[o["c"]] = value(t, o["c"], o["v"])
-        elif k == "multi":
-            for c, v in o["v"].items(): new[c] = value(t, c, v)
-        elif k == "nest":
-            try: self.nest(new, o)
-            except Fail: raise
-        self.put(t, r, new)
-        return "ok"
+        def half(): self.nest(r, o); raise Fail("half")
+        if k == "half": return self.change(t, r, half)
+        def inside():
+            me, out = r["addr"], []
+            me["city"] = o["x"]
+            if "floor" in o: me["floor"] = o["floor"]
+            for i in o["in"]:
+                if i.get("try"):
+                    try: out.append(self.op(i))
+                    except Fail as e: out.append("caught " + e.msg)
+                else: out.append(self.op(i))
+            if "age" in o: r["age"] = o["age"]
+            else: me["zips"].append(77); me["floor"] += 1
+            return f"ok ({' & '.join(out)})"
+        if k == "inside": return self.change(t, r, inside, True)
+        def one():
+            new = copy.deepcopy(r)
+            if k == "set": new[o["c"]] = value(t, o["c"], o["v"])
+            elif k == "multi":
+                for c, v in o["v"].items(): new[c] = value(t, c, v)
+            elif k == "nest": self.nest(new, o)
+            self.put(t, r, new, (o["c"],) if k == "set" else o["v"] if k == "multi" else ())
+            return "ok"
+        return self.change(t, r, one)
 
     def run(self, ops):
         before, self.touched, out = (copy.deepcopy(self.rows), dict(self.last)), [], []
+        self.open, self.good = {}, {}
         try:
             for o in ops:
                 if o.get("try"):
@@ -188,10 +241,14 @@ class Gen:
         if self.mode not in ('go', 'mem') and r.random() < .004: x = {"score": "nan", "f": "inf", "of": "-inf", "name": BAD, "nick": "x" + BAD}.get(c, x)
         return x
 
-    def op(self):
+    def op(self, inside=None):  # inside: the id of the Person whose change goes on
         r = self.r; n = sum(map(len, self.m.rows.values()))
+        if inside and r.random() < .25:  # the same part is changed through the row, refused and caught, and the method goes on
+            o = {"t": "Person", "id": inside, "try": True, "tr": True}
+            return o | r.choice([{"k": "nest", "f": "floor", "x": 54}, {"k": "inside", "x": self.text(), "age": 151, "in": []}, {"k": "inside", "x": self.text(), "floor": 60, "in": []}])
         t = r.choice(["Team", "Person", "Person", "Pair", "Pair", "Wide"])
-        k = r.choices(["add", "set", "multi", "nest", "half", "share", "del", "stale", "all", "find", "count", "boom"], [10 if n < 60 else 3, 10, 4, 5, 1.5, 1, 4 if n > 10 else 1, .3, 1, 1, 1, .3])[0]
+        k = r.choices(["add", "set", "multi", "nest", "half", "share", "del", "stale", "all", "find", "count", "boom", "inside"],
+                      [10 if n < 60 else 3, 10, 4, 5, 1.5, 1, 4 if n > 10 else 1, .3, 1, 1, 1, .3, 0 if self.mode == "go" else 3])[0]
         if self.mode == "go" and k in ("multi", "half", "stale", "all", "find", "count"): k = "set"
         o = {"k": k, "t": t}
         if k == "add": o["v"] = {c: self.val(t, c) for c in COLS[t]}
@@ -202,12 +259,18 @@ class Gen:
             o["v"] = {c: copy.deepcopy(row[c]) if row else self.val(t, c) for c in r.sample(cs, r.randint(1, min(3, len(cs))))}
             if any(unwritable(v) for v in o["v"].values()): o["v"] = {}
         else:
-            if k in ("nest", "half", "share"): o["t"] = t = "Person"
-            o["id"] = self.id(t)
+            if k in ("nest", "half", "share", "inside"): o["t"] = t = "Person"
+            if inside and r.random() < .7: o["t"] = t = "Person"
+            o["id"] = inside if inside and t == "Person" and r.random() < .8 else self.id(t)
             if k == "set": o["c"] = r.choice(COLS[t]); o["v"] = self.val(t, o["c"])
             if k == "multi": o["v"] = {c: self.val(t, c) for c in r.sample(COLS[t], r.randint(1, min(4, len(COLS[t]))))}
-            if k in ("nest", "half"): o["f"] = r.choice(["tags", "tag0", "by", "city", "zips"]); o["x"] = r.randint(0, 99) if o["f"] == "zips" else self.text()
+            if k in ("nest", "half"): o["f"] = r.choice(["tags", "tag0", "by", "city", "zips"] + ["floor"] * (self.mode != "go")); o["x"] = r.randint(0, 60) if o["f"] in ("zips", "floor") else self.text()
             if k == "share": o["id2"] = self.id(t); o["x"] = self.text()
+            if k == "inside" and r.random() < .2: o["age"] = r.choice([3, 151, 151])
+            elif k == "inside" and r.random() < .3: o["floor"] = r.choice([0, 20, 49, 50, 51, 60])
+            if k == "inside": o["x"] = self.text(); o["in"] = [self.op(o["id"]) for _ in range(r.randint(0, 3))]
+            if inside and t == "Person" and o["id"] == inside and k in ("set", "multi") and r.random() < .3:  # one that is refused, alone or with a new addr
+                o |= {"k": "multi", "v": {"age": 151} | ({"addr": self.val(t, "addr")} if r.random() < .5 else {}) | ({"tags": []} if r.random() < .3 else {}), "try": True, "tr": True}; o.pop("c", 0)
         if self.mode in ("plain", "go", "mem") and r.random() < .35: o["try"] = o["tr"] = True
         return o
 

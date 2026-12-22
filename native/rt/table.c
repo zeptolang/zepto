@@ -423,8 +423,11 @@ static bool refile(Table *t, Rec *k, bool must) {
 static struct {
     i64 no; // the number of this transaction
     Rec *first, *last;
-    Rec *open; // the row whose change began last
-    i64 nopen, nloose;
+    struct Change {
+        Rec *k;    // 0: the row was deleted meanwhile
+        u64 *held; // for one that began inside of another one of its row: what the program had in the row then
+    } *open;       // the changes that go on, the one that began last at the end
+    i64 nopen, capopen, nloose;
 } tx;
 
 static Rec *rec_new(Table *t, Row r) {
@@ -443,16 +446,39 @@ static void rec_link(Rec *k) { // the row is stored at the end, whatever happens
     tx.last = k;
 }
 
-static void change_over(Rec *k) {
-    Rec **p = &tx.open;
-    while (*p != k) p = &(*p)->under;
-    *p = k->under;
-    k->open = false, tx.nopen--;
+// A change begins. More than a few at a time are only there if a method of a part of a row calls itself.
+static bool change_room(void) {
+    static struct Change few[16];
+    if (!tx.open) tx.open = few, tx.capopen = 16;
+    if (tx.nopen < tx.capopen) return true;
+    struct Change *more = store_alloc(2 * sizeof few[0] * (u64)tx.capopen);
+    if (!more) return false;
+    memcpy(more, tx.open, sizeof few[0] * (u64)tx.nopen);
+    if (tx.open != few) store_free(tx.open);
+    tx.open = more, tx.capopen *= 2;
+    return true;
+}
+
+static void no_changes(void) {
+    for (i64 i = 0; i < tx.nopen; i++)
+        if (tx.open[i].held) store_free(tx.open[i].held);
+    if (tx.capopen > 16) store_free(tx.open);
+    tx.open = 0, tx.nopen = tx.capopen = 0;
+}
+
+static void change_over(void) { // the one that began last
+    struct Change *x = &tx.open[--tx.nopen];
+    if (x->k) x->k->open--;
+    if (x->held) store_free(x->held);
+    if (tx.nopen == 0) no_changes();
 }
 
 // The rows that the program is changing may hold the only pointers to new values.
 static void table_roots(void) {
-    for (Rec *k = tx.open; k; k = k->under) {
+    for (i64 i = 0; i < tx.nopen; i++) {
+        Rec *k = tx.open[i].k;
+        if (!k) continue;
+        if (tx.open[i].held) rt_gc_scan(tx.open[i].held, tx.open[i].held + k->t->d->ncols);
         rt_gc_scan(k->r, k->r + k->t->d->ncols);
         rt_gc_scan(k->gave, k->gave + k->t->d->ncols); // or another block could come to the address of one that pack_row asks for
     }
@@ -461,7 +487,8 @@ static void table_roots(void) {
 }
 
 static void clear_tx(void) {
-    tx.first = tx.last = tx.open = 0, tx.nopen = tx.nloose = 0;
+    no_changes();
+    tx.first = tx.last = 0, tx.nloose = 0;
     tx.no++;
 }
 
@@ -529,17 +556,18 @@ void tx_undo(void) {
 
 i64 tables_changing(void) { return tx.nopen; }
 
-void table_give_up(i64 changing) {
-    while (tx.nopen > changing) {
-        Rec *k = tx.open;
-        Table *t = k->t;
-        // What the change has stored before it failed stays, as in the Go build, and the row is found under it.
-        if (!pack_row(t, k->r, k->was, k->gave, k->spare)) no_memory();
-        memcpy(k->r, k->spare, 8 * t->d->ncols);
-        refile(t, k, true);
-        change_over(k);
-        drop_values(t, k->was, k->r, k->old, SHARED_SEEN);
+// A change that began inside of another one of the same row is over, and that one goes on: the indexes have the row under
+// its new values now, k->spare has them packed, and they are what a change inside would go back to. The program keeps the
+// lists, maps and structs that it is changing.
+static void go_on(Table *t, Rec *k) {
+    for (i64 c = 1; c < t->d->ncols; c++) {
+        if (k->spare[c] == k->was[c]) continue;
+        if (t->how[c] == OWN) k->gave[c] = 0; // spare has no clone of it but a block with an order of its own
+        else k->r[c] = k->spare[c];
     }
+    drop_values(t, k->was, k->spare, k->old, SHARED_SEEN);
+    u64 *was = k->spare;
+    k->spare = k->was, k->was = k->filed = was;
 }
 
 i64 tx_commit(void) {
@@ -964,49 +992,143 @@ Row table_add(TableDecl *d, Row fresh) {
     return r;
 }
 
+static void put_away(Desc *d, u64 v, u64 but) {
+    void *b = v == but ? 0 : store_block(d, v);
+    if (b) store_free(b);
+}
+
+// What the changes of a row have done so far, packed in k->spare, becomes its state, if nothing is wrong with it.
+static Wrong settle(Table *t, Rec *k) {
+    Wrong w = check_row(t, k->r);
+    if (!w.what && !refile(t, k, false)) w.what = NO_MEMORY;
+    if (!w.what) go_on(t, k);
+    return w;
+}
+
+// A method of a part of a row changes the row. What it did to its part until now is checked first: if the end of the method
+// is refused, the row goes back to here, or to the end of this change.
+static void begin_inside(Table *t, Rec *k) {
+    i64 ncols = t->d->ncols;
+    u64 *held = change_room() ? store_alloc(8 * (u64)ncols) : 0;
+    if (!held || !pack_row(t, k->r, k->was, k->gave, k->spare)) {
+        if (held) store_free(held);
+        no_memory();
+    }
+    Wrong w = settle(t, k);
+    if (w.what) {
+        for (i64 c = 1; c < ncols; c++)
+            if (t->how[c] != WORD) put_away(field_desc(t->d->row, c), k->spare[c], k->was[c]);
+        store_free(held);
+        refuse_wrong(t, w);
+    }
+    memcpy(held, k->r, 8 * ncols);
+    tx.open[tx.nopen++] = (struct Change){k, held};
+    k->open++;
+}
+
 void table_before(TableDecl *d, Row r) {
     Table *t = alive(d, r);
     rt_gc_poll(); // every change retires blocks, and a loop of changes may allocate nothing in the heap
     Rec *k = REC(r), *fresh = 0;
-    if (!k && !(k = fresh = rec_new(t, r))) no_memory();
-    if (!(k->open ? pack_row(t, r, k->was, k->gave, k->spare) : clone_row(t, r, k->spare))) {
+    if (k && k->open) return begin_inside(t, k);
+    if (!change_room() || (!k && !(k = fresh = rec_new(t, r))) || !clone_row(t, r, k->spare)) {
         if (fresh) store_free(fresh);
         no_memory();
     }
     if (fresh) rec_link(fresh);
-    if (k->open) { // a method changes the row whose field it was called on
-        refile(t, k, true);
-        for (i64 c = 1; c < d->ncols; c++)
-            if (k->spare[c] != k->was[c]) k->gave[c] = 0; // spare has no clone of it but a block with an order of its own
-        drop_values(t, k->was, k->spare, k->old, SHARED_SEEN);
-    } else {
-        memcpy(k->gave, r, 8 * d->ncols);
-        // What can change is from here on the program's: it waits in the store until nobody points to it any more.
-        for (i64 c = 1; c < d->ncols; c++) {
-            if (t->how[c] != OWN) continue;
-            void *b = store_block(field_desc(d->row, c), r[c]);
-            if (b) store_retire(b);
-            if (k->saved && k->old[c] == r[c]) k->old[c] = k->spare[c];
-        }
-        k->open = true, k->under = tx.open, tx.open = k, tx.nopen++;
+    tx.open[tx.nopen++] = (struct Change){k, 0};
+    k->open = 1;
+    memcpy(k->gave, r, 8 * d->ncols);
+    // What can change is from here on the program's: it waits in the store until nobody points to it any more.
+    for (i64 c = 1; c < d->ncols; c++) {
+        if (t->how[c] != OWN) continue;
+        void *b = store_block(field_desc(d->row, c), r[c]);
+        if (b) store_retire(b);
+        if (k->saved && k->old[c] == r[c]) k->old[c] = k->spare[c];
     }
     u64 *was = k->spare;
     k->spare = k->was, k->was = k->filed = was;
     if (!k->saved) k->saved = true, memcpy(k->old, was, 8 * d->ncols);
 }
 
+// The change inside of another one has failed: the row is as it was before it, for a program that catches 409. k->spare has
+// the values that are refused, held what the program had in the row before. The lists, maps and structs from there are in the
+// row again themselves and not copies of them, because a method of one of them goes on. (Of what is deeper inside, only that
+// in which this change has touched nothing.)
+static void take_back(Table *t, Rec *k, const u64 *held) {
+    for (i64 c = 1; c < t->d->ncols; c++) {
+        if (t->how[c] == WORD) continue;
+        Desc *d = field_desc(t->d->row, c);
+        bool same = true;
+        if (t->how[c] == OWN) {
+            if (k->r[c] != held[c]) { // another one stands in its place
+                put_away(d, k->spare[c], k->was[c]);
+                if (!store_pack(d, held[c], &k->spare[c])) k->spare[c] = k->was[c], same = false;
+            }
+            same = same && (k->spare[c] == k->was[c] || store_alike(d, k->spare[c], k->was[c]));
+        }
+        put_away(d, k->spare[c], k->was[c]);
+        k->spare[c] = same;
+    }
+    for (i64 c = 1; c < t->d->ncols; c++) {
+        if (t->how[c] != OWN) k->r[c] = k->was[c];
+        else if (k->spare[c]) k->r[c] = held[c];
+        else { // the block is the program's, as at the beginning of a change
+            Desc *d = field_desc(t->d->row, c);
+            u64 v;
+            if (!store_clone(d, k->was[c], &v)) no_memory();
+            void *b = store_block(d, v);
+            if (b) store_retire(b);
+            k->gave[c] = v;
+            k->r[c] = store_put_back(d, held[c], v);
+        }
+    }
+}
+
+void table_give_up(i64 changing) {
+    while (tx.nopen > changing) {
+        Rec *k = tx.open[tx.nopen - 1].k;
+        if (k && k->open == 1) {
+            // What the change has stored before it failed stays, as in the Go build, and the row is found under it, unless
+            // the table could not keep it: the next start would refuse such a row. If the change began inside of another one,
+            // that one goes on, and its end or the next change inside of it sees to the rest.
+            Table *t = k->t;
+            if (!pack_row(t, k->r, k->was, k->gave, k->spare)) no_memory();
+            memcpy(k->r, k->spare, 8 * t->d->ncols);
+            bool wrong = check_row(t, k->r).what != FINE || !refile(t, k, false);
+            drop_values(t, wrong ? k->r : k->was, wrong ? k->was : k->r, wrong ? 0 : k->old, wrong ? UNSEEN : SHARED_SEEN);
+            if (wrong) memcpy(k->r, k->was, 8 * t->d->ncols);
+        }
+        change_over();
+    }
+}
+
 void table_after(TableDecl *d, Row r) {
     Table *t = d->table;
-    Rec *k = REC(r);
-    if (!k || !k->open) return;
+    Rec *k = tx.nopen ? tx.open[tx.nopen - 1].k : 0;
+    if (!k || k->r != r) { // the row was deleted meanwhile
+        if (tx.nopen && !k) change_over();
+        return;
+    }
     Wrong w = {0};
+    if (k->open > 1) { // a method of a part of the row has changed the row, and goes on with its part
+        const u64 *held = tx.open[tx.nopen - 1].held;
+        if (!pack_row(t, r, k->was, k->gave, k->spare)) no_memory();
+        w = settle(t, k);
+        if (w.what) take_back(t, k, held);
+        else for (i64 c = 1; c < d->ncols; c++) // row.tags = xs shares nothing with xs, here neither
+            if (t->how[c] == OWN && r[c] != held[c]) r[c] = value_copy(field_desc(d->row, c), r[c]);
+        change_over();
+        if (w.what) refuse_wrong(t, w);
+        return;
+    }
     if (pack_row(t, r, k->was, k->gave, k->spare)) {
         memcpy(r, k->spare, 8 * d->ncols);
         w = check_row(t, r);
         if (!w.what && !refile(t, k, false)) w.what = NO_MEMORY;
         if (w.what) drop_values(t, r, k->was, 0, UNSEEN);
     } else w.what = NO_MEMORY;
-    change_over(k);
+    change_over();
     k->filed = r;
     if (w.what) { // the change did not happen, also for a program that catches 409
         memcpy(r, k->was, 8 * d->ncols);
@@ -1089,7 +1211,11 @@ void table_delete(TableDecl *d, Row r) {
         if (!k->saved) k->saved = true, memcpy(k->old, r, 8 * t->d->ncols);
         unfile_row(t, r);
         ids_set(&t->rows, k->id, 0), t->n--;
-        if (k->open) change_over(k), k->loose = true, tx.nloose++;
+        if (k->open) { // its changes are over, but the program is still inside of them
+            for (i64 i = 0; i < tx.nopen; i++)
+                if (tx.open[i].k == k) tx.open[i].k = 0;
+            k->open = 0, k->loose = true, tx.nloose++;
+        }
         k->deleted = true;
     }
 }

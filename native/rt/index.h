@@ -10,12 +10,12 @@
 // What the transaction that goes on knows about a row it has touched (table.c). A row has one word in front of its
 // columns: this, or 0.
 typedef struct Rec {
-    struct Rec *next, *under; // all, in the order in which they were first touched; those whose change goes on
+    struct Rec *next; // in the order in which they were first touched
     struct Table *t;
     Row r;
     i64 id;
     u64 *filed; // the values under which the indexes have the row: r, or was
-    bool open;    // between table_before and table_after
+    i64 open;     // how many changes of it go on: between table_before and table_after, one inside another
     bool saved;   // old holds the values before the transaction
     bool added, deleted;
     bool loose;   // deleted while it was open: r may point to the heap, was holds the values that belong to it

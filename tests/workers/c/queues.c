@@ -5,7 +5,9 @@
 // After every step each version that is held, the stored and the newest one are as they were, each block has one place, and the counts of
 // the lists are right. After a commit that found no memory nothing waits that nobody needs, and the lists have no chunk too many. In half of
 // the long ones there is room for few notes, so that giving back takes several goes; and at times somebody announces a record that is
-// something else by now, with any number in it, and sees that himself a little later.
+// something else by now, with any number in it, and sees that himself a little later. At other times the one who holds the oldest version
+// leaves in the middle of a commit: if there was no memory, a few good commits later nothing is among the slow ones that nobody needs.
+// The same after a death, if it is so without the death; with DEATHS some are tried where many wait for one who has just left.
 #define SHARED_TEST
 #ifndef VERSIONS
 #define VERSIONS "../../../native/rt/versions.c"
@@ -32,7 +34,10 @@ static jmp_buf death;
 static i64 odd_from, odd_to; // so many stores until he announces it, and until he sees it; 0: not now
 static Version odd;
 static void announce_odd(const Version *v) { atomic_store_explicit(&area->holder[ODD].coming, v, memory_order_release); }
+static int leaver; static i64 leave_at; // so many stores until this holder leaves; 0: not now
+static void leaves(void);
 void shared_step(void) {
+    if (leave_at && !--leave_at) leaves();
     if (odd_from && !--odd_from) announce_odd(&odd);
     if (odd_to && !--odd_to) announce_odd(0);
     if (countdown >= 0 && countdown-- == 0) longjmp(death, 1);
@@ -52,12 +57,16 @@ static const char *when = "";
 static bool no_memory;        // the last step found none
 static u64 checks, refusals, deaths, backs;
 
+static u64 idle_slow;         // so many of the slow ones nobody needs
+
 #define DIE(...) (printf(__VA_ARGS__), give_up())
 static _Noreturn void give_up(void) {
     printf(" (%ssteps", when);
     for (int i = 0; i < npath; i++) printf(" %d", path[i]);
     printf(")\n"), fflush(stdout), exit(1);
 }
+
+static void leaves(void) { version_leave(leaver), model.nheld[leaver] = 0; }
 
 // --- rows and versions ---
 
@@ -148,6 +157,7 @@ static void lists(void) {
         for (const Chunk *c = chunk(q->first); c; c = (u64)c == q->last ? 0 : c->next, at = 0, chunks++)
             for (u64 i = at; i < ((u64)c == q->last ? q->end : GONE); i++, n++) if (c->g[i].block) bytes += shared_size(c->g[i].block), idle += !anybody_needs(&c->g[i]);
         if (n != q->count || bytes != q->bytes) DIE("%s has %llu blocks with %llu bytes, and counts %llu with %llu", name, (big)n, (big)bytes, (big)q->count, (big)q->bytes);
+        if (k) idle_slow = idle;
         if (no_memory && idle) DIE("there was no memory, and in %s %llu blocks wait that nobody needs", name, (big)idle);
         if (no_memory && (q->used != q->first || chunks > n / GONE + 2)) DIE("there was no memory, and %s has %llu chunks for %llu blocks", name, (big)chunks, (big)n);
     }
@@ -160,6 +170,16 @@ static void check(void) {
     same(area->cur, area->cur->no, "newest"), same(area->stored, area->stored->no, "stored"); if (area->before != area->cur) DIE("something is left to do after the last commit");
     for (int h = 0; h < HOLDERS; h++) for (i64 i = 0; i < model.nheld[h]; i++) same(model.version[model.held[h][i]].at, model.held[h][i], "held");
     lists();
+}
+
+static bool gets_short(void) { // the list of the slow ones, by good commits
+    for (u64 n = area->state.slow.count / 16 + 3; n; n--) step(0), check();
+    return !idle_slow;
+}
+static int oldest(void) { // who holds an older version than all others; -1: nobody
+    int who = -1; bool alone = false;
+    for (int h = 0; h < HOLDERS; h++) if (model.nheld[h]) { u64 no = model.held[h][0], best = who < 0 ? ~(u64)0 : model.held[who][0]; if (no <= best) alone = no < best, who = no < best ? h : who; }
+    return alone ? who : -1;
 }
 
 // --- going back to an earlier state. All pages but a few are one block, the ballast, which is not copied ---
@@ -183,8 +203,14 @@ static void all(int depth) {
     free(s);
 }
 
+static void much_waits(void) { // for somebody who has just left, but not for the one who is older than what comes now
+    for (int h = 1; h < HOLDERS; h++) if (model.nheld[h]) version_leave(h), model.nheld[h] = 0;
+    hold(1, true); for (int i = 0; i < 12; i++) step(2), step(8), step(7);
+    hold(2, true), step(2), step(8), version_leave(1), model.nheld[1] = 0;
+}
+
 static void die_in(int o) { // at one store after the other
-    u8 *s = snap(); u64 no = area->cur->no, stored = content(area->stored);
+    u8 *s = snap(); u64 no = area->cur->no, stored = content(area->stored); bool shorter = o == STEPS - 1 && gets_short();
     for (i64 k = (i64)(rnd() % 4);; k += 1 + (i64)(rnd() % 6)) {
         load(s), countdown = k;
         if (!setjmp(death)) { step(o), countdown = -1; break; }
@@ -192,7 +218,10 @@ static void die_in(int o) { // at one store after the other
         for (volatile int again = 0; again < 3; again++) { new_process(), countdown = again < 2 ? (i64)(rnd() % 200) : -1; if (!setjmp(death)) { versions_repair(); break; } }
         countdown = -1, new_process(), when = "after a death, ", no_memory = false;
         if (area->cur->no != no) { if (o == 10 && content(area->cur) != stored) DIE("it has stepped back to something else"); remember(area->cur); }
-        check(), step(STEPS - 1), check(), when = "";
+        check();
+        if (!shorter || rnd() % 2) step(STEPS - 1), check();
+        else if (!gets_short()) DIE("good commits leave %llu slow blocks that nobody needs", (big)idle_slow);
+        when = "";
     }
     load(s), free(s);
 }
@@ -214,8 +243,12 @@ int main(int argc, char **argv) {
             for (i64 i = 0; i < a[1]; i++) {
                 int o = (int)(rnd() % STEPS); if (npath == PATH) memmove(path, path + 1, sizeof path - sizeof *path), npath--;
                 path[npath++] = o; if (a[3] && rnd() % (u64)a[3] == 0) die_in(o);
-                bool may = rnd() % 8 == 0; if (may) odd_from = 1 + (i64)(rnd() % 300), odd_to = odd_from + 1 + (i64)(rnd() % 300), odd.no = rnd() % (area->cur->no + 3);
+                if (a[3] && rnd() % (4 * (u64)a[3]) == 0) { u8 *was = snap(); much_waits(), check(), die_in(STEPS - 1), load(was), free(was); }
+                leaver = oldest(); bool goes = leaver >= 0 && (o < 4 || o == STEPS - 1) && rnd() % 4 == 0; if (goes) leave_at = 1 + (i64)(rnd() % 300);
+                bool may = !goes && rnd() % 8 == 0; if (may) odd_from = 1 + (i64)(rnd() % 300), odd_to = odd_from + 1 + (i64)(rnd() % 300), odd.no = rnd() % (area->cur->no + 3);
                 bool went = step(o), met = may && !odd_from; odd_from = odd_to = 0, announce_odd(0);
+                if (goes && !leave_at && no_memory) { no_memory = false, check(), when = "the oldest one left in the last step, "; if (!gets_short()) DIE("good commits leave %llu slow blocks that nobody needs", (big)idle_slow); when = ""; continue; }
+                leave_at = 0;
                 if (!went) npath--; else if (!met) check(); else no_memory = false, check(), step(STEPS - 1), check();
             }
         }

@@ -317,7 +317,8 @@ static void clean(bool all) {
             seen = begins || sum == seen ? sum : 0; // it has changed on the way: the next one looks again
             if (more) {
                 more = close_up(&st.slow, &in_slow, stored, held, n) || close_up(&st.due, &in_due, stored, held, n) || st.due.used != st.due.first || st.slow.used != st.slow.first;
-                st.left = 0, st.oldest = n ? held->first : ~(u64)0, st.kept = st.slow.bytes;
+                if (begins) st.oldest = n ? held->first : ~(u64)0; // who leaves on the way makes the next commits look again
+                st.left = in_slow.chunk == st.slow.last && in_slow.i == st.slow.end ? 0 : st.slow.count, st.kept = st.slow.bytes;
                 if (!more) st.seen = seen; // not before it has ended: who dies on the way leaves the rest to the next one
             }
         } else more = give_back(&slow, &due, stored, held, n);

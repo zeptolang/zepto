@@ -14,7 +14,7 @@ build() { # VERSIONS.c OUT FLAGS
 }
 all() { # PROGRAM SIZE [say]
     for s in $(seq "$2"); do
-        for a in "-4 all 5 12" "-3 all 5 8" "-2 all 5 6" "-4 random $s 60 12 0 12000" "-4 random $s 200 100 0 3000" "-2 random $s 200 8 40 1500" "-3 random $s 200 20 0 2000" "-4 random $s 200 6 100 1000" \
+        for a in "-4 all 5 12" "-3 all 5 8" "-2 all 5 6" "-4 random $s 60 12 0 12000" "-4 random $s 200 100 0 3000" "-2 random $s 200 8 40 1500" "-3 random $s 200 20 0 2000" "-4 random $s 200 6 100 1000" "-4 random $s 200 40 60 100" \
             " model $s 1500 300" " model $((s + 1)) 1500 300" " model $((s + 2)) 1500 60" " model $s 400 20000 16" " steps $s 40 60" " full $s 60 5000 16" " slow $s 10000 5000" " kills $s 2 300" " holes $s 0 0 16"; do
             w=${a%% *}; { timeout 120 "$1$w" ${a#* } > "$1.out" 2>&1; } 2> /dev/null; e=$?
             [ $e = 124 ] && { echo "TIME IS UP: $a"; return 2; } # no mistake counts as found by that
@@ -88,7 +88,9 @@ try "a full memory: a short run makes everybody look again" 'if (from >= *stored
 try "a full memory: what changes on the way counts as seen" 'seen = begins || sum == seen ? sum : 0;' 'seen = begins ? sum : seen;'
 try "a full memory: a death makes the next one believe that all has been looked at" 'if (!more) st.seen' 'st.seen'
 try "a full memory: the slow ones are not looked at" 'more = close_up(&st.slow, &in_slow, stored, held, n) ||' 'more = (!now && close_up(&st.slow, &in_slow, stored, held, n)) ||'
-try "a full memory: an earlier look at the slow ones goes on behind their end" 'st.left = 0, st.oldest' 'st.oldest'
+try "a full memory: an earlier look at the slow ones goes on behind their end" 'st.left = in_slow.chunk == st.slow.last && in_slow.i == st.slow.end ? 0 : st.slow.count, st.kept' 'st.kept'
+try "a full memory: who leaves on the way is not noticed by the next commits" 'if (begins) st.oldest' 'st.oldest'
+try "a full memory: after a death half a look at the slow ones counts as a whole one" 'st.left = in_slow.chunk == st.slow.last && in_slow.i == st.slow.end ? 0 : st.slow.count' 'st.left = 0'
 try "a full memory: the chunks of its lists stay" ' || st.due.used != st.due.first || st.slow.used != st.slow.first;' ';'
 try "a full memory: the lists never get shorter" '        if (g != next) {
 ' '        if (g != next) {

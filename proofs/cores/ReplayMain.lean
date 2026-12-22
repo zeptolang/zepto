@@ -37,7 +37,8 @@ def main (args : List String) : IO UInt32 := do
           for l in lines.toList.drop (lines.size - 25) do IO.println s!"      {l}"
   let ok := bad = 0 && cases > 0
   if begins > 0 then
-    IO.println s!"    mc_begin: {begins} schedules by hand, in {stood} the block that the reader stands on was given back (Reclaim.lean, `prototype_wrong`); {other} differ without that"
+    IO.println (s!"    mc_begin: {begins} schedules by hand, in {stood} the block that the reader stands on was given back "
+      ++ s!"(Reclaim.lean, `prototype_wrong`); {other} differ without that")
   IO.println (s!"{if ok then "ok " else "BAD"} store under a schedule: {cases} cases, {c.steps} steps, {c.sections} sections, {c.changes} changes, "
     ++ s!"{c.reruns} reruns ({c.extra} without a result), {c.crashes} crashes; a reader was {c.behind} changes behind, a table had {c.rows} rows; "
     ++ s!"known: {c.fetched} times `fetch` told what was not on the disk, {c.unlocked} answers did not wait for it; {bad} differ")

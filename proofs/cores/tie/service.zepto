@@ -67,10 +67,20 @@ route GET "/find" (name: str) -> str {
     return show(r)
 }
 
-route GET "/sum" () -> str {
+fn sum() -> int {
     let h = 0
     for r in Item { h = (h * 31 + r.id * 7 + r.n + len(r.name) + len(r.tags)) % 1000000007 }
-    return f"{len(Item)} {h}"
+    return h
+}
+route GET "/sum" () -> str { return f"{len(Item)} {sum()}" }
+
+route GET "/slow" () -> str { # everything 60 times, also by the index: it must stay the same meanwhile
+    let x = 0
+    for k in range(60) {
+        let r = Item.find(name=f"h{k // 2 + 1}")
+        x = (x * 31 + sum() + (if r != none { r.id } else { 0 })) % 1000000007
+    }
+    return str(x)
 }
 
 route GET "/now" () -> str { return f"{now_ms()} {len(Item)}" }
@@ -104,12 +114,19 @@ route GET "/feed" () -> Events {
     send(str(len(Item)))
 }
 
-# A mistake of the prototype (run.sh, known 1): an equal list is stored, then the route fails.
+# For known mistakes of the prototype (run.sh). 1: an equal list is stored, then the route fails. 4: a worker is killed while it has the lock.
 route POST "/patch" (id: int, name: str) -> str {
     let r = item(id)
     r.tags = [t for t in r.tags]
     r.name = name
     return show(r)
+}
+
+route GET "/hold" () -> Events {
+    send("now")
+    Item.add(name="hold", n=0, tags=[])
+    let end = now_ms() + 15000
+    while now_ms() < end {}
 }
 
 fn main() { serve(port=int(args()[0]), data=args()[1]) }

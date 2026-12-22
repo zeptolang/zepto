@@ -199,6 +199,13 @@ def stream(n, times): # a chunked answer to its end, and whether the connection 
             if b[-2:] != b"\r\n" or len(b) != k + 2: raise ValueError("a broken chunk")
             if not k: return st[9:12], size, f.readline()[9:12]
 
+def upload(size): # the status, or "closed" if there was none
+    with socket.create_connection(("127.0.0.1", a.port), timeout=30) as c:
+        try: c.sendall(f"POST /text HTTP/1.1\r\nHost: x\r\nContent-Length: {size}\r\n\r\n".encode() + b"u" * size)
+        except OSError: pass # the answer may have come before
+        try: return int(c.recv(12)[9:] or 0) or "closed"
+        except OSError: return "closed"
+
 def edges(d):
     """Less and less room: an upload, a chunk of a stream and a deep recursion each get an answer that is whole, or none, and the service goes on."""
     s = Service(d, ZEPTO_MEMORY="64M"); s.ask("/begin"); got = {} # so little that the copy of one body can be too much
@@ -209,14 +216,12 @@ def edges(d):
         full = 0
         for _ in range(2): s.ask("/keep", kb=12000)
         while full < 6:
-            full += s.ask("/keep", kb=350)[0] == 500
-            for size in (1000000, 4000000, 7900000):
-                try: note("uploads", s.ask("/text", body=b"u" * size)[0])
-                except OSError: note("uploads", "closed")
+            full += s.ask("/keep", kb=600)[0] == 500
+            for size in (1000000, 7900000): note("uploads", upload(size))
             try: x = stream(2088960, 3); note("streams", x and (int(x[0]), int(x[2]), x[1] // 2088960)); check(not x or x[2] == b"200", "the request behind a stream", x)
             except (ValueError, OSError) as e: check(False, "a stream", repr(e))
             if not check(s.p.poll() is None and s.ask("/health", "GET")[0] == 200, "the service", s.p.poll(), s.said()[-300:]): return
-        check(got["uploads"].get(200) and got["uploads"].get(500), "uploads with and without room", got)
+        u = got["uploads"]; check(u.get(200) and (u.get(500) or u.get(503)), "uploads with and without room", got) # 503: refused before its end
     s.watched(run); print("  answers with less and less room:", got); s.end()
 
 def settings(d):

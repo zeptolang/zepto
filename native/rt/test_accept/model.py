@@ -48,7 +48,7 @@ def unwritable(v):
 
 
 class Model:
-    def __init__(self): self.rows, self.last, self.open, self.good = {t: {} for t in COLS}, {t: 0 for t in COLS}, {}, {}
+    def __init__(self): self.rows, self.last, self.open, self.good, self.held = {t: {} for t in COLS}, {t: 0 for t in COLS}, {}, {}, {}
 
     def wrong(self, t, r):
         for c, (to, _) in REFS[t].items():
@@ -81,13 +81,13 @@ class Model:
     def change(self, t, r, body, ends=False):  # table_before, body, table_after. ends: the body changes the row itself, put() was not asked
         key = (t, r["id"]); inside = self.open.get(key, 0)
         if inside: self.wrong(t, r)  # what the outer change has done so far
-        self.good[key], self.open[key], held = copy.deepcopy(r), inside + 1, dict(r)
+        self.good[key], self.held[key], self.open[key] = copy.deepcopy(r), dict(r), inside + 1  # held: the objects that the row had then
         there = lambda: self.rows[t].get(r["id"]) is r
         def check():
             try: self.wrong(t, r)
             except Fail:  # the program's own lists and structs again, not copies of them
                 for c, v in self.good[key].items():
-                    v, r[c] = copy.deepcopy(v), held[c]
+                    v, r[c] = copy.deepcopy(v), self.held[key][c]
                     if canon(r[c]) == canon(v): pass
                     elif c == "tags": r[c][:] = v
                     elif c in ("by", "addr"): r[c].clear(), r[c].update(v)
@@ -102,7 +102,7 @@ class Model:
         finally: self.open[key] -= 1
         if there():
             if ends: check()
-            self.good[key] = copy.deepcopy(r)
+            self.good[key], self.held[key] = copy.deepcopy(r), dict(r)
         return out
 
     def touch(self, t, i):
@@ -153,6 +153,7 @@ class Model:
             q = self.rows["Person"].get(o["id2"])
             if q is None: raise Fail("the value is none")
             for z in (r, q): self.touch(t, z["id"]); self.change(t, z, lambda: z.update(tags=[o["x"]]), True)
+            self.change(t, r, lambda: r["by"].update({o["x"]: [7]}), True)
             return "ok"
         if k == "del": self.delete(t, r); return "ok"
         if k == "stale": self.delete(t, r); raise Fail(f"this row of {t} was deleted")

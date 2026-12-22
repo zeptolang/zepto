@@ -92,11 +92,10 @@ def main():
             ("delete ann + semicolon query -> 400", req("DELETE", "/items/1?a=1;b=2", headers=ann), 400),
             ("qfirst bad query -> 400", req("GET", "/qfirst?a=%zz"), 400),
             ("qfirst ok", req("GET", "/qfirst?a=5&b=hi"), 200),
-            # (d) 400 for ENAMETOOLONG / NUL byte in file name inside route, vs 500 missing dir
+            # (d) 400 for ENAMETOOLONG in file name inside route, vs 500 missing dir. A NUL byte in a path is refused with 404 since
+            # 0.2.7, unlike the reference: tests/security/rules.py
             ("file long name -> 400", req("GET", "/file/" + "a" * 300), 400),
-            ("file nul byte -> 400", req("GET", "/file/a%00b"), 400),
             ("file try long name -> 200 caught", req("GET", "/file_try/" + "a" * 300), 200),
-            ("file try nul byte -> 200 caught", req("GET", "/file_try/a%00b"), 200),
             ("file missing dir -> 500", req("GET", "/lost"), 500),
             # (e) `= f` default evaluation order & inside=true (F1 regressions 1a/1b/1c)
             ("f default plain fail -> 500", req("GET", "/def_plain"), 500),

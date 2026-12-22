@@ -126,6 +126,38 @@ fn main() {
     for i in range(3000) {
         print(f"line {i} {name} {i * i * i * 77777} {i % 2 == 0} {float(i) / 8.0}", i)
     }
+    # a part of print keeps its value when a later one changes the variable, also in a width
+    let h = 1
+    print(f"{h}{7:{if true {
+        h = 5
+        3
+    } else { 0 }}}")
+    let u = "a" + str(h) + f"{7:{if true {
+        h = 6
+        3
+    } else { 0 }}}"
+    print(u, h, f"{7:{if true {
+        h = 7
+        3
+    } else { 0 }}}", h)
+    let old = "old"
+    print(f"{old}{if true {
+        old = "new"
+        1
+    } else { 0 }}", old)
+    let both = f"{old}|{if true {
+        old = "last"
+        1
+    } else { 0 }}"
+    print(both, "x" + str(h) + if true {
+        h = 8
+        "y"
+    } else { "" }, h)
+    # more than 64 parts, with and without a text that does not fit into the buffer
+    print("p0", x + 1, x + 2, "p3", x + 4, x + 5, "p6", x + 7, x + 8, "p9", x + 10, x + 11, "p12", x + 13, x + 14, "p15", x + 16, x + 17, "p18", x + 19, x + 20, "p21", x + 22, x + 23, "p24", x + 25, x + 26, "p27", x + 28, x + 29, "p30", x + 31, x + 32, "p33", x + 34, x + 35, "p36", x + 37, x + 38, "p39", x + 40, x + 41, "p42", x + 43, x + 44, "p45", x + 46, x + 47, "p48", x + 49, x + 50, "p51", x + 52, x + 53, "p54", x + 55, x + 56, "p57", x + 58, x + 59, "p60", x + 61, x + 62, "p63", x + 64, x + 65, "p66", x + 67, x + 68, "p69")
+    print("p0", x + 1, x + 2, "p3", x + 4, x + 5, "p6", x + 7, x + 8, "p9", x + 10, x + 11, "p12", x + 13, x + 14, "p15", x + 16, x + 17, "p18", x + 19, x + 20, "p21", x + 22, x + 23, "p24", x + 25, x + 26, "p27", x + 28, x + 29, "p30", x + 31, x + 32, "p33", x + 34, x + 35, "p36", x + 37, x + 38, "p39", x + 40, x + 41, "p42", x + 43, x + 44, "p45", x + 46, x + 47, "p48", x + 49, x + 50, "p51", x + 52, x + 53, "p54", x + 55, x + 56, "p57", x + 58, x + 59, "p60", x + 61, x + 62, "p63", x + 64, x + 65, "p66", x + 67, x + 68, "p69", long, x, "end")
+    print(x, "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z", "1", "2", "3", "4", "5", "6", "7", long, name)
+    print(x, name, name, name, name, name, name, name, name, name, name, name, name, name, name, name, name, name, name, name, name, name, name, name, name, name, name, name, name, name, name, name, name, name, name, name, long, name)
     eprint("to stderr", x, f"{x}{name}", xs, sep="-", end="|\n")
     eprint(1, 2, end="E\n", sep="S")
 }

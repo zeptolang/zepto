@@ -70,6 +70,9 @@ fn add_fstr(g: NG, out: [TextPart], parts: [FmtPart], behind: [Expr]) {
             let rest = behind.copy()
             for later in parts[i + 1:] {
                 if later.x != none { rest.append(later.x!) }
+                for q2 in later.spec {
+                    if q2.x != none { rest.append(q2.x!) }
+                }
             }
             add_value(g, out, g.hold(a[0], rest))
         } else {

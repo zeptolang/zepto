@@ -336,12 +336,6 @@ static i64 long_int_text(i64 v, u64 *w) {
     *w = (d | 0x3030303030303030ull) >> zeros;
     return 8 - (zeros >> 3);
 }
-static i64 put_int(u8 *q, i64 v) { // returns the length
-    i64 k = int_len(v);
-    fmt_int(q + k, v);
-    return k;
-}
-
 void rt_out_int(i64 v) {
     u8 b[24];
     i64 n = fmt_int(b + 24, v);
@@ -356,71 +350,40 @@ static i64 int_text(i64 v, u64 *w) {
     *w = (t | ((u64)v - 10 * t) << 8) + 0x3030;
     return 2;
 }
-static i64 word_len(u64 w) { return 8 - (__builtin_clzll(w) >> 3); }
-// Writes the k bytes of w; up to `end` more may be written, what follows comes later.
-static void put_word(u8 *q, const u8 *end, u64 w, i64 k) {
-    if (end - q >= 8) {
-        __builtin_memcpy(q, &w, 8);
-        return;
-    }
-    if (k >= 4) {
-        u32 a = (u32)w, b = (u32)(w >> (8 * k - 32));
-        __builtin_memcpy(q, &a, 4);
-        __builtin_memcpy(q + k - 4, &b, 4);
-        return;
-    }
-    if (k & 2) {
-        u16 a = (u16)w;
-        __builtin_memcpy(q, &a, 2);
-        w >>= 16, q += 2;
-    }
-    if (k & 1) *q = (u8)w;
-}
 
-// The parts of a text: a[i] is a whole number if bit i of ints is set, else a Str *. parts_len gives the length of all and
-// keeps the digits of the first WORDS parts for put_parts.
-#define WORDS 12
-static i64 parts_len(const i64 *a, i64 n, u64 ints, u64 *w) {
-    i64 len = 0;
-    for (i64 i = 0; i < n; i++, ints >>= 1) {
-        u64 more;
-        if (ints & 1) len += int_text(a[i], i < WORDS ? &w[i] : &more);
-        else len += ((Str *)a[i])->len;
-    }
-    return len;
-}
-static void put_parts(u8 *q, const u8 *end, const i64 *a, i64 n, u64 ints, const u64 *w) {
-    for (i64 i = 0; i < n; i++, ints >>= 1) {
-        i64 k;
-        if (!(ints & 1)) {
-            Str *s = (Str *)a[i];
-            k = s->len;
-            copy_bytes(q, s->p, k);
-        } else if (i < WORDS && w[i]) {
-            k = word_len(w[i]);
-            put_word(q, end, w[i], k);
-        } else {
-            k = put_int(q, a[i]);
-        }
-        q += k;
-    }
-}
-
-// print: all its parts at once, with what stands between and behind them, straight into the buffer.
+// print: all its parts, with what stands between and behind them, straight into the buffer. a[i] is a whole number if bit i
+// of ints is set, else a Str *.
 void rt_out_parts(const i64 *a, i64 n, i64 ints) {
-    u64 w[WORDS];
-    i64 len = parts_len(a, n, (u64)ints, w);
-    if (rt_out_hook || len >= (i64)sizeof out_buf) {
-        for (i64 i = 0; i < n; i++) {
-            if ((u64)ints >> i & 1) rt_out_int(a[i]);
+    u64 is_int = (u64)ints;
+    if (rt_out_hook) {
+        for (i64 i = 0; i < n; i++, is_int >>= 1) {
+            if (is_int & 1) rt_out_int(a[i]);
             else rt_out_str((Str *)a[i]);
         }
         return;
     }
     rt_seen = true;
-    if (out_n + len > (i64)sizeof out_buf) flushOut();
-    put_parts(out_buf + out_n, out_buf + sizeof out_buf, a, n, (u64)ints, w);
-    out_n += len;
+    i64 at = out_n;
+    for (i64 i = 0; i < n; i++, is_int >>= 1) {
+        i64 k;
+        if (is_int & 1) {
+            if (at + 24 > (i64)sizeof out_buf) out_n = at, flushOut(), at = out_n; // no number is longer than 20
+            u64 w;
+            k = int_text(a[i], &w);
+            if (w) __builtin_memcpy(out_buf + at, &w, 8);
+            else fmt_int(out_buf + at + k, a[i]);
+        } else {
+            Str *s = (Str *)a[i];
+            k = s->len;
+            if (at + k > (i64)sizeof out_buf) {
+                out_n = at, rt_out_str(s), at = out_n;
+                continue;
+            }
+            copy_bytes(out_buf + at, s->p, k);
+        }
+        at += k;
+    }
+    out_n = at;
 }
 
 void rt_out_bool(i64 v) {

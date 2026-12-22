@@ -75,9 +75,7 @@ static void *rawalloc(size_t n) {
     return p;
 }
 
-void rt_cat_forget(u8 *lo, u8 *hi);
 static void arena_reset(void) {
-    rt_cat_forget(0, 0); // the characters that are kept lie here
     used = 0;
     for (size_t i = 0; i < nblocks; i++) free(blocks[i]);
     nblocks = 0;
@@ -85,8 +83,9 @@ static void arena_reset(void) {
 
 // strings.c keeps the buffers of s += x (ATOMIC blocks) across cases, as the collector would:
 // ATOMIC blocks live outside the arena and are never freed.
+bool rt_arena_on = true;
 void *rt_alloc(u64 size, int kind) {
-    if (kind == ATOMIC) {
+    if (kind == ATOMIC || !rt_arena_on) {
         void *p = calloc(1, size ? size : 1);
         if (!p) abort();
         return p;

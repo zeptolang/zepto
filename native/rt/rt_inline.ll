@@ -2468,7 +2468,7 @@ define available_externally hidden ptr @rt_box(i64 %0) #0 {
 ;;@rt_cat
 declare hidden ptr @rt_cat(ptr readonly, ptr readonly) nounwind
 ;;@rt_cat_forget
-declare hidden void @rt_cat_forget(ptr readnone, ptr readnone) nounwind
+declare hidden void @rt_cat_forget(ptr readnone, ptr readnone) nofree norecurse nosync nounwind willreturn
 ;;@rt_cat_swap
 declare hidden void @rt_cat_swap(ptr) nofree norecurse nosync nounwind willreturn
 ;;@rt_catch_alrm

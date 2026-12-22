@@ -286,14 +286,13 @@ fn is_call_of(g: NG, e: Expr, want: str) -> bool {
     }
 }
 
-# loop_data is a loop over a list, the characters of a string, a map or a set.
 # parts_of: a loop over s.split(), s.split(sep) or s.splitlines() needs no list of all pieces. It evaluates s and sep and
 # gives the function that emits the call for the next few of them, a list or 0, and where the frame has the place of the
 # next ones (-1: nothing is left), or none if e is something else.
 fn parts_of(g: NG, e: Expr) -> (fn() -> int, int)? {
     if not g.bare(e) { return none }
     match e {
-        Call(p, Field(_, _, name, _), _, _) => {
+        Call(_, Field(_, _, name, _), _, _) => {
             if name != "split" and name != "splitlines" { return none }
             let argv = g.argv(e)
             if len(argv) > 2 or g.vty(argv[0]).k != KStr or any([g.ends_in(x) for x in argv]) { return none }
@@ -305,9 +304,13 @@ fn parts_of(g: NG, e: Expr) -> (fn() -> int, int)? {
             }
             let at = array_of(g, [g.konst(0)])
             regs.append(at)
-            let take = () => {
-                g.at(p)
-                return g.rt(f"str_{name}_part{if len(argv) == 2 { "_" } else { "" }}", Type(KList, [ty_str]), regs)
+            let start = g.pos
+            let take = () => {  # an error there is one of the place where the loop begins, not of the end of its body
+                let was = g.pos
+                g.at(start)
+                let part = g.rt(f"str_{name}_part{if len(argv) == 2 { "_" } else { "" }}", Type(KList, [ty_str]), regs)
+                g.at(was)
+                return part
             }
             return (take, at)
         }
@@ -315,6 +318,7 @@ fn parts_of(g: NG, e: Expr) -> (fn() -> int, int)? {
     }
 }
 
+# loop_data is a loop over a list, the characters of a string, a map or a set.
 fn loop_data(g: NG, e: Expr, pat: LetPat, body: fn()) {
     let fl = g.flags(e)
     let split = len(pat.subs) == 2

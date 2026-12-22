@@ -12,10 +12,20 @@
 #include "../str.c"
 
 static u64 heap[1 << 20], used; // one case at a time
+// What the runtime keeps beyond a request: never given back, and all of it hangs together, so that it is no leak.
+static void *lasting(u64 size) {
+    static void **last;
+    void **p = calloc(1, size + 16);
+    if (!p) abort();
+    p[0] = last, last = p;
+    return p + 2;
+}
 static void *blocks[4000]; // blocks of their own for texts that grow: a byte too much is found by the sanitizer
 static i64 nblocks = -1;
+bool rt_arena_on = true; // the heap above is one of a request: what lives longer must not lie there
 void *rt_alloc(u64 size, int kind) {
     (void)kind;
+    if (!rt_arena_on) return lasting(size);
     if (nblocks >= 0) {
         if (nblocks == 4000) abort();
         return blocks[nblocks++] = calloc(1, size ? size : 1);
@@ -163,7 +173,7 @@ static bool same_parts(Str *s, Str *x, bool lines, List *l) {
     do {
         List *part = x ? str_split_part_(s, x, &at) : lines ? str_splitlines_part(s, &at) : str_split_part(s, &at);
         if (!part) return k == l->len;
-        if (part->len < 1 || part->len > 64) return false;
+        if (part->len < 1 || (part->len > 80 && s->len > 1024)) return false; // 64, and what the last 16 bytes hold
         for (i64 i = 0; i < part->len; i++, k++) {
             Str *a = ((Str **)part->data)[i], *b = k < l->len ? ((Str **)l->data)[k] : 0;
             if (!b || !is(a, b->p, b->len)) return false;
@@ -342,7 +352,7 @@ static void one(void) {
             what = "bytes() refuses", check(refused, s, 0);
         }
     }
-    used = 0, rt_cat_forget(0, 0); // the characters that are kept lie in the heap too
+    used = 0;
 }
 // int() and float() of short texts of digits, signs and points
 static void number(void) {

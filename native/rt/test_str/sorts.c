@@ -12,6 +12,7 @@ List *list_new(i64 len, i64 esz, int kind);
 
 static void **bl;
 static i64 nbl, cbl;
+bool rt_arena_on = true;
 void *rt_alloc(u64 size, int kind) {
     (void)kind;
     if (nbl == cbl) bl = realloc(bl, (size_t)(cbl = cbl * 2 + 64) * sizeof(void *));

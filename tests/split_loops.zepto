@@ -102,6 +102,35 @@ fn main() {
     for last in "k l".split() { print(last) }
     for _ in "1 2 3".split() { print("-", end="") }
     print(last)
+    # the text and the separator may change in the loop, also when it has many parts
+    let text = "a,b;" * 700
+    let sep = ","
+    let n = 0
+    for w in text.split(sep) {
+        text = "gone"
+        sep = ";"
+        n += len(w)
+    }
+    print(n, text, sep)
+    text = "l\n" * 700 + "end"
+    n = 0
+    for w in text.splitlines() {
+        text = ""
+        n += 1
+    }
+    print(n, len(text))
+    text = "w " * 700
+    n = 0
+    for i, w in enumerate(text.split(), 5) {
+        text += w
+        n += i
+    }
+    print(n, len(text))
+    for w in "a b c d".split(" ", 2) { print(w) }
+    for i, w in enumerate("a,b,c,d".split(",", 1)) { print(i, w) }
+    print([w for w in "a--b--c".split("--", 1)])
+    for w in ("ab--" * 25000).split("--") { n += len(w) }
+    print(n)
     # errors keep their place
     failing(() => { for w in "a b".split("") { print(w) } })
     failing(() => { for w in "a b".split("b"[1:]) { print(w) } })

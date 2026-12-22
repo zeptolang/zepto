@@ -4,12 +4,18 @@
 # than 255; the empty text is -1. Equal texts have equal numbers. The object comes from char_str, where one is needed.
 
 # char_vars finds the variables under w_start that hold such a number: every value they get is a character
-# (char_value), at least one of them comes from a text, and no function value uses them.
+# (char_value), at least one of them comes from a text, and no function value uses them. One that is never compared,
+# converted or appended, only a key or an argument, stays a text: as a number it would become one at every use.
 fn char_vars(g: NG, w_start: fn(Walk)) -> {str} {
     let declared: {str} = set()
     let bad: {str} = set()
     let from_text: {str} = set()
     let copies: [(str, str)] = []  # to, from
+    let asked: {str} = set()
+    let ask = (x: Expr) => {
+        let s = g_sym(g, x)
+        if s != none { asked.add(s!.id) }
+    }
     let give = (id: str, x: Expr) => {
         let kind, of = char_value(g, x)
         if kind == "" {
@@ -40,6 +46,7 @@ fn char_vars(g: NG, w_start: fn(Walk)) -> {str} {
             }
             ForS(_, pat, source, _) => over(pat, source)
             AssignS(_, targets, op, x) => {
+                if op == "+" { ask(x) }
                 for t in targets {
                     match t {
                         Ident(p, name) => {
@@ -62,6 +69,22 @@ fn char_vars(g: NG, w_start: fn(Walk)) -> {str} {
                     over(cl.names, cl.source)
                 }
             }
+            Compare(_, xs, _) => {
+                for x in xs { ask(x) }
+            }
+            Binary(_, op, l, r) => {
+                if op == "+" {
+                    ask(l)
+                    ask(r)
+                }
+            }
+            Call(_, Ident(_, name), args, _) => {
+                if name in char_calls and len(args) == 1 { ask(args[0]) }
+            }
+            Field(_, x, name, _) => {
+                if name in char_calls { ask(x) }
+            }
+            Match(_, x, _) => ask(x)
             _ => {}
         }
         return true
@@ -81,9 +104,21 @@ fn char_vars(g: NG, w_start: fn(Walk)) -> {str} {
             }
         }
         out = reached
-        if len(out) == n { return out }
+        if len(out) == n { break }
     }
+    let need = {id for id in asked if id in out}
+    let k = -1
+    while k < len(need) {
+        k = len(need)
+        for to, of in copies {
+            if to in need and of in out { need.add(of) }
+        }
+    }
+    return need
 }
+
+# The functions and methods that need only the number of a character (char_call).
+let char_calls = {"ord", "int", "isdigit", "isalpha", "isalnum", "isspace", "isupper", "islower"}
 
 # char_value says what gives x its value, if that is a character: "text" (from a text), "literal", or "copy" of the
 # variable whose id comes with it.
@@ -369,7 +404,7 @@ fn char_in(g: NG, xs: [Expr], op: str) -> int {
 
 # char_call is a built-in function or method on a character, or no_reg.
 fn char_call(g: NG, name: str, argv: [Expr]) -> int {
-    if len(argv) != 1 or name not in {"ord", "int", "isdigit", "isalpha", "isalnum", "isspace", "isupper", "islower"} { return no_reg }
+    if len(argv) != 1 or name not in char_calls { return no_reg }
     if not is_char(g, argv[0]) or str_lit_val(g, argv[0]) != none { return no_reg }
     let c = char_of(g, argv[0])
     let letter = () => in_range(g, g.opi("or", c, 32), 97, 122)

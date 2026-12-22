@@ -19,7 +19,17 @@ void rt_cat_forget(u8 *lo, u8 *hi);
 typedef struct { u8 *p; u64 n; int kind; } Block;
 static Block *bl;
 static i64 nbl, cbl, made; // made: bytes allocated so far
+// What the runtime keeps beyond a request: never given back, and all of it hangs together, so that it is no leak.
+static void *lasting(u64 size) {
+    static void **last;
+    void **p = calloc(1, size + 16);
+    if (!p) abort();
+    p[0] = last, last = p;
+    return p + 2;
+}
+bool rt_arena_on = true;
 void *rt_alloc(u64 size, int kind) {
+    if (!rt_arena_on) return lasting(size);
     if (nbl == cbl) bl = realloc(bl, (size_t)(cbl = cbl * 2 + 64) * sizeof(Block));
     u8 *p = calloc(1, size ? size : 1);
     made += (i64)size;

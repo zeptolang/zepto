@@ -684,11 +684,13 @@ Str *strSub(Str *s, i64 i, i64 n) { return view(s->p + i, n); }
 // first one highest, so more than 255; the empty text is -1. The small functions are compiled into programs too
 // (release/rt_inline.sh).
 // Characters of three and four bytes come again and again too: the texts made last are kept, each at the place of its number.
+// They never lie in the memory of a request, which ends before others that have got the same text from here.
+#define WIDE 2048
 static struct {
     i64 c;
     Str *s;
-} wide_tab[512];
-static bool wide_used;
+} wide_tab[WIDE];
+static inline i64 wide_at(i64 c) { return ((u32)c * 0x9E3779B1u >> 16) & (WIDE - 1); }
 
 static __attribute__((noinline)) Str *char_make(i64 c) {
     if (c < 0) return empty();
@@ -696,13 +698,16 @@ static __attribute__((noinline)) Str *char_make(i64 c) {
     i64 w = c < 0x10000 ? 2 : c < 0x1000000 ? 3 : 4;
     for (i64 k = 0; k < w; k++) b[k] = (u8)(c >> (8 * (w - 1 - k)));
     if (w == 2 && is_two(b)) return two_byte(b);
+    bool arena = rt_arena_on;
+    rt_arena_on = false;
     Str *s = str_new(b, w);
-    i64 at = (u32)c * 0x9E3779B1u >> 23;
-    wide_tab[at].c = c, wide_tab[at].s = s, wide_used = true;
+    rt_arena_on = arena;
+    i64 at = wide_at(c);
+    wide_tab[at].c = c, wide_tab[at].s = s;
     return s;
 }
 static inline Str *wide_char(i64 c) {
-    i64 at = (u32)c * 0x9E3779B1u >> 23;
+    i64 at = wide_at(c);
     return wide_tab[at].c == c ? wide_tab[at].s : char_make(c);
 }
 
@@ -761,9 +766,20 @@ List *strChars(Str *s) {
         for (i64 i = 0; i < n; i++) a[i] = &rt_str_tab.one[p[i]];
         return l;
     }
+    StrPool pool = {0, 0};
+    i64 made = 0;
     for (i64 i = 0, k = 0; i < n; k++) {
         i64 m = p[i] < 0x80 ? 1 : wide_len(p + i, n - i);
-        a[k] = m == 1 ? one_byte(p[i]) : m == 2 ? two_byte(p + i) : wide_char(m == 3 ? p[i] << 16 | p[i + 1] << 8 | p[i + 2] : (i64)p[i] << 24 | p[i + 1] << 16 | p[i + 2] << 8 | p[i + 3]);
+        if (m <= 2) {
+            a[k] = m == 1 ? one_byte(p[i]) : two_byte(p + i);
+        } else {
+            i64 c = p[i] << 16 | p[i + 1] << 8 | p[i + 2];
+            if (m == 4) c = c << 8 | p[i + 3];
+            i64 at = wide_at(c);
+            if (wide_tab[at].c == c) a[k] = wide_tab[at].s;
+            else if (made < 256 + k / 32) a[k] = char_make(c), made++;
+            else a[k] = pool_slice(&pool, p, i, i + m, rc - k); // a text of very many characters: too many for the table
+        }
         i += m;
     }
     return l;
@@ -795,7 +811,6 @@ void rt_cat_swap(u64 hold[NCAT]) {
 void rt_cat_forget(u8 *lo, u8 *hi) {
     for (i64 i = 0; i < NCAT; i++)
         if (cat_p[i] >= lo && cat_p[i] < hi) cat_p[i] = 0, cat_len[i] = cat_cap[i] = 0, cat_used[i] = 0;
-    if (wide_used) memset(wide_tab, 0, sizeof wide_tab), wide_used = false; // some may lie there
 }
 
 static inline __attribute__((always_inline)) Str *cat_grow(Str *a, Str **more, i64 n, i64 len) { // a is long, len is the length of a and the n others
@@ -1502,34 +1517,57 @@ static __attribute__((noinline)) i64 line_len(const u8 *s, i64 n) {
     return m ? i + v_at(m) : n;
 }
 
+// The next lines of s from byte `from` on, until there are `most` of them or they have more than `bytes` bytes; the lines
+// get their places in st and en, which have room for 17 more. Returns where the line after them begins, or n if there is
+// none.
+static inline __attribute__((always_inline)) i64 lines_from(const u8 *p, i64 n, i64 from, i64 *st, i64 *en, i64 *count, i64 most, i64 bytes) {
+    v16 lf = v_all('\n'), cr = v_all('\r');
+    i64 k = 0, i = from;
+    st[0] = from;
+    for (;;) {
+        u64 m = 0;
+        for (; i + 16 <= n; i += 16) {
+            v16 v = v_load(p + i);
+            m = v_mask(v_or(v_eq(v, lf), v_eq(v, cr))) & V_ONES;
+            if (m) break;
+        }
+        if (i >= n) break;
+        if (i + 16 > n) {
+            v16 v = v_load_part(p + i, n - i);
+            m = v_mask(v_or(v_eq(v, lf), v_eq(v, cr))) & v_first(n - i) & V_ONES;
+        }
+        for (; m; m &= m - 1) {
+            i64 e = i + v_at(m);
+            if (e < st[k]) continue; // the second byte of \r\n
+            en[k++] = e;
+            st[k] = p[e] == '\r' && e + 1 < n && p[e + 1] == '\n' ? e + 2 : e + 1;
+        }
+        i += 16;
+        if (i >= n) break;
+        if (__builtin_expect(k >= most || i - from >= bytes, 0) && k > 0) {
+            if (k > most) k = most;
+            *count = k;
+            return st[k];
+        }
+    }
+    if (st[k] < n) en[k++] = n;
+    *count = k;
+    return n;
+}
+
 static LONG_JOB List *str_splitlines_job(Str *s) {
     const u8 *p = s->p;
     i64 n = s->len;
     if (n == 0) return list_new(0, 8, SCAN);
-    i64 st[64], en[64];
-    i64 k = 0, at = 0;
-    while (at < n) {
-        i64 i = at + line_len(p + at, n - at);
-        i64 next = i == n ? n : (p[i] == '\r' && i + 1 < n && p[i + 1] == '\n' ? i + 2 : i + 1);
-        if (k < 64) {
-            st[k] = at;
-            en[k] = i;
-            k++;
-            at = next;
-        } else {
-            SplitBuf sb;
-            sb_init(&sb, n);
-            for (i64 t = 0; t < 64; t++) sb_push(&sb, p + st[t], en[t] - st[t]);
-            sb_push(&sb, p + at, i - at);
-            at = next;
-            while (at < n) {
-                i64 e = at + line_len(p + at, n - at);
-                sb_push(&sb, p + at, e - at);
-                if (e == n) break;
-                if (p[e] == '\r' && e + 1 < n && p[e + 1] == '\n') e++;
-                at = e + 1;
-            }
-            return sb_finish(&sb);
+    i64 st[64 + 17], en[64 + 17], k;
+    i64 at = lines_from(p, n, 0, st, en, &k, 64, n);
+    if (at < n) {
+        SplitBuf sb;
+        sb_init(&sb, n);
+        for (;;) {
+            for (i64 t = 0; t < k; t++) sb_push(&sb, p + st[t], en[t] - st[t]);
+            if (at >= n) return sb_finish(&sb);
+            at = lines_from(p, n, at, st, en, &k, 64, n);
         }
     }
     if (k == 1 && st[0] == 0 && en[0] == n) return split_single(s);
@@ -1558,8 +1596,30 @@ Str *str_next_line(Str *s, i64 *at) {
 #define PART 64
 #define PART_BYTES 4096
 
+// A part with a long piece, which stays a slice. The short ones beside it are copied: they must not keep the whole text.
+static __attribute__((noinline)) List *part_long(Str *s, const i64 *st, const i64 *en, i64 cnt) {
+    i64 bytes = 0;
+    for (i64 i = 0; i < cnt; i++)
+        if (en[i] - st[i] <= SB_BLOCK / 2) bytes += en[i] - st[i];
+    SmallSplit r = small_split(s->p, 0, 0, cnt, 0);
+    r.strs = rt_alloc((u64)cnt * sizeof(Str) + (u64)bytes, ATOMIC);
+    Str **a = r.l->data;
+    u8 *b = (u8 *)(r.strs + cnt);
+    for (i64 i = 0; i < cnt; i++) {
+        i64 n = en[i] - st[i];
+        if (n > SB_BLOCK / 2) {
+            a[i] = view_alloc(s->p + st[i], n);
+            continue;
+        }
+        copy_bytes(b, s->p + st[i], n);
+        a[i] = small_piece(&r.strs[i], b, n);
+        b += n;
+    }
+    return r.l;
+}
 static List *part_of(Str *s, const i64 *st, const i64 *en, i64 cnt) {
     if (cnt == 1 && st[0] == 0 && en[0] == s->len) return split_single(s);
+    if (en[cnt - 1] - st[0] > SB_BLOCK && s->len <= SB_COPY) return part_long(s, st, en, cnt);
     SmallSplit r = small_split(s->p, st[0], en[cnt - 1], cnt, s->len <= SB_COPY ? SB_BLOCK : 0);
     Str **a = r.l->data;
     for (i64 i = 0; i < cnt; i++) a[i] = small_piece(&r.strs[i], r.p + st[i], en[i] - st[i]);
@@ -1619,29 +1679,35 @@ full:
 }
 
 static LONG_JOB List *splitlines_part(Str *s, i64 *at) {
-    const u8 *p = s->p;
-    i64 n = s->len, from = *at, i = from, k = 0;
+    i64 n = s->len;
     if (n == 0) return 0;
-    i64 st[PART], en[PART];
-    do {
-        i64 e = i + line_len(p + i, n - i);
-        st[k] = i, en[k] = e, k++;
-        i = e + 1 < n && p[e] == '\r' && p[e + 1] == '\n' ? e + 2 : e + 1;
-    } while (i < n && k < PART && i - from < PART_BYTES);
-    *at = i < n ? i : -1;
+    i64 st[PART + 17], en[PART + 17], k;
+    i64 next = lines_from(s->p, n, *at, st, en, &k, PART, PART_BYTES);
+    *at = next < n ? next : -1;
     return part_of(s, st, en, k);
 }
 
+// A short text gives the list of all its pieces at once.
+#ifndef PART_ALL // (the test sets a small one)
+#define PART_ALL SPLIT_COPY
+#endif
+static inline List *all_parts(List *l, i64 *at) {
+    *at = -1;
+    return l->len ? l : 0;
+}
 List *str_split_part(Str *s, i64 *at) {
+    if (s->len <= PART_ALL) return all_parts(str_split_job(s), at);
     if (*at == 0) rt_long_job(s->len);
     return split_part(s, at);
 }
 List *str_split_part_(Str *s, Str *sep, i64 *at) {
     if (sep->len == 0) failc("empty separator (use list(s) for the characters)");
+    if (s->len <= PART_ALL) return all_parts(gen_split(s, sep, -1), at);
     if (*at == 0) rt_long_job(s->len);
     return split_part_at(s, sep, at);
 }
 List *str_splitlines_part(Str *s, i64 *at) {
+    if (s->len <= PART_ALL) return all_parts(str_splitlines_job(s), at);
     if (*at == 0) rt_long_job(s->len);
     return splitlines_part(s, at);
 }

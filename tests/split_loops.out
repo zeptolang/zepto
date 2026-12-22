@@ -26,6 +26,16 @@ y
 k
 l
 ---
+2100 gone ;
+701 0
+248150 2100
+a
+b
+c d
+0 a
+1 b,c,d
+['a', 'b--c']
+298150
 error: empty separator (use list(s) for the characters)
 error: empty separator (use list(s) for the characters)
 0 1

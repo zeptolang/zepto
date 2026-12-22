@@ -1250,7 +1250,60 @@ List *str_split_(Str *s, Str *sep) {
 }
 
 // strings.Fields: single-pass with zero-table ASCII fast path and inline UTF-8 fallback.
+static inline u32 load_u32(const u8 *p) {
+    u32 w;
+    __builtin_memcpy(&w, p, 4);
+    return w;
+}
+
+// The words of a text of ASCII, eight bytes at a time: st and en get their places (room for 64 and those of one step more).
+// -1 if the text has another byte or more than 64 words.
+static i64 words_ascii(const u8 *p, i64 n, i64 *st, i64 *en) {
+    const u64 ones = 0x0101010101010101ull, high = ones << 7;
+    i64 ks = 0, ke = 0;
+    u64 was = 1; // the byte before is no part of a word
+    for (i64 at = 0; at < n; at += 64) {
+        u64 spaces = 0; // bit i: byte at + i
+        i64 to = n - at < 64 ? n - at : 64;
+        for (i64 i = 0; i < to; i += 8) {
+            const u8 *q = p + at + i;
+            i64 left = to - i;
+            u64 w;
+            if (left >= 8) {
+                __builtin_memcpy(&w, q, 8);
+            } else { // the last bytes, and spaces behind them
+                if (left >= 4) w = load_u32(q) | (u64)load_u32(q + left - 4) << (8 * (left - 4));
+                else w = (u64)q[0] | (u64)q[left >> 1] << (8 * (left >> 1)) | (u64)q[left - 1] << (8 * (left - 1));
+                w |= ones * ' ' << (8 * left);
+            }
+            if (w & high) return -1;
+            u64 x = w | high, sp = ~((w ^ ones * ' ') + ones * 0x7f) & high; // no byte borrows from or carries into the next
+            if ((~(x - ones * '!') & high) != sp) sp |= (x - ones * '\t') & ~(x - ones * ('\r' + 1)) & high;
+            spaces |= ((sp >> 7) * 0x0102040810204080ull >> 56) << i;
+        }
+        if (to < 64) spaces |= ~0ull << to;
+        u64 before = spaces << 1 | was;
+        was = spaces >> 63;
+        for (u64 b = ~spaces & before; b; b &= b - 1) st[ks++] = at + __builtin_ctzll(b);
+        for (u64 b = spaces & ~before; b; b &= b - 1) en[ke++] = at + __builtin_ctzll(b);
+        if (ks > 64) return -1;
+    }
+    if (ke < ks) en[ke] = n; // the text ends with a word of the last full step
+    return ks;
+}
+
+static __attribute__((noinline)) List *str_split_slow(Str *s);
+
 List *str_split(Str *s) {
+    i64 st[64 + 32], en[64 + 32];
+    i64 n = s->len, k = words_ascii(s->p, n, st, en);
+    if (__builtin_expect(k < 0, 0)) return str_split_slow(s);
+    if (k == 0) return list_new(0, 8, SCAN);
+    if (k == 1 && st[0] == 0 && en[0] == n) return split_single(s);
+    return split_make_small_ranges(s->p, st, en, k);
+}
+
+static List *str_split_slow(Str *s) {
     const u8 *p = s->p;
     i64 n = s->len;
     i64 st[64], en[64];
@@ -1364,7 +1417,7 @@ static inline i64 line_len(const u8 *s, i64 n) {
         __builtin_memcpy(&w, s + i, 8);
         u64 a = w ^ 0x0A0A0A0A0A0A0A0Aull, b = w ^ 0x0D0D0D0D0D0D0D0Dull;
         u64 z = (((a - 0x0101010101010101ull) & ~a) | ((b - 0x0101010101010101ull) & ~b)) & 0x8080808080808080ull;
-        if (z) break; // one of these eight bytes
+        if (z) return i + (__builtin_ctzll(z) >> 3); // the lowest mark is right, those above it need not be
     }
     while (i < n && s[i] != '\n' && s[i] != '\r') i++;
     return i;

@@ -176,6 +176,23 @@ static bool put(Desc *d, u64 v, u64 at) {
 #undef TAKE
 }
 
+u64 store_put_back(Desc *d, u64 mine, u64 v) {
+    if (!mine || !v) return v;
+    while (d->kind == K_OPT) {
+        if (boxed(d->args[0])) return v;
+        d = d->args[0];
+    }
+    u64 size;
+    switch (d->kind) {
+    case K_LIST: size = sizeof(List); break;
+    case K_SET: case K_MAP: size = sizeof(MapHead); break;
+    case K_TUPLE: case K_STRUCT: size = 8 * (u64)d->n; break;
+    default: return v;
+    }
+    memcpy((void *)mine, (void *)v, size);
+    return mine;
+}
+
 void *store_block(Desc *d, u64 v) {
     while (d->kind == K_OPT) {
         if (!v || boxed(d->args[0])) return (void *)v;
@@ -277,6 +294,7 @@ typedef struct Twins {
     u8 *b, *c; // the block that was cloned, and its clone
     u64 size;
     bool compare;
+    bool texts; // the texts in it too: c is no clone but was put together by itself
 } Twins;
 
 #define AT(base, o) (*(u64 *)((base) + (o)))
@@ -296,8 +314,13 @@ static i64 follow(Twins *t, u64 o) {
     return (i64)in;
 }
 
-static void text_at(Twins *t, u64 o) {
+static bool text_at(Twins *t, u64 o) {
+    if (t->texts) {
+        Str *x = (Str *)(t->b + o), *y = (Str *)(t->c + o);
+        return x->len == y->len && memcmp(x->p, y->p, (size_t)x->len) == 0;
+    }
     if (!t->compare) ((Str *)(t->c + o))->p = t->c + o + sizeof(Str);
+    return true;
 }
 
 static bool words(Twins *t, u64 o, u64 size) { return !t->compare || memcmp(t->b + o, t->c + o, size) == 0; }
@@ -314,9 +337,10 @@ static bool twins(Twins *t, Desc *d, u64 o, i64 n, i64 step) {
     for (i64 i = 0; i < n; i++, o += 8 * (u64)step) {
         i64 to = follow(t, o);
         if (to < 0) return false;
-        if (to == 0 || d->kind == K_BIG) continue;
-        if (d->kind == K_STR) text_at(t, (u64)to);
-        else if (!later(d, (u64)to, 0)) return false;
+        if (to == 0) continue;
+        if (d->kind == K_BIG) {
+            if (t->texts && !rt_eq(d, (u64)t->b + (u64)to, (u64)t->c + (u64)to)) return false;
+        } else if (!(d->kind == K_STR ? text_at(t, (u64)to) : later(d, (u64)to, 0))) return false;
     }
     return true;
 }
@@ -324,8 +348,7 @@ static bool twins(Twins *t, Desc *d, u64 o, i64 n, i64 step) {
 static bool inside(Twins *t, Desc *d, u64 o) {
     switch (d->kind) {
     case K_STR:
-        text_at(t, o);
-        return true;
+        return text_at(t, o);
     case K_OPT:
         return twins(t, d->args[0], o, 1, 1);
     case K_LIST: {
@@ -394,6 +417,13 @@ bool store_clone(Desc *d, u64 v, u64 *out) {
 bool store_same(Desc *d, u64 v, u64 clone) {
     Twins t = {.b = store_block(d, v), .c = store_block(d, clone), .compare = true};
     if (!t.b || !t.c) return v == clone;
+    t.size = store_room(t.c);
+    return all_of(&t, d);
+}
+
+bool store_alike(Desc *d, u64 v, u64 other) {
+    Twins t = {.b = store_block(d, v), .c = store_block(d, other), .compare = true, .texts = true};
+    if (!t.b || !t.c) return v == other;
     t.size = store_room(t.c);
     return all_of(&t, d);
 }

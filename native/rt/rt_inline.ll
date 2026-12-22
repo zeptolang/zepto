@@ -1,3 +1,5 @@
+;;%struct.Ev
+%struct.Ev = type { ptr, i64, i64, i64, i64, i32, i8 }
 ;;%struct.Part
 %struct.Part = type { i64, ptr, i64, i64, i32, i32, i32, i32, i8, ptr, ptr }
 ;;%struct.Record
@@ -485,6 +487,8 @@ define available_externally hidden double @fdiv(double %0, double %1) #0 {
 }
 ;;@fetch_
 declare hidden ptr @fetch_(ptr, ptr, ptr, ptr, double, i64) nounwind
+;;@fetch_now
+declare hidden ptr @fetch_now(ptr, ptr, ptr readonly, ptr, double, i1 zeroext) nounwind
 ;;@ffloorDiv
 declare hidden double @ffloorDiv(double, double) nounwind
 ;;@file_exists
@@ -890,6 +894,8 @@ define available_externally hidden i64 @ineg(i64 %0) #0 {
 declare hidden ptr @input_() nounwind
 ;;@intBase
 declare hidden i64 @intBase(ptr, i64) nounwind
+;;@io_calls
+@io_calls = external hidden global [8 x i8], align 8
 ;;@ipow
 declare hidden i64 @ipow(i64, i64) nounwind
 ;;@ipowMod
@@ -1021,6 +1027,18 @@ define available_externally hidden i1 @journal_open() nofree norecurse nosync  w
   %2 = trunc i8 %1 to i1
   ret i1 %2
 }
+;;@journal_peek @journal
+define available_externally hidden void @journal_peek(ptr writeonly %0, ptr writeonly %1, ptr writeonly %2) nofree norecurse nosync  willreturn #0 {
+  %4 = load i8, ptr @journal, align 8
+  %5 = trunc i8 %4 to i1
+  %6 = load ptr, ptr getelementptr inbounds (i8, ptr @journal, i64 16), align 8
+  %7 = select i1 %5, ptr %6, ptr null
+  store ptr %7, ptr %0, align 8
+  %8 = load i64, ptr getelementptr inbounds (i8, ptr @journal, i64 24), align 8
+  store i64 %8, ptr %1, align 8
+  store ptr getelementptr inbounds (i8, ptr @journal, i64 32), ptr %2, align 8
+  ret void
+}
 ;;@journal_read
 declare hidden ptr @journal_read(ptr, i64, ptr readonly, ptr, ptr) nounwind
 ;;@journal_refuse
@@ -1061,6 +1079,8 @@ define available_externally hidden void @journal_row(ptr %0, ptr readonly %1, i6
   call void @buf_c(ptr nonnull %0, ptr nonnull @rt.36d1d06ffd68) nobuiltin nomerge nounwind
   ret void
 }
+;;@journal_take
+declare hidden ptr @journal_take(ptr, i64) nounwind
 ;;@journal_warn_edited
 declare hidden void @journal_warn_edited(ptr readonly) nounwind
 ;;@journal_why @journal
@@ -1577,6 +1597,44 @@ define available_externally hidden void @parts_roots(ptr %0) #0 {
 }
 ;;@parts_share
 declare hidden ptr @parts_share(ptr, ptr) nounwind
+;;@pl
+@pl = external hidden global [3712 x i8], align 8
+;;@play_again
+declare hidden i1 @play_again() nounwind
+;;@play_differs
+declare hidden void @play_differs(i64, ptr readonly) noreturn nounwind
+;;@play_next
+declare hidden void @play_next(ptr) nounwind
+;;@play_ready %struct.Ev @pl
+define available_externally hidden i1 @play_ready(i64 %0) nofree norecurse nosync  willreturn #0 {
+  %2 = icmp sgt i64 %0, -1
+  br i1 %2, label %3, label %14
+
+3:                                                ; preds = %1
+  %4 = load ptr, ptr getelementptr inbounds (i8, ptr @pl, i64 208), align 8
+  %5 = getelementptr inbounds i8, ptr %4, i64 %0
+  %6 = load i8, ptr %5, align 1
+  %7 = zext i8 %6 to i32
+  %8 = load ptr, ptr getelementptr inbounds (i8, ptr @pl, i64 8), align 8
+  %9 = load i64, ptr getelementptr inbounds (i8, ptr @pl, i64 24), align 8
+  %10 = getelementptr inbounds %struct.Ev, ptr %8, i64 %9
+  %11 = getelementptr inbounds i8, ptr %10, i64 40
+  %12 = load i32, ptr %11, align 8
+  %13 = icmp eq i32 %12, %7
+  br label %14
+
+14:                                               ; preds = %3, %1
+  %15 = phi i1 [ false, %1 ], [ %13, %3 ]
+  ret i1 %15
+}
+;;@play_req_info
+declare hidden void @play_req_info(i64, ptr readonly, ptr readonly, ptr readonly) nounwind
+;;@play_step
+declare hidden i64 @play_step(ptr readonly) nounwind
+;;@play_unbegun
+declare hidden ptr @play_unbegun(i64) nounwind
+;;@play_unsynced
+declare hidden i1 @play_unsynced(i64, i1 zeroext) nofree norecurse nosync nounwind
 ;;@program
 @program = external hidden global [8 x i8], align 8
 ;;@pw_again
@@ -1661,22 +1719,178 @@ declare hidden ptr @read_line_() nounwind
 declare hidden ptr @read_lines_() nounwind
 ;;@read_type
 declare hidden ptr @read_type(ptr) nounwind
+;;@rec_again
+declare hidden void @rec_again() nounwind
+;;@rec_answer
+declare hidden void @rec_answer(i64, i64, ptr readonly) nounwind
+;;@rec_answering
+declare hidden void @rec_answering(i64) nofree norecurse nosync nounwind
 ;;@rec_args
 declare hidden ptr @rec_args() nounwind
+;;@rec_bytes
+declare hidden void @rec_bytes(ptr, i64) nounwind
+;;@rec_compact
+declare hidden i1 @rec_compact() nofree norecurse nosync nounwind
+;;@rec_compacted
+declare hidden void @rec_compacted(ptr) nounwind
+;;@rec_date @pl @rec_on @w
+define available_externally hidden void @rec_date(ptr %0) nofree norecurse nosync  willreturn #0 {
+  %2 = load i64, ptr @rec_on, align 8
+  switch i64 %2, label %13 [
+    i64 1, label %3
+    i64 2, label %5
+  ]
+
+3:                                                ; preds = %1
+  %4 = load i64, ptr %0, align 8
+  store i64 %4, ptr getelementptr inbounds (i8, ptr @w, i64 42040), align 8
+  br label %13
+
+5:                                                ; preds = %1
+  %6 = load i64, ptr getelementptr inbounds (i8, ptr @pl, i64 192), align 8
+  %7 = icmp eq i64 %6, 0
+  br i1 %7, label %8, label %11
+
+8:                                                ; preds = %5
+  %9 = load i64, ptr getelementptr inbounds (i8, ptr @pl, i64 168), align 8
+  %10 = sdiv i64 %9, 1000
+  br label %11
+
+11:                                               ; preds = %8, %5
+  %12 = phi i64 [ %10, %8 ], [ %6, %5 ]
+  store i64 %12, ptr %0, align 8
+  br label %13
+
+13:                                               ; preds = %11, %3, %1
+  ret void
+}
+;;@rec_done
+declare hidden void @rec_done(i64, ptr readonly, i1 zeroext) nounwind
+;;@rec_enter
+declare hidden void @rec_enter(i64) nofree norecurse nosync nounwind willreturn
+;;@rec_env
+declare hidden i1 @rec_env(ptr, ptr writeonly) nounwind
+;;@rec_env_put
+declare hidden void @rec_env_put(ptr readonly, ptr readonly) nounwind
+;;@rec_every
+declare hidden i64 @rec_every(i64) nounwind
+;;@rec_failed
+declare hidden void @rec_failed(ptr readonly) nounwind
+;;@rec_fault
+declare hidden i1 @rec_fault(i64) nounwind
+;;@rec_fetch
+declare hidden ptr @rec_fetch(ptr, ptr, ptr, ptr, double, i1 zeroext) nounwind
 ;;@rec_file
 declare hidden i1 @rec_file(i32, ptr, ptr readonly, ptr writeonly) nounwind
+;;@rec_file_put
+declare hidden void @rec_file_put(i32, ptr, i64, ptr readonly, i64) nounwind
+;;@rec_finish
+declare hidden void @rec_finish() nounwind
+;;@rec_hash
+declare hidden i64 @rec_hash(ptr readonly, i64) nofree norecurse nosync nounwind
 ;;@rec_io
 declare hidden i64 @rec_io(i64) nounwind
 ;;@rec_known
 declare hidden ptr @rec_known(i32) nounwind
+;;@rec_leave @io_calls @pl @rec_on @rec_run @rt_limit @rt_limit_grow @rt_limit_one @rt_limit_words
+define available_externally hidden void @rec_leave() nofree norecurse nosync  willreturn #0 {
+  store i64 0, ptr @io_calls, align 8
+  store i64 0, ptr @rec_run, align 8
+  %1 = load i64, ptr @rec_on, align 8
+  %2 = icmp eq i64 %1, 2
+  br i1 %2, label %3, label %16
+
+3:                                                ; preds = %0
+  %4 = load i8, ptr @pl, align 8
+  %5 = trunc i8 %4 to i1
+  %6 = load i64, ptr getelementptr inbounds (i8, ptr @pl, i64 120), align 8
+  %7 = load i64, ptr getelementptr inbounds (i8, ptr @pl, i64 128), align 8
+  %8 = load i64, ptr getelementptr inbounds (i8, ptr @pl, i64 136), align 8
+  %9 = select i1 %5, i64 %6, i64 %8
+  %10 = select i1 %5, i64 %7, i64 %8
+  store i64 %9, ptr @rt_limit, align 8
+  store i64 %10, ptr @rt_limit_one, align 8
+  %11 = lshr i64 %9, 3
+  %12 = sub i64 %9, %11
+  store i64 %12, ptr @rt_limit_grow, align 8
+  %13 = load ptr, ptr getelementptr inbounds (i8, ptr @pl, i64 152), align 8
+  %14 = load ptr, ptr getelementptr inbounds (i8, ptr @pl, i64 160), align 8
+  %15 = select i1 %5, ptr %13, ptr %14
+  store ptr %15, ptr @rt_limit_words, align 8
+  br label %16
+
+16:                                               ; preds = %3, %0
+  ret void
+}
+;;@rec_left
+declare hidden void @rec_left(i1 zeroext) nounwind
+;;@rec_loop
+declare hidden void @rec_loop() nounwind
+;;@rec_loop_end
+declare hidden void @rec_loop_end() nounwind
+;;@rec_memory
+declare hidden ptr @rec_memory(ptr readonly, ptr) nounwind
 ;;@rec_on
 @rec_on = external hidden global [8 x i8], align 8
 ;;@rec_op
 @rec_op = external hidden global [4 x i8], align 4
+;;@rec_opened
+declare hidden void @rec_opened() nounwind
 ;;@rec_path
 @rec_path = external hidden global [8 x i8], align 8
+;;@rec_path_fail @rt.path_fail
+define available_externally hidden void @rec_path_fail(ptr %0, i64 %1) noreturn #0 {
+  call void @rt.path_fail(ptr %0, i64 %1) nobuiltin nomerge noreturn
+  unreachable
+}
+;;@rec_req
+declare hidden i64 @rec_req(i64, ptr, i64, ptr, i64, i64) nounwind
+;;@rec_room
+declare hidden void @rec_room() nounwind
 ;;@rec_run
 @rec_run = external hidden global [8 x i8], align 8
+;;@rec_salt
+declare hidden void @rec_salt(ptr) nounwind
+;;@rec_sent
+declare hidden void @rec_sent(ptr readonly) nounwind
+;;@rec_serve
+declare hidden ptr @rec_serve(ptr) nounwind
+;;@rec_sha
+declare hidden ptr @rec_sha(ptr readonly, ptr readonly) nounwind
+;;@rec_start
+declare hidden void @rec_start() nounwind
+;;@rec_step
+declare hidden void @rec_step(i64) nounwind
+;;@rec_stop
+declare hidden void @rec_stop() nounwind
+;;@rec_stored
+declare hidden void @rec_stored(ptr, i64) nounwind
+;;@rec_sync
+declare hidden void @rec_sync(i1 zeroext) nounwind
+;;@rec_table_all
+declare hidden ptr @rec_table_all(ptr, i64, ptr) nounwind
+;;@rec_table_count
+declare hidden i64 @rec_table_count(ptr, i64, ptr) nounwind
+;;@rec_table_find
+declare hidden ptr @rec_table_find(ptr, i64, ptr) nounwind
+;;@rec_table_get
+declare hidden ptr @rec_table_get(ptr, i64) nounwind
+;;@rec_table_list
+declare hidden ptr @rec_table_list(ptr) nounwind
+;;@rec_table_next
+declare hidden ptr @rec_table_next(ptr, ptr) nounwind
+;;@rec_text
+declare hidden void @rec_text(i32, ptr readonly) nounwind
+;;@rec_time
+declare hidden void @rec_time(ptr, ptr) nounwind
+;;@rec_token
+declare hidden ptr @rec_token(i64) nounwind
+;;@rec_turn
+declare hidden void @rec_turn(i1 zeroext) nounwind
+;;@rec_unbegun
+declare hidden void @rec_unbegun(i64, ptr readonly) nounwind
+;;@rec_wrote
+declare hidden void @rec_wrote(ptr, i64) nounwind
 ;;@refill
 declare hidden ptr @refill(i32, i32) nounwind
 ;;@reflexive
@@ -1763,6 +1977,8 @@ declare hidden double @roundTo(double, i64) nounwind
 @rt.63235355a14f = private unnamed_addr constant [10 x i8] c"an object\00", align 1
 ;;@rt.634d6c02a960
 @rt.634d6c02a960 = private unnamed_addr constant [57 x i8] c"The program did not start and the data was not changed.\0A\00", align 1
+;;@rt.6aef9f35e7ac
+@rt.6aef9f35e7ac = private unnamed_addr constant [7 x i8] c"%s: %s\00", align 1
 ;;@rt.6e53f5b067ef
 @rt.6e53f5b067ef = private unnamed_addr constant [28 x i8] c"chr: %d is not a code point\00", align 1
 ;;@rt.73a6ebdea97c
@@ -1785,6 +2001,8 @@ declare hidden double @roundTo(double, i64) nounwind
 @rt.9788ebfb7682 = private unnamed_addr constant [6 x i8] c"false\00", align 1
 ;;@rt.9bea430be722
 @rt.9bea430be722 = private unnamed_addr constant [22 x i8] c"the body is too large\00", align 1
+;;@rt.af4e0a7d2475
+@rt.af4e0a7d2475 = private unnamed_addr constant [46 x i8] c"the file name has a character with the code 0\00", align 1
 ;;@rt.b34bbc0f26b6
 @rt.b34bbc0f26b6 = private unnamed_addr constant [77 x i8] c"out of memory: the tables hold %s, and the limit for the whole program is %s\00", align 1
 ;;@rt.b69d65198a6e
@@ -1826,6 +2044,8 @@ define internal void @rt.bad_index_str(i64 %0, i64 %1) cold noreturn #0 {
 @rt.df370b759a4a = private unnamed_addr constant [5 x i8] c"true\00", align 1
 ;;@rt.e03326edbe53
 @rt.e03326edbe53 = private unnamed_addr constant [68 x i8] c" is missing in the query string (a field of the form is read with `\00", align 1
+;;@rt.e07e6784ac9a
+@rt.e07e6784ac9a = private unnamed_addr constant [26 x i8] c"the file name is too long\00", align 1
 ;;@rt.e3cb9f1f5539
 @rt.e3cb9f1f5539 = private unnamed_addr constant [9 x i8] c"errno %d\00", align 1
 ;;@rt.e9b01d8adada
@@ -1836,6 +2056,36 @@ define internal void @rt.bad_index_str(i64 %0, i64 %1) cold noreturn #0 {
 @rt.ee08f2692f7b = private unnamed_addr constant [6 x i8] c"%d GB\00", align 1
 ;;@rt.ee1e7a69d7e0
 @rt.ee1e7a69d7e0 = private unnamed_addr constant [17 x i8] c"bad query string\00", align 1
+;;@rt.errno_text @errno_darwin @errno_linux @rt.55be21a98b62 @rt.e3cb9f1f5539 @rt_os @rt_sprintf @str_c
+define internal ptr @rt.errno_text(i64 %0) #0 {
+  %2 = load i64, ptr @rt_os, align 8
+  %3 = icmp eq i64 %2, 0
+  %4 = add i64 %0, -1
+  %5 = icmp ult i64 %4, 133
+  %6 = and i1 %5, %3
+  %7 = getelementptr inbounds [50 x i8], ptr @errno_linux, i64 %0
+  %8 = select i1 %6, ptr %7, ptr @rt.55be21a98b62
+  %9 = icmp ne i64 %2, 0
+  %10 = icmp ult i64 %4, 106
+  %11 = and i1 %10, %9
+  %12 = getelementptr inbounds [50 x i8], ptr @errno_darwin, i64 %0
+  %13 = select i1 %11, ptr %12, ptr %8
+  %14 = load i8, ptr %13, align 1
+  %15 = icmp eq i8 %14, 0
+  br i1 %15, label %16, label %18
+
+16:                                               ; preds = %1
+  %17 = call ptr (ptr, ...) @rt_sprintf(ptr nonnull @rt.e3cb9f1f5539, i64 %0) nobuiltin nomerge nounwind
+  br label %20
+
+18:                                               ; preds = %1
+  %19 = call ptr @str_c(ptr nonnull %13) nobuiltin nomerge nounwind
+  br label %20
+
+20:                                               ; preds = %18, %16
+  %21 = phi ptr [ %19, %18 ], [ %17, %16 ]
+  ret ptr %21
+}
 ;;@rt.f09f3b3678b9
 @rt.f09f3b3678b9 = private unnamed_addr constant [44 x i8] c"native: this program was linked without TLS\00", align 1
 ;;@rt.f10cc3ad8a10
@@ -1904,6 +2154,98 @@ define internal void @rt.oom(i1 zeroext %0) noreturn #0 {
   store i8 0, ptr @saying, align 1
   call void @fail(ptr %12) nobuiltin nomerge noreturn nounwind
   unreachable
+}
+;;@rt.path_fail @failStatus @failf @rec_file_put @rec_op @rec_path @rec_run @rt.6aef9f35e7ac @rt.af4e0a7d2475 @rt.e07e6784ac9a @rt.errno_text @rt_in_route @rt_os @str_new
+define internal void @rt.path_fail(ptr %0, i64 %1) noreturn #0 {
+  %3 = load i64, ptr @rec_run, align 8
+  %4 = icmp ne i64 %3, 0
+  %5 = load ptr, ptr @rec_path, align 8
+  %6 = icmp ne ptr %5, null
+  %7 = select i1 %4, i1 %6, i1 false
+  br i1 %7, label %8, label %12
+
+8:                                                ; preds = %2
+  %9 = load i32, ptr @rec_op, align 4
+  %10 = icmp eq ptr %0, %5
+  %11 = select i1 %10, ptr null, ptr %0
+  call void @rec_file_put(i32 %9, ptr nonnull %5, i64 %1, ptr %11, i64 0) nobuiltin nomerge nounwind
+  br label %12
+
+12:                                               ; preds = %8, %2
+  %13 = load i8, ptr @rt_in_route, align 1
+  %14 = trunc i8 %13 to i1
+  br i1 %14, label %15, label %38
+
+15:                                               ; preds = %12
+  %16 = load i64, ptr @rt_os, align 8
+  %17 = icmp eq i64 %16, 0
+  %18 = select i1 %17, i64 36, i64 63
+  %19 = icmp eq i64 %1, %18
+  br i1 %19, label %26, label %20
+
+20:                                               ; preds = %15
+  %21 = load i64, ptr %0, align 8
+  %22 = icmp sgt i64 %21, 0
+  br i1 %22, label %23, label %38
+
+23:                                               ; preds = %20
+  %24 = getelementptr inbounds i8, ptr %0, i64 8
+  %25 = load ptr, ptr %24, align 8
+  br label %31
+
+26:                                               ; preds = %15
+  %27 = call ptr @str_new(ptr nonnull @rt.e07e6784ac9a, i64 25) nobuiltin nomerge nounwind
+  call void @failStatus(i64 400, ptr %27) nobuiltin nomerge noreturn nounwind
+  unreachable
+
+28:                                               ; preds = %31
+  %29 = add nuw nsw i64 %32, 1
+  %30 = icmp eq i64 %29, %21
+  br i1 %30, label %38, label %31
+
+31:                                               ; preds = %28, %23
+  %32 = phi i64 [ 0, %23 ], [ %29, %28 ]
+  %33 = getelementptr inbounds i8, ptr %25, i64 %32
+  %34 = load i8, ptr %33, align 1
+  %35 = icmp eq i8 %34, 0
+  br i1 %35, label %36, label %28
+
+36:                                               ; preds = %31
+  %37 = call ptr @str_new(ptr nonnull @rt.af4e0a7d2475, i64 45) nobuiltin nomerge nounwind
+  call void @failStatus(i64 400, ptr %37) nobuiltin nomerge noreturn nounwind
+  unreachable
+
+38:                                               ; preds = %28, %20, %12
+  %39 = call ptr @rt.errno_text(i64 %1) nobuiltin nomerge
+  call void (ptr, ...) @failf(ptr nonnull @rt.6aef9f35e7ac, ptr %0, ptr %39) nobuiltin nomerge noreturn nounwind
+  unreachable
+}
+;;@rt.rnum
+define internal void @rt.rnum(ptr nonnull %0) nofree norecurse nosync #0 {
+  %2 = getelementptr inbounds i8, ptr %0, i64 8
+  %3 = load ptr, ptr %2, align 8
+  %4 = load ptr, ptr %0, align 8
+  %5 = icmp ult ptr %4, %3
+  br i1 %5, label %11, label %17
+
+6:                                                ; preds = %11
+  %7 = add nuw nsw i64 %12, 7
+  %8 = icmp ult ptr %14, %3
+  %9 = icmp ult i64 %12, 57
+  %10 = select i1 %8, i1 %9, i1 false
+  br i1 %10, label %11, label %17
+
+11:                                               ; preds = %6, %1
+  %12 = phi i64 [ %7, %6 ], [ 0, %1 ]
+  %13 = phi ptr [ %14, %6 ], [ %4, %1 ]
+  %14 = getelementptr inbounds i8, ptr %13, i64 1
+  store ptr %14, ptr %0, align 8
+  %15 = load i8, ptr %13, align 1
+  %16 = icmp slt i8 %15, 0
+  br i1 %16, label %6, label %17
+
+17:                                               ; preds = %11, %6, %1
+  ret void
 }
 ;;@rt_alloc %struct.Record @alloc_slow @bump @class_of @next_run @refill @rt_arena_on @runs
 define available_externally hidden ptr @rt_alloc(i64 %0, i32 %1) #0 {
@@ -2067,6 +2409,8 @@ define available_externally hidden void @rt_fetch_test() nofree norecurse nosync
   store ptr null, ptr @fakes, align 8
   ret void
 }
+;;@rt_free_block
+declare hidden void @rt_free_block(ptr, i64) nounwind
 ;;@rt_gc
 declare hidden void @rt_gc()
 ;;@rt_gc_from
@@ -2204,8 +2548,12 @@ define available_externally hidden i1 @rt_limit_is_off() nofree norecurse nosync
 }
 ;;@rt_limit_look
 declare hidden i1 @rt_limit_look() nounwind
+;;@rt_limit_one
+@rt_limit_one = external hidden global [8 x i8], align 8
 ;;@rt_limit_text
 declare hidden ptr @rt_limit_text() nounwind
+;;@rt_limit_words
+@rt_limit_words = external hidden global [8 x i8], align 8
 ;;@rt_made @since_gc @st_allocated
 define available_externally hidden i64 @rt_made() nofree norecurse nosync  willreturn #0 {
   %1 = load i64, ptr @st_allocated, align 8
@@ -2277,6 +2625,8 @@ declare hidden void @rt_out_str(ptr readonly) nounwind
 declare hidden ptr @rt_pad(ptr, ptr readonly, i64, i64) nounwind
 ;;@rt_parse_float
 declare hidden i64 @rt_parse_float(ptr readonly, i64, ptr writeonly) nofree norecurse nosync nounwind
+;;@rt_read_to_end
+declare hidden ptr @rt_read_to_end(i64, i64, ptr writeonly) nounwind
 ;;@rt_regex
 declare hidden i64 @rt_regex(ptr readonly, ptr readonly) nounwind
 ;;@rt_reserve @saying
@@ -2293,6 +2643,8 @@ declare hidden i1 @rt_room(i64) nounwind
 declare hidden i1 @rt_room_to_grow() nounwind
 ;;@rt_room_to_grow.seen
 @rt_room_to_grow.seen = external hidden global [8 x i8], align 8
+;;@rt_route_trace
+@rt_route_trace = external hidden global [8 x i8], align 8
 ;;@rt_run_tests
 declare hidden void @rt_run_tests(ptr) noreturn nounwind
 ;;@rt_runecount
@@ -3427,6 +3779,8 @@ declare hidden void @tables_reset() nounwind
 declare hidden void @tls_wire(ptr writeonly) nounwind
 ;;@today_
 declare hidden ptr @today_() nounwind
+;;@told
+@told = external hidden global [1 x i8], align 1
 ;;@tx
 @tx = external hidden global [56 x i8], align 8
 ;;@tx_changed @tx
@@ -3447,6 +3801,8 @@ declare hidden i1 @valid_utf8_str(ptr readonly) nofree norecurse nosync nounwind
 declare hidden i1 @value_changes(ptr) nounwind
 ;;@value_copy
 declare hidden i64 @value_copy(ptr, i64) nounwind
+;;@w
+@w = external hidden global [42064 x i8], align 16
 ;;@walk_next
 declare hidden ptr @walk_next(ptr) nofree norecurse nosync nounwind willreturn
 ;;@web_answer @rt_alloc

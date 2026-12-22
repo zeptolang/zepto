@@ -1002,6 +1002,7 @@ Row table_add(TableDecl *d, Row fresh) {
     }
     r[0] = (u64)id;
     Wrong w = check_row(t, r);
+    t->v.touched = true; // also if it comes to nothing
     bool place = ids_place(&t->rows, id); // it may be there for rows that this transaction has deleted: tx_undo needs it
     if (!w.what && !(ids_room(&t->rows, id) && (!view_on || view_room_for(t, id)) && file_row(t, r, r))) w.what = NO_MEMORY;
     if (w.what) {

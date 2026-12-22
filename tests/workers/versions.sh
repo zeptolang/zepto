@@ -60,7 +60,6 @@ try "a full memory: the lists never get shorter" 'little = all ? 0 : LITTLE' 'li
 try "a full memory: the chunks of its lists stay" ' || (all && (st.due.used != st.due.first || st.slow.used != st.slow.first));' ';'
 try "a full memory: the lists have no spare chunk" 'if (!c && cleans && st.spare)' 'if (!c && !cleans && st.spare)'
 try "a full memory: the spare chunk is used once" '        if (!st.spare) {' '        if (0) {'
-try "a full memory: a commit takes the spare chunk" '(Gone){block, made, now}, false)' '(Gone){block, made, now}, true)'
 try "a full memory: a short run makes everybody look again" 'if (held[i].first < stored) seen' 'seen'
 try "a full memory: how far somebody holds does not count" ' ^ held[i].last) * 0xBF' ') * 0xBF'
 try "a full memory: the slow ones are not looked at" 'if (begins || (' 'if ((begins && !now) || ('

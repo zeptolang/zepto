@@ -72,6 +72,7 @@ for i in range(A.n): # the first log cut or damaged at any place, the others gon
     lost = len({num(l) for l in ls if l.startswith('{"request"')} - ended); check(lost <= 2, what + f": {lost} runs without an end")
     check(code in (0, 3, 4) and (code == 4 or set(got) <= body or "differs" in ls[-1]), what, f"exit {code} {e[-300:]} {[l for l in got if l not in body][:2]}")
     check(code != 3, what + ": a difference", ls[-1:])
+    if i % 3: check(code == 4 or not any(l.startswith('{"gap": 1') for l in ls), what + ": a log is said to be missing", ls[-2:])
     if i % 3 == 0 and i % 2: check(code == 4 or any(l.startswith('{"gap": 1') for l in ls) or '"damaged"' in ls[-1], what + ": the logs behind it are there, and nothing is said", ls[-1:])
 r2 = w + "/r2"; f = f"{r2}/{logs[0]}.zrec"; first = open(f"{rec}/{logs[0]}.zrec", "rb").read() # every word of the first 6 KB behind the head, the lengths of records among them
 def word(at):

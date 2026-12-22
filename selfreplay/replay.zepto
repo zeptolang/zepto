@@ -223,7 +223,20 @@ fn rp_like(s: str, salt: str) -> str {
         if i % 32 == 0 { digits = sha256(f"{salt} {i} {s}") }
         let h = digits.bytes()
         let x = rp_hex(h[i % 32 * 2]) * 16 + rp_hex(h[i % 32 * 2 + 1])
-        out.append(if b >= 97 and b <= 122 { 97 + x % 26 } elif b >= 65 and b <= 90 { 65 + x % 26 } elif b >= 48 and b <= 57 { 48 + x % 10 } else { b })
+        let before = if i > 0 { bs[i - 1] } else { 0 }
+        out.append(if b >= 97 and b <= 122 {
+            97 + x % 26
+        } elif b >= 65 and b <= 90 {
+            65 + x % 26
+        } elif b >= 48 and b <= 57 {
+            48 + x % 10
+        } elif b > 32 and b < 127 {
+            ord("!*-._~:,@$"[x % 10])
+        } elif b >= 128 and b < 192 and before not in [0xE0, 0xED, 0xF0, 0xF4] {
+            128 + x % 64  # another letter of about the same alphabet, as in native/rt/record.c
+        } else {
+            b
+        })
     }
     try { return bytes(out) } catch _ { return "x" * len(s) }
 }
@@ -236,7 +249,16 @@ struct RpTest {
     salt: str = ""
 
     fn text(self, s: str) -> str {
-        return self.fakes.get(s) ?? rp_quote(self.clean(s))
+        return self.fakes.get(s) ?? rp_quote(self.body(s))
+    }
+
+    # In JSON a secret may stand with \u0070 or \/ in it: then the text is written as Zepto writes it, where it is found.
+    fn body(self, s: str) -> str {
+        let t = self.clean(s)
+        if "\\" not in t or t.strip()[:1] not in ["{", "[", "\""] { return t }
+        let same = rp_plain_text(t)
+        let clean = self.clean(same)
+        return if clean != same { clean } else { t }
     }
 
     fn clean(self, s: str) -> str {

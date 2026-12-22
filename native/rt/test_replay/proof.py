@@ -170,6 +170,7 @@ def groups(rec):
     out, last = [], None
     for p in sorted(glob.glob(rec + "/*.zrec")):
         who = open(p, "rb").read(32)[24:]
+        if os.path.getsize(p) <= 32: continue # killed when it had just created this log
         if who != last: out.append([])
         out[-1].append(os.path.basename(p)[:6]); last = who
     return out
@@ -222,6 +223,7 @@ def one_try(name):
             shutil.copyfile(data + "/tables.jsonl", f"{w}/left{r}") if os.path.exists(data + "/tables.jsonl") else None
             left.append(f"{w}/left{r}")
         g = groups(rec); res["processes"] = len(g); res["logs"] = sum(map(len, g))
+        res["begun"] = sum(os.path.getsize(p) <= 32 for p in glob.glob(rec + "/*.zrec"))
         pruned = g[0][0] != "000001" # the folder was full, and the oldest logs are gone
         if len(g) != A.rounds and not pruned: res["bad"].append(f"{len(g)} processes in the recording, not {A.rounds}")
         left = left[len(left) - len(g):]
@@ -256,7 +258,7 @@ def one_try(name):
                 out = f"{w}/out{i}"
                 p = play(app, rec, no, f"{w}/played{i}", out)
                 last = json.loads(open(out, encoding="utf-8").read().strip().split("\n")[-1])
-                if no == logs[-1] and os.path.getsize(f"{rec}/{no}.zrec") == 256 << 10 and p.returncode == 0 and last.get("end", 0) < last.get("first", 0): continue # killed when it had just begun this log, before the first request in it
+                if no == logs[-1] and os.path.getsize(f"{rec}/{no}.zrec") == 256 << 10 and p.returncode == 0 and last.get("end", 0) < last.get("first", 0) and "damaged" not in last: res["begun"] = res.get("begun", 0) + 1; continue # killed when it had just begun this log, before the first request in it
                 res["middle"] = res.get("middle", 0) + 1
                 x, y = open(f"{w}/played{i}/tables.jsonl", "rb").read(), open(left[i], "rb").read()
                 if p.returncode or last.get("unanswered") or "end" not in last or not x.startswith(y): res["bad"].append(f"from log {no} on: exit {p.returncode} {str(last)[:600]} data {len(x)} bytes, recorded {len(y)}")

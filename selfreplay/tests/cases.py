@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """zepto replay and zepto diff from the outside: what they say about small services, one case for each fault that a review
 found. ZEPTO_ZC and ZEPTO_RT name the compiler and the runtime.  cases.py [NAME...]"""
-import concurrent.futures, http.client, http.server, json, os, re, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time
+import concurrent.futures, http.client, http.server, json, os, re, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time, urllib.parse
 
 zc, rt = os.environ["ZEPTO_ZC"], os.environ["ZEPTO_RT"]
 sh = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "replay.sh")
@@ -284,11 +284,18 @@ def holes():  # a log in the middle is missing, empty or damaged: never "all is 
         code, out = tool("replay", second, s.main); assert code == 0, out; has(out, "0 requests", "the end of log 2 is missing"); lacks(out, "1970", "request 0")
         alone = s.w + "/alone"; shutil.rmtree(alone, ignore_errors=True); os.mkdir(alone); shutil.copy(s.rec + ".key", alone + ".key"); shutil.copy(second, alone)  # killed when it had just begun it
         code, out = tool("replay", alone, s.main); assert code == 0, out; has(out, "0 requests", "killed before it got a request"); lacks(out, "1970", "request 0")
-    open(second, "wb").write(keep); first = f"{s.rec}/{logs[0]}"; keep = open(first, "rb").read(); open(first, "wb").write(b"ZREC0001" + keep[8:])  # of another version
+    open(second, "wb").write(keep); first = f"{s.rec}/{logs[0]}"; keep = open(first, "rb").read()
+    open(first, "wb").write(keep[:32] + bytes(5000) + keep[5032:])  # its beginning is lost
+    code, out = tool("diff", s.main, s.main, s.rec); assert code == 3, out; has(out, "000001.zrec is not played: its beginning is lost")
+    open(first, "wb").write(b"ZREC0001" + keep[8:])  # of another version
     code, out = tool("diff", s.main, other, s.rec); assert code == 1, out; has(out, "000001.zrec is not played", "GET /bug: 1 answer of 1 differs")
     code, out = tool("diff", s.main, s.main, s.rec); assert code == 3, out
     open(first, "wb").write(keep); last = f"{s.rec}/{logs[-1]}"; keep = open(last, "rb").read(); os.remove(last)
     code, out = tool("diff", s.main, other, s.rec); assert code == 3, out; has(out, f"the log that followed {int(logs[-2][:6])} is missing")
+    alone = s.w + "/begun"; os.mkdir(alone); shutil.copy(s.rec + ".key", alone + ".key"); open(alone + "/000001.zrec", "wb").write(keep[:32])
+    code, out = tool("replay", alone + "/000001.zrec", s.main); assert code == 2, out; has(out, "nothing is in this log")
+    end = f"{s.rec}/{int(logs[-1][:6]) + 1:06d}.zrec"; open(last, "wb").write(keep); open(end, "wb").write(b"")  # killed when it had just created it
+    code, out = tool("diff", s.main, s.main, s.rec); assert code == 0, out; lacks(out, "NOT ALL", "not played"); os.remove(end)
     for what in (keep[:32], keep[:32] + bytes((256 << 10) - 32)):  # killed when it had just begun this log: nothing is missing
         open(last, "wb").write(what); code, out = tool("diff", s.main, other, s.rec); assert code == 0, out; lacks(out, "NOT ALL")
     open(last, "wb").write(keep[:32] + bytes(len(keep) + (256 << 10))); code, out = tool("diff", s.main, other, s.rec); assert code == 3, out
@@ -371,6 +378,43 @@ def shapes():  # what the tools put in the place of a secret fits: an enum stays
         t = f"{s.w}/{run}_test.zepto"; code, out = tool("replay", "--at", str(run), "--test", t, s.rec, s.main); test = open(t).read(); has(out, "with the same error at the same place (tried)", "at main.zepto:", f"{time.gmtime().tm_year}-"); has(test, "2026-12-2"); lacks(test, "739"); made.add(re.search(r'pin="(\d{4})"', test)[1])
     assert len(made) > 1, "a made-up PIN is always the same: it can be found by trying"
 
+def letters():  # passwords and tokens in any alphabet, in each way in which a client may write them
+    s = Service("letters", """table User { name: str, password: str, token: str }
+struct In { name: str, password: str, token: str = "-" }
+route POST "/json" (body: In) -> str {
+    let u = User.add(name=body.name, password=body.password, token=body.token)
+    return f"{[1][len(body.name) + 5]} {u.name}"
+}
+route POST "/form" (name: str, password: str) -> str { return f"{[1][len(name) + 5]} {len(password)}" }
+route POST "/body" (body: In) -> str { return f"{[1][len(body.name) + 5]} {len(body.password)}" }
+route GET "/old" (id: int) -> str { return f"{User.get(id)!.password} {[1][id + 5]}" }
+""" + MAIN)
+    J = {"Content-Type": "application/json"}; F = {"Content-Type": "application/x-www-form-urlencoded"}; run = 0
+    words = ["пароль-Тайна7", "密码是这个吗", "Grüße-an-Müller", "zażółć gęślą", "🔑🗝🔐🔒🔓", "!!??**()"]; token = "ключ/от/двери/ab12"
+    quote = lambda t: "".join(f"%{b:02X}" for b in t.encode())
+    plain = lambda t: urllib.parse.unquote(re.sub(r"(?:\\+u[0-9a-fA-F]{4})+", lambda m: "".join(re.findall(r"u(.{4})", m[0])) and bytes.fromhex("".join(re.findall(r"u(.{4})", m[0]))).decode("utf-16-be", "replace"), t))
+    with s:
+        for pw in words:
+            for ascii in (True, False):
+                b = json.dumps({"name": "ann", "password": pw, "token": token}, ensure_ascii=ascii); s.ask("POST", "/json", (b.replace("/", "\\/") if ascii else b).encode(), J)
+            s.ask("POST", "/body", f"name=ann&password={quote(pw)}".encode(), F); s.ask("POST", f"/form?name=ann&password={quote(pw).lower()}")
+            s.ask("GET", f"/old?id={run // 5 * 2 + 1}"); run += 5
+    rec = s.w + "/told"; subprocess.run([s.w + "/app", "0", s.w + "/x"], env={"ZEPTO_REPLAY": s.rec + "/000001.zrec", "ZEPTO_REPLAY_DATA": s.w + "/x", "ZEPTO_REPLAY_OUT": rec, "ZEPTO_REPLAY_SHOW": "all"}, capture_output=True)
+    told = plain("\n".join(l for l in open(rec).read().split("\n") if l.startswith('{"shown"'))); assert told.count("password") >= 24, told[:2000]
+    for i, pw in enumerate(words):
+        pieces = [pw[k:k + 3] for k in range(len(pw) - 2)]; lacks(told, *pieces)
+        for k in range(1, 6):
+            t = f"{s.w}/{i}_{k}_test.zepto"; code, out = tool("replay", "--at", str(i * 5 + k), "--test", t, s.rec, s.main); assert code == 0, out
+            has(out, "with the same error at the same place (tried)"); lacks(plain(out + open(t).read()), "ключ", "двер", "ab12", *pieces)
+
+def unlisted():  # a folder that can be written but not listed any more: the recording stops, the service does not
+    s = Service("unlisted", 'route POST "/n" (req: Request) -> int { return len(req.body) }\n' + MAIN, mb=4)
+    with s:
+        s.ask("POST", "/n", b"a"); os.chmod(s.rec, 0o300)
+        try: assert all(s.ask("POST", "/n", os.urandom(4000).hex().encode()) == (200, "8000") for _ in range(300))
+        finally: os.chmod(s.rec, 0o700)
+    has(open(s.w + "/err").read(), "recording stopped: ", "the program goes on without it")
+
 VAULT = {"db_password": "kT7-vault-pw", "passphrase": "Horse-9-staple", "api_key": "AKq83nxJ20fKz81LmQpe77Yt"}
 class Up(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
@@ -380,7 +424,7 @@ class Up(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
 up = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Up); upstream = up.server_address[1]; threading.Thread(target=up.serve_forever, daemon=True).start()
 
-ALL = [rows, killed, tests, secrets, passwords, bodies, files, limit, folder, endless, later, everys, exported, itself, pauses, pruned, places, open_stream, kept, forms, holes, two, live, first_env, asked, chain, nested, shapes]
+ALL = [rows, killed, tests, secrets, passwords, bodies, files, limit, folder, endless, later, everys, exported, itself, pauses, pruned, places, open_stream, kept, forms, holes, two, live, first_env, asked, chain, nested, shapes, letters, unlisted]
 def one(f):
     for k in range(8):
         try: f(); return None

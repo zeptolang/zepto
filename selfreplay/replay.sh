@@ -44,14 +44,20 @@ logs() {
     seen=
     for f in "$recording"/*.zrec; do
         [ -f "$f" ] || continue
+        [ $(wc -c < "$f") -ge 32 ] || continue # killed when it had just created it
         # (The name of the format, as in native/rt/record.c.)
         [ "$(head -c 8 "$f" | LC_ALL=C tr -d '\000')" = ZREC0004 ] || { : > "$tmp/unread"; echo "zepto $cmd: $shown/${f##*/} is not played: its head is damaged, or another version of Zepto recorded it" >&2; continue; }
-        [ "$(tail -c +33 "$f" | head -c 4096 | LC_ALL=C tr -d '\000' | wc -c)" -gt 0 ] || continue # killed before it wrote anything
+        if [ -z "$(first "$f")" ]; then
+            [ "$(tail -c +33 "$f" | LC_ALL=C tr -d '\000' | head -c 1 | wc -c)" -gt 0 ] || continue # killed before it wrote anything
+            : > "$tmp/unread"; echo "zepto $cmd: $shown/${f##*/} is not played: its beginning is lost" >&2; continue
+        fi
         who=$(od -An -tx1 -j24 -N8 "$f" | tr -d ' \n')
         case " $seen " in *" $who "*) ;; *) printf '%s\n' "$f" ;; esac
         seen="$seen $who"
     done | sort -r
 }
+
+first() { od -An -tx1 -j32 -N8 "$1" 2> /dev/null | tr -d ' 0\n'; } # FILE: where the first record says how long it is, zeros left out
 
 # snapshot copies the logs as they are now: a service that still records writes them, and deletes the oldest.
 # The states (*.tables) are linked: only their beginning counts.
@@ -63,13 +69,22 @@ snapshot() {
     names=$(ls "$dir" | sed -n 's/^\([0-9]*\)\.zrec$/\1/p' | sort -r) # the newest first: what is deleted meanwhile leaves no hole
     for n in $names; do
         # the log before its state: the service makes the state first and names it in the log then
-        cp "$dir/$n.zrec" "$tmp/rec/" 2> /dev/null || { rm -f "$tmp/rec/$n.zrec"; continue; }
+        # dd, not cp, which may clone the file: then a record can have its length already and not yet all of its text.
+        dd if="$dir/$n.zrec" of="$tmp/rec/$n.zrec" bs=262144 2> /dev/null || { rm -f "$tmp/rec/$n.zrec"; continue; }
         t=$dir/$n.tables
         [ ! -f "$t" ] || ln "$t" "$tmp/rec/" 2> /dev/null || ln -s "$(cd "$dir" && pwd)/$n.tables" "$tmp/rec/"
         [ -f "$dir/$n.zrec" ] || rm -f "$tmp/rec/$n".* # deleted while it was copied
     done
-    for n in $(ls "$dir" | sed -n 's/^\([0-9]*\)\.zrec$/\1/p'); do # begun meanwhile: its head says that the one before it is whole
-        case " $(echo $names) " in *" $n "*) ;; *) head -c 32 "$dir/$n.zrec" > "$tmp/rec/$n.zrec" 2> /dev/null || rm -f "$tmp/rec/$n.zrec" ;; esac
+    # A log begun meanwhile, or caught by cp in the moment in which its first record was written: its head alone says that the
+    # one before it is whole.
+    for n in $(ls "$dir" | sed -n 's/^\([0-9]*\)\.zrec$/\1/p'); do
+        f=$dir/$n.zrec to=$tmp/rec/$n.zrec
+        case " $(echo $names) " in
+        *" $n "*) [ -f "$to" ] || continue
+            [ -z "$(first "$to")" ] || continue
+            [ $(wc -c < "$to") -lt 32 ] || [ -n "$(first "$f")" ] || continue ;;
+        esac
+        head -c 32 "$f" > "$to" 2> /dev/null || rm -f "$to"
     done
     cp "$dir.key" "$tmp/rec.key" || exit 2
     shown=$dir recording=$tmp/rec${only:+/$only}

@@ -318,8 +318,7 @@ static void end(void) {
     check_to((w.pos + 7) & ~(i64)7);
     w.hash = mix(w.hash, len);
     u64 h = (len | (w.hash ^ w.hash >> 29) << 32) ^ w.head_ks;
-    __asm__ volatile("" ::: "memory"); // the length last
-    *(volatile u64 *)w.head = h;
+    __atomic_store_n((u64 *)w.head, h, __ATOMIC_RELEASE); // the length last, also for one who reads the file meanwhile
     w.head = 0;
     if (w.hold) sys_munmap(w.hold, WIN), w.hold = 0;
 }
@@ -424,34 +423,76 @@ static bool ends_secret(const u8 *p, i64 n) { // DB_PASSWORD, but not PASSWORD_M
     return false;
 }
 
+// Another character of the same kind. before: the byte in front of it, which says what may follow in UTF-8.
+static u8 alike(u8 c, u8 before, u8 r) {
+    static const char other[] = "!*-._~:,@$"; // plain in every place where a password may stand (a query with ; is refused)
+    if (c >= 'a' && c <= 'z') return (u8)('a' + r % 26);
+    if (c >= 'A' && c <= 'Z') return (u8)('A' + r % 26);
+    if (c >= '0' && c <= '9') return (u8)('0' + r % 10);
+    if (c > ' ' && c < 127) return (u8)other[r % 10];
+    if (c >= 0x80 && c < 0xC0 && before != 0xE0 && before != 0xED && before != 0xF0 && before != 0xF4) return (u8)(0x80 | (r & 63));
+    return c;
+}
+
+// The same for the character that \u1234 stands for: it takes as many bytes as that one did.
+static u64 alike_unit(u64 v, u64 r) {
+    if (v < 0x80) return alike((u8)v, 0, (u8)r);
+    if (v >= 0xD800 && v < 0xDC00) return v; // the first half of a pair: the second one changes
+    if (v >= 0xDC00 && v < 0xE000) return 0xDC00 | (r & 1023);
+    if (v < 0x1000 || (v >= 0xD000 && v < 0xD800)) return (v & ~63ull) | (r & 63);
+    return (v & 0xF000) | (r & 4095);
+}
+
+static i64 hex_at(const u8 *p, i64 n, i64 i, i64 digits) { // or -1
+    i64 v = 0;
+    for (i64 k = i; k < i + digits; k++) {
+        if (k >= n || hex_of(p[k]) < 0) return -1;
+        v = v * 16 + hex_of(p[k]);
+    }
+    return v;
+}
+static void put_hex(u8 *p, i64 digits, u64 v) { // with small letters, or with large ones if some stand there
+    u8 a = 'a';
+    for (i64 k = 0; k < digits; k++)
+        if (p[k] >= 'A' && p[k] <= 'F') a = 'A';
+    for (i64 k = digits; k-- > 0; v >>= 4) p[k] = (u8)((v & 15) < 10 ? '0' + (v & 15) : a + (v & 15) - 10);
+}
+
 // A text of the same length with the same kinds of characters, so that the rules of the program for passwords say the
-// same. style '"': JSON, escapes stay; '&': form or query, %XX and + stay.
+// same. style '"': JSON, where \u1234 becomes another one and \n stays; '&': form or query, where %XX does and + stays.
 static void mask(u8 *p, i64 n, u8 style) {
     w.masked++;
     u64 h = rec_hash(p, n);
     u32 nonce[3] = {(u32)h, (u32)(h >> 32), (u32)n};
     u8 r[KS] __attribute__((aligned(16)));
-    static const char other[] = "!*-._~:,@$"; // plain in every place where a password may stand (a query with ; is refused)
+    i64 no_hex = -1; // the character that makes an escape a wrong one: it must not become right
+    u8 before = 0;
     for (i64 i = 0, k = KS, block = 0; i < n; i++, k++) {
         if (k >= KS) chacha(w.mask_key, nonce, (u32)block, r), block += 4, k = 0;
         u8 c = p[i];
-        if (style == '"' && c == '\\') { // \n, \" and \u1234 stay
-            i += i + 1 < n && p[i + 1] == 'u' ? 5 : 1;
+        bool u = style == '"' && c == '\\' && i + 1 < n && p[i + 1] == 'u';
+        if (u || (style == '&' && c == '%')) {
+            i64 at = i + 1 + u, digits = u ? 4 : 2, v = hex_at(p, n, at, digits);
+            if (v >= 0) {
+                put_hex(p + at, digits, u ? alike_unit((u64)v, r[k] | (u64)r[k ^ 1] << 8) : alike((u8)v, before, r[k]));
+                before = u ? 0 : (u8)v, i = at + digits - 1;
+                continue;
+            }
+            for (no_hex = at; no_hex < n && hex_of(p[no_hex]) >= 0; no_hex++) {}
+            before = 0, i = at - 1;
             continue;
         }
-        if (style == '&' && c == '%') {
-            i += 2;
+        if (style == '"' && c == '\\') { // \n and \" stay
+            before = 0, i++;
             continue;
         }
-        if (style == '&' && c == '+') continue;
-        if (c >= 'a' && c <= 'z') p[i] = (u8)('a' + r[k] % 26);
-        else if (c >= 'A' && c <= 'Z') p[i] = (u8)('A' + r[k] % 26);
-        else if (c >= '0' && c <= '9') p[i] = (u8)('0' + r[k] % 10);
-        else if (c > ' ' && c < 127) p[i] = (u8)other[r[k] % 10];
-        else if (c >= 0x80 && c < 0xC0) {
-            u8 lead = i > 0 ? p[i - 1] : 0; // the byte after these may not be just any
-            if (lead != 0xE0 && lead != 0xED && lead != 0xF0 && lead != 0xF4) p[i] = (u8)(0x80 | (r[k] & 63));
+        if (style == '&' && c == '+') {
+            before = 0;
+            continue;
         }
+        p[i] = alike(c, before, r[k]);
+        if (i == no_hex && hex_of(p[i]) >= 0) p[i] += 'g' - 'a';
+        before = c;
     }
 }
 
@@ -591,8 +632,7 @@ static bool copy_file(Str *from, Str *to, i64 max) {
 
 // Deletes the oldest logs until the folder is within the limit. A state that is still the data file itself costs nothing.
 static bool in_use(i64 no);
-static void prune(void) {
-    HEAP_BEGIN;
+static __attribute__((noinline)) void prune_now(void) {
     List *l = list_dir(w.dir);
     Meta live = {0, 0}, m;
     if (w.data) meta_of(w.data, &live);
@@ -622,6 +662,20 @@ static void prune(void) {
         if ((r = sys_unlink(cpath(rt_cat(rt_cat(w.dir, S("/")), name)))) == 0 || r == -2) total -= size[i];
         i += two;
     }
+}
+
+static __attribute__((noinline)) Str *prune_try(void) {
+    TryFrame f;
+    Str *e = rt_try_enter(&f);
+    if (e) return e;
+    prune_now();
+    rt_try_leave(&f);
+    return 0;
+}
+static void prune(void) {
+    HEAP_BEGIN;
+    Str *e = prune_try();
+    if (e) rec_abort(e); // a folder that cannot be listed any more: nothing would keep its size within the limit
     HEAP_END;
 }
 
@@ -1142,6 +1196,7 @@ static void play_start(Str *log) {
             continue; // of whom, nobody knows: the next log of this process tells whether it was one of its own
         }
         if (nfiles == 0) process = word(f + 24);
+        if (nfiles == 0 && only_begun(f, n)) play_die(rt_sprintf("%s: nothing is in this log: the program was killed when it had just begun it", path));
         if (word(f + 24) != process) { // another process recorded into the folder at the same time
             sys_munmap(f, (u64)n + 16);
             continue;

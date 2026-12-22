@@ -40,7 +40,7 @@ struct RpLine {
     differs: int = -1
     held: int = 0  # what the recording does not have: 1 a password of the request, 2 its body, 4 one in the environment
     made: int = -1
-    end: int = -1
+    end: int = -9  # the last request; -1: there was none
     unanswered: int = 0
     cut: int = -1
     gap: int = -1  # 1: the playback ends here, 2: it goes on without something
@@ -88,6 +88,7 @@ struct RpReport {
     stopped: bool = false
     damaged: int = 0  # the place in the last log, or 0
     early: str = ""  # why the playback ended before the recording did
+    idle: bool = false  # the recording ends while no request runs, and the program did not end there
     without: [str] = []  # what it had to do without
     unanswered: int = 0  # answers of the recording that the playback did not come to
 }
@@ -142,7 +143,8 @@ fn rp_read(path: str) -> RpReport {
         } elif l.saw >= 0 {
             run(l.saw).saw.append((l.table, l.id))
         } elif l.cut == 0 {  # no request: the program itself
-            r.early = if l.what != "" { l.what } else { "the program was killed before it got a request, or when serve() had ended" }
+            r.early = l.what
+            r.idle = l.what == ""
         } elif l.cut > 0 {
             run(l.cut).cut = true
             run(l.cut).gap = l.what
@@ -157,7 +159,7 @@ fn rp_read(path: str) -> RpReport {
             r.differs = l.differs
             r.what = l.what
             r.held = l.held
-        } elif l.end >= 0 {
+        } elif l.end >= -1 {
             r.ended = true
             r.stopped = l.stopped != 0
             r.damaged = l.damaged
@@ -179,6 +181,7 @@ fn rp_unplayed(r: RpReport) -> [str] {
         out.append(f"the recording is damaged at byte {r.damaged} of a log: what stands behind it cannot be read (later logs can be played by themselves)")
     }
     if r.early != "" { out.append(f"the playback ends early: {r.early}") }
+    if r.idle and r.damaged == 0 { out.append("the program was killed before it got a request, or when serve() had ended") }
     if not r.ended { out.append("the playback did not come to its end") }
     if r.unanswered > 0 {
         out.append(f"{rp_count(r.unanswered, "recorded answer")} {if r.unanswered == 1 { "was" } else { "were" }} not reached")
@@ -337,6 +340,23 @@ fn rp_hide(name: str, j: Json) -> Json {
         JMap(m) => JMap({k: rp_hide(k, v) for k, v in m.items()})
         _ => j
     }
+}
+
+# rp_plain is JSON as Zepto writes it, also inside of texts: \u0070 and \/ stand there as p and /.
+fn rp_plain(j: Json) -> Json {
+    return match j {
+        JStr(s) => if s[:1] in ["{", "["] { JStr(rp_plain_text(s)) } else { j }
+        JList(xs) => JList([rp_plain(x) for x in xs])
+        JMap(m) => JMap({rp_str(rp_plain(JStr(k))): rp_plain(v) for k, v in m.items()})
+        _ => j
+    }
+}
+
+fn rp_plain_text(s: str) -> str {
+    try {
+        let j: Json = parse_json(s)
+        return to_json(rp_plain(j))
+    } catch _ { return s }
 }
 
 fn rp_hide_text(s: str) -> str {

@@ -21,12 +21,11 @@ def connect(s, small=False):
     """small: the client's side takes few bytes that nobody reads"""
     def make():
         k = Client()
+        k.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)  # before connecting: a Mac refuses it when the service has closed already
         if small:
             k.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
         return k
-    k = dial(s.port, 30, make)
-    k.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-    return k
+    return dial(s.port, 30, make)
 
 
 def push(k, data, seconds=20):

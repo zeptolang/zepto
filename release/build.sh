@@ -43,7 +43,7 @@ package() {
     rm -rf "$3"; mkdir -p "$3/bin" "$3/lib/zepto"
     cp release/zepto.sh "$3/bin/zepto"
     cp "$1" "$3/lib/zepto/zc"
-    cp release/llvm.sh selftools/zt selftools/mcp.sh native/rt/rt_arm64.elf native/rt/rt_amd64.elf \
+    cp release/llvm.sh selftools/zt selftools/mcp.sh selfreplay/replay.sh native/rt/rt_arm64.elf native/rt/rt_amd64.elf \
         native/rt/tls_arm64.elf native/rt/tls_amd64.elf build/rt-src.sum VERSION "$3/lib/zepto"
     cp -R build/rt-src "$3/lib/zepto/rt-src"
     echo "$2" > "$3/lib/zepto/TARGET"

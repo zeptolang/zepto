@@ -23,8 +23,8 @@ it accepts is right is a theorem, for every function, every input and every stat
 > caller relies on. A program that runs forever does the same calls. And at every call each value that the program still needs stands, as it
 > is, where the collector looks: in the frame, or in a register that calls keep.
 
-What "still needs" leaves out can make no difference: `needs_all`. All three rest on Lean's three axioms only (`propext`, `Classical.choice`,
-`Quot.sound`). `Zepto/Statement.lean` is the claim in Lean and says what else to read to understand it; no proof has to be read.
+What "still needs" leaves out can make no difference (`needs_all`), and it holds every list whose length may be read early (`Ahead.needs`). All four
+rest on Lean's three axioms only (`propext`, `Classical.choice`, `Quot.sound`). `Zepto/Statement.lean` is the claim in Lean and says what else to read to understand it; no proof has to be read.
 
 | `check.sh` says | which means |
 |---|---|
@@ -49,7 +49,7 @@ module fit together (the theorems speak of one at a time); what a runtime functi
 memory used. `framesOk` (writes beside the words of the frame) is a test, not a proof. The end of `Statement.lean` says it in full. A program that was never put through `zcheck` is not proven, only likely.
 
 **When the compiler changes.** A new instruction of the IR: its meaning in `Ins.ops` (`IR.lean`), its row in `irgen.py`. A new machine
-instruction: a line in the decoder; `meaning` says if no test reaches it. A new optimization that is right but refused: the message shows the
+instruction: a line in the decoder; `meaning` says if no test reaches it. A function that is right but refused: `COVERAGE.md` has the known cases; else the message shows the
 block and the two values; mostly the finder of claims (`Gen.lean`, `Check.lean`: not trusted, no proof to repair) lacks a hint, sometimes
 `Simp.lean` lacks a rule (one lemma in `SimpProof.lean`).
 

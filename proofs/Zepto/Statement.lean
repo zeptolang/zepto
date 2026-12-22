@@ -1,5 +1,5 @@
 import Zepto.X86
-/-! What the main theorems of `CheckProof.lean` say, `checkFn_sound` and `checkX86_sound`: `Runs` and `Machine`. What they do not say stands at the
+/-! What the main theorems of `CheckProof.lean` say, `checkFn_sound` and `checkX86_sound`: `Runs`, `Shown` and `Rooted`. What they do not say stands at the
 end. To know what they claim, read this file and what it speaks of: `Term.lean` (values, operations, `Env`: the world outside and what is assumed of it), `Core.lean` (programs and their runs),
 `IR.lean` (`Code.prog`: what the instructions of the compiler mean), `Arm.lean` and `X86.lean` (`armProg`, `x86Prog`: what the machine code
 means). The rest, checker and proofs, need not be read: Lean has checked it. -/
@@ -18,18 +18,35 @@ inductive Reach (P : Prog) (c0 : Conf E) : Conf E → Prop
   | start : Reach P c0 c0
   | step {c c'} : Reach P c0 c → step P c = .ok c' → Reach P c0 c'
 
-/-- In the text of the program a marked load at the address that is a now may follow: `a` follows the copies `d := q`, no register of it gets
-another value before the load, and no branch looks at one: it may ask whether there is a list at all. -/
-inductive Ahead (P : Prog) : Term → List Op → Exit → Prop
-  | here {a op ops x} : .header a ∈ op.reads → Ahead P a (op :: ops) x
-  | over {a op ops x} : (∀ r ∈ a.regs, op.dst? ≠ some r) → Ahead P a ops x → Ahead P a (op :: ops) x
-  | copy {a d q ops x} : Ahead P a ops x → Ahead P (a.put d q) (.set d (.reg q) :: ops) x
-  | into {a x t} : t ∈ x.ahead → (∀ r ∈ a.regs, r ∉ x.uses) → Ahead P a P.blocks[t]!.ops P.blocks[t]!.exit → Ahead P a [] x
+/-- The number that register r holds behind these operations of a block, the last one first, if the text says it. `excLoc` stands for a message,
+which is not null: only the first block behind an `rt_try_enter` reads it. -/
+def numberIn (r : Nat) : List Op → Option W
+  | [] => if r = excLoc then some 1 else none
+  | .set d e :: ops => if d = r then match e with | .cst v => some v | .reg q => numberIn q ops | _ => none else numberIn r ops
+  | op :: ops => if op.dst? = some r then none else numberIn r ops
+
+/-- Where a block goes on: if it tests such a number, only there where this leads. -/
+def Block.next (b : Block) : List Nat := match b.exit with
+  | .br (.op2 (.cmp c) (.reg r) (.cst 0)) t e => match numberIn r b.ops.reverse with
+    | some v => if c = .eq ∨ c = .ne then [if c.eval v 0 then t else e] else [t, e]
+    | none => [t, e]
+  | x => x.next
+
+/-- In the text of the program, `ops` being what is left of block b, a marked load at the address that is a now may follow: `a` follows the copies
+`d := q`, no register of it gets another value before the load, and no branch looks at one: it may ask whether there is a list at all. Errors are left
+out: they may lead elsewhere. -/
+inductive Ahead (P : Prog) : Term → Block → List Op → Prop
+  | here {a b op ops} : .header a ∈ op.reads → Ahead P a b (op :: ops)
+  | over {a b op ops} : (∀ r ∈ a.regs, op.dst? ≠ some r) → Ahead P a b ops → Ahead P a b (op :: ops)
+  | copy {a d q b ops} : Ahead P a b ops → Ahead P (a.put d q) b (.set d (.reg q) :: ops)
+  | into {a b t} : t ∈ b.next → t ∈ b.exit.ahead → (∀ r ∈ a.regs, r ∉ b.exit.uses) → Ahead P a P.blocks[t]! P.blocks[t]!.ops → Ahead P a b []
 
 /-- The assumption on what the translator marks: wherever the program comes, a register through which a marked load may follow holds a list, a
-string or a map already. -/
+string or a map already. Such a register is one that the program still needs (`Ahead.needs` in `Needs.lean`), so the collector finds what it holds, and
+cannot make this false by freeing what it does not find. -/
 def HeadersOk (P : Prog) (c0 : Conf E) : Prop :=
-  ∀ a c, Reach P c0 c → Ahead P a c.1 c.2.1 → E.canRead c.2.2.world (.header (c.2.2.val a)) = true
+  ∀ a c, Reach P c0 c → ∀ (i : Nat) before, P.blocks[i]!.ops = before ++ c.1 → P.blocks[i]!.exit = c.2.1 → Ahead P a P.blocks[i]! c.1 →
+    E.canRead c.2.2.world (.header (c.2.2.val a)) = true
 
 /-- The result with the registers that a function gives back besides. -/
 def Result.with_ (l : List W) : Result E → Result E
@@ -75,23 +92,10 @@ of the machine where the collector looks (`Rooted`), and `Runs` is about S and T
 the lists name (`State.finds`), and may do with the memory what it likes: free all that they do not lead to, or end the process at one call and show
 them. As both do the same in every environment, the values that S names stand in the places that T names, at every call. -/
 
-/-- The number that register r holds behind these operations of a block, the last one first, if the text says it. `excLoc` stands for a message,
-which is not null: only the first block behind an `rt_try_enter` reads it. -/
-def numberIn (r : Nat) : List Op → Option W
-  | [] => if r = excLoc then some 1 else none
-  | .set d e :: ops => if d = r then match e with | .cst v => some v | .reg q => numberIn q ops | _ => none else numberIn r ops
-  | op :: ops => if op.dst? = some r then none else numberIn r ops
-
-/-- Where a block goes on: if it tests such a number, only there where this leads. -/
-def Block.next (b : Block) : List Nat := match b.exit with
-  | .br (.op2 (.cmp c) (.reg r) (.cst 0)) t e => match numberIn r b.ops.reverse with
-    | some v => if c = .eq ∨ c = .ne then [if c.eval v 0 then t else e] else [t, e]
-    | none => [t, e]
-  | x => x.next
-
 /-- In the text of the program, `ops` being what is left of block b, the value that register r has now may still matter: something is done with it,
 or it goes into a value that matters, behind these operations or in a block that catches errors, where an error may lead at any time. Loads count as
-something done, also if nobody uses what they read. What this leaves out does not matter: `needs_all` in `Needs.lean`. -/
+something done, also if nobody uses what they read. A run in which the registers left out here hold anything else ends in the same way: `needs_all` in
+`Needs.lean`. -/
 inductive Needs (P : Prog) : Nat → Block → List Op → Prop
   | here {r b op ops} : r ∈ op.uses → (∀ d e, op = .set d e → e.reads ≠ []) → Needs P r b (op :: ops)
   | value {r b d e ops} : r ∈ e.regs → Needs P d b ops → Needs P r b (.set d e :: ops)
@@ -110,8 +114,9 @@ def Constants (P : Prog) (params : List Nat) (c : Nat → Bool) : Prop :=
 /-- `map_at` finds its key and changes nothing (`Env.at_hit`: nothing is freed), or it does not return (`Env.at_miss`): behind it nothing is needed. -/
 def looksUp (f : Option String) (pos : Site) : Bool := f == some "map_at" && pos.words 2
 
-/-- The calls of P name what is needed behind them, and `P.wanted` what is needed where errors arrive, and always what the caller has in the
-registers `regs`. Left out are constants, floats (`float`; if the program keeps an address there, nobody finds it) and the place of the message of an
+/-- The calls of P name what is needed behind them, and `P.wanted` what is needed where errors arrive, and with it what the caller has in the
+registers `regs`: it needs that when the function comes back, also after a call that `looksUp` (then nothing was freed) or a check. If an error
+leaves the function, the caller finds what it needs in words of its own frame: `Rooted`. Left out are constants, floats (`float`; if the program keeps an address there, nobody finds it) and the place of the message of an
 error, which is not there yet. -/
 def Shown (P : Prog) (params : List Nat) (float : Nat → Bool) (regs : List Nat) : Prop :=
   ∃ c, Constants P params c ∧
@@ -122,12 +127,13 @@ def Shown (P : Prog) (params : List Nat) (float : Nat → Bool) (regs : List Nat
       ∀ r, must r (Needs P r P.blocks[h]! P.blocks[h]!.ops) → r ∈ P.wanted[h]?.getD []
 
 /-- The lists of T name words of the frame, but not those for the arguments of calls, which belong to the function that is called, and the
-registers `regs`. Those for errors name also what the `rt_try_enter` before which the block stands has kept of these registers in the frame. -/
+registers `regs`. Those for errors name only words of the frame, and what the `rt_try_enter` before which the block stands has kept of these registers
+in the frame. -/
 def Rooted (T : Prog) (regs : List Nat) : Bool :=
-  let ok (l : Nat) : Bool := (regs.contains l || slotLoc 0 ≤ l && l < inLoc 0) && !T.killed.contains l
-  T.blocks.all fun b => b.ops.all (fun | .call _ _ _ _ seen => seen.all ok | _ => true) &&
+  let word (l : Nat) : Bool := slotLoc 0 ≤ l && l < inLoc 0 && !T.killed.contains l
+  T.blocks.all fun b => b.ops.all (fun | .call _ _ _ _ seen => seen.all fun l => word l || regs.contains l && !T.killed.contains l | _ => true) &&
     match b.exit with
-    | .enter _ _ _ h => (T.wanted[h]?.getD []).all fun l => ok l || b.ops.any fun
+    | .enter _ _ _ h => (T.wanted[h]?.getD []).all fun l => word l || b.ops.any fun
       | .set d (.reg r) => d == l && snapLoc 0 0 ≤ d && regs.contains r
       | _ => false
     | _ => true
@@ -154,11 +160,15 @@ def Prog.show (P : Prog) (l : Lists) : Prog :=
 About what S stands for:
 * That S means what the Zepto program says is the matter of the front end. That `IR.lean`, `Arm.lean` and `X86.lean` give an instruction the meaning
   that it has is tested (`tests/meaning.py`), not proven.
-* `HeadersOk` and "S does not read or write where nothing is" are hypotheses of `Runs`. Nobody proves them for a program. Where a mark is wrong, or
-  such a read happens, nothing at all is said about that run.
+* `HeadersOk` and "S does not read or write where nothing is" are hypotheses of `Runs`. Nobody proves them for a program. If they fail somewhere in a
+  run, T has done what S did up to the last call before (`Env.watch`), and nothing is said from there on. That the collector does not make them
+  fail by freeing what no list names is an argument with two halves that Lean has checked, `needs_all` and `Ahead.needs`, and one that it has not: that
+  S comes to memory only through what it needs.
 * A register that S reads before it sets it holds whatever lies in its place: T may then give anything back, as S does.
 * If S itself keeps an address only in another form (as a sum that leads out of the object), or in a register that it calls a float, then no
   collector finds it, and `Shown` does not say so.
+* What a call only passes on is in no list of S: the function that is called has to keep it where the collector looks. If it is one of ours, this theorem
+  says so about it; if it is one of the runtime, it is an assumption on its C code and on the C compiler.
 
 About one function:
 * The others are `E.call`: that all functions together do what the module says is not put together here, and that a function of the runtime is
@@ -167,9 +177,11 @@ About one function:
 * The stack pointer, the frame pointer and the return address are right at the end because the readers know the words that end a function, and
   read no others as a return. No theorem names them.
 * The words that `frame` gives addresses of, and what `rt_try_enter` keeps, are memory; the places of registers in the frame are not. That no
-  store and no function of the runtime writes from the ones into the others is only tested, for direct uses of such an address (`framesOk`). If S
+  store and no function of the runtime writes from the ones into the others is only tested, for direct uses of such an address: `framesOk` (`Check.lean`)
+  looks whether each try has its words within the frame, none that another uses, and whether loads and stores by a number stay inside. If S
   writes beside its words in another way, the machine may do something else than T, also with the registers `kept`.
-* The check of the stack at the start of a function is read and left out, as if there were always enough.
+* The check of the stack at the start of a function is read and left out, as if there were always enough. A signal may end a function anywhere: it ends
+  the program, or the request that a server works on, and never goes on in a block that catches.
 
 About what is written down besides the code:
 * They speak of the text that `irdump` wrote, not of the executable (`tests/meaning.py` compares the words of both). Data (`addr d.1`) is compared by
@@ -184,8 +196,8 @@ About the world:
 * What a call leaves in the register of its result is the value of that call. For the functions in `low8`, a list in the dump, `x86Prog` takes
   only the lowest 8 bits; that no other function leaves some bits open is an assumption, for ARM64 of all.
 * The collector: that it looks where `Rooted` says, and keeps what an address inside of an object leads to, is an assumption on `gc.c`. So is that
-  it does not run in `map_find`, `map_getOr`, `map_at` that finds its key, `fma` and `rt_try_enter`: the laws say what these do, whatever the lists
-  name, so no environment can show a wrong list there.
+  it does not run in `map_find`, `map_getOr`, `map_at` and `map_set` that find their key, `fma` and `rt_try_enter`: the laws say what these do, whatever the
+  lists name, so no environment can show a wrong list there.
 * A program that turns forever without a call: T has no result either, nothing more. How long something takes, and how much stack: nothing.
 
 `COVERAGE.md` has the place in our code for each assumption, and the test that fails when it no longer holds. -/

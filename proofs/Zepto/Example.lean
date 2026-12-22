@@ -26,11 +26,13 @@ def world : Mem :=
   { m with heads := HashMap.ofList [(0x1000, 3), (0x1010, 0x2000)] }
 
 /-- `run`, and how many marked loads there were; it stops if at some place on the way a marked load may follow at an address that is no
-header, as `HeadersOk` forbids. `hs`: the marked loads that may follow the blocks of P, all of them (`headsOf`). -/
+header, as `HeadersOk` forbids. `hs`: the marked loads that may follow the blocks of P, all of them (`headsOf`). A place is looked for in the text by
+what follows it, as there. -/
 def watch (P : Prog) (hs : Heads) : Nat → Nat → Conf env → Option (Result env) × Nat
   | 0, k, _ => (none, k)
   | n + 1, k, c =>
-    if !(hs.from_ c.2.1 c.1).all fun (a, _) => env.canRead c.2.2.world (.header (c.2.2.val a)) then (none, k) else
+    let here (b : Block) : Bool := b.exit == c.2.1 && c.1.isSuffixOf b.ops
+    if !P.blocks.all fun b => !here b || (hs.from_ b c.1).all fun (a, _) => env.canRead c.2.2.world (.header (c.2.2.val a)) then (none, k) else
     let k := k + (nextReads c.1 c.2.1).countP fun a => match a with | .header _ => true | _ => false
     match step P c with | .error r => (some r, k) | .ok c' => watch P hs n k c'
 

@@ -298,6 +298,16 @@ def optionalOk (by_ : Nat) (test : Prog → Prog → Claims → Nat → Option H
   test (optional by_ true) (optional by_ false) [at_ 3 [0, 1], (0, { at_ := (0, 0), rel := same [0, 1] ++ [(5, .hdr 0 (r 0))] })] 0 (some (headsOf (optional by_ true)))
 #guard optionalOk 1 fun S T cs _ heads => ok S T cs [] heads
 #guard optionalOk 0 fun S T cs x heads => bad S T cs x heads
+-- nor behind a branch to which the text knows the answer, nor where only an error leads: the program does not need the list there, so the collector
+-- may have freed it
+def known_ (v : Term) (S : Bool) := let r5 := Op.set 5 (.hdr 0 (r 0))
+  prog [(if S then [r5] else [], ret [r 5]), ([], ret [n 0]), (if S then [.set 2 v] else [.set 2 v, r5], .br (is .ne (r 2) (n 0)) 0 1)]
+def knownOk (v : Term) : Bool :=
+  ok (known_ v true) (known_ v false) [at_ 2 [0, 1]] [] (some #[[(r 0, 0)], [], [(r 0, 1)]])
+#guard knownOk (r 1) && !knownOk (n 0)
+def onError (S : Bool) := let r5 := Op.set 5 (.hdr 0 (r 0))
+  prog [([leave_ 0], ret []), (if S then [r5] else [], ret []), (if S then [] else [r5], enter_ 0 0 1)]
+#guard !ok (onError true) (onError false) [at_ 2 [0], at_ 1 (catches := true)] [] (some #[[], [(r 0, 0)], [(r 0, 1)]])
 -- claims that are not so: nothing is read, another register is; a circle that never comes to the load
 #guard !early_ [] 0 fun _ => #[[(r 7, 9)], [(r 0, 0)], [], [(r 0, 10)]]
 #guard early_ [] 0 fun _ => #[[(r 0, 1)], [(r 0, 0)], [], [(r 0, 2)]]
@@ -389,11 +399,11 @@ def caughtBy' (l l' : List Nat) : Prog := { prog [([collect l], ret []), ([], re
 -- where a new program keeps the message of an error is no place to look before there is one
 #guard names { caughtBy' [] [] with blocks := #[⟨[collect [], leave_ 0], ret []⟩, ⟨[.set 5 (r excLoc)], ret [r 5]⟩, ⟨[], enter_ 0 0 1⟩] }
 
--- `Rooted`: the lists of the machine code name words of the frame and registers that calls keep; where errors arrive, too, what the `rt_try_enter`
--- before which the block stands has kept of these registers
+-- `Rooted`: the lists of the machine code name words of the frame and registers that calls keep; where errors arrive, words of the frame only, and what
+-- the `rt_try_enter` before which the block stands has kept of these registers in it
 def roots (l w : List Nat) (sets : List Op := [.set (snapLoc 2 19) (r 19)]) (killed : List Nat := []) : Bool :=
   Rooted { prog [([collect l], ret []), ([], ret []), (sets, enter_ 0 0 1)] killed with wanted := #[[], w, []] } armRoots
-#guard roots [19, 28, slotLoc 0, slotLoc 500] [20, slotLoc 3, snapLoc 2 19]
+#guard roots [19, 28, slotLoc 0, slotLoc 500] [slotLoc 3, snapLoc 2 19] && !roots [] [20]
 #guard !roots [0] [] && !roots [29] [] && !roots [40] [] && !roots [inLoc 0] [] && !roots [snapLoc 2 19] [] && !roots [excLoc] []
 #guard !roots [] [0] && !roots [] [inLoc 0] && !roots [] [snapLoc 3 19] && !roots [] [excLoc]
 #guard !roots [] [snapLoc 2 19] [.set (snapLoc 2 19) (r 40)] && !roots [] [snapLoc 2 19] [.any (snapLoc 2 19)] && !roots [] [5] [.set 5 (r 19)]

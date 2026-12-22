@@ -31,8 +31,8 @@ theorems() {  # they rest on the three axioms of Lean and nothing else
     lake build && lake env lean Proofs.lean > "$work/axioms" || return 1
     tr '\n' ' ' < "$work/axioms" | sed 's/  */ /g; s/\] /]\
 /g' > "$work/lines"; cat "$work/lines"
-    [ "$(grep -c "depends on axioms: \[propext, Classical.choice, Quot.sound\]" "$work/lines")" = 3 ] || { echo "other axioms, or not three theorems"; return 1; }
-    echo "checkFn_sound, checkX86_sound, needs_all: propext, Classical.choice, Quot.sound"
+    [ "$(grep -c "depends on axioms: \[propext, Classical.choice, Quot.sound\]" "$work/lines")" = 4 ] || { echo "other axioms, or not four theorems"; return 1; }
+    echo "checkFn_sound, checkX86_sound, needs_all, Ahead.needs: propext, Classical.choice, Quot.sound"
 }
 compiler() {
     [ -x "$zc" ] || { echo "proofs/check.sh: no compiler at $zc" >&2; exit 2; }

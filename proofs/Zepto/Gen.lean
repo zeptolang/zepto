@@ -51,8 +51,8 @@ def headsOf (p : Prog) : Heads := Id.run do
   let mut now : List (Nat × List Term) := []
   for j in [0:n] do
     let b := p.blocks[j]!
-    for t in b.exit.ahead do pred := pred.modify t (j :: ·)
-    now := (j, (Heads.from_ #[] b.exit b.ops).map (·.1)) :: now
+    for t in b.next do if b.exit.ahead.contains t then pred := pred.modify t (j :: ·)
+    now := (j, (Heads.from_ #[] b b.ops).map (·.1)) :: now
   let mut rank := 0
   while !now.isEmpty do
     let mut next : List (Nat × List Term) := []

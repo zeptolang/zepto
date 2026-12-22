@@ -643,17 +643,18 @@ theorem next_valid {S : Prog} {ss' : State E} {op : Op} {r : List Op} (h : c.Val
     · simp [h] at h3
 
 /-- Where the source still may read a header there is one. -/
-theorem Src.Valid.header {S : Prog} (h : c.Valid S c0 ss) (H : HeadersOk S c0) {b : Term} (ha : Ahead S b c.ops c.x) :
+theorem Src.Valid.header {S : Prog} (h : c.Valid S c0 ss) (H : HeadersOk S c0) {b : Term} (ha : Ahead S b { S.blocks[c.i]! with exit := c.x } c.ops) :
     E.canRead ss.world (.header (ss.val b)) = true := by
-  rcases h with ⟨_, _, h⟩ | ⟨_, hx, sym, args, pos, _, ho, hf, _⟩
-  · exact H b _ h ha
+  rcases h with ⟨ho, hx, h⟩ | ⟨_, hx, sym, args, pos, _, ho, hf, _⟩
+  · rw [hx] at ha
+    exact H b _ h c.i (S.blocks[c.i]!.ops.take c.p) (by rw [ho]; exact (List.take_append_drop ..).symm) hx.symm ha
   · rw [ho, hx] at ha
     cases ha with
     | here h => exact (List.all_eq_true.1 hf) _ h
-    | over _ h => cases h with | into h _ _ => simp [Exit.ahead] at h
+    | over _ h => cases h with | into _ h _ _ => simp [Exit.ahead] at h
 
 /-- What stands behind the operation at the address a stands before it at the address `op.back a`. -/
-theorem back_ahead {S : Prog} {op : Op} {a b : Term} {r : List Op} {x : Exit} (h : op.back a = some b) (ha : Ahead S a r x) : Ahead S b (op :: r) x := by
+theorem back_ahead {S : Prog} {op : Op} {a a' : Term} {b : Block} {r : List Op} (h : op.back a = some a') (ha : Ahead S a b r) : Ahead S a' b (op :: r) := by
   unfold Op.back at h
   split at h
   · simp only [Option.some.injEq] at h; subst h; exact .copy ha
@@ -664,17 +665,22 @@ theorem back_ahead {S : Prog} {op : Op} {a b : Term} {r : List Op} {x : Exit} (h
       exact .over (fun r hr he => hn (List.any_eq_true.2 ⟨r, hr, by simp [he]⟩)) ha
 
 /-- What `from_` finds from a place on, if it is right for the blocks with smaller numbers. -/
-theorem from_ahead {S : Prog} {hs : Heads} {x : Exit} : ∀ {ops : List Op} {a : Term} {n : Nat}, (a, n) ∈ hs.from_ x ops →
-    (∀ m < n, ∀ (t : Nat) (b : Term), (b, m) ∈ hs[t]?.getD [] → Ahead S b S.blocks[t]!.ops S.blocks[t]!.exit) → Ahead S a ops x := by
+theorem from_ahead {S : Prog} {hs : Heads} {b : Block} : ∀ {ops : List Op} {a : Term} {n : Nat}, (a, n) ∈ hs.from_ b ops →
+    (∀ m < n, ∀ (t : Nat) (a : Term), (a, m) ∈ hs[t]?.getD [] → Ahead S a S.blocks[t]! S.blocks[t]!.ops) → Ahead S a b ops := by
   intro ops
   induction ops with
   | nil =>
     intro a n h H
-    simp only [Heads.from_, List.mem_filter, List.mem_flatMap, List.mem_map, Prod.mk.injEq, Prod.exists] at h
-    obtain ⟨⟨t, ht, b, m, hb, rfl, rfl⟩, hp⟩ := h
-    refine .into ht (fun r hr hu => ?_) (H m (Nat.lt_succ_self m) t _ hb)
-    simp only [Exit.passes, Bool.not_eq_true', List.any_eq_false, List.contains_iff_mem] at hp
-    exact hp r hr hu
+    simp only [Heads.from_, List.mem_filter, List.mem_flatMap] at h
+    obtain ⟨⟨t, ht, h⟩, hp⟩ := h
+    split at h
+    · rename_i hah
+      simp only [List.mem_map, Prod.mk.injEq, Prod.exists] at h
+      obtain ⟨a', m, hb, rfl, rfl⟩ := h
+      refine .into ht (List.contains_iff_mem.1 hah) (fun r hr hu => ?_) (H m (Nat.lt_succ_self m) t _ hb)
+      simp only [Exit.passes, Bool.not_eq_true', List.any_eq_false, List.contains_iff_mem] at hp
+      exact hp r hr hu
+    · simp at h
   | cons op r ih =>
     intro a n h H
     simp only [Heads.from_, List.mem_append, List.mem_filterMap, Prod.exists] at h
@@ -691,7 +697,7 @@ theorem from_ahead {S : Prog} {hs : Heads} {x : Exit} : ∀ {ops : List Op} {a :
 
 /-- `headsOk` accepts only what is there: by the numbers no way through the blocks comes back to where it was. -/
 theorem headsOk_sound {S : Prog} {hs : Heads} (h : headsOk S hs = true) : ∀ (n i : Nat) (a : Term), (a, n) ∈ hs[i]?.getD [] →
-    Ahead S a S.blocks[i]!.ops S.blocks[i]!.exit := by
+    Ahead S a S.blocks[i]! S.blocks[i]!.ops := by
   intro n
   induction n using Nat.strongRecOn with
   | ind n ih =>

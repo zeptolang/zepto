@@ -341,7 +341,7 @@ theorem needs_all (hE : ∀ w f args pos l, E.call w f args pos l = E.call w f a
     {ops : List Op} {x : Exit} {s : State E} (h : Reach P (begin_ P s0) (ops, x, s)) :
     ∃ (i : Nat) (before : List Op), P.blocks[i]!.ops = before ++ ops ∧ P.blocks[i]!.exit = x ∧ ∀ loc : Nat → W,
       (∀ r, Needs P r P.blocks[i]! ops → loc r = s.loc r) →
-      (∀ (j : Nat) a pos t h r, P.blocks[j]!.exit = .enter a pos t h → r ≠ excLoc → Needs P r P.blocks[h]! P.blocks[h]!.ops → loc r = s.loc r) →
+      (∀ a h, (a, h) ∈ s.tries → ∀ r, r ≠ excLoc → Needs P r P.blocks[h]! P.blocks[h]!.ops → loc r = s.loc r) →
         ∀ r, EndsWith P (ops, x, { s with loc }) r ↔ EndsWith P (ops, x, s) r := by
   have fits : ∀ {c : Conf E}, Reach P (begin_ P s0) c → ∃ i, Fits P i c := by
     intro c hc
@@ -364,9 +364,7 @@ theorem needs_all (hE : ∀ w f args pos l, E.call w f args pos l = E.call w f a
   obtain ⟨before, hb, _⟩ := F.text
   refine ⟨i, before, hb, F.exit.symm, fun loc hl hc r => exists_congr fun n => ?_⟩
   suffices ∀ n i ops x (s s' : State E), Fits P i (ops, x, s) → Alike P i ops s s' → run P n (ops, x, s') = run P n (ops, x, s) by
-    rw [this n i ops x s { s with loc } F ⟨rfl, rfl, rfl, hl, fun a h hm r h0 hr => ?_⟩]
-    obtain ⟨j, a, pos, t, hj⟩ := F.tries a h hm
-    exact hc j a pos t h r hj h0 hr
+    rw [this n i ops x s { s with loc } F ⟨rfl, rfl, rfl, hl, hc⟩]
   intro n
   induction n with
   | zero => intros; rfl
@@ -376,5 +374,85 @@ theorem needs_all (hE : ∀ w f args pos l, E.call w f args pos l = E.call w f a
     rcases needs_step hE hk he F A with ⟨q, h2, h3⟩ | ⟨j, _, _, _, _, h2, h3, h4, h5⟩
     · rw [h2, h3]
     · rw [h2, h3]; exact ih _ _ _ _ _ h4 h5
+
+/-- Every register through which a marked load may follow is one that the program still needs, so `Shown` has it named at each call, and what
+`HeadersOk` asks for stays true when the collector frees what it does not find. -/
+theorem Ahead.needs {a : Term} {b : Block} {ops : List Op} (h : Ahead P a b ops) : ∀ r ∈ a.regs, Needs P r b ops := by
+  have term {a : Term} : ∀ {t : Term}, .header a ∈ t.reads → ∀ r ∈ a.regs, r ∈ t.regs := by
+    intro t
+    induction t with
+    | hdr _ t ih =>
+      intro h r hr
+      rcases List.mem_cons.1 h with h | h
+      · cases h; exact hr
+      · exact ih h r hr
+    | load _ _ t ih =>
+      intro h r hr
+      rcases List.mem_cons.1 h with h | h
+      · cases h
+      · exact ih h r hr
+    | lo _ _ t ih | op1 _ t ih => exact ih
+    | op2 _ t u iht ihu =>
+      intro h r hr
+      simp only [Term.regs, List.mem_append]
+      exact (List.mem_append.1 h).imp (iht · r hr) (ihu · r hr)
+    | find _ t u iht ihu =>
+      intro h r hr
+      simp only [Term.regs, List.mem_append]
+      rcases List.mem_cons.1 h with h | h
+      · cases h
+      · exact (List.mem_append.1 h).imp (iht · r hr) (ihu · r hr)
+    | op3 _ t u v iht ihu ihv =>
+      intro h r hr
+      simp only [Term.regs, List.mem_append]
+      exact (List.mem_append.1 h).imp (fun h => (List.mem_append.1 h).imp (iht · r hr) (ihu · r hr)) (ihv · r hr)
+    | _ => intro h; cases h
+  have terms {a : Term} {l : List Term} (h : .header a ∈ l.flatMap Term.reads) : ∀ r ∈ a.regs, r ∈ l.flatMap Term.regs := fun r hr =>
+    let ⟨t, ht, h⟩ := List.mem_flatMap.1 h
+    List.mem_flatMap.2 ⟨t, ht, term h r hr⟩
+  have put {d q r : Nat} : ∀ {a : Term}, r ∈ (a.put d q).regs → r = q ∧ d ∈ a.regs ∨ r ≠ d ∧ r ∈ a.regs := by
+    intro a
+    induction a with
+    | reg k =>
+      intro h
+      simp only [Term.put, Term.regs, List.mem_singleton] at h ⊢
+      split at h
+      · rename_i hk; exact .inl ⟨h, hk.symm⟩
+      · rename_i hk; subst h; exact .inr ⟨hk, rfl⟩
+    | lo _ _ a ih | op1 _ a ih | load _ _ a ih | hdr _ a ih => exact ih
+    | op2 _ a b iha ihb | find _ a b iha ihb =>
+      intro h
+      simp only [Term.put, Term.regs, List.mem_append] at h ⊢
+      rcases h with h | h
+      · exact (iha h).imp (.imp_right .inl) (.imp_right .inl)
+      · exact (ihb h).imp (.imp_right .inr) (.imp_right .inr)
+    | op3 _ a b c iha ihb ihc =>
+      intro h
+      simp only [Term.put, Term.regs, List.mem_append] at h ⊢
+      rcases h with (h | h) | h
+      · exact (iha h).imp (.imp_right (.inl ∘ .inl)) (.imp_right (.inl ∘ .inl))
+      · exact (ihb h).imp (.imp_right (.inl ∘ .inr)) (.imp_right (.inl ∘ .inr))
+      · exact (ihc h).imp (.imp_right .inr) (.imp_right .inr)
+    | _ => intro h; cases h
+  induction h with
+  | @here a b op ops h =>
+    intro r hr
+    refine .here ?_ fun d e he hn => by subst he; simp only [Op.reads, hn] at h; cases h
+    cases op with
+    | set d e => exact term h r hr
+    | any d => cases h
+    | store n p v => exact List.mem_append.2 ((List.mem_append.1 h).imp (term · r hr) (term · r hr))
+    | guard c f args pos => exact List.mem_append.2 ((List.mem_append.1 h).imp (term · r hr) (terms · r hr))
+    | call f args d pos seen =>
+      refine terms ((List.mem_append.1 h).resolve_left fun h => ?_) r hr
+      unfold mapReads at h
+      split at h <;> simp at h
+  | over ho _ ih => exact fun r hr => .over (ho r hr) (ih r hr)
+  | copy _ ih =>
+    intro r hr
+    rcases put hr with ⟨rfl, hd⟩ | ⟨hd, hr⟩
+    · exact .value (by simp [Term.regs]) (ih _ hd)
+    · exact .over (by simpa [Op.dst?] using Ne.symm hd) (ih r hr)
+  | into hn _ _ _ ih => exact fun r hr => .into hn (ih r hr)
 
 end Zepto

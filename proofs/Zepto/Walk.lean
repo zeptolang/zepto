@@ -1,5 +1,5 @@
 import Zepto.Simp
-import Zepto.Core
+import Zepto.Statement
 import Std.Data.HashMap
 import Std.Data.HashSet
 /-! The checker: it walks through a source and a target program side by side, from one cut point to the next, on terms instead of
@@ -19,13 +19,13 @@ def Op.back (op : Op) (a : Term) : Option Term := match op with
 /-- An exit that looks at no register of the address a. -/
 def Exit.passes (x : Exit) (a : Term) : Bool := !a.regs.any x.uses.contains
 
-/-- The addresses that a program may read headers at from here on. -/
-def Heads.from_ (hs : Heads) (x : Exit) : List Op → List (Term × Nat)
-  | op :: r => op.reads.filterMap (fun | .header a => some (a, 0) | _ => none) ++ (hs.from_ x r).filterMap fun (a, n) => (op.back a).map (·, n)
-  | [] => (x.ahead.flatMap fun t => (hs[t]?.getD []).map fun (a, n) => (a, n + 1)).filter fun (a, _) => x.passes a
+/-- The addresses that a program may read headers at from here on, in block b (`Ahead`). -/
+def Heads.from_ (hs : Heads) (b : Block) : List Op → List (Term × Nat)
+  | op :: r => op.reads.filterMap (fun | .header a => some (a, 0) | _ => none) ++ (hs.from_ b r).filterMap fun (a, n) => (op.back a).map (·, n)
+  | [] => (b.next.flatMap fun t => if b.exit.ahead.contains t then (hs[t]?.getD []).map fun (a, n) => (a, n + 1) else []).filter fun (a, _) => b.exit.passes a
 
 def headsOk (S : Prog) (hs : Heads) : Bool :=
-  (List.range hs.size).all fun i => let l := hs.from_ S.blocks[i]!.exit S.blocks[i]!.ops; (hs[i]?.getD []).all fun (a, n) => l.any fun (b, m) => b == a && m ≤ n
+  (List.range hs.size).all fun i => let l := hs.from_ S.blocks[i]! S.blocks[i]!.ops; (hs[i]?.getD []).all fun (a, n) => l.any fun (b, m) => b == a && m ≤ n
 
 /-- Two programs side by side. `cut`: the blocks of T that are cut points, and the places of S they stand for. Where `stay` holds the
 source waits when the target branches on something new: a cut stands for this place, behind an instruction for which the target takes several
@@ -266,7 +266,7 @@ may still read. -/
 def Pair.mayRead (w : Pair) (y : Sym) (c : Src) (l : List (Access Term)) : Bool := l.all fun a => match a.mapM y.ofT with
   | none => false
   | some a => y.touched.contains a || (nextReads c.ops c.x).any (fun b => b.mapM y.ofS == some a) || match a with
-    | .header a => w.heads.any fun h => (h.from_ c.x c.ops).any fun (b, _) => y.ofS b == some a
+    | .header a => w.heads.any fun h => (h.from_ { w.S.blocks[c.i]! with exit := c.x } c.ops).any fun (b, _) => y.ofS b == some a
     | _ => false
 
 /-- Why it does not go on, and where, if it is an event. -/

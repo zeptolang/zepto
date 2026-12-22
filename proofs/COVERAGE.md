@@ -53,13 +53,24 @@ generator changes its choice: -4100..4100 and 17-bit constants completely, 2^k -
 | results of runtime functions fill the whole register | the compiler names no function whose result in C is a `bool`, `int` or `char`; on x86-64 the dump lists those with 8 bits (`low8`, from the runtime's object), and the reader refuses a result of one that is taken without the `movzx` | `laws.py`: all such functions in the text of `native/rt` against all names in the text of the compiler, and against the list |
 | `rt_try_enter` and `rt_unwind` keep x19-x28, d8-d15, sp, x29, x30 (x86-64: rbx, rbp, rsp, r12-r15) | `sys_arm64.h:rt_try_enter`, `sys_x86.h:rt_try_enter` | every test with `catch`; `laws.py` holds the size of the frame against it |
 | other functions keep the registers that the calling convention says; the rest hold anything after a call or an error (`E.junk`) | the C compiler; for our own functions it is proven (`Runs`: the registers `kept`) | - (right code never reads them; the mistakes 14, 18, 24 in `tests/planted/` do, and are refused) |
-| an error comes only out of a call or a failed check | a signal ends the program, it does not go on in a `catch` | - |
+| an error comes only out of a call or a failed check | a signal ends the program, or the request that a server works on (`core.c:overflow_signal` goes to `rt_route_frame`), and never goes on in a `catch` | - |
 | the stack suffices | the check at the start calls `rt_stack_overflow`; it is read and left out | a function that calls or has a large frame and no such check, or one that leads elsewhere, is refused, and so is a frame of more than 512 KB, which the check could miss; language tests for deep recursion |
 | no pointer of a program leads to the places of registers in the frame, or to what a try keeps there | `frame` gives addresses only of words that the front end asked for (`gen.zepto:frame_words`) | `framesOk` for direct writes, for tries that overlap, for calls that get such an address; nothing for how far a runtime function writes from there |
 | the collector looks at every word of the frame (those for arguments belong to the function that is called) and at x19-x28 (rbx, r12-r15), and keeps an object if an address inside of it stands there | `gc.c:rt_gc_from` reads both, word for word, and moves nothing | the language tests in which the collector runs. That everything the program still needs stands there at every call is proven (`Shown`, `Rooted`, `needs_all`) |
-| the collector does not run in `map_find`, `map_getOr`, `fma`, `rt_try_enter`, nor in `map_at` that finds its key | none of them asks for memory: `map.c:map_find`, `map.c:map_getOr`, `map.c:map_at` | nothing here; no environment could show a wrong list at these calls (at `map_getOr` and `rt_try_enter` `zcheck` compares them all the same) |
+| a function of the runtime keeps what it was given where the collector looks, as long as it uses it | the C code holds plain pointers in registers or on the stack, and the collector reads both (`gc.c:rt_gc_from`); that the C compiler does not keep only a pointer beside the object is assumed, as every collector of this kind does | nothing here; the language tests in which the collector runs |
+| the collector does not run in `map_find`, `map_getOr`, `fma`, `rt_try_enter`, nor in `map_at` and `map_set` that find their key | none of them asks for memory then: `map.c:map_find`, `map.c:map_getOr`, `map.c:map_at`, `map.c:map_set` | nothing here; no environment could show a wrong list at these calls (at `map_getOr`, `map_set` and `rt_try_enter` `zcheck` compares them all the same) |
 | the IR before `optimize` keeps no address in a register of floats, and none only in another form (`Shown`) | the front end gives a float register only to floats, and computes no addresses but those of elements and fields | nothing here; the language tests in which the collector runs. That neither `optimize`, `x86_tidy` nor the generator does it is proven |
 | nobody else changes the memory between two calls | one thread for each program; the planned use of several cores must keep it so for what generated code reads without a call | - (`cores/` is about it) |
+
+## Right, and refused all the same
+
+None of the functions that we have (see below) is refused. These would be, and nothing is wrong with them:
+
+* **Reading for nothing over a call.** `f(); let n = len(xs)`, and neither n nor xs is used again: `optimize` drops the length that nobody reads, so the
+  machine code no longer keeps xs during `f()`; but the program names it, as it still reads there. The same with `m.get(k, d)` whose value nobody
+  uses. To allow it, the claim would have to say less about what the collector finds.
+* **A length read earlier than a branch to which the text knows the answer** (`if 0 != 0 { len(xs) }`): there the program does not need the list, so the
+  collector may have freed it.
 
 ## Bugs found
 

@@ -9,7 +9,7 @@ here=$(pwd)
 build() { cc -std=gnu11 -O2 $3 -Wall -Wextra -Wno-misleading-indentation -Werror -D_FORTIFY_SOURCE=0 -DZEPTO_RT_VISIBLE -I native/rt -DVERSIONS="\"$1\"" -o "$2" tests/workers/c/versions.c native/rt/trees.c; }
 all() { # PROGRAM SIZE [say]
     for s in $(seq "$2"); do
-        for a in "model $s 1500 300" "model $((s + 1)) 1500 300" "model $((s + 2)) 1500 60" "model $s 400 20000 16" "steps $s 40 60" "full $s 60 5000 16" "slow $s 10000 5000" "kills $s 2 300"; do
+        for a in "model $s 1500 300" "model $((s + 1)) 1500 300" "model $((s + 2)) 1500 60" "model $s 400 20000 16" "steps $s 40 60" "full $s 60 5000 16" "slow $s 10000 5000" "kills $s 2 300" "holes $s 0 0 16"; do
             timeout 120 "$1" $a > "$t/out" 2>&1; e=$?
             [ $e = 0 ] || { echo "$a: $(tail -1 "$t/out" | cut -c1-150) ($e)"; return 1; }
             if [ -n "$3" ]; then grep -v "VERSIONS OK" "$t/out"; fi
@@ -38,8 +38,8 @@ try "the last version of a run does not count" 'if (to < number(b)) to = number(
 try "the number in the record that is coming counts alone" 'if (to < number(b)) to = number(b);' 'to = number(c);'
 try "the number in the record that is coming counts as the first one" '            from = number(a);
 ' ''
-try "slow ones are forgotten" 'stays ? !add(&st.slow, g) : g.block' 'stays ? false : g.block'
-try "slow ones are never looked at again" 'if (!st.left && st.slow.count &&' 'if (!st.left && st.slow.count && !now &&'
+try "slow ones are forgotten" 'stays ? !add(&st.slow, g, true) : g.block' 'stays ? false : g.block'
+try "slow ones are never looked at again" '(!st.left && st.slow.count &&' '(!st.left && st.slow.count && !now &&'
 try "slow ones are not looked at when there are many" ' || st.slow.bytes > st.kept + st.kept / 2 + little)' ')'
 try "some slow ones stay when nobody holds anything" '(!n || oldest' '(oldest'
 try "a large commit is given back too slowly" ' + s->due.count / 256, little' ', little'
@@ -55,18 +55,16 @@ try "it stops for the notes and does not go on" '        if (shared_busy()) retu
         Gone g'
 try "a full memory stays full" '    if (failed) clean(true);
 ' ''
-try "a full memory: what is needed hides the rest" 'holes = all; more;)' 'holes = false; more;)'
-try "a full memory: only what is due is given back" 'empty(&st.slow, stored, held, n) || empty' 'empty'
-try "a full memory: only what is slow is given back" ' || empty(&st.due, stored, held, n));' ');'
-try "a full memory: it stops for the notes and does not go on" '            if (shared_busy()) return true;
-' '            if (shared_busy()) return false;
-'
-try "a full memory: it does not stop when the room for notes is used" '            if (shared_busy()) return true;
-' ''
-try "a full memory: a block goes before the disk has the version that dropped it" 'if (c->g[i].until > stored) return false;' 'if (c->g[i].until > stored + 1) return false;'
-try "a full memory: it does not see that somebody has left" 'for (i64 i = 0; i < n; i++) seen = ' 'for (i64 i = 0; i < n * 0; i++) seen = '
+try "a full memory: it does not see that somebody has left" 'if (held[i].first < stored) seen = ' 'if (0) seen = '
 try "a full memory: the lists never get shorter" 'little = all ? 0 : LITTLE' 'little = LITTLE'
 try "a full memory: the chunks of its lists stay" ' || (all && (st.due.used != st.due.first || st.slow.used != st.slow.first));' ';'
+try "a full memory: the lists have no spare chunk" 'if (!c && cleans && st.spare)' 'if (!c && !cleans && st.spare)'
+try "a full memory: the spare chunk is used once" '        if (!st.spare) {' '        if (0) {'
+try "a full memory: a commit takes the spare chunk" '(Gone){block, made, now}, false)' '(Gone){block, made, now}, true)'
+try "a full memory: a short run makes everybody look again" 'if (held[i].first < stored) seen' 'seen'
+try "a full memory: how far somebody holds does not count" ' ^ held[i].last) * 0xBF' ') * 0xBF'
+try "a full memory: the slow ones are not looked at" 'if (begins || (' 'if ((begins && !now) || ('
+try "a full memory: a death makes the next one believe that all has been looked at" 'if (all && !more) st.seen' 'if (all) st.seen'
 try "a hole is not noted" 'if (!shared_note((u64 *)to_write(&g->block))) return false;' ''
 try "a hole still counts with its block" 'q->bytes -= shared_size(g->block);' 'q->bytes -= 0 * shared_size(g->block);'
 try "no memory for a row is not noticed" '    failed |= !p;

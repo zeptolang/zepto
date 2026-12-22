@@ -313,7 +313,7 @@ static void slow(u64 start, i64 commits, i64 ids) {
 typedef struct Marks { _Atomic u64 commits, reads, moves, syncs, backs; } Marks;
 static Marks *marks; static bool alone; // who commits also syncs, and at times the disk fails
 static _Noreturn void committer(u64 how, i64 ids) { for (u64 i = 0;; i++) { if (!commit(how * 1000003 + i * 0x9E3779B97F4A7C15ull, ids)) DIE("no memory"); marks->commits++; if (!alone) continue; u64 r = rnd(); if (r % 7 == 0) versions_synced(0, area->cur->end), marks->syncs++; if (r % 100 == 1) { if (!commit_back(~(u64)0, newer, 0)) DIE("no memory"); marks->backs++; } } }
-static _Noreturn void syncer(u64 how) { seed = how | 1; while (alone) pause(); for (;;) { const Version *v = version_hold(0, true); u64 end = v->end; if (rnd() % 4 == 0) nanosleep(&(struct timespec){0, (long)(rnd() % 2000000)}, 0); versions_synced(0, end); marks->syncs++; } }
+static _Noreturn void syncer(u64 how) { seed = how | 1; while (alone) pause(); for (;;) { const Version *v = version_hold(0, true); u64 end = v->end; version_leave(0); if (rnd() % 4 == 0) nanosleep(&(struct timespec){0, (long)(rnd() % 2000000)}, 0); versions_synced(0, end); marks->syncs++; } }
 static _Noreturn void reader(u64 how, i64 me) {
     seed = how | 1; u64 before = 0;
     for (;;) {
@@ -389,6 +389,37 @@ static void full(u64 start, i64 rounds, i64 ids) {
     printf("full: %lld rounds, %lld times no memory\n", (long long)rounds, (long long)none);
 }
 
+// Small blocks, and one in 100 of them lives on, so that what is given back frees no page; one that a slow run needs stands first.
+// The disk is slow at the beginning. Then the holes have all the memory, in chunks that are still in the lists.
+static const void *made[2000]; static i64 nmade; static u64 room_of = 64;
+static bool blocks(i64 many, i64 stay) { // drops those that the last one has made, and makes others
+    static const void *new[2000]; i64 n = 0; Space s; Version *w = commit_begin(&s); if (!w) return false;
+    for (i64 i = 0; !failed && i < nmade; i++) commit_drop(made[i], *(const u64 *)made[i]);
+    for (i64 i = 0; !failed && i < many; i++) { void *p = commit_take(room_of); if (p && (!stay || i % stay)) new[n++] = to_read(p); }
+    if (failed) { commit_undo(); return false; } w->end++; if (!commit_publish(w)) return false; memcpy(made, new, sizeof new), nmade = n; return true;
+}
+static void holes(void) {
+    // Who clears up for want of memory dies in the middle of it, which takes several commits. The next one must not believe that all is done.
+    u64 little = LITTLE; LITTLE = 8 << 20, room_of = 1000; Space s; Version *w; volatile i64 deaths = 0; for (volatile i64 r = 0; r < 100; r++) {
+        version_leave(1); version_hold(1, true); for (i64 i = 0; i < 4; i++) { if (!blocks(1000, 0)) DIE("no memory"); versions_synced(0, ~(u64)0); }
+        u64 all = most_notes; most_notes = 4 * CALM + 100; countdown = (i64)(rnd() % 30000);
+        if (!setjmp(death)) { if (!(w = commit_begin(&s)) || commit_take(1ull << 40)) DIE("this cannot be"); commit_undo(); } else deaths++, versions_repair();
+        countdown = -1, most_notes = all; none_left("somebody has died while he cleared up", true); const char *bad = shared_check(0, 0); if (bad) DIE("%s", bad);
+    }
+    room_of = 64, LITTLE = little; version_leave(1);
+    if (!blocks(2, 0)) DIE("no memory"); area->disk = 0, versions_synced(0, area->cur->end); version_hold(1, true);
+    while (blocks(2000, 100)) {} for (i64 m = 1000; m; m /= 2) while (blocks(m, 100)) {} versions_synced(0, ~(u64)0);
+    i64 large = 0, small = 0; for (i64 i = 0; i < 1000; i++) if (blocks(2000, 0)) large++, versions_synced(0, ~(u64)0); for (i64 i = 0; i < 1000; i++) if (blocks(1, 0)) small++, versions_synced(0, ~(u64)0);
+    if (large < 990 || small < 990) DIE("only holes are left, and of 1000 large commits %lld work, of 1000 small ones %lld", (long long)large, (long long)small);
+    // While there is no memory: a short run comes and goes, and nobody looks at everything again because of it.
+    version_leave(1); version_hold(1, true); for (i64 i = 0; i < 4; i++) { if (!blocks(1000, 0)) DIE("no memory"); versions_synced(0, ~(u64)0); }
+    none_left("a slow run", false); u64 seen = area->state.seen; version_hold(2, true); none_left("a short run", false); if (area->state.seen != seen) DIE("a short run makes everybody look again"); version_leave(2);
+    // Somebody seems to hold more than he does, because the record that he has announced is something else by now. That passes.
+    LITTLE = 8 << 20; version_leave(1); version_hold(1, true); const Version *is = area->holder[1].coming; for (i64 i = 0; i < 4; i++) { if (!blocks(1000, 0)) DIE("no memory"); versions_synced(0, ~(u64)0); }
+    stale.no = ~(u64)0; area->holder[1].coming = &stale; w = commit_begin(&s); if (!w || commit_take(1ull << 40)) DIE("this cannot be"); commit_undo(); area->holder[1].coming = is; none_left("a number that means nothing has gone", false);
+    printf("holes: %lld and %lld of 1000 commits; %lld deaths of 100\n", (long long)large, (long long)small, (long long)deaths);
+}
+
 int main(int argc, char **argv) {
     if (argc < 5) DIE("see the top of the file");
     u64 start = strtoull(argv[2], 0, 10) * 0x9E3779B97F4A7C15ull | 1; seed = start; i64 many = atoll(argv[3]), ids = atoll(argv[4]); mine = malloc(MOST * sizeof *mine);
@@ -396,7 +427,7 @@ int main(int argc, char **argv) {
     if (argv[1][1] != 'l') LITTLE = (u64[]){0, 3000, 100000, 8 << 20}[strtoull(argv[2], 0, 10) % 4];
     scarce = argv[1][0] == 'm';
     alone = strtoull(argv[2], 0, 10) % 2;
-    if (argv[1][0] == 'f') full(start, many, ids); else if (argv[1][0] == 'm') model(start, many, ids); else if (argv[1][1] == 't') steps(start, many, ids); else if (argv[1][0] == 'k') kills(start, many, ids); else slow(start, many, ids);
+    if (argv[1][0] == 'h') holes(); else if (argv[1][0] == 'f') full(start, many, ids); else if (argv[1][0] == 'm') model(start, many, ids); else if (argv[1][1] == 't') steps(start, many, ids); else if (argv[1][0] == 'k') kills(start, many, ids); else slow(start, many, ids);
     printf("VERSIONS OK\n");
     return 0;
 }

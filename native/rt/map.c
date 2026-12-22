@@ -211,13 +211,17 @@ static inline i64 live(Map *m, i64 i) {
 }
 #define EACH(m, i) for (i64 i = live(m, 0); i < (m)->n; i = live(m, i + 1))
 
-static int how_of(Desc *d) {
-    i64 k = d->kind;
-    if (k == K_STR) return STR;
-    if (k != K_TUPLE) return k == K_INT || k == K_BOOL || k == K_ENUM ? WORD : OTHER; // (an enum key is one object per variant)
+INLINE bool is_word(i64 k) { return k == K_INT || k == K_BOOL || k == K_ENUM; } // (an enum key is one object per variant)
+
+NOINLINE int how_of_tuple(Desc *d) {
     for (i64 i = 0; i < d->n; i++)
-        if (how_of(d->args[i]) != WORD) return OTHER;
+        if (!is_word(d->args[i]->kind)) return OTHER;
     return WORDS;
+}
+
+INLINE int how_of(Desc *d) {
+    i64 k = d->kind;
+    return k == K_STR ? STR : is_word(k) ? WORD : k == K_TUPLE ? how_of_tuple(d) : OTHER;
 }
 
 Map *map_new(Desc *kd, i64 kkind, i64 vkind) {

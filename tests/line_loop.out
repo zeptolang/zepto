@@ -1,0 +1,11 @@
+1: 10 bytes, 10 characters, 2 words, "first line"
+3: 0 bytes, 0 characters, 0 words, ""
+4: 13 bytes, 13 characters, 2 words, "  two  words "
+5: 11 bytes, 11 characters, 2 words, "lone return"
+6: 17 bytes, 10 characters, 2 words, "жук 中文 x y"
+7: 0 bytes, 0 characters, 0 words, ""
+8: 0 bytes, 0 characters, 0 words, ""
+9: 0 bytes, 0 characters, 0 words, ""
+10: 40 bytes, 40 characters, 8 words, "a line that is longer than sixteen bytes"
+11 0
+0 5 3 2 1 -1 1

@@ -34,6 +34,10 @@ static __attribute__((noinline)) void list_push_grow(List *l, u64 w) {
     else ((u8 *)l->data)[len] = (u8)w;
 }
 
+// clang puts it into the program (LTO): appending is the most frequent call of most loops.
+#ifdef __clang__
+__attribute__((always_inline))
+#endif
 void list_push(List *l, u64 w) {
     i64 len = l->len;
     if (__builtin_expect(len == l->cap, 0)) {
@@ -177,7 +181,7 @@ List *listConcat(List *a, List *b) {
 }
 
 List *listRepeat(List *a, i64 n) {
-    if (n < 0) n = 0;
+    if (n < 0 || a->len == 0) n = 0;
     if (a->len != 0 && n > ((i64)1 << 40) / a->len) failc("out of memory");
     List *r = list_new(a->len * n, a->esz, a->kind);
     if (a->len == 1) {
@@ -463,6 +467,7 @@ static void msort_gen_u64(u64 *dst, u64 *src, i64 n, Desc *d, i64 rev) {
     else if (j < n) memcpy(dst + k, src + j, (size_t)(n - j) * 8);
 }
 
+void sortByKeys(List *l, List *keys, Desc *kd, i64 rev); // desc.c
 void sortList(List *l, Desc *d, i64 rev) {
     i64 n = l->len;
     if (n < 2) return;
@@ -492,6 +497,11 @@ void sortList(List *l, Desc *d, i64 rev) {
     }
     if (n <= 24) {
         msort_gen_u64(a, a, n, d, rev);
+        return;
+    }
+    bool pair = d->kind == K_TUPLE && d->n == 2 && d->args[0]->kind == K_INT;
+    if (d->kind == K_STR || (pair && (d->args[1]->kind == K_INT || d->args[1]->kind == K_STR))) {
+        sortByKeys(l, l, d, rev); // these have sorts of their own there; the elements are their keys
         return;
     }
     u64 *tmp = rt_alloc((u64)n * 8, ATOMIC);

@@ -19,10 +19,12 @@ class Client(socket.socket):
 
 def connect(s, small=False):
     """small: the client's side takes few bytes that nobody reads"""
-    k = Client()
-    if small:
-        k.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
-    dial(s.port, 30, k)
+    def make():
+        k = Client()
+        if small:
+            k.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+        return k
+    k = dial(s.port, 30, make)
     k.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     return k
 

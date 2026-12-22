@@ -181,9 +181,12 @@ class Fn:
             if r.random() < .6: y = x; x = self.reg('i'); self.ins('mov', x, y); self.once.append(x)
             c = 1 << r.randint(0, 62) if r.random() < .8 else r.randint(1, 1000)
             q, m, e, s, t = (self.reg('i') for _ in range(5)); d = self.d()
-            self.ins('sdiv', q, x, imm=c); self.ins('mul', m, q, imm=c); self.ins('sub', e, x, m); self.ins('sar', s, e, imm=63)
-            if r.random() < .5: self.ins('add', d, q, s)
-            else: self.ins('and', t, s, imm=c); self.ins('add', d, e, t)
+            off = r.randint(0, 4) if r.random() < .25 else -1  # one thing is not as it should be, so this is no `//` and no `%`
+            c2 = r.choice([c + 1, max(c >> 1, 1)])
+            self.ins('sdiv', q, x, imm=c); self.ins('mul', m, q, imm=c2 if off == 0 else c); self.ins('sub', e, self.i() if off == 1 else x, m)
+            self.ins('sar', s, e, imm=r.choice([1, 2, 31, 62]) if off == 2 else 63)
+            if r.random() < .5: self.ins('add', d, q, e if off == 3 else s)
+            else: self.ins('and', t, s, imm=c2 if off == 3 else c); self.ins('add', d, q if off == 4 else e, t)
             if r.random() < .1: self.ins('xor', d, d, r.choice([q, m, e, s]))
             if r.random() < .3: self.once.append(e)
             return

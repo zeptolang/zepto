@@ -79,6 +79,8 @@ None of the functions that we have (see below) is refused. These would be, and n
   uses. To allow it, the claim would have to say less about what the collector finds.
 * **A length read earlier than a branch to which the text knows the answer** (`if 0 != 0 { len(xs) }`): there the program does not need the list, so the
   collector may have freed it.
+* **A `try` that nothing can leave**, not even an error: an endless loop without a call and without a checked operation (`try { while true { x = x ^ 1 } } catch e { ... }`).
+  No way leads to the block that catches, so there is nothing to claim about it (1 of 8,504 functions of random modules).
 * **A check that was known before a fused map update and is asked for again behind it**: `optimize` may drop it, the checker has forgotten it. The front end reads
   the length anew there.
 

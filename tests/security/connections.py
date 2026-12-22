@@ -519,6 +519,9 @@ def many_unfinished_and_others(s):
     and comes after the answers to earlier requests of its connection."""
     early, wrong = connect(s), []
     push(early, HEAD + b"Connection: close\r\nContent-Length: 1300000\r\n\r\n" + b"x" * 1100000)  # over max_body: the rest is only read away
+    for _ in range(2):  # it is so once the service has read more than max_body
+        ask(s.port, request("GET", "/health"), 10)
+        time.sleep(0.1)
     ks = filled(s)
     push(early, b"x" * 200000)
     if (a := answer(early)) != "413":

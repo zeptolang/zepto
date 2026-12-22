@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Random transactions on model/main.zepto against a simple model of its tables, over HTTP: answers, all rows, what the
 program has kept of older rows, undone transactions, and what is there after a stop, a kill and a new start.
-  model.py SERVICE [--seeds 1-8] [--steps 400] [--port 8650] [--dir D]
+  model.py SERVICE [--seeds 1-8] [--steps 400] [--port 8650] [--dir D] [--hurt]
+--hurt: SERVICE has the runtime of ../workers/view.sh, and HURT is set: now and then there is no memory, and it says so. Then the
+transaction is undone completely, or what the program has caught did not happen, and the next try goes on from there.
 Seeds run side by side, each with its own port and folder. The last line is MODEL OK or MODEL FAILED."""
 import argparse, copy, http.client, json, os, random, shutil, signal, subprocess, sys, tempfile, threading, time
 
@@ -141,7 +143,8 @@ def op(r, m):
     if k in ("by", "by more", "by less", "by again", "by at", "tally", "see", "see more", "see all", "unsee", "next by", "by many", "by has"): o["s"] = r.choice("abcdefghij") * r.choice((1, 1, 30))
     if k.startswith(("num", "int", "flag")): o["n"], o["m"] = r.choice((0, 0, 1)), r.choice((0, 0, 1)) # what is taken out is often 0, and only a length tells
     if k == "team note" or k == "opt": o["n"] = r.choice((0, 1, 2, 50))
-    if r.random() < .8: o["k"] = "try " + k
+    if a.hurt and (k in ("hold", "keep") or k.startswith("next ")): o["k"] = k = "count" # global variables are not undone
+    if r.random() < .8 and not (a.hurt and k in ("by many", "by again", "empty", "swap", "part swap", "touch", "there")): o["k"] = "try " + k # (of several changes the first ones would stay)
     return o
 
 running = []
@@ -172,13 +175,25 @@ class Server:
     def stop(self, sig): self.p.send_signal(sig); self.p.wait(60); self.c = None
 
 def play(a, seed, port, bad):
-    r = random.Random(seed); folder = tempfile.mkdtemp(dir=a.dir); s = Server(a, port, folder); m = Model(); step = 0; counts = {}
+    r = random.Random(seed); folder = tempfile.mkdtemp(dir=a.dir); s = Server(a, port, folder); m = Model(); step = 0; counts = {}; last = []
     def same(what, got, want):
         if got == want: return
+        if isinstance(got, list) and isinstance(want, list): # only what differs
+            both = [i for i in range(max(len(got), len(want))) if got[i:i + 1] != want[i:i + 1]]
+            what += f", {len(got)} and {len(want)}, after {last}"; got, want = [got[i:i + 1] for i in both[:2]], [want[i:i + 1] for i in both[:2]]
         raise Exception(f"seed {seed}, step {step}, {what}:\n  got  {str(got)[:700]}\n  want {str(want)[:700]}")
+    def hurts():
+        if not a.hurt: return 0
+        with open(folder + ".err", "rb") as f: return f.read().count(b"HURT\n")
+    def rows(path):
+        while True:
+            n = hurts(); status, b = s.ask("GET", path)
+            if status == 200: return json.loads(b)
+            if status != 500 or hurts() == n: raise Exception(f"{path}: {status} {b}")
     def look(kept):
-        same("docs", [ordered(x) for x in json.loads(s.ask("GET", "/docs")[1])], [ordered(x) for x in m.docs.values()])
-        same("teams", json.loads(s.ask("GET", "/teams")[1]), list(m.teams.values()))
+        same("docs", [ordered(x) for x in rows("/docs")], [ordered(x) for x in m.docs.values()])
+        same("teams", rows("/teams"), list(m.teams.values()))
+        if a.hurt: return
         if kept: same("held", [[a, b, c, list(d.items())] for a, b, c, d in json.loads(s.ask("GET", "/held")[1])], m.holding())
         if kept: same("kept", json.loads(s.ask("GET", "/kept")[1]), m.kept)
     def ordered(d): return {**d, "by": list(d["by"].items()), "ints": [(int(k), v) for k, v in d["ints"].items()]}
@@ -190,8 +205,20 @@ def play(a, seed, port, bad):
             if m.docs and r.random() < .02: ops = [{"k": "empty"}, {"k": r.choice(("bad doc", "try bad doc"))}, {"k": "fail"}] # nothing may be given up that undoing needs
             if m.teams and r.random() < .05: # a row that is added, held, changed and undone
                 i = m.last[1] + 1; ops = [{"k": "doc", "id": next(iter(m.teams)), "s": f"held {step}", "t": f"held {step}"}, {"k": "hold", "id": i}] + [{**op(r, m), "id": i, "k": k, "n": 2, "s": "a"} for k in r.sample(("tag", "title", "tags", "by", "opt", "gone"), 3)] + [{"k": "fail"}] * (r.random() < .7)
-            status, out = m.run(ops); got, b = s.ask("POST", "/run", ops); counts[status] = counts.get(status, 0) + 1
-            same(f"status of {ops}", got, status)
+            while True:
+                before = copy.deepcopy(m) if a.hurt else None; n = hurts()
+                status, out = m.run(ops); got, b = s.ask("POST", "/run", ops); last = [(o["k"], o.get("id")) for o in ops] + [got, b[:300]]
+                if hurts() == n: break
+                counts["hurt"] = counts.get("hurt", 0) + 1
+                if got == 200: # an operation that found no memory, and was caught, did not happen
+                    said = json.loads(b); less = [{"k": "try fail"} if o["k"].startswith("try ") and x.startswith("caught ") else o for o, x in zip(ops, said)]
+                    m = before; status, out = m.run(less); look(False); break
+                if got != 500 and got != status: # refused because something that was caught did not happen
+                    tries = [i for i, o in enumerate(ops) if o["k"].startswith("try ")]; some = [{i} for i in tries] + [{i for i in tries if r.random() < .3} for _ in range(100)]
+                    if all(copy.deepcopy(before).run([{"k": "try fail"} if i in x else o for i, o in enumerate(ops)])[0] != got for x in some): break
+                m = before; look(False) # and again
+            counts[status] = counts.get(status, 0) + 1
+            same(f"status of {ops}, answered with {b[:200]}", got, status)
             if status == 200: same(f"answer to {ops}", ["caught" if x.startswith("caught ") else x for x in json.loads(b)], out)
             if step % 7 == 0: look(True)
             if r.random() < .02:
@@ -205,7 +232,7 @@ def play(a, seed, port, bad):
         shutil.rmtree(folder, ignore_errors=True); os.path.exists(folder + ".err") and os.remove(folder + ".err")
 
 ap = argparse.ArgumentParser(); ap.add_argument("service"); ap.add_argument("--seeds", default="1-8"); ap.add_argument("--steps", type=int, default=400)
-ap.add_argument("--port", type=int, default=8650); ap.add_argument("--dir"); ap.add_argument("--wait", type=float, default=15); a = ap.parse_args(); a.service = os.path.abspath(a.service)
+ap.add_argument("--port", type=int, default=8650); ap.add_argument("--dir"); ap.add_argument("--hurt", action="store_true"); ap.add_argument("--wait", type=float, default=15); a = ap.parse_args(); a.service = os.path.abspath(a.service)
 signal.signal(signal.SIGTERM, stopped); signal.signal(signal.SIGINT, stopped)
 lo, hi = map(int, a.seeds.split("-")); bad = []
 ts = [threading.Thread(target=play, args=(a, s, a.port + s - lo, bad)) for s in range(lo, hi + 1)]

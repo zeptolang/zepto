@@ -45,10 +45,8 @@ Space *space_view(void) {
 static Space *space(void) { return view_on ? space_view() : space_here(); }
 
 // In a view also a change that only takes away needs nodes. If there are none the view is of no use, until view_reset.
-static bool view_room(void) {
-    if (!view_on || nspare == TREE_NODES || ready(0, TREE_NODES)) return true;
-    return !(view_lame = true);
-}
+bool view_ready(void) { return !view_on || nspare == TREE_NODES || ready(0, TREE_NODES); }
+static bool view_room(void) { return view_ready() || !(view_lame = true); }
 
 // --- by id ---
 

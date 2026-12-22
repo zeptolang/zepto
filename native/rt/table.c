@@ -413,7 +413,7 @@ static bool refile(Table *t, Rec *k, bool must) {
     k->filed = r;
     for (i64 c = 0; c < t->d->ncols; c++)
         if (t->index[c] && !same_value(t, was, r, c)) index_cut(t->index[c], was[c], r);
-    return true;
+    return !view_lame;
 }
 
 // --- the transaction ---
@@ -946,6 +946,7 @@ static Wrong conflict(Table *t, Row r) {
 // and may fail themselves.
 static Wrong check_row(Table *t, Row r) {
     if (tables_migrating) return (Wrong){0};
+    if (view_lame) return (Wrong){.what = NO_MEMORY};
     i64 c = dangling(t, r);
     if (c >= 0) return (Wrong){.what = DANGLING, .col = c, .id = referred(t, r, c)};
     if (t->ruled) {
@@ -970,11 +971,13 @@ static Wrong check_row(Table *t, Row r) {
 static Table *ready(TableDecl *d) {
     if (program->serves && !data_is_open && !tables_in_test && !rt_in_test)
         failf("table `%s` is used before serve() has read the stored rows, so it would look empty: use tables in routes, and write a `migrate` to change stored rows at the start", d->name);
+    if (view_lame) no_memory();
     return d->table;
 }
 
 static Table *alive(TableDecl *d, Row r) {
     Table *t = d->table;
+    if (view_lame) no_memory();
     if (by_id(t, (i64)r[0]) != r) failf("this row of %s was deleted", d->name);
     return t;
 }
@@ -1056,7 +1059,7 @@ void table_before(TableDecl *d, Row r) {
     rt_gc_poll(); // every change retires blocks, and a loop of changes may allocate nothing in the heap
     Rec *k = REC(r), *fresh = 0;
     if (k && k->open) return begin_inside(t, k);
-    if (!change_room() || (!k && !(k = fresh = rec_new(t, r))) || !clone_row(t, r, k->spare)) {
+    if (!change_room() || !view_ready() || (!k && !(k = fresh = rec_new(t, r))) || !clone_row(t, r, k->spare)) {
         if (fresh) store_free(fresh);
         no_memory();
     }
@@ -1247,6 +1250,7 @@ void table_delete(TableDecl *d, Row r) {
         }
         k->deleted = true;
     }
+    if (view_lame) no_memory();
 }
 
 Row table_get(TableDecl *d, i64 id) { return by_id(ready(d), id); }

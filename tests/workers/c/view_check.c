@@ -27,6 +27,28 @@ static void keep_check(void) {
     rt_gc();
 }
 
+// One in HURT requests for memory finds none.
+Str *env_(Str *name);
+i64 strToInt(Str *s);
+static bool can_hurt;
+
+void hurt_from_here(void) { can_hurt = true; } // after the first transaction: not while the data is read
+
+bool hurt(void) {
+    static u64 one_in, x = 88172645463325252u;
+    if (!can_hurt) return false;
+    if (!one_in) {
+        can_hurt = false;
+        Str *v = env_(S("HURT"));
+        one_in = v && strToInt(v) > 0 ? (u64)strToInt(v) : ~(u64)0;
+        can_hurt = true;
+    }
+    x ^= x << 13, x ^= x >> 7, x ^= x << 17;
+    if (x % one_in) return false;
+    sys_write(2, (const u8 *)"HURT\n", 5);
+    return true;
+}
+
 static void view_check(void) {
     static u64 turn;
     if (!turn) keep_check();

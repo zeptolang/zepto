@@ -213,6 +213,7 @@ Index *view_index(Table *t, i64 c, Rec *changes) {
     if (!view_lame) return x;
     byval_free(space_view(), x->ids, VIEW);
     store_free(x);
+    view_lame = false; // only this index was
     return 0;
 }
 

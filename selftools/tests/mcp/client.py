@@ -202,7 +202,7 @@ def tools():
 
 def trouble():
     """Findings of the second acceptance: a missing program refuses instead of letting everything through, and so on."""
-    top = os.path.realpath(tempfile.mkdtemp(prefix="few ")); names = "sh dirname readlink mktemp xargs dd cat rm mkdir date sleep ps env".split()
+    top = os.path.realpath(tempfile.mkdtemp(prefix="few ")); names = "sh dirname readlink mktemp xargs wc dd cat rm mkdir date sleep ps env".split()
     for c in names: os.symlink(shutil.which(c, path="/bin:/usr/bin"), top + "/" + c)
     for gone in ["", "xargs"]:  # without readlink the server does not start
         s = Server(env={"PATH": top})
@@ -296,6 +296,18 @@ def outside():  # everything that the compiler would reach through links
     if os.getuid() != 0:
         s.write("w/a.zepto", PROGRAMS["ugly.zepto"]); s.write("w/b.zepto", "fn b() {\n  let x=1\n}\n"); os.chmod(s.dir + "/w/a.zepto", 0o444)
         x = s.call("fmt", True, path="w"); check(x == "rewritten: w/b.zepto\nmay not be written: w/a.zepto", x)
+    # places with a line break in their path: `$(...)` drops those at the end, and one in the middle moves the lines after it
+    s.write("nl/c\n", "fn main() {}\n"); os.symlink("c\n", s.dir + "/nl/cred.zepto"); os.symlink(out + "/secret.zepto", s.dir + "/nl/c")
+    deep = s.dir + "/x\n" + s.dir; os.makedirs(deep); s.write("ok.txt", "let ok = 1\n"); open(deep + "/ok.txt", "w").write("let ok = 1\n"); s.write("x", "")
+    os.makedirs(s.dir + "/q2"); os.symlink(deep + "/ok.txt", s.dir + "/q2/a.zepto"); os.symlink(out + "/secret.zepto", s.dir + "/q2/b.zepto")
+    for t in ["check", "context", "run", "test", "fmt", "spec", "explore"]:
+        for p in ["nl/cred.zepto", "q2", "q2/a.zepto", "q2/b.zepto"]: x = s.call(t, True, path=p); check("secret_name" not in x and ("there is no file" in x or "out of the project" in x or "line break" in x), f"{t} {p}: {x}")
+    for p in ["nl/cred.zepto", "q2"]: x = s.call("diff", True, old=p, path="hello.zepto"); check("secret_name" not in x and ("there is no file" in x or "line break" in x or "out of" in x), x)
+    check(open(out + "/secret.zepto").read() == text, "a file outside was changed")
+    for k in range(5100): s.write(f"many/d{k // 100}/f{k}.txt", "")
+    x = s.call("check", True, path="many"); check("more than 5,000 files and folders" in x, x)
+    for n in ["proj", "proj\n"]: os.makedirs(s.top + "/" + n)
+    p = subprocess.run(["sh", ROOT + "/selftools/mcp.sh", s.top + "/proj\n"], stdin=subprocess.DEVNULL, capture_output=True, text=True); check(p.returncode == 2 and "line break" in p.stderr, "a FOLDER with a line break: " + p.stderr)
     s.close(); s = Server(env={"CDPATH": "/usr:/"}); check(s.call("check", path="hello.zepto").startswith("no errors"), "CDPATH"); s.close()
 
 def limits():

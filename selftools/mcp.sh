@@ -55,13 +55,23 @@ program() {
     exec env -i HOME="$HOME" PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" "$d/$n.prog" "$@"
 }
 
+# follow sets $real to the real place of the path $1, links followed, or to "". A place with a line break in its path is
+# none: $(...) would drop those at the end, and what is left can be the name of another file, or of a link.
+follow() {
+    real=$(readlink -n -f "$1" 2> /dev/null; echo "$?.")
+    case $real in *0.) real=${real%0.} ;; *) real= ;; esac
+    case $real in *"$nl"*) real= ;; esac
+}
+nl='
+'
+
 # locate finds the real place of the path in the file $1, links followed. It must be in the project folder, and so must
 # every file that the compiler reads there: it names them itself, so both follow the same links. What cannot be checked
 # is refused.
 locate() {
     IFS= read -r p < "$1"
     case $p in /*) full=$p ;; *) full=$root/$p ;; esac
-    real=$(readlink -f "$full" 2> /dev/null)
+    follow "$full"
     case $real in "$root" | "$root"/*) ;; *) real= ;; esac
     if [ -z "$real" ] || [ ! -e "$real" ]; then # the same words for what is missing and what is outside
         printf '%s\n' "there is no file or folder $p in the project folder ($root)" > "$d/$n.bad"
@@ -82,6 +92,9 @@ locate() {
             esac
             [ -z "$wrong" ] || break
         done 5< "$d/$n.files" 6< "$d/$n.places"
+        # one line for each file, or a place with a line break in it has moved the others. The Mac prints one at the very
+        # end only once, which moves nothing: such a file is in the same folder as the one that is looked at.
+        [ "$status$why" != 0 ] || [ -n "$wrong" ] || [ $(wc -l < "$d/$n.files") -eq $(wc -l < "$d/$n.places") ] || wrong="a link to a place with a line break in its path"
     fi
     if [ "$status$why$wrong" != 0 ]; then
         if [ "$why" = stop ]; then return
@@ -192,12 +205,15 @@ give_up() {
     read -r w < "$d/writer" && kill "$w"
 }
 
-unset CDPATH
+unset CDPATH real
 case $1 in -*) echo 'usage: zepto mcp [FOLDER]' >&2; exit 2 ;; esac
-root=$(cd "${1:-.}" 2> /dev/null && pwd -P) || { echo "zepto mcp: there is no folder $1" >&2; exit 2; }
-root=$(readlink -f "$root") # on the Mac `proj` may be the folder `Proj`
-case $root in '' | *"
-"*) echo 'zepto mcp: the path of the project folder has a line break' >&2; exit 2 ;; esac
+for x in cat date dd dirname env mktemp readlink rm sleep wc xargs; do
+    command -v $x > /dev/null || { echo "zepto mcp: it needs the program $x, which is not on the PATH" >&2; exit 2; }
+done
+[ -d "${1:-.}" ] || { echo "zepto mcp: there is no folder $1" >&2; exit 2; }
+follow "${1:-.}" # on the Mac `proj` may be the folder `Proj`
+root=$real
+[ -n "$root" ] || { echo 'zepto mcp: the path of the project folder cannot be followed, or has a line break' >&2; exit 2; }
 [ "$root" != / ] || { echo 'zepto mcp: name the folder of the project: zepto mcp FOLDER' >&2; exit 2; }
 here=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 zc=${ZEPTO_ZC:-$here/build/zc}

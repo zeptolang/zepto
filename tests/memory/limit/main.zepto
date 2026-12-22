@@ -213,6 +213,17 @@ route GET "/bits" () -> int {
     return last
 }
 
+let push = 0
+
+every 0.002 {
+    if push > 0 { Bit.add(text="e" * push) }
+}
+
+route POST "/push" (size: int) -> int { # rows of this size from now on, one each time; none if it is 0
+    push = size
+    return len(Bit)
+}
+
 struct Seen {
     rows: int
     items: int

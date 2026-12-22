@@ -149,6 +149,22 @@ def holes(d):
         s.watched(run); check(s.most < a.mb * 1.125 + 24, f"more than the limit of {a.mb} MB", s.most); most = s.most; s.end(); os.remove(d + "/tables.jsonl")
     print(f"  room for {got} percent of the rows that went; {most:.0f} MB at most")
 
+def again(d):
+    """Who tries again after the first refusal gets no further: others can read, and the same limit is enough for the next start."""
+    for size, by in ((100000, "requests"), (3000, "requests"), (100000, "every")):
+        s = Service(d); s.ask("/begin"); bits = lambda: s.ask("/push", size=0)[1]; n = a.mb * MB // 200 // size + 1
+        def run():
+            while s.ask("/bits", n=n, size=size)[0] == 200: pass
+            while s.ask("/bits", n=1, size=size)[0] == 200: pass
+            first = bits()
+            if by == "every": s.ask("/push", size=size); time.sleep(3)
+            else:
+                for _ in range(400): s.ask("/bits", n=1, size=size)
+            last = bits(); print(f"  rows of {size} by {by}: {first} rows at the first 500, {last} later", flush=True); check(last <= first * 1.05, "the table went on growing", first, last)
+            check(s.ask("/garbage", "GET", mb=one)[0] == 200, "reading while the table is full", s.said()[-300:]); return last
+        last = s.watched(run); check(s.most < a.mb * 1.125 + 24, f"more than the limit of {a.mb} MB", s.most); s.end()
+        s = Service(d); check(s.p.poll() is None and bits() == last and s.ask("/garbage", "GET", mb=one)[0] == 200, "the next start", s.p.poll(), s.said()[-300:]); s.end(); os.remove(d + "/tables.jsonl")
+
 def after(d):
     """What requests have left behind, answered or failed, takes nothing from the tables: they grow as far as in a new process."""
     rows = {}
@@ -275,7 +291,7 @@ def settings(d):
     for v, text in (("32M", "ZEPTO_MEMORY=32M;"), ("33554432", "ZEPTO_MEMORY=33554432;"), ("1g", "ZEPTO_MEMORY=1g;"), ("off", "ZEPTO_MEMORY=off;"), ("", ": 75% of the ")):
         s = Service(d, ZEPTO_MEMORY=v, ZEPTO_GC_STATS="1"); check(s.ask("/garbage", "GET", mb=30)[0] == 200, f"ZEPTO_MEMORY={v}", s.said()); s.end(); check(text in s.said(), f"ZEPTO_MEMORY={v}: the statistics", s.said())
 
-for f in (settings, requests, garbage, answers, edges, waiting, long_rows, after, fill, holes):
+for f in (settings, requests, garbage, answers, edges, waiting, long_rows, after, fill, holes, again):
     if a.only and f.__name__ not in a.only.split(","): continue
     d = tempfile.mkdtemp(dir=a.dir); t = time.time(); n = bad
     try: f(d)

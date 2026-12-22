@@ -199,10 +199,11 @@ bool rt_room(u64 bytes) { return below(&rt_limit, !rt_in_route, bytes); }
 // Rows that went leave holes in pages that others still use. Those pages stay, so the tables can be over their limit for long,
 // but what fits into the holes takes nothing from the system and is let in. A few pages of another size are, too.
 bool rt_room_to_grow(void) {
-    static u64 seen;
-    bool more = store_took != seen;
+    static u64 seen; // store_took when a row was let in last. Not when one was refused: its pages are free now, but no holes
+    if (store_took == seen) return true;
+    if (!below(&rt_limit_grow, 0, 0) && !(rt_held <= rt_limit_grow + rt_limit / 32 && store_holes() > rt_limit / 32)) return false;
     seen = store_took;
-    return !more || below(&rt_limit_grow, 0, 0) || (rt_held <= rt_limit_grow + rt_limit / 32 && store_holes() > rt_limit / 32);
+    return true;
 }
 void rt_gc_try(void) {
     if (!worn()) rt_gc();

@@ -209,8 +209,8 @@ try 20 python3 web/test_fetch.py "$zepto"
 mark fetch
 try 20 python3 web/test_every.py "$zepto"
 mark every
-for t in forms html params refs events full; do try 20 python3 web/test_$t.py "$zepto"; done
-mark "forms, html, parameters, references, events, full memory"
+for t in forms html params refs events full loop; do try 20 python3 web/test_$t.py "$zepto"; done
+mark "forms, html, parameters, references, events, full memory, loop"
 
 fi
 [ $bad = 0 ] && echo "all tests pass"

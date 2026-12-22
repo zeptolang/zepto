@@ -45,9 +45,9 @@ enum { SMALL = 8, GROUP_SZ = 8 };
 // numbers made once per process. Keys often come from requests; who does not know the numbers cannot
 // choose keys that all land in one place.
 
-static u64 seed[2];
+static u64 seed[2]; // map_new is inlined into programs too (release/rt_inline.sh): what it calls is not static
 
-static void make_seed(void) {
+__attribute__((noinline)) void make_seed(void) {
     u64 s[2] = {0, 0};
     if (rt_os == 0) sys_call(278, 0, (i64)s, 16, 0, 0, 0, 0); // getrandom
     else sys_call(0, 500, (i64)s, 16, 0, 0, 0, 0);            // getentropy

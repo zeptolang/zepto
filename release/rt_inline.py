@@ -17,6 +17,7 @@ out, and a function that needs something newer is not offered.
 import hashlib, re, sys
 
 LIMIT = 25  # instructions: more made programs slower to compile and not faster to run (wt/handoff/build-time.md)
+LONGER = {"rt_alloc", "strSlice"}  # little is left of them with the constants that programs give them
 CONSTANT = 256  # bytes of a constant that is copied
 INTRINSICS = re.compile(r"llvm\.(memcpy|memmove|memset|[su](add|sub|mul)\.with\.overflow|[su](min|max)|abs|ct[lt]z|ctpop|bswap|fsh[lr]|"
                         r"fabs|sqrt|floor|ceil|trunc|copysign|fma|minimum|maximum|expect)\.")
@@ -115,6 +116,7 @@ class Runtime:
         result, params, attrs = self.head(n)
         t = NAME.sub(lambda m: "@" + new[m.group(1)], t)
         kind = "internal" if self.static(n) else "available_externally hidden"
+        if n in LONGER: attrs = attrs.replace("alwaysinline", "")  # LLVM sees what is left of it, and decides
         # #0 is the group of the program's own functions in selfll/llgen.zepto: each keeps a frame record, also one that never
         # returns, or the calls that led to an error could not be named
         self.add(name, f"define {kind} {result} @{name}({params} {attrs.replace('nounwind', '')}".rstrip() + " #0 {\n" + t)
@@ -147,7 +149,7 @@ class Runtime:
                 return self.take(n) if self.size(n) <= LIMIT or "noreturn" in self.head(n)[2] else None
             if n not in self.image: return None
             self.known[n] = n
-            if self.size(n) <= LIMIT and self.take(n): return n
+            if (self.size(n) <= LIMIT or n in LONGER) and self.take(n): return n
             result, params, attrs = self.head(n)
             params = re.sub(r" %[\w.]+(?=[,)])", "", params)
             self.add(n, f"declare hidden {result} @{n}({params} {attrs}".rstrip())
@@ -162,7 +164,7 @@ class Runtime:
         kind, rest = rest.split(" ", 1)
         align = m.group(0) if (m := re.search(r", align (\d+)", rest)) else ""
         if kind == "constant" and "@" not in rest and self.module.get(n, 0) <= CONSTANT:
-            name = "rt." + hashlib.sha256(rest.encode()).hexdigest()[:12]
+            name = "rt." + hashlib.sha256(re.sub(r", align \d+", "", rest).encode()).hexdigest()[:12]
             self.add(name, f"@{name} = private unnamed_addr constant {rest}")
             return name
         if n not in self.image or self.image[n] != self.module.get(n): return None

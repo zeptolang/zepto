@@ -2,6 +2,7 @@ __bzero	void	ptr,i64	nofree norecurse nosync nounwind memory(argmem: write)
 add_days_	ptr	ptr,i64	nounwind
 address	ptr	i64,ptr	nounwind
 allOf	i64	ptr	nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
+alloc_slow	ptr	i64,i32	nounwind
 anyOf	i64	ptr	nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 append_file	void	ptr,ptr	nounwind
 args_	ptr		nounwind
@@ -193,6 +194,7 @@ list_reverse	void	ptr	nofree norecurse nosync nounwind memory(readwrite, inacces
 make_dir	void	ptr	nounwind
 make_dirs	void	ptr,i64	nounwind
 make_executable	void	ptr	nounwind
+make_seed	void		nounwind
 mapItems	ptr	ptr	nounwind
 map_at	i64	ptr,i64	nounwind
 map_clear	void	ptr	nofree norecurse nosync nounwind willreturn memory(argmem: write)
@@ -254,6 +256,7 @@ net_show	ptr	ptr,i64	nounwind
 net_socket	i64	i64,i1	nounwind
 net_wait	i64	ptr,i64,i64	nounwind
 net_would_block	i1	i64	nofree norecurse nosync nounwind willreturn memory(read, argmem: none, inaccessiblemem: none)
+next_run	ptr	i64,i64	nounwind
 now_	i64		nounwind
 now_ms_	i64		nounwind
 oct	ptr	i64	nounwind
@@ -350,6 +353,7 @@ rec_token	ptr	i64	nounwind
 rec_turn	void	i1	nounwind
 rec_unbegun	void	i64,ptr	nounwind
 rec_wrote	void	ptr,i64	nounwind
+refill	ptr	i32,i32	nounwind
 reflexive	i1	ptr,i64	nounwind
 remove_file	void	ptr	nounwind
 reversed	ptr	ptr	nounwind
@@ -366,6 +370,7 @@ rt_alloc	ptr	i64,i32	nounwind
 rt_arena_begin	i64		nounwind
 rt_arena_end	void	i64	nounwind
 rt_assert_fail	void	ptr,ptr,i64,ptr,ptr,i64	noreturn nounwind
+rt_bad_bound	void	i64	noreturn nounwind
 rt_bad_index	void	ptr,i64	noreturn nounwind
 rt_bounds	void	i64,i64,i64,i64,i64,i64,ptr,ptr	nounwind
 rt_box	ptr	i64	nounwind
@@ -469,6 +474,8 @@ showBool	ptr	i64	nofree norecurse nosync nounwind willreturn memory(readwrite, a
 showFloat	ptr	double	nounwind
 showInt	ptr	i64	nounwind
 sleep_	void	double	nounwind
+slice_cut	ptr	ptr,i64,i64	nounwind
+slice_step	ptr	ptr,i64,i64,i64,i64,i64	nounwind
 sortByKeys	void	ptr,ptr,ptr,i64	nounwind
 sortList	void	ptr,ptr,i64	nounwind
 sorted	ptr	ptr,ptr,i64	nounwind

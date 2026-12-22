@@ -84,26 +84,13 @@ i64 (*rt_tables_changing)(void);
 
 // --- system calls ---
 
-#ifdef ZEPTO_RUNTIME_TESTS
-#include "files.h"
-Str *env_(Str *name);
-#endif
-
 #define L (rt_os == 0)
-enum { EAGAIN_L = 11, EAGAIN_D = 35, ENOBUFS_L = 105, ENOBUFS_D = 55, EINTR_ = 4 };
-// The system has no memory for what is to be sent (macOS says so when it is busy). The connection is fine, and the same write
-// can go through a moment later; until then the socket counts as writable, so the loop rests before it asks again.
-static bool no_buffers;
-static bool again(i64 r) {
-    if (r == -(L ? ENOBUFS_L : ENOBUFS_D)) return no_buffers = true;
-    return r == -(L ? EAGAIN_L : EAGAIN_D);
-}
+enum { EAGAIN_L = 11, EAGAIN_D = 35, EINTR_ = 4 };
+// Every other error of a write ends the connection, ENOBUFS too (macOS has no memory for what is to be sent): there a write
+// goes out in parts of 64 KB, and one that fails after the first part does not say so. Trying again could send bytes twice.
+static bool again(i64 r) { return r == -(L ? EAGAIN_L : EAGAIN_D); }
 
 static i64 sc(i64 ln, i64 dn, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) { return sys_call(ln, dn, a, b, c, d, e, f); }
-static void rest(void) { // 1 ms
-    i64 t[2] = {0, L ? 1000000 : 1000};
-    L ? sc(101, 0, (i64)t, 0, 0, 0, 0, 0) : sc(0, 93, 0, 0, 0, 0, (i64)t, 0); // nanosleep, select
-}
 static void sclose(i64 fd) { sc(57, 6, fd, 0, 0, 0, 0, 0); }
 static void nonblock(i64 fd) { L ? sc(25, 0, fd, 4, 0x800, 0, 0, 0) : sc(0, 92, fd, 4, 4, 0, 0, 0); }
 
@@ -1581,19 +1568,9 @@ static bool stream_alive(Coro *co) {
     return !shutting && !co->client_gone && conn_alive(co->conn, co->conn_gen) && !co->conn->eof;
 }
 
-// a client that went away is no SIGPIPE: MSG_NOSIGNAL on Linux, SO_NOSIGPIPE on macOS
-static i64 send_some(Conn *c, i64 end) {
-#ifdef ZEPTO_RUNTIME_TESTS // nothing can be sent while the file exists
-    Str *flag = env_(S("ZEPTO_TEST_NOBUFS"));
-    i64 t = flag ? sys_open(cpath(flag), 0, 0) : -1;
-    if (t >= 0) return sclose(t), -(L ? ENOBUFS_L : ENOBUFS_D);
-#endif
-    return L ? sc(206, 0, c->fd, (i64)(c->out.p + c->sent), end - c->sent, 0x4000, 0, 0) : sys_write(c->fd, c->out.p + c->sent, end - c->sent);
-}
-
 static bool stream_flush_nb(Conn *c) {
     while (c->sent < c->out.n) {
-        i64 w = send_some(c, c->out.n);
+        i64 w = L ? sc(206, 0, c->fd, (i64)(c->out.p + c->sent), c->out.n - c->sent, 0x4000, 0, 0) : sys_write(c->fd, c->out.p + c->sent, c->out.n - c->sent);
         if (w == -EINTR_) continue;
         if (again(w)) return true;
         if (w <= 0) return false;
@@ -3233,7 +3210,8 @@ static bool flush_conn(Conn *c) {
     i64 end = c->out.n; // an answer that waits until a body has been read away stays, but not what is before it
     if (held(c) && !c->qhead && !c->active && c->hold_at < end) end = c->hold_at;
     while (c->sent < end) {
-        i64 w = send_some(c, end);
+        // a client that went away is no SIGPIPE: MSG_NOSIGNAL on Linux, SO_NOSIGPIPE on macOS
+        i64 w = L ? sc(206, 0, c->fd, (i64)(c->out.p + c->sent), end - c->sent, 0x4000, 0, 0) : sys_write(c->fd, c->out.p + c->sent, end - c->sent);
         if (w == -EINTR_) continue;
         if (again(w)) {
             i64 most = now_s() + 120;
@@ -3924,7 +3902,6 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
                 }
         }
         if (wait_ns < 0) wait_ns = 0;
-        if (no_buffers) no_buffers = false, rest();
         i64 evs[256 * 4];
         i64 n;
         if (L) {

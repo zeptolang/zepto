@@ -37,8 +37,11 @@ theorems() {  # they rest on the three axioms of Lean and nothing else
 }
 known() {  # tests/known/: bugs of the compiler that are not repaired and that no program reaches; `zcheck` must refuse what comes out
     for f in proofs/tests/known/*.ir; do
-        build/irdump "$f" "$work/known.dump" || return 1
-        proofs/.lake/build/bin/zcheck "$work/known.dump"; [ $? = 1 ] || { echo "$f: not refused. If the bug is repaired: move it to tests/planted/, see COVERAGE.md, irgen.py:wild"; return 1; }
+        [ -e "$f" ] || { echo "none is known"; return; }
+        build/irdump "$f" "$work/known.dump" && build/irdump-x86 "$f" "$work/known86.dump" build/rt_amd64.elf || return 1
+        for d in known known86; do
+            proofs/.lake/build/bin/zcheck "$work/$d.dump"; [ $? = 1 ] || { echo "$f, $d: not refused. If the bug is repaired: move it to tests/planted/, see COVERAGE.md, irgen.py:wild"; return 1; }
+        done
     done
 }
 compiler() {
@@ -51,7 +54,7 @@ compiler() {
     mkdir "$work/ir" "$work/ir86" && python3 proofs/tests/irgen.py "$work/ir" --numbers && python3 proofs/tests/irgen.py --wild "$work/ir" 1 200 || exit 1
     for f in "$work"/ir/*.ir; do sed 's|^target .*|target linux/amd64|' "$f" > "$work/ir86/$(basename "$f")"; done
     for f in proofs/tests/planted/*.ir; do sed 's|^target .*|target linux/amd64|' "$f" > "$work/ir86/$(basename "$f")"; done
-    c="python3 proofs/tests/check.py --zc $zc --jobs 1"
+    c="python3 proofs/tests/check.py --zc $zc --jobs 1 --exe"
     jobs_=
     part programs $c tests examples self proofs/tests/planted proofs/tests/planted/*.ir --random 300 & jobs_="$jobs_ $!"
     part numbers $c "$work"/ir/*.ir & jobs_="$jobs_ $!"

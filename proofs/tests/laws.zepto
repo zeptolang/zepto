@@ -14,6 +14,8 @@ fn count_str(ks: [str]) -> {str: int} {
     let m: {str: int} = {}
     for k in ks { m[k] = m.get(k, 0) + 1 }
     for k in ks { m[k] = m[k] * 3 }
+    for i in [0, 9, 18] { m.pop(ks[i], 0) }  # few of them: a map that is empty begins anew
+    for k in ks { m[k] = m.get(k, 1000) + 1 }
     return m
 }
 
@@ -21,6 +23,8 @@ fn count_float(ks: [float]) -> {float: float} {
     let m: {float: float} = {}
     for k in ks { m[k] = m.get(k, 0.5) + k }
     for k in ks { m[k] += 0.25 }
+    for i in [0, 9, 18] { m.pop(ks[i], 0.0) }
+    for k in ks { m[k] = m.get(k, 1000.0) + 1.0 }
     return m
 }
 
@@ -30,6 +34,7 @@ fn count_tuple(n: int) -> {(int, str): int} {
         let k = (i % 7, str(i % 3))
         m[k] = m.get(k, 100) + i
         m[k] -= 1
+        if i % 9 == 0 { m.pop(k) }
     }
     return m
 }
@@ -38,6 +43,8 @@ fn count_color(cs: [Color]) -> {Color: int} {
     let m: {Color: int} = {}
     for c in cs { m[c] = m.get(c, 0) + 1 }
     for c in cs { m[c] += 10 }
+    m.pop(cs[0])
+    for c in cs { m[c] = m.get(c, 1000) + 1 }
     return m
 }
 
@@ -83,6 +90,36 @@ fn headers(n: int) -> int {
     }
     a.clear()
     return t + len(a)
+}
+
+# What is no header and changes in a loop without a call: a load of it must not be taken for one of a header.
+struct Counter { n: int, step: int, on: bool }
+
+struct Row { c: Counter, of: (int, int) }
+
+let total = 0
+
+fn stores(c: Counter, r: Row, xs: [int], k: int) -> int {
+    let t = 0
+    for i in range(k) {
+        c.n = c.n + c.step
+        r.c.n += c.n
+        c.on = not c.on
+        total += r.c.n + len(xs)
+        xs[0] = xs[0] + xs[1]
+        xs[1] = xs[0] - xs[1]
+        r.of = (r.of.1, r.of.0 + i)
+        if c.on { t += c.n * 3 + r.c.n + xs[1] + r.of.0 }
+    }
+    let inside = (m: int) => {  # t and total are not registers of this function
+        for i in range(m) {
+            t = t * 3 + i
+            total = total + t
+            if t > 1000000 { t = t - total % 1000 - 999000 }
+        }
+    }
+    inside(k)
+    return t + total
 }
 
 # Each method that changes a list, alone in its loop, between two readings of the length and of an element: a method that wrote the length itself
@@ -196,13 +233,15 @@ fn main() {
     print(len(m), sum(list(m.values())), m[-50], missing(m, 51), missing(m, 3))
     let s = count_str([f"{k % 13}" + "long enough for the slow way" * (k % 2) for k in range(500)])
     print(len(s), s)
-    print(count_float([0.0, -0.0, 1.5, 1.5, 1e300, -2.0, 0.1 + 0.2, 0.3]))
+    print(count_float([0.0, -0.0, 1.5, 1.5, 1e300, -2.0, 0.1 + 0.2, 0.3] + [float(k % 40) / 8.0 for k in range(100)]))
     print(count_tuple(100))
     print(count_color([Color.Red, Color.Blue, Color.Red, Color.Green, Color.Red]))
     let t: {str: [int]} = {}
     print(texts(t, 200), len(t))
     print(headers(50), headers(3), maybe([4, 5, 6], 10), maybe(none, 10), lines())
     print(changes([4, 5, 6]), cleared([4, 5, 6]), appended([4, 5, 6]), popped([4, 5, 6]), keys({1: 1}))
+    let c = Counter(n=0, step=2, on=false)
+    print(stores(c, Row(c=Counter(n=1, step=0, on=true), of=(1, 2)), [1, 2, 3], 9), c, total)
     nans()
     print("the laws hold")
 }

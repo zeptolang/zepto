@@ -6,33 +6,16 @@ Each module (irgen.py: a table of every operation with awkward values, and rando
 (Meaning.lean) runs it twice more in Lean: the IR before `optimize`, and the words of the machine code as Arm.lean reads them. All three
 must print the same numbers. The words that irdump wrote down must also stand in the executable: what is checked is what runs.
 Exit status 1 on any difference."""
-import concurrent.futures, os, re, shutil, struct, subprocess, sys, tempfile
+import concurrent.futures, os, re, shutil, subprocess, sys, tempfile
 
 here = os.path.dirname(os.path.abspath(__file__))
 root = os.path.abspath(os.path.join(here, "..", ".."))
 sys.path.insert(0, here)
 import irgen
+from words import differs
 
 PARTS = 8  # of the table, to run them side by side
 ZMEAN = os.environ.get("ZMEAN") or os.path.join(root, "proofs", ".lake", "build", "bin", "zmean")
-
-
-def words_missing(dump, exe):
-    """The functions of a dump whose words are not in the executable (the words with addresses are left open)."""
-    code, missing, name = open(exe, "rb").read(), [], ""
-    words, rels = [], set()
-    for l in open(dump):
-        f = l.split()
-        if f[:1] == ["func"]: name, words, rels = f[1], [], set()
-        elif f[:1] == ["code"]: words = [int(w) for w in f[1:]]
-        elif f[:1] == ["rel"] and len(f) == 5: rels.add(int(f[1]))
-        elif f == ["end"] and words:
-            pat, run = b"", []
-            for i, w in enumerate(words + [None]):
-                if w is not None and i not in rels: run.append(struct.pack("<I", w)); continue
-                pat += re.escape(b"".join(run)) + (b".{4}" if w is not None else b""); run = []
-            if not re.search(pat, code, re.S): missing.append(name)
-    return missing
 
 
 def untested(words):
@@ -78,7 +61,8 @@ def main():
             bad = next((i for i, (x, y) in enumerate(zip(g, want)) if x != y), min(len(g), len(want)))
             out.append(f"{base}: {what}: result {bad} of {len(want)}: {g[bad:bad + 1]}, the processor {want[bad:bad + 1]}"
                        + (f" for {calls[bad][0].text().splitlines()[7:-1]} {calls[bad][1]}" if calls and bad < len(calls) else "") + r.stderr[-300:])
-        out += [f"{base}: the executable has other words for {n}" for n in words_missing(base + ".dump", base + ".exe")]
+        other = differs(base + ".dump", base + ".exe", False)
+        if other: out.append(f"{base}: the executable has other code for {other}")
         words.update(int(w) for l in open(base + ".dump") if l.startswith("code ") for w in l.split()[1:])
         return len(want), out
 

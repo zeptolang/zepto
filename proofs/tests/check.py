@@ -1,14 +1,18 @@
 """Runs the checker over what the compiler really did with many programs.
 
-usage: check.py [--x86] [--zc build/zc] [--irdump build/irdump] [--jobs 2] [--sample K] [--random N] [--seed S] [--keep DIR] [PATH...]
+usage: check.py [--x86] [--zc build/zc] [--irdump build/irdump] [--jobs 2] [--sample K] [--random N] [--seed S] [--keep DIR] [--exe] [PATH...]
 
 PATH: a program, a folder of programs, or a module that is already IR (*.ir). --random N: N random programs (tests/native/rand.py).
 For each, `zc emit-ir` writes the IR, `irdump` (proofs/dump) runs the compiler's own optimizer and code generator over it
 and writes down every step, `zcheck` (proofs/Main.lean) decides whether each step kept the meaning.
 --x86: the code for x86-64 (build/irdump-x86 and build/rt_amd64.elf, both from proofs/dump/build-x86.sh).
-Programs the front end refuses are counted apart: among tests/ and examples/ about a quarter, the tests of its errors. Exit status 1 if any
-function is not accepted, if one of the IR was not looked at, or if the front end refuses more than a third."""
+--exe: of each program zc makes the executable, too, and its code must be that of the dump, function for function (words.py); not of a module of
+IR, which may call what no runtime has.
+Programs the front end refuses are counted apart: the tests of its errors, and at most 20 others of this checkout (12 on 22 Dec 2026). Exit status 1 if any
+function is not accepted, if one of the IR was not looked at, or if the executable has other code."""
 import concurrent.futures, importlib.util, os, re, shutil, subprocess, sys, tempfile
+
+from words import differs
 
 here = os.path.dirname(os.path.abspath(__file__))
 root = os.path.abspath(os.path.join(here, "..", ".."))
@@ -25,7 +29,8 @@ def load(name, path):
 
 def main():
     a, opt, paths = sys.argv[1:], {"zc": "build/zc", "irdump": "build/irdump", "jobs": "2", "sample": "0", "random": "0", "seed": "1", "keep": ""}, []
-    x86 = "--x86" in a
+    x86, exe = "--x86" in a, "--exe" in a
+    if exe: a.remove("--exe")
     if x86: a.remove("--x86"); opt["irdump"] = "build/irdump-x86"
     while a:
         x = a.pop(0)
@@ -48,6 +53,7 @@ def main():
     keep = opt["keep"]
     tmp = keep or tempfile.mkdtemp(prefix="zcheck-")
     os.makedirs(tmp, exist_ok=True)
+    target = ["--target", "linux/amd64"] if x86 else []
     refused, crashed, wanted = [], [], {}  # wanted: how many functions each dump has
 
     def dump(i):
@@ -62,7 +68,7 @@ def main():
             shutil.copyfile(item, src)
         else: src = item
         if src:
-            r = subprocess.run([zc, "emit-ir", src, "-o", ir], capture_output=True, text=True)
+            r = subprocess.run([zc, "emit-ir", src, "-o", ir, *target], capture_output=True, text=True)
             if r.returncode or not os.path.exists(ir):
                 refused.append(item)
                 return None
@@ -73,6 +79,11 @@ def main():
         names, seen = (sorted(re.findall(r"^func (.*)$", open(p).read(), re.M)) for p in (ir, base + ".dump"))
         if names != seen: crashed.append((item, f"{len(names)} functions in the IR, {len(seen)} in the dump, the difference: {sorted(set(names) ^ set(seen))[:5]}"))
         wanted[base + ".dump"] = len(names)
+        if exe and src:
+            r = subprocess.run([zc, "build", src, "-o", base, *target], capture_output=True, text=True)
+            other = r.stderr[-200:] or "no executable" if r.returncode else differs(base + ".dump", base, x86)
+            if other: crashed.append((item, f"the executable that {opt['zc']} makes has other code than the dump: {other}"))
+            if not r.returncode: os.remove(base)
         if src and not keep: os.remove(ir)
         return base + ".dump"
 
@@ -101,7 +112,8 @@ def main():
             for l in out: print(l)
     if not keep: shutil.rmtree(tmp)
     for item, m in crashed: print(f"irdump failed: {item}: {m}")
-    if 3 * len(refused) > len(items): print(f"the front end refuses {len(refused)} of {len(items)} programs"); bad += 1
+    known = [p for p in (os.path.relpath(i, root) if isinstance(i, str) else "tests/native/rand.py" for i in refused) if not p.startswith("..") and "errors" not in p.split(os.sep)]
+    if len(known) > 20: print(f"the front end refuses {len(known)} programs that are not in a folder `errors`: {known}"); bad += 1
     print(f"{len(items)} programs ({len(refused)} refused by the front end), {fn} functions, {bad} not accepted, {tries} with try")
     sys.exit(1 if bad or crashed or not fn else 0)
 

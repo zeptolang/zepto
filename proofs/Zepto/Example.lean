@@ -48,6 +48,76 @@ def watch {o : Others} (P : Prog) (hs : Heads) : Nat → Nat → Nat → Conf (e
     let k := k + (nextReads c.1 c.2.1).countP fun a => match a with | .header _ => true | _ => false
     match step P c with | .error r => (some r, k) | .ok c' => watch P hs n (goes P i c) k c'
 
+/-- The list hs leaves out no address: what may be read behind the beginning of a block is in it. -/
+def complete (P : Prog) (hs : Heads) : Bool :=
+  (List.range P.blocks.size).all fun i => (hs.from_ P.blocks[i]! P.blocks[i]!.ops).all fun (a, _) => (hs[i]?.getD []).any (·.1 == a)
+
+theorem put_other {d q : Nat} : ∀ {a : Term}, d ∉ a.regs → a.put d q = a := by
+  intro a h
+  induction a <;> simp_all [Term.put, Term.regs]
+  exact fun h' => absurd h'.symm h
+
+theorem from_all {P : Prog} {hs : Heads} (hc : complete P hs = true) {a : Term} {b : Block} {ops : List Op} (h : Ahead P a b ops) :
+    ∃ n, (a, n) ∈ hs.from_ b ops := by
+  induction h with
+  | here h => exact ⟨0, List.mem_append_left _ (List.mem_filterMap.2 ⟨_, h, rfl⟩)⟩
+  | @over a b op ops hn _ ih =>
+    obtain ⟨n, ih⟩ := ih
+    refine ⟨n, List.mem_append_right _ (List.mem_filterMap.2 ⟨_, ih, ?_⟩)⟩
+    have : op.back a = some a := by
+      unfold Op.back
+      split
+      · rename_i d q; rw [put_other fun hd => hn d hd rfl]
+      · rw [ite_eq_right]
+        intro h
+        obtain ⟨r, hr, h⟩ := List.any_eq_true.1 h
+        exact hn r hr (by simpa using h)
+    simp [this]
+  | copy _ ih => obtain ⟨n, ih⟩ := ih; exact ⟨n, List.mem_append_right _ (List.mem_filterMap.2 ⟨_, ih, rfl⟩)⟩
+  | @into a b t ht hx hu h ih =>
+    obtain ⟨n, ih⟩ := ih
+    have hlt : t < P.blocks.size := by
+      rcases Nat.lt_or_ge t P.blocks.size with h' | h'
+      · exact h'
+      · rw [getElem!_neg P.blocks t (by omega)] at ih
+        have hd : (default : Block) = { ops := [], exit := .nowhere } := rfl
+        rw [hd] at ih; simp [Heads.from_, Exit.ahead] at ih
+    have hm := List.all_eq_true.1 (List.all_eq_true.1 hc t (List.mem_range.2 hlt)) _ ih
+    obtain ⟨⟨a', m⟩, hm', he⟩ := List.any_eq_true.1 hm
+    simp only [beq_iff_eq] at he; subst he
+    refine ⟨m + 1, List.mem_filter.2 ⟨List.mem_flatMap.2 ⟨t, ht, ?_⟩, ?_⟩⟩
+    · rw [ite_eq_left (List.contains_iff_mem.2 hx)]; exact List.mem_map.2 ⟨(a', m), hm', rfl⟩
+    · simp only [Exit.passes, Bool.not_eq_true', List.any_eq_false, List.contains_iff_mem]; exact hu
+
+/-- **`watch` is the assumption of the theorems**: a run to which it gives an end fulfils `HeadersOk` as `Statement.lean` says it. -/
+theorem watched {o : Others} {P : Prog} {hs : Heads} (hc : complete P hs = true) {c0 : Conf (envOf o)} {n k : Nat}
+    (h : (watch P hs n (P.blocks.size - 1) k c0).1.isSome = true) : HeadersOk P c0 := by
+  intro a i c hr ha
+  have key : ∃ n k, (watch P hs n i k c).1.isSome = true := by
+    clear ha
+    induction hr with
+    | start => exact ⟨n, k, h⟩
+    | step _ hs ih =>
+      obtain ⟨n, k, ih⟩ := ih
+      cases n with
+      | zero => cases ih
+      | succ n =>
+        rw [watch] at ih
+        split at ih
+        · cases ih
+        · dsimp only at ih; rw [hs] at ih; exact ⟨_, _, ih⟩
+  obtain ⟨n, k, h⟩ := key
+  cases n with
+  | zero => cases h
+  | succ n =>
+    rw [watch] at h
+    split at h
+    · cases h
+    · rename_i hn
+      obtain ⟨m, hm⟩ := from_all hc ha
+      simp only [Bool.not_eq_true', Bool.not_eq_false] at hn
+      exact List.all_eq_true.1 hn _ hm
+
 /-- How it ended, the first of the values given back (or the message), what was written, and the number of headers read. -/
 def show_ {o : Others} : Option (Result (envOf o)) × Nat → String × Int × Array Int × Nat
   | (some (.ret _ vs w), k) => ("ret", (vs.headD 0).toInt, Mem.out w, k)
@@ -83,6 +153,7 @@ def runs (o : Others) (args : List W) (b : Both) : Option (List (String × Int �
   let m : State (envOf o) := ⟨fun l => given.getD l (BitVec.ofNat 64 (7000 + l)), world, [], 0⟩
   let place := HashMap.ofList (b.start.map fun (l, r) => (r, l))
   let s : State (envOf o) := { m with loc := fun r => m.loc (place.getD r 0) }
+  guard (complete b.S (headsOf b.S))
   let end_ := watch b.T #[] 1000 b.entry 0 (at_ b.T b.entry m)
   if let (some (.ret _ vs _), _) := end_ then guard (vs.drop 1 == b.kept.map m.loc)
   return [show_ (watch b.S (headsOf b.S) 1000 (b.S.blocks.size - 1) 0 (begin_ b.S s)), show_ end_]

@@ -14,24 +14,12 @@ here = os.path.dirname(os.path.abspath(__file__))
 root = os.path.abspath(os.path.join(here, "..", ".."))
 sys.path.insert(0, here)
 import irgen
+from words import differs
 
 PARTS = 8
 ZMEAN = os.environ.get("ZMEAN") or os.path.join(root, "proofs", ".lake", "build", "bin", "zmean")
 RUN = {"darwin": ["arch", "-x86_64"], "linux": [os.path.join(root, "..", "bin", "dx")]}
 NOT_RUN = {"0f b"}  # UD2 ends the program
-
-
-def bytes_missing(dump, exe):
-    """The functions of a dump whose bytes are not in the executable (the 4 bytes of an address are left open)."""
-    image, missing = open(exe, "rb").read(), []
-    for f in open(dump).read().split("\nend\n"):
-        code = re.search(r"^code ([\d ]+)$", f, re.M)
-        if not code: continue
-        code = bytes(map(int, code[1].split()))
-        opened = {int(at) + k for at in re.findall(r"^rel (\d+) ", f, re.M) for k in range(4)}
-        if not re.search(b"".join(b"." if i in opened else re.escape(code[i:i + 1]) for i in range(len(code))), image, re.S):
-            missing.append(re.search(r"^func (.*)$", f, re.M)[1])
-    return missing
 
 
 def main():
@@ -68,7 +56,8 @@ def main():
                 bad = next((i for i, (x, y) in enumerate(zip(g, want)) if x != y), min(len(g), len(want)))
                 out.append(f"{base}: {system}: {what}: result {bad} of {len(want)}: {g[bad:bad + 1]}, the processor {want[bad:bad + 1]}"
                            + (f" for {calls[bad][0].text().splitlines()[7:-1]} {calls[bad][1]}" if calls and bad < len(calls) else "") + r.stderr[-300:])
-            out += [f"{base}: {system}: the executable has other bytes for {n}" for n in bytes_missing(base + ".dump", exe)]
+            other = differs(base + ".dump", exe, True)
+            if other: out.append(f"{base}: {system}: the executable has other code for {other}")
         return len(want), out
 
     n, bad, ks = 0, 0, range(-PARTS, int(opt["modules"]))

@@ -14,9 +14,10 @@ several parts at a time on a Mac with 15 cores; one after the other they take fo
 
 ## The compiler
 
-The compiler is not proven, each result of it is checked. `irdump` is the compiler's own code plus one line that writes down, for every
-function, the instructions (IR) before `optimize`, after it, and the machine code. `zcheck` compares them and accepts or refuses. That what
-it accepts is right is a theorem, for every function, every input and every state of memory:
+The compiler is not proven, each result of it is checked. `irdump` is built from the compiler's own files, with one line added (x86-64: two), and writes
+down, for every function, the instructions (IR) before `optimize`, after it, and the machine code. `zcheck` compares them and accepts or refuses.
+The executable that `zc` makes of a program holds exactly this machine code (`tests/words.py` compares them). That what `zcheck` accepts is right is a theorem,
+for every function, every input and every state of memory:
 
 > **`checkFn_sound`** (ARM64), **`checkX86_sound`** (x86-64): if `zcheck` accepts a function, its machine code ends with a result exactly when
 > the IR before `optimize` does, with the same one: returned value, error and its line, memory, calls in the same order with the same
@@ -32,8 +33,9 @@ to understand it; no proof has to be read.
 |---|---|
 | `theorems` | the proofs hold, and rest on nothing else |
 | `refuses` | the program `zcheck` that the other parts run says no to wrong code |
-| `programs`, `numbers`, `programs86`, `numbers86` | `zcheck` accepts what this compiler makes of all tests, examples, itself, random programs, and every number at which a generator chooses another instruction. Proven for exactly these functions |
+| `programs`, `numbers`, `programs86`, `numbers86` | `zcheck` accepts what this compiler makes of all tests, examples, itself, random programs, and every number at which a generator chooses another instruction. The executables of the programs hold the code that it looked at. Proven for exactly these functions |
 | `meaning`, `meaning86` | the meaning that Lean gives to IR and machine code is that of the processor: 158,000 results. Every form that the decoders know occurs there, but not every result of each: `COVERAGE.md` (x86-64 by Rosetta; `--on linux` in the container) |
+| `dump`, `dump86` | `irdump` was built, for ARM64 and for x86-64: the added lines still find their places |
 | `known` | `zcheck` refuses what comes out of the one mistake of the compiler that is known and not repaired (`COVERAGE.md`, "Bugs found") |
 | `laws` | what is assumed about the runtime and the marks of the generator holds in the programs of the test |
 
@@ -47,7 +49,7 @@ a call changes the length or data pointer of a list; loads marked `hdr` read tho
 `badIndex` do not return; functions of the runtime keep the registers they should; one thread; the program itself does not read through null.
 
 **Trusted.** Lean's kernel, and its compiler (`zcheck` runs compiled); the decoders `Zepto/Arm.lean`, `Zepto/X86.lean` and the meaning of the IR
-(`Zepto/IR.lean`), which `meaning` tests; `irdump` and the parser of its output (`meaning` compares the words with those in the executable).
+(`Zepto/IR.lean`), which `meaning` tests; `irdump` and the parser of its output (`programs` and `meaning` compare the code with that in the executables).
 
 **Not covered.** The front end (is the IR what the program says?), the linker, the runtime in C, the back end through LLVM; that the functions of a
 module fit together (the theorems speak of one at a time); what a runtime function does with an address in the frame; the bits of a NaN; time and
@@ -59,6 +61,12 @@ instruction: a line in the decoder; `meaning` says if no test reaches it. A func
 the message shows the block and the two values; mostly the finder of claims (`Gen.lean`, `Check.lean`: not trusted, no proof to repair) lacks a hint, sometimes
 `Simp.lean` lacks a rule (one lemma in `SimpProof.lean`). `zcheck gave no answer`: mostly a branch that leads somewhere else than the IR says; run
 it on one program after the other to see which.
+
+A new step of the compiler (behind `optimize`, say): the parts `programs` fail with "other code than the dump" until `dump/main.zepto` or `dump/x86.zepto` takes
+it too; between which two dumps it stands decides which comparison looks at it. The same message comes from a `build/zc` that is older than the sources.
+`laws` counts the places that write memory or read a header (`known` in `tests/laws.py`): if a number is wrong, read the new places, and change the
+number only if none writes a length or a data pointer, and none reads anything else as a header; else the assumption is wrong. If the format of the dump
+changes: `tests/example/make.sh`.
 
 **CI (proposed, not set up):** a job of its own that runs `proofs/check.sh` only if `selfnative/`, `selfx86/`, `selfgen/`, `native/rt/` or
 `proofs/` change, on an ARM64 Mac, with the toolchain (690 MB) in the cache under its version. Without the cache the download takes longer

@@ -31,10 +31,21 @@ def places():
     for f in sorted(glob.glob(os.path.join(root, "selfgen/*.zepto"))):
         n, want = len(re.findall(r'Ins\("storeg?"|[.](?:elem_)?store\(', open(f).read())), known.get(os.path.basename(f), 0)
         if n != want: out.append(f"{f}: {n} places write memory, {want} were looked at: does one of them write a length or a data pointer of a list, a string or a map that a program holds?")
+    # law hdr: `optimize` and the checker take a load marked `hdr` for the length or the data pointer of a list, a string or a map. Any other
+    # place in memory changes without a call. Which file asks how often for such a load, and which instructions carry the mark.
+    known = {"data.zepto": 6, "gen.zepto": 3}
+    for f in sorted(glob.glob(os.path.join(root, "selfgen/*.zepto"))):
+        n, want = len(re.findall(r"[.]hdr\(", open(f).read())), known.get(os.path.basename(f), 0)
+        if n != want: out.append(f"{f}: {n} loads of a header, {want} were looked at: does one of them read something else than the length or the data pointer of a list, a string or a map?")
+        n, want = len(re.findall(r"hdr\s*=\s*true", open(f).read())), 2 if f.endswith("/gen.zepto") else 0
+        if n != want: out.append(f"{f}: {n} instructions are marked `hdr`, {want} are known (gen.zepto: hdr and unbox)")
     words = int(re.search(r"def tryWords : Nat := (\d+)", read("proofs/Zepto/Statement.lean")).group(1))  # framesOk
     asm = read("native/rt/sys_arm64.h"); asm = asm[asm.index('ASM_FN("rt_try_enter")'):asm.index('ASM_FN("rt_unwind")')]
     size = max(int(k) + (16 if op == "stp" else 8) for op, k in re.findall(r"(stp|str) [^\[]*\[x0, #(\d+)\]", asm))
     if size != 8 * words: out.append(f"native/rt/sys_arm64.h: rt_try_enter writes {size} bytes, tryWords in Zepto/Statement.lean says {8 * words}")
+    asm = read("native/rt/sys_x86.h"); asm = asm[asm.index('ASM_FN("rt_try_enter")'):asm.index('ASM_FN("rt_unwind")')]
+    size = max(int(k) + 8 for k in re.findall(r"movq %\w+, (\d+)\(%rdi\)", asm))
+    if size > 8 * words: out.append(f"native/rt/sys_x86.h: rt_try_enter writes {size} bytes, a try has {8 * words}")
     if not re.search(r"frame_words \+= " + str(words) + r"\b", read("selfgen/gen.zepto")): out.append(f"selfgen/gen.zepto: a try has not {words} words in the frame")
     text = read("proofs/COVERAGE.md")
     names = re.findall(r"`(\w+\.(?:c|h|zepto)):(\w+)`", text)  # `file:name`, and in the first table `file` `name`, `name`
@@ -42,8 +53,6 @@ def places():
     for f, name in sorted(set(names)):
         at = [p for d in ("native/rt", "selfgen", "selfnative", "selfx86", "proofs/tests") for p in glob.glob(os.path.join(root, d, f))]
         if not any(re.search(r"\b" + name + r"\b", open(p).read()) for p in at): out.append(f"proofs/COVERAGE.md: no {name} in {f}")
-    gen = read("selfgen/gen.zepto")
-    if len(re.findall(r"hdr=true", gen)) != 2: out.append("selfgen/gen.zepto: other instructions are marked `hdr` than those of hdr and unbox")
     return out
 
 
@@ -52,7 +61,10 @@ def narrow(syms):
     nor one that a program here calls. The theorem for x86-64 takes such a call as it is only if the dump names the function (`low8`), that
     for ARM64 takes none so. The names are found in the text of the code, and those with 8 bits must be the ones in the runtime's object."""
     c = "\n".join(open(f).read() for f in glob.glob(os.path.join(root, "native/rt/*.[ch]")))
-    found = {s: (bool(st), t) for st, t, s in re.findall(r"^(static )?(?:inline |__attribute__\(\([^)]*\)\) )*(bool|int|char|short|unsigned|[ui](?:8|16|32)) (\w+)\(", c, re.M)}
+    # pointers fill it too; whatever else is not one of these does not, or is no single value
+    wide = ["void", "i64", "u64", "f64", "double", "unrounded"] + re.findall(r"^typedef [\w ]+\*(\w+);", c, re.M)
+    kinds = re.findall(r"^(static |(?:NO)?INLINE )?(?:(?:inline|[A-Z_]+|_Noreturn|__attribute__\(\([^)]*\)\)) )*((?:(?:struct|enum|signed|unsigned|const) )*\w+) (\w+)\(", c, re.M)
+    found = {s: (bool(st), t) for st, t, s in kinds if t not in wide}
     said = "\n".join(open(f).read() for d in ("selfgen", "selfnative", "selfx86") for f in glob.glob(os.path.join(root, d, "*.zepto")))
     out = [f"native/rt: {s} gives back a {found[s][1]}, generated code reads 64 bits" for s in sorted(found) if s in syms or not found[s][0] and f'"{s}"' in said]
     if not 10 < sum(not st for st, _ in found.values()) < 100: out.append(f"native/rt: {len(found)} functions with a narrow result found, is the pattern still right?")
@@ -60,7 +72,7 @@ def narrow(syms):
     if os.path.exists(elf):
         low8 = {s.decode() for s in re.findall(rb"ret8\$(\w+)", open(elf, "rb").read())}
         for s in sorted(found):
-            if not found[s][0] and found[s][1] in ("bool", "char", "u8", "i8") and s not in low8: out.append(f"rt_amd64.elf does not say that the result of {s} has 8 bits")
+            if not found[s][0] and found[s][1] in ("bool", "_Bool", "char", "signed char", "unsigned char", "u8", "i8", "uint8_t", "int8_t") and s not in low8: out.append(f"rt_amd64.elf does not say that the result of {s} has 8 bits")
     return out
 
 
@@ -137,6 +149,7 @@ def main():
     with concurrent.futures.ThreadPoolExecutor(2) as ex:
         for out, n, m in ex.map(one, modules): bad += out; lines += n; loads += m
     bad += narrow(syms)
+    if loads < 300: bad.append(f"only {loads} early loads: does `zmean --early` still find the places?")
     if len(held) != 1: bad.append("laws.zepto did not come to its end")
     if not opt["keep"]: shutil.rmtree(tmp)
     for b in bad: print(b)

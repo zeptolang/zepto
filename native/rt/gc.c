@@ -143,6 +143,7 @@ void rt_gc_init(u8 *globals, u8 *globals_end, u8 *rtdata, u8 *rtdata_end, void *
         if (i == 2 || (u64)i * 8 > class_size[c]) c++;
         class_of[i] = (u8)c;
     }
+    memset(quiet, 0, sizeof quiet); // the tests call this again
     be_quiet(arenas, sizeof arenas), be_quiet(all, sizeof all), be_quiet(slot_a, sizeof slot_a), be_quiet(store_arenas, sizeof store_arenas);
     rt_limit_init();
 }

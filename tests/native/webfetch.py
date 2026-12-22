@@ -494,10 +494,8 @@ def main():
             print("3c. HTTPS GET & POST with SSL_CERT_FILE custom CA: OK")
 
         # 3d. Early 413 on large (256 KB) HTTP & HTTPS POST uploads (Task E1 regression)
-        for label, url, check_go in (
-            ("HTTP", http_base + "/early413", has_ref),
-            ("HTTPS", "https://localhost:%d/early413" % tls_port, has_ref and sys.platform != "darwin"),
-        ):
+        # Compared with a fixed answer only: Zepto 0.2.6 often fails here with "broken pipe" before it reads the answer.
+        for label, url in (("HTTP", http_base + "/early413"), ("HTTPS", "https://localhost:%d/early413" % tls_port)):
             want = "OK 413 ct=text/plain; charset=utf-8 xr=early413 body=too large\n"
             pn = subprocess.run([cli_nat, "upload413", url, "262144"],
                                 capture_output=True, text=True, env=ca_env, timeout=10)
@@ -505,12 +503,6 @@ def main():
                 print("FAIL early-413 %s 256KB upload: rc=%d\n  want: %r\n  got:  %r\n  err:  %r" % (
                     label, pn.returncode, want, pn.stdout, pn.stderr))
                 bad += 1
-            elif check_go:
-                pr = subprocess.run([cli_ref, "upload413", url, "262144"],
-                                    capture_output=True, text=True, env=ca_env, timeout=10)
-                if pn.stdout != pr.stdout:
-                    print("FAIL early-413 %s diff vs Go:\n  ref: %r\n  nat: %r" % (label, pr.stdout, pn.stdout))
-                    bad += 1
         if bad == 0:
             print("3d. Early-413 on 256 KB HTTP & HTTPS POST uploads: OK")
 

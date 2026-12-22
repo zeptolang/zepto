@@ -1,49 +1,57 @@
-# proofs/: does the machine code do what the program says?
+# proofs/: does our code do what we say?
 
-The language has no proofs, and nobody who uses Zepto needs Lean. This folder is for one part of our own compiler: the optimizer
-(`selfnative/opt.zepto`), register allocation (`regalloc.zepto`) and the generators for ARM64 (`arm64.zepto`) and x86-64 (`selfx86/`).
+The language has no proofs, and nobody who uses Zepto needs Lean. This folder is about parts of our own code:
 
-**How.** The compiler is not proven, each result of it is checked. `irdump` is the compiler's own code plus one line that writes down, for
-every function, the instructions (IR) before `optimize`, after it, and the machine code. `zcheck` compares them and accepts or refuses. That
-what it accepts is right is a theorem, for every function, every input and every state of memory:
+| Part | Question | Read |
+|---|---|---|
+| this folder | Does the machine code of a function do what its instructions said before the optimizer? (`selfnative/`: optimizer, registers, ARM64; `selfx86/`: x86-64) | this page |
+| `journal/` | Is what a client was told still there after a crash? (`native/rt/journal.c`) | `journal/README.md` |
+| `cores/` | The same, and the order of requests, with several cores (a design) | `cores/README.md` |
+
+**Check everything:** `sh proofs/check.sh` (Lean 4.37.1, no other packages; `LEAN_BIN` says where; two minutes; `compiler`, `journal` or `cores`
+as argument: only that). If our code changes and something no longer fits, a line says `FAILED`.
+
+## The compiler
+
+The compiler is not proven, each result of it is checked. `irdump` is the compiler's own code plus one line that writes down, for every
+function, the instructions (IR) before `optimize`, after it, and the machine code. `zcheck` compares them and accepts or refuses. That what
+it accepts is right is a theorem, for every function, every input and every state of memory:
 
 > **`checkFn_sound`** (ARM64), **`checkX86_sound`** (x86-64): if `zcheck` accepts a function, its machine code ends with a result exactly when
-> the IR before `optimize` does, with the same result: returned value, error and its line, memory, calls in the same order with the same
-> arguments. It puts back every register that a caller relies on, and no function ends inside a `try`.
+> the IR before `optimize` does, with the same one: returned value, error and its line, memory, calls in the same order with the same
+> arguments. It reads and writes nowhere that the program may not, does not run on behind its end, and puts back every register that a
+> caller relies on. A program that runs forever does the same calls.
 
 Both rest on Lean's three axioms only (`propext`, `Classical.choice`, `Quot.sound`). `Zepto/Statement.lean` is the claim in Lean and says what
 else to read to understand it; no proof has to be read.
 
-**Run it:** `LAKE=/path/to/lake proofs/run.sh` (Lean 4.37.1, no other packages; about a minute). It proves the theorems again, builds `irdump`
-from this checkout, and checks all tests, examples, the compiler itself, 300 random programs, IR aimed at the optimizer, and every number at
-which a generator chooses another instruction. If the compiler changes and something no longer fits, a line says `FAILED`.
-
-| Part | What it tells |
+| `check.sh` says | which means |
 |---|---|
 | `theorems` | the proofs hold, and rest on nothing else |
-| `programs`, `numbers`, `programs86`, `numbers86` | `zcheck` accepts what this compiler makes (proven for exactly these functions) |
-| `meaning` | the meaning that Lean gives to IR and ARM64 code is that of the processor: 154,000 results, every pattern that the decoder knows |
-| `meaning86` | the same for x86-64, by Rosetta: every form of an instruction that the decoder accepts (by hand also in the Linux container) |
-| `laws` | what is assumed about the runtime (below) |
-| by hand: `tests/rules.py` | every rule of the checker is needed: without it a wrong pair in `Zepto/Cases.lean` or `CasesX86.lean` is accepted |
-| by hand: `tests/planted.py`, `tests/planted_x86.py` | mistakes planted in the compiler (`tests/planted/`) and in the generator for x86-64 are found |
+| `programs`, `numbers`, `programs86`, `numbers86` | `zcheck` accepts what this compiler makes of all tests, examples, itself, random programs, and every number at which a generator chooses another instruction. Proven for exactly these functions |
+| `meaning`, `meaning86` | the meaning that Lean gives to IR and machine code is that of the processor: 158,000 results, every form that the decoders know (x86-64 by Rosetta; `--on linux` in the container) |
+| `laws` | what is assumed about the runtime and the marks of the generator holds in the programs of the test |
 
-**Assumed** (`COVERAGE.md` has each with its place in our code and the test that fails when it no longer holds): the laws of `Env` in
-`Zepto/Term.lean` (only a call changes the length or data pointer of a list; `map_find`, `map_getOr`, `map_at`, `map_set` mean the same slot;
-`overflow` and `badIndex` do not return; no program sees the bits of a NaN); loads marked `hdr` read headers; `rt_try_enter` and `rt_unwind`
-keep the registers they should; the stack suffices (its check is read and left out); generated code writes through a pointer only to objects.
+By hand, after a change of the checker or its tests: `tests/rules.py` (without each rule of the checker a wrong pair in `Zepto/Cases.lean`,
+`CasesX86.lean` or `Example.lean` is accepted), `tests/planted.py`, `tests/planted_x86.py` (mistakes planted in the compiler are found),
+`tests/flips.py` (machine code with one changed bit is refused, or does the same).
 
-**Trusted:** Lean's kernel and compiler (`zcheck` runs compiled), the decoders `Zepto/Arm.lean` and `Zepto/X86.lean`, the meaning of the IR
-(`Zepto/IR.lean`), and `irdump` with the parser of its output (`meaning` also compares the words with those in the executable).
+**Assumed.** `COVERAGE.md` has every assumption with its place in our code and the test that fails when it no longer holds. The main ones: only
+a call changes the length or data pointer of a list; loads marked `hdr` read those; the map functions mean the same slot; `overflow` and
+`badIndex` do not return; functions of the runtime keep the registers they should; the program itself does not read through null.
 
-**Not covered:** the front end (is the IR what the program says?), the linker, the runtime in C, the LLVM back end, a load through a null
-pointer (tested by shape, `basesOk`, not proven), other threads. A program that was never put through `zcheck` is not proven, only likely.
+**Trusted.** Lean's kernel, and its compiler (`zcheck` runs compiled); the decoders `Zepto/Arm.lean`, `Zepto/X86.lean` and the meaning of the IR
+(`Zepto/IR.lean`), which `meaning` tests; `irdump` and the parser of its output (`meaning` compares the words with those in the executable).
+
+**Not covered.** The front end (is the IR what the program says?), the linker, the runtime in C, the back end through LLVM; what a runtime function
+does with an address in the frame; the bits of a NaN; time and memory used. `framesOk` and `rootsOk` (writes beside the frame, values where the
+collector does not look) are tests, not proofs. A program that was never put through `zcheck` is not proven, only likely.
 
 **When the compiler changes.** A new instruction of the IR: its meaning in `Ins.ops` (`IR.lean`), its row in `irgen.py`. A new machine
-instruction: a line in the decoder, and `meaning` says if no test reaches it. A new optimization that is right but refused: the message shows
-the block and the two values; mostly the finder of claims (`Gen.lean`, `Check.lean`: not trusted, no proof to repair) lacks a hint, sometimes
+instruction: a line in the decoder; `meaning` says if no test reaches it. A new optimization that is right but refused: the message shows the
+block and the two values; mostly the finder of claims (`Gen.lean`, `Check.lean`: not trusted, no proof to repair) lacks a hint, sometimes
 `Simp.lean` lacks a rule (one lemma in `SimpProof.lean`).
 
-**CI (proposed, not set up):** a job of its own that runs `proofs/run.sh` only if `selfnative/`, `selfx86/`, `selfgen/`, `native/rt/` or `proofs/`
-change, on an ARM64 runner, with the toolchain (690 MB) in the cache under its version. Without the cache the download takes longer than
-the check.
+**CI (proposed, not set up):** a job of its own that runs `proofs/check.sh` only if `selfnative/`, `selfx86/`, `selfgen/`, `native/rt/` or
+`proofs/` change, on an ARM64 Mac, with the toolchain (690 MB) in the cache under its version. Without the cache the download takes longer
+than the check.

@@ -1,6 +1,6 @@
 # What is checked, what is assumed
 
-Line numbers are those of the day of writing (22 Dec 2026); the names are what counts.
+`tests/laws.py` fails when a function that this page names is no longer in the file it names.
 
 ## Every rewriting of the compiler
 
@@ -35,24 +35,30 @@ generator changes its choice: -4100..4100 and 17-bit constants completely, 2^k -
 
 ## Every assumption
 
+`file:name` is the place in our code. The laws are the fields of `Env` in `Zepto/Term.lean`: the theorems hold in every world that fulfils them.
+
 | Assumption | Why it holds | What fails when it no longer does |
 |---|---|---|
-| a store of generated code changes no length and no data pointer (`hdr_store`) | generated code stores to elements, new objects, boxes, globals, its frame: `gen.zepto` `store`, `elem_store`, `data.zepto:117`; objects do not overlap | `laws.py` counts the places that write; `laws.zepto` `headers` |
-| a load marked `hdr` reads such a word (`HeadersOk`) | `gen.zepto` `hdr` is the only place that marks loads | `laws.py`; `basesOk` |
-| `map_find` changes nothing that a program can see (`find_call`) | `map.c:523`; it writes `m->last`, a hint that every reader compares with the key again (`map.c:930`, `945`, `960`) | `laws.zepto`: with and without `optimize`, for five kinds of keys |
-| `map_getOr`, `map_at`, `map_set` mean the slot that `map_find` gives (`getOr_hit`, `getOr_miss`, `at_hit`, `at_miss`, `set_hit`) | `map.c:523`, `600`, `718`, `941`: the same search in all four | the same |
-| `overflow` and `badIndex` do not return (`noret_call`) | `_Noreturn`, `core.c:511`, `513` | `laws.py` |
-| the message of an error is not null (`thrown_ne`) | `fail` gets a `Str *` that it reads (`core.c`) | every test with `catch` |
-| no program sees the bits of a NaN: `a + b` is `b + a` (`fadd_comm`, `fmul_comm`) | a NaN is printed `nan`, equals nothing, is a new key in a map each time (`map.c:112`, `647`) | `laws.zepto` `nans` |
-| `fma` of the runtime only computes (`fma_call`) | the C library or `fma` of the runtime | `meaning` (value on ARM64) |
-| results of runtime functions fill the whole register | no function that generated code calls gives a `bool`, `int` or `char` in C on ARM64; on x86-64 the dump lists those that do (`low8`) | `laws.py` |
-| `rt_try_enter` and `rt_unwind` keep x19-x28, d8-d15, sp, x29, x30 | `sys_arm64.h` `CPU_TRY_ASM`; x86-64: `sys_x86.h` | every test with `catch`; `laws.py` holds the size of the frame against it |
-| functions of the runtime keep the registers that the calling convention says; the others hold anything after a call or an error (`E.junk`) | the C compiler | - (`meaning` cannot see it: right code never reads them; the mistakes 14, 18, 24 in `tests/planted/` do read them) |
-| an error comes only out of a call or a failed check | the runtime ends a program on a signal, it does not go on in a `catch` | - |
-| the stack suffices | the check at the start calls `rt_stack_overflow`, which does not return; it is read and left out | a function that calls or has a large frame and no such check, or one that leads elsewhere, is refused (`armProg`, `x86Prog`); language tests for deep recursion |
-| no pointer of a program leads to the places of registers in the frame | `frame` gives addresses only of words that the front end asked for | `framesOk` for direct writes and tries; nothing for the runtime functions that get such an address |
-| no load through null | every list is an object; `!= none` is asked first | `basesOk` for what `optimize` moves; nothing else |
+| a store of generated code changes no length and no data pointer, and nothing that can be read becomes unreadable (`hdr_store`, `read_store`) | generated code stores to elements, new objects, boxes, globals, its frame: `gen.zepto:store`, `gen.zepto:elem_store`, `data.zepto:expr_data`; objects do not overlap | `laws.py` counts the places that write; `laws.zepto` `headers` |
+| wherever a run comes, a register through which a marked load may follow in the text holds a list, a string or a map already (`HeadersOk`; the hypothesis about each run) | `gen.zepto:hdr` marks only loads through such registers, `gen.zepto:unbox` marks the value of an optional from the question on | `laws.py` puts a load at the first place where the assumption speaks of a header, 12,000 places: a program that does something else, or ends there, shows it. Without the marks of `unbox` it does (tried each time) |
+| the program itself reads and writes only what is there (not `.fault`; the hypothesis about each run) | every list is an object, `!= none` is asked first, indexes are checked: the front end | nothing here; the language tests. If the program does, the theorem says nothing; that the machine code reads no more than the program is proven |
+| `map_find` gives null or the address of a value, and changes nothing that a program can see (`find_slot`, `find_call`) | `map.c:map_find`; it writes `m->last`, a hint that every reader compares with the key again (`map.c:same_key`) | `laws.zepto`: with and without `optimize`, for five kinds of keys |
+| `map_getOr`, `map_at`, `map_set` mean the slot that `map_find` gives (`getOr_hit`, `getOr_miss`, `at_hit`, `at_miss`, `set_hit`) | the same search in all: `map.c:map_getOr`, `map.c:map_at`, `map.c:map_set`, `map.c:map_at_fail` | the same |
+| `overflow`, `badIndex`, `rt_stack_overflow` do not return (`noret_call`) | `core.c:overflow`, `core.c:badIndex`, `core.c:rt_stack_overflow` | `laws.py`: they are `_Noreturn` |
+| whether a caller takes the result of a call changes nothing else (`call_drop`) | a function cannot see it | - (it is so by the calling convention) |
+| the message of an error is not null (`thrown_ne`) | `core.c:fail` gets a `Str *` that it reads | every test with `catch` |
+| no program sees the bits of a NaN: `a + b` is `b + a` (`fadd_comm`, `fmul_comm`) | a NaN is printed `nan`, equals nothing, is a new key in a map each time (`map.c:K_FLOAT`) | `laws.zepto` `nans` |
+| `fma` of the runtime for x86-64 only computes, and gives what the instruction of ARM64 gives (`fma_call`) | `amd64.zepto:x86_lower` calls it | `meaning86` compares the values |
+| results of runtime functions fill the whole register | no function that generated code calls gives a `bool`, `int` or `char` in C on ARM64; on x86-64 the dump lists those that do (`low8`), and the reader demands the `movzx` | `laws.py` |
+| `rt_try_enter` and `rt_unwind` keep x19-x28, d8-d15, sp, x29, x30 (x86-64: rbx, rbp, rsp, r12-r15) | `sys_arm64.h:rt_try_enter`, `sys_x86.h:rt_try_enter` | every test with `catch`; `laws.py` holds the size of the frame against it |
+| other functions keep the registers that the calling convention says; the rest hold anything after a call or an error (`E.junk`) | the C compiler; for our own functions it is proven (`Runs`: the registers `kept`) | - (right code never reads them; the mistakes 14, 18, 24 in `tests/planted/` do, and are refused) |
+| an error comes only out of a call or a failed check | a signal ends the program, it does not go on in a `catch` | - |
+| the stack suffices | the check at the start calls `rt_stack_overflow`; it is read and left out | a function that calls or has a large frame and no such check, or one that leads elsewhere, is refused; language tests for deep recursion |
+| no pointer of a program leads to the places of registers in the frame | `frame` gives addresses only of words that the front end asked for (`gen.zepto:frame_words`) | `framesOk` for direct writes and tries; nothing for the runtime functions that get such an address |
+| the collector finds every pointer: in the frame and in x19-x28 (rbx, r12-r15), not in the registers of floats | `gc.c:rt_gc_from` reads both, word for word, and moves nothing | `rootsOk`: no home and no move of the compiler puts a value there that the program did not |
+| nobody else changes the memory between two calls | one thread for each program; the planned use of several cores must keep it so for what generated code reads without a call | - (`cores/` is about it) |
 
 ## Bugs found
 
-In the optimizer, the register allocator and the generators: see `wt/handoff/lean.md` for the list and the dates.
+None in the optimizer, the register allocator and the generators so far (22 Dec 2026): 160,000 functions for ARM64 and x86-64, see
+`wt/handoff/lean.md`.

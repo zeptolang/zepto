@@ -6,7 +6,7 @@ usage: laws.py [--zc build/zc] [--irdump build/irdump] [--random 300] [--seed 1]
 without `optimize`, or a law does not hold in native/rt. So laws.zepto, random programs and the programs PATH are linked from the
 same IR once with `opt 0` and once with `opt 1` and run; and once more with a load at every place where the theorems assume that there is a
 header to read (`HeadersOk`): one through null ends the program. Also looked at, in the text of the code: functions that never return
-(`noret`), results narrower than 64 bits, where generated code stores. Exit status 1 if anything is not as the proof says."""
+(`noret`), results narrower than 64 bits, where generated code stores, the places that COVERAGE.md names. Exit status 1 if anything is not as the proof says."""
 import concurrent.futures, glob, os, re, shutil, subprocess, sys, tempfile
 
 here = os.path.dirname(os.path.abspath(__file__))
@@ -35,6 +35,12 @@ def places():
     size = max(int(k) + (16 if op == "stp" else 8) for op, k in re.findall(r"(stp|str) [^\[]*\[x0, #(\d+)\]", asm))
     if size != 8 * words: out.append(f"native/rt/sys_arm64.h: rt_try_enter writes {size} bytes, tryWords in Zepto/Check.lean says {8 * words}")
     if not re.search(r"frame_words \+= " + str(words) + r"\b", read("selfgen/gen.zepto")): out.append(f"selfgen/gen.zepto: a try has not {words} words in the frame")
+    text = read("proofs/COVERAGE.md")
+    names = re.findall(r"`(\w+\.(?:c|h|zepto)):(\w+)`", text)  # `file:name`, and in the first table `file` `name`, `name`
+    for f, l in re.findall(r"`(\w+\.zepto)`((?:,? `\w+`)+)", text): names += [(f, x) for x in re.findall(r"`(\w+)`", l)]
+    for f, name in sorted(set(names)):
+        at = [p for d in ("native/rt", "selfgen", "selfnative", "selfx86", "proofs/tests") for p in glob.glob(os.path.join(root, d, f))]
+        if not any(re.search(r"\b" + name + r"\b", open(p).read()) for p in at): out.append(f"proofs/COVERAGE.md: no {name} in {f}")
     gen = read("selfgen/gen.zepto")
     if len(re.findall(r"hdr=true", gen)) != 2: out.append("selfgen/gen.zepto: other instructions are marked `hdr` than those of hdr and unbox")
     return out

@@ -137,14 +137,17 @@ def failing(exe, test, w):
 
 def once(exe, test, w):
     """fsync fails once. What was refused is cut off for good before anybody hears of it, and the next change is stored."""
-    flag = BOX + f"/once{w}"; d = folder("once"); s = Server(test, d, w, ZEPTO_TEST_FSYNC=flag, ZEPTO_TEST_SYNC_MS=30); s.add("one"); have = {"one"}
+    flag = BOX + f"/once{w}"; d = folder("once"); s = Server(test, d, w, ZEPTO_TEST_FSYNC=flag, ZEPTO_TEST_SYNC_MS=30); s.add("one"); have = {"one"}; n = 0
     for i in range(6):
         with open(flag + "-", "w") as f: f.write("once")
         os.rename(flag + "-", flag); a = at_once(8, lambda k: s.add(f"x{i}{k}")); check(kinds(a) <= {500, 201} and 500 in kinds(a), f"{w}: the disk fails once", a)
         have |= {f"x{i}{k}" for k in range(8) if a[k][0] == 201}; check(s.items().keys() == have, f"{w}: what is answered can be read, and nothing else", s.items(), have)
+        with open(flag + "-", "w") as f: f.write("once") # changes of the same row, and others between them; only the first ones are on the disk
+        os.rename(flag + "-", flag); a = at_once(16, lambda k: s.add(f"z{i}{k}") if k % 4 else s.ask("POST", "/bump/1")); have |= {f"z{i}{k}" for k in range(16) if k % 4 and a[k][0] == 201}; check(kinds(a) <= {500, 200, 201} and 500 in kinds(a), f"{w}: the disk fails while a row changes", a)
+        n += sum(x[0] == 200 for x in a if isinstance(x, tuple)); check(s.items()["one"] == n and s.items().keys() == have, f"{w}: as many changes as were answered", s.items()["one"], n, a)
         a = s.add(f"y{i}"); have.add(f"y{i}"); check(a[0] == 201, f"{w}: the next one is stored", a)
     check("the journal process has ended" not in s.said() and len(children(s.p.pid)) == (1 if w else 0), f"{w}: the journal process is still there", s.said())
-    s.kill(); s = Server(test, d, w); check(s.items().keys() == have, f"{w}: the same after a restart", s.items(), have); s.stop()
+    s.kill(); s = Server(test, d, w); check(s.items().keys() == have and s.items()["one"] == n, f"{w}: the same after a restart", s.items(), have, n); s.stop()
 
 def piles(exe, test, w):
     """Values of all sizes, up to those that have a piece of memory of their own, are read, changed, undone and deleted."""

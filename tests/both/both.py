@@ -9,6 +9,7 @@ programs of tests/native/rand.py), ir (300 modules of selfx86/tests/irrand.py fo
 Python with every kind of key and cipher), c (fma and rounding of the runtime in C: needs clang).
 Continuous integration runs it on real processors of both kinds and compares. Here a Mac and an emulator have to do:
 EMULATED=1 repeats a program once that ends with signal 11 and no output, as the emulator does with some of 1,000.
+PART=1: compare does not miss a group that is in none of the files.
 JOBS: programs at a time (default: one per processor). SLOW: seconds that a program may take (default 60)."""
 import base64, glob, gzip, hashlib, importlib.util, json, os, re, shutil, ssl, subprocess, sys, tempfile, threading
 from concurrent.futures import ThreadPoolExecutor
@@ -63,7 +64,7 @@ def files(zepto, work, pool, target):
     jobs = []
     for d in ("tests/native", "tests", "tests/both", "examples", "native/release_test", "selfnative/tests/_cases", "selfx86/tests"):
         for f in sorted(glob.glob(f"{root}/{d}/*.zepto")):
-            if os.path.basename(f) in ("test_events.zepto", "tls.zepto"):  # they wait for somebody
+            if os.path.basename(f) in ("test_events.zepto", "test_web.zepto", "tls.zepto"):  # they wait for somebody
                 continue
             stem = glob.escape(f[:-6])
             jobs.append((os.path.relpath(f, root), sorted(glob.glob(stem + ".in") + glob.glob(stem + "-*.in")) or ["/dev/null"]))
@@ -160,6 +161,7 @@ def c(zepto, work, pool, target):
 
 
 GROUPS = {f.__name__: f for f in (files, random, ir, tls, c)}
+LEAST = {"files": 200, "random": 80, "ir": 300, "tls": len(TLS), "c": 3}  # fewer results mean that something was not run
 
 
 def run(zepto, out, groups):
@@ -197,24 +199,25 @@ def compare(paths):
         if plain != n and plain in all_[0]["results"]:
             rows.append((all_[0]["target"] + " without --release", all_[0]["results"][plain]))
         t, r = rows[0]
-        if str(r[1]).startswith(("more", "FAILED", "link", "build")):
-            text = base64.b85decode(r[3])[-300:].decode(errors="replace")
-            if not (str(r[1]) == "build: 1" and all(x[1] == r for x in rows)):  # an error of the compiler may be what the file is for
-                wrong(n, f"{t}: {r[1]} {text}")
-                continue
+        if not isinstance(r[1], int):  # not built, too slow, or a wrong answer over https: a fault, also if it is one on both
+            wrong(n, f"{t}: {r[1]} {base64.b85decode(r[3])[-300:].decode(errors='replace')}")
+            continue
         for u, s in rows[1:]:
             if r != s:
                 k = [k for k in range(4) if r[k] != s[k]][0]
                 show = (lambda x: x) if k < 2 else (lambda x: base64.b85decode(x)[-300:])
                 wrong(n, f"{('source (another version of Python or of the file)', 'exit status', 'stdout', 'stderr')[k]}\n    {t}: {show(r[k])}\n    {u}: {show(s[k])}")
                 break
-    count = {}
+    count = dict.fromkeys(LEAST, 0)
     for n in names:
-        g = n.split("/")[0] if n.split("/")[0] in ("random", "ir", "tls", "c") else "files --release" if " --release" in n else "files"
-        count[g] = count.get(g, 0) + 1
+        count[n.split("/")[0] if n.split("/")[0] in LEAST else "files"] += 1
     print(" and ".join(a["target"] for a in all_) + ": " + ", ".join(f"{k} {v}" for k, v in count.items()))
-    print(f"SAME FAILED: {bad} of {len(names)}" if bad or not names or len(all_) < 2 else f"SAME OK: {len(names)} results")
-    sys.exit(bool(bad or not names or len(all_) < 2))
+    few = [k for k in LEAST if count[k] < LEAST[k] and not (os.environ.get("PART") and count[k] == 0)]
+    if few:
+        print("too few results: " + ", ".join(few))
+    ok = not bad and not few and names and len(all_) > 1
+    print(f"SAME OK: {len(names)} results" if ok else f"SAME FAILED: {bad} of {len(names)} differ")
+    sys.exit(not ok)
 
 
 if sys.argv[1:2] == ["run"] and len(sys.argv) > 3 and all(g in GROUPS for g in sys.argv[4:]):

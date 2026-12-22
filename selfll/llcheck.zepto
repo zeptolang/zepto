@@ -59,6 +59,8 @@ fn ll_new_promise(f: Func) -> LLPromise {
 #   T a holds the first word of b
 #   V the first word of b is n
 #   N a is not 0; C a is n; L b has n elements
+#   U a is at most the length of b, as a signed number
+#   P a is a list from list_for that nobody else holds (comp_sized): no other function can change it
 let llf_e = 69
 let llf_h = 72
 let llf_hl = 104
@@ -69,6 +71,15 @@ let llf_v = 86
 let llf_n = 78
 let llf_c = 67
 let llf_l = 76
+let llf_u = 85
+let llf_p = 80
+
+# llf_keeps: after i still nobody else holds the list r, which i uses: i reads its header or is one of the two functions
+# that comp_sized calls for it. Everything else, a copy too, gives the list away.
+fn llf_keeps(i: Ins, r: int) -> bool {
+    if i.op == "load" { return i.a == r and i.b != r }
+    return i.op == "call" and (i.sym == "list_more" or i.sym == "list_cut") and i.args[0] == r and r not in i.args[1:]
+}
 
 struct LLFacts {
     facts: {(int, int, int, int)}
@@ -129,7 +140,21 @@ struct LLFacts {
         return [f.2 for f in self.facts if (f.0 == llf_h or f.0 == llf_hl) and f.1 == r and f.3 == 0]
     }
 
+    # most are the lists whose length r does not exceed.
+    fn most(self, r: int) -> [int] {
+        return self.lists(r) + [f.2 for f in self.facts if f.0 == llf_u and f.1 == r]
+    }
+
     fn step(self, i: Ins) {
+        let own = {f.1 for f in self.facts if f.0 == llf_p}
+        if len(own) > 0 {
+            for r in ins_uses(i) {
+                if r in own and not llf_keeps(i, r) {
+                    own.remove(r)
+                    self.facts.remove((llf_p, r, -1, 0))
+                }
+            }
+        }
         if i.op == "mov" {
             if i.dst == i.a { return }
             self.assign(i.dst)
@@ -154,9 +179,10 @@ struct LLFacts {
                         }
                     }
                 }
-                # A call can change every list, but neither registers nor the variant of an enum. rt_try_enter comes
-                # back a second time, with everything assigned since.
-                let gone = [f for f in self.facts if f.0 == llf_h or f.0 == llf_hl or f.0 == llf_b or f.0 == llf_s or (f.0 == llf_l and i.sym != "splitCheck") or i.sym == "rt_try_enter"]
+                # A call can change every list that it can find, but neither registers nor the variant of an enum.
+                # rt_try_enter comes back a second time, with everything assigned since.
+                if i.sym == "list_more" or i.sym == "list_cut" { own.discard(i.args[0]) }
+                let gone = [f for f in self.facts if ((f.0 == llf_h or f.0 == llf_hl or f.0 == llf_b or f.0 == llf_s or f.0 == llf_u or (f.0 == llf_l and i.sym != "splitCheck")) and f.2 not in own) or i.sym == "rt_try_enter"]
                 for f in gone {
                     self.facts.remove(f)
                 }
@@ -176,7 +202,12 @@ struct LLFacts {
         }
         if i.dst == -1 { return }
         let a = i.a
+        let most = if i.op == "min" { self.most(a) + (if i.b != -1 { self.most(i.b) } else { [] }) } else { [] }
         self.assign(i.dst)
+        for l in most {
+            if l != i.dst { self.add(llf_u, i.dst, l, 0) }
+        }
+        if i.op == "call" and i.sym == "list_for" { self.facts.add((llf_p, i.dst, -1, 0)) }
         if i.op == "const" {
             self.add(llf_c, i.dst, -1, i.imm)
             if i.imm != 0 { self.add(llf_n, i.dst, -1, 0) }
@@ -205,11 +236,11 @@ struct LLFacts {
         }
         if c == 6 or c == 2 {  # ult, lt
             let kind = if c == 6 { llf_b } else { llf_s }
-            for l in self.lists(i.b) {
+            for l in if c == 6 { self.lists(i.b) } else { self.most(i.b) } {
                 self.add(kind, i.a, l, 0)
             }
         } elif c == 4 {  # gt
-            for l in self.lists(i.a) {
+            for l in self.most(i.a) {
                 self.add(llf_s, i.b, l, 0)
             }
         }

@@ -242,6 +242,10 @@ fn expr_data(g: NG, e: Expr, t: Type) -> NVal {
             return gen_fstr(g, html, parts)
         }
         Comp(_, kind, key, val, clauses) => {
+            if kind == "l" and len(clauses) == 1 and len(clauses[0].ifs) == 0 and not g.ends_in(val) {
+                let sized = comp_sized(g, val, clauses[0], t.elem())
+                if sized != no_reg { return NVal(sized, t) }
+            }
             let res = if kind == "l" { g.new_list(t.elem(), 0) } else { new_map(g, t) }
             comp_level(g, kind, key, val, clauses, 0, res)
             return NVal(res, t)
@@ -249,6 +253,101 @@ fn expr_data(g: NG, e: Expr, t: Type) -> NVal {
         _ => {}
     }
     fail(refuse(native_what(e)))
+}
+
+# comp_sized is [val for names in source] over a range or a list: the number of elements is known before the loop, so the
+# list has its room, and its length, from the start (list_for), and every element is only a store. Nobody sees the list
+# before it is full. Over any other source the result is no_reg, and nothing has been written.
+#   k counts the elements, room is how many fit now. A list with very many elements gets the rest of its room when it has
+#   come so far (list_more): the memory for all of them is not taken for a loop that fails early.
+fn comp_sized(g: NG, val: Expr, cl: CompClause, et: Type) -> int {
+    let src = cl.source
+    let fl = g.flags(src)
+    let pat = cl.names
+    let ranged = "r" in fl
+    let numbered = "e" in fl and len(pat.subs) == 2
+    let pairs = "i" in fl and len(pat.subs) == 2  # of a map
+    if not ranged and not numbered and (pairs or prune(g.vty(src)).k != KList or is_call_of(g, src, "read_lines")) { return no_reg }
+    let hold = (r: int) => {
+        let own = new_reg(g.f, 0)
+        g.mov(own, r)
+        return own
+    }
+    let i = no_reg  # the number of a range
+    let step = no_reg
+    let n = no_reg
+    let l = no_reg  # the list, and what enumerate counts from
+    let off = no_reg
+    let lt = et
+    if ranged {
+        let a = g.operands(g.argv(src))
+        let lo = if len(a) == 1 { g.konst(0) } else { a[0].r }
+        step = hold(if len(a) == 3 { a[2].r } else { g.konst(1) })
+        n = hold(g.rt("rangeCount", ty_int, [lo, if len(a) == 1 { a[0].r } else { a[1].r }, step]))
+        i = hold(lo)
+    } elif numbered {
+        let argv = g.argv(src)
+        let a = g.operands(argv)
+        l = hold(a[0].r)
+        off = hold(a[1].r)
+        lt = g.vty(argv[0]).elem()
+        n = g.list_len(l)
+    } else {
+        l = hold(g.expr(src).r)
+        lt = prune(g.vty(src)).elem()
+        n = g.list_len(l)
+    }
+    let res = g.rt("list_for", list_of(et), [n, g.konst(elem_size(et)), g.konst(kind_of(scalar(et)))])
+    let room = hold(g.list_len(res))
+    let k = hold(g.konst(0))
+    let head = g.new_block()
+    let bd = g.new_block()
+    let next = g.new_block()
+    let full = g.new_block()
+    let more = g.new_block()
+    let after = g.new_block()
+    g.jmp(head)
+    g.enter(head)
+    g.brc(2, k, if ranged { room } else { g.op("min", 0, g.list_len(l), room) }, 0, bd, full)
+    g.enter(bd)
+    if ranged {
+        g.assign_pat(pat, NVal(i, ty_int), true)
+    } elif numbered {
+        g.assign_pat(pat.subs[0], NVal(g.op("add", 0, k, off), ty_int), true)
+        g.assign_pat(pat.subs[1], g.elem_load(l, k, lt), true)
+    } else {
+        let elem = g.elem_load(l, k, lt)
+        if not g.c.looks.get(pos_key(pat.pos), false) { elem = own_elem(g, src, 0, elem) }
+        g.assign_pat(pat, elem, true)
+    }
+    g.elem_store(res, k, g.expr(val), et)
+    g.jmp(next)
+    g.enter(next)
+    g.emit(Ins("add", k, k, imm=1))
+    if ranged { g.emit(Ins("add", i, i, step)) }
+    g.jmp(head)
+    g.enter(full)
+    if ranged {
+        g.brc(0, k, n, 0, after, more)
+    } else {
+        n = g.list_len(l)  # the elements may have changed it
+        g.brc(5, k, n, 0, after, more)
+    }
+    g.enter(more)
+    g.rt("list_more", none, [res, n])
+    g.mov(room, g.list_len(res))
+    g.jmp(head)
+    g.enter(after)
+    if not ranged {
+        let short = g.new_block()
+        let done = g.new_block()
+        g.brc(0, k, room, 0, done, short)
+        g.enter(short)
+        g.rt("list_cut", none, [res, k])
+        g.jmp(done)
+        g.enter(done)
+    }
+    return res
 }
 
 fn comp_level(g: NG, kind: str, key: Expr?, val: Expr, clauses: [CompClause], i: int, res: int) {

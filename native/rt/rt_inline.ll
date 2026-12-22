@@ -1130,12 +1130,45 @@ declare hidden ptr @listRepeat(ptr readonly, i64) nounwind
 declare hidden ptr @listSlice(ptr readonly, i64, i64, i64, i64, i64) nounwind
 ;;@list_copy
 declare hidden ptr @list_copy(ptr readonly) nounwind
+;;@list_cut
+define available_externally hidden void @list_cut(ptr writeonly %0, i64 %1) nofree norecurse nosync  willreturn #0 {
+  store i64 %1, ptr %0, align 8
+  ret void
+}
 ;;@list_dir
 declare hidden ptr @list_dir(ptr) nounwind
 ;;@list_extend
 declare hidden void @list_extend(ptr, ptr readonly) nounwind
+;;@list_for @llvm.umin.i64 @rt_alloc
+define available_externally hidden ptr @list_for(i64 %0, i64 %1, i32 %2) #0 {
+  %4 = sdiv i64 1048576, %1
+  %5 = call i64 @llvm.umin.i64(i64 %0, i64 %4)
+  %6 = call ptr @rt_alloc(i64 40, i32 0) nobuiltin nomerge nounwind
+  %7 = getelementptr inbounds i8, ptr %6, i64 8
+  store i64 %5, ptr %7, align 8
+  store i64 %5, ptr %6, align 8
+  %8 = getelementptr inbounds i8, ptr %6, i64 24
+  store i64 %1, ptr %8, align 8
+  %9 = sext i32 %2 to i64
+  %10 = getelementptr inbounds i8, ptr %6, i64 32
+  store i64 %9, ptr %10, align 8
+  %11 = icmp sgt i64 %5, 0
+  br i1 %11, label %12, label %16
+
+12:                                               ; preds = %3
+  %13 = mul i64 %5, %1
+  %14 = call ptr @rt_alloc(i64 %13, i32 %2) nobuiltin nomerge nounwind
+  %15 = getelementptr inbounds i8, ptr %6, i64 16
+  store ptr %14, ptr %15, align 8
+  br label %16
+
+16:                                               ; preds = %12, %3
+  ret ptr %6
+}
 ;;@list_insert
 declare hidden void @list_insert(ptr, i64, i64) nounwind
+;;@list_more
+declare hidden void @list_more(ptr, i64) nounwind
 ;;@list_new @rt_alloc
 define available_externally hidden ptr @list_new(i64 %0, i64 %1, i32 %2) #0 {
   %4 = call ptr @rt_alloc(i64 40, i32 0) nobuiltin nomerge nounwind
@@ -1160,8 +1193,43 @@ define available_externally hidden ptr @list_new(i64 %0, i64 %1, i32 %2) #0 {
 14:                                               ; preds = %10, %3
   ret ptr %4
 }
-;;@list_pop
-declare hidden i64 @list_pop(ptr) nounwind
+;;@list_pop @failc @rt.33c3f9d3e0e4
+define available_externally hidden i64 @list_pop(ptr %0) #0 {
+  %2 = load i64, ptr %0, align 8
+  %3 = add i64 %2, -1
+  %4 = icmp slt i64 %3, 0
+  br i1 %4, label %5, label %6, !prof !{!"branch_weights", i32 1, i32 2000}
+
+5:                                                ; preds = %1
+  call void @failc(ptr nonnull @rt.33c3f9d3e0e4) nobuiltin nomerge noreturn nounwind
+  unreachable
+
+6:                                                ; preds = %1
+  store i64 %3, ptr %0, align 8
+  %7 = getelementptr inbounds i8, ptr %0, i64 24
+  %8 = load i64, ptr %7, align 8
+  %9 = icmp eq i64 %8, 8
+  %10 = getelementptr inbounds i8, ptr %0, i64 16
+  %11 = load ptr, ptr %10, align 8
+  br i1 %9, label %12, label %15, !prof !{!"branch_weights", i32 2000, i32 1}
+
+12:                                               ; preds = %6
+  %13 = getelementptr inbounds i64, ptr %11, i64 %3
+  %14 = load i64, ptr %13, align 8
+  store i64 0, ptr %13, align 8
+  br label %19
+
+15:                                               ; preds = %6
+  %16 = getelementptr inbounds i8, ptr %11, i64 %3
+  %17 = load i8, ptr %16, align 1
+  %18 = zext i8 %17 to i64
+  store i8 0, ptr %16, align 1
+  br label %19
+
+19:                                               ; preds = %15, %12
+  %20 = phi i64 [ %14, %12 ], [ %18, %15 ]
+  ret i64 %20
+}
 ;;@list_popAt
 declare hidden i64 @list_popAt(ptr, i64) nounwind
 ;;@list_popFront
@@ -1871,6 +1939,8 @@ declare hidden double @roundTo(double, i64) nounwind
 @rt.28b3e5f8914c = private unnamed_addr constant [46 x i8] c"the file name has a character with the code 0\00", align 1
 ;;@rt.31444c7ee7f5
 @rt.31444c7ee7f5 = private unnamed_addr constant [19 x i8] c"must be at most %s\00", align 1
+;;@rt.33c3f9d3e0e4
+@rt.33c3f9d3e0e4 = private unnamed_addr constant [23 x i8] c"pop from an empty list\00", align 1
 ;;@rt.34a29a976a68
 @rt.34a29a976a68 = private unnamed_addr constant [2 x i8] c" \00", align 1
 ;;@rt.3a0215b70c96

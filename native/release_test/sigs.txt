@@ -180,9 +180,12 @@ listRepeat	ptr	ptr,i64	nounwind
 listSlice	ptr	ptr,i64,i64,i64,i64,i64	nounwind
 list_clear	void	ptr	nofree norecurse nosync nounwind willreturn memory(argmem: write)
 list_copy	ptr	ptr	nounwind
+list_cut	void	ptr,i64	nofree norecurse nosync nounwind willreturn memory(argmem: write)
 list_dir	ptr	ptr	nounwind
 list_extend	void	ptr,ptr	nounwind
+list_for	ptr	i64,i64,i32	nounwind
 list_insert	void	ptr,i64,i64	nounwind
+list_more	void	ptr,i64	nounwind
 list_new	ptr	i64,i64,i32	nounwind
 list_pop	i64	ptr	nounwind
 list_popAt	i64	ptr,i64	nounwind

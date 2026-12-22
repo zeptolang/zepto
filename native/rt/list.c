@@ -28,6 +28,29 @@ static __attribute__((noinline)) void grow(List *l, i64 need) {
     l->data = d, l->cap = cap;
 }
 
+// A comprehension that knows how many elements it makes, n: its list has room for them, and its length, from the start,
+// since nobody sees it before it is full. With more than AT_ONCE bytes the rest comes when the elements have come so far
+// (list_more): a comprehension that fails early must not take the memory of all. list_cut: fewer came than expected.
+#define AT_ONCE (1 << 20)
+List *list_for(u64 n, i64 esz, int kind) {
+    u64 most = AT_ONCE / esz;
+    return list_new(n < most ? n : most, esz, kind);
+}
+
+void list_more(List *l, u64 n) {
+    u64 old = l->len, len = old * 2, least = AT_ONCE / l->esz;
+    if (len < least) len = least;
+    if (len > n) len = n;
+    void *d = rt_alloc(len * l->esz, l->kind);
+    if (old > 0) {
+        memcpy(d, l->data, old * l->esz);
+        rt_free(l->data, old * l->esz);
+    }
+    l->data = d, l->len = l->cap = len;
+}
+
+void list_cut(List *l, i64 n) { l->len = n; }
+
 // not static: list_push is inlined into programs too (release/rt_inline.sh)
 __attribute__((noinline)) void list_push_grow(List *l, u64 w) {
     grow(l, l->len + 1);
@@ -98,11 +121,18 @@ void list_insert(List *l, i64 i, u64 x) {
     list_set(l, i, x);
 }
 
-u64 list_pop(List *l) {
-    if (l->len == 0) failc("pop from an empty list");
-    u64 x = list_get(l, l->len - 1);
-    list_set(l, l->len - 1, 0);
-    l->len--;
+u64 list_pop(List *l) { // short enough to be put into programs (release/rt_inline.py)
+    i64 n = l->len - 1;
+    if (__builtin_expect(n < 0, 0)) failc("pop from an empty list");
+    l->len = n;
+    u64 x;
+    if (__builtin_expect(l->esz == 8, 1)) {
+        u64 *p = (u64 *)l->data + n;
+        x = *p, *p = 0;
+    } else {
+        u8 *p = (u8 *)l->data + n;
+        x = *p, *p = 0;
+    }
     return x;
 }
 

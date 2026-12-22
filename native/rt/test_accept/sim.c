@@ -304,7 +304,7 @@ i64 sim_call(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f_) {
         do_write(&D->f[fds[a].file], fds[a].pos, (const u8 *)b, k, true), fds[a].pos += k, r = k;
         if (half >= 0 && fault == F_KILL) _exit(99);
         if (half >= 0 && fault == F_FULL) r = k ? k : -28;
-        if (half >= 0 && fault == F_ERR) fault_at = D->calls + 1, r = k ? k : -fault_errno; // some bytes, then the error
+        if (half >= 0 && fault == F_ERR) fault_at = k ? D->calls + 1 : -1, r = k ? k : -fault_errno; // some bytes, then the error, and only once
         break;
     }
     case 46: {

@@ -1,7 +1,8 @@
 #!/bin/sh
 # The tables on shared versions (native/rt/view.c): view.sh rt OUT.elf [EVERY]    in the container: a runtime that checks everything
 # after each EVERY-th transaction (1), collects at every STRESS-th allocation, and overwrites what the tables free. With HURT=N one
-# in N requests for memory of the tables fails, and it says so on stderr: for ../memory/model.py --hurt. It obeys the tests of journal.c.
+# in N requests for memory of the tables fails, and it says so on stderr: for ../memory/model.py --hurt; with HURT_AT the one that
+# --each asks for. It obeys the tests of journal.c.
 set -e
 here=$(cd "$(dirname "$0")" && pwd); t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
 rt=${RT:-$here/../../native/rt}
@@ -14,6 +15,7 @@ for f in "store.c/void \*store_alloc" "shared.c/void \*shared_take"; do
     sed -i "s/^${f#*/}(u64 size) {\$/bool hurt(void);\n&\n    if (hurt()) return 0;/" "$t/${f%%/*}"
     grep -q 'if (hurt()) return 0;' "$t/${f%%/*}"
 done
+echo 'void spare_away(void) { if (nspare) store_free(spare[--nspare]); }' >> "$t/index.c"
 sed -i 's/^    tx.no++;$/&\n    void hurt_from_here(void);\n    hurt_from_here();/' "$t/table.c"
 grep -q 'hurt_from_here();' "$t/table.c"
 sed -i 's/^CFLAGS="/CFLAGS="-DZEPTO_RUNTIME_TESTS /' "$t/build.sh"

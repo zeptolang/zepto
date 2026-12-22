@@ -138,6 +138,10 @@ def failing(exe, test, w):
 def once(exe, test, w):
     """fsync fails once. What was refused is cut off for good before anybody hears of it, and the next change is stored."""
     flag = BOX + f"/once{w}"; d = folder("once"); s = Server(test, d, w, ZEPTO_TEST_FSYNC=flag, ZEPTO_TEST_SYNC_MS=30); s.add("one"); have = {"one"}; n = 0
+    for i in range(4): # an index that is built while the line is on its way goes back with it
+        with open(flag + "-", "w") as f: f.write("once")
+        os.rename(flag + "-", flag); a = at_once(2, lambda k: (time.sleep(.01 * k), s.ask("GET", "/with/0") if k else s.add(f"w{i}"))[1]); check(a[0][0] == 500, f"{w}: the disk fails while an index is built", a)
+        a = s.ask("GET", "/with/0"); check(a == (200, '["one"]'), f"{w}: found by the index after the disk has failed", a)
     for i in range(6):
         with open(flag + "-", "w") as f: f.write("once")
         os.rename(flag + "-", flag); a = at_once(8, lambda k: s.add(f"x{i}{k}")); check(kinds(a) <= {500, 201} and 500 in kinds(a), f"{w}: the disk fails once", a)

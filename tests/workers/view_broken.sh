@@ -1,15 +1,15 @@
 #!/bin/sh
 # view_broken.sh ZC [NAME]    in the container: can the tests of the shared tables (native/rt/view.c) fail at all? Builds the runtime of view.sh with
-# one mistake at a time, and runs ../memory/model.py, the same without memory now and then (--hurt), and the failing disk of server.py.
+# one mistake at a time, and runs ../memory/model.py, the failing disk of server.py, and the model with memory that fails at every place
+# (--each). When a time limit ends a run, nothing has been found.
 zc=$(realpath "$1"); only=$2; cd "$(dirname "$0")/../.." || exit 1
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT; bad=0; export ZEPTO_WORKERS=1; ulimit -c 0
 model() { "$zc" build tests/memory/model -o "$t/model" --rt "$1" --tls native/rt/tls_arm64.elf || exit 1; }
-runs() { # RUNTIME: true if nothing is found
+runs() { # RUNTIME: 0: nothing is found; 1: something is; 124: the time was up
     model "$1"
-    for a in "0 1-2" "25 3-4"; do STRESS=${a% *} timeout 100 python3 tests/memory/model.py "$t/model" --seeds "${a#* }" --steps 400 --wait 30 --port 8750 --dir "$t" > "$t/out" 2>&1 || return 1; done
-    HURT=100 timeout 150 python3 tests/memory/model.py "$t/model" --seeds 1-4 --steps 200 --wait 30 --port 8750 --dir "$t" --hurt > "$t/out" 2>&1 || return 1
-    HURT=45 timeout 150 python3 tests/memory/model.py "$t/model" --seeds 21-24 --steps 60 --wait 30 --port 8750 --dir "$t" --hurt > "$t/out" 2>&1 || return 1
-    for a in failing once twice; do timeout 100 python3 tests/workers/server.py "$zc" "$1" "$1" --only $a --rounds 1 > "$t/out" 2>&1 || return 1; done
+    for a in "0 1-2" "25 3-4"; do STRESS=${a% *} timeout 200 python3 tests/memory/model.py "$t/model" --seeds "${a#* }" --steps 400 --wait 30 --port 8750 --dir "$t" > "$t/out" 2>&1 || return $?; done
+    for a in failing once twice; do timeout 100 python3 tests/workers/server.py "$zc" "$1" "$1" --only $a --rounds 1 > "$t/out" 2>&1 || return $?; done
+    timeout 900 python3 tests/memory/model.py "$t/model" --seeds 1-3 --steps 14 --wait 30 --port 8750 --dir "$t" --each > "$t/out" 2>&1
 }
 try() { # NAME FILE OLD NEW
     [ -z "$only" ] || [ "$only" = "$1" ] || return 0
@@ -19,7 +19,8 @@ import sys
 p, a, b = sys.argv[1:]; s = open(p).read(); assert s.count(a) == 1, (a, s.count(a)); open(p, "w").write(s.replace(a, b))
 PY
     RT="$t/rt" sh tests/workers/view.sh rt "$t/rt/check.elf" > "$t/build" 2>&1 || { echo "DOES NOT BUILD: $1"; tail -5 "$t/build"; bad=1; return; }
-    if runs "$t/rt/check.elf"; then echo "NOT CAUGHT: $1"; bad=1; else echo "caught: $1: $(grep -a -m1 "VIEW:\|FOUND\|FAILED:\|broken" "$t/out" | cut -c1-150)"; fi
+    runs "$t/rt/check.elf"; r=$?
+    case $r in 0) echo "NOT CAUGHT: $1"; bad=1 ;; 124) echo "TIME IS UP: $1"; bad=1 ;; *) echo "caught: $1: $(grep -a -m1 "VIEW:\|FOUND\|FAILED:" "$t/out" | cut -c1-150 || true)" ;; esac
 }
 mkdir "$t/good" && sh tests/workers/view.sh rt "$t/good/check.elf" > /dev/null && cp native/rt/tls_arm64.elf "$t/good" && runs "$t/good/check.elf" && echo "without a mistake: ok" || { echo "FAILS WITHOUT A MISTAKE"; tail -5 "$t/out"; exit 1; }
 try "an own row does not wait for the collector" view.c 'view_remember(t, r), view_loosen(t, r);' 'view_remember(t, r);'
@@ -62,7 +63,6 @@ try "a commit without memory goes on" view.c 'if (ok && commit_sound()) return w
 try "a view that is of no use is committed" view.c 'Version *w = view_lame ? 0 : commit_begin(&s);' 'Version *w = commit_begin(&s);'
 try "a view that is of no use is looked at when a row is checked" table.c '    if (view_lame) return (Wrong){.what = NO_MEMORY};
 ' ''
-try "a change begins without memory for the view" table.c '!change_room() || !view_ready() ||' '!change_room() ||'
 try "a line that was refused counts" table.c '        if (w) commit_undo();
 ' '        if (w) commit_publish(w);
 '
@@ -70,7 +70,8 @@ try "a version does not know its line" table.c 'if (w) w->end = (u64)no, commit_
 try "nobody hears of the disk" table.c '    if (view_on && no >= 0) view_synced(no);
 ' ''
 try "after a failing disk the own rows stay" view.c '    forget_all();
-    view_reset();' '    view_reset();'
+    view_reset();' '    (void)forget_all;
+    view_reset();'
 try "after a failing disk the view stays" view.c '    forget_all();
     view_reset();' '    forget_all();'
 try "after a failing disk lost rows are forgotten" view.c 'if (*b >= *(u64 *)arg) commit_drop(b, *b);' '(void)b, (void)arg;'

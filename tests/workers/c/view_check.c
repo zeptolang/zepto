@@ -2,6 +2,7 @@
 // must belong to somebody.
 i64 strEq(Str *a, Str *b);
 void rt_gc(void);
+#include "files.h"
 #include "sys.h"
 static u64 seen_blocks, seen_waiting;
 static void count_block(void *arg, const void *p, u64 size) { (void)arg, (void)p, (void)size, seen_blocks++; }
@@ -27,16 +28,34 @@ static void keep_check(void) {
     rt_gc();
 }
 
-// One in HURT requests for memory finds none.
+// One in HURT requests for memory finds none; or the one that the first number in the file HURT_AT counts down to, and as many as the second one says. The third one takes a spare
+// node (index.c) away at the end of each transaction.
 Str *env_(Str *name);
 i64 strToInt(Str *s);
+void spare_away(void);
 static bool can_hurt;
+static i64 *hurt_at;
 
-void hurt_from_here(void) { can_hurt = true; } // after the first transaction: not while the data is read
+void hurt_from_here(void) { // after the first transaction: not while the data is read
+    if (hurt_at && hurt_at[2]) spare_away();
+    if (can_hurt) return;
+    Str *path = env_(S("HURT_AT"));
+    if (path) {
+        i64 fd = sys_open(cpath(path), 2, 0);
+        hurt_at = (i64 *)(rt_os ? sys_darwin(197, 0, 24, 3, 1, fd, 0) : sys_linux(222, 0, 24, 3, 1, fd, 0));
+        if (fd < 0 || (i64)hurt_at < 0) view_wrong("no file HURT_AT", 0, fd);
+    }
+    can_hurt = true;
+}
 
 bool hurt(void) {
     static u64 one_in, x = 88172645463325252u;
     if (!can_hurt) return false;
+    if (hurt_at) {
+        if (hurt_at[0] == 1) sys_write(2, (const u8 *)"HURT\n", 5);
+        if (hurt_at[0] && --hurt_at[0]) return false;
+        return hurt_at[1] && hurt_at[1]--;
+    }
     if (!one_in) {
         can_hurt = false;
         Str *v = env_(S("HURT"));

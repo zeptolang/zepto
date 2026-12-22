@@ -1060,7 +1060,7 @@ void table_before(TableDecl *d, Row r) {
     rt_gc_poll(); // every change retires blocks, and a loop of changes may allocate nothing in the heap
     Rec *k = REC(r), *fresh = 0;
     if (k && k->open) return begin_inside(t, k);
-    if (!change_room() || !view_ready() || (!k && !(k = fresh = rec_new(t, r))) || !clone_row(t, r, k->spare)) {
+    if (!change_room() || (!k && !(k = fresh = rec_new(t, r))) || !clone_row(t, r, k->spare)) {
         if (fresh) store_free(fresh);
         no_memory();
     }

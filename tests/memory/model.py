@@ -2,10 +2,13 @@
 """Random transactions on model/main.zepto against a simple model of its tables, over HTTP: answers, all rows, what the
 program has kept of older rows, undone transactions, and what is there after a stop, a kill and a new start.
   model.py SERVICE [--seeds 1-8] [--steps 400] [--port 8650] [--dir D] [--hurt]
+--each: as --hurt, but complete: each transaction is asked for again and again, and the first, the second, ... request for memory fails,
+alone, also when a spare node is missing already, with some that follow, and with all, until there are not that many. Each turn finds the same rows: if one has changed something, the service starts anew with the file from
+before. For some transactions it does so always, and then the indexes are built in the transaction.
 --hurt: SERVICE has the runtime of ../workers/view.sh, and HURT is set: now and then there is no memory, and it says so. Then the
 transaction is undone completely, or what the program has caught did not happen, and the next try goes on from there.
 Seeds run side by side, each with its own port and folder. The last line is MODEL OK or MODEL FAILED."""
-import argparse, copy, http.client, json, os, random, shutil, signal, subprocess, sys, tempfile, threading, time
+import argparse, copy, http.client, itertools, json, os, random, shutil, signal, struct, subprocess, sys, tempfile, threading, time
 
 class Refused(Exception): pass
 
@@ -158,7 +161,8 @@ class Server:
 
     def start(self):
         running.append(self)
-        self.p = subprocess.Popen([self.a.service, str(self.port), self.folder], stderr=open(self.folder + ".err", "ab"))
+        if self.a.each: self.at(0)
+        self.p = subprocess.Popen([self.a.service, str(self.port), self.folder], stderr=open(self.folder + ".err", "ab"), env={**os.environ, "HURT_AT": self.folder + ".at"} if self.a.each else None)
         for _ in range(600):
             try: return self.ask("GET", "/health")
             except (ConnectionError, http.client.HTTPException, OSError):
@@ -172,10 +176,13 @@ class Server:
         r = self.c.getresponse(); b = r.read()
         return r.status, b
 
+    def at(self, k, many=0, spare=0): # the k-th request for memory from here on fails, and so many with it
+        with open(self.folder + ".at", "r+b" if os.path.exists(self.folder + ".at") else "wb") as f: f.write(struct.pack("<qqq", k, many, spare))
+
     def stop(self, sig): self.p.send_signal(sig); self.p.wait(60); self.c = None
 
 def play(a, seed, port, bad):
-    r = random.Random(seed); folder = tempfile.mkdtemp(dir=a.dir); s = Server(a, port, folder); m = Model(); step = 0; counts = {}; last = []
+    r = random.Random(seed); folder = tempfile.mkdtemp(dir=a.dir); s = Server(a, port, folder); m = Model(); step = most = 0; counts = {}; last = []
     def same(what, got, want):
         if got == want: return
         if isinstance(got, list) and isinstance(want, list): # only what differs
@@ -197,22 +204,43 @@ def play(a, seed, port, bad):
         if kept: same("held", [[a, b, c, list(d.items())] for a, b, c, d in json.loads(s.ask("GET", "/held")[1])], m.holding())
         if kept: same("kept", json.loads(s.ask("GET", "/kept")[1]), m.kept)
     def ordered(d): return {**d, "by": list(d["by"].items()), "ints": [(int(k), v) for k, v in d["ints"].items()]}
+    basics = ["title", "try gone", "try title", "key,try gone", "gone,fail", "try move,try key", "title,find,gone", "try title,find,fail"]
+    look_up = [{"k": "find", "id": 1, "n": 1, "m": 0, "s": "a", "t": "a"}, {"k": "count", "id": 1, "n": 0, "m": 0, "s": "", "t": ""}]
     try:
         s.start()
         for step in range(a.steps):
             ops = [op(r, m) for _ in range(r.choice((1, 1, 2, 5, 12)))]
             if r.random() < .15: ops.append({"k": "fail"})
             if m.docs and r.random() < .02: ops = [{"k": "empty"}, {"k": r.choice(("bad doc", "try bad doc"))}, {"k": "fail"}] # nothing may be given up that undoing needs
+            if a.each and basics and len(m.docs) > 4: ops = [{**op(r, m), "k": k, "id": r.choice(list(m.docs)), "n": r.choice(list(m.teams)), "s": f"new {len(basics)}", "t": f"new {len(basics)}"} for k in basics.pop(0).split(",")]
             if m.teams and r.random() < .05: # a row that is added, held, changed and undone
                 i = m.last[1] + 1; ops = [{"k": "doc", "id": next(iter(m.teams)), "s": f"held {step}", "t": f"held {step}"}, {"k": "hold", "id": i}] + [{**op(r, m), "id": i, "k": k, "n": 2, "s": "a"} for k in r.sample(("tag", "title", "tags", "by", "opt", "gone"), 3)] + [{"k": "fail"}] * (r.random() < .7)
-            while True:
+            fresh = a.each and m.docs and r.random() < .15
+            if fresh: # indexes that nobody has searched yet, and rows that the transaction has changed before
+                i = r.choice(list(m.docs)); o = {**op(r, m), "id": i}; ops = [{**o, "k": r.choice(("gone", "try gone", "owner", "key", "try title"))}, {**o, "k": "find", "n": m.docs[i]["owner"], "s": m.docs[i]["key"]}, {**o, "k": "find"}] + [{"k": "fail"}] * (r.random() < .3)
+            for turn in itertools.count(1):
+                if a.each and turn == 1:
+                    first = copy.deepcopy(m); shutil.copy(folder + "/tables.jsonl", folder + ".was")
+                if a.each and turn > 1 and (fresh or changed):
+                    s.stop(signal.SIGKILL); shutil.copy(folder + ".was", folder + "/tables.jsonl"); s.start(); m = copy.deepcopy(first); counts["starts"] = counts.get("starts", 0) + 1
+                    if not fresh and m.docs: m.run(look_up); s.ask("POST", "/run", look_up) # all indexes are there again
+                elif fresh: s.stop(signal.SIGKILL); s.start()
+                changed = False
                 before = copy.deepcopy(m) if a.hurt else None; n = hurts()
-                status, out = m.run(ops); got, b = s.ask("POST", "/run", ops); last = [(o["k"], o.get("id")) for o in ops] + [got, b[:300]]
+                if a.each:
+                    if turn % 4 == 2: s.at(0, 0, 1); s.ask("GET", "/health") # when this one ends a spare node is taken away
+                    s.at((turn + 3) // 4, (1 << 40, 1, 1, r.choice((2, 2, 2, 5, 20, 40, 41, 45, 60, 100)))[turn % 4])
+                status, out = m.run(ops); got, b = s.ask("POST", "/run", ops)
+                if a.each: s.at(0); most = max(most, turn)
+                last = [(o["k"], o.get("id")) for o in ops] + [got, b[:300]]
                 if hurts() == n: break
                 counts["hurt"] = counts.get("hurt", 0) + 1
                 if got == 200: # an operation that found no memory, and was caught, did not happen
                     said = json.loads(b); less = [{"k": "try fail"} if o["k"].startswith("try ") and x.startswith("caught ") else o for o, x in zip(ops, said)]
-                    m = before; status, out = m.run(less); look(False); break
+                    m = before; status, out = m.run(less); look(False)
+                    changed = (m.docs, m.teams, m.last) != (first.docs, first.teams, first.last) if a.each else 0
+                    if a.each: continue
+                    break
                 if got != 500 and got != status: # refused because something that was caught did not happen
                     tries = [i for i, o in enumerate(ops) if o["k"].startswith("try ")]; some = [{i} for i in tries] + [{i for i in tries if r.random() < .3} for _ in range(100)]
                     if all(copy.deepcopy(before).run([{"k": "try fail"} if i in x else o for i, o in enumerate(ops)])[0] != got for x in some): break
@@ -224,15 +252,15 @@ def play(a, seed, port, bad):
             if r.random() < .02:
                 s.stop(r.choice((signal.SIGTERM, signal.SIGKILL))); s.start(); m.kept, m.held, m.asked = [], [], 0; look(True); counts["starts"] = counts.get("starts", 0) + 1
         look(True)
-        print(f"seed {seed}: {a.steps} transactions agree, {len(m.docs)} rows at the end, {counts}")
+        print(f"seed {seed}: {a.steps} transactions agree, {len(m.docs)} rows at the end, {counts}" + f", at most {most} turns" * a.each)
     except Exception as e:
         bad.append(seed); print(f"FOUND: {type(e).__name__}: {e}\n  " + open(folder + ".err").read()[-400:])
     finally:
         if s.p and s.p.poll() is None: s.p.kill(); s.p.wait()
-        shutil.rmtree(folder, ignore_errors=True); os.path.exists(folder + ".err") and os.remove(folder + ".err")
+        shutil.rmtree(folder, ignore_errors=True); [os.remove(folder + x) for x in (".err", ".at", ".was") if os.path.exists(folder + x)]
 
 ap = argparse.ArgumentParser(); ap.add_argument("service"); ap.add_argument("--seeds", default="1-8"); ap.add_argument("--steps", type=int, default=400)
-ap.add_argument("--port", type=int, default=8650); ap.add_argument("--dir"); ap.add_argument("--hurt", action="store_true"); ap.add_argument("--wait", type=float, default=15); a = ap.parse_args(); a.service = os.path.abspath(a.service)
+ap.add_argument("--port", type=int, default=8650); ap.add_argument("--dir"); ap.add_argument("--hurt", action="store_true"); ap.add_argument("--each", action="store_true"); ap.add_argument("--wait", type=float, default=15); a = ap.parse_args(); a.service = os.path.abspath(a.service); a.hurt |= a.each
 signal.signal(signal.SIGTERM, stopped); signal.signal(signal.SIGINT, stopped)
 lo, hi = map(int, a.seeds.split("-")); bad = []
 ts = [threading.Thread(target=play, args=(a, s, a.port + s - lo, bad)) for s in range(lo, hi + 1)]

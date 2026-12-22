@@ -15,7 +15,6 @@
 
 extern bool view_on;   // the tables are shared
 extern bool view_lame; // there was no memory for a change of the view: it is of no use until view_reset, and nobody may look at it
-bool view_ready(void); // the next change of a tree will find memory
 
 // After the data has been read, and before anybody is served: moves all rows. False: there is no memory for it.
 bool view_open(Table **tables, i64 n, i64 stored);

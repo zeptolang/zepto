@@ -127,6 +127,8 @@ enum { E_TEST = -2000 };
 
 i64 journal_sync_fd(i64 fd) {
 #ifdef ZEPTO_RUNTIME_TESTS
+    Str *ms = env_(S("ZEPTO_TEST_SYNC_MS"));
+    if (ms) sleep_ms(strToInt(ms));
     Str *flag = env_(S("ZEPTO_TEST_FSYNC"));
     i64 t = flag ? open_file(flag, 0) : -1;
     if (t >= 0) {
@@ -136,8 +138,6 @@ i64 journal_sync_fd(i64 fd) {
         if (once) sys_unlink(cpath(flag));
         return E_TEST;
     }
-    Str *ms = env_(S("ZEPTO_TEST_SYNC_MS"));
-    if (ms) sleep_ms(strToInt(ms));
 #endif
     return sys_fsync(fd);
 }

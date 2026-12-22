@@ -26,6 +26,10 @@ route GET "/items" () -> {str: int} {
     return {i.key: i.n for i in Item}
 }
 
+route GET "/with/{n}" (n: int) -> [str] {
+    return [i.key for i in Item.all(n=n)]
+}
+
 route GET "/len/{id}" (id: int) -> int {
     let i = Item.get(id)
     return if i == none { -1 } else { len(i.text) }

@@ -30,8 +30,6 @@ usage:
   zepto test [PATH] [FILTER]      run the tests of the program whose name contains FILTER
   zepto test --hostile [PATH] [FILTER]
                                   the same tests with restarts, doubled requests, other servers down, at other dates
-  zepto test --mutate [PATH]      put mistakes into the program and list those that its tests do not notice;
-                                  --max N at most N, --seed N in another order, --all every one, --json for programs
   zepto explore PATH              send a service many requests and print what goes wrong as tests, ready to paste;
                                   --seed N another run, --requests N how many
   zepto fmt PATH ...              rewrite files in the standard style
@@ -68,7 +66,7 @@ temp() {
     trap 'exit 143' TERM
 }
 
-# compile build|test|mutate PATH OUT: with the generator of the compiler itself, or through LLVM where that was asked for.
+# compile build|test PATH OUT: with the generator of the compiler itself, or through LLVM where that was asked for.
 compile() {
     if [ -n "$release" ]; then sh "$lib/llvm.sh" "$1" "$2" "$3" "$target"
     else "$lib/zc" "$1" "$2" -o "$3" --target "$target" --rt "${ZEPTO_RT:-$lib/rt_${target#*/}.elf}" --tls "$lib/tls_${target#*/}.elf"
@@ -170,29 +168,12 @@ check | build | run)
     esac ;;
 test) # the path may be left out: one argument that is no file or folder is the filter
     how=
-    case ${1-} in --hostile | --mutate) how=" $1"; shift ;; esac
+    case ${1-} in --hostile) how=" $1"; shift ;; esac
     case $#${1-} in 1--help | 1-h) usage; exit ;; esac
-    if [ "$how" = " --mutate" ]; then
-        keep=
-        while [ $# -gt 0 ]; do
-            case $1 in
-            --all | --json) keep="$keep $1" ;;
-            --seed) number "$1" "${2-}"; keep="$keep $1 $2"; shift ;;
-            --max) positive "$1" "${2-}"; keep="$keep $1 $2"; shift ;;
-            -?*) bad "\`zepto test --mutate\` has no option $1" ;;
-            *) [ -z "$file" ] || bad "\`zepto test --mutate\` takes one PATH (a file or a folder), not also $1"; file=$1 ;;
-            esac
-            shift
-        done
-        temp
-        compile mutate "${file:-.}" "$tmp/prog" || exit
-        program "$tmp/prog" $keep
-        exit
-    fi
     [ $# -le 2 ] || bad "\`zepto test$how\` takes a PATH and a FILTER, both may be left out; a FILTER of several words needs quotes"
     for a in "$@"; do
         case $a in
-        --hostile | --mutate) bad "\`$a\` comes first: zepto test $a PATH" ;;
+        --hostile) bad "\`$a\` comes first: zepto test $a PATH" ;;
         -?*) bad "\`zepto test$how\` has no option $a" ;;
         esac
     done

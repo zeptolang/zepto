@@ -90,7 +90,6 @@ These look for mistakes, or tell a model what it has to know:
 |---|---|
 | `zepto explore PATH` | send a service some hundred thousand requests, made from its own types and rules, and print what goes wrong as tests that can be pasted |
 | `zepto test --hostile PATH` | run the tests again with a restart before every request, every request twice, other servers that are down or answer nonsense, at other dates |
-| `zepto test --mutate PATH` | put mistakes into the program, one at a time, and list those that its tests do not notice |
 | `zepto spec PATH` | what a service offers: routes, input, answers, tables, who may do what; without `PATH` the language, [SPEC.md](SPEC.md) |
 | `zepto context PATH` | the program in few tokens (`--budget N`), the most important parts first |
 | `zepto mcp FOLDER` | `check`, `test`, `run`, `fmt`, `spec`, `context` and `explore` as tools for an agent (Model Context Protocol, on stdin and stdout). They take only paths in `FOLDER`; a program that they run may do all that you may |
@@ -158,7 +157,7 @@ Best of seven runs, seconds, the same algorithms in three languages (Go 1.27, GC
 | `selfgen/` | the checked program becomes an intermediate representation; `backup` and `repair` |
 | `selfnative/`, `selfx86/` | from there to a program for ARM64 and for x86-64, with its own linker |
 | `selfll/` | from there to LLVM, for `--release` |
-| `selftools/` | `explore`, `test --hostile` and `--mutate`, `spec`, `context`, `mcp` |
+| `selftools/` | `explore`, `test --hostile`, `spec`, `context`, `mcp` |
 | `native/rt/` | the runtime, C without a libc: memory, text, tables, HTTP; `native/tls/`: https for `fetch`, rustls |
 | `release/` | the command `zepto`, and how a release is made |
 | [SPEC-ops.md](SPEC-ops.md), [SPEC-python.md](SPEC-python.md) | running a service; known differences from Python |

@@ -1,5 +1,5 @@
 #!/bin/bash
-# The tools around a program (spec, context, explore, mcp, test --hostile and --mutate) as the installed command gives
+# The tools around a program (spec, context, explore, mcp, test --hostile) as the installed command gives
 # them: the tests of selftools/, with `zepto` in place of the scripts that they call there.   usage: tests/tools.sh path/to/zepto
 zepto=$(cd "$(dirname "$1")" && pwd)/$(basename "$1") && [ -x "$zepto" ] || { echo "usage: tests/tools.sh path/to/zepto"; exit 2; }
 lib=$(python3 -c 'import os, sys; print(os.path.dirname(os.path.dirname(os.path.realpath(sys.argv[1]))))' "$zepto")/lib/zepto # it may be a link
@@ -14,7 +14,7 @@ for x in "zt:" "mcp.sh:mcp"; do
 done
 sed 's/\["--help"\]/["--nope"]/' "$top/selftools/tests/mcp/client.py" > selftools/tests/mcp/client.py # `zepto mcp --help` is no mistake
 one() { "$@" > said 2>&1 || { echo "FAIL $*"; grep -v "^ok\|^done" said | tail -n 12; bad=1; }; }
-for t in spec explore hostile mutate; do one bash selftools/tests/$t.sh; done
+for t in spec explore hostile; do one bash selftools/tests/$t.sh; done
 one python3 selftools/tests/mcp/test_context.py
 one python3 selftools/tests/mcp/client.py
 [ $bad = 0 ] && echo "TOOLS OK" || { echo "TOOLS FAILED"; exit 1; }

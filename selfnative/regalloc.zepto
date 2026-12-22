@@ -303,6 +303,27 @@ fn allocate(f: Func, pools: Pools) -> Alloc {
         }
         if len(b.ins) == 0 { pos += 1 }
     }
+    # deep is the number of loops around the innermost place where a value is read or written. A loop is what lies between a
+    # block and a jump back to it.
+    let loop_end = [-1] * nb  # of the loop that a block begins: the place of its last block in the list
+    for bi, b in enumerate(f.blocks) {
+        if len(b.ins) == 0 { continue }
+        for s in [b.ins[-1].t, b.ins[-1].e] {
+            if s != -1 and first[s] <= first[b.id] { loop_end[s] = bi }
+        }
+    }
+    let deep = [0] * n
+    let ends: [int] = []  # of the loops around the block
+    for bi, b in enumerate(f.blocks) {
+        ends = [e for e in ends if e >= bi]
+        if loop_end[b.id] >= bi { ends.append(loop_end[b.id]) }
+        let d = len(ends)
+        if d == 0 { continue }
+        for ins in b.ins {
+            for r in ins_uses(ins) { deep[r] = max(deep[r], d) }
+            if ins.dst != -1 { deep[ins.dst] = max(deep[ins.dst], d) }
+        }
+    }
     # Tier 0 are the argument registers: only for values that no call touches, so that moving
     # arguments into place can never overwrite one. Tier 1 are destroyed by calls, tier 2 survive them.
     let touched = [false] * n
@@ -395,11 +416,15 @@ fn allocate(f: Func, pools: Pools) -> Alloc {
             t += 1
         }
         if got { continue }
-        # No register: the interval of this class that ends last goes to the frame, if it can give its register.
+        # No register: the value of this class goes to the frame that inner loops need least, and of several the one that ends
+        # last, if it can give its register.
         let vi = -1
+        let least = iv
         for i, a in enumerate(active) {
-            if f.cls[a.r] == c and a.end > iv.end and (vi < 0 or a.end > active[vi].end) and tier_of[c][home[a.r]] >= lowest(iv) {
+            if f.cls[a.r] != c or tier_of[c][home[a.r]] < lowest(iv) { continue }
+            if deep[a.r] < deep[least.r] or deep[a.r] == deep[least.r] and a.end > least.end {
                 vi = i
+                least = a
             }
         }
         if vi >= 0 {

@@ -66,6 +66,7 @@ i64 grow_len(Growing *g);
 List *str_split_part(Str *s, i64 *at); // the next pieces for a loop, 0 at the end
 List *str_split_part_(Str *s, Str *sep, i64 *at);
 List *str_splitlines_part(Str *s, i64 *at);
+i64 rt_line_end(Str *s, i64 a, i64 *next); // the end of the line that begins at byte a < s->len, and where the next one begins
 i64 strRuneLen(Str *s, i64 i);       // bytes of the character at byte i (1 for an invalid byte, 0 at the end)
 Str *strSub(Str *s, i64 i, i64 n);   // bytes [i, i+n), unchecked, sharing s
 i64 ord(Str *s);

@@ -152,6 +152,7 @@ _Noreturn void failf(const char *fmt, ...) {
     va_end(ap);
     fail(s);
 }
+_Noreturn void rt_bad_bound(i64 x) { failf("negative slice bound %d", x); } // strings.c
 
 _Noreturn void failStatus(i64 status, Str *msg) {
     last_status = status;

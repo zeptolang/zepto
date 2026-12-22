@@ -212,7 +212,9 @@ fn compile_source(files: [Source], dir: bool, hint: fn(str) -> str, rts: {str: i
     if not testing { c!.prog.tests = [] }
     gen_refused = ""
     try {
-        return NCompiled(lower(c!, files, rts, testing))
+        let m = lower(c!, files, rts, testing)
+        escape(m, rts)  # escape.zepto
+        return NCompiled(m)
     } catch e {
         if env("ZC_DEBUG") != none { eprint(f"zc: in {gen_func}, line {gen_line}: {e}") }
         if gen_refused != "" {

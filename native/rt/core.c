@@ -7,7 +7,6 @@
 #include "rt.h"
 #include "strings.h"
 #include "sys.h"
-#include "table.h"
 
 i64 rt_os; // 0 Linux, 1 macOS
 
@@ -1166,33 +1165,9 @@ static void route_test_run(void) {
     }
 }
 
-extern void (*rt_data_open)(Str *dir);
-extern void (*rt_data_close)(void);
-extern i64 (*rt_tx_commit)(void);
-extern void (*rt_tx_undo)(void);
-extern bool (*rt_tx_changed)(void);
-extern i64 (*rt_data_sync)(void);
-extern bool (*rt_data_lost)(i64 no);
-extern bool (*rt_data_in_doubt)(void);
-extern i64 (*rt_data_losses)(void);
-extern i64 (*rt_tables_changing)(void);
-
-static ProgramDecl empty_program;
 
 static void run(void) {
-    rt_data_open = data_open;
-    rt_data_close = data_close;
-    rt_tx_commit = tx_commit;
-    rt_tx_undo = tx_undo;
-    rt_tx_changed = tx_changed;
-    rt_data_sync = data_sync;
-    rt_data_lost = data_lost;
-    rt_data_in_doubt = data_in_doubt;
-    rt_data_losses = data_losses;
-    rt_tables_changing = tables_changing;
-    rt_tables_reset = tables_reset;
     rt_fetch_reset = rt_fetch_test;
-    tables_init(&empty_program);
     rec_start();
     prog.init();
     if (route_test) route_test_run();

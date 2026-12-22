@@ -292,6 +292,14 @@ fn mu_code(e: Expr) -> str {
 
 # --- finding the places ---
 
+# mu_called is the name of the function that is called, or "".
+fn mu_called(e: Expr) -> str {
+    return match e {
+        Call(_, Ident(_, n), _, _) => n
+        _ => ""
+    }
+}
+
 fn mu_names(p: LetPat) -> [str] {
     let out = [p.name]
     for q in p.subs {
@@ -384,7 +392,7 @@ fn mu_restatus(e: Expr, to: int) -> Expr {
 fn mu_clock(e: Expr) -> bool {
     let yes = false
     let w = Walk((s: Stmt) => true, (x: Expr) => {
-        if call_name(x) in ["now", "now_ms"] { yes = true }
+        if mu_called(x) in ["now", "now_ms"] { yes = true }
         return true
     })
     w.expr(e)
@@ -619,7 +627,7 @@ struct MuFinder {
         let helper = (f: FnDecl) => {
             let asks = false
             Walk((s: Stmt) => true, (e: Expr) => {
-                if call_name(e) == "call" { asks = true }
+                if mu_called(e) == "call" { asks = true }
                 return true
             }).fn_decl(f)
             return fn_key(f) in by_tests and (asks or self.stores(f.body))
@@ -965,7 +973,7 @@ struct MuFinder {
     fn as_if_gone(self, no: MuRefusal) -> bool {
         let n = 0
         Walk((s: Stmt) => true, (e: Expr) => {
-            if no.call != none and call_name(e) == "fail" and mu_show(e) == mu_show(no.call!) {
+            if no.call != none and mu_called(e) == "fail" and mu_show(e) == mu_show(no.call!) {
                 n += 1
             }
             return true
@@ -1187,7 +1195,7 @@ struct MuFinder {
     # empty tells whether a condition asks for a text that is not there: `x == ""`, `not x`, `len(x) == 0`.
     fn empty(self, cond: Expr) -> bool {
         return match cond {
-            Compare(_, xs, ops) => ops == ["=="] and (text_of(xs[1]) == "" and mu_show(xs[1]) == "\"\"" or call_name(xs[0]) == "len" and int_lit(xs[1]) == 0)
+            Compare(_, xs, ops) => ops == ["=="] and (text_of(xs[1]) == "" and mu_show(xs[1]) == "\"\"" or mu_called(xs[0]) == "len" and int_lit(xs[1]) == 0)
             Unary(_, "not", x) => mu_name(x) == "startswith"
             _ => false
         }
@@ -1266,7 +1274,7 @@ struct MuFinder {
                     let to = {"<": "<=", "<=": "<", ">": ">=", ">=": ">"}.get(op, "")
                     if to != "" {
                         let t = self.tyof(xs[i])
-                        let always = op == ">" and call_name(xs[i]) == "len" and int_lit(xs[i + 1]) == 0  # as `if true`
+                        let always = op == ">" and mu_called(xs[i]) == "len" and int_lit(xs[i + 1]) == 0  # as `if true`
                         if always or mu_key(e) in self.equal or mu_clock(xs[i]) or mu_clock(xs[i + 1]) or t != none and t.k == KFloat or self.found(xs[i]) and int_lit(xs[i + 1]) == 0 {
                             self.dull += 1
                             continue

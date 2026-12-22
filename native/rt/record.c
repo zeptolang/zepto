@@ -54,14 +54,14 @@ bool rec_no_compact, rec_opening;
 
 enum {
     K_HEAD = 1, K_ARGS, K_TIME, /* REC_TOKEN 4 */ K_BYTES = 5, /* REC_HASH 6, REC_CHECK 7, REC_STDIN 8 */
-    K_ENV = 9, K_FILE, K_ASK, K_GOT, K_SENT, K_STEP, K_IOFAIL, K_IOFAIL_SERVER, K_SHA, K_WROTE, K_GAP,
+    K_ENV = 9, K_FILE, K_ASK, K_GOT, K_SENT, K_STEP, K_IOFAIL, K_IOFAIL_SERVER, K_SHA, K_WROTE, K_GAP, K_NEXT /* the log is full, another one follows */,
     K_REQ = 32, K_EVERY, K_ANSWER, K_DONE, K_SYNC, K_LOST, K_STOP, K_BASE, K_SERVE, K_LOOP_END, K_FOREIGN, K_EXIT,
 };
 
 enum { HELD_PASSWORD = 1, HELD_BODY = 2, HELD_ENV = 4, HELD_ROWS = 8 };
 enum { WIN = 256 << 10, PLAIN = 32, KS = 256 };
 static i64 io_calls;
-static const char MAGIC[] = "ZREC0003";
+static const char MAGIC[] = "ZREC0004";
 
 // --- small things ---
 
@@ -612,13 +612,14 @@ static void prune(void) {
         i64 no = number_of(name);
         if (!no || no == w.no || in_use(no)) continue;
         // Both files of a log go together, and its state after it: a kill between the two must not leave a log that has none.
+        i64 r;
         bool two = i + 1 < l->len && number_of((Str *)list_get(l, i + 1)) == no;
-        if (two && sys_unlink(cpath(numbered(w.dir, no, ".zrec"))) < 0) { // (names are sorted: the state comes first)
-            i++;
+        if (two && (r = sys_unlink(cpath(numbered(w.dir, no, ".zrec")))) < 0 && r != -2) { // (names are sorted: the state comes first)
+            i++; // -2, ENOENT: another process that records into the folder was faster
             continue;
         }
         if (two) total -= size[i + 1];
-        if (sys_unlink(cpath(rt_cat(rt_cat(w.dir, S("/")), name))) == 0) total -= size[i];
+        if ((r = sys_unlink(cpath(rt_cat(rt_cat(w.dir, S("/")), name)))) == 0 || r == -2) total -= size[i];
         i += two;
     }
     HEAP_END;
@@ -643,8 +644,8 @@ static bool in_use(i64 no) {
     return r == -(rt_os == 0 ? 11 : 35); // EWOULDBLOCK; a disk that knows no locks keeps nothing from being deleted
 }
 // The highest number in the folder: the order of the numbers is that of the time, also with several processes.
-static __attribute__((noinline)) i64 highest_now(void) {
-    List *l = list_dir(w.dir);
+static __attribute__((noinline)) i64 highest_now(Str *dir) {
+    List *l = list_dir(dir);
     i64 top = 0;
     for (i64 i = 0; i < l->len; i++) {
         i64 no = number_of((Str *)list_get(l, i));
@@ -652,10 +653,10 @@ static __attribute__((noinline)) i64 highest_now(void) {
     }
     return top;
 }
-static __attribute__((noinline)) i64 highest(void) {
+static __attribute__((noinline)) i64 highest(Str *dir) {
     TryFrame f;
     if (rt_try_enter(&f)) return 0;
-    i64 top = highest_now();
+    i64 top = highest_now(dir);
     rt_try_leave(&f);
     return top;
 }
@@ -664,7 +665,7 @@ static bool new_log(void) {
     u8 plain[PLAIN];
     put_nonce(plain);
     HEAP_BEGIN;
-    i64 top = highest();
+    i64 top = highest(w.dir), before = w.no; // before: the last log of this process, or 0. A player sees by it that none is missing.
     HEAP_END;
     if (top > w.no) w.no = top;
     for (;;) {
@@ -681,7 +682,7 @@ static bool new_log(void) {
     memset(w.seen, 0, sizeof w.seen);
     if (!begin(K_HEAD)) return false;
     Small b = {0};
-    num(&b, 1), num(&b, (u64)w.no), num(&b, (u64)w.runs), num(&b, (u64)server_ms()), num(&b, (u64)rt_os);
+    num(&b, 1), num(&b, (u64)w.no), num(&b, (u64)w.runs), num(&b, (u64)server_ms()), num(&b, (u64)rt_os), num(&b, (u64)before);
     put_small(&b);
     end();
     w.told = 0;
@@ -825,8 +826,9 @@ void rec_turn(bool busy) {
         return;
     }
     HEAP_BEGIN;
-    close_log();
-    if (new_log()) {
+    event(K_NEXT, 0, false);
+    if (rec_on) close_log();
+    if (rec_on && new_log()) {
         for (i64 at = 0; at < w.pro_n;) { // what main did
             i64 n;
             memcpy(&n, w.pro + at, 8);
@@ -896,6 +898,8 @@ static struct {
     u64 last_hash;
     i64 sent_n; u64 sent;
     i64 damaged; // the place in the last log that was read, or 0
+    bool full;   // the log that was read last says that another one follows
+    Str *hole;   // why the playback ends before the last log
 } pl;
 
 typedef struct In {
@@ -966,8 +970,18 @@ static void add_event(int kind, const u8 *p, i64 n, i64 run) {
 
 // Reads the frames of one log. follows: an earlier log of the same process stands before it, so its beginning is left out.
 static i64 whole_end;
+// The number of the log that the same process wrote before this one, 0: none, -1: the head cannot be read.
+static i64 log_before(const u8 *f, i64 n) {
+    i64 len = PLAIN + 8 < n ? (i64)(u32)word(f + PLAIN) : 0;
+    if (len == 0 || PLAIN + 8 + len > n || f[PLAIN + 8] != K_HEAD) return -1;
+    In in = {f + PLAIN + 9, f + PLAIN + 8 + len};
+    for (int i = 0; i < 5; i++) rnum(&in);
+    return (i64)rnum(&in);
+}
+
 static void read_log(const u8 *f, i64 n, bool follows) {
     static i64 cur;
+    pl.full = false;
     bool skip = follows;
     if (!follows) cur = 1;
     i64 at = PLAIN;
@@ -995,6 +1009,10 @@ static void read_log(const u8 *f, i64 n, bool follows) {
         if (kind == K_HEAD) {
             rnum(&in), rnum(&in);
             pl.first = (i64)rnum(&in);
+            continue;
+        }
+        if (kind == K_NEXT) {
+            pl.full = true;
             continue;
         }
         if (kind == K_BASE && !follows) {
@@ -1087,13 +1105,15 @@ static void play_start(Str *log) {
     i64 *sizes = sys_mmap(8 * MAX_LOGS), nfiles = 0;
     u64 process = 0;
     pl.nos = sys_mmap(8 * MAX_LOGS);
-    for (i64 no = pl.log; nfiles < MAX_LOGS && no < pl.log + 100000; no++) { // this log, and those that the same process wrote after it
+    i64 top = highest(pl.dir), lost = 0;
+    if (top < pl.log) top = pl.log;
+    for (i64 no = pl.log; nfiles < MAX_LOGS && no <= top; no++) { // this log, and those that the same process wrote after it
         Str *path = numbered(pl.dir, no, ".zrec");
         i64 n = 0;
         u8 *f = read_whole(path, &n);
         if (!f || n < PLAIN || memcmp(f, MAGIC, 8) != 0) {
             if (nfiles == 0) play_die(rt_sprintf("%s: this is no recording", path));
-            break;
+            continue; // of whom, nobody knows: the next log of this process tells whether it was one of its own
         }
         if (nfiles == 0) process = word(f + 24);
         if (word(f + 24) != process) { // another process recorded into the folder at the same time
@@ -1101,8 +1121,13 @@ static void play_start(Str *log) {
             continue;
         }
         memcpy(c.nonce, f + 8, 12), c.at = -1;
+        i64 damaged = decrypt(f, n, &c);
+        if (nfiles && log_before(f, n) != pl.nos[nfiles - 1]) { // a hole: what is behind it does not follow from what is known
+            lost = no;
+            break;
+        }
         files[nfiles] = f, sizes[nfiles] = n, pl.nos[nfiles++] = no;
-        if ((pl.damaged = decrypt(f, n, &c))) { // what later logs say does not follow from what is known: they are played by themselves
+        if ((pl.damaged = damaged)) { // what later logs say does not follow from what is known: they are played by themselves
             break;
         }
     }
@@ -1112,6 +1137,8 @@ static void play_start(Str *log) {
         if (pass == 0 && pl.nev == 1) play_die(rt_sprintf("%s: nothing can be read with the key in %s", log, k));
         if (pass == 0) pl.ev = sys_mmap((u64)(pl.nev + 1) * sizeof(Ev));
     }
+    if (lost) pl.hole = rt_sprintf("a log between %d and %d is missing or cannot be read; log %d by itself, given instead of the folder, plays what is behind it", pl.nos[nfiles - 1], lost, lost);
+    else if (pl.full && !pl.damaged) pl.hole = rt_sprintf("the log that followed %d is missing or cannot be read", pl.nos[nfiles - 1]);
     i64 nr = pl.nruns + 2;
     pl.head = sys_mmap(8 * (u64)nr), pl.ans = sys_mmap(8 * (u64)nr), pl.made = sys_mmap(8 * (u64)nr), pl.answered = sys_mmap((u64)nr), pl.finished = sys_mmap((u64)nr), pl.held = sys_mmap((u64)nr), pl.want = sys_mmap((u64)nr);
     pl.kept = sys_mmap(65536 * sizeof(struct Kept));
@@ -1502,7 +1529,8 @@ bool rec_env(Str *name, Str **v) {
         Ev *k = &pl.ev[pl.envs[i]];
         In in = in_of(k);
         if (!strEq(rstr(&in), name)) continue;
-        if (!pl.loose && !k->used) continue;
+        bool old = k->run > 1 && k->run - 1 < pl.first; // of a run that is not played, because it began in an earlier log
+        if (!pl.loose && !k->used && !old) continue;
         if (in.p < in.e) *v = rstr(&in);
         return true;
     }
@@ -2157,6 +2185,7 @@ void rec_finish(void) {
     if (rec_on != REC_PLAY || pl.stopped) return;
     pl.stopped = true;
     if (pl.ended) play_end();
+    if (pl.hole) gap(pl.hole, false);
     i64 left = 0;
     for (i64 r = pl.first + 1; r <= pl.nruns; r++) left += pl.ans[r] != 0 && !pl.answered[r] && r > 1;
     Buf b = {0};

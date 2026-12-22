@@ -11,7 +11,8 @@
 unset ZEPTO_RECORD ZEPTO_REPLAY # the compiler is a Zepto program too
 root=$(cd "$(dirname "$0")/.." && pwd)
 zc=${ZEPTO_ZC:-$root/build/zc}
-case ${ZEPTO_TARGET:-$(uname -m)} in *amd64 | x86_64) arch=amd64 ;; *) arch=arm64 ;; esac
+# (In a shell under Rosetta uname says x86_64; there the second word is 1, and programs are built for ARM64.)
+case ${ZEPTO_TARGET:-$(uname -m)$(sysctl -n hw.optional.arm64 2> /dev/null)} in *amd64 | x86_64 | x86_640) arch=amd64 ;; *) arch=arm64 ;; esac
 rt=${ZEPTO_RT:-$root/native/rt/rt_$arch.elf}
 
 usage() {
@@ -42,6 +43,7 @@ logs() {
     seen=
     for f in "$recording"/*.zrec; do
         [ -f "$f" ] || continue
+        [ "$(tail -c +33 "$f" | head -c 4096 | LC_ALL=C tr -d '\000' | wc -c)" -gt 0 ] || continue # killed before it wrote anything
         who=$(od -An -tx1 -j24 -N8 "$f" | tr -d ' \n')
         case " $seen " in *" $who "*) ;; *) printf '%s\n' "$f" ;; esac
         seen="$seen $who"
@@ -173,9 +175,11 @@ code=$?
 
 # The test: tried with the rows that the run read, then with all rows. It has to end as the run did, with the same error.
 echo
-there() { # WORDS PLACE: the first "at" behind the words
-    WORDS=$1 awk 'index($0, ": " ENVIRON["WORDS"]) { on = 1; next } on && $1 == "at" { print $2; exit }' "$tmp/log" > "$tmp/at"
-    [ "$(cat "$tmp/at")" = "$2" ]
+there() { # WORDS PLACES: behind the words come the same calls, FILE:LINE|FILE:LINE, and then those of the test
+    WORDS=$1 awk 'index($0, ": " ENVIRON["WORDS"]) && !on { on = 1; next }
+        on && $1 == "at" { sub(/^ *at /, ""); sub(/ in [^ ]*$/, ""); printf "%s|", $0; some = 1; next }
+        some { exit }' "$tmp/log" > "$tmp/at"
+    case "$(cat "$tmp/at")" in "$2|"*) ;; *) return 1 ;; esac
 }
 try() { # [all]
     rm -rf "$tmp/check"
@@ -197,8 +201,8 @@ try() { # [all]
     words=$(sed -n 1p "$tmp/why") place=$(sed -n 2p "$tmp/why")
     if [ -n "$words" ]; then # the same words, and from the same place
         [ $code = 1 ] && grep -qF -- ": $words" "$tmp/log" || return 4
-        [ -d "$path" ] || place=main.zepto:${place##*:}
-        [ "${place#main.zepto:}" = '' ] || there "$words" "$place" || return 4
+        [ -d "$path" ] || place=$(printf '%s\n' "$place" | sed 's/[^|]*:\([0-9]*\)/main.zepto:\1/g')
+        [ -z "$place" ] || there "$words" "$place" || return 4
         return 1
     fi
     [ $code = 0 ] || return 4
@@ -216,7 +220,7 @@ if [ $code -gt 2 ]; then
     if [ $code -gt 2 ]; then
         cp "$tmp/first.zepto" "$test" || exit 2
         echo "$test: a test with this request and the rows that it read, but IT DOES NOT DO WHAT THE RUN DID."
-        [ -z "$words" ] || printf 'The run ended with: %s  %s\n' "$(sed -n 3p "$tmp/why")" "$(sed -n 2p "$tmp/why")"
+        [ -z "$words" ] || printf 'The run ended with: %s  %s\n' "$(sed -n 3p "$tmp/why")" "$(sed -n 2p "$tmp/why" | cut -d'|' -f1)"
         echo 'It depended on something else: a global, the time, an argument, the environment, a file, or a password. The test said:'
         sed -n '1,8s/^/  /p' "$tmp/first.log"
         exit 0

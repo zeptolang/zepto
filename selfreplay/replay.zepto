@@ -95,6 +95,16 @@ fn rp_differs(r: RpReport) {
     }
 }
 
+# With those of the rows that the run read and stored.
+fn rp_run_secrets(x: RpRun, st: RpState) -> {str} {
+    let out = rp_all_secrets(x)
+    for t, id in x.saw {
+        out.json("", JMap(st.rows.get(t, {}).get(id) ?? {}))
+    }
+    for l in x.lines { out.json("", rp_json(l)) }
+    return out.found
+}
+
 fn rp_show(p: RpProgram, r: RpReport, no: int, st: RpState) {
     let x = r.runs.get(no)
     if x == none {
@@ -107,7 +117,7 @@ fn rp_show(p: RpProgram, r: RpReport, no: int, st: RpState) {
         }
         return
     }
-    let secrets = rp_secrets(x)
+    let secrets = rp_run_secrets(x, st)
     let print = (s: str) => print(rp_safe(s, secrets))
     let cut = (s: str, n: int) => rp_cut(rp_safe(s, secrets), n)
     print("")
@@ -204,10 +214,25 @@ fn rp_types(s: str) -> [str] {
     return out
 }
 
+# rp_like is another password of the same length with the same kinds of characters: the rules of a program say the same of it.
+fn rp_like(s: str) -> str {
+    let bs = s.bytes()
+    let out: [int] = []
+    let digits = ""
+    for i, b in enumerate(bs) {
+        if i % 32 == 0 { digits = sha256(f"{i} {s}") }
+        let h = digits.bytes()
+        let x = rp_hex(h[i % 32 * 2]) * 16 + rp_hex(h[i % 32 * 2 + 1])
+        out.append(if b >= 97 and b <= 122 { 97 + x % 26 } elif b >= 65 and b <= 90 { 65 + x % 26 } elif b >= 48 and b <= 57 { 48 + x % 10 } else { b })
+    }
+    try { return bytes(out) } catch _ { return "x" * len(s) }
+}
+
 struct RpTest {
     fakes: {str: str} = {}  # texts that must not stand in a test, and the code that stands there instead
     plain: {str: str} = {}  # the same for parts of texts: a secret, and the made-up one
     lets: [str] = []
+    passwords: {str} = set()
 
     fn text(self, s: str) -> str {
         return self.fakes.get(s) ?? rp_quote(self.clean(s))
@@ -228,15 +253,23 @@ struct RpTest {
             let n = len(self.plain) + 1
             let f = if real.isdigit() {
                 "1" + str(n).rjust(len(real) - 1, "0")
+            } elif s in self.passwords or real in self.passwords {
+                rp_like(real)
             } elif len(real) >= 16 {
                 (f"made-up-token-{n}-" + "x" * len(real))[:len(real)]
             } else {
                 (f"t{n}" + "x" * len(real))[:len(real)]
             }
-            self.plain[real] = f
+            let to = rp_forms(f)
+            for i, y in enumerate(rp_forms(real)) { self.plain[y] = if len(to) == 3 { to[i] } else { f } }
             self.fakes[sha256(real)] = f"sha256({rp_quote(f)})"
         }
         self.plain[s] = self.plain[real]
+    }
+
+    fn all(self, secrets: RpSecrets) {
+        for s in secrets.passwords { self.passwords.add(s) }
+        for s in sorted(list(secrets.found)) { self.fake(s) }
     }
 
     # The value of a column as Zepto writes it. Structs and enums are read from their JSON.
@@ -330,8 +363,8 @@ fn rp_test(p: RpProgram, x: RpRun, st: RpState, all_rows: bool) -> (str, str) {
     let headers: [str] = []
     let notes: [str] = []
     # Secrets of the request become made-up ones, there and in the rows.
-    let known = rp_all_secrets(x, false)
-    for s in known.found { t.fake(s) }
+    let known = rp_all_secrets(x)
+    t.all(known)
     for text in [first[1], x.body] + [v for _, v in rp_headers(x.head)] {
         for a, e in rp_words(text) {
             if rp_token(text[a:e]) { t.fake(text[a:e]) }
@@ -377,18 +410,28 @@ fn rp_test(p: RpProgram, x: RpRun, st: RpState, all_rows: bool) -> (str, str) {
             }
         }
     }
+    # Secrets inside structs, maps, lists and JSON texts of the rows.
+    for name, ids in rows.want.items() {
+        for id in ids {
+            let inside = RpSecrets()
+            for col, w in st.rows[name][id].items() {
+                match w {
+                    JStr(s) => { if s[:1] in ["{", "["] or "://" in s { inside.json("", w) } }
+                    _ => inside.json(col, w)
+                }
+            }
+            t.all(inside)
+        }
+    }
     # Other secrets in the rows: hashes of passwords, tokens of other sessions.
     let made = 0
     for name, ids in rows.want.items() {
         for id in ids {
             for col, w in st.rows[name][id].items() {
-                match w {
-                    JInt(n) => { if rp_secret_number(col) and len(str(n)) >= 4 { t.fake(str(n)) } }
-                    _ => {}
-                }
                 let v = rp_str(w)
                 if v == "" or not (rp_secret(col) or rp_token(v)) or v in t.fakes or t.clean(v) != v { continue }
                 made += 1
+                if len(v) >= 4 and not v.startswith("pbkdf2-sha256$") { t.plain[v] = f"made-up-{col}-{made}" }
                 t.fakes[v] = if v.startswith("pbkdf2-sha256$") and v.count("$") == 3 {
                     rp_quote(f"pbkdf2-sha256$600000${made:032d}$" + "0" * 64)
                 } else {
@@ -472,7 +515,7 @@ fn replay_command(a: [str]) -> int {
     write_file(a[6], text)
     # For the script: the words that the test has to end with, the place of the error, and the words for people.
     print(why.split("\n")[0])
-    print(x.trace.strip().split("\n")[0].removeprefix("at "))
-    print(rp_safe(why.split("\n")[0], rp_secrets(x)))
+    print("|".join([l.strip().removeprefix("at ").split(" in ")[0] for l in x.trace.strip().split("\n")]))
+    print(rp_safe(why.split("\n")[0], rp_run_secrets(x, st)))
     return 0
 }

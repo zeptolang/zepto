@@ -297,19 +297,34 @@ fn rp_state(path: str) -> RpState {
 
 # --- texts ---
 
+# rp_name writes accessKey, X-Access-Key and access key as access_key.
+fn rp_name(name: str) -> str {
+    let bs = name.bytes()
+    if any([b >= 0x80 for b in bs]) { return name.lower() }
+    let out: [str] = []
+    for i, b in enumerate(bs) {
+        if b >= 65 and b <= 90 and i > 0 and (bs[i - 1] >= 97 and bs[i - 1] <= 122 or bs[i - 1] >= 48 and bs[i - 1] <= 57) { out.append("_") }
+        out.append(name[i:i + 1])
+    }
+    return "".join(out).lower().replace("-", "_").replace(" ", "_").replace(".", "_")
+}
+
 # rp_secret says whether a value of this name is not shown.
 fn rp_secret(name: str) -> bool {
-    let n = name.lower().replace("-", "_")
-    if any([w in n for w in ["passw", "pwd", "secret", "token", "hash", "authorization", "cookie", "api_key", "apikey", "access_key", "private_key", "session", "credential", "signature", "csrf", "xsrf"]]) {
-        return not n.endswith("_id")
+    let n = rp_name(name)
+    if n.endswith("_id") { return false }
+    if any([w in n for w in ["passw", "passphrase", "passcode", "pwd", "secret", "token", "hash", "authorization", "cookie", "api_key", "apikey", "access_key", "accesskey", "private_key", "session", "credential", "signature", "csrf", "xsrf"]]) {
+        return true
     }
-    return n in ["pass", "pin", "auth", "x_auth", "sig", "otp"] or n.startswith("otp_") or n.endswith("_otp")
+    let words = n.split("_")
+    return n in ["auth", "x_auth", "sig"] or words[0] in ["pin", "otp", "totp"] or words[len(words) - 1] in ["pin", "otp", "totp", "pass"]
 }
 
 # rp_secret_number: a number under this name is a code that somebody types, not a count.
 fn rp_secret_number(name: str) -> bool {
-    let n = name.lower().replace("-", "_")
-    return any([n == w or n.endswith("_" + w) for w in ["pin", "otp", "passcode", "password", "token", "secret"]])
+    let words = rp_name(name).split("_")
+    let last = words[len(words) - 1]
+    return last in ["pin", "otp", "totp", "passcode", "password", "token", "secret"] or words[0] in ["pin", "otp", "totp"] and last in ["code", "number", "value"]
 }
 
 fn rp_hide(name: str, j: Json) -> Json {
@@ -449,7 +464,9 @@ fn rp_base64(s: str) -> str {
 # rp_safe is a text for people: without the secrets that are known, and without what looks like one.
 fn rp_safe(s: str, secrets: {str}) -> str {
     let t = rp_userinfo(s)
-    for x in sorted(list(secrets), key=x => -len(x)) { t = rp_swap(t, x, "(hidden)") }
+    for x in sorted(list(secrets), key=x => -len(x)) {
+        for y in rp_forms(x) { t = rp_swap(t, y, "(hidden)") }
+    }
     let out: [str] = []
     let from = 0
     for a, e in rp_words(t) {
@@ -484,22 +501,30 @@ fn rp_url(s: str) -> str {
     return if i < 0 { s } else { s[:i + 1] + rp_query(s[i + 1:]) }
 }
 
-# rp_masked: what stands under these names is another text already in the recording.
+# rp_masked: a password. The recorder puts another text in its place where it sees it, but it does not see every one: not in a
+# path, in JSON inside another text, or in the answer of a fetch. So the tools never rely on it.
 fn rp_masked(name: str) -> bool {
-    let n = name.lower()
-    return any([w in n for w in ["passw", "passphrase", "passcode", "pwd"]]) or n in ["pass", "pin"]
+    let n = rp_name(name)
+    return any([w in n for w in ["passw", "passphrase", "passcode", "pwd"]]) or n.split("_")[-1] in ["pass", "pin"]
+}
+
+# rp_forms is a text as it is and as it stands inside JSON, and in JSON inside JSON; the longest first.
+fn rp_forms(s: str) -> [str] {
+    let once = to_json(JStr(s))
+    once = once[1:len(once) - 1]
+    if once == s { return [s] }
+    let twice = to_json(JStr(once))
+    return [twice[1:len(twice) - 1], once, s]
 }
 
 # The values that must not be shown: by their names, and the tokens that the run made.
 struct RpSecrets {
-    masked: bool  # also those that the recording masks
-    deep: bool = false  # in a place where the recording masks nothing
     found: {str} = set()
     passwords: [str] = []  # as the recording has them
 
     fn add(self, name: str, v: str) {
         if rp_masked(name) and v not in self.passwords { self.passwords.append(v) }
-        if not rp_secret(name) or (rp_masked(name) and not self.masked and not self.deep) { return }
+        if not rp_secret(name) { return }
         for x in [v, rp_unescape(v)] {
             if len(x) >= 4 and x not in ["true", "false", "null", "none"] { self.found.add(x) }
         }
@@ -509,16 +534,18 @@ struct RpSecrets {
         match j {
             JStr(s) => {
                 self.add(name, s)
-                if s[:1] in ["{", "["] {
-                    let was = self.deep
-                    self.deep = true
-                    self.text(s)
-                    self.deep = was
-                }
+                if "\"" in s or "=" in s { self.text(s) }
+                self.addresses(s)
             }
             JInt(n) => { if rp_secret_number(name) { self.add(name, str(n)) } }
             JList(xs) => { for x in xs { self.json(name, x) } }
-            JMap(m) => { for k, v in m.items() { self.json(k, v) } }
+            JMap(m) => {
+                for k, v in m.items() { self.json(k, v) }
+                for k in ["name", "key", "field"] {  # {"name": "password", "value": "..."}
+                    let of = rp_str(m.get(k, JNull))
+                    if rp_secret(of) { self.json(of, m.get("value", JNull)) }
+                }
+            }
             _ => {}
         }
     }
@@ -533,10 +560,17 @@ struct RpSecrets {
         }
         for k, v in rp_pairs(s) {
             self.add(k.strip(), v)
+            let u = rp_unescape(v)
+            if u[:1] in ["{", "["] { self.text(u) }
         }
-        # parts of JSON: "name": "value" or "name": 123
+        # parts of JSON: "name": "value" or "name": 123; and name: "value"
         let words = s.split("\"")
-        for i in range(1, len(words) - 1) {
+        for i in range(len(words) - 1) {
+            let before = words[i].rstrip()
+            if before.endswith(":") {
+                let ws = rp_words(before[:len(before) - 1])
+                if len(ws) > 0 and ws[-1].1 == len(before) - 1 { self.add(before[ws[-1].0:ws[-1].1], words[i + 1]) }
+            }
             let after = words[i + 1].strip()
             if after[:1] != ":" { continue }
             let v = after[1:].strip()
@@ -549,7 +583,11 @@ struct RpSecrets {
         # parts of a form with files: name="value"
         for part in s.split("name=\"")[1:] {
             let at = part.find("\r\n\r\n")
-            if at >= 0 and "\"" in part[:at] { self.add(part[:part.find("\"")], part[at + 4:].split("\r\n--")[0]) }
+            if at >= 0 and "\"" in part[:at] {
+                let v = part[at + 4:].split("\r\n--")[0]
+                self.add(part[:part.find("\"")], v)
+                if v[:1] in ["{", "["] { self.text(v) }
+            }
         }
     }
 
@@ -573,16 +611,15 @@ struct RpSecrets {
     # /reset/abc of the route /reset/{token}
     fn path(self, path: str, route: str) {
         let names = route.split(" ")[-1].split("/")
-        self.deep = true
         for i, v in enumerate(path.split("?")[0].split("/")) {
             if i < len(names) and names[i].startswith("{") { self.add(names[i][1:len(names[i]) - 1], v) }
         }
-        self.deep = false
     }
 
     fn headers(self, head: str) {
         for k, v in rp_headers(head) {
             let n = k.lower()
+            self.addresses(v)
             if n == "cookie" or n == "set-cookie" {
                 for i, c in enumerate(v.split(";")) {
                     if "=" in c and (n == "cookie" or i == 0) { self.add("cookie", c[c.find("=") + 1:].strip()) }
@@ -600,11 +637,11 @@ struct RpSecrets {
 }
 
 fn rp_secrets(x: RpRun) -> {str} {
-    return rp_all_secrets(x, true).found
+    return rp_all_secrets(x).found
 }
 
-fn rp_all_secrets(x: RpRun, masked: bool) -> RpSecrets {
-    let out = RpSecrets(masked)
+fn rp_all_secrets(x: RpRun) -> RpSecrets {
+    let out = RpSecrets()
     for t in x.made { out.add("token", t) }
     let url = (x.head.split("\r\n")[0].split(" ") + ["", ""])[1]
     out.url(url)
@@ -615,6 +652,10 @@ fn rp_all_secrets(x: RpRun, masked: bool) -> RpSecrets {
     let head, body = rp_split_http(x.text)
     out.headers(head)
     out.text(body)
+    for part in x.part_texts {  # the events of a stream
+        out.addresses(part)
+        for l in part.split("\n") { out.text(l.removeprefix("data: ")) }
+    }
     for f in x.fetched {
         out.url(f.url)
         out.text(f.body)

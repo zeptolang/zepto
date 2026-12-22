@@ -256,15 +256,90 @@ def forms():  # secrets in other forms than whole JSON: not printed, and not in 
         t = f"{s.w}/{i}_test.zepto"; code, out = tool("replay", "--at", str(i + 1), "--test", t, s.rec, s.main); assert code == 0, out; lacks(out + open(t).read(), *words)
     code, out = tool("diff", s.main, s.other(('fail(f"no {token}")', 'fail(400, f"nope {token}")'), ('"cannot read "', '"cannot use "'), ('fail(f"wrong', 'fail(400, f"wrong'), ('fail(f"postgres', 'fail(400, f"postgres')), s.rec); assert code == 1, out; lacks(out, *[w for _, ws in A for w in ws])
 
+def holes():  # a log in the middle is missing, empty or damaged: never "all is well"; and one that was killed before it wrote anything
+    s = Service("holes", 'route POST "/n" (req: Request) -> int { return len(req.body) }\nroute GET "/bug" () -> int { return [1][len(args())] }\n' + MAIN, mb=4)
+    with s: [s.ask("POST", "/n", os.urandom(4000).hex().encode()) for _ in range(250)]; s.ask("GET", "/bug")
+    logs = sorted(f for f in os.listdir(s.rec) if f.endswith(".zrec")); assert len(logs) > 3, logs
+    other = s.other(("[1][len(args())]", "7")); second = f"{s.rec}/{logs[1]}"; keep = open(second, "rb").read()
+    code, out = tool("diff", s.main, other, s.rec); assert code == 1, out; lacks(out, "NOT ALL")
+    for what in (None, b"", bytes(8) + keep[8:], keep[:24] + bytes(8) + keep[32:], keep[:32], keep[:32] + bytes(len(keep) - 32)):
+        if os.path.exists(second): os.remove(second)
+        if what is not None: open(second, "wb").write(what)
+        code, out = tool("replay", s.rec, s.main); has(out, "NOT ALL OF THE RECORDING WAS PLAYED", "is missing or cannot be read"); lacks(out, "Every answer and every stored row is the one")
+        code, out = tool("diff", s.main, other, s.rec); assert code == 3, out; has(out, "NOT ALL OF THE RECORDING WAS PLAYED")
+        code, out = tool("replay", f"{s.rec}/{logs[2]}", s.main); has(out, "GET /bug  (route")
+    open(second, "wb").write(keep); last = f"{s.rec}/{logs[-1]}"; keep = open(last, "rb").read(); os.remove(last)
+    code, out = tool("diff", s.main, other, s.rec); assert code == 3, out; has(out, f"the log that followed {int(logs[-2][:6])} is missing")
+    open(last, "wb").write(keep); open(f"{s.rec}/{int(logs[-1][:6]) + 1:06d}.zrec", "wb").write(keep[:24] + b"another!" + bytes(5000))
+    code, out = tool("replay", s.rec, s.main); assert code == 0, out; has(out, "GET /bug  (route"); lacks(out, "NOT ALL")
+
+def two():  # the logs of two processes that take turns: those of one follow each other although their numbers do not
+    src = 'route POST "/n" (req: Request) -> int { return len(req.body) }\nroute GET "/bug" () -> int { return [1][len(args())] }\n' + MAIN
+    a = Service("two", src, mb=8); b = Service("two2", src, mb=8, rec=a.rec)
+    with a, b:
+        for i in range(420): (a if i % 3 else b).ask("POST", "/n", os.urandom(4000).hex().encode())
+        a.ask("GET", "/bug")
+    code, out = tool("replay", a.rec, a.main); assert code == 0, out; has(out, "2 processes are recorded", "GET /bug  (route"); lacks(out, "NOT ALL")
+
+def first_env():  # a run that began in a log that is gone is the first in a later log that asks for a variable
+    s = Service("first_env", 'table N { v: str }\nlet go = false\nroute GET "/slow" () -> Events {\n    send("a")\n    while not go { sleep(0.02) }\n    N.add(v=env("GREETING") ?? "none")\n    send("b")\n}\nroute POST "/n" (req: Request) -> int { return N.add(v=req.body).id }\nroute POST "/go" () -> int {\n    go = true\n    return 1\n}\nroute GET "/g" () -> str { return env("GREETING") ?? "none" }\n' + MAIN, mb=4, env={"GREETING": "hello"})
+    with s:
+        t = threading.Thread(target=s.ask, args=("GET", "/slow")); t.start(); time.sleep(0.3); n = 0
+        while n < 40 or "000001.zrec" in os.listdir(s.rec): s.ask("POST", "/n", os.urandom(20000).hex().encode()); n += 1
+        s.ask("POST", "/go"); t.join(); assert s.ask("GET", "/g")[1] == "hello"
+    code, out = tool("replay", s.rec, s.main); assert code == 0, out; has(out, "Every answer and every stored row is the one"); lacks(out, "NOT ALL")
+    code, out = tool("diff", s.main, s.main, s.rec); assert code == 0, out; lacks(out, "asked for what")
+
+def asked():  # the new program asks for a variable that is not in the recording: said also when nothing differs
+    s = Service("asked", 'route GET "/a" (n: int) -> int { return n }\n' + MAIN)
+    with s: s.ask("GET", "/a?n=1")
+    code, out = tool("diff", s.main, s.other(("{ return n }", '{\n    if (env("LIMIT") ?? "") != "" { return 0 }\n    return n\n}')), s.rec); assert code == 0, out; has(out, "no difference in 1 run", "the environment variable LIMIT")
+
+def chain():  # the error comes from a function that two places call, and in the test the other place fails
+    s = Service("chain", 'let rates: [int] = []\ntable Order { items: [int] = [] }\nfn first(xs: [int]) -> int { return xs[0] }\nroute POST "/o" () -> int { return Order.add().id }\nroute GET "/total" (id: int) -> int {\n    let o = Order.get(id)!\n    let rate = first(rates)\n    return rate * first(o.items)\n}\nroute GET "/items" (id: int) -> int { return first(Order.get(id)!.items) }\n' + MAIN.replace("{ serve", "{\n    rates = [3]\n    serve").replace(" }", "\n}"))
+    with s: s.ask("POST", "/o"); s.ask("GET", "/total?id=1"); s.ask("GET", "/items?id=1")
+    code, out = tool("replay", "--at", "2", "--test", s.w + "/a_test.zepto", s.rec, s.main); has(out, "IT DOES NOT DO WHAT THE RUN DID")
+    code, out = tool("replay", "--at", "3", "--test", s.w + "/b_test.zepto", s.rec, s.main); has(out, "with the same error at the same place (tried)")
+
+NESTED = '''struct Smtp { host: str, password: str }
+struct Key { name: str, token: str }
+struct New { name: str, smtp: Smtp?, settings: {str: str} = {}, keys: [Key] = [], totp: str = "", accessKey: str = "", passphrase: str = "" }
+table Conf { name: str unique, smtp: Smtp?, settings: {str: str} = {}, keys: [Key] = [], totp: str = "", accessKey: str = "", passphrase: str = "" }
+route POST "/conf" (body: New) -> int { return Conf.add(name=body.name, smtp=body.smtp, settings=body.settings, keys=body.keys, totp=body.totp, accessKey=body.accessKey, passphrase=body.passphrase).id }
+route GET "/send" (name: str) -> int { return [1][len(Conf.find(name=name)!.name)] }
+route GET "/vault" () -> int { return [1][len(fetch("http://127.0.0.1:PORT/vault").body)] }
+route POST "/raw" (req: Request) -> int { fail("cannot read this") }
+route GET "/live" () -> Events {
+    for c in Conf { send(to_json({"token": c.keys[0].token[:8], "session": "s9-kd72", "name": c.name})) }
+}
+''' + MAIN
+
+def nested():  # secrets inside of columns, answers of fetch, forms, headers and events, and under names in other spellings
+    s = Service("nested", NESTED.replace("PORT", str(upstream))); J = {"Content-Type": "application/json"}; F = {"Content-Type": "application/x-www-form-urlencoded"}
+    words = ["Sommer-2026!", "Winter#77x", "tok_9f3kQ82mZx71LpQe0aBc", "gho_16C7e42F292c6912E7710c838", "JBSWY3DPEHPK3PXP", "AKIAIOSFODNN7EXAMPLE1", "correct-horse-9", *VAULT.values(), "Herbst+5zz", "Fruehl%5zz", "ya29.a0AfH6SMBx81kQz77PlmNq", "r7Kd2mQ9", "583920", "48151", "s9-kd72", "Graph-Pw-77"]
+    s.env.pop("ZEPTO_RECORD")
+    with s: assert s.ask("POST", "/conf", {"name": "a", "smtp": {"host": "h", "password": words[0]}, "settings": {"password": words[1], "api_token": words[2]}, "keys": [{"name": "gh", "token": words[3]}], "totp": words[4], "accessKey": words[5], "passphrase": words[6]}, J)[0] == 200
+    s.env["ZEPTO_RECORD"] = s.rec
+    with s:
+        s.ask("GET", "/send?name=a"); s.ask("GET", "/vault"); s.ask("POST", "/raw", b'payload={"password":"Herbst+5zz"}', F); s.ask("POST", "/raw", b"payload=%7B%22password%22%3A%22Fruehl%255zz%22%7D", F)
+        s.ask("POST", "/raw", b"x", {"Referer": "https://a.example/cb?access_token=ya29.a0AfH6SMBx81kQz77PlmNq&token=r7Kd2mQ9"}); s.ask("POST", "/raw", {"otpCode": "583920", "loginPin": 48151}, J)
+        s.ask("POST", "/raw", {"query": 'mutation { login(name: "a", password: "Graph-Pw-77") { id } }'}, J); s.ask("GET", "/live")
+    for i in range(1, 8):
+        t = f"{s.w}/{i}_test.zepto"; code, out = tool("replay", "--at", str(i), "--test", t, s.rec, s.main); assert code == 0, out; lacks(out + open(t).read(), *words)
+        if i < 3: has(out, "with the same error at the same place (tried)")
+    code, out = tool("replay", "--at", "8", s.rec, s.main); lacks(out, *words)
+    code, out = tool("diff", s.main, s.other(('"name": c.name}', '"name": c.name + "!"}'), ('"cannot read this"', '400, "cannot"')), s.rec); assert code == 1, out; has(out, "GET /live"); lacks(out, *words)
+
+VAULT = {"db_password": "kT7-vault-pw", "passphrase": "Horse-9-staple", "api_key": "AKq83nxJ20fKz81LmQpe77Yt"}
 class Up(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        n = int(self.headers.get("Content-Length") or 0); b = str(len(self.rfile.read(n))).encode()
+        n = int(self.headers.get("Content-Length") or 0); b = str(len(self.rfile.read(n))).encode() if self.path != "/vault" else json.dumps(VAULT).encode()
         self.send_response(200); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
     do_POST = do_GET
     def log_message(self, *a): pass
 up = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Up); upstream = up.server_address[1]; threading.Thread(target=up.serve_forever, daemon=True).start()
 
-ALL = [rows, killed, tests, secrets, passwords, bodies, files, limit, folder, endless, later, everys, exported, itself, pauses, pruned, places, open_stream, kept, forms]
+ALL = [rows, killed, tests, secrets, passwords, bodies, files, limit, folder, endless, later, everys, exported, itself, pauses, pruned, places, open_stream, kept, forms, holes, two, first_env, asked, chain, nested]
 def one(f):
     for k in range(8):
         try: f(); return None

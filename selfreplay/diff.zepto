@@ -294,9 +294,23 @@ fn rp_diff_show(d: RpDiff, tables: [str]) -> int {
         }
         print(if unlike * 2 > runs { "Is it the program that was recorded?" } else { "It may use a password for more than hash_password and check_password, get a body that was too large for the recording, or depend on what happened before the recording begins." })
     }
+    let missing: {str: int} = {}
+    for g in d.groups.values() {
+        for m, n in g.missing.items() {
+            missing[f"{g.label}: {m}"] = missing.get(f"{g.label}: {m}", 0) + n
+        }
+    }
+    let asked = () => {
+        if len(missing) == 0 { return }
+        print("\nThe new program asked for what the recording does not hold; its answers there say little:")
+        for m, n in list(missing.items())[:10] {
+            print(f"  {m} ({n} x)")
+        }
+    }
     let differ = sum([len(set(g.answers + g.writes + g.errors)) for g in bad])
     if len(bad) == 0 and len(tables) == 0 {
         print(f"log {d.old.log}: no difference in {rp_count(runs, "run")} of {rp_count(len(d.groups), "route")}, and the same rows in all tables")
+        asked()
         warn()
         return if unlike > 0 or len(unplayed) > 0 { -1 } else { 0 }
     }
@@ -361,18 +375,7 @@ fn rp_diff_show(d: RpDiff, tables: [str]) -> int {
             print(f"    new: {text(d.new.runs.get(no) ?? RpRun(no))}")
         }
     }
-    let missing: {str: int} = {}
-    for g in d.groups.values() {
-        for m, n in g.missing.items() {
-            missing[f"{g.label}: {m}"] = missing.get(f"{g.label}: {m}", 0) + n
-        }
-    }
-    if len(missing) > 0 {
-        print("\nThe new program asked for what the recording does not hold; its answers there say little:")
-        for m, n in list(missing.items())[:10] {
-            print(f"  {m} ({n} x)")
-        }
-    }
+    asked()
     if len(tables) > 0 {
         print("\ntables at the end:")
         for t in tables[:20] {

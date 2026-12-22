@@ -23,8 +23,25 @@ typedef struct Rec {
     struct Rec *also;
     u64 *was, *old; // the values before the change that goes on; before the first change of the transaction
     u64 *spare;
+    struct Parts *parts; // while a change goes on inside of another one: the parts of the row when was was made, or 0
     u64 *gave; // while it is open: the values that the program got to change, of which was has clones; or 0
 } Rec;
+
+// --- the parts of a row that is open (parts.c) ---
+
+typedef struct Parts Parts;
+Parts *parts_of(Desc *row, i64 ncols, const u64 *r); // or 0 if there is no memory
+Parts *parts_keep(Parts *x);
+void parts_drop(Parts *x);
+void parts_roots(Parts *x); // for the collector
+// What has been put into the row r since x was made becomes a copy, in the columns whose packed values before and now
+// differ; now is 0 for all.
+void parts_apart(Parts *x, Desc *row, i64 ncols, u64 *r, const u64 *before, const u64 *now);
+// Gives the parts of a column back what was in them. v is a copy of the value that the column had when x was made; the
+// result is the value for the row.
+u64 parts_back(Parts *x, i64 col, u64 v);
+bool value_changes(Desc *d); // table.c: whether anything in such a value can be changed
+u64 value_copy(Desc *d, u64 v);
 
 #define ROW_HEAD 1
 #define REC(r) (((Rec **)(r))[-1])

@@ -1,6 +1,7 @@
 #!/bin/sh
 # The runtime with the switches of the tests: a program built with it obeys ZEPTO_TEST_FSYNC, ZEPTO_TEST_KILL and
 # ZEPTO_TEST_CUT, which are not in the runtime of a release (native/rt/journal.c, ZEPTO_RUNTIME_TESTS).
+# An empty file named by ZEPTO_TEST_FSYNC makes every fsync fail, one with something in it only the next.
 #   usage: tests/test_runtime.sh OUTDIR      writes OUTDIR/rt_arm64.elf, or rt_amd64.elf on x86-64, for programs of Linux and of macOS
 # On ARM64 it needs GCC and binutils, as native/rt/build.sh, on x86-64 clang, lld and llvm, as native/x86/build.sh; exit
 # status 3 if this system has none. A Mac has none: make the file in the Linux container and give it to the tests,

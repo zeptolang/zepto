@@ -66,6 +66,7 @@ void (*rt_tx_undo)(void);
 bool (*rt_tx_changed)(void);
 i64 (*rt_data_sync)(void);
 bool (*rt_data_lost)(i64 no);
+bool (*rt_data_in_doubt)(void);
 i64 (*rt_data_losses)(void);
 i64 (*rt_tables_changing)(void);
 
@@ -3160,6 +3161,15 @@ static void finish_coro(Coro *co, bool run_next) {
     }
 }
 
+// A client that gets no answer, because nobody knows a true one: what came before is sent, then the connection ends. A route
+// that still writes to it is told that the client has gone.
+static void last_words(Conn *c) {
+    Coro *co = c->active;
+    if (co) co->write_err = co->client_gone = co->wake_now = true, co->conn_gen = -1;
+    c->active = 0, c->closing = true;
+    flush_conn(c);
+}
+
 static void flush_queued(Conn *c, i64 synced, bool lost_pass, bool run_next) {
     if (!c || c->closed || !c->qhead) return;
     while (c->qhead && (lost_pass || c->qhead->wait <= synced)) {
@@ -3172,7 +3182,16 @@ static void flush_queued(Conn *c, i64 synced, bool lost_pass, bool run_next) {
             if (q->close) c->closing = true;
         } else {
             Answer *a = q->a;
-            if (lost_pass && rt_data_lost && rt_data_lost(q->wait)) a = json_error(500, S("internal error"));
+            if (lost_pass && rt_data_lost && rt_data_lost(q->wait)) {
+                if (rt_data_in_doubt && rt_data_in_doubt()) { // a power loss may bring the change back: no answer is the only true one
+                    for (; q; q = q->next) // nor for those after it, or the client would take theirs for this one
+                        if (!q->is_raw && q->arena >= 0) rt_arena_end(q->arena);
+                    c->qhead = c->qtail = 0, c->queued = 0;
+                    last_words(c);
+                    return;
+                }
+                a = json_error(500, S("internal error"));
+            }
             c->hold_at = c->out.n;
             respond_flags(c, q->head, q->http10, q->keep10, a, q->close);
             if (q->arena >= 0) rt_arena_end(q->arena);
@@ -3199,6 +3218,8 @@ static void sync_and_flush(void) {
             if (co->wait_sync) {
                 co->sync_lost = rt_data_lost && rt_data_lost(co->sync_seq);
                 co->wait_sync = false;
+                if (co->sync_lost && !co->sync_fetch && rt_data_in_doubt && rt_data_in_doubt() && conn_alive(co->conn, co->conn_gen))
+                    last_words(co->conn); // a route that waits in fetch has changed nothing itself: its 500 is true
                 coro_enter(co);
                 if (co->done) finish_coro(co, false);
             } else if (co->waiting || co->wait_write) {

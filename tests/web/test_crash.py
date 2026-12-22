@@ -6,7 +6,8 @@
   next change after there is room again is stored (the limit is the file size limit of the process);
 - an fsync that fails (the runtime of tests/test_runtime.sh, ZEPTO_TEST_RT, fails it while a file named by
   ZEPTO_TEST_FSYNC exists; without that runtime this part is left out): the answers
-  that waited become 500, the service goes back to what is on the disk, changes answer 503 and
+  that waited become 500, the service goes back to what is on the disk; if the refused lines cannot be
+  cut off for good either, the requests that waited get no answer, changes answer 503 and
   reads keep working until the disk takes a write again; nothing that was refused comes back;
 - a second service on the same data folder does not start;
 - two rows with the same unique value in the file: the service does not start and names both.
@@ -54,10 +55,13 @@ else:
 
 # --- an fsync that fails ---
 if hooked:
-    Path(flag).write_text("")
+    Path(flag).write_text("1") # one fsync fails, that of the cut does not
+    check(add("lost").status == 500, "an answer whose change is not on the disk is 500")
+    check(names() == ["a", "b", "c"] and b"lost" not in f.read_bytes(), "the change is undone, also in the file", names())
+    Path(flag).write_text("") # every fsync fails: a power loss may bring the lines back that were cut off
     lost = s.parallel([lambda i=i: add(f"lost{i}").status for i in range(8)])
-    check(lost[0] == 500 or 500 in lost, "an answer whose change is not on the disk is 500", lost)
-    check(all(x in (500, 503) for x in lost), "no change is confirmed while the disk fails", lost)
+    check(0 in lost, "an answer that nobody can give is not given: the connection is closed", lost)
+    check(all(x in (0, 503) for x in lost), "no change is confirmed or denied while the disk fails", lost)
     got = s.get("/items")
     check(got.status == 200 and [i["name"] for i in got.json()] == ["a", "b", "c"], "reads keep working and show what is on the disk", got.status, got.text)
     check(add("refused").status == 503, "changes answer 503 while the disk fails")

@@ -3,7 +3,7 @@
 # on the order of the source, so two descriptions can be compared line by line. --json gives the same as data.
 
 struct SpecParam { name: str, from: str, type: str, default: str? = none }
-struct SpecError { status: int, message: str }
+struct SpecError { status: int, message: str }  # status 0: the code works it out
 
 struct SpecRoute {
     method: str
@@ -15,6 +15,7 @@ struct SpecRoute {
     login: [str]
     checks: [str]
     errors: [SpecError]
+    answers: [int]  # the statuses that a Response in the code names
     reads: [str]
     changes: [str]
     fetches: bool
@@ -134,6 +135,9 @@ fn service_spec(c: Checker, files: [Source]) -> ServiceSpec {
             input.append(SpecParam(p.name, {"body": "body", "field": "field", "path": "path", "upload": "file"}.get(from, "query"), if p.te == none { p.t!.str() } else { te_text(p.te!) }, d))
         }
         let answer = if r.events { "Events" } elif r.ret == none { "" } else { te_text(r.ret!) }
+        if s.use.raw_body and not any([p.from in ["body", "field", "file"] for p in input]) {
+            input.append(SpecParam("body", "raw", "the raw body"))
+        }
         if r.ret != none { type_names_in(r.ret!, want) }
         let status = if r.status != 0 { r.status } elif r.ret == none { 204 } else { 200 }
         let login: [str] = []
@@ -144,14 +148,16 @@ fn service_spec(c: Checker, files: [Source]) -> ServiceSpec {
         for n in s.use.headers {
             login.append("header " + n)
         }
+        if s.use.more_headers { login.append("a header or cookie whose name the code works out") }
         let changed: {str} = set()
         for ts in [s.use.adds, s.use.changes, s.use.deletes] {
             for t in ts {
                 changed.add(t)
             }
         }
-        let errors = [SpecError(q.0, q.1) for q in sorted(s.use.fails)]
-        out.routes.append(SpecRoute(r.method, r.path, f"{files[r.pos.file].name}:{r.pos.line}", input, status, answer, login, checks, errors, sorted_list(s.use.reads), sorted_list(changed), s.use.fetches))
+        let errors = [SpecError(q.0, q.1) for q in sorted(s.use.fails)] + [SpecError(0, m) for m in sorted(s.use.computed)]
+        let answers = if answer == "Response" { sorted(s.use.answers) } else { [] }
+        out.routes.append(SpecRoute(r.method, r.path, f"{files[r.pos.file].name}:{r.pos.line}", input, status, answer, login, checks, errors, answers, sorted_list(s.use.reads), sorted_list(changed), s.use.fetches))
     }
     # the types that routes and tables name, and those that these name
     let tables = [s for s in c.prog.structs if s.table]
@@ -202,15 +208,24 @@ fn service_spec(c: Checker, files: [Source]) -> ServiceSpec {
         }
         out.tables.append(SpecTable(t.name, cols, [[x.0 for x in u.cols] for u in t.uniques]))
     }
-    out.every = [short_expr(e.x) for e in c.prog.everys]
+    out.every = sorted([short_expr(e.x) for e in c.prog.everys])
     return out
+}
+
+fn error_text(e: SpecError) -> str {
+    if e.status != 0 { return f"{e.status} {e.message}" }
+    return "a status that the code works out" + if e.message == "..." {
+        ""
+    } else {
+        " " + e.message
+    }
 }
 
 # spec_text is the short form for people and models: the syntax of the language where it has one.
 fn spec_text(s: ServiceSpec, name: str) -> str {
     let out = [f"# {name}: {len(s.routes)} routes, {len(s.tables)} tables. Input that does not fit its type or rule is answered with 400.\n"]
     for r in s.routes {
-        let ps = [f"{p.name}: {p.type}" + if p.from == "field" { " = body" } elif p.from == "file" { "" } elif p.default != none { " = " + p.default! } else { "" } for p in r.input]
+        let ps = [if p.from == "raw" { p.type } else { f"{p.name}: {p.type}" } + if p.from == "field" { " = body" } elif p.from == "file" { "" } elif p.default != none { " = " + p.default! } else { "" } for p in r.input]
         let ans = if r.answer == "" {
             str(r.status)
         } elif r.status == 200 {
@@ -221,7 +236,10 @@ fn spec_text(s: ServiceSpec, name: str) -> str {
         out.append(f"\n{r.method} {r.path} ({", ".join(ps)}) -> {ans}\n")
         if len(r.login) > 0 { out.append(f"    reads: {", ".join(r.login)}\n") }
         if len(r.errors) > 0 {
-            out.append(f"    errors: {"; ".join([f"{e.status} {e.message}" for e in r.errors])}\n")
+            out.append(f"    errors: {"; ".join([error_text(e) for e in r.errors])}\n")
+        }
+        if len(r.answers) > 0 and r.answers != [200] {
+            out.append(f"    answers: {", ".join([str(n) for n in r.answers])}\n")
         }
         if len(r.changes) > 0 { out.append(f"    changes: {", ".join(r.changes)}\n") }
         if r.fetches { out.append("    asks other servers\n") }

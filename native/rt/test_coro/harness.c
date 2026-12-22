@@ -22,6 +22,10 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#ifdef __linux__
+#include <sys/prctl.h>
+#endif
+
 #ifdef __APPLE__
 #include <mach-o/getsect.h>
 #include <mach-o/ldsyms.h>
@@ -678,9 +682,13 @@ static void add_route(Routes *rs, const char *m, const char *p, Bind b, i64 flag
 }
 
 static pid_t start_server_child(int port, bool use_mocks, bool install_guard, int rep_wfd) {
-    pid_t pid = fork();
+    pid_t test = getpid(), pid = fork();
     CHECK(pid >= 0, "fork");
     if (pid > 0) return pid;
+#ifdef __linux__
+    prctl(PR_SET_PDEATHSIG, SIGKILL); // a check that fails ends the test at once: its server must not stay behind
+#endif
+    if (getppid() != test) _exit(1);
 
     volatile int stack_anchor = 0;
     init_runtime_gc((void *)&stack_anchor);

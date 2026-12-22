@@ -1,0 +1,28 @@
+table Order {
+    n: int
+}
+
+route GET "/health" () -> str { return "ok" }
+
+route POST "/add" () -> int {
+    Order.add(n=1)
+    return len(Order)
+}
+
+// reads, asks another service, and only sometimes changes something
+route POST "/pay" (port: int) -> int {
+    let n = len(Order)
+    let r = fetch(f"http://127.0.0.1:{port}/charge", method="POST", body=str(n))
+    if r.status == 299 { Order.add(n=2) }
+    return n
+}
+
+// an event stream that pauses first
+route GET "/ev" () -> Events {
+    sleep(0.2)
+    send("one")
+    Order.add(n=3)
+    send("two")
+}
+
+fn main() { serve(port=int(args()[0]), data=args()[1]) }

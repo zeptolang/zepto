@@ -5,7 +5,7 @@
 # `mangled` formats four spoiled copies of each file: without indentation, without spaces around `,` `=` `+`
 # and before `{`, with trailing spaces and blank lines, and with 'single quotes' and deeper indentation.
 # `check` compares the messages of `zepto check` and the exit code, also on the folders that are programs;
-# `json` the same for `zepto check --json`; `typed` compares `zepto emit --typed` with `self typed`: what the
+# `json` the same for `zepto check --json` (what the Go compiler does not have is taken out before: see `as_go`); `typed` compares `zepto emit --typed` with `self typed`: what the
 # checker writes into the tree for a code generator, node by node (programs with errors print only `errors`); `env` runs self/tests/env.sh (bad command lines, paths that cannot be read); `mutants` does the same on copies of the
 # programs that compile, each spoiled at one place by self/tests/mutate.py. Programs whose source declares
 # `import go` are counted apart (self does not read Go's types); every other file must give the same.
@@ -36,6 +36,12 @@ else
 fi
 partial=; [ -n "$BENCH" ] || partial=" (WITHOUT the collected programs: set BENCH)"
 [ -n "$BENCH" ] || echo "note: no collected programs found (set BENCH); the corpus is not complete"
+# what self says on purpose otherwise than the Go compiler: the fix of an error in the JSON, and one help
+as_go() {
+    sed -E -e 's/,"fix":\{"line":[0-9]+,"col":[0-9]+,"end_line":[0-9]+,"end_col":[0-9]+,"text":"([^"\\]|\\.)*"\}\}/}/g' \
+        -e 's/(must be bool, not bool\?","help":")write `x \?\? false` for its value, or `x != none` for whether it has one"/\1write `x != none`"/g' \
+        -e '/must be bool, not bool\?$/,/^    help: /s/^(    help: )write `x \?\? false` for its value, or `x != none` for whether it has one$/\1write `x != none`/' "$1" > "$1.go" && mv "$1.go" "$1"
+}
 # the programs whose source declares `import go`, found by their tokens
 has_go() { grep -qxF -- "$1" "$tmp/go"; }
 mkdir "$tmp/m"
@@ -83,7 +89,10 @@ for stage in $stages; do
             j=; [ $stage = json ] && j=--json
             if has_go "$f"; then skipped=$((skipped + 1)); continue; fi
             build/zepto check $j "$f" > "$tmp/want" 2>&1; echo "exit $?" >> "$tmp/want"
-            build/self check $j "$f" > "$tmp/got" 2>&1; echo "exit $?" >> "$tmp/got" ;;
+            build/self check $j "$f" > "$tmp/got" 2>&1; echo "exit $?" >> "$tmp/got"
+            as_go "$tmp/got"
+            # the Go compiler knows no warnings (self/early.zepto), and self shows them only where there are no errors
+            if [ "$(tail -1 "$tmp/got")" = "exit 0" ]; then { [ -z "$j" ] || echo "[]"; echo "exit 0"; } > "$tmp/got"; fi ;;
         mangled)
             build/zepto emit --fmt "$f" > "$tmp/want" 2>&1; echo "exit $?" >> "$tmp/want"
             build/self fmt "$f" > "$tmp/got" 2>&1; echo "exit $?" >> "$tmp/got" ;;

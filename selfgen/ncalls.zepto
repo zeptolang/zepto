@@ -49,9 +49,8 @@ fn argv_of(g: NG, e: Expr) -> [Expr] {
             let info = g.c.calls.get(call_key(p, len(args)))
             let form = call_form(g, e)
             if form == "program" {
-                if info == none { return plain_args(g, e) }  # a call that alt_value made
-                if info.recv != none { return [info.recv!] + info.argv }
-                return info.argv
+                if info!.recv != none { return [info!.recv!] + info!.argv }
+                return info!.argv
             }
             let recv: [Expr] = match callee {
                 Field(_, x, _, _) => [x]
@@ -294,7 +293,7 @@ fn call_expr(g: NG, e: Expr, t: Type) -> NVal {
                 let i = Ins("addr", new_reg(g.f, 0), sym="$tls")
                 g.emit(i)
                 g.rt("rt_tls_link", none, [i.dst])
-                return NVal(g.rt("fetch_", t, [a[0].r, a[1].r, a[2].r, a[3].r, a[4].r]), t)
+                return NVal(g.rt("fetch_", t, [a[0].r, a[1].r, a[2].r, a[3].r, a[4].r, a[5].r]), t)
             }
             if is_id and id_sym == none and id_name == "call" {
                 return call_route(g, args, named, argv, t)
@@ -380,15 +379,17 @@ fn to_str(g: NG, v: NVal) -> int {
     if t.k == KBool { return g.rt("showBool", ty_str, [v.r]) }
     if t.k == KBig { return g.rt("showBig", ty_str, [v.r]) }
     if t.k == KOpt and t.elem().k == KStr { return g.rt("rt_show_optstr", ty_str, [v.r]) }
-    if t.k == KStruct or t.k == KEnum {
-        let ms = if t.k == KStruct { t.sdecl!.methods } else { t.edecl!.methods }
-        for m in ms {
-            if m.name == "str" and m.has_self and len(m.params) == 0 and prune(prune(m.t!).ret!).k == KStr {
-                return g.call(g.fnames[fn_key(m)], ty_str, [v.r])
-            }
-        }
-    }
+    let m = str_method_of(t)
+    if m != none { return g.call(g.fnames[fn_key(m)], ty_str, [v.r]) }
     return g.rt("rt_show", ty_str, [g.desc(v.t), g.word(v)])
+}
+
+# str_method_of is the method of the program that gives the text of a value of type t, if there is one.
+fn str_method_of(t: Type) -> FnDecl? {
+    for m in methods_of(t) {
+        if m.name == "str" and m.has_self and len(m.params) == 0 and prune(prune(m.t!).ret!).k == KStr { return m }
+    }
+    return none
 }
 
 fn print_call(g: NG, argv: [Expr], named: [NamedArg], name: str) -> NVal {
@@ -428,25 +429,26 @@ fn print_call(g: NG, argv: [Expr], named: [NamedArg], name: str) -> NVal {
 }
 
 # alt_value is a variant or a built-in used as a function value (Ident.alt, Field.alt of the Go checker):
-# the function value (a0, a1, ...) => name(a0, a1, ...). Its parts are made here, with places of their own.
+# the function value (a0, a1, ...) => name(a0, a1, ...). The checker has checked it as such (lambda_of in
+# self/expr.zepto), but with every part at the place of the name, so that what it noted about one argument or
+# the result cannot be told from the rest. Here the parts get places of their own and are checked again, with
+# the types that are known by now: the conversions of the arguments and of the result are then those of any
+# function value. No name of the program is in scope: at that place the name meant the built-in or the variant.
 fn alt_value(g: NG, e: Expr, t: Type) -> NVal {
     let p = e.pos()
-    let name = match e {
-        Ident(_, n) => n
-        Field(_, _, n, _) => n
-        _ => ""
+    let callee = match e {
+        Field(_, x, name, _) => Field(g.syn_pos(), Ident(g.syn_pos(), callee_name(x)), name, g.syn_pos())
+        _ => Ident(g.syn_pos(), callee_name(e))
     }
-    let ft = prune(t)
-    let params: [(str, Type)] = []
-    let args: [Expr] = []
-    for i, at in enumerate(ft.args) {
-        params.append((f" arg{i}", at))
-        args.append(g.mk(Ident(g.syn_pos(), f" arg{i}"), prune(at)))
-    }
-    let ret = prune(ft.ret!)
-    let call = g.mk(Call(g.syn_pos(), g.mk(Ident(g.syn_pos(), name), ft), args, []), ret)
-    let st = if ret.k != KVoid and ret.k != KNever { ReturnS(p, call) } else { ExprS(p, call) }
-    return NVal(closure(g, params, Block(p, p, [st]), ret, []), t)
+    let names = [f" arg{i}" for i in range(len(prune(t).args))]
+    let params = [Param(n, g.syn_pos()) for n in names]
+    let call = Call(g.syn_pos(), callee, [Ident(g.syn_pos(), n) for n in names], [])
+    let value = Lambda(g.syn_pos(), params, none, Block(p, p, [ExprS(p, call)]))
+    let scopes = g.c.scopes
+    g.c.scopes = [{}]
+    g.c.check(value, t)
+    g.c.scopes = scopes
+    return NVal(g.expr(value).r, t)
 }
 
 # fn_sym_id is the id of the variable that holds a function declared inside another.

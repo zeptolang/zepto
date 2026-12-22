@@ -185,7 +185,7 @@ fn zx_rt_env_(name: str) -> int {
     return 0
 }
 
-fn zx_rt_fetch_(url: str, method: str, body: str, headers: {str: str}, timeout: float) -> int {
+fn zx_rt_fetch_(url: str, method: str, body: str, headers: {str: str}, timeout: float, public: bool) -> int {
     return 0
 }
 

@@ -170,7 +170,7 @@ fn in_row_call(g: NG, e: Expr, t: Type) -> NVal {
             if t.k != KVoid and t.k != KErr and t.k != KNever and res.r != no_reg {
                 let need_copy = copyable(t)
                 if not is_method and (t.k == KList or t.k == KMap or t.k == KSet) and not copyable(t.args[-1]) {
-                    need_copy = false
+                    need_copy = callee_name(callee) in ["get", "setdefault"]  # the others give a new list, or one that left the row
                 }
                 if need_copy {
                     res = g.unword(g.rt("value_copy", ty_int, [g.desc(t), g.word(res)]), t)

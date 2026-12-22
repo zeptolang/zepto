@@ -30,6 +30,18 @@ fn zx_differs(z: Zx, st: ZxStep) -> (ZxRes, ZxRes)? {
     return (a, c)
 }
 
+# zx_in_groups: low, middle and high are sorted by their meaning if equal ones stand together.
+fn zx_in_groups(z: Zx, xs: [str]) -> bool {
+    if all([x in z.m.words or any([x in t.values for t in z.m.types]) for x in xs]) { return true }  # low, normal, high: the program knows an order of its own
+    let seen: {str} = set()
+    for i, x in enumerate(xs) {
+        if i > 0 and x == xs[i - 1] { continue }
+        if x in seen { return false }
+        seen.add(x)
+    }
+    return len(seen) < len(xs)
+}
+
 struct ZxLost { route: int, steps: [ZxStep], more: [str] }
 
 # zx_restarts restarts the program after kept sequences and asks the same questions before and after it.
@@ -37,6 +49,8 @@ fn zx_restarts(z: Zx) {
     let entries: [ZxEntry] = zx_sample(z, 240)
     let gets: [int] = []
     for i, r in enumerate(z.m.routes) {
+        # numbers since the start begin again with it
+        if zx_any_name(r.path, ["metrics", "uptime"]) { continue }
         if r.method == "GET" and not r.events and not r.fetches and len(r.adds) + len(r.changes) + len(r.deletes) == 0 {
             gets.append(i)
             entries.extend(z.good[i])
@@ -253,6 +267,8 @@ fn zx_try_list(z: Zx, i: int, path: [ZxArg], creds: [ZxCred]) -> [ZxOff] {
             let v = zx_field(x, n)
             if v == none or t.k not in ["str", "int", "bool"] { continue }
             let text = zx_plain(v)
+            # low=false says "all of them" when nothing is asked for otherwise
+            if t.k == "bool" and text == "false" { continue }
             if text == "" or len(t.values) > 0 and text not in t.values { continue }
             let args = base + [ZxArg("query", n, v)]
             let part = zx_get(z, i, args, creds)
@@ -311,7 +327,7 @@ fn zx_try_list(z: Zx, i: int, path: [ZxArg], creds: [ZxCred]) -> [ZxOff] {
                     if o == -1 { up = true }
                     if o == 1 { down = true }
                 }
-                if up and down and up2 and down2 {
+                if up and down and up2 and down2 and not zx_in_groups(z, [zx_plain(zx_field(x, f) ?? ZNull) for x in part]) {
                     out.append(ZxOff(f"sort {i} {value}", f"{name} is not sorted for {n}={value}", "", args))
                 }
             }
@@ -370,7 +386,7 @@ fn zx_lists(z: Zx) {
     for turn in range(40 * len(lists)) {
         # a state with some more rows of what one of the lists reads
         let aim = lists[turn % len(lists)]
-        let e = if len(z.good[aim]) > 0 and z.chance(50) {
+        let e = if len(z.corpus) == 0 or z.chance(50) {
             z.good[aim][z.rnd(len(z.good[aim]))]
         } else {
             z.corpus[z.rnd(len(z.corpus))]
@@ -469,7 +485,13 @@ fn zx_rules(z: Zx) {
     for key, q in z.stored.items() {
         let w = key.split(" ")
         let i = int(w[0])
-        if q.same > 0 or q.other < 4 or q.lost < q.other - 1 or q.sample == none { continue }
+        # an action may use the value for something else: it stores no other field either
+        let only = z.m.routes[i].method == "POST" and z.m.routes[i].path.count("{") > 0 and not any([k != key and k.startswith(f"{i} {w[1]} ") and x.same > 0 for k, x in z.stored.items()])
+        if only or q.same > 0 or q.other < 4 or q.lost < q.other - 1 or q.sample == none {
+            continue
+        }
+        # the version that the writer has seen is compared, not stored
+        if zx_any_name(w[2], ["version", "revision", "etag", "expect"]) { continue }
         let t = z.m.tables[int(w[1])]
         let f = w[2]
         let is = q.is
@@ -494,6 +516,10 @@ fn zx_rules(z: Zx) {
                     }
                     let k3 = f"class {t} {w[1]}"
                     if k3 in z.found { continue }
+                    if w[2] == "0" and "/" not in w[1] {
+                        let ty = zx_field_type(z, b, w[1])
+                        if ty != none and ty.lo == "0" { continue }
+                    }
                     let st = zx_last(z.first[k2].steps)
                     let field = w[1]
                     let class = w[2]
@@ -642,7 +668,7 @@ fn zx_static(z: Zx) {
     for msg, m in by.items() {
         if len(m) != 2 { continue }
         let xs = sorted(list(m.items()), key=x => len(x.1))
-        if len(xs[1].1) < 2 { continue }
+        if len(xs[1].1) < 2 or xs[1].0 == 401 or 404 in m and (400 in m or 409 in m) { continue }
         zx_say(z, f"static {msg}", f"{xs[0].1[0]} answers {xs[0].0} with {zx_quote(msg)}", [f"{xs[1].1[0]} and {len(xs[1].1) - 1} more answer {xs[1].0} with it"])
     }
     let kinds = [("404", ["no such", "not found", "does not exist", "unknown "]), ("401", ["log in", "login first", "not logged in", "missing token", "bad token"]), ("403", ["not your", "not yours", "not allowed", "only the ", "only admins"]), ("409", ["taken", "already"])]
@@ -659,7 +685,8 @@ fn zx_static(z: Zx) {
                 }
             }
         }
-        if good < 3 or len(bad) * 4 > good { continue }
+        let taken = status == "409" and good > 0 and len(bad) == 1 and bad[0].0 == 400 and (" taken" in bad[0].1 or "already exists" in bad[0].1)
+        if not taken and (good < 3 or len(bad) * 4 > good) { continue }
         for s, msg in bad {
             if status == "404" and s in [401, 403] { continue }
             let who = by[msg][s]
@@ -667,7 +694,7 @@ fn zx_static(z: Zx) {
         }
     }
     # 200 where the other routes that add answer 201
-    let adds = [r for r in z.m.routes if r.method == "POST" and len(r.adds) > 0 and "{" not in r.path and not r.every and not (r.adds == ["Session"])]
+    let adds = [r for r in z.m.routes if r.method == "POST" and len(r.adds) > 0 and "{" not in r.path and not r.every and not (r.adds == ["Session"]) and r.path.endswith("s")]
     let created = [r for r in adds if r.status == 201]
     let plain = [r for r in adds if r.status == 200 and len(r.answers) == 0 and not any([z.m.routes[g] == r for g in z.givers])]
     if len(created) >= 2 and len(plain) == 1 {
@@ -696,6 +723,8 @@ fn zx_static(z: Zx) {
                     continue
                 }
                 let o = other.1
+                # 1..50 for a new one and 0..50 for a change: somebody chose the 0
+                if o.hi == ty.hi and o.lo != ty.lo and "0" in [o.lo, ty.lo] { continue }
                 if o.k != ty.k or o.lo == ty.lo and o.hi == ty.hi and o.values == ty.values and len(o.samples) == len(ty.samples) and o.format == ty.format {
                     continue
                 }

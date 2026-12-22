@@ -888,7 +888,6 @@ struct NG {
 
     fn ident(self, e: Expr, p: Pos, name: str, t: Type) -> NVal {
         if name == " raw" { return self.raw[expr_key(e)] }
-        if name.startswith(" arg") { return NVal(self.vars[name], t) }  # a parameter of a function value made by alt_value
         let s = self.sym_at(p, name)
         if expr_key(e) in self.c.fn_values and s == none { return alt_value(self, e, t) }
         if s == none {
@@ -929,6 +928,9 @@ struct NG {
         let a = self.operands([le, re])
         let l = a[0].r
         let r = a[1].r
+        let rt = self.vty(re)
+        if lt.k == KInt and rt.k == KStr { return NVal(self.rt("strRepeat", t, [r, l]), t) }  # 3 * "ab"
+        if lt.k == KInt and rt.k == KList { return NVal(self.rt("listRepeat", t, [r, l]), t) }
         if lt.k == KInt {
             if op == "+" { return NVal(self.op("addv", 0, l, r), t) }
             if op == "-" { return NVal(self.op("subv", 0, l, r), t) }
@@ -966,6 +968,8 @@ struct NG {
         } elif lt.k == KStr {
             if op == "+" { return NVal(self.rt("strCat", t, [l, r]), t) }
             return NVal(self.rt("strRepeat", t, [l, r]), t)
+        } elif lt.k == KHtml {
+            return NVal(self.rt("strCat", t, [l, r]), t)
         } elif lt.k == KList {
             if op == "+" { return NVal(self.rt("listConcat", t, [l, r]), t) }
             return NVal(self.rt("listRepeat", t, [l, r]), t)

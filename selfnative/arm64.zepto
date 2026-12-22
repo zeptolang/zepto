@@ -307,7 +307,7 @@ fn compile_arm64(f: Func) -> Compiled {
     }
     # Out-of-line failures.
     if overflow_at >= 0 {
-        c.w[overflow_at] = c.w[overflow_at] | (((len(c.w) - overflow_at) & 0x7ffff) << 5)
+        reach(c, overflow_at, len(c.w), f)
         call_sym(c, "rt_stack_overflow")
     }
     let stubs: {(int, int): int} = {}  # one call of overflow for every place, so that the error names it
@@ -320,11 +320,10 @@ fn compile_arm64(f: Func) -> Compiled {
             call_sym(c, "overflow")
             where_at(c, line, file)
         }
-        c.w[ow] = c.w[ow] | (((at - ow) & 0x7ffff) << 5)
+        reach(c, ow, at, f)
     }
     for s in c.bounds {
-        let at = len(c.w)
-        c.w[s.at] = c.w[s.at] | (((at - s.at) & 0x7ffff) << 5)
+        reach(c, s.at, len(c.w), f)
         mov(c, 0, s.a)  # first: the index may live in x1
         if s.b >= 0 {
             mov(c, 1, s.b)
@@ -337,16 +336,24 @@ fn compile_arm64(f: Func) -> Compiled {
     for j in c.jumps {
         let at, to = j
         if to < 0 { fail("native: jump to a block that is not in " + f.name) }
-        let d = c.block_at[to] - at
         let top = c.w[at] >> 24
         if top >= 0x14 and top <= 0x17 {  # b
-            c.w[at] = c.w[at] | (d & 0x3ffffff)
-        } else {  # b.cond, cbz, cbnz
-            if d >= 1 << 18 or d < -(1 << 18) { fail("native: function too large for a conditional branch") }
-            c.w[at] = c.w[at] | ((d & 0x7ffff) << 5)
+            c.w[at] = c.w[at] | ((c.block_at[to] - at) & 0x3ffffff)
+        } else {
+            reach(c, at, c.block_at[to], f)
         }
     }
     return Compiled(c.w, c.rels, c.lines)
+}
+
+# Points the b.cond, cbz or cbnz at w[at] to w[to].
+fn reach(c: Code, at: int, to: int, f: Func) {
+    let d = to - at
+    if d >= 1 << 18 or d < -(1 << 18) {
+        let name = if f.where_name != "" { f.where_name } else { f.name }
+        fail(f"native: function {name} is too large: a conditional branch reaches 1 MB of code")
+    }
+    c.w[at] = c.w[at] | ((d & 0x7ffff) << 5)
 }
 
 fn epilogue(c: Code, save_at: int) {

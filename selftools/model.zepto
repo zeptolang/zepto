@@ -61,6 +61,7 @@ struct ZxRoute {
     events: bool
     every: bool = false  # a block `every`, which explore may run between requests
     unused: [str] = []  # parameters that the route never uses
+    keys: [str] = []  # names in its code that may be keys of a JSON object that it takes apart itself
 }
 
 struct ZxTable { name: str, cols: [ZxField], uniques: [[int]] }
@@ -77,4 +78,5 @@ struct ZxModel {
     places: [str]  # file:line of each part of the program whose use is counted
     parsed: [int]  # types that the program reads with parse_json: what other servers may answer
     lints: [str] = []  # what looks like a mistake in the text itself
+    writes_files: bool = false  # it calls write_file or the like
 }

@@ -1,0 +1,16 @@
+# expect: NOTE   `main` stops before `serve`: the program ends with exit(2)
+table Setting { name: str unique, value: int }
+
+route GET "/limit" () -> int {
+    let s = Setting.find(name="limit")
+    return if s == none { 0 } else { s.value }
+}
+
+fn main() {
+    if env("PORT") == none {
+        eprint("PORT is not set")
+        exit(2)
+    }
+    Setting.add(name="limit", value=10)
+    serve(port=int(env("PORT")!), data="data")
+}

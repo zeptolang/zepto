@@ -1,13 +1,14 @@
-# The tools around a program that are written in Zepto and live in the compiler: `spec`, `context`, `explore`,
-# `hostile` (for `zepto test --hostile`) and `mcp`. selfgen/main.zepto gives them the command line; they return the
-# exit code.
+# The tools around a program that are written in Zepto and live in the compiler: `spec`, `context`, `explore`, `hostile`
+# (for `zepto test --hostile`), `mutate` (for `zepto test --mutate`), `changes` (what two versions of a program mean for
+# data, rights and clients) and `mcp`. selfgen/main.zepto gives them the command line; they return the exit code.
 
 fn is_tool(a: [str]) -> bool {
-    return a[0] in ["spec", "explore", "hostile", "context", "mcp", "changes"]
+    return a[0] in ["spec", "explore", "hostile", "mutate", "context", "mcp", "changes"]
 }
 
 fn tools_command(a: [str]) -> int {
     if a[0] == "spec" { return spec_command(a) }
+    if a[0] == "mutate" { return mutate_command(a) }
     if a[0] == "context" { return context_command(a) }  # context.zepto
     if a[0] == "mcp" { return mcp_command(a) }  # mcp.zepto, called by mcp.sh
     if a[0] == "changes" { return changes_command(a) }  # changes.zepto

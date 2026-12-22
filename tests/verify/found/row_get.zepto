@@ -1,0 +1,12 @@
+# What is read out of a row is a copy (SPEC, tables). 33643ca keeps the stored list itself after `get` of a map column, so the
+# row and the variable change together. Found by session `multicore`.
+table T { by: {str: [int]} = {} }
+fn main() {
+    let r = T.add(by={"k": [1]})
+    let a = [r.by["k"]]
+    let b = [r.by.get("k", [])]
+    a[0].append(8)
+    print("index", r.by)
+    b[0].append(9)
+    print("get", r.by, a, b)
+}

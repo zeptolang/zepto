@@ -20,6 +20,7 @@ struct Zx {
     mode: str = ""
     clock: int = 0  # milliseconds since 1970, 0 for the real clock
     step: int = 0  # so many go by with every request
+    reads: int = 0  # of the clock since the last request
     ticks: int = 0
     most_ticks: int = 0
     endless: bool = false
@@ -27,7 +28,7 @@ struct Zx {
     fetches: int = 0
     log: str = ""
     calls: [ZxCall] = []
-    hashes: {str: str} = {}
+    hashes: {str: [str]} = {}
     checked: {str: bool} = {}
 }
 
@@ -52,7 +53,8 @@ fn zx_hows() -> [ZxHow] {
         ZxHow("clock", "the last minute of a year", "-12-31T23:59:30"),
         ZxHow("clock", "29 February", "-02-29T12:00:00"),
         ZxHow("clock", "31 January", "-01-31T12:00:00"),
-        ZxHow("clock", "midnight", "-06-16T23:59:59"),
+        ZxHow("clock", "the last second of a day", "-06-16T23:59:59"),
+        ZxHow("clock", "midnight between the requests", "-06-16T23:59:57", 2000, only_500=true),
         ZxHow("clock", "slow clients: two seconds between requests", "-06-17T10:00:00", 2000),
         ZxHow("gc", "memory is collected at every step")
     ]
@@ -71,6 +73,7 @@ fn zx_run_test(z: Zx, t: ZxTest, how: ZxHow, clock: int) -> ZxRun {
     z.endless = false
     z.clock = clock
     z.step = how.step
+    z.reads = 0
     z.mode = ""
     let out = ZxRun()
     try {
@@ -147,6 +150,11 @@ fn zx_main() {
         let p = list + 24 + 24 * i
         let t = ZxTest(zx_as_str(zx_peek(p)), zx_as_str(zx_peek(p + 8)), zx_peek(p + 16), str(i) in own)
         if filter in t.name { tests.append(t) }
+    }
+    if len(tests) == 0 and filter != "" {
+        print(f"no test has {to_json(filter)} in its name")
+        zx_poke1(zx_at_rt_in_test(), 0)
+        exit(1)
     }
     let from = zx_rt_now_ms_()
     let say: [str] = []

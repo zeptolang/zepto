@@ -40,7 +40,8 @@ fn zx_on_hash_password_(p: str) -> str {
     return "$zxpw$" + p
 }
 
-fn zx_on_check_password_(p: str, hash: str) -> bool {
+fn zx_on_check_password_(p: str, hash: str?) -> bool {
+    if hash == none { return false }  # the runtime spends the time of a real check, a test need not
     if not hash.startswith("$zxpw$") { return false }
     return zx_on_strEq(p, hash[6:])
 }
@@ -100,13 +101,13 @@ fn zx_on_map_at(m: int, k: int) -> int {
 }
 
 fn zx_on_env_(name: str) -> int {
-    let real = zx_rt_env_(name)
-    if real != 0 { return real }
-    let n = name.upper()
-    for w in ["KEY", "TOKEN", "SECRET", "PASS", "USER", "ADMIN"] {
-        if w in n { return zx_as_ptr("env-" + name) }
-    }
-    return 0
+    if zx_is_secret(name) { return zx_as_ptr("env-" + name) }
+    return zx_rt_env_(name)
+}
+
+# zx_is_secret: a variable with such a name gets a value made up for it. The real one must not get into a printed test.
+fn zx_is_secret(name: str) -> bool {
+    return any([w in name.upper() for w in ["KEY", "TOKEN", "SECRET", "PASS", "USER", "ADMIN", "PWD", "AUTH", "CRED"]])
 }
 
 fn zx_on_args_() -> [str] {
@@ -115,6 +116,7 @@ fn zx_on_args_() -> [str] {
 
 # main has done what it does before `serve`.
 fn zx_on_web_serve() {
+    zx_state().served = true
     fail("serve")
 }
 
@@ -125,7 +127,7 @@ fn zx_on_exit_(code: int) {
 fn zx_tick() {
     let z = zx_state()
     z.ticks += 1
-    if z.ticks > z.most_ticks and z.busy or z.ticks > 50000 and z.busy and z.endless {
+    if z.ticks > z.most_ticks + z.body_ticks and z.busy or z.ticks > 50000 and z.busy and z.endless {
         fail("a loop does not end")
     }
 }
@@ -147,8 +149,15 @@ fn zx_on_read_file(path: str) -> str {
     return read_file(path)
 }
 
+# zx_before notes what is in a file before a request changes it.
+fn zx_before(path: str) {
+    let z = zx_state()
+    if z.busy and path not in z.wrote { z.wrote[path] = z.files.get(path) }
+}
+
 fn zx_on_write_file(path: str, text: str) {
     zx_path_used(path)
+    zx_before(path)
     zx_state().files[path] = text
     zx_state().gone.discard(path)
 }
@@ -200,6 +209,7 @@ fn zx_on_make_dir(path: str) {
 
 fn zx_on_remove_file(path: str) {
     zx_path_used(path)
+    zx_before(path)
     if not zx_on_file_exists(path) { fail(f"remove {path}: no such file or directory") }
     zx_state().files.pop(path, "")
     zx_state().gone.add(path)
@@ -208,7 +218,7 @@ fn zx_on_remove_file(path: str) {
 fn zx_on_make_executable(path: str) {}
 
 # Another server answers as the step says: with data that fits, not at all, with an error, or with nonsense.
-fn zx_on_fetch_(url: str, method: str, body: str, headers: {str: str}, timeout: float) -> int {
+fn zx_on_fetch_(url: str, method: str, body: str, headers: {str: str}, timeout: float, public: bool) -> int {
     let z = zx_state()
     z.fetched += 1
     if url.startswith("http") {
@@ -222,7 +232,7 @@ fn zx_on_fetch_(url: str, method: str, body: str, headers: {str: str}, timeout: 
             fail(f"fetch {url}: connection refused")
         }
     }
-    return zx_rt_fetch_(url, method, body, headers, timeout)
+    return zx_rt_fetch_(url, method, body, headers, timeout, public)
 }
 
 fn zx_on_table_get(d: int, id: int) -> int {
@@ -295,7 +305,10 @@ fn zx_inside() {
     zx_state().inside = true
 }
 
+# What the program prints is not shown: it would come a hundred thousand times.
 fn zx_out(p: int, n: int) {}
+
+fn zx_on_rt_err_str(s: str) {}
 
 fn zx_err(p: int, n: int) {
     let z = zx_state()

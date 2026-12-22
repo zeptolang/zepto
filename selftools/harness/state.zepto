@@ -145,6 +145,7 @@ struct Zx {
     seen: [bool] = []  # the parts of the program that were reached
     places: [str] = []
     refused: [{str: str}] = []  # for each route the answers that refuse, with an example
+    served: bool = false  # main came to `serve`
     main_said: str = ""  # "serve", or why the main of the program stopped before it
     givers: {int} = set()  # routes that gave a token
     needs: [[str]] = []  # for each route the slots of the values that it cannot do without
@@ -157,6 +158,10 @@ struct Zx {
     watching: bool = false  # whether the facts of the tables are looked at in this walk
     facts: ZxFacts = ZxFacts()
     more: ZxMore = ZxMore()
+    wide: ZxWide = ZxWide()
+    detail: ZxDetail = ZxDetail()
+    body_ticks: int = 0  # a long body may take longer
+    wrote: {str: str?} = {}  # files that this request changed, with what was in them
     uses_files: bool = false
     escaped: str = ""  # a path of a file with .. in it that this request used
     emails: [(int, int)] = []  # table and column of e-mail addresses
@@ -169,6 +174,12 @@ struct Zx {
     deletes: {int: (int, int)} = {}  # route -> accepted with a row in the path, of them with any change
     deletes_at: {int: ZxEntry} = {}
     notes_end: [str] = []
+    slow: {int: int} = {}  # route: milliseconds of its slow requests
+    left_out: {int} = set()  # routes with too many of them: the search goes on without these
+    search_until: int = 0  # milliseconds since 1970
+    stop_at: int = 0  # for everything
+    time_up: bool = false
+    reporting: bool = false  # what was found is still shown
     trouble: str = ""  # why a request could not be sent, for the tests of this tool
 
     fn rnd(self, n: int) -> int {

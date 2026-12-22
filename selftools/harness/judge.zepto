@@ -134,12 +134,42 @@ fn zx_judge(z: Zx, st: ZxStep, res: ZxRes) -> [ZxBad] {
             out.append(ZxBad(0, "kept", f"kept {st.route} {kept}", f"{name} answers {res.status}, but {kept}", ["`fail(status, message)` undoes the changes, a returned Response does not"], ""))
         }
     }
+    if res.status == 409 and ": there is no " in res.body and any([f.status == 404 for q in z.m.routes for f in q.fails]) {
+        for a in st.args {
+            if a.from == "path" and res.body.endswith(f" {zx_plain(zx_known(z, a.v) ?? ZNull)}\"}}") {
+                out.append(ZxBad(1, "status", f"no row {st.route}", f"{name} answers 409 for an id in the path that does not exist", [res.body[:120], "look the row up first and answer 404, as the program does in other places"], "r.status == 404"))
+                break
+            }
+        }
+    }
+    if res.ok() and "href=\"javascript:alert(1)" in res.body.replace("'", "\"") {
+        out.append(ZxBad(1, "script", f"script {st.route}", f"{name} makes a link out of a `javascript:` address that a request brought", ["who follows the link runs the text of a stranger; take only http:// and https://, or write the page with html\"...\", which checks links"], "'javascript:alert(1)' not in r.body"))
+    }
+    if 200 <= res.status < 300 {
+        # a job or an import may have a field of this name
+        let few = match res.data() ?? ZNull {
+            ZObj(ks, _) => len(ks) <= 2
+            _ => false
+        }
+        let e = if few { zx_field(res.data()!, "error") } else { none }
+        if e != none and zx_plain(e) != "" and not (r.ret >= 0 and any([f.name == "error" for f in z.m.types[r.ret].fields])) {
+            out.append(ZxBad(1, "error", f"error {st.route}", f"{name} answers {res.status} with an error in the body", [res.body[:160]], "r.status >= 400"))
+        }
+    }
     if res.ok() and r.ret >= 0 {
         let d = res.data()
         if d != none {
             let m = zx_misfit(z, d, r.ret, "the answer")
             if m != "" {
-                out.append(ZxBad(0, "type", f"type {st.route} {m.split(" ")[2]}", f"{name}: {m}", [], ""))
+                # one rule of one field is one mistake, however many routes answer with it
+                let field = m.split(" ")[1].split(".")[-1].split("[")[0]
+                let of = if field == "answer" { str(st.route) } else { field }
+                let more = if field == "answer" {
+                    []
+                } else {
+                    [f"reported once for all routes that answer with `{field}`"]
+                }
+                out.append(ZxBad(0, "type", f"type {of} {m.split(", ")[-1]}", f"{name}: {m}", more, ""))
             }
         }
     }
@@ -166,7 +196,7 @@ fn zx_judge(z: Zx, st: ZxStep, res: ZxRes) -> [ZxBad] {
     }
     for t in z.toks {
         if t.kind != "env" { break }
-        if t.text in res.body {
+        if len(t.text) >= 8 and t.text in res.body {
             out.append(ZxBad(0, "token", f"token {st.route}", f"{name} shows the value of {t.name}", [], ""))
             break
         }
@@ -193,7 +223,7 @@ fn zx_judge(z: Zx, st: ZxStep, res: ZxRes) -> [ZxBad] {
                 let v = zx_plain(x)
                 if len(path) == 0 or not v.startswith("-") { return }
                 let n = path[len(path) - 1]
-                if not zx_any_name(n, ["remaining", "left", "available", "stock", "free"]) or parse_float(v) == none {
+                if not zx_any_name(n, ["remaining", "left", "available", "stock", "free", "open", "outstanding", "due"]) or parse_float(v) == none {
                     return
                 }
                 let b = ZxBad(1, "below", f"shows below {n}", f"{name} shows a negative `{n}`", [f"{n} is {v}"], "")
@@ -214,6 +244,20 @@ fn zx_judge(z: Zx, st: ZxStep, res: ZxRes) -> [ZxBad] {
     }
     if "$zxpw$" in res.body {
         out.append(ZxBad(0, "password", f"hash {st.route}", f"{name} shows the hash of a password", [], ""))
+    }
+    if not res.ok() and res.status != 500 {
+        for p, was in z.wrote.items() {
+            if z.files.get(p) == was or p.endswith(".log") { continue }
+            let what = if p not in z.files {
+                "is gone"
+            } elif was == none {
+                "is there"
+            } else {
+                "has changed"
+            }
+            out.append(ZxBad(0, "file", f"file {st.route}", f"{name} answers {res.status}, but a file {what}", [f"{p[:80]}: only changes of tables are undone; check first, then write"], ""))
+            break
+        }
     }
     return out
 }

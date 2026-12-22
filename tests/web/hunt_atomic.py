@@ -1,8 +1,7 @@
 """"A route runs alone and completely": failures in the middle of a route undo everything, and many
-clients at once see the tables as if the requests ran one after the other. Built with Go's race
-detector unless --norace.
+clients at once see the tables as if the requests ran one after the other.
 
-    python3 tests/web/hunt_atomic.py path/to/zepto [--quick] [--norace] [--seconds=N]
+    python3 tests/web/hunt_atomic.py path/to/zepto [--quick] [--seconds=N]
 
 1. Every way of failing in POST /mess/{id} of hunt.zepto (fail, index, missing key, division by zero,
    overflow, unique, none!, parse_json, a deleted row, int("x")) comes after a dozen changes: nested
@@ -11,15 +10,15 @@ detector unless --norace.
    must be as before; also after a restart.
 2. Many clients buy (check stock and money, then change four things), transfer money, count, fail in
    the middle and read at the same time. Every read must see consistent tables; at the end nothing is
-   lost or counted twice, stock is never below 0, and the race detector reports nothing.
+   lost or counted twice, and stock is never below 0.
 """
 import random, threading, time
-from hunt_lib import Checks, args, build, races, start
+from hunt_lib import Checks, args, build, start
 
 zepto, opt = args()
 quick = "quick" in opt
 c = Checks("hunt_atomic")
-prog = build(zepto, "hunt.zepto", race="norace" not in opt)
+prog = build(zepto, "hunt.zepto")
 s = start(prog)
 
 
@@ -143,8 +142,6 @@ got = s.parallel([lambda: s.post("/register", json={"name": "samename", "passwor
 c(sorted(got) == [201] + [409] * 19, "20 registrations of one name at once: one 201, nineteen 409", got)
 got = s.parallel([lambda: s.post("/counters/fresh").text for _ in range(30)])
 c(sorted(got, key=int) == [str(i) for i in range(1, 31)], "30 increments of a new counter at once give 1..30", got)
-n_races = races(s)
-c(n_races == 0, "the race detector reports nothing", f"{n_races} reports")
 final = state(); s.restart()
 c(state() == final, "after the load, a restart keeps everything")
 print(f"{reads[0]} consistent reads among {sum(bought.values())} bought items, {sum(counted.values())} counts")

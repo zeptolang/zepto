@@ -153,7 +153,7 @@ fn zx_count_more(z: Zx, st: ZxStep, res: ZxRes) {
     let m = z.more
     let route = st.route
     for l in z.looked {
-        if l.col == 0 { continue }
+        if l.col == 0 or l.text in z.m.words { continue }
         let key = f"{z.table_no[l.d]} {l.col}"
         let n = m.looks.get(key) ?? (0, 0)
         m.looks[key] = (n.0 + 1, n.1 + if l.found { 1 } else { 0 })
@@ -206,6 +206,7 @@ fn zx_count_values(z: Zx, st: ZxStep, res: ZxRes) {
             let v = zx_plain(zx_known(z, x) ?? ZNull)
             if v == "" or len(m.asked) > 200 { return }
             let name = if len(path) > 0 { path[len(path) - 1] } else { a.name }
+            if name.endswith("id") { return }  # who may name a row of somebody else is asked elsewhere
             let mean = name
             let now = (me, route, mean, v, res.ok())
             if not res.ok() and not res.inside { return }
@@ -309,7 +310,7 @@ fn zx_more_report(z: Zx) {
         let no = int(w[1])
         let mean = w[2]
         if s.bad < 3 or f"{yes} {mean}" in m.value_no or f"value {yes}" in z.found { continue }
-        zx_find(z, ZxFind(1, "value", f"value {yes}", f"{zx_name(z.m.routes[yes])} takes a `{s.note}` that {zx_name(z.m.routes[no])} refuses to the same login", [], s.at!.steps, "", (z2: Zx, steps: [ZxStep], rs: [ZxRes]) => {
+        zx_find_if(z, ZxFind(1, "value", f"value {yes}", f"{zx_name(z.m.routes[yes])} takes a `{s.note}` that {zx_name(z.m.routes[no])} refuses to the same login", [], s.at!.steps, "", (z2: Zx, steps: [ZxStep], rs: [ZxRes]) => {
             let keep = z2.more
             z2.more = ZxMore()
             for st, r in zip(steps, rs) {
@@ -317,9 +318,26 @@ fn zx_more_report(z: Zx) {
             }
             let bad = (z2.more.value.get(key) ?? ZxSeen()).bad
             z2.more = keep
-            return bad > 0
+            return bad > 0 and zx_about_value(z2, steps, rs, no, mean)
         }))
     }
+}
+
+# zx_about_value: the route takes the request that it refused, once only this value is one that it took before.
+fn zx_about_value(z: Zx, steps: [ZxStep], rs: [ZxRes], no: int, name: str) -> bool {
+    for i, st in enumerate(steps) {
+        if st.route != no or rs[i].status != 403 { continue }
+        for j, st2 in enumerate(steps) {
+            if st2.route != no or not rs[j].ok() { continue }
+            let v = zx_fields(st2).get(name)
+            if v == none { continue }
+            let other = zx_set(z, st, name, v, st.creds)
+            if other != none and zx_replay(z, steps[:i] + [other]) and zx_last_ok(z.res) {
+                return true
+            }
+        }
+    }
+    return false
 }
 
 # zx_set gives a request another value in the query or in a field, "" if the route has none of the name.

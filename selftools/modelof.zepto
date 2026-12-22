@@ -247,6 +247,84 @@ fn unused_values(c: Checker, files: [Source]) -> [str] {
     return out
 }
 
+# constant_columns finds columns with a default that the program reads and never sets: a use that is not counted.
+fn constant_columns(c: Checker, files: [Source]) -> [str] {
+    let set_names: {str} = set()
+    let counts: {str: int} = {}  # table -> the most values that an add gives without names
+    let read: {str} = set()
+    let targets: {str} = set()
+    let w = Walk((s: Stmt) => {
+        match s {
+            AssignS(_, ts, _, _) => {
+                for t in ts {
+                    match t {
+                        Field(_, _, n, _) => {
+                            set_names.add(n)
+                            targets.add(expr_key(t))
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+        return true
+    }, (e: Expr) => {
+        match e {
+            Call(_, Field(_, Ident(_, t), "add", _), args, named) => {
+                counts[t] = max(counts.get(t, 0), len(args))
+                for a in named {
+                    set_names.add(a.name)
+                }
+            }
+            Field(_, x, n, _) => {
+                let t = c.types_at.get(expr_key(x))
+                if t != none and prune(t).k == KStruct and expr_key(e) not in targets {
+                    read.add(prune(t).sdecl!.name + "." + n)
+                }
+            }
+            _ => {}
+        }
+        return true
+    })
+    for f in c.prog.fns {
+        w.block(f.body)
+    }
+    for s in c.prog.structs {
+        for f in s.methods {
+            w.block(f.body)
+        }
+    }
+    for r in c.prog.routes {
+        w.block(r.body)
+        for p in r.params {
+            # body.apply(row) sets every field that may be sent
+            if p.t != none and prune(p.t!).k == KPartial {
+                set_names.update(set([f.name for f in prune(prune(p.t!).args[0]).sdecl!.fields]))
+            }
+        }
+    }
+    for e in c.prog.everys {
+        w.block(e.body)
+    }
+    let out: [str] = []
+    for s in c.prog.structs {
+        if not s.table or len(c.prog.migrates) > 0 { continue }
+        for i, f in enumerate(s.fields) {
+            # what holds other values is changed without an assignment: picture.likes.add(me.id)
+            let holds = match f.def ?? NoneLit(f.pos) {
+                ListLit(_, _) | MapLit(_, _, _) | SetLit(_, _) | Call(_, _, _, _) => true
+                _ => false
+            }
+            if i == 0 or f.def == none or holds or f.name in set_names or counts.get(s.name, 0) >= i or f"{s.name}.{f.name}" not in read {
+                continue
+            }
+            out.append(f"the program reads {s.name}.{f.name} and never sets it: it always has its default ({files[f.pos.file].name}:{f.pos.line})")
+        }
+    }
+    return out
+}
+
 # service_model is the model of the whole program.
 fn service_model(c: Checker, files: [Source]) -> ZxModel {
     let m = Modeler(c, ZxModel([], [], [], [], [], [], [], [], [], []))
@@ -258,6 +336,11 @@ fn service_model(c: Checker, files: [Source]) -> ZxModel {
     let parsed: {int} = set()
     let note = (e: Expr) => {
         match e {
+            Ident(_, name) => {
+                if name in ["write_file", "append_file", "remove_file", "make_dir", "make_executable"] {
+                    m.m.writes_files = true
+                }
+            }
             StrLit(_, v) => {
                 hints(v, heads, times)
                 if 0 < len(v) <= 40 and v.count(" ") < 3 and "\n" not in v and "<" not in v {
@@ -322,6 +405,7 @@ fn service_model(c: Checker, files: [Source]) -> ZxModel {
         }
         let raw: {int} = set()
         let named: {str} = set()
+        let keys: {str} = set()
         let fns = [q.call_fn! for q in r.params if q.call_fn != none]
         fns.append(c.route_fns[pos_key(r.pos)])
         for f in fns {
@@ -329,6 +413,11 @@ fn service_model(c: Checker, files: [Source]) -> ZxModel {
                 note(e)
                 match e {
                     Ident(_, name) => named.add(name)
+                    StrLit(_, v) => {
+                        if 1 < len(v) <= 30 and v == v.lower() and v.replace("_", "").isalpha() {
+                            keys.add(v)
+                        }
+                    }
                     Call(_, Ident(_, "parse_json"), _, _) => {
                         let t = c.types_at.get(expr_key(e))
                         if t != none and prune(t).k != KVar { raw.add(m.of_type(t)) }
@@ -338,7 +427,7 @@ fn service_model(c: Checker, files: [Source]) -> ZxModel {
             }, quiet)
         }
         let u = s.use
-        m.m.routes.append(ZxRoute(r.method, r.path, f"{files[r.pos.file].name}:{r.pos.line}", params, if r.status != 0 { r.status } elif r.ret == none { 204 } else { 200 }, if r.ret == none or r.events { -1 } else { m.of_te(r.ret!) }, u.bearer, u.cookies, u.headers, if u.raw_body { sorted(list(raw)) } else { [] }, u.raw_body, [ZxFail(q.0, q.1) for q in u.fails], u.answers, sorted_list(u.reads), sorted_list(u.adds), sorted_list(u.changes), sorted_list(u.deletes), u.fetches, u.clock, r.events, unused=[p.name for p in params if p.from in ["query", "field", "body"] and p.name not in named]))
+        m.m.routes.append(ZxRoute(r.method, r.path, f"{files[r.pos.file].name}:{r.pos.line}", params, if r.status != 0 { r.status } elif r.ret == none { 204 } else { 200 }, if r.ret == none or r.events { -1 } else { m.of_te(r.ret!) }, u.bearer, u.cookies, u.headers, if u.raw_body { sorted(list(raw)) } else { [] }, u.raw_body, [ZxFail(q.0, q.1) for q in u.fails], u.answers, sorted_list(u.reads), sorted_list(u.adds), sorted_list(u.changes), sorted_list(u.deletes), u.fetches, u.clock, r.events, unused=[p.name for p in params if p.from in ["query", "field", "body"] and p.name not in named], keys=if u.raw_body and not any([m.m.types[t].k == "struct" for t in raw]) { sorted_list(keys) } else { [] }))
     }
     for e in c.prog.everys {
         let f = FnDecl(e.pos, "every", false, [], none, e.body)
@@ -357,6 +446,7 @@ fn service_model(c: Checker, files: [Source]) -> ZxModel {
             _ => {}
         }
     }
+    m.m.lints.extend(constant_columns(c, files))
     m.m.words = sorted_list(words)
     m.m.heads = sorted_list(heads)
     m.m.times = sorted_list(times)

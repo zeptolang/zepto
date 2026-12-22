@@ -8,6 +8,8 @@ struct SvcUse {
     headers: [str] = []
     raw_body: bool = false  # req.text()
     fails: [(int, str)] = []  # fail(status, message), in the order of the code
+    computed: [str] = []  # the messages of those whose status the code works out
+    more_headers: bool = false  # it reads a header or cookie whose name the code works out
     answers: [int] = []  # the status of Response(...) where it is written as a number
     reads: {str} = set()  # tables
     adds: {str} = set()
@@ -19,16 +21,45 @@ struct SvcUse {
 
 struct SvcRoute { r: RouteDecl, binds: [str], use: SvcUse }
 
-fn call_name(e: Expr) -> str {
-    return match e {
-        Call(_, Ident(_, n), _, _) => n
-        _ => ""
-    }
-}
-
 fn int_lit(e: Expr) -> int? {
     return match e {
         IntLit(_, v) => if v < 1000000000 { int(v) } else { none }
+        _ => none
+    }
+}
+
+# statuses_of are the numbers that a status may be: 404, or both of `if x { 400 } else { 404 }`; [] if the text does
+# not say it.
+fn statuses_of(e: Expr) -> [int] {
+    return match e {
+        If(_, _, then, els) => {
+            let a = last_of(then)
+            let b = if els == none { none } else { last_of(els!) }
+            if a == none or b == none {
+                []
+            } else {
+                both(statuses_of(a), statuses_of(b))
+            }
+        }
+        _ => {
+            let v = int_lit(e)
+            if v == none {
+                []
+            } else {
+                [v]
+            }
+        }
+    }
+}
+
+fn both(a: [int], b: [int]) -> [int] {
+    return if len(a) == 0 or len(b) == 0 { [] } else { a + b }
+}
+
+fn last_of(b: Block) -> Expr? {
+    if len(b.stmts) == 0 { return none }
+    return match b.stmts[len(b.stmts) - 1] {
+        ExprS(_, x) => x
         _ => none
     }
 }
@@ -52,6 +83,7 @@ fn short_expr(e: Expr) -> str {
         NoneLit(_) => "none"
         Ident(_, n) => n
         Unary(_, op, x) => op + short_expr(x)
+        Binary(_, op, l, r) => short_side(l) + " " + op + " " + short_side(r)
         Field(_, x, n, _) => short_expr(x) + "." + n
         ListLit(_, xs) => "[" + ", ".join([short_expr(x) for x in xs]) + "]"
         MapLit(_, ks, _) => if len(ks) == 0 { "{}" } else { "{...}" }
@@ -61,6 +93,13 @@ fn short_expr(e: Expr) -> str {
             "(...)"
         }
         _ => "..."
+    }
+}
+
+fn short_side(e: Expr) -> str {
+    return match e {
+        Binary(_, _, _, _) => "(" + short_expr(e) + ")"
+        _ => short_expr(e)
     }
 }
 
@@ -78,12 +117,23 @@ fn table_name_of(c: Checker, e: Expr) -> str {
 }
 
 # visit_code calls f for every expression and g for every statement of the function and of all it calls.
+# A variable outside functions that it names may hold functions, as in {"del": del_note}: these count as called.
 fn visit_code(c: Checker, start: FnDecl, f: fn(Expr), g: fn(Stmt)) {
     let seen: {str} = set()
-    fn visit(d: FnDecl) {
-        let k = fn_key(d)
-        if k in seen { return }
-        seen.add(k)
+    let lets: {str: Expr} = {}
+    for l in c.prog.lets {
+        match l {
+            LetS(_, _, _, x) => {
+                for q in pat_names(let_pat(l)) {
+                    if q.sym != none { lets[q.sym.id] = x }
+                }
+            }
+            _ => {}
+        }
+    }
+    fn visit(d: FnDecl?, x: Expr?, key: str) {
+        if key in seen { return }
+        seen.add(key)
         let w = Walk((s: Stmt) => {
             g(s)
             return true
@@ -92,19 +142,26 @@ fn visit_code(c: Checker, start: FnDecl, f: fn(Expr), g: fn(Stmt)) {
             match e {
                 Ident(p, name) => {
                     let s = c.ident_syms.get(pos_key(p))
-                    if s != none and s.name == name and s.decl != none { visit(s.decl!) }
+                    if s != none and s.name == name and s.decl != none {
+                        visit(s.decl, none, fn_key(s.decl!))
+                    } elif s != none and s.id in lets {
+                        visit(none, lets[s.id], "let " + s.id)
+                    }
                 }
                 Call(p, _, args, _) => {
                     let info = c.calls.get(call_key(p, len(args)))
-                    if info != none and info.method != none { visit(info.method!) }
+                    if info != none and info.method != none {
+                        visit(info.method, none, fn_key(info.method!))
+                    }
                 }
                 _ => {}
             }
             return true
         })
-        w.fn_decl(d)
+        if d != none { w.fn_decl(d) }
+        if x != none { w.expr(x) }
     }
-    visit(start)
+    visit(start, none, fn_key(start))
 }
 
 fn is_table(c: Checker, name: str) -> bool {
@@ -131,12 +188,16 @@ fn use_of(c: Checker, fns: [FnDecl]) -> SvcUse {
                 if c.ident_syms.get(pos_key(p)) == none and is_table(c, name) { u.reads.add(name) }
             }
             Call(p, Ident(ip, name), args, named) => {
-                if c.ident_syms.get(pos_key(ip)) == none {
+                let own = c.ident_syms.get(pos_key(ip))
+                if own == none or own.decl != none and own.decl!.pos.line == 0 {  # one of the language
                     if name == "fail" and len(args) == 2 {
-                        let s = int_lit(args[0])
-                        if s != none and (s, text_of(args[1])) not in u.fails {
-                            u.fails.append((s, text_of(args[1])))
+                        let is = statuses_of(args[0])
+                        for s in is {
+                            if (s, text_of(args[1])) not in u.fails {
+                                u.fails.append((s, text_of(args[1])))
+                            }
                         }
+                        if len(is) == 0 { add_new(u.computed, text_of(args[1])) }
                     } elif name == "Response" or name == "redirect" {
                         let s = named_x(named, "status")
                         let v = if s != none {
@@ -181,7 +242,9 @@ fn use_of(c: Checker, fns: [FnDecl]) -> SvcUse {
                             StrLit(_, v) => v
                             _ => ""
                         }
-                        if n != "" {
+                        if n == "" {
+                            u.more_headers = true
+                        } else {
                             if name == "header" and n.lower() != "authorization" {
                                 add_new(u.headers, n)
                             } elif name == "header" {

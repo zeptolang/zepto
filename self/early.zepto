@@ -1,0 +1,167 @@
+# A login that answers before it has looked at the password: check_password takes some 30 ms on purpose, so
+# where a name that nobody has is refused without it, the time alone tells who has an account. There is a
+# warning only if the program gives the same answer in both cases: then it means to keep that to itself, and
+# only the time gives it away. check_password(p, none) takes as long and gives false.
+
+struct EarlyFinder {
+    c: Checker
+    refused: {str: str} = {}  # by the id of a variable: the answer that an earlier statement gives if it is none
+
+    fn id(self, e: Expr) -> str {
+        match e {
+            Ident(p, _) => {
+                let s = self.c.ident_syms.get(pos_key(p))
+                return if s != none { s.id } else { "" }
+            }
+            _ => return ""
+        }
+    }
+
+    # compared gives the id of x in `x == none` or `x != none`, or "".
+    fn compared(self, e: Expr, op: str) -> str {
+        match e {
+            Compare(_, xs, ops) if ops == [op] => {
+                match xs[1] {
+                    NoneLit(_) => return self.id(xs[0])
+                    _ => return ""
+                }
+            }
+            _ => return ""
+        }
+    }
+
+    # hashed gives x in `check_password(p, x.column)`, or none.
+    fn hashed(self, e: Expr) -> Expr? {
+        match e {
+            Call(_, Ident(p, name), args, _) if name == "check_password" and len(args) == 2 and self.id(Ident(p, name)) == "" => {
+                match args[1] {
+                    Field(_, x, _, _) => return x
+                    _ => return none
+                }
+            }
+            _ => return none
+        }
+    }
+
+    # answer is what a block does that only refuses, as a text to compare, or "".
+    fn answer(self, b: Block) -> str {
+        if len(b.stmts) != 1 { return "" }
+        return match b.stmts[0] {
+            ExprS(_, x) => self.fails(x)
+            ReturnS(_, x) => if x != none { "return " + plain_value(x) } else { "" }
+            _ => ""
+        }
+    }
+
+    fn fails(self, x: Expr) -> str {
+        match x {
+            Call(_, Ident(_, name), args, _) if name == "fail" and all([plain_value(a) != "" for a in args]) => return "fail " + " ".join([plain_value(a) for a in args])
+            _ => return ""
+        }
+    }
+
+    # chain reports `x == none or not check_password(p, x.column)` and `x != none and check_password(p, x.column)`.
+    fn chain(self, e: Expr, op: str) {
+        let parts = links(e, op)
+        for i, part in enumerate(parts) {
+            let call = part
+            if op == "or" {
+                match part {
+                    Unary(_, "not", x) => call = x
+                    _ => continue
+                }
+            }
+            let x = self.hashed(call)
+            if x == none { continue }
+            let id = self.id(x)
+            if id != "" and any([self.compared(q, if op == "or" { "==" } else { "!=" }) == id for q in parts[:i]]) {
+                self.warn(call, x, "")
+            }
+        }
+    }
+
+    fn warn(self, call: Expr, x: Expr, first: str) {
+        let name = match x {
+            Ident(_, n) => n
+            _ => "x"
+        }
+        let col = match call {
+            Call(_, _, args, _) => match args[1] {
+                Field(_, _, f, _) => f
+                _ => ""
+            }
+            _ => ""
+        }
+        self.c.d.warn(call.pos(), f"{first}`check_password(p, none)` takes as long as with a hash, so write `let hash = if {name} != none {{ {name}.{col} }} else {{ none }}`, then `if not check_password(p, hash) or {name} == none {{ ... }}`", f"if `{name}` is none the answer comes at once, else only after the slow check, so the time tells which ones exist")
+    }
+
+    # stmt remembers `let x = ... ?? fail(...)` and `if x == none { fail(...) }`, and reports a later
+    # `if not check_password(p, x.column) { fail(...) }` that refuses in the same words.
+    fn stmt(self, s: Stmt) {
+        match s {
+            LetS(_, pat, _, Coalesce(_, _, d)) => {
+                let said = self.fails(d)
+                if pat.sym != none and said != "" { self.refused[pat.sym!.id] = said }
+            }
+            ExprS(_, If(_, cond, then, _)) => {
+                let said = self.answer(then)
+                if said == "" { return }
+                let id = self.compared(cond, "==")
+                if id != "" { self.refused[id] = said }
+                for part in links(cond, "or") {
+                    match part {
+                        Unary(_, "not", call) => {
+                            let x = self.hashed(call)
+                            if x != none and self.refused.get(self.id(x), "") == said {
+                                self.warn(call, x, "do not refuse before the password is checked: ")
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+# plain_value writes a literal, or returns "" for everything else.
+fn plain_value(e: Expr) -> str {
+    return match e {
+        IntLit(_, v) => str(v)
+        StrLit(_, s) => quote(s)
+        BoolLit(_, b) => str(b)
+        NoneLit(_) => "none"
+        _ => ""
+    }
+}
+
+# links are the parts of `a or b or c`.
+fn links(e: Expr, op: str) -> [Expr] {
+    match e {
+        Logic(_, o, l, r) if o == op => return links(l, op) + links(r, op)
+        _ => return [e]
+    }
+}
+
+# early_answers looks at a program that has routes and no errors: only there somebody can measure the time.
+fn early_answers(c: Checker) {
+    if len(c.prog.routes) == 0 or len(c.d.list) > 0 { return }
+    let f = EarlyFinder(c)
+    let w = Walk((s: Stmt) => {
+        f.stmt(s)
+        return true
+    }, (e: Expr) => {
+        match e {
+            Logic(_, op, _, _) => f.chain(e, op)
+            _ => {}
+        }
+        return true
+    })
+    for d in c.prog.fns + methods_of_program(c) {
+        w.fn_decl(d)
+    }
+    for r in c.prog.routes {
+        w.block(r.body)
+    }
+}

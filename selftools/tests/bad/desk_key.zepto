@@ -1,0 +1,38 @@
+# What is around a program: a key from the environment, lines on the terminal, large numbers, an `every` block.
+# expect: ERROR  GET /share answers 500
+# expect: ERROR  every (desk_key.zepto:31) answers 500
+table Sale { cents: int, hash: int }
+
+let average = 0
+
+fn staff(req: Request) -> str {
+    let key = env("DESK_KEY")
+    if key == none { fail(503, "DESK_KEY is not set") }
+    if req.header("X-Key") != key { fail(403, "only for the staff") }
+    return key
+}
+
+route POST "/sales" (cents: int(1..100000) = body) -> 201 {str: int} {
+    print("sold for", cents)
+    eprint("one more")
+    return {"id": Sale.add(cents=cents, hash=2 ** 60 + cents).id}
+}
+
+route GET "/sales" () -> [int] {
+    return [s.cents for s in Sale]
+}
+
+# mistake 1: nothing may be sold yet
+route GET "/share" (k: str = staff) -> int {
+    return 100 // len(Sale)
+}
+
+# mistake 2: the same
+every 3600 {
+    average = sum([s.cents for s in Sale]) // len(Sale)
+    print("average", average)
+}
+
+fn main() {
+    serve(port=8080, data="data")
+}

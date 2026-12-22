@@ -763,6 +763,8 @@ define available_externally hidden void @grow_new(ptr %0) nofree norecurse nosyn
   store ptr null, ptr %7, align 8
   ret void
 }
+;;@grow_parts
+declare hidden void @grow_parts(ptr, ptr readonly, i64) nounwind
 ;;@grow_set @grow_end
 define available_externally hidden void @grow_set(ptr %0, ptr %1) nofree norecurse nosync  willreturn memory(argmem: readwrite) #0 {
   %3 = getelementptr inbounds i8, ptr %0, i64 32

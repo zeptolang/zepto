@@ -425,7 +425,16 @@ static void grows(void) {
             continue;
         }
         fail_at = rnd(6) == 0 ? rnd(3) : -1;
-        switch (rnd(12)) {
+        switch (rnd(14)) {
+        case 12: case 13: { // the parts of b, one of them perhaps long, one perhaps the value itself
+            i64 c = rnd(m + 1), old = n[k];
+            Str *ps[4] = {str_new(b, c), str_new(b + c, m - c), 0, 0};
+            i64 np = 2;
+            if (rnd(4) == 0 && 2 * n[k] + m < (1 << 18) - 8) ps[np++] = grow_text(v);
+            grow_parts(v, ps, np), memcpy(want[k] + old, b, (size_t)m), n[k] += m;
+            if (np == 3) memcpy(want[k] + n[k], want[k], (size_t)old), n[k] += old;
+            break;
+        }
         case 0: grow_clear(v), n[k] = 0; break;
         case 1: grow_new(v), n[k] = 0; break;
         case 2: { // a text of its own
@@ -538,6 +547,10 @@ static void costs(void) {
     t = empty();
     for (i64 i = 0; i < 1500; i++) grow_new(&a), grow_add(&a, t), grow_add(&a, one), grow_add(&a, one), t = grow_text(&a); // from hand to hand, from "" on
     cost("s = \"\"; s += page", 100 << 10);
+    t = empty();
+    for (i64 i = 0; i < 1500; i++) grow_new(&a), grow_parts(&a, (Str *[]){t, one, one}, 3), t = grow_text(&a);
+    cost("s = \"\"; s += page + x", 100 << 10);
+    check(t->len == 3000, t, 0);
     for (int k = 0; k < 8; k++) page = strCat(str_new(bytes, 300), strRepeat(few, 5000 + k)); // eight long ones that nobody goes on with
     lasted = 0, page = s, s = strCat(half, half);
     for (i64 i = 0; i < 2000; i++) page = strCat(page, one), s = strCat(s, one);

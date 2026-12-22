@@ -56,6 +56,7 @@ void grow_new(Growing *g); // the empty text
 void grow_clear(Growing *g);
 void grow_set(Growing *g, Str *s);
 void grow_add(Growing *g, Str *s);
+void grow_parts(Growing *g, Str **parts, i64 n); // all of them or none
 void grow_word(Growing *g, u64 w, i64 n); // the first n bytes of w
 void grow_char(Growing *g, i64 c);        // a character as a number
 void grow_int(Growing *g, i64 v);         // core.c

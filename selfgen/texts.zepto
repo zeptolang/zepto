@@ -129,13 +129,14 @@ fn part_regs(g: NG, parts: [TextPart]) -> ([int], int) {
     return (regs, ints)
 }
 
-# joined is the text of all parts. grow: the first one may be a long text that is made longer again and again. A number
-# becomes a text first: up to 99 that is a fixed one, which is cheaper than counting digits here.
+# text_regs gives a text for each part. For a number up to 99 that is a fixed one, which is cheaper than counting digits here.
+fn text_regs(g: NG, parts: [TextPart]) -> [int] {
+    return [if q.kind == "lit" { g.str(q.lit) } elif q.kind == "int" { g.rt("showInt", ty_str, [q.r]) } else { q.r } for q in parts]
+}
+
+# joined is the text of all parts. grow: the first one may be a long text that is made longer again and again.
 fn joined(g: NG, parts: [TextPart], grow: bool) -> int {
-    let regs: [int] = []
-    for q in parts {
-        regs.append(if q.kind == "lit" { g.str(q.lit) } elif q.kind == "int" { g.rt("showInt", ty_str, [q.r]) } else { q.r })
-    }
+    let regs = text_regs(g, parts)
     if not grow { return concat(g, regs) }
     if len(regs) == 0 { return g.str("") }
     if len(regs) == 1 { return regs[0] }

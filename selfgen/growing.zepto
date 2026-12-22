@@ -139,6 +139,7 @@ fn growing_assign(g: NG, to: Expr, op: str, x: Expr) -> bool {
             add_expr(g, out, y, xs![i + 1:])
         }
     }
+    let at = growing_at(g, id)
     if len(out) > 1 and len(g.tries) > 0 {  # an error behind the first part (no memory) may be caught: s is as before then
         for q in out {
             if q.kind == "char" {
@@ -146,9 +147,10 @@ fn growing_assign(g: NG, to: Expr, op: str, x: Expr) -> bool {
                 q.kind = "text"
             }
         }
-        out = [TextPart("", joined(g, out, false), "text")]
+        let regs = text_regs(g, out)
+        g.rt("grow_parts", none, [at, array_of(g, regs), g.konst(len(regs))])
+        return true
     }
-    let at = growing_at(g, id)
     for q in out {
         if q.kind == "lit" and len(q.lit) <= 8 {
             g.rt("grow_word", none, [at, g.konst(word_of(q.lit.bytes())), g.konst(len(q.lit))])

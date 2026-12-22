@@ -1,0 +1,12 @@
+--- a/selfnative/arm64.zepto
++++ b/selfnative/arm64.zepto
+@@ -526,9 +526,6 @@
+         home[p] = r
+         here.append(p)
+     }
+-    for r in first {
+-        if home[r] == NOWHERE and c.home[r] in free[f.cls[r]] { free[f.cls[r]] = [m for m in free[f.cls[r]] if m != c.home[r]] }
+-    }
+     for id in parts {
+         for i in f.blocks[id].ins {
+             if i.dst < 0 { continue }

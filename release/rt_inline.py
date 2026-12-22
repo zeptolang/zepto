@@ -73,6 +73,21 @@ class Runtime:
         self.blocks = {}  # name: (text, uses)
         self.known = {}  # what a name becomes, or None
 
+    def memory(self, l):
+        """What the function of this line does with memory, `memory(...)` or nothing. Without it a loop loads everything again behind
+        every call that only reads. LLVM 18 does not know every kind: one that is touched less than the rest is left out, with
+        one that is touched more nothing is said."""
+        g = re.search(r"#\d+", l); m = g and re.search(r"\bmemory\(([^()]*)\)", self.groups[g.group(0)])
+        if not m: return ""
+        rank = {"none": 0, "read": 1, "write": 1, "readwrite": 2}
+        rest, kinds = "none", []
+        for x in m.group(1).split(", "):
+            if ": " not in x: rest = x; continue
+            kind, how = x.split(": ")
+            if kind in ("argmem", "inaccessiblemem"): kinds.append(x)
+            elif how != rest and rank[how] >= rank[rest]: return ""
+        return "memory(" + ", ".join(([rest] if rest != "none" or not kinds else []) + kinds) + ")"
+
     def group(self, m): return " ".join(a for a in re.sub(r'"[^"]*"(="[^"]*")?|\w+\([^()]*\)', " ", self.groups[m.group(0)]).split() if a in KEEP)
 
     def static(self, n): return re.match(r"define (dso_local )?internal ", self.funcs[n][0])
@@ -82,7 +97,8 @@ class Runtime:
         made by GCC, and there neither side may expect it of the other; for x86-64 the callee expects it."""
         h = plain(re.sub(r"#\d+", self.group, self.funcs[n][0]))
         at = h.index("@" + n + "(") + len(n) + 2; end = bracket(h, at)
-        return h[:h.index("@")].split()[-1], h[at:end], " ".join(a for a in h[end:].split() if a in KEEP)
+        attrs = [a for a in h[end:].split() if a in KEEP] + [self.memory(self.funcs[n][0])]
+        return h[:h.index("@")].split()[-1], h[at:end], " ".join(attrs).strip()
 
     def body(self, n):
         ls = []
@@ -158,7 +174,7 @@ class Runtime:
             if n not in self.image: return None
             d = plain(re.sub(r"#\d+", self.group, self.decls[n])); at = bracket(d, d.index("(") + 1)
             result = d[:d.index("@")].split()[-1]
-            self.add(n, f"declare hidden {result} {d[d.index('@'):at]} {' '.join(a for a in d[at:].split() if a in KEEP)}".rstrip())
+            self.add(n, f"declare hidden {result} {d[d.index('@'):at]} {' '.join(a for a in d[at:].split() if a in KEEP)} {self.memory(self.decls[n])}".rstrip())
             return n
         rest = re.sub(r"^((internal|private|common|hidden|dso_local|local_unnamed_addr|unnamed_addr) )*", "", self.globs[n])
         kind, rest = rest.split(" ", 1)

@@ -16,19 +16,25 @@ bestByKeys	i64	ptr,i64,ptr	nounwind
 bestOr	i64	ptr,i64,ptr,i64	nounwind
 bigAbs	ptr	ptr	nounwind
 bigAdd	ptr	ptr,ptr	nounwind
+bigAdd_at	ptr	ptr,ptr,ptr	nounwind
 bigAnd	ptr	ptr,ptr	nounwind
 bigBase	ptr	ptr,i64	nounwind
 bigDiv	ptr	ptr,ptr	nounwind
 bigDivMod	ptr	ptr,ptr	nounwind
+bigDiv_at	ptr	ptr,ptr,ptr	nounwind
 bigGCD	ptr	ptr,ptr	nounwind
 bigHash	i64	ptr	nofree norecurse nosync nounwind memory(argmem: read)
 bigLCM	ptr	ptr,ptr	nounwind
 bigLit	ptr	ptr	nounwind
 bigMod	ptr	ptr,ptr	nounwind
+bigMod_at	ptr	ptr,ptr,ptr	nounwind
 bigMul	ptr	ptr,ptr	nounwind
+bigMul_at	ptr	ptr,ptr,ptr	nounwind
 bigNeg	ptr	ptr	nounwind
+bigNeg_at	ptr	ptr,ptr	nounwind
 bigNot	ptr	ptr	nounwind
 bigOf	ptr	i64	nounwind
+bigOf_at	ptr	ptr,i64	nounwind
 bigOr	ptr	ptr,ptr	nounwind
 bigPow	ptr	ptr,ptr	nounwind
 bigPowMod	ptr	ptr,ptr,ptr	nounwind
@@ -40,10 +46,13 @@ bigShr	ptr	ptr,i64	nounwind
 bigSign	i64	ptr	nofree norecurse nosync nounwind willreturn memory(argmem: read)
 bigSqrt	ptr	ptr	nounwind
 bigSub	ptr	ptr,ptr	nounwind
+bigSub_at	ptr	ptr,ptr,ptr	nounwind
 bigText	ptr	ptr,i64	nounwind
 bigToFloat	double	ptr	nofree norecurse nosync nounwind memory(argmem: read)
 bigToInt	i64	ptr	nounwind
 bigXor	ptr	ptr,ptr	nounwind
+big_own	ptr	ptr	nounwind
+big_ret	ptr	ptr,ptr,i64,ptr	nounwind
 bin	ptr	i64	nounwind
 boolInt	i64	i64	nofree norecurse nosync nounwind willreturn memory(none)
 buf_add	void	ptr,ptr,i64	nounwind
@@ -96,7 +105,9 @@ fmod	double	double,double	nounwind
 fmtBig	ptr	ptr,ptr,i64,i64,i64	nounwind
 fmtFloat	ptr	double,ptr,i64,i64,i64	nounwind
 fmtInt	ptr	i64,ptr,i64,i64,i64	nounwind
+fmtInt_at	ptr	ptr,i64,ptr,i64,i64,i64	nounwind
 fmtStr	ptr	ptr,ptr,i64,i64,i64	nounwind
+fmtStr_at	ptr	ptr,ptr,ptr,i64,i64,i64	nounwind
 folder_of	ptr	ptr	nounwind
 formatFloat	ptr	double,i64,i64	nounwind
 fpow	double	double,double	nounwind
@@ -278,7 +289,6 @@ parts_of	ptr	ptr,i64,ptr	nounwind
 parts_roots	void	ptr	nounwind
 parts_share	ptr	ptr,ptr	nounwind
 play_again	i1		nounwind
-play_differs	void	i64,ptr	noreturn nounwind
 play_next	void	ptr	nounwind
 play_ready	i1	i64	nofree norecurse nosync nounwind willreturn memory(read, inaccessiblemem: none)
 play_req_info	void	i64,ptr,ptr,ptr	nounwind
@@ -381,6 +391,7 @@ rt_bad_index	void	ptr,i64	noreturn nounwind
 rt_bounds	void	i64,i64,i64,i64,i64,i64,ptr,ptr	nounwind
 rt_box	ptr	i64	nounwind
 rt_cat	ptr	ptr,ptr	nounwind
+rt_cat_at	ptr	ptr,ptr,ptr	nounwind
 rt_cat_forget	void	ptr,ptr	nofree norecurse nosync nounwind willreturn memory(readwrite, argmem: none, inaccessiblemem: none)
 rt_cat_swap	void	ptr	nofree norecurse nosync nounwind willreturn memory(readwrite, inaccessiblemem: none)
 rt_catch_alrm	void		nounwind
@@ -389,6 +400,7 @@ rt_cmp	i64	ptr,i64,i64	nounwind
 rt_coro_prep	ptr	ptr,ptr,ptr	nounwind memory(argmem: write)
 rt_eq	i64	ptr,i64,i64	nounwind
 rt_err_str	void	ptr	nounwind
+rt_errno_name	ptr	i64	nofree norecurse nosync nounwind willreturn memory(read, argmem: none, inaccessiblemem: none)
 rt_errno_text	ptr	i64	nounwind
 rt_fetch_test	void		nofree norecurse nosync nounwind willreturn memory(write, argmem: none, inaccessiblemem: none)
 rt_free_block	void	ptr,i64	nounwind
@@ -413,6 +425,7 @@ rt_limit_init	void		nounwind
 rt_limit_is_off	i1		nofree norecurse nosync nounwind willreturn memory(read, argmem: none, inaccessiblemem: none)
 rt_limit_look	i1		nounwind
 rt_limit_text	ptr		nounwind
+rt_line_end	i64	ptr,i64,ptr	nofree norecurse nosync nounwind memory(read, argmem: readwrite, inaccessiblemem: none)
 rt_made	i64		nofree norecurse nosync nounwind willreturn memory(read, argmem: none, inaccessiblemem: none)
 rt_mark	void		nofree norecurse nosync nounwind willreturn memory(write, argmem: none, inaccessiblemem: none)
 rt_no_memory	void		noreturn nounwind
@@ -479,6 +492,7 @@ showBig	ptr	ptr	nounwind
 showBool	ptr	i64	nofree norecurse nosync nounwind willreturn memory(readwrite, argmem: none, inaccessiblemem: none)
 showFloat	ptr	double	nounwind
 showInt	ptr	i64	nounwind
+showInt_at	ptr	ptr,i64	nounwind
 sleep_	void	double	nounwind
 slice_cut	ptr	ptr,i64,i64	nounwind
 slice_step	ptr	ptr,i64,i64,i64,i64,i64	nounwind
@@ -518,16 +532,22 @@ strAt	ptr	ptr,i64	nounwind
 strBack	ptr	ptr,i64	nounwind
 strCat	ptr	ptr,ptr	nounwind
 strCatN	ptr	ptr,i64	nounwind
+strCatN_at	ptr	ptr,ptr,i64	nounwind
+strCat_at	ptr	ptr,ptr,ptr	nounwind
 strChars	ptr	ptr	nounwind
 strCmp	i64	ptr,ptr	nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 strConcatN	ptr	ptr,i64	nounwind
+strConcatN_at	ptr	ptr,ptr,i64	nounwind
 strEq	i64	ptr,ptr	nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 strHas	i64	ptr,ptr	nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 strHasLower	i64	ptr,ptr	nounwind
 strRepeat	ptr	ptr,i64	nounwind
+strRepeat_at	ptr	ptr,ptr,i64	nounwind
 strRuneLen	i64	ptr,i64	nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 strSlice	ptr	ptr,i64,i64,i64,i64,i64	nounwind
+strSlice_at	ptr	ptr,ptr,i64,i64,i64,i64,i64	nounwind
 strSub	ptr	ptr,i64,i64	nounwind
+strSub_at	ptr	ptr,ptr,i64,i64	nounwind
 strToBig	ptr	ptr	nounwind
 strToFloat	double	ptr	nounwind
 strToInt	i64	ptr	nounwind
@@ -551,11 +571,13 @@ str_isupper	i64	ptr	nofree norecurse nosync nounwind memory(read, inaccessibleme
 str_join	ptr	ptr,ptr	nounwind
 str_ljust	ptr	ptr,i64	nounwind
 str_ljust_	ptr	ptr,i64,ptr	nounwind
+str_ljust_at	ptr	ptr,ptr,i64	nounwind
 str_lower	ptr	ptr	nounwind
 str_lstrip	ptr	ptr	nounwind
 str_lstrip_	ptr	ptr,ptr	nounwind
 str_new	ptr	ptr,i64	nounwind
 str_next_line	ptr	ptr,ptr	nounwind
+str_next_line_at	ptr	ptr,ptr,ptr	nounwind
 str_partition	ptr	ptr,ptr	cold nounwind
 str_removeprefix	ptr	ptr,ptr	nounwind
 str_removesuffix	ptr	ptr,ptr	nounwind
@@ -564,6 +586,7 @@ str_replace_	ptr	ptr,ptr,ptr,i64	nounwind
 str_rfind	i64	ptr,ptr	nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 str_rjust	ptr	ptr,i64	nounwind
 str_rjust_	ptr	ptr,i64,ptr	nounwind
+str_rjust_at	ptr	ptr,ptr,i64	nounwind
 str_rstrip	ptr	ptr	nounwind
 str_rstrip_	ptr	ptr,ptr	nounwind
 str_split	ptr	ptr	nounwind
@@ -573,6 +596,7 @@ str_splitlines	ptr	ptr	nounwind
 str_startswith	i64	ptr,ptr	nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 str_strip	ptr	ptr	nounwind
 str_strip_	ptr	ptr,ptr	nounwind
+str_strip_at	ptr	ptr,ptr	nounwind
 str_trim_space	ptr	ptr	nounwind
 str_upper	ptr	ptr	nounwind
 str_zfill	ptr	ptr,i64	nounwind
@@ -611,6 +635,9 @@ tables_empty	void		nounwind
 tables_init	void	ptr	nounwind
 tables_opened	void		nofree norecurse nosync nounwind willreturn memory(write, argmem: none, inaccessiblemem: none)
 tables_reset	void		nounwind
+tables_start	void		nounwind
+text_own	ptr	ptr	nounwind
+text_ret	ptr	ptr,ptr,i64,ptr	nounwind
 tls_wire	void	ptr	nounwind
 today_	ptr		nounwind
 tx_changed	i1		nofree norecurse nosync nounwind willreturn memory(read, argmem: none, inaccessiblemem: none)

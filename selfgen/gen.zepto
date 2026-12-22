@@ -280,6 +280,7 @@ struct NG {
         for id, t in params {
             let r = self.reg(t)
             self.f.params.append(r)
+            self.f.texts.append(esc_type(t))
             self.vars[id] = r
             self.is_var.add(r)
         }

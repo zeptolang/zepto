@@ -1,0 +1,21 @@
+fail_args.zepto:3:28: error: `fail` has no named argument `headers`
+        fail(429, "slow down", headers={"Retry-After": "7"})
+                               ^
+fail_args.zepto:7:16: error: `fail` has no named argument `status`
+        fail("no", status=404)
+                   ^
+fail_args.zepto:11:15: error: the message should be str, but it is int
+        fail(404, 5)
+                  ^
+    help: use `str(x)` or an f-string
+fail_args.zepto:15:10: error: the status should be int, but it is str
+        fail("404", "no")
+             ^
+    help: use `int(x)`
+fail_args.zepto:19:5: error: `fail` takes 1 to 2 argument(s), not 3
+        fail(404, "no", "more")
+        ^
+fail_args.zepto:23:5: error: `serve` needs `data`
+        serve(port=8080)
+        ^
+    help: write `serve(port=8080, data="data")`

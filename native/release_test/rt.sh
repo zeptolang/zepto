@@ -39,7 +39,7 @@ def change(a, b, n=1):
     global s
     assert s.count(a) == n, (a, s.count(a)); s = s.replace(a, b)
 change('void *rt_alloc(u64 size, int kind) {', 'static void want_set(void *, u64);\nstatic void want_clear(Arena *, u64, i64);\nstatic void *alloc_(u64 size, int kind);\n'
-       'void *rt_alloc(u64 size, int kind) {\n    void *p = alloc_(size, kind);\n    if (size <= MAX_SMALL && !rt_arena_on) want_set(p, size);\n    return p;\n}\nstatic void *alloc_(u64 size, int kind) {')
+       'void *rt_alloc(u64 size, int kind) {\n    void *p = alloc_(size, kind);\n    if (size <= MAX_SMALL && !rt_in_arena(p)) want_set(p, size);\n    return p;\n}\nstatic void *alloc_(u64 size, int kind) {')
 change('if (alive == 0) {', 'if (alive == 0) {\n                want_clear(a, pg, -1);')
 change('                *obj = ~(u64)freelist[c][kind];', '                want_clear(a, pg, i);\n                *obj = ~(u64)freelist[c][kind];')
 open(p, 'w').write(s + extra)

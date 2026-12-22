@@ -21,6 +21,112 @@ Journal.Act.kill : {T : Type} → Act T
 Journal.Act.power : {T : Type} → List Fate → Nat → Act T
 Journal.Act.start : {T : Type} → List Res → Act T
 Journal.Act.startNew : {T : Type} → List Res → Act T
+def Journal.step : {T : Type} → [DecidableEq T] → Fixes → S T → Act T → Option (S T) :=
+fun {T} [DecidableEq T] fx s x =>
+  match x with
+  | Act.commit t rs => do
+    let h ← s.mem
+    if t ∈ s.used then none
+      else
+        have s :=
+          { j := s.j, disk := s.disk, mem := s.mem, waiting := s.waiting, told := s.told, refused := s.refused,
+            doubt := s.doubt, used := t :: s.used, was := (h ++ [t]) :: s.was };
+        match (journalWrite fx s.j t).run s.disk rs with
+        | (d, none) => some (s.over d)
+        | (d, some (j, no)) =>
+          if no < 0 then
+            some
+              { j := j, disk := d, mem := s.mem, waiting := s.waiting ++ [{ no := j.seq, seen := h, own := none }],
+                  told := s.told, refused := t :: s.refused, doubt := s.doubt, used := s.used, was := s.was }.settle
+          else
+            some
+              { j := j, disk := d, mem := some (h ++ [t]),
+                  waiting := s.waiting ++ [{ no := no.toNat, seen := h ++ [t], own := some t }], told := s.told,
+                  refused := s.refused, doubt := s.doubt, used := s.used, was := s.was }.settle
+  | Act.compact rs => do
+    let h ← s.mem
+    if s.j.broken = true then none
+      else
+        match (compact fx s.j h).run s.disk rs with
+        | (d, some (some j)) =>
+          some
+            { j := j, disk := d, mem := s.mem, waiting := s.waiting, told := s.told, refused := s.refused,
+              doubt := s.doubt, used := s.used, was := s.was }
+        | (d, snd) => some (s.over d)
+  | Act.sync rs => do
+    let h ← s.mem
+    match (dataSync fx s.j).run s.disk rs with
+      | (d, none) => some (s.over d)
+      | (d, some (j, no)) =>
+        if no < 0 then
+          have lost := fun w => decide (j.lostFrom < w.no ∧ w.no ≤ j.lostTo);
+          some
+            { j := j, disk := d,
+                mem := Option.map (fun x => d.main.start ++ x) (Journal.read (List.take j.size d.main.cells)),
+                waiting := [], told := s.told ++ List.map (fun x => x.seen) (List.filter (fun x => !lost x) s.waiting),
+                refused :=
+                  if fx.cutSyncs = true then s.refused
+                  else List.filterMap (fun x => x.own) (List.filter lost s.waiting) ++ s.refused,
+                doubt :=
+                  if fx.cutSyncs = true then List.filterMap (fun x => x.own) (List.filter lost s.waiting) ++ s.doubt
+                  else [],
+                used := s.used, was := s.was }.settle
+        else
+          some
+            { j := j, disk := d, mem := some h, waiting := [], told := s.told ++ List.map (fun x => x.seen) s.waiting,
+              refused := s.refused, doubt := s.doubt, used := s.used, was := s.was }
+  | Act.read => do
+    let h ← s.mem
+    some
+        { j := s.j, disk := s.disk, mem := s.mem, waiting := s.waiting ++ [{ no := s.j.seq, seen := h, own := none }],
+          told := s.told, refused := s.refused, doubt := s.doubt, used := s.used, was := s.was }
+  | Act.fetch => do
+    let h ← s.mem
+    if (fx.fetchWaits && s.j.done != s.j.seq) = true then none
+      else
+        some
+          { j := s.j, disk := s.disk, mem := s.mem, waiting := s.waiting, told := s.told ++ [h], refused := s.refused,
+            doubt := s.doubt, used := s.used, was := s.was }
+  | Act.kill => do
+    let _ ← s.mem
+    some (s.over s.disk)
+  | Act.power fates name => do
+    let f ← (s.disk.main :: s.disk.old)[name]?
+    some (s.over { main := f.afterPower fates, new := none, old := [] })
+  | Act.start rs =>
+    if s.mem.isSome = true then none
+    else do
+      let l ← Journal.read s.disk.main.cells
+      match
+          (dataOpen fx l.length).run
+            (have __src := s.disk;
+            { main := __src.main, new := none, old := __src.old })
+            rs with
+        | (d, some (some j)) =>
+          some
+            { j := j, disk := d, mem := some (d.main.start ++ l), waiting := s.waiting, told := s.told,
+              refused := s.refused, doubt := s.doubt, used := s.used, was := s.was }
+        | (d, snd) =>
+          some
+            { j := s.j, disk := d, mem := s.mem, waiting := s.waiting, told := s.told, refused := s.refused,
+              doubt := s.doubt, used := s.used, was := s.was }
+  | Act.startNew rs =>
+    if s.mem.isSome = true then none
+    else do
+      let l ← Journal.read s.disk.main.cells
+      match
+          (dataOpenNew fx (s.disk.main.start ++ l)).run
+            (have __src := s.disk;
+            { main := __src.main, new := none, old := __src.old })
+            rs with
+        | (d, some (some j)) =>
+          some
+            { j := j, disk := d, mem := some (s.disk.main.start ++ l), waiting := s.waiting, told := s.told,
+              refused := s.refused, doubt := s.doubt, used := s.used, was := s.was }
+        | (d, snd) =>
+          some
+            { j := s.j, disk := d, mem := s.mem, waiting := s.waiting, told := s.told, refused := s.refused,
+              doubt := s.doubt, used := s.used, was := s.was }
 def Journal.Repaired : {T : Type} → [DecidableEq T] → Fixes → S T → Act T → Prop :=
 fun {T} [DecidableEq T] fx s a => ∀ (s' : S T), step fx s a = some s' → s'.mem = none → s'.disk.main.lies = false
 def Journal.FrontToBack : {T : Type} → Act T → Prop :=
@@ -93,18 +199,19 @@ Journal.without_fetchWaits :
     { openSyncs := __src.openSyncs, cutSyncs := __src.cutSyncs, dirSyncs := __src.dirSyncs, fetchWaits := false })
 Journal.without_repaired : Lost fixed
 Journal.without_repaired' : Lost fixed
+Journal.without_repaired'' : Lost fixed
 Journal.out_of_order : ∃ s, Reach fixed (fun x x_1 => True) s ∧ s.mem = none ∧ Journal.read s.disk.main.cells = none
 Journal.something_happens : ∃ s, RunInOrder s ∧ s.mem = some [1, 5] ∧ s.told = [[1], [1, 5]] ∧ s.refused = [2, 3]
-ok  today: start without fsync
-ok  today: the cut is not made last
-ok  today: fsync of the folder fails
-ok  today: fetch before the fsync
-ok  killed between a failed fsync and the cut
-ok  today: killed before the fsync of the folder
-ok  today: the line that proves the disk
-ok  today: an fsync that fails for one line is not reported to the others
-ok  good: 4 changes, 3 failures, no kill
-ok  good: 3 changes, 1 failure, writes out of order
-ok  good: 2 changes, 3 failures
-ok  good: 2 power losses
-ok  good: rewriting, fetch
+ok  today: start without fsync: 508 states
+ok  today: the cut is not made last: 215 states
+ok  today: fsync of the folder fails: 1029 states
+ok  today: fetch before the fsync: 135 states
+ok  killed between a failed fsync and the cut: 1678 states
+ok  today: killed before the fsync of the folder: 1840 states
+ok  today: the line that proves the disk: 476 states
+ok  today: an fsync that fails for one line is not reported to the others: 9856 states
+ok  good: 4 changes, 3 failures, no kill: 32863 states, nothing found
+ok  good: 3 changes, 1 failure, writes out of order: 6791 states, nothing found
+ok  good: 2 changes, 3 failures: 12102 states, nothing found
+ok  good: 2 power losses: 6245 states, nothing found
+ok  good: rewriting, fetch: 18657 states, nothing found

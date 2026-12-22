@@ -20,23 +20,23 @@ def CAct.alone (c : Nat) (way : Bool) : CAct → Bool
   | .seal | .write | .fsyncOk | .back => true
   | _ => false
 
-inductive Alone (p : CProg R X V L O) (c : Nat) (way : Bool) : S R D X V L O → S R D X V L O → Prop
-  | refl {s} : Alone p c way s s
-  | step {s s' s''} (a : CAct) (ha : a.alone c way = true) : Alone p c way s s' → step p good s' a = some s'' → Alone p c way s s''
+/-- **`Q` comes, however much time passes.** Before every step any time `n` may go by (`now + n`; the step is chosen before it is known how much): after finitely many steps `Q` holds. A design that
+begins again whenever a run has become too old does not get there. -/
+inductive Comes (p : CProg R X V L O) (c : Nat) (way : Bool) (Q : S R D X V L O → Prop) : S R D X V L O → Prop
+  | here {s} : Q s → Comes p c way Q s
+  | step {s} (a : CAct) (to : Nat → S R D X V L O) : a.alone c way = true → (∀ n, step p good { s with now := s.now + n } a = some (to n)) → (∀ n, Comes p c way Q (to n)) → Comes p c way Q s
 
-variable {c : Nat} {way : Bool}
+variable {c : Nat} {way : Bool} {Q Q' : S R D X V L O → Prop}
 
-theorem Alone.steps {s s' : S R D X V L O} (h : Alone p c way s s') : Steps p good s s' := by
+theorem Comes.next {s : S R D X V L O} (a : CAct) (ha : a.alone c way = true) (h : ∀ n, ∃ s', Commit.step p good { s with now := s.now + n } a = some s' ∧ Comes p c way Q s') : Comes p c way Q s :=
+  .step a (fun n => (h n).choose) ha (fun n => (h n).choose_spec.1) fun n => (h n).choose_spec.2
+
+theorem later {s : S R D X V L O} (h : Reach p good d₀ workers todo s) (n : Nat) : Reach p good d₀ workers todo { s with now := s.now + n } := .step (.tick n) h rfl
+
+theorem Comes.andThen {s : S R D X V L O} (h : Comes p c way Q s) (hr : Reach p good d₀ workers todo s) (f : ∀ s', Reach p good d₀ workers todo s' → Q s' → Comes p c way Q' s') : Comes p c way Q' s := by
   induction h with
-  | refl => exact .refl
-  | step a _ _ hs ih => exact .step a ih hs
-
-theorem Alone.trans {a b d : S R D X V L O} (h : Alone p c way a b) (h' : Alone p c way b d) : Alone p c way a d := by
-  induction h' with
-  | refl => exact h
-  | step a hc _ hs ih => exact .step a hc ih hs
-
-theorem Alone.one {s s' : S R D X V L O} (a : CAct) (hc : a.alone c way = true) (h : Commit.step p good s a = some s') : Alone p c way s s' := .step a hc .refl h
+  | here h => exact f _ hr h
+  | step a to ha h _ ih => exact .step a to ha h fun n => ih n (.step a (later hr n) (h n))
 
 /-- Nothing is reserved when nobody has the right of way. -/
 theorem CMove.unreserved {s s' : S R D X V L O} (i : Ok p s) (h : s.right = none → s.reserved = []) (m : CMove p s s') : s'.right = none → s'.reserved = [] := by
@@ -107,19 +107,19 @@ theorem placed_waits {s : S R D X V L O} {x y : CConn R D X V L O} {u : Run R L}
     Waits (s.placed good b c x u s.last t late a) c (c, x.req, u.sec) :=
   ⟨hc, hb, _, _, at_set hx, after_queue hq _ _ _ _ _, rfl, rfl, by simp only [S.placed, S.last, length_modifyAt, S.setConn]; exact Nat.le_refl _, rfl⟩
 
-/-- A commit of a run on the newest version, with the clock of now, succeeds. -/
-theorem commit_succeeds (hp : Honest p) (hw : ∀ t ∈ todo, t.1 < workers) {s : S R D X V L O} (h : Reach p good d₀ workers todo s) {x : CConn R D X V L O} {u known}
-    (hx : s.conns[c]? = some x) (hb : s.batch = none) (hq : x.queue = []) (hph : x.phase = .commits u s.last known s.now s.gaveMax) (hu : u.gen = s.gen) (hr : s.right = none ∨ s.right = some c) :
+/-- A commit of a run on the newest version succeeds, if no later time than its own was given out before it began. -/
+theorem commit_succeeds (hp : Honest p) (hw : ∀ t ∈ todo, t.1 < workers) {s : S R D X V L O} (h : Reach p good d₀ workers todo s) {x : CConn R D X V L O} {u known t gave}
+    (hx : s.conns[c]? = some x) (hb : s.batch = none) (hq : x.queue = []) (hph : x.phase = .commits u s.last known t gave) (ht : s.time s.last ≤ t) (hv : gave ≤ t) (hu : u.gen = s.gen) (hr : s.right = none ∨ s.right = some c) :
     ∃ s', step p good s (.publish c false) = some s' ∧ Waits s' c (c, x.req, u.sec) := by
-  obtain ⟨i, a⟩ := reach_ok hp hw h
+  have i := (reach_ok hp hw h).1
   have hg := List.getElem?_eq_getElem (l := s.segs) (i := s.last) (by have := i.batch.ne; simp only [S.last]; omega)
   have o : ∀ ex b, (S.opens { s with excused := ex } b).closing = none ∧ (S.opens { s with excused := ex } b).batch = none ∧ (S.opens { s with excused := ex } b).conns = s.conns ∧
       (S.opens { s with excused := ex } b).segs = s.segs ∧ (S.opens { s with excused := ex } b).gen = s.gen := by intro ex b; cases b <;> exact ⟨rfl, hb, rfl, rfl, rfl⟩
-  have fits : max (s.time s.last) s.gaveMax / (only p u.r u.l known s.now).clock ≤ s.now / (only p u.r u.l known s.now).clock :=
-    Nat.div_le_div_right (by have := i.gave; have := i.time_now a; omega)
-  have h1 : ((only p u.r u.l known s.now).looked.any fun x => decide (s.last < s.stamp x)) = false := by
+  have fits : max (s.time s.last) gave / (only p u.r u.l known t).clock ≤ t / (only p u.r u.l known t).clock :=
+    Nat.div_le_div_right (by omega)
+  have h1 : ((only p u.r u.l known t).looked.any fun x => decide (s.last < s.stamp x)) = false := by
     simp only [List.any_eq_false, decide_eq_true_eq, Nat.not_lt]; exact fun y _ => stamp_le i y
-  have h2 : (!(s.right == some c) && (only p u.r u.l known s.now).writes.any fun x => s.reserved.contains x.1) = false := by
+  have h2 : (!(s.right == some c) && (only p u.r u.l known t).writes.any fun x => s.reserved.contains x.1) = false := by
     rcases hr with hr | hr
     · simp [unreserved hp hw h hr]
     · simp [hr]
@@ -132,61 +132,70 @@ theorem commit_succeeds (hp : Honest p) (hw : ∀ t ∈ todo, t.1 < workers) {s 
   · refine ⟨_, rfl, (o _ _).1, (o _ _).2.1, _, _, at_set (by rw [(o _ _).2.2.1]; exact hx), after_queue hq _ _ _ _ _, rfl, ((o _ _).2.2.2.2).symm ▸ rfl, ?_, rfl⟩
     simp only [S.last, List.length_append, List.length_singleton]; have := i.batch.ne; omega
 
-/-- A run on the newest version that has read the clock of now comes to its end, or begins once more because it was a reading run and wants to change something (2). -/
-theorem run_over (hp : Honest p) (hw : ∀ t ∈ todo, t.1 < workers) {s : S R D X V L O} (h : Reach p good d₀ workers todo s) {x : CConn R D X V L O} {u chg d}
-    (q : Quiet s c x) (hph : x.phase = .runs u s.last d [] chg (some s.now)) (hu : u.gen = s.gen) (hr : s.right = none) (hd : s.last ≤ s.dur) :
-    ∃ s', Alone p c way s s' ∧ (Waits s' c (c, x.req, u.sec) ∨
-      (u.sec = 0 ∧ chg = false ∧ Quiet s' c { x with phase := .ready u.r u.l 0 true } ∧ s'.right = none ∧ s'.last ≤ s'.dur)) := by
-  obtain ⟨i, a⟩ := reach_ok hp hw h
+/-- A run on the newest version that has read the clock comes to its end, or begins once more because it was a reading run and wants to change something (2). -/
+theorem run_over (hp : Honest p) (hw : ∀ t ∈ todo, t.1 < workers) {s : S R D X V L O} (h : Reach p good d₀ workers todo s) {x : CConn R D X V L O} {u chg d t}
+    (q : Quiet s c x) (hph : x.phase = .runs u s.last d [] chg (some t)) (ht : s.time s.last ≤ t) (hv : s.gaveMax ≤ t) (hu : u.gen = s.gen) (hr : s.right = none) (hd : s.last ≤ s.dur) :
+    Comes p c way (fun s' => Waits s' c (c, x.req, u.sec) ∨ (u.sec = 0 ∧ chg = false ∧ Quiet s' c { x with phase := .ready u.r u.l 0 true } ∧ s'.right = none ∧ s'.last ≤ s'.dur)) s := by
+  refine .next (.over c) (by simp [CAct.alone]) fun n => ?_
+  replace h := later h n; replace q : Quiet { s with now := s.now + n } c x := ⟨q.closing, q.batch, q.conn, q.queue⟩
+  replace hph : x.phase = .runs u (S.last { s with now := s.now + n }) d [] chg (some t) := hph
+  replace ht : S.time { s with now := s.now + n } (S.last { s with now := s.now + n }) ≤ t := ht
+  replace hv : S.gaveMax { s with now := s.now + n } ≤ t := hv; replace hu : u.gen = S.gen { s with now := s.now + n } := hu
+  replace hr : S.right { s with now := s.now + n } = none := hr; replace hd : S.last { s with now := s.now + n } ≤ S.dur { s with now := s.now + n } := hd
+  generalize { s with now := s.now + n } = s at *
   have hl : s.lost s.last u.gen = false := by simp [S.lost, hu]
-  have hc : (CAct.over c).alone c way = true := by simp [CAct.alone]
-  have time : ∀ g, s.time s.last / g ≤ s.now / g := fun g => Nat.div_le_div_right (i.time_now a)
-  by_cases hw' : (p.run u.r u.l (on [] (Tables.get d)) s.now).writes = []
-  · by_cases hk : (p.run u.r u.l (on [] (Tables.get d)) s.now).clock = 0
-    · have h1 : step p good s (.over c) = some (s.placed good (p.reads u.r) c x u s.last (s.point s.last u.before) none (p.run u.r u.l (on [] (Tables.get d)) s.now)) := by
+  have time : ∀ g, s.time s.last / g ≤ t / g := fun g => Nat.div_le_div_right ht
+  by_cases hw' : (p.run u.r u.l (on [] (Tables.get d)) t).writes = []
+  · by_cases hk : (p.run u.r u.l (on [] (Tables.get d)) t).clock = 0
+    · have h1 : step p good s (.over c) = some (s.placed good (p.reads u.r) c x u s.last (s.point s.last u.before) none (p.run u.r u.l (on [] (Tables.get d)) t)) := by
         simp only [step, Option.bind_eq_bind, q.conn, Option.bind_some, hph, Option.getD_some, hk, hw', hl, bne_self_eq_false, Bool.false_and, Bool.false_eq_true, ite_false, List.isEmpty_nil,
           Bool.not_true]
-      exact ⟨_, .one (.over c) hc h1, .inl (placed_waits q.closing q.batch q.conn q.queue)⟩
-    · let b := p.run u.r u.l (on [] (Tables.get d)) s.now
-      let s₁ : S R D X V L O := { s.setConn c { x with phase := .asks u s.last (seen [] (Tables.get d) b.looked) s.now } with gave := s.gave.modify x.worker (max (block b.clock s.now)) }
+      exact ⟨_, h1, .here (.inl (placed_waits q.closing q.batch q.conn q.queue))⟩
+    · let b := p.run u.r u.l (on [] (Tables.get d)) t
+      let s₁ : S R D X V L O := { s.setConn c { x with phase := .asks u s.last (seen [] (Tables.get d) b.looked) t } with gave := s.gave.modify x.worker (max (block b.clock t)) }
       have h1 : step p good s (.over c) = some s₁ := by
         simp only [step, Option.bind_eq_bind, q.conn, Option.bind_some, hph, Option.getD_some, hw', hl, bne_iff_ne, ne_eq, hk, not_false_eq_true, ite_true, Option.isNone_some, Bool.and_false,
           Bool.false_eq_true, ite_false, List.isEmpty_nil, Bool.not_true, s₁, b]
-      let y : CConn R D X V L O := { x with phase := .asks u s.last (seen [] (Tables.get d) b.looked) s.now }
-      let b' := only p u.r u.l (seen [] (Tables.get d) b.looked) s.now
-      have hl' : s₁.lost s.last u.gen = false := hl
-      have h2 : step p good s₁ (.place c false) = some (s₁.placed good (p.reads u.r) c y u s₁.last (max (block b'.clock s.now) (s₁.point s.last u.before)) none b') := by
-        have hx : s₁.conns[c]? = some y := at_set q.conn
-        have hc₁ : s₁.closing = none := q.closing
-        have ht : (s.last = s₁.last ∨ (!true) = true ∨ block b'.clock s.now ≤ s₁.time (s.last + 1)) ∧ ((!true) = true ∨ s₁.time s.last / b'.clock ≤ s.now / b'.clock) := ⟨.inl rfl, .inr (time _)⟩
+      let y : CConn R D X V L O := { x with phase := .asks u s.last (seen [] (Tables.get d) b.looked) t }
+      let b' := only p u.r u.l (seen [] (Tables.get d) b.looked) t
+      refine ⟨s₁, h1, .next (.place c false) (by simp [CAct.alone]) fun m => ?_⟩
+      let s₂ : S R D X V L O := { s₁ with now := s₁.now + m }
+      have hl' : s₂.lost s.last u.gen = false := hl
+      have h2 : step p good s₂ (.place c false) = some (s₂.placed good (p.reads u.r) c y u s₂.last (max (block b'.clock t) (s₂.point s.last u.before)) none b') := by
+        have hx : s₂.conns[c]? = some y := at_set q.conn
+        have hc₁ : s₂.closing = none := q.closing
+        have ht : (s.last = s₂.last ∨ (!true) = true ∨ block b'.clock t ≤ s₂.time (s.last + 1)) ∧ ((!true) = true ∨ s₂.time s.last / b'.clock ≤ t / b'.clock) := ⟨.inl rfl, .inr (time _)⟩
         simp only [step, Option.bind_eq_bind, hx, Option.bind_some, y, hl', hc₁, Bool.false_eq_true, ite_false, Option.isSome_none, Bool.and_false, ite_true]
         exact ite_eq_left ht
-      exact ⟨_, (Alone.one (.over c) hc h1).trans (.one (.place c false) (by simp [CAct.alone]) h2), .inl (placed_waits (x := y) q.closing q.batch (at_set q.conn) q.queue)⟩
-  · have hw'' : (p.run u.r u.l (on [] (Tables.get d)) s.now).writes.isEmpty = false := by simpa using hw'
+      exact ⟨_, h2, .here (.inl (placed_waits (x := y) q.closing q.batch (at_set q.conn) q.queue))⟩
+  · have hw'' : (p.run u.r u.l (on [] (Tables.get d)) t).writes.isEmpty = false := by simpa using hw'
     by_cases hs : chg = false ∧ u.sec = 0
     · have h1 : step p good s (.over c) = some (s.setConn c { x with phase := .ready u.r u.l 0 true }) := by
         simp only [step, Option.bind_eq_bind, q.conn, Option.bind_some, hph, Option.getD_some, Option.isNone_some, Bool.and_false, hw'', hs.1, hs.2, Bool.not_false, ite_true, decide_true, Bool.and_true,
           Bool.false_eq_true, ite_false]
-      exact ⟨_, .one (.over c) hc h1, .inr ⟨hs.2, hs.1, ⟨q.closing, q.batch, at_set q.conn, q.queue⟩, hr, hd⟩⟩
-    · let b := p.run u.r u.l (on [] (Tables.get d)) s.now
-      let s₁ : S R D X V L O := { s.setConn c { x with phase := .commits u s.last (seen [] (Tables.get d) b.looked) s.now s.gaveMax } with closing := some c }
+      exact ⟨_, h1, .here (.inr ⟨hs.2, hs.1, ⟨q.closing, q.batch, at_set q.conn, q.queue⟩, hr, hd⟩)⟩
+    · let b := p.run u.r u.l (on [] (Tables.get d)) t
+      let s₁ : S R D X V L O := { s.setConn c { x with phase := .commits u s.last (seen [] (Tables.get d) b.looked) t s.gaveMax } with closing := some c }
       have hs' : (!chg && decide (u.sec = 0)) = false := by cases chg <;> simp_all
       have h1 : step p good s (.over c) = some s₁ := by
         simp only [step, Option.bind_eq_bind, q.conn, Option.bind_some, hph, Option.getD_some, Option.isNone_some, Bool.and_false, hw'', hs', q.closing, Bool.not_false, ite_true,
           Bool.false_eq_true, ite_false, Option.isSome_none, s₁, b]
-      obtain ⟨s', h2, h3⟩ := commit_succeeds (c := c) (u := u) hp hw (.step _ h h1) (at_set q.conn) q.batch q.queue rfl hu (.inl hr)
-      exact ⟨s', (Alone.one (.over c) hc h1).trans (.one _ (by simp [CAct.alone]) h2), .inl h3⟩
+      refine ⟨s₁, h1, .next (.publish c false) (by simp [CAct.alone]) fun m => ?_⟩
+      obtain ⟨s', h2, h3⟩ := commit_succeeds (c := c) (u := u) hp hw (later (.step _ h h1) m) (at_set q.conn) q.batch q.queue rfl ht hv hu (.inl hr)
+      exact ⟨s', h2, .here (.inl h3)⟩
 
 /-- The same from the beginning of the section. -/
 theorem ready_over (hp : Honest p) (hw : ∀ t ∈ todo, t.1 < workers) {s : S R D X V L O} (h : Reach p good d₀ workers todo s) {x : CConn R D X V L O} {r l sec chg}
     (q : Quiet s c x) (hph : x.phase = .ready r l sec chg) (hs : 0 < sec → p.reads r = true) (hr : s.right = none) (hd : s.last ≤ s.dur) :
-    ∃ s', Alone p c way s s' ∧ (Waits s' c (c, x.req, sec) ∨
-      (sec = 0 ∧ chg = false ∧ Quiet s' c { x with phase := .ready r l 0 true } ∧ s'.right = none ∧ s'.last ≤ s'.dur)) := by
+    Comes p c way (fun s' => Waits s' c (c, x.req, sec) ∨ (sec = 0 ∧ chg = false ∧ Quiet s' c { x with phase := .ready r l 0 true } ∧ s'.right = none ∧ s'.last ≤ s'.dur)) s := by
+  refine .next (.begin c) (by simp [CAct.alone]) fun n => ?_
+  replace h := later h n; replace q : Quiet { s with now := s.now + n } c x := ⟨q.closing, q.batch, q.conn, q.queue⟩
+  replace hr : S.right { s with now := s.now + n } = none := hr; replace hd : S.last { s with now := s.now + n } ≤ S.dur { s with now := s.now + n } := hd
+  generalize { s with now := s.now + n } = s at *
   have i := (reach_ok hp hw h).1
   obtain ⟨g, hg⟩ : ∃ g, s.segs[s.last]? = some g := ⟨_, List.getElem?_eq_getElem (by have := i.batch.ne; simp only [S.last]; omega)⟩
   let u : Run R L := ⟨r, l, sec, s.last, s.gen, s.delivered.map (·.1) ++ x.queue.map (·.id), s.now⟩
   let s₁ : S R D X V L O := s.setConn c { x with phase := .runs u s.last g.d [] chg none }
-  let s₂ : S R D X V L O := s₁.setConn c { x with phase := .runs u s.last g.d [] chg (some s.now) }
   have h1 : step p good s (.begin c) = some s₁ := by
     have h2 : (decide (sec > 0) && (!x.queue.isEmpty && true || !p.reads r && true)) = false := by
       rw [q.queue]
@@ -195,11 +204,14 @@ theorem ready_over (hp : Honest p) (hw : ∀ t ∈ todo, t.1 < workers) {s : S R
     simp only [step, Option.bind_eq_bind, q.conn, Option.bind_some, hph]
     rw [h2]
     simp only [q.queue, List.any_nil, Bool.false_eq_true, ite_false, List.foldl_nil, ite_true, h3, hg, Option.bind_some, s₁, u]
-  have h2 : step p good s₁ (.clock c) = some s₂ := by
-    simp only [step, Option.bind_eq_bind, s₁, S.setConn, at_set q.conn, Option.bind_some, s₂]
-  have hx₂ : s₂.conns[c]? = some { x with phase := .runs u s.last g.d [] chg (some s.now) } := at_set (at_set q.conn)
-  obtain ⟨s', h3, h4⟩ := run_over (c := c) (way := way) (s := s₂) hp hw (.step _ (.step _ h h1) h2) ⟨q.closing, q.batch, hx₂, q.queue⟩ rfl rfl hr hd
-  exact ⟨s', ((Alone.one (.begin c) (by simp [CAct.alone]) h1).trans (.one (.clock c) (by simp [CAct.alone]) h2)).trans h3, h4⟩
+  refine ⟨s₁, h1, .next (.clock c) (by simp [CAct.alone]) fun m => ?_⟩
+  let s₂ : S R D X V L O := { s₁ with now := s₁.now + m }
+  let s₃ : S R D X V L O := s₂.setConn c { x with phase := .runs u s.last g.d [] chg (some s₂.now) }
+  have h2 : step p good s₂ (.clock c) = some s₃ := by
+    simp only [step, Option.bind_eq_bind, s₂, s₁, S.setConn, at_set q.conn, Option.bind_some, s₃]
+  have r₃ : Reach p good d₀ workers todo s₃ := .step _ (later (.step _ h h1) m) h2
+  obtain ⟨j, a⟩ := reach_ok hp hw r₃
+  exact ⟨s₃, h2, run_over (c := c) (way := way) (s := s₃) hp hw r₃ ⟨q.closing, q.batch, at_set (at_set q.conn), q.queue⟩ rfl (j.time_now a) j.gave rfl hr hd⟩
 
 /-! ## With the right of way -/
 
@@ -282,33 +294,48 @@ theorem grown_ends (hp : Honest p) (r : R) (l : L) (f : X → V) (t : Nat) :
   have := hN y h1 ⟨N + 1, by rw [h3]; simp⟩
   rw [h2] at this; cases this
 
+/-- Connection `c` has the right of way, runs with the clock `t`, and knows `k`. -/
+structure Way (s : S R D X V L O) (c : Nat) (x : CConn R D X V L O) (u : Run R L) (g : Seg R D L O) (t : Nat) (k : List (X × V)) : Prop where
+  quiet : Quiet s c { x with phase := .way u k (some t) }
+  right : s.right = some c
+  newest : s.segs[s.last]? = some g
+  gen : u.gen = s.gen
+  time : s.time s.last ≤ t
+  gave : s.gaveMax ≤ t
+
 /-- It reserves one thing after the other. -/
-theorem reserves {s : S R D X V L O} {x : CConn R D X V L O} {u : Run R L} {g : Seg R D L O} {t : Nat} (hx : s.conns[c]? = some x) (hc : s.closing = none) (hg : s.segs[s.last]? = some g)
-    (hu : u.gen = s.gen) (n : Nat) : ∃ res, Alone p c true { s.setConn c { x with phase := .way u [] (some t) } with right := some c }
-      { s.setConn c { x with phase := .way u (grown p u.r u.l (Tables.get g.d) t n) (some t) } with right := some c, reserved := res } := by
-  induction n with
-  | zero => exact ⟨s.reserved, .refl⟩
-  | succ n ih =>
-    obtain ⟨res, h1⟩ := ih
+theorem reserves {s : S R D X V L O} {x : CConn R D X V L O} {u : Run R L} {g : Seg R D L O} {t : Nat} (j n : Nat) (w : Way s c x u g t (grown p u.r u.l (Tables.get g.d) t n)) :
+    Comes p c true (fun s' => Way s' c x u g t (grown p u.r u.l (Tables.get g.d) t (n + j))) s := by
+  induction j generalizing s n with
+  | zero => exact .here w
+  | succ j ih =>
+    have e : n + (j + 1) = (n + 1) + j := by omega
+    rw [e]
     cases hf : (only p u.r u.l (grown p u.r u.l (Tables.get g.d) t n) t).looked.find? fun x => !(grown p u.r u.l (Tables.get g.d) t n).any (·.1 == x) with
     | none =>
       have : grown p u.r u.l (Tables.get g.d) t (n + 1) = grown p u.r u.l (Tables.get g.d) t n := by simp only [grown, grow]; rw [hf]
-      rw [this]; exact ⟨res, h1⟩
+      exact ih (n + 1) (this ▸ w)
     | some y =>
       have h2 : grown p u.r u.l (Tables.get g.d) t (n + 1) = grown p u.r u.l (Tables.get g.d) t n ++ [(y, Tables.get g.d y)] := by simp only [grown, grow]; rw [hf]
-      let s₁ : S R D X V L O := { s.setConn c { x with phase := .way u (grown p u.r u.l (Tables.get g.d) t n) (some t) } with right := some c, reserved := res }
-      have hx₁ : s₁.conns[c]? = some { x with phase := .way u (grown p u.r u.l (Tables.get g.d) t n) (some t) } := at_set hx
-      have hc₁ : s₁.closing = none := hc
-      have hu₁ : (u.gen != s₁.gen) = false := by show (u.gen != s.gen) = false; simp [hu]
-      have hg₁ : s₁.segs[s₁.last]? = some g := hg
-      refine ⟨y :: res, h1.trans (.one (.reserve c) (by simp [CAct.alone]) ?_)⟩
-      show step p good s₁ _ = _
-      simp only [step, Option.bind_eq_bind, hx₁, Option.bind_some, hc₁, Option.isSome_none, Bool.false_eq_true, ite_false, hu₁, Option.getD_some, hf, ite_true, hg₁]
-      simp only [s₁, S.setConn, List.set_set, h2]
+      refine .next (.reserve c) (by simp [CAct.alone]) fun m => ?_
+      let s₁ : S R D X V L O := { s with now := s.now + m }
+      let s₂ : S R D X V L O := { s₁.setConn c { x with phase := .way u (grown p u.r u.l (Tables.get g.d) t (n + 1)) (some t) } with reserved := y :: s.reserved }
+      have hx₁ : s₁.conns[c]? = some { x with phase := .way u (grown p u.r u.l (Tables.get g.d) t n) (some t) } := w.quiet.conn
+      have hc₁ : s₁.closing = none := w.quiet.closing
+      have hu₁ : (u.gen != s₁.gen) = false := by show (u.gen != s.gen) = false; simp [w.gen]
+      have hg₁ : s₁.segs[s₁.last]? = some g := w.newest
+      have h3 : step p good s₁ (.reserve c) = some s₂ := by
+        simp only [step, Option.bind_eq_bind, hx₁, Option.bind_some, hc₁, Option.isSome_none, Bool.false_eq_true, ite_false, hu₁, Option.getD_some, hf, ite_true, hg₁]
+        simp only [s₂, h2]; rfl
+      exact ⟨s₂, h3, ih (n + 1) ⟨⟨w.quiet.closing, w.quiet.batch, at_set w.quiet.conn, w.quiet.queue⟩, w.right, w.newest, w.gen, w.time, w.gave⟩⟩
 
 /-- A section with the right of way comes to its end. -/
 theorem way_over (hp : Honest p) (hw : ∀ t ∈ todo, t.1 < workers) {s : S R D X V L O} (h : Reach p good d₀ workers todo s) {x : CConn R D X V L O} {r l sec chg}
-    (q : Quiet s c x) (hph : x.phase = .ready r l sec chg) (hr : s.right = none) : ∃ s', Alone p c true s s' ∧ Waits s' c (c, x.req, sec) := by
+    (q : Quiet s c x) (hph : x.phase = .ready r l sec chg) (hr : s.right = none) : Comes p c true (fun s' => Waits s' c (c, x.req, sec)) s := by
+  refine .next (.right c) (by simp [CAct.alone]) fun n => ?_
+  replace h := later h n; replace q : Quiet { s with now := s.now + n } c x := ⟨q.closing, q.batch, q.conn, q.queue⟩
+  replace hr : S.right { s with now := s.now + n } = none := hr
+  generalize { s with now := s.now + n } = s at *
   have i := (reach_ok hp hw h).1
   obtain ⟨g, hg⟩ : ∃ g, s.segs[s.last]? = some g := ⟨_, List.getElem?_eq_getElem (by have := i.batch.ne; simp only [S.last]; omega)⟩
   let u : Run R L := ⟨r, l, sec, if sec = 0 then s.last else s.dur, s.gen, s.delivered.map (·.1) ++ x.queue.map (·.id), s.now⟩
@@ -316,98 +343,109 @@ theorem way_over (hp : Honest p) (hw : ∀ t ∈ todo, t.1 < workers) {s : S R D
   have h1 : step p good s (.right c) = some s₁ := by
     simp only [step, Option.bind_eq_bind, q.conn, Option.bind_some, hph, hr, q.queue]
     simp [s₁, u, q.queue]
-  have h2 : step p good s₁ (.clock c) = some { s.setConn c { x with phase := .way u [] (some s.now) } with right := some c } := by
-    have hx : s₁.conns[c]? = some { x with phase := .way u [] none } := at_set q.conn
-    simp only [step, Option.bind_eq_bind, hx, Option.bind_some]
-    simp only [s₁, S.setConn, List.set_set]
-  obtain ⟨n, hn⟩ := grown_ends hp r l (Tables.get g.d) s.now
-  obtain ⟨res, h3⟩ := reserves (p := p) (u := u) (t := s.now) q.conn q.closing hg rfl n
-  have a := ((Alone.one (way := true) (.right c) (by simp [CAct.alone]) h1).trans (.one (.clock c) (by simp [CAct.alone]) h2)).trans h3
-  let k := grown p r l (Tables.get g.d) s.now n
-  let s₂ : S R D X V L O := { s.setConn c { x with phase := .way u k (some s.now) } with right := some c, reserved := res }
-  let s₃ : S R D X V L O := { s₂.setConn c { x with phase := .commits u s₂.last k s₂.now s₂.gaveMax } with closing := some c }
-  have h4 : step p good s₂ (.over c) = some s₃ := by
-    have hx : s₂.conns[c]? = some { x with phase := .way u k (some s.now) } := at_set q.conn
-    have hc : s₂.closing = none := q.closing
-    have hl : ((only p r l k s.now).looked.any fun x => !k.any (·.1 == x)) = false := by
+  refine ⟨s₁, h1, .next (.clock c) (by simp [CAct.alone]) fun m => ?_⟩
+  let s₂ : S R D X V L O := { s₁ with now := s₁.now + m }
+  let s₃ : S R D X V L O := s₂.setConn c { x with phase := .way u [] (some s₂.now) }
+  have h2 : step p good s₂ (.clock c) = some s₃ := by
+    have hx : s₂.conns[c]? = some { x with phase := .way u [] none } := at_set q.conn
+    simp only [step, Option.bind_eq_bind, hx, Option.bind_some, s₃]
+  have r₃ : Reach p good d₀ workers todo s₃ := .step _ (later (.step _ h h1) m) h2
+  obtain ⟨j, a⟩ := reach_ok hp hw r₃
+  let t := s₂.now
+  obtain ⟨n, hn⟩ := grown_ends hp r l (Tables.get g.d) t
+  have w : Way s₃ c x u g t (grown p u.r u.l (Tables.get g.d) t 0) := ⟨⟨q.closing, q.batch, at_set (at_set q.conn), q.queue⟩, rfl, hg, rfl, j.time_now a, j.gave⟩
+  refine ⟨s₃, h2, (reserves n 0 w).andThen r₃ fun s h w => ?_⟩
+  rw [Nat.zero_add] at w
+  refine .next (.over c) (by simp [CAct.alone]) fun m => ?_
+  let k := grown p r l (Tables.get g.d) t n
+  let s₄ : S R D X V L O := { s with now := s.now + m }
+  let s₅ : S R D X V L O := { s₄.setConn c { x with phase := .commits u s₄.last k t s₄.gaveMax } with closing := some c }
+  have h4 : step p good s₄ (.over c) = some s₅ := by
+    have hx : s₄.conns[c]? = some { x with phase := .way u k (some t) } := w.quiet.conn
+    have hc : s₄.closing = none := w.quiet.closing
+    have hl : ((only p r l k t).looked.any fun x => !k.any (·.1 == x)) = false := by
       rw [List.any_eq_false]; intro y hy; simpa using hn y hy
     simp only [step, Option.bind_eq_bind, hx, Option.bind_some, Option.getD_some, Option.isNone_some, Bool.and_false, Bool.false_eq_true, ite_false, hc, Option.isSome_none, u]
     rw [hl]
-    simp only [Bool.false_eq_true, ite_false, s₃, u]; rfl
-  obtain ⟨s', h5, h6⟩ := commit_succeeds (c := c) (u := u) hp hw (.step _ (a.steps.reach h) h4) (at_set (at_set q.conn)) q.batch q.queue rfl rfl (.inr rfl)
-  exact ⟨s', (a.trans (.one (.over c) (by simp [CAct.alone]) h4)).trans (.one _ (by simp [CAct.alone]) h5), h6⟩
+    simp only [Bool.false_eq_true, ite_false, s₅, u]
+  refine ⟨s₅, h4, .next (.publish c false) (by simp [CAct.alone]) fun m' => ?_⟩
+  obtain ⟨s', h5, h6⟩ := commit_succeeds (c := c) (u := u) hp hw (later (.step _ (later h m) h4) m') (at_set w.quiet.conn) w.quiet.batch q.queue rfl w.time w.gave w.gen (.inr w.right)
+  exact ⟨s', h5, .here h6⟩
 
 /-! ## To the end -/
 
-/-- The journal process finishes what it has begun, and stores all that is there. -/
-theorem comes_to_rest {s : S R D X V L O} (hc : s.closing = none) (ht : Stages s) :
-    ∃ s', Alone p c way s s' ∧ s'.conns = s.conns ∧ s'.closing = none ∧ s'.right = s.right ∧ s'.batch = none ∧ s'.last ≤ s'.dur ∧ (s.batch = none → s'.gen = s.gen ∧ s'.last = s.last ∧ s'.delivered = s.delivered) := by
-  have rest : ∀ s : S R D X V L O, s.closing = none → s.batch = none → ∃ s', Alone p c way s s' ∧ s'.conns = s.conns ∧ s'.closing = none ∧ s'.right = s.right ∧ s'.batch = none ∧ s'.last ≤ s'.dur ∧
-      s'.gen = s.gen ∧ s'.last = s.last ∧ s'.delivered = s.delivered := by
-    intro s hc hb
+/-- What is left when the journal process has finished what it had begun, and has stored all that is there. -/
+structure Rest (s s' : S R D X V L O) : Prop where
+  conns : s'.conns = s.conns
+  closing : s'.closing = none
+  right : s'.right = s.right
+  batch : s'.batch = none
+  dur : s'.last ≤ s'.dur
+  same : s.batch = none → s'.gen = s.gen ∧ s'.last = s.last
+
+theorem comes_to_rest {s : S R D X V L O} (hc : s.closing = none) (ht : Stages s) : Comes p c way (Rest s) s := by
+  have fsync : ∀ (s₀ s : S R D X V L O) k, s.closing = none → s.batch = some (k, .written) → k = s.last → s.conns = s₀.conns → s.right = s₀.right → (s₀.batch = none → s.gen = s₀.gen ∧ s.last = s₀.last) →
+      Comes p c way (Rest s₀) s := by
+    intro s₀ s k hc hb hk h1 h2 h3
+    exact .next .fsyncOk rfl fun n => ⟨{ s with now := s.now + n, batch := none, synced := k, dur := k }, by simp only [Commit.step, hb], .here ⟨h1, hc, h2, rfl, by rw [hk]; exact Nat.le_refl _, h3⟩⟩
+  have write : ∀ (s₀ s : S R D X V L O) k, s.closing = none → s.batch = some (k, .sealed) → k = s.last → s.conns = s₀.conns → s.right = s₀.right → (s₀.batch = none → s.gen = s₀.gen ∧ s.last = s₀.last) →
+      Comes p c way (Rest s₀) s := by
+    intro s₀ s k hc hb hk h1 h2 h3
+    exact .next .write rfl fun n => ⟨{ s with now := s.now + n, batch := some (k, .written) }, by simp only [Commit.step, hb], fsync s₀ _ k hc rfl hk h1 h2 h3⟩
+  have rest : ∀ s₀ s : S R D X V L O, s.closing = none → s.batch = none → s.conns = s₀.conns → s.right = s₀.right → (s₀.batch = none → s.gen = s₀.gen ∧ s.last = s₀.last) → Comes p c way (Rest s₀) s := by
+    intro s₀ s hc hb h1 h2 h3
     by_cases hd : s.dur < s.last
-    · refine ⟨{ s with batch := none, synced := s.last, dur := s.last }, ?_, rfl, hc, rfl, rfl, Nat.le_refl _, rfl, rfl, rfl⟩
-      let a : S R D X V L O := { s with batch := some (s.last, .sealed) }
-      let b : S R D X V L O := { s with batch := some (s.last, .written) }
-      exact ((Alone.one (s' := a) .seal rfl (by simp [Commit.step, hb, hd, a])).trans (.one (s' := b) .write rfl rfl)).trans (.one .fsyncOk rfl rfl)
-    · exact ⟨s, .refl, rfl, hc, rfl, hb, by omega, rfl, rfl, rfl⟩
+    · exact .next .seal rfl fun n => ⟨{ s with now := s.now + n, batch := some (s.last, .sealed) }, by simp only [Commit.step, hb]; exact ite_eq_left (by show (true && decide (s.dur < s.last)) = true; simpa using hd), write s₀ _ s.last hc rfl rfl h1 h2 h3⟩
+    · exact .here ⟨h1, hc, h2, hb, by omega, h3⟩
   cases hb : s.batch with
-  | none => obtain ⟨s', h1, h2, h3, h4, h5, h6, h7⟩ := rest s hc hb; exact ⟨s', h1, h2, h3, h4, h5, h6, fun _ => h7⟩
+  | none => exact rest s s hc hb rfl rfl fun _ => ⟨rfl, rfl⟩
   | some b =>
     obtain ⟨k, st⟩ := b
-    have next : ∀ s₁ : S R D X V L O, Alone p c way s s₁ → s₁.conns = s.conns → s₁.closing = none → s₁.right = s.right → s₁.batch = none →
-        ∃ s', Alone p c way s s' ∧ s'.conns = s.conns ∧ s'.closing = none ∧ s'.right = s.right ∧ s'.batch = none ∧ s'.last ≤ s'.dur ∧
-          (some (k, st) = (none : Option (Nat × Stage)) → s'.gen = s.gen ∧ s'.last = s.last ∧ s'.delivered = s.delivered) := by
-      intro s₁ a h1 h2 h3 h4
-      obtain ⟨s', h5, h6, h7, h8, h9, h10, _⟩ := rest s₁ h2 h4
-      exact ⟨s', a.trans h5, h6.trans h1, h7, h8.trans h3, h9, h10, fun h => by cases h⟩
+    have no : ∀ {P : Prop}, s.batch = none → P := fun h => by rw [hb] at h; cases h
+    -- what was sealed before may be less than all that is there now
+    have fsync : ∀ s₁ : S R D X V L O, s₁.closing = none → s₁.batch = some (k, .written) → s₁.conns = s.conns → s₁.right = s.right → Comes p c way (Rest s) s₁ := by
+      intro s₁ hc hb h1 h2
+      exact .next .fsyncOk rfl fun n => ⟨{ s₁ with now := s₁.now + n, batch := none, synced := k, dur := k }, by simp only [Commit.step, hb], rest s _ hc rfl h1 h2 no⟩
     cases st with
     | synced | half => have := ht k _ hb; simp at this
-    | written => exact next { s with batch := none, synced := k, dur := k } (.one .fsyncOk rfl (by simp only [Commit.step, hb])) rfl hc rfl rfl
-    | sealed =>
-      let s₁ : S R D X V L O := { s with batch := some (k, .written) }
-      exact next { s with batch := none, synced := k, dur := k } ((Alone.one (s' := s₁) .write rfl (by simp only [Commit.step, hb, s₁])).trans (.one .fsyncOk rfl rfl)) rfl hc rfl rfl
+    | written => exact fsync s hc hb rfl rfl
+    | sealed => exact .next .write rfl fun n => ⟨{ s with now := s.now + n, batch := some (k, .written) }, by simp only [Commit.step, hb], fsync _ hc rfl rfl rfl⟩
     | failed =>
-      exact next { s with segs := s.segs.take (s.dur + 1), info := s.info.take (s.dur + 1), gen := s.gen + 1, ends := s.ends ++ [s.dur], batch := none }
-        (.one .back rfl (by simp [Commit.step, hb, hc])) rfl hc rfl rfl
+      exact .next .back rfl fun n => ⟨{ s with now := s.now + n, segs := s.segs.take (s.dur + 1), info := s.info.take (s.dur + 1), gen := s.gen + 1, ends := s.ends ++ [s.dur], batch := none },
+        by simp [Commit.step, hb, hc], rest s _ hc rfl rfl rfl no⟩
 
-/-- **Who is not disturbed gets an answer.** In every state that can be reached, also right after a failed fsync, a section that is to begin (or to begin again) comes to its end and its
-answer leaves, with nothing but its own steps and those of the journal process: no 500, no second attempt but the one of a reading run that wants to change something (2), and
-the right of way only for a section after a wait whose route may change something. Assumed: nobody else is in the middle of a commit or has the right of way, and the answers before it have
-left (`commit_leaves`). -/
+/-- **Who is not disturbed gets an answer, however slow everything is.** In every state that can be reached, also right after a failed fsync, a section that is to begin (or to begin again) comes to
+its end and its answer leaves, with nothing but its own steps and those of the journal process, whatever time passes before each of them (`Comes`): no 500, no second attempt but the one of a
+reading run that wants to change something (2), and the right of way only for a section after a wait whose route may change something. Assumed, and needed: nobody else is in the middle of a
+commit or has the right of way, and the answers before it have left (`commit_leaves`). -/
 theorem alone_answers (hp : Honest p) (hw : ∀ t ∈ todo, t.1 < workers) {s : S R D X V L O} (h : Reach p good d₀ workers todo s) {x : CConn R D X V L O} {r l sec chg}
     (hx : s.conns[c]? = some x) (hph : x.phase = .ready r l sec chg) (hq : x.queue = []) (hc : s.closing = none) (hr : s.right = none) :
-    ∃ s', Alone p c (decide (0 < sec) && !p.reads r) s s' ∧ (c, x.req, sec) ∈ s'.delivered.map (·.1) := by
+    Comes p c (decide (0 < sec) && !p.reads r) (fun s' => (c, x.req, sec) ∈ s'.delivered.map (·.1)) s := by
   -- when it waits, it leaves
-  have leaves : ∀ (way : Bool) (s : S R D X V L O), Reach p good d₀ workers todo s → ∀ i, Waits s c i → ∃ s', Alone p c way s s' ∧ i ∈ s'.delivered.map (·.1) := by
+  have leaves : ∀ (way : Bool) (s : S R D X V L O), Reach p good d₀ workers todo s → ∀ i, Waits s c i → Comes p c way (fun s' => i ∈ s'.delivered.map (·.1)) s := by
     intro way s h i q
     obtain ⟨y, w, h1, h2, h3, h4, h5, h6⟩ := q.queue
-    obtain ⟨s', a, h7, _, _, _, h8, h9⟩ := comes_to_rest (p := p) (c := c) (way := way) q.closing (holder hp hw h).2
-    obtain ⟨h9, h10, h11⟩ := h9 q.batch
-    have hv : s'.verdict w = .yes := by simp only [S.verdict, h6, Bool.false_eq_true, ite_false, h4, h9, ite_true]; rw [ite_eq_left]; omega
-    refine ⟨_, a.trans (.one (.leave c) (by simp [CAct.alone]) (by simp only [Commit.step, h7, h1, Option.bind_eq_bind, Option.bind_some, h2, hv]; rfl)), ?_⟩
+    refine (comes_to_rest q.closing (holder hp hw h).2).andThen h fun s' _ a => .next (.leave c) (by simp [CAct.alone]) fun n => ?_
+    obtain ⟨h9, h10⟩ := a.same q.batch
+    have h8 := a.dur
+    let s₂ : S R D X V L O := { s' with now := s'.now + n }
+    have h7 : s₂.conns[c]? = some y := by show s'.conns[c]? = _; rw [a.conns, h1]
+    have hv : s₂.verdict w = .yes := by
+      have e1 : s₂.gen = s.gen := h9
+      have e2 : w.k ≤ s₂.dur := by show w.k ≤ s'.dur; omega
+      simp only [S.verdict, h6, Bool.false_eq_true, ite_false, h4, e1, ite_true, e2]
+    refine ⟨_, by show step p good s₂ _ = _; simp only [Commit.step, h7, Option.bind_eq_bind, Option.bind_some, h2, hv]; rfl, .here ?_⟩
     simp [h3]
-  obtain ⟨s₁, a₁, h1, h2, h3, h4, h5, _⟩ := comes_to_rest (p := p) (c := c) (way := decide (0 < sec) && !p.reads r) hc (holder hp hw h).2
-  have r₁ := a₁.steps.reach h
-  have q : Quiet s₁ c x := ⟨h2, h4, h1 ▸ hx, hq⟩
+  refine (comes_to_rest hc (holder hp hw h).2).andThen h fun s₁ r₁ a => ?_
+  have q : Quiet s₁ c x := ⟨a.closing, a.batch, a.conns ▸ hx, hq⟩
   cases hway : decide (0 < sec) && !p.reads r with
-  | true =>
-    rw [hway] at a₁
-    obtain ⟨s₂, a₂, h6⟩ := way_over hp hw r₁ q hph (h3.trans hr)
-    obtain ⟨s₃, a₃, h7⟩ := leaves true s₂ (a₂.steps.reach r₁) _ h6
-    exact ⟨s₃, (a₁.trans a₂).trans a₃, h7⟩
+  | true => exact (way_over hp hw r₁ q hph (a.right.trans hr)).andThen r₁ fun s₂ r₂ h6 => leaves true s₂ r₂ _ h6
   | false =>
-    rw [hway] at a₁
     have hs : 0 < sec → p.reads r = true := by intro h0; simpa [h0] using hway
-    obtain ⟨s₂, a₂, h6⟩ := ready_over (way := false) hp hw r₁ q hph hs (h3.trans hr) h5
-    have r₂ := a₂.steps.reach r₁
+    refine (ready_over hp hw r₁ q hph hs (a.right.trans hr) a.dur).andThen r₁ fun s₂ r₂ h6 => ?_
     rcases h6 with h6 | ⟨rfl, _, h6, h7, h8⟩
-    · obtain ⟨s₃, a₃, h7⟩ := leaves false s₂ r₂ _ h6
-      exact ⟨s₃, (a₁.trans a₂).trans a₃, h7⟩
-    · obtain ⟨s₃, a₃, h9⟩ := ready_over (way := false) hp hw r₂ h6 rfl (by simp) h7 h8
-      have h9 := h9.resolve_right (by simp)
-      obtain ⟨s₄, a₄, h10⟩ := leaves false s₃ (a₃.steps.reach r₂) _ h9
-      exact ⟨s₄, ((a₁.trans a₂).trans a₃).trans a₄, h10⟩
+    · exact leaves false s₂ r₂ _ h6
+    · exact (ready_over hp hw r₂ h6 rfl (by simp) h7 h8).andThen r₂ fun s₃ r₃ h9 => leaves false s₃ r₃ _ (h9.resolve_right (by simp))
 
 /-! ## Without a failed fsync there is no 500 -/
 

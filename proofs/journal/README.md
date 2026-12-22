@@ -20,7 +20,7 @@ theorems are about the code, and **a change of `journal.c` that is not made in `
 | `Today.lean` | for each of the fixes a run that goes wrong without it; that the assumptions are needed; that the theorems are not empty |
 | `Small.lean`, `SmallMain.lean`, `Walk.lean` | a program that goes through all small runs and prints the shortest one that goes wrong |
 | `Replay.lean`, `ReplayMain.lean`, `tie/` | the comparison with the C code |
-| `claims.txt` | what the main theorems say, the definitions that they use, and the names of the small runs: written by `check.sh`, compared by it |
+| `claims.txt` | what the main theorems say, the definitions that they use, and the small runs with the number of their states: written by `check.sh`, compared by it |
 
 ## The theorems
 
@@ -36,11 +36,12 @@ theorems are about the code, and **a change of `journal.c` that is not made in `
 They are proven for `fixed`: the code with four changes. Without any one of them a promise can be broken (`Today.lean`): `openSyncs` (the start makes last what it has read, and the name of the
 file), `cutSyncs` (a cut after a failed fsync is made last, and no line is written before that has worked), `dirSyncs` (a failed fsync of the folder is not ignored), `fetchWaits` (`fetch` waits for the
 fsync before its first byte). The first three are `tie/journal-fix.patch`, for a `journal.c` that does not have them yet. The fourth is a change of `web.c` and `fetch.c`: **`tie/` has no `fetch`, so for requests to
-other services `told_stays` is proven and not compared with the code** (the change has a test of its own, `fetch_stored.py`).
+other services `told_stays` is proven and not compared with the code** (the change has a test of its own, `tests/native/fetch_stored.py`).
 
-**In doubt.** If the cut after a failed fsync fails as well, or the fsync behind the cut, a power loss can bring the lost lines back (`doubt` in the model). Then neither "stored" nor "did not happen" is true, and
-the server must close the connection without an answer; `refused_stays` says nothing about such a change. The server knows the case (`refused_stays`, second half: only while `broken`). A `web.c` that answers
-500 there breaks the promise of 500. `tie/` counts these cases (`DOUBT`) and does not look at `web.c`.
+**In doubt.** If the cut after a failed fsync fails as well, or the fsync behind the cut, a kill or a power loss can bring the lost lines back (`doubt` in the model). Then neither "stored" nor "did not happen" is true, and
+the server must close the connection without an answer; `refused_stays` says nothing about such a change. The server knows the case (`refused_stays`, second half: only while `broken`). **A `web.c`
+that does not ask `data_in_doubt` answers 500 to these requests as to all others whose change is lost (`web.c:rt_data_lost`), and such a 500 can be wrong.** That is so up to version 0.2.6. `tie/` counts these cases (`DOUBT`) and does not look
+at `web.c`.
 
 ## What is assumed
 
@@ -49,7 +50,7 @@ the server must close the connection without an answer; `refused_stays` says not
 | assumption | why it holds, and what happens if not | what fails when it no longer does |
 |---|---|---|
 | An fsync that says "ok" has stored everything written before it, except lines whose fsync has failed earlier | `journal.c:sys_fsync`: on macOS `F_FULLFSYNC` (the call `fcntl` with the number 51: `journal.c:fd, 51`), on Linux `fsync`; a disk that lies breaks every database | only the place: no test can pull the plug |
-| `Repaired`: the program does not end while lines are in the file whose fsync has failed. Two cases: it is killed between a failed fsync and the cut behind it (`journal.c:data_sync`, a few microseconds), or **the fsync at a start fails, the program ends itself, and a service manager starts it again** | needed: `without_repaired` for the first case, `without_repaired'` for the second. Linux forgets which lines it did not store, so the next start cannot know it either, unless the file says up to where it is safe | nothing; `tie/` counts such losses, they are no error there |
+| `Repaired`: the program does not end while lines are in the file whose fsync has failed. Three cases: it is killed between a failed fsync and the cut behind it (`journal.c:data_sync`), a few microseconds; **that cut fails as well, and the program is killed before a later one works, which is as long as the disk is bad**; or **the fsync at a start fails, the program ends itself, and a service manager starts it again** | needed: `without_repaired`, `without_repaired''` and `without_repaired'` in this order. Linux forgets which lines it did not store, so the next start cannot know it either, unless the file says up to where it is safe | nothing; `tie/` counts such losses, they are no error there |
 | `FrontToBack`, only for `starts_again`: after a power loss no later write of a file is there without the ones before it | needed: `out_of_order`. Then the program refuses to start, and nothing is lost | - |
 | `rename` is all or nothing; a cut is not overtaken by later writes at the same place | what journaling file systems do | - |
 | The folder can be synced | most file systems can. Where the system says that it cannot, the service goes on; then a power loss may bring back the file from before it was written anew | - |

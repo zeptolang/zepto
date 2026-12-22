@@ -7,15 +7,28 @@ fun {D} [Tables D Nat Nat] rules p d₀ =>
     Commit.Reach p rules d₀ 2 todo s ∧
       (∀ (t : Nat × List Rk), t ∈ todo → t.fst < 2) ∧
         ¬(Right p.toProg d₀ (List.map (fun x => x.snd) todo) (S.abs p s) ∧ s.blamed = false)
-def Cores.Serial : {R D L O : Type} → Prog R D L O → D → List (Exec R L O) → D → Prop :=
-fun {R D L O} p d x x_1 => List.brecOn (motive := fun x => D → D → Prop) x (Serial._f p) d x_1
-def Cores.Goes : {R D L O : Type} → Prog R D L O → List (Exec R L O) → List Cores.Id → Nat → Nat → R → L → Nat → Prop :=
-fun {R D L O} p seen ids c q r l x =>
-  match x with
-  | 0 => l = p.start r
-  | n.succ => (c, q, n) ∈ ids ∧ ∃ a, a ∈ seen ∧ a.id = (c, q, n) ∧ a.r = r ∧ a.next = some l
-def Cores.Orderly : {R D L O : Type} → Prog R D L O → List (Exec R L O) → List (Exec R L O) → Prop :=
-fun {R D L O} p seen x => List.brecOn (motive := fun x => List (Exec R L O) → Prop) x (Orderly._f p) seen
+equations:
+@[backward_defeq] theorem Cores.Serial.eq_1 : ∀ {R D L O : Type} (p : Prog R D L O) (d x : D), Serial p d [] x = (d = x)
+@[backward_defeq] theorem Cores.Serial.eq_2 : ∀ {R D L O : Type} (p : Prog R D L O) (d x : D) (e : Exec R L O)
+  (es : List (Exec R L O)),
+  Serial p d (e :: es) x =
+    ((p.sect e.r e.l d e.clk).out = e.out ∧
+      (p.sect e.r e.l d e.clk).next = e.next ∧
+        (p.sect e.r e.l d e.clk).new.isSome = e.changed ∧ Serial p ((p.sect e.r e.l d e.clk).new.getD d) es x)
+equations:
+@[backward_defeq] theorem Cores.Goes.eq_1 : ∀ {R D L O : Type} (p : Prog R D L O) (seen : List (Exec R L O))
+  (ids : List Cores.Id) (c q : Nat) (r : R) (l : L), Goes p seen ids c q r l 0 = (l = p.start r)
+@[backward_defeq] theorem Cores.Goes.eq_2 : ∀ {R D L O : Type} (p : Prog R D L O) (seen : List (Exec R L O))
+  (ids : List Cores.Id) (c q : Nat) (r : R) (l : L) (n : Nat),
+  Goes p seen ids c q r l n.succ = ((c, q, n) ∈ ids ∧ ∃ a, a ∈ seen ∧ a.id = (c, q, n) ∧ a.r = r ∧ a.next = some l)
+equations:
+@[backward_defeq] theorem Cores.Orderly.eq_1 : ∀ {R D L O : Type} (p : Prog R D L O) (seen : List (Exec R L O)),
+  Orderly p seen [] = True
+@[backward_defeq] theorem Cores.Orderly.eq_2 : ∀ {R D L O : Type} (p : Prog R D L O) (seen : List (Exec R L O))
+  (e : Exec R L O) (es : List (Exec R L O)),
+  Orderly p seen (e :: es) =
+    ((∀ (i : Cores.Id), i ∈ e.before → ∃ a, a ∈ seen ∧ a.id = i) ∧
+      Goes p seen e.before e.id.fst e.id.snd.fst e.r e.l e.id.snd.snd ∧ Orderly p (seen ++ [e]) es)
 structure Cores.Right {R D L O : Type} (p : Prog R D L O) (d₀ : D) (todo : List (List R)) (s : C R D L O) : Prop
 number of parameters: 8
 fields:
@@ -213,15 +226,459 @@ fun c way x =>
   | CAct.fsyncOk => true
   | CAct.back => true
   | x => false
-inductive Cores.Commit.Alone : {R D X V L O : Type} →
-  [BEq X] → [Tables D X V] → [Inhabited V] → CProg R X V L O → Nat → Bool → S R D X V L O → S R D X V L O → Prop
+inductive Cores.Commit.Comes : {R D X V L O : Type} →
+  [BEq X] →
+    [Tables D X V] → [Inhabited V] → CProg R X V L O → Nat → Bool → (S R D X V L O → Prop) → S R D X V L O → Prop
 number of parameters: 13
 constructors:
-Cores.Commit.Alone.refl : ∀ {R D X V L O : Type} [inst : BEq X] [inst_1 : Tables D X V] [inst_2 : Inhabited V]
-  {p : CProg R X V L O} {c : Nat} {way : Bool} {s : S R D X V L O}, Alone p c way s s
-Cores.Commit.Alone.step : ∀ {R D X V L O : Type} [inst : BEq X] [inst_1 : Tables D X V] [inst_2 : Inhabited V]
-  {p : CProg R X V L O} {c : Nat} {way : Bool} {s s' s'' : S R D X V L O} (a : CAct),
-  CAct.alone c way a = true → Alone p c way s s' → Commit.step p Commit.good s' a = some s'' → Alone p c way s s''
+Cores.Commit.Comes.here : ∀ {R D X V L O : Type} [inst : BEq X] [inst_1 : Tables D X V] [inst_2 : Inhabited V]
+  {p : CProg R X V L O} {c : Nat} {way : Bool} {Q : S R D X V L O → Prop} {s : S R D X V L O}, Q s → Comes p c way Q s
+Cores.Commit.Comes.step : ∀ {R D X V L O : Type} [inst : BEq X] [inst_1 : Tables D X V] [inst_2 : Inhabited V]
+  {p : CProg R X V L O} {c : Nat} {way : Bool} {Q : S R D X V L O → Prop} {s : S R D X V L O} (a : CAct)
+  (to : Nat → S R D X V L O),
+  CAct.alone c way a = true →
+    (∀ (n : Nat),
+        Commit.step p Commit.good
+            { now := s.now + n, segs := s.segs, info := s.info, dur := s.dur, gen := s.gen, ends := s.ends,
+              closing := s.closing, right := s.right, reserved := s.reserved, batch := s.batch, synced := s.synced,
+              gave := s.gave, conns := s.conns, delivered := s.delivered, refused := s.refused, blamed := s.blamed,
+              excused := s.excused }
+            a =
+          some (to n)) →
+      (∀ (n : Nat), Comes p c way Q (to n)) → Comes p c way Q s
+def Cores.Commit.step : {R D X V L O : Type} →
+  [BEq X] → [Tables D X V] → [Inhabited V] → CProg R X V L O → CRules → S R D X V L O → CAct → Option (S R D X V L O) :=
+fun {R D X V L O} [BEq X] [Tables D X V] [Inhabited V] p rules s x =>
+  match x with
+  | CAct.tick n =>
+    some
+      { now := s.now + n, segs := s.segs, info := s.info, dur := s.dur, gen := s.gen, ends := s.ends,
+        closing := s.closing, right := s.right, reserved := s.reserved, batch := s.batch, synced := s.synced,
+        gave := s.gave, conns := s.conns, delivered := s.delivered, refused := s.refused, blamed := s.blamed,
+        excused := s.excused }
+  | CAct.start c => do
+    let x ← s.conns[c]?
+    match x.phase, x.todo with
+      | CPhase.idle, r :: rest =>
+        some
+          (s.setConn c
+            { worker := x.worker, todo := rest, req := x.req + 1, phase := CPhase.ready r (p.start r) 0 !p.reads r,
+              queue := x.queue })
+      | x, x_1 => none
+  | CAct.begin c => do
+    let x ← s.conns[c]?
+    match x.phase with
+      | CPhase.ready r l sec chg =>
+        if (decide (sec > 0) && (!x.queue.isEmpty && rules.sentFirst || !p.reads r && rules.wayFirst)) = true then none
+        else
+          if (x.queue.any fun w => s.verdict w == Verdict.lost) = true then none
+          else
+            have own := List.foldl (fun m w => max m w.k) 0 x.queue;
+            have v := if chg = true then s.last else if rules.ownNewest = true then max s.dur own else s.dur;
+            do
+            let g ← s.segs[v]?
+            some
+                (s.setConn c
+                  { worker := x.worker, todo := x.todo, req := x.req,
+                    phase :=
+                      CPhase.runs
+                        { r := r, l := l, sec := sec, k := v, gen := s.gen,
+                          before := List.map (fun x => x.fst) s.delivered ++ List.map (fun x => x.id) x.queue,
+                          since := s.now }
+                        v g.d [] chg none,
+                    queue := x.queue })
+      | x => none
+  | CAct.clock c => do
+    let x ← s.conns[c]?
+    match x.phase with
+      | CPhase.runs u v d known chg none =>
+        some
+          (s.setConn c
+            { worker := x.worker, todo := x.todo, req := x.req, phase := CPhase.runs u v d known chg (some s.now),
+              queue := x.queue })
+      | CPhase.way u known none =>
+        some
+          (s.setConn c
+            { worker := x.worker, todo := x.todo, req := x.req, phase := CPhase.way u known (some s.now),
+              queue := x.queue })
+      | x => none
+  | CAct.forward c n => do
+    let x ← s.conns[c]?
+    match x.phase with
+      | CPhase.runs u v d known true clk =>
+        have a := p.run u.r u.l (on known (Tables.get d)) (clk.getD 0);
+        do
+        let newest ← s.segs[s.last]?
+        have far : List X := List.take n a.looked
+        if
+              u.gen = s.gen ∧
+                v < s.last ∧
+                  n ≤ a.looked.length ∧
+                    known.length ≤ n ∧
+                      ((!rules.forwardChecks) = true ∨ (far.all fun x => decide (s.stamp x ≤ v)) = true) then
+            some
+              (s.setConn c
+                { worker := x.worker, todo := x.todo, req := x.req,
+                  phase := CPhase.runs u s.last newest.d (seen known (Tables.get d) far) true clk, queue := x.queue })
+          else none
+      | x => none
+  | CAct.over c => do
+    let x ← s.conns[c]?
+    match x.phase with
+      | CPhase.runs u v d known chg clk =>
+        have a := p.run u.r u.l (on known (Tables.get d)) (clk.getD 0);
+        have all := seen known (Tables.get d) a.looked;
+        if (a.clock != 0 && clk.isNone) = true then none
+        else
+          if (!a.writes.isEmpty) = true then
+            if (!chg && decide (u.sec = 0)) = true then
+              some
+                (s.setConn c
+                  { worker := x.worker, todo := x.todo, req := x.req, phase := CPhase.ready u.r u.l 0 true,
+                    queue := x.queue })
+            else
+              if s.closing.isSome = true then none
+              else
+                some
+                  (have __src :=
+                    s.setConn c
+                      { worker := x.worker, todo := x.todo, req := x.req,
+                        phase := CPhase.commits u v all (clk.getD 0) s.gaveMax, queue := x.queue };
+                  { now := __src.now, segs := __src.segs, info := __src.info, dur := __src.dur, gen := __src.gen,
+                    ends := __src.ends, closing := some c, right := __src.right, reserved := __src.reserved,
+                    batch := __src.batch, synced := __src.synced, gave := __src.gave, conns := __src.conns,
+                    delivered := __src.delivered, refused := __src.refused, blamed := __src.blamed,
+                    excused := __src.excused })
+          else
+            if s.lost v u.gen = true then some (s.thrown c x u chg)
+            else
+              if (a.clock != 0) = true then
+                have t := clk.getD 0;
+                some
+                  (have __src :=
+                    s.setConn c
+                      { worker := x.worker, todo := x.todo, req := x.req, phase := CPhase.asks u v all t,
+                        queue := x.queue };
+                  { now := __src.now, segs := __src.segs, info := __src.info, dur := __src.dur, gen := __src.gen,
+                    ends := __src.ends, closing := __src.closing, right := __src.right, reserved := __src.reserved,
+                    batch := __src.batch, synced := __src.synced,
+                    gave := s.gave.modify x.worker (max (block a.clock t)), conns := __src.conns,
+                    delivered := __src.delivered, refused := __src.refused, blamed := __src.blamed,
+                    excused := __src.excused })
+              else some (S.placed rules (p.reads u.r) s c x u v (s.point v u.before) none a)
+      | CPhase.way u known clk =>
+        have a := only p u.r u.l known (clk.getD 0);
+        if (a.clock != 0 && clk.isNone) = true then none
+        else
+          if (a.looked.any fun x => !known.any fun x_1 => x_1.fst == x) = true then none
+          else
+            if s.closing.isSome = true then none
+            else
+              some
+                (have __src :=
+                  s.setConn c
+                    { worker := x.worker, todo := x.todo, req := x.req,
+                      phase := CPhase.commits u s.last known (clk.getD 0) s.gaveMax, queue := x.queue };
+                { now := __src.now, segs := __src.segs, info := __src.info, dur := __src.dur, gen := __src.gen,
+                  ends := __src.ends, closing := some c, right := __src.right, reserved := __src.reserved,
+                  batch := __src.batch, synced := __src.synced, gave := __src.gave, conns := __src.conns,
+                  delivered := __src.delivered, refused := __src.refused, blamed := __src.blamed,
+                  excused := __src.excused })
+      | x => none
+  | CAct.place c slow => do
+    let x ← s.conns[c]?
+    match x.phase with
+      | CPhase.asks u v known t =>
+        have a := only p u.r u.l known t;
+        if s.lost v u.gen = true then some (s.thrown c x u !p.reads u.r)
+        else
+          if (rules.closingWaits && s.closing.isSome) = true then none
+          else
+            have s :=
+              if rules.gaveStays = true then s
+              else
+                { now := s.now, segs := s.segs, info := s.info, dur := s.dur, gen := s.gen, ends := s.ends,
+                  closing := s.closing, right := s.right, reserved := s.reserved, batch := s.batch, synced := s.synced,
+                  gave := s.gave.set x.worker 0, conns := s.conns, delivered := s.delivered, refused := s.refused,
+                  blamed := s.blamed, excused := s.excused };
+            if
+                (v = s.last ∨ (!rules.timeChecks) = true ∨ block a.clock t ≤ s.time (v + 1)) ∧
+                  ((!rules.ownTime) = true ∨ s.time v / a.clock ≤ t / a.clock) then
+              some (S.placed rules (p.reads u.r) s c x u v (max (block a.clock t) (s.point v u.before)) none a)
+            else
+              if slow = true ∧ u.since + 5 ≤ s.now then
+                some
+                  (have __src := S.placed rules (p.reads u.r) s c x u v (s.point v u.before) (some t) a;
+                  { now := __src.now, segs := __src.segs, info := __src.info, dur := __src.dur, gen := __src.gen,
+                    ends := __src.ends, closing := __src.closing, right := __src.right, reserved := __src.reserved,
+                    batch := __src.batch, synced := __src.synced, gave := __src.gave, conns := __src.conns,
+                    delivered := __src.delivered, refused := __src.refused, blamed := __src.blamed,
+                    excused := (c, x.req, u.sec) :: s.excused })
+              else do
+                let newest ← s.segs[s.last]?
+                some
+                    (s.setConn c
+                      { worker := x.worker, todo := x.todo, req := x.req,
+                        phase :=
+                          CPhase.runs
+                            { r := u.r, l := u.l, sec := u.sec, k := u.k, gen := s.gen, before := u.before,
+                              since := s.now }
+                            s.last newest.d [] (!p.reads u.r) none,
+                        queue := x.queue })
+      | x => none
+  | CAct.publish c slow => do
+    let x ← s.conns[c]?
+    match x.phase with
+      | CPhase.commits u v known clk gave =>
+        have mine := s.right == some c;
+        do
+        let newest ← s.segs[s.last]?
+        have a : Did X V L O := only p u.r u.l known clk
+        have reached : Nat := max (s.time s.last) gave
+        have t : Nat := max (block a.clock clk) reached
+        have fits : Bool := !rules.clockChecks || decide (reached / a.clock ≤ clk / a.clock)
+        if
+              (((rules.backChanges && u.gen != s.gen ||
+                      !mine && rules.commitChecks && a.looked.any fun x => decide (v < s.stamp x)) ||
+                    !mine && rules.reservedHolds &&
+                      a.writes.any fun x =>
+                        match x with
+                        | (x, snd) => s.reserved.contains x) ||
+                  !fits && !(mine && rules.wayLate) && !(slow && decide (u.since + 5 ≤ s.now))) =
+                true then
+            if (decide (u.sec = 0) && !mine) = true then
+              some
+                ((s.opens mine).setConn c
+                  { worker := x.worker, todo := x.todo, req := x.req, phase := CPhase.ready u.r u.l 0 true,
+                    queue := x.queue })
+            else
+              some
+                (have __src :=
+                  (s.opens mine).setConn c
+                    { worker := x.worker, todo := x.todo, req := x.req, phase := CPhase.fails u, queue := x.queue };
+                { now := __src.now, segs := __src.segs, info := __src.info, dur := __src.dur, gen := __src.gen,
+                  ends := __src.ends, closing := __src.closing, right := __src.right, reserved := __src.reserved,
+                  batch := __src.batch, synced := __src.synced, gave := __src.gave, conns := __src.conns,
+                  delivered := __src.delivered, refused := __src.refused,
+                  blamed := s.blamed || (mine || decide (0 < u.sec) && !p.reads u.r) && u.gen == s.gen,
+                  excused := __src.excused })
+          else
+            have s :=
+              { now := s.now, segs := s.segs, info := s.info, dur := s.dur, gen := s.gen, ends := s.ends,
+                closing := s.closing, right := s.right, reserved := s.reserved, batch := s.batch, synced := s.synced,
+                gave := s.gave, conns := s.conns, delivered := s.delivered, refused := s.refused, blamed := s.blamed,
+                excused := if fits = true then s.excused else (c, x.req, u.sec) :: s.excused };
+            have late := if fits = true then none else some clk;
+            if a.writes.isEmpty = true then
+              some
+                (have __src := S.placed rules (p.reads u.r) (s.opens mine) c x u s.last t late a;
+                { now := __src.now, segs := __src.segs, info := __src.info, dur := __src.dur, gen := __src.gen,
+                  ends := __src.ends, closing := __src.closing, right := __src.right, reserved := __src.reserved,
+                  batch := __src.batch, synced := __src.synced,
+                  gave := s.gave.modify x.worker (max (block a.clock clk)), conns := __src.conns,
+                  delivered := __src.delivered, refused := __src.refused, blamed := __src.blamed,
+                  excused := __src.excused })
+            else
+              some
+                (have __src :=
+                  (s.opens mine).setConn c
+                    (CConn.after rules x
+                      { id := (c, x.req, u.sec), out := a.out, free := false, k := s.last + 1, gen := s.gen,
+                        more := false }
+                      u.r u.sec (p.reads u.r) a.next);
+                { now := __src.now,
+                  segs :=
+                    s.segs ++
+                      [{ d := Tables.put newest.d a.writes,
+                          made :=
+                            some
+                              { id := (c, x.req, u.sec), r := u.r, l := u.l, t := t, changed := true, out := a.out,
+                                next := a.next, before := u.before, late := late },
+                          reads := [], cap := none }],
+                  info := s.info ++ [(List.map (fun x => x.fst) a.writes, if rules.timeGrows = true then t else clk)],
+                  dur := __src.dur, gen := __src.gen, ends := __src.ends, closing := __src.closing,
+                  right := __src.right, reserved := __src.reserved, batch := __src.batch, synced := __src.synced,
+                  gave := __src.gave, conns := __src.conns, delivered := __src.delivered, refused := __src.refused,
+                  blamed := __src.blamed, excused := __src.excused })
+      | x => none
+  | CAct.right c => do
+    let x ← s.conns[c]?
+    match x.phase with
+      | CPhase.ready r l sec chg =>
+        if
+            s.right.isSome = true ∨
+              sec > 0 ∧ rules.sentFirst = true ∧ (!x.queue.isEmpty) = true ∨
+                (x.queue.any fun w => s.verdict w == Verdict.lost) = true then
+          none
+        else
+          some
+            (have __src :=
+              s.setConn c
+                { worker := x.worker, todo := x.todo, req := x.req,
+                  phase :=
+                    CPhase.way
+                      { r := r, l := l, sec := sec, k := if sec = 0 then s.last else s.dur, gen := s.gen,
+                        before := List.map (fun x => x.fst) s.delivered ++ List.map (fun x => x.id) x.queue,
+                        since := s.now }
+                      [] none,
+                  queue := x.queue };
+            { now := __src.now, segs := __src.segs, info := __src.info, dur := __src.dur, gen := __src.gen,
+              ends := __src.ends, closing := __src.closing, right := some c, reserved := __src.reserved,
+              batch := __src.batch, synced := __src.synced, gave := __src.gave, conns := __src.conns,
+              delivered := __src.delivered, refused := __src.refused, blamed := __src.blamed,
+              excused := __src.excused })
+      | x => none
+  | CAct.reserve c => do
+    let x ← s.conns[c]?
+    match x.phase with
+      | CPhase.way u known clk =>
+        if s.closing.isSome = true then none
+        else
+          if (u.gen != s.gen) = true then
+            some
+              ((s.opens true).setConn c
+                { worker := x.worker, todo := x.todo, req := x.req, phase := CPhase.fails u, queue := x.queue })
+          else
+            have a := only p u.r u.l known (clk.getD 0);
+            do
+            let y ← List.find? (fun x => !known.any fun x_1 => x_1.fst == x) a.looked
+            let g ← s.segs[if rules.reservesFirst = true then s.last else s.dur]?
+            some
+                (have __src :=
+                  s.setConn c
+                    { worker := x.worker, todo := x.todo, req := x.req,
+                      phase := CPhase.way u (known ++ [(y, Tables.get g.d y)]) clk, queue := x.queue };
+                { now := __src.now, segs := __src.segs, info := __src.info, dur := __src.dur, gen := __src.gen,
+                  ends := __src.ends, closing := __src.closing, right := __src.right, reserved := y :: s.reserved,
+                  batch := __src.batch, synced := __src.synced, gave := __src.gave, conns := __src.conns,
+                  delivered := __src.delivered, refused := __src.refused, blamed := __src.blamed,
+                  excused := __src.excused })
+      | x => none
+  | CAct.leave c => do
+    let x ← s.conns[c]?
+    match x.queue with
+      | [] =>
+        match x.phase with
+        | CPhase.fails u =>
+          some
+            (have __src :=
+              s.setConn c { worker := x.worker, todo := x.todo, req := x.req, phase := CPhase.idle, queue := x.queue };
+            { now := __src.now, segs := __src.segs, info := __src.info, dur := __src.dur, gen := __src.gen,
+              ends := __src.ends, closing := __src.closing, right := __src.right, reserved := __src.reserved,
+              batch := __src.batch, synced := __src.synced, gave := __src.gave, conns := __src.conns,
+              delivered := __src.delivered, refused := s.refused ++ [(c, x.req, u.sec)], blamed := __src.blamed,
+              excused := __src.excused })
+        | x => none
+      | w :: rest =>
+        match s.verdict w with
+        | Verdict.yes =>
+          some
+            (have __src :=
+              s.setConn c { worker := x.worker, todo := x.todo, req := x.req, phase := x.phase, queue := rest };
+            { now := __src.now, segs := __src.segs, info := __src.info, dur := __src.dur, gen := __src.gen,
+              ends := __src.ends, closing := __src.closing, right := __src.right, reserved := __src.reserved,
+              batch := __src.batch, synced := __src.synced, gave := __src.gave, conns := __src.conns,
+              delivered := s.delivered ++ [(w.id, w.out)], refused := __src.refused, blamed := __src.blamed,
+              excused := __src.excused })
+        | Verdict.lost =>
+          some
+            (have __src :=
+              s.setConn c
+                { worker := x.worker, todo := x.todo, req := x.req,
+                  phase := if w.more = true then CPhase.idle else x.phase, queue := rest };
+            { now := __src.now, segs := __src.segs, info := __src.info, dur := __src.dur, gen := __src.gen,
+              ends := __src.ends, closing := __src.closing, right := __src.right, reserved := __src.reserved,
+              batch := __src.batch, synced := __src.synced, gave := __src.gave, conns := __src.conns,
+              delivered := __src.delivered, refused := s.refused ++ [w.id], blamed := __src.blamed,
+              excused := __src.excused })
+        | Verdict.notYet => none
+  | CAct.seal =>
+    if (s.batch.isNone && decide (s.dur < s.last)) = true then
+      some
+        { now := s.now, segs := s.segs, info := s.info, dur := s.dur, gen := s.gen, ends := s.ends,
+          closing := s.closing, right := s.right, reserved := s.reserved, batch := some (s.last, Stage.sealed),
+          synced := s.synced, gave := s.gave, conns := s.conns, delivered := s.delivered, refused := s.refused,
+          blamed := s.blamed, excused := s.excused }
+    else none
+  | CAct.write =>
+    match s.batch with
+    | some (k, Stage.sealed) =>
+      some
+        { now := s.now, segs := s.segs, info := s.info, dur := s.dur, gen := s.gen, ends := s.ends,
+          closing := s.closing, right := s.right, reserved := s.reserved, batch := some (k, Stage.written),
+          synced := s.synced, gave := s.gave, conns := s.conns, delivered := s.delivered, refused := s.refused,
+          blamed := s.blamed, excused := s.excused }
+    | x => none
+  | CAct.fsyncOk =>
+    match s.batch with
+    | some (k, Stage.written) =>
+      some
+        { now := s.now, segs := s.segs, info := s.info, dur := k, gen := s.gen, ends := s.ends, closing := s.closing,
+          right := s.right, reserved := s.reserved, batch := none, synced := k, gave := s.gave, conns := s.conns,
+          delivered := s.delivered, refused := s.refused, blamed := s.blamed, excused := s.excused }
+    | x => none
+  | CAct.fsyncFail =>
+    match s.batch with
+    | some (k, Stage.written) =>
+      some
+        { now := s.now, segs := s.segs, info := s.info, dur := s.dur, gen := s.gen, ends := s.ends,
+          closing := s.closing, right := s.right, reserved := s.reserved, batch := some (k, Stage.failed),
+          synced := s.synced, gave := s.gave, conns := s.conns, delivered := s.delivered, refused := s.refused,
+          blamed := s.blamed, excused := s.excused }
+    | x => none
+  | CAct.back =>
+    match s.batch with
+    | some (fst, Stage.failed) =>
+      if s.closing.isSome = true then none
+      else
+        some
+          { now := s.now, segs := List.take (s.dur + 1) s.segs, info := List.take (s.dur + 1) s.info, dur := s.dur,
+            gen := s.gen + 1, ends := s.ends ++ [s.dur], closing := s.closing, right := s.right, reserved := s.reserved,
+            batch := none, synced := s.synced, gave := s.gave, conns := s.conns, delivered := s.delivered,
+            refused := s.refused, blamed := s.blamed, excused := s.excused }
+    | x => none
+  | CAct.die w =>
+    have mine := fun o =>
+      match o.bind fun x => s.conns[x]? with
+      | some x => x.worker == w
+      | none => false;
+    some
+      { now := s.now, segs := s.segs, info := s.info, dur := s.dur, gen := s.gen, ends := s.ends,
+        closing := if mine s.closing = true then none else s.closing,
+        right := if mine s.right = true then none else s.right,
+        reserved := if mine s.right = true then [] else s.reserved, batch := s.batch, synced := s.synced,
+        gave := s.gave,
+        conns :=
+          List.map
+            (fun x =>
+              if (x.worker == w) = true then
+                { worker := x.worker, todo := x.todo, req := x.req, phase := CPhase.idle, queue := [] }
+              else x)
+            s.conns,
+        delivered := s.delivered, refused := s.refused, blamed := s.blamed, excused := s.excused }
+  | CAct.kill m =>
+    match
+      match s.batch with
+      | none => (s.dur, s.dur)
+      | some (k, Stage.written) => (k, k)
+      | some (k, snd) => (s.dur, k) with
+    | (lo, hi) =>
+      have stored := rules.startWrites || !s.forgets || decide (m ≤ s.synced);
+      if lo ≤ m ∧ m ≤ hi then
+        some
+          (have __src := s.restart m;
+          { now := __src.now, segs := __src.segs, info := __src.info, dur := __src.dur, gen := __src.gen,
+            ends := __src.ends, closing := __src.closing, right := __src.right, reserved := __src.reserved,
+            batch := __src.batch, synced := if stored = true then m else s.synced, gave := __src.gave,
+            conns := __src.conns, delivered := __src.delivered, refused := __src.refused, blamed := __src.blamed,
+            excused := __src.excused })
+      else none
+  | CAct.power m =>
+    have hi :=
+      match s.batch with
+      | some (k, snd) => k
+      | none => s.dur;
+    if s.synced ≤ m ∧ m ≤ hi then some (s.restart m) else none
 inductive Cores.Commit.Healthy : {R D X V L O : Type} →
   [BEq X] → [Tables D X V] → [Inhabited V] → CProg R X V L O → D → Nat → List (Nat × List R) → S R D X V L O → Prop
 number of parameters: 13
@@ -398,7 +855,7 @@ Cores.Commit.alone_answers {R D X V L O : Type} [BEq X] [LawfulBEq X] [Tables D 
   (h : Commit.Reach p Commit.good d₀ workers todo s) {x : CConn R D X V L O} {r : R} {l : L} {sec : Nat} {chg : Bool}
   (hx : s.conns[c]? = some x) (hph : x.phase = CPhase.ready r l sec chg) (hq : x.queue = []) (hc : s.closing = none)
   (hr : s.right = none) :
-  ∃ s', Alone p c (decide (0 < sec) && !p.reads r) s s' ∧ (c, x.req, sec) ∈ List.map (fun x => x.fst) s'.delivered
+  Comes p c (decide (0 < sec) && !p.reads r) (fun s' => (c, x.req, sec) ∈ List.map (fun x => x.fst) s'.delivered) s
 Cores.Commit.no_refusal {R D X V L O : Type} [BEq X] [LawfulBEq X] [Tables D X V] [Lawful D X V] [Inhabited V]
   {p : CProg R X V L O} {d₀ : D} {workers : Nat} {todo : List (Nat × List R)} (hp : Honest p)
   (hr : ∀ (r : R) (l : L) (f : X → V) (t : Nat), p.reads r = true → (p.run r l f t).writes = [])
@@ -468,52 +925,52 @@ Cores.Commit.without_clock :
       reads := __src.reads })
     [0, 0]
 Cores.Commit.without_lawful : Commit.Broken Commit.good Commit.demo { d := [0, 0] }
-ok  review 4, pipelining
-ok  review 3, clock before the lock
-ok  review 1, outside effects done twice
-ok  clock of a reading route
-ok  fetch before the disk
-ok  start without fsync
-ok  cut not made last
-ok  two losses, a slow worker
-ok  killed between a failed fsync and the cut
-ok  number before the snapshot
-ok  good: add get / getNow add
-ok  good: crash and failed fsync
-ok  good: paid, live
-ok  good: connections break, runs are given up
-ok  good: once, ask
-ok  freeing: the number is read out of the version (mc_begin)
-ok  freeing: and compared once more
-ok  1: a second request starts on `stored`
-ok  4: moving forward without looking back
-ok  6: nothing is checked
-ok  8: answers do not wait
-ok  9: what is reserved is changed
-ok  9: an old version is looked at
-ok  9: a section after a wait begins like any other
-ok  12: a commit does not look at the clock
-ok  12: no waiting for `closing`
-ok  12: the time given out is taken back
-ok  12: the time of the next version is not looked at
-ok  9, E1: the right of way does not help against the clock
-ok  12: the time of a version goes down
-ok  4, 12: the clock was read before moving forward
-ok  14: nothing counts as changed
-ok  11: a route goes on before its output has left
-ok  failures: a new start trusts what it reads
-ok  good: moving forward with a clock
-ok  good: two changes, a reader
-ok  good: moving forward
-ok  good: pipelining
-ok  good: clock
-ok  good: clock, three
-ok  good: two failed fsyncs
-ok  good: right of way
-ok  good: right of way and clock
-ok  good: two clocks
-ok  good: slow runs
-ok  good: a worker dies
-ok  good: a stream with the clock
-ok  good: 500 in its turn
-ok  good: a change that nobody expected after a wait
+ok  review 4, pipelining: 18 states
+ok  review 3, clock before the lock: 547 states
+ok  review 1, outside effects done twice: 18 states
+ok  clock of a reading route: 181 states
+ok  fetch before the disk: 252 states
+ok  start without fsync: 477 states
+ok  cut not made last: 35 states
+ok  two losses, a slow worker: 2314 states
+ok  killed between a failed fsync and the cut: 740 states
+ok  number before the snapshot: 23 states
+ok  good: add get / getNow add: 47331 states, nothing found
+ok  good: crash and failed fsync: 166966 states, nothing found
+ok  good: paid, live: 226440 states, nothing found
+ok  good: connections break, runs are given up: 113974 states, nothing found
+ok  good: once, ask: 102423 states, nothing found
+ok  freeing: the number is read out of the version (mc_begin): 134 states
+ok  freeing: and compared once more: 427 states, nothing found
+ok  1: a second request starts on `stored`: 26 states
+ok  4: moving forward without looking back: 278 states
+ok  6: nothing is checked: 171 states
+ok  8: answers do not wait: 181 states
+ok  9: what is reserved is changed: 234 states
+ok  9: an old version is looked at: 204 states
+ok  9: a section after a wait begins like any other: 344 states
+ok  12: a commit does not look at the clock: 773 states
+ok  12: no waiting for `closing`: 897 states
+ok  12: the time given out is taken back: 925 states
+ok  12: the time of the next version is not looked at: 839 states
+ok  9, E1: the right of way does not help against the clock: 1142 states
+ok  12: the time of a version goes down: 24109 states
+ok  4, 12: the clock was read before moving forward: 1033 states
+ok  14: nothing counts as changed: 475 states
+ok  11: a route goes on before its output has left: 23 states
+ok  failures: a new start trusts what it reads: 1533 states
+ok  good: moving forward with a clock: 133407 states, nothing found
+ok  good: two changes, a reader: 15083 states, nothing found
+ok  good: moving forward: 9316 states, nothing found
+ok  good: pipelining: 43656 states, nothing found
+ok  good: clock: 23658 states, nothing found
+ok  good: clock, three: 42087 states, nothing found
+ok  good: two failed fsyncs: 10263 states, nothing found
+ok  good: right of way: 10449 states, nothing found
+ok  good: right of way and clock: 80280 states, nothing found
+ok  good: two clocks: 40031 states, nothing found
+ok  good: slow runs: 7075 states, nothing found
+ok  good: a worker dies: 70163 states, nothing found
+ok  good: a stream with the clock: 68915 states, nothing found
+ok  good: 500 in its turn: 14018 states, nothing found
+ok  good: a change that nobody expected after a wait: 28884 states, nothing found

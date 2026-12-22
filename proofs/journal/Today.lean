@@ -74,6 +74,10 @@ ends itself, a service manager starts it again. -/
 theorem without_repaired' : Lost fixed :=
   lost [first, .commit 1 [.ok], .kill, .start [.ok, .no false], .start [.ok, .ok, .ok], .read, .sync [], .power [] 0, .start [.ok, .ok, .ok]] [] [1] (by decide)
 
+/-- And as long as the disk is bad: the cut behind the failed fsync fails, too, and the program is killed before a later one works. -/
+theorem without_repaired'' : Lost fixed :=
+  lost [first, .commit 1 [.ok], .sync [.no false, .no false], .kill, .start [.ok, .ok, .ok], .read, .sync [], .power [] 0, .start [.ok, .ok, .ok]] [] [1] (by decide)
+
 /-- And `FrontToBack` for `starts_again`: if a later write of the file reaches the disk without the one before it, the program does not start. Nothing
 is lost then, but somebody has to repair the file. -/
 theorem out_of_order : ∃ s : S Nat, Reach fixed (fun _ _ => True) s ∧ s.mem = none ∧ read s.disk.main.cells = none := by
@@ -127,5 +131,6 @@ end Journal
 #print axioms Journal.without_fetchWaits
 #print axioms Journal.without_repaired
 #print axioms Journal.without_repaired'
+#print axioms Journal.without_repaired''
 #print axioms Journal.out_of_order
 #print axioms Journal.something_happens

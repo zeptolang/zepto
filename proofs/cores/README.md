@@ -31,7 +31,7 @@ its steps is one of these moves or none. If the design changes, that part change
 | `Reclaim.lean` | old versions are freed only when nobody reads them: `Reclaim.safe`, and how the prototype breaks it |
 | `Explore.lean`, `Cases.lean`, `CommitCases.lean`, `Main.lean` | a program that goes through all small cases and prints the shortest run that goes wrong |
 | `Replay.lean`, `ReplayMain.lean`, `tie/` | the comparison with the C code |
-| `claims.txt` | what all main theorems say, the definitions that they use, and the names of the small runs: written by `check.sh`, compared by it |
+| `claims.txt` | what all main theorems say, the definitions that they use, and the small runs with the number of their states: written by `check.sh`, compared by it |
 
 ## What is promised, for any program, any number of workers and connections, and any crash, power loss or failed fsync
 
@@ -45,9 +45,13 @@ its steps is one of these moves or none. If the design changes, that part change
 | `refused` | 500 and 503 mean that the section did not happen. What its route did before a pause (`fetch`, `send`, `sleep`) had been stored before that, and stays | the design; the prototype stops at a failed fsync | explored and proven only |
 
 And beyond `Right`: the answers of a connection leave in the order of its requests, 500 included (`in_order`); a request that was sent behind another one on the
-same connection sees its changes (`same_connection`), and gets no answer while an earlier one is missing, as long as the worker of the connection lives (`commit_no_gap`); the time that a route stores or tells
-is never older than its section (`clock_read`); every section can take its next step, also after a failed fsync (`never_stuck`), and gets its answer if the others leave it alone (`alone_answers`); without a failed fsync
-nobody gets a 500 because of other requests (`no_refusal`).
+same connection sees its changes (`same_connection`), and gets no answer while an earlier one is missing, as long as no worker dies and the service is not killed (`commit_no_gap`); the time that a route stores or tells
+is never older than its section (`clock_read`); every section can take its next step, also after a failed fsync (`never_stuck`).
+
+**Two promises with conditions.** `alone_answers`: a section that is to begin, or to begin again, comes to its end and its answer leaves, however much time passes between its steps, if from then on only it and
+the journal process make steps, and nobody else holds the right of way or stands in the middle of a commit. Who does hold one of these can stop others: a commit for its few steps, the right of way everybody who wants to
+change what it has reserved, until its run is over. `no_refusal`: without a failed fsync nobody gets a 500 because of other requests, if no route that the compiler marks as reading changes anything
+(`hreads`, see the assumptions).
 
 **E1, the one difference to a single thread.** A section that has the right of way, or runs for more than 5 ms, keeps its clock although a later time was already
 given out. It may store a time that is earlier than one that others have seen. A slow *reading* route may also tell a time and not show a change of an earlier
@@ -87,7 +91,7 @@ The first design has nine rules of the same kind (`Needed.lean`, `Rules` in `Mod
 | **The runtime notes everything that a run looks at** (`Honest.notes`), rule 3 | not built yet. Needed: `without_notes`, a lost update | not there yet. Proposal: run each route of the tests a second time on tables in which everything that it did not note is changed; the answer must be the same |
 | **It knows how fine a route reads the clock** (`Honest.clock`), rule 12 | not built yet. Needed: `without_clock` | the same with another time of the same second or millisecond |
 | **A change touches nothing that it does not name** (`Lawful`): an index, a last id, a cascade are things of their own | not built yet. Needed: `without_lawful`. If the tables forget something, one thread with these tables does, too | the comparison of the tables with those of one thread, as `tie/` does it for the prototype |
-| A route that the compiler marks as reading (`web.c:ROUTE_READS`) changes nothing (`hreads`; **only the first design**) | `web.zepto:ReadCheck`. Needed: `without_reads`. In the new design a wrong mark costs a second run, after a pause a 500 | nothing: the prototype notices a mistake (`mc_store.h:mc_write`) and runs the route again, which is right only before its first pause |
+| A route that the compiler marks as reading (`web.c:ROUTE_READS`) changes nothing (`hreads`; the first design, and `no_refusal` of the new one) | `web.zepto:ReadCheck`. Needed: `without_reads`. In the new design every other theorem holds without it: a wrong mark costs a second run, and a 500 after a pause | nothing: the prototype notices a mistake (`mc_store.h:mc_write`) and runs the route again, which is right only before its first pause |
 | A version never changes | first design: the copied trees of `mc_store.h`, not proven | `tie/`: the tables of every version after every step; mutants `index`, `row`, `ids` |
 | What happens under the lock happens at one moment for all others, and every step of the model does | the order of memory: see the seam below | `tests/workers/` on branch `workers` (lock, versions, clock, lost ranges), `Reclaim.lean` for `mc_store.h:mc_begin` |
 | A worker does one thing at a time | the model lets every connection run by itself, which allows more orders, not fewer | - |
@@ -116,7 +120,7 @@ The first design has nine rules of the same kind (`Needed.lean`, `Rules` in `Mod
 
 `tie/` ties the **first** design to the prototype: A, the real store under random schedules, where every step is made in the model too and all versions are compared; B, a whole server with
 parallel clients, kills and requests to another service, where a program looks for the order that explains every answer. Four mistakes of the prototype are known (`tie/run.sh`), `tie/mc_store-fix.patch`
-repairs them. `run.sh mutants` puts small mistakes into the repaired store and checks that A or B notices. **The new design is not tied yet:** its commit is not written in C. B then needs only the header
+repairs them. `run.sh mutants` puts small mistakes into the repaired store and checks that A or B notices. (One change is not in that list, because it does no harm in the repaired store, and neither A nor B notices it: `mc_begin` without its second look at the version that is shown.) **The new design is not tied yet:** its commit is not written in C. B then needs only the header
 `X-Pos` from it, the place of each request in the order (the prototype gives it with `ZEPTO_MC_POS=1`), and `RUNTIME=`; A needs `Commit.lean` instead of `Model.lean` in `Replay.lean`, and a line for every commit (what was noted, what was changed, the time).
 
 **When the design changes:** change `Commit.lean`; `check.sh` then says which step no longer is a move. A new rule gets a switch, a case in `CommitCases.lean` that shows the shortest run without it, and that run

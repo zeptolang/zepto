@@ -6,7 +6,8 @@
 # `fixed`: with mc_store-fix.patch. `linux`: in the container, which has no Lean: what A and B leave there is checked on the Mac.
 # `mutants`: do A or B notice small mistakes in the repaired store? (in the container too)  `check`: a trace or history from elsewhere.
 # Exit code 0: everything agrees, but for what is known.
-# RUNTIME=DIR (native/rt, with release_test and x86 beside it), STORE=mc.c (what this runtime calls its store), BUILD=DIR, SEED=N.
+# RUNTIME=DIR (native/rt, with release_test and x86 beside it), STORE=mc.c (what this runtime calls its store), BUILD=DIR, SEED=N,
+# LATER=--later (a word for bin/heavy: every other job in the container goes first).
 #
 # Known mistakes of the prototype (branch mc-proto). 1 to 3 are in no run but their own; `fixed` puts mc_store-fix.patch into a copy of the
 # runtime and lets them happen everywhere: then nothing may differ.

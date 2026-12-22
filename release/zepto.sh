@@ -1,7 +1,7 @@
 #!/bin/sh
 # The command `zepto`: reads the command line and calls the compiler (lib/zepto/zc), which is written in Zepto and
 # therefore cannot start other programs. So what has to start one is here or beside it in lib/zepto: `run`, `test`, the
-# release build (llvm.sh), and the tools of selftools/ (zt: explore and test --hostile, changes.sh: diff, mcp.sh: mcp).
+# release build (llvm.sh), and the tools of selftools/ (zt: explore and test --hostile, mcp.sh: mcp).
 # release/build.sh installs this file as bin/zepto. For work on the runtime: ZEPTO_RT, another rt_arm64.elf or rt_amd64.elf.
 
 self=$0
@@ -40,7 +40,6 @@ usage:
   zepto spec                      the language in one sheet (SPEC.md)
   zepto context PATH              a program in few tokens, for a model; --budget N at most N (300 or more),
                                   --focus NAME the parts around NAME
-  zepto diff [--json] OLD NEW     what a new version of a program means for its data, rights and clients
   zepto mcp [FOLDER]              most of these commands as tools for an agent (Model Context Protocol, on stdin and stdout)
   zepto backup DATA DEST          copy the data folder of a service, also while it runs
   zepto repair DATA               copy a damaged data file without the lines that cannot be read
@@ -265,13 +264,6 @@ explore)
     [ -n "$file" ] || bad '`zepto explore` needs a PATH: a file FILE.zepto or a folder'
     tool zt explore "$file" $keep ;;
 spec | context) exec "$lib/zc" "$cmd" "$@" ;;
-diff)
-    json=
-    for a in "$@"; do # the option may stand anywhere
-        shift
-        case $a in --json) json=--json ;; *) set -- "$@" "$a" ;; esac
-    done
-    tool changes.sh $json "$@" ;;
 mcp)
     [ $# -le 1 ] || bad '`zepto mcp` takes one FOLDER'
     tool mcp.sh "$@" ;;

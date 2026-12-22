@@ -1,0 +1,5 @@
+the list was changed while the keys to sort it were calculated
+['b', 'a', 'c', 'more', 'more', 'more']
+['a', 'b', 'c', 'more', 'more', 'more'] 12
+index out of range [2] with length 2
+[3, 1]

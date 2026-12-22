@@ -1,0 +1,8 @@
+package_type.zepto:4:13: error: there is no type `http.Response`
+        answer: http.Response
+                ^
+    help: there are no packages: name a type of this program or a built-in one
+package_type.zepto:12:22: error: `import` should be int, but it is str
+        print(import_all("1"))
+                         ^
+    help: use `int(x)`

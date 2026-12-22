@@ -67,11 +67,12 @@ for i in range(A.n): # the first log cut or damaged at any place, the others gon
     code, ls, e = play(r2, logs[0])
     # A run whose end was lost may have asked for the time after the last thing in the log: only it may do something else.
     num = lambda l: next(iter(json.loads(l, strict=False).values())); ended = {num(l) for l in ls if l.startswith('{"answer"') and '"sent": 1' in l or l.startswith('{"done"')}
-    got = [plain(l) for l in ls if '"end"' not in l and (l.startswith('{"request"') or num(l) in ended)]
+    got = [plain(l) for l in ls if '"end"' not in l and not l.startswith('{"gap"') and (l.startswith('{"request"') or num(l) in ended)]
     made_up = [l for l in ls if l.startswith(('{"failed"', '{"missing"')) and l not in body]; check(not made_up, what + ": a failure that was none", made_up[:2]); cuts += any(l.startswith('{"cut"') for l in ls)
     lost = len({num(l) for l in ls if l.startswith('{"request"')} - ended); check(lost <= 2, what + f": {lost} runs without an end")
     check(code in (0, 3, 4) and (code == 4 or set(got) <= body or "differs" in ls[-1]), what, f"exit {code} {e[-300:]} {[l for l in got if l not in body][:2]}")
-    check(code != 3 or i % 2 and i % 3 == 0, what + ": a difference", ls[-1:]) # only with a gap before the next log
+    check(code != 3, what + ": a difference", ls[-1:])
+    if i % 3 == 0 and i % 2: check(code == 4 or any(l.startswith('{"gap": 1') for l in ls) or '"damaged"' in ls[-1], what + ": the logs behind it are there, and nothing is said", ls[-1:])
 r2 = w + "/r2"; f = f"{r2}/{logs[0]}.zrec"; first = open(f"{rec}/{logs[0]}.zrec", "rb").read() # every word of the first 6 KB behind the head, the lengths of records among them
 def word(at):
     d = f"{w}/w{at}"; os.makedirs(d + "/r"); shutil.copy(rec + ".key", d + "/r.key"); b = bytearray(first); b[at] ^= 1 << (at // 8 % 3); open(f"{d}/r/{logs[0]}.zrec", "wb").write(b)

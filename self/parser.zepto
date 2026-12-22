@@ -28,10 +28,12 @@ struct Cond { if_tok: int, else_tok: int, end: int }
 # AssertMemo is what assert_stmt found at a token.
 struct AssertMemo { stmt: Stmt, end: int, lay: Layout, err: Diag? }
 
+let no_imports = "there are no imports: the common functions are built in, and all files of a folder are one program"
+
 let foreign = {
     "def": "functions are declared with `fn`", "func": "functions are declared with `fn`", "function": "functions are declared with `fn`",
     "class": "use `struct Name { field: type ... }`", "var": "use `let`", "const": "use `let`", "mut": "every variable can be changed; leave out `mut`",
-    "import": "the common functions are built in; Go packages are imported with `import go \"net/http\"`", "from": "there is nothing to import: everything is built in", "use": "there is nothing to import: everything is built in",
+    "import": no_imports, "from": no_imports, "use": no_imports,
     "pub": "there are no visibility modifiers", "static": "there is no `static`", "impl": "write methods inside the struct or enum body",
     "switch": "use `match x { value => ..., _ => ... }`", "raise": "use `fail(\"message\")`", "throw": "use `fail(\"message\")`",
     "except": "use `try { ... } catch e { ... }`", "pass": "write an empty block: { }", "loop": "use `while true { ... }`", "del": "",
@@ -271,16 +273,6 @@ struct Parser {
                 start = self.i
                 if t.kind == TEOF {
                     return false
-                } elif t.kind == TIdent and t.text == "import" and self.after(1).text == "go" and self.after(2).kind == TStr {
-                    self.next()
-                    self.next()
-                    let path = self.next().text
-                    let name = ""
-                    if self.peek().text == "as" {
-                        self.next()
-                        name = self.ident("a name for the package").text
-                    }
-                    prog.imports.append(ImportDecl(t.pos, path, name))
                 } elif t.is("fn") {
                     prog.fns.append(self.fn_decl())
                 } elif t.kind == TIdent and t.text == "table" and self.after(1).kind == TIdent {
@@ -928,7 +920,7 @@ struct Parser {
                 fail(syntax(t.pos, "types are written [T], {K: V}, {T}, (A, B) and T?", f"`{t.text}{self.peek().text}...` is not a Zepto type"))
             }
             let name = t.text
-            if self.at(".") and self.after(1).kind == TIdent {  # a type of a Go package
+            if self.at(".") and self.after(1).kind == TIdent {  # `http.Request`: the checker says that there are no packages
                 self.next()
                 name += "." + self.next().text
             }

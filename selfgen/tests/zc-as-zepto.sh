@@ -35,7 +35,6 @@ usage:
   zepto test [PATH] [FILTER]      run the tests of the program whose name contains FILTER
   zepto fmt PATH ...              rewrite files in the standard style
   zepto fmt --check PATH ...      list files that are not in the standard style
-  zepto emit PATH                 print the generated Go code
   zepto backup DATA DEST          copy the data folder of a service, also while it runs
   zepto repair DATA               copy a damaged data file without the lines that cannot be read
   zepto version

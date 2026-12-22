@@ -1,7 +1,7 @@
 repeated.zepto:2:1: error: unexpected `import`
     import os
     ^
-    help: the common functions are built in; Go packages are imported with `import go "net/http"`
+    help: there are no imports: the common functions are built in, and all files of a folder are one program
 repeated.zepto:4:1: error: unexpected `def`
     def f0(a, b):
     ^

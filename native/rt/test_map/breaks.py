@@ -83,6 +83,7 @@ BREAKS = [  # what is wrong then, the text, its replacement, and perhaps another
     ('a map of an empty set', 'if (m->cap) { // a set', 'if (false) {'),
     ('difference is intersection', 'return pick(s, o, false); }\nMap *set_symmetric', 'return pick(s, o, true); }\nMap *set_symmetric'),
     ('issubset looks the wrong way', 'return set_issubset(o, s); }', 'return set_issubset(s, o); }'),
+    ('spread changes the map before it has the memory', 'u32 *idx = size ? rt_alloc(size * 4, ATOMIC) : 0;', '', 'of the packed value\n    use_index(m, idx, size);', 'of the packed value\n    reindex(m);'),
 ]
 FORMS = [('p', '', '60000'), ('p', '', '6000 1 weak'), ('s', '-DPLAIN_ALLOC -fsanitize=address,undefined -fno-sanitize-recover=all', '20000')]
 

@@ -105,7 +105,9 @@ void table_delete(TableDecl *t, Row r);
 // the row its own, so `row.tags = xs` shares nothing with xs (in the Go build from 0.2.3 on; before, it did share).
 // Then it checks references, rules and unique. If one fails, the row is as it was before table_before, and the failure
 // has the status 409; a `try` of the program sees the row unchanged. If the change itself fails half-way (an index out
-// of range), table_after does not run; a `try` that catches that calls table_give_up.
+// of range), table_after does not run; a `try` that catches that calls table_give_up. A change inside of another one of
+// the same row needs memory to be taken back. Without it the failure is "out of memory", and all that it has stored stays,
+// as if it had failed half-way: the end of the one around it checks that.
 //
 // A column that can be searched (find, all, count, unique, a reference) holds a value that cannot change in itself (int,
 // float, bool, str, an enum without values, tuples and optionals of those). Code changes it only between table_before and

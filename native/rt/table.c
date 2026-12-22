@@ -1075,6 +1075,8 @@ void table_before(TableDecl *d, Row r) {
 // The change inside of another one is refused: the row is as it was before it, or after the last one that ended inside of it.
 // k->spare has the values that are refused. The lists, maps and structs of the row are the same as before, with the same in
 // them, and not copies, because a method of one of them goes on. (If there was no memory to remember them: copies.)
+// If there is no memory now, the row keeps all that the change has stored, as after any other failure in the middle of a
+// change, and the end of the one around it checks that. It never gets a part of its values back.
 static void take_back(Table *t, Rec *k) {
     rt_reserve(true);
     for (i64 c = 1; c < t->d->ncols; c++) {
@@ -1084,16 +1086,21 @@ static void take_back(Table *t, Rec *k) {
         k->spare[c] = same;
     }
     for (i64 c = 1; c < t->d->ncols; c++) {
+        if (t->how[c] != OWN || k->spare[c]) continue;
+        Desc *d = field_desc(t->d->row, c);
+        u64 v;
+        if (!store_clone(d, k->was[c], &v)) rt_no_memory();
+        void *b = store_block(d, v);
+        if (b) store_retire(b); // the block is the program's, as at the beginning of a change
+        k->gave[c] = v; // the collector finds it there
+        if (k->parts) parts_ready(k->parts, c, v);
+    }
+    for (i64 c = 1; c < t->d->ncols; c++) { // nothing here can fail
         if (t->how[c] != OWN) k->r[c] = k->was[c];
-        else if (!k->spare[c]) { // the block is the program's, as at the beginning of a change
-            Desc *d = field_desc(t->d->row, c);
-            u64 v;
-            if (!store_clone(d, k->was[c], &v)) rt_no_memory();
-            void *b = store_block(d, v);
-            if (b) store_retire(b);
-            k->r[c] = v;
-            if (k->parts) k->r[c] = parts_back(k->parts, c, v);
-            k->gave[c] = k->r[c] == v ? v : 0;
+        else if (!k->spare[c]) {
+            u64 v = k->gave[c];
+            k->r[c] = k->parts ? parts_back(k->parts, c, v) : v;
+            if (k->r[c] != v) k->gave[c] = 0;
         }
     }
     rt_reserve(false);

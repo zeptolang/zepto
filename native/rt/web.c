@@ -1161,8 +1161,9 @@ static Answer *attempt_once(Coro *co, Route *r, Req *q) {
 // --- passwords are hashed beside other requests (password.h) ---
 
 // More than this many do not wait: at 30 ms each the last one would have to for 8 s.
-enum { HASH_MAX = 256, HASH_SLICE = 1000000, HASH_ROUNDS = 2048 }; // a slice is 1 ms, and the clock is read after so many rounds
+enum { HASH_MAX = 256, HASH_SLICE = 1000000, HASH_ROUNDS = 2048 }; // a slice is 1 to 30 ms, and the clock is read after so many rounds
 static Coro *hash_first, *hash_last;
+static i64 hashed_at; // the end of the last slice
 static i64 hashing;
 
 static void coro_enter(Coro *co);
@@ -1194,7 +1195,7 @@ static Answer *attempt(Coro *co, Route *r, Req *q) {
         if (hashing >= HASH_MAX) return json_error(503, S("too many passwords wait to be checked at the moment"));
         hashing++, co->hash_next = 0;
         if (hash_first) hash_last->hash_next = co;
-        else hash_first = co;
+        else hash_first = co, hashed_at = rt_now();
         hash_last = co;
         do coro_yield(co);
         while (co->run.job && !co->cancel_now); // a client that goes away wakes it too, but the route runs to its end
@@ -1204,9 +1205,14 @@ static Answer *attempt(Coro *co, Route *r, Req *q) {
     }
 }
 
-// One millisecond of the hash that has waited longest. Between two slices the loop serves everybody else.
+// A slice of the hash that has waited longest. Between two slices the loop serves everybody else; when that takes long, the
+// slice is a quarter of it, so that logins come to their end on a busy service too.
 static void hash_slice(void) {
-    i64 end = hash_first ? rt_now() + HASH_SLICE : 0;
+    if (!hash_first) return;
+    i64 now = rt_now(), slice = (now - hashed_at) / 4;
+    if (slice < HASH_SLICE) slice = HASH_SLICE;
+    if (slice > 30 * HASH_SLICE) slice = 30 * HASH_SLICE;
+    i64 end = now + slice;
     while (hash_first) {
         Coro *co = hash_first;
         if (pw_step(co->run.job, HASH_ROUNDS)) {
@@ -1217,6 +1223,7 @@ static void hash_slice(void) {
         }
         if (rt_now() >= end) break;
     }
+    hashed_at = rt_now();
 }
 
 static void coro_enter(Coro *co) {

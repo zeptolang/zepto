@@ -11,7 +11,7 @@ from webtest import Server
 OPTS = dict(a.lstrip("-").partition("=")[::2] for a in sys.argv[2:])
 BESIDE = ["nothing", "reads", "table", "failed", "tokens"]
 ONCE = ["scalar", "in a function", "pattern", "append", "argument", "result", "other name", "default", "map", "map +=", "set", "nested", "field",
-        "method", "function value", "literal", "caught", "print", "eprint", "file", "fetch"]
+        "method", "own get", "function value", "literal", "caught", "print", "eprint", "file", "remove", "fetch"]
 
 
 def hash_ms(s, of=statistics.median):
@@ -29,7 +29,10 @@ def once(s):
     """what a route did before the hash happens once; the hash runs beside others where that is possible, and nowhere else"""
     bad = []
     for what in BESIDE + ONCE:
-        got = [s.post("/do/" + what.replace(" ", "%20").replace("+", "%2B"), timeout=60) for _ in range(3)]
+        got = []
+        for _ in range(3):
+            open(s.dir + ".old", "w").close()
+            got.append(s.post("/do/" + what.replace(" ", "%20").replace("+", "%2B"), timeout=60))
         one = hash_ms(s, min)  # the fastest, here and below: a run that hashes itself is never faster than that, however busy the machine is
         if any(r.status != 200 for r in got):
             bad.append(f"{what}: {got[0].status} {got[0].text[:200]}")
@@ -37,7 +40,7 @@ def once(s):
         took = min(int(r.text) for r in got)  # the run that answered: a hash and a check, or nothing
         if (took < one / 2) != (what in BESIDE):
             bad.append(f"{what}: the last run took {took} ms, a hash {one:.0f}")
-    counts, want = s.get("/counts").text, "12 3 3 15 6 0 3 3 3 3 6"
+    counts, want = s.get("/counts").text, "12 3 3 15 6 0 3 3 3 3 3 6"
     if counts != want:
         bad.append(f"the counts are {counts}, not {want}")
     if s.get("/bump").text != "4":
@@ -60,6 +63,89 @@ def once(s):
         bad.append(f"6 lines should be printed, not {n}")
     s.start()
     return bad
+
+
+def input(s):
+    """what can be read only once is read once: standard input, a pipe; a route finds what it was given unchanged in its second run"""
+    bad = [f"line {i}: {t}" for i in "12" if (t := s.get("/line", timeout=60).text) != i]
+    if (t := s.get("/rest", timeout=60).text) != "3\n4\n":
+        bad.append(f"the rest: {t!r}")
+    os.mkfifo(s.dir + ".pipe")
+    out = []
+    t = threading.Thread(target=lambda: out.append(ask(s.port, request("GET", "/pipe"), 10)[1]), daemon=True)
+    t.start()
+    with open(s.dir + ".pipe", "w") as f:
+        f.write("once")
+    t.join(12)
+    if not out or not out[0].endswith(b"once"):
+        bad.append(f"a pipe: {out}")
+        s.proc.kill()  # it stands in the second reading
+    os.unlink(s.dir + ".pipe")
+    if bad:
+        return bad
+    for _ in range(3):
+        r = s.post("/given", json={"most": 1, "names": ["a"], "hits": {"x": 1}}, headers={"X-Mine": "a"}, timeout=60)
+        if r.text != "2 2 ax":
+            bad.append(f"what the route was given: {r.status} {r.text}")
+    part = b"--XX\r\nContent-Disposition: form-data; name=\"%s\"\r\n\r\n%s\r\n"
+    form = part % (b"name", b"me") + part.replace(b"\"\r\n", b"\"; filename=\"a.png\"\r\n", 1) % (b"photo", b"x" * 5000) + b"--XX--\r\n"
+    if (t := ask(s.port, request("POST", "/photo", [("Content-Type", "multipart/form-data; boundary=XX")], form), 60)[1])[-13:] != b"me a.png 5000":
+        bad.append(f"an upload: {t[-200:]}")
+    if any(s.get("/clock", timeout=60).text != "true" for _ in range(5)):
+        bad.append("a password that is another one in the second run is refused")
+    one, clock = hash_ms(s, min), 1e9
+    for _ in range(5):
+        t = time.time()
+        s.get("/clock", timeout=60)
+        clock = min(clock, (time.time() - t) * 1000)
+    if clock > 6 * one:  # one hash for nothing, then two
+        bad.append(f"such a route takes {clock:.0f} ms, a hash {one:.0f}")
+    return bad
+
+
+def mixed(s):
+    """routes that wait in fetch while others hash: each still knows what it has done"""
+    n, went = 40, []
+
+    def client(i):
+        for k in range(n // 8):
+            went.append(s.post("/do/" + ("fetch" if (i + k) % 2 else "nothing"), timeout=120).status)
+    ts = [threading.Thread(target=client, args=(i,)) for i in range(16)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    asked = int(s.get("/fetched").text) - 1
+    return [f"{went}"] * (set(went) != {200}) + [f"{n} routes have asked {asked} times"] * (asked != n)
+
+
+def busy(s):
+    """two clients keep the processor busy with a route of 60 ms: a login still ends within a few of their rounds"""
+    s.post("/register", json={"name": "a", "password": "x"})
+    stop, rounds, logins = [], [], []
+
+    def work():
+        while not stop:
+            rounds.append(ask(s.port, request("GET", "/work?ms=60"), 60)[0])
+    ts = [threading.Thread(target=work) for _ in range(2)]
+    [t.start() for t in ts]
+    time.sleep(0.5)
+    for _ in range(5):
+        logins.append(timed(s, "/login", {"name": "a", "password": "x"}))
+    stop.append(1)
+    [t.join() for t in ts]
+    one, took = statistics.median(rounds), statistics.median(logins)
+    print(f"     a login takes {took * 1000:.0f} ms, the others {one * 1000:.0f} ms; load {os.getloadavg()[0]:.0f}")
+    bad = [f"a login takes {took / one:.1f} rounds"] if took > 8 * one else []
+    waits, one = [], hash_ms(s, min)
+    for _ in range(15):  # and one login on a service that has nothing else to do holds nobody up
+        time.sleep(0.15)
+        t = threading.Thread(target=timed, args=(s, "/unknown", {"known": False}))
+        t.start()
+        longest = 0
+        while t.is_alive():
+            longest = max(longest, ask(s.port, request("GET", "/health"), 60)[0] * 1000)
+        waits.append(longest)
+    waits = sorted(waits)[4]  # the machine itself makes some of them slow
+    return bad + [f"another request waits {waits:.1f} ms for one login, a hash takes {one:.1f}"] * (waits > one / 2)
 
 
 def many(s):
@@ -193,6 +279,13 @@ def connections(s):
             k.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, b"\1\0\0\0\0\0\0\0")
         time.sleep(0.002 * (i % 5))
         k.close()
+    for i in range(30):  # gone while the first hash of a stream waits
+        k = dial(s.port, 60)
+        k.sendall(request("GET", "/hash-events"))
+        time.sleep(0.002 * (i % 8))
+        k.close()
+    if (t := s.get("/hash-events", timeout=60).text) != "data: 118\n\n":
+        bad.append(f"a stream behind a hash: {t!r}")
     s.get("/health")
     until = time.time() + 30
     while time.time() < until and int(s.get("/counts").text.split()[-1]) < 20:
@@ -237,7 +330,7 @@ def unknown(s):
     return bad + ([] if 0.85 < a / b < 1.18 else [f"without a hash {a * 1000:.1f} ms, with one {b * 1000:.1f} ms"])
 
 
-CASES = [once, many, order, flood, crowd, connections, stopping, unknown]
+CASES = [once, input, mixed, busy, many, order, flood, crowd, connections, stopping, unknown]
 
 
 def main():
@@ -246,7 +339,7 @@ def main():
     for case in CASES:
         if OPTS.get("only") and case.__name__ not in OPTS["only"].split(","):
             continue
-        s = guard(Server([binary]).start())
+        s = guard(Server(["sh", "-c", 'printf "1\\n2\\n3\\n4\\n" | exec "$0" "$@"', binary] if case is input else [binary]).start())
         bad = case(s)
         if s.proc.poll() is not None:
             bad.append(f"the service ended with {s.proc.returncode}")

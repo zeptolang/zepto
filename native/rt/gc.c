@@ -125,6 +125,13 @@ typedef struct Item {
 static Item *stack;
 static u64 stack_n, stack_cap;
 
+static void be_quiet(void *from, u64 size) {
+    int k = 0;
+    while (k < 4 && quiet[k][0]) k++;
+    for (; k > 0 && quiet[k - 1][0] > (u8 *)from; k--) quiet[k][0] = quiet[k - 1][0], quiet[k][1] = quiet[k - 1][1];
+    quiet[k][0] = from, quiet[k][1] = (u8 *)from + size;
+}
+
 void rt_gc_init(u8 *globals, u8 *globals_end, u8 *rtdata, u8 *rtdata_end, void *top) {
     roots[0][0] = globals, roots[0][1] = globals_end;
     roots[1][0] = rtdata, roots[1][1] = rtdata_end;
@@ -135,13 +142,7 @@ void rt_gc_init(u8 *globals, u8 *globals_end, u8 *rtdata, u8 *rtdata_end, void *
         class_of[i] = (u8)c;
     }
     for (c = 0; c < NCLS; c++) bump[c][0].size = bump[c][1].size = class_size[c];
-    u8 *tables[4][2] = {{(u8 *)arenas, (u8 *)(arenas + MAX_ARENAS)}, {(u8 *)all, (u8 *)(all + 2 * MAX_ARENAS)},
-                        {(u8 *)slot_a, (u8 *)(slot_a + SLOT_N)}, {(u8 *)store_arenas, (u8 *)(store_arenas + MAX_ARENAS)}};
-    for (int i = 0; i < 4; i++) {
-        int k = i;
-        for (; k > 0 && quiet[k - 1][0] > tables[i][0]; k--) quiet[k][0] = quiet[k - 1][0], quiet[k][1] = quiet[k - 1][1];
-        quiet[k][0] = tables[i][0], quiet[k][1] = tables[i][1];
-    }
+    be_quiet(arenas, sizeof arenas), be_quiet(all, sizeof all), be_quiet(slot_a, sizeof slot_a), be_quiet(store_arenas, sizeof store_arenas);
     rt_limit_init();
 }
 

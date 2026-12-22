@@ -55,8 +55,9 @@ static inline u64 float_bits(f64 f) {
     return w;
 }
 // few_runs: numbers with `down` steps down in their row are so many sorted runs. Is it less work to merge these than to sort by
-// every byte in which the numbers can differ? A round of merges costs about as much as two bytes, and a run more needs no round.
-static inline bool few_runs(i64 down, u64 range) { return (64 - __builtin_clzll(down)) * 16 <= 64 - __builtin_clzll(range | 1); }
+// every byte in which the numbers can differ? A round of merges costs about as much as three bytes: the runs do not end where the
+// merge sort cuts.
+static inline bool few_runs(i64 down, u64 range) { return (64 - __builtin_clzll(down)) * 24 <= 64 - __builtin_clzll(range | 1); }
 
 // float_order gives the bits of a float as an int that keeps the order: NaN is below everything, -0.0 is 0.0.
 static inline i64 float_order(u64 w) {

@@ -14,7 +14,7 @@ last=$(date +%s)
 mark() { now=$(date +%s); echo "  $((now - last)) s  $1"; last=$now; }
 
 # What the compiler written in Zepto does right and the older one in Go does not: that one gets no more fixes, so it skips these.
-newer=" row_once.zepto row_nested.zepto int_times.zepto join_method.zepto lower_in.zepto password_none.zepto errors/early.zepto errors/early.json errors/rows_temp.zepto errors/imports.zepto errors/package_type.zepto errors/repeated.zepto errors/several.zepto errors/several.json row_same.zepto convert_once.zepto guard_void.zepto sort_grows.zepto errors/apply_part.zepto errors/void_type.zepto errors/void_later.zepto errors/changed_parts.zepto "
+newer=" row_once.zepto row_nested.zepto int_times.zepto join_method.zepto lower_in.zepto password_none.zepto errors/early.zepto errors/early.json errors/rows_temp.zepto errors/imports.zepto errors/package_type.zepto errors/repeated.zepto errors/several.zepto errors/several.json row_same.zepto convert_once.zepto guard_void.zepto sort_grows.zepto errors/apply_part.zepto errors/void_type.zepto errors/void_later.zepto errors/changed_parts.zepto testing/moves "
 [ "$("$zepto" version 2> /dev/null)" = "Zepto 0.2.6" ] || newer=
 skip() { case "$newer" in *" $1 "*) echo "  skipped, only for the compiler in Zepto: $1" ;; *) return 1 ;; esac; }
 
@@ -53,6 +53,7 @@ tested testing/shop "every test"; same testing/shop.some.out
 tested testing/shop "no such test"; same testing/shop.none.out
 ZEPTO_RUNTIME_TESTS=1 ZEPTO_TEST_SECONDS=1 tested testing/slow; same testing/slow.out
 for t in alias text page same fetch forms answers params rules refs events own; do tested testing/$t; same testing/$t.out; done
+skip testing/moves || { tested testing/moves; same testing/moves.out; }
 "$zepto" emit testing/shop | grep -q "zeptoTests\|func test_\|fails: " && { echo "FAIL tests are in the built program"; bad=1; }
 "$zepto" test ../examples/polls > "$tmp/got" 2>&1 || { echo "FAIL the tests of examples/polls"; cat "$tmp/got"; bad=1; }
 python3 spec_example.py "$zepto" > "$tmp/got" 2>&1 || { echo "FAIL spec_example.py"; cat "$tmp/got"; bad=1; }

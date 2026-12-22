@@ -16,6 +16,19 @@ route GET "/tell" (port: int) -> int {
     return n
 }
 
+route GET "/again" (port: int) -> int {  # does not give up: it has read what is gone, however often it asks
+    let n = len(Order)
+    for i in range(3) {
+        try {
+            fetch(f"http://127.0.0.1:{port}/orders/{n}")
+            return n
+        } catch e {
+            print(e)
+        }
+    }
+    return n
+}
+
 route GET "/count" () -> int {
     return len(Order)
 }

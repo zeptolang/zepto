@@ -867,6 +867,7 @@ struct Coro {
     i64 until_ns;
     i64 sync_seq;
     bool sync_lost;
+    i64 losses; // rt_data_losses() when it began: data_gone
     bool sync_fetch; // waits in fetch: for the disk alone, not until its connection has sent the earlier answers
     WaitSlot slots[WAIT_MAX];
 };
@@ -1071,6 +1072,11 @@ static void err_log(Str *s) {
     else rt_write_all(2, s->p, s->len);
 }
 
+// data_gone: since the route began, the disk has refused a change and the tables were read again. What the route has read may be
+// one that is gone: it must not answer with it, store it or tell another service of it, also if it has caught the error of its fetch.
+static bool data_gone(Coro *co) { return rt_data_losses && rt_data_losses() != co->losses; }
+#define DATA_GONE "the data was read again from the disk while the route waited"
+
 static Answer *attempt(Coro *co, Route *r, Req *q) {
     volatile Answer *a = 0;
     TryFrame f;
@@ -1087,6 +1093,10 @@ static Answer *attempt(Coro *co, Route *r, Req *q) {
         if (!co->stream_begun && (got->status < 200 || got->status > 599)) {
             q->inside = true;
             failf("the status of an answer must be from 200 to 599, not %d", got->status);
+        }
+        if (!co->stream_begun && data_gone(co)) {
+            q->inside = true;
+            failc(DATA_GONE);
         }
         if (rt_tx_commit) got->wait = rt_tx_commit();
         a = got;
@@ -1298,15 +1308,15 @@ static i64 web_fetch_changed(void) { return coro_cur != 0 && rt_tx_changed && rt
 static bool web_fetch_stored(void) {
     Coro *co = coro_cur;
     i64 seq = co && rt_data_sync && rt_tx_commit ? rt_tx_commit() : 0; // it has changed nothing itself: the last line of all
-    if (seq <= last_synced) return true;
-    if (co->cancel_now) return rt_wait_why = co->cancel_why ? co->cancel_why : S("the service stops"), false;
-    i64 losses = rt_data_losses ? rt_data_losses() : 0;
-    co->wait_sync = co->sync_fetch = true, co->sync_seq = seq, co->sync_lost = false;
-    coro_yield(co);
-    co->wait_sync = co->sync_fetch = false;
-    if (co->cancel_now) return false; // the loop has said why
-    if (!co->sync_lost && (!rt_data_losses || rt_data_losses() == losses)) return true;
-    rt_wait_why = S("the data was read again from the disk while the route waited");
+    if (seq > last_synced) {
+        if (co->cancel_now) return rt_wait_why = co->cancel_why ? co->cancel_why : S("the service stops"), false;
+        co->wait_sync = co->sync_fetch = true, co->sync_seq = seq;
+        coro_yield(co);
+        co->wait_sync = co->sync_fetch = false;
+        if (co->cancel_now) return false; // the loop has said why
+    }
+    if (!co || !data_gone(co)) return true;
+    rt_wait_why = S(DATA_GONE);
     return false;
 }
 
@@ -1505,7 +1515,6 @@ static void stream_step(Coro *co, const char *what, Str *payload, i64 sleep_ns) 
     if (rt_tables_changing && rt_tables_changing() > 0)
         failf("`%c` cannot run in the middle of a change to a row: compute the value first", what);
     i64 seq = rt_tx_commit ? rt_tx_commit() : 0;
-    i64 losses = rt_data_losses ? rt_data_losses() : 0;
     if ((rt_data_sync && seq > last_synced) || (conn_alive(co->conn, co->conn_gen) && co->conn->qhead)) {
         co->wait_sync = true;
         co->sync_seq = seq;
@@ -1516,7 +1525,7 @@ static void stream_step(Coro *co, const char *what, Str *payload, i64 sleep_ns) 
             if (!co->stream_begun) co->stream_500 = true;
             stream_end(co);
         }
-        if (!payload && rt_data_losses && rt_data_losses() != losses) {
+        if (!payload && data_gone(co)) {
             if (!co->stream_begun) co->stream_500 = true;
             stream_end(co);
         }
@@ -1524,7 +1533,7 @@ static void stream_step(Coro *co, const char *what, Str *payload, i64 sleep_ns) 
     if (!stream_begin(co)) stream_end(co);
     if (payload) {
         if (!stream_write_chunk(co, payload->p, payload->len)) stream_end(co);
-        if (rt_data_losses && rt_data_losses() != losses) stream_end(co);
+        if (data_gone(co)) stream_end(co);
         if (rt_wait(0, 0, 0) < 0 || !stream_alive(co)) stream_end(co);
     } else {
         i64 now = rt_now();
@@ -1551,7 +1560,7 @@ static void stream_step(Coro *co, const char *what, Str *payload, i64 sleep_ns) 
             }
         }
     }
-    if (rt_data_losses && rt_data_losses() != losses) stream_end(co);
+    if (data_gone(co)) stream_end(co);
 }
 
 void send_(Str *data, Str *event) {
@@ -2230,6 +2239,7 @@ static Coro *coro_spawn(i64 kind) {
     rt_arena_on = false;
     Coro *co = rt_alloc(sizeof(Coro), SCAN);
     co->kind = kind;
+    co->losses = rt_data_losses ? rt_data_losses() : 0;
     co->stack = stack_take();
     co->stack_lo = co->stack;
     co->stack_hi = co->stack + CORO_STACK_SIZE;
@@ -3177,7 +3187,7 @@ static void sync_and_flush(void) {
         for (i64 i = nconns - 1; i >= 0; i--)
             if (i < nconns) flush_queued(conns[i], 0, true, false);
         // Before running any new route, resume every suspended coroutine (table.h & wait.h)
-        Str *why = S("the data was read again from the disk while the route waited");
+        Str *why = S(DATA_GONE);
         for (Coro *co = coro_all, *next; co; co = next) {
             next = co->next;
             if (co->wait_sync) {
@@ -3725,6 +3735,7 @@ Answer *web_call(Str *method, Str *path, Str *body, Str *kind, Str *token_s, voi
         Coro co;
         memset(&co, 0, sizeof co);
         co.in_call = true;
+        co.losses = rt_data_losses ? rt_data_losses() : 0;
         Coro *saved_coro = coro_cur;
         bool saved_in_route = rt_in_route;
         i64 (*saved_fetch_changed)(void) = rt_fetch_changed;

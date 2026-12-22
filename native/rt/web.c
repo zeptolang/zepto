@@ -831,6 +831,8 @@ typedef struct Conn {
     Coro *active; // active/suspended route coroutine for this connection, or 0
     RespQ *qhead, *qtail; // per-connection FIFO response queue for data_sync
     i64 queued; // bytes in it
+    i64 kept, *kept_in; // count_in: the memory of what it has sent, and where that is counted
+    i64 whole;          // the body of the request whose route waits
 } Conn;
 
 typedef struct WaitSlot {
@@ -985,6 +987,9 @@ static void poll_conn(Conn *c, bool read, bool write, bool add) {
     }
 }
 
+static void count_in(Conn *c);
+static void work(Conn *c);
+
 static void conn_close_ptr(Conn *c) {
     if (!c || c->closed) return;
     c->closed = true;
@@ -999,7 +1004,8 @@ static void conn_close_ptr(Conn *c) {
         sclose(c->fd);
         c->fd = -1;
     }
-    c->in = (Buf){0}, c->at = 0;
+    c->in = (Buf){0}, c->at = 0, c->body = 0;
+    count_in(c);
     c->out = (Buf){0}, c->sent = 0;
     i64 i = c->idx;
     if (i >= 0 && i < nconns && conns[i] == c) {
@@ -1938,6 +1944,56 @@ typedef struct Body {
     bool done, err;
 } Body;
 
+// What the clients have sent of requests that have not come whole is kept in memory, and nobody has to log in for that. All
+// of it together may take an eighth of the memory of the program (limit.h), counted as the buffers it lies in: whoever goes
+// past that gets a 503. The last quarter of it is for requests of up to 16 KB, so that large ones do not keep the small
+// ones out; one that comes in one piece passes always. If the program allows larger requests than fit in there, the largest
+// one that is on its way comes on top.
+enum { SMALL_REQUEST = 16 << 10, IN_KEEP = 4096 }; // IN_KEEP: the largest buffer that an idle client keeps
+static i64 unfinished;
+static i64 little; // the same of requests up to SMALL_REQUEST
+static i64 behind; // what has come while the route of the request before it waits: past an eighth the reading pauses
+static i64 bodies; // of the requests whose routes wait
+
+static bool small(Conn *c) { // as far as its size is known
+    return c->in.n - c->at + c->body_need + (c->body ? c->body->b.n : 0) <= SMALL_REQUEST;
+}
+static void count_in(Conn *c) { // a small buffer, which idle clients have too, counts with what lies in it
+    if (c->kept_in) *c->kept_in -= c->kept, bodies -= c->whole;
+    i64 rest = c->in.n - c->at;
+    c->kept = (rest && c->in.cap > IN_KEEP ? c->in.cap : rest) + (c->body ? c->body->b.cap : 0), c->kept_in = c->active ? &behind : small(c) ? &little : &unfinished;
+    *c->kept_in += c->kept;
+    c->whole = c->active ? c->active->req->body->len : 0, bodies += c->whole;
+}
+
+static i64 eighth(void) { return rt_limit_look(), (i64)(rt_limit / 8); }
+
+
+static bool crowded(Conn *c) {
+    i64 all = eighth(), room = small(c) ? all : all - all / 4, largest = 0;
+    if (unfinished + little <= room) return false;
+    if (max_body > all / 4) // else no single one matters
+        for (i64 i = 0; i < nconns; i++)
+            if (conns[i]->kept_in == &unfinished && conns[i]->kept > largest) largest = conns[i]->kept;
+    return unfinished + little - largest > room;
+}
+
+// Does the program have so much memory left? If not, a collection may find some, but with much alive in the heap it takes
+// long: at most a twentieth of the time goes into it, or a fifth while it finds much. Else many small requests that are refused
+// could keep the program busy.
+static bool memory_left(i64 more) {
+    static i64 not_before;
+    rt_limit_look();
+    if (rt_held + (u64)more <= rt_limit) return true;
+    i64 now = rt_now();
+    if (now < not_before) return false;
+    i64 held = rt_held;
+    bool found = rt_room((u64)more + rt_limit / 8); // it counts an eighth above the limit, which is for the server itself
+    i64 end = rt_now();
+    not_before = end + (held - (i64)rt_held > eighth() / 8 ? 4 : 20) * (end - now); // one that finds much may come again sooner
+    return found;
+}
+
 // The end of the trailer that begins at p: 0 if more has to come, -1 if it is none. As in net/http it ends with
 // CR LF CR LF within 4,096 bytes.
 static i64 trailer(const u8 *p, i64 n) {
@@ -2332,6 +2388,50 @@ static void respond_flags(Conn *c, bool head, bool http10, bool keep10, Answer *
     if (close || (!head && has_cl && body_ok && cl_val != written)) c->closing = true;
 }
 
+static void too_many(Conn *c) { // more than all unfinished requests together may take
+    c->in = (Buf){0}, c->at = 0, c->body = 0, c->body_need = 0;
+    c->reading = c->body_wait = c->isch_wait = false;
+    Answer *a = json_error(503, S("too many large requests at the moment"));
+    if (c->qhead) {
+        queue_answer(c, a, 0, -1, false, false, false, true, true, false);
+    } else {
+        c->waitclose = true;
+        respond_flags(c, false, false, false, a, true);
+    }
+}
+
+// Is there no room for more of a request? Small ones may take a 64th of the memory together even if it is full: that comes out of
+// the eighth above the limit, which is for the server itself. Past that they leave a 64th to the routes, or the smallest of them
+// would find none for its stack, and large ones twice as much, or an eighth when requests hold more than that already. When it is
+// the tables that are full, there is still room for a few.
+static bool no_place(Conn *c) {
+    i64 rest = c->in.n - c->at;
+    if (!c->body && c->in.cap > IN_KEEP && rest + c->body_need < c->in.cap / 4) { // much more than the rest needs
+        Buf nb = {0};
+        buf_add(&nb, c->in.p + c->at, rest);
+        c->in = nb, c->at = 0;
+    }
+    count_in(c);
+    if (!c->kept || c->active || c->drain || c->closing || c->stop_read) return false;
+    Buf *b = c->body ? &c->body->b : &c->in;
+    i64 more = eighth() / 8;
+    if (small(c)) {
+        if (little <= more) return false;
+    } else {
+        more *= 2;
+        if (b->cap - b->n < 1 << 16) more += 2 * b->cap; // it grows with the next read
+        if (unfinished + little + behind + bodies > eighth()) more += eighth();
+    }
+    return crowded(c) || !memory_left(more);
+}
+
+static bool no_room(Conn *c) { // before and after more of it is read
+    if (!no_place(c)) return false;
+    too_many(c);
+    work(c);
+    return true;
+}
+
 static void last_words(Conn *c);
 
 struct Error {
@@ -2623,7 +2723,6 @@ static bool bad_lines(Conn *c, const u8 *p, i64 n, i64 i) {
 // The largest input buffer that a connection has emptied, for the next one that reads a body: a connection that
 // waits for a request keeps no more than IN_KEEP, or a thousand idle ones would hold 256 MB.
 static Buf in_spare;
-enum { IN_KEEP = 4096 };
 
 static void in_reserve(Conn *c, i64 need) {
     if (need <= c->in.cap) return;
@@ -2648,13 +2747,25 @@ struct Begin {
     i64 n;
     Coro *co;
 };
+// Is there room for one more stack? The eighth above the limit is for the server itself. After a collection that found none, the
+// next routes are refused without another one for twenty times as long: with much alive in the heap each would take long.
+static bool stack_room(void) {
+    static i64 not_before;
+    if (rt_held + CORO_COUNTS <= rt_limit) return true;
+    i64 now = rt_now();
+    if (now < not_before) return false;
+    if (rt_room(CORO_COUNTS + rt_limit / 8)) return true;
+    i64 end = rt_now();
+    not_before = end + 20 * (end - now);
+    return false;
+}
 static void begin_route(void *x) {
     struct Begin *b = x;
     Req *q = b->q;
     q->body = b->chunks ? buf_done(b->chunks) : b->n > 0 ? str_new(b->p, b->n) : S("");
     q->no_query = !parse_query(q);
     rt_arena_on = false;
-    if (pool_n == 0 && stacks >= CORO_POOL_MAX && !rt_room(CORO_COUNTS + rt_limit / 8)) { // one more: the eighth above the limit is for the server itself
+    if (pool_n == 0 && stacks >= CORO_POOL_MAX && !stack_room()) {
         rt_reserve(true);
         Str *s = rt_sprintf("out of memory: too many requests wait, and the limit is %s", rt_limit_text());
         rt_reserve(false);
@@ -2921,7 +3032,8 @@ static bool serve_one(Conn *c) {
                 i64 target = r && clen > max_body ? max_body + 1 : clen;
                 c->body_need = target - (n - end);
                 i64 need_cap = c->in.n + c->body_need;
-                if (need_cap > c->in.cap && need_cap <= (256 << 10)) {
+                // at once, but not on the word of many clients that have sent nothing of it yet
+                if (need_cap > c->in.cap && need_cap <= (256 << 10) && unfinished + little + need_cap <= eighth() / 4) {
                     i64 want_cap = need_cap + 4096;
                     if (want_cap > (256 << 10)) want_cap = 256 << 10;
                     in_reserve(c, want_cap);
@@ -3251,6 +3363,7 @@ static void work_now(void *p) {
             c->in = nb, c->at = 0;
         }
     }
+    count_in(c);
     // net/http: ReadHeaderTimeout 10 s and ReadTimeout 1 min from the start of a request (the first one
     // at the accept, later ones when 4 bytes of them have come), IdleTimeout 2 min in between
     bool need_t0 = !c->t0 && c->in.n - c->at >= 4;
@@ -3267,6 +3380,12 @@ static void work_now(void *p) {
     }
 }
 
+static bool enough_behind(Conn *c) {
+    count_in(c);
+    i64 have = c->in.n - c->at;
+    return have >= 65536 || (have && (behind > eighth() || rt_held + (u64)eighth() / 4 > rt_limit));
+}
+
 static void on_read_active(Conn *c, bool err_hup) {
     Coro *co = c->active;
     if (!co) return;
@@ -3278,7 +3397,7 @@ static void on_read_active(Conn *c, bool err_hup) {
         }
         u8 tmp[4096];
         for (;;) {
-            if (c->in.n - c->at >= 65536) { // the rest is read after the stream; a client that goes away is noticed by writing
+            if (enough_behind(c)) { // the rest is read after the stream; a client that goes away is noticed by writing
                 poll_conn(c, false, c->poll_w, false);
                 return;
             }
@@ -3294,6 +3413,7 @@ static void on_read_active(Conn *c, bool err_hup) {
             buf_add(&c->in, tmp, r);
             if (r < (i64)sizeof tmp) break;
         }
+        count_in(c);
         return;
     }
     // Non-Events route waiting: freeze pipelining, detect disconnect cleanly.
@@ -3303,12 +3423,11 @@ static void on_read_active(Conn *c, bool err_hup) {
     }
     u8 tmp[4096];
     for (;;) {
-        i64 have = c->in.n - c->at;
-        if (have >= 65536) {
+        if (enough_behind(c)) {
             poll_conn(c, false, c->poll_w, false);
             return;
         }
-        i64 want = 65536 - have;
+        i64 want = 65536 - (c->in.n - c->at);
         if (want > (i64)sizeof tmp) want = (i64)sizeof tmp;
         i64 r = sys_read(c->fd, tmp, want);
         if (r == -EINTR_) continue;
@@ -3325,6 +3444,7 @@ static void on_read_active(Conn *c, bool err_hup) {
         buf_add(&c->in, tmp, r);
         if (r < want) break;
     }
+    count_in(c);
 }
 
 static void on_more(void *c) { on_read_active(c, false); }
@@ -3345,6 +3465,7 @@ static void on_read(void *p) {
             if (c->poll_w) poll_conn(c, false, true, false); // what still comes would wake the loop until the client reads
             break;
         }
+        if (!small(c) && no_room(c)) break; // a small one that is here as a whole passes always
         i64 want;
         if (c->drain && !c->chd) {
             if (c->drain < 4096) want = 4096;
@@ -3417,18 +3538,31 @@ static void on_read(void *p) {
         if (full(c)) break;
         if (r < want || total_read >= MAX_HEADER + (4 << 20)) break;
     }
+    if (c->closed || c->active) return;
+    no_room(c);
     if (!c->closed && !c->active && !c->qhead && !c->pending_work && c->eof && c->out.n == 0 && !c->linger) conn_close_ptr(c);
+}
+
+// After a route or an answer that others had to wait for: the next request. If it is not whole, there has to be room for it from
+// now on; if there is none, the rest may have come already.
+static void look_again(void *p) {
+    if (no_place(p)) on_read(p);
+}
+static void go_on(Conn *c) {
+    work(c);
+    if (!c->closed) guarded(c, look_again);
 }
 
 static void finish_coro(Coro *co, bool run_next) {
     Conn *resume_c = (co->kind == CORO_ROUTE && conn_alive(co->conn, co->conn_gen)) ? co->conn : 0;
     coro_reap(co);
     if (!resume_c || resume_c->closed) return;
+    count_in(resume_c);
     time_next(resume_c); // not from the start of a route that waited long
     if (!resume_c->eof && !resume_c->poll_r) poll_conn(resume_c, true, resume_c->poll_w, false);
     if (!flush_conn(resume_c)) return;
     if (ready(resume_c)) {
-        if (run_next) work(resume_c);
+        if (run_next) go_on(resume_c);
         else resume_c->pending_work = true;
     }
 }
@@ -3450,6 +3584,10 @@ static void respond_queued(void *p) {
     respond_flags(q->conn, q->head, q->http10, q->keep10, q->a, q->close);
 }
 
+static void raw_queued(void *p) {
+    RespQ *q = p;
+    out_add(q->conn, q->raw);
+}
 static void flush_queued(Conn *c, i64 synced, bool lost_pass, bool run_next) {
     if (!c || c->closed || !c->qhead) return;
     while (c->qhead && (lost_pass || c->qhead->wait <= synced)) {
@@ -3457,7 +3595,8 @@ static void flush_queued(Conn *c, i64 synced, bool lost_pass, bool run_next) {
         c->qhead = q->next, c->queued -= q->size;
         if (!c->qhead) c->qtail = 0;
         if (q->is_raw) {
-            out_add(c, q->raw);
+            q->conn = c;
+            if (tried(raw_queued, q)) return last_words(c);
             if (q->waitclose) c->waitclose = true;
             if (q->close) c->closing = true;
         } else {
@@ -3482,7 +3621,7 @@ static void flush_queued(Conn *c, i64 synced, bool lost_pass, bool run_next) {
         }
     }
     if (flush_conn(c) && ready(c)) {
-        if (run_next) work(c);
+        if (run_next) go_on(c);
         else c->pending_work = true;
     }
 }
@@ -3840,7 +3979,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
                         c->active->wait_write = false, c->active->wake_now = true;
                     }
                 } else {
-                    if (flush_conn(c) && c->out.n == 0 && ready(c)) work(c);
+                    if (flush_conn(c) && c->out.n == 0 && ready(c)) go_on(c);
                 }
             }
             if (rd && !c->closed) {
@@ -3854,7 +3993,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
             Conn *c = conns[i];
             if (c->pending_work) {
                 c->pending_work = false;
-                if (ready(c)) work(c);
+                if (ready(c)) go_on(c);
             }
         }
         // Resume ready coroutines (ready fds, timers, stream write completions, disconnects, SIGTERM on Events)

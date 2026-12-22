@@ -104,7 +104,8 @@ for extra, want in REFUSED:
     code, _, err = run("check", src)
     if verbose: print(f"--- {extra}\n{err}", end="")
     if code != 1 or want not in err or "error:" not in err: fail(f"`{extra}` should be refused with: {want}", err)
-    if run("build", src)[0] != 1: fail(f"`zepto build` accepted: {extra}")
+    code, _, err = run("build", src)
+    if code != 1: fail(f"`zepto build` ended with {code}, not 1: {extra}", err)
 
 # a program that uses everything, written carelessly, and the same in the standard style
 MESSY = """enum Kind { Bug, Feature(points: int), Pair(int, str) }

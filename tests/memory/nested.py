@@ -2,7 +2,9 @@
 """Random programs in which methods of parts of a row change that row, others, and themselves, against the same programs in Python.
 usage: nested.py ZC RT [PROGRAMS [SEED]] [--target darwin/arm64] [--stress N]
 There are always changes inside of changes: r.box.m3(r, s) changes r.no, calls s.box.m1(s, r), which changes r.name to one that is
-taken, and catches that; replaces r.box while a method of it runs; then goes on with self. In Python all of that is ordinary."""
+taken, and catches that; replaces r.box while a method of it runs; then goes on with self. In Python all of that is ordinary,
+but for one rule: what is put into a row is a copy (put), also self and what a method has in a variable. A list that a method gives
+to self is its own until the method ends, then it is the row's (call); the variable out has some of them still."""
 import argparse, os, random, subprocess, sys, tempfile
 
 ZEPTO = '''table Row {
@@ -13,10 +15,21 @@ ZEPTO = '''table Row {
     box: Box = Box()
     boxes: [Box] = []
     maybe: Box? = none
+    past: [Box] = []
+    kept: {str: Box} = {}
+    lists: [[int]] = []
+    two: (int, Box) = (0, Box())
+}
+
+let out: [[int]] = []
+
+fn text(b: Box) -> str {
+    return f"{b.n} {b.k} {b.xs} {b.m}"
 }
 
 fn show(r: Row) {
-    print(r.name, r.no, r.log, r.by, r.box.n, r.box.xs, r.box.m, [(b.n, b.xs, b.m) for b in r.boxes], r.maybe!.n, r.maybe!.xs, r.maybe!.m)
+    print(r.name, r.no, r.log, r.by, text(r.box), [text(b) for b in r.boxes], text(r.maybe!))
+    print(r.lists, [text(b) for b in r.past], [f"{k}: {text(b)}" for k, b in r.kept.items()], r.two.0, text(r.two.1))
 }
 
 fn found(name: str) -> int {
@@ -30,17 +43,37 @@ fn new(name: str) -> Row {
 }
 
 '''
-PYTHON = '''class Fail(Exception): pass
+PYTHON = '''import copy
+put = copy.deepcopy
+class Fail(Exception): pass
 class Row: pass
-rows = []
+rows, out = [], []
+def lists(r): # where they are: (an object, how to put another one there)
+    for b in [r.box, *r.boxes, r.maybe, *r.past, *r.kept.values(), r.two[1]]:
+        yield b.xs, lambda v, b=b: setattr(b, "xs", v)
+        for k in b.m: yield b.m[k], lambda v, b=b, k=k: b.m.__setitem__(k, v)
+def call(r, f):
+    r.open += 1
+    before = [x for x, _ in lists(r)] if r.open > 1 else []
+    try: f()
+    finally:
+        r.open -= 1
+        for x, to in list(lists(r)):
+            if not any(x is y for y in before): to(list(x))
 def name(r, v):
     if any(o is not r and o.name == v for o in rows): raise Fail()
     r.name = v
+def few(b, k):
+    if k > 9: raise Fail()
+    b.k = k
+def text(b): return f"{b.n} {b.k} {b.xs} {b.m}"
 def show(r):
-    if r in rows: print(r.name, r.no, r.log, r.by, r.box.n, r.box.xs, r.box.m, [(b.n, b.xs, b.m) for b in r.boxes], r.maybe.n, r.maybe.xs, r.maybe.m)
+    print(r.name, r.no, r.log, r.by, text(r.box), [text(b) for b in r.boxes], text(r.maybe))
+    print(r.lists, [text(b) for b in r.past], [f"{k}: {text(b)}" for k, b in r.kept.items()], r.two[0], text(r.two[1]))
 def found(v): return next((r.id for r in rows if r.name == v), 0)
 def new(v):
-    r = Row(); r.id = len(rows) + 1; r.name = v; r.no = 0; r.log = []; r.by = {}; r.box = Box(); r.boxes = [Box(), Box(1)]; r.maybe = Box(2)
+    r = Row(); r.id = len(rows) + 1; r.open = 0; r.name = v; r.no = 0; r.log = []; r.by = {}; r.box = Box(); r.boxes = [Box(), Box(1)]; r.maybe = Box(2)
+    r.past = []; r.kept = {}; r.lists = []; r.two = (0, Box())
     rows.append(r); return r
 '''
 READS = "--reads" in sys.argv # also methods that change the row, but nothing of self: needs a compiler that opens the row for them
@@ -55,7 +88,7 @@ class Gen:
     def call(self, deep, m, rows): # a method with a lower number, so that it ends
         a, b, (z, p) = self.r.choice(rows), self.r.choice(rows), self.part(self.r.choice(rows))
         if deep > 1 and self.r.random() < .3: z = p = "self"
-        self.out(deep, f"{z}.m{m}({a}, {b})", f"{p}.m{m}({a}, {b})")
+        self.out(deep, f"{z}.m{m}({a}, {b})", f"{p}.m{m}({a}, {b})" if p == "self" else f"call({p.split('.')[0]}, lambda: {p}.m{m}({a}, {b}))")
     def statement(self, deep, m, tries=2):
         r, k, n = self.r.choice("rs"), self.r.random(), self.r.randrange(1, 9)
         if k < .20: self.out(deep, f"self.n += {n}")
@@ -67,27 +100,47 @@ class Gen:
         elif k < .62: self.out(deep, f"{r}.box.n += {n}")
         elif k < .65: self.out(deep, f"{r}.box = Box(n={n * 100})", f"{r}.box = Box({n * 100})")
         elif k < .67: self.out(deep, f"{r}.boxes.append(Box(n={n}))", f"{r}.boxes.append(Box({n}))")
-        elif k < .72: v = self.r.choice(NAMES); self.out(deep, f'print(found("{v}"), self.n, {r}.box.n)')
-        elif k < .74 and m: self.out(deep, "if self.n > 5000 { return }", "if self.n > 5000: return")
-        elif k < .88 and m: self.call(deep, self.r.randrange(m), "rs")
+        elif k < .68: self.out(deep, f"ys.append({n})")
+        elif k < .69: self.out(deep, "out.append(ys)")
+        elif k < .71: self.out(deep, "self.xs = ys" if n < 6 else f'self.m["k{n % 3}"] = ys')
+        elif k < .72: self.out(deep, f"if len(out) > 0 {{ out[len(out) - 1].append({n}) }}", f"if out: out[-1].append({n})")
+        elif k < .80: self.put(deep, r, n)
+        elif k < .82: z, p = self.part(r); self.out(deep, f"{z}.k = {n}", f"few({p}, {n})")
+        elif k < .83: v = self.r.choice(NAMES); self.out(deep, f'print(found("{v}"), self.n, {r}.box.n)')
+        elif k < .84 and m: self.out(deep, "if self.n > 5000 { return }", "if self.n > 5000: return")
+        elif k < .92 and m: self.call(deep, self.r.randrange(m), "rs")
         elif tries:
             self.out(deep, "try {", "try:")
             for _ in range(self.r.randrange(3)): self.statement(deep + 1, m, tries - 1)
             v = self.r.choice(NAMES)
-            if self.r.random() < .7: self.out(deep + 1, f'{r}.name = "{v}"', f'name({r}, "{v}")')
+            if self.r.random() < .5: self.out(deep + 1, f'{r}.name = "{v}"', f'name({r}, "{v}")')
+            elif self.r.random() < .5: z, p = self.part(r); self.out(deep + 1, f"{z}.k = {n + 5}", f"few({p}, {n + 5})") # refused from 10 on
             elif self.r.random() < .5: self.out(deep + 1, 'fail("no")', "raise Fail()")
             else: self.out(deep + 1, f"{r}.box.xs[99] = self.n", "raise Fail()") # fails in the middle of a change
             self.out(deep, "} catch e {", "except Fail:")
             self.statement(deep + 1, m, 0)
             self.out(deep, "}", "")
         else: self.out(deep, f"self.n += {n}")
+    def put(self, deep, r, n):
+        k = self.r.randrange(9)
+        if k == 0: self.out(deep, f"{r}.past.append(self)", f"{r}.past.append(put(self))")
+        elif k == 1: self.out(deep, f'{r}.kept["k{n % 3}"] = self', f'{r}.kept["k{n % 3}"] = put(self)')
+        elif k == 2: self.out(deep, f"{r}.lists.append(ys)", f"{r}.lists.append(put(ys))")
+        elif k == 3: self.out(deep, f"{r}.lists.append(self.xs)", f"{r}.lists.append(put(self.xs))")
+        elif k == 4: self.out(deep, f"{r}.two = ({n}, self)", f"{r}.two = ({n}, put(self))")
+        elif k == 5: self.out(deep, f"{r}.box = self", f"{r}.box = self if {r}.box is self else put(self)") # its own part stays where it is
+        elif k == 6: self.out(deep, f"{r}.boxes.append(self)", f"{r}.boxes.append(put(self))")
+        elif k == 7: self.out(deep, f'{r}.box.m["k{n % 3}"] = ys', f'{r}.box.m["k{n % 3}"] = put(ys)')
+        else: self.out(deep, f"if len({r}.past) > 0 {{ {r}.past[0].xs.append({n}) }}", f"if {r}.past: {r}.past[0].xs.append({n})")
+        if self.r.random() < .8: self.out(deep, f"ys.append({n})" if k in (2, 7) else f"self.xs.append({n})" if k == 3 or n < 4 else f"self.n += {n}") # it must not follow
     def program(self):
         self.out(0, "struct Box {", "class Box:")
-        self.z += ["    n: int = 0", "    xs: [int] = []", "    m: {str: [int]} = {}"]
-        self.p += ["    def __init__(self, n=0): self.n, self.xs, self.m = n, [], {}"]
+        self.z += ["    n: int = 0", "    k: int(0..9) = 0", "    xs: [int] = []", "    m: {str: [int]} = {}"]
+        self.p += ["    def __init__(self, n=0): self.n, self.k, self.xs, self.m = n, 0, [], {}"]
         for m in range(METHODS):
             self.out(1, f"fn m{m}(self, r: Row, s: Row) {{", f"def m{m}(self, r, s):")
             if not READS: self.out(2, f"self.n += {m + 1}")
+            self.out(2, f"let ys = [{m}]", f"ys = [{m}]")
             for _ in range(self.r.randrange(2, 6)): self.statement(2, m)
             self.out(1, "}", "")
         self.out(0, "}\n", "")

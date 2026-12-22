@@ -107,8 +107,8 @@ static bool needs_copy(Desc *d, DescSet *seen) {
     return false;
 }
 
-// copies reports whether a value holds anything that could be changed (including mutable payloads inside enums).
-static bool copies(Desc *d) {
+// value_changes reports whether a value holds anything that could be changed (including mutable payloads inside enums).
+bool value_changes(Desc *d) {
     switch (d->kind) {
     case K_LIST: case K_SET: case K_MAP: case K_STRUCT:
         return true;
@@ -165,7 +165,7 @@ static void copy_push(CopyStack *s, CopyWork w) {
 // A copy of everything in a value that could be changed; what cannot change is shared. Iterative: it never overflows the
 // C stack on arbitrarily nested values.
 u64 value_copy(Desc *root_d, u64 root_v) {
-    if (!copies(root_d)) return root_v;
+    if (!value_changes(root_d)) return root_v;
     u64 out = 0;
     CopyStack st = {0, 0, 16, {{0}}};
     st.p = st.init;
@@ -182,7 +182,7 @@ u64 value_copy(Desc *root_d, u64 root_v) {
         }
         Desc *d = w.d;
         u64 v = w.v;
-        if (!copies(d)) {
+        if (!value_changes(d)) {
             *w.dst = v;
             continue;
         }
@@ -190,14 +190,14 @@ u64 value_copy(Desc *root_d, u64 root_v) {
         case K_LIST: {
             List *l = list_copy((List *)v);
             *w.dst = (u64)l;
-            if (copies(d->args[0]))
+            if (value_changes(d->args[0]))
                 for (i64 i = l->len - 1; i >= 0; i--) copy_push(&st, (CopyWork){d->args[0], ((u64 *)l->data)[i], &((u64 *)l->data)[i], 0, 0});
             break;
         }
         case K_SET:
         case K_MAP: {
             Map *from = (Map *)v;
-            if (!copies(d->args[0]) && (d->kind == K_SET || !copies(d->args[1]))) {
+            if (!value_changes(d->args[0]) && (d->kind == K_SET || !value_changes(d->args[1]))) {
                 *w.dst = (u64)map_copy(from);
                 break;
             }
@@ -209,7 +209,7 @@ u64 value_copy(Desc *root_d, u64 root_v) {
                 copy_push(&st, (CopyWork){0, (u64)from->count, (u64 *)to, ks, vs});
                 i64 k = 0;
                 for (i64 i = map_next(from, 0, from->count); i >= 0; i = map_next(from, i + 1, from->count), k++) {
-                    if (copies(d->args[0])) copy_push(&st, (CopyWork){d->args[0], map_key(from, i), &ks[k], 0, 0});
+                    if (value_changes(d->args[0])) copy_push(&st, (CopyWork){d->args[0], map_key(from, i), &ks[k], 0, 0});
                     else ks[k] = map_key(from, i);
                     if (vs) copy_push(&st, (CopyWork){d->args[1], map_val(from, i), &vs[k], 0, 0});
                 }
@@ -247,7 +247,7 @@ u64 value_copy(Desc *root_d, u64 root_v) {
                 break;
             }
             bool mut = false;
-            for (i64 i = 0; i < k->n && !mut; i++) mut = copies(k->args[i]);
+            for (i64 i = 0; i < k->n && !mut; i++) mut = value_changes(k->args[i]);
             if (!mut) {
                 *w.dst = v;
                 break;
@@ -424,8 +424,8 @@ static struct {
     i64 no; // the number of this transaction
     Rec *first, *last;
     struct Change {
-        Rec *k;    // 0: the row was deleted meanwhile
-        u64 *held; // for one that began inside of another one of its row: what the program had in the row then
+        Rec *k;      // 0: the row was deleted meanwhile
+        Parts *held; // for one that began inside of another one of its row: the parts that the row had then (parts.c)
     } *open;       // the changes that go on, the one that began last at the end
     i64 nopen, capopen, nloose;
 } tx;
@@ -460,16 +460,15 @@ static bool change_room(void) {
 }
 
 static void no_changes(void) {
-    for (i64 i = 0; i < tx.nopen; i++)
-        if (tx.open[i].held) store_free(tx.open[i].held);
+    for (i64 i = 0; i < tx.nopen; i++) parts_drop(tx.open[i].held);
     if (tx.capopen > 16) store_free(tx.open);
     tx.open = 0, tx.nopen = tx.capopen = 0;
 }
 
 static void change_over(void) { // the one that began last
     struct Change *x = &tx.open[--tx.nopen];
-    if (x->k) x->k->open--;
-    if (x->held) store_free(x->held);
+    if (x->k && --x->k->open <= 1) parts_drop(x->k->parts), x->k->parts = 0; // no other one can be refused inside of one
+    parts_drop(x->held);
     if (tx.nopen == 0) no_changes();
 }
 
@@ -478,7 +477,8 @@ static void table_roots(void) {
     for (i64 i = 0; i < tx.nopen; i++) {
         Rec *k = tx.open[i].k;
         if (!k) continue;
-        if (tx.open[i].held) rt_gc_scan(tx.open[i].held, tx.open[i].held + k->t->d->ncols);
+        parts_roots(tx.open[i].held);
+        if (i == 0 || tx.open[i - 1].k != k) parts_roots(k->parts);
         rt_gc_scan(k->r, k->r + k->t->d->ncols);
         rt_gc_scan(k->gave, k->gave + k->t->d->ncols); // or another block could come to the address of one that pack_row asks for
     }
@@ -549,6 +549,7 @@ void tx_undo(void) {
     for (Rec *k = tx.first, *next; k; k = next) {
         next = k->next;
         if (k->added) ids_trim(&k->t->rows, k->id);
+        parts_drop(k->parts);
         store_free(k);
     }
     clear_tx();
@@ -677,7 +678,7 @@ static bool rules_in(Desc *d) {
 static void warm_types(Desc *d, DescSet *seen) {
     if (d->kind != K_STRUCT && d->kind != K_ENUM && d->kind != K_LIST && d->kind != K_SET && d->kind != K_OPT && d->kind != K_TUPLE && d->kind != K_MAP) return;
     if (!dset_add(seen, d)) return;
-    copies(d);
+    value_changes(d);
     rules_in(d);
     switch (d->kind) {
     case K_STRUCT:
@@ -1009,21 +1010,21 @@ static Wrong settle(Table *t, Rec *k) {
 // is refused, the row goes back to here, or to the end of this change.
 static void begin_inside(Table *t, Rec *k) {
     i64 ncols = t->d->ncols;
-    u64 *held = change_room() ? store_alloc(8 * (u64)ncols) : 0;
+    Parts *held = change_room() ? parts_of(t->d->row, ncols, k->r) : 0;
     if (!held || !pack_row(t, k->r, k->was, k->gave, k->spare)) {
-        if (held) store_free(held);
+        parts_drop(held);
         no_memory();
     }
     Wrong w = settle(t, k);
     if (w.what) {
         for (i64 c = 1; c < ncols; c++)
             if (t->how[c] != WORD) put_away(field_desc(t->d->row, c), k->spare[c], k->was[c]);
-        store_free(held);
+        parts_drop(held);
         refuse_wrong(t, w);
     }
-    memcpy(held, k->r, 8 * ncols);
     tx.open[tx.nopen++] = (struct Change){k, held};
     k->open++;
+    parts_drop(k->parts), k->parts = parts_keep(held);
 }
 
 void table_before(TableDecl *d, Row r) {
@@ -1051,36 +1052,27 @@ void table_before(TableDecl *d, Row r) {
     if (!k->saved) k->saved = true, memcpy(k->old, was, 8 * d->ncols);
 }
 
-// The change inside of another one has failed: the row is as it was before it, for a program that catches 409. k->spare has
-// the values that are refused, held what the program had in the row before. The lists, maps and structs from there are in the
-// row again themselves and not copies of them, because a method of one of them goes on. (Of what is deeper inside, only that
-// in which this change has touched nothing.)
-static void take_back(Table *t, Rec *k, const u64 *held) {
+// The change inside of another one is refused: the row is as it was before it, or after the last one that ended inside of it.
+// k->spare has the values that are refused. The lists, maps and structs of the row are the same as before, with the same in
+// them, and not copies, because a method of one of them goes on. (If there was no memory to remember them: copies.)
+static void take_back(Table *t, Rec *k) {
     for (i64 c = 1; c < t->d->ncols; c++) {
         if (t->how[c] == WORD) continue;
-        Desc *d = field_desc(t->d->row, c);
-        bool same = true;
-        if (t->how[c] == OWN) {
-            if (k->r[c] != held[c]) { // another one stands in its place
-                put_away(d, k->spare[c], k->was[c]);
-                if (!store_pack(d, held[c], &k->spare[c])) k->spare[c] = k->was[c], same = false;
-            }
-            same = same && (k->spare[c] == k->was[c] || store_alike(d, k->spare[c], k->was[c]));
-        }
-        put_away(d, k->spare[c], k->was[c]);
+        bool same = k->spare[c] == k->was[c];
+        put_away(field_desc(t->d->row, c), k->spare[c], k->was[c]);
         k->spare[c] = same;
     }
     for (i64 c = 1; c < t->d->ncols; c++) {
         if (t->how[c] != OWN) k->r[c] = k->was[c];
-        else if (k->spare[c]) k->r[c] = held[c];
-        else { // the block is the program's, as at the beginning of a change
+        else if (!k->spare[c]) { // the block is the program's, as at the beginning of a change
             Desc *d = field_desc(t->d->row, c);
             u64 v;
             if (!store_clone(d, k->was[c], &v)) no_memory();
             void *b = store_block(d, v);
             if (b) store_retire(b);
-            k->gave[c] = v;
-            k->r[c] = store_put_back(d, held[c], v);
+            k->r[c] = v;
+            if (k->parts) k->r[c] = parts_back(k->parts, c, v);
+            k->gave[c] = k->r[c] == v ? v : 0;
         }
     }
 }
@@ -1088,6 +1080,7 @@ static void take_back(Table *t, Rec *k, const u64 *held) {
 void table_give_up(i64 changing) {
     while (tx.nopen > changing) {
         Rec *k = tx.open[tx.nopen - 1].k;
+        if (k && k->open > 1) parts_apart(tx.open[tx.nopen - 1].held, k->t->d->row, k->t->d->ncols, k->r, 0, 0);
         if (k && k->open == 1) {
             // What the change has stored before it failed stays, as in the Go build, and the row is found under it, unless
             // the table could not keep it: the next start would refuse such a row. If the change began inside of another one,
@@ -1112,12 +1105,14 @@ void table_after(TableDecl *d, Row r) {
     }
     Wrong w = {0};
     if (k->open > 1) { // a method of a part of the row has changed the row, and goes on with its part
-        const u64 *held = tx.open[tx.nopen - 1].held;
         if (!pack_row(t, r, k->was, k->gave, k->spare)) no_memory();
         w = settle(t, k);
-        if (w.what) take_back(t, k, held);
-        else for (i64 c = 1; c < d->ncols; c++) // row.tags = xs shares nothing with xs, here neither
-            if (t->how[c] == OWN && r[c] != held[c]) r[c] = value_copy(field_desc(d->row, c), r[c]);
+        if (w.what) take_back(t, k);
+        else {
+            parts_drop(k->parts), k->parts = 0;
+            parts_apart(tx.open[tx.nopen - 1].held, d->row, d->ncols, r, k->spare, k->was); // row.tags = xs shares nothing with xs, here neither
+            if (k->open > 2) k->parts = parts_of(d->row, d->ncols, r); // the one around it may still be refused
+        }
         change_over();
         if (w.what) refuse_wrong(t, w);
         return;
@@ -1130,7 +1125,7 @@ void table_after(TableDecl *d, Row r) {
     } else w.what = NO_MEMORY;
     change_over();
     k->filed = r;
-    if (w.what) { // the change did not happen, also for a program that catches 409
+    if (w.what) { // refused, also for a program that catches 409: the row is as it was, or as the last change that ended inside of this one left it
         memcpy(r, k->was, 8 * d->ncols);
         refuse_wrong(t, w);
     }
@@ -1215,6 +1210,7 @@ void table_delete(TableDecl *d, Row r) {
             for (i64 i = 0; i < tx.nopen; i++)
                 if (tx.open[i].k == k) tx.open[i].k = 0;
             k->open = 0, k->loose = true, tx.nloose++;
+            parts_drop(k->parts), k->parts = 0;
         }
         k->deleted = true;
     }
@@ -1447,7 +1443,7 @@ void tables_init(ProgramDecl *p) {
         t->how = rt_alloc(t->d->ncols, ATOMIC);
         for (i64 c = 0; c < t->d->ncols; c++) {
             Desc *fd = field_desc(t->d->row, c);
-            t->how[c] = copies(fd) ? OWN : fd->kind == K_INT || fd->kind == K_FLOAT || fd->kind == K_BOOL || fd->kind == K_FN ? WORD : SHARED;
+            t->how[c] = value_changes(fd) ? OWN : fd->kind == K_INT || fd->kind == K_FLOAT || fd->kind == K_BOOL || fd->kind == K_FN ? WORD : SHARED;
             t->ruled = t->ruled || t->d->cols[c].check || rules_in(fd);
             warm_types(fd, &seen);
         }

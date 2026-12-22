@@ -255,7 +255,7 @@ static Str *op(JNode *o) {
         table_after(T[1], r);
         return rt_sprintf("ok (%s)", buf_done(&b));
     }
-    if (is(o, "k", "share")) { // two rows get the same list, which then changes: r1.tags = xs, r2.tags = xs, xs.append(x)
+    if (is(o, "k", "share")) { // two rows get the same list, which then changes: r1.tags = xs, r2.tags = xs, xs.append(x); and one inside of a map
         Row r = row_of(o), q = table_get(T[1], num(o, "id2"));
         if (!q) failc("the value is none");
         List *xs = list_new(0, 8, SCAN);
@@ -263,6 +263,10 @@ static Str *op(JNode *o) {
         table_before(T[1], r), r[8] = (u64)xs, table_after(T[1], r);
         table_before(T[1], q), q[8] = (u64)xs, table_after(T[1], q);
         list_push(xs, json_conv(get(o, "x"), cold(T[0], 1)));
+        List *ys = list_new(0, 8, ATOMIC); // r1.by[x] = ys, ys.append(8)
+        list_push(ys, 7);
+        table_before(T[1], r), map_set((void *)r[9], json_conv(get(o, "x"), cold(T[0], 1)), (u64)ys), table_after(T[1], r);
+        list_push(ys, 8);
         return S("ok");
     }
     if (is(o, "k", "del")) { table_delete(tab(o), row_of(o)); return S("ok"); }

@@ -262,7 +262,7 @@ fn copyable(t: Type) -> bool {
 # own copies a mutable value read out of a table row, unless it is borrowed in place.
 fn own(g: NG, e: Expr, borrowed: bool, v: NVal) -> NVal {
     if not borrowed and row_field_info(g, e) != none and copyable(v.t) {
-        return g.unword(g.rt("value_copy", ty_int, [g.desc(v.t), g.word(v)]), v.t)
+        return g.unword(g.rt("value_copy", ty_int, [made_by_rt(g, v.t), g.word(v)]), v.t)
     }
     return v
 }
@@ -272,7 +272,7 @@ fn own_elem(g: NG, of: Expr, arg: int, v: NVal) -> NVal {
     if row_field_info(g, of) != none {
         let et = prune(g.vty(of).args[arg])
         if copyable(et) {
-            return g.unword(g.rt("value_copy", ty_int, [g.desc(et), g.word(v)]), v.t)
+            return g.unword(g.rt("value_copy", ty_int, [made_by_rt(g, et), g.word(v)]), v.t)
         }
     }
     return v
@@ -361,7 +361,7 @@ fn in_row_call(g: NG, e: Expr, t: Type) -> NVal {
                     need_copy = callee_name(callee) in ["get", "setdefault"]  # the others give a new list, or one that left the row
                 }
                 if need_copy {
-                    res = g.unword(g.rt("value_copy", ty_int, [g.desc(t), g.word(res)]), t)
+                    res = g.unword(g.rt("value_copy", ty_int, [made_by_rt(g, t), g.word(res)]), t)
                 }
                 if row_changes and res.r in g.is_var {
                     let tmp = g.reg(t)

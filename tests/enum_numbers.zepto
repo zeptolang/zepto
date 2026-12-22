@@ -1,0 +1,130 @@
+# The number of the variant in the address of a value of an enum (selfgen/embed.zepto): every way to make, compare, print, hash
+# and take apart such values, enums of 1, 8 and 9 variants, and enums that the runtime makes, which have no number there.
+
+enum One { Only(int) }
+
+enum Eight {
+    A
+    B(int)
+    C(float, str)
+    D([int])
+    E(Eight?, Eight?)
+    F(bool)
+    G({str: int})
+    H(int, float, bool, str, [str])
+}
+
+enum Nine { N0, N1(int), N2, N3, N4, N5, N6, N7, N8(str) }
+enum Colour { Red, Green, Blue }
+enum Read { Low, High(int), Names([str]) }
+struct Has { e: Eight, list: [Eight] = [], c: Colour = Red }
+struct Sent { r: Read, n: int = 0 }
+
+fn size(e: Eight) -> int {
+    return match e {
+        A => 1
+        B(n) => n
+        C(f, s) => int(f) + len(s)
+        D(xs) => sum(xs)
+        E(l, r) => (if l != none { size(l) } else { 0 }) + (if r != none { size(r) } else { 0 }) + 1
+        F(b) => if b { 1 } else { 0 }
+        G(m) => sum(m.values())
+        H(n, f, b, s, xs) => n + int(f) + len(s) + len(xs) + (if b { 100 } else { 0 })
+    }
+}
+
+fn nine(n: Nine) -> str {
+    return match n {
+        N0 | N2 => "even and small"
+        N1(k) if k > 5 => f"more than five: {k}"
+        N1(k) => f"one with {k}"
+        N8(s) => "eight " + s
+        _ => "another"
+    }
+}
+
+fn next(c: Colour) -> Colour {
+    match c {
+        Red => { return Green }
+        Green => { return Blue }
+        Blue => { return Red }
+    }
+}
+
+fn all_kinds() -> [Eight] {
+    return [A, B(-7), C(2.5, "two"), D([1, 2, 3]), E(B(1), none), F(true), G({"x": 4}), H(1, 2.0, true, "abc", ["p", "q"])]
+}
+
+fn deep(n: int) -> Eight {
+    if n == 0 { return A }
+    return E(deep(n - 1), if n % 2 == 0 { deep(n - 1) } else { none })
+}
+
+let first: Eight = D([10, 20])
+let kept: [Eight] = [A, F(false)]
+
+fn main() {
+    let xs = all_kinds()
+    for x in xs {
+        print(size(x), x)
+    }
+    print([size(x) for x in xs], xs == all_kinds(), xs[1] == B(-7), xs[1] == B(7), xs[0] == A, xs[0] != xs[1])
+    print(xs)
+    print(to_json(xs))
+    print(to_json(Has(xs[2], xs), indent=1))
+    let one = Only(41)
+    match one {
+        Only(n) => print(n + 1, one)
+    }
+    print([nine(x) for x in [N0, N1(3), N1(9), N2, N3, N7, N8("nine")]])
+    # lists, maps, sets and tuples as keys
+    let count: {Colour: int} = {}
+    let c = Red
+    for _ in range(7) {
+        count[c] = count.get(c, 0) + 1
+        c = next(c)
+    }
+    print(count, Green in count, len({Red, Green, Red}), {(Red, 1): "a", (Blue, 2): "b"}[(Blue, 2)])
+    print(xs.index(F(true)), D([1, 2, 3]) in xs, xs.count(A), [Blue, Red, Green].index(Green))
+    # the payload is what it was: lists are shared
+    match first {
+        D(l) => l.append(30)
+        _ => {}
+    }
+    print(first, size(first))
+    kept.append(first)
+    match kept[2] {
+        D(l) => l.clear()
+        _ => {}
+    }
+    print(first, kept)
+    print(size(deep(12)))
+    # in optionals, lambdas and as function values
+    let maybe: Eight? = none
+    print(maybe == none, maybe ?? B(5))
+    maybe = C(1.0, "")
+    print(maybe, maybe == C(1.0, ""))
+    let make: fn(int) -> Eight = B
+    print([make(i) for i in range(3)], [size(e) for e in [make(i * i) for i in range(4)]])
+    let hold = () => size(maybe ?? A)
+    print(hold())
+    let pair = (B(3), Green)
+    print(pair, pair == (B(3), Green), pair.0 == B(4))
+    # from the runtime, and made here
+    let s: Sent = parse_json("{\"r\": {\"High\": [5]}, \"n\": 1}")
+    match s.r {
+        High(n) => print("high", n)
+        _ => print("wrong")
+    }
+    let t: [Read] = parse_json("[\"Low\", {\"Names\": [[\"a\", \"b\"]]}, {\"High\": [2]}]")
+    print(t, t == [Low, Names(["a", "b"]), High(2)], to_json(t), [match r {
+        Low => 0
+        High(n) => n
+        Names(l) => len(l)
+    } for r in t])
+    let j: Json = parse_json("{\"a\": [1, 2.5, null, \"x\"]}")
+    match j {
+        JMap(m) => print(m["a"])
+        _ => print("wrong")
+    }
+}

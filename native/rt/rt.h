@@ -37,8 +37,8 @@ typedef struct Str {
 typedef struct List {
     i64 len, cap;
     void *data;
-    i64 esz;  // bytes per element: 8, or 1 for bool
-    i64 kind; // of the data: SCAN or ATOMIC
+    int esz;  // bytes per element: 8, or 1 for bool
+    int kind; // of the data: SCAN or ATOMIC
 } List;
 
 // Reads a word with a load of its own. Compilers join the loads of two neighbours into one of 16 bytes (ldp). If one of the two

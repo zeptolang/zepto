@@ -279,7 +279,7 @@ fn call_expr(g: NG, e: Expr, t: Type) -> NVal {
             }
             if is_id and id_sym == none and id_name == "parse_json" {
                 let x = g.expr(argv[0])
-                return g.unword(g.rt("json_parse", ty_int, [x.r, g.desc(t)]), t)
+                return g.unword(g.rt("json_parse", ty_int, [x.r, made_by_rt(g, t)]), t)
             }
             if is_id and id_sym == none and id_name == "serve" {  # serve_(port, data, max_body, host) and the routes + everys
                 let a = g.operands(argv)
@@ -349,22 +349,15 @@ fn call_expr(g: NG, e: Expr, t: Type) -> NVal {
                 for i, r in enumerate(a) {
                     g.store(pr, 8 * (i + 1), r)
                 }
-                return NVal(pr, t)
+                let bits = variant_bits(g, vo!)
+                return NVal(if bits == 0 { pr } else { g.opi("add", pr, bits) }, t)
             }
             let is_field = match callee {
                 Field(_, _, _, _) => true
                 _ => false
             }
             if not is_field and t.k == KStruct {
-                let a = regs()
-                let all_scalar = all([scalar(f.t!) for f in t.sdecl!.fields])
-                let n = 8 * len(a)
-                if n == 0 { n = 8 }
-                let pr = g.rt("rt_alloc", t, [g.konst(n), g.konst(kind_of(all_scalar))])
-                for i, r in enumerate(a) {
-                    g.store(pr, 8 * i, r)
-                }
-                return NVal(pr, t)
+                return make_struct(g, t, argv)
             }
             if is_field { return template(g, e, callee_name(callee), argv, t) }
         }

@@ -1,0 +1,229 @@
+# Constructors that could get the same list twice because an error brings them back (selfgen/owned.zepto), structs that are
+# copied into an optional, and one list that is handed to many functions. Every case has a struct of its own: a field is
+# decided for the whole program.
+struct Loop { a: [int] }
+struct Param { a: [int] }
+struct Behind { a: [int] }
+struct Early { a: [int] }
+struct Fresh { a: [int], n: int = 0 }
+struct Job { items: [int], name: str }
+struct Deep { a: [int] }
+struct Twice { a: [int], n: int = 0 }
+struct Back { a: [int] }
+struct Cmd { args: [str], name: str }
+
+fn risky(n: int, limit: int) {
+    if n < limit { fail("busy") }
+}
+
+fn in_loop() {
+    let v = [1]
+    let all: [Loop] = []
+    let n = 0
+    while n < 3 {
+        try {
+            all.append(Loop(v))
+            fail("stop")
+        } catch _ { n += 1 }
+    }
+    all[0].a.append(2)
+    print(all)
+}
+
+fn a_parameter(v: [int]) -> [Param] {
+    let all: [Param] = []
+    let n = 0
+    while true {
+        try {
+            all.append(Param(v))
+            risky(n, 3)
+            return all
+        } catch _ { n += 1 }
+    }
+    return []
+}
+
+# v is written behind the constructor, but the call between them fails
+fn written_behind() {
+    let v = [1]
+    let all: [Behind] = []
+    for i in range(5) {
+        try {
+            all.append(Behind(v))
+            risky(i, 3)
+            v = [i]
+        } catch _ {}
+    }
+    all[0].a.append(7)
+    print(all)
+}
+
+# the error comes back to a loop outside of the one with the constructor
+fn from_an_inner_loop() {
+    let v = [1]
+    let all: [Early] = []
+    for i in range(3) {
+        try {
+            for j in range(2) {
+                all.append(Early(v))
+                risky(i + j, 2)
+                v = [i, j]
+            }
+        } catch _ {}
+    }
+    for e in all { e.a.append(9) }
+    print(all, v)
+}
+
+# here v is new in every round, whatever happens: the list may lie inside
+fn always_new() {
+    let all: [Fresh] = []
+    for i in range(4) {
+        let v = [i]
+        try {
+            let f = Fresh(v, i)
+            all.append(f)
+            risky(i, 2)
+            f.a.append(10)
+        } catch _ {}
+        v.append(20)
+    }
+    print(all)
+}
+
+fn run(j: Job, n: int) -> int {
+    for _ in range(40) { j.items.append(n) }
+    risky(n, 2)
+    return len(j.items)
+}
+
+fn retry() {
+    let log: [Job] = []
+    let items = [1, 2, 3]
+    let tries = 0
+    let r = 0
+    while true {
+        try {
+            let j = Job(items, f"try {tries}")
+            log.append(j)
+            r = run(j, tries)
+            break
+        } catch e {
+            tries += 1
+        }
+    }
+    let junk = [[7] * 40 for _ in range(4)]
+    print(r, len(items), len(junk))
+    for j in log { print(j.name, len(j.items), sum(j.items)) }
+}
+
+# two that catch, one inside the other: the inner one brings it back, or the outer one
+fn nested() {
+    let v = [1]
+    let all: [Deep] = []
+    for i in range(4) {
+        try {
+            try {
+                all.append(Deep(v))
+                risky(i, 1)
+                risky(i, 3)
+            } catch _ {
+                if i == 1 { fail("outer") }
+            }
+        } catch _ { all[0].a.append(i) }
+    }
+    print(all)
+}
+
+fn twice(p: Twice) -> Twice? { return p.copy() }
+
+fn copies() {
+    let p = Twice([1, 2, 3])
+    let q: Twice? = p.copy()
+    let r = twice(p)
+    let b = Back([1])
+    let bs: [Back?] = [b.copy(), none, b]
+    if q != none and r != none {
+        q.a.append(4)
+        r.a.append(5)
+        q.n = 7
+        print(p, q, r)
+    }
+    b.a.append(2)
+    print(bs)
+}
+
+fn cmd0(args: [str]) -> Cmd { return Cmd(args, "c0") }
+fn cmd1(args: [str]) -> Cmd { return Cmd(args, "c1") }
+fn cmd2(args: [str]) -> Cmd { return Cmd(args, "c2") }
+fn cmd3(args: [str]) -> Cmd { return Cmd(args, "c3") }
+fn cmd4(args: [str]) -> Cmd { return Cmd(args, "c4") }
+fn cmd5(args: [str]) -> Cmd { return Cmd(args, "c5") }
+fn cmd6(args: [str]) -> Cmd { return Cmd(args, "c6") }
+fn cmd7(args: [str]) -> Cmd { return Cmd(args, "c7") }
+fn cmd8(args: [str]) -> Cmd { return Cmd(args, "c8") }
+fn cmd9(args: [str]) -> Cmd { return Cmd(args, "c9") }
+fn cmd10(args: [str]) -> Cmd { return Cmd(args, "c10") }
+fn cmd11(args: [str]) -> Cmd { return Cmd(args, "c11") }
+fn cmd12(args: [str]) -> Cmd { return Cmd(args, "c12") }
+fn cmd13(args: [str]) -> Cmd { return Cmd(args, "c13") }
+fn cmd14(args: [str]) -> Cmd { return Cmd(args, "c14") }
+fn cmd15(args: [str]) -> Cmd { return Cmd(args, "c15") }
+fn cmd16(args: [str]) -> Cmd { return Cmd(args, "c16") }
+fn cmd17(args: [str]) -> Cmd { return Cmd(args, "c17") }
+fn cmd18(args: [str]) -> Cmd { return Cmd(args, "c18") }
+fn cmd19(args: [str]) -> Cmd { return Cmd(args, "c19") }
+fn cmd20(args: [str]) -> Cmd { return Cmd(args, "c20") }
+fn cmd21(args: [str]) -> Cmd { return Cmd(args, "c21") }
+fn cmd22(args: [str]) -> Cmd { return Cmd(args, "c22") }
+fn cmd23(args: [str]) -> Cmd { return Cmd(args, "c23") }
+fn cmd24(args: [str]) -> Cmd { return Cmd(args, "c24") }
+fn cmd25(args: [str]) -> Cmd { return Cmd(args, "c25") }
+
+fn command(name: str, args: [str]) -> Cmd {
+    return match name {
+        "c0" => cmd0(args)
+        "c1" => cmd1(args)
+        "c2" => cmd2(args)
+        "c3" => cmd3(args)
+        "c4" => cmd4(args)
+        "c5" => cmd5(args)
+        "c6" => cmd6(args)
+        "c7" => cmd7(args)
+        "c8" => cmd8(args)
+        "c9" => cmd9(args)
+        "c10" => cmd10(args)
+        "c11" => cmd11(args)
+        "c12" => cmd12(args)
+        "c13" => cmd13(args)
+        "c14" => cmd14(args)
+        "c15" => cmd15(args)
+        "c16" => cmd16(args)
+        "c17" => cmd17(args)
+        "c18" => cmd18(args)
+        "c19" => cmd19(args)
+        "c20" => cmd20(args)
+        "c21" => cmd21(args)
+        "c22" => cmd22(args)
+        "c23" => cmd23(args)
+        "c24" => cmd24(args)
+        "c25" => cmd25(args)
+        _ => Cmd([], "none")
+    }
+}
+
+fn main() {
+    in_loop()
+    let p = a_parameter([1])
+    p[0].a.append(7)
+    print(p)
+    written_behind()
+    from_an_inner_loop()
+    always_new()
+    retry()
+    nested()
+    copies()
+    let c = command("c17", ["x", "y"])
+    c.args.append("z")
+    print(c, command("c3", []), command("?", ["q"]))
+}

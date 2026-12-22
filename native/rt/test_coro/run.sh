@@ -11,7 +11,7 @@ trap 'rm -rf "$t"' EXIT
 OS=$(uname -s)
 if [ "$OS" = "Darwin" ]; then
     CC=clang
-    EXTRA=""
+    EXTRA="-Wno-constant-conversion" # base64.c: clang also looks at the branches of its table that are not taken
 else
     CC=gcc
     EXTRA="-ffixed-x18"

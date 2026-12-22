@@ -2409,7 +2409,7 @@ static void wvalue_flat(Buf *b, Desc *d, u64 v, i64 level, bool stored) {
         wstruct_flat(b, d, (u64 *)v, level, stored, false);
         return;
     case K_ENUM: {
-        u64 *x = (u64 *)v;
+        u64 *x = enum_block(v);
         Variant *vd = (Variant *)d->args[1 + x[0]];
         if (enum_builtin(d)) {
             if (vd->n == 0) {
@@ -2551,7 +2551,7 @@ static void wvalue_indent(Writer *w, Desc *d, u64 v) {
         wclose(w, '}');
         return;
     case K_ENUM: {
-        u64 *x = (u64 *)v;
+        u64 *x = enum_block(v);
         Variant *vd = (Variant *)d->args[1 + x[0]];
         if (enum_builtin(d)) {
             if (vd->n == 0) {

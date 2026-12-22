@@ -64,6 +64,7 @@ struct NG {
     table_syms: {str: str} = {}  # TableDecl data symbols, by table name
     schema_seen: {str} = set()  # named types already recorded in schema_types
     schema_types: [(str, str)] = []  # TypeDecl entries for ProgramDecl
+    embedded: Embedded = Embedded()  # the lists that lie in their structs (embed.zepto)
 
     # --- nodes ---
 

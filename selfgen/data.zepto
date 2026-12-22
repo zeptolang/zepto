@@ -104,6 +104,14 @@ fn native_what(e: Expr) -> str {
     }
 }
 
+# store_items writes the elements of a new list.
+fn store_items(g: NG, l: int, et: Type, xs: [NVal]) {
+    let data = g.load(l, list_data_off, ty_int).r
+    for i, x in enumerate(xs) {
+        g.emit(Ins("store", a=data, imm=i * elem_size(et), c=x.r, size=elem_size(et)))
+    }
+}
+
 fn expr_data(g: NG, e: Expr, t: Type) -> NVal {
     match e {
         NoneLit(_) => return NVal(g.konst(0), t)
@@ -111,12 +119,7 @@ fn expr_data(g: NG, e: Expr, t: Type) -> NVal {
             let a = g.operands(xs)
             let et = t.elem()
             let l = g.new_list(et, len(a))
-            if len(a) > 0 {
-                let data = g.load(l, list_data_off, ty_int).r
-                for i, x in enumerate(a) {
-                    g.emit(Ins("store", a=data, imm=i * elem_size(et), c=x.r, size=elem_size(et)))
-                }
-            }
+            if len(a) > 0 { store_items(g, l, et, a) }
             return NVal(l, t)
         }
         TupleLit(_, xs) => {
@@ -520,7 +523,10 @@ fn place_of(g: NG, e: Expr) -> NPlace {
                     g.rt("table_after", none, [table_addr(g, held.table), held.row])
                 })
             }
-            return NPlace(() => g.field(xr, i, ft), (v: NVal) => g.store(xr, 8 * i, v.r))
+            return NPlace(() => load_field(g, xr, st.sdecl!, i), (v: NVal) => {
+                if field_key(st.sdecl!, i) in g.embedded.at { fail(f"native: internal error: `.{name}` lies in its struct and is assigned") }
+                g.store(xr, 8 * i, v.r)
+            })
         }
         Index(_, x, ie) => {
             let xt = g.vty(x)

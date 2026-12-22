@@ -202,7 +202,7 @@ fn variant_go(v: Variant) -> str {
 }
 
 fn variant_obj(g: NG, v: Variant) -> int {
-    let i = Ins("addr", new_reg(g.f, 0), sym=variant_sym(g, v))
+    let i = Ins("addr", new_reg(g.f, 0), sym=variant_sym(g, v), imm=variant_bits(g, v))
     g.emit(i)
     return i.dst
 }
@@ -360,12 +360,15 @@ fn ptest(g: NG, q: Pattern, v0: NVal, fail_b: int) {
         g.enter(ok)
     } elif q.kind == "variant" {
         let vr = q.variant!
-        g.brc(0, g.load(v.r, 0, ty_int).r, no_reg, variant_index(vr), ok, fail_b)
+        let number = if numbered(g, vr.edecl!) {
+            g.opi("and", v.r, 7)
+        } else {
+            g.load(v.r, 0, ty_int).r
+        }
+        g.brc(0, number, no_reg, variant_index(vr), ok, fail_b)
         g.enter(ok)
         for i, sub in enumerate(q.subs) {
-            if i < len(vr.fields) {
-                ptest(g, sub, g.load(v.r, 8 * (i + 1), prune(vr.fields[i].t!)), fail_b)
-            }
+            if i < len(vr.fields) { ptest(g, sub, load_payload(g, v.r, vr, i), fail_b) }
         }
     } elif q.kind == "tuple" {
         for i, sub in enumerate(q.subs) {
@@ -413,9 +416,7 @@ fn pbind(g: NG, q: Pattern, v0: NVal, set_v: bool) {
     } elif q.kind == "variant" {
         let vr = q.variant!
         for i, sub in enumerate(q.subs) {
-            if i < len(vr.fields) {
-                pbind(g, sub, g.load(v.r, 8 * (i + 1), prune(vr.fields[i].t!)), set_v)
-            }
+            if i < len(vr.fields) { pbind(g, sub, load_payload(g, v.r, vr, i), set_v) }
         }
     } elif q.kind == "tuple" {
         for i, sub in enumerate(q.subs) {
@@ -461,7 +462,7 @@ fn field_expr(g: NG, e: Expr, x: Expr, name: str, t: Type) -> NVal {
         fail(refuse(f"`.{name}` of {st.str()}"))
     }
     let i = field_index(st.sdecl!, name)
-    let v = g.field(g.expr(x).r, i, prune(st.sdecl!.fields[i].t!))
+    let v = load_field(g, g.expr(x).r, st.sdecl!, i)
     if g.c.unwraps.get(k, false) { v = g.unwrap(v) }
     return own(g, e, br, v)
 }

@@ -480,7 +480,7 @@ fn bind_route(g: NG, i: int, r: RouteDecl, rf: FnDecl) {
                 g.mov(v, partial_body(g, q, t))
             } else {
                 let node = g.rt("web_json", ty_int, [q])
-                g.mov(v, g.unword(g.rt("json_conv", ty_int, [node, g.desc(t)]), t).r)
+                g.mov(v, g.unword(g.rt("json_conv", ty_int, [node, made_by_rt(g, t)]), t).r)
             }
             if t.k != KPartial and p.te != none { rules(g, p.te!, t, NVal(v, t), bad_param) }
         } elif how == "field" {
@@ -492,7 +492,7 @@ fn bind_route(g: NG, i: int, r: RouteDecl, rf: FnDecl) {
             let done = g.new_block()
             g.br(c, has, nb)
             g.enter(has)
-            g.mov(v, g.unword(g.rt("json_conv", ty_int, [c, g.desc(t)]), t).r)
+            g.mov(v, g.unword(g.rt("json_conv", ty_int, [c, made_by_rt(g, t)]), t).r)
             if p.te != none {
                 rules(g, p.te!, t, NVal(v, t), (m: int) => {
                     g.rt("json_broken", none, [c, m])
@@ -605,7 +605,7 @@ fn partial_body(g: NG, q: int, t: Type) -> int {
         g.br(c, sent, done)
         g.enter(sent)
         g.store(has, 8 * i, g.konst(1))
-        let x = g.unword(g.rt("json_conv", ty_int, [c, g.desc(f.t!)]), prune(f.t!))
+        let x = g.unword(g.rt("json_conv", ty_int, [c, made_by_rt(g, f.t!)]), prune(f.t!))
         if f.te != none {
             rules(g, f.te!, f.t!, x, (m: int) => {
                 g.rt("json_broken", none, [c, m])
@@ -683,6 +683,7 @@ fn partial_call(g: NG, x: Expr, name: str, args: [Expr]) -> NVal {
     }
     if name == "apply" {
         let to = g.vty(argv[1]).sdecl!
+        word_by_word(g, to)
         if to.table { g.rt("table_before", none, [table_addr(g, to), a[1].r]) }
         for i, fd in enumerate(s.fields) {
             let j = field_index(to, fd.name)

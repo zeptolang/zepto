@@ -83,7 +83,9 @@ static u64 slot_a[SLOT_N];
 // complements, so that the collector never takes them for pointers. rt_alloc cuts blocks from one run after the other, as from a
 // new page. The rest of a SCAN run is zero; an ATOMIC one still holds what was there and is zeroed when it is taken.
 static u64 *runs[NCLS][2];
-static Bump bump[NCLS][2];
+#define OF(n) {{.size = n}, {.size = n}}
+static Bump bump[NCLS][2] = {OF(16), OF(16), OF(24), OF(32), OF(40), OF(48), OF(56), OF(64), OF(80), OF(96), OF(112), OF(128), OF(160), OF(192), OF(224), OF(256), OF(320), OF(384), OF(448), OF(512), OF(640), OF(768), OF(1024), OF(1360), OF(2048), OF(2720), OF(4096), OF(5456), OF(8192)};
+#undef OF
 static u64 since_gc, threshold = LEAST_MADE, live_bytes;
 static u64 work, roots_read; // about how many cycles it takes to mark what is alive; bytes of stacks, globals and requests to read
 static u64 st_collections, st_allocated, st_mapped, st_max_live;
@@ -141,7 +143,6 @@ void rt_gc_init(u8 *globals, u8 *globals_end, u8 *rtdata, u8 *rtdata_end, void *
         if (i == 2 || (u64)i * 8 > class_size[c]) c++;
         class_of[i] = (u8)c;
     }
-    for (c = 0; c < NCLS; c++) bump[c][0].size = bump[c][1].size = class_size[c];
     be_quiet(arenas, sizeof arenas), be_quiet(all, sizeof all), be_quiet(slot_a, sizeof slot_a), be_quiet(store_arenas, sizeof store_arenas);
     rt_limit_init();
 }

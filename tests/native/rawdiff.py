@@ -68,6 +68,11 @@ def same(ref, nat):
     a, b = RESET.sub(b"", ref), RESET.sub(b"", nat)
     return ref == nat or a != ref and a == b and (b != b"" or b != nat)
 
+def cut(ref, nat):
+    """The reset has taken a part of the answers of 0.2.6 from the client: what has come agrees with native, more cannot be said."""
+    a = RESET.sub(b"", ref)
+    return a != ref and nat != b"" and RESET.sub(b"", nat).startswith(a)
+
 # ---- values ----
 INTS = ["0", "1", "-1", "7", "42", "100", "101", "-5", "5", "6", "-6", "9007199254740991", "9007199254740992", "-9007199254740992", "1e3", "5.0", "+3", "0x10", "", " 1", "abc", "99999999999999999999", "007", "1_000"]
 FLOATS = ["0", "0.5", "1.0", "1", "-0.0", "1e-3", "nan", "inf", "-inf", "1e400", "0x1p3", " 2", "2.", ".5", "1_0", "abc", "", "0.9999", "1.0000001", "3"]
@@ -316,10 +321,10 @@ def main():
         modes[mode] = modes.get(mode, 0) + 1
         a, b = pool.submit(talk, ref.port, pieces, mode), pool.submit(talk, nat.port, pieces, mode)
         a, b = a.result(), b.result()
-        if not same(a, b) and nat.alive() and ref.alive():  # the same case twice more: a difference counts only if each side answers the same every time
+        if not same(a, b) and nat.alive() and ref.alive():  # the same case twice more: a difference counts only if native answers the same every time, and never like 0.2.6
             a2, b2 = talk(ref.port, pieces, mode), talk(nat.port, pieces, mode)
             a3, b3 = talk(ref.port, pieces, mode), talk(nat.port, pieces, mode)
-            if not (a == a2 == a3 and b == b2 == b3):
+            if not b == b2 == b3 or any(same(x, y) or cut(x, y) for x, y in ((a, b), (a2, b2), (a3, b3))):
                 flaky = flaky + 1 if 'flaky' in dir() else 1
                 FLAKY[0] += 1
                 continue

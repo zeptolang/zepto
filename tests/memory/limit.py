@@ -7,6 +7,7 @@ import argparse, http.client, json, os, re, shutil, socket, subprocess, sys, tem
 
 ap = argparse.ArgumentParser(); ap.add_argument("service"); ap.add_argument("--port", type=int, default=8650); ap.add_argument("--mb", type=int, default=256); ap.add_argument("--dir"); ap.add_argument("--only")
 a = ap.parse_args(); bad = 0; MB = 1 << 20
+emulated = sys.platform == "linux" and open(a.service, "rb").read(20)[18] != open(sys.executable, "rb").read(20)[18] # another processor
 one, tables = a.mb // 4, a.mb - a.mb // 8 # what one request and what the tables may have
 
 def check(ok, what, *seen):
@@ -30,6 +31,7 @@ class Service:
         return r.status, json.loads(b) if r.status == 200 and b[:1] in b"{[0123456789-" else b.decode()
     def said(self): self.log.seek(0); return self.log.read().decode("utf8", "replace")
     def memory(self): # megabytes, as the system counts them
+        if emulated: return 0 # QEMU gives nothing back to the system
         if sys.platform == "darwin":
             m = re.search(r"Footprint:\s*([\d.]+)\s*(KB|MB|GB)", subprocess.run(["footprint", "-p", str(self.p.pid)], capture_output=True, text=True).stdout)
             return float(m[1]) * {"KB": 1 / 1024, "MB": 1, "GB": 1024}[m[2]] if m else 0
@@ -123,6 +125,25 @@ def fill(d):
         check(open(d + "/tables.jsonl", "rb").read() == before, "the data after a refused start")
         s = Service(d, ZEPTO_MEMORY=m[1] + "M"); check(s.p.poll() is None, "a start with the memory that was asked for", s.said()); whole(s, rows); check(s.ask("/fill", n=100, size=100)[0] == 200, "and there is room", s.said())
     s.end()
+
+def holes(d):
+    """Rows that go leave holes in pages that others still use: there is room for new ones, although no page goes back to the system."""
+    got = []
+    def add(s, n): # until the table is full
+        rows = 0
+        while (x := s.ask("/bits", n=n, size=100))[0] == 200: rows = x[1]
+        return rows
+    for step in (1, 16, 512):
+        s = Service(d); s.ask("/begin")
+        def run():
+            rows = add(s, 5000)
+            for at in range(0, s.ask("/bits", "GET")[1] + 1, 50000):
+                st, left = s.ask("/thin", to=at + 50000, step=step, **{"from": at})
+                if not check(st == 200, "rows go", st, left, rows, s.said()[-300:]): return
+            again = add(s, 2900); got.append((again - left) * 100 // (rows - left)); check(got[-1] >= 60, "the room of the rows that went, in percent", got[-1], s.said()[-300:])
+            check(s.ask("/garbage", "GET", mb=one)[0] == 200, "reading while the table is full", s.said()[-300:])
+        s.watched(run); check(s.most < a.mb * 1.125 + 24, f"more than the limit of {a.mb} MB", s.most); most = s.most; s.end(); os.remove(d + "/tables.jsonl")
+    print(f"  room for {got} percent of the rows that went; {most:.0f} MB at most")
 
 def after(d):
     """What requests have left behind, answered or failed, takes nothing from the tables: they grow as far as in a new process."""
@@ -230,7 +251,7 @@ def settings(d):
     for v, text in (("32M", "ZEPTO_MEMORY=32M;"), ("33554432", "ZEPTO_MEMORY=33554432;"), ("1g", "ZEPTO_MEMORY=1g;"), ("off", "ZEPTO_MEMORY=off;"), ("", ": 75% of the ")):
         s = Service(d, ZEPTO_MEMORY=v, ZEPTO_GC_STATS="1"); check(s.ask("/garbage", "GET", mb=30)[0] == 200, f"ZEPTO_MEMORY={v}", s.said()); s.end(); check(text in s.said(), f"ZEPTO_MEMORY={v}: the statistics", s.said())
 
-for f in (settings, requests, garbage, answers, edges, long_rows, after, fill):
+for f in (settings, requests, garbage, answers, edges, long_rows, after, fill, holes):
     if a.only and f.__name__ != a.only: continue
     d = tempfile.mkdtemp(dir=a.dir); t = time.time(); n = bad
     try: f(d)

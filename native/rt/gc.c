@@ -195,7 +195,18 @@ static bool below(const u64 *limit, u64 over, u64 bytes) { // for the tables
 }
 
 bool rt_room(u64 bytes) { return below(&rt_limit, !rt_in_route, bytes); }
-bool rt_room_to_grow(void) { return below(&rt_limit_grow, 0, 0); }
+
+// Rows that went leave holes in pages that others still use. Those pages stay, so the tables can be over their limit for long,
+// but what fits into the holes takes nothing from the system and is let in. A few pages of another size are, too.
+bool rt_room_to_grow(void) {
+    static u64 seen;
+    bool more = store_took != seen;
+    seen = store_took;
+    return !more || below(&rt_limit_grow, 0, 0) || (rt_held <= rt_limit_grow + rt_limit / 32 && store_holes() > rt_limit / 32);
+}
+void rt_gc_try(void) {
+    if (!worn()) rt_gc();
+}
 u64 rt_made(void) { return st_allocated + since_gc; }
 
 // How much a route could still have, in pages that are free or not made yet: very little of it does not last.

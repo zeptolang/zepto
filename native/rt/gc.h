@@ -48,6 +48,9 @@ void store_release(void);                                 // gives the memory of
 void store_sweep(void);                                   // after marking: frees the blocks that wait and were not seen
 void store_stats(void);
 u64 store_held(void); // what the tables have from the system
+u64 store_holes(void); // so much of it is in no block
+extern u64 store_took; // all that they ever took from the system
+void rt_gc_try(void);  // near the limit: a collection, unless the last ones took too long
 
 // gc.c for store.c and table.c.
 extern i64 rt_arena_changes;    // counts arenas that come and go

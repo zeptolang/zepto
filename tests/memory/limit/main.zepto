@@ -188,6 +188,31 @@ route POST "/drop" (n: int) -> int {
     return len(Item)
 }
 
+table Bit {
+    text: str
+}
+
+route POST "/bits" (n: int, size: int) -> int {
+    for i in range(n) { Bit.add(text="b" * size) }
+    return len(Bit)
+}
+
+# Of the rows with the numbers from..to every second group of step goes: with small steps no page is empty after that.
+route POST "/thin" (from: int, to: int, step: int) -> int {
+    for i in range(from, to) {
+        if i / step % 2 == 0 { continue }
+        let b = Bit.get(i)
+        if b != none { b.delete() }
+    }
+    return len(Bit)
+}
+
+route GET "/bits" () -> int {
+    let last = 0
+    for b in Bit { last = max(last, b.id) }
+    return last
+}
+
 struct Seen {
     rows: int
     items: int

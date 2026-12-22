@@ -47,6 +47,7 @@ static u16 count[NSIZES];   // blocks on a page
 static u8 *room[NSIZES];    // the first page with room
 static SArena *with_pages, *with_waiting, *spare;
 static u64 st_used, st_waiting, st_mapped, st_most, st_given;
+u64 store_took;
 
 #define ARENA_OF(p) ((SArena *)((u64)(p) & ~(ALIGN - 1)))
 #define PAGE_OF(p) (((u64)(p) & (ALIGN - 1)) >> PAGE_SHIFT)
@@ -83,7 +84,7 @@ static SArena *map_arena(u64 npages) {
     SArena *a = (SArena *)base;
     a->a.base = base, a->a.npages = npages, a->a.store = 1;
     for (i64 i = 0; i < HEAD_PAGES; i++) a->a.state[i] = P_HEAD;
-    st_mapped += size, rt_held += size;
+    st_mapped += size, rt_held += size, store_took += size;
     i64 i = store_narenas++;
     for (; i > 0 && store_arenas[i - 1] > &a->a; i--) store_arenas[i] = store_arenas[i - 1];
     store_arenas[i] = &a->a;
@@ -165,7 +166,7 @@ static u8 *take_pages(u64 n, u8 state) {
     bool given = false;
     for (u64 p = first; p < first + n; p++) {
         u64 bit = (u64)1 << (p & 63);
-        if (a->given[p >> 6] & bit) given = true, st_given -= PAGE, rt_held += PAGE;
+        if (a->given[p >> 6] & bit) given = true, st_given -= PAGE, rt_held += PAGE, store_took += PAGE;
         a->free[p >> 6] &= ~bit, a->idle[p >> 6] &= ~bit, a->given[p >> 6] &= ~bit;
         a->a.state[p] = p == first ? state : P_CONT, a->a.back[p] = (u16)(p - first);
     }
@@ -211,6 +212,10 @@ static __attribute__((noinline)) u8 *new_page(i64 c) {
     if (!count[0]) {
         init();
         return 0;
+    }
+    if (rt_held > rt_limit_grow && st_waiting > rt_limit / 64) { // the places of rows that went, before another page
+        rt_gc_try();
+        if (room[c]) return room[c];
     }
     u8 *page = take_pages(1, P_SMALL);
     if (!page) return 0;
@@ -456,6 +461,7 @@ void store_sweep(void) {
 }
 
 u64 store_held(void) { return st_mapped - st_given; }
+u64 store_holes(void) { return st_mapped - st_given - st_used; } // free, and of the system all the same
 
 void store_stats(void) {
     Str *s = rt_sprintf("tables: %d bytes in rows, values and indexes, %d bytes at most, %d of them wait for a collection, %d bytes of the system\n",

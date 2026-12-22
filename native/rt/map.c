@@ -797,8 +797,9 @@ static void reindex(Map *m) {
     if (size > (i64)1 << 31) failc("out of memory");
     if (size && size == m->isize) memset(m->idx, 0, size * 4);
     else {
+        u32 *idx = size ? rt_alloc(size * 4, ATOMIC) : 0; // this can fail, and the map stays as it was
         if (m->isize) rt_free(m->idx, m->isize * 4);
-        m->idx = size ? rt_alloc(size * 4, ATOMIC) : 0;
+        m->idx = idx;
     }
     m->isize = size;
     fill_index(m);

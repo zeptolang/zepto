@@ -892,8 +892,7 @@ fn esc_decide(s: EscFn, fns: [EscFn], again: bool) {
             }
         }
         if bad {
-            esc_sweep(s)
-            esc_leaks(s, fns)
+            esc_sweep(s)  # and s.leaks stays: a dropped object is in no set any more
             continue
         }
         let alive = esc_live(s, esc_wanted(s))
@@ -934,16 +933,17 @@ fn esc_decide(s: EscFn, fns: [EscFn], again: bool) {
             }
             s.place[o] = if o in direct { 2 } else { 1 }
         }
-        if split {
-            esc_solve(s, fns)  # the sites get new numbers
-        }
         if not bad {
             esc_slots(s, alive)
             esc_sweep(s)
             return
         }
-        if not split { esc_sweep(s) }
-        esc_leaks(s, fns)
+        if split {
+            esc_solve(s, fns)  # the sites get new numbers
+            esc_leaks(s, fns)
+        } else {
+            esc_sweep(s)
+        }
     }
 }
 

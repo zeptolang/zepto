@@ -26,19 +26,21 @@ static _Noreturn void wrong(int line, const char *cond) {
 #define CHECK(x) ((x) ? (void)0 : wrong(__LINE__, #x))
 
 // --- keys ---
-enum { INT, NEAR, BOOL, FLOAT, ENUM, STRING, TUPLE, NESTED, WORDS3, KINDS };
-static const char *kind_name[] = {"int", "int in steps", "bool", "float", "enum", "str", "tuple", "nested tuple", "tuple of words"};
+enum { INT, NEAR, BOOL, FLOAT, ENUM, STRING, TUPLE, NESTED, WORDS3, FLOAT2, TEXTS2, MIXED7, MIXED8, KINDS };
+static const char *kind_name[] = {"int", "int in steps", "bool", "float", "enum", "str", "tuple", "nested tuple", "tuple of words", "tuple of an int and a float", "tuple of two texts", "tuple of 7", "tuple of 8"};
 #define POOL 17000
 #define NAN_ID 7 // of the kinds with floats: not equal to itself
 static Desc D_int = {K_INT, 0}, D_bool = {K_BOOL, 0}, D_float = {K_FLOAT, 0}, D_str = {K_STR, 0}, D_enum = {K_ENUM, 0};
 static struct { i64 kind, n; Desc *a[2]; } D_is, D_tf;
 static struct { i64 kind, n; Desc *a[3]; } D_ibe;
+static struct { i64 kind, n; Desc *a[8]; } D_if, D_iii, D_ss, D_7, D_8;
+static const char mixed[] = "sissbisi"; // the fields of the two long ones: str, int, bool
 static struct { i64 kind, n; Desc *a[1]; } D_set;
 static struct { i64 kind, n; Desc *a[2]; } D_map;
 static u64 variant[64];
 
 static i64 pool(int t) { return t == BOOL ? 2 : t == ENUM ? 60 : POOL; }
-static bool has_nan(int t, i64 id) { return (t == FLOAT || t == NESTED) && id == NAN_ID; }
+static bool has_nan(int t, i64 id) { return (t == FLOAT || t == NESTED || t == FLOAT2) && id == NAN_ID; }
 static bool scalar(int t) { return t < ENUM; }
 
 static Str *text_of(i64 id) { // texts of 0 to 70 bytes; many differ in one byte only, at any place
@@ -80,15 +82,25 @@ static u64 key(int t, i64 id) {
     case ENUM: return (u64)&variant[id];
     case STRING: return (u64)text_of(id);
     }
-    u64 *p = rt_alloc(16, SCAN);
-    if (t == WORDS3) p = rt_alloc(24, SCAN), p[0] = int_of(id / 8), p[1] = (u64)id & 1, p[2] = (u64)&variant[id >> 1 & 3];
+    u64 *p = rt_alloc(t >= MIXED7 ? 64 : 16, SCAN);
+    if (t >= MIXED7) { // a few bits of the id in every field, so that ids differ in one field only, in each of them
+        i64 rest = id;
+        for (i64 i = 0; i < (t == MIXED7 ? 7 : 8); i++) {
+            i64 many = mixed[i] == 'b' ? 2 : i == 6 ? 71 : 4, x = i == 7 ? id % 3 : rest % many;
+            p[i] = mixed[i] == 's' ? (u64)text_of(i == 6 ? x + 71 : x * 40 + i) : (u64)x;
+            rest /= many;
+        }
+        CHECK(rest == 0);
+    } else if (t == FLOAT2) p[0] = (u64)id & 1, p[1] = float_bits(float_of(id));
+    else if (t == TEXTS2) p[0] = (u64)text_of(id % 131), p[1] = (u64)text_of(id / 131);
+    else if (t == WORDS3) p = rt_alloc(24, SCAN), p[0] = int_of(id / 8), p[1] = (u64)id & 1, p[2] = (u64)&variant[id >> 1 & 3];
     else if (t == TUPLE) p[0] = int_of(id % 100), p[1] = (u64)text_of(id / 100);
     else p[0] = key(TUPLE, id == NAN_ID ? 0 : id / 10), p[1] = float_bits(id == NAN_ID ? (f64)NAN : (f64)(id % 10)); // ids that differ
     return (u64)p;
 }
 
 static Desc *desc(int t) {
-    return t <= NEAR ? &D_int : t == BOOL ? &D_bool : t == FLOAT ? &D_float : t == ENUM ? &D_enum : t == STRING ? &D_str : t == TUPLE ? (Desc *)&D_is : t == NESTED ? (Desc *)&D_tf : (Desc *)&D_ibe;
+    return t <= NEAR ? &D_int : t == BOOL ? &D_bool : t == FLOAT ? &D_float : t == ENUM ? &D_enum : t == STRING ? &D_str : t == TUPLE ? (Desc *)&D_is : t == NESTED ? (Desc *)&D_tf : t == WORDS3 ? (Desc *)&D_ibe : t == FLOAT2 ? (Desc *)&D_if : t == TEXTS2 ? (Desc *)&D_ss : t == MIXED7 ? (Desc *)&D_7 : (Desc *)&D_8;
 }
 
 // id 0..9 of NESTED without the nan is {tuple 0, id}; NAN_ID must not be found as {tuple 0, 7.0}, which no other id is.
@@ -185,10 +197,10 @@ static void lists(int t, Map *m, Model *w, bool set) {
     for (i64 j = m_next(w, 0), first = 1; j >= 0; j = m_next(w, j + 1), first = 0) {
         if (!first) buf_c(&b, ", ");
         // 0.0 and -0.0 are one key but two texts: the first one stays in the map
-        u64 shown = t == FLOAT && w->es[j].id == 0 ? list_get(k, 0) : key(t, w->es[j].id);
-        if (t == FLOAT && w->es[j].id == 0)
+        u64 shown = key(t, w->es[j].id);
+        if ((t == FLOAT || t == FLOAT2) && w->es[j].id == 0)
             for (i64 q = 0; q < k->len; q++)
-                if (bits_float(list_get(k, q)) == 0) shown = list_get(k, q);
+                if (bits_float(t == FLOAT ? list_get(k, q) : ((u64 *)list_get(k, q))[1]) == 0) shown = list_get(k, q);
         if (t == ENUM) buf_c(&b, "V");
         else buf_str(&b, rt_show(desc(t), shown));
         if (!set) buf_c(&b, ": "), buf_str(&b, rt_show(strs ? &D_str : &D_int, value(w->es[j].v)));
@@ -429,16 +441,28 @@ static u64 pattern(int p, i64 i) {
     case 9: return (u64)rt_sprintf("client-%d", 100000 + i);
     case 10: return (u64)rt_sprintf("%d-client", 100000 + i);
     }
-    u64 *t = rt_alloc(16, ATOMIC);
-    t[0] = (u64)i & 255, t[1] = (u64)i >> 8;
+    u64 *t = rt_alloc(24, SCAN), x = (u64)i & 255, y = (u64)i >> 8;
+    switch (p) { // two fields go into one multiplication
+    case 11: t[0] = x, t[1] = y; break;
+    case 12: t[0] = t[1] = (u64)i; break;
+    case 13: t[0] = (u64)i << 32, t[1] = (u64)i; break;
+    case 14: t[0] = (u64)i, t[1] = (u64)-i; break;
+    case 15: t[0] = x << 56, t[1] = y << 48; break;
+    case 16: t[0] = 0, t[1] = (u64)i * 4096; break;
+    case 17: t[0] = x < y ? x : y, t[1] = x < y ? y + 1000 : x; break;
+    case 18: t[0] = (u64)rt_sprintf("%d", x), t[1] = (u64)rt_sprintf("%d", y); break;
+    case 19: t[0] = (u64)rt_sprintf("warehouse %d", x), t[1] = (u64)rt_sprintf("item number %d", y); break;
+    case 20: t[0] = t[1] = (u64)rt_sprintf("%d", i); break;
+    default: t[0] = t[1] = 5, t[2] = (u64)i;
+    }
     return (u64)t;
 }
 static struct { i64 kind, n; Desc *a[2]; } D_ii;
 static void hashes(void) {
     static u8 low[1 << 17], high[1 << 17], tag[1 << 16];
     what = "the hash";
-    for (int p = 0; p < 12; p++) {
-        Desc *d = p < 4 || p == 6 ? &D_int : p < 6 ? &D_float : p < 11 ? &D_str : (Desc *)&D_ii;
+    for (int p = 0; p < 22; p++) {
+        Desc *d = p < 4 || p == 6 ? &D_int : p < 6 ? &D_float : p < 11 ? &D_str : p < 18 ? (Desc *)&D_ii : p < 21 ? (Desc *)&D_ss : (Desc *)&D_iii;
         i64 n = 1 << 16, a = 0, b = 0, c = 0;
         memset(low, 0, sizeof low), memset(high, 0, sizeof high), memset(tag, 0, sizeof tag);
         for (i64 i = 0; i < n; i++) {
@@ -456,8 +480,8 @@ static void hashes(void) {
 // 5 are full; keys that went to the same places would leave far more empty.
 static void slots(void) {
     what = "the index";
-    for (int p = 0; p < 12; p++) {
-        Desc *d = p < 4 || p == 6 ? &D_int : p < 6 ? &D_float : p < 11 ? &D_str : (Desc *)&D_ii;
+    for (int p = 0; p < 22; p++) {
+        Desc *d = p < 4 || p == 6 ? &D_int : p < 6 ? &D_float : p < 11 ? &D_str : p < 18 ? (Desc *)&D_ii : p < 21 ? (Desc *)&D_ss : (Desc *)&D_iii;
         Map *m = map_new(d, SCAN, ATOMIC);
         for (i64 i = 0; i < 57000; i++) map_set(m, pattern(p, i), (u64)i);
         u32 *f = (u32 *)m, isize = f[12], *idx = *(u32 **)((u8 *)m + 24); // see Map
@@ -498,6 +522,7 @@ static void packs(void) {
                 CHECK(size % 8 == 0 && b[size / 8] == 0x1234567890abcdef && map_len(r) == map_len(m));
                 CHECK(map_len(m) || *(u32 **)((u8 *)r + 24) == 0); // see Map: pack.c does not look for the index of an empty map
                 for (i64 i = 0; i < n; i++) CHECK(map_has(r, KEY(i)) == there[i] && map_getOr(r, KEY(i), 0) == (there[i] ? (u64)i + 1 : 0));
+                CHECK(map_len(m) == map_len(r)); // m is needed up to here: it holds the keys, the collector does not look into b
                 free(b);
             }
 #undef KEY
@@ -855,6 +880,9 @@ int main(int argc, char **argv) {
     for (u64 i = 0; i < 64; i++) variant[i] = i;
     D_set.kind = K_SET, D_map.kind = K_MAP;
     D_ii.kind = K_TUPLE, D_ii.n = 2, D_ii.a[0] = D_ii.a[1] = &D_int;
+    D_if.kind = D_iii.kind = K_TUPLE, D_if.n = 2, D_iii.n = 3, D_if.a[0] = D_iii.a[0] = D_iii.a[1] = D_iii.a[2] = &D_int, D_if.a[1] = &D_float;
+    D_ss.kind = D_7.kind = D_8.kind = K_TUPLE, D_ss.n = 2, D_7.n = 7, D_8.n = 8, D_ss.a[0] = D_ss.a[1] = &D_str;
+    for (int i = 0; i < 8; i++) D_7.a[i] = D_8.a[i] = mixed[i] == 's' ? &D_str : mixed[i] == 'i' ? &D_int : &D_bool;
     hashes(), slots(), short_texts(), packs();
     if (argc > 3) map_weak(), weak = true; // a third argument
     corners();

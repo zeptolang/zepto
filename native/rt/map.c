@@ -43,8 +43,9 @@ typedef struct Map { // table.c, pack.c and parts.c read it as MapHead (store.h)
     };
 } Map;
 
-enum { WORD, STR, WORDS, OTHER, SHORT }; // how: an int, bool or enum by its word, a str, a tuple of such words, all others by
-// their description; SHORT only while searching: a str whose code is all of it
+// how a map hashes and compares its keys: an int, bool or enum by its word, a str, a tuple of up to 7 such words and texts
+// (FIELDS and a bit for every field that is a text), and all others by their description. SHORT is a str of up to 7 bytes.
+enum { WORD, STR, OTHER, SHORT, FIELDS = 0x80 };
 enum { SMALL = 8 };    // so many entries have no index
 enum { GROUP_SZ = 8 }; // slots read at once
 #define INLINE static inline __attribute__((always_inline))
@@ -170,23 +171,27 @@ u64 rt_hash(Desc *d, u64 v) {
     return hash_value(d, v);
 }
 
-INLINE u64 hash_words(u64 *p, i64 n) {
+// hash_fields is for a tuple of n fields as FIELDS says: two of them at once.
+INLINE u64 part(u64 *p, i64 i, int how) { return how >> i & 1 ? code_str((Str *)p[i]) : p[i]; }
+INLINE u64 hash_fields(u64 *p, i64 n, int how) {
     u64 h = seed[0], s1 = seed[1];
-    for (i64 i = 0; i < n; i++) h = mum(p[i] ^ h, s1);
+    i64 i = 0;
+    for (; i + 1 < n; i += 2) h = mum(part(p, i, how) ^ s1, part(p, i + 1, how) ^ h);
+    if (i < n) h = mum(part(p, i, how) ^ h, s1);
     return mum(h, s1);
 }
+NOINLINE u64 hash_tuple(u64 *p, i64 n, int how) { return hash_fields(p, n, how); }
 
 INLINE u64 hash_as(u64 c, int how) { return how == WORD || how == SHORT ? hash_word(c) : long_hash(c); }
+INLINE u64 code_other(Map *m, u64 k, int how) { // FIELDS or OTHER
+    i64 n = m->kd->n;
+    return long_code(how == OTHER ? hash_value(m->kd, k) : n == 2 ? hash_fields((u64 *)k, 2, how) : hash_tuple((u64 *)k, n, how));
+}
 INLINE u64 code_key(Map *m, u64 k, int how) { // a word is its own code
-    return how == WORD ? k : how == STR ? code_str((Str *)k) : long_code(how == WORDS ? hash_words((u64 *)k, m->kd->n) : hash_value(m->kd, k));
+    return how == WORD ? k : how == STR ? code_str((Str *)k) : code_other(m, k, how);
 }
 
 // --- comparing ---
-
-INLINE bool same_words(u64 *a, u64 *b, i64 n) {
-    while (n > 0 && a[n - 1] == b[n - 1]) n--;
-    return n == 0;
-}
 
 INLINE bool same_long(Str *a, Str *b) { // texts of 8 bytes and more
     if (a == b) return true;
@@ -204,6 +209,13 @@ INLINE bool same_str(Str *a, Str *b) {
     return a->len < 8 ? short_code(a->p, a->len) == short_code(b->p, b->len) : same_long(a, b);
 }
 
+INLINE bool same_fields(u64 *a, u64 *b, i64 n, int how) { // two tuples as FIELDS says
+    for (i64 i = 0; i < n; i++)
+        if (a[i] != b[i] && !(how >> i & 1 && same_str((Str *)a[i], (Str *)b[i]))) return false;
+    return true;
+}
+NOINLINE bool same_tuple(u64 *a, u64 *b, i64 n, int how) { return same_fields(a, b, n, how); }
+
 static bool same_value(Desc *d, u64 a, u64 b) { // rt_eq, quicker for tuples
     if (d->kind != K_TUPLE) return rt_eq(d, a, b);
     for (i64 i = 0; i < d->n; i++) {
@@ -220,9 +232,12 @@ INLINE u64 *entry(Map *m, i64 i) { return m->es + (i << m->pair); }
 INLINE bool coded(Map *m) { return m->how != WORD; }
 #define CODE(es, i) (es)[-1 - (i64)(i)] // (signed: below es, not far above it)
 
-// same_as says whether two keys are the same: how is WORD, WORDS or OTHER.
+// same_as says whether two keys are the same: how is WORD, FIELDS or OTHER.
 INLINE bool same_as(Map *m, u64 a, u64 b, int how) {
-    return how == WORD ? a == b : how == WORDS ? same_words((u64 *)a, (u64 *)b, m->kd->n) : same_value(m->kd, a, b); // a NaN equals nothing, as in Go
+    if (how == WORD) return a == b;
+    i64 n = m->kd->n;
+    if (how == OTHER) return same_value(m->kd, a, b); // a NaN equals nothing, as in Go
+    return n == 2 ? same_fields((u64 *)a, (u64 *)b, 2, how) : same_tuple((u64 *)a, (u64 *)b, n, how);
 }
 // live returns the number of the first entry from i on that is not removed, or n or more at the end.
 static inline i64 live(Map *m, i64 i) {
@@ -249,9 +264,13 @@ static void copy_entries(Map *m, u64 *to, u64 *from, i64 n) {
 INLINE bool is_word(i64 k) { return k == K_INT || k == K_BOOL || k == K_ENUM; } // (an enum key is one object per variant)
 
 NOINLINE int how_of_tuple(Desc *d) {
-    for (i64 i = 0; i < d->n; i++)
-        if (!is_word(d->args[i]->kind)) return OTHER;
-    return WORDS;
+    int how = FIELDS;
+    for (i64 i = 0; i < d->n; i++) {
+        i64 k = d->args[i]->kind;
+        if (i == 7 || (k != K_STR && !is_word(k))) return OTHER;
+        how |= (k == K_STR) << i;
+    }
+    return how;
 }
 
 INLINE int how_of(Desc *d) {
@@ -396,7 +415,7 @@ FINDER set_find_word(Map *m, u64 k) { return find_as(m, k, k, WORD, 0); }
 FINDER set_find_str(Map *m, u64 k) { return find_str(m, k, 0); }
 FINDER map_find_other(Map *m, u64 k) {
     int how = m->how;
-    u64 c = how == WORDS ? code_key(m, k, WORDS) : code_key(m, k, OTHER);
+    u64 c = code_other(m, k, how);
     return find_as(m, k, c, how, m->pair);
 }
 
@@ -574,7 +593,7 @@ SETTER set_add_word(Map *m, u64 k) { set_as(m, k, 0, k, WORD, 0); }
 SETTER set_add_str(Map *m, u64 k) { set_str(m, k, 0, 0); }
 SETTER map_set_other(Map *m, u64 k, u64 v) {
     int how = m->how;
-    u64 c = how == WORDS ? code_key(m, k, WORDS) : code_key(m, k, OTHER);
+    u64 c = code_other(m, k, how);
     set_as(m, k, v, c, how, m->pair);
 }
 

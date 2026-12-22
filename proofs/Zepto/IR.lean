@@ -57,15 +57,21 @@ deriving Inhabited
 
 def reg? (s : String) : Option Nat := s.toNat?
 
-def cond! : String → Cond
-  | "eq" => .eq | "ne" => .ne | "lt" => .lt | "le" => .le | "gt" => .gt | "ge" => .ge | "ult" => .ult | _ => .uge
+/-- Where a jump has no target: no block has this number. -/
+def nowhere : Nat := 2 ^ 32
+
+def cond? : String → Option Cond
+  | "eq" => some .eq | "ne" => some .ne | "lt" => some .lt | "le" => some .le | "gt" => some .gt | "ge" => some .ge | "ult" => some .ult | "uge" => some .uge | _ => none
 
 def parseIns (l : String) : Except String Ins :=
   match l.splitOn " " with
   | op :: d :: a :: b :: c :: imm :: cond :: size :: hdr :: line :: file :: sym :: t :: e :: args =>
-    .ok { op, dst := reg? d, a := reg? a, b := reg? b, c := reg? c, imm := imm.toInt!, cond := cond! cond, size := size.toNat!
-          hdr := hdr == "1", pos := if line.toNat! = 0 then (0, 0) else (line.toNat!, file.toNat!), sym, t := t.toNat?.getD 0, e := e.toNat?.getD 0
-          args := args.map String.toNat! }
+    match cond? cond with
+    | none => .error s!"bad condition: {l}"
+    | some cond => .ok {
+        op, dst := reg? d, a := reg? a, b := reg? b, c := reg? c, imm := imm.toInt!, cond, size := size.toNat!, hdr := hdr == "1",
+        pos := if line.toNat! = 0 then (0, 0) else (line.toNat!, file.toNat!), sym, t := t.toNat?.getD nowhere, e := e.toNat?.getD nowhere,
+        args := args.map String.toNat! }
   | _ => .error s!"bad instruction: {l}"
 
 def nums (s : String) : List String := (s.splitOn " ").filter (· ≠ "")
@@ -186,8 +192,8 @@ def Ins.exit? (extra : List Term) (i : Ins) : Option Exit :=
   let b : Term := match i.b with | some b => .reg b | none => .cst (BitVec.ofInt 64 i.imm)
   match i.op with
   | "jmp" => some (.jmp i.t)
-  | "br" => some (.br (.op2 (.cmp i.cond) (.reg (i.a.getD 0)) b) i.t i.e)
-  | "fbr" => some (.br (.op2 (.fcmp i.cond) (.reg (i.a.getD 0)) b) i.t i.e)
+  | "br" => i.a.map fun a => .br (.op2 (.cmp i.cond) (.reg a) b) i.t i.e
+  | "fbr" => i.a.map fun a => .br (.op2 (.fcmp i.cond) (.reg a) b) i.t i.e
   | "ret" => some (.ret ((i.a.map Term.reg).toList ++ extra))
   | "dead" => some .trap
   | _ => none
@@ -198,6 +204,8 @@ def Code.prog (plain : Bool) (extra : List Term) (c : Code) : Except String Prog
   for b in c.blocks do
     let some last := b.back? | throw "an empty block"
     let some exit := last.exit? extra | throw s!"a block ends in {last.op}"
+    let there := match exit with | .jmp t => t < c.blocks.size | .br _ t e => t < c.blocks.size && e < c.blocks.size | _ => true
+    if !there then throw "a jump to a block that is not there"
     let mut out : Block := { ops := [], exit }
     for i in b.pop.reverse do
       if (i.exit? extra).isSome then throw s!"{i.op} inside a block"

@@ -1,6 +1,6 @@
-"""Is every rule of the checker needed, and does Zepto/Cases.lean show it?      usage: rules.py [--jobs 2] [WORD]
+"""Is every rule of the checker needed, and does a line of Zepto/Cases.lean or Zepto/Example.lean show it?      usage: rules.py [--jobs 2] [WORD]
 
-Each rule below is switched off in a copy of proofs/ (the text on the left is replaced by the one on the right), and Cases.lean must then
+Each rule below is switched off in a copy of proofs/ (the text on the left is replaced by the one on the right), and one of the two must then
 fail. A rule whose absence nothing notices is either not needed or not shown. Exit status 1 if there is one.
 WORD: only the rules whose description contains it."""
 import concurrent.futures, os, queue, re, shutil, subprocess, sys, tempfile
@@ -8,7 +8,7 @@ import concurrent.futures, os, queue, re, shutil, subprocess, sys, tempfile
 here = os.path.dirname(os.path.abspath(__file__))
 proofs = os.path.dirname(here)
 lake = os.path.abspath(os.path.join(proofs, "..", "..", "lean", "toolchain", "bin", "lake"))
-W, C = "Zepto/Walk.lean", "Zepto/Check.lean"
+W, C, A, X, I = ("Zepto/" + f for f in ("Walk.lean", "Check.lean", "Arm.lean", "X86.lean", "IR.lean"))
 RULES = [
     (W, "store: size", "if n = n' ∧ (y.ofS a)", "if (y.ofS a)"),
     (W, "store: address", "(y.ofS a).isSome ∧ y.ofS a = y.ofT a' ∧ (y.ofS v)", "(y.ofS v)"),
@@ -94,6 +94,16 @@ RULES = [
     (C, "frame: a try has room", 'i.sym != "rt_try_enter" || within', 'true || within'),
     (C, "frame: a store stays inside", "i.b.isSome || within", "true || within"),
     (C, "frame: from the beginning", "0 ≤ k && k + n", "k + n"),
+    (A, "reading ARM64: jumps lead to where an operation begins", "if !opened.contains t then", "if false then"),
+    (A, "reading ARM64: the way out when the stack is full", "if overflow.isSome && !stackCall then", "if false then"),
+    (A, "reading ARM64: nothing else goes that way", "ops := .call sym [] none pos :: ops  -- only", "ops := ops  -- only"),
+    (A, "reading ARM64: the stack is checked", 'then throw "no check of the stack"', 'then throw ""'),
+    (A, "reading ARM64: calls lead to the beginning", "if r.kind = 0 ∧ r.add = 0 then", "if r.kind = 0 then"),
+    (A, "reading ARM64: the page of the limit", "r.kind == 1 && r.add == 0", "r.kind == 1"),
+    (A, "reading ARM64: the address of the limit", "r.kind == 3 && r.add == 0", "r.kind == 3"),
+    (X, "reading x86-64: the way out when the stack is full", "if overflow.isSome && !stackCall then", "if false then"),
+    (X, "reading x86-64: nothing else goes that way", "ops := .call sym [] none pos :: ops  -- only", "ops := ops  -- only"),
+    (I, "reading IR: jumps lead to blocks", "if !there then", "if false then"),
     (C, "readings: kept registers are not written", "&& p.ops.all (fun o => o.dst?.all fun d => !kept.contains d) &&\n", "&&\n"),
 ]
 # Without these two the theorem would still be true (the registers of the source can be given the values that the claims compute), but
@@ -123,10 +133,10 @@ def main():
         try:
             if text.count(old) != 1: return what, f"the rule is not in {f} any more (found {text.count(old)} times): this list must follow", True
             open(path, "w").write(text.replace(old, new))
-            r = subprocess.run([lake, "build", "Zepto.Cases"], cwd=d, capture_output=True, text=True)
-            lines = re.findall(r"Cases\.lean:(\d+):\d+: error|error: \S*Cases\.lean:(\d+)", r.stdout)
-            lines = sorted({int(x or y) for x, y in lines})
-            if lines: return what, "shown by line " + ", ".join(map(str, lines[:6])) + (" ..." if len(lines) > 6 else ""), False
+            r = subprocess.run([lake, "build", "Zepto.Cases", "Zepto.Example"], cwd=d, capture_output=True, text=True)
+            lines = re.findall(r"error: \S*?((?:Cases|Example)\.lean:\d+)", r.stdout)
+            lines = sorted(set(lines), key=lambda l: (l.split(":")[0], int(l.split(":")[1])))
+            if lines: return what, "shown by " + ", ".join(lines[:6]) + (" ..." if len(lines) > 6 else ""), False
             if r.returncode == 0 and what in PROOF: return what, "only the proof needs it", False
             return what, "NOTHING NOTICES" if r.returncode == 0 else "does not build: " + r.stdout[-400:], True
         finally:

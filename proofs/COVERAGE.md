@@ -49,7 +49,7 @@ generator changes its choice: -4100..4100 and 17-bit constants completely, 2^k -
 | `rt_try_enter` and `rt_unwind` keep x19-x28, d8-d15, sp, x29, x30 | `sys_arm64.h` `CPU_TRY_ASM`; x86-64: `sys_x86.h` | every test with `catch`; `laws.py` holds the size of the frame against it |
 | functions of the runtime keep the registers that the calling convention says; the others hold anything after a call or an error (`E.junk`) | the C compiler | - (`meaning` cannot see it: right code never reads them; the mistakes 14, 18, 24 in `tests/planted/` do read them) |
 | an error comes only out of a call or a failed check | the runtime ends a program on a signal, it does not go on in a `catch` | - |
-| the stack suffices | the check at the start calls `rt_stack_overflow`, which does not return; it is read and left out | language tests for deep recursion |
+| the stack suffices | the check at the start calls `rt_stack_overflow`, which does not return; it is read and left out | a function that calls or has a large frame and no such check, or one that leads elsewhere, is refused (`armProg`, `x86Prog`); language tests for deep recursion |
 | no pointer of a program leads to the places of registers in the frame | `frame` gives addresses only of words that the front end asked for | `framesOk` for direct writes and tries; nothing for the runtime functions that get such an address |
 | no load through null | every list is an object; `!= none` is asked first | `basesOk` for what `optimize` moves; nothing else |
 

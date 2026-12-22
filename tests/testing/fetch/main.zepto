@@ -44,6 +44,15 @@ test "fetch after a change is a 500, and the change is undone" {
     assert len(Seen) == 0
 }
 
+test "an address that a service would refuse is refused here too" {
+    fake_fetch("http://", Response("keys"))
+    for url in ["http://169.254.169.254/latest/", "http://[fd00:a9fe:a9fe::1]/v1/token"] {
+        let said = ""
+        try { fetch(url) } catch e { said = str(e) }
+        assert "gives out the keys" in said, url
+    }
+}
+
 test "every test starts without fakes" {
     let r = call("GET", "/weather/Oslo")
     assert r.status == 200

@@ -21,7 +21,7 @@ A test fails with check(False, ...). An attack that returns normally found nothi
 reports a vulnerability; any other exception means that the attack could not be carried out.
 Prints one JSON line per check: {"kind", "name", "class", "result": ok|fail|hole|unclear, "message"}.
 """
-import errno, http.client, json as J, os, shutil, signal, socket, subprocess, sys, tempfile, threading, time, traceback
+import errno, http.client, json as J, os, secrets, shutil, signal, socket, subprocess, sys, tempfile, threading, time, traceback
 from pathlib import Path
 
 TESTS = []          # (kind, class, name, function)
@@ -52,6 +52,15 @@ class Response:
         try: return J.loads(self.body)
         except ValueError: raise Fail(f"the answer is not JSON (status {self.status}): {self.text[:200]!r}")
 
+def free_port():
+    """A port below those that systems give out by themselves (Linux from 32768, macOS from 49152): one of those could go to
+    a client or a service of another test before ours has it, and then the test would talk to that service."""
+    while True:
+        port = 10000 + secrets.randbelow(22000)  # not random: tests that run beside this one may have the same seed
+        with socket.socket() as k:
+            try: k.bind(("127.0.0.1", port)); return port
+            except OSError: pass
+
 class Server:
     def __init__(self, cmd):
         self.cmd, self.dir = cmd, tempfile.mkdtemp(prefix="web-")
@@ -59,8 +68,7 @@ class Server:
         self.proc = None
 
     def start(self, again=5):
-        with socket.socket() as k:
-            k.bind(("127.0.0.1", 0)); self.port = k.getsockname()[1]
+        self.port = free_port()
         self.proc = subprocess.Popen([*self.cmd, str(self.port), self.dir], stdout=self.log, stderr=self.log,
                                      stdin=subprocess.DEVNULL, start_new_session=True, cwd=os.path.dirname(self.cmd[-1]) or None)
         end = time.time() + 20

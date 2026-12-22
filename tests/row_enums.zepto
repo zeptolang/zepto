@@ -1,0 +1,64 @@
+# Lists inside enums and tuples of a row: what is read out of a row is a copy, and a method changes the row itself.
+enum Shape {
+    Dot
+    Line(points: [int])
+
+    fn longer(self, n: int) -> int {
+        match self {
+            Line(points) => {
+                points.append(n)
+                return len(points)
+            }
+            Dot => return 0
+        }
+    }
+
+    fn size(self) -> int {
+        return match self {
+            Line(points) => len(points)
+            Dot => 0
+        }
+    }
+}
+
+table Page {
+    shapes: [Shape] = []
+    main: Shape = Dot
+    pair: (int, [int]) = (0, [])
+}
+
+fn more(s: Shape) -> str {
+    match s {
+        Line(points) => {
+            points.append(9)
+            return f"{points}"
+        }
+        Dot => return "dot"
+    }
+}
+
+fn main() {
+    let page = Page.add(shapes=[Line([1, 2]), Dot], main=Line([5]), pair=(1, [7]))
+    for s in page.shapes {
+        match s {
+            Line(points) => {
+                points.append(3)
+                print("a copy", points)
+            }
+            Dot => {}
+        }
+    }
+    print("the row", page.shapes)
+    for i, s in enumerate(page.shapes) {
+        print(i, more(s))
+    }
+    print(more(sorted(page.shapes, key=s => s.size())[1]), more(list(page.shapes)[0]), more(max(page.shapes, key=s => s.size())))
+    for s, n in zip(page.shapes, [1, 2]) {
+        print(n, more(s))
+    }
+    print("the row", page.shapes)
+    print(page.main.longer(6), page.shapes[0].longer(4), page.main, page.shapes)
+    let n, l = page.pair
+    l.append(n)
+    print(l, page.pair, [s.size() for s in page.shapes])
+}

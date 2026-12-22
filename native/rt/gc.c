@@ -233,8 +233,7 @@ static Arena *new_arena(u64 npages) {
         // An int of 32 bits in a slot of a stack that held a pointer before looks like k * 2^32 + a small number. It would
         // keep a large block that lies there, and it is found at every collection: take the place beside it.
         Arena *b = sys_mmap(size);
-        sys_munmap(a, size);
-        a = b;
+        if (b) sys_munmap(a, size), a = b; // if there is no room for both at once, the first one is good enough
     }
     if (!a) oom(false);
     st_mapped += npages * PAGE;

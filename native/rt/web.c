@@ -1269,6 +1269,9 @@ static Answer *hashes_wait(void) {
     TryFrame f;
     if (rt_try_enter(&f)) return plain_500;
     if (rec_run) rec_room(); // played back: whether there was no memory for it
+#ifdef ZEPTO_RUNTIME_TESTS
+    if (rec_on != REC_PLAY && test_switch(S("ZEPTO_TEST_FULL"))) fail(S("out of memory")); // the tests: there is none for this answer
+#endif
     Answer *a = json_error(503, S("too many passwords wait to be checked at the moment"));
     rt_try_leave(&f);
     return a;

@@ -1,0 +1,13 @@
+# the ninth parameter comes on the stack and is wanted in the register in which the first one comes, which a call must not destroy
+fn tell(x: int) {
+    print(x)
+}
+
+fn nine(a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int, i: int) -> int {
+    tell(i)
+    return a + b
+}
+
+fn main() {
+    print(nine(1, 2, 3, 4, 5, 6, 7, 8, 9))
+}

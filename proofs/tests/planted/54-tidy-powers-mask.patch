@@ -1,0 +1,11 @@
+--- a/selfnative/tidy.zepto
++++ b/selfnative/tidy.zepto
+@@ -54,7 +54,7 @@
+             }
+             ins[k + 4] = Ins("sar", last.dst, q.a, imm=n)
+         } elif k + 5 < len(ins) and once(q, "sdiv", 1) and once(r, "sub", 2) and once(s, "sar", 1) and once(last, "and", 1) and last.a == s.dst and last.b == -1 and last.imm == q.imm and ins[k + 5].op == "add" and ins[k + 5].a == r.dst and ins[k + 5].b == last.dst {
+-            ins[k + 5] = Ins("and", ins[k + 5].dst, q.a, imm=q.imm - 1)
++            ins[k + 5] = Ins("and", ins[k + 5].dst, q.a, imm=q.imm)
+             ins[k + 4] = new_ins("nop")
+         } else {
+             continue

@@ -1,0 +1,5 @@
+fn far(n: int) -> int { return n + 70001 }
+
+fn sum(n: int) -> int { return far(n * 70001) * 70001 }
+
+fn main() { print(sum(3)) }

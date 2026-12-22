@@ -1,0 +1,15 @@
+fn more(xs: [int]) { for k in range(100) { xs.append(k) } }
+
+fn fill(xs: [int], n: int) -> int {
+    if n > 50 { xs = [n] }
+    let k = len(xs)
+    more(xs)
+    let i = 0
+    while i < n {
+        xs[i] = if i > 1 { i } else { k }  # the list is copied to another register before the branch
+        i += 1
+    }
+    return xs[2] + k
+}
+
+fn main() { print(fill([1, 2], 4)) }

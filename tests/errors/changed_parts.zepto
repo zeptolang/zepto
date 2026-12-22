@@ -1,0 +1,20 @@
+# A copy changed inside a function, and an assignment to an element of what a call gives.
+struct Part { name: str = "" }
+struct NameIn { name: str }
+table Box { part: Part = Part() }
+
+fn upd(u: partial NameIn, p: Part) { u.apply(p) }
+
+fn mk(g: fn() -> int) -> str { return str(g()) }
+
+route PATCH "/a" (body: partial NameIn) {
+    upd(body, Box.get(1)!.part)
+}
+
+fn main() {
+    let xs = [1]
+    mk(() => {
+        xs[0] = 2
+        return 0
+    })[0] = "x"
+}

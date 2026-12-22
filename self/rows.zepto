@@ -247,6 +247,9 @@ fn changes_plainly(c: Checker, code: fn(Walk), s: Sym?) -> bool {
                 if info.method == none and name in changing and same_sym(root_sym(c, x), s) and t != none {
                     yes = yes or prune(t).k in [KList, KMap, KSet]
                 }
+                if name == "apply" and t != none and prune(t).k == KPartial and len(args) == 1 {
+                    yes = yes or same_sym(root_sym(c, args[0]), s)
+                }
             }
             Call(p, Ident(fp, name), args, _) => {
                 yes = yes or c.ident_syms.get(pos_key(fp)) == none and name.startswith("heap") and len(args) > 0 and same_sym(root_sym(c, args[0]), s)

@@ -1,0 +1,23 @@
+# What a function value gives is known only after its body was checked: `g(1)` gives nothing.
+fn main() {
+    let give = g => g(1)
+    let list = g => [g(1)]
+    let pair = g => (g(1), 2)
+    let shown = g => print(g(1), f"{g(1)}")
+    let kept = g => {
+        let xs = []
+        xs.append(g(1))
+        let r = g(1)
+        return g(1) == g(1)
+    }
+    let sort = g => sorted([2, 1], key=g)
+    let all = g => map(g, [1])
+    let say = x => print(x)
+    give(say)
+    list(say)
+    pair(say)
+    shown(say)
+    kept(say)
+    sort(say)
+    all(say)
+}

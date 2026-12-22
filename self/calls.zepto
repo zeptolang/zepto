@@ -215,7 +215,9 @@ fn call_value(c: Checker, e: CallX) -> Type {
         let ps: [Type] = []
         for i, a in enumerate(e.args) {
             let q = new_var()
-            c.conv(a, c.check(a, none), q, f"argument {i + 1}")
+            let at = c.check(a, none)
+            c.may_be_void(a, at)
+            c.conv(a, at, q, f"argument {i + 1}")
             ps.append(q)
         }
         let f = fn_of(new_var(), ps)
@@ -355,6 +357,7 @@ fn key_fn(c: Checker, e: CallX, el: Type) {
     }
     let k = new_var()
     c.check_to(n.x, fn_of(k, [el]), "the key")
+    c.may_be_void(n.x, prune(k))
     need_order(c, n.x.pos(), k)
 }
 
@@ -418,6 +421,7 @@ fn builtin(c: Checker, e: CallX, name: str, want: Type?) -> Type {
         if not count(c, e, name, 0, -1, ["sep", "end"]) { return ty_void }
         for x in a {
             let t = c.check(x, none)
+            c.may_be_void(x, t)
             if t.k == KVoid or t.k == KFn {
                 c.err(x.pos(), "", "this expression has no printable value")
             }
@@ -580,6 +584,7 @@ fn builtin(c: Checker, e: CallX, name: str, want: Type?) -> Type {
         if name == "map" and prune(r).k == KVoid {
             return list_of(c.err(a[0].pos(), "use a `for` loop", "this function returns nothing"))
         }
+        if name == "map" { c.may_be_void(a[0], prune(r)) }
         return list_of(if name == "map" { r } else { el })
     }
     if name == "sorted" or name == "reversed" {
@@ -729,6 +734,7 @@ fn builtin(c: Checker, e: CallX, name: str, want: Type?) -> Type {
     if name == "str" {
         if count(c, e, name, 1, 1, []) {
             let t = c.check(a[0], none)
+            c.may_be_void(a[0], t)
             if t.k == KVoid or t.k == KFn {
                 c.err(e.pos, "", "this expression has no printable value")
             }
@@ -1044,6 +1050,7 @@ fn fstr(c: Checker, parts: [FmtPart]) -> [Type] {
         if x == none { continue }
         let t = c.check(x, none)
         types.append(t)
+        c.may_be_void(x, t)
         if t.k == KVoid or t.k == KFn {
             c.err(x.pos(), "", "this expression has no printable value")
             continue

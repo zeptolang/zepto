@@ -603,6 +603,7 @@ tables_changing	i64		nofree norecurse nosync nounwind willreturn memory(read, ar
 tables_init	void	ptr	nounwind
 tables_opened	void		nounwind
 tables_reset	void		nounwind
+tables_start	void		nounwind
 tls_wire	void	ptr	nounwind
 today_	ptr		nounwind
 tx_changed	i1		nofree norecurse nosync nounwind willreturn memory(read, argmem: none, inaccessiblemem: none)

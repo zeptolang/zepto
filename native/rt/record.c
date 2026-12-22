@@ -2513,6 +2513,8 @@ void play_req_info(i64 rec, Str *method, Str *path, Str *route) {
     if (pl.data && !pl.show_all) copy_file(pl.data, rt_sprintf("%s.before-%d", pl.data, rec - 1), -1);
 }
 
+void (*rt_journal_compact)(void);
+
 static void play_end(void) {
     if (!pl.loose) return;
     // The tables as a file with one line for each row: that is easy to compare.
@@ -2521,7 +2523,7 @@ static void play_end(void) {
     journal_peek(&path, &size, &lines);
     if (!path) return;
     *lines = (i64)1 << 60;
-    journal_compact();
+    rt_journal_compact();
 }
 
 void rec_finish(void) {

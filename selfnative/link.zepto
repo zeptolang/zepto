@@ -64,6 +64,7 @@ struct RtImage {
     text_end: int  # end of the read-only part in file and in memory
     text_start: int  # where its code starts; the bytes before it are not used
     machine: int = 183  # as in TlsImage
+    parts: str = ""  # what shrink.zepto reads: the functions and constants, and what each refers to
 }
 
 # check_images refuses a runtime or a TLS blob that was made for the other processor.
@@ -132,6 +133,10 @@ fn load_rt(file: str) -> RtImage {
         if not text_found and c_name(names, get_le(sh, s, 4)) == ".text" {
             r.text_start = get_le(sh, s + 24, 8)
             text_found = true
+        }
+        if c_name(names, get_le(sh, s, 4)) == ".parts" {
+            let at = get_le(sh, s + 24, 8)
+            r.parts = file[at:at + get_le(sh, s + 32, 8)]
         }
         if symtab < 0 and get_le(sh, s + 4, 4) == 2 { symtab = k }  # SHT_SYMTAB
     }

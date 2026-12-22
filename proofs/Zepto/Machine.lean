@@ -112,6 +112,14 @@ theorem ended_ne {r : Outcome Mem} {v : W} {w : Mem} (h : ended r = .thrown v w)
   | stop _ => cases h
   | thrown a b => exact safe_ne (r := .thrown a b) h
 
+theorem taken_id (r : Outcome Mem) : taken id r = r := by cases r <;> rfl
+
+theorem words_args {p : Site} {n : Nat} (h : p.words n = true) : p.args = List.replicate n false ∧ p.dst ≠ some true := by
+  simpa [Site.words] using h
+
+theorem floats_args {p : Site} {n : Nat} (h : p.floats n = true) : p.args = List.replicate n true := by
+  simp only [Site.floats, Bool.and_eq_true, beq_iff_eq] at h; exact h.1
+
 /-- `find`: where the value of a key is, 0 if it is not there. `call`: the functions besides those of the maps; what they leave in the register
 for floats is `float` of their value. -/
 def Env.machine (sym : String → W) (find : W → W → W) (call : Mem → Option String → List W → Site → List W → Outcome Mem) (float : W → W := id) : Env where
@@ -123,15 +131,21 @@ def Env.machine (sym : String → W) (find : W → W → W) (call : Mem → Opti
   store := Mem.store
   canRead w a := match a with | .bytes _ a => a != 0 | .header a => a != 0 && w.heads.contains (UInt64.ofBitVec a) | .key m _ => m != 0
   canWrite _ _ a := a != 0
-  call w f args pos' l := let pos := { pos' with dst := none }; match f, args with
-    | some "map_find", [m, k] => .ret (find m k) w
-    | some "map_getOr", [m, k, d] => .ret (if find m k = 0 then d else w.load 8 (find m k)) w
-    | some "map_at", [m, k] => if find m k = 0 then ended (call w f args pos l) else .ret (w.load 8 (find m k)) w
-    | some "map_set", [m, k, v] => if find m k = 0 then safe (call w f args pos l) else .ret 0 (w.store 8 (find m k) v)
-    | some "fma", [a, b, c] => .ret (fma a b c) w
+  call w f args pos' l :=
+    let pos := { pos' with dst := none }
+    let as_ := taken (if pos'.dst = some true then float else id)
+    let other := as_ (safe (call w f args pos l))
+    match f, args with  -- with other kinds of arguments it is another function
+    | some "map_find", [m, k] => if pos.args = [false, false] then as_ (.ret (find m k) w) else other
+    | some "map_getOr", [m, k, d] => if pos.args = [false, false, false] then as_ (.ret (if find m k = 0 then d else w.load 8 (find m k)) w) else other
+    | some "map_at", [m, k] =>
+      if pos.args = [false, false] then if find m k = 0 then ended (call w f args pos l) else as_ (.ret (w.load 8 (find m k)) w) else other
+    | some "map_set", [m, k, v] =>
+      if pos.args = [false, false, false] then if find m k = 0 then as_ (safe (call w f args pos l)) else .ret 0 (w.store 8 (find m k) v) else other
+    | some "fma", [a, b, c] => if pos.args = [true, true, true] then .ret (fma a b c) w else other
     | some "overflow", _ => ended (call w f args pos l)
     | some "badIndex", _ => ended (call w f args pos l)
-    | _, _ => taken (if pos'.dst = some true then float else id) (safe (call w f args pos l))
+    | _, _ => other
   junk n _ l := BitVec.ofNat 64 (0x1234567800000000 + 0x10000000 * n + l)  -- nobody may look at it
   -- the other operations are defined by these: `Env.e1`, `Env.e2`, `Env.e3`
   f1 o a := match o with | .fsqrt => bitsOf (fl a).sqrt | .itof => bitsOf (Int64.ofBitVec a).toFloat | .cvtt => cvtt a | _ => 0
@@ -143,7 +157,7 @@ def Env.machine (sym : String → W) (find : W → W → W) (call : Mem → Opti
   frel_swap := relOf_swap
   fadd_comm := either_comm _
   fmul_comm := either_comm _
-  fma_call := by intros; rfl
+  fma_call := by intro w a b c pos _ h; simp only [floats_args h, List.replicate, ite_true]
   hdr_load := by
     intro w a h
     simp only [Bool.and_eq_true, bne_iff_ne] at h
@@ -151,32 +165,23 @@ def Env.machine (sym : String → W) (find : W → W → W) (call : Mem → Opti
   hdr_store := by intros; rfl
   read_store := by intros; rfl
   find_slot := by intro w m k _ h; exact ⟨by simpa using h, by simpa using h⟩
-  find_call := by intros; rfl
-  call_drop := by intros; dsimp only; split <;> first | rfl | simp only [taken_dropped]
+  find_call := by intro w m k pos _ h _; simp only [words_args h, List.replicate, ite_true, ite_false, taken_id]
+  call_drop := by
+    intros; dsimp only
+    split <;> (repeat' split) <;> first | rfl | contradiction | simp only [taken_dropped]
   noret_call := by
     intro s w args pos _ h
     simp only [noret, Bool.or_eq_true, beq_iff_eq] at h
     rcases h with rfl | rfl <;> exact ended_returns _
   thrown_ne := by
     intro w f args pos _ v w' h
-    split at h
-    · cases h
-    · cases h
-    · split at h
-      · exact ended_ne h
-      · cases h
-    · split at h
-      · exact safe_ne h
-      · cases h
-    · cases h
-    · exact ended_ne h
-    · exact ended_ne h
-    · exact taken_ne h
-  getOr_hit := by intro w m k d pos _ _ _ h; simp only [ite_eq_right h]
-  getOr_miss := by intro w m k d pos _ _ _ h; simp [h]
-  at_miss := by intro w m k pos _ _ _ h; simp only [h, ite_true]; exact ended_returns _
-  at_hit := by intro w m k pos _ _ _ h; simp only [ite_eq_right h]
-  set_hit := by intro w m k v pos _ _ _ h; exact ⟨0, by simp only [ite_eq_right h]⟩
+    dsimp only at h
+    split at h <;> (repeat' split at h) <;> first | exact taken_ne h | exact ended_ne h | cases h
+  getOr_hit := by intro w m k d pos _ h _ hf; simp only [words_args h, List.replicate, ite_true, ite_false, taken_id, ite_eq_right hf]
+  getOr_miss := by intro w m k d pos _ h _ hf; simp only [words_args h, List.replicate, ite_true, ite_false, taken_id, hf]
+  at_miss := by intro w m k pos _ h _ hf; simp only [words_args h, List.replicate, ite_true, hf]; exact ended_returns _
+  at_hit := by intro w m k pos _ h _ hf; simp only [words_args h, List.replicate, ite_true, ite_false, taken_id, ite_eq_right hf]
+  set_hit := by intro w m k v pos _ h _ hf; exact ⟨0, by simp only [words_args h, List.replicate, ite_true, ite_eq_right hf]⟩
 
 instance : Inhabited (Outcome Mem) := ⟨.stop {}⟩
 

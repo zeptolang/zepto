@@ -47,10 +47,20 @@ def places():
 
 
 def narrow(syms):
-    """Functions of the runtime that generated code calls and whose result does not fill x0."""
-    c = "\n".join(open(f).read() for f in glob.glob(os.path.join(root, "native/rt/*.c")))
-    return [f"native/rt: {s} gives back a {m.group(1)}, generated code reads 64 bits" for s in sorted(syms)
-            for m in [re.search(r"^(?:\w+ )*(bool|int|char|short|[ui](?:8|16|32)) " + s + r"\(", c, re.M)] if m]
+    """Functions of the runtime whose result does not fill the register: generated code must not call one, neither one that the compiler names
+    nor one that a program here calls. The theorem for x86-64 takes such a call as it is only if the dump names the function (`low8`), that
+    for ARM64 takes none so. The names are found in the text of the code, and those with 8 bits must be the ones in the runtime's object."""
+    c = "\n".join(open(f).read() for f in glob.glob(os.path.join(root, "native/rt/*.[ch]")))
+    found = {s: (bool(st), t) for st, t, s in re.findall(r"^(static )?(?:inline |__attribute__\(\([^)]*\)\) )*(bool|int|char|short|unsigned|[ui](?:8|16|32)) (\w+)\(", c, re.M)}
+    said = "\n".join(open(f).read() for d in ("selfgen", "selfnative", "selfx86") for f in glob.glob(os.path.join(root, d, "*.zepto")))
+    out = [f"native/rt: {s} gives back a {found[s][1]}, generated code reads 64 bits" for s in sorted(found) if s in syms or not found[s][0] and f'"{s}"' in said]
+    if not 10 < sum(not st for st, _ in found.values()) < 100: out.append(f"native/rt: {len(found)} functions with a narrow result found, is the pattern still right?")
+    elf = os.path.join(root, "build", "rt_amd64.elf")
+    if os.path.exists(elf):
+        low8 = {s.decode() for s in re.findall(rb"ret8\$(\w+)", open(elf, "rb").read())}
+        for s in sorted(found):
+            if not found[s][0] and found[s][1] in ("bool", "char", "u8", "i8") and s not in low8: out.append(f"rt_amd64.elf does not say that the result of {s} has 8 bits")
+    return out
 
 
 def early(text, claims):
@@ -117,10 +127,9 @@ def main():
         if open(f + "-0", "rb").read() == open(f + "-1", "rb").read(): out.append(f"{ir}: `opt` changes nothing")
         if plain[1].endswith(b"the laws hold\n"):
             held.append(ir)
-            # the test of the test: without the marks that say where an optional is a list, a length is read through null
-            open(f + "-x.ir", "w").write(re.sub(r"^(mov .* eq \d+) 1 ", r"\1 0 ", text, flags=re.M))
-            subprocess.run([irdump, f + "-x.ir", f + "-x.dump"], check=True)
-            if run(zc, f + "-3", with_early(f + "-x.ir")[0], 0)[0] == 0: out.append("loads through null do not show")
+            # the test of the test: a list that may be none, read before the program asks
+            xs = re.search(r"^func f_maybe\nregs \w+\nparams (\d+)", text, re.M).group(1)
+            if run(zc, f + "-3", early(text, [f"f_maybe 0 0 {xs} 0"]), 0)[0] == 0: out.append("a load through null does not show")
         return out, len(plain[1].splitlines()), n
 
     lines, loads, held = 0, 0, []

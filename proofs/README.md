@@ -20,7 +20,8 @@ it accepts is right is a theorem, for every function, every input and every stat
 > **`checkFn_sound`** (ARM64), **`checkX86_sound`** (x86-64): if `zcheck` accepts a function, its machine code ends with a result exactly when
 > the IR before `optimize` does, with the same one: returned value, error and its line, memory, calls in the same order with the same
 > arguments. It reads and writes nowhere that the program may not, does not run on behind its end, and puts back every register that a
-> caller relies on. A program that runs forever does the same calls.
+> caller relies on. A program that runs forever does the same calls. And at every call each value that is still needed, as it is, stands where
+> the collector looks: in the frame, or in a register that calls keep.
 
 Both rest on Lean's three axioms only (`propext`, `Classical.choice`, `Quot.sound`). `Zepto/Statement.lean` is the claim in Lean and says what
 else to read to understand it; no proof has to be read.
@@ -38,14 +39,15 @@ By hand, after a change of the checker or its tests: `tests/rules.py` (without e
 
 **Assumed.** `COVERAGE.md` has every assumption with its place in our code and the test that fails when it no longer holds. The main ones: only
 a call changes the length or data pointer of a list; loads marked `hdr` read those; the map functions mean the same slot; `overflow` and
-`badIndex` do not return; functions of the runtime keep the registers they should; the program itself does not read through null.
+`badIndex` do not return; functions of the runtime keep the registers they should; one thread; the program itself does not read through null.
 
 **Trusted.** Lean's kernel, and its compiler (`zcheck` runs compiled); the decoders `Zepto/Arm.lean`, `Zepto/X86.lean` and the meaning of the IR
 (`Zepto/IR.lean`), which `meaning` tests; `irdump` and the parser of its output (`meaning` compares the words with those in the executable).
 
-**Not covered.** The front end (is the IR what the program says?), the linker, the runtime in C, the back end through LLVM; what a runtime function
-does with an address in the frame; the bits of a NaN; time and memory used. `framesOk` and `rootsOk` (writes beside the frame, values where the
-collector does not look) are tests, not proofs. A program that was never put through `zcheck` is not proven, only likely.
+**Not covered.** The front end (is the IR what the program says?), the linker, the runtime in C, the back end through LLVM; that the functions of a
+module fit together (the theorems speak of one at a time); what a runtime function does with an address in the frame; the bits of a NaN; time and
+memory used. `framesOk` and `rootsOk` (writes beside the frame, addresses among floats) are tests, not proofs. The end of `Statement.lean` says it
+in full. A program that was never put through `zcheck` is not proven, only likely.
 
 **When the compiler changes.** A new instruction of the IR: its meaning in `Ins.ops` (`IR.lean`), its row in `irgen.py`. A new machine
 instruction: a line in the decoder; `meaning` says if no test reaches it. A new optimization that is right but refused: the message shows the

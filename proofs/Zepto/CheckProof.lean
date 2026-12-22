@@ -520,12 +520,6 @@ theorem shownOk_sound {P : Prog} {ap : Nat → Bool} {live : Array (Std.HashSet 
 
 /-! ## The machine code -/
 
-/-- What the last step proves: of P, the instructions that the machine code was made of, and T, the code, both with lists for the collector. -/
-structure Machine (P T : Prog) (float : Nat → Bool) (entry : Nat) (start : List (Nat × Nat)) (regs : List Nat) : Prop where
-  runs : Runs (fun _ => True) P T entry start []
-  shown : Shown P (apart float)
-  rooted : Rooted T regs = true
-
 /-- S and the instructions agree, so S and the machine code do. -/
 theorem checkMachine_sound {f : Fn} {code : Code} {T : Prog} {sites : List (Nat × Nat)} {kept regs : List Nat} {homes : Prog → Homes}
     (h : checkMachine f code T entry sites kept regs start homes stays = .ok ()) (hs : ∀ l ∈ kept, (l, keptReg l) ∈ start) :

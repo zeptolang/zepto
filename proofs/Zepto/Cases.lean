@@ -15,6 +15,9 @@ def ret (vs : List Term) : Exit := .ret none vs
 /-- `float`: whether the result is one. -/
 def call (f : String) (args : List Term := []) (d : Option Nat := none) (line : Nat := 0) (float := false) : Op :=
   .call (some f) args d { line, args := args.map fun _ => false, dst := d.map fun _ => float } []
+/-- The same with floats only. -/
+def fcall (f : String) (args : List Term) (d : Option Nat) : Op :=
+  .call (some f) args d { args := args.map fun _ => true, dst := d.map fun _ => true } []
 /-- What the word at address a is, in register 9. -/
 def look (a : Nat) (d := 9) : Op := .set d (mem a)
 def log (t : Term) (d : Option Nat := none) : Op := call "log" [t] d
@@ -23,7 +26,7 @@ def enter_ (o : Int) (t h : Nat) (line : Nat := 0) : Exit := .enter (frame o) { 
 
 /-- Functions to call: `log v` writes v and gives how much was written, 1000 more as a float, `grow` changes the memory at 0x1000 and the
 header there, `shrink` leaves no header there, `bad` fails with message 9 + its line, `kinds` writes how many floats it is called with, `collect`
-what the collector finds.
+and `badIndex` what the collector finds.
 Entering a try changes the memory, too, takes the header at 0x2000 away, and fails in line 7 with the address of the frame. In the map 0x3000
 a key k ≥ 8 stands at k. -/
 def env : Env := Env.machine (fun s => if s == frameSym then 0x9000 else 0x5000) (fun m k => if m = 0x3000 ∧ k.toNat ≥ 8 then k else 0)
@@ -34,7 +37,8 @@ def env : Env := Env.machine (fun s => if s == frameSym then 0x9000 else 0x5000)
   | some "kinds", _ => .ret 0 { w with out := w.out.push (floats.count true) }
   | some "collect", _ => .ret 0 { w with out := w.out ++ finds.map BitVec.toInt }
   | some "bad", _ => .thrown (BitVec.ofNat 64 (9 + line)) w
-  | some "overflow", args | some "badIndex", args => .thrown (BitVec.ofNat 64 (100 + line) + args.headD 0) w
+  | some "overflow", args => .thrown (BitVec.ofNat 64 (100 + line) + args.headD 0) w
+  | some "badIndex", args => .thrown (BitVec.ofNat 64 (100 + line) + args.headD 0) { w with out := w.out ++ finds.map BitVec.toInt }
   | some "rt_try_enter", a => if line = 7 then .thrown (a.headD 0) w else .ret 0 { w.store 8 0x1000 78 with heads := (w.heads.insert 0x1000 89).erase 0x2000 }
   | _, _ => .ret 0 w
 
@@ -180,6 +184,24 @@ def setT (known : Bool) (a v : Term) (size := 8) (search := r 0) := prog [([.sto
   (prog [([.store 8 (r 5) (n 300), .set 4 (mem 8)], ret [r 4]), ([.set 4 (mem 8), call "map_set" [n 0x3000, r 0, n 300]], ret [r 4]),
     ([.set 5 (.find 0 (n 0x3000) (r 0))], .br (is .eq (r 5) (n 0)) 1 0)]) [(2, { at_ := (0, 0), rel := same [0] })] 8
 
+-- the functions of the maps are meant only if they are called with words, not with floats
+def searched (miss hit : List Op × Exit) := prog [miss, hit, ([.set 5 (.find 0 (n 0x3000) (r 0))], .br (is .eq (r 5) (n 0)) 0 1)]
+def searchCuts : Claims := [(2, { at_ := (0, 0), rel := same [0] })]
+def getOr (c : String → List Term → Option Nat → Op) := c "map_getOr" [n 0x3000, r 0, n 5] (some 4)
+def mapAt (c : String → List Term → Option Nat → Op) := c "map_at" [n 0x3000, r 0] (some 4)
+def ints (f : String) (args : List Term) (d : Option Nat) : Op := call f args d
+#guard [1, 8].all fun x => ok (prog [([getOr ints], ret [r 4])]) (searched ([], ret [n 5]) ([], ret [.load 0 8 (r 5)])) searchCuts &&
+  bad (prog [([getOr fcall], ret [r 4])]) (searched ([], ret [n 5]) ([], ret [.load 0 8 (r 5)])) searchCuts x
+#guard ok (prog [([mapAt ints], ret [r 4])]) (searched ([mapAt ints], ret [r 4]) ([], ret [.load 0 8 (r 5)])) searchCuts
+#guard bad (prog [([mapAt fcall], ret [r 4])]) (searched ([mapAt fcall], ret [r 4]) ([], ret [.load 0 8 (r 5)])) searchCuts 8
+def setF := prog [([fcall "map_set" [n 0x3000, r 0, n 300] none, look 8 9], ret [r 9])]
+#guard bad setF (searched ([fcall "map_set" [n 0x3000, r 0, n 300] none, look 8 9], ret [r 9]) ([.store 8 (r 5) (n 300), look 8 9], ret [r 9])) searchCuts 8
+-- `map_at` without the key does not come back
+#guard ok (prog [([mapAt ints], ret [n 1])]) (searched ([mapAt ints], ret [n 2]) ([], ret [n 1])) searchCuts
+#guard bad (prog [([mapAt ints], ret [n 1])]) (searched ([mapAt ints], ret [n 2]) ([mapAt ints], ret [n 2])) searchCuts 8
+#guard one ([mapAt ints], ret [n 1]) ([mapAt ints], ret [n 2]) [] 8
+#guard bad (prog [([mapAt fcall], ret [n 1])]) (searched ([mapAt fcall], ret [n 2]) ([mapAt fcall], ret [n 1])) searchCuts
+
 -- claims that are not so when a block is reached: about a location of the target, about a register of the source, about a try, about a
 -- place that the source is not at; a block that is no cut point is walked through, so a circle without one is refused
 #guard bad loopS (loopT 5) loopCuts
@@ -236,6 +258,7 @@ def throws (o : Op) := !ok (prog [([o, .set 9 (n 6), leave_ 0], ret []), ([], re
 
 -- it reads at null, or through what is no header, and the source does not; the source read it, but before a call that changed what is there
 #guard one ([], ret []) ([look 0], ret [])
+#guard one ([look 64], ret []) ([look 0], ret [])
 #guard one ([.set 9 (.hdr 0 (n 0x1000))], ret []) ([.set 9 (.hdr 0 (n 0x1008))], ret [])
 #guard one ([.set 9 (mem 0x1008)], ret []) ([.set 9 (.hdr 0 (n 0x1008))], ret [])
 def twice (between : List Op) := prog [([.set 4 (.hdr 0 (n 0x1000))] ++ between, ret [r 4])]
@@ -268,6 +291,13 @@ def early1 (copy : List Op) (by_ : Nat) : Bool :=
   let S := lengths copy 0
   ok S { S with blocks := S.blocks.set! 3 ⟨[.set 5 (.hdr 0 (r by_))], .jmp 0⟩ } [at_ 3 [0, 1, 3], at_ 0 [0, 1, 3]] [] (some (headsOf S))
 #guard early1 [] 0 && !early1 [] 1 && !early1 [.set 0 (n 0x1000)] 0
+-- not behind a branch that asks whether there is a list at all
+def optional (by_ : Nat) (S : Bool) := prog [([], .br (is .ne (r by_) (n 0)) 1 2), (if S then [.set 5 (.hdr 0 (r 0))] else [], ret [r 5]), ([], ret [n 0]),
+  (if S then [] else [.set 5 (.hdr 0 (r 0))], .jmp 0)]
+def optionalOk (by_ : Nat) (test : Prog → Prog → Claims → Nat → Option Heads → Bool) : Bool :=
+  test (optional by_ true) (optional by_ false) [at_ 3 [0, 1], (0, { at_ := (0, 0), rel := same [0, 1] ++ [(5, .hdr 0 (r 0))] })] 0 (some (headsOf (optional by_ true)))
+#guard optionalOk 1 fun S T cs _ heads => ok S T cs [] heads
+#guard optionalOk 0 fun S T cs x heads => bad S T cs x heads
 -- claims that are not so: nothing is read, another register is; a circle that never comes to the load
 #guard !early_ [] 0 fun _ => #[[(r 7, 9)], [(r 0, 0)], [], [(r 0, 10)]]
 #guard early_ [] 0 fun _ => #[[(r 0, 1)], [(r 0, 0)], [], [(r 0, 2)]]
@@ -305,6 +335,9 @@ def caughtBy (l : List Nat) : Prog := { prog [([collect [], leave_ 0], ret []), 
 #guard result (caughtBy [0]) == some ("ret", [], #[1])
 #guard bad (caughtBy [0]) (caughtBy [1]) [at_ 2 [0, 1], at_ 1 [0] (catches := true)]
 #guard bad (caughtBy [0]) (caughtBy []) [at_ 2 [0, 1], at_ 1 [0] (catches := true)]
+def checkedIn (l : List Nat) : Prog := { prog [([check 1 "badIndex", leave_ 0], ret []), ([], ret [r 0]), ([], enter_ 0 0 1)] with wanted := #[[], l, []] }
+#guard good (checkedIn [0]) (checkedIn [0]) [at_ 2 [0, 1], at_ 1 [0] (catches := true)]
+#guard bad (checkedIn [0]) (checkedIn [1]) [at_ 2 [0, 1], at_ 1 [0] (catches := true)]
 
 -- `Shown`: every register that is needed behind a call is named there, if it is not apart: one that the block still reads, one of the exit, one of a
 -- block that follows, one that is read in the next round of a loop, one of a block that catches
@@ -312,6 +345,7 @@ def names (P : Prog) (ap : Nat → Bool := fun _ => false) : Bool := shownOk P a
 def use (r : Nat) : Op := .store 8 (n 64) (.reg r)
 def before (l : List Nat) (x : Exit) : List Op × Exit := ([collect l, use 3, .set 4 (n 1), use 4], x)
 #guard names (prog [before [3, 5] (ret [r 5])]) && !names (prog [before [5] (ret [r 5])]) && !names (prog [before [3] (ret [r 5])])
+#guard names (prog [([collect [6, 7], collect [6]], ret [r 6])]) && !names (prog [([collect [7], collect [6]], ret [r 6])]) && !names (prog [([collect [6], collect [7]], ret [r 6])])
 #guard names (prog [before [5] (ret [r 5])]) (· == 3) && !names (prog [before [5] (ret [r 5])]) (· == 5)
 #guard names (prog [([], ret [r 6]), before [3, 6] (.jmp 0)]) && !names (prog [([], ret [r 6]), before [3] (.jmp 0)])
 #guard names (prog [([use 7, collect [7, 1]], .br (r 1) 0 1), ([], ret [])]) && !names (prog [([use 7, collect [1]], .br (r 1) 0 1), ([], ret [])])
@@ -349,8 +383,11 @@ def inTry := prog [([], ret [n 4]), ([leave_ 0], ret [])]
 
 /-! ## Calls that only compute -/
 
-def finds := prog [([call "map_find" [n 0x3000, r 0] (some 4), call "fma" [r 4, r 1, r 2] (some 5)], ret [r 5])]
+def finds := prog [([call "map_find" [n 0x3000, r 0] (some 4), fcall "fma" [r 4, r 1, r 2] (some 5)], ret [r 5])]
 #guard ok finds finds.pure [at_ 0 [0, 1, 2]] (pure := true) && !ok finds finds.pure [at_ 0 [0, 1, 2]] && result finds == result finds.pure
+-- with other kinds of arguments they are other functions
+#guard bad (prog [([fcall "map_find" [n 0x3000, r 0] (some 4)], ret [r 4])]) (prog [([.set 4 (.find 0 (n 0x3000) (r 0))], ret [r 4])]) [at_ 0 [0]] (pure := true)
+#guard bad (prog [([call "fma" [r 0, r 1, r 2] (some 5)], ret [r 5])]) (prog [([.set 5 (.op3 .fmadd (r 0) (r 1) (r 2))], ret [r 5])]) [at_ 0 [0, 1, 2]] (pure := true)
 def step (S T : Prog) (rel := same [0, 1, 2]) : Bool := (checkStep S T none fun w => .ok #[some { at_ := (w.S.blocks.size - 1, 0), rel }]).toBool
 #guard step finds finds
 #guard !step finds { finds with killed := [1] }
@@ -375,6 +412,11 @@ def differ (P Q : Prog) (kept : List Nat := [50]) : Bool :=
 #guard differ (plain [.set 3 (.op1 .known (r 1))] (ret [r 3])) (plain [.set 4 (r 1)] (ret [r 3, r 50]))
 #guard differ (plain [] (.ret (some true) [r 3])) (plain [] (ret [r 3, r 50])) || !bridge (plain [] (.ret (some true) [r 3])) (plain [] (ret [r 3, r 50])) [50]
 #guard differ (plain [log (r 0)] (ret [])) (plain [] (ret [r 50]))
+#guard bridge (plain [log (r 0) (some 4)] (ret [r 4])) (plain [log (r 0) (some 4)] (ret [r 4, r 50])) [50]
+#guard differ (plain [log (r 0)] (ret [])) (plain [call "bad" [r 0]] (ret [r 50]))
+#guard differ (plain [log (r 0)] (ret [])) (plain [log (r 1)] (ret [r 50]))
+#guard differ (plain [log (r 0) (some 4)] (ret [r 4])) (plain [log (r 0) (some 5)] (ret [r 4, r 50]))
+#guard differ (plain [call "bad" [] none 1] (ret [])) (plain [call "bad" [] none 2] (ret [r 50]))
 #guard differ (plain [] (ret [r 3])) (plain [] (ret [r 4, r 50]))
 #guard differ (plain [] (ret [r 3])) (plain [] (ret [r 3]))
 def goes (t : Nat) (kept : List Term) := prog [([], ret (n 1 :: kept)), ([], ret (n 2 :: kept)), ([], .jmp t)]
@@ -386,16 +428,27 @@ def goes (t : Nat) (kept : List Term) := prog [([], ret (n 1 :: kept)), ([], ret
 
 /-! ## Writes beside the frame (`framesOk`, a test) -/
 
+def ins_ (op : String) : Ins :=
+  { op, dst := none, a := none, b := none, c := none, imm := 0, cond := .eq, size := 0, hdr := false, pos := (1, 0), sym := "", t := 0, e := 0, args := [] }
+/-- A frame of n words, register k holds the address of word `at_[k]`. -/
+def words (n : Nat) (at_ : List Int) (l : List Ins) : Fn :=
+  { frameWords := n, before := { blocks := #[(at_.zipIdx.map fun (imm, k) => { ins_ "frame" with dst := some k, imm }).toArray ++ l.toArray ++ #[ins_ "ret"]] } }
+def tryAt (k : Nat) : Ins := { ins_ "call" with dst := some 9, sym := "rt_try_enter", args := [k] }
+def storeAt (k : Nat) (imm : Int) : Ins := { ins_ "store" with a := some k, c := some k, imm, size := 8 }
+def storeBy (k : Nat) : Ins := { ins_ "store" with a := some k, b := some 8, c := some k, size := 8 }
+def pass (k : Nat) : Ins := { ins_ "call" with sym := "g", args := [k] }
 /-- Enters a try at word k of a frame of n words, or stores at `imm` bytes behind word k. -/
-def framed (n : Nat) (k imm : Int) (enter : Bool) : Fn :=
-  let i : Ins := { op := "", dst := none, a := none, b := none, c := none, imm := 0, cond := .eq, size := 0, hdr := false, pos := (1, 0), sym := "", t := 0, e := 0, args := [] }
-  let use := if enter then { i with op := "call", dst := some 1, sym := "rt_try_enter", args := [0] } else { i with op := "store", a := some 0, c := some 0, imm, size := 8 }
-  { frameWords := n, before := { blocks := #[#[{ i with op := "frame", dst := some 0, imm := k }, use, { i with op := "ret" }]] } }
+def framed (n : Nat) (k imm : Int) (enter : Bool) : Fn := words n [k] [if enter then tryAt 0 else storeAt 0 imm]
 
 #guard framesOk (framed 22 0 0 true) && framesOk (framed 25 3 0 true) && framesOk (framed 4 1 16 false)
 #guard !framesOk (framed 21 0 0 true)
 #guard !framesOk (framed 4 1 24 false)
 #guard !framesOk (framed 4 1 (-16) false)
+-- two tries share no word (one may be entered again), and nothing else writes what they keep, nor another function
+#guard framesOk (words 44 [0, 22] [tryAt 0, tryAt 1]) && framesOk (words 22 [0, 0] [tryAt 0, tryAt 1]) && !framesOk (words 44 [0, 21] [tryAt 0, tryAt 1])
+#guard framesOk (words 44 [0, 22] [tryAt 0, storeAt 1 0]) && !framesOk (words 44 [0, 21] [tryAt 0, storeAt 1 0])
+#guard framesOk (words 4 [0] [storeBy 0]) && !framesOk (words 44 [0, 22] [tryAt 0, storeBy 1])
+#guard framesOk (words 44 [0, 22] [tryAt 0, pass 1]) && !framesOk (words 44 [0, 21] [tryAt 0, pass 1])
 
 /-! ## Values where the collector does not look (`rootsOk`, a test) -/
 

@@ -1,6 +1,6 @@
 import Zepto.X86
-/-! What the main theorems of `CheckProof.lean` say, `checkFn_sound` and `checkX86_sound`. To know what they claim, read this file and what it
-speaks of: `Term.lean` (values, operations, `Env`: the world outside and what is assumed of it), `Core.lean` (programs and their runs),
+/-! What the main theorems of `CheckProof.lean` say, `checkFn_sound` and `checkX86_sound`: `Runs` and `Machine`. What they do not say stands at the
+end. To know what they claim, read this file and what it speaks of: `Term.lean` (values, operations, `Env`: the world outside and what is assumed of it), `Core.lean` (programs and their runs),
 `IR.lean` (`Code.prog`: what the instructions of the compiler mean), `Arm.lean` and `X86.lean` (`armProg`, `x86Prog`: what the machine code
 means). The rest, checker and proofs, need not be read: Lean has checked it. -/
 namespace Zepto
@@ -127,5 +127,30 @@ def showOps : List Op → List (List Nat) → List Op
 /-- The program with these lists, and nothing else changed. -/
 def Prog.show (P : Prog) (l : Lists) : Prog :=
   { P with blocks := P.blocks.mapIdx fun i b => { b with ops := showOps b.ops (l.calls[i]?.getD []) }, wanted := l.wanted }
+
+/-- What the last step proves: of P, the instructions that the machine code was made of, and T, the code, both with lists for the collector. -/
+structure Machine (P T : Prog) (float : Nat → Bool) (entry : Nat) (start : List (Nat × Nat)) (regs : List Nat) : Prop where
+  runs : Runs (fun _ => True) P T entry start []
+  shown : Shown P (apart float)
+  rooted : Rooted T regs = true
+
+/-! ## What the theorems do not say
+
+* They speak of one function at a time. The others are `E.call`: that all functions together do what the module says is not put together here, and
+  that a function of the runtime is called with the arguments that its C code expects is not compared.
+* They speak of the text that `irdump` wrote, not of the executable (`tests/meaning.py` compares the words of both).
+* A program that turns forever without a call: T has no result either, nothing more. How long something takes, and how much stack: nothing. The
+  check of the stack at the start of a function is read and left out, as if there were always enough.
+* `E` is a world in which nobody else changes memory between two calls: one thread.
+* What a call leaves in the register of its result is the value of that call. For the functions in `low8`, a list in the dump, `x86Prog` takes
+  only the lowest 8 bits; that no other function leaves some bits open is an assumption, for ARM64 of all.
+* In the laws of `Env` stand the assumptions on the runtime. Two are simpler than the world: the store of a program never changes a length or data
+  pointer (one that does has no meaning here), and `a + b` is `b + a` also for the bits of a NaN.
+* The words that `frame` gives addresses of, and what `rt_try_enter` keeps, are memory; the places of registers in the frame are not. That no
+  store and no function of the runtime writes from the ones into the others is only tested, for direct uses of such an address (`framesOk`).
+* The collector: that it looks where `Rooted` says, and keeps what an address inside of an object leads to, is an assumption on `gc.c`; that a value
+  in a register of floats is no address is tested (`rootsOk`). That P itself, after `optimize`, holds addresses as they are, is not said.
+
+`COVERAGE.md` has the place in our code for each assumption, and the test that fails when it no longer holds. -/
 
 end Zepto

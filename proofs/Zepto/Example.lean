@@ -64,6 +64,35 @@ def expect (k : W) (how : String) (v : Int) (out : Array Int) (h : Nat) : Bool :
 #guard expect 0 "thrown" 8 #[5] 10                    -- xs[-1] in line 8 fails outside of it
 #guard expect (2 ^ 62) "thrown" 6 #[] 3               -- 5 * 2^62 overflows in line 6
 
+/-! ## What the collector finds: the second half of the theorems -/
+
+/-- As `env`, but `f_tell` writes only whether the collector finds the list, and nothing fails. -/
+def collector : Env := Env.machine (fun s => if s == frameSym then 0x9000 else 0x5000) (fun _ _ => 0) fun w f _ _ l =>
+  match f with | some "f_tell" => .ret 0 { w with out := w.out.push (if l.contains 0x1000 then 1 else 0) } | _ => .ret 0 w
+/-- What the instructions and the machine code, with the lists of `checkMachine`, write for `work([5, 6, 7], 2)`, and whether the lists of the machine
+code are `Rooted`. -/
+def found (f : Fn) (code : Code) (machine : Except String (Prog × Nat × List (Nat × Nat))) (start : List (Nat × Nat)) (kept regs : List Nat)
+    (homes : Prog → Prog → Homes) (lists : Bool := true) : Option (Array Int × Array Int × Bool) := do
+  let P ← (code.prog false (kept.map fun l => .reg (keptReg l))).toOption
+  let (T, entry, sites) ← machine.toOption
+  let l := listsOf P (Zepto.apart code.isFloat) (liveIn P)
+  let l' := listsOfCode P T l f.at_ sites (homes T P).of (homes T P).snap
+  let (l, l') := if lists then (l, l') else ({}, {})
+  let given := HashMap.ofList ((start.map (·.1)).zip [0x1000, 2])
+  let m : State collector := ⟨fun l => given.getD l (BitVec.ofNat 64 (7000 + l)), world, [], 0⟩
+  let place := HashMap.ofList (start.map fun (l, r) => (r, l))
+  let out : Option (Result collector) → Option (Array Int) := fun | some (.ret _ _ w) => some (Mem.out w) | _ => none
+  let (P, T) := (P.show l, T.show l')
+  return (← out (run P 1000 (begin_ P { m with loc := fun r => m.loc (place.getD r 0) })), ← out (run T 1000 (at_ T entry m)), Rooted T regs)
+def foundArm (lists : Bool := true) := found arm arm.after (armProg arm) (armStart arm) keptLocs armRoots (fun _ _ => armHomes arm) lists
+def foundX86 := found x86 x86.tidy (x86Prog x86) (x86Start x86) xKept xKept (x86Homes x86)
+#guard foundArm == some (#[1], #[1], true) && foundX86 == some (#[1], #[1], true)
+#guard foundArm (lists := false) == some (#[0], #[0], true)
+
+/-- A home among the registers of floats for a value that is none. -/
+def refused (f : Fn) (m : String) : Bool := match checkFn f with | .error e => e == m | .ok _ => false
+#guard refused { arm with home := arm.home.map fun h => if h = 19 then 40 else h } "a list names a place where the collector does not look"
+
 /-! ## What `armProg` and `x86Prog` refuse to read: each of these is `work` with one place changed -/
 
 /-- The words from i on are l instead. -/
@@ -111,6 +140,10 @@ def many : Fn := { arm with after := { arm.after with blocks := arm.after.blocks
 #guard match armProg many with | .error m => m == "no room for the arguments of calls" | .ok _ => false
 -- a function of C that leaves its result in the lowest 8 bits only
 #guard !readsX86 { x86 with low8 := ["f_tell"] }
+-- a frame of more than 512 KB; words and bytes that are none
+def says (r : Except String (Prog × Nat × List (Nat × Nat))) (m : String) : Bool := match r with | .error e => e == m | .ok _ => false
+#guard says (armProg { arm with frameWords := 70000 }) "a frame of more than 512 KB" && says (x86Prog { x86 with frameWords := 70000 }) "a frame of more than 512 KB"
+#guard says (armProg (put arm 40 [arm.code[40]! + 2 ^ 32])) "a word of more than 32 bits" && says (x86Prog (put x86 40 [x86.code[40]! + 256])) "a byte of more than 8 bits"
 -- behind the last instruction there is nothing
 def ends (code : Except String (Prog × Nat × List (Nat × Nat))) (n : Nat) : Bool :=
   match code with | .ok (T, _, _) => (List.range n).any fun j => let b : Block := T.blocks[j]!; !b.ops.isEmpty && b.exit == .nowhere | .error _ => false
@@ -127,6 +160,11 @@ def unchecked : Fn := { arm with
 def jumps (t : Nat) : Except String Prog := { arm.before with blocks := arm.before.blocks.modify 0 fun b => b.modify (b.size - 1) ({ · with t }) }.prog true []
 #guard (jumps 1).toBool && !(jumps 8).toBool && !(jumps nowhere).toBool
 #guard !(({} : Code).prog true []).toBool
+-- registers with the numbers of places that no instruction may name: read, written, asked for by the exit
+def regs_ (g : Ins → Ins) (last : Bool) : Bool :=
+  ({ arm.before with blocks := arm.before.blocks.modify 0 fun b => b.modify (if last then b.size - 1 else 0) g }.prog true []).toBool
+#guard regs_ id false && regs_ id true && !regs_ ({ · with dst := some (keptReg 19) }) false && !regs_ ({ · with a := some excLoc }) false
+#guard !regs_ ({ · with op := "br", a := some excLoc, e := 1 }) true && regs_ ({ · with op := "br", a := some 0, e := 1 }) true
 -- a value that is known to be a list from here on: only in the reading with marks
 def known (marks : Bool) : Except String (List Op) := { arm.before.blocks[0]![0]! with op := "mov", dst := some 1, a := some 0, hdr := true }.ops marks fun _ => false
 #guard (known true).toOption == some [.set 1 (.op1 .known (.reg 0))] && (known false).toOption == some [.set 1 (.reg 0)]

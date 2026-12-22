@@ -261,7 +261,7 @@ def checkMachine (f : Fn) (code : Code) (T : Prog) (entryT : Nat) (sites : List 
   let l' := listsOfCode S T l f.at_ sites h.of h.snap
   if !bridge P (S.show l) (kept.map keptReg) then throw "the two readings of the instructions do not go together"
   if !shownOk (S.show l) (apart code.isFloat) live then throw "a value that the collector must find is not in the lists"
-  if !Rooted (T.show l') regs then throw "a value where the collector does not look"
+  if !Rooted (T.show l') regs then throw "a list names a place where the collector does not look"
   let cs ← homeCuts f code (S.show l) (T.show l') live entryT sites h
   accept (S.show l) (T.show l') cs entryT start none false stays
 

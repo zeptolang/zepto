@@ -93,6 +93,14 @@ fn maybe(xs: [int]?, n: int) -> int {  # a list from the question on, not before
     return t
 }
 
+fn lines() -> int {  # a text until the input ends (here at once), and then none: the same
+    let t = 0
+    for line in read_lines() {
+        if len(line) > 0 and line[0] == "a" { t += len(line) }
+    }
+    return t
+}
+
 fn add(a: float, b: float) -> float { return a + b }
 
 fn show(x: float) -> str {  # everything that a program can find out about a float
@@ -128,7 +136,7 @@ fn main() {
     print(count_color([Color.Red, Color.Blue, Color.Red, Color.Green, Color.Red]))
     let t: {str: [int]} = {}
     print(texts(t, 200), len(t))
-    print(headers(50), headers(3), maybe([4, 5, 6], 10), maybe(none, 10))
+    print(headers(50), headers(3), maybe([4, 5, 6], 10), maybe(none, 10), lines())
     nans()
     print("the laws hold")
 }

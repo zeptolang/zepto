@@ -461,13 +461,18 @@ def disk(base):
     def broken_later(b):
         p = b(d) if b is Native else b(d, jail=82); e = p.start()
         if b is Native: p.send(b"@jail 82")
+        if b is Native and WORKERS: open(FLAG, "w").close() # the journal process was there before: its fsync fails by the flag
         return p, e
+    def works_again(p):
+        p.kill()
+        if os.path.exists(FLAG): os.remove(FLAG)
     got = []
     for b in (Go, Native):
         put(d, base); p, e = broken_later(b)
         if e is not None: check(False, "a start before the disk fails", p.stderr()); break
         a = [p.run(b'[{"k": "key", "s": "one", "n": 0, "x": "f"}]'), p.run(b'[{"k": "key", "s": "two", "n": 0, "x": "f"}]'), p.run(DUMP), data(d) == base]
-        e = log(p); p.kill(); got.append(a + [e])
+        e = [l.replace("fsync failed (test)", "sync DIR/tables.jsonl: input/output error") if WORKERS and b is Native else l for l in log(p)]
+        works_again(p); got.append(a + [e])
     check(len(got) == 2 and got[0] == got[1] and got[0][0][0] == 500 and got[0][1][0] == 503 and "sync DIR/tables.jsonl: input/output error" in got[0][4][0], "an fsync that fails", *got)
     got = []
     for b in (Go, Native): # neither can the file be written anew then, at the start or while it runs
@@ -477,18 +482,21 @@ def disk(base):
         put(d, base + HISTORY * (2 * rows + 1000 - base.count(b"\n") + 1)); p, e = broken_later(b); check(len(data(d)) > 50000, "not yet written anew"); fds = len(os.listdir(f"/proc/{p.p.pid}/fd"))
         for i in range(2): a += [p.run(b'[{"k": "name", "id": 1, "s": "n%d"}]' % i), p.run(DUMP), len(data(d)), sorted(os.listdir(d))]
         if b is Native: check(len(os.listdir(f"/proc/{p.p.pid}/fd")) == fds, "no file stays open when the file cannot be written anew")
-        a += [log(p)]; p.kill(); got.append(a)
+        a += [[l.replace("fsync failed (test)", "sync DIR/tables.jsonl: input/output error") if WORKERS and b is Native else l for l in log(p)]]; works_again(p); got.append(a)
     check(got[0] == got[1] and "tables.jsonl.new: input/output error" in got[0][0][1], "a new file that cannot be synced", *got)
     # when the file is written anew: after the start of a new folder, after lines were lost, and with a disk that fails at that moment
-    for what, raw, steps in (("a new folder", None, 1010), ("lost lines", base + HISTORY * 980, 40), ("a disk that fails then", base + HISTORY * 980, 80)):
+    for what, raw, steps in (("a new folder", None, 1010), ("lost lines", base + HISTORY * 980, 40), ("a disk that fails then", base + HISTORY * 980, 80),
+                             ("a disk that fails then, and no second file", base + HISTORY * 980, 80)):
         got = []
         for b in (Go, Native):
             put(d, raw or b""); p = b(d); p.start(); a = []
             if raw is None: a += [p.run(b'[{"k": "key", "s": "ann", "n": 1, "x": "a"}]')]
             for i in range(steps):
                 if raw and (i in (5, 6, 9) if "lost" in what else i % 2): open(FLAG, "w").close()
+                if "second" in what and i % 2: os.makedirs(d + "/tables.jsonl.new/x") # the lines are counted again after the loss
                 a += [p.run(b'[{"k": "name", "id": 1, "s": "n%d"}]' % i), len(data(d))]
                 if os.path.exists(FLAG): os.remove(FLAG)
+                shutil.rmtree(d + "/tables.jsonl.new", ignore_errors=True)
             a += [same_file(data(d))]; p.kill(); got.append(a)
         check(got[0] == got[1], f"when the file is written anew: {what}", *got); sizes = [x for x in got[0] if isinstance(x, int)]
         check(any(y < x - 20000 for x, y in zip(sizes, sizes[1:])), f"it is written anew: {what}", sizes)

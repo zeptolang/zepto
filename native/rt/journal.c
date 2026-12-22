@@ -43,6 +43,7 @@ static struct {
     Str *path;
     i64 size;       // the length of the file: whole lines only
     i64 lines;      // the lines of the file, to see when it is mostly history
+    i64 tried;      // so many lines had it when it could not be written anew
     i64 seq;        // the number of the last line
     i64 done;       // the last line that an fsync covers
     i64 done_size;  // the length of the file at that fsync
@@ -784,7 +785,7 @@ static i64 rows_in_tables(void) {
     return n;
 }
 
-static bool mostly_history(void) { return journal.lines > 2 * rows_in_tables() + 1000; }
+static bool mostly_history(void) { return journal.lines - journal.tried > 2 * rows_in_tables() + 1000; }
 
 // Reads the file into the tables. Returns the length of what counts.
 static i64 open_journal(Str *dir, Str *path) {
@@ -946,6 +947,7 @@ i64 journal_write(JournalLine *l) {
 
 // Makes the tables hold what the file holds.
 static void reload_tables(void) {
+    journal.tried = 0;
     i64 back = tables_back();
     if (back < 0) {
         rt_err_str(rt_sprintf("%s: there is no memory to undo what could not be stored\n", journal.path));
@@ -1062,11 +1064,11 @@ i64 journal_rewrite(Str *path, RanList migrated, void (*keep)(Str *path)) {
         if (i == 0) put_out(&o), journal_kill("half-written");
     }
     put_out(&o);
-    i64 r = journal_sync_fd(o.fd);
+    i64 r = sys_fsync(o.fd);
     if (r < 0) failf("%s: %s", o.path, rt_errno_text(-r));
     sys_close(o.fd);
     rewriting = -1;
-    journal.lines = 1 + program->ntables + rows_in_tables(), journal.migrated = migrated;
+    journal.lines = 1 + program->ntables + rows_in_tables(), journal.tried = 0, journal.migrated = migrated;
     journal_kill("written");
     if (keep) keep(path);
     journal_kill("kept");
@@ -1092,7 +1094,7 @@ void journal_compact(void) {
     if (e) { // no room for a second file: go on with the old one, and try again later
         if (rewriting >= 0) sys_close(rewriting), rewriting = -1;
         remove_quietly(strCat(journal.path, S(".new")));
-        journal.lines = 0;
+        journal.tried = journal.lines;
         rt_arena_on = arena;
         return;
     }

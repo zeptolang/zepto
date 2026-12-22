@@ -40,8 +40,8 @@ static i64 rss(void) { // kB, /proc/self/statm
     return v * 4;
 }
 static i64 stored(void) { // with ZEPTO_WORKERS another process writes: wait for it
-    i64 n = data_sync();
-    if (n >= 0 && data_fd() >= 0) data_settle(), n = data_sync();
+    i64 n = tables_sync();
+    if (n >= 0 && data_fd() >= 0) data_settle(), n = tables_sync();
     return n;
 }
 static void answer(Str *line, bool script) {

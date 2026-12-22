@@ -407,7 +407,7 @@ static void holes(void) {
         countdown = -1, most_notes = all; none_left("somebody has died while he cleared up", true); const char *bad = shared_check(0, 0); if (bad) DIE("%s", bad);
     }
     room_of = 64, LITTLE = little; version_leave(1);
-    if (!blocks(2, 0)) DIE("no memory"); area->disk = 0, versions_synced(0, area->cur->end); version_hold(1, true);
+    if (!blocks(2, 0)) DIE("no memory"); area->disk = 0; versions_synced(0, area->cur->end); version_hold(1, true);
     while (blocks(2000, 100)) {} for (i64 m = 1000; m; m /= 2) while (blocks(m, 100)) {} versions_synced(0, ~(u64)0);
     i64 large = 0, small = 0; for (i64 i = 0; i < 1000; i++) if (blocks(2000, 0)) large++, versions_synced(0, ~(u64)0); for (i64 i = 0; i < 1000; i++) if (blocks(1, 0)) small++, versions_synced(0, ~(u64)0);
     if (large < 990 || small < 990) DIE("only holes are left, and of 1000 large commits %lld work, of 1000 small ones %lld", (long long)large, (long long)small);

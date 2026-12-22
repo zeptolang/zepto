@@ -1,4 +1,4 @@
-# tidy_rounds: loops whose indices are checked once before them. What they compute, and where they fail, stays the same.
+# Loops that tidy_rounds changes, and those whose index checks go. What they compute, and where they fail, stays the same.
 
 fn round_upto(xs: [int], i: int, n: int) -> int {
     let s = 0
@@ -110,4 +110,57 @@ test "a text" {
     assert round_find("zepto", "t") == 3
     assert round_find("zepto", "x") == -1
     assert round_find("", "x") == -1
+}
+
+# The inner loop ends at the variable of the outer one, or at a copy of a variable that changes.
+fn round_below(xs: [int], n: int) -> int {
+    let s = 0
+    for i in range(n) {
+        for j in range(i) {
+            s += xs[j]
+        }
+    }
+    return s
+}
+
+fn round_triangle(n: int) -> int {
+    let xs = [1, 2, 3]
+    let s = 0
+    for i in range(n) {
+        for j in range(i) { s += xs[j] }
+    }
+    return s
+}
+
+fn round_fill(xs: [int], n: int) {
+    let i = 0
+    while i < n {
+        let k = i
+        let j = 0
+        while j < k {
+            xs[j] = 100 + j
+            j += 1
+        }
+        i += 1
+    }
+}
+
+fn round_large(a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int) -> int {  # leaves large numbers in the registers
+    return (a + b) * (c + d) + (e + f) * (g + h)
+}
+
+test "up to the variable of the loop around it" {
+    let big = 1 << 28
+    for k in range(9) {
+        let v = big + k
+        assert round_large(v, v, v, v, v, v, v, v) > 0
+        let s = if k < 5 { str(round_below([1, 2, 3], k)) } else { round_message(() => round_below([1, 2, 3], k)) }
+        assert s == (if k < 5 { ["0", "0", "1", "4", "10"][k] } else { "index out of range [3] with length 3" })
+        assert round_large(v, v, v, v, v, v, v, v) > 0
+        assert (if k < 5 { str(round_triangle(k)) } else { round_message(() => round_triangle(k)) }) == s
+        let xs = [1, 2, 3]
+        let t = round_message(() => { round_fill(xs, k); return 0 })
+        assert (t == "index out of range [3] with length 3") == (k >= 5)
+        assert xs == (if k < 2 { [1, 2, 3] } elif k == 2 { [100, 2, 3] } elif k == 3 { [100, 101, 3] } else { [100, 101, 102] })
+    }
 }

@@ -239,11 +239,12 @@ fn join_test(f: Func, b: IrBlock) {
 
 # tidy_tests: `if a and b` stores each answer as 0 or 1, and a block of its own asks for it. Who jumps there from a branch on the same
 # register knows the answer, and who jumps there at all can ask by itself; then the comparison before the branch becomes the branch.
-# Gives how often each register is read then.
+# Gives how often each register is read then. Each round takes the last test of a row, and looks at the whole function: 16 are enough.
 fn tidy_tests(f: Func) -> [int] {
     let some = true
     let uses: [int] = []
-    while some {
+    for round in range(16) {
+        if not some { break }
         some = false
         let test = [-1] * len(f.blocks)  # by block: the register, if it does nothing but ask for it
         for b in f.blocks {
@@ -460,6 +461,7 @@ fn tidy_values(f: Func, defs: [int], uses: [int]) {
                 }
             }
             if i.c >= 0 and repl[i.c] >= 0 { i.c = repl[i.c] }
+            if i.dst >= 0 { read[i.dst] = -1 }  # what is read further down is another value
             if i.a >= 0 { read[i.a] = bi }
             if i.b >= 0 { read[i.b] = bi }
             if i.c >= 0 { read[i.c] = bi }
@@ -469,14 +471,6 @@ fn tidy_values(f: Func, defs: [int], uses: [int]) {
             }
         }
     }
-}
-
-# What round_checks made of a loop, for the checker in proofs/: what holds at the beginning of its blocks, as branches that would go to t, and
-# copies of blocks, each with the block that it is a copy of.
-struct Fast {
-    blocks: [IrBlock]
-    known: [Ins]
-    copies: [(IrBlock, IrBlock)]
 }
 
 let opposite = [1, 0, 5, 4, 3, 2, 7, 6]  # of each condition
@@ -502,7 +496,7 @@ fn round_of(b: IrBlock, first: int, end: int) -> Round? {
 }
 
 # tidy_rounds: in loops `while i < n` whose body adds to i at its end and nowhere else, who reads a copy of i reads i. If nothing is called there,
-# a header word that was loaded before the loop is not loaded again, and the lengths are compared with n once, before the loop.
+# a header word that was loaded before the loop is not loaded again, and up to three constants are loaded once, before it. (Index checks: selfgen/loops.zepto.)
 fn tidy_rounds(f: Func) {
     let nb = len(f.blocks)
     let loops: [(int, int)] = []  # from the first block to the last
@@ -567,29 +561,13 @@ fn tidy_rounds(f: Func) {
             made.append(new)
         }
     }
-    let before: {int: [IrBlock]} = {}
-    let behind: {int: [IrBlock]} = {}
     for k, r in enumerate(quiet) {
         round_headers(f, r, made[k], from, low, defs, uses)
         round_constants(f, r, f.blocks[low[r.first]], defs, uses)
-        round_checks(f, r, made[k], from, low, defs, before, behind)
-    }
-    if len(before) + len(behind) == 0 {
-        for r in quiet {
-            for x in range(r.first, r.end + 1) {
-                f.blocks[x].ins = [i for i in f.blocks[x].ins if i.op != "nop"]
-            }
+        for x in range(r.first, r.end + 1) {
+            f.blocks[x].ins = [i for i in f.blocks[x].ins if i.op != "nop"]
         }
-        if len(f.fast) == 0 { return }
     }
-    let out: [IrBlock] = []
-    for k, b in enumerate(f.blocks) {
-        if k in before { out.extend(before[k]) }
-        out.append(b)
-        if k in behind { out.extend(behind[k]) }
-    }
-    f.blocks = out
-    tidy_blocks(f, true)
 }
 
 # round_copies: `x = i` at the beginning of a round, and all that read x do so before i changes: they read i.
@@ -696,111 +674,4 @@ fn loaded(f: Func, h: Ins, x: int, from: [int], low: [int]) -> int {
         x = low[x]
     }
     return -1
-}
-
-# round_checks: where an index is i or i + 1, and its list does not change, no round can fail if i >= 0 and the length is at least n. That is asked once,
-# before the loop, which then does not look at indices; if the answer is no, a copy of the loop as it was runs, and the error comes in the round in
-# which it belongs. The same for a sum i + 1, which cannot overflow below n.
-fn round_checks(f: Func, r: Round, made: {int: bool}, from: [int], low: [int], defs: [int], before: {int: [IrBlock]}, behind: {int: [IrBlock]}) {
-    let i = r.i
-    let inc = f.blocks[r.end].ins[r.at]
-    if inc.a != i { return }
-    if inc.op == "add" {
-        if inc.b != -1 or inc.imm != 1 or not r.less { return }
-    } elif inc.op != "addv" or (if inc.b == -1 { inc.imm <= 0 } else { inc.b in made }) {
-        return
-    }
-    let plus = {i: 0}  # the registers that hold i, or i + 1
-    let need: {int: bool} = {}  # lengths, and whether n must be less (or may be equal)
-    let drop: [Ins] = []
-    let some = false
-    for x in range(r.first, r.end + 1) {
-        for k, d in enumerate(f.blocks[x].ins) {
-            if x == r.end and k >= r.at { break }
-            let a = -1
-            if d.op == "mov" and d.a == i and defs[d.dst] == 1 {
-                plus[d.dst] = 0
-            } elif (d.op == "add" or d.op == "addv") and d.b == -1 and d.imm == 1 and r.less and plus.get(d.a, 1) == 0 and defs[d.dst] == 1 {
-                plus[d.dst] = 1
-                if d.op == "addv" { drop.append(d) }
-            } elif d.op == "bound" or (d.op == "br" and d.cond == 6 and f.blocks[d.e].ins[-1].op == "dead") {
-                a = d.a
-            }
-            if not (a in plus) or d.b < 0 or d.b in made { continue }
-            let less = plus[a] == 1 or not r.less
-            if d.b == r.n {
-                if less { continue }
-            } else {
-                if not (d.b in need) and len(need) == 4 { continue }
-                need[d.b] = need.get(d.b, false) or less
-            }
-            drop.append(d)
-            some = true
-        }
-    }
-    if not some { return }
-    let known: [Ins] = []
-    let head = f.blocks[low[r.first]]
-    if not round_start(f, i, head, from) { known.append(Ins("br", a=i, cond=5)) }  # i >= 0
-    if inc.b >= 0 { known.append(Ins("br", a=inc.b, cond=5)) }
-    for l, less in need.items() {
-        known.append(Ins("br", a=l, b=r.n, imm=r.imm, cond=if less { 4 } else { 5 }))
-    }
-    let blocks = [f.blocks[x] for x in range(r.first, r.end + 1)]
-    let copies: [(IrBlock, IrBlock)] = []
-    if len(known) > 0 {
-        let n = len(blocks)
-        let id = (len(f.blocks) + 8) * (r.first + 2)  # numbers that no other block has
-        let to = (x: int) => if x >= r.first and x <= r.end { id + x - r.first } else { x }
-        for b in blocks {
-            let c = IrBlock(to(b.id), [copy_ins(q) for q in b.ins])
-            c.ins[-1].t = to(c.ins[-1].t)
-            c.ins[-1].e = to(c.ins[-1].e)
-            copies.append((c, b))
-        }
-        behind[r.end] = [c.0 for c in copies]
-        let tests: [IrBlock] = []
-        for k, q in enumerate(known) {
-            let t = copy_ins(q)
-            t.cond = opposite[q.cond]
-            t.t = id
-            t.e = if k + 1 < len(known) { id + n + k + 1 } else { r.first }
-            tests.append(IrBlock(id + n + k, [t]))
-        }
-        before[r.first] = tests
-        let br = head.ins[-1]
-        if br.t == r.first { br.t = id + n } else { br.e = id + n }
-    }
-    for d in drop {
-        if d.op == "bound" {
-            d.op = "nop"
-            d.a = -1
-            d.b = -1
-        } elif d.op == "br" {
-            d.op = "jmp"
-            d.a = -1
-            d.b = -1
-            d.e = -1
-        } else {
-            d.op = "add"
-        }
-    }
-    if inc.op == "addv" and inc.b == -1 and inc.imm == 1 and r.less { inc.op = "add" }
-    known.append(Ins("br", a=i, b=r.n, imm=r.imm, cond=if r.less { 2 } else { 3 }))
-    if known[0].a != i or known[0].cond != 5 { known.append(Ins("br", a=i, cond=5)) }
-    f.fast.append(Fast(blocks, known, copies))
-}
-
-# round_start: i is set to a constant that is not negative right before the loop, in the block at whose end it is entered.
-fn round_start(f: Func, i: int, head: IrBlock, from: [int]) -> bool {
-    let b = head
-    for step in range(2) {
-        for k in range(len(b.ins) - 1, -1, -1) {
-            if b.ins[k].dst == i { return b.ins[k].op == "const" and b.ins[k].imm >= 0 }
-        }
-        if b.id == 0 or from[b.id] != 1 { return false }
-        b = f.blocks[b.id - 1]
-        if b.ins[-1].op != "jmp" or b.ins[-1].t != head.id { return false }  # tidy_blocks will join them
-    }
-    return false
 }

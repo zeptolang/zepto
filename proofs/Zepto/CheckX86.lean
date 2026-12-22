@@ -1,34 +1,8 @@
 import Zepto.Check
 import Zepto.Statement
-/-! What `zcheck` does with a function for x86-64: after `optimize` come `x86_tidy` and `x86_lower` (IR to IR), then the bytes. -/
+/-! What `zcheck` does with a function for x86-64: after `optimize` come `tidy` and `x86_lower` (IR to IR), then the bytes. -/
 namespace Zepto
 open Std (HashMap HashSet)
-
-/-- The blocks of P that its beginning can lead to. -/
-def Prog.reached (p : Prog) : HashSet Nat := Id.run do
-  let mut seen : HashSet Nat := HashSet.ofList [p.blocks.size - 1]
-  let mut todo := [p.blocks.size - 1]
-  for _ in [0:2 * p.blocks.size] do
-    let j :: rest := todo | break
-    todo := rest
-    for t in p.blocks[j]!.exit.next do if !seen.contains t then seen := seen.insert t; todo := t :: todo
-  return seen
-
-/-- The claims for step 2. -/
-def tidyCuts (f : Fn) (callers : List Nat) (w : Pair) : Except String Cuts := do
-  let (S, T) := (w.S, w.T)
-  if f.place2.size ≠ f.after.blocks.size || f.place2[0]? ≠ some (some 0) then throw "no places for the blocks"
-  let mut at_ : Array (Option (Nat × Nat)) := Array.replicate T.blocks.size none
-  for h : k in [0:f.place2.size] do if let some j := f.place2[k] then at_ := at_.set! j (some (k, 0))
-  let alive := S.reached
-  let hs := (List.range S.blocks.size).filterMap fun k => if alive.contains k then match S.blocks[k]!.exit with | .enter _ _ _ h => some h | _ => none else none
-  stepCuts f f.after f.tidy callers w at_ hs
-
-/-- Step 2: the instructions after `optimize`, with the lists l, and those that the code is made of mean the same. -/
-def checkTidy (f : Fn) (l : Lists) : Except String Lists := do
-  let S ← f.after.prog true []
-  let T ← f.tidy.prog true []
-  checkStep S l T f.tidy.isFloat none (tidyCuts f (xKept.map keptReg))
 
 /-- Where the ways of the code of one instruction meet again: the place behind it in the source, the block, where its result is. -/
 def x86Inner (f : Fn) (S T : Prog) : List ((Nat × Nat) × Nat × Nat × Nat) := Id.run do
@@ -67,6 +41,6 @@ def checkCode (f : Fn) (l : Lists) : Except String Unit := do
 /-- All steps for x86-64. -/
 def checkX86 (f : Fn) : Except String Unit := do
   if !framesOk f then throw "a write beside the words of the frame"
-  checkCode f (← checkTidy f (← checkOpt f xKept))
+  checkCode f (← checkTidy f xKept (← checkOpt f xKept))
 
 end Zepto

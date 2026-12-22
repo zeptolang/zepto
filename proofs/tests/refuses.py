@@ -42,6 +42,7 @@ def main():
                 "the function is not whole": once(text, "\nend", ""),
                 "nothing": "",
             }
+            if "\nrel " in text and changed["a call to another function"] == text: del changed["a call to another function"]  # `leaf` calls none
             for at in range(8): changed[f"word {at * k // 8} of the code"] = code(text, at * k // 8, 0)
             for what, t in changed.items():
                 n += 1

@@ -35,7 +35,9 @@ fn zx_main() {
     z.refused = [{} for _ in m.routes]
     z.front = [{} for _ in m.routes]
     for n in m.envs {
-        if zx_is_secret(n) { z.toks.append(ZxToken(ZStr("env-" + n), "env", n, "env-" + n, -1)) }
+        if zx_env_of(n) == "env-" + n {
+            z.toks.append(ZxToken(ZStr("env-" + n), "env", n, "env-" + n, -1))
+        }
     }
     for i, t in enumerate(m.tables) {
         for c, f in enumerate(t.cols) {
@@ -60,10 +62,19 @@ fn zx_main() {
     let from = now_ms()
     z.search_until = from + 60000
     z.stop_at = from + 90000
+    let known = len(m.numbers)
     zx_reset(z)
+    if len(m.numbers) > known { zx_reset(z) }  # the start has shown that a variable is a number
+    z.toks = [t for t in z.toks if t.kind != "env" or t.name not in m.numbers]
+    for n in sorted(list(z.asked_env)) {  # `env(name)` with a name that the text does not show
+        if n in m.envs or n in m.numbers { continue }
+        m.envs.append(n)
+        z.toks.append(ZxToken(ZStr("env-" + n), "env", n, "env-" + n, -1))
+    }
     if not z.served {
         print("NOTE   `main` stops before `serve`: " + z.main_said.strip().split("\n")[0])
         print("       so what it sets up after that is missing here, and the program may do what it never does\n")
+        zx_rt_flushOut()
     }
     let late = zx_search_all(z)
     let searched = now_ms() - from
@@ -130,7 +141,7 @@ fn zx_main() {
     }
     if tests != "" and len(ready) > 0 {
         # for selftools/zt: what the tests need, and whether running them would change files
-        let head = "".join([f"# env {n}\n" for n in m.envs if zx_is_secret(n) and n.replace("_", "a").isalnum()]) + if m.writes_files {
+        let head = "".join([f"# env {n}\n" for n in m.envs if zx_env_of(n) == "env-" + n and n.replace("_", "a").isalnum()]) + if m.writes_files {
             "# writes files\n"
         } else {
             ""

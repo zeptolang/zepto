@@ -219,6 +219,15 @@ fn zx_wire(z: Zx, st: ZxStep) -> ZxWire? {
             ks.append(a.name)
             vs.append(v)
         } elif a.from == "body" {
+            match v {  # single fields may stand beside it in the same body
+                ZObj(k2, v2) => {
+                    if any([b.from == "field" for b in st.args]) {
+                        ks.extend(k2)
+                        vs.extend(v2)
+                    }
+                }
+                _ => {}
+            }
             w.body = zx_write(v)
             w.kind = "application/json"
         } elif a.from == "raw" {
@@ -407,24 +416,37 @@ fn zx_harvest(z: Zx, r: ZxRes, by: int) {
 
 let zx_in_page = "in the page after "  # begins the `cut` of a ZAns that stands in a page
 
-# zx_harvest_page finds random texts in a page: the hidden key of a form, or one in a link.
+# zx_harvest_page finds random texts in a page: the hidden key of a form or of a `meta`, or one in a link.
 fn zx_harvest_page(z: Zx, r: ZxRes, by: int) {
     for s in z.secrets {
         if s not in r.body or any([t.text == s for t in z.toks]) { continue }
-        let before = r.body.split(s)[0]
-        before = before[max(0, len(before) - 40):]
-        before = before[before.rfind("\n") + 1:]
-        let name = ""
-        if "name=" in before {
-            let p = before.split("name=")
-            name = p[len(p) - 1].strip("\"'").split(" ")[0].split("\"")[0].split("'")[0]
-        } elif before.endswith("=") {
-            let p = before[:len(before) - 1].replace("&amp;", "&").replace("?", "&").split("&")
-            name = p[len(p) - 1]
+        let p = r.body.split(s)
+        let tag = p[0].rfind("<")
+        if tag < 0 { continue }
+        let name = zx_tag_name(p[0][tag:] + s + p[1].split(">")[0], s)
+        if name == "" { continue }
+        # as much of the page before it as makes the place clear, from the start of its tag
+        for from in [tag, max(0, tag - 40), max(0, tag - 150)] {
+            let cut = zx_in_page + p[0][from:]
+            if len(cut) > 500 or zx_page_part(r.body, cut) != s { continue }
+            z.toks.append(ZxToken(ZAns(r.uid, [], cut), "page", name, s, by))
+            break
         }
-        if name == "" or zx_page_part(r.body, zx_in_page + before) != s { continue }
-        z.toks.append(ZxToken(ZAns(r.uid, [], zx_in_page + before), "page", name, s, by))
     }
+}
+
+# zx_tag_name is the name of the field whose tag holds the text, or of the part of a link.
+fn zx_tag_name(tag: str, s: str) -> str {
+    let before = tag.split(s)[0].replace("&amp;", "&")
+    if "href=" in tag or "action=" in tag {
+        if not before.endswith("=") { return "" }
+        let p = before[:len(before) - 1].replace("?", "&").split("&")
+        return p[len(p) - 1]
+    }
+    let flat = " ".join(tag.replace("\n", " ").split(" "))
+    let p = flat.split(" name=")
+    if len(p) < 2 { return "" }
+    return p[1].strip("\"' ").split(" ")[0].split("\"")[0].split("'")[0].split(">")[0].rstrip("/")
 }
 
 # zx_page_part is what follows a piece of a page, up to a sign that ends a value.

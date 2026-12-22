@@ -37,7 +37,7 @@ route POST "/login" (body: Login) -> Response {
 
 route GET "/desk" (me: Visitor = auth) -> Html {
     let rows = [html"<li>{p.title}" for p in Post.all(user_id=me.user.id)]
-    return html"<ul>{rows}</ul><form method=post><input type=hidden name=form_key value='{me.session.form_key}'><input name=title></form>"
+    return html"<ul>{rows}</ul><form method=post><input type=hidden value='{me.session.form_key}' name=form_key><input name=title></form>"
 }
 
 route POST "/desk" (me: Visitor = auth, title: str(1..80) = body, form_key: str = body) -> Response {

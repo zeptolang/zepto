@@ -32,7 +32,7 @@ for i in 1 2; do ./selftools/zt explore "$f" --requests 30000 --seed 3 | sed 's/
 if cmp -s "$out/same.1" "$out/same.2"; then echo "ok   same seed, same run"; else echo "FAIL same seed, same run"; touch "$out/failed"; fi
 
 # a real key of this machine is in no output
-DESK_KEY=real-key-of-this-machine ./selftools/zt explore selftools/tests/bad/desk_key.zepto --requests 30000 >"$out/key.txt" 2>&1
+DESK_KEY=real-key-of-this-machine TOKEN_HOURS=3 ./selftools/zt explore selftools/tests/bad/desk_key.zepto --requests 30000 >"$out/key.txt" 2>&1
 if grep -q real-key "$out/key.txt" || ! grep -q '(1 of 1)' "$out/key.txt"; then
     echo "FAIL a key from the environment"; touch "$out/failed"
 else
@@ -42,6 +42,13 @@ fi
 mkdir "$out/disk"
 echo keep >"$out/disk/a.txt"
 cat >"$out/files.zepto" <<T
+let started = clean()
+
+fn clean() -> int {
+    append_file("$out/disk/log.txt", "start")
+    return 1
+}
+
 route POST "/clean" (keep: int = body) -> int {
     for f in list_dir("$out/disk") {
         remove_file("$out/disk/" + f)
@@ -59,5 +66,26 @@ if [ "$(ls "$out/disk")" = a.txt ] && grep -q 'they were not run, because the pr
     echo "ok   files stay as they are"
 else
     echo "FAIL files stay as they are"; cat "$out/files.txt"; touch "$out/failed"
+fi
+# a test that was printed before and stands in the program already
+mkdir "$out/again"
+cat >"$out/again/main.zepto" <<T
+route GET "/share" (n: int) -> int {
+    return 100 // n
+}
+
+test "explore: GET /share answers 500" {
+    assert call("GET", "/share?n=0").status != 500
+}
+
+fn main() {
+    serve(port=8080, data="data")
+}
+T
+./selftools/zt explore "$out/again" --requests 5000 >"$out/again.txt" 2>&1
+if grep -q '(1 of 1)' "$out/again.txt"; then
+    echo "ok   a test that is there already"
+else
+    echo "FAIL a test that is there already"; cat "$out/again.txt"; touch "$out/failed"
 fi
 [ ! -e "$out/failed" ]

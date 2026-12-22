@@ -175,6 +175,7 @@ fn zx_hidden(z: Zx, st: ZxStep, res: ZxRes) -> [(int, int, str)] {
                     if len(s) < 6 or s not in res.body or s in res.path or s in z.m.words {
                         continue
                     }
+                    if not zx_stands_alone(res, s) { continue }
                     # not if a row that is not private has the same text
                     if zx_elsewhere(z, t, s) or any([zx_as_str(zx_peek(r + 8 * k)) == s and (zx_peek(r + 8 * c) & 255 != 0) != closed for r in rows]) {
                         continue
@@ -185,6 +186,17 @@ fn zx_hidden(z: Zx, st: ZxStep, res: ZxRes) -> [(int, int, str)] {
         }
     }
     return out
+}
+
+# zx_stands_alone: "Berlin" does not count as shown by a page with "Berlin12" or "Recipes in Berlin".
+fn zx_stands_alone(res: ZxRes, s: str) -> bool {
+    let p = res.body.split(s)
+    for i in range(len(p) - 1) {
+        let a = p[i].rstrip(" ")
+        let b = p[i + 1].lstrip(" ")
+        if (a == "" or a[len(a) - 1] in ">\"'") and (b == "" or b[0] in "<\"'") { return true }
+    }
+    return false
 }
 
 # zx_covers notes that an answer leaves out one text of a private row of which it shows another.
@@ -333,7 +345,7 @@ fn zx_repeat(z: Zx, st: ZxStep, res: ZxRes) -> bool {
     if action {
         let second = if two.ok() { zx_counted(z, next, two) } else { (true, []) }
         zx_mark(z, z.wide.twice, str(st.route), two.ok() and not second.0 and any([n in first.1 for n in second.1]), "")
-    } else {
+    } elif two.status not in [401, 403] {  # who gives away a right of their own may not do it twice
         zx_mark(z, z.wide.again, str(st.route), not two.ok(), f"{two.status} {two.body[:120]}")
     }
     return true
@@ -748,7 +760,7 @@ fn zx_wide_report(z: Zx) {
         }
         zx_find(z, ZxFind(1, "again", f"again {key}", f"{zx_name(z.m.routes[i])} refuses the same request when it comes again", [f"{s.note}: does it count what is replaced as well?"], s.at!.steps, "r.status < 400", (z2: Zx, steps: [ZxStep], rs: [ZxRes]) => {
             let k = len(steps)
-            return k >= 2 and steps[k - 2].route == i and steps[k - 1].route == i and rs[k - 2].ok() and not rs[k - 1].ok() and rs[k - 1].sent == rs[k - 2].sent and rs[k - 1].path == rs[k - 2].path and zx_me(steps[k - 1].creds) == zx_me(steps[k - 2].creds)
+            return k >= 2 and steps[k - 2].route == i and steps[k - 1].route == i and rs[k - 2].ok() and not rs[k - 1].ok() and rs[k - 1].status not in [401, 403] and rs[k - 1].sent == rs[k - 2].sent and rs[k - 1].path == rs[k - 2].path and zx_me(steps[k - 1].creds) == zx_me(steps[k - 2].creds)
         }))
     }
     for key, s in m.twice.items() {

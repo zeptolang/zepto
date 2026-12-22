@@ -101,13 +101,49 @@ fn zx_on_map_at(m: int, k: int) -> int {
 }
 
 fn zx_on_env_(name: str) -> int {
-    if zx_is_secret(name) { return zx_as_ptr("env-" + name) }
-    return zx_rt_env_(name)
+    let v = zx_env_of(name)
+    if v == "env-" + name { zx_state().asked_env.add(name) }
+    return if v == none { 0 } else { zx_as_ptr(v) }
 }
 
-# zx_is_secret: a variable with such a name gets a value made up for it. The real one must not get into a printed test.
-fn zx_is_secret(name: str) -> bool {
-    return any([w in name.upper() for w in ["KEY", "TOKEN", "SECRET", "PASS", "USER", "ADMIN", "PWD", "AUTH", "CRED"]])
+# zx_env_of is what the program gets for a variable. Of the values of this machine only numbers and words like `true`
+# are passed on, and none of a variable whose name speaks of a secret: a printed test may show it.
+fn zx_env_of(name: str) -> str? {
+    let p = zx_rt_env_(name)
+    let real = if p == 0 { none } else { zx_as_str(p) }
+    if name in zx_state().m.numbers or zx_part_of(name, ["TTL", "MAX", "MIN", "LIMIT", "COUNT", "SIZE", "LENGTH", "PORT", "TIMEOUT", "AGE", "ROUNDS", "INTERVAL", "DAYS", "HOURS", "MINUTES", "SECONDS"]) {
+        return if real != none and parse_float(real) != none { real } else { none }
+    }
+    let up = name.upper()
+    if any([w in up for w in ["KEY", "TOKEN", "SECRET", "PASS", "PWD", "AUTH", "CRED"]]) or zx_part_of(name, ["USER", "ADMIN", "LOGIN", "CODE", "PIN"]) {
+        return "env-" + name
+    }
+    if real == none or parse_float(real) != none or real.lower() in ["true", "false", "yes", "no", "on", "off"] {
+        return real
+    }
+    return "env-" + name
+}
+
+# A program that turns a variable into a number on a way that nobody saw before (`let q = env("QUOTA")`, then
+# `int(q)`): from now on the variable counts as a number.
+fn zx_on_strToInt(s: str) -> int {
+    return if zx_is_number_env(s) { 10 } else { zx_rt_strToInt(s) }
+}
+
+fn zx_on_strToFloat(s: str) -> float {
+    return if zx_is_number_env(s) { 10.0 } else { zx_rt_strToFloat(s) }
+}
+
+fn zx_is_number_env(s: str) -> bool {
+    let m = zx_state().m
+    let n = s.removeprefix("env-")
+    if n == s or n not in zx_state().asked_env { return false }
+    if n not in m.numbers { m.numbers.append(n) }
+    return true
+}
+
+fn zx_part_of(name: str, words: [str]) -> bool {
+    return any([w in words for w in name.upper().split("_")])
 }
 
 fn zx_on_args_() -> [str] {
@@ -330,4 +366,9 @@ fn zx_col_kind(d: int, col: int) -> int {
 
 fn zx_col_kind_in(d: int, col: int) -> int {
     return zx_peek(zx_peek(zx_col_desc(d, col) + 16))
+}
+
+# Only an invariant can come here: a route must not `call`, and tests do not run.
+fn zx_on_web_call(method: str, path: str, body: str, kind: str, token: str, headers: {str: str}, routes: int, desc: int) -> int {
+    fail("an invariant runs after every request, so it cannot `call` a route itself")
 }

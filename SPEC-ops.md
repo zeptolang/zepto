@@ -8,7 +8,7 @@ An addition to [SPEC.md](SPEC.md): details that most programs do not need.
 
 **`--release`** lets LLVM optimize the program. Results and errors are the same; plain code is up to twice as fast, and the file is smaller. It takes seconds and needs clang, and for Linux also `ld.lld`: Apple's clang on a Mac for the Mac itself, LLVM's for the rest. `ZEPTO_CLANG` and `ZEPTO_LLD` name other ones than those in `PATH`. The compiled runtime is kept in `~/.cache/zepto` (or `ZEPTO_CACHE`), which can be deleted at any time; without a home folder it is compiled for every build.
 
-**`--target linux/arm64`, `linux/amd64` or `darwin/arm64`** builds for another system. For `linux/amd64` every build goes through LLVM, with or without `--release`.
+**`--target linux/arm64`, `linux/amd64` or `darwin/arm64`** builds for another system. Together with `--release`, `darwin/arm64` needs a Mac.
 
 ## Data
 
@@ -36,7 +36,7 @@ An addition to [SPEC.md](SPEC.md): details that most programs do not need.
 
 **One thread.** A service handles one request at a time, on one processor; only waiting for `fetch`, for the disk and for slow clients happens beside other requests. So a route that computes for a second holds up every other request for a second, and a second program cannot share the data folder.
 
-**Passwords.** `hash_password` uses PBKDF2-SHA256 with 600,000 rounds (OWASP's advice of 2023): one hash or check costs about 25 ms on a fast ARM64 processor, and all other requests wait for it. On x86-64 it takes about seven times as long or more: the runtime does not use the SHA instructions of these processors yet. So a service checks at most about 40 logins a second; limit the attempts per address in front of it. Hashes made by older versions still check. Known: a login whose name does not exist answers faster than one with a wrong password, so the time tells whether a name is taken.
+**Passwords.** `hash_password` uses PBKDF2-SHA256 with 600,000 rounds (OWASP's advice of 2023): one hash or check costs about 25 ms on a fast ARM64 processor, and all other requests wait for it. On x86-64 the runtime uses the SHA instructions of the processor, which is not measured yet; a processor or virtual machine without them takes about seven times as long. So a service checks at most about 40 logins a second; limit the attempts per address in front of it. Hashes made by older versions still check. Known: a login whose name does not exist answers faster than one with a wrong password, so the time tells whether a name is taken.
 
 **Cookies.** `set_cookie` always writes `Path=/; HttpOnly; SameSite=Lax; Secure`. Chrome and Firefox keep such cookies on `http://localhost` too; Safari may not, so develop with them, or behind `https`. `SameSite=Lax` means that a form posted from another site arrives without the cookie, so a POST, PUT, PATCH or DELETE route that logs in by cookie cannot be triggered from elsewhere; a GET route still can, so a GET route must never change data. A name must be letters, digits and `-` `_` and the like; a value may not hold spaces, quotes, commas, semicolons, backslashes or other characters than ASCII (`random_token` is always safe, other text goes through `quote_url`). Several cookies of one `Response` are kept in `headers["Set-Cookie"]`, one per line, and sent as one header each. In a test, `call(..., headers={"Cookie": "session=" + token})` sends them back.
 

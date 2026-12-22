@@ -29,6 +29,26 @@ route GET "/again" (port: int) -> int {  # does not give up: it has read what is
     return n
 }
 
+route GET "/refuse" (port: int) -> int {
+    let n = len(Order)
+    try {
+        fetch(f"http://127.0.0.1:{port}/orders/{n}")
+    } catch e {
+        fail(409, f"there are {n}")
+    }
+    return n
+}
+
+route GET "/stream" (port: int) -> Events {
+    let n = len(Order)
+    try {
+        fetch(f"http://127.0.0.1:{port}/orders/{n}")
+    } catch e {
+        print(e)
+    }
+    send(str(n))
+}
+
 route GET "/count" () -> int {
     return len(Order)
 }

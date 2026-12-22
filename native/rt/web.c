@@ -1094,7 +1094,7 @@ static Answer *attempt(Coro *co, Route *r, Req *q) {
             q->inside = true;
             failf("the status of an answer must be from 200 to 599, not %d", got->status);
         }
-        if (!co->stream_begun && data_gone(co)) {
+        if (data_gone(co)) {
             q->inside = true;
             failc(DATA_GONE);
         }
@@ -1119,9 +1119,10 @@ static Answer *attempt(Coro *co, Route *r, Req *q) {
         return co->in_call ? web_answer(200, S("text/event-stream"), buf_done(&co->call_stream), 0) : 0;
     }
     Answer *err;
-    if (rt_caught_has) {
+    bool gone = data_gone(co); // no text of the program: it may tell of what is gone
+    if (rt_caught_has && !gone) {
         err = json_error(rt_caught_status, msg);
-    } else if (!q->inside) { // a parameter could not be read
+    } else if (!q->inside && !gone) { // a parameter could not be read
         if (msg->len >= 6 && memcmp(msg->p, "JSON: ", 6) == 0) msg = str_new(msg->p + 6, msg->len - 6);
         if (msg->len >= 1 && msg->p[0] == '.') msg = str_new(msg->p + 1, msg->len - 1);
         err = json_error(400, msg);
@@ -1514,6 +1515,10 @@ static void stream_step(Coro *co, const char *what, Str *payload, i64 sleep_ns) 
     }
     if (rt_tables_changing && rt_tables_changing() > 0)
         failf("`%c` cannot run in the middle of a change to a row: compute the value first", what);
+    if (data_gone(co)) { // before it stores or sends anything
+        if (!co->stream_begun) co->stream_500 = true;
+        stream_end(co);
+    }
     i64 seq = rt_tx_commit ? rt_tx_commit() : 0;
     if ((rt_data_sync && seq > last_synced) || (conn_alive(co->conn, co->conn_gen) && co->conn->qhead)) {
         co->wait_sync = true;
@@ -2207,6 +2212,7 @@ static _Noreturn void coro_main(void *arg) {
         Str *msg = rt_try_enter(&f);
         if (!msg) {
             ej->d->run();
+            if (data_gone(co)) failc(DATA_GONE);
             if (rt_tx_commit) rt_tx_commit();
             rt_try_leave(&f);
             rt_route_frame = saved;

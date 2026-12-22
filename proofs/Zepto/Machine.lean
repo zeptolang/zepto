@@ -18,7 +18,6 @@ def Mem.store (m : Mem) (size : Nat) (a v : W) : Mem :=
 /-! Floats: the operations of the processor, the fused ones by exact numbers. -/
 def fl (a : W) : Float := Float.ofBits (UInt64.ofBitVec a)
 def bitsOf (x : Float) : W := x.toBits.toBitVec
-def neg (a : W) : W := a ^^^ 0x8000000000000000
 
 /-- Finite numbers: ± m * 2^e. -/
 def parts (a : W) : Int × Int :=
@@ -66,10 +65,8 @@ theorem either_comm (f : Float → Float → Float) (a b : W) : either f a b = e
   unfold either
   split <;> split <;> first | rfl | omega | (rw [BitVec.eq_of_toNat_eq (x := a) (y := b) (by omega)])
 
-def pick (less : Bool) (a b : W) : W :=
-  let (x, y) := (fl a, fl b)
-  if x.isNaN || y.isNaN then bitsOf (x + y) else if x < y then (if less then a else b) else if y < x then (if less then b else a)
-  else if less then a ||| b else a &&& b  -- -0 is less than 0
+/-- The int toward zero, the smallest one if it does not fit. -/
+def cvtt (a : W) : W := let x := fl a; if -9223372036854775808.0 ≤ x && x < 9223372036854775808.0 then x.toInt64.toBitVec else minInt
 
 def safe : Outcome Mem → Outcome Mem
   | .thrown v w => if v = 0 then .stop w else .thrown v w
@@ -118,14 +115,11 @@ def Env.machine (sym : String → W) (find : W → W → W) (call : Mem → Opti
     | some "badIndex", _ => ended (call w f args pos)
     | _, _ => safe (call w f args pos)
   junk _ l := BitVec.ofNat 64 (0x1234567800000000 + l)  -- what a call leaves: nobody may look at it
-  f1 o a := match o with
-    | .fneg => neg a | .fabs => a &&& 0x7FFFFFFFFFFFFFFF | .fsqrt => bitsOf (fl a).sqrt | .ffloor => bitsOf (fl a).floor | .fceil => bitsOf (fl a).ceil
-    | .itof => bitsOf (Int64.ofBitVec a).toFloat | .ftoi => (fl a).toInt64.toBitVec | _ => 0
+  -- the other operations are defined by these: `Env.e1`, `Env.e2`, `Env.e3`
+  f1 o a := match o with | .fsqrt => bitsOf (fl a).sqrt | .itof => bitsOf (Int64.ofBitVec a).toFloat | .cvtt => cvtt a | _ => 0
   f2 o a b := match o with
-    | .fadd => either (· + ·) a b | .fsub => bitsOf (fl a - fl b) | .fmul => either (· * ·) a b | .fdiv => bitsOf (fl a / fl b)
-    | .fmin => pick true a b | .fmax => pick false a b | _ => 0
-  f3 o n m a := match o with
-    | .fmadd => fma n m a | .fmsub => fma (neg n) m a | .fnmsub => fma n m (neg a) | .fnmadd => fma (neg n) m (neg a) | _ => 0
+    | .fadd => either (· + ·) a b | .fsub => bitsOf (fl a - fl b) | .fmul => either (· * ·) a b | .fdiv => bitsOf (fl a / fl b) | _ => 0
+  f3 o n m a := match o with | .fmadd => fma n m a | _ => 0
   frel := relOf
   find _ := find
   frel_swap := relOf_swap

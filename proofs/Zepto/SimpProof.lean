@@ -230,9 +230,6 @@ theorem mk2c_eval {ρ : Rho E} {o : Op2} {a : Term} {u : W} (v : W) (h : a.eval 
   · split
     · rename_i h0; exact eval_op2.2 ⟨u, v, h, rfl, rfl⟩
     · rename_i h0; exact eval_op2.2 ⟨u, _, h, rfl, by simp only [Env.e2, ovf_sub_add u v h0]⟩
-  · refine eval_op2.2 ⟨smulh u v, (u * v).sshiftRight 63, eval_op2.2 ⟨u, v, h, rfl, rfl⟩, eval_op2.2 ⟨u * v, 63, eval_op2.2 ⟨u, v, h, rfl, rfl⟩, rfl, ?_⟩, ?_⟩
-    · rfl
-    · simp only [Env.e2, ovf_mul]
 
 theorem mk2_eval {ρ : Rho E} {o : Op2} {a b : Term} {u v : W} (ha : a.eval ρ = some u) (hb : b.eval ρ = some v) :
     (mk2 o a b).eval ρ = some (E.e2 o u v) := by
@@ -246,11 +243,7 @@ theorem mk2_eval {ρ : Rho E} {o : Op2} {a b : Term} {u v : W} (ha : a.eval ρ =
   · simp only [Term.eval, Option.some.injEq] at hb
     subst hb
     exact mk2c_eval _ ha
-  · split
-    · refine eval_op2.2 ⟨smulh u v, (u * v).sshiftRight 63, eval_op2.2 ⟨u, v, ha, hb, rfl⟩, eval_op2.2 ⟨u * v, 63, eval_op2.2 ⟨u, v, ha, hb, rfl⟩, rfl, ?_⟩, ?_⟩
-      · rfl
-      · simp only [Env.e2, ovf_mul]
-    · exact eval_op2.2 ⟨u, v, ha, hb, rfl⟩
+  · exact eval_op2.2 ⟨u, v, ha, hb, rfl⟩
 
 /-! ### Flags and comparisons of x86-64 -/
 
@@ -581,12 +574,21 @@ theorem ruled_eval {ρ : Rho E} {o : Op2} {a b : Term} {u v : W} (ha : a.eval ρ
     · exact mk2_eval ha hb
   · exact mk2_eval ha hb
 
+theorem mkOrd_eval {ρ : Rho E} {o : Op2} {a b : Term} {u v : W} (ha : a.eval ρ = some u) (hb : b.eval ρ = some v) :
+    (mkOrd o a b).eval ρ = some (E.e2 o u v) := by
+  unfold mkOrd
+  split
+  · rename_i h; rw [ruled_eval hb ha, e2_comm (Bool.and_eq_true_iff.1 h).1]
+  · exact ruled_eval ha hb
+
 theorem mkOp2_eval {ρ : Rho E} {o : Op2} {a b : Term} {u v : W} (ha : a.eval ρ = some u) (hb : b.eval ρ = some v) :
     (mkOp2 o a b).eval ρ = some (E.e2 o u v) := by
   unfold mkOp2
   split
-  · rename_i h; rw [ruled_eval hb ha, e2_comm (Bool.and_eq_true_iff.1 h).1]
-  · exact ruled_eval ha hb
+  · simp only [Term.eval, Option.some.injEq] at ha hb; subst ha hb; rfl
+  · rw [mkOrd_eval (mkOrd_eval ha hb) (mkOrd_eval (mkOrd_eval ha hb) (v := 63) rfl)]
+    simp only [Env.e2, ovf_mul]; rfl
+  · exact mkOrd_eval ha hb
 
 theorem mkFlag_eval {ρ : Rho E} {cc : Nat} {f : Term} {v : W} (h : f.eval ρ = some v) : (mkFlag cc f).eval ρ = some (b2w (xHolds cc v)) := by
   have rest : (Term.op1 (.xflag cc) f).eval ρ = some (b2w (xHolds cc v)) := eval_op1.2 ⟨v, h, rfl⟩

@@ -39,8 +39,8 @@ fsync before its first byte). The first three are `tie/journal-fix.patch`, for a
 other services `told_stays` is proven and not compared with the code** (the change has a test of its own, `tests/native/fetch_stored.py`).
 
 **In doubt.** If the cut after a failed fsync fails as well, or the fsync behind the cut, a kill or a power loss can bring the lost lines back (`doubt` in the model). Then neither "stored" nor "did not happen" is true, and
-the server must close the connection without an answer; `refused_stays` says nothing about such a change. The server knows the case (`refused_stays`, second half: only while `broken`). **A `web.c`
-that does not ask `data_in_doubt` answers 500 to these requests as to all others whose change is lost (`web.c:rt_data_lost`), and such a 500 can be wrong.** That is so up to version 0.2.6. `tie/` counts these cases (`DOUBT`) and does not look
+the server must close the connection without an answer; `refused_stays` says nothing about such a change. The server knows the case (`refused_stays`, second half: only while `broken`). **As
+long as `web.c` asks only whether a change is lost (`web.c:rt_data_lost`) and not whether the disk is in doubt, it answers 500 here as well, and such a 500 can be wrong.** `tie/` counts these cases (`DOUBT`) and does not look
 at `web.c`.
 
 ## What is assumed

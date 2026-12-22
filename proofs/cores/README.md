@@ -48,9 +48,10 @@ And beyond `Right`: the answers of a connection leave in the order of its reques
 same connection sees its changes (`same_connection`), and gets no answer while an earlier one is missing, as long as no worker dies and the service is not killed (`commit_no_gap`); the time that a route stores or tells
 is never older than its section (`clock_read`); every section can take its next step, also after a failed fsync (`never_stuck`).
 
-**Two promises with conditions.** `alone_answers`: a section that is to begin, or to begin again, comes to its end and its answer leaves, however much time passes between its steps, if from then on only it and
-the journal process make steps, and nobody else holds the right of way or stands in the middle of a commit. Who does hold one of these can stop others: a commit for its few steps, the right of way everybody who wants to
-change what it has reserved, until its run is over. `no_refusal`: without a failed fsync nobody gets a 500 because of other requests, if no route that the compiler marks as reading changes anything
+**Two promises with conditions.** `alone_answers`: a section that is to begin, or to begin again, can always come to its end, and its answer can leave, by its own steps and those of the journal process alone, however much
+time passes before each of them. There, the earlier answers of its connection have left, and nobody else holds the right of way or stands in the middle of a commit. Who does hold one of these can stop others: a commit for
+its few steps; the right of way, until its run is over, everybody who needs it himself or wants to change what it has reserved. In one order of these steps the answer is a 500: an fsync has failed, and a section after a pause
+takes the right of way before the service has stepped back (14). `no_refusal`: without a failed fsync nobody gets a 500 because of other requests, if no route that the compiler marks as reading changes anything
 (`hreads`, see the assumptions).
 
 **E1, the one difference to a single thread.** A section that has the right of way, or runs for more than 5 ms, keeps its clock although a later time was already

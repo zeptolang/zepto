@@ -3,7 +3,7 @@ import CommitAlive
 # The design that will be built: who is not disturbed gets an answer
 
 `never_stuck` allows a service that begins every run again for ever, and `Right` one that refuses everything or leaves an answer out. `alone_answers`: if nobody else does anything and nothing
-fails, a section comes to its end and its answer leaves. `no_refusal`: without a failed fsync nobody gets 500. `commit_no_gap`: no answer of a connection is left out.
+fails, a section can come to its end and its answer can leave, however much time passes. `no_refusal`: without a failed fsync nobody gets 500. `commit_no_gap`: no answer of a connection is left out.
 -/
 namespace Cores.Commit
 open Cores
@@ -414,8 +414,9 @@ theorem comes_to_rest {s : S R D X V L O} (hc : s.closing = none) (ht : Stages s
       exact .next .back rfl fun n => ⟨{ s with now := s.now + n, segs := s.segs.take (s.dur + 1), info := s.info.take (s.dur + 1), gen := s.gen + 1, ends := s.ends ++ [s.dur], batch := none },
         by simp [Commit.step, hb, hc], rest s _ hc rfl rfl rfl no⟩
 
-/-- **Who is not disturbed gets an answer, however slow everything is.** In every state that can be reached, also right after a failed fsync, a section that is to begin (or to begin again) comes to
-its end and its answer leaves, with nothing but its own steps and those of the journal process, whatever time passes before each of them (`Comes`): no 500, no second attempt but the one of a
+/-- **Who is not disturbed gets an answer, however slow everything is.** In every state that can be reached, also right after a failed fsync, a section that is to begin (or to begin again) can come to
+its end and its answer can leave, with nothing but its own steps and those of the journal process, whatever time passes before each of them (`Comes`): no 500 (the journal process first steps back if
+an fsync has failed; a section after a wait that takes the right of way before that gets one, 14), no second attempt but the one of a
 reading run that wants to change something (2), and the right of way only for a section after a wait whose route may change something. Assumed, and needed: nobody else is in the middle of a
 commit or has the right of way, and the answers before it have left (`commit_leaves`). -/
 theorem alone_answers (hp : Honest p) (hw : ∀ t ∈ todo, t.1 < workers) {s : S R D X V L O} (h : Reach p good d₀ workers todo s) {x : CConn R D X V L O} {r l sec chg}

@@ -1,7 +1,7 @@
 #!/bin/sh
 # check.sh [FOLDER]: the proofs of this folder, and all small runs of its model. Ends with 0 only if every theorem is checked, rests on nothing
 # but Lean's three axioms, what they say is what claims.txt says, and the small runs find what they must find and nothing else, in as many states as
-# claims.txt says. LONG=long: also the runs that take a minute; then every line of claims.txt has to be there, and others may be.
+# claims.txt says. LONG=long: also the runs that take a minute; then there may be more small runs than claims.txt knows, nothing else.
 cd "${1:-$(dirname "$0")}" || exit 2
 PROOFS=${PROOFS:-"Model Walk , Theorems Today + Small , SmallMain + Replay ReplayMain"} MAIN=${MAIN:-"Walk Model Small SmallMain"}
 SHOW=${SHOW:-"Fixes fixed Act step Repaired FrontToBack Reach Run RunInOrder Lost Back"} NAME=${NAME:-Journal} ELSEWHERE=${ELSEWHERE:-tests/native/fetch_stored.py} OPEN=${OPEN:-Journal} # definitions that the theorems speak of; with = its equations
@@ -48,4 +48,4 @@ cap=$(d=$PWD; while [ "$d" != / ] && [ ! -x "$d/bin/memcap" ]; do d=$(dirname "$
 if [ -n "$cap" ]; then "$cap" build/small "${MAX:-3000000}" $LONG > build/small.txt; else build/small "${MAX:-3000000}" $LONG > build/small.txt; fi
 r=$?; grep -v '^      ' build/small.txt; [ $r = 0 ] || exit $r
 grep -E '^(ok|BAD) ' build/small.txt >> build/claims.txt # and which small runs there are, with the number of their states
-if [ "$LONG" ]; then ! grep -v -x -F -f build/claims.txt claims.txt; else diff claims.txt build/claims.txt; fi || { echo "the claims have changed. If that is meant: cp build/claims.txt claims.txt, and read README.md again"; exit 1; }
+diff claims.txt build/claims.txt > build/diff.txt || { [ "$LONG" ] && ! grep '^[<>]' build/diff.txt | grep -q -v '^> ok '; } || { cat build/diff.txt; echo "the claims have changed. If that is meant: cp build/claims.txt claims.txt, and read README.md again"; exit 1; }

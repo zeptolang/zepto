@@ -1,0 +1,13 @@
+[Loop(a=[1, 2]), Loop(a=[1, 2]), Loop(a=[1, 2])]
+[Param(a=[1, 7]), Param(a=[1, 7]), Param(a=[1, 7]), Param(a=[1, 7])]
+[Behind(a=[1, 7]), Behind(a=[1, 7]), Behind(a=[1, 7]), Behind(a=[1, 7]), Behind(a=[3])]
+[Early(a=[1, 9, 9, 9]), Early(a=[1, 9, 9, 9]), Early(a=[1, 9, 9, 9]), Early(a=[2, 0, 9])] [2, 1]
+[Fresh(a=[0, 20], n=0), Fresh(a=[1, 20], n=1), Fresh(a=[2, 10, 20], n=2), Fresh(a=[3, 10, 20], n=3)]
+123 123 4
+try 0 123 126
+try 1 123 126
+try 2 123 126
+[Deep(a=[1, 1]), Deep(a=[1, 1]), Deep(a=[1, 1]), Deep(a=[1, 1])]
+Twice(a=[1, 2, 3, 4, 5], n=0) Twice(a=[1, 2, 3, 4, 5], n=7) Twice(a=[1, 2, 3, 4, 5], n=0)
+[Back(a=[1, 2]), none, Back(a=[1, 2])]
+Cmd(args=['x', 'y', 'z'], name='c17') Cmd(args=[], name='c3') Cmd(args=[], name='none')

@@ -1,0 +1,92 @@
+1 A
+-7 B(-7)
+5 C(2.5, 'two')
+6 D([1, 2, 3])
+2 E(B(1), none)
+1 F(true)
+4 G({'x': 4})
+108 H(1, 2.0, true, 'abc', ['p', 'q'])
+[1, -7, 5, 6, 2, 1, 4, 108] true true false true true
+[A, B(-7), C(2.5, 'two'), D([1, 2, 3]), E(B(1), none), F(true), G({'x': 4}), H(1, 2.0, true, 'abc', ['p', 'q'])]
+["A", {"B": [-7]}, {"C": [2.5, "two"]}, {"D": [[1, 2, 3]]}, {"E": [{"B": [1]}, null]}, {"F": [true]}, {"G": [{"x": 4}]}, {"H": [1, 2.0, true, "abc", ["p", "q"]]}]
+{
+ "e": {
+  "C": [
+   2.5,
+   "two"
+  ]
+ },
+ "list": [
+  "A",
+  {
+   "B": [
+    -7
+   ]
+  },
+  {
+   "C": [
+    2.5,
+    "two"
+   ]
+  },
+  {
+   "D": [
+    [
+     1,
+     2,
+     3
+    ]
+   ]
+  },
+  {
+   "E": [
+    {
+     "B": [
+      1
+     ]
+    },
+    null
+   ]
+  },
+  {
+   "F": [
+    true
+   ]
+  },
+  {
+   "G": [
+    {
+     "x": 4
+    }
+   ]
+  },
+  {
+   "H": [
+    1,
+    2.0,
+    true,
+    "abc",
+    [
+     "p",
+     "q"
+    ]
+   ]
+  }
+ ],
+ "c": "Red"
+}
+42 Only(41)
+['even and small', 'one with 3', 'more than five: 9', 'even and small', 'another', 'another', 'eight nine']
+{Red: 3, Green: 2, Blue: 2} true 2 b
+5 true 1 2
+D([10, 20, 30]) 60
+D([]) [A, F(false), D([])]
+253
+true B(5)
+C(1.0, '') true
+[B(0), B(1), B(2)] [0, 1, 4, 9]
+1
+(B(3), Green) true false
+high 5
+[Low, Names(['a', 'b']), High(2)] true ["Low", {"Names": [["a", "b"]]}, {"High": [2]}] [0, 2, 2]
+JList([JInt(1), JFloat(2.5), JNull, JStr('x')])

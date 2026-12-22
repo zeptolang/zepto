@@ -26,7 +26,7 @@ let lp_wrong_index = 987654321
 
 # What the generator knows about the registers of a function and its instructions do not say.
 struct LpFacts {
-    obj: [int] = []  # loaded from a field of a struct
+    obj: [int] = []  # loaded from a field of a struct, or the address of a list that lies in one (embed.zepto)
     ptr: [int] = []  # an element that is a list, a text or a struct
     flat: [int] = []  # the data pointer for the store of a number
 }
@@ -53,7 +53,7 @@ enum LpVal {
 
 # A list, text or struct that is the same in every round.
 struct LpPlace {
-    kind: str  # reg, glob, field (off of a), elem (idx of a), some (a, tested against none)
+    kind: str  # reg, glob, field (off of a), inner (a list in the struct a, at off), elem (idx of a), some (a, tested against none)
     a: int
     off: int = 0
     idx: LpSum? = none
@@ -697,6 +697,10 @@ struct LpLoop {
             let n = self.node(i.a)
             return if n < 0 { LpNone } else { LpNode(self.place("some", n, 0, none)) }
         }
+        if op == "add" and self.known[i.dst] == LpObj {  # nothing changes where it lies
+            let n = self.node(i.a)
+            return if n < 0 { LpNone } else { LpNode(self.place("inner", n, i.imm, none)) }
+        }
         if op == "add" or op == "addv" or op == "sub" or op == "subv" or op == "mul" or op == "mulv" {
             let a = self.num(i.a)
             let b = self.operand(i)
@@ -893,6 +897,8 @@ struct LpLoop {
         } elif p.kind == "field" {
             let base = self.put_place(p.a)
             p.reg = self.emit(Ins("load", self.fresh(), base, imm=p.off, size=8))
+        } elif p.kind == "inner" {
+            p.reg = self.emit(Ins("add", self.fresh(), self.put_place(p.a), imm=p.off))
         } else {
             let n = self.put_len(p.a)
             self.make_small(self.rests_on(p.idx!.deps))
@@ -1011,7 +1017,7 @@ struct LpLoop {
                 r
             }
             LpData(n, off) => if self.places[n].reg >= 0 { self.put_data(n, off) } else { -1 }
-            LpNode(n) => if i.op == "load" { self.places[n].reg } else { -1 }
+            LpNode(n) => if i.op == "load" or i.op == "add" { self.places[n].reg } else { -1 }
             LpGlob(off) => if i.op == "loadg" { self.loaded("glob", 0, off) } else { -1 }
             LpField(n, off) => if i.op == "load" { self.loaded("field", n, off) } else { -1 }
             _ => -1
@@ -1108,7 +1114,7 @@ struct LpLoop {
                     c = Ins("jmp", t=i.t, line=i.line, file=i.file)
                 } elif i.dst != -1 and i.dst in self.vals {
                     let v = self.vals[i.dst]
-                    if i.op == "load" or i.op == "loadg" {
+                    if i.op == "load" or i.op == "loadg" or i.op == "add" and self.known[i.dst] == LpObj {
                         let r = self.again(i, v)
                         if r >= 0 { c = Ins("mov", i.dst, r, line=i.line, file=i.file) }
                         c.dst = name(i.dst)

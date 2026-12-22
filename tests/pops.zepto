@@ -1,0 +1,31 @@
+struct S { b: [bool] = [], f: [float] = [], s: [str] = [] }
+fn main() {
+    let s = S()
+    for i in range(9) {
+        s.b.append(i % 3 == 0)
+        s.f.append(float(i) / 2.0)
+        s.s.append(f"t{i}")
+    }
+    print(s.b.pop(), s.b.pop(0), s.b.pop(0), s.b, len(s.b))
+    print(s.f.pop(), s.f.pop(0), s.f.pop(1), s.f)
+    print(s.s.pop(), s.s.pop(0), s.s.pop(-1), s.s)
+    for i in range(40) {
+        s.b.append(i % 2 == 0)
+        if i % 3 != 0 { s.b.pop(0) }
+    }
+    print(s.b, len(s.b))
+    let xs: [[int]?] = [[1], none, [2]]
+    print(xs.pop(), xs.pop(), xs.pop(0), xs)
+    let e: [bool] = []
+    try { e.pop() } catch x { print(x) }
+    try { e.pop(0) } catch x { print(x) }
+    let n: [int] = [5]
+    n.pop()
+    try { n.pop() } catch x { print(x, len(n)) }
+    n.append(7)
+    n.append(8)
+    print(n, n.pop(0), n.pop(0), len(n))
+    try { n.pop(0) } catch x { print(x, n) }
+    n.append(9)
+    print(n)
+}

@@ -1,0 +1,9 @@
+ok    main.zepto:19  rows with enums
+    > Item(id=2, s=Many([1, 2]), note='') true
+    > 3
+    > r 1.5
+    > [Item(id=1, s=Circle(1.5), note=''), Item(id=2, s=Many([1, 2]), note='')] Y(Circle(1.5))
+    > {"id": 3, "s": {"Many": [[7]]}, "note": "2"}
+    > ["X", {"Y": [{"Circle": [2.5]}]}, {"Z": [3]}] [{"id": 1, "s": {"Circle": [1.5]}, "note": ""}, {"id": 2, "s": {"Many": [[1, 2]]}, "note": ""}, {"id": 3, "s": {"Many": [[7]]}, "note": "2"}]
+1 test, 0 failed
+exit 0

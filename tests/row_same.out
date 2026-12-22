@@ -1,0 +1,12 @@
+['b', 'c', 'a']
+['tag #2', 'b', 'c', 'a', 'entry 1']
+{'k': 4, 'k3': 10} 5
+['tag #2 7', 'b', 'c', 'a', 'entry 1', 'end 8']
+[9, 10, 11]
+Box(n=12, xs=[13]) [Box(n=0, xs=[]), Box(n=17, xs=[16])] Box(n=18, xs=[14]) 18
+from a block 50
+the list was changed while the new value for a part of its element was calculated: put the value into a variable first
+the list was changed while the new value for a part of its element was calculated: put the value into a variable first
+[Box(n=51, xs=[]), Box(n=17, xs=[16]), Box(n=100, xs=[]), Box(n=100, xs=[])]
+the value is none
+none

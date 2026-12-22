@@ -44,10 +44,12 @@ def accept (S T : Prog) (cs : Cuts) (entry : Nat) (start : List (Nat × Nat)) (h
       | some m => .error m
       | none => .ok ()
 
-/-- P with marks (loads of headers, values known to be a list, a string or a map), Q without: otherwise the same (`Ins.ops`). -/
+/-- P with marks (loads of headers, values known to be a list, a string or a map) and without lists for the collector, Q the other way round:
+otherwise the same (`Ins.ops`, `Prog.show`). -/
 def sameOp : Op → Op → Bool
   | .set d (.hdr _ a), .set d' (.load _ 8 a') => d == d' && a == a'
   | .set d (.op1 .known a), .set d' a' => d == d' && a == a'
+  | .call f args d pos _, .call f' args' d' pos' _ => f == f' && args == args' && d == d' && pos == pos'
   | o, o' => o == o'
 
 def sameOps : List Op → List Op → Bool
@@ -68,6 +70,24 @@ def bridge (P Q : Prog) (kept : List Nat) : Bool :=
     let q := Q.blocks[i]!
     sameOps p.ops q.ops && p.ops.all (fun o => o.dst?.all fun d => !kept.contains d) &&
     sameExit kept p.exit q.exit
+
+/-- What is wanted before `ops`, the rest of block b, if `live` is what the blocks want; and whether the calls among them name what is wanted
+behind them. -/
+def shownOps (apart : Nat → Bool) (live : Array (HashSet Nat)) (b : Block) : List Op → HashSet Nat × Bool
+  | [] => (HashSet.ofList (b.exit.uses ++ b.next.flatMap fun t => live[t]!.toList), true)
+  | op :: r =>
+    let (l, ok) := shownOps apart live b r
+    let l := match op.dst? with | some d => l.erase d | none => l
+    let ok := ok && match op with | .call _ _ _ _ seen => l.toList.all fun q => apart q || seen.contains q | _ => true
+    (l.insertMany op.uses, ok)
+
+/-- `Shown`, given what the blocks want. -/
+def shownOk (P : Prog) (apart : Nat → Bool) (live : Array (HashSet Nat)) : Bool :=
+  (List.range P.blocks.size).all fun i =>
+    let b := P.blocks[i]!
+    let (l, ok) := shownOps apart live b b.ops
+    ok && l.toList.all live[i]!.contains &&
+    match b.exit with | .enter _ _ _ h => live[h]!.toList.all fun q => apart q || (P.wanted[h]?.getD []).contains q | _ => true
 
 /-- The registers that a program needs from operation p of block k on, if `live` is what the blocks need. -/
 def liveAt (S : Prog) (live : Array (HashSet Nat)) (k p : Nat) : List Nat :=
@@ -150,12 +170,18 @@ structure Homes where
   start : List (Nat × Nat)
   inner : List ((Nat × Nat) × Nat × Nat × Nat) := []
 
+/-- Where the value of location l is for the block that catches the errors of the try at `site`. -/
+def Homes.snap (h : Homes) (site l : Nat) : Nat := if h.kept.contains l then snapLoc site l else l
+
+/-- Where the code keeps register r of the instructions, or what the caller had in a register (`keptReg`). -/
+def Homes.of (h : Homes) (r : Nat) : Nat := if r < hidden then h.home r else (h.saved (r - hidden)).getD (r - hidden)
+
 /-- The claims for step 2. A cut is a block of the IR; there every register of the IR
 that is needed is in its home, and what the function must keep is where the prologue put it. In a try, what the block that catches needs is
 where it will find it: in the frame, or among the registers that `rt_try_enter` kept. -/
-def homeCuts (f : Fn) (code : Code) (S T : Prog) (entryT : Nat) (sites : List (Nat × Nat)) (h : Homes) : Except String Cuts := do
+def homeCuts (f : Fn) (code : Code) (S T : Prog) (live : Array (HashSet Nat)) (entryT : Nat) (sites : List (Nat × Nat)) (h : Homes) :
+    Except String Cuts := do
   let n := code.blocks.size
-  let live := liveIn S
   let keptLocs := h.kept
   let home := h.home
   -- a value in a register that calls keep, or in the frame; `at_`: where the kept registers are
@@ -166,7 +192,7 @@ def homeCuts (f : Fn) (code : Code) (S T : Prog) (entryT : Nat) (sites : List (N
   let frames := (oneDefs code f.params).filter fun _ t => match t with | .sym s _ => s = frameSym | _ => false
   let homes (at_ : Nat → Nat) (l : List Nat) : List (Nat × Term) := (l.filter (· < f.home.size)).map fun r => (at_ (home r), frames[r]?.getD (.reg r))
   let factsAt (l : List Nat) : List (Nat × Term) := l.filterMap fun r => frames[r]?.map fun t => (r, t)
-  let snap (site l : Nat) : Nat := if keptLocs.contains l then snapLoc site l else l
+  let snap := h.snap
   let place (j : Nat) : Option (Nat × Option Nat) :=  -- of a block of the target: the block of the source, and the site of a block that catches
     match (sites.zip S.handlers).find? fun ((h, _), _) => h = j with
     | some ((_, site), k) => some (k, some site)
@@ -215,21 +241,33 @@ def homeCuts (f : Fn) (code : Code) (S T : Prog) (entryT : Nat) (sites : List (N
         cuts := cuts.set! k (some { d with facts := (factsAt need ++ outerFacts).eraseDups, rel := own ++ outer, tries := y.tries })
   return cuts.mapIdx fun j c => if seen.contains j then c else none
 
-def armCuts (f : Fn) (S T : Prog) (entryT : Nat) (sites : List (Nat × Nat)) : Except String Cuts :=
-  homeCuts f f.after S T entryT sites
-    { kept := keptLocs, start := armStart f, saved := fun l => (f.saved.idxOf? l).map fun k => slotLoc (f.out + f.slots + f.frameWords + k)
-      home := fun r =>
-        let h := f.home[r]!
-        if h < 0 then slotLoc (f.out + (-h - 1).toNat) else if f.after.float[r]! then 32 + h.toNat else h.toNat }
+def armHomes (f : Fn) : Homes where
+  kept := keptLocs
+  start := armStart f
+  saved := fun l => (f.saved.idxOf? l).map fun k => slotLoc (f.out + f.slots + f.frameWords + k)
+  home := fun r =>
+    let h := f.home[r]!
+    if h < 0 then slotLoc (f.out + (-h - 1).toNat) else if f.after.float[r]! then 32 + h.toNat else h.toNat
 
-/-- The machine code means what the instructions after `optimize` mean. -/
+/-- The machine code T means what the instructions `code` mean, and the collector finds what they need. `kept`: the registers that a function
+gives back as they were, `regs`: those in which the collector looks. `stays`: see `Pair.stay`. -/
+def checkMachine (f : Fn) (code : Code) (T : Prog) (entryT : Nat) (sites : List (Nat × Nat)) (kept regs : List Nat) (start : List (Nat × Nat))
+    (homes : Prog → Homes) (stays : Bool) : Except String Unit := do
+  let P ← code.prog true []
+  let S ← code.prog false (kept.map fun l => .reg (keptReg l))
+  let live := liveIn S
+  let l := listsOf S (apart code.isFloat) live
+  let h := homes S
+  let l' := listsOfCode S T l f.at_ sites h.of h.snap
+  if !bridge P (S.show l) (kept.map keptReg) then throw "the two readings of the instructions do not go together"
+  if !shownOk (S.show l) (apart code.isFloat) live then throw "a value that the collector must find is not in the lists"
+  if !Rooted (T.show l') regs then throw "a value where the collector does not look"
+  let cs ← homeCuts f code (S.show l) (T.show l') live entryT sites h
+  accept (S.show l) (T.show l') cs entryT start none false stays
+
 def checkArm (f : Fn) : Except String Unit := do
-  let P ← f.after.prog true []
-  let S ← f.after.prog false (keptLocs.map fun l => .reg (keptReg l))
-  if !bridge P S (keptLocs.map keptReg) then throw "the two readings of the instructions do not go together"
   let (T, entryT, sites) ← armProg f
-  let cs ← armCuts f S T entryT sites
-  accept S T cs entryT (armStart f)
+  checkMachine f f.after T entryT sites keptLocs armRoots (armStart f) (fun _ => armHomes f) false
 
 /-- Words of a frame that `rt_try_enter` writes (`TryFrame`, native/rt/core.c). -/
 def tryWords : Nat := 22
@@ -252,15 +290,14 @@ def framesOk (f : Fn) : Bool :=
     | "call", _ => ofTry i || i.args.all fun a => (at_[a]?).all fun k => free (8 * k) 8
     | _, _ => true
 
-/-- **Another test, not a part of the theorem.** The collector finds the values that it must keep in the frame and in the registers x19-x28
-(rbx, r12-r15), not in those of floats: no step may put a value there that the program did not, and no home of a register that is no float may
-be one of them (their numbers begin at 32). -/
+/-- **Another test, not a part of the theorem.** The collector does not look into the registers of floats (`Rooted`, and `apart` says that they hold
+nothing it must find). So neither `optimize` nor `x86_tidy` may put a value there that the program did not. -/
 def rootsOk (f : Fn) : Bool :=
   let casts (c : Code) : List (String × Nat × Nat) := c.blocks.toList.flatMap fun b => b.toList.filterMap fun i =>
     if i.op == "bitsf" || i.op == "mov" && i.dst.any c.isFloat && !i.a.any c.isFloat then some (i.op, i.pos) else none
   let same (c : Code) : Bool :=  -- the registers of the program keep their class, and only what it moved to those of floats is moved there
     (casts c).all (casts f.before).contains && (List.range f.before.float.size).all fun r => c.isFloat r == f.before.isFloat r
-  same f.after && (f.tidy.blocks.isEmpty || same f.tidy) && f.home.all (· < 32)
+  same f.after && (f.tidy.blocks.isEmpty || same f.tidy)
 
 /-- Both steps: `zcheck` says nothing about a function for which this is `ok`. -/
 def checkFn (f : Fn) : Except String Unit := do

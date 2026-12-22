@@ -14,7 +14,7 @@ def mem (a : Nat) : Term := .load 0 8 (n a)
 def ret (vs : List Term) : Exit := .ret none vs
 /-- `float`: whether the result is one. -/
 def call (f : String) (args : List Term := []) (d : Option Nat := none) (line : Nat := 0) (float := false) : Op :=
-  .call (some f) args d { line, args := args.map fun _ => false, dst := d.map fun _ => float }
+  .call (some f) args d { line, args := args.map fun _ => false, dst := d.map fun _ => float } []
 /-- What the word at address a is, in register 9. -/
 def look (a : Nat) (d := 9) : Op := .set d (mem a)
 def log (t : Term) (d : Option Nat := none) : Op := call "log" [t] d
@@ -22,15 +22,17 @@ def leave_ (o : Int) : Op := call "rt_try_leave" [frame o]
 def enter_ (o : Int) (t h : Nat) (line : Nat := 0) : Exit := .enter (frame o) { line } t h
 
 /-- Functions to call: `log v` writes v and gives how much was written, 1000 more as a float, `grow` changes the memory at 0x1000 and the
-header there, `shrink` leaves no header there, `bad` fails with message 9 + its line, `seen` writes how many floats it is called with.
+header there, `shrink` leaves no header there, `bad` fails with message 9 + its line, `kinds` writes how many floats it is called with, `collect`
+what the collector finds.
 Entering a try changes the memory, too, takes the header at 0x2000 away, and fails in line 7 with the address of the frame. In the map 0x3000
 a key k ≥ 8 stands at k. -/
 def env : Env := Env.machine (fun s => if s == frameSym then 0x9000 else 0x5000) (fun m k => if m = 0x3000 ∧ k.toNat ≥ 8 then k else 0)
-  (float := (· + 1000)) fun w f args { line, args := floats, .. } => match f, args with
+  (float := (· + 1000)) fun w f args { line, args := floats, .. } finds => match f, args with
   | some "log", v :: _ => let out := w.out.push v.toInt; .ret (BitVec.ofNat 64 out.size) { w with out }
   | some "grow", _ => .ret 0 { w.store 8 0x1000 77 with heads := w.heads.insert 0x1000 88 }
   | some "shrink", _ => .ret 0 { w with heads := w.heads.erase 0x1000 }
-  | some "seen", _ => .ret 0 { w with out := w.out.push (floats.count true) }
+  | some "kinds", _ => .ret 0 { w with out := w.out.push (floats.count true) }
+  | some "collect", _ => .ret 0 { w with out := w.out ++ finds.map BitVec.toInt }
   | some "bad", _ => .thrown (BitVec.ofNat 64 (9 + line)) w
   | some "overflow", args | some "badIndex", args => .thrown (BitVec.ofNat 64 (100 + line) + args.headD 0) w
   | some "rt_try_enter", a => if line = 7 then .thrown (a.headD 0) w else .ret 0 { w.store 8 0x1000 78 with heads := (w.heads.insert 0x1000 89).erase 0x2000 }
@@ -48,7 +50,7 @@ def result (P : Prog) (x : Nat := 1) : Option (String × List Int × Array Int) 
   | some .wrong => some ("wrong", [], #[])
   | none => none
 
-def prog (bs : List (List Op × Exit)) (killed : List Nat := []) : Prog := ⟨(bs.map fun (o, x) => ⟨o, x⟩).toArray, killed⟩
+def prog (bs : List (List Op × Exit)) (killed : List Nat := []) : Prog := { blocks := (bs.map fun (o, x) => ⟨o, x⟩).toArray, killed }
 abbrev Claims := List (Nat × Cut)
 
 def ok (S T : Prog) (cs : Claims) (start : List (Nat × Nat) := []) (heads : Option Heads := none) (pure := false) : Bool :=
@@ -279,15 +281,51 @@ def circle := prog [([], .jmp 0), ([], .jmp 0)]
 
 -- a result in the register for floats; an argument there; what a call left there
 #guard !ok (prog [([], .ret (some true) [r 0])]) (prog [([], .ret (some false) [r 0])]) [at_ 0 [0]]
-def seen (float : Bool) : Op := .call (some "seen") [r 0] none { args := [float] }
-#guard one ([seen true], ret []) ([seen false], ret [])
+def kinds (float : Bool) : Op := .call (some "kinds") [r 0] none { args := [float] } []
+#guard one ([kinds true], ret []) ([kinds false], ret [])
 #guard one ([log (r 0) (some 4)], ret [r 4]) ([call "log" [r 0] (some 4) (float := true)], ret [r 4])
 -- a result that the target does not take; one that it takes from a call that says nothing of it
 #guard ok (prog [([log (r 0) (some 4)], ret [])]) (prog [([log (r 0)], ret [])]) [at_ 0 [0]]
-#guard !ok (prog [([call "log" [r 0] (some 4) (float := true)], ret [r 4])]) (prog [([.call (some "log") [r 0] (some 4) { args := [false] }], ret [r 4])]) [at_ 0 [0]]
+#guard !ok (prog [([call "log" [r 0] (some 4) (float := true)], ret [r 4])]) (prog [([.call (some "log") [r 0] (some 4) { args := [false] } []], ret [r 4])]) [at_ 0 [0]]
 #guard one ([.set 4 (n 7)], ret [r 4]) ([.set 4 (n 7), .any 4], ret [r 4])
 #guard result (prog [([], .nowhere)]) == some ("wrong", [], #[]) && !ok (prog [([], .nowhere)]) (prog [([], .nowhere)]) [at_ 0]
 #guard one ([], ret []) ([], .nowhere)
+
+/-! ## What the collector finds -/
+
+def collect (seen : List Nat) : Op := .call (some "collect") [] none {} seen
+#guard good (prog [([collect [0]], ret [])]) (prog [([.set 7 (r 0), collect [7]], ret [])]) [at_ 0 [0]]
+#guard one ([collect [0]], ret []) ([collect [1]], ret [])
+#guard one ([collect [0]], ret []) ([collect []], ret [])
+-- the value is there, but not as it is
+#guard one ([.set 4 (.op2 .add (r 0) (n 8)), collect [4]], ret []) ([collect [0]], ret [])
+-- what the block that catches needs, too: at a call and at the entry of the try
+def caughtBy (l : List Nat) : Prog := { prog [([collect [], leave_ 0], ret []), ([], ret [r 0]), ([], enter_ 0 0 1)] with wanted := #[[], l, []] }
+#guard good (caughtBy [0]) (caughtBy [0]) [at_ 2 [0, 1], at_ 1 [0] (catches := true)]
+#guard result (caughtBy [0]) == some ("ret", [], #[1])
+#guard bad (caughtBy [0]) (caughtBy [1]) [at_ 2 [0, 1], at_ 1 [0] (catches := true)]
+#guard bad (caughtBy [0]) (caughtBy []) [at_ 2 [0, 1], at_ 1 [0] (catches := true)]
+
+-- `Shown`: every register that is needed behind a call is named there, if it is not apart: one that the block still reads, one of the exit, one of a
+-- block that follows, one that is read in the next round of a loop, one of a block that catches
+def names (P : Prog) (ap : Nat → Bool := fun _ => false) : Bool := shownOk P ap (liveIn P)
+def use (r : Nat) : Op := .store 8 (n 64) (.reg r)
+def before (l : List Nat) (x : Exit) : List Op × Exit := ([collect l, use 3, .set 4 (n 1), use 4], x)
+#guard names (prog [before [3, 5] (ret [r 5])]) && !names (prog [before [5] (ret [r 5])]) && !names (prog [before [3] (ret [r 5])])
+#guard names (prog [before [5] (ret [r 5])]) (· == 3) && !names (prog [before [5] (ret [r 5])]) (· == 5)
+#guard names (prog [([], ret [r 6]), before [3, 6] (.jmp 0)]) && !names (prog [([], ret [r 6]), before [3] (.jmp 0)])
+#guard names (prog [([use 7, collect [7, 1]], .br (r 1) 0 1), ([], ret [])]) && !names (prog [([use 7, collect [1]], .br (r 1) 0 1), ([], ret [])])
+#guard names (caughtBy [0]) && !names (caughtBy [1]) && names (caughtBy [1]) (· == 0)
+-- a result is no value that the call must find; what the claims about the beginnings of the blocks leave out is no way round the test
+#guard names (prog [([call "log" [r 0] (some 4)], ret [r 4])])
+#guard !shownOk (prog [([], ret [r 6]), ([collect []], .jmp 0)]) (fun _ => false) (Array.replicate 2 {})
+#guard apart (· == 5) 5 && !apart (· == 5) 6 && !apart (fun _ => true) (keptReg 19) && apart (fun _ => false) (keptReg 40) && apart (fun _ => false) excLoc
+
+-- `Rooted`: the lists of the machine code name words of the frame and registers that calls keep
+def roots (l w : List Nat) : Bool := Rooted { prog [([collect l], ret [])] with wanted := #[w] } armRoots
+#guard roots [19, 28, slotLoc 0, slotLoc 500] [20, slotLoc 3, snapLoc 2 19]
+#guard !roots [0] [] && !roots [29] [] && !roots [40] [] && !roots [inLoc 0] [] && !roots [snapLoc 0 19] [] && !roots [excLoc] []
+#guard !roots [] [0] && !roots [] [inLoc 0] && !roots [] [snapLoc 2 40] && !roots [] [excLoc]
 
 /-! ## The claims at the start -/
 
@@ -324,26 +362,26 @@ def plain (o : List Op) (x : Exit) (killed : List Nat := []) := prog [(o, x)] ki
 #guard bridge (plain [.set 3 (.hdr 0 (r 1)), .set 4 (.op1 .known (r 1))] (ret [r 3]))
   (plain [.set 3 (.load 0 8 (r 1)), .set 4 (r 1)] (ret [r 3, r 50])) [50]
 /-- Refused, and the target gives back something else than the source and the kept register 50. -/
-def apart (P Q : Prog) (kept : List Nat := [50]) : Bool :=
+def differ (P Q : Prog) (kept : List Nat := [50]) : Bool :=
   let more (l : List Int) := l ++ kept.map fun k => Int.ofNat (k + 1)
   !bridge P Q kept && (result P).map (fun (s, vs, o) => (s, if s == "ret" then more vs else vs, o)) != result Q
-#guard apart (plain [.set 50 (n 1)] (ret [])) (plain [.set 50 (n 1)] (ret [r 50]))
-#guard apart (plain [.set 3 (n 1)] (ret [r 3])) (plain [.set 3 (n 2)] (ret [r 3, r 50]))
-#guard apart (plain [.set 3 (.hdr 0 (n 0x2000)), .store 8 (n 64) (n 9)] (ret [r 3])) (plain [.store 8 (n 64) (n 9), .set 3 (mem 64)] (ret [r 3, r 50]))
-#guard apart (plain [.set 3 (.hdr 0 (n 0x2000))] (ret [r 3])) (plain [.set 4 (.load 0 8 (n 64))] (ret [r 3, r 50]))
+#guard differ (plain [.set 50 (n 1)] (ret [])) (plain [.set 50 (n 1)] (ret [r 50]))
+#guard differ (plain [.set 3 (n 1)] (ret [r 3])) (plain [.set 3 (n 2)] (ret [r 3, r 50]))
+#guard differ (plain [.set 3 (.hdr 0 (n 0x2000)), .store 8 (n 64) (n 9)] (ret [r 3])) (plain [.store 8 (n 64) (n 9), .set 3 (mem 64)] (ret [r 3, r 50]))
+#guard differ (plain [.set 3 (.hdr 0 (n 0x2000))] (ret [r 3])) (plain [.set 4 (.load 0 8 (n 64))] (ret [r 3, r 50]))
 #guard !bridge (plain [.set 3 (.hdr 0 (r 1))] (ret [r 3])) (plain [.set 3 (.load 0 8 (r 2))] (ret [r 3, r 50])) [50]
 #guard !bridge (plain [.set 3 (.hdr 0 (r 1))] (ret [r 3])) (plain [.set 4 (.load 0 8 (r 1))] (ret [r 3, r 50])) [50]
-#guard apart (plain [.set 3 (.op1 .known (r 1))] (ret [r 3])) (plain [.set 3 (r 2)] (ret [r 3, r 50]))
-#guard apart (plain [.set 3 (.op1 .known (r 1))] (ret [r 3])) (plain [.set 4 (r 1)] (ret [r 3, r 50]))
-#guard apart (plain [] (.ret (some true) [r 3])) (plain [] (ret [r 3, r 50])) || !bridge (plain [] (.ret (some true) [r 3])) (plain [] (ret [r 3, r 50])) [50]
-#guard apart (plain [log (r 0)] (ret [])) (plain [] (ret [r 50]))
-#guard apart (plain [] (ret [r 3])) (plain [] (ret [r 4, r 50]))
-#guard apart (plain [] (ret [r 3])) (plain [] (ret [r 3]))
+#guard differ (plain [.set 3 (.op1 .known (r 1))] (ret [r 3])) (plain [.set 3 (r 2)] (ret [r 3, r 50]))
+#guard differ (plain [.set 3 (.op1 .known (r 1))] (ret [r 3])) (plain [.set 4 (r 1)] (ret [r 3, r 50]))
+#guard differ (plain [] (.ret (some true) [r 3])) (plain [] (ret [r 3, r 50])) || !bridge (plain [] (.ret (some true) [r 3])) (plain [] (ret [r 3, r 50])) [50]
+#guard differ (plain [log (r 0)] (ret [])) (plain [] (ret [r 50]))
+#guard differ (plain [] (ret [r 3])) (plain [] (ret [r 4, r 50]))
+#guard differ (plain [] (ret [r 3])) (plain [] (ret [r 3]))
 def goes (t : Nat) (kept : List Term) := prog [([], ret (n 1 :: kept)), ([], ret (n 2 :: kept)), ([], .jmp t)]
-#guard bridge (goes 0 []) (goes 0 [r 50]) [50] && apart (goes 0 []) (goes 1 [r 50])
-#guard apart (plain [log (r 3)] (ret [r 3])) (plain [log (r 3)] (ret [r 3, r 50]) [3])
-#guard apart (plain [log (r 3)] (ret [r 3]) [3]) (plain [log (r 3)] (ret [r 3, r 50]))
-#guard apart (prog [([], ret []), ([], ret [])]) (prog [([], ret [r 50]), ([], ret [r 50]), ([], ret [])])
+#guard bridge (goes 0 []) (goes 0 [r 50]) [50] && differ (goes 0 []) (goes 1 [r 50])
+#guard differ (plain [log (r 3)] (ret [r 3])) (plain [log (r 3)] (ret [r 3, r 50]) [3])
+#guard differ (plain [log (r 3)] (ret [r 3]) [3]) (plain [log (r 3)] (ret [r 3, r 50]))
+#guard differ (prog [([], ret []), ([], ret [])]) (prog [([], ret [r 50]), ([], ret [r 50]), ([], ret [])])
 #guard !bridge (plain [] (ret [])) (plain [] (ret [r excLoc])) [excLoc]
 
 /-! ## Writes beside the frame (`framesOk`, a test) -/
@@ -372,7 +410,6 @@ def reclass (float : Array Bool) : Fn := { cast 0 0 with after := { (cast 0 0).a
 def newReg (op : String) (float : Array Bool) : Fn :=
   let f := cast 0 0
   { f with after := { blocks := f.after.blocks.map (·.map fun i => if i.op == "mov" then { i with op, dst := some 3, a := some 2 } else i), float } }
-#guard rootsOk { cast 0 0 with home := #[31, -40] } && !rootsOk { cast 0 0 with home := #[40, 0] }
 #guard rootsOk (newReg "mov" #[true, true, true, true]) && !rootsOk (newReg "mov" #[true, true, false, true])
 #guard (match checkFn (cast 0 1) with | .error m => m == "a value where the collector does not look" | .ok _ => false)
 

@@ -13,7 +13,7 @@ def Way.add : Way → Array Block → Array Block
 
 /-- The source sets register 4 to e, the target takes ways; both arrive before `rest` and the exit. -/
 def pair (e : Term) (w : Way) (rest : List Op := []) (x : Exit := ret [r 4]) : Prog × Prog × Claims :=
-  let T : Prog := ⟨w.add #[⟨rest, x⟩], []⟩
+  let T : Prog := { blocks := w.add #[⟨rest, x⟩], killed := [] }
   (prog [([.set 4 e] ++ rest, x)], T, [(0, { at_ := (0, 1), rel := same [4] }), (T.blocks.size - 1, { at_ := (0, 0), rel := same [0, 1, 2, 3] })])
 def right (e : Term) (w : Way) (x : Nat := 1) : Bool := let (S, T, cs) := pair e w; ok S T cs && result S x == result T x && (result S x).isSome
 def wrong (e : Term) (w : Way) (x : Nat := 1) : Bool := let (S, T, cs) := pair e w; bad S T cs x

@@ -114,7 +114,7 @@ theorem ended_ne {r : Outcome Mem} {v : W} {w : Mem} (h : ended r = .thrown v w)
 
 /-- `find`: where the value of a key is, 0 if it is not there. `call`: the functions besides those of the maps; what they leave in the register
 for floats is `float` of their value. -/
-def Env.machine (sym : String → W) (find : W → W → W) (call : Mem → Option String → List W → Site → Outcome Mem) (float : W → W := id) : Env where
+def Env.machine (sym : String → W) (find : W → W → W) (call : Mem → Option String → List W → Site → List W → Outcome Mem) (float : W → W := id) : Env where
   World := Mem
   symAddr := sym
   pageAddr s o := (sym s + BitVec.ofInt 64 o) &&& ~~~0xFFF
@@ -123,15 +123,15 @@ def Env.machine (sym : String → W) (find : W → W → W) (call : Mem → Opti
   store := Mem.store
   canRead w a := match a with | .bytes _ a => a != 0 | .header a => a != 0 && w.heads.contains (UInt64.ofBitVec a) | .key m _ => m != 0
   canWrite _ _ a := a != 0
-  call w f args pos' := let pos := { pos' with dst := none }; match f, args with
+  call w f args pos' l := let pos := { pos' with dst := none }; match f, args with
     | some "map_find", [m, k] => .ret (find m k) w
     | some "map_getOr", [m, k, d] => .ret (if find m k = 0 then d else w.load 8 (find m k)) w
-    | some "map_at", [m, k] => if find m k = 0 then ended (call w f args pos) else .ret (w.load 8 (find m k)) w
-    | some "map_set", [m, k, v] => if find m k = 0 then safe (call w f args pos) else .ret 0 (w.store 8 (find m k) v)
+    | some "map_at", [m, k] => if find m k = 0 then ended (call w f args pos l) else .ret (w.load 8 (find m k)) w
+    | some "map_set", [m, k, v] => if find m k = 0 then safe (call w f args pos l) else .ret 0 (w.store 8 (find m k) v)
     | some "fma", [a, b, c] => .ret (fma a b c) w
-    | some "overflow", _ => ended (call w f args pos)
-    | some "badIndex", _ => ended (call w f args pos)
-    | _, _ => taken (if pos'.dst = some true then float else id) (safe (call w f args pos))
+    | some "overflow", _ => ended (call w f args pos l)
+    | some "badIndex", _ => ended (call w f args pos l)
+    | _, _ => taken (if pos'.dst = some true then float else id) (safe (call w f args pos l))
   junk n _ l := BitVec.ofNat 64 (0x1234567800000000 + 0x10000000 * n + l)  -- nobody may look at it
   -- the other operations are defined by these: `Env.e1`, `Env.e2`, `Env.e3`
   f1 o a := match o with | .fsqrt => bitsOf (fl a).sqrt | .itof => bitsOf (Int64.ofBitVec a).toFloat | .cvtt => cvtt a | _ => 0
@@ -154,11 +154,11 @@ def Env.machine (sym : String → W) (find : W → W → W) (call : Mem → Opti
   find_call := by intros; rfl
   call_drop := by intros; dsimp only; split <;> first | rfl | simp only [taken_dropped]
   noret_call := by
-    intro s w args pos h
+    intro s w args pos _ h
     simp only [noret, Bool.or_eq_true, beq_iff_eq] at h
     rcases h with rfl | rfl <;> exact ended_returns _
   thrown_ne := by
-    intro w f args pos v w' h
+    intro w f args pos _ v w' h
     split at h
     · cases h
     · cases h
@@ -172,11 +172,11 @@ def Env.machine (sym : String → W) (find : W → W → W) (call : Mem → Opti
     · exact ended_ne h
     · exact ended_ne h
     · exact taken_ne h
-  getOr_hit := by intro w m k d pos _ _ h; simp only [ite_eq_right h]
-  getOr_miss := by intro w m k d pos _ _ h; simp [h]
-  at_miss := by intro w m k pos _ _ h; simp only [h, ite_true]; exact ended_returns _
-  at_hit := by intro w m k pos _ _ h; simp only [ite_eq_right h]
-  set_hit := by intro w m k v pos _ _ h; exact ⟨0, by simp only [ite_eq_right h]⟩
+  getOr_hit := by intro w m k d pos _ _ _ h; simp only [ite_eq_right h]
+  getOr_miss := by intro w m k d pos _ _ _ h; simp [h]
+  at_miss := by intro w m k pos _ _ _ h; simp only [h, ite_true]; exact ended_returns _
+  at_hit := by intro w m k pos _ _ _ h; simp only [ite_eq_right h]
+  set_hit := by intro w m k v pos _ _ _ h; exact ⟨0, by simp only [ite_eq_right h]⟩
 
 instance : Inhabited (Outcome Mem) := ⟨.stop {}⟩
 

@@ -350,15 +350,15 @@ def armProg (f : Fn) : Except String (Prog × Nat × List (Nat × Nat)) := do
           sites := (t + 1, i) :: sites
           blocks := close blocks cur (keptLocs.map (fun l => .set (snapLoc i l) (.reg l)) ++ ops) (.enter (.reg 0) { s.site with line, file } t (t + 1))
           cur := none; ops := []
-        else ops := .call sym (target ++ s.args.map .reg) (some (resultLoc s.site.dst)) { s.site with line, file } :: ops
+        else ops := .call sym (target ++ s.args.map .reg) (some (resultLoc s.site.dst)) { s.site with line, file } [] :: ops
         todo := r
       | [] => match sym with
-        | some "overflow" => ops := .call sym [] none { line, file } :: ops
-        | some "badIndex" => ops := .call sym [.reg 0, .reg 1] none { line, file, args := [false, false] } :: ops
+        | some "overflow" => ops := .call sym [] none { line, file } [] :: ops
+        | some "badIndex" => ops := .call sym [.reg 0, .reg 1] none { line, file, args := [false, false] } [] :: ops
         | some "rt_stack_overflow" =>
           if overflow ≠ some i then throw "rt_stack_overflow"
           stackCall := true
-          ops := .call sym [] none { line, file } :: ops  -- only the check that is left out leads here: the IR has no such call
+          ops := .call sym [] none { line, file } [] :: ops  -- only the check that is left out leads here: the IR has no such call
         | _ => throw s!"{repr sym} is called and the IR does not call it"
       i := i + 1
     else match ← ctx.far i with

@@ -1,18 +1,8 @@
 import Zepto.Walk
-import Zepto.IR
+import Zepto.Statement
 /-! Finding the claims at the cut points. Nothing here is trusted: `checkCut` looks at the result. -/
 namespace Zepto
 open Std (HashMap HashSet)
-
-/-- Where a block goes on. The two blocks behind an `rt_try_enter` test its result, which is known there. -/
-def Block.next (b : Block) : List Nat :=
-  let known (v : W) (d : Nat) : List Nat := match b.exit with
-    | .br (.op2 (.cmp c) (.reg r) (.cst 0)) t e => if r = d ∧ (c = .eq ∨ c = .ne) then [if c.eval v 0 then t else e] else [t, e]
-    | x => x.next
-  match b.ops with
-  | [.set d (.cst v)] => known v d
-  | [.set d (.reg r)] => if r = excLoc then known 1 d else b.exit.next
-  | _ => b.exit.next
 
 /-- The locations that each block needs at its start; what an error inside a try needs is not among them. -/
 def liveIn (p : Prog) : Array (HashSet Nat) := Id.run do
@@ -195,5 +185,47 @@ def findCuts (w : Pair) (places : Array (Option (Nat × Nat))) (liveS liveT : Na
         if !todo.contains k then todo := todo.push k
   -- blocks that nothing reaches claim nothing and are not checked
   return cuts.mapIdx fun j c => if j == entry || same.contains j then c else none
+
+/-! ### What the collector must find -/
+
+/-- For every call of P the registers that are needed behind it, except `apart`, and for the blocks that catch errors those that they need.
+`live`: `liveIn P`. -/
+def listsOf (P : Prog) (apart : Nat → Bool) (live : Array (HashSet Nat)) : Lists := Id.run do
+  let shown (l : HashSet Nat) : List Nat := l.toList.filter (!apart ·)
+  let mut calls := #[]
+  let mut wanted : Array (List Nat) := Array.replicate P.blocks.size []
+  for b in P.blocks do
+    let mut need : HashSet Nat := HashSet.ofList (b.exit.uses ++ b.next.flatMap fun t => live[t]!.toList)
+    let mut l := []
+    for op in b.ops.reverse do
+      if let some d := op.dst? then need := need.erase d
+      if let .call .. := op then l := shown need :: l
+      need := need.insertMany op.uses
+    calls := calls.push l
+    if let .enter _ _ _ h := b.exit then wanted := wanted.set! h (shown live[h]!)
+  return { calls, wanted }
+
+/-- The lists for the machine code T: `loc` says where it keeps a register of P, `snap` where that is while a try is active. T has the calls of P
+in the order of its words, where the blocks of P begin at `at_`, and besides them only those of failed checks. -/
+def listsOfCode (P T : Prog) (l : Lists) (at_ : Array Nat) (sites : List (Nat × Nat)) (loc : Nat → Nat) (snap : Nat → Nat → Nat) : Lists := Id.run do
+  let mut todo : List (List Nat) := []
+  for (_, k) in ((at_.zipIdx).qsort fun a b => a.1 < b.1 || a.1 == b.1 && a.2 < b.2).reverse do
+    let mut own : List (List Nat) := []
+    let mut j := k
+    for _ in [0:P.blocks.size] do
+      own := own ++ l.calls[j]!
+      match P.blocks[j]!.exit with | .enter _ _ t _ => j := t | _ => break  -- the rest of a block behind an `rt_try_enter`
+    todo := own ++ todo
+  let mut calls := #[]
+  for b in T.blocks do
+    let mut own := []
+    for op in b.ops do
+      if let .call f .. := op then
+        if f.any fun f => noret f || f == "rt_stack_overflow" then own := [] :: own
+        else own := (todo.headD []).map loc :: own; todo := todo.tail
+    calls := calls.push own.reverse
+  let mut wanted : Array (List Nat) := Array.replicate T.blocks.size []
+  for ((h, site), k) in sites.zip P.handlers do wanted := wanted.set! h ((l.wanted[k]!).map fun r => snap site (loc r))
+  return { calls, wanted }
 
 end Zepto

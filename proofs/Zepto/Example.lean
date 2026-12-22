@@ -14,7 +14,7 @@ def x86 := fnOf (include_str "../tests/example/amd64.dump")
 
 /-- `tell(n)` writes n and gives n + 1; a wrong index fails with its line; the first `tell` in a world where 6 was written fails, too. -/
 def env : Env := Env.machine (fun s => if s == frameSym then 0x9000 else 0x5000) (fun _ _ => 0)
-  fun w f args { line, .. } => match f, args with
+  fun w f args { line, .. } _ => match f, args with
   | some "f_tell", [v] => if v == 6 then .thrown 99 w else .ret (v + 1) { w with out := w.out.push v.toInt }
   | some "badIndex", _ | some "overflow", _ => .thrown (BitVec.ofNat 64 line) w
   | _, _ => .ret 0 w

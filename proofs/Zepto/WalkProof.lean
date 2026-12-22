@@ -456,16 +456,16 @@ theorem mapReads_noret {sym : String} (h : noret sym = true) (args : List Term) 
 /-- A guard that fails is the call of a function that does not return. -/
 theorem guard_fails {P : Prog} {c : Term} {sym : String} {args : List Term} {pos : Site} {ops : List Op} {x : Exit} {s : State E}
     (h : s.val c ≠ 0) (hn : noret sym = true) (hf : s.fine (Op.guard c sym args pos).reads = true) :
-    step P (.guard c sym args pos :: ops, x, s) = step P ([.call (some sym) args none pos], .trap, s) ∧
-      s.fine (Op.call (some sym) args none pos).reads = true := by
-  have hf' : s.fine (Op.call (some sym) args none pos).reads = true := by
+    step P (.guard c sym args pos :: ops, x, s) = step P ([.call (some sym) args none pos []], .trap, s) ∧
+      s.fine (Op.call (some sym) args none pos []).reads = true := by
+  have hf' : s.fine (Op.call (some sym) args none pos []).reads = true := by
     simp only [Op.reads, mapReads_noret hn, List.nil_append, fine_append, Bool.and_eq_true] at hf ⊢; exact hf.2
   refine ⟨?_, hf'⟩
   rw [step_act hf, step_act hf']
-  have := E.noret_call sym s.world (args.map s.val) pos hn
+  have := E.noret_call sym s.world (args.map s.val) pos (s.finds P []) hn
   simp only [act, h, ite_false]
   revert this
-  cases E.call s.world (some sym) (args.map s.val) pos <;> simp [Outcome.returns]
+  cases E.call s.world (some sym) (args.map s.val) pos (s.finds P []) <;> simp [Outcome.returns]
 
 /-! ## The source goes on alone -/
 
@@ -474,16 +474,16 @@ theorem step_pure {S : Prog} (hk : S.killed = []) (op : Op) (r : List Op) (x : E
     step S (op.pure :: r, x, s) = step S (op :: r, x, s) ∧ s.fine op.pure.reads = s.fine op.reads := by
   unfold Op.pure
   split
-  · rename_i m k d pos
+  · rename_i m k d pos seen
     split
     · rename_i hp
-      have hr : s.fine (Op.set d (.find 0 m k)).reads = s.fine (Op.call (some "map_find") [m, k] (some d) pos).reads := by
+      have hr : s.fine (Op.set d (.find 0 m k)).reads = s.fine (Op.call (some "map_find") [m, k] (some d) pos seen).reads := by
         simp [Op.reads, mapReads, Term.reads]
       refine ⟨?_, hr⟩
-      by_cases h : s.fine (Op.call (some "map_find") [m, k] (some d) pos).reads = true
+      by_cases h : s.fine (Op.call (some "map_find") [m, k] (some d) pos seen).reads = true
       · rw [step_act (by exact hr.trans h), step_act (by exact h)]
         have hc : E.canRead s.world (.key (s.val m) (s.val k)) = true := (List.all_eq_true.1 h) (.key m k) (by simp [Op.reads, mapReads])
-        have he := E.find_call _ _ _ _ hp hc
+        have he := E.find_call _ _ _ _ (s.finds S seen) hp hc
         simp only [act, List.map_cons, List.map_nil, he]
         simp [triesAfter, hk, kill_nil, setDst, State.val, Term.val] <;> rfl
       · rw [step_fault (by exact fun h' => h (hr.symm.trans h')), step_fault (by exact h)]
@@ -491,11 +491,11 @@ theorem step_pure {S : Prog} (hk : S.killed = []) (op : Op) (r : List Op) (x : E
   · split
     · rename_i hp
       refine ⟨?_, by simp [Op.reads, mapReads, Term.reads]⟩
-      simp [step, nextReads, Op.reads, mapReads, Term.reads, act, E.fma_call _ _ _ _ _ hp, triesAfter, hk, kill_nil, setDst, State.val, Term.val, Env.e3]
+      simp [step, nextReads, Op.reads, mapReads, Term.reads, act, E.fma_call _ _ _ _ _ _ hp, triesAfter, hk, kill_nil, setDst, State.val, Term.val, Env.e3]
     · exact ⟨rfl, rfl⟩
   · exact ⟨rfl, rfl⟩
 
-theorem pure_none (f : Option String) (args : List Term) (pos : Site) : (Op.call f args none pos).pure = .call f args none pos := by
+theorem pure_none (f : Option String) (args : List Term) (pos : Site) (seen : List Nat) : (Op.call f args none pos seen).pure = .call f args none pos seen := by
   unfold Op.pure; split <;> simp_all
 
 theorem Inv.touch (I : Inv cut y ρ ss ts) {l : List (Access Term)} (h : ss.fine l = true) :
@@ -507,9 +507,10 @@ theorem Inv.touch (I : Inv cut y ρ ss ts) {l : List (Access Term)} (h : ss.fine
   · exact I.touched a hm
 
 /-- A call of the source that gives v and leaves the world as it is. -/
-theorem call_pure {S : Prog} (hk : S.killed = []) {f : String} {args : List Term} {r : Nat} {pos : Site} {v : W} {o : List Op} {x : Exit}
-    (hs : ss.fine (Op.call (some f) args (some r) pos).reads = true) (hf : f ≠ "rt_try_leave") (h : E.call ss.world (some f) (args.map ss.val) pos = .ret v ss.world) :
-    step S (.call (some f) args (some r) pos :: o, x, ss) = .ok (o, x, { ss with loc := setLoc ss.loc r v }) := by
+theorem call_pure {S : Prog} (hk : S.killed = []) {f : String} {args : List Term} {r : Nat} {pos : Site} {seen : List Nat} {v : W} {o : List Op}
+    {x : Exit} (hs : ss.fine (Op.call (some f) args (some r) pos seen).reads = true) (hf : f ≠ "rt_try_leave")
+    (h : E.call ss.world (some f) (args.map ss.val) pos (ss.finds S seen) = .ret v ss.world) :
+    step S (.call (some f) args (some r) pos seen :: o, x, ss) = .ok (o, x, { ss with loc := setLoc ss.loc r v }) := by
   rw [step_act hs]
   simp [act, h, triesAfter, hf, hk, kill_nil, setDst]
 
@@ -538,7 +539,7 @@ theorem sMove_go {S : Prog} (hk : S.killed = []) (I : Inv cut y ρ ss ts) {op : 
         exact ⟨ss, fun r x => by rw [step_act hs]; simp [act, h0], I⟩
       · split at h <;> simp at h
     · simp at h
-  | call f args dst pos =>
+  | call f args dst pos seen =>
     cases dst with
     | none => simp [sMove] at h
     | some r =>
@@ -555,7 +556,7 @@ theorem sMove_go {S : Prog} (hk : S.killed = []) (I : Inv cut y ρ ss ts) {op : 
         split at h
         · rename_i hf; simp only [SMove.go.injEq] at h; subst h
           have hf := (I.found hf hm hk').2 rfl
-          refine ⟨_, fun _ _ => call_pure hk hs (by decide) (E.getOr_hit _ _ _ _ _ hw hr hf), { I.setS ?_ with touched := (I.slot hm hk' hr).2 hf }⟩
+          refine ⟨_, fun _ _ => call_pure hk hs (by decide) (E.getOr_hit _ _ _ _ _ _ hw hr hf), { I.setS ?_ with touched := (I.slot hm hk' hr).2 hf }⟩
           simp [Term.eval, I.now, hm, hk']
         · split at h
           · rename_i hf; simp only [SMove.go.injEq] at h; subst h
@@ -563,7 +564,7 @@ theorem sMove_go {S : Prog} (hk : S.killed = []) (I : Inv cut y ρ ss ts) {op : 
               by_cases h0 : E.find ss.world (ss.val a) (ss.val b) = 0
               · exact h0
               · exact absurd ((I.found hf hm hk').1 h0) (by decide)
-            exact ⟨_, fun _ _ => call_pure hk hs (by decide) (E.getOr_miss _ _ _ _ _ hw hr hf), { I.setS hd with touched := (I.slot hm hk' hr).1 }⟩
+            exact ⟨_, fun _ _ => call_pure hk hs (by decide) (E.getOr_miss _ _ _ _ _ _ hw hr hf), { I.setS hd with touched := (I.slot hm hk' hr).1 }⟩
           · simp at h
       · rename_i m k ha
         obtain ⟨a, b, rfl, hm, hk'⟩ := mapM2 ha
@@ -574,7 +575,7 @@ theorem sMove_go {S : Prog} (hk : S.killed = []) (I : Inv cut y ρ ss ts) {op : 
           simp only [Bool.and_eq_true] at hf
           obtain ⟨hw, hf⟩ := hf
           have hf := (I.found hf hm hk').2 rfl
-          refine ⟨_, fun _ _ => call_pure hk hs (by decide) (E.at_hit _ _ _ _ hw hr hf), { I.setS ?_ with touched := (I.slot hm hk' hr).2 hf }⟩
+          refine ⟨_, fun _ _ => call_pure hk hs (by decide) (E.at_hit _ _ _ _ _ hw hr hf), { I.setS ?_ with touched := (I.slot hm hk' hr).2 hf }⟩
           simp [Term.eval, I.now, hm, hk']
         · simp at h
       · simp at h
@@ -598,7 +599,7 @@ theorem sMove_fails (I : Inv cut y ρ ss ts) {op : Op} {sym : String} {args : Li
           exact ⟨c, rfl, (I.condS hu hk.1).2 rfl, hk.2⟩
         · simp at h
     · simp at h
-  | call f args dst pos =>
+  | call f args dst pos seen =>
     cases dst with
     | none => simp [sMove] at h
     | some r =>
@@ -613,8 +614,8 @@ structure Pair.Ok (w : Pair) (c0 : Conf E) : Prop where
 /-- c stands in the program, and the run came there; or c stands nowhere, before a call that does not return. -/
 def Src.Valid (S : Prog) (c0 : Conf E) (c : Src) (ss : State E) : Prop :=
   (c.ops = S.blocks[c.i]!.ops.drop c.p ∧ c.x = S.blocks[c.i]!.exit ∧ Reach S c0 (c.ops, c.x, ss)) ∨
-  (c.moved = false ∧ c.x = .trap ∧ ∃ sym args pos, noret sym = true ∧ c.ops = [.call (some sym) args none pos] ∧
-    ss.fine (Op.call (some sym) args none pos).reads = true ∧ ∀ c', step S (c.ops, c.x, ss) = .ok c' → Reach S c0 c')
+  (c.moved = false ∧ c.x = .trap ∧ ∃ sym args pos, noret sym = true ∧ c.ops = [.call (some sym) args none pos []] ∧
+    ss.fine (Op.call (some sym) args none pos []).reads = true ∧ ∀ c', step S (c.ops, c.x, ss) = .ok c' → Reach S c0 c')
 
 /-- Where the source goes from there, the run comes. -/
 theorem Src.Valid.step {S : Prog} {c0 c' : Conf E} {c : Src} (h : c.Valid S c0 ss) (hs : step S (c.ops, c.x, ss) = .ok c') : Reach S c0 c' := by
@@ -628,7 +629,7 @@ theorem at_valid {S : Prog} {i : Nat} (h : Reach S c0 (at_ S i ss)) : (Src.at_ S
 
 theorem next_valid {S : Prog} {ss' : State E} {op : Op} {r : List Op} (h : c.Valid S c0 ss) (ho : c.ops = op :: r)
     (hs : step S (op :: r, c.x, ss) = .ok (r, c.x, ss'))
-    (hn : ∀ sym args pos, op ≠ .call (some sym) args none pos ∨ noret sym = false) : (⟨true, c.i, c.p + 1, r, c.x⟩ : Src).Valid S c0 ss' := by
+    (hn : ∀ sym args pos seen, op ≠ .call (some sym) args none pos seen ∨ noret sym = false) : (⟨true, c.i, c.p + 1, r, c.x⟩ : Src).Valid S c0 ss' := by
   have hr := h.step (by rw [ho]; exact hs)
   rcases h with ⟨h1, h2, h3⟩ | ⟨_, _, sym, args, pos, h3, h4, _⟩
   · left
@@ -637,7 +638,7 @@ theorem next_valid {S : Prog} {ss' : State E} {op : Op} {r : List Op} (h : c.Val
     rw [← List.drop_drop, ← h1, ho]; rfl
   · rw [ho] at h4
     simp only [List.cons.injEq] at h4
-    rcases hn sym args pos with h | h
+    rcases hn sym args pos [] with h | h
     · exact absurd h4.1 h
     · simp [h] at h3
 
@@ -766,9 +767,9 @@ theorem alone_sound (H : w.Ok c0) (I : Inv cut y ρ ss ts) {c' : Src} {y' : Sym}
       obtain ⟨ss', h1, h2⟩ := sMove_go H.killed I hf' hm
       have h1' : step w.S (op :: r, x, ss) = .ok (r, x, ss') := (hs r x).symm.trans (h1 r x)
       refine ⟨1, ss', step_ok h1', fun _ => Nat.le_refl _, h2, next_valid hv rfl h1' ?_⟩
-      intro sym args pos
+      intro sym args pos seen
       left; intro he; subst he
-      have : op' = .call (some sym) args none pos := by rw [hop, pure_none]; simp
+      have : op' = .call (some sym) args none pos seen := by rw [hop, pure_none]; simp
       rw [this] at hm; simp [sMove] at hm
     · rename_i sym args pos hm
       simp only [Option.some.injEq, Prod.mk.injEq] at h
@@ -909,7 +910,7 @@ def Event (S T : Prog) (cut : Nat → Option (Nat × Nat)) (y : Sym) (o : Option
   (∃ q, q ≠ .wrong ∧ (∀ r x, step S (sop :: r, x, ss) = .error q) ∧ ∀ r x, step T (op :: r, x, ts) = .error q) ∨
   (∃ i j y' ρ' ss' ts', (j, y') ∈ y.thrown T.killed ∧ op.throws = true ∧ cut j = some (i, 0) ∧
     (∀ r x, step S (sop :: r, x, ss) = .ok (at_ S i ss')) ∧ (∀ r x, step T (op :: r, x, ts) = .ok (at_ T j ts')) ∧ Inv cut y' ρ' ss' ts') ∨
-  (∃ y' ρ' ss' ts', o = some y' ∧ (∀ sym args pos, sop ≠ .call (some sym) args none pos ∨ noret sym = false) ∧
+  (∃ y' ρ' ss' ts', o = some y' ∧ (∀ sym args pos seen, sop ≠ .call (some sym) args none pos seen ∨ noret sym = false) ∧
     (∀ r x, step S (sop :: r, x, ss) = .ok (r, x, ss')) ∧ (∀ r x, step T (op :: r, x, ts) = .ok (r, x, ts')) ∧ Inv cut y' ρ' ss' ts')
 
 theorem thrown_sound {S T : Prog} (hk : S.killed = []) (I : Inv cut y ρ ss ts) {v : W} {w : E.World} (hv : v ≠ 0) {o : Option Sym}
@@ -1007,39 +1008,70 @@ theorem Inv.stored (I : Inv cut y ρ ss ts) (n : Nat) (a v : W) :
     obtain ⟨x, h1, h2⟩ := I.touched t h
     exact ⟨x, Access.mapM_mono (eval_mono (ρ.le_next _ _)) h1, by rw [E.read_store]; exact h2⟩
 
-theorem stops_sound (I : Inv cut y ρ ss ts) {f : Option String} {args : List Term} {dst : Option Nat} {pos : Site}
-    (hr : ss.fine (Op.call f args dst pos).reads = true) (h : y.stops f (args.mapM y.ofS) pos = true) :
-    (E.call ss.world f (args.map ss.val) pos).returns = false := by
+theorem stops_sound (I : Inv cut y ρ ss ts) {f : Option String} {args : List Term} {dst : Option Nat} {pos : Site} {seen : List Nat} (l : List W)
+    (hr : ss.fine (Op.call f args dst pos seen).reads = true) (h : y.stops f (args.mapM y.ofS) pos = true) :
+    (E.call ss.world f (args.map ss.val) pos l).returns = false := by
   unfold Sym.stops at h
   split at h
   · rename_i m k hm
     obtain ⟨a, b, rfl, hm, hk'⟩ := mapM2 hm
     simp only [Bool.and_eq_true] at h
     obtain ⟨hw, h⟩ := h
-    refine E.at_miss ss.world (ss.val a) (ss.val b) pos hw ((List.all_eq_true.1 hr) (.key a b) (by simp [Op.reads, mapReads])) ?_
+    refine E.at_miss ss.world (ss.val a) (ss.val b) pos l hw ((List.all_eq_true.1 hr) (.key a b) (by simp [Op.reads, mapReads])) ?_
     by_cases h0 : E.find ss.world (ss.val a) (ss.val b) = 0
     · exact h0
     · exact absurd ((I.found h (I.ofS hm) (I.ofS hk')).1 h0) (by decide)
-  · exact E.noret_call _ ss.world (args.map ss.val) pos h
+  · exact E.noret_call _ ss.world (args.map ss.val) pos l h
   · simp at h
 
+/-- The collector finds the same at both. -/
+theorem Inv.finds {w : Pair} (I : Inv w.cut y ρ ss ts) {seen seen' : List Nat} (h : y.sameFinds w seen seen' = true) :
+    ts.finds w.T seen' = ss.finds w.S seen := by
+  have locs {l l' : List Nat} (h : y.sameLocs l l' = true) : l'.map ts.loc = l.map ss.loc := by
+    simp only [Sym.sameLocs, beq_iff_eq] at h
+    induction l generalizing l' with
+    | nil => cases l' with | nil => rfl | cons a r => simp at h
+    | cons a r ih => cases l' with
+      | nil => simp at h
+      | cons b r' =>
+        simp only [List.map_cons, List.cons.injEq] at h
+        have e := I.tgt b _ (h.1.symm.trans rfl)
+        have e' := I.src a _ rfl
+        rw [e] at e'
+        simp only [List.map_cons, ih h.2, Option.some.inj e']
+  simp only [Sym.sameFinds, Bool.and_eq_true] at h
+  simp only [State.finds, List.map_append, locs h.1, List.append_cancel_left_eq]
+  have ht := h.2; have htr := I.tries
+  revert ht htr
+  generalize y.tries = ly; generalize ss.tries = ls; generalize ts.tries = lt
+  induction ly generalizing ls lt with
+  | nil => intro _ htr; cases ls <;> cases lt <;> simp_all [TriesOk]
+  | cons x ly ih =>
+    obtain ⟨o, h⟩ := x
+    intro ha htr
+    match ls, lt, htr with
+    | (a, hs) :: rs, (b, ht) :: rt, ⟨_, _, h3, h4, hr⟩ =>
+      subst h3
+      simp only [List.all_cons, h4, Option.all_some, Bool.and_eq_true] at ha
+      simp only [List.flatMap_cons, List.map_append, locs ha.1, ih rs rt ha.2 hr]
+
 /-- The same call, or one whose value the target does not take. -/
-theorem same_call {w : E.World} {f : Option String} {args : List W} {pos pos' : Site} {d : Option Nat}
-    (h : pos = pos' ∨ d = none ∧ { pos with dst := none } = pos') : match E.call w f args pos with
-      | .thrown v w' => E.call w f args pos' = .thrown v w'
-      | .stop w' => E.call w f args pos' = .stop w'
-      | .ret v w' => ∃ v', E.call w f args pos' = .ret v' w' ∧ ∀ g : Nat → W, setDst g d v' = setDst g d v := by
+theorem same_call {w : E.World} {f : Option String} {args : List W} {pos pos' : Site} {d : Option Nat} (l : List W)
+    (h : pos = pos' ∨ d = none ∧ { pos with dst := none } = pos') : match E.call w f args pos l with
+      | .thrown v w' => E.call w f args pos' l = .thrown v w'
+      | .stop w' => E.call w f args pos' l = .stop w'
+      | .ret v w' => ∃ v', E.call w f args pos' l = .ret v' w' ∧ ∀ g : Nat → W, setDst g d v' = setDst g d v := by
   rcases h with rfl | ⟨rfl, rfl⟩
   · split <;> rename_i h <;> try exact h
     exact ⟨_, h, fun _ => rfl⟩
-  · have h := E.call_drop w f args pos
+  · have h := E.call_drop w f args pos l
     split <;> rename_i h' <;> rw [h'] at h <;>
-      cases h'' : E.call w f args { pos with dst := none } <;> rw [h''] at h <;> simp_all [Outcome.dropped, setDst]
+      cases h'' : E.call w f args { pos with dst := none } l <;> rw [h''] at h <;> simp_all [Outcome.dropped, setDst]
 
-theorem sameEvent_sound {S T : Prog} (hk : S.killed = []) (I : Inv cut y ρ ss ts) {sop op : Op} {o : Option Sym}
-    (hfs : ss.fine sop.reads = true) (hft : ts.fine op.reads = true) (h : sameEvent T.killed y sop op = .ok o) : Event S T cut y o sop op ss ts := by
-  have aS (r : List Op) (x : Exit) := step_act (P := S) (c := (sop :: r, x, ss)) hfs
-  have aT (r : List Op) (x : Exit) := step_act (P := T) (c := (op :: r, x, ts)) hft
+theorem sameEvent_sound {w : Pair} (hk : w.S.killed = []) (I : Inv w.cut y ρ ss ts) {sop op : Op} {o : Option Sym}
+    (hfs : ss.fine sop.reads = true) (hft : ts.fine op.reads = true) (h : sameEvent w y sop op = .ok o) : Event w.S w.T w.cut y o sop op ss ts := by
+  have aS (r : List Op) (x : Exit) := step_act (P := w.S) (c := (sop :: r, x, ss)) hfs
+  have aT (r : List Op) (x : Exit) := step_act (P := w.T) (c := (op :: r, x, ts)) hft
   unfold sameEvent at h
   split at h
   · -- store
@@ -1055,7 +1087,7 @@ theorem sameEvent_sound {S T : Prog} (hk : S.killed = []) (I : Inv cut y ρ ss t
     · simp at h
   · -- map_set against the store of a fused update
     split at h
-    · rename_i m k v pos n' a' v' _ _ _ vm vk vv hm hk' hv
+    · rename_i m k v pos seen n' a' v' _ _ _ vm vk vv hm hk' hv
       split at h
       · rename_i hc
         obtain ⟨rfl, hp, hf, ha', hv'⟩ := hc
@@ -1063,14 +1095,14 @@ theorem sameEvent_sound {S T : Prog} (hk : S.killed = []) (I : Inv cut y ρ ss t
         have hr : E.canRead ss.world (.key (ss.val m) (ss.val k)) = true := (List.all_eq_true.1 hfs) (.key m k) (by simp [Op.reads, mapReads])
         have hm := I.ofS hm; have hk' := I.ofS hk'; have hv := I.ofS hv
         have hf := (I.found hf hm hk').2 rfl
-        obtain ⟨x, hx⟩ := E.set_hit ss.world (ss.val m) (ss.val k) (ss.val v) pos hp hr hf
+        obtain ⟨x, hx⟩ := E.set_hit ss.world (ss.val m) (ss.val k) (ss.val v) pos (ss.finds w.S seen) hp hr hf
         have hw := (E.find_slot _ _ _ hr hf).2
         have h1 := I.ofT ha'; have h2 := I.ofT hv'
         simp only [Term.eval, I.now, hm, hk', Option.bind_some, Option.map_some, Option.some.injEq] at h1
         rw [hv] at h2; simp only [Option.some.injEq] at h2
         rw [h1] at hw hx
         refine .inr (.inr (.inr ⟨_, _, _, _, rfl, ?_, fun r x => ?_, fun r x => ?_, I.stored 8 (ts.val a') (ts.val v')⟩))
-        · intro sym args pos'
+        · intro sym args pos' seen'
           by_cases hs : sym = "map_set"
           · right; subst hs; rfl
           · left; intro he; injection he with he; injection he with he; exact hs he.symm
@@ -1085,6 +1117,10 @@ theorem sameEvent_sound {S T : Prog} (hk : S.killed = []) (I : Inv cut y ρ ss t
       generalize hnv : normCond v = nv at h
       obtain ⟨u, b⟩ := nv
       simp only at h
+      split at h
+      · simp at h
+      rename_i hfi
+      have hfi := I.finds (by simpa using hfi : y.sameFinds w [] [] = true)
       split at h
       · rename_i hc
         obtain ⟨hn, rfl, rfl, ha, ha'⟩ := hc
@@ -1111,41 +1147,45 @@ theorem sameEvent_sound {S T : Prog} (hk : S.killed = []) (I : Inv cut y ρ ss t
           · exact I.facts u b hm
         · have h0' : ts.val c' ≠ 0 := h4.2 (h2.1 h0)
           have hs := I.sames ha ha'
-          cases hr : E.call ss.world (some sym) (args.map ss.val) pos with
-          | thrown v w =>
-            refine thrown_sound hk I (E.thrown_ne _ _ _ _ _ _ hr) (w := w) (fun r x => ?_) (fun r x => ?_) rfl
+          cases hr : E.call ss.world (some sym) (args.map ss.val) pos (ss.finds w.S []) with
+          | thrown v wd =>
+            refine thrown_sound hk I (E.thrown_ne _ _ _ _ _ _ _ hr) (w := wd) (fun r x => ?_) (fun r x => ?_) rfl
             · rw [aS]; simp only [act, h0, ite_false, hr]
-            · rw [aT]; simp only [act, h0', ite_false, hs, I.world, hr]
-          | stop w =>
-            exact .inr (.inl ⟨.stopped w, by simp, fun r x => by rw [aS]; simp only [act, h0, ite_false, hr],
-              fun r x => by rw [aT]; simp only [act, h0', ite_false, hs, I.world, hr]⟩)
-          | ret v w =>
-            exact .inr (.inl ⟨.trap w, by simp, fun r x => by rw [aS]; simp only [act, h0, ite_false, hr],
-              fun r x => by rw [aT]; simp only [act, h0', ite_false, hs, I.world, hr]⟩)
+            · rw [aT]; simp only [act, h0', ite_false, hs, I.world, hfi, hr]
+          | stop wd =>
+            exact .inr (.inl ⟨.stopped wd, by simp, fun r x => by rw [aS]; simp only [act, h0, ite_false, hr],
+              fun r x => by rw [aT]; simp only [act, h0', ite_false, hs, I.world, hfi, hr]⟩)
+          | ret v wd =>
+            exact .inr (.inl ⟨.trap wd, by simp, fun r x => by rw [aS]; simp only [act, h0, ite_false, hr],
+              fun r x => by rw [aT]; simp only [act, h0', ite_false, hs, I.world, hfi, hr]⟩)
       · simp at h
     · simp at h
   · -- call
-    rename_i f args dst pos f' args' dst' pos'
+    rename_i f args dst pos seen f' args' dst' pos' seen'
+    split at h
+    · simp at h
+    rename_i hfi
+    have hfi := I.finds (by simpa using hfi : y.sameFinds w seen seen' = true)
     split at h
     · rename_i hc
       obtain ⟨rfl, hpos, ha, ha'⟩ := hc
       have hs := I.sames ha ha'
-      have hsame := same_call (w := ss.world) (f := f) (args := args.map ss.val) hpos
-      cases hr : E.call ss.world f (args.map ss.val) pos with
-      | thrown v w =>
+      have hsame := same_call (w := ss.world) (f := f) (args := args.map ss.val) (ss.finds w.S seen) hpos
+      cases hr : E.call ss.world f (args.map ss.val) pos (ss.finds w.S seen) with
+      | thrown v wd =>
         rw [hr] at hsame; dsimp only at hsame
-        refine thrown_sound hk I (E.thrown_ne _ _ _ _ _ _ hr) (w := w) (fun r x => ?_) (fun r x => ?_) rfl
+        refine thrown_sound hk I (E.thrown_ne _ _ _ _ _ _ _ hr) (w := wd) (fun r x => ?_) (fun r x => ?_) rfl
         · rw [aS]; simp [act, hr]
-        · rw [aT]; simp [act, hs, I.world, hsame]
-      | stop w =>
+        · rw [aT]; simp [act, hs, I.world, hfi, hsame]
+      | stop wd =>
         rw [hr] at hsame; dsimp only at hsame
-        exact .inr (.inl ⟨.stopped w, by simp, fun r x => by rw [aS]; simp [act, hr], fun r x => by rw [aT]; simp [act, hs, I.world, hsame]⟩)
-      | ret v w =>
+        exact .inr (.inl ⟨.stopped wd, by simp, fun r x => by rw [aS]; simp [act, hr], fun r x => by rw [aT]; simp [act, hs, I.world, hfi, hsame]⟩)
+      | ret v wd =>
         rw [hr] at hsame; dsimp only at hsame
         obtain ⟨v', hr', hv'⟩ := hsame
         split at h
         · rename_i hstop
-          have h' := stops_sound I hfs hstop
+          have h' := stops_sound I (ss.finds w.S seen) hfs hstop
           rw [hr] at h'; simp [Outcome.returns] at h'
         · split at h
           · simp at h
@@ -1153,16 +1193,16 @@ theorem sameEvent_sound {S T : Prog} (hk : S.killed = []) (I : Inv cut y ρ ss t
             simp only [Except.ok.injEq] at h; subst h
             obtain ⟨trs, trt, h1, h2, h3⟩ := leave_sound I hl
             refine .inr (.inr (.inr ⟨_, _, _, _, rfl, ?_, fun r x => ?_, fun r x => ?_,
-              I.called w v T.killed dst dst' (ss.clock + S.killed.length) (ts.clock + T.killed.length) h3 (I.facts_mono w [v])⟩))
-            · intro sym a p
+              I.called wd v w.T.killed dst dst' (ss.clock + w.S.killed.length) (ts.clock + w.T.killed.length) h3 (I.facts_mono wd [v])⟩))
+            · intro sym a p s
               by_cases hn : noret sym = true
               · left; intro he
                 injection he with he; subst he
-                have := E.noret_call sym ss.world (args.map ss.val) pos hn
+                have := E.noret_call sym ss.world (args.map ss.val) pos (ss.finds w.S seen) hn
                 rw [hr] at this; simp [Outcome.returns] at this
               · right; simpa using hn
             · rw [aS]; simp only [act, hr, h1, hk, kill_nil]
-            · rw [aT]; simp only [act, hs, I.world, hr', h2, hv']
+            · rw [aT]; simp only [act, hs, I.world, hfi, hr', h2, hv']
     · simp at h
   · simp at h
 
@@ -1502,7 +1542,7 @@ theorem exit_sound (H : w.Ok c0) (ih : Sound w c0 go) (I : Inv w.cut y ρ ss ts)
           simp only [act, n2] at aT
           rw [← e1, e2, I.world] at aT
           rw [← hx] at h''
-          cases hr : E.call ss.world (some "rt_try_enter") [ss.val a'] pos' with
+          cases hr : E.call ss.world (some "rt_try_enter") [ss.val a'] pos' [] with
           | thrown v w =>
             rw [hr] at h'' aT; exact .inr (.inl ⟨.thrown v w, by simp, step_end h'', step_end aT⟩)
           | stop w =>

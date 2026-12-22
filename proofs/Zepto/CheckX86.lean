@@ -51,23 +51,18 @@ def x86Inner (f : Fn) (S T : Prog) : List ((Nat × Nat) × Nat × Nat × Nat) :=
           if p ≤ S.blocks[k]!.ops.length then out := ((k, p), j, l, d) :: out
   return out
 
-def x86Cuts (f : Fn) (S T : Prog) (entryT : Nat) (sites : List (Nat × Nat)) : Except String Cuts :=
+def x86Homes (f : Fn) (T S : Prog) : Homes :=
   let out := T.killed.countP fun l => l ≥ slotLoc 0
   let words := (f.saved.length + f.slots + f.frameWords + out + 1) / 2 * 2
-  homeCuts f f.tidy S T entryT sites
-    { kept := xKept, start := x86Start f, saved := fun l => (f.saved.idxOf? l).map fun k => slotLoc (words - 1 - k), inner := x86Inner f S T
-      home := fun r =>
-        let h := f.home[r]!
-        if h < 0 then slotLoc (words - f.saved.length - (-h).toNat) else if f.tidy.float[r]! then 32 + h.toNat else h.toNat }
+  { kept := xKept, start := x86Start f, saved := fun l => (f.saved.idxOf? l).map fun k => slotLoc (words - 1 - k), inner := x86Inner f S T
+    home := fun r =>
+      let h := f.home[r]!
+      if h < 0 then slotLoc (words - f.saved.length - (-h).toNat) else if f.tidy.float[r]! then 32 + h.toNat else h.toNat }
 
 /-- Step 3: the machine code means what the instructions that it was made of mean. -/
 def checkCode (f : Fn) : Except String Unit := do
-  let P ← f.tidy.prog true []
-  let S ← f.tidy.prog false (xKept.map fun l => .reg (keptReg l))
-  if !bridge P S (xKept.map keptReg) then throw "the two readings of the instructions do not go together"
   let (T, entryT, sites) ← x86Prog f
-  let cs ← x86Cuts f S T entryT sites
-  accept S T cs entryT (x86Start f) none false true
+  checkMachine f f.tidy T entryT sites xKept xKept (x86Start f) (x86Homes f T) true
 
 /-- All steps for x86-64. -/
 def checkX86 (f : Fn) : Except String Unit := do

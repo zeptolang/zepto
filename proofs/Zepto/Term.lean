@@ -123,7 +123,9 @@ structure Env where
   like this one. -/
   canRead : World → Access W → Bool
   canWrite : World → Nat → W → Bool
-  call : World → Option String → List W → Site → Outcome World
+  /-- The function, what is passed, the place of the call; and last what the collector finds while the function runs (`State.finds`), so it may
+  depend on that, too. -/
+  call : World → Option String → List W → Site → List W → Outcome World
   /-- What a location holds when nothing is known of it; the first number is another one each time. -/
   junk : Nat → World → Nat → W
   f1 : Op1 → W → W
@@ -136,7 +138,7 @@ structure Env where
   fadd_comm : ∀ a b, f2 .fadd a b = f2 .fadd b a
   fmul_comm : ∀ a b, f2 .fmul a b = f2 .fmul b a
   /-- `fma` of the runtime for x86-64 only computes. -/
-  fma_call : ∀ w a b c pos, pos.floats 3 = true → call w (some "fma") [a, b, c] pos = .ret (f3 .fmadd a b c) w
+  fma_call : ∀ w a b c pos l, pos.floats 3 = true → call w (some "fma") [a, b, c] pos l = .ret (f3 .fmadd a b c) w
   /-- A header word is a word in memory like others, but a `store` of the generated code never changes one (only the runtime does), and never
   changes what can be read. -/
   hdr_load : ∀ w a, canRead w (.header a) = true → hdr w a = load w 8 a ∧ canRead w (.bytes 8 a) = true
@@ -146,23 +148,26 @@ structure Env where
   find_slot : ∀ w m k, canRead w (.key m k) = true → find w m k ≠ 0 →
     canRead w (.bytes 8 (find w m k)) = true ∧ canWrite w 8 (find w m k) = true
   /-- `map_find` only looks. -/
-  find_call : ∀ w m k pos, pos.words 2 = true → canRead w (.key m k) = true → call w (some "map_find") [m, k] pos = .ret (find w m k) w
+  find_call : ∀ w m k pos l, pos.words 2 = true → canRead w (.key m k) = true → call w (some "map_find") [m, k] pos l = .ret (find w m k) w
   /-- Whether the caller takes the value, and as a float or not, changes nothing but the value. -/
-  call_drop : ∀ w f args pos, (call w f args { pos with dst := none }).dropped = (call w f args pos).dropped
+  call_drop : ∀ w f args pos l, (call w f args { pos with dst := none } l).dropped = (call w f args pos l).dropped
   /-- `overflow` and `badIndex` do not return. -/
-  noret_call : ∀ s w args pos, noret s = true → (call w (some s) args pos).returns = false
+  noret_call : ∀ s w args pos l, noret s = true → (call w (some s) args pos l).returns = false
   /-- The message of an error is a text, never null. -/
-  thrown_ne : ∀ w f args pos v w', call w f args pos = .thrown v w' → v ≠ 0
+  thrown_ne : ∀ w f args pos l v w', call w f args pos l = .thrown v w' → v ≠ 0
   /-- The contract of the maps of the runtime for keys and values of one word (`native/rt/map.c`). -/
-  getOr_hit : ∀ w m k d pos, pos.words 3 = true → canRead w (.key m k) = true → find w m k ≠ 0 →
-    call w (some "map_getOr") [m, k, d] pos = .ret (load w 8 (find w m k)) w
-  getOr_miss : ∀ w m k d pos, pos.words 3 = true → canRead w (.key m k) = true → find w m k = 0 → call w (some "map_getOr") [m, k, d] pos = .ret d w
+  getOr_hit : ∀ w m k d pos l, pos.words 3 = true → canRead w (.key m k) = true → find w m k ≠ 0 →
+    call w (some "map_getOr") [m, k, d] pos l = .ret (load w 8 (find w m k)) w
+  getOr_miss : ∀ w m k d pos l, pos.words 3 = true → canRead w (.key m k) = true → find w m k = 0 → call w (some "map_getOr") [m, k, d] pos l = .ret d w
   /-- A key that is not there: `map_at` fails. -/
-  at_miss : ∀ w m k pos, pos.words 2 = true → canRead w (.key m k) = true → find w m k = 0 → (call w (some "map_at") [m, k] pos).returns = false
-  at_hit : ∀ w m k pos, pos.words 2 = true → canRead w (.key m k) = true → find w m k ≠ 0 →
-    call w (some "map_at") [m, k] pos = .ret (load w 8 (find w m k)) w
-  set_hit : ∀ w m k v pos, pos.words 3 = true → canRead w (.key m k) = true → find w m k ≠ 0 →
-    ∃ x, call w (some "map_set") [m, k, v] pos = .ret x (store w 8 (find w m k) v)
+  at_miss : ∀ w m k pos l, pos.words 2 = true → canRead w (.key m k) = true → find w m k = 0 → (call w (some "map_at") [m, k] pos l).returns = false
+  at_hit : ∀ w m k pos l, pos.words 2 = true → canRead w (.key m k) = true → find w m k ≠ 0 →
+    call w (some "map_at") [m, k] pos l = .ret (load w 8 (find w m k)) w
+  set_hit : ∀ w m k v pos l, pos.words 3 = true → canRead w (.key m k) = true → find w m k ≠ 0 →
+    ∃ x, call w (some "map_set") [m, k, v] pos l = .ret x (store w 8 (find w m k) v)
+
+/-- An environment whose functions do what they do whatever the collector finds. -/
+def Env.Blind (E : Env) : Prop := ∀ w f args pos l, E.call w f args pos l = E.call w f args pos []
 
 def b2w (b : Bool) : W := if b then 1 else 0
 

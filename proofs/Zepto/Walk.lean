@@ -7,6 +7,39 @@ values. A cut point is a block of the target together with the place in the sour
 namespace Zepto
 open Std (HashMap HashSet)
 
+/-- For every block addresses of headers that the source may read from its beginning on, each with a number: it is read in this block, or in
+one that follows, where the number is smaller. -/
+abbrev Heads := Array (List (Term × Nat))
+
+/-- The address a behind an operation is this one before it. -/
+def Op.back (op : Op) (a : Term) : Option Term := match op with
+  | .set d (.reg q) => some (a.put d q)
+  | _ => if a.regs.any (op.dst? == some ·) then none else some a
+
+/-- An exit that looks at no register of the address a. -/
+def Exit.passes (x : Exit) (a : Term) : Bool := !a.regs.any x.uses.contains
+
+/-- The addresses that a program may read headers at from here on. -/
+def Heads.from_ (hs : Heads) (x : Exit) : List Op → List (Term × Nat)
+  | op :: r => op.reads.filterMap (fun | .header a => some (a, 0) | _ => none) ++ (hs.from_ x r).filterMap fun (a, n) => (op.back a).map (·, n)
+  | [] => (x.ahead.flatMap fun t => (hs[t]?.getD []).map fun (a, n) => (a, n + 1)).filter fun (a, _) => x.passes a
+
+def headsOk (S : Prog) (hs : Heads) : Bool :=
+  (List.range hs.size).all fun i => let l := hs.from_ S.blocks[i]!.exit S.blocks[i]!.ops; (hs[i]?.getD []).all fun (a, n) => l.any fun (b, m) => b == a && m ≤ n
+
+/-- Two programs side by side. `cut`: the blocks of T that are cut points, and the places of S they stand for. Where `stay` holds the
+source waits when the target branches on something new: a cut stands for this place, behind an instruction for which the target takes several
+ways. `heads`: the addresses of headers that S may still read from the beginning of a block on (`headsOk`), if the target may read them
+earlier than S.
+`pure`: see `Op.pure`. -/
+structure Pair where
+  S : Prog
+  T : Prog
+  cut : Nat → Option (Nat × Nat)
+  stay : Nat × Nat → Bool := fun _ => false
+  heads : Option Heads := none
+  pure : Bool := false
+
 /-- What is known at a pair of places: the value of every location of the source (`reg r` itself if it is not in the map) and of the
 target (nothing if it is not in the map), how often the memory changed (`ew`), the last change by a call (`eh`), how many calls gave
 a result, conditions passed on the way: `(u, b)` says that u ≠ 0 is b; and the active tries, the innermost first: where the frame of
@@ -85,8 +118,8 @@ inductive SMove
 
 /-- `map_find` only looks (`native/rt/map.c`) and `fma` only computes: where calls change no locations they are operations like others. -/
 def Op.pure : Op → Op
-  | o@(.call (some "map_find") [m, k] (some d) pos) => if pos.words 2 then .set d (.find 0 m k) else o
-  | o@(.call (some "fma") [a, b, c] (some d) pos) => if pos.floats 3 then .set d (.op3 .fmadd a b c) else o
+  | o@(.call (some "map_find") [m, k] (some d) pos _) => if pos.words 2 then .set d (.find 0 m k) else o
+  | o@(.call (some "fma") [a, b, c] (some d) pos _) => if pos.floats 3 then .set d (.op3 .fmadd a b c) else o
   | o => o
 
 def Prog.pure (P : Prog) : Prog := { P with blocks := P.blocks.map fun b => { b with ops := b.ops.map Op.pure } }
@@ -101,7 +134,7 @@ def sMove (y : Sym) : Op → SMove
   | .guard c sym args pos => match (y.ofS c).map normCond with
     | some (u, b) => if y.knows u (!b) then .go y else if y.knows u b && noret sym then .fails sym args pos else .no
     | none => .no
-  | .call f args (some r) pos => match f, args.mapM y.ofS with
+  | .call f args (some r) pos _ => match f, args.mapM y.ofS with
     | some "map_getOr", some [m, k, d] =>
       let slot := Term.find y.ew m k
       if !pos.words 3 then .no
@@ -151,13 +184,20 @@ def Sym.stops (y : Sym) (f : Option String) (args : Option (List Term)) (pos : S
   | some g, _ => noret g
   | none, _ => false
 
+/-- The same values are known to be in the locations l of the source and l' of the target. -/
+def Sym.sameLocs (y : Sym) (l l' : List Nat) : Bool := l.map y.getS == l'.map y.getT
+
+/-- The collector finds the same values at a call of both, with an error that leads out of the tries in mind (`State.finds`). -/
+def Sym.sameFinds (w : Pair) (y : Sym) (seen seen' : List Nat) : Bool :=
+  y.sameLocs seen seen' && y.tries.all fun (_, h) => (w.cut h).all fun (h', _) => y.sameLocs (w.S.wanted[h']?.getD []) (w.T.wanted[h]?.getD [])
+
 /-- Both programs do the same thing to the world. `ok none`: it does not return. -/
-def sameEvent (killed : List Nat) (y : Sym) (s t : Op) : Except String (Option Sym) :=
+def sameEvent (w : Pair) (y : Sym) (s t : Op) : Except String (Option Sym) :=
   match s, t with
   | .store n a v, .store n' a' v' =>
     if n = n' ∧ (y.ofS a).isSome ∧ y.ofS a = y.ofT a' ∧ (y.ofS v).isSome ∧ y.ofS v = y.ofT v' then .ok (some { y with ew := y.ew + 1 })
     else .error s!"store differs: {repr (y.ofS a)} := {repr (y.ofS v)} / {repr (y.ofT a')} := {repr (y.ofT v')}"
-  | .call (some "map_set") [m, k, v] none pos, .store n' a' v' => match y.ofS m, y.ofS k, y.ofS v with
+  | .call (some "map_set") [m, k, v] none pos _, .store n' a' v' => match y.ofS m, y.ofS k, y.ofS v with
     | some m, some k, some v =>
       if n' = 8 ∧ pos.words 3 ∧ y.found m k true ∧ y.ofT a' = some (.find y.ew m k) ∧ y.ofT v' = some v then .ok (some { y with ew := y.ew + 1 })
       else .error "map_set against a store: not the slot that was found"
@@ -165,16 +205,19 @@ def sameEvent (killed : List Nat) (y : Sym) (s t : Op) : Except String (Option S
   | .guard c sym args pos, .guard c' sym' args' pos' => match y.ofS c, y.ofT c' with
     | some v, some v' =>
       let (u, b) := normCond v
-      if normCond v' = (u, b) ∧ sym = sym' ∧ pos = pos' ∧ (args.mapM y.ofS).isSome ∧ args.mapM y.ofS = args'.mapM y.ofT then
+      if !y.sameFinds w [] [] then .error "check: the collector does not find what a block that catches needs"
+      else if normCond v' = (u, b) ∧ sym = sym' ∧ pos = pos' ∧ (args.mapM y.ofS).isSome ∧ args.mapM y.ofS = args'.mapM y.ofT then
         .ok (some { y with facts := (u, !b) :: y.facts })
       else .error s!"check differs: {sym} {repr v} {repr pos} / {sym'} {repr v'} {repr pos'}"
     | _, _ => .error "check: unknown value"
-  | .call f args dst pos, .call f' args' dst' pos' =>
-    if f = f' ∧ (pos = pos' ∨ dst' = none ∧ { pos with dst := none } = pos') ∧ (args.mapM y.ofS).isSome ∧ args.mapM y.ofS = args'.mapM y.ofT then
+  | .call f args dst pos seen, .call f' args' dst' pos' seen' =>
+    if !y.sameFinds w seen seen' then
+      .error s!"call of {repr f} {repr pos}: the collector does not find what is needed later: {repr (seen.zip (seen.map y.getS))} / {repr (seen'.zip (seen'.map y.getT))}"
+    else if f = f' ∧ (pos = pos' ∨ dst' = none ∧ { pos with dst := none } = pos') ∧ (args.mapM y.ofS).isSome ∧ args.mapM y.ofS = args'.mapM y.ofT then
       if y.stops f (args.mapM y.ofS) pos then .ok none else match y.leave f (args.mapM y.ofS) with
         | none => .error "rt_try_leave: not a try that is active"
         | some tries => .ok (some { y with
-          s := putDst y.s dst (.res y.nr), t := putDst (eraseAll y.t killed) dst' (.res y.nr)
+          s := putDst y.s dst (.res y.nr), t := putDst (eraseAll y.t w.T.killed) dst' (.res y.nr)
           ew := y.ew + 1, eh := y.ew + 1, nr := y.nr + 1, tries, touched := [] })
     else .error s!"call differs: {repr f} {repr (args.mapM y.ofS)} {repr pos} / {repr f'} {repr (args'.mapM y.ofT)} {repr pos'}"
   | s, t => .error s!"not the same: {repr s} / {repr t}"
@@ -189,7 +232,7 @@ def tGuard (y : Sym) : Op → Option Bool
 
 /-- A guard that fails is a call of its function. -/
 def Op.failing : Op → Op
-  | .guard _ sym args pos => .call (some sym) args none pos
+  | .guard _ sym args pos => .call (some sym) args none pos []
   | op => op
 
 /-- Where the source stands: before the operations `ops` and the exit `x`, which are those of block i from p on; `moved`: it made a step since
@@ -203,39 +246,6 @@ structure Src where
 
 def Src.at_ (S : Prog) (i : Nat) : Src := ⟨true, i, 0, S.blocks[i]!.ops, S.blocks[i]!.exit⟩
 
-/-- For every block addresses of headers that the source may read from its beginning on, each with a number: it is read in this block, or in
-one that follows, where the number is smaller. -/
-abbrev Heads := Array (List (Term × Nat))
-
-/-- The address a behind an operation is this one before it. -/
-def Op.back (op : Op) (a : Term) : Option Term := match op with
-  | .set d (.reg q) => some (a.put d q)
-  | _ => if a.regs.any (op.dst? == some ·) then none else some a
-
-/-- An exit that looks at no register of the address a. -/
-def Exit.passes (x : Exit) (a : Term) : Bool := !a.regs.any x.uses.contains
-
-/-- The addresses that a program may read headers at from here on. -/
-def Heads.from_ (hs : Heads) (x : Exit) : List Op → List (Term × Nat)
-  | op :: r => op.reads.filterMap (fun | .header a => some (a, 0) | _ => none) ++ (hs.from_ x r).filterMap fun (a, n) => (op.back a).map (·, n)
-  | [] => (x.ahead.flatMap fun t => (hs[t]?.getD []).map fun (a, n) => (a, n + 1)).filter fun (a, _) => x.passes a
-
-def headsOk (S : Prog) (hs : Heads) : Bool :=
-  (List.range hs.size).all fun i => let l := hs.from_ S.blocks[i]!.exit S.blocks[i]!.ops; (hs[i]?.getD []).all fun (a, n) => l.any fun (b, m) => b == a && m ≤ n
-
-/-- Two programs side by side. `cut`: the blocks of T that are cut points, and the places of S they stand for. Where `stay` holds the
-source waits when the target branches on something new: a cut stands for this place, behind an instruction for which the target takes several
-ways. `heads`: the addresses of headers that S may still read from the beginning of a block on (`headsOk`), if the target may read them
-earlier than S.
-`pure`: see `Op.pure`. -/
-structure Pair where
-  S : Prog
-  T : Prog
-  cut : Nat → Option (Nat × Nat)
-  stay : Nat × Nat → Bool := fun _ => false
-  heads : Option Heads := none
-  pure : Bool := false
-
 /-- One step of the source that the target need not make; `none`: it stands before an event or at an end that both must reach. -/
 def alone (w : Pair) (y : Sym) (c : Src) : Option (Sym × Src) :=
   match c.ops with
@@ -243,7 +253,7 @@ def alone (w : Pair) (y : Sym) (c : Src) : Option (Sym × Src) :=
     | .no => none
     | .go y' => some (y', ⟨true, c.i, c.p + 1, r, c.x⟩)
     -- it is nowhere in the program then: `moved` is false, so that this cannot count as an arrival
-    | .fails sym args pos => some (y, ⟨false, c.i, c.p, [.call (some sym) args none pos], .trap⟩)
+    | .fails sym args pos => some (y, ⟨false, c.i, c.p, [.call (some sym) args none pos []], .trap⟩)
   | [] => match c.x with
     | .jmp t => some (y, .at_ w.S t)
     | .br e t f => match (y.ofS e).map normCond with
@@ -277,7 +287,7 @@ def both (a b : Ends) : Ends := match a, b with
       | some (y', c') => go y' c' (op :: r) tx
       | none => match c.ops with
         | [] => .error s!"block {c.i} of the source ends, the target goes on with {repr op}"
-        | sop :: sr => match sameEvent w.T.killed y sop op with
+        | sop :: sr => match sameEvent w y sop op with
           | .error e => .error e
           | .ok none => .ok (y.thrown w.T.killed)
           | .ok (some y') => both (.ok (if op.throws then y.thrown w.T.killed else [])) (go y' ⟨true, c.i, c.p + 1, sr, c.x⟩ r tx)

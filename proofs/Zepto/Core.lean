@@ -9,8 +9,9 @@ inductive Op
   | store (size : Nat) (a v : Term)
   /-- If c is not 0, the function `sym` of the runtime is called, which does not return. -/
   | guard (c : Term) (sym : String) (args : List Term) (pos : Site)
-  /-- `f = none` calls the address that is the first argument. The locations in `Prog.killed` hold nothing known after it. -/
-  | call (f : Option String) (args : List Term) (dst : Option Nat) (pos : Site)
+  /-- `f = none` calls the address that is the first argument. The locations in `Prog.killed` hold nothing known after it. `seen`: locations in
+  which the collector finds what the program still needs (`State.finds`). -/
+  | call (f : Option String) (args : List Term) (dst : Option Nat) (pos : Site) (seen : List Nat)
 deriving DecidableEq, Repr, Inhabited
 
 inductive Exit
@@ -42,7 +43,7 @@ def Op.reads : Op → List (Access Term)
   | .any _ => []
   | .store _ a v => a.reads ++ v.reads
   | .guard c _ args _ => c.reads ++ args.flatMap Term.reads
-  | .call f args _ _ => mapReads f args ++ args.flatMap Term.reads
+  | .call f args _ _ _ => mapReads f args ++ args.flatMap Term.reads
 
 def Exit.reads : Exit → List (Access Term)
   | .br c _ _ => c.reads
@@ -56,7 +57,7 @@ def Op.uses : Op → List Nat
   | .any _ => []
   | .store _ a v => a.regs ++ v.regs
   | .guard c _ args _ => c.regs ++ args.flatMap Term.regs
-  | .call _ args _ _ => args.flatMap Term.regs
+  | .call _ args _ _ _ => args.flatMap Term.regs
 
 def Exit.uses : Exit → List Nat
   | .br c _ _ => c.regs
@@ -67,7 +68,7 @@ def Exit.uses : Exit → List Nat
 /-- The location that an operation sets. -/
 def Op.dst? : Op → Option Nat
   | .set d _ | .any d => some d
-  | .call _ _ d _ => d
+  | .call _ _ d _ _ => d
   | _ => none
 
 /-- With register q in place of d. -/
@@ -94,9 +95,11 @@ def Exit.ahead : Exit → List Nat
   | .br _ t e => [t, e]
   | _ => []
 
+/-- `wanted`: for blocks that catch errors, locations in which the collector finds what they need. -/
 structure Prog where
   blocks : Array Block
   killed : List Nat := []
+  wanted : Array (List Nat) := #[]
 
 /-- The address of the frame of a function, which only the function itself knows. -/
 def frameSym : String := "$frame"
@@ -134,6 +137,11 @@ def setDst (f : Nat → W) (d : Option Nat) (v : W) : Nat → W := match d with 
 /-- The locations after a call that left the world w: those in `ks` hold anything. -/
 def State.kill {E : Env} (s : State E) (w : E.World) (ks : List Nat) : Nat → W := fun x => if x ∈ ks then E.junk s.clock w x else s.loc x
 
+/-- What the collector finds while a function runs that is called here: the values in the locations `seen`, which the call names, and those that
+the blocks need to which an error would lead. -/
+def State.finds {E : Env} (P : Prog) (s : State E) (seen : List Nat) : List W :=
+  (seen ++ s.tries.flatMap fun (_, h) => P.wanted[h]?.getD []).map s.loc
+
 /-- A place in a run: the operations that are left in the block, its end, the state. -/
 abbrev Conf (E : Env) := List Op × Exit × State E
 
@@ -161,11 +169,11 @@ def act {E : Env} (P : Prog) : Conf E → Except (Result E) (Conf E)
   | (.store n a v :: ops, x, s) =>
     if E.canWrite s.world n (s.val a) then .ok (ops, x, { s with world := E.store s.world n (s.val a) (s.val v) }) else .error .fault
   | (.guard c sym args pos :: ops, x, s) => if s.val c = 0 then .ok (ops, x, s) else
-    match E.call s.world (some sym) (args.map s.val) pos with
+    match E.call s.world (some sym) (args.map s.val) pos (s.finds P []) with
     | .thrown v w => throw_ P v w s
     | .stop w => .error (.stopped w)
     | .ret _ w => .error (.trap w)
-  | (.call f args dst pos :: ops, x, s) => match E.call s.world f (args.map s.val) pos with
+  | (.call f args dst pos seen :: ops, x, s) => match E.call s.world f (args.map s.val) pos (s.finds P seen) with
     | .thrown v w => throw_ P v w s
     | .stop w => .error (.stopped w)
     | .ret v w => match triesAfter f (args.map s.val) s.tries with
@@ -177,7 +185,7 @@ def act {E : Env} (P : Prog) : Conf E → Except (Result E) (Conf E)
   | ([], .ret k vs, s) => .error (if s.tries.isEmpty then .ret k (vs.map s.val) s.world else .wrong)
   | ([], .trap, s) => .error (.trap s.world)
   | ([], .enter a pos t h, s) => if s.tries.any (fun (b, g) => b == s.val a || g == h) then .error .wrong else
-    match E.call s.world (some "rt_try_enter") [s.val a] pos with
+    match E.call s.world (some "rt_try_enter") [s.val a] pos [] with
     | .ret _ w => .ok (at_ P t ⟨s.kill w P.killed, w, (s.val a, h) :: s.tries, s.clock + P.killed.length⟩)
     | .thrown v w => .error (.thrown v w)
     | .stop w => .error (.stopped w)

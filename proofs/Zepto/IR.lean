@@ -179,8 +179,8 @@ def Ins.ops (marks : Bool) (float : Nat → Bool) (i : Ins) : Except String (Lis
     return [.set (← need i.dst) (if i.hdr && marks then .hdr 0 addr else .load 0 i.size addr)]
   | "loadg" => return [.set (← need i.dst) (.load 0 8 (← sym))]
   | "storeg" => return [.store 8 (← sym) (r (← need i.a))]
-  | "call" => return [.call (some i.sym) (i.args.map r) i.dst (i.site float)]
-  | "callr" => return [.call none (r (← need i.a) :: i.args.map r) i.dst (i.site float)]
+  | "call" => return [.call (some i.sym) (i.args.map r) i.dst (i.site float) []]
+  | "callr" => return [.call none (r (← need i.a) :: i.args.map r) i.dst (i.site float) []]
   | op => match op1Of op, op2Of op, op3Of op with
     | some o, _, _ => return [.set (← need i.dst) (.op1 o (r (← need i.a)))]
     | _, some o, _ => return [.set (← need i.dst) (.op2 o (r (← need i.a)) b)]

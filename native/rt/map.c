@@ -344,7 +344,8 @@ INLINE u64 *scan(Map *m, u64 k, u64 c, int how, int pair) { // of a map without 
     return 0;
 }
 
-INLINE u64 *search(Map *m, u64 k, u64 c, u64 h, int how, int pair) { // of one with an index
+// Of one with an index. If slot is not 0, *slot becomes the number of the slot of the entry found.
+INLINE u64 *search_slot(Map *m, u64 k, u64 c, u64 h, int how, int pair, u64 *slot) {
     u32 *idx = m->idx, isize = m->isize, mask = isize - 1, tag = slot_tag(h) & ~mask;
     u64 *es = m->es, gmask = (u64)mask & ~(u64)(GROUP_SZ - 1);
     for (u64 g = h & gmask, step = 0;; step += GROUP_SZ, g = (g + step) & gmask) {
@@ -353,16 +354,22 @@ INLINE u64 *search(Map *m, u64 k, u64 c, u64 h, int how, int pair) { // of one w
         while (hit) {
             u64 j = (u64)__builtin_ctzll(hit) >> GRP_SHIFT;
             u32 x = idx[g + j] ^ tag;
-            if (LIKELY(same_entry(m, es, x, pair, k, c, how))) return value(m, x, pair);
+            if (LIKELY(same_entry(m, es, x, pair, k, c, how))) {
+                if (slot) *slot = g + j;
+                return value(m, x, pair);
+            }
             hit &= ~(GRP_LANE_MASK << (j << GRP_SHIFT));
         }
         if (LIKELY(grp_has_empty(grp))) return 0;
     }
 }
 
-INLINE u64 *find_as(Map *m, u64 k, u64 c, int how, int pair) {
-    return m->isize ? search(m, k, c, hash_as(c, how), how, pair) : scan(m, k, c, how, pair);
+INLINE u64 *search(Map *m, u64 k, u64 c, u64 h, int how, int pair) { return search_slot(m, k, c, h, how, pair, 0); }
+
+INLINE u64 *find_slot(Map *m, u64 k, u64 c, int how, int pair, u64 *slot) {
+    return m->isize ? search_slot(m, k, c, hash_as(c, how), how, pair, slot) : scan(m, k, c, how, pair);
 }
+INLINE u64 *find_as(Map *m, u64 k, u64 c, int how, int pair) { return find_slot(m, k, c, how, pair, 0); }
 
 NOINLINE u64 *find_far(Map *m, u64 k) { // a text of more than 16 bytes
     u64 c = long_code(hash_far(((Str *)k)->p, ((Str *)k)->len));
@@ -596,14 +603,16 @@ u64 map_setdefault(Map *m, u64 k, u64 d) {
 
 // --- removing ---
 
-static void squeeze(Map *m) { // the same entries without the removed ones
-    i64 cap = (i64)m->count + m->count / 2 + 1, n = 0;
+// squeeze removes the entry gone and gives up the places of all the removed ones. If there is no memory for it, nothing has changed.
+static void squeeze(Map *m, i64 gone) {
+    i64 count = m->count - 1, cap = count + count / 2 + 1, n = 0;
     u64 *es = m->es, *from = es;
     if (cap < m->cap / 4) es = new_entries(m, cap);
     else cap = m->cap;
-    i64 size = index_size(m->count);
-    u32 *idx = index_for(m, size); // before anything changes
+    i64 size = index_size(count);
+    u32 *idx = index_for(m, size);
     int pair = m->pair;
+    m->dead[gone >> 6] |= (u64)1 << (gone & 63);
     EACH(m, i) {
         u64 *e = from + (i << pair);
         if (coded(m)) CODE(es, n) = CODE(from, i);
@@ -612,44 +621,43 @@ static void squeeze(Map *m) { // the same entries without the removed ones
         n++;
     }
     if (es == from) memset(es + (n << pair), 0, (m->n - n) * 8 << pair);
-    m->es = es, m->n = (u32)n, m->cap = (u32)cap, m->dead = 0;
+    m->es = es, m->count = n, m->n = (u32)n, m->cap = (u32)cap, m->dead = 0;
     use_index(m, idx, size);
 }
 
 NOINLINE void need_dead(Map *m) { m->dead = rt_alloc(((i64)m->cap + 63) / 64 * 8, ATOMIC); }
-NOINLINE void cut_slow_dead(Map *m, i64 i) {
-    m->dead[i >> 6] |= (u64)1 << (i & 63);
-    if (m->n > 16 && m->count < m->n / 2) squeeze(m); // when rt.go does it
-}
 
-// slot_of returns the slot of entry i, whose key has the hash h.
-static u64 slot_of(Map *m, u64 h, i64 i) {
-    u32 mask = m->isize - 1, want = (slot_tag(h) & ~mask) | (u32)i;
-    u64 gmask = (u64)mask & ~(u64)(GROUP_SZ - 1);
-    for (u64 g = h & gmask, step = 0;; step += GROUP_SZ, g = (g + step) & gmask)
-        for (int j = 0; j < GROUP_SZ; j++)
-            if (m->idx[g + j] == want) return g + j;
+// find_to_cut finds the entry of k and its slot, if there is an index.
+NOINLINE u64 *find_to_cut(Map *m, u64 k, u64 *slot) {
+    int how = m->how, pair = m->pair;
+    if (LIKELY(how == WORD)) return find_slot(m, k, k, WORD, pair, slot);
+    if (LIKELY(how == STR)) {
+        Str *s = (Str *)k;
+        if (LIKELY(s->len < 8)) return find_slot(m, k, short_code(s->p, s->len), SHORT, pair, slot);
+        return find_slot(m, k, code_key(m, k, STR), STR, pair, slot);
+    }
+    return find_slot(m, k, code_key(m, k, how), how, pair, slot);
 }
 
 // cut removes the entry of k and puts its value in *v; it returns false if there is none.
 static bool cut(Map *m, u64 k, u64 *v) {
-    u64 *at = m->pair ? map_find(m, k) : set_find(m, k);
+    u64 slot, *at = find_to_cut(m, k, &slot);
     if (UNLIKELY(!at)) return false;
-    int pair = m->pair;
-    i64 i = (at - m->es) >> pair;
-    if (UNLIKELY(!m->dead) && i != (i64)m->n - 1) need_dead(m); // before anything changes: there may be no memory
-    u64 *e = entry(m, i);
-    if (m->isize) {
-        u64 h = coded(m) ? code_hash(CODE(m->es, i)) : hash_word(e[0]);
-        m->idx[slot_of(m, h, i)] = 1;
-    } else {
-        m->tags &= ~(0xffull << (8 * i & 63));
-    }
+    i64 i = (at - m->es) >> m->pair;
+    bool last = i == (i64)m->n - 1;
     *v = *at;
-    e[0] = *at = 0;
-    m->count--;
-    if (i == (i64)m->n - 1) m->n--;
-    else cut_slow_dead(m, i);
+    if (!last) { // whatever needs memory comes before anything changes
+        if (UNLIKELY(!m->dead)) need_dead(m);
+        if (m->n > 16 && m->count - 1 < m->n / 2) { // when rt.go does it
+            squeeze(m, i);
+            return true;
+        }
+        m->dead[i >> 6] |= (u64)1 << (i & 63);
+    }
+    if (m->isize) m->idx[slot] = 1;
+    else m->tags &= ~(0xffull << (8 * i & 63));
+    *entry(m, i) = *at = 0;
+    m->count--, m->n -= last;
     return true;
 }
 

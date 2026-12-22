@@ -216,7 +216,7 @@ map_next_live	i64	ptr,i64	nofree norecurse nosync nounwind memory(read, inaccess
 map_pack	void	ptr,ptr	nounwind
 map_packed	i64	ptr	nofree norecurse nosync nounwind memory(argmem: read)
 map_pop	i64	ptr,i64	nounwind
-map_popOr	i64	ptr,i64,i64	cold nounwind
+map_popOr	i64	ptr,i64,i64	nounwind
 map_set	void	ptr,i64,i64	nounwind
 map_set_other	void	ptr,i64,i64	nounwind
 map_set_str	void	ptr,i64,i64	nounwind
@@ -472,14 +472,14 @@ set_add_word	void	ptr,i64	nounwind
 set_cookie_	void	ptr,ptr,ptr,ptr	nounwind
 set_copy	ptr	ptr	nounwind
 set_difference	ptr	ptr,ptr	nounwind
-set_discard	void	ptr,i64	cold nounwind
+set_discard	void	ptr,i64	nounwind
 set_find_str	ptr	ptr,i64	nounwind
 set_find_word	ptr	ptr,i64	nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 set_intersection	ptr	ptr,ptr	nounwind
 set_issubset	i64	ptr,ptr	nounwind
 set_issuperset	i64	ptr,ptr	nounwind
 set_pop	i64	ptr	nounwind
-set_remove	void	ptr,i64	cold nounwind
+set_remove	void	ptr,i64	nounwind
 set_symmetric	ptr	ptr,ptr	nounwind
 set_union	ptr	ptr,ptr	nounwind
 set_update	void	ptr,ptr	nounwind

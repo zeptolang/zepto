@@ -203,6 +203,97 @@ fn long_ones(n: int) -> (int, int, str) {
     return (seen, bad, t[-2:] + u[-3:] + s[-4:])
 }
 
+# after a function value in the same function
+fn after_lambda(xs: [int]) -> str {
+    let s = ""
+    for i in range(3) { s += "a" }
+    let ys = sorted(xs, key=x => -x)
+    for y in ys { s += str(y) }
+    return s
+}
+
+# loops that only read the text, between loops that make it longer
+fn read_only(n: int) -> [int] {
+    let s = ""
+    let out: [int] = []
+    for i in range(n) {
+        s += f"{i} "
+        let blanks = 0
+        for j in range(len(s)) {
+            if s[j] == " " { blanks += 1 }
+        }
+        let k = 0
+        while k < len(s) and s[k] != "7" { k += 1 }
+        for w in s.split() {
+            if w == "5" { break }
+            if s.startswith(w + "x") { return out }
+            blanks += 100
+        }
+        try {
+            for j in range(3) {
+                if j == 2 and s.endswith("3 ") { fail(s[:3]) }
+            }
+        } catch e { blanks += len(e) * 1000 }
+        s += "."
+        out.append(blanks)
+        out.append(k)
+    }
+    out.append(len(s))
+    return out
+}
+
+# a function that calls itself
+struct Node { name: str, sub: [Node] = [] }
+fn render(node: Node, deep: int) -> str {
+    let s = ""
+    for i in range(deep) { s += "  " }
+    s += "<" + node.name
+    for q in node.sub { s += "\n" + render(q, deep + 1) }
+    return s + ">"
+}
+
+# the text comes back as another value of the same variable, or of a second one
+fn same(s: str) -> str { return s }
+fn come_back(n: int) -> str {
+    let a = ""
+    let b = ""
+    let seen = 0
+    for i in range(n) {
+        a += "one "
+        b += "zwei "
+        a = same(a)
+        a, b = b, a
+        b = b.strip()
+        seen = (seen * 31 + len(a) * 7 + len(b)) % 1000003
+        if i % 50 == 49 {
+            let old = a
+            a += "!"
+            b = old
+            a = old + a[-1]
+        }
+    }
+    return f"{seen} {len(a)} {len(b)} {a[-12:]}|{b[-12:]}"
+}
+
+# many texts of more than 256 bytes beside a long one that grows in a field: no copy of the long one at every step
+fn cell(parts: [str]) -> str {
+    let c = ""
+    for p in parts { c += p }
+    return c
+}
+fn beside(rows: int) -> int {
+    let page = Node("")
+    let parts = ["0123456789" * 15, "abcdefghij" * 15]
+    let sum = 0
+    for row in range(rows) {
+        let cells = [cell(parts) for k in range(9)]
+        page.name += f"row {row}\n"
+        page.name += cells[row % 9][:20]
+        sum += len(cells)
+    }
+    return sum + len(page.name)
+}
+
 fn main() {
     print(words("a bc,def  ghij,,é漢🙂 x"))
     print(wrapped("the quick brown fox jumps over the lazy dog and runs away from the bear", 16))
@@ -221,6 +312,11 @@ fn main() {
     print(changed(8))
     print(numbers())
     print(long_ones(1000))
+    print(after_lambda([3, 1, 2]))
+    print(read_only(9))
+    print(render(Node("a", [Node("b"), Node("c", [Node("d"), Node("é")])]), 0))
+    print(come_back(400))
+    print(beside(3000))
     let boxes: [Box] = []
     let name = "n"
     for i in range(3) {

@@ -651,10 +651,37 @@ define available_externally hidden double @fsqrt(double %0) #0 {
 declare hidden void @grow_add(ptr, ptr) nounwind
 ;;@grow_char
 declare hidden void @grow_char(ptr, i64) nounwind
-;;@grow_clear
-declare hidden void @grow_clear(ptr) nofree norecurse nosync nounwind willreturn
+;;@grow_clear @grow_end
+define available_externally hidden void @grow_clear(ptr %0) nofree norecurse nosync  willreturn #0 {
+  %2 = getelementptr inbounds i8, ptr %0, i64 32
+  %3 = load i64, ptr %2, align 8
+  %4 = and i64 %3, 15
+  %5 = icmp eq i64 %4, 0
+  br i1 %5, label %8, label %6
+
+6:                                                ; preds = %1
+  call void @grow_end(ptr nonnull %0) nobuiltin nomerge
+  %7 = load i64, ptr %2, align 8
+  br label %8
+
+8:                                                ; preds = %6, %1
+  %9 = phi i64 [ %7, %6 ], [ %3, %1 ]
+  %10 = getelementptr inbounds i8, ptr %0, i64 24
+  %11 = load ptr, ptr %10, align 8
+  store ptr %11, ptr %0, align 8
+  %12 = getelementptr inbounds i8, ptr %11, i64 %9
+  %13 = getelementptr inbounds i8, ptr %0, i64 8
+  store ptr %12, ptr %13, align 8
+  %14 = getelementptr inbounds i8, ptr %0, i64 16
+  store ptr null, ptr %14, align 8
+  ret void
+}
+;;@grow_end
+declare hidden void @grow_end(ptr) nofree norecurse nosync nounwind willreturn
 ;;@grow_int
 declare hidden void @grow_int(ptr, i64) nounwind
+;;@grow_leave
+declare hidden void @grow_leave(ptr) nofree norecurse nosync nounwind willreturn
 ;;@grow_len
 define available_externally hidden i64 @grow_len(ptr readonly %0) nofree norecurse nosync  willreturn #0 {
   %2 = getelementptr inbounds i8, ptr %0, i64 16
@@ -680,20 +707,42 @@ define available_externally hidden i64 @grow_len(ptr readonly %0) nofree norecur
   ret i64 %15
 }
 ;;@grow_new
-define available_externally hidden void @grow_new(ptr %0) nofree norecurse nosync  willreturn #0 {
-  %2 = getelementptr inbounds i8, ptr %0, i64 48
-  %3 = getelementptr inbounds i8, ptr %0, i64 32
-  store ptr %2, ptr %3, align 8
-  %4 = getelementptr inbounds i8, ptr %0, i64 128
-  %5 = getelementptr inbounds i8, ptr %0, i64 40
-  store ptr %4, ptr %5, align 8
-  store ptr %2, ptr %0, align 8
+define available_externally hidden void @grow_new(ptr %0, i64 %1) nofree norecurse nosync  willreturn #0 {
+  %3 = icmp eq i64 %1, 0
+  %4 = getelementptr inbounds i8, ptr %0, i64 40
+  %5 = select i1 %3, ptr null, ptr %4
+  store ptr %5, ptr %0, align 8
   %6 = getelementptr inbounds i8, ptr %0, i64 24
-  store ptr %2, ptr %6, align 8
-  %7 = getelementptr inbounds i8, ptr %0, i64 8
-  store ptr %4, ptr %7, align 8
-  %8 = getelementptr inbounds i8, ptr %0, i64 16
-  store ptr null, ptr %8, align 8
+  store ptr %5, ptr %6, align 8
+  %7 = getelementptr inbounds i8, ptr %5, i64 %1
+  %8 = getelementptr inbounds i8, ptr %0, i64 8
+  store ptr %7, ptr %8, align 8
+  %9 = getelementptr inbounds i8, ptr %0, i64 32
+  store i64 %1, ptr %9, align 8
+  %10 = getelementptr inbounds i8, ptr %0, i64 16
+  store ptr null, ptr %10, align 8
+  ret void
+}
+;;@grow_set @grow_leave
+define available_externally hidden void @grow_set(ptr %0, ptr %1) nofree norecurse nosync  willreturn #0 {
+  %3 = getelementptr inbounds i8, ptr %0, i64 32
+  %4 = load i64, ptr %3, align 8
+  %5 = and i64 %4, 15
+  %6 = icmp eq i64 %5, 0
+  br i1 %6, label %8, label %7
+
+7:                                                ; preds = %2
+  call void @grow_leave(ptr nonnull %0) nobuiltin nomerge
+  br label %8
+
+8:                                                ; preds = %7, %2
+  %9 = getelementptr inbounds i8, ptr %0, i64 24
+  %10 = load ptr, ptr %9, align 8
+  %11 = getelementptr inbounds i8, ptr %0, i64 8
+  store ptr %10, ptr %11, align 8
+  store ptr %10, ptr %0, align 8
+  %12 = getelementptr inbounds i8, ptr %0, i64 16
+  store ptr %1, ptr %12, align 8
   ret void
 }
 ;;@grow_text

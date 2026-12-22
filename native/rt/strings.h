@@ -37,17 +37,23 @@ i64 strIs4(Str *s, i64 n, i64 both);
 Str *str_next_line(Str *s, i64 *at);     // the line at byte *at (as str_splitlines cuts them), 0 at the end
 
 // A variable that takes s += x in a loop (selfgen/growing.zepto) is a Growing in the frame of its function: the bytes lie in
-// a buffer with room behind them, and a text is made when the variable is read. A short one is a copy. From 256 bytes on
-// the text is the buffer itself: the room behind it goes to the buffers of s + x above, and comes back from there with the
-// next +=, unless somebody else has used it.
+// a buffer with room behind them, and a text is made when the variable is read. The text is a copy, and the buffer serves the
+// next value too; but one that is long, or read more than once while it grows, is the buffer itself: more bytes come behind
+// those of the text. Behind the struct lies its first buffer, if the function has given it one.
 typedef struct {
-    u8 *at, *end;        // the next byte and the end of the room, both 0 if the value lies only in `made`
-    Str *made;           // the value as a text, 0 if it has grown since
-    u8 *p;               // where the value begins, if `at` is not 0
-    u8 *base, *base_end; // the room for the next value that begins empty
-    u8 own[80];
-} Growing;               // 16 words: GROWING in growing.zepto
-void grow_new(Growing *g); // the empty text
+    u8 *at, *end; // the next byte and the end of the room. at == p and `made`: the value lies only there, and end is p too
+    Str *made;    // the value as a text, 0 if it has grown since
+    u8 *p;        // the buffer
+    i64 how;      // its size, and in the lowest four bits GROW_
+} Growing;        // 5 words: GROWING in growing.zepto
+enum {
+    GROW_GONE = 1,   // another value gets another buffer: a text lies in this one, or it is large
+    GROW_SHARED = 2, // it comes from the buffers of s + x, and goes back there with the text
+    GROW_READ = 4,   // a text has been made of the value since it began
+    GROW_TWO = 8,    // its first two parts were joined without a buffer: many variables get no more
+    GROW_ALL = 15
+};
+void grow_new(Growing *g, i64 own); // the empty text; own bytes (a multiple of 16) lie behind the struct
 void grow_clear(Growing *g);
 void grow_set(Growing *g, Str *s);
 void grow_add(Growing *g, Str *s);

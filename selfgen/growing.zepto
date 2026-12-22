@@ -2,7 +2,8 @@
 # frame of its function, a buffer with room behind the bytes. Every step writes only its own bytes, and a text is made
 # when the variable is read. All other uses of the variable go through ident, set_var and declare as before.
 
-let GROWING = 16  # its words
+let GROWING = 5       # its words
+let GROWING_OWN = 10  # and those of its first buffer. A function that can call itself has none: it must reach nearly as deep as before
 
 # growing_vars finds these variables: they are declared by a `let` outside of the loop, and no function value uses them.
 fn growing_vars(g: NG, w_start: fn(Walk)) -> {str} {
@@ -72,12 +73,13 @@ fn growing_at(g: NG, id: str) -> int {
 }
 
 fn growing_declare(g: NG, id: str, v: int) {
+    let own = if g.deep { 0 } else { GROWING_OWN }
     if id not in g.growing_at {
         g.growing_at[id] = g.f.frame_words
-        g.f.frame_words += GROWING
+        g.f.frame_words += GROWING + own
     }
     let at = growing_at(g, id)
-    g.rt("grow_new", none, [at])
+    g.rt("grow_new", none, [at, g.konst(8 * own)])
     if v != no_reg { g.rt("grow_set", none, [at, v]) }
 }
 
@@ -116,4 +118,103 @@ fn growing_len(g: NG, x: Expr) -> int {
     let s = if g.bare(x) { g_sym(g, x) } else { none }
     if s == none or s!.id not in g.growing_at { return no_reg }
     return g.rt("grow_len", ty_int, [growing_at(g, s!.id)])
+}
+
+# growing_hold is called before the loop s: for the variables that it reads and never changes, their texts are taken here,
+# once, and serve as variables like others until the loop ends. It gives what g.growing_at must be again then.
+fn growing_hold(g: NG, s: Stmt) -> {str: int} {
+    let before = g.growing_at
+    if len(before) == 0 { return before }
+    let read: {str} = set()
+    let changed: {str} = set()
+    Walk((t: Stmt) => {
+        match t {
+            LetS(_, pat, _, _) => {
+                if pat.sym != none { changed.add(pat.sym!.id) }
+            }
+            AssignS(_, targets, _, _) => {
+                for to in targets {
+                    let v = g_sym(g, to)
+                    if v != none { changed.add(v!.id) }
+                }
+            }
+            _ => {}
+        }
+        return true
+    }, (e: Expr) => {
+        let v = g_sym(g, e)
+        if v != none and v!.id in before { read.add(v!.id) }
+        return match e {  # its length needs no text
+            Call(_, callee, args, _) => not (callee_name(callee) == "len" and len(args) == 1 and g_sym(g, args[0]) != none)
+            _ => true
+        }
+    }).stmt(s)
+    let hold = [id for id in read if id not in changed]
+    if len(hold) == 0 { return before }
+    hold.sort()
+    for id in hold {
+        g.vars[id] = g.rt("grow_text", ty_str, [growing_at(g, id)])
+    }
+    g.growing_at = {id: at for id, at in before.items() if id not in hold}
+    return before
+}
+
+fn growing_release(g: NG, before: {str: int}) {
+    if len(before) == 0 { return }
+    for id in before {
+        if id in g.vars { g.vars.pop(id) }
+    }
+    g.growing_at = before
+}
+
+# deep_functions gives the functions that may call themselves, by fn_key: what is left when those that call nothing of the
+# program, and those that nobody calls, are taken away again and again. (So also some that lie between two of them.)
+fn deep_functions(g: NG, all: [FnDecl]) -> {str} {
+    let calls: {str: {str}} = {}
+    for f in all {
+        let out: {str} = set()
+        Walk((s: Stmt) => true, (e: Expr) => {
+            match e {
+                Call(p, _, args, _) => {
+                    let info = g.c.calls.get(call_key(p, len(args)))
+                    if info != none and info!.method != none { out.add(fn_key(info!.method!)) }
+                }
+                Ident(_, _) => {
+                    let s = g_sym(g, e)
+                    if s != none and s!.decl != none { out.add(fn_key(s!.decl!)) }
+                }
+                _ => {}
+            }
+            return true
+        }).block(f.body)
+        calls[fn_key(f)] = out
+    }
+    let left = {k for k in calls}
+    for turned in [false, true] {
+        let to: {str: [str]} = {}  # who calls it, then whom it calls
+        let n: {str: int} = {}
+        for k in left {
+            n[k] = 0
+            to[k] = []
+        }
+        for k in left {
+            for q in calls[k] {
+                if q in left {
+                    let a = if turned { q } else { k }
+                    n[a] += 1
+                    to[if turned { k } else { q }].append(a)
+                }
+            }
+        }
+        let next = [k for k, v in n.items() if v == 0]
+        while len(next) > 0 {
+            let k = next.pop()
+            left.discard(k)
+            for a in to[k] {
+                n[a] -= 1
+                if n[a] == 0 { next.append(a) }
+            }
+        }
+    }
+    return left
 }

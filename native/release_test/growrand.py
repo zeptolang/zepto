@@ -28,7 +28,7 @@ class Gen:
     def part(self):
         r = self.r
         return r.choice([self.lit, self.lit, self.lit, lambda: 'c1', lambda: 'c1', lambda: 'str(n)', lambda: 'str(n * n * 7919)', lambda: 'str(-n)', lambda: 's[n % len(s)]', lambda: 'w', lambda: 's',
-            lambda: f'f"{{n}}:{{w}}"', lambda: f'f"<{{n * 1001}}{{c1}}>"', lambda: f'f"{{n:>4}}|{{float(n) / 3.0:.2f}}"', lambda: 'chr(97 + n % 26)', lambda: 'chr(1000 + n * 37)', lambda: 'g', lambda: self.var(),
+            lambda: f'f"{{n}}:{{w}}"', lambda: f'f"<{{n * 1001}}{{c1}}>"', lambda: f'f"{{n:>4}}|{{float(n) / 3.0:.2f}}"', lambda: 'chr(97 + n % 26)', lambda: 'chr(1000 + n * 37)', lambda: 'g', self.whole,
             lambda: self.var() + '[:3]', lambda: f'more({self.var()}[:5])', lambda: f'risky(w, n)', lambda: f'str(len({self.var()}))'])()
     def cond(self):
         r = self.r; v = self.var()
@@ -50,7 +50,13 @@ class Gen:
             return tuple(f'{p}if {c} {{\n{a[i]}{p}}}' + (f' else {{\n{b[i]}{p}}}' if b else '') + '\n' for i in (0, 1))
         if d < 5 and k < 0.92:
             a = self.block(d + 1, 3); return tuple(f'{p}try {{\n{a[i]}{p}}} catch e {{ {v} = {y} }}\n' for i, y in ((0, f'{v} + e'), (1, f'cat({v}, e)')))
-        if d < 4 and k < 0.97:
+        if d < 4 and k < 0.94:  # a loop that only reads the variable (or its length), and may leave early
+            self.deep += 1; j = f'j{self.deep}'; end = r.choice(['', '', 'break', 'continue', f'out.append({v}[{j}:{j} + 9])'])
+            h = r.choice([f'for {j} in range(3)', f'for {j} in range(len({v}) % 7)', f'for {j} in {v}[:9].split("b")'])
+            what = r.choice([f'{v}.endswith("a")', f'{v} < "b"', f'len({v}) > 20', f'{v} == ""', f'{v} == {self.var()}']); word = r.choice([f'str(len({v}))', f'hash_of({v})', f'{v}[:3]'])
+            if 'split' in h: end = '' if v in end else end
+            return (f'{p}{h} {{\n{p}    if {what} {{ {end or "n += 1"} }}\n{p}    out.append({word})\n{p}}}\n',) * 2
+        if d < 4 and k < 0.98:
             # a loop in a loop takes a short text: a sum of sums over all pieces of a long one copies gigabytes in the second function
             self.deep += 1; self.loops += 1; j = f'j{self.deep}'; a = self.block(d + 1, 3); self.loops -= 1
             h = r.choice([f'for {j} in range(n % {r.randint(2, 9)}) {{', f'for {j} in {"w[:9]" if self.loops else "w"}.split("b") {{'])
@@ -60,14 +66,14 @@ class Gen:
         xs = [self.stmt(d) for _ in range(self.r.randint(1, n))]
         return tuple(''.join(x[i] for x in xs) for i in (0, 1))
     def function(self, j):
-        r = self.r; self.vars = ['a', 'b', 'c', 't']; body = self.block(2, 9); most = r.choice([40, 300, 3000, 100000])
+        r = self.r; self.vars = ['a', 'b', 'c', 't']; body = self.block(2, 9); most = r.choice([40, 300, 3000, 100000]); again = r.random() < 0.3
         text = ''
         for i, name in ((0, 'f'), (1, 'g')):
             lets = [self.first[v] for v in 'abc'] if i else [r.choice(['""', '""', '"start"', 'whole("w")', 's']) for _ in 'abc']
             if not i: self.first = dict(zip('abc', lets))
             text += f'fn {name}{j}(s: str, g: str, out: [str]) {{\n' + (f'    let q = Q({", ".join(lets)}, "")\n' if i else ''.join(f'    let {v} = {x}\n' for v, x in zip('abc', lets)))
             text += '    let n = 0\n    for c1 in s {\n        n += 1\n        let w = s[n // 2:n]\n' + ('        q.t = ""\n' if i else '        let t = ""\n') + body[i]
-            text += ''.join(f'        if len(@{v}) > {most} {{ @{v} = "" }}\n' for v in 'abc') + '    }\n    out.append(@a)\n    out.append(@b + "|" + @c)\n}\n'
+            text += ''.join(f'        if len(@{v}) > {most} {{ @{v} = "" }}\n' for v in 'abc') + '    }\n' + (f'    if len(s) > 9 {{ {name}{j}(s[:len(s) // 3], g, out) }}\n' if again else '') + '    out.append(@a)\n    out.append(@b + "|" + @c)\n}\n'
             text = text.replace('@', 'q.' if i else '')
         return text
 for f in range(files):

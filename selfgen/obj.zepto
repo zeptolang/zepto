@@ -129,6 +129,7 @@ fn closure(g: NG, params: [(str, Type)], body: Block, ret: Type, decl_params: [P
     let b = g.b
     let vars = g.vars
     let growing_at = g.growing_at
+    let deep = g.deep
     let is_var = g.is_var
     let raw = g.raw
     let cell = g.cell
@@ -141,6 +142,7 @@ fn closure(g: NG, params: [(str, Type)], body: Block, ret: Type, decl_params: [P
     g.nsyn += 1
     let me_id = f"function {g.nsyn}"
     g.start(name, [(me_id, ty_int)] + params, ret)
+    g.deep = true  # nobody has looked
     g.f.where_name = f.where_name
     no_regs_if_try(g, body)
     let me = g.vars[me_id]
@@ -156,6 +158,7 @@ fn closure(g: NG, params: [(str, Type)], body: Block, ret: Type, decl_params: [P
     g.b = b
     g.vars = vars
     g.growing_at = growing_at
+    g.deep = deep
     g.is_var = is_var
     g.raw = raw
     g.cell = cell

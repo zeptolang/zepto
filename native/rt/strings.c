@@ -896,58 +896,101 @@ Str *strCatN(Str **parts, i64 n) {
 
 // --- a variable that grows ---
 
-// See Growing in strings.h.
+// See Growing in strings.h. The room behind a text that was given out belongs to one owner, or two would write there: to the
+// variable, or to the buffers of s + x. The variable keeps its own: were each of its texts entered there, a few short ones
+// would drive out the long text that somebody else builds with +, and he would copy it at every step. Only a buffer that
+// was taken from there goes back, so `s = f(s); s += x` stays linear when f does + too.
+#define GROW_COPY 4096 // the first text of a value is a copy up to this length
+#define GROW_LARGE (64 << 10)
+
 static __attribute__((noinline)) void grow_more(Growing *g, const u8 *s, i64 n) {
     if (n <= 0) return;
     const u8 *old = g->p;
-    i64 len = g->at - old;
-    if (!g->at) {
+    i64 len = g->at - old, size = g->how & ~GROW_ALL;
+    if (len == 0 && g->made) {
         old = g->made->p, len = g->made->len;
         if (len >= 256)
             for (i64 j = 0; j < NCAT; j++)
                 if (cat_p[j] == old && cat_len[j] == len) {
-                    g->p = cat_p[j], g->at = g->p + len, g->end = g->p + cat_cap[j];
+                    size = cat_cap[j] & ~GROW_ALL;
+                    g->p = cat_p[j], g->how = size | GROW_GONE | GROW_SHARED;
                     cat_p[j] = 0, cat_len[j] = cat_cap[j] = 0, cat_used[j] = 0;
                     break;
                 }
     }
     u8 *q = g->p;
-    if (n > g->end - g->at) {
-        q = g->base;
-        i64 cap = g->base_end - q;
-        if (g->at || len + n > cap) {
-            cap = 2 * (len + n);
-            q = rt_alloc((u64)cap, ATOMIC);
-            if (cap <= 1 << 16) g->base = q, g->base_end = q + cap; // a larger one is not kept for the next value
-        }
-        copy_bytes(q, old, len);
-        g->p = q, g->end = q + cap;
+    if (len + n > size) {
+        size = (2 * (len + n) + 79) & ~GROW_ALL;
+        q = rt_alloc((u64)size, ATOMIC);
+        g->how = size | (g->how & (GROW_SHARED | GROW_READ | GROW_TWO)) | (size > GROW_LARGE ? GROW_GONE : 0);
     }
+    if (q != old) copy_bytes(q, old, len);
     copy_bytes(q + len, s, n);
-    g->at = q + len + n, g->made = 0;
+    g->p = q, g->at = q + len + n, g->end = q + size, g->made = 0;
 }
-static __attribute__((noinline)) Str *grow_make(Growing *g) {
-    i64 n = g->at - g->p;
-    if (n < 256) return g->made = n == 0 ? empty() : n == 1 ? one_byte(g->p[0]) : str_new(g->p, n);
+static __attribute__((noinline)) void grow_second(Growing *g, Str *s) { // the value lies only in made, and s comes behind it
+    Str *a = g->made;
+    if (a->len >= 256 || g->how & GROW_TWO) return grow_more(g, s->p, s->len);
+    u8 *p;
+    Str *r = str_buf(a->len + s->len, &p);
+    copy_bytes(p, a->p, a->len);
+    copy_bytes(p + a->len, s->p, s->len);
+    g->made = r, g->how |= GROW_TWO;
+}
+static void grow_share(Growing *g) { // its buffer goes to those of s + x
     i64 old = 0;
     for (i64 j = 1; j < NCAT; j++)
         if (cat_used[j] < cat_used[old]) old = j;
-    cat_p[old] = g->p, cat_len[old] = n, cat_cap[old] = g->end - g->p, cat_used[old] = ++cat_clock;
-    if (g->base == g->p) g->base = g->own, g->base_end = g->own + sizeof g->own;
-    g->at = g->end = 0;
-    return g->made = view_alloc(g->p, n);
+    cat_p[old] = g->p, cat_len[old] = g->at - g->p, cat_cap[old] = g->end - g->p, cat_used[old] = ++cat_clock;
 }
-void grow_clear(Growing *g) { g->p = g->at = g->base, g->end = g->base_end, g->made = 0; }
-void grow_new(Growing *g) {
-    g->base = g->own, g->base_end = g->own + sizeof g->own;
-    grow_clear(g);
+static __attribute__((noinline)) Str *grow_make(Growing *g) {
+    u8 *p = g->p;
+    i64 n = g->at - p;
+    if (n < 256) return g->made = n == 0 ? empty() : n == 1 ? one_byte(p[0]) : str_new(p, n);
+    if (g->how & GROW_SHARED) {
+        Str *s = view_alloc(p, n);
+        grow_share(g);
+        g->p = g->at = g->end = 0, g->how = 0;
+        return g->made = s;
+    }
+    if (n <= GROW_COPY && !(g->how & GROW_READ)) {
+        g->how |= GROW_READ;
+        return g->made = str_new(p, n);
+    }
+    g->how |= GROW_GONE;
+    return g->made = view_alloc(p, n);
 }
-void grow_set(Growing *g, Str *s) { g->made = s, g->at = g->end = 0; }
+// The value ends, and there is something in `how`.
+__attribute__((noinline)) void grow_end(Growing *g) {
+    if (g->how & GROW_GONE) g->p = 0, g->how = 0;
+    g->how &= ~GROW_ALL;
+}
+// Its text may be the next value of this variable or of another one that grows (s = s.strip(); a, b = b, a): then the room
+// behind it is not lost.
+__attribute__((noinline)) void grow_leave(Growing *g) {
+    if (g->how & GROW_GONE && g->made && g->at != g->p) grow_share(g);
+    grow_end(g);
+}
+void grow_new(Growing *g, i64 own) {
+    g->p = g->at = own ? (u8 *)(g + 1) : 0, g->end = g->at + own, g->how = own, g->made = 0;
+}
+void grow_clear(Growing *g) {
+    if (g->how & GROW_ALL) grow_end(g);
+    g->at = g->p, g->end = g->p + g->how, g->made = 0;
+}
+void grow_set(Growing *g, Str *s) {
+    if (g->how & GROW_ALL) grow_leave(g);
+    g->at = g->end = g->p, g->made = s;
+}
 Str *grow_text(Growing *g) { return g->made ? g->made : grow_make(g); }
 i64 grow_len(Growing *g) { return g->made ? g->made->len : g->at - g->p; }
 void grow_add(Growing *g, Str *s) {
     i64 n = s->len;
-    if (g->at == g->p) return grow_set(g, s); // the empty text and s: s itself, no copy
+    if (g->at == g->p) { // the empty text and s: s itself, no copy
+        if (g->made && g->made->len) return grow_second(g, s);
+        g->end = g->p, g->made = s;
+        return;
+    }
     if (n >= g->end - g->at) return grow_more(g, s->p, n);
     copy_bytes(g->at, s->p, n);
     g->at += n, g->made = 0;

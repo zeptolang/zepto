@@ -13,8 +13,11 @@
 
 static u64 heap[1 << 20], used; // one case at a time
 // What the runtime keeps beyond a request: never given back, and all of it hangs together, so that it is no leak.
+static u64 lasted, lasted_most = ~0ull;
 static void *lasting(u64 size) {
     static void **last;
+    lasted += size;
+    if (lasted > lasted_most) fprintf(stderr, "a text that grows takes too much memory\n"), exit(1); // see costs
     void **p = calloc(1, size + 16);
     if (!p) abort();
     p[0] = last, last = p;
@@ -214,6 +217,24 @@ static void longer(void) {
     used = 0;
 }
 
+// Texts of nothing but separators, one piece per byte, around the lengths where a loop gets other parts.
+static void only_separators(void) {
+    static u8 b[20000];
+    static const i64 around[] = {16, 64, PART_ALL, 1024, 4096, 8192};
+    for (int k = 0; k < 18; k++) {
+        Str hs = {around[k / 3] + k % 3 - 1, b}, one = {1, b}, *s = &hs;
+        memset(b, k < 9 ? ',' : '\n', sizeof b);
+        List *l = str_split_(s, &one);
+        what = "split of separators", check(l->len == s->len + 1 && same_parts(s, &one, false, l), &one, 0);
+        what = "lines of line ends", check(same_parts(s, 0, true, str_splitlines(s)), &one, 0);
+        memset(b, ' ', sizeof b), b[s->len / 2] = 'x', b[s->len - 1] = 'y';
+        what = "words of blanks", check(same_parts(s, 0, false, str_split(s)), &one, 0);
+        for (i64 i = 0; i < s->len; i += 2) b[i] = 'x';
+        what = "words of one letter", check(same_parts(s, 0, false, str_split(s)), &one, 0);
+        used = 0;
+    }
+}
+
 static void one(void) {
     Str hs, hx, *s = text(&hs, 0, a_length()), *x = &hx;
     const u8 *p = s->p;
@@ -380,20 +401,22 @@ static void grows(void) {
     static Str *kept[KEEP];
     static u8 *copy[KEEP];
     i64 n[2] = {0, 0}, nkept = 0, long_one = rnd(3) == 0;
-    Growing g[2];
+    struct { u64 before; Growing g; u8 own[80]; u64 after; } two[2] = {{.before = 7, .after = 9}, {.before = 7, .after = 9}};
+    Growing *g[2] = {&two[0].g, &two[1].g};
+    i64 own[2] = {rnd(3) ? 80 : 0, rnd(3) ? 80 : 0};
     nblocks = 0;
-    grow_new(&g[0]), grow_new(&g[1]);
+    grow_new(g[0], own[0]), grow_new(g[1], own[1]);
     u8 b[1200];
     for (i64 step = rnd(200); step >= 0; step--) {
         int k = (int)rnd(2);
-        Growing *v = &g[k];
+        Growing *v = g[k];
         i64 m = rnd(3) ? (i64)rnd(12) : (i64)rnd(long_one ? 1200 : 90);
         for (i64 i = 0; i < m; i++) b[i] = (u8)('a' + rnd(26));
         Str x = {m, b};
         if (n[k] + m > (1 << 18) - 8) m = 0, n[k] = 0, grow_clear(v);
         switch (rnd(12)) {
         case 0: grow_clear(v), n[k] = 0; break;
-        case 1: grow_new(v), n[k] = 0; break;
+        case 1: grow_new(v, own[k]), n[k] = 0; break;
         case 2: { // a text of its own
             Str *s = str_new(b, m);
             grow_set(v, s), memcpy(want[k], b, (size_t)m), n[k] = m;
@@ -401,7 +424,7 @@ static void grows(void) {
         }
         case 3: { // v = v + x by a function, or the value of the other one
             if (rnd(2)) grow_set(v, strCat(grow_text(v), str_new(b, m))), memcpy(want[k] + n[k], b, (size_t)m), n[k] += m;
-            else grow_set(v, grow_text(&g[!k])), memcpy(want[k], want[!k], (size_t)n[!k]), n[k] = n[!k];
+            else grow_set(v, grow_text(g[!k])), memcpy(want[k], want[!k], (size_t)n[!k]), n[k] = n[!k];
             break;
         }
         case 4: strCat(grow_text(v), str_new((const u8 *)"other", 5)); break; // takes the room behind it
@@ -422,6 +445,7 @@ static void grows(void) {
         }
         default: grow_add(v, str_new(b, m)), memcpy(want[k] + n[k], b, (size_t)m), n[k] += m;
         }
+        what = "beside a Growing", check(two[k].before == 7 && two[k].after == 9, &x, 0);
         what = "grow_len", check(grow_len(v) == n[k], &x, 0);
         if (rnd(4) == 0) {
             Str *s = grow_text(v);
@@ -434,10 +458,48 @@ static void grows(void) {
     nblocks = -1, rt_cat_forget(0, (u8 *)~0ull);
 }
 
+// Loops that must stay linear, by the bytes that they take: a copy at every step takes a hundred times as much.
+static void cost(const char *name, u64 most) {
+    if (lasted > most) printf("%s took %llu bytes instead of %llu\n", name, (unsigned long long)lasted, (unsigned long long)most), exit(1);
+    lasted = 0;
+}
+static void costs(void) {
+    struct { Growing g; u8 own[80]; } a, b;
+    u8 bytes[300];
+    memset(bytes, 'x', sizeof bytes);
+    rt_arena_on = false, lasted = 0, lasted_most = 200 << 20;
+    Str *half = str_new(bytes, 150), *few = str_new(bytes, 20), *one = str_new(bytes, 1), *page = few, *s = few;
+    for (i64 i = 0; i < 5000; i++) { // nine texts of 450 bytes between two steps of a long one
+        for (int k = 0; k < 9; k++) grow_new(&b.g, 80), grow_add(&b.g, half), grow_add(&b.g, half), grow_add(&b.g, half), grow_text(&b.g);
+        page = strCat(page, few);
+    }
+    cost("s + x beside short texts", 110 << 20);
+    grow_new(&a.g, 80);
+    for (i64 i = 0; i < 5000; i++) grow_set(&a.g, strCat(grow_text(&a.g), few)), grow_add(&a.g, one); // s = f(s); s += x
+    cost("s = f(s); s += x", 3 << 20);
+    grow_clear(&a.g);
+    for (i64 i = 0; i < 5000; i++) grow_add(&a.g, few), s = grow_text(&a.g); // read at every step
+    cost("s += x; f(s)", 3 << 20);
+    grow_clear(&a.g);
+    for (i64 i = 0; i < 5000; i++) grow_clear(&a.g), grow_add(&a.g, half), grow_add(&a.g, half), s = grow_text(&a.g); // no new buffer for each
+    cost("a buffer for all values", 2 << 20);
+    grow_new(&a.g, 0), grow_new(&b.g, 80), grow_add(&b.g, half);
+    for (i64 i = 0; i < 5000; i++) { // the text itself again, and two variables that change places
+        grow_add(&a.g, few), grow_set(&a.g, grow_text(&a.g)), grow_add(&a.g, few);
+        Str *x = grow_text(&a.g), *y = grow_text(&b.g);
+        grow_set(&a.g, y), grow_set(&b.g, x);
+    }
+    cost("s = s; a, b = b, a", 6 << 20);
+    check(s->len == 300 && page->len == 100020, s, page);
+    rt_arena_on = true, lasted_most = ~0ull, rt_cat_forget(0, (u8 *)~0ull);
+}
+
 int main(int argc, char **argv) {
     i64 n = argc > 1 ? atoll(argv[1]) : 300000;
     rs = (argc > 2 ? strtoull(argv[2], 0, 10) : 1) * 0x9E3779B97F4A7C15ull | 1;
     walls();
+    costs();
+    only_separators();
     if (setjmp(failed)) {
         printf("WRONG: a function failed that must not, near %s\nSIMPLE FAILED\n", what);
         return 1;

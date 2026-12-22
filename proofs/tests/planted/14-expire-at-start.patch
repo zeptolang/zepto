@@ -1,11 +1,11 @@
 --- a/selfnative/regalloc.zepto
 +++ b/selfnative/regalloc.zepto
-@@ -353,7 +353,7 @@
+@@ -362,7 +362,7 @@
          # Give back the registers of intervals that are over.
          let still: [Interval] = []
          for a in active {
--            if a.end < iv.start {
-+            if a.end <= iv.start {
+-            if a.end < iv.start or (a.end == iv.start and fresh[iv.r] and a.r != pools.apart[iv.r]) {
++            if a.end <= iv.start or (a.end == iv.start and fresh[iv.r] and a.r != pools.apart[iv.r]) {
                  let c = f.cls[a.r]
                  let reg = home[a.r]
                  free[c][tier_of[c][reg]].append(reg)

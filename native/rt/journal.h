@@ -28,6 +28,7 @@ Str *journal_why(void); // "cannot store the data: write d/tables.jsonl: no spac
 
 // Writes the file anew if it is mostly history. Called after a transaction, when all its changes are in the tables.
 void journal_compact(void);
+extern void (*rt_journal_compact)(void); // for record.c: the same, 0 in a program without tables
 
 // --- what the tables offer for reading and writing the file (table.c) ---
 

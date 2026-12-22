@@ -1,0 +1,168 @@
+# For `zc link --release`: of the runtime image only the functions and constants that the program can reach. They are moved
+# together, and what they refer to is corrected; the result is an image as load_rt gives it, only smaller. What there is and
+# what refers to what stands in the section .parts of the image, which release/rt_parts.py writes and explains.
+
+# Numbers of 7 bits per byte, the low ones first.
+struct Leb {
+    b: [int]
+    at: int = 0
+
+    fn next(self) -> int {
+        let v = self.b[self.at]
+        self.at += 1
+        if v < 128 { return v }
+        v = v & 127
+        let up = 7
+        while true {
+            let x = self.b[self.at]
+            self.at += 1
+            v = v | ((x & 127) << up)
+            if x < 128 { return v }
+            up += 7
+        }
+        return v
+    }
+}
+
+# The kinds of references, as in release/rt_parts.py; from PART_LO12 on scaled by 1 << (kind - PART_LO12).
+let PART_ADD32 = 0
+let PART_CALL26 = 1
+let PART_ADR21 = 2
+let PART_PAGE = 3
+let PART_LO12 = 4
+
+struct RtPart {
+    at: int  # in the image
+    size: int
+    align: int
+    refs: int  # where its references start in .parts
+    refs_end: int
+    kept: bool = false
+    to: int = 0  # in the smaller image
+}
+
+# rt_uses is every name of the runtime that the program refers to.
+fn rt_uses(p: MachProgram, rt: RtImage) -> [str] {
+    let seen: {str: bool} = {}
+    let note = (s: str) => {
+        if s in rt.syms and not (s in p.fn_at) and not (s in p.m.data_sym) { seen[s] = true }
+    }
+    for pl in p.all {
+        for r in pl.rels { note(r.sym) }
+    }
+    for r in p.m.data_rel { note(r.sym) }
+    return seen.keys()
+}
+
+fn shrink(rt: RtImage, p: MachProgram) -> RtImage {
+    if rt.parts == "" { return rt }
+    let t = Leb(rt.parts.bytes())
+    let unit = t.next()
+    let n = t.next()
+    let parts: [RtPart] = []
+    let end = 0x400
+    let refs = 0
+    for k in range(n) {
+        let at = end + t.next()
+        let size = t.next()
+        let align = 1 << t.next()
+        let more = t.next()
+        parts.append(RtPart(at, size, align, refs, refs + more))
+        refs += more
+        end = at + size
+    }
+    for q in parts {
+        q.refs += t.at
+        q.refs_end += t.at
+    }
+    # part_at is the number of the part at an address of the image; the data is part n.
+    let part_at = (a: int) => {
+        if a >= rt.data { return n }
+        let lo = 0
+        let hi = n
+        while hi - lo > 1 {
+            let mid = (lo + hi) // 2
+            if parts[mid].at <= a { lo = mid } else { hi = mid }
+        }
+        if a < parts[lo].at or a >= parts[lo].at + parts[lo].size { fail(f"native: no part of the runtime is at {a}") }
+        return lo
+    }
+
+    let uses = rt_uses(p, rt)
+    let todo: [int] = []
+    let keep = (k: int) => {
+        if k < n and not parts[k].kept {
+            parts[k].kept = true
+            todo.append(k)
+        }
+    }
+    for s in uses { keep(part_at(rt.syms[s])) }
+    while len(todo) > 0 {
+        let q = parts[todo.pop()]
+        t.at = q.refs
+        while t.at < q.refs_end {
+            let kind = t.next() & 15
+            keep(t.next())
+            if kind >= PART_PAGE { t.next() }
+        }
+    }
+
+    let to = 0x400
+    for q in parts {
+        if not q.kept { continue }
+        q.to = align_up(to, q.align)
+        to = q.to + q.size
+    }
+    # As native/x86/image.ld: 64 KB lie between what is read and what is written.
+    let data_off = align_up(to, 64)
+    let data = data_off + 0x10000
+    let r = RtImage("", {}, data, data + rt.data_end - rt.data, data_off, to, 0x400, rt.machine)
+    let moved = (k: int) => if k == n { data - rt.data } else { parts[k].to - parts[k].at }
+    for s in uses { r.syms[s] = rt.syms[s] + moved(part_at(rt.syms[s])) }
+
+    let out = FileText()
+    out.zeros(0x400)
+    for k, q in enumerate(parts) {
+        if not q.kept { continue }
+        let b = rt.file[q.at:q.at + q.size].bytes()
+        let by = q.to - q.at
+        let at = 0
+        t.at = q.refs
+        while t.at < q.refs_end {
+            let head = t.next()
+            let kind = head & 15
+            at += (head >> 4) * unit
+            let other = t.next()
+            let go = moved(other)
+            let w = b[at] | (b[at + 1] << 8) | (b[at + 2] << 16) | (b[at + 3] << 24)
+            if kind == PART_ADD32 {
+                w += go - by
+            } elif kind == PART_CALL26 {
+                w = (w & 0xfc000000) | ((w + ((go - by) >> 2)) & 0x3ffffff)
+            } elif kind == PART_ADR21 {
+                let far = ((((w >> 5) & 0x7ffff) << 2) | ((w >> 29) & 3)) + go - by
+                w = (w & 0x9f00001f) | ((far & 3) << 29) | (((far >> 2) & 0x7ffff) << 5)
+            } else {
+                let target = t.next() + (if other == n { data } else { parts[other].to })
+                if kind == PART_PAGE {
+                    let far = (target >> 12) - ((q.to + at) >> 12)
+                    w = (w & 0x9f00001f) | ((far & 3) << 29) | (((far >> 2) & 0x7ffff) << 5)
+                } else {
+                    let up = kind - PART_LO12
+                    if target & ((1 << up) - 1) != 0 { fail("native: a misaligned constant of the runtime") }
+                    w = (w & 0xffc003ff) | (((target & 0xfff) >> up) << 10)
+                }
+            }
+            b[at] = w & 255
+            b[at + 1] = (w >> 8) & 255
+            b[at + 2] = (w >> 16) & 255
+            b[at + 3] = (w >> 24) & 255
+        }
+        out.zeros(q.to)
+        out.add(bytes(b))
+    }
+    out.zeros(data_off)
+    out.add(rt.file[rt.data_off:])
+    r.file = out.text()
+    return r
+}

@@ -14,6 +14,7 @@
 // Nothing here may show in what a program does: the order is that of the entries, whatever the hash. Searching changes
 // nothing in a map.
 #include "desc.h"
+#include "escape.h"
 #include "strings.h"
 #include "sys.h"
 #if defined(__aarch64__)
@@ -539,6 +540,7 @@ INLINE bool full(Map *m) { // whether there is no room for one more, or none in 
     return n == m->cap || (m->isize == 0 ? n >= SMALL : ((m->used > n ? m->used : n) + 1) * 2 > m->isize);
 }
 INLINE void append(Map *m, u64 k, u64 v, u64 c, u64 h) {
+    if (m->how == STR) k = (u64)text_own((Str *)k); // it may lie in a frame: escape.h
     i64 i = m->n;
     u64 *es = m->es;
     if (m->isize) put_slot(m->idx, m->isize - 1, h, i, &m->used);

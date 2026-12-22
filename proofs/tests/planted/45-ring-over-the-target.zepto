@@ -1,0 +1,18 @@
+# the arguments change places in a ring, and the function to call is a value
+fn two(a: int, b: int, g: fn(int, int) -> int) -> int {
+    return g(b, a)
+}
+
+fn three(g: fn(int, int, int) -> int, a: int, b: int, c: int) -> int {
+    return g(c, a, b)
+}
+
+fn four(a: int, g: fn(int, int, int) -> int, b: int, c: int) -> int {
+    return g(b, c, a) + g(c, b, a)
+}
+
+fn main() {
+    print(two(1, 2, (x, y) => x * 10 + y))
+    print(three((x, y, z) => x * 100 + y * 10 + z, 1, 2, 3))
+    print(four(1, (x, y, z) => x * 100 + y * 10 + z, 2, 3))
+}

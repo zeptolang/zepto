@@ -2,6 +2,7 @@
 # The runtime with the switches of the tests: a program built with it obeys ZEPTO_TEST_FSYNC, ZEPTO_TEST_KILL and
 # ZEPTO_TEST_CUT, which are not in the runtime of a release (native/rt/journal.c, ZEPTO_RUNTIME_TESTS).
 # An empty file named by ZEPTO_TEST_FSYNC makes every fsync fail, one with something in it only the next.
+# With ZEPTO_TEST_FULL there is no memory for the 503 of a login when too many wait (native/rt/web.c, hashes_wait).
 # A route that allocates outside of its frame (native/rt/gc.c, rt_alloc) ends the service there, not only when there is no memory.
 #   usage: tests/test_runtime.sh OUTDIR      writes OUTDIR/rt_arm64.elf, or rt_amd64.elf on x86-64, for programs of Linux and of macOS
 # On ARM64 it needs GCC and binutils, as native/rt/build.sh, on x86-64 clang, lld and llvm, as native/x86/build.sh; exit

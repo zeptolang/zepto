@@ -1,0 +1,7 @@
+fn both(a: int, b: int) -> bool {
+    let less = a < b
+    if less { print("less") }
+    return less
+}
+
+fn main() { print(both(1, 2), both(2, 1)) }

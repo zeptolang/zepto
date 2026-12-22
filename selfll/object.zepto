@@ -187,6 +187,7 @@ fn obj_link(path: str, target: str, rt: RtImage, tls_path: str) -> str {
     pad_to(m.data, 8)
     m.data_sym["$lines"] = len(m.data)
     m.data.extend(obj_lines(o))
-    if target.startswith("darwin/") { return build_macho(p, rt, tls) }
-    return build_elf(p, rt, tls)
+    let used = shrink(rt, p)
+    if target.startswith("darwin/") { return build_macho(p, used, tls) }
+    return build_elf(p, used, tls)
 }

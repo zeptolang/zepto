@@ -11,6 +11,7 @@
 #include "rt.h"
 #include "strings.h"
 #include "sys.h"
+#include "table.h"
 #include "wait.h"
 
 #if defined(__SANITIZE_ADDRESS__)
@@ -1269,6 +1270,9 @@ static Answer *hashes_wait(void) {
     TryFrame f;
     if (rt_try_enter(&f)) return plain_500;
     if (rec_run) rec_room(); // played back: whether there was no memory for it
+#ifdef ZEPTO_RUNTIME_TESTS
+    if (rec_on != REC_PLAY && test_switch(S("ZEPTO_TEST_FULL"))) fail(S("out of memory")); // the tests: there is none for this answer
+#endif
     Answer *a = json_error(503, S("too many passwords wait to be checked at the moment"));
     rt_try_leave(&f);
     return a;
@@ -3899,6 +3903,7 @@ static Routes *call_routes_src;
 // serve_(port, data, max_body, host) with the routes and every blocks of the program
 void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *es) {
     if (rt_in_test) failc("serve() does not run in a test: reach the routes with call(method, path)");
+    tables_start();
     conns = 0, nconns = capconns = 0;
     coro_all = 0, coro_cur = 0, ncoros = 0;
     stack_give_n = 0, in_spare = (Buf){0};
@@ -4222,6 +4227,7 @@ static Str *trunc_body_300(Str *s) {
 }
 
 Answer *web_call(Str *method, Str *path, Str *body, Str *kind, Str *token_s, void *headers, Routes *rs, Desc *sd) {
+    tables_start();
     if (rt_in_route) failc("`call` cannot run a route while a route runs; call the function that both need");
     bool bad = (method->len > 0 && !token(method)) || path->len == 0 || path->p[0] != '/';
     for (i64 i = 0; i < path->len && !bad; i++)

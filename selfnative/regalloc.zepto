@@ -6,7 +6,7 @@ struct Pools {
     saved: [[int]]  # by class: registers that survive calls
     scratch: [[int]]  # by class: registers that calls destroy
     args: [[int]]  # by class: registers that carry arguments; free between calls
-    # For a processor with instructions of two addresses (selfx86/tidy.zepto), else empty; by virtual register, -1 for none:
+    # What `wishes` finds, or empty; by virtual register, -1 for none:
     want: [int] = []  # the machine register that it would best get
     like: [int] = []  # the virtual register whose machine register it would best get
     apart: [int] = []  # an operand of the instruction that computes it, whose machine register it must not get
@@ -24,6 +24,7 @@ struct Alloc {
     home: [int]
     nslots: int
     used: [{int}]  # by class: the machine registers given out
+    first: [int]  # the values alive where the function begins: parameters, and what a way through it reads that never wrote it
 }
 
 # Sets of registers are lists of 32-bit words (a shift by 63 would overflow an int).
@@ -195,7 +196,7 @@ fn allocate(f: Func, pools: Pools) -> Alloc {
             for i in range(n) {
                 home[i] = ~i
             }
-            return Alloc(home, n, used)
+            return Alloc(home, n, used, [])
         }
         forced = info.forced
         enter_blocks = info.enter_blocks
@@ -412,5 +413,50 @@ fn allocate(f: Func, pools: Pools) -> Alloc {
         home[iv.r] = ~nslots
         nslots += 1
     }
-    return Alloc(home, nslots, used)
+    return Alloc(home, nslots, used, bit_members(live_in[0]))
+}
+
+# wishes says where a value would best live: an argument where the call wants it, a parameter where it comes, a copy where its source
+# is. `args` are the registers of integer arguments (floats: 0 to 7), `result` is that of an integer result or -1. With two_address the
+# result of an operation best lives where its first operand is.
+fn wishes(f: Func, pools: Pools, args: [int], result: int, two_address: bool) {
+    let n = len(f.cls)
+    let want = [-1] * n
+    let like = [-1] * n
+    let apart = [-1] * n
+    let place = (rs: [int]) => {
+        let ni = 0
+        let nf = 0
+        for r in rs {
+            if f.cls[r] == 1 {
+                if nf < 8 and want[r] < 0 { want[r] = nf }
+                nf += 1
+            } else {
+                if ni < len(args) and want[r] < 0 { want[r] = args[ni] }
+                ni += 1
+            }
+        }
+    }
+    place(f.params)
+    for b in f.blocks {
+        for i in b.ins {
+            if is_call(i.op) {
+                if len(i.args) > 0 { place(i.args) }
+                if i.dst != -1 and result >= 0 and want[i.dst] < 0 { want[i.dst] = if f.cls[i.dst] == 1 { 0 } else { result } }
+            } elif two_address {
+                if i.dst != -1 and i.a != -1 and f.cls[i.a] == f.cls[i.dst] and i.op != "load" {
+                    like[i.dst] = i.a
+                    if i.op == "sub" or i.op == "subv" or i.op == "fsub" or i.op == "fdiv" { apart[i.dst] = i.b }
+                }
+            } elif i.op == "mov" {
+                like[i.dst] = i.a
+                if like[i.a] < 0 { like[i.a] = i.dst }
+            } elif i.op == "ret" and i.a != -1 and want[i.a] < 0 {
+                want[i.a] = if f.cls[i.a] == 1 { 0 } else { result }
+            }
+        }
+    }
+    pools.want = want
+    pools.like = like
+    pools.apart = apart
 }

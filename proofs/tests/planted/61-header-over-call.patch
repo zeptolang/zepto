@@ -1,0 +1,11 @@
+--- a/selfnative/tidy.zepto
++++ b/selfnative/tidy.zepto
+@@ -366,7 +366,7 @@
+             let op = value_ops.get(i.op, 0)
+             if op >= 60 {
+                 mem = now
+-                if op == 70 { call = now }
++                if op == 70 and false { call = now }
+             } elif op > 0 {
+                 let a = i.a
+                 let y = i.b

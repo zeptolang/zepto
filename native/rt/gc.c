@@ -466,7 +466,14 @@ static __attribute__((noinline)) void *alloc_slow(u64 size, int kind) {
     return alloc_heap(size, kind);
 }
 
+#ifdef ZEPTO_RUNTIME_TESTS
+extern struct TryFrame *rt_try_top;
+#endif
+
 void *rt_alloc(u64 size, int kind) {
+#ifdef ZEPTO_RUNTIME_TESTS // without memory it would end the service, so it ends it always
+    if (rt_in_route && !rt_try_top) rt_in_route = false, fail(str_c("a route allocates outside of its frame"));
+#endif
     u64 sm1 = size - 1;
     u64 c, sz;
     if (__builtin_expect((int)rt_arena_on | (sm1 >= 64), 0)) {

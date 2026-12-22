@@ -1245,25 +1245,39 @@ static void finish_coro(Coro *co, bool run_next);
 
 static bool web_may_leave(void) { return coro_cur && !rt_seen; }
 
-static _Noreturn void web_leave(void) {
-    Coro *co = coro_cur;
-    co->left = true;
+// Goes back to attempt_once, which knows why from co. Nothing may be allocated here: there may be no memory, and without the
+// frame of the route nothing would catch that, so it would end the service.
+static _Noreturn void leave_route(void) {
     TryFrame *f = rt_route_frame;
     rt_fail_status = rt_fail_has = rt_caught_status = rt_caught_has = 0;
     rt_try_top = f->prev;
 #ifdef RT_ASAN
     __asan_handle_no_return();
 #endif
-    rt_unwind(f, S("hashing"));
+    static Str left; // not initialized here: the image has no relocations
+    left = (Str){4, (const u8 *)"left"};
+    rt_unwind(f, &left);
 }
 
-#define HASHES_WAIT "too many passwords wait to be checked at the moment"
+static _Noreturn void web_leave(void) {
+    coro_cur->left = true;
+    leave_route();
+}
+
+// The frame of the route is gone, or not there yet: this answer needs one of its own.
+static Answer *hashes_wait(void) {
+    TryFrame f;
+    if (rt_try_enter(&f)) return plain_500;
+    Answer *a = json_error(503, S("too many passwords wait to be checked at the moment"));
+    rt_try_leave(&f);
+    return a;
+}
 
 // Runs the route, again and again while a password has to be hashed first.
 static Answer *attempt(Coro *co, Route *r, Req *q) {
     if (!co->in_call) pw_run = rec_on == REC_PLAY ? 0 : &co->run; // a playback has the results, or hashes in place
     if (rec_on == REC_PLAY && rec_run) { // the runs that were thrown away do not count: it begins where the last one began
-        if (!play_again()) return json_error(503, S(HASHES_WAIT));
+        if (!play_again()) return hashes_wait();
         co->losses = rt_data_losses ? rt_data_losses() : 0;
     }
     for (;;) {
@@ -1272,7 +1286,7 @@ static Answer *attempt(Coro *co, Route *r, Req *q) {
         if (!co->left) return a;
         co->left = false;
         if (rec_run) rec_left(hashing >= HASH_MAX);
-        if (hashing >= HASH_MAX) return json_error(503, S(HASHES_WAIT));
+        if (hashing >= HASH_MAX) return hashes_wait();
         hashing++, co->hash_next = 0;
         if (hash_first) hash_last->hash_next = co;
         else hash_first = co, hashed_at = rt_now();
@@ -1299,7 +1313,11 @@ static void hash_slice(void) {
         Coro *co = hash_first;
         if (pw_step(co->run.job, HASH_ROUNDS)) {
             hash_first = co->hash_next, hashing--;
+#ifdef ZEPTO_RUNTIME_TESTS
+            rt_in_route = true, pw_finish(&co->run), rt_in_route = false; // it allocates nothing: rt_alloc would end the service here
+#else
             pw_finish(&co->run);
+#endif
             coro_enter(co);
             if (co->done) finish_coro(co, true);
         }
@@ -1576,13 +1594,7 @@ i64 web_events_begin(Req *q) {
 _Noreturn static void stream_end(Coro *co) {
     if (rec_run) rec_step(1 | co->stream_begun << 1 | co->stream_500 << 2);
     co->stream_ended = true;
-    TryFrame *f = rt_route_frame;
-    rt_fail_status = rt_fail_has = rt_caught_status = rt_caught_has = 0;
-    rt_try_top = f->prev;
-#ifdef RT_ASAN
-    __asan_handle_no_return();
-#endif
-    rt_unwind(f, S("stream ended"));
+    leave_route();
 }
 
 static bool stream_alive(Coro *co) {

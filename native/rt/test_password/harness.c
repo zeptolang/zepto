@@ -127,7 +127,7 @@ static void make(i64 n) {
         } else {
             PwJob *j = pw_begin_hash(p);
             run(j, 100000);
-            h = pw_hash(j);
+            h = pw_hash(j, pw_hash_room());
         }
         printf("M ");
         for (i64 k = 0; k < len; k++) printf("%02x", q[k]);

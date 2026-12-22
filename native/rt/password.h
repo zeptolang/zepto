@@ -18,7 +18,8 @@ typedef struct PwJob PwJob;
 PwJob *pw_begin_hash(Str *p);
 PwJob *pw_begin_check(Str *p, Str *hash); // a broken hash gives a job that is done at once
 i64 pw_step(PwJob *j, i64 rounds);        // does at most that many rounds; 1 when none are left
-Str *pw_hash(PwJob *j);                   // the result of a finished pw_begin_hash
+Str *pw_hash_room(void);                  // an empty text for the result of pw_begin_hash
+Str *pw_hash(PwJob *j, Str *room);        // the result of a finished pw_begin_hash, in that text; allocates nothing
 i64 pw_check(PwJob *j);                   // the result of a finished pw_begin_check
 
 // HASHING BESIDE OTHER REQUESTS. A server with one thread does not want to hash while a route runs. So hash_password_ and
@@ -47,7 +48,7 @@ extern PwRun *pw_run;              // of the request whose route runs now; 0: ha
 extern bool (*pw_may_leave)(void); // may this run be thrown away?
 extern void (*pw_leave)(void);     // that is done; it does not come back
 void pw_again(PwRun *r);           // before every run
-void pw_finish(PwRun *r);          // the work of r->job is done: keeps the result
+void pw_finish(PwRun *r);          // the work of r->job is done: keeps the result; allocates nothing
 Str *pw_token(i64 n);              // random_token: the token of the run before, or 0
 void pw_keep_token(Str *t);        // and the new one
 

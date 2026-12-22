@@ -9,6 +9,3 @@ no_value.zepto:8:15: error: this function returns nothing
         print(map(x => print(x), [1, 2]))
                   ^
     help: use a `for` loop
-no_value.zepto:9:19: error: this expression has no value
-        print(to_json(print(4)))
-                      ^

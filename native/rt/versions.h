@@ -2,7 +2,8 @@
 // holds it, without a lock. A commit makes the next one, under the lock, from the newest one and what it changes.
 //
 // What the next version no longer has goes to a list, and is given back when nobody can need it: when `stored` has reached the
-// version that dropped it (before, a failed fsync may bring the older one back), and nobody holds one that still has it.
+// version that dropped it (before, a failed fsync may bring the older one back), and nobody holds one that still has it. Holding a
+// version is all that is looked at: who still names a row of an older one, as a route that waits for a change of it, holds it too.
 #ifndef ZEPTO_VERSIONS_H
 #define ZEPTO_VERSIONS_H
 #include "shared.h"
@@ -37,15 +38,18 @@ void version_leave(i64 me);                       // also for one who has died
 
 // --- the commit, under the lock ---
 
+// No memory at any of these: nothing has happened, and all that nobody needs has been given back. So once more may work, or else
+// when the disk has come further or somebody has left. Between ready() and the change of the tree nothing else may be taken.
 Version *commit_begin(Space *s); // the next version, to be written, and a space for its trees; 0: no memory
-void *commit_part(Version *w, i64 i, u64 size); // to be written: a copy of the part, or zeros if there is none; 0: no memory
+void *commit_part(Version *w, i64 i, u64 size); // to be written: a copy of the part, or zeros if there is none; its size never changes; 0: no memory
 bool commit_drop(const void *block, u64 made); // the next version no longer has this block, made in that version. False: no memory;
                                                // who does not look at that learns it from commit_publish
-bool commit_publish(Version *w);               // now it counts; w->end and w->time are filled in. False: no memory, nothing has happened
+bool commit_publish(Version *w);               // now it counts; w->end and w->time are filled in. False: no memory. From here on the
+                                               // version before may be gone, but for those who hold it
 void commit_undo(void);                        // instead of commit_publish: nothing has happened
 
-// After a failed fsync, under the lock: what is not stored is lost. The next version has the content of the stored one, and counts
-// as stored at once. newer has to drop all in a part that was made at `since` or later, but not the part itself; it is called for
+// After a failed fsync, by who syncs, and under the lock: what is not stored is lost. The next version has the content of the stored
+// one, and counts as stored at once. newer has to drop all in a part that was made at `since` or later, but not the part itself; it is called for
 // parts of the newest version. Nobody waits any more for a change that he made before the version `waits`. False: no memory,
 // nothing has happened; then the service must start again from its file.
 bool commit_back(u64 waits, void (*newer)(Space *s, i64 i, const void *part, u64 since, void *arg), void *arg);
@@ -54,8 +58,8 @@ void versions_repair(void);                    // after the death of the one who
 
 // --- who syncs ---
 
-// The journal is on the disk up to here. Only who syncs calls this and commit_back, or who has the lock; he needs no number and says -1.
-// me: a holder that holds nothing.
+// The journal is on the disk up to here. me: a holder that holds nothing. There is only one who syncs; if he dies the next one says
+// this first. A version whose line is there already, or that has none, counts as stored as soon as it is published.
 void versions_synced(i64 me, u64 end);
 
 // For tests: every block that belongs to the versions themselves.

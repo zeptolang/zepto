@@ -33,7 +33,7 @@ class Bad(Exception): pass
 
 class Model:
     def __init__(self, name, threads, mem, world=(), mortal=(), final=None, waits=()):
-        """mem: {place: first value}; plain places too. mortal: threads that may be killed at any step. waits: threads that may wait forever at the end. final(world, vars) after the end."""
+        """mem: {place: first value}; plain places too. mortal: threads that may be killed at any step. waits: threads that may wait forever at the end. final(world, vars) after the end; the world has the last values of the places then, too."""
         self.name, self.mortal, self.final, self.waits = name, mortal, final, waits
         self.names = list(threads); self.code = []; self.labels = []
         for t in threads.values():
@@ -57,7 +57,7 @@ class Model:
                 if stuck: return self.report(seen, s, 'nobody can go on, waiting: ' + ', '.join(stuck))
                 ends += 1
                 if self.final:
-                    try: self.final(dict(s[3]), [dict(v) for _, v, _ in s[1]])
+                    try: self.final({p: l[-1][0] for p, l in zip(self.places, s[0]) if isinstance(p, str)} | dict(s[3]), [dict(v) for _, v, _ in s[1]])
                     except AssertionError as e: return self.report(seen, s, 'at the end: ' + str(e))
             for who, n in nexts:
                 n = self.forget(n)

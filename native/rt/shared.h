@@ -4,6 +4,8 @@
 // A worker may be killed between any two instructions of a commit. So every word of the administration is noted, with its old
 // value, before it is changed. A commit counts as soon as its version is published, which is one store. If the worker dies
 // before, shared_repair puts the old words back; the new blocks are free again then, and nobody has seen them.
+// What has been given back may be taken again, and overwritten, in the same commit: so nobody may need it any more, not even if
+// this commit dies.
 #ifndef ZEPTO_SHARED_H
 #define ZEPTO_SHARED_H
 #include "rt.h"
@@ -24,9 +26,9 @@ void *shared_area(void); // zeroed memory of this size for the words of others, 
 void shared_begin(u64 version);   // the number that will be published
 void *shared_take(u64 size);      // a block, to be written; not zeroed; 0: no memory, then shared_repair must follow
 bool shared_give(const void *p);  // a block at the address where it is read. False: not now, there is no room for more notes
-bool shared_ready(u64 blocks);    // so many blocks of at most 8 KB can surely be taken, and as many given
 bool shared_note(u64 *word);      // before a word that others look after is changed. False: no memory, as with shared_take
-void shared_done(void);           // after the version has been published
+bool shared_busy(void);           // half of the room for notes is used: a commit that can end here should do so
+void shared_done(void);           // after the version has been published. One that publishes nothing counts from here on
 // After a death in a commit, or instead of shared_done if there was no memory; `published` is the number of the newest version.
 void shared_repair(u64 published);
 

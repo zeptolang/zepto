@@ -26,7 +26,6 @@ typedef struct Head {
     u64 version; // that this commit will publish
     u64 notes;   // how many there are; 0 between commits
     Word used; // bytes in blocks
-    Word free; // pages in free runs
     Word room[CLASSES]; // the first page of this size that has a free block
     Word runs[BINS];    // the first free run of 2^i pages or more, but fewer than twice as many
 } Head;
@@ -81,7 +80,6 @@ static _Noreturn void damaged(const char *what) {
 // --- notes ---
 
 static bool calm(void) { return head->notes + CALM <= most_notes; } // what follows never needs more
-bool shared_ready(u64 blocks) { return head->free.v >= blocks && head->notes + 2 * CALM * blocks <= most_notes; }
 
 static void note(u64 *at) {
     if (at == last) return;
@@ -118,6 +116,8 @@ static Page *page(u64 pg) { // to change its links or what it is
     return p;
 }
 
+bool shared_busy(void) { return head->notes > most_notes / 2; }
+
 bool shared_note(u64 *word) {
     if (!calm()) return false;
     note(word);
@@ -136,6 +136,7 @@ void shared_done(void) {
     ORDER();
     shared_step();
     head->notes = 0;
+    ORDER();
 }
 
 void shared_repair(u64 published) {
@@ -180,24 +181,21 @@ static void free_run(u64 pg, u64 n) { // it is in no list, and does not touch an
 }
 
 static u64 take_run(u64 n) { // 0: there is none
-    u64 pg = 0;
-    i64 tries = 32;
-    for (Word *b = bin(n); !pg && b < head->runs + BINS; b++)
-        for (u64 at = b->v; at && tries > 0; at = NEXT(pages[at].links), tries -= b == bin(n))
-            if (PAGES(pages[at].what) >= n) {
-                pg = at;
-                break;
-            }
+    Word *own = bin(n);
+    u64 at = own->v, pg = 0;
+    for (i64 tries = 32; at && tries && PAGES(pages[at].what) < n; tries--) at = NEXT(pages[at].links);
+    if (at && PAGES(pages[at].what) >= n) pg = at;
+    for (Word *b = own + 1; !pg && b < head->runs + BINS; b++) pg = b->v; // here all are long enough
+    for (; !pg && at; at = NEXT(pages[at].links)) // the rest of the first list
+        if (PAGES(pages[at].what) >= n) pg = at;
     if (!pg) return 0;
     u64 has = PAGES(pages[pg].what);
     pull(bin(has), pg);
     if (has > n) free_run(pg + n, has - n);
-    set(&head->free, head->free.v - n);
     return pg;
 }
 
 static void give_run(u64 pg, u64 n) {
-    set(&head->free, head->free.v + n);
     u64 before = pages[pg - 1].what, after = pg + n < npages ? pages[pg + n].what : INSIDE;
     if (KIND(after) == FREE) pull(bin(PAGES(after)), pg + n), n += PAGES(after);
     if (KIND(before) == FREE || KIND(before) == FREE_END) pg -= PAGES(before), n += PAGES(before), pull(bin(PAGES(before)), pg);
@@ -333,7 +331,6 @@ bool shared_open(u64 bytes) {
     }
     shared_begin(1);
     free_run(1, npages - 1);
-    set(&head->free, npages - 1);
     shared_done();
     return true;
 }
@@ -346,14 +343,14 @@ void *shared_area(void) {
 // --- for tests ---
 
 const char *shared_check(void (*each)(void *arg, const void *p, u64 size), void *arg) {
-    u64 used = 0, rooms = 0, free = 0, space = 0;
+    u64 used = 0, rooms = 0, free = 0;
     if (head->notes) return "there are notes";
     for (u64 pg = 1, n; pg < npages; pg += n) {
         u64 what = pages[pg].what, c = CLASS(what), live = 0;
         n = PAGES(what);
         if (!n || pg + n > npages) return "a run has no length";
         if (KIND(what) == FREE) {
-            free++, space += n;
+            free++;
             if (n > 1 && pages[pg + n - 1].what != (FREE_END | n << 32)) return "a free run has another end";
             if (pg + n < npages && KIND(pages[pg + n].what) == FREE) return "two free runs touch each other";
         } else if (KIND(what) == LARGE) {
@@ -374,7 +371,6 @@ const char *shared_check(void (*each)(void *arg, const void *p, u64 size), void 
         } else return "a page is of no kind";
     }
     if (used != head->used.v) return "the sum of all blocks is wrong";
-    if (space != head->free.v) return "the number of free pages is wrong";
     for (u64 l = 0; l < CLASSES + BINS; l++) {
         bool run = l >= CLASSES;
         u64 before = 0, *count = run ? &free : &rooms;

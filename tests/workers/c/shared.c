@@ -1,5 +1,6 @@
 // The shared memory (native/rt/shared.c, or the file named by SHARED): random commits against a model of all blocks.
 //   shared steps SEED COMMITS MB     each commit dies at every store that others would see; after the repair all must be as it was before
+//   shared runs SEED COMMITS MB      large blocks come and go: there is no memory only if no free run is long enough
 //   shared kills SEED KILLS MB       a process that commits is ended with kill -9 at a random moment, then another one goes on
 #define SHARED_TEST
 #ifndef SHARED
@@ -46,13 +47,30 @@ static void compare(const char *when) {
     for (i64 i = 0; i < n; i++) if (!filled(have[i].p, have[i].size, have[i].mark)) DIE("%s: a block has been overwritten", when);
 }
 
+// `No memory` must be true: there is no room for notes, or no free run is long enough.
+enum { WORDS = 100 };
+static void need(u64 size) {
+    if (!calm()) return;
+    u64 pages_ = size > SMALL ? (size + SPAGE - 1) / SPAGE : 1, most = 0;
+    for (u64 pg = 1; pg < npages; pg += PAGES(pages[pg].what)) if (KIND(pages[pg].what) == FREE && PAGES(pages[pg].what) > most) most = PAGES(pages[pg].what);
+    if (most >= pages_) DIE("no memory for %llu bytes, but %llu pages are free in one piece", (unsigned long long)size, (unsigned long long)most);
+}
+static void *get(u64 size) { u64 had = head->notes; void *w = shared_take(size); if (!w) need(size); if (head->notes - had > CALM) DIE("%llu notes for one block", (unsigned long long)(head->notes - had)); return w; }
+static bool put_back(const void *p) { u64 had = head->notes; bool good = shared_give(p); if (!good && calm()) DIE("a block is not taken back"); if (head->notes - had > CALM) DIE("%llu notes for one block", (unsigned long long)(head->notes - had)); return good; }
+
+static bool some_words(void) {
+    u64 *words = shared_area();
+    for (i64 k = (i64)(rnd() % 4); k > 0; k--) { u64 i = rnd() % WORDS; if (!shared_note(&words[i])) return false; shared_step(); words[i] = rnd(); }
+    return true;
+}
+
 // The same commit every time that it is called with the same seed.
 static bool commit(u64 version, u64 how, i64 most) {
-    seed = how; shared_begin(version);
+    seed = how; shared_begin(version); if (!some_words()) return false;
     i64 gives = (i64)(rnd() % (u64)most), takes = (i64)(rnd() % (u64)(version / 32 % 2 ? 8 * most : most)); if (rnd() % 16 == 0) gives = n; else if (version / 32 % 2) gives /= 4; // at times it only grows, until there is no memory
-    for (; gives > 0 && n > 0; gives--) { i64 k = (i64)(rnd() % (u64)n); fill(to_write(have[k].p), have[k].size, 1); if (!shared_give(have[k].p)) return false; have[k] = have[--n]; }
+    for (; gives > 0 && n > 0; gives--) { if (rnd() % 8 == 0 && !some_words()) return false; i64 k = (i64)(rnd() % (u64)n); fill(to_write(have[k].p), have[k].size, 1); if (!put_back(have[k].p)) return false; have[k] = have[--n]; }
     for (; takes > 0 && n < MOST; takes--) {
-        u64 size = some_size(); void *w = shared_take(size); if (!w) return false;
+        u64 size = some_size(); void *w = get(size); if (!w) return false;
         have[n] = (Block){to_read(w), size, rnd()}; fill(w, size, have[n].mark); n++;
     }
     return true;
@@ -60,17 +78,17 @@ static bool commit(u64 version, u64 how, i64 most) {
 
 static u8 *before, *after; static u64 admin;
 static void picture(u8 *to) { // all of the administration but what is allowed to differ
-    memcpy(to, head, sizeof(Head)); Head *h = (Head *)to; h->attempt = h->version = h->notes = h->used.noted = h->free.noted = 0;
+    memcpy(to, head, sizeof(Head)); Head *h = (Head *)to; h->attempt = h->version = h->notes = h->used.noted = 0;
     for (int i = 0; i < CLASSES; i++) h->room[i].noted = 0;
     for (int i = 0; i < BINS; i++) h->runs[i].noted = 0;
-    memcpy(to + sizeof(Head), pages, npages * sizeof(Page));
+    memcpy(to + sizeof(Head), pages, npages * sizeof(Page)); memcpy(to + sizeof(Head) + npages * sizeof(Page), shared_area(), 8 * WORDS);
     Page *p = (Page *)(to + sizeof(Head));
     for (u64 i = 0; i < npages; i++) { p[i].noted = 0; if (KIND(p[i].what) != BLOCKS) memset(p[i].bits, 0, sizeof p[i].bits); if (KIND(p[i].what) != BLOCKS && KIND(p[i].what) != FREE) p[i].links = 0; }
     for (u64 i = 1; i < npages; i++) for (u64 len = PAGES(p[i].what), k = 1; k < len; k++) { Page *q = &p[i + k]; q->links = 0; if (k + 1 < len || KIND(p[i].what) == LARGE) q->what = 0; if (k + 1 == len) i += k; } // inside of a run anything may stand
 }
 
 static void steps(u64 start, i64 commits) {
-    admin = sizeof(Head) + npages * sizeof(Page); before = malloc(admin), after = malloc(admin); volatile i64 deaths = 0, full = 0, notes_full = 0;
+    admin = sizeof(Head) + npages * sizeof(Page) + 8 * WORDS; before = malloc(admin), after = malloc(admin); volatile i64 deaths = 0, full = 0, notes_full = 0;
     volatile u64 version = 1; u64 room = most_notes;
     for (volatile i64 c = 0; c < commits; c++) {
         volatile u64 how = (start + (u64)c) * 0x9E3779B97F4A7C15ull | 1; volatile i64 most = c % 8 ? 6 : c % 64 ? 60 : 2000;
@@ -94,6 +112,23 @@ static void steps(u64 start, i64 commits) {
     most_notes = room; shared_begin(version + 1); while (n) if (!shared_give(have[--n].p)) { n++; shared_done(); shared_begin(version + 1); } shared_done();
     compare("at the end"); if (shared_used()) DIE("something is left over");
     printf("steps: %lld commits, %lld deaths, %lld times no memory, %lld times no room for notes\n", (long long)commits, (long long)deaths, (long long)(full - notes_full), (long long)notes_full);
+}
+
+static void runs(i64 commits) {
+    i64 none = 0, m = 0; static void *p[1 << 16]; // a long run behind many short ones, and nothing else is free
+    shared_begin(2); p[m++] = get(7 * SPAGE); for (i64 i = 0; i < 80; i++) p[m++] = get((i % 2 ? 4 : 1) * SPAGE); while ((p[m] = get(SPAGE))) m++;
+    put_back(to_read(p[0])); for (i64 i = 2; i <= 80; i += 2) put_back(to_read(p[i])), p[i] = 0;
+    if (!(p[0] = get(7 * SPAGE))) DIE("no memory"); for (i64 i = 0; i < m; i++) if (p[i]) put_back(to_read(p[i])); shared_done(); compare("runs");
+    for (i64 c = 0; c < commits; c++) {
+        shared_begin((u64)c + 2); i64 kind = c / 1000 % 4; // of all kinds; only of 4 pages; half of them go; then some that are a little longer
+        u64 full = npages * SPAGE * (kind == 0 ? 60 + (u64)c / 4000 % 40 : kind == 2 ? 50 : 98) / 100;
+        for (i64 k = (i64)(rnd() % 8); k > 0; k--) {
+            if (n && (shared_used() > full || kind == 2 || rnd() % 4 < (kind == 0 ? 2 : kind == 3))) { i64 i = (i64)(rnd() % (u64)n); if (!put_back(have[i].p)) DIE("no room for notes"); have[i] = have[--n]; continue; }
+            u64 size = kind == 0 ? 1 + rnd() % (rnd() % 4 ? 40000 : 300000) : kind == 1 ? 4 * SPAGE : 4 * SPAGE + 1 + rnd() % (3 * SPAGE); void *w = get(size); if (!w) { none++; continue; } if (n == MOST) DIE("MOST is too small"); have[n] = (Block){to_read(w), size, rnd()}; fill(w, size, have[n].mark); n++;
+        }
+        shared_done(); if (c % 1000 == 0) compare("large blocks");
+    }
+    printf("runs: %lld commits, %lld times no memory\n", (long long)commits, (long long)none);
 }
 
 // A version is a block with the places and marks of all others; it is published by one store. What it replaces is given back by the
@@ -140,7 +175,7 @@ static void kills(u64 start, i64 many) {
 int main(int argc, char **argv) {
     seed = strtoull(argv[2], 0, 10) * 0x9E3779B97F4A7C15ull | 1; i64 many = atoll(argv[3]);
     if (argc < 5 || !shared_open((u64)atoll(argv[4]) << 20)) DIE("no memory");
-    if (argv[1][0] == 's') steps(seed, many); else kills(seed, many);
+    if (argv[1][0] == 's') steps(seed, many); else if (argv[1][0] == 'r') runs(many); else kills(seed, many);
     printf("SHARED OK\n");
     return 0;
 }

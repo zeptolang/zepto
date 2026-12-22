@@ -7,7 +7,7 @@ ulimit -c 0
 build() { cc -std=gnu11 -O2 $3 -Wall -Wextra -Wno-misleading-indentation -Werror -D_FORTIFY_SOURCE=0 -DZEPTO_RT_VISIBLE -I native/rt -DSHARED="\"$1\"" -o "$2" tests/workers/c/shared.c; }
 all() { # PROGRAM SIZE
     for s in $(seq "$2"); do
-        for a in "steps $s 200 16" "kills $s 200 256"; do timeout 120 "$1" $a > "$t/out" 2>&1 || { echo "$a: $(tail -1 "$t/out" | cut -c1-150)"; return 1; }; if [ -n "$3" ]; then head -1 "$t/out"; fi; done
+        for a in "steps $s 200 16" "runs $s 40000 16" "runs $s 40000 64" "kills $s 200 256"; do timeout 120 "$1" $a > "$t/out" 2>&1 || { echo "$a: $(tail -1 "$t/out" | cut -c1-150)"; return 1; }; if [ -n "$3" ]; then head -1 "$t/out"; fi; done
     done
 }
 here=$(pwd)
@@ -51,4 +51,13 @@ try "the run before is not joined" 'if (KIND(before) == FREE || KIND(before) == 
 try "a large block keeps the mark of a free end" '        put(&page(pg + n - 1)->what, INSIDE);
 ' ''
 try "no room for notes is not looked at" 'if (!calm() || size > npages' 'if (size > npages'
+try "no memory, although a longer run is free" 'for (Word *b = own + 1; !pg && b <' 'for (Word *b = own + 1; !pg && !at && b <'
+try "no memory, although the list has one that is long enough" 'for (; !pg && at; at' 'for (; !pg && at && 0; at'
+try "one block needs more notes than there may be room for" 'CALM = 64' 'CALM = 6'
+try "a word of others is changed without room for its note" 'bool shared_note(u64 *word) {
+    if (!calm()) return false;' 'bool shared_note(u64 *word) {
+    if (!calm()) return true;'
+try "a word of others is not noted" '    note(word);
+' '    (void)word;
+'
 [ $bad = 0 ] && echo "SHARED OK, ALL FOUND" || { echo "SHARED FAILED"; exit 1; }

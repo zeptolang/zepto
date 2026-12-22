@@ -9,7 +9,7 @@ here=$(pwd)
 build() { cc -std=gnu11 -O2 $3 -Wall -Wextra -Wno-misleading-indentation -Werror -D_FORTIFY_SOURCE=0 -DZEPTO_RT_VISIBLE -I native/rt -DVERSIONS="\"$1\"" -o "$2" tests/workers/c/versions.c native/rt/trees.c; }
 all() { # PROGRAM SIZE [say]
     for s in $(seq "$2"); do
-        for a in "model $s 1500 300" "model $((s + 1)) 1500 300" "model $((s + 2)) 1500 60" "model $s 400 20000 16" "steps $s 40 60" "slow $s 10000 5000" "kills $s 2 300"; do
+        for a in "model $s 1500 300" "model $((s + 1)) 1500 300" "model $((s + 2)) 1500 60" "model $s 400 20000 16" "steps $s 40 60" "full $s 60 5000 16" "slow $s 10000 5000" "kills $s 2 300"; do
             timeout 120 "$1" $a > "$t/out" 2>&1; e=$?
             [ $e = 0 ] || { echo "$a: $(tail -1 "$t/out" | cut -c1-150) ($e)"; return 1; }
             if [ -n "$3" ]; then grep -v "VERSIONS OK" "$t/out"; fi
@@ -40,25 +40,47 @@ try "the number in the record that is coming counts as the first one" '         
 ' ''
 try "slow ones are forgotten" 'needed ? !add(&st.slow, g) : !shared_give(g.block)' 'needed ? false : !shared_give(g.block)'
 try "slow ones are never looked at again" 'if (!st.left && st.slow.count &&' 'if (!st.left && st.slow.count && !now &&'
-try "a large commit is given back too slowly" ' + st.due.count / 256;' ';'
-try "slow ones are not looked at when there are many" ' || st.slow.bytes > st.kept + st.kept / 2 + LITTLE)' ')'
+try "slow ones are not looked at when there are many" ' || st.slow.bytes > st.kept + st.kept / 2 + little)' ')'
 try "some slow ones stay when nobody holds anything" '(!n || oldest' '(oldest'
-try "a chunk is given back at once" '    q->first = (u64)c->next, q->at = 0;
-    return add(&st.due, (Gone){c, now, now});' '    q->first = (u64)c->next, q->at = 0;
-    return shared_give(c);'
+try "a large commit is given back too slowly" ' + s->due.count / 256, little' ', little'
+try "a chunk that is used up is given back in the same commit" 'q->first = (u64)chunk(q->first)->next, q->at = 0;' '{ const Chunk *c = chunk(q->first); q->first = (u64)c->next, q->at = 0; if (q->used == (u64)c) q->used = q->first, shared_give(c); }'
+try "a chunk that is used up is given back without a note" '        shared_note((u64 *)to_write(&c->next)); // the block may be something else before this commit counts
+' ''
+try "chunks that are used up stay" 'tidy(&st.due), tidy(&st.slow);' 'tidy(&st.due);'
+try "the chunk of an empty queue is never filled anew" 'if (st.due.first == st.due.last && st.due.at == st.due.end) st.due.at = st.due.end = 0;' ''
+try "it does not stop when the room for notes is used" '        if (shared_busy()) return true;
+' ''
+try "it stops for the notes and does not go on" '        if (shared_busy()) return true;
+' '        if (shared_busy()) return false;
+'
+try "a full memory stays full" '    if (failed) clean(true);
+' ''
+try "a full memory: the chunks of its lists stay" ' || (all && (st.due.used != st.due.first || st.slow.used != st.slow.first));' ';'
+try "a full memory: only what is due is given back" 'if (all && first) st.left' 'if (all && first && !now) st.left'
+try "a full memory: what a slow run holds keeps the rest" 'little = all ? 0 : LITTLE' 'little = LITTLE'
+try "no memory for a node is not noticed" '    failed = true;
+    return (u8 *)' '    return (u8 *)'
 try "the lists are not noted" 'if (!shared_note(&to[i])) failed = true;' ''
-try "the lists change after the version is published" '    shared_step();
-    area->before = newest();' '    shared_step();
-    to[0] = from[0] + 0 * (area->before = newest(), 1), to[4]++;'
-try "after a death the version before does not know the newest one" 'void versions_repair(void) {
-    link_last();' 'void versions_repair(void) {'
-try "the version before is written down too late" '    area->before = newest();
-    atomic_signal_fence(memory_order_seq_cst);
+try "the lists change after the version is published" '    settle();
+    shared_done();
+    clean' '    settle();
+    shared_done();
+    area->state.due.count++;
+    clean'
+try "after a death nothing follows" 'void versions_repair(void) {
+    settle();' 'void versions_repair(void) {'
+try "what follows is done too early" '    settle();
+    shared_done();
+    clean' '    area->before = newest();
     shared_step();
-    atomic_store_explicit(&area->cur, to_read(w), memory_order_release);' '    const Version *b = newest();
-    atomic_store_explicit(&area->cur, to_read(w), memory_order_release);
-    shared_step();
-    area->before = b;'
+    settle();
+    shared_done();
+    clean'
+try "the version before is not forgotten when it is given back" '    area->before = v;
+}' '}'
+try "a version without a line waits for the next one" '    else walk(0);
+' ''
+try "who syncs moves on whatever he finds" '> disk) return;' '> disk && !h) return;'
 try "the old record of a version is lost" 'if (!w || !commit_drop(v, v->no)) {' 'if (!w) {'
 try "the old part is lost" '(was && !commit_drop(was, *was))' '(was && !*was)'
 try "what was made in this commit waits like the others" 'made == now ? shared_give(block) : add' 'made > now ? shared_give(block) : add'
@@ -68,17 +90,17 @@ try "stepping back: the record of the stored version is lost" ' && g.block != st
 try "stepping back: what is newer is lost" '        newer(&s, (i64)i, part, since, arg);
 ' '        (void)newer, (void)arg;
 '
-try "stepping back: the newer part itself is lost" '        good = commit_drop(part, *part);
+try "stepping back: the newer part itself is lost" '        commit_drop(part, *part);
 ' ''
 try "stepping back: one version too few" 'u64 since = b->no + 1;' 'u64 since = b->no + 2;'
-try "stepping back: versions without a line are lost" '    while ((n = atomic_load_explicit(&b->next, memory_order_relaxed)) && n->end <= b->end) b = n;' '    n = 0; if (n) b = n;'
-try "stepping back: it does not count as stored" 'if (v->back && atomic_load' 'if (0 && v->back && atomic_load'
+try "stepping back: it does not count as stored" 'if (v->back) atomic' 'if (0 && v->back) atomic'
 try "stepping back: the next version counts as stored, too" 'w->no = now, w->back = 0;' 'w->no = now;'
 try "stepping back: only the last range is known" 'was->r[first].to < waits) first++;' 'was->r[first].to < waits + 1000) first++;'
 try "stepping back: the old ranges are never forgotten" 'was->r[first].to < waits) first++;' 'was->r[first].to < waits * 0) first++;'
-try "stepping back: the range before is not joined" 'was->r[count - 1].to + 1 == b->no' 'was->r[count - 1].to + 1 == 0'
-try "stepping back: a range ends too early" 'lost->r[count - first].to = v->no;' 'lost->r[count - first].to = v->no - 1;'
+try "stepping back: a version that has stepped back is lost itself" 'l->r[count - first].from = since,' 'l->r[count - first].from = b->back ? b->no : since,'
+try "stepping back: a range ends too early" 'l->r[count - first].to = v->no;' 'l->r[count - first].to = v->no - 1;'
 try "stepping back: the journal does not go back" 'w->end = b->end, w->back' 'w->back'
+try "stepping back: the disk counts further than it got" '    atomic_store_explicit(&area->disk, b->end, memory_order_release); // the' '    // the'
 try "stepping back: the old list of ranges is lost" '(was && !commit_drop(was, was->made))) {
         commit_undo();' '(was && !was->made)) {
         commit_undo();'

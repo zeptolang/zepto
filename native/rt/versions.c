@@ -14,18 +14,18 @@ typedef struct Chunk {
 } Chunk;
 
 typedef struct Queue { // first in, first out
-    u64 first, last; // addresses of chunks: numbers, because they are noted as such
+    u64 used;        // the first chunk that is used up; they go up to `first`, and tidy() gives them back
+    u64 first, last; // all three are addresses of chunks: numbers, because they are noted as such
     u64 at, end;     // the next one in first, and behind the last one in last
     u64 count, bytes;
 } Queue;
 
 typedef struct State {
-    Queue due;    // in the order of until
-    Queue slow;   // what only slow runs still hold
-    u64 dropped;  // how many the last commit added to due
-    u64 oldest;   // the oldest version that was held when the last look at slow began
-    u64 left;     // how many that look still has to see
-    u64 kept;     // bytes in slow when it ended
+    Queue due;  // in the order of until
+    Queue slow; // what only slow runs still hold
+    u64 oldest; // the oldest version that was held when the last look at slow began
+    u64 left;   // how many that look still has to see
+    u64 kept;   // bytes in slow when it ended
 } State;
 
 typedef struct Holder { // each in cache lines of his own. He holds all versions from first to last
@@ -37,22 +37,30 @@ typedef struct Holder { // each in cache lines of his own. He holds all versions
 typedef struct Area {
     const Version *_Atomic cur;
     _Alignas(128) const Version *_Atomic stored;
+    _Atomic u64 disk; // the journal is on the disk up to here
     _Alignas(128) State state;
-    const Version *before; // the newest version when the last commit began
+    const Version *before; // the newest one, but between the publishing of a version and what must follow it: the one before
+    const u8 *nowhere;     // for the nodes of a tree that there is no memory for
     i64 nholders;
     Holder holder[];
 } Area;
 
 static Area *area; // to be written; all have it from the start
-static State st;   // of the commit that goes on; written back when it is published
-static u64 now;    // the number that it makes
-static bool failed; // it has run out of memory somewhere
+
+// Of the commit that goes on:
+static State st;    // written back when it is published
+static u64 now;     // the number that it makes
+static u64 dropped; // how many blocks it has dropped
+static bool failed; // there was no memory somewhere: it will not count
+static i64 astray;  // nodes that have gone nowhere
 
 #ifdef SHARED_TEST
 void shared_step(void);
-extern u64 LITTLE; // so that a test with little data comes to all that is done when much waits
+void versions_walk(void); // while somebody without the lock looks at the next version
+extern u64 LITTLE;        // so that a test with little data comes to all that is done when much waits
 #else
 #define shared_step() ((void)0)
+#define versions_walk() ((void)0)
 enum { LITTLE = 8 << 20 };
 #endif
 
@@ -91,46 +99,64 @@ void version_leave(i64 me) {
     atomic_store_explicit(&h->coming, 0, memory_order_release);
 }
 
-void versions_synced(i64 me, u64 end) {
+// --- what is stored ---
+
+// Moves `stored` to the last version that is on the disk. Who syncs does it when the disk has got further, and who commits when he has
+// published a version: whoever comes last sees what the other one has done. h: 0 for who has the lock, nothing is given back meanwhile.
+static void walk(Holder *h) {
+    if (!h) atomic_thread_fence(memory_order_seq_cst); // between `next` and `disk`; in the other order it is in announce()
+    u64 disk = atomic_load_explicit(&area->disk, memory_order_acquire);
     while (true) {
-        const Version *v = me < 0 ? atomic_load_explicit(&area->stored, memory_order_acquire) : announce(&area->stored, &area->holder[me]);
+        const Version *v = h ? announce(&area->stored, h) : atomic_load_explicit(&area->stored, memory_order_acquire);
         const Version *n = atomic_load_explicit(&v->next, memory_order_acquire);
-        // If somebody else moves `stored` meanwhile, n may be used again and its end be anything; then the exchange fails.
-        if (!n || atomic_load_explicit((const _Atomic u64 *)&n->end, memory_order_relaxed) > end) break;
+        if (!n) return;
+        if (h) versions_walk();
+        // n may be something else by now, with any number in it. Then a later version has been published since v was announced, and who did
+        // that has moved `stored` as far as this disk allows: it does not matter whether we stop here or fail to change it.
+        if (atomic_load_explicit((const _Atomic u64 *)&n->end, memory_order_acquire) > disk) return;
         atomic_compare_exchange_strong_explicit(&area->stored, &v, n, memory_order_seq_cst, memory_order_relaxed);
     }
-    if (me >= 0) version_leave(me);
 }
 
-// --- the lists of what is no longer needed ---
+void versions_synced(i64 me, u64 end) {
+    atomic_store_explicit(&area->disk, end, memory_order_release);
+    walk(&area->holder[me]);
+    version_leave(me);
+}
+
+// --- the queues of what is no longer needed ---
 
 static const Chunk *chunk(u64 at) { return (const Chunk *)at; }
 
 static bool add(Queue *q, Gone g) {
-    u64 done = 0;
-    if (!q->last || q->end == GONE) {
+    if (q->end == GONE || !q->last) {
         Chunk *c = shared_take(sizeof(Chunk));
         if (!c) return false;
+        u64 new = (u64)to_read(c);
         c->next = 0;
-        if (q->last) ((Chunk *)to_write(chunk(q->last)))->next = to_read(c); // needs no note: nobody follows the last one
-        if (!q->first) q->first = (u64)to_read(c), q->at = 0;
-        else if (q->at == GONE && q->first == q->last) done = q->first, q->first = (u64)to_read(c), q->at = 0;
-        q->last = (u64)to_read(c), q->end = 0;
+        if (q->last) ((Chunk *)to_write(chunk(q->last)))->next = chunk(new); // needs no note: nobody follows the last one
+        else q->used = new;
+        if (q->first == q->last && q->at == q->end) q->first = new, q->at = 0; // nothing is left in it
+        q->last = new, q->end = 0;
     }
     ((Chunk *)to_write(chunk(q->last)))->g[q->end++] = g;
     q->count++, q->bytes += shared_size(g.block);
-    // If this commit dies the queue begins with the old chunk again. So that is not given back now, but like all others.
-    return !done || add(&st.due, (Gone){chunk(done), now, now});
+    return true;
 }
 
-static Gone next_gone(const Queue *q) { return chunk(q->first)->g[q->at]; }
-
-static bool skip(Queue *q, u64 size) { // the next one is done
+static void skip(Queue *q, u64 size) { // the next one is done
     q->count--, q->bytes -= size;
-    if (++q->at < GONE || q->first == q->last) return true;
-    const Chunk *c = chunk(q->first);
-    q->first = (u64)c->next, q->at = 0;
-    return add(&st.due, (Gone){c, now, now});
+    if (++q->at == GONE && q->first != q->last) q->first = (u64)chunk(q->first)->next, q->at = 0;
+}
+
+// Chunks that a commit has used up are needed until it counts: if it dies the queue is as before. A later one gives them back.
+static void tidy(Queue *q) {
+    while (q->used != q->first && !shared_busy()) {
+        const Chunk *c = chunk(q->used);
+        q->used = (u64)c->next;
+        shared_note((u64 *)to_write(&c->next)); // the block may be something else before this commit counts
+        shared_give(c);
+    }
 }
 
 static u64 number(const Version *v) { return atomic_load_explicit((const _Atomic u64 *)&v->no, memory_order_relaxed); }
@@ -139,33 +165,29 @@ typedef struct Held {
     u64 first, last;
 } Held;
 
-// Goes through the next ones of a queue. False: no memory.
-static bool look(Queue *q, u64 most, u64 stored, const Held *held, i64 n) {
+// Goes through the next ones of a queue, but no more than *most. True: it had to stop because of the notes.
+static bool look(Queue *q, u64 *most, u64 little, u64 stored, const Held *held, i64 n) {
     bool slow = q == &st.slow;
-    for (u64 may = slow ? st.left : q->count; may && most; may--, most--) { // what comes in meanwhile is not looked at
-        Gone g = next_gone(q);
+    for (u64 may = slow ? st.left : q->count; may && *most; may--, --*most) { // what comes in meanwhile is not looked at
+        if (shared_busy()) return true;
+        Gone g = chunk(q->first)->g[q->at];
         if (g.until > stored) break;
         bool needed = false;
         for (i64 i = 0; i < n; i++) needed |= held[i].first < g.until && g.made <= held[i].last;
-        if (needed && !slow && q->bytes < LITTLE) break; // most runs end soon: wait for them
+        if (needed && !slow && q->bytes < little) break; // most runs end soon: wait for them
         u64 size = shared_size(g.block);
-        if (needed ? !add(&st.slow, g) : !shared_give(g.block)) return false;
-        if (!skip(q, size)) return false;
+        if (needed ? !add(&st.slow, g) : !shared_give(g.block)) break; // no memory for a chunk: it waits here
+        skip(q, size);
         st.left -= slow;
     }
-    return true;
+    return false;
 }
 
-// Gives back what nobody needs any more. In each commit more than the last one has dropped, so that it never gets behind, but not
-// all at once. What waits is what runs hold, or held when the last look at slow ended, half as much again, what the last commits
-// dropped or what is not on the disk yet, and a few times LITTLE.
-static bool give_back(void) {
+static bool give_back(u64 *slow, u64 *due, u64 little) {
     u64 stored = atomic_load_explicit(&area->stored, memory_order_acquire)->no; // before the fence, the holders after it
     atomic_thread_fence(memory_order_seq_cst);
     Held held[area->nholders];
-    u64 oldest = ~(u64)0, most = 32 + st.dropped;
-    u64 more = 2 * most + st.due.count / 256; // after a very large commit much may wait until it is on the disk
-    most += st.slow.count / 256;
+    u64 oldest = ~(u64)0;
     i64 n = 0;
     for (i64 i = 0; i < area->nholders; i++) {
         const Holder *h = &area->holder[i];
@@ -181,48 +203,82 @@ static bool give_back(void) {
         held[n++] = (Held){from, to};
         if (from < oldest) oldest = from;
     }
-    if (!st.left && st.slow.count && (!n || oldest != st.oldest || st.slow.bytes > st.kept + st.kept / 2 + LITTLE)) st.left = st.slow.count, st.oldest = oldest;
+    if (!st.left && st.slow.count && (!n || oldest != st.oldest || st.slow.bytes > st.kept + st.kept / 2 + little)) st.left = st.slow.count, st.oldest = oldest;
     if (st.left) {
-        if (!look(&st.slow, most, stored, held, n)) return false;
+        if (look(&st.slow, slow, little, stored, held, n)) return true;
         if (!st.left) st.kept = st.slow.bytes;
     }
-    return look(&st.due, more, stored, held, n);
+    return look(&st.due, due, little, stored, held, n);
 }
 
-bool commit_drop(const void *block, u64 made) {
-    bool good = made == now ? shared_give(block) : add(&st.due, (Gone){block, made, now}); // made now: nobody has seen it
-    st.dropped += made != now;
-    failed |= !good;
-    return good;
+static void save(void) { // the queues, word by word
+    u64 *to = (u64 *)&area->state;
+    const u64 *from = (const u64 *)&st;
+    _Static_assert(sizeof(State) == 17 * 8, "State has words only");
+    for (u64 i = 0; i < sizeof(State) / 8 && !failed; i++) {
+        if (to[i] == from[i]) continue;
+        if (!shared_note(&to[i])) failed = true;
+        shared_step();
+        if (!failed) to[i] = from[i];
+    }
+}
+
+static const Version *newest(void) { return atomic_load_explicit(&area->cur, memory_order_relaxed); } // only who has the lock changes it
+
+// Gives back what nobody needs any more, in commits of their own, which publish nothing. So what is given back stays so, whatever
+// becomes of the next commit, and since it needs no memory a full one always gets empty again. A commit does more here than it has
+// dropped itself; a little more if much waits, so that a very large one, which waits for the disk at first, is worked off without
+// a long pause. What waits is what runs hold, or held when the last look at slow ended, half as much again, what the last commits
+// have dropped or what is not on the disk yet, and a few times LITTLE. all: the memory is full.
+static void clean(bool all) {
+    const State *s = &area->state;
+    u64 slow = all ? ~(u64)0 : 32 + dropped + s->slow.count / 256, due = all ? ~(u64)0 : GONE + 2 * dropped + s->due.count / 256, little = all ? 0 : LITTLE;
+    for (bool more = true, first = true; more; first = false) {
+        shared_begin(newest()->no + 1);
+        st = area->state, failed = false;
+        tidy(&st.due), tidy(&st.slow);
+        if (all && first) st.left = st.kept = 0; // a look at all of the slow ones begins
+        more = give_back(&slow, &due, little) || (all && (st.due.used != st.due.first || st.slow.used != st.slow.first));
+        if (st.due.first == st.due.last && st.due.at == st.due.end) st.due.at = st.due.end = 0; // empty: its chunk can be filled anew
+        save(); // half of the room for notes is left
+        shared_done();
+    }
 }
 
 // --- the commit ---
 
+bool commit_drop(const void *block, u64 made) {
+    bool good = !failed && (made == now ? shared_give(block) : add(&st.due, (Gone){block, made, now})); // made now: nobody has seen it
+    dropped += made != now;
+    failed |= !good;
+    return good;
+}
+
+// A change of a tree cannot stop in the middle. If there is no memory for a node it goes on with one that nobody will ever see.
 static bool ready(Space *s, i64 nodes) {
-    (void)s;
-    return shared_ready(2 * (u64)nodes); // a chunk for what is dropped, too
+    (void)s, (void)nodes;
+    return !failed;
 }
 static void *take(Space *s, u64 size) {
     (void)s;
-    return shared_take(size);
+    void *p = failed ? 0 : shared_take(size);
+    if (p) return p;
+    failed = true;
+    return (u8 *)to_write(area->nowhere) + TREE_MOST * (astray++ % TREE_NODES);
 }
 static void drop(Space *s, const void *node) {
     (void)s;
     commit_drop(node, *(const u64 *)node);
 }
 
-static const Version *newest(void) { return atomic_load_explicit(&area->cur, memory_order_relaxed); } // only who has the lock changes it
-
 Version *commit_begin(Space *s) {
-    _Static_assert(sizeof(State) == 16 * 8, "it is copied and noted word by word");
     const Version *v = newest();
     now = v->no + 1;
     shared_begin(now);
-    st = area->state, failed = false;
-    bool good = give_back();
-    st.dropped = 0;
+    st = area->state, dropped = 0, failed = false, astray = 0;
     u64 size = sizeof(Version) + 8 * v->nparts;
-    Version *w = good ? shared_take(size) : 0;
+    Version *w = shared_take(size);
+    failed = !w;
     if (!w || !commit_drop(v, v->no)) {
         commit_undo();
         return 0;
@@ -237,7 +293,7 @@ Version *commit_begin(Space *s) {
 void *commit_part(Version *w, i64 i, u64 size) {
     const u64 *was = w->part[i];
     if (was && *was == now) return to_write(was);
-    u64 *p = shared_take(size);
+    u64 *p = failed ? 0 : shared_take(size);
     failed |= !p;
     if (!p || (was && !commit_drop(was, *was))) return 0;
     if (was) memcpy(p, was, size);
@@ -247,90 +303,91 @@ void *commit_part(Version *w, i64 i, u64 size) {
     return p;
 }
 
-static void link_last(void) { // the version before the newest one knows the newest one, and what has stepped back is stored
+// What must follow the publishing, also if the one who has published is dead. Nothing has been given back since.
+static void settle(void) {
     const Version *v = newest(), *b = area->before;
-    if (b != v) atomic_store_explicit(&((Version *)to_write(b))->next, v, memory_order_release);
-    if (v->back && atomic_load_explicit(&area->stored, memory_order_relaxed)->no < v->no) {
-        atomic_signal_fence(memory_order_seq_cst);
-        shared_step();
-        atomic_store_explicit(&area->stored, v, memory_order_seq_cst);
-    }
+    if (b == v) return;
+    atomic_store_explicit(&((Version *)to_write(b))->next, v, memory_order_release);
+    atomic_signal_fence(memory_order_seq_cst); // who looks at it after a death must see these stores in this order
+    shared_step();
+    if (v->back) atomic_store_explicit(&area->stored, v, memory_order_release);
+    else walk(0);
+    atomic_signal_fence(memory_order_seq_cst);
+    shared_step();
+    area->before = v;
 }
 
 bool commit_publish(Version *w) {
-    u64 *to = (u64 *)&area->state;
-    const u64 *from = (const u64 *)&st;
-    for (u64 i = 0; i < sizeof(State) / 8 && !failed; i++) {
-        if (to[i] == from[i]) continue;
-        if (!shared_note(&to[i])) failed = true;
-        shared_step();
-        if (!failed) to[i] = from[i];
-    }
+    save();
     if (failed) {
         commit_undo();
         return false;
     }
     shared_step();
-    area->before = newest();
+    atomic_store_explicit(&area->cur, to_read(w), memory_order_release);
     atomic_signal_fence(memory_order_seq_cst);
     shared_step();
-    atomic_store_explicit(&area->cur, to_read(w), memory_order_release);
-    atomic_signal_fence(memory_order_seq_cst); // who looks at it after a death must see these stores in this order
-    shared_step();
-    link_last(); // only now: if this commit had died before, the block would be free again
+    settle();
     shared_done();
+    clean(false);
     return true;
 }
 
-void commit_undo(void) { shared_repair(now - 1); }
+void commit_undo(void) {
+    shared_repair(now - 1);
+    if (failed) clean(true);
+}
+
+void versions_repair(void) {
+    settle();
+    shared_repair(newest()->no);
+}
 
 // What the stored version has and a later one no longer had is part of the newest version again: it must leave the queue.
 static bool revive(const Version *stored) {
     const Queue q = st.due;
-    st.due = (Queue){0};
+    st.due.end = GONE, st.due.count = 0, st.due.bytes = 0; // what stays goes into new chunks behind the old ones
     u64 at = q.at;
-    for (const Chunk *c = chunk(q.first); c; c = (u64)c == q.last ? 0 : c->next, at = 0) {
+    for (const Chunk *c = chunk(q.first); c; c = (u64)c == q.last ? 0 : c->next, at = 0)
         for (u64 i = at; i < ((u64)c == q.last ? q.end : GONE); i++) {
             Gone g = c->g[i];
             if (g.made <= stored->no && stored->no < g.until && g.block != stored) continue; // (its record is not used again)
             if (!add(&st.due, g)) return false;
         }
-        if (!add(&st.due, (Gone){c, now, now})) return false;
-    }
+    if (st.due.last == q.last) st.due.first = q.last, st.due.at = GONE; // nothing stays
+    else st.due.first = (u64)chunk(q.last)->next, st.due.at = 0;
     return true;
 }
 
 bool commit_back(u64 waits, void (*newer)(Space *s, i64 i, const void *part, u64 since, void *arg), void *arg) {
-    const Version *v = newest(), *b = atomic_load_explicit(&area->stored, memory_order_relaxed), *n;
-    while ((n = atomic_load_explicit(&b->next, memory_order_relaxed)) && n->end <= b->end) b = n; // these have no line that could be lost
-    atomic_store_explicit(&area->stored, b, memory_order_seq_cst);
+    const Version *v = newest(), *b = atomic_load_explicit(&area->stored, memory_order_relaxed);
+    atomic_store_explicit(&area->disk, b->end, memory_order_release); // the journal goes on from here, with the same places once more
     if (b == v) return true;
     Space s;
     Version *w = commit_begin(&s);
     if (!w) return false;
     u64 since = b->no + 1;
-    bool good = revive(b);
-    for (u64 i = 0; good && i < v->nparts; i++) {
+    failed |= !revive(b);
+    for (u64 i = 0; !failed && i < v->nparts; i++) {
         const u64 *part = v->part[i];
         w->part[i] = b->part[i];
         if (!part || *part < since) continue;
         newer(&s, (i64)i, part, since, arg);
-        good = commit_drop(part, *part);
+        commit_drop(part, *part);
     }
-    // The new range. If the one before ends just before the stored version, nobody made that one: it has stepped back, too.
     const Lost *was = v->lost;
-    u64 first = 0, count = was ? was->n : 0, from = since;
+    u64 first = 0, count = was ? was->n : 0;
     while (first < count && was->r[first].to < waits) first++;
-    if (first < count && was->r[count - 1].to + 1 == b->no) from = was->r[--count].from;
-    Lost *lost = good ? shared_take(sizeof(Lost) + (count - first + 1) * sizeof was->r[0]) : 0;
-    if (!lost || (was && !commit_drop(was, was->made))) {
+    Lost *l = failed ? 0 : shared_take(sizeof(Lost) + (count - first + 1) * sizeof was->r[0]);
+    failed |= !l;
+    if (!l || (was && !commit_drop(was, was->made))) {
         commit_undo();
         return false;
     }
-    lost->made = now, lost->n = count - first + 1;
-    for (u64 i = first; i < count; i++) lost->r[i - first] = was->r[i];
-    lost->r[count - first].from = from, lost->r[count - first].to = v->no;
-    w->lost = to_read(lost), w->end = b->end, w->back = b->no;
+    l->made = now, l->n = count - first + 1;
+    for (u64 i = first; i < count; i++) l->r[i - first] = was->r[i];
+    l->r[count - first].from = since, l->r[count - first].to = v->no;
+    w->lost = to_read(l), w->end = b->end, w->back = b->no;
     return commit_publish(w);
 }
 
@@ -341,24 +398,24 @@ bool version_lost(const Version *stored, u64 no) {
     return false;
 }
 
-void versions_repair(void) {
-    link_last();
-    shared_repair(newest()->no);
-}
+// --- the start ---
 
 bool versions_open(i64 holders, i64 nparts) {
     _Static_assert(sizeof(Area) + 256 * sizeof(Holder) <= SHARED_AREA, "no room for 256 holders");
+    if (holders < 1 || holders > 256) return false;
     area = shared_area();
     area->nholders = holders;
     shared_begin(1);
-    Version *w = holders <= 256 ? shared_take(sizeof(Version) + 8 * (u64)nparts) : 0;
-    if (!w) {
+    u64 size = sizeof(Version) + 8 * (u64)nparts;
+    Version *w = shared_take(size);
+    void *nowhere = w ? shared_take(TREE_NODES * TREE_MOST) : 0;
+    if (!nowhere) {
         shared_repair(0);
         return false;
     }
-    memset(w, 0, sizeof(Version) + 8 * (u64)nparts);
+    memset(w, 0, size);
     w->no = 1, w->nparts = (u64)nparts;
-    area->before = to_read(w);
+    area->nowhere = to_read(nowhere), area->before = to_read(w);
     atomic_store_explicit(&area->cur, to_read(w), memory_order_release);
     atomic_store_explicit(&area->stored, to_read(w), memory_order_release);
     shared_done();
@@ -370,12 +427,12 @@ bool versions_open(i64 holders, i64 nparts) {
 void versions_blocks(void (*each)(void *arg, const void *p, bool given_back_later), void *arg) {
     each(arg, newest(), false);
     if (newest()->lost) each(arg, newest()->lost, false);
+    each(arg, area->nowhere, false);
     for (i64 k = 0; k < 2; k++) {
         const Queue *q = k ? &area->state.slow : &area->state.due;
+        for (const Chunk *c = chunk(q->used); c; c = (u64)c == q->last ? 0 : c->next) each(arg, c, false);
         u64 at = q->at;
-        for (const Chunk *c = chunk(q->first); c; c = (u64)c == q->last ? 0 : c->next, at = 0) {
-            each(arg, c, false);
+        for (const Chunk *c = chunk(q->first); c; c = (u64)c == q->last ? 0 : c->next, at = 0)
             for (u64 i = at; i < ((u64)c == q->last ? q->end : GONE); i++) each(arg, c->g[i].block, true);
-        }
     }
 }

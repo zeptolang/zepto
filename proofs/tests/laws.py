@@ -128,12 +128,14 @@ def main():
         elif x.startswith("--") and x != "--x86": sys.exit(__doc__)
         else: paths.append(x)
     x86 = "--x86" in paths
-    if x86: paths.remove("--x86")
+    if x86:
+        paths.remove("--x86")
+        if opt["irdump"] == "build/irdump": opt["irdump"] = "build/irdump-x86"
     zc, irdump = os.path.abspath(opt["zc"]), os.path.abspath(opt["irdump"])
     tmp = opt["keep"] or tempfile.mkdtemp(prefix="laws-")
     bad = places()
     for loops, d in ("", tmp), ("0", os.path.join(tmp, "loops0")), ("check", os.path.join(tmp, "loopscheck")):
-        r = subprocess.run([sys.executable, os.path.join(here, "check.py"), "--zc", zc, "--irdump", irdump, "--keep", d, "--random", opt["random"],
+        r = subprocess.run([sys.executable, os.path.join(here, "check.py"), *["--x86"] * x86, "--zc", zc, "--irdump", irdump, "--keep", d, "--random", opt["random"],
                             "--seed", opt["seed"], "proofs/tests/laws.zepto", "proofs/tests/loops.zepto", *paths],
                            cwd=root, capture_output=True, text=True, env={**os.environ, "ZEPTO_LOOPS": loops})
         if r.returncode: bad.append(f"check.py, ZEPTO_LOOPS={loops}: {r.stdout[-500:]}{r.stderr[-500:]}")

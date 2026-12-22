@@ -1,4 +1,4 @@
-// Versions of the shared data (versions.h). The lock-free steps are models in tests/workers/versions.py.
+// Versions of the shared data (versions.h). The lock-free steps are models: tests/workers/records.py.
 #include "versions.h"
 #include <stdatomic.h>
 
@@ -28,9 +28,10 @@ typedef struct State {
     u64 kept;     // bytes in slow when it ended
 } State;
 
-typedef struct Holder { // each in cache lines of his own
+typedef struct Holder { // each in cache lines of his own. He holds all versions from first to last
     _Alignas(128) const Version *_Atomic first;
     const Version *_Atomic last;
+    const Version *_Atomic coming; // announced, but he may still have to look whether it was too late
 } Holder;
 
 typedef struct Area {
@@ -57,11 +58,10 @@ enum { LITTLE = 8 << 20 };
 
 // --- holding ---
 
-static const Version *announce(const Version *_Atomic *from, const Version *_Atomic *a, const Version *_Atomic *b) {
+static const Version *announce(const Version *_Atomic *from, Holder *h) {
     const Version *v = atomic_load_explicit(from, memory_order_acquire);
     while (true) {
-        atomic_store_explicit(a, v, memory_order_release);
-        if (b) atomic_store_explicit(b, v, memory_order_release);
+        atomic_store_explicit(&h->coming, v, memory_order_release);
         atomic_thread_fence(memory_order_seq_cst);
         const Version *w = atomic_load_explicit(from, memory_order_acquire); // still? Then every commit from here on sees who holds it
         if (w == v) return v;
@@ -71,24 +71,35 @@ static const Version *announce(const Version *_Atomic *from, const Version *_Ato
 
 const Version *version_hold(i64 me, bool newest) {
     Holder *h = &area->holder[me];
-    return announce(newest ? &area->cur : &area->stored, &h->last, &h->first);
+    const Version *v = announce(newest ? &area->cur : &area->stored, h);
+    atomic_store_explicit(&h->last, v, memory_order_release);
+    atomic_store_explicit(&h->first, v, memory_order_release);
+    return v;
 }
 
-const Version *version_forward(i64 me) { return announce(&area->cur, &area->holder[me].last, 0); }
+const Version *version_forward(i64 me) {
+    Holder *h = &area->holder[me];
+    const Version *v = announce(&area->cur, h);
+    atomic_store_explicit(&h->last, v, memory_order_release);
+    return v;
+}
 
 void version_leave(i64 me) {
-    atomic_store_explicit(&area->holder[me].first, 0, memory_order_release);
-    atomic_store_explicit(&area->holder[me].last, 0, memory_order_release);
+    Holder *h = &area->holder[me];
+    atomic_store_explicit(&h->first, 0, memory_order_release);
+    atomic_store_explicit(&h->last, 0, memory_order_release);
+    atomic_store_explicit(&h->coming, 0, memory_order_release);
 }
 
 void versions_synced(i64 me, u64 end) {
     while (true) {
-        const Version *v = version_hold(me, false), *n = atomic_load_explicit(&v->next, memory_order_acquire);
+        const Version *v = me < 0 ? atomic_load_explicit(&area->stored, memory_order_acquire) : announce(&area->stored, &area->holder[me]);
+        const Version *n = atomic_load_explicit(&v->next, memory_order_acquire);
         // If somebody else moves `stored` meanwhile, n may be used again and its end be anything; then the exchange fails.
         if (!n || atomic_load_explicit((const _Atomic u64 *)&n->end, memory_order_relaxed) > end) break;
         atomic_compare_exchange_strong_explicit(&area->stored, &v, n, memory_order_seq_cst, memory_order_relaxed);
     }
-    version_leave(me);
+    if (me >= 0) version_leave(me);
 }
 
 // --- the lists of what is no longer needed ---
@@ -121,6 +132,8 @@ static bool skip(Queue *q, u64 size) { // the next one is done
     q->first = (u64)c->next, q->at = 0;
     return add(&st.due, (Gone){c, now, now});
 }
+
+static u64 number(const Version *v) { return atomic_load_explicit((const _Atomic u64 *)&v->no, memory_order_relaxed); }
 
 typedef struct Held {
     u64 first, last;
@@ -155,13 +168,18 @@ static bool give_back(void) {
     most += st.slow.count / 256;
     i64 n = 0;
     for (i64 i = 0; i < area->nholders; i++) {
-        // Who only begins may have announced a record that is used for something else by now. He will see that himself, and
-        // whatever number stands there does no harm: what is given back here is older than all that he can still get.
-        const Version *a = atomic_load_explicit(&area->holder[i].first, memory_order_acquire), *b = atomic_load_explicit(&area->holder[i].last, memory_order_acquire);
-        if (!a || !b) continue;
-        held[n] = (Held){atomic_load_explicit((const _Atomic u64 *)&a->no, memory_order_relaxed), atomic_load_explicit((const _Atomic u64 *)&b->no, memory_order_relaxed)};
-        if (held[n].first < oldest) oldest = held[n].first;
-        n++;
+        const Holder *h = &area->holder[i];
+        const Version *c = atomic_load_explicit(&h->coming, memory_order_acquire), *b = atomic_load_explicit(&h->last, memory_order_acquire), *a = atomic_load_explicit(&h->first, memory_order_acquire);
+        if (!c) continue;
+        // `coming` may be a record that is something else by now, with any number in it. Then he will see that himself, and what is
+        // given back here is older than all that he can still get. So it may only add to what he surely holds.
+        u64 from = number(c), to = from;
+        if (a && b) {
+            from = number(a);
+            if (to < number(b)) to = number(b);
+        }
+        held[n++] = (Held){from, to};
+        if (from < oldest) oldest = from;
     }
     if (!st.left && st.slow.count && (!n || oldest != st.oldest || st.slow.bytes > st.kept + st.kept / 2 + LITTLE)) st.left = st.slow.count, st.oldest = oldest;
     if (st.left) {

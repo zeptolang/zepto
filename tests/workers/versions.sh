@@ -1,6 +1,6 @@
 #!/bin/sh
 # The versions of the shared data (native/rt/versions.c on shared.c and trees.c): holders, a slow disk, a disk that fails, deaths at every
-# step of a commit and real ones, little memory; and mistakes made on purpose. The lock-free steps are models: versions.py.
+# step of a commit and real ones, little memory; and mistakes made on purpose. The lock-free steps are models: records.py.
 #   tests/workers/versions.sh [SIZE=2] [only]      on a Mac and on Linux; only: no mistakes made on purpose
 cd "$(dirname "$0")/../.." || exit 1
 size=${1:-2}; t=$(mktemp -d) && trap 'rm -rf "$t"' EXIT
@@ -34,6 +34,10 @@ try "only the first version of a run is held" 'g.made <= held[i].last' 'g.made <
 try "only the last version of a run is held" 'held[i].first < g.until' 'held[i].last < g.until'
 try "the last version that has a block does not hold it" 'held[i].first < g.until' 'held[i].first + 1 < g.until'
 try "a block made in the version that is held" 'g.made <= held[i].last' 'g.made < held[i].last'
+try "the last version of a run does not count" 'if (to < number(b)) to = number(b);' ''
+try "the number in the record that is coming counts alone" 'if (to < number(b)) to = number(b);' 'to = number(c);'
+try "the number in the record that is coming counts as the first one" '            from = number(a);
+' ''
 try "slow ones are forgotten" 'needed ? !add(&st.slow, g) : !shared_give(g.block)' 'needed ? false : !shared_give(g.block)'
 try "slow ones are never looked at again" 'if (!st.left && st.slow.count &&' 'if (!st.left && st.slow.count && !now &&'
 try "a large commit is given back too slowly" ' + st.due.count / 256;' ';'

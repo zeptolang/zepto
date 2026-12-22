@@ -136,14 +136,17 @@ static void places(void) {
 
 // --- holders ---
 
-typedef struct Hold { bool on; const Version *first, *last; u64 print, print2; } Hold;
-static Hold hold[HOLDERS];
+enum { WAYS = 5 };
+typedef struct Hold { i64 n; const Version *v[WAYS]; u64 print[WAYS]; } Hold; // all versions that it has been on
+static Hold hold[HOLDERS]; static Version stale; // a record that has been given back, with any number in it
 static void some_holder(void) {
-    i64 i = 1 + (i64)(rnd() % (HOLDERS - 1)); Hold *h = &hold[i]; // 0 is who syncs
-    if (h->on) { if (sum_of(h->first, "a holder") != h->print || sum_of(h->last, "a holder") != h->print2) DIE("a version that is held has changed"); }
-    if (!h->on) { h->on = true, h->first = h->last = version_hold(i, rnd() % 2), h->print = h->print2 = sum_of(h->first, "who begins"); }
-    else if (rnd() % 3 == 0) h->last = version_forward(i), h->print2 = sum_of(h->last, "who moves forward");
-    else if (rnd() % 2) version_leave(i), h->on = false;
+    i64 i = 1 + (i64)(rnd() % (HOLDERS - 1)); Hold *h = &hold[i]; Holder *w = &area->holder[i]; // 0 is who syncs
+    for (i64 k = 0; k < h->n; k++) if (sum_of(h->v[k], "a holder") != h->print[k]) DIE("a version that is held has changed");
+    if (w->coming == &stale) w->coming = h->n ? h->v[h->n - 1] : 0;
+    if (h->n && h->n < WAYS && rnd() % 3 == 0) h->v[h->n] = version_forward(i), h->print[h->n] = sum_of(h->v[h->n], "who moves forward"), h->n++;
+    else if (h->n && rnd() % 4 == 0) version_leave(i), h->n = 0;
+    else if (!h->n) h->v[0] = version_hold(i, rnd() % 2), h->print[0] = sum_of(h->v[0], "who begins"), h->n = 1;
+    if (rnd() % 4 == 0) stale.no = rnd() % 4 == 0 ? rnd() : rnd() % (area->cur->no + 1), w->coming = &stale; // it begins or moves on, and comes too late
 }
 
 // What became of the change that made a version, as the one who waits for it must see it.
@@ -174,7 +177,7 @@ static void model(u64 start, i64 commits, i64 ids) {
         if (shared_used() > most) most = shared_used();
     }
     scarce = false;
-    for (i64 i = 0; i < HOLDERS; i++) version_leave(i), hold[i].on = false;
+    for (i64 i = 0; i < HOLDERS; i++) version_leave(i), hold[i].n = 0;
     for (i64 c = 0; c < 3000; c++) { versions_synced(0, ~(u64)0); if (!commit(start + (u64)c, 1)) DIE("no memory at the end"); }
     places(); i64 lists = area->state.due.count + area->state.slow.count; if (area->state.slow.count || lists > 2000) DIE("%lld blocks still wait", (long long)lists);
     printf("model: %lld commits, %lld times back, %llu MB at most, %lld times no memory\n", (long long)commits, (long long)back, (unsigned long long)most >> 20, (long long)no);

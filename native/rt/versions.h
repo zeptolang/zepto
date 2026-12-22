@@ -54,7 +54,9 @@ void versions_repair(void);                    // after the death of the one who
 
 // --- who syncs ---
 
-void versions_synced(i64 me, u64 end); // the journal is on the disk up to here. Only who syncs calls this and commit_back, or who has the lock
+// The journal is on the disk up to here. Only who syncs calls this and commit_back, or who has the lock; he needs no number and says -1.
+// me: a holder that holds nothing.
+void versions_synced(i64 me, u64 end);
 
 // For tests: every block that belongs to the versions themselves.
 void versions_blocks(void (*each)(void *arg, const void *p, bool given_back_later), void *arg);

@@ -227,12 +227,13 @@ def armProg (f : Fn) : Except String (Prog × Nat × List (Nat × Nat)) := do
   if !is 0 [0xA9BF7BFD, 0x910003FD] then throw "prologue"
   let mut i := 2
   let mut overflow : Option Nat := none
-  if c[2]? = some 0x90000010 ∧ (rel[2]?).any (·.sym == "rt_stack_limit") then
+  if c[2]? = some 0x90000010 ∧ (rel[2]?).any (fun r => r.sym == "rt_stack_limit" && r.kind == 1 && r.add == 0) then
     let some b := c[5]? | throw "stack check"
-    if !(is 2 [0x90000010, 0xF9400210, 0xEB3063FF]) || b &&& 0xFF00001F ≠ 0x54000003 || !(rel[3]?).any (fun r => r.sym == "rt_stack_limit" && r.kind == 3)
+    if !(is 2 [0x90000010, 0xF9400210, 0xEB3063FF]) || b &&& 0xFF00001F ≠ 0x54000003 || !(rel[3]?).any (fun r => r.sym == "rt_stack_limit" && r.kind == 3 && r.add == 0)
       then throw "stack check"
     overflow := some (5 + bits b 5 19)
     i := 6
+  else if 8 * words ≥ 4096 ∨ f.after.blocks.any (·.any fun i => i.op == "call" || i.op == "callr") then throw "no check of the stack"
   let down := moveSp 0xD1000000 (8 * words)
   if !is i down then throw "prologue: sp"
   i := i + down.length
@@ -265,6 +266,8 @@ def armProg (f : Fn) : Except String (Prog × Nat × List (Nat × Nat)) := do
     order := order.insert w true
     if let some x := b.back? then if x.op == "ret" then rets := rets.insert w ((x.a.map fun a => if cls a then 32 else 0).toList)
   let mut blocks : Array Block := Array.replicate (size + 1) {}
+  let mut opened : HashSet Nat := {}  -- the words where a block really begins
+  let mut stackCall := false
   let mut cur : Option Nat := none
   let mut ops : List Op := []
   let mut todo : List Sig := []
@@ -278,6 +281,7 @@ def armProg (f : Fn) : Except String (Prog × Nat × List (Nat × Nat)) := do
     if leads.contains i then
       blocks := close blocks cur ops (.jmp i)
       cur := some i
+      opened := opened.insert i
       ops := []
     if order.contains i then
       if !todo.isEmpty then throw "calls are missing"
@@ -301,7 +305,7 @@ def armProg (f : Fn) : Except String (Prog × Nat × List (Nat × Nat)) := do
     else if w = 0x94000000 ∨ w &&& 0xFFFFFC1F = 0xD63F0000 then
       let pos := posAt.getD (i + 1) (0, 0)
       let sym ← if w = 0x94000000 then match rel[i]? with
-          | some r => if r.kind = 0 then pure (some r.sym) else throw "a call with a wrong address"
+          | some r => if r.kind = 0 ∧ r.add = 0 then pure (some r.sym) else throw "a call with a wrong address"
           | none => throw "a call of nothing"
         else pure none
       let target : List Term := if sym.isNone then [.reg (bits w 5 5)] else []
@@ -320,7 +324,10 @@ def armProg (f : Fn) : Except String (Prog × Nat × List (Nat × Nat)) := do
       | [] => match sym with
         | some "overflow" => ops := .call sym [] none pos :: ops
         | some "badIndex" => ops := .call sym [.reg 0, .reg 1] none pos :: ops
-        | some "rt_stack_overflow" => if overflow ≠ some i then throw "rt_stack_overflow"
+        | some "rt_stack_overflow" =>
+          if overflow ≠ some i then throw "rt_stack_overflow"
+          stackCall := true
+          ops := .call sym [] none pos :: ops  -- only the check that is left out leads here: the IR has no such call
         | _ => throw s!"{repr sym} is called and the IR does not call it"
       i := i + 1
     else match ← ctx.far i with
@@ -328,6 +335,8 @@ def armProg (f : Fn) : Except String (Prog × Nat × List (Nat × Nat)) := do
       | none => ops := (← ctx.word i).reverse ++ ops; i := i + 1
   blocks := close blocks cur ops .trap
   if !todo.isEmpty then throw "calls are missing"
+  if overflow.isSome && !stackCall then throw "the check of the stack leads to something else"
+  for t in leads do if !opened.contains t then throw s!"a jump out of the function or into the middle of an operation: word {t}"
   return ({ blocks := blocks.set! size { ops := [], exit := .jmp start } ++ more, killed := killedByCall f.out }, size, sites.reverse)
 
 end Zepto

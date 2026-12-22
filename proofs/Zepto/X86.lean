@@ -304,6 +304,7 @@ def x86Prog (f : Fn) : Except String (Prog × Nat × List (Nat × Nat)) := do
     match ← ctx.ins 11 with
     | (.jcc 2 t, j) => overflow := some t; i := j
     | _ => throw "stack check"
+  else if words ≥ 512 ∨ f.tidy.blocks.any (·.any fun i => i.op == "call" || i.op == "callr") then throw "no check of the stack"
   let start := i
   if !is i (f.saved.flatMap (pushPop 0x50)) then throw "prologue: saved registers"
   if !f.saved.all xKept.contains then throw "prologue: a register that calls do not keep"
@@ -352,6 +353,7 @@ def x86Prog (f : Fn) : Except String (Prog × Nat × List (Nat × Nat)) := do
     order := order.insert w
     if let some x := b.back? then if x.op == "ret" then results := results.insert w ((x.a.map fun a => if cls a then 32 else 0).toList)
   let mut blocks : Array Block := Array.replicate (size + 1) {}
+  let mut stackCall := false
   let mut cur : Option Nat := some start
   let mut ops : List Op := f.saved.zipIdx.reverse.map fun (r, k) => .set (save k) (.reg r)
   let mut todo : List Sig := []
@@ -406,11 +408,15 @@ def x86Prog (f : Fn) : Except String (Prog × Nat × List (Nat × Nat)) := do
       | [] => match sym with
         | some "overflow" => ops := .call sym [] none pos :: ops
         | some "badIndex" => ops := .call sym [.reg 7, .reg 6] none pos :: ops
-        | some "rt_stack_overflow" => if overflow ≠ some (i : Int) then throw "rt_stack_overflow"
+        | some "rt_stack_overflow" =>
+          if overflow ≠ some (i : Int) then throw "rt_stack_overflow"
+          stackCall := true
+          ops := .call sym [] none pos :: ops  -- only the check that is left out leads here: the IR has no such call
         | _ => throw s!"{repr sym} is called and the IR does not call it"
       i := after
   blocks := close blocks cur ops .trap
   if !todo.isEmpty then throw "calls are missing"
+  if overflow.isSome && !stackCall then throw "the check of the stack leads to something else"
   return ({ blocks := blocks.set! size { ops := [], exit := .jmp start } ++ more, killed := xKilled out }, size, sites.reverse)
 
 end Zepto

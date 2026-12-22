@@ -1,0 +1,11 @@
+fn tell(n: int) -> int { return n + 1 }
+
+# A loop whose length is read once, checks of index and overflow, calls, a try, and an error that leaves.
+fn work(xs: [int], k: int) -> int {
+    let s = 0
+    for i in range(len(xs)) { s += xs[i] * k }
+    try { s += tell(xs[k]) } catch e { s = s - 1000 }
+    return s + xs[k - 1]
+}
+
+fn main() { print(work([5, 6, 7], 2)); print(work([5, 6, 7], 3)) }

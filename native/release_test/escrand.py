@@ -176,10 +176,22 @@ def one(j):
     bad = [m for m, x in zip(('1', 'check'), got[1:]) if x != got[0]]
     return n, 'DIFFERS: ' + ' '.join(bad) if bad else 'same', src, ''
 
+def wide(zc, dir):
+    """A function with 700 values that are all needed at once: compiling it must not take much longer than without places."""
+    n = 700; p = f'{dir}/wide.zepto'; took = {}; got = {}
+    lines = [f'    let x{i} = str(k + {i}) + "a"\n    let y{i} = big(k + {i}) * big({i})' for i in range(n)] + ['    let r = 0'] + [f'    r += len(x{i}) + int(y{i} % big(7))' for i in range(n)]
+    open(p, 'w').write('fn f(k: int) -> int {\n' + '\n'.join(lines) + '\n    return r\n}\nfn main() { print(f(len(args()))) }\n')
+    for mode in ('0', '1'):
+        t = os.times(); subprocess.run([zc, 'build', p, '-o', p + mode], env={**os.environ, 'ZEPTO_ESCAPE': mode}, check=True); u = os.times()
+        took[mode] = u.children_user - t.children_user; got[mode] = subprocess.run([p + mode], capture_output=True).stdout
+    return got['0'] == got['1'] and got['0'] != b'' and took['1'] < 4 * took['0'] + 0.5, f'a wide function: {took["0"]:.2f} s without places, {took["1"]:.2f} s with them'
+
 if __name__ == '__main__':
     if len(sys.argv) < 2: sys.exit(__doc__)
     zc = os.path.abspath(sys.argv[1]); count = int(sys.argv[2]) if len(sys.argv) > 2 else 60; seed = sys.argv[3] if len(sys.argv) > 3 else '1'
     tally = {}; keep = os.environ.get('KEEP'); first = {}
+    with tempfile.TemporaryDirectory() as dir:
+        ok, says = wide(zc, dir); print(says if ok else 'FAILED: ' + says)
     with tempfile.TemporaryDirectory() as dir, ThreadPoolExecutor(int(os.environ.get('JOBS', '3'))) as ex:
         for n, what, src, err in ex.map(one, [(n, seed, zc, dir) for n in range(count)]):
             k = what.split(':')[0]; tally[k] = tally.get(k, 0) + 1
@@ -187,4 +199,4 @@ if __name__ == '__main__':
             if k == 'DIFFERS' and os.environ.get('STOP'): ex.shutdown(cancel_futures=True); break
             if keep and k != 'same': os.makedirs(keep, exist_ok=True); open(f'{keep}/{k.lower()}-{seed}-{n}.zepto', 'w').write(src); open(f'{keep}/{k.lower()}-{seed}-{n}.txt', 'w').write(err)
     print(', '.join(f'{v} {k}' for k, v in sorted(tally.items())))
-    sys.exit(1 if tally.get('DIFFERS') or not tally.get('same') else 0)
+    sys.exit(1 if not ok or tally.get('DIFFERS') or not tally.get('same') else 0)

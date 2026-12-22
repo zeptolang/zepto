@@ -152,7 +152,7 @@ Str *showInt_at(TextPlace *to, i64 v) {
 }
 Str *fmtInt_at(TextPlace *to, i64 v, Str *pad, i64 flags, i64 width, i64 prec) {
     i64 typ = flags >> 16 & 0xff;
-    if (!to || (flags & ~((i64)0xff << 16 | (i64)1 << 33)) != 0 || (typ != 0 && typ != 'd') || width > PLACE_TEXT || pad->len != 1) return fmtInt(v, pad, flags, width, prec);
+    if (!to || (flags & ~((i64)0xff << 16 | (i64)1 << 33)) != 0 || (typ != 0 && typ != 'd') || (u64)width > PLACE_TEXT || pad->len != 1) return fmtInt(v, pad, flags, width, prec);
     bool zero = flags >> 33 & 1;
     u8 fc = pad->p[0], *end = to->bytes + PLACE_TEXT;
     if (width) fill(to->bytes, zero && fc == ' ' ? '0' : fc);
@@ -210,7 +210,7 @@ static inline Str *pad_at(TextPlace *to, Str *s, u8 c, i64 pad, bool left) { // 
     return head(to, to->bytes, n + pad);
 }
 static inline Str *just(TextPlace *to, Str *s, i64 w, bool left) {
-    i64 n = s->len, pad = w - rt_runecount(s);
+    i64 n = s->len, pad = (i64)((u64)w - (u64)rt_runecount(s)); // as rt_pad does it, for a w next to the smallest int
     if (pad <= 0) return text_move(to, s);
     if (!to || pad > PLACE_TEXT || n + pad > PLACE_TEXT) return left ? str_ljust(s, w) : str_rjust(s, w);
     return pad_at(to, s, ' ', pad, left);
@@ -220,7 +220,7 @@ Str *str_rjust_at(TextPlace *to, Str *s, i64 w) { return just(to, s, w, false); 
 Str *fmtStr_at(TextPlace *to, Str *s, Str *pad, i64 flags, i64 width, i64 prec) {
     i64 align = flags & 0xff;
     if (prec < 0 && flags >> 8 == 0 && (align == 0 || align == '<' || align == '>') && pad->len == 1) {
-        i64 n = s->len, left = width - rt_runecount(s);
+        i64 n = s->len, left = (i64)((u64)width - (u64)rt_runecount(s));
         if (left <= 0) return text_move(to, s);
         if (to && left <= PLACE_TEXT && n + left <= PLACE_TEXT) return pad_at(to, s, pad->p[0], left, align != '>');
     }

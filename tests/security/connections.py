@@ -829,8 +829,10 @@ def many_unfinished_and_a_large_heap(s):
         for _ in range(30):  # the large ones leave some room: small ones take it, until a head is refused, and then a little more
             for _ in range(30):
                 waits(15000)
-            if head() == "503" == head():
-                break
+            if head() == "503":
+                time.sleep(0.4)  # the next collection may have to wait for so long, and it may find room
+                if head() == "503":
+                    break
         for _ in range(60):
             waits(15000)
         time.sleep(0.3)

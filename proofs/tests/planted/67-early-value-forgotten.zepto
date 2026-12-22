@@ -1,0 +1,9 @@
+fn tell(n: int) -> int { return n + 1 }
+
+fn soon(xs: [int], k: int) -> int {
+    let n = len(xs)
+    if k >= n { return n }
+    return tell(k) + tell(n)
+}
+
+fn main() { print(soon([5, 6], 1), soon([5, 6], 2)) }

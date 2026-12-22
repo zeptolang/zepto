@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """zepto replay and zepto diff from the outside: what they say about small services, one case for each fault that a review
 found. ZEPTO_ZC and ZEPTO_RT name the compiler and the runtime.  cases.py [NAME...]"""
-import concurrent.futures, http.client, http.server, json, os, random, re, resource, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time, urllib.parse
+import concurrent.futures, http.client, http.server, json, os, random, re, resource, select, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time, urllib.parse
 
 zc, rt = os.environ["ZEPTO_ZC"], os.environ["ZEPTO_RT"]
 sh = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "replay.sh")
@@ -53,19 +53,22 @@ def rows():  # the same answers, other rows
     code, out = tool("replay", s.rec, s.other(("Note.add(text=text)", 'Note.add(text=text + "!")'))); assert code == 3, out; has(out, "stores other rows")
 
 def hashes():  # more passwords than may wait: 503, or the prepared 500 if there is no memory for that answer; and streams whose clients leave
-    s = Service("hashes", 'route POST "/login" (password: str) -> int { return len(hash_password(password)) }\n'
-                'route GET "/ev" () -> Events { while true { sleep(0.02) } }' + MAIN)
-    with s:
-        for _ in range(3):
-            k = socket.create_connection(("127.0.0.1", s.port), 20); k.sendall(b"GET /ev HTTP/1.1\r\nHost: a\r\n\r\n"); k.recv(100); k.close()
-        ks = [socket.create_connection(("127.0.0.1", s.port), 60) for _ in range(300)]
-        for i, k in enumerate(ks): k.sendall(b"POST /login?password=%d HTTP/1.1\r\nHost: a\r\nContent-Length: 0\r\n\r\n" % i)
-        got = [k.recv(12)[-3:].decode() for k in ks]; full = got.count(REFUSED); [k.close() for k in ks]
-    assert got.count("200") >= 256 and full and full + got.count("200") == 300, {x: got.count(x) for x in set(got)}
-    code, out = tool("replay", s.rec, s.main); assert code == 0, out; has(out, f"{full} x {REFUSED}", "Every answer" if REFUSED == "503" else "it is recorded that it ran out"); lacks(out, "DIFFERENT")
-    if REFUSED == "503": code, out = tool("diff", s.main, s.main, s.rec); assert code == 0, out
-
-REFUSED = os.environ.get("REFUSED", "503")
+    # ZEPTO_TEST_FULL is a switch of the runtime of tests/test_runtime.sh: there is no memory for the 503. The ordinary one does not know it.
+    for k, refused in enumerate(("503", "500") if b"ZEPTO_TEST_FULL" in open(rt, "rb").read() else ("503",)):
+        s = Service("hashes" + "2" * k, 'route POST "/login" (password: str) -> int { return len(hash_password(password)) }\n'
+                    'route GET "/ev" () -> Events { while true { sleep(0.02) } }' + MAIN, {"ZEPTO_TEST_FULL": "1"} if k else None)
+        with s:
+            for _ in range(3):
+                c = socket.create_connection(("127.0.0.1", s.port), 20); c.sendall(b"GET /ev HTTP/1.1\r\nHost: a\r\n\r\n"); c.recv(100); c.close()
+            ks = [socket.create_connection(("127.0.0.1", s.port), 60) for _ in range(300)]; got = []
+            for i, c in enumerate(ks): c.sendall(b"POST /login?password=%d HTTP/1.1\r\nHost: a\r\nContent-Length: 0\r\n\r\n" % i)
+            while ks and not (k and refused in got):  # the second time only until the first is refused: to hash the others takes long
+                ready = select.select(ks, [], [], 60)[0]; assert ready, "no answer for a minute"
+                for c in ready: got.append(c.recv(12)[-3:].decode()); c.close(); ks.remove(c)
+        [c.close() for c in ks]; full = got.count(refused); assert full and (k or got.count("200") == 300 - full >= 256), {x: got.count(x) for x in set(got)}
+        code, out = tool("replay", s.rec, s.main); assert code == 0, out; lacks(out, "DIFFERENT")
+        has(out, *((" x 500", "it is recorded that it ran out") if k else (f"{full} x 503", "Every answer")))
+        code, out = tool("diff", s.main, s.main, s.rec); assert code == 3 * k, out; has(out, *["NOT JUDGED"] * k)
 
 def killed():  # the end of the recording is no failure of the request that was running
     # (tokens of 16: of so many short ones one may be a word of the report, "when", and the report hides it)

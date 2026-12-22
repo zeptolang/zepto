@@ -15,7 +15,7 @@ import irgen
 
 ZCHECK = os.environ.get("ZCHECK") or os.path.join(root, "proofs", ".lake", "build", "bin", "zcheck")
 
-# name, file in selfx86/, the text (there once), what it becomes
+# name, file in selfx86/ (`tidy`: in selfnative/), the text (there once), what it becomes
 MISTAKES = [
     ("rex-index", "encode", "((index >> 2) & 2)", "0"),
     ("rex-byte-store", "encode", "let X_MOVB_M = 0x2000088", "let X_MOVB_M = 0x88"),
@@ -45,7 +45,7 @@ MISTAKES = [
     ("floor-step", "amd64", "x86_rr(b, if up { X_ADDSD } else { X_SUBSD }, 15, 13)", "x86_rr(b, X_SUBSD, 15, 13)"),
     ("ftoi-nan", "amd64", "    x86_jump(c, CC_P, nan)\n    x86_jump(c, CC_BE, done)\n", "    x86_jump(c, CC_BE, done)\n"),
     ("fabs-mask", "amd64", "b.append(if neg { 63 } else { 1 })", "b.append(if neg { 63 } else { 2 })"),
-    ("move-cycle", "amd64", "if src[j] == d { src[j] = spare }", "if src[j] == d and len(next) > 2 { src[j] = spare }"),
+    ("move-cycle", "amd64", "            x86_rr(c.w, mov, spare, d)\n", "            if len(next) > 2 { x86_rr(c.w, mov, spare, d) }\n"),
     ("params-on-stack", "amd64", "RBP, 16 + 8 * k)", "RBP, 8 + 8 * k)"),
     ("args-on-stack", "amd64", "x86_use(c, r, if float { 15 } else { RAX }), RSP, 8 * k)", "x86_use(c, r, if float { 15 } else { RAX }), RSP, 8 * k + 8)"),
     ("float-args", "amd64", "if nf > 8 { at.append(k) }", "if nf > 7 { at.append(k) }"),
@@ -63,8 +63,8 @@ MISTAKES = [
     ("powers-mask", "tidy", "imm=q.imm - 1)", "imm=q.imm)"),
     ("powers-sign", "tidy", " or s.imm != 63 { continue }", " { continue }"),
     ("copy-old-value", "tidy", "                if ins[j].dst == x { break }\n", ""),
-    ("copy-in-try", "tidy", " or (f.noregs and x86_can_fail(d.op))", ""),
-    ("copy-reads", "tidy", "d.dst == t or x86_reads(d, t) > 0 or", "d.dst == t or"),
+    ("copy-in-try", "tidy", " or (f.noregs and can_fail(d.op))", ""),
+    ("copy-reads", "tidy", "d.dst == t or reads_of(d, t) > 0 or", "d.dst == t or"),
     ("sub-into-the-second", "amd64", "    } elif commutes {\n        x86_src(c, op, d, i.a)", "    } elif commutes or checked {\n        x86_src(c, op, d, i.a)"),
     ("length-before-index", "amd64", "        x86_moves(c, dst, src, false)\n        if c.home[s.a] < 0 { x86_get(c, RDI, s.a) }\n        if s.b < 0 {\n            x86_mov_imm(b, RSI, s.imm)\n        } elif c.home[s.b] < 0 {\n            x86_get(c, RSI, s.b)\n        }\n",
      "        if s.b < 0 {\n            x86_mov_imm(b, RSI, s.imm)\n        } elif c.home[s.b] < 0 {\n            x86_get(c, RSI, s.b)\n        }\n        x86_moves(c, dst, src, false)\n        if c.home[s.a] < 0 { x86_get(c, RDI, s.a) }\n"),  # x10-index-in-rsi.ir shows it
@@ -106,7 +106,7 @@ def main():
         name, file, old, new = mistake
         dir = os.path.join(tmp, name)
         shutil.copytree(clean, dir)
-        path = os.path.join(dir, "selfx86", file + ".zepto")
+        path = os.path.join(dir, "selfnative" if file == "tidy" else "selfx86", file + ".zepto")
         text = open(path).read()
         if text.count(old) != 1: return name, f"the text is there {text.count(old)} times", 0, ""
         open(path, "w").write(text.replace(old, new))

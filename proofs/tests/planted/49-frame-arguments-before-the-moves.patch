@@ -1,0 +1,20 @@
+--- a/selfnative/arm64.zepto
++++ b/selfnative/arm64.zepto
+@@ -689,8 +689,6 @@
+             }
+             if h < 0 { from_frame = true }
+         }
+-        if len(di) > 0 { a64_moves(c, di, si, false) }
+-        if len(df) > 0 { a64_moves(c, df, sf, true) }
+         if from_frame {
+             ni = 0
+             nf = 0
+@@ -705,6 +703,8 @@
+                 }
+             }
+         }
++        if len(di) > 0 { a64_moves(c, di, si, false) }
++        if len(df) > 0 { a64_moves(c, df, sf, true) }
+         if op == "call" {
+             call_sym(c, i.sym)
+         } else {

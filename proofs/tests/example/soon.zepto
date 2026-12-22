@@ -1,0 +1,23 @@
+# `soon`: it often returns before its frame is made, `leaf`: it never makes one. Both can fail there.
+fn tell(n: int) -> int {
+    print(n)
+    return n + 1
+}
+
+fn soon(xs: [int], k: int) -> int {
+    let n = len(xs)
+    if k >= n { return n }
+    let x = xs[k]
+    if x == 6 { return k + n }
+    return tell(x) + tell(k) + x
+}
+
+fn leaf(xs: [int], k: int) -> int {
+    let sum = 0
+    for i in range(k) { sum += xs[i] }
+    return sum
+}
+
+fn main() {
+    print(soon([5, 6, 7], 1), soon([5, 6, 7], 0), leaf([5, 6, 7], 3))
+}

@@ -1,0 +1,11 @@
+--- a/selfnative/tidy.zepto
++++ b/selfnative/tidy.zepto
+@@ -438,7 +438,7 @@
+     for bi in range(nb - 1, -1, -1) {
+         let ins = f.blocks[bi].ins
+         let ends = (x: int, k: int) => {  # x is not read behind instruction k of this block, and there may have been a call since it was computed
+-            if x < 0 or read[x] == bi { return false }
++            if x < 0 or x >= 0 { return false }
+             if defs[x] != 1 { return true }
+             for q in range(k - 1, max(last[x] - begin[bi], 0) - 1, -1) {
+                 if value_ops.get(ins[q].op, 0) == 70 { return true }

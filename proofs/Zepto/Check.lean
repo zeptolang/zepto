@@ -158,7 +158,7 @@ def stepCuts (f : Fn) (before after : Code) (callers : List Nat) (w : Pair) (at_
   let with_ (l : List Nat) : List Nat := if more.isEmpty then l else ((HashSet.ofList l).insertMany more).toList
   let entry := (HashSet.ofList (with_ lt[0]!.toList ++ f.params)).toList.map fun p => (p, Term.reg p)  -- both start from the same registers
   let cs ← findCuts { w with cut := fun j => (places[j]?).join } places (fun j => match places[j]! with | some (k, p) => with_ (liveAt S ls k p) | none => []) (fun j => with_ lt[j]!.toList)
-    one oneT before.float.size entryT entry
+    one oneT before.float.size entryT entry ((computed S f.params).fold (fun m r t => m.insert r t) (computed T f.params))
   return cs.map (·.map fun c => { c with rel := callers.map (fun r => (r, .reg r)) ++ c.rel })
 
 /-- A step from instructions to instructions, `S` and `T` with marked loads, started with the same registers. `cuts` finds the claims. Given the
@@ -185,6 +185,32 @@ def checkOpt (f : Fn) (regs : List Nat) : Except String Lists := do
   let l := listsOf S (fun r => f.before.isFloat r || c.contains r || r == excLoc) needs caught callers
   if !shownOk (S.show l) f.params f.before.isFloat callers needs caught c then throw "the lists do not name what the program needs"
   checkStep S l T f.after.isFloat (some (headsOf S)) fun w => stepCuts f f.before f.after callers w (placesOf S w.T f.place) S.handlers
+
+/-- The blocks of P that its beginning can lead to. -/
+def Prog.reached (p : Prog) : HashSet Nat := Id.run do
+  let mut seen : HashSet Nat := HashSet.ofList [p.blocks.size - 1]
+  let mut todo := [p.blocks.size - 1]
+  for _ in [0:2 * p.blocks.size] do
+    let j :: rest := todo | break
+    todo := rest
+    for t in p.blocks[j]!.exit.next do if !seen.contains t then seen := seen.insert t; todo := t :: todo
+  return seen
+
+/-- The claims for step 2, `tidy`. -/
+def tidyCuts (f : Fn) (callers : List Nat) (w : Pair) : Except String Cuts := do
+  let (S, T) := (w.S, w.T)
+  if f.place2.size ≠ f.after.blocks.size || f.place2[0]? ≠ some (some 0) then throw "no places for the blocks"
+  let mut at_ : Array (Option (Nat × Nat)) := Array.replicate T.blocks.size none
+  for h : k in [0:f.place2.size] do if let some j := f.place2[k] then at_ := at_.set! j (some (k, 0))
+  let alive := S.reached
+  let hs := (List.range S.blocks.size).filterMap fun k => if alive.contains k then match S.blocks[k]!.exit with | .enter _ _ _ h => some h | _ => none else none
+  stepCuts f f.after f.tidy callers w at_ hs
+
+/-- Step 2: the instructions after `optimize`, with the lists l, and those that the code is made of mean the same. -/
+def checkTidy (f : Fn) (regs : List Nat) (l : Lists) : Except String Lists := do
+  let S ← f.after.prog true []
+  let T ← f.tidy.prog true []
+  checkStep S l T f.tidy.isFloat none (tidyCuts f (regs.map keptReg))
 
 /-- Where the code keeps the values: the registers that calls keep, and where the prologue saves them; the homes of the registers of the IR;
 the parameters and the kept registers at the start; and the places behind an instruction whose code takes several ways: block and
@@ -224,7 +250,7 @@ def homeCuts (f : Fn) (code : Code) (S T : Prog) (live : Array (HashSet Nat)) (e
     | some ((_, site), k) => some (k, some site)
     | none => none
   let mut cuts : Cuts := Array.replicate T.blocks.size none
-  for j in [0:n] do cuts := cuts.set! f.at_[j]! (some { at_ := (j, 0) })  -- of blocks that begin at the same word the last: those before it have no code
+  for j in [0:n] do if !f.early j then cuts := cuts.set! f.at_[j]! (some { at_ := (j, 0) })  -- of blocks that begin at the same word the last: those before it have no code
   for ((h, _), k) in sites.zip S.handlers do cuts := cuts.set! h (some { at_ := (k, 0), catches := true })
   for (at_, j, _) in h.inner do cuts := cuts.set! j (some { at_ })
   let stay := cuts.stay
@@ -270,10 +296,10 @@ def homeCuts (f : Fn) (code : Code) (S T : Prog) (live : Array (HashSet Nat)) (e
 def armHomes (f : Fn) : Homes where
   kept := keptLocs
   start := armStart f
-  saved := fun l => (f.saved.idxOf? l).map fun k => slotLoc (f.out + f.slots + f.frameWords + k)
+  saved := fun l => (f.saved.idxOf? l).map fun k => slotLoc (f.low + f.out + f.slots + f.frameWords + k)
   home := fun r =>
     let h := f.home[r]!
-    if h < 0 then slotLoc (f.out + (-h - 1).toNat) else if f.after.float[r]! then 32 + h.toNat else h.toNat
+    if h < 0 then slotLoc (f.low + f.out + (-h - 1).toNat) else if f.tidy.float[r]! then 32 + h.toNat else h.toNat
 
 /-- The machine code T means what the instructions `code` mean, and the collector finds what these name in the lists l. `kept`: the registers that a
 function gives back as they were, `regs`: those in which the collector looks. `stays`: see `Pair.stay`. -/
@@ -290,11 +316,11 @@ def checkMachine (f : Fn) (code : Code) (l : Lists) (T : Prog) (entryT : Nat) (s
 
 def checkArm (f : Fn) (l : Lists) : Except String Unit := do
   let (T, entryT, sites) ← armProg f
-  checkMachine f f.after l T entryT sites keptLocs armRoots (armStart f) (fun _ => armHomes f) false
+  checkMachine f f.tidy l T entryT sites keptLocs armRoots (armStart f) (fun _ => armHomes f) false
 
-/-- Both steps: `zcheck` says nothing about a function for which this is `ok`. -/
+/-- All steps: `zcheck` says nothing about a function for which this is `ok`. -/
 def checkFn (f : Fn) : Except String Unit := do
   if !framesOk f then throw "a write beside the words of the frame"
-  checkArm f (← checkOpt f armRoots)
+  checkArm f (← checkTidy f armRoots (← checkOpt f armRoots))
 
 end Zepto

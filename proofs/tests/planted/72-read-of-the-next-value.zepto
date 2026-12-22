@@ -1,0 +1,11 @@
+# p.a is loaded and not used, and p gets another value: the first list is not read any more, but the collector still finds it before
+struct P { a: int, b: int }
+
+fn both(p: P, q: P) -> int {
+    print("x")
+    let u = p.a
+    p = q
+    return p.a
+}
+
+fn main() { print(both(P(1, 2), P(3, 4))) }

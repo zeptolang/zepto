@@ -60,7 +60,7 @@ static inline Str *head(TextPlace *to, const u8 *p, i64 n) {
 
 // A text that may lie in a frame, for who keeps it.
 __attribute__((noinline)) static Str *to_heap(Str *s) {
-    if (s->len > PLACE_TEXT) { // only its head is in the frame
+    if (s->len > PLACE_TEXT || !in_frame(s->p)) { // only its head is in the frame
         Str *r = rt_alloc(sizeof(Str), SCAN);
         r->len = s->len, r->p = s->p;
         return r;
@@ -74,11 +74,13 @@ static inline Str *text_put(TextPlace *to, const u8 *p, i64 n) { // bytes that m
     move_bytes(to->bytes, p, n);
     return head(to, to->bytes, n);
 }
-static __attribute__((noinline)) Str *text_move(TextPlace *to, Str *s) { // s itself as a result
+static __attribute__((noinline)) Str *text_copy(TextPlace *to, Str *s) { return text_put(to, s->p, s->len); }
+static inline Str *text_move(TextPlace *to, Str *s) { // s itself as a result
     if (!in_frame(s) || (void *)s == (void *)to) return s;
-    return to ? text_put(to, s->p, s->len) : to_heap(s);
+    if (!to) return to_heap(s);
+    return in_frame(s->p) ? text_copy(to, s) : head(to, s->p, s->len);
 }
-Str *text_ret(Str *s, u8 *frame, u64 size, TextPlace *to) { return (u64)s - (u64)frame < size ? to ? text_put(to, s->p, s->len) : to_heap(s) : s; }
+Str *text_ret(Str *s, u8 *frame, u64 size, TextPlace *to) { return (u64)s - (u64)frame < size ? text_move(to, s) : s; }
 
 static inline bool inside(TextPlace *to, const u8 *p) { return (u64)p - (u64)to - offsetof(TextPlace, bytes) < PLACE_TEXT; }
 

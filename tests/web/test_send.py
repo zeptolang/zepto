@@ -21,7 +21,10 @@ fn main() { serve(port=int(args()[0]), data=args()[1]) }
 """
 
 
-def cpu(pid):
+def cpu(pid):  # seconds
+    if sys.platform == "linux":
+        f = Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()
+        return (int(f[11]) + int(f[12])) / os.sysconf("SC_CLK_TCK")
     t = subprocess.run(["ps", "-o", "time=", "-p", str(pid)], capture_output=True, text=True).stdout.strip().replace("-", ":")
     n = 0.0
     for x in t.split(":"): n = n * 60 + float(x)

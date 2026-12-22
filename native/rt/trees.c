@@ -15,7 +15,7 @@ static inline void *own(Space *s, const void **slot, u64 size) {
 
 // --- by id ---
 
-#define FAN BYID_FAN
+#define FAN 64
 #define BITS 6
 
 typedef struct INode {
@@ -35,13 +35,6 @@ const void *byid_get(const ById *x, i64 id) {
     for (i64 b = x->shift; b; b -= BITS)
         if (!(n = n->p[k >> b & (FAN - 1)])) return 0;
     return n->p[k & (FAN - 1)];
-}
-
-const void *const *byid_leaf(const ById *x, i64 id) {
-    u64 k = key(id);
-    const INode *n = x->top;
-    for (i64 b = x->shift; b; b -= BITS) n = n->p[k >> b & (FAN - 1)];
-    return n->p;
 }
 
 static const void **all_below(const INode *n, i64 b, const void **out) {
@@ -176,7 +169,7 @@ const void *byid_next(ByIdScan *c) {
 // --- by the hash of a value ---
 // A key of an inner node is not above the lowest pair of its child, and above all pairs of the child before.
 
-enum { LEAF = 31, INNER = 29 };
+enum { LEAF = BYVAL_RUN, INNER = 29 };
 
 typedef struct BNode {
     u64 made;
@@ -383,7 +376,7 @@ bool byval_next(ByValScan *c, Pair *k) {
     return false;
 }
 
-u32 byval_run(ByValScan *c, u64 h, const Pair **k) {
+static u32 run(ByValScan *c, u64 h, const Pair **k) { // the next pairs with this hash that lie side by side
     while (c->d >= 0) {
         const BNode *b = c->node[c->d];
         u32 i = c->at[c->d], n = b->n;
@@ -397,6 +390,25 @@ u32 byval_run(ByValScan *c, u64 h, const Pair **k) {
         }
     }
     return 0;
+}
+
+u32 byval_rows(ByValScan *c, u64 h, const ById *rows, const void **out) {
+    const Pair *k;
+    u32 n = run(c, h, &k);
+    for (const Pair *end = k + n; n && k < end;) { // rows that were added one after another share a leaf
+        const INode *leaf = rows->top;
+        for (i64 b = rows->shift; b; b -= BITS) leaf = leaf->p[key(k->id) >> b & (FAN - 1)];
+        u64 at = (u64)k->id & (FAN - 1), m = FAN - at < (u64)(end - k) ? FAN - at : (u64)(end - k);
+        if ((u64)k[m - 1].id - (u64)k->id == m - 1) { // no gap: ids ascend
+            memcpy(out, leaf->p + at, m * 8);
+            out += m, k += m;
+            continue;
+        }
+        i64 last = k->id | (FAN - 1);
+        do *out++ = leaf->p[(u64)k->id & (FAN - 1)];
+        while (++k < end && k->id <= last);
+    }
+    return n;
 }
 
 void byval_free(Space *s, ByVal *x) {

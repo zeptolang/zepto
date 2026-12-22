@@ -49,4 +49,6 @@ try "a run ends with its leaf" 'if (i >= n) c->d--;
         else if (!b->leaf) c->at' 'if (i >= n) c->d = -1;
         else if (!b->leaf) c->at'
 try "a leaf with a gap is copied whole" 'if (!b && n->n == FAN)' 'if (!b && n->n >= FAN - 1)'
+try "rows with a gap are copied as one piece" '(u64)k->id == m - 1)' '(u64)k->id <= m)'
+try "rows of the next leaf are taken from this one" '++k < end && k->id <= last' '++k < end && k->id <= last + 1'
 [ $bad = 0 ] && echo "TREES OK, ALL FOUND" || { echo "TREES FAILED"; exit 1; }

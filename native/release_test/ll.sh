@@ -31,7 +31,7 @@ if [ -z "$LTO$CHECK$STRESS$RT_FLAGS" ] && [ "$ZEPTO_LL_LINES" != 0 ] && [ $TARGE
     case $TARGET in darwin/arm64) cpu="-target aarch64-linux-gnu -mcpu=apple-m1 -ffixed-x18" ;; *) cpu="-target $triple" ;; esac
     ZEPTO_TARGET=$os/arm64 "$zc" build "$src" -o "$out.native" --rt "${ZEPTO_RT:-$lib/rt_arm64.elf}" --tls "$lib/tls_arm64.elf"
     "$zc" build --release --inline "$lib/rt_inline.ll" "$src" -o "$out.ll" --target $os/arm64 --rt "$lib/rt_arm64.elf"
-    "${ZEPTO_CLANG:-clang}" $cpu -O2 -ffp-contract=off -fno-pic -Wno-override-module -mllvm -hotcoldsplit-threshold=1000000 -x ir -c "$out.ll" -o "$out.o"
+    "${ZEPTO_CLANG:-clang}" $cpu -O2 -ffp-contract=off -fno-pic -Wno-override-module -mllvm -hotcoldsplit-threshold=1000000 -mllvm -force-target-max-scalar-interleave=1 -x ir -c "$out.ll" -o "$out.o"
     "$zc" link --release "$out.o" -o "$out" --target $TARGET --rt "$lib/rt_$arch.elf" --tls "$lib/tls_$arch.elf"
     exit
 fi

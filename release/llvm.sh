@@ -37,16 +37,18 @@ darwin/arm64) set -- -target aarch64-linux-gnu -mcpu=apple-m1 -ffixed-x18 ;; # m
 linux/arm64) set -- -target aarch64-linux-gnu ;;
 linux/amd64) set -- -target x86_64-linux-gnu ;;
 esac
-# Apple's clang would move the failing parts of a function into one of their own (HotColdSplitting), and an error would
-# name that one too: it is told that this never pays.
-set -- "$@" -O2 -ffp-contract=off -fno-pic -Wno-override-module -mllvm -hotcoldsplit-threshold=1000000 -x ir -c
+set -- "$@" -O2 -ffp-contract=off -fno-pic -Wno-override-module -x ir -c
+# Two switches of LLVM's own. Apple's clang would move the failing parts of a function into one of their own
+# (HotColdSplitting), and an error would name that one too: it is told that this never pays. And a small loop that LLVM
+# cannot vectorize is not done four rounds at once: what that needs before the loop costs more than it gains.
+inner="-mllvm -hotcoldsplit-threshold=1000000 -mllvm -force-target-max-scalar-interleave=1"
 
 # zc knows two systems here, not processors: the IR for linux/amd64 is that of linux/arm64.
 emit() { "$lib/zc" "$cmd" --release --inline "$lib/rt_inline.ll" "$path" -o "$1" --target "$os/arm64" --rt "$lib/rt_arm64.elf"; }
 link() { "$lib/zc" link --release "$1" -o "$out" --target "$target" --rt "$lib/rt_$arch.elf" --tls "$lib/tls_$arch.elf"; }
 
 # The three side by side, without files between them. If one fails, the next has nothing to read and fails too.
-if said=$({ emit /dev/stdout 2>&3 | "$clang" "$@" - -o - 2> /dev/null | link /dev/stdin 2> /dev/null; } 3>&1); then
+if said=$({ emit /dev/stdout 2>&3 | "$clang" "$@" $inner - -o - 2> /dev/null | link /dev/stdin 2> /dev/null; } 3>&1); then
     [ -z "$said" ] || printf '%s\n' "$said" >&2
     exit 0
 fi
@@ -62,7 +64,9 @@ have=$(printf '%s\n' "$full" | sed -n 's/.*version \([0-9][0-9]*\)\..*/\1/p')
 case $full in *Apple*) need=17 ;; *) need=$least ;; esac # Apple counts in its own way; its 17 is LLVM 19
 [ -n "$have" ] || die "$why, and $clang does not run: $("$clang" --version 2>&1 | head -n 1)" "$(help)"
 [ "$have" -ge $need ] || die "$why, and needs version $need or newer; $clang is $have" "install a newer clang, or set ZEPTO_CLANG"
-"$clang" "$@" "$tmp/p.ll" -o "$tmp/p.o" > "$tmp/log" 2>&1 || {
+compile() { "$clang" "$@" "$tmp/p.ll" -o "$tmp/p.o" > "$tmp/log" 2>&1; }
+# LLVM promises nothing about its own switches: a clang that has lost one compiles without them
+compile "$@" $inner || { grep -q "Unknown command line argument" "$tmp/log" && compile "$@"; } || {
     cat "$tmp/log" >&2
     die "clang failed, which is a mistake in Zepto or a version of LLVM it does not know: $full"
 }

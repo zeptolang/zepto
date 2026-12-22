@@ -1,6 +1,15 @@
 """Is the machine code of an executable that of a dump? What `zcheck` says about a dump holds for the executable only then: `irdump` calls the
 steps of the compiler in an order of its own, and a step that only the compiler takes would never be looked at."""
-import re, struct
+import re, struct, subprocess, tempfile
+
+
+def output(cmd, seconds):
+    """What the program writes, word by word. One that does not end, or writes without end, is stopped (4 MB): what it wrote until then is not what it should."""
+    with tempfile.TemporaryFile("w+") as f:
+        try: subprocess.run(["sh", "-c", 'ulimit -f 8000; exec "$@"', "sh", *cmd], stdout=f, stderr=subprocess.DEVNULL, timeout=seconds)
+        except subprocess.TimeoutExpired: return [f"no end after {seconds} s"]
+        f.seek(0)
+        return f.read().split()
 
 
 def text(image):
@@ -21,7 +30,7 @@ def text(image):
 
 def differs(dump, exe, x86):
     """What is wrong with the executable, or "". Its code must be a few instructions for the start and then that of all functions of the dump in the same
-    order, and nothing else. The linker fills in addresses: if it is that of a function of the dump, the function must be there; the others (of the runtime
+    order, and nothing else. The linker fills in addresses, for ARM64 in a part of the instruction: if it is that of a function of the dump, the function must be there; the others (of the runtime
     and of data) are left open. For x86-64 functions begin at multiples of 16, with 0xCC between them."""
     image, fns, unit = open(exe, "rb").read(), [], 1 if x86 else 4
     for f in open(dump).read().split("\nend\n"):
@@ -34,7 +43,9 @@ def differs(dump, exe, x86):
 
     def same(at, code, rels):
         there, code = bytearray(image[at:at + len(code)]), bytearray(code)
-        for k, *_ in rels: there[k:k + 4] = code[k:k + 4] = bytes(4)
+        for k, kind, *_ in rels:
+            keep = 0 if x86 else [0xFC000000, 0x9F00001F, 0xFFC003FF, 0xFFC003FF][kind]
+            for b in (there, code): struct.pack_into("<I", b, k, struct.unpack_from("<I", b, k)[0] & keep)
         return there == code
 
     start, end = text(image)

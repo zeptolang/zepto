@@ -14,7 +14,7 @@ here = os.path.dirname(os.path.abspath(__file__))
 root = os.path.abspath(os.path.join(here, "..", ".."))
 sys.path.insert(0, here)
 import irgen
-from words import differs
+from words import differs, output
 
 PARTS = 8
 ZMEAN = os.environ.get("ZMEAN") or os.path.join(root, "proofs", ".lake", "build", "bin", "zmean")
@@ -48,7 +48,7 @@ def main():
             l = subprocess.run([zc, "link", ir, "-o", exe], cwd=opt["home"], capture_output=True, text=True)
             if l.returncode: out.append(f"{base}: link: {l.stderr.strip()[-300:]}"); continue
             for _ in range(3):  # the emulator of the container kills a program now and then, before it writes anything
-                want = subprocess.run(RUN[system] + [exe], capture_output=True, text=True, timeout=120).stdout.split()
+                want = output(RUN[system] + [exe], 120)
                 if want: break
             for what in ("ir", "code"):
                 g = lean.get(what, [])

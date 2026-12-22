@@ -12,7 +12,7 @@ here = os.path.dirname(os.path.abspath(__file__))
 root = os.path.abspath(os.path.join(here, "..", ".."))
 sys.path.insert(0, here)
 import irgen
-from words import differs
+from words import differs, output
 
 PARTS = 8  # of the table, to run them side by side
 ZMEAN = os.environ.get("ZMEAN") or os.path.join(root, "proofs", ".lake", "build", "bin", "zmean")
@@ -52,7 +52,7 @@ def main():
         for cmd in ([irdump, base + ".ir", base + ".dump"], [zc, "link", base + ".ir", "-o", base + ".exe"]):
             r = subprocess.run(cmd, capture_output=True, text=True)
             if r.returncode: return 0, [f"{base}: {os.path.basename(cmd[0])}: {r.stderr.strip()[-300:]}"]
-        want = subprocess.run([base + ".exe"], capture_output=True, text=True, timeout=60).stdout.split()
+        want = output([base + ".exe"], 60)
         r = subprocess.run([ZMEAN, base + ".ir", base + ".dump"], capture_output=True, text=True)
         got, out = {l.split()[0]: l.split()[1:] for l in r.stdout.splitlines()}, []
         for what in ("ir", "code"):

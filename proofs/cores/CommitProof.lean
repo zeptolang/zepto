@@ -1,0 +1,468 @@
+import CoreTold
+import Commit
+/-!
+# The design that will be built follows the core
+-/
+namespace Cores.Commit
+open Cores
+set_option linter.unusedSectionVars false
+
+/-- The only thing that has to be known about tables: a change changes nothing else. -/
+class Lawful (D : Type) (X V : outParam Type) [BEq X] [Tables D X V] : Prop where
+  keep : ∀ (d : D) (ws : List (X × V)) (x : X), x ∉ ws.map (·.1) → Tables.get (Tables.put d ws) x = Tables.get d x
+
+/-- What is assumed of a program and of what the runtime notes about it. -/
+structure Honest (p : CProg R X V L O) : Prop where
+  /-- the runtime notes everything that a run looks at: with the same values there, the run is the same -/
+  notes : ∀ r l (f f' : X → V) t, (∀ x ∈ (p.run r l f t).looked, f x = f' x) → p.run r l f' t = p.run r l f t
+  /-- and it knows whether the run has read the clock -/
+  clock : ∀ r l f t t', (p.run r l f t).clock = false → p.run r l f t' = p.run r l f t
+
+abbrev good : CRules := {}
+
+variable {R D X V L O : Type} [BEq X] [LawfulBEq X] [Tables D X V] [Lawful D X V] [Inhabited V] {p : CProg R X V L O}
+
+/-! ## The state as the core sees it -/
+
+/-- A run that began on something that is lost has begun again. -/
+def absPhase (p : CProg R X V L O) (s : S R D X V L O) : CPhase R D X V L → Phase R L
+  | .idle => .idle
+  | .ready r l sec _ => .ready r l sec false none
+  | .runs u _ _ _ _ _ | .asks u _ _ _ | .commits u _ _ _ _ | .way u _ _ =>
+    if s.lost u.k u.gen then .ready u.r (p.start u.r) 0 false none else .snap u.r u.l u.sec u.k u.before
+
+def absConn (p : CProg R X V L O) (s : S R D X V L O) (x : CConn R D X V L O) : Conn R L O := ⟨x.todo, x.req, absPhase p s x.phase, x.queue⟩
+
+def S.abs (p : CProg R X V L O) (s : S R D X V L O) : C R D L O :=
+  { now := s.now, segs := s.segs, cur := s.dur, gen := s.gen, ends := s.ends, conns := s.conns.map (absConn p s)
+    delivered := s.delivered, refused := s.refused }
+
+/-! ## Values that a run knows -/
+
+theorem on_same {known : List (X × V)} {f : X → V} (h : ∀ k ∈ known, k.2 = f k.1) : on known f = f := by
+  funext x
+  simp only [on]
+  split
+  · rename_i k hk
+    have h1 := List.mem_of_find?_eq_some hk
+    have h2 := List.find?_some hk
+    rw [h k h1, eq_of_beq h2]
+  · rfl
+
+/-- What it has looked at decides what it does. -/
+theorem only_eq (hp : Honest p) {r : R} {l : L} {known : List (X × V)} {f : X → V} {t : Nat} (h : ∀ k ∈ known, k.2 = f k.1)
+    (hc : ∀ x ∈ (only p r l known t).looked, known.any (·.1 == x) = true) : p.run r l f t = only p r l known t := by
+  refine hp.notes r l _ f t fun x hx => ?_
+  have := hc x hx
+  simp only [on]
+  split
+  · rename_i k hk
+    have h1 := List.mem_of_find?_eq_some hk
+    have h2 := List.find?_some hk
+    rw [h k h1, eq_of_beq h2]
+  · rename_i hk
+    rw [List.find?_eq_none] at hk
+    obtain ⟨k, h1, h2⟩ := List.any_eq_true.mp this
+    exact absurd h2 (hk k h1)
+
+/-- The other way round: what a run does that has everything at hand, it also does with what it has noted. -/
+theorem only_seen (hp : Honest p) {r : R} {l : L} {f : X → V} {t : Nat} :
+    only p r l (seen [] f (p.run r l f t).looked) t = p.run r l f t := by
+  refine hp.notes r l f _ t fun x hx => ?_
+  simp only [on]
+  split
+  · rename_i k hk
+    have h1 := List.mem_of_find?_eq_some hk
+    have h2 := List.find?_some hk
+    obtain ⟨y, _, rfl⟩ := List.mem_map.mp h1
+    have : y = x := eq_of_beq h2
+    subst this; simp [on]
+  · rename_i hk
+    rw [List.find?_eq_none] at hk
+    exact absurd (by simp) (hk (x, on [] f x) (List.mem_map_of_mem hx))
+
+theorem seen_same {known : List (X × V)} {f : X → V} {xs : List X} (h : on known f = f) : seen known f xs = seen [] f xs := by
+  simp only [seen, h]
+  rw [show on ([] : List (X × V)) f = f from funext fun _ => rfl]
+
+theorem seen_val {f : X → V} {xs : List X} : ∀ k ∈ seen [] f xs, k.2 = f k.1 := by
+  intro k hk; obtain ⟨y, _, rfl⟩ := List.mem_map.mp hk; rfl
+
+theorem seen_has {known : List (X × V)} {f : X → V} {xs : List X} {x : X} (h : x ∈ xs) : (seen known f xs).any (·.1 == x) = true :=
+  List.any_eq_true.mpr ⟨_, List.mem_map_of_mem h, by simp⟩
+
+/-- What a run did that is over, seen from its notes: the same, whatever time it is told if it has not asked for it. -/
+theorem only_noted (hp : Honest p) {r : R} {l : L} {f : X → V} {clk : Option Nat} (hk : clk = none → (p.run r l f 0).clock = false) (t : Nat) :
+    only p r l (seen [] f (p.run r l f (clk.getD 0)).looked) (clk.getD t) = p.run r l f (clk.getD 0) := by
+  cases clk with
+  | some t' => exact only_seen hp
+  | none =>
+    have h := only_seen hp (r := r) (l := l) (f := f) (t := 0)
+    refine Eq.trans ?_ h
+    exact hp.clock _ _ _ 0 t (by have := congrArg Did.clock h; simp only [only] at this; exact this.trans (hk rfl))
+
+theorem seen_key {known : List (X × V)} {f : X → V} {xs : List X} : ∀ k ∈ seen known f xs, k.1 ∈ xs := by
+  intro k hk; obtain ⟨y, h, rfl⟩ := List.mem_map.mp hk; exact h
+
+/-! ## Every step under the good rules, written out -/
+
+theorem after_good (x : CConn R D X V L O) (w : Wait O) (r : R) (sec : Nat) (b : Bool) (n : Option L) :
+    x.after good w r sec b n = { x with queue := x.queue ++ [{ w with more := n.isSome }], phase := match n with | some l => .ready r l (sec + 1) (!b) | none => .idle } := by
+  cases n <;> simp [CConn.after]
+
+variable (p : CProg R X V L O)
+
+inductive CMove (s : S R D X V L O) : S R D X V L O → Prop
+  | tick : CMove s { s with now := s.now + 1 }
+  | start {c x r rest} (hx : s.conns[c]? = some x) (hp : x.phase = .idle) (ht : x.todo = r :: rest) :
+      CMove s (s.setConn c { x with todo := rest, req := x.req + 1, phase := .ready r (p.start r) 0 (!p.reads r) })
+  | begin {c x r l sec chg v g} (hx : s.conns[c]? = some x) (hp : x.phase = .ready r l sec chg) (hs : 0 < sec → x.queue = [] ∧ p.reads r = true)
+      (hw : ∀ w ∈ x.queue, s.verdict w ≠ .lost ∧ w.k ≤ x.queue.foldl (fun m w => max m w.k) 0)
+      (hv : v = if chg then s.last else max s.dur (x.queue.foldl (fun m w => max m w.k) 0)) (hg : s.segs[v]? = some g) :
+      CMove s (s.setConn c { x with phase := .runs ⟨r, l, sec, v, s.gen, s.delivered.map (·.1) ++ x.queue.map (·.id)⟩ v g.d [] chg none })
+  | clockRun {c x u v d known chg} (hx : s.conns[c]? = some x) (hp : x.phase = .runs u v d known chg none) :
+      CMove s (s.setConn c { x with phase := .runs u v d known chg (some s.now) })
+  | clockWay {c x u known} (hx : s.conns[c]? = some x) (hp : x.phase = .way u known none) (hc : s.closing = none) :
+      CMove s { s.setConn c { x with phase := .way u known (some (s.now, s.gaveMax)) } with closing := some c }
+  | forward {c x u v d known clk n g} (hx : s.conns[c]? = some x) (hp : x.phase = .runs u v d known true clk) (hg : s.segs[s.last]? = some g)
+      (hu : u.gen = s.gen) (hv : v < s.last)
+      (hn : known.length ≤ n) (hs : ∀ y ∈ (p.run u.r u.l (on known (Tables.get d)) (clk.getD 0)).looked.take n, s.stamp y ≤ v) :
+      CMove s (s.setConn c { x with phase := .runs u s.last g.d (seen known (Tables.get d) ((p.run u.r u.l (on known (Tables.get d)) (clk.getD 0)).looked.take n)) true clk })
+  /-- the run is thrown away and begins again: it wants to change something and was a reading run, or what it stands on is lost, or its
+  commit is refused -/
+  | anew {c x u chg s'} (hx : s.conns[c]? = some x) (hs : u.sec = 0)
+      (hs' : (s' = s ∧ ((∃ v d known chg clk, x.phase = .runs u v d known chg clk) ∨ ∃ v known t, x.phase = .asks u v known t)) ∨
+        ∃ v known clk gave, x.phase = .commits u v known clk gave ∧ s.right ≠ some c ∧ s' = { s with closing := none }) :
+      CMove s (s'.setConn c { x with phase := .ready u.r u.l 0 chg })
+  | toCommit {c x u v d known clk} (hx : s.conns[c]? = some x) (hp : x.phase = .runs u v d known true clk) (hc : s.closing = none)
+      (hk : clk = none → (p.run u.r u.l (on known (Tables.get d)) 0).clock = false) :
+      CMove s { s.setConn c { x with phase := .commits u v (seen known (Tables.get d) (p.run u.r u.l (on known (Tables.get d)) (clk.getD 0)).looked) clk s.gaveMax } with closing := some c }
+  | ask {c x u v d known chg t} (hx : s.conns[c]? = some x) (hp : x.phase = .runs u v d known chg (some t)) (hl : s.lost v u.gen = false)
+      (hw : (p.run u.r u.l (on known (Tables.get d)) t).writes = []) :
+      CMove s { s.setConn c { x with phase := .asks u v (seen known (Tables.get d) (p.run u.r u.l (on known (Tables.get d)) t).looked) t } with
+        gave := s.gave.modify x.worker (max t) }
+  | free {c x u v d known chg clk} (hx : s.conns[c]? = some x) (hp : x.phase = .runs u v d known chg clk) (hl : s.lost v u.gen = false)
+      (hw : (p.run u.r u.l (on known (Tables.get d)) (clk.getD 0)).writes = []) (hk : (p.run u.r u.l (on known (Tables.get d)) (clk.getD 0)).clock = false) :
+      CMove s (s.placed good (p.reads u.r) c x u v (s.latest v) (p.run u.r u.l (on known (Tables.get d)) (clk.getD 0)))
+  | wayOver {c x u known clk} (hx : s.conns[c]? = some x) (hp : x.phase = .way u known clk) (hc : s.closing = none ∨ s.closing = some c)
+      (hk : clk = none → (only p u.r u.l known 0).clock = false) (hl : ∀ y ∈ (only p u.r u.l known ((clk.map (·.1)).getD 0)).looked, known.any (·.1 == y) = true) :
+      CMove s { s.setConn c { x with phase := .commits u s.last known (clk.map (·.1)) (match clk with | some (_, g) => g | none => s.gaveMax) } with closing := some c }
+  | place {c x u v known t} (hx : s.conns[c]? = some x) (hp : x.phase = .asks u v known t) (hl : s.lost v u.gen = false) (hc : s.closing = none)
+      (h1 : v = s.last ∨ t ≤ s.time (v + 1)) (h2 : s.time v ≤ t) :
+      CMove s (s.placed good (p.reads u.r) c x u v t (only p u.r u.l known t))
+  | onceMore {c x u v known t g} (hx : s.conns[c]? = some x) (hp : x.phase = .asks u v known t) (hl : s.lost v u.gen = false) (hg : s.segs[s.last]? = some g) :
+      CMove s (s.setConn c { x with phase := .runs { u with gen := s.gen } s.last g.d [] (!p.reads u.r) none })
+  | refuse {c x u v known clk gave b} (hx : s.conns[c]? = some x) (hp : x.phase = .commits u v known clk gave)
+      (hb : b = true → s.blamed = true ∨ (u.gen = s.gen ∧ ((s.right = some c ∧ clk.getD (max (s.latest s.last) gave) < max (s.time s.last) gave) ∨ s.right ≠ some c ∧ 0 < u.sec))) :
+      CMove s { (s.opens (s.right == some c)).setConn c { x with phase := .idle } with refused := s.refused ++ [(c, x.req, u.sec)], blamed := b }
+  | readOver {c x u v known clk gave g} (hx : s.conns[c]? = some x) (hp : x.phase = .commits u v known clk gave) (hg : s.segs[s.last]? = some g) (hu : u.gen = s.gen)
+      (h1 : s.right ≠ some c → ∀ y ∈ (only p u.r u.l known (clk.getD (max (s.latest s.last) gave))).looked, s.stamp y ≤ v)
+      (h2 : max (s.time s.last) gave ≤ clk.getD (max (s.latest s.last) gave))
+      (hw : (only p u.r u.l known (clk.getD (max (s.latest s.last) gave))).writes = []) :
+      CMove s { (s.opens (s.right == some c)).placed good (p.reads u.r) c x u s.last (clk.getD (max (s.latest s.last) gave)) (only p u.r u.l known (clk.getD (max (s.latest s.last) gave))) with
+        gave := if clk.isSome then s.gave.modify x.worker (max (clk.getD (max (s.latest s.last) gave))) else s.gave }
+  | publish {c x u v known clk gave g} (hx : s.conns[c]? = some x) (hp : x.phase = .commits u v known clk gave) (hg : s.segs[s.last]? = some g) (hu : u.gen = s.gen)
+      (h1 : s.right ≠ some c → (∀ y ∈ (only p u.r u.l known (clk.getD (max (s.latest s.last) gave))).looked, s.stamp y ≤ v) ∧
+        ∀ w ∈ (only p u.r u.l known (clk.getD (max (s.latest s.last) gave))).writes, w.1 ∉ s.reserved)
+      (h2 : max (s.time s.last) gave ≤ clk.getD (max (s.latest s.last) gave))
+      (hw : (only p u.r u.l known (clk.getD (max (s.latest s.last) gave))).writes ≠ []) :
+      CMove s { (s.opens (s.right == some c)).setConn c (x.after good ⟨(c, x.req, u.sec), (only p u.r u.l known (clk.getD (max (s.latest s.last) gave))).out, false, s.last + 1, s.gen, false⟩ u.r u.sec (p.reads u.r)
+          (only p u.r u.l known (clk.getD (max (s.latest s.last) gave))).next) with
+        segs := s.segs ++ [⟨Tables.put g.d (only p u.r u.l known (clk.getD (max (s.latest s.last) gave))).writes,
+          some ⟨(c, x.req, u.sec), u.r, u.l, clk.getD (max (s.latest s.last) gave), true, (only p u.r u.l known (clk.getD (max (s.latest s.last) gave))).out, (only p u.r u.l known (clk.getD (max (s.latest s.last) gave))).next, u.before⟩, [], none⟩]
+        info := s.info ++ [((only p u.r u.l known (clk.getD (max (s.latest s.last) gave))).writes.map (·.1), clk.getD (max (s.latest s.last) gave))] }
+  | right {c x r l sec} (hx : s.conns[c]? = some x) (hp : x.phase = .ready r l sec true) (hr : s.right = none) (hs : 0 < sec → x.queue = []) (hw : ∀ w ∈ x.queue, s.verdict w ≠ .lost) :
+      CMove s { s.setConn c { x with phase := .way ⟨r, l, sec, if sec = 0 then s.last else s.dur, s.gen, s.delivered.map (·.1) ++ x.queue.map (·.id)⟩ [] none } with right := some c }
+  | reserve {c x u known clk y g} (hx : s.conns[c]? = some x) (hp : x.phase = .way u known clk) (hc : s.closing = none ∨ s.closing = some c) (hu : u.gen = s.gen)
+      (hg : s.segs[s.last]? = some g) :
+      CMove s { s.setConn c { x with phase := .way u (known ++ [(y, Tables.get g.d y)]) clk } with reserved := y :: s.reserved }
+  | leave {c x w rest} (hx : s.conns[c]? = some x) (hq : x.queue = w :: rest) (hv : s.verdict w = .yes) :
+      CMove s { s.setConn c { x with queue := rest } with delivered := s.delivered ++ [(w.id, w.out)] }
+  | lost {c x w rest} (hx : s.conns[c]? = some x) (hq : x.queue = w :: rest) (hv : s.verdict w = .lost) :
+      CMove s { s.setConn c { x with queue := rest, phase := if w.more then .idle else x.phase } with refused := s.refused ++ [w.id] }
+  /-- the journal process takes, writes or fails -/
+  | batch {b} (h : ∀ k st, b = some (k, st) → (s.batch = none ∧ k = s.last ∧ s.dur < s.last) ∨ ∃ st', s.batch = some (k, st')) (hn : b = none → s.batch = none) : CMove s { s with batch := b }
+  | stored {k st} (h : s.batch = some (k, st)) : CMove s { s with batch := none, synced := k, dur := k }
+  | back {k st} (h : s.batch = some (k, st)) (hc : s.closing = none) :
+      CMove s { s with segs := s.segs.take (s.dur + 1), info := s.info.take (s.dur + 1), gen := s.gen + 1, ends := s.ends ++ [s.dur], batch := none }
+  | die {w cl ri re} (hc : cl = s.closing ∧ (∀ c x, s.closing = some c → s.conns[c]? = some x → x.worker ≠ w) ∨ cl = none ∧ ∀ c x, s.closing = some c → s.conns[c]? = some x → x.worker = w)
+      (hr : (ri = s.right ∧ re = s.reserved) ∧ (∀ c x, s.right = some c → s.conns[c]? = some x → x.worker ≠ w) ∨ ri = none ∧ ∀ c x, s.right = some c → s.conns[c]? = some x → x.worker = w) :
+      CMove s { s with closing := cl, right := ri, reserved := re, conns := s.conns.map fun x => if x.worker == w then { x with phase := .idle, queue := [] } else x }
+  | restart {m} (h : s.dur ≤ m ∧ m ≤ s.last) : CMove s { s.restart m with synced := m }
+
+theorem foldl_max_le {l : List α} {f : α → Nat} {m : Nat} : m ≤ l.foldl (fun m a => max m (f a)) m ∧ ∀ a ∈ l, f a ≤ l.foldl (fun m a => max m (f a)) m := by
+  induction l generalizing m with
+  | nil => simp
+  | cons b l ih =>
+    obtain ⟨h1, h2⟩ := ih (m := max m (f b))
+    simp only [List.foldl_cons]
+    refine ⟨by omega, fun a ha => ?_⟩
+    rcases List.mem_cons.mp ha with rfl | ha
+    · omega
+    · exact h2 a ha
+
+/-- The numbers of the journal process, as far as the steps need them. -/
+structure Batch (s : S R D X V L O) : Prop where
+  ne : 0 < s.segs.length
+  synced : s.synced = s.dur
+  batch : ∀ k st, s.batch = some (k, st) → s.dur < k ∧ k ≤ s.last
+  dur : s.dur ≤ s.last
+
+theorem cmoves {s s' : S R D X V L O} {a : CAct} (n : Batch s) (hf : Fair s a) (h : step p good s a = some s') : CMove p s s' := by
+  have nb := n.batch
+  cases a <;> simp only [step, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
+  case tick => cases h; exact .tick
+  case start c =>
+    obtain ⟨x, hx, h⟩ := h
+    split at h <;> simp at h
+    rename_i hp ht; subst h; exact .start hx hp ht
+  case begin c =>
+    obtain ⟨x, hx, h⟩ := h
+    split at h <;> try contradiction
+    rename_i r l sec chg hp
+    split at h <;> try contradiction
+    rename_i hs
+    split at h <;> try contradiction
+    rename_i hw
+    simp only [Option.bind_eq_some_iff] at h
+    obtain ⟨g, hg, h⟩ := h
+    cases h
+    refine .begin hx hp ?_ ?_ (by rfl) hg
+    · intro h0
+      simp only [Bool.and_true, Bool.and_eq_true, decide_eq_true_eq, Bool.or_eq_true, Bool.not_eq_true', not_and, not_or, h0, true_implies] at hs
+      exact ⟨by simpa using hs.1, by simpa using hs.2⟩
+    · intro w hw'
+      refine ⟨fun h => hw ?_, (foldl_max_le (f := fun w : Wait O => w.k)).2 w hw'⟩
+      exact List.any_eq_true.mpr ⟨w, hw', by rw [h]; rfl⟩
+  case clock c =>
+    obtain ⟨x, hx, h⟩ := h
+    split at h <;> try contradiction
+    · cases h; exact .clockRun hx ‹_›
+    · split at h <;> simp at h
+      rename_i hc; subst h; exact .clockWay hx ‹_› (by simpa using hc)
+  case forward c n =>
+    obtain ⟨x, hx, h⟩ := h
+    split at h <;> try contradiction
+    rename_i u v d known clk hp
+    simp only [Option.bind_eq_some_iff] at h
+    obtain ⟨g, hg, h⟩ := h
+    split at h <;> simp at h
+    rename_i hh
+    subst h
+    exact .forward hx hp hg hh.1 hh.2.1 hh.2.2.2.1 (by simpa [good] using hh.2.2.2.2)
+  case over c =>
+    obtain ⟨x, hx, h⟩ := h
+    split at h <;> try contradiction
+    · rename_i u v d known chg clk hp
+      split at h <;> try contradiction
+      rename_i hk
+      have hk : clk = none → (p.run u.r u.l (on known (Tables.get d)) 0).clock = false := by
+        intro hn; subst hn; simpa using hk
+      split at h
+      · rename_i hw
+        split at h
+        · split at h <;> simp at h
+          rename_i hs; subst h; exact .anew hx hs (.inl ⟨rfl, by simp [hp]⟩)
+        · split at h <;> simp at h
+          rename_i hc hc'; subst h
+          have : chg = true := by simpa using hc
+          subst this
+          exact .toCommit hx hp (by simpa using hc') hk
+      · rename_i hw
+        have hw : (p.run u.r u.l (on known (Tables.get d)) (clk.getD 0)).writes = [] := by simpa using hw
+        split at h
+        · split at h <;> simp at h
+          rename_i hs; subst h; exact .anew hx hs (.inl ⟨rfl, by simp [hp]⟩)
+        · rename_i hl
+          have hl : s.lost v u.gen = false := by simpa using hl
+          split at h
+          · rename_i hc
+            cases h
+            cases clk with
+            | none => rw [Option.getD_none, hk rfl] at hc; simp at hc
+            | some t => exact .ask hx hp hl hw
+          · rename_i hc
+            cases h
+            exact .free hx hp hl hw (by simpa using hc)
+    · rename_i u known clk hp
+      split at h <;> try contradiction
+      rename_i hk
+      split at h <;> try contradiction
+      rename_i hl
+      split at h <;> try contradiction
+      rename_i hc
+      cases h
+      refine .wayOver hx hp ?_ ?_ ?_
+      · cases hcl : s.closing with
+        | none => exact .inl rfl
+        | some c' => simp [hcl] at hc; exact .inr (by rw [hc])
+      · intro hn; subst hn; simpa using hk
+      · intro y hy
+        simp only [List.any_eq_true, not_exists, not_and, Bool.not_eq_true', Bool.not_eq_false] at hl
+        simpa using hl y hy
+  case place c =>
+    obtain ⟨x, hx, h⟩ := h
+    split at h <;> try contradiction
+    rename_i u v known t hp
+    split at h
+    · split at h <;> simp at h
+      rename_i hs; subst h; exact .anew hx hs (.inl ⟨rfl, by simp [hp]⟩)
+    · rename_i hl
+      have hl : s.lost v u.gen = false := by simpa using hl
+      split at h <;> try contradiction
+      rename_i hc
+      simp only [good, ite_true] at h
+      split at h
+      · rename_i ht
+        cases h
+        simp only [Bool.not_true, Bool.false_eq_true, false_or] at ht
+        exact .place hx hp hl (by simpa [good] using hc) ht.1 ht.2
+      · simp only [Option.bind_eq_some_iff] at h
+        obtain ⟨g, hg, h⟩ := h
+        cases h
+        exact .onceMore hx hp hl hg
+  case publish c =>
+    obtain ⟨x, hx, h⟩ := h
+    split at h <;> try contradiction
+    rename_i u v known clk gave hp
+    simp only [Option.bind_eq_some_iff] at h
+    obtain ⟨g, hg, h⟩ := h
+    split at h
+    · split at h
+      · rename_i hs
+        cases h
+        simp only [Bool.and_eq_true, decide_eq_true_eq, Bool.not_eq_true'] at hs
+        have hr : s.right ≠ some c := by have := hs.2; simpa using this
+        have : s.opens (s.right == some c) = { s with closing := none } := by simp [S.opens, hs.2]
+        rw [this]
+        exact .anew hx hs.1 (.inr ⟨v, known, clk, gave, hp, hr, rfl⟩)
+      · rename_i hh _
+        cases h
+        refine .refuse hx hp fun hb => ?_
+        simp only [Bool.true_and, Bool.or_eq_true, Bool.and_eq_true, bne_iff_ne, ne_eq, decide_eq_true_eq, Bool.not_eq_true', beq_eq_false_iff_ne, beq_iff_eq] at hh hb
+        rcases hb with hb | ⟨hb, hg⟩
+        · exact .inl hb
+        · refine .inr ⟨hg, ?_⟩
+          by_cases hr : s.right = some c
+          · refine .inl ⟨hr, ?_⟩
+            rcases hh with ((hh | hh) | hh) | hh
+            · exact absurd hg hh
+            · exact absurd hr hh.1.1
+            · exact absurd hr hh.1.1
+            · exact hh
+          · exact .inr ⟨hr, hb.resolve_left hr⟩
+    · rename_i hh
+      simp only [Bool.true_and, Bool.and_true, Bool.or_eq_true, Bool.and_eq_true, not_or, not_and, bne_iff_ne, ne_eq, Decidable.not_not, decide_eq_true_eq, Nat.not_lt,
+        Bool.not_eq_true', beq_eq_false_iff_ne, List.any_eq_true, not_exists] at hh
+      obtain ⟨⟨⟨h1, h2⟩, h3⟩, h4⟩ := hh
+      split at h
+      · rename_i hw
+        cases h
+        exact .readOver hx hp hg h1 (fun hr y hy => h2 hr y hy) h4 (by simpa using hw)
+      · rename_i hw
+        cases h
+        refine .publish hx hp hg h1 (fun hr => ⟨fun y hy => h2 hr y hy, fun w hw' hm => ?_⟩) h4 (by simpa using hw)
+        exact h3 hr w hw' (by simpa using hm)
+  case right c =>
+    obtain ⟨x, hx, h⟩ := h
+    split at h <;> try contradiction
+    rename_i r l sec hp
+    split at h <;> simp at h
+    rename_i hh
+    subst h
+    simp only [not_or, not_and] at hh
+    refine .right hx hp (by simpa using hh.1) (fun h0 => by simpa using hh.2.1 h0) fun w hw h => hh.2.2 ?_
+    exact List.any_eq_true.mpr ⟨w, hw, by rw [h]; rfl⟩
+  case reserve c =>
+    obtain ⟨x, hx, h⟩ := h
+    split at h <;> try contradiction
+    rename_i u known clk hp
+    split at h <;> try contradiction
+    rename_i hh
+    simp only [Option.bind_eq_some_iff] at h
+    obtain ⟨y, hy, g, hg, h⟩ := h
+    cases h
+    simp only [Bool.or_eq_true, Bool.and_eq_true, not_or, not_and, bne_iff_ne, ne_eq, Decidable.not_not] at hh
+    refine .reserve hx hp ?_ hh.2 (by simpa [good] using hg)
+    cases hcl : s.closing with
+    | none => exact .inl rfl
+    | some c' => exact .inr (by have := hh.1; simp [hcl] at this; rw [this])
+  case leave c =>
+    obtain ⟨x, hx, h⟩ := h
+    split at h <;> try contradiction
+    rename_i w rest hq
+    split at h <;> simp at h
+    · subst h; exact .leave hx hq ‹_›
+    · subst h; exact .lost hx hq ‹_›
+  case «seal» =>
+    split at h <;> simp at h
+    rename_i hh; subst h
+    simp only [Bool.and_eq_true, Option.isNone_iff_eq_none, decide_eq_true_eq] at hh
+    exact .batch (b := some (s.last, .sealed)) (fun k st h => by cases h; exact .inl ⟨hh.1, rfl, hh.2⟩) (by simp)
+  case write =>
+    split at h <;> simp at h
+    rename_i k hb; subst h
+    exact .batch (b := some (k, .written)) (fun k' st h => by cases h; exact .inr ⟨_, hb⟩) (by simp)
+  case fsyncOk =>
+    split at h <;> simp at h
+    rename_i k hb; subst h
+    exact .stored hb
+  case fsyncFail =>
+    split at h <;> simp at h
+    rename_i k hb; subst h
+    exact .batch (b := some (k, .failed)) (fun k' st h => by cases h; exact .inr ⟨_, hb⟩) (by simp)
+  case back =>
+    split at h <;> try contradiction
+    rename_i k hb
+    split at h <;> simp at h
+    rename_i hc; subst h
+    exact .back hb (by simpa using hc)
+  case die w =>
+    cases h
+    refine .die ?_ ?_
+    · split
+      · rename_i hh; refine .inr ⟨rfl, fun c x h1 h2 => ?_⟩; simpa [h1, h2] using hh
+      · rename_i hh; refine .inl ⟨rfl, fun c x h1 h2 => ?_⟩; simpa [h1, h2] using hh
+    · split
+      · rename_i hh; refine .inr ⟨rfl, fun c x h1 h2 => ?_⟩; simpa [h1, h2] using hh
+      · rename_i hh; refine .inl ⟨⟨rfl, rfl⟩, fun c x h1 h2 => ?_⟩; simpa [h1, h2] using hh
+  case kill m =>
+    have hs : (!s.forgets || decide (m ≤ s.synced)) = true := by
+      cases hf' : s.forgets with
+      | false => simp
+      | true =>
+        simp only [S.forgets] at hf'
+        split at hf' <;> simp at hf'
+        rename_i k hb
+        simp [hf k m hb rfl]
+    simp only [hs, ite_true] at h
+    have hd := n.dur
+    cases hb : s.batch with
+    | none =>
+      simp only [hb] at h
+      split at h <;> simp at h
+      rename_i hm; subst h
+      exact .restart (by omega)
+    | some b =>
+      obtain ⟨k, st⟩ := b
+      have := nb k st hb
+      cases st <;> simp only [hb] at h <;> split at h <;> simp at h <;> rename_i hm <;> subst h <;> exact .restart (by omega)
+  case power m =>
+    have hd := n.dur
+    have hy := n.synced
+    have hr : s.restart m = { s.restart m with synced := m } := rfl
+    cases hb : s.batch with
+    | none =>
+      simp only [hb] at h
+      split at h <;> simp at h
+      rename_i hm; subst h
+      rw [hr]; exact .restart (by omega)
+    | some b =>
+      obtain ⟨k, st⟩ := b
+      have := nb k st hb
+      simp only [hb] at h
+      split at h <;> simp at h
+      rename_i hm; subst h
+      rw [hr]; exact .restart (by omega)
+
+end Cores.Commit

@@ -73,7 +73,7 @@ def nexts (rules : CRules) : St × B → List (CAct × St × B) := fun (s, b) =>
     | _, _ => none
 
 def wrong : St × B → Option String := fun (s, _) =>
-  if s.blamed then some "WAY: a run with the right of way was refused, although nothing was lost" else check demo.toProg [0, 0] s.hist
+  if s.blamed then some "WAY: a run with the right of way or a section after a wait was refused, although nothing was lost" else check demo.toProg [0, 0] s.hist
 
 def ccase (name : String) (rules : CRules) (workers : Nat) (todo : List (Nat × List Rk)) (b : B) (want : String) (max : Nat) : IO Bool :=
   report name want max (walk ((init [0, 0] workers todo : St), b) (nexts rules) wrong max)

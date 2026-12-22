@@ -9,6 +9,7 @@ def mistakes (max : Nat) : List (IO Bool) := [
   ccase "8: answers do not wait" { waits := false } 2 [(0, [.inc 0]), (1, [.same])] { powers := 1 } "LOST" max,
   ccase "9: what is reserved is changed" { reservedHolds := false } 2 [(0, [.inc 0]), (1, [.inc 0])] {} "ORDER" max,
   ccase "9: an old version is looked at" { reservesFirst := false } 2 [(0, [.inc 0]), (1, [.inc 0])] {} "ORDER" max,
+  ccase "9: a section after a wait begins like any other" { wayFirst := false } 2 [(0, [.later 0]), (1, [.inc 0])] {} "WAY" max,
   ccase "12: a commit does not look at the clock" { clockChecks := false } 2 [(0, [.stamp 0]), (1, [.getNow])] { ticks := 1 } "CLOCK" max,
   ccase "12: no waiting for `closing`" { closingWaits := false } 2 [(0, [.stamp 0]), (1, [.getNow])] { ticks := 1 } "CLOCK" max,
   ccase "12: the time given out is taken back" { gaveStays := false } 2 [(0, [.stamp 0]), (1, [.getNow])] { ticks := 1 } "CLOCK" max,

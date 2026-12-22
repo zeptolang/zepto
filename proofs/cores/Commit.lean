@@ -14,7 +14,7 @@ namespace Cores.Commit
 open Cores
 
 /-- What a section does: the things it looks at, in this order, what it changes, what leaves, how the route goes on, and whether
-it reads the clock. Which thing it looks at next depends only on what it has seen before (`Local` in `CommitProof.lean`). -/
+it reads the clock. Which thing it looks at next depends only on what it has seen before (`Honest.notes` in `CommitProof.lean`). -/
 structure Did (X V L O : Type) where
   looked : List X
   writes : List (X × V)
@@ -130,7 +130,7 @@ structure S (R D X V L O : Type) where
   conns : List (CConn R D X V L O)
   delivered : List (Id × O)
   refused : List Id
-  /-- a run with the right of way was refused although nothing was lost: that must not happen -/
+  /-- a run with the right of way, or a section after a wait, was refused although nothing was lost: that must not happen -/
   blamed : Bool
   deriving Repr, BEq, Hashable
 
@@ -156,10 +156,7 @@ variable {R D X V L O : Type} [BEq X] [Tables D X V]
 def S.last (s : S R D X V L O) : Nat := s.segs.length - 1
 
 /-- The version of the last change of a thing. -/
-def S.stamp (s : S R D X V L O) (x : X) : Nat :=
-  match (s.info.zipIdx.filter fun (i, _) => i.1.contains x).getLast? with
-  | some (_, j) => j
-  | none => 0
+def S.stamp (s : S R D X V L O) (x : X) : Nat := s.info.zipIdx.foldl (fun m (i, j) => if i.1.contains x then max m j else m) 0
 
 def S.time (s : S R D X V L O) (v : Nat) : Nat := (s.info[v]?.map (·.2)).getD 0
 
@@ -302,7 +299,7 @@ def step [Inhabited V] (p : CProg R X V L O) (rules : CRules) (s : S R D X V L O
         (rules.clockChecks && t < max (s.time s.last) gave) then
         if u.sec = 0 && !mine then some ((s.opens mine).setConn c { x with phase := .ready u.r u.l 0 true })
         else some { (s.opens mine).setConn c { x with phase := .idle } with
-          refused := s.refused ++ [(c, x.req, u.sec)], blamed := s.blamed || (mine && u.gen == s.gen) }
+          refused := s.refused ++ [(c, x.req, u.sec)], blamed := s.blamed || ((mine || 0 < u.sec) && u.gen == s.gen) }
       else if a.writes.isEmpty then -- it gives out its time as in `place`
         some { (s.opens mine).placed rules (p.reads u.r) c x u s.last t a with gave := if clk.isSome then s.gave.modify x.worker (max t) else s.gave }
       else

@@ -33,11 +33,11 @@ base64.zepto:6:35: error: there is no function `urlsafe_b64decode`
 base64.zepto:7:11: error: there is no function `base64encode`
         print(base64encode("x"), base64_decod("eA=="), base64Decode("eA=="), base64Encode("x"), base64UrlDecode("eA"), str_from_base64("eA=="))
               ^
-    help: use `base64_encode(s)`, for URLs `base64_encode(s, url=true)`
+    help: did you mean `base64_encode`?
 base64.zepto:7:30: error: there is no function `base64_decod`
         print(base64encode("x"), base64_decod("eA=="), base64Decode("eA=="), base64Encode("x"), base64UrlDecode("eA"), str_from_base64("eA=="))
                                  ^
-    help: use `base64_decode(s)`, for URLs `base64_decode(s, url=true)`
+    help: did you mean `base64_decode`?
 base64.zepto:7:52: error: there is no function `base64Decode`
         print(base64encode("x"), base64_decod("eA=="), base64Decode("eA=="), base64Encode("x"), base64UrlDecode("eA"), str_from_base64("eA=="))
                                                        ^
@@ -45,7 +45,7 @@ base64.zepto:7:52: error: there is no function `base64Decode`
 base64.zepto:7:74: error: there is no function `base64Encode`
         print(base64encode("x"), base64_decod("eA=="), base64Decode("eA=="), base64Encode("x"), base64UrlDecode("eA"), str_from_base64("eA=="))
                                                                              ^
-    help: use `base64_encode(s)`, for URLs `base64_encode(s, url=true)`
+    help: did you mean `base64_encode`?
 base64.zepto:7:93: error: there is no function `base64UrlDecode`
         print(base64encode("x"), base64_decod("eA=="), base64Decode("eA=="), base64Encode("x"), base64UrlDecode("eA"), str_from_base64("eA=="))
                                                                                                 ^

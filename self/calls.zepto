@@ -38,24 +38,19 @@ let str_methods = {
     "center": ("i?s", "s"), "zfill": ("i", "s"), "partition": ("s", "t"), "bytes": ("", "n"),
 }
 
-# base64_help reads from a name that Base64 has elsewhere (b64encode, atob, base64UrlDecode, base64) which function is meant.
+# base64_help reads from a name that Base64 has elsewhere (b64encode, atob, base64UrlDecode, base64) which function is meant, or names both.
 fn base64_help(name: str) -> str {
-    let low = name.lower()
-    if "base64" not in low and "_b64" not in "_" + low and name != "btoa" and name != "atob" {  # lib64 and a_to_b are something else
-        return ""
-    }
-    let n = low.replace("_", "").replace("base64", "b64")
-    let to = name == "btoa" or "enc" in n or "tob64" in n
-    let from = name == "atob" or "dec" in n or "fromb64" in n
-    if to == from {
+    let n = ("_" + name.lower()).replace("base64", "b64").replace("b64_", "b64").replace("codec", "")
+    let known = "_b64" in n or "base64" in name.lower()  # lib64 is something else
+    if not known and name != "btoa" and name != "atob" { return "" }
+    let to = name == "btoa" or "enc" in n or "_to_b64" in n or "_tob64" in n
+    let from = name == "atob" or "dec" in n or "from_b64" in n or "fromb64" in n
+    if to == from or n.count("b64") > 1 {
         return "use `base64_encode(s)` or `base64_decode(s)`, for URLs with `url=true`"
     }
     let f = if to { "base64_encode" } else { "base64_decode" }
-    return if "url" in n {
-        f"use `{f}(s, url=true)`"
-    } else {
-        f"use `{f}(s)`, for URLs `{f}(s, url=true)`"
-    }
+    if "b64url" in n or "urlsafe" in n { return f"use `{f}(s, url=true)`" }  # but not in a name with data_url: that has the standard alphabet
+    return f"use `{f}(s)`, for URLs `{f}(s, url=true)`"
 }
 
 # A call as the checker sees it; the arguments may be changed while it is checked.
@@ -189,7 +184,7 @@ fn call(c: Checker, p: Pos, callee: Expr, args: [Expr], named: [NamedArg], want:
             if h != "" {
                 help = h
             } else {
-                if help == "" { help = meant(c, name) }
+                if help == "" { help = meant(c, name, called=true) }
             }
             return c.err(fp, help, f"there is no function `{name}`")
         }

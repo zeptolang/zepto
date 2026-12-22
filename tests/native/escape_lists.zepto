@@ -8,6 +8,7 @@ let lists: [[int]] = []
 let maps: [{str: int}] = []
 let shelf = Shelf([], {}, set())
 let last: [str] = []
+let shelf_numbers = [1, 2, 3]
 
 # Overwrites what lies above in the stack.
 fn noise(n: int) -> int {
@@ -266,6 +267,43 @@ fn texts_in(n: int) {  # the elements are texts from places
     print(long, first, queue)
 }
 
+fn half(i: int) -> int {  # its list is made on one way only, and an error may leave an old one in the frame
+    let xs = shelf_numbers
+    if i < 2 {
+        xs = [i]
+        for k in range(100) { xs.append(k) }
+    }
+    if i == 1 { print(xs[1000]) }
+    let t = 0
+    for x in xs { t += x }
+    return t
+}
+
+fn far_down(i: int, n: int) -> int {  # where no other call writes over the frame that was left
+    return if n > 0 { far_down(i, n - 1) + 1 } else { half(i) }
+}
+
+fn hundred(i: int) -> [int] {
+    let xs = [i]
+    for k in range(100) { xs.append(i) }
+    return xs
+}
+
+fn after_an_error() {
+    let near = [hundred(1)]  # the memory beside that list stays in use
+    try { print(far_down(1, 300)) } catch e { print(e) }
+    near.append(hundred(2))
+    let junk: [str] = []
+    for i in range(400000) {  # so that the block of that list is free again, and then of one of these:
+        junk.append("a longer piece of text, number " + str(i))
+        if len(junk) == 1000 { junk.clear() }
+    }
+    let good = [hundred(i) for i in range(2000)]
+    print(far_down(2, 300))
+    let bad = [hundred(-1) for i in range(200)]
+    print(far_down(0, 300), len(near), len(bad), [i for i, xs in enumerate(good) if sum(xs) != 101 * i])
+}
+
 fn made() {
     print(fresh(1), fresh(2), fresh_map(3), fresh_map(4))
     for i in range(3) {
@@ -285,6 +323,7 @@ fn main() {
     given(len(args()))
     texts_in(11)
     made()
+    after_an_error()
     print(tally("a b c a b a dd ee ff gg hh dd dd dd dd".split()), tally(["one"]), tally(["x", "x"]))
     sizes(12)
     print([two_names(i) for i in range(4)])

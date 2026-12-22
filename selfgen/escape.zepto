@@ -1127,11 +1127,28 @@ fn esc_ends(s: EscFn, slots: [int]) -> EscEnds {
         }
         first[b] = [c > 0 for c in count]
     }
+    let filled = [[false] * len(slots) for b in range(nb)]  # at the end of a block: a way leads here from where something is made there
+    for k, p in made.items() { filled[s.blk[k]][p] = true }
+    let new = true
+    while new {
+        new = false
+        for b in range(nb) {
+            for y in [s.yes[b], s.no[b]] {
+                if y < 0 { continue }
+                for p, x in enumerate(filled[b]) {
+                    if x and not filled[y][p] {
+                        filled[y][p] = true
+                        new = true
+                    }
+                }
+            }
+        }
+    }
     for b in range(nb) {
         for y in [s.yes[b], s.no[b]] {
             if y < 0 { continue }
             for p, x in enumerate(last[b]) {
-                if x and not first[y][p] and not (p in ends.start.get(y, [])) { ends.start[y] = ends.start.get(y, []) + [p] }
+                if x and filled[b][p] and not first[y][p] and not (p in ends.start.get(y, [])) { ends.start[y] = ends.start.get(y, []) + [p] }
             }
         }
     }

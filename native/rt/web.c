@@ -2747,13 +2747,25 @@ struct Begin {
     i64 n;
     Coro *co;
 };
+// Is there room for one more stack? The eighth above the limit is for the server itself. After a collection that found none, the
+// next routes are refused without another one for twenty times as long: with much alive in the heap each would take long.
+static bool stack_room(void) {
+    static i64 not_before;
+    if (rt_held + CORO_COUNTS <= rt_limit) return true;
+    i64 now = rt_now();
+    if (now < not_before) return false;
+    if (rt_room(CORO_COUNTS + rt_limit / 8)) return true;
+    i64 end = rt_now();
+    not_before = end + 20 * (end - now);
+    return false;
+}
 static void begin_route(void *x) {
     struct Begin *b = x;
     Req *q = b->q;
     q->body = b->chunks ? buf_done(b->chunks) : b->n > 0 ? str_new(b->p, b->n) : S("");
     q->no_query = !parse_query(q);
     rt_arena_on = false;
-    if (pool_n == 0 && stacks >= CORO_POOL_MAX && !rt_room(CORO_COUNTS + rt_limit / 8)) { // one more: the eighth above the limit is for the server itself
+    if (pool_n == 0 && stacks >= CORO_POOL_MAX && !stack_room()) {
         rt_reserve(true);
         Str *s = rt_sprintf("out of memory: too many requests wait, and the limit is %s", rt_limit_text());
         rt_reserve(false);

@@ -11,7 +11,7 @@ static uint64_t seed;
 static uint64_t rnd(void) { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; return seed * 0x2545F4914F6CDD1Dull; }
 
 // Blocks are made and dropped as a commit does it: what was made in this version is freed at once, the rest when no version
-// needs it any more. The two addresses of a block differ, and the one to read is made unreadable to writers by `const` only.
+// needs it any more. (Both addresses of a block are the same here; versions.c in this folder has two.)
 static i64 live, taken, most;
 typedef struct Dead { void *p; u64 made, until; } Dead;
 static Dead *dead; static i64 ndead, cdead;
@@ -42,12 +42,23 @@ static u64 hash(u64 v) {
 }
 
 // Everything that can be asked, against rows that are sorted by id.
-static void compare(const ById *ids, ByVal val, const Row *rows, i64 n, const char *what, bool trimmed) {
+static void compare(const ById *ids, ByVal val, const Row *rows, i64 n, const char *what, bool tight) {
     i64 k, nodes; const char *bad = byid_check(ids, &k, &nodes);
-    if (bad && trimmed) DIE("%s: rows by id: %s", what, bad);
-    if (k != n && !bad) DIE("%s: %lld rows and not %lld", what, (long long)k, (long long)n);
+    if (bad) DIE("%s: rows by id: %s", what, bad);
+    if (k != n) DIE("%s: %lld rows and not %lld", what, (long long)k, (long long)n);
     bad = byval_check(val, &k, &nodes);
     if (bad || k != n) DIE("%s: ids by value: %s, %lld of %lld", what, bad ? bad : "", (long long)k, (long long)n);
+    for (int t = 0; n && t < 200; t++) { // ids that are not there, near and far
+        i64 id = (i64)((u64)rows[rnd() % (u64)n].id ^ 1ull << rnd() % 64), lo = 0, hi = n; while (lo < hi) { i64 m = (lo + hi) / 2; if (rows[m].id < id) lo = m + 1; else hi = m; }
+        if (!byid_get(ids, id) != !(lo < n && rows[lo].id == id)) DIE("%s: get gives a row for an id that has none", what);
+        bool near = (lo < n && rows[lo].id >> 6 == id >> 6) || (lo > 0 && rows[lo - 1].id >> 6 == id >> 6); if (byid_place(ids, id) != near) DIE("%s: whether an id has a place", what);
+    }
+    if (tight) { // no more nodes than in a new tree, but for lists whose nodes are not full
+        Space s = {0, 1, 0, take, drop, ready}; ByVal new = 0; i64 other, least, room = 0, was_live = live, was_taken = taken;
+        for (i64 i = 0; i < n; i++) { int r = byval_add(&s, &new, rows[i].h, rows[i].id, &other); if (r == WITH_OTHERS) { i64 m = byval_find(new, rows[i].h).n; room += m == 2 ? 3 : m % 8 == 0; } }
+        byval_check(new, &k, &least); byval_free(&s, new, 0); if (live != was_live) DIE("a tree is not freed"); taken = was_taken;
+        if (nodes > least + room) DIE("%s: %lld nodes for the ids by value, and a new tree has %lld", what, (long long)nodes, (long long)least);
+    }
     const void **all = malloc(8 * (u64)n + 8); all[n] = "end"; byid_all(ids, all);
     if (strcmp(all[n], "end")) DIE("%s: too many rows at once", what);
     ByIdScan c; byid_scan(&c, ids, INT64_MIN);
@@ -80,11 +91,12 @@ static void compare(const ById *ids, ByVal val, const Row *rows, i64 n, const ch
 
 int main(int argc, char **argv) {
     seed = strtoull(argv[1], 0, 10) * 0x9E3779B97F4A7C15ull + 1; i64 steps = atoll(argv[2]), range = atoll(argv[3]), values = atoll(argv[argc > 4 ? 4 : 3]), phase = argc > 5 ? atoll(argv[5]) : 0;
-    for (int mode = 0; mode < 2; mode++) { // 0: every node is changed in place; 1: versions
-        Space s = {mode, 1, 0, take, drop, ready};
+    for (int way = 0; way < 3; way++) { // every node is changed in place; versions; first the one, then the other, as when a file is read before the workers begin
+        int mode = way == 1; Space s = {mode, 1, 0, take, drop, ready};
         ById ids = {0}; ByVal val = 0; Row **have = calloc(MAXROWS, sizeof *have); i64 n = 0; u64 grow = 60; i64 checks = 0, heights = 0;
         i64 next = 1;
         for (i64 i = 0; i < steps; i++) {
+            if (way == 2 && i == steps / 4) mode = 1, s.since = s.now = 2;
             if (i % 4096 == 0) grow = rnd() % 3 ? 75 - 50 * (rnd() % 2) : 5; // the table grows, shrinks, or nearly vanishes
             if (phase) grow = i / phase % 2 ? 5 : 95;
             bool add = n == 0 || (rnd() % 100 < grow && n < MAXROWS);
@@ -118,10 +130,10 @@ int main(int argc, char **argv) {
             if (rnd() % (mode ? 64 : 512)) continue;
             Row *rows = malloc((size_t)(n + 1) * sizeof *rows); for (i64 k = 0; k < n; k++) rows[k] = *have[k];
             qsort(rows, (size_t)n, sizeof *rows, by_id);
-            if (rnd() % 8 == 0 || n < 200) compare(&ids, val, rows, n, "the newest version", true), checks++;
+            if (rnd() % 8 == 0 || n < 200) compare(&ids, val, rows, n, "the newest version", way == 1), checks++;
             if (!mode) { free(rows); continue; }
             Old *o = &old[rnd() % VERS]; // this version is kept in the place of another one, which must still be what it was
-            if (o->held) compare(&o->ids, o->val, o->rows, o->n, "an old version", true), free(o->rows), checks++;
+            if (o->held) compare(&o->ids, o->val, o->rows, o->n, "an old version", way == 1), free(o->rows), checks++;
             *o = (Old){true, s.now, ids, val, n, rows};
             s.now++, s.since = s.now;
             i64 left = 0;
@@ -131,12 +143,12 @@ int main(int argc, char **argv) {
             }
             ndead = left;
         }
-        for (int q = 0; q < VERS; q++) if (old[q].held) compare(&old[q].ids, old[q].val, old[q].rows, old[q].n, "an old version at the end", true), old[q].held = false, free(old[q].rows);
+        for (int q = 0; q < VERS; q++) if (old[q].held) compare(&old[q].ids, old[q].val, old[q].rows, old[q].n, "an old version at the end", way == 1), old[q].held = false, free(old[q].rows);
         for (i64 k = 0; k < ndead; k++) free(dead[k].p), live--;
         ndead = 0;
         s.since = 0; byid_free(&s, &ids, 0, 0, 0); byval_free(&s, val, 0); ids = (ById){0}, val = 0;
         if (live) DIE("%lld nodes are left over", (long long)live);
-        printf("%s: %lld steps, %lld comparisons, %lld levels at most, %lld nodes for one change at most, %lld nodes made\n", mode ? "versions" : "in place", (long long)steps, (long long)checks, (long long)heights / 6 + 1, (long long)most, (long long)taken); if (most > TREE_NODES) DIE("TREE_NODES is too small"); taken = most = 0;
+        printf("%s: %lld steps, %lld comparisons, %lld levels at most, %lld nodes for one change at most, %lld nodes made\n", (const char *[]){"in place", "versions", "in place, then versions"}[way], (long long)steps, (long long)checks, (long long)heights / 6 + 1, (long long)most, (long long)taken); if (most > TREE_NODES) DIE("TREE_NODES is too small"); taken = most = 0;
     }
     printf("TREES OK\n");
     return 0;

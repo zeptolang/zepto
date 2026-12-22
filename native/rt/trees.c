@@ -550,7 +550,8 @@ bool byval_cut(Space *s, ByVal *x, u64 h, i64 id) {
     for (; d > 0 && !w->deeper && taken(w->one | w->many) < 2; d--) { // a node with nothing goes, one hash alone moves up
         HNode *up = (HNode *)((u8 *)*slot[d - 1] + s->shift);
         bool many = w->many, none = !(w->one | w->many);
-        Word e[2] = {w->w[0], w->w[1]};
+        Word e[2] = {{0}, {0}};
+        if (!none) e[0] = w->w[0], e[1] = w->w[1];
         if (!none && !s->since && block(words(up) + 1) != block(words(up) - 1)) break; // that would take a node
         const void *was = *slot[d];
         p = place(h, d - 1), at = node_at(up, p);

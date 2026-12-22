@@ -88,4 +88,14 @@ try "moving up takes a node where none may be taken" 'if (!none && !s->since && 
 try "a table without rows keeps a node" 'if (!(w->one | w->many | w->deeper)) {' 'if (false) {'
 try "lists below are not looked at" 'if (!byval_single(n->w[i].p)) return false;' 'if (false) return false;'
 try "lists stay when a tree goes" 'left; left &= left - 1) list_free' 'left && false; left &= left - 1) list_free'
+try "an id far away has the row of another one" '    if (!covers(x, k)) return 0;
+' '    if (!x->top) return 0;
+'
+try "an id far away has a place" '    if (!covers(x, k)) return false;
+' '    if (!x->top) return false;
+'
+try "small nodes never join" '} else if (c->n < most / 4) {' '} else if (c->n < 1) {'
+try "a lone hash stays below" 'block(words(up) + 1) != block(words(up) - 1)) break;' 'block(words(up) + 1) != block(words(up) - 1)) break;
+        if (!none && s->since) break;'
+try "a node is read past its end" 'if (!none) e[0] = w->w[0], e[1] = w->w[1];' 'e[0] = w->w[0], e[1] = w->w[1];'
 [ $bad = 0 ] && echo "TREES OK, ALL FOUND" || { echo "TREES FAILED"; exit 1; }

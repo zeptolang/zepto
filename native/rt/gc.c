@@ -14,7 +14,7 @@
 #include "sys.h"
 
 #define HEAD_PAGES 3 // the arena's own table lives in its first pages
-#define NCLS 15
+#define NCLS 29
 #define MAX_SMALL 8192
 // How much may be made until the next collection: as much as is alive, or 16 MB. But less if the collection will cost little, because
 // little is alive or most of it are texts and numbers, which nobody reads: 16 bytes for every cycle of marking, and at least 8 MB.
@@ -27,30 +27,47 @@
 
 _Static_assert(sizeof(Arena) <= HEAD_PAGES * PAGE - 8, "Arena exceeds HEAD_PAGES");
 
-static const u16 class_size[NCLS] = {16, 32, 48, 64, 96, 128, 192, 256, 384, 512, 768, 1024, 2048, 4096, 8192};
-static const u16 class_cnt[NCLS] = {1024, 512, 341, 256, 170, 128, 85, 64, 42, 32, 21, 16, 8, 4, 2};
-static const u8 class_words[NCLS] = {16, 8, 6, 4, 3, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1};
-static const u8 class_pinfo[NCLS] = {8, 10, 32, 12, 34, 14, 36, 16, 38, 18, 40, 20, 22, 24, 26};
-// Multiplicative inverse + slot count + size for the 5 non-power-of-2 classes (48, 96, 192, 384, 768).
+// Up to 64 bytes a class for every 8 (the first two are the same: a run of free blocks needs two words), then four between a power of two
+// and the next where programs have many blocks, fewer above. All but the powers of two are found by a multiplication.
+static const u16 class_size[NCLS] = {16, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384, 448, 512, 640, 768, 1024, 1360, 2048, 2720, 4096, 5456, 8192};
+static const u16 class_cnt[NCLS] = {1024, 1024, 682, 512, 409, 341, 292, 256, 204, 170, 146, 128, 102, 85, 73, 64, 51, 42, 36, 32, 25, 21, 16, 12, 8, 6, 4, 3, 2};
+static const u8 class_words[NCLS] = {16, 16, 11, 8, 7, 6, 5, 4, 4, 3, 3, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1};
+static const u8 class_pinfo[NCLS] = {8, 8, 32, 10, 34, 36, 38, 12, 40, 42, 44, 14, 46, 48, 50, 16, 52, 54, 56, 18, 58, 60, 20, 62, 22, 64, 24, 66, 26};
+// Multiplicative inverse + slot count + size for the classes that are no powers of 2.
 typedef struct PInfo {
     u32 mul;
     u16 cnt;
     u16 size;
 } PInfo;
 
-static const PInfo nonpow2_tab[5] = {
+static const PInfo nonpow2_tab[18] = {
+    {178956971u, 682, 24},
+    {107374183u, 409, 40},
     {89478486u, 341, 48},
+    {76695845u, 292, 56},
+    {53687092u, 204, 80},
     {44739243u, 170, 96},
+    {38347923u, 146, 112},
+    {26843546u, 102, 160},
     {22369622u, 85, 192},
+    {19173962u, 73, 224},
+    {13421773u, 51, 320},
     {11184811u, 42, 384},
+    {9586981u, 36, 448},
+    {6710887u, 25, 640},
     {5592406u, 21, 768},
+    {3158065u, 12, 1360},
+    {1579033u, 6, 2720},
+    {787201u, 3, 5456},
 };
 
 typedef struct Bump {
     u64 cur, end;
+    u64 size; // of the class
+    u64 room;
 } Bump;
 
-static u8 class_of[MAX_SMALL / 16 + 1];
+static u8 class_of[MAX_SMALL / 8 + 1]; // by the size in words
 static Arena *arenas[MAX_ARENAS]; // of the heap, sorted by address
 static i64 narenas;
 static Arena *all[2 * MAX_ARENAS]; // with those of the tables, while marking
@@ -113,10 +130,11 @@ void rt_gc_init(u8 *globals, u8 *globals_end, u8 *rtdata, u8 *rtdata_end, void *
     roots[1][0] = rtdata, roots[1][1] = rtdata_end;
     stack_top = top;
     int c = 0;
-    for (int i = 0; i <= MAX_SMALL / 16; i++) {
-        if ((u64)i * 16 > class_size[c]) c++;
+    for (int i = 0; i <= MAX_SMALL / 8; i++) {
+        if (i == 2 || (u64)i * 8 > class_size[c]) c++;
         class_of[i] = (u8)c;
     }
+    for (c = 0; c < NCLS; c++) bump[c][0].size = bump[c][1].size = class_size[c];
     u8 *tables[4][2] = {{(u8 *)arenas, (u8 *)(arenas + MAX_ARENAS)}, {(u8 *)all, (u8 *)(all + 2 * MAX_ARENAS)},
                         {(u8 *)slot_a, (u8 *)(slot_a + SLOT_N)}, {(u8 *)store_arenas, (u8 *)(store_arenas + MAX_ARENAS)}};
     for (int i = 0; i < 4; i++) {
@@ -421,7 +439,7 @@ void rt_free_block(void *p, u64 size) {
         a->free_pages += (u16)n;
         if (pg < a->first_free) a->first_free = (u16)pg;
     } else {
-        if (a->state[pg] != P_SMALL || size > MAX_SMALL || a->cls[pg] != class_of[(size + 15) >> 4]) return;
+        if (a->state[pg] != P_SMALL || size > MAX_SMALL || a->cls[pg] != class_of[(size + 7) >> 3]) return;
         u64 c = a->cls[pg], k = a->atomic[pg], sz = class_size[c];
         if ((u32)off % (u32)sz) return;
         u64 *r = p;
@@ -494,7 +512,7 @@ static bool arena_grow(i64 h, u64 used) {
 
 static void *alloc_heap(u64 size, int kind) {
     if (size > MAX_SMALL) return large(size, kind);
-    u64 c = class_of[(size + 15) >> 4];
+    u64 c = class_of[(size + 7) >> 3];
     u64 k = kind != 0;
     u64 sz = class_size[c];
     Bump *b = &bump[c][k];
@@ -529,21 +547,16 @@ static __attribute__((noinline)) void *alloc_slow(u64 size, int kind) {
 }
 
 void *rt_alloc(u64 size, int kind) {
-    u64 sm1 = size - 1;
-    u64 c, sz;
+    u64 sm1 = size - 1, c = sm1 >> 3;
     if (__builtin_expect((int)rt_arena_on | (sm1 >= 64), 0)) {
         if (__builtin_expect((int)rt_arena_on | (sm1 >= MAX_SMALL), 0))
             return alloc_slow(size, kind);
-        c = class_of[(sm1 >> 4) + 1];
-        sz = class_size[c];
-    } else {
-        c = sm1 >> 4;
-        sz = (c + 1) << 4;
+        c = class_of[c + 1];
     }
     u64 k = kind != 0;
     Bump *b = &bump[c][k];
     u64 p = b->cur;
-    u64 next = p + sz;
+    u64 next = p + (__builtin_constant_p(size) && sm1 < 64 ? sm1 < 16 ? 16 : (sm1 | 7) + 1 : b->size);
     if (__builtin_expect(next <= b->end, 1)) {
         b->cur = next;
         return (void *)p;

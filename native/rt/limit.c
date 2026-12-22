@@ -160,7 +160,7 @@ Str *rt_size_text(u64 bytes) {
 }
 
 bool rt_limit_is_off(void) { return rt_limit >= NONE; }
-bool rt_is_no_memory(Str *msg) { return str_startswith(msg, S("out of memory")); }
+bool rt_is_no_memory(Str *msg) { return msg->len >= 13 && !memcmp(msg->p, "out of memory", 13); } // makes nothing: there may be no room
 
 Str *rt_limit_text(void) {
     if (setting) return rt_sprintf("ZEPTO_MEMORY=%c", setting);

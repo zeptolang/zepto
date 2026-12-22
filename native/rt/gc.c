@@ -178,9 +178,10 @@ void rt_gc(void);
 static void release(void);
 
 // Near the limit a program could collect again and again for a few blocks each time. worn: collections took a second more than
-// all the rest between them, so the program is told that there is no memory. Any pause ends this.
+// all the rest between them, and since the last one little was made or deleted that another could free, so the program is told
+// that there is no memory. Any pause ends this.
 static i64 gc_debt, gc_ended; // nanoseconds; when the last one ended
-static bool worn(void) { return gc_debt - (rt_now() - gc_ended) > 1000000000; }
+static bool worn(void) { return since_gc < rt_limit / 32 && gc_debt - (rt_now() - gc_ended) > 1000000000; }
 
 static bool below(const u64 *limit, u64 over, u64 bytes) { // for the tables
     if (saying) return true;
@@ -884,10 +885,7 @@ static void release(void) {
 #undef GIVE
             sys_call(233, 75, (i64)(a->base + p * PAGE), (i64)(n * PAGE), rt_os ? 7 : 4, 0, 0, 0); // MADV_FREE_REUSABLE, MADV_DONTNEED
             rt_held -= n * PAGE;
-            for (u64 q = p; q < p + n; q++) {
-                a->given[q >> 6] |= 1ull << (q & 63);
-                if (rt_os == 0) a->dirty[q >> 6] &= ~(1ull << (q & 63)); // zero when it comes back; macOS may keep what was there
-            }
+            for (u64 q = p; q < p + n; q++) a->given[q >> 6] |= 1ull << (q & 63); // still dirty: macOS and QEMU keep what was there
         }
     }
     narenas = out, hint = 0;

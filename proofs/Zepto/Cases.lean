@@ -209,6 +209,8 @@ def nested (o : Int) := prog [([call "bad"], .trap), ([leave_ 0], ret []), ([], 
 #guard result (nested 0) == some ("wrong", [], #[])
 def sameCatch := prog [([leave_ 64, leave_ 0], ret []), ([], ret []), ([], enter_ 64 0 1), ([], enter_ 0 2 1)]
 #guard result sameCatch == some ("wrong", [], #[]) && !ok sameCatch sameCatch [at_ 3, (1, { at_ := (1, 0), catches := true })]
+def sameCatch' := prog [([], .trap), ([], ret []), ([], enter_ 64 0 1), ([], enter_ 0 2 1)]
+#guard result sameCatch' == some ("wrong", [], #[]) && !ok sameCatch' sameCatch' [at_ 3, (1, { at_ := (1, 0), catches := true })]
 -- two blocks of the target that catch for one of the source
 #guard !ok sameCatch (prog [([leave_ 64, leave_ 0], ret []), ([], ret []), ([], enter_ 64 0 3), ([], ret []), ([], enter_ 0 2 1)])
   [(4, { at_ := (3, 0) }), at_ 1 (catches := true), (3, { at_ := (1, 0), catches := true })]

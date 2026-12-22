@@ -73,6 +73,10 @@ define available_externally hidden void @badIndex(i64 %0, i64 %1) noreturn #0 {
   call void (ptr, ...) @failf(ptr nonnull @rt.e9b01d8adada, i64 %0, i64 %1) nobuiltin nomerge noreturn
   unreachable
 }
+;;@base64_decode_
+declare hidden ptr @base64_decode_(ptr readonly, i64) nounwind
+;;@base64_encode_
+declare hidden ptr @base64_encode_(ptr readonly, i64) nounwind
 ;;@best
 declare hidden i64 @best(ptr readonly, i64, ptr) nounwind
 ;;@bestByKeys
@@ -3024,8 +3028,8 @@ define available_externally hidden i1 @st_json(ptr readonly %0, ptr %1) #0 {
 }
 ;;@st_known
 declare hidden ptr @st_known(ptr readonly) nounwind
-;;@st_mapped.905
-@st_mapped.905 = external hidden global [8 x i8], align 8
+;;@st_mapped.925
+@st_mapped.925 = external hidden global [8 x i8], align 8
 ;;@st_named
 define available_externally hidden i1 @st_named(ptr readonly %0) nofree nosync #0 {
   %2 = getelementptr inbounds i8, ptr %0, i64 16
@@ -3088,16 +3092,16 @@ declare hidden ptr @store_block(ptr readonly, i64) nofree norecurse nosync nounw
 declare hidden i1 @store_clone(ptr readonly, i64, ptr writeonly) nounwind
 ;;@store_free
 declare hidden void @store_free(ptr) nounwind
-;;@store_held @st_given @st_mapped.905
+;;@store_held @st_given @st_mapped.925
 define available_externally hidden i64 @store_held() nofree norecurse nosync  willreturn #0 {
-  %1 = load i64, ptr @st_mapped.905, align 8
+  %1 = load i64, ptr @st_mapped.925, align 8
   %2 = load i64, ptr @st_given, align 8
   %3 = sub i64 %1, %2
   ret i64 %3
 }
-;;@store_holes @st_given @st_mapped.905 @st_used
+;;@store_holes @st_given @st_mapped.925 @st_used
 define available_externally hidden i64 @store_holes() nofree norecurse nosync  willreturn #0 {
-  %1 = load i64, ptr @st_mapped.905, align 8
+  %1 = load i64, ptr @st_mapped.925, align 8
   %2 = load i64, ptr @st_given, align 8
   %3 = load i64, ptr @st_used, align 8
   %4 = add i64 %2, %3

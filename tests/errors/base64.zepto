@@ -1,0 +1,9 @@
+# the names base64_encode and base64_decode have elsewhere
+fn main() {
+    print(base64.b64encode("x"))
+    print(base64.StdEncoding.EncodeToString("x"))
+    print(b64encode("x"), b64decode("eA=="), btoa("x"), atob("eA=="))
+    print(urlsafe_b64encode("x"), urlsafe_b64decode("eA"))
+    print(base64encode("x"), base64_decod("eA=="), base64Decode("eA=="), base64Encode("x"), base64UrlDecode("eA"), str_from_base64("eA=="))
+    print("x".b64encode(), "eA==".base64_decode(), "x".toBase64(), "eA==".atob(), map(btoa, ["x"]))
+}

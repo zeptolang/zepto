@@ -5,7 +5,9 @@ usage: parts.py ZEPTO_PACKAGE WORKDIR PROGRAM.zepto...      CLANG=clang   TARGET
 
 It does the steps of release/llvm.sh one by one and then works out from the object file and the image what selfnative/shrink.zepto
 should have done: which parts are kept, where each has to be, and for every reference in them what the finished file says and
-what it should say. Everything else in a part has to be as in the image."""
+what it should say. Everything else in a part has to be as in the image.
+It takes the table .parts of the image as right, as the linker does: a wrong table it cannot notice. That one is checked by
+release/rt_parts.py, against the object file and the image, when it is made."""
 import os, struct, subprocess, sys
 
 

@@ -2,7 +2,7 @@
 # Compile and run every tests/*.zepto, compare with the .out file next to it; then the formatter, a web
 # service, programs of several files (tests/files), a comparison with Python, and the tests of web services and tables.
 # usage: tests/run.sh path/to/zepto [PART ...]      without a part: everything. The parts do not depend on each other:
-#   language: programs folders python fuzz          web: storage tables hunts routes
+#   language: programs folders python fuzz tools     web: storage tables hunts routes
 # path/to/zepto is the command of an installed Zepto or of an unpacked package (release/build.sh): some tests look at
 # lib/zepto beside it. Needs Python 3.12 or newer, and for some tests of storage and tables a runtime that fails when it is
 # told to: tests/test_runtime.sh makes it, or ZEPTO_TEST_RT names one. Where there is neither (a Mac), they are left out.
@@ -11,14 +11,14 @@ parts=" "
 command=$1; [ $# = 0 ] || shift
 for p in "${@:-all}"; do
     case "$p" in
-    all) parts="$parts programs folders python fuzz storage tables hunts routes " ;;
-    language) parts="$parts programs folders python fuzz " ;;
+    all) parts="$parts programs folders python fuzz tools storage tables hunts routes " ;;
+    language) parts="$parts programs folders python fuzz tools " ;;
     web) parts="$parts storage tables hunts routes " ;;
-    programs | folders | python | fuzz | storage | tables | hunts | routes) parts="$parts $p " ;;
+    programs | folders | python | fuzz | tools | storage | tables | hunts | routes) parts="$parts $p " ;;
     *) command= ;;
     esac
 done
-[ -n "$command" ] && [ -x "$command" ] || { echo "usage: tests/run.sh path/to/zepto [language|web|programs|folders|python|fuzz|storage|tables|hunts|routes ...]"; exit 2; }
+[ -n "$command" ] && [ -x "$command" ] || { echo "usage: tests/run.sh path/to/zepto [language|web|programs|folders|python|fuzz|tools|storage|tables|hunts|routes ...]"; exit 2; }
 zepto=$(cd "$(dirname "$command")" && pwd)/$(basename "$command") bad=0
 [ -z "$ZEPTO_TEST_RT" ] || ZEPTO_TEST_RT=$(cd "$(dirname "$ZEPTO_TEST_RT")" && pwd)/$(basename "$ZEPTO_TEST_RT")
 cd "$(dirname "$0")" || exit 1
@@ -58,7 +58,9 @@ try 20 python3 inside.py "$zepto"
 try 10 ./rebuild.sh "$zepto"
 # command lines that cannot be meant: a message and exit code 2
 for a in "check --json" "check example.zepto basic.zepto" "build -o" "build example.zepto -o" "check --nope example.zepto" "emit example.zepto" \
-    "" nonsense "version x" fmt "fmt --check" "test a b c" backup "backup a" "repair a b" "build example.zepto -o example.zepto/x"; do
+    "" nonsense "version x" fmt "fmt --check" "test a b c" backup "backup a" "repair a b" "build example.zepto -o example.zepto/x" \
+    explore "explore example.zepto --seed" "explore a b" "test --mutate --max x" "test --mutate a b" "test example.zepto --hostile" \
+    "test --hostile --nope" "test --hostile a b c" context "context --budget 1 example.zepto" "spec --nope" "diff example.zepto" "mcp --nope"; do
     "$zepto" $a > /dev/null 2> "$tmp/args"; code=$?
     [ $code = 2 ] && grep -q "^zepto: \|^usage:" "$tmp/args" || { echo "FAIL zepto $a: exit $code"; head -3 "$tmp/args"; bad=1; }
 done
@@ -93,12 +95,17 @@ for f in errors/*.json; do "$zepto" check --json "${f%.json}.zepto" > "$tmp/got"
 # tests in the language: testing/shop has tests that pass and tests that fail in every way, testing/slow one that never ends
 tested() { "$zepto" test "$@" > "$tmp/got" 2>&1; echo "exit $?" >> "$tmp/got"; }
 tested testing/shop; same testing/shop.out
+# only --release needs clang
+for a in darwin/arm64 linux/arm64 linux/amd64; do
+    ZEPTO_CLANG=none ZEPTO_LLD=none "$zepto" build --target $a files/web -o "$tmp/none" > "$tmp/got" 2>&1 || { echo "FAIL a build for $a without clang"; cat "$tmp/got"; bad=1; }
+done
+ZEPTO_CLANG=none "$zepto" build --release example.zepto -o "$tmp/none" > "$tmp/got" 2>&1; [ $? = 2 ] && grep -q "^zepto: .--release. compiles with clang" "$tmp/got" || { echo "FAIL --release without clang"; cat "$tmp/got"; bad=1; }
 tested testing/shop "every test"; same testing/shop.some.out
 tested testing/shop "no such test"; same testing/shop.none.out
 ZEPTO_RUNTIME_TESTS=1 ZEPTO_TEST_SECONDS=1 tested testing/slow; same testing/slow.out
 for t in alias text page same fetch forms answers params rules refs events own; do tested testing/$t; same testing/$t.out; done
 "$zepto" test ../examples/polls > "$tmp/got" 2>&1 || { echo "FAIL the tests of examples/polls"; cat "$tmp/got"; bad=1; }
-# the same through LLVM, the only way on x86-64: the module is written everywhere, and compiled where clang is
+# the same through LLVM: the module is written everywhere, and compiled where clang is
 lib=$(python3 -c 'import os, sys; print(os.path.dirname(os.path.dirname(os.path.realpath(sys.argv[1]))))' "$zepto")/lib/zepto # it may be a link
 if command -v clang > /dev/null && { [ "$(uname -s)" = Darwin ] || command -v ld.lld > /dev/null; }; then
     sh "$lib/llvm.sh" test testing/shop "$tmp/shoptest" "$(cat "$lib/TARGET")" > "$tmp/got" 2>&1 && "$tmp/shoptest" > "$tmp/got" 2>&1
@@ -129,18 +136,20 @@ python3 fuzz/zfuzz.py "$zepto" --quick --out "$tmp/fuzz" > "$tmp/fuzz.log" 2>&1 
 mark fuzzer
 
 fi
+if part tools; then
+
+try 40 bash tools.sh "$zepto"
+mark "spec, context, explore, diff, mcp, test --hostile and --mutate"
+
+fi
 
 # the runtime for the tests that make fsync fail or end the program at a named point
 if [ -z "$ZEPTO_TEST_RT" ] && { part storage || part tables; }; then
-    case $(uname -m) in
-    x86_64) ZEPTO_TEST_RT=- ;; # programs are built through LLVM: the option that tests/web/hunt_lib.py adds is enough
-    *)
-        sh test_runtime.sh "$tmp/rt" > "$tmp/said" 2>&1; code=$?
-        case $code in
-        0) ZEPTO_TEST_RT=$tmp/rt/rt_arm64.elf ;;
-        3) echo "LEFT OUT: the tests that make fsync fail or end the program at a named point: they need a runtime of tests/test_runtime.sh, which cannot be made here; give one in ZEPTO_TEST_RT" ;;
-        *) echo "FAIL test_runtime.sh"; cat "$tmp/said"; bad=1 ;;
-        esac ;;
+    sh test_runtime.sh "$tmp/rt" > "$tmp/said" 2>&1; code=$?
+    case $code in
+    0) ZEPTO_TEST_RT=$(ls "$tmp"/rt/rt_*.elf) ;;
+    3) echo "LEFT OUT: the tests that make fsync fail or end the program at a named point: they need a runtime of tests/test_runtime.sh, which cannot be made here; give one in ZEPTO_TEST_RT" ;;
+    *) echo "FAIL test_runtime.sh"; cat "$tmp/said"; bad=1 ;;
     esac
     mark "a runtime for the tests"
 fi

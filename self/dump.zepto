@@ -84,9 +84,6 @@ fn dump_fparts(out: [str], parts: [FPart], depth: int) {
 }
 
 fn dump_program(out: [str], p: Program) {
-    for x in p.imports {
-        line(out, 0, f"import {ps(x.pos)} {quote(x.path)} {quote(x.name)}")
-    }
     for f in p.fns {
         dump_fn(out, f, 0)
     }

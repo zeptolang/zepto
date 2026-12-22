@@ -213,14 +213,14 @@ def body(zepto, part, n, seed, models, nrand, jobs, only, log, zdiff, zrand, rt,
         finally:
             shutil.rmtree(d, ignore_errors=True)
 
-    # the programs zc itself gets right (not web services, not `import go`: see diff.py)
+    # the programs zc itself gets right (not web services: see diff.py)
     zc0 = os.path.join(work, "zc0")
     subprocess.run([zepto, "build", "--native", base, "-o", zc0], check=True)
     with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
         ok = list(pool.map(lambda x: agrees(zc0, work, x[0], x[1]), ref))
     left = len(ref) - sum(ok)
     ref = [x for x, y in zip(ref, ok) if y]
-    print(f"sample: {len(ref)} programs ({left} left out, where zc itself differs: web services, import go)", flush=True)
+    print(f"sample: {len(ref)} programs ({left} left out, where zc itself differs: web services)", flush=True)
 
     files = sorted(f for f in os.listdir(os.path.join(root, part)) if f.endswith(".zepto"))
     rnd = random.Random(f"{part}/{seed}")

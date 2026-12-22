@@ -167,7 +167,6 @@ struct Diags {
 
 # add_program appends the declarations of another file.
 fn add_program(p: Program, q: Program) {
-    p.imports.extend(q.imports)
     p.fns.extend(q.fns)
     p.structs.extend(q.structs)
     p.enums.extend(q.enums)
@@ -340,7 +339,6 @@ fn checked(prog: Program, files: [Source], dir: bool, src: str, hint: fn(str) ->
     }
     service_prelude(prog)
     if uses(prog, ["parse_date", "Date"]) { add_prelude(prog, date_prelude) }
-    if len(prog.imports) > 0 { fail(not_yet("Go packages")) }
     let c = Checker(Diags(), prog, hint=hint, files=[f.name for f in files], absent=absent)
     c.early = true
     c.declare()

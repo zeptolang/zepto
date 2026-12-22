@@ -36,10 +36,15 @@ else
 fi
 partial=; [ -n "$BENCH" ] || partial=" (WITHOUT the collected programs: set BENCH)"
 [ -n "$BENCH" ] || echo "note: no collected programs found (set BENCH); the corpus is not complete"
-# what self says on purpose otherwise than the Go compiler: the fix of an error in the JSON, and one help
+# what self says on purpose otherwise than the Go compiler: the fix of an error in the JSON, one help, and that there are no packages
 as_go() {
     sed -E -e 's/,"fix":\{"line":[0-9]+,"col":[0-9]+,"end_line":[0-9]+,"end_col":[0-9]+,"text":"([^"\\]|\\.)*"\}\}/}/g' \
         -e 's/(must be bool, not bool\?","help":")write `x \?\? false` for its value, or `x != none` for whether it has one"/\1write `x != none`"/g' \
+        -e 's/there are no imports: the common functions are built in, and all files of a folder are one program"/the common functions are built in; Go packages are imported with `import go \\"net\/http\\"`"/g' \
+        -e 's/^(    help: )there are no imports: .*$/\1the common functions are built in; Go packages are imported with `import go "net\/http"`/' \
+        -e 's/there is no type `([A-Za-z_0-9]+)\.[^`]*`","help":"there are no packages: [^"]*"/there is no package `\1`","help":"import it first: `import go \\"...\\"`"/g' \
+        -e 's/there is no type `([A-Za-z_0-9]+)\.[^`]*`$/there is no package `\1`/' \
+        -e 's/^(    help: )there are no packages: .*$/\1import it first: `import go "..."`/' \
         -e '/must be bool, not bool\?$/,/^    help: /s/^(    help: )write `x \?\? false` for its value, or `x != none` for whether it has one$/\1write `x != none`/' "$1" > "$1.go" && mv "$1.go" "$1"
 }
 # the programs whose source declares `import go`, found by their tokens

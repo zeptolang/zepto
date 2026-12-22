@@ -487,8 +487,8 @@ struct Checker {
         if name.endswith(".id") {
             return self.err(p, "write `int` here", f"`{name}` is a type only for a column of a table, which then refers to a row of `{name.removesuffix(".id")}`")
         }
-        if "." in name {  # a type of a Go package; the program has no `import go` (or it would not be checked here)
-            return self.err(p, "import it first: `import go \"...\"`", f"there is no package `{name.partition(".")[0]}`")
+        if "." in name {
+            return self.err(p, "there are no packages: name a type of this program or a built-in one", f"there is no type `{name}`")
         }
         let t = self.types.get(name)
         if t != none { return t }

@@ -26,6 +26,10 @@ void json_space(Parser *p);
 _Noreturn void json_fail(Parser *p, const char *what); // "JSON: line 1, column 7: what"
 JNode *json_value(Parser *p, Str *at);                 // at: where the value stands, for messages about its type
 
+// The object at p as the columns of a row, without a tree, which would take many times the memory: v[c] if has[c]. False, and p
+// stays, if something about it is unusual or wrong: json_value and json_conv say what.
+bool json_row(Parser *p, Desc *row, u64 *v, bool *has);
+
 void *json_field(JNode *n, Str *name); // the last field of this name, or 0
 _Noreturn void json_missing(JNode *n, Str *name);
 u64 json_conv(JNode *n, Desc *d); // the value as a word; fails with "JSON: ..." if it is no value of the type

@@ -1,6 +1,7 @@
 // Start-up, system calls, errors, output, and the int and float helpers of runtime/rt.go.
 #include "desc.h"
 #include "fetch.h"
+#include "limit.h"
 #include "rt.h"
 #include "sys.h"
 #include "table.h"
@@ -440,7 +441,8 @@ _Noreturn void fail(Str *msg) {
     rt_caught_status = rt_fail_status, rt_caught_has = rt_fail_has, rt_fail_status = rt_fail_has = 0;
     rt_caught_assert = rt_fail_assert, rt_fail_assert = 0;
     if (f) {
-        if (f == rt_route_frame) rt_route_trace = trace(false, rt_trace_stop);
+        if (f == rt_route_frame) rt_reserve(true), rt_route_trace = trace(false, rt_trace_stop);
+        rt_reserve(false); // it is for what has failed, not for what goes on
         rt_try_top = f->prev;
 #ifdef CORE_ASAN
         __asan_handle_no_return();
@@ -451,9 +453,14 @@ _Noreturn void fail(Str *msg) {
     write_all(2, (const u8 *)"runtime error: ", 15);
     write_all(2, msg->p, msg->len);
     write_all(2, (const u8 *)"\n", 1);
-    Str *t = trace(true, 0);
-    write_all(2, t->p, t->len);
-    if (gc_stats) rt_gc_stats();
+    static bool ending;
+    if (!ending) { // or the trace itself has failed
+        ending = true;
+        rt_reserve(true); // there may be no memory left for it
+        Str *t = trace(true, 0);
+        write_all(2, t->p, t->len);
+        if (gc_stats) rt_gc_stats();
+    }
     sys_exit(1);
 }
 

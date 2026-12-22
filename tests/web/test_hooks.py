@@ -31,7 +31,7 @@ test "two takes two seconds" {
 
 fn main() {}
 '''
-PLAIN = {k: v for k, v in os.environ.items() if k not in ("ZEPTO_RUNTIME_TESTS", "ZEPTO_RT", "ZEPTO_RT_FLAGS")}
+PLAIN = {k: v for k, v in os.environ.items() if k not in ("ZEPTO_RUNTIME_TESTS", "ZEPTO_RT")}
 
 
 def build(zepto, src, d, name, env):
@@ -48,8 +48,8 @@ def main():
     c = Checks("test_hooks")
     hooked = hooks()
     with tempfile.TemporaryDirectory() as d:
-        runtime = os.path.join(os.path.dirname(os.path.realpath(zepto)), "../lib/zepto/rt_arm64.elf")
-        names = [n for n in ("KILL", "FSYNC", "CUT") if b"ZEPTO_TEST_" + n.encode() in open(runtime, "rb").read()]
+        lib = os.path.join(os.path.dirname(os.path.realpath(zepto)), "../lib/zepto")
+        names = [(n, a) for n in ("KILL", "FSYNC", "CUT") for a in ("arm64", "amd64") if b"ZEPTO_TEST_" + n.encode() in open(f"{lib}/rt_{a}.elf", "rb").read()]
         c(names == [], "the runtime of a release does not know the switches", names)
         flag = os.path.join(d, "fail")
         open(flag, "w").close()

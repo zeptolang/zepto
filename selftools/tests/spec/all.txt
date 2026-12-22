@@ -1,4 +1,4 @@
-# all: 10 routes, 2 tables. Input that does not fit its type or rule is answered with 400.
+# all: 11 routes, 3 tables. Input that does not fit its type or rule is answered with 400.
 
 GET / () -> Html
 
@@ -35,6 +35,10 @@ POST /orders/{id}/note (id: int, text: str = body) -> 204
     errors: 400 no such order; 404 no such order
     changes: Order
 
+POST /parcels/{id}/sent (id: int) -> 204
+    errors: 404 no such parcel
+    changes: Parcel
+
 GET /rate () -> str
     asks other servers
 
@@ -44,4 +48,5 @@ OrderOut = { id: int, state: str, total: int }
 
 table Customer { name: str unique, key_hash: str }
 table Order { customer_id: Customer.id cascade, state: str = "new", total: int = 0, mail: str? }
+table Parcel { status: str = "packed" }
 every 60 * 5 seconds: work of its own

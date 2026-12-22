@@ -3,10 +3,11 @@
 leaves nothing behind, all others go on, the process stays below its limit, and data that is too large is refused at the start.
   limit.py SERVICE [--port 8650] [--mb 256] [--dir D] [--only NAME]
 The last line is LIMIT OK or LIMIT FAILED."""
-import argparse, http.client, json, os, re, shutil, subprocess, sys, tempfile, threading, time, urllib.parse
+import argparse, http.client, json, os, re, shutil, socket, subprocess, sys, tempfile, threading, time, urllib.parse
 
 ap = argparse.ArgumentParser(); ap.add_argument("service"); ap.add_argument("--port", type=int, default=8650); ap.add_argument("--mb", type=int, default=256); ap.add_argument("--dir"); ap.add_argument("--only")
 a = ap.parse_args(); bad = 0; MB = 1 << 20
+emulated = sys.platform == "linux" and open(a.service, "rb").read(20)[18] != open(sys.executable, "rb").read(20)[18] # another processor
 one, tables = a.mb // 4, a.mb - a.mb // 8 # what one request and what the tables may have
 
 def check(ok, what, *seen):
@@ -24,12 +25,13 @@ class Service:
             if self.p.poll() is not None: return
             try: self.ask("/health", method="GET"); return
             except OSError: time.sleep(.01)
-    def ask(self, path, method="POST", timeout=120, **query):
+    def ask(self, path, method="POST", timeout=120, body=None, **query):
         c = http.client.HTTPConnection("127.0.0.1", a.port, timeout=timeout)
-        c.request(method, path + ("?" + urllib.parse.urlencode(query) if query else "")); r = c.getresponse(); b = r.read(); c.close()
+        c.request(method, path + ("?" + urllib.parse.urlencode(query) if query else ""), body, {"Content-Type": "application/json"} if body else {}); r = c.getresponse(); b = r.read(); c.close()
         return r.status, json.loads(b) if r.status == 200 and b[:1] in b"{[0123456789-" else b.decode()
     def said(self): self.log.seek(0); return self.log.read().decode("utf8", "replace")
     def memory(self): # megabytes, as the system counts them
+        if emulated: return 0 # QEMU gives nothing back to the system
         if sys.platform == "darwin":
             m = re.search(r"Footprint:\s*([\d.]+)\s*(KB|MB|GB)", subprocess.run(["footprint", "-p", str(self.p.pid)], capture_output=True, text=True).stdout)
             return float(m[1]) * {"KB": 1 / 1024, "MB": 1, "GB": 1024}[m[2]] if m else 0
@@ -118,11 +120,30 @@ def fill(d):
     s = Service(d); check(s.p.poll() is None, "a start with full tables", s.said()); whole(s, rows); check("soon nothing can be added" in s.said(), "a start with full tables says so", s.said()); s.end() # what was accepted can be loaded again
     before = open(d + "/tables.jsonl", "rb").read()
     s = Service(d, ZEPTO_MEMORY=f"{a.mb // 2}M"); said = s.said(); print("  " + said.replace("\n", "\n  ").rstrip())
-    m = re.search(r"ZEPTO_MEMORY=(\d+)M or more", said)
+    m = re.search(r"ZEPTO_MEMORY=(\d+)M if", said)
     if check(s.p.poll() == 1 and m and "needs more memory than the program may use, ZEPTO_MEMORY=" in said and "The program did not start and the data was not changed." in said, "a start with too much data", s.p.poll(), said):
         check(open(d + "/tables.jsonl", "rb").read() == before, "the data after a refused start")
         s = Service(d, ZEPTO_MEMORY=m[1] + "M"); check(s.p.poll() is None, "a start with the memory that was asked for", s.said()); whole(s, rows); check(s.ask("/fill", n=100, size=100)[0] == 200, "and there is room", s.said())
     s.end()
+
+def holes(d):
+    """Rows that go leave holes in pages that others still use: there is room for new ones, although no page goes back to the system."""
+    got = []
+    def add(s, n): # until the table is full
+        rows = 0
+        while (x := s.ask("/bits", n=n, size=100))[0] == 200: rows = x[1]
+        return rows
+    for step in (1, 16, 512):
+        s = Service(d); s.ask("/begin")
+        def run():
+            rows = add(s, 5000)
+            for at in range(0, s.ask("/bits", "GET")[1] + 1, 50000):
+                st, left = s.ask("/thin", to=at + 50000, step=step, **{"from": at})
+                if not check(st == 200, "rows go", st, left, rows, s.said()[-300:]): return
+            again = add(s, 2900); got.append((again - left) * 100 // (rows - left)); check(got[-1] >= 60, "the room of the rows that went, in percent", got[-1], s.said()[-300:])
+            check(s.ask("/garbage", "GET", mb=one)[0] == 200, "reading while the table is full", s.said()[-300:])
+        s.watched(run); check(s.most < a.mb * 1.125 + 24, f"more than the limit of {a.mb} MB", s.most); most = s.most; s.end(); os.remove(d + "/tables.jsonl")
+    print(f"  room for {got} percent of the rows that went; {most:.0f} MB at most")
 
 def after(d):
     """What requests have left behind, answered or failed, takes nothing from the tables: they grow as far as in a new process."""
@@ -140,13 +161,97 @@ def after(d):
         rows[steps or "new"] = n; s.end()
     print("  rows that fit after:", rows); check(min(rows.values()) >= rows["new"] * .93, "less room for tables after large requests", rows)
 
+def answers(d):
+    """An answer is copied for its connection after the route has ended. If there is no room for that, it is 500 and the change is undone."""
+    s = Service(d); s.ask("/begin")
+    def run():
+        sizes = (one // 4, one * 6 // 10, one * 9 // 10, one * 9 // 10) # all fit, with their copies; the one before must not count
+        for mb in sizes:
+            for m in ("GET", "POST"): st, x = s.ask("/answer", m, mb=mb); check((st, len(x)) == (200, mb * MB), f"{m} an answer of {mb} MB", st, len(x), s.said()[-300:])
+        notes = s.ask("/seen", "GET")[1]["notes"]; check(notes == len(sizes), "the changes", notes)
+        for w in ("double", "plus", "list", "ints", "map", "nodes"): # what a request had that failed must not count for the next one either
+            st, _ = s.ask("/much", way=w); check(st == 500, w, st); st, x = s.ask("/answer", "GET", mb=one * 9 // 10); check(st == 200, f"a large answer after too much of {w}", st, x)
+        while s.ask("/much", way="global")[0] != 500: pass # little is left now
+        for m in ("GET", "POST"): st, x = s.ask("/answer", m, mb=one // 2); check(st == 500, f"{m} an answer that finds no memory", st, len(x))
+        check(f"POST /answer: out of memory: " in s.said(), "the log", s.said()[-300:]); check(s.ask("/health", "GET")[0] == 200, "the service after that"); s.ask("/forget")
+        check(s.ask("/seen", "GET")[1]["notes"] == notes, "the change of a request that failed")
+        st, x = s.ask("/body", body=b"[" + b"1," * 900000 + b"1]"); check(st == (500 if a.mb <= 256 else 200), "a body that wants too much", st, x)
+        # clients that ask for much and read nothing
+        cs = []
+        for i in range(60):
+            c = socket.create_connection(("127.0.0.1", a.port), timeout=30); c.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096); cs.append(c)
+            c.sendall(f"GET /answer?mb={max(one // 12, 1)} HTTP/1.1\r\nHost: x\r\n\r\n".encode()); time.sleep(.01)
+        time.sleep(.5); check(s.ask("/health", "GET")[0] == 200, "the service beside clients that do not read"); st = [c.recv(12)[-3:] for c in cs]
+        check(set(st) <= {b"200", b"500", b""} and st.count(b"200") >= 5, "their answers", {x: st.count(x) for x in set(st)})
+        for c in cs: c.close()
+        time.sleep(.2); st, x = s.ask("/answer", "GET", mb=one // 2); check(st == 200, "after they have gone", st, x)
+        # ever less room for the copy: at some point the text fits and its copy does not
+        seen = s.ask("/seen", "GET")[1]; notes, rows, sizes = seen["notes"], seen["rows"], []
+        while s.ask("/fill", n=a.mb // 32 * 10, size=100000)[0] == 200:
+            st = [s.ask("/answer", m, mb=one * 9 // 10)[0] for m in ("GET", "POST")]; sizes.append(st); rows += a.mb // 32 * 10; notes += a.mb // 32 * 1000000 + (st[1] == 200)
+            if not check(set(st) <= {200, 500} and s.ask("/health", "GET")[0] == 200, "an answer beside full tables", st): return
+        x = s.ask("/seen", "GET")[1]; check((x["rows"], x["notes"]) == (rows, notes), "what the answers have changed", x, rows, notes, sizes)
+        full = len(sizes) * (a.mb // 32 * 10) * 100000 / MB; check(full > a.mb * .7, "answers that were sent hold memory: the tables found no more room at that many MB", full)
+        print(f"  60 clients that do not read: 200 afterwards; beside {len(sizes)} sizes of tables {sum(x[0] == 200 for x in sizes)} and {sum(x[1] == 200 for x in sizes)} answers; {s.most:.0f} MB at most", flush=True)
+    s.watched(run); check(s.p.poll() is None, "the service", s.said()[-500:]); check(s.most < a.mb * 1.125 + 24, f"more than the limit of {a.mb} MB", s.most); s.end()
+
+def long_rows(d):
+    """A row that was accepted can be read again with the same limit, however long its line is; data that alone needs more is refused with numbers."""
+    s = Service(d); s.ask("/begin"); n = 0
+    for k in (100000, a.mb * 6000):
+        while s.ask("/series", n=k)[0] == 200:
+            n += k; s.end(); s = Service(d)
+            if not check(s.p.poll() is None, f"a start after a row with {k} numbers", s.said()[-600:]): return
+            check(s.ask("/series", "GET") == (200, n), "the numbers", n, s.said()[-300:])
+            if n > a.mb * 24000: break
+    print(f"  {n} numbers in the rows, {os.path.getsize(d + '/tables.jsonl') / MB:.0f} MB in the file"); s.end()
+
+def stream(n, times): # a chunked answer to its end, and whether the connection is still good; None if it was closed; an error if it is broken
+    with socket.create_connection(("127.0.0.1", a.port), timeout=30) as c:
+        c.sendall(f"GET /chunks?n={n}&times={times} HTTP/1.1\r\nHost: x\r\n\r\nGET /health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n".encode()); f = c.makefile("rb")
+        st = f.readline(); size = 0
+        if not st: return None
+        head = b"".join(iter(f.readline, b"\r\n")).lower()
+        if b"chunked" not in head: f.read(int(re.search(rb"content-length: (\d+)", head)[1])); return st[9:12], 0, f.readline()[9:12]
+        while True:
+            k = f.readline()
+            if not k: return None
+            k = int(k, 16); b = f.read(k + 2); size += k
+            if b[-2:] != b"\r\n" or len(b) != k + 2: raise ValueError("a broken chunk")
+            if not k: return st[9:12], size, f.readline()[9:12]
+
+def upload(size): # the status, or "closed" if there was none
+    with socket.create_connection(("127.0.0.1", a.port), timeout=30) as c:
+        try: c.sendall(f"POST /text HTTP/1.1\r\nHost: x\r\nContent-Length: {size}\r\n\r\n".encode() + b"u" * size)
+        except OSError: pass # the answer may have come before
+        try: return int(c.recv(12)[9:] or 0) or "closed"
+        except OSError: return "closed"
+
+def edges(d):
+    """Less and less room: an upload, a chunk of a stream and a deep recursion each get an answer that is whole, or none, and the service goes on."""
+    s = Service(d, ZEPTO_MEMORY="64M"); s.ask("/begin"); got = {} # so little that the copy of one body can be too much
+    def note(what, x): got.setdefault(what, {}).setdefault(x, 0); got[what][x] += 1
+    def run():
+        for depth in (200, 1000, 5000): # what a deep call has left on the stack must not count for the next request
+            st = [s.ask("/deep", "GET", depth=depth, n=16 * MB * 9 // 10)[0] for _ in range(4)]; check(st == [200] * 4, f"{depth} calls deep, four times", st)
+        full = 0
+        for _ in range(2): s.ask("/keep", kb=12000)
+        while full < 6:
+            full += s.ask("/keep", kb=600)[0] == 500
+            for size in (1000000, 7900000): note("uploads", upload(size))
+            try: x = stream(2088960, 3); note("streams", x and (int(x[0]), int(x[2]), x[1] // 2088960)); check(not x or x[2] == b"200", "the request behind a stream", x)
+            except (ValueError, OSError) as e: check(False, "a stream", repr(e))
+            if not check(s.p.poll() is None and s.ask("/health", "GET")[0] == 200, "the service", s.p.poll(), s.said()[-300:]): return
+        u = got["uploads"]; check(u.get(200) and (u.get(500) or u.get(503)), "uploads with and without room", got) # 503: refused before its end
+    s.watched(run); print("  answers with less and less room:", got); s.end()
+
 def settings(d):
     for v in ("12", "31M", "5x", "64MB", "-1", "1e9", "M", " 64M", "99999999999999999999G", "OFF"):
         s = Service(d, ZEPTO_MEMORY=v); check(s.p.poll() == 2 and f"ZEPTO_MEMORY={v} is not a size of at least 32M" in s.said(), f"ZEPTO_MEMORY={v}", s.p.poll(), s.said()); s.end()
     for v, text in (("32M", "ZEPTO_MEMORY=32M;"), ("33554432", "ZEPTO_MEMORY=33554432;"), ("1g", "ZEPTO_MEMORY=1g;"), ("off", "ZEPTO_MEMORY=off;"), ("", ": 75% of the ")):
         s = Service(d, ZEPTO_MEMORY=v, ZEPTO_GC_STATS="1"); check(s.ask("/garbage", "GET", mb=30)[0] == 200, f"ZEPTO_MEMORY={v}", s.said()); s.end(); check(text in s.said(), f"ZEPTO_MEMORY={v}: the statistics", s.said())
 
-for f in (settings, requests, garbage, after, fill):
+for f in (settings, requests, garbage, answers, edges, long_rows, after, fill, holes):
     if a.only and f.__name__ != a.only: continue
     d = tempfile.mkdtemp(dir=a.dir); t = time.time(); n = bad
     try: f(d)

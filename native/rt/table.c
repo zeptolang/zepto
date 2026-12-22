@@ -965,7 +965,7 @@ static Table *alive(TableDecl *d, Row r) {
 }
 
 static Row row_new(Table *t) {
-    u64 *b = store_alloc(8 * (ROW_HEAD + (u64)t->d->ncols));
+    u64 *b = store_alloc(8 * (ROW_HEAD + (u64)t->d->ncols + (u64)t->d->nmoves));
     if (!b) return 0;
     *b = 0;
     return b + ROW_HEAD;
@@ -1030,7 +1030,7 @@ static Wrong settle(Table *t, Rec *k) {
 // is refused, the row goes back to here, or to the end of this change.
 static void begin_inside(Table *t, Rec *k) {
     i64 ncols = t->d->ncols;
-    Parts *held = change_room() ? parts_of(t->d->row, ncols, k->r) : 0;
+    Parts *held = change_room() ? parts_share(parts_of(t->d->row, ncols, k->r), k->parts) : 0;
     if (!held || !pack_row(t, k->r, k->was, k->gave, k->spare)) {
         parts_drop(held);
         rt_no_memory();
@@ -1076,6 +1076,7 @@ void table_before(TableDecl *d, Row r) {
 // k->spare has the values that are refused. The lists, maps and structs of the row are the same as before, with the same in
 // them, and not copies, because a method of one of them goes on. (If there was no memory to remember them: copies.)
 static void take_back(Table *t, Rec *k) {
+    rt_reserve(true);
     for (i64 c = 1; c < t->d->ncols; c++) {
         if (t->how[c] == WORD) continue;
         bool same = k->spare[c] == k->was[c];
@@ -1095,18 +1096,25 @@ static void take_back(Table *t, Rec *k) {
             k->gave[c] = k->r[c] == v ? v : 0;
         }
     }
+    rt_reserve(false);
 }
 
 void table_give_up(i64 changing) {
     while (tx.nopen > changing) {
         Rec *k = tx.open[tx.nopen - 1].k;
-        if (k && k->open > 1) parts_apart(tx.open[tx.nopen - 1].held, k->t->d->row, k->t->d->ncols, k->r, 0, 0);
+        if (k && k->open > 1) {
+            rt_reserve(true);
+            parts_apart(tx.open[tx.nopen - 1].held, k->t->d->row, k->t->d->ncols, k->r, 0, 0);
+            rt_reserve(false);
+        }
         if (k && k->open == 1) {
             // What the change has stored before it failed stays, as in the Go build, and the row is found under it, unless
             // the table could not keep it: the next start would refuse such a row. If the change began inside of another one,
             // that one goes on, and its end or the next change inside of it sees to the rest.
             Table *t = k->t;
+            rt_reserve(true);
             if (!pack_row(t, k->r, k->was, k->gave, k->spare)) rt_no_memory();
+            rt_reserve(false);
             memcpy(k->r, k->spare, 8 * t->d->ncols);
             bool wrong = check_row(t, k->r).what != FINE || !refile(t, k, false);
             drop_values(t, wrong ? k->r : k->was, wrong ? k->was : k->r, wrong ? 0 : k->old, wrong ? UNSEEN : SHARED_SEEN);
@@ -1128,10 +1136,12 @@ void table_after(TableDecl *d, Row r) {
         if (!pack_row(t, r, k->was, k->gave, k->spare)) rt_no_memory();
         w = settle(t, k);
         if (w.what) take_back(t, k);
-        else {
+        else { // the change is made: its end does not fail for the few words that this takes
+            rt_reserve(true);
             parts_drop(k->parts), k->parts = 0;
             parts_apart(tx.open[tx.nopen - 1].held, d->row, d->ncols, r, k->spare, k->was); // row.tags = xs shares nothing with xs, here neither
             if (k->open > 2) k->parts = parts_of(d->row, d->ncols, r); // the one around it may still be refused
+            rt_reserve(false);
         }
         change_over();
         if (w.what) refuse_wrong(t, w);
@@ -1318,19 +1328,8 @@ void table_set_last(TableDecl *d, i64 id) {
 }
 
 // The values of a row that is read or dropped while the file is read are given up at once: no program has seen it.
-void table_load(TableDecl *d, JNode *row) {
+static void put_row(TableDecl *d, u64 *v) {
     Table *t = d->table;
-    u64 small[64];
-    u64 *v = d->ncols <= 64 ? small : rt_alloc(8 * (u64)d->ncols, SCAN);
-    for (i64 c = 0; c < d->ncols; c++) {
-        Str *name = d->cols[c].name;
-        Desc *type = field_desc(d->row, c);
-        u64 (*def)(void) = (u64 (*)(void))d->row->args[1 + 2 * d->ncols + c];
-        JNode *n = json_field(row, name);
-        if (n) v[c] = json_conv(n, type);
-        else if (def) v[c] = def(); // it may be a list that a global holds: it is copied below
-        else json_missing(row, name);
-    }
     Row r = row_new(t), old = by_id(t, (i64)v[0]);
     if (!r || !pack_row(t, v, 0, 0, r)) rt_no_memory();
     if (old) {
@@ -1342,6 +1341,39 @@ void table_load(TableDecl *d, JNode *row) {
     if (!ids_room(&t->rows, (i64)r[0]) || !file_row(t, r, r)) rt_no_memory();
     ids_set(&t->rows, (i64)r[0], r), t->n++;
     table_set_last(d, (i64)r[0]);
+}
+
+typedef u64 (*Default)(void); // the value may be a list that a global holds: put_row copies it
+static Default column_default(TableDecl *d, i64 c) { return (Default)d->row->args[1 + 2 * d->ncols + c]; }
+
+void table_load(TableDecl *d, JNode *row) {
+    u64 small[64];
+    u64 *v = d->ncols <= 64 ? small : rt_alloc(8 * (u64)d->ncols, SCAN);
+    for (i64 c = 0; c < d->ncols; c++) {
+        Str *name = d->cols[c].name;
+        JNode *n = json_field(row, name);
+        if (n) v[c] = json_conv(n, field_desc(d->row, c));
+        else if (column_default(d, c)) v[c] = column_default(d, c)();
+        else json_missing(row, name);
+    }
+    put_row(d, v);
+}
+
+bool table_read(TableDecl *d, Parser *p, bool put) {
+    u64 v[64];
+    bool has[64];
+    i64 at = p->i;
+    if (d->ncols > 64 || !json_row(p, d->row, v, has)) return false;
+    for (i64 c = 0; c < d->ncols; c++)
+        if (!has[c] && (c == 0 || !column_default(d, c))) {
+            p->i = at;
+            return false;
+        }
+    if (!put) return true;
+    for (i64 c = 0; c < d->ncols; c++)
+        if (!has[c]) v[c] = column_default(d, c)();
+    put_row(d, v);
+    return true;
 }
 
 void table_drop(TableDecl *d, i64 id) {

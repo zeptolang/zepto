@@ -1,0 +1,22 @@
+# Functions that give nothing, or never end. One that gives nothing may fill a parameter of a route: it only refuses.
+fn staff(key: str) {
+    if key != "s" { fail(403, "no") }
+}
+
+route GET "/a" (key: str, k: void = staff) -> str {
+    return "x"
+}
+
+fn main() {
+    print(call("GET", "/a?key=s").body, call("GET", "/a?key=t").status)
+    let twice = g => {
+        let r = g(1)
+        return g(r) + 1
+    }
+    print(twice(x => x * 2))
+    try {
+        twice(x => fail("stop"))
+    } catch e {
+        print(e)
+    }
+}

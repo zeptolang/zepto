@@ -35,10 +35,10 @@ The question behind it: **can a model write a language it has never seen, from a
 - All rows are in memory, so the data has to fit there.
 - A service has one thread and its routes run one at a time: one that computes for long holds up the others.
 - There are no packages and no editor support.
-- It runs on Macs with Apple processors and on Linux, not on Windows. On Linux with x86-64 every build needs clang and lld.
+- It runs on Macs with Apple processors and on Linux, not on Windows.
 - What is known to be wrong is in [KNOWN-ISSUES.md](KNOWN-ISSUES.md).
 
-New in 0.2.7: the compiler is written in Zepto and makes machine code itself, so nothing needs Go any more, and a program is built in milliseconds; `zepto build --release` lets LLVM optimize it. `import go` and `zepto emit` are gone. Data files of 0.2.6 open as they are.
+New in 0.2.7: the compiler is written in Zepto and makes machine code itself, so nothing needs Go any more, and a program is built in a fraction of a second; `zepto build --release` lets LLVM optimize it. New commands look for mistakes and give a model what it has to know (below). `import go` and `zepto emit` are gone. Data files of 0.2.6 open as they are.
 
 ## Try it
 
@@ -68,29 +68,33 @@ zepto run examples/polls 8000 data
 
 The last line starts a web service on port 8000 that keeps its tables in the folder `data`.
 
-What has to be installed besides Zepto depends on the system:
+Nothing else has to be installed, except for `zepto build --release`: on a Mac clang 17 or newer (`xcode-select --install`), on Linux clang and lld 18 or newer (`apt install clang lld`). Tested with clang 18 (Ubuntu 24.04) to 22. The files for x86-64 were tested on an emulated processor only.
 
-| | `zepto build`, `run`, `test` | `zepto build --release` |
-|---|---|---|
-| macOS on Apple processors | nothing | clang 17 or newer, from `xcode-select --install` |
-| Linux on ARM64 | nothing | clang and lld 18 or newer: `apt install clang lld` |
-| Linux on x86-64 | clang and lld 18 or newer | the same; every build is a release build |
-
-Tested with clang 18 (Ubuntu 24.04) to 22. The x86-64 files were tested on an emulated processor only.
-
-Zepto has a generator of its own for ARM64 only: there `examples/shop.zepto` is built in about 20 ms, and with `--release` in 1 to 5 seconds, which is also what every build takes on x86-64. The first of these builds takes some seconds more, because it compiles the runtime once and keeps it in `~/.cache/zepto`. There is no Zepto for Intel Macs or Windows.
+The compiler takes about 20 ms for `examples/shop.zepto` on an Apple processor, the whole command `zepto build` less than 0.2 seconds, and with `--release` 1 to 5 seconds. The first build with `--release` takes some seconds more, because it compiles the runtime once and keeps it in `~/.cache/zepto`. There is no Zepto for Intel Macs or Windows.
 
 | command | |
 |---|---|
 | `zepto run PATH` | compile and run; `PATH` is a file, or a folder whose `.zepto` files are one program |
 | `zepto build PATH -o PROGRAM` | compile to a native program |
 | `zepto build --release PATH -o PROGRAM` | the same, optimized by LLVM |
-| `zepto build --target linux/arm64 PATH -o PROGRAM` | compile for another system: `linux/arm64`, `darwin/arm64`, or `linux/amd64` (with clang and lld) |
+| `zepto build --target linux/arm64 PATH -o PROGRAM` | compile for another system: `linux/arm64`, `linux/amd64` or `darwin/arm64` |
 | `zepto check PATH` | only report errors |
 | `zepto test PATH` | run the `test` blocks of the program |
 | `zepto fmt PATH` | rewrite in the standard style, which has no options |
 | `zepto backup DATA DEST` | copy the data of a service, also while it runs |
 | `zepto repair DATA` | copy a damaged data file without the lines that cannot be read |
+
+These look for mistakes, or tell a model what it has to know:
+
+| command | |
+|---|---|
+| `zepto explore PATH` | send a service some hundred thousand requests, made from its own types and rules, and print what goes wrong as tests that can be pasted |
+| `zepto test --hostile PATH` | run the tests again with a restart before every request, every request twice, other servers that are down or answer nonsense, at other dates |
+| `zepto spec PATH` | what a service offers: routes, input, answers, tables, who may do what; without `PATH` the language, [SPEC.md](SPEC.md) |
+| `zepto context PATH` | the program in few tokens (`--budget N`), the most important parts first |
+| `zepto mcp FOLDER` | `check`, `test`, `run`, `fmt`, `spec`, `context` and `explore` as tools for an agent (Model Context Protocol, on stdin and stdout). They take only paths in `FOLDER`; a program that they run may do all that you may |
+
+They do not replace a review. Of 30 mistakes that somebody else had planted in 15 real programs `explore` found 12: most crashes, some missing rights and checks, and hardly ever a wrong calculation, because the program does not contradict itself there.
 
 ## What the measurements say
 
@@ -151,24 +155,25 @@ Best of seven runs, seconds, the same algorithms in three languages (Go 1.27, GC
 |---|---|
 | `self/` | reading, checking and formatting a program |
 | `selfgen/` | the checked program becomes an intermediate representation; `backup` and `repair` |
-| `selfnative/` | from there to a program for Linux or macOS on ARM64, with its own linker |
-| `selfll/` | from there to LLVM, for `--release` and x86-64 |
+| `selfnative/`, `selfx86/` | from there to a program for ARM64 and for x86-64, with its own linker |
+| `selfll/` | from there to LLVM, for `--release` |
+| `selftools/` | `explore`, `test --hostile`, `spec`, `context`, `mcp` |
 | `native/rt/` | the runtime, C without a libc: memory, text, tables, HTTP; `native/tls/`: https for `fetch`, rustls |
 | `release/` | the command `zepto`, and how a release is made |
 | [SPEC-ops.md](SPEC-ops.md), [SPEC-python.md](SPEC-python.md) | running a service; known differences from Python |
 
 The files `*.go` and the folder `runtime/` are the first version of the compiler, which was written in Go. Nothing uses it any more, and it will be removed.
 
-The compiler is built by an earlier Zepto. `release/bootstrap.sh` downloads the published one that `release/SEED` names, checks its SHA-256 sum, and builds this source with it, then with the result, until two in a row are the same bytes. It needs Python 3 and patch, on x86-64 also clang and lld:
+The compiler is built by an earlier Zepto. `release/bootstrap.sh` downloads the published one that `release/SEED` names, checks its SHA-256 sum, and builds this source with it, then with the result, until two in a row are the same bytes. It needs Python 3 and patch:
 
 ```
 release/bootstrap.sh
 tests/run.sh build/zepto/bin/zepto
 ```
 
-The second line runs the tests, with Python 3.12, and says which it leaves out: those that make the disk fail need GCC for ARM64 Linux.
+The second line runs the tests, with Python 3.12, and says which it leaves out: those that make the disk fail need Linux, on ARM64 with GCC, on x86-64 with clang, lld and llvm.
 
-Three files in `native/rt/` are compiled ones, and the bootstrap takes them as they are: `rt_arm64.elf`, which `native/rt/build.sh` makes again from the C beside it (with GCC 14.2 the same bytes), and `tls_arm64.elf` and `tls_amd64.elf`, which `native/tls/build.sh` makes with Rust.
+Four files in `native/rt/` are compiled ones, and the bootstrap takes them as they are: `rt_arm64.elf` and `rt_amd64.elf`, which `native/rt/build.sh` and `native/x86/build.sh` make again from the C beside them (with GCC 14.2 and LLVM 22.1.8 the same bytes), and `tls_arm64.elf` and `tls_amd64.elf`, which `native/tls/build.sh` makes with Rust.
 
 ## Name
 

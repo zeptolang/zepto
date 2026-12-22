@@ -168,7 +168,7 @@ def findCuts (S T : Prog) (places : Array (Option (Nat × Nat))) (liveS liveT : 
     steps := steps + 1
     if steps > 40 * places.size + 1000 then throw "the claims do not settle"
     let some c := (cuts[j]?).join | throw s!"no cut {j}"
-    let es ← match walk S T pos fuel c.start (c.src S) T.blocks[j]!.ops T.blocks[j]!.exit with
+    let es ← match walk S T pos (fun _ => false) fuel c.start (c.src S) T.blocks[j]!.ops T.blocks[j]!.exit with
       | .ok es => .ok es
       | .error m => .error s!"target block {j} (source {c.at_.1}:{c.at_.2}): {m}\n  facts {repr c.facts}\n  rel {repr c.rel}"
     for (k, y) in es do

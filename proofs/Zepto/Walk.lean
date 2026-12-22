@@ -1,8 +1,9 @@
 import Zepto.Simp
 import Zepto.Core
 import Std.Data.HashMap
+import Std.Data.HashSet
 namespace Zepto
-open Std (HashMap)
+open Std (HashMap HashSet)
 
 /-- What is known at a pair of places: the value of every location of the source (`reg r` itself if it is not in the map) and of the
 target (nothing if it is not in the map), how often the memory changed (`ew`), the last change by a call (`eh`), how many calls gave
@@ -21,10 +22,54 @@ def Sym.getS (y : Sym) (r : Nat) : Option Term := some (y.s.getD r (.reg r))
 def Sym.getT (y : Sym) (r : Nat) : Option Term := y.t[r]?
 def Sym.ofS (y : Sym) (t : Term) : Option Term := subst y.getS y.ew y.eh t
 def Sym.ofT (y : Sym) (t : Term) : Option Term := subst y.getT y.ew y.eh t
+
+def Sym.ways (y : Sym) (a b : Term) : Mask := y.facts.foldl (fun r f => match f with
+  | (.op2 (.frel m) a' b', k) => if a' = a ∧ b' = b then r &&& (if k then m else ~~~m) else r
+  | _ => r) 15
+
+/-- How a and b can compare, after all that is known: a mask as in `Op2.frel`. -/
+def Sym.rel (y : Sym) (a b : Term) : Mask := if a = b then y.ways a b &&& 10 else if after a b then swapMask (y.ways b a) else y.ways a b
+
+/-- d is known to be neither 0 nor -1. -/
+def small (d : Term) : Term := mkOp2 (.cmp .ult) (.cst 1) (mkOp2 .add d (.cst 1))
+
 def Sym.knows (y : Sym) (u : Term) (b : Bool) : Bool :=
   match u with
   | .cst v => (v != 0) == b
+  | .op2 (.frel m) p q => y.rel p q &&& (if b then ~~~m else m) == 0
+  | .op3 .divBad h l d => y.facts.contains (u, b) || (!b && h == mkOp2 .sar l (.cst 63) && y.facts.contains (small d, true))
   | _ => y.facts.contains (u, b)
+
+/-- n is the smallest int, as the code asks: n - 1 overflows. -/
+def isMin (n : Term) : Term := mkOp2 .ovfSub n (.cst 1)
+
+/-- `Env.round` under the conditions passed. -/
+def Sym.round (y : Sym) (r : FRel) (o : Op2) (a : Term) : Option Term :=
+  let n := .op1 .cvtt a
+  let w := .op1 .itof n
+  let sign := mkOp2 .shl (mkOp2 .shr a (.cst 63)) (.cst 63)
+  if y.knows (isMin n) true then some a else if !y.knows (isMin n) false then none
+  else if y.rel w a &&& r.bit = 0 then some (mkOp2 .or sign w)
+  else if y.rel w a &&& ~~~r.bit = 0 then some (mkOp2 .or sign (mkOp2 o w (.cst oneF))) else none
+
+/-- What t is under the conditions passed: x86-64 has no instruction for these operations, its code computes each on several ways. -/
+def Sym.reduce (y : Sym) (t : Term) : Term :=
+  match t with
+  | .op2 .sdiv a d => if y.knows (small d) false then mkOp2 .mul a d else t
+  | .op2 .fmin a b =>
+    let m := y.rel a b
+    if m &&& 10 = 0 then mk3 .sel (mkRel 1 a b) a b else if m &&& 13 = 0 then mkOp2 .or a b else if m &&& 7 = 0 then mkOp2 .fadd a b else t
+  | .op2 .fmax a b =>
+    let m := y.rel a b
+    if m &&& 10 = 0 then mk3 .sel (mkRel 4 a b) a b else if m &&& 13 = 0 then mkOp2 .and a b else if m &&& 7 = 0 then mkOp2 .fadd a b else t
+  | .op1 .ftoi a =>
+    let n := .op1 .cvtt a
+    let m := y.rel a (.cst 0)
+    if y.knows (isMin n) false then n else if !y.knows (isMin n) true then t
+    else if m &&& 7 = 0 then .cst 0 else if m &&& 11 = 0 then .op1 .not n else if m &&& 12 = 0 then n else t
+  | .op1 .ffloor a => (y.round .gt .fsub a).getD t
+  | .op1 .fceil a => (y.round .lt .fadd a).getD t
+  | t => t
 
 /-- `find m k ≠ 0` is known to be b. -/
 def Sym.found (y : Sym) (m k : Term) (b : Bool) : Bool := y.knows (.op2 (.cmp .eq) (.find y.ew m k) (.cst 0)) (!b)
@@ -161,43 +206,48 @@ def both (a b : Ends) : Ends := match a, b with
   | .error m, _ => .error m
   | _, .error m => .error m
 
-/-- `walk` gives the cut points at which both programs arrive, with what is known there, or an error. -/
-def walk (S T : Prog) (cut : Nat → Option (Nat × Nat)) : Nat → Sym → Src → List Op → Exit → Ends
+/-- `walk` gives the cut points at which both programs arrive, with what is known there, or an error. Where `stay` holds the source waits
+when the target branches on something new: a cut stands for this place, behind an instruction for which the target takes several ways. -/
+def walk (S T : Prog) (cut : Nat → Option (Nat × Nat)) (stay : Nat × Nat → Bool) : Nat → Sym → Src → List Op → Exit → Ends
   | 0, _, _, _, _ => .error "too long"
-  | n + 1, y, c, .set d e :: r, tx => walk S T cut n { y with t := match y.ofT e with | some v => y.t.insert d v | none => y.t.erase d } c r tx
+  | n + 1, y, c, .set d e :: r, tx => walk S T cut stay n { y with t := match y.ofT e with | some v => y.t.insert d v | none => y.t.erase d } c r tx
   | n + 1, y, c, op :: r, tx => match tGuard y op with
-    | some false => walk S T cut n y c r tx
-    | some true => walk S T cut n y c [op.failing] .trap
+    | some false => walk S T cut stay n y c r tx
+    | some true => walk S T cut stay n y c [op.failing] .trap
     | none => match alone S y c with
-      | some (y', c') => walk S T cut n y' c' (op :: r) tx
+      | some (y', c') => walk S T cut stay n y' c' (op :: r) tx
       | none => match c.ops with
         | [] => .error s!"block {c.i} of the source ends, the target goes on with {repr op}"
         | sop :: sr => match sameEvent T.killed y sop op with
           | .error e => .error e
           | .ok none => .ok (y.thrown T.killed)
-          | .ok (some y') => both (.ok (if op.throws then y.thrown T.killed else [])) (walk S T cut n y' ⟨true, c.i, c.p + 1, sr, c.x⟩ r tx)
+          | .ok (some y') => both (.ok (if op.throws then y.thrown T.killed else [])) (walk S T cut stay n y' ⟨true, c.i, c.p + 1, sr, c.x⟩ r tx)
   | n + 1, y, c, [], .jmp j => match cut j with
-    | none => walk S T cut n y c T.blocks[j]!.ops T.blocks[j]!.exit
+    | none => walk S T cut stay n y c T.blocks[j]!.ops T.blocks[j]!.exit
     | some q => if c.moved ∧ q = (c.i, c.p) then .ok [(j, y)] else match alone S y c with
-      | some (y', c') => walk S T cut n y' c' [] (.jmp j)
+      | some (y', c') => walk S T cut stay n y' c' [] (.jmp j)
       | none => .error s!"the target goes to its block {j}, the source stands at {c.i}:{c.p}"
   | n + 1, y, c, [], .br e t f => match (y.ofT e).map normCond with
     | none => .error s!"branch on an unknown value {repr e}"
     | some (u, b) =>
-      if y.knows u b then walk S T cut n y c [] (.jmp t)
-      else if y.knows u (!b) then walk S T cut n y c [] (.jmp f)
+      -- only the target branches: on both ways the source is where it was
+      let split (_ : Unit) := both (walk S T cut stay n { y with facts := (u, b) :: y.facts } c [] (.jmp t))
+                                   (walk S T cut stay n { y with facts := (u, !b) :: y.facts } c [] (.jmp f))
+      if y.knows u b then walk S T cut stay n y c [] (.jmp t)
+      else if y.knows u (!b) then walk S T cut stay n y c [] (.jmp f)
+      else if c.moved && stay (c.i, c.p) then split ()
       else match alone S y c with
-      | some (y', c') => walk S T cut n y' c' [] (.br e t f)
+      | some (y', c') => walk S T cut stay n y' c' [] (.br e t f)
       | none => match c.ops, c.x with
         | [], .br e' t' f' => match (y.ofS e').map normCond with
           | none => .error "branch of the source on an unknown value"
           | some (u', b') =>
-            if u = u' then both (walk S T cut n y (.at_ S (if b = b' then t' else f')) [] (.jmp t))
-                                (walk S T cut n y (.at_ S (if b = b' then f' else t')) [] (.jmp f))
-            else .error s!"branch differs: {repr (y.ofS e')} / {repr (y.ofT e)}"
-        | _, _ => both (walk S T cut n { y with facts := (u, b) :: y.facts } c [] (.jmp t)) (walk S T cut n { y with facts := (u, !b) :: y.facts } c [] (.jmp f))
+            if u = u' then both (walk S T cut stay n y (.at_ S (if b = b' then t' else f')) [] (.jmp t))
+                                (walk S T cut stay n y (.at_ S (if b = b' then f' else t')) [] (.jmp f))
+            else split ()
+        | _, _ => split ()
   | n + 1, y, c, [], x => match alone S y c with
-    | some (y', c') => walk S T cut n y' c' [] x
+    | some (y', c') => walk S T cut stay n y' c' [] x
     | none => match c.ops, c.x, x with
       | [], .ret vs', .ret vs =>
         if !y.tries.isEmpty then .error "a return inside a try"
@@ -207,7 +257,7 @@ def walk (S T : Prog) (cut : Nat → Option (Nat × Nat)) : Nat → Sym → Src 
       | [], .enter a' pos' t' h', .enter a pos t h => match y.ofT a with
         | some (.sym s o) =>
           if s = frameSym ∧ y.ofS a' = some (.sym s o) ∧ pos' = pos ∧ cut h = some (h', 0) ∧ y.tries.all (fun (b, _) => !sameOffset o b) then
-            walk S T cut n { y with t := eraseAll y.t T.killed, ew := y.ew + 1, eh := y.ew + 1, tries := (o, h) :: y.tries } (.at_ S t') [] (.jmp t)
+            walk S T cut stay n { y with t := eraseAll y.t T.killed, ew := y.ew + 1, eh := y.ew + 1, tries := (o, h) :: y.tries } (.at_ S t') [] (.jmp t)
           else .error s!"rt_try_enter differs: {repr (y.ofS a')} / {repr (y.ofT a)}"
         | _ => .error "rt_try_enter: not a frame of the function"
       | _, sx, x => .error s!"the target ends with {repr x}, the source stands at {c.i}:{c.p} before {repr sx}"
@@ -235,20 +285,26 @@ def Cut.start (c : Cut) : Sym :=
 /-- What a cut point claims holds in the state that `walk` ends in. -/
 def Cut.holds (c : Cut) (y : Sym) : Bool :=
   c.tries == y.tries && (!c.catches || (y.getS excLoc).any fun m => y.knows (.op2 (.cmp .eq) m (.cst 0)) false) &&
-  c.facts.all (fun (r, t) => y.ofS t == y.getS r) && c.rel.all (fun (l, t) => (y.ofS t).isSome && y.ofS t == y.getT l)
+  c.facts.all (fun (r, t) => y.ofS t == y.getS r) &&
+  c.rel.all (fun (l, t) => (y.ofS t).isSome && (y.ofS t == y.getT l || (y.ofS t).map y.reduce == y.getT l))
+
+/-- The cuts inside of blocks. -/
+def Cuts.stay (cs : Cuts) : Nat × Nat → Bool :=
+  let ps : HashSet (Nat × Nat) := cs.foldl (fun s c => match c with | some c => if c.at_.2 = 0 then s else s.insert c.at_ | none => s) {}
+  ps.contains
 
 def fuel : Nat := 1000000
 
 /-- The source at a cut point. -/
 def Cut.src (S : Prog) (c : Cut) : Src := ⟨false, c.at_.1, c.at_.2, S.blocks[c.at_.1]!.ops.drop c.at_.2, S.blocks[c.at_.1]!.exit⟩
 
-def checkCut (S T : Prog) (cs : Cuts) (j : Nat) (c : Cut) : Except String Unit := do
-  let es ← walk S T cs.pos fuel c.start (c.src S) T.blocks[j]!.ops T.blocks[j]!.exit
+def checkCut (S T : Prog) (cs : Cuts) (stay : Nat × Nat → Bool) (j : Nat) (c : Cut) : Except String Unit := do
+  let es ← walk S T cs.pos stay fuel c.start (c.src S) T.blocks[j]!.ops T.blocks[j]!.exit
   if es.all (fun (j', y) => match cs[j']? with | some (some c') => c'.holds y | _ => false) then pure () else
     let wrong := es.filterMap fun (j', y) => match cs[j']? with
       | some (some c') => if c'.holds y then none else
         let f := c'.facts.filter fun (r, t) => y.ofS t != y.getS r
-        let l := c'.rel.filter fun (l, t) => (y.ofS t).isNone || y.ofS t != y.getT l
+        let l := c'.rel.filter fun (l, t) => (y.ofS t).isNone || y.ofS t != y.getT l && (y.ofS t).map y.reduce != y.getT l
         some s!"at block {j'} (source {c'.at_}): tries {repr y.tries} {repr c'.tries}, facts {repr (f.map fun (r, t) => (r, t, y.getS r))}, locations {repr (l.map fun (l, t) => (l, t, y.getT l, y.ofS t))}"
       | _ => some s!"block {j'} is no cut"
     throw s!"block {j}: does not hold {wrong}"

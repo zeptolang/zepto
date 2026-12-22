@@ -2,17 +2,19 @@ import Zepto.Core
 /-! About the assumptions in `Env`: something fulfils them, and what they say about programs that never end. -/
 namespace Zepto
 
-/-- A call that the laws of the maps speak about. -/
-def mapCall (f : Option String) : Bool := f == some "map_getOr" || f == some "map_at" || f == some "map_set" || f == some "map_find"
+/-- A call of which a law says what it does. -/
+def plainCall (f : Option String) : Bool :=
+  f == some "map_getOr" || f == some "map_at" || f == some "map_set" || f == some "map_find" || f == some "fma"
 
 /-- E with someone who watches the calls and ends the process at the first one that `stop` picks: by its function, its arguments and
 the world, which may well hold a record of all calls before. The theorems hold for every `Env`, so for this one, too: a program that
 runs forever and its machine code do the same calls with the same arguments in the same worlds in the same order. (The calls of the
-maps that are only a load or a store of one word are not seen, their effect on the world is.) -/
+maps that are only a load or a store of one word are not seen, their effect on the world is; nor is that of `fma`, which has none.) -/
 def Env.watch (E : Env) (stop : E.World → Option String → List W → Pos → Bool) : Env :=
   { E with
-    call := fun w f args pos => if !mapCall f && stop w f args pos then .stop w else E.call w f args pos
-    find_call := fun w m k pos => by simp [mapCall, E.find_call]
+    call := fun w f args pos => if !plainCall f && stop w f args pos then .stop w else E.call w f args pos
+    find_call := fun w m k pos => by simp [plainCall, E.find_call]
+    fma_call := fun w a b c pos => by simp [plainCall, E.fma_call]
     noret_call := fun s w args pos h => by
       split
       · rfl
@@ -21,11 +23,11 @@ def Env.watch (E : Env) (stop : E.World → Option String → List W → Pos →
       split at h
       · simp at h
       · exact E.thrown_ne w f args pos v w' h
-    getOr_hit := fun w m k d pos h => by simp [mapCall, E.getOr_hit w m k d pos h]
-    getOr_miss := fun w m k d pos h => by simp [mapCall, E.getOr_miss w m k d pos h]
-    at_miss := fun w m k pos h => by simp [mapCall, E.at_miss w m k pos h]
-    at_hit := fun w m k pos h => by simp [mapCall, E.at_hit w m k pos h]
-    set_hit := fun w m k v pos h => by simpa [mapCall] using E.set_hit w m k v pos h }
+    getOr_hit := fun w m k d pos h => by simp [plainCall, E.getOr_hit w m k d pos h]
+    getOr_miss := fun w m k d pos h => by simp [plainCall, E.getOr_miss w m k d pos h]
+    at_miss := fun w m k pos h => by simp [plainCall, E.at_miss w m k pos h]
+    at_hit := fun w m k pos h => by simp [plainCall, E.at_hit w m k pos h]
+    set_hit := fun w m k v pos h => by simpa [plainCall] using E.set_hit w m k v pos h }
 
 /-- A small world that fulfils all laws, so they do not contradict each other: a memory of words, where the addresses 8, 24, 40 ... are
 headers, which no store of the program changes, and every address is a map with one entry. -/
@@ -43,10 +45,11 @@ def Env.small : Env :=
       | some "map_at", [m, k] => if find w m k ≠ 0 then .ret (w (find w m k)) w else .thrown 1 w
       | some "map_set", [m, k, v] => .ret 0 (if find w m k ≠ 0 then store w (find w m k) v else w)
       | some "map_find", [m, k] => .ret (find w m k) w
+      | some "fma", [a, _, _] => .ret a w
       | some "overflow", _ => .thrown 1 w
       | some "badIndex", _ => .thrown 1 w
       | _, _ => .ret 0 w
-    junk := fun _ _ => 0, f1 := fun _ a => a, f2 := fun _ a _ => a, f3 := fun _ a _ _ => a, frel := fun _ _ => .un, find := find
+    junk := fun _ _ => 0, f1 := fun _ a => a, f2 := fun _ a b => a + b, f3 := fun _ a _ _ => a, frel := fun _ _ => .un, find := find
     hdr_store := by
       intro w _ a v x
       dsimp only [store]
@@ -56,6 +59,10 @@ def Env.small : Env :=
         · have : x ≠ a := by intro h; subst h; exact ha hx
           simp [hx, ha, this]
       · simp [hx]
+    frel_swap := by intros; rfl
+    fadd_comm := by intro a b; exact BitVec.add_comm a b
+    fmul_comm := by intro a b; exact BitVec.add_comm a b
+    fma_call := by intros; rfl
     find_call := by intros; rfl
     noret_call := by
       intro s w args pos h

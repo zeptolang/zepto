@@ -460,8 +460,22 @@ def table(part=0, parts=1, target='darwin/arm64'):
             if g.cls[v] == 'f': g.ins('fbits', t, v)
             g.ins('mul', h, h, imm=1000003); g.ins('xor', h, h, t if g.cls[v] == 'f' else v)
         g.ins('ret', a=h)
+    for size, c in ((8, 'i'), (1, 'i'), (8, 'f')):  # memory: a place given by a register or by a number, called through a pointer
+        def memory(g, size=size, c=c):
+            g.words = 16; base, k, h, p = (g.reg('i') for _ in range(4)); g.ins('frame', base, imm=0); g.ins('and', k, 0, imm=7); g.ins('const', h, imm=0)
+            for o in range(16): g.ins('store', a=base, imm=8 * o, c=h, size=8)
+            v = g.reg(c); g.ins('mov', v, 1); g.ins('store', a=base, b=k, c=v, size=size); g.ins('store', a=base, imm=64 + 3 * size, c=v, size=size)
+            for at in (dict(b=k), dict(imm=64 + 3 * size), dict(imm=0)):
+                x = g.reg(c); g.ins('load', x, base, size=size, **at)
+                if c == 'f': y = g.reg('i'); g.bits(y, x); x = y
+                g.ins('mul', h, h, imm=31); g.ins('add', h, h, x)
+            g.ins('ret', a=h)
+        fn('i' + c, 'i', memory); to = fns[-1].name
+        def through(g, to=to): p, x = g.reg('i'), g.reg('i'); g.ins('addr', p, sym=to); g.ins('callr', x, p, args=[0, 1]); g.ins('ret', a=x)
+        fn('i' + c, 'i', through); fns[-1].needs = fns[-2]
     fn('i', 'i', many)
     big = fns.pop(); fns = fns[part::parts] + [big] * (part == 0)
+    fns += [g.needs for g in fns if hasattr(g, 'needs') and g.needs not in fns]
     # the callers: 25 calls each
     calls = []
     for g in fns:

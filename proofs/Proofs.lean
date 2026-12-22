@@ -5,3 +5,4 @@ import Zepto.Cases
 open Zepto
 
 #print axioms checkFn_sound
+#print axioms checkX86_sound

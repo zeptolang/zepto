@@ -38,6 +38,7 @@ structure Sig where
   sym : Option String
   args : List Nat
   dst : Nat
+  used : Bool := true
 
 def bits (w lo n : Nat) : Nat := (w >>> lo) % 2 ^ n
 def signed (v n : Nat) : Int := if v < 2 ^ (n - 1) then v else v - 2 ^ n

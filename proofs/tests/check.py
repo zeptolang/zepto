@@ -1,16 +1,17 @@
 """Runs the checker over what the compiler really did with many programs.
 
-usage: check.py [--zc build/zc] [--irdump build/irdump] [--jobs 2] [--sample K] [--random N] [--seed S] [--keep DIR] [PATH...]
+usage: check.py [--x86] [--zc build/zc] [--irdump build/irdump] [--jobs 2] [--sample K] [--random N] [--seed S] [--keep DIR] [PATH...]
 
 PATH: a program, a folder of programs, or a module that is already IR (*.ir). --random N: N random programs (tests/native/rand.py).
 For each, `zc emit-ir` writes the IR, `irdump` (proofs/dump) runs the compiler's own optimizer and code generator over it
 and writes down every step, `zcheck` (proofs/Main.lean) decides whether each step kept the meaning.
+--x86: the code for x86-64 (build/irdump-x86 and build/rt_amd64.elf, both from proofs/dump/build-x86.sh).
 Programs the front end refuses are counted apart. Exit status 1 if any function is not accepted."""
 import concurrent.futures, importlib.util, os, shutil, subprocess, sys, tempfile
 
 here = os.path.dirname(os.path.abspath(__file__))
 root = os.path.abspath(os.path.join(here, "..", ".."))
-ZCHECK = os.path.join(root, "proofs", ".lake", "build", "bin", "zcheck")
+ZCHECK = os.environ.get("ZCHECK", os.path.join(root, "proofs", ".lake", "build", "bin", "zcheck"))
 
 
 def load(name, path):
@@ -22,6 +23,8 @@ def load(name, path):
 
 def main():
     a, opt, paths = sys.argv[1:], {"zc": "build/zc", "irdump": "build/irdump", "jobs": "2", "sample": "0", "random": "0", "seed": "1", "keep": ""}, []
+    x86 = "--x86" in a
+    if x86: a.remove("--x86"); opt["irdump"] = "build/irdump-x86"
     while a:
         x = a.pop(0)
         if x.startswith("--") and x[2:] in opt and a: opt[x[2:]] = a.pop(0)
@@ -61,7 +64,7 @@ def main():
             if r.returncode or not os.path.exists(ir):
                 refused.append(item)
                 return None
-        r = subprocess.run([irdump, ir, base + ".dump"], capture_output=True, text=True)
+        r = subprocess.run([irdump, ir, base + ".dump"] + ([os.path.join(root, "build", "rt_amd64.elf")] if x86 else []), capture_output=True, text=True)
         if r.returncode:
             crashed.append((item, r.stderr[-200:]))
             return None

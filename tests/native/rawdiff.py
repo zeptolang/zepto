@@ -35,11 +35,15 @@ class Server:
         self.out.seek(0); self.err.seek(0)
         return code, self.out.read(), self.err.read()
 
+def broken(e):
+    return b"<RESET>" if isinstance(e, ConnectionResetError) else b"<PIPE>" if isinstance(e, BrokenPipeError) else b"<TIMEOUT>" if isinstance(e, socket.timeout) else b"<%d>" % (e.errno or 0)
+
 def talk(port, pieces, mode):
-    """Sends the pieces (bytes), closes the writing side, reads to the end. A reset is part of the answer."""
+    """Sends the pieces (bytes), closes the writing side, reads to the end. A reset is part of the answer; what came before it is
+    read also if the reset has stopped the sending."""
     try: s = socket.create_connection(("127.0.0.1", port), timeout=15)
     except OSError: return b"<REFUSED>"
-    got = b""
+    got = end = b""
     try:
         for i, p in enumerate(pieces):
             if mode == "expect" and i == 1:
@@ -50,16 +54,19 @@ def talk(port, pieces, mode):
             s.sendall(p)
             if mode == "slow": time.sleep(0.004)
         s.shutdown(socket.SHUT_WR)
-        while True:
-            b = s.recv(65536)
-            if not b: break
-            got += b
-    except ConnectionResetError: got += b"<RESET>"
-    except BrokenPipeError: got += b"<PIPE>"
-    except socket.timeout: got += b"<TIMEOUT>"
-    except OSError as e: got += b"<%d>" % e.errno
-    finally: s.close()
-    return DATE.sub(b"\r\nDate: X", got)
+    except OSError as e: end = broken(e)
+    try:
+        while b := s.recv(65536): got += b
+    except OSError as e: end = end or broken(e)
+    s.close()
+    return DATE.sub(b"\r\nDate: X", got) + end
+
+RESET = re.compile(rb"<(RESET|PIPE|107)>$")
+
+def same(ref, nat):
+    """0.2.6 resets a connection that it closes while bytes of the client are unread. Native need not, but its answers must be the same."""
+    a, b = RESET.sub(b"", ref), RESET.sub(b"", nat)
+    return ref == nat or a != ref and a == b and (b != b"" or b != nat)
 
 # ---- values ----
 INTS = ["0", "1", "-1", "7", "42", "100", "101", "-5", "5", "6", "-6", "9007199254740991", "9007199254740992", "-9007199254740992", "1e3", "5.0", "+3", "0x10", "", " 1", "abc", "99999999999999999999", "007", "1_000"]
@@ -309,14 +316,14 @@ def main():
         modes[mode] = modes.get(mode, 0) + 1
         a, b = pool.submit(talk, ref.port, pieces, mode), pool.submit(talk, nat.port, pieces, mode)
         a, b = a.result(), b.result()
-        if a != b and nat.alive() and ref.alive():  # the same case twice more: a difference counts only if each side answers the same every time
+        if not same(a, b) and nat.alive() and ref.alive():  # the same case twice more: a difference counts only if each side answers the same every time
             a2, b2 = talk(ref.port, pieces, mode), talk(nat.port, pieces, mode)
             a3, b3 = talk(ref.port, pieces, mode), talk(nat.port, pieces, mode)
             if not (a == a2 == a3 and b == b2 == b3):
                 flaky = flaky + 1 if 'flaky' in dir() else 1
                 FLAKY[0] += 1
                 continue
-        if a != b:
+        if not same(a, b):
             bad += 1
             os.makedirs(base + "/diffs", exist_ok=True)
             with open(base + "/diffs/%d-%s.bin" % (i, mode), "wb") as f: f.write(repr(pieces).encode())
@@ -338,22 +345,24 @@ def main():
         socks = []
         for r in reqs:
             s = socket.create_connection(("127.0.0.1", port), timeout=30); socks.append(s)
-        for s, r in zip(socks, reqs): s.sendall(r); s.shutdown(socket.SHUT_WR)
-        outs = []
-        for s in socks:
+        outs, ends = [], []
+        for s, r in zip(socks, reqs):
+            try: s.sendall(r); s.shutdown(socket.SHUT_WR); ends.append(b"")
+            except OSError as e: ends.append(broken(e))
+        for s, end in zip(socks, ends):
             got = b""
             try:
                 while True:
                     x = s.recv(65536)
                     if not x: break
                     got += x
-            except OSError as e: got += b"<%s>" % type(e).__name__.encode()
-            s.close(); outs.append(DATE.sub(b"\r\nDate: X", got))
+            except OSError as e: end = end or broken(e)
+            s.close(); outs.append(DATE.sub(b"\r\nDate: X", got) + end)
         return outs
     if NAME not in ("r7_state", "r6_errors"):  # order-dependent state: answers of concurrent requests need not agree
         ra, na = many(ref.port), many(nat.port)
         # PATCH /profile of r8_auth answers with one value that all clients share: it depends on the order, 0.2.6 differs from itself too
-        d = sum(1 for r, x, y in zip(reqs, ra, na) if x != y and not (NAME == "r8_auth" and r.startswith(b"PATCH /profile") and x[:15] == y[:15]))
+        d = sum(1 for r, x, y in zip(reqs, ra, na) if not same(x, y) and not (NAME == "r8_auth" and r.startswith(b"PATCH /profile") and x[:15] == y[:15]))
         print("1000 connections at once: %d answers differ, %d native answers empty" % (d, sum(1 for y in na if not y)))
         bad += d
     # SIGTERM under load: 40 requests in flight (half sent slowly), then the signal

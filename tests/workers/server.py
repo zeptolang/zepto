@@ -204,7 +204,7 @@ def gone(exe, test, w):
     """The disk stands still while clients leave, say that they send no more, or go on asking. That costs no processor time and no memory without end."""
     if not w: return
     s = Server(exe, folder("gone"), w); s.add("one"); add = lambda k: (b := json.dumps({"key": k, "text": ""})) and f"POST /items HTTP/1.1\r\nHost: x\r\nContent-Length: {len(b)}\r\n\r\n{b}".encode()
-    c = {k: socket.create_connection(("127.0.0.1", s.port), timeout=20) for k in ("stays", "closes", "resets", "half", "asks", "last", "stream")}; c["stream"].sendall(b"GET /events?k=200 HTTP/1.1\r\nHost: x\r\n\r\n"); time.sleep(.1); os.kill(s.kids[0], signal.SIGSTOP)
+    c = {k: socket.create_connection(("127.0.0.1", s.port), timeout=20) for k in ("stays", "closes", "resets", "half", "asks", "last", "stream")}; c["stream"].sendall(b"GET /ticks HTTP/1.1\r\nHost: x\r\n\r\n"); time.sleep(.1); os.kill(s.kids[0], signal.SIGSTOP)
     try:
         for k in c:
             if k != "stream": c[k].sendall(add(k) if k != "last" else add(k).replace(b"Host: x", b"Host: x\r\nConnection: close") + add("not taken"))

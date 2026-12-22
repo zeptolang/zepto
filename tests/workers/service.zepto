@@ -47,6 +47,14 @@ route GET "/events" () -> Events {
     send(str(len(Item)))
 }
 
+// looks again and again, as services do that tell their clients of changes
+route GET "/ticks" () -> Events {
+    while true {
+        send(str(len(Item)))
+        sleep(0.05)
+    }
+}
+
 route POST "/leave" (key: str) {
     Item.add(key=key)
     exit(3)

@@ -21,6 +21,7 @@
 // the process: `direct` says how far. Before it writes one, the process must be done with all lines in the ring.
 #include "jproc.h"
 #include "files.h"
+#include "wait.h"
 
 #define RING (1 << 20)
 #define TURNS 64
@@ -101,6 +102,19 @@ static i64 write_out(i64 fd, i64 from, i64 to) {
 
 static i64 later(i64 a, i64 b) { return a > b ? a : b; }
 
+// Those whose answers wait for the fsync that has just ended ask again in a moment. If other lines wait already, the next fsync
+// would start without them, and each would wait for two. An eighth of the time that an fsync takes is enough for clients nearby.
+static void let_them_come(i64 took) {
+    i64 ns = took / 8 < 1000000 ? took / 8 : 1000000;
+    if (rt_os == 0) {
+        i64 t[2] = {0, ns};
+        sys_linux(101, (i64)t, 0, 0, 0, 0, 0); // nanosleep
+    } else {
+        i64 t[2] = {0, ns / 1000};
+        sys_darwin(93, 0, 0, 0, 0, (i64)t, 0); // select
+    }
+}
+
 static _Noreturn void process(void) {
     i64 fd = -1, done = 0, error = 0, file = 0;
     for (;;) {
@@ -115,11 +129,13 @@ static _Noreturn void process(void) {
             continue;
         }
         if (put > done && !error) {
+            i64 began = rt_now();
             error = write_out(fd, later(done, get(&J->direct)), put);
             if (!error && (error = journal_sync_fd(fd))) J->sync = 1;
             if (error) set(&J->error, word(file, -error));
             else set(&J->done, word(file, done = put));
             ring_bell(&J->server_asleep);
+            if (!error && get(&J->put) != word(file, put)) let_them_come(rt_now() - began);
             continue;
         }
         lie_down(&J->process_asleep);

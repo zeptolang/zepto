@@ -18,10 +18,10 @@ typedef struct Space {
     i64 shift; // from the address at which its nodes are read to the one at which they are written
     void *(*take)(struct Space *s, u64 size);       // where to write a new node: never 0 after ready() has said yes
     void (*drop)(struct Space *s, const void *node); // the newest version has no such node any more. Its first word is its time
-    bool (*ready)(struct Space *s, i64 nodes);       // whether so many nodes can be taken; false: no memory
+    bool (*ready)(struct Space *s, i64 nodes);       // whether so many nodes of any size can be taken; false: no memory
 } Space;
 
-enum { TREE_NODES = 40 }; // more than one change of a tree ever takes: ask ready() before each
+enum { TREE_NODES = 40, TREE_MOST = 1088 }; // one change of a tree never takes more nodes, nor larger ones: ask ready() before each
 
 // --- rows by id: 64 children for each node, no deeper than the ids need ---
 
@@ -48,35 +48,34 @@ typedef struct ByIdScan {
 void byid_scan(ByIdScan *c, const ById *x, i64 from); // the rows from this id on, in the order of ids
 const void *byid_next(ByIdScan *c);                  // or 0
 
-// --- ids by the hash of a value: a B+tree of pairs, with the number of pairs below every child ---
+// --- ids by the hash of a value: a trie over the bits of the hash. A hash with several ids has a list of them, a B+tree ---
 
-typedef struct Pair {
-    u64 h;
-    i64 id;
-} Pair;
+typedef const void *ByVal; // 0: empty
 
-typedef const void *ByVal; // the root; 0: empty
+typedef struct Found { // the ids with one hash
+    i64 n, first;     // the lowest
+    const void *list; // 0 if there is at most one
+} Found;
+Found byval_find(ByVal x, u64 h);
 
-// False: it was there. *mates: other pairs with this hash may be there (it is only wrong in this direction).
-bool byval_add(Space *s, ByVal *x, Pair k, bool *mates);
-bool byval_cut(Space *s, ByVal *x, Pair k); // false: it was not. Needs no node if the space changes all nodes in place
-i64 byval_count(ByVal x, u64 h, i64 *first); // the pairs with this hash, and the lowest id among them; first may be 0
-i64 byval_all(ByVal x);
+enum { WAS_THERE, ALONE, WITH_OTHERS };
+int byval_add(Space *s, ByVal *x, u64 h, i64 id, i64 *other); // *other: one that is there already WITH_OTHERS
+bool byval_cut(Space *s, ByVal *x, u64 h, i64 id); // false: it was not there. Needs no node if the space changes all nodes in place
+bool byval_single(ByVal x); // no hash has two ids
 void byval_free(Space *s, ByVal *x);
 
-#define BYVAL_TALL 16
-typedef struct ByValScan {
-    const void *node[BYVAL_TALL];
-    u32 at[BYVAL_TALL];
+#define LIST_RUN 62
+#define LIST_TALL 14
+typedef struct ListScan {
+    const void *node[LIST_TALL];
+    u32 at[LIST_TALL];
     i32 d;
-} ByValScan;
-void byval_scan(ByValScan *c, ByVal x, Pair from);
-bool byval_next(ByValScan *c, Pair *k);
-// The rows of the next ids with this hash, which are all in rows: how many, 0 at the end. out has room for BYVAL_RUN.
-#define BYVAL_RUN 31
-u32 byval_rows(ByValScan *c, u64 h, const ById *rows, const void **out);
+} ListScan;
+void list_scan(ListScan *c, const void *list);
+// The rows of the next ids, in the order of ids; all are in rows. How many, 0 at the end; out has room for LIST_RUN.
+u32 list_rows(ListScan *c, const ById *rows, const void **out);
 
 // What is wrong with a tree, or 0; for tests.
 const char *byid_check(const ById *x, i64 *rows, i64 *nodes);
-const char *byval_check(ByVal x, i64 *pairs, i64 *nodes);
+const char *byval_check(ByVal x, i64 *ids, i64 *nodes);
 #endif

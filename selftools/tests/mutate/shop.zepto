@@ -1,0 +1,144 @@
+# A service with some tests, and what `zepto test --mutate` must say about them.
+# expect: 1 check DELETE /items/{id}: the check `i.owner_id != me.id` is missing
+# expect: 1 check GET /stats: anybody may do it: `me` = `auth` is missing
+# expect: 1 filter GET /mine: `Item.all(owner_id=me.id)` does not look at `owner_id`
+# expect: 2 rollback POST /pay: answers with Response(status=409) instead of `fail`: what was stored before stays
+# expect: 2 unique Item: two rows of Item may have the same (owner_id, name): `unique` is missing
+# expect: 3 rule GET /items: `sort` takes any value: the rule `str("name" | "price")` is missing
+# expect: 3 rule NewItem: `price` takes any value: the rule `int(1..100000)` is missing
+# expect: 3 rule PATCH /items/{id}: `name` takes any value: the rule `str(1..40)` is missing
+# expect: 4 bound POST /pay: `<=` instead of `<` in `me.money < i.price`
+# expect: 4 filter GET /items: the filter `not i.sold` is missing
+# expect: 5 sort GET /items: `items` is not sorted
+# expect: not run: PUT /items/{id}/price
+table User { name: str unique, password: str, money: int = 100 }
+table Session { hash: str unique, user_id: User.id cascade }
+table Item {
+    owner_id: User.id
+    name: str
+    price: int
+    sold: bool = false
+    unique(owner_id, name)
+}
+
+struct Login { name: str(2..20, "[a-z]+"), password: str(4..) }
+struct NewItem { name: str(1..40), price: int(1..100000) }
+struct ItemPart { name: str(1..40), sold: bool }
+
+fn auth(req: Request) -> User {
+    let token = req.bearer()
+    if token == "" { fail(401, "log in first") }
+    let s = Session.find(hash=sha256(token))
+    if s == none { fail(401, "log in first") }
+    return User.get(s.user_id) ?? fail(401, "log in first")
+}
+
+fn own_item(me: User, id: int) -> Item {
+    let i = Item.get(id) ?? fail(404, "no such item")
+    if i.owner_id != me.id { fail(403, "not yours") }
+    return i
+}
+
+route POST "/users" (body: Login) -> 201 {str: str} {
+    if User.find(name=body.name) != none { fail(409, "taken") }
+    let u = User.add(name=body.name, password=hash_password(body.password))
+    let token = random_token()
+    Session.add(hash=sha256(token), user_id=u.id)
+    return {"token": token}
+}
+
+route POST "/items" (me: User = auth, body: NewItem) -> 201 Item {
+    return Item.add(owner_id=me.id, name=body.name, price=body.price)
+}
+
+route GET "/items" (sort: str("name" | "price") = "name") -> [Item] {
+    let items = [i for i in Item if not i.sold]
+    items.sort(key=i => if sort == "name" { (i.name, 0) } else { ("", i.price) })
+    return items
+}
+
+route GET "/mine" (me: User = auth) -> [Item] {
+    let mine = Item.all(owner_id=me.id)
+    mine.sort(key=i => i.id)
+    return mine
+}
+
+route PATCH "/items/{id}" (me: User = auth, item: Item = own_item, body: partial ItemPart) -> Item {
+    body.apply(item)
+    return item
+}
+
+route PUT "/items/{id}/price" (me: User = auth, item: Item = own_item, price: int = body) {
+    if price < 1 { fail(400, "a price is needed") }
+    item.price = price
+}
+
+route DELETE "/items/{id}" (me: User = auth, item: Item = own_item) {
+    item.delete()
+}
+
+route POST "/pay" (me: User = auth, item: int = body) -> Response {
+    let i = Item.get(item) ?? fail(404, "no such item")
+    i.sold = true
+    if me.money < i.price { fail(409, "not enough money") }
+    me.money -= i.price
+    return Response(f"{me.money} left")
+}
+
+route GET "/stats" (me: User = auth) -> {str: int} {
+    return {"items": len(Item)}
+}
+
+fn login(name: str) -> str {
+    let r = call("POST", "/users", body=Login(name, "secret"))
+    assert r.status == 201, r.body
+    let answer: {str: str} = parse_json(r.body)
+    return answer["token"]
+}
+
+fn items(path: str, token: str = "") -> [Item] {
+    return parse_json(call("GET", path, token=token).body)
+}
+
+test "accounts" {
+    login("ann")
+    assert call("POST", "/users", body={"name": "ann", "password": "secret"}).status == 409
+    assert call("POST", "/users", body={"name": "A", "password": "secret"}).status == 400
+    assert call("POST", "/users", body={"name": "bob", "password": "s"}).status == 400
+    assert call("GET", "/mine").status == 401
+    assert call("GET", "/mine", token="x").status == 401
+}
+
+test "items" {
+    let ann = login("ann")
+    let bob = login("bob")
+    let r = call("POST", "/items", token=ann, body=NewItem("cup", 30))
+    assert r.status == 201, r.body
+    assert call("POST", "/items", token=ann, body=NewItem("", 30)).status == 400
+    assert len(items("/items")) == 1
+    assert len(items("/mine", ann)) == 1
+    assert call("PATCH", "/items/1", token=bob, body={"name": "mug"}).status == 403
+    assert call("PATCH", "/items/7", token=ann, body={"name": "mug"}).status == 404
+    assert call("PATCH", "/items/1", token=ann, body={"name": "mug"}).status == 200
+    assert items("/items")[0].name == "mug"
+    assert call("GET", "/stats", token=ann).body == '{"items": 1}'
+    assert call("DELETE", "/items/1", token=ann).status == 204
+    assert len(items("/items")) == 0
+}
+
+test "paying" {
+    let ann = login("ann")
+    let bob = login("bob")
+    call("POST", "/items", token=ann, body=NewItem("cup", 30))
+    call("POST", "/items", token=ann, body=NewItem("car", 5000))
+    assert call("POST", "/pay", token=bob, body={"item": 9}).status == 404
+    let r = call("POST", "/pay", token=bob, body={"item": 1})
+    assert r.status == 200 and r.body == "70 left", r.body
+    assert call("POST", "/pay", token=bob, body={"item": 1}).body == "40 left"
+    assert items("/mine", ann)[0].sold
+    assert call("POST", "/pay", token=bob, body={"item": 2}).status == 409
+}
+
+fn main() {
+    serve(port=8080, data="shop.db")
+}

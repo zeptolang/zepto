@@ -1,0 +1,98 @@
+"""Runs the checker over what the compiler really did with many programs.
+
+usage: check.py [--zc build/zc] [--irdump build/irdump] [--jobs 2] [--sample K] [--random N] [--seed S] [--keep DIR] [PATH...]
+
+PATH: a program, a folder of programs, or a module that is already IR (*.ir). --random N: N random programs (tests/native/rand.py).
+For each, `zc emit-ir` writes the IR, `irdump` (proofs/dump) runs the compiler's own optimizer and code generator over it
+and writes down every step, `zcheck` (proofs/Main.lean) decides whether each step kept the meaning.
+Programs the front end refuses are counted apart. Exit status 1 if any function is not accepted."""
+import concurrent.futures, importlib.util, os, shutil, subprocess, sys, tempfile
+
+here = os.path.dirname(os.path.abspath(__file__))
+root = os.path.abspath(os.path.join(here, "..", ".."))
+ZCHECK = os.path.join(root, "proofs", ".lake", "build", "bin", "zcheck")
+
+
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def main():
+    a, opt, paths = sys.argv[1:], {"zc": "build/zc", "irdump": "build/irdump", "jobs": "2", "sample": "0", "random": "0", "seed": "1", "keep": ""}, []
+    while a:
+        x = a.pop(0)
+        if x.startswith("--") and x[2:] in opt and a: opt[x[2:]] = a.pop(0)
+        elif x.startswith("--"): sys.exit(__doc__)
+        else: paths.append(x)
+    zc, irdump = (os.path.abspath(opt[k]) for k in ("zc", "irdump"))
+    sys.argv = sys.argv[:1]
+    zdiff = load("zdiff", os.path.join(root, "tests", "native", "diff.py"))
+    items = []
+    for p in paths:
+        if p.endswith(".ir"): items.append(p)
+        elif os.path.isfile(p) or any(f == "main.zepto" for f in os.listdir(p)): items.append(p)
+        else: items += zdiff.programs(p, True)
+    if int(opt["sample"]): items = items[::max(1, len(items) // int(opt["sample"]))]
+    if int(opt["random"]):
+        zrand = load("zrand", os.path.join(root, "tests", "native", "rand.py"))
+        n, k = int(opt["random"]), 50
+        items += [("random", list(range(j, min(j + k, n)))) for j in range(0, n, k)]
+    keep = opt["keep"]
+    tmp = keep or tempfile.mkdtemp(prefix="zcheck-")
+    os.makedirs(tmp, exist_ok=True)
+    refused, crashed = [], []
+
+    def dump(i):
+        item, base = items[i], os.path.join(tmp, f"p{i}")
+        ir = base + ".ir"
+        if isinstance(item, tuple):
+            src = base + ".zepto"
+            open(src, "w").write(zrand.bundle(opt["seed"], item[1]))
+        elif item.endswith(".ir"): src, ir = None, item
+        elif not item.endswith(".zepto") and os.path.isfile(item):
+            src = base + ".zepto"
+            shutil.copyfile(item, src)
+        else: src = item
+        if src:
+            r = subprocess.run([zc, "emit-ir", src, "-o", ir], capture_output=True, text=True)
+            if r.returncode or not os.path.exists(ir):
+                refused.append(item)
+                return None
+        r = subprocess.run([irdump, ir, base + ".dump"], capture_output=True, text=True)
+        if r.returncode:
+            crashed.append((item, r.stderr[-200:]))
+            return None
+        if src and not keep: os.remove(ir)
+        return base + ".dump"
+
+    def batch(ids):
+        dumps = {d: items[i] for i in ids for d in [dump(i)] if d}
+        if not dumps: return 0, 0, 0, []
+        r = subprocess.run([ZCHECK, *dumps], capture_output=True, text=True)
+        lines, out = r.stdout.splitlines(), []
+        if r.returncode not in (0, 1) or not lines: return 0, 1, 0, [f"zcheck ended with {r.returncode}: {r.stderr[-300:]}"]
+        for l in lines[:-1]:
+            for d, item in dumps.items(): l = l.replace(d + ":", f"{item if isinstance(item, str) else f'random {item[1][0]}..'}:")
+            out.append(l)
+        n = [int(w) for w in lines[-1].replace(",", "").split() if w.isdigit()]
+        if not keep:
+            for d in dumps: os.remove(d)
+        return n[0], n[1], n[2], out
+
+    k = 20
+    fn = bad = tries = 0
+    with concurrent.futures.ThreadPoolExecutor(int(opt["jobs"])) as ex:
+        for f, b, t, out in ex.map(batch, [range(j, min(j + k, len(items))) for j in range(0, len(items), k)]):
+            fn, bad, tries = fn + f, bad + b, tries + t
+            for l in out: print(l)
+    if not keep: shutil.rmtree(tmp)
+    for item, m in crashed: print(f"irdump failed: {item}: {m}")
+    print(f"{len(items)} programs ({len(refused)} refused by the front end), {fn} functions, {bad} not accepted, {tries} with try")
+    sys.exit(1 if bad or crashed or not fn else 0)
+
+
+if __name__ == "__main__":
+    main()

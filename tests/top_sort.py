@@ -1,7 +1,8 @@
-"""Random programs that sort a list and use its beginning: the shortcut must not change the output.
+"""Random programs that sort a list and use its beginning: a shortcut for that must not change the output.
 
     python3 tests/top_sort.py build/zepto [seed]
-The same program is run twice: as it is, and with a harmless extra use of the whole list, which turns the shortcut off.
+The same program is run twice: as it is, and with a harmless extra use of the whole list, which turns such a shortcut
+off. (The compiler of today sorts the whole list in both.)
 """
 import random, subprocess, sys, tempfile
 from pathlib import Path
@@ -24,9 +25,8 @@ main = "fn main() {\n    let x = 7\n    let data: [R] = []\n    for i in range(2
 out, d = [], Path(tempfile.mkdtemp())
 for off in ("", "touch(found)\n    "):
     p = d / "t.zepto"; p.write_text(head + body.replace("OFF", off) + main)
-    code = subprocess.run([zepto, "emit", p], capture_output=True, text=True).stdout
     e = subprocess.run([zepto, "run", p], capture_output=True, text=True); assert e.returncode == 0, e.stderr[:800]
-    out.append(e.stdout); n = sum(l.count("ByTop(") for l in code.split("\n")); print(f"{n} shortcuts", end="; ")
+    out.append(e.stdout)
 a, b = (o.split("\n") for o in out); bad = [(x, y) for x, y in zip(a, b) if x != y]
 print(f"{len(a)} lines, {len(bad)} different")
 for x, y in bad[:5]: print(x[:200], "\n", y[:200])

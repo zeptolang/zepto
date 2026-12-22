@@ -247,6 +247,9 @@ fn changes_plainly(c: Checker, code: fn(Walk), s: Sym?) -> bool {
                 if info.method == none and name in changing and same_sym(root_sym(c, x), s) and t != none {
                     yes = yes or prune(t).k in [KList, KMap, KSet]
                 }
+                if name == "apply" and t != none and prune(t).k == KPartial and len(args) == 1 {
+                    yes = yes or same_sym(root_sym(c, args[0]), s)
+                }
             }
             Call(p, Ident(fp, name), args, _) => {
                 yes = yes or c.ident_syms.get(pos_key(fp)) == none and name.startswith("heap") and len(args) > 0 and same_sym(root_sym(c, args[0]), s)
@@ -365,8 +368,8 @@ fn holds_parts(x: Type?) -> bool {
 
 # copy_of_row names what a call called if it gives back a copy of something in a row, or returns "": a
 # built-in function that was handed a part (sorted(row.parts)), or a method of a part whose result is copied
-# (row.by.get(k), row.parts.copy()). A list, map or set of plain values that a built-in method gives back is
-# not copied: row.prefs.setdefault(k, []) is the list in the row.
+# (row.by.get(k, []), row.prefs.setdefault(k, []), row.parts.copy()). Other built-in methods that give a list,
+# map or set of plain values give a new one, such as row.by.keys(), or one that left the row: row.by.pop(k).
 fn copy_of_row(c: Checker, e: Expr) -> str {
     match e {
         Call(p, callee, args, named) => {
@@ -376,9 +379,10 @@ fn copy_of_row(c: Checker, e: Expr) -> str {
             match callee {
                 Field(_, x, name, _) => {
                     let xt = c.types_at.get(expr_key(x))
-                    if not row_field(c, x) or xt == none or table_of(xt) != none { return "" }
+                    if not row_field(c, x) and copy_of_row(c, x) == "" { return "" }  # row.d.get(k, {}).get(j, [])
+                    if xt == none or table_of(xt) != none { return "" }
                     let t = prune(ct)
-                    if info.method == none and t.k in [KList, KMap, KSet] and not carries(t.args[-1]) {
+                    if info.method == none and t.k in [KList, KMap, KSet] and not carries(t.args[-1]) and name not in ["get", "setdefault"] {
                         return ""
                     }
                     return if carries(t) { name } else { "" }

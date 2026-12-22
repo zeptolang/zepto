@@ -1,11 +1,12 @@
-"""The switches of the runtime tests (ZEPTO_TEST_KILL, ZEPTO_TEST_FSYNC, ZEPTO_TEST_SECONDS, ZEPTO_TEST_RESUME)
-do nothing in a program built the ordinary way: an environment variable must not kill a service, fail its
-writes or skip tests. Only a build with ZEPTO_RUNTIME_TESTS=1 (or ZEPTO_RACE) obeys them.
+"""The switches of the runtime tests (ZEPTO_TEST_KILL, ZEPTO_TEST_FSYNC, ZEPTO_TEST_CUT, ZEPTO_TEST_SECONDS,
+ZEPTO_TEST_RESUME) do nothing in a program built the ordinary way: an environment variable must not kill a
+service, fail its writes or skip tests. The first three are not in the runtime of a release at all: only in
+that of tests/test_runtime.sh (ZEPTO_TEST_RT); the other two are obeyed by a build with ZEPTO_RUNTIME_TESTS=1.
 
     python3 tests/web/test_hooks.py path/to/zepto
 """
 import os, subprocess, tempfile
-from hunt_lib import Checks, args
+from hunt_lib import Checks, args, hooks
 from webtest import Server
 
 V1 = '''table Item { name: str }
@@ -30,13 +31,12 @@ test "two takes two seconds" {
 
 fn main() {}
 '''
-PLAIN = {k: v for k, v in os.environ.items() if k not in ("ZEPTO_RUNTIME_TESTS", "ZEPTO_RACE")}
+PLAIN = {k: v for k, v in os.environ.items() if k not in ("ZEPTO_RUNTIME_TESTS", "ZEPTO_RT")}
 
 
-def build(zepto, src, d, name, hooks):
+def build(zepto, src, d, name, env):
     p = os.path.join(d, name + ".zepto")
     open(p, "w").write(src)
-    env = dict(PLAIN, ZEPTO_RUNTIME_TESTS="1") if hooks else PLAIN
     r = subprocess.run([zepto, "build", p, "-o", os.path.join(d, name)], capture_output=True, text=True, env=env, timeout=300)
     assert r.returncode == 0, r.stderr
     return os.path.join(d, name)
@@ -46,17 +46,21 @@ def main():
     zepto, _ = args()
     zepto = os.path.abspath(zepto)
     c = Checks("test_hooks")
+    hooked = hooks()
     with tempfile.TemporaryDirectory() as d:
+        lib = os.path.join(os.path.dirname(os.path.realpath(zepto)), "../lib/zepto")
+        names = [(n, a) for n in ("KILL", "FSYNC", "CUT") for a in ("arm64", "amd64") if b"ZEPTO_TEST_" + n.encode() in open(f"{lib}/rt_{a}.elf", "rb").read()]
+        c(names == [], "the runtime of a release does not know the switches", names)
         flag = os.path.join(d, "fail")
         open(flag, "w").close()
-        for hooks in (False, True):
-            v1, v2 = build(zepto, V1, d, f"v1{hooks}", hooks), build(zepto, V2, d, f"v2{hooks}", hooks)
+        for env in (PLAIN, hooked) if hooked else (PLAIN,):
+            v1, v2 = build(zepto, V1, d, "v1", env), build(zepto, V2, d, "v2", env)
             os.environ["ZEPTO_TEST_FSYNC"] = flag
             s = Server([v1]).start()
             st = s.post("/items", json={"name": "a"}).status
             del os.environ["ZEPTO_TEST_FSYNC"]
             s.stop()
-            if hooks:
+            if env is hooked:
                 c(st == 500, "a build for the runtime tests fails fsync while the flag file exists", st)
                 continue
             c(st == 201, "an ordinary build ignores ZEPTO_TEST_FSYNC", st)
@@ -66,13 +70,14 @@ def main():
             except subprocess.TimeoutExpired:   # it started and serves on a free port
                 c(True, "an ordinary build ignores ZEPTO_TEST_KILL")
             s.close()
-        _, v2 = build(zepto, V1, d, "k1", True), build(zepto, V2, d, "k2", True)
-        s = Server([os.path.join(d, "k1")]).start()
-        c(s.post("/items", json={"name": "a"}).status == 201, "a row for the kill")
-        s.stop()
-        p = subprocess.run([v2, "0", s.dir], capture_output=True, text=True, timeout=30, env=dict(os.environ, ZEPTO_TEST_KILL="planned"))
-        c(p.returncode == -9, "a build for the runtime tests is killed at the point named", p.returncode)
-        s.close()
+        if hooked:
+            v1, v2 = build(zepto, V1, d, "k1", hooked), build(zepto, V2, d, "k2", hooked)
+            s = Server([v1]).start()
+            c(s.post("/items", json={"name": "a"}).status == 201, "a row for the kill")
+            s.stop()
+            p = subprocess.run([v2, "0", s.dir], capture_output=True, text=True, timeout=30, env=dict(os.environ, ZEPTO_TEST_KILL="planned"))
+            c(p.returncode == -9, "a build for the runtime tests is killed at the point named", p.returncode)
+            s.close()
         p = os.path.join(d, "t.zepto")
         open(p, "w").write(TESTS)
         r = subprocess.run([zepto, "test", p], capture_output=True, text=True, timeout=300,

@@ -169,7 +169,8 @@ fn route(c: Checker, r: RouteDecl) {
     let binds: [str] = []  # where each parameter comes from
     c.route_binds[pos_key(r.pos)] = binds
     for i, q in enumerate(r.params) {
-        let t = c.typ(q.te)
+        let by = c.lookup(is_param_ident(q.def))
+        let t = if by != none and by.decl != none { c.result_typ(q.te) } else { c.typ(q.te) }  # `k: void = staff`
         q.t = t
         binds.append(if q.name in in_path { "path" } elif is_param_ident(q.def) == "body" and c.lookup("body") == none { "field" } elif is_param_ident(q.def) != "" and c.lookup(is_param_ident(q.def)) != none and c.lookup(is_param_ident(q.def))!.decl != none { "call" } elif t.k == KStruct and t.sdecl!.name == "Request" { "req" } elif is_upload(if t.k == KOpt { t.elem() } else { t }) { "upload" } elif q.name == "body" { "body" } else { "query" })
         let inner = if t.k == KOpt { t.elem() } else { t }
@@ -219,7 +220,7 @@ fn route(c: Checker, r: RouteDecl) {
             c.err(r.pos, "leave out the status", "a route that sends events always answers with 200")
         }
     } elif r.ret != none {
-        ret = c.typ(r.ret)
+        ret = c.result_typ(r.ret)
     }
     let k = prune(ret)
     if k.k != KVoid and k.k != KHtml and not (k.k == KStruct and k.sdecl!.name == "Response") {
@@ -285,6 +286,10 @@ fn partial_method(c: Checker, e: CallX, t: Type, name: str, np: Pos) -> Type {
             if to.k != KErr {
                 c.err(e.args[0].pos(), "", f"`apply` needs a row or a struct, not {to.str()}")
             }
+            return ty_void
+        }
+        if row_field(c, e.args[0]) {
+            c.err(e.args[0].pos(), "take it out, change it and put it back: `let x = row.part`, `body.apply(x)`, `row.part = x`", "`apply` gets a copy: a part of a row is changed through the row")
             return ty_void
         }
         for a in s.fields {
@@ -921,6 +926,7 @@ fn service_builtin(c: Checker, e: CallX, name: str) -> Type? {
             c.err(e.pos, "declare one: `route GET \"/live\" () -> Events { ... }`", "`send` works only in a route with the result `Events`, and the program has none")
         }
         let t = prune(c.check(a[0], none))
+        c.may_be_void(a[0], t)
         let bad = jsonable(t, false, [])
         if t.k == KVoid or bad != "" {
             c.err(a[0].pos(), "", if bad != "" { bad } else { "this expression has no value" })
@@ -938,8 +944,8 @@ fn service_builtin(c: Checker, e: CallX, name: str) -> Type? {
     }
     if name == "__fetch" {
         let resp = c.types.get("Response")
-        if not count(c, e, name, 5, 5, []) or resp == none { return ty_err }
-        for i, at in enumerate([ty_str, ty_str, ty_str, map_of(ty_str, ty_str), ty_float]) {
+        if not count(c, e, name, 6, 6, []) or resp == none { return ty_err }
+        for i, at in enumerate([ty_str, ty_str, ty_str, map_of(ty_str, ty_str), ty_float, ty_bool]) {
             c.check_to(a[i], at, "an argument of `fetch`")
         }
         c.call_flags[e.key] = "IC"

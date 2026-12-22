@@ -1,11 +1,6 @@
 # logstat: summarize web server access logs.
 # logstat [--top N] [--json] FILE...
-# Plain files are read as text; names ending in .gz are decompressed first.
-
-import go "os"
-import go "bytes"
-import go "compress/gzip"
-import go "io"
+# Plain files are read as text; names ending in .hex are decoded first.
 
 let USAGE = "usage: logstat [--top N] [--json] FILE..."
 
@@ -40,12 +35,15 @@ fn usage_error() {
     exit(2)
 }
 
-# Reads one file, decompressing it when its name ends in .gz.
+# Reads one file, decoding it when its name ends in .hex.
 fn load(path: str) -> str {
-    if path.endswith(".gz") {
-        let raw = os.ReadFile(path)
-        let zr = gzip.NewReader(bytes.NewReader(raw))
-        return io.ReadAll(zr)
+    if path.endswith(".hex") {
+        let raw = read_file(path).split()
+        let out: [int] = []
+        for word in raw {
+            for i in range(0, len(word) - 1, 2) { out.append(int(word[i:i + 2], 16)) }
+        }
+        return bytes(out)
     }
     return read_file(path)
 }

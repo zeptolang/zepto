@@ -1,0 +1,65 @@
+after.zepto:16  GET /tags/{id}: the check `t.owner_id != me.id` is missing
+      if t.owner_id != me.id { fail(403, "not yours") }
+  1 test runs this and still passes. What would notice it: somebody who may not do it asks for it and is answered with 403, "not yours"
+
+    test "GET /tags/{id}: is not for everybody" {
+        # begin like the test "a request, then the function itself" (after.zepto:75)
+        let id = 1  # a row that belongs to somebody else
+        let token = ""  # the login of somebody who may not do this
+        let r = call("GET", f"/tags/{id}", token=token)
+        assert r.status == 403, r.body
+    }
+
+after.zepto:51  GET /tags/{id}/name: the check `t.owner_id != me.id` is missing
+      if t.owner_id != me.id { fail(404, "no such tag") }
+  1 test runs this and still passes. What would notice it: somebody who may not see it asks for it and gets 404, as if it were not there
+
+    test "GET /tags/{id}/name: 404 for somebody who may not see it" {
+        # begin like the test "a request, then the function itself" (after.zepto:75)
+        let id = 1  # a row that belongs to somebody else
+        let token = ""  # the login of somebody who may not do this
+        let r = call("GET", f"/tags/{id}/name", token=token)
+        assert r.status == 404, r.body
+    }
+
+after.zepto:21  short: `<=` instead of `<` in `len(s) < 10`
+      return len(s) < 10
+  1 test runs this and still passes. What would notice it: the case in which `len(s)` is exactly `10`
+
+    test "GET /short: the case in which len(s) is exactly 10" {
+        # begin like the test "a name is taken once" (after.zepto:62)
+        let r = call("GET", "/short?s=text")
+        assert r.status < 300, r.body
+        # and assert here: the case in which `len(s)` is exactly `10`
+    }
+
+after.zepto:51  GET /tags/{id}/name: answers 400 instead of 404
+      if t.owner_id != me.id { fail(404, "no such tag") }
+  1 test runs this and still passes. What would notice it: a request for something that is not there is answered with 404, "no such tag"
+
+    test "GET /tags/{id}/name: 404 for what is not there (3)" {
+        # begin like the test "a request, then the function itself" (after.zepto:75)
+        let id = 999
+        let token = ""  # a login that may do this
+        let r = call("GET", f"/tags/{id}/name", token=token)
+        assert r.status == 404, r.body
+    }
+
+16 changes: 12 noticed, 4 not noticed by the tests that run them, 0 where no test runs (3 tests, 19 runs)
+1 after.zepto:8 2 unique Tag | two rows of Tag may have the same `name`: `unique` is missing | a name is taken once 3
+1 after.zepto:11 4 none auth | answers 500 instead of 401 when `User.find(name=req.bearer())` is none | a request, then the function itself 1
+1 after.zepto:11 5 status auth | answers 403 instead of 401 | a request, then the function itself 1
+1 after.zepto:15 4 none own | answers 500 instead of 404 when `Tag.get(id)` is none | a request, then the function itself 1
+1 after.zepto:15 5 status own | answers 400 instead of 404 | a request, then the function itself 1
+2 after.zepto:16 1 check GET /tags/{id} | the check `t.owner_id != me.id` is missing |  1
+1 after.zepto:16 1 check DELETE /tags/{id} | the check `t.owner_id != me.id` is missing | a request, then the function itself 1
+1 after.zepto:16 5 status own | answers 404 instead of 403 | a request, then the function itself 1
+2 after.zepto:21 4 bound short | `<=` instead of `<` in `len(s) < 10` |  1
+1 after.zepto:28 4 bound settle | `<=` instead of `<` in `i < n` | settle 1
+1 after.zepto:29 4 assign settle | `i += 1` is missing | settle 1
+1 after.zepto:42 2 delete DELETE /tags/{id} | `own(me, id)` is not deleted | a request, then the function itself 1
+1 after.zepto:50 4 none GET /tags/{id}/name | answers 500 instead of 404 when `Tag.get(id)` is none | a request, then the function itself 1
+1 after.zepto:50 5 status GET /tags/{id}/name | answers 400 instead of 404 | a request, then the function itself 1
+2 after.zepto:51 1 check GET /tags/{id}/name | the check `t.owner_id != me.id` is missing |  1
+2 after.zepto:51 5 status GET /tags/{id}/name | answers 400 instead of 404 |  1
+0 places left alone

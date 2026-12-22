@@ -209,7 +209,8 @@ x.close()
 x = fresh(); x.stop()
 for p in files(x.dir): p.chmod(0o400)
 ok = starts(x)
-if ok:      # starting is allowed, but a change that cannot be stored must not be confirmed
+if os.geteuid() == 0: print("left out: a data file that cannot be written (root can write every file)"); [p.chmod(0o600) for p in files(x.dir)]
+elif ok:      # starting is allowed, but a change that cannot be stored must not be confirmed
     a = x.post("/counters/a")
     c(a.status >= 500 or a.status == 0, "read-only file: a change is not confirmed", a.status)
     x.stop(); [p.chmod(0o600) for p in files(x.dir)]

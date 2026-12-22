@@ -42,7 +42,7 @@ static Str *text(const u8 *p, i64 n) {
 Str *read_all_(void) {
     rest();
     Str *s = text(in_p, in_n);
-    in_p += in_n, in_n = 0;
+    in_p = (const u8 *)"", in_n = 0; // no pointer to the text stays here: it lives as long as the program holds it
     return s;
 }
 
@@ -84,19 +84,6 @@ Str *env_(Str *name) { // a str?: 0 if the variable is missing or empty
         if (i == name->len && v[i] == '=') return v[i + 1] ? str_c((const char *)v + i + 1) : 0;
     }
     return 0;
-}
-
-// strConcatN joins the parts of an f-string.
-Str *strConcatN(Str **parts, i64 n) {
-    i64 len = 0;
-    for (i64 i = 0; i < n; i++) len += parts[i]->len;
-    u8 *b;
-    Str *s = str_buf(len, &b);
-    for (i64 i = 0; i < n; i++) {
-        memcpy(b, parts[i]->p, parts[i]->len);
-        b += parts[i]->len;
-    }
-    return s;
 }
 
 i64 rt_none_check(u64 v) {

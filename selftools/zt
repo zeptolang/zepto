@@ -1,0 +1,108 @@
+#!/bin/sh
+# The tools for services as commands, built and run in one step:
+#   zt spec [PATH]                              the language sheet, or what a service offers
+#   zt explore PATH [--seed N] [--requests N]   looks for mistakes without tests
+#   zt test --hostile PATH [NAME]               the tests of the program again under hostile conditions
+# Uses $ZEPTO_ZC (or build/zc), runtime $ZEPTO_RT, TLS blob $ZEPTO_TLS, as selfgen/tests/zc-as-zepto.sh does.
+root=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+zc=${ZEPTO_ZC:-$root/build/zc}
+rt=${ZEPTO_RT:-$root/native/rt/rt_arm64.elf}
+tls=${ZEPTO_TLS:-$root/native/rt/tls_arm64.elf}
+usage() { sed -n '3,5s/^#   /  /p' "$0" >&2; exit 2; }
+
+cmd=$1
+[ $# -gt 0 ] && shift
+case "$cmd" in
+spec) exec "$zc" spec "$@" ;;
+explore|test) ;;
+*) usage ;;
+esac
+
+hostile=0
+path=
+filter=
+keep=
+while [ $# -gt 0 ]; do
+    case "$1" in
+    --hostile) hostile=1 ;;
+    --seed|--requests) keep="$keep $1 $2"; shift ;;
+    --trace|--parts|--counts) keep="$keep $1" ;;
+    -*) usage ;;
+    *) if [ -z "$path" ]; then path=$1; elif [ "$cmd" = test ] && [ -z "$filter" ]; then filter=$1; else usage; fi ;;
+    esac
+    shift
+done
+[ -n "$path" ] || usage
+[ "$cmd" = test ] && [ $hostile = 0 ] && usage
+
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/zepto-XXXXXX") || exit 2
+trap 'rm -rf "$tmp"' EXIT
+child=
+guard=
+trap 'stop; exit 129' HUP
+trap 'stop; exit 130' INT TERM
+stop() {
+    [ -z "$child" ] || kill -9 "$child" 2>/dev/null
+    [ -z "$guard" ] || kill "$guard" 2>/dev/null
+}
+
+# limited SECONDS COMMAND...: runs a program without a terminal, stops it after so long, and passes on its exit code
+limited() {
+    most=$1; shift
+    "$@" </dev/null &
+    child=$!
+    ( sleep "$most" & nap=$!; trap 'kill $nap 2>/dev/null; exit' TERM; wait $nap; echo "zepto: no end after $most seconds, stopped" >&2; kill -9 $child 2>/dev/null ) &
+    guard=$!
+    wait "$child" 2>/dev/null
+    code=$?
+    kill "$guard" 2>/dev/null
+    wait "$guard" 2>/dev/null
+    child=
+    guard=
+    return $code
+}
+
+if [ "$cmd" = test ]; then
+    "$zc" hostile "$path" -o "$tmp/run" --rt "$rt" --tls "$tls" || exit
+    limited 300 "$tmp/run" $keep "$filter"
+    exit
+fi
+
+"$zc" explore "$path" -o "$tmp/run" --rt "$rt" --tls "$tls" || exit
+limited 180 "$tmp/run" --tests "$tmp/tests.zepto" $keep
+status=$?
+[ -s "$tmp/tests.zepto" ] || exit $status
+
+# The tests that were printed must compile, and fail in the program as it is.
+mkdir "$tmp/src"
+# one that was printed before and stands in the program already gets another name there
+old() { sed 's/^\( *test "\)explore: /\1found before: /' "$1"; }
+if [ -d "$path" ]; then
+    (cd "$path" && find . -name '*.zepto' | while IFS= read -r f; do
+        mkdir -p "$tmp/src/$(dirname "$f")" && old "$f" >"$tmp/src/$f"
+    done)
+else
+    old "$path" >"$tmp/src/$(basename "$path")"
+fi
+cp "$tmp/tests.zepto" "$tmp/src/zz_explore_tests.zepto"
+all=$(grep -c '^test ' "$tmp/tests.zepto")
+if ! "$zc" test "$tmp/src" -o "$tmp/test" --rt "$rt" --tls "$tls" >"$tmp/log" 2>&1; then
+    echo "  the tests above do not compile in the program:"
+    sed 's/^/    /' "$tmp/log" | head -20
+    exit 1
+fi
+if grep -q '^# writes files' "$tmp/tests.zepto"; then
+    echo "  the tests above compile; they were not run, because the program writes files"
+    exit $status
+fi
+for n in $(sed -n 's/^# env //p' "$tmp/tests.zepto"); do export "$n=env-$n"; done
+limited 60 "$tmp/test" explore: >"$tmp/log" 2>&1
+failed=$(grep -c '^FAIL.*explore: ' "$tmp/log")
+if [ "$failed" = "$all" ]; then
+    echo "  added to the program, the tests above fail as they should ($all of $all)"
+else
+    echo "  added to the program, $failed of $all tests above fail; these pass now, so they need what \`main\` sets up or another time of day:"
+    grep '^ *ok.*explore: ' "$tmp/log" | sed 's/^/    /'
+fi
+[ -n "$ZT_LOG" ] && cp "$tmp/log" "$ZT_LOG"
+exit $status

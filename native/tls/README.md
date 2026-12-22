@@ -15,8 +15,8 @@ that the compiler puts into programs that use `fetch`, and only into those.
 | `linker.patch` | "For the linker" below as a working change of `ir.go`, `link.go`, `macho.go`, `nativegen.go` |
 
 `sh native/tls/build.sh` writes `tls_arm64.elf` (`build.sh x86`: `tls_x86.elf`). It needs Rust with the target
-`aarch64-linux-android`, clang and lld, and no network. The same sources and tools give the same bytes. The blob is
-not committed.
+`aarch64-linux-android`, clang and lld, and no network. The same sources and tools give the same bytes. The results
+are committed as `native/rt/tls_arm64.elf` and `native/rt/tls_amd64.elf`, and are in every package.
 
 ## One image for Linux and macOS
 

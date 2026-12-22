@@ -1,0 +1,129 @@
+# The service of tests/verify-web/webab.py: routes that only read (their body, query and answer lie in the
+# request arena), routes that write (heap, the answer waits for the disk), that wait (fetch, sleep, send),
+# that overflow the stack and that fail. args: PORT DATA [URL of a slow answer for /fetch]
+table Item { name: str, note: str = "" }
+
+struct Pair { a: str, b: int = 7, c: [str] = [] }
+
+route POST "/echo" (req: Request, q: str = "-") -> str {
+    return q + "|" + str(len(req.text())) + "|" + req.text()
+}
+
+route PUT "/sha" (req: Request) -> str {
+    return sha256(req.text()) + " " + str(len(req.text()))
+}
+
+route GET "/hdr" (req: Request) -> str {
+    let out = [req.url]
+    for k in ["Host", "X-A", "x-b", "Cookie", "Accept", "Content-Type", "X-Long"] {
+        out.append(k + "=" + (req.header(k) ?? "none"))
+    }
+    return "\n".join(out)
+}
+
+route GET "/q" (a: str = "", b: int = 1, c: bool = false, req: Request) -> str {
+    return f"{a}|{b}|{c}|{req.url}"
+}
+
+route GET "/p/{a}/{b}" (a: str, b: str, q: str = "-") -> str { return f"1 {a} {b} {q}" }
+route GET "/p/x/{b}" (b: str) -> str { return "2 " + b }
+route GET "/p/{a}/y" (a: str) -> str { return "3 " + a }
+route GET "/p/x/y" () -> str { return "4" }
+route POST "/p/x/{b}" (b: str) -> str { return "5 " + b }
+route GET "/" () -> str { return "root" }
+
+route GET "/w0/w1/w2/w3/w4/w5/w6/w7/w8/w9/w10/w11/w12/w13/w14/w15/w16/w17/w18/w19/w20/w21/w22/w23/w24/w25/w26/w27/w28/w29/w30/w31/w32/w33/w34/w35/w36/w37/w38/w39/w40/w41/w42/w43/w44/w45/w46/w47/w48/w49/w50/w51/w52/w53/w54/w55/w56/w57/w58/w59/w60/w61/w62/{v63}" (v63: str) -> str { return "64a " + v63 }
+route GET "/{v0}/w1/w2/w3/w4/w5/w6/w7/w8/w9/w10/w11/w12/w13/w14/w15/w16/w17/w18/w19/w20/w21/w22/w23/w24/w25/w26/w27/w28/w29/w30/w31/w32/w33/w34/w35/w36/w37/w38/w39/w40/w41/w42/w43/w44/w45/w46/w47/w48/w49/w50/w51/w52/w53/w54/w55/w56/w57/w58/w59/w60/w61/w62/{v63}" (v0: str, v63: str) -> str { return "64b " + v0 + v63 }
+route GET "/w0/w1/w2/w3/w4/w5/w6/w7/w8/w9/w10/w11/w12/w13/w14/w15/w16/w17/w18/w19/w20/w21/w22/w23/w24/w25/w26/w27/w28/w29/w30/w31/w32/w33/w34/w35/w36/w37/w38/w39/w40/w41/w42/w43/w44/w45/w46/w47/w48/w49/w50/w51/w52/w53/w54/w55/w56/w57/w58/w59/w60/w61/w62/w63/{v64}" (v64: str) -> str { return "65a " + v64 }
+route GET "/{v0}/w1/w2/w3/w4/w5/w6/w7/w8/w9/w10/w11/w12/w13/w14/w15/w16/w17/w18/w19/w20/w21/w22/w23/w24/w25/w26/w27/w28/w29/w30/w31/w32/w33/w34/w35/w36/w37/w38/w39/w40/w41/w42/w43/w44/w45/w46/w47/w48/w49/w50/w51/w52/w53/w54/w55/w56/w57/w58/w59/w60/w61/w62/w63/{v64}" (v0: str, v64: str) -> str { return "65b " + v0 + v64 }
+
+route POST "/json" (body: Pair, q: str = "") -> Pair {
+    return Pair(body.a + q, body.b, body.c)
+}
+
+route POST "/form" (a: str = body, b: int = body) -> str { return f"{a}|{b}" }
+
+route POST "/up" (photo: Upload, note: str = body) -> str {
+    return f"{photo.filename}|{photo.type}|{len(photo.data)}|{sha256(photo.data)}|{note}"
+}
+
+route POST "/upkeep" (photo: Upload) -> 201 str {
+    let i = Item.add(name=photo.filename, note=sha256(photo.data))
+    return i.name + " " + i.note
+}
+
+route POST "/keep" (req: Request) -> 201 str {
+    Item.add(name=req.text())
+    return sha256(req.text())
+}
+
+route GET "/items" () -> str {
+    return sha256("\n".join(sorted([i.name + i.note for i in Item]))) + " " + str(len(Item))
+}
+
+route DELETE "/items" () { for i in Item.all() { i.delete() } }
+
+route POST "/fetch" (req: Request, q: str = "") -> str {
+    let before = req.text()
+    let r = fetch(args()[2] + "?q=" + quote_url(q), method="POST", body=before, timeout=20.0)
+    return f"{sha256(before)} {r.status} {sha256(r.body)} {q}|{sha256(req.text())}|{req.url}"
+}
+
+route GET "/ev" (q: str = "e", n: int(0..50) = 3) -> Events {
+    for i in range(n) {
+        send(f"{q} {i}")
+        sleep(0.01)
+    }
+}
+
+route GET "/evnone" (q: str = "e") -> Events { }
+
+fn down(n: int) -> int { return down(n + 1) + 1 }
+
+fn deep(n: int, acc: [int]) -> int {
+    if n == 0 { return len(acc) }
+    acc.append(n)
+    return deep(n - 1, acc)
+}
+
+route POST "/over" (req: Request) -> str { return req.text() + str(down(0)) }
+
+route POST "/deep/{n}" (n: int(0..40000), req: Request) -> str { return f"{deep(n, [])} {sha256(req.text())}" }
+
+fn deep_sleep(n: int) -> int {
+    if n == 0 {
+        sleep(0.2)
+        return 0
+    }
+    return deep_sleep(n - 1) + 1
+}
+
+route GET "/deepev/{n}" (n: int(0..40000), wait: float = 0.3) -> Events {
+    let d = deep(n, [])
+    sleep(wait)
+    send(d)
+}
+
+route GET "/deepwait/{n}" (n: int(0..40000)) -> Events { send(deep_sleep(n)) }
+
+route POST "/fail/{code}" (code: int(200..599), req: Request) -> str {
+    if code < 400 { let x = [1][len(req.text()) + 1] }
+    fail(code, "no: " + req.text())
+}
+
+route GET "/head/{n}" (n: int(0..100000)) -> Response {
+    return Response("x" * n, headers={"X-N": str(n), "a-lower": " v ", "X-Nl": "a\nb"})
+}
+
+route GET "/many/{n}" (n: int(0..80)) -> Response {
+    return Response("ok", headers={f"x-h-{i}": str(i) for i in range(n)})
+}
+
+route GET "/page" (v: str = "", w: str = "") -> Html {
+    let rows = [html"<li>{c}</li>" for c in list(v)]
+    return html"<a href=\"{w}\">{v}</a><ul>{rows}</ul>{[html"<b>{v}</b>"]}"
+}
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1], max_body=3000000)
+}

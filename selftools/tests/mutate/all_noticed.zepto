@@ -1,0 +1,14 @@
+# Every mistake in this one is noticed: exit code 0.
+fn least(a: int, b: int) -> int {
+    return if a < b { a } else { b }
+}
+
+test "least" {
+    assert least(1, 2) == 1
+    assert least(5, 2) == 2
+    assert least(-1, 0) == -1
+}
+
+fn main() {
+    print(least(1, 2))
+}

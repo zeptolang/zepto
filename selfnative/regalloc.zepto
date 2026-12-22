@@ -6,6 +6,10 @@ struct Pools {
     saved: [[int]]  # by class: registers that survive calls
     scratch: [[int]]  # by class: registers that calls destroy
     args: [[int]]  # by class: registers that carry arguments; free between calls
+    # For a processor with instructions of two addresses (selfx86/tidy.zepto), else empty; by virtual register, -1 for none:
+    want: [int] = []  # the machine register that it would best get
+    like: [int] = []  # the virtual register whose machine register it would best get
+    apart: [int] = []  # an operand of the instruction that computes it, whose machine register it must not get
 }
 
 struct Interval {
@@ -267,6 +271,8 @@ fn allocate(f: Func, pools: Pools) -> Alloc {
     }
     let start = [1 << 30] * n
     let end = [-2] * n
+    let wishes = len(pools.want) > 0
+    let fresh = [false] * n  # with wishes: computed where its interval starts, by an instruction that does not read it
     let touch = (r: int, p: int) => {
         if p < start[r] { start[r] = p }
         if p > end[r] { end[r] = p }
@@ -286,7 +292,10 @@ fn allocate(f: Func, pools: Pools) -> Alloc {
             for r in ins_uses(ins) {
                 touch(r, pos)
             }
-            if ins.dst != -1 { touch(ins.dst, pos) }
+            if ins.dst != -1 {
+                if wishes and start[ins.dst] > pos { fresh[ins.dst] = true }
+                touch(ins.dst, pos)
+            }
             pos += 1
         }
         if len(b.ins) == 0 { pos += 1 }
@@ -336,7 +345,7 @@ fn allocate(f: Func, pools: Pools) -> Alloc {
         let k = bisect_left(calls, start[r] + 1)  # the first call after the start
         ivs.append(Interval(r, start[r], end[r], must_call[r] or (k < len(calls) and calls[k] < end[r]), touched[r]))
     }
-    ivs.sort(key=iv => iv.start)
+    ivs.sort(key=iv => if fresh[iv.r] { iv.start * 2 + 1 } else { iv.start * 2 })
     let free: [[[int]]] = [[], []]
     let tier_of: [{int: int}] = [{}, {}]
     for c in range(2) {
@@ -353,7 +362,7 @@ fn allocate(f: Func, pools: Pools) -> Alloc {
         # Give back the registers of intervals that are over.
         let still: [Interval] = []
         for a in active {
-            if a.end < iv.start {
+            if a.end < iv.start or (a.end == iv.start and fresh[iv.r] and a.r != pools.apart[iv.r]) {
                 let c = f.cls[a.r]
                 let reg = home[a.r]
                 free[c][tier_of[c][reg]].append(reg)
@@ -368,7 +377,14 @@ fn allocate(f: Func, pools: Pools) -> Alloc {
         while t < 3 and not got {
             let l = free[c][t]
             if len(l) > 0 {
-                home[iv.r] = l.pop()
+                let k = -1
+                if wishes {
+                    let near = pools.like[iv.r]
+                    for j, reg in enumerate(l) {
+                        if reg == pools.want[iv.r] or (k < 0 and near >= 0 and reg == home[near]) { k = j }
+                    }
+                }
+                home[iv.r] = if k >= 0 { l.pop(k) } else { l.pop() }
                 used[c].add(home[iv.r])
                 active.append(iv)
                 got = true

@@ -1,0 +1,33 @@
+# expect: CHECK  GET /books: offset=1 with limit=1 does not go on where the part before ended
+# expect: CHECK  GET /books ignores its filter shelf
+# expect: CHECK  PATCH /books/{id} takes `title`, but does not store it
+# expect: CHECK  GET /books/{id} answers 200 for an id that does not exist
+table Book { title: str(1..20), shelf: str("a" | "b" | "c") }
+
+struct NewBook { title: str(1..20), shelf: str("a" | "b" | "c") }
+struct BookOut { id: int, title: str, shelf: str }
+
+route POST "/books" (body: NewBook) -> 201 Book {
+    return Book.add(title=body.title, shelf=body.shelf)
+}
+
+route GET "/books" (shelf: str("a" | "b" | "c") = "a", limit: int(1..100) = 20, offset: int(0..100000) = 0) -> [Book] {
+    let rows = [b for b in Book.all() if shelf != "" or b.shelf == shelf]
+    return rows[offset * 2:offset * 2 + limit]
+}
+
+route GET "/books/{id}" (id: int) -> BookOut {
+    let b = Book.get(id)
+    if b == none { return BookOut(id, "", "") }
+    return BookOut(b.id, b.title, b.shelf)
+}
+
+route PATCH "/books/{id}" (id: int, body: NewBook) -> Book {
+    let b = Book.get(id) ?? fail(404, "no such book")
+    b.shelf = body.shelf
+    return b
+}
+
+fn main() {
+    serve(port=8080, data="data")
+}

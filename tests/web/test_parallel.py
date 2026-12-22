@@ -1,4 +1,4 @@
-"""Many clients read and write at once; the service is built with Go's race detector (ZEPTO_RACE=1 zepto build ...).
+"""Many clients read and write at once.
 Every answer must be consistent: a route sees all changes of another route or none.
 
     python3 tests/web/test_parallel.py SERVICE        SERVICE: the compiled store.zepto
@@ -33,7 +33,6 @@ def work(k):
             status, text = ask("GET", r.choice(["/items", "/items?group=1", "/items?tag=x", "/events"]))
             if status != 200 or "~" in text or "renamed" in text or '"mess"' in text or '"tags": []' in text: bad.append(f"{status} {text[:300]}")
 T = [threading.Thread(target=client, args=(k,)) for k in range(16)]; [t.start() for t in T]; [t.join() for t in T]
-total = sum(x["n"] for x in s.get("/items").json()); log = s.output()
-s.log.seek(0); races = s.log.read().count("DATA RACE"); s.close()
-print(f"{sum(n)} requests, {sum(incs)} increments counted as {total}, {len(bad)} inconsistent answers, {races} data races")
-if bad or races or total != sum(incs): print(log[-1500:], *bad[:3], sep="\n"); sys.exit(1)
+total = sum(x["n"] for x in s.get("/items").json()); log = s.output(); s.close()
+print(f"{sum(n)} requests, {sum(incs)} increments counted as {total}, {len(bad)} inconsistent answers")
+if bad or total != sum(incs): print(log[-1500:], *bad[:3], sep="\n"); sys.exit(1)

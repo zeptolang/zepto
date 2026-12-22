@@ -1,0 +1,119 @@
+# A route that looks like one that only reads, and a part of a row that looks like a copy (tests/native/copies.py).
+let seen: [str] = []
+let kept: [[int]] = []
+let sets: [{int}] = []
+
+struct Tag {
+    name: str
+
+    fn str(self) -> str {
+        seen.append(self.name + "!" + "x" * 20)
+        return "<" + self.name + ">"
+    }
+}
+
+enum Color {
+    Red(n: int)
+    Blue
+
+    fn str(self) -> str {
+        seen.append("color!" + "y" * 20)
+        return "c"
+    }
+}
+
+table Note {
+    seen: int = 0
+    by: {str: [int]} = {}
+    sm: {str: {int}} = {}
+    deep: {str: {str: [int]}} = {}
+
+    fn str(self) -> str {
+        self.seen += 1
+        return f"seen {self.seen}"
+    }
+}
+
+route GET "/f/{name}" (name: str) -> str {
+    return f"{Tag(name)}"
+}
+
+route GET "/nested/{name}" (name: str) -> str {
+    return f"{"".join([f"{Tag(name)}" for i in range(2)])}"
+}
+
+route GET "/str/{name}" (name: str) -> str {
+    return str(Tag(name))
+}
+
+route GET "/map/{name}" (name: str) -> str {
+    return ",".join(map(str, [Tag(name)]))
+}
+
+route GET "/html/{name}" (name: str) -> Html {
+    let t = Tag(name)
+    return html"<b>{t}</b>"
+}
+
+route GET "/print/{name}" (name: str) -> str {
+    eprint(Tag(name))
+    print(Tag(name))
+    return "ok"
+}
+
+route GET "/enum" () -> str {
+    return f"{Red(1)}"
+}
+
+route GET "/junk" () -> int {
+    return len(",".join([f"zzzz{i}" * 9 for i in range(3000)]))
+}
+
+route GET "/seen" () -> [str] {
+    return seen
+}
+
+route POST "/make" () {
+    Note.add(by={"k": [1]}, sm={"k": {1}}, deep={"d": {"k": [1]}})
+}
+
+route GET "/row" () -> str {
+    return f"{Note.get(1)!}"
+}
+
+route GET "/get" () -> int {
+    let l = Note.get(1)!.by.get("k", [])
+    for i in range(50) {
+        l.append(i)
+    }
+    return len(l)
+}
+
+route POST "/keep" () {
+    let n = Note.get(1)!
+    kept.append(n.by.get("k", []))
+    kept.append(n.by.setdefault("k", []))
+    kept.append(n.by.setdefault("new", []))
+    kept.append(n.deep.get("d", {}).get("k", []))
+    sets.append(n.sm.get("k", set()))
+}
+
+route POST "/change" () -> str {
+    for l in kept {
+        for i in range(50) {
+            l.append(i)
+        }
+    }
+    for s in sets {
+        s.add(9)
+    }
+    return f"{[len(l) for l in kept]} {sets}"
+}
+
+route GET "/show" () -> Note {
+    return Note.get(1)!
+}
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1])
+}

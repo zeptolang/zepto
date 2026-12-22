@@ -28,10 +28,12 @@ struct Cond { if_tok: int, else_tok: int, end: int }
 # AssertMemo is what assert_stmt found at a token.
 struct AssertMemo { stmt: Stmt, end: int, lay: Layout, err: Diag? }
 
+let no_imports = "there are no imports: the common functions are built in, and all files of a folder are one program"
+
 let foreign = {
     "def": "functions are declared with `fn`", "func": "functions are declared with `fn`", "function": "functions are declared with `fn`",
     "class": "use `struct Name { field: type ... }`", "var": "use `let`", "const": "use `let`", "mut": "every variable can be changed; leave out `mut`",
-    "import": "the common functions are built in; Go packages are imported with `import go \"net/http\"`", "from": "there is nothing to import: everything is built in", "use": "there is nothing to import: everything is built in",
+    "import": no_imports, "from": no_imports, "use": no_imports,
     "pub": "there are no visibility modifiers", "static": "there is no `static`", "impl": "write methods inside the struct or enum body",
     "switch": "use `match x { value => ..., _ => ... }`", "raise": "use `fail(\"message\")`", "throw": "use `fail(\"message\")`",
     "except": "use `try { ... } catch e { ... }`", "pass": "write an empty block: { }", "loop": "use `while true { ... }`", "del": "",
@@ -44,6 +46,8 @@ let foreign = {
 let other_decls = "def func function class impl interface trait pub static const var".split()
 
 let migrate_form = "write `migrate \"what it does\" (row: Table) { ... }`, `migrate \"what it does\" (row: Table, old: Struct) { ... }` or, to work on all rows at once, `migrate \"what it does\" { ... }`"
+
+let no_body = "the `{` stands on the same line, and nothing is declared without its body: `fn name() -> T { ... }`"
 
 let levels = [["|"], ["^"], ["&"], ["<<", ">>"], ["+", "-"], ["*", "/", "//", "%"]]
 
@@ -191,7 +195,7 @@ struct Parser {
             if s == "{" and t.kind == TOp and t.text == ":" {
                 help = "blocks use braces: { ... }"
             } elif s == "{" and (t.kind == TNL or t.kind == TEOF) {
-                help = "the `{` stands on the same line, and nothing is declared without its body: `fn name() -> T { ... }`"
+                help = no_body
             } elif where == "" and s in ") ] }" {  # the bracket that it closes was read some time ago
                 w = "to close the `" + {")": "(", "]": "[", "}": "{"}[s] + "` before it"
                 help = "close the bracket, or remove what stands in its way"
@@ -269,16 +273,6 @@ struct Parser {
                 start = self.i
                 if t.kind == TEOF {
                     return false
-                } elif t.kind == TIdent and t.text == "import" and self.after(1).text == "go" and self.after(2).kind == TStr {
-                    self.next()
-                    self.next()
-                    let path = self.next().text
-                    let name = ""
-                    if self.peek().text == "as" {
-                        self.next()
-                        name = self.ident("a name for the package").text
-                    }
-                    prog.imports.append(ImportDecl(t.pos, path, name))
                 } elif t.is("fn") {
                     prog.fns.append(self.fn_decl())
                 } elif t.kind == TIdent and t.text == "table" and self.after(1).kind == TIdent {
@@ -454,6 +448,10 @@ struct Parser {
             ret = self.type_expr()
         } elif self.at(":") {
             fail(syntax(self.peek().pos, "write the result type as `-> T`", "unexpected `:`"))
+        }
+        let end = self.peek()
+        if end.kind == TNL or end.kind == TEOF {
+            fail(syntax(end.pos, no_body, f"expected `{{` to open a block, found {describe(end)}", forward_fix(self, pos)))
         }
         return FnDecl(pos, n.text, has_self, params, ret, self.block("fn"))
     }
@@ -922,7 +920,7 @@ struct Parser {
                 fail(syntax(t.pos, "types are written [T], {K: V}, {T}, (A, B) and T?", f"`{t.text}{self.peek().text}...` is not a Zepto type"))
             }
             let name = t.text
-            if self.at(".") and self.after(1).kind == TIdent {  # a type of a Go package
+            if self.at(".") and self.after(1).kind == TIdent {  # `http.Request`: the checker says that there are no packages
                 self.next()
                 name += "." + self.next().text
             }
@@ -1176,7 +1174,7 @@ struct Parser {
         } elif t.is("{") and not self.looks_like_literal() {
             return BlockS(s, self.block("plain"))
         } elif t.kind == TIdent and t.text == "del" and self.after(1).kind == TIdent {
-            fail(syntax(t.pos, "use `m.pop(key)` or `xs.pop(i)`", "there is no `del`"))
+            fail(syntax(t.pos, "use `m.pop(key)` or `xs.pop(i)`", "there is no `del`", del_fix(self)))
         } elif t.kind == TIdent and foreign.get(t.text, "") != "" and self.after(1).kind != TOp {
             fail(syntax(t.pos, foreign[t.text], f"unexpected `{t.text}`"))
         }
@@ -1459,7 +1457,7 @@ struct Parser {
 
     fn unary(self) -> Expr {
         let t = self.peek()
-        if t.is("!") { fail(syntax(t.pos, "write `not x`", "unexpected `!`")) }
+        if t.is("!") { fail(syntax(t.pos, "write `not x`", "unexpected `!`", not_fix(self))) }
         if t.is("-") or t.is("+") or t.is("~") or t.is("--") {
             self.next()
             let x = self.unary()

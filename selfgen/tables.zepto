@@ -47,6 +47,194 @@ fn row_field_info(g: NG, x: Expr) -> (Expr, str, StructDecl)? {
     return none
 }
 
+# RowHeld is a row of which a part is about to change (row_of).
+struct RowHeld {
+    row: int  # the register
+    table: StructDecl
+    col: int  # the column in which the part lies
+    keys: [str] = []  # what of g.once belongs to it
+    again: bool = false  # what runs between the first look at the part and its change may change the row itself
+    lists: int = 0  # so many elements of lists are chosen on the way to the part
+    before: int = no_reg  # the count of note_move when the first of them was chosen, if code runs after that
+}
+
+# row_of evaluates the row in which e, something that is about to change, lies. What gives the row may be a call that gives
+# another one the next time (`next_job().log.append(x)`), so it runs one time: until row_done, g.expr finds the row itself. The
+# same for the indexes on the way to e if anything is called: they run first, so that the way to e is read after them.
+#
+# later is what runs after the first look at e and before the change, and part what changes then: e, or what e is an element or a
+# field of. See part_again and not_moved.
+fn row_of(g: NG, e: Expr, later: [Expr], part: Expr) -> RowHeld? {
+    let rf = row_field_info(g, e)
+    if rf == none { return none }
+    let rx, col, rs = rf!
+    let row = g.reg(g.vty(rx))
+    g.mov(row, g.expr(rx).r)
+    let h = RowHeld(row, rs, field_index(rs, col))
+    let hold = (x: Expr, v: NVal) => {
+        let k = expr_key(x)
+        if k not in g.once {
+            g.once[k] = v
+            h.keys.append(k)
+        }
+    }
+    hold(rx, NVal(row, g.vty(rx)))
+    let way = [w for w in path_indexes(g, e, rx) if expr_key(w.1) not in g.once]
+    let indexes = [i for _, i in way]
+    let lists = {expr_key(i): of for of, i in path_indexes(g, part, none) if g.vty(of).k == KList}
+    h.lists = len(lists)
+    let chosen = 0
+    if runs_code(g, indexes + later) {
+        for n, w in enumerate(way) {
+            let _, i = w
+            let of = lists.get(expr_key(i))
+            let lit = g.int_lit(i)
+            if lit != none and lit < 0 {
+                if of == none { continue }  # `row.nums[-1] += f()` changes what is the last one then, as in Python
+                let l = g.expr(of).r
+                hold(i, NVal(g.op("add", 0, g.list_len(l), g.expr(i).r), ty_int))  # the last one now: see list_index
+            } else {
+                let v = g.expr(i)
+                if v.r == no_reg { v = NVal(g.konst(0), ty_int) }  # xs[fail("x")]
+                let r = g.reg(v.t)
+                g.mov(r, v.r)
+                hold(i, NVal(r, v.t))
+            }
+            if of != none and h.before == no_reg and runs_code(g, indexes[n + 1:] + later) {
+                h.before = moves(g, h)
+                chosen = n + 1
+            }
+        }
+    }
+    if h.before != no_reg and runs_code(g, indexes[chosen:]) { not_moved(g, h) }
+    h.again = runs_code(g, later)
+    return h
+}
+
+fn row_done(g: NG, h: RowHeld?) {
+    if h == none { return }
+    for k in h.keys {
+        g.once.pop(k)
+    }
+}
+
+# part_again is called when a value has been calculated that may have changed the row h, and before the part of the row changes.
+# A change gives the row new lists, maps and structs, so what was read of the part before may not be the row's any more
+# (`job.log.append(job.log.pop(0))`, or a fetch, during which other requests run): the change would be lost. It returns whether
+# the part has to be read again.
+fn part_again(g: NG, h: RowHeld) -> bool {
+    if h.again and h.before != no_reg { not_moved(g, h) }
+    return h.again
+}
+
+# A part that is read again is found by the names, keys and indexes that lead to it. An index may lead to another element by then:
+# that one must not change instead. So a row counts, behind its columns, how often elements of a list moved: a word for every
+# column with a list whose elements can change themselves (nobody goes on through a number or a text), and in it 21 bits for the
+# lists of the column, 21 for the lists in their elements, and the rest for all deeper ones. What is added at the end moves nothing.
+fn move_columns(g: NG, s: StructDecl) -> [int] {
+    let cols = g.move_cols.get(s.name)
+    if cols == none {
+        cols = [i for i, f in enumerate(s.fields) if movable(f.t!)]
+        g.move_cols[s.name] = cols
+    }
+    return cols
+}
+
+fn moves(g: NG, h: RowHeld) -> int {
+    return g.load(h.row, 8 * (len(h.table.fields) + move_columns(g, h.table).index(h.col)), ty_int).r
+}
+
+# note_move: elements of the list `of`, or of lists in the value `of` of type t, may move: they are in the column col of the row.
+fn note_move(g: NG, row: int, table: StructDecl, col: int, of: Expr?, t: Type) {
+    let cols = move_columns(g, table)
+    if col not in cols or not movable(t) { return }
+    let deep = if of == none { 0 } else { len([1 for x, _ in path_indexes(g, of, none) if g.vty(x).k == KList]) }
+    let off = 8 * (len(table.fields) + cols.index(col))
+    g.store(row, off, g.op("add", 0, g.load(row, off, ty_int).r, g.konst(1 << 21 * min(deep, 2))))
+}
+
+# not_moved ends the program with an error if an element may be another one than the one that was chosen.
+fn not_moved(g: NG, h: RowHeld) {
+    let moved = g.new_block()
+    let same = g.new_block()
+    let differs = g.op("xor", 0, moves(g, h), h.before)
+    if h.lists < 3 { differs = g.op("and", 0, differs, g.konst((1 << 21 * h.lists) - 1)) }
+    g.br(differs, moved, same)
+    g.enter(moved)
+    g.rt("fail", none, [g.str("elements of the list moved while the new value for one of them was calculated: calculate the value first, then find the element")])
+    g.dead()
+    g.enter(same)
+}
+
+# movable reports whether a value of type t holds a list whose elements can change themselves.
+fn movable(t: Type) -> bool {
+    let seen: {str} = set()
+    let check = (x: Type) => false
+    check = (x: Type) => {
+        let p = prune(x)
+        if p.k == KList { return copyable(p.args[0]) }
+        if p.k == KMap or p.k == KOpt or p.k == KTuple { return any([check(a) for a in p.args]) }
+        if p.k == KStruct and not p.sdecl!.table and p.sdecl!.name not in seen {
+            seen.add(p.sdecl!.name)
+            return any([check(f.t!) for f in p.sdecl!.fields])
+        }
+        if p.k == KEnum and p.edecl!.name not in seen {
+            seen.add(p.edecl!.name)
+            return any([check(f.t!) for v in p.edecl!.variants for f in v.fields])
+        }
+        return false
+    }
+    return check(t)
+}
+
+# path_indexes lists the indexes on the way from a row to its part e, each with what it is an index of, in the order in which
+# they are evaluated: up to rx, or to the first row.
+fn path_indexes(g: NG, e: Expr, rx: Expr?) -> [(Expr, Expr)] {
+    let out: [(Expr, Expr)] = []
+    let x = e
+    while rx == none or expr_key(x) != expr_key(rx) {
+        match x {
+            Index(_, inner, i) => {
+                out.insert(0, (inner, i))
+                x = inner
+            }
+            Unwrap(_, inner) => { x = inner }
+            Field(_, inner, _, _) => {
+                if rx == none and expr_table(g, inner) != none { return out }
+                x = inner
+            }
+            _ => return out
+        }
+    }
+    return out
+}
+
+# runs_code tells whether xs may change something: they call anything, also the method `str` of a value that an f-string
+# shows, or they assign in the block of an `if` or `match`.
+fn runs_code(g: NG, xs: [Expr]) -> bool {
+    let found = false
+    let w = Walk((s: Stmt) => {
+        match s {
+            AssignS(_, _, _, _) => { found = true }
+            _ => {}
+        }
+        return not found
+    }, (e: Expr) => {
+        match e {
+            Call(_, _, _, _) => { found = true }
+            FStr(_, _, parts) => {
+                for part in parts {
+                    if part.x != none and g.vty(part.x).k not in [KInt, KFloat, KBool, KStr] { found = true }
+                }
+            }
+            _ => {}
+        }
+        return not found
+    })
+    w.exprs(xs)
+    return found
+}
+
 # copyable reports whether a value of type t can hold mutable data.
 fn copyable(t: Type) -> bool {
     let seen: {str} = set()
@@ -92,7 +280,7 @@ fn own_elem(g: NG, of: Expr, arg: int, v: NVal) -> NVal {
 
 fn reserve_tables(g: NG) {
     for s in g.c.prog.structs {
-        if s.table { g.table_syms[s.name] = g.add_data([0] * 72) }
+        if s.table { g.table_syms[s.name] = g.add_data([0] * 80) }
     }
 }
 
@@ -147,18 +335,18 @@ fn in_row_call(g: NG, e: Expr, t: Type) -> NVal {
         Call(p, callee, args, _) => {
             let info = g.c.calls.get(call_key(p, len(args)))
             let argv = g.argv(e)
-            let a = g.operands(argv)
             let row_changes = g.c.in_row_calls[expr_key(e)]
-            let rs: StructDecl? = none
-            let row = no_reg
-            if row_changes {
-                let rx, _, rsd = row_field_info(g, argv[0])!
-                rs = rsd
-                row = g.reg(g.vty(rx))
-                g.mov(row, g.expr(rx).r)
-                g.rt("table_before", none, [table_addr(g, rsd), row])
-            }
+            let held = if row_changes { row_of(g, argv[0], argv[1:], argv[0]) } else { none }
+            let a = g.operands(argv)
+            if held != none and part_again(g, held) { a[0] = g.expr(argv[0]) }
+            row_done(g, held)
             let is_method = info != none and info.method != none
+            if held != none {
+                g.rt("table_before", none, [table_addr(g, held.table), held.row])
+                if is_method or callee_name(callee) not in ["append", "extend", "setdefault"] {
+                    note_move(g, held.row, held.table, held.col, argv[0], g.vty(argv[0]))
+                }
+            }
             let res = NVal(no_reg, ty_void)
             if is_method {
                 let m = info!.method!
@@ -170,7 +358,7 @@ fn in_row_call(g: NG, e: Expr, t: Type) -> NVal {
             if t.k != KVoid and t.k != KErr and t.k != KNever and res.r != no_reg {
                 let need_copy = copyable(t)
                 if not is_method and (t.k == KList or t.k == KMap or t.k == KSet) and not copyable(t.args[-1]) {
-                    need_copy = false
+                    need_copy = callee_name(callee) in ["get", "setdefault"]  # the others give a new list, or one that left the row
                 }
                 if need_copy {
                     res = g.unword(g.rt("value_copy", ty_int, [g.desc(t), g.word(res)]), t)
@@ -181,7 +369,7 @@ fn in_row_call(g: NG, e: Expr, t: Type) -> NVal {
                     res = NVal(tmp, res.t)
                 }
             }
-            if row_changes { g.rt("table_after", none, [table_addr(g, rs!), row]) }
+            if held != none { g.rt("table_after", none, [table_addr(g, held.table), held.row]) }
             return res
         }
         _ => fail("native: internal error: in_row_call")
@@ -407,6 +595,7 @@ fn tables_data(g: NG) -> str {
         if cols_sym != "" { rel(td_off + 48, cols_sym) }
         put_word(g.m.data, td_off + 56, 8, len(s.uniques))
         if sets_sym != "" { rel(td_off + 64, sets_sym) }
+        put_word(g.m.data, td_off + 72, 8, len(move_columns(g, s)))
         table_decls.append(td_sym)
     }
     let mig_decls: [str] = []

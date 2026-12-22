@@ -1,0 +1,204 @@
+import Zepto.Gen
+import Zepto.Arm
+/-! What `zcheck` does with one function. -/
+namespace Zepto
+open Std (HashMap HashSet)
+
+/-- The first cut point that does not hold. -/
+def badCut (S T : Prog) (cs : Cuts) : Option String :=
+  (List.range cs.size).findSome? fun j => match cs[j]? with
+    | some (some c) => match checkCut S T cs j c with
+      | .ok _ => none
+      | .error m => some s!"cut {j}: {m}"
+    | _ => none
+
+/-- The registers of the source whose value at the start the claims take from another register: read before they are written. -/
+def Cut.given (c : Cut) (r : Nat) : Bool := c.facts.any (·.1 == r)
+
+/-- At the start the claims are no more than names for the locations of the target, `start` among them: whatever these hold, there are
+values for the registers of the source with which the claims are true. -/
+def entryOk (S : Prog) (c : Cut) (start : List (Nat × Nat)) : Bool :=
+  c.at_ == (S.blocks.size - 1, 0) && c.tries.isEmpty && !c.catches && start.all (fun (l, r) => c.rel.contains (l, .reg r)) &&
+  c.rel.all (fun (l, t) => match t with | .reg r => !c.given r && c.rel.find? (·.2 == .reg r) == some (l, .reg r) | _ => false) &&
+  c.facts.all (fun (r, t) => t.regs.all (fun r => !c.given r) && c.facts.find? (·.1 == r) == some (r, t))
+
+/-- Everything that the theorems need (`CheckProof.lean`); how the claims were found does not matter. -/
+def accept (S T : Prog) (cs : Cuts) (entry : Nat) (start : List (Nat × Nat)) : Except String Unit :=
+  match (cs[entry]?).join with
+  | none => .error "no entry"
+  | some c =>
+    if !S.killed.isEmpty then .error "calls change locations of the source"
+    else if !entryOk S c start then .error "the claims at the start are too strong"
+    else match badCut S T cs with
+      | some m => .error m
+      | none => .ok ()
+
+/-- P with loads of headers and `map_find`, Q with plain loads and calls: otherwise the same (`Ins.ops`). -/
+def sameOp : Op → Op → Bool
+  | .set d (.hdr _ a), .set d' (.load _ 8 a') => d == d' && a == a'
+  | .set d (.find _ m k), .call (some "map_find") [m', k'] (some d') _ => d == d' && m == m' && k == k'
+  | o, o' => o == o'
+
+def sameOps : List Op → List Op → Bool
+  | [], [] => true
+  | a :: r, b :: r' => sameOp a b && sameOps r r'
+  | _, _ => false
+
+def sameExit (kept : List Nat) : Exit → Exit → Bool
+  | .ret vs, x => x == .ret (vs ++ kept.map .reg)
+  | x, x' => x' == x
+
+/-- The two readings of the instructions after `optimize` go together, and none of them writes the registers `kept`, which Q gives back
+in addition. -/
+def bridge (P Q : Prog) (kept : List Nat) : Bool :=
+  P.killed.isEmpty && Q.killed.isEmpty && !kept.contains excLoc && P.blocks.size == Q.blocks.size &&
+  (List.range P.blocks.size).all fun i =>
+    let p := P.blocks[i]!
+    let q := Q.blocks[i]!
+    sameOps p.ops q.ops && p.ops.all (fun o => o.dst?.all fun d => !kept.contains d) &&
+    sameExit kept p.exit q.exit
+
+/-- The registers that a program needs from operation p of block k on (or more), if `live` is what the blocks need. -/
+def liveAt (S : Prog) (live : Array (HashSet Nat)) (k p : Nat) : List Nat :=
+  let b := S.blocks[k]!
+  if p = 0 then live[k]!.toList else
+    (((HashSet.ofList b.exit.uses).insertMany (b.exit.next.flatMap fun t => live[t]!.toList)).insertMany ((b.ops.drop p).flatMap Op.uses)).toList
+
+/-- Where the target's blocks begin in the source. Block k is block `place[k]`; of those that `fuse_map_updates` made, the one behind
+an update stands behind the `map_set` that became a store or stayed: they are counted on the way there. -/
+def placesOf (S T : Prog) (place : Array Nat) : Array (Option (Nat × Nat)) := Id.run do
+  let mut out : Array (Option (Nat × Nat)) := Array.replicate T.blocks.size none
+  for k in [0:place.size] do out := out.set! place[k]! (some (k, 0))
+  for k in [0:place.size] do
+    let mut found : List Nat := []  -- the registers that map_find gave
+    let mut sets := 0
+    let mut j := place[k]!
+    for _ in [0:T.blocks.size] do
+      let b := T.blocks[j]!
+      for o in b.ops do match o with
+        | .set d (.find ..) => found := d :: found
+        | .call (some "map_set") .. => sets := sets + 1
+        | .store _ (.op2 .add (.reg p) (.cst 0)) _ => if found.contains p then sets := sets + 1
+        | _ => pure ()
+      match b.exit with
+      | .br _ t _ => if (out[t]!).isSome || found.isEmpty then break else j := t
+      | .jmp t =>
+        if (out[t]!).isSome then break
+        if b.ops.getLast?.any (fun | .store .. => true | _ => false) then
+          let mut seen := 0
+          let mut p := 0
+          for o in S.blocks[k]!.ops do
+            if seen < sets then p := p + 1
+            if let .call (some "map_set") .. := o then seen := seen + 1
+          out := out.set! t (some (k, p))
+        j := t
+      | _ => break
+  return out
+
+/-- The claims for step 1. -/
+def optCuts (f : Fn) (S T : Prog) : Except String Cuts := do
+  if f.place.size ≠ f.before.blocks.size || f.place[0]? ≠ some 0 then throw "no places for the blocks"
+  let entryT := T.blocks.size - 1
+  let mut places := (placesOf S T f.place).set! entryT (some (S.blocks.size - 1, 0))
+  for (h, h') in S.handlers.zip T.handlers do places := places.set! h' (some (h, 0))
+  let one := oneDefs f.before f.params
+  let oneT := oneDefs f.after f.params
+  let ls := liveIn S
+  let lt := liveIn T
+  -- in a try the blocks that catch may need more: it does no harm to look at too much
+  let more := (S.handlers.flatMap fun h => ls[h]!.toList) ++ T.handlers.flatMap fun h => lt[h]!.toList
+  let with_ (l : List Nat) : List Nat := if more.isEmpty then l else ((HashSet.ofList l).insertMany more).toList
+  let entry := (HashSet.ofList (lt[0]!.toList ++ f.params)).toList.map fun p => (p, Term.reg p)  -- both start from the same registers
+  findCuts S T places (fun j => match places[j]! with | some (k, p) => with_ (liveAt S ls k p) | none => []) (fun j => with_ lt[j]!.toList)
+    one oneT f.before.float.size entryT entry
+
+/-- Step 1: the instructions before `optimize` and after it mean the same, started with the same registers. -/
+def checkOpt (f : Fn) : Except String Unit := do
+  let S ← f.before.prog false []
+  let T ← f.after.prog false []
+  let cs ← optCuts f S T
+  if !((cs[T.blocks.size - 1]?).join.any fun c => c.facts.isEmpty && c.rel.all fun (l, t) => t == .reg l) then throw "the claims at the start"
+  accept S T cs (T.blocks.size - 1) []
+
+/-- Where the calling convention puts the parameters, and the registers that the function must leave as they were: location of the machine,
+register of the source. -/
+def armStart (f : Fn) : List (Nat × Nat) :=
+  (argLocs inLoc (f.params.map fun p => f.after.float[p]!)).zip f.params ++ keptLocs.map fun l => (l, keptReg l)
+
+/-- The claims for step 2. A cut is a block of the IR; there every register of the IR
+that is needed is in its home, and what the function must keep is where the prologue put it. In a try, what the block that catches needs is
+where it will find it: in the frame, or among the registers that `rt_try_enter` kept. -/
+def armCuts (f : Fn) (S T : Prog) (entryT : Nat) (sites : List (Nat × Nat)) : Except String Cuts := do
+  let n := f.after.blocks.size
+  let live := liveIn S
+  let home (r : Nat) : Nat :=
+    let h := f.home[r]!
+    if h < 0 then slotLoc (f.out + (-h - 1).toNat) else if f.after.float[r]! then 32 + h.toNat else h.toNat
+  let saveAt := f.out + f.slots + f.frameWords
+  -- a value in a register that calls keep, or in the frame; `at_`: where the kept registers are
+  let kept (at_ : Nat → Nat) : List (Nat × Term) := keptLocs.map fun l => match f.saved.idxOf? l with
+    | some k => (slotLoc (saveAt + k), Term.reg (keptReg l))
+    | none => (at_ l, Term.reg (keptReg l))
+  -- the address of a try in the frame, assigned once, is known wherever it is needed
+  let frames := (oneDefs f.after f.params).filter fun _ t => match t with | .sym s _ => s = frameSym | _ => false
+  let homes (at_ : Nat → Nat) (k : Nat) : List (Nat × Term) :=
+    (live[k]!.toList.filter (· < f.home.size)).map fun r => (at_ (home r), frames[r]?.getD (.reg r))
+  let factsAt (k : Nat) : List (Nat × Term) := live[k]!.toList.filterMap fun r => frames[r]?.map fun t => (r, t)
+  let snap (site l : Nat) : Nat := if keptLocs.contains l then snapLoc site l else l
+  let place (j : Nat) : Option (Nat × Option Nat) :=  -- of a block of the target: the block of the source, and the site of a block that catches
+    match (sites.zip S.handlers).find? fun ((h, _), _) => h = j with
+    | some ((_, site), k) => some (k, some site)
+    | none => none
+  let mut cuts : Cuts := Array.replicate T.blocks.size none
+  for j in [0:n] do cuts := cuts.set! f.at_[j]! (some { at_ := (j, 0) })  -- of blocks that begin at the same word the last: those before it have no code
+  for ((h, _), k) in sites.zip S.handlers do cuts := cuts.set! h (some { at_ := (k, 0), catches := true })
+  let mut rel := (armStart f).map fun (l, r) => (l, Term.reg r)
+  -- a register that is read before it is written holds whatever its home holds
+  let junk := live[0]!.toList.filter fun r => r < f.home.size && !f.params.contains r
+  for r in junk do if (rel.lookup (home r)).isNone then rel := (home r, .reg r) :: rel
+  let entry : Cut := { at_ := (S.blocks.size - 1, 0), rel }
+  cuts := cuts.set! entryT (some entry)
+  let go (cuts : Cuts) (j : Nat) (c : Cut) : Except String (List (Nat × Sym)) :=
+    walk S T cuts.pos fuel c.start (c.src S) T.blocks[j]!.ops T.blocks[j]!.exit
+  if !junk.isEmpty then  -- that is, after the parameters went to their homes
+    if let (_, y) :: _ ← go cuts entryT entry then
+      let facts := junk.filterMap fun r => match y.getT (home r) with | some t => if t = .reg r then none else some (r, t) | none => none
+      cuts := cuts.set! entryT (some { entry with facts, rel := rel.filter fun (_, t) => facts.all fun (r, _) => t ≠ .reg r })
+  -- from the entry on, so that the active tries of every block are known
+  let mut seen : HashSet Nat := HashSet.ofList [entryT]
+  let mut todo := [entryT]
+  while !todo.isEmpty do
+    let j :: rest := todo | break
+    todo := rest
+    let some c := cuts[j]!.map id | throw "no cut"
+    match go cuts j c with
+    | .error m => throw s!"block {j} (source {c.at_.1}): {m}"
+    | .ok es => for (k, y) in es do
+      if !seen.contains k then
+        let some d := cuts[k]!.map id | throw "no cut"
+        let own := match place k with
+          | some (_, some site) => kept (snap site) ++ homes (snap site) d.at_.1 ++ [(excLoc, .reg excLoc)]
+          | _ => kept id ++ homes id d.at_.1
+        let outer := y.tries.flatMap fun (_, h) => match place h with
+          | some (k', some site) => kept (snap site) ++ homes (snap site) k'
+          | _ => []
+        seen := seen.insert k
+        todo := k :: todo
+        cuts := cuts.set! k (some { d with facts := factsAt d.at_.1, rel := own ++ outer, tries := y.tries })
+  return cuts.mapIdx fun j c => if seen.contains j then c else none
+
+/-- The machine code means what the instructions after `optimize` mean. -/
+def checkArm (f : Fn) : Except String Unit := do
+  let P ← f.after.prog false []
+  let S ← f.after.prog true (keptLocs.map fun l => .reg (keptReg l))
+  if !bridge P S (keptLocs.map keptReg) then throw "the two readings of the instructions do not go together"
+  let (T, entryT, sites) ← armProg f
+  let cs ← armCuts f S T entryT sites
+  accept S T cs entryT (armStart f)
+
+/-- Both steps: `zcheck` says nothing about a function for which this is `ok`. -/
+def checkFn (f : Fn) : Except String Unit := do
+  checkOpt f
+  checkArm f
+
+end Zepto

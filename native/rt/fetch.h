@@ -15,7 +15,7 @@
 //
 // The prelude of web.go already gives the defaults, so the generator only lowers two built-ins:
 //
-//   __fetch(url, method, body, headers, timeout)           -> fetch_       (timeout, a float, is in d0)
+//   __fetch(url, method, body, headers, timeout, public)   -> fetch_       (timeout, a float, is in d0; public: 0 or 1)
 //   __fake_fetch(prefix, body, status, type, headers)      -> fake_fetch_  (no result)
 //
 // headers is a {str: str} (map.c). The result is a new Response of the program, field by field in the
@@ -28,7 +28,7 @@ typedef struct Response {
     void *headers; // {str: str}
 } Response;
 
-Response *fetch_(Str *url, Str *method, Str *body, void *headers, f64 timeout);
+Response *fetch_(Str *url, Str *method, Str *body, void *headers, f64 timeout, i64 public);
 void fake_fetch_(Str *prefix, Str *body, i64 status, Str *type, void *headers);
 
 // For a native `zepto test`: call rt_fetch_test() before every test. From then on fetch_ reaches no
@@ -47,6 +47,11 @@ void rt_fetch_test(void);
 // the first change to a table: call fetch first, then change rows". That ends the route like any other
 // error, so its changes are undone.
 extern i64 (*rt_fetch_changed)(void);
+
+// rt_fetch_stored: waits until every change that the route can have seen is on the disk, before fetch writes its first
+// byte: no other service may hear of an order that is gone after a power cut. Set by serve, 0 without. False if such a
+// change was lost, or if the service stops: then fetch fails with rt_wait_why.
+extern bool (*rt_fetch_stored)(void);
 
 // TABLES. Because of that rule a route that waits in fetch has changed nothing: there is no half-done
 // change that others could see, and the state of the transaction is empty when fetch_ waits and must be

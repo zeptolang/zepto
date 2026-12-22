@@ -1,0 +1,215 @@
+# Carries out the operations that ops_check.py makes up, one per line, and prints one line for each; Python is the judge.
+struct P { k: int, s: str, f: float, n: int }
+
+fn unhex(h: str) -> str { return bytes([int(h[i * 2:i * 2 + 2], 16) for i in range(len(h) // 2)]) }
+fn hex(s: str) -> str { return "".join([f"{b:02x}" for b in s.bytes()]) }
+fn hexs(xs: [str]) -> str { return ",".join([hex(x) for x in xs]) }
+fn ints(s: str) -> [int] { return if s == "" { [] } else { [int(x) for x in s.split(",")] } }
+
+fn sorts(kind: str, xs: [int]) -> str {
+    let ps = [P(x, str(x % 100), float(x % 1000) / 8.0, i) for i, x in enumerate(xs)]
+    match kind {
+        "int" => ps.sort(key=p => p.k)
+        "intrev" => ps.sort(key=p => p.k, reverse=true)
+        "neg" => ps.sort(key=p => 0 - p.k)
+        "str" => ps.sort(key=p => p.s)
+        "strrev" => ps.sort(key=p => p.s, reverse=true)
+        "float" => ps.sort(key=p => p.f)
+        "floatrev" => { ps = sorted(ps, key=p => p.f, reverse=true) }
+        "tup" => { ps = sorted(ps, key=p => (p.k % 7, p.s)) }
+        "tuprev" => { ps = sorted(ps, key=p => (p.k % 7, p.f, p.s), reverse=true) }
+        "bool" => { ps = sorted(ps, key=p => p.k % 2 == 0) }
+        "low" => ps.sort(key=p => p.k & 255)
+        "plain" => { let ys = xs.copy(); ys.sort(); return str(ys) }
+        "plainrev" => return str(sorted(xs, reverse=true))
+        "strs" => return str(sorted([str(x) for x in xs]))
+        "floats" => return str(sorted([float(x) / 4.0 for x in xs]))
+        "pairs" => return str(sorted([(x % 5, x) for x in xs]))
+        "lists" => return str(sorted([[x % 3, x % 4, x] for x in xs], reverse=true))
+        "bigs" => return str(sorted([big(x) * 10000000000 for x in xs]))
+        "minmax" => { let a = min(ps, key=p => p.k % 10); let b = max(ps, key=p => p.k % 10); return f"{a.n} {b.n} {min(xs)} {max(xs)}" }
+        "heap" => {
+            let h: [(int, int)] = []
+            let out: [int] = []
+            for i, x in enumerate(xs) {
+                heappush(h, (x, i))
+                if i % 3 == 2 { out.append(heappop(h)[1]) }
+            }
+            while len(h) > 0 { out.append(heappop(h)[1]) }
+            return str(out)
+        }
+        _ => return "?"
+    }
+    return str([p.n for p in ps])
+}
+
+fn list_op(xs: [int], op: str, a: int, b: int) -> str {
+    match op {
+        "append" => xs.append(a)
+        "insert" => xs.insert(a, b)
+        "pop" => return str(xs.pop())
+        "pop0" => return str(xs.pop(0))
+        "popi" => return str(xs.pop(a))
+        "remove" => xs.remove(a)
+        "index" => return str(xs.index(a))
+        "count" => return str(xs.count(a))
+        "in" => return str(a in xs)
+        "get" => return str(xs[a])
+        "set" => { xs[a] = b }
+        "slice" => return str(xs[a:b])
+        "from" => return str(xs[a:])
+        "to" => return str(xs[:b])
+        "rev" => return str(xs[::-1])
+        "step" => return str(xs[a:b:3])
+        "reverse" => xs.reverse()
+        "extend" => xs.extend(xs[:3])
+        "sort" => xs.sort()
+        "mul" => return str((xs[:4]) * 3)
+        "sum" => return str(sum(xs))
+        "clear" => xs.clear()
+        "last" => return str(xs[-1])
+        _ => {}
+    }
+    return str(len(xs))
+}
+
+fn map_op(m: {int: int}, s: {str: int}, t: {(int, str): int}, op: str, a: int, b: int) -> str {
+    let k = "k" + str(a)
+    match op {
+        "set" => { m[a] = b; s[k] = b; t[(a % 5, k)] = b }
+        "add" => { m[a] = m.get(a, 0) + b; s[k] = s.get(k, 0) + b; t[(a % 5, k)] = t.get((a % 5, k), 0) + b }
+        "get" => return str(m[a]) + str(s[k]) + str(t[(a % 5, k)])
+        "geto" => return str(m.get(a)) + str(s.get(k)) + str(t.get((a % 5, k)))
+        "pop" => return str(m.pop(a)) + str(s.pop(k)) + str(t.pop((a % 5, k)))
+        "popd" => return str(m.pop(a, 0 - 1)) + str(s.pop(k, 0 - 1)) + str(t.pop((a % 5, k), 0 - 1))
+        "in" => return str(a in m) + str(k in s) + str((a % 5, k) in t)
+        "setd" => return str(m.setdefault(a, b)) + str(s.setdefault(k, b)) + str(t.setdefault((a % 5, k), b))
+        "all" => return str(m) + str(s) + str(t)
+        "keys" => return str(m.keys()) + str(s.values()) + str(t.items())
+        "copy" => { let c = m.copy(); c[a] = b; return str(len(c)) + str(c == m) }
+        "upd" => { m.update({x: b for x in range(a, a + 5)}); return str(len(m)) }
+        "clear" => { m.clear(); s.clear(); t.clear() }
+        _ => {}
+    }
+    return str(len(m)) + " " + str(len(s)) + " " + str(len(t))
+}
+
+fn sets(op: str, a: {int}, b: {int}) -> str {
+    let r = match op { "|" => a | b, "&" => a & b, "-" => a - b, _ => a ^ b }
+    return str(len(r)) + str(sorted([x for x in r])) + str(a == b)
+}
+
+fn text(op: str, s: str, x: str, y: str, i: int, j: int) -> str {
+    return match op {
+        "split" => hexs(s.split(x))
+        "ws" => hexs(s.split())
+        "lines" => hexs(s.splitlines())
+        "replace" => hex(s.replace(x, y))
+        "find" => str(s.find(x))
+        "findi" => str(s.find(x, i))
+        "rfind" => str(s.rfind(x))
+        "count" => str(s.count(x))
+        "in" => str(x in s)
+        "starts" => str(s.startswith(x)) + str(s.endswith(x))
+        "remove" => hex(s.removeprefix(x)) + "," + hex(s.removesuffix(x))
+        "strip" => hex(s.strip()) + "," + hex(s.lstrip()) + "," + hex(s.rstrip())
+        "stripx" => hex(s.strip(x)) + "," + hex(s.lstrip(x)) + "," + hex(s.rstrip(x))
+        "slice" => hex(s[i:j])
+        "at" => hex(s[i])
+        "last" => hex(s[-1])
+        "cmp" => str(s < x) + str(s == x) + str(s >= x)
+        "cat" => hex(s + x + y) + hex(s * 3)
+        "just" => hex(s.ljust(i)) + "," + hex(s.rjust(i)) + "," + hex(s.center(i)) + "," + hex(s.zfill(i))
+        "low" => hex(s.lower()) + "," + hex(s.upper())
+        "is" => str(s.isdigit()) + str(s.isalpha()) + str(s.isalnum()) + str(s.isspace()) + str(s.isupper()) + str(s.islower())
+        "chars" => str([ord(c) for c in s])
+        "join" => hex(x.join(s.split(y)))
+        "repr" => str([s])
+        "rev" => hex(s[::-1])
+        "eqat" => str([k for k in range(min(len(s), len(x))) if s[k] == x[k]])
+        "vowel" => str([k for k in range(len(s)) if s[k] == "a" or s[k] < "\n" or s[k] in "eio"])
+        "int" => str(parse_int(s)) + " " + whole(s)
+        "float" => str(parse_float(s))
+        _ => "?"
+    }
+}
+
+fn whole(s: str) -> str {
+    try { return str(int(s)) } catch e { return e }
+}
+
+fn arith(op: str, a: int, b: int) -> str {
+    return match op {
+        "+" => str(a + b)
+        "-" => str(a - b)
+        "*" => str(a * b)
+        "//" => str(a // b)
+        "%" => str(a % b)
+        "/" => str(a / b)
+        "**" => str(a ** b)
+        "<<" => str(a << b)
+        ">>" => str(a >> b)
+        "&" => str(a & b)
+        "|" => str(a | b)
+        "^" => str(a ^ b)
+        "~" => str(~a) + str(-b)
+        "abs" => str(abs(a))
+        "divmod" => str(divmod(a, b))
+        "trunc" => str(trunc_div(a, b)) + str(trunc_mod(a, b))
+        "gcd" => str(gcd(a, b))
+        "powm" => str(pow(a, abs(b) % 1000, 1000007))
+        "isqrt" => str(isqrt(a))
+        "float" => str(float(a))
+        "c10" => str(a // 10) + str(a % 10) + str(a // 7) + str(a % 7) + str(a // 8) + str(a % 8) + str(a // 1000000007) + str(a % 1000000007)
+        "cn" => str(a // -3) + str(a % -3) + str(a % -8) + str(a // -8)
+        "c1" => str(a // -1)
+        "cm" => str(a * 7) + str(a * -5) + str(a * 1024)
+        "cmp" => str(a < b) + str(a <= b) + str(a == b) + str(float(a) < float(b))
+        "big" => str(big(a) * big(b) * big(a)) + str(big(a) // big(b)) + str(big(a) % big(b)) + str(int(big(a) + big(b)))
+        "fmt" => f"{a:d}|{a:>25}|{a:<8}|{a:^9}|{a:012d}|{a:+d}|{a:,}|{a:x}|{a:X}|{a:b}|{a:o}|{a:_}|{a: d}|{a:*^22}|{a:.1f}|{a:.2e}"
+        _ => "?"
+    }
+}
+
+fn floats(op: str, a: float, b: float, n: int) -> str {
+    return match op {
+        "str" => str(a)
+        "fmt" => f"{a:.0f}|{a:.1f}|{a:.2f}|{a:.3f}|{a:.6f}|{a:.12f}|{a:e}|{a:.3e}|{a:g}|{a:.10g}|{a:10.2f}|{a:<12.4f}|{a:+.2f}|{a:,.2f}|{a:%}|{a:.1%}|{a:010.3f}|{a:f}"
+        "round" => str(round(a, n)) + str(round(a))
+        "floor" => str(floor(a)) + str(ceil(a)) + str(int(a))
+        "+" => str(a + b)
+        "*" => str(a * b)
+        "/" => str(a / b)
+        "%" => str(a % b)
+        "//" => str(a // b)
+        "cmp" => str(a < b) + str(a <= b) + str(a == b) + str(a != b) + str(min(a, b)) + str(max(a, b))
+        "sqrt" => str(sqrt(a))
+        "parse" => str(parse_float(str(a))! == a)
+        _ => "?"
+    }
+}
+
+fn one(f: [str], xs: [int], m: {int: int}, s: {str: int}, t: {(int, str): int}) -> str {
+    return match f[0] {
+        "sort" => sorts(f[1], ints(f[2]))
+        "list" => list_op(xs, f[1], int(f[2]), int(f[3]))
+        "lists" => str(xs)
+        "map" => map_op(m, s, t, f[1], int(f[2]), int(f[3]))
+        "set" => sets(f[1], set(ints(f[2])), set(ints(f[3])))
+        "str" => text(f[1], unhex(f[2]), unhex(f[3]), unhex(f[4]), int(f[5]), int(f[6]))
+        "int" => arith(f[1], int(f[2]), int(f[3]))
+        "float" => floats(f[1], float(f[2]), float(f[3]), int(f[4]))
+        _ => "?"
+    }
+}
+
+fn main() {
+    let xs: [int] = []
+    let m: {int: int} = {}
+    let s: {str: int} = {}
+    let t: {(int, str): int} = {}
+    for line in read_lines() {
+        let f = line.split("\t")
+        try { print(one(f, xs, m, s, t)) } catch e { print("ERR", e) }
+    }
+}

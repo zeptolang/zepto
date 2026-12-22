@@ -8,8 +8,14 @@
 i64 strEq(Str *a, Str *b);
 i64 strCmp(Str *a, Str *b);
 Str *showInt(i64 v);
+void *map_new(Desc *kd, i64 kkind, i64 vkind);
 void map_set(void *m, u64 k, u64 v);
 u64 *map_find(void *m, u64 k);
+
+static void *text_map(void) { // {str: str}
+    static const Desc sd = {K_STR, 0};
+    return map_new((Desc *)&sd, SCAN, SCAN);
+}
 
 static u8 lower(u8 c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
 
@@ -91,8 +97,8 @@ static bool check_media_type(const u8 *p, i64 n) { // checkMediaTypeDisposition
     return s > 0 && t + 1 + s == n;
 }
 
-// mediatype.Parse: the media type in lower case, or 0 on an error; *rest the parameters
-static Str *media_parse(Str *v, Str **rest) {
+// mediatype.Parse: the media type in lower case, or 0 on an error; *rest is where the parameters begin in v
+static Str *media_parse(Str *v, i64 *rest) {
     i64 semi = 0;
     while (semi < v->len && v->p[semi] != ';') semi++;
     u8 *b;
@@ -100,7 +106,7 @@ static Str *media_parse(Str *v, Str **rest) {
     for (i64 i = 0; i < semi; i++) b[i] = lower(v->p[i]);
     Str *mt = str_trim_space(low);
     if (!check_media_type(mt->p, mt->len)) return 0;
-    *rest = str_new(v->p + semi, v->len - semi);
+    *rest = semi;
     return mt;
 }
 
@@ -130,10 +136,11 @@ static bool consume_value(const u8 *p, i64 n, Str **value, i64 *used) {
     return false;
 }
 
-// NextParam: 1 with a parameter, 0 at the end, -1 on an error
-static int next_param(Str **v, Str **key, Str **value) {
-    const u8 *p = (*v)->p;
-    i64 n = (*v)->len, i = skip_uspace(p, n);
+// NextParam at *at, which moves behind the parameter: 1 with a parameter, 0 at the end, -1 on an error.
+// The rest is not copied: a header of 1 MB may hold hundreds of thousands of parameters.
+static int next_param(Str *v, i64 *at, Str **key, Str **value) {
+    const u8 *p = v->p + *at;
+    i64 n = v->len - *at, i = skip_uspace(p, n);
     if (i == n) return 0;
     // consumeMediaParam
     const u8 *q = p + i;
@@ -155,7 +162,7 @@ static int next_param(Str **v, Str **key, Str **value) {
                 i64 used;
                 if (consume_value(q + j, m - j, &val, &used)) {
                     *key = k, *value = val;
-                    *v = str_new(q + j + used, m - j - used);
+                    *at += i + j + used;
                     return 1;
                 }
             }
@@ -198,24 +205,22 @@ static Str *decode_ext(Str *v) { // DecodeExtValue; 0 if not ok
 // mime.ParseMediaType for what the Go build asks: the media type ("" on an error) and its boundary
 Str *media_type_of(Str *v, Str **boundary) {
     *boundary = S("");
-    Str *rest;
+    i64 rest;
     Str *mt = media_parse(v, &rest);
     if (!mt) return S("");
-    List *keys = list_new(0, 8, SCAN), *vals = list_new(0, 8, SCAN);
+    void *params = 0;
     for (;;) {
         Str *k, *x;
-        int r = next_param(&rest, &k, &x);
+        int r = next_param(v, &rest, &k, &x);
         if (r < 0) return mt; // params nil: no boundary
         if (r == 0) break;
-        i64 j = 0;
-        while (j < keys->len && !strEq(((Str **)keys->data)[j], k)) j++;
-        if (j < keys->len) {
-            if (!strEq(((Str **)vals->data)[j], x)) return *boundary = S(""), S(""); // errDuplicateParamName
-            continue;
-        }
-        list_push(keys, (u64)k), list_push(vals, (u64)x);
+        if (!params) params = text_map();
+        u64 *old = map_find(params, (u64)k);
+        if (!old) map_set(params, (u64)k, (u64)x);
+        else if (!strEq((Str *)*old, x)) return *boundary = S(""), S(""); // errDuplicateParamName
     }
-#define GET(name) ({ Str *_n = (name), *_r = 0; for (i64 _j = 0; _j < keys->len; _j++) if (strEq(((Str **)keys->data)[_j], _n)) _r = ((Str **)vals->data)[_j]; _r; })
+    if (!params) return mt;
+#define GET(name) ({ u64 *_v = map_find(params, (u64)(name)); _v ? (Str *)*_v : (Str *)0; })
     Str *plain = GET(S("boundary"));
     if (plain) *boundary = plain;
     Str *single = GET(S("boundary*"));
@@ -432,7 +437,25 @@ static const u8 *breadline(Bufio *b, i64 *len, bool *more, int *err) {
 typedef struct {
     Str **k, **v; // canonical keys, a value for each line in order
     i64 n, cap;
+    i64 size;     // bytes of all values, and of every key once with 200 more
+    void *seen;   // the keys, once there are many
 } Hdr;
+
+// Is key, of the next line, one that h does not have yet?
+static bool new_key(Hdr *h, Str *key) {
+    if (h->n < 16) {
+        for (i64 i = 0; i < h->n; i++)
+            if (strEq(h->k[i], key)) return false;
+        return true;
+    }
+    if (!h->seen) {
+        h->seen = text_map();
+        for (i64 i = 0; i < h->n; i++) map_set(h->seen, (u64)h->k[i], 0);
+    }
+    if (map_find(h->seen, (u64)key)) return false;
+    map_set(h->seen, (u64)key, 0);
+    return true;
+}
 
 static Str *hdr_get(Hdr *h, const char *key) {
     for (i64 i = 0; i < h->n; i++)
@@ -521,7 +544,7 @@ static bool value_byte(u8 c) { return c >= 0x80 || (c >= 0x20 && c < 0x7f) || c 
 // readMIMEHeader: 0, or the error (E_EOF when the input ends where a line should begin: the end of
 // the form for ReadForm, which compares the error of newPart with io.EOF)
 static int read_header(Bufio *br, Hdr *h, i64 maxMemory, i64 maxHeaders) {
-    h->n = 0, h->cap = 8, h->k = rt_alloc(8 * 8, SCAN), h->v = rt_alloc(8 * 8, SCAN);
+    h->n = h->size = 0, h->seen = 0, h->cap = 8, h->k = rt_alloc(8 * 8, SCAN), h->v = rt_alloc(8 * 8, SCAN);
     if (maxMemory < 0) return E_OTHER;
     i64 got;
     int e;
@@ -563,10 +586,8 @@ static int read_header(Bufio *br, Hdr *h, i64 maxMemory, i64 maxHeaders) {
         i64 a = colon + 1;
         while (a < kv->len && (kv->p[a] == ' ' || kv->p[a] == '\t')) a++;
         Str *value = str_new(kv->p + a, kv->len - a);
-        bool seen = false;
-        for (i64 i = 0; i < h->n; i++) seen = seen || (h->k[i] && strEq(h->k[i], key));
-        if (!seen) maxMemory -= key->len + 200;
-        maxMemory -= value->len;
+        i64 size = value->len + (new_key(h, key) ? key->len + 200 : 0);
+        h->size += size, maxMemory -= size;
         if (maxMemory < 0) return E_OTHER;
         if (h->n == h->cap) {
             Str **nk = rt_alloc(16 * h->cap, SCAN), **nv = rt_alloc(16 * h->cap, SCAN);
@@ -596,7 +617,14 @@ struct MR {
     Str *nl, *nlDash, *dashDash, *dash;
     Part *cur;
     i64 partsRead;
+    u8 *tmp; // of COPY bytes, for all parts: what is read of one goes through it
 };
+enum { COPY = 32768 };
+
+static u8 *copy_buffer(MR *r) {
+    if (!r->tmp) r->tmp = rt_alloc(COPY, ATOMIC);
+    return r->tmp;
+}
 
 static bool has_prefix(const u8 *p, i64 n, Str *pre) { return n >= pre->len && memcmp(p, pre->p, pre->len) == 0; }
 
@@ -751,7 +779,7 @@ static i64 qp_read(Rd *r_, u8 *p, i64 np, int *err) {
 }
 
 static void part_close(Part *p) { // io.Copy(io.Discard, p)
-    u8 *tmp = rt_alloc(8192, ATOMIC);
+    u8 *tmp = copy_buffer(p->mr);
     for (;;) {
         int e;
         p->r->read(p->r, tmp, 8192, &e);
@@ -798,8 +826,9 @@ static Part *next_part(MR *r, i64 maxSize, i64 maxHeaders, bool *eof) {
             p->r = &p->rd;
             Str *cte = hdr_get(&p->h, "Content-Transfer-Encoding");
             if (cte && eqfold_c(cte->p, cte->len, "quoted-printable")) {
+                p->h.size -= 25 + 200;
                 for (i64 i = 0; i < p->h.n; i++)
-                    if (p->h.k[i] && eq_c(p->h.k[i], "Content-Transfer-Encoding")) p->h.k[i] = 0;
+                    if (eq_c(p->h.k[i], "Content-Transfer-Encoding")) p->h.k[i] = 0, p->h.size -= p->h.v[i]->len;
                 QP *q = rt_alloc(sizeof(QP), SCAN);
                 q->rd.read = qp_read;
                 bufio_init(&q->br, &p->rd, 4096);
@@ -835,13 +864,13 @@ static void disposition(Part *p, Str **name, Str **file) {
     *name = S(""), *file = S("");
     Str *v = hdr_get(&p->h, "Content-Disposition");
     if (!v) v = S("");
-    Str *rest;
+    i64 rest;
     Str *d = media_parse(v, &rest);
     if (!d) return;
     Str *nm = 0, *fn = 0, *fnext = 0;
     for (;;) {
         Str *k, *x;
-        int r = next_param(&rest, &k, &x);
+        int r = next_param(v, &rest, &k, &x);
         if (r < 0) return;
         if (r == 0) break;
         bool ext = k->len && k->p[k->len - 1] == '*';
@@ -882,10 +911,10 @@ static u64 *upload_of(Str *filename, Hdr *h, Str *data) {
 
 // Reads all of a part, as io.CopyN into a bytes.Buffer does: false on an error other than EOF.
 static bool read_all(Part *p, Buf *b) {
-    u8 *tmp = rt_alloc(32768, ATOMIC);
+    u8 *tmp = copy_buffer(p->mr);
     for (;;) {
         int e;
-        i64 n = p->r->read(p->r, tmp, 32768, &e);
+        i64 n = p->r->read(p->r, tmp, COPY, &e);
         buf_add(b, tmp, n);
         if (e == E_EOF) return true;
         if (e) return false;
@@ -935,15 +964,7 @@ bool multipart_form(Str *body, Str *boundary, i64 maxMemory, List *keys, List *v
             list_push(((List **)vals->data)[j], (u64)buf_done(&data));
             continue;
         }
-        i64 hsize = 400;
-        for (i64 i = 0; i < p->h.n; i++) {
-            if (!p->h.k[i]) continue;
-            bool first = true;
-            for (i64 k = 0; k < i; k++) first = first && !(p->h.k[k] && strEq(p->h.k[k], p->h.k[i]));
-            if (first) hsize += p->h.k[i]->len + 200;
-            hsize += p->h.v[i]->len;
-        }
-        maxMem -= hsize + 200 + 100;
+        maxMem -= 400 + p->h.size + 200 + 100;
         if (maxMem < 0) return false;
         for (i64 i = 0; i < p->h.n; i++) maxHeaders -= p->h.k[i] != 0;
         if (!read_all(p, &data)) return false;

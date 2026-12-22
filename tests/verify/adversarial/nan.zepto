@@ -1,0 +1,34 @@
+# NaN, infinities and negative zero in comparisons, sorts, min and max, map keys, conversions.
+fn say(name: str, f: fn() -> str) { try { print(name, f()) } catch e { print(name, "ERR", e) } }
+fn main() {
+    let nan = inf - inf
+    let z = -0.0
+    let xs = [3.0, nan, -inf, 1.5, z, 0.0, inf, nan, -1.0]
+    print(xs, nan == nan, nan != nan, nan < 1.0, 1.0 < nan, not (nan < 1.0), nan >= 1.0, z == 0.0, z < 0.0)
+    if nan < 1.0 { print("lt") } else { print("not lt") }
+    if nan >= 1.0 { print("ge") } else { print("not ge") }
+    let n = 0
+    while not (nan > float(n)) and n < 3 { n += 1 }
+    say("max", () => str(max(xs)) + str(max(1.0, nan)) + str(max(nan, 1.0)))
+    say("min", () => str(min(xs)) + str(min(1.0, nan)) + str(min(nan, 1.0)) + str(min(0.0, z)) + str(min(z, 0.0)) + str(max(0.0, z)) + str(max(z, 0.0)))
+    say("sort", () => str(sorted([3.0, inf, -inf, 1.5, z, 0.0, -1.0, 0.0, z])))
+    say("sortnan", () => str(len(sorted(xs))))
+    say("sortkey", () => str(sorted([1, 2, 3, 4], key=i => [z, 0.0, -1.0, 0.0][i - 1])))
+    let m: {float: int} = {}
+    for x in xs { m[x] = m.get(x, 0) + 1 }
+    print(len(m), m.get(0.0), m.get(z), m.get(nan))
+    for x in [nan, inf, -inf, 9223372036854775807.0, -9223372036854775808.0, 9223372036854774784.0, 1e300, -0.5, 0.49999999999999994, 2.5, -2.5] {
+        say("int", () => str(int(x)))
+        say("round", () => str(round(x)))
+        say("floor", () => str(floor(x)) + " " + str(ceil(x)))
+        say("json", () => to_json(x))
+        say("fmt", () => f"{x:.2f} {x:10.1e} {x:g} {x:08.1f} {x:+}")
+        say("mod", () => str(x % 3.0) + " " + str(x // 3.0) + " " + str(7.0 % x) + " " + str(-7.0 // x))
+        say("sqrt", () => str(sqrt(x)))
+        say("pow", () => str(x ** 2.0) + str(x ** 0.0) + str(x ** 0.5) + str(1.0 ** x))
+    }
+    say("div0", () => str(1.0 / (z * 1.0)))
+    say("mod0", () => str(1.0 % 0.0))
+    say("powneg", () => str(2 ** -1))
+    say("big", () => str(int(big(2) ** 63 - 1)) + str(float(big(2) ** 2000)))
+}

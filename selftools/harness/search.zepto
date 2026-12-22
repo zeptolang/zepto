@@ -1,0 +1,566 @@
+# The search: walks of requests, from the empty state or after a sequence that was worth keeping, and the
+# shortening of what they find.
+
+fn zx_new_parts(z: Zx) -> [int] {
+    let out: [int] = []
+    let base = zx_at_zxseen()
+    for i in range(len(z.seen)) {
+        if not z.seen[i] and zx_peek1(base + i) != 0 {
+            z.seen[i] = true
+            out.append(i)
+        }
+    }
+    return out
+}
+
+# zx_core leaves out of a sequence what its last request does not refer to.
+fn zx_core(steps: [ZxStep]) -> [ZxStep] {
+    let want: {int} = set()
+    let texts: {str} = set()
+    let out: [ZxStep] = []
+    for i in range(len(steps) - 1, -1, -1) {
+        let s = steps[i]
+        let fields = zx_fields(s)
+        let same = len([k for k, v in fields.items() if f"{k} {zx_write(v)}" in texts]) >= 2  # who logs in later
+        if i < len(steps) - 1 and s.uid not in want and not same { continue }
+        out.append(s)
+        for k, v in fields.items() {
+            match v {
+                ZStr(t) => { if len(t) >= 3 { texts.add(f"{k} {zx_write(v)}") } }
+                _ => {}
+            }
+        }
+        let look = (path: [str], v: ZxJ) => {
+            match v {
+                ZAns(uid, _, _) | ZRow(uid, _, _) => want.add(uid)
+                _ => {}
+            }
+        }
+        for a in s.args {
+            zx_nodes(a.v, [], look)
+        }
+        for c in s.creds {
+            zx_nodes(c.v, [], look)
+        }
+    }
+    return list(reversed(out))
+}
+
+# zx_less leaves out parts of a sequence by trying, a few times.
+fn zx_less(z: Zx, k: ZxKeep) -> [ZxStep] {
+    let steps = k.steps
+    let size = len(steps) // 2
+    let tries = 0
+    while size >= 2 and tries < 16 {
+        let i = 0
+        while i + size < len(steps) and tries < 16 {
+            let less = steps[:i] + steps[i + size:]
+            tries += 1
+            if zx_replay(z, less) and z.res[len(z.res) - 1].status == k.status and z.res[len(z.res) - 1].body == k.body {
+                steps = less
+            } else {
+                i += size
+            }
+        }
+        size = size // 2
+    }
+    return steps
+}
+
+# zx_keep puts away what a walk found worth keeping, as short as it goes with one try or two.
+fn zx_keep(z: Zx) {
+    let todo = z.todo
+    z.todo = []
+    let base = zx_at_zxseen()
+    for k in todo {
+        let steps = k.steps
+        let core = zx_core(steps)
+        if len(core) < len(steps) {
+            for p in k.fresh {
+                zx_poke1(base + p, 0)
+            }
+            let ok = zx_replay(z, core)
+            if ok {
+                let r = z.res[len(z.res) - 1]
+                ok = r.status == k.status and (k.status < 400 or r.body == k.body) and all([zx_peek1(base + p) != 0 for p in k.fresh])
+            }
+            for p in k.fresh {
+                zx_poke1(base + p, 1)
+            }
+            if ok {
+                steps = core
+            } elif len(steps) > 10 and len(k.fresh) == 0 {
+                steps = zx_less(z, k)
+            }
+        }
+        let f = k.front
+        if f != none {
+            f.steps = steps
+        } else {
+            z.corpus.append(ZxEntry(steps))
+        }
+    }
+}
+
+# zx_missing is what the state lacks for the route: -1 nothing, -2 a token, or the number of a table without
+# rows whose id the route needs.
+fn zx_missing(z: Zx, i: int) -> int {
+    let r = z.m.routes[i]
+    if r.bearer or len(r.cookies) > 0 {
+        let has = false
+        for t in z.toks {
+            if zx_fits_token(z, i, r, t) {
+                has = true
+                break
+            }
+        }
+        if not has { return -2 }
+    }
+    if i in z.givers and z.chance(80) {  # a login needs somebody whose password is known
+        let names = zx_field_names(z, r)
+        if len(names) >= 2 and len(zx_like(z, names)) == 0 {
+            for s in z.needs[i] {
+                for c in (z.links.get(s) ?? {}).keys() {
+                    return c // 1000
+                }
+            }
+        }
+    }
+    for s in z.needs[i] {
+        let l = z.links.get(s)
+        if l == none { continue }
+        let any_row = false
+        let first = -1
+        for c in l.keys() {
+            if first < 0 { first = c // 1000 }
+            if zx_rt_table_size(z.decls[c // 1000]) > 0 { any_row = true }
+        }
+        if not any_row and z.chance(90) { return first }
+    }
+    return -1
+}
+
+# zx_gives tells whether the tokens of route g may be taken by route i.
+fn zx_gives(z: Zx, i: int, g: int) -> bool {
+    let r = z.m.routes[i]
+    if not r.bearer { return true }
+    let tried = false
+    for k, n in z.classes.items() {
+        if k.startswith(f"{i} bearer ") and f" {g} " in k {
+            if n.0 > 0 { return true }
+            if n.1 >= 3 { tried = true }
+        }
+    }
+    return not tried
+}
+
+fn zx_fits_token(z: Zx, i: int, r: ZxRoute, t: ZxToken) -> bool {
+    if t.kind == "cookie" { return t.name in r.cookies }
+    let c = z.classes.get(zx_class_key(i, "bearer", "", t)) ?? (0, 0)
+    return r.bearer and (c.0 > 0 or c.1 < 3)
+}
+
+# zx_needs are the slots of values that the route cannot do without.
+fn zx_needs(z: Zx, i: int) -> [str] {
+    let r = z.m.routes[i]
+    let out: [str] = []
+    for p in r.params {
+        if p.from == "path" { out.append(zx_slot(i, "path", p.name, [])) }
+        if p.from == "field" and not p.opt { out.append(zx_slot(i, "field", p.name, [])) }
+        if p.from == "body" and z.m.types[p.t].k == "struct" and not p.partial {
+            for f in z.m.types[p.t].fields {
+                if not f.opt { out.append(zx_slot(i, "body", p.name, [f.name])) }
+            }
+        }
+    }
+    return out
+}
+
+# zx_pick chooses the next route: rather one that was seldom accepted, or one that makes what that one lacks.
+# With a route as goal it chooses one that helps it: that adds what it needs, or changes the tables it is about.
+fn zx_pick(z: Zx, goal: int) -> int {
+    let best = 0
+    let score = -1
+    for _ in range(3) {
+        let i = z.rnd(len(z.m.routes))
+        if i in z.left_out { continue }
+        let r = z.m.routes[i]
+        let s = 1000 // (1 + z.ok_count[i]) + 300 // (1 + z.try_count[i] // 20) + z.rnd(300)
+        if r.events { s = s // 3 }
+        if goal >= 0 {
+            s = z.rnd(300) + 200 * len([t for t in r.adds + r.changes if t in z.about[goal]])
+        }
+        if s > score {
+            best = i
+            score = s
+        }
+    }
+    if goal >= 0 and zx_missing(z, goal) != -1 { best = goal }
+    for _ in range(6) {
+        let lacks = zx_missing(z, best)
+        if lacks == -1 or z.chance(8) { return best }
+        let ways: [int] = []
+        if lacks == -2 {
+            ways = [g for g in z.givers if zx_gives(z, best, g)]
+        } else {
+            let name = z.m.tables[lacks].name
+            ways = [i for i, r in enumerate(z.m.routes) if name in r.adds and i != best]
+        }
+        if len(ways) == 0 { return best }
+        best = ways[z.rnd(len(ways))]
+        if z.chance(12) { return best }
+    }
+    return best
+}
+
+# zx_step sends a request, learns from it and judges it. False if the walk should end.
+fn zx_step(z: Zx, st: ZxStep) -> ZxRes? {
+    let res = zx_exec(z, st)
+    if res == none { return none }
+    z.try_count[st.route] += 1
+    zx_learn(z, st, res)
+    zx_learn_creds(z, st, res)
+    zx_count(z, st, res)
+    zx_count_more(z, st, res)
+    zx_count_wide(z, st, res)
+    zx_count_detail(z, st, res)
+    if z.watching { zx_watch(z, st, res) }
+    let fresh = zx_new_parts(z)
+    if res.ok() {
+        z.ok_count[st.route] += 1
+        # some with an id of a row in the path, some without
+        let g = z.good[st.route]
+        let row = zx_names_row(st)
+        let same = [k for k, e in enumerate(g) if zx_names_row(e.steps[len(e.steps) - 1]) == row]
+        if len(same) < 3 {
+            g.append(ZxEntry(z.steps[:]))
+        } else {
+            let k = same[z.rnd(len(same))]
+            if len(z.steps) < len(g[k].steps) { g[k] = ZxEntry(z.steps[:]) }
+        }
+    }
+    let kinds = z.statuses[st.route]
+    let shape = res.status * 10 + if res.inside { 1 } else { 0 }
+    kinds[shape] = kinds.get(shape, 0) + 1
+    if not res.ok() {
+        let why = f"{res.status} {res.body[:160]}"
+        z.refused[st.route][why] = f"{res.path} {res.sent[:200]}"
+        if z.ok_count[st.route] == 0 and res.status < 500 {
+            let depth = len(res.notes) + if res.inside { 4 } else { 0 }
+            let f = z.front[st.route].get(why)
+            if f == none and len(z.front[st.route]) < 24 {
+                f = ZxFront(z.steps[:], depth)
+                z.front[st.route][why] = f!
+            } elif f == none or depth <= f.depth and not z.chance(3) {
+                f = none
+            }
+            if f != none {
+                f.depth = depth
+                z.todo.append(ZxKeep(z.steps[:], [], res.status, res.body, f))
+            }
+        }
+    }
+    if len(fresh) > 0 or kinds[shape] == 1 {
+        z.todo.append(ZxKeep(z.steps[:], fresh, res.status, res.body, none))
+    }
+    for b in zx_judge(z, st, res) {
+        if b.key in z.found { continue }
+        z.found.add(b.key)
+        let key = b.key
+        let f = ZxFind(b.level, b.kind, b.key, b.title, b.more, z.steps[:], b.want, (z2: Zx, steps: [ZxStep], rs: [ZxRes]) => true)
+        f.again = (z2: Zx, steps: [ZxStep], rs: [ZxRes]) => {
+            for x in zx_judge(z2, steps[len(steps) - 1], rs[len(rs) - 1]) {
+                if x.key == key {
+                    f.title = x.title
+                    f.more = x.more
+                    f.want = x.want
+                    return true
+                }
+            }
+            return false
+        }
+        zx_report(z, f)
+        return none
+    }
+    return res
+}
+
+fn zx_names_row(st: ZxStep) -> bool {
+    return any([match a.v {
+        ZRow(_, _, _) => a.from == "path"
+        _ => false
+    } for a in st.args])
+}
+
+# zx_repair sends the request again with the text that the program compared a sent text with.
+fn zx_repair(z: Zx, st: ZxStep, res: ZxRes) -> ZxStep? {
+    if res.status < 400 or len(z.compared) == 0 { return none }
+    let options: [ZxStep] = []
+    for c in z.compared {
+        for i, a in enumerate(st.args) {
+            zx_leaves(a.v, [], (path: [str], x: ZxJ) => {
+                let v = zx_known(z, x)
+                if v == none or zx_plain(v) == "" { return }
+                let other = if zx_plain(v) == c.0 {
+                    c.1
+                } elif zx_plain(v) == c.1 {
+                    c.0
+                } else {
+                    return
+                }
+                let to = zx_text_known(z, other)
+                if to == none { return }
+                let s = ZxStep(z.next_uid(), st.route, st.args[:], st.creds, st.net)
+                s.args[i] = ZxArg(a.from, a.name, zx_with(a.v, path, to))
+                options.append(s)
+            })
+        }
+    }
+    if len(options) == 0 { return none }
+    return options[z.rnd(len(options))]
+}
+
+# zx_blocker: a route may need a row of a table that no accepted request has filled yet; then the routes that
+# would fill it are the ones to try.
+fn zx_blocker(z: Zx, start: int) -> int {
+    let i = start
+    for _ in range(6) {
+        let next = -1
+        for s in z.needs[i] {
+            let c = zx_best(z, s)
+            if c < 0 or z.more.rows.get(c // 1000, 0) > 0 or zx_rt_table_size(z.decls[c // 1000]) > 0 {
+                continue
+            }
+            let name = z.m.tables[c // 1000].name
+            let ways = [k for k, r in enumerate(z.m.routes) if name in r.adds and k != i]
+            if len(ways) > 0 { next = ways[z.rnd(len(ways))] }
+        }
+        if next < 0 { return i }
+        i = next
+    }
+    return i
+}
+
+# zx_push goes back to where a route that never accepted anything refused last, and tries variations: of the
+# request, and of the state by other requests in between. False if there is no such route.
+fn zx_push(z: Zx) -> bool {
+    let never = [i for i in range(len(z.m.routes)) if z.ok_count[i] == 0 and len(z.front[i]) > 0]
+    if len(never) == 0 { return false }
+    let i = zx_blocker(z, never[z.rnd(len(never))])
+    if len(z.front[i]) == 0 { return false }
+    let best: ZxFront? = none
+    let score = 0.0
+    for f in z.front[i].values() {
+        let s = float((f.depth + 1) * (50 + z.rnd(50))) / float(5 + f.uses)
+        if best == none or s > score {
+            best = f
+            score = s
+        }
+    }
+    let f = best!
+    f.uses += 1
+    let last = f.steps[len(f.steps) - 1]
+    if not zx_replay(z, f.steps[:len(f.steps) - 1]) { return true }
+    for n in range(8) {
+        if len(z.steps) > 48 { break }
+        if n > 0 and z.chance(40) or zx_missing(z, i) != -1 {
+            let res = zx_step(z, zx_make(z, zx_pick(z, i)))
+            if res == none { return true }
+        }
+        let st = zx_vary(z, last)
+        let res = zx_step(z, st)
+        if res == none or res.ok() { return true }
+        let again = zx_repair(z, st, res)
+        if again != none {
+            let r2 = zx_step(z, again)
+            if r2 == none or r2.ok() { return true }
+        }
+    }
+    return true
+}
+
+fn zx_search(z: Zx, until: int) {
+    while z.requests < until and now_ms() < z.search_until {
+        z.watching = false
+        zx_keep(z)
+        if z.requests > 3000 and z.chance(40) and zx_push(z) { continue }
+        if len(z.corpus) > 0 and z.chance(85) {
+            let n = len(z.corpus)
+            let e = z.corpus[if z.chance(40) { n - 1 - z.rnd(min(n, 12)) } else { z.rnd(n) }]
+            if not zx_replay(z, e.steps) { continue }
+        } else {
+            zx_reset(z)
+        }
+        z.watching = len(z.decls) > 0 and z.chance(30)
+        if z.watching { zx_watch_start(z) }
+        for _ in range(4 + z.rnd(14)) {
+            if len(z.steps) > 40 { break }
+            let st = zx_make(z, zx_pick(z, -1))
+            let res = zx_step(z, st)
+            if res == none { break }
+            if res.ok() and z.chance(15) and not zx_repeat(z, st, res) { break }
+            if z.chance(60) {
+                let again = zx_repair(z, st, res)
+                if again != none and zx_step(z, again) == none { break }
+            }
+        }
+    }
+}
+
+# zx_search_all goes on as long as the search still reaches something new. True if the clock stopped it.
+fn zx_search_all(z: Zx) -> bool {
+    if z.limit > 0 {
+        zx_search(z, z.limit)
+        return z.requests < z.limit
+    }
+    let last = 0
+    let state = (0, 0)
+    while true {
+        zx_search(z, z.requests + 20000)
+        let is = (len([s for s in z.seen if s]), len([n for n in z.ok_count if n > 0]))
+        if is != state {
+            state = is
+            last = z.requests
+        }
+        let wait = if is.1 < len(z.ok_count) { 160000 } else { 80000 }
+        if z.requests >= 1000000 or z.requests >= 250000 and z.requests - last >= max(wait, last // 2) {
+            return false
+        }
+        if now_ms() >= z.search_until { return true }
+    }
+    return false
+}
+
+# --- shortening ---
+
+fn zx_still(z: Zx, f: ZxFind, steps: [ZxStep]) -> bool {
+    if not zx_replay(z, steps) { return false }
+    return f.again(z, steps, z.res)
+}
+
+# zx_shorten leaves out requests, then fields and values, as long as the finding stays.
+fn zx_shorten(z: Zx, f: ZxFind) -> bool {
+    if not zx_still(z, f, f.steps) { return false }
+    let until = min(z.stop_at, now_ms() + 6000)
+    let size = max(1, len(f.steps) // 2)
+    while size >= 1 {
+        let i = len(f.steps) - 1 - size
+        while i > 0 - size {
+            let from = max(i, 0)
+            let to = i + size
+            if to > from {
+                let less = f.steps[:from] + f.steps[to:]
+                if now_ms() < until and zx_still(z, f, less) { f.steps = less }
+            }
+            i -= size
+        }
+        size = size // 2
+    }
+    for i in range(len(f.steps)) {
+        let try_step = (s: ZxStep) => {
+            if now_ms() > until { return }
+            let steps = f.steps[:i] + [s] + f.steps[i + 1:]
+            if zx_still(z, f, steps) { f.steps = steps }
+        }
+        let now_step = () => f.steps[i]
+        if now_step().net != 0 {
+            try_step(ZxStep(now_step().uid, now_step().route, now_step().args, now_step().creds, 0, now_step().wait))
+        }
+        if now_step().wait != 0 {
+            try_step(ZxStep(now_step().uid, now_step().route, now_step().args, now_step().creds, now_step().net))
+        }
+        let k = 0
+        while k < len(now_step().creds) {
+            let s = now_step()
+            let n = len(s.creds)
+            try_step(ZxStep(s.uid, s.route, s.args, s.creds[:k] + s.creds[k + 1:], s.net, s.wait))
+            if len(now_step().creds) == n { k += 1 }
+        }
+        let r = z.m.routes[now_step().route]
+        k = 0
+        while k < len(now_step().args) {
+            let s = now_step()
+            let a = s.args[k]
+            let n = len(s.args)
+            if a.from != "path" {
+                try_step(ZxStep(s.uid, s.route, s.args[:k] + s.args[k + 1:], s.creds, s.net, s.wait))
+            }
+            if len(now_step().args) < n { continue }
+            let ways: [([str], ZxJ)] = []
+            zx_nodes(a.v, [], (path: [str], x: ZxJ) => ways.append((path, x)))
+            for path, x in reversed(ways) {
+                let set = (y: ZxJ?) => {
+                    let s2 = now_step()
+                    let args = s2.args[:]
+                    args[k] = ZxArg(a.from, a.name, zx_with(args[k].v, path, y))
+                    if zx_write(args[k].v) == zx_write(s2.args[k].v) { return false }
+                    let before = f.steps
+                    try_step(ZxStep(s2.uid, s2.route, args, s2.creds, s2.net, s2.wait))
+                    return f.steps != before
+                }
+                if len(path) > 0 and set(none) { continue }
+                match x {
+                    ZNum(t) => {
+                        for y in ["1", "0", "2", "10"] {
+                            if t == y or set(ZNum(y)) { break }
+                        }
+                    }
+                    ZStr(t) => {
+                        for y in ["a", "ann", "secret123"] {
+                            if t == y or set(ZStr(y)) { break }
+                        }
+                    }
+                    ZDay(d, rest) => { if d != 0 { set(ZDay(0, rest)) } }
+                    _ => {}
+                }
+            }
+            k += 1
+        }
+    }
+    return zx_still(z, f, f.steps)
+}
+
+fn zx_nodes(v: ZxJ, path: [str], f: fn([str], ZxJ)) {
+    f(path, v)
+    match v {
+        ZArr(xs) => {
+            for i, x in enumerate(xs) {
+                zx_nodes(x, path + [str(i)], f)
+            }
+        }
+        ZObj(ks, vs) => {
+            for k, x in zip(ks, vs) {
+                zx_nodes(x, path + [k], f)
+            }
+        }
+        _ => {}
+    }
+}
+
+fn zx_report(z: Zx, f: ZxFind) {
+    z.reporting = true
+    let short = zx_shorten(z, f)
+    # neither time nor a block `every` passes in a test
+    if len(f.steps) > 0 and (any([s.wait > 0 for s in f.steps]) or z.m.routes[zx_last(f.steps).route].every) {
+        f.want = ""
+    }
+    if not short { f.more.append("(this was seen once and could not be repeated)") }
+    z.finds.append(f)
+    # what `again` tried in between is not what the test shows
+    if len(f.steps) > 0 and any([zx_res(z, x.uid) == none for x in f.steps]) {
+        zx_replay(z, f.steps)
+    }
+    if len(f.steps) > 0 { f.shown = zx_show(z, "explore: " + f.title, f.steps, f.want) }
+    let mark = if f.level == 0 { "ERROR" } else { "CHECK" }
+    print(f"{mark}  {f.title}")
+    for m in f.more {
+        print("       " + m)
+    }
+    if len(f.steps) > 0 {
+        print()
+        print("    " + f.shown.rstrip("\n").replace("\n", "\n    "))
+    }
+    print()
+    zx_rt_flushOut()  # at once: the search may go on for a minute
+    z.reporting = false
+}

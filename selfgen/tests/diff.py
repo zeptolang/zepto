@@ -127,8 +127,6 @@ def main():
                 s = subprocess.run([zc, "emit-ir", path, "-o", gb], env=env, capture_output=True, timeout=600)
             except subprocess.TimeoutExpired:
                 return "different", "timeout"
-            if s.returncode == 4 and b"`import go`" in s.stderr:
-                return "import go", ""
             if r.returncode == 0:
                 if s.returncode != 0:
                     detail = f"zc exit {s.returncode}: " + s.stderr.decode(errors="replace").strip()[:300]
@@ -161,10 +159,10 @@ def main():
             return "different", detail
 
     total_same = total = 0
-    web_total = go_total = 0
+    web_total = 0
     bad = False
     for name, items in sets:
-        count = {"same": 0, "different": 0, "import go": 0}
+        count = {"same": 0, "different": 0}
         why = {}
         with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
             for item, (res, detail) in zip(items, pool.map(one, items)):
@@ -178,9 +176,8 @@ def main():
         total_same += count["same"]
         total += m
         web_total += sum(v for k, v in why.items() if k.startswith("web: "))
-        go_total += count["import go"]
         notes = ", ".join(f"{k} {v}" for k, v in sorted(why.items()))
-        print(f"{name}: совпало {count['same']} из {m} ({notes}); import go, не сравнивается: {count['import go']}", flush=True)
+        print(f"{name}: совпало {count['same']} из {m} ({notes})", flush=True)
     # the command line of zc itself (cli.py)
     with tempfile.TemporaryDirectory() as t:
         cli = load("cli", os.path.join(here, "cli.py"))
@@ -191,7 +188,7 @@ def main():
         print(f"zc command line: совпало {n} из {n + len(failures)}", flush=True)
         total_same += n
         total += n + len(failures)
-    print(f"всего: совпало {total_same} из {total}; из них веб-сервисов: {web_total}; import go, не сравнивается: {go_total}")
+    print(f"всего: совпало {total_same} из {total}; из них веб-сервисов: {web_total}")
     if incomplete:
         print("НЕПОЛНЫЙ ПРОГОН: " + "; ".join(incomplete))
     if bad:

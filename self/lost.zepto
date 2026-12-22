@@ -230,6 +230,24 @@ struct LostFinder {
         return false
     }
 
+    # by_key is the way to change what row.by.get(k, []) or row.by.setdefault(k, []) gives a copy of, or "".
+    fn by_key(self, e: Expr) -> str {
+        match e {
+            Call(_, Field(_, Field(_, _, col, _), name, _), args, _) => {
+                let t = self.ty(e)
+                if name not in ["get", "setdefault"] or len(args) != 2 or t == none { return "" }
+                let empty, change = match prune(t).k {
+                    KList => ("[]", ".append(x)")
+                    KMap => ("{}", "[j] = x")
+                    KSet => ("set()", ".add(x)")
+                    _ => ("...", ".field = x")
+                }
+                return f"change it through the row: `if k not in row.{col} {{ row.{col}[k] = {empty} }}`, then `row.{col}[k]{change}`"
+            }
+            _ => return ""
+        }
+    }
+
     # temporary refuses changes of a copy that does not even have a name: sorted(row.parts)[0].qty = 1.
     fn temporary(self, code: fn(Walk)) {
         let temp = (e: Expr, at: Pos) => {
@@ -252,7 +270,9 @@ struct LostFinder {
                 _ => false
             }
             if what != "" and (is_call or self.from_row(st)) {
-                self.c.err(at, "change the part through the row, as in `row.parts[i].qty += 1`, or keep the copy in a variable, change it and put it back", f"{what} gives a copy of what is in the row, so this change is lost")
+                let help = "change the part through the row, as in `row.parts[i].qty += 1`, or keep the copy in a variable, change it and put it back"
+                let way = self.by_key(st)
+                self.c.err(at, if way != "" { way } else { help }, f"{what} gives a copy of what is in the row, so this change is lost")
             }
         }
         code(Walk((s: Stmt) => {
@@ -294,6 +314,7 @@ struct LostFinder {
                             if name in changing and t != none and prune(t).k in [KList, KMap, KSet] {
                                 r.append(fx)
                             }
+                            if name == "apply" and t != none and prune(t).k == KPartial { r += args }  # body.apply(part)
                             return r
                         }
                     }

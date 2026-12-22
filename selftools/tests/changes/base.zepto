@@ -1,0 +1,152 @@
+# The program whose changed copies test_changes.py compares with it: notes with owners, roles, shares and files.
+# Its declarations are on one line each, so that a change is one replacement (not the style of `zepto fmt`).
+table User { name: str(1..40) unique, password: str, role: str("admin" | "user") = "user", email: str = "" }
+table Session { hash: str unique, user_id: User.id cascade, until: int }
+table Note { owner_id: User.id cascade, title: str(1..200), text: str = "", tags: [str] = [], stars: int = 0 }
+table Share { note_id: Note.id cascade, user_id: User.id, unique(note_id, user_id) }
+
+struct Login { name: str(1..40), password: str(8..100) }
+struct NewNote { title: str(1..200), text: str = "", tags: [str(1..20)](..10) = [] }
+struct NoteOut { id: int, title: str, text: str, tags: [str], owner: str, mine: bool }
+
+let day = 86400
+
+fn auth(req: Request) -> User {
+    let s = Session.find(hash=sha256(req.bearer()))
+    if s == none { fail(401, "log in first") }
+    if s.until < now() { fail(401, "log in again") }
+    return User.get(s.user_id)!
+}
+
+fn admin(req: Request) -> User {
+    let me = auth(req)
+    if me.role != "admin" { fail(403, "administrators only") }
+    return me
+}
+
+fn find_note(id: int) -> Note {
+    return Note.get(id) ?? fail(404, "no such note")
+}
+
+fn may_read(n: Note, me: User) -> bool {
+    if n.owner_id == me.id or me.role == "admin" { return true }
+    return Share.find(note_id=n.id, user_id=me.id) != none
+}
+
+fn show(n: Note, me: User) -> NoteOut {
+    return NoteOut(n.id, n.title, n.text, n.tags, User.get(n.owner_id)!.name, n.owner_id == me.id)
+}
+
+route POST "/login" (body: Login) -> {str: str} {
+    let u = User.find(name=body.name)
+    if u == none or not check_password(body.password, u.password) {
+        fail(401, "wrong name or password")
+    }
+    let token = random_token()
+    Session.add(hash=sha256(token), user_id=u.id, until=now() + 30 * day)
+    return {"token": token}
+}
+
+route GET "/notes" (me: User = auth, q: str = "", limit: int(1..100) = 20) -> [NoteOut] {
+    let found = [n for n in Note if n.owner_id == me.id and q.lower() in n.title.lower()]
+    found.sort(key=n => -n.id)
+    return [show(n, me) for n in found[:limit]]
+}
+
+route POST "/notes" (me: User = auth, body: NewNote) -> 201 NoteOut {
+    if Note.count(owner_id=me.id) >= 1000 { fail(409, "too many notes") }
+    return show(Note.add(owner_id=me.id, title=body.title, text=body.text, tags=body.tags), me)
+}
+
+route GET "/notes/{id}" (me: User = auth, id: int) -> NoteOut {
+    let n = find_note(id)
+    if not may_read(n, me) { fail(404, "no such note") }
+    return show(n, me)
+}
+
+route PATCH "/notes/{id}" (me: User = auth, id: int, body: partial NewNote) -> NoteOut {
+    let n = find_note(id)
+    if n.owner_id != me.id { fail(403, "this is not your note") }
+    body.apply(n)
+    return show(n, me)
+}
+
+route DELETE "/notes/{id}" (me: User = auth, id: int) {
+    let n = find_note(id)
+    if n.owner_id != me.id { fail(403, "this is not your note") }
+    n.delete()
+}
+
+route GET "/users" (me: User = admin) -> [{str: str}] {
+    return [{"name": u.name, "role": u.role} for u in User]
+}
+
+route GET "/used" (me: User = auth) -> int {
+    let used = sum([len(n.text) for n in Note.all(owner_id=me.id) if n.title != "-"])
+    if used >= 5000 { fail(409, "too much text") }
+    return used
+}
+
+route GET "/between" (me: User = auth, least: int, most: int) -> [str] {
+    return [n.title for n in Note.all(owner_id=me.id) if least <= n.id < most]
+}
+
+route DELETE "/notes/{id}/shares/{name}" (me: User = auth, id: int, name: str) {
+    let n = find_note(id)
+    if n.owner_id != me.id { fail(403, "this is not your note") }
+    let u = User.find(name=name) ?? fail(404, "not shared with this user")
+    let s = Share.find(note_id=n.id, user_id=u.id) ?? fail(404, "not shared with this user")
+    s.delete()
+}
+
+route GET "/pages/{id}" (id: int) -> Html {
+    let n = find_note(id)
+    return html"<h1>{n.title}</h1><p>{n.text}</p>"
+}
+
+fn file_name(name: str) -> str {
+    if name in ["", ".", ".."] or "/" in name { fail(400, "bad file name") }
+    return name
+}
+
+fn file_path(me: User, name: str) -> str {
+    return f"files/{me.name}/{name}"
+}
+
+route PUT "/files/{name}" (me: User = auth, file: str = file_name, req: Request) {
+    write_file(file_path(me, file), req.text())
+}
+
+route GET "/files/{name}" (me: User = auth, file: str = file_name) -> str {
+    if not file_exists(file_path(me, file)) { fail(404, "no such file") }
+    return read_file(file_path(me, file))
+}
+
+fn staff(req: Request) -> bool {
+    let key = env("STAFF_KEY") ?? ""
+    return key != "" and (req.header("X-Staff-Key") ?? "") == key
+}
+
+route GET "/mails" (req: Request) -> [str] {
+    if not staff(req) { fail(403, "staff only") }
+    return [u.email for u in User]
+}
+
+migrate "trim titles" (row: Note) { row.title = row.title.strip() }
+
+route GET "/weather" (city: str(1..50)) -> str {
+    let r = fetch(f"https://weather.example.com/now?city={quote_url(city)}")
+    if r.status != 200 { fail(502, "no weather today") }
+    return r.body
+}
+
+every 3600 {
+    for s in Session.all() {
+        if s.until < now() { s.delete() }
+    }
+}
+
+fn main() {
+    let port = parse_int(env("PORT") ?? "8080") ?? 8080
+    serve(port=port, data="data")
+}

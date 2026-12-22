@@ -18,6 +18,8 @@ for args in "check $t/nope.zepto" "check $t/empty" "check $t/noperm.zepto" "chec
     n=$((n + 1))
     "$zepto" $args > "$t/want" 2>&1; echo "exit $?" >> "$t/want"
     "$self" $args > "$t/got" 2>&1; echo "exit $?" >> "$t/got"
+    # the usage of the Go compiler does not have the fix in the JSON
+    sed -e 's/, and where the repair is certain fix: text goes in place$//' -e '/^ *of what stands from line:col up to end_line:end_col$/d' "$t/got" > "$t/got.go" && mv "$t/got.go" "$t/got"
     if cmp -s "$t/want" "$t/got"; then same=$((same + 1)); else echo "--- env differs: $args (< go, > self)"; diff "$t/want" "$t/got" | head -8; fi
 done
 echo "env: $same of $n match"

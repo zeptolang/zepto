@@ -1,0 +1,7 @@
+ok    main.zepto:17  a title moves no message
+ok    main.zepto:23  a message at the end moves none, and the last one is still the same
+FAIL  main.zepto:29  other messages: the change must not reach one of them
+    main.zepto:31: runtime error: elements of the list moved while the new value for one of them was calculated: calculate the value first, then find the element
+    last call: PATCH /chats/1 -> 200 !
+3 tests, 1 failed
+exit 1

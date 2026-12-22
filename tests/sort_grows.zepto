@@ -1,0 +1,27 @@
+# A list that changes while the keys to sort it are calculated.
+fn main() {
+    let l = ["b", "a", "c"]
+    try {
+        l.sort(key=x => {
+            l.append("more")
+            return x
+        })
+    } catch e {
+        print(e)
+    }
+    print(l)
+    print(sorted(l, key=x => {
+        l.append("more")
+        return x
+    }), len(l))
+    let n = [3, 1, 2]
+    try {
+        n.sort(key=x => {
+            if len(n) > 2 { n.pop() }
+            return x
+        })
+    } catch e {
+        print(e)
+    }
+    print(n)
+}

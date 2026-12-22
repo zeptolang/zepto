@@ -1,6 +1,6 @@
 #!/bin/bash
 # The tests of the parts of the runtime against Go (native/rt/test_math, test_num, test_str) with the runtime compiled
-# for x86-64, on the Mac through Rosetta. The generators of cases are written in Go and built in the container:
+# for x86-64, on the Mac through Rosetta, and password.c (sha.sh). The generators of cases are written in Go and built in the container:
 #   bash native/x86/parts.sh [cases of math per function, default 2000000] [seed, default 1]      ends with PARTS OK
 here=$(cd "$(dirname "$0")" && pwd); root=$(cd "$here/../.." && pwd); rt=$root/native/rt
 n=${1:-2000000} seed=${2:-1}
@@ -40,5 +40,7 @@ for p in num str; do
     "$t/gen-$p-amd64" -seed "$seed" $a | cmp - "$t/cases" && echo "   Go on amd64 gives the same cases and answers"
     rm -f "$t/cases"
 done
+echo "== password.c: its SHA-256 instructions and the plain code"
+bash "$here/sha.sh" > "$t/5" 2>&1; cat "$t/5"; check "$t/5" "SHA OK"
 [ $bad = 0 ] && echo "PARTS OK" || echo "PARTS FAILED"
 exit $bad

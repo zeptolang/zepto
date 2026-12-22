@@ -1,0 +1,742 @@
+import CoreProof
+/-!
+# The core: what clients were told, and in which order
+-/
+namespace Cores
+variable {R D L O : Type}
+
+/-- The section `n` of request `q` is over on this connection. -/
+def Conn.did (x : Conn R L O) (q n : Nat) : Prop :=
+  q < x.req ∨ q = x.req ∧ match x.phase with
+    | .idle => True
+    | .ready _ _ sec _ _ | .snap _ _ sec _ _ | .locked _ _ sec _ _ _ _ => n < sec
+
+def Past (s : C R D L O) (i : Id) : Prop := ∃ x : Conn R L O, s.conns[i.1]? = some x ∧ x.did i.2.1 i.2.2
+
+/-- What it has seen was not lost. -/
+def Wait.alive (s : C R D L O) (w : Wait O) : Prop := w.free = true ∨ w.gen = s.gen ∨ w.k ≤ s.ends.getD w.gen 0
+
+structure WaitOk (s : C R D L O) (w : Wait O) : Prop where
+  past : Past s w.id
+  gen : w.gen ≤ s.gen
+  free : w.free = true → w.k ≤ s.cur
+  fresh : ∀ d ∈ s.delivered, d.1 ≠ w.id
+  there : w.alive s → ∃ g e, s.segs[w.k]? = some g ∧ e ∈ g.execs ∧ e.id = w.id ∧ e.out = w.out
+  gone : ¬ w.alive s → ∀ e ∈ s.order, e.id ≠ w.id
+
+structure ConnOk (p : Prog R D L O) (s : C R D L O) (c : Nat) (x : Conn R L O) : Prop where
+  one : x.queue.length ≤ 1
+  waits : ∀ w ∈ x.queue, w.id.1 = c ∧ WaitOk s w
+  ready : ∀ r l sec must clk, x.phase = .ready r l sec must clk →
+    (x.queue = [] → Goes p (s.upTo s.cur) (s.delivered.map (·.1)) c x.req r l sec) ∧
+    ∀ w ∈ x.queue, 0 < sec ∧ w.more = true ∧ (w.alive s → ∃ g, s.segs[w.k]? = some g ∧ Goes p g.execs [w.id] c x.req r l sec)
+  snap : ∀ r l sec k b, x.phase = .snap r l sec k b →
+    x.queue = [] ∧ k ≤ s.cur ∧ (∀ i ∈ b, ∃ a ∈ s.upTo k, a.id = i) ∧ Goes p (s.upTo k) b c x.req r l sec
+  locked : ∀ r l sec k t0 clk b, x.phase ≠ .locked r l sec k t0 clk b
+
+structure Told (p : Prog R D L O) (s : C R D L O) : Prop where
+  conns : ∀ (c : Nat) (x : Conn R L O), s.conns[c]? = some x → ConnOk p s c x
+  past : ∀ e ∈ s.order, Past s e.id
+  pastD : ∀ d ∈ s.delivered, Past s d.1
+  pastR : ∀ i ∈ s.refused, Past s i
+  nodup : (s.order.map (·.id)).Nodup
+  orderly : Orderly p [] s.order
+  delivered : ∀ d ∈ s.delivered, ∃ e ∈ s.upTo s.cur, e.id = d.1 ∧ e.out = d.2
+  once : (s.delivered.map (·.1)).Nodup
+  refused : ∀ i ∈ s.refused, ∀ e ∈ s.order, e.id ≠ i
+
+/-- What a step leaves alone: nothing that was there goes away (all steps but `rollback`, `kill`, `power`). -/
+structure Grow (s s' : C R D L O) : Prop where
+  delivered : ∀ d ∈ s.delivered, d ∈ s'.delivered
+  cur : s.cur ≤ s'.cur
+  gen : s'.gen = s.gen ∧ s'.ends = s.ends
+  upTo : ∀ j, ∀ e ∈ s.upTo j, e ∈ s'.upTo j
+  segs : ∀ (j : Nat) (g : Seg R D L O), s.segs[j]? = some g → ∃ g', s'.segs[j]? = some g' ∧ ∀ e ∈ g.execs, e ∈ g'.execs
+  order : ∀ e ∈ s'.order, e ∈ s.order ∨ ¬ Past s e.id
+  past : ∀ i, Past s i → Past s' i
+
+variable {p : Prog R D L O}
+
+theorem Goes.mono {a b : List (Exec R L O)} {i j : List Id} {c q r l n} (h : ∀ e ∈ a, e ∈ b) (h' : ∀ e ∈ i, e ∈ j) (g : Goes p a i c q r l n) :
+    Goes p b j c q r l n := by
+  cases n with
+  | zero => exact g
+  | succ n => obtain ⟨h1, e, h2, h3⟩ := g; exact ⟨h' _ h1, e, h _ h2, h3⟩
+
+theorem Orderly.mono {l a b : List (Exec R L O)} (h : ∀ e ∈ a, e ∈ b) (o : Orderly p a l) : Orderly p b l := by
+  induction l generalizing a b with
+  | nil => trivial
+  | cons e l ih =>
+    obtain ⟨h1, h2, h3⟩ := o
+    refine ⟨fun i hi => ?_, h2.mono h (fun _ h => h), ih (by grind) h3⟩
+    obtain ⟨x, hx, hi⟩ := h1 i hi
+    exact ⟨x, h _ hx, hi⟩
+
+theorem Orderly.append {l l' a : List (Exec R L O)} : Orderly p a (l ++ l') ↔ Orderly p a l ∧ Orderly p (a ++ l) l' := by
+  induction l generalizing a with
+  | nil => simp [Orderly]
+  | cons e l ih => simp only [List.cons_append, Orderly, ih, List.append_assoc, List.nil_append]; grind
+
+theorem Grow.order' {s s' : C R D L O} (g : Grow s s') : ∀ e ∈ s.order, e ∈ s'.order := by
+  intro e he
+  rw [← upTo_last s (Nat.le_refl _)] at he
+  exact order_sub _ e (g.upTo _ e he)
+
+theorem alive_grow {s s' : C R D L O} (g : Grow s s') (w : Wait O) : w.alive s' ↔ w.alive s := by simp [Wait.alive, g.gen]
+
+theorem WaitOk.grow {s s' : C R D L O} {w : Wait O} (i : WaitOk s w) (g : Grow s s') (hd : ∀ d ∈ s'.delivered, d ∈ s.delivered ∨ d.1 ≠ w.id) : WaitOk s' w := by
+  refine ⟨g.past _ i.past, by rw [g.gen.1]; exact i.gen, fun h => Nat.le_trans (i.free h) g.cur, ?_, ?_, ?_⟩
+  · intro d h; rcases hd d h with h | h
+    · exact i.fresh d h
+    · exact h
+  · rw [alive_grow g]
+    intro h
+    obtain ⟨a, e, h1, h2, h3⟩ := i.there h
+    obtain ⟨a', h4, h5⟩ := g.segs _ _ h1
+    exact ⟨a', e, h4, h5 e h2, h3⟩
+  · rw [alive_grow g]
+    intro h e he
+    rcases g.order e he with h1 | h1
+    · exact i.gone h e h1
+    · intro h2; exact h1 (h2 ▸ i.past)
+
+theorem ConnOk.grow {s s' : C R D L O} {c x} (i : ConnOk p s c x) (g : Grow s s') (hd : ∀ d ∈ s'.delivered, d ∈ s.delivered ∨ d.1.1 ≠ c) : ConnOk p s' c x := by
+  refine ⟨i.one, ?_, ?_, ?_, ?_⟩
+  · intro w hw
+    obtain ⟨h1, h2⟩ := i.waits w hw
+    exact ⟨h1, h2.grow g fun d h => (hd d h).imp id fun h3 h4 => h3 (h4 ▸ h1)⟩
+  · intro r l sec must clk hp
+    obtain ⟨h2, h3⟩ := i.ready r l sec must clk hp
+    refine ⟨fun h => (h2 h).mono (fun e he => g.upTo _ e he |> upTo_sub g.cur e) ?_, fun w hw => ?_⟩
+    · intro e he
+      obtain ⟨d, h1, rfl⟩ := List.mem_map.mp he
+      exact List.mem_map_of_mem (g.delivered d h1)
+    · obtain ⟨h4, h5, h6⟩ := h3 w hw
+      refine ⟨h4, h5, fun ha => ?_⟩
+      obtain ⟨a, h7, h8⟩ := h6 ((alive_grow g w).mp ha)
+      obtain ⟨a', h9, h10⟩ := g.segs _ _ h7
+      exact ⟨a', h9, h8.mono h10 fun _ h => h⟩
+  · intro r l sec k b hp
+    obtain ⟨h1, h2, h3, h4⟩ := i.snap r l sec k b hp
+    refine ⟨h1, Nat.le_trans h2 g.cur, fun j hj => ?_, h4.mono (g.upTo _) fun _ h => h⟩
+    obtain ⟨a, h6, h7⟩ := h3 j hj
+    exact ⟨a, g.upTo _ _ h6, h7⟩
+  · exact i.locked
+
+/-- When nothing new has run and nothing has left. -/
+theorem Told.grow {s s' : C R D L O} (i : Told p s) (g : Grow s s') (ho : s'.order = s.order) (hd : s'.delivered = s.delivered)
+    (hr : ∀ j ∈ s'.refused, j ∈ s.refused ∨ Past s j ∧ ∀ e ∈ s.order, e.id ≠ j)
+    (hc : ∀ (c : Nat) (x : Conn R L O), s'.conns[c]? = some x → s.conns[c]? = some x ∨ ConnOk p s' c x) : Told p s' where
+  conns c x h := by
+    rcases hc c x h with h | h
+    · exact (i.conns c x h).grow g (by rw [hd]; grind)
+    · exact h
+  past := by rw [ho]; exact fun e he => g.past _ (i.past e he)
+  pastD := by rw [hd]; exact fun e he => g.past _ (i.pastD e he)
+  pastR j hj := by
+    rcases hr j hj with h | h
+    · exact g.past _ (i.pastR j h)
+    · exact g.past _ h.1
+  nodup := by rw [ho]; exact i.nodup
+  orderly := by rw [ho]; exact i.orderly
+  delivered := by
+    rw [hd]
+    intro d h
+    obtain ⟨e, h1, h2⟩ := i.delivered d h
+    exact ⟨e, upTo_sub g.cur _ (g.upTo _ _ h1), h2⟩
+  once := by rw [hd]; exact i.once
+  refused := by
+    rw [ho]
+    intro j hj
+    rcases hr j hj with h | h
+    · exact i.refused j h
+    · exact h.2
+
+theorem Past.set {s s' : C R D L O} {c : Nat} {x y : Conn R L O} (hx : s.conns[c]? = some x) (hs : s'.conns = s.conns.set c y)
+    (h : ∀ q n, x.did q n → y.did q n) : ∀ i, Past s i → Past s' i := by
+  intro i ⟨z, hz, hd⟩
+  have hc : c < s.conns.length := by grind
+  rw [Past, hs]
+  by_cases hi : c = i.1
+  · subst hi
+    rw [hx] at hz; cases hz
+    exact ⟨y, by rw [List.getElem?_set]; simp [hc], h _ _ hd⟩
+  · exact ⟨z, by rw [List.getElem?_set_ne hi]; exact hz, hd⟩
+
+theorem Past.same {s s' : C R D L O} (hs : s'.conns = s.conns) : ∀ i, Past s i → Past s' i := by
+  intro i ⟨z, hz, hd⟩; exact ⟨z, by rw [hs]; exact hz, hd⟩
+
+theorem Grow.sameSegs {s s' : C R D L O} (hd : ∀ d ∈ s.delivered, d ∈ s'.delivered) (hc : s.cur ≤ s'.cur) (hg : s'.gen = s.gen ∧ s'.ends = s.ends) (hs : s'.segs = s.segs)
+    (hp : ∀ i, Past s i → Past s' i) : Grow s s' where
+  delivered := hd
+  cur := hc
+  gen := hg
+  upTo j e he := by simpa only [C.upTo, hs] using he
+  segs j g hj := ⟨g, by rw [hs]; exact hj, fun _ h => h⟩
+  order e he := .inl (by simpa only [C.order, hs] using he)
+  past := hp
+
+/-- What a connection does before its section runs. -/
+theorem Told.begin {s s' : C R D L O} (i : Told p s) {c x y} (hx : s.conns[c]? = some x) (hs : s'.conns = s.conns.set c y)
+    (hsegs : s'.segs = s.segs) (hcur : s'.cur = s.cur) (hg : s'.gen = s.gen ∧ s'.ends = s.ends) (hd : s'.delivered = s.delivered)
+    (hr : s'.refused = s.refused) (h : ∀ q n, x.did q n → y.did q n) (hy : ConnOk p s' c y) : Told p s' := by
+  refine i.grow (.sameSegs (by rw [hd]; exact fun _ h => h) (by omega) hg hsegs (Past.set hx hs h)) (by simp only [C.order, hsegs]) hd (by rw [hr]; exact fun _ h => .inl h) ?_
+  intro c' z hz
+  rw [hs, List.getElem?_set] at hz
+  split at hz
+  · split at hz
+    · cases hz; rename_i h _; subst h; exact .inr hy
+    · cases hz
+  · exact .inl hz
+
+theorem went_did {x : Conn R L O} {w : Wait O} {r : R} {sec : Nat} {b : Bool} {n : Option L}
+    (h : ∀ q m, x.did q m ↔ q < x.req ∨ q = x.req ∧ m < sec) :
+    (∀ q m, x.did q m → (x.went w r sec b n).did q m) ∧ (x.went w r sec b n).did x.req sec := by
+  have hw : ∀ q m, (x.went w r sec b n).did q m ↔ q < x.req ∨ q = x.req ∧ (n = none ∨ m < sec + 1) := by
+    intro q m; cases n <;> simp [Conn.did, Conn.went]
+  exact ⟨fun q m hd => (hw q m).mpr (by have := (h q m).mp hd; omega), (hw _ _).mpr (.inr ⟨rfl, .inr (by omega)⟩)⟩
+
+/-- A section has run: `e` stands behind `U` in the order, before `M`. -/
+theorem Told.add {s s' : C R D L O} (i : Told p s) {c x r l sec w n U M must} {e : Exec R L O} (hx : s.conns[c]? = some x)
+    (hq : x.queue = []) (hdid : ∀ q m, x.did q m ↔ q < x.req ∨ q = x.req ∧ m < sec)
+    (hs : s'.conns = s.conns.set c (x.went w r sec must n))
+    (he : e.id = (c, x.req, sec) ∧ e.r = r ∧ e.l = l ∧ e.next = n) (ho : s.order = U ++ M) (ho' : s'.order = U ++ e :: M)
+    (hb : ∀ j ∈ e.before, ∃ a ∈ U, a.id = j) (hgo : Goes p U e.before c x.req r l sec)
+    (hw : w.id = e.id ∧ w.out = e.out ∧ w.gen = s.gen ∧ (w.free = true → w.k ≤ s.cur)) (hat : ∃ g, s'.segs[w.k]? = some g ∧ e ∈ g.execs)
+    (hcur : s'.cur = s.cur) (hg : s'.gen = s.gen ∧ s'.ends = s.ends) (hd : s'.delivered = s.delivered) (hr : s'.refused = s.refused)
+    (hup : ∀ j, ∀ a ∈ s.upTo j, a ∈ s'.upTo j)
+    (hsegs : ∀ (j : Nat) (g : Seg R D L O), s.segs[j]? = some g → ∃ g', s'.segs[j]? = some g' ∧ ∀ a ∈ g.execs, a ∈ g'.execs) : Told p s' := by
+  obtain ⟨e1, e2, e3, e4⟩ := he
+  obtain ⟨w1, w2, w3, w4⟩ := hw
+  have hclen : c < s.conns.length := by grind
+  have hnew : ¬ Past s e.id := by
+    rintro ⟨z, hz, hdz⟩
+    rw [e1] at hz hdz
+    simp only at hz hdz
+    rw [hx] at hz; cases hz
+    rw [hdid] at hdz; omega
+  have hwd := went_did (w := w) (r := r) (b := must) (n := n) hdid
+  have grow : Grow s s' := by
+    refine ⟨by rw [hd]; exact fun _ h => h, by omega, hg, hup, hsegs, ?_, Past.set hx hs hwd.1⟩
+    intro a ha
+    rw [ho'] at ha
+    rw [ho]
+    by_cases h : a = e
+    · subst h; exact .inr hnew
+    · exact .inl (by simp only [List.mem_append, List.mem_cons] at ha ⊢; grind)
+  have hc' : s'.conns[c]? = some (x.went w r sec must n) := by rw [hs, List.getElem?_set]; simp [hclen]
+  have hpe : Past s' e.id := ⟨_, by rw [e1]; exact hc', by rw [e1]; exact hwd.2⟩
+  have hme : ConnOk p s' c (x.went w r sec must n) := by
+    refine ⟨by simp [Conn.went, hq], ?_, ?_, ?_, ?_⟩
+    · intro w' hw'
+      simp only [Conn.went, hq, List.nil_append, List.mem_singleton] at hw'
+      subst hw'
+      refine ⟨by simp [w1, e1], ⟨by simpa [w1] using hpe, by simp [w3, hg.1], by simpa [hcur] using w4, ?_, ?_, ?_⟩⟩
+      · intro d h h'
+        rw [hd] at h
+        exact hnew (by have := i.pastD d h; rwa [h', w1] at this)
+      · intro _
+        obtain ⟨g, h1, h2⟩ := hat
+        exact ⟨g, e, h1, h2, w1.symm, w2.symm⟩
+      · intro h; exact absurd (.inr (.inl (by simp [w3, hg.1]))) h
+    · intro r' l' sec' must' clk hp'
+      cases n with
+      | none => simp [Conn.went] at hp'
+      | some l₁ =>
+        simp only [Conn.went, Phase.ready.injEq] at hp'
+        obtain ⟨rfl, rfl, rfl, rfl, rfl⟩ := hp'
+        refine ⟨by simp [Conn.went, hq], ?_⟩
+        intro w' hw'
+        simp only [Conn.went, hq, List.nil_append, List.mem_singleton] at hw'
+        subst hw'
+        refine ⟨by omega, by simp, fun _ => ?_⟩
+        obtain ⟨g, h1, h2⟩ := hat
+        exact ⟨g, h1, by simp [w1, e1, Conn.went], e, h2, e1, e2, e4⟩
+    · intro r' l' sec' k b hp'; cases n <;> simp [Conn.went] at hp'
+    · intro r' l' sec' k t0 clk b hp'; cases n <;> simp [Conn.went] at hp'
+  constructor
+  · intro c' z hz
+    by_cases h : c = c'
+    · subst h; rw [hc'] at hz; cases hz; exact hme
+    · rw [hs, List.getElem?_set_ne h] at hz
+      exact (i.conns c' z hz).grow grow (by rw [hd]; exact fun d h => .inl h)
+  · intro a ha
+    rcases grow.order a ha with h | h
+    · exact grow.past _ (i.past a h)
+    · have : a = e := by
+        apply Classical.byContradiction
+        intro hne
+        rw [ho'] at ha
+        have : a ∈ s.order := by rw [ho]; simp only [List.mem_append, List.mem_cons] at ha ⊢; grind
+        exact h (i.past a this)
+      rw [this]; exact hpe
+  · rw [hd]; exact fun d h => grow.past _ (i.pastD d h)
+  · rw [hr]; exact fun d h => grow.past _ (i.pastR d h)
+  · have h1 := i.nodup
+    have h2 : e.id ∉ s.order.map (·.id) := by
+      intro h
+      obtain ⟨a, ha, h'⟩ := List.mem_map.mp h
+      exact hnew (h' ▸ i.past a ha)
+    rw [ho] at h1 h2
+    rw [ho']
+    simp only [List.map_append, List.map_cons, List.nodup_append, List.nodup_cons, List.mem_append, List.mem_cons] at h1 h2 ⊢
+    grind
+  · have h1 := i.orderly
+    rw [ho, Orderly.append] at h1
+    rw [ho', Orderly.append]
+    refine ⟨h1.1, ?_⟩
+    simp only [List.nil_append, Orderly] at h1 ⊢
+    refine ⟨hb, by rw [e1, e2, e3]; exact hgo, h1.2.mono fun a h => List.mem_append_left _ h⟩
+  · rw [hd, hcur]
+    intro d h
+    obtain ⟨a, h1, h2⟩ := i.delivered d h
+    exact ⟨a, hup _ a h1, h2⟩
+  · rw [hd]; exact i.once
+  · rw [hr]
+    intro j hj a ha
+    rcases grow.order a ha with h | h
+    · exact i.refused j hj a h
+    · intro h'; exact h (h' ▸ i.pastR j hj)
+
+/-- An answer leaves, or its request is told that nothing happened. -/
+theorem Told.queue {s s' : C R D L O} (i : Told p s) {c x w rest y} (hx : s.conns[c]? = some x) (hq : x.queue = w :: rest)
+    (hs : s'.conns = s.conns.set c y) (hy : y.req = x.req ∧ y.queue = rest ∧ (y.phase = x.phase ∨ y.phase = .idle ∧ w.more = true))
+    (hsegs : s'.segs = s.segs) (hcur : s'.cur = s.cur) (hg : s'.gen = s.gen ∧ s'.ends = s.ends)
+    (h : w.alive s ∧ w.k ≤ s.cur ∧ s'.refused = s.refused ∧ s'.delivered = s.delivered ++ [(w.id, w.out)] ∧ y.phase = x.phase ∨
+      ¬ w.alive s ∧ s'.refused = s.refused ++ [w.id] ∧ s'.delivered = s.delivered ∧ (w.more = true → y.phase = .idle)) : Told p s' := by
+  have hclen : c < s.conns.length := by grind
+  have ix := i.conns c x hx
+  have hrest : rest = [] := by have := ix.one; rw [hq] at this; cases rest <;> simp_all
+  subst hrest
+  obtain ⟨hwc, hwo⟩ := ix.waits w (by simp [hq])
+  have hdid : ∀ q m, x.did q m → y.did q m := by
+    intro q m h
+    rcases hy.2.2 with h1 | h1 <;> simp only [Conn.did, hy.1, h1] at h ⊢
+    · exact h
+    · rcases h with h | h
+      · exact .inl h
+      · exact .inr ⟨h.1, trivial⟩
+  have grow : Grow s s' := .sameSegs (by
+    rcases h with h | h
+    · rw [h.2.2.2.1]; exact fun d hd => List.mem_append_left _ hd
+    · rw [h.2.2.1]; exact fun d hd => hd) (by omega) hg hsegs (Past.set hx hs hdid)
+  have hord : s'.order = s.order := by simp only [C.order, hsegs]
+  have hup : ∀ j, s'.upTo j = s.upTo j := by intro j; simp only [C.upTo, hsegs]
+  have hc' : s'.conns[c]? = some y := by rw [hs, List.getElem?_set]; simp [hclen]
+  have hdel : ∀ d ∈ s'.delivered, d ∈ s.delivered ∨ d = (w.id, w.out) := by
+    rcases h with h | h
+    · rw [h.2.2.2.1]; intro d hd; simpa using hd
+    · rw [h.2.2.1]; exact fun d hd => .inl hd
+  have hyo : ConnOk p s' c y := by
+    refine ⟨by simp [hy.2.1], by simp [hy.2.1], ?_, ?_, ?_⟩
+    · intro r l sec must clk hp
+      have hph : x.phase = .ready r l sec must clk := by rcases hy.2.2 with h1 | h1 <;> simp_all
+      obtain ⟨_, h3⟩ := ix.ready r l sec must clk hph
+      refine ⟨fun _ => ?_, by simp [hy.2.1]⟩
+      obtain ⟨_, h5, h6⟩ := h3 w (by simp [hq])
+      rcases h with h | h
+      · obtain ⟨g, h7, h8⟩ := h6 h.1
+        rw [hup, hcur, hy.1, h.2.2.2.1]
+        exact h8.mono (fun e he => upTo_sub h.2.1 e (at_upTo h7 e he)) (by simp)
+      · have := h.2.2.2 h5; simp_all
+    · intro r l sec k b hp
+      have hph : x.phase = .snap r l sec k b := by rcases hy.2.2 with h1 | h1 <;> simp_all
+      have := (ix.snap r l sec k b hph).1; simp_all
+    · intro r l sec k t0 clk b hp
+      have hph : x.phase = .locked r l sec k t0 clk b := by rcases hy.2.2 with h1 | h1 <;> simp_all
+      exact ix.locked _ _ _ _ _ _ _ hph
+  constructor
+  · intro c' z hz
+    by_cases h : c = c'
+    · subst h; rw [hc'] at hz; cases hz; exact hyo
+    · rw [hs, List.getElem?_set_ne h] at hz
+      refine (i.conns c' z hz).grow grow fun d hd => ?_
+      rcases hdel d hd with h1 | h1
+      · exact .inl h1
+      · subst h1; exact .inr (by rw [hwc]; exact h)
+  · rw [hord]; exact fun e he => grow.past _ (i.past e he)
+  · intro d hd
+    rcases hdel d hd with h1 | h1
+    · exact grow.past _ (i.pastD d h1)
+    · subst h1; exact grow.past _ hwo.past
+  · intro j hj
+    rcases h with h | h
+    · rw [h.2.2.1] at hj; exact grow.past _ (i.pastR j hj)
+    · rw [h.2.1] at hj
+      rcases List.mem_append.mp hj with hj | hj
+      · exact grow.past _ (i.pastR j hj)
+      · simp only [List.mem_singleton] at hj; subst hj; exact grow.past _ hwo.past
+  · rw [hord]; exact i.nodup
+  · rw [hord]; exact i.orderly
+  · intro d hd
+    rw [hup, hcur]
+    rcases hdel d hd with h1 | h1
+    · exact i.delivered d h1
+    · subst h1
+      rcases h with h | h
+      · obtain ⟨g, e, h2, h3, h4⟩ := hwo.there h.1
+        exact ⟨e, upTo_sub h.2.1 e (at_upTo h2 e h3), h4⟩
+      · rw [h.2.2.1] at hd; exact i.delivered _ hd
+  · rcases h with h | h
+    · rw [h.2.2.2.1, List.map_append, List.nodup_append]
+      refine ⟨i.once, by simp, ?_⟩
+      intro a ha b hb
+      obtain ⟨d, hd, rfl⟩ := List.mem_map.mp ha
+      simp only [List.map_cons, List.map_nil, List.mem_singleton] at hb
+      subst hb
+      exact hwo.fresh d hd
+    · rw [h.2.2.1]; exact i.once
+  · rw [hord]
+    intro j hj
+    rcases h with h | h
+    · rw [h.2.2.1] at hj; exact i.refused j hj
+    · rw [h.2.1] at hj
+      rcases List.mem_append.mp hj with hj | hj
+      · exact i.refused j hj
+      · simp only [List.mem_singleton] at hj; subst hj; exact hwo.gone h.1
+
+/-- Back to the tables after `m` changes: what was cut off had not been told to anybody. -/
+theorem Told.cut {s s' : C R D L O} (i : Told p s) {m : Nat} (hup : ∀ j, s'.upTo j = s.upTo (min j m))
+    (hord : ∃ rest, s.order = s'.order ++ rest) (hcur : s.cur ≤ s'.cur ∧ s'.cur ≤ m) (hd : s'.delivered = s.delivered)
+    (hr : s'.refused = s.refused) (hp : ∀ j, Past s j → Past s' j)
+    (hc : ∀ (c : Nat) (y : Conn R L O), s'.conns[c]? = some y → ConnOk p s' c y) : Told p s' := by
+  obtain ⟨rest, hrest⟩ := hord
+  have hsub : ∀ e ∈ s'.order, e ∈ s.order := by rw [hrest]; exact fun e he => List.mem_append_left _ he
+  refine ⟨hc, fun e he => hp _ (i.past e (hsub e he)), by rw [hd]; exact fun d h => hp _ (i.pastD d h), by rw [hr]; exact fun d h => hp _ (i.pastR d h),
+    ?_, ?_, ?_, by rw [hd]; exact i.once, by rw [hr]; exact fun j hj e he => i.refused j hj e (hsub e he)⟩
+  · have := i.nodup; rw [hrest, List.map_append, List.nodup_append] at this; exact this.1
+  · have := i.orderly; rw [hrest, Orderly.append] at this; exact this.1
+  · rw [hd]
+    intro d h
+    obtain ⟨e, h1, h2⟩ := i.delivered d h
+    exact ⟨e, by rw [hup]; exact upTo_sub (by omega) e h1, h2⟩
+
+theorem gone_after_cut {s : C R D L O} (hn : (s.order.map (·.id)).Nodup) {m k : Nat} (hmk : m < k) {g : Seg R D L O} (hg : s.segs[k]? = some g)
+    {e} (he : e ∈ g.execs) : ∀ e' ∈ s.upTo m, e'.id ≠ e.id := by
+  intro e' he' heq
+  have hk : k ≤ s.last := by have : k < s.segs.length := by grind
+                             simp only [C.last]; omega
+  obtain ⟨r1, h1⟩ := upTo_mono s hk
+  rw [upTo_last s (Nat.le_refl _)] at h1
+  have h2 : s.upTo k = s.upTo (k - 1) ++ g.execs := by
+    rw [C.upTo, C.upTo, show k - 1 + 1 = k by omega, List.take_add_one, hg, flat_append]; simp [flat]
+  obtain ⟨r2, h3⟩ := upTo_mono s (show m ≤ k - 1 by omega)
+  rw [h1, h2, h3] at hn
+  simp only [List.map_append, List.append_assoc, List.nodup_append] at hn
+  have := hn.2.2 e'.id (List.mem_map_of_mem he') e.id (by simp only [List.mem_append]; exact .inr (.inl (List.mem_map_of_mem he)))
+  exact this heq
+
+theorem getD_snoc (l : List Nat) (a i : Nat) : (l ++ [a]).getD i 0 = if i < l.length then l.getD i 0 else if i = l.length then a else 0 := by
+  simp only [List.getD_eq_getElem?_getD, List.getElem?_append]
+  split
+  · rfl
+  · split
+    · simp_all
+    · rw [List.getElem?_eq_none (by simp; omega)]; rfl
+
+
+theorem eq_of_id {l : List (Exec R L O)} (h : (l.map (·.id)).Nodup) {a b} (ha : a ∈ l) (hb : b ∈ l) (hi : a.id = b.id) : a = b := by
+  induction l with
+  | nil => simp at ha
+  | cons e l ih =>
+    simp only [List.map_cons, List.nodup_cons, List.mem_map, not_exists, not_and, List.mem_cons] at h ha hb
+    grind
+
+/-- What had left when the section began stands before the place that it gets, so the section before it does, too. -/
+theorem Goes.front {s : C R D L O} (hn : (s.order.map (·.id)).Nodup) {U b c q r l sec k} (hU : ∀ e ∈ U, e ∈ s.order)
+    (hb : ∀ i ∈ b, ∃ a ∈ U, a.id = i) (h : Goes p (s.upTo k) b c q r l sec) : Goes p U b c q r l sec := by
+  cases sec with
+  | zero => exact h
+  | succ n =>
+    obtain ⟨h1, a, h2, h3, h4⟩ := h
+    obtain ⟨a', h5, h6⟩ := hb _ h1
+    have : a = a' := eq_of_id hn (order_sub _ a h2) (hU a' h5) (h3.trans h6.symm)
+    subst this
+    exact ⟨h1, a, h5, h3, h4⟩
+
+theorem Told.idle {s s' : C R D L O} (i : Told p s) {c x y} (hx : s.conns[c]? = some x) (hs : s' = { s.setConn c y with refused := s'.refused })
+    (hy : y.req = x.req ∧ y.phase = .idle ∧ (y.queue = [] ∨ y.queue = x.queue))
+    (hr : ∀ j ∈ s'.refused, j ∈ s.refused ∨ ∃ r l k b, x.phase = .snap r l j.2.2 k b ∧ j = (c, x.req, j.2.2)) : Told p s' := by
+  have hdid : ∀ q m, x.did q m → y.did q m := by
+    intro q m h
+    simp only [Conn.did, hy.1, hy.2.1] at h ⊢
+    rcases h with h | h
+    · exact .inl h
+    · exact .inr ⟨h.1, trivial⟩
+  have hcon : s'.conns = s.conns.set c y := by rw [hs]; rfl
+  have hc' : s'.conns[c]? = some y := by rw [hcon, List.getElem?_set]; have : c < s.conns.length := by grind
+                                         simp [this]
+  have grow : Grow s s' := .sameSegs (by rw [hs]; exact fun _ h => h) (by rw [hs]; exact Nat.le_refl _) (by rw [hs]; exact ⟨rfl, rfl⟩)
+    (by rw [hs]; rfl) (Past.set hx hcon hdid)
+  have hdel : s'.delivered = s.delivered := by rw [hs]; rfl
+  have hord : s'.order = s.order := by rw [hs]; rfl
+  have new : ∀ j ∈ s'.refused, j ∈ s.refused ∨ Past s' j ∧ ∀ e ∈ s.order, e.id ≠ j := by
+    intro j hj
+    rcases hr j hj with h | ⟨r, l, k, b, hp, h⟩
+    · exact .inl h
+    · refine .inr ⟨⟨y, by rw [h]; exact hc', by rw [h]; simp [Conn.did, hy.1, hy.2.1]⟩, fun e he heq => ?_⟩
+      obtain ⟨z, hz, hd⟩ := i.past e he
+      rw [heq, h] at hz hd
+      simp only at hz hd
+      rw [hx] at hz; cases hz
+      simp only [Conn.did, hp] at hd; omega
+  have ix := i.conns c x hx
+  have hyo : ConnOk p s' c y := by
+    refine ⟨?_, ?_, by simp [hy.2.1], by simp [hy.2.1], by simp [hy.2.1]⟩
+    · rcases hy.2.2 with h | h <;> simp [h, ix.one]
+    · intro w hw
+      rcases hy.2.2 with h | h
+      · simp [h] at hw
+      · obtain ⟨h1, h2⟩ := ix.waits w (h ▸ hw)
+        exact ⟨h1, h2.grow grow (by rw [hdel]; exact fun d h => .inl h)⟩
+  refine ⟨?_, ?_, ?_, ?_, by rw [hord]; exact i.nodup, by rw [hord]; exact i.orderly, ?_, by rw [hdel]; exact i.once, ?_⟩
+  · intro c' z hz
+    by_cases h : c = c'
+    · subst h; rw [hc'] at hz; cases hz; exact hyo
+    · rw [hcon, List.getElem?_set_ne h] at hz
+      exact (i.conns c' z hz).grow grow (by rw [hdel]; exact fun d h => .inl h)
+  · rw [hord]; exact fun e he => grow.past _ (i.past e he)
+  · rw [hdel]; exact fun e he => grow.past _ (i.pastD e he)
+  · intro j hj
+    rcases new j hj with h | h
+    · exact grow.past _ (i.pastR j h)
+    · exact h.1
+  · rw [hdel]
+    intro d h
+    obtain ⟨e, h1, h2⟩ := i.delivered d h
+    exact ⟨e, upTo_sub grow.cur _ (grow.upTo _ _ h1), h2⟩
+  · rw [hord]
+    intro j hj
+    rcases new j hj with h | h
+    · exact i.refused j h
+    · exact h.2
+
+theorem Told.move {s s' : C R D L O} (n : Nums s) (i : Told p s) (h : Move p s s') : Told p s' := by
+  cases h
+  case start c x r rest hx hp ht hq must =>
+    refine i.begin hx rfl rfl rfl ⟨rfl, rfl⟩ rfl rfl ?_ ?_
+    · intro q m h; simp only [Conn.did, hp] at h ⊢; omega
+    · refine ⟨by simp [hq], by simp [hq], ?_, by simp, by simp⟩
+      intro r' l' sec' must' clk hp'
+      cases hp'
+      exact ⟨fun _ => rfl, by simp [hq]⟩
+  case begin c x r l sec must clk hx hp hq =>
+    obtain ⟨h2, _⟩ := (i.conns c x hx).ready _ _ _ _ _ hp
+    refine i.begin hx rfl rfl rfl ⟨rfl, rfl⟩ rfl rfl ?_ ?_
+    · intro q m h; simpa only [Conn.did, hp] using h
+    · refine ⟨by simp [hq], by simp [hq], by simp, ?_, by simp⟩
+      intro r' l' sec' k b hp'
+      cases hp'
+      refine ⟨hq, Nat.le_refl _, ?_, h2 hq⟩
+      intro j hj
+      obtain ⟨d, hd, rfl⟩ := List.mem_map.mp hj
+      obtain ⟨e, h4, h5, _⟩ := i.delivered d hd
+      exact ⟨e, h4, h5⟩
+  case again c x r l k b hx hp must =>
+    obtain ⟨h1, _⟩ := (i.conns c x hx).snap _ _ _ _ _ hp
+    refine i.begin hx rfl rfl rfl ⟨rfl, rfl⟩ rfl rfl ?_ ?_
+    · intro q m h; simpa only [Conn.did, hp] using h
+    · refine ⟨by simp [h1], by simp [h1], ?_, by simp, by simp⟩
+      intro r' l' sec' must' clk hp'
+      cases hp'
+      exact ⟨fun _ => rfl, by simp [h1]⟩
+  case saw c x r l sec k₀ b k g t pre post o nx free must hx hp hg hs hb h1 h2 ha hf =>
+    obtain ⟨h3, _, _, h4⟩ := (i.conns c x hx).snap _ _ _ _ _ hp
+    have hord := order_front hg hs
+    have hU : ∀ e ∈ s.front k g pre, e ∈ s.order := by rw [hord]; exact fun e he => List.mem_append_left _ he
+    have hup := upTo_saw (s' := { s.setConn c (x.went ⟨(c, x.req, sec), o, free, k, s.gen, false⟩ r sec must nx) with
+        segs := modifyAt s.segs k fun g => { g with reads := pre ++ ⟨(c, x.req, sec), r, l, t, false, o, nx, b⟩ :: post } }) hg hs rfl
+    refine i.add (e := ⟨(c, x.req, sec), r, l, t, false, o, nx, b⟩) (U := s.front k g pre) (M := s.behind k post) hx h3
+      (by intro q m; simp only [Conn.did, hp]) rfl ⟨rfl, rfl, rfl, rfl⟩ hord ?_ hb (h4.front i.nodup hU hb) ⟨rfl, rfl, rfl, hf⟩ ?_ rfl ⟨rfl, rfl⟩ rfl rfl ?_ ?_
+    · rcases hup (max k s.last) with ⟨_, _⟩ | ⟨_, m, hm, hu⟩
+      · omega
+      · rw [upTo_last s (by omega), hord, List.append_cancel_left_eq] at hm
+        rw [upTo_last _ (by simp only [C.last, length_modifyAt]; omega), ← hm] at hu
+        exact hu
+    · exact ⟨_, by rw [getElem?_modifyAt]; simp [hg]; rfl, by simp [Seg.execs]⟩
+    · intro j a ha'
+      rcases hup j with ⟨_, h⟩ | ⟨_, m, h5, h6⟩
+      · exact h.symm ▸ ha'
+      · refine h6.symm ▸ ?_
+        rw [h5] at ha'; simp only [List.mem_append, List.mem_cons] at ha' ⊢; grind
+    · intro j g₀ hj
+      by_cases hjk : k = j
+      · subst hjk
+        rw [hg] at hj; cases hj
+        exact ⟨_, by rw [getElem?_modifyAt]; simp [hg]; rfl, by simp only [Seg.execs, hs]; grind⟩
+      · exact ⟨g₀, by rw [getElem?_modifyAt]; simp [hjk, hj], fun _ h => h⟩
+  case commit c x r l sec k₀ b g t d o nx must hx hp hg h1 ha =>
+    obtain ⟨h3, h5, h6, h4⟩ := (i.conns c x hx).snap _ _ _ _ _ hp
+    have ne := n.ne
+    have hlen : s.segs.length = s.last + 1 := by simp only [C.last]; omega
+    have hb : ∀ i ∈ b, ∃ a ∈ s.order, a.id = i := fun j hj => by obtain ⟨a, h7, h8⟩ := h6 j hj; exact ⟨a, order_sub _ a h7, h8⟩
+    refine i.add (e := ⟨(c, x.req, sec), r, l, t, true, o, nx, b⟩) (U := s.order) (M := []) hx h3
+      (by intro q m; simp only [Conn.did, hp]) rfl ⟨rfl, rfl, rfl, rfl⟩ (by simp) ?_ hb (h4.mono (order_sub _) fun _ h => h) ⟨rfl, rfl, rfl, by simp⟩ ?_ rfl ⟨rfl, rfl⟩ rfl rfl ?_ ?_
+    · show flat (_ ++ _) = _
+      rw [flat_append]; simp [flat, C.order, Seg.execs]
+    · exact ⟨⟨d, some ⟨(c, x.req, sec), r, l, t, true, o, nx, b⟩, [], none⟩, by simp only [← hlen]; simp, by simp [Seg.execs]⟩
+    · intro j a ha'
+      rcases upTo_snoc (s' := { s.setConn c (x.went ⟨(c, x.req, sec), o, false, s.last + 1, s.gen, false⟩ r sec must nx) with
+        segs := s.segs ++ [⟨d, some ⟨(c, x.req, sec), r, l, t, true, o, nx, b⟩, [], none⟩] }) ne rfl j with ⟨_, h⟩ | ⟨_, h⟩
+      · exact h.symm ▸ ha'
+      · exact h.symm ▸ List.mem_append_left _ (order_sub j a ha')
+    · intro j g₀ hj
+      have hjl : j < s.segs.length := by grind
+      exact ⟨g₀, by simp only [List.getElem?_append_left hjl]; exact hj, fun _ h => h⟩
+  case leave c x w rest hx hq hv =>
+    have hwo := ((i.conns c x hx).waits w (by simp [hq])).2
+    refine i.queue hx hq rfl ⟨rfl, rfl, .inl rfl⟩ rfl rfl ⟨rfl, rfl⟩ (.inl ⟨?_, ?_, rfl, rfl, rfl⟩)
+    · rcases hv with h | h | h
+      · exact .inl h
+      · exact .inr (.inl h.1)
+      · exact .inr (.inr h.2)
+    · rcases hv with h | h | h
+      · exact hwo.free h
+      · exact h.2
+      · have h1 : w.gen < s.ends.length := by rw [n.gens]; have := hwo.gen; omega
+        have h2 := n.endsLe (s.ends.getD w.gen 0) (by rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem h1]; simp)
+        omega
+  case lost c x w rest hx hq hv =>
+    refine i.queue hx hq rfl ⟨rfl, rfl, ?_⟩ rfl rfl ⟨rfl, rfl⟩ (.inr ⟨?_, rfl, rfl, by intro h; simp [h]⟩)
+    · cases w.more <;> simp
+    · simp only [Wait.alive, not_or]
+      refine ⟨by simp [hv.1], hv.2.1, by omega⟩
+  case refuse c x r l sec k b hx hp =>
+    refine i.idle (y := { x with phase := .idle }) hx rfl ⟨rfl, rfl, .inr rfl⟩ ?_
+    intro j hj
+    rcases List.mem_append.mp hj with hj | hj
+    · exact .inl hj
+    · simp only [List.mem_singleton] at hj; subst hj; exact .inr ⟨r, l, k, b, hp, rfl⟩
+  case hangup c x hx => exact i.idle (y := { x with phase := .idle, queue := [] }) hx rfl ⟨rfl, rfl, .inl rfl⟩ fun j hj => .inl hj
+  case stored m h =>
+    exact i.grow (.sameSegs (fun _ h => h) h.1 ⟨rfl, rfl⟩ rfl (Past.same rfl)) rfl rfl (fun _ h => .inl h) (fun _ _ h => .inl h)
+  case back =>
+    have hup : ∀ j, ({ s with segs := s.segs.take (s.cur + 1), gen := s.gen + 1, ends := s.ends ++ [s.cur] } : C R D L O).upTo j = s.upTo (min j s.cur) := upTo_cut rfl
+    have hcl := n.cur
+    have hget : ∀ (j : Nat) (g : Seg R D L O), s.segs[j]? = some g → j ≤ s.cur → (s.segs.take (s.cur + 1))[j]? = some g := by
+      intro j g hg hj; rw [List.getElem?_take]; simp [hg]; omega
+    refine i.cut hup ?_ ⟨Nat.le_refl _, Nat.le_refl _⟩ rfl rfl (Past.same rfl) ?_
+    · refine ⟨flat (s.segs.drop (s.cur + 1)), ?_⟩
+      show flat s.segs = flat _ ++ _
+      rw [← flat_append, List.take_append_drop]
+    · intro c y hy
+      have iy := i.conns c y hy
+      have halive : ∀ w ∈ y.queue, w.alive { s with segs := s.segs.take (s.cur + 1), gen := s.gen + 1, ends := s.ends ++ [s.cur] } → w.alive s ∧ w.k ≤ s.cur := by
+        intro w hw ha
+        have hwo := (iy.waits w hw).2
+        rcases ha with h | h | h
+        · exact ⟨.inl h, hwo.free h⟩
+        · have := hwo.gen; simp only at h; omega
+        · simp only at h
+          by_cases h1 : w.gen = s.gen
+          · rw [h1, ← n.gens, getD_snoc] at h
+            simp at h
+            exact ⟨.inr (.inl h1), h⟩
+          · have h2 : w.gen < s.ends.length := by rw [n.gens]; have := hwo.gen; omega
+            rw [getD_snoc, ite_eq_left h2] at h
+            have h3 := n.endsLe (s.ends.getD w.gen 0) (by rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem h2]; simp)
+            exact ⟨.inr (.inr h), by omega⟩
+      refine ⟨iy.one, fun w hw => ?_, ?_, ?_, iy.locked⟩
+      · obtain ⟨h1, hwo⟩ := iy.waits w hw
+        refine ⟨h1, hwo.past, by have := hwo.gen; simp only; omega, hwo.free, hwo.fresh, ?_, ?_⟩
+        · intro ha
+          obtain ⟨h2, h3⟩ := halive w hw ha
+          obtain ⟨g, e, h4, h5, h6⟩ := hwo.there h2
+          exact ⟨g, e, hget _ _ h4 h3, h5, h6⟩
+        · intro ha e he
+          have he : e ∈ s.upTo s.cur := he
+          by_cases h2 : w.alive s
+          · have h3 : s.cur < w.k := by
+              refine Nat.lt_of_not_le fun h3 => ha ?_
+              rcases h2 with h | h | h
+              · exact .inl h
+              · refine .inr (.inr ?_)
+                simp only
+                rw [h, ← n.gens, getD_snoc]; simpa using h3
+              · by_cases h4 : w.gen < s.ends.length
+                · refine .inr (.inr ?_); simp only; rw [getD_snoc, ite_eq_left h4]; exact h
+                · have := hwo.gen; have := n.gens
+                  refine .inr (.inr ?_)
+                  simp only
+                  rw [show w.gen = s.ends.length by omega, getD_snoc]; simpa using h3
+            obtain ⟨g, a, h4, h5, h6, _⟩ := hwo.there h2
+            rw [← h6]
+            exact gone_after_cut i.nodup h3 h4 h5 e he
+          · exact hwo.gone h2 e (order_sub _ e he)
+      · intro r l sec must clk hp
+        obtain ⟨h2, h3⟩ := iy.ready r l sec must clk hp
+        refine ⟨fun h => by rw [hup, Nat.min_self]; exact h2 h, fun w hw => ?_⟩
+        obtain ⟨h4, h5, h6⟩ := h3 w hw
+        refine ⟨h4, h5, fun ha => ?_⟩
+        obtain ⟨h7, h8⟩ := halive w hw ha
+        obtain ⟨g, h9, h10⟩ := h6 h7
+        exact ⟨g, hget _ _ h9 h8, h10⟩
+      · intro r l sec k' b hp
+        obtain ⟨h1, h2, h3, h4⟩ := iy.snap r l sec k' b hp
+        rw [hup, Nat.min_eq_left h2]
+        exact ⟨h1, h2, h3, h4⟩
+  case restart m h =>
+    refine i.cut (upTo_cut rfl) ?_ ⟨h.1, Nat.le_refl _⟩ rfl rfl ?_ ?_
+    · refine ⟨flat (s.segs.drop (m + 1)), ?_⟩
+      show flat s.segs = flat _ ++ _
+      rw [← flat_append, List.take_append_drop]
+    · intro j ⟨y, hy, hd⟩
+      refine ⟨{ y with phase := .idle, queue := [] }, by simp [hy], ?_⟩
+      simp only [Conn.did] at hd ⊢; grind
+    · intro c y hy
+      obtain ⟨z, _, rfl⟩ : ∃ z, s.conns[c]? = some z ∧ { z with phase := .idle, queue := [] } = y := by simpa using hy
+      exact ⟨by simp, by simp, by simp, by simp, by simp⟩
+
+/-! ## The theorem of the core -/
+
+structure Inv (p : Prog R D L O) (d₀ : D) (s : C R D L O) : Prop where
+  nums : Nums s
+  serial : SerialOk p d₀ s
+  clock : s.order.Pairwise fun a b => a.t ≤ b.t
+  told : Told p s
+
+def C.init (d : D) (todo : List (List R)) : C R D L O :=
+  { segs := [⟨d, none, [], none⟩], cur := 0, gen := 0, ends := [], conns := todo.map fun t => ⟨t, 0, .idle, []⟩, delivered := [], refused := [] }
+
+theorem Inv.init (d₀ : D) (todo : List (List R)) : Inv p d₀ (C.init d₀ todo) where
+  nums := by constructor <;> simp [C.init]
+  serial := by
+    constructor
+    · intro k g h
+      cases k with
+      | zero => simp only [C.init, List.getElem?_cons_zero, Option.some.injEq] at h; subst h; simp [C.init, C.upTo, flat, Seg.execs, Serial]
+      | succ k => simp [C.init] at h
+    · simp [C.init]
+  clock := by simp [C.init, C.order, Seg.execs]
+  told := by
+    constructor <;> simp [C.init, C.order, Seg.execs, Orderly]
+    intro c x _
+    exact ⟨by simp, by simp, by simp, by simp, by simp⟩
+
+theorem Inv.move {d₀ : D} {s s' : C R D L O} (i : Inv p d₀ s) (m : Move p s s') : Inv p d₀ s' :=
+  ⟨i.nums.move m, i.serial.move i.nums m, clock_move i.clock m, i.told.move i.nums m⟩
+
+theorem Inv.moves {d₀ : D} {s s' : C R D L O} (i : Inv p d₀ s) (m : Moves p s s') : Inv p d₀ s' := by
+  induction m with
+  | refl => exact i
+  | step _ m ih => exact ih.move m
+
+theorem Inv.right {d₀ : D} {s : C R D L O} (i : Inv p d₀ s) : Right p d₀ s where
+  serial := by
+    have hl : s.last < s.segs.length := by have := i.nums.ne; simp only [C.last]; omega
+    have hg := List.getElem?_eq_getElem hl
+    refine ⟨_, by rw [hg]; rfl, ?_⟩
+    have := i.serial.at_ _ _ hg
+    rwa [upTo_last s (Nat.le_refl _)] at this
+  orderly := i.told.orderly
+  clock := i.clock
+  told d hd := by
+    obtain ⟨e, h1, h2⟩ := i.told.delivered d hd
+    exact ⟨e, order_sub _ e h1, h2⟩
+  once := ⟨i.told.once, i.told.nodup⟩
+  refused := i.told.refused
+
+/-- **The core.** Whatever respects `Move`, behaves as one thread that never forgets what somebody has seen. -/
+theorem core {d₀ : D} {todo : List (List R)} {s : C R D L O} (h : Moves p (C.init d₀ todo) s) : Right p d₀ s := ((Inv.init d₀ todo).moves h).right
+
+end Cores

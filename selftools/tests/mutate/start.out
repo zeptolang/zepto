@@ -1,0 +1,157 @@
+start.zepto:48  GET /shelves/{id}: the check `hidden and not me.admin` is missing
+      if hidden and not me.admin { fail(403, "only for admins") }
+  1 test runs this and still passes. What would notice it: somebody who may not do it asks for it and is answered with 403, "only for admins"
+
+    test "GET /shelves/{id}: is not for everybody" {
+        # begin like the test "items" (start.zepto:99)
+        let id = 1  # a row that belongs to somebody else
+        let token = ""  # the login of somebody who may not do this
+        let r = call("GET", f"/shelves/{id}", token=token)
+        assert r.status == 403, r.body
+    }
+
+start.zepto:49  GET /shelves/{id}: the check `write and me.name != "ann"` is missing
+      if write and me.name != "ann" { fail(403, "you can only read") }
+  1 test runs this and still passes. What would notice it: somebody who may not do it asks for it and is answered with 403, "you can only read"
+
+    test "GET /shelves/{id}: is not for everybody (5)" {
+        # begin like the test "items" (start.zepto:99)
+        let id = 1  # a row that belongs to somebody else
+        let token = ""  # the login of somebody who may not do this
+        let r = call("GET", f"/shelves/{id}", token=token)
+        assert r.status == 403, r.body
+    }
+
+start.zepto:17  User: two rows of User may have the same `name`: `unique` is missing
+      table User { name: str unique, admin: bool = false }
+  2 tests run this and still pass. What would notice it: a second row with the same value is refused
+
+start.zepto:83  GET /both: `rows.extend(Item.all(owner=b))` is missing
+      rows.extend(Item.all(owner=b))
+  1 test runs this and still passes. What would notice it: what `rows` is needed for comes out right
+
+    test "GET /both: what rows is needed for comes out right" {
+        # begin like the test "items" (start.zepto:99)
+        let r = call("GET", "/both?a=text&b=text")
+        assert r.status < 300, r.body
+        # and assert here: what `rows` is needed for comes out right
+    }
+
+start.zepto:82  GET /both: `Item.all(owner=a)` does not look at `owner`
+      let rows = Item.all(owner=a)
+  1 test runs this and still passes. What would notice it: there are rows of Item with another `owner`
+
+    test "GET /both: there are rows of Item with another owner" {
+        # begin like the test "items" (start.zepto:99)
+        let r = call("GET", "/both?a=text&b=text")
+        assert r.status < 300, r.body
+        # and assert here: there are rows of Item with another `owner`
+    }
+
+start.zepto:83  GET /both: `Item.all(owner=b)` does not look at `owner`
+      rows.extend(Item.all(owner=b))
+  1 test runs this and still passes. What would notice it: there are rows of Item with another `owner`
+
+    test "GET /both: there are rows of Item with another owner (2)" {
+        # begin like the test "items" (start.zepto:99)
+        let r = call("GET", "/both?a=text&b=text")
+        assert r.status < 300, r.body
+        # and assert here: there are rows of Item with another `owner`
+    }
+
+start.zepto:47  find_item: the condition `write or i.name == "locked"` does not look at `write`
+      let write = write or i.name == "locked"
+  1 test runs this and still passes. What would notice it: a case that only `write` decides
+
+    test "GET /shelves/{id}: the case with the answer 500" {
+        # begin like the test "items" (start.zepto:99)
+        let id = 1
+        let token = ""  # a login that may do this
+        let r = call("GET", f"/shelves/{id}", token=token)
+        assert r.status == 500, r.body
+    }
+
+start.zepto:47  find_item: the condition `write or i.name == "locked"` does not look at `i.name == "locked"`
+      let write = write or i.name == "locked"
+  1 test runs this and still passes. What would notice it: a case that only `i.name == "locked"` decides
+
+    test "GET /shelves/{id}: the case with the answer 500 (2)" {
+        # begin like the test "items" (start.zepto:99)
+        let id = 1
+        let token = ""  # a login that may do this
+        let r = call("GET", f"/shelves/{id}", token=token)
+        assert r.status == 500, r.body
+    }
+
+start.zepto:84  GET /both: `rows` is not sorted
+      rows.sort(key=r => r.id)
+  1 test runs this and still passes. What would notice it: several entries come in the right order
+
+    test "GET /both: several entries come in the right order" {
+        # begin like the test "items" (start.zepto:99)
+        let r = call("GET", "/both?a=text&b=text")
+        assert r.status < 300, r.body
+        # and assert here: several entries come in the right order
+    }
+
+start.zepto:48  find_item: answers 404 instead of 403
+      if hidden and not me.admin { fail(403, "only for admins") }
+  1 test runs this and still passes. What would notice it: somebody who may not do it asks for it and is answered with 403, "only for admins"
+
+    test "GET /shelves/{id}: is not for everybody (4)" {
+        # begin like the test "items" (start.zepto:99)
+        let id = 1
+        let token = ""  # a login that may do this
+        let r = call("GET", f"/shelves/{id}", token=token)
+        assert r.status == 403, r.body
+    }
+
+start.zepto:49  find_item: answers 404 instead of 403
+      if write and me.name != "ann" { fail(403, "you can only read") }
+  1 test runs this and still passes. What would notice it: somebody who may not do it asks for it and is answered with 403, "you can only read"
+
+    test "GET /shelves/{id}: is not for everybody (8)" {
+        # begin like the test "items" (start.zepto:99)
+        let id = 1
+        let token = ""  # a login that may do this
+        let r = call("GET", f"/shelves/{id}", token=token)
+        assert r.status == 403, r.body
+    }
+
+31 changes: 20 noticed, 11 not noticed by the tests that run them, 0 where no test runs (2 tests, 34 runs)
+2 start.zepto:17 2 unique User | two rows of User may have the same `name`: `unique` is missing |  2
+1 start.zepto:33 4 bound build | `<=` instead of `<` in `i < len(from)` | start 2
+1 start.zepto:34 4 call build | `out.append(from[i])` is missing | start 2
+1 start.zepto:35 4 assign build | `i += 1` is missing | start 2
+1 start.zepto:41 4 none auth | answers 500 instead of 401 when `User.find(name=req.bearer())` is none | items 1
+1 start.zepto:41 5 status auth | answers 403 instead of 401 | items 1
+1 start.zepto:46 4 none find_item | answers 500 instead of 404 when `Item.get(id)` is none | items 1
+1 start.zepto:46 5 status find_item | answers 400 instead of 404 | items 1
+2 start.zepto:47 4 part find_item | the condition `write or i.name == "locked"` does not look at `write` |  1
+2 start.zepto:47 4 part find_item | the condition `write or i.name == "locked"` does not look at `i.name == "locked"` |  1
+2 start.zepto:48 1 check GET /shelves/{id} | the check `hidden and not me.admin` is missing |  1
+1 start.zepto:48 1 check DELETE /shelves/{id} | the check `hidden and not me.admin` is missing | items 1
+4 start.zepto:48 4 part find_item | the condition `hidden and not me.admin` does not look at `hidden` |  0
+4 start.zepto:48 4 part find_item | the condition `hidden and not me.admin` does not look at `not me.admin` |  0
+2 start.zepto:48 5 status find_item | answers 404 instead of 403 |  1
+2 start.zepto:49 1 check GET /shelves/{id} | the check `write and me.name != "ann"` is missing |  1
+1 start.zepto:49 1 check DELETE /shelves/{id} | the check `write and me.name != "ann"` is missing | items 1
+4 start.zepto:49 4 part find_item | the condition `write and me.name != "ann"` does not look at `write` |  0
+4 start.zepto:49 4 part find_item | the condition `write and me.name != "ann"` does not look at `me.name != "ann"` |  0
+2 start.zepto:49 5 status find_item | answers 404 instead of 403 |  1
+1 start.zepto:59 4 none checked | answers 500 instead of 404 when `Item.get(id)` is none | items 1
+1 start.zepto:59 5 status checked | answers 400 instead of 404 | items 1
+1 start.zepto:60 1 check DELETE /items/{id} | the check `drop and i.owner != me.name` is missing | items 1
+1 start.zepto:60 4 part checked | the condition `drop and i.owner != me.name` does not look at `drop` | items 1
+1 start.zepto:60 4 part checked | the condition `drop and i.owner != me.name` does not look at `i.owner != me.name` | items 1
+1 start.zepto:60 5 status checked | answers 404 instead of 403 | items 1
+1 start.zepto:69 2 delete DELETE /shelves/{id} | `find_item(me, id, true, true)` is not deleted | items 1
+1 start.zepto:77 2 delete DELETE /items/{id} | `item_of(me, id, true)` is not deleted | items 1
+2 start.zepto:82 4 filter GET /both | `Item.all(owner=a)` does not look at `owner` |  1
+2 start.zepto:83 4 call GET /both | `rows.extend(Item.all(owner=b))` is missing |  1
+2 start.zepto:83 4 filter GET /both | `Item.all(owner=b)` does not look at `owner` |  1
+2 start.zepto:84 5 sort GET /both | `rows` is not sorted |  1
+1 start.zepto:89 3 check GET /start | the check `n > max` is missing | start 1
+1 start.zepto:89 4 bound GET /start | `>=` instead of `>` in `n > max` | start 1
+1 start.zepto:89 5 status GET /start | answers 409 instead of 400 | start 1
+0 places left alone

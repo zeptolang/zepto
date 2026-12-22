@@ -40,8 +40,8 @@ sh "$here/overflow.sh" "$zepto" > "$t/ovf" || { fail "overflow.sh"; cat "$t/ovf"
 # ZEPTO_TARGET writes for another system, and refuses one that is not supported
 ZEPTO_TARGET=linux/arm64 "$zepto" build --native "$here/numbers.zepto" -o "$t/linux" &&
     [ "$(head -c 4 "$t/linux" | od -An -c | tr -d ' ')" = '177ELF' ] || fail "ZEPTO_TARGET=linux/arm64"
-msg=$(ZEPTO_TARGET=linux/amd64 "$zepto" build --native "$here/numbers.zepto" -o "$t/x" 2>&1)
-[ "$msg" = "native: target linux/amd64 is not supported yet" ] || fail "ZEPTO_TARGET=linux/amd64: $msg"
+msg=$(ZEPTO_TARGET=linux/riscv64 "$zepto" build --native "$here/numbers.zepto" -o "$t/x" 2>&1)
+[ "$msg" = "native: target linux/riscv64 is not supported yet" ] || fail "ZEPTO_TARGET=linux/riscv64: $msg"
 
 [ $bad = 0 ] && echo "MACOS OK" || echo "MACOS FAILED"
 exit $bad

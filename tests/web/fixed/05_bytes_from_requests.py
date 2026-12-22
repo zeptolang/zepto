@@ -34,4 +34,5 @@ for what, got in (("a header", ask("/header", key=b"\xff\xfe")), ("the body", as
 c(ask("/lost", b"x")[0] == 500, "a missing folder is the fault of the program")
 c(ask("/header", key="é".encode())[0] == 204 and ask("/body", "é".encode())[0] == 204, "text is stored")
 c(s.get("/all").json() == ["é", "é"], "and nothing else", s.get("/all").text)
+s.close()
 verdict(c)

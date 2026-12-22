@@ -1,0 +1,85 @@
+# Changes of rows whose row, index and value come from calls, inside each other; the expected lines are those of the same program in Python.
+struct In { n: int, xs: [int] = [] }
+
+table Job {
+    name: str
+    log: [str] = []
+    by: {str: [int]} = {}
+    box: In = In(0)
+    seen: {str} = set()
+}
+
+let asked = 0
+
+fn nj() -> Job {
+    asked += 1
+    return Job.get(asked % 3 + 1) ?? fail("none")
+}
+
+fn say(s: str) -> str {
+    print("say", s, asked)
+    return s
+}
+
+fn show(t: str) {
+    print(t, asked)
+    for j in Job {
+        print(" ", j.name, j.log, j.by, j.box, j.seen)
+    }
+    asked = 0
+}
+
+fn main() {
+    for i in range(3) {
+        Job.add(name=f"j{i}", log=["a", "b"], by={"k": [1, 2]})
+    }
+    nj().log.append(nj().log.pop())
+    show("pop into append")
+    nj().log[len(nj().log) - 2] = nj().name
+    show("index and value")
+    nj().by["k"][0] += nj().by["k"][1]
+    show("deep +=")
+    nj().by[say("z")] = [len(nj().log)]
+    show("map with calls")
+    nj().box.n += 1
+    show("struct field")
+    nj().box.xs.append(nj().id)
+    show("struct list")
+    nj().box.xs += [nj().id, nj().id]
+    show("struct list +=")
+    nj().seen |= {nj().name, say("q")}
+    show("set |=")
+    nj().log += nj().log
+    show("list += list")
+    [nj()][0].log.append("in a list")
+    show("through a list")
+    (if asked == 0 { nj() } else { Job.get(1)! }).log.append("if")
+    show("if")
+    let f = (j: Job) => {
+        j.log.append(say("f"))
+        return j
+    }
+    f(nj()).log.append(f(nj()).name)
+    show("lambda")
+    nj().log = sorted(nj().log)
+    show("whole")
+    nj().log.extend([x for x in nj().log if x != nj().name])
+    show("comprehension")
+    for s in ["p", "q"] {
+        nj().by.setdefault(s, [])
+    }
+    show("setdefault")
+    try {
+        nj().log[99] = "x"
+    } catch e {
+        print(e)
+    }
+    show("error")
+    try {
+        nj().log.append(str(int("x")))
+    } catch e {
+        print(e)
+    }
+    nj().log.append("after")
+    show("after an error")
+}

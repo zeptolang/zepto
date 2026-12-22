@@ -85,6 +85,14 @@ fn headers(n: int) -> int {
     return t + len(a)
 }
 
+fn maybe(xs: [int]?, n: int) -> int {  # a list from the question on, not before: its length must not be read before the loop
+    let t = 0
+    for i in range(n) {
+        if xs != none { t += len(xs) + xs[i % len(xs)] } else { t += 1 }
+    }
+    return t
+}
+
 fn add(a: float, b: float) -> float { return a + b }
 
 fn show(x: float) -> str {  # everything that a program can find out about a float
@@ -120,7 +128,7 @@ fn main() {
     print(count_color([Color.Red, Color.Blue, Color.Red, Color.Green, Color.Red]))
     let t: {str: [int]} = {}
     print(texts(t, 200), len(t))
-    print(headers(50), headers(3))
+    print(headers(50), headers(3), maybe([4, 5, 6], 10), maybe(none, 10))
     nans()
     print("the laws hold")
 }

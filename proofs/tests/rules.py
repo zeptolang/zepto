@@ -196,9 +196,9 @@ RULES = [
     (K, "x86-64: the frame", 'if !framesOk f then throw "a write beside the words of the frame"', 'if false then throw ""'),
     (K, "x86-64: the two readings", "if !bridge P S (xKept.map keptReg) then throw", "if false then throw"),
 ]
-# Without these two the theorem would still be true (the registers of the source can be given the values that the claims compute), but
-# the proof in CheckProof.lean takes the simpler way and uses them. No program shows them.
-PROOF = {"start: values do not depend on each other", "start: one value for each register"}
+# Without these the theorem would still be true, but its proof takes the simpler way and uses them; no program shows them. Start: the registers
+# of the source can be given the values that the claims compute. Error: the block that catches is always a cut point, which forgets the same.
+PROOF = {"start: values do not depend on each other", "start: one value for each register", "error: what was read before may be gone"}
 
 
 def main():

@@ -1,6 +1,6 @@
 """Do the laws hold that the proof takes for granted about the runtime?
 
-usage: laws.py [--zc build/zc] [--random 300] [--seed 1] [--keep DIR] [PATH...]
+usage: laws.py [--zc build/zc] [--irdump build/irdump] [--random 300] [--seed 1] [--keep DIR] [PATH...]
 
 `zcheck` accepts what `optimize` made of a program under the laws of `Env` (Zepto/Term.lean): then the program must do the same with and
 without `optimize`, or a law does not hold in native/rt. So laws.zepto, random programs and the programs PATH are linked from the
@@ -67,51 +67,64 @@ def early(text, claims):
     return "\n".join(out)
 
 
+def run(zc, f, text, opt):
+    """What the module does, linked with `opt 0` or `opt 1`: exit status, output, errors. A text: it cannot be linked."""
+    open(f + ".ir", "w").write(re.sub(r"^opt 1$", f"opt {opt}", text, flags=re.M))
+    r = subprocess.run([zc, "link", f + ".ir", "-o", f], capture_output=True, text=True)
+    if r.returncode: return r.stderr[-300:]
+    try: r = subprocess.run([f], capture_output=True, stdin=subprocess.DEVNULL, timeout=10)
+    except subprocess.TimeoutExpired: return None, b"", b""  # some random programs count to 2^63; then the others must not end either
+    return r.returncode, r.stdout, r.stderr
+
+
+def with_early(ir):
+    """The module of this dump with the early loads, and how many."""
+    r = subprocess.run([ZMEAN, "--early", ir[:-3] + ".dump"], capture_output=True, text=True)
+    if r.returncode: raise ValueError(r.stderr[-300:])
+    return early(open(ir).read(), r.stdout.splitlines()), len(r.stdout.splitlines())
+
+
 def main():
-    a, opt, paths = sys.argv[1:], {"zc": "build/zc", "random": "300", "seed": "1", "keep": ""}, []
+    a, opt, paths = sys.argv[1:], {"zc": "build/zc", "irdump": "build/irdump", "random": "300", "seed": "1", "keep": ""}, []
     while a:
         x = a.pop(0)
         if x.startswith("--") and x[2:] in opt and a: opt[x[2:]] = a.pop(0)
         elif x.startswith("--"): sys.exit(__doc__)
         else: paths.append(x)
-    zc = os.path.abspath(opt["zc"])
+    zc, irdump = os.path.abspath(opt["zc"]), os.path.abspath(opt["irdump"])
     tmp = opt["keep"] or tempfile.mkdtemp(prefix="laws-")
     bad = places()
-    r = subprocess.run([sys.executable, os.path.join(here, "check.py"), "--zc", zc, "--keep", tmp, "--random", opt["random"], "--seed", opt["seed"],
-                        "proofs/tests/laws.zepto", *paths], cwd=root, capture_output=True, text=True)
+    r = subprocess.run([sys.executable, os.path.join(here, "check.py"), "--zc", zc, "--irdump", irdump, "--keep", tmp, "--random", opt["random"],
+                        "--seed", opt["seed"], "proofs/tests/laws.zepto", *paths], cwd=root, capture_output=True, text=True)
     if r.returncode: bad.append(f"check.py: {r.stdout[-500:]}{r.stderr[-500:]}")
     modules, syms = sorted(glob.glob(os.path.join(tmp, "*.ir"))), set()
 
     def one(ir):
-        text, runs = open(ir).read(), []
+        text, f = open(ir).read(), ir[:-3]
         syms.update(l.split()[11] for l in text.splitlines() if l.startswith("call "))
-        if not re.search(r"^opt 1$", text, re.M): return [f"{ir}: no line `opt 1`"], 0
-        r = subprocess.run([ZMEAN, "--early", ir[:-3] + ".dump"], capture_output=True, text=True)
-        if r.returncode: return [f"{ir}: {r.stderr[-300:]}"], 0
-        claims = r.stdout.splitlines(); loads.append(len(claims))
-        for o in "012":  # 2: not optimized, with the early loads
-            f = f"{ir[:-3]}-{o}"
-            t = early(text, claims) if o == "2" else text
-            open(f + ".ir", "w").write(re.sub(r"^opt 1$", "opt 1" if o == "1" else "opt 0", t, flags=re.M))
-            r = subprocess.run([zc, "link", f + ".ir", "-o", f], capture_output=True, text=True)
-            if r.returncode: return [f"{ir}: {r.stderr[-300:]}"], 0
-            try:
-                r = subprocess.run([f], capture_output=True, stdin=subprocess.DEVNULL, timeout=10)
-                runs.append((r.returncode, r.stdout, r.stderr))
-            except subprocess.TimeoutExpired: runs.append((None, b"", b""))  # some random programs count to 2^63; then the other must not end either
-        if open(ir[:-3] + "-0", "rb").read() == open(ir[:-3] + "-1", "rb").read(): return [f"{ir}: `opt` changes nothing"], 0
-        if runs[0][1].endswith(b"the laws hold\n"): held.append(ir)
-        return ([f"{ir}: does something else without `optimize`"] if runs[0] != runs[1] else []) + (
-            [f"{ir}: a marked load at a place where no header is"] if runs[0] != runs[2] else []), len(runs[0][1].splitlines())
+        if not re.search(r"^opt 1$", text, re.M): return [f"{ir}: no line `opt 1`"], 0, 0
+        more, n = with_early(ir)
+        plain, fast, loads = run(zc, f + "-0", text, 0), run(zc, f + "-1", text, 1), run(zc, f + "-2", more, 0)
+        out = []
+        if plain != fast: out.append(f"{ir}: does something else without `optimize`")
+        if plain != loads: out.append(f"{ir}: a marked load at a place where no header is")
+        if open(f + "-0", "rb").read() == open(f + "-1", "rb").read(): out.append(f"{ir}: `opt` changes nothing")
+        if plain[1].endswith(b"the laws hold\n"):
+            held.append(ir)
+            # the test of the test: without the marks that say where an optional is a list, a length is read through null
+            open(f + "-x.ir", "w").write(re.sub(r"^(mov .* eq \d+) 1 ", r"\1 0 ", text, flags=re.M))
+            subprocess.run([irdump, f + "-x.ir", f + "-x.dump"], check=True)
+            if run(zc, f + "-3", with_early(f + "-x.ir")[0], 0)[0] == 0: out.append("loads through null do not show")
+        return out, len(plain[1].splitlines()), n
 
-    lines, held, loads = 0, [], []
+    lines, loads, held = 0, 0, []
     with concurrent.futures.ThreadPoolExecutor(2) as ex:
-        for out, n in ex.map(one, modules): bad += out; lines += n
+        for out, n, m in ex.map(one, modules): bad += out; lines += n; loads += m
     bad += narrow(syms)
     if len(held) != 1: bad.append("laws.zepto did not come to its end")
     if not opt["keep"]: shutil.rmtree(tmp)
     for b in bad: print(b)
-    print(f"{len(modules)} modules with and without optimize, {lines} lines of output, {sum(loads)} early loads of headers, {len(syms)} functions called, {len(bad)} things are not as the proof says")
+    print(f"{len(modules)} modules with and without optimize, {lines} lines of output, {loads} early loads of headers, {len(syms)} functions called, {len(bad)} things are not as the proof says")
     sys.exit(1 if bad or not lines else 0)
 
 

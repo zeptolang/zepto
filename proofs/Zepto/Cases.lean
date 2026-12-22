@@ -111,10 +111,11 @@ def one (S T : List Op × Exit) (killed : List Nat := []) (x : Nat := 1) : Bool 
 #guard one ([.store 8 (n 64) (n 300), look 64], ret [r 9]) ([.store 1 (n 64) (n 300), look 64], ret [r 9])
 #guard one ([.store 8 (n 64) (n 3), look 64], ret [r 9]) ([.store 8 (n 72) (n 3), look 64], ret [r 9])
 #guard one ([.store 8 (n 64) (n 3), look 64], ret [r 9]) ([.store 8 (n 64) (n 4), look 64], ret [r 9])
--- a load goes over a store, a call, the entry of a try; a header goes over a call (`hoist` once did that) and the entry of a try
+-- a load goes over a store, a call, the entry of a try; a header goes over a call (`hoist` once did that) and the entry of a try. (The source
+-- reads the same before, too: that the target may not read there is another rule.)
 #guard one ([.set 4 (mem 64), .store 8 (n 64) (n 3)], ret [r 4]) ([.store 8 (n 64) (n 3), .set 4 (mem 64)], ret [r 4])
-#guard one ([call "grow", .set 4 (mem 0x1000)], ret [r 4]) ([.set 4 (mem 0x1000), call "grow"], ret [r 4])
-#guard one ([call "grow", .set 4 (.hdr 0 (n 0x1000))], ret [r 4]) ([.set 4 (.hdr 0 (n 0x1000)), call "grow"], ret [r 4])
+def over (t : Term) := one ([.set 5 t, call "grow", .set 4 t], ret [r 4]) ([.set 4 t, call "grow"], ret [r 4])
+#guard over (mem 0x1000) && over (.hdr 0 (n 0x1000))
 def early (t : Term) (S : Bool) := prog [([.set 4 t], .jmp 2) , ([], ret []), ([leave_ 0], ret [r 4]), ([.set 4 t], enter_ 0 (if S then 0 else 2) 1)]
 #guard bad (early (mem 0x1000) true) (early (mem 0x1000) false) [at_ 3, at_ 1 (catches := true)]
 #guard bad (early (.hdr 0 (n 0x1000)) true) (early (.hdr 0 (n 0x1000)) false) [at_ 3, at_ 1 (catches := true)]

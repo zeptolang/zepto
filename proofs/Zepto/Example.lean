@@ -30,8 +30,8 @@ header, as `HeadersOk` forbids. `hs`: the marked loads that may follow the block
 def watch (P : Prog) (hs : Heads) : Nat → Nat → Conf env → Option (Result env) × Nat
   | 0, k, _ => (none, k)
   | n + 1, k, c =>
-    if !(hs.from_ c.2.1 c.1).all fun (a, _) => env.canRead c.2.2.world .header (c.2.2.val a) then (none, k) else
-    let k := k + (nextReads c.1 c.2.1).countP fun (kind, _) => kind == .header
+    if !(hs.from_ c.2.1 c.1).all fun (a, _) => env.canRead c.2.2.world (.header (c.2.2.val a)) then (none, k) else
+    let k := k + (nextReads c.1 c.2.1).countP fun a => match a with | .header _ => true | _ => false
     match step P c with | .error r => (some r, k) | .ok c' => watch P hs n k c'
 
 /-- How it ended, the first of the values given back (or the message), what was written, and the number of headers read. -/

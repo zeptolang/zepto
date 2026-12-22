@@ -200,6 +200,11 @@ def Ins.exit? (float : Nat → Bool) (extra : List Term) (i : Ins) : Option Exit
   | "dead" => some .trap
   | _ => none
 
+def Ins.uses (i : Ins) : List Nat := i.a.toList ++ i.b.toList ++ i.c.toList ++ i.args
+
+/-- Registers have smaller numbers: from here on they stand for places that no instruction names (`keptReg`, `excLoc`). -/
+def hidden : Nat := 1000000
+
 /-- The instructions of a function as a program; the last block is where it begins. -/
 def Code.prog (marks : Bool) (extra : List Term) (c : Code) : Except String Prog := do
   let mut blocks := #[]
@@ -209,9 +214,11 @@ def Code.prog (marks : Bool) (extra : List Term) (c : Code) : Except String Prog
     let some exit := last.exit? c.isFloat extra | throw s!"a block ends in {last.op}"
     let there := match exit with | .jmp t => t < c.blocks.size | .br _ t e => t < c.blocks.size && e < c.blocks.size | _ => true
     if !there then throw "a jump to a block that is not there"
+    if last.uses.any (· ≥ hidden) then throw "a register that is none"
     let mut out : Block := { ops := [], exit }
     for i in b.pop.reverse do
       if (i.exit? c.isFloat extra).isSome then throw s!"{i.op} inside a block"
+      if (i.dst.toList ++ i.uses).any (· ≥ hidden) then throw "a register that is none"
       if i.isEnter then
         let (some d, [a]) := (i.dst, i.args) | throw "rt_try_enter with other arguments"
         let t := c.blocks.size + more.size
@@ -224,7 +231,5 @@ def Code.prog (marks : Bool) (extra : List Term) (c : Code) : Except String Prog
 
 /-- The blocks that catch errors, in the order of the tries. -/
 def Prog.handlers (p : Prog) : List Nat := p.blocks.toList.filterMap fun b => match b.exit with | .enter _ _ _ h => some h | _ => none
-
-def Ins.uses (i : Ins) : List Nat := i.a.toList ++ i.b.toList ++ i.c.toList ++ i.args
 
 end Zepto

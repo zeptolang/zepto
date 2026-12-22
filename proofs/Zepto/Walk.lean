@@ -20,7 +20,7 @@ structure Sym where
   nr : Nat := 0
   facts : List (Term × Bool) := []
   tries : List (Int × Nat) := []
-  touched : List (Access × Term) := []
+  touched : List (Access Term) := []
 
 def Sym.getS (y : Sym) (r : Nat) : Option Term := some (y.s.getD r (.reg r))
 def Sym.getT (y : Sym) (r : Nat) : Option Term := y.t[r]?
@@ -85,14 +85,14 @@ inductive SMove
 
 /-- `map_find` only looks (`native/rt/map.c`) and `fma` only computes: where calls change no locations they are operations like others. -/
 def Op.pure : Op → Op
-  | .call (some "map_find") [m, k] (some d) _ => .set d (.find 0 m k)
-  | .call (some "fma") [a, b, c] (some d) _ => .set d (.op3 .fmadd a b c)
+  | o@(.call (some "map_find") [m, k] (some d) pos) => if pos.words 2 then .set d (.find 0 m k) else o
+  | o@(.call (some "fma") [a, b, c] (some d) pos) => if pos.floats 3 then .set d (.op3 .fmadd a b c) else o
   | o => o
 
 def Prog.pure (P : Prog) : Prog := { P with blocks := P.blocks.map fun b => { b with ops := b.ops.map Op.pure } }
 
 /-- What the source read is known by the terms of the addresses. -/
-def Sym.touch (y : Sym) (l : List (Access × Term)) : List (Access × Term) := l.filterMap (fun (k, a) => (y.ofS a).map (k, ·)) ++ y.touched
+def Sym.touch (y : Sym) (l : List (Access Term)) : List (Access Term) := l.filterMap (Access.mapM y.ofS) ++ y.touched
 
 def sMove (y : Sym) : Op → SMove
   | .set d e => match y.ofS e with
@@ -101,14 +101,15 @@ def sMove (y : Sym) : Op → SMove
   | .guard c sym args pos => match (y.ofS c).map normCond with
     | some (u, b) => if y.knows u (!b) then .go y else if y.knows u b && noret sym then .fails sym args pos else .no
     | none => .no
-  | .call f args (some r) _ => match f, args.mapM y.ofS with
+  | .call f args (some r) pos => match f, args.mapM y.ofS with
     | some "map_getOr", some [m, k, d] =>
       let slot := Term.find y.ew m k
-      if y.found m k true then .go { y with s := y.s.insert r (.load y.ew 8 slot), touched := (.bytes 8, slot) :: y.touched }
-      else if y.found m k false then .go { y with s := y.s.insert r d } else .no
+      if !pos.words 3 then .no
+      else if y.found m k true then .go { y with s := y.s.insert r (.load y.ew 8 slot), touched := .bytes 8 slot :: .key m k :: y.touched }
+      else if y.found m k false then .go { y with s := y.s.insert r d, touched := .key m k :: y.touched } else .no
     | some "map_at", some [m, k] =>
       let slot := Term.find y.ew m k
-      if y.found m k true then .go { y with s := y.s.insert r (.load y.ew 8 slot), touched := (.bytes 8, slot) :: y.touched } else .no
+      if pos.words 2 && y.found m k true then .go { y with s := y.s.insert r (.load y.ew 8 slot), touched := .bytes 8 slot :: .key m k :: y.touched } else .no
     | _, _ => .no
   | _ => .no
 
@@ -144,9 +145,9 @@ where go (a : Int) : List (Int × Nat) → Option (List (Int × Nat))
   | (b, _) :: r => if sameOffset a b then some r else go a r
 
 /-- A call that does not come back. -/
-def Sym.stops (y : Sym) (f : Option String) (args : Option (List Term)) : Bool :=
+def Sym.stops (y : Sym) (f : Option String) (args : Option (List Term)) (pos : Site) : Bool :=
   match f, args with
-  | some "map_at", some [m, k] => y.found m k false
+  | some "map_at", some [m, k] => pos.words 2 && y.found m k false
   | some g, _ => noret g
   | none, _ => false
 
@@ -156,9 +157,9 @@ def sameEvent (killed : List Nat) (y : Sym) (s t : Op) : Except String (Option S
   | .store n a v, .store n' a' v' =>
     if n = n' ∧ (y.ofS a).isSome ∧ y.ofS a = y.ofT a' ∧ (y.ofS v).isSome ∧ y.ofS v = y.ofT v' then .ok (some { y with ew := y.ew + 1 })
     else .error s!"store differs: {repr (y.ofS a)} := {repr (y.ofS v)} / {repr (y.ofT a')} := {repr (y.ofT v')}"
-  | .call (some "map_set") [m, k, v] none _, .store n' a' v' => match y.ofS m, y.ofS k, y.ofS v with
+  | .call (some "map_set") [m, k, v] none pos, .store n' a' v' => match y.ofS m, y.ofS k, y.ofS v with
     | some m, some k, some v =>
-      if n' = 8 ∧ y.found m k true ∧ y.ofT a' = some (.find y.ew m k) ∧ y.ofT v' = some v then .ok (some { y with ew := y.ew + 1 })
+      if n' = 8 ∧ pos.words 3 ∧ y.found m k true ∧ y.ofT a' = some (.find y.ew m k) ∧ y.ofT v' = some v then .ok (some { y with ew := y.ew + 1 })
       else .error "map_set against a store: not the slot that was found"
     | _, _, _ => .error "map_set: unknown value"
   | .guard c sym args pos, .guard c' sym' args' pos' => match y.ofS c, y.ofT c' with
@@ -170,7 +171,7 @@ def sameEvent (killed : List Nat) (y : Sym) (s t : Op) : Except String (Option S
     | _, _ => .error "check: unknown value"
   | .call f args dst pos, .call f' args' dst' pos' =>
     if f = f' ∧ (pos = pos' ∨ dst' = none ∧ { pos with dst := none } = pos') ∧ (args.mapM y.ofS).isSome ∧ args.mapM y.ofS = args'.mapM y.ofT then
-      if y.stops f (args.mapM y.ofS) then .ok none else match y.leave f (args.mapM y.ofS) with
+      if y.stops f (args.mapM y.ofS) pos then .ok none else match y.leave f (args.mapM y.ofS) with
         | none => .error "rt_try_leave: not a try that is active"
         | some tries => .ok (some { y with
           s := putDst y.s dst (.res y.nr), t := putDst (eraseAll y.t killed) dst' (.res y.nr)
@@ -211,10 +212,13 @@ def Op.back (op : Op) (a : Term) : Option Term := match op with
   | .set d (.reg q) => some (a.put d q)
   | _ => if a.regs.any (op.dst? == some ·) then none else some a
 
+/-- An exit that looks at no register of the address a. -/
+def Exit.passes (x : Exit) (a : Term) : Bool := !a.regs.any x.uses.contains
+
 /-- The addresses that a program may read headers at from here on. -/
 def Heads.from_ (hs : Heads) (x : Exit) : List Op → List (Term × Nat)
-  | op :: r => op.reads.filterMap (fun (k, a) => if k == .header then some (a, 0) else none) ++ (hs.from_ x r).filterMap fun (a, n) => (op.back a).map (·, n)
-  | [] => x.ahead.flatMap fun t => (hs[t]?.getD []).map fun (a, n) => (a, n + 1)
+  | op :: r => op.reads.filterMap (fun | .header a => some (a, 0) | _ => none) ++ (hs.from_ x r).filterMap fun (a, n) => (op.back a).map (·, n)
+  | [] => (x.ahead.flatMap fun t => (hs[t]?.getD []).map fun (a, n) => (a, n + 1)).filter fun (a, _) => x.passes a
 
 def headsOk (S : Prog) (hs : Heads) : Bool :=
   (List.range hs.size).all fun i => let l := hs.from_ S.blocks[i]!.exit S.blocks[i]!.ops; (hs[i]?.getD []).all fun (a, n) => l.any fun (b, m) => b == a && m ≤ n
@@ -247,10 +251,13 @@ def alone (w : Pair) (y : Sym) (c : Src) : Option (Sym × Src) :=
       | none => none
     | _ => none
 
-/-- Whether the target can read this without a fault: the source did so since the last call, or it is a header that the source may still read. -/
-def Pair.mayRead (w : Pair) (y : Sym) (c : Src) (l : List (Access × Term)) : Bool := l.all fun (k, a) => match y.ofT a with
+/-- Whether the target can read this without a fault: the source did so since the last call, or is about to, or it is a header that the source
+may still read. -/
+def Pair.mayRead (w : Pair) (y : Sym) (c : Src) (l : List (Access Term)) : Bool := l.all fun a => match a.mapM y.ofT with
   | none => false
-  | some a => y.touched.contains (k, a) || (k == .header && w.heads.any fun h => (h.from_ c.x c.ops).any fun (b, _) => y.ofS b == some a)
+  | some a => y.touched.contains a || (nextReads c.ops c.x).any (fun b => b.mapM y.ofS == some a) || match a with
+    | .header a => w.heads.any fun h => (h.from_ c.x c.ops).any fun (b, _) => y.ofS b == some a
+    | _ => false
 
 abbrev Ends := Except String (List (Nat × Sym))
 
@@ -320,7 +327,7 @@ def walk (w : Pair) : Nat → Sym → Src → List Op → Exit → Ends
     if w.mayRead y c (nextReads tops tx) then walkOne w (walk w n) y c tops tx
     else match alone w y c with
       | some (y', c') => walk w n y' c' tops tx
-      | none => .error s!"the target reads what the source, at {c.i}:{c.p}, does not: {repr ((nextReads tops tx).map fun (k, a) => (k, y.ofT a))}"
+      | none => .error s!"the target reads what the source, at {c.i}:{c.p}, does not: {repr ((nextReads tops tx).map (·.mapM y.ofT))}"
 
 /-- What holds whenever the target enters a block: where the source stands, and values of locations in both programs as terms over the
 registers of the source and the present memory, the active tries, and that the message of an error is not null (a block that catches). -/

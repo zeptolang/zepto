@@ -121,7 +121,7 @@ def Env.machine (sym : String → W) (find : W → W → W) (call : Mem → Opti
   load := Mem.load
   hdr w a := w.heads.getD (UInt64.ofBitVec a) 0
   store := Mem.store
-  canRead w k a := a != 0 && match k with | .bytes _ => true | .header => w.heads.contains (UInt64.ofBitVec a)
+  canRead w a := match a with | .bytes _ a => a != 0 | .header a => a != 0 && w.heads.contains (UInt64.ofBitVec a) | .key m _ => m != 0
   canWrite _ _ a := a != 0
   call w f args pos' := let pos := { pos' with dst := none }; match f, args with
     | some "map_find", [m, k] => .ret (find m k) w
@@ -150,7 +150,7 @@ def Env.machine (sym : String → W) (find : W → W → W) (call : Mem → Opti
     exact ⟨by simp only [Mem.load, HashMap.contains_iff_mem.1 h.2, and_self, ite_true], by simpa using h.1⟩
   hdr_store := by intros; rfl
   read_store := by intros; rfl
-  find_slot := by intro w m k h; exact ⟨by simpa using h, by simpa using h⟩
+  find_slot := by intro w m k _ h; exact ⟨by simpa using h, by simpa using h⟩
   find_call := by intros; rfl
   call_drop := by intros; dsimp only; split <;> first | rfl | simp only [taken_dropped]
   noret_call := by
@@ -172,11 +172,11 @@ def Env.machine (sym : String → W) (find : W → W → W) (call : Mem → Opti
     · exact ended_ne h
     · exact ended_ne h
     · exact taken_ne h
-  getOr_hit := by intro w m k d pos h; simp only [ite_eq_right h]
-  getOr_miss := by intro w m k d pos h; simp [h]
-  at_miss := by intro w m k pos h; simp only [h, ite_true]; exact ended_returns _
-  at_hit := by intro w m k pos h; simp only [ite_eq_right h]
-  set_hit := by intro w m k v pos h; exact ⟨0, by simp only [ite_eq_right h]⟩
+  getOr_hit := by intro w m k d pos _ _ h; simp only [ite_eq_right h]
+  getOr_miss := by intro w m k d pos _ _ h; simp [h]
+  at_miss := by intro w m k pos _ _ h; simp only [h, ite_true]; exact ended_returns _
+  at_hit := by intro w m k pos _ _ h; simp only [ite_eq_right h]
+  set_hit := by intro w m k v pos _ _ h; exact ⟨0, by simp only [ite_eq_right h]⟩
 
 instance : Inhabited (Outcome Mem) := ⟨.stop {}⟩
 

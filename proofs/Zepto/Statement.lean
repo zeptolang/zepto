@@ -18,18 +18,18 @@ inductive Reach (P : Prog) (c0 : Conf E) : Conf E → Prop
   | start : Reach P c0 c0
   | step {c c'} : Reach P c0 c → step P c = .ok c' → Reach P c0 c'
 
-/-- In the text of the program a marked load at the address that is a now may follow: `a` follows the copies `d := q`, and no register of it
-gets another value before the load. -/
+/-- In the text of the program a marked load at the address that is a now may follow: `a` follows the copies `d := q`, no register of it gets
+another value before the load, and no branch looks at one: it may ask whether there is a list at all. -/
 inductive Ahead (P : Prog) : Term → List Op → Exit → Prop
-  | here {a op ops x} : (.header, a) ∈ op.reads → Ahead P a (op :: ops) x
+  | here {a op ops x} : .header a ∈ op.reads → Ahead P a (op :: ops) x
   | over {a op ops x} : (∀ r ∈ a.regs, op.dst? ≠ some r) → Ahead P a ops x → Ahead P a (op :: ops) x
   | copy {a d q ops x} : Ahead P a ops x → Ahead P (a.put d q) (.set d (.reg q) :: ops) x
-  | into {a x t} : t ∈ x.ahead → Ahead P a P.blocks[t]!.ops P.blocks[t]!.exit → Ahead P a [] x
+  | into {a x t} : t ∈ x.ahead → (∀ r ∈ a.regs, r ∉ x.uses) → Ahead P a P.blocks[t]!.ops P.blocks[t]!.exit → Ahead P a [] x
 
 /-- The assumption on what the translator marks: wherever the program comes, a register through which a marked load may follow holds a list, a
 string or a map already. -/
 def HeadersOk (P : Prog) (c0 : Conf E) : Prop :=
-  ∀ a c, Reach P c0 c → Ahead P a c.1 c.2.1 → E.canRead c.2.2.world .header (c.2.2.val a) = true
+  ∀ a c, Reach P c0 c → Ahead P a c.1 c.2.1 → E.canRead c.2.2.world (.header (c.2.2.val a)) = true
 
 /-- The result with the registers that a function gives back besides. -/
 def Result.with_ (l : List W) : Result E → Result E

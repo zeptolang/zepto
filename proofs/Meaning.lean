@@ -120,11 +120,12 @@ def early (f : Fn) : Except String (List (Nat × Nat × Term)) := do
   let mut out := []
   for h : j in [0:f.before.blocks.size] do
     let b := f.before.blocks[j]
-    let mut l := (S.blocks[j]!.exit.ahead ++ (b.back?.bind (·.exit? (fun _ => false) [])).elim [] Exit.ahead).flatMap fun t => (hs[t]?.getD []).map (·.1)
+    let ahead (x : Exit) : List Term := (x.ahead.flatMap fun t => (hs[t]?.getD []).map (·.1)).filter x.passes
+    let mut l := ahead S.blocks[j]!.exit ++ (b.back?.bind (·.exit? (fun _ => false) [])).elim [] ahead
     for k in (List.range (b.size - 1)).reverse do
       let i := b[k]!
       out := (l.eraseDups.filter (·.regs.any (i.dst == some ·))).map (j, k + 1, ·) ++ out
-      l := (← i.ops true fun _ => false).foldr (fun op l => op.reads.filterMap (fun (k, a) => if k == .header then some a else none) ++ l.filterMap op.back) l
+      l := (← i.ops true fun _ => false).foldr (fun op l => op.reads.filterMap (fun | .header a => some a | _ => none) ++ l.filterMap op.back) l
     out := l.eraseDups.map (j, 0, ·) ++ out
   return out
 

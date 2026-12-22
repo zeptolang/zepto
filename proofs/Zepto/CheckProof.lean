@@ -206,9 +206,9 @@ theorem sameOp_step {Q : Prog} {o o' : Op} (h : sameOp o o' = true) {s : State E
   · rename_i d e a d' e' a'
     simp only [Bool.and_eq_true, beq_iff_eq] at h
     obtain ⟨rfl, rfl⟩ := h
-    simp only [Op.reads, Term.reads, State.fine, List.all_cons, Bool.and_eq_true] at hf
+    simp only [Op.reads, Term.reads, State.fine, List.all_cons, Bool.and_eq_true, Access.map] at hf
     obtain ⟨h1, h2⟩ := E.hdr_load _ _ hf.1
-    rw [step_act (by simp only [nextReads, Op.reads, Term.reads, State.fine, List.all_cons, Bool.and_eq_true]; exact ⟨h2, hf.2⟩)]
+    rw [step_act (by simp only [nextReads, Op.reads, Term.reads, State.fine, List.all_cons, Bool.and_eq_true, Access.map]; exact ⟨h2, hf.2⟩)]
     simp only [act, State.val, Term.val]
     simp only [State.val] at h1
     rw [h1]

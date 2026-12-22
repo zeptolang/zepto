@@ -65,7 +65,7 @@ def headsOf (p : Prog) : Heads := Id.run do
       if new.isEmpty then continue
       out := out.modify j (new.map (·, rank) ++ ·)
       have_ := have_.modify j (·.insertMany new)
-      for i in pred[j]! do next := (i, p.blocks[i]!.ops.foldr (fun op l => l.filterMap op.back) new) :: next
+      for i in pred[j]! do next := (i, p.blocks[i]!.ops.foldr (fun op l => l.filterMap op.back) (new.filter p.blocks[i]!.exit.passes)) :: next
     now := next
     rank := rank + 1
   return out

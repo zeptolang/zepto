@@ -49,16 +49,23 @@ inductive Term
   | find (e : Nat) (m k : Term)
 deriving DecidableEq, Repr, Inhabited, Hashable, Ord
 
-/-- What a load reads: n bytes, or a header word of a list, a string or a map. -/
-inductive Access | bytes (n : Nat) | header
+/-- What is read: n bytes at an address, a header word of a list, a string or a map, or the map m at the key k. -/
+inductive Access (α : Type) | bytes (n : Nat) (a : α) | header (a : α) | key (m k : α)
 deriving DecidableEq, Repr
 
-/-- The loads in t, with their addresses. -/
-def Term.reads : Term → List (Access × Term)
-  | .load _ n a => (.bytes n, a) :: a.reads
-  | .hdr _ a => (.header, a) :: a.reads
+def Access.map {α β : Type} (f : α → β) : Access α → Access β
+  | .bytes n a => .bytes n (f a) | .header a => .header (f a) | .key m k => .key (f m) (f k)
+
+def Access.mapM {α β : Type} (f : α → Option β) : Access α → Option (Access β)
+  | .bytes n a => (f a).map (.bytes n) | .header a => (f a).map .header | .key m k => (f m).bind fun m => (f k).map (.key m)
+
+/-- What the value of t needs to be read. -/
+def Term.reads : Term → List (Access Term)
+  | .load _ n a => .bytes n a :: a.reads
+  | .hdr _ a => .header a :: a.reads
   | .op1 _ a | .lo _ _ a => a.reads
-  | .op2 _ a b | .find _ a b => a.reads ++ b.reads
+  | .op2 _ a b => a.reads ++ b.reads
+  | .find _ m k => .key m k :: (m.reads ++ k.reads)
   | .op3 _ a b c => a.reads ++ b.reads ++ c.reads
   | _ => []
 
@@ -86,6 +93,11 @@ structure Site where
   dst : Option Bool := none
 deriving DecidableEq, Repr, Inhabited
 
+/-- It passes n words and no float, and takes no float. -/
+def Site.words (p : Site) (n : Nat) : Bool := p.args == List.replicate n false && p.dst != some true
+/-- It passes n floats and takes one. -/
+def Site.floats (p : Site) (n : Nat) : Bool := p.args == List.replicate n true && p.dst != some false
+
 /-- `thrown v w`: an error; v is its message, as `rt_unwind` hands it to `catch`. `stop w`: the process ends in the call, by `exit`, a
 crash, or because someone who watches has seen enough: with it the theorems speak of programs that run forever, too (`Env.watch`). -/
 inductive Outcome (World : Type) | ret (v : W) (w : World) | thrown (v : W) (w : World) | stop (w : World)
@@ -107,8 +119,9 @@ structure Env where
   load : World → Nat → W → W
   hdr : World → W → W
   store : World → Nat → W → W → World
-  /-- Whether a load at this address gives something, and a store; else the processor ends the process there. -/
-  canRead : World → Access → W → Bool
+  /-- Whether there is something to read, and to write; else the processor ends the process there. For a map: whether it is one, and has keys
+  like this one. -/
+  canRead : World → Access W → Bool
   canWrite : World → Nat → W → Bool
   call : World → Option String → List W → Site → Outcome World
   /-- What a location holds when nothing is known of it; the first number is another one each time. -/
@@ -123,16 +136,17 @@ structure Env where
   fadd_comm : ∀ a b, f2 .fadd a b = f2 .fadd b a
   fmul_comm : ∀ a b, f2 .fmul a b = f2 .fmul b a
   /-- `fma` of the runtime for x86-64 only computes. -/
-  fma_call : ∀ w a b c pos, call w (some "fma") [a, b, c] pos = .ret (f3 .fmadd a b c) w
+  fma_call : ∀ w a b c pos, pos.floats 3 = true → call w (some "fma") [a, b, c] pos = .ret (f3 .fmadd a b c) w
   /-- A header word is a word in memory like others, but a `store` of the generated code never changes one (only the runtime does), and never
   changes what can be read. -/
-  hdr_load : ∀ w a, canRead w .header a = true → hdr w a = load w 8 a ∧ canRead w (.bytes 8) a = true
+  hdr_load : ∀ w a, canRead w (.header a) = true → hdr w a = load w 8 a ∧ canRead w (.bytes 8 a) = true
   hdr_store : ∀ w s a v x, hdr (store w s a v) x = hdr w x
-  read_store : ∀ w s a v k x, canRead (store w s a v) k x = canRead w k x
+  read_store : ∀ w s a v x, canRead (store w s a v) x = canRead w x
   /-- What `map_find` gives is null or the address of a word. -/
-  find_slot : ∀ w m k, find w m k ≠ 0 → canRead w (.bytes 8) (find w m k) = true ∧ canWrite w 8 (find w m k) = true
+  find_slot : ∀ w m k, canRead w (.key m k) = true → find w m k ≠ 0 →
+    canRead w (.bytes 8 (find w m k)) = true ∧ canWrite w 8 (find w m k) = true
   /-- `map_find` only looks. -/
-  find_call : ∀ w m k pos, call w (some "map_find") [m, k] pos = .ret (find w m k) w
+  find_call : ∀ w m k pos, pos.words 2 = true → canRead w (.key m k) = true → call w (some "map_find") [m, k] pos = .ret (find w m k) w
   /-- Whether the caller takes the value, and as a float or not, changes nothing but the value. -/
   call_drop : ∀ w f args pos, (call w f args { pos with dst := none }).dropped = (call w f args pos).dropped
   /-- `overflow` and `badIndex` do not return. -/
@@ -140,12 +154,15 @@ structure Env where
   /-- The message of an error is a text, never null. -/
   thrown_ne : ∀ w f args pos v w', call w f args pos = .thrown v w' → v ≠ 0
   /-- The contract of the maps of the runtime for keys and values of one word (`native/rt/map.c`). -/
-  getOr_hit : ∀ w m k d pos, find w m k ≠ 0 → call w (some "map_getOr") [m, k, d] pos = .ret (load w 8 (find w m k)) w
-  getOr_miss : ∀ w m k d pos, find w m k = 0 → call w (some "map_getOr") [m, k, d] pos = .ret d w
+  getOr_hit : ∀ w m k d pos, pos.words 3 = true → canRead w (.key m k) = true → find w m k ≠ 0 →
+    call w (some "map_getOr") [m, k, d] pos = .ret (load w 8 (find w m k)) w
+  getOr_miss : ∀ w m k d pos, pos.words 3 = true → canRead w (.key m k) = true → find w m k = 0 → call w (some "map_getOr") [m, k, d] pos = .ret d w
   /-- A key that is not there: `map_at` fails. -/
-  at_miss : ∀ w m k pos, find w m k = 0 → (call w (some "map_at") [m, k] pos).returns = false
-  at_hit : ∀ w m k pos, find w m k ≠ 0 → call w (some "map_at") [m, k] pos = .ret (load w 8 (find w m k)) w
-  set_hit : ∀ w m k v pos, find w m k ≠ 0 → ∃ x, call w (some "map_set") [m, k, v] pos = .ret x (store w 8 (find w m k) v)
+  at_miss : ∀ w m k pos, pos.words 2 = true → canRead w (.key m k) = true → find w m k = 0 → (call w (some "map_at") [m, k] pos).returns = false
+  at_hit : ∀ w m k pos, pos.words 2 = true → canRead w (.key m k) = true → find w m k ≠ 0 →
+    call w (some "map_at") [m, k] pos = .ret (load w 8 (find w m k)) w
+  set_hit : ∀ w m k v pos, pos.words 3 = true → canRead w (.key m k) = true → find w m k ≠ 0 →
+    ∃ x, call w (some "map_set") [m, k, v] pos = .ret x (store w 8 (find w m k) v)
 
 def b2w (b : Bool) : W := if b then 1 else 0
 

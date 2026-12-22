@@ -231,6 +231,10 @@ def Ctx.far (c : Ctx) (i : Nat) : Except String (Option (List Op × Nat)) := do
   | 0xFD000000 => return some ([at9, .set (← l) (.reg (32 + r))], k + 1)
   | _ => return none
 
+/-- So many words, 512 KB, a frame may have at most: `slotLoc` and `inLoc` do not meet, `moveSp` can write the size, and what lies below
+`rt_stack_limit` (1 MB, `native/rt/core.c`) is enough: the check at the start of a function compares sp before it takes the frame. -/
+def maxFrame : Nat := 65536
+
 /-- The words that move sp by `size` bytes (`add_imm` in `arm64.zepto`), op the opcode of add or sub. -/
 def moveSp (op size : Nat) : List Nat :=
   let one (x sh : Nat) := op ||| (sh <<< 22) ||| (x <<< 10) ||| (31 <<< 5) ||| 31
@@ -254,6 +258,8 @@ def armProg (f : Fn) : Except String (Prog × Nat × List (Nat × Nat)) := do
   if f.out < stackWords (calls.toList.flatMap (·.map (·.args))) then throw "no room for the arguments of calls"
   let saveAt := f.out + f.slots + f.frameWords
   let words := (saveAt + f.saved.length + 1) / 2 * 2
+  if words > maxFrame then throw "a frame of more than 512 KB"
+  if !c.all (· < 2 ^ 32) then throw "a word of more than 32 bits"
   let ctx : Ctx := { code := c, rel, frameAt := f.out + f.slots, words, slotEnd := f.out + f.slots, saveAt }
   let is (i : Nat) (l : List Nat) : Bool := l.zipIdx.all fun (w, k) => c[i + k]? == some w
   -- prologue

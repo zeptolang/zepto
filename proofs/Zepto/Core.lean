@@ -30,15 +30,21 @@ structure Block where
   exit : Exit := .nowhere
 deriving Repr, Inhabited
 
+/-- The functions of the maps read the map at their key. -/
+def mapReads (f : Option String) (args : List Term) : List (Access Term) :=
+  match f, args with
+  | some "map_find", [m, k] | some "map_at", [m, k] | some "map_getOr", [m, k, _] | some "map_set", [m, k, _] => [.key m k]
+  | _, _ => []
+
 /-- What is read before an operation, or the exit, does anything. -/
-def Op.reads : Op → List (Access × Term)
+def Op.reads : Op → List (Access Term)
   | .set _ e => e.reads
   | .any _ => []
   | .store _ a v => a.reads ++ v.reads
   | .guard c _ args _ => c.reads ++ args.flatMap Term.reads
-  | .call _ args _ _ => args.flatMap Term.reads
+  | .call f args _ _ => mapReads f args ++ args.flatMap Term.reads
 
-def Exit.reads : Exit → List (Access × Term)
+def Exit.reads : Exit → List (Access Term)
   | .br c _ _ => c.reads
   | .ret _ vs => vs.flatMap Term.reads
   | .enter a _ _ _ => a.reads
@@ -111,7 +117,7 @@ inductive Result (E : Env)
   | thrown (v : W) (w : E.World)
   | trap (w : E.World)
   | stopped (w : E.World)
-  /-- A load or a store at an address where the environment has nothing: `Env.canRead`, `Env.canWrite`. -/
+  /-- A load, a store or a look into a map where the environment has nothing: `Env.canRead`, `Env.canWrite`. -/
   | fault
   /-- The program came to a place where there is none, returned inside a try, left a try that was not active, or entered one that was. -/
   | wrong
@@ -119,7 +125,7 @@ inductive Result (E : Env)
 def State.val {E : Env} (s : State E) (t : Term) : W := t.val E s.loc s.world
 
 /-- All this can be read. -/
-def State.fine {E : Env} (s : State E) (l : List (Access × Term)) : Bool := l.all fun (k, a) => E.canRead s.world k (s.val a)
+def State.fine {E : Env} (s : State E) (l : List (Access Term)) : Bool := l.all fun a => E.canRead s.world (a.map s.val)
 
 def setLoc (f : Nat → W) (d : Nat) (v : W) : Nat → W := fun x => if x = d then v else f x
 
@@ -177,7 +183,7 @@ def act {E : Env} (P : Prog) : Conf E → Except (Result E) (Conf E)
     | .stop w => .error (.stopped w)
 
 /-- What the next step reads. -/
-def nextReads : List Op → Exit → List (Access × Term)
+def nextReads : List Op → Exit → List (Access Term)
   | op :: _, _ => op.reads
   | [], x => x.reads
 

@@ -14,8 +14,8 @@ def Env.watch (E : Env) (stop : E.World → Option String → List W → Site �
   { E with
     call := fun w f args pos => if !plainCall f && stop w f args { pos with dst := none } then .stop w else E.call w f args pos
     call_drop := fun w f args pos => by dsimp only; split <;> simp [E.call_drop w f args pos]
-    find_call := fun w m k pos => by simp [plainCall, E.find_call]
-    fma_call := fun w a b c pos => by simp [plainCall, E.fma_call]
+    find_call := fun w m k pos => by simpa [plainCall] using E.find_call w m k pos
+    fma_call := fun w a b c pos => by simpa [plainCall] using E.fma_call w a b c pos
     noret_call := fun s w args pos h => by
       split
       · rfl
@@ -24,14 +24,14 @@ def Env.watch (E : Env) (stop : E.World → Option String → List W → Site �
       split at h
       · simp at h
       · exact E.thrown_ne w f args pos v w' h
-    getOr_hit := fun w m k d pos h => by simp [plainCall, E.getOr_hit w m k d pos h]
-    getOr_miss := fun w m k d pos h => by simp [plainCall, E.getOr_miss w m k d pos h]
-    at_miss := fun w m k pos h => by simp [plainCall, E.at_miss w m k pos h]
-    at_hit := fun w m k pos h => by simp [plainCall, E.at_hit w m k pos h]
-    set_hit := fun w m k v pos h => by simpa [plainCall] using E.set_hit w m k v pos h }
+    getOr_hit := fun w m k d pos => by simpa [plainCall] using E.getOr_hit w m k d pos
+    getOr_miss := fun w m k d pos => by simpa [plainCall] using E.getOr_miss w m k d pos
+    at_miss := fun w m k pos => by simpa [plainCall] using E.at_miss w m k pos
+    at_hit := fun w m k pos => by simpa [plainCall] using E.at_hit w m k pos
+    set_hit := fun w m k v pos => by simpa [plainCall] using E.set_hit w m k v pos }
 
 /-- A small world that fulfils all laws, so they do not contradict each other: a memory of words, where null cannot be read, the addresses
-8, 24, 40 ... are headers, which no store of the program changes, and every address is a map with one entry. -/
+8, 24, 40 ... are headers, which no store of the program changes, and every address but null is a map with one entry. -/
 def Env.small : Env :=
   let isHeader (a : W) : Bool := a &&& 15 == 8
   let store (w : W → W) (a v : W) : W → W := if isHeader a then w else fun x => if x = a then v else w x
@@ -41,7 +41,7 @@ def Env.small : Env :=
     load := fun w _ a => w a
     hdr := fun w a => if isHeader a then w a else 0
     store := fun w _ a v => store w a v
-    canRead := fun _ k a => a != 0 && match k with | .bytes _ => true | .header => isHeader a
+    canRead := fun _ a => match a with | .bytes _ a => a != 0 | .header a => a != 0 && isHeader a | .key m _ => m != 0
     canWrite := fun _ _ a => a != 0
     call := fun w f args _ => match f, args with
       | some "map_getOr", [m, k, d] => if find w m k ≠ 0 then .ret (w (find w m k)) w else .ret d w
@@ -58,7 +58,7 @@ def Env.small : Env :=
       simp only [Bool.and_eq_true, bne_iff_ne] at h
       exact ⟨by simp [h.2], by simpa using h.1⟩
     read_store := by intros; rfl
-    find_slot := by intro w m k h; exact ⟨by simpa using h, by simpa using h⟩
+    find_slot := by intro w m k _ h; exact ⟨by simpa using h, by simpa using h⟩
     hdr_store := by
       intro w _ a v x
       dsimp only [store]
@@ -81,16 +81,16 @@ def Env.small : Env :=
     thrown_ne := by
       intro w f args pos v w' h
       split at h <;> (try split at h) <;> simp at h <;> (rw [← h.1]; decide)
-    getOr_hit := by intro w m k d pos h; exact ite_eq_left h
-    getOr_miss := by intro w m k d pos h; exact ite_eq_right (fun h' => h' h)
+    getOr_hit := by intro w m k d pos _ _ h; exact ite_eq_left h
+    getOr_miss := by intro w m k d pos _ _ h; exact ite_eq_right (fun h' => h' h)
     at_miss := by
-      intro w m k pos h
+      intro w m k pos _ _ h
       have : (if find w m k ≠ 0 then Outcome.ret (w (find w m k)) w else Outcome.thrown 1 w) = Outcome.thrown 1 w := ite_eq_right (fun h' => h' h)
       show (if find w m k ≠ 0 then Outcome.ret (w (find w m k)) w else Outcome.thrown 1 w).returns = false
       rw [this]; rfl
-    at_hit := by intro w m k pos h; exact ite_eq_left h
+    at_hit := by intro w m k pos _ _ h; exact ite_eq_left h
     set_hit := by
-      intro w m k v pos h
+      intro w m k v pos _ _ h
       exact ⟨0, congrArg (Outcome.ret 0) (ite_eq_left h)⟩ }
 
 /-- And stores can be seen in it. -/

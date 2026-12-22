@@ -235,17 +235,22 @@ def checkArm (f : Fn) : Except String Unit := do
 def tryWords : Nat := 22
 
 /-- **A test, not a part of the theorem.** In the meaning of this proof the places of registers in the frame are no memory, so no store
-can hit them. On the machine they stand beside the words that `frame` gives the address of: what is written there directly, or by
-`rt_try_enter`, must stay within these words. (What other functions of the runtime do with such an address is not looked at.) -/
+can hit them, and neither is what `rt_try_enter` keeps. On the machine they stand beside the words that `frame` gives the address of: what is
+written there directly, or by `rt_try_enter`, must stay within these words, and nothing else may use those of a try, no other try either.
+(What other functions of the runtime do with such an address is not looked at.) -/
 def framesOk (f : Fn) : Bool :=
   let at_ : HashMap Nat Int := f.before.blocks.foldl (init := {}) fun m b => b.foldl (init := m) fun m i =>
     match i.op, i.dst with | "frame", some d => m.insert d i.imm | _, _ => m
   let within (k n : Int) : Bool := 0 ≤ k && k + n ≤ 8 * f.frameWords
-  f.before.blocks.all fun b => b.all fun i =>
-    match i.op, (i.a.bind (at_[·]?)), i.args.map (at_[·]?) with
-    | "load", some k, _ | "store", some k, _ => i.b.isSome || within (8 * k + i.imm) i.size
-    | "call", _, some k :: _ => i.sym != "rt_try_enter" || within (8 * k) (8 * tryWords)
-    | _, _, _ => true
+  let ofTry (i : Ins) : Bool := i.op == "call" && (i.sym == "rt_try_enter" || i.sym == "rt_try_leave")
+  let all := f.before.blocks.toList.flatMap (·.toList)
+  let tries := (all.filterMap fun i => if ofTry i then i.args.head?.bind (at_[·]?) else none).eraseDups  -- the words where one begins
+  let free (k n : Int) : Bool := tries.all fun t => k + n ≤ 8 * t || 8 * (t + tryWords) ≤ k
+  tries.all (fun t => within (8 * t) (8 * tryWords) && tries.all fun u => t == u || t + tryWords ≤ u || u + tryWords ≤ t) &&
+  all.all fun i => match i.op, i.a.bind (at_[·]?) with
+    | "load", some k | "store", some k => if i.b.isSome then tries.isEmpty else within (8 * k + i.imm) i.size && free (8 * k + i.imm) i.size
+    | "call", _ => ofTry i || i.args.all fun a => (at_[a]?).all fun k => free (8 * k) 8
+    | _, _ => true
 
 /-- **Another test, not a part of the theorem.** The collector finds the values that it must keep in the frame and in the registers x19-x28
 (rbx, r12-r15), not in those of floats: no step may put a value there that the program did not, and no home of a register that is no float may

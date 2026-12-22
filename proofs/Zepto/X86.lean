@@ -291,6 +291,8 @@ def x86Prog (f : Fn) : Except String (Prog × Nat × List (Nat × Nat)) := do
   let ns := f.saved.length
   let words := (ns + f.slots + f.frameWords + out + 1) / 2 * 2
   let frameEnd := words - ns - f.slots
+  if words > maxFrame then throw "a frame of more than 512 KB"
+  if !c.all (· < 256) then throw "a byte of more than 8 bits"
   let ctx : XCtx := { code := c, rel, words, frameEnd, frameAt := frameEnd - f.frameWords, out }
   let is (i : Nat) (l : List Nat) : Bool := l.zipIdx.all fun (b, k) => c[i + k]? == some b
   -- prologue: push rbp; mov rbp, rsp

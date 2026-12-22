@@ -65,7 +65,7 @@ structure Inv (cut : Nat → Option (Nat × Nat)) (y : Sym) (ρ : Rho E) (ss ts 
   tgt : ∀ l t, y.getT l = some t → t.eval ρ = some (ts.loc l)
   facts : ∀ u b, (u, b) ∈ y.facts → ∃ v, u.eval ρ = some v ∧ decide (v ≠ 0) = b
   tries : TriesOk E cut y.tries ss.tries ts.tries
-  touched : ∀ k a, (k, a) ∈ y.touched → ∃ v, a.eval ρ = some v ∧ E.canRead ss.world k v = true
+  touched : ∀ a ∈ y.touched, ∃ v, a.mapM (Term.eval ρ) = some v ∧ E.canRead ss.world v = true
 
 variable {cut : Nat → Option (Nat × Nat)} {y : Sym} {ρ : Rho E} {ss ts : State E}
 
@@ -77,6 +77,24 @@ theorem Inv.ofT (I : Inv cut y ρ ss ts) {t t' : Term} (h : y.ofT t = some t') :
   obtain ⟨w, hw, hh⟩ := I.hdr
   unfold State.val; rw [I.world]
   exact subst_eval I.tgt I.now hw hh h
+
+theorem mapM_val {f : Term → Option Term} {g : Term → W} (hf : ∀ t t', f t = some t' → t'.eval ρ = some (g t)) {a a' : Access Term}
+    (h : a.mapM f = some a') : a'.mapM (Term.eval ρ) = some (a.map g) := by
+  cases a with
+  | bytes n a => simp only [Access.mapM, Option.map_eq_some_iff] at h; obtain ⟨t, h, rfl⟩ := h; simp only [Access.mapM, hf _ _ h]; rfl
+  | header a => simp only [Access.mapM, Option.map_eq_some_iff] at h; obtain ⟨t, h, rfl⟩ := h; simp only [Access.mapM, hf _ _ h]; rfl
+  | key m k =>
+    simp only [Access.mapM, Option.map_eq_some_iff, Option.bind_eq_some_iff] at h
+    obtain ⟨m', h, k', h', rfl⟩ := h; simp only [Access.mapM, hf _ _ h, hf _ _ h']; rfl
+
+theorem Access.mapM_mono {f g : Term → Option W} (h : ∀ {t v}, f t = some v → g t = some v) {a : Access Term} {v : Access W} (ha : a.mapM f = some v) :
+    a.mapM g = some v := by
+  cases a with
+  | bytes n a => simp only [Access.mapM, Option.map_eq_some_iff] at ha ⊢; obtain ⟨t, ha, rfl⟩ := ha; exact ⟨t, h ha, rfl⟩
+  | header a => simp only [Access.mapM, Option.map_eq_some_iff] at ha ⊢; obtain ⟨t, ha, rfl⟩ := ha; exact ⟨t, h ha, rfl⟩
+  | key m k =>
+    simp only [Access.mapM, Option.map_eq_some_iff, Option.bind_eq_some_iff] at ha ⊢
+    obtain ⟨m', h1, k', h2, rfl⟩ := ha; exact ⟨m', h h1, k', h h2, rfl⟩
 
 theorem Inv.same (I : Inv cut y ρ ss ts) {a b : Term} (h : (y.ofS a).isSome) (h' : y.ofS a = y.ofT b) : ts.val b = ss.val a := by
   obtain ⟨t, ht⟩ := Option.isSome_iff_exists.1 h
@@ -386,14 +404,21 @@ theorem mapM3 {f : Term → Option Term} {args : List Term} {m k d : Term} (h : 
   obtain ⟨b, c, rfl, hb, hc⟩ := mapM2 h
   exact ⟨a, b, c, rfl, ha, hb, hc⟩
 
-/-- The slot of a key that was found can be read. -/
-theorem Inv.slot (I : Inv cut y ρ ss ts) {m k : Term} {a b : W} (hm : m.eval ρ = some a) (hk : k.eval ρ = some b) (hf : E.find ss.world a b ≠ 0) :
-    ∀ q t, (q, t) ∈ (Access.bytes 8, Term.find y.ew m k) :: y.touched → ∃ v, t.eval ρ = some v ∧ E.canRead ss.world q v = true := by
-  intro q t h
-  simp only [List.mem_cons, Prod.mk.injEq] at h
-  rcases h with ⟨rfl, rfl⟩ | h
-  · exact ⟨_, by simp only [Term.eval, I.now, hm, hk, Option.bind_some, Option.map_some], (E.find_slot _ _ _ hf).1⟩
-  · exact I.touched q t h
+/-- A key that was found: the map can be read there, and its slot. -/
+theorem Inv.slot (I : Inv cut y ρ ss ts) {m k : Term} {a b : W} (hm : m.eval ρ = some a) (hk : k.eval ρ = some b)
+    (hr : E.canRead ss.world (.key a b) = true) :
+    (∀ t ∈ Access.key m k :: y.touched, ∃ v, t.mapM (Term.eval ρ) = some v ∧ E.canRead ss.world v = true) ∧
+    (E.find ss.world a b ≠ 0 → ∀ t ∈ Access.bytes 8 (Term.find y.ew m k) :: .key m k :: y.touched,
+      ∃ v, t.mapM (Term.eval ρ) = some v ∧ E.canRead ss.world v = true) := by
+  have h1 : ∀ t ∈ Access.key m k :: y.touched, ∃ v, t.mapM (Term.eval ρ) = some v ∧ E.canRead ss.world v = true := by
+    intro t h
+    rcases List.mem_cons.1 h with rfl | h
+    · exact ⟨_, by simp only [Access.mapM, hm, hk]; rfl, hr⟩
+    · exact I.touched t h
+  refine ⟨h1, fun hf t h => ?_⟩
+  rcases List.mem_cons.1 h with rfl | h
+  · exact ⟨_, by simp only [Access.mapM, Term.eval, I.now, hm, hk, Option.bind_some, Option.map_some], (E.find_slot _ _ _ hr hf).1⟩
+  · exact h1 t h
 
 /-! ## Steps of a program -/
 
@@ -422,15 +447,19 @@ theorem step_act {P : Prog} {c : Conf E} (h : c.2.2.fine (nextReads c.1 c.2.1) =
 
 theorem step_fault {P : Prog} {c : Conf E} (h : ¬ c.2.2.fine (nextReads c.1 c.2.1) = true) : step P c = .error .fault := by simp [step, h]
 
-theorem fine_append (s : State E) (l l' : List (Access × Term)) : s.fine (l ++ l') = (s.fine l && s.fine l') := List.all_append
+theorem fine_append (s : State E) (l l' : List (Access Term)) : s.fine (l ++ l') = (s.fine l && s.fine l') := List.all_append
+
+theorem mapReads_noret {sym : String} (h : noret sym = true) (args : List Term) : mapReads (some sym) args = [] := by
+  simp only [noret, Bool.or_eq_true, beq_iff_eq] at h
+  rcases h with rfl | rfl <;> rfl
 
 /-- A guard that fails is the call of a function that does not return. -/
 theorem guard_fails {P : Prog} {c : Term} {sym : String} {args : List Term} {pos : Site} {ops : List Op} {x : Exit} {s : State E}
     (h : s.val c ≠ 0) (hn : noret sym = true) (hf : s.fine (Op.guard c sym args pos).reads = true) :
     step P (.guard c sym args pos :: ops, x, s) = step P ([.call (some sym) args none pos], .trap, s) ∧
-      s.fine (args.flatMap Term.reads) = true := by
-  have hf' : s.fine (args.flatMap Term.reads) = true := by
-    simp only [Op.reads, fine_append, Bool.and_eq_true] at hf; exact hf.2
+      s.fine (Op.call (some sym) args none pos).reads = true := by
+  have hf' : s.fine (Op.call (some sym) args none pos).reads = true := by
+    simp only [Op.reads, mapReads_noret hn, List.nil_append, fine_append, Bool.and_eq_true] at hf ⊢; exact hf.2
   refine ⟨?_, hf'⟩
   rw [step_act hf, step_act hf']
   have := E.noret_call sym s.world (args.map s.val) pos hn
@@ -445,28 +474,41 @@ theorem step_pure {S : Prog} (hk : S.killed = []) (op : Op) (r : List Op) (x : E
     step S (op.pure :: r, x, s) = step S (op :: r, x, s) ∧ s.fine op.pure.reads = s.fine op.reads := by
   unfold Op.pure
   split
-  · refine ⟨?_, by simp [Op.reads, Term.reads]⟩
-    simp [step, nextReads, Op.reads, Term.reads, act, E.find_call, triesAfter, hk, kill_nil, setDst, State.val, Term.val] <;> rfl
-  · refine ⟨?_, by simp [Op.reads, Term.reads]⟩
-    simp [step, nextReads, Op.reads, Term.reads, act, E.fma_call, triesAfter, hk, kill_nil, setDst, State.val, Term.val, Env.e3]
+  · rename_i m k d pos
+    split
+    · rename_i hp
+      have hr : s.fine (Op.set d (.find 0 m k)).reads = s.fine (Op.call (some "map_find") [m, k] (some d) pos).reads := by
+        simp [Op.reads, mapReads, Term.reads]
+      refine ⟨?_, hr⟩
+      by_cases h : s.fine (Op.call (some "map_find") [m, k] (some d) pos).reads = true
+      · rw [step_act (by exact hr.trans h), step_act (by exact h)]
+        have hc : E.canRead s.world (.key (s.val m) (s.val k)) = true := (List.all_eq_true.1 h) (.key m k) (by simp [Op.reads, mapReads])
+        have he := E.find_call _ _ _ _ hp hc
+        simp only [act, List.map_cons, List.map_nil, he]
+        simp [triesAfter, hk, kill_nil, setDst, State.val, Term.val] <;> rfl
+      · rw [step_fault (by exact fun h' => h (hr.symm.trans h')), step_fault (by exact h)]
+    · exact ⟨rfl, rfl⟩
+  · split
+    · rename_i hp
+      refine ⟨?_, by simp [Op.reads, mapReads, Term.reads]⟩
+      simp [step, nextReads, Op.reads, mapReads, Term.reads, act, E.fma_call _ _ _ _ _ hp, triesAfter, hk, kill_nil, setDst, State.val, Term.val, Env.e3]
+    · exact ⟨rfl, rfl⟩
   · exact ⟨rfl, rfl⟩
 
 theorem pure_none (f : Option String) (args : List Term) (pos : Site) : (Op.call f args none pos).pure = .call f args none pos := by
   unfold Op.pure; split <;> simp_all
 
-theorem Inv.touch (I : Inv cut y ρ ss ts) {l : List (Access × Term)} (h : ss.fine l = true) :
-    ∀ k a, (k, a) ∈ y.touch l → ∃ v, a.eval ρ = some v ∧ E.canRead ss.world k v = true := by
-  intro k a hm
+theorem Inv.touch (I : Inv cut y ρ ss ts) {l : List (Access Term)} (h : ss.fine l = true) :
+    ∀ a ∈ y.touch l, ∃ v, a.mapM (Term.eval ρ) = some v ∧ E.canRead ss.world v = true := by
+  intro a hm
   simp only [Sym.touch, List.mem_append, List.mem_filterMap] at hm
-  rcases hm with ⟨⟨k', a'⟩, hl, he⟩ | hm
-  · obtain ⟨t, ht, he⟩ := Option.map_eq_some_iff.1 he
-    cases he
-    exact ⟨_, I.ofS ht, (List.all_eq_true.1 h) _ hl⟩
-  · exact I.touched k a hm
+  rcases hm with ⟨a', hl, he⟩ | hm
+  · exact ⟨_, mapM_val (fun _ _ => I.ofS) he, (List.all_eq_true.1 h) _ hl⟩
+  · exact I.touched a hm
 
 /-- A call of the source that gives v and leaves the world as it is. -/
 theorem call_pure {S : Prog} (hk : S.killed = []) {f : String} {args : List Term} {r : Nat} {pos : Site} {v : W} {o : List Op} {x : Exit}
-    (hs : ss.fine (args.flatMap Term.reads) = true) (hf : f ≠ "rt_try_leave") (h : E.call ss.world (some f) (args.map ss.val) pos = .ret v ss.world) :
+    (hs : ss.fine (Op.call (some f) args (some r) pos).reads = true) (hf : f ≠ "rt_try_leave") (h : E.call ss.world (some f) (args.map ss.val) pos = .ret v ss.world) :
     step S (.call (some f) args (some r) pos :: o, x, ss) = .ok (o, x, { ss with loc := setLoc ss.loc r v }) := by
   rw [step_act hs]
   simp [act, h, triesAfter, hf, hk, kill_nil, setDst]
@@ -505,10 +547,15 @@ theorem sMove_go {S : Prog} (hk : S.killed = []) (I : Inv cut y ρ ss ts) {op : 
       · rename_i m k d ha
         obtain ⟨a, b, c, rfl, hm, hk', hd⟩ := mapM3 ha
         have hm := I.ofS hm; have hk' := I.ofS hk'; have hd := I.ofS hd
+        have hr : E.canRead ss.world (.key (ss.val a) (ss.val b)) = true := (List.all_eq_true.1 hs) (.key a b) (by simp [Op.reads, mapReads])
+        split at h
+        · simp at h
+        rename_i hw
+        have hw : pos.words 3 = true := by simpa using hw
         split at h
         · rename_i hf; simp only [SMove.go.injEq] at h; subst h
           have hf := (I.found hf hm hk').2 rfl
-          refine ⟨_, fun _ _ => call_pure hk hs (by decide) (E.getOr_hit _ _ _ _ _ hf), { I.setS ?_ with touched := I.slot hm hk' hf }⟩
+          refine ⟨_, fun _ _ => call_pure hk hs (by decide) (E.getOr_hit _ _ _ _ _ hw hr hf), { I.setS ?_ with touched := (I.slot hm hk' hr).2 hf }⟩
           simp [Term.eval, I.now, hm, hk']
         · split at h
           · rename_i hf; simp only [SMove.go.injEq] at h; subst h
@@ -516,15 +563,18 @@ theorem sMove_go {S : Prog} (hk : S.killed = []) (I : Inv cut y ρ ss ts) {op : 
               by_cases h0 : E.find ss.world (ss.val a) (ss.val b) = 0
               · exact h0
               · exact absurd ((I.found hf hm hk').1 h0) (by decide)
-            exact ⟨_, fun _ _ => call_pure hk hs (by decide) (E.getOr_miss _ _ _ _ _ hf), I.setS hd⟩
+            exact ⟨_, fun _ _ => call_pure hk hs (by decide) (E.getOr_miss _ _ _ _ _ hw hr hf), { I.setS hd with touched := (I.slot hm hk' hr).1 }⟩
           · simp at h
       · rename_i m k ha
         obtain ⟨a, b, rfl, hm, hk'⟩ := mapM2 ha
         have hm := I.ofS hm; have hk' := I.ofS hk'
+        have hr : E.canRead ss.world (.key (ss.val a) (ss.val b)) = true := (List.all_eq_true.1 hs) (.key a b) (by simp [Op.reads, mapReads])
         split at h
         · rename_i hf; simp only [SMove.go.injEq] at h; subst h
+          simp only [Bool.and_eq_true] at hf
+          obtain ⟨hw, hf⟩ := hf
           have hf := (I.found hf hm hk').2 rfl
-          refine ⟨_, fun _ _ => call_pure hk hs (by decide) (E.at_hit _ _ _ _ hf), { I.setS ?_ with touched := I.slot hm hk' hf }⟩
+          refine ⟨_, fun _ _ => call_pure hk hs (by decide) (E.at_hit _ _ _ _ hw hr hf), { I.setS ?_ with touched := (I.slot hm hk' hr).2 hf }⟩
           simp [Term.eval, I.now, hm, hk']
         · simp at h
       · simp at h
@@ -553,7 +603,7 @@ theorem sMove_fails (I : Inv cut y ρ ss ts) {op : Op} {sym : String} {args : Li
     | none => simp [sMove] at h
     | some r =>
       simp only [sMove] at h
-      split at h <;> (try split at h) <;> (try split at h) <;> simp at h
+      split at h <;> (repeat' split at h) <;> simp at h
 
 /-- What is true of the pair besides the claims. -/
 structure Pair.Ok (w : Pair) (c0 : Conf E) : Prop where
@@ -564,7 +614,7 @@ structure Pair.Ok (w : Pair) (c0 : Conf E) : Prop where
 def Src.Valid (S : Prog) (c0 : Conf E) (c : Src) (ss : State E) : Prop :=
   (c.ops = S.blocks[c.i]!.ops.drop c.p ∧ c.x = S.blocks[c.i]!.exit ∧ Reach S c0 (c.ops, c.x, ss)) ∨
   (c.moved = false ∧ c.x = .trap ∧ ∃ sym args pos, noret sym = true ∧ c.ops = [.call (some sym) args none pos] ∧
-    ss.fine (args.flatMap Term.reads) = true ∧ ∀ c', step S (c.ops, c.x, ss) = .ok c' → Reach S c0 c')
+    ss.fine (Op.call (some sym) args none pos).reads = true ∧ ∀ c', step S (c.ops, c.x, ss) = .ok c' → Reach S c0 c')
 
 /-- Where the source goes from there, the run comes. -/
 theorem Src.Valid.step {S : Prog} {c0 c' : Conf E} {c : Src} (h : c.Valid S c0 ss) (hs : step S (c.ops, c.x, ss) = .ok c') : Reach S c0 c' := by
@@ -593,13 +643,13 @@ theorem next_valid {S : Prog} {ss' : State E} {op : Op} {r : List Op} (h : c.Val
 
 /-- Where the source still may read a header there is one. -/
 theorem Src.Valid.header {S : Prog} (h : c.Valid S c0 ss) (H : HeadersOk S c0) {b : Term} (ha : Ahead S b c.ops c.x) :
-    E.canRead ss.world .header (ss.val b) = true := by
+    E.canRead ss.world (.header (ss.val b)) = true := by
   rcases h with ⟨_, _, h⟩ | ⟨_, hx, sym, args, pos, _, ho, hf, _⟩
   · exact H b _ h ha
   · rw [ho, hx] at ha
     cases ha with
     | here h => exact (List.all_eq_true.1 hf) _ h
-    | over _ h => cases h with | into h _ => simp [Exit.ahead] at h
+    | over _ h => cases h with | into h _ _ => simp [Exit.ahead] at h
 
 /-- What stands behind the operation at the address a stands before it at the address `op.back a`. -/
 theorem back_ahead {S : Prog} {op : Op} {a b : Term} {r : List Op} {x : Exit} (h : op.back a = some b) (ha : Ahead S a r x) : Ahead S b (op :: r) x := by
@@ -619,17 +669,17 @@ theorem from_ahead {S : Prog} {hs : Heads} {x : Exit} : ∀ {ops : List Op} {a :
   induction ops with
   | nil =>
     intro a n h H
-    simp only [Heads.from_, List.mem_flatMap, List.mem_map, Prod.mk.injEq, Prod.exists] at h
-    obtain ⟨t, ht, b, m, hb, rfl, rfl⟩ := h
-    exact .into ht (H m (Nat.lt_succ_self m) t _ hb)
+    simp only [Heads.from_, List.mem_filter, List.mem_flatMap, List.mem_map, Prod.mk.injEq, Prod.exists] at h
+    obtain ⟨⟨t, ht, b, m, hb, rfl, rfl⟩, hp⟩ := h
+    refine .into ht (fun r hr hu => ?_) (H m (Nat.lt_succ_self m) t _ hb)
+    simp only [Exit.passes, Bool.not_eq_true', List.any_eq_false, List.contains_iff_mem] at hp
+    exact hp r hr hu
   | cons op r ih =>
     intro a n h H
     simp only [Heads.from_, List.mem_append, List.mem_filterMap, Prod.exists] at h
-    rcases h with ⟨k, b, hb, h⟩ | ⟨b, m, hb, h⟩
+    rcases h with ⟨b, hb, h⟩ | ⟨b, m, hb, h⟩
     · split at h
-      · rename_i hk
-        simp only [beq_iff_eq] at hk; subst hk
-        simp only [Option.some.injEq, Prod.mk.injEq] at h
+      · simp only [Option.some.injEq, Prod.mk.injEq] at h
         obtain ⟨rfl, _⟩ := h
         exact .here hb
       · simp at h
@@ -653,32 +703,43 @@ theorem headsOk_sound {S : Prog} {hs : Heads} (h : headsOk S hs = true) : ∀ (n
     obtain ⟨⟨b, m⟩, hb, rfl, hle⟩ := h i hi _ hm
     exact from_ahead hb fun k hk t b hb => ih k (Nat.lt_of_lt_of_le hk hle) t b hb
 
-/-- What the target may read can be read. -/
-theorem mayRead_sound (H : w.Ok c0) (I : Inv cut y ρ ss ts) (hv : c.Valid w.S c0 ss) {l : List (Access × Term)} (h : w.mayRead y c l = true) :
-    ts.fine l = true := by
-  refine List.all_eq_true.2 fun (k, a) hm => ?_
+/-- What the target may read can be read, if the source can go on. -/
+theorem mayRead_sound (H : w.Ok c0) (I : Inv cut y ρ ss ts) (hv : c.Valid w.S c0 ss) (hf : ss.fine (nextReads c.ops c.x) = true)
+    {l : List (Access Term)} (h : w.mayRead y c l = true) : ts.fine l = true := by
+  refine List.all_eq_true.2 fun a hm => ?_
   have h := (List.all_eq_true.1 h) _ hm
   dsimp only at h
   split at h
   · simp at h
   · rename_i a' ha
-    have ea := I.ofT ha
-    show E.canRead ts.world k (ts.val a) = true
+    have ea := mapM_val (fun _ _ => I.ofT) ha
     rw [I.world]
-    simp only [Bool.or_eq_true, Bool.and_eq_true, List.contains_iff_mem, beq_iff_eq] at h
-    rcases h with h | ⟨rfl, h⟩
-    · obtain ⟨v, h1, h2⟩ := I.touched _ _ h
+    simp only [Bool.or_eq_true, List.contains_iff_mem, List.any_eq_true, beq_iff_eq] at h
+    rcases h with (h | ⟨b, hb, he⟩) | h
+    · obtain ⟨v, h1, h2⟩ := I.touched _ h
       rw [ea] at h1; cases h1; exact h2
-    · cases hw : w.heads with
-      | none => simp [hw] at h
-      | some hs =>
-        rw [hw] at h
-        simp only [Option.any_some, List.any_eq_true, beq_iff_eq, Prod.exists] at h
-        obtain ⟨b, n, hb, he⟩ := h
-        have hA := from_ahead (S := w.S) hb fun m _ t b hb => headsOk_sound (H.heads hs hw).1 m t b hb
-        have := hv.header (H.heads hs hw).2 hA
-        have e := I.ofS he
-        rw [ea] at e; rw [Option.some.inj e]; exact this
+    · have e := mapM_val (fun _ _ => I.ofS) he
+      rw [ea] at e; rw [Option.some.inj e]; exact (List.all_eq_true.1 hf) _ hb
+    · split at h
+      · rename_i t
+        cases a with
+        | header a =>
+          simp only [Access.mapM, Option.map_eq_some_iff, Access.header.injEq] at ha
+          obtain ⟨t', ha, rfl⟩ := ha
+          have ea := I.ofT ha
+          cases hw : w.heads with
+          | none => simp [hw] at h
+          | some hs =>
+            rw [hw] at h
+            simp only [Option.any_some, List.any_eq_true, beq_iff_eq, Prod.exists] at h
+            obtain ⟨b, n, hb, he⟩ := h
+            have hA := from_ahead (S := w.S) hb fun m _ t b hb => headsOk_sound (H.heads hs hw).1 m t b hb
+            have := hv.header (H.heads hs hw).2 hA
+            have e := I.ofS he
+            rw [ea] at e; simp only [Access.map]; rw [Option.some.inj e]; exact this
+        | bytes n a => simp [Access.mapM] at ha
+        | key m k => simp [Access.mapM, Option.bind_eq_some_iff] at ha
+      · simp at h
 
 theorem alone_sound (H : w.Ok c0) (I : Inv cut y ρ ss ts) {c' : Src} {y' : Sym} (hv : c.Valid w.S c0 ss) (hf : ss.fine (nextReads c.ops c.x) = true)
     (h : alone w y c = some (y', c')) :
@@ -942,17 +1003,20 @@ theorem Inv.stored (I : Inv cut y ρ ss ts) (n : Nat) (a v : W) :
   facts := I.facts_mono _ _
   tries := I.tries
   touched := by
-    intro k t h
-    obtain ⟨x, h1, h2⟩ := I.touched k t h
-    exact ⟨x, eval_mono (ρ.le_next _ _) h1, by rw [E.read_store]; exact h2⟩
+    intro t h
+    obtain ⟨x, h1, h2⟩ := I.touched t h
+    exact ⟨x, Access.mapM_mono (eval_mono (ρ.le_next _ _)) h1, by rw [E.read_store]; exact h2⟩
 
-theorem stops_sound (I : Inv cut y ρ ss ts) {f : Option String} {args : List Term} {pos : Site} (h : y.stops f (args.mapM y.ofS) = true) :
+theorem stops_sound (I : Inv cut y ρ ss ts) {f : Option String} {args : List Term} {dst : Option Nat} {pos : Site}
+    (hr : ss.fine (Op.call f args dst pos).reads = true) (h : y.stops f (args.mapM y.ofS) pos = true) :
     (E.call ss.world f (args.map ss.val) pos).returns = false := by
   unfold Sym.stops at h
   split at h
   · rename_i m k hm
     obtain ⟨a, b, rfl, hm, hk'⟩ := mapM2 hm
-    refine E.at_miss ss.world (ss.val a) (ss.val b) pos ?_
+    simp only [Bool.and_eq_true] at h
+    obtain ⟨hw, h⟩ := h
+    refine E.at_miss ss.world (ss.val a) (ss.val b) pos hw ((List.all_eq_true.1 hr) (.key a b) (by simp [Op.reads, mapReads])) ?_
     by_cases h0 : E.find ss.world (ss.val a) (ss.val b) = 0
     · exact h0
     · exact absurd ((I.found h (I.ofS hm) (I.ofS hk')).1 h0) (by decide)
@@ -994,12 +1058,13 @@ theorem sameEvent_sound {S T : Prog} (hk : S.killed = []) (I : Inv cut y ρ ss t
     · rename_i m k v pos n' a' v' _ _ _ vm vk vv hm hk' hv
       split at h
       · rename_i hc
-        obtain ⟨rfl, hf, ha', hv'⟩ := hc
+        obtain ⟨rfl, hp, hf, ha', hv'⟩ := hc
         simp only [Except.ok.injEq] at h; subst h
+        have hr : E.canRead ss.world (.key (ss.val m) (ss.val k)) = true := (List.all_eq_true.1 hfs) (.key m k) (by simp [Op.reads, mapReads])
         have hm := I.ofS hm; have hk' := I.ofS hk'; have hv := I.ofS hv
         have hf := (I.found hf hm hk').2 rfl
-        obtain ⟨x, hx⟩ := E.set_hit ss.world (ss.val m) (ss.val k) (ss.val v) pos hf
-        have hw := (E.find_slot _ _ _ hf).2
+        obtain ⟨x, hx⟩ := E.set_hit ss.world (ss.val m) (ss.val k) (ss.val v) pos hp hr hf
+        have hw := (E.find_slot _ _ _ hr hf).2
         have h1 := I.ofT ha'; have h2 := I.ofT hv'
         simp only [Term.eval, I.now, hm, hk', Option.bind_some, Option.map_some, Option.some.injEq] at h1
         rw [hv] at h2; simp only [Option.some.injEq] at h2
@@ -1080,7 +1145,7 @@ theorem sameEvent_sound {S T : Prog} (hk : S.killed = []) (I : Inv cut y ρ ss t
         obtain ⟨v', hr', hv'⟩ := hsame
         split at h
         · rename_i hstop
-          have h' := stops_sound I hstop (pos := pos)
+          have h' := stops_sound I hfs hstop
           rw [hr] at h'; simp [Outcome.returns] at h'
         · split at h
           · simp at h
@@ -1460,7 +1525,10 @@ theorem walk_sound (H : w.Ok c0) : ∀ n, Sound w c0 (walk w n)
     rw [walk] at h
     split at h
     · rename_i hm
-      have hf := mayRead_sound H I hv hm
+      by_cases hs : ss.fine (nextReads c.ops c.x) = true
+      rotate_left
+      · exact .inl (step_end (step_fault hs))
+      have hf := mayRead_sound H I hv hs hm
       cases tops with
       | cons op r => exact op_sound H (walk_sound H n) I hv hf h
       | nil => exact exit_sound H (walk_sound H n) I hv hf h

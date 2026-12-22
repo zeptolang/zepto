@@ -29,7 +29,8 @@
 #include <sys/epoll.h>
 #endif
 
-// 9.9.9.9 stands for a public address: a connection to it goes to this computer, so nothing leaves it.
+// 9.9.9.9 stands for a public address: a connection to it goes to this computer. To any other that is not of this computer
+// there is none, also when what should refuse it in fetch.c is broken: nothing leaves this computer.
 #include "fetch.h"
 static i64 test_connect(i64 fd, NetAddr *a, i64 port);
 #define net_connect test_connect
@@ -37,7 +38,10 @@ static i64 test_connect(i64 fd, NetAddr *a, i64 port);
 #undef net_connect
 static i64 test_connect(i64 fd, NetAddr *a, i64 port) {
     NetAddr here = {.ip = {127, 0, 0, 1}};
-    return net_connect(fd, !a->v6 && memcmp(a->ip, "\x09\x09\x09\x09", 4) == 0 ? &here : a, port);
+    static const u8 one[16] = {[15] = 1}, any[16];
+    if (!a->v6 && memcmp(a->ip, "\x09\x09\x09\x09", 4) == 0) a = &here;
+    if (a->v6 ? memcmp(a->ip, one, 16) && memcmp(a->ip, any, 16) : a->ip[0] != 127 && memcmp(a->ip, any, 4)) return rt_os ? -51 : -101; // ENETUNREACH
+    return net_connect(fd, a, port);
 }
 
 #ifdef __APPLE__

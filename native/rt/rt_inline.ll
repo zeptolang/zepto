@@ -690,6 +690,8 @@ declare hidden i64 @heappop(ptr, ptr) nounwind
 declare hidden void @heappush(ptr, i64, ptr) nounwind
 ;;@hex
 declare hidden ptr @hex(i64) nounwind
+;;@how_of_tuple
+declare hidden i32 @how_of_tuple(ptr readonly) nofree norecurse nosync nounwind willreturn memory(read, inaccessiblemem: none)
 ;;@iDivMod @idiv @imod @rt_alloc
 define available_externally hidden ptr @iDivMod(i64 %0, i64 %1) #0 {
   %3 = call ptr @rt_alloc(i64 16, i32 1) nobuiltin nomerge nounwind
@@ -1491,8 +1493,52 @@ define available_externally hidden i64 @map_key(ptr readonly %0, i64 %1) nofree 
 }
 ;;@map_keys
 declare hidden ptr @map_keys(ptr readonly) nounwind
-;;@map_new
-declare hidden ptr @map_new(ptr, i64, i64) nounwind
+;;@map_new @how_of_tuple @make_seed @rt_alloc @seed.1
+define available_externally hidden ptr @map_new(ptr %0, i64 %1, i64 %2) #0 {
+  %4 = load i64, ptr @seed.1, align 8
+  %5 = icmp eq i64 %4, 0
+  br i1 %5, label %6, label %7, !prof !{!"branch_weights", i32 1, i32 2000}
+
+6:                                                ; preds = %3
+  call void @make_seed() nobuiltin nomerge
+  br label %7
+
+7:                                                ; preds = %6, %3
+  %8 = call ptr @rt_alloc(i64 64, i32 0) nobuiltin nomerge nounwind
+  %9 = getelementptr inbounds i8, ptr %8, i64 40
+  store ptr %0, ptr %9, align 8
+  %10 = trunc i64 %1 to i8
+  %11 = getelementptr inbounds i8, ptr %8, i64 54
+  store i8 %10, ptr %11, align 2
+  %12 = trunc i64 %2 to i8
+  %13 = getelementptr inbounds i8, ptr %8, i64 55
+  store i8 %12, ptr %13, align 1
+  %14 = load i64, ptr %0, align 8
+  switch i64 %14, label %18 [
+    i64 4, label %20
+    i64 12, label %19
+    i64 3, label %19
+    i64 1, label %19
+    i64 9, label %15
+  ]
+
+15:                                               ; preds = %7
+  %16 = call i32 @how_of_tuple(ptr nonnull %0) nobuiltin nomerge
+  %17 = trunc i32 %16 to i8
+  br label %20
+
+18:                                               ; preds = %7
+  br label %20
+
+19:                                               ; preds = %7, %7, %7
+  br label %20
+
+20:                                               ; preds = %19, %18, %15, %7
+  %21 = phi i8 [ 1, %7 ], [ 2, %18 ], [ %17, %15 ], [ 0, %19 ]
+  %22 = getelementptr inbounds i8, ptr %8, i64 52
+  store i8 %21, ptr %22, align 4
+  ret ptr %8
+}
 ;;@map_next @map_next_live @rt.changed
 define available_externally hidden i64 @map_next(ptr readonly %0, i64 %1, i64 %2) #0 {
   %4 = load i64, ptr %0, align 8
@@ -3099,8 +3145,52 @@ declare hidden ptr @schema_text(ptr readonly) nounwind
 @seed.1 = external hidden global [8 x i8], align 8
 ;;@send_
 declare hidden void @send_(ptr readonly, ptr) nounwind
-;;@setFrom
-declare hidden ptr @setFrom(ptr readonly, ptr, i64) nounwind
+;;@setFrom @how_of_tuple @make_seed @rt_alloc @seed.1 @set_update
+define available_externally hidden ptr @setFrom(ptr readonly %0, ptr %1, i64 %2) #0 {
+  %4 = load i64, ptr @seed.1, align 8
+  %5 = icmp eq i64 %4, 0
+  br i1 %5, label %6, label %7, !prof !{!"branch_weights", i32 1, i32 2000}
+
+6:                                                ; preds = %3
+  call void @make_seed() nobuiltin nomerge
+  br label %7
+
+7:                                                ; preds = %6, %3
+  %8 = call ptr @rt_alloc(i64 64, i32 0) nobuiltin nomerge nounwind
+  %9 = getelementptr inbounds i8, ptr %8, i64 40
+  store ptr %1, ptr %9, align 8
+  %10 = trunc i64 %2 to i8
+  %11 = getelementptr inbounds i8, ptr %8, i64 54
+  store i8 %10, ptr %11, align 2
+  %12 = getelementptr inbounds i8, ptr %8, i64 55
+  store i8 1, ptr %12, align 1
+  %13 = load i64, ptr %1, align 8
+  switch i64 %13, label %17 [
+    i64 4, label %19
+    i64 12, label %18
+    i64 3, label %18
+    i64 1, label %18
+    i64 9, label %14
+  ]
+
+14:                                               ; preds = %7
+  %15 = call i32 @how_of_tuple(ptr nonnull %1) nobuiltin nomerge
+  %16 = trunc i32 %15 to i8
+  br label %19
+
+17:                                               ; preds = %7
+  br label %19
+
+18:                                               ; preds = %7, %7, %7
+  br label %19
+
+19:                                               ; preds = %18, %17, %14, %7
+  %20 = phi i8 [ 1, %7 ], [ 2, %17 ], [ %16, %14 ], [ 0, %18 ]
+  %21 = getelementptr inbounds i8, ptr %8, i64 52
+  store i8 %20, ptr %21, align 4
+  call void @set_update(ptr nonnull %8, ptr %0) nobuiltin nomerge
+  ret ptr %8
+}
 ;;@set_add @map_set @map_set_other @set_add_str @set_add_word
 define available_externally hidden void @set_add(ptr %0, i64 %1) #0 {
   %3 = getelementptr inbounds i8, ptr %0, i64 52

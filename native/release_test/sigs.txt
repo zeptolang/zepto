@@ -118,6 +118,7 @@ heapify	void	ptr,ptr	nounwind
 heappop	i64	ptr,ptr	nounwind
 heappush	void	ptr,i64,ptr	nounwind
 hex	ptr	i64	nounwind
+how_of_tuple	i32	ptr	nofree norecurse nosync nounwind willreturn memory(read, inaccessiblemem: none)
 iDivMod	ptr	i64,i64	nounwind
 iGCD	i64	i64,i64	nounwind
 iLCM	i64	i64,i64	nounwind

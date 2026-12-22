@@ -264,7 +264,7 @@ static void copy_entries(Map *m, u64 *to, u64 *from, i64 n) {
 
 INLINE bool is_word(i64 k) { return k == K_INT || k == K_BOOL || k == K_ENUM; } // (an enum key is one object per variant)
 
-NOINLINE int how_of_tuple(Desc *d) {
+__attribute__((noinline)) int how_of_tuple(Desc *d) { // map_new calls it: not static
     int how = FIELDS;
     for (i64 i = 0; i < d->n; i++) {
         i64 k = d->args[i]->kind;

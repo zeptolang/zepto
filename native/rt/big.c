@@ -273,7 +273,7 @@ static inline u64 divpi(u64 u1, u64 u0, u64 d, u64 v, u64 *rem) {
         q1--;
         r += d;
     }
-    if (r >= d) {
+    if (__builtin_expect(r >= d, 0)) {
         q1++;
         r -= d;
     }
@@ -294,26 +294,33 @@ static void div1prep(Div1 *p, u64 d) {
     p->v = recip(p->dn);
 }
 
-// q[0..n) = a / d, returns a % d. q may be a or NULL.
-static u64 ndiv1(u64 *q, const u64 *a, i64 n, const Div1 *p) {
+static inline __attribute__((always_inline)) u64 ndiv1_(u64 *q, const u64 *a, i64 n, const Div1 *p) {
     if (n == 0) return 0;
-    int s = p->s;
+    const int s = p->s;
+    const u64 dn = p->dn, v = p->v; // q could lie over them, for all that the compiler knows
     u64 r, qq;
     if (s == 0) {
         r = 0;
         for (i64 i = n - 1; i >= 0; i--) {
-            qq = divpi(r, a[i], p->dn, p->v, &r);
+            qq = divpi(r, a[i], dn, v, &r);
             if (q) q[i] = qq;
         }
         return r;
     }
-    r = a[n - 1] >> (64 - s);
+    u64 hi = a[n - 1];
+    r = hi >> (64 - s);
     for (i64 i = n - 1; i >= 0; i--) {
-        u64 u0 = (a[i] << s) | (i > 0 ? a[i - 1] >> (64 - s) : 0);
-        qq = divpi(r, u0, p->dn, p->v, &r);
+        u64 lo = i > 0 ? a[i - 1] : 0;
+        qq = divpi(r, hi << s | lo >> (64 - s), dn, v, &r);
         if (q) q[i] = qq;
+        hi = lo;
     }
     return r >> s;
+}
+
+// q[0..n) = a / d, returns a % d. q may be a or NULL.
+static u64 ndiv1(u64 *q, const u64 *a, i64 n, const Div1 *p) {
+    return q ? ndiv1_(q, a, n, p) : ndiv1_(NULL, a, n, p);
 }
 
 // Knuth's algorithm D on normalized operands: u has un+1 limbs (u[un] < v[vn-1] after

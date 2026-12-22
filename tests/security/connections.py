@@ -18,12 +18,12 @@ class Client(socket.socket):
 
 
 def connect(s, small=False):
-    """small: the client's side takes few bytes that nobody reads"""
+    """small: the client's side takes few bytes that nobody reads (4096, or as many as it says)"""
     def make():
         k = Client()
         k.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)  # before connecting: a Mac refuses it when the service has closed already
         if small:
-            k.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+            k.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096 if small is True else small)
         return k
     return dial(s.port, 30, make)
 
@@ -922,6 +922,141 @@ def many_unfinished_over_the_eighth(s):
     return None, "; ".join(wrong)
 
 
+def bytes_behind_the_last_request(s):
+    """a request with Connection: close and more bytes behind it: the client gets the whole answer and the end of the connection, not a
+    reset, which could take the answer from it. The service waits half a second then; with nothing behind it closes at once."""
+    bad = []
+    for body in (10, 12_000, 60_000):
+        for more in (0, 1, 2, 100, 5000, 20_000):
+            k, got = connect(s), b""
+            k.settimeout(5)
+            try:
+                k.sendall(HEAD + b"Connection: close\r\nContent-Length: %d\r\n\r\n" % body + b"b" * body + b"z" * more)
+                while b := k.recv(65536):
+                    got += b
+            except OSError as e:
+                bad.append(f"{body} and {more} bytes: {e!r}")
+            head, _, text = got.partition(b"\r\n\r\n")
+            if not head.startswith(b"HTTP/1.1 200") or b"Content-Length: %d\r\n" % len(text) not in head + b"\r\n":
+                bad.append(f"{body} and {more} bytes: {len(got)} bytes of an answer")
+            if not more:
+                try:
+                    k.send(b"x")
+                    time.sleep(0.1)
+                    k.send(b"x")
+                    bad.append(f"{body} bytes: still open after the end")
+                except OSError:
+                    pass
+            elif more == 5000:
+                t = time.time()
+                try:
+                    while time.time() - t < 3:
+                        k.send(b"x")
+                        time.sleep(0.02)
+                    bad.append(f"{body} and {more} bytes: still open after 3 s")
+                except OSError:
+                    pass
+            k.close()
+    return None, "; ".join(bad[:4]) or None
+
+
+def readable_and_writable(s):
+    """a client that reads a long answer only after it has sent its last request, with bytes behind it, while the service is busy: a Mac
+    then reports the connection as readable and as writable at once. It still waits for the client before it is closed."""
+    bad = []
+    for n in (300_000, 700_000, 1_000_000):
+        k = connect(s, 65536)
+        k.settimeout(5)
+        k.sendall(get(f"/size?n={n}"))
+        time.sleep(0.05)
+        busy = connect(s)
+        busy.sendall(get("/grow?n=150000", b"Connection: close"))
+        time.sleep(0.01)
+        k.sendall(get("/health", b"Connection: close") + b"z" * 5000)
+        tail = b""
+        try:
+            while b := k.recv(1 << 20):
+                tail = (tail + b)[-60:]
+            for _ in range(8):
+                k.send(b"z")
+                time.sleep(0.02)
+        except OSError as e:
+            bad.append(f"{n} bytes: {e!r}")
+        if not tail.endswith(b"\r\n\r\nok"):
+            bad.append(f"{n} bytes: the last answer is not whole")
+        k.close()
+        busy.close()
+    return None, "; ".join(bad) or None
+
+
+def bytes_behind_and_few_files(s):
+    """400 clients with bytes behind their last request, 8 at a time, and a service with 64 files: who has an answer makes room for others"""
+    todo, got = list(range(400)), []
+
+    def run():
+        while todo:
+            todo.pop()
+            k = connect(s)
+            try:
+                k.sendall(get("/health", b"Connection: close") + b"z" * 9000)
+                out = b""
+                while b := k.recv(4096):
+                    out += b
+            except OSError:
+                pass
+            got.append(out.endswith(b"\r\n\r\nok"))
+            k.close()
+    t, ts = time.time(), [threading.Thread(target=run) for _ in range(8)]
+    [x.start() for x in ts]
+    [x.join() for x in ts]
+    spent, lost = time.time() - t, got.count(False)
+    bad = [f"{spent:.1f} s"] * (spent > 2) + [f"{lost} without an answer"] * (lost > (20 if sys.platform == "darwin" else 0))  # a Mac drops a client when no file is free
+    return None, "; ".join(bad) or None
+
+
+def bytes_behind_and_little_memory(s):
+    """1,000 clients at once take an answer of 60 KB, with bytes behind their request: those that wait to be closed leave the memory
+    (64 MB) to others"""
+    ks, req = [connect(s) for _ in range(1000)], get("/size?n=60000", b"Connection: close")
+    for k in ks:
+        k.sendall(req + b"z" * 9000)
+    time.sleep(0.05)
+    used, bad, short, end = memory(s.proc.pid), [], 0, b"x\r\n0\r\n\r\n"
+    if not ask(s.port, req, 5)[1].endswith(end):
+        bad.append("another client gets no answer")
+    for k in ks:
+        tail = b""
+        try:
+            while b := k.recv(1 << 17):
+                tail = (tail + b)[-20:]
+        except OSError:
+            pass
+        short += not tail.endswith(end)
+        k.close()
+    return None, "; ".join(bad + [f"{used:.0f} MB"] * (used > 45) + [f"{short} answers are not whole"] * (short > 0)) or None
+
+
+def bytes_behind_and_a_slow_client(s):
+    """an answer of 3 MB that a client takes slowly comes whole, however much it has sent behind its request"""
+    bad = []
+
+    def one(more):
+        k, n = connect(s, 16384), 0
+        k.settimeout(10)
+        push(k, get("/size?n=3000000", b"Connection: close") + b"z" * more, 1)
+        try:
+            while b := k.recv(65536):
+                n += len(b)
+                time.sleep(0.02)
+        except OSError as e:
+            bad.append(f"{more} bytes: {e!r}")
+        if n < 3_000_000:
+            bad.append(f"{more} bytes: {n} of 3000000")
+        k.close()
+    s.parallel([lambda more=more: one(more) for more in (2, 9000, 100_000, 1_000_000)])
+    return None, "; ".join(bad) or None
+
+
 def slow_download(s):
     """a client that needs 150 s for one answer gets all of it, and an answer to its next request, sent after the first
     answer or 50 s before its end. (0.2.6 cuts an answer after 60 s.)"""
@@ -960,7 +1095,9 @@ def slow_download(s):
 
 CASES = [tiny_after_long_line, tiny_chunked_after_long_head, one_byte_chunks, chunk_extensions, trailers, bare_lf_in_chunks, many_header_lines,
          pipelined_without_reading, unread_after_write, unread_after_fetch, request_behind_big_answer, half_closed_unread,
-         bytes_after_the_last_request, body_behind_unread_answer, request_behind_long_body, half_closed_pipeline,
+         bytes_after_the_last_request, bytes_behind_the_last_request, readable_and_writable,
+         bytes_behind_and_few_files, bytes_behind_and_little_memory, bytes_behind_and_a_slow_client, body_behind_unread_answer,
+         request_behind_long_body, half_closed_pipeline,
          long_body_while_fetch_waits, gone_before_accept, long_body_ends_early,
          next_body_behind_held_answer, body_behind_events, many_unfinished_bodies, many_unfinished_chunks, many_unfinished_heads,
          many_unfinished_starts, many_unfinished_small, many_unfinished_promises, many_unfinished_and_others, many_unfinished_behind,
@@ -996,7 +1133,8 @@ def main():
             continue
         if case.__name__.startswith("many_unfinished"):
             ports_free()
-        limits = {more_than_files: "ulimit -n 64; ", soft_limit_of_files: "ulimit -S -n 64; "}.get(case, "export ZEPTO_MEMORY=64M; " * case.__name__.startswith("many_unfinished"))
+        limits = {more_than_files: "ulimit -n 64; ", bytes_behind_and_few_files: "ulimit -n 64; ", bytes_behind_and_little_memory: "export ZEPTO_MEMORY=64M; ",
+                  soft_limit_of_files: "ulimit -S -n 64; "}.get(case, "export ZEPTO_MEMORY=64M; " * case.__name__.startswith("many_unfinished"))
         more = " 40000000" * (case is many_unfinished_over_the_eighth)
         s = guard(Server(["sh", "-c", limits + 'exec "$0" "$@"' + more, binary]).start())
         try:

@@ -10,7 +10,7 @@ void rt_show_map(Buf *b, Desc *d, u64 v, void (*show)(Buf *, Desc *, u64));
 Str *showInt(i64 v);
 Str *showBool(i64 v);
 
-void buf_add(Buf *b, const u8 *p, i64 n) {
+__attribute__((noinline)) void buf_add(Buf *b, const u8 *p, i64 n) { // in show() it would cost every level of a deep value stack
     if (n <= 0) return;
     if (b->n + n > b->cap) {
         i64 cap = b->cap ? b->cap * 2 : 64;

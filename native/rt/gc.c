@@ -27,13 +27,6 @@ static const u16 class_size[NCLS] = {16, 32, 48, 64, 96, 128, 192, 256, 384, 512
 static const u16 class_cnt[NCLS] = {1024, 512, 341, 256, 170, 128, 85, 64, 42, 32, 21, 16, 8, 4, 2};
 static const u8 class_words[NCLS] = {16, 8, 6, 4, 3, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1};
 static const u8 class_pinfo[NCLS] = {8, 10, 32, 12, 34, 14, 36, 16, 38, 18, 40, 20, 22, 24, 26};
-static const u64 class_last_mask[NCLS] = {
-    0xffffffffffffffffull, 0xffffffffffffffffull, 0x00000000001fffffull, 0xffffffffffffffffull,
-    0x000003ffffffffffull, 0xffffffffffffffffull, 0x00000000001fffffull, 0xffffffffffffffffull,
-    0x000003ffffffffffull, 0x00000000ffffffffull, 0x00000000001fffffull, 0x000000000000ffffull,
-    0x00000000000000ffull, 0x000000000000000full, 0x0000000000000003ull,
-};
-
 // Multiplicative inverse + slot count + size for the 5 non-power-of-2 classes (48, 96, 192, 384, 768).
 typedef struct PInfo {
     u32 mul;
@@ -65,7 +58,10 @@ static u64 slot_span;
 // Direct-mapped 2 MB slot table relative to heap_lo:
 //   0 = empty; otherwise (u64)Arena* | flags (bit 0 = 2 overlapping arenas, bit 1 = oversized arena present).
 static u64 slot_a[SLOT_N];
-static void *freelist[NCLS][2];
+// The free blocks of a page lie in runs. The first two words of a run are the next run of its class and the end of this one, both as
+// complements, so that the collector never takes them for pointers. rt_alloc cuts blocks from one run after the other, as from a
+// new page. The rest of a SCAN run is zero; an ATOMIC one still holds what was there and is zeroed when it is taken.
+static u64 *runs[NCLS][2];
 static Bump bump[NCLS][2];
 static u64 since_gc, threshold = MIN_HEAP, live_bytes;
 static u64 st_collections, st_allocated, st_mapped, st_max_live;
@@ -73,6 +69,7 @@ static u32 st_pauses[40 * 8]; // how many collections took so long: 8 steps for 
 static u64 st_longest, st_paused;
 i64 rt_now(void); // wait.c
 static u8 *roots[3][2];
+static u8 *quiet[4][2]; // the tables of the collector itself among the roots, sorted: nothing to find there, and 0.3 MB to read
 static u8 *stack_top;
 static RtStack *gc_stacks;
 static i64 hint; // where the search for a free page starts
@@ -113,6 +110,13 @@ void rt_gc_init(u8 *globals, u8 *globals_end, u8 *rtdata, u8 *rtdata_end, void *
     for (int i = 0; i <= MAX_SMALL / 16; i++) {
         if ((u64)i * 16 > class_size[c]) c++;
         class_of[i] = (u8)c;
+    }
+    u8 *tables[4][2] = {{(u8 *)arenas, (u8 *)(arenas + MAX_ARENAS)}, {(u8 *)all, (u8 *)(all + 2 * MAX_ARENAS)},
+                        {(u8 *)slot_a, (u8 *)(slot_a + SLOT_N)}, {(u8 *)store_arenas, (u8 *)(store_arenas + MAX_ARENAS)}};
+    for (int i = 0; i < 4; i++) {
+        int k = i;
+        for (; k > 0 && quiet[k - 1][0] > tables[i][0]; k--) quiet[k][0] = quiet[k - 1][0], quiet[k][1] = quiet[k - 1][1];
+        quiet[k][0] = tables[i][0], quiet[k][1] = tables[i][1];
     }
     rt_limit_init();
 }
@@ -339,16 +343,20 @@ static __attribute__((noinline)) void *large(u64 size, int kind) {
     return a->base + HEAD_PAGES * PAGE;
 }
 
+static __attribute__((noinline)) void *next_run(u64 c, u64 k) {
+    u64 *r = runs[c][k], end = ~r[1], sz = class_size[c];
+    runs[c][k] = (u64 *)~r[0];
+    since_gc += end - (u64)r;
+    if (k) memset(r, 0, end - (u64)r);
+    else r[0] = r[1] = 0;
+    bump[c][k].cur = (u64)r + sz, bump[c][k].end = end;
+    return r;
+}
+
 static __attribute__((noinline)) void *refill(int c, int kind) {
     if (since_gc >= threshold) {
         collect(0);
-        u64 *f = freelist[c][kind];
-        if (f) {
-            freelist[c][kind] = (void *)~*f;
-            *f = 0;
-            since_gc += class_size[c];
-            return f;
-        }
+        if (runs[c][kind]) return next_run((u64)c, (u64)kind);
     }
     Arena *a;
     u64 page;
@@ -432,13 +440,7 @@ static void *alloc_heap(u64 size, int kind) {
         b->cur = next;
         return (void *)p;
     }
-    u64 *f = freelist[c][k];
-    if (f) {
-        freelist[c][k] = (void *)~*f;
-        *f = 0;
-        since_gc += sz;
-        return f;
-    }
+    if (runs[c][k]) return next_run(c, k);
     return refill((int)c, (int)k);
 }
 
@@ -482,13 +484,7 @@ void *rt_alloc(u64 size, int kind) {
         b->cur = next;
         return (void *)p;
     }
-    u64 *f = freelist[c][k];
-    if (__builtin_expect(f != 0, 1)) {
-        freelist[c][k] = (void *)~*f;
-        *f = 0;
-        since_gc += sz;
-        return f;
-    }
+    if (runs[c][k]) return next_run(c, k);
     return refill((int)c, (int)k);
 }
 
@@ -718,6 +714,15 @@ GC_NO_ASAN static void scan(u8 *from, u8 *to) {
     stack_n = sn;
 }
 
+static void scan_roots(u8 *from, u8 *to) { // without the collector's own tables
+    for (int i = 0; i < 4; i++) {
+        if (quiet[i][0] < from || quiet[i][1] > to) continue;
+        scan(from, quiet[i][0]);
+        from = quiet[i][1];
+    }
+    scan(from, to);
+}
+
 GC_NO_ASAN static __attribute__((noinline)) void drain_mark_fast(void) {
     u64 lo = heap_lo, span = heap_hi - lo;
     const u64 *sa = slot_a;
@@ -763,8 +768,22 @@ GC_NO_ASAN static __attribute__((noinline, cold)) void drain_mark_slow(void) {
     stack_n = 0;
 }
 
+// The first of the bits i to n - 1 that is set, or with flip = ~0 that is not; n if there is none.
+static inline u64 next_bit(const u64 *bits, u64 i, u64 n, u64 flip) {
+    u64 w = (bits[i >> 6] ^ flip) >> (i & 63);
+    if (w) i += (u64)__builtin_ctzll(w);
+    else
+        for (i = (i | 63) + 1; i < n; i += 64)
+            if ((w = bits[i >> 6] ^ flip)) {
+                i += (u64)__builtin_ctzll(w);
+                break;
+            }
+    return i < n ? i : n;
+}
+
 static void sweep(void) {
-    for (int c = 0; c < NCLS; c++) freelist[c][0] = freelist[c][1] = 0;
+    u64 *tail[NCLS][2]; // the runs of a class stand in the order of their addresses
+    for (int c = 0; c < NCLS; c++) runs[c][0] = runs[c][1] = tail[c][0] = tail[c][1] = 0;
     live_bytes = 0;
     i64 empty_count = 0;
     i64 out_n = 0;
@@ -826,37 +845,17 @@ static void sweep(void) {
                 for (u64 w = 0; w < nwords; w++) mw[w] = 0;
                 continue;
             }
-            u64 last_mask = class_last_mask[c];
-            for (u64 w = 0; w < nwords; w++) {
-                u64 bits = mw[w];
-                mw[w] = 0;
-                u64 dead = (~bits) & (w + 1 == nwords ? last_mask : ~0ull);
-                while (dead) {
-                    u64 b = (u64)__builtin_ctzll(dead);
-                    dead &= dead - 1;
-                    u64 i = (w << 6) + b;
-                    u64 *obj = (u64 *)(page + i * size);
-                    switch (c) {
-                    case 0:
-                        obj[1] = 0;
-                        break;
-                    case 1:
-                        obj[1] = 0, obj[2] = 0, obj[3] = 0;
-                        break;
-                    case 2:
-                        obj[1] = 0, obj[2] = 0, obj[3] = 0, obj[4] = 0, obj[5] = 0;
-                        break;
-                    case 3:
-                        obj[1] = 0, obj[2] = 0, obj[3] = 0, obj[4] = 0, obj[5] = 0, obj[6] = 0, obj[7] = 0;
-                        break;
-                    default:
-                        memset(obj + 1, 0, size - 8);
-                        break;
-                    }
-                *obj = ~(u64)freelist[c][kind];
-                    freelist[c][kind] = obj;
-                }
+            for (u64 i = 0; (i = next_bit(mw, i, n, ~0ull)) < n;) {
+                u64 to = next_bit(mw, i, n, 0);
+                u64 *run = (u64 *)(page + i * size), end = (u64)page + to * size;
+                if (!kind) memset(run + 2, 0, end - (u64)run - 16);
+                run[0] = ~0ull, run[1] = ~end;
+                if (tail[c][kind]) tail[c][kind][0] = ~(u64)run;
+                else runs[c][kind] = run;
+                tail[c][kind] = run;
+                i = to;
             }
+            for (u64 w = 0; w < nwords; w++) mw[w] = 0;
         }
         a->free_pages = fp;
         a->first_free = ff;
@@ -963,7 +962,7 @@ __attribute__((used)) void rt_gc_from(u8 *sp) {
         for (int k = 0; k < 2; k++) {
             since_gc -= bump[c][k].end - bump[c][k].cur;
             bump[c][k].cur = bump[c][k].end = 0;
-            freelist[c][k] = 0;
+            runs[c][k] = 0;
         }
     }
     st_allocated += since_gc;
@@ -977,7 +976,7 @@ __attribute__((used)) void rt_gc_from(u8 *sp) {
     if (!one && stack_top && sp < stack_top) scan(sp, stack_top);
     for (RtStack *s = gc_stacks; s; s = s->next)
         if (s->saved_sp && (u8 *)s->saved_sp < s->hi && !(one && s->hi == stack_top)) scan((u8 *)s->saved_sp, s->hi);
-    for (int i = 0; i < 2; i++) scan(roots[i][0], roots[i][1]);
+    for (int i = 0; i < 2; i++) scan_roots(roots[i][0], roots[i][1]);
     for (i64 h = 0; h < AR_N; h++) // the memory of the requests that are held
         if (ar_held[h] && !(one && h == cur)) scan(ar_base + h * AR_SIZE, ar_base + h * AR_SIZE + ar_used[h]);
     if (rt_gc_more) rt_gc_more();

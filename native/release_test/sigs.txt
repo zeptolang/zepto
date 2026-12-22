@@ -246,6 +246,7 @@ play_next	void	ptr	nounwind
 play_ready	i1	i64	nofree norecurse nosync nounwind willreturn memory(read, inaccessiblemem: none)
 play_req_info	void	i64,ptr,ptr,ptr	nounwind
 play_step	i64	ptr	nounwind
+play_unsynced	i1	i64,i1	nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 pw_begin_check	ptr	ptr,ptr	nounwind
 pw_begin_hash	ptr	ptr	nounwind
 pw_check	i64	ptr	nofree norecurse nosync nounwind willreturn memory(argmem: read)

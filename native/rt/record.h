@@ -80,6 +80,7 @@ typedef struct PlayStep {
 void play_next(PlayStep *s);
 extern void (*play_yield)(void);  // suspends the coroutine that runs; web.c sets it
 bool play_ready(i64 rec);         // what the suspended run waits for is there
+bool play_unsynced(i64 rec, bool answer); // the recorded one did not wait for the disk here
 i64 play_step(Str *payload);      // instead of waiting in send() and sleep(): the flags of rec_step
 void play_req_info(i64 rec, Str *method, Str *path, Str *route);
 _Noreturn void play_differs(i64 rec, Str *what);

@@ -251,7 +251,8 @@ def forms():  # secrets in other forms than whole JSON: not printed, and not in 
          (("POST", "/raw", b'--B\r\nContent-Disposition: form-data; name="token"\r\n\r\nMULTITOK77\r\n--B--\r\n', M), ["MULTITOK77"]), (("POST", "/raw", b'{"a":1}\n{"token":"LINETOK77"}', J), ["LINETOK77"]), (("POST", "/otp", {"otp": 482913}), ["482913"]), (("GET", "/db?id=DBPW4711"), ["DBPW4711"]), (("GET", "/out?key=OUTKEY77"), ["OUTKEY77"]),
          (("POST", "/raw", json.dumps({"p": json.dumps({"password": "Nested-77x"})}).encode(), J), ["Nested-77x"]), (("GET", "/pw/Path-Pw%2F77"), ["Path-Pw"]),
          (("POST", "/raw", b"payload=" + urllib.parse.quote('{"password": "Zk\\/pw9+Qr", "token": "q\\u0026Tk7w"}').encode(), F), ["Zk", "Qr", "Tk7w"]), (("GET", "/reset/x", None, {"X-Data": '{"token": "Hd\\/Tok5"}'}), ["Hd", "Tok5"]),
-         (("POST", "/raw", b'--B\r\nContent-Disposition: form-data; name="j"\r\n\r\n{"token": "Mu\\/Tok5"}\r\n--B--\r\n', M), ["Mu\\", "Tok5"])]
+         (("POST", "/raw", b'--B\r\nContent-Disposition: form-data; name="j"\r\n\r\n{"token": "Mu\\/Tok5"}\r\n--B--\r\n', M), ["Mu\\", "Tok5"]),
+         (("POST", "/raw", b"a=1&payload=+" + urllib.parse.quote(urllib.parse.quote('{"token": "Two\\/Tim5"}')).encode(), F), ["Two", "Tim5"]), (("GET", "/reset/x", None, {"X-Data": urllib.parse.quote(json.dumps('{"token": "Tx\\/Tim6"}'))}), ["Tx", "Tim6"])]
     with s:
         for a, _ in A: assert s.ask(*a)[0] == 500, a
     for i, (a, words) in enumerate(A):
@@ -430,7 +431,8 @@ route GET "/live" () -> Events {
 every 0.05 { N.add(v="every") }
 """ % upstream + MAIN)
     with s:
-        for i in range(3): s.ask("POST", f"/n?v=a{i}"); s.ask("POST", f"/two?v=b{i}"); s.ask("GET", "/live")
+        for i in range(2): s.ask("POST", f"/n?v=a{i}"); s.ask("POST", f"/two?v=b{i}"); s.ask("GET", "/live")
+        ts = [threading.Thread(target=s.ask, args=a) for a in [("POST", "/two?v=c"), ("GET", "/live"), ("POST", "/two?v=d"), ("POST", "/n?v=e"), ("GET", "/live")]]; [t.start() for t in ts]; [t.join() for t in ts]
     f = s.rec + "/000001.zrec"; b = open(f, "rb").read(); at = s.w + "/cut"; os.mkdir(at); shutil.copy(s.rec + ".key", at + ".key"); seen = [0, 0]
     def play(n):
         d = f"{at}/{n}"; os.mkdir(d); shutil.copy(s.rec + ".key", d + "/rec.key"); os.mkdir(d + "/rec"); open(d + "/rec/000001.zrec", "wb").write(b[:n])
@@ -445,6 +447,34 @@ every 0.05 { N.add(v="every") }
                 bad = [l for l in t.split("\n") if '"same": 0' in l or '"missing"' in l or '"differs"' in l]; assert not bad, (n, len(b), mode, bad[:3])
             seen['"request"' in out["check"]] += 1
     assert seen[1] > 200, seen
+
+def more():  # the new program does more than the recorded one: that is told, and nothing else is lost by it
+    s = Service("more", """table Kv { k: str }
+table Hit { path: str }
+route GET "/ev" () -> Events {
+    #ev
+    send("a")
+    sleep(60.0)
+}
+route GET "/n" (i: int = 0) -> int {
+    #n
+    return i * 2
+}
+route GET "/len" () -> int { return len(Kv) }
+fn main() {
+    #main
+    serve(port=int(args()[0]), data=args()[1])
+}
+""")
+    with s:
+        c = socket.create_connection(("127.0.0.1", s.port)); c.sendall(b"GET /ev HTTP/1.1\r\nHost: x\r\n\r\n"); c.recv(1000); time.sleep(0.2)
+        for i in range(6): s.ask("GET", f"/n?i={i}")
+        s.ask("GET", "/len"); s.p.kill()
+    def new(*changes): return tool("diff", s.main, s.other(*changes), s.rec)
+    code, out = new(("#main", 'print(env("HOME") ?? random_token(4))')); assert code == 0, out; has(out, "no difference in 8 runs")
+    code, out = new(("#main", "print(random_token(4))"), ("i * 2", "i * 3")); assert code == 1, out; has(out, "GET /n: 5 answers of 6 differ"); lacks(out, "no answer")
+    code, out = new(("#ev", 'Kv.add(k=random_token(4))\n    send("more")')); assert code == 1, out; has(out, "GET /ev: 1 answer of 1 differs", "GET /len: 1 answer of 1 differs")
+    code, out = new(("#n", 'Hit.add(path="n")')); assert code == 1, out; has(out, "GET /n: 6 runs stored something else"); lacks(out, "no answer", "answers of")
 
 def bounded():  # the folder stays within ZEPTO_RECORD_MB, the log that is written included
     s = Service("bounded", 'route POST "/n" (req: Request) -> int { return len(req.body) }\n' + MAIN, mb=8); most = 0
@@ -480,7 +510,7 @@ class Up(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
 up = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Up); upstream = up.server_address[1]; threading.Thread(target=up.serve_forever, daemon=True).start()
 
-ALL = [rows, killed, tests, secrets, passwords, bodies, files, limit, folder, endless, later, everys, exported, itself, pauses, pruned, places, open_stream, kept, forms, holes, two, live, first_env, asked, chain, nested, shapes, letters, ends, bounded, unread, unlisted]
+ALL = [rows, killed, tests, secrets, passwords, bodies, files, limit, folder, endless, later, everys, exported, itself, pauses, pruned, places, open_stream, kept, forms, holes, two, live, first_env, asked, chain, nested, shapes, letters, ends, more, bounded, unread, unlisted]
 def one(f):
     for k in range(8):
         try: f(); return None

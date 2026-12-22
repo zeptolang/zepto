@@ -75,6 +75,21 @@ static void play_request(PlayStep *s) {
     if (!c->qhead) conn_close_ptr(c);
 }
 
+static void play_sync(void) {
+    sync_and_flush();
+    for (i64 i = nconns - 1; i >= 0; i--)
+        if (i < nconns && !conns[i]->qhead && !conns[i]->active) conn_close_ptr(conns[i]);
+}
+
+static bool play_stuck(void) { // does something wait for a sync that the recording does not know?
+    for (i64 i = 0; i < nconns; i++)
+        for (RespQ *q = conns[i]->qhead; q; q = q->next)
+            if (!q->is_raw && play_unsynced(q->a->rec, true)) return true;
+    for (Coro *co = coro_all; co; co = co->next)
+        if (co->wait_sync && play_unsynced(co->rec, false)) return true;
+    return false;
+}
+
 // The loop of web_serve, with the recording in the place of the kernel.
 static void web_play(void) {
     main_gc_stack.hi = rt_stack_hi;
@@ -85,16 +100,13 @@ static void web_play(void) {
     play_yield = play_wait;
     for (;;) {
         PlayStep s;
+        for (i64 i = 0; i < 100 && play_stuck(); i++) play_sync(); // (what goes on then may store more)
         play_next(&s);
         if (s.kind == PLAY_END) rec_finish(), sys_exit(0); // killed, or still running: nothing of the program goes on
         if (s.kind == PLAY_LOOP_END) break;
         if (s.kind == PLAY_STOP) shutting = true;
         if (s.kind == PLAY_REQ) play_request(&s);
-        if (s.kind == PLAY_SYNC) {
-            sync_and_flush();
-            for (i64 i = nconns - 1; i >= 0; i--)
-                if (i < nconns && !conns[i]->qhead && !conns[i]->active) conn_close_ptr(conns[i]);
-        }
+        if (s.kind == PLAY_SYNC) play_sync();
         if (s.kind == PLAY_EVERY) {
             if (s.index < 0 || s.index >= neverys) continue; // another program, with fewer of them
             Coro *co = coro_spawn(CORO_EVERY);

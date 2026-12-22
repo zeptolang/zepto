@@ -467,6 +467,17 @@ fn rp_unescape(s: str) -> str {
     try { return bytes(out) } catch _ { return s }
 }
 
+# rp_json_in is the JSON that stands in a field or a header, also with %XX, and with %XX two times; "" if there is none.
+fn rp_json_in(v: str) -> str {
+    let u = v
+    for _ in range(3) {
+        u = u.strip()
+        if u[:1] in ["{", "[", "\""] { return u }
+        u = rp_unescape(u)
+    }
+    return ""
+}
+
 # rp_escape is the other way round.
 fn rp_escape(s: str) -> str {
     let hex = "0123456789ABCDEF"
@@ -595,7 +606,7 @@ struct RpSecrets {
     }
 
     fn text(self, s: str) {
-        if s[:1] in ["{", "["] {
+        if s[:1] in ["{", "[", "\""] {
             try {
                 let j: Json = parse_json(s)
                 self.json("", j)
@@ -605,11 +616,7 @@ struct RpSecrets {
         }
         for k, v in rp_pairs(s) {
             self.add(k.strip(), v)
-            let u = rp_unescape(v)
-            if u[:1] in ["{", "["] {
-                self.text(u)
-                if u != v { self.holder(v, u, true) }
-            }
+            self.field(v)
         }
         # parts of JSON: "name": "value" or "name": 123; and name: "value"
         let words = s.split("\"")
@@ -634,9 +641,17 @@ struct RpSecrets {
             if at >= 0 and "\"" in part[:at] {
                 let v = part[at + 4:].split("\r\n--")[0]
                 self.add(part[:part.find("\"")], v)
-                if v[:1] in ["{", "["] { self.text(v) }
+                if rp_json_in(v) == v.strip() { self.text(v.strip()) }
             }
         }
+    }
+
+    # JSON that stands in a field or a header
+    fn field(self, v: str) {
+        let u = rp_json_in(v)
+        if u == "" { return }
+        self.text(u)
+        if u != v { self.holder(v, u, true) }
     }
 
     fn holder(self, raw: str, s: str, field: bool) {
@@ -645,7 +660,7 @@ struct RpSecrets {
         inside.text(s)
         let left = RpSecrets(plain=true)
         let t = rp_safe(raw, inside.found)
-        left.text(if field { rp_unescape(t) } else { t })
+        left.text(if field { rp_json_in(t) } else { t })
         if any([x in inside.found for x in left.found]) { self.holders[raw] = (s, field) }
     }
 
@@ -681,7 +696,7 @@ struct RpSecrets {
         for k, v in rp_headers(head) {
             let n = k.lower()
             self.url(v)
-            if v[:1] in ["{", "["] { self.text(v) }
+            self.field(v)
             if n == "cookie" or n == "set-cookie" {
                 for i, c in enumerate(v.split(";")) {
                     if "=" in c and (n == "cookie" or i == 0) { self.add("cookie", c[c.find("=") + 1:].strip()) }

@@ -1323,10 +1323,17 @@ static _Noreturn void cut(Str *why) {
     rec_finish(), sys_exit(0);
 }
 
-// Another program may ask for more than the recorded one: only behind the last event of the run it is the end, and only of
-// this run: it may have been a stream that was open to the last, while others came and went.
+static bool turns_to(int k) { // does an event of this kind say what the server went on with?
+    return k == K_REQ || k == K_EVERY || k == K_GOT || k == K_STEP || k == K_SYNC || k == K_LOST || k == K_STOP || k == K_SERVE || k == K_LOOP_END;
+}
+
+// Another program may ask for more than the recorded one. That is the end of the recording only if nothing else went on after
+// it. Otherwise the recorded run had come to its next pause without asking for this: a stream that was open to the last, while
+// others came and went, or main before serve.
 static bool beyond(void) {
     if (pl.finished[rec_run]) return false;
+    for (i64 i = pl.at + 1; i < pl.end; i++)
+        if (turns_to(pl.ev[i].kind)) return false;
     for (i64 i = pl.head[rec_run]; i; i = pl.ev[i].next) {
         int k = pl.ev[i].kind;
         if (!pl.ev[i].used && k != K_BYTES && k != K_ENV && k != K_IOFAIL && (k != K_TIME || pl.clock)) return false; // (those are not used up)
@@ -1798,6 +1805,17 @@ static Ev *wait_for(int kind) {
     else pl.head[rec_run] = e->next;
     io_calls = 0;
     return e;
+}
+
+// Another program may store something where the recorded one did not, or in another order: then the recording says nothing of a
+// sync that this run waits for. Is that so? It had answered, or gone on, before the next one.
+bool play_unsynced(i64 rec, bool answer) {
+    if (!pl.loose || rec <= 0) return false;
+    i64 sync = pl.at + 1, own = answer ? pl.ans[rec] : 0;
+    while (sync < pl.end && pl.ev[sync].kind != K_SYNC && pl.ev[sync].kind != K_LOST) sync++;
+    for (i64 i = answer ? 0 : pl.head[rec]; i && !own; i = pl.ev[i].next)
+        if (!pl.ev[i].used && pl.ev[i].kind != K_BYTES && pl.ev[i].kind != K_ENV && pl.ev[i].kind != K_TIME && pl.ev[i].kind != K_IOFAIL) own = i;
+    return own && own < sync;
 }
 
 bool play_ready(i64 rec) { return rec >= 0 && pl.want[rec] == pl.ev[pl.at].kind; }

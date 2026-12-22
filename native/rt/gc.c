@@ -370,6 +370,11 @@ static __attribute__((noinline)) void *refill(int c, int kind) {
     return p;
 }
 
+static void given_back(u64 size) { // no garbage for the next collection, but made it was (rt_made)
+    if (size > since_gc) size = since_gc;
+    since_gc -= size, st_allocated += size;
+}
+
 // rt_free gives a block back at once, without a collection. Only for what nothing else can still use: the buffer of a sort, the data
 // of a list or a map that has just moved to a larger block. size is what rt_alloc was asked for. If p is not the beginning of
 // such a block of the heap (the data can lie behind the header of its list, in the memory of a request, in the row of a
@@ -393,7 +398,7 @@ void rt_free_block(void *p, u64 size) {
             for (narenas--; lo < narenas; lo++) arenas[lo] = arenas[lo + 1];
             unmap_heap(a);
             hint = 0;
-            since_gc -= size < since_gc ? size : since_gc;
+            given_back(size);
             return;
         }
         last = a, last_changes = rt_arena_changes;
@@ -420,7 +425,7 @@ void rt_free_block(void *p, u64 size) {
         runs[c][k] = r;
         size = sz;
     }
-    since_gc -= size < since_gc ? size : since_gc;
+    given_back(size);
 }
 
 // --- memory of a request (web.c) ---

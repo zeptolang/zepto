@@ -40,6 +40,7 @@ static Str *text(const u8 *p, i64 n) {
 }
 
 Str *read_all_(void) {
+    rt_seen = true;
     rest();
     Str *s = text(in_p, in_n);
     in_p = (const u8 *)"", in_n = 0; // no pointer to the text stays here: it lives as long as the program holds it
@@ -49,6 +50,7 @@ Str *read_all_(void) {
 List *read_lines_(void) { return str_splitlines(read_all_()); }
 
 Str *read_line_(void) { // a str?: 0 at the end of input
+    rt_seen = true;
     rest();
     if (in_n == 0) return 0;
     i64 i = 0;

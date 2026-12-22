@@ -19,6 +19,7 @@ i64 strEq(Str *a, Str *b);
 u64 value_copy(Desc *d, u64 v);
 
 enum { DEPTH = 10000, FAST_DEPTH = 512 }; // how deep JSON may be nested, in requests and in the data file
+enum { BIG_DIGITS = 10000 }; // of a `big` in a request: work with a number grows with the square of its length
 
 // --- shared fast helpers & read-only byte/numeric tables (zero pointer relocations) ---
 
@@ -583,6 +584,10 @@ static u64 conv(JNode *n, Desc *d) {
     }
     case K_BIG:
         want(n, 'i', "an int");
+        if (n->request && n->text->len - (n->text->p[0] == '-') > BIG_DIGITS) {
+            Str *p = path(n);
+            failf("JSON: %s is too large: whole numbers in requests may have at most %d digits", p->len ? p : S("the value"), (i64)BIG_DIGITS);
+        }
         return (u64)bigLit(n->text);
     case K_FLOAT: {
         retype(n, 'f');

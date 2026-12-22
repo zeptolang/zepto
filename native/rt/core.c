@@ -246,8 +246,11 @@ void flushOut(void) {
 }
 
 void (*rt_out_hook)(const u8 *p, i64 n);
+bool rt_seen;
+void rt_mark(void) { rt_seen = true; } // the program calls it where it may change a global variable (selfgen/web.zepto)
 
 void rt_out(const u8 *p, i64 n) {
+    rt_seen = true;
     if (rt_out_hook) {
         rt_out_hook(p, n);
         return;
@@ -309,7 +312,7 @@ Str *showFloat(f64 f);
 
 void rt_out_float(f64 f) { rt_out_str(showFloat(f)); }
 
-void rt_err_str(Str *s) { write_all(2, s->p, s->len); }
+void rt_err_str(Str *s) { rt_seen = true, write_all(2, s->p, s->len); }
 
 Str *showInt(i64 v) {
     if ((u64)v < 100) {
@@ -1070,6 +1073,7 @@ extern void (*rt_tx_undo)(void);
 extern bool (*rt_tx_changed)(void);
 extern i64 (*rt_data_sync)(void);
 extern bool (*rt_data_lost)(i64 no);
+extern bool (*rt_data_in_doubt)(void);
 extern i64 (*rt_data_losses)(void);
 extern i64 (*rt_tables_changing)(void);
 
@@ -1083,6 +1087,7 @@ static void run(void) {
     rt_tx_changed = tx_changed;
     rt_data_sync = data_sync;
     rt_data_lost = data_lost;
+    rt_data_in_doubt = data_in_doubt;
     rt_data_losses = data_losses;
     rt_tables_changing = tables_changing;
     rt_tables_reset = tables_reset;

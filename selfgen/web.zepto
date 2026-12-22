@@ -111,6 +111,13 @@ fn constant_globals(g: NG) -> {str} {
         }
         return true
     }, (e: Expr) => true)
+    walk_all(g, w)
+    return consts
+}
+
+# walk_all goes through all the code of the program.
+fn walk_all(g: NG, w: Walk) {
+    let p = g.c.prog
     for f in p.fns {
         w.fn_decl(f)
     }
@@ -136,7 +143,73 @@ fn constant_globals(g: NG) -> {str} {
     for d in field_defaults(g) {
         w.expr(d)
     }
-    return consts
+}
+
+# A route that hashes a password is run again from its start when the hash is known (native/rt/password.h). That
+# is only right for a run that has changed nothing but tables: before a global variable may change, the program
+# calls rt_mark, and then the runtime hashes in place. Programs without routes that hash do not need it.
+fn marks_globals(g: NG) -> bool {
+    if len(g.c.prog.routes) == 0 or len(g.gids) == 0 { return false }
+    let found = false
+    walk_all(g, Walk((s: Stmt) => not found, (e: Expr) => {
+        match e {
+            Ident(p, n) => { if (n == "hash_password" or n == "check_password") and g.sym_at(p, n) == none { found = true } }
+            _ => {}
+        }
+        return not found
+    }))
+    return found
+}
+
+# global_reads are the places of variables of which only a value that cannot change is taken: x[i], x.f, x.get(k),
+# len(x), k in x. Everywhere else a list, map or struct in a global variable may be changed, or get another name.
+fn global_reads(g: NG) -> {str} {
+    let reads: {str} = set()
+    let targets: {str} = set()
+    let add = (e: Expr) => {
+        let at = root_of(e)
+        if at != none { reads.add(pos_key(at!)) }
+    }
+    let plain = (e: Expr) => {
+        let t = g.c.types_at.get(expr_key(e))
+        return t != none and n_immutable(t!)
+    }
+    walk_all(g, Walk((s: Stmt) => {
+        match s {
+            AssignS(_, xs, _, _) => {
+                for x in xs {
+                    targets.add(expr_key(x))
+                }
+            }
+            _ => {}
+        }
+        return true
+    }, (e: Expr) => {
+        match e {
+            Field(_, x, _, _) => { if plain(e) and expr_key(e) not in targets { add(x) } }
+            Index(_, x, _) => { if plain(e) and expr_key(e) not in targets { add(x) } }
+            Compare(_, xs, ops) => {
+                for i, op in enumerate(ops) {
+                    if op == "in" or op == "not in" { add(xs[i + 1]) }
+                }
+            }
+            Call(_, Ident(p, "len"), args, _) => { if len(args) == 1 and g.sym_at(p, "len") == none { add(args[0]) } }
+            Call(_, Field(_, x, "get", _), _, _) => { if plain(e) and prune(g.c.types_at.get(expr_key(x)) ?? ty_void).k == KMap { add(x) } }
+            _ => {}
+        }
+        return true
+    }))
+    return reads
+}
+
+fn root_of(e: Expr) -> Pos? {
+    return match e {
+        Ident(p, _) => p
+        Field(_, x, _, _) => root_of(x)
+        Index(_, x, _) => root_of(x)
+        Unwrap(_, x) => root_of(x)
+        _ => none
+    }
 }
 
 # field_defaults are the default values of the fields of structs and variants (fieldDefaults of fast.go).

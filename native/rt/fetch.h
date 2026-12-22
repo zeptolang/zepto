@@ -139,6 +139,7 @@ Str *net_local(i64 fd);                           // "127.0.0.1:51234": the addr
 Str *net_remote(i64 fd);                          // and of the other one
 i64 net_parse_ip(const u8 *p, i64 n, NetAddr *a); // 1, 0: no address, -1: one with the name of an interface (fe80::1%en0)
 Str *net_show(NetAddr *a, i64 port);              // "127.0.0.1:80", "[::1]:80"
+const char *net_refused(NetAddr *a, bool public); // why fetch does not connect to a, or 0
 
 // The addresses of a name, best first (at most DNS_MAX): their number, or 0 and the reason in *why
 // ("lookup x.test on 127.0.0.1:53: no such host"), or NET_TIMEOUT or NET_STOP.

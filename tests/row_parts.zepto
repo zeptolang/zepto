@@ -1,0 +1,234 @@
+# Methods of a part of a row that change the row too: the part stays the same one until the outermost method ends, what is
+# put into the row is a copy, and a change that is refused takes back only itself.
+let out: [[int]] = []
+
+struct Box {
+    n: int = 0
+    k: int(0..9) = 0
+    xs: [int] = []
+    by: {str: [int]} = {}
+
+    # what is put into the row does not follow the variable
+    fn put(self, r: Row) {
+        self.n += 1
+        let ys = [1]
+        r.lists.append(ys)
+        ys.append(2)
+        r.lists.append(ys)
+        r.named["a"] = ys
+        ys.append(3)
+        r.lists[0] = ys
+        ys.append(4)
+        r.lists += [ys]
+        ys.append(5)
+        self.n += 1
+    }
+
+    # nor self: the old state of a part is kept in the row
+    fn save(self, r: Row) {
+        r.past.append(self)
+        self.n = 2
+        self.xs.append(2)
+        r.past[0].k = 7
+        r.old["x"] = self
+        r.pair = (3, self)
+        self.n = 3
+        r.lists.append(self.xs)
+        self.xs.append(3)
+        r.boxes.append(self)
+        self.n = 4
+    }
+
+    # two names for one list, until the method ends
+    fn both(self, r: Row) {
+        let ys = [1]
+        self.xs = ys
+        self.by["a"] = ys
+        r.box.n += 1
+        ys.append(2)
+        out.append(ys)
+    }
+
+    fn halfway(self) {
+        let ys = [7]
+        out.append(ys)
+        self.xs = ys
+        fail("halfway")
+    }
+
+    fn refused(self, r: Row) {
+        r.boxes.append(Box(n=5))
+        r.box.xs.append(8)
+        self.n = 77
+        self.k = 50
+    }
+
+    # goes on with itself after a change that failed or was refused, there or beside it
+    fn on(self, r: Row) {
+        try {
+            r.other.halfway()
+        } catch e {
+            print(e)
+        }
+        out[len(out) - 1].append(9)
+        print(r.other.xs, out[len(out) - 1])
+        try {
+            r.box.refused(r)
+        } catch e {
+            print(e)
+        }
+        self.n += 1
+        try {
+            r.boxes[0].k = 50
+        } catch e {
+            print(e)
+        }
+        self.xs.append(self.n)
+        for i in range(len(r.boxes)) {
+            r.boxes[i].after(r)
+        }
+    }
+
+    fn after(self, r: Row) {
+        try {
+            r.boxes[0].k = 60
+        } catch e {
+            self.n += 10
+        }
+        self.n += 100
+    }
+
+    # the copy stands at the front, and self is still the last one
+    fn front(self, r: Row) {
+        r.boxes.insert(0, self)
+        self.n = 1000
+        r.boxes.pop(1)
+        self.k = 1
+    }
+
+    # a list that was in the row is gone, and a new one may have its address
+    fn again(self, r: Row) {
+        r.box.xs = [1]
+        r.box.many()
+        for xs in out {
+            xs.append(9)
+        }
+        print(len(self.by), [xs for xs in self.by.values() if xs != [7]])
+    }
+
+    fn many(self) {
+        self.xs = []
+        out = []
+        for i in range(300) {
+            let ys = [7]
+            out.append(ys)
+            self.by[f"{i}"] = ys
+        }
+    }
+
+    # the same, two changes deep
+    fn deeper(self, r: Row) {
+        self.n += 1
+        r.box.both(r)
+        r.box.another(r)
+    }
+
+    fn another(self, r: Row) {
+        let ys = [5, 5]
+        self.xs = ys
+        r.box.n += 1
+        ys.append(6)
+    }
+
+    # a loop over a map goes on in the right place when a change in it is refused
+    fn looped(self, r: Row) {
+        self.by = {"a": [1], "b": [2], "c": [3], "d": [4], "e": [5]}
+        self.by.pop("a")
+        for key, xs in self.by.items() {
+            try {
+                r.box.emptied()
+            } catch e {
+                xs.append(len(self.by))
+            }
+            print(key, xs, self.by.get("b"))
+        }
+    }
+
+    fn emptied(self) {
+        self.by.pop("c")
+        self.by["z"] = [26]
+        self.by["b"] = []
+        self.k = 50
+    }
+
+    # what a function in a method gives back is a copy or a change of the row, never the memory of the row alone
+    fn inner(self) -> int {
+        let mine = () => { return self.xs }
+        let xs = mine()
+        xs.append(0)
+        return len(xs)
+    }
+
+    fn later(self) -> [fn() -> [int]] {
+        return [() => self.xs]
+    }
+
+    fn see(self) -> fn() -> int {
+        return () => self.n
+    }
+
+    fn sorted_by(self) -> [int] {
+        return sorted(self.xs, key=x => -x * self.n)
+    }
+}
+
+table Row {
+    no: int = 0
+    box: Box = Box()
+    other: Box = Box()
+    boxes: [Box] = []
+    lists: [[int]] = []
+    named: {str: [int]} = {}
+    past: [Box] = []
+    old: {str: Box} = {}
+    pair: (int, Box) = (0, Box())
+}
+
+fn main() {
+    let r = Row.add()
+    r.box.put(r)
+    print(r.box, r.lists, r.named)
+    r.lists = []
+    r.box = Box(n=1, xs=[1])
+    r.box.save(r)
+    print(r.box, r.lists)
+    print(r.past, r.old, r.pair, r.boxes)
+    r.box.both(r)
+    out[0].append(3)
+    print(r.box, out)
+    r.box = Box()
+    r.box.deeper(r)
+    print(r.box)
+    r.box.looped(r)
+    print(r.box.by)
+    r.box = Box(n=5, xs=[1, 2], by={"a": [1, 2]})
+    r.box.on(r)
+    print(r.box, r.boxes)
+
+    r.boxes[1].front(r)
+    print([(b.n, b.k, b.xs) for b in r.boxes])
+    r.box.by = {}
+    r.box.again(r)
+
+    r.box = Box(xs=[3, 1, 2])
+    print(r.box.inner(), r.box.xs)
+    r.box.later()[0]().append(5)
+    let see = r.box.see()
+    r.box.n = 5
+    print(see(), r.box.sorted_by(), r.box)
+    let sum = 0
+    for i in range(100000) {
+        sum += len([7, 7, 7, 7, i])
+    }
+    print(r.box, sum)
+}

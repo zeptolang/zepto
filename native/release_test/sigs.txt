@@ -241,6 +241,7 @@ net_connected	i64	i64	nounwind
 net_local	ptr	i64	nounwind
 net_parse_ip	i64	ptr,i64,ptr	nounwind
 net_pending	i1	i64	nofree norecurse nosync nounwind willreturn memory(read, argmem: none, inaccessiblemem: none)
+net_refused	ptr	ptr,i1	nounwind
 net_remote	ptr	i64	nounwind
 net_send	i64	i64,ptr,i64	nounwind
 net_show	ptr	ptr,i64	nounwind
@@ -262,11 +263,15 @@ parts_keep	ptr	ptr	nofree norecurse nosync nounwind willreturn memory(argmem: re
 parts_of	ptr	ptr,i64,ptr	nounwind
 parts_roots	void	ptr	nounwind
 parts_share	ptr	ptr,ptr	nounwind
+pw_again	void	ptr	nofree norecurse nosync nounwind willreturn memory(argmem: write)
 pw_begin_check	ptr	ptr,ptr	nounwind
 pw_begin_hash	ptr	ptr	nounwind
 pw_check	i64	ptr	nofree norecurse nosync nounwind willreturn memory(argmem: read)
+pw_finish	void	ptr	nounwind
 pw_hash	ptr	ptr	nounwind
+pw_keep_token	void	ptr	nounwind
 pw_step	i64	ptr,i64	nofree norecurse nosync nounwind memory(readwrite, inaccessiblemem: none)
+pw_token	ptr	i64	nofree norecurse nosync nounwind willreturn memory(readwrite, inaccessiblemem: none)
 quote	ptr	ptr	nounwind
 quote_url_	ptr	ptr	nounwind
 random_bytes	void	ptr,i64	nounwind
@@ -318,6 +323,7 @@ rt_gc_set_stack	void	ptr	nofree norecurse nosync nounwind willreturn memory(writ
 rt_gc_stack_add	void	ptr	nofree norecurse nosync nounwind willreturn memory(readwrite, argmem: write, inaccessiblemem: none)
 rt_gc_stack_del	void	ptr	nofree norecurse nosync nounwind willreturn memory(readwrite, inaccessiblemem: none)
 rt_gc_stats	void		nounwind
+rt_gc_try	void		nounwind
 rt_globals_zero	void		nofree norecurse nosync nounwind memory(readwrite, argmem: write, inaccessiblemem: none)
 rt_go_quote	ptr	ptr	nounwind
 rt_hash	i64	ptr,i64	nounwind
@@ -329,6 +335,8 @@ rt_limit_init	void		nounwind
 rt_limit_is_off	i1		nofree norecurse nosync nounwind willreturn memory(read, argmem: none, inaccessiblemem: none)
 rt_limit_look	i1		nounwind
 rt_limit_text	ptr		nounwind
+rt_made	i64		nofree norecurse nosync nounwind willreturn memory(read, argmem: none, inaccessiblemem: none)
+rt_mark	void		nofree norecurse nosync nounwind willreturn memory(write, argmem: none, inaccessiblemem: none)
 rt_no_memory	void		noreturn nounwind
 rt_none	void		noreturn nounwind
 rt_none_check	i64	i64	nounwind
@@ -414,6 +422,7 @@ store_block	ptr	ptr,i64	nofree norecurse nosync nounwind memory(read, inaccessib
 store_clone	i1	ptr,i64,ptr	nounwind
 store_free	void	ptr	nounwind
 store_held	i64		nofree norecurse nosync nounwind willreturn memory(read, argmem: none, inaccessiblemem: none)
+store_holes	i64		nofree norecurse nosync nounwind willreturn memory(read, argmem: none, inaccessiblemem: none)
 store_mark	i1	ptr,i64,ptr,ptr	nofree norecurse nosync nounwind willreturn memory(read, argmem: readwrite, inaccessiblemem: none)
 store_pack	i1	ptr,i64,ptr	nounwind
 store_release	void		nounwind

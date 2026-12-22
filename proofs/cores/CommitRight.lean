@@ -496,7 +496,40 @@ theorem commit_moves (hp : Honest p) {d₀ : D} {workers : Nat} {todo : List (Na
   have i := reach_ok hp hw h
   (cmoves p i.1.batch hf hs).sim hp i.1 i.2
 
+/-! ## Who has the right of way gets through -/
+
+theorem CMove.blamed {s s' : S R D X V L O} (i : Ok p s) (h : CMove p s s') (hb : s.blamed = false) : s'.blamed = false := by
+  have opens : ∀ b, (s.opens b).blamed = false := by intro b; simp only [S.opens]; split <;> exact hb
+  cases h
+  case anew hs' => rcases hs' with ⟨rfl, _⟩ | ⟨_, _, _, _, _, _, rfl⟩ <;> exact hb
+  case refuse c x u v known clk gave b hx hp hb' =>
+    cases b with
+    | false => rfl
+    | true =>
+      have h := (i.conns c x hx).2
+      rw [hp] at h
+      obtain ⟨_, _, _, _, _, _, _, h1, h2⟩ := h
+      rcases hb' rfl with h3 | ⟨_, ⟨h3, h4⟩ | ⟨h3, h4⟩⟩
+      · rw [hb] at h3; cases h3
+      · cases clk with
+        | some t => have := h2 h3 t rfl; simp only [Option.getD_some] at h4; omega
+        | none => have := i.time_latest; simp only [Option.getD_none] at h4; omega
+      · have := h1 h3; omega
+  case readOver => exact opens _
+  case publish => exact opens _
+  all_goals exact hb
+
+/-- **Nobody waits forever for a lucky moment, and nothing is given up half way.** `blamed` is set when a run with the right of way, or a section after a
+pause (whose route has sent something already), is refused although no failed fsync has taken away what it stands on. Under the good rules
+that never happens: the run ends with an answer. (That it gets the right of way is a matter of the queue in rule 9, which is not in this model.) -/
+theorem way_wins (hp : Honest p) {d₀ : D} {workers : Nat} {todo : List (Nat × List R)} (hw : ∀ t ∈ todo, t.1 < workers) {s : S R D X V L O} (h : Reach p good d₀ workers todo s) :
+    s.blamed = false := by
+  induction h with
+  | init => rfl
+  | step a h hf hs ih => have i := reach_ok hp hw h; exact (cmoves p i.1.batch hf hs).blamed i.1 ih
+
 end Cores.Commit
 
 #print axioms Cores.Commit.commit_right
 #print axioms Cores.Commit.commit_moves
+#print axioms Cores.Commit.way_wins

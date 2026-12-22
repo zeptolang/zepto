@@ -60,7 +60,7 @@ try 10 ./rebuild.sh "$zepto"
 for a in "check --json" "check example.zepto basic.zepto" "build -o" "build example.zepto -o" "check --nope example.zepto" "emit example.zepto" \
     "" nonsense "version x" fmt "fmt --check" "test a b c" backup "backup a" "repair a b" "build example.zepto -o example.zepto/x" \
     explore "explore example.zepto --seed" "explore a b" "test --mutate --max x" "test --mutate a b" "test example.zepto --hostile" \
-    "test --hostile --nope" "test --hostile a b c" context "context --budget 1 example.zepto" "spec --nope" "diff example.zepto" "mcp --nope"; do
+    "test --hostile --nope" "test --hostile a b c" "test --mutate --max 0 example.zepto" "explore example.zepto --requests 0" "mcp a b" context "context --budget 1 example.zepto" "spec --nope" "diff example.zepto" "mcp --nope"; do
     "$zepto" $a > /dev/null 2> "$tmp/args"; code=$?
     [ $code = 2 ] && grep -q "^zepto: \|^usage:" "$tmp/args" || { echo "FAIL zepto $a: exit $code"; head -3 "$tmp/args"; bad=1; }
 done

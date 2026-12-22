@@ -72,7 +72,7 @@ def build(*command):
 
 
 def hashed(path):
-    return hashlib.sha256(open(path, "rb").read()).hexdigest()[:16]
+    return hashlib.sha256(open(os.path.join(root, path), "rb").read()).hexdigest()[:16]
 
 
 def program(zepto, work, name, path, inputs, releases):
@@ -232,10 +232,12 @@ def compare(paths):
         if plain != n and plain in all_[0]["results"]:
             rows.append((all_[0]["target"] + " without --release", all_[0]["results"][plain]))
         t, r = rows[0]
-        done = isinstance(r[1], int) or r[1] == "endless"  # not a random program that is refused or takes too long
         group = n.split("/")[0] if n.split("/")[0] in LEAST else "files"
+        done = r[1] == "endless" or isinstance(r[1], int) and r[1] >= 0
         count[group] += done
-        if (not done and group != "random") or (done and r[1] != "endless" and r[1] < 0):  # a signal, not built, too slow, or a wrong answer over https: a fault, also if it is one on both
+        # A fault even if it is one on both: a signal, not built, too slow, a wrong answer over https. Random programs may be
+        # refused or run too long, files may end with an error, which is what some are for; nothing else may.
+        if not (done if group == "files" else done or r[1] in ("build: 1", "too slow") if group == "random" else r[1] == 0):
             wrong(n, f"{t}: exit status {r[1]} {base64.b85decode(r[3])[-300:].decode(errors='replace')}")
             continue
         for u, s in rows[1:]:
@@ -251,7 +253,7 @@ def compare(paths):
     same = len({a["target"] for a in all_}) < 2 and not os.environ.get("PART")
     if same:
         print("these are results of one system, not of two")
-    ok = not bad and not few and not same and names
+    ok = not bad and not few and not same and any(count.values())
     print(f"SAME OK: {len(names)} results" if ok else f"SAME FAILED: {bad} of {len(names)} differ")
     sys.exit(not ok)
 

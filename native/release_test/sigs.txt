@@ -302,7 +302,7 @@ rec_args	ptr		nounwind
 rec_bytes	void	ptr,i64	nounwind
 rec_date	void	ptr	nofree norecurse nosync nounwind willreturn memory(readwrite, inaccessiblemem: none)
 rec_done	void	i64,ptr,i1	nounwind
-rec_enter	void	i64	nofree norecurse nosync nounwind memory(readwrite, inaccessiblemem: none)
+rec_enter	void	i64	nofree norecurse nosync nounwind willreturn memory(readwrite, argmem: read, inaccessiblemem: none)
 rec_env	i1	ptr,ptr	nounwind
 rec_env_put	void	ptr,ptr	nounwind
 rec_every	i64	i64	nounwind
@@ -315,7 +315,7 @@ rec_finish	void		nounwind
 rec_hash	i64	ptr,i64	nofree norecurse nosync nounwind memory(argmem: read)
 rec_io	i64	i64	nounwind
 rec_known	ptr	i32	nounwind
-rec_leave	void		nofree norecurse nosync nounwind memory(readwrite, inaccessiblemem: none)
+rec_leave	void		nofree norecurse nosync nounwind willreturn memory(readwrite, argmem: none, inaccessiblemem: none)
 rec_left	void	i1	nounwind
 rec_loop	void		nounwind
 rec_loop_end	void		nounwind

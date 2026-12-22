@@ -838,7 +838,7 @@ static i64 rows_in_tables(void) {
     return n;
 }
 
-static bool mostly_history(void) { return journal.lines > 2 * rows_in_tables() + 1000 && !rec_no_compact; }
+static bool mostly_history(void) { return !rec_no_compact && journal.lines > 2 * rows_in_tables() + 1000; }
 
 // Reads the file into the tables. Returns the length of what counts.
 static i64 open_journal(Str *dir, Str *path) {

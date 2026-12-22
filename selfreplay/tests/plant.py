@@ -46,7 +46,7 @@ CHANGES = [ # service, old text, new text, routes (or tables) that must be named
 w = tempfile.mkdtemp(prefix="replay-plant-")
 
 def source(name):
-    return os.path.join(A.bench, "services", name, "src") if name not in ("torture", "middle") else os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../native/rt/test_replay", name)
+    return os.path.join(A.bench, "services", name, "src") if name not in ("torture", "middle", "hard") else os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../native/rt/test_replay", name)
 
 def changed(name, tag, f):
     d = f"{w}/{tag}"; shutil.copytree(source(name), d); n = 0
@@ -80,7 +80,7 @@ names = sorted(n for n in os.listdir(A.recs) if n.startswith(A.only) and os.path
 with concurrent.futures.ThreadPoolExecutor(A.jobs) as ex:
     false = 0
     for name, a, b in ex.map(same, names):
-        ok = a[0] == 0 and b[0] == 0; false += not ok
+        ok = all(r[0] == 0 or name == "hard" and r[0] == 3 and "NOT JUDGED" in r[1] for r in (a, b)); false += not ok  # (what ran out of memory because of others is not judged)
         if not ok: print(f"{name}: a difference in an unchanged program\n{a[1][:1500]}\n{b[1][:1500]}")
     print(f"unchanged programs: {false} of {len(names)} with false differences ({time.time() - t0:.0f} s)", flush=True)
     runs = [i for i, c in enumerate(CHANGES) if any(n.startswith(c[0]) for n in names)]

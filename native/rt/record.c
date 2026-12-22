@@ -754,7 +754,7 @@ static bool new_log(void) {
     memset(w.seen, 0, sizeof w.seen);
     if (!begin(K_HEAD)) return false;
     Small b = {0};
-    num(&b, 1), num(&b, (u64)w.no), num(&b, (u64)w.runs), num(&b, (u64)server_ms()), num(&b, (u64)rt_os), num(&b, (u64)before);
+    num(&b, 1), num(&b, (u64)w.no), num(&b, (u64)w.runs), num(&b, (u64)server_ms()), num(&b, (u64)rt_os), num(&b, (u64)before), num(&b, rt_limit), num(&b, rt_limit_one);
     put_small(&b);
     end();
     w.told = 0;
@@ -868,6 +868,7 @@ void rec_start(void) {
     random_bytes((u8 *)w.mask_key, 32), random_bytes((u8 *)&w.process, 8);
     w.pro = sys_mmap(PRO_MAX);
     rec_on = REC_WRITE;
+    rt_limit_look(); // each log says how much memory the service may have
     if (!w.pro || !new_log()) return;
     prune();
     if (!rec_on) return;
@@ -944,7 +945,8 @@ static struct {
     i64 *made;     // tokens that were made up, by run
     i64 *again;    // by run: the event at which its last attempt begins (K_AGAIN), or 0
     u8 *left;      // by run: 1 it waits for its password to be hashed, 2 too many did, so the server answered
-    u64 all, one;  // the limits for memory of this machine
+    u64 all, one;  // the limits for memory: what the service had, or this machine has if that is less
+    u64 most;      // for a run that is known to have had enough
     i64 ms, reads, same, date;
     i64 out;       // the report
     u8 *want;      // by run: the kind of event that it waits for
@@ -1096,6 +1098,9 @@ static void read_log(const u8 *f, i64 n, bool follows) {
         if (kind == K_HEAD) {
             rnum(&in), rnum(&in);
             pl.first = (i64)rnum(&in);
+            rnum(&in), rnum(&in), rnum(&in);
+            u64 all = rnum(&in), one = rnum(&in);
+            if (all && one) pl.all = all, pl.one = one;
             continue;
         }
         if (kind == K_NEXT) {
@@ -1277,7 +1282,9 @@ static void play_start(Str *log) {
     }
     pl.end = pl.nev;
     rt_limit_look();
-    pl.all = rt_limit, pl.one = rt_limit_one;
+    pl.most = pl.all && pl.all < rt_limit / 2 ? 2 * pl.all : rt_limit;
+    if (!pl.all || rt_limit < pl.all) pl.all = rt_limit;
+    if (!pl.one || rt_limit_one < pl.one) pl.one = rt_limit_one;
     rec_run = 1, limits();
     Buf b = {0};
     buf_c(&b, "{");
@@ -1370,9 +1377,10 @@ static void cut_loose(void) {
 }
 
 // MEMORY. Where a run is told that there is no more depends on when a collection runs and on what others hold. A recording
-// has only that it happened, and between which of the values that the run asked for. Played back, the run gets the limits that it
-// had then, and nobody else has any. So it fails at about the same place; if it does not, then at the next value that it asks for,
-// or before its changes are stored. For a run that ends with the error (500, everything undone) this is exact.
+// has only that it happened, and between which of the values that the run asked for. Played back, a run fails at about the same
+// place, because it gets the limits that it had then; if it does not, then at the next value that it asks for, or before its
+// changes are stored. For a run that ends with the error (500, everything undone) this is exact. A run that had enough gets
+// twice as much, for others hold more or less here; not one that the recording leaves in the middle, which may take without end.
 static Ev *short_of_memory(void) { // the event, if this run has still to fail so; else 0
     if (!rec_run) return 0;
     Ev *e = peek();
@@ -1383,22 +1391,14 @@ static Ev *short_of_memory(void) { // the event, if this run has still to fail s
 }
 
 static void limits(void) {
-    Ev *e = short_of_memory();
-    u64 all = pl.loose ? pl.all : (u64)1 << 60, one = pl.loose ? pl.one : all; // another program may take without end
-    if (e) {
-        In in = in_of(e);
-        rnum(&in);
-        u64 a = rnum(&in), o = rnum(&in);
-        if (!pl.loose) all = a < pl.all ? a : pl.all;
-        one = o < pl.one ? o : pl.one;
-    }
-    rt_limit = all, rt_limit_one = one, rt_limit_grow = all - all / 8;
+    bool enough = !pl.loose && !short_of_memory() && (!rec_run || peek() || pl.finished[rec_run]);
+    rt_limit = enough ? pl.most : pl.all, rt_limit_one = enough ? pl.most : pl.one, rt_limit_grow = rt_limit - rt_limit / 8;
 }
 
 static void used_up(Ev *e) { // not in loose mode
     if (e->kind == K_MEMORY) { // it may have failed a few calls for the clock earlier or later than then: they count on from there
         In in = in_of(e);
-        rnum(&in), rnum(&in), rnum(&in);
+        rnum(&in);
         pl.same = (i64)rnum(&in);
     }
     pl.head[rec_run] = e->next;
@@ -1409,7 +1409,7 @@ static bool told; // the run did not run out of memory by itself: the recording 
 static _Noreturn void no_memory(Ev *e) { // fail() asks rec_memory for the rest
     In in = in_of(e);
     told = true;
-    for (int i = 0; i < 4; i++) rnum(&in);
+    rnum(&in), rnum(&in);
     fail(rstr(&in));
 }
 
@@ -1424,7 +1424,7 @@ Str *rec_memory(Str *why, Str **trace) {
     if (rec_on == REC_WRITE) {
         if (!begin(K_MEMORY)) return why;
         Small b = {0};
-        num(&b, (u64)rec_run - 1), num(&b, rt_limit), num(&b, rt_limit_one), num(&b, (u64)w.same), put_small(&b);
+        num(&b, (u64)rec_run - 1), num(&b, (u64)w.same), put_small(&b);
         put_str(why);
         if (trace) put_str(*trace);
         end();
@@ -1440,7 +1440,7 @@ Str *rec_memory(Str *why, Str **trace) {
     if (pl.loose) e->used = true, limits();
     else used_up(e), pl.short_of = true;
     In in = in_of(e);
-    for (int i = 0; i < 4; i++) rnum(&in);
+    rnum(&in), rnum(&in);
     why = rstr(&in);
     if (trace && in.p < in.e) *trace = rstr(&in);
     if (!pl.loose && shown(rec_run)) fact("memory", told, "why", why, 0, 0, 0, 0);
@@ -1552,7 +1552,7 @@ void rec_time(i64 *s, i64 *ns) {
         Ev *e = peek();
         if (e && e->kind == K_MEMORY) { // a loop that waits for the clock and fills the memory
             In in = in_of(e);
-            rnum(&in), rnum(&in), rnum(&in);
+            rnum(&in);
             if (pl.same >= (i64)rnum(&in)) no_memory(e);
         }
         if (turns(e)) used_up(e), pl.ms = e->ms;

@@ -481,7 +481,9 @@ def bounded():  # the folder stays within ZEPTO_RECORD_MB, the log that is writt
     with s:
         for i in range(700):
             assert s.ask("POST", "/n", os.urandom(20000).hex().encode())[0] == 200
-            if i % 5 == 0: most = max(most, sum(e.stat().st_size for e in os.scandir(s.rec)))
+            if i % 5: continue
+            try: most = max(most, sum(e.stat().st_size for e in os.scandir(s.rec)))
+            except FileNotFoundError: pass  # the service has just deleted an old log
     assert 6 << 20 < most <= (8 << 20) + (300 << 10), most  # and one window of the file, or one request
 
 def unread():  # a log that this user may not read is told, and diff does not end with 0
@@ -539,19 +541,41 @@ def memory():  # a request over the limit fails in the playback too, the machine
     code, out = tool("diff", s.main, s.other(("while true { xs.append", "while len(xs) < 9 { xs.append")), s.rec); assert code == 1, out; has(out, "POST /big", "500", "200"); lacks(out, "NOT JUDGED")
     code, out = tool("replay", s.rec, s.other(("    return hoard()\n", "    return 7\n"))); assert code == 0, out; has(out, "There was enough memory in the playback", "this program needs less")
 
+def filling():  # killed while a request, or an `every`, fills the memory and asks for nothing: the playback must not fill this machine
+    big = lambda: resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss >> (20 if sys.platform == "darwin" else 10)
+    for name, more in ("filling", ""), ("filling2", "let n = 0\nevery 0.05 {\n    n += 1\n    hoard()\n}\n"):
+        slow = HOARD.replace("while true { xs.append(str(len(xs)) * 200) }", "while true {\n        if len(xs) < 50000 or len(xs) % 9 != 0 { xs.append(str(len(xs)) * 200) } else { xs[7] = str(sum([i for i in range(400000000)])) }\n    }") if not more else HOARD
+        s = Service(name, slow + more, {"ZEPTO_MEMORY": "64M"})
+        with s:
+            assert s.ask("GET", "/rows")[0] == 200
+            if more: time.sleep(0.4)
+            else:
+                c = socket.create_connection(("127.0.0.1", s.port), 5); c.sendall(b"POST /big HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n"); time.sleep(0.15)
+            s.p.kill()
+        other = s.other(('Row.add(text="big")', 'Row.add(text="large")'))
+        for a in ("replay", s.rec, s.main), ("diff", s.main, s.main, s.rec), ("diff", s.main, other, s.rec):
+            code, out = tool(*a); assert code in (0, 1, 3), (a[0], out[-900:]); lacks(out, "DIFFERENT")
+    assert big() < 1500, f"{big()} MB"
+
 def crowded():  # a global holds nearly all of the memory, and so many requests wait that there is no stack for the next one: its route cannot begin
     soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE); resource.setrlimit(resource.RLIMIT_NOFILE, (max(soft, 4096 if hard < 0 else min(4096, hard)), hard))
     s = Service("crowded", HOARD, {"ZEPTO_MEMORY": "64M"}, mb=500); got = {}; cs = []
+    def ask(*a):  # a connection for which there is no memory is reset
+        t0 = time.time(); n = 0
+        while True:
+            try: return s.ask(*a)
+            except (OSError, http.client.HTTPException) as e: n += 1; time.sleep(0.05); assert s.p.poll() is None and time.time() - t0 < 20, f"no connection for {a} {n} times, {len(cs)} opened: {e}, exit {s.p.poll()}"
     with s:
         for kb in 12000, 3000, 300:
-            while s.ask("POST", f"/keep?kb={kb}")[0] == 200: pass
+            while ask("POST", f"/keep?kb={kb}")[0] == 200: pass
         for _ in range(1200):
-            c = socket.create_connection(("127.0.0.1", s.port), 10); c.settimeout(20); c.sendall(b"GET /wait HTTP/1.1\r\nHost: x\r\n\r\n"); cs.append(c)
+            try: c = socket.create_connection(("127.0.0.1", s.port), 10); c.settimeout(20); cs.append(c); c.sendall(b"GET /wait HTTP/1.1\r\nHost: x\r\n\r\n")
+            except OSError: pass
         for c in cs:
             try: st = int(c.recv(12)[9:] or 0) or "closed"
             except OSError: st = "closed"
             got[st] = got.get(st, 0) + 1; c.close()
-        assert s.ask("GET", "/rows") == (200, "0")
+        assert ask("GET", "/rows") == (200, "0")
     assert got.get(200) and got.get(500), got
     subprocess.run([s.w + "/app"], env={"ZEPTO_REPLAY": s.rec + "/000001.zrec", "ZEPTO_REPLAY_DATA": s.w + "/d", "ZEPTO_REPLAY_OUT": s.w + "/o"}, capture_output=True, timeout=60)
     bad = [l["failed"] for l in map(json.loads, open(s.w + "/o", encoding="utf-8")) if "had not begun" in l.get("why", "")]; assert bad, got
@@ -607,7 +631,7 @@ class Up(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
 up = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Up); upstream = up.server_address[1]; threading.Thread(target=up.serve_forever, daemon=True).start()
 
-ALL = [rows, killed, tests, secrets, passwords, bodies, files, limit, folder, endless, later, everys, exported, itself, pauses, pruned, places, open_stream, kept, forms, holes, two, live, first_env, asked, chain, nested, shapes, letters, ends, more, bounded, unread, unlisted, memory, crowded, hashed, refused]
+ALL = [rows, killed, tests, secrets, passwords, bodies, files, limit, folder, endless, later, everys, exported, itself, pauses, pruned, places, open_stream, kept, forms, holes, two, live, first_env, asked, chain, nested, shapes, letters, ends, more, bounded, unread, unlisted, memory, filling, crowded, hashed, refused]
 def one(f):
     for k in range(8):
         try: f(); return None

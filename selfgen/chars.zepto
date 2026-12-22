@@ -166,13 +166,16 @@ fn in_range(g: NG, c: int, lo: int, hi: int) -> int {
     return i.dst
 }
 
-# char_cmp is a comparison in which every side is a character and the numbers have the order of the texts, or no_reg.
+# char_cmp is a comparison in which every side is a character, or no_reg.
 fn char_cmp(g: NG, xs: [Expr], ops: [str]) -> int {
     for i, op in enumerate(ops) {
         if cond_of(op) < 0 { return no_reg }
         if not is_char(g, xs[i]) or not is_char(g, xs[i + 1]) { return no_reg }
-        let known = char_lit(g, xs[i]) != none or char_lit(g, xs[i + 1]) != none or in_byte(g, xs[i]) and in_byte(g, xs[i + 1])
-        if not known and op != "==" and op != "!=" { return no_reg }
+    }
+    # the numbers have the order of the texts, but for one byte of a broken text beside a longer character
+    let ordered = (i: int, op: str) => {
+        if op == "==" or op == "!=" or char_lit(g, xs[i]) != none or char_lit(g, xs[i + 1]) != none { return true }
+        return in_byte(g, xs[i]) and in_byte(g, xs[i + 1])
     }
     if len(ops) == 2 and ops[0] == "<=" and ops[1] == "<=" {
         let lo = char_lit(g, xs[0])
@@ -180,6 +183,7 @@ fn char_cmp(g: NG, xs: [Expr], ops: [str]) -> int {
         if lo != none and hi != none and 0 <= lo! <= hi! { return in_range(g, char_of(g, xs[1]), lo!, hi!) }
     }
     let one = (l: int, op: str, r: Expr) => {
+        if not ordered(0, op) { return g.set(cond_of(op), false, g.rt("charCmp", ty_int, [l, char_of(g, r)]), g.konst(0)) }
         let k = char_lit(g, r)
         let i = Ins("set", new_reg(g.f, 0), l, cond=cond_of(op))
         if k != none { i.imm = k! } else { i.b = char_of(g, r) }
@@ -192,7 +196,11 @@ fn char_cmp(g: NG, xs: [Expr], ops: [str]) -> int {
     let prev = char_held(g, xs[0], xs[1:])
     for i, op in enumerate(ops) {
         let cur = char_held(g, xs[i + 1], xs[i + 2:])
-        g.mov(res, g.set(cond_of(op), false, prev, cur))
+        if ordered(i, op) {
+            g.mov(res, g.set(cond_of(op), false, prev, cur))
+        } else {
+            g.mov(res, g.set(cond_of(op), false, g.rt("charCmp", ty_int, [prev, cur]), g.konst(0)))
+        }
         if i + 1 < len(ops) {
             let next = g.new_block()
             g.br(res, next, dn)

@@ -53,6 +53,7 @@ buf_str	void	ptr,ptr	nounwind
 byteAt	i64	ptr,i64	nounwind
 bytes_	ptr	ptr	nounwind
 bzero	void	ptr,i64	nofree norecurse nosync nounwind memory(argmem: write)
+charCmp	i64	i64,i64	nofree norecurse nosync nounwind willreturn memory(none)
 char_code	i64	i64	nounwind
 char_in	i64	i64,i64,i64,i64	nofree norecurse nosync nounwind willreturn memory(none)
 char_ord	i64	i64	nounwind
@@ -381,7 +382,7 @@ rt_bad_index	void	ptr,i64	noreturn nounwind
 rt_bounds	void	i64,i64,i64,i64,i64,i64,ptr,ptr	nounwind
 rt_box	ptr	i64	nounwind
 rt_cat	ptr	ptr,ptr	nounwind
-rt_cat_forget	void	ptr,ptr	nofree norecurse nosync nounwind willreturn memory(readwrite, argmem: none, inaccessiblemem: none)
+rt_cat_forget	void	ptr,ptr	nounwind
 rt_cat_swap	void	ptr	nofree norecurse nosync nounwind willreturn memory(readwrite, inaccessiblemem: none)
 rt_catch_alrm	void		nounwind
 rt_catch_overflow	void		nounwind
@@ -576,7 +577,10 @@ str_rstrip_	ptr	ptr,ptr	nounwind
 str_split	ptr	ptr	nounwind
 str_split_	ptr	ptr,ptr	nounwind
 str_split__	ptr	ptr,ptr,i64	nounwind
+str_split_part	ptr	ptr,ptr	nounwind
+str_split_part_	ptr	ptr,ptr,ptr	nounwind
 str_splitlines	ptr	ptr	nounwind
+str_splitlines_part	ptr	ptr,ptr	nounwind
 str_startswith	i64	ptr,ptr	nounwind
 str_strip	ptr	ptr	nounwind
 str_strip_	ptr	ptr,ptr	nounwind

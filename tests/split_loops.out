@@ -1,0 +1,33 @@
+<>
+< >0( )
+<a>[a]0(a)
+< a>[a]0( a)
+<a >[a]0(a )
+<a b>[a][b]0(a b)
+<
+>0()
+<a
+>[a]0(a)
+<
+>0()
+<a>[a]0(a)
+<><>[,]0(,)
+<><><>[,,]0(,,)
+<a><><b><>[a,,b,]0(a,,b,)
+on||thr|||one two three four!!!
+dddd none
+said x-y
+said -
+x
+y
+700 29 28 word0,word297,word594,word191,word488,word85,word382,word679,word276,word573,word170,word467,word64,word361,word658,word255,word552,word149,word446,word43,word340
+[Row(name='a', n=1), Row(name='b', n=22), Row(name='c', n=333)]
+['pp', 'qq', 'rr']
+k
+l
+---
+error: empty separator (use list(s) for the characters)
+error: empty separator (use list(s) for the characters)
+0 1
+1 2
+error: invalid number for int: 'x'

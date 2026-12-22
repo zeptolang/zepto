@@ -35,6 +35,9 @@ i64 strEq(Str *a, Str *b);
 i64 strIs2(Str *s, i64 n, i64 both);
 i64 strIs4(Str *s, i64 n, i64 both);
 Str *str_next_line(Str *s, i64 *at);     // the line at byte *at (as str_splitlines cuts them), 0 at the end
+List *str_split_part(Str *s, i64 *at); // the next pieces for a loop, 0 at the end
+List *str_split_part_(Str *s, Str *sep, i64 *at);
+List *str_splitlines_part(Str *s, i64 *at);
 i64 strRuneLen(Str *s, i64 i);       // bytes of the character at byte i (1 for an invalid byte, 0 at the end)
 Str *strSub(Str *s, i64 i, i64 n);   // bytes [i, i+n), unchecked, sharing s
 i64 ord(Str *s);

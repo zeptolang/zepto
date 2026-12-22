@@ -1,0 +1,109 @@
+# Loops over s.split(), s.split(sep) and s.splitlines() take the pieces in parts, without a list of all. Each is compared
+# here with the list, for random texts of every length up to some parts.
+
+let seed = 12345
+
+fn rnd(n: int) -> int {
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    return (seed >> 8) % n
+}
+
+let sets = ["ab ", "a,b", "a\nb", " \t\n\r", "a\r\nb", "é ,", "日本\u3000 ", "x\u00a0\u2028y", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ,\n"]
+
+fn a_text(n: int) -> str {
+    let from = list(sets[rnd(len(sets))])
+    return "".join([from[rnd(len(from))] for _ in range(n)])
+}
+
+fn compare(s: str, sep: str) {
+    let words = s.split()
+    let i = 0
+    for w in s.split() {
+        assert w == words[i]
+        i += 1
+    }
+    assert i == len(words)
+    let pieces = s.split(sep)
+    i = 0
+    for w in s.split(sep) {
+        assert w == pieces[i]
+        i += 1
+    }
+    assert i == len(pieces)
+    let lines = s.splitlines()
+    for k, line in enumerate(s.splitlines()) {
+        assert line == lines[k]
+        i += 1
+    }
+    assert i == len(pieces) + len(lines)
+    assert [w for w in s.split(sep) if w != ""] == [w for w in pieces if w != ""]
+    assert [(k, w) for k, w in enumerate(s.split(), 7)] == [(k + 7, w) for k, w in enumerate(words)]
+}
+
+fn first_long(s: str) -> str? {
+    for w in s.split() {
+        if len(w) > 3 { return w }
+    }
+    return none
+}
+
+fn said(s: str) -> str {
+    print("said", s)
+    return s
+}
+
+fn failing(f: fn()) {
+    try { f() } catch e { print("error:", e) }
+}
+
+struct Row { name: str; n: int }
+
+fn main() {
+    for round in range(1500) {
+        compare(a_text(rnd(if round % 50 == 0 { 9000 } else { 300 })), [" ", ",", "\n", "a", "a,", ", ", "é", "日本"][rnd(8)])
+    }
+    for s in ["", " ", "a", " a", "a ", "a b", "\n", "a\n", "\r\n", "a\r", ",", ",,", "a,,b,"] {
+        compare(s, ",")
+        for w in s.split(",") { print(f"<{w}>", end="") }
+        for w in s.split() { print(f"[{w}]", end="") }
+        for i, w in enumerate(s.splitlines()) { print(f"{i}({w})", end="") }
+        print("")
+    }
+    # a text that is changed in its own loop, loops in loops, break and continue
+    let s = "one two three four"
+    for w in s.split() {
+        s = s + "!"
+        if w == "two" { continue }
+        for c in w.split("e") { print(c, end="|") }
+        if w == "three" { break }
+    }
+    print(s)
+    print(first_long("a bb ccc dddd eeeee"), first_long("a bb"))
+    for w in said("x-y").split(said("-")) { print(w) }
+    # pieces that stay after the loop
+    let big = " ".join([f"word{i % 700}" for i in range(20000)])
+    let seen: {str: int} = {}
+    let kept: [str] = []
+    for i, w in enumerate(big.split()) {
+        seen[w] = seen.get(w, 0) + 1
+        if i % 997 == 0 { kept.append(w) }
+    }
+    print(len(seen), seen["word0"], seen["word699"], ",".join(kept))
+    let rows: [Row] = []
+    for line in "a=1\nb=22\nc=333".splitlines() {
+        let name, n = line.split("=")
+        rows.append(Row(name, int(n)))
+    }
+    print(rows)
+    let fs: [fn() -> str] = []
+    for w in "p q r".split() { fs.append(() => w + w) }
+    print([f() for f in fs])
+    let last = ""
+    for last in "k l".split() { print(last) }
+    for _ in "1 2 3".split() { print("-", end="") }
+    print(last)
+    # errors keep their place
+    failing(() => { for w in "a b".split("") { print(w) } })
+    failing(() => { for w in "a b".split("b"[1:]) { print(w) } })
+    failing(() => { for i, w in enumerate("1 2 x 4".split()) { print(i, int(w)) } })
+}

@@ -2413,7 +2413,7 @@ define available_externally hidden ptr @rt_box(i64 %0) #0 {
 ;;@rt_cat
 declare hidden ptr @rt_cat(ptr readonly, ptr readonly) nounwind
 ;;@rt_cat_forget
-declare hidden void @rt_cat_forget(ptr readnone, ptr readnone) nofree norecurse nosync nounwind willreturn
+declare hidden void @rt_cat_forget(ptr readnone, ptr readnone) nounwind
 ;;@rt_cat_swap
 declare hidden void @rt_cat_swap(ptr) nofree norecurse nosync nounwind willreturn
 ;;@rt_catch_alrm
@@ -3673,8 +3673,14 @@ declare hidden ptr @str_split(ptr) nounwind
 declare hidden ptr @str_split_(ptr, ptr readonly) nounwind
 ;;@str_split__
 declare hidden ptr @str_split__(ptr, ptr readonly, i64) nounwind
+;;@str_split_part
+declare hidden ptr @str_split_part(ptr, ptr) nounwind
+;;@str_split_part_
+declare hidden ptr @str_split_part_(ptr, ptr readonly, ptr) nounwind
 ;;@str_splitlines
 declare hidden ptr @str_splitlines(ptr) nounwind
+;;@str_splitlines_part
+declare hidden ptr @str_splitlines_part(ptr, ptr) nounwind
 ;;@str_startswith @rt_same_bytes
 define available_externally hidden i64 @str_startswith(ptr readonly %0, ptr readonly %1) #0 {
   %3 = load i64, ptr %1, align 8

@@ -151,6 +151,53 @@ static void check(bool ok, Str *s, Str *x) {
 static bool is(Str *a, const u8 *p, i64 n) { return a->len == n && memcmp(a->p, p, (size_t)n) == 0; }
 static Str *at(List *l, i64 i) { return i < l->len ? ((Str **)l->data)[i] : 0; }
 
+// The pieces of l, but in the parts that a loop takes: words, lines, or what x divides.
+static bool same_parts(Str *s, Str *x, bool lines, List *l) {
+    i64 at = 0, k = 0;
+    do {
+        List *part = x ? str_split_part_(s, x, &at) : lines ? str_splitlines_part(s, &at) : str_split_part(s, &at);
+        if (!part) return k == l->len;
+        if (part->len < 1 || part->len > 64) return false;
+        for (i64 i = 0; i < part->len; i++, k++) {
+            Str *a = ((Str **)part->data)[i], *b = k < l->len ? ((Str **)l->data)[k] : 0;
+            if (!b || !is(a, b->p, b->len)) return false;
+        }
+    } while (at >= 0);
+    return at < 0 && k == l->len;
+}
+
+// The character at a random byte of s, as a number and as a text.
+static i64 a_char(Str *s, Str *t) {
+    i64 i = (i64)rnd((u64)s->len), c = s->p[i], w = 1;
+    if (c >= 128) {
+        i32 r;
+        c = strCharAt(s, i), w = c >> 32, c &= 0xFFFFFFFF;
+        what = "length of a character", check(w == decode(s->p + i, s->len - i, &r), s, 0);
+    }
+    *t = (Str){w, s->p + i};
+    what = "text of a character", check(is(char_str(c), t->p, w), s, 0);
+    return c;
+}
+
+// Long texts: counting in blocks, lists in chunks, loops in parts.
+static void longer(void) {
+    static u8 b[40000];
+    Str hs = {(i64)rnd(rnd(3) ? sizeof b : 9000), b}, *s = &hs, hx;
+    fill(b, s->len);
+    for (i64 i = 0, k = (i64)rnd(400); i < k; i++) if (s->len) b[rnd((u64)s->len)] = (u8)" ,\n\r\t"[rnd(5)];
+    u8 *q = wall[1] - 2;
+    q[0] = (u8)" ,\n\r\t"[rnd(5)], q[1] = rnd(2) ? ' ' : q[0];
+    i64 m = 1 + (i64)rnd(2), k = 0;
+    hx = (Str){m, q};
+    for (i64 i = 0; (i = slow_find(s, &hx, i)) >= 0; i += m) k++;
+    what = "count in a long text", check(str_count(s, &hx) == k, &hx, 0);
+    List *l = str_split_(s, &hx);
+    what = "split of a long text", check(l->len == k + 1 && same_parts(s, &hx, false, l), &hx, 0);
+    what = "words of a long text", check(same_parts(s, 0, false, str_split(s)), &hx, 0);
+    what = "lines of a long text", check(same_parts(s, 0, true, str_splitlines(s)), &hx, 0);
+    used = 0;
+}
+
 static void one(void) {
     Str hs, hx, *s = text(&hs, 0, a_length()), *x = &hx;
     const u8 *p = s->p;
@@ -209,6 +256,7 @@ static void one(void) {
             a = e + x->len;
         }
         what = "split at a text", check(ok && l->len == i + 1, s, x);
+        if (lim > 100) what = "split at a text in parts", check(same_parts(s, x, false, l), s, x);
         // replace
         static u8 want[MOST * 24];
         Str hy, *y = text(&hy, 3, (i64)rnd(20));
@@ -236,6 +284,7 @@ static void one(void) {
             a = e;
         }
         what = "words", check(ok && l->len == i, s, 0);
+        what = "words in parts", check(same_parts(s, 0, false, l), s, 0);
         i64 b = 0, e = n; // strip
         while (b < n && (a = decode(p + b, n - b, &r), is_space(r))) b += a;
         while (e > b && (a = decode_last(p + b, e - b, &r), is_space(r))) e -= a;
@@ -254,6 +303,12 @@ static void one(void) {
             a = e + 1 < n && p[e] == '\r' && p[e + 1] == '\n' ? e + 2 : e + 1;
         }
         what = "lines", check(ok && l->len == i && !str_next_line(s, &pos), s, 0);
+        what = "lines in parts", check(same_parts(s, 0, true, l), s, 0);
+    }
+    if (n && x->len) {
+        Str ha, hb;
+        i64 a = a_char(s, &ha), b = a_char(x, &hb), o = charCmp(a, b);
+        what = "order of characters", check((o > 0) - (o < 0) == slow_cmp(&ha, &hb), &ha, &hb);
     }
     // upper and lower
     for (int up = 0; up < 2; up++) {
@@ -281,7 +336,7 @@ static void one(void) {
             what = "bytes() refuses", check(refused, s, 0);
         }
     }
-    used = 0;
+    used = 0, rt_cat_forget(0, 0); // the characters that are kept lie in the heap too
 }
 // int() and float() of short texts of digits, signs and points
 static void number(void) {
@@ -311,7 +366,10 @@ int main(int argc, char **argv) {
         printf("WRONG: a function failed that must not, near %s\nSIMPLE FAILED\n", what);
         return 1;
     }
-    for (i64 i = 0; i < n; i++) one(), number(), number(), number();
+    for (i64 i = 0; i < n; i++) {
+        one(), number(), number(), number();
+        if (i % 200 == 0) longer();
+    }
     printf("%lld texts, %lld checks, %lld short floats, %lld wrong\n", (long long)n, (long long)cases, (long long)shorts, (long long)bad);
     bad += shorts < n / 2; // else the short way is not taken and nothing was compared
     printf("%s\n", bad ? "SIMPLE FAILED" : "SIMPLE OK");

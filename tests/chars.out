@@ -1,3 +1,33 @@
+b x true true false
+x é false true false
+é y false false true
+y a false false true
+a b false true false
+xzz
+ézz
+yzz
+azz
+bzz
+? x
+? é
+? y
+yes z
+yes b
+false false false true
+false false false true
+false false false true
+true false true true
+false true true true
+false true true
+q
+held
+q
+q
+q
+q
+29 51001 [3000, 3000, 3000, 3000, 3000] 。
+ab
+q
 [] 07[true, false, false, false, true, false, false, false, false] none
 [97] 17[false, true, true, false, true, false, false, false, false] short
 [48, 120] 27[false, true, false, true, true, false, false, false, true] short

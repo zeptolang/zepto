@@ -682,14 +682,39 @@ Str *strSub(Str *s, i64 i, i64 n) { return view(s->p + i, n); }
 // Characters as numbers (selfgen/chars.zepto): one of a single byte is this byte, 0 to 255; a longer one is its bytes, the
 // first one highest, so more than 255; the empty text is -1. The small functions are compiled into programs too
 // (release/rt_inline.sh).
-__attribute__((noinline)) Str *char_str_long(i64 c) {
+// Characters of three and four bytes come again and again too: the texts made last are kept, each at the place of its number.
+static struct {
+    i64 c;
+    Str *s;
+} wide_tab[512];
+static bool wide_used;
+
+static __attribute__((noinline)) Str *char_make(i64 c) {
+    if (c < 0) return empty();
     u8 b[4];
-    i64 w = c < 0 ? 0 : c < 0x10000 ? 2 : c < 0x1000000 ? 3 : 4;
+    i64 w = c < 0x10000 ? 2 : c < 0x1000000 ? 3 : 4;
     for (i64 k = 0; k < w; k++) b[k] = (u8)(c >> (8 * (w - 1 - k)));
     if (w == 2 && is_two(b)) return two_byte(b);
-    return str_new(b, w);
+    Str *s = str_new(b, w);
+    i64 at = (u32)c * 0x9E3779B1u >> 23;
+    wide_tab[at].c = c, wide_tab[at].s = s, wide_used = true;
+    return s;
+}
+__attribute__((noinline)) Str *char_str_long(i64 c) {
+    if (c < 0x10000) {
+        Str *h = &two_tab.h[(c >> 8 & 0x1F) << 6 | (c & 0x3F)];
+        if (c >= 0xC280 && c < 0xE000 && (c & 0xC0) == 0x80 && h->len) return h;
+    } else {
+        i64 at = (u32)c * 0x9E3779B1u >> 23;
+        if (wide_tab[at].c == c) return wide_tab[at].s;
+    }
+    return char_make(c);
 }
 Str *char_str(i64 c) { return (u64)c < 256 ? one_byte((u8)c) : char_str_long(c); }
+
+// The order of two characters as texts: less than 0, 0 or more than 0. Their first bytes decide, wherever these stand.
+static inline i64 first_high(i64 c) { return c < 256 ? c * (1 << 24) : c < 0x10000 ? c << 16 : c < 0x1000000 ? c << 8 : c; }
+i64 charCmp(i64 a, i64 b) { return first_high(a) - first_high(b); }
 
 // The character that begins at byte i, which is there: its number, and above the 32 bits of it the number of its bytes.
 i64 strCharAt(Str *s, i64 i) {
@@ -786,6 +811,7 @@ void rt_cat_swap(u64 hold[NCAT]) {
 void rt_cat_forget(u8 *lo, u8 *hi) {
     for (i64 i = 0; i < NCAT; i++)
         if (cat_p[i] >= lo && cat_p[i] < hi) cat_p[i] = 0, cat_len[i] = cat_cap[i] = 0, cat_used[i] = 0;
+    if (wide_used) memset(wide_tab, 0, sizeof wide_tab), wide_used = false; // some may lie there
 }
 
 static inline __attribute__((always_inline)) Str *cat_grow(Str *a, Str **more, i64 n, i64 len) { // a is long, len is the length of a and the n others
@@ -1079,10 +1105,10 @@ typedef struct {
     const u8 *p; // where the byte that was at p[0] of the text is now
 } SmallSplit;
 
-static inline SmallSplit small_split(const u8 *p, i64 from, i64 to, i64 cnt) {
+static inline SmallSplit small_split(const u8 *p, i64 from, i64 to, i64 cnt, i64 copy) { // copies up to so many bytes
     SmallSplit r;
     i64 bytes = to - from;
-    if (__builtin_expect(bytes <= SPLIT_COPY, 1)) {
+    if (__builtin_expect(bytes <= copy, 1)) {
         r.l = rt_alloc(sizeof(List) + (u64)cnt * sizeof(Str *), SCAN);
         r.strs = rt_alloc((u64)cnt * sizeof(Str) + (u64)bytes, ATOMIC);
         u8 *b = (u8 *)(r.strs + cnt);
@@ -1109,14 +1135,14 @@ static inline Str *small_piece(Str *h, const u8 *p, i64 n) {
 }
 
 static List *split_make_small_ranges(const u8 *p, const i64 *st, const i64 *en, i64 cnt) {
-    SmallSplit r = small_split(p, st[0], en[cnt - 1], cnt);
+    SmallSplit r = small_split(p, st[0], en[cnt - 1], cnt, SPLIT_COPY);
     Str **a = r.l->data;
     for (i64 i = 0; i < cnt; i++) a[i] = small_piece(&r.strs[i], r.p + st[i], en[i] - st[i]);
     return r.l;
 }
 
 static List *split_make_small_pos(const u8 *p, i64 slen, const i64 *pos, i64 k) {
-    SmallSplit r = small_split(p, 0, slen, k + 1);
+    SmallSplit r = small_split(p, 0, slen, k + 1, SPLIT_COPY);
     Str **a = r.l->data;
     i64 prev = 0;
     for (i64 i = 0; i < k; i++) {
@@ -1465,6 +1491,87 @@ Str *str_next_line(Str *s, i64 *at) {
     i64 e = a + line_len(s->p + a, n - a);
     *at = e + 1 < n && s->p[e] == '\r' && s->p[e + 1] == '\n' ? e + 2 : e + 1;
     return slice(s, a, e);
+}
+
+// Loops over a split: `for x in s.split()` and its like take a part of the pieces at a time, as a small list, so a long
+// text needs no list of all. *at is where the next part begins, 0 at first, and -1 when nothing is left; a part without a
+// piece is 0. A part has at most PART pieces and ends when it has PART_BYTES.
+#define PART 64
+#define PART_BYTES 4096
+
+static List *part_of(Str *s, const i64 *st, const i64 *en, i64 cnt) {
+    if (cnt == 1 && st[0] == 0 && en[0] == s->len) return split_single(s);
+    SmallSplit r = small_split(s->p, st[0], en[cnt - 1], cnt, s->len <= SB_COPY ? SB_BLOCK : 0);
+    Str **a = r.l->data;
+    for (i64 i = 0; i < cnt; i++) a[i] = small_piece(&r.strs[i], r.p + st[i], en[i] - st[i]);
+    return r.l;
+}
+
+List *str_split_part(Str *s, i64 *at) {
+    const u8 *p = s->p;
+    i64 n = s->len, from = *at;
+    i64 st[PART + 16], en[PART + 16];
+    i64 ks = 0, ke = 0; // words that have begun and that have ended
+    u64 was = 1;        // a part ends at white space
+    for (i64 i = from; i < n; i += 16) {
+        u64 sp = spaces(p, n, i) & v_first(16);
+        u64 before = sp << V_BITS | (was ? v_first(1) : 0);
+        was = sp >> (V_BITS * 15);
+        for (u64 b = ~sp & before & V_ONES; b; b &= b - 1) st[ks++] = i + v_at(b);
+        for (u64 b = sp & ~before & V_ONES; b; b &= b - 1) en[ke++] = i + v_at(b);
+        if (__builtin_expect(ke > 0 && (ke >= PART || i - from >= PART_BYTES), 0)) {
+            if (ke > PART) ke = PART;
+            *at = en[ke - 1];
+            return part_of(s, st, en, ke);
+        }
+    }
+    *at = -1;
+    if (ks == 0) return 0;
+    if (ke < ks) en[ke] = n;
+    return part_of(s, st, en, ks);
+}
+
+List *str_split_part_(Str *s, Str *sep, i64 *at) {
+    if (sep->len == 0) failc("empty separator (use list(s) for the characters)");
+    const u8 *p = s->p;
+    i64 n = s->len, from = *at, k = 0;
+    i64 st[PART + 16 + 1], en[PART + 16 + 1];
+    st[0] = from;
+    if (sep->len == 1) {
+        v16 want = v_all(sep->p[0]);
+        for (i64 i = from; i < n; i += 16) {
+            i64 left = n - i;
+            u64 m = v_mask(v_eq(left >= 16 ? v_load(p + i) : v_load_part(p + i, left), want)) & V_ONES;
+            if (left < 16) m &= v_first(left);
+            for (; m; m &= m - 1) en[k] = i + v_at(m), st[k + 1] = en[k] + 1, k++;
+            if (k > 0 && (k >= PART || i - from >= PART_BYTES)) goto full;
+        }
+    } else {
+        for (i64 i = from, d; (d = index_of(p + i, n - i, sep->p, sep->len)) >= 0;) {
+            en[k] = i + d, i += d + sep->len, st[k + 1] = i, k++;
+            if (k >= PART || i - from >= PART_BYTES) goto full;
+        }
+    }
+    en[k] = n, *at = -1;
+    return part_of(s, st, en, k + 1);
+full:
+    if (k > PART) k = PART;
+    *at = st[k];
+    return part_of(s, st, en, k);
+}
+
+List *str_splitlines_part(Str *s, i64 *at) {
+    const u8 *p = s->p;
+    i64 n = s->len, from = *at, i = from, k = 0;
+    if (n == 0) return 0;
+    i64 st[PART], en[PART];
+    do {
+        i64 e = i + line_len(p + i, n - i);
+        st[k] = i, en[k] = e, k++;
+        i = e + 1 < n && p[e] == '\r' && p[e + 1] == '\n' ? e + 2 : e + 1;
+    } while (i < n && k < PART && i - from < PART_BYTES);
+    *at = i < n ? i : -1;
+    return part_of(s, st, en, k);
 }
 
 // --- stripping ---

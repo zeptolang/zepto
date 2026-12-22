@@ -233,6 +233,9 @@ fn literals(s: str) -> str {
 }
 
 fn main() {
+    whole("xéyab")
+    order()
+    for x in ["ab", "cd"] { if x == "cd" { x = "q"[0] }; print(x) }
     for s in ["", "a", "0x", "xyz", "four", "seven77", "eight888", "nine99999", "é日", "\xff\x80zzzz\xff\xff", "b", "0y", "1x", "0X", "xy", "xzz", "xya", "foul", "gour", "seven78", "ieight88", "eight889", "\xff\x80zzzz\xff\x7f"] {
         print(show(s), literals(s))
     }
@@ -278,6 +281,47 @@ fn main() {
     })
     let c = chr(8364 + args_len())
     print(c == "€", c in "a€", ord(c), c, c < "z", c > "z")
+}
+
+fn whole(xs: str) {
+    let c = "a"
+    let d = "b"
+    for x in xs { c = x; c, d = d, c; print(c, d, c == "b", c < d, c >= d) }
+    let k = ""
+    for x in xs { k = x; k += "zz"; print(k) }
+    let w = ""
+    for x in xs {
+        w = x
+        print(match w { "a" if (if true { w = "z"; false } else { true }) => "1", "z" => "no", "b" | "a" => "yes", _ => "?" }, w)
+    }
+    for x in xs { w = x; print(w in ["", "a"], w in ["", "b"], w in "ab", w not in "") }
+    w = "x"
+    for x in xs { if x == "z" { w = x } }
+    print(w in ["", "a"], "" in ["", "a"], (if w == "x" { w = ""; w } else { w }) in ["", "q"])
+    let t = "a"
+    for x in xs { w = x; if t == (if true { t = "q"; w } else { w }) { print("held") }; print(t); t = "é" }
+}
+
+# The order of characters is that of their texts, also for the single bytes of a broken one.
+fn order() {
+    let all = "a\x7f\0é߿ࠀ日😀" + bytes([0xC3]) + "b" + bytes([0xE6]) + "c" + bytes([0xFF, 0x80, 0xF0])
+    let texts = list(all)
+    for i, x in enumerate(all) {
+        for j, y in enumerate(all) {
+            assert (x < y) == (texts[i] < texts[j]) and (x <= y) == (texts[i] <= texts[j]) and (x > y) == (texts[i] > texts[j])
+            assert (x == y) == (texts[i] == texts[j]) and (x < y < "z") == (texts[i] < texts[j] and texts[j] < "z")
+            assert (all[0] <= x < y) == (texts[0] <= texts[i] and texts[i] < texts[j])
+        }
+    }
+    let seen: {str: int} = {}
+    let last = ""
+    let ups = 0
+    for x in (all + "日本語の文章、これは試験です。") * 3000 {
+        seen[x] = seen.get(x, 0) + 1
+        if x > last { ups += 1 }
+        last = x
+    }
+    print(len(seen), ups, [seen[k] for k in sorted(seen.keys())][:5], last)
 }
 
 fn args_len() -> int { return len(args()) }

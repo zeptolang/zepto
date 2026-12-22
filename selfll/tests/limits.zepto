@@ -9,6 +9,9 @@ fn small(n: int) -> int { return if n > 2 { down(3) + n } else { n } }
 
 fn endless(n: int) -> int { return endless(n + 1) + 1 }
 
+# every level holds a list that it has only begun
+fn wide(n: int) -> int { return sum([wide(n + 1) for _ in range(100000)]) }
+
 fn sums(n: int) -> int {
     let s = 0
     for i in range(n) { s += small(i) }
@@ -31,6 +34,8 @@ route GET "/late" (ms: int = 100) -> Events {
 }
 
 route GET "/endless" () -> int { return endless(0) }
+
+route GET "/wide" () -> int { return wide(0) }
 
 route GET "/down/{n}" (n: int(0..5000)) -> int { return down(n) + sums(20) }
 

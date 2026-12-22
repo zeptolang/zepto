@@ -1173,7 +1173,7 @@ declare hidden ptr @list_dir(ptr) nounwind
 declare hidden void @list_extend(ptr, ptr readonly) nounwind
 ;;@list_for @llvm.umin.i64 @rt_alloc
 define available_externally hidden ptr @list_for(i64 %0, i64 %1, i32 %2) #0 {
-  %4 = sdiv i64 1048576, %1
+  %4 = sdiv i64 256, %1
   %5 = call i64 @llvm.umin.i64(i64 %0, i64 %4)
   %6 = call ptr @rt_alloc(i64 40, i32 0) nobuiltin nomerge nounwind
   %7 = getelementptr inbounds i8, ptr %6, i64 8

@@ -257,7 +257,8 @@ fn expr_data(g: NG, e: Expr, t: Type) -> NVal {
 
 # comp_sized is [val for names in source] over a range or a list: the number of elements is known before the loop, so the
 # list has its room, and its length, from the start (list_for), and every element is only a store. Nobody sees the list
-# before it is full. Over any other source the result is no_reg, and nothing has been written.
+# before it is full. Over any other source the result is no_reg, and nothing has been written; so too if the value has a
+# `break` or `continue`, which are about the elements of the list, or a `try`, after which the check mode knows nothing.
 #   k counts the elements, room is how many fit now. A list with very many elements gets the rest of its room when it has
 #   come so far (list_more): the memory for all of them is not taken for a loop that fails early.
 fn comp_sized(g: NG, val: Expr, cl: CompClause, et: Type) -> int {
@@ -268,6 +269,16 @@ fn comp_sized(g: NG, val: Expr, cl: CompClause, et: Type) -> int {
     let numbered = "e" in fl and len(pat.subs) == 2
     let pairs = "i" in fl and len(pat.subs) == 2  # of a map
     if not ranged and not numbered and (pairs or prune(g.vty(src)).k != KList or is_call_of(g, src, "read_lines")) { return no_reg }
+    let plain = true
+    let w = Walk((s: Stmt) => {
+        match s {
+            BreakS(_) | ContinueS(_) | TryS(_, _, _, _) => { plain = false }
+            _ => {}
+        }
+        return plain
+    }, (e: Expr) => plain)
+    w.expr(val)
+    if not plain { return no_reg }
     let hold = (r: int) => {
         let own = new_reg(g.f, 0)
         g.mov(own, r)

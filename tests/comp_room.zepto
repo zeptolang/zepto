@@ -129,12 +129,51 @@ fn many() {
     print(len(last), len(long), last[-1])
 }
 
+# `break` and `continue` in the value are about the elements of the list, not about the loop around it; a `try` in it
+fn leaving() {
+    for k in range(4) {
+        try {
+            let a = [if x == 2 { break } else { x } for x in [k, k + 1, k + 2]]
+            let b = [if x == 2 { continue } else { x } for x in range(k, k + 3)]
+            let c = [if x == 2 { continue } else { i } for i, x in enumerate([k, k + 1, k + 2])]
+            let d = {x: if x == 2 { continue } else { x } for x in [k, k + 1, k + 2]}
+            print(k, a, b, c, d)
+            if k == 3 { fail("three") }
+        } catch e { print("caught", e) }
+    }
+    print([(if x > 1 {
+        let y = x
+        try { y = 10 // (x - 2) } catch e { y = -1 }
+        y
+    } else { x }) for x in [1, 2, 3]])
+}
+
+# the sizes at which the list gets more room
+fn steps() {
+    for n in [31, 32, 33, 255, 256, 257, 511, 512, 513, 4095, 4096, 4097, 8191, 8192, 8193, 65536, 65537] {
+        let xs = [i * 3 for i in range(n)]
+        let bits = [x % 2 == 0 for x in xs]
+        let short = [i for i in range(n)]
+        let less = [if x == 0 { cut(short, n - 1) } else { x } for x in short]
+        let long = [i for i in range(n)]
+        let more = [if x == n - 1 and len(long) == n { grow(long, x, n + 3) } else { x } for x in long]
+        print(len(xs), xs[n - 1], sum(xs), len(bits), bits[n - 1], sum([1 for b in bits if b]), len(less), sum(less), len(more), sum(more))
+    }
+}
+
+fn cut(xs: [int], n: int) -> int {
+    while len(xs) > n { xs.pop() }
+    return 7
+}
+
 fn main() {
     ranges()
     elements()
     sources()
     changing()
     failing()
+    leaving()
+    steps()
     many()
     print(depth(12))
 }

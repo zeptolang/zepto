@@ -1,0 +1,29 @@
+# A map in a row that was emptied from its end kept an index in a block that is given back: writing to it changed the rows of
+# other tables. And a pop that finds no memory must leave the map as it was.
+table Box { name: str, m: {int: int} = {} }
+table Note { text: str }
+
+fn note(i: int, round: int) -> str { return f"note {i} {round} " + "x" * (i % 60 * 8) }
+
+fn main() {
+    let m: {int: int} = {}
+    for i in range(20) { m[i] = i }
+    for i in range(20) { m.pop(19 - i) }
+    let boxes: [Box] = []
+    for i in range(50) { boxes.append(Box.add(name="box", m=m)) }
+    for b in boxes { b.name = "other name" }
+    let waste = 0
+    for i in range(300000) { waste += len([i, i + 1, i + 2, i + 3, i + 4, i + 5, i + 6, i + 7]) }
+    let notes: [Note] = []
+    for i in range(3000) { notes.append(Note.add(text=note(i, 0))) }
+    let found = 0
+    for b in boxes { for i in range(100) { if i in b.m { found += 1 } } }
+    print(f"found in empty maps: {found}")
+    for b in boxes { for i in range(3) { b.m[i] = i } }
+    let wrong = 0
+    for b in boxes { if len(b.m) != 3 or b.m.get(0, -1) != 0 or b.m.get(1, -1) != 1 or b.m.get(2, -1) != 2 { wrong += 1 } }
+    print(f"maps that lost a key: {wrong}")
+    let bad = 0
+    for i, n in enumerate(notes) { if n.text != note(i, 0) { bad += 1 } }
+    print(f"notes that changed by themselves: {bad}")
+}

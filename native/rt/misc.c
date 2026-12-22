@@ -101,9 +101,22 @@ static void put_num(Buf *b, i64 v, i64 width) { // Go's appendInt: a sign, then 
     while (n > 0) buf_add(b, (const u8 *)&t[--n], 1);
 }
 
+static u8 *pair(u8 *q, i64 v, u8 after) {
+    q[0] = (u8)('0' + v / 10), q[1] = (u8)('0' + v % 10), q[2] = after;
+    return q + 3;
+}
+
 Str *iso_time_(i64 s) {
     i64 y, mo, d, h, mi, sec;
     unix_split(s, &y, &mo, &d, &h, &mi, &sec);
+    if (__builtin_expect(y >= 0 && y <= 9999, 1)) {
+        u8 *q, t[24];
+        pair(t, y / 100, 0), pair(t + 2, y % 100, '-');
+        pair(pair(pair(pair(pair(t + 5, mo, '-'), d, 'T'), h, ':'), mi, ':'), sec, 'Z');
+        Str *r = str_buf(20, &q);
+        memcpy(q, t, 20);
+        return r;
+    }
     Buf b = {0};
     put_num(&b, y, 4);
     buf_c(&b, "-");

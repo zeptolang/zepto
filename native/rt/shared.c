@@ -25,7 +25,8 @@ typedef struct Head {
     u64 attempt; // each commit has another number, also those that failed
     u64 version; // that this commit will publish
     u64 notes;   // how many there are; 0 between commits
-    Word used;
+    Word used; // bytes in blocks
+    Word free; // pages in free runs
     Word room[CLASSES]; // the first page of this size that has a free block
     Word runs[BINS];    // the first free run of 2^i pages or more, but fewer than twice as many
 } Head;
@@ -80,6 +81,7 @@ static _Noreturn void damaged(const char *what) {
 // --- notes ---
 
 static bool calm(void) { return head->notes + CALM <= most_notes; } // what follows never needs more
+bool shared_ready(u64 blocks) { return head->free.v >= blocks && head->notes + 2 * CALM * blocks <= most_notes; }
 
 static void note(u64 *at) {
     if (at == last) return;
@@ -190,10 +192,12 @@ static u64 take_run(u64 n) { // 0: there is none
     u64 has = PAGES(pages[pg].what);
     pull(bin(has), pg);
     if (has > n) free_run(pg + n, has - n);
+    set(&head->free, head->free.v - n);
     return pg;
 }
 
 static void give_run(u64 pg, u64 n) {
+    set(&head->free, head->free.v + n);
     u64 before = pages[pg - 1].what, after = pg + n < npages ? pages[pg + n].what : INSIDE;
     if (KIND(after) == FREE) pull(bin(PAGES(after)), pg + n), n += PAGES(after);
     if (KIND(before) == FREE || KIND(before) == FREE_END) pg -= PAGES(before), n += PAGES(before), pull(bin(PAGES(before)), pg);
@@ -329,6 +333,7 @@ bool shared_open(u64 bytes) {
     }
     shared_begin(1);
     free_run(1, npages - 1);
+    set(&head->free, npages - 1);
     shared_done();
     return true;
 }
@@ -341,14 +346,14 @@ void *shared_area(void) {
 // --- for tests ---
 
 const char *shared_check(void (*each)(void *arg, const void *p, u64 size), void *arg) {
-    u64 used = 0, rooms = 0, free = 0;
+    u64 used = 0, rooms = 0, free = 0, space = 0;
     if (head->notes) return "there are notes";
     for (u64 pg = 1, n; pg < npages; pg += n) {
         u64 what = pages[pg].what, c = CLASS(what), live = 0;
         n = PAGES(what);
         if (!n || pg + n > npages) return "a run has no length";
         if (KIND(what) == FREE) {
-            free++;
+            free++, space += n;
             if (n > 1 && pages[pg + n - 1].what != (FREE_END | n << 32)) return "a free run has another end";
             if (pg + n < npages && KIND(pages[pg + n].what) == FREE) return "two free runs touch each other";
         } else if (KIND(what) == LARGE) {
@@ -369,6 +374,7 @@ const char *shared_check(void (*each)(void *arg, const void *p, u64 size), void 
         } else return "a page is of no kind";
     }
     if (used != head->used.v) return "the sum of all blocks is wrong";
+    if (space != head->free.v) return "the number of free pages is wrong";
     for (u64 l = 0; l < CLASSES + BINS; l++) {
         bool run = l >= CLASSES;
         u64 before = 0, *count = run ? &free : &rooms;

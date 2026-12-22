@@ -37,7 +37,8 @@ void byid_room(Space *s, ById *x, i64 id); // after this byid_set needs no node,
 void byid_all(const ById *x, const void **out); // all rows, in the order of ids
 bool byid_place(const ById *x, i64 id);    // whether there is such a place
 void byid_trim(Space *s, ById *x, i64 id);
-void byid_free(Space *s, ById *x, void (*row)(void *arg, const void *row), void *arg); // drops all nodes; row may be 0
+// Drops all nodes made at this time or later (0: all), and calls row, which may be 0, for each row below them.
+void byid_free(Space *s, const ById *x, u64 since, void (*row)(void *arg, const void *row), void *arg);
 
 #define BYID_TALL 11
 typedef struct ByIdScan {
@@ -62,7 +63,7 @@ enum { WAS_THERE, ALONE, WITH_OTHERS };
 int byval_add(Space *s, ByVal *x, u64 h, i64 id, i64 *other); // *other: one that is there already WITH_OTHERS
 bool byval_cut(Space *s, ByVal *x, u64 h, i64 id); // false: it was not there. Needs no node if the space changes all nodes in place
 bool byval_single(ByVal x); // no hash has two ids
-void byval_free(Space *s, ByVal *x);
+void byval_free(Space *s, ByVal x, u64 since);
 
 #define LIST_RUN 62
 #define LIST_TALL 14

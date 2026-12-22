@@ -134,7 +134,7 @@ int main(int argc, char **argv) {
         for (int q = 0; q < VERS; q++) if (old[q].held) compare(&old[q].ids, old[q].val, old[q].rows, old[q].n, "an old version at the end", true), old[q].held = false, free(old[q].rows);
         for (i64 k = 0; k < ndead; k++) free(dead[k].p), live--;
         ndead = 0;
-        s.since = 0; byid_free(&s, &ids, 0, 0); byval_free(&s, &val);
+        s.since = 0; byid_free(&s, &ids, 0, 0, 0); byval_free(&s, val, 0); ids = (ById){0}, val = 0;
         if (live) DIE("%lld nodes are left over", (long long)live);
         printf("%s: %lld steps, %lld comparisons, %lld levels at most, %lld nodes for one change at most, %lld nodes made\n", mode ? "versions" : "in place", (long long)steps, (long long)checks, (long long)heights / 6 + 1, (long long)most, (long long)taken); if (most > TREE_NODES) DIE("TREE_NODES is too small"); taken = most = 0;
     }

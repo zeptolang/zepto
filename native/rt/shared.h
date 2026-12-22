@@ -24,6 +24,7 @@ void *shared_area(void); // zeroed memory of this size for the words of others, 
 void shared_begin(u64 version);   // the number that will be published
 void *shared_take(u64 size);      // a block, to be written; not zeroed; 0: no memory, then shared_repair must follow
 bool shared_give(const void *p);  // a block at the address where it is read. False: not now, there is no room for more notes
+bool shared_ready(u64 blocks);    // so many blocks of at most 8 KB can surely be taken, and as many given
 bool shared_note(u64 *word);      // before a word that others look after is changed. False: no memory, as with shared_take
 void shared_done(void);           // after the version has been published
 // After a death in a commit, or instead of shared_done if there was no memory; `published` is the number of the newest version.

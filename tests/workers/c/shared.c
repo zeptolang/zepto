@@ -60,7 +60,7 @@ static bool commit(u64 version, u64 how, i64 most) {
 
 static u8 *before, *after; static u64 admin;
 static void picture(u8 *to) { // all of the administration but what is allowed to differ
-    memcpy(to, head, sizeof(Head)); Head *h = (Head *)to; h->attempt = h->version = h->notes = h->used.noted = 0;
+    memcpy(to, head, sizeof(Head)); Head *h = (Head *)to; h->attempt = h->version = h->notes = h->used.noted = h->free.noted = 0;
     for (int i = 0; i < CLASSES; i++) h->room[i].noted = 0;
     for (int i = 0; i < BINS; i++) h->runs[i].noted = 0;
     memcpy(to + sizeof(Head), pages, npages * sizeof(Page));

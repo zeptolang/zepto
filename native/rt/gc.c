@@ -393,6 +393,12 @@ static __attribute__((noinline)) void *refill(int c, int kind) {
     return p;
 }
 
+__attribute__((noinline)) void rt_stack_clear(void) {
+    u8 old[8 << 10];
+    memset(old, 0, sizeof old);
+    __asm__ volatile("" : : "r"(old) : "memory");
+}
+
 static void given_back(u64 size) { // no garbage for the next collection, but made it was (rt_made)
     if (size > since_gc) size = since_gc;
     since_gc -= size, st_allocated += size;

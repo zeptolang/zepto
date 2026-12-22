@@ -54,6 +54,13 @@ typedef struct Big {
 // block keeps it. ATOMIC blocks hold no pointers and are not read.
 enum { SCAN = 0, ATOMIC = 1 };
 void *rt_alloc(u64 size, int kind);
+// Before a long job on much data. What earlier calls have left on the stack below would lie in the places of its frames that it
+// has not written yet, and the collector would keep alive what it points to. The job itself must be a call of its own.
+void rt_stack_clear(void);
+static inline void rt_long_job(i64 bytes) {
+    if (bytes >= 1 << 18) rt_stack_clear();
+}
+#define LONG_JOB __attribute__((noinline))
 void rt_free_block(void *p, u64 size);
 // rt_free gives back a block of rt_alloc(size) that nothing else can still use: at once, without a collection. Finding its page
 // costs more than a small block is worth.

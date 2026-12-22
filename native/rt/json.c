@@ -1820,7 +1820,7 @@ _Noreturn void json_broken(JNode *n, Str *m) { broken(n, m); }
 u64 json_conv(JNode *n, Desc *d) { return conv(n, d); }
 
 // parse_json(text) as the type d describes: the value as a word.
-u64 json_parse(Str *text, Desc *d) {
+static LONG_JOB u64 json_parse_job(Str *text, Desc *d) {
     FastParser fp;
     fp.p = text->p;
     fp.end = text->p + text->len;
@@ -1844,6 +1844,11 @@ u64 json_parse(Str *text, Desc *d) {
     space(&p);
     if (p.i < p.n) pfail(&p, "unexpected text after the value", 0);
     return conv(n, d);
+}
+
+u64 json_parse(Str *text, Desc *d) {
+    rt_long_job(text->len);
+    return json_parse_job(text, d);
 }
 
 // --- writing ---
@@ -2601,7 +2606,7 @@ static i64 min_elem_bytes(Desc *d) {
 }
 
 // to_json(v, indent) for a value of the type d describes.
-Str *json_write(Desc *d, u64 v, i64 indent) {
+static LONG_JOB Str *json_write_job(Desc *d, u64 v, i64 indent) {
     Buf b = {0};
     if (d->kind == K_LIST) {
         List *l = (List *)v;
@@ -2622,6 +2627,11 @@ Str *json_write(Desc *d, u64 v, i64 indent) {
     Writer w = {b, indent, 0, false, false};
     wvalue_indent(&w, d, v);
     return buf_done(&w.b);
+}
+
+Str *json_write(Desc *d, u64 v, i64 indent) {
+    rt_long_job(d->kind == K_LIST ? ((List *)v)->len * 16 : 0);
+    return json_write_job(d, v, indent);
 }
 
 // --- for the data file (json.h) ---

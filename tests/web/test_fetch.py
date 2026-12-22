@@ -44,6 +44,26 @@ route POST "/add-then-helper" () -> str {
     return helper()
 }
 
+table Chat {
+    log: [str] = []
+    seen: int = 0
+}
+
+route POST "/chats" () -> 201 int { return Chat.add().id }
+
+route POST "/chats/{id}/ask" (id: int) -> [str] {
+    let chat = Chat.get(id)!
+    chat.log.append(fetch(up("/sleep?secs=0.7")).body)
+    return chat.log
+}
+
+route POST "/chats/{id}/see" (id: int) -> int {
+    let chat = Chat.get(id)!
+    chat.seen += 1
+    chat.log.append("seen")
+    return chat.seen
+}
+
 route POST "/timeout" () -> str {
     try {
         return fetch(up("/sleep?secs=3"), timeout=0.3).body
@@ -368,6 +388,15 @@ def check(c, s, race):
     c(out["a"].status == 200 and out["a"].text == "200 slept", "the slow fetch gives the answer" + tag, (out["a"].status, out["a"].text))
     c(out["b"].status == 201, "a change after fetch is stored" + tag, out["b"].status)
     c(s.get("/notes/count").text == "2", "both notes are stored" + tag, s.get("/notes/count").text)
+
+    # the row whose list gets the answer is changed by somebody else while the route waits for it
+    s.post("/chats")
+    ask = threading.Thread(target=lambda: out.update(ask=s.post("/chats/1/ask", timeout=10)))
+    ask.start()
+    time.sleep(0.3)
+    r = s.post("/chats/1/see")
+    ask.join()
+    c(r.text == "1" and out["ask"].json() == ["seen", "slept"], "an answer goes into the list that the row has by then", (r.text, out["ask"].text))
 
     # fetch after a change: a runtime error, and the change is undone
     for path in ("/add-then-fetch", "/add-then-helper"):

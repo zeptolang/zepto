@@ -1,0 +1,89 @@
+# A change of a row whose value changes the same row: both changes stay, as in Python.
+struct Box { n: int = 0, xs: [int] = [] }
+
+struct Tag {
+    job: Job
+
+    fn str(self) -> str {
+        self.job.no += 1
+        return f"#{self.job.no}"
+    }
+}
+
+table Job {
+    log: [str] = []
+    by: {str: int} = {}
+    seen: {int} = set()
+    no: int = 0
+    box: Box = Box()
+    boxes: [Box] = []
+    last: Box? = none
+}
+
+fn next_no(j: Job) -> int {
+    j.no += 1
+    return j.no
+}
+
+# Another change that comes in between: the element is not where it was.
+fn ask(j: Job) -> int {
+    j.boxes.append(Box(n=100))
+    return 1
+}
+
+fn drop(j: Job) -> int {
+    j.last = none
+    return 1
+}
+
+fn main() {
+    let j = Job.add(log=["a", "b", "c"], by={"k": 1, "k3": 5}, boxes=[Box(), Box()], last=Box())
+    j.log.append(j.log.pop(0))  # to the end
+    print(j.log)
+    j.log.append(f"entry {next_no(j)}")
+    j.log.append(f"tag {Tag(j)}")  # the f-string calls Tag.str
+    j.log.insert(0, j.log.pop())
+    print(j.log)
+    j.by["k"] += next_no(j)
+    j.by[f"k{next_no(j) - 1}"] += next_no(j)
+    print(j.by, j.no)
+    j.log[next_no(j) - 6] += f" {next_no(j)}"
+    j.log += [f"end {next_no(j)}"]
+    print(j.log)
+    j.seen.add(next_no(j))
+    j.seen |= {next_no(j), next_no(j)}
+    print(sorted(j.seen))
+    j.box.n += next_no(j)
+    j.box.xs.append(next_no(j))
+    j.box.xs += [next_no(j)]
+    j.boxes[next_no(j) % 2].xs.append(next_no(j))
+    j.boxes[1].n = next_no(j)
+    j.last!.n += next_no(j)
+    j.last!.xs.append(j.box.xs.pop())
+    print(j.box, j.boxes, j.last, j.no)
+    j.log.append(if j.no > 0 {
+        j.no = 50
+        "from a block"
+    } else { "" })
+    print(j.log[-1], j.no)
+    j.boxes[0].n += next_no(j)  # another column has changed: the element is still there
+    try {
+        j.boxes[-1].n += ask(j)
+    } catch e {
+        print(e)
+    }
+    try {
+        j.boxes[0].xs[ask(j)] = 1
+    } catch e {
+        print(e)
+    }
+    print(j.boxes)
+    if j.last != none {
+        try {
+            j.last.xs.append(drop(j))
+        } catch e {
+            print(e)
+        }
+    }
+    print(j.last)
+}

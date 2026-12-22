@@ -151,20 +151,42 @@ def Prog.show (P : Prog) (l : Lists) : Prog :=
 
 /-! ## What the theorems do not say
 
-* They speak of one function at a time. The others are `E.call`: that all functions together do what the module says is not put together here, and
-  that a function of the runtime is called with the arguments that its C code expects is not compared.
-* They speak of the text that `irdump` wrote, not of the executable (`tests/meaning.py` compares the words of both).
-* A program that turns forever without a call: T has no result either, nothing more. How long something takes, and how much stack: nothing. The
-  check of the stack at the start of a function is read and left out, as if there were always enough.
-* `E` is a world in which nobody else changes memory between two calls: one thread.
+About what S stands for:
+* That S means what the Zepto program says is the matter of the front end. That `IR.lean`, `Arm.lean` and `X86.lean` give an instruction the meaning
+  that it has is tested (`tests/meaning.py`), not proven.
+* `HeadersOk` and "S does not read or write where nothing is" are hypotheses of `Runs`. Nobody proves them for a program. Where a mark is wrong, or
+  such a read happens, nothing at all is said about that run.
+* A register that S reads before it sets it holds whatever lies in its place: T may then give anything back, as S does.
+* If S itself keeps an address only in another form (as a sum that leads out of the object), or in a register that it calls a float, then no
+  collector finds it, and `Shown` does not say so.
+
+About one function:
+* The others are `E.call`: that all functions together do what the module says is not put together here, and that a function of the runtime is
+  called with the arguments that its C code expects is not compared. They keep the registers and the words of our frame that the calling convention
+  says, and `rt_try_enter` and `rt_unwind` do what `armProg` and `x86Prog` write for them: assumptions.
+* The stack pointer, the frame pointer and the return address are right at the end because the readers know the words that end a function, and
+  read no others as a return. No theorem names them.
+* The words that `frame` gives addresses of, and what `rt_try_enter` keeps, are memory; the places of registers in the frame are not. That no
+  store and no function of the runtime writes from the ones into the others is only tested, for direct uses of such an address (`framesOk`). If S
+  writes beside its words in another way, the machine may do something else than T, also with the registers `kept`.
+* The check of the stack at the start of a function is read and left out, as if there were always enough.
+
+About what is written down besides the code:
+* They speak of the text that `irdump` wrote, not of the executable (`tests/meaning.py` compares the words of both). Data (`addr d.1`) is compared by
+  its name; what stands there is not looked at.
+* Every call and every check has its line in S and T. Not compared are the line of `rt_stack_overflow`, entries in the table of lines where no call
+  is, and the name of the function in a message.
+
+About the world:
+* In the laws of `Env` stand the assumptions on the runtime. Two are simpler than the world: the store of a program never changes a length or data
+  pointer (one that does has no meaning here), and `a + b` is `b + a` also for the bits of a NaN. `E` is a world in which nobody else changes
+  memory between two calls: one thread.
 * What a call leaves in the register of its result is the value of that call. For the functions in `low8`, a list in the dump, `x86Prog` takes
   only the lowest 8 bits; that no other function leaves some bits open is an assumption, for ARM64 of all.
-* In the laws of `Env` stand the assumptions on the runtime. Two are simpler than the world: the store of a program never changes a length or data
-  pointer (one that does has no meaning here), and `a + b` is `b + a` also for the bits of a NaN.
-* The words that `frame` gives addresses of, and what `rt_try_enter` keeps, are memory; the places of registers in the frame are not. That no
-  store and no function of the runtime writes from the ones into the others is only tested, for direct uses of such an address (`framesOk`).
-* The collector: that it looks where `Rooted` says, and keeps what an address inside of an object leads to, is an assumption on `gc.c`; that a value
-  in a register of floats is no address is tested (`rootsOk`). That P itself, after `optimize`, holds addresses as they are, is not said.
+* The collector: that it looks where `Rooted` says, and keeps what an address inside of an object leads to, is an assumption on `gc.c`. So is that
+  it does not run in `map_find`, `map_getOr`, `map_at` that finds its key, `fma` and `rt_try_enter`: the laws say what these do, whatever the lists
+  name, so no environment can show a wrong list there.
+* A program that turns forever without a call: T has no result either, nothing more. How long something takes, and how much stack: nothing.
 
 `COVERAGE.md` has the place in our code for each assumption, and the test that fails when it no longer holds. -/
 

@@ -363,14 +363,19 @@ def saves (l : List Nat) : Prog := { prog [([collect l, .set 4 (r 0), log (n 1),
 def answered (l : List Nat) (o : List Op) (c : Cond) := prog [([], ret [r 6]), ([], ret []), ([collect l], .jmp 3), (o, .br (is c (r 8) (n 0)) 0 1), ([], .jmp 2)]
 #guard names (answered [] [.set 7 (n 0), .set 8 (r 7)] .ne) && !names (answered [] [.set 7 (n 0), .set 8 (r 7)] .eq) && names (answered [6] [.set 7 (n 0), .set 8 (r 7)] .eq)
 #guard !names (answered [] [.set 8 (n 0), log (n 1) (some 8)] .ne) && !names (answered [] [.set 7 (n 0), .set 8 (r 7), .set 8 (mem 8)] .ne)
-#guard !names (answered [] [.set 7 (n 0), .set 8 (r 7)] .le) && names (answered [] [.set 8 (r excLoc)] .eq) && !names (answered [] [.set 8 (r excLoc)] .ne)
+#guard !names (answered [] [.set 7 (n 0), .set 8 (r 7)] .le) && names (answered [] [.set 8 (r excLoc)] .eq) && !names (answered [] [.set 8 (r excLoc)] .ne) && !names (answered [] [.set 8 (r excLoc)] .lt)
 -- not a constant, or a copy of one: but nothing that also gets something else, or that the caller gives
 def constants (o : List Op) : Prog := prog [(o ++ [collect [], use 7], ret [])]
 #guard names (constants [.set 7 (n 5)]) && names (constants [.set 7 (.sym "d" 0)]) && names (constants [.set 6 (n 5), .set 7 (r 6)])
 #guard !names (constants [.set 7 (n 5)]) (params := [7]) && !names (constants [.set 7 (r 6)]) && !names (constants [.set 7 (n 5), .set 7 (mem 8)])
 #guard !names (constants [.set 7 (n 5), .any 7]) && !names (constants [.set 7 (n 5), log (n 1) (some 7)]) && !names (constants [.set 7 (.op2 .add (n 5) (n 6))])
 #guard !names (constants [.set 6 (mem 8), .set 7 (r 6)])
-#guard constantsOk (constants [.set 7 (n 5)]) [] (HashSet.ofList [7]) && !constantsOk (constants [.set 7 (n 5)]) [] (HashSet.ofList [7, keptReg 19])
+-- what is claimed to be one is looked at
+def claimed (o : List Op) (params : List Nat := []) (c : List Nat := [7]) : Bool :=
+  let (needs, caught) := needsOf (constants o)
+  shownOk (constants o) params (fun _ => false) [] needs caught (HashSet.ofList c)
+#guard claimed [.set 7 (n 5)] && !claimed [.set 7 (n 5)] (params := [7]) && !claimed [.set 7 (n 5)] (c := [7, keptReg 19])
+#guard claimed [.set 6 (n 5), .set 7 (r 6)] (c := [6, 7]) && !claimed [.set 6 (mem 8), .set 7 (r 6)] && !claimed [.set 7 (mem 8)] && !claimed [.any 7]
 -- always what the caller has in the registers where the collector looks, at a call and where errors arrive
 #guard names (prog [([collect [keptReg 19]], ret [])]) (callers := [keptReg 19]) && !names (prog [([collect []], ret [])]) (callers := [keptReg 19])
 def caughtBy' (l l' : List Nat) : Prog := { prog [([collect l], ret []), ([], ret []), ([], enter_ 0 0 1)] with wanted := #[[], l', []] }

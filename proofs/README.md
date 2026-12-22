@@ -20,11 +20,11 @@ it accepts is right is a theorem, for every function, every input and every stat
 > **`checkFn_sound`** (ARM64), **`checkX86_sound`** (x86-64): if `zcheck` accepts a function, its machine code ends with a result exactly when
 > the IR before `optimize` does, with the same one: returned value, error and its line, memory, calls in the same order with the same
 > arguments. It reads and writes nowhere that the program may not, does not run on behind its end, and puts back every register that a
-> caller relies on. A program that runs forever does the same calls. And at every call each value that is still needed, as it is, stands where
-> the collector looks: in the frame, or in a register that calls keep.
+> caller relies on. A program that runs forever does the same calls. And at every call each value that the program still needs stands, as it
+> is, where the collector looks: in the frame, or in a register that calls keep.
 
-Both rest on Lean's three axioms only (`propext`, `Classical.choice`, `Quot.sound`). `Zepto/Statement.lean` is the claim in Lean and says what
-else to read to understand it; no proof has to be read.
+What "still needs" leaves out can make no difference: `needs_all`. All three rest on Lean's three axioms only (`propext`, `Classical.choice`,
+`Quot.sound`). `Zepto/Statement.lean` is the claim in Lean and says what else to read to understand it; no proof has to be read.
 
 | `check.sh` says | which means |
 |---|---|
@@ -46,8 +46,7 @@ a call changes the length or data pointer of a list; loads marked `hdr` read tho
 
 **Not covered.** The front end (is the IR what the program says?), the linker, the runtime in C, the back end through LLVM; that the functions of a
 module fit together (the theorems speak of one at a time); what a runtime function does with an address in the frame; the bits of a NaN; time and
-memory used. `framesOk` and `rootsOk` (writes beside the frame, addresses among floats) are tests, not proofs. The end of `Statement.lean` says it
-in full. A program that was never put through `zcheck` is not proven, only likely.
+memory used. `framesOk` (writes beside the words of the frame) is a test, not a proof. The end of `Statement.lean` says it in full. A program that was never put through `zcheck` is not proven, only likely.
 
 **When the compiler changes.** A new instruction of the IR: its meaning in `Ins.ops` (`IR.lean`), its row in `irgen.py`. A new machine
 instruction: a line in the decoder; `meaning` says if no test reaches it. A new optimization that is right but refused: the message shows the

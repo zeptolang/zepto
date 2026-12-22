@@ -1,7 +1,7 @@
 // Input, arguments and the environment, as in runtime/rt.go and runtime/files.go.
+#include "files.h"
 #include "rt.h"
 #include "strings.h"
-#include "sys.h"
 
 extern i64 rt_argc;
 extern char **rt_argv, **rt_envp;
@@ -16,20 +16,9 @@ static void rest(void) {
     extern bool rt_arena_on;
     bool was = rt_arena_on; // stdin is kept for the whole program, not for a request
     rt_arena_on = false;
-    i64 cap = 1 << 16, n = 0;
-    u8 *b = rt_alloc(cap, ATOMIC);
-    for (;;) {
-        if (n == cap) {
-            u8 *nb = rt_alloc(cap * 2, ATOMIC);
-            memcpy(nb, b, n);
-            b = nb, cap *= 2;
-        }
-        i64 r = sys_read(0, b + n, cap - n);
-        if (r == -4) continue; // EINTR
-        if (r <= 0) break;
-        n += r;
-    }
-    in_p = b, in_n = n;
+    i64 e; // what came before an error counts
+    Str *s = rt_read_to_end(0, 1 << 16, &e);
+    in_p = s->p, in_n = s->len;
     rt_arena_on = was;
 }
 

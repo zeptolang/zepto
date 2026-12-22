@@ -84,6 +84,47 @@ static i64 sys_chmod(const char *p, i64 mode) { return rt_os == 0 ? retry(53, 0,
 
 // --- reading and writing ---
 
+// How many bytes a file has, or -1 for what is no file or does not say.
+static i64 size_of(i64 fd) {
+    u64 buf[32]; // as in sys_stat
+    if (retry(80, 339, fd, (i64)buf, 0, 0) < 0) return -1; // fstat, fstat64
+    u8 *b = (u8 *)buf;
+    u32 mode = rt_os == 0 ? *(u32 *)(b + STAT_MODE_LINUX) : *(u16 *)(b + 4);
+    i64 size = *(i64 *)(b + (rt_os == 0 ? 48 : 96));
+    return (mode & S_IFMT_) == S_IFREG_ && size > 0 && size < (i64)1 << 40 ? size : -1;
+}
+
+// Everything that fd still gives, up to an error if there is one. A file is read to where its text stays, into a block for its size and one
+// byte more, which finds the end. For everything else the block grows, from first bytes on.
+Str *rt_read_to_end(i64 fd, i64 first, i64 *e) {
+    i64 size = size_of(fd), cap = size >= 0 ? size + 1 : first, n = 0;
+    u8 *b;
+    Str *s = str_buf(cap, &b);
+    for (;;) {
+        if (n == cap) {
+            u8 *nb;
+            Str *t = str_buf(cap * 2, &nb);
+            memcpy(nb, b, n);
+            rt_free(s, sizeof(Str) + (u64)cap);
+            s = t, b = nb, cap *= 2;
+        }
+        i64 chunk = cap - n;
+        if (chunk > MAX_RW) chunk = MAX_RW;
+        i64 r = sys_read(fd, b + n, chunk);
+        if (r == -E_INTR) continue;
+        if (r < 0) *e = -r;
+        if (r <= 0) break;
+        n += r;
+    }
+    if (n < 2 || (n <= 1 << 16 && n < cap - cap / 4)) { // little in a block for much more
+        Str *t = str_new(b, n);
+        rt_free(s, sizeof(Str) + (u64)cap);
+        return t;
+    }
+    s->len = n;
+    return s;
+}
+
 Str *read_file(Str *path) {
     const char *p = cpath(path);
     if (!p) path_fail(path, E_INVAL);
@@ -91,27 +132,11 @@ Str *read_file(Str *path) {
     if (rt_in_route && !rt_seen && sys_stat(p, true, &mode) == 0 && (mode & S_IFMT_) != S_IFREG_) rt_seen = true; // what a pipe gives is gone
     i64 fd = sys_open(p, oflags(L_CLOEXEC, D_CLOEXEC), 0);
     if (fd < 0) path_fail(path, -fd);
-    i64 cap = 512, n = 0;
-    u8 *b = rt_alloc(cap, ATOMIC);
-    for (;;) {
-        if (n == cap) {
-            u8 *nb = rt_alloc(cap * 2, ATOMIC);
-            memcpy(nb, b, n);
-            b = nb, cap *= 2;
-        }
-        i64 chunk = cap - n;
-        if (chunk > MAX_RW) chunk = MAX_RW;
-        i64 r = sys_read(fd, b + n, chunk);
-        if (r == -E_INTR) continue;
-        if (r < 0) {
-            sys_close(fd);
-            path_fail(path, -r);
-        }
-        if (r == 0) break;
-        n += r;
-    }
+    i64 e = 0;
+    Str *s = rt_read_to_end(fd, 512, &e);
     sys_close(fd);
-    return str_new(b, n);
+    if (e) path_fail(path, e);
+    return s;
 }
 
 static void write_to(Str *path, Str *text, i64 flags) {

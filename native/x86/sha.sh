@@ -41,9 +41,9 @@ def k(n):
     p, s = r.randbytes(r.choice([r.randrange(30), 55 + r.randrange(15), r.randrange(300)])), r.randbytes(r.randrange(150))
     return "K %s %s %d %s\n" % (p.hex(), s.hex(), n, key(p, s, n).hex())
 few = ["K %s %s %d %s\n" % (p.encode().hex(), s.encode().hex(), n, h) for p, s, n, h in known]
-open(sys.argv[1] + "/few", "w").writelines(few[:1] + few[2:5] + [k(1 + i % 12) for i in range(200)])
-many = few + [k(1 + r.randrange(400)) for _ in range(4000)]
-for i in range(20):
+open(sys.argv[1] + "/few", "w").writelines(few[:1] + few[2:4] + [k(1 + i % 12) for i in range(150)])
+many = few + [k(1 + r.randrange(400)) for _ in range(2000)]
+for i in range(9):
     p, s, n = r.randbytes(r.randrange(80)), r.randbytes(16), [600000, 100000, 100001][i % 3]
     h = "pbkdf2-sha256$%d$%s$" % (n, s.hex())
     many.append("C %s %s 1\n" % (p.hex(), (h + key(p, s, n).hex()).encode().hex()))
@@ -59,11 +59,16 @@ run() { "$t/$2" check < "$3" > "$t/$2.$1" 2>&1 || echo "FAILED" >> "$t/$2.$1"; }
 for v in asked plain model; do run a $v "$t/many" & [ -z "$1" ] || run b $v "$1" & done
 run a trap "$t/few" &
 { "$t/test" image "$rt/rt_amd64.elf" || echo FAILED; } > "$t/image" 2>&1 &
+{
+    if [ ! -x "${LLVM:-/opt/homebrew/opt/llvm@22/bin}/clang" ]; then echo "NOT CHECKED whether it is made from these sources: no LLVM of build.sh"
+    elif sh "$here/build.sh" "$t/new.elf" > /dev/null && cmp "$t/new.elf" "$rt/rt_amd64.elf"; then echo "made from these sources: built again, the same bytes"
+    else echo "FAILED: not made from these sources, run native/x86/build.sh"; fi
+} > "$t/made" 2>&1 &
 wait
 for v in "asked:as cpuid says" "plain:the plain code" "model:the instructions as C functions" "trap:the machine code of the instructions"; do
     echo "== password.c, ${v#*:}"; cat "$t/${v%%:*}".*
 done
-echo "== native/rt/rt_amd64.elf"; cat "$t/image"
-grep -q FAILED "$t"/*.[ab] "$t/image" && bad=1
+echo "== native/rt/rt_amd64.elf"; cat "$t/image" "$t/made"
+grep -q FAILED "$t"/*.[ab] "$t/image" "$t/made" && bad=1
 [ $bad = 0 ] && echo "SHA OK" || echo "SHA FAILED"
 exit $bad

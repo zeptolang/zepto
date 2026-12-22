@@ -138,9 +138,64 @@ def swapped := code "sub" 2 1 0
 #guard accepts (minusFn sub_ sub_ sub_)
 #guard !accepts (minusFn swapped sub_ sub_)  -- optimize
 #guard !accepts (minusFn sub_ swapped swapped (sub := 0x2b))
-#guard !accepts (minusFn swapped swapped sub_)  -- x86_tidy
+#guard !accepts (minusFn swapped swapped sub_)  -- tidy
 #guard !accepts (minusFn sub_ sub_ sub_ (sub := 0x03))  -- the code: an addition
 #guard says (checkX86 (framed 21 0 0 true)) "a write beside the words of the frame"
+/-- The same for ARM64: stp x29, x30, [sp, #-16]!; mov x29, sp; sub x0, x0, x1; ldp x29, x30, [sp], #16; ret. Register 2 lives in x0. -/
+def armMinus (before after tidy : Code) (sub : Nat := 0xCB010000) : Fn :=
+  { params := [0, 1], before, after, tidy, place := #[0], place2 := #[some 0], home := #[0, 1, 0, 3, -1, -1, -1, -1], at_ := #[2]
+    code := #[0xA9BF7BFD, 0x910003FD, sub, 0xA8C17BFD, 0xD65F03C0] }
+def acceptsArm (f : Fn) : Bool := match checkFn f with | .ok _ => true | .error _ => false
+#guard acceptsArm (armMinus sub_ sub_ sub_)
+#guard !acceptsArm (armMinus swapped sub_ sub_)  -- optimize
+#guard !acceptsArm (armMinus sub_ swapped swapped)
+#guard !acceptsArm (armMinus swapped swapped sub_)  -- tidy
+#guard !acceptsArm (armMinus sub_ sub_ sub_ (sub := 0x8B010000))  -- the code: an addition
+#guard says (checkFn (framed 21 0 0 true)) "a write beside the words of the frame"
 #guard says (checkCode (minusFn sub_ sub_ (code "sub" (keptReg 3) 0 1)) {}) "a register that is none"
+/-- `if a < 2 { return a }`, then what `more` says; the frame comes behind the branch: cmp x0, #2; b.ge 3; ret; `last`, the check of the stack
+(adrp x16; ldr x16, [x16]; cmp sp, x16; b.lo), stp x29, x30, [sp, #-16]!; mov x29, sp; `first`; ldp x29, x30, [sp], #16; ret; the full stack. -/
+def lateFrame (more : Array Ins) (last first : Nat) : Fn :=
+  let c : Code := { float := #[false, false], blocks := #[#[{ ins "br" none (some 0) none with imm := 2, cond := .ge, t := 2, e := 1 }], #[ins "ret" none (some 0) none], more] }
+  { params := [0], before := c, after := c, tidy := c, place := #[0, 1, 2], place2 := #[some 0, some 1, some 2], home := #[0, 0], at_ := #[0, 2, 3], enter := 4
+    rels := #[⟨4, 1, "rt_stack_limit", 0⟩, ⟨5, 3, "rt_stack_limit", 0⟩, ⟨15, 0, "rt_stack_overflow", 0⟩]
+    code := #[0xF100081F, 0x5400004A, 0xD65F03C0, last, 0x90000010, 0xF9400210, 0xEB3063FF, 0x540000C3, 0xA9BF7BFD, 0x910003FD, first, 0xA8C17BFD, 0xD65F03C0,
+      0xA9BF7BFD, 0x910003FD, 0x94000000] }
+def isTwo := #[{ ins "set" (some 1) (some 0) none with imm := 2 }, ins "ret" none (some 1) none]
+#guard !acceptsArm (lateFrame isTwo 0xF100081F 0x9A9F17E0)                           -- cmp x0, #2 before it; cset x0, eq behind it
+#guard !acceptsArm (lateFrame #[ins "ret" none (some 0) none] 0xAA0003F0 0xAA1003E0)  -- mov x16, x0 before it; mov x0, x16 behind it
+#guard acceptsArm (lateFrame #[ins "ret" none (some 0) none] 0xAA0003F1 0xAA1103E0)   -- the same with x17
+
+/-! Ways through the machine code that are none of the source. `small`: a function of one parameter, whose blocks begin at `at_`. -/
+def small (blocks : Array (Array Ins)) (at_ : Array Nat) (enter : Nat) (words : Array Nat) (rels : Array Rel := #[]) (home : Array Int := #[0, 0]) : Fn :=
+  let c : Code := { float := #[false, false], blocks }
+  { params := [0], before := c, after := c, tidy := c, place := (List.range blocks.size).toArray, place2 := ((List.range blocks.size).map some).toArray
+    home, at_, enter, rels, code := words, lines := #[(9, 7, 1)] }
+def tells (f : Fn) (m : String) : Bool := match checkFn f with | .error e => (e.splitOn m).length > 1 | .ok _ => false
+def goTo (cond : Cond) (imm : Int) (t e : Nat) : Ins := { ins "br" none (some 0) none with imm, cond, t, e }
+def jump (t : Nat) : Ins := { ins "jmp" none none none with t }
+-- `if a >= 2 {}; return a`: cmp x0, #2; b.ge; ret; an error with a record: stp; mov; brk; then stp; mov; and back to `ret`, with sp 16 too low
+def comesBack (w : Array Nat) := small #[#[goTo .ge 2 2 1], #[ins "ret" none (some 0) none], #[jump 1]] #[0, 2, 6] 3
+  (#[0xF100081F, 0x540000AA, 0xD65F03C0, 0xA9BF7BFD, 0x910003FD, 0xD4200020] ++ w)
+#guard tells (comesBack #[0xA9BF7BFD, 0x910003FD, 0x17FFFFFA]) "a jump back from behind a frame record"
+#guard acceptsArm (small #[#[goTo .ge 2 2 1], #[ins "ret" none (some 0) none], #[jump 1]] #[0, 2, 3] 4 #[0xF100081F, 0x5400004A, 0xD65F03C0, 0x17FFFFFF])  -- without the record
+-- `while a != 0 {}; return a`: cbnz x0; ret. To itself, and to 1,000 words before the function; the same by `b`
+def waits (w : Nat) := small #[#[goTo .ne 0 0 1], #[ins "ret" none (some 0) none]] #[0, 1] 2 #[w, 0xD65F03C0]
+#guard acceptsArm (waits 0xB5000000) && tells (waits (0xB5000000 + 32 * (2 ^ 19 - 1000))) "a jump out of the function"
+def rounds (n : Nat) := small #[#[goTo .eq 0 1 2], #[ins "ret" none (some 0) none], #[jump 0]] #[0, 1, 2] 3 #[0xB5000040, 0xD65F03C0, 0x14000000 + (2 ^ 26 - n)]
+#guard acceptsArm (rounds 2) && tells (rounds 5000) "a jump out of the function"
+-- a + 1: adds x0, x0, #1; b.vs; ret; then as above, and an error: to its record, and past it
+def sum1 (b : Nat) := small #[#[{ ins "addv" (some 1) (some 0) none with imm := 1, pos := (7, 1) }, ins "ret" none (some 1) none]] #[0] 3
+  #[0xB1000400, b, 0xD65F03C0, 0xA9BF7BFD, 0x910003FD, 0xD4200020, 0xA9BF7BFD, 0x910003FD, 0x94000000] #[⟨8, 0, "overflow", 0⟩]
+#guard acceptsArm (sum1 (0x54000006 + 32 * 5)) && tells (sum1 (0x54000006 + 32 * 7)) "a jump past a frame record"
+-- a register that the source reads before it sets it: it is not in x29, nor in x16 behind the check of the stack, as the caller left them
+def unset (home : Int) (words : Array Nat) (rels : Array Rel) := small #[#[ins "ret" none (some 1) none]] #[words.size - 6] 0 words rels #[0, home]
+def limit (w : Nat) := #[0x90000010, 0xF9400210, 0xEB3063FF, 0x540000C3, 0xA9BF7BFD, 0x910003FD, w, 0xA8C17BFD, 0xD65F03C0, 0xA9BF7BFD, 0x910003FD, 0x94000000]
+def limits : Array Rel := #[⟨0, 1, "rt_stack_limit", 0⟩, ⟨1, 3, "rt_stack_limit", 0⟩, ⟨11, 0, "rt_stack_overflow", 0⟩]
+#guard acceptsArm (unset 9 (limit 0xAA0903E0) limits) && !acceptsArm (unset 16 (limit 0xAA1003E0) limits)
+#guard says (checkFn (unset 29 (limit 0xAA1D03E0) limits)) "x18 or x29 is read"
+-- `while true {}`: no code, or none behind the beginning of the frame
+#guard says (checkFn (small #[#[jump 0]] #[0] 0 #[])) "the frame is made behind the code"
+#guard says (checkFn (small #[#[jump 0]] #[0] 0 #[0xA9BF7BFD, 0x910003FD])) "nothing behind the beginning of the frame"
 
 end Zepto.Cases

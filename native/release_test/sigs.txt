@@ -188,7 +188,7 @@ list_dir	ptr	ptr	nounwind
 list_extend	void	ptr,ptr	nounwind
 list_for	ptr	i64,i64,i32,i64	nounwind
 list_insert	void	ptr,i64,i64	nounwind
-list_more	void	ptr,i64	nounwind
+list_more	void	ptr,i64,i64	nounwind
 list_new	ptr	i64,i64,i32	nounwind
 list_pop	i64	ptr	nounwind
 list_popAt	i64	ptr,i64	nounwind
@@ -484,6 +484,7 @@ slice_cut	ptr	ptr,i64,i64	nounwind
 slice_step	ptr	ptr,i64,i64,i64,i64,i64	nounwind
 sortByKeys	void	ptr,ptr,ptr,i64	nounwind
 sortList	void	ptr,ptr,i64	nounwind
+sort_by_cols	i1	ptr,ptr,ptr,i64	nounwind
 sorted	ptr	ptr,ptr,i64	nounwind
 splitCheck	void	i64,i64	nounwind
 st_carries	i1	ptr,ptr,ptr,ptr	nounwind

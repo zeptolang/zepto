@@ -1200,7 +1200,7 @@ define available_externally hidden ptr @list_for(i64 %0, i64 %1, i32 %2, i64 %3)
 ;;@list_insert
 declare hidden void @list_insert(ptr, i64, i64) nounwind
 ;;@list_more
-declare hidden void @list_more(ptr, i64) nounwind
+declare hidden void @list_more(ptr, i64, i64) nounwind
 ;;@list_new @rt_alloc
 define available_externally hidden ptr @list_new(i64 %0, i64 %1, i32 %2) #0 {
   %4 = call ptr @rt_alloc(i64 40, i32 0) nobuiltin nomerge nounwind
@@ -3046,6 +3046,8 @@ declare hidden ptr @slice_step(ptr readonly, i64, i64, i64, i64, i64) nounwind
 declare hidden void @sortByKeys(ptr, ptr, ptr, i64) nounwind
 ;;@sortList
 declare hidden void @sortList(ptr, ptr, i64) nounwind
+;;@sort_by_cols
+declare hidden i1 @sort_by_cols(ptr readonly, ptr readonly, ptr, i64) nounwind
 ;;@sorted
 declare hidden ptr @sorted(ptr readonly, ptr, i64) nounwind
 ;;@splitCheck @failf @rt.ce6245b502b3

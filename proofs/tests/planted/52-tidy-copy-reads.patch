@@ -1,0 +1,11 @@
+--- a/selfnative/tidy.zepto
++++ b/selfnative/tidy.zepto
+@@ -111,7 +111,7 @@
+                     ins[i] = new_ins("nop")
+                         break
+                 }
+-                if d.dst == t or reads_of(d, t) > 0 or (f.noregs and can_fail(d.op)) { break }
++                if d.dst == t or (f.noregs and can_fail(d.op)) { break }
+                 j -= 1
+             }
+         }

@@ -1,0 +1,21 @@
+# x is computed, then something fails, and only behind it stands `t = x`: who catches the error reads the old t
+fn some(xs: [int], k: int) -> int {
+    return xs[k]
+}
+
+fn old(xs: [int], a: int, k: int) -> int {
+    let t = a
+    try {
+        let x = a * 3
+        print(some(xs, k))
+        t = x
+    } catch e {
+        return t
+    }
+    return t + 1
+}
+
+fn main() {
+    print(old([1, 2], 5, 1))
+    print(old([1, 2], 5, 2))
+}

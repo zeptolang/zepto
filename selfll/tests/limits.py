@@ -38,7 +38,7 @@ def run(exe):
         try: socket.create_connection(('127.0.0.1', port), timeout=1).close(); break
         except OSError: time.sleep(0.05)
     paths = [f'/wait/{n}?ms={ms}' for n, ms in ((0, 40), (3, 90), (700, 60), (2500, 30), (5000, 80))] + ['/late?ms=50', '/late?ms=20', '/endless']
-    paths += ['/down/5000', '/down/0', '/endless', '/wide', '/wait/1000?ms=10']
+    paths += ['/down/5000', '/down/0', '/endless', '/wide', '/wide-fail', '/wait/1000?ms=10']
     try:
         with ThreadPoolExecutor(len(paths)) as ex:
             answers = [a for _ in range(3) for a in ex.map(lambda x: ask(port, x), paths)]
@@ -55,7 +55,7 @@ own = run(f'{work}/rel.native')
 bad = 0
 if any('out of memory' in l or 'may hold' in l for l in own[2]):
     bad += 1
-    print('/wide: a list that is only begun holds too much memory')
+    print('/wide or /wide-fail: a list that is only begun holds too much memory')
 for name in ('rel', 'check'):
     got = run(f'{work}/{name}')
     for what, a, b in zip(('answers', 'stdout', 'stderr', 'status'), own, got):

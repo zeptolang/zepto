@@ -1,0 +1,13 @@
+fn shrink(xs: [int]) -> int {
+    let n = len(xs)
+    let s = 0
+    let i = 0
+    while i < n {
+        s += xs[i]
+        xs.pop()
+        i += 1
+    }
+    return s
+}
+
+fn main() { print(shrink([1])); print(shrink([1, 2, 3, 4])) }

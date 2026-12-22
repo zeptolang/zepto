@@ -259,9 +259,9 @@ fn expr_data(g: NG, e: Expr, t: Type) -> NVal {
 # list has its room, and its length, from the start (list_for), and every element is only a store. Nobody sees the list
 # before it is full. Over any other source the result is no_reg, and nothing has been written; so too if the value has a
 # `break` or `continue`, which are about the elements of the list, or a `try`, after which the check mode knows nothing.
-#   k counts the elements, room is how many fit now. The first room is 1 MB at most, so that a loop that fails early does not
+#   k counts the elements, room is how many fit now. The first room is 32 KB at most, so that a loop that fails early does not
 #   take the memory for all, and 64 bytes if the value calls something: that may be a recursion, where every level holds
-#   a list that it has only begun. The rest comes when the elements have come so far (list_more).
+#   a list that it has only begun. When the elements have come so far, the room grows eightfold, or twofold (list_more).
 fn comp_sized(g: NG, val: Expr, cl: CompClause, et: Type) -> int {
     let src = cl.source
     let fl = g.flags(src)
@@ -326,7 +326,8 @@ fn comp_sized(g: NG, val: Expr, cl: CompClause, et: Type) -> int {
         g.assign_pat(pat, elem, true)
     }
     g.elem_store(res, k, g.expr(val), et)
-    if not any([calls(b) for b in g.made[head:]]) { first.imm = 1 << 20 }
+    let quiet = not any([calls(b) for b in g.made[head:]])
+    if quiet { first.imm = 1 << 15 }
     g.jmp(next)
     g.enter(next)
     g.emit(Ins("add", k, k, imm=1))
@@ -340,7 +341,7 @@ fn comp_sized(g: NG, val: Expr, cl: CompClause, et: Type) -> int {
         g.brc(5, k, n, 0, after, more)
     }
     g.enter(more)
-    g.rt("list_more", none, [res, n])
+    g.rt("list_more", none, [res, n, g.konst(if quiet { 8 } else { 2 })])
     g.mov(room, g.list_len(res))
     g.jmp(head)
     g.enter(after)
@@ -356,9 +357,11 @@ fn comp_sized(g: NG, val: Expr, cl: CompClause, et: Type) -> int {
     return res
 }
 
-# calls reports whether the block calls a function, other than one that ends the program or throws.
+# calls reports whether the block calls a function, other than the one that ends the program or throws at its end.
 fn calls(b: IrBlock) -> bool {
-    return len(b.ins) > 0 and b.ins[-1].op != "dead" and any([i.op in ["call", "callr"] for i in b.ins])
+    let n = len(b.ins)
+    let last = if n > 1 and b.ins[-1].op == "dead" { n - 2 } else { n }
+    return any([i.op in ["call", "callr"] for i in b.ins[:last]])
 }
 
 fn comp_level(g: NG, kind: str, key: Expr?, val: Expr, clauses: [CompClause], i: int, res: int) {

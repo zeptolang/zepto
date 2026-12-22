@@ -146,7 +146,7 @@ typedef struct Header {
 } Header;
 
 struct Req {
-    Str *method, *uri, *path, *rawpath, *rawquery, *proto, *frag;
+    Str *method, *uri, *path, *rawpath, *rawquery, *frag;
     i64 major, minor;
     Header *h;
     i64 nh;
@@ -160,28 +160,30 @@ struct Req {
     u64 req;       // the Request of the program, made once
 };
 
-static bool eq_c(Str *a, const char *b) {
-    i64 n = 0;
-    while (b[n]) n++;
-    return a->len == n && (n == 0 || memcmp(a->p, b, (size_t)n) == 0);
-}
+// These compare with a text in quotes: its length is known when they are compiled, and mostly the lengths differ.
+#define LIT(text) "" text, sizeof(text) - 1
+#define eq_c(a, text) eq_n(a, LIT(text))
+#define header(q, key) header_n(q, LIT(key))
+#define header_count(q, key) header_count_n(q, LIT(key))
+#define header_del(q, key) header_del_n(q, LIT(key))
+static inline bool eq_n(Str *a, const char *b, i64 n) { return a->len == n && memcmp(a->p, b, (size_t)n) == 0; }
 
-static Str *header(Req *q, const char *key) {
+static Str *header_n(Req *q, const char *key, i64 n) {
     for (i64 i = 0; i < q->nh; i++)
-        if (eq_c(q->h[i].key, key)) return q->h[i].value;
+        if (eq_n(q->h[i].key, key, n)) return q->h[i].value;
     return 0;
 }
 
-static i64 header_count(Req *q, const char *key) {
-    i64 n = 0;
-    for (i64 i = 0; i < q->nh; i++) n += eq_c(q->h[i].key, key);
-    return n;
+static i64 header_count_n(Req *q, const char *key, i64 n) {
+    i64 found = 0;
+    for (i64 i = 0; i < q->nh; i++) found += eq_n(q->h[i].key, key, n);
+    return found;
 }
 
-static void header_del(Req *q, const char *key) {
+static void header_del_n(Req *q, const char *key, i64 n) {
     i64 w = 0;
     for (i64 i = 0; i < q->nh; i++)
-        if (!eq_c(q->h[i].key, key)) q->h[w++] = q->h[i];
+        if (!eq_n(q->h[i].key, key, n)) q->h[w++] = q->h[i];
     q->nh = w;
 }
 
@@ -218,7 +220,8 @@ static bool eqfold_mem(const u8 *p, i64 an, const char *b) {
     return true;
 }
 
-static bool eqfold(Str *a, const char *b) { return eqfold_mem(a->p, a->len, b); }
+#define eqfold(a, text) eqfold_n(a, LIT(text))
+static inline bool eqfold_n(Str *a, const char *b, i64 n) { return a->len == n && eqfold_mem(a->p, n, b); }
 
 // httpguts.headerValueContainsToken for a comma-separated list
 static bool has_token(Str *v, const char *tok) {
@@ -251,14 +254,25 @@ static bool go_has(Str *v, const char *tok) {
     return false;
 }
 
-static bool is_tchar(u8 c) {
-    if (c >= 'a' && c <= 'z') return true;
-    if (c >= 'A' && c <= 'Z') return true;
-    if (c >= '0' && c <= '9') return true;
-    const char *t = "!#$%&'*+-.^_`|~";
-    for (; *t; t++)
-        if (*t == c) return true;
-    return false;
+// The characters of a token: of a method and of the name of a header.
+enum { T_OTHER = 1, T_SMALL = 2, T_CAPITAL = 4 };
+static const u8 tchar[256] = {
+    ['a' ... 'z'] = T_SMALL, ['A' ... 'Z'] = T_CAPITAL, ['0' ... '9'] = T_OTHER, ['!'] = T_OTHER, ['#' ... '\''] = T_OTHER, ['*'] = T_OTHER,
+    ['+'] = T_OTHER, ['-'] = T_OTHER, ['.'] = T_OTHER, ['^' ... '`'] = T_OTHER, ['|'] = T_OTHER, ['~'] = T_OTHER,
+};
+static bool is_tchar(u8 c) { return tchar[c]; }
+
+// The place of the first line feed in p[i, n), or n: eight bytes at a time.
+static i64 line_end(const u8 *p, i64 i, i64 n) {
+    for (; i + 8 <= n; i += 8) {
+        u64 w;
+        __builtin_memcpy(&w, p + i, 8);
+        w ^= 0x0A0A0A0A0A0A0A0AULL;
+        w = (w - 0x0101010101010101ULL) & ~w & 0x8080808080808080ULL;
+        if (w) return i + (__builtin_ctzll(w) >> 3);
+    }
+    while (i < n && p[i] != '\n') i++;
+    return i;
 }
 
 static bool token(Str *s) {
@@ -269,26 +283,29 @@ static bool token(Str *s) {
 }
 
 // textproto.CanonicalMIMEHeaderKey
-static Str *canonical(Str *k) {
-    bool same = true, up = true;
-    for (i64 i = 0; i < k->len; i++) {
-        u8 c = k->p[i];
-        if (!is_tchar(c)) return k;
-        if ((up && c >= 'a' && c <= 'z') || (!up && c >= 'A' && c <= 'Z')) same = false;
-        up = c == '-';
-    }
-    if (same) return k;
+static Str *titled(const u8 *p, i64 n) {
     u8 *b;
-    Str *r = str_buf(k->len, &b);
-    up = true;
-    for (i64 i = 0; i < k->len; i++) {
-        u8 c = k->p[i];
+    Str *r = str_buf(n, &b);
+    bool up = true;
+    for (i64 i = 0; i < n; i++) {
+        u8 c = p[i];
         if (up && c >= 'a' && c <= 'z') c -= 32;
         else if (!up && c >= 'A' && c <= 'Z') c += 32;
         b[i] = c;
         up = c == '-';
     }
     return r;
+}
+
+static Str *canonical(Str *k) {
+    bool same = true, up = true;
+    for (i64 i = 0; i < k->len; i++) {
+        u8 t = tchar[k->p[i]];
+        if (!t) return k;
+        if (t & (up ? T_SMALL : T_CAPITAL)) same = false;
+        up = k->p[i] == '-';
+    }
+    return same ? k : titled(k->p, k->len);
 }
 
 static i64 hexval(u8 c) {
@@ -705,66 +722,64 @@ static bool path_value_ok(Str *u) {
     return true;
 }
 
+static bool is_param(Route *r, i64 j) {
+    Str *pat = item(r->parts, j);
+    return pat->len && pat->p[0] == '{';
+}
+
+// Do the parts of the path fit the route? A part that is no valid escaping is 0.
+static bool fits(Route *r, List *parts) {
+    if (r->parts->len != parts->len) return false;
+    for (i64 j = 0; j < parts->len; j++) {
+        Str *u = item(parts, j);
+        if (!u) return false;
+        if (is_param(r, j) ? u->len == 0 || !valid_utf8(u) || !path_value_ok(u) : !strEq(u, item(r->parts, j))) return false;
+    }
+    return true;
+}
+
+// The route for the path and the method; of two the one with a fixed part where the other has a {name}, from the left. Without
+// one: the methods that the path does have, or 0.
 static Route *find_route(Req *q, List **allow) {
     Str *p = q->rawpath;
     List *parts = split(p->len && p->p[0] == '/' ? str_new(p->p + 1, p->len - 1) : p, '/');
     i64 np = parts->len;
+    for (i64 j = 0; j < np; j++) ((Str **)parts->data)[j] = unescape(item(parts, j), false);
     Route *best = 0;
-    u8 best_sc[64];
-    Str *best_score = S("");
     *allow = 0;
     bool q_is_head = eq_c(q->method, "HEAD");
     for (i64 i = 0; i < nroutes; i++) {
         Route *r = &routes[i];
-        if (r->parts->len != np) continue;
-        List *vars = 0;
-        u8 sc_buf[64];
-        Buf sb = {0};
-        bool ok = true;
-        for (i64 j = 0; j < np && ok; j++) {
-            Str *pat = item(r->parts, j), *u = unescape(item(parts, j), false);
-            if (pat->len && pat->p[0] == '{') {
-                if (!u || u->len == 0 || !valid_utf8(u) || !path_value_ok(u)) ok = false;
-                else {
-                    if (!vars) vars = list_new(0, 8, SCAN);
-                    list_push(vars, (u64)str_new(pat->p + 1, pat->len - 2));
-                    list_push(vars, (u64)u);
-                    if (np <= 64) sc_buf[j] = '1';
-                    else buf_c(&sb, "1");
-                }
-            } else if (u && strEq(u, pat)) {
-                if (np <= 64) sc_buf[j] = '2';
-                else buf_c(&sb, "2");
-            } else {
-                ok = false;
-            }
+        if (!fits(r, parts) || !(strEq(r->d->method, q->method) || (q_is_head && eqfold(r->d->method, "GET")))) continue;
+        bool better = !best;
+        for (i64 j = 0; j < np && !better; j++) {
+            bool a = is_param(r, j), b = is_param(best, j);
+            if (a && !b) break;
+            better = b && !a;
         }
-        if (!ok) continue;
-        Str *m = r->d->method;
+        if (better) best = r;
+    }
+    if (best) {
+        for (i64 j = 0; j < np; j++) {
+            if (!is_param(best, j)) continue;
+            Str *pat = item(best->parts, j);
+            if (!q->vars) q->vars = list_new(0, 8, SCAN);
+            list_push(q->vars, (u64)str_new(pat->p + 1, pat->len - 2));
+            list_push(q->vars, (u64)item(parts, j));
+        }
+        return best;
+    }
+    for (i64 i = 0; i < nroutes; i++) {
+        Str *m = routes[i].d->method;
+        if (!fits(&routes[i], parts)) continue;
         if (!*allow) *allow = list_new(0, 8, SCAN);
         bool have = false;
         for (i64 k = 0; k < (*allow)->len; k++) have = have || strEq(item(*allow, k), m);
-        if (!have) {
-            list_push(*allow, (u64)m);
-            if (eqfold(m, "GET")) list_push(*allow, (u64)S("HEAD"));
-        }
-        if (strEq(m, q->method) || (q_is_head && eqfold(m, "GET"))) {
-            if (np <= 64) {
-                if (!best || memcmp(sc_buf, best_sc, (size_t)np) > 0) {
-                    best = r;
-                    memcpy(best_sc, sc_buf, (size_t)np);
-                    q->vars = vars;
-                }
-            } else {
-                Str *sc_ = buf_done(&sb);
-                if (strCmp(sc_, best_score) > 0) {
-                    best = r, best_score = sc_;
-                    q->vars = vars;
-                }
-            }
-        }
+        if (have) continue;
+        list_push(*allow, (u64)m);
+        if (eqfold(m, "GET")) list_push(*allow, (u64)S("HEAD"));
     }
-    return best;
+    return 0;
 }
 
 // --- connections, response queue, coroutines, every, events ---
@@ -1938,7 +1953,14 @@ static void bad_request(Conn *c, i64 code, const char *why) {
 }
 
 static bool valid_field_value(Str *v) { // httpguts.ValidHeaderFieldValue
-    for (i64 i = 0; i < v->len; i++) {
+    i64 i = 0;
+    for (; i + 8 <= v->len; i += 8) { // eight at a time, up to the first that is not simply good (it may be a tab)
+        u64 w, del;
+        __builtin_memcpy(&w, v->p + i, 8);
+        del = w ^ 0x7F7F7F7F7F7F7F7FULL;
+        if ((((w - 0x2020202020202020ULL) & ~w) | ((del - 0x0101010101010101ULL) & ~del)) & 0x8080808080808080ULL) break;
+    }
+    for (; i < v->len; i++) {
         u8 b = v->p[i];
         if ((b < ' ' && b != '\t') || b == 0x7f) return false;
     }
@@ -2218,12 +2240,74 @@ static i64 parse_resp_cl(Str *s) {
     return (i64)v;
 }
 
+static u8 *put(u8 *w, const void *p, i64 n) {
+    memcpy(w, p, (size_t)n);
+    return w + n;
+}
+#define PUT(w, text) put(w, text, sizeof(text) - 1)
+static u8 *put_decimal(u8 *w, u64 v) {
+    u8 t[20];
+    i64 n = 0;
+    do t[n++] = (u8)('0' + v % 10), v /= 10;
+    while (v);
+    while (n) *w++ = t[--n];
+    return w;
+}
+
+// Most answers: HTTP/1.1, no headers of the program, and the connection stays. The same bytes as respond_flags makes, but written once,
+// to where they are sent from. False: it is another answer, and nothing is written.
+static bool respond_plain(Conn *c, Answer *a) {
+    Str *kind = a->kind, *body = a->body;
+    const char *text = status_text(a->status);
+    if (a->headers || !text || a->status < 200 || a->status == 204 || a->status == 304 || !kind || !kind->len || body->len > LARGE) return false;
+    if (kind->p[0] <= ' ' || kind->p[kind->len - 1] <= ' ') return false;
+    for (i64 i = 0; i < kind->len; i++)
+        if (kind->p[i] == '\r' || kind->p[i] == '\n') return false;
+    Str *date = rt_http_date();
+    bool chunk = body->len > CHUNK_OUT;
+    i64 need = c->out.n + kind->len + date->len + body->len + (body->len / CHUNK_OUT + 1) * 8 + 256; // the fixed parts have less than 200
+    if (need > c->out.cap) {
+        i64 cap = c->out.cap ? c->out.cap * 2 : 512;
+        while (cap < need) cap *= 2;
+        bool was = rt_arena_on;
+        rt_arena_on = false; // the buffer of the connection outlives the request
+        u8 *q = rt_alloc((u64)cap, ATOMIC);
+        rt_arena_on = was;
+        c->out.p = put(q, c->out.p, c->out.n) - c->out.n, c->out.cap = cap;
+    }
+    u8 *w = c->out.p + c->out.n;
+    i64 tn = 0;
+    while (text[tn]) tn++;
+    w = put_decimal(PUT(w, "HTTP/1.1 "), (u64)a->status), *w++ = ' ', w = put(w, text, tn);
+    w = put(PUT(w, "\r\nContent-Type: "), kind->p, kind->len);
+    w = put(PUT(w, "\r\nX-Content-Type-Options: nosniff\r\nDate: "), date->p, date->len);
+    if (!chunk) {
+        w = PUT(put_decimal(PUT(w, "\r\nContent-Length: "), (u64)body->len), "\r\n\r\n");
+        w = put(w, body->p, body->len);
+    } else {
+        w = PUT(w, "\r\nTransfer-Encoding: chunked\r\n\r\n");
+        for (i64 at = 0, n; at < body->len; at += n) {
+            n = body->len - at < CHUNK_OUT ? body->len - at : CHUNK_OUT;
+            for (i64 k = n > 0xFF ? 8 : n > 15 ? 4 : 0; k >= 0; k -= 4) *w++ = (u8)"0123456789abcdef"[n >> k & 15];
+            w = PUT(put(PUT(w, "\r\n"), body->p + at, n), "\r\n");
+        }
+        w = PUT(w, "0\r\n\r\n");
+    }
+    c->out.n = w - c->out.p;
+    return true;
+}
+
 // The answer to a request, as net/http writes it after the handler.
 static void respond_flags(Conn *c, bool head, bool http10, bool keep10, Answer *a, bool close) {
     i64 rec = c->rec;
     c->rec = 0;
     if (rec) rec_answering(rec);
     if (a->status < 200 || a->status > 599) a = json_error(500, S("internal error"));
+    i64 begin = c->out.n;
+    if (!head && !http10 && !close && respond_plain(c, a)) {
+        if (rec) rec_answer(rec, a->status, &(Str){c->out.n - begin, c->out.p + begin});
+        return;
+    }
     // the headers of the handler: canonical keys, sorted
     Str *kbuf[16], *vbuf[16];
     Str **keys = kbuf, **vals = vbuf;
@@ -2876,17 +2960,15 @@ static bool serve_one(Conn *c) {
     // the request line and the headers end with an empty line
     // (where the last call stopped is kept, so that a head that comes in small pieces is read once)
     i64 end = -1;
-    for (i64 i = c->scanned; i < n; i++)
-        if (p[i] == '\n' && ((i >= 1 && p[i - 1] == '\n') || (i >= 2 && p[i - 1] == '\r' && p[i - 2] == '\n'))) {
+    for (i64 i = c->scanned; (i = line_end(p, i, n)) < n; i++)
+        if (((i >= 1 && p[i - 1] == '\n') || (i >= 2 && p[i - 1] == '\r' && p[i - 2] == '\n'))) {
             end = i + 1;
             break;
         }
     if (end < 0) {
         c->scanned = n;
         // net/http reads the request line first and refuses a bad one before the rest has come
-        i64 nl = c->nl_from;
-        while (nl < n && p[nl] != '\n') nl++;
-        c->nl_from = nl;
+        i64 nl = c->nl_from = line_end(p, c->nl_from, n);
         if (nl < n && !c->line_seen && !line_ok(p, nl > 0 && p[nl - 1] == '\r' ? nl - 1 : nl)) {
             if (shutting && !c->body_wait) return c->closing = true, c->reading = false, true;
             bad_request(c, 400, 0);
@@ -2928,9 +3010,7 @@ static bool serve_one(Conn *c) {
     Buf fold = {0}; // the value of the last header, if it goes on over several lines
     bool folds = false;
     while (i < end) {
-        i64 j = i;
-        while (p[j] != '\n') j++;
-        i64 e = j;
+        i64 j = line_end(p, i, end), e = j;
         if (e > i && p[e - 1] == '\r') e--;
         const u8 *lp = p + i;
         i64 ln = e - i;
@@ -2956,16 +3036,16 @@ static bool serve_one(Conn *c) {
         if (folds) q->h[q->nh - 1].value = buf_done(&fold), folds = false;
         if (q->nh == MAX_LINES) return bad_request(c, 431, 0), true;
         i64 colon = 0;
-        while (colon < ln && lp[colon] != ':') colon++;
-        if (colon == ln) return bad_request(c, 400, 0), true;
-        if (colon == 0) return bad_request(c, 400, 0), true;
-        bool spaced = false;
-        for (i64 x = 0; x < colon; x++) {
-            if (lp[x] == ' ') spaced = true;
-            else if (!is_tchar(lp[x])) return bad_request(c, 400, 0), true;
+        bool spaced = false, same = true, up = true; // same: the name is written as Go writes it (canonical)
+        for (; colon < ln && lp[colon] != ':'; colon++) {
+            u8 t = tchar[lp[colon]];
+            if (!t && lp[colon] != ' ') return bad_request(c, 400, 0), true;
+            if (!t) spaced = true;
+            if (t & (up ? T_SMALL : T_CAPITAL)) same = false;
+            up = lp[colon] == '-';
         }
+        if (colon == ln || colon == 0) return bad_request(c, 400, 0), true;
         if (spaced) bad_name = true;
-        Str *k = str_new(lp, colon);
         i64 a = colon + 1, b = ln;
         while (a < b && (lp[a] == ' ' || lp[a] == '\t')) a++;
         while (b > a && (lp[b - 1] == ' ' || lp[b - 1] == '\t')) b--;
@@ -2976,7 +3056,7 @@ static bool serve_one(Conn *c) {
             memcpy(nh, q->h, sizeof(Header) * q->nh);
             q->h = nh, caph *= 2;
         }
-        q->h[q->nh].key = spaced ? k : canonical(k), q->h[q->nh].value = v, q->nh++;
+        q->h[q->nh].key = spaced || same ? str_new(lp, colon) : titled(lp, colon), q->h[q->nh].value = v, q->nh++;
     }
     if (folds) q->h[q->nh - 1].value = buf_done(&fold);
     // the request line: METHOD URI PROTO
@@ -2987,17 +3067,10 @@ static bool serve_one(Conn *c) {
     if (s1 >= first_n || s2 >= first_n) return bad_request(c, 400, 0), true;
     q->method = str_new(first_p, s1);
     q->uri = str_new(first_p + s1 + 1, s2 - s1 - 1);
-    q->proto = str_new(first_p + s2 + 1, first_n - s2 - 1);
-    q->major = 1;
-    Str *pr = q->proto;
-    if (pr->len == 8 && memcmp(pr->p, "HTTP/1.1", 8) == 0) q->minor = 1;
-    else if (pr->len == 8 && memcmp(pr->p, "HTTP/1.0", 8) == 0) q->minor = 0;
-    else {
-        if (pr->len != 8 || memcmp(pr->p, "HTTP/", 5) || pr->p[6] != '.' || pr->p[5] < '0' || pr->p[5] > '9' || pr->p[7] < '0' || pr->p[7] > '9')
-            return bad_request(c, 400, 0), true;
-        q->major = pr->p[5] - '0';
-        q->minor = pr->p[7] - '0';
-    }
+    const u8 *proto = first_p + s2 + 1;
+    if (first_n - s2 - 1 != 8 || memcmp(proto, "HTTP/", 5) || proto[6] != '.' || proto[5] < '0' || proto[5] > '9' || proto[7] < '0' || proto[7] > '9')
+        return bad_request(c, 400, 0), true;
+    q->major = proto[5] - '0', q->minor = proto[7] - '0';
     if (!token(q->method)) return bad_request(c, 400, 0), true;
     Str *u = q->uri, *uhost = 0;
     bool conn_auth = eq_c(q->method, "CONNECT") && u->len > 0 && u->p[0] != '/';
@@ -4307,7 +4380,6 @@ Answer *web_call(Str *method, Str *path, Str *body, Str *kind, Str *token_s, voi
     q->rawquery = rq;
     q->force_query = fq;
     q->frag = rf;
-    q->proto = S("HTTP/1.1");
     q->major = 1, q->minor = 1;
     q->host = S("localhost");
     q->is_call = true;

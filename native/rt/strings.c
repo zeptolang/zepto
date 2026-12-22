@@ -925,25 +925,22 @@ static void grow_own(Growing *g) { // its buffer is gone: the first one serves a
 }
 static __attribute__((noinline)) void grow_slow(Growing *g, const u8 *s, i64 n) {
     const u8 *old = g->p;
-    i64 len = g->at - old, size = g->how & ~GROW_BITS;
+    u8 *q = g->p;
+    i64 len = g->at - old, size = g->how & ~GROW_BITS, how = g->how & GROW_BITS, j = -1;
     if (len == 0 && g->made) {
         old = g->made->p, len = g->made->len;
-        i64 j = len < 256 ? -1 : cat_find(old, len);
-        if (j >= 0) {
-            size = cat_cap[j] & ~GROW_BITS;
-            g->p = cat_p[j], g->how = size | (g->how & GROW_BITS) | GROW_GONE;
-            cat_p[j] = 0, cat_worth[j] = 0, cat_last = j;
-        }
+        if (len >= 256) j = cat_find(old, len);
+        if (j >= 0) q = cat_p[j], size = cat_cap[j] & ~GROW_BITS, how |= GROW_GONE;
     }
-    u8 *q = g->p;
-    if (len + n > size) {
+    if (len + n > size) { // there may be no memory, and the program catches that: g and the buffers change only behind it
         size = (2 * (len + n) + 79) & ~GROW_BITS;
         q = rt_alloc((u64)size, ATOMIC);
-        g->how = size | (g->how & GROW_BITS & ~GROW_GONE) | (size > GROW_LARGE ? GROW_GONE : 0);
+        how = (how & ~GROW_GONE) | (size > GROW_LARGE ? GROW_GONE : 0);
     }
+    if (j >= 0) cat_p[j] = 0, cat_worth[j] = 0, cat_last = j;
     if (q != old) copy_bytes(q, old, len);
     copy_bytes(q + len, s, n);
-    g->p = q, g->at = q + len + n, g->end = q + size, g->made = 0;
+    g->p = q, g->at = q + len + n, g->end = q + size, g->made = 0, g->how = size | how;
 }
 static __attribute__((noinline)) void grow_more(Growing *g, const u8 *s, i64 n) {
     if (n <= 0) return;

@@ -44,6 +44,7 @@ struct NG {
     variants: {str: Variant} = {}  # variants without values, by their Go name
     captured: {str} = set()  # variables that a function value uses: they live in cells
     chars: {str} = set()  # variables that hold a character as a number (chars.zepto)
+    may_grow: bool = false  # char_vars has seen a text that gets longer: growing_vars must look
     growing: {str} = set()  # variables that a loop makes longer (growing.zepto),
     growing_at: {str: int} = {}  # and where those that are declared lie in the frame
     growing_early: {str} = set()  # those that began with the function
@@ -358,7 +359,7 @@ struct NG {
     fn function(self, name: str, f: FnDecl) {
         self.captured = captured_in(self, (w: Walk) => w.block(f.body))
         self.chars = char_vars(self, (w: Walk) => w.block(f.body))
-        self.growing = growing_vars(self, (w: Walk) => w.block(f.body))
+        self.growing = if self.may_grow { growing_vars(self, (w: Walk) => w.block(f.body)) } else { set() }
         let ps = self.param_list(f)
         self.start(name, ps, prune(f.t!).ret!)
         let prelude = f.prelude or f.owner != none and prune(f.owner!).k == KStruct and prune(f.owner!).sdecl!.pos.line == 0  # also the methods of the structs of the prelude
@@ -1060,9 +1061,22 @@ struct NG {
         }
     }
 
+    # branch_cond goes to th if cond is true and to el if not. The parts of `and`, `or` and `not` go there themselves: no value
+    # is made that is only tested.
     fn branch_cond(self, cond: Expr, th: int, el: int) {
         if self.bare(cond) {
             match cond {
+                Logic(_, op, l, r) => {
+                    let more = self.new_block()
+                    if op == "and" { self.branch_cond(l, more, el) } else { self.branch_cond(l, th, more) }
+                    self.enter(more)
+                    self.branch_cond(r, th, el)
+                    return
+                }
+                Unary(_, op, x) if op == "not" => {
+                    self.branch_cond(x, el, th)
+                    return
+                }
                 Compare(_, xs, ops) => {
                     if self.str_index_cmp_br(cond, xs, ops, th, el) { return }
                     let lit = if is_char(self, xs[0]) and is_char(self, xs[1]) { none } else { with_literal(self, xs, ops) }
@@ -1087,7 +1101,8 @@ struct NG {
                 _ => {}
             }
         }
-        self.br(self.expr(cond).r, th, el)
+        let v = self.expr(cond).r
+        if v == no_reg { self.jmp(el) } else { self.br(v, th, el) }  # no_reg: cond never ends
     }
 
     fn str_index_cmp(self, e: Expr, xs: [Expr], ops: [str]) -> int {

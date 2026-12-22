@@ -5,6 +5,7 @@
 let GROWING = 15  # its words
 
 # growing_vars finds these variables: they are declared by a `let` outside of the loop, and no function value uses them.
+# Most functions have none, and char_vars, which runs before it, says so (may_grow).
 fn growing_vars(g: NG, w_start: fn(Walk)) -> {str} {
     let out: {str} = set()
     let loop_body = (body: Block) => {
@@ -137,6 +138,15 @@ fn growing_assign(g: NG, to: Expr, op: str, x: Expr) -> bool {
         } else {
             add_expr(g, out, y, xs![i + 1:])
         }
+    }
+    if len(out) > 1 and len(g.tries) > 0 {  # an error behind the first part (no memory) may be caught: s is as before then
+        for q in out {
+            if q.kind == "char" {
+                q.r = g.rt("char_str", ty_str, [q.r])
+                q.kind = "text"
+            }
+        }
+        out = [TextPart("", joined(g, out, false), "text")]
     }
     let at = growing_at(g, id)
     for q in out {

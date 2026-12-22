@@ -9,15 +9,22 @@
 # not used at all is a number, too: that needs no text.
 fn char_vars(g: NG, w_start: fn(Walk)) -> {str} {
     let declared: {str} = set()
+    let names: {str} = set()  # theirs: other names need no look at their symbols
     let bad: {str} = set()
     let from_text: {str} = set()
     let copies: [(str, str)] = []  # to, from
     let used: {str} = set()
     let asked: {str} = set()
-    let ask = (x: Expr) => {
-        let s = g_sym(g, x)
-        if s != none { asked.add(s!.id) }
+    let look = (x: Expr, seen: {str}) => {
+        match x {
+            Ident(_, name) => {
+                let s = if name in names { g_sym(g, x) } else { none }
+                if s != none { seen.add(s!.id) }
+            }
+            _ => {}
+        }
     }
+    let ask = (x: Expr) => look(x, asked)
     let give = (id: str, x: Expr) => {
         let kind, of = char_value(g, x)
         if kind == "" {
@@ -33,6 +40,7 @@ fn char_vars(g: NG, w_start: fn(Walk)) -> {str} {
         let s = pat.sym!
         if prune(s.t).k != KStr or s.id in g.globals or s.id in g.captured { return "" }
         declared.add(s.id)
+        names.add(pat.name)
         return s.id
     }
     let over = (pat: LetPat, source: Expr) => {
@@ -40,6 +48,7 @@ fn char_vars(g: NG, w_start: fn(Walk)) -> {str} {
         if id == "" { return }
         if "r" not in g.flags(source) and g.vty(source).k == KStr { from_text.add(id) } else { bad.add(id) }
     }
+    g.may_grow = false
     w_start(Walk((s: Stmt) => {
         match s {
             LetS(_, pat, _, x) => {
@@ -49,6 +58,7 @@ fn char_vars(g: NG, w_start: fn(Walk)) -> {str} {
             ForS(_, pat, source, _) => over(pat, source)
             AssignS(_, targets, op, x) => {
                 if op == "+" { ask(x) }
+                if not g.may_grow and len(targets) == 1 and more_of(g, targets[0], op, x) != none { g.may_grow = true }
                 for t in targets {
                     match t {
                         Ident(p, name) => {
@@ -87,10 +97,7 @@ fn char_vars(g: NG, w_start: fn(Walk)) -> {str} {
                 if name in char_calls { ask(x) }
             }
             Match(_, x, _) => ask(x)
-            Ident(_, _) => {
-                let s = g_sym(g, e)
-                if s != none { used.add(s!.id) }
-            }
+            Ident(_, _) => look(e, used)
             _ => {}
         }
         return true

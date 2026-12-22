@@ -25,9 +25,12 @@ static void *lasting(u64 size) {
 }
 static void *blocks[4000]; // blocks of their own for texts that grow: a byte too much is found by the sanitizer
 static i64 nblocks = -1;
+static i64 fail_at = -1; // so many allocations from now there is no memory
+static jmp_buf no_memory;
 bool rt_arena_on = true; // the heap above is one of a request: what lives longer must not lie there
 void *rt_alloc(u64 size, int kind) {
     (void)kind;
+    if (fail_at >= 0 && fail_at-- == 0) longjmp(no_memory, 1);
     if (!rt_arena_on) return lasting(size);
     if (nblocks >= 0) {
         if (nblocks == 4000) abort();
@@ -400,7 +403,9 @@ static void grows(void) {
     static u8 want[2][1 << 18];
     static Str *kept[KEEP];
     static u8 *copy[KEEP];
-    i64 n[2] = {0, 0}, nkept = 0, long_one = rnd(3) == 0;
+    static i64 n[2], nkept;
+    i64 long_one = rnd(3) == 0;
+    n[0] = n[1] = nkept = 0;
     struct { u64 before; Growing g; u64 after; } two[2] = {{.before = 7, .after = 9}, {.before = 7, .after = 9}};
     Growing *g[2] = {&two[0].g, &two[1].g};
     nblocks = 0;
@@ -413,6 +418,13 @@ static void grows(void) {
         for (i64 i = 0; i < m; i++) b[i] = (u8)('a' + rnd(26));
         Str x = {m, b};
         if (n[k] + m > (1 << 18) - 8) m = 0, n[k] = 0, grow_clear(v);
+        if (setjmp(no_memory)) { // the variable and the texts are as before
+            what = "no memory", check(grow_len(v) == n[k], &x, 0);
+            Str *s = grow_text(v);
+            check(is(s, want[k], n[k]), &x, 0);
+            continue;
+        }
+        fail_at = rnd(6) == 0 ? rnd(3) : -1;
         switch (rnd(12)) {
         case 0: grow_clear(v), n[k] = 0; break;
         case 1: grow_new(v), n[k] = 0; break;
@@ -444,6 +456,7 @@ static void grows(void) {
         }
         default: grow_add(v, str_new(b, m)), memcpy(want[k] + n[k], b, (size_t)m), n[k] += m;
         }
+        fail_at = -1;
         what = "beside a Growing", check(two[k].before == 7 && two[k].after == 9, &x, 0);
         what = "grow_len", check(grow_len(v) == n[k], &x, 0);
         for (int i = 0; i < NCAT; i++) {
@@ -514,8 +527,8 @@ static void costs(void) {
     Str *t = 0;
     for (i64 i = 0; i < 500; i++) { // a long value that is only counted, and a short one that stays: it holds no large buffer
         grow_clear(&a);
-        for (i64 k = 0; k < 100; k++) grow_add(&a, half);
-        check(grow_len(&a) == 15000, half, 0), grow_set(&a, strCat(half, half)), grow_add(&a, one), t = grow_text(&a);
+        for (i64 k = 0; k < (i % 2 ? 100 : 16); k++) grow_add(&a, half);
+        check(grow_len(&a) == (i % 2 ? 15000 : 2400), half, 0), grow_set(&a, strCat(half, half)), grow_add(&a, one), t = grow_text(&a);
         check(t->len == 301, t, 0);
     }
     cost("a short text in a large buffer", 600 << 10);

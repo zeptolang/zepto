@@ -525,13 +525,16 @@ static void costs(void) {
     }
     cost("s = s; a, b = b, a", 850 << 10);
     Str *t = 0;
-    for (i64 i = 0; i < 500; i++) { // a long value that is only counted, and a short one that stays: it holds no large buffer
-        grow_clear(&a);
-        for (i64 k = 0; k < (i % 2 ? 100 : 16); k++) grow_add(&a, half);
-        check(grow_len(&a) == (i % 2 ? 15000 : 2400), half, 0), grow_set(&a, strCat(half, half)), grow_add(&a, one), t = grow_text(&a);
-        check(t->len == 301, t, 0);
+    for (int many = 100; many >= 9; many -= 91) { // a longer value that is only counted, and a short one that stays: it holds no large buffer
+        grow_new(&a);
+        for (i64 i = 0; i < 500; i++) {
+            grow_clear(&a);
+            for (i64 k = 0; k < many; k++) grow_add(&a, half);
+            check(grow_len(&a) == 150 * many, half, 0), grow_set(&a, strCat(half, half)), grow_add(&a, one), t = grow_text(&a);
+            check(t->len == 301, t, 0);
+        }
+        cost(many == 100 ? "a short text in a large buffer" : "a short text in a longer buffer", 600 << 10);
     }
-    cost("a short text in a large buffer", 600 << 10);
     t = empty();
     for (i64 i = 0; i < 1500; i++) grow_new(&a), grow_add(&a, t), grow_add(&a, one), grow_add(&a, one), t = grow_text(&a); // from hand to hand, from "" on
     cost("s = \"\"; s += page", 100 << 10);

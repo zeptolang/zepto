@@ -16,7 +16,7 @@ PLANTS = {
     'a field or an element keeps nothing': [('if not only { leak(', 'if false { leak(')],
     'a global keeps nothing': [('leak(k, -1, i.a, if esc_array(s, i.a) { ESC_INSIDE } else { ESC_KEPT }, q)', 'continue')],
     'an earlier value is never needed': [('if len(old) > 0 {', 'if false {')],
-    'places are shared without looking': [('clash.add((o, p))', 'continue')],
+    'places are shared without looking': [('all([apart(o, p) for p in users[j]])', 'true')],
     'an argument may lie where the result goes': [('or s.callee[k] >= 0 and any([esc_has(s, r, o) for r in i.args])', 'or false')],
     'functions that catch errors have places': [('or s.dead[k] or s.f.noregs or', 'or s.dead[k] or'), ('and not s.f.noregs }', '}')],
     'a returned value stays in the frame': [('let mine = 0\n', 'let mine = 0\n                    if true { continue }\n')],

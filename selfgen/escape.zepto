@@ -48,6 +48,8 @@ let ESC_WORDS = [0, 8, 6, 0, 13]  # of a place
 let ESC_FRAME_MAX = 256    # words for places in one frame
 let ESC_DEEP_MAX = 16      # in one that can call itself, and one more for 32 instructions: recursion must not get much shallower
 
+let ESC_SITES = 300        # of a function, the most frequent ones: the analysis takes time for each pair of them
+
 # What an instruction does for the analysis.
 let ESC_NONE = 0
 let ESC_MOV = 1
@@ -433,24 +435,32 @@ fn esc_kind_of(s: EscFn, k: int, fns: [EscFn]) -> int {
     return if r[0] == "T" { ESC_TEXT } elif r[0] == "B" { ESC_BIG } elif r[0] == "L" { ESC_LIST } else { 0 }
 }
 
+# esc_sites lists the instructions of s that make a value which could lie in a place.
+fn esc_sites(s: EscFn, fns: [EscFn]) -> [int] {
+    let out = [k for k, c in enumerate(s.code) if c == ESC_CALL and esc_kind_of(s, k, fns) != 0]
+    if len(out) <= ESC_SITES { return out }
+    out.sort(key=k => -s.freq[s.blk[k]])
+    for k in out[ESC_SITES:] { s.dead[k] = true }
+    return sorted(out[:ESC_SITES])
+}
+
 # esc_solve finds out what every register may point to. The order of the instructions plays no part.
 fn esc_solve(s: EscFn, fns: [EscFn]) {
     let n = len(s.f.cls)
     s.at = [-1] * (s.np + 1)
     s.kinds = [0] * (s.np + 1)
     s.site = [0] * len(s.ins)
+    for k in esc_sites(s, fns) {
+        s.site[k] = len(s.at)
+        s.at.append(k)
+        s.kinds.append(esc_kind_of(s, k, fns))
+    }
     # What flows: kind (0 as it is, 1 becomes inner, 2 a load, 3 a store, 4 a load of the first word), to, from in one number.
     let flows: [int] = []
     for k, c in enumerate(s.code) {
         if c == ESC_NONE or c >= ESC_CALLR and c != ESC_MATH { continue }
         let i = s.ins[k]
         if c == ESC_CALL {
-            let kind = esc_kind_of(s, k, fns)
-            if kind != 0 {
-                s.site[k] = len(s.at)
-                s.at.append(k)
-                s.kinds.append(kind)
-            }
             if i.dst == -1 { continue }
             let g = s.callee[k]
             if g >= 0 {
@@ -894,14 +904,15 @@ fn esc_decide(s: EscFn, fns: [EscFn], again: bool) {
         let alive = esc_live(s, esc_wanted(s))
         # Straight into the place of the caller: if no other value for it is alive then, nor given to who fills it.
         let direct = [o for o in range(s.np + 1, n) if s.to and returned[o] and s.kinds[o] == s.kind]
+        let those = esc_set(s, direct)
         let found = true
         while found {
             found = false
             for o in direct.copy() {
                 let i = s.ins[s.at[o]]
-                let regs = if s.callee[s.at[o]] >= 0 { alive[o] + i.args } else { alive[o] }
-                if any([any([esc_has(s, r, p) for r in regs]) for p in direct]) {
+                if esc_meets(s, alive[o], those) or s.callee[s.at[o]] >= 0 and esc_meets(s, i.args, those) {
                     direct.remove(o)
+                    those = esc_set(s, direct)
                     found = true
                 }
             }
@@ -941,6 +952,23 @@ fn esc_decide(s: EscFn, fns: [EscFn], again: bool) {
     }
 }
 
+# A set of objects as the sets of the registers are: both bits for each.
+fn esc_set(s: EscFn, objects: [int]) -> [int] {
+    let out = [0] * s.words
+    for o in objects { out[o // ESC_PER] |= 3 << o % ESC_PER * 2 }
+    return out
+}
+
+fn esc_meets(s: EscFn, regs: [int], set: [int]) -> bool {
+    for x, m in enumerate(set) {
+        if m == 0 { continue }
+        for r in regs {
+            if esc_word(s, r, x) & m != 0 { return true }
+        }
+    }
+    return false
+}
+
 fn esc_split(s: EscFn, o: int, old: [int], most: float) -> bool {
     for r in old {
         if esc_array(s, r) or esc_word(s, r, o // ESC_PER) >> o % ESC_PER * 2 & 2 != 0 { return false }
@@ -968,19 +996,16 @@ fn esc_slots(s: EscFn, alive: [[int]]) {
     let n = len(s.at)
     let own = [o for o in range(s.np + 1, n) if s.place[o] == 1]
     if len(own) == 0 { return }
-    let clash: {(int, int)} = set()
+    let clash: [[int]] = [[] for o in s.at]  # per site, a set of others
     for o in own {
+        clash[o] = [0] * s.words
         for regs in [alive[o], s.ins[s.at[o]].args] {
             for r in regs {
-                for p in own {
-                    if p != o and esc_has(s, r, p) {
-                        clash.add((o, p))
-                        clash.add((p, o))
-                    }
-                }
+                for x in range(s.words) { clash[o][x] |= esc_word(s, r, x) }
             }
         }
     }
+    let apart = (o: int, p: int) => clash[o][p // ESC_PER] >> p % ESC_PER * 2 & 3 == 0 and clash[p][o // ESC_PER] >> o % ESC_PER * 2 & 3 == 0
     own.sort(key=o => -s.freq[s.blk[s.at[o]]])
     let base = s.f.frame_words
     let most = if s.deep { min(64, ESC_DEEP_MAX + len(s.ins) // 32) } else { ESC_FRAME_MAX }
@@ -992,7 +1017,7 @@ fn esc_slots(s: EscFn, alive: [[int]]) {
         let kind = s.kinds[o]
         let got = -1
         for j in range(len(starts)) {
-            if kinds[j] == kind and not any([(o, p) in clash for p in users[j]]) {
+            if kinds[j] == kind and all([apart(o, p) for p in users[j]]) {
                 got = j
                 break
             }

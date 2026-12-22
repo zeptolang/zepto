@@ -187,7 +187,28 @@ fn overlaps() {  # the argument lies where the result goes
     print(a)
 }
 
+# Widths next to the smallest int: what is missing is counted without a sign, so it is more than any memory.
+fn absurd(w: int) {
+    for k in range(4) {
+        try {
+            let s = "a" + str(k)
+            let r = if k == 0 { f"{k - 5:{w}}" } elif k == 1 { f"{s:<{w}}" } elif k == 2 { s.ljust(w) } else { s.rjust(w) }
+            print(len(r))
+        } catch e {
+            print("width", k, e)
+        }
+    }
+    print(padded(7, w + 9, "x"), padded(7, -3, "y"), padded(7, 5, "z"))
+}
+
+fn padded(n: int, w: int, s: str) -> int {  # these lie in places
+    let a = f"{n:{w}}|"
+    let b = f"{s:>{w}}|"
+    return len(a) * 100 + len(b)
+}
+
 fn main() {
+    absurd(-9223372036854775807 - 1 + len(args()))
     let x = "ab" + str(len(args()))
     for i in range(4) { x = longer(x) }
     show(x)

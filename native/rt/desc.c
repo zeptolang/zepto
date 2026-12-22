@@ -1204,8 +1204,12 @@ static void msort_gen(KV64 *dst, KV64 *src, i64 n, Desc *kd, i64 rev) {
     }
     i64 i = 0, j = m, k = 0;
     while (i < m && j < n) {
-        if (lt_gen(src[j].k, src[i].k, kd, rev)) dst[k++] = src[j++];
-        else dst[k++] = src[i++];
+        if (lt_gen(src[j].k, src[i].k, kd, rev)) {
+            __asm__ volatile(""); // a jump, not a select: behind it the next two are loaded and compared before this answer is certain
+            dst[k++] = src[j++];
+        } else {
+            dst[k++] = src[i++];
+        }
     }
     if (i < m) memcpy(dst + k, src + i, (size_t)(m - i) * sizeof(KV64));
     else if (j < n) memcpy(dst + k, src + j, (size_t)(n - j) * sizeof(KV64));

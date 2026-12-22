@@ -920,8 +920,10 @@ Str *strCatN(Str **parts, i64 n) {
 #define GROW_COPY 4096 // the first text of a value is a copy up to this length, and the buffer serves again
 #define GROW_LARGE (64 << 10)
 
+static void grow_own(Growing *g) { // its buffer is gone: the first one serves again
+    g->p = g->at = g->end = g->own, g->how = sizeof g->own | (g->how & GROW_READ);
+}
 static __attribute__((noinline)) void grow_slow(Growing *g, const u8 *s, i64 n) {
-    if (g->how & GROW_TWO) g->how |= GROW_MANY;
     const u8 *old = g->p;
     i64 len = g->at - old, size = g->how & ~GROW_BITS;
     if (len == 0 && g->made) {
@@ -955,16 +957,6 @@ static __attribute__((noinline)) void grow_more(Growing *g, const u8 *s, i64 n) 
     g->how = cap | (g->how & GROW_BITS) | GROW_GONE;
     g->p = q, g->at = q + len + n, g->end = q + cap, g->made = 0;
 }
-static __attribute__((noinline)) void grow_second(Growing *g, Str *s) { // the value lies only in made, and s comes behind it
-    Str *a = g->made;
-    i64 len = a->len, n = s->len;
-    if (len >= 256 || g->how & (GROW_TWO | GROW_MANY)) return grow_more(g, s->p, n);
-    u8 *p;
-    Str *r = str_buf(len + n, &p);
-    copy_bytes(p, a->p, len);
-    copy_bytes(p + len, s->p, n);
-    g->made = r, g->how |= GROW_TWO;
-}
 static __attribute__((noinline)) Str *grow_make(Growing *g) {
     u8 *p = g->p;
     i64 n = g->at - p;
@@ -973,47 +965,46 @@ static __attribute__((noinline)) Str *grow_make(Growing *g) {
         g->how |= GROW_READ;
         return g->made = str_new(p, n);
     }
+    i64 cap = g->end - p;
+    bool much = !(g->how & GROW_GONE) && cap > 4 * n;
+    if (much) { // a short text would hold a large buffer: it gets another one, and this one serves again
+        cap = 2 * n, p = rt_alloc((u64)cap, ATOMIC);
+        copy_bytes(p, g->p, n);
+    }
     Str *s = view_alloc(p, n); // may collect: the buffers change
-    cat_put(cat_room(), p, n, g->end - p);
-    g->p = g->at = g->end = 0, g->how &= GROW_BITS & ~GROW_GONE;
+    cat_put(cat_room(), p, n, cap);
+    if (much) g->at = g->end = g->p;
+    else grow_own(g);
     return g->made = s;
 }
 // The value ends, and there is something in `how`.
 __attribute__((noinline)) void grow_end(Growing *g) {
-    if (g->how & GROW_GONE) g->p = 0, g->how &= GROW_BITS;
-    g->how &= ~GROW_ALL;
+    if (g->how & GROW_GONE) grow_own(g);
+    g->how &= ~GROW_BITS;
 }
-void grow_new(Growing *g, i64 own) {
-    g->p = g->at = own ? (u8 *)(g + 1) : 0, g->end = g->at + own, g->how = own, g->made = 0;
-}
+void grow_new(Growing *g) { g->p = g->at = g->own, g->end = g->own + sizeof g->own, g->how = sizeof g->own, g->made = 0; }
 void grow_clear(Growing *g) {
-    if (g->how & GROW_ALL) grow_end(g);
+    if (g->how & GROW_BITS) grow_end(g);
     g->at = g->p, g->end = g->p + (g->how & ~GROW_BITS), g->made = 0;
 }
 void grow_set(Growing *g, Str *s) {
-    if (g->how & GROW_ALL) grow_end(g);
+    if (g->how & GROW_BITS) grow_end(g);
     g->at = g->end = g->p, g->made = s;
-    if (s->len >= 256) g->how |= GROW_READ; // it may be a text that grows from hand to hand
+    if (s->len >= 256) g->how |= GROW_READ; // see grow_part
 }
 Str *grow_text(Growing *g) { return g->made ? g->made : grow_make(g); }
 i64 grow_len(Growing *g) { return g->made ? g->made->len : g->at - g->p; }
-static __attribute__((noinline)) void grow_first(Growing *g, Str *s) { // the value is empty or lies only in made
-    if (g->made && g->made->len) return grow_second(g, s);
-    i64 n = s->len;
-    if (g->how & GROW_MANY && n < g->end - g->at) {
-        copy_bytes(g->at, s->p, n);
-        g->at += n;
-    } else {
-        g->end = g->p;
-    }
-    g->made = s; // s itself is the text
+static __attribute__((noinline)) void grow_part(Growing *g, Str *s) { // a long part, or no room for it
+    if (g->at != g->p || (g->made && g->made->len)) return grow_more(g, s->p, s->len);
+    g->end = g->p, g->made = s; // the empty text and s: s itself, no copy
+    if (s->len >= 256) g->how |= GROW_READ; // it may be a text that grows from hand to hand
 }
 void grow_add(Growing *g, Str *s) {
-    if (g->at == g->p) return grow_first(g, s);
+    u8 *at = g->at;
     i64 n = s->len;
-    if (n >= g->end - g->at) return grow_more(g, s->p, n);
-    copy_bytes(g->at, s->p, n);
-    g->at += n, g->made = 0;
+    if (n >= g->end - at || n >= 256) return grow_part(g, s);
+    g->at = at + n, g->made = at == g->p ? s : 0; // the first part is a text already
+    copy_bytes(at, s->p, n);
 }
 void grow_word(Growing *g, u64 w, i64 n) {
     if (g->end - g->at < 8) return grow_more(g, (u8 *)&w, n);

@@ -52,4 +52,5 @@ aaa321
 ab01,b01p,01pp,ppq0,ppq1,ppq2,1pppq,x,xxyy,xxyyx,yxxyy,xxyyx,yxxyy,xxyyx,yxxyy,yxxyy,yxxyy,yxxyy,yyxxy,yyxxy|xxy|xyy
 22890 39225 019993998 w 40;é ;é
 other row 41;
+['a:0', ':01', 'a...', '....', 'xyz.', 'long one', 'é..']
 [Box(s='nm', n=2), Box(s='nmm', n=3), Box(s='nmmm', n=4)]

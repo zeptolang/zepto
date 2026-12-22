@@ -2,8 +2,7 @@
 # frame of its function, a buffer with room behind the bytes. Every step writes only its own bytes, and a text is made
 # when the variable is read. All other uses of the variable go through ident, set_var and declare as before.
 
-let GROWING = 5       # its words
-let GROWING_OWN = 10  # and those of its first buffer
+let GROWING = 15  # its words
 
 # growing_vars finds these variables: they are declared by a `let` outside of the loop, and no function value uses them.
 fn growing_vars(g: NG, w_start: fn(Walk)) -> {str} {
@@ -83,10 +82,10 @@ fn growing_declare(g: NG, id: str, v: int) {
     }
     if id not in g.growing_at {
         g.growing_at[id] = g.f.frame_words
-        g.f.frame_words += GROWING + GROWING_OWN
+        g.f.frame_words += GROWING
     }
     let at = growing_at(g, id)
-    g.rt("grow_new", none, [at, g.konst(8 * GROWING_OWN)])
+    g.rt("grow_new", none, [at])
     if v != no_reg { g.rt("grow_set", none, [at, v]) }
 }
 

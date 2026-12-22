@@ -37,7 +37,7 @@ map_set -..k | set_add -.. | map_setdefault -..k | map_at -.. | map_has -.. | ma
 listHas -... | listFind -... | listIndex -... | listCount -... | listRemove -...
 rt_out_parts -].. | charCmp -.. | char_code -. | char_ord -. | char_str -. | char_in -.... | strCharAt -.. | strHasChar -.. | strIsChar -.. | strIs2 -... | strIs4 -...
 str_split_part -k. | str_split_part_ -k.. | str_splitlines_part -k.
-grow_new -.. | grow_clear -. | grow_set -.k | grow_add -.k | grow_word -... | grow_char -.. | grow_int -.. | grow_text -. | grow_len -.
+grow_new -. | grow_clear -. | grow_set -.k | grow_add -.k | grow_word -... | grow_char -.. | grow_int -.. | grow_text -. | grow_len -.
 """
 
 let ESC_TEXT = 1

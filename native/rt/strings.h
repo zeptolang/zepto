@@ -39,22 +39,20 @@ Str *str_next_line(Str *s, i64 *at);     // the line at byte *at (as str_splitli
 // A variable that takes s += x in a loop (selfgen/growing.zepto) is a Growing in the frame of its function: the bytes lie in
 // a buffer with room behind them, and a text is made when the variable is read. The text is a copy, and the buffer serves the
 // next value too; but one that is long, that began with a long one, or that is read more than once while it grows, is the
-// buffer itself, which goes to those of s + x then: more bytes come behind those of the text. Behind the struct lies its first buffer, if the function has given it one.
+// buffer itself, which goes to those of s + x then: more bytes come behind those of the text.
 typedef struct {
     u8 *at, *end; // the next byte and the end of the room. at == p and `made`: the value lies only there, and end is p too
     Str *made;    // the value as a text, 0 if it has grown since
     u8 *p;        // the buffer
     i64 how;      // its size, and in the lowest four bits GROW_
-} Growing;        // 5 words: GROWING in growing.zepto
+    u8 own[80];   // the first buffer, and the one after a buffer that went away with a text
+} Growing;        // 15 words: GROWING in growing.zepto
 enum {
     GROW_GONE = 1,   // another value gets another buffer: a text lies in this one, or it is large
     GROW_READ = 2,   // the next text of the value is no copy: it is not the first, or the value began with a long one
-    GROW_TWO = 4,    // its first two parts were joined without a buffer: many variables get no more
-    GROW_ALL = 7,    // these end with the value
-    GROW_MANY = 8,   // an earlier value had more parts
-    GROW_BITS = 15
+    GROW_BITS = 15   // these end with the value
 };
-void grow_new(Growing *g, i64 own); // the empty text; own bytes (a multiple of 16) lie behind the struct
+void grow_new(Growing *g); // the empty text
 void grow_clear(Growing *g);
 void grow_set(Growing *g, Str *s);
 void grow_add(Growing *g, Str *s);

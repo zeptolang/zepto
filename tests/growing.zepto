@@ -352,6 +352,23 @@ fn pages(n: int) -> str {
     return f"{len(page)} {len(s)} {s[-9:]} {first[-8:].strip()} {other[-9:]} {page[len(first):][:7]}"
 }
 
+# A `let` in a loop that begins with a value, and another one with the same name.
+fn begins(names: [str]) -> [str] {
+    let out: [str] = []
+    for name in names {
+        let s = name + ":"
+        for i in range(len(out) + 1) { s += str(i) }
+        if len(s) > 5 { break }
+        out.append(s)
+    }
+    for name in names {
+        let s = name
+        while len(s) < 4 { s += "." }
+        out.append(s)
+    }
+    return out
+}
+
 fn main() {
     print(words("a bc,def  ghij,,é漢🙂 x"))
     print(wrapped("the quick brown fox jumps over the lazy dog and runs away from the bear", 16))
@@ -377,6 +394,7 @@ fn main() {
     print(beside(3000))
     print(hidden(3))
     print(pages(2000))
+    print(begins(["a", "", "xyz", "long one", "é"]))
     let boxes: [Box] = []
     let name = "n"
     for i in range(3) {

@@ -698,7 +698,7 @@ declare hidden void @grow_char(ptr, i64) nounwind
 define available_externally hidden void @grow_clear(ptr %0) nofree norecurse nosync  willreturn memory(argmem: readwrite) #0 {
   %2 = getelementptr inbounds i8, ptr %0, i64 32
   %3 = load i64, ptr %2, align 8
-  %4 = and i64 %3, 7
+  %4 = and i64 %3, 15
   %5 = icmp eq i64 %4, 0
   br i1 %5, label %8, label %6
 
@@ -749,27 +749,25 @@ define available_externally hidden i64 @grow_len(ptr readonly %0) nofree norecur
   ret i64 %15
 }
 ;;@grow_new
-define available_externally hidden void @grow_new(ptr %0, i64 %1) nofree norecurse nosync  willreturn memory(argmem: write) #0 {
-  %3 = icmp eq i64 %1, 0
-  %4 = getelementptr inbounds i8, ptr %0, i64 40
-  %5 = select i1 %3, ptr null, ptr %4
-  store ptr %5, ptr %0, align 8
-  %6 = getelementptr inbounds i8, ptr %0, i64 24
-  store ptr %5, ptr %6, align 8
-  %7 = getelementptr inbounds i8, ptr %5, i64 %1
-  %8 = getelementptr inbounds i8, ptr %0, i64 8
-  store ptr %7, ptr %8, align 8
-  %9 = getelementptr inbounds i8, ptr %0, i64 32
-  store i64 %1, ptr %9, align 8
-  %10 = getelementptr inbounds i8, ptr %0, i64 16
-  store ptr null, ptr %10, align 8
+define available_externally hidden void @grow_new(ptr %0) nofree norecurse nosync  willreturn memory(argmem: write) #0 {
+  %2 = getelementptr inbounds i8, ptr %0, i64 40
+  store ptr %2, ptr %0, align 8
+  %3 = getelementptr inbounds i8, ptr %0, i64 24
+  store ptr %2, ptr %3, align 8
+  %4 = getelementptr inbounds i8, ptr %0, i64 120
+  %5 = getelementptr inbounds i8, ptr %0, i64 8
+  store ptr %4, ptr %5, align 8
+  %6 = getelementptr inbounds i8, ptr %0, i64 32
+  store i64 80, ptr %6, align 8
+  %7 = getelementptr inbounds i8, ptr %0, i64 16
+  store ptr null, ptr %7, align 8
   ret void
 }
 ;;@grow_set @grow_end
 define available_externally hidden void @grow_set(ptr %0, ptr %1) nofree norecurse nosync  willreturn memory(argmem: readwrite) #0 {
   %3 = getelementptr inbounds i8, ptr %0, i64 32
   %4 = load i64, ptr %3, align 8
-  %5 = and i64 %4, 7
+  %5 = and i64 %4, 15
   %6 = icmp eq i64 %5, 0
   br i1 %6, label %8, label %7
 

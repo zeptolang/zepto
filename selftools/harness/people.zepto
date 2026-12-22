@@ -123,28 +123,30 @@ fn zx_twin(z: Zx, steps: [ZxStep], cred: ZxCred) -> ZxTwin? {
     return none
 }
 
-# zx_own_pages: a hidden key of a form comes from a page, and somebody else gets that page for themselves.
-fn zx_own_pages(z: Zx, steps: [ZxStep], st: ZxStep, cred: ZxCred) -> ([ZxStep], [ZxArg]) {
+# zx_own_pages: a hidden key of a form comes from a page, and somebody else gets that page for themselves. It gives
+# these requests, and the request that uses the key.
+fn zx_own_pages(z: Zx, steps: [ZxStep], st: ZxStep, cred: ZxCred) -> ([ZxStep], ZxStep) {
     let more: [ZxStep] = []
-    let args: [ZxArg] = []
-    for a in st.args {
-        let v = a.v
-        zx_leaves(a.v, [], (path: [str], x: ZxJ) => {
+    let own = (v: ZxJ) => {
+        let out = v
+        zx_leaves(v, [], (path: [str], x: ZxJ) => {
             match x {
                 ZAns(uid, _, cut) => {
                     let page = zx_step_of(steps, uid)
                     if page != none and cut.startswith(zx_in_page) {
-                        let own = ZxStep(z.next_uid(), page.route, page.args, [cred], 0)
-                        more.append(own)
-                        v = zx_with(v, path, ZAns(own.uid, [], cut))
+                        let get = ZxStep(z.next_uid(), page.route, page.args, [cred], 0)
+                        more.append(get)
+                        out = zx_with(out, path, ZAns(get.uid, [], cut))
                     }
                 }
                 _ => {}
             }
         })
-        args.append(ZxArg(a.from, a.name, v))
+        return out
     }
-    return (more, args)
+    let args = [ZxArg(a.from, a.name, own(a.v)) for a in st.args]
+    let creds = [cred] + [ZxCred(c.kind, c.name, own(c.v)) for c in st.creds[1:]]
+    return (more, ZxStep(st.uid, st.route, args, creds, st.net))
 }
 
 # zx_made_by finds the step that added the row a request names in its path: the table and that step.
@@ -293,10 +295,11 @@ fn zx_own_cases(z: Zx, i: int) -> [ZxEntry] {
                     }
                     let st = zx_make(z, i)
                     let args = [if a2.from == "path" and a2.name == p.name { ZxArg("path", p.name, ZRow(last.uid, t, 0)) } else { a2 } for a2 in st.args]
-                    let own = ZxStep(st.uid, i, args, last.creds, 0)
+                    let pages, own = zx_own_pages(z, z.steps, ZxStep(st.uid, i, args, last.creds, 0), last.creds[0])
+                    if any([zx_exec(z, q) == none for q in pages]) { continue }
                     let res = zx_exec(z, own)
                     if res != none and res.ok() {
-                        out.append(ZxEntry(e.steps[:] + [own]))
+                        out.append(ZxEntry(e.steps[:] + pages + [own]))
                         break
                     }
                 }
@@ -334,8 +337,10 @@ fn zx_look_at(z: Zx, i: int) -> ZxWho {
                 } else {
                     let now = zx_json(zx_row_text(z, no, zx_rt_table_row(t.d, t.id))) ?? ZNull
                     let was = zx_json(t.was) ?? ZNull
-                    for k in sent.keys() {
-                        if zx_field(now, k) != none and zx_write(zx_field(now, k)!) != zx_write(zx_field(was, k) ?? ZNull) {
+                    for k, v in sent.items() {
+                        let is = zx_field(now, k)
+                        # the row takes what was sent, be it another value than before or the same
+                        if is != none and (zx_write(is) != zx_write(zx_field(was, k) ?? ZNull) or zx_write(is) == zx_write(v)) {
                             w.sets.add(no)
                         }
                     }
@@ -408,8 +413,8 @@ fn zx_look_at(z: Zx, i: int) -> ZxWho {
                 let front = e.steps[:len(e.steps) - 1]
                 let twin = zx_twin(z, front, st.creds[0])
                 if twin != none {
-                    let pages, args = zx_own_pages(z, front, st, twin.cred)
-                    let steps = front + twin.steps + pages + [ZxStep(st.uid, st.route, args, [twin.cred] + st.creds[1:], st.net)]
+                    let pages, ask = zx_own_pages(z, front, st, twin.cred)
+                    let steps = front + twin.steps + pages + [ask]
                     if zx_replay(z, steps) {
                         let a = z.res[len(z.res) - 1]
                         w.other = a.status

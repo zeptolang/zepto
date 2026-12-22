@@ -38,8 +38,12 @@ done
 tmp=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp"' EXIT
 child=
+guard=
 trap 'stop; exit 130' INT TERM
-stop() { [ -z "$child" ] || kill -9 "$child" 2>/dev/null; }
+stop() {
+    [ -z "$child" ] || kill -9 "$child" 2>/dev/null
+    [ -z "$guard" ] || kill "$guard" 2>/dev/null
+}
 
 # limited SECONDS COMMAND...: runs a program without a terminal, stops it after so long, and passes on its exit code
 limited() {
@@ -48,11 +52,12 @@ limited() {
     child=$!
     ( sleep "$most" & nap=$!; trap 'kill $nap 2>/dev/null; exit' TERM; wait $nap; echo "zepto: no end after $most seconds, stopped" >&2; kill -9 $child 2>/dev/null ) &
     guard=$!
-    wait "$child"
+    wait "$child" 2>/dev/null
     code=$?
     kill "$guard" 2>/dev/null
     wait "$guard" 2>/dev/null
     child=
+    guard=
     return $code
 }
 
@@ -69,12 +74,14 @@ status=$?
 
 # The tests that were printed must compile, and fail in the program as it is.
 mkdir "$tmp/src"
+# one that was printed before and stands in the program already gets another name there
+old() { sed 's/^\( *test "\)explore: /\1found before: /' "$1"; }
 if [ -d "$path" ]; then
     (cd "$path" && find . -name '*.zepto' | while IFS= read -r f; do
-        mkdir -p "$tmp/src/$(dirname "$f")" && cp "$f" "$tmp/src/$f"
+        mkdir -p "$tmp/src/$(dirname "$f")" && old "$f" >"$tmp/src/$f"
     done)
 else
-    cp "$path" "$tmp/src/"
+    old "$path" >"$tmp/src/$(basename "$path")"
 fi
 cp "$tmp/tests.zepto" "$tmp/src/zz_explore_tests.zepto"
 all=$(grep -c '^test ' "$tmp/tests.zepto")
@@ -88,7 +95,7 @@ if grep -q '^# writes files' "$tmp/tests.zepto"; then
     exit $status
 fi
 for n in $(sed -n 's/^# env //p' "$tmp/tests.zepto"); do export "$n=env-$n"; done
-(cd "$tmp" && limited 60 "$tmp/test" explore: >"$tmp/log" 2>&1)
+limited 60 "$tmp/test" explore: >"$tmp/log" 2>&1
 failed=$(grep -c '^FAIL.*explore: ' "$tmp/log")
 if [ "$failed" = "$all" ]; then
     echo "  added to the program, the tests above fail as they should ($all of $all)"

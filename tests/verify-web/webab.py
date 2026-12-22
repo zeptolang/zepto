@@ -3,7 +3,7 @@ answers compared byte for byte (Date aside): requests cut at every byte, pipelin
 places, bodies and heads around 4 KB, 64 KB, 256 KB and max_body with Content-Length and chunked, Expect,
 HTTP/1.0 keep-alive, HEAD, malformed heads, routes that wait while more requests come, clients that vanish.
 
-    python3 tests/verify-web/webab.py BEFORE AFTER [--seed N] [--n N] [--only NAME] [--rt0 RT_BEFORE.elf --rt RT_AFTER.elf (Linux)]
+    python3 tests/verify-web/webab.py BEFORE AFTER [--seed N] [--n N] [--only NAME] [--short 1: a line for each difference] [--rt0 RT_BEFORE.elf --rt RT_AFTER.elf (Linux)]
 
 Ends with WEBAB OK or WEBAB FAILED."""
 import asyncio, hashlib, os, random, re, resource, shutil, signal, socket, subprocess, sys, tempfile, time, zlib
@@ -132,6 +132,31 @@ BAD = [b"GET / HTTP/1.1\r\nHost: h\r\n%s\r\n\r\n" % x for x in [b":", b": v", b"
        b"OPTIONS * HTTP/1.1\r\nHost: h", b"GET http://u:p@a/p/x/y HTTP/1.1\r\nHost: h", b"GET http://a HTTP/1.1\r\nHost: h", b"GET http://a? HTTP/1.1\r\nHost: h", b"GET a:b HTTP/1.1\r\nHost: h", b"CONNECT a:1 HTTP/1.1", b"CONNECT / HTTP/1.1\r\nHost: h", b"GET /%0 HTTP/1.1\r\nHost: h", b"GET / HTTP/1.1\r\nHost: a b"]] + \
       [x.replace(b"\r\n", b"\n") for x in (b"GET /hdr HTTP/1.1\r\nHost: h\r\nX-A: b\r\n\r\n", b"GET /hdr HTTP/1.1\r\n:\r\n\r\n")]
 
+# chunked bodies as they should not be, and at the limits of net/http: a line of 4,096 bytes, a trailer of 4,096, 16 KB
+# more in lines than in data, 500 header lines, 10,000 parameters. For BEFORE = the service built with 0.2.6. Left out
+# is what the native server refuses on purpose: an empty line after the last chunk that ends with LF alone.
+def ext(n): return b"1;" + b"e" * (n - 4) + b"\r\n"          # a size line of n bytes
+CHUNKS = [x + b"0\r\n\r\n" for x in [b"", b"5\r\nhello\r\n", b"5\nhello\r\n", b"5\r\nhello\n", b"5\r\nhelloX\r\n", b"5\r\nhell", b"5 \r\nhello\r\n", b"5\t \r\nhello\r\n", b" 5\r\nhello\r\n", b"5;a=b\r\nhello\r\n",
+    b"5 ;a=b\r\nhello\r\n", b"5;a\rb\r\nhello\r\n", b"5;a\r\r\nhello\r\n", b";a\r\nhello\r\n", b"\r\n", b"0x5\r\nhello\r\n", b"+5\r\nhello\r\n", b"-5\r\nhello\r\n", b"5g\r\nhello\r\n", b"A\r\n0123456789\r\n", b"a\r\n0123456789\r\n",
+    b"0000000000000005\r\nhello\r\n", b"00000000000000005\r\nhello\r\n", b"7fffffffffffffff\r\nhello\r\n", b"ffffffffffffffff\r\nhello\r\n", b"4000000000000001\r\nhello\r\n", b"5\0\r\nhello\r\n", b"5;\0\xff\r\nhello\r\n"]] + \
+    [ext(k) + b"x\r\n0\r\n\r\n" for k in (4000, 4094, 4095, 4096, 4097, 4098, 5000)] + [(ext(k) + b"x\r\n") * m + b"0\r\n\r\n" for k, m in ((4000, 4), (4000, 5), (4000, 6), (19, 3000), (20, 3000), (21, 3000), (30, 900), (30, 1400), (1000, 16), (1000, 17), (1000, 18))] + \
+    [b"1\r\nx\r\n" * 3000 + b"0\r\n\r\n", b"1\r\nx\r\n" * 3000 + ext(4000) + b"x\r\n" + ext(4000) + b"x\r\n0\r\n\r\n", b"2000\r\n" + b"d" * 8192 + b"\r\n" + (ext(4000) + b"x\r\n") * 4 + b"0\r\n\r\n"] + \
+    [b"3\r\nabc\r\n" + x for x in [b"0", b"0\r", b"0\r\n", b"0\r\n\r", b"0\n\r\n", b"0;x\r\n\r\n", b"000\r\n\r\n", b"0\r\nA: b\r\n\r\n", b"0\r\nA: b\r\nB: c\r\n\r\n", b"0\r\nA: b\nB: c\r\n\r\n",
+    b"0\r\nA\r\n\r\n", b"0\r\n: b\r\n\r\n", b"0\r\n A: b\r\n\r\n", b"0\r\nA: b\r\n c\r\n\r\n", b"0\r\nA b: c\r\n\r\n", b"0\r\nA\x01: c\r\n\r\n", b"0\r\nA: \x01\r\n\r\n", b"0\r\n\xc3: c\r\n\r\n", b"0\r\nHost: z\r\n\r\n", b"0\r\nContent-Length: 5\r\n\r\n"]] + \
+    [b"3\r\nabc\r\n0\r\nA: " + b"t" * (k - 7) + b"\r\n\r\n" for k in (4000, 4094, 4095, 4096, 4097, 4098, 4100, 9000)]
+def heads():
+    for k in (497, 498, 499, 500, 501, 600):
+        for path in (b"/hdr", b"/none"):
+            yield b"GET " + path + b" HTTP/1.1\r\nHost: h\r\n" + b"X-A: 1\r\n" * k + b"\r\n"
+            yield b"GET " + path + b" HTTP/1.1\r\nHost: h\r\n" + b"X-A: 1\r\n" * (k - 1) + b"X-A: 2\r\n  more \r\n\tand more\r\n\r\n"
+            yield b"GET " + path + b" HTTP/1.1\r\nHost: h\r\n" + b"".join(b"X-%d: 1\r\n" % i for i in range(k)) + b"\r\n"
+    for f in (b"X-A: a\r\n b\r\n\t \r\n c \r\nX-B: d\r\n", b"X-A:\r\n  b\r\nX-A:\r\n \r\n", b"X-A:\r\n \r\n x\r\nCookie: a=1;\r\n b=2\r\n", b"X-A: a\r\n" + b" c\r\n" * 5000, b"Content-Length:\r\n 3\r\n", b"Transfer-Encoding:\r\n chunked\r\n", b"Connection:\r\n close\r\n", b"X-A: a\r\n \x01\r\n", b"X-A: a\n b\n"):
+        yield b"POST /hdr HTTP/1.1\r\nHost: h\r\n" + f + b"\r\n3\r\nabc\r\n0\r\n\r\n"; yield b"GET /hdr HTTP/1.1\r\nHost:\r\n h\r\n" + f + b"\r\n"
+    for k in (1, 14, 15, 16, 17, 18, 40, 9999, 10000, 10001):
+        for sep in (b"a=%d", b"b%d=1", b"", b"a%%"):
+            q = b"a=q&b=4&" + b"&".join(sep % i if b"%d" in sep else sep for i in range(k - 2)) + (b"&a=last" if k > 3 else b"")
+            yield H(b"GET", b"/q?" + q); yield H(b"POST", b"/form", q, b"HTTP/1.1", F); yield H(b"GET", b"/none?" + q)
+
 def cases(r, n, only):
     """(name, parts, gaps, end, texts the answer of the second must hold)"""
     def want(name): return not only or only == name
@@ -146,6 +171,21 @@ def cases(r, n, only):
             for tail in (b"", END):
                 yield "bad", [b + tail], [], "eof", []
                 for i in range(1, len(b), 1 + len(b) // 25): yield "bad", [b[:i], b[i:] + tail], [0.003], "eof", []
+    if want("chunks"):
+        for b in CHUNKS:
+            for path in (b"/echo", b"/keep", b"/none", b"/fetch"):
+                h = b"POST " + path + b" HTTP/1.1\r\nHost: h\r\nTransfer-Encoding: chunked\r\n\r\n"; raw = h + b
+                yield "chunks", [raw], [], "eof", []; yield "chunks", [raw + H(b"PUT", b"/sha", b"next", chunk=r.choice([0, 3])) + END], [], "eof", []
+                for _ in range(2):
+                    cuts = sorted(r.randrange(1, len(raw)) for _ in range(r.choice([1, 2, 5]))); all_ = raw + END
+                    yield "chunks", [all_[a:b] for a, b in zip([0] + cuts, cuts + [len(all_)]) if a < b], [0.003], "eof", []
+                if len(b) < 60:
+                    for i in range(len(b)): yield "chunks", [h + b[:i], b[i:] + END], [0.003], "eof", []
+    if want("heads"):
+        for h in heads():
+            yield "heads", [h + END], [], "eof", []
+            cuts = sorted(r.randrange(1, len(h)) for _ in range(3)); raw = h + END
+            yield "heads", [raw[a:b] for a, b in zip([0] + cuts, cuts + [len(raw)]) if a < b], [0.003], "eof", []
     if want("parts"):
         def path(n, first=b"w0", last=b"w%d"): return b"/" + b"/".join([first] + [b"w%d" % i for i in range(1, n - 1)] + [last % (n - 1) if b"%" in last else last])
         for k in (1, 2, 3, 63, 64, 65, 66, 300):
@@ -235,7 +275,10 @@ async def main():
         miss = [x for x in ok if x not in got[1]]
         if got[0] != got[1] or miss or b"(timeout)" in got[1]:
             bad += 1
-            if bad <= 12:
+            if "--short" in opt:
+                raw = b"".join(parts); st = [b" ".join(re.findall(rb"HTTP/1.[01] (\d+)", x)).decode() for x in got]
+                print("DIFFERENT %s %d parts, %s | %s | %r" % (name, len(parts), *st, raw[raw.find(b"\r\n\r\n") + 4:][:70] + b" ... " + raw[-150:-110] if name == "chunks" else raw[:120]))
+            elif bad <= 12:
                 k = next((i for i, (x, y) in enumerate(zip(*got)) if x != y), min(map(len, got)))
                 print("DIFFERENT %s: %d parts %s, %r...\n  lengths %d %d, first at %d\n  before %r\n  after  %r%s" % (name, len(parts), [len(p) for p in parts][:14], b"".join(parts)[:160], len(got[0]), len(got[1]), k, got[0][max(0, k - 80):k + 160], got[1][max(0, k - 80):k + 160], "\n  missing %r" % miss if miss else ""))
     batch = []

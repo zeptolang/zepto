@@ -29,6 +29,7 @@ struct Zx {
     log: str = ""
     calls: [ZxCall] = []
     hashes: {str: [str]} = {}
+    hashed: {str: int} = {}  # how many hashes of a password this run of a test has asked for
     checked: {str: bool} = {}
 }
 
@@ -70,6 +71,7 @@ fn zx_run_test(z: Zx, t: ZxTest, how: ZxHow, clock: int) -> ZxRun {
     z.calls = []
     z.log = ""
     z.ticks = 0
+    z.hashed = {}
     z.endless = false
     z.clock = clock
     z.step = how.step

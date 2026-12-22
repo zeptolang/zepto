@@ -34,6 +34,7 @@ struct NG {
     vars: {str: int} = {}
     is_var: {int} = set()
     raw: {str: NVal} = {}  # the left side of x op= y, by the expr_key of its node
+    once: {str: NVal} = {}  # the row that is being changed, by the expr_key of what gives it (row_of)
     loops: [NLoop] = []
     tries: [int] = []
     ret: Type = ty_void
@@ -676,6 +677,7 @@ struct NG {
     }
 
     fn expr(self, e: Expr) -> NVal {
+        if len(self.once) > 0 and expr_key(e) in self.once { return self.once[expr_key(e)] }
         let cs = self.convs_of(e)
         if cs == none or len(cs) == 0 { return self.expr0(e) }
         return self.conv_at(e, cs, len(cs))

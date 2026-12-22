@@ -47,6 +47,22 @@ fn row_field_info(g: NG, x: Expr) -> (Expr, str, StructDecl)? {
     return none
 }
 
+# row_of evaluates the row in which e, something that is about to change, lies. What gives the row may be a call that gives
+# another one the next time (`next_job().log.append(x)`), so it runs one time: until row_done, g.expr finds the row itself.
+fn row_of(g: NG, e: Expr) -> (int, StructDecl)? {
+    let rf = row_field_info(g, e)
+    if rf == none { return none }
+    let rx, _, rs = rf!
+    let row = g.reg(g.vty(rx))
+    g.mov(row, g.expr(rx).r)
+    g.once[expr_key(rx)] = NVal(row, g.vty(rx))
+    return (row, rs)
+}
+
+fn row_done(g: NG) {
+    g.once = {}
+}
+
 # copyable reports whether a value of type t can hold mutable data.
 fn copyable(t: Type) -> bool {
     let seen: {str} = set()
@@ -147,16 +163,19 @@ fn in_row_call(g: NG, e: Expr, t: Type) -> NVal {
         Call(p, callee, args, _) => {
             let info = g.c.calls.get(call_key(p, len(args)))
             let argv = g.argv(e)
-            let a = g.operands(argv)
             let row_changes = g.c.in_row_calls[expr_key(e)]
             let rs: StructDecl? = none
             let row = no_reg
+            let a: [NVal] = []
             if row_changes {
-                let rx, _, rsd = row_field_info(g, argv[0])!
+                let r, rsd = row_of(g, argv[0])!
                 rs = rsd
-                row = g.reg(g.vty(rx))
-                g.mov(row, g.expr(rx).r)
+                row = r
+                a = g.operands(argv)
+                row_done(g)
                 g.rt("table_before", none, [table_addr(g, rsd), row])
+            } else {
+                a = g.operands(argv)
             }
             let is_method = info != none and info.method != none
             let res = NVal(no_reg, ty_void)

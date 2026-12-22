@@ -561,5 +561,6 @@ fn zx_report(z: Zx, f: ZxFind) {
         print("    " + f.shown.rstrip("\n").replace("\n", "\n    "))
     }
     print()
+    zx_rt_flushOut()  # at once: the search may go on for a minute
     z.reporting = false
 }

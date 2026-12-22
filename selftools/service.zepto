@@ -9,6 +9,7 @@ struct SvcUse {
     raw_body: bool = false  # req.text()
     fails: [(int, str)] = []  # fail(status, message), in the order of the code
     computed: [str] = []  # the messages of those whose status the code works out
+    more_answers: bool = false  # the code works out the status of a Response
     more_headers: bool = false  # it reads a header or cookie whose name the code works out
     answers: [int] = []  # the status of Response(...) where it is written as a number
     reads: {str} = set()  # tables
@@ -134,6 +135,7 @@ fn visit_code(c: Checker, start: FnDecl, f: fn(Expr), g: fn(Stmt)) {
     fn visit(d: FnDecl?, x: Expr?, key: str) {
         if key in seen { return }
         seen.add(key)
+        if d != none and d.name == "redirect" and d.pos.line == 0 { return }  # the one of the language: its call says all
         let w = Walk((s: Stmt) => {
             g(s)
             return true
@@ -200,16 +202,16 @@ fn use_of(c: Checker, fns: [FnDecl]) -> SvcUse {
                         if len(is) == 0 { add_new(u.computed, text_of(args[1])) }
                     } elif name == "Response" or name == "redirect" {
                         let s = named_x(named, "status")
-                        let v = if s != none {
-                            int_lit(s)
+                        let vs = if s != none {
+                            statuses_of(s)
                         } elif len(args) > 1 {
-                            int_lit(args[1])
+                            statuses_of(args[1])
                         } elif name == "redirect" {
-                            302
+                            [302]
                         } else {
-                            200
+                            [200]
                         }
-                        if v != none and v not in u.answers { u.answers.append(v) }
+                        note_answers(u, vs)
                     } elif name == "now" or name == "now_ms" or name == "today" {
                         u.clock = true
                     } elif name == "__fetch" {
@@ -262,9 +264,14 @@ fn use_of(c: Checker, fns: [FnDecl]) -> SvcUse {
     }
     let on_stmt = (s: Stmt) => {
         match s {
-            AssignS(_, targets, _, _) => {
+            AssignS(_, targets, _, value) => {
                 for t in targets {
                     match t {
+                        Field(_, x, "status", _) => {
+                            if is_builtin_struct(c, x, "Response") {
+                                note_answers(u, statuses_of(value))
+                            }
+                        }
                         Field(_, _, _, _) | Index(_, _, _) => {
                             let n = root_table(c, t)
                             if n != "" { u.changes.add(n) }
@@ -287,9 +294,20 @@ fn use_of(c: Checker, fns: [FnDecl]) -> SvcUse {
     return u
 }
 
+fn note_answers(u: SvcUse, vs: [int]) {
+    for v in vs {
+        if v not in u.answers { u.answers.append(v) }
+    }
+    if len(vs) == 0 { u.more_answers = true }
+}
+
 fn is_request(c: Checker, x: Expr) -> bool {
+    return is_builtin_struct(c, x, "Request")
+}
+
+fn is_builtin_struct(c: Checker, x: Expr, name: str) -> bool {
     let t = c.types_at.get(expr_key(x))
-    return t != none and prune(t).k == KStruct and prune(t).sdecl!.name == "Request" and prune(t).sdecl!.pos.line == 0
+    return t != none and prune(t).k == KStruct and prune(t).sdecl!.name == name and prune(t).sdecl!.pos.line == 0
 }
 
 # service_routes lists the routes by path and method, with what they do.

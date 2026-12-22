@@ -198,6 +198,15 @@ fn zx_call(w: ZxShow, s: ZxStep, r: ZxRoute, res: ZxRes) -> str {
             ks.append(a.name)
             vs.append(a.v)
         } elif a.from == "body" or a.from == "raw" {
+            match a.v {
+                ZObj(k2, v2) => {
+                    if any([b.from == "field" for b in s.args]) {
+                        ks.extend(k2)
+                        vs.extend(v2)
+                    }
+                }
+                _ => {}
+            }
             let g = [false]
             let text = match a.v {
                 ZStr(t) => if a.from == "raw" { t } else { zx_quote(t) }

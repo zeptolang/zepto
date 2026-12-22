@@ -505,11 +505,13 @@ fn place_of(g: NG, e: Expr) -> NPlace {
             if st.k != KStruct or g.c.partial_fields.get(expr_key(e), false) or expr_key(e) in g.c.tuple_fields {
                 fail(refuse(f"assignment to `.{name}` of {st.str()}"))
             }
+            let tb = table_of(st)
+            let rf = if tb == none { row_of(g, e) } else { none }
             let xr = g.reg(st)
             g.mov(xr, g.expr(x).r)
+            row_done(g)
             let i = field_index(st.sdecl!, name)
             let ft = prune(st.sdecl!.fields[i].t!)
-            let tb = table_of(st)
             if tb != none {
                 return NPlace(() => g.load(xr, 8 * i, ft), (v: NVal) => {
                     g.rt("table_before", none, [table_addr(g, tb!), xr])
@@ -517,11 +519,8 @@ fn place_of(g: NG, e: Expr) -> NPlace {
                     g.rt("table_after", none, [table_addr(g, tb!), xr])
                 })
             }
-            let rf = row_field_info(g, e)
             if rf != none {
-                let rx, _, rs = rf!
-                let row = g.reg(g.vty(rx))
-                g.mov(row, g.expr(rx).r)
+                let row, rs = rf!
                 return NPlace(() => g.load(xr, 8 * i, ft), (v: NVal) => {
                     g.rt("table_before", none, [table_addr(g, rs), row])
                     g.store(xr, 8 * i, v.r)
@@ -532,18 +531,18 @@ fn place_of(g: NG, e: Expr) -> NPlace {
         }
         Index(_, x, ie) => {
             let xt = g.vty(x)
+            if xt.k != KMap and xt.k != KList { fail(refuse(f"assignment to an element of {xt.str()}")) }
+            let rf = row_of(g, x)
+            let a = g.operands([x, ie])
+            row_done(g)
             if xt.k == KMap {
-                let a = g.operands([x, ie])
                 let m = g.reg(a[0].t)
                 let k = new_reg(g.f, 0)
                 g.mov(m, a[0].r)
                 g.mov(k, g.word(a[1]))
                 let vt = prune(xt.args[1])
-                let rf = row_field_info(g, x)
                 if rf != none {
-                    let rx, _, rs = rf!
-                    let row = g.reg(g.vty(rx))
-                    g.mov(row, g.expr(rx).r)
+                    let row, rs = rf!
                     return NPlace(() => g.unword(g.rt("map_at", ty_int, [m, k]), vt), (v: NVal) => {
                         g.rt("table_before", none, [table_addr(g, rs), row])
                         g.rt("map_set", none, [m, k, g.word(v)])
@@ -554,18 +553,13 @@ fn place_of(g: NG, e: Expr) -> NPlace {
                     g.rt("map_set", none, [m, k, g.word(v)])
                 })
             }
-            if xt.k != KList { fail(refuse(f"assignment to an element of {xt.str()}")) }
-            let a = g.operands([x, ie])
             let l = g.reg(a[0].t)
             let idx = g.reg(ty_int)
             g.mov(l, a[0].r)
             g.mov(idx, a[1].r)
             let et = xt.elem()
-            let rf = row_field_info(g, x)
             if rf != none {
-                let rx, _, rs = rf!
-                let row = g.reg(g.vty(rx))
-                g.mov(row, g.expr(rx).r)
+                let row, rs = rf!
                 return NPlace(() => g.elem_load(l, g.list_index(l, NVal(idx, ty_int), ie), et), (v: NVal) => {
                     g.rt("table_before", none, [table_addr(g, rs), row])
                     g.elem_store(l, g.list_index(l, NVal(idx, ty_int), ie), v, et)
@@ -594,17 +588,15 @@ fn assign_place(g: NG, p: Pos, target: Expr, op: str, x: Expr) {
         if v.r != no_reg { pl.set(v) }
         return
     }
-    let pl = place_of(g, target)
     let lt = g.raw_type(target, p)
+    let rf = if (op == "+" and lt.k == KList) or (op == "|" and lt.k == KSet) { row_of(g, target) } else { none }
+    let pl = place_of(g, target)
     let rn = g.raw_node(lt)
     let bin = g.mk(Binary(g.syn_pos(), op, rn, x), g.c.assign_ts.get(pos_key(p)) ?? lt)
     if op == "+" and lt.k == KList {
         let rhs = g.expr(x).r
-        let rf = row_field_info(g, target)
         if rf != none {
-            let rx, _, rs = rf!
-            let row = g.reg(g.vty(rx))
-            g.mov(row, g.expr(rx).r)
+            let row, rs = rf!
             g.rt("table_before", none, [table_addr(g, rs), row])
             g.rt("list_extend", none, [pl.get().r, rhs])
             g.rt("table_after", none, [table_addr(g, rs), row])
@@ -615,11 +607,8 @@ fn assign_place(g: NG, p: Pos, target: Expr, op: str, x: Expr) {
     }
     if op == "|" and lt.k == KSet {
         let rhs = g.expr(x).r
-        let rf = row_field_info(g, target)
         if rf != none {
-            let rx, _, rs = rf!
-            let row = g.reg(g.vty(rx))
-            g.mov(row, g.expr(rx).r)
+            let row, rs = rf!
             g.rt("table_before", none, [table_addr(g, rs), row])
             g.rt("map_update", none, [pl.get().r, rhs])
             g.rt("table_after", none, [table_addr(g, rs), row])

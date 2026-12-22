@@ -8,9 +8,9 @@ The language has no proofs, and nobody who uses Zepto needs Lean. This folder is
 | `journal/` | Is what a client was told still there after a crash? (`native/rt/journal.c`) | `journal/README.md` |
 | `cores/` | The same, and the order of requests, with several cores (a design) | `cores/README.md` |
 
-**Check everything:** `sh proofs/check.sh` (Lean 4.37.1, no other packages; `LEAN_BIN` says where; two minutes; `compiler`, `journal` or `cores`
-as argument: only that). If our code changes and something no longer fits, a line says `FAILED`, and the exit status is 1. "Two minutes" is with
-several parts at a time on a Mac with 10 cores or more; one after the other they take four.
+**Check everything:** `sh proofs/check.sh` (Lean 4.37.1, no other packages; `LEAN_BIN` says where; about a minute; `compiler`, `journal` or `cores`
+as argument: only that). If our code changes and something no longer fits, a line says `FAILED`, and the exit status is 1. The minute is with
+several parts at a time on a Mac with 15 cores; one after the other they take four.
 
 ## The compiler
 

@@ -94,9 +94,10 @@ def main():
     texts += [(f"table{k}", irgen.table(k, 40, "darwin/amd64")[0]) for k in range(40)] + [(f"wild{k}", irgen.wild(k, "darwin/amd64")) for k in range(200)]
     for name, m in texts: open(os.path.join(tmp, name + ".ir"), "w").write(m)
     modules = [os.path.join(tmp, name + ".ir") for name, _ in texts] + sorted(glob.glob(os.path.join(ir, "*.ir"))) + [os.path.abspath(p) for p in paths or glob.glob(os.path.join(here, "planted", "x*.ir")) if p.endswith(".ir")]
+    modules.sort(key=lambda m: "planted" not in m)  # what was written to show a mistake comes first
     chunks, size = [[]], 0
-    for m in modules:  # 2 MB of IR at once: the checker holds all of it
-        if chunks[-1] and size + os.path.getsize(m) > 2000000: chunks.append([]); size = 0
+    for m in modules:  # 1 MB of IR at once: the checker holds all of it
+        if chunks[-1] and size + os.path.getsize(m) > 1000000: chunks.append([]); size = 0
         chunks[-1].append(m); size += os.path.getsize(m)
 
     def one(mistake):
@@ -119,7 +120,8 @@ def main():
                 except subprocess.TimeoutExpired: crashed += 1; continue
                 if r.returncode: crashed += 1; first = first or f"{os.path.basename(m)}: irdump: {r.stderr.strip()[-200:]}"
                 else: dumps.append(out)
-            r = subprocess.run([ZCHECK, *dumps], capture_output=True, text=True)
+            try: r = subprocess.run([ZCHECK, *dumps], capture_output=True, text=True, timeout=300)
+            except subprocess.TimeoutExpired: crashed += 1; first = first or f"zcheck says nothing in 300 s, so it accepts nothing: {os.path.basename(dumps[0])} .. {os.path.basename(dumps[-1])}"; break
             lines = r.stdout.splitlines()
             bad += int(lines[-1].split()[2]) if lines else len(dumps)
             first = first or next((l.replace(dir + "/", "") for l in lines[:-1] if not l.startswith(" ")), "") if r.returncode else first

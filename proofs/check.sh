@@ -1,6 +1,6 @@
 #!/bin/sh
 # Checks everything in proofs/: the theorems, then the compiler of this checkout against them, then the other parts (journal/, cores/).
-# About two minutes; exit status 0 only if every part said ok (and what this machine cannot run is named).
+# About a minute with 15 cores; exit status 0 only if every part said ok (and what this machine cannot run is named).
 #   proofs/check.sh [compiler | PART...]      nothing: all; compiler: this folder without the other parts
 #   ZC=build/zc (a compiler built from this checkout)   LEAN_BIN (the folder of lean and lake; else wt/lean/toolchain/bin in a folder above,
 #   else the PATH)   TMPDIR   JOBS (programs at a time for each processor; else a quarter of the machine)
@@ -43,9 +43,7 @@ known() {  # tests/known/: bugs of the compiler that are not repaired and that n
 }
 compiler() {
     [ -x "$zc" ] || { echo "proofs/check.sh: no compiler at $zc" >&2; exit 2; }
-    expect theorems refuses dump dump86 known programs numbers laws programs86 numbers86
-    part theorems theorems
-    [ "$(cat "$work/theorems.end")" = ok ] || return
+    expect refuses dump dump86 known programs numbers laws programs86 numbers86
     part refuses python3 proofs/tests/refuses.py
     part dump env ZC="$zc" OUT=build/irdump sh proofs/dump/build.sh
     part dump86 env ZC="$zc" OUT=build/irdump-x86 sh proofs/dump/build-x86.sh
@@ -54,22 +52,29 @@ compiler() {
     for f in "$work"/ir/*.ir; do sed 's|^target .*|target linux/amd64|' "$f" > "$work/ir86/$(basename "$f")"; done
     for f in proofs/tests/planted/*.ir; do sed 's|^target .*|target linux/amd64|' "$f" > "$work/ir86/$(basename "$f")"; done
     c="python3 proofs/tests/check.py --zc $zc --jobs 1"
-    part programs $c tests examples self proofs/tests/planted proofs/tests/planted/*.ir --random 300 &
-    part numbers $c "$work"/ir/*.ir &
-    part laws python3 proofs/tests/laws.py --zc "$zc" --random 50 &
-    part programs86 $c --x86 tests examples self proofs/tests/planted &
-    part numbers86 $c --x86 "$work"/ir86/*.ir &
-    wait
+    jobs_=
+    part programs $c tests examples self proofs/tests/planted proofs/tests/planted/*.ir --random 300 & jobs_="$jobs_ $!"
+    part numbers $c "$work"/ir/*.ir & jobs_="$jobs_ $!"
+    part laws python3 proofs/tests/laws.py --zc "$zc" --random 50 & jobs_="$jobs_ $!"
+    part programs86 $c --x86 tests examples self proofs/tests/planted & jobs_="$jobs_ $!"
+    part numbers86 $c --x86 "$work"/ir86/*.ir & jobs_="$jobs_ $!"
+    wait $jobs_
+    jobs_=
     if [ "$(uname -m)" = arm64 ] || [ "$(uname -m)" = aarch64 ]; then
-        expect meaning; part meaning python3 proofs/tests/meaning.py --zc "$zc" --jobs "$jobs" &
+        expect meaning; part meaning python3 proofs/tests/meaning.py --zc "$zc" --jobs "$jobs" & jobs_="$!"
     else echo "meaning: only on ARM64" >> "$work/left"; fi
     if arch -x86_64 /usr/bin/true 2> /dev/null; then
-        expect meaning86; part meaning86 python3 proofs/tests/meaning_x86.py --zc "$zc" --on darwin --jobs "$jobs" &
+        expect meaning86; part meaning86 python3 proofs/tests/meaning_x86.py --zc "$zc" --on darwin --jobs "$jobs" & jobs_="$jobs_ $!"
     else echo "meaning86: only on a Mac with Rosetta (tests/meaning_x86.py --on linux: anywhere)" >> "$work/left"; fi
-    wait
+    wait $jobs_
 }
 [ $# -gt 0 ] || set -- compiler $(for d in proofs/journal proofs/cores; do [ ! -f "$d/check.sh" ] || basename "$d"; done)
-for p in "$@"; do if [ "$p" = compiler ]; then compiler; else expect "$p"; part "$p" sh "proofs/$p/check.sh"; fi; done
+others=; whole=
+for p in "$@"; do if [ "$p" = compiler ]; then whole=1; expect theorems; else others="$others $p"; expect "$p"; fi; done
+[ -z "$whole" ] || part theorems theorems
+{ for p in $others; do part "$p" sh "proofs/$p/check.sh"; done; } &  # behind the theorems and one by one: never two `lean` at a time
+[ -z "$whole" ] || [ "$(cat "$work/theorems.end")" != ok ] || compiler
+wait
 s=0
 for p in $(cat "$work/expected"); do [ "$(cat "$work/$p.end" 2> /dev/null)" = ok ] || { echo "FAILED  $p"; s=1; }; done
 [ ! -f "$work/left" ] || sed 's/^/NOT CHECKED HERE  /' "$work/left"

@@ -2,7 +2,8 @@
 """Do the tests notice a value that escapes in a way selfgen/escape.zepto did not see? Plants mistakes in a copy of the
 compiler, one at a time, and expects that tests/native/escape.zepto or escape_lists.zepto prints something else with each, and says whether
 RANDOM (default 0) random programs of escrand.py would have noticed too.
-usage: escplant.py ZC [NAME...]      ZC builds the compilers (its runtime: ZEPTO_RT). Exit status 1 if a mistake is not found."""
+usage: escplant.py ZC [NAME...]      ZC builds the compilers (its runtime: ZEPTO_RT). Exit status 1 if a mistake is not found.
+STRESS_RT=RT.elf (made by stress.py): the programs also run with it, and a collection at every 7th allocation."""
 import os, re, shutil, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 here = os.path.dirname(os.path.abspath(__file__)); root = os.path.dirname(os.path.dirname(here))
@@ -42,15 +43,16 @@ def one(j):
     q = subprocess.run([zc, 'build', d, '-o', d + '/zc'], capture_output=True, text=True, env={**os.environ, 'ZEPTO_ESCAPE': '0'})
     if q.returncode: return name, 'not built: ' + (q.stdout + q.stderr)[-300:]
     what = 'NOT FOUND'
-    for program in ('escape', 'escape_lists'):
+    rts = [({}, '')] + ([({'ZEPTO_RT': os.environ['STRESS_RT'], 'STRESS': '7'}, ' under stress')] if os.environ.get('STRESS_RT') else [])
+    for more, how, program in [(m, h, p) for m, h in rts for p in ('escape', 'escape_lists')]:
         got = []
         for mode in ('0', '1', 'check'):
-            env = {**os.environ, 'ZEPTO_ESCAPE': mode}; q = subprocess.run([d + '/zc', 'build', f'{root}/tests/native/{program}.zepto', '-o', d + '/esc'], capture_output=True, env=env)
+            env = {**os.environ, 'ZEPTO_ESCAPE': mode, **more}; q = subprocess.run([d + '/zc', 'build', f'{root}/tests/native/{program}.zepto', '-o', d + '/esc'], capture_output=True, env=env)
             try:
-                if q.returncode == 0: q = subprocess.run([d + '/esc'], capture_output=True, timeout=20, env=env); got.append((q.returncode, q.stdout, q.stderr))
+                if q.returncode == 0: q = subprocess.run([d + '/esc'], capture_output=True, timeout=60, env=env); got.append((q.returncode, q.stdout, q.stderr))
                 else: got.append('not built')
             except subprocess.TimeoutExpired: got.append('slow')
-        if got[0] != got[1] or got[0] != got[2]: what = 'found' + (' (checked only)' if got[0] == got[1] else '') + ('' if program == 'escape' else ' by the lists'); break
+        if got[0] != got[1] or got[0] != got[2]: what = 'found' + (' (checked only)' if got[0] == got[1] else '') + ('' if program == 'escape' else ' by the lists') + how; break
     if RANDOM:
         q = subprocess.run([sys.executable, f'{here}/escrand.py', d + '/zc', RANDOM, 'plant'], capture_output=True, text=True, env={**os.environ, 'JOBS': '1', 'STOP': '1'})
         what += ', random: ' + ('found' if 'DIFFERS' in q.stdout else 'not found, ' + q.stdout.strip()[-60:])

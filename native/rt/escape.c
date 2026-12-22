@@ -325,14 +325,10 @@ Big *bigNeg_at(BigPlace *to, Big *a) {
 typedef struct ListPlace { List l; u64 words[PLACE_LIST]; } ListPlace;
 _Static_assert(sizeof(ListPlace) == 13 * 8, "ESC_WORDS of selfgen/escape.zepto");
 void list_drop(List *l) {
-    ListPlace *p = (ListPlace *)l;
     if (!l->cap) return;
-    if (l->data != p->words) rt_free(l->data, l->cap * l->esz);
+    if (in_place(l)) place_left(l);
+    else rt_free(l->data, l->cap * l->esz);
     l->cap = 0, l->data = 0;
-    if (l->kind == SCAN) { // nor may the stack keep alive what the elements point to
-        u64 *w = p->words;
-        w[0] = w[1] = w[2] = w[3] = w[4] = w[5] = w[6] = w[7] = 0;
-    }
 }
 List *list_new_at(ListPlace *to, i64 len, i64 esz, int kind) {
     List *l = &to->l;

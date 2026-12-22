@@ -1203,6 +1203,8 @@ declare hidden void @listRemove(ptr, i64, ptr) nounwind
 declare hidden ptr @listRepeat(ptr readonly, i64) nounwind
 ;;@listSlice
 declare hidden ptr @listSlice(ptr readonly, i64, i64, i64, i64, i64) nounwind
+;;@list_clear
+declare hidden void @list_clear(ptr) nounwind
 ;;@list_copy
 declare hidden ptr @list_copy(ptr readonly) nounwind
 ;;@list_dir
@@ -1363,6 +1365,8 @@ define available_externally hidden i64 @map_at(ptr readonly %0, i64 %1) #0 {
 }
 ;;@map_at_fail
 declare hidden void @map_at_fail(ptr readonly, i64) noreturn nounwind
+;;@map_clear
+declare hidden void @map_clear(ptr) nounwind
 ;;@map_copy
 declare hidden ptr @map_copy(ptr readonly) nounwind
 ;;@map_drop

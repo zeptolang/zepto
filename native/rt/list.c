@@ -1,5 +1,6 @@
 // Lists, as in runtime/rt.go. Elements are 8-byte words, or single bytes in a list of bool.
 #include "desc.h"
+#include "escape.h"
 #include "strings.h"
 
 _Noreturn void badIndex(i64 i, i64 n);
@@ -24,7 +25,8 @@ static __attribute__((noinline)) void grow(List *l, i64 need) {
     if (cap < need) cap = need;
     void *d = rt_alloc(cap * l->esz, l->kind);
     if (l->len > 0) memcpy(d, l->data, l->len * l->esz);
-    if (l->cap) rt_free(l->data, l->cap * l->esz);
+    if (in_place(l)) place_left(l);
+    else if (l->cap) rt_free(l->data, l->cap * l->esz);
     l->data = d, l->cap = cap;
 }
 
@@ -83,7 +85,10 @@ void list_reverse(List *l) {
     }
 }
 
-void list_clear(List *l) { l->len = l->cap = 0, l->data = 0; }
+void list_clear(List *l) {
+    if (in_place(l)) place_left(l);
+    l->len = l->cap = 0, l->data = 0;
+}
 
 void list_insert(List *l, i64 i, u64 x) {
     if (i < 0) {

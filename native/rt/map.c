@@ -532,14 +532,18 @@ NOINLINE void map_drop_blocks(Map *m) {
     if (m->isize) rt_free(m->idx, m->isize * 4ull);
     if (m->cap > 4) rt_free(coded(m) ? m->es - m->cap : m->es, room_bytes(m, m->cap));
 }
+// The first four entries lie in the place, and they move away or go: the collector reads the stack, which must keep nothing of them alive.
+static void room_left(Map *m) {
+    u64 *w = ((MapPlace *)m)->words;
+    if (m->es != (coded(m) ? w + 4 : w) || !in_frame(m)) return;
+    for (i64 i = 0, n = room_bytes(m, 4) / 8; i < n; i += 4) w[i] = w[i + 1] = w[i + 2] = w[i + 3] = 0; // (nor more: map_copy makes such blocks)
+}
 // Gives back what a map in the frame holds (cap is 0 if there is none), and the stack keeps nothing of it alive.
 void map_drop(Map *m) {
     if (!m->cap) return;
     if (UNLIKELY(m->cap > 4)) map_drop_blocks(m);
+    if (m->cap == 4 && !(m->kkind & m->vkind & ATOMIC)) room_left(m);
     m->cap = 0, m->es = 0, m->idx = 0, m->dead = 0;
-    if (m->kkind & m->vkind & ATOMIC) return;
-    u64 *w = ((MapPlace *)m)->words;
-    for (int i = 0; i < 12; i += 4) w[i] = w[i + 1] = w[i + 2] = w[i + 3] = 0;
 }
 static const u8 HOW[16] = {[K_INT] = WORD + 1, [K_BOOL] = WORD + 1, [K_ENUM] = WORD + 1, [K_STR] = STR + 1}; // 0: how_of says it
 NOINLINE Map *map_new_rare(MapPlace *to, Desc *kd, i64 kkind, i64 vkind) {
@@ -571,6 +575,7 @@ static void grow(Map *m) {
     if (m->dead) dead = rt_alloc((cap + 63) / 64 * 8, ATOMIC);
     if (m->n) copy_entries(m, es, m->es, m->n);
     if (m->dead) memcpy(dead, m->dead, ((i64)m->n + 63) / 64 * 8);
+    if (m->cap == 4) room_left(m);
     if (m->cap) rt_free(coded(m) ? m->es - m->cap : m->es, room_bytes(m, m->cap));
     m->es = es, m->cap = (u32)cap, m->dead = dead;
 }
@@ -734,6 +739,7 @@ u64 map_popOr(Map *m, u64 k, u64 d) {
 }
 
 void map_clear(Map *m) {
+    if (m->cap == 4) room_left(m);
     m->count = m->n = m->cap = m->isize = 0, m->tags = 0;
     m->es = 0, m->idx = 0, m->dead = 0;
 }

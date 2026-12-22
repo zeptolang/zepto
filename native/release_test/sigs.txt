@@ -192,7 +192,7 @@ listIndex	i64	ptr,i64,ptr	nounwind
 listRemove	void	ptr,i64,ptr	nounwind
 listRepeat	ptr	ptr,i64	nounwind
 listSlice	ptr	ptr,i64,i64,i64,i64,i64	nounwind
-list_clear	void	ptr	nofree norecurse nosync nounwind willreturn memory(argmem: write)
+list_clear	void	ptr	nounwind
 list_copy	ptr	ptr	nounwind
 list_dir	ptr	ptr	nounwind
 list_drop	void	ptr	nounwind
@@ -213,7 +213,7 @@ make_seed	void		nounwind
 mapItems	ptr	ptr	nounwind
 map_at	i64	ptr,i64	nounwind
 map_at_fail	void	ptr,i64	noreturn nounwind
-map_clear	void	ptr	nofree norecurse nosync nounwind willreturn memory(argmem: write)
+map_clear	void	ptr	nounwind
 map_copy	ptr	ptr	nounwind
 map_drop	void	ptr	nounwind
 map_find	ptr	ptr,i64	nounwind

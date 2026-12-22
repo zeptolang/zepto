@@ -1,6 +1,15 @@
-# A function literal inside the index of an assignment is checked one time, so its values are converted one time.
+# Every expression is checked one time, so a value in it is converted one time (int to float, a value to an optional).
 let f = 0.0
 let o: int? = none
+
+struct S {
+    o: [str]?
+    f: float = 0.0
+
+    fn has(self, x: str) -> bool {
+        return x in (self.o ?? []) and self.f == 3.0
+    }
+}
 
 fn ap(g: fn() -> int) -> int {
     return g()
@@ -31,4 +40,18 @@ fn main() {
         return 1
     })]["k"] = 2
     print(n, f, o)
+    let i = 3
+    if S(["a", "b"], i).has("a") { print("has") }
+    let seen = {}
+    let l: [str?] = seen.setdefault("a", ["x", none])
+    print(l)
+    let h = g => g([i, 2.5])
+    print(h((xs: [float]) => xs))
+    let k = g => {
+        let ys = [1.0]
+        ys.extend(g([i, 2.5]))
+        return ys
+    }
+    print(k((xs: [float]) => xs))
+    print(i == 3 in [3, 4], i < 3 in [3, 4])
 }

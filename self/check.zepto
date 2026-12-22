@@ -175,6 +175,7 @@ struct Checker {
     last_field_tuple: bool = false  # it was an element of a tuple
     files: [str] = []  # the names of the files, for messages
     types_at: {str: Type} = {}  # the types of names, fields, indexes, ! and calls, by expr_key
+    target_key: str = ""  # expr_key of the element that an assignment changes
     ident_syms: {str: Sym} = {}  # what each name in the program means, by its place (for the order of globals)
     calls: {str: CallInfo} = {}  # what each call turned out to be, by its place and number of arguments
     # For the generator (see typed.zepto), by expr_key:
@@ -406,11 +407,20 @@ struct Checker {
     }
 
     fn signature(self, f: FnDecl) {
-        let ret = if f.ret == none { ty_void } else { self.typ(f.ret) }
+        let ret = self.result_typ(f.ret)
         for q in f.params {
             q.t = self.typ(q.te)
         }
         f.t = fn_of(ret, [q.t! for q in f.params])
+    }
+
+    # result_typ is the type of what a function gives: only this may be nothing.
+    fn result_typ(self, te: TypeExpr?) -> Type {
+        return match te {
+            none => ty_void
+            NameT(_, "void") | NameT(_, "None") => ty_void
+            _ => self.typ(te)
+        }
     }
 
     fn typ(self, te: TypeExpr?) -> Type {
@@ -449,7 +459,7 @@ struct Checker {
                 }
             }
             FnT(_, params, ret) => {
-                let r = if ret == none { ty_void } else { self.typ(ret) }
+                let r = self.result_typ(ret)
                 fn_of(r, [self.typ(a) for a in params])
             }
         }
@@ -483,7 +493,9 @@ struct Checker {
     }
 
     fn name_type(self, p: Pos, name: str) -> Type {
-        if name == "void" or name == "None" { return ty_void }
+        if name == "void" or name == "None" {
+            return self.err(p, "a function that gives nothing is written without `->`", f"there are no values of type `{name}`")
+        }
         if name.endswith(".id") {
             return self.err(p, "write `int` here", f"`{name}` is a type only for a column of a table, which then refers to a row of `{name.removesuffix(".id")}`")
         }
@@ -699,7 +711,7 @@ struct Checker {
                     nothing
                 } else {
                     let yes: [str] = []
-                    let t = prune(self.check(fx, none))
+                    let t = prune(self.types_at.get(expr_key(fx)) ?? ty_err)  # it is checked already
                     let p = self.path(fx)
                     match args[0] {
                         StrLit(_, v) if t.k == KPartial and p != "" => {
@@ -1213,13 +1225,9 @@ struct Checker {
                 }
                 return t
             }
-            Index(p, x, _) => {
-                let t = self.check(e, none)  # one time, with x: a second check would convert the values of a function in x again
-                let of = prune(self.types_at[expr_key(x)])
-                if of.k == KStr or of.k == KTuple {
-                    return self.err(p, "build a new one, or use a list", f"{of.str()} values cannot be changed")
-                }
-                return t
+            Index(_, _, _) => {
+                self.target_key = expr_key(e)  # index() looks whether x can change: x must not be checked one more time, see note_conv
+                return self.check(e, none)
             }
             _ => return self.err(e.pos(), "", "this cannot be assigned to")
         }
@@ -1354,6 +1362,7 @@ struct Checker {
     }
 
     # note_conv notes that the value of e is converted (Raw0 stands for no expression of the program).
+    # note_conv: every expression is checked one time only, or what is in it would be converted twice.
     fn note_conv(self, e: Expr, kind: str, t: Type) {
         match e {
             Ident(_, name) if name == " raw" => return

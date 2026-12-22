@@ -211,13 +211,17 @@ static inline i64 live(Map *m, i64 i) {
 }
 #define EACH(m, i) for (i64 i = live(m, 0); i < (m)->n; i = live(m, i + 1))
 
-static int how_of(Desc *d) {
-    i64 k = d->kind;
-    if (k == K_STR) return STR;
-    if (k != K_TUPLE) return k == K_INT || k == K_BOOL || k == K_ENUM ? WORD : OTHER; // (an enum key is one object per variant)
+INLINE bool is_word(i64 k) { return k == K_INT || k == K_BOOL || k == K_ENUM; } // (an enum key is one object per variant)
+
+NOINLINE int how_of_tuple(Desc *d) {
     for (i64 i = 0; i < d->n; i++)
-        if (how_of(d->args[i]) != WORD) return OTHER;
+        if (!is_word(d->args[i]->kind)) return OTHER;
     return WORDS;
+}
+
+INLINE int how_of(Desc *d) {
+    i64 k = d->kind;
+    return k == K_STR ? STR : is_word(k) ? WORD : k == K_TUPLE ? how_of_tuple(d) : OTHER;
 }
 
 Map *map_new(Desc *kd, i64 kkind, i64 vkind) {
@@ -1183,6 +1187,16 @@ void map_pack(Map *m, u8 *out) {
     if (r->n) memcpy(r->es, m->es, r->n * 8 << r->pair);
     r->idx = r->isize ? (u32 *)(r->es + (r->n << r->pair)) : 0;
     if (r->isize) memcpy(r->idx, m->idx, r->isize * 4);
+}
+
+// Gives the entries of a map without removed ones the places that they had among n, where dead has a bit for every removed one.
+void map_spread(Map *m, const u64 *dead, i64 n) {
+    u64 *es = rt_alloc(n * 8 << m->pair, m->kkind && (!m->pair || m->vkind)), *bits = rt_alloc((n + 63) / 64 * 8, ATOMIC);
+    memcpy(bits, dead, (n + 63) / 64 * 8);
+    for (i64 i = 0, from = 0; i < n; i++)
+        if (!(dead[i >> 6] >> (i & 63) & 1)) memcpy(&es[i << m->pair], entry(m, from++), 8 << m->pair);
+    m->es = es, m->dead = bits, m->n = m->cap = n, m->isize = 0, m->last = NONE;
+    reindex(m);
 }
 
 i64 eqMap(Map *a, Map *b, Desc *vd) {

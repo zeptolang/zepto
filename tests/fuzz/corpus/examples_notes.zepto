@@ -1,7 +1,3 @@
-import go "net/http"
-import go "io"
-import go "time"
-
 struct Note { id: int, title: str, tags: [str], created: str }
 struct NewNote { title: str, tags: [str] = [] }
 struct Db { next_id: int, notes: [Note] = [] }
@@ -38,15 +34,15 @@ fn decode_note(body: str) -> NewNote {
     return input
 }
 
-fn create_note(r: http.Request) -> Reply {
-    let body: str = io.ReadAll(r.Body)
+fn create_note(r: Request) -> Reply {
+    let body: str = r.body
     let input = NewNote("")
     try {
         input = decode_note(body)
     } catch e {
         return Reply(400, error_body(e))
     }
-    let created = time.Now().UTC().Format("2006-01-02T15:04:05Z07:00")
+    let created = iso_time(now())
     let note = Note(next_id, input.title, input.tags, created)
     next_id += 1
     notes.append(note)
@@ -54,8 +50,8 @@ fn create_note(r: http.Request) -> Reply {
     return Reply(201, to_json(note))
 }
 
-fn list_notes(r: http.Request) -> Reply {
-    let tag = r.URL!.Query().Get("tag")
+fn list_notes(r: Request) -> Reply {
+    let tag = r.query.get("tag", "")
     let out: [Note] = []
     for n in notes {
         if tag == "" or tag in n.tags { out.append(n) }
@@ -71,11 +67,11 @@ fn find(id: int) -> int? {
     return none
 }
 
-fn one_note(r: http.Request, id: int) -> Reply {
+fn one_note(r: Request, id: int) -> Reply {
     let i = find(id)
     if i == none { return Reply(404, error_body(f"no note with id {id}")) }
-    if r.Method == "GET" { return Reply(200, to_json(notes[i])) }
-    if r.Method == "DELETE" {
+    if r.method == "GET" { return Reply(200, to_json(notes[i])) }
+    if r.method == "DELETE" {
         notes.pop(i)
         save()
         return Reply(204)
@@ -83,11 +79,11 @@ fn one_note(r: http.Request, id: int) -> Reply {
     return Reply(405, error_body("method not allowed"))
 }
 
-fn route(r: http.Request) -> Reply {
-    let path = r.URL!.Path
+fn dispatch(r: Request) -> Reply {
+    let path = r.path
     if path == "/notes" {
-        if r.Method == "GET" { return list_notes(r) }
-        if r.Method == "POST" { return create_note(r) }
+        if r.method == "GET" { return list_notes(r) }
+        if r.method == "POST" { return create_note(r) }
         return Reply(405, error_body("method not allowed"))
     }
     if path.startswith("/notes/") {
@@ -98,33 +94,31 @@ fn route(r: http.Request) -> Reply {
     return Reply(404, error_body("not found"))
 }
 
-fn send(w: http.ResponseWriter, r: http.Request, res: Reply) {
-    w.Header().Set("Content-Type", "application/json")
-    w.WriteHeader(res.status)
-    if res.body != "" { w.Write(res.body) }
-    eprint(f"{r.Method} {r.URL!.Path} {res.status}")
-}
-
-fn handle(w: http.ResponseWriter, r: http.Request) {
+fn handle(r: Request) -> Response {
     let res = Reply(500, error_body("internal error"))
     try {
-        res = route(r)
+        res = dispatch(r)
     } catch e {
         res = Reply(500, error_body(e))
     }
-    send(w, r, res)
+    eprint(f"{r.method} {r.path} {res.status}")
+    return Response(res.body, status=res.status, type="application/json")
 }
+
+route GET "/notes" (r: Request) -> Response { return handle(r) }
+route POST "/notes" (r: Request) -> Response { return handle(r) }
+route GET "/notes/{id}" (r: Request, id: str) -> Response { return handle(r) }
+route DELETE "/notes/{id}" (r: Request, id: str) -> Response { return handle(r) }
 
 fn main() {
     let a = args()
     if len(a) < 2 {
-        eprint("usage: notes ADDR FILE")
+        eprint("usage: notes PORT FILE")
         exit(2)
     }
-    let addr = a[len(a) - 2]
+    let port = int(a[len(a) - 2])
     store_path = a[len(a) - 1]
     load()
-    http.HandleFunc("/", handle)
-    eprint(f"listening on {addr}, storing in {store_path}")
-    http.ListenAndServe(addr, none)
+    eprint(f"listening on {port}, storing in {store_path}")
+    serve(port=port, data=store_path + ".d")
 }

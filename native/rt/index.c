@@ -121,7 +121,6 @@ Index *index_new(Desc *d, i64 col, Ids *rows) {
 
 void index_free(Index *x) {
     byval_free(space(), x->ids, 0);
-    x->ids = 0;
     store_free(x);
 }
 

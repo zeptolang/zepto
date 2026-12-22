@@ -231,10 +231,31 @@ struct ReadCheck {
                     }
                 }
                 Field(_, _, _, _) => { if expr_key(e) in g.c.fn_values { self.ok = false } }
+                FStr(_, _, parts) => {
+                    for q in parts {
+                        if q.x != none { self.shown(q.x!) }
+                    }
+                }
+                _ => {}
+            }
+            match e {
+                Call(_, Ident(p, name), args, _) => {
+                    if name in ["str", "print", "eprint"] and g.sym_at(p, name) == none {
+                        for x in args {
+                            self.shown(x)
+                        }
+                    }
+                }
                 _ => {}
             }
             return self.ok
         })
+    }
+
+    # shown looks at the method `str` that turns the value of x into text (see to_str).
+    fn shown(self, x: Expr) {
+        let m = str_method_of(self.g.vty(x))
+        if m != none { self.visit_fn(m) }
     }
 }
 
@@ -371,7 +392,8 @@ fn bind_route(g: NG, i: int, r: RouteDecl, rf: FnDecl) {
                     fail(refuse(f"a route parameter `= {f!.name}`"))
                 }
             }
-            g.mov(v, g.call(fname!, t, call_args))
+            let given = g.call(fname!, t, call_args)
+            g.mov(v, if given != no_reg { given } else { g.konst(0) })  # it gives nothing: `k: void = staff`
             g.rt("web_inside", none, [q, g.konst(0)])
         } elif how == "upload" {
             let opt = if t.k == KOpt { 1 } else { 0 }
@@ -595,6 +617,7 @@ fn partial_call(g: NG, x: Expr, name: str, args: [Expr]) -> NVal {
             let next = g.new_block()
             g.br(g.load(has, 8 * i, ty_int).r, yes, next)
             g.enter(yes)
+            if to.table { note_move(g, a[1].r, to, j, none, bt) }
             let v = g.load(val, 8 * i, at)
             if bt.k == KOpt and at.k != KOpt {
                 g.store(a[1].r, 8 * j, g.wrap_opt(v))

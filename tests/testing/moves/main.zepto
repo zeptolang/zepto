@@ -1,0 +1,36 @@
+# While a value for a part of a row is calculated, requests change the same row: what moves no element disturbs nobody.
+struct Msg { text: str, marks: [str] = [] }
+struct Patch { title: str, msgs: [Msg] }
+
+table Chat { title: str = "", msgs: [Msg] = [] }
+
+route PATCH "/chats/{id}" (id: int, body: partial Patch) -> str {
+    body.apply(Chat.get(id)!)
+    return "!"
+}
+
+route POST "/chats/{id}/msgs" (id: int, body: Msg) -> str {
+    Chat.get(id)!.msgs.append(body)
+    return "+"
+}
+
+test "a title moves no message" {
+    let c = Chat.add(msgs=[Msg("a"), Msg("b")])
+    c.msgs[0].text += call("PATCH", f"/chats/{c.id}", body={"title": "x"}).body
+    assert c.msgs[0].text == "a!" and c.title == "x"
+}
+
+test "a message at the end moves none, and the last one is still the same" {
+    let c = Chat.add(msgs=[Msg("a"), Msg("b")])
+    c.msgs[-1].marks.append(call("POST", f"/chats/{c.id}/msgs", body=Msg("c")).body)
+    assert [m.marks for m in c.msgs] == [[], ["+"], []]
+}
+
+test "other messages: the change must not reach one of them" {
+    let c = Chat.add(msgs=[Msg("a"), Msg("b")])
+    c.msgs[0].text += call("PATCH", f"/chats/{c.id}", body={"msgs": [Msg("new")]}).body
+}
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1])
+}

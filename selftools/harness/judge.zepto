@@ -1,0 +1,272 @@
+# What must never happen, looked for after every request.
+
+# zx_misfit says how a value breaks a rule of its declared type, "" if it fits.
+fn zx_misfit(z: Zx, v: ZxJ, ti: int, at: str) -> str {
+    let t = z.m.types[ti]
+    match v {
+        ZNum(s) => {
+            let x = parse_float(s)
+            if x == none { return "" }
+            if t.k == "int" or t.k == "float" {
+                let lo = parse_float(t.lo)
+                let hi = parse_float(t.hi)
+                if lo != none and x < lo {
+                    return f"{at} is {s}, but the declared type allows no less than {t.lo}"
+                }
+                if hi != none and x > hi {
+                    return f"{at} is {s}, but the declared type allows no more than {t.hi}"
+                }
+            }
+        }
+        ZStr(s) => {
+            if t.k != "str" { return "" }
+            if len(t.values) > 0 and s not in t.values {
+                return f"{at} is {zx_quote(s)}, which is none of the declared values"
+            }
+            let n = len(list(s))
+            let lo = parse_int(t.lo)
+            let hi = parse_int(t.hi)
+            if lo != none and n < lo or hi != none and n > hi {
+                return f"{at} has {n} characters, but the declared type allows {t.lo}..{t.hi}"
+            }
+            if t.format == "date" and len(s) != 10 {
+                return f"{at} is {zx_quote(s)}, which is no date"
+            }
+        }
+        ZArr(xs) => {
+            if t.k == "opt" { return zx_misfit(z, v, t.of[0], at) }
+            if t.k == "list" or t.k == "set" {
+                let lo = parse_int(t.lo)
+                let hi = parse_int(t.hi)
+                if lo != none and len(xs) < lo or hi != none and len(xs) > hi {
+                    return f"{at} has {len(xs)} elements, but the declared type allows {t.lo}..{t.hi}"
+                }
+                for i, x in enumerate(xs) {
+                    let m = zx_misfit(z, x, t.of[0], f"{at}[{i}]")
+                    if m != "" { return m }
+                }
+            }
+        }
+        ZObj(ks, vs) => {
+            if t.k == "opt" { return zx_misfit(z, v, t.of[0], at) }
+            for i, k in enumerate(ks) {
+                if t.k == "struct" {
+                    for f in t.fields {
+                        if f.name == k {
+                            let m = zx_misfit(z, vs[i], f.t, at + "." + k)
+                            if m != "" { return m }
+                        }
+                    }
+                } elif t.k == "map" {
+                    let m = zx_misfit(z, vs[i], t.of[1], at + "." + k)
+                    if m != "" { return m }
+                }
+            }
+        }
+        _ => {}
+    }
+    if t.k == "opt" and v != ZNull { return zx_misfit(z, v, t.of[0], at) }
+    return ""
+}
+
+fn zx_name(r: ZxRoute) -> str {
+    return if r.every { f"every ({r.at})" } else { f"{r.method} {r.path}" }
+}
+
+# zx_place is FILE:LINE at the start of a line of a trace; the name of a file may contain spaces.
+fn zx_place(s: str) -> str {
+    let i = s.find(".zepto:")
+    if i < 0 { return s.split(" ")[0] }
+    i += 7
+    while i < len(s) and s[i].isdigit() { i += 1 }
+    return s[:i]
+}
+
+# zx_where is the message of an internal error and the first place in the program.
+fn zx_where(z: Zx, log: str) -> (str, str) {
+    let msg = ""
+    let at = ""
+    for i, line in enumerate(log.split("\n")) {
+        if line.startswith("    at ") {
+            if at == "" and "harness.zepto" not in line { at = zx_place(line[7:]) }
+        } elif i == 0 {
+            let k = line.find(": ")
+            msg = if k >= 0 { line[k + 2:] } else { line }
+        }
+    }
+    return (msg, at)
+}
+
+# zx_kept tells what an error answer has left changed in the tables, "" for nothing.
+fn zx_kept(z: Zx, res: ZxRes) -> str {
+    for t in res.touched {
+        let name = z.m.tables[z.table_no[t.d]].name
+        let row = zx_rt_table_row(t.d, t.id)
+        if t.what == "add" and row != 0 { return f"a new row of {name} stays" }
+        if t.what == "delete" and row == 0 { return f"a row of {name} stays deleted" }
+        if t.what == "change" and row != 0 and zx_rt_json_write(zx_peek(t.d + 32), row, 0) != t.was {
+            return f"a changed row of {name} stays"
+        }
+    }
+    return ""
+}
+
+struct ZxBad {
+    level: int
+    kind: str
+    key: str
+    title: str
+    more: [str]
+    want: str
+}
+
+# zx_judge looks at the last request alone.
+fn zx_judge(z: Zx, st: ZxStep, res: ZxRes) -> [ZxBad] {
+    let r = z.m.routes[st.route]
+    let out: [ZxBad] = []
+    let name = zx_name(r)
+    if res.log != "" {
+        let msg, at = zx_where(z, res.log)
+        if msg == "a loop does not end" {
+            out.append(ZxBad(0, "endless", f"endless {st.route}", f"{name} does not end", [f"at {at}: a loop ran {z.most_ticks} times", "do not run this test as it is: it does not end"], ""))
+        } elif res.fetched > 0 and st.net != 0 {
+            out.append(ZxBad(1, "fetch", f"fetch {st.route}", f"{name} answers 500 when the other server {["", "cannot be reached", "answers with an error", "answers with something unexpected"][st.net]}", [f"at {at}: {msg}"], "r.status != 500"))
+        } else {
+            out.append(ZxBad(0, "500", f"500 {at} {if at == "" { msg } else { "" }}", f"{name} answers 500", [f"at {at}: {msg}"], "r.status != 500"))
+        }
+    } elif res.status >= 500 and res.fetched == 0 {
+        out.append(ZxBad(1, "500 answered", f"5xx {st.route} {res.status}", f"{name} answers {res.status}", [res.body[:200]], f"r.status != {res.status}"))
+    }
+    if res.status >= 400 and res.log == "" and len(res.touched) > 0 {
+        let kept = zx_kept(z, res)
+        if kept != "" {
+            out.append(ZxBad(0, "kept", f"kept {st.route} {kept}", f"{name} answers {res.status}, but {kept}", ["`fail(status, message)` undoes the changes, a returned Response does not"], ""))
+        }
+    }
+    if res.status == 409 and ": there is no " in res.body and any([f.status == 404 for q in z.m.routes for f in q.fails]) {
+        for a in st.args {
+            if a.from == "path" and res.body.endswith(f" {zx_plain(zx_known(z, a.v) ?? ZNull)}\"}}") {
+                out.append(ZxBad(1, "status", f"no row {st.route}", f"{name} answers 409 for an id in the path that does not exist", [res.body[:120], "look the row up first and answer 404, as the program does in other places"], "r.status == 404"))
+                break
+            }
+        }
+    }
+    if res.ok() and "href=\"javascript:alert(1)" in res.body.replace("'", "\"") {
+        out.append(ZxBad(1, "script", f"script {st.route}", f"{name} makes a link out of a `javascript:` address that a request brought", ["who follows the link runs the text of a stranger; take only http:// and https://, or write the page with html\"...\", which checks links"], "'javascript:alert(1)' not in r.body"))
+    }
+    if 200 <= res.status < 300 {
+        # a job or an import may have a field of this name
+        let few = match res.data() ?? ZNull {
+            ZObj(ks, _) => len(ks) <= 2
+            _ => false
+        }
+        let e = if few { zx_field(res.data()!, "error") } else { none }
+        if e != none and zx_plain(e) != "" and not (r.ret >= 0 and any([f.name == "error" for f in z.m.types[r.ret].fields])) {
+            out.append(ZxBad(1, "error", f"error {st.route}", f"{name} answers {res.status} with an error in the body", [res.body[:160]], "r.status >= 400"))
+        }
+    }
+    if res.ok() and r.ret >= 0 {
+        let d = res.data()
+        if d != none {
+            let m = zx_misfit(z, d, r.ret, "the answer")
+            if m != "" {
+                # one rule of one field is one mistake, however many routes answer with it
+                let field = m.split(" ")[1].split(".")[-1].split("[")[0]
+                let of = if field == "answer" { str(st.route) } else { field }
+                let more = if field == "answer" {
+                    []
+                } else {
+                    [f"reported once for all routes that answer with `{field}`"]
+                }
+                out.append(ZxBad(0, "type", f"type {of} {m.split(", ")[-1]}", f"{name}: {m}", more, ""))
+            }
+        }
+    }
+    for t in res.touched {
+        if t.what == "delete" { continue }
+        let row = zx_rt_table_row(t.d, t.id)
+        if row == 0 { continue }
+        for c, f in enumerate(z.m.tables[z.table_no[t.d]].cols) {
+            if not zx_any_name(f.name, ["passw", "passphrase", "pwd"]) or zx_col_kind(t.d, c) != 4 {
+                continue
+            }
+            let is = zx_as_str(zx_peek(row + 8 * c))
+            let table = z.m.tables[z.table_no[t.d]].name
+            if is in z.hashes {
+                out.append(ZxBad(1, "password", f"weak {table}", f"{name} stores a password as a plain SHA-256", ["`hash_password` is made for passwords"], ""))
+            }
+            if len(is) < 6 { continue }
+            for k, v in zx_fields(st).items() {
+                if zx_any_name(k, ["passw", "passphrase", "pwd"]) and zx_plain(zx_known(z, v) ?? ZNull) == is {
+                    out.append(ZxBad(0, "password", f"plain {table}", f"{name} stores a password as it was sent", [f"in {table}.{f.name}"], f"not any([x.{f.name} == '{zx_lit(is, false)}' for x in {table}.all()])"))
+                }
+            }
+        }
+    }
+    for t in z.toks {
+        if t.kind != "env" { break }
+        if len(t.text) >= 8 and t.text in res.body {
+            out.append(ZxBad(0, "token", f"token {st.route}", f"{name} shows the value of {t.name}", [], ""))
+            break
+        }
+    }
+    if z.escaped != "" {
+        for a in st.args {
+            let hit = false
+            zx_leaves(a.v, [], (path: [str], x: ZxJ) => {
+                if "../" in zx_plain(zx_known(z, x) ?? ZNull) { hit = true }
+            })
+            if hit {
+                out.append(ZxBad(0, "path", f"path {st.route}", f"{name} uses `..` from a request in the path of a file", [f"the path is {zx_quote(z.escaped)}"], "r.status >= 400"))
+                break
+            }
+        }
+    }
+    if res.status in [301, 308] and len(r.reads) + len(r.changes) + len(r.adds) > 0 {
+        out.append(ZxBad(1, "redirect", f"forever {st.route}", f"{name} answers {res.status}, which browsers keep for ever", ["later changes of the target, and this route itself, will not be asked again; 302, 303 and 307 are for now"], f"r.status != {res.status}"))
+    }
+    if res.ok() and ": -" in res.body {
+        let d = res.data()
+        if d != none {
+            zx_leaves(d, [], (path: [str], x: ZxJ) => {
+                let v = zx_plain(x)
+                if len(path) == 0 or not v.startswith("-") { return }
+                let n = path[len(path) - 1]
+                if not zx_any_name(n, ["remaining", "left", "available", "stock", "free", "open", "outstanding", "due"]) or parse_float(v) == none {
+                    return
+                }
+                let b = ZxBad(1, "below", f"shows below {n}", f"{name} shows a negative `{n}`", [f"{n} is {v}"], "")
+                if not any([o.key == b.key for o in out]) { out.append(b) }
+            })
+        }
+    }
+    if res.ok() and len(st.creds) == 0 and r.method == "GET" and len(z.emails) > 0 and "@" in res.body {
+        for e in z.emails {
+            for row in zx_rows(z, e.0) {
+                let s = zx_cell_text(z.decls[e.0], row, e.1)
+                if len(s) > 5 and "@" in s and s in res.body and s not in res.path {
+                    out.append(ZxBad(1, "email", f"email {st.route}", f"{name} shows the {z.m.tables[e.0].cols[e.1].name} of a {z.m.tables[e.0].name} to anybody", [], f"\"{s}\" not in r.body"))
+                    break
+                }
+            }
+        }
+    }
+    if "$zxpw$" in res.body {
+        out.append(ZxBad(0, "password", f"hash {st.route}", f"{name} shows the hash of a password", [], ""))
+    }
+    if not res.ok() and res.status != 500 {
+        for p, was in z.wrote.items() {
+            if z.files.get(p) == was or p.endswith(".log") { continue }
+            let what = if p not in z.files {
+                "is gone"
+            } elif was == none {
+                "is there"
+            } else {
+                "has changed"
+            }
+            out.append(ZxBad(0, "file", f"file {st.route}", f"{name} answers {res.status}, but a file {what}", [f"{p[:80]}: only changes of tables are undone; check first, then write"], ""))
+            break
+        }
+    }
+    return out
+}

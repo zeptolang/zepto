@@ -1,0 +1,74 @@
+pop into append 2
+  j0 ['a', 'b'] {'k': [1, 2]} In(n=0, xs=[]) set()
+  j1 ['a', 'b', 'b'] {'k': [1, 2]} In(n=0, xs=[]) set()
+  j2 ['a'] {'k': [1, 2]} In(n=0, xs=[]) set()
+index and value 3
+  j0 ['a', 'b'] {'k': [1, 2]} In(n=0, xs=[]) set()
+  j1 ['a', 'b', 'b'] {'k': [1, 2]} In(n=0, xs=[]) set()
+  j2 ['j1'] {'k': [1, 2]} In(n=0, xs=[]) set()
+deep += 2
+  j0 ['a', 'b'] {'k': [1, 2]} In(n=0, xs=[]) set()
+  j1 ['a', 'b', 'b'] {'k': [3, 2]} In(n=0, xs=[]) set()
+  j2 ['j1'] {'k': [1, 2]} In(n=0, xs=[]) set()
+say z 2
+map with calls 2
+  j0 ['a', 'b'] {'k': [1, 2]} In(n=0, xs=[]) set()
+  j1 ['a', 'b', 'b'] {'k': [3, 2]} In(n=0, xs=[]) set()
+  j2 ['j1'] {'k': [1, 2], 'z': [3]} In(n=0, xs=[]) set()
+struct field 1
+  j0 ['a', 'b'] {'k': [1, 2]} In(n=0, xs=[]) set()
+  j1 ['a', 'b', 'b'] {'k': [3, 2]} In(n=1, xs=[]) set()
+  j2 ['j1'] {'k': [1, 2], 'z': [3]} In(n=0, xs=[]) set()
+struct list 2
+  j0 ['a', 'b'] {'k': [1, 2]} In(n=0, xs=[]) set()
+  j1 ['a', 'b', 'b'] {'k': [3, 2]} In(n=1, xs=[3]) set()
+  j2 ['j1'] {'k': [1, 2], 'z': [3]} In(n=0, xs=[]) set()
+struct list += 3
+  j0 ['a', 'b'] {'k': [1, 2]} In(n=0, xs=[]) set()
+  j1 ['a', 'b', 'b'] {'k': [3, 2]} In(n=1, xs=[3, 3, 1]) set()
+  j2 ['j1'] {'k': [1, 2], 'z': [3]} In(n=0, xs=[]) set()
+say q 2
+set |= 2
+  j0 ['a', 'b'] {'k': [1, 2]} In(n=0, xs=[]) set()
+  j1 ['a', 'b', 'b'] {'k': [3, 2]} In(n=1, xs=[3, 3, 1]) {'j2', 'q'}
+  j2 ['j1'] {'k': [1, 2], 'z': [3]} In(n=0, xs=[]) set()
+list += list 2
+  j0 ['a', 'b'] {'k': [1, 2]} In(n=0, xs=[]) set()
+  j1 ['a', 'b', 'b', 'j1'] {'k': [3, 2]} In(n=1, xs=[3, 3, 1]) {'j2', 'q'}
+  j2 ['j1'] {'k': [1, 2], 'z': [3]} In(n=0, xs=[]) set()
+through a list 1
+  j0 ['a', 'b'] {'k': [1, 2]} In(n=0, xs=[]) set()
+  j1 ['a', 'b', 'b', 'j1', 'in a list'] {'k': [3, 2]} In(n=1, xs=[3, 3, 1]) {'j2', 'q'}
+  j2 ['j1'] {'k': [1, 2], 'z': [3]} In(n=0, xs=[]) set()
+if 1
+  j0 ['a', 'b'] {'k': [1, 2]} In(n=0, xs=[]) set()
+  j1 ['a', 'b', 'b', 'j1', 'in a list', 'if'] {'k': [3, 2]} In(n=1, xs=[3, 3, 1]) {'j2', 'q'}
+  j2 ['j1'] {'k': [1, 2], 'z': [3]} In(n=0, xs=[]) set()
+say f 1
+say f 2
+lambda 2
+  j0 ['a', 'b'] {'k': [1, 2]} In(n=0, xs=[]) set()
+  j1 ['a', 'b', 'b', 'j1', 'in a list', 'if', 'f', 'j2'] {'k': [3, 2]} In(n=1, xs=[3, 3, 1]) {'j2', 'q'}
+  j2 ['j1', 'f'] {'k': [1, 2], 'z': [3]} In(n=0, xs=[]) set()
+whole 2
+  j0 ['a', 'b'] {'k': [1, 2]} In(n=0, xs=[]) set()
+  j1 ['a', 'b', 'b', 'j1', 'in a list', 'if', 'f', 'j2'] {'k': [3, 2]} In(n=1, xs=[3, 3, 1]) {'j2', 'q'}
+  j2 ['a', 'b', 'b', 'f', 'if', 'in a list', 'j1', 'j2'] {'k': [1, 2], 'z': [3]} In(n=0, xs=[]) set()
+comprehension 10
+  j0 ['a', 'b'] {'k': [1, 2]} In(n=0, xs=[]) set()
+  j1 ['a', 'b', 'b', 'j1', 'in a list', 'if', 'f', 'j2', 'a', 'b', 'b', 'f', 'if', 'in a list', 'j1', 'j2'] {'k': [3, 2]} In(n=1, xs=[3, 3, 1]) {'j2', 'q'}
+  j2 ['a', 'b', 'b', 'f', 'if', 'in a list', 'j1', 'j2'] {'k': [1, 2], 'z': [3]} In(n=0, xs=[]) set()
+setdefault 2
+  j0 ['a', 'b'] {'k': [1, 2]} In(n=0, xs=[]) set()
+  j1 ['a', 'b', 'b', 'j1', 'in a list', 'if', 'f', 'j2', 'a', 'b', 'b', 'f', 'if', 'in a list', 'j1', 'j2'] {'k': [3, 2], 'p': []} In(n=1, xs=[3, 3, 1]) {'j2', 'q'}
+  j2 ['a', 'b', 'b', 'f', 'if', 'in a list', 'j1', 'j2'] {'k': [1, 2], 'z': [3], 'q': []} In(n=0, xs=[]) set()
+index out of range [99] with length 16
+error 1
+  j0 ['a', 'b'] {'k': [1, 2]} In(n=0, xs=[]) set()
+  j1 ['a', 'b', 'b', 'j1', 'in a list', 'if', 'f', 'j2', 'a', 'b', 'b', 'f', 'if', 'in a list', 'j1', 'j2'] {'k': [3, 2], 'p': []} In(n=1, xs=[3, 3, 1]) {'j2', 'q'}
+  j2 ['a', 'b', 'b', 'f', 'if', 'in a list', 'j1', 'j2'] {'k': [1, 2], 'z': [3], 'q': []} In(n=0, xs=[]) set()
+invalid number for int: 'x'
+after an error 2
+  j0 ['a', 'b'] {'k': [1, 2]} In(n=0, xs=[]) set()
+  j1 ['a', 'b', 'b', 'j1', 'in a list', 'if', 'f', 'j2', 'a', 'b', 'b', 'f', 'if', 'in a list', 'j1', 'j2'] {'k': [3, 2], 'p': []} In(n=1, xs=[3, 3, 1]) {'j2', 'q'}
+  j2 ['a', 'b', 'b', 'f', 'if', 'in a list', 'j1', 'j2', 'after'] {'k': [1, 2], 'z': [3], 'q': []} In(n=0, xs=[]) set()

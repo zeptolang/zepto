@@ -211,8 +211,6 @@ struct TestDecl { pos: Pos, name: str, body: Block }
 
 struct TypeDecl { pos: Pos, name: str, te: TypeExpr }
 
-struct ImportDecl { pos: Pos, path: str, name: str }
-
 struct RouteDecl {
     pos: Pos
     method: str
@@ -247,7 +245,6 @@ struct EveryDecl { pos: Pos, x: Expr, body: Block }
 
 struct Program {
     words: {str} = set()  # the names that stand in it: they decide which built-in text it gets
-    imports: [ImportDecl] = []
     fns: [FnDecl] = []
     structs: [StructDecl] = []
     enums: [EnumDecl] = []

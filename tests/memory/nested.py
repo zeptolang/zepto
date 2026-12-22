@@ -94,6 +94,8 @@ class Gen:
         if k < .20: self.out(deep, f"self.n += {n}")
         elif k < .28: self.out(deep, f"self.xs.append(self.n + {n})")
         elif k < .34: self.out(deep, f'self.m["k{n % 3}"] = [self.n, {r}.no]')
+        elif k < .37: self.out(deep, f'self.m.pop("k{n % 3}", [])')
+        elif k < .40 and tries: self.loop(deep, r, n)
         elif k < .46: self.out(deep, f"{r}.no += {n}")
         elif k < .52: self.out(deep, f'{r}.log.append(f"{n} {{self.n}} {{{r}.no}}")')
         elif k < .57: self.out(deep, f'{r}.by["k{n % 3}"] = self.n')
@@ -121,6 +123,20 @@ class Gen:
             self.statement(deep + 1, m, 0)
             self.out(deep, "}", "")
         else: self.out(deep, f"self.n += {n}")
+    def loop(self, deep, r, n): # it goes on in the right place whatever becomes of the changes in it
+        z, p = self.part(r)
+        for i in range(self.r.choice((0, 4, 20))): self.out(deep, f'self.m["k{i}"] = [{n}]')
+        for i in range(self.r.randrange(3)): self.out(deep, f'self.m.pop("k{i * n}", [])')
+        self.out(deep, "for key in self.m {", "for key in self.m:")
+        self.out(deep + 1, "self.n += len(self.m[key])")
+        self.out(deep + 1, "try {", "try:")
+        if n < 3: self.out(deep + 2, f"{r}.log.append(key)")
+        if n < 6: self.out(deep + 2, f"{z}.bad()", f"call({r}, {p}.bad)")
+        else: self.out(deep + 2, f"{z}.k = {n + 5}", f"few({p}, {n + 5})")
+        self.out(deep + 1, "} catch e {", "except Fail:")
+        self.out(deep + 2, "print(key, self.n)")
+        self.out(deep + 1, "}", "")
+        self.out(deep, "}", "")
     def put(self, deep, r, n):
         k = self.r.randrange(9)
         if k == 0: self.out(deep, f"{r}.past.append(self)", f"{r}.past.append(put(self))")
@@ -143,6 +159,8 @@ class Gen:
             self.out(2, f"let ys = [{m}]", f"ys = [{m}]")
             for _ in range(self.r.randrange(2, 6)): self.statement(2, m)
             self.out(1, "}", "")
+        self.z += ["    fn bad(self) {", '        self.m.pop("k1", [])', '        self.m["k2"] = [0]', '        self.m["k9"] = self.xs', "        self.xs.append(0)", "        self.n += 1", "        self.k = 50", "    }"]
+        self.p += ["    def bad(self): raise Fail()"]
         self.out(0, "}\n", "")
         self.z.append(ZEPTO), self.p.append(PYTHON)
         self.out(0, "fn main() {", "def main():")

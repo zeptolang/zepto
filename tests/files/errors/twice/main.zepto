@@ -1,8 +1,5 @@
-import go "strings"
-import go "net/url" as web
-
 fn main() {
-    print(auth(), limit, strings.ToUpper("x"))
+    print(auth(), limit, "x".upper())
 }
 
 fn auth() -> int {

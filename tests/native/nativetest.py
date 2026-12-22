@@ -57,7 +57,7 @@ def main():
             return prefix + zepto_args
         return go_cmd + zepto_args
 
-    def compare(label, go_args, nat_args, cwd=root, env_extra=None, timeout=60):
+    def compare(label, go_args, nat_args, cwd=root, env_extra=None, timeout=60, same_err=True):
         g_env = dict(plain_env, **(env_extra or {}))
         n_env = dict(plain_env, **(env_extra or {}))
         # When running Go through bin/dx from a subdir, run from root or cd inside dx.
@@ -72,7 +72,7 @@ def main():
         else:
             gc, gout, gerr = run_cmd(wrap_go(go_args, env_extra), cwd, g_env, timeout)
         nc, nout, nerr = run_cmd([nat_bin] + nat_args, cwd, n_env, timeout)
-        ok = (gc == nc) and (gout == nout) and (gerr == nerr)
+        ok = (gc == nc) and (gout == nout) and (gerr == nerr or not same_err)
         if not ok:
             detail = (
                 f"exit: go={gc} nat={nc}\n"
@@ -120,7 +120,7 @@ def main():
 
         compare("CLI missing file (.zepto)", ["test", "does_not_exist.zepto"], ["test", "--native", "does_not_exist.zepto"])
         compare("CLI missing path (with /)", ["test", "no/such/folder"], ["test", "--native", "no/such/folder"])
-        compare("CLI too many args (exit 2)", ["test", "a", "b", "c"], ["test", "--native", "a", "b", "c"])
+        compare("CLI too many args (exit 2)", ["test", "a", "b", "c"], ["test", "--native", "a", "b", "c"], same_err=False)  # the usage: ours names more
 
         badprog = os.path.join(tmp, "bad.zepto")
         open(badprog, "w").write('fn main() {}\ntest "bad" { let x: int = "str" }\n')

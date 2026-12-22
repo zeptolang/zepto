@@ -10,19 +10,23 @@
 #include "store.h"
 #include "strings.h"
 
+void map_spread(void *m, const u64 *dead, i64 n); // map.c
+
 typedef struct Part {
     u64 p;       // the list, map, set, struct, tuple or enum itself
     Desc *d;
-    i64 no, len; // its place in the one around it, and of a list its length
+    i64 no, len; // its place in the one around it; how many places it has itself, if it is a list, map or set
     i32 up, col; // the one around it, or -1 if it is the value of the column
     i32 kids;    // the first one in it; the others come next
     i32 also;    // the same part at another place, where a method has put it too, or -1
     bool placed;
     u64 *slot;   // parts_apart: the word that holds it now, 0 if its column has not changed. parts_back: its double
+    u64 *dead;   // of a map or set: a bit for every place whose entry was removed, or 0 if there are none
 } Part;
 
 struct Parts {
     i64 n, refs;
+    bool dead; // there are parts with removed entries
     u64 mask;
     u32 *first; // a table to find a part by its address: the number of the part + 1
     u32 *todo;  // room for the numbers of all
@@ -100,6 +104,8 @@ static u64 *next_kid(Kids *k, Desc **d) {
 
 // --- all of a row ---
 
+static i64 places(Desc *d, u64 p) { return d->kind == K_LIST ? ((List *)p)->len : d->kind == K_MAP || d->kind == K_SET ? ((MapHead *)p)->n : 0; }
+
 static bool note(Desc *d, u64 p, i64 up, i64 col, i64 no) {
     if (found.n == found.cap) {
         i64 cap = found.cap ? 2 * found.cap : 64;
@@ -109,7 +115,7 @@ static bool note(Desc *d, u64 p, i64 up, i64 col, i64 no) {
         if (found.p) store_free(found.p);
         found.p = more, found.cap = cap;
     }
-    found.p[found.n++] = (Part){.p = p, .d = d, .no = no, .len = d->kind == K_LIST ? ((List *)p)->len : 0, .up = (i32)up, .col = (i32)col};
+    found.p[found.n++] = (Part){.p = p, .d = d, .no = no, .len = places(d, p), .up = (i32)up, .col = (i32)col};
     return true;
 }
 
@@ -119,6 +125,15 @@ static Part *part(Parts *x, u64 p) {
     for (u64 h = spread(p) & x->mask; x->first[h]; h = (h + 1) & x->mask)
         if (x->a[x->first[h] - 1].p == p) return &x->a[x->first[h] - 1];
     return 0;
+}
+
+static bool note_dead(Part *a) { // the double of a map is without its removed entries
+    const u64 *dead = a->d->kind == K_MAP || a->d->kind == K_SET ? ((MapHead *)a->p)->dead : 0;
+    u64 size = (u64)(a->len + 63) / 64 * 8;
+    if (!dead || !size) return true;
+    if (!(a->dead = store_alloc(size))) return false;
+    memcpy(a->dead, dead, size);
+    return true;
 }
 
 Parts *parts_of(Desc *row, i64 ncols, const u64 *r) {
@@ -138,7 +153,7 @@ Parts *parts_of(Desc *row, i64 ncols, const u64 *r) {
     while (slots < 2 * n) slots *= 2;
     Parts *x = ok ? store_alloc(sizeof(Parts) + n * sizeof(Part) + 4 * slots + 4 * n) : 0;
     if (x) {
-        x->n = found.n, x->refs = 1, x->mask = slots - 1;
+        x->n = found.n, x->refs = 1, x->mask = slots - 1, x->dead = false;
         x->first = (u32 *)(x->a + n), x->todo = x->first + slots;
         if (n) memcpy(x->a, found.p, n * sizeof(Part));
         memset(x->first, 0, 4 * slots);
@@ -153,6 +168,8 @@ Parts *parts_of(Desc *row, i64 ncols, const u64 *r) {
             while (x->first[h]) h = (h + 1) & x->mask;
             x->first[h] = (u32)i + 1;
         }
+        for (i64 i = 0; ok && i < x->n; i++) ok = note_dead(&x->a[i]), x->dead = x->dead || x->a[i].dead;
+        if (!ok) parts_drop(x), x = 0;
     }
     if (found.cap > 1 << 14) store_free(found.p), found.p = 0, found.cap = 0;
     return x;
@@ -163,8 +180,21 @@ Parts *parts_keep(Parts *x) {
     return x;
 }
 
+Parts *parts_share(Parts *x, Parts *around) {
+    if (!x || !around || x->n != around->n || x->dead || around->dead) return x;
+    for (i64 i = 0; i < x->n; i++) {
+        Part *a = &x->a[i], *b = &around->a[i];
+        if (a->p != b->p || a->no != b->no || a->len != b->len || a->up != b->up || a->col != b->col || a->kids != b->kids) return x;
+    }
+    parts_drop(x);
+    return parts_keep(around);
+}
+
 void parts_drop(Parts *x) {
-    if (x && --x->refs == 0) store_free(x);
+    if (!x || --x->refs) return;
+    for (i64 i = 0; x->dead && i < x->n; i++)
+        if (x->a[i].dead) store_free(x->a[i].dead);
+    store_free(x);
 }
 
 void parts_roots(Parts *x) { // another one must not come to the address of a part that has left the row meanwhile
@@ -227,9 +257,10 @@ u64 parts_back(Parts *x, i64 col, u64 v) {
     while (top < x->n && x->a[top].up < 0 && x->a[top].col != col) top++;
     if (top == x->n || x->a[top].up >= 0) return v; // a value without parts
     x->a[top].slot = (u64 *)v;
-    for (i64 i = top; i < x->n; i++) {
+    for (i64 i = top; i < x->n; i++) { // the doubles become what the parts were; this may find no memory, and has changed nothing yet
         Part *a = &x->a[i];
         if (a->col != col) continue;
+        if (a->dead) map_spread(a->slot, a->dead, a->len); // a loop over the map goes on where it was
         Kids k = kids_of(a->d, (u64)a->slot);
         Desc *d;
         i64 kid = a->kids;
@@ -237,11 +268,15 @@ u64 parts_back(Parts *x, i64 col, u64 v) {
             if (kid >= x->n || x->a[kid].up != i) failc("internal error: the parts of a row are not those that it had");
             x->a[kid].slot = (u64 *)*slot, *slot = x->a[kid].p;
         }
+    }
+    for (i64 i = top; i < x->n; i++) {
+        Part *a = &x->a[i];
+        if (a->col != col) continue;
         u64 size = 8 * (u64)a->d->n;
         switch (a->d->kind) {
         case K_LIST: size = sizeof(List); break;
         case K_SET: case K_MAP: size = sizeof(MapHead); break;
-        case K_ENUM: size = 8 * (1 + (u64)k.n); break;
+        case K_ENUM: size = 8 * (1 + (u64)((Variant *)a->d->args[1 + *a->slot])->n); break;
         case K_OPT: size = 8;
         }
         memcpy((void *)a->p, a->slot, size);

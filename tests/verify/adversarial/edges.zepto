@@ -1,0 +1,21 @@
+# Integer edges that a compiler may fold, one time with constants and one time with values it cannot know.
+fn t(name: str, f: fn() -> str) { try { print(name, f()) } catch e { print(name, "ERR", e) } }
+fn id(x: int) -> int { return parse_int(str(x))! }
+fn main() {
+    let lo = -9223372036854775807 - 1
+    let hi = 9223372036854775807
+    for v in [lo, lo + 1, -1, 0, 1, 2, 63, 64, hi - 1, hi] {
+        let x = id(v)
+        t("neg", () => str(-x)); t("abs", () => str(abs(x))); t("+1", () => str(x + 1)); t("-1", () => str(x - 1)); t("*2", () => str(x * 2)); t("*-1", () => str(x * -1)); t("x*x", () => str(x * x))
+        t("//-1", () => str(x // -1)); t("%-1", () => str(x % -1)); t("//2", () => str(x // 2) + str(x % 2) + str(x // -2) + str(x % -2)); t("//0", () => str(x // (x - x))); t("%0", () => str(x % (x - x)))
+        t("tdiv", () => str(trunc_div(x, -1))); t("tmod", () => str(trunc_mod(x, -1)) + str(trunc_mod(x, 10)) + str(trunc_div(x, 10)))
+        t("1<<", () => str(1 << x)); t("-1<<", () => str(-1 << x)); t(">>", () => str(x >> 1) + str(x >> 63)); t(">>x", () => str(hi >> x) + str(lo >> x)); t("x<<1", () => str(x << 1)); t("x<<63", () => str(x << 63))
+        t("**2", () => str(x ** 2)); t("2**", () => str(2 ** x)); t("-1**", () => str((-1) ** x)); t("0**", () => str(0 ** x)); t("**3", () => str(x ** 3))
+        t("float", () => str(float(x)) + str(int(float(x)))); t("/", () => str(x / 3) + str(hi / x)); t("isqrt", () => str(isqrt(x))); t("gcd", () => str(gcd(x, lo)) + str(gcd(x, 0)))
+        t("chr", () => str(ord(chr(x)))); t("rep", () => str(len("ab" * (x % 100)))); t("hex", () => f"{x:x} {x:b} {x:,} {x:030d} {x:c}")
+        t("divmod", () => str(divmod(x, -7)) + str(divmod(7, x))); t("round", () => str(round(x, -3))); t("sum", () => str(sum([x, x, -x]))); t("range", () => str([i for i in range(x, x + 2)]))
+    }
+    t("const", () => str((hi - 1 + 1) // 1)); t("const", () => str(hi + 1)); t("const", () => str(lo - 1)); t("const", () => str(-lo)); t("const", () => str(lo // -1)); t("const", () => str(5 % 0)); t("const", () => str(1 << 63)); t("const", () => str(1 << 62)); t("const", () => str(3 << -1))
+    t("order", () => str(id(1) // id(0) + [1][id(3)])); t("order", () => str([1][id(3)] + id(1) // id(0)))
+    t("agg", () => { let a = id(5); a -= 7; a *= a; a //= 3; a %= 4; a <<= 3; a |= 1; a ^= 5; a >>= 1; a **= 2; return str(a) })
+}

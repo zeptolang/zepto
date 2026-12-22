@@ -962,7 +962,7 @@ static Table *alive(TableDecl *d, Row r) {
 }
 
 static Row row_new(Table *t) {
-    u64 *b = store_alloc(8 * (ROW_HEAD + (u64)t->d->ncols));
+    u64 *b = store_alloc(8 * (ROW_HEAD + (u64)t->d->ncols + (u64)t->d->nmoves));
     if (!b) return 0;
     *b = 0;
     return b + ROW_HEAD;
@@ -1014,7 +1014,7 @@ static Wrong settle(Table *t, Rec *k) {
 // is refused, the row goes back to here, or to the end of this change.
 static void begin_inside(Table *t, Rec *k) {
     i64 ncols = t->d->ncols;
-    Parts *held = change_room() ? parts_of(t->d->row, ncols, k->r) : 0;
+    Parts *held = change_room() ? parts_share(parts_of(t->d->row, ncols, k->r), k->parts) : 0;
     if (!held || !pack_row(t, k->r, k->was, k->gave, k->spare)) {
         parts_drop(held);
         no_memory();

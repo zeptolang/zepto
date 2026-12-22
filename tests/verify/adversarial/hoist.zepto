@@ -1,0 +1,27 @@
+# Loops whose bounds and checks can be moved out: the length changes inside, indexes run past the end, counters overflow.
+fn sum_to(xs: [int], n: int) -> int { let t = 0; for i in range(n) { t += xs[i] }; return t }
+fn grow(xs: [int], n: int) -> int { let t = 0; for i in range(n) { if i == len(xs) - 1 and len(xs) < 20 { xs.append(i) }; t += xs[i] }; return t }
+fn shrink(xs: [int]) -> int { let t = 0; let n = len(xs); for i in range(n) { t += xs[i]; if i % 2 == 0 { xs.pop() } }; return t }
+fn back(xs: [int], k: int) -> int { let t = 0; let i = len(xs) - 1; while i >= -k { t = t * 3 + xs[i]; i -= 1 }; return t }
+fn step(xs: [int], a: int, b: int, s: int) -> int { let t = 0; for i in range(a, b, s) { t += xs[i] * i }; return t }
+fn grid(g: [[int]], n: int) -> int { let t = 0; for i in range(n) { for j in range(n) { t += g[i][j] - g[j][i]; if t > 50 { g[i] = [0] } } }; return t }
+fn text(s: str, t: str) -> int { let k = 0; for i in range(len(s)) { if s[i] == t[i] { k += 1 } else { k *= 2 } }; return k }
+fn other(xs: [int], ys: [int]) -> int { let t = 0; for i in range(len(xs)) { t += xs[i] * ys[i]; if i == 2 { ys = [1] } }; return t }
+fn wrap(a: int) -> int { let i = a; let n = 0; while i > 0 { i += 1; n += 1 }; return n }
+fn mulup(n: int) -> int { let t = 1; for i in range(1, n) { t *= i }; return t }
+fn neg(xs: [int], d: int) -> int { let t = 0; for i in range(5) { t += xs[i - d] }; return t }
+fn ptr(xs: [[int]]) -> int { let row = xs[0]; let t = 0; for i in range(4) { xs[0] = [i]; t += row[i] + xs[0][0]; if i == 1 { row = xs[0] } }; return t }
+fn t(name: str, f: fn() -> int) { try { print(name, f()) } catch e { print(name, "ERR", e) } }
+fn main() {
+    let xs = [i * i for i in range(10)]
+    for n in [-1, 0, 9, 10, 11] { t(f"sum {n}", () => sum_to(xs, n)) }
+    t("grow", () => grow(xs.copy(), 25)); t("grow", () => grow(xs.copy(), 20))
+    t("shrink", () => shrink(xs.copy())); t("shrink1", () => shrink([4]))
+    t("back", () => back(xs, 0)); t("back1", () => back(xs, 1))
+    t("step", () => step(xs, 0, 10, 3)); t("step", () => step(xs, 9, -1, -2)); t("step", () => step(xs, 9, -2, -2)); t("step", () => step(xs, 0, 10, 0)); t("step", () => step(xs, 1, 9223372036854775807, 4611686018427387904))
+    t("grid", () => grid([[i * j + i for j in range(6)] for i in range(6)], 6)); t("grid", () => grid([[1, 2], [3]], 2))
+    t("text", () => text("banana", "bandana")); t("text", () => text("banana", "ban")); t("text", () => text("", ""))
+    t("other", () => other([1, 2, 3, 4], [5, 6, 7, 8])); t("other", () => other([1, 2, 3], [5, 6, 7]))
+    t("wrap", () => wrap(9223372036854775000)); t("mulup", () => mulup(21)); t("mulup", () => mulup(22))
+    t("neg", () => neg(xs, 0)); t("neg", () => neg(xs, 1)); t("neg", () => neg(xs, -6)); t("ptr", () => ptr([[1, 2, 3, 4]]))
+}

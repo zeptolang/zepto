@@ -1,0 +1,10 @@
+# expect: ERROR  GET /a answers 500
+# expect: ERROR  GET /b answers 500
+# The place of a mistake is FILE:LINE, also in a file with this name: two places are two mistakes.
+route GET "/a" (n: int) -> int { return 10 // n }
+
+route GET "/b" (n: int) -> int { return [1, 2][n] }
+
+fn main() {
+    serve(port=8080, data="data")
+}

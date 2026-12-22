@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Fuzzing of the Zepto compiler: it must never crash, hang or write Go that does not build, `zepto fmt`
-must be stable and keep the meaning, and expressions must print what Python prints. See README.md.
+"""Fuzzing of the Zepto compiler: it must never crash or hang, it must build every program that it accepts, `zepto
+fmt` must be stable and keep the meaning, and expressions must print what Python prints. See README.md.
 
-    python3 tests/fuzz/zfuzz.py build/zepto --quick             # about 30 s; what tests/run.sh runs
+    python3 tests/fuzz/zfuzz.py build/zepto --quick             # about 10 s; what tests/run.sh runs
     python3 tests/fuzz/zfuzz.py build/zepto --long --seconds 1800  # rounds with seeds 1000, 1001, ...
     python3 tests/fuzz/zfuzz.py build/zepto --seed 7 --only pydiff --exprs 5000
 
@@ -27,12 +27,12 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
-sys.path.insert(0, str(HERE))
+sys.path[:0] = [str(HERE), str(HERE.parent)]
 import exprgen  # noqa: E402
+import ir  # noqa: E402
 import mutate  # noqa: E402
 import progen  # noqa: E402
 import stmtgen  # noqa: E402
-import gocalls  # noqa: E402
 
 DIAG = re.compile(r"^\S+?:\d+:\d+: error: ", re.M)
 
@@ -48,17 +48,6 @@ class Ctx:
         self.known = load_known()
         self.n = 0
         self.lock = threading.Lock()
-        self.gocheck = None
-        # programs are not built with the shared Go cache (each different program leaves several MB there). The
-        # quick run keeps a cache in build/ of the working copy (the standard library is not built again each time),
-        # emptied when it is over 300 MB; a long run has one in its temporary folder, emptied after each round.
-        if a.long:
-            cache = self.tmp / "gocache"
-        else:
-            cache = REPO / "build" / "fuzz-gocache"
-            if cache.is_dir() and sum(f.stat().st_size for f in cache.rglob("*") if f.is_file()) > 300 << 20:
-                shutil.rmtree(cache, ignore_errors=True)
-        self.env = dict(os.environ, GOCACHE=str(cache))
 
     def file(self, data, ext=".zepto"):
         with self.lock:
@@ -72,7 +61,7 @@ class Ctx:
     def run(self, *args, timeout=20, stdin=None):
         try:
             r = subprocess.run([self.zepto, *map(str, args)], capture_output=True, timeout=timeout,
-                               stdin=stdin or subprocess.DEVNULL, env=self.env)
+                               stdin=stdin or subprocess.DEVNULL)
             return r.returncode, r.stdout.decode("utf-8", "replace"), r.stderr.decode("utf-8", "replace")
         except subprocess.TimeoutExpired:
             return None, "", "TIMEOUT"
@@ -107,7 +96,7 @@ def load_known():
     return out
 
 
-def norm(msg, go=False):
+def norm(msg):
     """A signature: the message without numbers, names and file positions."""
     m = msg.strip().split("\n")[0]
     m = re.sub(r"^\S+?:\d+(:\d+)?: ", "", m)
@@ -115,26 +104,19 @@ def norm(msg, go=False):
     m = re.sub(r"\"[^\"]*\"", '"X"', m)
     m = re.sub(r"\b[A-Za-z_]\w*\d+\b", "NAME", m)
     m = re.sub(r"0x[0-9a-f]+|\d+(\.\d+)?(e[+-]?\d+)?", "N", m)
-    if go:  # Go messages quote generated code: keep only the words
-        m = re.sub(r"\S*[()\[\].*&^]\S*", "E", m)
-        m = re.sub(r"E( E)+", "E", m)
     return m[:160]
 
 
-# --- compiling: crashes, hangs, messages and Go that does not build ---
+# --- compiling: crashes, hangs, messages and accepted programs that are not built ---
 
 def classify(ctx, src, code, err, origin):
-    """Look at the result of `zepto emit`/`check`; report crashes, hangs and odd messages."""
+    """Look at the result of `zepto build`/`check`; report crashes, hangs and odd messages."""
     if code is None:
-        ctx.report("hang", origin, src, "zepto emit did not finish in time")
+        ctx.report("hang", origin, src, "zepto did not finish in time")
         return False
-    if "panic:" in err or "goroutine " in err or code not in (0, 1):
-        if code == 3 or "internal compiler error" in err:
-            ctx.report("ice", norm(err.split("\n", 2)[-1] if "# prog" in err else err, True), src, err[:3000])
-        else:
-            first = next((l for l in err.split("\n") if l.startswith("panic:") or "error" in l), err[:200])
-            top = re.findall(r"(?m)^main\.(\S+?)\(", err)[:2]  # the function that crashed and its caller
-            ctx.report("crash", norm(first) + (" in " + " < ".join(top) if top else ""), src, f"exit status {code}\n{err[:3000]}")
+    if code not in (0, 1) or re.search(r"(?m)^runtime error", err):  # the compiler is a Zepto program itself
+        first = next((l for l in err.split("\n") if "error" in l), err[:200])
+        ctx.report("ice" if code in (3, 4) else "crash", norm(first), src, f"exit status {code}\n{err[:3000]}")
         return False
     if code == 1:
         if not err.strip():
@@ -146,93 +128,51 @@ def classify(ctx, src, code, err, origin):
     return True
 
 
-def emit_many(ctx, items, jobs):
-    """items: (origin, bytes). Returns [(origin, src, code, go)] and reports what is wrong."""
+def build_many(ctx, items, jobs):
+    """items: (origin, bytes). Builds each; returns [(origin, src, program)] of those accepted and reports what is wrong:
+    what `zepto check` accepts must be built, and what it refuses must be refused."""
     def one(it):
         origin, src = it
         f = ctx.file(src)
+        exe = f.with_suffix(".bin")
         t = time.time()
-        code, out, err = ctx.run("emit", f, timeout=10)
+        code, out, err = ctx.run("build", f, "-o", exe, timeout=10)
         if code is None:  # once more with more time: the machine may be busy
-            code, out, err = ctx.run("emit", f, timeout=60)
-        ctx.stats["emit seconds"] += time.time() - t
-        return origin, src, f, code, out, err
+            code, out, err = ctx.run("build", f, "-o", exe, timeout=60)
+        ctx.stats["build seconds"] += time.time() - t
+        return origin, src, exe, code, err, ctx.run("check", f, timeout=60)
     res = []
     with cf.ThreadPoolExecutor(jobs) as ex:
-        for origin, src, f, code, out, err in ex.map(one, items):
+        for origin, src, exe, code, err, (code1, _, err1) in ex.map(one, items):
             ctx.stats["compiled"] += 1
             ctx.stats[f"exit {code}"] += 1
-            if classify(ctx, src, code, err, origin) and code == 0:
-                res.append((origin, src, f, out))
+            if not classify(ctx, src, code, err, origin) or not classify(ctx, src, code1, err1, origin):
+                continue
+            if code != code1:
+                ctx.report("ice", f"check gives exit status {code1}, build {code}", src, err1[:1000] + err[:1000])
+            elif code == 0:
+                if exe.exists():
+                    res.append((origin, src, exe))
+                else:
+                    ctx.report("ice", "exit status 0, but no program", src, err[:1000])
     return res
 
 
-def build_gocheck(ctx):
-    if ctx.gocheck is None:
-        ctx.gocheck = ctx.tmp / "gocheck"
-        r = subprocess.run(["go", "build", "-o", str(ctx.gocheck), "./tests/fuzz/gocheck"], cwd=REPO, capture_output=True,
-                           text=True, env=ctx.env)
-        if r.returncode:
-            sys.exit("cannot build tests/fuzz/gocheck:\n" + r.stderr)
-    return ctx.gocheck
-
-
-def gocheck(ctx, emitted):
-    """emitted: [(origin, src, file, go)]. Type-check all Go at once; confirm failures with `zepto build`."""
-    seen, files = set(), {}
-    for origin, src, f, go in emitted:
-        h = hashlib.sha1(re.sub(r"(?m)^//line .*\n", "", go).encode()).hexdigest()
-        if h in seen:
-            continue
-        seen.add(h)
-        g = f.with_suffix(".go")
-        g.write_text(go)
-        files[str(g)] = (origin, src, f)
-    ctx.stats["go programs checked"] += len(files)
-    bad = {}
-    names = list(files)
-    for i in range(0, len(names), 200):
-        r = subprocess.run([str(build_gocheck(ctx)), str(REPO / ctx.a.runtime), *names[i:i + 200]], capture_output=True, text=True)
-        if r.returncode not in (0, 1):
-            sys.exit("gocheck failed:\n" + r.stderr)
-        for line in r.stdout.splitlines():
-            m = re.match(r"FAIL (\S+): (.*)", line)
-            if m:
-                bad.setdefault(m.group(1), []).append(m.group(2))
-    for g, errs in bad.items():
-        origin, src, f = files[g]
-        code, out, err = ctx.run("build", f, "-o", f.with_suffix(".bin"), timeout=300)
-        if code == 3:
-            ctx.report("ice", norm(err.split("\n", 2)[-1], True), src, err[:3000])
-        elif code == 0:
-            ctx.stats["gocheck false alarm"] += 1
-            print("note: gocheck reported", errs[0], "but go build passes", file=sys.stderr)
-        else:
-            classify(ctx, src, code, err, origin)
-    return set(bad)
-
-
 def run_programs(ctx, progs, n):
-    """Build and run n of the generated programs: a Zepto runtime error is fine, a Go panic is not."""
-    for origin, src, f, go in progs[:n]:
-        exe = f.with_suffix(".bin")
-        code, out, err = ctx.run("build", f, "-o", exe, timeout=300)
-        if code != 0:
-            classify(ctx, src, code, err, origin)
-            continue
+    """Run n of the generated programs: a runtime error with its message is fine, a signal or a hang is not."""
+    for origin, src, exe in progs[:n]:
         try:
             r = subprocess.run([str(exe)], capture_output=True, timeout=20, stdin=subprocess.DEVNULL)
             code, err = r.returncode, r.stderr.decode("utf-8", "replace")
         except subprocess.TimeoutExpired:
             code, err = None, "TIMEOUT"
-        exe.unlink(missing_ok=True)  # programs are ~8 MB each
         ctx.stats["programs run"] += 1
         if code is None:
             ctx.report("runtime", "hang: " + origin, src, "the program did not finish in 20 s")
-        elif code not in (0, 1) or "goroutine " in err or "panic:" in err or "fatal error" in err:
+        elif code not in (0, 1):
             first = next((l for l in err.split("\n") if l.strip()), "")
-            ctx.report("runtime", norm(first), src, f"exit status {code}\n{err[:3000]}")
-        elif code == 1 and not err.startswith("runtime error") and "error" not in err and not err.strip():
+            ctx.report("runtime", f"exit status {code} " + norm(first), src, f"exit status {code}\n{err[:3000]}")
+        elif code == 1 and not err.strip():
             ctx.report("runtime", "exit 1 without a message", src, err[:2000])
 
 
@@ -244,34 +184,37 @@ def comments(s):  # `#` comments, and `//` comments at the start of a line (fmt 
     return sorted(out)
 
 
-def strip_lines(go):
-    # positions that the generated code carries (tables: at: "m.zepto:6", line: 6; tests: "m.zepto:14") move with fmt
-    go = re.sub(r"\.zepto:\d+", ".zepto:N", re.sub(r"\bline: \d+", "line: N", go))
-    go = re.sub(r'assertFail\("(\\.|[^"\\])*"', 'assertFail("..."', go)  # the text of the assert, as written
-    return [l for l in go.split("\n") if not l.startswith("//line")]
+def compiled(ctx, f):
+    """The exit status, the module as text without places in the source (ir.py) and the errors."""
+    try:
+        return 0, ir.emit(ctx.zepto, f).same(moved=True), ""
+    except ir.Failed as e:
+        return e.code, "", e.err
+    except subprocess.TimeoutExpired:
+        return None, "", "TIMEOUT"
 
 
 def fmt_check(ctx, items, jobs):
-    """zepto fmt must not crash, must be stable, and must not change the generated Go or the comments."""
+    """zepto fmt must not crash, must be stable, and must not change what the program is compiled to, or the comments."""
     def one(it):
         origin, src = it
         f = ctx.file(src)
-        code0, go0, err0 = ctx.run("emit", f, timeout=60)
+        code0, was, err0 = compiled(ctx, f)
         code, out, err = ctx.run("fmt", f, timeout=60)
         ctx.stats["formatted"] += 1
         if code is None:
             return ("hang", "fmt: " + origin, src, "zepto fmt did not finish")
         if "not stable" in err:
             return ("fmt", "formatting is not stable", src, f"exit {code}\n{err[:3000]}")
-        if code == 3 or (code not in (0, 1)) or "panic:" in err:
+        if code not in (0, 1):
             return ("fmt", norm(err), src, f"exit {code}\n{err[:3000]}")
         if code == 1:
             if code0 == 0:
                 return ("fmt", "fmt refuses a program that compiles", src, err[:2000])
             return None
         text = f.read_bytes().decode("utf-8", "surrogateescape")  # no newline translation: \r matters
-        code1, go1, err1 = ctx.run("emit", f, timeout=60)
-        if code0 in (0, 1) and (code1 != code0 or (code0 == 0 and strip_lines(go1) != strip_lines(go0))):
+        code1, now, err1 = compiled(ctx, f)
+        if code0 in (0, 1) and (code1 != code0 or now != was):
             if code0 == 1 and code1 == 1 and DIAG.sub("", err0) == DIAG.sub("", err1):
                 return None
             if code0 == 1 and code1 == 1:
@@ -356,32 +299,16 @@ def pydiff(ctx, seed, n):
             with open(ctx.out / "refused.txt", "a") as fh:
                 fh.write(f"{items[i][0]}\n    {msg}\n")
         alive = [i for i in alive if i not in idx]
-    # 2. drop what makes Go that does not build: each is a finding
-    for _ in range(50):
-        src, where = program(alive)
-        f = ctx.file(src)
-        code, go, err = ctx.run("emit", f, timeout=120)
-        if not classify(ctx, src, code, err, "pydiff") or code != 0:
-            break
-        g = f.with_suffix(".go")
-        g.write_text(go)
-        r2 = subprocess.run([str(build_gocheck(ctx)), str(REPO / ctx.a.runtime), str(g)], capture_output=True, text=True)
-        if r2.returncode == 0:
-            break
-        lines = {}
-        for m in re.finditer(r"\.zepto:(\d+)(?::\d+)?: (.*)", r2.stdout):
-            lines.setdefault(int(m.group(1)), m.group(2))
-        idx = {where[l]: msg for l, msg in lines.items() if l in where}
-        idx = {i: m for i, m in idx.items() if bad_go(ctx, [items[i][0]])}
-        if not idx:  # the //line positions were not exact: halve
-            idx = {i: "" for i in bisect(alive, lambda sub: not bad_go(ctx, [items[i][0] for i in sub]))}
-        for i, msg in idx.items():
-            z = items[i][0]
-            one = f'fn main() {{\n    try {{ print({z}) }} catch e {{ print("ERR") }}\n}}\n'
-            msg = msg or bad_go(ctx, [z])
-            ctx.report("ice", norm(msg, True), one, f"generated Go does not build: {msg}\nexpression: {z}")
-            ctx.stats["exprs making bad Go"] += 1
-        alive = [i for i in alive if i not in idx]
+    # 2. drop what is accepted, but not built: each is a finding
+    def built(sub):
+        return ctx.run("build", f := ctx.file(program(sub)[0]), "-o", f.with_suffix(".bin"), timeout=120)[0] == 0
+    for i in bisect(alive, built):
+        z = items[i][0]
+        one = f'fn main() {{\n    try {{ print({z}) }} catch e {{ print("ERR") }}\n}}\n'
+        code, _, err = ctx.run("build", f := ctx.file(one), "-o", f.with_suffix(".bin"), timeout=120)
+        ctx.report("ice", norm(err), one, f"accepted, but not built: exit status {code}\n{err[:2000]}\nexpression: {z}")
+        ctx.stats["exprs not built"] += 1
+        alive.remove(i)
     # 3. build, run, compare
     for _ in range(10):
         src, where = program(alive)
@@ -390,14 +317,6 @@ def pydiff(ctx, seed, n):
         t = time.time()
         code, out, err = ctx.run("build", f, "-o", exe, timeout=600)
         ctx.stats["pydiff build seconds"] += time.time() - t
-        if code == 3:  # gocheck missed it
-            lines = {int(m.group(1)) for m in re.finditer(r"\.zepto:(\d+)", err)}
-            idx = [where[l] for l in lines if l in where]
-            for i in idx:
-                ctx.report("ice", norm(err.split("\n", 2)[-1], True), f'fn main() {{\n    try {{ print({items[i][0]}) }} catch e {{ print("ERR") }}\n}}\n', err[:2000])
-            if idx:
-                alive = [i for i in alive if i not in idx]
-                continue
         if code != 0:
             classify(ctx, src, code, err, "pydiff")
             print("  the expression program does not build:", err[:500], file=sys.stderr)
@@ -493,21 +412,20 @@ def pyprog(ctx, seed, n):
             with open(ctx.out / "refused.txt", "a") as fh:
                 fh.write(f"{progs[i][0]}\n    {msg}\n")
         alive = [i for i in alive if i not in bad]
-    for _ in range(20):
-        src, where = program(alive)
-        f = ctx.file(src)
-        exe = f.with_suffix(".bin")
-        code, out, err = ctx.run("build", f, "-o", exe, timeout=600)
-        if code == 0:
-            break
-        lines = {int(m.group(1)) for m in re.finditer(r"\.zepto:(\d+)", err)}
-        bad = {where[l] for l in lines if l in where}
-        if code != 3 or not bad:
-            classify(ctx, src, code, err, "pyprog")
-            return
-        for i in bad:
-            ctx.report("ice", norm(err.split("\n", 2)[-1], True), progs[i][0] + "\nfn main() {\n    sp%d()\n}\n" % i, err[:2000])
-        alive = [i for i in alive if i not in bad]
+    def built(sub):
+        return ctx.run("build", f := ctx.file(program(sub)[0]), "-o", f.with_suffix(".bin"), timeout=120)[0] == 0
+    for i in bisect(alive, built):  # accepted, but not built
+        one = progs[i][0] + "\nfn main() {\n    sp%d()\n}\n" % i
+        code, _, err = ctx.run("build", f := ctx.file(one), "-o", f.with_suffix(".bin"), timeout=120)
+        ctx.report("ice", norm(err), one, f"exit status {code}\n{err[:2000]}")
+        alive.remove(i)
+    src, where = program(alive)
+    f = ctx.file(src)
+    exe = f.with_suffix(".bin")
+    code, out, err = ctx.run("build", f, "-o", exe, timeout=600)
+    if code != 0:
+        classify(ctx, src, code, err, "pyprog")
+        return
     try:
         r3 = subprocess.run([str(exe)], capture_output=True, timeout=300, stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
@@ -529,70 +447,8 @@ def pyprog(ctx, seed, n):
                 fh.write(f"{z}\n--- python:\n{p}\n--- want:\n{want}--- got:\n{res[i]}\n\n")
             ctx.report("pyprog", hashlib.sha1(z.encode()).hexdigest()[:8], z + "\nfn main() {\n    sp%d()\n}\n" % i,
                        f"python:\n{p}\nwant:\n{want}\ngot:\n{res[i]}")
-    if r3.returncode not in (0, 1) or "panic:" in r3.stderr.decode(errors="replace"):
+    if r3.returncode not in (0, 1):
         ctx.report("runtime", norm(r3.stderr.decode(errors="replace")), src, r3.stderr.decode(errors="replace")[:2000])
-
-
-def gocalls_part(ctx):
-    """Every function of some Go packages, called with arguments made from its signature: only compiled."""
-    progs = gocalls.programs(lambda src: ctx.run("check", ctx.file(src), timeout=120)[2])
-
-    def program(pkg, calls, alive):
-        # a call marked with # returns nothing: a statement, not a value
-        body = "".join(f"    try {{\n        {calls[i][1:] if calls[i][0] == '#' else f'let r{i} = ' + calls[i]}\n"
-                       f"    }} catch e {{\n        print(e)\n    }}\n" for i in alive)
-        return f'import go "{pkg}"\nfn main() {{\n{body}}}\n'
-
-    for pkg, _, calls in progs:
-        alive = list(range(len(calls)))
-        for _ in range(100):
-            src = program(pkg, calls, alive)
-            code, out, err = ctx.run("check", ctx.file(src), timeout=120)
-            if code == 0 or not alive or not classify(ctx, src, code, err, "gocalls " + pkg):
-                break
-            bad = {alive[(int(m.group(1)) - 3) // 5]: m.group(2) for m in re.finditer(r"(?m)^\S+?:(\d+):\d+: error: (.*)$", err)
-                   if 0 <= (int(m.group(1)) - 3) // 5 < len(alive)}
-            if not bad:
-                break
-            with open(ctx.out / "gocalls-refused.txt", "a") as fh:
-                fh.writelines(f"{calls[i]}\n    {msg}\n" for i, msg in bad.items())
-            ctx.stats["go calls refused by zepto check"] += len(bad)
-            alive = [i for i in alive if i not in bad]
-        for _ in range(50):
-            src = program(pkg, calls, alive)
-            f = ctx.file(src)
-            code, go, err = ctx.run("emit", f, timeout=120)
-            if code != 0 or not classify(ctx, src, code, err, "gocalls " + pkg):
-                break
-            g = f.with_suffix(".go")
-            g.write_text(go)
-            r = subprocess.run([str(build_gocheck(ctx)), str(REPO / ctx.a.runtime), str(g)], capture_output=True, text=True)
-            if r.returncode == 0:
-                ctx.stats["go calls compiled"] += len(alive)
-                break
-            lines = {int(m.group(1)): m.group(2) for m in re.finditer(r"\.zepto:(\d+)(?::\d+)?: (.*)", r.stdout)}
-            bad = {alive[(l - 3) // 5]: msg for l, msg in lines.items() if 0 <= (l - 3) // 5 < len(alive)}
-            if not bad:
-                ctx.report("ice", norm(r.stdout.split(": ", 2)[-1], True), src, r.stdout[:3000])
-                break
-            for i, msg in bad.items():
-                one = program(pkg, calls, [i])
-                ctx.report("ice", "go call: " + norm(msg, True), one, f"{calls[i]}\n{msg}")
-            alive = [i for i in alive if i not in bad]
-
-
-def bad_go(ctx, exprs):
-    """The first Go error for a program that prints exprs, or ""."""
-    src = "fn main() {\n" + "".join(f'    try {{ print({z}) }} catch e {{ print("ERR") }}\n' for z in exprs) + "}\n"
-    f = ctx.file(src)
-    code, go, err = ctx.run("emit", f, timeout=120)
-    if code != 0:
-        return ""
-    g = f.with_suffix(".go")
-    g.write_text(go)
-    r = subprocess.run([str(build_gocheck(ctx)), str(REPO / ctx.a.runtime), str(g)], capture_output=True, text=True)
-    m = re.search(r"FAIL \S+: (.*)", r.stdout)
-    return m.group(1) if m else ""
 
 
 def bisect(alive, ok):
@@ -650,13 +506,12 @@ def round_(ctx, seed, sizes, only, jobs):
         texts = ctx.corpus
         r = random.Random(f"mutate-{seed}")
         muts = [(f"mutant {seed}/{i}", mutate.mutate(r, r.choice(texts), texts)) for i in range(sizes["mutants"])]
-    emitted = []
     if "mutate" in only:
-        emitted += emit_many(ctx, muts, jobs)
+        build_many(ctx, muts, jobs)
     if "gen" in only:
         r = random.Random(f"gen-{seed}")
         progs = [(f"program {seed}/{i}", progen.program(r).encode()) for i in range(sizes["programs"])]
-        ok = emit_many(ctx, progs, jobs)
+        ok = build_many(ctx, progs, jobs)
         ctx.stats["generated programs"] += len(progs)
         ctx.stats["generated programs accepted"] += len(ok)
         accepted = {o for o, *_ in ok}
@@ -666,11 +521,7 @@ def round_(ctx, seed, sizes, only, jobs):
                 if code == 1:
                     with open(ctx.out / "gen-refused.txt", "a") as fh:
                         fh.write(f"== {o}: {norm(err)}\n{err[:600]}\n")
-        emitted += ok
-    if emitted:
-        bad = gocheck(ctx, emitted)
-        if "gen" in only:
-            run_programs(ctx, [e for e in ok if str(e[2].with_suffix(".go")) not in bad], sizes["runs"])
+        run_programs(ctx, ok, sizes["runs"])
     if "fmt" in only:
         items = muts[:sizes["fmt"]]
         if "gen" in only:
@@ -682,11 +533,8 @@ def round_(ctx, seed, sizes, only, jobs):
         pydiff(ctx, seed, sizes["exprs"])
     if "pyprog" in only:
         pyprog(ctx, seed, sizes["shorts"])
-    if "gocalls" in only and not ctx.stats["rounds"]:  # the same every round
-        gocalls_part(ctx)
     ctx.stats["rounds"] += 1
-    if ctx.a.long:  # keep the disk use of a long run to one round's worth (~600 MB)
-        shutil.rmtree(ctx.env["GOCACHE"], ignore_errors=True)
+    if ctx.a.long:  # keep the disk use of a long run to one round's worth
         for d in ctx.tmp.glob("f*"):
             shutil.rmtree(d, ignore_errors=True)
     print(f"round {seed}: {time.time() - t0:.1f} s", file=sys.stderr)
@@ -700,7 +548,7 @@ def main():
     ap.add_argument("--seed", type=int, default=None)
     ap.add_argument("--rounds", type=int, default=None)
     ap.add_argument("--seconds", type=int, default=1800)
-    ap.add_argument("--only", default="mutate,gen,fmt,pydiff,pyprog", help="also: gocalls (Go packages, slow)")
+    ap.add_argument("--only", default="mutate,gen,fmt,pydiff,pyprog")
     ap.add_argument("--jobs", type=int, default=3)
     ap.add_argument("--mutants", type=int)
     ap.add_argument("--programs", type=int)
@@ -710,19 +558,18 @@ def main():
     ap.add_argument("--shorts", type=int, help="short programs compared with Python")
     ap.add_argument("--out", default=str(REPO / "build/fuzz-out"))
     ap.add_argument("--bench", help="folder with more programs to mutate (default: ../zepto-bench/results)")
-    ap.add_argument("--runtime", default="runtime", help="runtime folder of the compiler, relative to the repository")
     ap.add_argument("--all-known", action="store_true", help="also generate what known findings are about")
     a = ap.parse_args()
     if a.all_known:
         exprgen.KNOWN_ON.update(exprgen.KNOWN)
     if a.quick:
-        sizes = dict(mutants=500, programs=120, runs=4, fmt=250, exprs=2000, shorts=150)
+        sizes = dict(mutants=500, programs=120, runs=120, fmt=250, exprs=2000, shorts=150)
         seed, rounds = 1 if a.seed is None else a.seed, a.rounds or 1
     elif a.long:
-        sizes = dict(mutants=4000, programs=600, runs=20, fmt=1500, exprs=6000, shorts=600)
+        sizes = dict(mutants=4000, programs=600, runs=600, fmt=1500, exprs=6000, shorts=600)
         seed, rounds = 1000 if a.seed is None else a.seed, a.rounds or 10**9
     else:
-        sizes = dict(mutants=1000, programs=200, runs=6, fmt=400, exprs=3000, shorts=300)
+        sizes = dict(mutants=1000, programs=200, runs=200, fmt=400, exprs=3000, shorts=300)
         seed, rounds = 1 if a.seed is None else a.seed, a.rounds or 1
     for k in sizes:
         if getattr(a, k) is not None:
@@ -731,8 +578,6 @@ def main():
     ctx = Ctx(a)
     ctx.out.mkdir(parents=True, exist_ok=True)
     only = set(a.only.split(","))
-    if a.long and a.only == ap.get_default("only"):
-        only.add("gocalls")
     ctx.corpus = corpus(ctx) if only & {"mutate", "fmt"} else []
     ctx.stats["corpus programs"] = len(ctx.corpus)
     t0 = time.time()

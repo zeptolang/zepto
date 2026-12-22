@@ -1,0 +1,45 @@
+# polls: 9 routes, 4 tables. Input that does not fit its type or rule is answered with 400.
+
+GET /health () -> str
+
+POST /login (body: Login) -> {str: str}
+    errors: 401 wrong name or password
+    changes: Session
+
+GET /polls (q: str = "", sort: str("new" | "question") = "new", limit: int(1..100) = 20) -> [PollOut]
+
+POST /polls (body: NewPoll) -> 201 PollOut
+    reads: bearer token
+    errors: 401 log in first
+    changes: Poll
+
+PATCH /polls/{id} (id: int, open: bool = body) -> 204
+    reads: bearer token
+    errors: 401 log in first; 403 this is not your poll; 404 no such poll
+    changes: Poll
+
+DELETE /polls/{id} (id: int) -> 204
+    reads: bearer token
+    errors: 401 log in first; 403 this is not your poll; 404 no such poll
+    changes: Poll
+
+GET /polls/{id}/page (id: int) -> Html
+    errors: 404 no such poll
+
+POST /polls/{id}/votes (id: int, option: int = body) -> 204
+    reads: bearer token
+    errors: 400 no such option; 401 log in first; 404 no such poll; 409 this poll is closed
+    changes: Vote
+
+POST /register (body: Login) -> 201 {str: int}
+    errors: 409 this name is taken
+    changes: User
+
+Login = { username: str(3..20, "[a-z0-9]+"), password: str(8..100) }
+NewPoll = { question: str(1..200), options: [str(1..80)](2..10) }
+PollOut = { id: int, question: str, options: [str], open: bool, votes: [int] }
+
+table Poll { owner_id: User.id cascade, question: str, options: [str], open: bool = true, created_at: int }
+table Session { hash: str unique, user_id: User.id cascade }
+table User { username: str unique, password: str }
+table Vote { poll_id: Poll.id cascade, user_id: User.id cascade, option: int, unique(poll_id, user_id) }

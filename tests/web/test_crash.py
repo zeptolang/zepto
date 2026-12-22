@@ -1,22 +1,26 @@
 """What the service does when the disk fails, and what it refuses to start on.
 
-    python3 tests/web/test_crash.py SERVICE        SERVICE: the compiled tests/web/store.zepto
+    python3 tests/web/test_crash.py path/to/zepto
 
 - a full disk: the change is refused with 500 and undone, no half line stays in the file, and the
   next change after there is room again is stored (the limit is the file size limit of the process);
-- an fsync that fails (the runtime fails it while a file named by ZEPTO_TEST_FSYNC exists): the answers
+- an fsync that fails (the runtime of tests/test_runtime.sh, ZEPTO_TEST_RT, fails it while a file named by
+  ZEPTO_TEST_FSYNC exists; without that runtime this part is left out): the answers
   that waited become 500, the service goes back to what is on the disk, changes answer 503 and
   reads keep working until the disk takes a write again; nothing that was refused comes back;
 - a second service on the same data folder does not start;
 - two rows with the same unique value in the file: the service does not start and names both.
 """
-import os, subprocess, sys, tempfile
+import os, shutil, subprocess, sys, tempfile
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from hunt_lib import hooks
 from webtest import Server
 
-binary = os.path.abspath(sys.argv[1])
-flag = os.path.join(tempfile.mkdtemp(prefix="crash-"), "fail")
+hooked = hooks()
+tmp = tempfile.mkdtemp(prefix="crash-")
+binary, flag = os.path.join(tmp, "store"), os.path.join(tmp, "fail")
+subprocess.run([os.path.abspath(sys.argv[1]), "build", Path(__file__).resolve().parent / "store.zepto", "-o", binary], check=True, env=hooked)
 os.environ["ZEPTO_TEST_FSYNC"] = flag
 s = Server([binary]).start()
 f = Path(s.dir, "tables.jsonl")
@@ -49,19 +53,22 @@ else:
     check(add("c").status == 201, "a third item"); print("no prlimit here: the full disk was not tested")
 
 # --- an fsync that fails ---
-Path(flag).write_text("")
-lost = s.parallel([lambda i=i: add(f"lost{i}").status for i in range(8)])
-check(lost[0] == 500 or 500 in lost, "an answer whose change is not on the disk is 500", lost)
-check(all(x in (500, 503) for x in lost), "no change is confirmed while the disk fails", lost)
-got = s.get("/items")
-check(got.status == 200 and [i["name"] for i in got.json()] == ["a", "b", "c"], "reads keep working and show what is on the disk", got.status, got.text)
-check(add("refused").status == 503, "changes answer 503 while the disk fails")
-check(s.post("/inc/1").status == 503 and s.get("/items/1").json()["n"] == 0, "also changes of rows")
-os.unlink(flag)
-back = add("d")
-check(back.status == 201 and back.json()["id"] == 4, "the disk works again: the change is stored", back.status, back.text)
-check(names() == ["a", "b", "c", "d"], "nothing that was refused came back", names())
-check("cannot store the data" in s.output(), "the failure is in the log", s.output())
+if hooked:
+    Path(flag).write_text("")
+    lost = s.parallel([lambda i=i: add(f"lost{i}").status for i in range(8)])
+    check(lost[0] == 500 or 500 in lost, "an answer whose change is not on the disk is 500", lost)
+    check(all(x in (500, 503) for x in lost), "no change is confirmed while the disk fails", lost)
+    got = s.get("/items")
+    check(got.status == 200 and [i["name"] for i in got.json()] == ["a", "b", "c"], "reads keep working and show what is on the disk", got.status, got.text)
+    check(add("refused").status == 503, "changes answer 503 while the disk fails")
+    check(s.post("/inc/1").status == 503 and s.get("/items/1").json()["n"] == 0, "also changes of rows")
+    os.unlink(flag)
+    back = add("d")
+    check(back.status == 201 and back.json()["id"] == 4, "the disk works again: the change is stored", back.status, back.text)
+    check(names() == ["a", "b", "c", "d"], "nothing that was refused came back", names())
+    check("cannot store the data" in s.output(), "the failure is in the log", s.output())
+else:
+    check(add("d").status == 201, "a fourth item")
 s.restart()
 check(names() == ["a", "b", "c", "d"], "after a restart", names())
 
@@ -82,5 +89,5 @@ check(f.read_bytes().startswith(good), "and the file is left alone")
 f.write_bytes(good)
 s.start()
 check(names() == ["a", "b", "c", "d", "e"], "the service starts on the good file", names())
-s.close(); os.rmdir(os.path.dirname(flag))
+s.close(); shutil.rmtree(tmp)
 print(f"crash: {checks} checks pass")

@@ -1,0 +1,30 @@
+# `for line in read_lines()` takes one line at a time, `len(list(s))` counts without making the characters: both must
+# give what the list gives.
+fn shout(s: str) -> [str] {
+    return list(s.upper())
+}
+
+fn count(s: str?) -> int {
+    if s == none { return -1 }
+    return len(list(s))
+}
+
+fn main() {
+    let n = 0
+    for line in read_lines() {
+        n += 1
+        if line == "skip" { continue }
+        if line == "stop" { break }
+        let words = 0
+        for w in line.split() {
+            if w == "x" { break }
+            words += 1
+        }
+        print(f"{n}: {len(line)} bytes, {len(list(line))} characters, {words} words, {to_json(line)}")
+    }
+    for line in read_lines() {
+        print("never: what is left is gone, " + line)
+    }
+    print(n, len(read_lines()))
+    print(len(list("")), len(list("жук\n中")), len(shout("abc")), len(list([1, 2])), len(list({"a": 1})), count(none), count("é"))
+}

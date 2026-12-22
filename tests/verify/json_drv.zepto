@@ -1,0 +1,44 @@
+# Reads lines "KIND<TAB>JSON" and prints what parse_json and to_json make of them, or the error. The driver json_check.py
+# compares it with Python's json and with other builds.
+enum Shape { Dot, Circle(r: float), Pair(int, str), Box(p: Pt, tags: [str]) }
+struct Pt { x: int, y: int }
+struct In { id: int, name: str, price: float, on: bool }
+struct Def { a: int = 7, b: str = "dflt", c: [int] = [1, 2], d: {str: int} = {"k": 1}, e: float = 0.5, f: int?, g: bool = true }
+struct Nest { id: int, in_: In?, defs: [Def], m: {str: [In]}, t: (int, str, bool), s: Shape = Dot, big_: big = 5 }
+struct Ruled { n: int(0..100), s: str(1..5), r: float(0.0..1.0) = 0.5, k: str("a" | "b") = "a", l: [int](1..3) = [1] }
+
+fn one(kind: str, text: str) -> str {
+    match kind {
+        "json" => { let v: Json = parse_json(text); return to_json(v) }
+        "int" => { let v: int = parse_json(text); return to_json(v) }
+        "float" => { let v: float = parse_json(text); return to_json(v) }
+        "str" => { let v: str = parse_json(text); return to_json(v) + " " + str(len(v)) }
+        "bool" => { let v: bool = parse_json(text); return to_json(v) }
+        "big" => { let v: big = parse_json(text); return to_json(v) }
+        "ints" => { let v: [int] = parse_json(text); return to_json(v) }
+        "floats" => { let v: [float] = parse_json(text); return to_json(v) }
+        "strs" => { let v: [str] = parse_json(text); return to_json(v) }
+        "optints" => { let v: [int?] = parse_json(text); return to_json(v) }
+        "msi" => { let v: {str: int} = parse_json(text); return to_json(v) }
+        "mis" => { let v: {int: str} = parse_json(text); return to_json(v) }
+        "tup" => { let v: (int, float, str) = parse_json(text); return to_json(v) }
+        "in" => { let v: In = parse_json(text); return to_json(v) }
+        "ins" => { let v: [In] = parse_json(text); return to_json(v) + to_json(v, indent=2) }
+        "def" => { let v: Def = parse_json(text); return to_json(v) }
+        "defs" => { let v: [Def] = parse_json(text); return to_json(v) }
+        "nest" => { let v: Nest = parse_json(text); return to_json(v) + to_json(v, indent=1) }
+        "shape" => { let v: Shape = parse_json(text); return to_json(v) }
+        "shapes" => { let v: [Shape] = parse_json(text); return to_json(v) }
+        "ruled" => { let v: Ruled = parse_json(text); return to_json(v) }
+        _ => { return "no kind" }
+    }
+    return ""
+}
+
+fn main() {
+    for line in read_all().split("\x01") {
+        let i = line.find("\t")
+        if i < 0 { continue }
+        try { print("ok", one(line[:i], line[i + 1:]), end="\x01") } catch e { print("ERR", e, end="\x01") }
+    }
+}

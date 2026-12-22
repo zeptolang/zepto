@@ -1874,7 +1874,7 @@ static __attribute__((noinline)) void jbuf_grow(Buf *b, i64 extra) {
 }
 
 static inline u8 *jbuf_reserve(Buf *b, i64 extra) {
-    if (__builtin_expect(b->cap - b->n < extra, 0)) jbuf_grow(b, extra);
+    if (__builtin_expect(LONE(b->cap) - b->n < extra, 0)) jbuf_grow(b, extra);
     return b->p + b->n;
 }
 

@@ -20,6 +20,18 @@ u64 store_room(void *p);     // the same for a block that is there
 void store_free(void *p);
 void store_retire(void *p);
 
+typedef struct MapHead { // the beginning of the struct in map.c
+    i64 count, n, cap;
+    u64 *es;
+    u32 *idx;
+    i64 isize, used;
+    Desc *kd;
+    i64 kkind, vkind;
+    u64 *dead;
+    u32 last;
+    u8 how, pair;
+} MapHead;
+
 // --- values (pack.c) ---
 
 // A copy of v as one block, or v itself if it needs none (an int, none, "", an enum without values). False if there is no
@@ -31,11 +43,6 @@ bool store_clone(Desc *d, u64 v, u64 *out);
 // Whether v is still what it was when store_clone made `clone` of it. A text does not change, so none is read. When in doubt
 // (there is no memory to look) the answer is no.
 bool store_same(Desc *d, u64 v, u64 clone);
-// Whether two values that store_pack gave have the same in them, also the same order.
-bool store_alike(Desc *d, u64 v, u64 other);
-// Makes a list, map, set, struct or tuple of the program again what v is, in its place, because a method of it may go on.
-// Returns it, or v if `mine` is none of these.
-u64 store_put_back(Desc *d, u64 mine, u64 v);
 // The block of a value that store_pack gave, or 0 if it has none.
 void *store_block(Desc *d, u64 v);
 #endif

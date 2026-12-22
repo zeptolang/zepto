@@ -168,11 +168,11 @@ static void request_over(void) { // use after this is an error that ASan reports
     while (nwaiting) free(waiting[--nwaiting]), blocks--;
 }
 
-// Every block that the tables took is given back once they are empty (three buffers of pack.c may stay).
+// Every block that the tables took is given back once they are empty (three buffers of pack.c and one of parts.c may stay).
 static bool blocks_left(const char *when) {
     tables_reset();
     request_over();
-    if (blocks <= 3) return false;
+    if (blocks <= 4) return false;
     printf("FOUND: %lld blocks are left %s\n", (long long)blocks, when);
     return true;
 }

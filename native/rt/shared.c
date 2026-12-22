@@ -316,10 +316,6 @@ static bool map_twice(u64 bytes, i64 *read, i64 *write) {
 bool shared_open(u64 bytes) {
     i64 r, w;
     bytes = (bytes < 16 << 20 ? 16 << 20 : bytes) & ~(u64)(SPAGE - 1);
-    if (head) { // what another folder had: nobody points to it any more
-        sys_munmap(shared_base, shared_bytes), sys_munmap(shared_base + shared_shift, shared_bytes);
-        head = 0, shared_base = 0, shared_bytes = 0;
-    }
     if (!map_twice(bytes, &r, &w)) return false;
     shared_base = (u8 *)r, shared_bytes = bytes, shared_shift = w - r;
     head = (Head *)w;
@@ -337,6 +333,12 @@ bool shared_open(u64 bytes) {
     free_run(1, npages - 1);
     shared_done();
     return true;
+}
+
+void shared_close(void) {
+    if (!head) return;
+    sys_munmap(shared_base, shared_bytes), sys_munmap(shared_base + shared_shift, shared_bytes);
+    head = 0, shared_base = 0, shared_bytes = 0;
 }
 
 void *shared_area(void) {

@@ -1345,14 +1345,15 @@ void tables_opened(void) {
     data_is_open = true;
     i64 left = 0;
     for (i64 i = 0; i < program->ntables; i++) left += all_tables[i]->n;
-    if (!view_on || left) return;
-    for (i64 i = 0; i < program->ntables; i++) { // the rows of this folder are read into trees of this worker, until tables_share
+    if (view_on && left) return; // data_open refuses that
+    for (i64 i = 0; view_on && i < program->ntables; i++) { // the rows of this folder are read into trees of this worker, until tables_share
         Table *t = all_tables[i];
         for (i64 c = 0; c < t->d->ncols; c++)
             if (t->index[c]) index_drop(t, c);
         ids_free(&t->rows);
     }
     view_on = false;
+    shared_close(); // before the next journal process is forked, which would keep it
 }
 
 void table_set_last(TableDecl *d, i64 id) {

@@ -854,6 +854,7 @@ void data_open(Str *dir) {
     u64 ignore[4] = {1, 0, 0, 0}; // SIGXFSZ: a file that may not grow (ulimit -f) fails the write, and does not end the program
     if (rt_os == 0) sys_linux(134, 25, (i64)ignore, 0, 8, 0, 0);
     else sys_darwin(46, 25, (i64)ignore, 0, 0, 0, 0);
+    data_close(); // a serve() that failed after it had opened its folder: that one is over
     tables_opened();
     make_dirs(dir, 0700);
     for (i64 i = 0; i < program->ntables; i++)
@@ -886,6 +887,8 @@ void data_open(Str *dir) {
         fail(rt_sprintf("cannot store the data: %s", e));
     }
     journal.size = journal.done_size = size;
+    journal.done = journal.given = journal.seq; // nothing waits for this disk yet, whatever a folder before has left
+    journal.broken = journal.moved = false;
     journal.open = true;
     jproc_open(path, journal.fd, size, journal.seq);
     if (jproc_wanted() && !tables_share(journal.seq)) fail(S("there is not enough memory to share the tables"));

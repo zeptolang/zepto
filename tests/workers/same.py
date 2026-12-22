@@ -17,12 +17,12 @@ BOX = tempfile.mkdtemp(prefix="same-"); running = set(); resource.setrlimit(reso
 class Different(Exception): pass
 
 class Server:
-    def __init__(self, exe, folder, workers, second=None, **env):
+    def __init__(self, exe, folder, workers, more=(), **env):
         self.folder, self.file, self.flag, self.workers = folder, folder + "/tables.jsonl", folder + ".flag", workers
         if os.path.exists(self.flag): os.remove(self.flag) # nothing had to be stored any more
         with socket.socket() as s: s.bind(("127.0.0.1", 0)); self.port = s.getsockname()[1]
         self.out, self.err = open(folder + ".out", "ab"), open(folder + ".err", "ab")
-        os.makedirs(folder, exist_ok=True); self.p = subprocess.Popen([BOX + "/" + exe, str(self.port), folder] + [second] * (second is not None), stdout=self.out, stderr=self.err,
+        os.makedirs(folder, exist_ok=True); self.p = subprocess.Popen([BOX + "/" + exe, str(self.port), folder] + [*more], stdout=self.out, stderr=self.err,
                                   env={**os.environ, "ZEPTO_WORKERS": str(workers), "ZEPTO_TEST_FSYNC": self.flag, **{k: str(v) for k, v in env.items()}})
         running.add(self.p); self.c = None; end = time.time() + 60
         while self.p.poll() is None and time.time() < end:
@@ -30,6 +30,12 @@ class Server:
             except OSError: time.sleep(.004)
         raise Different(f"workers {workers}: it does not start ({self.p.poll()}): {self.said()}")
 
+    def until(self, there): # until somebody listens, or nobody does
+        end = time.time() + 30
+        while self.p.poll() is None and time.time() < end:
+            with socket.socket() as k:
+                if (k.connect_ex(("127.0.0.1", self.port)) == 0) == there: return
+            time.sleep(.004)
     def said(self): return open(self.folder + ".err", errors="replace").read()[-500:]
     def conn(self): return http.client.HTTPConnection("127.0.0.1", self.port, timeout=60)
     def ask(self, method, path, body=None, c=None):
@@ -106,24 +112,29 @@ def half_stored(): # one line is on the disk, the fsync of the next one fails, a
         if got["A"][0] == 200 != got["B"][0]: return
     raise Different("half stored: this is no test: the fsync did not fail at the right moment in 6 goes")
 
-def second_folder(): # serve() again with another folder, on which the migrates have to run; then a disk that fails at the first change
-    for what, first in (("nothing before", []), ("one row before", [o("node", s="p1")]), ("many before", FIVE + [o("leaf", 1, 1), o("link", 2, o=1), o("log", s="x", o=1)])):
-        for lose in (False, True):
-            d = two("second"); b = [x + ".b" for x in d]; both("the old data", b, lambda s: [s.run(*FIVE, o("leaf", 1, 1), o("link", 3, o=5))], exe="old")
-            def go(w):
-                s = Server("new", d[w], w, second=b[w]); out = [s.run(*first)] if first else []
-                if lose: out.append(s.ask("POST", "/set?n=-1"))
-                s.p.send_signal(signal.SIGTERM); end = time.time() + 30; s.c.close(); a = (0, "")
-                while s.p.poll() is None and time.time() < end and "from migrate" not in str(a[1]): time.sleep(.02); a = s.ask("GET", "/nodes")
-                out += s.rows()
-                if lose: s.lose()
-                out += [s.run(o("node", s="new", n=7))] + s.rows() + [s.run(o("node", s="newer", n=8), o("by kind", n=0), o("node gone", 2))] + s.rows(); code = s.stop()
-                s = Server("new", b[w], w); out += s.rows(); s.stop(); return out, code, lines(b[w] + "/tables.jsonl")
-            with ThreadPoolExecutor(2) as pool: x, y = pool.map(go, (0, 1))
-            if x != y:
-                i = next((i for i, (p, q) in enumerate(zip(x[0], y[0])) if p != q), -1); raise Different(f"a second folder, {what}, disk fails {lose}: answer {i}, exit codes {x[1], y[1]}\n    without: {str(x[0][i])[:300]}\n    with:    {str(y[0][i])[:300]}\n    {open(d[1] + '.err').read()[-300:]}")
-            names = [r["name"] for r in json.loads(x[0][-5][1])]; want = ["p1", "p3", "p4", "p5", "from migrate"] + ["new"] * (not lose) + ["newer"]
-            if names != want: raise Different(f"a second folder, {what}, disk fails {lose}: there are {names}, not {want}")
+def second_folder(): # serve() again with another folder, on which the migrates have to run, and with one more in between that fails
+    last = o("node", s="newer", n=8), o("by kind", n=0), o("node gone", 2)
+    with socket.socket() as taken:
+        taken.bind(("127.0.0.1", 0)); taken.listen(); port = taken.getsockname()[1]
+        for what, first in (("nothing before", []), ("one row before", [o("node", s="p1")]), ("many before", FIVE + [o("leaf", 1, 1), o("link", 2, o=1), o("log", s="x", o=1)])):
+            for lose, refused in ((False, False), (True, False), (False, True), (True, True)): # the first change of the second folder is lost; one is refused
+                name = f"a second folder, {what}, disk fails {lose}, one refused {refused}"; d, b, c = (two("second") for _ in "123")
+                for x in (b, c): both("the old data", x, lambda s: [s.run(*FIVE, o("leaf", 1, 1), o("link", 3, o=5))], exe="old")
+                def go(w):
+                    s = Server("new", d[w], w, more=[b[w]] + [c[w], str(port)] * refused, **({"ZEPTO_TEST_SYNC_MS": 100} if lose else {})); out = [s.run(*first)] if first else []
+                    if lose: out.append(s.ask("POST", "/set?n=-1"))
+                    s.p.send_signal(signal.SIGTERM); end = time.time() + 40; s.c.close(); a = (0, "")
+                    if lose: s.until(False), s.until(True), s.lose() # at once: an fsync for nothing would meet it
+                    while s.p.poll() is None and time.time() < end and "from migrate" not in str(a[1]): time.sleep(.02); a = s.ask("GET", "/nodes")
+                    out += s.rows() + [s.run(o("node", s="new", n=7))] + s.rows() + [s.run(*last)] + s.rows(); code = s.stop(); files = []
+                    for x in [b] + [c] * refused: s = Server("new", x[w], w); out += s.rows(); s.stop(); files.append(lines(x[w] + "/tables.jsonl"))
+                    return out, code, open(d[w] + ".out").read(), files
+                with ThreadPoolExecutor(2) as pool: x, y = pool.map(go, (0, 1))
+                if x != y:
+                    i = next((i for i, (p, q) in enumerate(zip(x[0], y[0])) if p != q), -1); raise Different(f"{name}: answer {i}, exit codes {x[1], y[1]}\n    without: {str(x[0][i])[:300]} {x[2][-200:]}\n    with:    {str(y[0][i])[:300]} {y[2][-200:]}\n    {open(d[1] + '.err').read()[-300:]}")
+                names = lambda a: [r["name"] for r in json.loads(a[1])]; old = ["p1", "p2", "p3", "p4", "p5", "from migrate"]; at = -10 if refused else -5
+                for got, want in [(names(x[0][at]), old[:1] + old[2:] + ["new"] * (not lose) + ["newer"])] + [(names(x[0][-5]), old)] * refused:
+                    if got != want: raise Different(f"{name}: there are {got}, not {want}")
 
 def anew(): # at which change is the file written anew, if lines are lost before, or the new file cannot take the place?
     def fill(s, k):

@@ -174,15 +174,25 @@ route GET "/slow" (ms: int) -> int { let end = now_ms() + ms; let n = 0; while n
 fn many(times: int) { for i in range(times) { call("POST", f"/long?n={i}") } }
 route POST "/long" (n: int) -> int { Log.get(1)!.text = "x" * (200000 + n); return n }
 
+fn empty(half: bool) { # half of the deletes are over, but stored nowhere, or all are still open
+    for l in Log { l.delete() }
+    for l in Leaf { l.delete() }
+    for n in Node { n.link_id = none; n.parent_id = none }
+    if half { call("GET", "/logs") }
+    for n in [n for n in Node] { n.delete() }
+}
+
 fn main() {
     serve(port=int(args()[0]), data=args()[1], max_body=20000000)
     if len(args()) > 2 { # and now another folder: the tables must be empty for it
-        if later == 0 { call("POST", "/set?n=5") } # half of the deletes are stored nowhere, the other half is not even over
-        for l in Log { l.delete() }
-        for l in Leaf { l.delete() }
-        for n in Node { n.link_id = none; n.parent_id = none }
-        if later == 0 { call("GET", "/logs") }
-        for n in [n for n in Node] { n.delete() }
+        if later == 0 { call("POST", "/set?n=5") }
+        empty(later == 0)
+        if len(args()) > 3 { # one that cannot be served, because its port is taken
+            try { serve(port=int(args()[4]), data=args()[3]) } catch e { print(e) }
+            print(len(Node), len(Log), call("POST", "/set?n=6").status, call("POST", "/set?n=7").status)
+            Node.add(name="nowhere", pos=(-3, ""))
+            empty(false)
+        }
         return serve(port=int(args()[0]), data=args()[2])
     }
     # The data is stored and the folder is closed. What happens now lives on in the memory only.

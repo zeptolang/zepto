@@ -3372,15 +3372,21 @@ fn ch_leaks(d: ChCompare) {
     }
     for t in ch_tables(d.o.c) + ch_tables(d.n.c) {
         for f in t.fields {
-            if f.ref != "" and f.name in columns { columns.remove(f.name) }  # it only says which row
+            if (f.ref != "" or f.name.endswith("_id")) and f.name in columns {
+                columns.remove(f.name)
+            }  # it only says which row
         }
     }
-    for r in d.n.decls.values() {
+    let tables = {t.name for t in ch_tables(d.o.c)}
+    for key, r in d.n.decls.items() {
         if r.ret == none { continue }
         let now: {str} = set()
         ch_shown(d.n.c, r.ret!, now, set())
         for x in sorted_list(now) {
             if x in columns {
+                # the walk may know which column it is: perhaps one of a new table
+                let told = [c.split(".")[0] for c in d.n.routes[key].out.told if c.endswith("." + x)]
+                if len(told) > 0 and not any([t in tables for t in told]) { continue }
                 d.out.rights.append(Change(f"{r.method} {r.path}", f"the answer has `{x}`: a column of {columns[x]} that no answer had", "", d.n.at(r.pos)))
             }
         }

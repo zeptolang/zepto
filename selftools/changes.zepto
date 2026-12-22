@@ -435,6 +435,7 @@ struct ChWalk {
     leaps: [(int, {str: ChVal})] = []  # how `break` and `continue` left its body
     broke: bool = false  # by `break`
     loops: int = 0  # how many loops the code stands in
+    sent: int = ch_yes  # that the body has the fields that must be sent
 
     fn atom(self, s: str, show: str) -> int {
         let k = ch_short(s)
@@ -478,6 +479,9 @@ struct ChWalk {
     # sets notes that a column gets a value that the request brings.
     fn sets(self, table: str, col: str, v: ChVal, at: Pos) {
         if table == "" or self.ended { return }
+        if v.s.startswith("\"") and not (v.s.startswith("\"{") and ch_close(v.s, 1) == len(v.s) - 2) {
+            return
+        }  # a text put together
         let from: {str} = {v.s}
         if v.f != none { ch_atoms(v.f!, from) }
         if any([len(ch_sent(x)) > 0 for x in from]) {
@@ -571,8 +575,10 @@ struct ChWalk {
             self.pc = before + [way]
             self.env = env.copy()
             self.ended = false
-            if way == ch_no { self.end() }
-            let v = if way == ch_no { ChVal("", "") } else { code() }
+            let here = if way == ch_no { ch_no } else { self.when() }
+            let never = way == ch_no or here == ch_no and ch_forms.room > 0  # after what was found out before
+            if never { self.end() }
+            let v = if never { ChVal("", "") } else { code() }
             return (v, self.env, self.pc[len(before):], self.ended)
         }
         let a, env_a, pc_a, end_a = follow(cond, yes)
@@ -1539,7 +1545,7 @@ struct ChWalk {
             if s.name != name { continue }
             for cols in [[f.name] for f in s.fields if f.unique] + [[x.0 for x in u.cols] for u in s.uniques] {
                 let own = sorted([self.renamed.get(t + "." + c) ?? c for c in cols])
-                if self.ended or not all([c in parts for c in own]) or any(["random_token(" in parts[c].s for c in own]) {
+                if self.ended or not all([c in parts for c in own]) or any(["new " in parts[c].s or ch_calculated(parts[c].s, ch_forms.tables) for c in own]) {
                     continue
                 }
                 let there = ch_and(ch_not(self.row_with(t, name, [(c, parts[c]) for c in own], p).gone), ch_all([ch_not(parts[c].gone) for c in own]))
@@ -2535,8 +2541,11 @@ struct ChCompare {
             n.shows.setdefault(b, n.shows.get(a, a))
         }
         let place = self.n.decls[ch_blank(what)].pos
-        let all_o = ch_any([d.when for d in o.out.denies])
-        let all_n = ch_any([d.when for d in denies_n])
+        # a body without a field that must be sent is refused before
+        o.sent = ch_must(self.o, self.o.decls[ch_blank(what)])
+        n.sent = ch_must(self.n, self.n.decls[ch_blank(what)])
+        let all_o = ch_or(ch_any([d.when for d in o.out.denies]), ch_not(o.sent))
+        let all_n = ch_or(ch_any([d.when for d in denies_n]), ch_not(n.sent))
         let said = self.refusals(what, o, n, denies_o, denies_n, all_o, all_n, place)
         if self.hard(o, n) { return }
         self.lists(what, o, n, to)
@@ -2659,7 +2668,7 @@ struct ChCompare {
             }
             # the check that has taken its place: not one that was there before
             let like = ch_like(d, was, now)
-            let lost = ch_real(ch_and(d.when, ch_not(all_n)))
+            let lost = ch_real(ch_and(ch_and(d.when, o.sent), ch_not(all_n)))
             if self.hard(o, n) { lost = if len(like) == 0 { ch_yes } else { ch_no } }
             if lost != ch_no {
                 let who: {str} = set()
@@ -2719,7 +2728,7 @@ struct ChCompare {
                 continue
             }
             let like = ch_like(d, now, was)
-            let more = ch_real(ch_and(d.when, ch_not(all_o)))
+            let more = ch_real(ch_and(ch_and(d.when, n.sent), ch_not(all_o)))
             if self.hard(o, n) { more = if len(like) == 0 { ch_yes } else { ch_no } }
             let text = f"now refuses with {name(d)} if {ch_cut(d.show)}"
             if more == ch_no or text in told or any([f"refuses with {name(d)} if {ch_cut(d.show)}; it was" in t for t in told]) {
@@ -2942,7 +2951,7 @@ struct ChTypes {
         }
     }
 
-    fn fields(self, at: str, xs: [Param], ys: [Param], partial: bool) {
+    fn fields(self, at: str, xs: [Param], ys: [Param], partial: bool, free_new: bool = false) {
         let dot = if at == "" { "" } else { at + "." }
         for f in xs {
             let same = [g for g in ys if g.name == f.name]
@@ -2964,7 +2973,7 @@ struct ChTypes {
         }
         for g in ys {
             if self.rules_only or any([f.name == g.name for f in xs]) { continue }
-            let free = g.def != none or prune(g.t!).k == KOpt or partial
+            let free = g.def != none or prune(g.t!).k == KOpt or partial or free_new
             self.say(dot + g.name, if not self.input { "is new" } elif free { "is new and may be left out" } else { f"is new and must be sent ({te_text(ch_te(g))})" }, self.input and not free)
         }
     }
@@ -2993,6 +3002,17 @@ fn ch_inputs(s: ChSide, r: RouteDecl) -> ({str: Param}, [Param], Param?) {
         if from == "body" { whole = p }
     }
     return (query, body, whole)
+}
+
+# ch_must is the condition that the body has all fields that must be sent, as far as the code asks for them.
+fn ch_must(s: ChSide, r: RouteDecl) -> int {
+    let _, fields, whole = ch_inputs(s, r)
+    if whole != none {
+        let t = ch_type(s.c, ch_te(whole!))
+        fields = fields + if t.k == "struct" { t.fields } else { [] }
+    }
+    let has = [f"body.has(\"{f.name}\")" for f in fields if f.def == none and prune(f.t!).k != KOpt]
+    return ch_all([ch_atom(a) for a in has if a in ch_forms.order])
 }
 
 fn ch_interface(d: ChCompare, what: str, o: RouteDecl, n: RouteDecl) {
@@ -3040,7 +3060,7 @@ fn ch_interface(d: ChCompare, what: str, o: RouteDecl, n: RouteDecl) {
     } else {
         let po = part(d.o, w_o)
         let pn = part(d.n, w_n)
-        t.fields("body", fo, fn_, po and pn)
+        t.fields("body", fo, fn_, po and pn, pn)
         if po and not pn { say("body: every field that has no default must be sent now", true) }
         if pn and not po { say("body: every field may be left out now", false) }
     }
@@ -3348,6 +3368,11 @@ fn ch_leaks(d: ChCompare) {
     for t in ch_tables(d.o.c) {
         for f in t.fields {
             if f.name != "id" and f.name not in had { columns.setdefault(f.name, t.name) }
+        }
+    }
+    for t in ch_tables(d.o.c) + ch_tables(d.n.c) {
+        for f in t.fields {
+            if f.ref != "" and f.name in columns { columns.remove(f.name) }  # it only says which row
         }
     }
     for r in d.n.decls.values() {

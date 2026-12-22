@@ -669,6 +669,21 @@ static void prepare_routes(Routes *rs) {
     }
 }
 
+// May a program use the value of a path parameter as the name of a file? Not with a part `..`, a `\\`, a NUL or a `/` at the
+// start: such a path belongs to no route. Other slashes may stand in it, as in /wiki/AC%2FDC.
+static bool path_value_ok(Str *u) {
+    for (i64 i = 0, part = 0; i <= u->len; i++) {
+        if (i < u->len && u->p[i] != '/') {
+            if (u->p[i] == '\\' || u->p[i] == 0) return false;
+            continue;
+        }
+        if (i - part == 2 && u->p[part] == '.' && u->p[part + 1] == '.') return false;
+        if (i == 0) return false;
+        part = i + 1;
+    }
+    return true;
+}
+
 static Route *find_route(Req *q, List **allow) {
     Str *p = q->rawpath;
     List *parts = split(p->len && p->p[0] == '/' ? str_new(p->p + 1, p->len - 1) : p, '/');
@@ -688,7 +703,7 @@ static Route *find_route(Req *q, List **allow) {
         for (i64 j = 0; j < np && ok; j++) {
             Str *pat = item(r->parts, j), *u = unescape(item(parts, j), false);
             if (pat->len && pat->p[0] == '{') {
-                if (!u || u->len == 0 || !valid_utf8(u)) ok = false;
+                if (!u || u->len == 0 || !valid_utf8(u) || !path_value_ok(u)) ok = false;
                 else {
                     if (!vars) vars = list_new(0, 8, SCAN);
                     list_push(vars, (u64)str_new(pat->p + 1, pat->len - 2));

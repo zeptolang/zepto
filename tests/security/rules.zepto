@@ -1,0 +1,31 @@
+# The service of rules.py: what a service refuses by itself.
+struct Num { n: big, of: [big] = [] }
+
+route GET "/health" () -> str {
+    return "ok"
+}
+
+route GET "/file/{name}" (name: str) -> str {
+    return f"{len(name)}:{name}"
+}
+
+route GET "/file/{folder}/{name}" (folder: str, name: str) -> str {
+    return f"{folder}|{name}"
+}
+
+route GET "/file/plain" () -> str {
+    return "plain"
+}
+
+route POST "/digits" (body: Num) -> int {
+    return len(str(body.n)) + len(body.of)
+}
+
+route POST "/text" (req: Request) -> int {
+    let x: Num = parse_json(req.text())
+    return len(str(x.n))
+}
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1])
+}

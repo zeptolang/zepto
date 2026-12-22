@@ -75,7 +75,9 @@ static void *rawalloc(size_t n) {
     return p;
 }
 
+void rt_cat_forget(u8 *lo, u8 *hi);
 static void arena_reset(void) {
+    rt_cat_forget(0, 0); // the characters that are kept lie here
     used = 0;
     for (size_t i = 0; i < nblocks; i++) free(blocks[i]);
     nblocks = 0;

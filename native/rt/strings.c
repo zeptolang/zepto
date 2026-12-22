@@ -832,7 +832,7 @@ Str *strRepeat(Str *s, i64 n) {
 
 // --- searching ---
 
-Str *str_join(Str *sep, List *l) {
+static LONG_JOB Str *str_join_job(Str *sep, List *l) {
     i64 n = l->len;
     if (n == 0) return empty();
     Str **a = l->data;
@@ -876,6 +876,11 @@ Str *str_join(Str *sep, List *l) {
         q += al;
     }
     return r;
+}
+
+Str *str_join(Str *sep, List *l) {
+    rt_long_job(l->len * 16);
+    return str_join_job(sep, l);
 }
 
 i64 strHas(Str *s, Str *sub) { return index_of(s->p, s->len, sub->p, sub->len) >= 0; }
@@ -1217,7 +1222,7 @@ static List *split_byte(Str *s, u8 sep, i64 n) {
     return sb_finish(&sb);
 }
 
-static List *gen_split(Str *s, Str *sep, i64 n) {
+static LONG_JOB List *gen_split(Str *s, Str *sep, i64 n) {
     if (sep->len == 1) return split_byte(s, sep->p[0], n);
     if (n == 0) return list_new(0, 8, SCAN);
     if (n < 0) n = count_of(s->p, s->len, sep->p, sep->len) + 1;
@@ -1241,16 +1246,18 @@ static List *gen_split(Str *s, Str *sep, i64 n) {
 
 List *str_split__(Str *s, Str *sep, i64 n) {
     if (sep->len == 0) failc("empty separator (use list(s) for the characters)");
+    rt_long_job(s->len);
     return gen_split(s, sep, n < 0 ? -1 : (i64)((u64)n + 1));
 }
 
 List *str_split_(Str *s, Str *sep) {
     if (sep->len == 0) failc("empty separator (use list(s) for the characters)");
+    rt_long_job(s->len);
     return gen_split(s, sep, -1);
 }
 
 // strings.Fields: single-pass with zero-table ASCII fast path and inline UTF-8 fallback.
-List *str_split(Str *s) {
+static LONG_JOB List *str_split_job(Str *s) {
     const u8 *p = s->p;
     i64 n = s->len;
     i64 st[64], en[64];
@@ -1355,6 +1362,11 @@ List *str_split(Str *s) {
     return split_make_small_ranges(p, st, en, k);
 }
 
+List *str_split(Str *s) {
+    rt_long_job(s->len);
+    return str_split_job(s);
+}
+
 // A line ends with \n, \r\n or \r.
 // The bytes before the first \n or \r, or all n.
 static inline i64 line_len(const u8 *s, i64 n) {
@@ -1370,7 +1382,7 @@ static inline i64 line_len(const u8 *s, i64 n) {
     return i;
 }
 
-List *str_splitlines(Str *s) {
+static LONG_JOB List *str_splitlines_job(Str *s) {
     const u8 *p = s->p;
     i64 n = s->len;
     if (n == 0) return list_new(0, 8, SCAN);
@@ -1402,6 +1414,11 @@ List *str_splitlines(Str *s) {
     }
     if (k == 1 && st[0] == 0 && en[0] == n) return split_single(s);
     return split_make_small_ranges(p, st, en, k);
+}
+
+List *str_splitlines(Str *s) {
+    rt_long_job(s->len);
+    return str_splitlines_job(s);
 }
 
 // The line of s that starts at byte *at, and *at moves to the next one; 0 at the end. `for line in read_lines()` takes

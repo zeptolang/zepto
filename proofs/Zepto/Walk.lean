@@ -307,7 +307,7 @@ def both (a b : Ends) : Ends := match a, b with
       | [], .enter a' pos' t' h', .enter a pos t h => match y.ofT a with
         | some (.sym s o) =>
           if s = frameSym ∧ y.ofS a' = some (.sym s o) ∧ pos' = pos ∧ w.cut h = some (h', 0) ∧
-              y.tries.all (fun (b, g) => !sameOffset o b && g != h && w.cut g != w.cut h) then
+              y.tries.all (fun (b, g) => !sameOffset o b && w.cut g != w.cut h) then
             go { y with t := eraseAll y.t w.T.killed, ew := y.ew + 1, eh := y.ew + 1, tries := (o, h) :: y.tries, touched := [] } (.at_ w.S t') [] (.jmp t)
           else .error s!"rt_try_enter differs: {repr (y.ofS a')} {repr pos'} / {repr (y.ofT a)} {repr pos}, or it is active"
         | _ => .error "rt_try_enter: not a frame of the function"

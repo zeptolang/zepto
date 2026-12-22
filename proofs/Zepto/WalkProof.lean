@@ -1198,7 +1198,7 @@ theorem alone_meet (H : w.Ok c0) (ih : Sound w c0 go) (I : Inv w.cut y ρ ss ts)
 
 /-- A try with another frame and another block that catches is not active. -/
 theorem TriesOk.fresh {o : Int} {h h' : Nat} (hc : cut h = some (h', 0)) : ∀ {ly : List (Int × Nat)} {ls lt : List (W × Nat)}, TriesOk E cut ly ls lt →
-    ly.all (fun (b, g) => !sameOffset o b && g != h && cut g != cut h) = true →
+    ly.all (fun (b, g) => !sameOffset o b && cut g != cut h) = true →
     ls.any (fun (b, g) => b == E.symAddr frameSym + BitVec.ofInt 64 o || g == h') = false ∧
     lt.any (fun (b, g) => b == E.symAddr frameSym + BitVec.ofInt 64 o || g == h) = false := by
   intro ly
@@ -1211,7 +1211,8 @@ theorem TriesOk.fresh {o : Int} {h h' : Nat} (hc : cut h = some (h', 0)) : ∀ {
     | (a, hs) :: rs, (a', ht) :: rt, ⟨h1, h2, h3, h4, hr⟩ =>
       subst h2 h1 h3
       simp only [List.all_cons, Bool.and_eq_true, Bool.not_eq_true', sameOffset, beq_eq_false_iff_ne, bne_iff_ne, ne_eq] at ha
-      obtain ⟨⟨⟨a1, a2⟩, a3⟩, a4⟩ := ha
+      obtain ⟨⟨a1, a3⟩, a4⟩ := ha
+      have a2 : ¬ ht = h := fun he => a3 (he ▸ rfl)
       obtain ⟨i1, i2⟩ := ih hr a4
       have a5 : ¬ hs = h' := by intro he; subst he; exact a3 (h4.trans hc.symm)
       have a1' : ¬ BitVec.ofInt 64 b = BitVec.ofInt 64 o := fun he => a1 he.symm

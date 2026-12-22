@@ -22,7 +22,9 @@ def leave_ (o : Int) : Op := call "rt_try_leave" [frame o]
 def enter_ (o : Int) (t h : Nat) (line : Nat := 0) : Exit := .enter (frame o) { line } t h
 
 /-- Functions to call: `log v` writes v and gives how much was written, 1000 more as a float, `grow` changes the memory at 0x1000 and the
-header there, `shrink` leaves no header there, `bad` fails with message 9 + its line, `seen` writes how many floats it is called with. Entering a try changes the memory, too, and fails in line 7 with the address of the frame. In the map 0x3000 a key k ≥ 8 stands at k. -/
+header there, `shrink` leaves no header there, `bad` fails with message 9 + its line, `seen` writes how many floats it is called with.
+Entering a try changes the memory, too, takes the header at 0x2000 away, and fails in line 7 with the address of the frame. In the map 0x3000
+a key k ≥ 8 stands at k. -/
 def env : Env := Env.machine (fun s => if s == frameSym then 0x9000 else 0x5000) (fun m k => if m = 0x3000 ∧ k.toNat ≥ 8 then k else 0)
   (float := (· + 1000)) fun w f args { line, args := floats, .. } => match f, args with
   | some "log", v :: _ => let out := w.out.push v.toInt; .ret (BitVec.ofNat 64 out.size) { w with out }
@@ -31,7 +33,7 @@ def env : Env := Env.machine (fun s => if s == frameSym then 0x9000 else 0x5000)
   | some "seen", _ => .ret 0 { w with out := w.out.push (floats.count true) }
   | some "bad", _ => .thrown (BitVec.ofNat 64 (9 + line)) w
   | some "overflow", args | some "badIndex", args => .thrown (BitVec.ofNat 64 (100 + line) + args.headD 0) w
-  | some "rt_try_enter", a => if line = 7 then .thrown (a.headD 0) w else .ret 0 { w.store 8 0x1000 78 with heads := w.heads.insert 0x1000 89 }
+  | some "rt_try_enter", a => if line = 7 then .thrown (a.headD 0) w else .ret 0 { w.store 8 0x1000 78 with heads := (w.heads.insert 0x1000 89).erase 0x2000 }
   | _, _ => .ret 0 w
 
 /-- What a program writes and gives back, begun at its last block with 1, 2, 3 ... in the registers; the words at 0x2000 and 0x1000 are headers. -/
@@ -208,8 +210,8 @@ def nested (o : Int) := prog [([call "bad"], .trap), ([leave_ 0], ret []), ([], 
 def sameCatch := prog [([leave_ 64, leave_ 0], ret []), ([], ret []), ([], enter_ 64 0 1), ([], enter_ 0 2 1)]
 #guard result sameCatch == some ("wrong", [], #[]) && !ok sameCatch sameCatch [at_ 3, (1, { at_ := (1, 0), catches := true })]
 -- two blocks of the target that catch for one of the source
-#guard !ok sameCatch (prog [([leave_ 64, leave_ 0], ret []), ([], ret []), ([], enter_ 64 0 4), ([], enter_ 0 2 1), ([], ret [])])
-  [at_ 4, (1, { at_ := (1, 0), catches := true })]
+#guard !ok sameCatch (prog [([leave_ 64, leave_ 0], ret []), ([], ret []), ([], enter_ 64 0 3), ([], ret []), ([], enter_ 0 2 1)])
+  [(4, { at_ := (3, 0) }), at_ 1 (catches := true), (3, { at_ := (1, 0), catches := true })]
 -- an error behind the try is not caught there
 def after (S : Bool) := prog [([leave_ 0, call "bad"], ret [n 1]), ([], ret [n 2]), ([], enter_ 0 0 1), ([], if S then .jmp 2 else ret [n 2])]
 #guard bad (after true) (after false) [at_ 3]
@@ -236,6 +238,8 @@ def twice (between : List Op) := prog [([.set 4 (.hdr 0 (n 0x1000))] ++ between,
 def again (between : List Op) := prog [([.set 4 (.hdr 0 (n 0x1000))] ++ between ++ [.set 5 (.hdr 0 (n 0x1000))], ret [r 4])]
 #guard good (twice [.store 8 (n 64) (n 1)]) (again [.store 8 (n 64) (n 1)]) [at_ 0]
 #guard bad (twice [call "shrink"]) (again [call "shrink"]) [at_ 0]
+def tried (S : Bool) := prog [((if S then [] else [.set 5 (.hdr 0 (n 0x2000))]) ++ [leave_ 0], ret []), ([], ret []), ([.set 4 (.hdr 0 (n 0x2000))], enter_ 0 0 1)]
+#guard bad (tried true) (tried false) [at_ 2, at_ 1 (catches := true)]
 -- the value of a key that was found
 #guard one ([.set 4 (.find 0 (n 0x3000) (r 0))], ret []) ([.set 4 (.find 0 (n 0x3000) (r 0)), .set 5 (.load 0 8 (r 4))], ret [])
 
@@ -254,6 +258,12 @@ def early_ (copy : List Op) (by_ : Nat := 0) (heads : Prog → Heads := headsOf)
 -- where a header is, a load of another size is no load of the header
 def once1 := { once with blocks := once.blocks.set! 3 ⟨[.set 5 (.hdr 0 (r 0)), .set 6 (.load 0 1 (r 0))], .jmp 0⟩ }
 #guard !ok (lengths [] 0) once1 lengthCuts [] (some (headsOf (lengths [] 0)))
+-- the target reads headers before the loop, and nobody uses them: the one that the source reads in the loop, another one, one by a register that
+-- gets its value in the loop
+def early1 (copy : List Op) (by_ : Nat) : Bool :=
+  let S := lengths copy 0
+  ok S { S with blocks := S.blocks.set! 3 ⟨[.set 5 (.hdr 0 (r by_))], .jmp 0⟩ } [at_ 3 [0, 1, 3], at_ 0 [0, 1, 3]] [] (some (headsOf S))
+#guard early1 [] 0 && !early1 [] 1 && !early1 [.set 0 (n 0x1000)] 0
 -- claims that are not so: nothing is read, another register is; a circle that never comes to the load
 #guard !early_ [] 0 fun _ => #[[(r 7, 9)], [(r 0, 0)], [], [(r 0, 10)]]
 #guard early_ [] 0 fun _ => #[[(r 0, 1)], [(r 0, 0)], [], [(r 0, 2)]]

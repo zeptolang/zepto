@@ -84,6 +84,8 @@ writes `if true { break }` and lengths that nobody reads, 27 were refused on 22 
   uses. To allow it, the claim would have to say less about what the collector finds.
 * **A length read earlier than a branch to which the text knows the answer** (`if 0 != 0 { len(xs) }`, or what stands behind `if true { break }` in a loop): there the program does not need the list, so the
   collector may have freed it.
+* **A list read only behind a condition that was asked before**, with a call in the loop (`if b { if b or ys[i] > 1 { f() } }`, and nothing else reads ys): `tidy` knows the
+  answer, so the machine code never reads ys and does not keep it during the call; the program still names it (1 of 7,583 random functions).
 * **A `try` that nothing can leave**, not even an error: an endless loop without a call and without a checked operation (`try { while true { x = x ^ 1 } } catch e { ... }`).
   No way leads to the block that catches, so there is nothing to claim about it (1 of 8,504 functions of random modules).
 * **A check that was known before a fused map update and is asked for again behind it**: `optimize` may drop it, the checker has forgotten it. The front end reads

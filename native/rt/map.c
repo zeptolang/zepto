@@ -7,6 +7,7 @@
 // or (tag | entry_index) with bit 31 set so tag bits filter non-matching entries before reading m->es.
 //
 // Nothing here may show in what a program does: the order is that of the entries, whatever the hash.
+#include "escape.h"
 #include "desc.h"
 #include "strings.h"
 #include "sys.h"
@@ -817,6 +818,7 @@ static void grow(Map *m) {
 
 // add_set appends an entry for a key that is not there, whose search chose slot, and stores v if pair.
 NOINLINE void add_set(Map *m, u64 k, u64 v, u64 h, u64 slot) {
+    if (m->how == STR) k = (u64)text_own((Str *)k); // it may lie in a frame: escape.h
     if (m->n == m->cap) grow(m);
     i64 i = m->n;
     if (m->isize == 0 && i < SMALL) {

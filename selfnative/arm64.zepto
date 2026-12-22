@@ -300,7 +300,7 @@ fn compile_arm64(f: Func) -> Compiled {
     if not calls and c.frame == 0 and len(on_stack) == 0 {
         c.bare = true  # it needs no frame at all
     } else {
-        let e = if len(on_stack) == 0 { early(c, f, come) } else { none }
+        let e = if len(on_stack) == 0 { early(c, f, come, al.first) } else { none }
         if e != none {
             come = e.come
             done = e.done
@@ -451,8 +451,9 @@ struct Early {
 
 # early writes the beginning of a function that often ends there, `if n < 2 { return n }` or `if map is empty`, before the frame is made: blocks
 # that call nothing and end in a branch, of which one way soon returns. The parameters are where they came in, and every other
-# value has a register that nobody uses then. At the end, all that the rest of the function needs moves to its home.
-fn early(c: Code, f: Func, params: [(int, int)]) -> Early? {
+# value has a register that nobody uses then. At the end, all that the rest of the function needs moves to its home. `first` are the values alive
+# at the start: one that is no parameter (of a match over all kinds, whose last test cannot fail) must find in its home what was there.
+fn early(c: Code, f: Func, params: [(int, int)], first: [int]) -> Early? {
     if not bare_block(f.blocks[0]) or f.blocks[0].ins[-1].op == "ret" { return none }
     let from = [0] * len(f.blocks)
     for b in f.blocks {
@@ -528,6 +529,9 @@ fn early(c: Code, f: Func, params: [(int, int)]) -> Early? {
         let p, r = v
         home[p] = r
         here.append(p)
+    }
+    for r in first {
+        if home[r] == NOWHERE and c.home[r] in free[f.cls[r]] { free[f.cls[r]] = [m for m in free[f.cls[r]] if m != c.home[r]] }
     }
     for id in parts {
         for i in f.blocks[id].ins {

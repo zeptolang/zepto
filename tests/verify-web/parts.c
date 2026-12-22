@@ -5,6 +5,7 @@
 #include "rt.h"
 #include "desc.h"
 #include "strings.h"
+#include "test_replay/off.h" // rt_http_date asks whether the service records
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

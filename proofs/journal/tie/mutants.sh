@@ -31,7 +31,7 @@ today|the last ids are lost when the file is written anew|", %d]]\n", table_last
 today|the position stays behind after a cut|r = sys_call(62, 199, fd, size, 0, 0, 0, 0);=>
 today|a write that writes nothing is a success|if (w == 0) return E_SHORT;=>if (w == 0) return 0;
 today|a short write is not continued|p += w, n -= w;=>n = 0;
-today|an interrupted fsync is a failure|} while (r == -E_INTR);~    return r < 0 ? r : 0;~}~~i64 sys_rename=>} while (0);~    return r < 0 ? r : 0;~}~~i64 sys_rename
+today|an interrupted fsync is a failure|} while (r == -E_INTR);~    return rec_io(r < 0 ? r : 0);~}~~i64 sys_rename=>} while (0);~    return rec_io(r < 0 ? r : 0);~}~~i64 sys_rename
 today|the new file is not emptied when it is opened|L_CREAT | L_TRUNC | L_WRONLY=>L_CREAT | L_WRONLY
 today|a line is written although the cut before it failed|if (was && !cut_file(journal.size)) return -2;=>if (was) cut_file(journal.size);
 today|the tables are not emptied before they are read back|tables_reset();~        Loading=>Loading

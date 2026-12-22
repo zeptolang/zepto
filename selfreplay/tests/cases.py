@@ -53,7 +53,8 @@ def rows():  # the same answers, other rows
     code, out = tool("replay", s.rec, s.other(("Note.add(text=text)", 'Note.add(text=text + "!")'))); assert code == 3, out; has(out, "stores other rows")
 
 def killed():  # the end of the recording is no failure of the request that was running
-    s = Service("killed", 'route POST "/slow" () -> int {\n    let k = 0\n    for i in range(500000000) {\n        k += len(random_token(4))\n        if i % 1000 == 0 { write_file("out.txt", str(i)) }\n    }\n    return k\n}\nroute GET "/" () -> int { return 1 }\n' + MAIN)
+    # (tokens of 16: of so many short ones one may be a word of the report, "when", and the report hides it)
+    s = Service("killed", 'route POST "/slow" () -> int {\n    let k = 0\n    for i in range(500000000) {\n        k += len(random_token(16))\n        if i % 1000 == 0 { write_file("out.txt", str(i)) }\n    }\n    return k\n}\nroute GET "/" () -> int { return 1 }\n' + MAIN)
     with s:
         s.ask("GET", "/")
         def slow():

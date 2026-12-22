@@ -48,6 +48,11 @@ void rt_fetch_test(void);
 // error, so its changes are undone.
 extern i64 (*rt_fetch_changed)(void);
 
+// rt_fetch_stored: waits until every change that the route can have seen is on the disk, before fetch writes its first
+// byte: no other service may hear of an order that is gone after a power cut. Set by serve, 0 without. False if such a
+// change was lost, or if the service stops: then fetch fails with rt_wait_why.
+extern bool (*rt_fetch_stored)(void);
+
 // TABLES. Because of that rule a route that waits in fetch has changed nothing: there is no half-done
 // change that others could see, and the state of the transaction is empty when fetch_ waits and must be
 // empty again when it goes on. Rows can have changed or gone when fetch_ returns. SPEC tells the program

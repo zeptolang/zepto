@@ -963,12 +963,14 @@ static size_t main_asan_size;
 static void *main_asan_fake;
 #endif
 
-i64 now_ms_(void);
+// The clock of the time limits: it goes on when somebody sets the time of day. Never 0, which means "none" in a Conn.
+static i64 now_s(void) { return rt_now() / 1000000000 + 1; }
+static i64 now_ms(void) { return rt_now() / 1000000; }
 
-static i64 now_s(void) {
-    i64 now_(void);
-    return now_();
-}
+// Some connection may have an answer that waits (qhead), work for the next turn (pending_work) or a time to close (linger).
+// Only then the loop looks through all connections; without it every request would pay for each client that is idle.
+// Whoever sets one of the three sets this too; web_serve takes it back when it finds none.
+static bool conns_wait;
 
 static bool conn_alive(Conn *c, u64 gen) { return c && !c->closed && c->gen == gen; }
 
@@ -1054,7 +1056,7 @@ static void queue_raw(Conn *c, Str *s, bool close, bool waitclose) {
     item->close = close;
     item->waitclose = waitclose;
     if (c->qtail) c->qtail->next = item;
-    else c->qhead = item;
+    else c->qhead = item, conns_wait = true;
     c->qtail = item;
     if (close) c->stop_read = true;
     rt_arena_on = was;
@@ -1077,7 +1079,7 @@ static void queue_answer(Conn *c, Answer *a, i64 wait, i64 arena, bool head, boo
     item->waitclose = waitclose;
     item->waits = waits;
     if (c->qtail) c->qtail->next = item;
-    else c->qhead = item;
+    else c->qhead = item, conns_wait = true;
     c->qtail = item;
     if (close || (http10 && !keep10)) c->stop_read = true;
     rt_arena_on = was;
@@ -3345,7 +3347,7 @@ static bool flush_conn(Conn *c) {
             kev(e, c->fd, -1, 2), kev(e + 4, c->fd, -2, 2); // EV_DELETE
             sc(0, 363, poll_fd, (i64)e, 2, 0, 0, 0);
         }
-        c->linger = now_ms_() + 500, c->reading = false;
+        c->linger = now_ms() + 500, c->reading = false, conns_wait = true;
         c->in = c->out = (Buf){0}, c->at = 0, c->body = 0; // many that wait must not take the memory from others
         count_in(c);
         return false;
@@ -3479,7 +3481,7 @@ static void work_now(void *p) {
     if (shutting && !c->reading && !c->active && !c->qhead && c->out.n == 0) c->closing = true;
     if (!c->active || !c->active->wait_write) {
         bool was = full(c);
-        if (flush_conn(c) && was && !full(c) && ready(c)) c->pending_work = true; // no event would come for it
+        if (flush_conn(c) && was && !full(c) && ready(c)) c->pending_work = conns_wait = true; // no event would come for it
     }
 }
 
@@ -3666,7 +3668,7 @@ static void finish_coro(Coro *co, bool run_next) {
     if (!flush_conn(resume_c)) return;
     if (ready(resume_c)) {
         if (run_next) go_on(resume_c);
-        else resume_c->pending_work = true;
+        else resume_c->pending_work = conns_wait = true;
     }
 }
 
@@ -3732,7 +3734,7 @@ static void flush_queued(Conn *c, i64 synced, bool lost_pass, bool run_next) {
     }
     if (flush_conn(c) && ready(c)) {
         if (run_next) go_on(c);
-        else c->pending_work = true;
+        else c->pending_work = conns_wait = true;
     }
 }
 
@@ -3766,7 +3768,7 @@ static void sync_and_flush(void) {
         return;
     }
     last_synced = synced;
-    for (i64 i = nconns - 1; i >= 0; i--)
+    for (i64 i = conns_wait ? nconns - 1 : -1; i >= 0; i--)
         if (i < nconns) flush_queued(conns[i], synced, false, true);
     for (Coro *co = coro_all, *next; co; co = next) {
         next = co->next;
@@ -3820,7 +3822,7 @@ static void accept_all(void) {
         if (fd == -EINTR_) continue;
         if (fd == -24 || fd == -23) { // EMFILE, ENFILE
             if (give_way()) continue;
-            listen_poll(false), listen_again = now_ms_() + 50;
+            listen_poll(false), listen_again = now_ms() + 50;
         }
         if (fd < 0) return;
         conn_new(fd);
@@ -3974,9 +3976,8 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
     rt_wait_loop = web_wait;
     rt_fetch_changed = web_fetch_changed, rt_fetch_stored = web_fetch_stored;
     pw_may_leave = web_may_leave, pw_leave = web_leave;
-    i64 stop_at_ns = 0;
+    i64 stop_at_ns = 0, now_ns = rt_now(), limits_at = 0;
     for (;;) {
-        i64 now_ns = rt_now();
         if (shutting) {
             bool busy = ncoros > 0;
             for (i64 i = 0; i < nconns && !busy; i++)
@@ -4002,19 +4003,22 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
         }
         // Compute earliest wakeup deadline across coroutines, every timers, lingering closes, SIGTERM, and queued answers
         i64 wait_ns = hash_first ? 0 : 1000000000LL;
-        i64 ms_now = now_ms_();
+        i64 ms_now = now_ns / 1000000;
         if (listen_again && listen_fd >= 0) {
             if (ms_now >= listen_again) listen_again = 0, listen_poll(true);
             else if (wait_ns > (listen_again - ms_now) * 1000000LL) wait_ns = (listen_again - ms_now) * 1000000LL;
         }
-        for (i64 i = 0; i < nconns; i++) {
+        bool some = false;
+        for (i64 i = 0; conns_wait && i < nconns; i++) {
             Conn *c = conns[i];
-            if (c->qhead || c->pending_work) { wait_ns = 0; break; }
+            if (c->qhead || c->pending_work) { wait_ns = 0, some = true; break; }
             if (c->linger) {
                 i64 rem = (c->linger - ms_now) * 1000000LL;
                 if (rem < wait_ns) wait_ns = rem;
+                some = true;
             }
         }
+        conns_wait = some;
         if (shutting) {
             i64 rem = stop_at_ns - now_ns;
             if (rem < wait_ns) wait_ns = rem;
@@ -4124,7 +4128,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
             }
         }
         // Kick any deferred pipelined work (e.g., after data_sync == -1 finished resuming paused coroutines)
-        for (i64 i = nconns - 1; i >= 0; i--) {
+        for (i64 i = conns_wait ? nconns - 1 : -1; i >= 0; i--) {
             if (i >= nconns) continue;
             Conn *c = conns[i];
             if (c->pending_work) {
@@ -4172,9 +4176,13 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
         if (rec_on) rec_turn(ncoros > 0);
         static u64 made;
         if (rt_made() - made > 1 << 20) made = rt_made(), stack_clear();
-        // Check idle/read/linger timeouts (disabled while a route coroutine or queued answer is pending)
-        i64 now = now_s(), ms = now_ms_();
-        for (i64 i = nconns - 1; i >= 0; i--) {
+        // Check idle/read/linger timeouts (disabled while a route coroutine or queued answer is pending). The limits are in whole
+        // seconds: once in each is enough, but for connections that linger.
+        now_ns = rt_now();
+        i64 now = now_ns / 1000000000 + 1, ms = now_ns / 1000000;
+        bool look = conns_wait || now != limits_at;
+        limits_at = now;
+        for (i64 i = look ? nconns - 1 : -1; i >= 0; i--) {
             if (i >= nconns) continue;
             Conn *c = conns[i];
             if (c->active || c->qhead) continue;

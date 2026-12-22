@@ -1,0 +1,54 @@
+append: asked 1
+  job 1 ['made', 'append'] set() {'a': [1]} 0
+  job 2 ['made'] set() {'a': [1]} 0
+  job 3 ['made'] set() {'a': [1]} 0
++=: asked 1
+  job 1 ['made', 'append', 'plus'] set() {'a': [1]} 0
+  job 2 ['made'] set() {'a': [1]} 0
+  job 3 ['made'] set() {'a': [1]} 0
+log[0] =: asked 1
+  job 1 ['changed', 'append', 'plus'] set() {'a': [1]} 0
+  job 2 ['made'] set() {'a': [1]} 0
+  job 3 ['made'] set() {'a': [1]} 0
+log[0] +=: asked 1
+  job 1 ['changed!', 'append', 'plus'] set() {'a': [1]} 0
+  job 2 ['made'] set() {'a': [1]} 0
+  job 3 ['made'] set() {'a': [1]} 0
+by[b] =: asked 1
+  job 1 ['changed!', 'append', 'plus'] set() {'a': [1], 'b': [2]} 0
+  job 2 ['made'] set() {'a': [1]} 0
+  job 3 ['made'] set() {'a': [1]} 0
+by[a].append: asked 1
+  job 1 ['changed!', 'append', 'plus'] set() {'a': [1, 3], 'b': [2]} 0
+  job 2 ['made'] set() {'a': [1]} 0
+  job 3 ['made'] set() {'a': [1]} 0
+|=: asked 1
+  job 1 ['changed!', 'append', 'plus'] {'x'} {'a': [1, 3], 'b': [2]} 0
+  job 2 ['made'] set() {'a': [1]} 0
+  job 3 ['made'] set() {'a': [1]} 0
+add: asked 1
+  job 1 ['changed!', 'append', 'plus'] {'x', 'y'} {'a': [1, 3], 'b': [2]} 0
+  job 2 ['made'] set() {'a': [1]} 0
+  job 3 ['made'] set() {'a': [1]} 0
+n +=: asked 1
+  job 1 ['changed!', 'append', 'plus'] {'x', 'y'} {'a': [1, 3], 'b': [2]} 5
+  job 2 ['made'] set() {'a': [1]} 0
+  job 3 ['made'] set() {'a': [1]} 0
+name =: asked 2
+  job 1 ['changed!', 'append', 'plus'] {'x', 'y'} {'a': [1, 3], 'b': [2]} 5
+  job 1 and ['made'] set() {'a': [1]} 0
+  job 3 ['made'] set() {'a': [1]} 0
+append of another: asked 2
+  job 1 ['changed!', 'append', 'plus', 'job 1 and'] {'x', 'y'} {'a': [1, 3], 'b': [2]} 5
+  job 1 and ['made'] set() {'a': [1]} 0
+  job 3 ['made'] set() {'a': [1]} 0
+job 1 and
+pop: asked 1
+  job 1 ['changed!', 'append', 'plus'] {'x', 'y'} {'a': [1, 3], 'b': [2]} 5
+  job 1 and ['made'] set() {'a': [1]} 0
+  job 3 ['made'] set() {'a': [1]} 0
+add: asked 0
+  job 1 ['changed!', 'append', 'plus'] {'x', 'y'} {'a': [1, 3], 'b': [2]} 5
+  job 1 and ['made'] set() {'a': [1]} 0
+  job 3 ['made'] set() {'a': [1]} 0
+  new ['at once'] set() {} 0

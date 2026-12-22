@@ -314,7 +314,7 @@ def random_cases(n):
 
 KNOWN = {   # what the Go build gives, what fetch.c gives, for the cases where they differ on purpose
     "query": lambda g, c, gr, cr: g == c and b"?q=x y HTTP" in gr[0] and b"?q=x%20y HTTP" in cr[0],
-    "https": lambda g, c, gr, cr: c == ("ERR", "native: fetch with https is not supported yet") and "connection refused" in g[1],
+    "https": lambda g, c, gr, cr: c == ("ERR", "native: https is not supported in test_fetch") and "connection refused" in g[1],
     "unread location": lambda g, c, gr, cr: gr == cr,    # fetch.c reads the body, whatever comes of it
     "location": lambda g, c, gr, cr: "failed to parse Location header" in g[1] and c[1] == "302" and gr == cr,
     "redacted": lambda g, c, gr, cr: g[0] == "ERR" and c[0] == "ERR" and re.sub(r":[^:@/]+@", ":xxxxx@", g[1]) == c[1] and gr == cr,

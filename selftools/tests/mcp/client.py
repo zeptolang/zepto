@@ -186,7 +186,7 @@ def tools():
     check(s.call("test", path="polls") == "5 tests, 0 failed", "polls")
     check(s.call("spec") == open(ROOT + "/SPEC.md").read(), "the sheet"); check("POST /polls (body: NewPoll) -> 201 PollOut" in s.call("spec", path="polls"), "spec of a service")
     x = s.call("context", path="polls", budget=600, focus="find_poll"); check("find_poll is used by: " in x and "no such poll" in x and estimate(x) <= 600, x)
-    check("do you mean" in s.call("context", True, path="polls", focus="poll"), "focus"); check("All of it" in s.call("context", path="polls"), "a small program is given whole")
+    check("do you mean" in s.call("context", True, path="polls", focus="poll"), "focus"); check("All of it" in s.call("context", path="polls"), "a small program is given whole"); check("All of it" in s.call("context", path="polls", budget=4000.0), "4000.0 is whole"); check("whole number" in s.call("context", True, path="polls", budget=[4000]), "a list for a number")
     x = s.call("explore", path="polls", requests=3000); check("requests" in x and "ERROR" not in x, x); check("no routes" in s.call("explore", True, path="hello.zepto"), "no routes")
     s.write("kept.zepto", open(ROOT + "/selftools/tests/bad/kept.zepto").read()); check("ERROR  POST /orders answers 409" in s.call("explore", path="kept.zepto", requests=3000), "a known mistake")
     shutil.copytree(s.dir + "/polls", s.dir + "/old polls"); check(s.call("diff", old="old polls", path="polls").startswith("No difference"), "diff of a copy")
@@ -203,7 +203,8 @@ def tools():
 def trouble():
     """Findings of the second acceptance: a missing program refuses instead of letting everything through, and so on."""
     top = os.path.realpath(tempfile.mkdtemp(prefix="few ")); names = "sh dirname readlink mktemp xargs wc dd cat rm mkdir date sleep ps env".split()
-    for c in names: os.symlink(shutil.which(c, path="/bin:/usr/bin"), top + "/" + c)
+    for c in names:
+        if shutil.which(c, path="/bin:/usr/bin"): os.symlink(shutil.which(c, path="/bin:/usr/bin"), top + "/" + c)  # `ps` is only needed on the Mac
     for gone in ["", "xargs"]:  # without readlink the server does not start
         s = Server(env={"PATH": top})
         os.makedirs(s.top + "/outside"); open(s.top + "/outside/secret.zepto", "w").write("fn SECRET() {}\n"); s.write("p/main.zepto", "fn main() {}\n"); s.write("q/main.zepto", "fn main() {}\n"); os.symlink(s.top + "/outside/secret.zepto", s.dir + "/p/x.zepto")
@@ -212,6 +213,16 @@ def trouble():
         x = s.call("check", bool(gone), path="q"); check(x.startswith("the files of q" if gone else "no errors"), (gone, x))
         s.close()
         if gone: os.symlink(shutil.which(gone, path="/bin:/usr/bin"), top + "/" + gone)
+    for gone in ["readlink", "mkdir", "wc", "xargs"] + ([] if os.path.exists("/proc/self/status") else ["ps"]):  # named at the start
+        os.remove(top + "/" + gone); r = subprocess.run([top + "/sh", ROOT + "/selftools/mcp.sh", ROOT], stdin=subprocess.DEVNULL, capture_output=True, text=True, env={**os.environ, "PATH": top})
+        check(r.returncode == 2 and f"needs the program {gone}," in r.stderr, (gone, r)); os.symlink(shutil.which(gone, path="/bin:/usr/bin"), top + "/" + gone)
+    t = os.path.realpath(tempfile.mkdtemp(prefix="early "))
+    for k in range(40):  # asked to end while it starts, and just after
+        p = subprocess.Popen(["sh", ROOT + "/selftools/mcp.sh", ROOT], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env={**os.environ, "TMPDIR": t}); time.sleep(0.004 * k); p.send_signal(signal.SIGTERM)
+        try: p.wait(10)
+        except subprocess.TimeoutExpired: p.kill(); raise Failed(f"SIGTERM after {4 * k} ms is ignored")
+        p.stdin.close()
+    time.sleep(2); check(os.listdir(t) == [], f"left behind by an early end: {os.listdir(t)}"); os.rmdir(t)
     shutil.rmtree(top); s = Server(); s.write("loud.zepto", 'fn main() { for i in range(3000) { print("out", i)\n eprint("err", i) } }\n')
     s.write("slow.zepto", 'fn main() { for i in range(3000) { print("slow", i) }\n while not file_exists("go") { sleep(0.05) }\n print(1) }\n')
     slow = s.begin("run", path="slow.zepto", timeout=100); kept = lambda x: re.findall(r"is in (.*) \(kept", x)
@@ -305,7 +316,7 @@ def outside():  # everything that the compiler would reach through links
     for p in ["nl/cred.zepto", "q2"]: x = s.call("diff", True, old=p, path="hello.zepto"); check("secret_name" not in x and ("there is no file" in x or "line break" in x or "out of" in x), x)
     check(open(out + "/secret.zepto").read() == text, "a file outside was changed")
     for k in range(5100): s.write(f"many/d{k // 100}/f{k}.txt", "")
-    x = s.call("check", True, path="many"); check("more than 5,000 files and folders" in x, x)
+    x = s.call("check", True, path="many"); check("5,000 files and folders or more" in x, x); x = subprocess.run([os.environ.get("ZEPTO_ZC", ROOT + "/build/zc"), "context", s.dir + "/many"], capture_output=True, text=True); check(x.returncode == 1 and "5,000 files and folders or more" in x.stderr, x)
     for n in ["proj", "proj\n"]: os.makedirs(s.top + "/" + n)
     p = subprocess.run(["sh", ROOT + "/selftools/mcp.sh", s.top + "/proj\n"], stdin=subprocess.DEVNULL, capture_output=True, text=True); check(p.returncode == 2 and "line break" in p.stderr, "a FOLDER with a line break: " + p.stderr)
     s.close(); s = Server(env={"CDPATH": "/usr:/"}); check(s.call("check", path="hello.zepto").startswith("no errors"), "CDPATH"); s.close()

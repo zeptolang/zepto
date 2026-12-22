@@ -1330,7 +1330,7 @@ static void test_pipeline_and_stream_reload(void) {
 
 static void test_hashes(void) {
     int port = pick_port();
-    pid_t pid = start_server_child(port, false, false, -1);
+    pid_t pid = start_server_child(port, true, false, -1);
     wait_listening(port);
     enum { N = 12 };
     int fds[N];
@@ -1346,6 +1346,8 @@ static void test_hashes(void) {
             http_get_close(port, "/gc_churn", buf, sizeof buf);
             CHECK(strstr(buf, "churned") != NULL, "gc_churn");
         }
+        http_get_close(port, "/trigger_sync_fail", buf, sizeof buf); // they have read nothing that is gone: they begin again
+        CHECK(strstr(buf, "RELOAD-TRIGGERED") != NULL, "sync fail");
         close(fds[1]); // the client of a waiting hash goes away
         if (again) kill(pid, SIGTERM);
         for (int i = 0; i < N; i++) {
@@ -1357,7 +1359,7 @@ static void test_hashes(void) {
         }
     }
     stop_and_reap(pid);
-    printf("9. runs that are left for a hash and begin again, with GCs, a client that goes and a stop OK\n");
+    printf("9. runs that are left for a hash and begin again, with GCs, a lost change, a client that goes and a stop OK\n");
 }
 
 int main(void) {

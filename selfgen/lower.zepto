@@ -195,9 +195,6 @@ fn compile_source(files: [Source], dir: bool, hint: fn(str) -> str, rts: {str: i
             }
         }
         if len(d.list) > 0 { return NCompiled(errors=d.render(files), status=1) }
-        if len(prog.imports) > 0 {
-            return NCompiled(errors="native: `import go` is not supported yet\n", status=4)
-        }
         let ch = checked(prog, files, dir, "".join(src), hint, absent)
         if len(absent) == n {
             c = ch

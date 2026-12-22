@@ -487,8 +487,8 @@ struct Checker {
         if name.endswith(".id") {
             return self.err(p, "write `int` here", f"`{name}` is a type only for a column of a table, which then refers to a row of `{name.removesuffix(".id")}`")
         }
-        if "." in name {  # a type of a Go package; the program has no `import go` (or it would not be checked here)
-            return self.err(p, "import it first: `import go \"...\"`", f"there is no package `{name.partition(".")[0]}`")
+        if "." in name {
+            return self.err(p, "there are no packages: name a type of this program or a built-in one", f"there is no type `{name}`")
         }
         let t = self.types.get(name)
         if t != none { return t }
@@ -827,6 +827,13 @@ struct Checker {
                     Field(_, fx, name, _) => {
                         if type_name(self, fx) != none { return false }
                         let found = name in "append extend insert remove sort reverse clear update add discard".split()
+                        let known = self.plain_type(fx)
+                        if known != none and known.k != KVar {
+                            for m in methods_of(known) {
+                                if m.name == name { return prune(m.t!.ret!).k == KVoid }
+                            }
+                            return found and known.k in [KList, KMap, KSet]  # ", ".join(xs) gives a str, whatever a struct calls `join`
+                        }
                         for _, t in self.types.items() {  # the type of fx is not known yet: every method of that name must give nothing
                             for m in methods_of(t) {
                                 if m.name == name and prune(m.t!.ret!).k != KVoid { return false }
@@ -839,6 +846,27 @@ struct Checker {
                 }
             }
             _ => return false
+        }
+    }
+
+    # plain_type is the type of a text, a variable or a field of one, as far as it is known before the expression
+    # is checked.
+    fn plain_type(self, e: Expr) -> Type? {
+        match e {
+            StrLit(_, _) | FStr(_, _, _) => return ty_str
+            Ident(_, name) => {
+                let s = self.lookup(name)
+                return if s == none { none } else { prune(s.t) }
+            }
+            Field(_, x, name, _) => {
+                let t = self.plain_type(x)
+                if t == none or t.k != KStruct { return none }
+                for f in t.sdecl!.fields {
+                    if f.name == name and f.t != none { return prune(f.t) }
+                }
+                return none
+            }
+            _ => return none
         }
     }
 
@@ -1092,7 +1120,11 @@ struct Checker {
         let help = match t.k {
             KList | KMap | KSet | KStr => "write `len(x) > 0`"
             KInt | KFloat | KBig => "write `x != 0`"
-            KOpt => "write `x != none`"
+            KOpt => if t.elem().k == KBool {
+                "write `x ?? false` for its value, or `x != none` for whether it has one"
+            } else {
+                "write `x != none`"
+            }
             _ => ""
         }
         self.err(e.pos(), help, f"a condition must be bool, not {t.str()}")

@@ -1,0 +1,13 @@
+imports.zepto:2:1: error: unexpected `import`
+    import go "net/http"
+    ^
+    help: there are no imports: the common functions are built in, and all files of a folder are one program
+imports.zepto:3:1: error: unexpected `import`
+    import go "database/sql" as sql
+    ^
+    help: there are no imports: the common functions are built in, and all files of a folder are one program
+... and 1 more "unexpected `import`" (line 4)
+imports.zepto:12:1: error: expected `)` after the arguments, found `}`
+    }
+    ^
+    help: the `(` on line 11, column 10 is not closed

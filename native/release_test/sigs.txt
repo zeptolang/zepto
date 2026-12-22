@@ -79,7 +79,7 @@ failStatus	void	i64,ptr	noreturn nounwind
 failc	void	ptr	noreturn nounwind
 fake_fetch_	void	ptr,ptr,i64,ptr,ptr	nounwind
 fdiv	double	double,double	nounwind
-fetch_	ptr	ptr,ptr,ptr,ptr,double	nounwind
+fetch_	ptr	ptr,ptr,ptr,ptr,double,i64	nounwind
 ffloorDiv	double	double,double	nounwind
 file_exists	i64	ptr	nounwind
 floatToBig	ptr	double	nounwind
@@ -373,6 +373,7 @@ st_unseen	ptr		nounwind
 strAt	ptr	ptr,i64	nounwind
 strBack	ptr	ptr,i64	nounwind
 strCat	ptr	ptr,ptr	nounwind
+strCatN	ptr	ptr,i64	nounwind
 strChars	ptr	ptr	nounwind
 strCmp	i64	ptr,ptr	nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 strConcatN	ptr	ptr,i64	nounwind
@@ -410,6 +411,7 @@ str_lower	ptr	ptr	nounwind
 str_lstrip	ptr	ptr	nounwind
 str_lstrip_	ptr	ptr,ptr	nounwind
 str_new	ptr	ptr,i64	nounwind
+str_next_line	ptr	ptr,ptr	nounwind
 str_partition	ptr	ptr,ptr	cold nounwind
 str_removeprefix	ptr	ptr,ptr	nounwind
 str_removesuffix	ptr	ptr,ptr	nounwind

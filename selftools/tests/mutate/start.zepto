@@ -1,0 +1,122 @@
+# What is calculated at the start may fail with a mistake in it, and names of the program may hide built-in ones.
+# expect: 1 check GET /shelves/{id}: the check `hidden and not me.admin` is missing
+# expect: 1 check GET /shelves/{id}: the check `write and me.name != "ann"` is missing
+# expect: 2 unique User: two rows of User may have the same `name`: `unique` is missing
+# expect: 4 call GET /both: `rows.extend(Item.all(owner=b))` is missing
+# expect: 4 filter GET /both: `Item.all(owner=a)` does not look at `owner`
+# expect: 4 filter GET /both: `Item.all(owner=b)` does not look at `owner`
+# expect: 4 part find_item: the condition `write or i.name == "locked"` does not look at `i.name == "locked"`
+# expect: 4 part find_item: the condition `write or i.name == "locked"` does not look at `write`
+# expect: 5 sort GET /both: `rows` is not sorted
+# expect: 5 status find_item: answers 404 instead of 403
+# expect: 5 status find_item: answers 404 instead of 403
+let max = number("100")
+let words = build(["ox", "ant", "bee"])
+let admin_hash = hash_password("secret")
+
+table User { name: str unique, admin: bool = false }
+table Item { owner: str, name: str }
+
+fn now() -> str {
+    return "today"
+}
+
+fn number(s: str) -> int {
+    let n = parse_int(s)
+    if n == none { fail("not a number") }
+    return n
+}
+
+fn build(from: [str]) -> [str] {
+    let out: [str] = []
+    let i = 0
+    while i < len(from) {
+        out.append(from[i])
+        i += 1
+    }
+    return out
+}
+
+fn auth(req: Request) -> User {
+    return User.find(name=req.bearer()) ?? fail(401, "log in")
+}
+
+# `hidden` comes from the query of the route, by its name; `write` is given another value by `let`
+fn find_item(me: User, id: int, hidden: bool = false, write: bool = false) -> Item {
+    let i = Item.get(id) ?? fail(404, "no such item")
+    let write = write or i.name == "locked"
+    if hidden and not me.admin { fail(403, "only for admins") }
+    if write and me.name != "ann" { fail(403, "you can only read") }
+    return i
+}
+
+# passes on what is always false for GET /items/{id}: nothing is missing there
+fn item_of(me: User, id: int, drop: bool = false) -> Item {
+    return checked(me, id, drop)
+}
+
+fn checked(me: User, id: int, drop: bool = false) -> Item {
+    let i = Item.get(id) ?? fail(404, "no such item")
+    if drop and i.owner != me.name { fail(403, "not yours") }
+    return i
+}
+
+route GET "/shelves/{id}" (me: User = auth, hidden: bool = false, item: Item = find_item) -> str {
+    return item.name
+}
+
+route DELETE "/shelves/{id}" (me: User = auth, id: int) {
+    find_item(me, id, true, true).delete()
+}
+
+route GET "/items/{id}" (me: User = auth, id: int) -> str {
+    return item_of(me, id).name
+}
+
+route DELETE "/items/{id}" (me: User = auth, id: int) {
+    item_of(me, id, true).delete()
+}
+
+# two lists of rows in a row are not in the order of their ids
+route GET "/both" (a: str, b: str) -> [str] {
+    let rows = Item.all(owner=a)
+    rows.extend(Item.all(owner=b))
+    rows.sort(key=r => r.id)
+    return [r.name for r in rows]
+}
+
+route GET "/start" (n: int) -> str {
+    if n > max { fail(400, "too much") }
+    return f"{words[n]} {now()} {check_password("secret", admin_hash)}"
+}
+
+test "start" {
+    assert call("GET", "/start?n=1").body == "ant today true"
+    assert call("GET", "/start?n=0").body == "ox today true"
+    assert call("GET", "/start?n=100").status == 500 and call("GET", "/start?n=101").status == 400
+}
+
+test "items" {
+    User.add(name="ann", admin=true)
+    User.add(name="bob")
+    for name in ["cup", "locked", "hat"] {
+        Item.add(owner=if name == "hat" { "bob" } else { "ann" }, name=name)
+    }
+    assert call("GET", "/shelves/1", token="bob").body == "cup"
+    assert call("GET", "/shelves/2?hidden=true", token="ann").status == 200
+    assert call("GET", "/shelves/9", token="ann").status == 404
+    assert call("GET", "/shelves/1", token="eve").status == 401
+    assert call("DELETE", "/shelves/2", token="bob").body.find("only for admins") > 0
+    User.add(name="kim", admin=true)
+    assert call("DELETE", "/shelves/2", token="kim").body.find("only read") > 0
+    assert call("DELETE", "/shelves/2", token="ann").status == 204 and Item.get(2) == none
+    assert call("GET", "/items/1", token="bob").body == "cup"
+    assert call("GET", "/items/9", token="bob").status == 404
+    assert call("DELETE", "/items/1", token="bob").status == 403
+    assert call("GET", "/both?a=bob&b=ann").status == 200
+    assert call("DELETE", "/items/1", token="ann").status == 204 and Item.get(1) == none
+}
+
+fn main() {
+    serve(port=8080, data="data")
+}

@@ -1,0 +1,88 @@
+# Where ARM64 and x86-64 are different by nature: the sign of a NaN, minimum and maximum, conversions, rounding, division by
+# constants and by variables, overflow at the limits. same.py compares the outputs of both.
+struct P { a: float, b: int }
+
+fn id(x: float) -> float { return x }
+fn idi(x: int) -> int { return x }
+
+fn attempt(name: str, f: fn() -> str) {
+    try {
+        print(name, f())
+    } catch e {
+        print(name, "error:", e)
+    }
+}
+
+fn floats(xs: [float]) {
+    for x in xs {
+        print(x, -x, abs(x), str(x), f"{x:.3f} {x:10.2f} {x:e}", x == x, x < 0.0, x > 0.0, bool(x))
+        attempt("int", () => str(int(x)))
+        attempt("round", () => str(round(x)))
+        attempt("round2", () => str(round(x, 2)))
+        attempt("floor", () => f"{floor(x)} {ceil(x)}")
+        attempt("sqrt", () => str(sqrt(x)))
+        attempt("big", () => str(big(x)))
+        attempt("json", () => to_json([x]))
+        for y in xs {
+            print(x, y, x + y, x - y, x * y, min(x, y), max(x, y), x < y, x <= y, x > y, x >= y, x == y, x != y)
+            attempt("div", () => str(x / y))
+            attempt("mod", () => f"{x % y} {x // y}")
+            attempt("pow", () => str(x ** y))
+            attempt("atan2", () => str(atan2(x, y)))
+            if x < y { print("lt") } elif x == y { print("eq") } elif x > y { print("gt") } else { print("none") }
+            if not (x <= y) { print("not le") }
+            if not (x != y) { print("not ne") }
+        }
+    }
+    let m: {float: int} = {}
+    for x in xs + xs { m[x] = m.get(x, 0) + 1 }
+    print(m, len(m))
+    print({x for x in xs + xs})
+    print(sorted(xs), min(xs), max(xs), sum(xs))
+    print(sorted(xs, reverse=true))
+    print([P(x, 1) for x in xs])
+    print([(x, 1) == (x, 1) for x in xs], xs == xs, [x in xs for x in xs])
+    let t: {(float, int): int} = {}
+    for x in xs + xs { t[(x, 1)] = t.get((x, 1), 0) + 1 }
+    print(t)
+}
+
+fn divisions(a: int) {
+    print(a, a // 1, a // 2, a // 3, a // 7, a // 10, a // 16, a // 641, a // 1000000007, a // 4611686018427387904, a // 9223372036854775807)
+    print(a % 1, a % 2, a % 3, a % 7, a % 10, a % 16, a % 641, a % 1000000007, a % 4611686018427387904, a % 9223372036854775807)
+    print(a // -2, a // -3, a % -2, a % -3, a % -10)
+    print(trunc_div(a, 3), trunc_mod(a, 3), trunc_div(a, 8), trunc_mod(a, 8), trunc_div(a, -7), trunc_mod(a, -7))
+    print(a >> 1, a >> 63, a & 255, a | 1, a ^ -1, ~a, float(a), a / 3)
+}
+
+fn pairs(a: int, b: int) {
+    attempt("add", () => str(a + b))
+    attempt("sub", () => str(a - b))
+    attempt("mul", () => str(a * b))
+    attempt("fdiv", () => str(a // b))
+    attempt("mod", () => str(a % b))
+    attempt("tdiv", () => str(trunc_div(a, b)))
+    attempt("tmod", () => str(trunc_mod(a, b)))
+    attempt("div", () => str(a / b))
+    attempt("shl", () => str(a << b))
+    attempt("shr", () => str(a >> b))
+    attempt("neg", () => str(-a))
+    attempt("abs", () => str(abs(a)))
+    attempt("pow", () => str(a ** b))
+    print(min(a, b), max(a, b), a < b, a <= b, a == b)
+}
+
+fn main() {
+    let huge = id(1e308) * 10.0
+    let nan = huge - huge
+    let nan2 = huge * id(0.0)
+    print(nan, nan2, -nan, -nan2, abs(nan), nan + nan2, sqrt(id(4.0)))
+    floats([0.0, -0.0, 1.5, -1.5, 2.5, 0.5, -0.5, huge, -huge, nan, -nan, nan2, 1e-320, 9.3e18, -9.3e18, 4503599627370497.5, 9223372036854775807.0, -9223372036854775808.0, 0.1])
+    let top = 9223372036854775807
+    let low = -top - 1
+    let xs = [0, 1, -1, 2, -2, 3, -3, 7, -7, 63, 64, 65, 100, -100, 4294967296, -4294967296, 3037000500, top, low, top - 1, low + 1]
+    for a in xs {
+        divisions(idi(a))
+        for b in xs { pairs(a, b) }
+    }
+}

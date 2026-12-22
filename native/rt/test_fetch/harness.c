@@ -214,7 +214,7 @@ static void cases(void) {
                 Str *k = unhex(field_of(&p));
                 map_set(h, (u64)k, (u64)unhex(field_of(&p)));
             }
-            answer_out(fetch_(url, method, body, h, timeout));
+            answer_out(fetch_(url, method, body, h, timeout, 0));
         }
         try_top = 0;
         fflush(stdout);
@@ -438,7 +438,7 @@ static void body_of_route(Route *r) { // like a route of a program: values befor
         url = rt_sprintf("http://%s:%d/%d/%d/%d/%d", S("127.0.0.1"), ports[r->id % nports], (i64)r->id, (i64)round, size, r->quick ? (i64)(r->id % 20) : (i64)1200);
         void *h = new_headers();
         map_set(h, (u64)S("X-Check"), (u64)before);
-        Response *a = fetch_(url, S("POST"), before, h, 30);
+        Response *a = fetch_(url, S("POST"), before, h, 30, 0);
         Str *x = get(a->headers, "X-Echo");
         ok = ok && a->status == 200 && strEq(a->body, text_for(r->id, round, size)) && strEq(x, before) && strEq(before, text_for(r->id, 7, 300)) && a->type->len == 10;
     }
@@ -510,7 +510,7 @@ static void show(const char *url) {
     try_top = &jb;
     if (setjmp(jb)) printf("%.*s\n", (int)caught->len, caught->p);
     else {
-        Response *r = fetch_(str_c(url), S("GET"), S(""), new_headers(), 1);
+        Response *r = fetch_(str_c(url), S("GET"), S(""), new_headers(), 1, 0);
         static const struct { i64 kind, n; const Desc *a[2]; } d = {K_MAP, 2, {&str_desc, &str_desc}};
         Str *h = rt_show((Desc *)&d, (u64)r->headers);
         printf("%lld %.*s %.*s %.*s\n", (long long)r->status, (int)r->type->len, r->type->p, (int)r->body->len, r->body->p, (int)h->len, h->p);
@@ -540,12 +540,12 @@ static void test_fakes(void) {
     show("https://a.test/");
     fake("", "", 204, text, 0);
     show("nonsense");
-    Response *r = fetch_(S("https://a.test/long"), S("GET"), S(""), new_headers(), 1);
+    Response *r = fetch_(S("https://a.test/long"), S("GET"), S(""), new_headers(), 1, 0);
     map_set(r->headers, (u64)S("X-A"), (u64)S("changed")), r->body = S("changed");
     show("https://a.test/long");
     try_top = &jb;
     if (setjmp(jb)) printf("%.*s\n", (int)caught->len, caught->p);
-    else fetch_(S("https://a.test/"), S("GET"), S(""), new_headers(), 0);
+    else fetch_(S("https://a.test/"), S("GET"), S(""), new_headers(), 0, 0);
     rt_fetch_test();
     show("https://a.test/");
     rt_fetch_changed = changed_now;
@@ -608,7 +608,7 @@ static void test_netstop(i64 delay_ms, const char *url, f64 timeout, i64 body_le
             body = str_buf(body_len, &p);
             memset(p, 'A', (size_t)body_len);
         }
-        Response *r = fetch_(str_c(url), body_len > 0 ? S("POST") : S("GET"), body, new_headers(), timeout);
+        Response *r = fetch_(str_c(url), body_len > 0 ? S("POST") : S("GET"), body, new_headers(), timeout, 0);
         drain_pool();
         printf("OK %lld fd_delta=%d calls_after_stop=%d\n", (long long)r->status, open_fds() - base, stop_after_calls);
     }
@@ -622,7 +622,7 @@ static void test_fakeerr(const char *url) {
     jmp_buf jb;
     try_top = &jb;
     if (setjmp(jb)) printf("%.*s\n", (int)caught->len, caught->p);
-    else fetch_(str_c(url), S("GET"), S(""), new_headers(), 1), printf("OK\n");
+    else fetch_(str_c(url), S("GET"), S(""), new_headers(), 1, 0), printf("OK\n");
     try_top = 0;
     arena_give(cur);
 }
@@ -704,7 +704,7 @@ int main(int argc, char **argv) {
         int n = atoi(argv[3]);
         for (int i = 0; i < n; i++) {
             cur = arena_take(), rt_arena_on = true;
-            if (fetch_(str_c(argv[2]), S("GET"), S(""), new_headers(), 10)->status != 200) return 1;
+            if (fetch_(str_c(argv[2]), S("GET"), S(""), new_headers(), 10, 0)->status != 200) return 1;
             arena_give(cur);
         }
         printf("%d fetches in %.3f s: %.1f microseconds each\n", n, (f64)(rt_now() - t) / 1e9, (f64)(rt_now() - t) / 1e3 / n);

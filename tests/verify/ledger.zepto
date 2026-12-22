@@ -1,0 +1,144 @@
+# The service of ledger_check.py: accounts and transfers, many ways to fail in the middle of a change, and a dump of everything.
+enum Kind { Plain, Vip(level: int, why: str) }
+struct Part { name: str, qty: int, sub: [int] = [] }
+
+table Acc {
+    name: str(1..40) unique
+    balance: int(0..) = 1000
+    tags: [str] = []
+    meta: {str: int} = {}
+    parts: [Part] = []
+    kind: Kind = Plain
+    note: str?
+    ratio: float = 0.5
+    seen: {int} = set()
+    pair: (int, str) = (0, "")
+}
+
+table Move {
+    seq: int unique
+    from_id: Acc.id cascade
+    to_id: Acc.id
+    amount: int(1..)
+    unique(from_id, to_id, amount)
+}
+
+table Child { acc_id: Acc.id? , move_id: Move.id cascade, text: str }
+
+struct NewAcc { name: str, balance: int = 1000, tags: [str] = [], note: str?, ratio: float = 0.25 }
+struct Changes { name: str(1..40), balance: int, note: str?, tags: [str], ratio: float }
+struct NewMove { a: int, b: int, amount: int, seq: int, child: bool = false, trip: int = 0 }
+struct Edit { op: str, s: str = "", n: int = 0, m: int = 0, trip: bool = false }
+
+fn acc(id: int) -> Acc { return Acc.get(id) ?? fail(404, "no such account") }
+
+fn show(a: Acc) -> str { return to_json(a) }
+
+route POST "/acc" (body: NewAcc) -> 201 Acc {
+    return Acc.add(name=body.name, balance=body.balance, tags=body.tags, note=body.note, ratio=body.ratio)
+}
+
+route GET "/acc/{id}" (a: Acc = acc) -> Acc { return a }
+
+route PATCH "/acc/{id}" (a: Acc = acc, body: partial Changes) -> Acc {
+    body.apply(a)
+    return a
+}
+
+route DELETE "/acc/{id}" (a: Acc = acc, trip: bool = false) {
+    a.delete()
+    if trip { fail(418, f"put back {len(Acc)}") }
+}
+
+fn trip(n: int, at: int, a: Acc) {
+    if n != at { return }
+    match at % 4 {
+        0 => fail(409, f"trip {at} balance {a.balance}")
+        1 => { let xs = [1]; print(xs[at]) }
+        2 => { let m: {str: int} = {}; print(m["gone"]) }
+        _ => { print(a.balance // (at - n)) }
+    }
+}
+
+route POST "/move" (body: NewMove) -> Move {
+    let a = acc(body.a)
+    trip(body.trip, 1, a)
+    a.balance -= body.amount
+    trip(body.trip, 2, a)
+    let b = acc(body.b)
+    b.balance += body.amount
+    trip(body.trip, 3, a)
+    let m = Move.add(seq=body.seq, from_id=a.id, to_id=b.id, amount=body.amount)
+    trip(body.trip, 4, a)
+    if body.child { Child.add(acc_id=b.id, move_id=m.id, text=f"{a.name}>{b.name}") }
+    trip(body.trip, 5, a)
+    return m
+}
+
+fn spoil(ps: [Part]) -> int {
+    for p in ps { p.qty = -1; p.sub.append(-1); p.name = "lost" }
+    ps.append(Part("lost", 0))
+    return len(ps)
+}
+
+# What is read out of a row is a copy, what is changed through the row stays.
+route POST "/edit/{id}" (a: Acc = acc, body: Edit) -> str {
+    let before = show(a)
+    let out = match body.op {
+        "tag" => { a.tags.append(body.s); str(len(a.tags)) }
+        "untag" => a.tags.pop(body.n)
+        "settag" => { a.tags[body.n] = body.s; "ok" }
+        "sorttags" => { a.tags.sort(); str(a.tags) }
+        "copytag" => { let t = a.tags; t.append("lost"); t.sort(); str(len(t) - len(a.tags)) }
+        "meta" => { a.meta[body.s] = body.n; str(a.meta) }
+        "metaadd" => { a.meta[body.s] += body.n; str(a.meta) }
+        "unmeta" => str(a.meta.pop(body.s))
+        "copymeta" => { let m = a.meta; m["lost"] = 1; m.pop("a", 0); str(len(m)) + str("lost" in a.meta) }
+        "part" => { a.parts.append(Part(body.s, body.n, [body.n])); str(len(a.parts)) }
+        "qty" => { a.parts[body.n].qty += body.m; str(a.parts[body.n].qty) }
+        "sub" => { a.parts[body.n].sub.append(body.m); str(a.parts[body.n].sub) }
+        "copypart" => { let n = spoil(a.parts); str(n) + a.parts[body.n].name + str(a.parts[body.n].qty) }
+        "keeppart" => { let q = Part(body.s, body.n); a.parts.append(q); q.name = "lost"; q.sub.append(9); str(len(q.sub)) }
+        "vip" => { a.kind = Vip(body.n, body.s); "ok" }
+        "plain" => { a.kind = Plain; "ok" }
+        "seen" => { a.seen.add(body.n); a.seen.discard(body.m); str(len(a.seen)) }
+        "pair" => { a.pair = (body.n, body.s); str(a.pair) }
+        "note" => { a.note = if body.s == "" { none } else { body.s }; str(a.note) }
+        "ratio" => { a.ratio = float(body.n) / float(body.m); str(a.ratio) }
+        "self" => { let twin = acc(a.id); twin.balance += body.n; str(a.balance == twin.balance) + str(a == twin) }
+        "rename" => { a.name = body.s; let f = Acc.find(name=body.s); str(f != none) }
+        "swap" => { let x = a.tags; let y = a.tags; x.append("x"); a.tags = x; str(len(y)) + str(len(a.tags)) }
+        "gone" => { a.delete(); a.name }
+        _ => fail(400, "no such op")
+    }
+    if body.trip { fail(422, out + " was " + str(before == show(a))) }
+    return out
+}
+
+route POST "/bulk" (n: int(0..500), prefix: str, bad: int = -1) -> int {
+    for i in range(n) {
+        let a = Acc.add(name=f"{prefix}{i}", balance=i)
+        if i == bad { a.balance = -1 }
+        if i % 5 == 4 { Acc.find(name=f"{prefix}{i - 2}")!.delete() }
+    }
+    return len(Acc)
+}
+
+route GET "/find" (name: str = "", from_: int = 0) -> [str] {
+    let out: [str] = []
+    let a = Acc.find(name=name)
+    if a != none { out.append(show(a)) }
+    for m in Move.all(from_id=from_) { out.append(to_json(m)) }
+    return out
+}
+
+route GET "/dump" () -> str {
+    let out: [str] = []
+    for a in Acc { out.append(show(a)) }
+    for m in Move { out.append(to_json(m)) }
+    for c in Child { out.append(to_json(c)) }
+    out.append(str(sum([a.balance for a in Acc])))
+    return "\n".join(out) + "\n"
+}
+
+fn main() { serve(port=int(args()[0]), data=args()[1]) }

@@ -293,7 +293,7 @@ fn call_expr(g: NG, e: Expr, t: Type) -> NVal {
                 let i = Ins("addr", new_reg(g.f, 0), sym="$tls")
                 g.emit(i)
                 g.rt("rt_tls_link", none, [i.dst])
-                return NVal(g.rt("fetch_", t, [a[0].r, a[1].r, a[2].r, a[3].r, a[4].r]), t)
+                return NVal(g.rt("fetch_", t, [a[0].r, a[1].r, a[2].r, a[3].r, a[4].r, a[5].r]), t)
             }
             if is_id and id_sym == none and id_name == "call" {
                 return call_route(g, args, named, argv, t)
@@ -379,15 +379,17 @@ fn to_str(g: NG, v: NVal) -> int {
     if t.k == KBool { return g.rt("showBool", ty_str, [v.r]) }
     if t.k == KBig { return g.rt("showBig", ty_str, [v.r]) }
     if t.k == KOpt and t.elem().k == KStr { return g.rt("rt_show_optstr", ty_str, [v.r]) }
-    if t.k == KStruct or t.k == KEnum {
-        let ms = if t.k == KStruct { t.sdecl!.methods } else { t.edecl!.methods }
-        for m in ms {
-            if m.name == "str" and m.has_self and len(m.params) == 0 and prune(prune(m.t!).ret!).k == KStr {
-                return g.call(g.fnames[fn_key(m)], ty_str, [v.r])
-            }
-        }
-    }
+    let m = str_method_of(t)
+    if m != none { return g.call(g.fnames[fn_key(m)], ty_str, [v.r]) }
     return g.rt("rt_show", ty_str, [g.desc(v.t), g.word(v)])
+}
+
+# str_method_of is the method of the program that gives the text of a value of type t, if there is one.
+fn str_method_of(t: Type) -> FnDecl? {
+    for m in methods_of(t) {
+        if m.name == "str" and m.has_self and len(m.params) == 0 and prune(prune(m.t!).ret!).k == KStr { return m }
+    }
+    return none
 }
 
 fn print_call(g: NG, argv: [Expr], named: [NamedArg], name: str) -> NVal {

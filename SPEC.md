@@ -85,11 +85,11 @@ fn main() {
 `T?` is either a `T` or `none`. `x!` takes the value (runtime error if `none`), and `x ?? d` uses `d` instead of `none`. After a check such as `if x != none { ... }` or `if x == none { return }`, `x` can be used as a plain `T`. This also works for fields such as `node.next`.
 
 ## Errors
-`fail("message")` stops the program with that message, unless a surrounding `try { ... } catch e { ... }` handles it. `e` is the message, a `str`. Runtime errors (bad index, missing key, overflow, division by zero, `int("x")`) can be caught in the same way.
+`fail("message")` stops the program with that message, unless a surrounding `try { ... } catch e { ... }` handles it. `e` is the message, a `str`. Runtime errors (bad index, missing key, overflow, division by zero, `int("x")`) can be caught too.
 
 ## Operators
 `+ - * / // % **`, `== != < <= > >=`, `and or not`, `in`, `not in`, `& | ^ ~ << >>`, `??`, and `+=` and the like, with Python's precedence.
-- `/` always gives a `float`. `//` and `%` on integers round down, as in Python: `-7 // 2 == -4`, `-7 % 2 == 1`. Toward zero: `trunc_div(a, b)` and `trunc_mod(a, b)`.
+- `/` always gives a `float`. `//` and `%` on integers round down, as in Python: `-7 // 2 == -4`. Toward zero: `trunc_div(a, b)` and `trunc_mod(a, b)`.
 - `+` joins strings and lists. `"ab" * 3` and `[0] * n` repeat.
 
 ## Strings
@@ -108,7 +108,7 @@ fn main() {
 ## Built-in functions
 - Input: `read_all() -> str`, `read_lines() -> [str]` (without line ends), `read_line() -> str?` (`none` at the end of input).
 - Output: `print(a, b, sep=" ", end="\n")`. Values print as in Python, except `true`, `false` and `none`. Output is buffered. `eprint` writes to stderr. `exit(code)`.
-- `len range enumerate zip sorted reversed min max sum any all abs round divmod pow ord chr list set str int float big bool`. `sorted`, `sort`, `min` and `max` take `key=`, and the sorts take `reverse=true`. 
+- `len range enumerate zip sorted reversed min max sum any all abs round divmod pow ord chr list set str int float big bool`. `sorted`, `sort`, `min` and `max` take `key=`, and the sorts take `reverse=true`.
 - `parse_int(s) -> int?` and `parse_float(s) -> float?` give `none` for bad input, where `int(s)` fails. `int(s, 16)` reads another base.
 - `sqrt floor ceil sin cos tan atan2 exp log isqrt gcd`, `fma(a, b, c)` (`a * b + c`, one rounding), and constants `pi` and `inf`. `floor` and `ceil` return `int`.
 - Files: `read_file(path) -> str`, `write_file(path, text)`, `append_file(path, text)`, `file_exists(path)`, `is_dir(path)`, `list_dir(path) -> [str]`, `make_dir(path)`, `remove_file(path)`, `make_executable(path)`. `args() -> [str]` are the command-line arguments, `env(name) -> str?` an environment variable (`none` if missing or empty).
@@ -120,7 +120,7 @@ fn main() {
 - For data of unknown shape there is `enum Json { JNull, JBool(value: bool), JInt(value: int), JFloat(value: float), JStr(value: str), JList(items: [Json]), JMap(items: {str: Json}) }`.
 
 ## Web services
-A service is tables and routes, split by topic into short files. Here is one: polls in which users vote.
+A service is tables and routes, split by topic into short files. Here is one for polls.
 
 `main.zepto`:
 ```
@@ -168,9 +168,8 @@ route POST "/register" (body: Login) -> 201 {str: int} {
 
 route POST "/login" (body: Login) -> {str: str} {
     let u = User.find(username=body.username)
-    if u == none or not check_password(body.password, u.password) {
-        fail(401, "wrong name or password")
-    }
+    let hash = if u != none { u.password } else { none }
+    if not check_password(body.password, hash) or u == none { fail(401, "wrong name or password") }
     let token = random_token()
     Session.add(hash=sha256(token), user_id=u.id)
     return {"token": token}
@@ -230,7 +229,7 @@ route GET "/polls/{id}/page" (poll: Poll = find_poll) -> Html {
 }
 ```
 
-**Field rules.** In a struct that is read from a request, `str(1..200)` limits the length in characters, `str(3..20, "[a-z0-9]+")` also demands that the whole text matches a regular expression, `str("a" | "b")` lists the allowed values, `str(date)` and `str(datetime)` accept only real dates (`2026-05-01`) and times (`2026-05-01T12:30`, optionally `:SS` and `Z`), `int(0..100)` and `float(0.0..1.0)` limit the value, and `[T](1..50)` the number of elements. One side may be left out: `str(..500)`, `int(1..)`. Rules can also be given for route parameters. An optional filter with fixed values is `status: str("open" | "closed")?`. A rule may have a name: `type Role = str("admin" | "member")` is checked wherever a `Role` is read from a request or from JSON.
+**Field rules.** In a struct that is read from a request, `str(1..200)` limits the length in characters, `str(3..20, "[a-z0-9]+")` also demands that the whole text matches a regular expression, `str("a" | "b")` lists the allowed values, `str(date)` and `str(datetime)` accept only real dates (`2026-05-01`) and times (`2026-05-01T12:30`, optionally `:SS` and `Z`), `int(0..100)` and `float(0.0..1.0)` limit the value, and `[T](1..50)` the number of elements. One side may be missing: `str(..500)`, `int(1..)`. Rules can also be given for route parameters. An optional filter with fixed values is `status: str("open" | "closed")?`. A rule may have a name: `type Role = str("admin" | "member")` is checked wherever a `Role` is read from a request or from JSON.
 
 **Routes.** `route METHOD "/path/{name}" (parameters) -> STATUS Type { ... }`. The status is 200 if left out; a route without a result answers 204. The result becomes JSON (`Html` a page, `str` plain text). Parameters are filled from left to right, and each is read and checked only when those to its left are done:
 - a name that occurs in the path: that part of the path (404 if it should be an `int` but is not);
@@ -240,13 +239,13 @@ route GET "/polls/{id}/page" (poll: Poll = find_poll) -> Html {
 - `photo: Upload`: a file sent in a `multipart/form-data` form, with `photo.filename`, `photo.type` and `photo.data` (the bytes, in a `str`; save them with `write_file`, a table keeps only text);
 - everything else: a query parameter, optional if it has a default.
 
-Whole numbers in requests are limited to 2^53. A missing, mistyped or forbidden value is answered with 400, a body over 1 MB with 413 (`serve(..., max_body=...)`), an unknown path with 404. `fail(status, message)` answers with that status. All errors have the body `{"error": message}`.
+Whole numbers in requests are limited to 2^53. A missing, mistyped or forbidden value is answered with 400, a body over 1 MB with 413 (`serve(..., max_body=...)`), an unknown path with 404. `fail(status, message)` answers with that status. All errors have the body `{"error": message}`. `serve` listens on 127.0.0.1, with `host="0.0.0.0"` on all addresses.
 
-**A route runs alone and completely.** Requests behave as if they ran one after the other, and when a route fails, all its changes to tables are undone. So no locks or transactions are needed. The exception is `fetch(url, method="GET", body="", headers={}, timeout=10.0) -> Response`: while it waits, other requests run. Call it before the first change to a table (after one it is an error), and read rows again after it. A network error or timeout is a `fail`, an answer with any status is not. `every 3600 { ... }` runs a block every hour while `serve` runs, like a route.
+**A route runs alone and completely.** Requests behave as if they ran one after the other, and when a route fails, all its changes to tables are undone. No locks or transactions are needed. The exception is `fetch(url, method="GET", body="", headers={}, timeout=10.0) -> Response`: while it waits, other requests run. Call it before the first change to a table (after one it is an error), and read rows again after it. A network error or timeout is a `fail`, an answer with any status is not. `every 3600 { ... }` runs a block every hour while `serve` runs, like a route.
 
-In a struct, a `T?` field that was not sent or is `null` is `none`.
+A `T?` field that is missing or `null` is `none`.
 
-**Events.** A route with the result `Events` answers bit by bit (server-sent events), for live pages: `send(value, event="name")` sends a `str` or JSON at once, and `sleep(1.0)` waits. Both store what the route has changed and let other requests run, so read rows again after them. The route ends when the client has gone.
+**Events.** A route with the result `Events` sends server-sent events: `send(value, event="name")` sends a `str` or JSON at once, and `sleep(1.0)` waits. Both store what the route has changed and let other requests run, so read rows again after them. The route ends when the client has gone.
 
 **Partial updates.** `body: partial Changes` makes every field optional: `body.has("title")` tells whether a field was sent (then `body.title` is a plain value), and `body.apply(note)` copies the sent fields to a row or struct.
 
@@ -269,18 +268,18 @@ migrate "number the tasks" {
 }
 ```
 
-With `row` it runs for every stored row: `row` already holds what carries over, and `old`, which may be left out, reads columns that are stored now (they need no `drop`). Without parameters it runs one time with all tables: for changes that depend on other rows, or turn rows of one table into rows of another. One that has run does nothing: delete it when it no longer compiles. If something is missing, the program does not start and prints the line to write. In a program that calls `serve`, using a table before that is a runtime error.
+With `row` it runs for every stored row: `row` already holds what carries over, and `old`, which may be left out, reads columns that are stored now (they need no `drop`). Without parameters it runs once with all tables, for changes that depend on other rows or move rows between tables. One that has run does nothing: delete it when it no longer compiles. If something is missing, the program does not start and prints the line to write. In a program that calls `serve`, using a table before that is a runtime error.
 
 **Answers.** `html"..."` is an f-string that escapes every inserted value; inserted `Html` and lists of `Html` stay as they are. Links that could run code become `#`. Values belong in text and in quoted attributes. `redirect(url, status=302)` and `Response(body, status=200, type="text/csv", headers={...})` can be returned from a route with the result type `Response`. `Response(body)` also takes `Html`. `r.set_cookie(name, value, max_age=none)` adds a cookie to a `Response` (`HttpOnly`, `SameSite=Lax`, `Secure`, for the whole site; `max_age=0` deletes it).
 
-**Helpers.** `hash_password(p)`, `check_password(p, hash)`, `random_token(length=32)` (letters and digits), `sha256(s) -> str` (hexadecimal; store tokens this way), `now_ms()`, `now()` (Unix seconds), `iso_time(seconds) -> str` (`2026-05-01T12:00:00Z`), `csv_rows(text) -> [[str]]`, `csv_text(rows) -> str` (formulas in cells are made harmless), `quote_url(s)`.
+**Helpers.** `hash_password(p)`, `check_password(p, hash)` (`none` for an unknown user: `false`, after the same time), `random_token(length=32)` (letters and digits), `sha256(s) -> str` (hexadecimal; store tokens this way), `now_ms()`, `now()` (Unix seconds), `iso_time(seconds) -> str` (`2026-05-01T12:00:00Z`), `csv_rows(text) -> [[str]]`, `csv_text(rows) -> str` (formulas in cells are made harmless), `quote_url(s)`.
 
 **Dates and times** are plain text in the forms above, in UTC, so `<` and `sort` work. `today() -> str`, `add_days("2026-02-27", 2) == "2026-03-01"` (a time of day stays), `days_between(a, b) -> int`, `weekday(d) -> int` (0 is Monday), `unix_time(d) -> int` (seconds); the parts are `int(d[:4])`, `int(d[5:7])`, `int(d[8:10])`.
 
 ## Tests
 `test "name" { ... }` stands at the top level of any file. `zepto test .` runs all tests, `zepto test . vote` those with `vote` in the name. Each starts with empty tables and fresh globals.
 - `assert x` or `assert x, "message"`, in any code; a failed comparison shows both sides.
-- `call(method, path, body=none, token="", headers={})` runs a route without a network and returns a `Response` (`status`, `body`, `type`, `headers`); `body` is sent as JSON, but a `str` as it is, as `text/plain` unless `headers` names another `Content-Type`. Routes cannot use it.
+- `call(method, path, body=none, token="", headers={})` runs a route and returns a `Response` (`status`, `body`, `type`, `headers`); `body` is sent as JSON, but a `str` as it is, as `text/plain` unless `headers` names another `Content-Type`. Routes cannot use it.
 - In tests, `fetch` reaches no network: `fake_fetch(prefix, Response(...))` answers every URL starting with `prefix`.
 
 ```

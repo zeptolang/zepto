@@ -1,11 +1,19 @@
-import subprocess,time,resource,os
-os.chdir(os.path.dirname(os.path.abspath(__file__))); subprocess.run(['../../build/zepto','build','p.zepto','-o','/tmp/p1'],check=True); subprocess.run(['go','build','-o','/tmp/p2','p.go'],check=True); subprocess.run(['cc','-O2','-o','/tmp/p3','p.c'],check=True)
-print(f"{'':8}{'Zepto':>8}{'Go':>8}{'C -O2':>8}   Zepto/Go Zepto/C")
-for k in('sieve','lcs','matmul','map'):
-    t=[];o=set()
-    for b in('p1','p2','p3'):
-        best=9
-        for _ in range(5):
-            s=time.time(); out=subprocess.run(['/tmp/'+b,k],capture_output=True,text=True).stdout; best=min(best,time.time()-s)
-        t.append(best); o.add(out.strip().split('.')[0][:6])
-    print(f"{k:8}"+''.join(f"{x:8.2f}" for x in t),f"  {t[0]/t[1]:.2f}x  {t[0]/t[2]:.2f}x", 'same answer' if len(o)==1 else o)
+"""The speed of four small programs in Zepto, C and, where Go is installed, Go: the best of seven runs in seconds.
+    python3 tests/perf/run.py path/to/zepto [--release]      needs cc; run it on a quiet computer"""
+import os, shutil, subprocess, sys, tempfile, time
+
+if len(sys.argv) < 2: sys.exit(__doc__)
+zepto = os.path.abspath(sys.argv[1]); os.chdir(os.path.dirname(os.path.abspath(__file__)))
+with tempfile.TemporaryDirectory() as t:
+    subprocess.run([zepto, 'build', 'p.zepto', '-o', t + '/Zepto', *sys.argv[2:]], check=True)
+    subprocess.run(['cc', '-O2', '-o', t + '/C', 'p.c'], check=True); names = ['Zepto', 'C']
+    if shutil.which('go'): subprocess.run(['go', 'build', '-o', t + '/Go', 'p.go'], check=True); names.append('Go')
+    print(f"{'':8}" + ''.join(f'{n:>8}' for n in names))
+    for k in ('sieve', 'lcs', 'matmul', 'map'):
+        best, said = [], set()
+        for n in names:
+            times = []
+            for _ in range(7):
+                s = time.perf_counter(); out = subprocess.run([f'{t}/{n}', k], capture_output=True, text=True, check=True).stdout; times.append(time.perf_counter() - s)
+            best.append(min(times)); said.add(f'{float(out.split()[0]):.6g}')
+        print(f'{k:8}' + ''.join(f'{x:8.2f}' for x in best), '' if len(said) == 1 else f'DIFFERENT ANSWERS {said}')

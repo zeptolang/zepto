@@ -1,4 +1,4 @@
-"""Long mixed load on hunt.zepto, with memory, threads, descriptors and goroutines measured over time.
+"""Long mixed load on hunt.zepto, with memory, threads and descriptors measured over time.
 It keeps several cores busy for many minutes.
 
     python3 tests/web/hunt_soak.py path/to/zepto [--minutes=15] [--clients=16] [--every=15] [--quick]
@@ -9,12 +9,12 @@ memory must not grow: the fitted slope of RSS is below 3% of the mean per 10 min
 Phase 2 ("growth"): as phase 1, but --grow-rate=300 requests a second add rows (orders, products, counters). Memory must grow about
 linearly with the rows: the cost per new row in the second half of the phase is at most three times that
 of the first half.
-At the end the clients leave; descriptors and goroutines must go back to about where they started.
+At the end the clients leave; descriptors and threads must go back to about where they started.
 Linux only (it reads /proc).
 """
-import http.client, json, os, random, re, signal, statistics, threading, time
+import http.client, json, os, random, statistics, threading, time
 from pathlib import Path
-from hunt_lib import Checks, args, build, log_text, start
+from hunt_lib import Checks, args, build, start
 
 zepto, opt = args()
 quick = "quick" in opt
@@ -22,8 +22,6 @@ minutes = float(opt.get("minutes", 0.6 if quick else 15))
 clients = int(opt.get("clients", 16))
 every = float(opt.get("every", 3 if quick else 15))
 c = Checks("hunt_soak")
-os.environ["GOTRACEBACK"] = "all"            # so that SIGQUIT at the end lists every goroutine
-os.environ["GODEBUG"] = "gctrace=1"          # the live heap after each collection, in the log
 s = start(build(zepto, "hunt.zepto"))
 pid = s.proc.pid
 
@@ -31,15 +29,6 @@ pid = s.proc.pid
 def proc():
     st = {l.split(":")[0]: l.split(":")[1].strip() for l in open(f"/proc/{pid}/status")}
     return int(st["VmRSS"].split()[0]) / 1024, int(st["Threads"]), len(os.listdir(f"/proc/{pid}/fd"))
-
-
-def heap():
-    """The live heap after the last garbage collection, from the gctrace lines in the log (MB)."""
-    s.log.flush()
-    with open(s.log.name, "rb") as f:
-        f.seek(max(0, os.path.getsize(s.log.name) - 20000))
-        found = re.findall(rb"\d+->\d+->(\d+) MB", f.read())
-    return int(found[-1]) if found else 0
 
 
 def disk():
@@ -122,10 +111,10 @@ def sample(t0):
     rows = st["products"] + st["orders"] + st["accounts"] * 2 + len(st["counters"])
     now = time.time()
     recent = [d for t, d in lat if t > now - every]
-    samples.append(dict(t=now - t0, phase=phase[0], rss=rss, heap=heap(), threads=threads, fds=fds, disk=disk(), rows=rows, req=counts["requests"],
+    samples.append(dict(t=now - t0, phase=phase[0], rss=rss, threads=threads, fds=fds, disk=disk(), rows=rows, req=counts["requests"],
                         p50=statistics.median(recent) * 1000 if recent else 0, p99=sorted(recent)[int(len(recent) * .99)] * 1000 if recent else 0))
     x = samples[-1]
-    print(f"{x['t']:6.0f}s {x['phase']:6} rss {x['rss']:7.1f} MB  heap {x['heap']:5} MB  threads {x['threads']:3}  fds {x['fds']:4}  file {x['disk']:8.1f} MB  "
+    print(f"{x['t']:6.0f}s {x['phase']:6} rss {x['rss']:7.1f} MB  threads {x['threads']:3}  fds {x['fds']:4}  file {x['disk']:8.1f} MB  "
           f"rows {x['rows']:7}  requests {x['req']:9}  p50 {x['p50']:6.2f} ms  p99 {x['p99']:7.2f} ms", flush=True)
 
 
@@ -141,10 +130,6 @@ while time.time() < end:
 stop.set(); [t.join() for t in T]
 time.sleep(3)
 rss_after, threads_after, fds_after = proc()
-
-# goroutines: a SIGQUIT makes Go print them all and stop
-os.kill(pid, signal.SIGQUIT); s.proc.wait(10)
-goroutines = log_text(s).count("\ngoroutine ")
 
 steady = [x for x in samples if x["phase"] == "steady"]
 warm = [x for x in steady if x["t"] >= steady[-1]["t"] * .25]
@@ -162,15 +147,13 @@ if len(grow) >= 4:
     half = len(grow) // 2
     def cost(a, b): return (b["rss"] - a["rss"]) * 2**20 / max(1, b["rows"] - a["rows"])
     c1, c2 = cost(grow[0], grow[half]), cost(grow[half], grow[-1])
-    live = (grow[-1]["heap"] - grow[0]["heap"]) * 2**20 / max(1, grow[-1]["rows"] - grow[0]["rows"])
-    print(f"growth phase: live heap {grow[0]['heap']} -> {grow[-1]['heap']} MB, {live:.0f} bytes of live heap per new row")
     print(f"growth phase: rows {grow[0]['rows']} -> {grow[-1]['rows']}, RSS {grow[0]['rss']:.1f} -> {grow[-1]['rss']:.1f} MB; "
           f"{c1:.0f} then {c2:.0f} bytes of RSS per new row; file {grow[-1]['disk']:.1f} MB")
     c(c2 <= 3 * max(c1, 200), "memory grows about linearly with the rows (GC steps allowed: at most 3 times)", (c1, c2))
 print(f"after the clients left: threads {base_threads} -> {threads_after}, descriptors {base_fds} -> {fds_after}, "
-      f"goroutines at the end {goroutines}, RSS {rss_after:.1f} MB; {counts['requests']} requests, {counts['unexpected']} unexpected answers")
+      f"RSS {rss_after:.1f} MB; {counts['requests']} requests, {counts['unexpected']} unexpected answers")
 c(fds_after <= base_fds + 5, "descriptors go back after the clients leave", (base_fds, fds_after))
-c(goroutines < 30, "goroutines go back after the clients leave", goroutines)
+c(threads_after <= base_threads + 2, "threads go back after the clients leave", (base_threads, threads_after))
 c(counts["unexpected"] == 0 and not bad, "no unexpected answer under load", bad[:5])
 s.close()
 c.done()

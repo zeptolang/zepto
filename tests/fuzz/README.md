@@ -5,13 +5,14 @@ Everything depends only on the seed, so every result can be repeated with one co
 
 ## What is checked
 
-1. **The compiler never crashes or hangs**: `zepto emit` (and `check`, `build`) ends within 10 s (60 s on a second try)
-   with exit status 0 or 1, never with a Go panic; an error has a message of the form `file:line:col: error: ...`.
-2. **The generated Go always builds**: no "internal compiler error" (exit status 3). All emitted Go is type-checked
-   at once by `gocheck/` (go/types in one process, a few ms per program); what fails is confirmed with `zepto build`.
-3. **`zepto fmt`** does not crash, is idempotent, keeps the comments and does not change the meaning
-   (the generated Go before and after is the same, or the same errors are reported).
-4. **Generated programs run** without a Go panic or a hang (a Zepto runtime error is fine).
+1. **The compiler never crashes or hangs**: `zepto build` and `zepto check` end within 10 s (60 s on a second try) with
+   exit status 0 or 1; an error has a message of the form `file:line:col: error: ...`. (The compiler is a Zepto program:
+   a crash is a signal, a line `runtime error: ...` or another exit status.)
+2. **What `zepto check` accepts is built**, and what it refuses is refused by `zepto build` too.
+3. **`zepto fmt`** does not crash, is idempotent, keeps the comments and does not change the meaning: the compiler makes
+   the same module before and after (`zc emit-ir`, compared by `tests/ir.py` without the places in the source), or
+   reports the same errors.
+4. **Generated programs run** without a signal or a hang (a Zepto runtime error is fine).
 5. **Python**: an expression prints what Python prints, and fails at run time where Python raises; a short program
    with statements prints the same lines as the same program in Python.
 
@@ -36,27 +37,21 @@ Everything depends only on the seed, so every result can be repeated with one co
   `append insert pop remove sort(key=, reverse=) reverse extend +=`, item assignment, `pop/setdefault/update` on maps,
   `add/discard/remove` on sets, augmented assignment, `if` and `for` loops; the same program in Python is run with `exec`.
 
-- `gocalls.py` (SPEC-go.md): every exported function of about 50 Go standard packages (`go doc -short`), called
-  with arguments made from its Go signature (which the compiler's own error message gives). Only compiled, never
-  run. In the long run only (about 80 s); `--only gocalls` alone.
-
 Expressions are compiled in batches (150 per function, a few thousand per program; each in `try { print(e) } catch`)
-so that one `go build` serves thousands of them. What `zepto check` refuses is dropped by the line number of the error
-and listed in `refused.txt`; what makes Go that does not build is found by the `//line` positions (or by halving)
-and reported on its own.
+so that one build serves thousands of them. What `zepto check` refuses is dropped by the line number of the error
+and listed in `refused.txt`; what is accepted but not built is found by halving and reported on its own.
 
 ## How to run
 
-The compiler is built from the working copy (`go build -o build/zepto .`); everything runs in the
-container.
+`build/zepto` stands for the command of an installed Zepto, or of a package made by `release/build.sh`. It needs
+Python 3.12 or newer: older ones add floats in another way.
 
-    python3 tests/fuzz/zfuzz.py build/zepto --quick            # seed 1, ~30 s (~45 s the first time); tests/run.sh
+    python3 tests/fuzz/zfuzz.py build/zepto --quick            # seed 1, ~10 s; tests/run.sh
     python3 tests/fuzz/zfuzz.py build/zepto --long --seconds 1800   # seeds 1000, 1001, ... for 30 min
     python3 tests/fuzz/zfuzz.py build/zepto --seed 1007 --rounds 1 --only pydiff --exprs 6000   # repeat one part
     tests/fuzz/found/run.sh build/zepto                        # the findings: "N of M reproduce"
 
-Parts (`--only`, comma-separated): `mutate`, `gen`, `fmt`, `pydiff` (expressions), `pyprog` (short programs),
-`gocalls` (Go packages; added by itself to `--long`).
+Parts (`--only`, comma-separated): `mutate`, `gen`, `fmt`, `pydiff` (expressions), `pyprog` (short programs).
 Sizes: `--mutants --programs --runs --fmt --exprs --shorts`. `--all-known` also generates what the known differences
 below are about (to check whether they are fixed). Findings go to `--out` (default `build/fuzz-out/`): one folder per
 kind (`crash`, `hang`, `ice`, `fmt`, `message`, `runtime`, `pydiff`, `pyprog`) with the program and a `.txt` with the
@@ -67,14 +62,12 @@ To repeat everything on the branch `next`: build `build/zepto` there, then run `
 (what is fixed shows as `fixed`) and the long run; delete lines of `known.txt` and the `KNOWN` entries in `exprgen.py`
 whose findings are fixed, so that a regression shows up again.
 
-The quick run mutates only the fixed copy in `corpus/` (tests and examples of 0.1), so new tests
+The quick run mutates only the fixed copy in `corpus/` (tests and examples of 0.1, without their Go packages), so new tests
 and a missing `zepto-bench` do not change it; the long run takes all `tests/**/*.zepto`, `examples/` and
-`../zepto-bench/results`. No run builds with the shared Go cache (it would grow by several MB for each different
-program): the quick run keeps `build/fuzz-gocache` in the working copy (emptied when over 300 MB, so the standard
-library is built once), a long run a cache in its temporary folder, emptied after each round. When the quick
+`../zepto-bench/results`. When the quick
 run fails in `tests/run.sh`, its findings are copied to `tests/fuzz/last-failure/` (not in git).
 
-## What has been run
+## What was run with the compiler written in Go (until 0.2.6)
 
 | part | quick (seed 1, ~25 s) | long run, seeds 1000-1014 (43 min) |
 |---|---|---|

@@ -1,0 +1,35 @@
+# `needle in s.lower()` must mean the same as with the lowered string in a variable (every pair of a small alphabet).
+fn all(alpha: [str], n: int) -> [str] {
+    let out = [""]
+    let last = [""]
+    for i in range(n) {
+        let next: [str] = []
+        for a in last {
+            for c in alpha {
+                next.append(a + c)
+            }
+        }
+        for a in next {
+            out.append(a)
+        }
+        last = next
+    }
+    return out
+}
+
+fn main() {
+    let words = all(["a", "B", "ä", "Ä", "İ", "K", "\xc3", "\x84"], 3)
+    let bad = 0
+    for s in words {
+        for t in words {
+            let low = s.lower()
+            if (t in s.lower()) != (t in low) {
+                bad += 1
+                if bad <= 5 {
+                    print([t], "in", [s], ".lower():", t in s.lower(), "by way of a variable:", t in low)
+                }
+            }
+        }
+    }
+    print(len(words) * len(words), "pairs,", bad, "wrong")
+}

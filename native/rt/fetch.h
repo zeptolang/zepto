@@ -15,7 +15,7 @@
 //
 // The prelude of web.go already gives the defaults, so the generator only lowers two built-ins:
 //
-//   __fetch(url, method, body, headers, timeout)           -> fetch_       (timeout, a float, is in d0)
+//   __fetch(url, method, body, headers, timeout, public)   -> fetch_       (timeout, a float, is in d0; public: 0 or 1)
 //   __fake_fetch(prefix, body, status, type, headers)      -> fake_fetch_  (no result)
 //
 // headers is a {str: str} (map.c). The result is a new Response of the program, field by field in the
@@ -28,7 +28,7 @@ typedef struct Response {
     void *headers; // {str: str}
 } Response;
 
-Response *fetch_(Str *url, Str *method, Str *body, void *headers, f64 timeout);
+Response *fetch_(Str *url, Str *method, Str *body, void *headers, f64 timeout, i64 public);
 void fake_fetch_(Str *prefix, Str *body, i64 status, Str *type, void *headers);
 
 // For a native `zepto test`: call rt_fetch_test() before every test. From then on fetch_ reaches no

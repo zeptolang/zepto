@@ -1,0 +1,52 @@
+LEFT OUT  this test fails without any change: plain.zepto:84 this one fails without any change: assert halves(3.0) == 2.0
+    left:  1.5
+    right: 2.0
+plain.zepto:62  quit_if: what follows `if bad` is never done
+      if bad { exit(3) }
+  1 test runs this and still passes. What would notice it: the case in which the condition holds
+
+    test "quit_if: the case in which the condition holds" {
+        # choose values for: the case in which the condition holds
+        assert quit_if(true) == 1  # put in what is right
+    }
+
+plain.zepto:27  Color.warm: the condition `self == Red` is turned round
+      return if self == Red { "warm" } else { "cold" }
+  1 test runs this and still passes. What would notice it: both cases of the condition
+
+plain.zepto:53  first_or: fails when `m.get(0)` is none, instead of taking `d`
+      return m.get(0) ?? d
+  1 test runs this and still passes. What would notice it: the case in which `m.get(0)` is none
+
+    test "first_or: the case in which m.get(0) is none" {
+        # choose values for: the case in which `m.get(0)` is none
+        assert first_or(["text"], "text") == "text"  # put in what is right
+    }
+
+plain.zepto:18  Box.fits: `<` instead of `<=` in `w <= self.w`
+      return w <= self.w
+  1 test runs this and still passes. What would notice it: the case in which `w` is exactly `self.w`
+
+plain.zepto:57  ranked: `ps` is not sorted
+      ps.sort(key=p => (-p.1, p.0))
+  1 test runs this and still passes. What would notice it: several entries come in the right order
+
+plain.zepto:47  halves: no test runs it, or not this far: 1 change went unnoticed, such as: what follows `if x < 1.0` is never done
+Not changed, because no route runs them: Box.put
+12 changes: 6 noticed, 5 not noticed by the tests that run them, 1 where no test runs (3 tests, 14 runs)
+2 plain.zepto:18 4 bound Box.fits | `<` instead of `<=` in `w <= self.w` |  1
+2 plain.zepto:27 4 turned Color.warm | the condition `self == Red` is turned round |  1
+1 plain.zepto:34 4 bound count_up | `<=` instead of `<` in `i < n` | loops 1
+1 plain.zepto:35 4 assign count_up | `sum += i` is missing | loops 1
+1 plain.zepto:36 4 assign count_up | `i += 1` is missing | loops 1
+1 plain.zepto:42 4 if depth | what follows `if n <= 0` is never done | loops 1
+1 plain.zepto:42 4 always depth | what follows `if n <= 0` is done always | loops 1
+1 plain.zepto:42 4 bound depth | `<` instead of `<=` in `n <= 0` | loops 1
+3 plain.zepto:47 4 if halves | what follows `if x < 1.0` is never done |  0
+4 plain.zepto:47 4 always halves | what follows `if x < 1.0` is done always |  0
+2 plain.zepto:53 4 none first_or | fails when `m.get(0)` is none, instead of taking `d` |  1
+2 plain.zepto:57 5 sort ranked | `ps` is not sorted |  1
+4 plain.zepto:57 5 sort ranked | sorted by `p.1` the other way round |  0
+2 plain.zepto:62 4 if quit_if | what follows `if bad` is never done |  1
+4 plain.zepto:62 4 always quit_if | what follows `if bad` is done always |  0
+1 places left alone

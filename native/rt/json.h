@@ -12,7 +12,7 @@ typedef struct JNode {
     Str **keys;
     struct JNode *parent;
     Str *at;
-    bool request; // the root of the body of a request: ints up to 2^53
+    bool request; // part of the body of a request: ints up to 2^53
     bool form;    // a text field of an HTML form: its type is the one asked for
 } JNode;
 

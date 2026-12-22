@@ -1,0 +1,13 @@
+# A type of a package: there are none.
+struct Page {
+    title: str
+    answer: http.Response
+}
+
+fn import_all(import: int) -> int {
+    return import + 1
+}
+
+fn main() {
+    print(import_all("1"))
+}

@@ -229,7 +229,25 @@ fn method_code(g: NG, rt: Type, name: str, a: [Expr], named: [NamedArg]) -> str 
     return ""
 }
 
+# made_list are the conversions of e if the last one makes a new list, of the characters of a str or the keys of a map or set.
+fn made_list(g: NG, e: Expr) -> [(str, Type)]? {
+    let cs = g.convs_of(e)
+    if cs == none or len(cs!) == 0 or cs![-1][0] != "list" { return none }
+    return cs
+}
+
 fn template(g: NG, e: Expr, name: str, argv: [Expr], t: Type) -> NVal {
+    if name == "list" and len(argv) == 1 and made_list(g, argv[0]) != none {  # nobody else has it: no copy
+        return NVal(g.expr(argv[0]).r, t)
+    }
+    if name == "len" and len(argv) == 1 and is_call_of(g, argv[0], "list") {
+        let of = g.argv(argv[0])
+        let cs = if len(of) == 1 { made_list(g, of[0]) } else { none }
+        if cs != none and g.tyof(of[0]).k == KStr and len(cs!) == 1 {
+            # len(list(s)): how many characters, without making them
+            return NVal(g.rt("rt_runecount", ty_int, [g.conv_at(of[0], cs!, 0).r]), t)
+        }
+    }
     return template_with(g, e, name, argv, g.operands(argv), t)
 }
 

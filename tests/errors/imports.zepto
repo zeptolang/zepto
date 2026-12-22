@@ -1,0 +1,12 @@
+# Every form of import is an error with the same help, and reading goes on at the next declaration.
+import go "net/http"
+import go "database/sql" as sql
+import json
+
+fn import_all(import: int) -> int {  # the word is an ordinary name elsewhere
+    return import + 1
+}
+
+fn main() {
+    print(import_all(1)
+}

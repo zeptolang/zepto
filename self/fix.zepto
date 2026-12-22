@@ -1,0 +1,239 @@
+# Exact fixes for `check --json`: one edit that a tool can apply as it is. An error gets one only where the
+# mistake has a single reading; every other error has its help and nothing else. A fix changes only the mistake:
+# what the rest of the line means is up to Zepto. The cases are those that models made in our trials.
+
+# Fix puts text in place of what stands from pos up to end. Columns count bytes from 1, as in every message.
+struct Fix { pos: Pos, end: Pos, text: str }
+
+# in_line replaces n bytes at p.
+fn in_line(p: Pos, n: int, text: str) -> Fix {
+    return Fix(p, Pos(p.line, p.col + n, p.file), text)
+}
+
+# overlap tells whether two fixes change the same text, so that only one of them can be applied.
+fn overlap(a: Fix, b: Fix) -> bool {
+    return a.pos.file == b.pos.file and before(a.pos, b.end) and before(b.pos, a.end)
+}
+
+# line_fix removes the lines of the tokens from to last, if nothing else stands there but a comment.
+fn line_fix(toks: [Token], from: int, last: int) -> Fix? {
+    let next = toks[past_lines(toks, last + 1)]
+    let line = toks[last].end.line
+    if toks[from].pos.col != 1 or next.pos.line == line and next.kind != TEOF { return none }
+    let end = if next.pos.line == line { next.pos } else { Pos(line + 1, 1, next.pos.file) }
+    return Fix(toks[from].pos, end, "")
+}
+
+# past_lines returns the number of the first token from i on that is not the end of a line.
+fn past_lines(toks: [Token], i: int) -> int {
+    let j = i
+    while toks[j].kind == TNL {
+        j += 1
+    }
+    return j
+}
+
+fn is_space(c: int) -> bool {
+    return c == 32 or c == 9 or c == 10 or c == 13
+}
+
+fn is_open(t: Token) -> bool {
+    return t.is("(") or t.is("[") or t.is("{")
+}
+
+fn is_close(t: Token) -> bool {
+    return t.is(")") or t.is("]") or t.is("}")
+}
+
+let before_value = "( [ { ) ] } , : = =>".split()  # operators after which a value or a statement starts
+
+let starts = "= => let return if elif while for match".split()  # what stands before an expression
+
+let after_value = ") ] } , : { =>".split()  # operators after which nothing belongs to the value before them
+
+# word_fix writes `and` or `or` for the `&&` or `||` that the lexer has just read, if it stands between two
+# values: `|| x` and `move || x` are functions without parameters in Rust. After `a ?? b` there is no fix,
+# because `??` binds tighter in some languages and less in others.
+fn word_fix(lx: Lexer, p: Pos, word: str) -> Fix? {
+    let k = len(lx.toks) - 1
+    while k >= 0 and lx.toks[k].kind == TNL {
+        k -= 1
+    }
+    if k < 0 { return none }
+    let t = lx.toks[k]
+    let value = match t.kind {
+        TOp => is_close(t) or t.text == "!"
+        TKeyword => t.text in ["true", "false", "none"]
+        TIdent => t.text != "move"
+        TErr | TEOF | TNL => false
+        _ => true
+    }
+    let next = lx.peek(0)
+    if not value or next == 61 or next == 38 or next == 124 { return none }  # a ||= b
+    let depth = 0
+    while k >= 0 and depth >= 0 {  # back to where the expression starts
+        let u = lx.toks[k]
+        if depth == 0 and u.is("??") { return none }
+        if u.pos.col == 1 and starts_declaration(u.text) or depth == 0 and (u.kind == TOp or u.kind == TKeyword) and u.text in starts {
+            break
+        }
+        if is_close(u) {
+            depth += 1
+        } elif is_open(u) {
+            depth -= 1
+        }
+        k -= 1
+    }
+    let left = if is_space(lx.b[lx.i - 3]) { "" } else { " " }
+    let right = if next == 0 or is_space(next) { "" } else { " " }
+    return in_line(p, 2, left + word + right)
+}
+
+# closing returns the number of the token that closes the bracket at token i, that of an error before it, or -1.
+# Nothing inside a declaration stands at column 1, so the search ends there.
+fn closing(toks: [Token], i: int) -> int {
+    let depth = 0
+    for j in range(i, len(toks)) {
+        let t = toks[j]
+        if t.kind == TErr { return j }
+        if t.pos.col == 1 and t.kind != TNL and j > i { return -1 }
+        if is_open(t) {
+            depth += 1
+        } elif is_close(t) {
+            depth -= 1
+            if depth == 0 { return j }
+        }
+    }
+    return -1
+}
+
+# not_fix writes `not x` for the `!x` where the parser stands. `!` binds tighter than `not`, so there is no fix
+# if an operator between them may stand beside it, also on another line: `!a == b`, `a == !b`. In `!(a || b)`
+# the inner one comes first.
+fn not_fix(q: Parser) -> Fix? {
+    let toks = q.toks
+    let t = toks[q.i]
+    let k = q.i - 1
+    while k >= 0 and toks[k].kind == TNL {
+        k -= 1
+    }
+    if k >= 0 {
+        let u = toks[k]
+        if u.kind == TErr or u.kind == TOp and u.text not in before_value or u.is("in") or u.text == "is" {
+            return none
+        }
+    }
+    let j = past_lines(toks, q.i + 1)
+    while toks[j].is("!") {
+        j = past_lines(toks, j + 1)
+    }
+    if toks[j].kind == TIdent or toks[j].is("true") or toks[j].is("false") {
+        j += 1
+    } elif not toks[j].is("(") {
+        return none
+    }
+    while true {  # .name, (arguments), [index] and !
+        j = past_lines(toks, j)
+        if toks[j].is(".") {
+            j = past_lines(toks, j + 1)
+            if toks[j].kind == TEOF { return none }
+        } elif toks[j].is("(") or toks[j].is("[") {
+            j = closing(toks, j)
+            if j < 0 { return none }
+            if toks[j].kind == TErr { return toks[j].err!.fix }
+        } elif not toks[j].is("!") {
+            break
+        }
+        j += 1
+    }
+    let u = toks[j]
+    if u.kind == TErr and u.err!.fix == none or u.kind == TOp and u.text not in after_value {
+        return none
+    }
+    if u.is("in") or u.is("not") or u.kind == TIdent and u.text == "is" { return none }
+    let glued = q.i > 0 and toks[q.i - 1].kind != TOp and toks[q.i - 1].kind != TNL and same_pos(toks[q.i - 1].end, t.pos)
+    let gap = if same_pos(t.end, toks[q.i + 1].pos) { " " } else { "" }
+    return in_line(t.pos, 1, (if glued { " " } else { "" }) + "not" + gap)
+}
+
+# del_fix writes `m.pop(k)` for the `del m[k]` where the parser stands. Both fail if there is no m[k], but from
+# the end pop takes only the last element: no fix for `del xs[-2]`.
+fn del_fix(q: Parser) -> Fix? {
+    if q.src == "" { return none }
+    let toks = q.toks
+    let from = q.i
+    let x: Expr? = none
+    let end, _, err = q.attempt(from + 1, () => { x = q.expr() })
+    if err != none or x == none { return none }
+    let after = toks[end]
+    if after.kind != TNL and after.kind != TEOF and not after.is("}") { return none }
+    let one = match x! {
+        Index(_, _, TupleLit(_, _)) => false  # pop(a, b) is something else
+        Index(_, _, _) => true
+        _ => false
+    }
+    if not one { return none }
+    let open = end - 1
+    let depth = 1
+    while depth > 0 {
+        open -= 1
+        if is_close(toks[open]) {
+            depth += 1
+        } elif is_open(toks[open]) {
+            depth -= 1
+        }
+    }
+    let of = q.src[toks[from + 1].off:toks[open].off].rstrip()
+    let key = q.src[toks[open].end_off:toks[end - 1].off]
+    if key.strip()[0] == "-" and key.strip() != "-1" or not is_utf8(of + key) { return none }
+    return Fix(toks[from].pos, toks[end - 1].end, f"{of}.pop({key})")
+}
+
+# is_utf8 tells whether JSON can carry the text.
+fn is_utf8(text: str) -> bool {
+    let b = text.bytes()
+    let i = 0
+    while i < len(b) {
+        let c, n = if b[i] < 128 { (b[i], 1) } else { decode(b, i) }
+        if c == 0xFFFD and n == 1 { return false }
+        i += n
+    }
+    return true
+}
+
+# forward_fix removes `fn name(...) -> T` without a body, whose head was just read up to the end of its line, if
+# the function stands with the same head and its body somewhere else in the file: functions need no
+# declaration before their use.
+fn forward_fix(q: Parser, pos: Pos) -> Fix? {
+    let toks = q.toks
+    let from = q.i
+    while not same_pos(toks[from].pos, pos) {
+        from -= 1
+    }
+    if q.src == "" or toks[past_lines(toks, q.i)].is("{") { return none }
+    let whole = q.src[toks[from].off:toks[q.i - 1].end_off] + " {"
+    let at = if q.src.startswith(whole) { 0 } else { q.src.find("\n" + whole) + 1 }
+    if at == 0 and not q.src.startswith(whole) { return none }
+    for t in toks {
+        if t.off == at and t.is("fn") { return line_fix(toks, from, q.i - 1) }
+    }
+    return none  # it stands in a text
+}
+
+let small_words = {"True": "true", "False": "false", "None": "none", "null": "none"}
+
+# twice_fixes removes a struct that stands word for word in the program before. Two `main` mean that the folder
+# holds several programs, and each needs its own.
+fn twice_fixes(c: Checker) {
+    if len([f for f in c.prog.fns if f.name == "main"]) > 1 { return }
+    let text = (s: SrcRange) => s.p.src[s.p.toks[s.lo].off:s.p.toks[s.hi - 1].end_off]
+    let seen: {str: StructDecl} = {}
+    for b in c.prog.structs {
+        let a = seen.setdefault(b.name, b)
+        if a.pos == b.pos or a.table or b.table or a.src == none or b.src == none { continue }
+        let s = b.src!
+        if text(a.src!) != text(s) { continue }
+        let f = line_fix(s.p.toks, s.lo, s.hi - 1)
+        if f != none { c.d.fix(b.pos, f) }
+    }
+}

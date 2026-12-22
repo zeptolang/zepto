@@ -1,0 +1,45 @@
+# expect: CHECK  POST /login tells which names exist
+# expect: CHECK  POST /users takes the same email a second time in capitals
+# expect: CHECK  GET /me still answers a user with active = false
+table User {
+    email: str(3..60, ".+@.+") unique
+    password: str
+    active: bool = true
+}
+
+table Session { hash: str unique, user_id: User.id cascade }
+
+struct Login { email: str(3..60, ".+@.+"), password: str(6..50) }
+struct Token { token: str }
+struct UserOut { id: int, email: str, active: bool }
+
+fn auth(req: Request) -> User {
+    let s = Session.find(hash=sha256(req.bearer())) ?? fail(401, "log in first")
+    return User.get(s.user_id)!
+}
+
+route POST "/users" (body: Login) -> 201 UserOut {
+    if User.find(email=body.email) != none { fail(409, "this address is taken") }
+    let u = User.add(email=body.email, password=hash_password(body.password))
+    return UserOut(u.id, u.email, u.active)
+}
+
+route POST "/login" (body: Login) -> Token {
+    let u = User.find(email=body.email) ?? fail(404, "no such user")
+    if not check_password(body.password, u.password) or not u.active { fail(401, "wrong password") }
+    let t = random_token()
+    Session.add(hash=sha256(t), user_id=u.id)
+    return Token(t)
+}
+
+route GET "/me" (me: User = auth) -> UserOut {
+    return UserOut(me.id, me.email, me.active)
+}
+
+route POST "/me/close" (me: User = auth) {
+    me.active = false
+}
+
+fn main() {
+    serve(port=8080, data="data")
+}

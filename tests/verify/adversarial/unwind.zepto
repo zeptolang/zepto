@@ -1,0 +1,39 @@
+# fail across functions, function values, sort keys, comprehensions and loops; what was changed before the failure stays.
+struct Box { v: int, log: [str] = [] }
+fn deep(b: Box, n: int) -> int { b.v += 1; if n == 0 { b.log.append("x"); return len(b.log[9]) }; let r = deep(b, n - 1); b.v += 1000; return r }
+fn each(xs: [int], f: fn(int) -> int) -> [int] { return [f(x) for x in xs] }
+fn main() {
+    let b = Box(0)
+    for n in [0, 1, 7] { try { deep(b, n) } catch e { print(e, b.v, len(b.log)) } }
+    let seen: [int] = []
+    let r = 0
+    for i in range(6) {
+        try {
+            for j in range(4) {
+                if j == 2 and i == 1 { continue }
+                if j == 3 and i == 2 { break }
+                r += each([i, j], x => { seen.append(x); if x == 3 { fail(f"three at {i},{j}") }; return x * 2 })[1]
+                if i == 4 and j == 1 { fail("inner") }
+            }
+            if i == 5 { break }
+            r += 100
+        } catch e { r += 1; print(e, r, seen) }
+    }
+    let xs = [5, 3, 9, 1]
+    try { xs.sort(key=x => 10 // (x - 9)) } catch e { print(e, xs) }
+    try { xs = sorted(xs, key=x => { if x == 1 { fail("no") }; return x }) } catch e { print(e, xs) }
+    let m = {"a": 1}
+    try { m["b"] = m["a"] + m["zz"] } catch e { print(e, m) }
+    try { m["a"] += 9223372036854775807 } catch e { print(e, m) }
+    try { let q = [1 // x for x in [1, 0, 2]]; print(q) } catch e { print(e) }
+    let total = 0
+    for i in range(300000) { try { total += [1, 2, 3][i % 5] } catch e { total -= len(e) } }
+    print(total, r)
+    try { try { fail("a") } catch e { fail(e + "b") } } catch e { print(e) }
+    let f = fn_of(3)
+    try { print(f(0)) } catch e { print(e) }
+    print(f(1), f(2))
+    print(outer(9223372036854775807))
+}
+fn fn_of(k: int) -> fn(int) -> int { let c = k; return x => { c += 1; return c // x } }
+fn outer(n: int) -> int { return n + 1 }

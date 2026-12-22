@@ -1140,6 +1140,12 @@ fn esc_rewrite(s: EscFn, fns: [EscFn], check: bool) {
             out.append(i)
         }
     }
+    let empty = (like: Ins, from: int) => {  # the word of a list or a map that says how much room it has
+        let i = Ins("store", a=put(like, "frame", true, from, "", []), c=put(like, "const", true, 0, "", []), imm=8, size=8)
+        i.line = like.line
+        i.file = like.file
+        out.append(i)
+    }
     let next = 0  # the next leak
     let k = -1
     let drops: [str] = []
@@ -1153,12 +1159,7 @@ fn esc_rewrite(s: EscFn, fns: [EscFn], check: bool) {
     for at, b in enumerate(f.blocks) {
         out = []
         if at == 0 {
-            for w in lists {
-                let i = Ins("store", a=put(b.ins[0], "frame", true, w, "", []), c=put(b.ins[0], "const", true, 0, "", []), imm=8, size=8)
-                i.line = b.ins[0].line
-                i.file = b.ins[0].file
-                out.append(i)
-            }
+            for w in lists { empty(b.ins[0], w) }
         }
         for i in b.ins {
             k += 1
@@ -1199,7 +1200,13 @@ fn esc_rewrite(s: EscFn, fns: [EscFn], check: bool) {
                 if g >= 0 or where != 0 or any([esc_framed(s, r) != 0 for r in i.args]) {
                     let at = to
                     if where == 1 {
-                        if check and s.kinds[o] < ESC_LIST and not any([esc_framed(s, r) != 0 for r in i.args]) { spoil(i, s.slot[o], ESC_WORDS[s.kinds[o]]) }
+                        if check and s.kinds[o] >= ESC_LIST {  # what it held goes back before the head is spoiled
+                            put(i, "call", false, 0, drops[lists.index(s.slot[o])], [put(i, "frame", true, s.slot[o], "", [])])
+                            spoil(i, s.slot[o], ESC_WORDS[s.kinds[o]])
+                            empty(i, s.slot[o])
+                        } elif check and not any([esc_framed(s, r) != 0 for r in i.args]) {
+                            spoil(i, s.slot[o], ESC_WORDS[s.kinds[o]])
+                        }
                         at = put(i, "frame", true, s.slot[o], "", [])
                     } elif where == 0 {
                         at = put(i, "const", true, 0, "", [])

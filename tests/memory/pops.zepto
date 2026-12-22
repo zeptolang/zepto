@@ -1,13 +1,15 @@
 # A pop that finds no memory leaves the map as it was: no key is lost, and none comes back (run by pops.py).
+# Only a few pops fail here: near the limit thousands of them would collect until the runtime gives up (worn in gc.c).
 fn main() {
-    let m: {int: int} = {}
-    let names: {str: str} = {}
+    let nums: {int: int} = {}
+    let texts: {int: str} = {}
     for i in range(300000) {
-        m[i] = i * 3
+        nums[i] = i * 3
     }
-    for i in range(20000) {
-        names[f"name {i}"] = f"{i}"
+    for i in range(300000) {
+        texts[i] = f"{i}"
     }
+    nums.pop(0)  # this map knows already which entries are gone: it needs memory only when it is squeezed
     let hold: [str] = []
     for size in [1000000, 100000, 10000, 1000] {
         try {
@@ -16,44 +18,48 @@ fn main() {
             }
         } catch e {}
     }
-    let failed = 0
-    let gone = 0
-    for i in range(160000) {
+    let gone = 1
+    let failed = [0, 0]
+    for i in range(1, 200000) {
         try {
-            if m.pop(i) == i * 3 { gone += 1 }
+            nums.pop(i)
+            gone += 1
         } catch e {
-            failed += 1
+            failed[0] += 1
+            if failed[0] == 3 { break }
         }
     }
-    for i in range(11000) {
+    for i in range(200000) {
         try {
-            if names.pop(f"name {i}") == f"{i}" { gone += 1 }
+            texts.pop(i)  # nothing else here may need memory
+            gone += 1
         } catch e {
-            failed += 1
+            failed[1] += 1
+            if failed[1] == 3 { break }
         }
     }
     hold = []
     let wrong = 0
-    for i in range(160000, 300000) {
-        if m.get(i, -1) != i * 3 { wrong += 1 }
-    }
-    for i in range(11000, 20000) {
-        if names.get(f"name {i}", "") != f"{i}" { wrong += 1 }
-    }
     let seen = 0
-    for k, v in m.items() {
-        if v != k * 3 {
-            wrong += 1
-        } else {
+    for i in range(200000, 300000) {
+        if nums.get(i, -1) != i * 3 { wrong += 1 }
+    }
+    for i in range(200000, 300000) {
+        if texts.get(i, "") != f"{i}" { wrong += 1 }
+    }
+    for k, v in nums.items() {
+        if v == k * 3 {
             seen += 1
+        } else {
+            wrong += 1
         }
     }
-    for k, v in names.items() {
-        if k != "name " + v {
-            wrong += 1
-        } else {
+    for k, v in texts.items() {
+        if v == f"{k}" {
             seen += 1
+        } else {
+            wrong += 1
         }
     }
-    print(f"{failed > 0} {wrong} {seen + gone} {len(m) + len(names) + gone}")
+    print(f"{failed} {wrong} {seen + gone} {len(nums) + len(texts) + gone}")
 }

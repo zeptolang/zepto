@@ -27,7 +27,8 @@ test "far exits are refused, near ones end where they should" {
         (Ins("addv", dst=2, a=0, b=1, line=3), -1),  # the call of overflow
         (Ins("mulv", dst=2, a=0, b=1, line=3), -1),
         (Ins("negv", dst=2, a=0, line=3), -1),
-        (Ins("bound", a=0, b=1, line=3), -3),  # two moves before the call of badIndex
+        (Ins("bound", a=0, b=1, line=3), -1),  # the call of badIndex, which wants both where they are
+        (Ins("bound", a=1, b=0, line=3), -4),  # three moves before it
     ]
     for ins, exit in cases {
         assert reach_try(ins, 10) == ("", exit)

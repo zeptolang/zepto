@@ -142,7 +142,7 @@ test "encode compare" {
     assert x_cmn_imm(16, 4095) == 0xb13ffe1f, "cmn x16, #4095"
     assert x_fcmp(29, 30) == 0x1e7e23a0, "fcmp d29, d30"
     assert CMP_SP_X16 == 0xeb3063ff, "cmp sp, x16"
-    assert CMP_X9_X8_ASR63 == 0xeb88fd3f, "cmp x9, x8, asr #63"
+    assert CMP_X9_ASR63 | (8 << 16) == 0xeb88fd3f, "cmp x9, x8, asr #63"
 }
 
 test "encode csel" {

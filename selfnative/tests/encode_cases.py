@@ -53,7 +53,7 @@ CASES = [
                             ("fnmsub d1, d2, d3, d4", "x_rrrr(FNMSUB, 1, 2, 3, 4)"), ("fnmadd d1, d2, d3, d4", "x_rrrr(FNMADD, 1, 2, 3, 4)")]),
     ("compare", [("cmp x1, x2", "x_cmp(1, 2)"), ("cmp x16, x9", "x_cmp(16, 9)"), ("cmp x16, #4095", "x_cmp_imm(16, 4095)"),
                  ("cmp x3, #0", "x_cmp_imm(3, 0)"), ("cmn x16, #1", "x_cmn_imm(16, 1)"), ("cmn x16, #4095", "x_cmn_imm(16, 4095)"),
-                 ("fcmp d29, d30", "x_fcmp(29, 30)"), ("cmp sp, x16", "CMP_SP_X16"), ("cmp x9, x8, asr #63", "CMP_X9_X8_ASR63")]),
+                 ("fcmp d29, d30", "x_fcmp(29, 30)"), ("cmp sp, x16", "CMP_SP_X16"), ("cmp x9, x8, asr #63", "CMP_X9_ASR63 | (8 << 16)")]),
     ("csel", [("csel x8, x16, x17, lt", "x_csel(8, 16, 17, 11)"), ("csel x1, x2, x3, gt", "x_csel(1, 2, 3, 12)")]),
     ("cset", [("cset x8, eq", "x_cset(8, 0)"), ("cset x8, ne", "x_cset(8, 1)"), ("cset x8, lt", "x_cset(8, 11)"), ("cset x8, le", "x_cset(8, 13)"),
               ("cset x8, gt", "x_cset(8, 12)"), ("cset x8, ge", "x_cset(8, 10)"), ("cset x8, lo", "x_cset(8, 3)"), ("cset x8, hs", "x_cset(8, 2)"),

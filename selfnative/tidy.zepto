@@ -1,28 +1,28 @@
-# What a processor with instructions of two addresses needs after opt.zepto: every copy that opt.zepto leaves is an instruction
-# here, and often a second one for the operation behind it. A variable that changes has more than one assignment, so that
-# opt.zepto keeps `t = x; u = t + 1; x = u` as it is; x86_tidy makes `x = x + 1` of it. Then the jumps: none to a jump,
+# What both own generators do after opt.zepto (LLVM does it by itself): every copy that opt.zepto leaves is an instruction,
+# and for floats on ARM64 two cycles in every chain of sums. A variable that changes has more than one assignment, so that
+# opt.zepto keeps `t = x; u = t + 1; x = u` as it is; tidy makes `x = x + 1` of it. Then the jumps: none to a jump,
 # none to the next instruction, and one instead of two per round of a loop.
 
-let x86_near = 64  # how many instructions a search inside a block looks at
+let tidy_near = 64  # how many instructions a search inside a block looks at
 
-fn x86_tidy(f: Func) {
-    x86_blocks(f)
+fn tidy(f: Func) {
+    tidy_blocks(f)
     let defs = count_defs(f)
     let uses = count_uses(f)
     for b in f.blocks {
-        x86_powers(b, defs, uses)
-        x86_copies(f, b, defs, uses)
+        tidy_powers(b, defs, uses)
+        tidy_copies(f, b, defs, uses)
     }
-    x86_loops(f)
+    tidy_loops(f)
 }
 
-# x86_can_fail: the instruction may leave the block for a catch.
-fn x86_can_fail(op: str) -> bool {
+# can_fail: the instruction may leave the block for a catch.
+fn can_fail(op: str) -> bool {
     return is_call(op) or op == "bound" or op == "addv" or op == "subv" or op == "mulv" or op == "negv"
 }
 
-# x86_reads is how often the instruction reads r.
-fn x86_reads(i: Ins, r: int) -> int {
+# reads_of is how often the instruction reads r.
+fn reads_of(i: Ins, r: int) -> int {
     let n = 0
     if i.a == r { n += 1 }
     if i.b == r { n += 1 }
@@ -33,9 +33,9 @@ fn x86_reads(i: Ins, r: int) -> int {
     return n
 }
 
-# x86_powers: `l // c` and `l % c`, as gen.zepto writes them (the division toward zero, then its correction), are one
+# tidy_powers: `l // c` and `l % c`, as gen.zepto writes them (the division toward zero, then its correction), are one
 # instruction if c is a power of two.
-fn x86_powers(b: IrBlock, defs: [int], uses: [int]) {
+fn tidy_powers(b: IrBlock, defs: [int], uses: [int]) {
     let ins = b.ins
     let once = (i: Ins, op: str, reads: int) => i.op == op and defs[i.dst] == 1 and uses[i.dst] == reads
     for k in range(len(ins) - 4) {
@@ -66,7 +66,7 @@ fn x86_powers(b: IrBlock, defs: [int], uses: [int]) {
     }
 }
 
-fn x86_copies(f: Func, b: IrBlock, defs: [int], uses: [int]) {
+fn tidy_copies(f: Func, b: IrBlock, defs: [int], uses: [int]) {
     let ins = b.ins
     let n = len(ins)
     for i in range(n) {
@@ -78,9 +78,9 @@ fn x86_copies(f: Func, b: IrBlock, defs: [int], uses: [int]) {
         if defs[t] == 1 and uses[t] > 0 {
             let left = uses[t]
             let j = i
-            while left > 0 and j + 1 < n and j - i < x86_near {
+            while left > 0 and j + 1 < n and j - i < tidy_near {
                 j += 1
-                left -= x86_reads(ins[j], t)
+                left -= reads_of(ins[j], t)
                 if ins[j].dst == x { break }
             }
             if left == 0 {
@@ -103,7 +103,7 @@ fn x86_copies(f: Func, b: IrBlock, defs: [int], uses: [int]) {
         # In a function with try, t must keep its old value if something fails before the copy.
         if defs[x] == 1 and uses[x] == 1 {
             let j = i - 1
-            while j >= 0 and i - j <= x86_near {
+            while j >= 0 and i - j <= tidy_near {
                 let d = ins[j]
                 if d.dst == x {
                     d.dst = t
@@ -111,7 +111,7 @@ fn x86_copies(f: Func, b: IrBlock, defs: [int], uses: [int]) {
                     ins[i] = new_ins("nop")
                         break
                 }
-                if d.dst == t or x86_reads(d, t) > 0 or (f.noregs and x86_can_fail(d.op)) { break }
+                if d.dst == t or reads_of(d, t) > 0 or (f.noregs and can_fail(d.op)) { break }
                 j -= 1
             }
         }
@@ -119,9 +119,9 @@ fn x86_copies(f: Func, b: IrBlock, defs: [int], uses: [int]) {
     b.ins = [i for i in ins if i.op != "nop"]
 }
 
-# x86_blocks drops the nops, leads every jump to where it ends, drops blocks that nobody reaches, joins a block to the
+# tidy_blocks drops the nops, leads every jump to where it ends, drops blocks that nobody reaches, joins a block to the
 # only one that jumps to it, and numbers the rest from 0.
-fn x86_blocks(f: Func) {
+fn tidy_blocks(f: Func) {
     let n = len(f.blocks)
     if n == 0 { return }
     let at: {int: int} = {}  # by the number of a block: its place
@@ -184,8 +184,8 @@ fn x86_blocks(f: Func) {
     f.blocks = out
 }
 
-# x86_loops: a jump back to a short block that ends with a branch becomes a copy of that block.
-fn x86_loops(f: Func) {
+# tidy_loops: a jump back to a short block that ends with a branch becomes a copy of that block.
+fn tidy_loops(f: Func) {
     for k, b in enumerate(f.blocks) {
         let last = b.ins[-1]
         if last.op != "jmp" or last.t > k { continue }
@@ -199,35 +199,4 @@ fn x86_loops(f: Func) {
         b.ins.pop()
         b.ins.extend([copy_ins(i) for i in head])
     }
-}
-
-# x86_wishes says where a value would best live: an argument where the call wants it, a parameter where it comes, and the
-# result of an operation where the first operand is. No wish: -1.
-fn x86_wishes(f: Func, pools: Pools) {
-    let n = len(f.cls)
-    let want = [-1] * n
-    let like = [-1] * n
-    let apart = [-1] * n
-    let place = (args: [int]) => {
-        let k = [0, 0]
-        for r in args {
-            let c = f.cls[r]
-            if k[c] < (if c == 1 { 8 } else { 6 }) and want[r] < 0 { want[r] = if c == 1 { k[1] } else { x86_args[k[0]] } }
-            k[c] += 1
-        }
-    }
-    place(f.params)
-    for b in f.blocks {
-        for i in b.ins {
-            if is_call(i.op) {
-                place(i.args)
-            } elif i.dst != -1 and i.a != -1 and f.cls[i.a] == f.cls[i.dst] and i.op != "load" {
-                like[i.dst] = i.a
-                if i.op == "sub" or i.op == "subv" or i.op == "fsub" or i.op == "fdiv" { apart[i.dst] = i.b }
-            }
-        }
-    }
-    pools.want = want
-    pools.like = like
-    pools.apart = apart
 }

@@ -1,7 +1,7 @@
-import Zepto.Check
+import Zepto.CheckX86
 import Zepto.Machine
-/-! `zmean IR DUMP`: runs a module by the meaning that the proof gives to it, twice: the instructions before `optimize`, and the words of
-the machine code. Prints what the module writes with `rt_out_int`, for `tests/meaning.py` to compare with the processor. -/
+/-! `zmean IR DUMP`: runs a module by the meaning that the proof gives to it, twice: the instructions before `optimize`, and the
+machine code (ARM64 or x86-64, as in the dump). Prints what the module writes with `rt_out_int`, for `tests/meaning.py` to compare with the processor. -/
 open Zepto Std
 
 /-- A function ready to run: its program, where it begins, the locations of its arguments, and what must hold at the end. -/
@@ -61,8 +61,9 @@ def main (args : List String) : IO UInt32 := do
   for f in fs do
     let r : Except String (Ready × Ready) := do
       let S ← f.before.prog true []
-      let (T, entry, _) ← armProg f
-      pure (⟨S, S.blocks.size - 1, f.params, []⟩, ⟨T, entry, (armStart f).map (·.1), keptLocs⟩)
+      let arm := f.place2.isEmpty
+      let (T, entry, _) ← if arm then armProg f else x86Prog f
+      pure (⟨S, S.blocks.size - 1, f.params, []⟩, ⟨T, entry, (if arm then armStart f else x86Start f).map (·.1), if arm then keptLocs else xKept⟩)
     match r with
     | .ok (a, b) => asIR := asIR.insert f.name a; asCode := asCode.insert f.name b
     | .error m => IO.eprintln s!"{f.name}: {m}"; return 1

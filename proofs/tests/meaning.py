@@ -1,10 +1,10 @@
 """Is the meaning that the proof gives to the instructions that of the processor?
 
-usage: meaning.py [--zc build/zc] [--irdump build/irdump] [--jobs 2] [--modules 40] [--seed 1] [--keep DIR]      (on ARM64)
+usage: meaning.py [--x86] [--zc build/zc] [--irdump build/irdump] [--jobs 2] [--modules 40] [--seed 1] [--keep DIR]      (on ARM64)
 
 Each module (irgen.py: a table of every operation with awkward values, and random ones) is built with `zc link` and run. `zmean`
 (Meaning.lean) runs it twice more in Lean: the IR before `optimize`, and the words of the machine code as Arm.lean reads them. All three
-must print the same numbers. The words that irdump wrote down must also stand in the executable: what is checked is what runs.
+must print the same numbers. --x86: the same for x86-64, run by Rosetta; --zc is then a compiler with that generator. The words that irdump wrote down must also stand in the executable: what is checked is what runs.
 Exit status 1 on any difference."""
 import concurrent.futures, os, re, shutil, struct, subprocess, sys, tempfile
 

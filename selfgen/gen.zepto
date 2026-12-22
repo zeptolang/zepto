@@ -656,15 +656,19 @@ struct NG {
 
     fn operands(self, xs: [Expr]) -> [NVal] {
         let out: [NVal] = []
+        let last = len(xs) - 1  # none behind this one assigns
         for i, x in enumerate(xs) {
             let v = self.expr(x)
             if v.r == no_reg and self.vty(x).k == KNever {  # print(fail("x")): what follows never runs
                 v = NVal(self.konst(0), ty_int)
             }
-            if i + 1 < len(xs) and v.r in self.is_var and assigns(xs[i + 1:]) {
-                let t = self.reg(v.t)
-                self.mov(t, v.r)
-                v = NVal(t, v.t)
+            if v.r in self.is_var {
+                while last > i and not assigns([xs[last]]) { last -= 1 }
+                if last > i {
+                    let t = self.reg(v.t)
+                    self.mov(t, v.r)
+                    v = NVal(t, v.t)
+                }
             }
             out.append(v)
         }
@@ -923,8 +927,33 @@ struct NG {
         return v
     }
 
+    # plus_parts puts the texts of a + b + c into out, from left to right.
+    fn plus_parts(self, e: Expr, out: [Expr]) {
+        if self.bare(e) {
+            match e {
+                Binary(_, op, l, r) => {
+                    if op == "+" and self.vty(l).k == KStr {
+                        self.plus_parts(l, out)
+                        self.plus_parts(r, out)
+                        return
+                    }
+                }
+                _ => {}
+            }
+        }
+        out.append(e)
+    }
+
     fn binary(self, t: Type, op: str, le: Expr, re: Expr) -> NVal {
         let lt = self.vty(le)
+        if lt.k == KStr and op == "+" {
+            let texts: [Expr] = []
+            self.plus_parts(le, texts)
+            self.plus_parts(re, texts)
+            let parts = [v.r for v in self.operands(texts)]
+            if len(parts) == 2 { return NVal(self.rt("strCat", t, parts), t) }
+            return NVal(of_parts(self, "strCatN", parts), t)  # one new text, not one per +
+        }
         let a = self.operands([le, re])
         let l = a[0].r
         let r = a[1].r
@@ -966,7 +995,6 @@ struct NG {
             let o = {"&": "and", "|": "or", "^": "xor"}.get(op, "nop")
             return NVal(self.op(o, 0, l, r), t)
         } elif lt.k == KStr {
-            if op == "+" { return NVal(self.rt("strCat", t, [l, r]), t) }
             return NVal(self.rt("strRepeat", t, [l, r]), t)
         } elif lt.k == KHtml {
             return NVal(self.rt("strCat", t, [l, r]), t)

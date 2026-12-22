@@ -116,93 +116,97 @@ theorem after_good (x : CConn R D X V L O) (w : Wait O) (r : R) (sec : Nat) (b :
 
 variable (p : CProg R X V L O)
 
-inductive CMove (s : S R D X V L O) : S R D X V L O → Prop
-  | tick {n} : CMove s { s with now := s.now + n }
+/-- `hang`: may connections be hung up (a worker dies, or a new start)? `lose`: may the service step back after a failed fsync? -/
+inductive Moved (hang lose : Prop) (s : S R D X V L O) : S R D X V L O → Prop
+  | tick {n} : Moved hang lose s { s with now := s.now + n }
   | start {c x r rest} (hx : s.conns[c]? = some x) (hp : x.phase = .idle) (ht : x.todo = r :: rest) :
-      CMove s (s.setConn c { x with todo := rest, req := x.req + 1, phase := .ready r (p.start r) 0 (!p.reads r) })
+      Moved hang lose s (s.setConn c { x with todo := rest, req := x.req + 1, phase := .ready r (p.start r) 0 (!p.reads r) })
   | begin {c x r l sec chg v g} (hx : s.conns[c]? = some x) (hp : x.phase = .ready r l sec chg) (hs : 0 < sec → x.queue = [] ∧ p.reads r = true)
       (hw : ∀ w ∈ x.queue, s.verdict w ≠ .lost ∧ w.k ≤ x.queue.foldl (fun m w => max m w.k) 0)
       (hv : v = if chg then s.last else max s.dur (x.queue.foldl (fun m w => max m w.k) 0)) (hg : s.segs[v]? = some g) :
-      CMove s (s.setConn c { x with phase := .runs ⟨r, l, sec, v, s.gen, s.delivered.map (·.1) ++ x.queue.map (·.id), s.now⟩ v g.d [] chg none })
+      Moved hang lose s (s.setConn c { x with phase := .runs ⟨r, l, sec, v, s.gen, s.delivered.map (·.1) ++ x.queue.map (·.id), s.now⟩ v g.d [] chg none })
   | clockRun {c x u v d known chg} (hx : s.conns[c]? = some x) (hp : x.phase = .runs u v d known chg none) :
-      CMove s (s.setConn c { x with phase := .runs u v d known chg (some s.now) })
+      Moved hang lose s (s.setConn c { x with phase := .runs u v d known chg (some s.now) })
   | clockWay {c x u known} (hx : s.conns[c]? = some x) (hp : x.phase = .way u known none) :
-      CMove s (s.setConn c { x with phase := .way u known (some s.now) })
+      Moved hang lose s (s.setConn c { x with phase := .way u known (some s.now) })
   | forward {c x u v d known clk n g} (hx : s.conns[c]? = some x) (hp : x.phase = .runs u v d known true clk) (hg : s.segs[s.last]? = some g)
       (hu : u.gen = s.gen) (hv : v < s.last)
       (hn : known.length ≤ n) (hs : ∀ y ∈ (p.run u.r u.l (on known (Tables.get d)) (clk.getD 0)).looked.take n, s.stamp y ≤ v) :
-      CMove s (s.setConn c { x with phase := .runs u s.last g.d (seen known (Tables.get d) ((p.run u.r u.l (on known (Tables.get d)) (clk.getD 0)).looked.take n)) true clk })
+      Moved hang lose s (s.setConn c { x with phase := .runs u s.last g.d (seen known (Tables.get d) ((p.run u.r u.l (on known (Tables.get d)) (clk.getD 0)).looked.take n)) true clk })
   /-- the run is thrown away and begins again: it wants to change something and was a reading run, or what it stands on is lost, or its
   commit is refused -/
   | anew {c x u chg s'} (hx : s.conns[c]? = some x) (hs : u.sec = 0)
       (hs' : (s' = s ∧ ((∃ v d known chg clk, x.phase = .runs u v d known chg clk) ∨ ∃ v known t, x.phase = .asks u v known t)) ∨
         ∃ v known clk gave, x.phase = .commits u v known clk gave ∧ s.right ≠ some c ∧ s' = { s with closing := none }) :
-      CMove s (s'.setConn c { x with phase := .ready u.r u.l 0 chg })
+      Moved hang lose s (s'.setConn c { x with phase := .ready u.r u.l 0 chg })
   | toCommit {c x u v d known chg clk a} (hx : s.conns[c]? = some x) (hp : x.phase = .runs u v d known chg clk) (hc : s.closing = none)
-      (hs : u.sec = 0 → chg = true) (ha : p.run u.r u.l (on known (Tables.get d)) (clk.getD 0) = a) (hk : clk = none → a.clock = 0) :
-      CMove s { s.setConn c { x with phase := .commits u v (seen known (Tables.get d) a.looked) (clk.getD 0) s.gaveMax } with closing := some c }
+      (hs : u.sec = 0 → chg = true) (ha : p.run u.r u.l (on known (Tables.get d)) (clk.getD 0) = a) (hk : clk = none → a.clock = 0) (hw : a.writes ≠ []) :
+      Moved hang lose s { s.setConn c { x with phase := .commits u v (seen known (Tables.get d) a.looked) (clk.getD 0) s.gaveMax } with closing := some c }
   | ask {c x u v d known chg t a} (hx : s.conns[c]? = some x) (hp : x.phase = .runs u v d known chg (some t)) (hl : s.lost v u.gen = false)
       (ha : p.run u.r u.l (on known (Tables.get d)) t = a) (hw : a.writes = []) :
-      CMove s { s.setConn c { x with phase := .asks u v (seen known (Tables.get d) a.looked) t } with gave := s.gave.modify x.worker (max (block a.clock t)) }
+      Moved hang lose s { s.setConn c { x with phase := .asks u v (seen known (Tables.get d) a.looked) t } with gave := s.gave.modify x.worker (max (block a.clock t)) }
   | free {c x u v d known chg clk a} (hx : s.conns[c]? = some x) (hp : x.phase = .runs u v d known chg clk) (hl : s.lost v u.gen = false)
       (ha : p.run u.r u.l (on known (Tables.get d)) (clk.getD 0) = a) (hw : a.writes = []) (hk : a.clock = 0) :
-      CMove s (s.placed good (p.reads u.r) c x u v (s.point v u.before) none a)
+      Moved hang lose s (s.placed good (p.reads u.r) c x u v (s.point v u.before) none a)
   | wayOver {c x u known clk} (hx : s.conns[c]? = some x) (hp : x.phase = .way u known clk) (hc : s.closing = none)
       (hl : ∀ y ∈ (only p u.r u.l known (clk.getD 0)).looked, known.any (·.1 == y) = true) (hk : clk = none → (only p u.r u.l known (clk.getD 0)).clock = 0) :
-      CMove s { s.setConn c { x with phase := .commits u s.last known (clk.getD 0) s.gaveMax } with closing := some c }
+      Moved hang lose s { s.setConn c { x with phase := .commits u s.last known (clk.getD 0) s.gaveMax } with closing := some c }
   | place {c x u v known t a} (hx : s.conns[c]? = some x) (hp : x.phase = .asks u v known t) (hl : s.lost v u.gen = false) (hc : s.closing = none)
       (ha : only p u.r u.l known t = a) (h1 : v = s.last ∨ block a.clock t ≤ s.time (v + 1)) (h2 : s.time v / a.clock ≤ t / a.clock) :
-      CMove s (s.placed good (p.reads u.r) c x u v (max (block a.clock t) (s.point v u.before)) none a)
+      Moved hang lose s (s.placed good (p.reads u.r) c x u v (max (block a.clock t) (s.point v u.before)) none a)
   /-- E1 -/
   | placeLate {c x u v known t a} (hx : s.conns[c]? = some x) (hp : x.phase = .asks u v known t) (hl : s.lost v u.gen = false) (hc : s.closing = none)
       (ha : only p u.r u.l known t = a) :
-      CMove s { s.placed good (p.reads u.r) c x u v (s.point v u.before) (some t) a with excused := (c, x.req, u.sec) :: s.excused }
+      Moved hang lose s { s.placed good (p.reads u.r) c x u v (s.point v u.before) (some t) a with excused := (c, x.req, u.sec) :: s.excused }
   | onceMore {c x u v known t g} (hx : s.conns[c]? = some x) (hp : x.phase = .asks u v known t) (hl : s.lost v u.gen = false) (hg : s.segs[s.last]? = some g) :
-      CMove s (s.setConn c { x with phase := .runs { u with gen := s.gen, since := s.now } s.last g.d [] (!p.reads u.r) none })
+      Moved hang lose s (s.setConn c { x with phase := .runs { u with gen := s.gen, since := s.now } s.last g.d [] (!p.reads u.r) none })
   /-- a section after a wait has begun on something that is lost now -/
-  | giveUp {c x u} (hx : s.conns[c]? = some x) (hp : (∃ v d known chg clk, x.phase = .runs u v d known chg clk) ∨ ∃ v known t, x.phase = .asks u v known t) :
-      CMove s (s.setConn c { x with phase := .fails u })
-  | wayLost {c x u known clk} (hx : s.conns[c]? = some x) (hp : x.phase = .way u known clk) (hc : s.closing = none) :
-      CMove s ((s.opens true).setConn c { x with phase := .fails u })
+  | giveUp {c x u} (hx : s.conns[c]? = some x) (hp : (∃ v d known chg clk, x.phase = .runs u v d known chg clk) ∨ ∃ v known t, x.phase = .asks u v known t) (hn : u.gen ≠ s.gen) :
+      Moved hang lose s (s.setConn c { x with phase := .fails u })
+  | wayLost {c x u known clk} (hx : s.conns[c]? = some x) (hp : x.phase = .way u known clk) (hc : s.closing = none) (hn : u.gen ≠ s.gen) :
+      Moved hang lose s ((s.opens true).setConn c { x with phase := .fails u })
   | noCommit {c x u v known clk gave b} (hx : s.conns[c]? = some x) (hp : x.phase = .commits u v known clk gave)
-      (hb : b = true → s.blamed = true ∨ (s.right ≠ some c ∧ 0 < u.sec ∧ p.reads u.r = false)) :
-      CMove s { (s.opens (s.right == some c)).setConn c { x with phase := .fails u } with blamed := b }
+      (hb : b = true → s.blamed = true ∨ (s.right ≠ some c ∧ 0 < u.sec ∧ p.reads u.r = false))
+      (hn : u.gen ≠ s.gen ∨ s.right ≠ some c ∧ 0 < u.sec) :
+      Moved hang lose s { (s.opens (s.right == some c)).setConn c { x with phase := .fails u } with blamed := b }
   | refuse {c x u} (hx : s.conns[c]? = some x) (hp : x.phase = .fails u) (hq : x.queue = []) :
-      CMove s { s.setConn c { x with phase := .idle } with refused := s.refused ++ [(c, x.req, u.sec)] }
+      Moved hang lose s { s.setConn c { x with phase := .idle } with refused := s.refused ++ [(c, x.req, u.sec)] }
   /-- `T`: its place in time; `late`: its clock, if that is another one, which makes it one of `ex` -/
   | readOver {c x u v known clk gave g a T late ex} (hx : s.conns[c]? = some x) (hp : x.phase = .commits u v known clk gave) (hg : s.segs[s.last]? = some g) (hu : u.gen = s.gen)
       (ha : only p u.r u.l known clk = a) (h1 : s.right ≠ some c → ∀ y ∈ a.looked, s.stamp y ≤ v) (hT : T = max (block a.clock clk) (max (s.time s.last) gave))
       (hl : late = none ∧ ex = s.excused ∧ max (s.time s.last) gave / a.clock ≤ clk / a.clock ∨ late = some clk ∧ ex = (c, x.req, u.sec) :: s.excused)
       (hw : a.writes = []) :
-      CMove s { (S.opens { s with excused := ex } (s.right == some c)).placed good (p.reads u.r) c x u s.last T late a with
+      Moved hang lose s { (S.opens { s with excused := ex } (s.right == some c)).placed good (p.reads u.r) c x u s.last T late a with
         gave := s.gave.modify x.worker (max (block a.clock clk)) }
   | publish {c x u v known clk gave g a T late ex} (hx : s.conns[c]? = some x) (hp : x.phase = .commits u v known clk gave) (hg : s.segs[s.last]? = some g) (hu : u.gen = s.gen)
       (ha : only p u.r u.l known clk = a) (h1 : s.right ≠ some c → (∀ y ∈ a.looked, s.stamp y ≤ v) ∧ ∀ w ∈ a.writes, w.1 ∉ s.reserved)
       (hT : T = max (block a.clock clk) (max (s.time s.last) gave))
       (hl : late = none ∧ ex = s.excused ∧ max (s.time s.last) gave / a.clock ≤ clk / a.clock ∨ late = some clk ∧ ex = (c, x.req, u.sec) :: s.excused)
       (hw : a.writes ≠ []) :
-      CMove s { (S.opens { s with excused := ex } (s.right == some c)).setConn c (x.after good ⟨(c, x.req, u.sec), a.out, false, s.last + 1, s.gen, false⟩ u.r u.sec (p.reads u.r) a.next) with
+      Moved hang lose s { (S.opens { s with excused := ex } (s.right == some c)).setConn c (x.after good ⟨(c, x.req, u.sec), a.out, false, s.last + 1, s.gen, false⟩ u.r u.sec (p.reads u.r) a.next) with
         segs := s.segs ++ [⟨Tables.put g.d a.writes, some ⟨(c, x.req, u.sec), u.r, u.l, T, true, a.out, a.next, u.before, late⟩, [], none⟩]
         info := s.info ++ [(a.writes.map (·.1), T)] }
   | right {c x r l sec chg} (hx : s.conns[c]? = some x) (hp : x.phase = .ready r l sec chg) (hr : s.right = none) (hs : 0 < sec → x.queue = []) (hw : ∀ w ∈ x.queue, s.verdict w ≠ .lost) :
-      CMove s { s.setConn c { x with phase := .way ⟨r, l, sec, if sec = 0 then s.last else s.dur, s.gen, s.delivered.map (·.1) ++ x.queue.map (·.id), s.now⟩ [] none } with right := some c }
+      Moved hang lose s { s.setConn c { x with phase := .way ⟨r, l, sec, if sec = 0 then s.last else s.dur, s.gen, s.delivered.map (·.1) ++ x.queue.map (·.id), s.now⟩ [] none } with right := some c }
   | reserve {c x u known clk y g} (hx : s.conns[c]? = some x) (hp : x.phase = .way u known clk) (hc : s.closing = none) (hu : u.gen = s.gen)
       (hg : s.segs[s.last]? = some g) :
-      CMove s { s.setConn c { x with phase := .way u (known ++ [(y, Tables.get g.d y)]) clk } with reserved := y :: s.reserved }
+      Moved hang lose s { s.setConn c { x with phase := .way u (known ++ [(y, Tables.get g.d y)]) clk } with reserved := y :: s.reserved }
   | leave {c x w rest} (hx : s.conns[c]? = some x) (hq : x.queue = w :: rest) (hv : s.verdict w = .yes) :
-      CMove s { s.setConn c { x with queue := rest } with delivered := s.delivered ++ [(w.id, w.out)] }
+      Moved hang lose s { s.setConn c { x with queue := rest } with delivered := s.delivered ++ [(w.id, w.out)] }
   | lost {c x w rest} (hx : s.conns[c]? = some x) (hq : x.queue = w :: rest) (hv : s.verdict w = .lost) :
-      CMove s { s.setConn c { x with queue := rest, phase := if w.more then .idle else x.phase } with refused := s.refused ++ [w.id] }
+      Moved hang lose s { s.setConn c { x with queue := rest, phase := if w.more then .idle else x.phase } with refused := s.refused ++ [w.id] }
   /-- the journal process takes, writes or fails -/
   | batch {b} (h : ∀ k st, b = some (k, st) → (s.batch = none ∧ k = s.last ∧ s.dur < s.last) ∨ ∃ st', s.batch = some (k, st')) (hn : b = none → s.batch = none)
-      (hs : ∀ k st, b = some (k, st) → st = .sealed ∨ st = .written ∨ st = .failed) : CMove s { s with batch := b }
-  | stored {k st} (h : s.batch = some (k, st)) : CMove s { s with batch := none, synced := k, dur := k }
-  | back {k st} (h : s.batch = some (k, st)) (hc : s.closing = none) :
-      CMove s { s with segs := s.segs.take (s.dur + 1), info := s.info.take (s.dur + 1), gen := s.gen + 1, ends := s.ends ++ [s.dur], batch := none }
-  | die {w cl ri re} (hc : cl = s.closing ∧ (∀ c x, s.closing = some c → s.conns[c]? = some x → x.worker ≠ w) ∨ cl = none ∧ ∀ c x, s.closing = some c → s.conns[c]? = some x → x.worker = w)
-      (hr : (ri = s.right ∧ re = s.reserved) ∧ (∀ c x, s.right = some c → s.conns[c]? = some x → x.worker ≠ w) ∨ ri = none ∧ ∀ c x, s.right = some c → s.conns[c]? = some x → x.worker = w) :
-      CMove s { s with closing := cl, right := ri, reserved := re, conns := s.conns.map fun x => if x.worker == w then { x with phase := .idle, queue := [] } else x }
-  | restart {m} (h : s.dur ≤ m ∧ m ≤ s.last) : CMove s { s.restart m with synced := m }
+      (hs : ∀ k st, b = some (k, st) → st = .sealed ∨ st = .written ∨ st = .failed) : Moved hang lose s { s with batch := b }
+  | stored {k st} (h : s.batch = some (k, st)) : Moved hang lose s { s with batch := none, synced := k, dur := k }
+  | back {k st} (hl : lose) (h : s.batch = some (k, st)) (hc : s.closing = none) :
+      Moved hang lose s { s with segs := s.segs.take (s.dur + 1), info := s.info.take (s.dur + 1), gen := s.gen + 1, ends := s.ends ++ [s.dur], batch := none }
+  | die {w cl ri re} (hh : hang) (hc : cl = s.closing ∧ (∀ c x, s.closing = some c → s.conns[c]? = some x → x.worker ≠ w) ∨ cl = none ∧ ∀ c x, s.closing = some c → s.conns[c]? = some x → x.worker = w)
+      (hr : (ri = s.right ∧ re = s.reserved) ∧ (∀ c x, s.right = some c → s.conns[c]? = some x → x.worker ≠ w) ∨ ri = none ∧ re = [] ∧ ∀ c x, s.right = some c → s.conns[c]? = some x → x.worker = w) :
+      Moved hang lose s { s with closing := cl, right := ri, reserved := re, conns := s.conns.map fun x => if x.worker == w then { x with phase := .idle, queue := [] } else x }
+  | restart {m} (hh : hang) (h : s.dur ≤ m ∧ m ≤ s.last) : Moved hang lose s { s.restart m with synced := m }
+
+abbrev CMove (s s' : S R D X V L O) : Prop := Moved p True True s s'
 
 theorem foldl_max_le {l : List α} {f : α → Nat} {m : Nat} : m ≤ l.foldl (fun m a => max m (f a)) m ∧ ∀ a ∈ l, f a ≤ l.foldl (fun m a => max m (f a)) m := by
   induction l generalizing m with
@@ -222,14 +226,22 @@ structure Batch (s : S R D X V L O) : Prop where
   batch : ∀ k st, s.batch = some (k, st) → s.dur < k ∧ k ≤ s.last
   dur : s.dur ≤ s.last
 
-theorem cmoves {s s' : S R D X V L O} {a : CAct} (n : Batch s) (h : step p good s a = some s') : CMove p s s' := by
+/-- What leaves the connections alone. -/
+def CAct.steady : CAct → Bool
+  | .die _ | .kill _ | .power _ => false
+  | _ => true
+
+theorem moved {hang lose : Prop} {s s' : S R D X V L O} {a : CAct} (n : Batch s) (h : step p good s a = some s') (hh : a.steady = false → hang) (hl' : a = .back → lose) :
+    Moved p hang lose s s' := by
   have nb := n.batch
   have thrown : ∀ {c : Nat} {x : CConn R D X V L O} {u : Run R L} {chg : Bool}, s.conns[c]? = some x → ((∃ v d known chg clk, x.phase = .runs u v d known chg clk) ∨ ∃ v known t, x.phase = .asks u v known t) →
-      CMove p s (s.thrown c x u chg) := by
-    intro c x u chg hx hp
+      u.gen ≠ s.gen → Moved p hang lose s (s.thrown c x u chg) := by
+    intro c x u chg hx hp hn
     by_cases hs : u.sec = 0
     · simp only [S.thrown, hs, ite_true]; exact .anew hx hs (.inl ⟨rfl, hp⟩)
-    · simp only [S.thrown, hs, ite_false]; exact .giveUp hx hp
+    · simp only [S.thrown, hs, ite_false]; exact .giveUp hx hp hn
+  have gone : ∀ {v g : Nat}, s.lost v g = true → g ≠ s.gen := by
+    intro v g hl; simp only [S.lost, Bool.and_eq_true, bne_iff_ne] at hl; exact hl.1
   cases a <;> simp only [step, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
   case tick => cases h; exact .tick
   case start c =>
@@ -276,18 +288,19 @@ theorem cmoves {s s' : S R D X V L O} {a : CAct} (n : Batch s) (h : step p good 
       split at h <;> try contradiction
       rename_i hk
       split at h
-      · split at h
+      · rename_i hw
+        split at h
         · rename_i hs
           simp only [Bool.and_eq_true, decide_eq_true_eq] at hs
           cases h; exact .anew hx hs.2 (.inl ⟨rfl, by simp [hp]⟩)
         · rename_i hs
           split at h <;> simp at h
           rename_i hc; subst h
-          exact .toCommit hx hp (by simpa using hc) (fun h0 => by simpa [h0] using hs) rfl (fun h0 => by simpa [h0] using hk)
+          exact .toCommit hx hp (by simpa using hc) (fun h0 => by simpa [h0] using hs) rfl (fun h0 => by simpa [h0] using hk) (by simpa using hw)
       · rename_i hw
         have hw : (p.run u.r u.l (on known (Tables.get d)) (clk.getD 0)).writes = [] := by simpa using hw
         split at h
-        · cases h; exact thrown hx (by simp [hp])
+        · cases h; exact thrown hx (by simp [hp]) (gone ‹_›)
         · rename_i hl
           have hl : s.lost v u.gen = false := by simpa using hl
           split at h
@@ -316,7 +329,7 @@ theorem cmoves {s s' : S R D X V L O} {a : CAct} (n : Batch s) (h : step p good 
     split at h <;> try contradiction
     rename_i u v known t hp
     split at h
-    · cases h; exact thrown hx (by simp [hp])
+    · cases h; exact thrown hx (by simp [hp]) (gone ‹_›)
     · rename_i hl
       have hl : s.lost v u.gen = false := by simpa using hl
       split at h <;> try contradiction
@@ -349,20 +362,20 @@ theorem cmoves {s s' : S R D X V L O} {a : CAct} (n : Batch s) (h : step p good 
         have : s.opens (s.right == some c) = { s with closing := none } := by simp [S.opens, hs.2]
         rw [this]
         exact .anew hx hs.1 (.inr ⟨v, known, clk, gave, hp, hr, rfl⟩)
-      · rename_i hh _
+      · rename_i hh hs
         cases h
-        refine .noCommit hx hp fun hb => ?_
-        simp only [Bool.true_and, Bool.and_true, Bool.or_eq_true, Bool.and_eq_true, bne_iff_ne, ne_eq, decide_eq_true_eq, Bool.not_eq_true', beq_eq_false_iff_ne, beq_iff_eq] at hh hb
+        simp only [Bool.true_and, Bool.and_true, Bool.or_eq_true, Bool.and_eq_true, bne_iff_ne, ne_eq, decide_eq_true_eq, Bool.not_eq_true', beq_eq_false_iff_ne] at hh hs
+        have hn : u.gen ≠ s.gen ∨ s.right ≠ some c := by
+          rcases hh with ((hh | hh) | hh) | hh
+          · exact .inl hh
+          · exact .inr hh.1
+          · exact .inr hh.1
+          · exact .inr hh.1.2
+        refine .noCommit hx hp (fun hb => ?_) (hn.imp_right fun hr => ⟨hr, Nat.pos_of_ne_zero fun h0 => hs ⟨h0, hr⟩⟩)
+        simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq, Bool.not_eq_true'] at hb
         rcases hb with hb | ⟨hb, hg⟩
         · exact .inl hb
-        · refine .inr ?_
-          by_cases hr : s.right = some c
-          · rcases hh with ((hh | hh) | hh) | hh
-            · exact absurd hg hh
-            · exact absurd hr hh.1
-            · exact absurd hr hh.1
-            · exact absurd hr hh.1.2
-          · exact ⟨hr, hb.resolve_left hr⟩
+        · have hr := hn.resolve_left (fun h => h hg); exact .inr ⟨hr, hb.resolve_left hr⟩
     · rename_i hh
       simp only [Bool.true_and, Bool.and_true, Bool.or_eq_true, Bool.and_eq_true, not_or, not_and, bne_iff_ne, ne_eq, Decidable.not_not, decide_eq_true_eq, Nat.not_lt,
         Bool.not_eq_true', beq_eq_false_iff_ne, List.any_eq_true, not_exists] at hh
@@ -400,7 +413,7 @@ theorem cmoves {s s' : S R D X V L O} {a : CAct} (n : Batch s) (h : step p good 
     split at h <;> try contradiction
     rename_i hc
     split at h
-    · cases h; exact .wayLost hx hp (by simpa using hc)
+    · cases h; exact .wayLost hx hp (by simpa using hc) (by simpa using ‹(u.gen != s.gen) = true›)
     · rename_i hu
       simp only [Option.bind_eq_some_iff] at h
       obtain ⟨y, hy, g, hg, h⟩ := h
@@ -437,15 +450,15 @@ theorem cmoves {s s' : S R D X V L O} {a : CAct} (n : Batch s) (h : step p good 
     rename_i k hb
     split at h <;> simp at h
     rename_i hc; subst h
-    exact .back hb (by simpa using hc)
+    exact .back (hl' rfl) hb (by simpa using hc)
   case die w =>
     cases h
-    refine .die ?_ ?_
+    refine .die (hh rfl) ?_ ?_
     · split
       · rename_i hh; refine .inr ⟨rfl, fun c x h1 h2 => ?_⟩; simpa [h1, h2] using hh
       · rename_i hh; refine .inl ⟨rfl, fun c x h1 h2 => ?_⟩; simpa [h1, h2] using hh
     · split
-      · rename_i hh; refine .inr ⟨rfl, fun c x h1 h2 => ?_⟩; simpa [h1, h2] using hh
+      · rename_i hh; refine .inr ⟨rfl, rfl, fun c x h1 h2 => ?_⟩; simpa [h1, h2] using hh
       · rename_i hh; refine .inl ⟨⟨rfl, rfl⟩, fun c x h1 h2 => ?_⟩; simpa [h1, h2] using hh
   case kill m =>
     simp only [Bool.true_or, ite_true] at h
@@ -455,11 +468,11 @@ theorem cmoves {s s' : S R D X V L O} {a : CAct} (n : Batch s) (h : step p good 
       simp only [hb] at h
       split at h <;> simp at h
       rename_i hm; subst h
-      exact .restart (by omega)
+      exact .restart (hh rfl) (by omega)
     | some b =>
       obtain ⟨k, st⟩ := b
       have := nb k st hb
-      cases st <;> simp only [hb] at h <;> split at h <;> simp at h <;> rename_i hm <;> subst h <;> exact .restart (by omega)
+      cases st <;> simp only [hb] at h <;> split at h <;> simp at h <;> rename_i hm <;> subst h <;> exact .restart (hh rfl) (by omega)
   case power m =>
     have hd := n.dur
     have hy := n.synced
@@ -469,13 +482,15 @@ theorem cmoves {s s' : S R D X V L O} {a : CAct} (n : Batch s) (h : step p good 
       simp only [hb] at h
       split at h <;> simp at h
       rename_i hm; subst h
-      rw [hr]; exact .restart (by omega)
+      rw [hr]; exact .restart (hh rfl) (by omega)
     | some b =>
       obtain ⟨k, st⟩ := b
       have := nb k st hb
       simp only [hb] at h
       split at h <;> simp at h
       rename_i hm; subst h
-      rw [hr]; exact .restart (by omega)
+      rw [hr]; exact .restart (hh rfl) (by omega)
+
+theorem cmoves {s s' : S R D X V L O} {a : CAct} (n : Batch s) (h : step p good s a = some s') : CMove p s s' := moved p n h (fun _ => trivial) fun _ => trivial
 
 end Cores.Commit

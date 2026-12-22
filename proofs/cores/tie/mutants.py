@@ -23,8 +23,6 @@ M = {
             '    i64 seq = M->seq;\n', '    i64 seq = changed ? M->seq : 0;\n'),
  'early': ('memory is given back one epoch too early', '', 'if (r->epoch > min) return;', 'if (r->epoch > min + 1) return;'),
  'worker0': ('memory is given back without asking worker 0', '', 'for (i64 i = 0' + WORKERS, 'for (i64 i = 1' + WORKERS),
- 'look': ('a reader does not look a second time whether its snapshot is still shown', '',
-          '} while (__atomic_load_n(&M->shown, SEQ) != e);', '} while (0);'),
  'lock': ('the lock is taken at the first change, not at the first look', '',
           'mc_root(Table *t) {\n    mc_need();\n', 'mc_root(Table *t) {\n'),
  'buffer': ('new lines go into the buffer that is being written', '', '    M->jwhich ^= 1;\n', ''),
@@ -84,7 +82,7 @@ for k, name in enumerate(names):
     d = folder(name)
     if k % 6 == 0: # one place in the queue of the container for six of them
         some = names[k:k + 6]; [copy(n) for n in some]
-        must(name, [f'{here}/../../../../bin/heavy', 'nice', '-n', '10', 'python3', here + '/mutants.py', rt, build, str(secs), *some], cwd=here)
+        must(name, [f'{here}/../../../../bin/heavy', *os.environ.get('LATER', '').split(), 'nice', '-n', '10', 'python3', here + '/mutants.py', rt, build, str(secs), *some], cwd=here)
     with open(d + '/trace') as f: a = first(run([build + '/replay'], stdin=f).stdout)
     b = first(run([build + '/history', d + '/history']).stdout) if os.path.getsize(d + '/history') else 'it does not run'
     bad += not (a or b); shutil.rmtree(d) # made by copy

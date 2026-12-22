@@ -1,7 +1,7 @@
 #!/bin/sh
 # lean.sh FILE.lean ... : checks files in this order and leaves FILE.olean and FILE.c in the folder build/ beside each of them.
 # lean.sh -o PROGRAM FILE.lean ... : links what was checked before to a program.
-# LEAN_BIN: the folder of lean and leanc; if it is not set, wt/lean/toolchain/bin in a folder above, or the PATH.
+# LEAN_BIN: the folder of lean and leanc; if it is not set, lean/toolchain/bin in a folder above, or the PATH.
 here=$(cd "$(dirname "$0")/.." && pwd -P)
 if [ -z "$LEAN_BIN" ]; then
     d=$here

@@ -102,7 +102,7 @@ def prog : Prog Route D (Nat × UInt64) Out where
     if s.failed then ⟨none, (mix s.acc 666, true), none⟩
     else ⟨if s.changed then some s.d else none, (s.acc, false), if (r.secs.getD l.1 (0, [])).1 = 0 then none else some (l.1 + 1, s.acc)⟩
 
-/-- What the prototype does (wt/mc-proto); a failed fsync ends it, so `lossKept` and `cutSynced` do not matter. -/
+/-- What the prototype does (branch `mc-proto`); a failed fsync ends it, so `lossKept` and `cutSynced` do not matter. -/
 def today : Rules := { clockCapped := false, effectWaits := false, cutSynced := false, openSyncs := false, lossKept := false }
 
 /-- The model beside the trace. The C code counts changes from the last start: `base` changes were there then, and `seq0` is the

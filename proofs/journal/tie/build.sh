@@ -10,6 +10,7 @@ cc="${CC:-cc} -std=gnu11 -g -O1 -w -DZEPTO_RT_VISIBLE -fno-omit-frame-pointer -f
 cc="$cc -fsanitize=address,undefined -fno-sanitize-recover=undefined"
 rest="table json desc map list strings str float big files misc form schema schema_types math fmt host"
 [ ! -f "$rt/pack.c" ] || { rest="$rest pack index"; cc="$cc -DSTORE"; } # the tables have a store of their own
+[ ! -f "$rt/parts.c" ] || rest="$rest parts" # and what a method puts into its own row is a copy
 drive() { $cc -I"$1" -Isrc -c src/drive.c -o "$1/drive.o" && $cc -o "drive-$1" "$1/drive.o" $(for f in $rest; do echo "src/$f.o"; done); }
 if [ $# = 1 ]; then
     cp "$rt"/*.c "$rt"/*.h src/ && cp "$here"/*.c "$here"/sys.h src/ && mkdir -p today fixed || exit 1

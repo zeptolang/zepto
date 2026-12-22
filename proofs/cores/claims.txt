@@ -1,0 +1,519 @@
+def Cores.Broken : Rules → Prop :=
+fun rules => ∃ todo s, Cores.Reach Cores.demo rules [] todo s ∧ ¬Right Cores.demo [] todo s.abs
+def Cores.Commit.Broken : {D : Type} →
+  [Tables D Nat Nat] → CRules → optParam (CProg Rk Nat Nat Nat (List Nat)) Commit.demo → D → Prop :=
+fun {D} [Tables D Nat Nat] rules p d₀ =>
+  ∃ todo s,
+    Commit.Reach p rules d₀ 2 todo s ∧
+      (∀ (t : Nat × List Rk), t ∈ todo → t.fst < 2) ∧
+        ¬(Right p.toProg d₀ (List.map (fun x => x.snd) todo) (S.abs p s) ∧ s.blamed = false)
+def Cores.Serial : {R D L O : Type} → Prog R D L O → D → List (Exec R L O) → D → Prop :=
+fun {R D L O} p d x x_1 => List.brecOn (motive := fun x => D → D → Prop) x (Serial._f p) d x_1
+def Cores.Goes : {R D L O : Type} → Prog R D L O → List (Exec R L O) → List Cores.Id → Nat → Nat → R → L → Nat → Prop :=
+fun {R D L O} p seen ids c q r l x =>
+  match x with
+  | 0 => l = p.start r
+  | n.succ => (c, q, n) ∈ ids ∧ ∃ a, a ∈ seen ∧ a.id = (c, q, n) ∧ a.r = r ∧ a.next = some l
+def Cores.Orderly : {R D L O : Type} → Prog R D L O → List (Exec R L O) → List (Exec R L O) → Prop :=
+fun {R D L O} p seen x => List.brecOn (motive := fun x => List (Exec R L O) → Prop) x (Orderly._f p) seen
+structure Cores.Right {R D L O : Type} (p : Prog R D L O) (d₀ : D) (todo : List (List R)) (s : C R D L O) : Prop
+number of parameters: 8
+fields:
+  Cores.Right.serial : ∃ d, Option.map (fun x => x.d) s.segs[s.last]? = some d ∧ Serial p d₀ s.order d
+  Cores.Right.asked : (∀ (e : Exec R L O),
+        e ∈ s.order → ∃ rs, todo[e.id.fst]? = some rs ∧ 0 < e.id.snd.fst ∧ rs[e.id.snd.fst - 1]? = some e.r) ∧
+      ∀ (i : Cores.Id), i ∈ s.refused → ∃ rs, todo[i.fst]? = some rs ∧ 0 < i.snd.fst ∧ i.snd.fst ≤ rs.length
+  Cores.Right.orderly : Orderly p [] s.order
+  Cores.Right.sent : ∀ (e : Exec R L O),
+      e ∈ s.order →
+        ∀ (n : Nat), e.id.snd.snd = n + 1 → (e.id.fst, e.id.snd.fst, n) ∈ List.map (fun x => x.fst) s.delivered
+  Cores.Right.clock : List.Pairwise (fun a b => a.t ≤ b.t) s.order ∧
+      ∀ (e : Exec R L O), e ∈ s.order → e.t ≤ s.now ∧ e.clk ≤ s.now
+  Cores.Right.told : ∀ (d : Cores.Id × O), d ∈ s.delivered → ∃ e, e ∈ s.order ∧ e.id = d.fst ∧ e.out = d.snd
+  Cores.Right.once : s.answered.Nodup ∧ (List.map (fun x => x.id) s.order).Nodup
+  Cores.Right.refused : ∀ (i : Cores.Id), i ∈ s.refused → ∀ (e : Exec R L O), e ∈ s.order → e.id ≠ i
+constructor:
+  Cores.Right.mk {R D L O : Type} {p : Prog R D L O} {d₀ : D} {todo : List (List R)} {s : C R D L O}
+    (serial : ∃ d, Option.map (fun x => x.d) s.segs[s.last]? = some d ∧ Serial p d₀ s.order d)
+    (asked :
+      (∀ (e : Exec R L O),
+          e ∈ s.order → ∃ rs, todo[e.id.fst]? = some rs ∧ 0 < e.id.snd.fst ∧ rs[e.id.snd.fst - 1]? = some e.r) ∧
+        ∀ (i : Cores.Id), i ∈ s.refused → ∃ rs, todo[i.fst]? = some rs ∧ 0 < i.snd.fst ∧ i.snd.fst ≤ rs.length)
+    (orderly : Orderly p [] s.order)
+    (sent :
+      ∀ (e : Exec R L O),
+        e ∈ s.order →
+          ∀ (n : Nat), e.id.snd.snd = n + 1 → (e.id.fst, e.id.snd.fst, n) ∈ List.map (fun x => x.fst) s.delivered)
+    (clock :
+      List.Pairwise (fun a b => a.t ≤ b.t) s.order ∧ ∀ (e : Exec R L O), e ∈ s.order → e.t ≤ s.now ∧ e.clk ≤ s.now)
+    (told : ∀ (d : Cores.Id × O), d ∈ s.delivered → ∃ e, e ∈ s.order ∧ e.id = d.fst ∧ e.out = d.snd)
+    (once : s.answered.Nodup ∧ (List.map (fun x => x.id) s.order).Nodup)
+    (refused : ∀ (i : Cores.Id), i ∈ s.refused → ∀ (e : Exec R L O), e ∈ s.order → e.id ≠ i) : Right p d₀ todo s
+structure Cores.Commit.CRules : Type
+number of parameters: 0
+fields:
+  Cores.Commit.CRules.ownNewest : Bool :=
+    true
+  Cores.Commit.CRules.forwardChecks : Bool :=
+    true
+  Cores.Commit.CRules.commitChecks : Bool :=
+    true
+  Cores.Commit.CRules.reservedHolds : Bool :=
+    true
+  Cores.Commit.CRules.reservesFirst : Bool :=
+    true
+  Cores.Commit.CRules.wayFirst : Bool :=
+    true
+  Cores.Commit.CRules.clockChecks : Bool :=
+    true
+  Cores.Commit.CRules.wayLate : Bool :=
+    true
+  Cores.Commit.CRules.timeGrows : Bool :=
+    true
+  Cores.Commit.CRules.closingWaits : Bool :=
+    true
+  Cores.Commit.CRules.gaveStays : Bool :=
+    true
+  Cores.Commit.CRules.timeChecks : Bool :=
+    true
+  Cores.Commit.CRules.ownTime : Bool :=
+    true
+  Cores.Commit.CRules.backChanges : Bool :=
+    true
+  Cores.Commit.CRules.waits : Bool :=
+    true
+  Cores.Commit.CRules.sentFirst : Bool :=
+    true
+  Cores.Commit.CRules.startWrites : Bool :=
+    true
+constructor:
+  Cores.Commit.CRules.mk
+    (ownNewest forwardChecks commitChecks reservedHolds reservesFirst wayFirst clockChecks wayLate timeGrows
+      closingWaits gaveStays timeChecks ownTime backChanges waits sentFirst startWrites : Bool) :
+    CRules
+@[reducible] def Cores.Commit.good : CRules :=
+{ }
+inductive Cores.Commit.CAct : Type
+number of parameters: 0
+constructors:
+Cores.Commit.CAct.tick : Nat → CAct
+Cores.Commit.CAct.start : Nat → CAct
+Cores.Commit.CAct.begin : Nat → CAct
+Cores.Commit.CAct.clock : Nat → CAct
+Cores.Commit.CAct.forward : Nat → Nat → CAct
+Cores.Commit.CAct.over : Nat → CAct
+Cores.Commit.CAct.place : Nat → Bool → CAct
+Cores.Commit.CAct.publish : Nat → Bool → CAct
+Cores.Commit.CAct.right : Nat → CAct
+Cores.Commit.CAct.reserve : Nat → CAct
+Cores.Commit.CAct.leave : Nat → CAct
+Cores.Commit.CAct.seal : CAct
+Cores.Commit.CAct.write : CAct
+Cores.Commit.CAct.fsyncOk : CAct
+Cores.Commit.CAct.fsyncFail : CAct
+Cores.Commit.CAct.back : CAct
+Cores.Commit.CAct.die : Nat → CAct
+Cores.Commit.CAct.kill : Nat → CAct
+Cores.Commit.CAct.power : Nat → CAct
+class Cores.Commit.Lawful (D : Type) (X V : outParam Type) [BEq X] [Tables D X V] : Prop
+number of parameters: 5
+fields:
+  Cores.Commit.Lawful.keep : ∀ (d : D) (ws : List (X × V)) (x : X),
+      ¬x ∈ List.map (fun x => x.fst) ws → Tables.get (Tables.put d ws) x = Tables.get d x
+constructor:
+  Cores.Commit.Lawful.mk {D : Type} {X V : outParam Type} [BEq X] [Tables D X V]
+    (keep :
+      ∀ (d : D) (ws : List (X × V)) (x : X),
+        ¬x ∈ List.map (fun x => x.fst) ws → Tables.get (Tables.put d ws) x = Tables.get d x) :
+    Lawful D X V
+structure Cores.Commit.Honest {R X V L O : Type} (p : CProg R X V L O) : Prop
+number of parameters: 6
+fields:
+  Cores.Commit.Honest.notes : ∀ (r : R) (l : L) (f f' : X → V) (t : Nat),
+      (∀ (x : X), x ∈ (p.run r l f t).looked → f x = f' x) → p.run r l f' t = p.run r l f t
+  Cores.Commit.Honest.clock : ∀ (r : R) (l : L) (f : X → V) (t t' : Nat),
+      t' / (p.run r l f t).clock = t / (p.run r l f t).clock → p.run r l f t' = p.run r l f t
+constructor:
+  Cores.Commit.Honest.mk {R X V L O : Type} {p : CProg R X V L O}
+    (notes :
+      ∀ (r : R) (l : L) (f f' : X → V) (t : Nat),
+        (∀ (x : X), x ∈ (p.run r l f t).looked → f x = f' x) → p.run r l f' t = p.run r l f t)
+    (clock :
+      ∀ (r : R) (l : L) (f : X → V) (t t' : Nat),
+        t' / (p.run r l f t).clock = t / (p.run r l f t).clock → p.run r l f t' = p.run r l f t) :
+    Honest p
+inductive Cores.Commit.Reach : {R D X V L O : Type} →
+  [BEq X] →
+    [Tables D X V] → [Inhabited V] → CProg R X V L O → CRules → D → Nat → List (Nat × List R) → S R D X V L O → Prop
+number of parameters: 14
+constructors:
+Cores.Commit.Reach.init : ∀ {R D X V L O : Type} [inst : BEq X] [inst_1 : Tables D X V] [inst_2 : Inhabited V]
+  {p : CProg R X V L O} {rules : CRules} {d : D} {workers : Nat} {todo : List (Nat × List R)},
+  Commit.Reach p rules d workers todo (Commit.init d workers todo)
+Cores.Commit.Reach.step : ∀ {R D X V L O : Type} [inst : BEq X] [inst_1 : Tables D X V] [inst_2 : Inhabited V]
+  {p : CProg R X V L O} {rules : CRules} {d : D} {workers : Nat} {todo : List (Nat × List R)} {s s' : S R D X V L O}
+  (a : CAct),
+  Commit.Reach p rules d workers todo s → Commit.step p rules s a = some s' → Commit.Reach p rules d workers todo s'
+inductive Cores.Commit.Steps : {R D X V L O : Type} →
+  [BEq X] → [Tables D X V] → [Inhabited V] → CProg R X V L O → CRules → S R D X V L O → S R D X V L O → Prop
+number of parameters: 12
+constructors:
+Cores.Commit.Steps.refl : ∀ {R D X V L O : Type} [inst : BEq X] [inst_1 : Tables D X V] [inst_2 : Inhabited V]
+  {p : CProg R X V L O} {rules : CRules} {s : S R D X V L O}, Steps p rules s s
+Cores.Commit.Steps.step : ∀ {R D X V L O : Type} [inst : BEq X] [inst_1 : Tables D X V] [inst_2 : Inhabited V]
+  {p : CProg R X V L O} {rules : CRules} {s s' s'' : S R D X V L O} (a : CAct),
+  Steps p rules s s' → Commit.step p rules s' a = some s'' → Steps p rules s s''
+def Cores.Commit.S.yet : {R D X V L O : Type} → S R D X V L O → Cores.Id → Prop :=
+fun {R D X V L O} s i =>
+  ∃ x, s.conns[i.fst]? = some x ∧ (x.req < i.snd.fst ∨ x.req = i.snd.fst ∧ ∃ n, x.phase.next? = some n ∧ n ≤ i.snd.snd)
+def Cores.Commit.CAct.calm : CAct → Bool :=
+fun x =>
+  match x with
+  | CAct.publish c false => true
+  | CAct.leave c => true
+  | CAct.seal => true
+  | CAct.write => true
+  | CAct.fsyncOk => true
+  | CAct.back => true
+  | x => false
+inductive Cores.Commit.Calm : {R D X V L O : Type} →
+  [BEq X] → [Tables D X V] → [Inhabited V] → CProg R X V L O → S R D X V L O → S R D X V L O → Prop
+number of parameters: 11
+constructors:
+Cores.Commit.Calm.refl : ∀ {R D X V L O : Type} [inst : BEq X] [inst_1 : Tables D X V] [inst_2 : Inhabited V]
+  {p : CProg R X V L O} {s : S R D X V L O}, Calm p s s
+Cores.Commit.Calm.step : ∀ {R D X V L O : Type} [inst : BEq X] [inst_1 : Tables D X V] [inst_2 : Inhabited V]
+  {p : CProg R X V L O} {s s' s'' : S R D X V L O} (a : CAct),
+  a.calm = true → Calm p s s' → Commit.step p Commit.good s' a = some s'' → Calm p s s''
+def Cores.Commit.CAct.own : Nat → CAct → Prop :=
+fun c x =>
+  match x with
+  | CAct.begin c' => c' = c
+  | CAct.clock c' => c' = c
+  | CAct.over c' => c' = c
+  | CAct.place c' false => c' = c
+  | CAct.publish c' false => c' = c
+  | CAct.right c' => c' = c
+  | CAct.reserve c' => c' = c
+  | CAct.leave c' => c' = c
+  | x => False
+def Cores.Commit.CAct.alone : Nat → Bool → CAct → Bool :=
+fun c way x =>
+  match x with
+  | CAct.begin c' => c' == c
+  | CAct.clock c' => c' == c
+  | CAct.over c' => c' == c
+  | CAct.place c' false => c' == c
+  | CAct.publish c' false => c' == c
+  | CAct.leave c' => c' == c
+  | CAct.right c' => way && c' == c
+  | CAct.reserve c' => way && c' == c
+  | CAct.seal => true
+  | CAct.write => true
+  | CAct.fsyncOk => true
+  | CAct.back => true
+  | x => false
+inductive Cores.Commit.Alone : {R D X V L O : Type} →
+  [BEq X] → [Tables D X V] → [Inhabited V] → CProg R X V L O → Nat → Bool → S R D X V L O → S R D X V L O → Prop
+number of parameters: 13
+constructors:
+Cores.Commit.Alone.refl : ∀ {R D X V L O : Type} [inst : BEq X] [inst_1 : Tables D X V] [inst_2 : Inhabited V]
+  {p : CProg R X V L O} {c : Nat} {way : Bool} {s : S R D X V L O}, Alone p c way s s
+Cores.Commit.Alone.step : ∀ {R D X V L O : Type} [inst : BEq X] [inst_1 : Tables D X V] [inst_2 : Inhabited V]
+  {p : CProg R X V L O} {c : Nat} {way : Bool} {s s' s'' : S R D X V L O} (a : CAct),
+  CAct.alone c way a = true → Alone p c way s s' → Commit.step p Commit.good s' a = some s'' → Alone p c way s s''
+inductive Cores.Commit.Healthy : {R D X V L O : Type} →
+  [BEq X] → [Tables D X V] → [Inhabited V] → CProg R X V L O → D → Nat → List (Nat × List R) → S R D X V L O → Prop
+number of parameters: 13
+constructors:
+Cores.Commit.Healthy.init : ∀ {R D X V L O : Type} [inst : BEq X] [inst_1 : Tables D X V] [inst_2 : Inhabited V]
+  {p : CProg R X V L O} {d₀ : D} {workers : Nat} {todo : List (Nat × List R)},
+  Healthy p d₀ workers todo (Commit.init d₀ workers todo)
+Cores.Commit.Healthy.step : ∀ {R D X V L O : Type} [inst : BEq X] [inst_1 : Tables D X V] [inst_2 : Inhabited V]
+  {p : CProg R X V L O} {d₀ : D} {workers : Nat} {todo : List (Nat × List R)} {s s' : S R D X V L O} (a : CAct),
+  a ≠ CAct.back → Healthy p d₀ workers todo s → Commit.step p Commit.good s a = some s' → Healthy p d₀ workers todo s'
+def Cores.Commit.CAct.steady : CAct → Bool :=
+fun x =>
+  match x with
+  | CAct.die w => false
+  | CAct.kill m => false
+  | CAct.power m => false
+  | x => true
+inductive Cores.Commit.Steady : {R D X V L O : Type} →
+  [BEq X] → [Tables D X V] → [Inhabited V] → CProg R X V L O → S R D X V L O → S R D X V L O → Prop
+number of parameters: 11
+constructors:
+Cores.Commit.Steady.refl : ∀ {R D X V L O : Type} [inst : BEq X] [inst_1 : Tables D X V] [inst_2 : Inhabited V]
+  {p : CProg R X V L O} {s : S R D X V L O}, Steady p s s
+Cores.Commit.Steady.step : ∀ {R D X V L O : Type} [inst : BEq X] [inst_1 : Tables D X V] [inst_2 : Inhabited V]
+  {p : CProg R X V L O} {s s' s'' : S R D X V L O} (a : CAct),
+  a.steady = true → Steady p s s' → Commit.step p Commit.good s' a = some s'' → Steady p s s''
+def Cores.Commit.S.ended : {R D X V L O : Type} → CProg R X V L O → S R D X V L O → Nat → Nat → Prop :=
+fun {R D X V L O} p s c q =>
+  ∃ n,
+    (c, q, n) ∈ s.refused ∨
+      (c, q, n) ∈ List.map (fun x => x.fst) s.delivered ∧ ∃ e, e ∈ (S.abs p s).order ∧ e.id = (c, q, n) ∧ e.next = none
+Cores.core {R D L O : Type} {p : Prog R D L O} {d₀ : D} {todo : List (List R)} {s : C R D L O}
+  (h : Moves p (C.init d₀ todo) s) : Right p d₀ todo s
+Cores.in_order {R D L O : Type} {p : Prog R D L O} {d₀ : D} {todo : List (List R)} {s s' : C R D L O}
+  (h : Moves p (C.init d₀ todo) s) (m : Moves p s s') {i j : Cores.Id} (hj : j ∈ s.answered) (hi : i ∈ s'.answered)
+  (hn : ¬i ∈ s.answered) (hc : j.fst = i.fst) : j.lt i
+Cores.real_time {R D L O : Type} {p : Prog R D L O} {d₀ : D} {todo : List (List R)} {s₁ s₂ : C R D L O}
+  (h₁ : Moves p (C.init d₀ todo) s₁) (h₂ : Moves p s₁ s₂) {i : Cores.Id}
+  (hi : i ∈ List.map (fun x => x.fst) s₁.delivered) {e : Exec R L O} (he : e ∈ s₂.order) (hy : s₁.yet e.id) :
+  ∃ before after a, s₂.order = before ++ e :: after ∧ a ∈ before ∧ a.id = i
+Cores.same_connection {R D L O : Type} {p : Prog R D L O} {d₀ : D} {todo : List (List R)} {s : C R D L O}
+  (h : Moves p (C.init d₀ todo) s) {i : Cores.Id} (hi : i ∈ List.map (fun x => x.fst) s.delivered) {e : Exec R L O}
+  (he : e ∈ s.order) (hc : i.fst = e.id.fst) (hq : i.snd.fst < e.id.snd.fst) :
+  ∃ before after a, s.order = before ++ e :: after ∧ a ∈ before ∧ a.id = i
+Cores.lock_right {R D L O : Type} {p : Prog R D L O}
+  (hreads : ∀ (r : R) (l : L) (d : D) (t : Nat), p.reads r = true → (p.sect r l d t).new = none) {d₀ : D}
+  {todo : List (List R)} {s : Cores.St R D L O} (h : Cores.Reach p Cores.good d₀ todo s) :
+  Right p d₀ todo s.abs ∧ ∀ (e : Exec R L O), e ∈ s.abs.order → e.late = none
+Cores.lock_moves {R D L O : Type} {p : Prog R D L O}
+  (hreads : ∀ (r : R) (l : L) (d : D) (t : Nat), p.reads r = true → (p.sect r l d t).new = none) {d₀ : D}
+  {todo : List (List R)} {s s' : Cores.St R D L O} {a : Act} (h : Cores.Reach p Cores.good d₀ todo s) (hf : Fair s a)
+  (hs : Cores.step p Cores.good s a = some s') : Moves p s.abs s'.abs
+Cores.something_happens :
+  ∃ s,
+    Cores.Reach Cores.demo Cores.good [] [[Rt.add, Rt.getNow, Rt.getNow], [Rt.add, Rt.live], [Rt.paid, Rt.get]] s ∧
+      Right Cores.demo [] [[Rt.add, Rt.getNow, Rt.getNow], [Rt.add, Rt.live], [Rt.paid, Rt.get]] s.abs ∧
+        s.refused = [(0, 1, 0), (1, 1, 0)] ∧
+          s.last = 3 ∧
+            s.synced = 3 ∧
+              s.delivered =
+                [((2, 1, 0), [0]), ((0, 2, 0), [1]), ((2, 1, 1), [1]), ((1, 2, 0), [2]), ((0, 3, 0), [3, 0, 0, 0]),
+                  ((2, 2, 0), [0, 0, 0])]
+Cores.without_nextWaits : Cores.Broken { nextWaits := false }
+Cores.without_clockLocked : Cores.Broken { clockLocked := false }
+Cores.without_clockCapped : Cores.Broken { clockCapped := false }
+Cores.without_effectWaits : Cores.Broken { effectWaits := false }
+Cores.without_tryStops : Cores.Broken { tryStops := false }
+Cores.without_curFirst : Cores.Broken { curFirst := false }
+Cores.without_lossKept : Cores.Broken { lossKept := false }
+Cores.without_openSyncs : Cores.Broken { openSyncs := false }
+Cores.without_cutSynced : Cores.Broken { cutSynced := false }
+Cores.without_reads :
+  ∃ s,
+    Cores.Reach
+        (have __src := Cores.demo;
+        { start := __src.start, sect := __src.sect, reads := fun r => r == Rt.paid })
+        Cores.good [] [[Rt.paid]] s ∧
+      ¬(List.map (fun x => x.fst) s.abs.delivered).Nodup
+Cores.without_fair :
+  ∃ s,
+    List.foldlM (Cores.step Cores.demo Cores.good) (Cores.init [] [[Rt.add], [Rt.get]])
+          [Act.start 0, Act.lock 0, Act.run 0, Act.seal, Act.write, Act.fsyncFail, Act.kill 1, Act.start 1, Act.snap 1,
+            Act.run 1, Act.leave 1, Act.power 0 0] =
+        some s ∧
+      ¬Right Cores.demo [] [[Rt.add], [Rt.get]] s.abs
+Cores.answers_leave {R D L O : Type} {p : Prog R D L O} {d₀ : D} {todo : List (List R)}
+  (hreads : ∀ (r : R) (l : L) (d : D) (t : Nat), p.reads r = true → (p.sect r l d t).new = none) {s : Cores.St R D L O}
+  (h : Cores.Reach p Cores.good d₀ todo s) {c : Nat} {x : Conn R L O} {w : Wait O} {rest : List (Wait O)}
+  (hx : s.conns[c]? = some x) (hq : x.queue = w :: rest) :
+  ∃ s', Leads p s s' ∧ (w.id ∈ List.map (fun x => x.fst) s'.delivered ∨ w.id ∈ s'.refused)
+Cores.Reclaim.safe {n : Nat} {s : Reclaim.St} (h : Reclaim.Reach n s) (w v : Nat) (a : Option Nat) :
+  s.readers[w]? = some (Reclaim.Reader.reading v, a) → s.freed ≤ v
+Cores.Reclaim.prototype_wrong :
+  ∃ s,
+    List.foldlM (Reclaim.pstep false) Reclaim.pinit
+          [Reclaim.PAct.load, Reclaim.PAct.publish, Reclaim.PAct.free 0, Reclaim.PAct.number, Reclaim.PAct.publish,
+            Reclaim.PAct.announce, Reclaim.PAct.check, Reclaim.PAct.free 1, Reclaim.PAct.publish, Reclaim.PAct.free 0] =
+        some s ∧
+      Reclaim.broken s = some "FREED: the reader stands on a block that is free"
+Cores.Commit.commit_right {R D X V L O : Type} [BEq X] [LawfulBEq X] [Tables D X V] [Lawful D X V] [Inhabited V]
+  {p : CProg R X V L O} (hp : Honest p) {d₀ : D} {workers : Nat} {todo : List (Nat × List R)}
+  (hw : ∀ (t : Nat × List R), t ∈ todo → t.fst < workers) {s : S R D X V L O}
+  (h : Commit.Reach p Commit.good d₀ workers todo s) : Right p.toProg d₀ (List.map (fun x => x.snd) todo) (S.abs p s)
+Cores.Commit.commit_moves {R D X V L O : Type} [BEq X] [LawfulBEq X] [Tables D X V] [Lawful D X V] [Inhabited V]
+  {p : CProg R X V L O} (hp : Honest p) {d₀ : D} {workers : Nat} {todo : List (Nat × List R)}
+  (hw : ∀ (t : Nat × List R), t ∈ todo → t.fst < workers) {s s' : S R D X V L O} {a : CAct}
+  (h : Commit.Reach p Commit.good d₀ workers todo s) (hs : Commit.step p Commit.good s a = some s') :
+  Moves p.toProg (S.abs p s) (S.abs p s')
+Cores.Commit.way_wins {R D X V L O : Type} [BEq X] [LawfulBEq X] [Tables D X V] [Lawful D X V] [Inhabited V]
+  {p : CProg R X V L O} (hp : Honest p) {d₀ : D} {workers : Nat} {todo : List (Nat × List R)}
+  (hw : ∀ (t : Nat × List R), t ∈ todo → t.fst < workers) {s : S R D X V L O}
+  (h : Commit.Reach p Commit.good d₀ workers todo s) : s.blamed = false
+Cores.Commit.late_only {R D X V L O : Type} [BEq X] [LawfulBEq X] [Tables D X V] [Lawful D X V] [Inhabited V]
+  {p : CProg R X V L O} (hp : Honest p) {d₀ : D} {workers : Nat} {todo : List (Nat × List R)}
+  (hw : ∀ (t : Nat × List R), t ∈ todo → t.fst < workers) {s : S R D X V L O}
+  (h : Commit.Reach p Commit.good d₀ workers todo s) (e : Exec R L O) :
+  e ∈ (S.abs p s).order → e.late.isSome = true → e.id ∈ s.excused
+Cores.Commit.excused_by {R D X V L O : Type} [BEq X] [LawfulBEq X] [Tables D X V] [Lawful D X V] [Inhabited V]
+  {p : CProg R X V L O} {s s' : S R D X V L O} {a : CAct} (h : Commit.step p Commit.good s a = some s') :
+  s'.excused = s.excused ∨
+    ∃ c x u,
+      s.conns[c]? = some x ∧
+        s'.excused = (c, x.req, u.sec) :: s.excused ∧
+          ((∃ v known t, x.phase = CPhase.asks u v known t) ∨
+              ∃ v known clk gave, x.phase = CPhase.commits u v known clk gave) ∧
+            (s.right = some c ∨ u.since + 5 ≤ s.now)
+Cores.Commit.commit_real_time {R D X V L O : Type} [BEq X] [LawfulBEq X] [Tables D X V] [Lawful D X V] [Inhabited V]
+  {p : CProg R X V L O} {d₀ : D} {workers : Nat} {todo : List (Nat × List R)} (hp : Honest p)
+  (hw : ∀ (t : Nat × List R), t ∈ todo → t.fst < workers) {s₁ s₂ : S R D X V L O}
+  (h₁ : Commit.Reach p Commit.good d₀ workers todo s₁) (h₂ : Steps p Commit.good s₁ s₂) {i : Cores.Id}
+  (hi : i ∈ List.map (fun x => x.fst) s₁.delivered) {e : Exec R L O} (he : e ∈ (S.abs p s₂).order) (hy : s₁.yet e.id) :
+  ∃ before after a, (S.abs p s₂).order = before ++ e :: after ∧ a ∈ before ∧ a.id = i
+Cores.Commit.commit_same_connection {R D X V L O : Type} [BEq X] [LawfulBEq X] [Tables D X V] [Lawful D X V]
+  [Inhabited V] {p : CProg R X V L O} {d₀ : D} {workers : Nat} {todo : List (Nat × List R)} (hp : Honest p)
+  (hw : ∀ (t : Nat × List R), t ∈ todo → t.fst < workers) {s : S R D X V L O}
+  (h : Commit.Reach p Commit.good d₀ workers todo s) {i : Cores.Id} (hi : i ∈ List.map (fun x => x.fst) s.delivered)
+  {e : Exec R L O} (he : e ∈ (S.abs p s).order) (hc : i.fst = e.id.fst) (hq : i.snd.fst < e.id.snd.fst) :
+  ∃ before after a, (S.abs p s).order = before ++ e :: after ∧ a ∈ before ∧ a.id = i
+Cores.Commit.commit_in_order {R D X V L O : Type} [BEq X] [LawfulBEq X] [Tables D X V] [Lawful D X V] [Inhabited V]
+  {p : CProg R X V L O} {d₀ : D} {workers : Nat} {todo : List (Nat × List R)} (hp : Honest p)
+  (hw : ∀ (t : Nat × List R), t ∈ todo → t.fst < workers) {s₁ s₂ : S R D X V L O}
+  (h₁ : Commit.Reach p Commit.good d₀ workers todo s₁) (h₂ : Steps p Commit.good s₁ s₂) {i j : Cores.Id}
+  (hj : j ∈ (S.abs p s₁).answered) (hi : i ∈ (S.abs p s₂).answered) (hn : ¬i ∈ (S.abs p s₁).answered)
+  (hc : j.fst = i.fst) : j.lt i
+Cores.Commit.clock_read {R D X V L O : Type} [BEq X] [LawfulBEq X] [Tables D X V] [Lawful D X V] [Inhabited V]
+  {p : CProg R X V L O} {d₀ : D} {workers : Nat} {todo : List (Nat × List R)} (hp : Honest p)
+  (hw : ∀ (t : Nat × List R), t ∈ todo → t.fst < workers) {s₁ s₂ : S R D X V L O}
+  (h₁ : Commit.Reach p Commit.good d₀ workers todo s₁) (h₂ : Steps p Commit.good s₁ s₂) {e : Exec R L O}
+  (he : e ∈ (S.abs p s₂).order) (hy : s₁.yet e.id) :
+  ∃ A B d t,
+    (S.abs p s₂).order = A ++ e :: B ∧
+      Serial p.toProg d₀ A d ∧
+        s₁.now ≤ t ∧
+          t ≤ s₂.now ∧
+            p.run e.r e.l (Tables.get d) t = p.run e.r e.l (Tables.get d) e.clk ∧
+              (p.run e.r e.l (Tables.get d) t).out = e.out ∧ (p.run e.r e.l (Tables.get d) t).next = e.next
+Cores.Commit.commit_leaves {R D X V L O : Type} [BEq X] [LawfulBEq X] [Tables D X V] [Lawful D X V] [Inhabited V]
+  {p : CProg R X V L O} {d₀ : D} {workers : Nat} {todo : List (Nat × List R)} (hp : Honest p)
+  (hw : ∀ (t : Nat × List R), t ∈ todo → t.fst < workers) {s : S R D X V L O}
+  (h : Commit.Reach p Commit.good d₀ workers todo s) {c : Nat} {x : CConn R D X V L O} {w : Wait O}
+  {rest : List (Wait O)} (hx : s.conns[c]? = some x) (hq : x.queue = w :: rest) :
+  ∃ s', Calm p s s' ∧ (w.id ∈ List.map (fun x => x.fst) s'.delivered ∨ w.id ∈ s'.refused)
+Cores.Commit.never_stuck {R D X V L O : Type} [BEq X] [LawfulBEq X] [Tables D X V] [Lawful D X V] [Inhabited V]
+  {p : CProg R X V L O} {d₀ : D} {workers : Nat} {todo : List (Nat × List R)} (hp : Honest p)
+  (hw : ∀ (t : Nat × List R), t ∈ todo → t.fst < workers) {s : S R D X V L O}
+  (h : Commit.Reach p Commit.good d₀ workers todo s) {c : Nat} {x : CConn R D X V L O} (hx : s.conns[c]? = some x)
+  (hi : x.phase ≠ CPhase.idle) (hc : s.closing = none ∨ s.closing = some c) (hq : x.queue = []) :
+  (∃ a s', CAct.own c a ∧ Commit.step p Commit.good s a = some s') ∨
+    (∃ r l sec chg, x.phase = CPhase.ready r l sec chg ∧ 0 < sec ∧ p.reads r = false) ∧
+      ∃ c' y, c' ≠ c ∧ s.right = some c' ∧ s.conns[c']? = some y ∧ y.phase ≠ CPhase.idle
+Cores.Commit.alone_answers {R D X V L O : Type} [BEq X] [LawfulBEq X] [Tables D X V] [Lawful D X V] [Inhabited V]
+  {p : CProg R X V L O} {d₀ : D} {workers : Nat} {todo : List (Nat × List R)} {c : Nat} (hp : Honest p)
+  (hw : ∀ (t : Nat × List R), t ∈ todo → t.fst < workers) {s : S R D X V L O}
+  (h : Commit.Reach p Commit.good d₀ workers todo s) {x : CConn R D X V L O} {r : R} {l : L} {sec : Nat} {chg : Bool}
+  (hx : s.conns[c]? = some x) (hph : x.phase = CPhase.ready r l sec chg) (hq : x.queue = []) (hc : s.closing = none)
+  (hr : s.right = none) :
+  ∃ s', Alone p c (decide (0 < sec) && !p.reads r) s s' ∧ (c, x.req, sec) ∈ List.map (fun x => x.fst) s'.delivered
+Cores.Commit.no_refusal {R D X V L O : Type} [BEq X] [LawfulBEq X] [Tables D X V] [Lawful D X V] [Inhabited V]
+  {p : CProg R X V L O} {d₀ : D} {workers : Nat} {todo : List (Nat × List R)} (hp : Honest p)
+  (hr : ∀ (r : R) (l : L) (f : X → V) (t : Nat), p.reads r = true → (p.run r l f t).writes = [])
+  (hw : ∀ (t : Nat × List R), t ∈ todo → t.fst < workers) {s : S R D X V L O} (h : Healthy p d₀ workers todo s) :
+  s.refused = []
+Cores.Commit.commit_no_gap {R D X V L O : Type} [BEq X] [LawfulBEq X] [Tables D X V] [Lawful D X V] [Inhabited V]
+  {p : CProg R X V L O} {d₀ : D} {workers : Nat} {todo : List (Nat × List R)} {c : Nat} (hp : Honest p)
+  (hw : ∀ (t : Nat × List R), t ∈ todo → t.fst < workers) {s₁ s₂ : S R D X V L O}
+  (h₁ : Commit.Reach p Commit.good d₀ workers todo s₁) (h₂ : Steady p s₁ s₂) {x : CConn R D X V L O}
+  (hx : s₁.conns[c]? = some x) {i : Cores.Id} (hi : i ∈ List.map (fun x => x.fst) s₂.delivered ∨ i ∈ s₂.refused)
+  (hc : i.fst = c) (q : Nat) : x.req < q → q < i.snd.fst → S.ended p s₂ c q
+Cores.Commit.without_ownNewest : Commit.Broken { ownNewest := false } Commit.demo [0, 0]
+Cores.Commit.without_forwardChecks : Commit.Broken { forwardChecks := false } Commit.demo [0, 0]
+Cores.Commit.without_commitChecks : Commit.Broken { commitChecks := false } Commit.demo [0, 0]
+Cores.Commit.without_reservedHolds : Commit.Broken { reservedHolds := false } Commit.demo [0, 0]
+Cores.Commit.without_reservesFirst : Commit.Broken { reservesFirst := false } Commit.demo [0, 0]
+Cores.Commit.without_wayFirst : Commit.Broken { wayFirst := false } Commit.demo [0, 0]
+Cores.Commit.without_wayLate : Commit.Broken { wayLate := false } Commit.demo [0, 0]
+Cores.Commit.without_timeGrows : Commit.Broken { timeGrows := false } Commit.demo [0, 0]
+Cores.Commit.without_clockChecks : Commit.Broken { clockChecks := false } Commit.demo [0, 0]
+Cores.Commit.without_closingWaits : Commit.Broken { closingWaits := false } Commit.demo [0, 0]
+Cores.Commit.without_gaveStays : Commit.Broken { gaveStays := false } Commit.demo [0, 0]
+Cores.Commit.without_timeChecks : Commit.Broken { timeChecks := false } Commit.demo [0, 0]
+Cores.Commit.without_ownTime : Commit.Broken { ownTime := false } Commit.demo [0, 0]
+Cores.Commit.without_backChanges : Commit.Broken { backChanges := false } Commit.demo [0, 0]
+Cores.Commit.without_waits : Commit.Broken { waits := false } Commit.demo [0, 0]
+Cores.Commit.without_sentFirst : Commit.Broken { sentFirst := false } Commit.demo [0, 0]
+Cores.Commit.without_startWrites : Commit.Broken { startWrites := false } Commit.demo [0, 0]
+Cores.Commit.something_happens :
+  ∃ s,
+    Commit.Reach Commit.demo Commit.good [0, 0] 2
+        [(0, [Rk.inc 0, Rk.laterNow, Rk.inc 0]), (1, [Rk.inc 0, Rk.getNow, Rk.inc 1, Rk.inc 1]), (1, [Rk.getSec])] s ∧
+      Right Commit.demo.toProg [0, 0]
+          [[Rk.inc 0, Rk.laterNow, Rk.inc 0], [Rk.inc 0, Rk.getNow, Rk.inc 1, Rk.inc 1], [Rk.getSec]]
+          (S.abs Commit.demo s) ∧
+        s.delivered =
+            [((0, 1, 0), [1]), ((1, 1, 0), [2]), ((0, 2, 0), []), ((1, 2, 0), [2, 2, 0]), ((0, 2, 1), []),
+              ((2, 1, 0), [1, 0, 0])] ∧
+          s.refused = [(1, 3, 0)] ∧
+            s.excused = [(0, 2, 1)] ∧ (S.abs Commit.demo s).order.length = 7 ∧ S.last s = 4 ∧ s.synced = 4
+Cores.Commit.more_happens :
+  ∃ s,
+    Commit.Reach Commit.demo Commit.good [0, 0] 2
+        [(0, [Rk.inc 0, Rk.later 1, Rk.get]), (1, [Rk.stamp 0, Rk.inc 1]), (1, [Rk.getNow, Rk.getNow])] s ∧
+      Right Commit.demo.toProg [0, 0] [[Rk.inc 0, Rk.later 1, Rk.get], [Rk.stamp 0, Rk.inc 1], [Rk.getNow, Rk.getNow]]
+          (S.abs Commit.demo s) ∧
+        s.delivered =
+            [((0, 1, 0), [1]), ((0, 2, 0), [0]), ((2, 1, 0), [1, 1, 0]), ((2, 2, 0), [8, 1, 0]), ((1, 1, 0), [])] ∧
+          s.refused = [(1, 2, 0), (0, 2, 1)] ∧
+            s.excused = [(2, 2, 0)] ∧ (S.abs Commit.demo s).order.length = 6 ∧ S.last s = 2
+Cores.Commit.without_notes :
+  Commit.Broken Commit.good
+    (have __src := Commit.demo;
+    { start := __src.start,
+      run := fun r l f t =>
+        have __src := Commit.demo.run r l f t;
+        { looked := [], writes := __src.writes, out := __src.out, next := __src.next, clock := __src.clock },
+      reads := __src.reads })
+    [0, 0]
+Cores.Commit.without_clock :
+  Commit.Broken Commit.good
+    (have __src := Commit.demo;
+    { start := __src.start,
+      run := fun r l f t =>
+        have a := Commit.demo.run r l f t;
+        { looked := a.looked, writes := a.writes, out := a.out, next := a.next, clock := 2 * a.clock },
+      reads := __src.reads })
+    [0, 0]
+Cores.Commit.without_lawful : Commit.Broken Commit.good Commit.demo { d := [0, 0] }
+ok  review 4, pipelining
+ok  review 3, clock before the lock
+ok  review 1, outside effects done twice
+ok  clock of a reading route
+ok  fetch before the disk
+ok  start without fsync
+ok  cut not made last
+ok  two losses, a slow worker
+ok  killed between a failed fsync and the cut
+ok  number before the snapshot
+ok  good: add get / getNow add
+ok  good: crash and failed fsync
+ok  good: paid, live
+ok  good: connections break, runs are given up
+ok  good: once, ask
+ok  freeing: the number is read out of the version (mc_begin)
+ok  freeing: and compared once more
+ok  1: a second request starts on `stored`
+ok  4: moving forward without looking back
+ok  6: nothing is checked
+ok  8: answers do not wait
+ok  9: what is reserved is changed
+ok  9: an old version is looked at
+ok  9: a section after a wait begins like any other
+ok  12: a commit does not look at the clock
+ok  12: no waiting for `closing`
+ok  12: the time given out is taken back
+ok  12: the time of the next version is not looked at
+ok  9, E1: the right of way does not help against the clock
+ok  12: the time of a version goes down
+ok  4, 12: the clock was read before moving forward
+ok  14: nothing counts as changed
+ok  11: a route goes on before its output has left
+ok  failures: a new start trusts what it reads
+ok  good: moving forward with a clock
+ok  good: two changes, a reader
+ok  good: moving forward
+ok  good: pipelining
+ok  good: clock
+ok  good: clock, three
+ok  good: two failed fsyncs
+ok  good: right of way
+ok  good: right of way and clock
+ok  good: two clocks
+ok  good: slow runs
+ok  good: a worker dies
+ok  good: a stream with the clock
+ok  good: 500 in its turn
+ok  good: a change that nobody expected after a wait

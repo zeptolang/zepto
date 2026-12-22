@@ -190,7 +190,7 @@ theorem Fresh.step (hp' : Honest p) {todo : List (List R)} {s₁ s s' : S R D X 
     rw [hp] at h
     exact still rfl rfl rfl h
   case anew c x u chg s'' hx hs hs' => rcases hs' with ⟨rfl, _⟩ | ⟨_, _, _, _, _, _, rfl⟩ <;> exact still rfl rfl rfl (by simp [CPhase.runs?])
-  case toCommit c x u v d known chg clk b hx hp hc hs hb hk =>
+  case toCommit c x u v d known chg clk b hx hp hc hs hb hk _ =>
     have h := f.conns c x hx
     rw [hp] at h
     have hi := (i.conns c x hx).2
@@ -217,9 +217,9 @@ theorem Fresh.step (hp' : Honest p) {todo : List (List R)} {s₁ s s' : S R D X 
     | none => exact .inl (hk rfl)
     | some t => exact .inr (h n h1 h2 t rfl)
   case onceMore hx hp hl hg => exact still rfl rfl rfl (by simp [CPhase.after])
-  case giveUp hx hp => exact still rfl rfl rfl (by simp [CPhase.runs?])
-  case wayLost hx hp hc => exact still rfl rfl rfl (by simp [CPhase.runs?])
-  case noCommit c x u v known clk gave b hx hp hb =>
+  case giveUp hx hp _ => exact still rfl rfl rfl (by simp [CPhase.runs?])
+  case wayLost hx hp hc _ => exact still rfl rfl rfl (by simp [CPhase.runs?])
+  case noCommit c x u v known clk gave b hx hp hb _ =>
     have h := opens s.excused (s.right == some c)
     exact still h.1 h.2.1 (by show (s.opens (s.right == some c)).conns.set _ _ = _; rw [show (s.opens (s.right == some c)).conns = s.conns from h.2.2]) (by simp [CPhase.runs?])
   case refuse hx hp hq => exact still rfl rfl rfl (by simp [CPhase.runs?])
@@ -244,7 +244,7 @@ theorem Fresh.step (hp' : Honest p) {todo : List (List R)} {s₁ s s' : S R D X 
     split
     · simp [CPhase.runs?]
     · exact f.conns c x hx
-  case restart m hm =>
+  case restart m _ hm =>
     refine ⟨f.now, fun c y hy => ?_, fun e d h => f.order e d (h.cut rfl)⟩
     obtain ⟨x, hx, rfl⟩ : ∃ x, s.conns[c]? = some x ∧ { x with phase := .idle, queue := [] } = y := by simpa [S.restart] using hy
     simp [CPhase.runs?]
@@ -351,13 +351,13 @@ theorem made_first (hp : Honest p) (hw : ∀ t ∈ todo, t.1 < workers) {s : S R
     obtain ⟨g', h1, h2⟩ := (cmoves p i hs).made i.ne g hg
     rw [h2, ih g' h1]
 
-/-- **Which clock a section has read.** If section `e` had not begun in state `s₁`, it did what a section does that reads the clock at a time `t` after
-`s₁`, also if it is one of the late ones (E1): the time that a route stores or tells is never older than its section. `A`, `d`: what stands before it, and the
-tables that this leaves. -/
+/-- **Which clock a section has read.** If section `e` had not begun in state `s₁`, everything that it did in the order (`e.clk`: what it stored, what it told, how it
+went on) is what it does with a clock that is read at a time `t` after `s₁`, also if it is one of the late ones (E1): the time that a route stores or tells is never
+older than its section. `A`, `d`: what stands before it, and the tables that this leaves. -/
 theorem clock_read (hp : Honest p) (hw : ∀ t ∈ todo, t.1 < workers) {s₁ s₂ : S R D X V L O} (h₁ : Reach p good d₀ workers todo s₁) (h₂ : Steps p good s₁ s₂)
     {e : Exec R L O} (he : e ∈ (s₂.abs p).order) (hy : s₁.yet e.id) :
     ∃ A B d t, (s₂.abs p).order = A ++ e :: B ∧ Serial p.toProg d₀ A d ∧ s₁.now ≤ t ∧ t ≤ s₂.now ∧
-      (p.run e.r e.l (Tables.get d) t).out = e.out ∧ (p.run e.r e.l (Tables.get d) t).next = e.next := by
+      p.run e.r e.l (Tables.get d) t = p.run e.r e.l (Tables.get d) e.clk ∧ (p.run e.r e.l (Tables.get d) t).out = e.out ∧ (p.run e.r e.l (Tables.get d) t).next = e.next := by
   have f : Fresh p s₁ s₂ := by
     clear he
     induction h₂ with
@@ -387,7 +387,7 @@ theorem clock_read (hp : Honest p) (hw : ∀ t ∈ todo, t.1 < workers) {s₁ s�
   rw [h1, Serial.append] at h7
   obtain ⟨m, h8, h9⟩ := h7
   cases h8.eq h2
-  exact ⟨A, B, d, t, h1, h2, h4, h5, by rw [h6]; exact h9.1, by rw [h6]; exact h9.2.1⟩
+  exact ⟨A, B, d, t, h1, h2, h4, h5, h6, by rw [h6]; exact h9.1, by rw [h6]; exact h9.2.1⟩
 
 end Cores.Commit
 

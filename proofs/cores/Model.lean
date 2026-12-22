@@ -1,9 +1,9 @@
 /-!
 # Several cores: the protocol, small enough to run and to prove
 
-What it models: `wt/multicore/design.md`, "How it works", steps 3 to 8, and the prototype `native/rt/mc_store.h` with
+What it models: the first design for several cores, and its prototype `native/rt/mc_store.h` with
 `web.c` (branch `mc-proto`). Every action below names the code it stands for. One definition, `step`, is explored
-(`Explore.lean`), proven right (`Theorems.lean`) and compared with the real code (`tie/`).
+(`Explore.lean`), proven right (`Lock.lean`) and compared with the real code (`tie/`).
 
 Left out, and who looks at it: `README.md`, "What the model leaves out".
 

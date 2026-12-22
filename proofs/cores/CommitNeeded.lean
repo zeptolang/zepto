@@ -4,7 +4,7 @@ import Needed
 /-!
 # The theorem about the design that will be built is not empty, and every rule is needed
 
-As `Needed.lean`; the runs come from `CommitMain.lean`.
+As `Needed.lean`; the runs are those that `CommitCases.lean` finds.
 -/
 namespace Cores.Commit
 open Cores

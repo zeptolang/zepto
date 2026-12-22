@@ -196,7 +196,7 @@ theorem Ok.step (hp' : Honest p) {d₀ : D} {todo : List (List R)} {s s' : S R D
       exact i.quiet ⟨rfl, rfl⟩ ⟨rfl, rfl⟩ ⟨rfl, rfl, rfl⟩ rfl ⟨rfl, Nat.le_refl _, i.gave⟩ hx rfl rfl ⟨h.1, fun _ => h.2.1.l hs, by simp⟩ fun c' _ => still c'
     · simp only [hp, PhaseOk] at h
       exact i.quiet ⟨rfl, rfl⟩ ⟨rfl, rfl⟩ ⟨rfl, rfl, rfl⟩ rfl ⟨rfl, Nat.le_refl _, i.gave⟩ hx rfl rfl ⟨⟨hr, by simp [S.setConn]⟩, fun _ => h.2.1.l hs, by simp⟩ fun c' hn => ⟨.rfl, ne_some h.1 hn, fun _ _ h => h⟩
-  case toCommit c x u v d known chg clk b hx hp hc hs hb _ =>
+  case toCommit c x u v d known chg clk b hx hp hc hs hb _ _ =>
     have h := (i.conns c x hx).2
     simp only [hp, PhaseOk] at h
     obtain ⟨h1, h2, h3, h4, h5, h6, h6'⟩ := h
@@ -258,14 +258,14 @@ theorem Ok.step (hp' : Honest p) {d₀ : D} {todo : List (List R)} {s s' : S R D
     · have : v < s.segs.length := by grind
       show u.k ≤ s.last
       simp only [S.last]; omega
-  case giveUp c x u hx hp =>
+  case giveUp c x u hx hp _ =>
     have h := (i.conns c x hx).2
     rcases hp with ⟨v, d, known, chg', clk, hp⟩ | ⟨v, known, t, hp⟩
     · simp only [hp, PhaseOk] at h
       exact i.quiet ⟨rfl, rfl⟩ ⟨rfl, rfl⟩ ⟨rfl, rfl, rfl⟩ rfl ⟨rfl, Nat.le_refl _, i.gave⟩ hx rfl rfl ⟨h.1, h.2.1.1, h.2.1.2, h.2.1.3⟩ fun c' _ => still c'
     · simp only [hp, PhaseOk] at h
       exact i.quiet ⟨rfl, rfl⟩ ⟨rfl, rfl⟩ ⟨rfl, rfl, rfl⟩ rfl ⟨rfl, Nat.le_refl _, i.gave⟩ hx rfl rfl ⟨h.1, h.2.1.1, h.2.1.2, h.2.1.3⟩ fun c' _ => still c'
-  case wayLost c x u known clk hx hp hc =>
+  case wayLost c x u known clk hx hp hc _ =>
     have h := (i.conns c x hx).2
     simp only [hp, PhaseOk] at h
     exact i.quiet ⟨rfl, rfl⟩ ⟨rfl, rfl⟩ ⟨rfl, rfl, rfl⟩ rfl ⟨rfl, Nat.le_refl _, i.gave⟩ hx rfl rfl ⟨by simp [S.setConn, S.opens], h.2.1.1, h.2.1.2, h.2.1.3⟩
@@ -274,7 +274,7 @@ theorem Ok.step (hp' : Honest p) {d₀ : D} {todo : List (List R)} {s s' : S R D
     have h := (i.conns c x hx).2
     simp only [hp, PhaseOk] at h
     exact i.quiet ⟨rfl, rfl⟩ ⟨rfl, rfl⟩ ⟨rfl, rfl, rfl⟩ rfl ⟨rfl, Nat.le_refl _, i.gave⟩ hx rfl rfl h.1 fun c' _ => still c'
-  case noCommit c x u v known clk gave b hx hp hb =>
+  case noCommit c x u v known clk gave b hx hp hb _ =>
     have h := (i.conns c x hx).2
     simp only [hp, PhaseOk] at h
     have hc := h.1
@@ -441,7 +441,7 @@ theorem Ok.step (hp' : Honest p) {d₀ : D} {todo : List (List R)} {s s' : S R D
       · simp only [List.mem_singleton] at he; omega
     · refine k.phase ⟨.rfl, .rfl, fun h => by simp [hc] at h, fun _ u known hu hh => ⟨hh.1, fun h => ?_⟩⟩ (i.conns c x hx).2
       exact absurd h (by show u.gen ≠ s.gen + 1; omega)
-  case die w cl ri re hc hr =>
+  case die w cl ri re _ hc hr =>
     have k : Keep p s { s with closing := cl, right := ri, reserved := re, conns := s.conns.map fun x => if x.worker == w then { x with phase := .idle, queue := [] } else x } :=
       .still rfl ⟨rfl, rfl⟩ (Nat.le_refl _) (Nat.le_refl _) ⟨rfl, Nat.le_refl _⟩
     refine i.still ⟨i.batch.ne, i.batch.synced, nb, nd⟩ ⟨rfl, rfl⟩ ⟨rfl, rfl⟩ (Nat.le_refl _) (Nat.le_refl _) ig fun c y hy => ?_
@@ -464,7 +464,7 @@ theorem Ok.step (hp' : Honest p) {d₀ : D} {todo : List (List R)} {s s' : S R D
       · exact ⟨rfl, rfl, rfl⟩
       · exact Nat.le_refl _
       · show ri = some c ↔ _
-        rcases hr with ⟨⟨h1, _⟩, _⟩ | ⟨h1, h2⟩
+        rcases hr with ⟨⟨h1, _⟩, _⟩ | ⟨h1, _, h2⟩
         · rw [h1]
         · exact ⟨fun h3 => by simp [h1] at h3, fun h3 => absurd (h2 c x h3 hx) hw⟩
       · show cl = some c ↔ _
@@ -472,10 +472,10 @@ theorem Ok.step (hp' : Honest p) {d₀ : D} {todo : List (List R)} {s s' : S R D
         · rw [h1]
         · exact ⟨fun h3 => by simp [h1] at h3, fun h3 => absurd (h2 c x h3 hx) hw⟩
       · intro h3
-        rcases hr with ⟨⟨_, h1⟩, _⟩ | ⟨_, h2⟩
+        rcases hr with ⟨⟨_, h1⟩, _⟩ | ⟨_, _, h2⟩
         · rw [show re = s.reserved from h1]; exact fun _ h => h
         · exact absurd (h2 c x h3 hx) hw
-  case restart m hm =>
+  case restart m _ hm =>
     refine i.cut hm.2 rfl rfl ⟨rfl, rfl, rfl⟩ rfl rfl rfl (by simp [S.restart]) fun c y hy => ?_
     obtain ⟨x, hx, rfl⟩ : ∃ x, s.conns[c]? = some x ∧ { x with phase := .idle, queue := [] } = y := by simpa [S.restart] using hy
     exact ⟨(i.conns c x hx).1, by simp [S.restart], by simp [S.restart]⟩

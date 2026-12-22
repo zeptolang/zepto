@@ -3,8 +3,8 @@ import CommitTold
 # The design that will be built: nothing gets stuck
 
 `commit_right` says that nothing wrong happens; a service that does nothing would fulfil it. `commit_leaves`: every answer that waits can leave.
-`never_stuck`: every section that runs can take its next step, also after a failed fsync. How long that takes, that the system lets the workers run, and that the
-right of way goes around (the queue of rule 9) is not said.
+`never_stuck`: every section that runs can take its next step, also after a failed fsync; that these steps lead to an end is `CommitAlone.lean`. How long that takes, that the system lets the
+workers run, and that the right of way goes around (the queue of rule 9) is not said.
 -/
 namespace Cores.Commit
 open Cores
@@ -74,18 +74,18 @@ theorem CMove.holder {s s' : S R D X V L O} (i : Holder s) (h : CMove p s s') : 
     rcases hs' with ⟨rfl, _⟩ | ⟨_, _, _, _, _, _, rfl⟩
     · exact old hx
     · exact ⟨by simp [S.setConn], (old hx).2⟩
-  case toCommit c x u v d known chg clk a hx hp hc hs ha hk => exact ⟨set hx fun c' h => .inl (by cases h; rfl), (old hx).2⟩
+  case toCommit c x u v d known chg clk a hx hp hc hs ha hk _ => exact ⟨set hx fun c' h => .inl (by cases h; rfl), (old hx).2⟩
   case wayOver c x u known clk hx hp hc hl hk => exact ⟨set hx fun c' h => .inl (by cases h; rfl), (old hx).2⟩
   case right c x r l sec chg hx hp hr hs hw => exact ⟨(old hx).1, set hx fun c' h => .inl (by cases h; rfl)⟩
-  case wayLost hx hp hc => exact opens s.excused true hx
-  case noCommit c x u v known clk gave b hx hp hb => exact opens s.excused (s.right == some c) hx
+  case wayLost hx hp hc _ => exact opens s.excused true hx
+  case noCommit c x u v known clk gave b hx hp hb _ => exact opens s.excused (s.right == some c) hx
   case readOver ex hx hp hg hu ha h1 hT hl hw => exact opens ex _ hx
   case publish ex hx hp hg hu ha h1 hT hl hw => exact opens ex _ hx
   case batch => exact i
   case stored => exact i
   case back => exact i
   case restart => exact ⟨by simp [S.restart], by simp [S.restart]⟩
-  case die w cl ri re hc hr =>
+  case die w cl ri re _ hc hr =>
     have h1 : ∀ c : Nat, (∃ x, s.conns[c]? = some x) → ∃ x, (s.conns.map fun x => if x.worker == w then { x with phase := .idle, queue := [] } else x)[c]? = some x := by
       rintro c ⟨x, hx⟩; exact ⟨_, by rw [List.getElem?_map, hx]; rfl⟩
     refine ⟨fun c h => h1 c ?_, fun c h => h1 c ?_⟩

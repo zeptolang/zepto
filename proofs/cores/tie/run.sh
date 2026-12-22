@@ -60,7 +60,7 @@ check) checkers; shift; for f; do check "$f" || bad=1; done ;;
 mutants) fix=-fixed; repair; checkers; service linux/arm64; shift; python3 "$here/mutants.py" "$rt" "$b" "$@" || bad=1 ;;
 linux)
     [ ! "$fix" ] || repair; checkers; service linux/arm64
-    "$wt/bin/heavy" env RUNTIME="$rt" STORE="$STORE" BUILD="$b" SEED="$SEED" sh "$here/run.sh" ${fix:+fixed} "${2:-20}"
+    "$wt/bin/heavy" $LATER env RUNTIME="$rt" STORE="$STORE" BUILD="$b" SEED="$SEED" sh "$here/run.sh" ${fix:+fixed} "${2:-20}"
     os=-linux; results ;;
 *[!0-9]*) sed -n '2,9p' "$0"; exit 2 ;;
 *)

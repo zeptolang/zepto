@@ -2,7 +2,7 @@ import CoreTold
 /-!
 # The first design follows the core
 
-`wt/multicore/design.md` and the prototype `mc-proto`: one lock for routes that change something, readers on snapshots.
+The first design and its prototype (branch `mc-proto`): one lock for routes that change something, readers on snapshots.
 -/
 namespace Cores
 variable {R D L O : Type}

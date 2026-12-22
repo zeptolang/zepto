@@ -31,7 +31,8 @@ def start(exe, folder, env):
     pr = subprocess.Popen([exe, str(port), folder], env={**os.environ, **env}, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE); started.append(pr)
     for _ in range(600):
         try:
-            c = http.client.HTTPConnection('127.0.0.1', port, timeout=20); c.request('GET', '/health'); c.getresponse().read(); c.close()
+            c = http.client.HTTPConnection('127.0.0.1', port, timeout=20); c.request('GET', '/health'); h = c.getresponse(); h.read(); c.close()
+            if h.getheader('X-Pos') is None: raise SystemExit('history.py: this runtime does not say the place of each request in the order (header X-Pos)')
             return port, pr
         except OSError: time.sleep(.02)
         if pr.poll() is not None: break

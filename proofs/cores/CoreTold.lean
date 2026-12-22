@@ -18,7 +18,7 @@ structure WaitOk (s : C R D L O) (w : Wait O) : Prop where
   gen : w.gen ≤ s.gen
   free : w.free = true → w.k ≤ s.cur
   fresh : ∀ d ∈ s.delivered, d.1 ≠ w.id
-  there : w.alive s → ∃ g e, s.segs[w.k]? = some g ∧ e ∈ g.execs ∧ e.id = w.id ∧ e.out = w.out
+  there : w.alive s → ∃ g e, s.segs[w.k]? = some g ∧ e ∈ g.execs ∧ e.id = w.id ∧ e.out = w.out ∧ e.next.isSome = w.more
   gone : ¬ w.alive s → ∀ e ∈ s.order, e.id ≠ w.id
 
 structure ConnOk (p : Prog R D L O) (s : C R D L O) (c : Nat) (x : Conn R L O) : Prop where
@@ -246,7 +246,7 @@ theorem Told.add {s s' : C R D L O} (i : Told p s) {c x r l sec w n U M must} {e
           exact hnew (by have := i.pastD d h; rwa [h', w1] at this)
         · intro _
           obtain ⟨g, h1, h2⟩ := hat
-          exact ⟨g, e, h1, h2, w1.symm, w2.symm⟩
+          exact ⟨g, e, h1, h2, w1.symm, w2.symm, by rw [e4]⟩
         · intro h; exact absurd (.inr (.inl (by simp [w3, hg.1]))) h
     · intro w' h hm
       rcases hw' w' h with h | h
@@ -417,7 +417,7 @@ theorem Told.queue {s s' : C R D L O} (i : Told p s) {c x w rest y} (hx : s.conn
     · subst h1
       rcases h with h | h
       · obtain ⟨g, e, h2, h3, h4⟩ := hwo.there h.1
-        exact ⟨e, upTo_sub h.2.1 e (at_upTo h2 e h3), h4⟩
+        exact ⟨e, upTo_sub h.2.1 e (at_upTo h2 e h3), h4.1, h4.2.1⟩
       · rw [h.2.2.1] at hd; exact i.delivered _ hd
   · rcases h with h | h
     · rw [h.2.2.2.1, List.map_append, List.nodup_append]
@@ -986,6 +986,31 @@ theorem Told.begun {s : C R D L O} (t : Told p s) {e : Exec R L O} (he : e ∈ s
   rcases h4 with h4 | ⟨h4, n, h5, h6⟩
   · simp only [Conn.did] at h2; omega
   · cases hp : z.phase <;> simp [hp, Phase.next?] at h5 <;> simp only [Conn.did, hp] at h2 <;> omega
+
+/-- What has left stays in the order as it is. -/
+theorem stays {d₀ : D} {todo : List (List R)} {s s' : C R D L O} (h : Moves p (C.init d₀ todo) s) (m : Moves p s s') {e : Exec R L O} (he : e ∈ s.order) (hd : e.id ∈ s.delivered.map (·.1)) :
+    e ∈ s'.order ∧ e.id ∈ s'.delivered.map (·.1) := by
+  induction m with
+  | refl => exact ⟨he, hd⟩
+  | @step s₂ s₃ m' m ih =>
+    have t := (((Inv.init d₀ todo).moves h).moves m').told
+    have t' := (((Inv.init d₀ todo).moves h).moves (m'.step m)).told
+    have hd' : e.id ∈ s₃.delivered.map (·.1) := by
+      have := ih.2
+      cases m <;> first | exact this | (simp only [List.map_append, List.mem_append]; exact .inl this)
+    obtain ⟨d, h1, h2⟩ := List.mem_map.mp hd'
+    obtain ⟨a, h3, h4, _⟩ := t'.delivered d h1
+    have h3 := order_sub _ a h3
+    suffices a = e by subst this; exact ⟨h3, hd'⟩
+    have old : a ∈ s₂.order → a = e := fun h => eq_of_id t.nodup h ih.1 (h4.trans h2)
+    rcases m.order with h5 | ⟨c, x, r, l, sec, k, b, n, hx, hp, h5, _, _, _, _, h6⟩
+    · exact old (h5 a h3)
+    · rcases h6 a h3 with h7 | h7
+      · exact old h7
+      · obtain ⟨z, h8, h9⟩ := t.past e ih.1
+        rw [← h2, ← h4, h7, h5] at h8 h9
+        rw [hx] at h8; cases h8
+        simp only [Conn.did, hp] at h9; omega
 
 /-- What was known in state `s₁` (what had left) is behind no section that began later. -/
 structure Later (s₁ : C R D L O) (s : C R D L O) : Prop where

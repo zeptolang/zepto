@@ -240,16 +240,16 @@ theorem CMove.sim (hp' : Honest p) {d₀ : D} {todo : List (List R)} {s s' : S R
     exact quiet ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ hx rfl (by simp only [absConn, hp, absPhase])
   case forward c x u v d known clk n g hx hp hg hu hv hn hs =>
     exact quiet ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ hx rfl (by simp only [absConn, hp, absPhase])
-  case giveUp c x u hx hp =>
+  case giveUp c x u hx hp _ =>
     exact quiet ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ hx rfl (by rcases hp with ⟨_, _, _, _, _, hp⟩ | ⟨_, _, _, hp⟩ <;> simp only [absConn, hp, absPhase])
-  case wayLost c x u known clk hx hp hc =>
+  case wayLost c x u known clk hx hp hc _ =>
     exact quiet ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ hx rfl (by simp only [absConn, hp, absPhase])
-  case noCommit c x u v known clk gave b hx hp hb =>
+  case noCommit c x u v known clk gave b hx hp hb _ =>
     have h : (s.opens (s.right == some c)).now = s.now ∧ (s.opens (s.right == some c)).segs = s.segs ∧ (s.opens (s.right == some c)).dur = s.dur ∧ (s.opens (s.right == some c)).gen = s.gen ∧
         (s.opens (s.right == some c)).ends = s.ends ∧ (s.opens (s.right == some c)).delivered = s.delivered ∧ (s.opens (s.right == some c)).refused = s.refused ∧
         (s.opens (s.right == some c)).conns = s.conns := by simp only [S.opens]; split <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
     exact quiet ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.1, h.2.2.2.2.2.1, h.2.2.2.2.2.2.1⟩ hx (by simp only [S.setConn, h.2.2.2.2.2.2.2]; rfl) (by simp only [absConn, hp, absPhase])
-  case toCommit c x u v d known chg clk b hx hp hc hs hb _ =>
+  case toCommit c x u v d known chg clk b hx hp hc hs hb _ _ =>
     exact quiet ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ hx rfl (by simp only [absConn, hp, absPhase])
   case ask c x u v d known chg t b hx hp hl hb hw =>
     exact quiet ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ hx rfl (by simp only [absConn, hp, absPhase])
@@ -271,7 +271,7 @@ theorem CMove.sim (hp' : Honest p) {d₀ : D} {todo : List (List R)} {s s' : S R
     · have : absConn p s { x with queue := rest, phase := if w.more then .idle else x.phase } = { absConn p s x with queue := rest, phase := if w.more then .idle else (absConn p s x).phase } := by
         simp only [absConn]; split <;> rfl
       simp only [S.abs, C.setConn, S.setConn, List.map_set, ← this]; rfl
-  case restart m hm =>
+  case restart m _ hm =>
     refine .one (.restart (m := m) hm) ?_
     simp only [S.abs, S.restart, List.map_map]; rfl
   case anew c x u chg s'' hx hs hs' =>
@@ -488,7 +488,7 @@ theorem CMove.sim (hp' : Honest p) {d₀ : D} {todo : List (List R)} {s s' : S R
     | commits u _ _ _ _ => rw [hp] at h; exact run u h.2.1 (by rw [hp]; rfl)
     | way u _ _ => rw [hp] at h; exact run u h.2.1 (by rw [hp]; rfl)
     | fails u => rw [hp] at h; exact run u h.2 (by rw [hp]; rfl)
-  case die w cl ri re hc hr =>
+  case die w cl ri re _ hc hr =>
     have h1 : Moves p.toProg (s.abs p) { s.abs p with conns := (s.conns.map fun x => if x.worker == w then { x with phase := .idle, queue := [] } else x).map (absConn p s) } := by
       refine Moves.each (q := p.toProg) (s.abs p) [] (s.conns.map (absConn p s)) _ (by simp) fun j y y' hy hy' => ?_
       obtain ⟨x, hx, rfl⟩ : ∃ x, s.conns[j]? = some x ∧ absConn p s x = y := by simpa using hy
@@ -553,7 +553,7 @@ theorem CMove.blamed {s s' : S R D X V L O} (i : Ok p s) (h : CMove p s s') (hb 
   have opens : ∀ b ex, (S.opens { s with excused := ex } b).blamed = false := by intro b ex; simp only [S.opens]; split <;> exact hb
   cases h
   case anew hs' => rcases hs' with ⟨rfl, _⟩ | ⟨_, _, _, _, _, _, rfl⟩ <;> exact hb
-  case noCommit c x u v known clk gave b hx hp hb' =>
+  case noCommit c x u v known clk gave b hx hp hb' _ =>
     cases b with
     | false => rfl
     | true =>
@@ -612,7 +612,7 @@ theorem CMove.late {s s' : S R D X V L O} (h : CMove p s s') (i : ∀ e ∈ (s.a
     rcases put _ _ e he with rfl | h
     · exact List.mem_cons_self
     · exact List.mem_cons_of_mem _ (i e h hl)
-  case noCommit c x u v known clk gave b hx hp hb =>
+  case noCommit c x u v known clk gave b hx hp hb _ =>
     intro e he hl
     show e.id ∈ (s.opens _).excused
     rw [(opens' _).2]

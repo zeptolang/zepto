@@ -1222,8 +1222,8 @@ theorem told_stays {s : S T} (h : Run s) {m : List T} (hm : s.mem = some m) : �
   obtain ⟨l, i⟩ := run_live h hm
   exact fun t ht => (i.file.told t ht).trans i.durable
 
-/-- **500 and 503 mean: it did not happen,** also after a power loss. A lost change whose cut the disk has not taken either is not in
-`refused` but in `doubt`: its request must not be told anything. The server knows which it is: `doubt` is empty unless `broken`. -/
+/-- **500 and 503 mean: it did not happen,** also after a power loss. That is `refused`. A lost change whose cut, or the fsync behind it, has failed too is not in
+`refused` but in `doubt`: a power loss may bring it back, so its request must not be told that it did not happen. The server knows which it is: `doubt` is empty unless `broken`. -/
 theorem refused_stays {s : S T} (h : Run s) {m : List T} (hm : s.mem = some m) : (∀ t ∈ s.refused, t ∉ m) ∧ (s.j.broken = false → s.doubt = []) := by
   obtain ⟨l, i⟩ := run_live h hm
   exact ⟨fun t ht h' => (i.clean t h').2.1 ht, i.doubt⟩
@@ -1306,6 +1306,29 @@ theorem after_loss {s s' : S T} {b : Bool} {rs : List Res} (h : Run s) {m : List
       refine ⟨(hw'.2.2.2 t ht).2 hlt, (S.settle_same _).2.2 t (List.mem_append_left _ ?_)⟩
       exact List.mem_filterMap.mpr ⟨w, List.mem_filter.mpr ⟨hw, by simp only [h1, h2, decide_eq_true_eq]; exact ⟨hlt, hw'.1⟩⟩, ht⟩
 
+theorem sync_ok {s : S T} {m : List T} (hm : s.mem = some m) : ∃ s', step fixed s (.sync [.ok]) = some s' ∧ s'.mem = some m ∧ s'.used = s.used ∧ s'.j.done = s'.j.seq ∧
+    s'.j.broken = s.j.broken ∧ s'.told = s.told ++ s.waiting.map (·.seen) := by
+  have h (n : Nat) : ¬ (n : Int) < 0 := by omega
+  by_cases hd : s.j.done = s.j.seq <;> simp [step, hm, dataSync, hd, Code.run, h, show (Res.ok == Res.ok) = true from rfl]
+
+theorem commit_ok {s : S T} {m : List T} (hm : s.mem = some m) (hd : s.j.done = s.j.seq) {t : T} (ht : t ∉ s.used) : ∃ s', step fixed s (.commit t [.ok, .ok, .ok]) = some s' ∧
+    s'.mem = some (m ++ [t]) ∧ s'.j.broken = false ∧ ∃ w ∈ s'.waiting, w.seen = m ++ [t] := by
+  have h (n : Nat) : ¬ (n : Int) + 1 < 0 := by omega
+  cases hb : s.j.broken <;>
+    simp [step, hm, ht, journalWrite, hb, hd, fixed, repair, Code.run, h, S.settle, show (Res.ok == Res.ok) = true from rfl]
+
+/-- **It takes changes again as soon as the disk does:** whatever has failed before, if no call fails from now on, the next `data_sync` answers those who wait, the next change is taken, and the
+`data_sync` behind it answers its request (503 "until the disk takes a write again", SPEC-ops.md, and no longer). -/
+theorem takes_again {s : S T} {m : List T} (hm : s.mem = some m) {t : T} (ht : t ∉ s.used) :
+    ∃ s₁ s₂ s₃, step fixed s (.sync [.ok]) = some s₁ ∧ s₁.mem = some m ∧ step fixed s₁ (.commit t [.ok, .ok, .ok]) = some s₂ ∧ s₂.mem = some (m ++ [t]) ∧
+      step fixed s₂ (.sync [.ok]) = some s₃ ∧ m ++ [t] ∈ s₃.told ∧ s₃.j.broken = false := by
+  obtain ⟨s₁, h1, h2, h3, h4, _⟩ := sync_ok hm
+  obtain ⟨s₂, h5, h6, h7, w, h8, h9⟩ := commit_ok h2 h4 (h3 ▸ ht)
+  obtain ⟨s₃, h10, _, _, _, h11, h12⟩ := sync_ok h6
+  refine ⟨s₁, s₂, s₃, h1, h2, h5, h6, h10, ?_, h11.trans h7⟩
+  rw [h12, ← h9]
+  exact List.mem_append_right _ (List.mem_map_of_mem h8)
+
 end Journal
 
 #print axioms Journal.told_stays
@@ -1313,3 +1336,4 @@ end Journal
 #print axioms Journal.was_there
 #print axioms Journal.starts_again
 #print axioms Journal.after_loss
+#print axioms Journal.takes_again

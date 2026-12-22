@@ -3,7 +3,7 @@ import CommitCases
 import Reclaim
 open Cores
 
-/-- The mistakes that the review of the first draft found (`wt/multicore/review.md`): the model has to find them. -/
+/-- The mistakes that the review of the first draft of the first design found: the model has to find them. -/
 def known : List Case := [
   ⟨"review 4, pipelining", [[.add, .get]], { ticks := 0 }, { nextWaits := false }, "TIME"⟩,
   ⟨"review 3, clock before the lock", [[.add], [.add]], {}, { clockLocked := false }, "CLOCK"⟩,

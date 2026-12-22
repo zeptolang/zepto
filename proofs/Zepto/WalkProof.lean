@@ -122,8 +122,8 @@ theorem Inv.ways (I : Inv cut y ρ ss ts) {a b : Term} {u v : W} (ha : a.eval ρ
     · rename_i h; obtain ⟨rfl, rfl⟩ := h
       have := I.fact hm (eval_op2.2 ⟨u, v, ha, hb, rfl⟩)
       simp only [Env.e2, b2w_ne] at this
-      clear hm; revert hP this
-      cases E.frel u v <;> cases k <;> revert r <;> revert m <;> decide
+      revert hP this
+      cases E.frel u v <;> cases k <;> simp only [FRel.bit, ite_true, ite_false, Bool.false_eq_true] <;> bv_decide
     · exact hP
   · exact hP
 
@@ -137,13 +137,13 @@ theorem Inv.rel (I : Inv cut y ρ ss ts) {a b : Term} {u v : W} (ha : a.eval ρ 
     have := I.ways ha ha
     revert this
     generalize y.ways a a = m
-    rcases rel_self (E := E) u with h | h <;> rw [h] <;> revert m <;> decide
+    rcases rel_self (E := E) u with h | h <;> rw [h] <;> simp only [FRel.bit] <;> bv_decide
   · split
     · have := I.ways hb ha
       revert this
       generalize y.ways b a = m
       rw [E.frel_swap u v]
-      cases E.frel u v <;> revert m <;> decide
+      cases E.frel u v <;> simp only [FRel.bit, FRel.swap, swapMask] <;> bv_decide
     · exact I.ways ha hb
 
 theorem small_eval {d : Term} {v : W} (h : d.eval ρ = some v) : (small d).eval ρ = some (b2w ((1 : W).ult (v + 1))) :=
@@ -161,9 +161,9 @@ theorem Inv.knows (I : Inv cut y ρ ss ts) {u : Term} {b : Bool} {v : W} (h : y.
     obtain ⟨p', q', hp, hq, rfl⟩ := eval_op2.1 hv
     have := I.rel hp hq
     simp only [Env.e2, b2w_ne, beq_iff_eq] at h ⊢
-    clear hv; revert h this
+    revert h this
     generalize y.rel p q = r
-    cases E.frel p' q' <;> cases b <;> revert r <;> revert m <;> decide
+    cases E.frel p' q' <;> cases b <;> simp only [FRel.bit, Bool.false_eq_true, ite_true, ite_false] <;> bv_decide
   · rename_i hi lo d
     simp only [Bool.or_eq_true, List.contains_iff_mem, Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq] at h
     rcases h with h | ⟨⟨rfl, h1⟩, h2⟩
@@ -182,17 +182,14 @@ theorem Inv.isMin (I : Inv cut y ρ ss ts) {n : Term} {n' : W} {b : Bool} (hn : 
     decide (n' = minInt) = b := by
   have : (Zepto.isMin n).eval ρ = some (b2w (n'.ssubOverflow 1)) := mkOp2_eval hn rfl
   rw [← I.knows h this]
-  simp only [b2w_ne, BitVec.ssubOverflow, toInt_cases, ← BitVec.toNat_inj, minInt, show BitVec.toNat (1 : W) = 1 from rfl,
-    show BitVec.toNat (0x8000000000000000 : W) = 9223372036854775808 from rfl, ← Bool.decide_or, Bool.decide_eq_true, decide_eq_decide]
-  have := n'.isLt
-  split <;> omega
+  simp only [b2w_ne, minInt]; bv_decide
 
 theorem Inv.round (I : Inv cut y ρ ss ts) {r : FRel} {o : Op2} {a t : Term} {x : W} (ho : ∀ x y, E.e2 o x y = E.f2 o x y) (ha : a.eval ρ = some x)
     (h : y.round r o a = some t) : t.eval ρ = some (E.round r o x) := by
   have hn : (Term.op1 .cvtt a).eval ρ = some (E.f1 .cvtt x) := eval_op1.2 ⟨x, ha, rfl⟩
   have hw : (Term.op1 .itof (.op1 .cvtt a)).eval ρ = some (E.f1 .itof (E.f1 .cvtt x)) := eval_op1.2 ⟨_, hn, rfl⟩
   have hs : (mkOp2 .shl (mkOp2 .shr a (.cst 63)) (.cst 63)).eval ρ = some (x &&& minInt) := by
-    have e : E.e2 .shl (E.e2 .shr x 63) 63 = x &&& minInt := by exact BitVec.shiftLeft_ushiftRight.trans (by rfl)
+    have e : E.e2 .shl (E.e2 .shr x 63) 63 = x &&& minInt := by simp only [Env.e2, minInt]; bv_decide
     rw [← e]; exact mkOp2_eval (mkOp2_eval ha rfl) rfl
   have hm := I.rel hw ha
   unfold Sym.round at h
@@ -209,13 +206,13 @@ theorem Inv.round (I : Inv cut y ρ ss ts) {r : FRel} {o : Op2} {a t : Term} {x 
       generalize E.frel (E.f1 .itof (E.f1 .cvtt x)) x = q at hm ⊢
       split at h
       · rename_i h0; cases h
-        have : q ≠ r := by rintro rfl; revert hm h0; cases q <;> revert m <;> decide
+        have : q ≠ r := by rintro rfl; revert hm h0; cases q <;> simp only [FRel.bit] <;> bv_decide
         rw [mkOp2_eval hs hw, ite_eq_right this]; rfl
       · split at h
         · rename_i h0; cases h
           have : q = r := by
             clear hw hs hn ha
-            cases q <;> cases r <;> first | rfl | (exfalso; revert m; decide)
+            cases q <;> cases r <;> first | rfl | (exfalso; simp only [FRel.bit] at hm h0; bv_decide)
           rw [mkOp2_eval hs (mkOp2_eval hw rfl), ho, ite_eq_left this]; rfl
         · simp at h
 
@@ -237,13 +234,13 @@ theorem Inv.reduce (I : Inv cut y ρ ss ts) {t : Term} {v : W} (h : t.eval ρ = 
     generalize y.rel a b = m at hm ⊢
     split
     · rw [mk3_eval (mkRel_eval 1 ha hb) ha hb]; simp only [Env.e2, Env.e3, b2w_ne]; congr 1
-      generalize E.frel a' b' = q at hm ⊢; cases q <;> first | rfl | (exfalso; revert m; decide)
+      generalize E.frel a' b' = q at hm ⊢; cases q <;> simp only [FRel.bit] at hm ⊢ <;> first | rfl | (exfalso; bv_decide)
     · split
       · rw [mkOp2_eval ha hb]; simp only [Env.e2]; congr 1
-        generalize E.frel a' b' = q at hm ⊢; cases q <;> first | rfl | (exfalso; revert m; decide)
+        generalize E.frel a' b' = q at hm ⊢; cases q <;> simp only [FRel.bit] at hm ⊢ <;> (exfalso; bv_decide)
       · split
         · rw [mkOp2_eval ha hb]; simp only [Env.e2]; congr 1
-          generalize E.frel a' b' = q at hm ⊢; cases q <;> first | rfl | (exfalso; revert m; decide)
+          generalize E.frel a' b' = q at hm ⊢; cases q <;> simp only [FRel.bit] at hm ⊢ <;> (exfalso; bv_decide)
         · exact h
   · rename_i a b
     obtain ⟨a', b', ha, hb, rfl⟩ := eval_op2.1 h
@@ -252,13 +249,13 @@ theorem Inv.reduce (I : Inv cut y ρ ss ts) {t : Term} {v : W} (h : t.eval ρ = 
     generalize y.rel a b = m at hm ⊢
     split
     · rw [mk3_eval (mkRel_eval 4 ha hb) ha hb]; simp only [Env.e2, Env.e3, b2w_ne]; congr 1
-      generalize E.frel a' b' = q at hm ⊢; cases q <;> first | rfl | (exfalso; revert m; decide)
+      generalize E.frel a' b' = q at hm ⊢; cases q <;> simp only [FRel.bit] at hm ⊢ <;> first | rfl | (exfalso; bv_decide)
     · split
       · rw [mkOp2_eval ha hb]; simp only [Env.e2]; congr 1
-        generalize E.frel a' b' = q at hm ⊢; cases q <;> first | rfl | (exfalso; revert m; decide)
+        generalize E.frel a' b' = q at hm ⊢; cases q <;> simp only [FRel.bit] at hm ⊢ <;> (exfalso; bv_decide)
       · split
         · rw [mkOp2_eval ha hb]; simp only [Env.e2]; congr 1
-          generalize E.frel a' b' = q at hm ⊢; cases q <;> first | rfl | (exfalso; revert m; decide)
+          generalize E.frel a' b' = q at hm ⊢; cases q <;> simp only [FRel.bit] at hm ⊢ <;> (exfalso; bv_decide)
         · exact h
   · rename_i a
     obtain ⟨a', ha, rfl⟩ := eval_op1.1 h
@@ -277,13 +274,13 @@ theorem Inv.reduce (I : Inv cut y ρ ss ts) {t : Term} {v : W} (h : t.eval ρ = 
         rw [he] at h ⊢
         rw [hk] at hn
         split
-        · generalize E.frel a' 0 = q at hm ⊢; cases q <;> first | rfl | (exfalso; revert m; decide)
+        · generalize E.frel a' 0 = q at hm ⊢; cases q <;> simp only [FRel.bit] at hm ⊢ <;> first | rfl | (exfalso; bv_decide)
         · split
           · refine eval_op1.2 ⟨_, hn, ?_⟩
-            generalize E.frel a' 0 = q at hm ⊢; cases q <;> first | (exfalso; revert m; decide) | rfl
+            generalize E.frel a' 0 = q at hm ⊢; cases q <;> simp only [FRel.bit] at hm ⊢ <;> first | (exfalso; bv_decide) | rfl
           · split
             · rw [hn]
-              generalize E.frel a' 0 = q at hm ⊢; cases q <;> first | rfl | (exfalso; revert m; decide)
+              generalize E.frel a' 0 = q at hm ⊢; cases q <;> simp only [FRel.bit] at hm ⊢ <;> first | rfl | (exfalso; bv_decide)
             · exact h
   · rename_i a
     obtain ⟨a', ha, rfl⟩ := eval_op1.1 h

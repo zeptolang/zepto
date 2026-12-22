@@ -403,9 +403,9 @@ def text(fns, opt, target):
                       'sym d.0 0', 'rel 8 d.0 16', 'func f_init', 'regs -', 'params', 'frame 0', 'noregs 0', 'where init', 'block 0', 'ret -1 -1 -1 -1 0 eq 0 0 0 0 - -1 -1', 'end']
                      + [f.text() for f in fns]) + '\n'
 
-def table(target='darwin/arm64'):
+def table(part=0, parts=1, target='darwin/arm64'):
     """Every operation as a function of its own, called with all pairs of INTS or FLOATS; those with a number in the instruction once for
-    every number in INTS. An overflow or a bad index is caught and gives 77 777."""
+    every number in INTS. An overflow or a bad index is caught and gives 77 777. Every parts-th of these functions, from `part`."""
     fns = []
     def fn(cls, ret, body):
         g = Fn(random.Random(0), f'f_t{len(fns)}', []); g.cls, g.params, g.np, g.ret, g.words = list(cls), list(range(len(cls))), len(cls), ret, 0
@@ -449,9 +449,37 @@ def table(target='darwin/arm64'):
     for o in ['fmadd', 'fmsub', 'fnmsub', 'fnmadd']:
         def fused(g, o=o): r = g.reg('f'); g.ins(o, r, 0, 1, 2); x = g.reg('i'); g.bits(x, r); g.ins('ret', a=x)
         fn('fff', 'i', fused)
+    def many(g):  # more values at a time than one instruction reaches in the frame (32 KB)
+        vs = []
+        for k in range(4300):
+            v = g.reg('i'); g.ins('mul', v, 0, imm=2 * k + 1)
+            if k % 3 == 0: x = v; v = g.reg('f'); g.ins('itof', v, x)
+            vs.append(v)
+        h, t = g.reg('i'), g.reg('i'); g.ins('const', h, imm=17)
+        for v in vs:
+            if g.cls[v] == 'f': g.ins('fbits', t, v)
+            g.ins('mul', h, h, imm=1000003); g.ins('xor', h, h, t if g.cls[v] == 'f' else v)
+        g.ins('ret', a=h)
+    for size, c in ((8, 'i'), (1, 'i'), (8, 'f')):  # memory: a place given by a register or by a number, called through a pointer
+        def memory(g, size=size, c=c):
+            g.words = 16; base, k, h, p = (g.reg('i') for _ in range(4)); g.ins('frame', base, imm=0); g.ins('and', k, 0, imm=7); g.ins('const', h, imm=0)
+            for o in range(16): g.ins('store', a=base, imm=8 * o, c=h, size=8)
+            v = g.reg(c); g.ins('mov', v, 1); g.ins('store', a=base, b=k, c=v, size=size); g.ins('store', a=base, imm=64 + 3 * size, c=v, size=size)
+            for at in (dict(b=k), dict(imm=64 + 3 * size), dict(imm=0)):
+                x = g.reg(c); g.ins('load', x, base, size=size, **at)
+                if c == 'f': y = g.reg('i'); g.bits(y, x); x = y
+                g.ins('mul', h, h, imm=31); g.ins('add', h, h, x)
+            g.ins('ret', a=h)
+        fn('i' + c, 'i', memory); to = fns[-1].name
+        def through(g, to=to): p, x = g.reg('i'), g.reg('i'); g.ins('addr', p, sym=to); g.ins('callr', x, p, args=[0, 1]); g.ins('ret', a=x)
+        fn('i' + c, 'i', through); fns[-1].needs = fns[-2]
+    fn('i', 'i', many)
+    big = fns.pop(); fns = fns[part::parts] + [big] * (part == 0)
+    fns += [g.needs for g in fns if hasattr(g, 'needs') and g.needs not in fns]
     # the callers: 25 calls each
     calls = []
     for g in fns:
+        if len(g.cls) > 4300: calls.append((g, (-12345678901,))); continue
         vals = [INTS if c == 'i' else FLOATS for c in g.cls[:g.np]]
         if g.np == 1: calls += [(g, (x,)) for x in vals[0]]
         elif g.np == 2: calls += [(g, (x, y)) for x in vals[0] for y in vals[1]]

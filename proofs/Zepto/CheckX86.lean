@@ -77,7 +77,7 @@ def checkCode (f : Fn) : Except String Unit := do
 
 /-- All steps for x86-64. -/
 def checkX86 (f : Fn) : Except String Unit := do
-  if !basesOk f then throw "a header is read through a register that may be null"  -- tidy moves no loads
+  if !basesOk f then throw "a header is read through a register that may be null"
   checkOpt f
   checkTidy f
   checkCode f

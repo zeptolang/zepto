@@ -1,5 +1,5 @@
 import Zepto.Div
-/-! Every rule of `Simp.lean` keeps the value of a term. The facts about words hold for all values; `omega` proves them. -/
+/-! Every rule of `Simp.lean` keeps the value of a term. The facts about words hold for all values. -/
 namespace Zepto
 open Term
 
@@ -230,9 +230,6 @@ theorem mk2c_eval {ρ : Rho E} {o : Op2} {a : Term} {u : W} (v : W) (h : a.eval 
   · split
     · rename_i h0; exact eval_op2.2 ⟨u, v, h, rfl, rfl⟩
     · rename_i h0; exact eval_op2.2 ⟨u, _, h, rfl, by simp only [Env.e2, ovf_sub_add u v h0]⟩
-  · refine eval_op2.2 ⟨smulh u v, (u * v).sshiftRight 63, eval_op2.2 ⟨u, v, h, rfl, rfl⟩, eval_op2.2 ⟨u * v, 63, eval_op2.2 ⟨u, v, h, rfl, rfl⟩, rfl, ?_⟩, ?_⟩
-    · rfl
-    · simp only [Env.e2, ovf_mul]
 
 theorem mk2_eval {ρ : Rho E} {o : Op2} {a b : Term} {u v : W} (ha : a.eval ρ = some u) (hb : b.eval ρ = some v) :
     (mk2 o a b).eval ρ = some (E.e2 o u v) := by
@@ -246,34 +243,21 @@ theorem mk2_eval {ρ : Rho E} {o : Op2} {a b : Term} {u v : W} (ha : a.eval ρ =
   · simp only [Term.eval, Option.some.injEq] at hb
     subst hb
     exact mk2c_eval _ ha
-  · split
-    · refine eval_op2.2 ⟨smulh u v, (u * v).sshiftRight 63, eval_op2.2 ⟨u, v, ha, hb, rfl⟩, eval_op2.2 ⟨u * v, 63, eval_op2.2 ⟨u, v, ha, hb, rfl⟩, rfl, ?_⟩, ?_⟩
-      · rfl
-      · simp only [Env.e2, ovf_mul]
-    · exact eval_op2.2 ⟨u, v, ha, hb, rfl⟩
+  · exact eval_op2.2 ⟨u, v, ha, hb, rfl⟩
 
 /-! ### Flags and comparisons of x86-64 -/
 
-theorem mkX_bits (cf pf zf sf of : Bool) : (mkX cf pf zf sf of).getLsbD 0 = cf ∧ (mkX cf pf zf sf of).getLsbD 6 = zf ∧
-    (mkX cf pf zf sf of).getLsbD 7 = sf ∧ (mkX cf pf zf sf of).getLsbD 11 = of := by
-  cases cf <;> cases pf <;> cases zf <;> cases sf <;> cases of <;> decide
-
 theorem xflag_sub (n : Nat) (c : Cond) (w : Bool) (h : xCond n = some (c, w)) (a b : W) :
     xHolds n (xSubFlags a b) = if w then c.eval b a else c.eval a b := by
-  have := a.isLt; have := b.isLt
-  have hs := toNat_sub' a b
-  have hr := (a - b).isLt
   unfold xCond at h
   split at h <;> simp only [Option.some.injEq, Prod.mk.injEq, reduceCtorEq] at h <;> obtain ⟨rfl, rfl⟩ := h <;>
-    simp only [xHolds, xSubFlags, mkX_bits, Cond.eval, Bool.false_eq_true, ite_true, ite_false, msb_dec, beq_dec, bne, sle_dec, slt_dec, BitVec.ssubOverflow,
-      toInt_cases, BitVec.ult, BitVec.ule, show BitVec.toNat (0 : W) = 0 from rfl] <;> generalize (a - b).toNat = r at hs hr ⊢ <;>
-    by_cases hA : 9223372036854775808 ≤ a.toNat <;> by_cases hB : 9223372036854775808 ≤ b.toNat <;>
-    by_cases hR : 9223372036854775808 ≤ r <;> by_cases hL : b.toNat ≤ a.toNat <;>
-    simp [hA, hB, hR, hL, Nat.not_lt.2, Nat.lt_of_not_le] at hs ⊢ <;> try (first | omega | (rw [Bool.eq_iff_iff]; simp; omega))
+    simp only [xHolds, xSubFlags, mkX, Cond.eval, Bool.false_eq_true, ite_true, ite_false] <;> bv_decide
 
 theorem xflag_ovf (a b j : W) : xHolds 0 (xAddFlags a b) = a.saddOverflow b ∧ xHolds 0 (xSubFlags a b) = a.ssubOverflow b ∧
     xHolds 0 (xMulFlags j a b) = a.smulOverflow b ∧ xHolds 1 (xSubFlags a b) = !a.ssubOverflow b := by
-  simp only [xHolds, xAddFlags, xSubFlags, xMulFlags, mkX_bits, and_self]
+  simp only [xHolds, xAddFlags, xSubFlags, xMulFlags, mkX]
+  generalize a.smulOverflow b = o
+  bv_decide
 
 theorem xflag_rel (n : Nat) (m : Mask) (h : xMask n = some m) (r : FRel) : xHolds n (xRelFlags r) = (m &&& r.bit != 0) := by
   unfold xMask at h
@@ -282,10 +266,10 @@ theorem xflag_rel (n : Nat) (m : Mask) (h : xMask n = some m) (r : FRel) : xHold
 theorem mask_cond (c : Cond) (r : FRel) : c.evalF r = (c.mask &&& r.bit != 0) := by cases c <;> cases r <;> decide
 
 theorem mask_swap (m : Mask) (r : FRel) : (swapMask m &&& r.swap.bit != 0) = (m &&& r.bit != 0) := by
-  revert m; cases r <;> decide
+  cases r <;> simp only [swapMask, FRel.swap, FRel.bit] <;> bv_decide
 
 theorem mask_not (m : Mask) (r : FRel) : (~~~m &&& r.bit != 0) = !(m &&& r.bit != 0) := by
-  revert m; cases r <;> decide
+  cases r <;> simp only [FRel.bit] <;> bv_decide
 
 theorem rel_self (a : W) : E.frel a a = .eq ∨ E.frel a a = .un := by
   have := E.frel_swap a a
@@ -301,16 +285,16 @@ theorem mkRel_eval {ρ : Rho E} (m : Mask) {a b : Term} {u v : W} (ha : a.eval �
     split
     · rename_i h
       have : (m &&& (E.frel u u).bit != 0) = false := by
-        rcases hs with h' | h' <;> rw [h'] <;> revert m <;> decide
+        rcases hs with h' | h' <;> rw [h'] <;> simp only [FRel.bit] <;> bv_decide
       rw [this]; rfl
     · split
       · rename_i h
         have : (m &&& (E.frel u u).bit != 0) = true := by
-          rcases hs with h' | h' <;> rw [h'] <;> revert m <;> decide
+          rcases hs with h' | h' <;> rw [h'] <;> simp only [FRel.bit] <;> bv_decide
         rw [this]; rfl
       · refine eval_op2.2 ⟨u, u, ha, ha, ?_⟩
         have : (m &&& 10 &&& (E.frel u u).bit != 0) = (m &&& (E.frel u u).bit != 0) := by
-          rcases hs with h' | h' <;> rw [h'] <;> revert m <;> decide
+          rcases hs with h' | h' <;> rw [h'] <;> simp only [FRel.bit] <;> bv_decide
         simp only [Env.e2, this]
   · split
     · exact eval_op2.2 ⟨v, u, hb, ha, by simp only [Env.e2, E.frel_swap u v, mask_swap]⟩
@@ -449,10 +433,8 @@ theorem isRound_eval {ρ : Rho E} {x h : Term} {s x' h' : W} (hh : isRound x h s
         rw [hx] at h3; cases h3
         simp only [Term.eval, Option.some.injEq] at h4; subst h4; rfl
       · rw [hx] at hy; cases hy
-        apply BitVec.eq_of_toNat_eq
-        have := x'.isLt
-        show (x' >>> 63).toNat = (x'.sshiftRight 63 >>> 63).toNat
-        rw [BitVec.toNat_ushiftRight, BitVec.toNat_ushiftRight, sign_toNat, Nat.shiftRight_eq_div_pow, Nat.shiftRight_eq_div_pow]; split <;> omega
+        show x' >>> 63 = x'.sshiftRight 63 >>> 63
+        bv_decide
     refine eval_op2.2 ⟨x', _, hx, rfl, ?_⟩
     simp only [Env.e2, sdiv64, BitVec.ushiftRight_eq', BitVec.sshiftRight', shift_small h3, hs2, hy']
     rw [shift_ok x' h2 h3]; exact ite_eq_right (pow_ne h3)
@@ -532,9 +514,9 @@ theorem e2_comm {o : Op2} (h : o.commutes = true) (a b : W) : E.e2 o a b = E.e2 
   split at h <;> simp only [Env.e2, BitVec.add_comm, BitVec.mul_comm, smulh, BitVec.and_comm, BitVec.or_comm, BitVec.xor_comm, Cond.eval, ov a b] at h ⊢
   · exact E.fadd_comm a b
   · exact E.fmul_comm a b
-  · simp only [BitVec.saddOverflow, Int.add_comm]
-  · simp only [beq_dec, eq_comm]
-  · simp only [bne, beq_dec, eq_comm]
+  · congr 1; bv_decide
+  · congr 1; bv_decide
+  · congr 1; bv_decide
   · simp at h
 
 theorem ruled_eval {ρ : Rho E} {o : Op2} {a b : Term} {u v : W} (ha : a.eval ρ = some u) (hb : b.eval ρ = some v) :
@@ -592,12 +574,21 @@ theorem ruled_eval {ρ : Rho E} {o : Op2} {a b : Term} {u v : W} (ha : a.eval ρ
     · exact mk2_eval ha hb
   · exact mk2_eval ha hb
 
+theorem mkOrd_eval {ρ : Rho E} {o : Op2} {a b : Term} {u v : W} (ha : a.eval ρ = some u) (hb : b.eval ρ = some v) :
+    (mkOrd o a b).eval ρ = some (E.e2 o u v) := by
+  unfold mkOrd
+  split
+  · rename_i h; rw [ruled_eval hb ha, e2_comm (Bool.and_eq_true_iff.1 h).1]
+  · exact ruled_eval ha hb
+
 theorem mkOp2_eval {ρ : Rho E} {o : Op2} {a b : Term} {u v : W} (ha : a.eval ρ = some u) (hb : b.eval ρ = some v) :
     (mkOp2 o a b).eval ρ = some (E.e2 o u v) := by
   unfold mkOp2
   split
-  · rename_i h; rw [ruled_eval hb ha, e2_comm (Bool.and_eq_true_iff.1 h).1]
-  · exact ruled_eval ha hb
+  · simp only [Term.eval, Option.some.injEq] at ha hb; subst ha hb; rfl
+  · rw [mkOrd_eval (mkOrd_eval ha hb) (mkOrd_eval (mkOrd_eval ha hb) (v := 63) rfl)]
+    simp only [Env.e2, ovf_mul]; rfl
+  · exact mkOrd_eval ha hb
 
 theorem mkFlag_eval {ρ : Rho E} {cc : Nat} {f : Term} {v : W} (h : f.eval ρ = some v) : (mkFlag cc f).eval ρ = some (b2w (xHolds cc v)) := by
   have rest : (Term.op1 (.xflag cc) f).eval ρ = some (b2w (xHolds cc v)) := eval_op1.2 ⟨v, h, rfl⟩
@@ -647,9 +638,6 @@ theorem eval_op3 {ρ : Rho E} {o a b c v} :
     (Term.op3 o a b c).eval ρ = some v ↔ ∃ x y z, a.eval ρ = some x ∧ b.eval ρ = some y ∧ c.eval ρ = some z ∧ E.e3 o x y z = v := by
   simp [Term.eval, Option.bind_eq_some_iff]
 
-local macro "words" : tactic => `(tactic|
-  (apply BitVec.eq_of_toNat_eq; simp only [Cond.eval, sle_dec, slt_dec, Bool.not_eq_true', decide_eq_true_eq, decide_eq_false_iff_not]; (repeat' split) <;> omega))
-
 theorem selNorm_eval {ρ : Rho E} {u a b : Term} {u' a' b' : W} (hu : u.eval ρ = some u') (ha : a.eval ρ = some a') (hb : b.eval ρ = some b') :
     (selNorm u a b).eval ρ = some (if u' ≠ 0 then a' else b') := by
   have rest : (Term.op3 .sel u a b).eval ρ = some (if u' ≠ 0 then a' else b') := eval_op3.2 ⟨_, _, _, hu, ha, hb, rfl⟩
@@ -671,14 +659,14 @@ theorem selNorm_eval {ρ : Rho E} {u a b : Term} {u' a' b' : W} (hu : u.eval ρ 
       · rename_i h; obtain ⟨rfl, rfl⟩ := h
         rw [hx] at ha; cases ha; rw [hy] at hb; cases hb
         split
-        · rw [pick hy hx hy hx]; simp only [Env.e2, b2w_ne]; congr 1; rcases hr with rfl | rfl <;> words
-        · rw [pick hx hy hx hy]; simp only [Env.e2, b2w_ne]; congr 1; rcases hr with rfl | rfl <;> first | rfl | words
+        · rw [pick hy hx hy hx]; simp only [Env.e2, b2w_ne]; congr 1; rcases hr with rfl | rfl <;> simp only [Cond.eval] <;> bv_decide
+        · rw [pick hx hy hx hy]; simp only [Env.e2, b2w_ne]; congr 1; rcases hr with rfl | rfl <;> simp only [Cond.eval] <;> bv_decide
       · split
         · rename_i h; obtain ⟨rfl, rfl⟩ := h
           rw [hy] at ha; cases ha; rw [hx] at hb; cases hb
           split
-          · rw [pick hy hx hx hy]; simp only [Env.e2, b2w_ne]; congr 1; rcases hr with rfl | rfl <;> words
-          · rw [pick hx hy hy hx]; simp only [Env.e2, b2w_ne]; congr 1; rcases hr with rfl | rfl <;> first | rfl | words
+          · rw [pick hy hx hx hy]; simp only [Env.e2, b2w_ne]; congr 1; rcases hr with rfl | rfl <;> simp only [Cond.eval] <;> bv_decide
+          · rw [pick hx hy hy hx]; simp only [Env.e2, b2w_ne]; congr 1; rcases hr with rfl | rfl <;> simp only [Cond.eval] <;> bv_decide
         · exact rest
     · exact rest
   · exact rest

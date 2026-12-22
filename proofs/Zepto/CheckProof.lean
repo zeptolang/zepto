@@ -347,9 +347,13 @@ theorem bridge_sound {P Q : Prog} {kept : List Nat} (h : bridge P Q kept = true)
 
 /-! ## A function -/
 
-/-- Two programs that end in the same way from the same registers and the same memory, and never `wrong`. -/
-def Agree (S T : Prog) : Prop := ∀ (E : Env) (s : State E), s.tries = [] →
-  (∀ r, EndsWith S (begin_ S s) r ↔ EndsWith T (begin_ T s) r) ∧ ¬ EndsWith S (begin_ S s) .wrong
+/-- Two programs that end in the same way from the same registers and the same memory, and never `wrong`: with a return inside a try, or by
+leaving a try that is not active. -/
+def Agree (S T : Prog) : Prop :=
+  ∀ (E : Env) (s : State E), s.tries = [] → (∀ r, EndsWith S (begin_ S s) r ↔ EndsWith T (begin_ T s) r) ∧ ¬ EndsWith S (begin_ S s) .wrong
+
+theorem Agree.trans {S P T : Prog} (h : Agree S P) (h' : Agree P T) : Agree S T := fun E s hs =>
+  ⟨fun r => ((h E s hs).1 r).trans ((h' E s hs).1 r), (h E s hs).2⟩
 
 theorem checkOpt_sound {f : Fn} (h : checkOpt f = .ok ()) : ∃ S P, f.before.prog false [] = .ok S ∧ f.after.prog false [] = .ok P ∧ Agree S P := by
   simp only [checkOpt, bind, Except.bind] at h
@@ -381,15 +385,16 @@ theorem checkTidy_sound {f : Fn} (h : checkTidy f = .ok ()) : ∃ S P, f.after.p
   rename_i hsame
   exact ⟨S, P, hS, hP, fun E s hs => same_sound h (by simpa using hsame) s hs⟩
 
-/-- The machine code T, entered at its block `entry`, does what P does. For every environment and every state of the machine at the entry there
-is a state of P with the same memory, in which the parameters hold what the calling convention put into their places (`start`), and from
-there on: T ends with r if and only if P does, and besides it gives back the registers `kept` as it found them. `HeadersOk` is the
-assumption on the instructions, `I`. P never ends `wrong`: no return inside a try, no leaving of a try that is not active. -/
-def Runs (I P T : Prog) (entry : Nat) (start : List (Nat × Nat)) (kept : List Nat) : Prop :=
+/-- The machine code T, entered at its block `entry`, does what S does. For every environment and every state of the machine at the entry there
+is a state of S with the same memory, in which the parameters hold what the calling convention put into their places (`start`), and from
+there on: S never ends `wrong`, and T ends with r if and only if S does, and besides it gives back the registers `kept` as it found them.
+`HeadersOk` is the assumption on the instructions, `I`. -/
+def Runs (I S T : Prog) (entry : Nat) (start : List (Nat × Nat)) (kept : List Nat) : Prop :=
   ∀ (E : Env) (m : State E), m.tries = [] →
-    ∃ s : State E, s.world = m.world ∧ s.tries = [] ∧ (∀ l r, (l, r) ∈ start → s.loc r = m.loc l) ∧ ¬ EndsWith P (begin_ P s) .wrong ∧
-      (HeadersOk I (begin_ I s) → ∀ r, EndsWith T (at_ T entry m) r ↔ ∃ r', EndsWith P (begin_ P s) r' ∧ r = r'.with_ (kept.map m.loc))
+    ∃ s : State E, s.world = m.world ∧ s.tries = [] ∧ (∀ l r, (l, r) ∈ start → s.loc r = m.loc l) ∧ ¬ EndsWith S (begin_ S s) .wrong ∧
+      (HeadersOk I (begin_ I s) → ∀ r, EndsWith T (at_ T entry m) r ↔ ∃ r', EndsWith S (begin_ S s) r' ∧ r = r'.with_ (kept.map m.loc))
 
+/-- S and P agree, P and Q are two readings of the same instructions, and T is accepted as the code of Q. -/
 theorem code_sound {S P Q T : Prog} {cs : Cuts} {entry : Nat} {start : List (Nat × Nat)} {stay : Nat × Nat → Bool} {kept : List Nat}
     (ha : Agree S P) (hb : bridge P Q (kept.map keptReg) = true) (h : accept Q T cs entry start stay = .ok ())
     (hs : ∀ l ∈ kept, (l, keptReg l) ∈ start) : Runs P S T entry start kept := by
@@ -400,9 +405,6 @@ theorem code_sound {S P Q T : Prog} {cs : Cuts} {entry : Nat} {start : List (Nat
     rw [List.map_map]; exact List.map_congr_left fun l hl => h3 l (keptReg l) (hs l hl)
   rw [← h4 r, bridge_sound hb hh r, hk]
   exact exists_congr fun r' => and_congr_left fun _ => ((ha E s h2).1 r').symm
-
-theorem Agree.trans {S P Q : Prog} (h : Agree S P) (h' : Agree P Q) : Agree S Q :=
-  fun E s hs => ⟨fun r => ((h E s hs).1 r).trans ((h' E s hs).1 r), (h E s hs).2⟩
 
 theorem mem_start {l : Nat} {kept : List Nat} (a : List (Nat × Nat)) (h : l ∈ kept) : (l, keptReg l) ∈ a ++ kept.map fun l => (l, keptReg l) :=
   List.mem_append_right _ (List.mem_map.2 ⟨l, h, rfl⟩)

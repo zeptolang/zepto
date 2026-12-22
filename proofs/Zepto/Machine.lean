@@ -46,30 +46,27 @@ def fma (n m a : W) : W :=
   let s := x.1 * y.1 * 2 ^ (x.2 + y.2 - e).toNat + z.1 * 2 ^ (z.2 - e).toNat
   if s ≠ 0 then roundTo s e else if a.msb ∧ (n.msb ≠ m.msb) ∧ x.1 * y.1 = 0 ∧ z.1 = 0 then 0x8000000000000000 else 0
 
-/-- a op b, where the order of the two makes no difference (it can, in the bits of a NaN). -/
-def either (op : Float → Float → Float) (a b : W) : W := if a.toNat ≤ b.toNat then bitsOf (op (fl a) (fl b)) else bitsOf (op (fl b) (fl a))
+/-- How two floats compare, by their bits: Lean proves nothing about its own `<` of floats. -/
+def isNaN (a : W) : Bool := a.toNat % 2 ^ 63 > 2047 * 2 ^ 52
+def order (a : W) : Int := if a.msb then -((a.toNat % 2 ^ 63 : Nat) : Int) else (a.toNat % 2 ^ 63 : Nat)
+def relOf (a b : W) : FRel := if isNaN a || isNaN b then .un else if order a < order b then .lt else if order b < order a then .gt else .eq
 
-theorem either_comm (op : Float → Float → Float) (a b : W) : either op a b = either op b a := by
-  simp only [either]
-  by_cases h : a = b
-  · rw [h]
-  · have : a.toNat ≠ b.toNat := fun e => h (BitVec.eq_of_toNat_eq e)
-    split <;> split <;> first | rfl | omega
+theorem relOf_swap (a b : W) : relOf b a = (relOf a b).swap := by
+  unfold relOf
+  rw [Bool.or_comm]
+  split
+  · rfl
+  · split <;> split <;> first | rfl | (split <;> rfl) | omega
 
-def order (a b : W) : FRel := if fl a < fl b then .lt else if fl a == fl b then .eq else if fl a > fl b then .gt else .un
-def rel (a b : W) : FRel := if a = b then (if (fl a).isNaN then .un else .eq) else if a.toNat < b.toNat then order a b else (order b a).swap
+/-- An operation in which the order of the operands does not matter; only a NaN shows which was first. -/
+def either (f : Float → Float → Float) (a b : W) : W := if a.toNat ≤ b.toNat then bitsOf (f (fl a) (fl b)) else bitsOf (f (fl b) (fl a))
 
-theorem rel_swap (a b : W) : rel b a = (rel a b).swap := by
-  have hs (r : FRel) : r.swap.swap = r := by cases r <;> rfl
-  unfold rel
-  by_cases h : a = b
-  · subst h; simp only [ite_true]; split <;> rfl
-  · have : a.toNat ≠ b.toNat := fun e => h (BitVec.eq_of_toNat_eq e)
-    rw [ite_eq_right h, ite_eq_right (Ne.symm h)]
-    split <;> split <;> first | omega | rfl | rw [hs]
+theorem either_comm (f : Float → Float → Float) (a b : W) : either f a b = either f b a := by
+  unfold either
+  split <;> split <;> first | rfl | omega | (rw [BitVec.eq_of_toNat_eq (x := a) (y := b) (by omega)])
 
-/-- CVTTSD2SI: minInt for everything that is no int. -/
-def cvtt (a : W) : W := if fl a ≥ -9223372036854775808.0 && fl a < 9223372036854775808.0 then (fl a).toInt64.toBitVec else 0x8000000000000000
+/-- The int toward zero, the smallest one if it does not fit. -/
+def cvtt (a : W) : W := let x := fl a; if -9223372036854775808.0 ≤ x && x < 9223372036854775808.0 then x.toInt64.toBitVec else minInt
 
 def safe : Outcome Mem → Outcome Mem
   | .thrown v w => if v = 0 then .stop w else .thrown v w
@@ -113,22 +110,22 @@ def Env.machine (sym : String → W) (find : W → W → W) (call : Mem → Opti
     | some "map_getOr", [m, k, d] => .ret (if find m k = 0 then d else w.load 8 (find m k)) w
     | some "map_at", [m, k] => if find m k = 0 then ended (call w f args pos) else .ret (w.load 8 (find m k)) w
     | some "map_set", [m, k, v] => if find m k = 0 then safe (call w f args pos) else .ret 0 (w.store 8 (find m k) v)
+    | some "fma", [a, b, c] => .ret (fma a b c) w
     | some "overflow", _ => ended (call w f args pos)
     | some "badIndex", _ => ended (call w f args pos)
-    | some "fma", [a, b, c] => .ret (fma a b c) w
     | _, _ => safe (call w f args pos)
   junk _ l := BitVec.ofNat 64 (0x1234567800000000 + l)  -- what a call leaves: nobody may look at it
-  f1 o a := match o with
-    | .fsqrt => bitsOf (fl a).sqrt | .itof => bitsOf (Int64.ofBitVec a).toFloat | .cvtt => cvtt a | _ => 0
+  -- the other operations are defined by these: `Env.e1`, `Env.e2`, `Env.e3`
+  f1 o a := match o with | .fsqrt => bitsOf (fl a).sqrt | .itof => bitsOf (Int64.ofBitVec a).toFloat | .cvtt => cvtt a | _ => 0
   f2 o a b := match o with
     | .fadd => either (· + ·) a b | .fsub => bitsOf (fl a - fl b) | .fmul => either (· * ·) a b | .fdiv => bitsOf (fl a / fl b) | _ => 0
-  f3 _ n m a := fma n m a
-  frel := rel
-  frel_swap := rel_swap
+  f3 o n m a := match o with | .fmadd => fma n m a | _ => 0
+  frel := relOf
+  find _ := find
+  frel_swap := relOf_swap
   fadd_comm := either_comm _
   fmul_comm := either_comm _
   fma_call := by intros; rfl
-  find _ := find
   hdr_store := by intros; rfl
   find_call := by intros; rfl
   noret_call := by
@@ -146,9 +143,9 @@ def Env.machine (sym : String → W) (find : W → W → W) (call : Mem → Opti
     · split at h
       · exact safe_ne h
       · cases h
-    · exact ended_ne h
-    · exact ended_ne h
     · cases h
+    · exact ended_ne h
+    · exact ended_ne h
     · exact safe_ne h
   getOr_hit := by intro w m k d pos h; simp only [ite_eq_right h]
   getOr_miss := by intro w m k d pos h; simp [h]

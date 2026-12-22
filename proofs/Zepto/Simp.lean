@@ -58,7 +58,6 @@ def mk2c (o : Op2) (a : Term) (v : W) : Term :=
   | .sub => mkAdd a (-v)
   | .shl | .shr | .sar => if v &&& 63 = 0 then a else .op2 o a (.cst (v &&& 63))
   | .ovfSub => if v = 0x8000000000000000 then .op2 o a (.cst v) else .op2 .ovfAdd a (.cst (-v))
-  | .ovfMul => .op2 (.cmp .ne) (.op2 .smulh a (.cst v)) (.op2 .sar (.op2 .mul a (.cst v)) (.cst 63))
   | o => .op2 o a (.cst v)
 
 def mk2 (o : Op2) (a b : Term) : Term :=
@@ -67,9 +66,7 @@ def mk2 (o : Op2) (a b : Term) : Term :=
     | some r => .cst r
     | none => mk2c o a v
   | a, .cst v => mk2c o a v
-  | a, b => match o with
-    | .ovfMul => .op2 (.cmp .ne) (.op2 .smulh a b) (.op2 .sar (.op2 .mul a b) (.cst 63))
-    | o => .op2 o a b
+  | a, b => .op2 o a b
 
 /-! ### One order for operands that can change places, and the forms that code for x86-64 needs -/
 
@@ -162,7 +159,14 @@ def ruled (o : Op2) (a b : Term) : Term :=
     | none, none => mk2 .add a b
   | o, a, b => mk2 o a b
 
-def mkOp2 (o : Op2) (a b : Term) : Term := if o.commutes && after a b then ruled o b a else ruled o a b
+def mkOrd (o : Op2) (a b : Term) : Term := if o.commutes && after a b then ruled o b a else ruled o a b
+
+/-- The value of an operation. The overflow of a product is written as the code for ARM64 finds it. -/
+def mkOp2 (o : Op2) (a b : Term) : Term :=
+  match o, a, b with
+  | .ovfMul, .cst u, .cst v => .cst (b2w (u.smulOverflow v))
+  | .ovfMul, a, b => mkOrd (.cmp .ne) (mkOrd .smulh a b) (mkOrd .sar (mkOrd .mul a b) (.cst 63))
+  | o, a, b => mkOrd o a b
 
 /-- The condition of an integer condition of x86-64 after SUB or CMP, and whether its operands change places. -/
 def xCond : Nat → Option (Cond × Bool)

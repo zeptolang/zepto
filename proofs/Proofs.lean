@@ -1,5 +1,6 @@
 import Zepto.CheckProof
 import Zepto.Env
+import Zepto.Cases
 /-! Everything that is proven. `lake build` prints what each main theorem rests on: the three axioms of Lean and nothing else. -/
 open Zepto
 

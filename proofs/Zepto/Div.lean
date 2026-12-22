@@ -1,4 +1,5 @@
 import Zepto.Simp
+import Std.Tactic.BVDecide
 /-! Division on x86-64: a multiplication or a shift instead of `idiv`, and what `idiv` itself does. All for every value of 64 bits. -/
 namespace Zepto
 
@@ -273,21 +274,9 @@ theorem floor_ok (l : W) {n : Nat} (h : n < 63) :
     rw [BitVec.toInt_add, e1, e2, h6]
     exact Int.bmod_eq_of_le (by omega) (by omega)
 
-theorem sign_toNat (x : W) : (x.sshiftRight 63).toNat = if 2 ^ 63 ≤ x.toNat then 2 ^ 64 - 1 else 0 := by
-  have h := sar_toInt x 63
-  have := x.isLt; have := (x.sshiftRight 63).isLt
-  simp only [BitVec.toInt_eq_toNat_cond] at h
-  split <;> split at h <;> split at h <;> omega
-
 /-- `idiv` after `cqo`, which makes rdx the sign of rax. -/
 theorem quot_sign (x d : W) : quot (x.sshiftRight 63) x d = x.toInt.tdiv d.toInt := by
-  have : x.sshiftRight 63 ++ x = x.signExtend 128 := by
-    apply BitVec.eq_of_toNat_eq
-    have := x.isLt
-    rw [BitVec.toNat_append, BitVec.toNat_signExtend, sign_toNat, BitVec.msb_eq_decide x]
-    simp only [decide_eq_true_eq, BitVec.toNat_setWidth]
-    rw [← Nat.shiftLeft_add_eq_or_of_lt this, Nat.shiftLeft_eq]
-    split <;> omega
+  have : x.sshiftRight 63 ++ x = x.signExtend 128 := by bv_decide
   rw [quot, this, BitVec.toInt_signExtend_of_le (by omega)]
 
 theorem idiv_ok (x d : W) : BitVec.ofInt 64 (quot (x.sshiftRight 63) x d) = sdiv64 x d := by
@@ -309,14 +298,9 @@ theorem sdiv_neg_one (x : W) : x.sdiv (-1#64) = -x := by
 
 /-- For the divisors 0 and -1 the generator multiplies. -/
 theorem small_ok (x d : W) (h : ¬ (1 : W).ult (d + 1)) : x * d = sdiv64 x d := by
-  have : d = 0 ∨ d = -1 := by
-    have := d.isLt
-    simp only [BitVec.ult, decide_eq_true_eq, BitVec.toNat_add, show BitVec.toNat (1 : W) = 1 from rfl] at h
-    by_cases h0 : d.toNat = 0
-    · exact .inl (BitVec.eq_of_toNat_eq h0)
-    · exact .inr (BitVec.eq_of_toNat_eq (by show d.toNat = 18446744073709551615; omega))
+  have : d = 0 ∨ d = -1 := by bv_decide
   rcases this with rfl | rfl
   · simp [sdiv64]
-  · rw [sdiv64, ite_eq_right (by decide), show (-1 : W) = -1#64 from rfl, _root_.Zepto.sdiv_neg_one, BitVec.mul_neg, BitVec.mul_one]
+  · rw [sdiv64, ite_eq_right (by decide), show (-1 : W) = -1#64 from rfl, _root_.Zepto.sdiv_neg_one]; bv_decide
 
 end Zepto

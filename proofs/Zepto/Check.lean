@@ -201,7 +201,7 @@ def homeCuts (f : Fn) (code : Code) (S T : Prog) (entryT : Nat) (sites : List (N
         let outer := y.tries.flatMap fun (_, h) => match place h with
           | some (k', some site) => kept (snap site) ++ homes (snap site) (rest live[k']!.toList)
           | _ => []
-        let outerFacts := y.tries.flatMap fun (_, h) => match place h with | some (k', _) => factsAt (rest live[k']!.toList) | none => []
+        let outerFacts := y.tries.flatMap fun (_, h) => match place h with | some (k', _) => factsAt live[k']!.toList | none => []
         seen := seen.insert k
         todo := k :: todo
         cuts := cuts.set! k (some { d with facts := (factsAt need ++ outerFacts).eraseDups, rel := own ++ outer, tries := y.tries })
@@ -241,7 +241,7 @@ def basesOk (f : Fn) : Bool := Id.run do
     return x
   let bases (c : Code) : List Nat := c.blocks.toList.flatMap fun b => b.toList.filterMap fun i => if i.op == "load" && i.hdr then i.a.map root else none
   let known := HashSet.ofList (bases f.before)
-  return (bases f.after).all known.contains
+  return (bases f.after ++ bases f.tidy).all known.contains
 
 /-- Both steps: `zcheck` says nothing about a function for which this is `ok`. -/
 def checkFn (f : Fn) : Except String Unit := do

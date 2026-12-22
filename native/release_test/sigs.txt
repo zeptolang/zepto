@@ -589,7 +589,7 @@ table_set_last	void	ptr,i64	nofree norecurse nosync nounwind willreturn memory(r
 table_size	i64	ptr	nofree norecurse nosync nounwind willreturn memory(read, inaccessiblemem: none)
 tables_changing	i64		nofree norecurse nosync nounwind willreturn memory(read, argmem: none, inaccessiblemem: none)
 tables_init	void	ptr	nounwind
-tables_opened	void		nofree norecurse nosync nounwind willreturn memory(write, argmem: none, inaccessiblemem: none)
+tables_opened	void		nounwind
 tables_reset	void		nounwind
 tls_wire	void	ptr	nounwind
 today_	ptr		nounwind

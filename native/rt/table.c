@@ -1189,8 +1189,7 @@ static void spare_them(Doomed *all) {
 
 // The rows of p->from that refer to a row.
 static bool referring(struct Pointer *p, Row r, Rows *out) {
-    u64 id = r[0];
-    return rows_with(p->from, p->col, field_desc(p->from->d->row, p->col)->kind == K_OPT ? (u64)&id : id, out);
+    return rows_with(p->from, p->col, field_desc(p->from->d->row, p->col)->kind == K_OPT ? (u64)r : r[0], out); // r points to its id, and stays while out is walked
 }
 
 void table_delete(TableDecl *d, Row r) {
@@ -1321,7 +1320,10 @@ Row table_next(TableDecl *d, i64 *pos) { // pos is the last row
 i64 table_size(TableDecl *d) { return d->table->n; }
 i64 table_last(TableDecl *d) { return d->table->last; }
 Row table_row(TableDecl *d, i64 id) { return by_id(d->table, id); }
-void tables_opened(void) { data_is_open = true; }
+void tables_opened(void) {
+    tx_commit(); // what the program has changed since an earlier serve() is no part of this folder
+    data_is_open = true;
+}
 
 void table_set_last(TableDecl *d, i64 id) {
     if (id > d->table->last) d->table->last = id;

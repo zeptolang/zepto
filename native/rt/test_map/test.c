@@ -5,6 +5,7 @@
 // and adds keys can see. Every key and every string value is a new object each time it is used, and every answer
 // is compared: values, order, entry numbers, errors, texts.
 #include "host.h"
+#include "../escape.h"
 #include <math.h>
 
 static u64 rnd_s;
@@ -657,6 +658,39 @@ static void short_texts(void) {
     munmap(mem, (MOST + 40) * page * 2);
 }
 
+// A key that lies in the frame of a caller (escape.h) and is something else after the call: the map has a copy.
+static void frame_keys(i64 most) {
+    what = "keys in a frame";
+    u8 room[(u64)most * 8]; // of a size that the compiler does not know: such a place is in the real stack also with the sanitizers
+    CHECK(sizeof room >= sizeof(TextPlace));
+    TextPlace *at = (TextPlace *)room;
+    static const i64 lens[] = {1, 7, 8, 9, 16, 17, 48};
+    for (int how = 0; how < 3; how++) {
+        for (int l = 0; l < 7; l++) {
+            Map *m = how == 2 ? map_new(&D_str, SCAN, ATOMIC) : map_new(&D_str, SCAN, SCAN);
+            for (i64 i = 0; i < most && i < (l ? 1 << 30 : 200); i++) {
+                step = i;
+                i64 n = lens[l];
+                memset(at->bytes, 'k', PLACE_TEXT), memcpy(at->bytes, &i, n < 8 ? (u64)n : 8);
+                at->s = (Str){n, at->bytes};
+                if (how == 0) map_set(m, (u64)&at->s, (u64)i);
+                else if (how == 1) map_setdefault(m, (u64)&at->s, (u64)i);
+                else set_add(m, (u64)&at->s);
+                memset(room, 0xee, sizeof room);
+                CHECK(map_len(m) == i + 1);
+            }
+            for (i64 i = 0; i < map_len(m); i++) {
+                step = i;
+                Str *k = (Str *)map_key(m, i);
+                i64 n = lens[l], x = 0;
+                CHECK(!in_frame(k) && k->len == n && !in_frame(k->p));
+                memcpy(&x, k->p, n < 8 ? (u64)n : 8);
+                CHECK(x == i && map_has(m, (u64)k) && (how == 2 || map_at(m, (u64)k) == (u64)i));
+            }
+        }
+    }
+}
+
 static void corners(void) {
     what = "corners";
     Map *m = map_new(&D_float, ATOMIC, ATOMIC);
@@ -883,7 +917,7 @@ int main(int argc, char **argv) {
     D_if.kind = D_iii.kind = K_TUPLE, D_if.n = 2, D_iii.n = 3, D_if.a[0] = D_iii.a[0] = D_iii.a[1] = D_iii.a[2] = &D_int, D_if.a[1] = &D_float;
     D_ss.kind = D_7.kind = D_8.kind = K_TUPLE, D_ss.n = 2, D_7.n = 7, D_8.n = 8, D_ss.a[0] = D_ss.a[1] = &D_str;
     for (int i = 0; i < 8; i++) D_7.a[i] = D_8.a[i] = mixed[i] == 's' ? &D_str : mixed[i] == 'i' ? &D_int : &D_bool;
-    hashes(), slots(), short_texts(), packs();
+    hashes(), slots(), short_texts(), packs(), frame_keys(300);
     if (argc > 3) map_weak(), weak = true; // a third argument
     corners();
 #ifdef PLAIN_ALLOC

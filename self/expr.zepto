@@ -152,14 +152,25 @@ fn ident(c: Checker, p: Pos, name: str, want: Type?) -> Type {
     if help != "" {} elif foreign.get(name, "") != "" {
         help = foreign[name]
     } else {
-        let s2 = similar(c, name)
-        if s2 != "" { help = f"did you mean `{s2}`?" }
+        help = meant(c, name)
     }
     c.err(p, help, f"`{name}` is not declared")
     if name in small_words and help == foreign[name] {
         c.d.fix(p, in_line(p, len(name), small_words[name]))
     }
     return ty_err
+}
+
+# meant is the help for a name that does not exist: a similar one, or what the name is elsewhere.
+fn meant(c: Checker, name: str, called: bool = false) -> str {
+    let s = similar(c, name)
+    let b = base64_help(name)
+    let v = c.lookup(s)
+    let value = called and v != none and prune(v.t).k not in [KFn, KVar, KErr]
+    # b64decode is not the program's b64encode, atob not its `blob`, and a call of b64encode not its variable b64encoded
+    if b != "" and (s == "" or value or base64_help(s) != b) { return b }
+    if s in ["base64_encode", "base64_decode"] and "64" not in name { return "" }  # base32_encode is something else
+    return if s != "" { f"did you mean `{s}`?" } else { "" }
 }
 
 fn similar(c: Checker, name: str) -> str {

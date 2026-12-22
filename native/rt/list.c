@@ -238,13 +238,14 @@ u64 rangeCount(i64 lo, i64 hi, i64 step) {
 
 List *listSlice(List *l, i64 a, i64 ka, i64 b, i64 kb, i64 step) {
     i64 lo, hi;
-    rt_bounds(l->len, a, ka, b, kb, step, &lo, &hi);
     if (step == 1) {
+        lo = bound1(l->len, a, ka, 0), hi = bound1(l->len, b, kb, l->len);
         if (hi <= lo) return list_new(0, l->esz, l->kind);
         List *r = list_new(hi - lo, l->esz, l->kind);
         memcpy(r->data, (u8 *)l->data + lo * l->esz, (hi - lo) * l->esz);
         return r;
     }
+    rt_bounds(l->len, a, ka, b, kb, step, &lo, &hi);
     u64 n = rangeCount(lo, hi, step);
     List *r = list_new((i64)n, l->esz, l->kind);
     if (l->esz == 8) {
@@ -317,9 +318,11 @@ static inline i64 cmp_f64(f64 a, f64 b) { // NaN < everything, NaN == NaN, -0.0 
     return a != a ? (b != b ? 0 : -1) : 1;
 }
 
+// cmp_f64(a, b) < 0 without making the -1, 0 or 1 first, which LLVM does not see through
+static inline bool less_f64(f64 a, f64 b) { return a < b || (a != a && b == b); }
+
 static inline bool lt_f64(u64 a, u64 b, i64 rev) {
-    i64 c = cmp_f64(bits_float(a), bits_float(b));
-    return rev ? c > 0 : c < 0;
+    return rev ? less_f64(bits_float(b), bits_float(a)) : less_f64(bits_float(a), bits_float(b));
 }
 
 static inline bool lt_gen_u64(u64 a, u64 b, Desc *d, i64 rev) {

@@ -47,26 +47,29 @@ inner="-mllvm -hotcoldsplit-threshold=1000000 -mllvm -force-target-max-scalar-in
 emit() { "$lib/zc" "$cmd" --release --inline "$lib/rt_inline.ll" "$path" -o "$1" --target "$os/arm64" --rt "$lib/rt_arm64.elf"; }
 link() { "$lib/zc" link --release "$1" -o "$out" --target "$target" --rt "$lib/rt_$arch.elf" --tls "$lib/tls_$arch.elf"; }
 
-# A shell that is told to stop first waits for what it reads here, and each of the three holds that open: when this script
-# ends, nothing of it still writes OUT, and zepto.sh can remove it.
+# A shell that is told to stop first waits for what it reads here, and zc holds that open: when this script
+# ends, nothing of it still writes OUT, and zepto.sh can remove it. (clang does not write OUT, and may be a wrapper that
+# leaves a server running.)
 trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
 # The three side by side, without files between them. If one fails, the next has nothing to read and fails too.
-if said=$({ emit /dev/stdout 2>&3 | "$clang" "$@" $inner - -o - 2> /dev/null | link /dev/stdin 2> /dev/null; } 3>&1); then
+if said=$({ emit /dev/stdout 2>&3 | "$clang" "$@" $inner - -o - 2> /dev/null 3>&- | link /dev/stdin 2> /dev/null; } 3>&1); then
     [ -z "$said" ] || printf '%s\n' "$said" >&2
     exit 0
 fi
 
 # Something is wrong: one after the other, to say what.
+emit /dev/null || exit # a mistake in the program, most often
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/zepto-llvm-XXXXXX" 2> /dev/null) ||
     die "cannot make a folder for temporary files in ${TMPDIR:-/tmp}" "set TMPDIR to a folder that can be written"
 trap 'rm -rf "$tmp"' EXIT
-emit "$tmp/p.ll" || exit # a mistake in the program, most often
+said=$(emit "$tmp/p.ll" 2>&1) ||
+    die "cannot write temporary files in ${TMPDIR:-/tmp}: ${said##*: }" "set TMPDIR to a folder with room for them"
 full=$("$clang" --version 2> /dev/null | head -n 1)
 have=$(printf '%s\n' "$full" | sed -n 's/.*version \([0-9][0-9]*\)\..*/\1/p')
 case $full in *Apple*) need=17 ;; *) need=$least ;; esac # Apple counts in its own way; its 17 is LLVM 19
 [ -n "$have" ] || die "$why, and $clang does not run: $("$clang" --version 2>&1 | head -n 1)" "$(help)"
 [ "$have" -ge $need ] || die "$why, and needs version $need or newer; $clang is $have" "install a newer clang, or set ZEPTO_CLANG"
-compile() { "$clang" "$@" "$tmp/p.ll" -o "$tmp/p.o" > "$tmp/log" 2>&1; }
+compile() { "$clang" "$@" "$tmp/p.ll" -o "$tmp/p.o" > "$tmp/log" 2>&1; } 2> /dev/null # what the shell says of a crash
 # LLVM promises nothing about its own switches: a clang that has lost one compiles without them
 compile "$@" $inner || { grep -q "Unknown command line argument" "$tmp/log" && compile "$@"; } || {
     cat "$tmp/log" >&2
